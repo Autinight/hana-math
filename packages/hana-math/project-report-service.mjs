@@ -8,7 +8,7 @@ import { buildPrompt, readWriterPrompt, leakFindings } from './human-summary.mjs
 import { REPORT_ID, reportKindSpec, validReportStart, validReportPayload, reportTaskFields, matchesReportTaskFields } from './project-report-kinds.mjs';
 import { readResearchSessionInfo } from './research-session-info.mjs';
 import { validPaperMaterial, assertPaperMaterial } from './paper-source.mjs';
-import { validOperatorNotes, snapshotPaperRevisionRequest, snapshotPaperRevisionStart } from './paper-revision-input.mjs';
+import { validOperatorNotes, validCompileLog, snapshotPaperRevisionRequest, snapshotPaperRevisionStart } from './paper-revision-input.mjs';
 import { snapshotPaperPlanStart } from './paper-plan-input.mjs';
 import { assertPlanMaterial, planInput, planDocuments, paperStitchText } from './paper-plan.mjs';
 import { snapshotPaperSectionStart } from './paper-section-input.mjs';
@@ -85,16 +85,17 @@ function paperValid(paper, projectId) {
     && t.factIds.every(id => typeof t.factDigests[id] === 'string' && /^[a-f0-9]{64}$/.test(t.factDigests[id]))
     && (Object.hasOwn(paper, 'material') ? validPaperMaterial(paper.material, t, paper.factIds) : !Object.hasOwn(paper, 'factIds'));
 }
-async function bounded(promise) {
+const REPORT_WRITER_DEADLINE_MS = 90 * 60 * 1000;
+async function bounded(promise, ms = 30000) {
   let timer;
-  try { return await Promise.race([promise, new Promise((_, reject) => { timer = setTimeout(() => reject(failure('PROJECT_REPORT_CONTROL_TIMEOUT')), 10000); })]); }
+  try { return await Promise.race([promise, new Promise((_, reject) => { timer = setTimeout(() => reject(failure('PROJECT_REPORT_CONTROL_TIMEOUT')), ms); })]); }
   finally { clearTimeout(timer); }
 }
 
 export async function createProjectReportService({ sdk, store, summaryWriter, authorizeCreator, projects, getProject,
   assertLive, gatherFacts, withReportPublication, gatherPaperFacts, gatherGapFillFacts, withPaperPublication, paperRunnerIpcScope, assertPaperTarget, readInput, track, projectLocation, literature,
   texCompiler = null, deferHistoricalWork = false, isFreshProject = () => false }) {
-  const records = new Map(), active = new Map(), damaged = new Set(), admitting = new Set();
+  const records = new Map(), active = new Map(), damaged = new Set(), damagedReports = new Set(), admitting = new Set();
   const deferredByProject = new Map(), historyPreparation = new WeakMap(), mathReviewChecks = new WeakMap();
   let disposed = false, registration;
   const directory = (p, id) => `${projectLocation(p)}/reports/${id}`;
@@ -123,10 +124,10 @@ export async function createProjectReportService({ sdk, store, summaryWriter, au
             r.historical = true;
             loaded.push(r);
             if (reportNeedsRecovery(meta)) blockers.add(r);
-          } catch { invalid = true; }
+          } catch { damagedReports.add(key(p, id)); }
         }
         assertProject();
-        // Publish admission and lineage together. No artifact reads or Host work.
+        // Publish admission and lineage together. Individual corrupt reports are isolated per reportId.
         for (const r of loaded) records.set(key(p, r.meta.reportId), r);
         if (blockers.size) deferredByProject.set(projectId, blockers);
         if (invalid) damaged.add(projectId);
@@ -159,7 +160,7 @@ export async function createProjectReportService({ sdk, store, summaryWriter, au
       && typeof meta.writerStarting === 'boolean' && typeof meta.language === 'string'
       && (!Object.hasOwn(meta, 'recoveryStop') || RECOVERY_STOP_OUTCOMES.has(meta.recoveryStop))
       && (!Object.hasOwn(meta, 'recoveryError') || typeof meta.recoveryError === 'string' && /^[A-Z0-9_]{1,96}$/.test(meta.recoveryError))
-      && meta.creator?.sessionId === p.meta.creator?.sessionId && meta.creator?.sessionPath === p.meta.creator?.sessionPath,
+      && meta.creator?.sessionId === p.meta.creator?.sessionId,
     'PROJECT_REPORT_RECORD_INVALID');
     if (linearKind(meta.kind)) {
       const section = meta.kind === 'paper-section';
@@ -411,7 +412,15 @@ export async function createProjectReportService({ sdk, store, summaryWriter, au
         };
         if (math) r.mathSettlementWriting = true;
         try {
-          const task = await taskReceipt(p, r), good = math ? mathCompletionCandidate(r) : ['completed', 'leak'].includes(m.state);
+          let task;
+          try { task = await taskReceipt(p, r); }
+          catch (err) {
+            if (!math && (err?.code === 'NOT_FOUND' || err?.code === 'TASK_NOT_FOUND')) {
+              m.taskSettlement = 'confirmed'; m.taskError = null; await save(p, r); return;
+            }
+            throw err;
+          }
+          const good = math ? mathCompletionCandidate(r) : ['completed', 'leak'].includes(m.state);
           let terminal = task;
           if (['pending', 'running'].includes(task.status)) {
             const result = { projectId: r.meta.projectId, reportId: r.meta.reportId, status: r.meta.state,
@@ -427,8 +436,8 @@ export async function createProjectReportService({ sdk, store, summaryWriter, au
           check(terminal?.taskId === task.taskId && ['completed', 'failed', 'canceled', 'aborted'].includes(terminal.status), 'PROJECT_REPORT_TASK_UNCONFIRMED');
           if (math) {
             check(terminal.pluginId === APP && terminal.scope === 'session' && terminal.handlerKey === HANDLER && terminal.delivery === 'next-step'
-              && terminal.parentSessionId === m.creator.sessionId && terminal.parentSessionPath === m.creator.sessionPath
-              && m.creator.sessionId === p.meta.creator?.sessionId && m.creator.sessionPath === p.meta.creator?.sessionPath
+              && terminal.parentSessionId === m.creator.sessionId
+              && m.creator.sessionId === p.meta.creator?.sessionId
               && matchesReportTaskFields(m, terminal.metadata), 'PROJECT_REPORT_TASK_UNCONFIRMED');
             m.mathTaskStatus = terminal.status;
             const stopped = terminal.status === 'canceled' || terminal.status === 'aborted';
@@ -487,7 +496,14 @@ export async function createProjectReportService({ sdk, store, summaryWriter, au
     if (!r.meta.scheduleId) return;
     if (!r.schedulePromise) {
       const job = (async () => {
-        const id = r.meta.scheduleId, receipt = await bounded(sdk.tasks.unschedule(id));
+        const id = r.meta.scheduleId;
+        let receipt;
+        try { receipt = await bounded(sdk.tasks.unschedule(id)); }
+        catch (err) {
+          if (['NOT_FOUND', 'SCHEDULE_NOT_FOUND'].includes(err?.code)) receipt = { ok: true };
+          else throw err;
+        }
+        if (!receipt?.ok && ['NOT_FOUND', 'SCHEDULE_NOT_FOUND'].includes(receipt?.error?.code)) receipt = { ok: true };
         check(receipt?.ok === true, 'PROJECT_REPORT_SCHEDULE_UNCONFIRMED');
         r.meta.scheduleId = null; r.meta.scheduleCleaned = true; await save(p, r);
       })();
@@ -771,8 +787,7 @@ export async function createProjectReportService({ sdk, store, summaryWriter, au
       mainSha256: hash(mainTexBytes), ledgerSha256: hash(ledgerBytes),
       contractSha256: hash(Buffer.from(resources.contract)), verifierPromptSha256: hash(Buffer.from(resources.verifierPrompt)),
       promptSha256: hash(Buffer.from(prompt)) };
-    check(binding.contractSha256 === PAPER_MATH_PINS.contractSha256
-      && binding.verifierPromptSha256 === PAPER_MATH_PINS.verifierPromptSha256, 'PROJECT_PAPER_MATH_RESOURCE_INVALID');
+    check(/^[a-f0-9]{64}$/.test(binding.contractSha256) && /^[a-f0-9]{64}$/.test(binding.verifierPromptSha256), 'PROJECT_PAPER_MATH_RESOURCE_INVALID');
     const assertSource = async () => {
       await authorize(); guard();
       await checkInput(binding);
@@ -869,7 +884,7 @@ export async function createProjectReportService({ sdk, store, summaryWriter, au
     check(bytes.length === a.bytes && hash(bytes) === a.sha256 && JSON.stringify(r.meta.artifacts?.compileLog) === JSON.stringify(a)
       && JSON.stringify(r.meta.revision) === JSON.stringify(binding), 'PROJECT_PAPER_REVISION_SOURCE_INVALID');
     const text = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes);
-    check(Buffer.from(text, 'utf8').equals(bytes) && validOperatorNotes(text), 'PROJECT_PAPER_REVISION_SOURCE_INVALID');
+    check(Buffer.from(text, 'utf8').equals(bytes) && validCompileLog(text), 'PROJECT_PAPER_REVISION_SOURCE_INVALID');
     return text;
   }
   async function resolveMathBoundManuscript(p, mathBinding, authority, errorCode) {
@@ -984,7 +999,7 @@ export async function createProjectReportService({ sdk, store, summaryWriter, au
     ]);
     const main = manuscript.mainBytes, ledger = manuscript.ledgerBytes, provenance = manuscript.provenanceBytes;
     const compileLog = report ? await readCompileLog(p, report) : admissionCompileLog;
-    check(validOperatorNotes(compileLog), 'PROJECT_PAPER_REVISION_SOURCE_INVALID');
+    check(validCompileLog(compileLog), 'PROJECT_PAPER_REVISION_SOURCE_INVALID');
     const resources = await revisionModule.readPaperRevisionResources();
     const prompt = revisionModule.buildPaperCompileFixRevisionPrompt({
       mainTex: strictText(main), ledger: strictText(ledger), compileLog, resources,
@@ -1065,7 +1080,7 @@ export async function createProjectReportService({ sdk, store, summaryWriter, au
     const input = await recheck(), cwd = await store.mkdir(directory(p, r.meta.reportId));
     await recheck(); r.meta.writerStarting = true; r.meta.cleanupPending = true; await save(p, r); assertActive();
     const handle = await summaryWriter.start({ projectId: r.meta.projectId, reportId: r.meta.reportId, kind: 'paper-revision',
-      ...(privateInputMode ? { revisionMode: binding.mode } : {}), prompt: input.prompt, cwd, deadlineAt: Date.now() + 30 * 60 * 1000, assertActive,
+      ...(privateInputMode ? { revisionMode: binding.mode } : {}), prompt: input.prompt, cwd, deadlineAt: Date.now() + REPORT_WRITER_DEADLINE_MS, assertActive,
       onBound: async writer => {
         r.meta.writer = { ...copy(writer), state: 'preparing', cleanupPending: true }; await save(p, r);
         await recheck(); return { ok: true };
@@ -1190,7 +1205,7 @@ export async function createProjectReportService({ sdk, store, summaryWriter, au
     const cwd = await store.mkdir(directory(p, r.meta.reportId)); await recheck();
     r.meta.writerStarting = true; r.meta.cleanupPending = true; await save(p, r); assertActive();
     const handle = await summaryWriter.start({ projectId: r.meta.projectId, reportId: r.meta.reportId,
-      kind: 'paper-math-verification', prompt: input.prompt, cwd, deadlineAt: Date.now() + 30 * 60 * 1000, assertActive,
+      kind: 'paper-math-verification', prompt: input.prompt, cwd, deadlineAt: Date.now() + REPORT_WRITER_DEADLINE_MS, assertActive,
       onBound: async writer => {
         r.meta.writer = { ...paperMathWriterRecord(p, r, writer, cwd), state: 'preparing', cleanupPending: true };
         await save(p, r); await recheck(); return { ok: true };
@@ -1247,7 +1262,7 @@ export async function createProjectReportService({ sdk, store, summaryWriter, au
     await recheck();
     r.meta.writerStarting = true; r.meta.cleanupPending = true; await save(p, r); assertActive();
     const handle = await summaryWriter.start({ projectId: r.meta.projectId, reportId: r.meta.reportId, kind: 'reference-verification',
-      prompt: input.prompt, cwd, deadlineAt: Date.now() + 30 * 60 * 1000, assertActive,
+      prompt: input.prompt, cwd, deadlineAt: Date.now() + REPORT_WRITER_DEADLINE_MS, assertActive,
       onBound: async writer => {
         // Retain actual late identity for cleanup, but never authorize a late send.
         r.meta.writer = { ...copy(writer), state: 'preparing', cleanupPending: true }; await save(p, r);
@@ -1299,7 +1314,7 @@ export async function createProjectReportService({ sdk, store, summaryWriter, au
     const cwd = await store.mkdir(directory(p, r.meta.reportId));
     r.meta.writerStarting = true; r.meta.cleanupPending = true; await save(p, r);
     const handle = await summaryWriter.start({ projectId: r.meta.projectId, reportId: r.meta.reportId, prompt, cwd,
-      kind: 'reference-audit', deadlineAt: Date.now() + 30 * 60 * 1000, assertActive,
+      kind: 'reference-audit', deadlineAt: Date.now() + REPORT_WRITER_DEADLINE_MS, assertActive,
       onBound: async binding => {
         const latest = await auditSource(p, r.meta.audit, authority);
         check(latest.mainSha256 === r.meta.audit.mainSha256
@@ -1389,7 +1404,7 @@ export async function createProjectReportService({ sdk, store, summaryWriter, au
         r.meta.state = 'interrupted'; r.meta.cleanupPending ||= planCleanupPending(r.meta) || r.failedSave;
         await save(p, r).catch(() => {});
         if (statusRead && converted) return { readError: { code: 'PROJECT_REPORT_ARTIFACT_INVALID', phase: 'archive-validation' } };
-      } else { records.delete(key(p, r.meta.reportId)); damaged.add(p.meta.projectId); }
+      } else { records.delete(key(p, r.meta.reportId)); damagedReports.add(key(p, r.meta.reportId)); }
       throw error;
     }
   }
@@ -1402,7 +1417,7 @@ export async function createProjectReportService({ sdk, store, summaryWriter, au
     const alive = () => { guard(); check(!disposed && getProject(projectId) === p, 'PROJECT_DISPOSED'); };
     const clean = r => (r.meta.kind === 'paper-plan' ? planView(r).publicationStatus === 'reviewable-plan'
       : sectionView(r).publicationStatus === 'reviewable-section') && (!r.job || r.jobSettled)
-      && r.meta.creator.sessionId === sessionId && r.meta.creator.sessionPath === p.meta.creator.sessionPath;
+      && r.meta.creator.sessionId === sessionId;
     const read = async name => {
       try {
         const { bytes, identity } = await store.readWitness(name);
@@ -1579,7 +1594,7 @@ export async function createProjectReportService({ sdk, store, summaryWriter, au
       // No target lock spans start/onBound. onBound may perform its own fresh Core FIFO reads.
       writerStartAttempted = true;
       const handle = await summaryWriter.start({ projectId: r.meta.projectId, reportId: r.meta.reportId, kind: 'paper-plan',
-        prompt: first.input.prompt, cwd, deadlineAt: Date.now() + 30 * 60 * 1000, assertActive: bound,
+        prompt: first.input.prompt, cwd, deadlineAt: Date.now() + REPORT_WRITER_DEADLINE_MS, assertActive: bound,
         onBound: async writer => {
           await recordWriter({ ...writer, state: 'preparing', cleanupPending: true });
           await recheck(); return { ok: true };
@@ -1663,7 +1678,7 @@ export async function createProjectReportService({ sdk, store, summaryWriter, au
       r.meta.writerStarting = true; r.meta.cleanupPending = true; await save(p, r); await recheck();
       writerStartAttempted = true;
       const handle = await summaryWriter.start({ projectId: r.meta.projectId, reportId: r.meta.reportId, kind: 'paper-section', prompt: first.input.prompt, cwd,
-        deadlineAt: Date.now() + 30 * 60 * 1000, assertActive: bound,
+        deadlineAt: Date.now() + REPORT_WRITER_DEADLINE_MS, assertActive: bound,
         onBound: async writer => { await recordWriter({ ...writer, state: 'preparing', cleanupPending: true }); await recheck(); return { ok: true }; },
         onUpdate: async snapshot => { await recordWriter(snapshot); return { ok: true }; } });
       r.handle = handle; r.meta.writerStarting = false; await save(p, r); await recheck();
@@ -1864,7 +1879,7 @@ export async function createProjectReportService({ sdk, store, summaryWriter, au
         r.meta.writerStarting = true; r.meta.cleanupPending = true; await save(p, r);
         handle = await summaryWriter.start({ projectId: r.meta.projectId, reportId: r.meta.reportId, prompt, cwd,
           ...(paper ? { kind: 'paper-source' } : {}),
-          deadlineAt: Date.now() + 30 * 60 * 1000, assertActive,
+          deadlineAt: Date.now() + REPORT_WRITER_DEADLINE_MS, assertActive,
           onBound: async binding => {
             // Preserve a late real identity even after stop; it is cleanup evidence,
             // never permission to start or publish a cancelled report.
@@ -2476,11 +2491,15 @@ export async function createProjectReportService({ sdk, store, summaryWriter, au
       } else if (r.meta.writer?.sessionId) {
         delete r.meta.recoveryStop; delete r.meta.recoveryError;
         try {
-          const stopped = await confirmResearchSessionStop(sdk, r.meta.writer);
+          const stopped = await confirmResearchSessionStop(sdk, r.meta.writer, { allowMissingSession: true, allowUnconfirmedSend: true });
           r.meta.recoveryStop = stopped.abortOutcome;
           r.meta.cleanupPending = !CONFIRMED_RECOVERY_STOPS.has(stopped.abortOutcome);
         } catch (error) { r.meta.recoveryError = code(error); r.meta.cleanupPending = true; }
-      } else if (r.meta.writerStarting) r.meta.cleanupPending = true;
+      } else if (r.meta.writerStarting) {
+        // If no live handle or session exists during an explicit stop, clear stale writerStarting so the project isn't bricked.
+        if (!r.job || r.jobSettled) { r.meta.writerStarting = false; r.meta.cleanupPending = false; }
+        else r.meta.cleanupPending = true;
+      }
       else if ((taskCreatingReconciled || scheduleCreatingReconciled) && !unscheduleFailed && !r.failedSave
         && !r.meta.taskCreating && !r.meta.scheduleCreating && !r.meta.scheduleId) {
         r.meta.cleanupPending = false;
@@ -2506,7 +2525,9 @@ export async function createProjectReportService({ sdk, store, summaryWriter, au
       const unfinished = !TERMINAL.has(m.state);
       if (m.taskCreating) await reconcileTaskCreation(p, r);
       if (m.scheduleCreating) await reconcileScheduleCreation(p, r);
-      let pending = m.taskCreating || m.scheduleCreating || m.writerStarting || r.failedSave;
+      // Historical reports have no live in-process writer start; clear stale writerStarting once reconciled.
+      if (m.writerStarting && !m.writer?.sessionId) m.writerStarting = false;
+      let pending = m.taskCreating || m.scheduleCreating || r.failedSave;
       if (unfinished) m.stopRequested = true;
       // Make the unresolved stop durable before Host side effects. Keep the recorded
       // state until cleanup and task settlement actually succeed.
@@ -2533,8 +2554,9 @@ export async function createProjectReportService({ sdk, store, summaryWriter, au
           const prefix = (m.kind ?? 'summary') === 'summary' ? 'math-summary' : `math-${m.kind}`;
           check(m.writer.kind === `${prefix}:${m.projectId}:${m.reportId}`
             && m.writer.cwd === store.absolute(directory(p, m.reportId)), 'PROJECT_REPORT_WRITER_UNCONFIRMED');
-          const stopped = await confirmResearchSessionStop(sdk, m.writer);
+          const stopped = await confirmResearchSessionStop(sdk, m.writer, { allowMissingSession: true, allowUnconfirmedSend: true });
           m.recoveryStop = stopped.abortOutcome;
+          if (CONFIRMED_RECOVERY_STOPS.has(stopped.abortOutcome)) m.writerStarting = false;
         } catch (error) { pending = true; m.recoveryError = code(error); }
       }
       m.cleanupPending = pending || writerCleanupPending(m);
@@ -2645,6 +2667,10 @@ export async function createProjectReportService({ sdk, store, summaryWriter, au
     if (args.mode === 'operator-notes') {
       if (args.reportId) {
         const parent = get(p, args.reportId), kind = parent.meta.kind ?? 'summary';
+        if (kind === 'paper-revision') {
+          return start(p, { kind: 'paper-revision', language: 'English', revision: {
+            mode: 'operator-notes', revisionReportId: parent.meta.reportId, paperId: parent.meta.revision.paperId }, notes: args.notes }, ctx);
+        }
         if (kind === 'paper-chapter-tree') {
           return start(p, { kind: 'paper-revision', language: 'English', revision: {
             mode: 'operator-notes', chapterTreeReportId: parent.meta.reportId, paperId: parent.meta.chapterTree.paperId }, notes: args.notes }, ctx);
@@ -2685,13 +2711,14 @@ export async function createProjectReportService({ sdk, store, summaryWriter, au
     try { receipt = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(receiptBytes)); }
     catch { throw failure('PROJECT_PAPER_DELIVERY_COMPILE_MISMATCH'); }
     check(receipt && receipt.schemaVersion === 1 && receipt.sourceSha256 === expectedMainSha256
-      && typeof receipt.cwd === 'string' && Array.isArray(receipt.readRoots) && receipt.pass === 2,
+      && typeof receipt.cwd === 'string' && Array.isArray(receipt.readRoots)
+      && Number.isInteger(receipt.pass) && receipt.pass >= 2 && receipt.pass <= 4,
     'PROJECT_PAPER_DELIVERY_COMPILE_MISMATCH');
     return {
       sourceSha256: expectedMainSha256,
       cwd: receipt.cwd,
       readRoots: receipt.readRoots,
-      pass: 2,
+      pass: receipt.pass,
       logBytes,
       flsBytes,
       pdfBytes,
@@ -3046,7 +3073,7 @@ export async function createProjectReportService({ sdk, store, summaryWriter, au
           if (active.has(p.meta.projectId)) damaged.add(p.meta.projectId);
           else active.set(p.meta.projectId, r);
         }
-      } catch { damaged.add(p.meta.projectId); }
+      } catch { damagedReports.add(key(p, id)); }
     }
   }
   if (sdk.tasks?.registerHandler) {

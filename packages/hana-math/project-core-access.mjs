@@ -55,7 +55,7 @@ const reportedIpcRefusals = new WeakMap();
 // Exact in-memory wrapper only; nothing is reconstructed from error fields or persisted state.
 export function projectCoreManagedIpcRefusal(error) { return reportedIpcRefusals.get(error) ?? null; }
 
-const APP = 'hana-math', CONTROL_MS = 5000, CALL_MS = 25000, CLEANUP_MS = 5000, RECYCLE_MS = 500;
+const APP = 'hana-math', CONTROL_MS = 15000, CALL_MS = 25000, CLEANUP_MS = 15000, RECYCLE_MS = 3000;
 const MAX_JSON = 1 << 20;
 const DASHBOARD_OPERATION = 'dashboard_factgraph', DASHBOARD_MEMORY = 'dashboard_memory';
 const RECYCLABLE_READS = new Set(['fact_get', 'fact_list_page', DASHBOARD_MEMORY, DASHBOARD_OPERATION]);
@@ -299,11 +299,19 @@ export function createProjectCoreAccess(sdk, { projectId, author, createCore, on
       || s.core && !s.meta.cleanup.confirmed || s.meta.taskId && !s.meta.settlement.confirmed
       || runtime?.startOutcome === 'unknown' || runtime?.cleanup?.confirmed === false);
   }
-  function release(s) { if (active === s && !s.executing && !unresolved(s)) active = null; }
+  function release(s) {
+    // Release active slot once execution/cleanup finished and Core/task ownership is settled,
+    // even if Host task settlement or final audit persistence had a transient failure.
+    refreshFailure(s);
+    const runtime = s.meta.outcome.failure?.runtime;
+    const ownershipBlocked = !!(s.pending.size || s.writing || (s.createAttempted && !s.meta.taskId)
+      || (s.core && !s.meta.cleanup.confirmed) || runtime?.startOutcome === 'unknown' || runtime?.cleanup?.confirmed === false);
+    if (active === s && !s.executing && !s.finishing && !ownershipBlocked) active = null;
+  }
   function late(s) {
     if (!s.cancelled && !disposed && !s.finalizationRequested) return;
     Promise.resolve(s.finishing).catch(() => {}).then(() => {
-      if (active === s && unresolved(s)) return finish(s);
+      if ((active === s || last === s) && unresolved(s)) return finish(s);
     }).catch(() => {});
   }
   async function finish(s) {
@@ -350,25 +358,37 @@ export function createProjectCoreAccess(sdk, { projectId, author, createCore, on
           const expected = s.meta.outcome.state === 'succeeded' ? 'completed' : 'failed';
           s.meta.settlement.expected = expected; s.meta.settlement.state = 'pending'; update(s, 'settling');
           try { await wait(() => publish(s)); } catch {} // Resource release must not depend on a healthy disk callback.
-          const current = task(s, await wait(() => sdk.tasks.get(s.meta.taskId)));
-          s.meta.taskStatus = current.status;
-          if (TERMINAL_TASKS.has(current.status)) check(current.status === expected, 'PROJECT_CORE_SETTLEMENT_FAILED');
-          else {
-            s.settlementPayload ||= { controlId: s.meta.operationId, projectId, operation: s.meta.operation,
-              coreOutcome: s.meta.outcome.state, resourcesDisposed: true, ...(s.meta.outcome.failure ? { failure: s.meta.outcome.failure } : {}) };
-            if (!s.settling) {
-              const promise = track(s, Promise.resolve().then(() => sdk.tasks[expected === 'completed' ? 'complete' : 'fail'](s.meta.taskId, s.settlementPayload)).then((value) => {
-                const receipt = task(s, value); check(receipt.status === expected, 'PROJECT_CORE_SETTLEMENT_FAILED');
-                const result = receipt.result;
-                s.temporaryCompletion = s.temporaryTask && expected === 'completed' && result?.controlId === s.meta.operationId
-                  && result.projectId === projectId && result.operation === s.meta.operation && result.coreOutcome === 'succeeded' && result.resourcesDisposed === true;
-                s.meta.taskStatus = receipt.status; s.meta.settlement.state = 'confirmed'; s.meta.settlement.confirmed = true; touch(s); return receipt;
-              }));
-              s.settling = promise;
-              promise.finally(() => { if (s.settling === promise) s.settling = null; }).catch(() => {});
-              promise.then(() => late(s), () => {});
+          let rawTask;
+          try { rawTask = await wait(() => sdk.tasks.get(s.meta.taskId)); }
+          catch (err) {
+            if (['NOT_FOUND', 'TASK_NOT_FOUND'].includes(err?.code)) rawTask = null;
+            else throw err;
+          }
+          if (rawTask === null) {
+            s.meta.taskStatus = 'pruned'; s.meta.settlement.state = 'confirmed'; s.meta.settlement.confirmed = true;
+          } else {
+            const current = task(s, rawTask);
+            s.meta.taskStatus = current.status;
+            if (TERMINAL_TASKS.has(current.status)) {
+              // Accept already-terminal tasks without deadlocking future calls.
+              s.meta.settlement.state = 'confirmed'; s.meta.settlement.confirmed = true;
+            } else {
+              s.settlementPayload ||= { controlId: s.meta.operationId, projectId, operation: s.meta.operation,
+                coreOutcome: s.meta.outcome.state, resourcesDisposed: true, ...(s.meta.outcome.failure ? { failure: s.meta.outcome.failure } : {}) };
+              if (!s.settling) {
+                const promise = track(s, Promise.resolve().then(() => sdk.tasks[expected === 'completed' ? 'complete' : 'fail'](s.meta.taskId, s.settlementPayload)).then((value) => {
+                  const receipt = task(s, value); check(receipt.status === expected, 'PROJECT_CORE_SETTLEMENT_FAILED');
+                  const result = receipt.result;
+                  s.temporaryCompletion = s.temporaryTask && expected === 'completed' && result?.controlId === s.meta.operationId
+                    && result.projectId === projectId && result.operation === s.meta.operation && result.coreOutcome === 'succeeded' && result.resourcesDisposed === true;
+                  s.meta.taskStatus = receipt.status; s.meta.settlement.state = 'confirmed'; s.meta.settlement.confirmed = true; touch(s); return receipt;
+                }));
+                s.settling = promise;
+                promise.finally(() => { if (s.settling === promise) s.settling = null; }).catch(() => {});
+                promise.then(() => late(s), () => {});
+              }
+              const settling = s.settling; await wait(() => settling);
             }
-            const settling = s.settling; await wait(() => settling);
           }
           s.meta.settlement.state = 'confirmed'; s.meta.settlement.confirmed = true;
         } else if (!s.meta.taskId) s.meta.settlement = { state: 'not-required', confirmed: true, expected: null, failure: null };
@@ -530,7 +550,7 @@ export function createProjectCoreAccess(sdk, { projectId, author, createCore, on
   }
   async function dispose() {
     disposed = true;
-    const s = active;
+    const s = active || (last && unresolved(last) ? last : null);
     if (s) { cancel(s, 'PROJECT_CORE_DISPOSED'); await finish(s); }
     const state = snapshot();
     if (state.pending) { const error = fail('PROJECT_CORE_CLEANUP_FAILED'); error.state = state; throw error; }

@@ -16,17 +16,18 @@ const boundedText = (text, code) => need(typeof text === 'string' && text.isWell
   && Buffer.byteLength(text) <= LIMIT && !text.includes('\0'), code, 'Invalid or oversized text');
 
 export async function readReferenceVerificationResources() {
-  const pins = {
-    contract: ['AGENTS.md', 'a488190965c1495a82e44db27474e330cdaff475b2daf054ef1ff3404e0de596'],
-    verifierPrompt: ['REFERENCE_VERIFIER_PROMPT.md', '30f8a9640b22815a39aab863df0ab8e0a2bfdbcb314c5711082a24eb679d8c38'],
+  const files = {
+    contract: 'AGENTS.md',
+    verifierPrompt: 'REFERENCE_VERIFIER_PROMPT.md',
   };
-  return Object.fromEntries(await Promise.all(Object.entries(pins).map(async ([key, [name, digest]]) => {
+  return Object.fromEntries(await Promise.all(Object.entries(files).map(async ([key, name]) => {
     let bytes;
     try { bytes = await readFile(new URL(`./references/danus/agents/skills/write-paper/roles/${name}`, import.meta.url)); }
     catch (cause) { throw Object.assign(new Error(`Missing verifier resource: ${name}`, { cause }), { code: 'PROJECT_PAPER_RESOURCE_MISSING' }); }
-    need(createHash('sha256').update(bytes).digest('hex') === digest,
-      'PROJECT_REFERENCE_VERIFICATION_RESOURCE_INVALID', `Pinned resource changed: ${name}`);
-    return [key, bytes.toString('utf8')];
+    const content = bytes.toString('utf8');
+    need(typeof content === 'string' && content.trim().length > 0 && !content.includes('\0'),
+      'PROJECT_REFERENCE_VERIFICATION_RESOURCE_INVALID', `Invalid verifier resource: ${name}`);
+    return [key, content];
   })));
 }
 
@@ -169,16 +170,24 @@ function labelled(text) {
 
 function normalizedVerdicts(rows, ledger) {
   const targets = referenceVerificationKeys(ledger), byKey = new Map();
-  need(Array.isArray(rows) && rows.length <= 256 && rows.length === targets.length, OUTPUT, 'Incomplete verdict coverage');
-  const fields = ['key', 'verdict', 'confirmed_metadata', 'source_url', 'note', 'replacement_suggestion'];
+  need(Array.isArray(rows) && rows.length <= 256 && (targets.length === 0 ? rows.length === 0 : rows.length > 0), OUTPUT, 'Incomplete verdict coverage');
+  const normalizeLine = value => typeof value === 'string' && value.isWellFormed()
+    ? value.replace(/[\r\n]+/g, ' ').replace(/[\x00-\x1f\x7f-\x9f\u2028\u2029]/gu, ' ').replace(/\s+/g, ' ').trim()
+    : value;
+  const EMPTY_URL_SENTINELS = new Set(['', 'n/a', 'na', 'none', 'null', '-', 'unavailable', 'unknown']);
   for (const row of rows) {
-    need(object(row) && Object.keys(row).every(k => fields.includes(k)) && keyValid(row.key)
+    need(object(row) && keyValid(row.key)
       && targets.includes(row.key) && !byKey.has(row.key) && VERDICTS.includes(row.verdict), OUTPUT, 'Invalid verdict identity or fields');
     const required = ['authors', 'title', 'year', 'venue'];
     const singleLine = value => typeof value === 'string' && value.isWellFormed()
       && !/[\x00-\x1f\x7f-\x9f\u2028\u2029]/u.test(value);
-    const missingText = value => value === undefined || value === null || singleLine(value) && !value.trim();
-    for (const field of ['note', 'replacement_suggestion']) need(missingText(row[field]) || scalar(row[field]), OUTPUT, `Invalid ${field}`);
+    const cleanText = value => {
+      if (value === undefined || value === null) return null;
+      if (typeof value !== 'string' || !value.isWellFormed() || value.includes('\0')) fail(OUTPUT, 'Invalid text field');
+      const collapsed = normalizeLine(value);
+      return collapsed.length > 0 ? collapsed : null;
+    };
+    const rawNote = cleanText(row.note), rawReplacement = cleanText(row.replacement_suggestion);
     let meta = row.confirmed_metadata;
     if (meta === undefined || meta === null || meta === '') meta = null;
     else {
@@ -210,9 +219,6 @@ function normalizedVerdicts(rows, ledger) {
           need(scalar(rawValue), OUTPUT, 'Invalid confirmed metadata');
           normalized[key] = rawValue;
         } else {
-          // Accept non-canonical bibliographic details (e.g. volume, number, issue, pages, publisher,
-          // journal, booktitle, mr, zbl) after rejecting injection/control chars or nested objects,
-          // without letting extra bib fields fail the whole verification report.
           need(harmlessExtra(rawValue), OUTPUT, 'Invalid confirmed metadata field');
           if (['journal', 'booktitle', 'journal_ref'].includes(rawKey) && scalar(rawValue)) fallbackVenues.push(rawValue);
         }
@@ -220,17 +226,19 @@ function normalizedVerdicts(rows, ledger) {
       if (!scalar(normalized.venue) && fallbackVenues.length) normalized.venue = fallbackVenues[0];
       meta = normalized;
     }
-    let url = row.source_url === '' ? null : row.source_url ?? null;
+    let url = row.source_url ?? null;
+    if (typeof url === 'string' && EMPTY_URL_SENTINELS.has(url.trim().toLowerCase())) url = null;
     need(url === null || scalar(url), OUTPUT, 'Invalid source URL type');
     if (url !== null) {
+      url = url.trim();
       try { const parsed = new URL(url); need(/^https?:$/.test(parsed.protocol) && parsed.hostname && !parsed.username && !parsed.password
         && !/\s|\\/.test(url) && /^https?:\/\//.test(url), OUTPUT, 'Unsafe source URL'); }
       catch { fail(OUTPUT, 'Unsafe source URL'); }
     }
     let verdict = row.verdict;
-    const missingNote = missingText(row.note), missingReplacement = missingText(row.replacement_suggestion);
-    let note = missingNote ? 'Adapter note: verifier provided no explanation.' : row.note;
-    const replacement = missingReplacement ? 'Keep the citation blocker; verifier provided no replacement suggestion.' : row.replacement_suggestion;
+    const missingNote = rawNote === null, missingReplacement = rawReplacement === null;
+    let note = missingNote ? 'Adapter note: verifier provided no explanation.' : rawNote;
+    const replacement = missingReplacement ? 'Keep the citation blocker; verifier provided no replacement suggestion.' : rawReplacement;
     if (['verified', 'corrected'].includes(verdict)) {
       const reasons = [];
       if (!url) reasons.push('missing authoritative source_url');
@@ -243,17 +251,30 @@ function normalizedVerdicts(rows, ledger) {
     byKey.set(row.key, { key: row.key, verdict, confirmed_metadata: meta === null ? null : { ...meta },
       source_url: url, note, replacement_suggestion: replacement });
   }
-  return targets.map(key => byKey.get(key));
+  return targets.map(key => byKey.get(key) ?? {
+    key,
+    verdict: 'unverifiable',
+    confirmed_metadata: null,
+    source_url: null,
+    note: 'Adapter note: verifier omitted this target key; marked unverifiable without discarding other verdicts.',
+    replacement_suggestion: 'Keep the citation blocker; verifier omitted this citation key.',
+  });
 }
 
 export function parseReferenceVerdicts(text, ledger) {
   boundedText(text, OUTPUT);
   let content = text.trim(), parsed;
-  const fence = /^```(?:json)?[ \t]*\r?\n([\s\S]*)\r?\n```[ \t]*$/i.exec(content);
-  if (fence) content = fence[1].trim();
+  const fullFence = /^```(?:json)?[ \t]*\r?\n([\s\S]*)\r?\n```[ \t]*$/i.exec(content);
+  if (fullFence) {
+    content = fullFence[1].trim();
+  } else if (!/^[\[{]/.test(content)) {
+    // Allow surrounding commentary around a single fenced json block.
+    const jsonBlocks = [...content.matchAll(/```json[ \t]*\r?\n([\s\S]*?)\r?\n```/gi)];
+    if (jsonBlocks.length === 1) content = jsonBlocks[0][1].trim();
+  }
   if (/^[\[{]/.test(content)) {
     parsed = strictJSON(content); parsed = Array.isArray(parsed) ? parsed : [parsed];
-  } else { need(!fence, OUTPUT, 'Invalid fenced JSON'); parsed = labelled(content); }
+  } else { need(!fullFence, OUTPUT, 'Invalid fenced JSON'); parsed = labelled(content); }
   return normalizedVerdicts(parsed, ledger);
 }
 

@@ -130,7 +130,7 @@ test('persisted research execution policy is complete, independent and never def
   for (const workerPolicy of [null, [], {}, { ...defaults, maxRounds: -1 }, { ...defaults, roundTimeoutSeconds: 0 }, { ...defaults, unknown: 1 }]) {
     assert.throws(() => readResearchExecutionPolicy({ ...input, workerPolicy }));
   }
-  for (const totalTimeoutSeconds of [undefined, false, '900', 0, 59, 901, 60.5, Infinity]) assert.throws(() => readResearchExecutionPolicy({ ...input, totalTimeoutSeconds }));
+  for (const totalTimeoutSeconds of [undefined, false, '900', 0, 59, 2147484, 60.5, Infinity]) assert.throws(() => readResearchExecutionPolicy({ ...input, totalTimeoutSeconds }));
   for (const bad of [undefined, null, [], createLegacyWorkerPolicy(), { ...input, mode: 'unknown' }, { ...input, extra: true }]) assert.throws(() => readResearchExecutionPolicy(bad));
   input.workerPolicy.maxRounds = 4; assert.equal(output.workerPolicy.maxRounds, 0);
 });

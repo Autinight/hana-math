@@ -12,7 +12,7 @@ import { acceptedSetupRecoveryMain, assertOriginalSetupFailure, verifyPristineSe
 import { createMainControlService } from './main-control-service.mjs';
 import { readResearchSessionInfo } from './research-session-info.mjs';
 import { submissionProjection } from './submission-diagnostics.mjs';
-import { normalizeResearchWorkerPolicy, RESEARCH_WORKER_POLICY_DEFAULTS } from './worker-policy.mjs';
+import { MAX_TIMER_SECONDS, normalizeResearchWorkerPolicy, RESEARCH_WORKER_POLICY_DEFAULTS } from './worker-policy.mjs';
 import { NATIVE_LITERATURE_GUIDANCE } from './native-literature.mjs';
 import { nativeExplorationGuidance } from './native-exploration.mjs';
 import { verificationReadBudget } from './verification-read-audit.mjs';
@@ -48,7 +48,7 @@ const OPERATOR_PATH = 'research/operator-profile.json';
 const OPERATOR_SHARE = 'Save only your own answers you explicitly agree to share across authorized conversations in this local App and with Main and Worker in future projects. An explicit operatorProfile overrides the saved answers for that project. Existing projects are not changed. Do not include secrets or transcripts.';
 const APP = 'hana-math', BASE = 'research/projects', HANDLER = 'math-project-setup', WORKER = PROJECT_WORKER_IDS[0];
 const TASK_ID = /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,255}$/;
-const CORE_QUEUE_LIMIT = 16, CORE_QUEUE_WAIT_MS = 10000;
+const CORE_QUEUE_LIMIT = 16, PROJECT_CORE_QUEUE_WAIT_MS = 60000, PROJECT_CONTROL_MS = 30000;
 const CORE_MUTATIONS = new Set(['gm_add', 'fact_revoke']);
 // These bridge errors occur before run allocation; post-admission failures carry runId.
 const START_REJECTIONS = new Set(['WORKER_BUSY', 'RUN_BUSY', 'CONFIGURATION_BUSY', 'RECOVERY_BLOCKED', 'LEGACY_PROJECT_FORBIDDEN', 'DEPENDENCY_MISSING']);
@@ -104,9 +104,9 @@ function workerPolicyPrompt(meta) {
   return `Research worker policy: maxRounds=${policy.maxRounds} (${policy.maxRounds === 0 ? 'unlimited mathematical rounds' : 'maximum mathematical rounds'}), roundTimeoutSeconds=${policy.roundTimeoutSeconds} per mathematical round, roundDelaySeconds=${policy.roundDelaySeconds}, maxConsecutiveFailures=${policy.maxConsecutiveFailures} (${policy.maxConsecutiveFailures === 0 ? 'failure cutoff disabled' : 'consecutive-failure cutoff'}). Omitting start.timeoutSeconds sets no total run time cap; an explicit 60-900 seconds caps the whole run, not each round. math_project stop requests a stop at the mathematical round boundary; force=true requests immediate termination.`;
 }
 function invocation(ctx) { check(typeof ctx?.callToken === 'string' && ctx.callToken && typeof ctx.sessionPath === 'string' && ctx.sessionPath, 'CALLER_UNBOUND'); }
-function bounded(promise) {
+function boundedFor(promise, ms) {
   let timer;
-  return Promise.race([promise, new Promise((_, reject) => { timer = setTimeout(() => reject(failure('PROJECT_CONTROL_TIMEOUT')), 10000); })]).finally(() => clearTimeout(timer));
+  return Promise.race([promise, new Promise((_, reject) => { timer = setTimeout(() => reject(failure('PROJECT_CONTROL_TIMEOUT')), ms); })]).finally(() => clearTimeout(timer));
 }
 function mathematicalUnsettled(record) {
   return CORE_MUTATIONS.has(record.operation) && (record.mathematicalUnsettled === true
@@ -125,10 +125,13 @@ function jobUnsettled(value) {
     || value.finalizing !== false || value.coreTaskCreatePending !== false || value.coreTaskSettlementPending !== false || value.recoveryUnsettled === true;
 }
 
-export async function createProjectService(sdk, { contexts, profiles, research, createCore, literature, createMainSession = createProjectMainSession, summaryWriter, texCompiler = null, deferHistoricalWork = false } = {}) {
+export async function createProjectService(sdk, { contexts, profiles, research, createCore, literature, createMainSession = createProjectMainSession, summaryWriter, texCompiler = null, deferHistoricalWork = false, timeouts = {} } = {}) {
   check(contexts?.prepare && contexts?.prepareProjectWorkspace && contexts?.assignWorkerTask && profiles && research?.startWorkerRun
     && research?.projectWorkerStatus && research?.stopProjectWorker && typeof createCore === 'function' && literature?.search
     && typeof createMainSession === 'function', 'PROJECT_DEPENDENCY_MISSING');
+  const positiveMs = (value, fallback) => Number.isSafeInteger(value) && value > 0 ? value : fallback;
+  const CONTROL_MS = positiveMs(timeouts.controlMs, PROJECT_CONTROL_MS), CORE_QUEUE_WAIT_MS = positiveMs(timeouts.coreQueueWaitMs, PROJECT_CORE_QUEUE_WAIT_MS);
+  const bounded = (promise, ms = CONTROL_MS) => boundedFor(promise, ms);
   const { dataDir } = sdk;
   const store = createContextStore(dataDir), projects = new Map(), damaged = new Set();
   let closing = false, disposed = false, disposal, disposeComplete = false, disposeScopeObservation = false;
@@ -188,6 +191,7 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
         await store.writeGuarded(location(p), state, { guard, recheck });
         p.meta.workspaceFollow = followUpdate;
       } else await store.write(location(p), state, true);
+      p.persistenceFailed = false;
     });
     p.writes = writing; writing.catch(() => { if (!admissionRefused) p.persistenceFailed = true; }); return writing;
   }
@@ -205,19 +209,25 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
     const prior = p.scheduleCleanups.get(scheduleId);
     if (prior) return prior.promise;
     const cleanup = { removed: false, promise: null };
-    // Register synchronously before any SDK call/await. Failure is shared too:
-    // Host deletion is not idempotent, and APP_HOST_ERROR is not success proof.
     p.scheduleCleanups.set(scheduleId, cleanup);
+    const isScheduleMissing = error => ['NOT_FOUND', 'SCHEDULE_NOT_FOUND'].includes(error?.code);
     cleanup.promise = track(p, Promise.resolve().then(async () => {
       p.meta.scheduleId = scheduleId;
       p.meta.scheduleCleanup = { state: 'pending', error: null, removed: false }; await save(p);
-      const receipt = await sdk.tasks.unschedule(scheduleId);
+      let receipt;
+      try { receipt = await sdk.tasks.unschedule(scheduleId); }
+      catch (error) {
+        if (!isScheduleMissing(error)) throw error;
+        receipt = { ok: true, alreadyRemoved: true };
+      }
+      if (!receipt?.ok && isScheduleMissing(receipt?.error)) receipt = { ok: true, alreadyRemoved: true };
       check(receipt?.ok === true && !receipt.error, 'PROJECT_SCHEDULE_UNCONFIRMED');
       cleanup.removed = true;
       if (p.meta.scheduleId === scheduleId) p.meta.scheduleId = null;
       p.meta.scheduleCleanup = { state: 'confirmed', error: null, removed: true }; await save(p);
       return receipt;
     }).catch(async error => {
+      if (p.scheduleCleanups.get(scheduleId) === cleanup) p.scheduleCleanups.delete(scheduleId);
       p.meta.scheduleCleanup = { state: 'failed', error: code(error), removed: cleanup.removed };
       await save(p).catch(() => {}); throw error;
     }));
@@ -229,7 +239,7 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
     check(!p.persistenceFailed, 'PROJECT_PERSISTENCE_FAILED');
   }
   function ready(p, publication = false) { live(p, publication); check(p.meta.state === 'ready' && p.meta.main?.state === 'ready' && p.meta.main.identityConfirmed === true, 'PROJECT_NOT_READY'); }
-  function coreGate(p) { check(!p.detailsDeferred && !p.coreBlocked && ![...p.records.values()].some(coreUnsettled) && !p.core?.snapshot().pending, 'PROJECT_CORE_UNSETTLED'); }
+  function coreGate(p) { check(!p.detailsDeferred && !p.coreBlocked && ![...p.records.values()].some(mathematicalUnsettled) && !p.core?.snapshot().pending, 'PROJECT_CORE_UNSETTLED'); }
   function get(id) { contextId(id); check(!damaged.has(id), 'PROJECT_RECORD_INVALID'); const p = projects.get(id); check(p, 'PROJECT_NOT_FOUND'); return p; }
   function assignmentProjection(value) {
     const unavailable = history => ({ available: false, history, coverage: history, recordingComplete: false });
@@ -279,12 +289,14 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
   async function ownSessions() {
     const result = await bounded(sdk.sessions.list({ scope: 'own', lifecycle: 'all', ownerPluginId: APP }));
     const identity = value => typeof value === 'string' && value.length > 0 && value.length <= 4096 && !/[\x00-\x1f]/.test(value);
-    check(object(result) && result.ok !== false && !result.error && Array.isArray(result.sessions)
-      && result.sessions.every(row => object(row) && row.ownerPluginId === APP && (row.sessionId === null || identity(row.sessionId)) && identity(row.path)
-        && ['active', 'archived'].includes(row.lifecycle) && ['public', 'plugin_private'].includes(row.visibility))
-      && new Set(result.sessions.filter(row => row.sessionId !== null).map(row => row.sessionId)).size === result.sessions.filter(row => row.sessionId !== null).length
-      && new Set(result.sessions.map(row => row.path)).size === result.sessions.length, 'PROJECT_SESSION_LIST_INVALID');
-    return result.sessions;
+    check(object(result) && result.ok !== false && !result.error && Array.isArray(result.sessions), 'PROJECT_SESSION_LIST_INVALID');
+    // Filter out unrelated malformed rows instead of letting one bad session break all projects.
+    const valid = result.sessions.filter(row => object(row) && row.ownerPluginId === APP
+      && (row.sessionId === null || identity(row.sessionId)) && identity(row.path)
+      && ['active', 'archived'].includes(row.lifecycle) && ['public', 'plugin_private'].includes(row.visibility));
+    check(new Set(valid.filter(row => row.sessionId !== null).map(row => row.sessionId)).size === valid.filter(row => row.sessionId !== null).length
+      && new Set(valid.map(row => row.path)).size === valid.length, 'PROJECT_SESSION_LIST_INVALID');
+    return valid;
   }
   function orderedOperator(action) {
     const next = (operatorQueues.get(dataDir) ?? Promise.resolve()).catch(() => {}).then(() => {
@@ -803,7 +815,10 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
         return { assigned: true, projectId: p.meta.projectId, workerId, sha256, dispatch: explicit ? copy(dispatch) : null,
           lastKnownRun: worker.lastRun ? { runId: worker.lastRun, observed: 'project-status-cache', selection: copy(worker.status?.selections?.worker ?? null) } : null };
       } catch (error) {
-        if (priorHistory) p.meta.assignmentHistory = priorHistory; else delete p.meta.assignmentHistory;
+        if (priorHistory) {
+          p.meta.assignmentHistory = copy(priorHistory);
+          if (error !== admissionError) p.meta.assignmentHistory.recordingComplete = false;
+        } else delete p.meta.assignmentHistory;
         if (error === admissionError) worker.assignment = priorAssignment;
         else { worker.assignment.state = 'unknown'; worker.assignment.error = code(error); delete worker.assignment.displayTitle; }
         await save(p).catch(() => {}); throw error;
@@ -828,7 +843,7 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
   }
   async function start(args, ctx) {
     fields(args, ['projectId', 'workerId', 'timeoutSeconds', 'model', 'thinkingLevel'], ['projectId']); workerOf(args);
-    if (args.timeoutSeconds !== undefined) check(Number.isInteger(args.timeoutSeconds) && args.timeoutSeconds >= 60 && args.timeoutSeconds <= 900, 'INVALID_TIMEOUT');
+    if (args.timeoutSeconds !== undefined) check(Number.isInteger(args.timeoutSeconds) && args.timeoutSeconds >= 60 && args.timeoutSeconds <= MAX_TIMER_SECONDS, 'INVALID_TIMEOUT');
     const p = get(args.projectId); await authorize(p, ctx, true); live(p); const worker = workerFor(p, args);
     if (deferHistoricalWork) { await goals.prepareProject(p.meta.projectId); live(p); }
     const ticket = goals.admit(p.meta.projectId); let admissionError;
@@ -1349,7 +1364,7 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
         && keys.every(key => main?.[key] === identity[key]), 'PROJECT_MAIN_DENIED');
       check(memory() === before && writes[0] === p.writes && writes[1] === p.coreWrites && writes[2] === p.targetWrites, 'PROJECT_DOCTOR_CHANGED');
     };
-    guard(); await bounded(authorize(p, ctx, true, guard, { readOnly: true })); guard();
+    guard(); await bounded(authorize(p, ctx, false, guard, { readOnly: true })); guard();
     const own = (value, key) => value !== null && typeof value === 'object' ? Object.getOwnPropertyDescriptor(value, key)?.value : undefined;
     const flag = value => typeof value === 'boolean' ? value : 'unknown';
     const uint = value => Number.isSafeInteger(value) && value >= 0;
@@ -1483,7 +1498,7 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
     const result = { projectId, state: ['queued', 'ready', 'unconfirmed'].includes(p.meta.state) ? p.meta.state : 'unknown',
       error: projectError ? { code: projectError } : null, persistenceFailed: flag(p.persistenceFailed), project: projectView, core: coreView, goal, runs, issues, readiness,
       ready: all([projectClear, coreClear, workerClear, runsSettled, goalClear, issueHealth, ...readiness.map(item => item.value)]) };
-    await bounded(authorize(p, ctx, true, guard, { readOnly: true })); guard();
+    await bounded(authorize(p, ctx, false, guard, { readOnly: true })); guard();
     check(JSON.stringify(goals.diagnostic(projectId)) === goalBefore, 'PROJECT_DOCTOR_CHANGED');
     return result;
   }
@@ -2225,6 +2240,7 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
     try {
       let files; try { files = await store.list(location(p, 'core')); } catch (error) { if (error.code === 'ENOENT') files = []; else throw error; }
       for (const file of files) {
+        if (file.endsWith('.tmp') || file === '.DS_Store' || file.startsWith('._')) continue;
         check(file.endsWith('.json'), 'PROJECT_CORE_RECORD_INVALID'); const id = contextId(file.slice(0, -5));
         const record = await store.readJson(location(p, `core/${id}.json`));
         check(record?.operationId === id && record.projectId === projectId && record.author === meta.main?.agentId && record.role === 'main'
@@ -2457,6 +2473,7 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
     },
     verifyCompletion: async (ctx, { projectId, factIds }) => {
       const p = await boundMain(ctx); check(p.meta.projectId === projectId, 'PROJECT_MAIN_DENIED');
+      // Core access is serialized per project; Main control gives this check its own 60s budget.
       for (const factId of factIds) await result({ projectId, factId }, ctx);
       return { verified: true, projectId, factIds: [...factIds] };
     },
@@ -2855,7 +2872,16 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
     const cacheKey = json([creator?.sessionId, creator?.sessionPath, main?.sessionId, main?.agentId, taskId, getFollowStamp(p)]);
     if (allowCache) {
       const cached = ownerVerificationCache.get(p);
-      if (cached && cached.key === cacheKey && Date.now() - cached.at < OWNER_VERIFY_TTL_MS) return;
+      if (cached && cached.key === cacheKey && Date.now() - cached.at < OWNER_VERIFY_TTL_MS) {
+        if (p.meta.setupRecovery) {
+          const original = originalDashboardRecoveryMain(p);
+          check(original, 'PROJECT_DASHBOARD_FOLLOW_UNAVAILABLE');
+          const fence = await bounded(store.readJson(location(p, 'setup-recovery.once'))).catch(() => null); guard();
+          check(originalDashboardRecoveryMain(p) === original && isDeepStrictEqual(fence, { projectId: p.meta.projectId, taskId, sessionId: original.sessionId }),
+            'PROJECT_DASHBOARD_FOLLOW_UNAVAILABLE');
+        }
+        return;
+      }
     }
     await verifyDashboardSetupTask(p, guard);
     check(!(await ownSessions()).some(s => s.sessionId === creator.sessionId || s.path === creator.sessionPath), 'PROJECT_OWNER_DENIED'); guard();

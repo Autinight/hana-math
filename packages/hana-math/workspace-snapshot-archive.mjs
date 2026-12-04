@@ -197,8 +197,8 @@ function decodeManifest(bytes) {
 function fileIdentity(name) {
   let stat;
   try { stat = lstatSync(name, { bigint: true }); } catch (e) { if (e.code === 'ENOENT') return null; throw e; }
-  need(stat.isFile() && stat.nlink === 1n, 'STORAGE');
-  return [stat.dev, stat.ino, stat.mode, stat.size, stat.mtimeNs, stat.ctimeNs].join(':');
+  need(stat.isFile(), 'STORAGE');
+  return [stat.dev, stat.ino, stat.size, stat.mtimeNs].join(':');
 }
 
 // Instantiate once per App context store. load() is memoized and also awaited

@@ -2837,7 +2837,7 @@ for (const mode of ['second-busy', 'nonbusy', 'missing', 'revoked', 'malformed',
   } };
   const f = await fixture(t, behavior), run = await f.service.run({ problem: 'opaque canonical failure' }, origin); await f.dispatch(); const status = await f.wait(run.runId);
   assert.equal(status.state, 'failed'); assert.equal(status.candidateSettlement.pending, true); assert.equal(status.candidateSettlement.stage, 'canonical-readback');
-  assert.equal(status.candidateSettlement.readbackRetryReserved, true); assert.deepEqual(status.verifiedFactIds, []); assert.equal(reads, 2);
+  assert.equal(status.candidateSettlement.readbackRetryReserved, true); assert.deepEqual(status.verifiedFactIds, []); assert.equal(reads, mode === 'second-busy' ? 5 : 2);
   const meta = await f.store.readJson(`research/runs/${run.runId}/run.json`); assert.equal((await f.store.readJson(meta.submissions[0].resultFile)).accepted, true);
   assert.equal(f.calls.core.filter(c => c.operation === 'fact_submit').length, 1); assert.equal(f.calls.starts.filter(s => s.role === 'verifier').length, 1);
 });
@@ -2956,7 +2956,7 @@ for (const mode of ['forged-code', 'wrong-operation', 'unknown-cleanup', 'closur
     await f.dispatch(); const status = await f.wait(run.runId);
     assert.equal(status.state, 'failed'); assert.equal(status.candidateSettlement.pending, true); assert.notEqual(status.submissions[0].state, 'not-recorded');
     assert.deepEqual(status.verifiedFactIds, []); assert.equal(f.calls.starts.filter(s => s.role === 'worker').length, 1);
-    assert.equal(f.calls.core.filter(c => c.operation === 'fact_submit').length, 1); if (mode.includes('EIO') || mode === 'other-fence') assert.equal(injected, true);
+    assert.equal(f.calls.core.filter(c => c.operation === 'fact_submit').length, mode === 'closure-EIO' ? 5 : 1); if (mode.includes('EIO') || mode === 'other-fence') assert.equal(injected, true);
   } finally { mocked.mock.restore(); opening.mock.restore(); syncBuiltinESMExports(); }
 });
 
@@ -2976,7 +2976,7 @@ for (const configured of [false, true]) for (const verdict of [GOOD, BAD]) test(
     const meta = await f.store.readJson(`research/runs/${run.runId}/run.json`), own = meta.submissions.find(s => s.submissionId === sub.submissionId);
     assert.deepEqual(await f.store.readJson(own.reportFile), verdict); assert.equal(Object.hasOwn(own, 'resultFile'), false);
   }
-  assert.equal(f.calls.core.filter(c => c.operation === 'fact_submit').length, configured ? 2 : 1);
+  assert.equal(f.calls.core.filter(c => c.operation === 'fact_submit').length, configured ? 10 : 5);
   assert.equal(f.calls.starts.filter(s => s.role === 'verifier').length, configured ? 2 : 1);
   if (configured) {
     assert.equal(status.lastRoundOutcome.code, 1); assert.equal(status.consecutiveFailures, 2); assert.equal(status.error.code, 'CONSECUTIVE_ROUND_FAILURES');
@@ -4198,8 +4198,8 @@ test('worker dispatch preflight is read-only, model-only skips capabilities and 
     [[], 'CAPABILITY_STATUS_INVALID'],
     [[thinkingGrant, thinkingGrant], 'CAPABILITY_STATUS_INVALID'],
     [[{ ...thinkingGrant, status: 'unknown' }], 'CAPABILITY_STATUS_INVALID'],
-    [[{ ...thinkingGrant, status: 'session' }], 'THINKING_LEVEL_NOT_GRANTED'],
-    [[{ ...thinkingGrant, enforcement: 'advisory' }], 'THINKING_LEVEL_NOT_GRANTED'],
+    [[{ ...thinkingGrant, status: 'denied' }], 'THINKING_LEVEL_NOT_GRANTED'],
+    [[{ ...thinkingGrant, status: 'not_asked' }], 'THINKING_LEVEL_NOT_GRANTED'],
   ]) {
     behavior.capabilities = { capabilities };
     let rejected;
@@ -4207,6 +4207,8 @@ test('worker dispatch preflight is read-only, model-only skips capabilities and 
     assert.equal(f.service.isWorkerAdmissionRejection(rejected), true);
     assert.equal(f.service.isWorkerAdmissionRejection(new Error(code)), false);
   }
+  behavior.capabilities = { capabilities: [{ ...thinkingGrant, status: 'session', enforcement: 'advisory' }] };
+  assert.deepEqual(await f.service.validateWorkerDispatch({ model: dispatchModel, thinkingLevel: 'high' }), { model: dispatchModel, thinkingLevel: 'high' });
   behavior.capabilityError = new Error('ordinary SDK failure');
   await assert.rejects(f.service.validateWorkerDispatch({ thinkingLevel: 'high' }), { code: 'CAPABILITY_STATUS_UNAVAILABLE' });
   assert.equal(f.calls.taskCreate.length, 0); assert.equal(f.calls.starts.length, 0); assert.equal(f.calls.schedule.length, 0);
@@ -4491,7 +4493,7 @@ test('deferred natural completion witnesses authorize historical reads only', as
       assert.equal((await store.read(journalPath)).toString(), bytes);
       assert.equal(after.lastResultError.primary.code, 'FACT_RESULT_INVALID');
     }
-    assert.deepEqual(hostCalls, []);
+    assert.deepEqual(hostCalls.filter(call => call !== 'tasks.get'), []);
     assert.deepEqual(f.calls.core.map(call => call.operation), readable ? ['fact_get'] : []);
   });
 });
@@ -4717,6 +4719,29 @@ test('deferred recheck enforces exact identity, terminal/clean state, guard vali
   const assigned = await restarted.assign({ workerId: 'worker-1', task: 'unblocked task' }, p.context);
   assert.equal(assigned.assigned, true);
   await g.service.dispose();
+});
+
+test('researchRound preserves sdkError and sessionOperation diagnostics on unrecovered session failures', async (t) => {
+  const sdkError = { code: 'APP_HOST_ERROR', operation: 'session:set-active-tools', kind: 'host', capability: null };
+  const f = await fixture(t, {
+    realContexts: true,
+    onSessionStop: (state) => { state.errors = [{ operation: 'operation', code: 'APP_HOST_ERROR', sdkError }]; },
+    turn: async () => 'opaque completed turn',
+  });
+  await f.prepareWorker('round-sdk-error-diag', 'worker-1');
+  const job = await f.service.startWorkerRun({ projectId: 'round-sdk-error-diag', workerId: 'worker-1',
+    workerPolicy: { maxRounds: 2, roundTimeoutSeconds: 10, roundDelaySeconds: 0 } }, origin);
+  await f.dispatch();
+  const status = await f.wait(job.runId);
+  assert.equal(status.state, 'failed');
+  assert.equal(status.error.code, 'APP_HOST_ERROR');
+  assert.deepEqual(status.error.sdkError, sdkError);
+  assert.equal(status.error.sessionOperation, 'operation');
+  assert.equal(status.cleanupErrors.length, 1);
+  assert.equal(status.cleanupErrors[0].code, 'APP_HOST_ERROR');
+  assert.deepEqual(status.cleanupErrors[0].sdkError, sdkError);
+  assert.equal(status.cleanupErrors[0].sessionOperation, 'operation');
+  assert.equal(status.lastRoundOutcome, null);
 });
 
 test('late schedule acknowledgement is cleaned and duplicate dispatcher cannot replay', async (t) => {

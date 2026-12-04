@@ -3,7 +3,7 @@ import { readFile } from 'node:fs/promises';
 import { createHash } from 'node:crypto';
 import { splitPaperOutput, paperLedger, paperFactBody } from './paper-source.mjs';
 import { referenceLedgerKeys } from './reference-verification.mjs';
-import { validOperatorNotes } from './paper-revision-input.mjs';
+import { validOperatorNotes, validCompileLog } from './paper-revision-input.mjs';
 
 const LIMIT = 2 * 1024 * 1024, MAX_EDITS = 128, CONTEXT_LIMIT = 8000;
 const PATCH = '%%%PATCH%%%', SUMMARY = '%%%REVISION_SUMMARY%%%';
@@ -18,20 +18,20 @@ function invalid(edit, reason) {
   throw Object.assign(new Error(PATCH_ERROR), { code: PATCH_ERROR, diagnostics: { edit, reason } });
 }
 
-/** Fixed original resources, read and byte-hash checked at each call. */
+/** Read bundled reviser resources at call time without pinning literal file hashes across upgrades. */
 export async function readPaperRevisionResources() {
-  const pins = {
-    contract: ['roles/AGENTS.md', 'a488190965c1495a82e44db27474e330cdaff475b2daf054ef1ff3404e0de596'],
-    reviserPrompt: ['roles/PAPER_REVISER_PROMPT.md', 'e59d137e32fba668592023fd6dfb81e138e047a2aeb40d0bf63a5150eb447a8c'],
-    style: ['style/STYLE_GUIDE.md', '9dfd559f95104d3297250584a86adfab40f5412d09abf718355b50cb8e485750'],
+  const files = {
+    contract: 'roles/AGENTS.md',
+    reviserPrompt: 'roles/PAPER_REVISER_PROMPT.md',
+    style: 'style/STYLE_GUIDE.md',
   };
-  return Object.fromEntries(await Promise.all(Object.entries(pins).map(async ([key, [file, digest]]) => {
+  return Object.fromEntries(await Promise.all(Object.entries(files).map(async ([key, file]) => {
     let bytes;
     try { bytes = await readFile(new URL(`./references/danus/agents/skills/write-paper/${file}`, import.meta.url)); }
     catch (cause) { throw Object.assign(new Error(`Missing revision resource: ${file}`, { cause }), { code: 'PROJECT_PAPER_RESOURCE_MISSING' }); }
-    need(createHash('sha256').update(bytes).digest('hex') === digest,
-      'PROJECT_PAPER_REVISION_RESOURCE_INVALID', `Pinned revision resource changed: ${file}`);
-    return [key, bytes.toString('utf8')];
+    const content = bytes.toString('utf8');
+    need(clean(content) && content.trim().length > 0, 'PROJECT_PAPER_REVISION_RESOURCE_INVALID', `Invalid revision resource: ${file}`);
+    return [key, content];
   })));
 }
 
@@ -187,7 +187,7 @@ export function buildPaperCompileFixRevisionPrompt(input) {
   const keys = ['mainTex', 'ledger', 'compileLog', 'resources'];
   need(object(input) && Object.keys(input).length === keys.length && keys.every(key => Object.hasOwn(input, key)), INPUT_ERROR, 'Unknown compile-fix revision input');
   const { mainTex, ledger, compileLog, resources } = input;
-  need(bounded(mainTex) && mainTex.length > 0 && bounded(ledger) && validOperatorNotes(compileLog), INPUT_ERROR, 'Invalid source, ledger or compile log');
+  need(bounded(mainTex) && mainTex.length > 0 && bounded(ledger) && validCompileLog(compileLog), INPUT_ERROR, 'Invalid source, ledger or compile log');
   const resourceKeys = ['contract', 'reviserPrompt', 'style'];
   need(object(resources) && Object.keys(resources).length === resourceKeys.length
     && resourceKeys.every(key => bounded(resources[key]) && resources[key].trim()), INPUT_ERROR, 'Original reviser resources required');
@@ -211,11 +211,23 @@ function lineAt(text, start) {
 const reserved = line => /^(?:<{7}|={7}|>{7}|%%%PATCH%%%|%%%REVISION_SUMMARY%%%|```)/.test(line);
 function parse(response) {
   let text = response;
+  // Allow optional leading/trailing prose around a fenced patch block or before %%%PATCH%%%.
   if (text.startsWith('```')) {
-    const open = /^```(?:tex|latex|patch|text)?\r?\n/.exec(text);
+    const open = /^```(?:tex|latex|patch|text|diff)?\r?\n/.exec(text);
     const close = /\r?\n```(?:\r?\n)?$/.exec(text);
     if (!open || !close || close.index < open[0].length) invalid(null, 'MALFORMED_FENCE');
     text = text.slice(open[0].length, close.index);
+  } else if (!text.startsWith(`${PATCH}\n`) && !text.startsWith(`${PATCH}\r\n`)) {
+    const fenced = /```(?:tex|latex|patch|text|diff)?\r?\n(%%%PATCH%%%\r?\n[\s\S]*?%%%REVISION_SUMMARY%%%[\s\S]*?)\r?\n```/.exec(text);
+    if (fenced) {
+      text = fenced[1];
+    } else {
+      const markerMatch = /(?:^|\r?\n)(%%%PATCH%%%\r?\n)/.exec(text);
+      if (markerMatch) {
+        const startIdx = markerMatch.index + (markerMatch[0].length - markerMatch[1].length);
+        text = text.slice(startIdx);
+      }
+    }
   }
   if (/^```/m.test(text)) invalid(null, 'MALFORMED_FENCE');
   const first = lineAt(text, 0);
@@ -290,15 +302,20 @@ export function reconcilePaperRevisionProvenance(parentJSON) {
     unresolvedLabels: labels, reason: 'document-edited-no-provenance-revalidation' };
 }
 
-// This is deliberately a small lexical allowlist, not a TeX interpreter. Unknown
-// macros/environments and expansion/lexical overrides make coverage incomplete.
-const LITERAL_COMMANDS = new Set(('documentclass title author date maketitle abstract thanks address email '
-  + 'section subsection subsubsection paragraph subparagraph label ref eqref pageref '
-  + 'text textbf textit textrm texttt textsf emph footnote marginpar item '
-  + 'centering caption hline newline linebreak noindent par smallskip medskip bigskip '
-  + 'quad qquad').split(' '));
-const LITERAL_ENVIRONMENTS = new Set(('document abstract itemize enumerate description '
-  + 'equation equation* align align* gather gather* displaymath math center quote quotation').split(' '));
+// Targeted lexical citation check: validates standard literal citation commands
+// against the ledger and flags only constructs that can hide or dynamically generate
+// citations, rather than flagging ordinary LaTeX math commands/environments.
+const SUPPORTED_CITE_COMMANDS = new Set([
+  'cite', 'citet', 'citep', 'citeauthor', 'citeyear', 'citealp', 'citealt',
+  'autocite', 'textcite', 'parencite', 'footcite', 'fullcite', 'nocite',
+]);
+const COVERAGE_LIMITING_COMMANDS = new Set([
+  'input', 'include', 'catcode', 'csname', 'verb', 'iffalse', 'DeclareCiteCommand',
+]);
+const MACRO_DEF_COMMANDS = new Set([
+  'def', 'edef', 'gdef', 'xdef', 'let', 'newcommand', 'renewcommand', 'providecommand',
+]);
+const VERBATIM_ENVIRONMENTS = new Set(['verbatim', 'verbatim*', 'lstlisting', 'minted']);
 const texWhitespace = value => value === ' ' || value === '\t' || value === '\r' || value === '\n';
 const hasUnsupportedWhitespace = value => [...value].some(char => /\s/u.test(char) && !texWhitespace(char));
 const trimTexWhitespace = value => value.replace(/^[ \t\r\n]+|[ \t\r\n]+$/g, '');
@@ -306,9 +323,8 @@ const trimTexWhitespace = value => value.replace(/^[ \t\r\n]+|[ \t\r\n]+$/g, '')
 /** NONEXPANDING syntax only, never source or mathematical verification.
  * Offsets are zero-based UTF-16 string offsets in the original tex. Comments
  * are masked at equal length; escaped percent signs remain control symbols.
- * Only literal \\cite, \\cite[locator] and their star variants are supported.
- * Unknown macros, packages/inputs, verbatim and catcode/definition constructs
- * are incomplete, even when all observed literal keys belong to the ledger.
+ * Ordinary math/document commands and environments do not degrade coverage;
+ * only constructs that can hide or redefine citations mark coverage incomplete.
  */
 export function checkPaperRevisionCitationKeys(tex, ledger) {
   sourceNeed(bounded(tex));
@@ -358,31 +374,36 @@ export function checkPaperRevisionCitationKeys(tex, ledger) {
     const offset = i++; controlWord.lastIndex = i;
     const match = controlWord.exec(text);
     if (!match) {
-      // Control symbols cannot be expanded here. Only ordinary escaped syntax
-      // and spacing are admitted; active/custom control symbols are incomplete.
-      if (i >= text.length || !/[\\%{}_$&# ,;:!]/.test(text[i]) && !texWhitespace(text[i])) issue('unsupported-control-symbol', offset, true);
+      // Allow standard TeX escaped punctuation, spacing, and accent control symbols.
+      if (i >= text.length || !/[\\%{}_$&# ,;:!\-^~'"`=.|<>]/.test(text[i]) && !texWhitespace(text[i])) issue('unsupported-control-symbol', offset, true);
       i++; continue;
     }
     const command = match[0]; i += command.length;
-    if (command === 'cite') {
+    if (SUPPORTED_CITE_COMMANDS.has(command)) {
       if (text[i] === '*') i++;
       if (i < text.length && /\s/u.test(text[i]) && !texWhitespace(text[i])) {
         issue('nonliteral-citation-command-spacing', offset, true); i++; continue;
       }
       i = skip(i);
-      if (text[i] === '[') {
+      // Support up to two optional locator brackets (e.g., \citep[see][p. 4]{key}).
+      let badLocator = false;
+      for (let loc = 0; loc < 2 && text[i] === '['; loc++) {
         const locator = group(i, '[', ']');
-        if (locator.unclosed) { issue('unterminated-citation-locator', offset, true); i = locator.end; continue; }
+        if (locator.unclosed) { issue('unterminated-citation-locator', offset, true); i = locator.end; badLocator = true; break; }
         if (locator.nested || locator.dynamic || hasUnsupportedWhitespace(locator.body)) issue('dynamic-or-nested-citation-locator', offset, true);
         i = skip(locator.end);
         if (i < text.length && /\s/u.test(text[i]) && !texWhitespace(text[i])) {
-          issue('nonliteral-citation-command-spacing', offset, true); i++; continue;
+          issue('nonliteral-citation-command-spacing', offset, true); i++; badLocator = true; break;
         }
       }
+      if (badLocator) continue;
       const argument = group(i, '{', '}');
       if (!argument) { issue('missing-citation-argument', offset); continue; }
       const start = i + 1; i = argument.end;
       if (argument.unclosed) { issue('unterminated-citation-argument', offset, true); continue; }
+      if (command === 'nocite' && trimTexWhitespace(argument.body) === '*') {
+        issue('unsupported-citation-command', offset, true); continue;
+      }
       if (argument.nested || argument.dynamic || /[#$&~^]/.test(argument.body)) {
         issue('dynamic-or-nested-citation-argument', offset, true); continue;
       }
@@ -401,12 +422,38 @@ export function checkPaperRevisionCitationKeys(tex, ledger) {
     } else if (/cite/i.test(command)) issue('unsupported-citation-command', offset, true);
     else if (command === 'begin' || command === 'end') {
       const environment = group(skip(i), '{', '}');
-      if (!environment || environment.unclosed || !LITERAL_ENVIRONMENTS.has(environment.body)) {
+      if (!environment || environment.unclosed || VERBATIM_ENVIRONMENTS.has(environment.body)) {
         issue('unsupported-environment', offset, true);
       }
       if (environment) i = environment.end;
-      // Skip only the environment-name group; continue scanning its body.
-    } else if (!LITERAL_COMMANDS.has(command)) issue('unsupported-command', offset, true);
+    } else if (COVERAGE_LIMITING_COMMANDS.has(command)) {
+      issue('unsupported-command', offset, true);
+    } else if (MACRO_DEF_COMMANDS.has(command)) {
+      // Inspect only the macro's own name and definition body, not subsequent text on the same line.
+      let pos = skip(i);
+      if (text[pos] === '*') pos = skip(pos + 1);
+      let defText = '';
+      if (['newcommand', 'renewcommand', 'providecommand'].includes(command)) {
+        const nameGroup = text[pos] === '{' ? group(pos, '{', '}') : null;
+        if (nameGroup) { defText += nameGroup.body; pos = skip(nameGroup.end); }
+        else if (text[pos] === '\\') { const m = /^\\[A-Za-z]+/.exec(text.slice(pos)); if (m) { defText += m[0]; pos = skip(pos + m[0].length); } }
+        while (text[pos] === '[') { const opt = group(pos, '[', ']'); if (!opt || opt.unclosed) break; pos = skip(opt.end); }
+        const bodyGroup = text[pos] === '{' ? group(pos, '{', '}') : null;
+        if (bodyGroup) defText += ' ' + bodyGroup.body;
+      } else {
+        const m = /^\\[A-Za-z]+/.exec(text.slice(pos));
+        if (m) { defText += m[0]; pos = skip(pos + m[0].length); }
+        const brace = text.indexOf('{', pos);
+        if (brace >= 0 && brace - pos < 64) {
+          const bodyGroup = group(brace, '{', '}');
+          if (bodyGroup) defText += ' ' + bodyGroup.body;
+        } else {
+          const m2 = /^=?[ \t]*\\[A-Za-z]+/.exec(text.slice(pos));
+          if (m2) defText += ' ' + m2[0];
+        }
+      }
+      if (/cite/i.test(defText)) issue('unsupported-command', offset, true);
+    }
   }
   return { scope: 'literal-key-membership-in-inherited-ledger',
     status: incomplete ? 'incomplete' : diagnostics.length ? 'flagged' : 'no-literal-key-issues',

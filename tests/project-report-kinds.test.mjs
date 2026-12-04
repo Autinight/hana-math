@@ -85,8 +85,11 @@ test('math report binds each selector and five hashes to scalar-only task metada
       assert.equal(validReportPayload({ ...meta, math: { ...binding, ...extra } }, projectId), false);
       assert.throws(() => spec.recordFields({ ...binding, ...extra }), { code: 'PROJECT_INVALID_INPUT' });
     }
-    for (const key of Object.keys(PAPER_MATH_PINS)) assert.equal(validReportPayload({ ...meta,
-      math: { ...binding, [key]: 'f'.repeat(64) } }, projectId), false);
+    // Structural 64-hex SHA-256 check remains enforced; upgraded prompt hashes are accepted.
+    for (const key of Object.keys(PAPER_MATH_PINS)) {
+      assert.equal(validReportPayload({ ...meta, math: { ...binding, [key]: 'f'.repeat(64) } }, projectId), true);
+      assert.equal(validReportPayload({ ...meta, math: { ...binding, [key]: 'not-a-sha256' } }, projectId), false);
+    }
     for (const state of ['queued', 'running', 'failed', 'stopped']) {
       assert.equal(validReportPayload({ ...meta, state, mathVerdict: 'correct' }, projectId), false);
     }

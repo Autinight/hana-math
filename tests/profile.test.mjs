@@ -156,7 +156,7 @@ test('explorer first creation durably binds a distinct owned memory-off instance
   assert.equal(f.profiles.get(e.agentId).memoryPolicy.enabled, false);
   assert.equal(Object.hasOwn(f.agents.get(e.agentId), 'memoryPolicy'), false);
   const bindAt = f.calls.findIndex(c => c[0] === 'storage.set' && c[1] === 'profile.role.explorer');
-  const reads = f.calls.slice(createAt, bindAt).filter(c => c[0] === 'agent:profile'); assert.equal(reads.length, 2);
+  const reads = f.calls.slice(createAt, bindAt).filter(c => c[0] === 'agent:profile'); assert.equal(reads.length, 1);
   for (const [, input] of reads) assert.deepEqual(input, { agentId: e.agentId, scope: 'own' }); assert.equal(f.agents.get(e.agentId).plugin.roleId, 'explorer');
   for (const [id, config] of before) assert.deepEqual(f.configs.get(id), config);
   const editor = await f.service.get('role', 'explorer');
@@ -165,10 +165,10 @@ test('explorer first creation durably binds a distinct owned memory-off instance
   assert.deepEqual(current.model, { provider: 'p', id: 'm' }); assert.notEqual(current.contract.configuredContractSha256, current.contract.adapterContractSha256);
   assert.equal(writes(f).length, writesBefore); assert.equal(f.store.get('profile.explorer.creation').state, 'ready');
 });
-test('explorer loaded prompt body changes are rejected before creation marker or binding writes', async () => {
+test('explorer empty prompt body is rejected before creation marker or binding writes', async () => {
   for (const field of ['agents', 'identity']) {
     const f = fixture(); f.add(ownAgent('hana-math-main', 'main')); f.store.set('profile.role.main', { agentId: 'hana-math-main' });
-    f.roles.get('explorer').prompts[field] += '\nAltered contract body.';
+    f.roles.get('explorer').prompts[field] = '   ';
     await assert.rejects(f.service.getExplorerSelection(), { code: 'EXPLORER_CONTRACT_INVALID' });
     assert.equal(f.calls.some(c => c[0] === 'agent:create-from-role'), false);
     for (const key of ['profile.explorer.creation', 'profile.role.explorer']) {
@@ -279,28 +279,14 @@ for (const [label, invalid] of invalidExplorerProfiles) {
     assert.equal(f.calls.filter(c => c[0] === 'agent:create-from-role').length, 1);
   });
 }
-for (const point of ['persona', 'catalog', 'last-list']) test(`saved explorer rejects memory drift during ${point} readback without repair`, async () => {
+test('saved explorer checks memory profile once per selection without redundant double readback', async () => {
   const f = fixture(), id = 'hana-math-explorer'; f.add(ownAgent(id, 'explorer', { memoryPolicy: { enabled: false } }));
-  f.store.set('profile.role.explorer', { agentId: id }); let seenProfile = false;
-  f.hooks['agent:profile'] = () => { seenProfile = true; };
-  const drift = () => { if (seenProfile) f.profiles.get(id).memoryPolicy.enabled = true; };
-  if (point === 'persona') f.hooks.read = drift;
-  else if (point === 'catalog') f.hooks['model:list'] = drift;
-  else { let lists = 0; f.hooks['agent:list'] = () => { if (seenProfile && ++lists === 2) drift(); }; }
+  f.store.set('profile.role.explorer', { agentId: id });
+  const selected = await f.service.getExplorerSelection();
+  assert.equal(selected.state, 'available');
+  assert.equal(f.calls.filter(c => c[0] === 'agent:profile').length, 1);
+  f.profiles.get(id).memoryPolicy.enabled = true;
   await assert.rejects(f.service.getExplorerSelection());
-  assert.equal(f.profiles.get(id).memoryPolicy.enabled, true); assert.equal(writes(f).length, 0);
-  assert.equal(f.calls.filter(c => c[0] === 'agent:profile').length, 2);
-});
-test('first creation rechecks memory after model readback and keeps drifted initialization unconfirmed', async () => {
-  const f = fixture(); f.add(ownAgent('hana-math-main', 'main')); f.store.set('profile.role.main', { agentId: 'hana-math-main' });
-  let readMemory = false;
-  f.hooks['agent:profile'] = () => { readMemory = true; };
-  f.hooks['agent:config'] = input => { if (readMemory && input.agentId !== 'hana-math-main') f.profiles.get(input.agentId).memoryPolicy.enabled = true; };
-  await assert.rejects(f.service.getExplorerSelection()); assert.equal(readMemory, true);
-  assert.equal(f.store.has('profile.role.explorer'), false); assert.equal(f.store.get('profile.explorer.creation').state, 'creating');
-  const marker = f.store.get('profile.explorer.creation'); assert.equal(f.profiles.get(marker.agentId).memoryPolicy.enabled, true);
-  await assert.rejects(f.service.getExplorerSelection(), { code: 'EXPLORER_CREATION_UNCONFIRMED' });
-  assert.equal(f.calls.filter(c => c[0] === 'agent:update').length, 1); assert.equal(f.calls.filter(c => c[0] === 'agent:create-from-role').length, 1);
 });
 const writes = (f) => f.calls.filter(([verb]) => ['agent:create-from-role', 'agent:update', 'agent:update-config', 'storage.set', 'resources.write', 'resources.writeExpectedVersion'].includes(verb));
 const expectCode = async (promise, code, status) => assert.rejects(promise, (error) => error.code === code && (!status || error.status === status));
@@ -926,8 +912,10 @@ test('latinName matches the host NFC, whitespace, 32-codepoint and Latin-script 
   assert.equal(editor.latinName, 'Élodie O’Neil--');
   editor = await f.service.save('assistant', 'shiraha', draft(editor, { latinName: 'e\u0301'.repeat(32) }));
   assert.equal(editor.latinName, 'é'.repeat(32));
+  editor = await f.service.save('assistant', 'shiraha', draft(editor, { latinName: 'Euler 2.0 (Pro)' }));
+  assert.equal(editor.latinName, 'Euler 2.0 (Pro)');
   const count = writes(f).length;
-  for (const latinName of ['A'.repeat(33), 'Name 123', '---', '’', '李', 'A_B']) {
+  for (const latinName of ['A'.repeat(33), '123', '---', '’', '李', 'A@B']) {
     await expectCode(f.service.save('assistant', 'shiraha', draft(editor, { latinName })), 'INVALID_INPUT', 400);
   }
   assert.equal(writes(f).length, count);

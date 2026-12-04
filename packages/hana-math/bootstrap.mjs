@@ -117,6 +117,8 @@ export function createMathBootstrap(sdk) {
           phase = 'failed'; forgetExitOwner(); // Close synchronously, before cleanup or logging.
           await Promise.allSettled([cleanup(), Promise.resolve().then(() => sdk.logger.error('Math backend preparation failed', {
             code: typeof error?.code === 'string' && /^[A-Z0-9_]{1,96}$/.test(error.code) ? error.code : 'MATH_BOOTSTRAP_FAILED',
+            message: typeof error?.message === 'string' ? error.message.slice(0, 512) : String(error ?? 'unknown').slice(0, 512),
+            ...(typeof error?.stack === 'string' ? { stack: error.stack.slice(0, 2048) } : {}),
           }))]);
         }
       })();
@@ -141,16 +143,17 @@ export function createMathBootstrap(sdk) {
   const routes = { ...sdk.routes, async register(registrar) {
     return retain(await sdk.routes.register(app => registrar(Object.fromEntries(['get', 'post'].map(method => [method,
       (path, handler) => app[method](path, async c => {
-        // The panel roster uses only Host list/get operations. Do not put
-        // identity display behind research recovery, or widen any other route.
-        const earlyPanel = method === 'get' && path === '/panel' && c.req?.raw?.method === 'GET';
-        const available = () => phase === 'ready' || (earlyPanel && !closed());
+        // Panel, role editor, and TeX settings depend only on Host roles/storage/process,
+        // not on historical research/project recovery, so keep them accessible while preparing.
+        const earlySettingsRoute = (path === '/panel' ? method === 'get' && c.req?.raw?.method === 'GET'
+          : path.startsWith('/editor/role/') || path.startsWith('/settings/tex'));
+        const available = () => phase === 'ready' || (earlySettingsRoute && !closed());
         if (available()) {
           try {
             const result = await handler(c);
             if (available()) return result;
           } catch (error) {
-            if (available() || !earlyPanel) throw error;
+            if (available() || !earlySettingsRoute) throw error;
           }
         }
         const discovery = path === '/workspace-monitor/current';

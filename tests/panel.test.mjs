@@ -64,7 +64,12 @@ test('invalid/foreign/duplicate role templates and forged private bindings fail 
   }
   const sdk = fakeSdk([{ id: 'foreign', name: 'Foreign Main', state: 'active', visibility: 'plugin_private', ownerPluginId: 'other' }]);
   sdk.storage.global.get = async (key) => key === 'profile.role.main' ? { agentId: 'foreign' } : null;
-  assert.deepEqual((await loadPanel(sdk)).roles, { state: 'error', items: [] });
+  // Forged binding on one role isolates that role as unavailable without hiding healthy sibling roles.
+  const panel = await loadPanel(sdk);
+  assert.equal(panel.roles.state, 'ready');
+  assert.equal(panel.roles.items[0].state, 'unavailable');
+  assert.equal(panel.roles.items[0].agentId, null);
+  assert.equal(panel.roles.items[1].id, 'worker');
 });
 
 test('persisted active role instance supplies the edited name without leaking private config', async () => {

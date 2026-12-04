@@ -18,18 +18,22 @@ async function readSection(load) {
 }
 
 export async function loadPanel(sdk, texService) {
-  // This roster is available during bootstrap: avatar and role binding
-  // resolution only read storage and lists, and never persist a recovered role.
+  // This roster is available during bootstrap: isolate per-role binding/avatar errors
+  // so one broken role never hides all other Math roles.
   const profiles = profileService(sdk);
   const [roles, tex] = await Promise.all([
     readSection(async () => {
       const items = projectRoles(await sdk.roles.list());
-      const bindings = await profiles.roleBindings();
+      const bindings = await profiles.roleBindings().catch(() => ({}));
       return Promise.all(items.map(async (item) => {
-        const binding = bindings[item.id], agent = binding.agent;
-        if (item.id === 'explorer' && binding.state === 'unavailable') return { ...item, agentId: null, state: 'unavailable', errorCode: binding.errorCode,
-          avatarUrl: './assets/avatars/preset.png', avatarSource: 'reference' };
-        return { ...item, ...(agent ? { name: agent.name, yuan: typeof agent.yuan === 'string' ? agent.yuan : item.yuan } : {}), agentId: agent?.id || null, ...await profiles.avatar('role', item.id) };
+        const binding = bindings[item.id];
+        if (!binding || binding.state === 'unavailable') {
+          return { ...item, agentId: null, state: 'unavailable', errorCode: binding?.errorCode ?? 'ROLE_BINDING_UNAVAILABLE',
+            avatarUrl: './assets/avatars/preset.png', avatarSource: 'reference' };
+        }
+        const agent = binding.agent;
+        const avatarInfo = await profiles.avatar('role', item.id).catch(() => ({ avatarUrl: './assets/avatars/preset.png', avatarSource: 'reference' }));
+        return { ...item, ...(agent ? { name: agent.name, yuan: typeof agent.yuan === 'string' ? agent.yuan : item.yuan } : {}), agentId: agent?.id || null, ...avatarInfo };
       }));
     }),
     texService ? texService.getSettingsPanel().catch(() => ({

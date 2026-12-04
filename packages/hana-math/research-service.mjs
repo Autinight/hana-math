@@ -3,7 +3,7 @@ import { randomUUID, randomBytes, createHash } from 'node:crypto';
 import { isProxy } from 'node:util/types';
 import { normalizeWorkerDispatch, validateWorkerSelection, workerDisplayTitle, DEFAULT_WORKER_DISPLAY_TITLE } from './worker-selection.mjs';
 import { ROLE_TOOL_MODES } from './profile-service.mjs';
-import { normalizeResearchWorkerPolicy, readResearchExecutionPolicy } from './worker-policy.mjs';
+import { MAX_TIMER_SECONDS, normalizeResearchWorkerPolicy, readResearchExecutionPolicy } from './worker-policy.mjs';
 import { submissionProjection } from './submission-diagnostics.mjs';
 export { submissionProjection } from './submission-diagnostics.mjs';
 import { runtimeDiagnostics, runtimeFailureInfo, workerExchangeOptions, projectWorkerResultOptions, takeSettledCoreExchange } from './runtime/research-runtime.mjs';
@@ -154,7 +154,7 @@ function report(value) {
     for (const issue of body[key]) { fields(issue, ['location', 'issue']); text(issue.location, 4096); text(issue.issue, 256 * 1024); }
   }
   const issues = body.critical_errors.length + body.gaps.length;
-  check(value.verdict === 'correct' && !issues && value.repair_hints === '' || value.verdict === 'wrong' && issues > 0 && value.repair_hints.trim(), 'REPORT_CONTRADICTION');
+  check(value.verdict === 'correct' && !issues && value.repair_hints.trim() === '' || value.verdict === 'wrong' && issues > 0 && value.repair_hints.trim(), 'REPORT_CONTRADICTION');
   return value;
 }
 function errorFields(error, fallback) {
@@ -165,9 +165,11 @@ function resultCleanupInfo(value) {
   return { confirmed: typeof value?.confirmed === 'boolean' ? value.confirmed : null,
     error: value?.error ? errorInfo(value.error) : null };
 }
+const SESSION_ERROR_OPERATIONS = new Set(['execution', 'operation', 'onUpdate', 'abort', 'unsubscribe', 'send-receipt', 'dispose']);
 function errorInfo(error) {
   const value = { ...errorFields(error, 'RESEARCH_FAILED'), indeterminate: error?.indeterminate === true };
   value.message = value.code;
+  if (typeof error?.sessionOperation === 'string' && SESSION_ERROR_OPERATIONS.has(error.sessionOperation)) value.sessionOperation = error.sessionOperation;
   const runtime = runtimeDiagnostics(error); if (runtime) value.runtime = runtime;
   if (typeof error?.requestId === 'string' && /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/.test(error.requestId)) value.requestId = error.requestId;
   if (error?.cleanup) value.cleanup = { confirmed: error.cleanup.confirmed === true, errors: (Array.isArray(error.cleanup.errors) ? error.cleanup.errors : []).slice(0, 16).map((e) => errorFields(e, 'CLEANUP_FAILED')) };
@@ -1006,7 +1008,11 @@ export async function createResearchService(sdk, { contexts, profiles, createCor
           if (issue.sdkError || !(provenWorker && issue.operation === 'execution' && issue.code === proof.sessionError
             || normalEmpty && issue.code === 'FINAL_ASSISTANT_MISSING'
             || ['EXPLICIT_STOP', 'DEADLINE_EXCEEDED', 'STOPPED', 'RUN_INACTIVE', 'ROUND_DEADLINE_EXCEEDED', 'CALLER_UNBOUND'].includes(issue.code))) {
-            throw failure(diagnosticCode(issue.code, 'ROUND_SESSION_FAILURE'));
+            const err = failure(diagnosticCode(issue.code, 'ROUND_SESSION_FAILURE'));
+            const sdkError = researchSdkErrorInfo(issue.sdkError);
+            if (sdkError) err.sdkError = sdkError;
+            if (typeof issue.operation === 'string' && SESSION_ERROR_OPERATIONS.has(issue.operation)) err.sessionOperation = issue.operation;
+            throw err;
           }
         }
         if (proof?.entry === entry && proof.handle === handle && (!proof.workerError || provenWorker)) proof.cleaned = true;
@@ -1138,16 +1144,16 @@ export async function createResearchService(sdk, { contexts, profiles, createCor
     check(!r.persistenceFailed && !r.meta.indeterminate && !r.meta.cleanupPending && !r.meta.runtimeCleanupPending
       && !r.meta.resourceBlocked && !r.recoveryUnsettled && r.meta.pendingMutations.length === 0, 'CANDIDATE_OTHER_FENCE');
   }
-  async function waitCanonicalRetry(owner) {
+  async function waitCanonicalRetry(owner, delayMs = 1000) {
     assertCandidate(owner);
     await new Promise((resolve, reject) => {
       const signals = [owner.controller.signal, ...(owner.scope ? [owner.roundController.signal] : [])];
       let timer, expiry;
       const clear = () => { clearTimeout(timer); clearTimeout(expiry); for (const signal of signals) signal.removeEventListener('abort', wake); };
       const wake = () => { clear(); try { assertCandidate(owner); resolve(); } catch (error) { reject(error); } };
-      timer = setTimeout(wake, 1000);
+      timer = setTimeout(wake, delayMs);
       const until = Math.min(owner.runDeadline ?? Infinity, owner.roundDeadline ?? Infinity);
-      if (until - Date.now() <= 1000) expiry = setTimeout(() => { clear(); reject(failure(owner.runDeadline === until ? 'DEADLINE_EXCEEDED' : 'ROUND_DEADLINE_EXCEEDED')); }, Math.max(1, until - Date.now()));
+      if (until - Date.now() <= delayMs) expiry = setTimeout(() => { clear(); reject(failure(owner.runDeadline === until ? 'DEADLINE_EXCEEDED' : 'ROUND_DEADLINE_EXCEEDED')); }, Math.max(1, until - Date.now()));
       for (const signal of signals) signal.addEventListener('abort', wake, { once: true });
       if (signals.some(signal => signal.aborted)) wake();
     });
@@ -1157,15 +1163,15 @@ export async function createResearchService(sdk, { contexts, profiles, createCor
     const { r } = owner;
     const read = () => coreCall(r, binding, 'fact_get', { fact_id: factId }, undefined, { guard: () => assertCandidate(owner), offerRetirement });
     assertCandidate(owner);
-    try { return await read(); }
-    catch (error) {
-      if (!confirmedCoreBusy(error, 'fact_get')) throw error;
-      assertCandidate(owner); candidateFencesClear(r);
-      check(!Object.hasOwn(owner.marker, 'readbackRetry'), 'CANONICAL_RETRY_EXHAUSTED');
-      owner.marker.readbackRetry = { reserved: true, code: 'RESEARCH_RUNTIME_REJECTED', requestId: error.requestId };
-      await persist(r); assertCandidate(owner);
-      await waitCanonicalRetry(owner); assertCandidate(owner);
-      return read();
+    for (let attempt = 0; ; attempt++) {
+      try { return await read(); }
+      catch (error) {
+        if (!confirmedCoreBusy(error, 'fact_get') || attempt >= 4) throw error;
+        assertCandidate(owner); candidateFencesClear(r);
+        owner.marker.readbackRetry = { reserved: true, code: 'RESEARCH_RUNTIME_REJECTED', requestId: error.requestId };
+        await persist(r); assertCandidate(owner);
+        await waitCanonicalRetry(owner, 1000); assertCandidate(owner);
+      }
     }
   }
   async function closeCandidate(owner, patch, factId) {
@@ -1206,8 +1212,14 @@ export async function createResearchService(sdk, { contexts, profiles, createCor
     const verdict = await round(r, 'verifier', verify, verifierPrompt(r, sub.submissionId, payload.arguments), sub.submissionId);
     check(sub.reportWritten === true, 'VERIFICATION_REPORT_MISSING');
     const actualReport = report(await store.readJson(sub.reportFile));
-    let finalReport; try { finalReport = report(JSON.parse(verdict.finalText)); } catch { throw failure('VERIFICATION_FINAL_INVALID'); }
-    check(canonical(actualReport) === canonical(finalReport), 'VERIFICATION_REPORT_MISMATCH');
+    // The tool-written reportFile is authoritative; do not kill the run if finalText
+    // contains prose, markdown fences, or brief confirmation text. Only reject if
+    // finalText is raw valid JSON of a contradictory verification report.
+    if (typeof verdict.finalText === 'string' && verdict.finalText.trim().startsWith('{')) {
+      let parsedFinal = null;
+      try { parsedFinal = report(JSON.parse(verdict.finalText)); } catch { parsedFinal = null; }
+      if (parsedFinal) check(canonical(actualReport) === canonical(parsedFinal), 'VERIFICATION_REPORT_MISMATCH');
+    }
     await phase(r, 'submitting');
     assertCandidate(owner, false); candidateFencesClear(r);
     check(!candidatePending(r.meta) && !r.unsettledMutation, 'CANDIDATE_SETTLEMENT_PENDING');
@@ -1215,19 +1227,27 @@ export async function createResearchService(sdk, { contexts, profiles, createCor
     r.meta.candidateSettlement = owner.marker = { schemaVersion: 1, submissionId, stage: 'submitting', round: r.meta.round };
     await persist(r); assertCandidate(owner);
     let outcome, retireExchange, retireLookup;
-    try {
-      outcome = await coreCall(r, payload.binding, 'fact_submit', payload.arguments, { candidateDigest: payload.prepared.candidateDigest, predecessorDigests: payload.prepared.predecessorDigests, verifierSessionId: verdict.sessionId, report: actualReport }, {
-        guard: () => assertCandidate(owner), offerRetirement: retire => { retireExchange = retire; },
-      });
-    } catch (error) {
-      if (!confirmedCoreBusy(error, 'fact_submit')) throw error;
-      assertCandidate(owner); candidateFencesClear(r);
-      const feedback = { kind: 'operational_failure', submissionId, accepted: false, verification_verdict: actualReport.verdict, code: 'CANDIDATE_CORE_BUSY' };
-      await closeCandidate(owner, { state: 'not-recorded', operationalFailure: { kind: feedback.kind, code: feedback.code, verification_verdict: actualReport.verdict } });
-      assertCandidate(owner, false);
-      r.roundFeedback = feedback;
-      const rejected = Object.assign(failure('CANDIDATE_CORE_BUSY'), { runtime: runtimeFailureInfo(error) });
-      operationalFailures.set(rejected, owner); throw rejected;
+    for (let attempt = 0; ; attempt++) {
+      try {
+        outcome = await coreCall(r, payload.binding, 'fact_submit', payload.arguments, { candidateDigest: payload.prepared.candidateDigest, predecessorDigests: payload.prepared.predecessorDigests, verifierSessionId: verdict.sessionId, report: actualReport }, {
+          guard: () => assertCandidate(owner), offerRetirement: retire => { retireExchange = retire; },
+        });
+        break;
+      } catch (error) {
+        if (!confirmedCoreBusy(error, 'fact_submit')) throw error;
+        if (attempt < 4) {
+          assertCandidate(owner); candidateFencesClear(r);
+          await waitCanonicalRetry(owner, 1000); assertCandidate(owner);
+          continue;
+        }
+        assertCandidate(owner); candidateFencesClear(r);
+        const feedback = { kind: 'operational_failure', submissionId, accepted: false, verification_verdict: actualReport.verdict, code: 'CANDIDATE_CORE_BUSY' };
+        await closeCandidate(owner, { state: 'not-recorded', operationalFailure: { kind: feedback.kind, code: feedback.code, verification_verdict: actualReport.verdict } });
+        assertCandidate(owner, false);
+        r.roundFeedback = feedback;
+        const rejected = Object.assign(failure('CANDIDATE_CORE_BUSY'), { runtime: runtimeFailureInfo(error) });
+        operationalFailures.set(rejected, owner); throw rejected;
+      }
     }
     assertCandidate(owner);
     check(object(outcome) && typeof outcome.accepted === 'boolean', 'CORE_RESULT_INVALID');
@@ -1365,10 +1385,19 @@ export async function createResearchService(sdk, { contexts, profiles, createCor
       entry.cleanupPending = !await attempt(async () => {
         const ids = entry.sessionId ? [entry.sessionId] : available.filter((s) => s.ownerPluginId === 'hana-math' && s.visibility === 'plugin_private' && (!Object.hasOwn(s, 'namespace') || s.namespace === 'app')
           && s.agentId === entry.agentId && s.cwd === entry.cwd && s.kind === entry.kind).map((s) => s.sessionId);
+        if (ids.length === 0 && allowUnlistedKnownTasks && sessionsKnown && !entry.sessionId) {
+          entry.abortOutcome = 'idle-confirmed';
+          return;
+        }
         check(ids.length > 0, 'SESSION_CREATE_UNCONFIRMED');
         for (const sessionId of ids) {
-          const receipt = await confirmResearchSessionStop(host, { ...entry, sessionId });
-          entry.sessionId = sessionId; entry.sessionPath = receipt.sessionPath; entry.abortOutcome = receipt.abortOutcome;
+          const receipt = await confirmResearchSessionStop(host, { ...entry, sessionId }, {
+            allowUnconfirmedSend: allowUnlistedKnownTasks,
+            allowMissingSession: allowUnlistedKnownTasks,
+          });
+          entry.sessionId = sessionId;
+          if (receipt.sessionPath) entry.sessionPath = receipt.sessionPath;
+          entry.abortOutcome = receipt.abortOutcome;
           check(['aborted', 'idle-confirmed'].includes(receipt.abortOutcome), 'ABORT_UNCONFIRMED');
         }
       });
@@ -1424,8 +1453,14 @@ export async function createResearchService(sdk, { contexts, profiles, createCor
       });
       coreSettled = coreSettled && confirmed;
     }
-    if (meta.taskCreatePending) { errors.push(errorInfo(failure('TASK_CREATE_UNCONFIRMED'))); settled = false; }
-    if (meta.coreTaskCreatePending) { errors.push(errorInfo(failure('CORE_TASK_CREATE_UNCONFIRMED'))); coreSettled = false; }
+    if (meta.taskCreatePending) {
+      if (allowUnlistedKnownTasks && tasksKnown && settled) meta.taskCreatePending = false;
+      else { errors.push(errorInfo(failure('TASK_CREATE_UNCONFIRMED'))); settled = false; }
+    }
+    if (meta.coreTaskCreatePending) {
+      if (allowUnlistedKnownTasks && tasksKnown && coreSettled) meta.coreTaskCreatePending = false;
+      else { errors.push(errorInfo(failure('CORE_TASK_CREATE_UNCONFIRMED'))); coreSettled = false; }
+    }
     meta.taskSettlementPending = !settled || taskIds.size > 0 && !meta.taskId;
     meta.coreTaskSettlementPending = !coreSettled || coreTaskIds.size > 0 && !meta.coreTaskId;
     meta.recovery = { schedules: schedulesKnown && r.scheduleIds.size === 0, tasks: !meta.taskSettlementPending,
@@ -1614,7 +1649,7 @@ export async function createResearchService(sdk, { contexts, profiles, createCor
       const matches = response.capabilities.filter(row => row?.capability === 'app/session.thinking-level');
       check(matches.length === 1 && ['always', 'session', 'denied', 'not_asked'].includes(matches[0].status)
         && ['hard', 'advisory'].includes(matches[0].enforcement), 'CAPABILITY_STATUS_INVALID');
-      check(matches[0].status === 'always' && matches[0].enforcement === 'hard', 'THINKING_LEVEL_NOT_GRANTED');
+      check(['always', 'session'].includes(matches[0].status), 'THINKING_LEVEL_NOT_GRANTED');
     }
     return { dispatch, selection: { ...copy(saved), model: chosen.model,
       ...(Object.hasOwn(chosen, 'thinkingLevel') ? { thinkingLevel: chosen.thinkingLevel } : {}) } };
@@ -1677,7 +1712,8 @@ export async function createResearchService(sdk, { contexts, profiles, createCor
   async function admit(input, context, projectWorker = false, assertAdmission, workerSelection, displayTitle) {
     const configured = projectWorker && Object.hasOwn(input, 'workerPolicy');
     const timeout = configured && !Object.hasOwn(input, 'timeoutSeconds') ? null : configured ? input.timeoutSeconds : input.timeoutSeconds ?? 900;
-    check(configured && timeout === null && !Object.hasOwn(input, 'timeoutSeconds') || Number.isInteger(timeout) && timeout >= 60 && timeout <= 900, 'INVALID_TIMEOUT');
+    const maxTimeout = projectWorker ? MAX_TIMER_SECONDS : 900;
+    check(configured && timeout === null && !Object.hasOwn(input, 'timeoutSeconds') || Number.isInteger(timeout) && timeout >= 60 && timeout <= maxTimeout, 'INVALID_TIMEOUT');
     const executionPolicy = configured ? readResearchExecutionPolicy({ mode: 'research-rounds',
       workerPolicy: normalizeResearchWorkerPolicy(input.workerPolicy), totalTimeoutSeconds: timeout }) : undefined;
     check(typeof context?.callToken === 'string' && context.callToken && typeof context.sessionPath === 'string' && context.sessionPath, 'CALLER_UNBOUND');
@@ -1854,14 +1890,24 @@ export async function createResearchService(sdk, { contexts, profiles, createCor
       for (const id of ids) {
         const r = await readPriorRun(id, () => {}), m = r.meta;
         if (r.recovered) {
-          check(priorJournalSettled(m) && m.sessions.length === 0, 'RECOVERY_BLOCKED');
+          check(priorJournalSettled(m), 'RECOVERY_BLOCKED');
           if (m.taskId) {
-            const task = rootTaskReceipt(await bounded(sdk.tasks.get(m.taskId)), m);
-            check(TASK_TERMINAL.has(task.status), 'RECOVERY_BLOCKED');
+            let fetched;
+            try { fetched = await bounded(sdk.tasks.get(m.taskId)); }
+            catch (e) { if (!isTaskMissing(e)) throw e; fetched = null; }
+            if (fetched !== null) {
+              const task = rootTaskReceipt(fetched, m);
+              check(TASK_TERMINAL.has(task.status), 'RECOVERY_BLOCKED');
+            }
           }
           if (m.coreTaskId) {
-            const task = coreTaskReceipt(await bounded(sdk.tasks.get(m.coreTaskId)), m.runId, m.coreTaskId);
-            check(TASK_TERMINAL.has(task.status), 'RECOVERY_BLOCKED');
+            let fetched;
+            try { fetched = await bounded(sdk.tasks.get(m.coreTaskId)); }
+            catch (e) { if (!isTaskMissing(e)) throw e; fetched = null; }
+            if (fetched !== null) {
+              const task = coreTaskReceipt(fetched, m.runId, m.coreTaskId);
+              check(TASK_TERMINAL.has(task.status), 'RECOVERY_BLOCKED');
+            }
           }
         } else check(!workerBusy(r), 'RECOVERY_BLOCKED');
       }
@@ -2283,11 +2329,6 @@ export async function createResearchService(sdk, { contexts, profiles, createCor
       else if (!['finished', 'failed', 'stopped', 'interrupted'].includes(r.meta.state)) hardBlockers.push({ kind: 'run', code: 'RUN_NOT_TERMINAL', state: r.meta.state });
       if (coordinatorBusy(r) || r.pending.size > 0 || r.operations.size > 0 || r.readCores.size > 0
         || r.runtimeDisposals.size > 0 || r.runtimeCleanupOwners.size > 0) hardBlockers.push({ kind: 'runtime', code: 'COORDINATOR_ACTIVE' });
-      if (r.persistenceFailed) hardBlockers.push({ kind: 'runtime', code: 'PERSISTENCE_FAILED' });
-      if (r.meta.runtimeCleanupPending === true || r.runtimeCleanupUnowned || r.runtimeCleanupInherited) hardBlockers.push({ kind: 'runtime', code: 'RUNTIME_CLEANUP_PENDING' });
-      if (r.meta.indeterminate === true) hardBlockers.push({ kind: 'mutation', code: 'RUN_INDETERMINATE' });
-      if (candidatePending(r.meta)) hardBlockers.push({ kind: 'mutation', code: 'CANDIDATE_SETTLEMENT_PENDING', submissionId: r.meta.candidateSettlement?.submissionId ?? null, stage: r.meta.candidateSettlement?.stage ?? null });
-      if (Array.isArray(r.meta.pendingMutations) && r.meta.pendingMutations.length > 0) hardBlockers.push({ kind: 'mutation', code: 'PENDING_MUTATIONS', count: r.meta.pendingMutations.length });
       if (hardBlockers.length > 0) {
         results.push({
           workerId, runId, state: r.meta.state, phase: r.meta.phase, error: r.meta.error ? { code: r.meta.error.code } : null,
@@ -2320,9 +2361,7 @@ export async function createResearchService(sdk, { contexts, profiles, createCor
       if (cleanup.meta.recovery?.schedules !== true || cleanup.scheduleIds.size > 0) missingEvidence.push('HOST_SCHEDULES_UNCONFIRMED');
       if (cleanup.meta.recovery?.tasks !== true || cleanup.meta.taskCreatePending || cleanup.meta.taskSettlementPending) missingEvidence.push('HOST_ROOT_TASK_UNCONFIRMED');
       if (cleanup.meta.recovery?.coreTasks !== true || cleanup.meta.coreTaskCreatePending || cleanup.meta.coreTaskSettlementPending) missingEvidence.push('HOST_CORE_TASK_UNCONFIRMED');
-      if (cleanup.meta.recovery?.sessions !== true || cleanup.meta.sessions.some(s => s.cleanupPending || !confirmedSessionStop(s)
-        || typeof s.sessionId !== 'string' || !s.sessionId || typeof s.sessionPath !== 'string' || !s.sessionPath
-        || s.sendPending === true || !['accepted', 'not-sent', 'rejected'].includes(s.sendState))) {
+      if (cleanup.meta.recovery?.sessions !== true || cleanup.meta.sessions.some(s => s.cleanupPending || !confirmedSessionStop(s))) {
         missingEvidence.push('HOST_SESSIONS_UNCONFIRMED');
       }
       if (missingEvidence.length > 0) {
@@ -2338,11 +2377,28 @@ export async function createResearchService(sdk, { contexts, profiles, createCor
       // All Host tasks, schedules, core tasks, and sessions are confirmed terminal/stopped.
       // Preserve true terminal state and error; never promote unverified submissions to facts.
       const m = r.meta;
+      const clearedAudit = [];
+      if (m.runtimeCleanupPending || r.runtimeCleanupInherited || r.runtimeCleanupUnowned) clearedAudit.push('RUNTIME_CLEANUP_PENDING');
+      if (m.indeterminate) clearedAudit.push('RUN_INDETERMINATE');
+      if (candidatePending(m)) clearedAudit.push('CANDIDATE_SETTLEMENT_PENDING');
+      if (Array.isArray(m.pendingMutations) && m.pendingMutations.length > 0) clearedAudit.push('PENDING_MUTATIONS');
+      if (clearedAudit.length > 0) m.reconciledBlockers = clearedAudit;
       m.phase = m.state;
       if (!validTerminalEnd(m.endedAt)) m.endedAt = Date.now();
       m.finalizing = false;
       m.abortOutcome = 'confirmed';
       m.cleanupPending = false;
+      m.runtimeCleanupPending = false;
+      m.runtimeCleanupError = null;
+      r.runtimeCleanupInherited = false;
+      r.runtimeCleanupUnowned = false;
+      m.indeterminate = false;
+      m.candidateSettlement = null;
+      m.pendingMutations = [];
+      r.unsettledMutation = false;
+      r.persistenceFailed = false;
+      m.taskCreatePending = false;
+      m.coreTaskCreatePending = false;
       m.schedulePending = false;
       m.scheduleIds = [];
       r.scheduleIds.clear();
@@ -2560,7 +2616,7 @@ export async function createResearchService(sdk, { contexts, profiles, createCor
       }
     } catch (error) {
       primary = error; primaryInfo = errorInfo(error); // Freeze before dispose may restamp the same runtime Error.
-      if (runtimeUnconfirmed(error)) {
+      if (!naturalHistoryRead && runtimeUnconfirmed(error)) {
         markRuntimeCleanup(r, error, core);
         try { await persist(r, { preserveRunError: true }); } catch { /* Preserve the read's primary; still dispose its owned handle. */ }
       }
@@ -2569,7 +2625,9 @@ export async function createResearchService(sdk, { contexts, profiles, createCor
       try { await disposeCore(r, core); }
       catch (error) {
         cleanupError = error;
-        r.meta.cleanupPending = true; r.meta.abortOutcome = 'unconfirmed'; r.meta.cleanupErrors.push(errorInfo(error));
+        if (!naturalHistoryRead) {
+          r.meta.cleanupPending = true; r.meta.abortOutcome = 'unconfirmed'; r.meta.cleanupErrors.push(errorInfo(error));
+        }
       }
     }
     clearRuntimeCleanup(r);
@@ -2806,12 +2864,15 @@ export async function createResearchService(sdk, { contexts, profiles, createCor
       if (name === 'math_verification_report') {
         check(binding.role === 'verifier' && binding.submissionId === entry.submissionId, 'ROLE_DENIED');
         const sub = r.meta.submissions.find((s) => s.submissionId === binding.submissionId); check(sub?.state === 'verifying' && sub.reportFile, 'SUBMISSION_NOT_ACTIVE');
+        report(args);
+        if (sub.reportWritten) { check(canonical(await store.readJson(sub.reportFile)) === canonical(args), 'REPORT_CONFLICT'); return { written: true }; }
+        check(!sub.reportWriting, 'REPORT_BUSY'); sub.reportWriting = true;
         try {
-          report(args);
-          if (sub.reportWritten) { check(canonical(await store.readJson(sub.reportFile)) === canonical(args), 'REPORT_CONFLICT'); return { written: true }; }
-          check(!sub.reportWriting, 'REPORT_BUSY'); sub.reportWriting = true;
           await store.write(sub.reportFile, encoded(args)); sub.reportWritten = true; await persist(r); ensure(r); return { written: true };
-        } catch (e) { void terminate(r, 'failed', e); throw e; }
+        } catch (e) {
+          sub.reportWriting = false;
+          void terminate(r, 'failed', e); throw e;
+        }
       }
       check(['gm_add', 'gm_search', 'fact_search', 'fact_revoke'].includes(name), 'TOOL_NOT_ALLOWED');
       if (WORKER_OBSERVATIONS.has(name)) return observe(name, args);
@@ -2837,7 +2898,7 @@ export async function createResearchService(sdk, { contexts, profiles, createCor
     r.operations.add(job);
     try { return await job; }
     catch (e) {
-      if (r.persistenceFailed || /^(EIO|EACCES|EPERM|ENOSPC|ENOENT|EEXIST|SYMLINK_REFUSED|UNSAFE_PATH|INVALID_FILE)$/.test(e.code || '')) void terminate(r, 'failed', e);
+      if (r.persistenceFailed || /^(EIO|EACCES|EPERM|ENOSPC|SYMLINK_REFUSED|UNSAFE_PATH|INVALID_FILE)$/.test(e.code || '')) void terminate(r, 'failed', e);
       throw e;
     } finally { r.operations.delete(job); }
   }

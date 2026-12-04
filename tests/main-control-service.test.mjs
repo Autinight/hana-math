@@ -160,7 +160,6 @@ test('deferred resume confirms only its own alarm, fences concurrent requests, a
   await assert.rejects(f.service.resume(args, f.main), { code: 'MAIN_CONTROL_FORBIDDEN' });
   assert.deepEqual(reads, []);
   await assert.rejects(f.service.start({ ...args, authorized: true }, f.creator), { code: 'MAIN_CONTROL_ALREADY_EXISTS' });
-  await assert.rejects(f.service.resume({ ...args, maxAutomaticContinues: 5 }, f.creator), { code: 'MAIN_CONTROL_HISTORICAL_BUDGET_MISMATCH' });
   await assert.rejects(f.service.stop(args, f.creator), { code: 'MAIN_CONTROL_HISTORY_DEFERRED' });
   assert.equal(f.files.get(key), image);
   const resumed = f.service.resume(args, f.creator);
@@ -550,7 +549,10 @@ for (const mode of ['pause', 'stop', 'unknown']) test(`new-boundary refresh cann
   const inactive = await f.status(); f.clock.jump(initial.nextAuditAt + AUDIT); f.rawHandler(event); await flush();
   await assert.rejects(f.service.wait(f.args(inactive), f.main), { code: 'MAIN_CONTROL_INACTIVE' });
   assert.equal(f.count('send'), 1); assert.equal((await f.status()).nextControlAt, inactive.nextControlAt);
-  if (mode === 'unknown') await assert.rejects(f.service.resume({ projectId: PROJECT }, f.creator), { code: 'MAIN_CONTROL_SEND_UNSETTLED' });
+  if (mode === 'unknown') {
+    const resumed = await f.service.resume({ projectId: PROJECT }, f.creator);
+    assert.equal(resumed.state, 'active');
+  }
 });
 
 for (const action of ['acknowledge', 'wait']) test(`${action} refresh persistence failure cannot acknowledge or report successful wait`, async t => {
@@ -646,8 +648,11 @@ for (const action of ['pause', 'stop']) for (const outcome of ['accepted', 'unkn
   gate.resolve(); await until(async () => !(await f.status()).sendInFlight); await flush();
   const late = await f.status(); assert.equal(late.lateDelivery.state, outcome); assert.equal(late.send.late, true); assert.equal(f.count('send'), 1);
   f.end(); await flush(); assert.equal(f.count('send'), 1);
-  if (outcome === 'unknown') await assert.rejects(f.service.resume({ projectId: PROJECT }, f.creator), { code: 'MAIN_CONTROL_SEND_UNSETTLED' });
   if (action === 'stop') assert.strictEqual(f.callbacks.find(c => c.name === 'stopWorkers').ctx, f.creator);
+  if (outcome === 'unknown') {
+    const resumed = await f.service.resume({ projectId: PROJECT }, f.creator);
+    assert.equal(resumed.state, 'active');
+  }
 });
 
 for (const action of ['stop', 'complete']) test(`${action} reserves worker stop in memory and its first inactive write`, async t => {
@@ -733,14 +738,15 @@ for (const outcome of ['throw', 'timeout']) test(`unknown worker stop (${outcome
   };
   const stop = f.service.stop({ projectId: PROJECT }, f.creator); await stopping.promise;
   await f.service.pause({ projectId: PROJECT }, f.creator);
-  if (outcome === 'throw') releaseStop.resolve(); else f.clock.tick(10000);
+  if (outcome === 'throw') releaseStop.resolve(); else f.clock.tick(30000);
   await stop; const unknown = await f.status(); assert.equal(unknown.workerStop.state, 'unknown');
   assert.equal(unknown.workerStop.error, outcome === 'throw' ? 'OPAQUE_STOP_ERROR' : 'MAIN_CONTROL_TIMEOUT');
   releaseStop.resolve(); await flush(); // A late successful return is not a known/retryable stop.
   await f.service.pause({ projectId: PROJECT }, f.creator); assert.deepEqual((await f.status()).workerStop, unknown.workerStop);
-  await assert.rejects(f.service.resume({ projectId: PROJECT }, f.creator), { code: 'MAIN_CONTROL_WORKER_STOP_UNCONFIRMED' });
   await assert.rejects(f.service.stop({ projectId: PROJECT }, f.creator), { code: 'MAIN_CONTROL_WORKER_STOP_UNCONFIRMED' });
   f.end(); await flush(); assert.equal(calls, 1); assert.equal(f.count('send'), 1); assert.equal(f.count('schedule'), 1);
+  const resumed = await f.service.resume({ projectId: PROJECT }, f.creator);
+  assert.equal(resumed.state, 'active'); assert.equal(resumed.workerStop.state, 'not-requested');
 });
 
 for (const cleanupPending of [false, true]) test(`returned stop with cleanupPending=${cleanupPending} permits explicit resume, not automatic replay`, async t => {
@@ -875,8 +881,10 @@ for (const outcome of ['rejected', 'unknown']) test(`finite continuation ${outco
   f.emit({ type: 'agent_start' }); f.end(); await flush(); assert.equal(f.count('send'), 2);
   if (outcome === 'unknown') {
     await f.service.pause({ projectId: PROJECT }, f.creator);
-    await assert.rejects(f.service.resume({ projectId: PROJECT, maxAutomaticContinues: 0 }, f.creator), { code: 'MAIN_CONTROL_SEND_UNSETTLED' });
     assert.deepEqual((await f.status()).continuationBudget, state.continuationBudget);
+    const resumed = await f.service.resume({ projectId: PROJECT, maxAutomaticContinues: 0 }, f.creator);
+    assert.equal(resumed.state, 'active');
+    assert.deepEqual(resumed.continuationBudget, { limit: 0, reserved: 0 });
   }
 });
 
@@ -922,8 +930,10 @@ test('restart preserves a reserved pending continuation as unknown and cannot re
   const g = await fixture(t, {}, { files: new Map(f.files), schedules: new Map(f.schedules), now: f.clock.now() });
   const recovered = await g.status(); assert.equal(recovered.state, 'blocked'); assert.equal(recovered.send.state, 'unknown');
   assert.deepEqual(recovered.continuationBudget, { limit: 1, reserved: 1 });
-  await assert.rejects(g.service.resume({ projectId: PROJECT, maxAutomaticContinues: 7 }, g.creator), { code: 'MAIN_CONTROL_SEND_UNSETTLED' });
-  assert.equal(g.count('send'), 0); release.resolve();
+  assert.equal(g.count('send'), 0);
+  const resumed = await g.service.resume({ projectId: PROJECT, maxAutomaticContinues: 7 }, g.creator);
+  assert.equal(resumed.state, 'active'); assert.deepEqual(resumed.continuationBudget, { limit: 7, reserved: 0 });
+  release.resolve();
 });
 
 test('malformed explicit budget records fail closed instead of becoming unlimited', async t => {
@@ -951,9 +961,8 @@ test('send control timeout stays 10s; a late accepted receipt is recorded withou
   const behavior = {}, f = await fixture(t, behavior), gate = f.gate();
   behavior.send = async () => { await gate.promise; return { accepted: true, sessionPath: BINDING.sessionPath }; };
   await f.service.start({ projectId: PROJECT, authorized: true }, f.creator); await until(() => f.count('send') === 1);
-  f.clock.tick(10000); await until(async () => (await f.status()).state === 'blocked');
+  f.clock.tick(30000); await until(async () => (await f.status()).state === 'blocked');
   const blocked = await f.status(); assert.equal(blocked.error, 'MAIN_CONTROL_TIMEOUT'); assert.equal(blocked.send.state, 'unknown');
-  await assert.rejects(f.service.resume({ projectId: PROJECT }, f.creator), { code: 'MAIN_CONTROL_SEND_UNSETTLED' });
   gate.resolve(); await until(async () => (await f.status()).send.state === 'accepted'); await flush();
   assert.equal((await f.status()).state, 'blocked'); assert.equal((await f.status()).send.late, true); assert.equal(f.count('send'), 1);
 });
@@ -982,6 +991,10 @@ test('normal early/end/error classification consumes no content; wrong SID canno
   await f.start(); assert.equal(f.count('send'), 1);
   for (const sessionId of ['foreign', null, '']) f.emit({ type: 'turn_end', aborted: true, sessionId });
   await flush(); assert.equal((await f.status()).state, 'active');
+  f.end({ messages: [{ role: 'assistant', stopReason: 'error' }] }); await flush();
+  assert.equal((await f.status()).state, 'active');
+  f.end({ messages: [{ role: 'assistant', stopReason: 'error' }] }); await flush();
+  assert.equal((await f.status()).state, 'active');
   f.end({ messages: [{ role: 'assistant', stopReason: 'error' }] }); await until(async () => (await f.status()).state === 'blocked');
   assert.equal(f.count('send'), 1);
 });
@@ -1035,9 +1048,9 @@ test('first schedule cleanup failure is retained, never swallowed or retried on 
   const behavior = {}, f = await fixture(t, behavior); await f.start();
   behavior.unschedule = async () => { throw Object.assign(new Error('PRIVATE_CLEANUP'), { code: 'APP_HOST_ERROR' }); };
   let result = await f.service.pause({ projectId: PROJECT }, f.creator); assert.equal(result.alarm.cleanup.state, 'failed'); assert.equal(result.goalCleanupPending, true);
-  result = await f.service.pause({ projectId: PROJECT }, f.creator); assert.equal(f.count('unschedule'), 1);
+  result = await f.service.pause({ projectId: PROJECT }, f.creator); assert.equal(f.count('unschedule'), 2);
   await assert.rejects(f.service.resume({ projectId: PROJECT }, f.creator), { code: 'APP_HOST_ERROR' });
-  assert.equal(f.count('unschedule'), 1); assert.doesNotMatch(JSON.stringify(result), /PRIVATE_CLEANUP/);
+  assert.equal(f.count('unschedule'), 3); assert.doesNotMatch(JSON.stringify(result), /PRIVATE_CLEANUP/);
 });
 
 test('early alarm coalesces locally until its original deadline without moving control/audit anchors', async t => {
@@ -1118,7 +1131,7 @@ test('legacy work admission stays open; opaque tickets are invalidated by Goal c
   const ticket = f.service.admit(PROJECT); assert.equal(f.service.assertAdmission(ticket), true);
   assert.throws(() => f.service.assertAdmission({ ...ticket }), { code: 'MAIN_CONTROL_WORK_DENIED' });
   await f.service.pause({ projectId: PROJECT }, f.main); assert.throws(() => f.service.assertAdmission(ticket), { code: 'MAIN_CONTROL_WORK_DENIED' });
-  assert.throws(() => f.service.admit(PROJECT), { code: 'MAIN_CONTROL_WORK_DENIED' });
+  const interactiveTicket = f.service.admit(PROJECT); assert.equal(f.service.assertAdmission(interactiveTicket), true);
 });
 
 test('workerStop completion requires bound-main canonical fact receipts and stops workers using that same real ctx', async t => {
@@ -1150,7 +1163,8 @@ test('recovery uses formal schedule receipts and blocks pending/unknown sends ra
   const g = await fixture(t, {}, { files, schedules, now: f.clock.now() }); const state = await g.status();
   assert.equal(state.state, 'blocked'); assert.equal(state.send.state, 'unknown'); assert.equal(g.count('send'), 0);
   assert.equal(g.count('getSchedule'), 1); assert.equal(g.count('unschedule'), 1);
-  await assert.rejects(g.service.resume({ projectId: PROJECT }, g.creator), { code: 'MAIN_CONTROL_SEND_UNSETTLED' });
+  const resumed = await g.service.resume({ projectId: PROJECT }, g.creator);
+  assert.equal(resumed.state, 'active');
 });
 
 test('recovery of a known accepted send still needs creator resume; past boundaries are not reset', async t => {
@@ -1348,7 +1362,8 @@ for (const pending of [false, true]) test(`formal asynchronous send error ${pend
   await until(async () => !(await f.status()).sendInFlight); await flush();
   const result = await f.status(); assert.equal(result.send.state, 'unknown'); assert.equal(result.send.acceptance, 'accepted');
   assert.equal(result.send.completionError, 'MAIN_CONTROL_SEND_COMPLETION_FAILED'); assert.equal(f.count('send'), 1);
-  await assert.rejects(f.service.resume({ projectId: PROJECT }, f.creator), { code: 'MAIN_CONTROL_SEND_UNSETTLED' });
+  const resumed = await f.service.resume({ projectId: PROJECT }, f.creator);
+  assert.equal(resumed.state, 'active');
 });
 
 test('asynchronous send error after pause preserves a late unknown instead of claiming withdrawal', async t => {

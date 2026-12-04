@@ -319,23 +319,30 @@ export function mountMathPanel(root, { request }) {
   async function loadPanel() {
     try {
       let data;
-      try { data = await call('/panel', { method: 'GET' }); }
-      catch (error) {
-        // A mounted iframe can beat registration of this fixed route. Retry
-        // the roster only, once; never retry editor requests or unknown errors.
-        if (!alive || !earlyPanelFailures.has(error)) throw error;
-        await new Promise(resolve => {
-          const timer = win.setTimeout(() => { cancelPanelRetry = undefined; resolve(); }, 250);
-          cancelPanelRetry = () => { win.clearTimeout(timer); resolve(); };
-        });
-        if (!alive) return;
-        data = await call('/panel', { method: 'GET' });
+      const retryDelays = [300, 800, 1800, 3500];
+      for (let attempt = 0; ; attempt++) {
+        try { data = await call('/panel', { method: 'GET' }); break; }
+        catch (error) {
+          if (!alive || !earlyPanelFailures.has(error) || attempt >= retryDelays.length) throw error;
+          const delay = retryDelays[attempt];
+          await new Promise(resolve => {
+            const timer = win.setTimeout(() => { cancelPanelRetry = undefined; resolve(); }, delay);
+            cancelPanelRetry = () => { win.clearTimeout(timer); resolve(); };
+          });
+          if (!alive) return;
+        }
       }
       if (!alive) return;
       renderGroup(roleGroup, data.roles);
       if (data?.tex) renderTexState(data.tex);
     } catch {
-      if (alive) renderGroup(roleGroup, null);
+      if (alive) {
+        renderGroup(roleGroup, null);
+        const retryBtn = node('button', 'math-btn', '重试加载');
+        retryBtn.type = 'button';
+        retryBtn.addEventListener('click', () => { void loadPanel(); });
+        roleGroup.list.appendChild(retryBtn);
+      }
     }
   }
 

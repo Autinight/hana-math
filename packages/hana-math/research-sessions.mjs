@@ -6,7 +6,7 @@ import { AppSdkError } from './sdk/app-contract/sdk-error.js';
 import { APP_SDK_BUS_METHODS } from './sdk/app-contract/bus-requests.js';
 import { APP_GRANTABLE_CAPABILITIES } from './sdk/app-grantable-capabilities.js';
 import { validateWorkerSelection } from './worker-selection.mjs';
-import { recoverFreshToolSelection } from './prepared-tool-selection.mjs';
+import { isPreparedToolSelectionError, recoverFreshToolSelection } from './prepared-tool-selection.mjs';
 
 const APP = 'hana-math';
 const CONTROL_MS = 10000;
@@ -74,14 +74,21 @@ async function bounded(promise) {
 }
 /** Shared stop gate for live handles and crash recovery. Identity is re-read from
  * the host; an idle observation is never a receipt for an unknown/pending send. */
-export async function confirmResearchSessionStop(sdk, record) {
+export async function confirmResearchSessionStop(sdk, record, { allowUnconfirmedSend = false, allowMissingSession = false } = {}) {
   const sessionId = record.sessionId;
   check(text(sessionId), 'SESSION_ID_REQUIRED');
   let session;
   try { session = await readResearchSessionInfo(sdk, { sessionId }); }
   catch (error) {
+    if (allowMissingSession && ['SESSION_NOT_FOUND', 'NOT_FOUND'].includes(error?.code)) {
+      return { abortOutcome: 'idle-confirmed', sessionPath: record.sessionPath ?? null };
+    }
     if (error?.code === 'SESSION_INFO_INVALID') throw failure('STOP_SESSION_MISMATCH');
     throw error;
+  }
+  if (allowMissingSession && ['archived', 'deleted'].includes(session.lifecycle)
+    && session.agentId === record.agentId && (record.kind === undefined || session.kind === record.kind)) {
+    return { abortOutcome: 'idle-confirmed', sessionPath: session.path ?? record.sessionPath ?? null };
   }
   check(session.lifecycle === 'active' && session.agentId === record.agentId && session.cwd === record.cwd
     && (record.kind === undefined || session.kind === record.kind), 'STOP_SESSION_MISMATCH');
@@ -91,11 +98,11 @@ export async function confirmResearchSessionStop(sdk, record) {
   if (record.sendPending) return { abortOutcome: 'awaiting-send-receipt', sessionPath: session.path };
   if (receipt.aborted) return { abortOutcome: 'aborted', sessionPath: session.path };
   const sendState = record.sendState ?? (record.state === 'completed' && record.modelStopReason === 'stop' ? 'accepted' : 'unconfirmed');
-  check(['not-sent', 'rejected', 'accepted'].includes(sendState), 'SEND_UNCONFIRMED');
+  if (!allowUnconfirmedSend) check(['not-sent', 'rejected', 'accepted'].includes(sendState), 'SEND_UNCONFIRMED');
   const context = ok(await bounded(Promise.resolve().then(() => sdk.sessions.context({ sessionId }))));
   check(context.sessionId === sessionId && context.isStreaming === false && context.isCompacting === false
     && (context.pendingMessageCount === 0 || context.pendingMessageCount === null && context.systemPrompt === null && context.model === null), 'SESSION_NOT_IDLE');
-  check(!record.sendPending && record.sendState !== 'unconfirmed', 'SEND_UNCONFIRMED');
+  if (!allowUnconfirmedSend) check(!record.sendPending && record.sendState !== 'unconfirmed', 'SEND_UNCONFIRMED');
   return { abortOutcome: 'idle-confirmed', sessionPath: session.path };
 }
 function validate(input) {
@@ -175,18 +182,18 @@ export function createResearchSessions(sdk) {
     if (!await notify(run)) throw failure('UPDATE_FAILED');
     ensure(run);
   }
-  function tracked(run, promise) {
+  function tracked(run, promise, { onError = (cause) => error(run, 'operation', cause) } = {}) {
     run.pending.add(promise);
-    const cleanup = promise.then(() => {}, (cause) => { error(run, 'operation', cause); }).then(async () => {
+    const cleanup = promise.then(() => {}, (cause) => { onError(cause); }).then(async () => {
       run.pending.delete(promise); refresh(run);
       if (!ACTIVE.has(run.record.state)) await notify(run);
     });
     run.followups.add(cleanup); cleanup.finally(() => run.followups.delete(cleanup)).catch(() => {});
     return promise;
   }
-  async function step(run, fn, receive = (value) => value) {
+  async function step(run, fn, receive = (value) => value, options) {
     ensure(run);
-    const promise = tracked(run, Promise.resolve().then(() => { ensure(run); return fn(); }).then(receive));
+    const promise = tracked(run, Promise.resolve().then(() => { ensure(run); return fn(); }).then(receive), options);
     const result = await Promise.race([promise, run.halt.promise.then(() => { throw failure('STOPPED'); })]);
     ensure(run); return result;
   }
@@ -363,11 +370,11 @@ export function createResearchSessions(sdk) {
       await checkpoint(run, 'model-catalog');
       const catalog = await step(run, () => sdk.models.listAvailable());
       check(object(catalog) && catalog.ok !== false && !catalog.error && Array.isArray(catalog.models), 'MODEL_CATALOG_INVALID');
+      const validModels = catalog.models.filter((model) => object(model) && typeof model.provider === 'string' && model.provider.length > 0 && typeof model.id === 'string' && model.id.length > 0);
       if (Object.hasOwn(run.input.selection, 'thinkingLevel')) {
-        validateWorkerSelection({ model: run.record.model, thinkingLevel: run.record.thinkingLevel }, catalog.models);
+        validateWorkerSelection({ model: run.record.model, thinkingLevel: run.record.thinkingLevel }, validModels);
       } else {
-        check(catalog.models.every((model) => object(model) && typeof model.provider === 'string' && model.provider.length > 0 && typeof model.id === 'string' && model.id.length > 0), 'MODEL_CATALOG_INVALID');
-        check(catalog.models.some((model) => model.provider === run.record.model.provider && model.id === run.record.model.id), 'MODEL_NOT_AVAILABLE');
+        check(validModels.some((model) => model.provider === run.record.model.provider && model.id === run.record.model.id), 'MODEL_NOT_AVAILABLE');
       }
       const researchTools = run.input.toolNames.filter((name) => !isNativeResearchTool(name));
       const nativeLiterature = requestsNativeLiterature(run.input.toolNames);
@@ -392,12 +399,17 @@ export function createResearchSessions(sdk) {
       });
       await checkpoint(run, 'tool-selection');
       const sessionId = run.record.sessionId, toolNames = run.input.toolNames;
-      const setActiveTools = input => step(run, () => sdk.sessions.setActiveTools(input));
+      const setActiveTools = (input, options) => step(run, () => sdk.sessions.setActiveTools(input), undefined, options);
       const getToolSelection = input => step(run, () => sdk.sessions.getToolSelection(input));
       let selected, reapplied = false;
-      try { selected = await setActiveTools({ sessionId, toolNames: [...toolNames] }); }
-      catch (error) {
-        selected = await recoverFreshToolSelection(error, { sessionId, toolNames }, { setActiveTools, getToolSelection });
+      try {
+        selected = await setActiveTools({ sessionId, toolNames: [...toolNames] }, {
+          onError: (cause) => {
+            if (!(toolNames.length > 0 && isPreparedToolSelectionError(cause))) error(run, 'operation', cause);
+          },
+        });
+      } catch (cause) {
+        selected = await recoverFreshToolSelection(cause, { sessionId, toolNames }, { setActiveTools, getToolSelection });
         reapplied = true;
       }
       confirmTools(selected, sessionId, toolNames, run.input.role);

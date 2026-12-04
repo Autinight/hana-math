@@ -359,7 +359,7 @@ for (const mode of ['reject', 'negative reply', 'hang']) test(`Host recycling ${
   if (mode === 'hang') {
     const second = await f.access.call('fact_get', readFactArgs);
     assert.deepEqual(second, readFact); assert.equal(recycleSettledProjectRead(f.access, second), undefined);
-    t.mock.timers.tick(499); await turn(); assert.equal(attempts, 1);
+    t.mock.timers.tick(2999); await turn(); assert.equal(attempts, 1);
     t.mock.timers.tick(1); await recycling;
     t.mock.timers.reset(); blocked.resolve({ ok: true }); await turn();
   } else await recycling;
@@ -541,7 +541,7 @@ test('create timeout retains unknown ownership; a late receipt is released witho
   const gate = deferred(); const f = await fixture(t, { createGate: gate });
   t.mock.timers.enable({ apis: ['setTimeout', 'Date'] });
   const call = f.access.call('gm_add', { kind: 'master_guidance', claim: 'opaque' }).catch((e) => e); await f.createEntered.promise;
-  t.mock.timers.tick(5000); await turn(); t.mock.timers.tick(5000); await turn();
+  t.mock.timers.tick(15000); await turn(); t.mock.timers.tick(15000); await turn();
   const error = await call; assert.equal(error.code, 'PROJECT_CORE_TIMEOUT'); assert.equal(error.state.pending, true);
   assert.equal(f.events.includes('complete'), false); assert.equal(f.calls.length, 0);
   gate.resolve(); await f.settled.promise; await turn();
@@ -554,7 +554,7 @@ test('timed-out persistence cannot later dispatch a mutation', async (t) => {
   const f = await fixture(t, { onState() { if (first) { first = false; entered.resolve(); return gate.promise; } } });
   t.mock.timers.enable({ apis: ['setTimeout', 'Date'] });
   const call = f.access.call('gm_add', { kind: 'master_guidance', claim: 'opaque' }).catch((e) => e); await entered.promise;
-  t.mock.timers.tick(5000); await turn(); t.mock.timers.tick(5000); await turn();
+  t.mock.timers.tick(15000); await turn(); t.mock.timers.tick(15000); await turn();
   const error = await call; assert.equal(error.code, 'PROJECT_CORE_TIMEOUT'); assert.equal(error.state.pending, true);
   gate.resolve(); await turn(); t.mock.timers.reset(); await f.access.dispose(); assert.equal(f.tasks.size, 0); assert.equal(f.calls.length, 0);
 });
@@ -563,7 +563,7 @@ test('late factory receipt is disposed without dispatching a timed-out mutation'
   const gate = deferred(); const f = await fixture(t, { factoryGate: gate });
   t.mock.timers.enable({ apis: ['setTimeout', 'Date'] });
   const call = f.access.call('gm_add', { kind: 'master_guidance', claim: 'opaque' }).catch((e) => e); await f.factoryEntered.promise;
-  t.mock.timers.tick(5000); await turn(); t.mock.timers.tick(5000); await turn();
+  t.mock.timers.tick(15000); await turn(); t.mock.timers.tick(15000); await turn();
   const error = await call; assert.equal(error.code, 'PROJECT_CORE_TIMEOUT'); assert.equal(error.state.pending, true);
   gate.resolve(); await f.settled.promise; await turn();
   assert.equal(f.calls.length, 0); assert.equal([...f.tasks.values()][0].status, 'failed');
@@ -574,7 +574,7 @@ test('late Core disposal acknowledgement preserves result and settles exactly on
   const gate = deferred(); const f = await fixture(t, { disposeGate: gate });
   t.mock.timers.enable({ apis: ['setTimeout', 'Date'] });
   const call = f.access.call('gm_add', { kind: 'master_guidance', claim: 'opaque' }).catch((e) => e); await f.disposeEntered.promise;
-  t.mock.timers.tick(5000); await turn();
+  t.mock.timers.tick(15000); await turn();
   const error = await call; assert.equal(error.code, 'PROJECT_CORE_TIMEOUT'); assert.equal(error.state.pending, true);
   assert.equal(error.state.current.outcome.state, 'succeeded'); assert.equal(f.events.includes('complete'), false);
   gate.resolve(); await f.settled.promise; await turn();
@@ -587,7 +587,7 @@ test('late settlement receipt is retained; no second completion or mutation is s
   const gate = deferred(); const f = await fixture(t, { completeGate: gate });
   t.mock.timers.enable({ apis: ['setTimeout', 'Date'] });
   const call = f.access.call('gm_add', { kind: 'master_guidance', claim: 'opaque' }).catch((e) => e); await f.completeEntered.promise;
-  t.mock.timers.tick(5000); await turn();
+  t.mock.timers.tick(15000); await turn();
   const error = await call; assert.equal(error.code, 'PROJECT_CORE_TIMEOUT'); assert.equal(error.state.current.settlement.confirmed, false);
   assert.equal(error.state.current.outcome.state, 'succeeded'); gate.resolve(); await f.settled.promise; await turn();
   t.mock.timers.reset(); const state = await f.access.dispose(); assert.equal(state.pending, false); assert.equal(state.current.settlement.confirmed, true);
@@ -599,7 +599,7 @@ test('dispose cannot settle a still unresolved Core call even when its disposal 
   t.mock.timers.enable({ apis: ['setTimeout', 'Date'] });
   const call = f.access.call('gm_add', { kind: 'master_guidance', claim: 'opaque' }).catch((e) => e); await f.coreEntered.promise;
   const disposal = f.access.dispose().catch((e) => e); await f.disposeEntered.promise; await turn();
-  t.mock.timers.tick(5000); await turn();
+  t.mock.timers.tick(15000); await turn();
   const error = await disposal; assert.equal(error.code, 'PROJECT_CORE_CLEANUP_FAILED'); assert.equal(error.state.pending, true);
   assert.equal(f.events.includes('complete'), false); assert.equal((await call).code, 'PROJECT_CORE_DISPOSED');
   gate.resolve(); await f.settled.promise; await turn(); t.mock.timers.reset(); await f.access.dispose(); assert.equal(f.calls.length, 1);

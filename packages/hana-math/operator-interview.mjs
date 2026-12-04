@@ -18,7 +18,7 @@ function readAnswers(value, allowRemoval) {
     if (v === null && allowRemoval) { result[key] = null; continue; }
     if (key === 'spendWarningUsd') {
       if (!Number.isFinite(v) || v < 0) invalid();
-    } else if (typeof v !== 'string' || !v.isWellFormed() || !v.trim() || /[\u0000-\u001f\u007f-\u009f\u2028\u2029]/u.test(v) || Buffer.byteLength(v) > 1024) invalid();
+    } else if (typeof v !== 'string' || !v.isWellFormed() || !v.trim() || /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f]/u.test(v) || Buffer.byteLength(v) > 1024) invalid();
     result[key] = v;
   }
   return result;

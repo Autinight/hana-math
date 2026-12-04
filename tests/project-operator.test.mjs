@@ -142,7 +142,7 @@ test('operator schemas reject invalid patches; A and B share the single App reco
   for (const input of [
     { action: 'operator_read', owner: 'other' }, { action: 'operator_read', sessionPath: other.sessionPath },
     { action: 'operator_read', callToken: other.callToken }, { action: 'operator_save' },
-    ...[{}, null, [], { owner: 'other' }, { language: 'line\nbreak' }, { timezone: ' ' },
+    ...[{}, null, [], { owner: 'other' }, { language: 'bad\x00nul' }, { timezone: ' ' },
       { notifications: true }, { spendWarningUsd: -1 }, { spendWarningUsd: '1' }].map(answers => ({ action: 'operator_save', answers })),
   ]) await a.refused(input, 'RESEARCH_TOOL_INVALID_INPUT');
   assert.deepEqual(await fs.readFile(a.profile), bytes);

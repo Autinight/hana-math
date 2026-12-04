@@ -98,14 +98,14 @@ function invocation(value) {
 function glossary(value, fieldName = 'glossary') {
   if (value === null) return;
   const objHint = `Invalid ${fieldName}: must be null or a plain JSON object mapping symbol keys to single-line definitions.`;
-  const keyHint = `Invalid ${fieldName} key: keys must be 1..128 chars matching /^[A-Za-z0-9_\\\\{}^().+-]+$/ (no spaces, commas, colons, $, or non-ASCII symbols).`;
-  const valHint = `Invalid ${fieldName} value: must be a trimmed single-line string (<=4096 bytes) not containing ": " or " #", and not starting with YAML indicator characters (-?:,[]{}#&*!|>'"%@\` ). Rephrase definitions without ": " (for example, write "map from X to Y" instead of "f: X -> Y").`;
+  const keyHint = `Invalid ${fieldName} key: keys must be 1..128 chars without colons or control/newline characters.`;
+  const valHint = `Invalid ${fieldName} value: must be a non-empty single-line string (<=4096 bytes) without control/newline characters.`;
   check(plain(value), 'RESEARCH_TOOL_INVALID_INPUT', objHint);
   for (const [key, val] of Object.entries(value)) {
     string(key, 128, true, keyHint); string(val, SMALL, true, valHint);
-    check(/^[A-Za-z0-9_\\{}^().+\-]+$/.test(key), 'RESEARCH_TOOL_INVALID_INPUT', keyHint);
-    check(!/[\x00-\x1f\x7f\x85\u2028\u2029]/.test(val)
-      && val === val.trim() && !/^[-?:,\[\]{}#&*!|>'"%@`]/.test(val) && !val.includes(': ') && !val.includes(' #'), 'RESEARCH_TOOL_INVALID_INPUT', valHint);
+    check(key === key.trim() && !key.includes(':') && !/[\x00-\x1f\x7f\x85\u2028\u2029]/.test(key), 'RESEARCH_TOOL_INVALID_INPUT', keyHint);
+    check(!/[\x00-\x1f\x7f\x85\u2028\u2029]/.test(val) && !val.trim().startsWith('#'), 'RESEARCH_TOOL_INVALID_INPUT', valHint);
+    if (val !== val.trim()) value[key] = val.trim();
   }
 }
 const optional = (input, key, validate) => { if (Object.hasOwn(input, key)) validate(input[key]); };
@@ -232,20 +232,21 @@ function validate(name, input, projects = false) {
       if (input.action === 'result') factPageOptions(pageOptions(input), { factId: input.factId, projectId: input.projectId, code: 'RESEARCH_TOOL_INVALID_INPUT' });
       optional(input, 'runId', id); optional(input, 'submissionId', id);
       optional(input, 'reportId', v => check(typeof v === 'string' && /^report-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(v)));
-      optional(input, 'timeoutSeconds', (v) => integer(v, 60, 900)); optional(input, 'force', v => check(typeof v === 'boolean'));
+      optional(input, 'timeoutSeconds', (v) => integer(v, 60, MAX_TIMER_SECONDS)); optional(input, 'force', v => check(typeof v === 'boolean'));
       optional(input, 'paperId', id);
       optional(input, 'brief', v => string(v, 32 * 1024, true));
       optional(input, 'instructions', v => string(v, 32 * 1024));
       optional(input, 'factIds', v => { check(Array.isArray(v) && (['paper', 'paper_plan', 'paper_revise'].includes(input.action) || v.length > 0) && v.length <= 64 && new Set(v).size === v.length); Array.from(v).forEach(fid); });
-      optional(input, 'language', v => check(typeof v === 'string' && LANGUAGE_NAME.test(v)));
+      optional(input, 'language', v => check(typeof v === 'string' && v.trim().length > 0 && v.length <= 64 && LANGUAGE_NAME.test(v)));
     }
   } else if (name === 'gm_add') {
     fields(input, ['kind', 'claim', 'evidence', 'verifiable', 'glossary', 'links'], ['kind', 'claim'],
-      'Invalid gm_add input: allowed fields are kind (required), claim (required), evidence (string, omit instead of null), verifiable (boolean or null), glossary (object or null), links (object or null).');
+      'Invalid gm_add input: allowed fields are kind (required), claim (required), evidence (string or null), verifiable (boolean or null), glossary (object or null), links (object or null).');
     check(KINDS.includes(input.kind), 'RESEARCH_TOOL_INVALID_INPUT',
       `Invalid gm_add input: kind must be one of ${KINDS.join(', ')}.`);
     string(input.claim, TEXT, true, 'Invalid gm_add input: claim must be a non-empty string.');
-    optional(input, 'evidence', (v) => string(v, TEXT, false, 'Invalid gm_add input: evidence must be a string (omit it instead of passing null).'));
+    if (input.evidence === null) input.evidence = '';
+    optional(input, 'evidence', (v) => string(v, TEXT, false, 'Invalid gm_add input: evidence must be a string or null.'));
     optional(input, 'verifiable', nullable((v) => check(typeof v === 'boolean', 'RESEARCH_TOOL_INVALID_INPUT', 'Invalid gm_add input: verifiable must be a boolean or null.')));
     optional(input, 'glossary', (v) => glossary(v, 'glossary'));
     optional(input, 'links', nullable((v) => check(plain(v), 'RESEARCH_TOOL_INVALID_INPUT', 'Invalid gm_add input: links must be null or a plain JSON object.')));
@@ -255,24 +256,28 @@ function validate(name, input, projects = false) {
     }
   } else if (name === WORKER_CONTEXT_TOOL) {
     check(validWorkerContextInput(input), 'RESEARCH_TOOL_INVALID_INPUT',
-      'Invalid math_worker_context input: use {section:"assignment"}, {section:"guidance"}, or {section:"glossary", symbol:"..."} (omit symbol unless section is "glossary").');
+      'Invalid math_worker_context input: use {section:"assignment"}, {section:"guidance"}, or {section:"glossary", symbol:"..."}.');
+    if (input.section !== 'glossary' && Object.hasOwn(input, 'symbol')) delete input.symbol;
   } else if (name === 'gm_search' || name === 'fact_search') {
     const limit = name === 'gm_search' ? 'limit_per_kind' : 'limit';
     const searchHint = name === 'gm_search'
-      ? 'Invalid gm_search input: allowed fields are query (required string <=4096 bytes), kinds (optional array of valid kinds or null), limit_per_kind (optional integer 1..128, not null).'
-      : 'Invalid fact_search input: allowed fields are query (required string <=4096 bytes), limit (optional integer 1..128, not null).';
+      ? 'Invalid gm_search input: allowed fields are query (required string <=4096 bytes), kinds (optional array of valid kinds or null), limit_per_kind (optional integer 1..128 or null).'
+      : 'Invalid fact_search input: allowed fields are query (required string <=4096 bytes), limit (optional integer 1..128 or null).';
     fields(input, name === 'gm_search' ? ['query', limit, 'kinds'] : ['query', limit], ['query'], searchHint);
     string(input.query, SMALL, false, searchHint);
+    if (input[limit] === null) delete input[limit];
     optional(input, limit, (v) => integer(v, 1, ITEMS, searchHint));
     optional(input, 'kinds', nullable((v) => check(Array.isArray(v) && v.every((kind) => KINDS.includes(kind)), 'RESEARCH_TOOL_INVALID_INPUT', searchHint)));
   } else if (name === 'fact_submit') {
     fields(input, ['statement', 'proof', 'predecessors', 'glossary_introduces', 'intuition', 'source_id', 'external_refs'], ['statement', 'proof'],
-      'Invalid fact_submit input: allowed fields are statement (required), proof (required), predecessors (array of unique 16-hex IDs or null), glossary_introduces (object or null), intuition (string, omit instead of null), source_id (string or null), external_refs (array of plain objects or null).');
+      'Invalid fact_submit input: allowed fields are statement (required), proof (required), predecessors (array of 16-hex IDs or null), glossary_introduces (object or null), intuition (string or null), source_id (string or null), external_refs (array of plain objects or null).');
     string(input.statement, TEXT, true, 'Invalid fact_submit input: statement must be a non-empty string.');
     string(input.proof, TEXT, true, 'Invalid fact_submit input: proof must be a non-empty string.');
-    optional(input, 'predecessors', nullable((v) => predecessors(v, 'Invalid fact_submit input: predecessors must be null or an array of unique 16-character lowercase hex fact IDs.')));
+    if (Array.isArray(input.predecessors)) input.predecessors = [...new Set(input.predecessors)];
+    optional(input, 'predecessors', nullable((v) => predecessors(v, 'Invalid fact_submit input: predecessors must be null or an array of 16-character lowercase hex fact IDs.')));
     optional(input, 'glossary_introduces', (v) => glossary(v, 'glossary_introduces'));
-    optional(input, 'intuition', (v) => string(v, TEXT, false, 'Invalid fact_submit input: intuition must be a string (omit it instead of passing null).'));
+    if (input.intuition === null) input.intuition = '';
+    optional(input, 'intuition', (v) => string(v, TEXT, false, 'Invalid fact_submit input: intuition must be a string or null.'));
     optional(input, 'source_id', nullable((v) => string(v, SMALL, false, 'Invalid fact_submit input: source_id must be null or a string (<=4096 bytes) referencing a global-memory finding ID.')));
     optional(input, 'external_refs', nullable((v) => check(Array.isArray(v) && v.every(plain), 'RESEARCH_TOOL_INVALID_INPUT', 'Invalid fact_submit input: external_refs must be null or an array of plain JSON objects (not bare strings).')));
   } else if (name === 'fact_get') {
@@ -281,8 +286,10 @@ function validate(name, input, projects = false) {
   } else if (name === 'fact_revoke') {
     fields(input, ['fact_id', 'reason']); fid(input.fact_id); string(input.reason, SMALL, true);
   } else if (name === 'search_arxiv_theorems') {
-    const arxivHint = 'Invalid search_arxiv_theorems input: allowed fields are query (required non-empty string <=16384 bytes) and optional num_results (integer 1..100, not null).';
-    fields(input, ['query', 'num_results'], ['query'], arxivHint); string(input.query, 16384, true, arxivHint); optional(input, 'num_results', (v) => integer(v, 1, 100, arxivHint));
+    const arxivHint = 'Invalid search_arxiv_theorems input: allowed fields are query (required non-empty string <=16384 bytes) and optional num_results (integer 1..100 or null).';
+    fields(input, ['query', 'num_results'], ['query'], arxivHint); string(input.query, 16384, true, arxivHint);
+    if (input.num_results === null) delete input.num_results;
+    optional(input, 'num_results', (v) => integer(v, 1, 100, arxivHint));
   } else if (name === 'math_assign') {
     fields(input, projects ? ['task', 'workerId', 'model', 'thinkingLevel', 'displayTitle'] : ['task'], ['task']); string(input.task, 128 * 1024, true);
     if (projects) {
@@ -293,19 +300,27 @@ function validate(name, input, projects = false) {
   } else if (name === 'math_local_memory') {
     const memHint = 'Invalid math_local_memory input: use {action:"read"} with no text field, or {action:"append", text:"..."} with non-empty string text.';
     check(input.action === 'read' || input.action === 'append', 'RESEARCH_TOOL_INVALID_INPUT', memHint);
+    if (input.action === 'read' && (input.text === null || input.text === '')) delete input.text;
     fields(input, input.action === 'read' ? ['action'] : ['action', 'text'], undefined, memHint);
     if (input.action === 'append') string(input.text, TEXT, true, memHint);
   } else if (name === 'math_verification_report') {
-    fields(input, ['verification_report', 'verdict', 'repair_hints']);
-    const report = input.verification_report; fields(report, ['summary', 'critical_errors', 'gaps']);
-    string(report.summary); string(input.repair_hints);
+    const reportHint = 'Invalid math_verification_report input: provide {verification_report:{summary, critical_errors?, gaps?}, verdict:"correct"|"wrong", repair_hints?}.';
+    fields(input, ['verification_report', 'verdict', 'repair_hints'], ['verification_report', 'verdict'], reportHint);
+    if (input.repair_hints === undefined || input.repair_hints === null) input.repair_hints = '';
+    const report = input.verification_report;
+    fields(report, ['summary', 'critical_errors', 'gaps'], ['summary'], reportHint);
+    if (report.critical_errors === undefined || report.critical_errors === null) report.critical_errors = [];
+    if (report.gaps === undefined || report.gaps === null) report.gaps = [];
+    string(report.summary, TEXT, false, reportHint); string(input.repair_hints, TEXT, false, reportHint);
     for (const key of ['critical_errors', 'gaps']) {
-      check(Array.isArray(report[key]));
-      for (const issue of report[key]) { fields(issue, ['location', 'issue']); string(issue.location, SMALL, true); string(issue.issue, TEXT, true); }
+      check(Array.isArray(report[key]), 'RESEARCH_TOOL_INVALID_INPUT', reportHint);
+      for (const issue of report[key]) { fields(issue, ['location', 'issue'], ['location', 'issue'], reportHint); string(issue.location, SMALL, true, reportHint); string(issue.issue, TEXT, true, reportHint); }
     }
     const issues = report.critical_errors.length + report.gaps.length;
+    if (input.verdict === 'correct' && issues === 0 && input.repair_hints.trim() === '') input.repair_hints = '';
     check(input.verdict === 'correct' && issues === 0 && input.repair_hints === ''
-      || input.verdict === 'wrong' && issues > 0 && input.repair_hints.trim().length > 0, 'REPORT_CONTRADICTION');
+      || input.verdict === 'wrong' && issues > 0 && input.repair_hints.trim().length > 0, 'REPORT_CONTRADICTION',
+      'Report contradiction: verdict="correct" requires empty critical_errors/gaps and empty repair_hints; verdict="wrong" requires at least one issue and non-empty repair_hints.');
   }
 }
 
@@ -318,8 +333,8 @@ const fidSchema = { type: 'string', pattern: FID.source };
 const idSchema = { type: 'string', pattern: ID.source };
 const dictionary = { type: 'object', maxProperties: ITEMS, additionalProperties: true, description: 'Preserve the JSON dictionary verbatim; execution checks UTF-8, item count, depth and total size.' };
 const glossarySchema = {
-  ...nil({ type: 'object', maxProperties: ITEMS, propertyNames: { type: 'string', maxLength: 128, pattern: '^[A-Za-z0-9_\\\\{}^().+-]+$' }, additionalProperties: str(SMALL, true) }),
-  description: 'Optional symbol-to-definition map (or null). Keys match ^[A-Za-z0-9_\\\\{}^().+-]+$ (no spaces, commas, colons, or $). Values must be trimmed single-line strings without ": " or " #" and not starting with YAML punctuation (-?:,[]{}#&*!|>\'"%@`); write "map from X to Y" instead of "f: X -> Y".',
+  ...nil({ type: 'object', maxProperties: ITEMS, propertyNames: { type: 'string', maxLength: 128, pattern: '^[^:\\x00-\\x1f\\x7f\\x85\\u2028\\u2029]+$' }, additionalProperties: str(SMALL, true) }),
+  description: 'Optional symbol-to-definition map (or null). Keys are trimmed non-empty strings without colons or control characters; values are single-line strings without newlines or control characters.',
 };
 const runProperties = { action: { const: 'run' }, problem: str(128 * 1024, true), operatorProfile: str(128 * 1024, true), workerTask: str(128 * 1024, true), timeoutSeconds: int(60, 900) };
 const pagingProperties = { cursor: { type: 'string', minLength: 1, maxLength: 1024, pattern: '^[A-Za-z0-9_-]+$', description: 'Opaque continuation from the same project/asOf observation; not an authority token.' }, limit: int(1, 64) };
@@ -352,8 +367,8 @@ const workerPolicySchema = { ...obj({ maxRounds: int(0, Number.MAX_SAFE_INTEGER)
 const dispatchProperties = { model: obj({ provider: str(256, true), id: str(256, true) }), thinkingLevel: str(128, true) };
 const workersSchema = { ...int(MIN_PROJECT_WORKERS, MAX_PROJECT_WORKERS), description: `Number of logical workers fixed at create: worker-1..worker-N. Default ${DEFAULT_PROJECT_WORKERS}.` };
 const workerIdSchema = { type: 'string', enum: PROJECT_WORKER_IDS };
-const LANGUAGE_NAME = /^[A-Za-z][A-Za-z -]{0,63}$/;
-const languageSchema = { type: 'string', minLength: 1, maxLength: 64, pattern: LANGUAGE_NAME.source, description: 'Report narrative language name, default English.' };
+const LANGUAGE_NAME = /^[^\x00-\x1f\x7f\x85\u2028\u2029]{1,64}$/;
+const languageSchema = { type: 'string', minLength: 1, maxLength: 64, description: 'Report narrative language name (e.g. English, Chinese, Japanese), default English.' };
 const paperBriefSchema = { ...str(32 * 1024, true), description: 'Required writing brief; nonblank, well-formed Unicode, no NUL, at most 32 KiB UTF-8.' };
 const paperInstructionsSchema = { ...str(32 * 1024), description: 'Optional writing instructions; well-formed Unicode, no NUL, at most 32 KiB UTF-8.' };
 const paperReportIdSchema = { type: 'string', pattern: '^report-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' };
@@ -437,7 +452,7 @@ const projectVariants = [
     ['action', 'projectId', 'host', 'chapters']),
   ...resultVariants('projectId'),
   ...['status', 'start', 'stop'].map((action) => obj({ action: { const: action }, projectId: idSchema,
-    ...(['start', 'stop'].includes(action) ? { workerId: workerIdSchema } : {}), ...(action === 'start' ? { timeoutSeconds: int(60, 900), ...dispatchProperties } : {}),
+    ...(['start', 'stop'].includes(action) ? { workerId: workerIdSchema } : {}), ...(action === 'start' ? { timeoutSeconds: int(60, MAX_TIMER_SECONDS), ...dispatchProperties } : {}),
     ...(action === 'stop' ? { force: { type: 'boolean' } } : {}) }, ['action', 'projectId'])),
 ];
 const projectSchema = { ...obj({ action: { type: 'string', enum: ['operator_read', 'operator_save', 'ipc_usage', 'set_max_rounds', 'paper_stitch', 'paper_section', 'paper_section_status', 'paper_section_result', 'paper_section_stop', 'paper_plan', 'paper_plan_status', 'paper_plan_result', 'paper_plan_stop', 'paper_revise', 'paper_revision_status', 'paper_revision_result', 'paper_revision_stop', 'create', 'resume_setup', 'list', 'status', 'start', 'stop', 'result', 'graph', 'dashboard_snapshot', 'dashboard_overview', 'dashboard_follow', 'dashboard_unfollow', 'worker_models', 'doctor', 'recheck', 'reconcile_runs', 'verification_reads', 'finalize', 'summary', 'summary_status', 'summary_result', 'summary_stop', 'paper_subgraph', 'paper', 'paper_status', 'paper_result', 'paper_stop', 'paper_audit', 'paper_audit_status', 'paper_audit_result', 'paper_audit_stop', 'paper_verify', 'paper_verify_status', 'paper_verify_result', 'paper_verify_stop', ...paperMathActions, 'paper_compile', 'paper_deliver', 'paper_chapter_tree_stitch'] },
@@ -664,7 +679,7 @@ export async function registerMathResearch(sdk, researchService, projects) {
     const handle = await fs.open(store.absolute(relative), constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
     try {
       const stat = await handle.stat(), size = bytes.length;
-      check(stat.isFile() && stat.nlink === 1 && (stat.mode & 0o777) === 0o600 && stat.size === size, 'FACT_EXPORT_CONFLICT');
+      check(stat.isFile() && stat.nlink === 1 && (process.platform === 'win32' || (stat.mode & 0o777) === 0o600) && stat.size === size, 'FACT_EXPORT_CONFLICT');
       const buffer = Buffer.alloc(size + 1); // One extra byte detects growth without reading the whole file.
       let offset = 0;
       while (offset < buffer.length) {
@@ -914,9 +929,9 @@ export async function registerMathResearch(sdk, researchService, projects) {
       }
       value = jsonValue(value, { maxText: TOTAL, maxTotal: 2 * TOTAL, maxItems: 16384, maxDepth: 16 });
       check(plain(value), 'RESEARCH_RESULT_INVALID');
-      // A failed historical run is still a successful status query, not an RPC failure.
-      if (['math_research', 'math_project', 'math_goal', 'math_goal_main'].includes(name) && input.action === 'status'
-        || name === 'math_project' && input.action === 'doctor') return reply(value);
+      // A failed historical run or explicit stop acknowledgement is still a successful query/control reply, not an RPC failure.
+      if (['math_research', 'math_project', 'math_goal', 'math_goal_main'].includes(name) && ['status', 'stop'].includes(input.action)
+        || name === 'math_project' && ['doctor', 'recheck', 'reconcile_runs'].includes(input.action)) return reply(value);
       if (name === 'math_research' && input.action === 'set_tool_mode' && value.saved === false) return reply(value, true);
       if (name === 'math_project') {
         if (paperMathActions.includes(input.action)) {

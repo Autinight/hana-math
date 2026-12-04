@@ -174,20 +174,35 @@ function namespaceChapterLabels(body, chapterId) {
     const code = line.slice(0, splitAt), comment = line.slice(splitAt);
     const updated = code
       .replace(/\\label\s*\{([^{}]+)\}/g, (_, l) => `\\label{${prefix}${l.trim()}}`)
-      .replace(/\\(eq|page)?ref\s*\{([^{}]+)\}/g, (full, kind = '', l) => {
+      .replace(/\\(eq|page|auto|name)?ref\s*\{([^{}]+)\}/g, (full, kind = '', l) => {
         const key = l.trim();
         return localLabels.has(key) ? `\\${kind}ref{${prefix}${key}}` : full;
+      })
+      .replace(/\\([cC]ref)\s*\{([^{}]+)\}/g, (full, cmd, list) => {
+        const items = list.split(',').map(item => {
+          const key = item.trim();
+          return localLabels.has(key) ? `${prefix}${key}` : item.trim();
+        });
+        return `\\${cmd}{${items.join(',')}}`;
       });
     return updated + comment;
   }).join('\n');
   return { tex: namespaced, localLabels: [...localLabels] };
 }
 
+function stripInlineComment(line) {
+  for (let i = 0; i < line.length; i++) {
+    if (line[i] === '\\') { i++; continue; }
+    if (line[i] === '%') return line.slice(0, i);
+  }
+  return line;
+}
+
 function parsePreambleDeclarations(preamble) {
   const packages = [], macros = new Map(), renewMacros = new Map(), theorems = new Map();
   for (const rawLine of preamble.split(/\r?\n/)) {
-    const line = rawLine.trim();
-    if (!line || line.startsWith('%')) continue;
+    const line = stripInlineComment(rawLine).trim();
+    if (!line) continue;
     if (/^\\usepackage\b/.test(line)) {
       packages.push(line);
       continue;
@@ -271,10 +286,10 @@ export function mergeReferenceLedgers(ledgers) {
 
 function collectCitedKeys(tex) {
   const masked = maskComments(tex), cited = new Set();
-  for (const match of masked.matchAll(/\\cite\*?(?:\s*\[[^\]]*\])?\s*\{([^{}]+)\}/g)) {
+  for (const match of masked.matchAll(/\\(?:cite|citet|citep|citeauthor|citeyear|citealp|citealt|autocite|textcite|parencite|footcite|fullcite|nocite)\*?(?:\s*\[[^\]]*\]){0,2}\s*\{([^{}]+)\}/g)) {
     for (const part of match[1].split(',')) {
       const key = part.trim();
-      if (key) cited.add(key);
+      if (key && key !== '*') cited.add(key);
     }
   }
   return cited;

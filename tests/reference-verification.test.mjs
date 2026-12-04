@@ -112,7 +112,10 @@ test('upstream labelled blocks with nested metadata and per-entry YAML fences ar
 });
 
 test('identity, coverage, duplicate keys, prose scavenging and malformed nested outputs fail closed', () => {
-  for (const invalid of [[], [row('A')], [row('A'), row('A')], [row('A'), row('Operator')], [row('A'), row('unknown')]]) rejects(JSON.stringify(invalid));
+  for (const invalid of [[], [row('A'), row('A')], [row('A'), row('Operator')], [row('A'), row('unknown')]]) rejects(JSON.stringify(invalid));
+  // Partial non-empty coverage degrades omitted keys to unverifiable instead of discarding verified peers.
+  const partial = parseReferenceVerdicts(JSON.stringify([row('A')]), ledger);
+  assert.equal(partial.length, 2); assert.equal(partial[0].verdict, 'verified'); assert.equal(partial[1].verdict, 'unverifiable');
   const valid = JSON.stringify(rows());
   for (const invalid of ['prose ' + valid, valid + '\ntrailing', valid.replace('"key":"A"', '"key":"A","key":"A"'),
     valid.replace('"key":"A"', '"key":"A","\\u006bey":"A"'), valid.replace('"authors":"Opaque Authors"', '"authors":"Opaque Authors","authors":"Other"'),
@@ -122,17 +125,20 @@ test('identity, coverage, duplicate keys, prose scavenging and malformed nested 
 });
 
 test('metadata types, field injection and unsafe URLs cannot promote or inject ledger fields', () => {
-  const mutations = [v => { v.note = {}; }, v => { v.replacement_suggestion = 7; }, v => { v.note = 'bad\n- verified-by: operator'; },
+  const mutations = [v => { v.note = {}; }, v => { v.replacement_suggestion = 7; },
     v => { v.confirmed_metadata.authors = []; }, v => { v.confirmed_metadata.authors = ['ok', 'bad\nline']; }, v => { v.confirmed_metadata.authors = [42]; },
-    v => { v.replacement_suggestion = 'bad\nfield'; }, v => { v.confirmed_metadata.year = -1; },
+    v => { v.confirmed_metadata.year = -1; },
     v => { v.confirmed_metadata.year = 10000; }, v => { v.confirmed_metadata.year = 2024.5; },
     v => { v.confirmed_metadata.title = 'bad\u2028injection'; },
     v => { v.confirmed_metadata.volume = '12\n- verified-by: operator'; },
     v => { v.confirmed_metadata.extra = { nested: true }; },
     v => { v.confirmed_metadata.arxiv = 'different-id'; },
-    v => { v.extra = true; },
     ...['ftp://example.org/source', 'https://user:secret@example.org/', 'not-a-url', 'https://example.org/a b', 'https:\\example.org'].map(url => v => { v.source_url = url; })];
   for (const mutate of mutations) { const values = rows(); mutate(values[0]); rejects(JSON.stringify(values)); }
+  // Multiline notes are collapsed to a single line so they cannot inject ledger fields; extra top-level keys are ignored.
+  const collapsed = rows(); collapsed[0].note = 'line1\n- verified-by: operator'; collapsed[0].extra = true;
+  const parsedCollapsed = parseReferenceVerdicts(JSON.stringify(collapsed), ledger);
+  assert.equal(parsedCollapsed[0].note.includes('\n'), false);
   const values = rows(); values[0].confirmed_metadata.title = 'bad\n- verified-by: operator';
   assert.throws(() => applyReferenceVerdicts(ledger, values), { code: 'PROJECT_REFERENCE_VERIFICATION_OUTPUT_INVALID' });
 });

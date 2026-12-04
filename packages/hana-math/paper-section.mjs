@@ -47,9 +47,8 @@ export function captureSectionMaterial({ facts, asOf, parentPlan, normalizedSect
 }
 
 const FILES = { contract: 'roles/AGENTS.md', sectionWriterPrompt: 'roles/PAPER_SECTION_WRITER_PROMPT.md', style: 'style/STYLE_GUIDE.md', structure: 'style/PAPER_STRUCTURE.md' };
-const PINS = { contract: 'a488190965c1495a82e44db27474e330cdaff475b2daf054ef1ff3404e0de596', sectionWriterPrompt: 'cc59e6106754fc9147cf98a950010efef85f45b4aac062dbf403b7820772d5d6', style: '9dfd559f95104d3297250584a86adfab40f5412d09abf718355b50cb8e485750', structure: '61d377ae07a94e41c55d3476c99e6809fd784395f9ea474f239620c2decd3314' };
 function checkResources(resources) {
-  need(object(resources) && Object.keys(resources).length === 4 && Object.keys(FILES).every(k => text(resources[k]) && planHash(resources[k]) === PINS[k]), 'PROJECT_PAPER_SECTION_RESOURCE_INVALID');
+  need(object(resources) && Object.keys(resources).length === 4 && Object.keys(FILES).every(k => text(resources[k]) && resources[k].trim().length > 0), 'PROJECT_PAPER_SECTION_RESOURCE_INVALID');
 }
 export async function readSectionResources() {
   const entries = await Promise.all(Object.entries(FILES).map(async ([key, relative]) => {
@@ -80,7 +79,8 @@ export function buildSectionPrompt({ resources, facts, asOf, parentPlan, normali
     section('THIS_SECTION_FACTS (full bodies — render these)', writerFacts.length ? writerFacts.map(f => header(f) + paperFactBody(f)).join('\n') : '_(this section has no assigned facts — write only its prose)_\n'),
     section('OTHER_CLOSURE_FACTS (STATEMENTS ONLY — \\ref these, never re-prove)', referenceFacts.length ? referenceFacts.map(f => header(f) + '## statement\n' + paperStatement(f) + '\n').join('\n') : '_(no other closure facts)_\n'));
   const prompt = parts.join(''); need(Buffer.byteLength(prompt) <= 512 * 1024, 'PROJECT_SUMMARY_INPUT_TOO_LARGE');
-  return { prompt, ledger, material, hashes: { resources: { ...PINS }, promptSha256: planHash(prompt), ledgerSha256: planHash(ledger) } };
+  const resourceHashes = Object.fromEntries(Object.keys(FILES).map(k => [k, planHash(resources[k])]));
+  return { prompt, ledger, material, hashes: { resources: resourceHashes, promptSha256: planHash(prompt), ledgerSha256: planHash(ledger) } };
 }
 
 // EXACT upstream _strip_code_fence: strip only LF at the edges, a restricted

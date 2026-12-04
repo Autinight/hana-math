@@ -325,6 +325,8 @@ async function ipcUsage(dataRoot, root, capacity, guard = noGuard) {
   await safe(dataRoot, root); guard();
   for (const name of await fs.readdir(root)) {
     guard();
+    // Ignore OS metadata dotfiles (e.g. macOS .DS_Store / AppleDouble) at the root.
+    if (name === '.DS_Store' || name.startsWith('._')) continue;
     const directory = path.join(root, name);
     await safe(dataRoot, directory); guard();
     directories++;
@@ -630,7 +632,7 @@ export function createAppResearchCore(sdk, { packageRoot = ROOT, timeoutMs, clea
   return Object.freeze({ createCore, dispose: () => { closed = true; return owner.dispose(); } });
 }
 export function createResearchRuntime(sdk, options) { return buildResearchRuntime(sdk, options); }
-function buildResearchRuntime(sdk, { packageRoot = ROOT, platform = process.platform, arch = process.arch, timeoutMs = 20000, cleanupTimeoutMs = 3000, taskId, withExclusiveReadScratch, managedReadOwner } = {}, ownsNewExchange) {
+function buildResearchRuntime(sdk, { packageRoot = ROOT, platform = process.platform, arch = process.arch, timeoutMs = 60000, cleanupTimeoutMs = 12000, taskId, withExclusiveReadScratch, managedReadOwner } = {}, ownsNewExchange) {
   const prepareRead = managedReadOwner === undefined ? null : managedReadOwnerFor(managedReadOwner, sdk);
   const prepareDashboardRead = managedReadOwner === undefined ? null : managedDashboardReadOwnerFor(managedReadOwner, sdk);
   // Internal construction dependency, deliberately absent at the production entry.

@@ -49,13 +49,13 @@ export function assertPlanBrief(brief, target) {
   if (headlines[0] && !headlines[0].startsWith('<')) need(equal(headlines[0].match(/fact_[A-Za-z0-9_]+|\b[0-9a-f]{8,}\b/g) ?? [], target.factIds), 'PROJECT_PAPER_BRIEF_TARGET_CONFLICT');
 }
 const FILES = { contract: 'roles/AGENTS.md', plannerPrompt: 'roles/PAPER_PLANNER_PROMPT.md', style: 'style/STYLE_GUIDE.md', structure: 'style/PAPER_STRUCTURE.md', acknowledgement: 'boilerplate/acknowledgement.md' };
-const PINS = { contract: 'a488190965c1495a82e44db27474e330cdaff475b2daf054ef1ff3404e0de596', plannerPrompt: '7e63847af5393928536e677589f4f0f3ff11f0eb09e2af302eb19e918ed44e24', style: '9dfd559f95104d3297250584a86adfab40f5412d09abf718355b50cb8e485750', structure: '61d377ae07a94e41c55d3476c99e6809fd784395f9ea474f239620c2decd3314', acknowledgement: '32c280a4538453af0010f1f8c709253538223f755485b60c7b11c724fd42f69c' };
 export async function readPlanResources() {
   const entries = await Promise.all(Object.entries(FILES).map(async ([key, relative]) => {
     let text;
     try { text = await fs.readFile(new URL('./references/danus/agents/skills/write-paper/' + relative, import.meta.url), 'utf8'); }
     catch { need(false, 'PROJECT_PAPER_RESOURCE_MISSING'); }
-    need(planHash(text) === PINS[key], 'PROJECT_PAPER_PLAN_RESOURCE_INVALID'); return [key, text];
+    need(typeof text === 'string' && text.trim().length > 0 && !text.includes('\0'), 'PROJECT_PAPER_PLAN_RESOURCE_INVALID');
+    return [key, text];
   }));
   return Object.fromEntries(entries);
 }

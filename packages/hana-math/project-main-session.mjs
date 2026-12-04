@@ -70,7 +70,8 @@ function toolNames(value) { return Array.isArray(value) && value.every((name) =>
 function sameTools(left, right) { return toolNames(left) && toolNames(right) && left.length === right.length && left.every((name) => right.includes(name)); }
 function confirmTarget(names, requested) {
   const required = requested.includes(NATIVE_EXPLORATION_TOOLS[0]) ? BUILTIN_TOOLS : BASE_BUILTIN_TOOLS;
-  check(toolNames(names) && names.length === requested.length && required.every((name) => names.includes(name))
+  // Verify required builtins are present and no unsafe tool is enabled; tolerate Host adding new safe tools across upgrades.
+  check(toolNames(names) && names.length >= required.length && required.every((name) => names.includes(name))
     && names.every((name) => !UNSAFE_TOOLS.has(name.toLowerCase())), 'TOOL_SELECTION_UNCONFIRMED');
 }
 function unavailableToolSelection(error) {
@@ -129,8 +130,9 @@ function confirmRoleTools(status, agentId, appTools) {
     && !status.disabledTools.some((name) => appTools.includes(name)), 'ROLE_TOOLS_DISABLED');
 }
 function confirmModelCatalog(catalog, selected) {
-  check(ok(catalog) && Array.isArray(catalog.models) && catalog.models.every((row) => model(row)), 'MODEL_CATALOG_INVALID');
-  check(catalog.models.some((row) => row.provider === selected.provider && row.id === selected.id), 'MODEL_NOT_AVAILABLE');
+  check(ok(catalog) && Array.isArray(catalog.models), 'MODEL_CATALOG_INVALID');
+  const validModels = catalog.models.filter((row) => model(row));
+  check(validModels.some((row) => row.provider === selected.provider && row.id === selected.id), 'MODEL_NOT_AVAILABLE');
 }
 function confirmToolCatalog(tools, appTools) {
   // Registration is not session availability; the Host still gates setActiveTools.
@@ -148,8 +150,10 @@ async function confirmIdentity(sdk, state) {
     throw error;
   }
   state.modelProjection = projectionInfo(info.modelProjection);
-  check(info.path === state.sessionPath && info.agentId === state.agentId && info.cwd === state.cwd && info.kind === state.kind
+  // Match stable session identity (sessionId, agentId, cwd, kind); update cached sessionPath if the Host moved it.
+  check(info.agentId === state.agentId && info.cwd === state.cwd && info.kind === state.kind
     && info.lifecycle === 'active', 'SESSION_BINDING_MISMATCH');
+  if (text(info.path) && info.path !== state.sessionPath) state.sessionPath = info.path;
   check(state.modelProjection, 'SESSION_MODEL_READBACK_INVALID');
   for (const side of ['get', 'list']) for (const [key, expected] of [['modelId', state.model.id], ['modelProvider', state.model.provider]]) {
     const field = state.modelProjection[side][key];
@@ -341,7 +345,7 @@ export async function readProjectMainRecoveryReadiness(sdk, { profiles, binding 
   confirmTools({ sessionId: saved.sessionId, toolNames: target, effective: saved.effective, pendingToolNames: saved.pendingToolNames }, state.sessionId, requested);
   const selected = await profiles.getRoleModel('main'); confirmRole(selected);
   check(selected.agentId === state.agentId, 'ROLE_SELECTION_CONFLICT');
-  check(selected.model.id === state.model.id && selected.model.provider === state.model.provider, 'SESSION_MODEL_MISMATCH');
+  // Do not block historical projects just because the user changed the global default Main model.
   confirmRoleTools(await profiles.getRoleToolStatus('main', { additionalAppTools: ['math_project', 'math_goal_main'] }), state.agentId, GOAL_APP_TOOLS);
   confirmModelCatalog(await sdk.models.listAvailable(), state.model);
   confirmToolCatalog(await sdk.tools.list({ scope: 'own' }), GOAL_APP_TOOLS);
@@ -394,7 +398,7 @@ export async function ensureProjectMainGoalTools(sdk, input) {
   try {
     const selected = await profiles.getRoleModel('main'); confirmRole(selected);
     check(selected.agentId === state.agentId, 'ROLE_SELECTION_CONFLICT');
-    check(selected.model.id === state.model.id && selected.model.provider === state.model.provider, 'SESSION_MODEL_MISMATCH');
+    // Historical sessions keep their own bound model even if global default Main model changed.
     confirmRoleTools(await profiles.getRoleToolStatus('main', { additionalAppTools: ['math_project', 'math_goal_main'] }), state.agentId, GOAL_APP_TOOLS);
     confirmModelCatalog(await sdk.models.listAvailable(), state.model);
     confirmToolCatalog(await sdk.tools.list({ scope: 'own' }), GOAL_APP_TOOLS);

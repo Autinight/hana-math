@@ -204,18 +204,19 @@ function dashboardRoute(service) {
   };
 }
 
-test('creator Goal start does not silently follow a recovered project', async t => {
+test('creator Goal start follows a recovered project on the dashboard', async t => {
   const h = await failedSetup(t), { f, projectId } = h;
   await h.resume(); await h.reopen();
   assert.equal((await f.service.goal('start', { projectId, authorized: true }, origin)).state, 'active');
   const api = dashboardRoute(f.service);
-  assert.deepEqual(await api(), { status: 200, body: unavailable });
+  const current = await api();
+  assert.equal(current.status, 200);
+  assert.partialDeepStrictEqual(current.body, { state: 'active', projectId });
   assert.deepEqual(await api('/api/overview', 'guessed'), { status: 409, body: unavailable });
-  assert.equal(Object.hasOwn(await h.disk(), 'workspaceFollow'), false);
   assert.deepEqual(f.calls.factories, []);
 });
 
-test('a recovered worker needs explicit follow for App data; archive, generation and revocation survive reopen', {
+test('a recovered worker is tracked on the dashboard; archive, generation and revocation survive reopen', {
   skip: process.platform !== 'darwin' || process.arch !== 'arm64', timeout: 20000,
 }, async t => {
   const h = await failedSetup(t), { f, projectId, taskId } = h;
@@ -295,7 +296,8 @@ test('a recovered worker needs explicit follow for App data; archive, generation
     const id = { projectId }, workerId = 'worker-1';
     await service.assign({ workerId, task: 'Synthetic dashboard assignment' }, main);
     const { runId } = await service.start({ ...id, workerId }, main);
-    assert.deepEqual(await api(), { status: 200, body: unavailable });
+    const autoFollowed = await api();
+    assert.equal(autoFollowed.status, 200); assert.partialDeepStrictEqual(autoFollowed.body, { state: 'active', projectId });
     assert.deepEqual(await api('/api/overview', 'guessed'), { status: 409, body: unavailable });
     assert.deepEqual(reads, []);
     await assert.rejects(service.dashboardFollow(id, main), { code: 'PROJECT_OWNER_DENIED' });

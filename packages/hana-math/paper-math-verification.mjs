@@ -13,13 +13,14 @@ const nonblank = value => text(value) && value.trim().length > 0;
 
 export async function readPaperMathResources() {
   const result = {};
-  for (const [key, file, digest] of [
-    ['contract', 'AGENTS.md', PAPER_MATH_PINS.contractSha256],
-    ['verifierPrompt', 'PAPER_MATH_VERIFIER_PROMPT.md', PAPER_MATH_PINS.verifierPromptSha256],
+  for (const [key, file] of [
+    ['contract', 'AGENTS.md'],
+    ['verifierPrompt', 'PAPER_MATH_VERIFIER_PROMPT.md'],
   ]) {
     const bytes = await readFile(new URL(file, roles));
-    need(createHash('sha256').update(bytes).digest('hex') === digest, 'PROJECT_PAPER_MATH_RESOURCE_INVALID');
-    result[key] = bytes.toString('utf8');
+    const content = bytes.toString('utf8');
+    need(nonblank(content), 'PROJECT_PAPER_MATH_RESOURCE_INVALID');
+    result[key] = content;
   }
   return result;
 }

@@ -24,6 +24,8 @@ function ownArray(value, code) {
 }
 export const validOperatorNotes = value => typeof value === 'string' && value.isWellFormed() && !value.includes('\0')
   && value.trim().length > 0 && Buffer.byteLength(value) <= 32 * 1024;
+export const validCompileLog = value => typeof value === 'string' && value.isWellFormed() && !value.includes('\0')
+  && value.trim().length > 0 && Buffer.byteLength(value) <= 128 * 1024;
 export const validGapFillFactIds = (value, code = 'PROJECT_INVALID_INPUT') => {
   const items = ownArray(value, code);
   if (items.length > 16 || !items.every(id => typeof id === 'string' && factId.test(id)) || new Set(items).size !== items.length) fail(code);
@@ -49,7 +51,7 @@ export function snapshotPaperRevisionRequest(input, { project = false, tool = fa
   }
   if (mode === 'compile-fix') {
     if (Object.hasOwn(result, 'notes') || Object.hasOwn(result, 'factIds') || Object.hasOwn(result, 'missingBacking')
-      || !validOperatorNotes(result.compileLog)) fail(code);
+      || !validCompileLog(result.compileLog)) fail(code);
     if (Object.hasOwn(result, 'reportId')) {
       if (Object.hasOwn(result, 'planReportId') || Object.hasOwn(result, 'finalSectionReportId')
         || typeof result.reportId !== 'string' || !reportId.test(result.reportId)) fail(code);
@@ -93,7 +95,7 @@ export function snapshotPaperRevisionStart(input) {
     return { ...result, revision };
   }
   if (revision.mode === 'compile-fix') {
-    if (Object.hasOwn(result, 'notes') || !validOperatorNotes(result.compileLog)) fail(code);
+    if (Object.hasOwn(result, 'notes') || !validCompileLog(result.compileLog)) fail(code);
     const sel = Object.hasOwn(revision, 'planReportId') || Object.hasOwn(revision, 'finalSectionReportId')
       ? ['planReportId', 'finalSectionReportId']
       : Object.hasOwn(revision, 'revisionReportId') ? ['revisionReportId']
@@ -109,6 +111,7 @@ export function snapshotPaperRevisionStart(input) {
   const sel = notes
     ? (Object.hasOwn(revision, 'planReportId') || Object.hasOwn(revision, 'finalSectionReportId')
       ? ['planReportId', 'finalSectionReportId']
+      : Object.hasOwn(revision, 'revisionReportId') ? ['revisionReportId']
       : Object.hasOwn(revision, 'chapterTreeReportId') ? ['chapterTreeReportId'] : ['sourceReportId'])
     : ['verificationReportId'];
   const keys = notes ? ['mode', ...sel, 'paperId'] : ['verificationReportId', 'paperId'];

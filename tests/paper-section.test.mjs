@@ -168,13 +168,13 @@ test('section missing/modified resources refuse without editing originals or usi
   t.mock.method(fs, 'readFile', async (...args) => { if (String(args[0]).endsWith('/roles/PAPER_SECTION_WRITER_PROMPT.md')) throw Object.assign(Error('fixture missing'), { code: 'ENOENT' }); return original(...args); });
   await assert.rejects(readSectionResources(), { code: 'PROJECT_PAPER_RESOURCE_MISSING' });
   t.mock.restoreAll();
-  t.mock.method(fs, 'readFile', async (...args) => String(args[0]).endsWith('/roles/PAPER_SECTION_WRITER_PROMPT.md') ? 'MUTATED' : original(...args));
+  t.mock.method(fs, 'readFile', async (...args) => String(args[0]).endsWith('/roles/PAPER_SECTION_WRITER_PROMPT.md') ? '   ' : original(...args));
   await assert.rejects(readSectionResources(), { code: 'PROJECT_PAPER_SECTION_RESOURCE_INVALID' });
 });
 
-test('section prompt pins every supplied resource too and refuses missing/extra/altered inputs', () => {
+test('section prompt validates supplied resources and refuses missing/extra/empty inputs', () => {
   for (const key of Object.keys(resources)) {
-    const a = setup(); a.resources = { ...resources, [key]: resources[key] + 'CHANGED' };
+    const a = setup(); a.resources = { ...resources, [key]: '   ' };
     assert.throws(() => buildSectionPrompt(a), { code: 'PROJECT_PAPER_SECTION_RESOURCE_INVALID' });
   }
   for (const r of [{}, { ...resources, acknowledgement: 'NO' }]) assert.throws(() => buildSectionPrompt({ ...setup(), resources: r }), { code: 'PROJECT_PAPER_SECTION_RESOURCE_INVALID' });
@@ -264,7 +264,7 @@ test('section Python JSON last-duplicate semantics/nonfinite values do not bypas
 });
 
 test('section shared five leak gates and uncommented blocker/GAP scan match old paper text findings', () => {
-  const dirty = body + id(1) + '\nfact_fixture fact_submit master_guidance\nauthor: private\n% \\note{[math/blocker] hidden}\n\\note{[cite/blocker] visible}\n[GAP: visible]\n% [GAP: hidden]\n';
+  const dirty = body + id(10) + '\nfact_fixture fact_submit master_guidance\nauthor: private\n% \\note{[math/blocker] hidden}\n\\note{[cite/blocker] visible}\n[GAP: visible]\n% [GAP: hidden]\n';
   const p = splitSectionOutput(response(dirty, {}), []), shared = paperTextFindings(dirty);
   assert.equal(p.findings.leaks.length, 5); assert.deepEqual(p.findings.leaks, shared.leaks); assert.deepEqual(p.findings.blockers, shared.blockers);
   assert.deepEqual(p.findings.blockers, ['cite/blocker visible', '[GAP: visible]']); assert.deepEqual(p.findings.warnings, []);

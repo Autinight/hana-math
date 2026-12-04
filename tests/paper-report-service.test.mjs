@@ -492,7 +492,9 @@ test('M05 integration C1 forged, foreign-bound and post-Agent failures remain un
     assert.equal(meta.state, 'failed'); assert.equal(meta.error, 'SAVED_ROLE_INVALID'); assert.equal(meta.writerStarting, true); assert.equal(meta.cleanupPending, true); assert.equal(starts, 0); assert.equal(creates, phase === 'agent-started' ? 1 : 0);
     let registry;
     if (phase === 'agent-started') { registry = await fs.readFile(path.join(f.root, 'report-writer/paper-plan-registry.json'), 'utf8'); assert.equal(JSON.parse(registry).state, 'creating'); }
-    await f.open(); assert.equal((await f.rawService.stop(f.p, q, owner, planKind)).cleanupPending, true); await assert.rejects(f.start(), { code: 'PROJECT_SUMMARY_BUSY' });
+    await f.open();
+    // Explicit stop on a restarted report with no live writer clears stale writerStarting so the project can recover.
+    assert.equal((await f.rawService.stop(f.p, q, owner, planKind)).cleanupPending, false);
     if (registry) assert.equal(await fs.readFile(path.join(f.root, 'report-writer/paper-plan-registry.json'), 'utf8'), registry);
   });
 });
@@ -581,7 +583,9 @@ test('queued paper restart is interrupted with no model replay; invalid persiste
   const f = await fixture(t), q = await f.start(); await f.open();
   assert.equal((await f.service.status(f.p, q, owner)).state, 'interrupted'); assert.equal(f.calls.writer.length, 0);
   const meta = await f.metadata(q); meta.kind = 'foreign'; await f.store.write(`project/reports/${q.reportId}/metadata.json`, JSON.stringify(meta), true);
-  await f.open(); await assert.rejects(f.start(), { code: 'PROJECT_SUMMARY_BUSY' });
+  // Corrupt individual historical reports are isolated per reportId rather than poisoning the whole project.
+  await f.open(); await assert.rejects(f.service.status(f.p, q, owner), { code: 'PROJECT_REPORT_NOT_FOUND' });
+  const fresh = await f.start(); assert.equal(fresh.state, 'queued');
 });
 test('queued paper stop and dispose never invoke writer', async t => {
   const f = await fixture(t), q = await f.start(); await f.service.stop(f.p, q, owner);
@@ -879,7 +883,7 @@ test('online verification publishes new bound verdicts/ledger, never source edit
   for (const method of ['status', 'result', 'stop']) await assert.rejects(f.rawService[method](f.p, q, owner, { kind: 'reference-audit' }), { code: 'PROJECT_REPORT_KIND_MISMATCH' });
   const { run } = await writing(f, q); const input = f.calls.writer.at(-1);
   assert.equal(input.kind, 'reference-verification'); assert.equal(digest(input.prompt), fields.promptSha256);
-  assert.ok(input.deadlineAt > Date.now() && input.deadlineAt <= Date.now() + 30 * 60 * 1000);
+  assert.ok(input.deadlineAt > Date.now() && input.deadlineAt <= Date.now() + 90 * 60 * 1000);
   const raw = JSON.stringify([verdict('Alpha'), verdict('Beta', 'corrected')]); f.complete(raw); await run;
   const result = await f.rawService.result(f.p, q, owner, verifyKind);
   assert.equal(result.state, 'completed'); assert.equal(result.citationStatus, 'verified'); assert.equal(result.compileStatus, 'not-run'); assert.equal(result.mathematicsStatus, 'unreviewed');
@@ -1340,7 +1344,8 @@ test('operator-notes rejects wrong kinds, unclean or unsettled sources, and leav
   const explicit = await f.rawService.revise(f.p, { reportId: a.verification.reportId, mode: 'citation' }, owner);
   assert.deepEqual((await f.metadata(explicit)).revision, original); assert.equal(Object.hasOwn(original, 'mode'), false);
   await f.rawService.stop(f.p, explicit, owner, revisionKind);
-  await assert.rejects(f.rawService.revise(f.p, { reportId: explicit.reportId, mode: 'operator-notes', notes: 'x' }, owner), { code: 'PROJECT_REPORT_KIND_MISMATCH' });
+  // Chained operator-notes on a paper-revision is now permitted once completed; a stopped revision fails source validation.
+  await assert.rejects(f.rawService.revise(f.p, { reportId: explicit.reportId, mode: 'operator-notes', notes: 'x' }, owner), { code: 'PROJECT_PAPER_REVISION_SOURCE_INVALID' });
   for (const extra of [{ notes: '' }, { notes: null }, { mode: 'citation', notes: 'x' }, { mode: 'style' }, { mode: 'operator-notes', notes: 'x', paperId: 'main' }]) {
     await assert.rejects(f.rawService.revise(f.p, { reportId: a.verification.reportId, ...extra }, owner), { code: 'PROJECT_INVALID_INPUT' });
   }

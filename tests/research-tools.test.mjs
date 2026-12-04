@@ -467,19 +467,28 @@ test('runtime validation does not trust mutable registration schemas', async (t)
   assert.equal((await f.execute('gm_add', { ...valid.gm_add, role: 'main' })).isError, true); assert.equal(f.calls.length, 0);
 });
 
-test('nullable/default fields follow Core signatures rather than coercing values', async (t) => {
+test('nullable/default fields accept null cleanly on optional fields while rejecting invalid types', async (t) => {
   const f = await fixture(t);
   for (const [name, input] of [
-    ['gm_add', { ...valid.gm_add, evidence: null }], ['gm_add', { ...valid.gm_add, verifiable: 'false' }],
+    ['gm_add', { ...valid.gm_add, verifiable: 'false' }],
     ['gm_add', { kind: 'conclusion', claim: 'fixture' }], ['gm_add', { ...valid.gm_add, verifiable: true, evidence: '  ' }],
-    ['gm_search', { query: '', limit_per_kind: null }], ['gm_search', { query: '', kinds: ['invented'] }],
+    ['gm_search', { query: '', kinds: ['invented'] }],
     ['fact_search', { query: '', limit: true }], ['fact_search', { query: '', limit: 129 }],
-    ['fact_submit', { ...valid.fact_submit, intuition: null }], ['fact_submit', { ...valid.fact_submit, external_refs: ['citation'] }],
-    ['fact_submit', { ...valid.fact_submit, predecessors: [PRED, PRED] }], ['fact_submit', { ...valid.fact_submit, predecessors: [PRED.toUpperCase()] }],
-    ['search_arxiv_theorems', { query: 'fixture', num_results: null }], ['search_arxiv_theorems', { query: 'fixture', num_results: 101 }],
-    ['math_local_memory', { action: 'read', text: '' }], ['math_local_memory', { action: 'append' }],
+    ['fact_submit', { ...valid.fact_submit, external_refs: ['citation'] }],
+    ['fact_submit', { ...valid.fact_submit, predecessors: [PRED.toUpperCase()] }],
+    ['search_arxiv_theorems', { query: 'fixture', num_results: 101 }],
+    ['math_local_memory', { action: 'append' }],
   ]) assert.equal((await f.execute(name, input)).isError, true, `${name}: ${JSON.stringify(input)}`);
   assert.equal(f.calls.length, 0);
+  // Optional fields accept null cleanly, duplicate predecessors deduplicate, and read ignores empty text
+  for (const [name, input] of [
+    ['gm_add', { ...valid.gm_add, evidence: null }],
+    ['gm_search', { query: '', limit_per_kind: null }],
+    ['fact_submit', { ...valid.fact_submit, intuition: null, predecessors: [PRED, PRED] }],
+    ['search_arxiv_theorems', { query: 'fixture', num_results: null }],
+    ['math_local_memory', { action: 'read', text: '' }],
+    ['math_local_memory', { action: 'read', text: null }],
+  ]) assert.equal((await f.execute(name, input)).isError, false, `${name}: ${JSON.stringify(input)}`);
   for (const kind of f.tools.get('gm_add').parameters.properties.kind.enum) assert.equal((await f.execute('gm_add', { kind, claim: 'fixture', evidence: 'fixture evidence' })).isError, false);
   assert.equal((await f.execute('gm_add', { kind: 'conclusion', claim: 'fixture', verifiable: false })).isError, false);
   assert.equal((await f.execute('fact_submit', { ...valid.fact_submit, external_refs: null })).isError, false);
@@ -530,20 +539,18 @@ test('NUL, invalid Unicode and non-JSON values are rejected without invoking get
   assert.equal(getterReads, 0); assert.equal(f.calls.length, 0);
 });
 
-test('glossary limits mirror the unquoted upstream frontmatter contract', async (t) => {
+test('glossary allows normal mathematical notation while blocking colons in keys and control/newline chars', async (t) => {
   const f = await fixture(t);
-  const glossary = { '\\alpha': 'Fixture symbol', 'x_1': 'Original definition' };
+  const glossary = { '\\alpha': 'Fixture symbol', 'x_1': 'Original definition', 'f(x, y)': 'map f: X -> Y', 'ℝ': 'real numbers [0, 1]' };
   assert.equal((await f.execute('fact_submit', { ...valid.fact_submit, glossary_introduces: glossary })).isError, false);
   assert.deepEqual(f.calls.at(-1).args.glossary_introduces, glossary);
-  for (const value of [{ bad: '' }, { 'bad:key': 'fixture' }, { ok: ' leading' }, { ok: 'a: b' }, { ok: 'line\nbreak' }, { ok: 'x # comment' }, { ok: null }, { ok: 'x'.repeat(4097) }]) {
+  for (const value of [{ bad: '' }, { 'bad:key': 'fixture' }, { ' leading': 'fixture' }, { ok: 'line\nbreak' }, { ok: null }, { ok: 'x'.repeat(4097) }]) {
     const reply = await f.execute('fact_submit', { ...valid.fact_submit, glossary_introduces: value });
     assert.equal(reply.isError, true);
     assert.equal(reply.details.error.code, 'RESEARCH_TOOL_INVALID_INPUT');
     assert.match(reply.details.error.message, /glossary_introduces/);
   }
-  const colonReply = await f.execute('fact_submit', { ...valid.fact_submit, glossary_introduces: { f: 'map f: X -> Y' } });
-  assert.match(colonReply.details.error.message, /": "/);
-  const keyReply = await f.execute('gm_add', { ...valid.gm_add, glossary: { 'f(x, y)': 'map from X to Y' } });
+  const keyReply = await f.execute('gm_add', { ...valid.gm_add, glossary: { 'bad:key': 'map from X to Y' } });
   assert.match(keyReply.details.error.message, /Invalid glossary key/);
 });
 
@@ -551,13 +558,13 @@ test('worker input validation errors return actionable static hints without leak
   const f = await fixture(t);
   const cases = [
     ['gm_add', { kind: 'conclusion', claim: 'fixture' }, /verifiable kinds.*require non-empty string evidence/i],
-    ['gm_add', { ...valid.gm_add, evidence: null }, /evidence must be a string.*omit/i],
-    ['fact_submit', { ...valid.fact_submit, intuition: null }, /intuition must be a string.*omit/i],
+    ['gm_add', { ...valid.gm_add, evidence: 123 }, /evidence must be a string or null/i],
+    ['fact_submit', { ...valid.fact_submit, intuition: 123 }, /intuition must be a string or null/i],
     ['fact_submit', { ...valid.fact_submit, predecessors: ['not-hex'] }, /16-character lowercase hex/i],
     ['fact_submit', { ...valid.fact_submit, external_refs: ['arXiv:2301.00001'] }, /array of plain JSON objects/i],
     ['fact_get', { fact_id: 'bad' }, /16-character lowercase hex/i],
-    ['math_worker_context', { section: 'assignment', symbol: 'R' }, /omit symbol unless section is "glossary"/i],
-    ['math_local_memory', { action: 'read', text: '' }, /action:"read".*no text/i],
+    ['math_worker_context', { section: 'assignment', symbol: 'R' }, /math_worker_context/i],
+    ['math_local_memory', { action: 'read', text: 'unexpected' }, /action:"read".*no text/i],
   ];
   for (const [tool, input, pattern] of cases) {
     const reply = await f.execute(tool, input);
@@ -573,8 +580,7 @@ test('worker input validation errors return actionable static hints without leak
   delete f.controls.serviceError;
   // Schema advertises glossary key/value constraints up front
   const glossSchema = f.tools.get('fact_submit').parameters.properties.glossary_introduces;
-  assert.equal(glossSchema.anyOf[0].propertyNames.pattern, '^[A-Za-z0-9_\\\\{}^().+-]+$');
-  assert.match(glossSchema.description, /": "/);
+  assert.match(glossSchema.description, /colons|control characters/i);
 });
 
 test('errors and accepted-without-write are never successful; pending and wrong verdict preserve their business meaning', async (t) => {
@@ -1172,7 +1178,7 @@ test('project controls reject unknown, identity and cross-action fields before r
     { action: 'create', problem: 'fixture', projectId: PROJECT }, { action: 'create', problem: 'fixture', timeoutSeconds: 60 },
     { action: 'create', problem: 'fixture', workerTask: 'fixture' }, { action: 'list', projectId: PROJECT },
     { action: 'status', projectId: PROJECT, workerId: 'worker-fixture' }, { action: 'stop', projectId: PROJECT, timeoutSeconds: 60 },
-    { action: 'start', projectId: PROJECT, timeoutSeconds: 59 }, { action: 'start', projectId: PROJECT, timeoutSeconds: 901 },
+    { action: 'start', projectId: PROJECT, timeoutSeconds: 59 }, { action: 'start', projectId: PROJECT, timeoutSeconds: 2147484 },
     { action: 'start', projectId: PROJECT, timeoutSeconds: 60.5 }, { action: 'start', projectId: PROJECT, workerId: '../worker' },
     { action: 'result', projectId: PROJECT, factId: 'not-a-fact' }, { action: 'result', projectId: PROJECT, workerId: 'worker-fixture' },
     { action: ['list'] }, { action: '__proto__' }, { action: 'finalize' },
@@ -1319,13 +1325,13 @@ test('summary is an explicit creator dispatch with projectId and optional langua
   assert.match(f.tools.get('math_project').description, /summary is creator-only/);
   assert.match(f.tools.get('math_project').description, /summary_status, summary_result, and summary_stop/);
   assert.match(f.tools.get('math_project').description, /same asOf/);
-  for (const input of [{ action: 'summary', projectId: PROJECT }, { action: 'summary', projectId: PROJECT, language: 'Simplified Chinese' }]) {
+  for (const input of [{ action: 'summary', projectId: PROJECT }, { action: 'summary', projectId: PROJECT, language: 'Simplified Chinese' }, { action: 'summary', projectId: PROJECT, language: '中文' }]) {
     const reply = await f.execute('math_project', input); assert.equal(reply.isError, false);
     const { action, ...args } = input; assert.deepEqual(f.calls.at(-1), { method: 'project.summary', args, context });
   }
   const before = f.calls.length;
   for (const input of [{ action: 'summary' }, { action: 'summary', projectId: '../x' }, { action: 'summary', projectId: PROJECT, language: '' },
-    { action: 'summary', projectId: PROJECT, language: 'x'.repeat(65) }, { action: 'summary', projectId: PROJECT, language: 'Eng1ish' },
+    { action: 'summary', projectId: PROJECT, language: 'x'.repeat(65) }, { action: 'summary', projectId: PROJECT, language: 'English\nBad' },
     { action: 'summary', projectId: PROJECT, paperId: 'main' }, { action: 'summary', projectId: PROJECT, factIds: ['a'.repeat(16)] },
     { action: 'finalize', projectId: PROJECT, language: 'English' }]) assert.equal((await f.execute('math_project', input)).isError, true, JSON.stringify(input));
   assert.equal(f.calls.length, before);

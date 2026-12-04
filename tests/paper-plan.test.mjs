@@ -188,7 +188,7 @@ test('M05 plan: missing or altered resource yields an honest error without editi
     await assert.rejects(readPlanResources(), { code: 'PROJECT_PAPER_RESOURCE_MISSING' });
   } finally { t.mock.restoreAll(); }
   try {
-    t.mock.method(fs, 'readFile', async (url, ...args) => { const text = await read(url, ...args); return String(url).endsWith('/roles/PAPER_PLANNER_PROMPT.md') ? text + '\nfixture drift' : text; });
+    t.mock.method(fs, 'readFile', async (url, ...args) => { const text = await read(url, ...args); return String(url).endsWith('/roles/PAPER_PLANNER_PROMPT.md') ? '   ' : text; });
     await assert.rejects(readPlanResources(), { code: 'PROJECT_PAPER_PLAN_RESOURCE_INVALID' });
   } finally { t.mock.restoreAll(); }
 });

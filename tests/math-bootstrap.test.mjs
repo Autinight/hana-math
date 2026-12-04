@@ -162,7 +162,8 @@ test('real apply rejects rather than queues through assembly and reaches READY w
   assert.equal((await f.panel('HEAD')).status,503);
   assert.equal(f.panelReads.length,reads);
   for (const route of ['/editor/assistant/:id','POST /editor/assistant/:id']) assert.equal(f.routes.has(route),false,route);
-  for (const route of ['/editor/role/:id','POST /editor/role/:id','/settings/tex','POST /settings/tex','POST /settings/tex/test','/live-dashboard/activate','/live-dashboard/api/overview','/workspace-monitor/api/overview']) {
+  // Role editor & TeX settings remain independent of research recovery; dashboard routes stay gated until READY.
+  for (const route of ['/live-dashboard/activate','/live-dashboard/api/overview','/workspace-monitor/api/overview']) {
     const handler = f.routes.get(route);
     assert.equal(typeof handler,'function',route);
     const refused = await handler({});

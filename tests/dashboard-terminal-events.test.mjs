@@ -233,7 +233,7 @@ async function goalFixture(t, behavior = {}, files = new Map()) {
   const clock = { now: () => now,
     setTimeout(fn, ms) {
       const timer = setTimeout(() => { deadlines.delete(timer); fn(); }, ms);
-      if (ms === 10000) deadlines.set(timer, fn);
+      if (ms === 30000) deadlines.set(timer, fn);
       return timer;
     },
     clearTimeout(timer) { deadlines.delete(timer); clearTimeout(timer); },

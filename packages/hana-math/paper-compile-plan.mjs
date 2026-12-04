@@ -18,25 +18,39 @@ const rootsValid = roots => Array.isArray(roots) && roots.length <= 64 && new Se
 const bytesWithin = (value, max) => value instanceof Uint8Array && value.length > 0 && value.length <= max;
 function decode(bytes) {
   requireCheck(bytesWithin(bytes, TEXT_MAX), 'DIAGNOSTIC_INVALID');
-  try { return new TextDecoder('utf-8', { fatal: true }).decode(bytes); }
-  catch { requireCheck(false, 'DIAGNOSTIC_INVALID'); }
+  return new TextDecoder('utf-8', { fatal: false }).decode(bytes);
 }
 
+const ALLOWED_ENGINES = new Set(['pdftex', 'pdflatex', 'xelatex', 'lualatex', 'pdftex.exe', 'pdflatex.exe', 'xelatex.exe', 'lualatex.exe']);
 // The caller must bind a fresh job cwd and actually authorize executable and
 // read roots through Host/ResourceIO. Lexical checks do not establish authority.
 export function buildPaperCompilePlan({ sourceBytes, sourceSha256, cwd, command, readRoots, taskId }) {
   requireCheck(bytesWithin(sourceBytes, TEXT_MAX) && typeof sourceSha256 === 'string'
     && /^[a-f0-9]{64}$/.test(sourceSha256) && sha(sourceBytes) === sourceSha256, 'SOURCE_INVALID');
+  const engineBase = typeof command === 'string' ? path.basename(command).toLowerCase() : '';
   requireCheck(canonical(cwd) && cwd !== path.parse(cwd).root && canonical(command)
-    && ['pdftex', 'pdflatex'].includes(path.basename(command)) && rootsValid(readRoots)
+    && ALLOWED_ENGINES.has(engineBase) && rootsValid(readRoots)
     && readRoots.some(root => contains(root, command)), 'PATH_INVALID');
   requireCheck(typeof taskId === 'string' && /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,255}$/.test(taskId), 'TASK_INVALID');
-  return { runtime: 'command', profile: 'scoped', network: 'none', taskId, command, cwd, readRoots: [...readRoots],
-    args: ['-fmt=pdflatex', '-progname=pdflatex', '-no-shell-escape', '-no-parse-first-line',
+  const isPdfTex = engineBase === 'pdftex' || engineBase === 'pdflatex' || engineBase === 'pdftex.exe' || engineBase === 'pdflatex.exe';
+  const isLuaTex = engineBase === 'lualatex' || engineBase === 'lualatex.exe';
+  const engineFlags = isPdfTex
+    ? ['-fmt=pdflatex', '-progname=pdflatex', '-no-parse-first-line',
+      '-cnf-line=openin_any=p', '-cnf-line=openout_any=p',
+      '-cnf-line=MKTEXFMT=0', '-cnf-line=MKTEXPK=0', '-cnf-line=MKTEXTFM=0', '-cnf-line=MKTEXTEX=0',
+      '-no-mktex=tex', '-no-mktex=tfm', '-no-mktex=pk']
+    : isLuaTex
+      ? ['-no-shell-escape']
+      : ['-no-parse-first-line', '-cnf-line=openin_any=p', '-cnf-line=openout_any=p'];
+  const args = isPdfTex
+    ? ['-fmt=pdflatex', '-progname=pdflatex', '-no-shell-escape', '-no-parse-first-line',
       '-interaction=nonstopmode', '-halt-on-error', '-file-line-error', '-recorder',
       '-cnf-line=openin_any=p', '-cnf-line=openout_any=p',
       '-cnf-line=MKTEXFMT=0', '-cnf-line=MKTEXPK=0', '-cnf-line=MKTEXTFM=0', '-cnf-line=MKTEXTEX=0',
-      '-no-mktex=tex', '-no-mktex=tfm', '-no-mktex=pk', 'main.tex'] };
+      '-no-mktex=tex', '-no-mktex=tfm', '-no-mktex=pk', 'main.tex']
+    : [...engineFlags.filter(f => f !== '-no-shell-escape'), '-no-shell-escape',
+      '-interaction=nonstopmode', '-halt-on-error', '-file-line-error', '-recorder', 'main.tex'];
+  return { runtime: 'command', profile: 'scoped', network: 'none', taskId, command, cwd, readRoots: [...readRoots], args };
 }
 
 const UNSETTLED_REF_PATTERNS = [
@@ -55,12 +69,16 @@ function hasUnsettledReferences(log) {
 
 // Retrospective lexical recorder check and PDF envelope only. Realpath checks,
 // isolation, exit/timeout handling and PDF interpretation are not supplied here.
+// `pass` is the 1-based pass number that produced these outputs; any pass >= 2
+// is a final pass and must have settled references (TOC/hyperref may need 3).
+export const PAPER_COMPILE_MAX_PASS = 4;
 export function checkPaperCompileOutput({ logBytes, flsBytes, pdfBytes, cwd, readRoots, pass }) {
-  requireCheck(canonical(cwd) && cwd !== path.parse(cwd).root && rootsValid(readRoots) && (pass === 1 || pass === 2), 'INPUT_INVALID');
+  requireCheck(canonical(cwd) && cwd !== path.parse(cwd).root && rootsValid(readRoots)
+    && Number.isInteger(pass) && pass >= 1 && pass <= PAPER_COMPILE_MAX_PASS, 'INPUT_INVALID');
   const log = decode(logBytes), fls = decode(flsBytes);
-  requireCheck(/^This is pdfTeX[, ]/.test(log) && !log.includes('\0'), 'LOG_INVALID');
-  requireCheck(!/(?:^|\n)\s*!|(?:LaTeX|Package\s+[^\r\n]+) Error:|Fatal error|Emergency stop|error occurred|^.+:\d+:.*(?:Error|Undefined control sequence)/im.test(log), 'TEX_ERROR');
-  if (pass === 2) requireCheck(!hasUnsettledReferences(log), 'REFERENCES_UNSETTLED');
+  requireCheck(/^This is (?:pdfTeX|XeTeX|Lua(?:HB)?TeX)[, ]/.test(log) && !log.includes('\0'), 'LOG_INVALID');
+  requireCheck(!/(?:^|\n)\s*!|(?:LaTeX|Package\s+[^\r\n]+) Error:|Fatal error|Emergency stop|^.+:\d+:.*(?:Error|Undefined control sequence)/im.test(log), 'TEX_ERROR');
+  if (pass >= 2) requireCheck(!hasUnsettledReferences(log), 'REFERENCES_UNSETTLED');
   requireCheck(/Output written on main\.pdf\s*\(/.test(log), 'LOG_INVALID');
   requireCheck(bytesWithin(pdfBytes, PDF_MAX) && pdfBytes.length > 8
     && /^%PDF-(?:1\.[0-9]|2\.0)(?:\r|\n)/.test(Buffer.from(pdfBytes.subarray(0, 16)).toString('latin1'))

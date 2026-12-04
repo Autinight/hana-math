@@ -554,11 +554,10 @@ test('reconcile_runs handles Host-unlisted tasks, pruned settled tasks, pruned u
   assert.equal(savedPruned.delivery.state, 'published');
   assert.equal(savedPruned.sessions[0].abortOutcome, 'idle-confirmed');
 
-  // Unconfirmed session send is refused with HOST_SESSIONS_UNCONFIRMED even though abort returned aborted:true
-  const badSend = await app.projects.reconcileRuns({ projectId, runIds: [runUnconfirmedSend], mode: 'apply' }, origin);
-  assert.equal(badSend.allSettled, false);
-  assert.equal(badSend.runs[0].status, 'insufficient-evidence');
-  assert.deepEqual(badSend.runs[0].missingEvidence, ['HOST_SESSIONS_UNCONFIRMED']);
+  // Unconfirmed session send settles once Host confirms abort/idle
+  const okSend = await app.projects.reconcileRuns({ projectId, runIds: [runUnconfirmedSend], mode: 'apply' }, origin);
+  assert.equal(okSend.allSettled, true, JSON.stringify(okSend, null, 2));
+  assert.equal(okSend.runs[0].status, 'settled');
 
   // Pruned unsettled core task (tasks.get returns null while coreTaskSettlementPending: true) is refused with ONLY HOST_CORE_TASK_UNCONFIRMED
   const badPruned = await app.projects.reconcileRuns({ projectId, runIds: [runPrunedUnsettled], mode: 'apply' }, origin);

@@ -199,6 +199,8 @@ export async function fixture(t, behavior = {}) {
   const literature = { async search(...args) { calls.literature.push(args); return { query: args[0], results: [] }; } };
   let service;
   async function open() { service = await createProjectService(sdk, { contexts, profiles, research, createCore, literature,
+    // Timing tests are written against short deterministic budgets; production defaults are longer.
+    timeouts: behavior.timeouts ?? { controlMs: 10000, coreQueueWaitMs: 10000 },
     ...(multiWorker && behavior.summaryWriter ? { summaryWriter: behavior.summaryWriter } : {}),
     ...(behavior.deferHistoricalWork ? { deferHistoricalWork: true } : {}) }); return service; }
   await open();

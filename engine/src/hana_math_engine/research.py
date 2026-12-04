@@ -275,20 +275,20 @@ def glossary(value):
     for key, val in value.items():
         text(key, 128, True)
         text(val, MAX_SMALL_TEXT, True)
-        # Upstream emits unquoted frontmatter: restrict keys, reject YAML syntax
-        # and all line/control separators in values, rather than quote upstream.
-        require(re.fullmatch(r'[A-Za-z0-9_\\{}^().+-]+', key) is not None,
+        # Frontmatter stores `  <key>: <val>`; forbid colons/control chars in keys
+        # and control/line-separator chars in values, while allowing normal math notation.
+        require(key == key.strip() and ':' not in key
+                and not any(ord(c) < 32 or c in '\x7f\x85\u2028\u2029' for c in key),
                 message='unsafe glossary key')
         require(not any(ord(c) < 32 or c in '\x7f\x85\u2028\u2029' for c in val)
-                and val == val.strip() and not val.startswith(tuple('-?:,[]{}#&*!|>\'"%@`'))
-                and ': ' not in val and ' #' not in val, message='unsafe glossary value')
+                and val == val.strip() and not val.startswith('#'), message='unsafe glossary value')
 
 
 def candidate(args):
     fields(args, CANDIDATE_FIELDS, {'statement', 'proof'})
     for key in ('statement', 'proof'):
         text(args[key], nonempty=True)
-    text(args.get('intuition', ''))
+    text(args.get('intuition') or '')
     if args.get('source_id') is not None:
         text(args['source_id'], MAX_SMALL_TEXT)
     preds = args.get('predecessors') or []
@@ -514,7 +514,7 @@ def report(value):
             text(issue['issue'], nonempty=True)
     text(value['repair_hints'])
     issues = bool(body['critical_errors'] or body['gaps'])
-    require((value['verdict'] == 'correct' and not issues and value['repair_hints'] == '')
+    require((value['verdict'] == 'correct' and not issues and not value['repair_hints'].strip())
             or (value['verdict'] == 'wrong' and issues and bool(value['repair_hints'].strip())),
             'invalid_report', 'verdict/report contradiction')
 
@@ -571,7 +571,7 @@ def validate_operation(op, args, role):
         fields(args, {'kind', 'claim', 'evidence', 'verifiable', 'glossary', 'links'}, {'kind', 'claim'})
         require(args['kind'] in GLOBAL_KINDS)
         text(args['claim'], nonempty=True)
-        text(args.get('evidence', ''))
+        text(args.get('evidence') or '')
         require(args.get('verifiable') is None or type(args['verifiable']) is bool)
         glossary(args.get('glossary'))
         require(args.get('links') is None or isinstance(args['links'], dict))
@@ -579,7 +579,9 @@ def validate_operation(op, args, role):
         key = 'limit_per_kind' if op == 'gm_search' else 'limit'
         fields(args, {'query', key, 'kinds'} if op == 'gm_search' else {'query', key}, {'query'})
         text(args['query'], MAX_SMALL_TEXT)
-        limit = args.get(key, 10)
+        limit = args.get(key)
+        if limit is None:
+            limit = 10
         require(type(limit) is int and 1 <= limit <= MAX_ITEMS)
         if 'kinds' in args and args['kinds'] is not None:
             require(isinstance(args['kinds'], list) and all(isinstance(k, str) and k in GLOBAL_KINDS for k in args['kinds']))

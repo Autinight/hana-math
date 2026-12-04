@@ -18,6 +18,7 @@ import { createContextService } from '../packages/hana-math/context-service.mjs'
 import { createProfileService } from '../packages/hana-math/profile-service.mjs';
 import { createResearchRuntime } from '../packages/hana-math/runtime/research-runtime.mjs';
 import { registerMathResearch } from '../packages/hana-math/research-tools.mjs';
+import { AppSdkError } from '../packages/hana-math/sdk/app-contract/sdk-error.js';
 
 const APP = 'hana-math', repo = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 const execute = promisify(execFile), clone = structuredClone;
@@ -492,17 +493,17 @@ for (const [stage, report] of [['fact_submit', REPORT], ['fact_get', REPORT], ['
   const status = await f.research.projectWorkerStatus(p.projectId, job.runId);
   assert.equal(status.candidateSettlement, null); assert.equal(status.indeterminate, false);
   assert.equal(f.calls.create.filter(call => call.agentId === 'saved-verifier').length, 1);
-  assert.equal(f.calls.core.filter(call => call.request.operation === 'fact_submit').length, 1);
+  // A confirmed-busy fact_submit never mutated Core, so it is retried once; the verifier is never replayed.
+  assert.equal(f.calls.core.filter(call => call.request.operation === 'fact_submit').length, stage === 'fact_submit' ? 2 : 1);
   const busy = f.calls.core.find(call => call.request.operation === stage && call.envelope.ok === false);
   assert.equal(busy.envelope.error.code, 'busy'); assert.equal(busy.envelope.requestId, busy.request.requestId);
-  if (stage === 'fact_submit') {
-    assert.equal(status.state, 'failed'); assert.equal(status.lastRoundOutcome.code, 1);
-    assert.equal(status.submissions[0].state, 'not-recorded'); assert.deepEqual(status.verifiedFactIds, []);
-    assert.equal(status.submissions[0].operationalFailure.verification_verdict, report.verdict);
+  assert.equal(status.state, 'finished');
+  if (report.verdict === 'wrong') {
+    assert.equal(status.submissions[0].state, 'rejected'); assert.deepEqual(status.verifiedFactIds, []);
     assert.equal(f.calls.core.filter(call => call.request.operation === 'fact_get').length, 0);
   } else {
-    assert.equal(status.state, 'finished'); assert.equal(status.verifiedFactIds.length, 1); assert.equal(status.submissions[0].state, 'accepted');
-    assert.equal(f.calls.core.filter(call => call.request.operation === 'fact_get').length, 2);
+    assert.equal(status.verifiedFactIds.length, 1); assert.equal(status.submissions[0].state, 'accepted');
+    assert.equal(f.calls.core.filter(call => call.request.operation === 'fact_get').length, stage === 'fact_get' ? 2 : 1);
   }
 });
 
@@ -631,4 +632,36 @@ test('joint Goal absence leaves Goal unmanaged; omitted policy uses Danus resear
   assert.equal(status.workerBridge, 'configured-research-rounds');
   assert.deepEqual(status.workerPolicy, { maxRounds: 0, roundTimeoutSeconds: 14400, roundDelaySeconds: 5, maxConsecutiveFailures: 5 });
   assert.equal(good(await f.tool('math_goal', { action: 'status', projectId: p.projectId })).managed, false);
+});
+
+test('prepared tool-selection recovery does not poison Round 1 settlement or block Round 2', options, async t => {
+  const f = await fixture(t, { facts: true });
+  const failedOnce = new Set();
+  const originalSetActiveTools = f.sdk.sessions.setActiveTools;
+  f.sdk.sessions.setActiveTools = async input => {
+    const row = f.hosts.get(input.sessionId);
+    if (row && row.agentId !== 'saved-main' && input.toolNames.length > 0 && !failedOnce.has(input.sessionId)) {
+      failedOnce.add(input.sessionId);
+      throw new AppSdkError({
+        code: 'APP_HOST_ERROR',
+        operation: 'session:set-active-tools',
+        kind: 'host',
+        message: 'Pi did not apply the complete prepared session tool selection',
+      });
+    }
+    return originalSetActiveTools(input);
+  };
+  const p = await f.create({ maxRounds: 2, roundDelaySeconds: 0 });
+  await f.goal(p);
+  const job = good(await f.tool('math_project', { action: 'start', projectId: p.projectId }, p.ctx));
+  await f.dispatch(row => row.payload?.runId === job.runId);
+  await f.wait(`task:${job.taskId}`);
+  const status = good(await f.tool('math_project', { action: 'status', projectId: p.projectId }, p.ctx)).worker.status;
+  assert.equal(status.state, 'finished');
+  assert.equal(status.round, 2);
+  assert.equal(status.error, null);
+  assert.deepEqual(status.cleanupErrors, []);
+  assert.deepEqual(status.lastRoundOutcome, { round: 2, code: 0 });
+  assert.equal(status.verifiedFactIds.length, 2);
+  assert.ok(failedOnce.size >= 4); // 2 worker sessions + 2 verifier sessions all recovered cleanly
 });

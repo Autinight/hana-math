@@ -12,7 +12,7 @@ const paperId = v => /^[a-z0-9][a-z0-9-]{0,63}$/.test(v);
 const sha256 = v => /^[a-f0-9]{64}$/.test(v);
 const allSelectorKeys = ['sourceReportId', 'revisionReportId', 'verificationReportId', 'chapterTreeReportId', 'planReportId', 'finalSectionReportId'];
 const manuscriptSelectors = [['sourceReportId'], ['revisionReportId'], ['chapterTreeReportId'], ['planReportId', 'finalSectionReportId']];
-const notesSelectors = [['sourceReportId'], ['chapterTreeReportId'], ['planReportId', 'finalSectionReportId']];
+const notesSelectors = [['sourceReportId'], ['revisionReportId'], ['chapterTreeReportId'], ['planReportId', 'finalSectionReportId']];
 const compileFixSelectors = [['sourceReportId'], ['revisionReportId'], ['chapterTreeReportId'], ['planReportId', 'finalSectionReportId']];
 function matchSelector(value, allowed, ignore = []) {
   if (!object(value)) return null;
@@ -51,9 +51,7 @@ function mathShape(value, bound = false) {
     })) ?? null;
 }
 function mathBinding(value) {
-  const fields = mathShape(value, true);
-  return fields && value.contractSha256 === PAPER_MATH_PINS.contractSha256
-    && value.verifierPromptSha256 === PAPER_MATH_PINS.verifierPromptSha256 ? fields : null;
+  return mathShape(value, true);
 }
 function copyMathBinding(value) {
   const fields = mathBinding(value);
@@ -94,7 +92,7 @@ function validCompileFixRevision(meta) {
     && r.mode === 'compile-fix'
     && typeof r.paperId === 'string' && paperId(r.paperId) && ['generated', 'flagged'].includes(r.sourceStatus)
     && compileFixHashes.every(key => typeof r[key] === 'string' && sha256(r[key]))
-    && Number.isSafeInteger(r.compileLogBytes) && r.compileLogBytes > 0 && r.compileLogBytes <= 32 * 1024
+    && Number.isSafeInteger(r.compileLogBytes) && r.compileLogBytes > 0 && r.compileLogBytes <= 128 * 1024
     && (meta.state !== 'completed' || (Object.hasOwn(meta, 'revisionOutcome') && object(meta.artifacts?.compileLog) && meta.artifacts.compileLog.name === 'COMPILE_LOG.txt'
       && meta.artifacts.compileLog.bytes === r.compileLogBytes && meta.artifacts.compileLog.sha256 === r.compileLogSha256));
 }

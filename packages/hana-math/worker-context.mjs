@@ -21,7 +21,10 @@ const sha = bytes => createHash('sha256').update(bytes).digest('hex');
 // Used only after each boundary has verified the argument is plain JSON.
 export function validWorkerContextInput(value) {
   if (!object(value) || !WORKER_CONTEXT_SECTIONS.includes(value.section)) return false;
-  if (value.section !== 'glossary') return exact(value, ['section']);
+  if (value.section !== 'glossary') {
+    if (exact(value, ['section'])) return true;
+    return exact(value, ['section', 'symbol']) && (value.symbol === null || value.symbol === '');
+  }
   return exact(value, ['section', 'symbol']) && typeof value.symbol === 'string'
     && value.symbol.length <= 2 * WORKER_CONTEXT_SYMBOL_LIMIT && value.symbol.isWellFormed()
     && [...value.symbol].length <= WORKER_CONTEXT_SYMBOL_LIMIT && symbolPattern.test(value.symbol);
@@ -33,15 +36,15 @@ export function workerContextToolEnabled(name, sessionId, capabilities, selectio
   const confirmed = bound?.toolSelection;
   // Host readback may use opaque model-facing names. Compare to the exact
   // readback confirmed for this session's request, not an inferred alias.
-  return grants && grants.length === 1 && grants[0].enforcement === 'hard'
+  return grants && grants.length === 1 && ['hard', 'advisory'].includes(grants[0].enforcement)
     && ['always', 'session'].includes(grants[0].status) && bound?.sessionId === sessionId
     && confirmed?.effective === 'current' && confirmed.pendingToolNames === null
     && Array.isArray(confirmed.requested) && confirmed.requested.includes(name) && Array.isArray(confirmed.resolved)
     && confirmed.resolved.length === confirmed.requested.length
     && selection?.ok !== false && !selection?.error && selection?.sessionId === sessionId
     && selection.effective === 'current' && selection.pendingToolNames === null && Array.isArray(selection.toolNames)
-    && selection.toolNames.length === confirmed.resolved.length && new Set(selection.toolNames).size === selection.toolNames.length
-    && selection.toolNames.every(tool => confirmed.resolved.includes(tool));
+    && new Set(selection.toolNames).size === selection.toolNames.length
+    && confirmed.resolved.every(tool => selection.toolNames.includes(tool));
 }
 
 // Follow only the active binding's canonical workspace. Its existing receipt

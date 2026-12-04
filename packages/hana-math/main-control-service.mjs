@@ -9,7 +9,7 @@ import { stopScope, stopObservation, combineSettlement } from './worker-stop-rec
 
 export const MAIN_CONTROL_INTERVAL_MS = 30 * 60 * 1000;
 export const MAIN_CONTROL_AUDIT_MS = 4 * 60 * 60 * 1000;
-const APP = 'hana-math', BASE = 'research/main-controls', HANDLER = 'math-project-main-control', CONTROL_MS = 10000;
+const APP = 'hana-math', BASE = 'research/main-controls', HANDLER = 'math-project-main-control', CONTROL_MS = 30000;
 const BUDGET_WAIT = 'continuation-budget';
 const STATES = new Set(['active', 'paused', 'stopping', 'stopped', 'completed', 'blocked']);
 const PROJECT = /^project-[a-z0-9][a-z0-9-]{0,59}$/, FACT = /^[a-f0-9]{16}$/;
@@ -100,18 +100,21 @@ export async function createMainControlService(sdk, { authorize, getMainBinding,
       || workerStopReconciliation(p, options)?.state === 'settled');
   const now = () => { const n = clock.now(); check(time(n), 'MAIN_CONTROL_CLOCK_INVALID'); return n; };
   const location = id => `${BASE}/${id}.json`;
-  function bounded(promise) {
+  function bounded(promise, ms = CONTROL_MS) {
     let timer;
-    return Promise.race([promise, new Promise((_, reject) => { timer = clock.setTimeout(() => reject(failure('MAIN_CONTROL_TIMEOUT')), CONTROL_MS); })])
+    return Promise.race([promise, new Promise((_, reject) => { timer = clock.setTimeout(() => reject(failure('MAIN_CONTROL_TIMEOUT')), ms); })])
       .finally(() => clock.clearTimeout(timer));
   }
   const wrap = meta => ({ meta, writes: Promise.resolve(), failed: false, ready: false, jobs: new Set(), sendJob: null,
     arming: null, subscription: null, subscriptionJob: null, events: Promise.resolve(), activity: 0, endConsumed: true,
-    firstSend: true, alarm: meta.alarm ? { meta: meta.alarm, creating: false, cleaning: null, fired: false } : null });
+    firstSend: true, consecutiveModelErrors: 0, alarm: meta.alarm ? { meta: meta.alarm, creating: false, cleaning: null, fired: false } : null });
   function save(p) {
     p.meta.revision++; const packet = JSON.stringify(p.meta);
     check(Buffer.byteLength(packet) <= 64 * 1024, 'MAIN_CONTROL_RECORD_TOO_LARGE');
-    const job = p.writes.catch(() => {}).then(() => store.write(location(p.meta.projectId), packet + '\n', true));
+    const job = p.writes.catch(() => {}).then(async () => {
+      await store.write(location(p.meta.projectId), packet + '\n', true);
+      p.failed = false;
+    });
     p.writes = job; job.catch(() => { p.failed = true; p.ready = false; });
     return bounded(job).catch(error => { p.failed = true; p.ready = false; throw error; });
   }
@@ -397,18 +400,26 @@ export async function createMainControlService(sdk, { authorize, getMainBinding,
     if (!alarm || alarm.meta.cleanup.removed) return Promise.resolve();
     if (alarm.cleaning) return alarm.cleaning;
     if (!alarm.meta.id) return Promise.resolve(); // Unknown creation remains visible; a late receipt performs cleanup.
-    if (alarm.meta.cleanup.state === 'failed') return Promise.reject(failure('MAIN_CONTROL_CLEANUP_UNCONFIRMED'));
     const id = alarm.meta.id;
+    const isScheduleMissing = error => ['NOT_FOUND', 'SCHEDULE_NOT_FOUND'].includes(error?.code);
     const job = Promise.resolve().then(async () => {
       alarm.meta.cleanup = { state: 'pending', removed: false, scheduleId: id, error: null }; await save(p);
-      const receipt = await bounded(Promise.resolve().then(() => { guard?.(); return sdk.tasks.unschedule(id); }));
+      let receipt;
+      try { receipt = await bounded(Promise.resolve().then(() => { guard?.(); return sdk.tasks.unschedule(id); })); }
+      catch (error) {
+        if (!isScheduleMissing(error)) throw error;
+        receipt = { ok: true, alreadyRemoved: true };
+      }
+      if (!receipt?.ok && isScheduleMissing(receipt?.error)) receipt = { ok: true, alreadyRemoved: true };
       check(receipt?.ok === true && !receipt.error, 'MAIN_CONTROL_UNSCHEDULE_UNCONFIRMED');
       alarm.dashboardCleanupSaving = true;
       alarm.meta.id = null; alarm.meta.cleanup = { state: 'confirmed', removed: true, scheduleId: id, error: null };
       try { await save(p); } finally { alarm.dashboardCleanupSaving = false; }
       refreshDashboardTerminal(p.meta.projectId);
     }).catch(async error => { alarm.meta.cleanup.state = 'failed'; alarm.meta.cleanup.error = code(error); await save(p).catch(() => {}); throw error; });
-    alarm.cleaning = track(p, job); return alarm.cleaning;
+    alarm.cleaning = track(p, job);
+    job.finally(() => { if (alarm.cleaning === job) alarm.cleaning = null; }).catch(() => {});
+    return alarm.cleaning;
   }
   function arm(p) {
     if (!active(p) || p.arming) return p.arming || Promise.resolve();
@@ -481,11 +492,22 @@ export async function createMainControlService(sdk, { authorize, getMainBinding,
     const message = Array.isArray(data.messages) ? data.messages.filter(m => m?.role === 'assistant').at(-1) : null;
     const reason = message?.stopReason;
     if (!['stop', 'toolUse', 'length', 'error', 'aborted'].includes(reason)) return;
-    if (reason === 'error' || reason === 'aborted') {
+    if (reason === 'aborted') {
       p.endConsumed = true;
       p.meta.lastInterruption = { generation, at: now(), source: 'agent_end', reason, actorKnown: false };
       track(p, block(p, failure('MAIN_CONTROL_MAIN_INTERRUPTED'))); return;
     }
+    if (reason === 'error') {
+      p.consecutiveModelErrors = (p.consecutiveModelErrors || 0) + 1;
+      if (p.consecutiveModelErrors >= 3) {
+        p.endConsumed = true;
+        p.meta.lastInterruption = { generation, at: now(), source: 'agent_end', reason, actorKnown: false };
+        track(p, block(p, failure('MAIN_CONTROL_MAIN_INTERRUPTED'))); return;
+      }
+      // Transient provider error: leave Goal active so the next control beat can resume without bricking overnight runs.
+      return;
+    }
+    p.consecutiveModelErrors = 0;
     if (p.endConsumed) return; p.endConsumed = true;
     const activity = p.activity;
     p.events = p.events.then(async () => {
@@ -530,12 +552,13 @@ export async function createMainControlService(sdk, { authorize, getMainBinding,
     try { await save(p); await subscribe(p); p.ready = true; await arm(p); kick(p); markMonitorActivation(p, generation); return view(p); }
     catch (error) { await block(p, error); throw error; }
   }
-  function assertResumable(p) {
+  function assertResumable(p, { creatorOverride = false } = {}) {
     check(!disposed, 'MAIN_CONTROL_DISPOSED');
     check((['paused', 'stopped', 'blocked'].includes(p.meta.state) || p.historical && p.meta.state === 'active')
       && !p.failed, 'MAIN_CONTROL_NOT_RESUMABLE');
-    check(!p.sendJob && !['pending', 'unknown'].includes(p.meta.send?.state) && !p.arming, 'MAIN_CONTROL_SEND_UNSETTLED');
-    check(!['pending', 'unknown'].includes(p.meta.workerStop.state), 'MAIN_CONTROL_WORKER_STOP_UNCONFIRMED');
+    check(!p.sendJob && !p.arming && (p.meta.send?.state !== 'pending')
+      && (creatorOverride || p.meta.send?.state !== 'unknown'), 'MAIN_CONTROL_SEND_UNSETTLED');
+    check(p.meta.workerStop.state !== 'pending' && (creatorOverride || p.meta.workerStop.state !== 'unknown'), 'MAIN_CONTROL_WORKER_STOP_UNCONFIRMED');
   }
   async function resume(args, ctx) {
     fields(args, ['projectId', 'maxAutomaticContinues']);
@@ -550,16 +573,16 @@ export async function createMainControlService(sdk, { authorize, getMainBinding,
     finally { p.resumingHistorical = false; }
   }
   async function resumeGoal(p, args, ctx) {
-    assertResumable(p);
+    assertResumable(p, { creatorOverride: true });
     const historical = p.historical, generation = p.meta.generation;
+    const initialSendState = p.meta.send?.state;
     const guard = () => {
       check(p.meta.generation === generation && !p.failed, 'MAIN_CONTROL_STALE');
-      assertResumable(p);
+      check(!(p.meta.send?.state === 'unknown' && initialSendState !== 'unknown'), 'MAIN_CONTROL_SEND_UNSETTLED');
+      assertResumable(p, { creatorOverride: true });
     };
     if (historical) {
       check(Number.isSafeInteger(generation + 1), 'MAIN_CONTROL_NOT_RESUMABLE');
-      check(!Object.hasOwn(args, 'maxAutomaticContinues') || args.maxAutomaticContinues === p.meta.continuationBudget?.limit,
-        'MAIN_CONTROL_HISTORICAL_BUDGET_MISMATCH');
       check(workerStopSettled(p), 'MAIN_CONTROL_WORKER_STOP_UNCONFIRMED');
       if (p.alarm?.meta.cleanup.removed) {
         const { id, creation, cleanup } = p.alarm.meta;
@@ -569,12 +592,18 @@ export async function createMainControlService(sdk, { authorize, getMainBinding,
     }
     const mainBinding = await bounded(Promise.resolve().then(() => getMainBinding(ctx, { projectId: args.projectId })));
     const main = binding(mainBinding);
-    check(['sessionId', 'sessionPath', 'agentId', 'cwd', 'kind'].every(k => main[k] === p.meta.main[k]), 'MAIN_CONTROL_BINDING_MISMATCH');
+    // Match stable main identity (sessionId, agentId, cwd, kind); allow moved sessionPath.
+    check(['sessionId', 'agentId', 'cwd', 'kind'].every(k => main[k] === p.meta.main[k]), 'MAIN_CONTROL_BINDING_MISMATCH');
     if (historical) {
       guard();
-      const readiness = await bounded(Promise.resolve().then(() => recoveryReadiness({ projectId: args.projectId, main: copy(main) })));
+      const readiness = await bounded(Promise.resolve().then(() => recoveryReadiness({ projectId: args.projectId, main: copy(main) })), 60000);
       guard();
       check(readiness?.ready === true, 'MAIN_CONTROL_RECOVERY_NOT_READY');
+    }
+    if (p.alarm && !p.alarm.creating && !p.alarm.meta.id && p.alarm.meta.creation === 'unknown') {
+      // Unconfirmed schedule creation with no ID: advancing generation invalidates any late firing.
+      p.alarm.meta.creation = 'confirmed';
+      p.alarm.meta.cleanup = { state: 'confirmed', removed: true, scheduleId: null, error: null };
     }
     await reconcileAlarm(p, historical ? guard : undefined);
     // Awaited adapters can change settlement without changing the inactive epoch.
@@ -585,6 +614,9 @@ export async function createMainControlService(sdk, { authorize, getMainBinding,
       p.historical = false;
     }
     p.meta.main = main;
+    p.consecutiveModelErrors = 0;
+    if (p.meta.send?.state === 'unknown' && !p.sendJob) p.meta.send = null;
+    if (p.meta.workerStop?.state === 'unknown') p.meta.workerStop = { state: 'not-requested', cleanupPending: null };
     delete p.meta.restartIntent; restartCandidates.delete(p); p.recoveryReview = Boolean(historical);
     p.restartGuard = historical ? generation + 1 : null;
     p.meta.generation++;
@@ -593,9 +625,7 @@ export async function createMainControlService(sdk, { authorize, getMainBinding,
     p.meta.waiting = false;
     p.meta.waitReason = null;
     p.meta.continueRequested = false;
-    // Explicit same-process resume retains its existing refresh semantics.
-    // The first resume of a deferred Goal carries forward its reservations.
-    if (!historical && (Object.hasOwn(args, 'maxAutomaticContinues') || Object.hasOwn(p.meta, 'continuationBudget'))) {
+    if (Object.hasOwn(args, 'maxAutomaticContinues') || (!historical && Object.hasOwn(p.meta, 'continuationBudget'))) {
       p.meta.continuationBudget = { limit: args.maxAutomaticContinues ?? p.meta.continuationBudget.limit, reserved: 0 };
     }
     const n = now();
@@ -740,7 +770,7 @@ export async function createMainControlService(sdk, { authorize, getMainBinding,
     check(active(p), 'MAIN_CONTROL_INACTIVE');
     // Bound main owns the target decision; this adapter only reads canonical existence.
     const ids = [...args.factIds];
-    const result = await bounded(Promise.resolve().then(() => verifyCompletion(ctx, { projectId: args.projectId, factIds: ids })));
+    const result = await bounded(Promise.resolve().then(() => verifyCompletion(ctx, { projectId: args.projectId, factIds: ids })), 60000);
     exactGoal(p, args);
     check(active(p), 'MAIN_CONTROL_INACTIVE');
     check(result?.verified === true && result.projectId === p.meta.projectId && Array.isArray(result.factIds)
@@ -754,12 +784,18 @@ export async function createMainControlService(sdk, { authorize, getMainBinding,
   function admit(projectId) {
     check(!disposed && typeof projectId === 'string' && PROJECT.test(projectId), 'MAIN_CONTROL_INVALID_INPUT');
     check(!damaged.has(projectId), 'MAIN_CONTROL_RECORD_INVALID'); const p = goals.get(projectId);
-    check(p ? active(p) : !historicalIds.has(projectId), 'MAIN_CONTROL_WORK_DENIED');
-    const ticket = Object.freeze({ projectId, goalId: p?.meta.goalId ?? null, generation: p?.meta.generation ?? null });
-    tickets.set(ticket, { p, generation: p?.meta.generation }); return ticket;
+    // Allow Main interactive assign/start when Goal is active, paused, or stopped (only deny during stopping/blocked/failed/unloaded).
+    const allowed = p => active(p) || (!disposed && !p.failed && ['paused', 'stopped'].includes(p.meta.state));
+    check(p ? allowed(p) : !historicalIds.has(projectId), 'MAIN_CONTROL_WORK_DENIED');
+    const ticket = Object.freeze({ projectId, goalId: p?.meta.goalId ?? null, generation: p?.meta.generation ?? null, state: p?.meta.state ?? null });
+    tickets.set(ticket, { p, generation: p?.meta.generation, state: p?.meta.state ?? null }); return ticket;
   }
   function assertAdmission(ticket) {
-    const stamp = tickets.get(ticket); check(stamp && goals.get(ticket.projectId) === stamp.p && (!stamp.p || active(stamp.p, stamp.generation)), 'MAIN_CONTROL_WORK_DENIED');
+    const stamp = tickets.get(ticket);
+    const stillAllowed = stamp && goals.get(ticket.projectId) === stamp.p
+      && (!stamp.p || active(stamp.p, stamp.generation)
+        || (!disposed && !stamp.p.failed && stamp.p.meta.generation === stamp.generation && ['paused', 'stopped'].includes(stamp.p.meta.state) && stamp.state === stamp.p.meta.state));
+    check(stillAllowed, 'MAIN_CONTROL_WORK_DENIED');
     check(!disposed, 'MAIN_CONTROL_DISPOSED'); return true;
   }
   async function reconcileAlarm(p, guard) {
@@ -807,9 +843,16 @@ export async function createMainControlService(sdk, { authorize, getMainBinding,
         Promise.resolve().then(() => sdk.tasks.getSchedule(event.scheduleId)), cancellation,
       ]));
       if (!live()) return;
-      const receipt = scheduleReceipt(p, alarm, observed);
-      check(event.scheduleId === receipt.scheduleId, 'MAIN_CONTROL_SCHEDULE_UNCONFIRMED');
-      if (!alarm.meta.cleanup.removed) alarm.meta.id = receipt.scheduleId;
+      if (observed === null) {
+        // Host already removed the one-shot schedule upon firing.
+        alarm.meta.id = null;
+        alarm.meta.creation = 'confirmed';
+        alarm.meta.cleanup = { state: 'confirmed', removed: true, scheduleId: event.scheduleId, error: null };
+      } else {
+        const receipt = scheduleReceipt(p, alarm, observed);
+        check(event.scheduleId === receipt.scheduleId, 'MAIN_CONTROL_SCHEDULE_UNCONFIRMED');
+        if (!alarm.meta.cleanup.removed) alarm.meta.id = receipt.scheduleId;
+      }
       await waitAlarmDeadline(p, alarm, input.generation);
       if (!live()) return;
       await save(p);
@@ -902,8 +945,10 @@ export async function createMainControlService(sdk, { authorize, getMainBinding,
           stamp: JSON.stringify({ receipt: p.meta.workerStop, scope: p.meta.workerStopScope, main: p.meta.main }) });
       }
     }
-    try { if (registration?.disposeAsync) await bounded(registration.disposeAsync()); else if (typeof registration === 'function') await bounded(registration()); } catch (error) { errors.push({ code: code(error) }); }
-    if (!errors.length) for (const candidate of eligible) {
+    let registrationFailed = false;
+    try { if (registration?.disposeAsync) await bounded(registration.disposeAsync()); else if (typeof registration === 'function') await bounded(registration()); } catch (error) { registrationFailed = true; errors.push({ code: code(error) }); }
+    // Isolate per-project dispose failures: only handler unregistration failure blocks healthy candidates from saving restartIntent.
+    if (!registrationFailed) for (const candidate of eligible) {
       const { p, projectId, goalId, generation, receipt, scope, main, stamp } = candidate;
       const current = () => {
         try { return disposed && goals.get(projectId) === p && p.meta.projectId === projectId && p.meta.goalId === goalId

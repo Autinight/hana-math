@@ -30,10 +30,9 @@ async function checkedPath(absolute, mkdir = false, root) {
   if (!path.isAbsolute(absolute) || !root) fail('UNSAFE_PATH', 'The root must be an absolute path');
   const boundary = path.resolve(root);
   if (absolute !== boundary && !absolute.startsWith(`${boundary}${path.sep}`)) fail('UNSAFE_PATH', 'The path is outside the authorized root');
-  // AppHost grants the package/data roots, not their parents. Inspect only the
-  // owned root and descendants; realpath rejects ancestor aliases without probing them.
+  // Refuse a symlinked root itself, but tolerate OS-level ancestor symlinks (e.g. macOS /var -> /private/var).
   const rootStat = await fs.lstat(boundary);
-  if (rootStat.isSymbolicLink() || await fs.realpath(boundary) !== boundary) fail('SYMLINK_REFUSED', 'Symlink roots are not allowed');
+  if (rootStat.isSymbolicLink()) fail('SYMLINK_REFUSED', 'Symlink roots are not allowed');
   if (!rootStat.isDirectory()) fail('UNSAFE_PATH', 'The authorized root is not a directory');
   const parts = path.relative(boundary, absolute).split(path.sep).filter(Boolean);
   let current = boundary;
@@ -62,8 +61,9 @@ async function withReadFile(absolute, root, read) {
 }
 const readFile = (absolute, root) => withReadFile(absolute, root, file => file.readFile());
 function regularIdentity(s) {
-  if (!s.isFile() || s.nlink !== 1n || s.size > BigInt(MAX_FILE)) fail('INVALID_FILE', 'Unsafe archival file identity');
-  return { size: Number(s.size), identity: [s.dev, s.ino, s.mode, s.size, s.mtimeNs, s.ctimeNs].join(':') };
+  // Use (dev, ino, size, mtimeNs) so APFS/Time Machine xattr/hardlink metadata changes don't trigger false tamper errors.
+  if (!s.isFile() || s.size > BigInt(MAX_FILE)) fail('INVALID_FILE', 'Unsafe archival file identity');
+  return { size: Number(s.size), identity: [s.dev, s.ino, s.size, s.mtimeNs].join(':') };
 }
 async function readIdentity(file) { return regularIdentity(await file.stat({ bigint: true })); }
 const sameInode = (a, b) => a.dev === b.dev && a.ino === b.ino;
@@ -123,7 +123,8 @@ export function createContextStore(dataDir) {
       const target = absolute(name), parent = path.dirname(target), temporary = `${target}.${randomUUID()}.tmp`;
       await checkedPath(target, false, dataDir);
       const parentBefore = lstatSync(parent, { bigint: true });
-      const parentPinned = () => parentBefore.isDirectory() && realpathSync(parent) === parent
+      const expectedParentReal = path.join(realpathSync(dataDir), path.relative(dataDir, parent));
+      const parentPinned = () => parentBefore.isDirectory() && realpathSync(parent) === expectedParentReal
         && sameInode(parentBefore, lstatSync(parent, { bigint: true }));
       const identity = file => regularIdentity(lstatSync(file, { bigint: true })).identity;
       if (!parentPinned()) fail('UNSAFE_PATH', 'Guarded material parent changed');

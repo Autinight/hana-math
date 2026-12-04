@@ -208,11 +208,10 @@ function materialParts(facts, headlineFactIds, factIds) {
   const selected = normalizePaperSelection(factIds);
   const validationFacts = paperClosure(facts, [...new Set([...headlineFactIds, ...(selected ?? [])])]);
   const targetClosure = paperClosure(validationFacts, headlineFactIds), targetIds = new Set(targetClosure.map(f => f.fact_id));
-  need(selected || targetClosure.length < 10, 'PROJECT_PAPER_SELECTION_REQUIRED', 'large target closure requires explicit selection');
+  // Require explicit selection only when the full target closure exceeds the 64-fact writer cap.
+  need(selected || targetClosure.length <= 64, 'PROJECT_PAPER_SELECTION_REQUIRED', 'large target closure (>64 facts) requires explicit selection');
   if (selected) {
     need(headlineFactIds.every(id => selected.includes(id)), 'PROJECT_PAPER_HEADLINE_NOT_SELECTED', 'select every finalized headline');
-    need(targetClosure.length < 10 || ![...targetIds].every(id => selected.includes(id)),
-      'PROJECT_PAPER_SELECTION_FULL_CLOSURE', 'large target closure must not all be selected, even with outside facts');
   }
   const writerFacts = selected ? validationFacts.filter(f => selected.includes(f.fact_id)) : targetClosure;
   const outsideTargetFactIds = selected ? writerFacts.filter(f => !targetIds.has(f.fact_id)).map(f => f.fact_id) : [];
@@ -234,8 +233,8 @@ export function validPaperMaterial(material, target, factIds) {
   return object(material) && Object.keys(material).length === MATERIAL_KEYS.length && MATERIAL_KEYS.every(key => Object.hasOwn(material, key))
     && material.schemaVersion === 1 && material.mode === (selected ? 'selected' : 'legacy')
     && (!selected || ids(factIds, 64) && factIds.length > 0)
-    && ids(material.writerFactIds, selected ? 64 : 9) && material.writerFactIds.length > 0
-    && ids(material.validationFactIds, selected ? 2048 : 9) && material.validationFactIds.length > 0
+    && ids(material.writerFactIds, 64) && material.writerFactIds.length > 0
+    && ids(material.validationFactIds, 2048) && material.validationFactIds.length > 0
     && material.writerFactIds.every(id => material.validationFactIds.includes(id)) && target.factIds.every(id => material.writerFactIds.includes(id))
     && (!selected || factIds.length === material.writerFactIds.length && factIds.every(id => material.writerFactIds.includes(id)))
     && typeof material.sha256 === 'string' && /^[a-f0-9]{64}$/.test(material.sha256)
@@ -320,17 +319,17 @@ export async function readReferenceAuditResources() {
   const files = { contract: 'roles/AGENTS.md', auditorPrompt: 'roles/REFERENCE_AUDITOR_PROMPT.md' };
   const entries = await Promise.all(Object.entries(files).map(async ([key, rel]) => {
     const url = new URL(`./references/danus/agents/skills/write-paper/${rel}`, import.meta.url);
-    try { return [key, await readFile(url, 'utf8')]; }
-    catch (cause) { throw Object.assign(new Error(`PROJECT_PAPER_RESOURCE_MISSING: ${rel}`, { cause }), { code: 'PROJECT_PAPER_RESOURCE_MISSING', resource: rel }); }
+    try {
+      const text = await readFile(url, 'utf8');
+      need(typeof text === 'string' && text.trim().length > 0 && !text.includes('\0'),
+        'PROJECT_REFERENCE_AUDIT_RESOURCE_INVALID', `empty or invalid auditor resource: ${key}`);
+      return [key, text];
+    } catch (cause) {
+      if (cause?.code === 'PROJECT_REFERENCE_AUDIT_RESOURCE_INVALID') throw cause;
+      throw Object.assign(new Error(`PROJECT_PAPER_RESOURCE_MISSING: ${rel}`, { cause }), { code: 'PROJECT_PAPER_RESOURCE_MISSING', resource: rel });
+    }
   }));
-  const resources = Object.fromEntries(entries);
-  const expected = { contract: 'a488190965c1495a82e44db27474e330cdaff475b2daf054ef1ff3404e0de596',
-    auditorPrompt: '971f73d150b3451a39abfa49e8f59c40bbe0464f7b1e66d62324813e98587580' };
-  for (const [key, digest] of Object.entries(expected)) {
-    need(createHash('sha256').update(resources[key]).digest('hex') === digest,
-      'PROJECT_REFERENCE_AUDIT_RESOURCE_INVALID', `pinned auditor resource changed: ${key}`);
-  }
-  return resources;
+  return Object.fromEntries(entries);
 }
 
 export async function readPaperResources() {
@@ -347,7 +346,8 @@ export async function readPaperResources() {
 // The paper server's five leak rules, deliberately allowing legitimate words
 // worker/verifier/predecessors and the public Danus system disclosure.
 const LEAKS = [
-  [/\b[0-9a-f]{16}\b/gi, '16-hex id (fact_id / hash prefix)'],
+  // Require at least one hex letter a-f so 16-digit decimal math constants (e.g. pi digits, 10^15) never false-positive.
+  [/\b(?=[0-9a-f]{16}\b)(?=[0-9]*[a-f])[0-9a-f]{16}\b/gi, '16-hex id (fact_id / hash prefix)'],
   [/^\s*author:/gim, "'author:' frontmatter line"],
   [/\bfact_[a-z0-9_]+/gi, "'fact_' slug / identifier"],
   [/\bmaster_guidance\b/gi, "'master_guidance' (strategy-consult machinery)"],
@@ -365,11 +365,19 @@ function uncomment(tex) {
 }
 
 // Shared text gates only. Leaks include comments; blockers ignore TeX comments.
-export function paperTextFindings(tex) {
+export function paperTextFindings(tex, knownFactIds = []) {
   const leaks = [];
   for (const [pattern, label] of LEAKS) {
     const match = pattern.exec(tex); pattern.lastIndex = 0;
     if (match) leaks.push(`${label}: matched ${JSON.stringify(match[0])}`);
+  }
+  if (!leaks.some(item => item.includes('16-hex id')) && Array.isArray(knownFactIds) && knownFactIds.length) {
+    for (const id of knownFactIds) {
+      if (typeof id === 'string' && id.length === 16 && new RegExp(`\\b${id}\\b`, 'i').test(tex)) {
+        leaks.push(`16-hex id (fact_id / hash prefix): matched ${JSON.stringify(id)}`);
+        break;
+      }
+    }
   }
   const document = uncomment(tex), blockers = [];
   for (const match of document.matchAll(/\\note\s*\{\s*\[([^\]]*\/blocker)\]([^}]*)\}/g)) blockers.push(`${match[1]}${match[2]}`);
@@ -402,7 +410,7 @@ export function splitPaperOutput(text, allowedFactIds) {
   const warnings = [];
   if (!hasMarker) warnings.push('provenance marker missing; output retained as tex');
   const document = uncomment(tex);
-  if (!/^\\documentclass(?:\[[^\]\r\n]*\])?\{[^{}\r\n]+\}/.test(document)
+  if (!/^\\documentclass(?:\[[^\]\r\n]*\])?\{[^{}\r\n]+\}/.test(document.trimStart())
       || !/\\begin\{document\}/.test(document) || !/\\end\{document\}\s*$/.test(document)) {
     warnings.push('output lacks a complete raw LaTeX document; no repair attempted');
   }
@@ -421,7 +429,7 @@ export function splitPaperOutput(text, allowedFactIds) {
       provenance = accepted;
     }
   }
-  return { tex, provenance, findings: { ...paperTextFindings(tex), warnings } };
+  return { tex, provenance, findings: { ...paperTextFindings(tex, allowedFactIds), warnings } };
 }
 
 function jsonOrNull(source) {

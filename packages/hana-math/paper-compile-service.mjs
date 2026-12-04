@@ -12,7 +12,7 @@ import { buildPaperCompilePlan, checkPaperCompileOutput } from './paper-compile-
 const execFileAsync = promisify(execFileCallback);
 
 export const TEX_SETTINGS_KEY = 'settings.tex';
-const ALLOWED_BASENAMES = new Set(['pdflatex', 'pdftex', 'pdflatex.exe', 'pdftex.exe']);
+const ALLOWED_BASENAMES = new Set(['pdflatex', 'pdftex', 'xelatex', 'lualatex', 'pdflatex.exe', 'pdftex.exe', 'xelatex.exe', 'lualatex.exe']);
 const DEFAULT_MAC_CANDIDATES = Object.freeze([
   '/Library/TeX/texbin/pdflatex',
   '/opt/homebrew/bin/pdflatex',
@@ -95,13 +95,28 @@ export function deriveTexReadRoots(resolvedPath, configuredPath = null) {
     addRoot(cfgDir);
     if (path.basename(cfgDir).toLowerCase() === 'texbin') addRoot(path.dirname(cfgDir));
   }
+  // Include standard Linux/macOS TeX Live and Homebrew distribution roots plus user TEXMF env dirs.
+  if (binDir === '/usr/bin' || binDir === '/usr/local/bin') {
+    for (const stdRoot of ['/usr/share/texlive', '/usr/share/texmf', '/var/lib/texmf', '/etc/texmf']) addRoot(stdRoot);
+  }
+  if (resolvedPath.startsWith('/opt/homebrew/') || configuredPath?.startsWith('/opt/homebrew/')) {
+    addRoot('/opt/homebrew/Cellar');
+    addRoot('/opt/homebrew/share/texmf-dist');
+  }
+  if (resolvedPath.startsWith('/usr/local/Cellar/') || configuredPath?.startsWith('/usr/local/')) {
+    addRoot('/usr/local/Cellar');
+  }
+  for (const envKey of ['TEXMFHOME', 'TEXMFVAR', 'TEXMFCONFIG', 'TEXMFDIST']) {
+    const val = process.env[envKey];
+    if (typeof val === 'string' && val.trim()) addRoot(val.trim());
+  }
   return [...roots];
 }
 
 export function extractPdfTexVersion(logText) {
   if (typeof logText !== 'string') return null;
   const first = logText.split(/\r?\n/, 1)[0]?.trim() || '';
-  return first.startsWith('This is pdfTeX') ? first.slice(0, 200) : null;
+  return /^This is (?:pdfTeX|XeTeX|Lua(?:HB)?TeX)/.test(first) ? first.slice(0, 200) : null;
 }
 
 export function extractCompileLogExcerpt(logText, maxChars = 6000) {
@@ -299,7 +314,7 @@ export function createPaperCompileService(sdk, {
       let checkError = null;
       if (lastExec && lastExec.exitCode === 0) {
         try {
-          checked = checkPaperCompileOutput({ logBytes, flsBytes, pdfBytes, cwd: canonicalJobDir, readRoots: resolved.readRoots, pass: 2 });
+          checked = checkPaperCompileOutput({ logBytes, flsBytes, pdfBytes, cwd: canonicalJobDir, readRoots: resolved.readRoots, pass: lastPass });
         } catch (err) {
           if (err?.code === 'PAPER_COMPILE_REFERENCES_UNSETTLED') {
             // Allow one final pass for documents (e.g. TOC + hyperref outlines) that genuinely need 3 passes to settle.
@@ -308,7 +323,7 @@ export function createPaperCompileService(sdk, {
             ({ logBytes, flsBytes, pdfBytes, logText } = await readOutputs());
             if (lastExec && lastExec.exitCode === 0) {
               try {
-                checked = checkPaperCompileOutput({ logBytes, flsBytes, pdfBytes, cwd: canonicalJobDir, readRoots: resolved.readRoots, pass: 2 });
+                checked = checkPaperCompileOutput({ logBytes, flsBytes, pdfBytes, cwd: canonicalJobDir, readRoots: resolved.readRoots, pass: lastPass });
               } catch (thirdErr) { checkError = thirdErr; }
             }
           } else { checkError = err; }

@@ -90,12 +90,15 @@ test('unknown, empty, missing and nonliteral arguments are diagnosed using origi
 });
 
 test('unsupported citations and constructs that prevent complete lexical coverage fail closed', () => {
-  for (const text of [String.raw`\citet{A}`, String.raw`\autocite{A}`, String.raw`\nocite{*}`,
+  // Standard citation commands (\citet, \autocite, \citep) and ordinary math/package macros are now supported.
+  assert.equal(scan(String.raw`\citet{A}`).status, 'no-literal-key-issues');
+  assert.equal(scan(String.raw`\autocite{A}`).status, 'no-literal-key-issues');
+  assert.equal(scan(String.raw`\usepackage{amsmath}\newcommand{\R}{\mathbb{R}}\begin{theorem}\alpha\end{theorem}\cite{A}`).status, 'no-literal-key-issues');
+  for (const text of [String.raw`\mycustomcite{A}`, String.raw`\nocite{*}`,
     String.raw`\newcommand{\localcite}{\cite{A}}`, String.raw`\localcite{A}`, String.raw`\def\c{\cite}`,
-    String.raw`\input{part}`, String.raw`\include{part}`, String.raw`\usepackage{custom}`,
+    String.raw`\input{part}`, String.raw`\include{part}`,
     String.raw`\catcode\%=12`, String.raw`\csname cite\endcsname{A}`, String.raw`\verb|\cite{A}|`,
-    String.raw`\url{opaque%}\cite{HiddenAfterVerbatimPercent}`,
-    String.raw`\begin{verbatim}\cite{A}\end{verbatim}`, String.raw`\begin{custom}text\end{custom}`,
+    String.raw`\begin{verbatim}\cite{A}\end{verbatim}`,
     String.raw`\iffalse\cite{A}\fi`, '^^5ccite{A}', String.raw`\?`]) {
     const result = scan(text); assert.equal(result.status, 'incomplete', text);
     assert.ok(result.citationSyntaxDiagnostics.length + result.coverageDiagnostics.length > 0);
@@ -113,19 +116,19 @@ test('citation diagnostics aggregate repeated keys and bound distinct-key overfl
 });
 
 test('bounded diagnostic classes preserve membership and citation-syntax issues amid generic noise', () => {
-  const unknown = String.raw`\unknown{ordinary}`.repeat(128) + String.raw`\cite{UnknownKey}`;
+  const unknown = String.raw`\input{part}`.repeat(128) + String.raw`\cite{UnknownKey}`;
   const membership = scan(unknown);
   assert.equal(membership.status, 'incomplete'); assert.equal(membership.coverageDiagnostics.length, 1);
   assert.equal(membership.coverageDiagnostics[0].occurrences, 128);
   assert.equal(membership.diagnostics.length, 1); assert.deepEqual(membership.diagnostics[0], {
     reason: 'unknown-citation-key', offset: unknown.lastIndexOf('UnknownKey'), key: 'UnknownKey' });
-  const dynamic = String.raw`\unknown{ordinary}`.repeat(128) + String.raw`\cite{\dynamicKey}`;
+  const dynamic = String.raw`\input{part}`.repeat(128) + String.raw`\cite{\dynamicKey}`;
   const citationSyntax = scan(dynamic);
   assert.equal(citationSyntax.status, 'incomplete'); assert.equal(citationSyntax.coverageDiagnostics.length, 1);
   assert.equal(citationSyntax.coverageDiagnostics[0].occurrences, 128);
   assert.deepEqual(citationSyntax.citationSyntaxDiagnostics[0], {
     reason: 'dynamic-or-nested-citation-argument', offset: dynamic.lastIndexOf('\\cite') });
-  const unsupported = String.raw`\unknown{ordinary}`.repeat(128) + String.raw`\autocite{A}`;
+  const unsupported = String.raw`\input{part}`.repeat(128) + String.raw`\customcite{A}`;
   assert.equal(scan(unsupported).citationSyntaxDiagnostics[0].reason, 'unsupported-citation-command');
 });
 
@@ -158,7 +161,7 @@ test('nonbreaking space remains unsupported while literal cite edge spaces stay 
 });
 
 test('repeated generic diagnostics aggregate and retain space for distinct citation-key errors', () => {
-  const repeated = String.raw`\unknown`.repeat(500) + String.raw`\cite{MissingOne,MissingTwo}`;
+  const repeated = String.raw`\input{part}`.repeat(500) + String.raw`\cite{MissingOne,MissingTwo}`;
   const result = scan(repeated);
   assert.equal(result.status, 'incomplete');
   assert.equal(result.coverageDiagnostics.length, 1);
@@ -269,7 +272,8 @@ test('no-op outcomes distinguish empty, all-invalid, all-no-change, mixed skips 
 
 test('missing/duplicate/empty summaries, surrounding prose and malformed fences fail closed', () => {
   const valid = output([['Anchor line.', 'Changed anchor.']]);
-  refuses(base, 'Explanation before patch.\n' + valid, 'PATCH_MARKER');
+  // Leading explanatory prose before %%%PATCH%%% is now tolerated; malformed structure still fails closed.
+  assert.equal(applyPaperRevision(base, 'Explanation before patch.\n' + valid).outcome.status, 'proposal');
   refuses(base, valid + '\n%%%REVISION_SUMMARY%%%\nDuplicate', 'SUMMARY_MARKER');
   refuses(base, output([['Anchor line.', 'Changed anchor.']], ' \n\t'), 'EMPTY_SUMMARY');
   refuses(base, valid.replace('%%%REVISION_SUMMARY%%%', 'MISSING'), 'SUMMARY_MARKER');

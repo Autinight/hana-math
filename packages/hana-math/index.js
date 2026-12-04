@@ -32,6 +32,7 @@ export default defineApp(async sdk => {
   const view = createDashboardView(boot.guardedSdk, delegate(() => projects));
   const texCompiler = createPaperCompileService(boot.guardedSdk);
   try {
+    await boot.own(() => { startedRoots.delete(root); });
     await boot.own(() => instance.dispose());
     await boot.own(() => view.dispose());
     const services = await registerMathContext(boot.guardedSdk, { probes: delegate(() => probes), readReadiness: boot.readReadiness });
@@ -73,6 +74,7 @@ export default defineApp(async sdk => {
       // This instance can accept newly authorized work once its handlers exist.
     });
   } catch (error) {
+    startedRoots.delete(root);
     await boot.dispose();
     throw error;
   }

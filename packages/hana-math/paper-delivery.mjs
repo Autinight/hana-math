@@ -29,6 +29,10 @@ export const validOverrideReason = value => typeof value === 'string' && value.i
 export function snapshotPaperDeliveryRequest(input, { tool = false, code = 'PROJECT_INVALID_INPUT' } = {}) {
   const base = ['projectId', ...(tool ? ['action'] : []), 'mathReviewReportId'];
   const result = plainData(input, [...base, 'reportId', 'planReportId', 'finalSectionReportId', 'compileReportId', 'override', 'allowUncompiledTex'], base, code);
+  // Treat null/undefined on optional fields as omitted so LLM callers aren't rejected on explicit nulls.
+  for (const opt of ['compileReportId', 'override', 'allowUncompiledTex']) {
+    if (Object.hasOwn(result, opt) && (result[opt] === null || result[opt] === undefined)) delete result[opt];
+  }
   if (tool && result.action !== 'paper_deliver') fail(code);
   if (typeof result.projectId !== 'string' || !PROJECT_ID.test(result.projectId)
     || typeof result.mathReviewReportId !== 'string' || !REPORT_ID.test(result.mathReviewReportId)) fail(code);
@@ -63,9 +67,18 @@ export function applyOverrideDisclosure(mainTex, { reason, mathReviewReportId, m
   check(index >= 0, 'PROJECT_PAPER_DELIVERY_INVALID');
   const safeReason = sanitizeLatexInline(reason);
   const disclosure = `\\note{[math-override] Delivered by explicit operator override with ${mustFixCount} unresolved must-fix finding(s) from ${mathReviewReportId}: ${safeReason}}`;
-  const prefix = mainTex.slice(0, index);
+  let tex = mainTex;
+  // Ensure \note is defined so override disclosure never causes an Undefined control sequence error on pdflatex.
+  if (!/\\(?:new|renew|provide)command\*?\s*\{?\\note\b|\\def\s*\\note\b/.test(tex)) {
+    const beginIdx = tex.indexOf('\\begin{document}');
+    if (beginIdx >= 0) {
+      tex = `${tex.slice(0, beginIdx)}\\providecommand{\\note}[1]{\\par\\noindent\\textbf{Note:} #1\\par}\n${tex.slice(beginIdx)}`;
+    }
+  }
+  const endIdx = tex.lastIndexOf(endMarker);
+  const prefix = tex.slice(0, endIdx);
   const separator = prefix.endsWith('\n') ? '' : '\n';
-  return { tex: `${prefix}${separator}${disclosure}\n${mainTex.slice(index)}`, disclosure };
+  return { tex: `${prefix}${separator}${disclosure}\n${tex.slice(endIdx)}`, disclosure };
 }
 
 /**

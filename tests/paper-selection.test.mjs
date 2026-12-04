@@ -11,20 +11,20 @@ const resources = { contract: 'Contract\n', writerPrompt: 'Writer\n', style: 'St
 const input = size => ({ facts: chain(size), target: { factIds: [id(size)] }, asOf: 'admission' });
 const error = (run, code) => assert.throws(run, { code });
 
-test('paper selection threshold is the full target closure at 9/10, and empty is exactly legacy', () => {
+test('paper selection allows full closure up to 64 facts and still enforces headline coverage', () => {
   assert.equal(normalizePaperSelection(undefined), null); assert.equal(normalizePaperSelection([]), null);
   for (const size of [9, 10]) {
     const args = input(size);
-    if (size === 9) {
-      const legacy = capturePaperMaterial(args), empty = capturePaperMaterial({ ...args, factIds: [] });
-      assert.deepEqual(legacy, empty); assert.equal(legacy.material.mode, 'legacy');
-      assert.equal(capturePaperMaterial({ ...args, factIds: args.facts.map(f => f.fact_id) }).writerFacts.length, 9);
-    } else for (const factIds of [undefined, []]) error(() => capturePaperMaterial({ ...args, factIds }), 'PROJECT_PAPER_SELECTION_REQUIRED');
+    const legacy = capturePaperMaterial(args), empty = capturePaperMaterial({ ...args, factIds: [] });
+    assert.deepEqual(legacy, empty); assert.equal(legacy.material.mode, 'legacy');
+    assert.equal(capturePaperMaterial({ ...args, factIds: args.facts.map(f => f.fact_id) }).writerFacts.length, size);
   }
   const args = input(10), full = args.facts.map(f => f.fact_id);
-  for (const factIds of [full, [...full, id(11)]]) error(() => capturePaperMaterial({ ...args, facts: [...args.facts, fact(11)], factIds }), 'PROJECT_PAPER_SELECTION_FULL_CLOSURE');
+  for (const factIds of [full, [...full, id(11)]]) {
+    assert.equal(capturePaperMaterial({ ...args, facts: [...args.facts, fact(11)], factIds }).writerFacts.length, factIds.length);
+  }
   error(() => capturePaperMaterial({ ...args, factIds: [id(9)] }), 'PROJECT_PAPER_HEADLINE_NOT_SELECTED');
-  error(() => capturePaperMaterial({ ...args, target: { factIds: full }, factIds: full }), 'PROJECT_PAPER_SELECTION_FULL_CLOSURE');
+  assert.equal(capturePaperMaterial({ ...args, target: { factIds: full }, factIds: full }).writerFacts.length, 10);
 });
 
 test('paper selection normalizes only empty arrays and rejects duplicates, holes, invalid shapes and limits', () => {
@@ -53,10 +53,12 @@ test('paper selection material partitions only selected full text, all union val
     assert.equal(validPaperMaterial({ ...record, ...patch }, args.target, args.factIds), false);
 });
 
-test('paper persisted new legacy material cannot claim ten or more facts even when its IDs/mode are otherwise consistent', () => {
+test('paper persisted legacy material allows closures up to 64 facts and rejects >64', () => {
   const args = input(9), legacy = capturePaperMaterial(args).material, full = chain(10).map(f => f.fact_id);
   assert.ok(validPaperMaterial(legacy, args.target));
-  assert.equal(validPaperMaterial({ ...legacy, writerFactIds: full, validationFactIds: full }, args.target), false);
+  assert.equal(validPaperMaterial({ ...legacy, writerFactIds: full, validationFactIds: full }, args.target), true);
+  const oversized = chain(65).map(f => f.fact_id);
+  assert.equal(validPaperMaterial({ ...legacy, writerFactIds: oversized, validationFactIds: oversized }, args.target), false);
 });
 
 test('paper selected prompt embeds selected full bodies and citation support, never unselected statements/proofs', () => {

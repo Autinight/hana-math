@@ -17,6 +17,7 @@ const LEGACY_FIELDS = Object.keys(LEGACY_WORKER_POLICY_DEFAULTS);
 const failure = (code, message) => Object.assign(new TypeError(message), { code });
 const nonnegativeInteger = value => Number.isSafeInteger(value) && value >= 0;
 const legacyTimeout = value => Number.isInteger(value) && value >= 60 && value <= 900;
+const runTimeout = value => Number.isInteger(value) && value >= 60 && value <= MAX_TIMER_SECONDS;
 
 function record(value, fields) {
   return value !== null && typeof value === 'object' && !Array.isArray(value)
@@ -53,7 +54,7 @@ export function readResearchExecutionPolicy(input) {
   if (!record(input, fields) || !fields.every(key => Object.hasOwn(input, key))
     || input.mode !== 'research-rounds' || !record(input.workerPolicy, RESEARCH_FIELDS)
     || !RESEARCH_FIELDS.every(key => Object.hasOwn(input.workerPolicy, key))
-    || !(input.totalTimeoutSeconds === null || legacyTimeout(input.totalTimeoutSeconds))) {
+    || !(input.totalTimeoutSeconds === null || runTimeout(input.totalTimeoutSeconds))) {
     throw failure('WORKER_EXECUTION_POLICY_INVALID', 'Invalid persisted research execution policy.');
   }
   return Object.freeze({ mode: 'research-rounds', workerPolicy: normalizeResearchWorkerPolicy(input.workerPolicy),

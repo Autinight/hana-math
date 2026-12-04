@@ -79,19 +79,21 @@ for (const at of [1, 2, 3]) test(`paper final handoff creator authorization ${at
 });
 
 for (const size of [9, 10]) for (const empty of [false, true]) test(`paper admission ${size}-fact target with ${empty ? 'empty' : 'omitted'} selection`, async t => {
-  const g = await setup(t, { size }), before = reportWork(g);
-  const request = g.f.service.paper({ ...g.args, ...(empty ? { factIds: [] } : {}) }, origin);
-  if (size === 10) { await assert.rejects(request, { code: 'PROJECT_PAPER_SELECTION_REQUIRED' }); assert.deepEqual(reportWork(g), before); await noReport(g); }
-  else { const q = await request, m = await g.metadata(q); assert.equal(m.paper.material.mode, 'legacy'); assert.equal(Object.hasOwn(m.paper, 'factIds'), false);
-    assert.equal(m.paper.material.writerFactIds.length, 9); assert.equal(g.state.writer.length, 0); }
+  const g = await setup(t, { size });
+  const q = await g.f.service.paper({ ...g.args, ...(empty ? { factIds: [] } : {}) }, origin), m = await g.metadata(q);
+  assert.equal(m.paper.material.mode, 'legacy'); assert.equal(Object.hasOwn(m.paper, 'factIds'), false);
+  assert.equal(m.paper.material.writerFactIds.length, size); assert.equal(g.state.writer.length, 0);
 });
 
 test('paper admission full closure, superset, missing headline, unknown/revoked and 64-ID shape rules create no report', async t => {
-  for (const kind of ['full', 'superset', 'headline', 'unknown', 'revoked', 'duplicate', 'oversized', 'all-headlines']) await t.test(kind, async t => {
-    const g = await setup(t, { allHeadlines: kind === 'all-headlines' }), before = reportWork(g); let ids, code;
+  for (const kind of ['full', 'superset', 'all-headlines']) await t.test(kind, async t => {
+    const g = await setup(t, { allHeadlines: kind === 'all-headlines' });
     const full = Array.from({ length: 10 }, (_, i) => id(i + 1));
-    if (kind === 'full' || kind === 'all-headlines') { ids = full; code = 'PROJECT_PAPER_SELECTION_FULL_CLOSURE'; }
-    if (kind === 'superset') { ids = [...full, id(12)]; code = 'PROJECT_PAPER_SELECTION_FULL_CLOSURE'; }
+    const ids = kind === 'superset' ? [...full, id(12)] : full;
+    assert.equal((await g.f.service.paper({ ...g.args, factIds: ids }, origin)).state, 'queued');
+  });
+  for (const kind of ['headline', 'unknown', 'revoked', 'duplicate', 'oversized']) await t.test(kind, async t => {
+    const g = await setup(t), before = reportWork(g); let ids, code;
     if (kind === 'headline') { ids = [id(9)]; code = 'PROJECT_PAPER_HEADLINE_NOT_SELECTED'; }
     if (kind === 'unknown' || kind === 'revoked') { ids = [id(10), id(12)]; if (kind === 'unknown') ids.push(id(99)); else g.state.facts.delete(id(12)); code = 'PROJECT_CORE_INVALID_RESULT'; }
     if (kind === 'duplicate') { ids = [id(10), id(10)]; code = 'PROJECT_INVALID_INPUT'; }
@@ -192,10 +194,12 @@ test('paper historical four-field queued schedule replay is ignored after interr
   assert.equal(Object.hasOwn(after.paper, 'material'), false);
 });
 
-test('paper loader rejects a new oversized legacy capture independently of selected-mode mismatch', async t => {
+test('paper loader rejects a new oversized (>64) legacy capture independently of selected-mode mismatch', async t => {
   const g = await setup(t), q = await g.f.service.paper({ ...g.args, factIds: [id(10), id(12)] }, origin), m = await g.metadata(q);
   delete m.paper.factIds; m.paper.material.mode = 'legacy';
-  m.paper.material.writerFactIds = [...m.paper.material.validationFactIds];
+  const oversized = Array.from({ length: 65 }, (_, i) => id(i + 1));
+  m.paper.material.writerFactIds = oversized;
+  m.paper.material.validationFactIds = oversized;
   m.paper.material.outsideTargetFactIds = []; m.paper.material.warnings = [];
   await fs.writeFile(g.metadataPath(q), JSON.stringify(m)); await g.f.open();
   await assert.rejects(g.status(q), { code: 'PROJECT_REPORT_NOT_FOUND' }); assert.equal(g.state.writer.length, 0);

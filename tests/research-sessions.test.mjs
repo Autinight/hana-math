@@ -279,7 +279,7 @@ for (const unavailable of [null, 'fact_get', 'math_worker_context']) test(`worke
   assert.deepEqual(new Set(selection.resolved), new Set(requested.map(name => aliases.get(name) ?? name))); assert.equal(selection.effective, 'current');
   const readback = f.calls.findIndex(c => c.name === 'bus.request' && c.input.verb === 'session:tool-selection');
   assert.ok(readback >= 0 && readback < f.calls.findIndex(c => c.name === 'sessions.send'));
-  f.end(); assert.equal((await handle.done).state, 'completed');
+  f.end(); const done = await handle.done; assert.equal(done.state, 'completed'); assert.deepEqual(done.errors, []);
 });
 
 const webSelection = ['read', 'web_search', 'web_fetch', 'fact_search'];
@@ -289,7 +289,7 @@ test('new research selection uses only own-App catalog and reads back exact targ
   assert.deepEqual(f.calls.filter(c => c.name === 'tools.list').map(c => c.input), [{ scope: 'own' }]);
   assert.deepEqual(handle.snapshot().toolSelection.resolved, ['read', 'web_search', 'web_fetch', 'opaque-host-resolved-name-7']);
   assert.ok(f.calls.findIndex(c => c.name === 'sessions.getToolSelection') < f.calls.findIndex(c => c.name === 'sessions.send'));
-  f.end(); assert.equal((await handle.done).state, 'completed');
+  f.end(); const done = await handle.done; assert.equal(done.state, 'completed'); assert.deepEqual(done.errors, []);
 });
 // Supersedes global-core/source/exposure assumptions; target selection and per-call permissions remain authoritative.
 // Tool selection does not branch on main/worker/verifier role, so one tool-using role is representative below.
@@ -367,7 +367,7 @@ for (const [role, toolNames, resolved] of [
   assert.ok(reads.at(-1) < f.calls.findIndex(c => c.name === 'sessions.send'));
   assert.deepEqual(researchToolCalls(f), [toolNames, [], undefined, toolNames, undefined]
     .map(names => ({ sessionId: f.session.sessionId, ...(names ? { toolNames: names } : {}) })));
-  f.end(); assert.equal((await handle.done).state, 'completed');
+  f.end(); const done = await handle.done; assert.equal(done.state, 'completed'); assert.deepEqual(done.errors, []);
 });
 
 for (const [stage, defect, expected] of [
@@ -445,7 +445,7 @@ test('legacy read-only helper needs neither new catalog nor web readback', async
   const f = fixture(t); f.sdk.tools.list = () => assert.fail('No catalog for legacy read-only');
   f.sdk.sessions.getToolSelection = () => assert.fail('No new SDK requirement for legacy selection');
   const handle = f.start({ toolNames: ['read'] }); await until(() => handle.snapshot().sendState === 'accepted');
-  f.end(); assert.equal((await handle.done).state, 'completed');
+  f.end(); const done = await handle.done; assert.equal(done.state, 'completed'); assert.deepEqual(done.errors, []);
 });
 for (const name of ['web_search']) for (const method of ['setActiveTools', 'getToolSelection']) {
   test(`research refuses substituted native ${name} in ${method} without sending`, async (t) => {
@@ -490,7 +490,7 @@ for (const [name, catalog, code] of [
   ['cross-paired identity', { models: [{ ...model, provider: 'other' }, { ...model, id: 'other' }] }, 'MODEL_NOT_AVAILABLE'],
   ['bare array', [model], 'MODEL_CATALOG_INVALID'], ['null', null, 'MODEL_CATALOG_INVALID'],
   ['missing models', {}, 'MODEL_CATALOG_INVALID'], ['non-array models', { models: {} }, 'MODEL_CATALOG_INVALID'],
-  ['null row', { models: [null] }, 'MODEL_CATALOG_INVALID'], ['invalid ID', { models: [{ provider: model.provider, id: 3 }] }, 'MODEL_CATALOG_INVALID'],
+  ['null row', { models: [null] }, 'MODEL_NOT_AVAILABLE'], ['invalid ID', { models: [{ provider: model.provider, id: 3 }] }, 'MODEL_NOT_AVAILABLE'],
 ]) test(`official model catalog ${name} is rejected before session creation`, async (t) => {
   const f = fixture(t, { officialSdk: true, catalog }); const result = await f.start().done;
   assert.equal(result.error, code); assert.equal(result.state, 'failed');
@@ -558,7 +558,7 @@ test('paper reviser accepts only explicit toolless empty-tool sessions', async t
   assert.ok(f.calls.some(entry => entry.name === 'sessions.create'));
   assert.ok(f.calls.some(entry => entry.name === 'sessions.setActiveTools' && entry.input.toolNames.length === 0));
   assert.ok(f.calls.some(entry => entry.name === 'sessions.send'));
-  f.end(); assert.equal((await handle.done).state, 'completed');
+  f.end(); const done = await handle.done; assert.equal(done.state, 'completed'); assert.deepEqual(done.errors, []);
   for (const invalid of [{ toolNames: ['read'] }, { toolNames: [], toolless: undefined }, { toolNames: ['read'], toolless: true }, { toolNames: [], toolless: false }]) {
     assert.throws(() => f.service.start({ ...input, ...invalid }));
   }

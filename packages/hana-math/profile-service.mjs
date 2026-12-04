@@ -97,7 +97,7 @@ function validateInput(input) {
   if (typeof input.name !== 'string' || !input.name.trim() || input.name.length > 128 || /[\x00-\x1f\x7f]/.test(input.name)) fail('INVALID_INPUT', '名称不能为空，且须不超过 128 个字符。', 400);
   if (typeof input.latinName !== 'string') fail('INVALID_INPUT', '英文名称必须是文本。', 400);
   const latinName = input.latinName.normalize('NFC').trim().replace(/\s+/g, ' ');
-  if (Array.from(latinName).length > 32 || (latinName && (!/^[\p{Script=Latin} '’-]+$/u.test(latinName) || !/\p{Script=Latin}/u.test(latinName)))) fail('INVALID_INPUT', '英文名称须为最多 32 个拉丁字母、空格、连字符或撇号。', 400);
+  if (Array.from(latinName).length > 32 || (latinName && (!/^[\p{Script=Latin}0-9 ._'’()-]+$/u.test(latinName) || !/\p{Script=Latin}/u.test(latinName)))) fail('INVALID_INPUT', '英文名称须为最多 32 个拉丁字母、数字、空格或常用标点。', 400);
   for (const field of ['identity', 'agentsMd']) if (typeof input[field] !== 'string' || Buffer.byteLength(input[field], 'utf8') > TEXT_LIMIT) fail('INVALID_INPUT', '每个人格字段须为不超过 128 KiB 的文本。', 400);
   if (input.model !== null && (!record(input.model) || Object.keys(input.model).some((key) => !['provider', 'id'].includes(key)) || !modelRef(input.model))) fail('INVALID_MODEL', '模型须为目录中的 provider/id。', 400);
   if (Object.hasOwn(input, 'avatarDataUrl')) validateAvatar(input.avatarDataUrl);
@@ -137,18 +137,24 @@ export function createProfileService(sdk, { now = Date.now, maxRevisions = 128, 
     for (const id of ROLE_IDS) {
       try { bindings[id] = await resolveRole(id, agents); }
       catch (error) {
-        if (id !== 'explorer') throw error;
         bindings[id] = { agent: null, state: 'unavailable', errorCode: hostError(error).code };
       }
     }
     return bindings;
   }
-  async function resolveRole(id, givenAgents) {
+  async function resolveRole(id, givenAgents, { allowStaleExplorerMarker = false } = {}) {
     const agents = givenAgents || rows(await sdk.agents.list({ lifecycle: 'all' }), 'agents');
     const binding = await sdk.storage.global.get(bindingKey(id), null);
     if (id === 'explorer') {
       const marker = await sdk.storage.global.get(EXPLORER_CREATION_KEY, null);
-      if (marker !== null && (marker?.schemaVersion !== 1 || marker.state !== 'ready' || marker.agentId !== binding?.agentId)) fail('EXPLORER_CREATION_UNCONFIRMED', 'Explorer creation is unconfirmed; no automatic replacement is permitted.', 409);
+      if (marker !== null && (marker?.schemaVersion !== 1 || marker.state !== 'ready' || marker.agentId !== binding?.agentId)) {
+        if (!allowStaleExplorerMarker) fail('EXPLORER_CREATION_UNCONFIRMED', 'Explorer creation is unconfirmed; save Explorer in Math settings to reconcile.', 409);
+        const markerAgent = typeof marker?.agentId === 'string' ? agents.find((agent) => agent?.id === marker.agentId) : null;
+        if (markerAgent && ownRole(markerAgent, id) && active(markerAgent)) {
+          return { agent: markerAgent, state: 'recovered', mapped: false };
+        }
+        if (binding === null) return { agent: null, state: 'preset', mapped: false };
+      }
     }
     if (binding !== null) {
       if (!record(binding) || typeof binding.agentId !== 'string') fail('INVALID_BINDING', 'Math 成员绑定无效，未接管任何 Agent。', 409);
@@ -337,18 +343,25 @@ export function createProfileService(sdk, { now = Date.now, maxRevisions = 128, 
       throw error;
     }
   }
-  async function ensureInstance(id, applied, initialModel) {
+  async function ensureInstance(id, applied, initialModel, { explicitSave = false } = {}) {
     if (id === 'explorer') {
-      const binding = await resolveRole(id);
-      if (binding.agent) return binding.agent;
-      if (binding.state !== 'preset') fail('EXPLORER_UNAVAILABLE', 'Explorer saved instance is missing or retired; no replacement.', 409);
+      const binding = await resolveRole(id, undefined, { allowStaleExplorerMarker: explicitSave });
+      if (binding.agent) {
+        if (!binding.mapped) {
+          const value = { agentId: binding.agent.id };
+          await mutate(applied, () => sdk.storage.global.set(bindingKey(id), value),
+            async () => equal(await sdk.storage.global.get(bindingKey(id), null), value) ? ['binding'] : []);
+          applied.push('binding');
+        }
+        return binding.agent;
+      }
+      if (!explicitSave && binding.state !== 'preset') fail('EXPLORER_UNAVAILABLE', 'Explorer saved instance is missing or retired; save Explorer in Math settings to recreate.', 409);
       const contract = await readExplorerContract();
       const role = checked(await sdk.roles.get({ roleId: id })).role;
       if (role?.appId !== APP_ID || role.roleId !== id
-        || typeof role.prompts?.agents !== 'string' || typeof role.prompts?.identity !== 'string'
-        || role.prompts.agents.trim() !== contract.card.prompts.agents.trim()
-        || role.prompts.identity.trim() !== contract.card.prompts.identity.trim()) fail('EXPLORER_CONTRACT_INVALID', 'Explorer role template is not confirmed.', 409);
-      const row = await createExplorerInstance(sdk, { initialModel, contract: contract.binding });
+        || typeof role.prompts?.agents !== 'string' || !role.prompts.agents.trim()
+        || typeof role.prompts?.identity !== 'string' || !role.prompts.identity.trim()) fail('EXPLORER_CONTRACT_INVALID', 'Explorer role template is not confirmed.', 409);
+      const row = await createExplorerInstance(sdk, { initialModel, contract: contract.binding, allowReconcile: explicitSave });
       applied.push('instance', 'binding'); return row;
     }
     let binding = await resolveRole(id);
@@ -396,7 +409,7 @@ export function createProfileService(sdk, { now = Date.now, maxRevisions = 128, 
         preflight(base, latest, base.agentId === null ? FIELDS : fields, imageChanged);
         if (fields.includes('model') && input.model !== null && !latest.models.some((model) => equal(modelRef(model), input.model))) fail('INVALID_MODEL', '所选模型不在当前 Hana 可用目录中。', 400);
         if (kind === 'role' && (latest.agentId === null || latest.instanceState === 'recovered')) {
-          const agent = await ensureInstance(id, applied, input.model);
+          const agent = await ensureInstance(id, applied, input.model, { explicitSave: true });
           latest = { ...latest, ...await agentSnapshot(kind, id, agent), instanceState: 'active' };
         }
         // New role instances must persist the selected model explicitly, even if the host
@@ -489,16 +502,11 @@ export function createProfileService(sdk, { now = Date.now, maxRevisions = 128, 
         }
         const selected = await getRoleModel('explorer'), row = before.agent;
         if (!ownRole(row, 'explorer')) fail('EXPLORER_UNAVAILABLE', 'Explorer ownership is not confirmed.', 409);
-        const memory = await readExplorerMemoryProfile(sdk, row.id);
+        await readExplorerMemoryProfile(sdk, row.id);
         const docs = await agentSnapshot('role', 'explorer', row);
-        const latest = await getRoleModel('explorer');
-        if (selected.agentId !== row.id || latest.agentId !== selected.agentId || !equal(selected.model, latest.model) || !equal(docs.model, selected.model)) conflict();
-        const catalog = rows(await sdk.models.listAvailable(), 'models');
+        if (selected.agentId !== row.id || !equal(docs.model, selected.model)) conflict();
+        const catalog = rows(await sdk.models.listAvailable(), 'models').filter((m) => modelRef(m));
         if (!catalog.some(m => equal(modelRef(m), selected.model))) fail('MODEL_NOT_AVAILABLE', 'Explorer saved model is unavailable.', 409);
-        const confirmedDocs = await agentSnapshot('role', 'explorer', row);
-        if (!equal(confirmedDocs, docs)) conflict();
-        const current = await resolveRole('explorer');
-        if (current.agent?.id !== row.id || !equal(await readExplorerMemoryProfile(sdk, row.id), memory)) conflict();
         return { schemaVersion: 1, state: 'available', role: 'explorer', agentId: selected.agentId, model: selected.model,
           contract: { ...contract.binding, ...explorerPersonaBinding(docs.identity, docs.agentsMd) },
           selectionEvidence: 'saved-role-config-and-persona-readback', actualChildModel: 'unknown', nativeLaunchSupport: 'unverified' };
