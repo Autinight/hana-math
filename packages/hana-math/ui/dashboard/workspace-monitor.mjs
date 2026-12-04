@@ -66,7 +66,7 @@ function checked(tab, value) {
 // This controller must not choose a different transport on its own.
 export function createWorkspaceMonitor(transport, { clear, render, status, graphValidated }, {
   visibility = globalThis.document, lifecycle = globalThis.window, setTimer = setTimeout, clearTimer = clearTimeout,
-  interval = WORKSPACE_POLL_INTERVAL_MS, deadline = 12000, initialTab = 'overview',
+  interval = WORKSPACE_POLL_INTERVAL_MS, deadline = 30000, initialTab = 'overview',
 } = {}) {
   if (typeof transport?.ready !== 'function' || typeof transport?.fetch !== 'function') {
     clear();
@@ -75,13 +75,12 @@ export function createWorkspaceMonitor(transport, { clear, render, status, graph
   }
   let stopped = false, pageVisible = true, life = null;
   let tab = Object.hasOwn(TABS, initialTab) ? initialTab : 'overview', channel = null, selection = 0;
-  let scope = null, dataCache = new Map(), visibleData = null, lastStatus = null, firstFailure = null;
+  let scope = null, dataCache = new Map(), visibleData = null, lastStatus = null, firstFailure = null, consecutiveFailures = 0;
 
   function publish(state, detail, showFailure = true) {
-    // Keep the first failure across retries, not just across promise races.
-    if (state === 'idle' || readable({ state })) firstFailure = null;
-    else firstFailure ??= detail ?? null;
-    const text = (showFailure && firstFailure) || LABEL[state];
+    if (state === 'idle' || (readable({ state }) && !detail)) firstFailure = null;
+    else if (detail && !readable({ state })) firstFailure = detail;
+    const text = (showFailure && (detail || (!readable({ state }) && state !== 'idle' ? firstFailure : null))) || LABEL[state];
     if (lastStatus?.state === state && lastStatus.text === text) return;
     lastStatus = { state, text };
     status({ state, text });
@@ -92,6 +91,7 @@ export function createWorkspaceMonitor(transport, { clear, render, status, graph
     channel = null;
     dataCache = new Map();
     visibleData = null;
+    consecutiveFailures = 0;
     publish(state, detail, showFailure);
   }
 
@@ -117,6 +117,7 @@ export function createWorkspaceMonitor(transport, { clear, render, status, graph
         if (!alive(l) || signal.aborted) throw refusal();
         if (busy) { control.busy = true; throw control.fail('busy'); }
       }
+      if (code === 403) control.forbidden = true;
       throw code === null ? control.fail('missing') : control.fail('http', code);
     }
     try {
@@ -129,7 +130,19 @@ export function createWorkspaceMonitor(transport, { clear, render, status, graph
     } catch { throw control.fail('invalid', code); }
   }
   function applyDiscovery(next, detail) {
-    if (!readable(next)) { clearScope(next.state, next.state === 'unavailable' ? detail : undefined); return false; }
+    if (next.state === 'idle') {
+      consecutiveFailures = 0;
+      clearScope('idle');
+      return false;
+    }
+    if (!readable(next)) {
+      if (visibleData && scope && ++consecutiveFailures < 3) {
+        publish(scope.state, `${LABEL[scope.state]} · 正在重试同步`);
+        return false;
+      }
+      clearScope(next.state, next.state === 'unavailable' ? detail : undefined);
+      return false;
+    }
     if (!same(scope, next)) {
       clearScope('pending');
       scope = next;
@@ -181,6 +194,7 @@ export function createWorkspaceMonitor(transport, { clear, render, status, graph
       visibleData = true;
     }
     if (target === 'graph') graphValidated?.(next, data);
+    consecutiveFailures = 0;
     publish(next.state);
   }
 
@@ -191,7 +205,7 @@ export function createWorkspaceMonitor(transport, { clear, render, status, graph
     l.running = true;
     l.queued = false;
     const abort = l.abort = new AbortController();
-    const control = { again: false, busy: false, stage: 'sdk', first: null,
+    const control = { again: false, busy: false, forbidden: false, stage: 'sdk', first: null,
       note(reason, code) { this.first ??= failureText(this.stage, reason, code); },
       fail(reason, code) { this.note(reason, code); return refusal(); } };
     // Latch the deadline before abort listeners can report a second cause.
@@ -202,7 +216,13 @@ export function createWorkspaceMonitor(transport, { clear, render, status, graph
     });
     void Promise.race([read(l, abort.signal, control), timeout]).catch(() => {
       control.note('other');
-      if (alive(l)) clearScope('unavailable', control.first);
+      if (!alive(l)) return;
+      if (visibleData && scope && !control.forbidden && ++consecutiveFailures < 3) {
+        const softDetail = control.busy ? `${LABEL[scope.state]} · 项目正忙，看板会自动重试` : `${LABEL[scope.state]} · 刷新暂未完成，稍后重试`;
+        publish(scope.state, softDetail);
+      } else {
+        clearScope('unavailable', control.first);
+      }
     }).finally(() => {
       clearTimer(l.limit);
       l.limit = undefined;

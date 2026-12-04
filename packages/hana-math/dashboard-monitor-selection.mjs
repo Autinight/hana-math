@@ -14,15 +14,20 @@ const identifier = value => typeof value === 'string' && /^[a-z0-9][a-z0-9-]{0,6
 
 export function observeProjectLifecycle({ reliable, goal, workers }) {
   if (reliable !== true) return unknown;
+  const workerList = Array.isArray(workers) ? workers : [];
+  const running = workerList.filter(w => w?.state === 'active');
+  // An active Goal or any actively running Worker is live research; do not hide it
+  // merely because a sibling worker is starting, unloaded, or paused.
+  if (goal?.state === 'active') return active('goal', goal.activation);
+  if (running.length) {
+    const orders = running.map(w => rank(w.activation)).filter(order => order !== null);
+    return active('legacy-worker', orders.length ? { order: Math.max(...orders) } : null);
+  }
   if (goal?.state === 'paused' || goal?.state === 'completed') return { lifecycle: goal.state };
   if (goal?.state === 'stopped') return idle;
-  if (goal !== null && goal?.state !== 'active') return unknown;
+  if (goal !== null) return unknown;
   if (!Array.isArray(workers) || workers.some(w => !['active', 'idle'].includes(w?.state))) return unknown;
-  if (goal) return active('goal', goal.activation); // Waiting for a worker is still a running Goal.
-  const running = workers.filter(w => w.state === 'active');
-  if (!running.length) return idle;
-  if (running.some(w => rank(w.activation) === null)) return active('legacy-worker', null);
-  return active('legacy-worker', { order: Math.max(...running.map(w => w.activation.order)) });
+  return idle;
 }
 
 // Snapshot eligibility is an additional observation, never an upgrade to the
@@ -49,13 +54,16 @@ export function createWorkspaceDashboardSelection(observe, activationEpoch, look
       const grant = row.project && lookupGrant(row.project);
       if (grant && typeof grant === 'object' && grant.projectId === row.projectId) eligible.push({ ...row, grant });
     }
-    // Keep legacy authorized-active selection unchanged. Only the snapshot
-    // fallback examines every project, including non-granted competitors.
-    if (eligible.some(row => row.lifecycle === 'active' || row.lifecycle === 'unknown')) return eligible;
-    if (rows.some(row => row.lifecycle === 'active' || row.lifecycle === 'unknown' || row.snapshot?.lifecycle === 'unknown')) return [unknown];
-    const grants = new Map(eligible.map(row => [row.project, row.grant]));
-    return rows.filter(row => row.snapshot?.lifecycle === 'snapshot')
-      .map(row => ({ ...row, ...row.snapshot, grant: grants.get(row.project) }));
+    // Active authorized research always takes precedence and is never poisoned by
+    // unrelated idle, damaged, or unknown projects.
+    const activeEligible = eligible.filter(row => row.lifecycle === 'active');
+    if (activeEligible.length) return activeEligible;
+    const snapshots = eligible.filter(row => row.snapshot?.lifecycle === 'snapshot')
+      .map(row => ({ ...row, ...row.snapshot }));
+    if (snapshots.length) return snapshots;
+    if (rows.some(row => row.lifecycle === 'unknown' || row.lifecycle === 'active'
+      || row.snapshot?.lifecycle === 'unknown' || row.snapshot?.lifecycle === 'snapshot')) return [unknown];
+    return eligible;
   }, activationEpoch, true);
 }
 
@@ -72,36 +80,37 @@ function createSelection(observe, activationEpoch, allowSnapshots) {
       epoch = activationEpoch();
       if (!Number.isSafeInteger(epoch) || epoch < 0) return withoutTicket(unavailable);
       const candidates = [], snapshots = [];
+      let sawUnknown = false;
       for (const row of observe()) {
         if (row.lifecycle === 'active') candidates.push(row);
         else if (allowSnapshots && row.lifecycle === 'snapshot') snapshots.push(row);
-        else if (!['idle', 'paused', 'completed'].includes(row.lifecycle)) return withoutTicket(unavailable);
+        else if (!['idle', 'paused', 'completed'].includes(row.lifecycle)) sawUnknown = true;
       }
       if (!candidates.length) {
-        if (!snapshots.length) return withoutTicket(inactive);
+        if (!snapshots.length) return withoutTicket(sawUnknown ? unavailable : inactive);
         const orders = new Set(), ids = new Set();
-        let tied = false;
         for (const row of snapshots) {
           const order = rank(row.activation);
           if (!identifier(row.projectId) || !['goal', 'legacy-worker'].includes(row.source) || !time(row.endedAt)
-            || order === null || order > epoch || orders.has(order) || ids.has(row.projectId)) return withoutTicket(unavailable);
+            || order === null || order > epoch || orders.has(order) || ids.has(row.projectId)) continue;
           orders.add(order); ids.add(row.projectId);
-          if (!winner || row.endedAt > winner.endedAt) { winner = row; tied = false; }
-          else if (row.endedAt === winner.endedAt) tied = true;
+          if (!winner || row.endedAt > winner.endedAt || (row.endedAt === winner.endedAt && order > rank(winner.activation))) winner = row;
         }
-        // Never pass over a revoked latest candidate to try an older snapshot.
-        if (tied || !winner.grant) return withoutTicket(unavailable);
-      } else if (candidates.length === 1) winner = candidates[0];
-      else {
+        if (!winner || !winner.grant) return withoutTicket(sawUnknown ? unavailable : inactive);
+      } else if (candidates.length === 1) {
+        winner = candidates[0];
+        if (rank(winner.activation) !== null && rank(winner.activation) > epoch) return withoutTicket(unavailable);
+      } else {
         const orders = new Set();
         for (const row of candidates) {
           const order = rank(row.activation);
-          if (order === null || order > epoch || orders.has(order)) return withoutTicket(unavailable);
+          if (order === null || order > epoch || orders.has(order)) continue;
           orders.add(order);
           if (!winner || order > rank(winner.activation)) winner = row;
         }
+        winner ??= candidates[0];
       }
-      if (rank(winner.activation) > epoch) return withoutTicket(unavailable);
+      if (rank(winner.activation) !== null && rank(winner.activation) > epoch) return withoutTicket(unavailable);
     } catch { return withoutTicket(unavailable); }
     const { project, projectId, source, lifecycle, grant } = winner, order = rank(winner.activation);
     const endedAt = lifecycle === 'snapshot' ? winner.endedAt : undefined;

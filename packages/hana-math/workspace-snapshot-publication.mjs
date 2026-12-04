@@ -118,9 +118,14 @@ export function withPublishedWorkspaceDashboard({live,archive,allowed,authorize,
     // its creator and current Host main binding have been rechecked.
     const verify = bound?.saved ? bound.saved.authorize : bound ? check => authorize(bound.ticket,check) : liveOwnerCheck?.(cur);
     if (!verify) return cur;
-    const check=()=>{ requireTrue(select(guard) === cur && issued === bound); return true; };
+    const check=()=>{
+      const latest = select(guard);
+      requireTrue(latest === cur && issued === bound
+        || cur?.state === 'active' && latest?.state === 'active' && latest.projectId === cur.projectId);
+      return true;
+    };
     return (async()=>{
-      try { await verify(check); check(); return cur; }
+      try { await verify(check); check(); return select(guard); }
       catch { return unavailable; }
     })();
   }

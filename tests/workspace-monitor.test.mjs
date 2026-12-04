@@ -6,6 +6,7 @@ import { createWorkspaceMonitor } from '../packages/hana-math/ui/dashboard/works
 const prefix = '/workspace-monitor';
 const genHeader = 'x-hana-math-monitor-generation';
 const interval = 8000;
+const deadline = 30000;
 const active = (projectId, generation = `gen-${projectId}`) => ({ state: 'active', projectId, generation });
 const snapshot = (projectId, generation = `snapshot-${projectId}`) => ({ state: 'snapshot', projectId, generation, endedAt: 1760000000123 });
 const saved = (projectId = 'project-a', generation = 'scope-a', asOf = 1795312000123) => ({ state: 'saved', projectId, generation, asOf });
@@ -168,6 +169,10 @@ test('snapshot rechecks fresh authority, preserves the selected tab, and yields 
   assert.equal(f.UI.graph.nodes[0].id, 'gen-B');
   assert.deepEqual(f.lastStatus(), { state: 'active', text: '正在跟踪研究' });
   f.setTarget({ state: 'unavailable' }); await f.c.advance(interval);
+  assert.equal(f.UI.badge, 'B'); assert.equal(f.UI.graph.nodes[0].id, 'gen-B');
+  await f.c.advance(interval);
+  assert.equal(f.UI.badge, 'B');
+  await f.c.advance(interval);
   assert.equal(f.UI.badge, null); assert.equal(f.UI.graph, null);
 });
 
@@ -314,23 +319,29 @@ test('visibility and two opens clear the view and immediately restart discovery,
   assert.equal(f.requests.length, requestCount);
 });
 
-test('unavailable or timed-out reads withdraw all data and retry without accepting a late success', async t => {
+test('transient unavailable tolerates 2 ticks before withdrawing data; timed-out reads abort at 30s and ignore late success', async t => {
   const f = fixture(t, active('A')); f.open(); await flush();
-  f.setTarget({ state: 'unavailable' }); await f.c.advance(interval);
+  f.setTarget({ state: 'unavailable' });
+  await f.c.advance(interval);
+  assert.equal(f.UI.badge, 'A');
+  assert.deepEqual(f.lastStatus(), { state: 'active', text: '正在跟踪研究 · 正在重试同步' });
+  await f.c.advance(interval);
+  assert.equal(f.UI.badge, 'A');
+  await f.c.advance(interval);
   assert.deepEqual(f.lastStatus(), { state: 'unavailable', text: '研究状态暂不可用 · 发现 GET：HTTP 200：服务返回不可用' });
   assert.equal(f.UI.badge, null);
   f.setTarget(active('B'));
   const hung = Promise.withResolvers();
   f.setResponse(call => call.sub === '/api/overview' ? hung.promise : undefined);
   await f.c.advance(interval); const request = f.requests.at(-1);
-  await f.c.advance(12000);
+  await f.c.advance(deadline);
   assert.equal(request.signal.aborted, true); assert.equal(f.UI.badge, null);
-  assert.deepEqual(f.lastStatus(), failure('发现 GET：HTTP 200：服务返回不可用'), 'later business deadline does not replace the first failed discovery');
+  assert.deepEqual(f.lastStatus(), failure('业务读取：超过时限'), 'latest failure detail replaces stale prior failure');
   hung.resolve(ok(overview('late', 99))); f.setResponse(undefined);
   await f.c.advance(interval);
   assert.equal(f.UI.badge, 'B'); assert.equal(f.UI.overview.facts, 1);
   f.setResponse(call => call.sub === '/current' ? ok({ state: 'active', projectId: 'B', generation: '' }) : undefined);
-  await f.c.advance(interval);
+  await f.c.advance(interval * 3);
   assert.equal(f.UI.badge, null);
   assert.deepEqual(f.lastStatus(), failure('发现 GET：HTTP 200：响应无法使用'));
 });
@@ -369,12 +380,15 @@ test('readiness failure, 403, identical 200-unavailable, other HTTP status and n
   assert.doesNotMatch(JSON.stringify(f.statuses), /synthetic-private|fixture\.invalid|token/);
 });
 
-test('refresh 409 is a business failure; final discovery has its own stage and neither can commit data', async t => {
+test('refresh 409 tolerates transient retries then reports business failure; final discovery 403 clears immediately', async t => {
   const f = fixture(t, active('secret-project', 'secret-generation'));
   f.open(); await flush(); assert.equal(f.UI.badge, 'secret-project');
   f.setResponse(call => call.sub === '/api/overview' ? rejectResponse(409) : undefined);
   await f.c.advance(interval);
   assert.deepEqual(paths(f.requests).slice(-2), ['/current', '/api/overview']);
+  assert.equal(f.UI.badge, 'secret-project'); assert.notEqual(f.UI.overview, null);
+  assert.deepEqual(f.lastStatus(), { state: 'active', text: '正在跟踪研究 · 刷新暂未完成，稍后重试' });
+  await f.c.advance(interval * 2);
   assert.deepEqual(f.lastStatus(), failure('业务读取：HTTP 409（读取未获确认）'));
   assert.equal(f.UI.badge, null); assert.equal(f.UI.overview, null);
   f.setResponse(undefined); await f.c.advance(interval);
@@ -384,13 +398,14 @@ test('refresh 409 is a business failure; final discovery has its own stage and n
   await f.c.advance(interval);
   assert.deepEqual(paths(f.requests).slice(-3), ['/current', '/api/overview', '/current']);
   assert.deepEqual(f.lastStatus(), failure('最终代次复核：HTTP 403（请求被拒绝）'));
+  assert.equal(f.UI.badge, null); assert.equal(f.UI.overview, null);
   assert.equal(f.commits.length, 2);
   assert.doesNotMatch(JSON.stringify(f.statuses), /secret-project|secret-generation/);
   f.setResponse(undefined); await f.c.advance(interval);
   assert.deepEqual(f.lastStatus(), { state: 'active', text: '正在跟踪研究' });
 });
 
-test('project busy withdraws the old view and recovers by discovery, business and recheck at the next 8s poll', async t => {
+test('transient project busy keeps the rendered view and recovers at the next 8s poll; 3 consecutive busy ticks clear', async t => {
   const f = fixture(t, active('A'));
   f.open(); await flush();
   assert.equal(f.UI.overview.facts, 1);
@@ -398,9 +413,9 @@ test('project busy withdraws the old view and recovers by discovery, business an
   let bodies = 0;
   f.setResponse(call => call.sub === '/api/overview' ? conflict(async () => { bodies++; return busyBody; }) : undefined);
   await f.c.advance(interval);
-  assert.deepEqual(f.lastStatus(), busy);
+  assert.deepEqual(f.lastStatus(), { state: 'active', text: '正在跟踪研究 · 项目正忙，看板会自动重试' });
   assert.equal(bodies, 1);
-  assert.equal(f.UI.overview, null); assert.equal(f.UI.badge, null); assert.equal(f.commits.length, 1);
+  assert.equal(f.UI.overview.facts, 1); assert.equal(f.UI.badge, 'A'); assert.equal(f.commits.length, 1);
   assert.deepEqual(paths(f.requests).slice(before), ['/current', '/api/overview']);
   f.setResponse(undefined); f.base.set('/api/overview', generation => overview(generation, 2));
   await f.c.advance(interval - 1); assert.equal(f.requests.length, before + 2);
@@ -408,33 +423,40 @@ test('project busy withdraws the old view and recovers by discovery, business an
   assert.deepEqual(paths(f.requests).slice(before), ['/current', '/api/overview', '/current', '/api/overview', '/current']);
   assert.equal(f.UI.overview.facts, 2); assert.equal(f.commits.length, 2);
   assert.deepEqual(f.lastStatus(), { state: 'active', text: '正在跟踪研究' });
+  // Three consecutive busy polls withdraw the view and report busy unavailability.
+  f.setResponse(call => call.sub === '/api/overview' ? conflict(async () => busyBody) : undefined);
+  await f.c.advance(interval * 3);
+  assert.equal(f.UI.overview, null); assert.equal(f.UI.badge, null);
+  assert.deepEqual(f.lastStatus(), busy);
 });
 
-test('only an exact 409 business error packet can report busy; the first failure survives until recovery', async t => {
+test('only an exact 409 business error packet can report busy; latest failure detail updates while unavailable', async t => {
   const f = fixture(t, active('A')); f.open(); await flush();
   for (const json of [async () => ({ ...busyBody, message: confidential }), async () => ({ ...busyBody, reason: confidential }),
     async () => ({ state: 'unavailable' }), async () => [busyBody], async () => { throw Error(confidential); }]) {
     f.setResponse(call => call.sub === '/api/overview' ? conflict(json) : undefined);
-    await f.c.advance(interval); assert.deepEqual(f.lastStatus(), genericConflict);
+    await f.c.advance(interval * 3); assert.deepEqual(f.lastStatus(), genericConflict);
     f.setResponse(undefined); await f.c.advance(interval); assert.equal(f.lastStatus().state, 'active');
   }
   f.setResponse(call => call.sub === '/api/overview' ? rejectResponse(403) : undefined);
   await f.c.advance(interval);
   const first = failure('业务读取：HTTP 403（请求被拒绝）');
   assert.deepEqual(f.lastStatus(), first);
+  assert.equal(f.UI.badge, null);
   f.setResponse(call => call.sub === '/api/overview' ? conflict(async () => busyBody) : undefined);
-  await f.c.advance(interval); assert.deepEqual(f.lastStatus(), first);
+  await f.c.advance(interval); assert.deepEqual(f.lastStatus(), busy);
   f.setResponse(undefined); await f.c.advance(interval); assert.equal(f.lastStatus().state, 'active');
 
   let bodies = 0, discovery = 0;
   for (const stage of ['发现 GET', '最终代次复核', '业务读取']) {
+    discovery = 0;
     f.setResponse(call => {
       const isCurrent = call.sub === '/current';
-      if (stage === '发现 GET' && !isCurrent || stage === '最终代次复核' && (!isCurrent || ++discovery !== 2)
+      if (stage === '发现 GET' && !isCurrent || stage === '最终代次复核' && (!isCurrent || ++discovery % 2 !== 0)
         || stage === '业务读取' && isCurrent) return;
       return { ok: false, status: stage === '业务读取' ? 503 : 409, json: async () => { bodies++; return busyBody; } };
     });
-    await f.c.advance(interval);
+    await f.c.advance(interval * 3);
     assert.deepEqual(f.lastStatus(), failure(`${stage}：${stage === '业务读取' ? 'HTTP 503' : 'HTTP 409（读取未获确认）'}`));
     f.setResponse(undefined); await f.c.advance(interval);
   }
@@ -450,7 +472,7 @@ test('late busy JSON cannot replace a timed-out or suspended business read', asy
     f.open(); await flush(); assert.equal(bodyReads, 1);
     assert.equal(f.lastStatus().state, 'pending');
     if (cancel === 'deadline') {
-      await f.c.advance(12000);
+      await f.c.advance(deadline);
       assert.deepEqual(f.lastStatus(), failure('业务读取：超过时限'));
     } else f.page('pagehide');
     assert.equal(f.requests[1].signal.aborted, true);
@@ -491,7 +513,7 @@ test('deadline is latched before transport abort rejects, and retries still run 
     signal.addEventListener('abort', () => reject(Error(confidential)), { once: true });
   }));
   f.open(); await flush();
-  await f.c.advance(11999); assert.equal(f.lastStatus().state, 'pending');
+  await f.c.advance(deadline - 1); assert.equal(f.lastStatus().state, 'pending');
   await f.c.advance(1);
   assert.deepEqual(f.lastStatus(), failure('发现 GET：超过时限'));
   assert.equal(f.statuses.filter(row => row.state === 'unavailable').length, 1);

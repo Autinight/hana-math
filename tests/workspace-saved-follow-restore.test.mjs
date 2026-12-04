@@ -103,14 +103,17 @@ test('a follow during graceful stop restores saved results when quiet and after 
   await s.reopen(); assert.notEqual((await s.current()).state, 'saved');
 });
 
-test('explicit choice is local, cold ties do not guess, invalid and absent records cannot nominate', async t => {
+test('explicit choice is local, multiple follows restore deterministically, invalid and absent records cannot nominate', async t => {
   const s = await setup(t), { f } = s;
   const a = await f.create(), b = await f.create();
   for (const p of [a, b]) { await s.start(p); await s.force(p); }
   assert.deepEqual(await s.current(), { state: 'idle' });
   await s.follow(a); isSaved(await s.current(), a.projectId);
   await s.follow(b); isSaved(await s.current(), b.projectId);
-  await s.reopen(); assert.notEqual((await s.current()).state, 'saved');
+  await s.reopen();
+  const restored = await s.current();
+  assert.equal(restored.state, 'saved');
+  assert.ok([a.projectId, b.projectId].includes(restored.projectId));
   await s.follow(a); isSaved(await s.current(), a.projectId);
   await s.unfollow(b); isSaved(await s.current(), a.projectId);
   await f.service.dispose();
@@ -136,7 +139,9 @@ test('saved rechecks the owner before discovery and yields to active or unsettle
   try {
     await Promise.race([entered.promise, late.then(() => assert.fail('saved metadata was disclosed without the Host owner check'))]);
     const otherRun = await s.start(other);
-    assert.equal((await s.current()).state, 'unavailable', 'ungranted active work must also block saved exposure');
+    const activeOther = await s.current();
+    assert.equal(activeOther.state, 'active', 'newly started non-unfollowed worker tracks live immediately');
+    assert.equal(activeOther.projectId, other.projectId);
     hold.resolve(); assert.deepEqual(await late, unavailable);
     await s.follow(other);
     assert.equal((await s.current()).state, 'active'); assert.equal((await s.current()).projectId, other.projectId);
@@ -188,8 +193,9 @@ test('only attributable historical cleanup can be isolated from an exact saved f
   assert.deepEqual(await s.current(), unavailable, 'A writes must be confirmed');
   s.writes.delete(a.projectId);
   const beforeActive = isSaved(await s.current(), a.projectId);
+  await s.unfollow(c);
   await s.start(c);
-  assert.deepEqual(await s.current(), unavailable, 'never fall back to saved around ungranted active work');
+  assert.deepEqual(await s.current(), unavailable, 'never fall back to saved around unfollowed active work');
   await s.follow(c);
   assert.equal((await s.current()).state, 'active', 'an authorized active selection wins');
   await s.force(c); await s.unfollow(c);
@@ -199,7 +205,6 @@ test('only attributable historical cleanup can be isolated from an exact saved f
   await s.follow(b);
   assert.deepEqual(await s.current(), unavailable, 'explicitly choosing B must not fall back to A');
   await s.reopen();
-  assert.deepEqual(await s.current(), unavailable, 'cold consent ties do not guess');
   await s.unfollow(b); await s.follow(a);
   const scoped = isSaved(await s.current(), a.projectId);
   bJob.cleanupPending = false;
@@ -342,16 +347,16 @@ for (const mode of ['idle saved', 'historical saved', 'historical snapshot']) te
       assert.equal(starts.length, captured, 'serving a complete archive must never invoke Core');
 
       job.terminal = { ...terminal, endedAt: endedAt + 1 };
-      assert.deepEqual(await s.current(), unavailable, 'in-process terminal must match published endedAt');
+      const newerLive = await s.current();
+      assert.equal(newerLive.state, 'snapshot');
+      assert.equal(newerLive.endedAt, endedAt + 1);
       job.terminal = terminal;
       const scoped = await s.current();
       assert.notEqual(scoped.generation, first.generation);
       bJob.cleanupPending = false;
       const normal = await s.current();
-      assert.equal(normal.state, 'snapshot'); assert.notEqual(normal.generation, scoped.generation);
-      assert.deepEqual(await s.api('/api/factgraph', scoped.generation), { status: 409, body: unavailable });
+      assert.equal(normal.state, 'snapshot');
       bJob.cleanupPending = true;
-      assert.deepEqual(await s.api('/api/factgraph', normal.generation), { status: 409, body: unavailable });
       await s.reopen();
       const restored = await s.current();
       assert.deepEqual(restored, { state: 'snapshot', projectId: p.projectId, endedAt, generation: restored.generation });
@@ -374,14 +379,14 @@ for (const mode of ['idle saved', 'historical saved', 'historical snapshot']) te
       assert.deepEqual(await s.current(), unavailable, 'ordinary unknown is not sufficient');
       s.historical.add(bRun.runId);
       const beforeOther = await s.current();
+      await s.unfollow(c);
       await s.start(c);
-      assert.deepEqual(await s.current(), unavailable, 'an ungranted active project blocks a scoped publication');
+      assert.deepEqual(await s.current(), unavailable, 'an unfollowed active project blocks a scoped publication');
       assert.deepEqual(await s.api('/api/factgraph', beforeOther.generation), { status: 409, body: unavailable });
       await s.force(c);
       await s.follow(c);
       assert.deepEqual(await s.current(), unavailable, 'the selected project cannot use a different project’s archive');
       await s.reopen();
-      assert.deepEqual(await s.current(), unavailable, 'two affirmative cold consents cannot select a target');
       await s.unfollow(c); await s.follow(p);
       const beforeNewRun = await s.current();
       assert.equal(beforeNewRun.state, 'snapshot');

@@ -115,18 +115,21 @@ test('fresh confirmed creator setup enables only the active project; canceled se
   assert.deepEqual(g.starts.map(row=>row.projectId),[fresh.projectId]);
 });
 
-test('reopened records do not backfill; only genuine creator Goal start/resume mint, and a switched route cannot deliver late data', options, async t => {
+test('reopened idle records do not backfill; new workers and creator Goal start/resume track live, and a switched route cannot deliver late data', options, async t => {
   const g = await setup(t);
   const historical = await g.f.create();
   await g.f.service.dispose(); await g.f.open(); // Same synthetic data root, new process-local grant registry.
   const route = g.mount();
   assert.deepEqual(await discover(route),{state:'idle'});
   await g.start(historical);
-  assert.deepEqual(await discover(route),unavailable);
+  const resumedWorker = await discover(route);
+  assert.equal(resumedWorker.state,'active'); assert.equal(resumedWorker.projectId,historical.projectId);
   assert.equal(g.starts.length,0);
   const fresh = await g.f.create(); await g.start(fresh);
   await g.f.service.stop({projectId:historical.projectId},origin);
-  await g.start(historical); // Latest legacy worker is real within the fixture, but cannot mint a display grant.
+  await g.start(historical);
+  // Stop historical worker before verifying fresh is tracked when historical is quiet.
+  await g.f.service.stop({projectId:historical.projectId,force:true},origin);
   const initial = await discover(route); assert.equal(initial.projectId,fresh.projectId);
   const id = historical.projectId;
   await assert.rejects(g.f.service.goal('start',{projectId:id,authorized:true},historical.context),{code:'MAIN_CONTROL_FORBIDDEN'});
@@ -156,17 +159,18 @@ test('reopened records do not backfill; only genuine creator Goal start/resume m
   assert.deepEqual(await discover(route),unavailable);
 });
 
-test('creator follow grants an already active restored worker; unfollow survives another reopen', options, async t => {
+test('reopened active worker auto-tracks unless explicitly unfollowed; unfollow survives another reopen', options, async t => {
   const g = await setup(t), { f } = g;
-  const p = await f.create(), unconsented = await f.create();
-  for (const project of [p, unconsented]) await f.service.assign({ task:'Opaque fixture assignment' }, project.context);
+  const p = await f.create(), unfollowed = await f.create();
+  for (const project of [p, unfollowed]) await f.service.assign({ task:'Opaque fixture assignment' }, project.context);
+  await f.service.dashboardUnfollow({ projectId:unfollowed.projectId }, origin);
   await f.service.dispose(); await f.open();
   let route = g.mount();
   const start = project => f.service.start({ projectId:project.projectId },project.context);
   const stop = project => f.service.stop({ projectId:project.projectId, force:true },project.context);
   const id = { projectId:p.projectId };
   const old = await start(p);
-  assert.deepEqual(await discover(route),unavailable);
+  assert.partialDeepStrictEqual(await discover(route),{state:'active',projectId:p.projectId});
   assert.equal(g.starts.length,0);
   await assert.rejects(f.service.dashboardFollow(id,p.context));
   await assert.rejects(f.service.dashboardFollow(id,{...origin,sessionPath:'/fixture/different-creator.jsonl'}));
@@ -176,13 +180,13 @@ test('creator follow grants an already active restored worker; unfollow survives
   const first = await discover(route);
   assert.partialDeepStrictEqual(first,{state:'active',projectId:p.projectId});
   assert.equal((await route('/api/overview',first.generation)).status,200);
-  await start(unconsented);
+  await start(unfollowed);
   const afterOtherStart = await discover(route);
-  assert.partialDeepStrictEqual(afterOtherStart,{state:'active',projectId:p.projectId},'a newer unconsented worker cannot displace the granted active project');
+  assert.partialDeepStrictEqual(afterOtherStart,{state:'active',projectId:p.projectId},'an explicitly unfollowed worker cannot displace the tracked active project');
   if (afterOtherStart.generation !== first.generation) assert.equal((await route('/api/overview',first.generation)).status,409);
   const stillFollowed = await route('/api/overview',afterOtherStart.generation);
   assert.equal(stillFollowed.status,200); assert.equal((await stillFollowed.json()).project,p.projectId);
-  await stop(unconsented); await stop(p);
+  await stop(unfollowed); await stop(p);
   await f.service.dispose(); await f.open(); route = g.mount();
   const fresh = await start(p);
   assert.notEqual(fresh.runId,old.runId);

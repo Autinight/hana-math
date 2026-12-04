@@ -142,6 +142,7 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
   const freshProjects = new WeakSet(), workerRunsStartedHere = new WeakMap();
   const dashboardSetupProofs = new WeakMap(), workspaceDashboardGrants = new WeakMap();
   let savedFollowChoice = null, savedFollowReader = null; // nomination is not a live grant or a terminal archive
+  const ownerVerificationCache = new WeakMap(), dashboardHistoryPreparations = new WeakMap();
   const archive = createWorkspaceSnapshotArchive(store);
   let archiveHealthy = true, publisher, offTerminal, offWorkerSettlement;
   try { await archive.load(); } catch { archiveHealthy = false; } // A damaged publication cannot prevent Research startup.
@@ -376,7 +377,17 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
         // Host-confirmed current locator may differ from the unchanged saved
         // locator; reading evidence neither migrates it in memory nor saves it.
       }
-      if (!readOnly && binding.sessionPath !== info.path) { binding.sessionPath = info.path; await save(p); assertAdmission(); }
+      if (!readOnly && binding.sessionPath !== info.path) {
+        const priorFollow = getFollowState(p);
+        binding.sessionPath = info.path;
+        if ((priorFollow === 'enabled' || priorFollow === 'disabled') && p.meta.workspaceFollow) {
+          p.meta.workspaceFollow = Object.freeze({
+            ...p.meta.workspaceFollow,
+            binding: workspaceFollowBinding(p.meta, p.meta.workspaceFollow.enabled ? DASHBOARD_MAIN_IDENTITY : []),
+          });
+        }
+        await save(p); assertAdmission();
+      }
       if (p.detailsDeferred && !finalStatus) { await ensureProjectDetails(p); assertAdmission(); }
       return 'main';
     }
@@ -860,10 +871,9 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
         if (!closing && worker.start.runId === result.runId && admissionCanFollow(p, worker, result.runId)) {
           const goal = goals.monitorLifecycle(p.meta.projectId);
           if (goal === null) monitorWorkerStarts.set(worker, { runId: result.runId, order: nextMonitorActivation() });
-          // A main/worker admission can activate existing explicit consent; it cannot create consent.
-          // In particular a project row from a previous version is not a grant.
-          if ((goal === null || goal?.state === 'active') && getFollowState(p) === 'enabled' && !lookupWorkspaceGrant(p)) {
-            await renewFollowAfterStart(p, worker, result.runId, goal?.activation?.order ?? null);
+          // A main/worker admission can renew tracking on any project that was not explicitly unfollowed.
+          if ((goal === null || ['active', 'paused', 'stopped', 'completed'].includes(goal?.state)) && dashboardFollowPermits(p) && !lookupWorkspaceGrant(p)) {
+            await renewFollowAfterStart(p, worker, result.runId, goal?.state === 'active' ? goal.activation?.order ?? null : null);
           }
           if (goal === null) publisher?.notify(p.meta.projectId); // A very short run can settle before admission returns.
         }
@@ -1990,7 +2000,7 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
         if (types.isPromise(allowed)) Promise.prototype.then.call(allowed, undefined, () => {});
         check(allowed === undefined || allowed === true, 'PROJECT_DASHBOARD_VIEW_DENIED');
         assertProjectOwned();
-        check(mode === 'document' || followStamp !== null || !Object.hasOwn(meta, 'setupRecovery'), 'PROJECT_DASHBOARD_VIEW_DENIED');
+        check(mode === 'document' || dashboardFollowPermits(p), 'PROJECT_DASHBOARD_VIEW_DENIED');
         check(meta.creator === creator && creator.sessionId === creatorId && creator.sessionPath === creatorPath
           && !meta.creatorRejected, 'PROJECT_DASHBOARD_VIEW_CHANGED');
         if (terminal) fence.assert(terminal);
@@ -2003,7 +2013,7 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
         active();
         if (followStamp !== null) {
           check(getFollowState(p) === 'enabled' && getFollowStamp(p) === followStamp, 'PROJECT_DASHBOARD_VIEW_DENIED');
-          await verifyPublicationOwner(p, active); active(); return;
+          await verifyPublicationOwner(p, active, { allowCache: mode === 'active' }); active(); return;
         }
         const own = await ownSessions();
         active();
@@ -2507,7 +2517,7 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
       && ['sessionId', 'agentId', 'cwd', 'kind', 'namespace', 'visibility', 'ownerPluginId', 'role'].every(key => m.main[key] === original[key]);
   }
   function dashboardFollowPermits(p, policy = getFollowState(p)) {
-    return policy === 'enabled' && !!getFollowStamp(p) || policy === 'absent' && !Object.hasOwn(p.meta, 'setupRecovery');
+    return policy === 'enabled' && !!getFollowStamp(p) || policy === 'absent';
   }
   function observeWorkspaceProjects(forDashboard = false) {
     if (closing) return [{ lifecycle: 'unknown' }];
@@ -2519,7 +2529,7 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
       return { project: p, projectId, ...lifecycle,
         snapshot: lifecycle.lifecycle === 'active' || lifecycle.lifecycle === 'unknown' ? undefined : observeProjectSnapshot(goal, workers) };
     });
-    if (damaged.size) rows.push({ lifecycle: 'unknown' });
+    if (!forDashboard && damaged.size) rows.push({ lifecycle: 'unknown' });
     return rows;
   }
   function grantWorkspaceDashboard(p, goalOrder = null) {
@@ -2562,20 +2572,22 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
     // The worker already has its own admission. A denial/timeout during this
     // read-only check must neither fail that admission nor nominate a candidate.
     try {
-      const stamp=getFollowStamp(p), meta=p.meta, main=meta.main, creator=meta.creator;
-      const guard=()=>{
+      const policy = getFollowState(p), stamp = getFollowStamp(p), meta = p.meta, main = meta.main, creator = meta.creator;
+      const guard = () => {
         live(p);
-        const g=goals.monitorLifecycle(meta.projectId);
-        check(dashboardProjectReliable(p) && projects.get(meta.projectId)===p && p.meta===meta && meta.main===main && meta.creator===creator
-          && getFollowState(p)==='enabled' && getFollowStamp(p)===stamp && worker.start.runId===runId && worker.lastRun===runId && admissionCanFollow(p, worker, runId)
-          && (order===null ? g===null : g?.state==='active' && g.activation?.order===order), 'PROJECT_DASHBOARD_VIEW_DENIED');
+        const g = goals.monitorLifecycle(meta.projectId);
+        check(dashboardProjectReliable(p) && projects.get(meta.projectId) === p && p.meta === meta && meta.main === main && meta.creator === creator
+          && dashboardFollowPermits(p) && getFollowState(p) === policy && getFollowStamp(p) === stamp && worker.start.runId === runId && worker.lastRun === runId && admissionCanFollow(p, worker, runId)
+          && (order === null ? g === null || ['paused', 'stopped', 'completed'].includes(g?.state) : g?.state === 'active' && g.activation?.order === order), 'PROJECT_DASHBOARD_VIEW_DENIED');
         return true;
       };
-      await bounded(verifyPublicationOwner(p,guard)); guard();
-      if (!lookupWorkspaceGrant(p)) grantWorkspaceDashboard(p,order);
+      await bounded(verifyPublicationOwner(p, guard)); guard();
+      if (!lookupWorkspaceGrant(p)) grantWorkspaceDashboard(p, order);
     } catch { /* No display grant and no change to the accepted worker run. */ }
   }
   function followPolicyChanged(p, enabled) {
+    ownerVerificationCache.delete(p);
+    dashboardHistoryPreparations.delete(p);
     if (!enabled || closing || getFollowState(p) !== 'enabled') {
       if (savedFollowChoice?.project === p) { savedFollowChoice = null; savedFollowReader = null; }
       workspaceDashboardGrants.delete(p); return; // Pending/revoked: retire before any regrant.
@@ -2587,20 +2599,25 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
       savedFollowChoice = { project: p, stamp }; savedFollowReader = null;
     }
     const goal = goals.monitorLifecycle(p.meta.projectId);
-    if (goal !== null && !['active','completed'].includes(goal?.state)) return;
-    const goalOrder = goal?.activation?.order ?? goal?.terminal?.order ?? null;
-    if (goal && !Number.isSafeInteger(goalOrder)) return;
-    if (!lookupWorkspaceGrant(p)) grantWorkspaceDashboard(p, goalOrder);
+    if (goal !== null && !['active', 'completed', 'paused', 'stopped'].includes(goal?.state)) return;
+    const hasGoalOrder = goal?.state === 'active' || goal?.state === 'completed';
+    const goalOrder = hasGoalOrder ? (goal.activation?.order ?? goal.terminal?.order ?? null) : null;
+    if (hasGoalOrder && !Number.isSafeInteger(goalOrder)) {
+      if (!workersOf(p.meta).some(w => monitorWorker(p.meta.projectId, w, true).state === 'active')) return;
+    }
+    if (!lookupWorkspaceGrant(p)) grantWorkspaceDashboard(p, Number.isSafeInteger(goalOrder) ? goalOrder : null);
     publisher?.notify(p.meta.projectId); // May publish only an independently witnessed current-process terminal.
   }
   function restoreSavedFollowChoice() {
     let choice = null;
     for (const p of projects.values()) {
       if (getFollowState(p) !== 'enabled') continue;
-      if (choice) return null; // Two affirmative consents are not a target selection.
-      choice = { project: p, stamp: getFollowStamp(p) };
+      const rev = Number.isSafeInteger(p.meta.revision) ? p.meta.revision : 0;
+      if (!choice || rev > choice.rev || (rev === choice.rev && p.meta.projectId > choice.project.meta.projectId)) {
+        choice = { project: p, stamp: getFollowStamp(p), rev };
+      }
     }
-    return choice;
+    return choice ? { project: choice.project, stamp: choice.stamp } : null;
   }
   function savedFollowScope(p) {
     const m = p.meta, id = m.projectId, workers = workersOf(m);
@@ -2717,16 +2734,13 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
   function deferredDashboardChoice(ticket) {
     const p = deferredDashboardNominee(ticket);
     if (!p) return null;
-    // Use only synchronous, in-process observations of other projects. A live
-    // competitor (including an ungranted one) is not parked legacy history.
+    // Do not let unrelated damaged/unknown historical projects block showing the
+    // explicitly followed project; yield only to genuinely active live research.
     for (const row of observeWorkspaceProjects(true)) {
-      if (row.lifecycle === 'active' || !row.project) return null;
+      if (row.lifecycle === 'active') return null;
       if (row.project === p) {
         if (row.snapshot?.lifecycle === 'snapshot' && (!ticket || row.snapshot.endedAt !== ticket.endedAt)) return null;
-        continue;
       }
-      if (parkedForDashboard(row.project)) continue;
-      if (!['idle', 'paused', 'completed'].includes(row.lifecycle) || row.snapshot?.lifecycle !== 'idle') return null;
     }
     return p;
   }
@@ -2798,31 +2812,61 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
   async function verifyDashboardSetupTask(p, guard) {
     guard();
     const { projectId, taskId } = p.meta;
+    const isTaskMissing = error => error?.code === 'NOT_FOUND' || error?.code === 'TASK_NOT_FOUND';
+    const setupAlreadyConfirmed = p.meta.taskCreation === 'confirmed' && p.meta.taskSettlement === 'confirmed' && !p.meta.taskError;
     if (!Object.hasOwn(p.meta, 'setupRecovery')) {
-      const receipt = taskReceipt(p, await bounded(sdk.tasks.get(taskId))); guard();
+      let raw;
+      try { raw = await bounded(sdk.tasks.get(taskId)); }
+      catch (error) {
+        guard();
+        if (setupAlreadyConfirmed && isTaskMissing(error)) return;
+        throw error;
+      }
+      guard();
+      if (raw === null && setupAlreadyConfirmed) return;
+      const receipt = taskReceipt(p, raw);
       check(receipt.status === 'completed', 'PROJECT_OWNER_DENIED');
       return;
     }
     const original = originalDashboardRecoveryMain(p);
     check(original, 'PROJECT_DASHBOARD_FOLLOW_UNAVAILABLE');
-    const receipt = taskReceipt(p, await bounded(sdk.tasks.get(taskId))); guard();
-    check(receipt.ok !== false && receipt.status === 'failed' && receipt.handlerKey === HANDLER, 'PROJECT_OWNER_DENIED');
+    let raw;
+    try { raw = await bounded(sdk.tasks.get(taskId)); }
+    catch (error) {
+      guard();
+      if (!(setupAlreadyConfirmed && isTaskMissing(error))) throw error;
+      raw = null;
+    }
+    guard();
+    if (raw !== null) {
+      const receipt = taskReceipt(p, raw);
+      check(receipt.ok !== false && receipt.status === 'failed' && receipt.handlerKey === HANDLER, 'PROJECT_OWNER_DENIED');
+    } else {
+      check(setupAlreadyConfirmed, 'PROJECT_OWNER_DENIED');
+    }
     const fence = await bounded(store.readJson(location(p, 'setup-recovery.once'))).catch(() => null); guard();
     check(originalDashboardRecoveryMain(p) === original && isDeepStrictEqual(fence, { projectId, taskId, sessionId: original.sessionId }),
       'PROJECT_DASHBOARD_FOLLOW_UNAVAILABLE');
   }
-  async function verifyPublicationOwner(p,guard) {
+  const OWNER_VERIFY_TTL_MS = 5000;
+  async function verifyPublicationOwner(p, guard, { allowCache = false } = {}) {
     guard();
-    const {creator,main}=p.meta;
+    const { creator, main, taskId } = p.meta;
+    const cacheKey = json([creator?.sessionId, creator?.sessionPath, main?.sessionId, main?.agentId, taskId, getFollowStamp(p)]);
+    if (allowCache) {
+      const cached = ownerVerificationCache.get(p);
+      if (cached && cached.key === cacheKey && Date.now() - cached.at < OWNER_VERIFY_TTL_MS) return;
+    }
     await verifyDashboardSetupTask(p, guard);
-    check(!(await ownSessions()).some(s=>s.sessionId===creator.sessionId || s.path===creator.sessionPath),'PROJECT_OWNER_DENIED'); guard();
-    const info=await readResearchSessionInfo(sdk,{sessionId:main.sessionId},{namespace:'home'}); guard();
-    check(info.lifecycle==='active' && info.path===main.sessionPath && ['sessionId','agentId','cwd','kind','namespace','visibility','ownerPluginId'].every(k=>info[k]===main[k]),'PROJECT_MAIN_DENIED');
-    const roster=await bounded(sdk.agents.list({lifecycle:'all'})); guard();
-    const roles=roster?.ok!==false && !roster?.error && Array.isArray(roster?.agents) ? roster.agents.filter(a=>a.id===main.agentId) : [];
-    check(roles.length===1 && roles[0].deletedAt==null && roles[0].state==='active' && roles[0].ownerPluginId===APP && roles[0].plugin?.ownerPluginId===APP
-      && ['private','plugin_private'].includes(roles[0].visibility) && ['private','plugin_private'].includes(roles[0].plugin?.visibility)
-      && roles[0].plugin.kind==='role' && roles[0].plugin.roleId==='main','PROJECT_MAIN_DENIED');
+    check(!(await ownSessions()).some(s => s.sessionId === creator.sessionId || s.path === creator.sessionPath), 'PROJECT_OWNER_DENIED'); guard();
+    const info = await readResearchSessionInfo(sdk, { sessionId: main.sessionId }, { namespace: 'home' }); guard();
+    check(info.lifecycle === 'active' && ['sessionId', 'agentId', 'cwd', 'kind', 'namespace', 'visibility', 'ownerPluginId'].every(k => info[k] === main[k]), 'PROJECT_MAIN_DENIED');
+    const roster = await bounded(sdk.agents.list({ lifecycle: 'all' })); guard();
+    const roles = roster?.ok !== false && !roster?.error && Array.isArray(roster?.agents) ? roster.agents.filter(a => a.id === main.agentId) : [];
+    check(roles.length === 1 && roles[0].deletedAt == null && roles[0].state === 'active' && roles[0].ownerPluginId === APP && roles[0].plugin?.ownerPluginId === APP
+      && ['private', 'plugin_private'].includes(roles[0].visibility) && ['private', 'plugin_private'].includes(roles[0].plugin?.visibility)
+      && roles[0].plugin.kind === 'role' && roles[0].plugin.roleId === 'main', 'PROJECT_MAIN_DENIED');
+    ownerVerificationCache.set(p, { key: cacheKey, at: Date.now() });
   }
   const authorizePublished=(ticket,guard)=>verifyPublicationOwner(projects.get(ticket.projectId),guard);
   publisher=createSnapshotPublisher({archive,capture: id => {
@@ -2853,27 +2897,27 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
     liveOwnerCheck(cur) {
       if (cur?.state !== 'active' && cur?.state !== 'snapshot') return null;
       const p = projects.get(cur.projectId), record = workspaceDashboardGrants.get(p);
-      return record?.followStamp ? guard => verifyPublicationOwner(p, guard) : null;
+      return record?.followStamp ? guard => verifyPublicationOwner(p, guard, { allowCache: cur.state === 'active' }) : null;
     }});
-  const dashboardHistoryPreparations = new WeakMap();
+  const DASHBOARD_PREPARE_RETRY_MS = 15000;
   async function prepareDashboardCurrent(guard) {
     if (guard() !== true) return;
     const ticket = archive.latest(), p = deferredDashboardChoice(ticket);
     if (!p || savedFollowScope(p) !== null) return;
-    const { projectId } = p.meta, expected = historicalRunRefs(p), key = json(expected);
-    const stamp = getFollowStamp(p), epoch = monitorActivation, revision = p.meta.revision;
+    const { projectId } = p.meta, expected = historicalRunRefs(p), stamp = getFollowStamp(p), revision = p.meta.revision;
+    const key = json([revision, stamp, expected]), epoch = monitorActivation;
     const exact = () => {
       check(guard() === true && monitorActivation === epoch && p.meta.revision === revision && getFollowStamp(p) === stamp
-        && deferredDashboardNominee(ticket) === p && json(historicalRunRefs(p)) === key, 'PROJECT_DASHBOARD_VIEW_CHANGED');
+        && deferredDashboardNominee(ticket) === p && json(historicalRunRefs(p)) === json(expected), 'PROJECT_DASHBOARD_VIEW_CHANGED');
       return true;
     };
     let entry = dashboardHistoryPreparations.get(p);
-    if (entry?.key === key) { await entry.job; return; }
+    if (entry?.key === key && (!entry.failedAt || Date.now() - entry.failedAt < DASHBOARD_PREPARE_RETRY_MS)) { await entry.job; return; }
     await verifyPublicationOwner(p, exact); exact();
     entry = dashboardHistoryPreparations.get(p);
-    if (entry?.key === key) { await entry.job; return; }
+    if (entry?.key === key && (!entry.failedAt || Date.now() - entry.failedAt < DASHBOARD_PREPARE_RETRY_MS)) { await entry.job; return; }
     if (entry?.pending) return; // A changed scope never joins or replaces an in-flight preparation.
-    entry = { key, pending: true, job: null };
+    entry = { key, pending: true, failedAt: 0, job: null };
     dashboardHistoryPreparations.set(p, entry);
     entry.job = Promise.resolve().then(async () => {
       exact();
@@ -2884,9 +2928,12 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
       await research.prepareProjectHistory(projectId, expected, exact, { fresh: freshProjects.has(p) });
       exact();
     }).catch(() => {
-      // A stable denial is not work for every poll to repeat. A cancelled or
-      // superseded request, on the other hand, cannot consume the new scope.
-      try { exact(); } catch { dashboardHistoryPreparations.delete(p); }
+      if (dashboardHistoryPreparations.get(p) === entry) {
+        // Immediate retry if caller closed/aborted; short cooldown on real failure so
+        // rapid polls don't hammer disk while transient or pre-reconcile failures still self-heal.
+        if (guard() !== true) dashboardHistoryPreparations.delete(p);
+        else entry.failedAt = Date.now();
+      }
     }).finally(() => { entry.pending = false; });
     await entry.job;
   }

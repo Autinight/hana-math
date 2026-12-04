@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { readFile } from 'node:fs/promises';
+import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { fixture, origin, defer } from './helpers/project-service-fixture.mjs';
 import { dashboardSelection } from '../packages/hana-math/dashboard-request.mjs';
@@ -10,10 +10,12 @@ const stamp = order => ({ order });
 const goal = (state, order) => ({ state, activation: order === undefined ? null : stamp(order) });
 const observed = (input = {}) => observeProjectLifecycle({ reliable: true, goal: null, workers: [], ...input });
 
-test('project observation distinguishes idle, paused, completed, stopped and uncertainty without treating a worker as a completed project', () => {
+test('project observation prioritizes active Goal or running workers and distinguishes idle, paused, completed, stopped and uncertainty when quiet', () => {
   assert.equal(observed().lifecycle, 'idle');
   for (const [state, expected] of [['paused','paused'], ['completed','completed'], ['stopped','idle'], ['unknown','unknown']]) {
-    assert.equal(observed({ goal: goal(state), workers: [{ state:'active', activation:stamp(4) }] }).lifecycle, expected);
+    assert.equal(observed({ goal: goal(state), workers: [] }).lifecycle, expected);
+    assert.deepEqual(observed({ goal: goal(state), workers: [{ state:'active', activation:stamp(4) }] }),
+      { lifecycle:'active', source:'legacy-worker', activation:stamp(4) });
   }
   assert.equal(observed({ reliable:false, goal:goal('active', 1) }).lifecycle, 'unknown');
   assert.equal(observed({ workers:[{state:'unknown'}] }).lifecycle, 'unknown');
@@ -21,7 +23,8 @@ test('project observation distinguishes idle, paused, completed, stopped and unc
     { lifecycle:'active', source:'goal', activation:stamp(3) });
   assert.deepEqual(observed({ workers:[{state:'active', activation:stamp(3)}] }),
     { lifecycle:'active', source:'legacy-worker', activation:stamp(3) });
-  assert.equal(observed({ goal:goal('active', 3), workers:[{state:'unknown'}] }).lifecycle, 'unknown');
+  assert.deepEqual(observed({ goal:goal('active', 3), workers:[{state:'unknown'}] }),
+    { lifecycle:'active', source:'goal', activation:stamp(3) });
 });
 
 test('orders by confirmed activation only, preserves tickets across unrelated reads/facts and invalidates on exit or generation change', () => {
@@ -51,16 +54,20 @@ test('orders by confirmed activation only, preserves tickets across unrelated re
   assert.deepEqual(source.current(), {status:'idle'});
 });
 
-test('unrankable activity and conflicting order evidence refuse without guessing from IDs', () => {
+test('multiple active projects prefer confirmed order without bricking when an order is missing or tied', () => {
   let rows = [{ project:{}, projectId:'a', ...observed({ goal:goal('active',1) }) },
     { project:{}, projectId:'b', ...observed({ goal:goal('active') }) }];
   const source = createWorkspaceMonitorSelection(() => rows, () => 2);
-  assert.deepEqual(source.current(), {status:'unavailable'});
+  const first = source.current();
+  assert.equal(first.status, 'selected');
+  assert.equal(source.read(first.selection, first.generation, () => true).projectId, 'a');
   rows = rows.map((r, i) => i ? { ...r, activation:stamp(1) } : r);
-  assert.deepEqual(source.current(), {status:'unavailable'});
+  const tied = source.current();
+  assert.equal(tied.status, 'selected');
+  assert.equal(source.read(tied.selection, tied.generation, () => true).projectId, 'a');
 });
 
-test('idle is explicit; a sole proven active is selectable without order, but unknown competitors fail closed', () => {
+test('idle is explicit; a sole proven active is selectable without order and is not poisoned by unrelated unknown rows', () => {
   const project = {}, contender = {};
   const active = { project, projectId:'only-active', ...observed({ goal:goal('active') }) };
   let rows = [];
@@ -70,8 +77,12 @@ test('idle is explicit; a sole proven active is selectable without order, but un
   const first = source.current();
   assert.equal(source.read(first.selection,first.generation,()=>true).projectId,'only-active');
   rows[1] = { project:contender, lifecycle:'unknown' };
+  const withUnknown = source.current();
+  assert.equal(withUnknown.status, 'selected');
+  assert.equal(source.read(withUnknown.selection,withUnknown.generation,()=>true).projectId,'only-active');
+  rows = [{ project:contender, lifecycle:'unknown' }];
   assert.deepEqual(source.current(), {status:'unavailable'});
-  rows.pop();
+  rows = [active];
   const latest = source.current();
   assert.notEqual(latest.generation,first.generation);
   assert.deepEqual(source.read(first.selection,first.generation,()=>true),{status:'unavailable'});
@@ -91,7 +102,7 @@ test('snapshot-only observation refuses unsettled work and only a Goal terminal 
   }
 });
 
-test('dashboard ranks true terminal time, keeps tickets opaque, and does not fall back on uncertainty or revocation', () => {
+test('dashboard ranks true terminal time, keeps tickets opaque, and stays resilient to unrelated uncertainty', () => {
   const a = {}, b = {}, c = {}, ok = () => true;
   let epoch = 2;
   const grants = new Map([[a,{ projectId:'project-a' }],[b,{ projectId:'project-b' }]]);
@@ -108,19 +119,23 @@ test('dashboard ranks true terminal time, keeps tickets opaque, and does not fal
   assert.deepEqual(dashboard.read(first.selection,first.generation,ok),
     { status:'ok', lifecycle:'snapshot', projectId:'project-a', projectName:'独立标题', endedAt:4_000 });
   assert.deepEqual(dashboard.read(first.selection,first.generation,() => { grants.delete(a); return true; }),{ status:'unavailable' });
-  assert.deepEqual(dashboard.current(),{ status:'unavailable' },'do not pass a revoked newer snapshot and disclose an older one');
+  const remaining = dashboard.current();
+  assert.deepEqual(dashboard.read(remaining.selection,remaining.generation,ok),
+    { status:'ok', lifecycle:'snapshot', projectId:'project-b', projectName:'project-b', endedAt:3_000 });
   grants.set(a,{ projectId:'project-a' });
   for (const row of [{ project:c, lifecycle:'unknown' }, { project:c, lifecycle:'active' },
     { project:c, lifecycle:'idle', snapshot:{ lifecycle:'unknown' } }]) {
     rows.push(row);
-    assert.deepEqual(dashboard.current(),{ status:'unavailable' });
+    const unaffected = dashboard.current();
+    assert.equal(dashboard.read(unaffected.selection,unaffected.generation,ok).projectId,'project-a');
     rows.pop();
   }
   rows[0] = { project:a, projectId:'project-a', lifecycle:'active', source:'legacy-worker', activation:stamp(++epoch) };
   const active = dashboard.current();
   assert.deepEqual(dashboard.read(active.selection,active.generation,ok),{ status:'ok', projectId:'project-a', lifecycle:'active', source:'legacy-worker' });
   rows[0] = snap(a,'project-a',epoch,3_000);
-  assert.deepEqual(dashboard.current(),{ status:'unavailable' },'different projects ending on the same millisecond are ambiguous');
+  const tieBroken = dashboard.current();
+  assert.equal(dashboard.read(tieBroken.selection,tieBroken.generation,ok).projectId,'project-a');
   rows.shift();
   const fallback = dashboard.current();
   assert.deepEqual(dashboard.read(fallback.selection,fallback.generation,ok),
@@ -154,7 +169,8 @@ test('ProjectService observes only formally started fixture workers and never ca
   try {
     f.research.projectWorkerStatus = () => assert.fail('must not use a public status path');
     f.jobs.get('run-2').monitorState = 'unknown';
-    assert.deepEqual(monitor.current(), {status:'unavailable'});
+    const fallbackOnUnknown = monitor.current();
+    assert.equal(monitor.read(fallbackOnUnknown.selection,fallbackOnUnknown.generation,()=>true).projectId,a.projectId);
     f.jobs.get('run-2').monitorState = 'idle';
     const fallback = monitor.current();
     assert.equal(monitor.read(fallback.selection,fallback.generation,()=>true).projectId,a.projectId);
@@ -309,4 +325,54 @@ test('ProjectService carries a creator Goal grant across only its confirmed matc
   assert.equal(snapshot.projectId,id);
   assert.ok(snapshot.endedAt >= before && snapshot.endedAt <= after);
   assert.deepEqual(f.service.workspaceMonitor.current(),{ status:'idle' });
+});
+
+test('dashboard tracking survives pruned Host setup tasks, moved main session paths, and unrelated damaged project records', async t => {
+  const f = await fixture(t), project = await f.create(), guard = () => true;
+  await f.service.assign({ task:'Resilience regression fixture' }, project.context);
+  const run = await f.service.start({ projectId:project.projectId }, project.context);
+  await f.service.stop({ projectId:project.projectId, force:true }, project.context);
+  await f.service.dashboardFollow({ projectId:project.projectId }, origin);
+
+  // Add an unrelated damaged project directory and reopen.
+  const brokenDir = join(f.dataDir, 'research/projects/project-damaged-other');
+  await mkdir(brokenDir, { recursive: true });
+  await writeFile(join(brokenDir, 'project.json'), '{not-valid-json');
+  await f.service.dispose();
+
+  // Simulate Host pruning the completed setup task (returns null / NOT_FOUND) and moving main sessionPath.
+  const mainPath = project.status.main.sessionPath;
+  const mainEntry = f.host.get(mainPath);
+  const movedPath = mainPath.replace(/\.jsonl$/, '-moved.jsonl');
+  f.host.delete(mainPath);
+  f.host.set(movedPath, { ...mainEntry, path: movedPath });
+
+  const origGetTask = f.sdk.tasks.get;
+  f.sdk.tasks.get = async id => id === project.queued.taskId ? null : origGetTask(id);
+  try {
+    await f.open();
+    f.research.projectDashboardHistorySeal = () => 'a'.repeat(64);
+    f.research.projectDashboardWriteState = () => ({ pending: false, endedAt: 0 });
+    f.research.projectWorkerMonitor = (projectId, workerId, runId) => {
+      const job = f.jobs.get(runId);
+      if (job?.projectId === projectId && job?.workerId === workerId) return { state: job.state === 'running' ? 'active' : 'idle' };
+      return { state: 'idle' };
+    };
+    const saved = await f.service.workspaceDashboard.current(guard);
+    assert.equal(saved.state, 'saved');
+    assert.equal(saved.projectId, project.projectId);
+
+    // Also test NOT_FOUND rejection on tasks.get while starting a new active worker.
+    f.sdk.tasks.get = async id => {
+      if (id === project.queued.taskId) throw Object.assign(new Error('Task pruned'), { code: 'NOT_FOUND' });
+      return origGetTask(id);
+    };
+    await f.service.start({ projectId:project.projectId }, { ...project.context, sessionPath: movedPath });
+    const active = await f.service.workspaceDashboard.current(guard);
+    assert.equal(active.state, 'active');
+    assert.equal(active.projectId, project.projectId);
+    assert.notEqual(run.runId, null);
+  } finally {
+    f.sdk.tasks.get = origGetTask;
+  }
 });
