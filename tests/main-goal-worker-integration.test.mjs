@@ -664,4 +664,7 @@ test('prepared tool-selection recovery does not poison Round 1 settlement or blo
   assert.deepEqual(status.lastRoundOutcome, { round: 2, code: 0 });
   assert.equal(status.verifiedFactIds.length, 2);
   assert.ok(failedOnce.size >= 4); // 2 worker sessions + 2 verifier sessions all recovered cleanly
+  const factSubmitCalls = f.calls.core.filter(c => c.request.operation === 'fact_submit');
+  assert.equal(factSubmitCalls.length, 2);
+  assert.ok(factSubmitCalls.every(c => c.request.context.author === 'worker-1' && c.request.context.workerId === 'worker-1'));
 });

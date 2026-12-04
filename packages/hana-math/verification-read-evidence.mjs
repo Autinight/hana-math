@@ -50,7 +50,7 @@ export function candidatePredecessors(bytes, identity) {
   const b = candidate.binding, a = candidate.arguments, p = candidate.prepared;
   keys(b, ['projectId', 'runId', 'workerId', 'role', 'author']);
   check(b.projectId === identity.projectId && b.runId === identity.runId && b.workerId === identity.workerId
-    && b.role === 'worker' && b.author === identity.workerAgentId, 'CANDIDATE_BINDING_INVALID');
+    && b.role === 'worker' && (b.author === identity.workerId || b.author === identity.workerAgentId), 'CANDIDATE_BINDING_INVALID');
   keys(a, ['statement', 'proof', 'predecessors', 'glossary_introduces', 'intuition', 'source_id', 'external_refs'], ['statement', 'proof']);
   text(a.statement, 256 << 10, true); text(a.proof, 256 << 10, true);
   if (Object.hasOwn(a, 'intuition')) text(a.intuition, 256 << 10);

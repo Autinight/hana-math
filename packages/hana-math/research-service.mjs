@@ -664,7 +664,7 @@ export async function createResearchService(sdk, { contexts, profiles, createCor
     // other covered calls need the caller's independent delivery/settlement.
     const enroll = r.meta.mode === 'project-worker' && binding.role === 'worker' && !r.recoveryReadOnly
       && binding.runId === r.meta.runId && binding.projectId === r.meta.projectId && binding.workerId === r.meta.workerId
-      && binding.author === r.meta.selections?.worker?.agentId && (operation === 'gm_add' || offerRetirement);
+      && (binding.author === r.meta.workerId || binding.author === r.meta.selections?.worker?.agentId) && (operation === 'gm_add' || offerRetirement);
     if (r.meta.mode === 'project-worker' && SHARED_MUTATIONS.has(operation)) {
       // Fence before the first await, including the durable intent write.
       const projectId = r.meta.projectId;
@@ -781,8 +781,10 @@ export async function createResearchService(sdk, { contexts, profiles, createCor
         if (Object.hasOwn(actual, 'reportedThinkingLevel')) entry.reportedThinkingLevel = actual.reportedThinkingLevel;
         entry.sessionId = actual.sessionId; entry.sessionPath = actual.sessionPath;
         if (!ACTIVE.has(r.meta.state) || r.meta.finalizing || r.current !== entry) { entry.active = false; await persist(r); throw failure('RUN_INACTIVE'); }
+        const isProjectWorker = r.meta.mode === 'project-worker' && role === 'worker';
         const binding = bindings.register({ runId: r.meta.runId, projectId: r.meta.projectId, role,
-          ...(r.meta.mode === 'project-worker' && role === 'worker' ? { workerId: r.meta.workerId } : {}), agentId: selection.agentId, author: selection.agentId, sessionId: actual.sessionId, sessionPath: actual.sessionPath, cwd: workspace.cwd, ...(submissionId ? { submissionId } : {}) });
+          ...(isProjectWorker ? { workerId: r.meta.workerId } : {}), agentId: selection.agentId,
+          author: isProjectWorker ? r.meta.workerId : selection.agentId, sessionId: actual.sessionId, sessionPath: actual.sessionPath, cwd: workspace.cwd, ...(submissionId ? { submissionId } : {}) });
         entry.binding = binding;
         try { await persist(r); ensure(r); } catch (e) { bindings.close(actual.sessionId); entry.active = false; throw e; }
       },
@@ -2651,7 +2653,8 @@ export async function createResearchService(sdk, { contexts, profiles, createCor
   function assertInvocation(r, binding, entry = r?.current) {
     check(r && runs.get(binding.runId) === r, 'RUN_NOT_FOUND'); ensure(r);
     check(r.current === entry, 'CALLER_UNBOUND');
-    check(binding.projectId === r.meta.projectId && binding.agentId === r.meta.selections?.[binding.role]?.agentId && binding.author === binding.agentId && r.current?.active && r.current.sessionId === binding.sessionId && r.current.role === binding.role && r.current.cwd === binding.cwd, 'CALLER_UNBOUND');
+    const expectedAuthor = r.meta.mode === 'project-worker' && binding.role === 'worker' ? r.meta.workerId : binding.agentId;
+    check(binding.projectId === r.meta.projectId && binding.agentId === r.meta.selections?.[binding.role]?.agentId && (binding.author === expectedAuthor || binding.author === binding.agentId) && r.current?.active && r.current.sessionId === binding.sessionId && r.current.role === binding.role && r.current.cwd === binding.cwd, 'CALLER_UNBOUND');
     if (r.meta.mode === 'project-worker') check(binding.role === 'worker'
       ? binding.workerId === r.meta.workerId && binding.cwd === store.absolute(`context/projects/${r.meta.projectId}/workers/${r.meta.workerId}`)
       : binding.role === 'verifier' && !Object.hasOwn(binding, 'workerId'), 'CALLER_UNBOUND');

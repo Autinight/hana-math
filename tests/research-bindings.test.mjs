@@ -295,3 +295,29 @@ test('registered inputs, returned copies, locator callbacks and snapshots cannot
   assert.equal(moved.author, originalAgent);
   assert.throws(() => RESEARCH_ROLE_TOOLS.worker.push('fact_revoke'), TypeError);
 });
+
+test('unbound external caller returns CALLER_UNBOUND instead of APP_HOST_ERROR', async () => {
+  // 1) No active bound runs: fails closed before any session:get call.
+  const idle = fixture();
+  idle.service.close(idle.binding.sessionId);
+  await assert.rejects(idle.authorize('gm_add', { callToken: 'tok', sessionPath: '/user/creator.jsonl' }), hasCode('CALLER_UNBOUND'));
+  assert.equal(idle.calls.length, 0);
+
+  // 2) Active bound run exists, external creator path rejected by Host session:get -> CALLER_UNBOUND.
+  const active = fixture();
+  active.hooks['session:get'] = async () => {
+    throw Object.assign(new Error('Session not owned by plugin'), { code: 'APP_HOST_ERROR', operation: 'session:get' });
+  };
+  await assert.rejects(active.authorize('gm_add', { callToken: 'tok', sessionPath: '/user/creator.jsonl' }), hasCode('CALLER_UNBOUND'));
+
+  // 3) Matched active worker path still surfaces genuine Host APP_HOST_ERROR.
+  await assert.rejects(active.authorize('gm_add', active.invocation), hasCode('APP_HOST_ERROR'));
+});
+
+test('project worker binding may use workerId as author while rejecting arbitrary author spoofing', async () => {
+  const f = fixture('worker', 'worker-2');
+  const registered = f.service.register({ ...f.binding, sessionId: 'worker-2-session', author: 'worker-2' });
+  assert.equal(registered.author, 'worker-2');
+  assert.equal(registered.workerId, 'worker-2');
+  assert.throws(() => f.service.register({ ...f.binding, sessionId: 'spoof-session', author: 'worker-3' }), hasCode('BINDING_INVALID'));
+});

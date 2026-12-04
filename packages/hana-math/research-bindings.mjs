@@ -71,7 +71,8 @@ export function createResearchBindings(sdk, { isRunActive, onLocatorChanged = as
       || typeof binding.role !== 'string' || !Object.hasOwn(RESEARCH_ROLE_TOOLS, binding.role)
       || typeof binding.agentId !== 'string' || !AGENT_ID.test(binding.agentId)
       || typeof binding.sessionId !== 'string' || !binding.sessionId || typeof binding.sessionPath !== 'string' || !binding.sessionPath
-      || !localCwd(binding.cwd) || binding.author !== binding.agentId
+      || !localCwd(binding.cwd)
+      || !(binding.author === binding.agentId || (binding.role === 'worker' && typeof binding.workerId === 'string' && binding.author === binding.workerId))
       || (Object.hasOwn(binding, 'workerId') && (binding.role !== 'worker' || typeof binding.workerId !== 'string' || !SAFE_ID.test(binding.workerId)))
       || (binding.submissionId !== undefined && (typeof binding.submissionId !== 'string' || !SAFE_ID.test(binding.submissionId)))) fail('BINDING_INVALID', 'Invalid backend research binding.');
     if (sessions.has(binding.sessionId)) fail('BINDING_CONFLICT', 'Session is already bound.');
@@ -88,10 +89,19 @@ export function createResearchBindings(sdk, { isRunActive, onLocatorChanged = as
   function snapshot(runId) { return [...sessions.values()].filter((binding) => runId === undefined || binding.runId === runId).map(copy); }
   async function authorize(toolName, context) {
     const sessionPath = invocation(context);
+    const activeBindings = [...sessions.values()].filter((binding) => binding.active && isRunActive(binding.runId) === true);
+    if (activeBindings.length === 0) {
+      fail('CALLER_UNBOUND', 'Caller does not match a live backend research binding.');
+    }
+    const matchedLocator = activeBindings.some((binding) => binding.sessionPath === sessionPath);
     let session;
     try { session = await readResearchSessionInfo(sdk, { sessionPath }); }
     catch (error) {
       if (error?.code === 'SESSION_INFO_INVALID') fail('CALLER_UNBOUND', error.message);
+      if (!matchedLocator && ['APP_HOST_ERROR', 'APP_PERMISSION_DENIED', 'APP_CAPABILITY_DENIED', 'SESSION_NOT_FOUND', 'NOT_FOUND'].includes(error?.code)
+        && (!error.operation || error.operation === 'session:get')) {
+        fail('CALLER_UNBOUND', 'Caller is not an active bound Math research session.');
+      }
       throw error;
     }
     if (session.lifecycle !== 'active') fail('CALLER_UNBOUND', 'Caller is not an active Math research session.');

@@ -216,7 +216,7 @@ test('registered handler reads confirmed TASK.md, appended guidance, and one glo
   const coreTask = [...f.tasks.values()].find(row => row.metadata.researchTaskKind === 'core-execution');
   for (const { input, request } of f.calls.core) {
     assert.equal(input.taskId, coreTask.taskId);
-    assert.deepEqual(request.context, { projectId, runId: job.runId, role: 'worker', author: 'saved-worker', workerId: 'worker-2' });
+    assert.deepEqual(request.context, { projectId, runId: job.runId, role: 'worker', author: 'worker-2', workerId: 'worker-2' });
     if (managedExchange) await assert.rejects(fs.stat(input.cwd), { code: 'ENOENT' });
   }
   await f.write(projectId, 'fact_graph/glossary.json', '{"R":null}');

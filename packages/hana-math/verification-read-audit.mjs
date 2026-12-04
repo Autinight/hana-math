@@ -52,7 +52,8 @@ function linkage(meta, ids, absolute) {
     && (entry.error == null) && entry.updateFailed !== true, 'VERIFIER_NOT_CLEAN_COMPLETED');
   function bound(e, role, selected, expectedCwd) {
     const b = e.binding;
-    check(plainEvidence(b) && b.projectId === ids.projectId && b.runId === ids.runId && b.role === role && b.author === selected.agentId
+    check(plainEvidence(b) && b.projectId === ids.projectId && b.runId === ids.runId && b.role === role
+      && (b.author === selected.agentId || (role === 'worker' && b.author === ids.workerId))
       && b.agentId === selected.agentId && e.agentId === selected.agentId && b.sessionId === e.sessionId
       && b.sessionPath === e.sessionPath && b.cwd === expectedCwd && e.cwd === expectedCwd
       && (role === 'verifier' ? b.submissionId === ids.submissionId && !Object.hasOwn(b, 'workerId') : b.workerId === ids.workerId));
