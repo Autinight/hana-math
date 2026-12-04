@@ -8,20 +8,17 @@ description: Recall what is already known — your own prior reasoning, the swar
 Before spending effort, check what already exists. There are three places to
 look, in the three-memory model:
 
-1. **Your own local memory** (private): read/grep `local_memory/notes.jsonl` and
-   `events.jsonl` for your prior reasoning and what you already tried.
-2. **Global memory** (shared findings): `gm_search(query, kinds=...)` over the
+1. **Your own local memory** (private): `math_local_memory({action: "read"})`
+   recalls your prior reasoning and what you already tried.
+2. **Global memory** (shared findings): `gm_search({query, kinds})` over the
    swarm's findings. Especially useful kinds:
    - `dead_end` / `obstacle` — paths that already died (skip them);
    - `verification` — outcomes of others' `fact_submit` (learn from rejections);
-   - `conclusion` / `example` / `counterexample` / `plan` — others' results to build on.
-   You can also read the `global_memory/<kind>.jsonl` files directly.
-3. **Fact graph** (verified truth): `fact_search(query)` (BM25 over the verified
-   facts) to find results you can cite or that show your subgoal is already
-   proved — it returns `{fact_id, statement}`; read the full proof from
-   `fact_graph/facts/<fact_id>.md` on a relevant hit, and `fact_graph/glossary.json`
-   to reuse the project's symbol definitions. A proof may build **only** on facts
-   (cite a `fact_id`).
+   - `conclusion` / `example` / `counterexample` / `plan` — leads for further reasoning.
+3. **Fact graph** (verified truth): for a known ID, call `fact_get({fact_id})`
+   directly for the full Markdown and `predecessors`. Otherwise use
+   `fact_search({query})` to find relevant IDs, then read the needed facts with
+   `fact_get({fact_id})`. A proof may build **only** on facts (cite a `fact_id`).
 
 ## Procedure
 
@@ -35,7 +32,7 @@ look, in the three-memory model:
    reading everything.
 4. **Workspace boundary:** stay inside your own working directory and the shared
    project stores. Do not scan parent directories, other workers' private
-   `local_memory/`, or other projects.
+   memory, or other projects.
 
 ## Retrieval priority
 
@@ -48,12 +45,11 @@ look, in the three-memory model:
 
 ## Output
 
-Note what you recalled and how you used it in your local memory (`events`). Do not
-re-publish others' findings; just use them.
+Note what you recalled and how you used it with `math_local_memory({action: "append", text})`.
+Do not re-publish others' findings; just use them.
 
 ## Tools
 
 - `gm_search` (recall shared findings; BM25 over global memory)
-- `fact_search` (recall verified facts; BM25 over the fact graph — novelty + citation lookup)
-- local memory is read directly (no tool — read/grep the files); read a fact's full
-  proof from its `fact_graph/facts/<fact_id>.md` once `fact_search` surfaces it
+- `fact_search({query})` (find verified fact IDs; novelty + citation lookup)
+- `fact_get({fact_id})` (read a verified fact by ID)

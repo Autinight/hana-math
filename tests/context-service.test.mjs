@@ -169,11 +169,37 @@ test('current packaged reference manifest assembles all three roles in disposabl
   }
 });
 
+test('worker diagnostic snapshots keep original skill bytes and verify the mounted and archival pins independently', async t => {
+  const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'math-worker-skill-pins-')));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  const app = new URL('../packages/hana-math/', import.meta.url), packageRoot = path.join(root, 'app'), dataDir = path.join(root, 'data');
+  await fs.mkdir(dataDir);
+  const snapshot = await fs.readFile(new URL('reference-sources.json', app));
+  for (const name of ['reference-sources.json', ...JSON.parse(snapshot).files.map(row => row.target)]) {
+    const target = path.join(packageRoot, name);
+    await fs.mkdir(path.dirname(target), { recursive: true });
+    await fs.copyFile(new URL(name, app), target);
+  }
+  const service = createContextService({ dataDir }, { packageRoot });
+  const before = await service.prepare(input);
+  const names = ['roles/worker/skills/query-memory/SKILL.md', 'references/danus/agents/skills/worker/query-memory/SKILL.md'];
+  const mounted = await fs.readFile(path.join(packageRoot, names[0]));
+  const original = await fs.readFile(path.join(packageRoot, names[1]));
+  assert.notDeepEqual(mounted, original);
+  assert.deepEqual(await fs.readFile(path.join(before.roles.worker.cwd, '.agents/skills/query-memory/SKILL.md')), original);
+  for (const [index, name] of names.entries()) {
+    await fs.writeFile(path.join(packageRoot, name), index === 0 ? original : mounted);
+    assert.deepEqual((await service.inspect(input.projectId)).issues, [{ code: 'SOURCE_HASH_MISMATCH' }]);
+    await fs.writeFile(path.join(packageRoot, name), index === 0 ? mounted : original);
+  }
+  assert.equal((await service.inspect(input.projectId)).state, 'ready');
+});
+
 test('assembly works with Node read grants limited to the package/data roots, without parent-directory access', async (t) => {
   const f = await fixture(t);
   const moduleUrl = new URL('../packages/hana-math/context-service.mjs', import.meta.url);
   const source = `import {createContextService} from ${JSON.stringify(moduleUrl.href)}; const service = createContextService({dataDir:${JSON.stringify(f.dataDir)}},{packageRoot:${JSON.stringify(f.packageRoot)}}); await service.prepare(${JSON.stringify(input)}); console.log(JSON.stringify(await service.prepareResearchWorkspace({projectId:'test-project',runId:'permission-fixture',role:'worker'})));`;
-  const { stdout } = await promisify(execFile)(process.execPath, ['--permission', `--allow-fs-read=${fileURLToPath(moduleUrl)}`, `--allow-fs-read=${f.packageRoot}`, `--allow-fs-read=${f.dataDir}`, `--allow-fs-write=${f.dataDir}`, '--input-type=module', '-e', source], { timeout: 20000 });
+  const { stdout } = await promisify(execFile)(process.execPath, ['--permission', `--allow-fs-read=${fileURLToPath(moduleUrl)}`, `--allow-fs-read=${fileURLToPath(new URL('./worker-skill-pins.mjs', moduleUrl))}`, `--allow-fs-read=${f.packageRoot}`, `--allow-fs-read=${f.dataDir}`, `--allow-fs-write=${f.dataDir}`, '--input-type=module', '-e', source], { timeout: 20000 });
   assert.equal(JSON.parse(stdout).state, 'ready');
 });
 
@@ -198,7 +224,9 @@ test('research workspaces omit injected contracts/automatic Skills, preserve ref
   for (const result of [worker, verifier, main]) {
     await assert.rejects(fs.lstat(path.join(result.cwd, 'AGENTS.md')), { code: 'ENOENT' });
     await assert.rejects(fs.lstat(path.join(result.cwd, '.agents/skills')), { code: 'ENOENT' });
-    assert.deepEqual(result.excludedPaths.sort(), ['.agents/skills/read-only/SKILL.md', 'AGENTS.md', ...(result.role === 'verifier' ? ['PROBLEM.md', 'OPERATOR.md', 'TASK.md', 'references/common.md', 'agents/skills/read-only/SKILL.md'] : [])].sort());
+    assert.deepEqual(result.excludedPaths.sort(), ['.agents/skills/read-only/SKILL.md', 'AGENTS.md',
+      ...(result.role === 'worker' ? ['danus/core/glossary_global.json'] : []),
+      ...(result.role === 'verifier' ? ['PROBLEM.md', 'OPERATOR.md', 'TASK.md', 'references/common.md', 'agents/skills/read-only/SKILL.md'] : [])].sort());
     for (const file of result.files) {
       const bytes = await fs.readFile(path.join(result.cwd, file.path)); assert.equal(sha(bytes), file.sha256);
       if (file.source) {
@@ -213,7 +241,13 @@ test('research workspaces omit injected contracts/automatic Skills, preserve ref
       else assert.deepEqual(await fs.readFile(path.join(result.cwd, file)), Buffer.from(input[key]));
     }
     const context = await fs.readFile(path.join(result.cwd, 'CONTEXT.md'), 'utf8');
-    assert.match(context, /CP2B/); assert.match(context, /PATHS.json/); assert.match(context, /Mathematics is text-only/); assert.doesNotMatch(context, /\p{Script=Han}/u); assert.match(context, /Hana bounded-run adapter/); assert.doesNotMatch(context, /CP2A|only diagnoses material reading/);
+    assert.match(context, /Mathematics is text-only/); assert.doesNotMatch(context, /\p{Script=Han}|CP2A|only diagnoses material reading/u);
+    if (result.role === 'worker') {
+      assert.match(context, /math_worker_context\(\{section:"assignment"\}\)/); assert.match(context, /math_worker_context\(\{section:"guidance"\}\)/);
+      assert.doesNotMatch(context, /TASK\.md|PATHS\.json|fact_graph|global_memory|local_memory\//);
+    } else {
+      assert.match(context, /CP2B/); assert.match(context, /PATHS\.json/); assert.match(context, /Hana bounded-run adapter/);
+    }
   }
   for (const result of [verifier, main]) await assert.rejects(fs.lstat(path.join(result.cwd, 'local_memory')), { code: 'ENOENT' });
   const mainContext = await fs.readFile(path.join(main.cwd, 'CONTEXT.md'), 'utf8');
@@ -323,7 +357,8 @@ test('workspace generators emit English adapter context and preserve multilingua
     for (const [file, key] of [['PROBLEM.md', 'problem'], ['OPERATOR.md', 'operatorProfile'], ['TASK.md', 'workerTask']])
       assert.deepEqual(await fs.readFile(path.join(workspace.cwd, file)), Buffer.from(supplied[key]));
     const context = await fs.readFile(path.join(workspace.cwd, 'CONTEXT.md'), 'utf8');
-    assert.doesNotMatch(context, /\p{Script=Han}/u); assert.match(context, /Hana .*adapter/);
+    assert.doesNotMatch(context, /\p{Script=Han}/u);
+    assert.match(context, workspace === probe ? /Hana context adapter/ : /Hana Math worker context/);
   }
 });
 
@@ -364,7 +399,7 @@ test('research rejects inherited contracts/auto Skills, symlink parents and chan
   await assert.rejects(f.service.prepareResearchWorkspace(request), { code: 'PROJECT_NOT_READY' });
 });
 
-test('packaged main/worker keep all non-automatic references and verifier keeps exactly its nine original reference files', async (t) => {
+test('research workspace copies retain pinned references without reintroducing raw worker skills', async (t) => {
   const dataDir = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'math-research-references-')));
   t.after(() => fs.rm(dataDir, { recursive: true, force: true }));
   const packageRoot = fileURLToPath(new URL('../packages/hana-math/', import.meta.url));
@@ -375,9 +410,16 @@ test('packaged main/worker keep all non-automatic references and verifier keeps 
     const verifierPaths = ['agents/contracts/verifier.md', 'danus/core/glossary_global.json', 'LICENSE',
       ...['check-referenced-statements', 'synthesize-verification-report', 'verify-sequential-statements']
         .flatMap(skill => ['SKILL.md', 'agents/openai.yaml'].map(leaf => `agents/skills/verify/${skill}/${leaf}`))];
+    const workerArchive = inventory.workspaces.worker.filter(({ to }) => to === 'agents/contracts/worker.md'
+      || to === 'danus/core/glossary_global.json' || to.startsWith('agents/skills/worker/'));
+    assert.equal(workerArchive.length, 20);
     const expected = inventory.workspaces[role].filter((entry) => role === 'verifier' ? verifierPaths.includes(entry.to)
-      : entry.to !== 'AGENTS.md' && !entry.to.startsWith('.agents/skills/'));
+      : entry.to !== 'AGENTS.md' && !entry.to.startsWith('.agents/skills/') && (role !== 'worker' || !workerArchive.includes(entry)));
     if (role === 'verifier') assert.equal(expected.length, 9);
+    if (role === 'worker') for (const { to } of workerArchive) {
+      assert.ok(result.excludedPaths.includes(to));
+      await assert.rejects(fs.lstat(path.join(result.cwd, to)), { code: 'ENOENT' });
+    }
     assert.deepEqual(result.files.filter((file) => file.source).map(file => file.path).sort(), expected.map(entry => entry.to).sort());
     for (const entry of expected) assert.equal(sha(await fs.readFile(path.join(result.cwd, entry.to))), inventory.files.find((file) => file.target === entry.from).sha256);
   }

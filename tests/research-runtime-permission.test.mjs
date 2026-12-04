@@ -7,8 +7,8 @@ import os from 'node:os';
 import path from 'node:path';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
+import { copyResearchRuntimeModules } from './helpers/research-runtime-package-fixture.mjs';
 const execute = promisify(execFile);
-const sourceURL = new URL('../packages/hana-math/runtime/research-runtime.mjs', import.meta.url);
 const metadata = { schemaVersion: 1, platform: 'darwin', arch: 'arm64', pythonVersion: '3.12.14', executable: 'dependencies/python/bin/python3' };
 
 const child = String.raw`
@@ -23,8 +23,9 @@ assert.equal(process.permission.has('fs.read', path.dirname(packageRoot)), false
 assert.equal(process.permission.has('fs.write', packageRoot), false);
 await assert.rejects(fs.lstat(path.dirname(packageRoot)), { code: 'ERR_ACCESS_DENIED' });
 await assert.rejects(fs.writeFile(path.join(packageRoot, 'forbidden-write'), 'no'), { code: 'ERR_ACCESS_DENIED' });
-const { createResearchRuntime } = await import(pathToFileURL(path.join(packageRoot, 'runtime/research-runtime.mjs')).href);
-const binding = { projectId: 'fixture-project', runId: 'fixture-run', role: 'main', author: 'fixture' };
+const { createResearchRuntime, createAppResearchCore, projectExchangeOptions, takeSettledCoreExchange } = await import(pathToFileURL(path.join(packageRoot, 'runtime/research-runtime.mjs')).href);
+const reclaim = scenario === 'owned-exchange';
+const binding = { projectId: 'fixture-project', runId: reclaim ? 'control-00000000-0000-4000-8000-000000000001' : 'fixture-run', role: 'main', author: 'fixture' };
 const calls = { start: [], get: [], watch: [], stop: [] }, states = new Map();
 const sdk = { dataDir: config.dataRootOverride || dataRoot, runtime: {
   async start(input) {
@@ -50,22 +51,31 @@ const sdk = { dataDir: config.dataRootOverride || dataRoot, runtime: {
 } };
 const options = process.platform === 'darwin' && process.arch === 'arm64' ? {} : { platform: 'darwin', arch: 'arm64' };
 if (config.packageRootOverride) options.packageRoot = config.packageRootOverride;
-const bridge = Object.keys(options).length ? createResearchRuntime(sdk, options) : createResearchRuntime(sdk);
+const owner = reclaim && createAppResearchCore(sdk);
+const bridge = owner ? owner.createCore({ taskId: 'permission-fixture-task' }) : Object.keys(options).length ? createResearchRuntime(sdk, options) : createResearchRuntime(sdk);
 const results = [], markers = [];
 let error, disposal;
 try {
   // The second call scans an existing completed directory, not just an empty root.
   for (let index = 0; index < 2; index++) {
-    results.push(await bridge.call(binding, 'fact_list'));
+    const attempt = bridge.call(binding, 'fact_list', {}, undefined, reclaim ? projectExchangeOptions() : {});
+    results.push(await attempt);
     const directory = calls.start.at(-1).cwd;
     const marker = await fs.lstat(path.join(directory, '.complete'));
     markers.push({ mode: marker.mode & 0o777, size: marker.size, regular: marker.isFile() });
     assert.equal((await fs.stat(path.join(directory, 'result.json'))).mode & 0o777, 0o600);
+    if (reclaim) {
+      const retire = takeSettledCoreExchange(bridge, attempt, 'fact_list', results.at(-1));
+      assert.equal(typeof retire, 'function'); await retire(() => true);
+      await assert.rejects(fs.lstat(directory), { code: 'ENOENT' });
+      assert.deepEqual(await fs.readdir(path.dirname(directory)), []);
+      assert.deepEqual(await fs.readdir(path.dirname(path.dirname(directory))), ['core-calls']);
+    }
   }
 } catch (e) {
   error = { code: e.code, causeCode: e.cause?.code, causeResource: e.cause?.resource, causeMessage: e.cause?.message, indeterminate: e.indeterminate, cleanup: e.cleanup?.confirmed, startOutcome: e.startOutcome, processTerminalConfirmed: e.processTerminalConfirmed };
 }
-try { await bridge.dispose(); } catch (e) { disposal = { code: e.code, indeterminate: e.indeterminate }; }
+try { await bridge.dispose(); if (owner) await owner.dispose(); } catch (e) { disposal = { code: e.code, indeterminate: e.indeterminate }; }
 console.log(JSON.stringify({ permissions: true, defaultRoot: !Object.hasOwn(options, 'packageRoot'), results, markers, calls, error, disposal }));
 `;
 
@@ -74,11 +84,8 @@ async function runFixture(t, scenario = 'normal') {
   t.after(() => fs.rm(base, { recursive: true, force: true }));
   const packageRoot = path.join(base, 'package'), dataRoot = path.join(base, 'data');
   await fs.mkdir(dataRoot);
-  const source = await fs.readFile(sourceURL, 'utf8');
+  await copyResearchRuntimeModules(packageRoot);
   for (const [name, text] of Object.entries({
-    'runtime/research-runtime.mjs': source,
-    'runtime/managed-read-owner.mjs': await fs.readFile(new URL('./managed-read-owner.mjs', sourceURL), 'utf8'),
-    'runtime/python-launch.mjs': await fs.readFile(new URL('./python-launch.mjs', sourceURL), 'utf8'),
     'dependencies/runtime.json': JSON.stringify(metadata),
     [metadata.executable]: 'opaque software fixture; never executed',
     'runtime/research_entry.py': '# opaque entry fixture\n',
@@ -129,6 +136,13 @@ for (const scenario of ['normal', 'python-internal-link']) test(`Node --permissi
   assert.deepEqual(result.results, [{ facts: [] }, { facts: [] }]);
   assert.deepEqual(result.markers, [{ mode: 0o600, size: 0, regular: true }, { mode: 0o600, size: 0, regular: true }]);
   assert.equal(result.calls.start.length, 2); assert.equal(result.calls.get.length, 2); assert.deepEqual(result.calls.watch, []); assert.deepEqual(result.calls.stop, []);
+});
+
+test('fresh owned exchange detaches with only Node package/data grants', { skip: process.platform !== 'darwin' || process.arch !== 'arm64' }, async t => {
+  const result = await runFixture(t, 'owned-exchange');
+  assert.equal(result.permissions, true); assert.equal(result.error, undefined); assert.equal(result.disposal, undefined);
+  assert.deepEqual(result.results, [{ facts: [] }, { facts: [] }]);
+  assert.equal(result.calls.start.length, 2);
 });
 
 for (const scenario of ['entry-link', 'metadata-parent-link', 'ipc-parent-link', 'package-root-link', 'package-ancestor-alias', 'data-ancestor-alias', 'overlap', 'noncanonical-root']) {

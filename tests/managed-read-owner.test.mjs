@@ -6,7 +6,7 @@ import fs from 'node:fs/promises';
 import { syncBuiltinESMExports } from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { execFile, spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { constants } from 'node:fs';
@@ -14,6 +14,8 @@ import { promisify } from 'node:util';
 import { createHash } from 'node:crypto';
 import { fixture, origin, defer } from './helpers/project-service-fixture.mjs';
 import { reportReadoutTool } from './helpers/report-readout-tool-fixture.mjs';
+import { copyResearchRuntimeModules } from './helpers/research-runtime-package-fixture.mjs';
+import { registerMathResearch } from '../packages/hana-math/research-tools.mjs';
 import { MANAGED_READ_SLOT_BYTES } from '../packages/hana-math/runtime/managed-read-owner.mjs';
 import { acceptDashboardViewRead, createProjectCoreAccess } from '../packages/hana-math/project-core-access.mjs';
 import { createAppResearchCore, CORE_CALLS_MAX_BYTES, CORE_CALL_RESERVATION_BYTES, projectReadScratchOptions,
@@ -32,6 +34,8 @@ const fingerprint = async dir => Promise.all((await fs.readdir(dir)).sort().map(
   return { name, id: await pathIdentity(f), size, mode, sha: hash(await fs.readFile(f)) };
 }));
 const reduced = u => ({ directories: u.directories.used, entries: u.entries.used, charged: u.chargedBytes.used, logical: u.logicalBytes });
+const unusedResearchTools = Object.fromEntries('run status setupStatus setToolMode result stop invoke recordSubmissionInputRejection'.split(' ')
+  .map(name => [name, () => assert.fail('dashboard must not use the research tool')]));
 const delta = (a, b) => Object.fromEntries(Object.keys(a).map(k => [k, a[k] - b[k]]));
 const childOptions = cwd => ({ cwd, timeout: 4000, maxBuffer: 4096, env: { PATH: '/usr/bin:/bin' } });
 
@@ -184,6 +188,70 @@ test('live dashboard uses one slot per bound project across all selections; snap
   assert.equal(JSON.parse(snapshot.bytes).graph.nodes[0].id,a);
   assert.equal(g.starts.at(-1).isFrame,false);
   assert.equal((await g.record(g.starts.at(-1))).outcome.result.graph.nodes[0].id,a);
+});
+
+test('public dashboard one-shots retire only after complete overview or staged snapshot of the same creator generation', async t => {
+  const g = await setup(t), projectId = g.p.projectId;
+  const factId = await seedDashboard(g, projectId, 'Dashboard retirement fixture');
+  const stages = []; let tool, drift, wrongOwner;
+  const reg = await registerMathResearch({ ...g.f.sdk, tools: { async register(def) { if (def.name === 'math_project') tool = def; return () => {}; } },
+    resources: { async stage({ path: file }) {
+      const exchange = g.starts.at(-1);
+      assert.equal(exchange.request.operation, 'dashboard_factgraph'); await fs.lstat(exchange.input.cwd);
+      const bytes = await fs.readFile(file);
+      assert.deepEqual(JSON.parse(bytes).graph.nodes.map(n => n.id), [factId]);
+      stages.push(bytes);
+      if (drift === 'snapshot') await g.reopenOverlapping();
+      return { resource: { kind: 'session-file', sessionId: wrongOwner ? 'foreign' : 'creator-stable', fileId: `fixture-${stages.length}` } };
+    } } }, unusedResearchTools, { ...g.f.service,
+    dashboardSnapshot: (...args) => g.f.service.dashboardSnapshot(...args),
+    dashboardOverview: async (...args) => {
+      const result = await g.f.service.dashboardOverview(...args);
+      if (drift === 'overview') await g.reopenOverlapping();
+      return result;
+    },
+  });
+  t.after(() => reg.dispose());
+  const read = action => tool.execute({ action: `dashboard_${action}`, projectId, context: origin });
+  const base = await g.usage();
+  for (const action of ['overview', 'snapshot']) {
+    const result = await read(action); assert.equal(result.isError, false, JSON.stringify(result.details));
+    const exchange = g.starts.at(-1); await assert.rejects(fs.lstat(exchange.input.cwd), { code: 'ENOENT' });
+    await g.audit(exchange);
+    if (action === 'overview') {
+      assert.equal(result.details.project, projectId); assert.equal(result.details.facts, 1);
+      assert.deepEqual((await g.record(exchange)).outcome, { state: 'succeeded' });
+    } else assert.equal(result.details.sha256, hash(stages.at(-1)));
+  }
+  assert.deepEqual(await g.usage(), base);
+  wrongOwner = true;
+  assert.equal((await read('snapshot')).details.error.code, 'PROJECT_DASHBOARD_SNAPSHOT_STAGE_INVALID');
+  await fs.lstat(g.starts.at(-1).input.cwd); wrongOwner = false;
+  for (const action of ['overview', 'snapshot']) {
+    drift = action;
+    const result = await read(action); assert.equal(result.isError, false, JSON.stringify(result.details));
+    await fs.lstat(g.starts.at(-1).input.cwd);
+  }
+  assert.equal(g.starts.length, 5); assert.equal(stages.length, 3);
+  assert.deepEqual(await g.beforeHistory(), g.beforeOld);
+});
+
+for (const action of ['overview', 'snapshot']) test(`public dashboard ${action} leaves IPC when the App task cannot complete`, async t => {
+  const g = await setup(t), projectId = g.p.projectId;
+  await seedDashboard(g, projectId, 'Dashboard unsettled fixture');
+  let tool; const complete = g.f.sdk.tasks.complete;
+  g.f.sdk.tasks.complete = async id => {
+    assert.equal(g.f.tasks.get(id).scope, 'app'); throw Error('synthetic task settlement failure');
+  };
+  const reg = await registerMathResearch({ ...g.f.sdk, tools: { async register(def) { if (def.name === 'math_project') tool = def; return () => {}; } },
+    resources: { stage() { assert.fail('cannot deliver before task settlement'); } } }, unusedResearchTools, g.f.service);
+  t.after(() => reg.dispose());
+  try {
+    const result = await tool.execute({ action: `dashboard_${action}`, projectId, context: origin });
+    assert.equal(result.isError, true); assert.equal(g.starts.length, 1);
+    const exchange = g.starts[0]; await fs.lstat(exchange.input.cwd);
+    assert.equal((await g.record(exchange)).settlement.confirmed, false);
+  } finally { g.f.sdk.tasks.complete = complete; }
 });
 
 test('terminal graph and memory carry one canonical witness through confirmed managed slot reuse', async t => {
@@ -533,9 +601,13 @@ test('managed owner: eight validated reads retain one budgeted slot, normal writ
   assert.equal(new Set(g.reads.map(x=>x.request.requestId)).size,9);
   assert.deepEqual(await g.beforeHistory(),g.beforeOld);
   const slotSnapshot=await fingerprint(s);
-  await g.f.service.invoke('gm_add',{kind:'plan',claim:'Fixture write using old exchange.'},g.p.context);
+  const claim = 'Fixture write using a one-shot exchange.';
+  const entry = await g.f.service.invoke('gm_add',{kind:'plan',claim},g.p.context);
   const write=g.starts.at(-1);assert.equal(write.request.operation,'gm_add');assert.equal(write.isFrame,false);
-  assert.deepEqual((await fs.readdir(write.input.cwd)).sort(),['.complete','request.json','result.json']);
+  await assert.rejects(fs.lstat(write.input.cwd), { code:'ENOENT' });
+  assert.deepEqual((await g.record(write)).outcome.result,entry);
+  const search = await g.f.service.invoke('gm_search',{query:claim},g.p.context);
+  assert.ok(search.results_by_kind.plan.results.some(({entry:e})=>e.id===entry.id&&e.claim===claim));
   assert.deepEqual(await fingerprint(s),slotSnapshot);
   const count = g.starts.length;
   const oldInstance = await g.reopenOverlapping(), beforeFresh = await g.usage();
@@ -548,7 +620,7 @@ test('managed owner: eight validated reads retain one budgeted slot, normal writ
   assert.deepEqual(await fingerprint(s),slotSnapshot);assert.deepEqual(await g.beforeHistory(),g.beforeOld);
   await oldInstance.dispose();
   assert.deepEqual(await fingerprint(s),slotSnapshot);
-  t.diagnostic(JSON.stringify({provision:delta(baseline,before),steady:delta(after,baseline),readCount:8,audits:bundle,overlapFreshSlot:freshDelta,oldOwnerClosedOnlyAfterFreshRead:true,reopenOldBytesUnchanged:true,writeLegacy:true}));
+  t.diagnostic(JSON.stringify({provision:delta(baseline,before),steady:delta(after,baseline),readCount:8,audits:bundle,overlapFreshSlot:freshDelta,oldOwnerClosedOnlyAfterFreshRead:true,reopenOldBytesUnchanged:true,oneShotWriteRetired:true}));
 });
 
 test('managed owner: parallel projects and unbranded main reads cannot share a slot', async t => {
@@ -634,11 +706,12 @@ test('managed owner: preflight denial closes original handles without deleting a
 test('managed owner: narrow Node permission permits preparation and matched readback', async t => {
   const g=await setup(t), data=g.f.dataDir, taskId='synthetic-narrow-task';
   g.f.tasks.set(taskId,{scope:'app'});
-  const runtimeRoot=path.join(repo,'packages/hana-math/runtime');
-  const runtimeURL=new URL('../packages/hana-math/runtime/research-runtime.mjs',import.meta.url).href;
+  await copyResearchRuntimeModules(g.pkg);
+  const runtimeURL=pathToFileURL(path.join(g.pkg,'runtime/research-runtime.mjs')).href;
   const code=`import assert from 'node:assert/strict';
     import { createAppResearchCore, projectReadScratchOptions } from ${JSON.stringify(runtimeURL)};
     const [dataDir,packageRoot,projectId,taskId,factId]=process.argv.slice(1);
+    assert.equal(process.permission.has('fs.read',${JSON.stringify(path.join(repo,'packages/hana-math/runtime/research-runtime.mjs'))}),false);
     assert.equal(process.permission.has('child'),false);
     assert.equal(process.permission.has('fs.write',packageRoot),false);
     assert.equal(process.permission.has('fs.write',dataDir),true);
@@ -657,7 +730,7 @@ test('managed owner: narrow Node permission permits preparation and matched read
       assert.equal(result.fact_id,factId);assert.ok(result.markdown.includes('Synthetic nonempty fact.'));
       process.send({readback:true,length:Buffer.byteLength(result.markdown)});
     } finally {await bridge.dispose();await instance.dispose();process.disconnect();}`;
-  const child=spawn(process.execPath,['--permission',`--allow-fs-read=${runtimeRoot}`,`--allow-fs-read=${g.pkg}`,`--allow-fs-read=${data}`,`--allow-fs-write=${data}`, '--input-type=module','-e',code,data,g.pkg,g.p.projectId,taskId,FID],
+  const child=spawn(process.execPath,['--permission',`--allow-fs-read=${g.pkg}`,`--allow-fs-read=${data}`,`--allow-fs-write=${data}`, '--input-type=module','-e',code,data,g.pkg,g.p.projectId,taskId,FID],
     {stdio:['ignore','pipe','pipe','ipc'],timeout:10000});
   let stdout='',stderr='',observed=null,count=0;
   child.stdout.on('data',b=>stdout+=b);child.stderr.on('data',b=>stderr+=b);

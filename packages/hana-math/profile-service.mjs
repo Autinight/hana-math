@@ -210,6 +210,11 @@ export function createProfileService(sdk, { now = Date.now, maxRevisions = 128, 
       const explicit = Object.hasOwn(config, 'tool_call_mode');
       const explicitMode = ROLE_TOOL_MODES.includes(config.tool_call_mode) ? config.tool_call_mode : null;
       const legacyLightweightTools = typeof config.lightweight_tools === 'boolean' ? config.lightweight_tools : null;
+      // Host App tools are default-on within an enabled App, not an explicit
+      // allowlist. An older saved Worker with no fact_get key can select it in
+      // a new round/session; an explicit false here or an App/Host denial is
+      // not overridden. This read neither migrates config nor updates existing
+      // session selections and does not itself grant model exposure.
       const app = config.extensions?.app?.[APP_ID];
       return { role, agentId, resolvedMode: explicit ? explicitMode : legacyLightweightTools === false ? 'full' : 'standard',
         modeSource: explicit ? explicitMode ? 'explicit' : 'invalid' : legacyLightweightTools === null ? 'default' : 'legacy',
@@ -516,21 +521,19 @@ export async function editorResponse(context, action) {
   }
 }
 export function registerEditors(app, service) {
-  for (const kind of ['assistant', 'role']) {
-    app.get(`/editor/${kind}/:id`, (context) => editorResponse(context, () => service.get(kind, context.req.param('id'))));
-    app.post(`/editor/${kind}/:id`, (context) => editorResponse(context, async () => {
-      const contentLength = Number(context.req.header?.('content-length'));
-      if (Number.isFinite(contentLength) && contentLength > 2 * 1024 * 1024) fail('INVALID_INPUT', '保存请求过大。', 413);
-      let input;
-      try {
-        const text = await context.req.text();
-        if (Buffer.byteLength(text, 'utf8') > 2 * 1024 * 1024) fail('INVALID_INPUT', '保存请求过大。', 413);
-        input = JSON.parse(text);
-      } catch (error) {
-        if (error instanceof ProfileError) throw error;
-        fail('INVALID_INPUT', '保存请求必须是 JSON。', 400);
-      }
-      return service.save(kind, context.req.param('id'), input);
-    }));
-  }
+  app.get('/editor/role/:id', (context) => editorResponse(context, () => service.get('role', context.req.param('id'))));
+  app.post('/editor/role/:id', (context) => editorResponse(context, async () => {
+    const contentLength = Number(context.req.header?.('content-length'));
+    if (Number.isFinite(contentLength) && contentLength > 2 * 1024 * 1024) fail('INVALID_INPUT', '保存请求过大。', 413);
+    let input;
+    try {
+      const text = await context.req.text();
+      if (Buffer.byteLength(text, 'utf8') > 2 * 1024 * 1024) fail('INVALID_INPUT', '保存请求过大。', 413);
+      input = JSON.parse(text);
+    } catch (error) {
+      if (error instanceof ProfileError) throw error;
+      fail('INVALID_INPUT', '保存请求必须是 JSON。', 400);
+    }
+    return service.save('role', context.req.param('id'), input);
+  }));
 }

@@ -125,7 +125,7 @@ test('derived explorer quotes pinned originals without changing original roles o
   const contract = await readExplorerContract();
   assert.equal(contract.binding.originals.length, 2); assert.equal(explorerCard.skills, undefined);
   assert.deepEqual(Object.keys(RESEARCH_ROLE_TOOLS), ['main', 'worker', 'verifier']); assert.deepEqual(Object.keys(RESEARCH_IO_TOOLS), ['main', 'worker', 'verifier']);
-  for (const [file, pin] of [['roles/main/card.json', '34c08fe28c2d0771918e4d8fbf6df0e70917a224eea69ea1fc142e2af47dd072'], ['roles/worker/card.json', '1419ef74aa96e092e2fbd28b4daa6b7cc3362db7afb7d0f55fb2fd95238acf8b'], ['roles/verifier/card.json', '16ad1ca9cc77bf287157feb8a0d28fe9685e3254836a08ae046f5d79376dff19'], ['prompt-sources.json', 'ea6302bd128da92b84750a21e41630f97e06c461d912b1dab07b2d105642c53d'], ['reference-sources.json', '3a099ae45a74c42dac83b4c6268bfdc470f665b1fb20305807ebed6aaae72ee1']]) {
+  for (const [file, pin] of [['roles/main/card.json', '34c08fe28c2d0771918e4d8fbf6df0e70917a224eea69ea1fc142e2af47dd072'], ['roles/worker/card.json', '99c45a270f6d54d19da1c7dce7b101f1bcea9ff1e44e00801483ac8100a410d4'], ['roles/verifier/card.json', '16ad1ca9cc77bf287157feb8a0d28fe9685e3254836a08ae046f5d79376dff19'], ['prompt-sources.json', '832ca28115098c43d709c6a4bde0fb36e8212933209595df9b97fb476d380bdc'], ['reference-sources.json', '3a099ae45a74c42dac83b4c6268bfdc470f665b1fb20305807ebed6aaae72ee1']]) {
     assert.equal(createHash('sha256').update(readFileSync(new URL('../packages/hana-math/' + file, import.meta.url))).digest('hex'), pin);
   }
   assert.match(explorerCard.prompts.agents, /derived Hana role/); assert.match(explorerCard.prompts.agents, /not an upstream standalone explorer file/);
@@ -330,6 +330,19 @@ test('tool status uses top-level mode and projects only fixed own App tool switc
   config.extensions.app['hana-math'].enabled = false; assert.equal((await f.service.getRoleToolStatus('main')).appEnabled, false);
   assert.deepEqual(writes(f), []);
   for (const [verb, input] of f.calls) if (verb === 'agent:config') assert.deepEqual(input, { agentId: id, scope: 'own' });
+});
+
+test('saved Worker fact_get uses Host default for an absent switch but preserves explicit denial without config writes', async () => {
+  const f = fixture(), id = 'hana-math-worker'; f.add(ownAgent(id, 'worker'));
+  const config = f.configs.get(id); config.tool_call_mode = 'full';
+  config.extensions = { app: { 'hana-math': { enabled: true, tools: { fact_search: true } } } };
+  // The generic tools settings are not the Host's per-App deny map.
+  config.tools = { fact_get: true };
+  assert.deepEqual((await f.service.getRoleToolStatus('worker')).disabledTools, []);
+  config.extensions.app['hana-math'].tools.fact_get = false;
+  const before = clone(config);
+  assert.deepEqual((await f.service.getRoleToolStatus('worker')).disabledTools, ['fact_get']);
+  assert.deepEqual(config, before); assert.deepEqual(writes(f), []);
 });
 
 test('trusted extra App tools extend only the read projection; omitted options preserve every legacy role', async () => {
@@ -955,14 +968,16 @@ test('all failures are non-2xx structured envelopes, malformed JSON is 400, over
   const f = fixture(); const routes = [];
   registerEditors({ get(path, handler) { routes.push({ method: 'GET', path, handler }); }, post(path, handler) { routes.push({ method: 'POST', path, handler }); } }, f.service);
   const ctx = (id, text, length) => ({ req: { param: () => id, text: async () => text, header: () => length }, json: (body, status = 200) => ({ body, status }) });
-  const get = routes.find((route) => route.method === 'GET' && route.path.includes('assistant'));
-  const post = routes.find((route) => route.method === 'POST' && route.path.includes('assistant'));
-  const result = await get.handler(ctx('shiraha')); assert.equal(result.status, 200); assert.equal(result.body.ok, true);
-  const bad = await post.handler(ctx('shiraha', '{')); assert.equal(bad.status, 400); assert.equal(bad.body.ok, false);
-  assert.equal((await post.handler(ctx('shiraha', '{}', String(3 * 1024 * 1024)))).status, 413);
+  assert.deepEqual(routes.map(({ method, path }) => [method, path]), [['GET', '/editor/role/:id'], ['POST', '/editor/role/:id']]);
+  const [get, post] = routes;
+  const result = await get.handler(ctx('main')); assert.equal(result.status, 200); assert.equal(result.body.ok, true);
+  const bad = await post.handler(ctx('main', '{')); assert.equal(bad.status, 400); assert.equal(bad.body.ok, false);
+  assert.equal((await post.handler(ctx('main', '{}', String(3 * 1024 * 1024)))).status, 413);
+  assert.equal((await post.handler(ctx('main', '字'.repeat(1024 * 1024)))).status, 413);
   const editor = result.body.editor;
-  const success = await post.handler(ctx('shiraha', JSON.stringify(draft(editor, { name: 'Via route' })))); assert.equal(success.status, 200);
-  const stale = await post.handler(ctx('shiraha', JSON.stringify(draft(editor, { name: 'Stale' })))); assert.equal(stale.status, 409); assert.equal(stale.body.error.code, 'CONFLICT');
-  const partial = await editorResponse(ctx('shiraha'), () => { const e = new Error('SECRET'); e.code = 'APP_CAPABILITY_DENIED'; throw e; });
-  assert.equal(partial.status, 403); assert.doesNotMatch(JSON.stringify(partial), /SECRET/);
+  const success = await post.handler(ctx('main', JSON.stringify(draft(editor, { name: 'Via route' })))); assert.equal(success.status, 200);
+  assert.equal(success.body.editor.name, 'Via route');
+  const stale = await post.handler(ctx('main', JSON.stringify(draft(editor, { name: 'Stale' })))); assert.equal(stale.status, 409); assert.equal(stale.body.error.code, 'CONFLICT');
+  const denied = await editorResponse(ctx('main'), () => { const e = new Error('SECRET'); e.code = 'APP_CAPABILITY_DENIED'; throw e; });
+  assert.equal(denied.status, 403); assert.doesNotMatch(JSON.stringify(denied), /SECRET/);
 });

@@ -6,7 +6,8 @@ import { ROLE_TOOL_MODES } from './profile-service.mjs';
 import { normalizeResearchWorkerPolicy, readResearchExecutionPolicy } from './worker-policy.mjs';
 import { submissionProjection } from './submission-diagnostics.mjs';
 export { submissionProjection } from './submission-diagnostics.mjs';
-import { runtimeDiagnostics, runtimeFailureInfo } from './runtime/research-runtime.mjs';
+import { runtimeDiagnostics, runtimeFailureInfo, workerExchangeOptions, projectWorkerResultOptions, takeSettledCoreExchange } from './runtime/research-runtime.mjs';
+import { offerReadDelivery } from './runtime/settled-read-delivery.mjs';
 import { confirmResearchSessionStop, researchSessionDiagnostics, researchSdkErrorInfo } from './research-sessions.mjs';
 import { AppSdkError } from './sdk/app-contract/sdk-error.js';
 import { createContextStore, contextId } from './context-service.mjs';
@@ -17,7 +18,8 @@ import { resourceBlockedFlag } from './worker-stop-reconciliation.mjs';
 import { auditVerificationReads } from './verification-read-audit.mjs';
 import { validTerminalEnd } from './terminal-dashboard-read.mjs';
 import { readPriorProjectScope } from './research-prior-scope.mjs';
-import { factPageOptions, validateFactPage, FACT_PAGE_GUIDANCE, isCanonicalFact } from './fact-page.mjs';
+import { factPageOptions, validateFactPage, FACT_PAGE_GUIDANCE, isCanonicalFact, MODEL_TOOL_TEXT_BYTES } from './fact-page.mjs';
+import { WORKER_CONTEXT_TOOL, WORKER_CONTEXT_CORE, validWorkerContextInput, workerContextToolEnabled, readWorkerAssignment, checkedWorkerContextResult } from './worker-context.mjs';
 
 const HANDLER = 'math-research-once';
 const CORE_TASK_KIND = 'core-execution';
@@ -34,6 +36,9 @@ const ROLES = ['main', 'worker', 'verifier'];
 const SETUP_CAPABILITIES = ['app/agents.read', 'app/agents.manage', 'app/resources.read', 'app/resources.write', 'app/runtime.execute', 'app/tools.expose-to-model', 'app/tasks.manage', 'app/session.start-turn', 'app/session.switch-model', 'app/session.tools.configure', 'app/session.stage-file'];
 const SHARED_MUTATIONS = new Set(['gm_add', 'fact_submit', 'fact_revoke']);
 const MUTATIONS = new Set([...SHARED_MUTATIONS, 'local_memory_append']);
+const WORKER_OBSERVATIONS = new Set(['gm_search', 'fact_search', 'local_memory_read']);
+const WORKER_SKILL_READ_GUIDANCE = 'To use a skill listed for this round, pass only the exact <location> from its entry as the `path` argument to native `read`; if the skill is unlisted or the read fails, skip it and continue your research.';
+const SEARCH_KINDS = ['conclusion', 'example', 'counterexample', 'proof_attempt', 'plan', 'dead_end', 'direction', 'obstacle', 'master_guidance', 'verification', 'elaboration'];
 function taskReceipt(value, taskId, status) {
   check(value && value.ok !== false && value.taskId === taskId && value.pluginId === 'hana-math'
     && (!status || value.status === status), 'TASK_RECEIPT_MISMATCH');
@@ -84,6 +89,62 @@ function encoded(value) {
   check(Buffer.byteLength(bytes) <= MAX_JSON, 'JSON_LIMIT'); return bytes;
 }
 function canonical(v) { return JSON.stringify(v, (_, x) => object(x) ? Object.fromEntries(Object.keys(x).sort().map((k) => [k, x[k]])) : x); }
+const exactKeys = (value, keys) => object(value) && Object.keys(value).length === keys.length && keys.every(key => Object.hasOwn(value, key));
+const matchesId = (re, value) => typeof value === 'string' && re.exec(value)?.[0] === value;
+const positiveScore = value => Number.isFinite(value) && value > 0;
+// Pure eligibility checks on the exact trusted Core result, not on a tool DTO.
+function workerObservationMatches(operation, args, value) {
+  if (operation === 'local_memory_read') {
+    // Python deliberately preserves arbitrary upstream note.record objects.
+    return exactKeys(value, ['entries']) && Array.isArray(value.entries) && value.entries.every(object);
+  }
+  if (typeof args.query !== 'string' || value?.query !== args.query) return false;
+  if (operation === 'fact_search') return exactKeys(value, ['query', 'results']) && Array.isArray(value.results)
+    && value.results.length <= (args.limit ?? 10) && value.results.every(row => exactKeys(row, ['fact_id', 'score', 'statement'])
+      && matchesId(FID, row.fact_id) && positiveScore(row.score) && typeof row.statement === 'string');
+  if (operation !== 'gm_search' || !exactKeys(value, ['query', 'results_by_kind'])) return false;
+  if (args.kinds != null && !Array.isArray(args.kinds)) return false;
+  const kinds = [...new Set(args.kinds?.length ? args.kinds : SEARCH_KINDS)]; // Core treats [] / null as all kinds.
+  return kinds.every(kind => SEARCH_KINDS.includes(kind)) && exactKeys(value.results_by_kind, kinds)
+    && kinds.every(kind => {
+      const group = value.results_by_kind[kind];
+      return exactKeys(group, ['count', 'results']) && Array.isArray(group.results) && group.count === group.results.length
+        && group.count <= (args.limit_per_kind ?? 10) && group.results.every(row => exactKeys(row, ['score', 'entry'])
+          && positiveScore(row.score) && object(row.entry) && matchesId(FID, row.entry.id) && row.entry.kind === kind
+          && typeof row.entry.claim === 'string' && typeof row.entry.evidence === 'string' && typeof row.entry.author === 'string');
+    });
+}
+function passedPreparationMatches(args, value) {
+  return exactKeys(value, ['candidateDigest', 'predecessorDigests', 'precheck']) && matchesId(SHA, value.candidateDigest)
+    && (args.predecessors == null || Array.isArray(args.predecessors))
+    && exactKeys(value.predecessorDigests, [...new Set(args.predecessors ?? [])])
+    && Object.values(value.predecessorDigests).every(digest => matchesId(SHA, digest))
+    && exactKeys(value.precheck, ['passed', 'status', 'detail']) && value.precheck.passed === true
+    && value.precheck.status === null && value.precheck.detail === null;
+}
+function canonicalLookupMatches(value, factId) {
+  return exactKeys(value, ['fact_id', 'markdown', 'predecessors']) && isCanonicalFact(value) && value.fact_id === factId
+    && typeof value.markdown === 'string' && value.markdown.startsWith(`---\nfact_id: ${factId}\n`) && value.markdown.includes('\n---\n');
+}
+function checkedWorkerLookup(value, factId) {
+  check(canonicalLookupMatches(value, factId), 'CORE_RESULT_INVALID');
+  const { markdown, predecessors } = value;
+  const headerEnd = markdown.indexOf('\n---\n');
+  const header = markdown.slice(4, headerEnd).split('\n');
+  const body = markdown.slice(headerEnd + 5);
+  const statementHeader = '\n## statement\n', proofHeader = '\n## proof\n';
+  const proofAt = body.indexOf(proofHeader, statementHeader.length - 1);
+  const proof = proofAt < 0 ? '' : body.slice(proofAt + proofHeader.length).trim();
+  check(markdown.isWellFormed() && !markdown.includes('\0') && markdown.endsWith('\n')
+    && predecessors.length <= 128 && new Set(predecessors).size === predecessors.length
+    && header.filter(line => line.trimStart().startsWith('fact_id:')).length === 1
+    && header.filter(line => line.trimStart().startsWith('predecessors:')).length === 1
+    && header.includes(`predecessors: [${predecessors.join(', ')}]`)
+    && body.startsWith(statementHeader) && proofAt > statementHeader.length && body.slice(statementHeader.length, proofAt).trim()
+    && proof && !/^## intuition(?:\r?\n|$)/.test(proof), 'CORE_RESULT_INVALID');
+  check(Buffer.byteLength(encoded(value)) <= MODEL_TOOL_TEXT_BYTES, 'FACT_GET_TEXT_LIMIT');
+  return value;
+}
 function report(value) {
   encoded(value); fields(value, ['verification_report', 'verdict', 'repair_hints']);
   const body = value.verification_report; fields(body, ['summary', 'critical_errors', 'gaps']);
@@ -594,9 +655,14 @@ export async function createResearchService(sdk, { contexts, profiles, createCor
     r.meta.error ||= errorInfo(error);
     return true;
   }
-  async function coreCall(r, binding, operation, args = {}, verification, assertCandidate = () => {}) {
-    ensure(r); assertCandidate();
-    let writes, marker, value, caught;
+  async function coreCall(r, binding, operation, args = {}, verification, { guard = () => {}, offerRetirement } = {}) {
+    ensure(r); guard();
+    let writes, marker, value, caught, bridge, attempt, settledMutation = false;
+    // gm_add publishes the canonical entry before journaling success. All
+    // other covered calls need the caller's independent delivery/settlement.
+    const enroll = r.meta.mode === 'project-worker' && binding.role === 'worker' && !r.recoveryReadOnly
+      && binding.runId === r.meta.runId && binding.projectId === r.meta.projectId && binding.workerId === r.meta.workerId
+      && binding.author === r.meta.selections?.worker?.agentId && (operation === 'gm_add' || offerRetirement);
     if (r.meta.mode === 'project-worker' && SHARED_MUTATIONS.has(operation)) {
       // Fence before the first await, including the durable intent write.
       const projectId = r.meta.projectId;
@@ -614,13 +680,15 @@ export async function createResearchService(sdk, { contexts, profiles, createCor
         if (writes) r.meta.dashboardSharedWriteNonce = callTag;
         r.meta.mutationReceipts = pathOf(r, 'mutations');
         // Durable intent precedes every possible Core write, including trace-only rejection.
-        await persist(r); assertCandidate();
+        await persist(r); guard();
         await store.write(marker.requestFile, encoded({ binding: coreBinding(binding), operation, arguments: args, ...(verification === undefined ? {} : { verification }) }));
-        ensure(r); assertCandidate();
+        ensure(r); guard();
       }
       try {
-        assertCandidate();
-        value = await r.core.call(coreBinding(binding), operation, args, verification, { signal: signal(r) });
+        guard();
+        bridge = r.core;
+        attempt = bridge.call(coreBinding(binding), operation, args, verification, enroll ? workerExchangeOptions(signal(r)) : { signal: signal(r) });
+        value = await attempt;
         if (marker && value?.write_error) throw Object.assign(failure('FACT_WRITE_FAILED'), { indeterminate: true, coreResult: value });
       } catch (e) { caught = e; latchCapacity(r, e); }
       if (marker) {
@@ -630,7 +698,7 @@ export async function createResearchService(sdk, { contexts, profiles, createCor
         await store.write(marker.receiptFile, encoded(receipt));
         if (!caught || caught.indeterminate === false && caught.cleanup?.confirmed !== false) {
           r.meta.pendingMutations = r.meta.pendingMutations.filter((m) => m.callTag !== marker.callTag);
-          try { await persist(r); }
+          try { await persist(r); settledMutation = !caught; }
           catch (e) { r.meta.pendingMutations.push(marker); throw e; }
         } else caught.indeterminate = true;
       }
@@ -655,7 +723,19 @@ export async function createResearchService(sdk, { contexts, profiles, createCor
         writes.pending--;
       }
     }
-    ensure(r); return value;
+    ensure(r);
+    // Only the successful branch above writes a success receipt and clears
+    // this call's intent in the durable run packet. No restart mints evidence.
+    if (enroll && (marker ? settledMutation && !r.meta.pendingMutations.includes(marker) : true)) {
+      const retire = takeSettledCoreExchange(bridge, attempt, operation, value);
+      if (retire) {
+        const release = (checkDelivery, authorize) => retire(() => { ensure(r); return r.core === bridge && checkDelivery(); }, authorize);
+        if (operation === 'gm_add') {
+          if (object(value) && matchesId(FID, value.id) && value.kind === args.kind) await release(() => true);
+        } else if (operation !== 'fact_submit' || value?.accepted === true) offerRetirement?.(release);
+      }
+    }
+    return value;
   }
   function sessionSummary(snapshot) {
     const summary = Object.fromEntries(['state', 'cleanupPending', 'abortOutcome', 'finalizing', 'sendPending', 'setupPending', 'modelTurn', 'turnEnded'].filter((key) => snapshot[key] !== undefined).map((key) => [key, snapshot[key]]));
@@ -686,7 +766,9 @@ export async function createResearchService(sdk, { contexts, profiles, createCor
       // Initialization is now issued work; later rounds are not ticket-controlled.
       r.assertAdmission = undefined;
     }
-    const handle = sessions.start({ role, selection: copy(selection), cwd: workspace.cwd, toolNames: researchToolNames(role, { assign: r.meta.phase === 'planning' }), prompt,
+    // Fresh mathematical rounds share this worker-only guidance; same-session feedback uses resume().
+    const handle = sessions.start({ role, selection: copy(selection), cwd: workspace.cwd, toolNames: researchToolNames(role, { assign: r.meta.phase === 'planning' }),
+      prompt: role === 'worker' ? `${prompt}\n${WORKER_SKILL_READ_GUIDANCE}` : prompt,
       deadlineAt: deadline(r), kind: entry.kind, ...(controlled ? { turnMode: 'controlled' } : {}),
       onBound: async (actual) => {
         check(actual.role === role && actual.agentId === selection.agentId && actual.cwd === workspace.cwd && typeof actual.sessionId === 'string' && typeof actual.sessionPath === 'string', 'SESSION_BINDING_MISMATCH');
@@ -994,8 +1076,7 @@ export async function createResearchService(sdk, { contexts, profiles, createCor
           if (feedback.verification_verdict === 'correct') operationalExplanation = '\nNo canonical fact was registered. The independent verifier passed this candidate, but this is not a mathematical rejection or a reusable fact. Only if you legitimately retain or can reconstruct the candidate text, recheck current predecessor facts and make an explicit normal submission through the original precheck and verifier gates. This new round does not provide or recover candidate text.';
           else if (feedback.verification_verdict === 'wrong') operationalExplanation = '\nNo canonical fact was registered. The prior verification did not pass; operational non-registration does not overturn that wrong verdict. Revise using available feedback or propose a new candidate; do not resubmit it unchanged. Any revised candidate still requires explicit normal submission through the original precheck and verifier gates. This new round does not provide or recover candidate text.';
         }
-        // Danus kickoff verbatim. The contract itself now carries the Hana environment
-        // (parity D-03), so no tool-mapping preamble is prepended.
+        // The role supplies its standing instructions. Send the round kickoff without a mapping preamble.
         return controlledWorkerRound(r, worker, `${upstreamKickoff(r.meta.projectId, r.meta.workerId ?? 'worker-1')}\n`
           + `Mathematical round ${n}/${policy.maxRounds || 'unlimited'}, `
           + `round timeout ${policy.roundTimeoutSeconds} seconds; the optional whole-run deadline is separate.\n`
@@ -1017,7 +1098,7 @@ export async function createResearchService(sdk, { contexts, profiles, createCor
       await phase(r, 'working');
       const task = await step(r, () => store.read(`${worker.relative}/TASK.md`));
       check(task.toString('utf8').trim().length > 0, 'MAIN_ASSIGNMENT_MISSING');
-      const prompt = `${mapping}\nRead TASK.md — your current assignment (which direction/subgoal is yours).\nWorker ${r.meta.mode === 'project-worker' ? 'mathematical round' : 'turn'} ${n}/3.\nResume from state: gm_search relevant findings + dead ends, read the fact graph and the latest master_guidance — DO NOT restart from zero; build on what is already there.\nKeep going: assess -> pick skills adaptively -> act -> persist, repeatedly. An open problem is not a reason to stop. Do NOT finalize prematurely.\nUse math_local_memory for ${r.meta.mode === 'project-worker' ? 'this logical worker’s persistent' : 'this run private'} notes.\n${feedback ? `Latest actual feedback (not proof of the entire problem):\n${JSON.stringify(feedback)}` : ''}\nAfter an explicit precheck rejection, revise and resubmit within this turn. At most one candidate may be pending. ${r.meta.mode === 'project-worker' ? 'Pending is not accepted. On pending, end the current Hana model turn to await actual verification feedback in this same session. A Hana turn ending is not the end of this mathematical round. After feedback, you may revise or submit a new candidate; only end without a candidate to finish the mathematical round.' : 'On pending, end this turn immediately and wait for verification; pending is not accepted. The coordinator verifies after the turn ends. End without submission if there is no new candidate.'}`;
+      const prompt = `Mathematics is text-only; do not run computation or experiments.\nCall math_worker_context({section:"assignment"}) for your current assignment (which direction/subgoal is yours).\nWorker ${r.meta.mode === 'project-worker' ? 'mathematical round' : 'turn'} ${n}/3.\nResume from state: call math_worker_context({section:"guidance"}) for the latest master_guidance; use gm_search for relevant findings and dead ends. Use fact_get({fact_id}) for known facts; use fact_search({query}) to find IDs. DO NOT restart from zero; build on what is already there.\nKeep going: assess -> pick skills adaptively -> act -> persist, repeatedly. An open problem is not a reason to stop. Do NOT finalize prematurely.\nUse math_local_memory for ${r.meta.mode === 'project-worker' ? 'this logical worker’s persistent' : 'this run private'} notes.\n${NATIVE_LITERATURE_GUIDANCE.replace(': the verifier receives Statement/Proof and predecessor paths, not candidate metadata.', '.')}\n${feedback ? `Latest actual feedback (not proof of the entire problem):\n${JSON.stringify(feedback)}` : ''}\nAfter an explicit precheck rejection, revise and resubmit within this turn. At most one candidate may be pending. ${r.meta.mode === 'project-worker' ? 'Pending is not accepted. On pending, end the current Hana model turn to await actual verification feedback in this same session. A Hana turn ending is not the end of this mathematical round. After feedback, you may revise or submit a new candidate; only end without a candidate to finish the mathematical round.' : 'On pending, end this turn immediately and wait for verification; pending is not accepted. The coordinator verifies after the turn ends. End without submission if there is no new candidate.'}`;
       if (r.meta.mode === 'project-worker') {
         feedback = await controlledWorkerRound(r, worker, prompt) ?? feedback;
         continue;
@@ -1072,10 +1153,11 @@ export async function createResearchService(sdk, { contexts, profiles, createCor
     });
     assertCandidate(owner);
   }
-  async function readCanonical(owner, binding, factId) {
+  async function readCanonical(owner, binding, factId, offerRetirement) {
     const { r } = owner;
+    const read = () => coreCall(r, binding, 'fact_get', { fact_id: factId }, undefined, { guard: () => assertCandidate(owner), offerRetirement });
     assertCandidate(owner);
-    try { return await coreCall(r, binding, 'fact_get', { fact_id: factId }, undefined, () => assertCandidate(owner)); }
+    try { return await read(); }
     catch (error) {
       if (!confirmedCoreBusy(error, 'fact_get')) throw error;
       assertCandidate(owner); candidateFencesClear(r);
@@ -1083,7 +1165,7 @@ export async function createResearchService(sdk, { contexts, profiles, createCor
       owner.marker.readbackRetry = { reserved: true, code: 'RESEARCH_RUNTIME_REJECTED', requestId: error.requestId };
       await persist(r); assertCandidate(owner);
       await waitCanonicalRetry(owner); assertCandidate(owner);
-      return coreCall(r, binding, 'fact_get', { fact_id: factId }, undefined, () => assertCandidate(owner));
+      return read();
     }
   }
   async function closeCandidate(owner, patch, factId) {
@@ -1132,9 +1214,11 @@ export async function createResearchService(sdk, { contexts, profiles, createCor
     r.unsettledMutation = true; r.candidateOwner = owner;
     r.meta.candidateSettlement = owner.marker = { schemaVersion: 1, submissionId, stage: 'submitting', round: r.meta.round };
     await persist(r); assertCandidate(owner);
-    let outcome;
+    let outcome, retireExchange, retireLookup;
     try {
-      outcome = await coreCall(r, payload.binding, 'fact_submit', payload.arguments, { candidateDigest: payload.prepared.candidateDigest, predecessorDigests: payload.prepared.predecessorDigests, verifierSessionId: verdict.sessionId, report: actualReport }, () => assertCandidate(owner));
+      outcome = await coreCall(r, payload.binding, 'fact_submit', payload.arguments, { candidateDigest: payload.prepared.candidateDigest, predecessorDigests: payload.prepared.predecessorDigests, verifierSessionId: verdict.sessionId, report: actualReport }, {
+        guard: () => assertCandidate(owner), offerRetirement: retire => { retireExchange = retire; },
+      });
     } catch (error) {
       if (!confirmedCoreBusy(error, 'fact_submit')) throw error;
       assertCandidate(owner); candidateFencesClear(r);
@@ -1154,14 +1238,28 @@ export async function createResearchService(sdk, { contexts, profiles, createCor
       assertCandidate(owner);
       r.meta.candidateSettlement = owner.marker = { ...r.meta.candidateSettlement, stage: 'canonical-readback', factId: outcome.fact_id, resultFile: sub.resultFile };
       await persist(r); assertCandidate(owner);
-      const stored = await readCanonical(owner, payload.binding, outcome.fact_id);
+      const stored = await readCanonical(owner, payload.binding, outcome.fact_id, retire => { retireLookup = retire; });
       check(stored.fact_id === outcome.fact_id && typeof stored.markdown === 'string', 'FACT_PERSISTENCE_UNCONFIRMED');
+      if ((retireLookup || retireExchange) && !canonicalLookupMatches(stored, outcome.fact_id)) retireExchange = retireLookup = null;
       assertCandidate(owner);
     } else { check(outcome.verdict === 'wrong' && actualReport.verdict === 'wrong', 'VERIFICATION_REJECTED_WITH_ERROR'); }
     await closeCandidate(owner, outcome.accepted ? { state: 'accepted', factId: outcome.fact_id } : { state: 'rejected' }, outcome.accepted ? outcome.fact_id : undefined);
     assertCandidate(owner, false);
+    // The worker turn has ended; the independently authorized coordinator,
+    // not the old session token, owns readback. The durable acceptance packet
+    // records its fact ID and fence clearance; canonical Markdown stays in Core.
+    const accepted = () => {
+      assertCandidate(owner, false);
+      return r.meta.candidateSettlement === null && sub.state === 'accepted' && sub.factId === outcome.fact_id && r.meta.verifiedFactIds.includes(sub.factId);
+    };
+    if (retireLookup) {
+      // No model turn is open for fact_get. Recheck the captured worker role
+      // through the backend before dropping its transport evidence instead.
+      if (await workerToolStillEnabled(r, 'fact_submit').catch(() => false)) await retireLookup(accepted);
+    }
+    if (retireExchange) await retireExchange(accepted);
     const feedback = { submissionId: sub.submissionId, accepted: outcome.accepted, verdict: actualReport.verdict,
-      fact_id: sub.factId || null, repair_hints: actualReport.repair_hints, resultFile: store.absolute(sub.resultFile) };
+      fact_id: sub.factId || null, repair_hints: actualReport.repair_hints };
     return feedback;
   }
   async function pipeline(r) {
@@ -1227,9 +1325,10 @@ export async function createResearchService(sdk, { contexts, profiles, createCor
     r.promise.catch(() => {});
     return { status: 'started', runId: id };
   }
-  async function reconcile(r, host = sdk) {
+  async function reconcile(r, host = sdk, { allowUnlistedKnownTasks = false } = {}) {
     const meta = r.meta, errors = [];
     const attempt = async (fn) => { try { await fn(); return true; } catch (e) { errors.push(errorInfo(e)); return false; } };
+    const isTaskMissing = (e) => e?.code === 'NOT_FOUND' || e?.code === 'TASK_NOT_FOUND';
     const schedulesKnown = await attempt(async () => {
       const scheduled = await bounded(host.tasks.listSchedules()); check(Array.isArray(scheduled), 'SCHEDULE_RECONCILIATION_FAILED');
       for (const item of scheduled) if (item.pluginId === 'hana-math' && item.handlerKey === HANDLER && item.scope === 'app' && item.payload?.runId === meta.runId) r.scheduleIds.add(item.scheduleId);
@@ -1237,10 +1336,12 @@ export async function createResearchService(sdk, { contexts, profiles, createCor
     });
     for (const sid of [...r.scheduleIds]) await attempt(() => unschedule(r, sid, host));
     const taskIds = new Set(meta.taskId ? [meta.taskId] : []), coreTaskIds = new Set(meta.coreTaskId ? [meta.coreTaskId] : []);
+    let listedTaskIds = new Set();
     const tasksKnown = await attempt(async () => {
       const tasks = await bounded(host.tasks.list()); check(Array.isArray(tasks), 'TASK_RECONCILIATION_FAILED');
       const matching = tasks.filter((t) => t?.pluginId === 'hana-math' && t.metadata?.researchRunId === meta.runId);
       check(new Set(matching.map((task) => task.taskId)).size === matching.length, 'TASK_RECONCILIATION_CONFLICT');
+      listedTaskIds = new Set(matching.map((task) => task.taskId));
       for (const task of matching) {
         if (task.metadata.researchTaskKind === CORE_TASK_KIND) {
           coreTaskReceipt(task, meta.runId); check(task.taskId !== meta.taskId, 'CORE_TASK_RECEIPT_MISMATCH'); coreTaskIds.add(task.taskId);
@@ -1248,7 +1349,9 @@ export async function createResearchService(sdk, { contexts, profiles, createCor
           rootTaskReceipt(task, meta); check(task.taskId !== meta.coreTaskId, 'ROOT_TASK_RECEIPT_MISMATCH'); taskIds.add(task.taskId);
         }
       }
-      check([...taskIds, ...coreTaskIds].every((id) => matching.some((task) => task.taskId === id)), 'TASK_RECONCILIATION_MISSING');
+      if (!allowUnlistedKnownTasks) {
+        check([...taskIds, ...coreTaskIds].every((id) => listedTaskIds.has(id)), 'TASK_RECONCILIATION_MISSING');
+      }
       check(taskIds.size <= 1 && coreTaskIds.size <= 1, 'TASK_RECONCILIATION_CONFLICT');
       // Listing is discovery for controlled shutdown, never a create receipt or owner binding.
     });
@@ -1270,10 +1373,24 @@ export async function createResearchService(sdk, { contexts, profiles, createCor
         }
       });
     }
+    const priorRootTaskSettled = allowUnlistedKnownTasks && tasksKnown && !meta.finalizing && validTerminalEnd(meta.endedAt)
+      && meta.taskCreatePending === false && meta.taskSettlementPending === false && ['completed', 'failed'].includes(meta.taskTerminalExpected);
+    const priorCoreTaskSettled = allowUnlistedKnownTasks && tasksKnown && !meta.finalizing && validTerminalEnd(meta.endedAt)
+      && meta.coreTaskCreatePending === false && meta.coreTaskSettlementPending === false && ['completed', 'failed'].includes(meta.coreTaskTerminalExpected);
     let settled = tasksKnown, coreSettled = tasksKnown;
     for (const taskId of taskIds) {
       const confirmed = await attempt(async () => {
-        const task = rootTaskReceipt(await bounded(host.tasks.get(taskId)), { ...meta, taskId });
+        let fetched;
+        try { fetched = await bounded(host.tasks.get(taskId)); }
+        catch (e) {
+          if (priorRootTaskSettled && taskId === meta.taskId && !listedTaskIds.has(taskId) && isTaskMissing(e)) return;
+          throw e;
+        }
+        if (fetched === null) {
+          if (priorRootTaskSettled && taskId === meta.taskId && !listedTaskIds.has(taskId)) return;
+          throw failure('TASK_RECONCILIATION_MISSING');
+        }
+        const task = rootTaskReceipt(fetched, { ...meta, taskId });
         if (!TASK_TERMINAL.has(task.status)) {
           meta.taskTerminalExpected = 'failed'; await persist(r);
           const receipt = rootTaskReceipt(await bounded(host.tasks.fail(taskId, taskFailure(meta, 'INTERRUPTED'))), { ...meta, taskId });
@@ -1284,7 +1401,21 @@ export async function createResearchService(sdk, { contexts, profiles, createCor
     }
     for (const taskId of coreTaskIds) {
       const confirmed = await attempt(async () => {
-        if (taskId === meta.coreTaskId) return settleCoreTask(r, false, host);
+        if (taskId === meta.coreTaskId) {
+          if (allowUnlistedKnownTasks && !listedTaskIds.has(taskId)) {
+            let fetched;
+            try { fetched = await bounded(host.tasks.get(taskId)); }
+            catch (e) {
+              if (priorCoreTaskSettled && isTaskMissing(e)) { meta.coreTaskSettlementPending = false; return; }
+              throw e;
+            }
+            if (fetched === null) {
+              if (priorCoreTaskSettled) { meta.coreTaskSettlementPending = false; return; }
+              throw failure('CORE_TASK_RECONCILIATION_MISSING');
+            }
+          }
+          return settleCoreTask(r, false, host);
+        }
         const task = coreTaskReceipt(await bounded(host.tasks.get(taskId)), meta.runId, taskId);
         if (!TASK_TERMINAL.has(task.status)) {
           const receipt = coreTaskReceipt(await bounded(host.tasks.fail(taskId, taskFailure(meta, 'INTERRUPTED'))), meta.runId, taskId);
@@ -1660,6 +1791,10 @@ export async function createResearchService(sdk, { contexts, profiles, createCor
     prior.recovered = true;
     prior.unsettledMutation = candidatePending(m);
     prior.recoveryUnsettled = !priorJournalSettled(m);
+    if (!prior.recoveryUnsettled && Number.isSafeInteger(m.reconciledAt) && m.reconciledAt > 0
+      && ['schedules', 'tasks', 'coreTasks', 'sessions'].every(key => m.recovery?.[key] === true)) {
+      prior.deferredHistoryReconciled = true;
+    }
     return prior;
   }
   async function prepareProjectHistory(projectId, expected, guard, { fresh = false } = {}) {
@@ -1815,8 +1950,8 @@ export async function createResearchService(sdk, { contexts, profiles, createCor
   }
   // Trusted backend only. Read the current generation's memory; never recover,
   // reconcile, authorize, or expose candidate/model/session contents here.
-  function projectWorkerDiagnostic(projectId, runId) {
-    const r = projectWorker(projectId, runId), m = r.meta;
+  function projectWorkerDiagnosticFromRun(projectId, runId, r) {
+    const m = r.meta;
     contextId(m.workerId);
     check(m.runId === runId && m.projectId === projectId && m.mode === 'project-worker', 'PROJECT_WORKER_MISMATCH');
     const own = (value, key) => value !== null && typeof value === 'object' ? Object.getOwnPropertyDescriptor(value, key)?.value : undefined;
@@ -1841,6 +1976,19 @@ export async function createResearchService(sdk, { contexts, profiles, createCor
         ? true : pendingMutationCount === 'unknown' ? 'unknown' : false,
       recoveryWarnings: recoveryErrors.filter(warning => warning.runId === runId).slice(-64)
         .map(warning => ({ runId, error: { code: safeReason(warning.error) } })) };
+  }
+  function projectWorkerDiagnostic(projectId, runId) {
+    return projectWorkerDiagnosticFromRun(projectId, runId, projectWorker(projectId, runId));
+  }
+  async function readProjectWorkerDiagnostic(projectId, runId) {
+    contextId(projectId); contextId(runId);
+    const current = runs.get(runId);
+    if (current) {
+      check(current.meta.mode === 'project-worker' && current.meta.projectId === projectId, 'PROJECT_WORKER_MISMATCH');
+      return projectWorkerDiagnosticFromRun(projectId, runId, current);
+    }
+    const prior = await readPriorRun(runId, m => check(m?.mode === 'project-worker' && m.projectId === projectId && m.runId === runId, 'PROJECT_WORKER_MISMATCH'));
+    return projectWorkerDiagnosticFromRun(projectId, runId, prior);
   }
   async function projectVerificationReads(identity, options) {
     fields(identity, ['projectId', 'runId', 'workerId', 'submissionId']);
@@ -1994,6 +2142,259 @@ export async function createResearchService(sdk, { contexts, profiles, createCor
     try { callerGuard(); } catch { return dto('unknown', 'RECHECK_GUARD_INVALID', initiated, !initiated, job.mutationAttempts, job); }
     return dto(timeout ? 'unknown' : job.state, timeout ? 'RECHECK_TIMEOUT' : job.code, initiated, !initiated, job.mutationAttempts, job);
   }
+  function inspectWorkerRunBlockers(r) {
+    const m = r.meta, blockers = [];
+    const push = (kind, code, detail = {}) => blockers.push({ kind, code, ...detail });
+    if (ACTIVE.has(m.state)) push('run', 'RUN_ACTIVE', { state: m.state, phase: m.phase });
+    else if (!['finished', 'failed', 'stopped', 'interrupted'].includes(m.state)) push('run', 'RUN_NOT_TERMINAL', { state: m.state });
+    if (coordinatorBusy(r)) push('runtime', 'COORDINATOR_ACTIVE');
+    if (r.persistenceFailed) push('runtime', 'PERSISTENCE_FAILED');
+    if (m.finalizing === true) push('run', 'FINALIZING_PENDING', { phase: m.phase });
+    if (!ACTIVE.has(m.state) && m.phase !== m.state) push('run', 'PHASE_MISMATCH', { state: m.state, phase: m.phase });
+    if (!ACTIVE.has(m.state) && !validTerminalEnd(m.endedAt)) push('run', 'ENDED_AT_MISSING');
+    if (!ACTIVE.has(m.state) && m.abortOutcome !== 'confirmed') push('run', 'ABORT_OUTCOME_UNCONFIRMED', { abortOutcome: m.abortOutcome ?? null });
+    if (m.cleanupPending === true) push('run', 'CLEANUP_PENDING');
+    if (m.runtimeCleanupPending === true) push('runtime', 'RUNTIME_CLEANUP_PENDING', { errorCode: m.runtimeCleanupError?.code ?? null });
+    if (m.indeterminate === true) push('mutation', 'RUN_INDETERMINATE');
+    if (m.resourceBlocked) push('runtime', 'RESOURCE_BLOCKED', { errorCode: m.resourceBlocked?.code ?? null });
+    if (m.taskCreatePending === true) push('task', 'TASK_CREATE_PENDING', { taskId: m.taskId ?? null });
+    if (m.taskSettlementPending === true) push('task', 'TASK_SETTLEMENT_PENDING', { taskId: m.taskId ?? null });
+    else if (!ACTIVE.has(m.state) && m.taskSettlementPending !== false) push('task', 'TASK_SETTLEMENT_UNCONFIRMED', { taskId: m.taskId ?? null });
+    if (m.coreTaskCreatePending === true) push('core-task', 'CORE_TASK_CREATE_PENDING', { coreTaskId: m.coreTaskId ?? null });
+    if (m.coreTaskSettlementPending === true) push('core-task', 'CORE_TASK_SETTLEMENT_PENDING', { coreTaskId: m.coreTaskId ?? null });
+    if (m.schedulePending === true) push('schedule', 'SCHEDULE_PENDING');
+    if (Array.isArray(m.scheduleIds) && m.scheduleIds.length > 0) {
+      for (const scheduleId of m.scheduleIds) push('schedule', 'SCHEDULE_REMAINING', { scheduleId });
+    }
+    if (Array.isArray(m.sessions)) {
+      for (const s of m.sessions) {
+        const stopConfirmed = confirmedSessionStop(s);
+        const naturalComplete = m.mode === 'project-worker' && naturallyCompletedSession(s);
+        const sessionIssues = [];
+        if (typeof s.sessionId !== 'string' || !s.sessionId || typeof s.sessionPath !== 'string' || !s.sessionPath) sessionIssues.push('identityMissing');
+        if (s.active === true) sessionIssues.push('active');
+        if (s.cleanupPending === true) sessionIssues.push('cleanupPending');
+        if (s.sendPending === true) sessionIssues.push('sendPending');
+        if (!['accepted', 'not-sent', 'rejected'].includes(s.sendState)) sessionIssues.push('sendUnconfirmed');
+        if (s.setupPending === true) sessionIssues.push('setupPending');
+        if (s.finalizing === true) sessionIssues.push('finalizing');
+        if (!stopConfirmed && !naturalComplete) sessionIssues.push('stopUnconfirmed');
+        if (sessionIssues.length > 0) {
+          push('session', 'SESSION_UNSETTLED', {
+            role: s.role ?? null, sessionId: s.sessionId ?? null, state: s.state ?? null,
+            phase: s.phase ?? null, abortOutcome: s.abortOutcome ?? null, issues: sessionIssues,
+          });
+        }
+      }
+    }
+    if (Array.isArray(m.submissions)) {
+      for (const sub of m.submissions) {
+        if (['pending', 'verifying', 'submitting'].includes(sub.state)) {
+          push('submission', 'SUBMISSION_UNSETTLED', { submissionId: sub.submissionId ?? null, state: sub.state });
+        }
+      }
+    }
+    if (candidatePending(m)) {
+      push('mutation', 'CANDIDATE_SETTLEMENT_PENDING', {
+        submissionId: m.candidateSettlement?.submissionId ?? null, stage: m.candidateSettlement?.stage ?? null,
+      });
+    }
+    if (Array.isArray(m.pendingMutations) && m.pendingMutations.length > 0) {
+      push('mutation', 'PENDING_MUTATIONS', { count: m.pendingMutations.length });
+    }
+    if (r.recoveryUnsettled === true || deferredAdmissionUnreconciled(r)) {
+      push('recovery', 'RECOVERY_UNSETTLED', { deferredHistory: r.deferredHistory === true });
+    }
+    return blockers;
+  }
+  function isRunFullySettled(r) {
+    const m = r.meta;
+    return priorJournalSettled(m) && !r.persistenceFailed && !workerBusy(r) && !deferredAdmissionUnreconciled(r)
+      && (!Array.isArray(m.submissions) || !m.submissions.some(sub => ['pending', 'verifying', 'submitting'].includes(sub.state)));
+  }
+  async function projectWorkerReconcile({ projectId, targets, mode }, options) {
+    contextId(projectId);
+    check(mode === 'inspect' || mode === 'apply', 'INVALID_INPUT');
+    check(Array.isArray(targets) && targets.length > 0 && targets.length <= 64, 'INVALID_INPUT');
+    const invocationGuard = options?.guard;
+    check(typeof invocationGuard === 'function', 'INVALID_INPUT');
+    const callerGuard = () => {
+      check(!disposed, 'RESEARCH_DISPOSED');
+      const result = invocationGuard();
+      if (result && typeof result.then === 'function') { Promise.resolve(result).catch(() => {}); throw failure('RECONCILE_GUARD_ASYNC'); }
+      check(result !== false, 'RECONCILE_GUARD_INVALID');
+    };
+    callerGuard();
+    const results = [];
+    for (const target of targets) {
+      const { workerId, runId } = target;
+      contextId(workerId); contextId(runId);
+      callerGuard();
+      let r = runs.get(runId), loadedDeferred = false;
+      if (!r && deferHistoricalWork) {
+        try {
+          r = await readPriorRun(runId, m => check(m?.mode === 'project-worker' && m.projectId === projectId
+            && m.workerId === workerId && m.runId === runId, 'RECONCILE_RUN_MISMATCH'));
+          loadedDeferred = true;
+        } catch (error) {
+          const errCode = error?.code === 'RUN_NOT_FOUND' ? 'RUN_NOT_FOUND' : error?.code || 'RECOVERY_RECORD_INVALID';
+          results.push({ workerId, runId, state: 'missing', status: 'blocked', settled: false, persisted: false,
+            blockers: [{ kind: 'run', code: errCode }], missingEvidence: [errCode],
+            mutationAttempts: { scheduleRemove: 0, sessionAbort: 0, taskFail: 0 }, view: null });
+          continue;
+        }
+        callerGuard();
+        const installed = runs.get(runId);
+        if (installed) { r = installed; loadedDeferred = false; }
+      }
+      if (!r) {
+        results.push({ workerId, runId, state: 'missing', status: 'blocked', settled: false, persisted: false,
+          blockers: [{ kind: 'run', code: 'RUN_NOT_FOUND' }], missingEvidence: ['RUN_NOT_FOUND'],
+          mutationAttempts: { scheduleRemove: 0, sessionAbort: 0, taskFail: 0 }, view: null });
+        continue;
+      }
+      check(r.meta.mode === 'project-worker' && r.meta.projectId === projectId && r.meta.workerId === workerId && r.meta.runId === runId, 'RECONCILE_RUN_MISMATCH');
+      const blockersBefore = inspectWorkerRunBlockers(r);
+      const alreadySettled = isRunFullySettled(r) && blockersBefore.length === 0;
+      if (mode === 'inspect') {
+        results.push({
+          workerId, runId, state: r.meta.state, phase: r.meta.phase, error: r.meta.error ? { code: r.meta.error.code } : null,
+          status: alreadySettled ? 'settled' : 'needs-reconcile', settled: alreadySettled, persisted: false,
+          blockers: blockersBefore, missingEvidence: [],
+          mutationAttempts: { scheduleRemove: 0, sessionAbort: 0, taskFail: 0 },
+          view: view(r),
+        });
+        continue;
+      }
+      // mode === 'apply'
+      if (alreadySettled) {
+        if (loadedDeferred) { callerGuard(); runs.set(runId, r); }
+        results.push({
+          workerId, runId, state: r.meta.state, phase: r.meta.phase, error: r.meta.error ? { code: r.meta.error.code } : null,
+          status: 'already-settled', settled: true, persisted: false,
+          blockers: [], missingEvidence: [],
+          mutationAttempts: { scheduleRemove: 0, sessionAbort: 0, taskFail: 0 },
+          view: view(r),
+        });
+        continue;
+      }
+      const hardBlockers = [];
+      if (ACTIVE.has(r.meta.state)) hardBlockers.push({ kind: 'run', code: 'RUN_ACTIVE', state: r.meta.state, phase: r.meta.phase });
+      else if (!['finished', 'failed', 'stopped', 'interrupted'].includes(r.meta.state)) hardBlockers.push({ kind: 'run', code: 'RUN_NOT_TERMINAL', state: r.meta.state });
+      if (coordinatorBusy(r) || r.pending.size > 0 || r.operations.size > 0 || r.readCores.size > 0
+        || r.runtimeDisposals.size > 0 || r.runtimeCleanupOwners.size > 0) hardBlockers.push({ kind: 'runtime', code: 'COORDINATOR_ACTIVE' });
+      if (r.persistenceFailed) hardBlockers.push({ kind: 'runtime', code: 'PERSISTENCE_FAILED' });
+      if (r.meta.runtimeCleanupPending === true || r.runtimeCleanupUnowned || r.runtimeCleanupInherited) hardBlockers.push({ kind: 'runtime', code: 'RUNTIME_CLEANUP_PENDING' });
+      if (r.meta.indeterminate === true) hardBlockers.push({ kind: 'mutation', code: 'RUN_INDETERMINATE' });
+      if (candidatePending(r.meta)) hardBlockers.push({ kind: 'mutation', code: 'CANDIDATE_SETTLEMENT_PENDING', submissionId: r.meta.candidateSettlement?.submissionId ?? null, stage: r.meta.candidateSettlement?.stage ?? null });
+      if (Array.isArray(r.meta.pendingMutations) && r.meta.pendingMutations.length > 0) hardBlockers.push({ kind: 'mutation', code: 'PENDING_MUTATIONS', count: r.meta.pendingMutations.length });
+      if (hardBlockers.length > 0) {
+        results.push({
+          workerId, runId, state: r.meta.state, phase: r.meta.phase, error: r.meta.error ? { code: r.meta.error.code } : null,
+          status: 'blocked', settled: false, persisted: false,
+          blockers: blockersBefore, missingEvidence: hardBlockers.map(b => b.code),
+          mutationAttempts: { scheduleRemove: 0, sessionAbort: 0, taskFail: 0 },
+          view: view(r),
+        });
+        continue;
+      }
+      if (loadedDeferred) { callerGuard(); runs.set(runId, r); }
+      const mutationAttempts = { scheduleRemove: 0, sessionAbort: 0, taskFail: 0 };
+      const forward = (domain, name, counter) => (...args) => {
+        callerGuard();
+        if (counter) mutationAttempts[counter]++;
+        return Promise.resolve().then(() => sdk[domain][name](...args)).then(value => { callerGuard(); return value; });
+      };
+      const host = {
+        tasks: Object.fromEntries(['get', 'list', 'listSchedules', 'getDelivery'].map(name => [name, forward('tasks', name)])),
+        sessions: Object.fromEntries(['get', 'list', 'context'].map(name => [name, forward('sessions', name)])),
+      };
+      host.tasks.unschedule = forward('tasks', 'unschedule', 'scheduleRemove');
+      host.tasks.fail = forward('tasks', 'fail', 'taskFail');
+      host.sessions.abort = forward('sessions', 'abort', 'sessionAbort');
+      const cleanup = runtime(copy(r.meta));
+      cleanup.recoveryReadOnly = true;
+      await reconcile(cleanup, host, { allowUnlistedKnownTasks: true });
+      callerGuard();
+      const missingEvidence = [];
+      if (cleanup.meta.recovery?.schedules !== true || cleanup.scheduleIds.size > 0) missingEvidence.push('HOST_SCHEDULES_UNCONFIRMED');
+      if (cleanup.meta.recovery?.tasks !== true || cleanup.meta.taskCreatePending || cleanup.meta.taskSettlementPending) missingEvidence.push('HOST_ROOT_TASK_UNCONFIRMED');
+      if (cleanup.meta.recovery?.coreTasks !== true || cleanup.meta.coreTaskCreatePending || cleanup.meta.coreTaskSettlementPending) missingEvidence.push('HOST_CORE_TASK_UNCONFIRMED');
+      if (cleanup.meta.recovery?.sessions !== true || cleanup.meta.sessions.some(s => s.cleanupPending || !confirmedSessionStop(s)
+        || typeof s.sessionId !== 'string' || !s.sessionId || typeof s.sessionPath !== 'string' || !s.sessionPath
+        || s.sendPending === true || !['accepted', 'not-sent', 'rejected'].includes(s.sendState))) {
+        missingEvidence.push('HOST_SESSIONS_UNCONFIRMED');
+      }
+      if (missingEvidence.length > 0) {
+        results.push({
+          workerId, runId, state: r.meta.state, phase: r.meta.phase, error: r.meta.error ? { code: r.meta.error.code } : null,
+          status: 'insufficient-evidence', settled: false, persisted: false,
+          blockers: inspectWorkerRunBlockers(cleanup), missingEvidence,
+          mutationAttempts,
+          view: view(r),
+        });
+        continue;
+      }
+      // All Host tasks, schedules, core tasks, and sessions are confirmed terminal/stopped.
+      // Preserve true terminal state and error; never promote unverified submissions to facts.
+      const m = r.meta;
+      m.phase = m.state;
+      if (!validTerminalEnd(m.endedAt)) m.endedAt = Date.now();
+      m.finalizing = false;
+      m.abortOutcome = 'confirmed';
+      m.cleanupPending = false;
+      m.schedulePending = false;
+      m.scheduleIds = [];
+      r.scheduleIds.clear();
+      m.taskSettlementPending = false;
+      m.coreTaskSettlementPending = false;
+      if (cleanup.meta.taskTerminalExpected && !m.taskTerminalExpected) m.taskTerminalExpected = cleanup.meta.taskTerminalExpected;
+      if (cleanup.meta.coreTaskTerminalExpected && !m.coreTaskTerminalExpected) m.coreTaskTerminalExpected = cleanup.meta.coreTaskTerminalExpected;
+      m.resourceBlocked = false;
+      m.recovery = copy(cleanup.meta.recovery);
+      m.reconciledAt = Date.now();
+      if (cleanup.meta.delivery && (!m.delivery
+        || ['pending', 'failed', 'unknown'].includes(m.delivery.state) && !['failed', 'unknown'].includes(cleanup.meta.delivery.state))) {
+        m.delivery = copy(cleanup.meta.delivery);
+      }
+      for (let i = 0; i < m.sessions.length; i++) {
+        const dst = m.sessions[i], src = cleanup.meta.sessions[i];
+        dst.active = false;
+        dst.cleanupPending = false;
+        dst.sendPending = false;
+        dst.setupPending = false;
+        dst.finalizing = false;
+        if (src?.sessionId) dst.sessionId = src.sessionId;
+        if (src?.sessionPath) dst.sessionPath = src.sessionPath;
+        if (src?.abortOutcome) dst.abortOutcome = src.abortOutcome;
+        if (['queued', 'running', 'starting', 'stopping'].includes(dst.state) || dst.state === 'stopped' && dst.phase !== 'stopped') {
+          dst.state = 'stopped'; dst.phase = 'stopped';
+        } else if (['failed', 'timed-out'].includes(dst.state) && dst.phase === 'finalizing') {
+          dst.phase = dst.state;
+        }
+      }
+      for (const sub of m.submissions) {
+        if (['pending', 'verifying', 'submitting'].includes(sub.state)) {
+          sub.state = 'not-recorded';
+        }
+      }
+      await persist(r, { preserveRunError: true });
+      callerGuard();
+      r.recoveryUnsettled = false;
+      if (r.deferredHistory) r.deferredHistoryReconciled = true;
+      for (let i = recoveryErrors.length - 1; i >= 0; i--) {
+        if (recoveryErrors[i].runId === runId && recoveryErrors[i].error?.code === 'RECOVERY_CLEANUP_PENDING') recoveryErrors.splice(i, 1);
+      }
+      results.push({
+        workerId, runId, state: m.state, phase: m.phase, error: m.error ? { code: m.error.code } : null,
+        status: 'settled', settled: true, persisted: true,
+        blockers: inspectWorkerRunBlockers(r), missingEvidence: [],
+        mutationAttempts,
+        view: view(r),
+      });
+    }
+    return { projectId, mode, runs: results };
+  }
   async function stopProjectWorker(projectId, runId, options = {}) {
     fields(options, ['force'], []); if (Object.hasOwn(options, 'force')) check(typeof options.force === 'boolean', 'INVALID_INPUT');
     const r = projectWorker(projectId, runId);
@@ -2023,6 +2424,11 @@ export async function createResearchService(sdk, { contexts, profiles, createCor
     const status = await profiles.getRoleToolStatus(role);
     check(status?.role === role && status.agentId === expected, 'ROLE_SELECTION_CONFLICT');
     return status;
+  }
+  async function workerToolStillEnabled(r, name) {
+    const status = await bounded(roleToolStatus(r, 'worker'));
+    return status.appEnabled === true && status.resolvedMode === 'full' && Array.isArray(status.disabledTools)
+      && !status.disabledTools.includes(name);
   }
   async function setupStatus(runId, context) {
     const r = await owned(runId, context);
@@ -2086,7 +2492,7 @@ export async function createResearchService(sdk, { contexts, profiles, createCor
     // A slow cleanup continues in its tracked promise; never claim confirmed abort.
     return view(r);
   }
-  async function result(runId, factId, context, options = {}) {
+  async function result(runId, factId, context, options = {}, bindProjectDelivery) {
     const r = await owned(runId, context); check(!disposed, 'DISPOSED'); check(!configuring, 'CONFIGURATION_BUSY');
     check(!r.deferredHistory || priorJournalReadSettled(r.meta), 'RUN_UNSETTLED');
     const naturalHistoryRead = r.deferredHistory && !priorJournalSettled(r.meta);
@@ -2099,9 +2505,49 @@ export async function createResearchService(sdk, { contexts, profiles, createCor
     }
     check(list || typeof factId === 'string' && FID.test(factId) && r.meta.projectId, 'INVALID_FACT_ID');
     check(!r.meta.finalizing && !r.meta.cleanupPending && !r.meta.runtimeCleanupPending && !r.meta.indeterminate, 'RUN_UNSETTLED');
+    const meta = r.meta, owner = meta.owner, projectId = meta.projectId, workerId = meta.workerId;
+    const { taskId, coreTaskId, endedAt } = meta, sessionId = owner?.sessionId, callerPath = context.sessionPath, token = context.callToken;
+    const runSettled = () => !disposed && !configuring && !r.persistenceFailed && runs.get(runId) === r && r.meta === meta
+      && meta.mode === 'project-worker' && meta.runId === runId && meta.projectId === projectId && meta.workerId === workerId
+      && meta.owner === owner && owner?.sessionId === sessionId && owner?.sessionPath === callerPath
+      && context.sessionPath === callerPath && context.callToken === token && meta.taskId === taskId && meta.coreTaskId === coreTaskId && meta.endedAt === endedAt
+      && taskIdValid(taskId) && taskIdValid(coreTaskId) && taskId !== coreTaskId && validTerminalEnd(endedAt)
+      && meta.state === 'finished' && meta.phase === 'finished' && meta.abortOutcome === 'confirmed'
+      && meta.taskTerminalExpected === 'completed' && meta.coreTaskTerminalExpected === 'completed' && meta.taskSettlementPending === false
+      && !coordinatorBusy(r) && cleanWorkerTerminal(meta) && (r.recovered ? priorJournalReadSettled(meta) : r.coreDisposed);
+    let delivery;
+    if (typeof bindProjectDelivery === 'function' && runSettled()) {
+      try { delivery = bindProjectDelivery({ projectId, workerId, runId, sessionId }, context); } catch { /* Optional; leave the normal read alone. */ }
+    }
+    const operation = list ? 'fact_list_page' : 'fact_get';
+    const binding = { projectId, runId, role: 'main', author: meta.selections?.main?.agentId || 'research-result' };
     const core = createCore(); r.readCores.add(core);
-    const reading = Promise.resolve().then(() => core.call({ projectId: r.meta.projectId, runId, role: 'main', author: r.meta.selections?.main?.agentId || 'research-result' }, list ? 'fact_list_page' : 'fact_get', list ? options : { fact_id: factId }));
+    let attempt;
+    const reading = Promise.resolve().then(() => {
+      // Same taskless read as before. A finished task is a business witness,
+      // not a runtime grant; never pass its ID back to the Host.
+      attempt = delivery ? core.call(binding, operation, list ? options : { fact_id: factId }, undefined, projectWorkerResultOptions(binding, operation))
+        : core.call(binding, operation, list ? options : { fact_id: factId });
+      return attempt;
+    });
     r.operations.add(reading);
+    const offer = (out, raw) => {
+      if (!delivery || !runSettled()) return;
+      const retire = takeSettledCoreExchange(core, attempt, operation, raw);
+      if (!retire) return;
+      const expected = JSON.stringify(out);
+      const bytes = list ? null : Buffer.from(out.fact.markdown, 'utf8');
+      const sha256 = bytes && createHash('sha256').update(bytes).digest('hex');
+      offerReadDelivery(out, context, 'worker_result', { retire,
+        matches: evidence => JSON.stringify(evidence.value) === expected && (list || evidence.attachment?.sessionId === sessionId
+          && evidence.attachment?.sha256 === sha256 && evidence.attachment.bytes === bytes.length),
+        async reauthorize() {
+          if (!runSettled()) return null;
+          const projectGuard = await delivery.reauthorize();
+          return () => runSettled() && projectGuard() === true;
+        },
+      });
+    };
     let value, primary = null, primaryInfo = null, cleanupError = null, result;
     try {
       value = await reading;
@@ -2129,7 +2575,7 @@ export async function createResearchService(sdk, { contexts, profiles, createCor
     clearRuntimeCleanup(r);
     // A successful read under the natural completion witness leaves the old
     // journal and its diagnostics intact. New uncertainty uses the existing fence.
-    if (naturalHistoryRead && !primary && !cleanupError) return result;
+    if (naturalHistoryRead && !primary && !cleanupError) { offer(result, value); return result; }
     const cleanup = { confirmed: !cleanupError, error: cleanupError ? errorInfo(cleanupError) : null };
     r.meta.lastResultError = primary || cleanupError ? { primary: primaryInfo, cleanup } : null;
     try { await persist(r, { preserveRunError: true }); }
@@ -2141,6 +2587,7 @@ export async function createResearchService(sdk, { contexts, profiles, createCor
       throw primary;
     }
     if (cleanupError) { try { cleanupError.resultCleanup = cleanup; } catch { /* immutable Error */ } throw cleanupError; }
+    offer(result, value);
     return result;
   }
   function assertInvocation(r, binding, entry = r?.current) {
@@ -2185,11 +2632,72 @@ export async function createResearchService(sdk, { contexts, profiles, createCor
   }
   async function invoke(name, args, hostContext) {
     const { r, binding, entry } = await authorizedInvocation(name, hostContext);
-    assertInvocation(r, binding, entry);
+    const invocationLive = () => assertInvocation(r, binding, entry);
+    invocationLive();
+    async function releaseAfterAuthority(retire, delivered = () => true) {
+      invocationLive();
+      check(await workerToolStillEnabled(r, name), 'ROLE_DENIED');
+      invocationLive();
+      const current = await bindings.authorize(name, hostContext); // Fresh Host session and role ownership.
+      const currentLive = () => { invocationLive(); assertInvocation(r, current, entry); return true; };
+      currentLive();
+      await retire(() => currentLive() && delivered());
+      currentLive();
+    }
+    async function observe(operation, input) {
+      let retire;
+      const value = await coreCall(r, binding, operation, input, undefined, { guard: invocationLive, offerRetirement: release => { retire = release; } });
+      // Searches/private notes are transient observations. Restart reconciliation
+      // uses run metadata and Host receipts, never these IPC responses; canonical
+      // knowledge and private notes live separately. No duplicate prose/audit.
+      if (retire) {
+        check(workerObservationMatches(operation, input, value), 'CORE_RESULT_INVALID');
+        await releaseAfterAuthority(retire);
+      }
+      return value;
+    }
     const attempt = name === 'fact_submit' && binding.role === 'worker' ? beginSubmissionAttempt(r, binding, 'backend') : null;
     let submissionStage = 'input', prepareBusyError;
     const job = (async () => {
       encoded(args); check(object(args), 'INVALID_INPUT');
+      if (name === WORKER_CONTEXT_TOOL) {
+        check(binding.role === 'worker', 'ROLE_DENIED');
+        check(validWorkerContextInput(args), 'INVALID_INPUT');
+        const taskId = r.meta.coreTaskId, core = r.core;
+        const live = () => {
+          invocationLive();
+          check(taskIdValid(taskId) && r.meta.coreTaskId === taskId && core && r.core === core && !r.coreDisposed, 'CORE_TASK_RECEIPT_MISMATCH');
+          return true;
+        };
+        const authorizeRead = async () => {
+          live();
+          assertInvocation(r, await bindings.authorize(name, hostContext), entry);
+          live();
+          const [enabled, capabilities, selected, task] = await Promise.all([
+            workerToolStillEnabled(r, name),
+            bounded(sdk.capabilities.get({ sessionId: binding.sessionId })),
+            bounded(sdk.sessions.getToolSelection({ sessionId: binding.sessionId })),
+            bounded(sdk.tasks.get(taskId)),
+          ]);
+          const bound = r.handles.find(item => item.entry === entry)?.handle.snapshot();
+          check(enabled && workerContextToolEnabled(name, binding.sessionId, capabilities, selected, bound), 'ROLE_DENIED');
+          coreTaskReceipt(task, binding.runId, taskId, true);
+          live();
+        };
+        await authorizeRead();
+        let retire;
+        const value = args.section === 'assignment'
+          ? await step(r, () => readWorkerAssignment(store, binding, live))
+          : await coreCall(r, binding, WORKER_CONTEXT_CORE, args, undefined, { guard: live, offerRetirement: release => { retire = release; } });
+        checkedWorkerContextResult(args, value);
+        await authorizeRead();
+        if (retire) {
+          await retire(live);
+          await authorizeRead();
+        }
+        live();
+        return value;
+      }
       if (name === 'math_assign') {
         check(binding.role === 'main' && r.meta.phase === 'planning', 'PHASE_DENIED'); fields(args, ['task']); text(args.task);
         if (r.assignment !== undefined) { check(r.assignment === args.task, 'ASSIGNMENT_CONFLICT'); return r.assignmentPromise; }
@@ -2205,11 +2713,64 @@ export async function createResearchService(sdk, { contexts, profiles, createCor
         return r.assignmentPromise;
       }
       if (name === 'search_arxiv_theorems') { fields(args, ['query', 'num_results'], ['query']); text(args.query, 16384); return literature.search(args.query, args.num_results ?? 10, { signal: signal(r) }); }
+      if (name === 'fact_get') {
+        check(binding.role === 'worker', 'ROLE_DENIED');
+        fields(args, ['fact_id']); check(matchesId(FID, args.fact_id), 'INVALID_FACT_ID');
+        const taskId = r.meta.coreTaskId, core = r.core;
+        const lookupLive = () => {
+          invocationLive();
+          check(taskIdValid(taskId) && r.meta.coreTaskId === taskId && core && r.core === core && !r.coreDisposed, 'CORE_TASK_RECEIPT_MISMATCH');
+          return true;
+        };
+        const reauthorize = async () => {
+          lookupLive();
+          check(typeof sdk.capabilities?.get === 'function' && typeof sdk.sessions?.getToolSelection === 'function', 'ROLE_DENIED');
+          const [enabled, capabilities, selected, task] = await Promise.all([
+            workerToolStillEnabled(r, name),
+            bounded(sdk.capabilities.get({ sessionId: binding.sessionId })),
+            bounded(sdk.sessions.getToolSelection({ sessionId: binding.sessionId })),
+            bounded(sdk.tasks.get(taskId)),
+          ]);
+          const bound = r.handles.find(item => item.entry === entry)?.handle.snapshot();
+          check(enabled && workerContextToolEnabled(name, binding.sessionId, capabilities, selected, bound), 'ROLE_DENIED');
+          coreTaskReceipt(task, binding.runId, taskId, true);
+          assertInvocation(r, await bindings.authorize(name, hostContext), entry);
+          lookupLive();
+        };
+        await reauthorize();
+        let value, retire;
+        try {
+          value = await coreCall(r, binding, name, args, undefined, { guard: lookupLive, offerRetirement: release => { retire = release; } });
+        } catch (error) {
+          if (error?.code === 'RESEARCH_RUNTIME_REJECTED' && error.operation === name) {
+            const code = error.coreError?.code;
+            if (code === 'not_found' || code === 'revoked') throw Object.assign(failure(code === 'revoked' ? 'FACT_REVOKED' : 'FACT_NOT_FOUND'), { cause: error, runtime: runtimeFailureInfo(error) });
+          }
+          throw error; // Preserve actual Core and transport limits and diagnostics.
+        }
+        // Delivery authority and validation are required even when the bridge has
+        // no owned exchange to retire (legacy runs, other platforms, or no proof).
+        await reauthorize();
+        checkedWorkerLookup(value, args.fact_id);
+        if (retire) {
+          // Refresh again AFTER waiting for the IPC lane, before any unlink.
+          // A denial discovered there must both suppress delivery and retain IPC.
+          let refreshed = false, denial;
+          await retire(lookupLive, async () => {
+            try { await reauthorize(); refreshed = true; return true; }
+            catch (error) { denial = error; return false; }
+          });
+          if (denial) throw denial;
+          if (!refreshed) await reauthorize(); // No lane evidence (e.g. timeout); no cleanup.
+        }
+        lookupLive();
+        return value;
+      }
       if (name === 'math_local_memory') {
         check(binding.role === 'worker', 'ROLE_DENIED'); fields(args, ['action', 'text'], ['action']);
         check(args.action === 'append' || args.action === 'read', 'INVALID_INPUT');
         if (args.action === 'append') text(args.text, 256 * 1024); else check(!Object.hasOwn(args, 'text'), 'INVALID_INPUT');
-        return coreCall(r, binding, `local_memory_${args.action}`, args.action === 'append' ? { text: args.text } : {});
+        return args.action === 'read' ? observe('local_memory_read', {}) : coreCall(r, binding, 'local_memory_append', { text: args.text });
       }
       if (name === 'fact_submit') {
         submissionStage = 'slot';
@@ -2221,8 +2782,8 @@ export async function createResearchService(sdk, { contexts, profiles, createCor
         entry.submitted = true;
         submissionStage = 'prepare';
         await persist(r); ensure(r); // The synchronous slot check/set above stays ahead of every await.
-        let prepared;
-        try { prepared = await coreCall(r, binding, 'prepare_submission', args); }
+        let prepared, retirePreparation;
+        try { prepared = await coreCall(r, binding, 'prepare_submission', args, undefined, { guard: invocationLive, offerRetirement: retire => { retirePreparation = retire; } }); }
         catch (error) { if (confirmedCoreBusy(error, 'prepare_submission')) prepareBusyError = error; throw error; }
         check(object(prepared) && SHA.test(prepared.candidateDigest || '') && object(prepared.predecessorDigests) && Object.entries(prepared.predecessorDigests).every(([k, v]) => FID.test(k) && typeof v === 'string' && SHA.test(v)) && object(prepared.precheck) && typeof prepared.precheck.passed === 'boolean', 'PREPARATION_INVALID');
         if (!prepared.precheck.passed) {
@@ -2234,9 +2795,12 @@ export async function createResearchService(sdk, { contexts, profiles, createCor
         }
         const candidateFile = pathOf(r, `submissions/${submissionId}/candidate.json`);
         await store.write(candidateFile, encoded({ binding: coreBinding(binding), arguments: args, prepared })); ensure(r);
-        r.meta.submissions.push({ submissionId, state: 'pending', candidateFile, workerSessionId: binding.sessionId }); r.roundSubmission = submissionId;
+        const submission = { submissionId, state: 'pending', candidateFile, workerSessionId: binding.sessionId };
+        r.meta.submissions.push(submission); r.roundSubmission = submissionId;
         attempt.outcome = 'registered'; attempt.code = 'SUBMISSION_REGISTERED'; attempt.submissionId = submissionId;
         await persist(r); ensure(r);
+        if (retirePreparation && passedPreparationMatches(args, prepared)) await releaseAfterAuthority(retirePreparation, () =>
+          entry.submitted && r.roundSubmission === submissionId && submission.state === 'pending' && r.meta.submissions.includes(submission));
         return { pending: true, submissionId, accepted: false };
       }
       if (name === 'math_verification_report') {
@@ -2250,6 +2814,7 @@ export async function createResearchService(sdk, { contexts, profiles, createCor
         } catch (e) { void terminate(r, 'failed', e); throw e; }
       }
       check(['gm_add', 'gm_search', 'fact_search', 'fact_revoke'].includes(name), 'TOOL_NOT_ALLOWED');
+      if (WORKER_OBSERVATIONS.has(name)) return observe(name, args);
       const value = await coreCall(r, binding, name, args);
       if (name === 'fact_revoke') {
         check(Array.isArray(value.revoked), 'REVOCATION_INVALID'); r.meta.verifiedFactIds = r.meta.verifiedFactIds.filter((id) => !value.revoked.includes(id)); await persist(r);
@@ -2308,7 +2873,7 @@ export async function createResearchService(sdk, { contexts, profiles, createCor
     else if (typeof registration?.dispose === 'function') await bounded(registration.dispose());
     return { cleanupPending: recoveryErrors.length > 0 || [...runs.values()].some((r) => r.meta.cleanupPending), recoveryErrors: copy(recoveryErrors), runs: [...runs.values()].map(view) };
   }
-  return Object.freeze({ run, status, setupStatus, setToolMode, result, stop, invoke, dispose, confirmProjectAdmission, prepareProjectHistory, prepareProjectWorkerHistory, validateWorkerDispatch, isWorkerAdmissionRejection, startWorkerRun, projectWorkerStatus, projectWorkerDiagnostic, projectWorkerMonitor, projectDashboardWriteState, projectDashboardHistorySeal, projectDashboardHistoricalCleanup, projectVerificationReads, projectWorkerRecheck, stopProjectWorker, recordSubmissionInputRejection,
+  return Object.freeze({ run, status, setupStatus, setToolMode, result, stop, invoke, dispose, confirmProjectAdmission, prepareProjectHistory, prepareProjectWorkerHistory, validateWorkerDispatch, isWorkerAdmissionRejection, startWorkerRun, projectWorkerStatus, projectWorkerDiagnostic, readProjectWorkerDiagnostic, projectWorkerMonitor, projectDashboardWriteState, projectDashboardHistorySeal, projectDashboardHistoricalCleanup, projectVerificationReads, projectWorkerRecheck, projectWorkerReconcile, stopProjectWorker, recordSubmissionInputRejection,
     // Synchronous refusal-only shutdown witness; includes non-Project research.
     dashboardShutdownIdle: () => !disposed && !dataRootFailed && !configuring && unconfirmedWorkers.size === 0
       && [...runs.values()].every(r => !workerBusy(r) && !r.recoveryCheck && !r.persistenceFailed && !r.unsettledMutation

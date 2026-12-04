@@ -52,16 +52,18 @@ test('workerStop resourceBlocked normalizes only existing metadata semantics and
   assert.equal(stopScope(input, 3), null);
   assert.equal(stopScope({ generation: 2, targets: [] }, 2), null);
   assert.equal(stopScope({ generation: 2, targets: [{ workerId: 'worker-1', runId: null }] }, 2), null);
+  for (const workerId of ['worker-8', 'worker-7\n', 'prefix-worker-7', ['worker-7']]) {
+    assert.equal(stopScope({ generation: 2, targets: [{ workerId, runId: null, complete: true }] }, 2), null);
+  }
 });
 
 test('workerStop captures all stop targets including explicit no-run, and status/doctor observe without writes or side effects', async t => {
-  const f = await fixture(t, { multiWorker: true, roundBoundaryStop: true }), p = await f.create({ problem: 'opaque all-worker stop', workers: 2 });
-  await f.service.assign({ task: 'opaque target', workerId: 'worker-1' }, p.context); await startGoal(f, p);
-  const run = await f.service.start({ projectId: p.projectId, workerId: 'worker-1' }, p.context);
+  const f = await fixture(t, { multiWorker: true, roundBoundaryStop: true }), p = await f.create({ problem: 'opaque all-worker stop', workers: 7 });
+  await f.service.assign({ task: 'opaque target', workerId: 'worker-7' }, p.context); await startGoal(f, p);
+  const run = await f.service.start({ projectId: p.projectId, workerId: 'worker-7' }, p.context);
   const stopped = await f.service.goal('stop', { projectId: p.projectId }, origin);
-  assert.deepEqual(stopped.workerStopScope, { generation: stopped.workerStop.generation, targets: [
-    { workerId: 'worker-1', runId: run.runId, complete: true }, { workerId: 'worker-2', runId: null, complete: true },
-  ] });
+  const targets = Array.from({ length: 7 }, (_, i) => ({ workerId: `worker-${i + 1}`, runId: i === 6 ? run.runId : null, complete: true }));
+  assert.deepEqual(stopped.workerStopScope, { generation: stopped.workerStop.generation, targets });
   assert.equal(stopped.workerStop.cleanupPending, true); assert.equal(stopped.workerStopReconciliation.state, 'pending');
   Object.assign(f.jobs.get(run.runId), clean());
   const before = await bytes(f.dataDir), counts = Object.fromEntries(Object.entries(f.calls).map(([key, calls]) => [key, calls.length]));
@@ -76,7 +78,7 @@ test('workerStop captures all stop targets including explicit no-run, and status
     assert.deepEqual(current.workerStop, stopped.workerStop); assert.deepEqual(current.workerStopScope, stopped.workerStopScope);
     assert.deepEqual(current.continuationBudget, stopped.continuationBudget);
     assert.deepEqual(report.goal.workerStopReconciliation, current.workerStopReconciliation);
-    assert.equal(current.workerStopReconciliation.targets.length, 2);
+    assert.deepEqual(current.workerStopReconciliation.targets.map(({ workerId, runId, complete }) => ({ workerId, runId, complete })), targets);
     assert.doesNotMatch(JSON.stringify(report), /sessionPath|provider|callToken|TASK|private/);
     assert.deepEqual(await bytes(f.dataDir), before);
     for (const key of ['tasks', 'schedules', 'unschedules', 'sessions', 'sends', 'starts', 'stops', 'core', 'factories']) assert.equal(f.calls[key].length, counts[key], key);

@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { fixture, origin, defer } from './helpers/project-service-fixture.mjs';
+import { fixtureFactDigestBatch } from './helpers/project-fact-digest-fixture.mjs';
 const id = n => n.toString(16).padStart(16, '0');
 const fact = (n, predecessors = [], statement = true) => ({ fact_id: id(n), predecessors,
   markdown: `---\nfact_id: ${id(n)}\npredecessors: [${predecessors.join(', ')}]\nexternal_refs: [{"key":"K${n}","title":"REFERENCE_${n}","cited_for":"USE_${n}"}]\n---\n${statement ? '## statement\nSTATEMENT_' + n + '_SENTINEL\n' : '## opaque-ancestor\nUNSELECTED_ANCESTOR_SENTINEL\n'}## proof\nPROOF_${n}_SENTINEL\n` });
@@ -19,6 +20,7 @@ async function setup(t, { target = true, headlines = false } = {}) {
       const meta = await g.metadata(state.q); assert.equal(meta.writer.sessionId, state.binding.sessionId, 'identity must be durable before onBound fresh gather'); state.boundGather++;
     }
     if (operation === 'fact_list_page') return { facts: [...facts.values()] };
+    if (operation === 'fact_digest_batch') return fixtureFactDigestBatch(args, id => facts.get(id)?.markdown);
     assert.equal(operation, 'fact_get', 'no canonical mutation or downstream operation'); const row = facts.get(args.fact_id);
     if (!row) throw Object.assign(new Error('unknown fixture fact'), { code: 'PROJECT_CORE_INVALID_RESULT' }); return structuredClone(row);
   }, summaryWriter: { async start(input) {

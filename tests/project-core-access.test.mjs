@@ -6,7 +6,8 @@ import path from 'node:path';
 import { createAppSdk } from '../packages/hana-math/sdk/index.js';
 import { createResearchRuntime, runtimeFailureInfo } from '../packages/hana-math/runtime/research-runtime.mjs';
 import * as coreAccess from '../packages/hana-math/project-core-access.mjs';
-const { createProjectCoreAccess } = coreAccess;
+import { fixtureFactPage } from './fact-page-fixture.mjs';
+const { createProjectCoreAccess, recycleSettledProjectRead, PROJECT_CORE_STATE_PERSISTED } = coreAccess;
 const ipcReason = error => coreAccess.projectCoreManagedIpcRefusal?.(error) ?? null;
 
 const clone = (v) => JSON.parse(JSON.stringify(v));
@@ -32,8 +33,9 @@ async function fixture(t, hooks = {}, realCore = false) {
         events.push('create'); assert.equal(input.scope, 'app'); assert.equal(input.delivery, 'none');
         assert.deepEqual(Object.keys(input).sort(), ['delivery', 'externalId', 'label', 'metadata', 'scope']);
         assert.equal(states.at(-1).phase, 'creating'); assert.equal(states.at(-1).pending, true);
-        const record = { taskId: `app:hana-math:fixture-${++sequence}`, type: 'app', pluginId: 'hana-math', scope: 'app', delivery: 'none',
-          parentSessionId: null, parentSessionPath: null, status: 'pending', metadata: clone(input.metadata), createdAt: 0, updatedAt: 0 };
+        const record = { taskId: `app:hana-math:fixture-${++sequence}`, type: 'app:hana-math', pluginId: 'hana-math', scope: 'app', delivery: 'none',
+          parentSessionId: null, parentSessionPath: null, status: 'pending', metadata: { ...clone(input.metadata), externalId: input.externalId },
+          handlerKey: null, retryable: false, createdAt: 0, updatedAt: 0 };
         tasks.set(record.taskId, record); createEntered.resolve();
         if (hooks.createGate) await hooks.createGate.promise;
         if (hooks.createError) throw hooks.createError;
@@ -55,6 +57,12 @@ async function fixture(t, hooks = {}, realCore = false) {
         const record = tasks.get(id); assert.ok(['pending', 'running'].includes(record.status));
         record.status = 'failed'; record.error = clone(error); settled.resolve(); return clone(record);
       },
+      ...(hooks.recycle ? { async recycle(id, options) {
+        events.push('recycle'); assert.equal(options, undefined, 'Host defaults to own scope');
+        const record = tasks.get(id);
+        assert.equal(record.status, 'completed'); assert.ok(disposals.has(id));
+        return hooks.recycle(id, tasks);
+      } } : {}),
     },
     runtime: {
       async start(input) {
@@ -249,6 +257,118 @@ test('forbidden operations, identity/path selectors and exotic JSON are rejected
   await rejected(f.access.call('gm_search', { query: 'opaque', kinds: new Exotic() }), 'PROJECT_CORE_INVALID_INPUT');
   assert.equal(evaluated, false); assert.equal(f.tasks.size, 0);
   await f.access.call('fact_list', {});
+});
+
+const readFactId = '0123456789abcdef';
+const readFactArgs = { fact_id: readFactId };
+const readFact = { fact_id: readFactId, markdown: 'opaque canonical fact', predecessors: [] };
+function taskRecyclingFixture(t, overrides = {}) {
+  const calls = [];
+  const hooks = { coreResult(operation, args) {
+    if (operation === 'fact_get') return readFact;
+    if (operation === 'fact_list_page') return fixtureFactPage([], args, 'project-a');
+    if (operation === 'dashboard_factgraph') return { projectId: 'project-a', asOf: 'a'.repeat(64), graph: { nodes: [], edges: [], max_depth: 0 } };
+    if (operation === 'dashboard_memory') return { projectId: 'project-a', data: { kind: 'plan', count: 0, entries: [] } };
+    return { accepted: true };
+  }, onState: () => PROJECT_CORE_STATE_PERSISTED,
+  recycle(id, tasks) { calls.push(id); assert.equal(tasks.delete(id), true); return { ok: true }; }, ...overrides };
+  return fixture(t, hooks).then(f => ({ ...f, recycleCalls: calls }));
+}
+
+test('Host recycling requires final saved revision, exact result identity and the four read operations', async t => {
+  const saving = deferred(), resume = deferred(); let f;
+  f = await taskRecyclingFixture(t, { async onState(row) {
+    if (row.phase === 'finished' && row.operation === 'fact_get') { saving.resolve(); await resume.promise; }
+    await fs.writeFile(path.join(f.dataDir, row.operationId + '.json'), JSON.stringify(row));
+    return PROJECT_CORE_STATE_PERSISTED;
+  } });
+  const other = await taskRecyclingFixture(t);
+  const pending = f.access.callReadScratch('fact_get', readFactArgs);
+  await saving.promise;
+  const id = f.tasks.keys().next().value; assert.equal(f.tasks.get(id).status, 'completed'); assert.deepEqual(f.recycleCalls, []);
+  resume.resolve(); const value = await pending;
+  assert.equal(recycleSettledProjectRead(other.access, value), undefined);
+  assert.equal(recycleSettledProjectRead(f.access, clone(value)), undefined);
+  assert.deepEqual(f.recycleCalls, []);
+  await recycleSettledProjectRead(f.access, value);
+  assert.equal(recycleSettledProjectRead(f.access, value), undefined);
+  const row = f.access.snapshot().current;
+  assert.deepEqual(JSON.parse(await fs.readFile(path.join(f.dataDir, row.operationId + '.json'))), row);
+  assert.equal(row.taskId, id);
+  for (const read of [() => f.access.call('fact_list_page'), () => f.access.dashboardMemory({ view: 'channel', kind: 'plan' }), () => f.access.dashboardFactgraph()]) {
+    await recycleSettledProjectRead(f.access, await read());
+  }
+  assert.equal(f.recycleCalls.length, 4); assert.equal(new Set(f.recycleCalls).size, 4); assert.equal(f.tasks.size, 0);
+  for (const [operation, args] of [['gm_add', { kind: 'plan', claim: 'opaque' }], ['fact_revoke', { fact_id: readFactId, reason: 'opaque' }],
+    ['gm_search', { query: 'opaque' }], ['fact_search', { query: 'opaque' }], ['fact_list', {}]]) {
+    assert.equal(recycleSettledProjectRead(f.access, await f.access.call(operation, args)), undefined);
+  }
+  assert.equal(f.recycleCalls.length, 4); assert.equal(f.tasks.size, 5);
+});
+
+test('Host recycling keeps unproven receipts, failures and unacknowledged audit', async t => {
+  for (const [name, overrides] of [
+    ['no durable audit', { onState() {} }],
+    ['only intermediate audit acknowledged', { onState: row => row.phase === 'finished' ? undefined : PROJECT_CORE_STATE_PERSISTED }],
+    ['recovered audit error', { onState: row => row.phase === 'disposing' ? false : PROJECT_CORE_STATE_PERSISTED }],
+    ['legacy create externalId', { createReceipt: row => ({ ...row, externalId: row.metadata.externalId, metadata: { ...row.metadata, externalId: undefined } }) }],
+    ['misbound get externalId', { getReceipt: row => ({ ...row, metadata: { ...row.metadata, externalId: 'old-operation' } }) }],
+    ['child task', { completeReceipt: row => ({ ...row, parentTaskId: 'unrelated' }) }],
+    ['handler', { completeReceipt: row => ({ ...row, handlerKey: 'unrelated' }) }],
+    ['retryable', { createReceipt: row => ({ ...row, retryable: true }) }],
+    ['wrong terminal result binding', { completeReceipt: row => ({ ...row, result: { ...row.result, projectId: 'other' } }) }],
+    ['invalid fact business result', { coreResult: () => ({ ...readFact, fact_id: 'b'.repeat(16) }) }],
+    ['no recycle API', { recycle: undefined }],
+  ]) await t.test(name, async st => {
+    const f = await taskRecyclingFixture(st, overrides);
+    assert.ok(await f.access.call('fact_get', readFactArgs).then(value => {
+      assert.equal(recycleSettledProjectRead(f.access, value), undefined); return value;
+    }));
+    assert.equal(f.access.snapshot().current.taskStatus, 'completed'); assert.equal(f.tasks.size, 1);
+    assert.equal(f.events.includes('recycle'), false);
+  });
+  for (const [name, overrides, code] of [
+    ['foreign create', { createReceipt: row => ({ ...row, pluginId: 'other', taskId: 'old' }), expectUnsettled: true }, 'PROJECT_CORE_TASK_RECEIPT_INVALID'],
+    ['wrong scope', { createReceipt: row => ({ ...row, scope: 'session' }), expectUnsettled: true }, 'PROJECT_CORE_TASK_RECEIPT_INVALID'],
+    ['with delivery', { createReceipt: row => ({ ...row, delivery: 'next-step' }), expectUnsettled: true }, 'PROJECT_CORE_TASK_RECEIPT_INVALID'],
+    ['failed Core', { coreError: failure('RESEARCH_RUNTIME_REJECTED') }, 'RESEARCH_RUNTIME_REJECTED'],
+    ['failed final write', { onState: row => row.phase === 'finished' ? false : PROJECT_CORE_STATE_PERSISTED, expectUnsettled: true }, 'PROJECT_CORE_PERSISTENCE_FAILED'],
+  ]) await t.test(name, async st => {
+    const f = await taskRecyclingFixture(st, overrides);
+    const old = { taskId: 'old', pluginId: 'other', status: 'completed' }; f.tasks.set(old.taskId, old);
+    const error = await rejected(f.access.call('fact_get', readFactArgs), code);
+    assert.equal(recycleSettledProjectRead(f.access, error), undefined);
+    assert.strictEqual(f.tasks.get(old.taskId), old); assert.equal(f.tasks.size, 2);
+    assert.equal(f.events.includes('recycle'), false);
+  });
+});
+
+for (const mode of ['reject', 'negative reply', 'hang']) test(`Host recycling ${mode} leaves a valid result and trips a per-instance fuse`, async t => {
+  const blocked = deferred(); let attempts = 0;
+  const f = await taskRecyclingFixture(t, { recycle() {
+    attempts++;
+    if (mode === 'reject') throw failure('APP_HOST_ERROR');
+    if (mode === 'negative reply') return { ok: false };
+    return blocked.promise;
+  } });
+  const first = await f.access.call('fact_get', readFactArgs);
+  assert.deepEqual(first, readFact);
+  if (mode === 'hang') t.mock.timers.enable({ apis: ['setTimeout'] });
+  const recycling = recycleSettledProjectRead(f.access, first);
+  assert.equal(attempts, 1);
+  if (mode === 'hang') {
+    const second = await f.access.call('fact_get', readFactArgs);
+    assert.deepEqual(second, readFact); assert.equal(recycleSettledProjectRead(f.access, second), undefined);
+    t.mock.timers.tick(499); await turn(); assert.equal(attempts, 1);
+    t.mock.timers.tick(1); await recycling;
+    t.mock.timers.reset(); blocked.resolve({ ok: true }); await turn();
+  } else await recycling;
+  for (let i = 0; i < 3; i++) {
+    const next = await f.access.call('fact_get', readFactArgs);
+    assert.deepEqual(next, readFact); assert.equal(recycleSettledProjectRead(f.access, next), undefined);
+  }
+  assert.equal(attempts, 1); assert.equal(f.tasks.size, mode === 'hang' ? 5 : 4);
+  assert.equal(f.access.snapshot().pending, false);
 });
 
 test('constructor validates project/author and requires real task and persistence APIs', () => {

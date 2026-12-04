@@ -1,10 +1,10 @@
 {
   "schemaVersion": 1,
   "sourceRepository": "Danus",
-  "scope": "Verbatim static contracts only; dynamic TASK.md, Statement, Proof and kickoff inputs are not copied. This is provenance metadata, not a runtime dependency on the Danus repository.",
+  "scope": "Pinned upstream contracts and their environment adaptations; dynamic task, candidate and kickoff inputs are not copied. This is provenance metadata, not a runtime dependency on the Danus repository.",
   "promptFields": {
-    "agents": "Complete UTF-8 source, preserving every line break and the trailing newline.",
-    "identity": "Verbatim first complete body paragraph after the source title, excluding the separating blank lines.",
+    "agents": "Complete UTF-8 adapted contract, preserving the trailing newline.",
+    "identity": "Verbatim first complete body paragraph of the adapted contract, excluding the separating blank lines.",
     "publicAgents": "The same verbatim first body paragraph as identity; no authored summary."
   },
   "roles": {
@@ -24,10 +24,10 @@
       "sha256": "44576585a4975f4417f0adf78e6ec1bb71be316fde7e4ab182020d831ef8ab19",
       "sourceGitHead": "839c471d0560b9b5308afc6cbb59a138819fe16c",
       "sourceLocallyModified": false,
-      "adaptedSha256": "e391229a6c60d923375a79a9cf0f389e438461a4211808ed9e311f728caa51d2",
+      "adaptedSha256": "9ad5a3411b4dea271fad6f521c9d1455baf33cdb6ce4e25347aa677107acc36e",
       "adaptation": {
         "module": "contract-adaptation.mjs",
-        "replacements": 7
+        "replacements": 24
       }
     },
     "verifier": {

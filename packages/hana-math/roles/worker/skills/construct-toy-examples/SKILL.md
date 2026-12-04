@@ -28,7 +28,7 @@ Read:
 ## Output Contract
 
 Publish each toy example to global memory with `gm_add` (kind `example`):
-`claim` = what the example shows, `evidence` = the construction, plus these fields:
+`claim` = what the example shows, `evidence` = the construction. Put these fields in `links`:
 
 ```json
 {
@@ -48,12 +48,12 @@ Publish each toy example to global memory with `gm_add` (kind `example`):
 - `gm_add` (publish the example finding)
 - `gm_search` (recall related findings)
 - `search_arxiv_theorems` for matching examples/known motifs
-- Codex built-in web search for known example families and standard constructions
+- `web_search` for known example families and standard constructions
 - use `$search-math-results` when broader retrieval is needed
 
 ## Failure Logging
 
-If generated examples are inconclusive, append an `events` record:
+If generated examples are inconclusive, use `math_local_memory` (`append`) to note:
 
 - `event_type="toy_examples_inconclusive"`
 - include attempted example families

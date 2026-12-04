@@ -5,6 +5,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { defer, fixture, origin } from './helpers/project-service-fixture.mjs';
+import { fixtureFactDigestBatch } from './helpers/project-fact-digest-fixture.mjs';
 const multiWorkerFixture = (t, behavior = {}) => fixture(t, { ...behavior, multiWorker: true });
 
 const admissionsTurn = () => new Promise(resolve => setImmediate(resolve));
@@ -26,9 +27,9 @@ test('create workers:2 prepares two worker workspaces and persists extraWorkers'
   assert.deepEqual(meta.extraWorkers, [{ workerId: 'worker-2', assignment: { state: 'unassigned' }, start: { state: 'idle' }, lastRun: null, runs: [], status: null }]);
 });
 
-test('create rejects workers 0, 5, non-integer and non-number before any task', async t => {
+test('create rejects workers 0, 8, non-integer and non-number before any task', async t => {
   const f = await multiWorkerFixture(t);
-  for (const workers of [0, 5, 1.5, '2', null, -1]) {
+  for (const workers of [0, 8, 1.5, '2', null, -1]) {
     await assert.rejects(f.service.create({ problem: 'opaque invalid workers', workers }, origin), { code: 'PROJECT_INVALID_INPUT' });
   }
   assert.equal(f.calls.tasks.length, 0); assert.equal(f.calls.sessions.length, 0);
@@ -38,7 +39,7 @@ test('N=2 assign/start require workerId and deny out-of-range ids', async t => {
   const f = await multiWorkerFixture(t), p = await createTwo(f);
   await assert.rejects(f.service.assign({ task: 'opaque' }, p.context), { code: 'PROJECT_WORKER_REQUIRED' });
   await assert.rejects(f.service.start({ projectId: p.projectId }, p.context), { code: 'PROJECT_WORKER_REQUIRED' });
-  for (const workerId of ['worker-3', 'worker-0', 'worker-one']) {
+  for (const workerId of ['worker-3', 'worker-7', 'worker-8', 'worker-0', 'worker-one', 'worker-02', 'worker-2-suffix', 'worker-2\n']) {
     await assert.rejects(f.service.assign({ task: 'opaque', workerId }, p.context), { code: 'PROJECT_WORKER_DENIED' });
     await assert.rejects(f.service.start({ projectId: p.projectId, workerId }, p.context), { code: 'PROJECT_WORKER_DENIED' });
     await assert.rejects(f.service.stop({ projectId: p.projectId, workerId }, p.context), { code: 'PROJECT_WORKER_DENIED' });
@@ -100,6 +101,35 @@ test('view keeps worker as worker-1, lists workers in id order, and reload keeps
   await assert.rejects(f.service.start({ projectId: p.projectId }, p.context), { code: 'PROJECT_WORKER_REQUIRED' });
 });
 
+test('create workers:7 prepares every workspace and worker-7 remains assignable and startable after reopen', async t => {
+  const f = await multiWorkerFixture(t), p = await f.create({ problem: 'opaque seven-worker project', workers: 7 });
+  const ids = Array.from({ length: 7 }, (_, i) => `worker-${i + 1}`), workerId = 'worker-7';
+  assert.equal(p.status.state, 'ready');
+  assert.deepEqual(p.status.workers.map(w => w.workerId), ids);
+  const dir = path.join(f.dataDir, 'context/projects', p.projectId, 'workers');
+  assert.deepEqual((await fs.readdir(dir)).sort(), ids);
+  for (const id of ids) {
+    const receipt = JSON.parse(await fs.readFile(path.join(dir, id, 'project-workspace.json')));
+    assert.equal(receipt.workerId, id);
+  }
+  assert.match(f.calls.sends[0].text, /This session has 7 logical workers: worker-1, worker-2, worker-3, worker-4, worker-5, worker-6, worker-7\./);
+  assert.deepEqual((await readMeta(f, p.projectId)).extraWorkers.map(w => w.workerId), ids.slice(1));
+  await f.service.dispose(); await f.open();
+  assert.deepEqual((await f.service.status(p.projectId, origin)).workers.map(w => w.workerId), ids);
+  const assigned = await f.service.assign({ task: 'opaque seventh task', workerId }, p.context);
+  assert.equal(assigned.workerId, workerId);
+  assert.equal(await fs.readFile(path.join(dir, workerId, 'TASK.md'), 'utf8'), 'opaque seventh task\n');
+  const run = await f.service.start({ projectId: p.projectId, workerId }, p.context);
+  assert.equal(run.state, 'running');
+  assert.deepEqual(f.calls.starts.map(s => s.input.workerId), [workerId]);
+  const current = await f.service.status(p.projectId, origin);
+  assert.deepEqual(current.workers[6].runs, [run.runId]);
+  assert.equal(current.assignmentHistory.assignments[0].workerId, workerId);
+  assert.equal((await f.service.verificationReads({ projectId: p.projectId, runId: run.runId, submissionId: 'submission-fixture' }, origin)).workerId, workerId);
+  await assert.rejects(f.service.recheck({ projectId: p.projectId, workerId: 'worker-1', runId: run.runId }, origin), { code: 'PROJECT_WORKER_MISMATCH' });
+  assert.equal((await f.service.recheck({ projectId: p.projectId, workerId, runId: run.runId }, origin)).workerId, workerId);
+});
+
 test('legacy record without extraWorkers loads as N=1 with unchanged shapes', async t => {
   const f = await multiWorkerFixture(t), p = await f.create();
   const meta = await readMeta(f, p.projectId); assert.equal(Object.hasOwn(meta, 'extraWorkers'), false);
@@ -120,8 +150,8 @@ test('legacy record without extraWorkers loads as N=1 with unchanged shapes', as
 test('invalid extraWorkers records are PROJECT_RECORD_INVALID without touching sibling projects', async t => {
   const f = await multiWorkerFixture(t), good = await f.create(), p = await createTwo(f); await f.service.dispose();
   const base = await readMeta(f, p.projectId), w2 = base.extraWorkers[0];
-  const variants = [[], [{ ...w2, workerId: 'worker-3' }], [w2, { ...w2, workerId: 'worker-4' }],
-    [w2, { ...w2, workerId: 'worker-3' }, { ...w2, workerId: 'worker-4' }, { ...w2, workerId: 'worker-5' }],
+  const eight = Array.from({ length: 7 }, (_, i) => ({ ...w2, workerId: `worker-${i + 2}` }));
+  const variants = [[], [{ ...w2, workerId: 'worker-3' }], [w2, { ...w2, workerId: 'worker-4' }], eight,
     [{ ...w2, runs: undefined }], [{ ...w2, assignment: null }], [{ ...w2, start: 'idle' }], 'worker-2', null];
   for (const extraWorkers of variants) {
     await fs.writeFile(projectFile(f, p.projectId), JSON.stringify({ ...base, extraWorkers }));
@@ -182,6 +212,7 @@ function graphCore({ drift = 0, missing = new Set() } = {}) {
       if (state.drift > 0) { state.drift--; throw Object.assign(new Error('opaque drift'), { code: 'PROJECT_CORE_FAILED', coreError: { code: 'fact_page_changed', message: 'opaque' } }); }
       return { facts: [{ fact_id: FA, predecessors: [] }, { fact_id: FB, predecessors: [FA] }, { fact_id: FC, predecessors: [] }] };
     }
+    if (operation === 'fact_digest_batch') return fixtureFactDigestBatch(args, id => missing.has(id) ? undefined : `opaque canonical ${id}`);
     if (operation === 'fact_get') {
       if (missing.has(args.fact_id)) throw Object.assign(new Error('opaque missing'), { code: 'PROJECT_CORE_FAILED', coreError: { code: 'not_found', message: 'opaque' } });
       return { fact_id: args.fact_id, markdown: `opaque canonical ${args.fact_id}`, predecessors: args.fact_id === FB ? [FA] : [] };

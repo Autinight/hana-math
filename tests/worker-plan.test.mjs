@@ -7,7 +7,7 @@ import { fixture, origin } from './helpers/project-service-fixture.mjs';
 const file = (f, id) => path.join(f.dataDir, 'research/projects', id, 'project.json');
 test('create only accepts integer worker counts and does not persist a workerPlan', async t => {
   const f = await fixture(t, { multiWorker: true });
-  for (const workers of [{ worker1: 2, worker2: 2 }, null, 0, 5]) await assert.rejects(f.service.create({ problem: 'opaque', workers }, origin), { code: 'PROJECT_INVALID_INPUT' });
+  for (const workers of [{ worker1: 2, worker2: 2 }, null, 0, 8]) await assert.rejects(f.service.create({ problem: 'opaque', workers }, origin), { code: 'PROJECT_INVALID_INPUT' });
   assert.equal(f.calls.tasks.length, 0);
   for (const workers of [undefined, 4]) {
     const p = await f.create({ problem: 'opaque', ...(workers === undefined ? {} : { workers }) });

@@ -31,7 +31,7 @@ Read:
    - blocked
 8. If a subgoal is blocked or you get stuck on it, FIRST invoke `$construct-counterexamples` for that subgoal — test whether it is false, too strong, or missing hypotheses (not merely hard). If no counterexample emerges and the subgoal still resists after at least two genuine direct attempts, do not grind indefinitely: record the stuck point as an `obstacle`/`dead_end` finding (`gm_add`) so siblings skip it and the next round's `master_guidance` can bring fresh direction.
 9. If a proof adaptation attempt fails, identify why the migration fails. Be concrete: for example, note which hypothesis is missing, which construction does not transfer, which step breaks, which counterexample blocks the migration, or which part of the searched proof depends on structure absent in the current setting.
-10. If a subgoal is solved with a self-contained partial result that the rest of the plan will USE downstream, partial-verify that result with `$verify-proof` in partial-candidate mode before treating it as established. Adopting unverified partial results as building blocks is the single biggest correctness risk; the verifier is the sole authority on whether the partial result really holds.
+10. If a subgoal is solved with a self-contained partial result that the rest of the plan will USE downstream, verify that partial result with `$verify-proof` before treating it as established. Adopting unverified partial results as building blocks is the single biggest correctness risk; the verifier is the sole authority on whether the partial result really holds.
 11. If all subgoals are solved directly AND the partial results that compose into a full proof have each been partial-verified as needed, mark the plan as solved and assemble the proof draft.
 12. When a direction remains viable and supports sustained progress, work on it
     deeply for 1–2 hours and try to establish one mathematically deep result that
@@ -46,7 +46,7 @@ Read:
 
 Publish one record per attempted subgoal to global memory with `gm_add` (kind
 `proof_attempt`): `claim` = the subgoal + its status, `evidence` = the attempt /
-the partial proof if solved, plus these fields:
+the partial proof if solved. Put these fields in `links`:
 
 ```json
 {
@@ -76,7 +76,9 @@ local memory or as a follow-up `plan` finding.
 ## Tools
 
 - `gm_add` (publish the proof-attempt finding)
-- `gm_search` (recall examples, counterexamples, dead-ends, and verified facts)
+- `gm_search` (recall examples, counterexamples, dead ends and other shared findings)
+- `fact_search({query})` (find verified fact IDs)
+- `fact_get({fact_id})` (read a verified fact by ID; use directly when the ID is known)
 - `fact_submit` (verify any self-contained partial result before building on it; see `$verify-proof`)
 - `search_arxiv_theorems`
 

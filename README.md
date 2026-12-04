@@ -4,6 +4,7 @@ Hana Math 将 [Danus](https://github.com/frenzymath/Danus) 的数学研究流程
 
 - [开始使用](packages/hana-math/README.md)：研究、看板、报告、论文导出与全文数学审稿。
 - [Python 引擎](engine/README.md)：运行环境与开发说明。
+- [项目开发说明](docs/development.md)：本地依赖、论文管线任务和验收命令。
 
 全文审稿意见绑定到指定稿件和引用账本。软件测试不代表已用真实模型验收；论文 TeX 编译和 Windows 真机运行未在本版本验证。
 

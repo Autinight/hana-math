@@ -25,14 +25,14 @@ Read:
    - `refuted`: assumptions hold and the claim fails
    - `not_refuted`: no counterexample found yet
    - `inconclusive`: search space unclear or partially explored
-4. If the search produces a concrete example that is informative but is not actually a counterexample, save that example as well in `toy_examples`.
+4. If the search produces a concrete example that is informative but is not actually a counterexample, publish it as a toy example as described below.
 5. If refuted, store the counterexample for reuse against future claims and mark impacted branches/lemmas as invalid.
 6. If no counterexample is found, treat that only as evidence that the claim may be correct, not as a proof.
 
 ## Output Contract
 
 Publish to global memory with `gm_add` (kind `counterexample`): `claim` = what is
-refuted/tested, `evidence` = the candidate construction, plus these fields:
+refuted/tested, `evidence` = the candidate construction. Put these fields in `links`:
 
 ```json
 {
@@ -51,7 +51,7 @@ If `status="refuted"` and it kills a branch, also publish a `dead_end` finding
 (`gm_add`, kind `dead_end`) so siblings skip that branch.
 
 If the search produced a concrete non-refuting example, also publish an `example`
-finding (`gm_add`, kind `example`):
+finding (`gm_add`, kind `example`), with a claim and construction as evidence, and these fields in `links`:
 
 ```json
 {
@@ -72,10 +72,9 @@ Do this whenever the constructed example is useful enough to test future claims 
 
 - `gm_add` (publish counterexample / dead_end / example findings)
 - `gm_search` (recall stored counterexamples to reuse against new claims)
-- Codex built-in web search and `search_arxiv_theorems` to find standard counterexample patterns
+- `web_search` and `search_arxiv_theorems` to find standard counterexample patterns
 
 ## Failure Logging
 
-If no meaningful counterexample space is identified, append:
-
-- `events.event_type="counterexample_space_unclear"`
+If no meaningful counterexample space is identified, record
+`event_type="counterexample_space_unclear"` in your private notes with `math_local_memory` (`append`).

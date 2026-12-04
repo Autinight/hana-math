@@ -3,6 +3,8 @@ import assert from 'node:assert/strict';
 import { AppSdkError } from '../packages/hana-math/sdk/app-contract/sdk-error.js';
 import { researchSessionDiagnostics } from '../packages/hana-math/research-sessions.mjs';
 import { createAppSdk } from '../packages/hana-math/sdk/app-contract/server-client.js';
+import { registerMathResearch } from '../packages/hana-math/research-tools.mjs';
+import { researchToolNames } from '../packages/hana-math/research-bindings.mjs';
 import { createResearchSessions, confirmResearchSessionStop } from '../packages/hana-math/research-sessions.mjs';
 
 const model = { provider: 'fixture-provider', id: 'fixture-model' };
@@ -52,7 +54,7 @@ function fixture(t, behavior = {}) {
         call('sessions.setActiveTools', input);
         // Host checks the target session's getAllTools after resolving App aliases, not its global Agent lane.
         assert.ok(known.has(input.sessionId));
-        const names = input.toolNames.map(name => availableTools.has(name) ? name : name === 'fact_search' ? 'opaque-host-resolved-name-7' : name);
+        const names = input.toolNames.map(name => behavior.registeredAliases?.get(name) ?? (availableTools.has(name) ? name : name === 'fact_search' ? 'opaque-host-resolved-name-7' : name));
         if (new Set(names).size !== names.length || names.some(name => !availableTools.has(name))) throw Object.assign(new Error('Unavailable target tool'), { code: 'HOST_TOOL_UNAVAILABLE' });
         const selection = { sessionId: input.sessionId, toolNames: names, effective: 'current', pendingToolNames: null };
         selections.set(input.sessionId, selection); return structuredClone(selection);
@@ -83,7 +85,7 @@ function fixture(t, behavior = {}) {
     onBound: async (binding) => { call('bound', binding); bindings.push(structuredClone(binding)); },
     onUpdate: async (record) => { updates.push(record); },
   };
-  return { sdk: officialSdk, service, calls, updates, bindings, input, webTools, availableTools, appTools, get session() { return session; },
+  return { sdk: officialSdk, hostSessions: sdk.sessions, service, calls, updates, bindings, input, webTools, availableTools, appTools, get session() { return session; },
     start: (change = {}) => service.start({ ...input, ...change }),
     emit: (event, sourcePath = session.sessionPath) => callback(event, sourcePath),
     end: (change = {}) => callback({ type: 'agent_end', messages: [{ role: 'assistant', content: [{ type: 'thinking', thinking: 'Do not expose this reasoning block' }, { type: 'text', text: 'Final software fixture text' }], stopReason: 'stop' }], ...change }, session.sessionPath),
@@ -245,6 +247,41 @@ test('official SDK model:list envelope reaches session creation with the exact s
   assert.deepEqual(f.calls.find((c) => c.name === 'tools.list').input, { scope: 'own' });
 });
 
+// The real App registration callback populates the fixture Host's catalog; the
+// official SDK then selects and reads back that catalog in a fresh worker session.
+// Simulate individual Agent grants independently from App-wide registrations.
+for (const unavailable of [null, 'fact_get', 'math_worker_context']) test(`worker registered reads: ${unavailable ?? 'both active before first send'}`, async t => {
+  const aliases = new Map();
+  const f = fixture(t, { officialSdk: true, registeredAliases: aliases }); f.appTools.length = 0;
+  const registered = new Map();
+  const registration = await registerMathResearch({ dataDir: '/fixture/math', tools: { async register(tool) {
+    assert.ok(!registered.has(tool.name)); registered.set(tool.name, tool);
+    f.appTools.push({ name: tool.name, source: { kind: 'app', appId: 'hana-math' }, availability: { registered: true } });
+    const resolved = `opaque-catalog-tool-${aliases.size + 100}`;
+    aliases.set(tool.name, resolved);
+    if (tool.name !== unavailable) f.availableTools.add(resolved);
+    return () => {};
+  } } }, Object.fromEntries(['run', 'status', 'setupStatus', 'setToolMode', 'result', 'stop', 'invoke', 'recordSubmissionInputRejection'].map(k => [k, () => assert.fail('selection must not execute a research tool')])));
+  t.after(() => registration.dispose());
+  const requested = researchToolNames('worker');
+  for (const name of ['fact_get', 'math_worker_context']) {
+    assert.ok(registered.has(name)); assert.equal(typeof registered.get(name).execute, 'function');
+    assert.ok(requested.includes(name)); assert.ok(!researchToolNames('main').includes(name) && !researchToolNames('verifier').includes(name));
+  }
+  assert.ok(!requested.includes('math_project'));
+  const handle = f.start({ toolNames: requested });
+  if (unavailable) {
+    const stopped = await handle.done; assert.equal(stopped.error, 'HOST_TOOL_UNAVAILABLE');
+    assert.ok(!f.calls.some(c => c.name === 'sessions.send')); return;
+  }
+  await until(() => handle.snapshot().sendState === 'accepted');
+  const selection = handle.snapshot().toolSelection; assert.deepEqual(selection.requested, requested);
+  assert.deepEqual(new Set(selection.resolved), new Set(requested.map(name => aliases.get(name) ?? name))); assert.equal(selection.effective, 'current');
+  const readback = f.calls.findIndex(c => c.name === 'bus.request' && c.input.verb === 'session:tool-selection');
+  assert.ok(readback >= 0 && readback < f.calls.findIndex(c => c.name === 'sessions.send'));
+  f.end(); assert.equal((await handle.done).state, 'completed');
+});
+
 const webSelection = ['read', 'web_search', 'web_fetch', 'fact_search'];
 test('new research selection uses only own-App catalog and reads back exact target names before send', async (t) => {
   const f = fixture(t, { officialSdk: true }), handle = f.start({ toolNames: webSelection });
@@ -299,6 +336,106 @@ for (const method of ['setActiveTools', 'getToolSelection']) for (const ending o
   const result = await handle.done; assert.equal(result.state, ending === 'stop' ? 'stopped' : 'timed-out'); assert.equal(result.cleanupPending, true);
   gate.resolve(); await f.service.dispose(); await turn(); assert.equal(f.calls.some(c => c.name === 'sessions.send'), false); assert.equal(handle.snapshot().state, result.state);
 });
+const preparedSelectionError = 'Pi did not apply the complete prepared session tool selection';
+function orderSensitiveResearch(f, resolved) {
+  let active = [...resolved].reverse();
+  const set = f.hostSessions.setActiveTools;
+  f.hostSessions.setActiveTools = async input => {
+    const plan = await set(input);
+    const target = plan.toolNames;
+    active = [...active.filter(name => target.includes(name)), ...target.filter(name => !active.includes(name))];
+    if (active.some((name, index) => name !== target[index])) throw new Error(preparedSelectionError);
+    return plan;
+  };
+}
+function researchToolCalls(f) {
+  return f.calls.filter(c => c.name === 'sessions.setActiveTools' || c.name === 'sessions.getToolSelection').map(c => c.input);
+}
+
+for (const [role, toolNames, resolved] of [
+  ['worker', ['fact_search', 'read', 'web_fetch', 'web_search'], ['opaque-host-resolved-name-7', 'read', 'web_fetch', 'web_search']],
+  ['verifier', ['fact_search', 'read'], ['opaque-host-resolved-name-7', 'read']],
+  ['reference-verifier', ['web_search', 'web_fetch'], ['web_search', 'web_fetch']],
+]) test(`research prepared-selection order recovery for ${role} proves final selection before send`, async t => {
+  const f = fixture(t, { officialSdk: true }); orderSensitiveResearch(f, resolved);
+  const handle = f.start({ role, toolNames });
+  await until(() => handle.snapshot().sendState === 'accepted' || handle.snapshot().error !== null);
+  assert.equal(handle.snapshot().error, null);
+  assert.deepEqual(handle.snapshot().toolSelection.resolved, resolved);
+  assert.deepEqual(handle.snapshot().toolSelection.requested, toolNames);
+  const reads = f.calls.flatMap((c, index) => c.name === 'sessions.getToolSelection' ? [index] : []);
+  assert.ok(reads.at(-1) < f.calls.findIndex(c => c.name === 'sessions.send'));
+  assert.deepEqual(researchToolCalls(f), [toolNames, [], undefined, toolNames, undefined]
+    .map(names => ({ sessionId: f.session.sessionId, ...(names ? { toolNames: names } : {}) })));
+  f.end(); assert.equal((await handle.done).state, 'completed');
+});
+
+for (const [stage, defect, expected] of [
+  ['empty', { effective: 'next-turn', pendingToolNames: [] }, 'TOOL_SELECTION_UNCONFIRMED'],
+  ['empty', new AppSdkError({ code: 'APP_CAPABILITY_DENIED', operation: 'session:tool-selection' }), 'APP_CAPABILITY_DENIED'],
+  ['final', { toolNames: ['read', 'different-opaque-app'] }, 'TOOL_SELECTION_UNCONFIRMED'],
+]) test(`research prepared-selection order recovery rejects ${stage} readback: ${expected}`, async t => {
+  const f = fixture(t, { officialSdk: true }); orderSensitiveResearch(f, ['opaque-host-resolved-name-7', 'read']);
+  let reads = 0; const get = f.hostSessions.getToolSelection;
+  f.hostSessions.getToolSelection = async input => {
+    const receipt = await get(input);
+    if (++reads !== (stage === 'empty' ? 1 : 2)) return receipt;
+    if (defect instanceof Error) throw defect;
+    return { ...receipt, ...defect };
+  };
+  const toolNames = ['fact_search', 'read'];
+  const result = await f.start({ toolNames }).done;
+  assert.equal(result.error, expected);
+  assert.equal(result.failurePhase, 'tool-selection'); assert.equal(result.sendState, 'not-sent');
+  assert.deepEqual(researchToolCalls(f).map(input => input.toolNames), [toolNames, [], undefined, ...(stage === 'final' ? [toolNames, undefined] : [])]);
+  assert.equal(f.calls.some(c => c.name === 'sessions.send' || c.name === 'bus.subscribe'), false);
+});
+
+for (const [ending, stage] of [['stop', 'empty set'], ['stop', 'empty get'], ['deadline', 'empty get'], ['stop', 'final set']]) test(`research prepared-selection order recovery prevents send on ${ending} during ${stage}`, async t => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: Date.now() });
+  const f = fixture(t, { officialSdk: true }), gate = deferred(), entered = deferred();
+  orderSensitiveResearch(f, ['opaque-host-resolved-name-7', 'read']);
+  const get = f.hostSessions.getToolSelection, set = f.hostSessions.setActiveTools;
+  let sets = 0;
+  f.hostSessions.setActiveTools = async input => {
+    const pendingStage = ++sets === 2 ? 'empty set' : sets === 3 ? 'final set' : null;
+    const receipt = await set(input);
+    if (stage === pendingStage) { entered.resolve(); await gate.promise; }
+    return receipt;
+  };
+  f.hostSessions.getToolSelection = async input => {
+    const receipt = await get(input);
+    if (stage === 'empty get') { entered.resolve(); await gate.promise; }
+    return receipt;
+  };
+  const toolNames = ['fact_search', 'read'];
+  const handle = f.start({ toolNames, deadlineAt: Date.now() + 1000 });
+  try {
+    assert.equal(await Promise.race([entered.promise.then(() => true), handle.done.then(() => false)]), true);
+    if (ending === 'stop') await handle.stop(); else t.mock.timers.tick(1000);
+    const result = await handle.done;
+    assert.equal(result.state, ending === 'stop' ? 'stopped' : 'timed-out');
+    assert.equal(result.sendState, 'not-sent'); assert.equal(result.cleanupPending, true);
+  } finally { gate.resolve(); }
+  await f.service.dispose();
+  assert.deepEqual(researchToolCalls(f).map(input => input.toolNames), [toolNames, [], ...(stage === 'empty set' ? [] : [undefined]), ...(stage === 'final set' ? [toolNames] : [])]);
+  assert.equal(f.calls.some(c => c.name === 'sessions.send' || c.name === 'bus.subscribe'), false);
+});
+
+for (const [label, error, empty] of [
+  ['permission', new AppSdkError({ code: 'APP_CAPABILITY_DENIED', operation: 'session:set-active-tools', message: preparedSelectionError })],
+  ['persistence', new AppSdkError({ code: 'session_tool_selection_persistence_failed', operation: 'session:set-active-tools', message: preparedSelectionError })],
+  ['wrong operation', new AppSdkError({ code: 'APP_HOST_ERROR', operation: 'session:tool-selection', message: preparedSelectionError })],
+  ['similar message', new Error(`${preparedSelectionError}.`)],
+  ['empty target', new Error(preparedSelectionError), true],
+]) test(`research prepared-selection guard cannot clear tools for ${label}`, async t => {
+  const f = fixture(t, { officialSdk: true }); let sets = 0;
+  f.hostSessions.setActiveTools = async () => { sets++; throw error; };
+  const result = await f.start(empty ? { role: 'report-writer', toolless: true, toolNames: [] } : {}).done;
+  assert.equal(result.state, 'failed'); assert.equal(sets, 1);
+  assert.equal(f.calls.some(c => c.name === 'sessions.getToolSelection' || c.name === 'sessions.send'), false);
+});
+
 test('only fixed natives bypass own-App preflight; arbitrary unknown names never fall back to native', async (t) => {
   const f = fixture(t); const result = await f.start({ toolNames: [...webSelection, 'unknown_native'] }).done;
   assert.equal(result.error, 'TOOL_NOT_AVAILABLE');

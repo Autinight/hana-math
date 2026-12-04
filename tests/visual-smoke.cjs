@@ -168,19 +168,19 @@ const identityInput = 'dialog textarea[aria-label="身份简介"]';
 const agentsInput = 'dialog textarea[aria-label="AGENTS.md"]';
 const modelTrigger = '.model-field [role="combobox"], .model-field button, .model-field [aria-expanded]';
 const optionSelector = '[role="option"], [role="listbox"] [data-value], [role="menuitem"], .hana-select-option';
-async function open(kind) {
-  await click(`.${kind}-group .edit-action button`);
-  await waitFor((selectors) => Boolean(document.querySelector('dialog:modal .editor-content:not([hidden])') && selectors.every((selector) => document.querySelector(selector))), `${kind} native modal and all official inputs`, [nameInput, latinInput, identityInput, agentsInput]);
+async function openRole() {
+  await click('.role-group .edit-action button');
+  await waitFor((selectors) => Boolean(document.querySelector('dialog:modal .editor-content:not([hidden])') && selectors.every((selector) => document.querySelector(selector))), 'role native modal and all official inputs', [nameInput, latinInput, identityInput, agentsInput]);
   const controls = await evaluate((selectors) => selectors.map((selector) => {
     const element = document.querySelector(selector);
     return { selector, exists: Boolean(element), disabled: Boolean(element?.disabled) };
   }), [nameInput, latinInput, identityInput, agentsInput]);
-  check(`${kind} editor uses native modal and official editable controls`, controls.every((control) => control.exists && !control.disabled), controls);
+  check('role editor uses native modal and official editable controls', controls.every((control) => control.exists && !control.disabled), controls);
 }
-async function cleanClose(kind) {
+async function cleanCloseRole() {
   await key('Escape');
-  await waitFor((kind) => !document.querySelector('dialog') && document.activeElement === document.querySelector(`.${kind}-group .edit-action button`), 'clean Escape restores edit focus', kind);
-  check(`${kind} clean Escape closes and restores edit-button focus`, true);
+  await waitFor(() => !document.querySelector('dialog') && document.activeElement === document.querySelector('.role-group .edit-action button'), 'clean Escape restores edit focus');
+  check('role clean Escape closes and restores edit-button focus', true);
 }
 async function fieldsMatch(values) {
   return evaluate((values) => Object.entries(values).every(([selector, value]) => document.querySelector(selector)?.value === value), values);
@@ -209,7 +209,7 @@ async function run() {
   await window.loadURL(`${origin}/`);
   if (layoutOnly) {
     phase = 'targeted compact editor and model menu check';
-    await open('assistant');
+    await openRole();
     const dialogLayout = await evaluate(() => {
       const rect = document.querySelector('dialog').getBoundingClientRect(); const modelNode = document.querySelector('.model-picker-trigger'); const model = modelNode.getBoundingClientRect(); const peerNode = document.querySelector('.field-latinName input'); const peer = peerNode.getBoundingClientRect(); const chevron = document.querySelector('.model-picker-chevron').getBoundingClientRect(); const save = document.querySelector('.save-row button').getBoundingClientRect();
       return { viewport: { width: innerWidth, height: innerHeight }, dialog: { width: rect.width, height: rect.height }, model: { width: model.width, height: model.height, fontSize: getComputedStyle(modelNode).fontSize }, peer: { width: peer.width, height: peer.height, fontSize: getComputedStyle(peerNode).fontSize }, chevron: { width: chevron.width, height: chevron.height }, saveRightGap: rect.right - save.right };
@@ -228,32 +228,37 @@ async function run() {
     result.ok = true;
     return;
   }
-  phase = 'images and collapsed stacks';
-  await waitFor(() => document.querySelectorAll('.avatar-button img').length === 5 && [...document.querySelectorAll('.avatar-button img')].every((image) => image.complete && image.naturalWidth > 0), 'five real portrait images');
+  phase = 'settings layout, images and collapsed stack';
+  await waitFor(() => document.querySelectorAll('.avatar-button img').length === 4 && [...document.querySelectorAll('.avatar-button img')].every((image) => image.complete && image.naturalWidth > 0) && document.querySelector('.tex-group:not([hidden])'), 'four role portraits and TeX settings');
+  const panelLayout = await evaluate(() => {
+    const [title, roles, tex] = document.querySelector('.math-panel').children;
+    return { title: title.textContent, labels: [...document.querySelectorAll('.member-group')].map((group) => group.getAttribute('aria-label')),
+      roleGap: roles.getBoundingClientRect().top - title.getBoundingClientRect().bottom,
+      texControls: [...tex.querySelectorAll('button')].map((button) => button.textContent) };
+  });
+  check('Math title is followed directly by roles and LaTeX including path actions', panelLayout.title === 'Math' && panelLayout.labels.join(',') === '子代理 Agent,LaTeX 编译' && panelLayout.roleGap <= 24 && panelLayout.texControls.join(',') === '保存路径,测试编译', panelLayout);
   const images = await evaluate(() => [...document.querySelectorAll('.avatar-button img')].map((image) => ({ src: image.getAttribute('src'), width: image.naturalWidth, height: image.naturalHeight })));
-  check('2 assistant and 3 role raster portraits load without fallback', images.length === 5 && images.every((image) => image.width > 0 && image.src.startsWith('./assets/avatars/') && image.src.endsWith('.png')), images);
-  const stackMetrics = await evaluate(() => [...document.querySelectorAll('.member-group')].map((group) => ({ count: group.querySelectorAll('.avatar-button').length, widths: [...group.querySelectorAll('.avatar-button')].map((button) => button.getBoundingClientRect().width), step: group.querySelectorAll('.stack-member')[1].getBoundingClientRect().x - group.querySelectorAll('.stack-member')[0].getBoundingClientRect().x })));
-  check('both collapsed stacks use 64px portraits with 24px overlapping step', stackMetrics.every((group) => group.widths.every((width) => Math.abs(width - 64) < 0.1) && Math.abs(group.step - 24) < 0.1), stackMetrics);
+  check('four role raster portraits load without fallback', images.length === 4 && images.every((image) => image.width > 0 && image.src.startsWith('./assets/avatars/') && image.src.endsWith('.png')), images);
+  const stackMetrics = await evaluate(() => {
+    const group = document.querySelector('.role-group');
+    return { widths: [...group.querySelectorAll('.avatar-button')].map((button) => button.getBoundingClientRect().width), step: group.querySelectorAll('.stack-member')[1].getBoundingClientRect().x - group.querySelectorAll('.stack-member')[0].getBoundingClientRect().x };
+  });
+  check('collapsed role stack uses 64px portraits with 24px overlapping step', stackMetrics.widths.every((width) => Math.abs(width - 64) < 0.1) && Math.abs(stackMetrics.step - 24) < 0.1, stackMetrics);
   await screenshot('desktop');
 
-  phase = 'expanded stacks and selection';
-  await click('.assistant-group [data-member-id="shiraha"]');
+  phase = 'expanded role stack and selection';
   const rolePoint = await point('.role-group .avatar-stage');
   window.webContents.sendInputEvent({ type: 'mouseMove', x: rolePoint.x, y: rolePoint.y });
-  await waitFor(() => [...document.querySelectorAll('.member-group')].every((group) => parseFloat(getComputedStyle(group.querySelectorAll('.stack-member')[1]).marginInlineStart) > 17.5), 'focus and hover expand both stacks');
-  check('focus/hover expands both 2/3-member stacks with visible labels', await evaluate(() => [...document.querySelectorAll('.member-name')].every((element) => getComputedStyle(element).visibility === 'visible')));
+  await waitFor(() => parseFloat(getComputedStyle(document.querySelectorAll('.role-group .stack-member')[1]).marginInlineStart) > 17.5, 'hover expands role stack');
+  check('hover expands the four-member role stack with visible labels', await evaluate(() => [...document.querySelectorAll('.role-group .member-name')].every((element) => getComputedStyle(element).visibility === 'visible')));
   await screenshot('expanded');
-  await click('.assistant-group [data-member-id="xiaojingyu"]');
-  await waitFor(() => document.querySelector('.assistant-group [data-member-id="xiaojingyu"]')?.getAttribute('aria-pressed') === 'true', 'assistant selection');
-  const rings = await evaluate(() => [...document.querySelectorAll('.assistant-group .avatar-button')].map((button) => ({ selected: button.getAttribute('aria-pressed'), shadow: getComputedStyle(button).boxShadow, dot: getComputedStyle(button.querySelector('.selection-dot')).display })));
-  check('real click updates one aria-pressed selection and visible ring/dot', rings.filter((ring) => ring.selected === 'true').length === 1 && rings[1].dot !== 'none' && rings[0].shadow !== rings[1].shadow, rings);
-  await click('.assistant-group [data-member-id="shiraha"]');
   await click('.role-group [data-member-id="worker"]');
   await waitFor(() => document.querySelector('.role-group [data-member-id="worker"]')?.getAttribute('aria-pressed') === 'true', 'role selection');
-  check('role avatar selection also updates aria-pressed', true);
+  const rings = await evaluate(() => [...document.querySelectorAll('.role-group .avatar-button')].map((button) => ({ selected: button.getAttribute('aria-pressed'), shadow: getComputedStyle(button).boxShadow, dot: getComputedStyle(button.querySelector('.selection-dot')).display })));
+  check('real click updates one role aria-pressed selection and visible ring/dot', rings.filter((ring) => ring.selected === 'true').length === 1 && rings[1].dot !== 'none' && rings[0].shadow !== rings[1].shadow, rings);
 
-  phase = 'assistant editor and native-modal Select hit-testing';
-  await open('assistant');
+  phase = 'role editor and native-modal model picker hit-testing';
+  await openRole();
   const initialEditorLayout = await evaluate(() => {
     const dialog = document.querySelector('dialog'); const rect = dialog.getBoundingClientRect();
     const upper = document.querySelector('.editor-upper'); const save = document.querySelector('.save-row button');
@@ -269,7 +274,7 @@ async function run() {
   check('save stays visible in the editor scroll area before scrolling long persona text', initialEditorLayout.save.position === 'sticky' && initialEditorLayout.save.visible && initialEditorLayout.save.top >= 0 && initialEditorLayout.save.bottom <= initialEditorLayout.viewport.height, initialEditorLayout.save);
   await screenshot('editor');
   const longAgents = '# 人格定义\n\n- 先确定本轮目标、假设、范围和交付标准。\n- 将问题拆成可验证的子目标，并说明每个子目标之间的依赖关系。\n- 区分已核实事实、推测和未验证内容，不把候选结果当成结论。\n- 先检查证据，再给出结论；证据不足时说明还缺少哪些信息。\n- 保留关键约束、停止条件、错误处理方式和明确交付要求。\n- 对复杂任务列出可执行步骤，并检查各步骤之间是否冲突。\n- 每次修改前确认目标文件和允许的改动范围。\n- 保存前逐项复核名称、模型、身份简介和完整指令。\n- 发生冲突、部分失败或权限拒绝时保留草稿并停止覆盖。\n- 只使用已经授权的接口和资源，不读取底层目录或凭据。\n- 不把预览数据、示例文字或测试结果写入真实配置。\n- 对不确定内容明确说明，并指出哪些部分尚未核验。\n- 要求与已有指令冲突时先停止并报告，不擅自扩大任务范围。\n- 交付前检查功能状态、键盘焦点、滚动区域和窄屏布局。\n- 保持回答准确、克制，删去证据无法支持的承诺。\n- 完成后记录验证命令、实际结果和仍然存在的限制。';
-  const values = { [nameInput]: 'Shiraha Fixture Saved', [latinInput]: 'Shiraha Test', [identityInput]: 'Isolated software fixture identity.\n不是宿主 Agent 人格。', [agentsInput]: longAgents };
+  const values = { [nameInput]: 'Worker Fixture Saved', [latinInput]: 'Worker Test', [identityInput]: 'Isolated software fixture identity.\n不是宿主 Agent 人格。', [agentsInput]: longAgents };
   for (const [selector, value] of Object.entries(values)) await fill(selector, value);
   await click(modelTrigger);
   await waitFor((selector) => [...document.querySelectorAll(selector)].some((option) => option.textContent.includes('另一测试模型')), 'grouped model options appear in the editor', optionSelector);
@@ -295,16 +300,16 @@ async function run() {
   await waitFor(() => document.querySelector('.editor-message')?.textContent.includes('模拟保存失败') && document.querySelector('dialog')?.getAttribute('aria-busy') === 'false', 'fixture save failure');
   check('simulated save failure retains every input, textarea and model', await fieldsMatch(values) && await evaluate(() => document.querySelector('.model-field').textContent.includes('另一测试模型') && window.__mathPreview.saves === 0));
   await click('dialog .save-row button');
-  await waitFor(() => window.__mathPreview.saves === 1 && document.querySelector('.editor-header h2')?.textContent === 'Shiraha Fixture Saved', 'save title updates');
-  check('fixture save success updates title and assistant list', await evaluate(() => document.querySelector('.assistant-group [data-member-id="shiraha"] .member-name').textContent === 'Shiraha Fixture Saved') && await fieldsMatch(values));
-  await cleanClose('assistant');
-  await open('assistant');
+  await waitFor(() => window.__mathPreview.saves === 1 && document.querySelector('.editor-header h2')?.textContent === 'Worker Fixture Saved', 'save title updates');
+  check('fixture save success updates title and role list', await evaluate(() => document.querySelector('.role-group [data-member-id="worker"] .member-name').textContent === 'Worker Fixture Saved') && await fieldsMatch(values));
+  await cleanCloseRole();
+  await openRole();
   check('reopened editor retains saved text and model values', await fieldsMatch(values) && await evaluate(() => document.querySelector('.model-field').textContent.includes('另一测试模型')));
-  await cleanClose('assistant');
+  await cleanCloseRole();
 
-  phase = 'role controls, save, dirty-close continue/discard';
+  phase = 'main role controls, save, dirty-close continue/discard';
   await click('.role-group [data-member-id="main"]');
-  await open('role');
+  await openRole();
   check('preset editor has no explanatory helper text', await evaluate(() => !document.querySelector('.preset-note') && !document.querySelector('.field-hint')));
   await fill(nameInput, 'Main Fixture Saved'); await fill(latinInput, 'Main Test');
   await fill(identityInput, 'Isolated role identity draft'); await fill(agentsInput, 'Isolated role instructions draft');
@@ -327,7 +332,7 @@ async function run() {
   window.setContentSize(360, 800);
   await waitFor(() => innerWidth === 360, 'real viewport width is 360');
   check('360px page has no horizontal overflow', await evaluate(() => document.documentElement.scrollWidth <= innerWidth && document.body.scrollWidth <= innerWidth));
-  await open('role');
+  await openRole();
   const narrow = await evaluate(() => {
     const dialog = document.querySelector('dialog'); const body = dialog.querySelector('.editor-body'); const rect = dialog.getBoundingClientRect();
     return { viewport: innerWidth, pageWidth: document.documentElement.scrollWidth, dialogWidth: rect.width, dialogLeft: rect.left, dialogRight: rect.right, dialogScrollWidth: dialog.scrollWidth, dialogClientWidth: dialog.clientWidth, bodyScrollHeight: body.scrollHeight, bodyClientHeight: body.clientHeight, bodyOverflowY: getComputedStyle(body).overflowY };
@@ -337,7 +342,7 @@ async function run() {
   await evaluate(() => { const body = document.querySelector('.editor-body'); body.scrollTop = body.scrollHeight; });
   await waitFor(() => document.querySelector('.editor-body').scrollTop > 0, 'modal body really scrolls');
   check('narrow modal scrolls and retains a reachable close button', (await point('dialog .editor-footer button')).hit);
-  await cleanClose('role');
+  await cleanCloseRole();
   check('all requests stayed in the isolated local fixture', result.blockedRequests.length === 0, result.blockedRequests);
   check('no browser console errors', result.consoleErrors.length === 0, result.consoleErrors);
   check('renderer and process reported no fatal errors', rendererErrors.length === 0 && processErrors.length === 0, { rendererErrors, processErrors });

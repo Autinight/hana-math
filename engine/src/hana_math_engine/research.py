@@ -520,6 +520,19 @@ def report(value):
 
 
 def validate_operation(op, args, role):
+    if op == 'worker_context':
+        require(role == 'worker', 'forbidden', 'worker-only operation')
+        from .worker_context import validate_selection
+        validate_selection(args)
+        return
+    if op == 'fact_digest_batch':
+        require(role == 'main' and _win is None, 'forbidden', 'project-main digest operation unavailable')
+        fields(args, {'fact_ids'}, {'fact_ids'})
+        ids = args['fact_ids']
+        require(isinstance(ids, list) and 2 <= len(ids) <= 64
+                and all(matches(FID, fid) for fid in ids) and len(set(ids)) == len(ids),
+                message='digest batch needs 2 to 64 unique fact IDs')
+        return
     if op in ('dashboard_factgraph', 'dashboard_memory'):
         require(role == 'main', 'forbidden', 'project-main-only operation')
         if 'terminal' in args:
@@ -769,6 +782,16 @@ def execute(root, private, request, *, _inventory=None):
         provider = lambda statement, proof: verification['report']
     if op == 'fact_get':
         return fact(root, args['fact_id'], _inventory=_inventory)[0]
+    if op == 'fact_digest_batch':
+        # Validate just the selected facts from the same budgeted inventory and
+        # lock tenure. The result is at most 64 pairs and carries no prose.
+        digests = {}
+        for fid in args['fact_ids']:
+            require(Path('fact_graph/facts') / (fid + '.md') in _inventory, 'not_found', 'fact not found')
+            value, digest = fact(root, fid, _inventory=_inventory)
+            require(all(matches(FID, pred) for pred in value['predecessors']), 'invalid_fact', 'invalid predecessors')
+            digests[fid] = digest
+        return {'factDigests': digests}
     if op == 'fact_list':
         return {'facts': [fact(root, fid, _inventory=_inventory)[0] for fid in _fact_ids(root, _inventory)]}
     if op == 'fact_list_page':
@@ -838,12 +861,14 @@ def dispatch(data_dir, request):
         require('verification' not in request or op == 'fact_submit', message='unexpected verification')
         validate_operation(op, request['arguments'], ctx['role'])
         dashboard = op in ('dashboard_factgraph', 'dashboard_memory')
+        digest_batch = op == 'fact_digest_batch'
+        worker_context = op == 'worker_context'
         terminal = dashboard and request['arguments'].get('terminal') is True
-        if dashboard:
+        if dashboard or digest_batch:
             require(re.fullmatch(r'control-[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}', ctx['runId']),
                     'forbidden', 'project control binding required')
         data_dir = safe_path(Path(data_dir), directory=True)
-        project = safe_path(data_dir / 'context' / 'projects' / ctx['projectId'], directory=True, create=not dashboard)
+        project = safe_path(data_dir / 'context' / 'projects' / ctx['projectId'], directory=True, create=not (dashboard or worker_context))
         control = safe_path(project / 'research' / 'control', directory=True, create=True)
         if _win:
             pins.enter_context(_win.pinned_directory(control))
@@ -863,7 +888,7 @@ def dispatch(data_dir, request):
                 time.sleep(min(0.05, remaining))
                 if time.monotonic() >= deadline:
                     raise Rejected('busy', 'project is busy') from error
-        root = safe_path(project / 'shared', directory=True, create=not dashboard)
+        root = safe_path(project / 'shared', directory=True, create=not (dashboard or worker_context))
         if _win:
             pins.enter_context(_win.pinned_directory(root))
         private = project / 'research' / ctx['runId'] / 'worker' / 'local_memory'
@@ -878,11 +903,12 @@ def dispatch(data_dir, request):
                 require(previous['fingerprint'] == fingerprint, 'request_conflict', 'request ID already used')
                 require(previous['state'] == 'ended', 'indeterminate', 'unsettled request; reconcile before retry')
                 return previous['response']
-        check_control_capacity(control, op)
-        if dashboard or _win:
-            shared_files = inventory(root, _shared=True)
-        else:
-            inventory(root, _shared=True)
+        if not worker_context:
+            check_control_capacity(control, op)
+            if dashboard or digest_batch or _win:
+                shared_files = inventory(root, _shared=True)
+            else:
+                inventory(root, _shared=True)
         if op.startswith('local_memory_'):
             safe_path(private, directory=True, create=True)
             if _win:
@@ -949,7 +975,10 @@ def dispatch(data_dir, request):
                 selection = {key: value for key, value in selection.items() if key != 'terminal'}
             result = {'projectId': ctx['projectId'], 'data': build_dashboard_memory(
                 ctx['projectId'], shared_files, selection, updated_at=time.time())}
-        elif _win:
+        elif worker_context:
+            from .worker_context import read_worker_context
+            result = read_worker_context(root, request['arguments'])
+        elif digest_batch or _win:
             result = execute(root, private, request, _inventory=shared_files)
         else:
             result = execute(root, private, request)
@@ -974,14 +1003,19 @@ def dispatch(data_dir, request):
             atomic_write(journal, encoded({'state': 'ended', 'fingerprint': fingerprint, 'response': response}))
         return response
     except Exception as error:
+        context_read = isinstance(request, dict) and request.get('operation') == 'worker_context'
         if _win and isinstance(error, _win.UnsafePath):
-            error = Rejected('unsafe_path', str(error))
+            error = Rejected('unsafe_path', 'unsafe worker context path' if context_read else str(error))
         code = error.code if isinstance(error, Rejected) else 'io_error' if isinstance(error, OSError) else 'invalid_request' if isinstance(error, (ValueError, TypeError)) else 'internal_error'
         # A failed precondition cannot have mutated Core, but an exception after
         # start is conservatively unsettled (including publication/trace errors).
-        # Do not carry OS paths or malformed file details into the dashboard DTO.
-        message = ('shared dashboard observation failed' if not isinstance(error, Rejected)
-                   and isinstance(request, dict) and request.get('operation') == 'dashboard_memory' else str(error)[:4096])
+        # Do not carry OS paths or malformed file details into read DTOs.
+        message = str(error)[:4096]
+        if not isinstance(error, Rejected):
+            if context_read:
+                message = 'worker context read failed'
+            elif isinstance(request, dict) and request.get('operation') == 'dashboard_memory':
+                message = 'shared dashboard observation failed'
         response = {**base, 'ok': False, 'error': {'code': code, 'message': message}}
         if started:
             response['error']['mutationState'] = 'indeterminate'

@@ -5,6 +5,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { fixture, origin, defer } from './helpers/project-service-fixture.mjs';
+import { fixtureFactDigestBatch } from './helpers/project-fact-digest-fixture.mjs';
 const id = n => n.toString(16).padStart(16, '0');
 const fact = (n, predecessors = []) => ({ fact_id: id(n), predecessors,
   markdown: `---\nfact_id: ${id(n)}\npredecessors: [${predecessors.join(', ')}]\nexternal_refs: [{"key":"K${n}","title":"REFERENCE_${n}","cited_for":"USE_${n}"}]\n---\n## statement\nSTATEMENT_${n}_SENTINEL\n## proof\nPROOF_${n}_SENTINEL\n` });
@@ -17,6 +18,7 @@ async function setup(t, { size = 10, target = true, allHeadlines = false, large 
   const f = await fixture(t, { multiWorker: true, async coreCall(_binding, operation, args) {
     await state.beforeCore?.(operation, args);
     if (operation === 'fact_list_page') return { facts: [...facts.values()] };
+    if (operation === 'fact_digest_batch') return fixtureFactDigestBatch(args, id => facts.get(id)?.markdown);
     assert.equal(operation, 'fact_get'); const row = facts.get(args.fact_id);
     if (!row) throw Object.assign(new Error('unknown or revoked fixture fact'), { code: 'PROJECT_CORE_INVALID_RESULT' });
     return structuredClone(row);

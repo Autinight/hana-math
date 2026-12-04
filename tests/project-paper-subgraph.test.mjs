@@ -5,6 +5,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { fixture, origin, defer, APP } from './helpers/project-service-fixture.mjs';
+import { fixtureFactDigestBatch } from './helpers/project-fact-digest-fixture.mjs';
 
 const A = '0000000000000001', B = '0000000000000002', C = '0000000000000003', D = '0000000000000004', E = '0000000000000005';
 const make = (id, predecessors = []) => ({ fact_id: id, predecessors,
@@ -19,6 +20,7 @@ async function setup(t, { target = true } = {}) {
       await state.beforeCore?.(operation, args);
       const facts = JSON.parse(await fs.readFile(canonical, 'utf8'));
       if (operation === 'fact_list_page') return { facts };
+      if (operation === 'fact_digest_batch') return fixtureFactDigestBatch(args, id => facts.find(f => f.fact_id === id)?.markdown);
       assert.equal(operation, 'fact_get'); const fact = facts.find(f => f.fact_id === args.fact_id);
       if (!fact) throw Object.assign(new Error('software missing fact'), { code: 'PROJECT_CORE_INVALID_RESULT' });
       return fact;

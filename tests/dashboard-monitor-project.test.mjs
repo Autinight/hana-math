@@ -166,6 +166,31 @@ test('ProjectService observes only formally started fixture workers and never ca
   } finally { f.research.projectWorkerStatus = original; }
 });
 
+test('Σ observes all seven workers and selects worker-7 activity and its terminal snapshot', async t => {
+  const f = await fixture(t, { multiWorker: true }), p = await f.create({ problem: 'Seven-slot dashboard fixture', workers: 7 });
+  const ids = Array.from({ length: 7 }, (_, i) => `worker-${i + 1}`), seen = new Set();
+  const guard = () => true, dashboard = f.service.workspaceDashboard;
+  for (const workerId of ids) {
+    await f.service.assign({ task: 'Synthetic fixture task', workerId }, p.context);
+    await f.service.start({ projectId: p.projectId, workerId }, p.context);
+  }
+  let lastFinished = false;
+  f.research.projectWorkerMonitor = (projectId, workerId, runId) => {
+    const job = f.jobs.get(runId);
+    assert.equal(job.projectId, projectId); assert.equal(job.workerId, workerId);
+    seen.add(workerId);
+    if (workerId !== 'worker-7') return { state:'idle' };
+    return lastFinished ? { state:'idle', terminal:{ runId, startedAt:100, endedAt:200 } } : { state:'active' };
+  };
+  const active = await dashboard.current(guard);
+  assert.equal(active.state, 'active'); assert.equal(active.projectId, p.projectId);
+  assert.deepEqual([...seen], ids);
+  lastFinished = true; seen.clear();
+  const snapshot = await dashboard.current(guard);
+  assert.equal(snapshot.state, 'snapshot'); assert.equal(snapshot.projectId, p.projectId); assert.equal(snapshot.endedAt, 200);
+  assert.deepEqual([...seen], ids);
+});
+
 test('Σ joins a round-boundary stop only with matching Research evidence; force never qualifies', async t => {
   const f = await fixture(t), p = await f.create(), guard = () => true;
   let observation = { state:'active' };

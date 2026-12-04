@@ -77,7 +77,7 @@ const expectedRoles = {
   worker: ['gm_add', 'gm_search', 'fact_submit', 'fact_search', 'search_arxiv_theorems'],
   verifier: ['search_arxiv_theorems'],
 };
-const expectedIO = { main: ['math_assign'], worker: ['math_local_memory'], verifier: ['math_verification_report'] };
+const expectedIO = { main: ['math_assign'], worker: ['math_local_memory', 'fact_get', 'math_worker_context'], verifier: ['math_verification_report'] };
 
 test('host resolves invocation path to stable ID; only host locator changes persist', async () => {
   const f = fixture();
@@ -105,7 +105,7 @@ for (const role of Object.keys(expectedRoles)) test(`${role} exact public tool t
   const allowed = [...expectedRoles[role], ...expectedIO[role]];
   for (const name of allowed) assert.equal((await f.authorize(name)).role, role);
   const all = new Set([...Object.values(expectedRoles).flat(), ...Object.values(expectedIO).flat(),
-    'exec', 'write', 'read', 'web_search', 'web_fetch', 'constructor', 'fact_get', 'app:hana-math/fact_submit']);
+    'exec', 'write', 'read', 'web_search', 'web_fetch', 'constructor', 'math_project', 'app:hana-math/fact_submit']);
   for (const name of all) if (!allowed.includes(name)) await assert.rejects(f.authorize(name), hasCode('ROLE_DENIED'));
   // read is intentionally host-owned, not a facade-dispatched authority.
 });

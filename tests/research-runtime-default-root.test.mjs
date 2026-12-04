@@ -6,8 +6,8 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { copyResearchRuntimeModules } from './helpers/research-runtime-package-fixture.mjs';
 
-const sourceURL = new URL('../packages/hana-math/runtime/research-runtime.mjs', import.meta.url);
 const binding = { projectId: 'fixture-project', runId: 'fixture-run', role: 'main', author: 'fixture-main' };
 const metadata = { schemaVersion: 1, platform: 'darwin', arch: 'arm64', pythonVersion: '3.12.14', executable: 'dependencies/python/bin/python3' };
 // On the supported host this calls createResearchRuntime(sdk) with no options at
@@ -19,11 +19,8 @@ async function fixture(t, { denied = false } = {}) {
   t.after(() => fs.rm(base, { recursive: true, force: true }));
   const packageRoot = path.join(base, 'package'), dataDir = path.join(base, 'data');
   await fs.mkdir(dataDir);
-  const source = await fs.readFile(sourceURL, 'utf8');
+  await copyResearchRuntimeModules(packageRoot);
   for (const [relative, content] of Object.entries({
-    'runtime/research-runtime.mjs': source,
-    'runtime/managed-read-owner.mjs': await fs.readFile(new URL('./managed-read-owner.mjs', sourceURL), 'utf8'),
-    'runtime/python-launch.mjs': await fs.readFile(new URL('./python-launch.mjs', sourceURL), 'utf8'),
     'dependencies/runtime.json': JSON.stringify(metadata),
     [metadata.executable]: 'opaque Python fixture; never executed',
     'runtime/research_entry.py': '# opaque entry fixture; never executed\n',

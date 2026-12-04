@@ -5,6 +5,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createHash } from 'node:crypto';
 import { adaptContract, CONTRACT_REPLACEMENTS } from '../packages/hana-math/contract-adaptation.mjs';
+import { WORKER_SKILL_SHA256, WORKSPACE_REFERENCE_SHA256 } from '../packages/hana-math/worker-skill-pins.mjs';
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../packages/hana-math');
 const read = (p) => fs.readFile(path.join(root, p), 'utf8');
 const sha = (data) => createHash('sha256').update(data).digest('hex');
@@ -19,8 +20,11 @@ async function files(dir) {
   return result;
 }
 
-test('all original static references and role skills have exact pinned hashes and no executable archives', async () => {
-  const map = JSON.parse(await read('reference-sources.json'));
+test('all original static references and mounted role skills pass independent exact pins', async () => {
+  const snapshot = await read('reference-sources.json');
+  assert.equal(sha(snapshot), '3a099ae45a74c42dac83b4c6268bfdc470f665b1fb20305807ebed6aaae72ee1');
+  assert.equal(sha(snapshot), WORKSPACE_REFERENCE_SHA256);
+  const map = JSON.parse(snapshot);
   assert.equal(map.schemaVersion, 1);
   assert.deepEqual(map.source, { gitHead: '839c471d0560b9b5308afc6cbb59a138819fe16c', url: 'https://github.com/frenzymath/Danus' });
   assert.equal(map.files.length, 80);
@@ -28,12 +32,23 @@ test('all original static references and role skills have exact pinned hashes an
   const actual = [...await files('references/danus')];
   for (const role of ['main', 'worker', 'verifier']) actual.push(...await files('roles/' + role + '/skills'));
   assert.deepEqual(actual.sort(), map.files.map((f) => f.target).sort());
+  const seen = new Set();
   for (const file of map.files) {
     assert.ok(safe(file.source) && safe(file.target));
-    assert.equal(sha(await fs.readFile(path.join(root, file.target))), file.sha256, file.target);
+    const mounted = await fs.readFile(path.join(root, file.target));
+    const skillFile = /^roles\/worker\/skills\/(.+)$/.exec(file.target)?.[1];
+    if (skillFile && Object.hasOwn(WORKER_SKILL_SHA256, skillFile)) {
+      seen.add(skillFile);
+      const original = map.files.find(entry => entry.target === 'references/danus/' + file.source);
+      assert.deepEqual(original, { ...file, target: 'references/danus/' + file.source });
+      assert.equal(sha(await read(original.target)), file.sha256, original.target);
+      assert.equal(sha(mounted), WORKER_SKILL_SHA256[skillFile], file.target);
+      assert.notEqual(sha(mounted), file.sha256);
+    } else assert.equal(sha(mounted), file.sha256, file.target);
     assert.ok(!/(?:^|\/)(?:anchors|examples|driver|local_memory|fact_graph)(?:\/|$)/.test(file.target));
     assert.ok(!/\.(?:py|sh|js|mjs|tex)$/.test(file.target));
   }
+  assert.deepEqual([...seen].sort(), Object.keys(WORKER_SKILL_SHA256).sort());
 });
 
 test('the original glossary is byte-identical to CP1 and explicitly mapped for every role', async () => {
@@ -51,7 +66,7 @@ test('the original glossary is byte-identical to CP1 and explicitly mapped for e
   }
 });
 
-test('role cards register only 1/9/3 original skills and preserve the original prompts', async () => {
+test('role cards register only 1/9/3 skills and preserve the pinned contract adaptation', async () => {
   const map = JSON.parse(await read('reference-sources.json'));
   const promptSources = JSON.parse(await read('prompt-sources.json'));
   for (const [role, count] of Object.entries({ main: 1, worker: 9, verifier: 3 })) {
@@ -80,6 +95,33 @@ test('role cards register only 1/9/3 original skills and preserve the original p
       if (role !== 'main') assert.ok((await read(skill.path + '/agents/openai.yaml')).includes('interface:'));
     }
   }
+});
+
+test('all worker card prompt fields and all mounted skill files use current channels', async () => {
+  const card = JSON.parse(await read('roles/worker/card.json'));
+  assert.deepEqual(Object.keys(card.prompts).sort(), ['agents', 'identity', 'publicAgents']);
+  assert.deepEqual(Object.keys(card.skills).sort(), ['bundles']);
+  const bundle = card.skills.bundles[0];
+  assert.deepEqual(Object.keys(bundle).sort(), ['name', 'skills']);
+  const legacy = /\b(?:TASK|PATHS|AGENTS|worker|blueprint_verified)\.(?:md|json)\b|(?:fact_graph|global_memory|local_memory)\/|\.jsonl\b|\bglossary(?:_global)?\.json\b|math_project|verify_proof_service|direct (?:file operations|file write)|read directly|no tool|\bcodex\b|MCP\/CLI|\b(?:events|notes)\b`|always records|Every outcome is auto-logged|write_error|verdict\s*[:=]\s*["']error|download it into/i;
+  const entries = Object.entries(card.prompts);
+  for (const p of bundle.skills) {
+    const directory = 'roles/worker/' + p;
+    const children = await files(directory);
+    assert.deepEqual(children.sort(), [`${directory}/SKILL.md`, `${directory}/agents/openai.yaml`]);
+    for (const child of children) entries.push([child, await read(child)]);
+  }
+  for (const [name, content] of entries) assert.doesNotMatch(content, legacy, name);
+  for (const content of [card.prompts.agents, await read('roles/worker/skills/query-memory/SKILL.md'), await read('roles/worker/skills/verify-proof/SKILL.md')]) {
+    assert.match(content, /fact_get\(\{fact_id\}\)[\s\S]+fact_search\(\{query\}\)/);
+    assert.match(content, /Markdown and `predecessors`/);
+  }
+  for (const section of ['assignment', 'guidance', 'glossary']) assert.ok(card.prompts.agents.includes(`math_worker_context({section:"${section}"`));
+  for (const phrase of ['direction. (It is strategy, not a correctness source.)', 'The verifier is the sole authority on correctness.', 'Any `wrong` verdict', 'Text-only mathematics', 'confirmed `fact_id`']) assert.ok(card.prompts.agents.includes(phrase), phrase);
+  const verification = await read('roles/worker/skills/verify-proof/SKILL.md');
+  assert.match(verification, /`pending: true` — end the turn and wait for actual verification feedback/);
+  assert.match(verification, /`accepted: true, fact_id` — the fact is written/);
+  assert.match(verification, /critical\s+errors first, then all remaining gaps/);
 });
 
 test('workspace maps contain only static snapshots with role-specific AGENTS and canonical-state exclusions', async () => {

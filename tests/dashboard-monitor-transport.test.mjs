@@ -208,6 +208,33 @@ test('real workspace-monitor controller traverses Project selection and creator 
   assert.equal(g.starts.length, 4);
 });
 
+test('Project recycles managed dashboard tasks but cannot deliver after revocation during the RPC', managed, async t => {
+  const g = await projectFixture(t), entered = defer(), release = defer(), recycled = [];
+  const projectId = g.a.projectId, baseline = g.f.tasks.size;
+  t.after(() => release.resolve());
+  g.f.sdk.tasks.recycle = async (taskId, options) => {
+    assert.equal(options, undefined);
+    const task = g.f.tasks.get(taskId), { operation, controlId } = task.metadata;
+    assert.equal(task.status, 'completed');
+    const row = JSON.parse(await fs.readFile(path.join(g.f.dataDir, 'research/projects', projectId, 'core', controlId + '.json')));
+    assert.partialDeepStrictEqual(row, { taskId, phase: 'finished', pending: false, settlement: { confirmed: true }, cleanup: { confirmed: true }, outcome: { state: 'succeeded' } });
+    if (operation === 'dashboard_factgraph') { entered.resolve(); await release.promise; }
+    assert.equal(g.f.tasks.delete(taskId), true); recycled.push(operation);
+    return { ok: true };
+  };
+  const read = await g.f.service.authorizeDashboardView({ projectId }, origin);
+  assert.equal((await read({ view: 'overview' }, () => true)).project, projectId);
+  assert.deepEqual(recycled, ['dashboard_memory']);
+  let allowed = true;
+  const pending = read({ view: 'factgraph' }, () => allowed);
+  const denied = assert.rejects(pending, { code: 'PROJECT_DASHBOARD_VIEW_DENIED' });
+  try { await Promise.race([entered.promise, denied.then(() => assert.fail('view settled before the recycle RPC'))]); allowed = false; }
+  finally { release.resolve(); }
+  await denied;
+  assert.deepEqual(recycled, ['dashboard_memory', 'dashboard_factgraph']);
+  assert.equal(g.f.tasks.size, baseline);
+});
+
 test('FIFO revocation blocks launch; switching, abort and channel loss never deliver an in-flight old result', managed, async t => {
   const g = await projectFixture(t); await g.grant(g.a); await g.grant(g.b); await g.transport.ready();
   const old = await g.current();

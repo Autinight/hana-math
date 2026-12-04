@@ -88,8 +88,14 @@ export async function fixture(t, behavior = {}) {
         calls.tasks.push(input); assert.ok(!Object.hasOwn(input, 'parentSessionId')); assert.ok(!Object.hasOwn(input, 'parentSessionPath'));
         if (input.scope === 'session') assert.equal(input.callToken, origin.callToken);
         else { assert.equal(input.scope, 'app'); assert.equal(input.delivery, 'none'); assert.equal(input.callToken, undefined); }
-        const taskId = `task-${tasks.size + 1}`, row = { ...input, taskId, pluginId: APP, status: 'pending',
+        const taskId = `task-${calls.tasks.length}`, row = { ...input, taskId, pluginId: APP, status: 'pending',
           parentSessionId: input.scope === 'session' ? 'creator-stable' : null, parentSessionPath: input.scope === 'session' ? origin.sessionPath : null };
+        if (input.scope === 'app') {
+          delete row.externalId;
+          row.metadata = { ...input.metadata, externalId: input.externalId };
+          row.handlerKey = input.handlerKey ?? null;
+          row.retryable = typeof input.handlerKey === 'string' && Object.hasOwn(input, 'input');
+        }
         tasks.set(taskId, row); return structuredClone(row);
       },
       async get(id) { return structuredClone(tasks.get(id)); },
@@ -193,7 +199,8 @@ export async function fixture(t, behavior = {}) {
   const literature = { async search(...args) { calls.literature.push(args); return { query: args[0], results: [] }; } };
   let service;
   async function open() { service = await createProjectService(sdk, { contexts, profiles, research, createCore, literature,
-    ...(multiWorker && behavior.summaryWriter ? { summaryWriter: behavior.summaryWriter } : {}) }); return service; }
+    ...(multiWorker && behavior.summaryWriter ? { summaryWriter: behavior.summaryWriter } : {}),
+    ...(behavior.deferHistoricalWork ? { deferHistoricalWork: true } : {}) }); return service; }
   await open();
   t.after(async () => {
     await service.dispose();

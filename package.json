@@ -1,6 +1,6 @@
 {
   "name": "hana-math-development",
-  "version": "0.38.3",
+  "version": "0.38.17",
   "private": true,
   "type": "module",
   "scripts": {

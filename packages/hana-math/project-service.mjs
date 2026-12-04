@@ -1,11 +1,14 @@
 // Trusted backend service. Callers must pass the Host-injected tool context,
 // never a model argument named context. handles() is routing, not authority.
 import { randomUUID, randomBytes, createHash } from 'node:crypto';
-import { types } from 'node:util';
+import { isDeepStrictEqual, types } from 'node:util';
 import { createContextStore, contextId } from './context-service.mjs';
-import { createProjectCoreAccess, normalizeProjectCoreArguments, projectCoreManagedIpcRefusal, releaseValidatedProjectRead, acceptDashboardViewRead, acceptDashboardViewBusy, acceptDashboardViewGraphFallback } from './project-core-access.mjs';
+import { createProjectCoreAccess, normalizeProjectCoreArguments, projectCoreManagedIpcRefusal, releaseValidatedProjectRead, acceptDashboardViewRead, acceptDashboardViewBusy, acceptDashboardViewGraphFallback, takeDeliveredDashboardExchange, recycleSettledProjectRead, PROJECT_CORE_STATE_PERSISTED } from './project-core-access.mjs';
+import { offerReadDelivery } from './runtime/settled-read-delivery.mjs';
+import { decodeSnapshot } from './ui/dashboard/snapshot.mjs';
 import { createProjectMainSession } from './project-main-session.mjs';
 import * as projectMainSession from './project-main-session.mjs';
+import { acceptedSetupRecoveryMain, assertOriginalSetupFailure, verifyPristineSetupWorkspace, verifyResumeMain, restoreSetupTools, verifyRecoveredSetupTools } from './project-setup-recovery.mjs';
 import { createMainControlService } from './main-control-service.mjs';
 import { readResearchSessionInfo } from './research-session-info.mjs';
 import { submissionProjection } from './submission-diagnostics.mjs';
@@ -15,6 +18,7 @@ import { nativeExplorationGuidance } from './native-exploration.mjs';
 import { verificationReadBudget } from './verification-read-audit.mjs';
 import { factPageOptions, validateFactPage, FACT_PAGE_GUIDANCE, isCanonicalFact } from './fact-page.mjs';
 import { readManagedIpcUsage, runtimeRejectionInfo, supportsManagedDashboardReads, validProjectDashboardMemorySelection } from './runtime/research-runtime.mjs';
+import { PROJECT_FACT_DIGEST_BATCH, projectFactDigestBatchArguments, isProjectFactDigestBatchArguments } from './runtime/research-runtime.mjs';
 import { DEFAULT_LANGUAGE, LANGUAGE } from './human-summary.mjs';
 import { createProjectReportService } from './project-report-service.mjs';
 import { snapshotPaperRevisionRequest } from './paper-revision-input.mjs';
@@ -24,6 +28,7 @@ import { collectProjectGraph, GRAPH_FACT_LIMIT, GRAPH_EDGE_LIMIT } from './proje
 import { normalizeWorkerDispatch, workerDisplayTitle, WORKER_DISPLAY_TITLE_GUIDANCE } from './worker-selection.mjs';
 import { projectWorkerModels, workerModelPage } from './worker-model-options.mjs';
 import { RUN_RESOURCE_FLAGS, runSettlementState } from './worker-stop-reconciliation.mjs';
+import { DEFAULT_PROJECT_WORKERS, PROJECT_WORKER_IDS, isProjectWorkerCount, isProjectWorkerId } from './project-workers.mjs';
 import { collectPaperFacts } from './paper-facts.mjs';
 import { capturePlanMaterial, assertPlanBrief } from './paper-plan.mjs';
 import { snapshotPaperPlanRequest, snapshotPlanData } from './paper-plan-input.mjs';
@@ -41,8 +46,7 @@ import { createSnapshotPublisher, withPublishedWorkspaceDashboard } from './work
 const operatorQueues = new Map();
 const OPERATOR_PATH = 'research/operator-profile.json';
 const OPERATOR_SHARE = 'Save only your own answers you explicitly agree to share across authorized conversations in this local App and with Main and Worker in future projects. An explicit operatorProfile overrides the saved answers for that project. Existing projects are not changed. Do not include secrets or transcripts.';
-const APP = 'hana-math', BASE = 'research/projects', HANDLER = 'math-project-setup', WORKER = 'worker-1';
-const MAX_WORKERS = 4, WORKER_ID = /^worker-[1-4]$/;
+const APP = 'hana-math', BASE = 'research/projects', HANDLER = 'math-project-setup', WORKER = PROJECT_WORKER_IDS[0];
 const TASK_ID = /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,255}$/;
 const CORE_QUEUE_LIMIT = 16, CORE_QUEUE_WAIT_MS = 10000;
 const CORE_MUTATIONS = new Set(['gm_add', 'fact_revoke']);
@@ -238,7 +242,7 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
       const assignments = value.assignments.map(a => {
         check(object(a) && typeof a.sha256 === 'string' && /^[a-f0-9]{64}$/.test(a.sha256) && uint(a.at)
           && (a.lastRun === null || typeof a.lastRun === 'string' && /^run-[a-z0-9][a-z0-9-]{0,59}$/.test(a.lastRun)), 'PROJECT_ASSIGNMENT_HISTORY_INVALID');
-        return { sha256: a.sha256, at: a.at, lastRun: a.lastRun, ...(typeof a.workerId === 'string' && WORKER_ID.test(a.workerId) ? { workerId: a.workerId } : {}),
+        return { sha256: a.sha256, at: a.at, lastRun: a.lastRun, ...(isProjectWorkerId(a.workerId) ? { workerId: a.workerId } : {}),
           ...(Object.hasOwn(a, 'dispatch') ? { dispatch: normalizeWorkerDispatch(a.dispatch) } : {}) };
       });
       return { available: true, coverage: value.coverage, total: value.total, omitted: value.omitted, assignments, recordingComplete: value.recordingComplete !== false };
@@ -256,6 +260,9 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
     const workers = workersOf(p.meta).map(project), worker = workers[0];
     return copy({ projectId: p.meta.projectId, taskId: p.meta.taskId, state: p.meta.state, error: p.meta.error,
       main: p.meta.main, startup: p.meta.startup, worker, workers, persistenceFailed: p.persistenceFailed,
+      ...(p.meta.setupRecovery ? { setupRecovery: { state: p.meta.setupRecovery.state, error: p.meta.setupRecovery.error,
+        originalError: p.meta.setupRecovery.original?.error, originalFailurePhase: p.meta.setupRecovery.original?.main?.failurePhase,
+        originalTaskStatus: p.meta.setupRecovery.original?.taskStatus } } : {}),
       scheduleCleanup: p.meta.scheduleCleanup ? {
         state: ['pending', 'confirmed', 'failed'].includes(p.meta.scheduleCleanup.state) ? p.meta.scheduleCleanup.state : 'unknown',
         error: p.meta.scheduleCleanup.error ? code({ code: p.meta.scheduleCleanup.error }) : null,
@@ -397,7 +404,7 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
     const own = await ownSessions();
     return bindings.some(binding => own.some(row => row.path === ctx.sessionPath && row.sessionId !== null && row.sessionId === binding.sessionId));
   }
-  function workerOf(args) { check(args.workerId === undefined || typeof args.workerId === 'string' && WORKER_ID.test(args.workerId), 'PROJECT_WORKER_DENIED'); }
+  function workerOf(args) { check(args.workerId === undefined || isProjectWorkerId(args.workerId), 'PROJECT_WORKER_DENIED'); }
   // Omission selects worker-1 only for single-worker projects; never guessed for N>1.
   function workerFor(p, args) {
     const all = workersOf(p.meta);
@@ -445,6 +452,29 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
     await save(p);
     return setupCompleted;
   }
+  function setupKickoff(meta, binding) {
+    const workerIds = workersOf(meta).map(w => w.workerId);
+    return [
+      `Hana Math project ${meta.projectId}; ${workerIds.length === 1 ? `logical worker ${WORKER}` : `logical workers ${workerIds.join(', ')}`}. Read PROBLEM.md, OPERATOR.md, PATHS.json and CONTEXT.md.`,
+      'Use these Hana tool mappings, not CLI execution: danus assign -> math_assign for the current logical worker; danus start/status/stop -> math_project with the corresponding action; full canonical fact reads -> math_project result with factId.',
+      'Query math_project worker_models with projectId and optional offset/limit for the current model directory, supported thinking levels and persistent permission status. Assign a logical worker optional model {provider,id} and thinkingLevel via math_assign; each assignment replaces all pending choices. math_project start overrides supplied fields and inherits the others. Omit choices for saved-role/model defaults; no role preset is changed.',
+      WORKER_DISPLAY_TITLE_GUIDANCE,
+      FACT_PAGE_GUIDANCE,
+      'The five main Core tools remain gm_add, gm_search, fact_search, fact_revoke and search_arxiv_theorems. clock.curr_time -> current_status with key="time".',
+      NATIVE_LITERATURE_GUIDANCE,
+      nativeExplorationGuidance(binding.toolSelection, binding.explorer),
+      'create_goal and clock.sleep have no direct entry here. Use the authorized App Goal adapter instead: math_goal start requires projectId and authorized:true from the creator after explicit operator authorization for long-term research. Only the creator may resume with projectId. Status uses projectId.',
+      'Read math_goal_main status for goalId, generation and due.control.at/due.audit.at. As the bound main, acknowledge with projectId, goalId, generation and the exact controlAt and/or auditAt after substantive work; accepted delivery is not acknowledgement.',
+      'While the Goal is active, keep reasoning, dispatching and synthesizing under the saved main contract. Perform the 30-minute control beat and four-hour macro audit; read canonical facts/global memory and write master_guidance. Busy delivery does not prove idle or instant preemption.',
+      'When no immediate work remains, call math_goal_main wait with projectId, goalId and generation. When useful work resumes in an active Goal, call continue_work with those same identity fields; it does not resume a paused Goal.',
+      'math_goal_main pause with projectId stops automatic main inputs, not existing workers. stop with projectId and optional force requests worker stopping too. complete requires projectId, goalId, generation and nonempty canonical factIds after you judge the whole dependency route closed; it requests worker stopping, not operator finalize.',
+      'Only the operator starts /loop; loop_control only manages an already active loop. Do not assume automatic timed control beats before explicit Goal activation. ' + (workerIds.length === 1
+        ? 'This session has only one logical worker, worker-1.'
+        : `This session has ${workerIds.length} logical workers: ${workerIds.join(', ')}. Each has its own TASK and local memory; all share global memory and the fact graph. math_assign and math_project start require workerId; math_project stop without workerId stops all workers. All workers and main share one project lock: avoid back-to-back reads with no pause.`),
+      workerPolicyPrompt(meta),
+      'Within a mathematical round, the same worker session receives verifier feedback and may continue; only one candidate may be pending at a time. The authorized main may repeatedly assign and start jobs without per-job approval.',
+    ].join('\n');
+  }
   async function setup(p) {
     try {
       live(p); check(p.meta.state === 'queued', 'PROJECT_SETUP_INTERRUPTED'); p.setupPermit = true;
@@ -472,29 +502,9 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
         && binding.namespace === 'home' && binding.visibility === 'public' && binding.ownerPluginId === APP && typeof binding.sessionId === 'string', 'PROJECT_MAIN_UNCONFIRMED');
       await withSetupPermit(p, () => { p.meta.main = copy(binding); p.meta.state = 'ready'; return save(p); });
       await withSetupPermit(p, () => { p.meta.startup = { state: 'pending' }; return save(p); });
-      const workerIds = workersOf(p.meta).map(w => w.workerId);
       const sending = track(p, withSetupPermit(p, () => {
         closeSetupAbort(p); // Startup is being dispatched and cannot be unsent.
-        return sdk.sessions.send({ sessionId: binding.sessionId, text: [
-          `Hana Math project ${p.meta.projectId}; ${workerIds.length === 1 ? `logical worker ${WORKER}` : `logical workers ${workerIds.join(', ')}`}. Read PROBLEM.md, OPERATOR.md, PATHS.json and CONTEXT.md.`,
-          'Use these Hana tool mappings, not CLI execution: danus assign -> math_assign for the current logical worker; danus start/status/stop -> math_project with the corresponding action; full canonical fact reads -> math_project result with factId.',
-          'Query math_project worker_models with projectId and optional offset/limit for the current model directory, supported thinking levels and persistent permission status. Assign a logical worker optional model {provider,id} and thinkingLevel via math_assign; each assignment replaces all pending choices. math_project start overrides supplied fields and inherits the others. Omit choices for saved-role/model defaults; no role preset is changed.',
-          WORKER_DISPLAY_TITLE_GUIDANCE,
-          FACT_PAGE_GUIDANCE,
-          'The five main Core tools remain gm_add, gm_search, fact_search, fact_revoke and search_arxiv_theorems. clock.curr_time -> current_status with key="time".',
-          NATIVE_LITERATURE_GUIDANCE,
-          nativeExplorationGuidance(binding.toolSelection, binding.explorer),
-          'create_goal and clock.sleep have no direct entry here. Use the authorized App Goal adapter instead: math_goal start requires projectId and authorized:true from the creator after explicit operator authorization for long-term research. Only the creator may resume with projectId. Status uses projectId.',
-          'Read math_goal_main status for goalId, generation and due.control.at/due.audit.at. As the bound main, acknowledge with projectId, goalId, generation and the exact controlAt and/or auditAt after substantive work; accepted delivery is not acknowledgement.',
-          'While the Goal is active, keep reasoning, dispatching and synthesizing under the saved main contract. Perform the 30-minute control beat and four-hour macro audit; read canonical facts/global memory and write master_guidance. Busy delivery does not prove idle or instant preemption.',
-          'When no immediate work remains, call math_goal_main wait with projectId, goalId and generation. When useful work resumes in an active Goal, call continue_work with those same identity fields; it does not resume a paused Goal.',
-          'math_goal_main pause with projectId stops automatic main inputs, not existing workers. stop with projectId and optional force requests worker stopping too. complete requires projectId, goalId, generation and nonempty canonical factIds after you judge the whole dependency route closed; it requests worker stopping, not operator finalize.',
-          'Only the operator starts /loop; loop_control only manages an already active loop. Do not assume automatic timed control beats before explicit Goal activation. ' + (workerIds.length === 1
-            ? 'This session has only one logical worker, worker-1.'
-            : `This session has ${workerIds.length} logical workers: ${workerIds.join(', ')}. Each has its own TASK and local memory; all share global memory and the fact graph. math_assign and math_project start require workerId; math_project stop without workerId stops all workers. All workers and main share one project lock: avoid back-to-back reads with no pause.`),
-          workerPolicyPrompt(p.meta),
-          'Within a mathematical round, the same worker session receives verifier feedback and may continue; only one candidate may be pending at a time. The authorized main may repeatedly assign and start jobs without per-job approval.',
-        ].join('\n') });
+        return sdk.sessions.send({ sessionId: binding.sessionId, text: setupKickoff(p.meta, binding) });
       }));
       const sent = await bounded(sending);
       check(sent?.accepted === true && sent.ok !== false && !sent.error && sent.sessionPath === binding.sessionPath
@@ -518,8 +528,8 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
   }
   async function create(input, ctx) {
     fields(input, ['problem', 'operatorProfile', 'workerPolicy', 'workers'], ['problem']); text(input.problem); if (input.operatorProfile !== undefined) text(input.operatorProfile);
-    const workers = Object.hasOwn(input, 'workers') ? input.workers : 1;
-    check(Number.isInteger(workers) && workers >= 1 && workers <= MAX_WORKERS, 'PROJECT_INVALID_INPUT');
+    const workers = Object.hasOwn(input, 'workers') ? input.workers : DEFAULT_PROJECT_WORKERS;
+    check(isProjectWorkerCount(workers), 'PROJECT_INVALID_INPUT');
     // New projects always use Danus research rounds; omission means the Danus defaults. Projects persisted
     // without workerPolicy keep their recorded legacy bridge and are never upgraded.
     const workerPolicy = normalizeResearchWorkerPolicy(Object.hasOwn(input, 'workerPolicy') ? input.workerPolicy : {});
@@ -531,7 +541,7 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
     const p = wrap({ schemaVersion: 1, projectId, revision: 0, state: 'queued', creator: null, taskId: null, taskCreation: 'not-attempted',
       taskSettlement: 'pending', main: null, startup: { state: 'not-sent' }, error: null, workerPolicy,
       assignmentHistory: { available: true, coverage: 'complete', total: 0, omitted: 0, assignments: [] },
-      worker: blank(WORKER), ...(workers > 1 ? { extraWorkers: Array.from({ length: workers - 1 }, (_, i) => blank(`worker-${i + 2}`)) } : {}) });
+      worker: blank(WORKER), ...(workers > 1 ? { extraWorkers: PROJECT_WORKER_IDS.slice(1, workers).map(blank) } : {}) });
     projects.set(projectId, p);
     try {
       await store.mkdir(`${BASE}/${projectId}`, true); // exclusive creation, not a lookup of an older project
@@ -591,6 +601,119 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
       if (!p.setup) await settle(p, false).catch(() => {});
       throw Object.assign(error, { projectId, taskId: p.meta.taskId });
     }
+  }
+  async function resumeSetup(args, ctx) {
+    const project = !types.isProxy(args) && object(args) && Reflect.ownKeys(args).length === 1
+      ? Object.getOwnPropertyDescriptor(args, 'projectId') : null;
+    check(project?.enumerable && Object.hasOwn(project, 'value') && typeof project.value === 'string'
+      && /^project-[a-z0-9][a-z0-9-]{0,59}$/.test(project.value), 'PROJECT_INVALID_INPUT');
+    invocation(ctx);
+    const p = get(project.value), meta = p.meta;
+    live(p);
+    const { callToken, sessionId, sessionPath } = ctx, { creator, taskId, main } = meta;
+    const caller = () => check(ctx.callToken === callToken && ctx.sessionId === sessionId && ctx.sessionPath === sessionPath
+      && typeof creator?.sessionId === 'string' && creator.sessionId.length > 0 && creator.sessionPath === sessionPath
+      && (sessionId === undefined || sessionId === creator.sessionId) && ctx.document == null && ctx.principal?.kind !== 'app'
+      && !meta.creatorRejected, 'PROJECT_OWNER_DENIED');
+    caller();
+    check(!p.control && p.jobs.size === 0 && !p.setupPermit && !p.nonce && !setupAbortOwners.has(taskId), 'PROJECT_CONTROL_BUSY');
+    const id = meta.projectId, lease = {}, fence = location(p, 'setup-recovery.once');
+    p.control = true; p.recoveringSetup = lease; // Synchronous admission, not queued replay.
+    return track(p, Promise.resolve().then(async () => {
+      let snapshot = json(meta), active = true, hostActive = true, claimed = false, dispatched = false;
+      const guard = () => {
+        live(p); caller();
+        check(active && p.recoveringSetup === lease && projects.get(id) === p && p.meta === meta && json(meta) === snapshot, 'PROJECT_RESUME_SETUP_CHANGED');
+      };
+      const hostGuard = () => { guard(); check(hostActive, 'PROJECT_RESUME_SETUP_CHANGED'); };
+      const checked = async action => { hostGuard(); const value = await bounded(action()); hostGuard(); return value; };
+      const checkDisk = async () => {
+        const onDisk = await checked(() => store.readJson(location(p)));
+        check(isDeepStrictEqual(meta, onDisk), 'PROJECT_RESUME_SETUP_CHANGED');
+      };
+      const failedTask = async () => {
+        const task = taskReceipt(p, await checked(() => sdk.tasks.get(taskId)));
+        check(task?.ok !== false && task.status === 'failed' && task.handlerKey === HANDLER, 'PROJECT_RESUME_SETUP_TASK_UNCONFIRMED');
+      };
+      const readPorts = (owner, methods) => Object.fromEntries(methods.map(name => [name, input => checked(() => owner[name](input))]));
+      const recoverySdk = { agents: readPorts(sdk.agents, ['list']), models: readPorts(sdk.models, ['listAvailable']),
+        tools: readPorts(sdk.tools, ['list']), sessions: readPorts(sdk.sessions, ['get', 'list', 'context', 'getToolSelection', 'setActiveTools']) };
+      const verifyMain = () => verifyResumeMain(recoverySdk, main);
+      const update = async patch => {
+        guard(); Object.assign(meta, patch);
+        const writing = save(p); snapshot = json(meta);
+        await writing; guard();
+      };
+      let original;
+      try {
+        const own = await ownSessions(); guard();
+        check(!own.some(row => row.path === sessionPath || row.sessionId === creator.sessionId), 'PROJECT_OWNER_DENIED');
+        assertOriginalSetupFailure(meta, workersOf(meta), store.absolute(`context/projects/${id}/main`), `math-project:${id}:main`);
+        const files = await checked(() => store.list(`${BASE}/${id}`));
+        check(!files.includes('setup-recovery.once'), 'PROJECT_RESUME_SETUP_ALREADY_ATTEMPTED');
+        await failedTask();
+        await checked(() => ensureProjectDetails(p));
+        check(!p.core && !p.coreBlocked && !p.coreBusy && !p.coreDraining && !p.coreQueue.length && !p.coreWaiting.size
+          && !p.records.size && !p.mathematicalFences.size && !p.targets.size, 'PROJECT_RESUME_SETUP_WORK_UNCONFIRMED');
+        await checked(() => verifyPristineSetupWorkspace(store, id, main, guard));
+        await checkDisk();
+        await verifyMain();
+        original = copy({ error: meta.error, main, startup: meta.startup, taskStatus: 'failed' });
+        const claim = async () => {
+          if (claimed) return;
+          await checkDisk();
+          try {
+            // Exclusive across App instances as well as restart. Never remove
+            // or reuse it, even if only part of tool reconfiguration took effect.
+            await checked(() => store.write(fence, json({ projectId: id, taskId, sessionId: main.sessionId })));
+          } catch (error) {
+            if (error.code === 'EEXIST') throw failure('PROJECT_RESUME_SETUP_ALREADY_ATTEMPTED');
+            throw error;
+          }
+          claimed = true;
+          await update({ setupRecovery: { state: 'configuring', error: null, original } });
+          await verifyMain();
+        };
+        const tools = await checked(() => restoreSetupTools(recoverySdk, { profiles, binding: main, guard: hostGuard, claim, verifyMain }));
+        check(claimed, 'PROJECT_RESUME_SETUP_TOOLS_UNCONFIRMED');
+        const { toolSelectionFailure: _priorToolError, ...confirmedMain } = main;
+        const binding = { ...confirmedMain, state: 'ready', phase: 'ready', error: null, failurePhase: null,
+          toolSelection: copy(tools.selection), explorer: copy(tools.explorer) };
+        const kickoff = setupKickoff(meta, binding);
+        // A late/unconfirmed send never updates readiness and can never cause
+        // another send, even if the Host responds after this call has ended.
+        await update({ startup: { state: 'pending' }, setupRecovery: { state: 'pending', error: null, original } });
+        await failedTask();
+        await checkDisk();
+        await verifyRecoveredSetupTools(recoverySdk, binding);
+        await verifyMain(); guard();
+        dispatched = true;
+        const sent = await checked(() => sdk.sessions.send({ sessionId: main.sessionId, text: kickoff }));
+        check(sent?.accepted === true && sent.ok !== false && !sent.error && sent.sessionPath === main.sessionPath
+          && (!Object.hasOwn(sent, 'sessionId') || sent.sessionId === main.sessionId)
+          && (!Object.hasOwn(sent, 'sessionRef') || sent.sessionRef?.sessionId === main.sessionId && sent.sessionRef.sessionPath === main.sessionPath), 'PROJECT_RESUME_SETUP_DELIVERY_UNKNOWN');
+        // Publish readiness only after the durable commit; normal business
+        // routes continue to see an unconfirmed project until this succeeds.
+        const recovered = { ...meta, revision: meta.revision + 1, state: 'ready', error: null, main: binding,
+          startup: { state: 'accepted' }, setupRecovery: { state: 'accepted', error: null, original } };
+        p.writes = p.writes.then(() => store.writeGuarded(location(p), json(recovered), { guard }));
+        try { await p.writes; } catch (error) { p.persistenceFailed = true; throw error; }
+        Object.assign(meta, recovered);
+        return { state: 'ready', projectId: id, mainSessionId: main.sessionId, taskId, originalTaskStatus: 'failed', startup: 'accepted', theoremEstablished: false };
+      } catch (error) {
+        hostActive = false; // Invalidate every late helper continuation before doing any failure I/O.
+        const reason = dispatched ? 'PROJECT_RESUME_SETUP_DELIVERY_UNKNOWN' : code(error);
+        if (claimed) {
+          try {
+            await update({ startup: dispatched ? { state: 'unknown', error: reason } : original.startup,
+              setupRecovery: { state: dispatched ? 'unknown' : 'failed', error: reason, original } });
+          } catch { /* The independent fence still denies every subsequent send. */ }
+        }
+        throw reason === code(error) ? error : failure(reason);
+      } finally {
+        active = false; p.recoveringSetup = null; p.control = false;
+      }
+    }));
   }
   const waitingForPublication = new WeakSet(), workerStopVersion = new WeakMap();
   function priorPublication(p, worker, ctx, assertAdmission) {
@@ -676,6 +799,22 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
       }
     });
   }
+  async function setMaxRounds(args, ctx) {
+    fields(args, ['projectId', 'maxRounds']);
+    check(Number.isSafeInteger(args.maxRounds) && args.maxRounds >= 0, 'PROJECT_INVALID_INPUT');
+    const p = get(args.projectId);
+    const guard = () => { live(p); check(get(args.projectId) === p, 'PROJECT_NOT_FOUND'); };
+    guard(); check(await authorize(p, ctx, false, guard, { readOnly: true }) === 'creator', 'PROJECT_OWNER_DENIED'); guard();
+    const current = projectWorkerPolicy(p.meta);
+    check(current !== undefined, 'PROJECT_LEGACY_POLICY_IMMUTABLE');
+    const updated = normalizeResearchWorkerPolicy({ ...current, maxRounds: args.maxRounds });
+    const previous = p.meta.workerPolicy;
+    p.meta.workerPolicy = updated;
+    try { await save(p); }
+    catch (error) { p.meta.workerPolicy = previous; throw error; }
+    return { projectId: p.meta.projectId, previousMaxRounds: current.maxRounds, workerPolicy: updated,
+      workerBridge: 'configured-research-rounds', appliesTo: 'subsequent-worker-starts' };
+  }
   async function start(args, ctx) {
     fields(args, ['projectId', 'workerId', 'timeoutSeconds', 'model', 'thinkingLevel'], ['projectId']); workerOf(args);
     if (args.timeoutSeconds !== undefined) check(Number.isInteger(args.timeoutSeconds) && args.timeoutSeconds >= 60 && args.timeoutSeconds <= 900, 'INVALID_TIMEOUT');
@@ -756,7 +895,7 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
     const membership = () => {
       guard(); const all = workersOf(p.meta);
       const owners = all.filter(w => w && Array.isArray(w.runs)).flatMap(w => w.runs.filter(id => id === ids.runId).map(() => w.workerId));
-      check(all.every(w => object(w) && WORKER_ID.test(w.workerId)) && owners.length === 1 && (workerId === undefined || workerId === owners[0]), 'PROJECT_WORKER_MISMATCH');
+      check(all.every(w => object(w) && isProjectWorkerId(w.workerId)) && owners.length === 1 && (workerId === undefined || workerId === owners[0]), 'PROJECT_WORKER_MISMATCH');
       workerId = owners[0];
     };
     membership();
@@ -784,7 +923,7 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
       if (!worker) return;
       const all = workersOf(meta), owners = all.flatMap(w => Array.isArray(w?.runs) ? w.runs.filter(id => id === ids.runId).map(() => w) : []);
       check((!Object.hasOwn(meta, 'extraWorkers') || Array.isArray(meta.extraWorkers)) && all.length === members.length && all.every((w, i) => w === members[i])
-        && all.every(w => workerRecordValid(w, w?.workerId) && WORKER_ID.test(w.workerId)
+        && all.every(w => workerRecordValid(w, w?.workerId) && isProjectWorkerId(w.workerId)
           && w.runs.every(id => typeof id === 'string' && /^run-[a-z0-9][a-z0-9-]{0,59}$/.test(id)))
         && new Set(all.map(w => w.workerId)).size === all.length && all.filter(w => w === worker).length === 1
         && worker.workerId === ids.workerId && owners.length === 1 && owners[0] === worker, 'PROJECT_WORKER_MISMATCH');
@@ -797,6 +936,69 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
     check(worker, 'PROJECT_WORKER_MISMATCH'); guard();
     check(typeof research.projectWorkerRecheck === 'function', 'PROJECT_RECHECK_UNAVAILABLE');
     return research.projectWorkerRecheck(ids, { guard });
+  }
+  async function reconcileRuns(args, ctx) {
+    fields(args, ['projectId', 'runIds', 'mode'], ['projectId', 'mode']);
+    const projectId = contextId(args.projectId);
+    check(args.mode === 'inspect' || args.mode === 'apply', 'PROJECT_INVALID_INPUT');
+    if (args.runIds !== undefined) {
+      check(Array.isArray(args.runIds) && args.runIds.length > 0 && args.runIds.length <= 64, 'PROJECT_INVALID_INPUT');
+      args.runIds.forEach(id => check(typeof id === 'string' && /^run-[a-z0-9][a-z0-9-]{0,59}$/.test(id), 'PROJECT_INVALID_INPUT'));
+      check(new Set(args.runIds).size === args.runIds.length, 'PROJECT_INVALID_INPUT');
+    }
+    const p = get(projectId), meta = p.meta, creator = meta.creator;
+    const creatorId = creator?.sessionId, creatorPath = creator?.sessionPath, rejected = meta.creatorRejected, callerPath = ctx?.sessionPath;
+    const guard = () => {
+      openForBusiness();
+      check(projects.get(projectId) === p && p.meta === meta && meta.projectId === projectId
+        && meta.creator === creator && creator?.sessionId === creatorId && creator?.sessionPath === creatorPath
+        && meta.creatorRejected === rejected && ctx?.sessionPath === callerPath, 'PROJECT_RECONCILE_CHANGED');
+    };
+    const actor = await authorize(p, ctx, false, guard, { readOnly: true });
+    check(actor === 'creator', 'PROJECT_OWNER_DENIED'); guard();
+    const workers = workersOf(meta);
+    const ownerByRun = new Map();
+    for (const w of workers) {
+      const ids = new Set([...(Array.isArray(w.runs) ? w.runs : []), ...(w.lastRun ? [w.lastRun] : []), ...(w.start?.runId ? [w.start.runId] : [])]);
+      for (const runId of ids) {
+        check(!ownerByRun.has(runId) || ownerByRun.get(runId) === w, 'PROJECT_WORKER_MISMATCH');
+        ownerByRun.set(runId, w);
+      }
+    }
+    const targetRunIds = args.runIds !== undefined ? args.runIds : [...ownerByRun.keys()].sort();
+    const targets = targetRunIds.map(runId => {
+      const owner = ownerByRun.get(runId);
+      check(owner, 'PROJECT_WORKER_MISMATCH');
+      return { workerId: owner.workerId, runId };
+    });
+    if (targets.length === 0) return { projectId, mode: args.mode, projectUpdated: false, allSettled: true, runs: [] };
+    check(typeof research.projectWorkerReconcile === 'function', 'PROJECT_RECONCILE_UNAVAILABLE');
+    const outcome = await research.projectWorkerReconcile({ projectId, targets, mode: args.mode }, { guard });
+    guard();
+    let projectUpdated = false;
+    if (args.mode === 'apply') {
+      for (const row of outcome.runs) {
+        if (!row.settled || !row.view) continue;
+        const w = ownerByRun.get(row.runId);
+        if (!w) continue;
+        if (w.lastRun === row.runId || w.start?.runId === row.runId) {
+          const nextStatus = copy(row.view);
+          const statusChanged = json(w.status ?? null) !== json(nextStatus);
+          const startChanged = w.start?.runId === row.runId && w.start.state !== 'settled';
+          const statusErrorChanged = Object.hasOwn(w, 'statusError');
+          if (startChanged) w.start = { ...w.start, state: 'settled' };
+          if (statusChanged) w.status = nextStatus;
+          if (statusErrorChanged) delete w.statusError;
+          if (startChanged || statusChanged || statusErrorChanged) projectUpdated = true;
+        }
+      }
+      if (projectUpdated) await save(p);
+    }
+    return {
+      projectId, mode: args.mode, projectUpdated,
+      allSettled: outcome.runs.every(r => r.settled === true),
+      runs: outcome.runs.map(({ view: _view, ...rest }) => rest),
+    };
   }
   async function ipcUsage(args, ctx) {
     fields(args, ['projectId']);
@@ -836,9 +1038,9 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
     const p = get(projectId), meta = p.meta, workers = workersOf(meta);
     const stamp = () => json({ meta: p.meta, control: p.control, jobs: p.jobs.size, failed: p.persistenceFailed });
     const before = stamp();
-    check(!closing && p.meta.projectId === projectId && workers.length >= 1 && workers.length <= MAX_WORKERS
+    check(!closing && p.meta.projectId === projectId && isProjectWorkerCount(workers.length)
       && (!Object.hasOwn(p.meta, 'extraWorkers') || Array.isArray(p.meta.extraWorkers))
-      && workers.every((worker, i) => workerRecordValid(worker, `worker-${i + 1}`)), 'PROJECT_STOP_SCOPE_INVALID');
+      && workers.every((worker, i) => workerRecordValid(worker, PROJECT_WORKER_IDS[i])), 'PROJECT_STOP_SCOPE_INVALID');
     const runId = value => typeof value === 'string' && /^run-[a-z0-9][a-z0-9-]{0,59}$/.test(value);
     const allRuns = workers.flatMap(worker => worker.runs);
     const refsKnown = allRuns.every(runId) && new Set(allRuns).size === allRuns.length;
@@ -865,9 +1067,9 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
     guard();
     const workers = workersOf(meta), runId = value => typeof value === 'string' && /^run-[a-z0-9][a-z0-9-]{0,59}$/.test(value);
     const allRuns = workers.flatMap(worker => Array.isArray(worker?.runs) ? worker.runs : []);
-    const refsValid = new Set(allRuns).size === allRuns.length && workers.length >= 1 && workers.length <= MAX_WORKERS && meta.state === 'ready' && binding?.state === 'ready' && binding.identityConfirmed === true
+    const refsValid = new Set(allRuns).size === allRuns.length && isProjectWorkerCount(workers.length) && meta.state === 'ready' && binding?.state === 'ready' && binding.identityConfirmed === true
       && (!Object.hasOwn(meta, 'extraWorkers') || Array.isArray(meta.extraWorkers))
-      && workers.every((worker, i) => workerRecordValid(worker, `worker-${i + 1}`) && worker.runs.every(runId)
+      && workers.every((worker, i) => workerRecordValid(worker, PROJECT_WORKER_IDS[i]) && worker.runs.every(runId)
         && new Set(worker.runs).size === worker.runs.length && (worker.lastRun === null || runId(worker.lastRun) && worker.runs.includes(worker.lastRun))
         && ['idle', 'pending', 'unknown', 'started', 'settled'].includes(worker.start.state)
         && (worker.start.runId === null || worker.start.state === 'idle' && !Object.hasOwn(worker.start, 'runId')
@@ -897,6 +1099,7 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
     fields(args, ['projectId', 'workerId', 'force'], ['projectId']); workerOf(args);
     check(!Object.hasOwn(args, 'force') || typeof args.force === 'boolean', 'PROJECT_INVALID_INPUT');
     const p = get(args.projectId); await authorize(p, ctx); openForBusiness();
+    check(!p.recoveringSetup, 'PROJECT_CONTROL_BUSY');
     // Omitted workerId stops every worker (Danus `stop <project>`); Goal stop/complete rely on this.
     const targets = args.workerId === undefined ? workersOf(p.meta) : [workerFor(p, args)];
     for (const worker of targets) {
@@ -938,10 +1141,13 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
     if (reportAuthority) check(ctx === null && ['fact_get', 'fact_list_page'].includes(operation)
       && typeof reportAuthority.guard === 'function' && typeof reportAuthority.assertActive === 'function', 'PROJECT_REPORT_READ_DENIED');
     const dashboard = dashboardAdmissions.has(creatorAdmission), memory = dashboardMemoryAdmissions.has(creatorAdmission);
+    const finalizeDigests = operation === PROJECT_FACT_DIGEST_BATCH;
+    if (finalizeDigests) check(!view && creatorAdmission && !dashboard && !memory && !releaseScratch
+      && isProjectFactDigestBatchArguments(p.meta.projectId, args), 'PROJECT_CORE_ADMISSION_DENIED');
     if (!view) {
       check((operation === 'dashboard_factgraph') === dashboard && (operation === 'dashboard_memory') === memory
         && (!(dashboard || memory) || !releaseScratch), 'PROJECT_CORE_ADMISSION_DENIED');
-      if (creatorAdmission && !dashboard && !memory) check(['fact_get', 'fact_list_page'].includes(operation), 'PROJECT_CORE_ADMISSION_DENIED');
+      if (creatorAdmission && !dashboard && !memory && !finalizeDigests) check(['fact_get', 'fact_list_page'].includes(operation), 'PROJECT_CORE_ADMISSION_DENIED');
     }
     let resolve, reject;
     const promise = new Promise((yes, no) => { resolve = yes; reject = no; });
@@ -1012,8 +1218,14 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
             // Rearming transport does not grant the view delivery authority.
             view.assertProjectOwned();
             check(acceptDashboardViewRead(p.core, value), 'PROJECT_DASHBOARD_VIEW_FRAME_UNCONFIRMED');
-            await view.recheck(); view.guard();
           } else slot.creatorAdmission?.guard();
+          // Recycle is accounting, not delivery authority. Keep the final view
+          // recheck after this optional RPC, with no new await before outboxing.
+          const recycling = !p.coreBlocked && !p.persistenceFailed && recycleSettledProjectRead(p.core, value,
+            view?.guard ?? (slot.reportAuthority ? () => slot.reportAuthority.assertActive() : undefined));
+          if (recycling) await recycling;
+          if (view) { await view.recheck(); view.guard(); }
+          else if (recycling) { live(p); slot.creatorAdmission?.guard(); }
           slot.resolve(value);
         } catch (error) {
           if (slot.valid) slot.invalidate(error); else slot.reject(error);
@@ -1038,6 +1250,7 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
           check(!prior || record.revision > prior.revision || record.revision === prior.revision && json(packet) === json(prior), 'PROJECT_CORE_REVISION_INVALID');
           await store.write(location(p, `core/${record.operationId}.json`), json(packet), true);
           p.records.set(record.operationId, packet);
+          return PROJECT_CORE_STATE_PERSISTED;
         });
         p.coreWrites = writing; writing.catch(() => { p.coreBlocked = true; }); return writing;
       } });
@@ -1137,14 +1350,14 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
     const issues = [], runs = [], owners = new Map();
     let runReferenceState = true;
     const workerCandidates = workersOf(p.meta);
-    const workers = workerCandidates.filter(worker => object(worker) && WORKER_ID.test(worker.workerId) && workerRecordValid(worker, worker.workerId));
+    const workers = workerCandidates.filter(worker => object(worker) && isProjectWorkerId(worker.workerId) && workerRecordValid(worker, worker.workerId));
     const workerRecordsKnown = workers.length > 0 && workers.length === workerCandidates.length
       && (!Object.hasOwn(p.meta, 'extraWorkers') || Array.isArray(p.meta.extraWorkers));
     if (!workerRecordsKnown) runReferenceState = 'unknown';
     const issue = (code, runId, field, workerId) => issues.push({ code, ...(runId ? { runId } : {}), ...(field ? { field } : {}), ...(workerId ? { workerId } : {}) });
     const addRun = (runId, workerId) => {
       if (runId === null || runId === undefined) return;
-      if (typeof runId !== 'string' || !/^run-[a-z0-9][a-z0-9-]{0,59}$/.test(runId) || !WORKER_ID.test(workerId)) { runReferenceState = 'unknown'; issue('PROJECT_DOCTOR_RUN_REFERENCE_INVALID', null, 'runs'); return; }
+      if (typeof runId !== 'string' || !/^run-[a-z0-9][a-z0-9-]{0,59}$/.test(runId) || !isProjectWorkerId(workerId)) { runReferenceState = 'unknown'; issue('PROJECT_DOCTOR_RUN_REFERENCE_INVALID', null, 'runs'); return; }
       if (!owners.has(runId)) owners.set(runId, new Set()); owners.get(runId).add(workerId);
     };
     if (!workerRecordsKnown) issue('PROJECT_DOCTOR_PROJECT_UNKNOWN', null, 'workers');
@@ -1162,8 +1375,10 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
         ...Object.fromEntries(runFlags.map(key => [key, 'unknown'])), pendingMutationCount: 'unknown', unsettledMutation: 'unknown', recoveryWarnings: [] };
       let status, reason = workerId ? null : 'PROJECT_DOCTOR_RUN_OWNER_AMBIGUOUS';
       if (workerId) try {
-        check(typeof research.projectWorkerDiagnostic === 'function', 'PROJECT_DOCTOR_RUN_UNAVAILABLE');
-        status = await bounded(research.projectWorkerDiagnostic(projectId, runId));
+        const readDiagnostic = typeof research.readProjectWorkerDiagnostic === 'function'
+          ? research.readProjectWorkerDiagnostic : research.projectWorkerDiagnostic;
+        check(typeof readDiagnostic === 'function', 'PROJECT_DOCTOR_RUN_UNAVAILABLE');
+        status = await bounded(readDiagnostic(projectId, runId));
       }
       catch (error) { reason = ['RUN_NOT_FOUND', 'RUN_INVALID', 'RUN_RECORD_INVALID'].includes(errorCode(error)) ? errorCode(error) : 'PROJECT_DOCTOR_RUN_UNAVAILABLE'; }
       guard();
@@ -1299,16 +1514,25 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
       catch (error) { if (!factPageChanged(error)) throw error; suggested = await terminalFacts(projectId, ctx); }
       return { projectId, paperId, suggested };
     }
-    const factDigests = {};
-    for (const factId of factIds) {
+    let factDigests, batchGuard;
+    if (factIds.length === 1) {
+      const [factId] = factIds;
       const { fact } = await result({ projectId, factId }, ctx);
-      factDigests[factId] = createHash('sha256').update(Buffer.from(fact.markdown, 'utf8')).digest('hex');
+      factDigests = { [factId]: createHash('sha256').update(Buffer.from(fact.markdown, 'utf8')).digest('hex') };
+      await creator(); live(p);
+    } else {
+      batchGuard = paperCreatorGuard(p, ctx, 'PROJECT_FINALIZE_CHANGED');
+      const admission = Object.freeze({ requiredActor: 'creator', guard: batchGuard });
+      const value = await queueCore(p, PROJECT_FACT_DIGEST_BATCH, projectFactDigestBatchArguments(projectId, factIds), ctx, false, null, admission);
+      factDigests = value.factDigests;
     }
-    await creator(); live(p);
     const record = { schemaVersion: 1, projectId, paperId, factIds, factDigests, finalizedBy: 'creator', at: Date.now() };
     const packet = json(record);
     const writing = targetExclusive(p, async () => {
-      live(p);
+      if (batchGuard) {
+        check(await authorize(p, ctx, false, batchGuard, { readOnly: true }) === 'creator', 'PROJECT_FINALIZE_DENIED');
+        batchGuard();
+      } else live(p);
       await store.write(location(p, `targets/${paperId}.json`), packet, true);
       p.targets.set(paperId, { ...copy(record), valid: true });
     });
@@ -1419,6 +1643,35 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
     };
     return guard;
   }
+  // Optional retirement of math_research result, not access to a different
+  // run. Use only the loaded current worker reference, without loading project
+  // details or authorizing by a historical run ID supplied to a tool.
+  function projectWorkerResultGuard({ projectId, workerId, runId, sessionId }, ctx) {
+    const p = projects.get(projectId);
+    if (!p || damaged.has(projectId) || p.meta.creator?.sessionId !== sessionId || p.meta.creator.sessionPath !== ctx.sessionPath) return null;
+    const members = workersOf(p.meta);
+    const worker = members.find(w => w?.workerId === workerId);
+    if (!workerRecordValid(worker, workerId)) return null;
+    const start = worker.start, startState = start.state;
+    if (!['started', 'settled'].includes(startState)) return null;
+    const sameProject = paperCreatorGuard(p, ctx, 'PROJECT_WORKER_RESULT_CHANGED');
+    const guard = () => {
+      sameProject(); ready(p);
+      const all = workersOf(p.meta);
+      const owners = all.flatMap(w => Array.isArray(w?.runs) ? w.runs.filter(id => id === runId).map(() => w) : []);
+      return !p.control && all.length === members.length && all.every((w, i) => w === members[i])
+        && worker.workerId === workerId && worker.lastRun === runId && worker.start === start
+        && start.state === startState && start.runId === runId && owners.length === 1 && owners[0] === worker;
+    };
+    if (!guard()) return null;
+    return { guard, async reauthorize() {
+      const requireCurrent = () => check(guard(), 'PROJECT_WORKER_RESULT_CHANGED');
+      requireCurrent();
+      // finalStatus skips deferred detail loads; guard still requires a live ready project.
+      check(await authorize(p, ctx, false, requireCurrent, { readOnly: true, finalStatus: true }) === 'creator', 'PROJECT_OWNER_DENIED');
+      return guard;
+    } };
+  }
   function changeDashboardFollow(args, ctx, enabled) {
     const value = !types.isProxy(args) && object(args) && Reflect.ownKeys(args).length === 1
       ? Object.getOwnPropertyDescriptor(args, 'projectId') : null;
@@ -1451,12 +1704,9 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
     const recheck = async () => {
       check(await authorize(p, ctx, false, guard, { readOnly: true }) === 'creator', 'PROJECT_OWNER_DENIED');
       if (enabled) await verifyPublicationOwner(p, guard);
-      else {
-        // Revocation needs the original creator/setup witness, not a still-
-        // readable main session or role. It never grants display authority.
-        const receipt = taskReceipt(p, await bounded(sdk.tasks.get(taskId))); guard();
-        check(receipt.status === 'completed', 'PROJECT_OWNER_DENIED');
-      }
+      // Revocation needs the original creator/setup witness, not a still-
+      // readable main session or role. It never grants display authority.
+      else await verifyDashboardSetupTask(p, guard);
       guard();
     };
     await recheck();
@@ -1659,10 +1909,26 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
     const bytes = Buffer.from(JSON.stringify({ schemaVersion: 1, kind: 'hana-math.factgraph-snapshot', projectId, asOf, capturedAt,
       graph: { nodes: graph.nodes, edges: graph.edges, max_depth: graph.max_depth } }), 'utf8');
     check(bytes.length <= (1 << 20), 'PROJECT_DASHBOARD_SNAPSHOT_TOO_LARGE');
-    return { bytes, sessionId, checkDelivery, summary: { projectId, asOf, capturedAt, nodeCount: graph.nodes.length, edgeCount: graph.edges.length } };
+    const snapshot = { bytes, sessionId, checkDelivery, summary: { projectId, asOf, capturedAt, nodeCount: graph.nodes.length, edgeCount: graph.edges.length } };
+    const core = p.core, retire = takeDeliveredDashboardExchange(core, 'dashboard_factgraph', observed);
+    if (retire) {
+      const sha256 = createHash('sha256').update(bytes).digest('hex'), size = bytes.length;
+      offerReadDelivery(snapshot, ctx, 'dashboard_snapshot', { retire,
+        matches(output) {
+          if (output.projectId !== projectId || output.asOf !== asOf || output.capturedAt !== capturedAt || output.sha256 !== sha256
+            || output.bytes !== size || output.resource?.sessionId !== sessionId || output.nodeCount !== graph.nodes.length || output.edgeCount !== graph.edges.length) return false;
+          // Same validator as the attachment consumer, in memory only. An
+          // older preview schema that cannot load this graph leaves it intact.
+          decodeSnapshot({ encoding: 'base64', content: bytes.toString('base64') });
+          return createHash('sha256').update(bytes).digest('hex') === sha256;
+        },
+        async reauthorize() { await checkDelivery(); return () => { guard(); return p.core === core && !p.coreBlocked && !p.persistenceFailed; }; },
+      });
+    }
+    return snapshot;
   }
   // Trusted backend callers only. No surface or model supplies this selection.
-  async function readDashboard(args, ctx) {
+  async function readDashboard(args, ctx, offerOverview = false) {
     const input = snapshotPlanData(args, 'PROJECT_INVALID_INPUT');
     fields(input, ['projectId', 'view', 'kind'], ['projectId', 'view']);
     const { projectId: id, ...selection } = input;
@@ -1670,18 +1936,28 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
     invocation(ctx);
     const projectId = contextId(id), p = get(projectId);
     const guard = paperCreatorGuard(p, ctx, 'PROJECT_DASHBOARD_OVERVIEW_CHANGED');
-    guard(); check(await authorize(p, ctx, false, guard, { readOnly: true }) === 'creator', 'PROJECT_OWNER_DENIED'); guard();
-    ready(p);
+    const checkDelivery = async () => {
+      guard(); check(await authorize(p, ctx, false, guard, { readOnly: true }) === 'creator', 'PROJECT_OWNER_DENIED'); guard(); ready(p);
+    };
+    await checkDelivery();
     const admission = Object.freeze({ requiredActor: 'creator', guard });
     dashboardMemoryAdmissions.add(admission);
     const observed = await queueCore(p, 'dashboard_memory', selection, ctx, false, null, admission);
     guard();
+    const core = p.core, retire = offerOverview && takeDeliveredDashboardExchange(core, 'dashboard_memory', observed);
+    if (retire) {
+      const expected = JSON.stringify(observed.data);
+      offerReadDelivery(observed.data, ctx, 'dashboard_overview', { retire,
+        matches: output => JSON.stringify(output) === expected,
+        async reauthorize() { await checkDelivery(); return () => { guard(); return p.core === core && !p.coreBlocked && !p.persistenceFailed; }; },
+      });
+    }
     return observed.data;
   }
   async function dashboardOverview(args, ctx) {
     const input = snapshotPlanData(args, 'PROJECT_INVALID_INPUT');
     fields(input, ['projectId']);
-    return readDashboard({ projectId: input.projectId, view: 'overview' }, ctx);
+    return readDashboard({ projectId: input.projectId, view: 'overview' }, ctx, true);
   }
   async function authorizeDashboardView(args, ctx) {
     const input = snapshotPlanData(args, 'PROJECT_INVALID_INPUT'); fields(input, ['projectId']);
@@ -1714,6 +1990,7 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
         if (types.isPromise(allowed)) Promise.prototype.then.call(allowed, undefined, () => {});
         check(allowed === undefined || allowed === true, 'PROJECT_DASHBOARD_VIEW_DENIED');
         assertProjectOwned();
+        check(mode === 'document' || followStamp !== null || !Object.hasOwn(meta, 'setupRecovery'), 'PROJECT_DASHBOARD_VIEW_DENIED');
         check(meta.creator === creator && creator.sessionId === creatorId && creator.sessionPath === creatorPath
           && !meta.creatorRejected, 'PROJECT_DASHBOARD_VIEW_CHANGED');
         if (terminal) fence.assert(terminal);
@@ -1966,8 +2243,8 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
     try {
       contextId(projectId); const meta = await store.readJson(`${BASE}/${projectId}/project.json`);
       check(meta?.schemaVersion === 1 && meta.projectId === projectId && Number.isSafeInteger(meta.revision) && workerRecordValid(meta.worker, WORKER)
-        && (!Object.hasOwn(meta, 'extraWorkers') || Array.isArray(meta.extraWorkers) && meta.extraWorkers.length >= 1 && meta.extraWorkers.length <= MAX_WORKERS - 1
-          && meta.extraWorkers.every((w, i) => workerRecordValid(w, `worker-${i + 2}`))), 'PROJECT_RECORD_INVALID');
+        && (!Object.hasOwn(meta, 'extraWorkers') || Array.isArray(meta.extraWorkers) && meta.extraWorkers.length >= 1 && isProjectWorkerCount(meta.extraWorkers.length + 1)
+          && meta.extraWorkers.every((w, i) => workerRecordValid(w, PROJECT_WORKER_IDS[i + 1]))), 'PROJECT_RECORD_INVALID');
       projectWorkerPolicy(meta); // Persisted opt-in policy must be complete; never default damaged history.
       for (const { assignment } of workersOf(meta)) {
         if (Object.hasOwn(assignment, 'dispatch')) normalizeWorkerDispatch(assignment.dispatch);
@@ -2130,6 +2407,11 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
       && ['private', 'plugin_private'].includes(agents[0].visibility) && agents[0].plugin?.ownerPluginId === APP
       && ['private', 'plugin_private'].includes(agents[0].plugin?.visibility) && agents[0].plugin?.kind === 'role'
       && agents[0].plugin?.roleId === 'main', 'PROJECT_MAIN_DENIED');
+    if (deferHistoricalWork && typeof research.prepareProjectHistory === 'function') {
+      const checkScope = () => { unchanged(); return true; };
+      await bounded(research.prepareProjectHistory(projectId, historicalRunRefs(p), checkScope, { fresh: freshProjects.has(p) }));
+      unchanged();
+    }
     for (const worker of workersOf(p.meta)) {
       check(['idle', 'started', 'settled'].includes(worker.start.state) && ['unassigned', 'assigned'].includes(worker.assignment.state)
         && (worker.start.state !== 'started' || typeof worker.start.runId === 'string'), 'PROJECT_WORKER_UNSETTLED');
@@ -2138,7 +2420,7 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
         const status = await bounded(research.projectWorkerStatus(projectId, runId)); unchanged();
         check(status && status.state !== 'missing' && status.state !== 'unknown', 'PROJECT_RECOVERY_RUN_UNKNOWN');
         jobStatus(p, worker, status, runId);
-        check(!jobUnsettled(status) && !status.resourceBlocked && !status.cleanupErrors?.length
+        check(!jobUnsettled(status) && !status.resourceBlocked
           && !status.submissions?.some(sub => ['pending', 'verifying', 'submitting'].includes(sub.state)), 'PROJECT_WORKER_UNSETTLED');
       }
       if (Object.hasOwn(worker.assignment, 'dispatch')) {
@@ -2209,11 +2491,23 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
       return { state, activation };
     } catch { return { state: 'unknown' }; }
   }
+  function originalDashboardRecoveryMain(p) {
+    const { projectId } = p.meta;
+    return acceptedSetupRecoveryMain(p.meta, store.absolute(`context/projects/${projectId}/main`), `math-project:${projectId}:main`);
+  }
   function dashboardProjectReliable(p) {
     const m = p.meta;
-    return !disposed && !damaged.has(m.projectId) && !p.persistenceFailed && !p.coreBlocked && p.mathematicalFences.size === 0
-      && m.state === 'ready' && !m.error && !m.creatorRejected && m.main?.state === 'ready' && m.main.identityConfirmed === true
-      && m.startup?.state === 'accepted' && m.taskSettlement === 'confirmed';
+    if (disposed || damaged.has(m.projectId) || p.persistenceFailed || p.coreBlocked || p.mathematicalFences.size !== 0
+      || m.state !== 'ready' || m.error || m.creatorRejected || m.main?.state !== 'ready' || m.main.identityConfirmed !== true
+      || m.startup?.state !== 'accepted' || m.taskSettlement !== 'confirmed') return false;
+    if (!Object.hasOwn(m, 'setupRecovery')) return true;
+    const original = originalDashboardRecoveryMain(p);
+    // A current locator may move; the Host still has to confirm it for the same Main ID.
+    return !!original && m.main.phase === 'ready' && m.main.error === null && m.main.failurePhase === null
+      && ['sessionId', 'agentId', 'cwd', 'kind', 'namespace', 'visibility', 'ownerPluginId', 'role'].every(key => m.main[key] === original[key]);
+  }
+  function dashboardFollowPermits(p, policy = getFollowState(p)) {
+    return policy === 'enabled' && !!getFollowStamp(p) || policy === 'absent' && !Object.hasOwn(p.meta, 'setupRecovery');
   }
   function observeWorkspaceProjects(forDashboard = false) {
     if (closing) return [{ lifecycle: 'unknown' }];
@@ -2233,9 +2527,8 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
     // Across boots a genuine new worker admission may reuse that exact scoped opt-in only.
     try {
       const policy = getFollowState(p);
-      if (!dashboardProjectReliable(p) || !['absent','enabled'].includes(policy)) return;
+      if (!dashboardProjectReliable(p) || !dashboardFollowPermits(p, policy)) return;
       const followStamp = policy === 'enabled' ? getFollowStamp(p) : null;
-      if (policy === 'enabled' && !followStamp) return;
       const { meta } = p, { creator, main, projectId } = meta;
       const creatorId = creator?.sessionId, creatorPath = creator?.sessionPath;
       if (typeof creatorId !== 'string' || !creatorId || typeof creatorPath !== 'string' || !creatorPath) return;
@@ -2254,7 +2547,7 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
     const record = workspaceDashboardGrants.get(p);
     if (!record) return;
     const policy = getFollowState(p);
-    if (disposed || !record.sameIdentity() || !['absent','enabled'].includes(policy)
+    if (disposed || !record.sameIdentity() || !dashboardFollowPermits(p, policy)
       || (policy === 'enabled' ? getFollowStamp(p) !== record.followStamp : record.followStamp !== null)) {
       workspaceDashboardGrants.delete(p); return;
     }
@@ -2417,7 +2710,7 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
       || [...p.records.values()].some(r => CORE_MUTATIONS.has(r.operation) && coreUnsettled(r))) return null;
     const policy = getFollowState(p), stamp = getFollowStamp(p);
     if (ticket ? archive.latest() !== ticket || barrier?.state !== 'published' || barrier.endedAt !== ticket.endedAt
-      || !(policy === 'absent' || policy === 'enabled' && stamp)
+      || !dashboardFollowPermits(p, policy)
       : barrier || archive.latest() || !follow?.stamp || policy !== 'enabled' || stamp !== follow.stamp) return null;
     return p;
   }
@@ -2465,7 +2758,7 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
     check(typeof history === 'string' && SHA256.test(history) && (goal === null || typeof completion === 'string' && SHA256.test(completion)), 'PROJECT_DASHBOARD_SNAPSHOT_CHANGED');
     const mutations = [...p.records.values()].filter(r=>CORE_MUTATIONS.has(r.operation)).map(r=>[r.operationId,r.revision,r.phase,r.outcome?.state]).sort((a,b)=>a[0].localeCompare(b[0]));
     const policy = getFollowState(p);
-    check(policy === 'absent' || policy === 'enabled' && getFollowStamp(p), 'PROJECT_DASHBOARD_VIEW_DENIED');
+    check(dashboardFollowPermits(p, policy), 'PROJECT_DASHBOARD_VIEW_DENIED');
     // Byte-identical pre-opt-in scope for 0.36.3 publications; once a project
     // opts in, its new consent epoch prevents resurrection after revocation.
     return createHash('sha256').update(JSON.stringify(['workspace-publication-v1',m.projectId,m.taskId,owner.sessionId,owner.sessionPath,
@@ -2502,11 +2795,27 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
     const writes=terminalWriteState(workspaceCoreWrites.get(p) ?? null,research.projectDashboardWriteState(ticket.projectId));
     return !writes.pending && writes.endedAt < ticket.endedAt;
   }
+  async function verifyDashboardSetupTask(p, guard) {
+    guard();
+    const { projectId, taskId } = p.meta;
+    if (!Object.hasOwn(p.meta, 'setupRecovery')) {
+      const receipt = taskReceipt(p, await bounded(sdk.tasks.get(taskId))); guard();
+      check(receipt.status === 'completed', 'PROJECT_OWNER_DENIED');
+      return;
+    }
+    const original = originalDashboardRecoveryMain(p);
+    check(original, 'PROJECT_DASHBOARD_FOLLOW_UNAVAILABLE');
+    const receipt = taskReceipt(p, await bounded(sdk.tasks.get(taskId))); guard();
+    check(receipt.ok !== false && receipt.status === 'failed' && receipt.handlerKey === HANDLER, 'PROJECT_OWNER_DENIED');
+    const fence = await bounded(store.readJson(location(p, 'setup-recovery.once'))).catch(() => null); guard();
+    check(originalDashboardRecoveryMain(p) === original && isDeepStrictEqual(fence, { projectId, taskId, sessionId: original.sessionId }),
+      'PROJECT_DASHBOARD_FOLLOW_UNAVAILABLE');
+  }
   async function verifyPublicationOwner(p,guard) {
     guard();
     const {creator,main}=p.meta;
-    const receipt=taskReceipt(p,await bounded(sdk.tasks.get(p.meta.taskId))); guard();
-    check(receipt.status==='completed' && !(await ownSessions()).some(s=>s.sessionId===creator.sessionId || s.path===creator.sessionPath),'PROJECT_OWNER_DENIED'); guard();
+    await verifyDashboardSetupTask(p, guard);
+    check(!(await ownSessions()).some(s=>s.sessionId===creator.sessionId || s.path===creator.sessionPath),'PROJECT_OWNER_DENIED'); guard();
     const info=await readResearchSessionInfo(sdk,{sessionId:main.sessionId},{namespace:'home'}); guard();
     check(info.lifecycle==='active' && info.path===main.sessionPath && ['sessionId','agentId','cwd','kind','namespace','visibility','ownerPluginId'].every(k=>info[k]===main[k]),'PROJECT_MAIN_DENIED');
     const roster=await bounded(sdk.agents.list({lifecycle:'all'})); guard();
@@ -2617,12 +2926,13 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
     const p = await boundMain(ctx, { readOnly: action === 'status' }); openForBusiness(); check(args?.projectId === p.meta.projectId, 'PROJECT_MAIN_DENIED');
     return runGoalAction(() => goals.invoke(action, args, ctx));
   }
-  return Object.freeze({ create, operatorRead, operatorSave, list, status, ipcUsage, assign, start, stop, result: (args, ctx) => result(args, ctx, null, true), graph, dashboardSnapshot, workerModels, finalize, summary, summaryStatus, summaryResult, summaryStop, paperSubgraph, paper, paperStatus, paperResult, paperStop,
+  return Object.freeze({ create, resumeSetup, operatorRead, operatorSave, list, status, ipcUsage, setMaxRounds, assign, start, stop, result: (args, ctx) => result(args, ctx, null, true), graph, dashboardSnapshot, workerModels, finalize, summary, summaryStatus, summaryResult, summaryStop, paperSubgraph, paper, paperStatus, paperResult, paperStop,
     paperAudit, paperAuditStatus, paperAuditResult, paperAuditStop, paperVerify, paperVerifyStatus, paperVerifyResult, paperVerifyStop,
     paperVerifyMath, paperVerifyMathStatus, paperVerifyMathResult, paperVerifyMathStop,
     paperCompile, paperDeliver, paperChapterTreeStitch,
     paperPlan, paperPlanStatus, paperPlanResult, paperPlanStop, paperSection, paperSectionStatus, paperSectionResult, paperSectionStop, paperStitch, paperStartIpcRefusal,
-    paperRevise, paperRevisionStatus, paperRevisionResult, paperRevisionStop, dashboardOverview, readDashboard, authorizeDashboardView, dashboardFollow, dashboardUnfollow,
-    verificationReads, recheck, doctor, invoke, handles, goal, mainGoal, workspaceMonitor, workspaceDashboard,
+    paperRevise, paperRevisionStatus, paperRevisionResult, paperRevisionStop, dashboardOverview, readDashboard: (args, ctx) => readDashboard(args, ctx), authorizeDashboardView, dashboardFollow, dashboardUnfollow,
+    projectWorkerResultGuard,
+    verificationReads, recheck, reconcileRuns, doctor, invoke, handles, goal, mainGoal, workspaceMonitor, workspaceDashboard,
     activateRestarts: () => runGoalAction(() => goals.activateRestarts()), dispose });
 }

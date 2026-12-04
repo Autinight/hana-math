@@ -16,7 +16,7 @@ import { createResearchService } from '../packages/hana-math/research-service.mj
 import { createResearchSessions } from '../packages/hana-math/research-sessions.mjs';
 import { createContextService } from '../packages/hana-math/context-service.mjs';
 import { createProfileService } from '../packages/hana-math/profile-service.mjs';
-import { createResearchRuntime } from '../packages/hana-math/runtime/research-runtime.mjs';
+import { createAppResearchCore, createResearchRuntime } from '../packages/hana-math/runtime/research-runtime.mjs';
 
 const executeFile = promisify(execFile);
 const repo = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
@@ -42,7 +42,10 @@ function deadline(promise, milliseconds = 20000) {
 }
 
 async function integration(t, scenario) {
-  const projectWorker = scenario === 'project-worker' || scenario.startsWith('controlled-');
+  const lookup = scenario.startsWith('fact-get-'), gracefulLookupStop = scenario === 'fact-get-graceful-stop';
+  const lookupStop = scenario === 'fact-get-stop' || gracefulLookupStop;
+  const projectWorker = scenario === 'project-worker' || scenario.startsWith('controlled-') || lookup && scenario !== 'fact-get-legacy';
+  const ownsLookupExchange = lookup && projectWorker && process.platform === 'darwin' && process.arch === 'arm64';
   const repair = scenario === 'repair' || scenario === 'controlled-repair';
   const confirmedFailures = scenario === 'controlled-configured-model-failures';
   const confirmedModelErrors = scenario === 'controlled-configured-model-errors';
@@ -58,18 +61,31 @@ async function integration(t, scenario) {
   const base = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'research-integration-')));
   const dataDir = path.join(base, 'data'), packageRoot = path.join(base, 'package');
   await fs.mkdir(dataDir); await fs.mkdir(packageRoot);
-  let service, registration;
+  let service, registration, coreComposition, lookupGate, workerToolSwitch, firstWorkerContext;
+  let exposureStatus = 'always', stoppedLookup, lookupSelectionHook;
+  const lookupStopGate = { entered: deferred(), release: deferred() };
   const scriptJobs = [], scriptErrors = [];
   t.after(async () => {
-    releaseSend.resolve();
-    await registration?.dispose(); await service?.dispose();
+    releaseSend.resolve(); lookupGate?.release.resolve(); lookupStopGate.release.resolve();
+    await registration?.dispose(); await service?.dispose(); await coreComposition?.dispose();
     await Promise.allSettled(scriptJobs);
     await fs.rm(base, { recursive: true, force: true });
   });
+  // Model-selected Skill listings are supplied by the fake Host, never by Math.
+  const skillFixture = ['repair', 'controlled-chain', 'controlled-configured-chain'].includes(scenario);
+  const skillCases = skillFixture ? ['app release', 'user revision', 'disabled same name', 'unavailable'].map((kind, index) => ({
+    location: path.join(base, kind, 'opaque-skill', 'SKILL.md'), content: `opaque ${kind}\n`, enabled: index !== 2, available: index !== 3,
+  })) : [];
+  const skillReads = [], skillListings = new Map();
+  for (const { location, content, available } of skillCases) if (available) {
+    await fs.mkdir(path.dirname(location), { recursive: true }); await fs.writeFile(location, content);
+  }
   // Copy only project-owned package references and the frozen Python sources.
   const sourcePackage = path.join(repo, 'packages/hana-math');
   const manifest = JSON.parse(await fs.readFile(path.join(sourcePackage, 'reference-sources.json'), 'utf8'));
-  for (const relative of ['reference-sources.json', ...manifest.files.map((entry) => entry.target), 'runtime/research_entry.py']) {
+  const originalWorkerSkills = manifest.files.filter(entry => entry.target.startsWith('roles/worker/skills/'))
+    .map(entry => `references/danus/${entry.source}`);
+  for (const relative of ['reference-sources.json', ...manifest.files.map((entry) => entry.target), ...originalWorkerSkills, 'runtime/research_entry.py']) {
     const target = path.join(packageRoot, relative);
     await fs.mkdir(path.dirname(target), { recursive: true });
     await fs.copyFile(path.join(sourcePackage, relative), target);
@@ -95,6 +111,7 @@ async function integration(t, scenario) {
   let retainedNoteBytes;
   const reported = [];
   const hostContext = (session) => ({ callToken: `fixture-host-${session.sessionId}`, sessionPath: session.path });
+  const opaqueTool = name => `opaque-fixture-tool-${[...tools.keys()].indexOf(name) + 100}`;
   async function tool(name, arguments_, context = origin) {
     assert.ok(tools.has(name), `unregistered tool ${name}`);
     return scope.run({ kind: 'model-tool', context }, async () => {
@@ -110,18 +127,167 @@ async function integration(t, scenario) {
       subscription.callback({ ...data, sessionId: session.sessionId }, session.path);
     }
   }
+  async function workerLookupTurn(session, ctx) {
+    const factCallName = opaqueTool('fact_get');
+    assert.ok(session.toolNames.includes(factCallName));
+    assert.ok(!session.toolNames.includes('fact_get') && !session.toolNames.includes(opaqueTool('math_project')));
+    const fail = async (pending, code) => {
+      const reply = await pending;
+      assert.equal(reply.isError, true);
+      if (code) assert.equal(reply.details.error.code, code, JSON.stringify(reply.details));
+      assert.deepEqual(Object.keys(reply.details), ['error']);
+      return reply.details.error;
+    };
+    const id = 'a1'.repeat(8), parent = 'b2'.repeat(8), foreign = 'e5'.repeat(8), large = 'c3'.repeat(8), coreLarge = 'd4'.repeat(8), malformed = 'f6'.repeat(8), revoked = '17'.repeat(8);
+    const args = { fact_id: id };
+    const read = input => tool('fact_get', input, ctx);
+    if (firstWorkerContext) {
+      const count = calls.python.length;
+      await fail(tool('fact_get', args, firstWorkerContext), 'CALLER_UNBOUND');
+      assert.equal(calls.python.length, count);
+      good(await read(args));
+      return;
+    }
+    firstWorkerContext = ctx;
+    const receiptFile = path.join(session.cwd, projectWorker ? 'project-workspace.json' : 'research-workspace.json');
+    const taskFile = path.join(session.cwd, 'TASK.md'), filesBefore = await fs.readdir(session.cwd);
+    const receiptBefore = await fs.readFile(receiptFile, 'utf8'), taskBefore = await fs.readFile(taskFile, 'utf8');
+    const workspace = JSON.parse(receiptBefore), graph = workspace.shared.factGraph, facts = path.join(graph, 'facts');
+    assert.equal(workspace.cwd, session.cwd);
+    const md = (factId, predecessors, statement, proof) => `---\nfact_id: ${factId}\npredecessors: [${predecessors.join(', ')}]\n---\n\n## statement\n${statement}\n\n## proof\n${proof}\n`;
+    const proof = 'First line $x+y$.\r\nSecond line: "原文".\n\nFinal proof sentinel.';
+    const expected = { fact_id: id, predecessors: [parent], markdown: md(id, [parent], 'uniqueworkerlookuplead', proof) };
+    await fs.writeFile(path.join(facts, `${parent}.md`), md(parent, [], 'fixture parent', 'parent proof'));
+    await fs.writeFile(path.join(facts, `${id}.md`), expected.markdown);
+    if (lookupStop) {
+      lookupGate = lookupStopGate;
+      stoppedLookup = await fail(read(args));
+      assert.ok(['RESEARCH_RUNTIME_CANCELLED', 'RUN_INACTIVE'].includes(stoppedLookup.code), JSON.stringify(stoppedLookup));
+      return;
+    }
+    const other = 'project-other-fact-lookup';
+    const otherProject = await contexts.prepare({ projectId: other, ...RESEARCH_INPUT });
+    assert.equal(otherProject.projectId, other);
+    await fs.writeFile(path.join(dataDir, 'context/projects', other, 'shared/fact_graph/facts', `${foreign}.md`), md(foreign, [], 'foreign statement', 'foreign proof sentinel'));
+    const closeToLimit = { fact_id: large, markdown: md(large, [], 'large fixture', '"\\\n原'.repeat(3400)), predecessors: [] };
+    const maximum = 32 * 1024;
+    closeToLimit.markdown += 'x'.repeat(maximum - Buffer.byteLength(JSON.stringify(closeToLimit)) - 2) + '\n';
+    assert.equal(Buffer.byteLength(JSON.stringify(closeToLimit)), maximum);
+    const largeFile = path.join(facts, `${large}.md`);
+    await fs.writeFile(largeFile, closeToLimit.markdown);
+    await fs.writeFile(path.join(facts, `${coreLarge}.md`), md(coreLarge, [], 'large Core fixture', '\\'.repeat(550000)));
+    await fs.writeFile(path.join(facts, `${malformed}.md`), md(malformed, [], 'invalid canonical fixture', 'fixture').replace('predecessors: []', 'predecessors: []\npredecessors: []'));
+    await fs.mkdir(path.join(graph, '_revoked'), { recursive: true });
+    const revokedMd = md(revoked, [], 'revoked fixture', 'revoked proof sentinel');
+    await fs.writeFile(path.join(facts, `${revoked}.md`), revokedMd);
+    await fs.writeFile(path.join(graph, '_revoked', `${revoked}.md`), revokedMd);
+    const before = { tasks: calls.tasks.length, sessions: calls.create.length, stage: calls.stage.length };
+    const preflightCalls = calls.python.length;
+    for (const spoof of [{}, { fact_id: id.toUpperCase() }, { fact_id: `${id}\n` }, { ...args, projectId: other }, { ...args, runId: 'some-run' }, { ...args, role: 'main' }, { ...args, path: `/fake/${id}.md` }]) {
+      await fail(read(spoof), 'RESEARCH_TOOL_INVALID_INPUT');
+    }
+    workerToolSwitch = false;
+    await fail(read(args), 'ROLE_DENIED');
+    workerToolSwitch = true; exposureStatus = 'denied';
+    await fail(read(args), 'ROLE_DENIED');
+    workerToolSwitch = undefined; exposureStatus = 'always';
+    const selected = session.toolNames;
+    session.toolNames = selected.filter(name => name !== factCallName);
+    await fail(read(args), 'ROLE_DENIED');
+    session.toolNames = selected.map(name => name === factCallName ? 'fact_get' : name);
+    await fail(read(args), 'ROLE_DENIED'); // A guessed local name cannot replace the opaque witness.
+    session.toolNames = selected;
+    assert.equal(calls.python.length, preflightCalls);
+    // The already-saved role has no fact_get entry. Search for a lead, then
+    // call the real registered handler by ID and compare the entire response.
+    const found = good(await tool('fact_search', { query: 'uniqueworkerlookuplead' }, ctx));
+    assert.deepEqual(found.results.map(row => row.fact_id), [id]);
+    assert.deepEqual(good(await read({ fact_id: found.results[0].fact_id })), expected);
+    const successDirectory = calls.python.at(-1).cwd;
+    if (ownsLookupExchange) await assert.rejects(fs.lstat(successDirectory), { code: 'ENOENT' });
+    else await fs.access(path.join(successDirectory, '.complete'));
+    assert.deepEqual(good(await read({ fact_id: large })), closeToLimit);
+    await fs.appendFile(largeFile, 'x\n');
+    assert.ok((await fs.stat(largeFile)).size < maximum, 'raw Markdown fits; JSON escaping is what exceeds the limit');
+    await fail(read({ fact_id: large }), 'FACT_GET_TEXT_LIMIT');
+    await fs.access(path.join(calls.python.at(-1).cwd, 'result.json'));
+    const coreRefusal = await fail(read({ fact_id: coreLarge }), 'RESEARCH_RUNTIME_REJECTED');
+    assert.equal(coreRefusal.rejection.reason, 'response-bytes');
+    await fail(read({ fact_id: malformed }), 'CORE_RESULT_INVALID');
+    await fail(read({ fact_id: foreign }), 'FACT_NOT_FOUND');
+    assert.equal(calls.python.at(-1).envelope.error.code, 'not_found');
+    await fail(read({ fact_id: revoked }), 'FACT_REVOKED');
+    await fs.rename(path.join(facts, `${revoked}.md`), path.join(graph, '_revoked', `${revoked}.md`));
+    await fail(read({ fact_id: revoked }), 'FACT_NOT_FOUND'); // Core sees the moved fact as absent.
+    for (const [deny, restore, code] of [
+      [() => { workerToolSwitch = false; }, () => { workerToolSwitch = undefined; }, 'ROLE_DENIED'],
+      [() => { exposureStatus = 'denied'; }, () => { exposureStatus = 'always'; }, 'ROLE_DENIED'],
+      [() => { session.toolNames = selected.filter(name => name !== factCallName); }, () => { session.toolNames = selected; }, 'ROLE_DENIED'],
+      [() => { session.lifecycle = 'archived'; }, () => { session.lifecycle = 'active'; }, 'CALLER_UNBOUND'],
+    ]) {
+      const gate = { entered: deferred(), release: deferred() }; lookupGate = gate;
+      const invoking = read(args);
+      await deadline(gate.entered.promise);
+      try { deny(); } finally { gate.release.resolve(); }
+      try { await fail(invoking, code); } finally { restore(); }
+      const exchange = calls.python.at(-1);
+      assert.equal(exchange.envelope.ok, true, 'Python succeeded; delivery was refused independently');
+      await fs.access(path.join(exchange.cwd, 'result.json'));
+    }
+    if (ownsLookupExchange) {
+      // Preflight and post-Core readback both pass. Only the fresh readback
+      // inside the retirement lane loses the opaque selection witness.
+      let checks = 0;
+      lookupSelectionHook = names => ++checks === 3 ? names.filter(name => name !== factCallName) : names;
+      try { await fail(read(args), 'ROLE_DENIED'); } finally { lookupSelectionHook = undefined; }
+      assert.equal(checks, 3);
+      await fs.access(path.join(calls.python.at(-1).cwd, 'result.json'));
+    }
+    assert.equal(calls.tasks.length, before.tasks); assert.equal(calls.create.length, before.sessions); assert.equal(calls.stage.length, before.stage);
+    assert.deepEqual(await fs.readdir(session.cwd), filesBefore);
+    assert.equal(await fs.readFile(receiptFile, 'utf8'), receiptBefore);
+    assert.equal(await fs.readFile(taskFile, 'utf8'), taskBefore);
+    assert.equal(await fs.readFile(path.join(facts, `${id}.md`), 'utf8'), expected.markdown);
+    for (const exchange of calls.python.slice(preflightCalls)) {
+      assert.equal(exchange.taskId, 'fixture-core-task'); assert.equal(exchange.request.context.role, 'worker');
+      assert.equal(exchange.request.context.projectId, workspace.projectId);
+      if (exchange.request.operation === 'fact_get') assert.deepEqual(Object.keys(exchange.request.arguments), ['fact_id']);
+    }
+  }
   async function scriptedTurn(session, prompt) {
     await emit(session, { type: 'agent_start' });
     let finalText;
     const ctx = hostContext(session);
+    if (skillFixture) {
+      const freshWorker = skillListings.has(session.sessionId) && calls.send.filter(call => call.sessionId === session.sessionId).length === 1;
+      assert.equal(prompt.split('<location>').length, freshWorker ? 2 : 1);
+      assert.doesNotMatch(prompt, /<available_skills>|opaque-skill|extension_manager/);
+      if (freshWorker) {
+        assert.ok(session.toolNames.includes('read'));
+        const { listing, fixture } = skillListings.get(session.sessionId);
+        const location = listing.match(/<location>([^<]+)<\/location>/)?.[1];
+        if (location !== undefined) {
+          // Script the model's single native-read attempt, not a Hana permission check.
+          const args = { path: location }; skillReads.push(args);
+          assert.equal(location, fixture.location);
+          const delivery = fs.readFile(args.path, 'utf8');
+          if (fixture.available) assert.equal(await delivery, fixture.content);
+          else await assert.rejects(delivery, { code: 'ENOENT' });
+        }
+      }
+    }
     if ((confirmedFailures || confirmedModelErrors) && session.agentId === 'saved-worker') {
       finalText = confirmedFailures ? '' : 'opaque worker error'; // Host event supplies the termination class.
     } else if (session.agentId === 'saved-main') {
       if (session.toolNames.includes('math_assign')) {
         const forbidden = await tool('fact_submit', CANDIDATE, ctx);
         assert.equal(forbidden.isError, true); assert.equal(forbidden.details.error.code, 'ROLE_DENIED');
+        const denied = await tool('fact_get', { fact_id: 'a1'.repeat(8) }, ctx);
+        assert.equal(denied.details.error.code, 'ROLE_DENIED'); assert.equal(denied.isError, true);
         good(await tool('math_assign', { task: 'opaque software fixture task; no mathematics or model inference' }, ctx));
         finalText = JSON.stringify({ assigned: true });
+      } else if (lookup) {
+        finalText = 'Only lookup fixture observations';
       } else {
         const found = good(await tool('fact_search', { query: 'opaque' }, ctx));
         assert.equal(found.results.length, 1); finalText = JSON.stringify({ fixtureSummaryOnly: true });
@@ -133,7 +299,9 @@ async function integration(t, scenario) {
       const workspaceReceipt = JSON.parse(await fs.readFile(path.join(session.cwd, projectWorker ? 'project-workspace.json' : 'research-workspace.json'), 'utf8'));
       assert.equal(workspaceReceipt.state, 'ready');
       assert.equal(workspaceReceipt.files.find(file => file.path === 'TASK.md').sha256, sha(await fs.readFile(path.join(session.cwd, 'TASK.md'))));
-      if (workerRounds === 1) {
+      if (lookup) {
+        await workerLookupTurn(session, ctx); finalText = 'Completed lookup fixture observations';
+      } else if (workerRounds === 1) {
         const note = good(await tool('math_local_memory', { action: 'append', text: 'opaque private SOFTWARE fixture note' }, ctx));
         assert.equal(note.entries.length, 1);
         retainedNoteBytes = await fs.readFile(path.join(session.cwd, 'local_memory/notes.jsonl'));
@@ -141,8 +309,8 @@ async function integration(t, scenario) {
         assert.equal(pendingReceipt.pending, true); assert.equal(pendingReceipt.accepted, false);
         assert.equal(Object.hasOwn(pendingReceipt, 'fact_id'), false);
         assert.equal(calls.python.filter((call) => call.request.operation === 'fact_submit').length, 0);
-        const paths = JSON.parse(await fs.readFile(path.join(session.cwd, 'PATHS.json'), 'utf8'));
-        assert.deepEqual(await fs.readdir(path.join(paths.shared.factGraph, 'facts')), []);
+        // Inspect the backend fixture receipt, not a worker model path hint.
+        assert.deepEqual(await fs.readdir(path.join(workspaceReceipt.shared.factGraph, 'facts')), []);
         finalText = JSON.stringify(pendingReceipt);
       } else {
         const note = good(await tool('math_local_memory', { action: 'read' }, ctx));
@@ -173,7 +341,7 @@ async function integration(t, scenario) {
           assert.equal(submits[0].envelope.result.accepted, false);
           assert.equal(submits[0].envelope.result.verdict, 'wrong');
           assert.equal(submits[0].envelope.result.repair_hints, WRONG_REPORT.repair_hints);
-          const paths = JSON.parse(await fs.readFile(path.join(session.cwd, 'PATHS.json'), 'utf8'));
+          const paths = workspaceReceipt;
           assert.deepEqual(await fs.readdir(path.join(paths.shared.factGraph, 'facts')), [], 'wrong report must not create a fact');
           const trace = (await fs.readFile(path.join(paths.shared.globalMemory, 'verification.jsonl'), 'utf8')).trim().split('\n').map(JSON.parse);
           assert.equal(trace.length, 1); assert.equal(trace[0].verdict, 'wrong'); assert.equal(trace[0].fact_id, null);
@@ -192,6 +360,8 @@ async function integration(t, scenario) {
       }
     } else {
       assert.equal(session.agentId, 'saved-verifier'); verifierRounds++;
+      const denied = await tool('fact_get', { fact_id: 'a1'.repeat(8) }, ctx);
+      assert.equal(denied.details.error.code, 'ROLE_DENIED'); assert.equal(denied.isError, true);
       for (const sentinel of [...Object.values(RESEARCH_INPUT), CANDIDATE.intuition]) assert.ok(!prompt.includes(sentinel));
       for (const file of ['PROBLEM.md', 'OPERATOR.md', 'TASK.md']) await assert.rejects(fs.lstat(path.join(session.cwd, file)), { code: 'ENOENT' });
       const verifierPaths = JSON.parse(await fs.readFile(path.join(session.cwd, 'PATHS.json'), 'utf8'));
@@ -243,13 +413,21 @@ async function integration(t, scenario) {
     agents: {
       async list(input) { assert.deepEqual(input, { lifecycle: 'all' }); return { agents: clone(agents) }; },
       async config({ agentId }) {
-        assert.equal(scope.getStore()?.kind, 'app'); calls.profile.push(agentId);
+        if (!lookup) assert.equal(scope.getStore()?.kind, 'app');
+        calls.profile.push(agentId);
         const roleIndex = agents.findIndex((agent) => agent.id === agentId); assert.ok(roleIndex >= 0);
-        return { config: { tool_call_mode: 'full', agent: { name: agentId }, models: { chat: clone(models[roleIndex]) } } };
+        return { config: { tool_call_mode: 'full', agent: { name: agentId }, models: { chat: clone(models[roleIndex]) },
+          ...(lookup && agentId === 'saved-worker' && workerToolSwitch !== undefined
+            ? { extensions: { app: { 'hana-math': { tools: { fact_get: workerToolSwitch } } } } } : {}) } };
       },
       async createFromRole() { calls.writes.push('clone'); assert.fail('must not clone saved roles'); },
       async updateConfig() { calls.writes.push('config'); assert.fail('must not update saved role configuration'); },
     },
+    capabilities: { async get({ sessionId }) {
+      const worker = hostSessions.get(sessionId);
+      assert.equal(worker?.agentId, 'saved-worker');
+      return { capabilities: [{ capability: 'app/tools.expose-to-model', status: exposureStatus, enforcement: 'hard' }] };
+    } },
     storage: { global: {
       async get(key, fallback) { const role = roles.find((role) => key === `profile.role.${role}`); return role ? { agentId: `saved-${role}` } : fallback; },
       async set() { calls.writes.push('storage'); assert.fail('saved role bindings must remain read-only'); },
@@ -262,6 +440,12 @@ async function integration(t, scenario) {
         const sessionId = `fixture-session-${hostSessions.size + 1}`, sessionPath = `/fixture-only/${sessionId}.jsonl`;
         const session = { sessionId, path: sessionPath, namespace: 'app', ownerPluginId: 'hana-math', visibility: 'plugin_private',
           lifecycle: 'active', archivedAt: null, agentId: input.agentId, cwd: input.cwd, kind: input.kind, streaming: false };
+        if (skillFixture && role === 'worker') {
+          const fixture = skillCases[skillListings.size]; assert.ok(fixture);
+          assert.ok(path.isAbsolute(fixture.location) && path.relative(input.cwd, fixture.location).startsWith(`..${path.sep}`));
+          const listing = fixture.enabled ? `<available_skills><skill><name>opaque-skill</name><location>${fixture.location}</location></skill></available_skills>` : '';
+          skillListings.set(sessionId, { listing, fixture });
+        }
         hostSessions.set(sessionId, session); calls.create.push(clone(input));
         return { ok: true, ...session, sessionPath, sessionRef: { sessionId, sessionPath }, modelProvider: input.model.provider,
           modelId: input.model.id, workspaceFolders: [], authorizedFolders: [], thinkingLevel: null, permissionMode: null };
@@ -270,10 +454,15 @@ async function integration(t, scenario) {
         // This fixture's getAllTools exposes local business names; target membership is still mandatory.
         assert.ok(hostSessions.has(sessionId)); const available = new Set(['read', 'web_search', 'web_fetch', ...tools.keys()]);
         assert.equal(new Set(toolNames).size, toolNames.length); assert.ok(toolNames.every(name => available.has(name)));
-        hostSessions.get(sessionId).toolNames = [...toolNames];
-        return { sessionId, toolNames: [...toolNames], effective: 'current', pendingToolNames: null };
+        const session = hostSessions.get(sessionId);
+        const resolved = lookup && session.agentId === 'saved-worker' ? toolNames.map(name => tools.has(name) ? opaqueTool(name) : name) : [...toolNames];
+        session.toolNames = resolved;
+        return { sessionId, toolNames: [...resolved], effective: 'current', pendingToolNames: null };
       },
-      async getToolSelection({ sessionId }) { return { sessionId, toolNames: [...hostSessions.get(sessionId).toolNames], effective: 'current', pendingToolNames: null }; },
+      async getToolSelection({ sessionId }) {
+        const names = [...hostSessions.get(sessionId).toolNames];
+        return { sessionId, toolNames: lookupSelectionHook ? lookupSelectionHook(names) : names, effective: 'current', pendingToolNames: null };
+      },
       async get({ sessionId, sessionPath }) {
         const session = sessionId ? hostSessions.get(sessionId) : [...hostSessions.values()].find((session) => session.path === sessionPath);
         if (!session) return { session: null };
@@ -355,7 +544,11 @@ async function integration(t, scenario) {
         const envelope = JSON.parse(await fs.readFile(input.args[5], 'utf8'));
         assert.equal(envelope.requestId, request.requestId); assert.equal(envelope.schemaVersion, 1);
         const meta = JSON.parse(await fs.readFile(path.join(dataDir, 'research/runs', request.context.runId, 'run.json'), 'utf8'));
-        calls.python.push({ request, envelope, mathematicalRound: meta.round, taskId: wire.taskId ?? null, scopedSessionId: wire.taskId ? null : 'fixture-origin' });
+        calls.python.push({ request, envelope, cwd: input.cwd, mathematicalRound: meta.round, taskId: wire.taskId ?? null, scopedSessionId: wire.taskId ? null : 'fixture-origin' });
+        if (request.operation === 'fact_get' && lookupGate) {
+          const gate = lookupGate; lookupGate = null;
+          gate.entered.resolve(); await deadline(gate.release.promise);
+        }
         const info = { runtimeId: randomUUID(), state: 'exited', exitCode: 0, signal: null, runtime: 'command', profile: 'scoped', network: 'none' };
         runtimeStates.set(info.runtimeId, info); return clone(info);
       },
@@ -378,8 +571,9 @@ async function integration(t, scenario) {
   const contexts = createContextService(sdk, { packageRoot });
   const profiles = createProfileService(sdk);
   async function openService() {
+    if (ownsLookupExchange) coreComposition = createAppResearchCore(sdk, { packageRoot });
     service = await createResearchService(sdk, { contexts, profiles, sessions: createResearchSessions(sdk),
-      createCore: (options = {}) => createResearchRuntime(sdk, { packageRoot, platform: 'darwin', arch: 'arm64', timeoutMs: 20000, ...(options.taskId === undefined ? {} : { taskId: options.taskId }) }),
+      createCore: coreComposition?.createCore ?? ((options = {}) => createResearchRuntime(sdk, { packageRoot, platform: 'darwin', arch: 'arm64', timeoutMs: 20000, ...(options.taskId === undefined ? {} : { taskId: options.taskId }) })),
       literature: { async search() { assert.fail('no network or literature retrieval in this fixture'); } },
     });
     registration = await registerMathResearch(sdk, service);
@@ -394,7 +588,8 @@ async function integration(t, scenario) {
     await contexts.prepareProjectWorkspace({ projectId, role: 'worker', workerId });
     await contexts.assignWorkerTask({ projectId, workerId, task: 'opaque software fixture task; no mathematics or model inference' });
     queued = await scope.run({ kind: 'model-tool', context: origin }, () => service.startWorkerRun({ projectId, workerId, timeoutSeconds: 60,
-      ...(configured ? { workerPolicy: { maxRounds: 4, roundDelaySeconds: 0, ...((confirmedFailures || confirmedModelErrors) ? { maxConsecutiveFailures: 2 } : {}) } } : {}) }, origin));
+      ...(lookup ? { workerPolicy: { maxRounds: 2, roundDelaySeconds: 0 } }
+        : configured ? { workerPolicy: { maxRounds: 4, roundDelaySeconds: 0, ...((confirmedFailures || confirmedModelErrors) ? { maxConsecutiveFailures: 2 } : {}) } } : {}) }, origin));
   } else queued = good(await tool('math_research', { action: 'run', ...RESEARCH_INPUT, timeoutSeconds: 60 }));
   assert.equal(queued.state, 'queued'); assert.equal(calls.create.length, 0);
   const schedule = [...schedules.values()][0];
@@ -405,10 +600,32 @@ async function integration(t, scenario) {
     const stopping = service.stopProjectWorker('project-native-fixture', queued.runId);
     await deadline(abortObserved.promise); releaseSend.resolve(); await deadline(stopping);
   }
+  if (lookupStop) {
+    await deadline(lookupStopGate.entered.promise);
+    const stopping = service.stopProjectWorker('project-native-fixture', queued.runId, { force: !gracefulLookupStop });
+    if (gracefulLookupStop) assert.equal((await deadline(stopping)).stopRequested, true);
+    else await deadline(abortObserved.promise);
+    lookupStopGate.release.resolve(); await deadline(stopping);
+  }
   const completion = await deadline(ended.promise);
   await Promise.all(scriptJobs);
   assert.deepEqual(scriptErrors.map((error) => error.stack), [], 'scripted host tool calls must all succeed');
   const statusReply = await tool('math_research', { action: 'status', runId: queued.runId });
+  if (lookup) {
+    const status = good(statusReply);
+    assert.deepEqual(calls.tasks.map(task => task.scope), ['session', 'app']);
+    assert.equal(calls.stage.length, 0); assert.deepEqual(calls.writes, []);
+    assert.equal(calls.tools.filter(call => call.name === 'fact_get' && !call.response.isError).length, lookupStop ? 0 : projectWorker ? 3 : 4);
+    assert.equal(calls.python.filter(call => call.request.operation === 'fact_get').every(call => call.request.context.runId === queued.runId && call.taskId === 'fixture-core-task'), true);
+    assert.equal(status.state, lookupStop ? 'stopped' : 'finished', JSON.stringify(status.error));
+    assert.equal(completion.status, lookupStop ? 'failed' : 'completed');
+    if (lookupStop) {
+      assert.ok(stoppedLookup); assert.equal(calls.python.length, 1);
+      if (gracefulLookupStop) assert.equal(stoppedLookup.code, 'RUN_INACTIVE');
+      await fs.access(path.join(calls.python[0].cwd, 'result.json'));
+    }
+    return;
+  }
   if (confirmedFailures || confirmedModelErrors) {
     const status = good(statusReply);
     assert.equal(completion.status, 'failed'); assert.equal(status.state, 'failed');
@@ -555,6 +772,7 @@ async function integration(t, scenario) {
   }
   const workers = [...hostSessions.values()].filter((session) => session.agentId === 'saved-worker');
   assert.equal(workers.length, configured ? 4 : 3);
+  if (skillFixture) assert.deepEqual(skillReads, skillCases.slice(0, workers.length).filter(item => item.enabled).map(item => ({ path: item.location })));
   if (configured) {
     assert.equal(status.round, 4); assert.equal(status.executionPolicy.totalTimeoutSeconds, 60);
     assert.equal(status.executionPolicy.workerPolicy.roundTimeoutSeconds, 14400);
@@ -615,6 +833,10 @@ async function integration(t, scenario) {
 }
 
 for (const [scenario, label] of [
+  ['fact-get-project', 'registered worker fact_get -> real Core and active project task; exact body, failures retain IPC'],
+  ['fact-get-legacy', 'registered worker fact_get keeps permission and validation gates without retirement evidence'],
+  ['fact-get-stop', 'force stop during real Core fact_get returns no proof and retains the exchange'],
+  ['fact-get-graceful-stop', 'after-round stop request during real Core fact_get returns no proof and retains the exchange'],
   ['positive', 'registered tools -> real service/session/context/Python -> canonical fact and complete staged Markdown'],
   ['project-worker', 'project worker bridge -> real context/session/Core with logical memory and no private main'],
   ['repair', 'wrong fixture report writes only a trace; new worker repairs opaque proof with retained notes and exact hints'],

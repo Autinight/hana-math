@@ -9,17 +9,14 @@ const clone = (value) => JSON.parse(JSON.stringify(value));
 const turn = () => new Promise(setImmediate);
 const response = (body, ok = true) => ({ ok, json: async () => clone(body) });
 const panel = () => ({
-  assistants: { state: 'ready', items: [
-    { id: 'current', name: '当前助手', isCurrent: true, avatarUrl: '/fixtures/current.png', avatarSource: 'app-reference' },
-    { id: 'primary', name: '主助手', isPrimary: true, avatarUrl: '/fixtures/primary.png', avatarSource: 'app-reference' },
-  ] },
-  roles: { state: 'ready', items: ['main', 'worker', 'verifier'].map((id) => ({ id, name: id, avatarUrl: '/fixtures/preset.png', avatarSource: 'app-reference', agentId: null })) },
+  roles: { state: 'ready', items: ['main', 'worker', 'verifier', 'explorer'].map((id) => ({ id, name: id, avatarUrl: '/fixtures/role.png', avatarSource: 'app-reference', agentId: `saved-${id}` })) },
 });
-const editor = (kind = 'assistant', id = 'primary') => ({
-  kind, id, agentId: kind === 'role' ? null : id, name: id, latinName: 'Original', model: { provider: 'openai-codex', id: 'model-a' },
-  identity: '身份草稿原文', agentsMd: '职责草稿原文', avatarUrl: '/fixtures/primary.png', avatarSource: 'app-reference', revision: 'r1', isPreset: kind === 'role',
+const editor = (id = 'main', isPreset = false) => ({
+  kind: 'role', id, agentId: isPreset ? null : `saved-${id}`, name: id, latinName: 'Original', model: { provider: 'openai-codex', id: 'model-a' },
+  identity: '身份草稿原文', agentsMd: '职责草稿原文', avatarUrl: '/fixtures/role.png', avatarSource: 'app-reference', revision: 'r1', isPreset,
   models: [{ provider: 'openai-codex', id: 'model-a', name: 'GPT-6.1 Sol' }, { provider: 'deepseek', id: 'model-b', name: 'DeepSeek Flash' }],
 });
+const texPanel = (configuredPath = null) => ({ configuredPath, resolvedPath: configuredPath || '/fixture/auto/pdflatex', mode: configuredPath ? 'custom' : 'auto', available: true });
 
 // A DOM/control wiring fixture, not a browser screenshot or host acceptance.
 // Real app-ui exports are imported above; only this harness replaces rendering.
@@ -111,15 +108,12 @@ function environment() {
   const control = (type, label) => mounted.findLast((handle) => !handle.destroyed && handle.type === type && (!label || handle.props['aria-label'] === label || handle.props.ariaLabel === label || handle.props.children === label));
   return { root, document, mount: context.mount, mounted, control, revoked, canvases };
 }
-async function setup(handler) {
+async function setup(handler, payload = panel()) {
   const f = environment(); const calls = [];
-  f.view = f.mount(f.root, { request: async (path, init) => { calls.push({ path, init }); return path === '/panel' ? response(panel()) : handler(path, init); } });
+  f.view = f.mount(f.root, { request: async (path, init) => { calls.push({ path, init }); return path === '/panel' ? response(payload) : handler(path, init); } });
   f.calls = calls; await f.view.ready; return f;
 }
-function edit(f, kind = 'assistant') {
-  const section = f.root.querySelector(kind === 'role' ? '.role-group' : '.assistant-group');
-  section.querySelector('.edit-action').querySelector('button').click();
-}
+function edit(f) { f.control('Button', '编辑子代理').node.click(); }
 function change(f, label, value) { const handle = f.control('TextInput', label) || f.control('TextArea', label); handle.props.onChange({ target: { value } }); }
 function selectModel(f, provider, id) {
   f.root.querySelector('.model-picker-trigger').click();
@@ -128,38 +122,85 @@ function selectModel(f, provider, id) {
   assert.ok(option && !option.disabled, `available model option ${value}`); option.click();
 }
 
+test('Math renders only roles and TeX even if an old response includes assistants; all four editors open', async () => {
+  const payload = {
+    ...panel(), tex: texPanel(),
+    assistants: { state: 'ready', items: [{ id: 'legacy-public', name: '旧版普通助手', isPrimary: true, avatarUrl: '/fixtures/legacy-public.png' }] },
+  };
+  const f = await setup((path) => response({ ok: true, editor: editor(path.split('/').at(-1)) }), payload);
+  const shell = f.root.querySelector('.math-panel');
+  assert.deepEqual(shell.children.map((element) => [element.tagName, element.getAttribute('aria-label')]), [
+    ['H1', null], ['FIELDSET', '子代理 Agent'], ['SECTION', 'LaTeX 编译'],
+  ]);
+  assert.equal(shell.children[0].textContent, 'Math');
+  assert.equal(f.root.querySelector('.assistant-group'), null);
+  assert.equal(f.root.querySelector('[aria-label="编辑助手"]'), null);
+  assert.doesNotMatch(f.root.textContent, /旧版普通助手/);
+  assert.equal(f.root.querySelector('.tex-group').hidden, false);
+  const buttons = f.root.querySelectorAll('.avatar-button');
+  const ids = ['main', 'worker', 'verifier', 'explorer'];
+  assert.deepEqual(buttons.map((button) => button.dataset.memberId), ids);
+  for (const button of buttons) {
+    button.click(); edit(f); await turn();
+    assert.equal(f.control('TextInput', '名字').props.value, button.dataset.memberId);
+    assert.ok(f.control('SaveButton'));
+    f.document.dispatch('keydown', { key: 'Escape' }); await turn();
+    assert.equal(f.root.querySelector('dialog'), null);
+  }
+  assert.deepEqual(f.calls.map(({ path, init }) => [init.method, path]), [['GET', '/panel'], ...ids.map((id) => ['GET', `/editor/role/${id}`])]);
+  f.view.destroy();
+});
+
+test('TeX path and compile test send the edited path to their distinct settings routes', async () => {
+  const configuredPath = '/fixture/custom/pdflatex', testPath = '/fixture/test/pdftex';
+  const f = await setup((path) => path === '/settings/tex' ? response({ ok: true, tex: texPanel(configuredPath) })
+    : response({ ok: true, result: { ok: true, pdfBytes: 140, resolvedPath: testPath } }), { ...panel(), tex: texPanel() });
+  const input = f.root.querySelector('.tex-input');
+  const status = f.root.querySelector('.tex-status');
+  assert.equal(input.value, '');
+  assert.match(status.textContent, /自动探测可用/);
+  input.value = ` ${configuredPath} `;
+  f.control('Button', '保存路径').node.click(); await turn();
+  assert.equal(input.value, configuredPath);
+  assert.match(status.textContent, /自定义路径可用/);
+  input.value = ` ${testPath} `;
+  f.control('Button', '测试编译').node.click(); await turn();
+  assert.match(status.textContent, /测试编译通过（140 字节 PDF）/);
+  assert.ok(status.textContent.includes(testPath));
+  assert.deepEqual(f.calls.slice(1).map(({ path, init }) => [init.method, path, JSON.parse(init.body)]), [
+    ['POST', '/settings/tex', { compilerPath: configuredPath }],
+    ['POST', '/settings/tex/test', { compilerPath: testPath }],
+  ]);
+  f.view.destroy();
+});
+
 test('unconfirmed explorer displays unavailable, not fresh preset, while healthy role editors remain accessible', async () => {
-  const f = environment(), payload = panel(), calls = [];
-  payload.roles.items.forEach(item => { item.agentId = `saved-${item.id}`; });
-  payload.roles.items.push({ id: 'explorer', name: 'math explorer', agentId: null, state: 'unavailable', errorCode: 'EXPLORER_CREATION_UNCONFIRMED', avatarUrl: '/fixtures/preset.png' });
-  const view = f.mount(f.root, { request: async (path, init) => {
-    calls.push({ path, init });
-    return path === '/panel' ? response(payload) : response({ ok: true, editor: { ...editor('role', 'worker'), agentId: 'saved-worker', isPreset: false } });
-  } });
-  await view.ready;
+  const payload = panel();
+  Object.assign(payload.roles.items.find(({ id }) => id === 'explorer'), { name: 'math explorer', agentId: null, state: 'unavailable', errorCode: 'EXPLORER_CREATION_UNCONFIRMED', avatarUrl: '/fixtures/preset.png' });
+  const f = await setup(() => response({ ok: true, editor: editor('worker') }), payload);
   const group = f.root.querySelector('.role-group'), buttons = group.querySelectorAll('.avatar-button');
   assert.equal(buttons.length, 4);
   const unavailable = buttons.find(button => button.dataset.memberId === 'explorer');
   assert.match(unavailable.getAttribute('aria-label'), /暂不可用，初始化或配置未确认/);
   assert.doesNotMatch(unavailable.getAttribute('aria-label'), /角色预设/);
   assert.ok(group.querySelectorAll('.member-name').some(name => name.textContent === 'math explorer（暂不可用）'));
-  buttons.find(button => button.dataset.memberId === 'worker').click(); edit(f, 'role'); await turn();
-  assert.equal(calls.at(-1).path, '/editor/role/worker'); assert.ok(f.root.querySelector('dialog'));
-  assert.equal(calls.some(call => call.init.method === 'POST'), false); view.destroy();
+  buttons.find(button => button.dataset.memberId === 'worker').click(); edit(f); await turn();
+  assert.equal(f.calls.at(-1).path, '/editor/role/worker'); assert.ok(f.root.querySelector('dialog'));
+  assert.equal(f.calls.some(call => call.init.method === 'POST'), false); f.view.destroy();
 });
 
-test('default selection is local: primary before current; roles prefer main; explicit choices persist', () => {
-  const items = panel().assistants.items;
-  assert.equal(defaultSelection(items, 'assistant'), 'primary');
-  assert.equal(defaultSelection(items, 'assistant', 'current'), 'current');
-  assert.equal(defaultSelection(items.slice(0, 1), 'assistant'), 'current');
-  assert.equal(defaultSelection(panel().roles.items.slice().reverse(), 'role'), 'main');
-  assert.equal(defaultSelection([], 'role'), null);
+test('default role selection is local: main preferred when present; explicit choices persist', () => {
+  const items = panel().roles.items.slice().reverse();
+  assert.equal(defaultSelection(items), 'main');
+  assert.equal(defaultSelection(items, 'worker'), 'worker');
+  assert.equal(defaultSelection(items.slice(0, 1), 'main'), 'explorer');
+  assert.equal(defaultSelection([]), null);
 });
 
 test('editor paths, allowlisted save payload, dirty checks and model options come only from server data', () => {
   const snapshot = editor(); const draft = draftFrom(snapshot);
-  assert.equal(editorPath('assistant', 'id/with spaces'), '/editor/assistant/id%2Fwith%20spaces');
+  assert.equal(editorPath('id/with spaces'), '/editor/role/id%2Fwith%20spaces');
+  assert.throws(() => editorPath(), /无效的编辑对象/);
   assert.equal(isDirty(draft, snapshot), false);
   assert.equal(isDirty(draft, { ...snapshot, model: { id: snapshot.model.id, provider: snapshot.model.provider } }), false, 'property order is not a model change');
   draft.name = '修改名字';
@@ -167,7 +208,7 @@ test('editor paths, allowlisted save payload, dirty checks and model options com
   draft.avatarDataUrl = 'data:image/png;base64,eA=='; draft.credentials = 'NOT_A_REAL_SECRET';
   assert.deepEqual(Object.keys(savePayload(draft, snapshot)).sort(), ['revision', 'name', 'latinName', 'model', 'identity', 'agentsMd', 'avatarDataUrl'].sort());
   assert.equal(savePayload(draft, snapshot).revision, 'r1');
-  assert.equal(snapshot.name, 'primary');
+  assert.equal(snapshot.name, 'main');
   const groups = modelOptions(snapshot.models);
   assert.deepEqual(groups.map(({ provider, label }) => [provider, label]), [['openai-codex', 'OpenAI Codex (OAuth)'], ['deepseek', 'DeepSeek']]);
   assert.deepEqual(groups.flatMap((group) => group.models).map((option) => [JSON.parse(option.value), option.label]), [[['openai-codex', 'model-a'], 'GPT-6.1 Sol'], [['deepseek', 'model-b'], 'DeepSeek Flash']]);
@@ -182,15 +223,16 @@ test('partial and conflicting saves disclose field results and never claim compl
   assert.match(saveErrorMessage({ code: 'CONFLICT' }), /未自动覆盖/);
 });
 
-test('stacked image rosters select without requests; arrow keys work and failed images use a silhouette', async () => {
+test('stacked role images select without requests; arrow keys work and failed images use a silhouette', async () => {
   const f = await setup(() => { throw new Error('Unexpected editor request'); });
-  assert.equal(f.calls.length, 1); assert.equal(f.root.querySelectorAll('img').length, 5);
-  const helpers = f.root.querySelector('.assistant-group').querySelectorAll('.avatar-button');
-  assert.equal(helpers[1].getAttribute('aria-pressed'), 'true');
-  helpers[0].click(); assert.equal(helpers[0].getAttribute('aria-pressed'), 'true'); assert.equal(f.calls.length, 1);
-  helpers[0].emit('keydown', { key: 'ArrowRight' });
-  assert.equal(f.document.activeElement, helpers[1]);
-  const image = helpers[0].querySelector('img'); image.emit('error');
+  assert.equal(f.calls.length, 1); assert.equal(f.root.querySelectorAll('img').length, 4);
+  const roles = f.root.querySelector('.role-group').querySelectorAll('.avatar-button');
+  assert.equal(roles[0].getAttribute('aria-pressed'), 'true');
+  roles[1].click(); assert.equal(roles[1].getAttribute('aria-pressed'), 'true');
+  roles[1].emit('keydown', { key: 'ArrowRight' });
+  assert.equal(f.document.activeElement, roles[2]);
+  assert.equal(roles[2].getAttribute('aria-pressed'), 'true'); assert.equal(f.calls.length, 1);
+  const image = roles[0].querySelector('img'); image.emit('error');
   assert.match(image.src, /^data:image\/svg\+xml/);
   assert.match(f.root.textContent, /头像图片不可用/);
   f.view.destroy(); f.view.destroy(); assert.equal(f.document.listenerCount(), 0);
@@ -199,18 +241,19 @@ test('stacked image rosters select without requests; arrow keys work and failed 
 
 test('GET opens preset editor without creation; only explicit save posts and pending prevents duplicate/close', async () => {
   let resolveSave;
-  const f = await setup((path, init) => init.method === 'GET' ? response({ ok: true, editor: editor('role', 'main') }) : new Promise((resolve) => { resolveSave = resolve; }));
-  edit(f, 'role'); await turn();
-  assert.equal(f.calls.filter(({ init }) => init.method === 'POST').length, 0);
+  const payload = panel(); payload.roles.items[0].agentId = null;
+  const f = await setup((path, init) => init.method === 'GET' ? response({ ok: true, editor: editor('main', true) }) : new Promise((resolve) => { resolveSave = resolve; }), payload);
+  edit(f); await turn();
+  assert.deepEqual(f.calls.map(({ path, init }) => [init.method, path]), [['GET', '/panel'], ['GET', '/editor/role/main']]);
   assert.equal(f.root.querySelector('.preset-note'), null);
   assert.equal(f.root.querySelector('.field-hint'), null);
   const save = f.control('SaveButton'); assert.equal(save.props.disabled, false);
   save.props.onClick(); save.props.onClick(); await turn();
-  assert.equal(f.calls.filter(({ init }) => init.method === 'POST').length, 1);
+  assert.deepEqual(f.calls.filter(({ init }) => init.method === 'POST').map(({ path }) => path), ['/editor/role/main']);
   assert.equal(f.control('Button', '关闭').props.disabled, true);
   f.document.dispatch('keydown', { key: 'Escape' }); assert.ok(f.root.querySelector('dialog'));
   assert.equal(f.control('TextInput', '名字').props.disabled, true);
-  const next = { ...editor('role', 'main'), revision: 'r2', isPreset: false, agentId: 'private-fixture', model: { provider: 'new-directory', id: 'new' }, models: [{ provider: 'new-directory', id: 'new', name: '新目录条目' }] };
+  const next = { ...editor(), revision: 'r2', agentId: 'private-fixture', model: { provider: 'new-directory', id: 'new' }, models: [{ provider: 'new-directory', id: 'new', name: '新目录条目' }] };
   resolveSave(response({ ok: true, editor: next })); await turn();
   assert.equal(save.props.status, 'saved'); assert.match(f.root.querySelector('.editor-id').textContent, /private-fixture/);
   assert.match(f.root.querySelector('.model-picker-trigger').textContent, /新目录条目/);
@@ -356,19 +399,18 @@ test('only an early panel registration miss retries once; unknown errors remain 
     assert.deepEqual(calls, [['/panel', 'GET']]); assert.equal(timers.length, 1);
     timers.shift()(); await view.ready;
     assert.deepEqual(calls, [['/panel', 'GET'], ['/panel', 'GET']]);
-    assert.ok(f.root.querySelectorAll('.member-name').some(node => node.textContent === '主助手'));
-    assert.ok(f.root.querySelectorAll('.member-name').some(node => node.textContent === 'main'));
+    assert.deepEqual(f.root.querySelectorAll('.member-name').map((node) => node.textContent), ['main', 'worker', 'verifier', 'explorer']);
     view.destroy();
   }
   for (const miss of [() => Response.json({ error: { code: 'MATH_BOOTSTRAP_UNAVAILABLE' } }, { status: 503 }),
     () => Response.json({ error: { code: 'UNKNOWN' } }, { status: 503 }),
     () => { throw Object.assign(Error('unknown transport failure'), { status: 404 }); },
-    () => Response.json({ assistants: { state: 'ready' }, roles: { state: 'ready' } })]) {
+    () => Response.json({ roles: { state: 'ready' } })]) {
     const f = environment(); let calls = 0;
     f.document.defaultView.setTimeout = () => assert.fail('unknown or closed route must not retry');
     const view = f.mount(f.root, { request: async () => { calls++; return miss(); } });
     await view.ready; assert.equal(calls, 1);
-    assert.match(f.root.textContent, /暂时无法读取助手/); assert.doesNotMatch(f.root.textContent, /暂无可显示的助手/);
+    assert.match(f.root.textContent, /暂时无法读取角色预设/); assert.doesNotMatch(f.root.textContent, /暂无可显示的角色预设/);
     view.destroy();
   }
 });
@@ -384,14 +426,14 @@ test('panel registration retry neither repeats indefinitely nor survives unmount
     else { const [retry] = timers; timers.delete(retry); retry(); }
     await view.ready;
     assert.equal(calls, destroy ? 1 : 2); assert.equal(timers.size, 0);
-    if (!destroy) { assert.match(f.root.textContent, /暂时无法读取助手/); view.destroy(); }
+    if (!destroy) { assert.match(f.root.textContent, /暂时无法读取角色预设/); view.destroy(); }
   }
 });
 
 test('empty and failed panels stay distinct; failed editor GET never exposes save or creates an Agent', async () => {
   for (const [payload, expected] of [
-    [{ assistants: { state: 'ready', items: [] }, roles: { state: 'ready', items: [] } }, '暂无可显示的助手'],
-    [{ assistants: { state: 'error', items: [] }, roles: { state: 'error', items: [] } }, '暂时无法读取助手'],
+    [{ roles: { state: 'ready', items: [] } }, '暂无可显示的角色预设'],
+    [{ roles: { state: 'error', items: [] } }, '暂时无法读取角色预设'],
   ]) {
     const f = environment(); const view = f.mount(f.root, { request: async () => response(payload) });
     await view.ready; assert.match(f.root.textContent, new RegExp(expected)); assert.equal(f.root.querySelectorAll('img').length, 0); view.destroy();
@@ -428,24 +470,24 @@ test('template-backed profile fields render without explanatory helper text', as
 });
 
 for (const [instanceState, label] of [['retired', '退役'], ['missing', '丢失']]) test(`${instanceState} preset explains replacement without claiming an original-instance mutation`, async () => {
-  const f = await setup(() => response({ ok: true, editor: { ...editor('role', 'main'), instanceState } }));
-  edit(f, 'role'); await turn();
+  const f = await setup(() => response({ ok: true, editor: { ...editor('main', true), instanceState } }));
+  edit(f); await turn();
   assert.equal(f.root.querySelector('.preset-note'), null);
   assert.equal(f.calls.filter(({ init }) => init.method === 'POST').length, 0);
   f.view.destroy();
 });
 
 test('recovered real instance does not display preset creation or replacement wording', async () => {
-  const f = await setup(() => response({ ok: true, editor: { ...editor('role', 'main'), instanceState: 'recovered', isPreset: false, agentId: 'recovered-agent' } }));
-  edit(f, 'role'); await turn();
+  const f = await setup(() => response({ ok: true, editor: { ...editor(), instanceState: 'recovered', agentId: 'recovered-agent' } }));
+  edit(f); await turn();
   assert.equal(f.root.querySelector('.preset-note'), null); f.view.destroy();
 });
 
 test('model picker groups providers and requires an explicit model when no choice is configured', async () => {
-  for (const kind of ['assistant', 'role']) {
-    const snapshot = { ...editor(kind, kind === 'role' ? 'main' : 'primary'), model: null, models: [] };
+  for (const isPreset of [false, true]) {
+    const snapshot = { ...editor('main', isPreset), model: null, models: [] };
     const f = await setup((path, init) => init.method === 'GET' ? response({ ok: true, editor: snapshot }) : response({ ok: true, editor: { ...snapshot, model: null, name: '修改名字', revision: 'r2' } }));
-    edit(f, kind); await turn();
+    edit(f); await turn();
     const trigger = f.root.querySelector('.model-picker-trigger');
     assert.ok(trigger, f.root.querySelector('.editor-message')?.textContent || 'model picker was not rendered');
     assert.match(trigger.textContent, /未选择模型/);
@@ -460,12 +502,12 @@ test('model picker groups providers and requires an explicit model when no choic
   }
 });
 
-test('an explicit choice from the provider groups unlocks save for assistants and roles', async () => {
-  for (const kind of ['assistant', 'role']) {
-    const snapshot = { ...editor(kind, kind === 'role' ? 'main' : 'primary'), model: null };
+test('an explicit choice from the provider groups unlocks save for existing and preset roles', async () => {
+  for (const isPreset of [false, true]) {
+    const snapshot = { ...editor('main', isPreset), model: null };
     const chosen = { provider: 'deepseek', id: 'model-b' };
-    const f = await setup((path, init) => init.method === 'GET' ? response({ ok: true, editor: snapshot }) : response({ ok: true, editor: { ...snapshot, model: chosen, name: '修改名字', revision: 'r2', isPreset: false, agentId: kind === 'role' ? 'private-role' : snapshot.agentId } }));
-    edit(f, kind); await turn();
+    const f = await setup((path, init) => init.method === 'GET' ? response({ ok: true, editor: snapshot }) : response({ ok: true, editor: { ...snapshot, model: chosen, name: '修改名字', revision: 'r2', isPreset: false, agentId: 'saved-main' } }));
+    edit(f); await turn();
     assert.equal(f.control('SaveButton').props.disabled, true);
     selectModel(f, chosen.provider, chosen.id);
     assert.match(f.root.querySelector('.model-picker-trigger').textContent, /DeepSeek Flash/);

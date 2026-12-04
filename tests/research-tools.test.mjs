@@ -18,13 +18,13 @@ const TEXT = 256 * 1024, TOTAL = 1024 * 1024;
 const sha = (bytes) => createHash('sha256').update(bytes).digest('hex');
 const context = { sessionPath: '/fixture/origin-a.jsonl', messageId: null, messageText: null, callToken: 'host-token-fixture-a' };
 const other = { ...context, sessionPath: '/fixture/origin-b.jsonl', callToken: 'host-token-fixture-b' };
-const names = ['math_research', 'gm_add', 'gm_search', 'fact_submit', 'fact_search', 'fact_revoke', 'search_arxiv_theorems', 'math_assign', 'math_local_memory', 'math_verification_report'];
+const names = ['math_research', 'gm_add', 'math_worker_context', 'gm_search', 'fact_submit', 'fact_search', 'fact_get', 'fact_revoke', 'search_arxiv_theorems', 'math_assign', 'math_local_memory', 'math_verification_report'];
 const correct = { verification_report: { summary: 'Software fixture report', critical_errors: [], gaps: [] }, verdict: 'correct', repair_hints: '' };
 const valid = {
   math_research: { action: 'run', problem: 'Software fixture only; no mathematics.' },
   gm_add: { kind: 'plan', claim: 'Fixture claim' }, gm_search: { query: '' }, fact_submit: { statement: 'Fixture statement', proof: 'Fixture proof only' },
-  fact_search: { query: '' }, fact_revoke: { fact_id: FID, reason: 'Fixture reason' }, search_arxiv_theorems: { query: 'Software fixture only' },
-  math_assign: { task: 'Fixture assignment' }, math_local_memory: { action: 'read' }, math_verification_report: correct,
+  fact_search: { query: '' }, fact_get: { fact_id: FID }, fact_revoke: { fact_id: FID, reason: 'Fixture reason' }, search_arxiv_theorems: { query: 'Software fixture only' },
+  math_assign: { task: 'Fixture assignment' }, math_local_memory: { action: 'read' }, math_worker_context: { section: 'assignment' }, math_verification_report: correct,
 };
 const request = { action: 'result', runId: RUN, factId: FID };
 const markdown = (body = 'Fixture proof only.\r\nOriginal bytes remain unchanged.\n') => `---\nfact_id: ${FID}\nproblem_id: ${PROJECT}\nauthor: fixture-author\npredecessors: [${PRED}]\n---\n\n## statement\nFixture statement only.\n\n## proof\n${body}`;
@@ -140,13 +140,20 @@ test('graph permission denial or unknown attachment receipt remains failure with
 });
 
 // All registrations, identities, SDK calls and source facts below are fixtures.
-test('registers exactly ten formal tools with strict schemas and one-argument execution, without visibility-based authorization', async (t) => {
+test('registers the exact formal tool surface with strict schemas and one-argument execution, without visibility-based authorization', async (t) => {
   const f = await fixture(t); assert.deepEqual([...f.tools.keys()], names);
   for (const tool of f.tools.values()) {
     assert.equal(tool.execute.length, 1); assert.equal(tool.parameters.additionalProperties, false);
     assert.equal(Object.hasOwn(tool.parameters.properties, 'context'), false); assert.equal(Object.hasOwn(tool, 'isEnabledForAgentConfig'), false);
   }
   assert.equal(f.tools.get('gm_add').parameters.properties.kind.enum.length, 11);
+  const lookup = f.tools.get('fact_get');
+  assert.deepEqual(lookup.parameters, { type: 'object', additionalProperties: false, properties: {
+    fact_id: { type: 'string', pattern: '^[a-f0-9]{16}$', minLength: 16, maxLength: 16 },
+  }, required: ['fact_id'] });
+  assert.deepEqual(lookup.sessionPermission, { readOnly: true });
+  assert.match(lookup.description, /current project/);
+  assert.match(lookup.description, /including the proof/);
   for (const tool of f.tools.values()) assert.doesNotMatch(JSON.stringify({ description: tool.description, parameters: tool.parameters }), /\p{Script=Han}/u);
   const description = f.tools.get('math_research').description;
   for (const word of ['user authorization', '900', '3 worker', 'saved roles', 'without restarting', 'pending/finished']) assert.ok(description.includes(word));
@@ -272,7 +279,7 @@ test('forwards every API with original field names, nulls and original text; the
     gm_search: { query: '  original  ', kinds: null, limit_per_kind: 128 },
     fact_submit: { statement: '  Original statement  ', proof: 'Original\r\nproof\n', predecessors: null, glossary_introduces: null, intuition: '', source_id: null,
       external_refs: [{ authors: ['fixture'], year: 2020, custom: { unrecognized: [null, true] }, author: 'bibliography field' }] },
-    fact_search: { query: '', limit: 1 }, fact_revoke: valid.fact_revoke,
+    fact_search: { query: '', limit: 1 }, fact_get: valid.fact_get, fact_revoke: valid.fact_revoke,
     search_arxiv_theorems: { query: '  fixture query  ', num_results: 100 }, math_assign: valid.math_assign,
     math_local_memory: { action: 'append', text: '  Original note\r\n' }, math_verification_report: correct,
   };
@@ -356,7 +363,8 @@ for (const nativeProjects of [false, true]) test(`fact_submit validation records
   assert.deepEqual(Object.keys(f.rejectionCalls[0]), ['context', 'code']);
   assert.equal(f.rejectionCalls[0].code, 'RESEARCH_TOOL_INVALID_INPUT');
   assert.deepEqual(f.rejectionRecords, [{ code: 'RESEARCH_TOOL_INVALID_INPUT' }]);
-  assert.doesNotMatch(JSON.stringify({ response, records: f.rejectionRecords }), /PRIVATE_|OPAQUE_HOST_MESSAGE|statement|proof|source_id/);
+  assert.doesNotMatch(JSON.stringify(f.rejectionRecords), /PRIVATE_|OPAQUE_HOST_MESSAGE|statement|proof|source_id/);
+  assert.doesNotMatch(JSON.stringify(response), /PRIVATE_|OPAQUE_HOST_MESSAGE/);
   assert.equal(f.calls.length, 0); assert.equal(f.stages.length, 0);
 });
 
@@ -528,8 +536,45 @@ test('glossary limits mirror the unquoted upstream frontmatter contract', async 
   assert.equal((await f.execute('fact_submit', { ...valid.fact_submit, glossary_introduces: glossary })).isError, false);
   assert.deepEqual(f.calls.at(-1).args.glossary_introduces, glossary);
   for (const value of [{ bad: '' }, { 'bad:key': 'fixture' }, { ok: ' leading' }, { ok: 'a: b' }, { ok: 'line\nbreak' }, { ok: 'x # comment' }, { ok: null }, { ok: 'x'.repeat(4097) }]) {
-    assert.equal((await f.execute('fact_submit', { ...valid.fact_submit, glossary_introduces: value })).isError, true);
+    const reply = await f.execute('fact_submit', { ...valid.fact_submit, glossary_introduces: value });
+    assert.equal(reply.isError, true);
+    assert.equal(reply.details.error.code, 'RESEARCH_TOOL_INVALID_INPUT');
+    assert.match(reply.details.error.message, /glossary_introduces/);
   }
+  const colonReply = await f.execute('fact_submit', { ...valid.fact_submit, glossary_introduces: { f: 'map f: X -> Y' } });
+  assert.match(colonReply.details.error.message, /": "/);
+  const keyReply = await f.execute('gm_add', { ...valid.gm_add, glossary: { 'f(x, y)': 'map from X to Y' } });
+  assert.match(keyReply.details.error.message, /Invalid glossary key/);
+});
+
+test('worker input validation errors return actionable static hints without leaking service error messages', async (t) => {
+  const f = await fixture(t);
+  const cases = [
+    ['gm_add', { kind: 'conclusion', claim: 'fixture' }, /verifiable kinds.*require non-empty string evidence/i],
+    ['gm_add', { ...valid.gm_add, evidence: null }, /evidence must be a string.*omit/i],
+    ['fact_submit', { ...valid.fact_submit, intuition: null }, /intuition must be a string.*omit/i],
+    ['fact_submit', { ...valid.fact_submit, predecessors: ['not-hex'] }, /16-character lowercase hex/i],
+    ['fact_submit', { ...valid.fact_submit, external_refs: ['arXiv:2301.00001'] }, /array of plain JSON objects/i],
+    ['fact_get', { fact_id: 'bad' }, /16-character lowercase hex/i],
+    ['math_worker_context', { section: 'assignment', symbol: 'R' }, /omit symbol unless section is "glossary"/i],
+    ['math_local_memory', { action: 'read', text: '' }, /action:"read".*no text/i],
+  ];
+  for (const [tool, input, pattern] of cases) {
+    const reply = await f.execute(tool, input);
+    assert.equal(reply.isError, true);
+    assert.equal(reply.details.error.code, 'RESEARCH_TOOL_INVALID_INPUT');
+    assert.match(reply.details.error.message, pattern, `${tool}: ${reply.details.error.message}`);
+  }
+  // Service-thrown RESEARCH_TOOL_INVALID_INPUT must NEVER leak raw cause.message
+  f.controls.serviceError = Object.assign(new Error('PRIVATE_CORE_FAILURE'), { code: 'RESEARCH_TOOL_INVALID_INPUT' });
+  const leaked = await f.execute('fact_submit', valid.fact_submit);
+  assert.equal(leaked.details.error.code, 'RESEARCH_TOOL_INVALID_INPUT');
+  assert.doesNotMatch(leaked.details.error.message, /PRIVATE_CORE_FAILURE/);
+  delete f.controls.serviceError;
+  // Schema advertises glossary key/value constraints up front
+  const glossSchema = f.tools.get('fact_submit').parameters.properties.glossary_introduces;
+  assert.equal(glossSchema.anyOf[0].propertyNames.pattern, '^[A-Za-z0-9_\\\\{}^().+-]+$');
+  assert.match(glossSchema.description, /": "/);
 });
 
 test('errors and accepted-without-write are never successful; pending and wrong verdict preserve their business meaning', async (t) => {
@@ -716,7 +761,10 @@ test('proof export works with Node filesystem grants limited to the module files
   const runtimeUrl = new URL('../packages/hana-math/runtime/research-runtime.mjs', import.meta.url);
   const pythonLaunchUrl = new URL('../packages/hana-math/runtime/python-launch.mjs', import.meta.url);
   const ownerUrl = new URL('./managed-read-owner.mjs', runtimeUrl);
+  const exchangeUrl = new URL('./owned-core-exchange.mjs', runtimeUrl);
+  const deliveryProofUrl = new URL('./settled-read-delivery.mjs', runtimeUrl);
   const policyUrl = new URL('../packages/hana-math/worker-policy.mjs', import.meta.url);
+  const workersUrl = new URL('../packages/hana-math/project-workers.mjs', import.meta.url);
   const pageUrl = new URL('../packages/hana-math/fact-page.mjs', import.meta.url);
   const selectionUrl = new URL('../packages/hana-math/worker-selection.mjs', import.meta.url);
   const revisionInputUrl = new URL('../packages/hana-math/paper-revision-input.mjs', import.meta.url);
@@ -738,7 +786,8 @@ test('proof export works with Node filesystem grants limited to the module files
     const registration=await registerMathResearch(sdk,service);
     console.log(JSON.stringify(await control.execute({...${JSON.stringify(request)},context:${JSON.stringify(context)}})));
     await registration.dispose();`;
-  const { stdout } = await promisify(execFile)(process.execPath, ['--permission', `--allow-fs-read=${fileURLToPath(moduleUrl)}`, `--allow-fs-read=${fileURLToPath(storeUrl)}`, `--allow-fs-read=${fileURLToPath(runtimeUrl)}`, `--allow-fs-read=${fileURLToPath(pythonLaunchUrl)}`, `--allow-fs-read=${fileURLToPath(ownerUrl)}`, `--allow-fs-read=${fileURLToPath(policyUrl)}`, `--allow-fs-read=${fileURLToPath(pageUrl)}`, `--allow-fs-read=${fileURLToPath(selectionUrl)}`, `--allow-fs-read=${fileURLToPath(revisionInputUrl)}`, `--allow-fs-read=${fileURLToPath(deliveryUrl)}`, `--allow-fs-read=${fileURLToPath(chapterTreeUrl)}`, `--allow-fs-read=${fileURLToPath(refVerifyUrl)}`, `--allow-fs-read=${fileURLToPath(compilePlanUrl)}`, `--allow-fs-read=${fileURLToPath(planInputUrl)}`, `--allow-fs-read=${fileURLToPath(sectionInputUrl)}`, `--allow-fs-read=${fileURLToPath(operatorUrl)}`,
+  const { stdout } = await promisify(execFile)(process.execPath, ['--permission', `--allow-fs-read=${fileURLToPath(moduleUrl)}`, `--allow-fs-read=${fileURLToPath(storeUrl)}`, `--allow-fs-read=${fileURLToPath(runtimeUrl)}`, `--allow-fs-read=${fileURLToPath(pythonLaunchUrl)}`, `--allow-fs-read=${fileURLToPath(ownerUrl)}`, `--allow-fs-read=${fileURLToPath(exchangeUrl)}`, `--allow-fs-read=${fileURLToPath(deliveryProofUrl)}`, `--allow-fs-read=${fileURLToPath(policyUrl)}`, `--allow-fs-read=${fileURLToPath(workersUrl)}`, `--allow-fs-read=${fileURLToPath(pageUrl)}`, `--allow-fs-read=${fileURLToPath(selectionUrl)}`, `--allow-fs-read=${fileURLToPath(revisionInputUrl)}`, `--allow-fs-read=${fileURLToPath(deliveryUrl)}`, `--allow-fs-read=${fileURLToPath(chapterTreeUrl)}`, `--allow-fs-read=${fileURLToPath(refVerifyUrl)}`, `--allow-fs-read=${fileURLToPath(compilePlanUrl)}`, `--allow-fs-read=${fileURLToPath(planInputUrl)}`, `--allow-fs-read=${fileURLToPath(sectionInputUrl)}`, `--allow-fs-read=${fileURLToPath(operatorUrl)}`,
+    ...['worker-context.mjs', 'worker-skill-pins.mjs'].map(name => `--allow-fs-read=${fileURLToPath(new URL(name, moduleUrl))}`),
     `--allow-fs-read=${f.dataDir}`, `--allow-fs-write=${f.dataDir}`, '--input-type=module', '-e', source], { timeout: 20000 });
   const reply = JSON.parse(stdout); assert.equal(reply.isError, false); assert.equal(reply.details.fileId, 'permission-fixture');
   assert.equal(reply.details.sha256, sha(Buffer.from(f.value.fact.markdown)));
@@ -748,8 +797,8 @@ const projectRequest = { action: 'result', projectId: PROJECT, factId: FID };
 const projectInputs = [
   { action: 'create', problem: '  Original software fixture\r\n', operatorProfile: '  Original operator fixture  ' },
   { action: 'list' }, { action: 'status', projectId: PROJECT },
-  { action: 'start', projectId: PROJECT, workerId: 'worker-fixture', timeoutSeconds: 60 },
-  { action: 'stop', projectId: PROJECT, workerId: 'worker-fixture' }, { action: 'result', projectId: PROJECT },
+  { action: 'start', projectId: PROJECT, workerId: 'worker-7', timeoutSeconds: 60 },
+  { action: 'stop', projectId: PROJECT, workerId: 'worker-7' }, { action: 'result', projectId: PROJECT },
 ];
 
 test('SUBMISSION_CORE_BUSY projects static explicit-retry guidance and only safe Runtime diagnostics', async t => {
@@ -928,17 +977,18 @@ test('invalid project policies and per-start overrides are rejected before any s
   assert.equal(f.calls.length, 0);
 });
 
-test('create.workers is an optional 1..4 integer checked before any service call', async t => {
+test('create.workers is an optional 1..7 integer checked before any service call', async t => {
   const f = await fixture(t, { nativeProjects: true }), schema = f.tools.get('math_project').parameters;
   const create = schema.oneOf.find(v => v.properties.action.const === 'create');
   assert.equal(create.required.includes('workers'), false);
-  assert.equal(create.properties.workers.type, 'integer'); assert.equal(create.properties.workers.minimum, 1); assert.equal(create.properties.workers.maximum, 4);
+  assert.equal(create.properties.workers.type, 'integer'); assert.equal(create.properties.workers.minimum, 1); assert.equal(create.properties.workers.maximum, 7);
+  assert.deepEqual(schema.properties.workers, create.properties.workers);
   // Named plans are service-only preparation in this slice, not a public API.
-  for (const workers of [0, 5, 1.5, -1, '2', null, true, { worker1: 2, worker2: 2 }]) {
+  for (const workers of [0, 8, 1.5, -1, '2', null, true, { worker1: 2, worker2: 2 }]) {
     assert.equal((await f.execute('math_project', { action: 'create', problem: 'opaque', workers })).isError, true);
   }
   assert.equal(f.calls.length, 0);
-  for (const workers of [1, 4]) {
+  for (const workers of [1, 7]) {
     assert.equal((await f.execute('math_project', { action: 'create', problem: 'opaque', workers })).isError, false);
     assert.deepEqual(f.calls.at(-1).args, { problem: 'opaque', workers });
   }
@@ -947,12 +997,36 @@ test('create.workers is an optional 1..4 integer checked before any service call
   assert.match(f.tools.get('math_assign').description, /PROJECT_WORKER_REQUIRED/);
 });
 
+test('project worker selectors advertise exact IDs and reject malformed ones before routing', async t => {
+  const f = await fixture(t, { nativeProjects: true }), project = f.tools.get('math_project').parameters;
+  const assignment = f.tools.get('math_assign').parameters.properties.workerId;
+  const accepted = Array.from({ length: 7 }, (_, i) => `worker-${i + 1}`);
+  assert.deepEqual(assignment, { type: 'string', enum: accepted });
+  assert.deepEqual(project.properties.workerId, assignment);
+  const requests = [['math_assign', { task: 'opaque' }]];
+  for (const action of ['start', 'stop', 'recheck']) {
+    assert.deepEqual(project.oneOf.find(v => v.properties.action.const === action).properties.workerId, assignment);
+    requests.push(['math_project', { action, projectId: PROJECT, ...(action === 'recheck' ? { runId: RUN } : {}) }]);
+  }
+  for (const [tool, input] of requests) {
+    for (const workerId of ['worker-0', 'worker-8', 'worker-07', 'prefix-worker-7', 'worker-7-extra', 'worker-7\n', ['worker-7']]) {
+      const reply = await f.execute(tool, { ...input, workerId });
+      assert.equal(reply.details.error.code, 'RESEARCH_TOOL_INVALID_INPUT', JSON.stringify({ tool, input, workerId }));
+    }
+  }
+  assert.equal(f.calls.length, 0);
+  for (const [tool, input] of requests) {
+    assert.equal((await f.execute(tool, { ...input, workerId: 'worker-7' })).isError, false);
+    assert.equal(f.calls.at(-1).args.workerId, 'worker-7');
+  }
+});
+
 test('optional projects register English strict tools without changing the legacy schema', async (t) => {
   const f = await fixture(t, { nativeProjects: true });
   assert.deepEqual([...f.tools.keys()], [...names, 'math_project', 'math_goal', 'math_goal_main']);
   const project = f.tools.get('math_project');
   assert.equal(project.execute.length, 1); assert.equal(project.parameters.additionalProperties, false);
-  assert.deepEqual(project.parameters.properties.action.enum, ['operator_read', 'operator_save', 'ipc_usage', 'paper_stitch', 'paper_section', 'paper_section_status', 'paper_section_result', 'paper_section_stop', 'paper_plan', 'paper_plan_status', 'paper_plan_result', 'paper_plan_stop', 'paper_revise', 'paper_revision_status', 'paper_revision_result', 'paper_revision_stop', 'create', 'list', 'status', 'start', 'stop', 'result', 'graph', 'dashboard_snapshot', 'dashboard_overview', 'dashboard_follow', 'dashboard_unfollow', 'worker_models', 'doctor', 'recheck', 'verification_reads', 'finalize', 'summary', 'summary_status', 'summary_result', 'summary_stop', 'paper_subgraph', 'paper', 'paper_status', 'paper_result', 'paper_stop', 'paper_audit', 'paper_audit_status', 'paper_audit_result', 'paper_audit_stop', 'paper_verify', 'paper_verify_status', 'paper_verify_result', 'paper_verify_stop', 'paper_verify_math', 'paper_verify_math_status', 'paper_verify_math_result', 'paper_verify_math_stop', 'paper_compile', 'paper_deliver', 'paper_chapter_tree_stitch']);
+  assert.deepEqual(project.parameters.properties.action.enum, ['operator_read', 'operator_save', 'ipc_usage', 'set_max_rounds', 'paper_stitch', 'paper_section', 'paper_section_status', 'paper_section_result', 'paper_section_stop', 'paper_plan', 'paper_plan_status', 'paper_plan_result', 'paper_plan_stop', 'paper_revise', 'paper_revision_status', 'paper_revision_result', 'paper_revision_stop', 'create', 'resume_setup', 'list', 'status', 'start', 'stop', 'result', 'graph', 'dashboard_snapshot', 'dashboard_overview', 'dashboard_follow', 'dashboard_unfollow', 'worker_models', 'doctor', 'recheck', 'reconcile_runs', 'verification_reads', 'finalize', 'summary', 'summary_status', 'summary_result', 'summary_stop', 'paper_subgraph', 'paper', 'paper_status', 'paper_result', 'paper_stop', 'paper_audit', 'paper_audit_status', 'paper_audit_result', 'paper_audit_stop', 'paper_verify', 'paper_verify_status', 'paper_verify_result', 'paper_verify_stop', 'paper_verify_math', 'paper_verify_math_status', 'paper_verify_math_result', 'paper_verify_math_stop', 'paper_compile', 'paper_deliver', 'paper_chapter_tree_stitch']);
   for (const variant of project.parameters.oneOf) assert.equal(variant.additionalProperties, false);
   assert.deepEqual(project.parameters.oneOf.find((s) => s.properties.action.const === 'create').required, ['action', 'problem']);
   assert.deepEqual(project.parameters.oneOf.find((s) => s.properties.action.const === 'list').required, ['action']);
@@ -1112,7 +1186,7 @@ test('project controls reject unknown, identity and cross-action fields before r
 test('async handles routes only assignment and the original five main tools; every business call is forwarded', async (t) => {
   const f = await fixture(t, { nativeProjects: true }), gate = deferred(); t.after(() => gate.resolve());
   f.controls.routeGate = gate.promise;
-  const assignment = { task: '  Original assignment\r\n', workerId: 'worker-fixture' };
+  const assignment = { task: '  Original assignment\r\n', workerId: 'worker-7' };
   const pending = f.execute('math_assign', assignment);
   await until(() => f.calls.length === 1); assert.equal(f.calls[0].method, 'project.handles');
   gate.resolve(); assert.equal((await pending).isError, false);
@@ -1122,7 +1196,7 @@ test('async handles routes only assignment and the original five main tools; eve
     assert.deepEqual(f.calls.slice(before).map((call) => call.method), ['project.handles', `project.${name}`]);
     assert.deepEqual(f.calls.at(-1).args, valid[name]); assert.equal(f.calls.at(-1).context, context);
   }
-  for (const name of ['fact_submit', 'math_local_memory', 'math_verification_report']) {
+  for (const name of ['fact_submit', 'fact_get', 'math_local_memory', 'math_worker_context', 'math_verification_report']) {
     const before = f.calls.length; assert.equal((await f.execute(name, valid[name])).isError, false);
     assert.deepEqual(f.calls.slice(before).map((call) => call.method), [name]);
   }
@@ -1135,7 +1209,7 @@ test('an unhandled context retains legacy invocation, but cannot inject native w
     assert.deepEqual(f.calls.slice(before).map((call) => call.method), ['project.handles', name]);
   }
   const before = f.calls.length;
-  assert.equal((await f.execute('math_assign', { task: 'fixture', workerId: 'worker-fixture' })).isError, true);
+  assert.equal((await f.execute('math_assign', { task: 'fixture', workerId: 'worker-7' })).isError, true);
   assert.deepEqual(f.calls.slice(before).map((call) => call.method), ['project.handles']);
 });
 
@@ -1275,4 +1349,72 @@ test('B2 section actions have exact schemas, preserve creator context and reject
   }
   let gets = 0; const raw = { action: 'paper_section', projectId: PROJECT, context }; Object.defineProperty(raw, 'planReportId', { enumerable: true, get() { gets++; return reportId; } });
   assert.equal((await tool.execute(raw)).isError, true); assert.equal(gets, 0);
+});
+
+test('set_max_rounds validates projectId and nonnegative integer maxRounds before forwarding creator context', async t => {
+  const f = await fixture(t, { nativeProjects: true }), tool = f.tools.get('math_project');
+  const variant = tool.parameters.oneOf.find(v => v.properties.action.const === 'set_max_rounds');
+  assert.deepEqual(variant.required, ['action', 'projectId', 'maxRounds']);
+  assert.equal(variant.additionalProperties, false);
+  assert.deepEqual(Object.keys(variant.properties).sort(), ['action', 'maxRounds', 'projectId']);
+  assert.deepEqual(variant.properties.maxRounds, { type: 'integer', minimum: 0, maximum: Number.MAX_SAFE_INTEGER });
+  assert.deepEqual(tool.parameters.properties.maxRounds, variant.properties.maxRounds);
+  assert.match(tool.description, /set_max_rounds is creator-only/);
+  f.projects.setMaxRounds = async (args, ctx) => {
+    f.calls.push({ method: 'project.setMaxRounds', args, context: ctx });
+    return { projectId: args.projectId, previousMaxRounds: 0, workerPolicy: { maxRounds: args.maxRounds, roundTimeoutSeconds: 14400, roundDelaySeconds: 5, maxConsecutiveFailures: 5 }, workerBridge: 'configured-research-rounds', appliesTo: 'subsequent-worker-starts' };
+  };
+  for (const maxRounds of [0, 1, 12, Number.MAX_SAFE_INTEGER]) {
+    const reply = await f.execute('math_project', { action: 'set_max_rounds', projectId: PROJECT, maxRounds });
+    assert.equal(reply.isError, false, JSON.stringify(reply.details));
+    assert.deepEqual(f.calls.at(-1), { method: 'project.setMaxRounds', args: { projectId: PROJECT, maxRounds }, context });
+  }
+  const before = f.calls.length;
+  for (const input of [
+    { action: 'set_max_rounds', projectId: PROJECT },
+    { action: 'set_max_rounds', maxRounds: 5 },
+    { action: 'set_max_rounds', projectId: '../bad', maxRounds: 5 },
+    { action: 'set_max_rounds', projectId: PROJECT, maxRounds: -1 },
+    { action: 'set_max_rounds', projectId: PROJECT, maxRounds: 1.5 },
+    { action: 'set_max_rounds', projectId: PROJECT, maxRounds: '5' },
+    { action: 'set_max_rounds', projectId: PROJECT, maxRounds: null },
+    { action: 'set_max_rounds', projectId: PROJECT, maxRounds: Number.MAX_SAFE_INTEGER + 1 },
+    { action: 'set_max_rounds', projectId: PROJECT, maxRounds: 5, workerPolicy: {} },
+    { action: 'set_max_rounds', projectId: PROJECT, maxRounds: 5, workerId: 'worker-1' },
+    { action: 'start', projectId: PROJECT, maxRounds: 5 },
+  ]) assert.equal((await f.execute('math_project', input)).isError, true, JSON.stringify(input));
+  assert.equal(f.calls.length, before);
+});
+
+test('reconcile_runs validates projectId, mode, and optional unique runIds before forwarding creator context', async t => {
+  const f = await fixture(t, { nativeProjects: true }), tool = f.tools.get('math_project');
+  const variant = tool.parameters.oneOf.find(v => v.properties.action.const === 'reconcile_runs');
+  assert.deepEqual(variant.required, ['action', 'projectId', 'mode']);
+  assert.equal(variant.additionalProperties, false);
+  assert.deepEqual(Object.keys(variant.properties).sort(), ['action', 'mode', 'projectId', 'runIds']);
+  assert.deepEqual(variant.properties.mode, { type: 'string', enum: ['inspect', 'apply'] });
+  assert.match(tool.description, /Creator only: reconcile_runs/);
+  f.projects.reconcileRuns = async (args, ctx) => {
+    f.calls.push({ method: 'project.reconcileRuns', args, context: ctx });
+    return { projectId: args.projectId, mode: args.mode, projectUpdated: false, allSettled: true, runs: [] };
+  };
+  for (const input of [
+    { action: 'reconcile_runs', projectId: PROJECT, mode: 'inspect' },
+    { action: 'reconcile_runs', projectId: PROJECT, mode: 'apply', runIds: [RUN] },
+  ]) {
+    const reply = await f.execute('math_project', input);
+    assert.equal(reply.isError, false, JSON.stringify(reply.details));
+    const { action, ...args } = input;
+    assert.deepEqual(f.calls.at(-1), { method: 'project.reconcileRuns', args, context });
+  }
+  const before = f.calls.length;
+  for (const input of [
+    { action: 'reconcile_runs', projectId: PROJECT },
+    { action: 'reconcile_runs', projectId: PROJECT, mode: 'force' },
+    { action: 'reconcile_runs', projectId: PROJECT, mode: 'inspect', runIds: [] },
+    { action: 'reconcile_runs', projectId: PROJECT, mode: 'inspect', runIds: [RUN, RUN] },
+    { action: 'reconcile_runs', projectId: PROJECT, mode: 'inspect', runIds: ['not-a-run'] },
+    { action: 'reconcile_runs', projectId: PROJECT, mode: 'apply', workerId: 'worker-1' },
+  ]) assert.equal((await f.execute('math_project', input)).isError, true, JSON.stringify(input));
+  assert.equal(f.calls.length, before);
 });

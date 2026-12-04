@@ -26,14 +26,14 @@ Read:
    - search gaps or missing background facts
 4. Summarize what the failures suggest for the next generation of decomposition plans.
 5. When all current decomposition plans have failed and no pattern is leading anywhere, publish the synthesized `dead_end` (below): the main agent reasons or launches exploratory subagents, then delivers a fresh direction as `master_guidance`.
-6. Save the synthesized failure knowledge to `failed_paths` so later planning skills can use it.
+6. Preserve the synthesized failure knowledge in the `dead_end` finding so later planning skills can use it.
 7. After recording the failure synthesis, return control to `$propose-subgoal-decomposition-plans`.
 
 ## Output Contract
 
 Publish the failure synthesis to global memory with `gm_add` (kind `dead_end`):
 `claim` = the common stuck points, `evidence` = the per-plan failures, so siblings
-skip these paths. Carry these fields:
+skip these paths. Put these fields in `links`:
 
 ```json
 {
@@ -50,7 +50,7 @@ skip these paths. Carry these fields:
 }
 ```
 
-Also note in your local memory (`events`) that a new planning round is needed.
+Also note with `math_local_memory` (`append`) that a new planning round is needed.
 
 ## Tools
 
@@ -59,4 +59,4 @@ Also note in your local memory (`events`) that a new planning round is needed.
 
 ## Failure Logging
 
-If the reports are too weak to identify meaningful common failures, note in local memory (`events`) `event_type="key_failures_inconclusive"` and state what information is still missing.
+If the reports are too weak to identify meaningful common failures, note with `math_local_memory` (`append`) `event_type="key_failures_inconclusive"` and state what information is still missing.

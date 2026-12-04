@@ -2,6 +2,7 @@
 // Model arguments never select a role, author, project, or filesystem root.
 import { readResearchSessionInfo } from './research-session-info.mjs';
 import { NATIVE_RESEARCH_TOOLS } from './native-literature.mjs';
+import { WORKER_CONTEXT_TOOL } from './worker-context.mjs';
 
 export const RESEARCH_ROLE_TOOLS = Object.freeze({
   main: Object.freeze(['gm_add', 'gm_search', 'fact_search', 'fact_revoke', 'search_arxiv_theorems']),
@@ -10,7 +11,7 @@ export const RESEARCH_ROLE_TOOLS = Object.freeze({
 });
 export const RESEARCH_IO_TOOLS = Object.freeze({
   main: Object.freeze(['math_assign']),
-  worker: Object.freeze(['math_local_memory']),
+  worker: Object.freeze(['math_local_memory', 'fact_get', WORKER_CONTEXT_TOOL]),
   verifier: Object.freeze(['math_verification_report']),
 });
 const APP_ID = 'hana-math';

@@ -1,7 +1,10 @@
-// Pure pagination admission/projection. No authority, state, Core or diagnostics.
+// Pure fact projections and output limits. No authority, state, Core or diagnostics.
 import { isProxy } from 'node:util/types';
 const ID = /^[a-z0-9][a-z0-9-]{0,63}$/, FID = /^[0-9a-f]{16}$/, SHA = /^[0-9a-f]{64}$/;
 export const FACT_PAGE_BYTES = 16 * 1024, FACT_PAGE_ROWS = 64, FACT_PREVIEW_BYTES = 512;
+// Hana Host truncates model tool text above 32 KiB. Count the whole serialized
+// model-facing reply text (including JSON escapes/metadata), not just a field.
+export const MODEL_TOOL_TEXT_BYTES = 32 * 1024;
 export function isCanonicalFact(value) {
   return value !== null && typeof value === 'object' && !Array.isArray(value)
     && [null, Object.prototype].includes(Object.getPrototypeOf(value)) && typeof value.fact_id === 'string' && /^[a-f0-9]{16}$/.test(value.fact_id)

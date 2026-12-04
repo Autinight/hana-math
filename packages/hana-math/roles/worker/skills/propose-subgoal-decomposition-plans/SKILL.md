@@ -14,7 +14,7 @@ Read:
 - the current target theorem or branch goal
 - relevant `immediate_conclusions`, `toy_examples`, and `counterexamples`
 - relevant `failed_paths` and `branch_states`
-- recent search results and useful references from `events`
+- recent search results and useful references from your private notes (`math_local_memory`, `read`)
 
 ## Procedure
 
@@ -31,7 +31,7 @@ Read:
 
 Publish one plan per decomposition to global memory with `gm_add` (kind `plan`, a
 judgment — `verifiable=false`): `claim` = the plan's goal + summary, `evidence` =
-its motivation, plus these fields:
+its motivation. Put these fields in `links`:
 
 ```json
 {
@@ -52,7 +52,7 @@ its motivation, plus these fields:
 }
 ```
 
-Also note the new plan set in your local memory (`events`).
+Also note the new plan set with `math_local_memory` (`append`).
 
 ## Tools
 
@@ -62,7 +62,7 @@ Also note the new plan set in your local memory (`events`).
 
 ## Failure Logging
 
-If the agent cannot yet propose meaningful decomposition plans, append an `events` record with:
+If the agent cannot yet propose meaningful decomposition plans, use `math_local_memory` (`append`) to note:
 
 - `event_type="decomposition_plans_not_ready"`
 - the missing information

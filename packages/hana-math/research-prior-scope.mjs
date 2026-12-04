@@ -1,4 +1,5 @@
 import { contextId } from './context-service.mjs';
+import { PROJECT_WORKER_IDS, isProjectWorkerCount } from './project-workers.mjs';
 
 const MAX_HISTORY = 4096;
 const record = value => value !== null && typeof value === 'object' && !Array.isArray(value);
@@ -18,10 +19,10 @@ export async function readPriorProjectScope(store, projectId, expected, guard) {
   const location = `research/projects/${projectId}/project.json`;
   const project = await store.readJson(location); guard();
   requireProof(project?.schemaVersion === 1 && project.projectId === projectId
-    && (project.extraWorkers === undefined || Array.isArray(project.extraWorkers) && project.extraWorkers.length <= 3));
+    && (project.extraWorkers === undefined || Array.isArray(project.extraWorkers) && isProjectWorkerCount(project.extraWorkers.length + 1)));
   const refs = new Map();
   for (const [i, worker] of [project.worker, ...(project.extraWorkers ?? [])].entries()) {
-    const workerId = `worker-${i + 1}`;
+    const workerId = PROJECT_WORKER_IDS[i];
     requireProof(worker?.workerId === workerId && record(worker.start) && Array.isArray(worker.runs)
       && refs.size + worker.runs.length <= MAX_HISTORY);
     if (worker.runs.length === 0) {

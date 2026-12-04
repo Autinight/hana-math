@@ -1,10 +1,12 @@
 // Pure, scalar-only settlement evidence shared by Goal stop diagnostics and doctor.
+import { isProjectWorkerCount, isProjectWorkerId } from './project-workers.mjs';
+
 export const RUN_RESOURCE_FLAGS = Object.freeze(['resourceBlocked', 'taskCreatePending', 'taskSettlementPending', 'schedulePending',
   'cleanupPending', 'runtimeCleanupPending', 'indeterminate', 'finalizing', 'coreTaskCreatePending', 'coreTaskSettlementPending',
   'coordinatorActive', 'recoveryUnsettled']);
 const terminal = new Set(['finished', 'failed', 'stopped', 'interrupted']);
 const states = new Set(['settled', 'pending', 'unknown']);
-const worker = /^worker-[1-4]$/, run = /^run-[a-z0-9][a-z0-9-]{0,59}$/;
+const run = /^run-[a-z0-9][a-z0-9-]{0,59}$/;
 const object = value => value !== null && typeof value === 'object' && !Array.isArray(value) && [Object.prototype, null].includes(Object.getPrototypeOf(value));
 const own = (value, key) => value !== null && typeof value === 'object' ? Object.getOwnPropertyDescriptor(value, key)?.value : undefined;
 const exact = (value, keys) => object(value) && Reflect.ownKeys(value).length === keys.length && keys.every(key => Object.getOwnPropertyDescriptor(value, key)?.enumerable === true && Object.hasOwn(Object.getOwnPropertyDescriptor(value, key), 'value'));
@@ -26,8 +28,8 @@ export function combineSettlement(values) {
 export function stopScope(value, generation) {
   if (!Number.isSafeInteger(generation) || generation < 1 || !exact(value, ['generation', 'targets']) || own(value, 'generation') !== generation) return null;
   const targets = own(value, 'targets');
-  if (!Array.isArray(targets) || targets.length < 1 || targets.length > 4 || !targets.every(target => exact(target, ['workerId', 'runId', 'complete'])
-    && worker.test(own(target, 'workerId')) && (own(target, 'runId') === null || typeof own(target, 'runId') === 'string' && run.test(own(target, 'runId')))
+  if (!Array.isArray(targets) || !isProjectWorkerCount(targets.length) || !targets.every(target => exact(target, ['workerId', 'runId', 'complete'])
+    && isProjectWorkerId(own(target, 'workerId')) && (own(target, 'runId') === null || typeof own(target, 'runId') === 'string' && run.test(own(target, 'runId')))
     && typeof own(target, 'complete') === 'boolean') || new Set(targets.map(target => target.workerId)).size !== targets.length
     || new Set(targets.filter(target => target.runId !== null).map(target => target.runId)).size !== targets.filter(target => target.runId !== null).length) return null;
   return Object.freeze({ generation, targets: Object.freeze(targets.map(target => Object.freeze({ workerId: target.workerId, runId: target.runId, complete: target.complete }))) });

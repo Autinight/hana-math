@@ -11,8 +11,8 @@ proof assistant, it is the strongest correctness check in the system. No LLM
 consultation, panel, or self-critique substitutes for it.
 
 **You verify and write a fact through one tool: `fact_submit`.** It runs the
-glossary-coverage check, calls the verifier, and writes the fact to the fact graph
-**iff the verifier accepts** — there is no other way a fact enters the graph.
+glossary precheck before independent verification. Only this tool can register a
+fact, and it does so only after the verifier accepts.
 
 ## When to submit
 
@@ -58,7 +58,8 @@ Concretely, before you submit:
   project glossary, or in the **global glossary** of universal notation (Z, Q, R,
   C, floor/ceil, gcd/lcm, intervals, Greek parameter names). Don't redefine
   universal notation — `glossary_introduces` is for project-specific symbols only.
-  Reuse the project's existing symbol for the same object. `fact_submit` returns
+  Look up an exact symbol with `math_worker_context({section:"glossary", symbol})`
+  and reuse the project's existing symbol for the same object. The precheck returns
   `undefined_symbols` if you missed one.
 - **Cite every dependency by `fact_id`** — never "by the result above", never the
   problem statement as a math source.
@@ -66,26 +67,26 @@ Concretely, before you submit:
   an explicit range.**
 - **No handwave** ("obviously", "easy to see", "routine", "analogously",
   "by some classical argument") and **no chart-position references** ("as above").
-- **Avoid duplicates.** `gm_search` the fact graph / global memory (or read
-  `fact_graph/facts/`) for an existing fact with the same statement; if one
-  exists, cite its `fact_id` instead of re-proving it.
+- **Avoid duplicates.** If you already know the ID, call `fact_get({fact_id})`
+  directly; otherwise use `fact_search({query})` to find a candidate ID and
+  `fact_get({fact_id})` to read its Markdown and `predecessors`. If it establishes
+  the same statement, cite its `fact_id` instead of re-proving it.
 
 ## Submit and repair
 
-Call `fact_submit(statement, proof, predecessors=[...], glossary_introduces={...})`.
+Call `fact_submit({statement, proof, predecessors, glossary_introduces})`.
 Read the result:
 
+- `pending: true` — end the turn and wait for actual verification feedback.
 - `accepted: true, fact_id` — the fact is written. **Cite `fact_id`** downstream.
-- `accepted: false, repair_hints` (+ `undefined_symbols`) — revise: resolve
-  critical errors first, then all remaining gaps; do not assume the fix is local —
-  change strategy or backtrack if needed; then resubmit. Treat any `wrong` verdict,
+- On explicit precheck rejection or verifier `wrong`, revise using the precheck
+  errors (including undefined symbols) or verifier `repair_hints`. Resolve critical
+  errors first, then all remaining gaps; do not assume the fix is local — change
+  strategy or backtrack if needed; then resubmit. Treat any `wrong` verdict,
   any critical error, or any gap as failure.
-- `verdict: "error"` — the verify service was unavailable; retry.
-- `accepted: true, write_error` (e.g. a predecessor was revoked) — the fact was not
-  written; re-prove or avoid that predecessor.
 
-Every outcome is auto-logged to global memory (kind `verification`), so the
-feedback is shared — `gm_search` it to learn from others' rejections.
+Use `gm_search` for recorded `verification` findings to learn from others'
+rejections.
 
 ## The verifier is the only correctness authority
 
@@ -98,5 +99,6 @@ for ideas and directions, never for correctness.
 ## Tools
 
 - `fact_submit` (the only path to verify a result and write a fact)
-- `gm_search` (check for an existing fact before submitting; read others' verification outcomes)
-- the fact graph is read directly (`fact_graph/facts/`, `glossary.json`)
+- `gm_search` (read others' verification outcomes)
+- `fact_search({query})` (find verified fact IDs)
+- `fact_get({fact_id})` (read a verified fact by ID)

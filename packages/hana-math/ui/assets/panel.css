@@ -14,7 +14,6 @@ html, body { margin: 0; min-height: 100%; background: var(--math-bg); color: var
 .math-title { margin: 0 0 18px; font-size: 17px; line-height: 1.6; font-weight: 600; }
 .member-group { min-width: 0; margin: 0; }
 .group-heading { margin: 0; font-size: 14px; line-height: 1.5; font-weight: 600; color: var(--math-text); }
-.assistant-group { min-height: 200px; }
 .member-cluster { padding: 17px 8px 12px; text-align: center; }
 .avatar-stage { display: flex; justify-content: center; align-items: flex-start; min-height: 100px; padding: 3px 6px 28px; }
 .avatar-stack { display: flex; justify-content: center; flex-wrap: wrap; list-style: none; padding: 0; margin: 0; max-width: 100%; gap: 30px 0; }

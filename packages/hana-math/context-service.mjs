@@ -4,6 +4,7 @@ import { types } from 'node:util';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createHash, randomUUID } from 'node:crypto';
+import { WORKSPACE_REFERENCE_SHA256, WORKER_SKILL_SHA256 } from './worker-skill-pins.mjs';
 
 const ROLES = ['main', 'worker', 'verifier'];
 const DYNAMIC = ['PROBLEM.md', 'OPERATOR.md', 'TASK.md', 'CONTEXT.md', 'PATHS.json'];
@@ -11,6 +12,8 @@ const MAX_FILE = 2 * 1024 * 1024;
 const hash = (bytes) => createHash('sha256').update(bytes).digest('hex');
 const json = (value) => `${JSON.stringify(value, null, 2)}\n`;
 const object = (value) => value !== null && typeof value === 'object' && !Array.isArray(value);
+const workerSnapshotOnly = name => ['agents/contracts/worker.md', 'danus/core/glossary_global.json'].includes(name) || name.startsWith('agents/skills/worker/');
+const workerContext = '# Hana Math worker context\n\nPROBLEM.md and OPERATOR.md hold project inputs. Call `math_worker_context({section:"assignment"})` for your assignment and `math_worker_context({section:"guidance"})` for the latest master_guidance. Use `math_local_memory` for private notes.\n\nMathematics is text-only; turn completion is not fact acceptance.\n';
 export class ContextError extends Error {
   constructor(code, message) { super(message); this.code = code; }
 }
@@ -184,13 +187,25 @@ export function createContextService(sdk, { packageRoot = path.dirname(fileURLTo
   const locks = new Map();
   async function references() {
     const bytes = await readFile(path.join(packageRoot, 'reference-sources.json'), packageRoot);
-    const manifest = JSON.parse(bytes.toString('utf8'));
+    const manifest = JSON.parse(bytes.toString('utf8')), sha256 = hash(bytes);
     if (manifest.schemaVersion !== 1 || !Array.isArray(manifest.files) || !manifest.files.length || manifest.files.length > 2048 || !object(manifest.roles) || !object(manifest.workspaces) || !Array.isArray(manifest.unavailableCapabilities) || manifest.unavailableCapabilities.some((word) => typeof word !== 'string')) fail('INVALID_REFERENCES', 'Invalid material manifest format');
     checkTargets(manifest.files.map((entry) => entry.target));
     const files = new Map(); let total = 0;
     for (const entry of manifest.files) {
       if (typeof entry.source !== 'string' || !/^[a-f0-9]{64}$/.test(entry.sha256)) fail('INVALID_REFERENCES', 'Invalid material source or hash');
-      const content = await readFile(path.join(packageRoot, relative(entry.target)), packageRoot);
+      const target = relative(entry.target);
+      let content = await readFile(path.join(packageRoot, target), packageRoot);
+      if (sha256 === WORKSPACE_REFERENCE_SHA256) {
+        const prefix = 'roles/worker/skills/';
+        const skill = target.startsWith(prefix) ? target.slice(prefix.length) : null;
+        if (skill && Object.hasOwn(WORKER_SKILL_SHA256, skill)) {
+          if (hash(content) !== WORKER_SKILL_SHA256[skill]) fail('SOURCE_HASH_MISMATCH', 'Packaged worker skill does not match its role pin');
+          total += content.length;
+          // Reconstruct the exact historical diagnostic/workspace bytes from the
+          // separately pinned original, without repinning any existing receipt.
+          content = await readFile(path.join(packageRoot, 'references/danus', relative(entry.source)), packageRoot);
+        }
+      }
       total += content.length; if (total > 32 * 1024 * 1024) fail('INVALID_REFERENCES', 'Total material size exceeds 32 MiB');
       if (hash(content) !== entry.sha256) fail('SOURCE_HASH_MISMATCH', 'Packaged material does not match its manifest hash');
       files.set(entry.target, content);
@@ -213,7 +228,7 @@ export function createContextService(sdk, { packageRoot = path.dirname(fileURLTo
       if (!markers[role]) fail('INVALID_REFERENCES', 'Contracts need distinct level-one headings for read-chain diagnostics');
     }
     if (new Set(Object.values(markers)).size !== ROLES.length) fail('INVALID_REFERENCES', 'Role contract headings must differ');
-    return { manifest, files, sha256: hash(bytes), markers };
+    return { manifest, files, sha256, markers };
   }
   const projectBase = (id) => `context/projects/${contextId(id)}`;
   function dynamic(id, role, cwd, input) {
@@ -378,9 +393,11 @@ export function createContextService(sdk, { packageRoot = path.dirname(fileURLTo
     await store.mkdir(path.posix.dirname(base));
     await checkResearchAncestors();
     const excludedPaths = [];
+    const cleanWorker = role === 'worker';
     const material = (await layout(projectId, input, ref, base, role)).filter((file) => {
       const name = file.path.toLowerCase();
       if (name === 'agents.md' || name === '.agents/skills' || name.startsWith('.agents/skills/')
+        || cleanWorker && workerSnapshotOnly(name)
         || role === 'verifier' && ['problem.md', 'operator.md', 'task.md'].includes(name)) { excludedPaths.push(file.path); return false; }
       if (role === 'verifier' && file.kind !== 'dynamic') {
         const verifySkills = ['check-referenced-statements', 'synthesize-verification-report', 'verify-sequential-statements'];
@@ -392,7 +409,8 @@ export function createContextService(sdk, { packageRoot = path.dirname(fileURLTo
       }
       return true;
     });
-    const paths = JSON.parse(material.find((file) => file.path === 'PATHS.json').content.toString('utf8'));
+    const pathFile = material.find(file => file.path === 'PATHS.json');
+    const paths = JSON.parse(pathFile.content.toString('utf8'));
     paths.runId = runId; paths.verificationId = verificationId;
     if (role === 'verifier') {
       const factGraph = paths.shared.factGraph;
@@ -400,8 +418,9 @@ export function createContextService(sdk, { packageRoot = path.dirname(fileURLTo
       paths.aliases = { 'fact_graph/': factGraph, 'runtime/projects/<p>/fact_graph/': factGraph };
       paths.localMemory = null;
     }
-    material.find((file) => file.path === 'PATHS.json').content = Buffer.from(json(paths));
+    pathFile.content = Buffer.from(json(paths));
     material.find((file) => file.path === 'CONTEXT.md').content = Buffer.from(`# Hana Math CP2B research context\n\nProject: ${projectId}\nRun: ${runId}\nRole: ${role}\n${verificationId ? `Verification: ${verificationId}\n` : ''}\nHana bounded-run adapter, not a replacement role contract. This workspace does not inject AGENTS.md or register .agents/skills; the saved role instance supplies its persona and Skills.\n\nPROBLEM.md, OPERATOR.md and TASK.md contain the current inputs. PATHS.json identifies the canonical shared fact/global-memory root and any run-local memory.\n${role === 'worker' ? 'Use math_local_memory for this run private notes; this workspace is reused across worker turns.' : role === 'main' ? 'One planning turn uses math_assign, followed later by one result-summary turn in this workspace. No private-notes directory is assigned to main; this is not persistent main control.' : 'Use math_verification_report for the report; the coordinator supplies Statement/Proof and binds the report path. No private-notes directory is assigned to verifier.'}\n\nMathematics is text-only; do not run computation or experiments. Turn completion is not fact acceptance. Directory separation is not OS file isolation.\n`);
+    if (cleanWorker) material.find(file => file.path === 'CONTEXT.md').content = Buffer.from(workerContext);
     if (role === 'verifier') material.find((file) => file.path === 'CONTEXT.md').content = Buffer.from(`# Hana Math CP2B verifier context\n\nProject: ${projectId}\nRun: ${runId}\nRole: verifier\nVerification: ${verificationId}\n\nHana bounded-run adapter: the coordinator supplies the candidate Statement/Proof. PATHS.json identifies the canonical fact graph. Use math_verification_report for the report at the coordinator-bound location.\n\nMathematics is text-only; do not run computation or experiments. This input layout does not provide OS file isolation.\n`);
     checkTargets([...material.map((file) => file.path), 'research-workspace.json']);
     try { await store.mkdir(base, true); }
@@ -432,24 +451,28 @@ export function createContextService(sdk, { packageRoot = path.dirname(fileURLTo
     const base = `${projectBase(projectId)}/${role === 'main' ? 'main' : `workers/${workerId}`}`;
     return { projectId, role, ...(role === 'worker' ? { workerId } : {}), base };
   }
-  async function projectWorkspaceMaterial(identity) {
+  async function projectWorkspaceMaterial(identity, { legacyWorker = false } = {}) {
     const { projectId, role, workerId, base } = identity;
     if ((await inspect(projectId)).state !== 'ready') fail('PROJECT_NOT_READY', 'Project material has not passed integrity checks');
     const ref = await references(), meta = await store.readJson(`${projectBase(projectId)}/project.json`);
     const input = inputOf(await store.readJson(`${projectBase(projectId)}/request.json`));
     if (meta.referenceSha256 !== ref.sha256 || meta.inputSha256 !== hash(json(input))) fail('PROJECT_CHANGED', 'Project material changed after inspection');
     const scope = role === 'main' ? 'project-main' : 'logical-worker', cwd = store.absolute(base), excludedPaths = [];
+    const cleanWorker = role === 'worker' && !legacyWorker;
     const material = (await layout(projectId, input, ref, base, role)).filter(file => {
       const name = file.path.toLowerCase();
-      if (name === 'agents.md' || name === '.agents/skills' || name.startsWith('.agents/skills/') || role === 'main' && name === 'task.md') {
+      if (name === 'agents.md' || name === '.agents/skills' || name.startsWith('.agents/skills/')
+        || cleanWorker && workerSnapshotOnly(name) || role === 'main' && name === 'task.md') {
         excludedPaths.push(file.path); return false;
       }
       return true;
     });
-    const paths = JSON.parse(material.find(file => file.path === 'PATHS.json').content.toString('utf8'));
+    const pathFile = material.find(file => file.path === 'PATHS.json');
+    const paths = JSON.parse(pathFile.content.toString('utf8'));
     Object.assign(paths, { scope, verificationId: null, ...(role === 'worker' ? { workerId } : {}) });
-    material.find(file => file.path === 'PATHS.json').content = Buffer.from(json(paths));
+    pathFile.content = Buffer.from(json(paths));
     material.find(file => file.path === 'CONTEXT.md').content = Buffer.from(`# Hana Math project workspace\n\nPROBLEM.md and OPERATOR.md hold project inputs. PATHS.json maps the canonical project shared stores. This workspace persists across executions; saved role persona and Skills are not reinjected here.\n\n${role === 'worker' ? 'TASK.md is this logical worker\'s current assignment. local_memory persists for this worker; use math_local_memory for private notes.' : 'This is the project main workspace, with no worker task or private-memory directory.'}\n\nDirectory separation is not OS file isolation.\n`);
+    if (cleanWorker) material.find(file => file.path === 'CONTEXT.md').content = Buffer.from(workerContext);
     checkTargets([...material.map(file => file.path), 'project-workspace.json']);
     const receipt = { schemaVersion: 1, scope, projectId, role, ...(role === 'worker' ? { workerId } : {}), verificationId: null,
       cwd, shared: paths.shared, localMemory: paths.localMemory, referenceSha256: ref.sha256, excludedPaths };
@@ -476,6 +499,12 @@ export function createContextService(sdk, { packageRoot = path.dirname(fileURLTo
     const receipt = await store.readJson(`${identity.base}/project-workspace.json`);
     if (!object(receipt) || Object.keys(receipt).some(key => ![...Object.keys(expected.receipt), 'files', 'state'].includes(key)) || receipt.state !== 'ready' || Object.hasOwn(receipt, 'runId')
       || identity.role === 'main' && Object.hasOwn(receipt, 'workerId')) fail('WORKSPACE_MISMATCH', 'A ready project workspace is required');
+    // The old worker layout is accepted only after full historical inventory
+    // and byte validation; do not rewrite a workspace to adopt new prompts.
+    if (identity.role === 'worker' && expected.receipt.referenceSha256 === WORKSPACE_REFERENCE_SHA256
+      && Array.isArray(receipt.files) && receipt.files.some(file => file?.path === 'agents/contracts/worker.md')) {
+      expected = await projectWorkspaceMaterial(identity, { legacyWorker: true });
+    }
     for (const [key, value] of Object.entries(expected.receipt)) {
       if (json(receipt[key]) !== json(value)) fail('WORKSPACE_MISMATCH', 'Project workspace identity or references changed');
     }

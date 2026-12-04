@@ -2,12 +2,27 @@
 // Task completion is resource accounting, never a mathematical verdict.
 import { randomUUID, createHash } from 'node:crypto';
 import { isProxy } from 'node:util/types';
+import { PROJECT_FACT_DIGEST_BATCH, isProjectFactDigestBatchArguments } from './runtime/research-runtime.mjs';
 import { runtimeFailureInfo, runtimeManagedIpcRefusal, takeProjectReadScratch, takeDashboardBusyFrame, takeDashboardGraphFallbackFrame, projectReadScratchOptions, projectDashboardFactgraphOptions,
   projectDashboardMemoryOptions, projectDashboardViewOptions, validProjectDashboardMemorySelection,
-  validProjectDashboardReadArguments } from './runtime/research-runtime.mjs';
+  validProjectDashboardReadArguments, projectExchangeOptions, takeSettledCoreExchange } from './runtime/research-runtime.mjs';
 import { GRAPH_FACT_LIMIT, GRAPH_EDGE_LIMIT } from './project-graph.mjs';
+import { isCanonicalFact, validateFactPage } from './fact-page.mjs';
 
-const settledReadScratch = new WeakMap();
+const settledReadScratch = new WeakMap(), settledDashboardExchange = new WeakMap(), recyclableReads = new WeakMap();
+// Only the consumer of this instance's exact result can retire its Host task.
+export function recycleSettledProjectRead(access, value, guard) {
+  const proof = recyclableReads.get(value);
+  if (!proof || proof.access !== access) return;
+  recyclableReads.delete(value);
+  return proof.recycle(guard);
+}
+export function takeDeliveredDashboardExchange(access, operation, value) {
+  const proof = settledDashboardExchange.get(value);
+  if (!proof || proof.access !== access || proof.operation !== operation) return null;
+  settledDashboardExchange.delete(value);
+  return proof.retire;
+}
 // Only this instance's exact returned (not persisted or copied) value can be consumed.
 export function releaseValidatedProjectRead(access, value) {
   const proof = settledReadScratch.get(value);
@@ -40,9 +55,12 @@ const reportedIpcRefusals = new WeakMap();
 // Exact in-memory wrapper only; nothing is reconstructed from error fields or persisted state.
 export function projectCoreManagedIpcRefusal(error) { return reportedIpcRefusals.get(error) ?? null; }
 
-const APP = 'hana-math', CONTROL_MS = 5000, CALL_MS = 25000, CLEANUP_MS = 5000;
+const APP = 'hana-math', CONTROL_MS = 5000, CALL_MS = 25000, CLEANUP_MS = 5000, RECYCLE_MS = 500;
 const MAX_JSON = 1 << 20;
 const DASHBOARD_OPERATION = 'dashboard_factgraph', DASHBOARD_MEMORY = 'dashboard_memory';
+const RECYCLABLE_READS = new Set(['fact_get', 'fact_list_page', DASHBOARD_MEMORY, DASHBOARD_OPERATION]);
+// Ordinary onState acknowledgements still work, but cannot authorize recycling.
+export const PROJECT_CORE_STATE_PERSISTED = Symbol('persisted Project Core operation');
 // Canonical shape: nine JSON values per fact, four per dependency (reference
 // and edge), plus fixed envelope/audit metadata. Byte budgets stay unchanged.
 const DASHBOARD_JSON_NODES = 9 * GRAPH_FACT_LIMIT + 4 * GRAPH_EDGE_LIMIT + 256;
@@ -101,8 +119,26 @@ function argumentsOf(operation, args) {
   // rejects identity/path selectors without reimplementing Core's mathematical data.
   return value;
 }
+function finalizeDigestResult(value, factIds) {
+  const result = jsonCopy(value), digests = result?.factDigests;
+  check(object(result) && Object.keys(result).length === 1 && object(digests) && Object.keys(digests).length === factIds.length
+    && factIds.every(id => Object.hasOwn(digests, id) && typeof digests[id] === 'string' && digests[id].length === 64
+      && /^[0-9a-f]{64}$/.test(digests[id])), 'PROJECT_CORE_INVALID_RESULT');
+  return result;
+}
 function copyOperation(operation, value, maximum) {
   return jsonCopy(value, maximum, operation === DASHBOARD_OPERATION ? DASHBOARD_JSON_NODES : undefined);
+}
+function validExchangeResult(operation, projectId, input, value) {
+  if (!object(value) || value.ok === false || Object.hasOwn(value, 'error') || Object.hasOwn(value, 'write_error')) return false;
+  // The outer Project result path also checks these readbacks. A transport
+  // change must not erase their original exchange before a failed validation.
+  if (operation === 'fact_get') return isCanonicalFact(value) && value.fact_id === input.fact_id
+    && typeof value.markdown === 'string' && value.markdown.length > 0;
+  if (operation === 'fact_list_page') {
+    try { validateFactPage(value, projectId, input); } catch { return false; }
+  }
+  return true;
 }
 function dashboardEnvelope(result, projectId, terminal, fields) {
   const expected = terminal ? [...fields, 'inventoryRevision'] : fields;
@@ -189,7 +225,20 @@ export function createProjectCoreAccess(sdk, { projectId, author, createCore, on
   check(typeof projectId === 'string' && ID.test(projectId) && typeof author === 'string' && AUTHOR.test(author), 'PROJECT_CORE_INVALID_BINDING');
   check(typeof createCore === 'function' && typeof onState === 'function'
     && ['create', 'get', 'complete', 'fail'].every((key) => typeof sdk?.tasks?.[key] === 'function'), 'PROJECT_CORE_INVALID_BINDING');
-  let disposed = false, active = null, last = null;
+  let disposed = false, active = null, last = null, recycleOpen = true;
+  function recycleTask(taskId, guard) {
+    if (disposed || !recycleOpen) return;
+    guard?.();
+    // No queue/retry. Only a positive reply reopens the gate; a timed-out
+    // request may still be running, so even a late success cannot reopen it.
+    recycleOpen = false;
+    try {
+      if (typeof sdk.tasks.recycle !== 'function') return;
+      return bounded(Promise.resolve(sdk.tasks.recycle(taskId)), RECYCLE_MS).then(receipt => {
+        recycleOpen = receipt?.ok === true;
+      }).catch(() => {});
+    } catch {} // Optional Host accounting never changes the operation outcome.
+  }
   function snapshot() { return stateFor(active || last); }
   function stateFor(s) {
     return copyOperation(s?.meta.operation, { projectId, author, disposed, busy: active !== null, pending: s ? unresolved(s) : false,
@@ -202,6 +251,7 @@ export function createProjectCoreAccess(sdk, { projectId, author, createCore, on
     const revision = s.meta.revision, packet = copyOperation(s.meta.operation, s.meta, 2 * MAX_JSON);
     const job = Promise.resolve().then(() => onState(packet)).then((receipt) => {
       check(receipt !== false && receipt?.ok !== false && !receipt?.error, 'PROJECT_CORE_PERSISTENCE_FAILED'); s.persisted = revision; s.persistenceError = null;
+      if (receipt === PROJECT_CORE_STATE_PERSISTED) s.durableRevision = revision;
     }).catch((cause) => { s.persistenceFailedOnce = true; s.persistenceError = diagnostic(cause, 'PROJECT_CORE_PERSISTENCE_FAILED'); throw fail('PROJECT_CORE_PERSISTENCE_FAILED', cause); });
     s.writing = job;
     job.finally(() => { if (s.writing === job) s.writing = null; }).catch(() => {});
@@ -231,6 +281,12 @@ export function createProjectCoreAccess(sdk, { projectId, author, createCore, on
       && receipt.parentSessionId === null && receipt.parentSessionPath === null
       && TASK_STATES.has(receipt.status) && receipt.metadata?.controlId === s.meta.operationId && receipt.metadata.projectId === projectId && receipt.metadata.operation === s.meta.operation,
     'PROJECT_CORE_TASK_RECEIPT_INVALID');
+    // Narrower than launch authority: a missing or incompatible DTO field
+    // preserves the task, without changing existing task/accounting semantics.
+    if (RECYCLABLE_READS.has(s.meta.operation) && s.temporaryTask !== false) {
+      s.temporaryTask = (!!s.meta.taskId || ACTIVE_TASKS.has(receipt.status)) && receipt.parentTaskId == null
+        && receipt.handlerKey === null && receipt.retryable === false && receipt.metadata.externalId === s.meta.operationId;
+    }
     return receipt;
   }
   function refreshFailure(s) {
@@ -303,6 +359,9 @@ export function createProjectCoreAccess(sdk, { projectId, author, createCore, on
             if (!s.settling) {
               const promise = track(s, Promise.resolve().then(() => sdk.tasks[expected === 'completed' ? 'complete' : 'fail'](s.meta.taskId, s.settlementPayload)).then((value) => {
                 const receipt = task(s, value); check(receipt.status === expected, 'PROJECT_CORE_SETTLEMENT_FAILED');
+                const result = receipt.result;
+                s.temporaryCompletion = s.temporaryTask && expected === 'completed' && result?.controlId === s.meta.operationId
+                  && result.projectId === projectId && result.operation === s.meta.operation && result.coreOutcome === 'succeeded' && result.resourcesDisposed === true;
                 s.meta.taskStatus = receipt.status; s.meta.settlement.state = 'confirmed'; s.meta.settlement.confirmed = true; touch(s); return receipt;
               }));
               s.settling = promise;
@@ -346,7 +405,11 @@ export function createProjectCoreAccess(sdk, { projectId, author, createCore, on
     try {
       check(validArity, 'PROJECT_CORE_INVALID_INPUT');
       viewGuard?.();
-      if (dashboard || memory) {
+      if (operation === PROJECT_FACT_DIGEST_BATCH) {
+        check(!captureScratch && isProjectFactDigestBatchArguments(projectId, args), 'PROJECT_CORE_FORBIDDEN_OPERATION');
+        // The immutable brand must reach the one-shot runtime by identity.
+        input = args;
+      } else if (dashboard || memory) {
         input = jsonCopy(args);
         check(object(input) && validProjectDashboardReadArguments(operation, input, !!viewGuard), 'PROJECT_CORE_INVALID_INPUT');
       } else input = argumentsOf(operation, args);
@@ -397,15 +460,16 @@ export function createProjectCoreAccess(sdk, { projectId, author, createCore, on
           const options = viewGuard ? projectDashboardViewOptions(operation, s.controller.signal, viewGuard)
             : dashboard ? projectDashboardFactgraphOptions(s.controller.signal)
             : memory ? projectDashboardMemoryOptions(s.controller.signal)
-            : captureScratch ? projectReadScratchOptions(s.controller.signal) : { signal: s.controller.signal };
+            : captureScratch ? projectReadScratchOptions(s.controller.signal) : projectExchangeOptions(s.controller.signal);
           coreAttempt = s.core.call({ projectId, runId: operationId, role: 'main', author }, operation, input, undefined, options);
           return coreAttempt;
         }).then((value) => {
           let result; try {
             result = dashboard ? dashboardResult(value, projectId, Object.hasOwn(input, 'terminal'), input)
-              : memory ? dashboardMemoryResult(value, projectId, input) : jsonCopy(value);
+              : memory ? dashboardMemoryResult(value, projectId, input)
+              : operation === PROJECT_FACT_DIGEST_BATCH ? finalizeDigestResult(value, input.fact_ids) : jsonCopy(value);
           } catch (cause) { throw fail('PROJECT_CORE_INVALID_RESULT', cause); }
-          if (captureScratch) rawValue = value;
+          rawValue = value;
           // Shared prose is returned to the trusted caller, not persisted or exposed via Core operation state.
           if (memory || viewGuard) { transientValue = result; s.meta.outcome = { state: 'succeeded' }; }
           else s.meta.outcome = { state: 'succeeded', result };
@@ -432,9 +496,23 @@ export function createProjectCoreAccess(sdk, { projectId, author, createCore, on
     finally { s.executing = false; release(s); }
     if (!primary && !disposed && !s.cancelled && !unresolved(s) && s.meta.outcome.state === 'succeeded') {
       const value = copyOperation(operation, memory || viewGuard ? transientValue : s.meta.outcome.result);
-      if (captureScratch && !s.meta.error && s.meta.settlement.confirmed && s.meta.taskStatus === 'completed' && s.meta.cleanup.confirmed && object(value)) {
+      const completed = !s.meta.error && s.meta.settlement.confirmed && s.meta.taskStatus === 'completed' && s.meta.cleanup.confirmed;
+      const recyclable = s.temporaryCompletion && s.durableRevision === s.meta.revision;
+      const valid = completed && !s.persistenceFailedOnce && (!captureScratch || recyclable) && validExchangeResult(operation, projectId, input, value);
+      if (captureScratch && completed && object(value)) {
         const retire = takeProjectReadScratch(s.core, coreAttempt, operation, rawValue);
         if (retire) settledReadScratch.set(value, { access, view: !!viewGuard, release: () => !disposed && !s.cancelled && retire() });
+      } else if (!captureScratch && valid) {
+        // Completed task and final audit. Dashboard still needs its specific
+        // consumer's validation/authorization; never expose this proof as data.
+        const retire = takeSettledCoreExchange(s.core, coreAttempt, operation, rawValue);
+        if (retire && (dashboard || memory)) settledDashboardExchange.set(value, { access, operation,
+          retire: guard => retire(() => !disposed && !s.cancelled && guard() === true) });
+        else if (retire) await retire(() => !disposed && !s.cancelled);
+      }
+      if (recyclable && valid) {
+        const taskId = s.meta.taskId;
+        recyclableReads.set(value, { access, recycle: guard => recycleTask(taskId, guard) });
       }
       return value;
     }

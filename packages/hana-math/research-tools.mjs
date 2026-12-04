@@ -4,8 +4,10 @@ import { createHash } from 'node:crypto';
 import { isProxy } from 'node:util/types';
 import { createContextStore } from './context-service.mjs';
 import { runtimeDiagnostics, runtimeRejectionInfo } from './runtime/research-runtime.mjs';
+import { retireDeliveredRead } from './runtime/settled-read-delivery.mjs';
 import { normalizeResearchWorkerPolicy, MAX_TIMER_SECONDS } from './worker-policy.mjs';
-import { factPageOptions, validateFactPage } from './fact-page.mjs';
+import { DEFAULT_PROJECT_WORKERS, MIN_PROJECT_WORKERS, MAX_PROJECT_WORKERS, PROJECT_WORKER_IDS, isProjectWorkerCount, isProjectWorkerId } from './project-workers.mjs';
+import { factPageOptions, validateFactPage, MODEL_TOOL_TEXT_BYTES } from './fact-page.mjs';
 import { normalizeWorkerDispatch, WORKER_DISPLAY_TITLE_GUIDANCE } from './worker-selection.mjs';
 import { snapshotPaperRevisionRequest } from './paper-revision-input.mjs';
 import { snapshotPaperDeliveryRequest } from './paper-delivery.mjs';
@@ -13,6 +15,7 @@ import { snapshotChapterTreeRequest } from './paper-chapter-tree.mjs';
 import { snapshotPaperPlanRequest } from './paper-plan-input.mjs';
 import { snapshotPaperSectionRequest, snapshotPaperStitchRequest } from './paper-section-input.mjs';
 import { operatorFields, updateOperatorAnswers } from './operator-interview.mjs';
+import { WORKER_CONTEXT_TOOL, WORKER_CONTEXT_SECTIONS, WORKER_CONTEXT_SYMBOL_LIMIT, WORKER_CONTEXT_SYMBOL_PATTERN, validWorkerContextInput } from './worker-context.mjs';
 
 const TEXT = 256 * 1024, SMALL = 4096, TOTAL = 1024 * 1024, ITEMS = 128;
 const ID = /^[a-z0-9][a-z0-9-]{0,63}$/, FID = /^[a-f0-9]{16}$/;
@@ -20,7 +23,14 @@ const KINDS = ['conclusion', 'example', 'counterexample', 'proof_attempt', 'plan
 const VERIFIED_DEFAULTS = new Set(KINDS.slice(0, 4));
 const plain = (v) => v !== null && typeof v === 'object' && !isProxy(v) && !Array.isArray(v) && [null, Object.prototype].includes(Object.getPrototypeOf(v));
 const error = (code) => Object.assign(new Error(code), { code });
-function check(ok, code = 'RESEARCH_TOOL_INVALID_INPUT') { if (!ok) throw error(code); }
+const validationHints = new WeakMap();
+function failInput(hint) { const err = error('RESEARCH_TOOL_INVALID_INPUT'); if (hint) validationHints.set(err, hint); throw err; }
+function check(ok, code = 'RESEARCH_TOOL_INVALID_INPUT', hint = null) {
+  if (!ok) {
+    if (code === 'RESEARCH_TOOL_INVALID_INPUT' && hint) failInput(hint);
+    throw error(code);
+  }
+}
 const digest = (bytes) => createHash('sha256').update(bytes).digest('hex');
 const safeCode = (cause) => typeof cause?.code === 'string' && /^[A-Za-z][A-Za-z0-9_-]{0,63}$/.test(cause.code) ? cause.code : 'RESEARCH_TOOL_FAILED';
 const STAGE_FILE_CAPABILITY = 'app/session.stage-file';
@@ -34,16 +44,16 @@ function isStageFileDenial(cause) {
   const named = /(?:^|[^A-Za-z0-9_./-])app\/session\.stage-file(?:$|[^A-Za-z0-9_./-])/.test(message);
   return named && (permission || /denied|unauthori[sz]ed|not (?:allowed|authori[sz]ed|granted|enabled)|requires?|required|missing|未授权|未获|未开启|未允许|拒绝|需要|缺少/i.test(message));
 }
-function string(value, max = TEXT, nonempty = false) {
-  check(typeof value === 'string' && value.isWellFormed() && !value.includes('\0') && Buffer.byteLength(value) <= max && (!nonempty || value.trim().length > 0));
+function string(value, max = TEXT, nonempty = false, hint = null) {
+  check(typeof value === 'string' && value.isWellFormed() && !value.includes('\0') && Buffer.byteLength(value) <= max && (!nonempty || value.trim().length > 0), 'RESEARCH_TOOL_INVALID_INPUT', hint);
 }
-function fields(value, names, required = names) {
-  check(plain(value) && Object.keys(value).every((name) => names.includes(name)) && required.every((name) => Object.hasOwn(value, name)));
+function fields(value, names, required = names, hint = null) {
+  check(plain(value) && Object.keys(value).every((name) => names.includes(name)) && required.every((name) => Object.hasOwn(value, name)), 'RESEARCH_TOOL_INVALID_INPUT', hint);
 }
-function integer(value, min, max) { check(Number.isInteger(value) && value >= min && value <= max); }
-function fid(value) { check(typeof value === 'string' && FID.test(value)); }
+function integer(value, min, max, hint = null) { check(Number.isInteger(value) && value >= min && value <= max, 'RESEARCH_TOOL_INVALID_INPUT', hint); }
+function fid(value, hint = null) { check(typeof value === 'string' && FID.test(value), 'RESEARCH_TOOL_INVALID_INPUT', hint); }
 function id(value) { check(typeof value === 'string' && ID.test(value)); }
-function predecessors(value) { check(Array.isArray(value) && value.length <= ITEMS && new Set(value).size === value.length); value.forEach(fid); }
+function predecessors(value, hint = null) { check(Array.isArray(value) && value.length <= ITEMS && new Set(value).size === value.length, 'RESEARCH_TOOL_INVALID_INPUT', hint); value.forEach(item => fid(item, hint)); }
 // Inspect descriptors before reading values: never execute getters/toJSON, drop
 // undefined, collapse sparse arrays, or coerce non-JSON inputs into JSON.
 function jsonValue(value, { maxText = TEXT, maxTotal = TOTAL, maxItems = ITEMS, maxDepth = 6 } = {}) {
@@ -85,13 +95,17 @@ function invocation(value) {
   // authority or a replacement context; the service still authorizes every call.
   return { input: jsonValue(Object.fromEntries(entries)), context };
 }
-function glossary(value) {
+function glossary(value, fieldName = 'glossary') {
   if (value === null) return;
-  check(plain(value));
+  const objHint = `Invalid ${fieldName}: must be null or a plain JSON object mapping symbol keys to single-line definitions.`;
+  const keyHint = `Invalid ${fieldName} key: keys must be 1..128 chars matching /^[A-Za-z0-9_\\\\{}^().+-]+$/ (no spaces, commas, colons, $, or non-ASCII symbols).`;
+  const valHint = `Invalid ${fieldName} value: must be a trimmed single-line string (<=4096 bytes) not containing ": " or " #", and not starting with YAML indicator characters (-?:,[]{}#&*!|>'"%@\` ). Rephrase definitions without ": " (for example, write "map from X to Y" instead of "f: X -> Y").`;
+  check(plain(value), 'RESEARCH_TOOL_INVALID_INPUT', objHint);
   for (const [key, val] of Object.entries(value)) {
-    string(key, 128, true); string(val, SMALL, true);
-    check(/^[A-Za-z0-9_\\{}^().+\-]+$/.test(key) && !/[\x00-\x1f\x7f\x85\u2028\u2029]/.test(val)
-      && val === val.trim() && !/^[-?:,\[\]{}#&*!|>'"%@`]/.test(val) && !val.includes(': ') && !val.includes(' #'));
+    string(key, 128, true, keyHint); string(val, SMALL, true, valHint);
+    check(/^[A-Za-z0-9_\\{}^().+\-]+$/.test(key), 'RESEARCH_TOOL_INVALID_INPUT', keyHint);
+    check(!/[\x00-\x1f\x7f\x85\u2028\u2029]/.test(val)
+      && val === val.trim() && !/^[-?:,\[\]{}#&*!|>'"%@`]/.test(val) && !val.includes(': ') && !val.includes(' #'), 'RESEARCH_TOOL_INVALID_INPUT', valHint);
   }
 }
 const optional = (input, key, validate) => { if (Object.hasOwn(input, key)) validate(input[key]); };
@@ -139,8 +153,8 @@ function validate(name, input, projects = false) {
     if (input.action === 'complete') { check(Array.isArray(input.factIds) && input.factIds.length > 0 && input.factIds.length <= 64 && new Set(input.factIds).size === input.factIds.length); input.factIds.forEach(fid); }
   } else if (name === 'math_project') {
     check(projects, 'PROJECT_SERVICE_REQUIRED');
-    const actions = { operator_read: [], operator_save: ['answers'], create: ['problem', 'operatorProfile', 'workerPolicy', 'workers'], list: [], status: ['projectId'], ipc_usage: ['projectId'], start: ['projectId', 'workerId', 'timeoutSeconds', 'model', 'thinkingLevel'],
-      worker_models: ['projectId', 'offset', 'limit'], doctor: ['projectId'], recheck: ['projectId', 'workerId', 'runId'], stop: ['projectId', 'workerId', 'force'], result: ['projectId', 'factId', 'cursor', 'limit'], graph: ['projectId'], dashboard_snapshot: ['projectId'], dashboard_overview: ['projectId'], dashboard_follow: ['projectId'], dashboard_unfollow: ['projectId'], verification_reads: ['projectId', 'runId', 'submissionId'],
+    const actions = { operator_read: [], operator_save: ['answers'], create: ['problem', 'operatorProfile', 'workerPolicy', 'workers'], list: [], status: ['projectId'], ipc_usage: ['projectId'], set_max_rounds: ['projectId', 'maxRounds'], start: ['projectId', 'workerId', 'timeoutSeconds', 'model', 'thinkingLevel'],
+      worker_models: ['projectId', 'offset', 'limit'], doctor: ['projectId'], resume_setup: ['projectId'], recheck: ['projectId', 'workerId', 'runId'], reconcile_runs: ['projectId', 'runIds', 'mode'], stop: ['projectId', 'workerId', 'force'], result: ['projectId', 'factId', 'cursor', 'limit'], graph: ['projectId'], dashboard_snapshot: ['projectId'], dashboard_overview: ['projectId'], dashboard_follow: ['projectId'], dashboard_unfollow: ['projectId'], verification_reads: ['projectId', 'runId', 'submissionId'],
       finalize: ['projectId', 'paperId', 'factIds'], summary: ['projectId', 'language'], summary_status: ['projectId', 'reportId'], summary_result: ['projectId', 'reportId'], summary_stop: ['projectId', 'reportId'],
       paper_stitch: ['projectId', 'planReportId', 'finalSectionReportId'],
       paper_section: ['projectId', 'planReportId', 'previousSectionReportId'], paper_section_status: ['projectId', 'reportId'], paper_section_result: ['projectId', 'reportId'], paper_section_stop: ['projectId', 'reportId'],
@@ -157,7 +171,9 @@ function validate(name, input, projects = false) {
     check(typeof input.action === 'string' && Object.hasOwn(actions, input.action));
     const required = input.action === 'create' ? ['action', 'problem'] : ['list', 'operator_read'].includes(input.action) ? ['action']
       : input.action === 'operator_save' ? ['action', 'answers']
+      : input.action === 'set_max_rounds' ? ['action', 'projectId', 'maxRounds']
       : input.action === 'recheck' ? ['action', 'projectId', 'workerId', 'runId']
+      : input.action === 'reconcile_runs' ? ['action', 'projectId', 'mode']
       : input.action === 'verification_reads' ? ['action', 'projectId', 'runId', 'submissionId']
       : input.action === 'paper_stitch' ? ['action', 'projectId', 'planReportId', 'finalSectionReportId']
       : input.action === 'paper_section' ? ['action', 'projectId', 'planReportId']
@@ -166,6 +182,7 @@ function validate(name, input, projects = false) {
       : ['paper', 'paper_plan'].includes(input.action) ? ['action', 'projectId', 'brief']
       : ['paper_section_status', 'paper_section_result', 'paper_section_stop', 'paper_plan_status', 'paper_plan_result', 'paper_plan_stop', 'paper_revision_status', 'paper_revision_result', 'paper_revision_stop', 'summary_status', 'summary_result', 'summary_stop', 'paper_status', 'paper_result', 'paper_stop', 'paper_audit_status', 'paper_audit_result', 'paper_audit_stop', 'paper_verify', 'paper_verify_status', 'paper_verify_result', 'paper_verify_stop'].includes(input.action) ? ['action', 'projectId', 'reportId'] : ['action', 'projectId'];
     fields(input, ['action', ...actions[input.action]], required);
+    if (input.action === 'resume_setup') check(typeof input.projectId === 'string' && /^project-[a-z0-9][a-z0-9-]{0,59}$/.test(input.projectId));
     if (input.action === 'paper_plan' || ['paper_plan_status', 'paper_plan_result', 'paper_plan_stop'].includes(input.action))
       snapshotPaperPlanRequest(input, { tool: true, read: input.action !== 'paper_plan', code: 'RESEARCH_TOOL_INVALID_INPUT' });
     if (['paper_section', 'paper_section_status', 'paper_section_result', 'paper_section_stop'].includes(input.action))
@@ -196,9 +213,17 @@ function validate(name, input, projects = false) {
       check(Object.keys(input.answers).length > 0);
     } else if (input.action === 'create') {
       string(input.problem, 128 * 1024, true); optional(input, 'operatorProfile', (v) => string(v, 128 * 1024, true));
-      optional(input, 'workerPolicy', normalizeResearchWorkerPolicy); optional(input, 'workers', (v) => integer(v, 1, 4));
+      optional(input, 'workerPolicy', normalizeResearchWorkerPolicy); optional(input, 'workers', v => check(isProjectWorkerCount(v)));
     } else {
-      optional(input, 'projectId', id); optional(input, 'workerId', id); optional(input, 'factId', fid);
+      optional(input, 'projectId', id); optional(input, 'workerId', v => check(isProjectWorkerId(v))); optional(input, 'factId', fid);
+      if (input.action === 'set_max_rounds') integer(input.maxRounds, 0, Number.MAX_SAFE_INTEGER);
+      if (input.action === 'reconcile_runs') {
+        check(input.mode === 'inspect' || input.mode === 'apply');
+        optional(input, 'runIds', v => {
+          check(Array.isArray(v) && v.length > 0 && v.length <= 64 && new Set(v).size === v.length);
+          Array.from(v).forEach(item => check(typeof item === 'string' && /^run-[a-z0-9][a-z0-9-]{0,59}$/.test(item)));
+        });
+      }
       if (input.action === 'start') normalizeWorkerDispatch(Object.fromEntries(['model', 'thinkingLevel'].filter(key => Object.hasOwn(input, key)).map(key => [key, input[key]])));
       if (input.action === 'worker_models') {
         optional(input, 'offset', v => integer(v, 0, Number.MAX_SAFE_INTEGER));
@@ -215,37 +240,61 @@ function validate(name, input, projects = false) {
       optional(input, 'language', v => check(typeof v === 'string' && LANGUAGE_NAME.test(v)));
     }
   } else if (name === 'gm_add') {
-    fields(input, ['kind', 'claim', 'evidence', 'verifiable', 'glossary', 'links'], ['kind', 'claim']);
-    check(KINDS.includes(input.kind)); string(input.claim, TEXT, true);
-    optional(input, 'evidence', (v) => string(v)); optional(input, 'verifiable', nullable((v) => check(typeof v === 'boolean')));
-    optional(input, 'glossary', glossary); optional(input, 'links', nullable((v) => check(plain(v))));
-    if (input.verifiable ?? VERIFIED_DEFAULTS.has(input.kind)) string(input.evidence, TEXT, true);
+    fields(input, ['kind', 'claim', 'evidence', 'verifiable', 'glossary', 'links'], ['kind', 'claim'],
+      'Invalid gm_add input: allowed fields are kind (required), claim (required), evidence (string, omit instead of null), verifiable (boolean or null), glossary (object or null), links (object or null).');
+    check(KINDS.includes(input.kind), 'RESEARCH_TOOL_INVALID_INPUT',
+      `Invalid gm_add input: kind must be one of ${KINDS.join(', ')}.`);
+    string(input.claim, TEXT, true, 'Invalid gm_add input: claim must be a non-empty string.');
+    optional(input, 'evidence', (v) => string(v, TEXT, false, 'Invalid gm_add input: evidence must be a string (omit it instead of passing null).'));
+    optional(input, 'verifiable', nullable((v) => check(typeof v === 'boolean', 'RESEARCH_TOOL_INVALID_INPUT', 'Invalid gm_add input: verifiable must be a boolean or null.')));
+    optional(input, 'glossary', (v) => glossary(v, 'glossary'));
+    optional(input, 'links', nullable((v) => check(plain(v), 'RESEARCH_TOOL_INVALID_INPUT', 'Invalid gm_add input: links must be null or a plain JSON object.')));
+    if (input.verifiable ?? VERIFIED_DEFAULTS.has(input.kind)) {
+      string(input.evidence, TEXT, true,
+        'Invalid gm_add input: verifiable kinds (conclusion, example, counterexample, proof_attempt, or verifiable:true) require non-empty string evidence; pass verifiable:false only for non-verifiable judgments.');
+    }
+  } else if (name === WORKER_CONTEXT_TOOL) {
+    check(validWorkerContextInput(input), 'RESEARCH_TOOL_INVALID_INPUT',
+      'Invalid math_worker_context input: use {section:"assignment"}, {section:"guidance"}, or {section:"glossary", symbol:"..."} (omit symbol unless section is "glossary").');
   } else if (name === 'gm_search' || name === 'fact_search') {
     const limit = name === 'gm_search' ? 'limit_per_kind' : 'limit';
-    fields(input, name === 'gm_search' ? ['query', limit, 'kinds'] : ['query', limit], ['query']);
-    string(input.query, SMALL); optional(input, limit, (v) => integer(v, 1, ITEMS));
-    optional(input, 'kinds', nullable((v) => check(Array.isArray(v) && v.every((kind) => KINDS.includes(kind)))));
+    const searchHint = name === 'gm_search'
+      ? 'Invalid gm_search input: allowed fields are query (required string <=4096 bytes), kinds (optional array of valid kinds or null), limit_per_kind (optional integer 1..128, not null).'
+      : 'Invalid fact_search input: allowed fields are query (required string <=4096 bytes), limit (optional integer 1..128, not null).';
+    fields(input, name === 'gm_search' ? ['query', limit, 'kinds'] : ['query', limit], ['query'], searchHint);
+    string(input.query, SMALL, false, searchHint);
+    optional(input, limit, (v) => integer(v, 1, ITEMS, searchHint));
+    optional(input, 'kinds', nullable((v) => check(Array.isArray(v) && v.every((kind) => KINDS.includes(kind)), 'RESEARCH_TOOL_INVALID_INPUT', searchHint)));
   } else if (name === 'fact_submit') {
-    fields(input, ['statement', 'proof', 'predecessors', 'glossary_introduces', 'intuition', 'source_id', 'external_refs'], ['statement', 'proof']);
-    string(input.statement, TEXT, true); string(input.proof, TEXT, true);
-    optional(input, 'predecessors', nullable(predecessors)); optional(input, 'glossary_introduces', glossary);
-    optional(input, 'intuition', (v) => string(v)); optional(input, 'source_id', nullable((v) => string(v, SMALL)));
-    optional(input, 'external_refs', nullable((v) => check(Array.isArray(v) && v.every(plain))));
+    fields(input, ['statement', 'proof', 'predecessors', 'glossary_introduces', 'intuition', 'source_id', 'external_refs'], ['statement', 'proof'],
+      'Invalid fact_submit input: allowed fields are statement (required), proof (required), predecessors (array of unique 16-hex IDs or null), glossary_introduces (object or null), intuition (string, omit instead of null), source_id (string or null), external_refs (array of plain objects or null).');
+    string(input.statement, TEXT, true, 'Invalid fact_submit input: statement must be a non-empty string.');
+    string(input.proof, TEXT, true, 'Invalid fact_submit input: proof must be a non-empty string.');
+    optional(input, 'predecessors', nullable((v) => predecessors(v, 'Invalid fact_submit input: predecessors must be null or an array of unique 16-character lowercase hex fact IDs.')));
+    optional(input, 'glossary_introduces', (v) => glossary(v, 'glossary_introduces'));
+    optional(input, 'intuition', (v) => string(v, TEXT, false, 'Invalid fact_submit input: intuition must be a string (omit it instead of passing null).'));
+    optional(input, 'source_id', nullable((v) => string(v, SMALL, false, 'Invalid fact_submit input: source_id must be null or a string (<=4096 bytes) referencing a global-memory finding ID.')));
+    optional(input, 'external_refs', nullable((v) => check(Array.isArray(v) && v.every(plain), 'RESEARCH_TOOL_INVALID_INPUT', 'Invalid fact_submit input: external_refs must be null or an array of plain JSON objects (not bare strings).')));
+  } else if (name === 'fact_get') {
+    const getHint = 'Invalid fact_get input: provide only {fact_id} as a 16-character lowercase hex fact ID.';
+    fields(input, ['fact_id'], ['fact_id'], getHint); fid(input.fact_id, getHint);
   } else if (name === 'fact_revoke') {
     fields(input, ['fact_id', 'reason']); fid(input.fact_id); string(input.reason, SMALL, true);
   } else if (name === 'search_arxiv_theorems') {
-    fields(input, ['query', 'num_results'], ['query']); string(input.query, 16384, true); optional(input, 'num_results', (v) => integer(v, 1, 100));
+    const arxivHint = 'Invalid search_arxiv_theorems input: allowed fields are query (required non-empty string <=16384 bytes) and optional num_results (integer 1..100, not null).';
+    fields(input, ['query', 'num_results'], ['query'], arxivHint); string(input.query, 16384, true, arxivHint); optional(input, 'num_results', (v) => integer(v, 1, 100, arxivHint));
   } else if (name === 'math_assign') {
     fields(input, projects ? ['task', 'workerId', 'model', 'thinkingLevel', 'displayTitle'] : ['task'], ['task']); string(input.task, 128 * 1024, true);
     if (projects) {
-      optional(input, 'workerId', id);
+      optional(input, 'workerId', v => check(isProjectWorkerId(v)));
       optional(input, 'displayTitle', value => check(typeof value === 'string'));
       normalizeWorkerDispatch(Object.fromEntries(['model', 'thinkingLevel'].filter(key => Object.hasOwn(input, key)).map(key => [key, input[key]])));
     }
   } else if (name === 'math_local_memory') {
-    check(input.action === 'read' || input.action === 'append');
-    fields(input, input.action === 'read' ? ['action'] : ['action', 'text']);
-    if (input.action === 'append') string(input.text, TEXT, true);
+    const memHint = 'Invalid math_local_memory input: use {action:"read"} with no text field, or {action:"append", text:"..."} with non-empty string text.';
+    check(input.action === 'read' || input.action === 'append', 'RESEARCH_TOOL_INVALID_INPUT', memHint);
+    fields(input, input.action === 'read' ? ['action'] : ['action', 'text'], undefined, memHint);
+    if (input.action === 'append') string(input.text, TEXT, true, memHint);
   } else if (name === 'math_verification_report') {
     fields(input, ['verification_report', 'verdict', 'repair_hints']);
     const report = input.verification_report; fields(report, ['summary', 'critical_errors', 'gaps']);
@@ -268,7 +317,10 @@ const int = (minimum, maximum) => ({ type: 'integer', minimum, maximum });
 const fidSchema = { type: 'string', pattern: FID.source };
 const idSchema = { type: 'string', pattern: ID.source };
 const dictionary = { type: 'object', maxProperties: ITEMS, additionalProperties: true, description: 'Preserve the JSON dictionary verbatim; execution checks UTF-8, item count, depth and total size.' };
-const glossarySchema = nil({ type: 'object', maxProperties: ITEMS, propertyNames: { type: 'string', maxLength: 128 }, additionalProperties: str(SMALL, true) });
+const glossarySchema = {
+  ...nil({ type: 'object', maxProperties: ITEMS, propertyNames: { type: 'string', maxLength: 128, pattern: '^[A-Za-z0-9_\\\\{}^().+-]+$' }, additionalProperties: str(SMALL, true) }),
+  description: 'Optional symbol-to-definition map (or null). Keys match ^[A-Za-z0-9_\\\\{}^().+-]+$ (no spaces, commas, colons, or $). Values must be trimmed single-line strings without ": " or " #" and not starting with YAML punctuation (-?:,[]{}#&*!|>\'"%@`); write "map from X to Y" instead of "f: X -> Y".',
+};
 const runProperties = { action: { const: 'run' }, problem: str(128 * 1024, true), operatorProfile: str(128 * 1024, true), workerTask: str(128 * 1024, true), timeoutSeconds: int(60, 900) };
 const pagingProperties = { cursor: { type: 'string', minLength: 1, maxLength: 1024, pattern: '^[A-Za-z0-9_-]+$', description: 'Opaque continuation from the same project/asOf observation; not an authority token.' }, limit: int(1, 64) };
 const resultVariants = key => [obj({ action: { const: 'result' }, [key]: idSchema, ...pagingProperties }, ['action', key]),
@@ -276,14 +328,18 @@ const resultVariants = key => [obj({ action: { const: 'result' }, [key]: idSchem
 const controlVariants = [obj(runProperties, ['action', 'problem']), ...['status', 'stop', 'setup_status'].map((action) => obj({ action: { const: action }, runId: idSchema }, ['action', 'runId'])), ...resultVariants('runId')];
 controlVariants.push(obj({ action: { const: 'set_tool_mode' }, runId: idSchema, role: { type: 'string', enum: ['main', 'worker', 'verifier'] }, toolMode: { type: 'string', enum: ['minimal', 'light', 'standard', 'full'] } }));
 const reportIssue = obj({ location: str(SMALL, true), issue: str(TEXT, true) });
+const contextSymbol = { ...str(WORKER_CONTEXT_SYMBOL_LIMIT, true), pattern: WORKER_CONTEXT_SYMBOL_PATTERN };
 const schemas = {
   math_research: { ...obj({ ...runProperties, action: { type: 'string', enum: ['run', 'status', 'result', 'stop', 'setup_status', 'set_tool_mode'] }, runId: idSchema, factId: fidSchema, ...pagingProperties, role: { type: 'string', enum: ['main', 'worker', 'verifier'] }, toolMode: { type: 'string', enum: ['minimal', 'light', 'standard', 'full'] } }, ['action']), oneOf: controlVariants },
-  gm_add: obj({ kind: { type: 'string', enum: KINDS }, claim: str(TEXT, true), evidence: str(), verifiable: { type: ['boolean', 'null'] }, glossary: glossarySchema, links: nil(dictionary) }, ['kind', 'claim']),
+  gm_add: obj({ kind: { type: 'string', enum: KINDS }, claim: str(TEXT, true), evidence: { ...str(), description: 'Proof or construction text (string only, omit instead of null). Required non-empty for conclusion, example, counterexample, proof_attempt, or verifiable:true.' }, verifiable: { type: ['boolean', 'null'] }, glossary: glossarySchema, links: nil(dictionary) }, ['kind', 'claim']),
+  [WORKER_CONTEXT_TOOL]: { ...obj({ section: { type: 'string', enum: WORKER_CONTEXT_SECTIONS }, symbol: contextSymbol }, ['section']),
+    oneOf: WORKER_CONTEXT_SECTIONS.map(section => obj({ section: { const: section }, ...(section === 'glossary' ? { symbol: contextSymbol } : {}) })) },
   gm_search: obj({ query: str(SMALL), kinds: nil(list({ type: 'string', enum: KINDS })), limit_per_kind: int(1, ITEMS) }, ['query']),
-  fact_submit: obj({ statement: str(TEXT, true), proof: { ...str(TEXT, true), description: 'Complete proof text. Include every external citation needed by the verifier with precise theorem, hypotheses and source locator; candidate metadata is intentionally not sent to the verifier.' }, predecessors: nil({ ...list(fidSchema), uniqueItems: true }), glossary_introduces: glossarySchema, intuition: str(),
+  fact_submit: obj({ statement: str(TEXT, true), proof: { ...str(TEXT, true), description: 'Complete proof text. Include every external citation needed by the verifier with precise theorem, hypotheses and source locator; candidate metadata is intentionally not sent to the verifier.' }, predecessors: nil({ ...list(fidSchema), uniqueItems: true }), glossary_introduces: glossarySchema, intuition: { ...str(), description: 'Optional informal intuition string (omit instead of null).' },
     source_id: { ...nil(str(SMALL)), description: 'Optional GLOBAL MEMORY finding ID being promoted, not an arXiv ID.' },
     external_refs: { ...nil(list(dictionary)), description: 'Mutable bibliography metadata, excluded from fact-ID hashing. Illustrative entry only: {"key":"HL26","authors":["Han","Liu"],"title":"...","arxiv":"2603.03817","year":2026,"cited_for":"Theorem 1.2"}. Ground actual entries in sources; this example is not evidence. Also place verifier-needed citations in proof text; metadata is not supplied to the verifier.' } }, ['statement', 'proof']),
   fact_search: obj({ query: str(SMALL), limit: int(1, ITEMS) }, ['query']),
+  fact_get: obj({ fact_id: { ...fidSchema, minLength: 16, maxLength: 16 } }),
   fact_revoke: obj({ fact_id: fidSchema, reason: str(SMALL, true) }),
   search_arxiv_theorems: obj({ query: str(16384, true), num_results: int(1, 100) }, ['query']),
   math_assign: obj({ task: str(128 * 1024, true) }),
@@ -294,7 +350,8 @@ const workerPolicySchema = { ...obj({ maxRounds: int(0, Number.MAX_SAFE_INTEGER)
   roundDelaySeconds: { type: 'number', minimum: 0, maximum: MAX_TIMER_SECONDS }, maxConsecutiveFailures: int(0, Number.MAX_SAFE_INTEGER) }, []),
   description: 'Danus research rounds. Omitted or empty uses Danus defaults 0/14400/5/5; maxRounds=0 is unlimited. Round timeout is not a total-run cap.' };
 const dispatchProperties = { model: obj({ provider: str(256, true), id: str(256, true) }), thinkingLevel: str(128, true) };
-const workersSchema = { ...int(1, 4), description: 'Number of logical workers fixed at create: worker-1..worker-N. Default 1.' };
+const workersSchema = { ...int(MIN_PROJECT_WORKERS, MAX_PROJECT_WORKERS), description: `Number of logical workers fixed at create: worker-1..worker-N. Default ${DEFAULT_PROJECT_WORKERS}.` };
+const workerIdSchema = { type: 'string', enum: PROJECT_WORKER_IDS };
 const LANGUAGE_NAME = /^[A-Za-z][A-Za-z -]{0,63}$/;
 const languageSchema = { type: 'string', minLength: 1, maxLength: 64, pattern: LANGUAGE_NAME.source, description: 'Report narrative language name, default English.' };
 const paperBriefSchema = { ...str(32 * 1024, true), description: 'Required writing brief; nonblank, well-formed Unicode, no NUL, at most 32 KiB UTF-8.' };
@@ -332,8 +389,11 @@ const projectVariants = [
   obj({ action: { const: 'dashboard_overview' }, projectId: idSchema }),
   ...['dashboard_follow', 'dashboard_unfollow'].map(action => obj({ action: { const: action }, projectId: idSchema })),
   obj({ action: { const: 'doctor' }, projectId: idSchema }),
+  obj({ action: { const: 'resume_setup' }, projectId: { ...idSchema, pattern: '^project-[a-z0-9][a-z0-9-]{0,59}$' } }),
   obj({ action: { const: 'ipc_usage' }, projectId: idSchema }),
-  obj({ action: { const: 'recheck' }, projectId: idSchema, workerId: idSchema, runId: idSchema }),
+  obj({ action: { const: 'set_max_rounds' }, projectId: idSchema, maxRounds: int(0, Number.MAX_SAFE_INTEGER) }),
+  obj({ action: { const: 'recheck' }, projectId: idSchema, workerId: workerIdSchema, runId: idSchema }),
+  obj({ action: { const: 'reconcile_runs' }, projectId: idSchema, runIds: { type: 'array', minItems: 1, maxItems: 64, uniqueItems: true, items: { ...idSchema, pattern: '^run-[a-z0-9][a-z0-9-]{0,59}$' } }, mode: { type: 'string', enum: ['inspect', 'apply'] } }, ['action', 'projectId', 'mode']),
   obj({ action: { const: 'worker_models' }, projectId: idSchema, offset: int(0, Number.MAX_SAFE_INTEGER), limit: int(1, 64) }, ['action', 'projectId']),
   obj({ action: { const: 'verification_reads' }, projectId: idSchema, runId: idSchema, submissionId: idSchema }),
   obj({ action: { const: 'finalize' }, projectId: idSchema, paperId: idSchema, factIds: { type: 'array', minItems: 1, maxItems: 64, uniqueItems: true, items: fidSchema } }, ['action', 'projectId']),
@@ -377,13 +437,13 @@ const projectVariants = [
     ['action', 'projectId', 'host', 'chapters']),
   ...resultVariants('projectId'),
   ...['status', 'start', 'stop'].map((action) => obj({ action: { const: action }, projectId: idSchema,
-    ...(['start', 'stop'].includes(action) ? { workerId: idSchema } : {}), ...(action === 'start' ? { timeoutSeconds: int(60, 900), ...dispatchProperties } : {}),
+    ...(['start', 'stop'].includes(action) ? { workerId: workerIdSchema } : {}), ...(action === 'start' ? { timeoutSeconds: int(60, 900), ...dispatchProperties } : {}),
     ...(action === 'stop' ? { force: { type: 'boolean' } } : {}) }, ['action', 'projectId'])),
 ];
-const projectSchema = { ...obj({ action: { type: 'string', enum: ['operator_read', 'operator_save', 'ipc_usage', 'paper_stitch', 'paper_section', 'paper_section_status', 'paper_section_result', 'paper_section_stop', 'paper_plan', 'paper_plan_status', 'paper_plan_result', 'paper_plan_stop', 'paper_revise', 'paper_revision_status', 'paper_revision_result', 'paper_revision_stop', 'create', 'list', 'status', 'start', 'stop', 'result', 'graph', 'dashboard_snapshot', 'dashboard_overview', 'dashboard_follow', 'dashboard_unfollow', 'worker_models', 'doctor', 'recheck', 'verification_reads', 'finalize', 'summary', 'summary_status', 'summary_result', 'summary_stop', 'paper_subgraph', 'paper', 'paper_status', 'paper_result', 'paper_stop', 'paper_audit', 'paper_audit_status', 'paper_audit_result', 'paper_audit_stop', 'paper_verify', 'paper_verify_status', 'paper_verify_result', 'paper_verify_stop', ...paperMathActions, 'paper_compile', 'paper_deliver', 'paper_chapter_tree_stitch'] },
-  answers: operatorAnswersSchema, problem: str(128 * 1024, true), operatorProfile: str(128 * 1024, true), workerPolicy: workerPolicySchema, workers: workersSchema, ...dispatchProperties, projectId: idSchema, workerId: idSchema, runId: idSchema, submissionId: idSchema, timeoutSeconds: int(60, 900), force: { type: 'boolean' }, factId: fidSchema, ...pagingProperties, offset: int(0, Number.MAX_SAFE_INTEGER),
+const projectSchema = { ...obj({ action: { type: 'string', enum: ['operator_read', 'operator_save', 'ipc_usage', 'set_max_rounds', 'paper_stitch', 'paper_section', 'paper_section_status', 'paper_section_result', 'paper_section_stop', 'paper_plan', 'paper_plan_status', 'paper_plan_result', 'paper_plan_stop', 'paper_revise', 'paper_revision_status', 'paper_revision_result', 'paper_revision_stop', 'create', 'resume_setup', 'list', 'status', 'start', 'stop', 'result', 'graph', 'dashboard_snapshot', 'dashboard_overview', 'dashboard_follow', 'dashboard_unfollow', 'worker_models', 'doctor', 'recheck', 'reconcile_runs', 'verification_reads', 'finalize', 'summary', 'summary_status', 'summary_result', 'summary_stop', 'paper_subgraph', 'paper', 'paper_status', 'paper_result', 'paper_stop', 'paper_audit', 'paper_audit_status', 'paper_audit_result', 'paper_audit_stop', 'paper_verify', 'paper_verify_status', 'paper_verify_result', 'paper_verify_stop', ...paperMathActions, 'paper_compile', 'paper_deliver', 'paper_chapter_tree_stitch'] },
+  answers: operatorAnswersSchema, problem: str(128 * 1024, true), operatorProfile: str(128 * 1024, true), workerPolicy: workerPolicySchema, maxRounds: int(0, Number.MAX_SAFE_INTEGER), workers: workersSchema, ...dispatchProperties, projectId: idSchema, workerId: workerIdSchema, runId: idSchema, runIds: { type: 'array', minItems: 1, maxItems: 64, uniqueItems: true, items: { ...idSchema, pattern: '^run-[a-z0-9][a-z0-9-]{0,59}$' } }, submissionId: idSchema, timeoutSeconds: int(60, 900), force: { type: 'boolean' }, factId: fidSchema, ...pagingProperties, offset: int(0, Number.MAX_SAFE_INTEGER),
   paperId: idSchema, factIds: { type: 'array', minItems: 0, maxItems: 64, uniqueItems: true, items: fidSchema }, language: languageSchema, reportId: idSchema, planReportId: paperReportIdSchema, previousSectionReportId: paperReportIdSchema, finalSectionReportId: paperReportIdSchema, brief: paperBriefSchema, instructions: paperInstructionsSchema,
-  mode: { type: 'string', enum: ['citation', 'operator-notes', 'gap-fill', 'compile-fix'] }, notes: paperBriefSchema,
+  mode: { type: 'string', enum: ['citation', 'operator-notes', 'gap-fill', 'compile-fix', 'inspect', 'apply'] }, notes: paperBriefSchema,
   missingBacking: missingBackingSchema, compileLog: paperBriefSchema, mathReviewReportId: paperReportIdSchema, compileReportId: paperReportIdSchema,
   override: deliveryOverrideSchema, allowUncompiledTex: { type: 'boolean' },
   host: chapterHostSchema, chapters: { type: 'array', minItems: 1, maxItems: 32, items: chapterItemSchema },
@@ -416,28 +476,53 @@ const descriptions = {
   math_goal_main: 'Control an already authorized Goal from its bound project main. Use status, acknowledge, wait, continue_work, pause, stop, or complete with the current projectId and exact goalId/generation. Acknowledge only substantive reviews performed; wait requires all pending reviews to be acknowledged. Pause stops automatic main inputs while workers continue. Stop and complete request project workers to stop; stop.force requests immediate termination. Complete records the main decision after checking the supplied canonical facts exist; it does not assess target coverage or perform the creator’s finalize action.',
   math_goal: 'Manage the project main Goal. Starting long-term research requires prior explicit operator authorization and authorized:true; only the creator may start or resume. Only start accepts restartAuthorization:{resume:"none"|"preserve-budget"}; omission means no automatic restart. On App restart, old Goals stay parked and do not auto-resume. A creator may explicitly resume the selected historical Goal after its own binding, budget and cleanup checks. preserve-budget retains its reservation policy; restarting the App never widens this authorization. start/resume.maxAutomaticContinues sets the continuation reservation limit: omitted or 0 means unlimited; positive values count reservations, not model calls or mathematical progress. Deadline reviews do not consume reservations. Exhaustion leaves the Goal active in budget wait; reviews, continue_work and global memory do not refill it. Creator pause/resume starts a new epoch and resets reservations. Acknowledge due reviews after substantive review work with exact goalId, generation and controlAt/auditAt; wait only when no review is pending. continue_work resumes useful work in an active Goal. Pause stops automatic main inputs while existing workers continue; stop or complete also requests worker stopping, and stop.force requests immediate termination. complete checks fact existence, not target coverage, and does not perform creator-only math_project finalize.',
   math_research: 'Run bounded research with saved roles. run requires user authorization, lasts at most 900 seconds and uses at most 3 worker turns. status and result inspect without restarting; pending/finished does not establish the whole problem. result can deliver one complete proof attachment. stop requests termination. setup_status reads role setup; set_tool_mode saves a mode after the run stops and does not grant Host permissions.',
-  math_project: 'Manage projects with saved roles. dashboard_follow and dashboard_unfollow require an explicit request in the original project-creation conversation and only accept projectId. They grant or revoke permission for local Σ to keep following that project across restarts, for verified new activity or a confirmed terminal result associated with that project. App startup does not replay old research; an unfinished previous run can block that project’s next worker, without requiring other projects to recover it. If the project already ended and no terminal dashboard was archived, explicit follow may show its current saved results read-only when all research is confirmed idle and no active or trusted terminal view takes precedence. The reading basis is not an end time. Never infer consent or migrate an older project without it. These actions do not select an arbitrary dashboard target, start, stop or resume a Goal or worker, or change .hanamathboard document permissions. dashboard_snapshot is creator-only: export one complete fact-graph snapshot as a same-conversation attachment; no automatic refresh. dashboard_overview is creator-only: read one point-in-time project summary with counts, verdicts and sampling time; no finding bodies, attachment or automatic refresh. ipc_usage is a creator-only, non-atomic App-wide managed IPC capacity read, not project attribution or cleanup. paper_stitch is creator-only: select a frozen plan and completed terminal section to export main.tex as text. No new research, writer or compilation. paper_section is creator-only: one explicit next section from a clean settled paper_plan, with optional previousSectionReportId; omission starts index 0, explicit retries may branch. End-of-plan returns no_next_section without creating a report, task or writer. Results deliver only section.tex, SECTION_RESULT.json and inherited REFERENCE_LEDGER.md; raw response/provenance are archived separately. Flagged blockers may advance; leaks/empty output fail. Historical fragments do not certify current chain validity, body coverage, labels, macros, citations, mathematics, assembly or compilation. paper_section_status/result/stop accept projectId and reportId. paper_plan is creator-only: an explicit phase-1 linear section-plan preview, not a paper-source, automatic chunk-trigger claim, section writer, stitch or PDF. It needs a finalized target and nonblank brief; paperId defaults to main. Omitted/empty factIds covers the full target closure (including 10 or more headlines); explicit selection permits 0..64 unique IDs and must include every headline. It may cover the entire closure. Outside-target same-project selections retain warnings. Only coverage canonical statements and predecessors are supplied, never proofs/intuition or unselected ancestor statements; the reference ledger is the validation-union adaptation. paper_plan_status/result/stop use its reportId. Clean completed plans expose exact-once normalized coverage only, not section ordering, citation correctness, mathematics, style or compilation acceptance. Default files are PLANNER_BLOCKS.json, SECTION_PLAN.json and REFERENCE_LEDGER.md, not raw-response.txt or any TeX source. 128 input sections, 4096 UTF-8 bytes per title/label and 512 KiB prompt are explicit App resource guardrails, not claims about Host hard limits or upstream automatic trigger thresholds. The effective shared research-session finalText limit is 512 KiB; oversized finalText is rejected, not truncated. The planner parser/artifact guard is separately 2 MiB, not a usable session output allowance. Creator only: paper_subgraph reads the finalized target closure as a compact statement-only skeleton, with no proof or reference text; paperId defaults to main. It accepts no selection or brief, creates no writer/session/report/TeX, and does not change paper writing. Existing Core runtime/task/audit bookkeeping may occur; this is not a zero-write promise. Creator only: recheck requires explicit projectId, workerId and runId (no all/default worker), actively rechecks a loaded terminal worker run with a transient recovery fence and may remove schedules, abort sessions, fail tasks. It is not read-only or doctor and never starts/replays research. mutationAttempts are cumulative attempts for the shared cleanup job, not successful actions or actions initiated by a joiner; recheckPending means that job is still in flight. RECHECK_NOT_NEEDED means no current recovery fence and no reconciliation by this request, not proof of resource readiness or credit for a historical request. Bound main only: doctor reads loaded project/Goal/run/Core diagnostics without refreshing, repairing or replaying; unknown remains unknown and does not certify recovery readiness. worker_models reads the current model directory with offset (default 0) and limit (default 32, maximum 64), supported thinking levels and persistent permission status. Optional model/thinkingLevel on math_assign replace pending choices; start overrides supplied fields and inherits others. Omission uses saved-role/model defaults without changing presets. create requires operator authorization and the original problem; workerPolicy overrides Danus round defaults; workers fixes worker-1..worker-N. multi-worker start requires workerId; stop without it stops all. Runs have no total timeout unless timeoutSeconds is set; stop waits for a round boundary unless force is true. result returns preview pages: continue with nextCursor from the same asOf and never mix observations; factId returns a complete fact. graph: offline previews of the verified index and predecessor edges, max 2048 facts/32768 edges; drift or size refusal exports nothing. finalize is creator-only and selects paper facts. summary is creator-only; summary_status, summary_result, and summary_stop use its reportId. For a clean progress report, summary_result stages the original Markdown and, when it can be rendered offline, an HTML attachment with typeset formulas. The top-level fileId is the Markdown. For PDF, in the creator conversation, use the staged html.resource.fileId to materialize that HTML attachment, then call the Host office_html-to-pdf tool with its htmlPath and allowJavaScript:false. If HTML was not staged, report html.reason and keep the Markdown; do not print a different source. Deliver the files rather than pasting raw $...$ or LaTeX into the chat. A report refuses revoked or changed captured facts and excludes later facts; metadata records snapshot timing and advancement. paper is creator-only: needs a finalized target (paperId defaults to main) and brief. Optional factIds selects 0..64 unique canonical fact IDs; omitted/empty uses the legacy target closure only when it has fewer than 10 facts. At 10 or more, explicit selection must omit at least one closure fact, even for a superset, and every finalized headline must be selected. Selected full text only is supplied, not unselected internal statements/proofs; citation support comes from the bounded validation union ledger. Outside-target selections persist a warning. Canonical creator preflight occurs before a paper report/task/schedule/writer; Core bookkeeping may occur. Captured material is checked again at queue, model start and publication. Immutable sources; citations, mathematics and compilation remain unverified; no PDF. paper_status/result/stop use its reportId. paper_audit is a creator-only offline reference audit of a completed paper-source, settled revision proposal (proposal.tex), or frozen stitched manuscript (planReportId + finalSectionReportId); citations remain unverified. paper_verify is creator-only: from a completed reference audit, bounded online checks of unverified ledger entries only, writing a new verdicts JSON and ledger. It never changes main.tex, does not review whole-paper mathematics, and does not compile or produce a PDF. Citation status is verified only if every selected entry gets a sourced verified/corrected verdict; otherwise partial or unverified. paper_audit_status/result/stop and paper_verify_status/result/stop use the returned reportId.\n\npaper_revise is creator-only; mode omitted or citation keeps the completed verification-parent path and forbids notes. mode operator-notes requires nonblank well-formed notes (at most 32 KiB UTF-8, no NUL), accepts only a completed clean settled paper-source parent or frozen stitched manuscript (planReportId + finalSectionReportId), archives notes privately without default delivery and requests no citation verification. Notes guide requested edits and necessary adjacent repairs only, never authenticate identity or authorize fabricated verification claims, global style/gap-fill or new mathematics. Both modes return proposal-only edits; editorial-only scope is not mechanically established. In citation mode, paper_revise is creator-only and accepts only a completed, settled, clean reference-verification report, never a revision. Complete patch blocks are processed in order: empty, unchanged, missing, ambiguous or overlapping edits are individually skipped; malformed structure and whole-document/resource gates still reject the response. A new immutable reviewable proposal is produced only when final bytes change. Otherwise paper_revision_result returns no_edits_applied with bounded revisionOutcome diagnostics, proposalProduced:false and no files; repeating result never reruns the model. It never publishes a canonical paper or modifies the parent. paper_revision_status/result/stop use the child reportId. Inherited provenance is hash-bound, archive-only and not revalidated: all mapping labels remain unresolved for edited TeX; none are reusable. The bounded nonexpanding citation scan is syntactic-only literal-key membership in all inherited ledger sections; flagged or incomplete coverage is not verification, and a clean scan certifies neither source identity nor mathematical use. Detailed provenance and citation-scan diagnostics appear only in new REVISION_PROPOSAL.json artifacts; revisionOutcome exposes only bounded counts and skipped-edit reasons. Citation judgment is inherited, not a judgment on revised text; mathematics is unreviewed and compilation not-run. Citation-only scope and mathematical preservation are not certified.',
+  math_project: 'Manage projects with saved roles. dashboard_follow and dashboard_unfollow require an explicit request in the original project-creation conversation and only accept projectId. They grant or revoke permission for local Σ to keep following that project across restarts, for verified new activity or a confirmed terminal result associated with that project. App startup does not replay old research; an unfinished previous run can block that project’s next worker, without requiring other projects to recover it. If the project already ended and no terminal dashboard was archived, explicit follow may show its current saved results read-only when all research is confirmed idle and no active or trusted terminal view takes precedence. The reading basis is not an end time. Never infer consent or migrate an older project without it. These actions do not select an arbitrary dashboard target, start, stop or resume a Goal or worker, or change .hanamathboard document permissions. dashboard_snapshot is creator-only: export one complete fact-graph snapshot as a same-conversation attachment; no automatic refresh. dashboard_overview is creator-only: read one point-in-time project summary with counts, verdicts and sampling time; no finding bodies, attachment or automatic refresh. ipc_usage is a creator-only, non-atomic App-wide managed IPC capacity read, not project attribution or cleanup. paper_stitch is creator-only: select a frozen plan and completed terminal section to export main.tex as text. No new research, writer or compilation. paper_section is creator-only: one explicit next section from a clean settled paper_plan, with optional previousSectionReportId; omission starts index 0, explicit retries may branch. End-of-plan returns no_next_section without creating a report, task or writer. Results deliver only section.tex, SECTION_RESULT.json and inherited REFERENCE_LEDGER.md; raw response/provenance are archived separately. Flagged blockers may advance; leaks/empty output fail. Historical fragments do not certify current chain validity, body coverage, labels, macros, citations, mathematics, assembly or compilation. paper_section_status/result/stop accept projectId and reportId. paper_plan is creator-only: an explicit phase-1 linear section-plan preview, not a paper-source, automatic chunk-trigger claim, section writer, stitch or PDF. It needs a finalized target and nonblank brief; paperId defaults to main. Omitted/empty factIds covers the full target closure (including 10 or more headlines); explicit selection permits 0..64 unique IDs and must include every headline. It may cover the entire closure. Outside-target same-project selections retain warnings. Only coverage canonical statements and predecessors are supplied, never proofs/intuition or unselected ancestor statements; the reference ledger is the validation-union adaptation. paper_plan_status/result/stop use its reportId. Clean completed plans expose exact-once normalized coverage only, not section ordering, citation correctness, mathematics, style or compilation acceptance. Default files are PLANNER_BLOCKS.json, SECTION_PLAN.json and REFERENCE_LEDGER.md, not raw-response.txt or any TeX source. 128 input sections, 4096 UTF-8 bytes per title/label and 512 KiB prompt are explicit App resource guardrails, not claims about Host hard limits or upstream automatic trigger thresholds. The effective shared research-session finalText limit is 512 KiB; oversized finalText is rejected, not truncated. The planner parser/artifact guard is separately 2 MiB, not a usable session output allowance. Creator only: paper_subgraph reads the finalized target closure as a compact statement-only skeleton, with no proof or reference text; paperId defaults to main. It accepts no selection or brief, creates no writer/session/report/TeX, and does not change paper writing. Existing Core runtime/task/audit bookkeeping may occur; this is not a zero-write promise. Creator only: recheck requires explicit projectId, workerId and runId (no all/default worker), actively rechecks a loaded terminal worker run with a transient recovery fence and may remove schedules, abort sessions, fail tasks. It is not read-only or doctor and never starts/replays research. mutationAttempts are cumulative attempts for the shared cleanup job, not successful actions or actions initiated by a joiner; recheckPending means that job is still in flight. RECHECK_NOT_NEEDED means no current recovery fence and no reconciliation by this request, not proof of resource readiness or credit for a historical request. Creator only: reconcile_runs accepts projectId, mode ("inspect" or "apply"), and optional runIds (omitted covers all project runs). inspect reports per-run concrete settlement blockers (sessions, tasks, core tasks, schedules, submissions, pending mutations, flags) without writes. apply verifies run ownership and Host state, settles confirmed terminal runs preserving their true terminal state/error without replaying work or promoting unverified submissions to facts, persists settlement idempotently, and reports exact missing evidence when insufficient. Bound main only: doctor reads loaded project/Goal/run/Core diagnostics without refreshing, repairing or replaying; unknown remains unknown and does not certify recovery readiness. worker_models reads the current model directory with offset (default 0) and limit (default 32, maximum 64), supported thinking levels and persistent permission status. Optional model/thinkingLevel on math_assign replace pending choices; start overrides supplied fields and inherits others. Omission uses saved-role/model defaults without changing presets. create requires operator authorization and the original problem; workerPolicy overrides Danus round defaults; workers fixes worker-1..worker-N. set_max_rounds is creator-only: updates a configured project’s workerPolicy.maxRounds (0 means unlimited) for subsequent worker starts without changing other policy fields, running or historical runs, or legacy projects without workerPolicy. multi-worker start requires workerId; stop without it stops all. Runs have no total timeout unless timeoutSeconds is set; stop waits for a round boundary unless force is true. result returns preview pages: continue with nextCursor from the same asOf and never mix observations; factId returns a complete fact. graph: offline previews of the verified index and predecessor edges, max 2048 facts/32768 edges; drift or size refusal exports nothing. finalize is creator-only and selects paper facts. summary is creator-only; summary_status, summary_result, and summary_stop use its reportId. For a clean progress report, summary_result stages the original Markdown and, when it can be rendered offline, an HTML attachment with typeset formulas. The top-level fileId is the Markdown. For PDF, in the creator conversation, use the staged html.resource.fileId to materialize that HTML attachment, then call the Host office_html-to-pdf tool with its htmlPath and allowJavaScript:false. If HTML was not staged, report html.reason and keep the Markdown; do not print a different source. Deliver the files rather than pasting raw $...$ or LaTeX into the chat. A report refuses revoked or changed captured facts and excludes later facts; metadata records snapshot timing and advancement. paper is creator-only: needs a finalized target (paperId defaults to main) and brief. Optional factIds selects 0..64 unique canonical fact IDs; omitted/empty uses the legacy target closure only when it has fewer than 10 facts. At 10 or more, explicit selection must omit at least one closure fact, even for a superset, and every finalized headline must be selected. Selected full text only is supplied, not unselected internal statements/proofs; citation support comes from the bounded validation union ledger. Outside-target selections persist a warning. Canonical creator preflight occurs before a paper report/task/schedule/writer; Core bookkeeping may occur. Captured material is checked again at queue, model start and publication. Immutable sources; citations, mathematics and compilation remain unverified; no PDF. paper_status/result/stop use its reportId. paper_audit is a creator-only offline reference audit of a completed paper-source, settled revision proposal (proposal.tex), or frozen stitched manuscript (planReportId + finalSectionReportId); citations remain unverified. paper_verify is creator-only: from a completed reference audit, bounded online checks of unverified ledger entries only, writing a new verdicts JSON and ledger. It never changes main.tex, does not review whole-paper mathematics, and does not compile or produce a PDF. Citation status is verified only if every selected entry gets a sourced verified/corrected verdict; otherwise partial or unverified. paper_audit_status/result/stop and paper_verify_status/result/stop use the returned reportId.\n\npaper_revise is creator-only; mode omitted or citation keeps the completed verification-parent path and forbids notes. mode operator-notes requires nonblank well-formed notes (at most 32 KiB UTF-8, no NUL), accepts only a completed clean settled paper-source parent or frozen stitched manuscript (planReportId + finalSectionReportId), archives notes privately without default delivery and requests no citation verification. Notes guide requested edits and necessary adjacent repairs only, never authenticate identity or authorize fabricated verification claims, global style/gap-fill or new mathematics. Both modes return proposal-only edits; editorial-only scope is not mechanically established. In citation mode, paper_revise is creator-only and accepts only a completed, settled, clean reference-verification report, never a revision. Complete patch blocks are processed in order: empty, unchanged, missing, ambiguous or overlapping edits are individually skipped; malformed structure and whole-document/resource gates still reject the response. A new immutable reviewable proposal is produced only when final bytes change. Otherwise paper_revision_result returns no_edits_applied with bounded revisionOutcome diagnostics, proposalProduced:false and no files; repeating result never reruns the model. It never publishes a canonical paper or modifies the parent. paper_revision_status/result/stop use the child reportId. Inherited provenance is hash-bound, archive-only and not revalidated: all mapping labels remain unresolved for edited TeX; none are reusable. The bounded nonexpanding citation scan is syntactic-only literal-key membership in all inherited ledger sections; flagged or incomplete coverage is not verification, and a clean scan certifies neither source identity nor mathematical use. Detailed provenance and citation-scan diagnostics appear only in new REVISION_PROPOSAL.json artifacts; revisionOutcome exposes only bounded counts and skipped-edit reasons. Citation judgment is inherited, not a judgment on revised text; mathematics is unreviewed and compilation not-run. Citation-only scope and mathematical preservation are not certified.',
   gm_add: 'Publish a finding to shared global memory (claim + evidence). Verifiable kinds (conclusion/example/counterexample/proof_attempt) require explicit evidence; judgments (plan/direction/obstacle/master_guidance/elaboration) do not. Define your symbols in glossary and reuse project terminology.',
+  [WORKER_CONTEXT_TOOL]: 'Active bound worker only. Use {section:"assignment"} to read your current assignment; {section:"guidance"} to read the last appended master guidance in your project (entry is null if none); or {section:"glossary",symbol:"R"} to look up one exact symbol. Glossary returns separate project and global definitions, each null when absent. No paths, identities or project overrides; unreadable, corrupt or oversized material is an error, not a partial result.',
   gm_search: 'BM25 over shared global-memory findings. Use to reuse others’ results, avoid duplicate work, and learn which paths already died.',
   fact_submit: 'The only way to write a fact. Runs the glossary-coverage check, calls the verifier, and writes the node IFF accepted. On reject, returns repair hints and writes nothing. Cite the returned `fact_id` in downstream proofs.\n\nOnce a verdict exists, the verification outcome is always recorded to global memory (kind `verification`): accept, reject, or accept-but-write-failed. `source_id` optionally links the global-memory finding being promoted. For published results, supply structured `external_refs` metadata; it is mutable and does not affect `fact_id`. Also include verifier-needed citations in the proof text because metadata is not sent to the verifier. After `pending`, end this turn and wait for verifier feedback; pending is not acceptance.',
   fact_search: 'BM25 search over the verified fact graph (statement, proof and glossary), rebuilt from fact files. Use it before proving to check whether a fact already exists and find verified facts relevant to your subgoal, so you can cite their `fact_id`. Returns ranked `{fact_id, score, statement}` results.',
+  fact_get: 'Active bound worker only. Read one verified fact in your current project by its 16-character lowercase hex fact_id, for example from fact_search. Returns the complete {fact_id, markdown, predecessors}, including the proof. Missing, revoked or oversized results are errors, not partial facts. Do not guess a filesystem path or use physical reads as a fallback.',
   fact_revoke: 'Cascade-revoke a wrong fact and everything that depends on it. Destructive; operator or project main only.',
   search_arxiv_theorems: 'Semantic search over arXiv theorem statements (Matlas). Returns verbatim, as-published theorem, lemma and definition statements; statement fidelity matters for mathematical reasoning and citation checking. Phrase the query as a complete mathematical statement when possible. Ranked results contain title, full theorem text, arxiv_id and in-paper theorem_id. External HTTP, no auth; on outage returns error and empty results (retry or use built-in web search). Results are literature leads, not full-source verification.',
   math_assign: 'Only the bound main may supply task once during assignment. This does not start a long-running strategy loop; the backend checks role and phase.',
   math_local_memory: 'Bound worker only: read or append private notes. Project logical-worker memory persists across runs; legacy research memory is private to one run. read accepts no text; append requires text. File paths, project overrides and author or identity overrides are not accepted.',
   math_verification_report: 'Only the bound verifier may write a report to its own fixed report location; path/id are not accepted. correct requires no errors/gaps and empty repair hints; wrong requires issues and nonempty repair hints. The backend still strictly validates the report; it does not directly authorize fact insertion.',
 };
+const resumeSetupMessages = Object.freeze({
+  PROJECT_RESUME_SETUP_ALREADY_ATTEMPTED: 'Setup recovery or kickoff was already attempted. No kickoff will be sent again.',
+  PROJECT_RESUME_SETUP_NOT_ELIGIBLE: 'The recorded setup failure is not an isolated, pre-kickoff Main tool-selection failure.',
+  PROJECT_RESUME_SETUP_TASK_UNCONFIRMED: 'The original setup task and its cleanup could not be confirmed as failed and settled for this creator and project.',
+  PROJECT_RESUME_SETUP_MAIN_MISMATCH: 'The original Main session, workspace, saved role or model could not be verified.',
+  PROJECT_RESUME_SETUP_MAIN_HISTORY_UNCONFIRMED: 'The Host did not confirm that the original Main has no prior messages.',
+  PROJECT_RESUME_SETUP_MAIN_NOT_IDLE: 'The Host did not confirm that the original Main is idle.',
+  PROJECT_RESUME_SETUP_WORK_UNCONFIRMED: 'The original project could not be proven free of prior work or worker start attempts.',
+  PROJECT_RESUME_SETUP_WORKSPACE_UNCONFIRMED: 'The original project workspace or material could not be verified without rebuilding it.',
+  PROJECT_RESUME_SETUP_TOOLS_UNCONFIRMED: 'The Host did not confirm current tools on the original Main; no kickoff was sent.',
+  PROJECT_RESUME_SETUP_DELIVERY_UNKNOWN: 'Kickoff may have been delivered, but its acceptance or settlement could not be confirmed. It will not be retried.',
+  PROJECT_RESUME_SETUP_CHANGED: 'The project changed during recovery; no further recovery operation was made.',
+});
 const refusalMessages = {
   'restart-enumeration': 'The fact-index observation changed. Discard all accumulated pages and restart from the first page; never mix snapshots. This diagnostic does not establish write settlement or cleanup.',
   'fix-request': 'The fact-page cursor is invalid. Correct the request or restart from the first page using the returned cursor unchanged. This is not an empty graph or a successful request.',
   'reduce-response-scope': 'The facade response exceeded its limit. Use bounded listing pages or reduce a search limit where appropriate; fact_search is not complete enumeration. Do not truncate complete proofs or omit mathematically required data. Report the failure if a full fact cannot be delivered; no automatic retry or cleanup was performed.',
   'report-capacity': 'The indicated file or storage resource exceeded a capacity check. Report the affected category; the request did not complete and this is not an empty graph. Measurements describe the refusal, not current free space or write/cleanup certainty. Do not automatically retry, revoke facts, delete history or unknown records, reset the project, or omit mathematically required data.',
 };
+const factGetMessages = Object.freeze({
+  FACT_NOT_FOUND: 'No active fact with that ID was found in this worker’s project. It may have been revoked.',
+  FACT_REVOKED: 'This fact is revoked; its proof was not delivered.',
+  FACT_GET_TEXT_LIMIT: 'The complete fact exceeds the 32 KiB model tool text limit. No part of the proof was delivered.',
+});
 function toolError(cause) {
-  const runtime = runtimeDiagnostics(cause);
-  const error = { code: safeCode(cause), message: safeCode(cause) === 'SUBMISSION_CORE_BUSY'
+  const runtime = runtimeDiagnostics(cause), code = safeCode(cause);
+  const hint = code === 'RESEARCH_TOOL_INVALID_INPUT' && cause && typeof cause === 'object' ? validationHints.get(cause) : null;
+  const error = { code, message: hint
+    ? hint
+    : code === 'SUBMISSION_CORE_BUSY'
     ? 'This preparation did not execute in Core and did not register a candidate. The same worker, if still active, may explicitly retry its submission. No automatic replay was performed.'
-    : 'The research tool request did not complete; no identity, model or permission fallback was used.', ...(runtime ? { runtime } : {}) };
+    : Object.hasOwn(factGetMessages, code) ? factGetMessages[code]
+    : Object.hasOwn(resumeSetupMessages, code) ? resumeSetupMessages[code]
+      : 'The research tool request did not complete; no identity, model or permission fallback was used.', ...(runtime ? { runtime } : {}) };
   // Project wrappers carry the original in-memory runtime DTO, not a branded
   // replacement Error. Never promote a nested/late rejection over another code.
   const primaryCode = cause && !isProxy(cause) ? Object.getOwnPropertyDescriptor(cause, 'code')?.value : null;
@@ -695,7 +780,8 @@ export async function registerMathResearch(sdk, researchService, projects) {
         }
         throw cause;
       }
-      let value;
+      let value, deliverySource;
+      const deliveryLive = () => !disposed;
       if (name === 'math_research') {
         const { action, ...args } = input;
         if (action === 'run') value = await researchService.run(args, context);
@@ -703,7 +789,11 @@ export async function registerMathResearch(sdk, researchService, projects) {
         else if (action === 'stop') value = await researchService.stop(args.runId, context);
         else if (action === 'setup_status') value = await researchService.setupStatus(args.runId, context);
         else if (action === 'set_tool_mode') value = await researchService.setToolMode(args.runId, args.role, args.toolMode, context);
-        else value = await researchService.result(args.runId, args.factId, context, pageOptions(args));
+        else {
+          const bindDelivery = typeof projects?.projectWorkerResultGuard === 'function'
+            ? (identity, caller) => projects.projectWorkerResultGuard(identity, caller) : undefined;
+          value = deliverySource = await researchService.result(args.runId, args.factId, context, pageOptions(args), bindDelivery);
+        }
       } else if (name === 'math_goal' || name === 'math_goal_main') {
         const { action, ...args } = input;
         try { value = await (name === 'math_goal_main' ? projects.mainGoal(action, args, context) : projects.goal(action, args, context)); }
@@ -715,25 +805,29 @@ export async function registerMathResearch(sdk, researchService, projects) {
       } else if (name === 'math_project') {
         const { action, ...args } = input;
         if (action === 'create') value = await projects.create(args, context);
+        else if (action === 'resume_setup') { check(typeof projects.resumeSetup === 'function', 'PROJECT_RESUME_SETUP_UNAVAILABLE'); value = await projects.resumeSetup(args, context); }
         else if (action === 'operator_read') value = await projects.operatorRead(context);
         else if (action === 'operator_save') value = await projects.operatorSave(args, context);
         else if (action === 'list') value = await projects.list(context);
         else if (action === 'status') value = await projects.status(args.projectId, context);
         else if (action === 'ipc_usage') { check(typeof projects.ipcUsage === 'function', 'PROJECT_IPC_USAGE_UNAVAILABLE'); value = await projects.ipcUsage(args, context); }
+        else if (action === 'set_max_rounds') { check(typeof projects.setMaxRounds === 'function', 'PROJECT_SET_MAX_ROUNDS_UNAVAILABLE'); value = await projects.setMaxRounds(args, context); }
         else if (action === 'doctor') { check(typeof projects.doctor === 'function', 'PROJECT_DOCTOR_UNAVAILABLE'); value = await projects.doctor(args, context); }
         else if (action === 'start') value = await projects.start(args, context);
         else if (action === 'stop') value = await projects.stop(args, context);
         else if (action === 'recheck') { check(typeof projects.recheck === 'function', 'PROJECT_RECHECK_UNAVAILABLE'); value = await projects.recheck(args, context); }
+        else if (action === 'reconcile_runs') { check(typeof projects.reconcileRuns === 'function', 'PROJECT_RECONCILE_UNAVAILABLE'); value = await projects.reconcileRuns(args, context); }
         else if (action === 'graph') {
           check(typeof projects.graph === 'function', 'PROJECT_GRAPH_UNAVAILABLE');
           const snapshot = await projects.graph(args, context);
           return reply(await exportGraph(snapshot, context));
         } else if (action === 'dashboard_snapshot') {
           check(typeof projects.dashboardSnapshot === 'function', 'PROJECT_DASHBOARD_SNAPSHOT_UNAVAILABLE');
-          value = await exportDashboardSnapshot(await projects.dashboardSnapshot(args, context));
+          deliverySource = await projects.dashboardSnapshot(args, context);
+          value = await exportDashboardSnapshot(deliverySource);
         } else if (action === 'dashboard_overview') {
           check(typeof projects.dashboardOverview === 'function', 'PROJECT_DASHBOARD_OVERVIEW_UNAVAILABLE');
-          value = await projects.dashboardOverview(args, context);
+          value = deliverySource = await projects.dashboardOverview(args, context);
         } else if (action === 'dashboard_follow') {
           check(typeof projects.dashboardFollow === 'function', 'PROJECT_DASHBOARD_FOLLOW_UNAVAILABLE');
           value = await projects.dashboardFollow({ projectId: args.projectId }, context);
@@ -844,7 +938,11 @@ export async function registerMathResearch(sdk, researchService, projects) {
             const delivery = structuredClone(await exportFact(value, context, projectScoped));
             const fact = { ...value.fact };
             if (Buffer.byteLength(fact.markdown) > 16384) delete fact.markdown;
-            return reply({ ...value, fact, fact_id: fact.fact_id, predecessors: fact.predecessors, ...delivery, fullTextInFile: true });
+            const delivered = reply({ ...value, fact, fact_id: fact.fact_id, predecessors: fact.predecessors, ...delivery, fullTextInFile: true });
+            if (!projectScoped) await retireDeliveredRead(deliverySource, context, 'worker_result', {
+              value, attachment: { sessionId: delivery.resource.sessionId, sha256: delivery.sha256, bytes: delivery.bytes },
+            }, deliveryLive);
+            return delivered;
           } catch (cause) {
             const capabilityDenied = stageFileDenials.has(cause);
             return reply({ ...(!projectScoped ? { runId: value.runId } : {}), projectId: value.projectId, fact_id: value.fact.fact_id, predecessors: value.fact.predecessors,
@@ -856,7 +954,14 @@ export async function registerMathResearch(sdk, researchService, projects) {
         }
       }
       // Do not turn queued/pending, a wrong verdict or finished into accepted:true.
-      return reply(value);
+      const response = reply(value);
+      if (name === 'fact_get' || name === WORKER_CONTEXT_TOOL) check(Buffer.byteLength(response.content[0].text) <= MODEL_TOOL_TEXT_BYTES,
+        name === 'fact_get' ? 'FACT_GET_TEXT_LIMIT' : 'WORKER_CONTEXT_TEXT_LIMIT');
+      if (name === 'math_research' && input.action === 'result')
+        await retireDeliveredRead(deliverySource, context, 'worker_result', { value }, deliveryLive);
+      else if (name === 'math_project' && ['dashboard_snapshot', 'dashboard_overview'].includes(input.action))
+        await retireDeliveredRead(deliverySource, context, input.action, value, deliveryLive);
+      return response;
     } catch (cause) { return reply({ error: toolError(cause) }, true); }
   }
   async function dispose() {
@@ -865,15 +970,16 @@ export async function registerMathResearch(sdk, researchService, projects) {
     const rejected = results.find((result) => result.status === 'rejected'); if (rejected) throw rejected.reason;
   }
   try {
-    const registeredSchemas = projects ? { ...schemas, math_assign: obj({ task: str(128 * 1024, true), workerId: idSchema, ...dispatchProperties,
+    const registeredSchemas = projects ? { ...schemas, math_assign: obj({ task: str(128 * 1024, true), workerId: workerIdSchema, ...dispatchProperties,
       displayTitle: { type: 'string', description: WORKER_DISPLAY_TITLE_GUIDANCE } }, ['task']), math_project: projectSchema, math_goal: goalSchema, math_goal_main: mainGoalSchema } : schemas;
     for (const [name, parameters] of Object.entries(registeredSchemas)) {
       const description = projects && name === 'math_assign'
         ? 'Only the bound main may assign a task. A project main may specify workerId; omission selects worker-1 only in a single-worker project. Multiple workers require workerId (PROJECT_WORKER_REQUIRED). Optional model {provider,id} and thinkingLevel replace the pending dispatch for this assignment; omission clears previous choices. Start overrides individual supplied fields and inherits the others. Explicit thinking must match the selected model support and requires a persistent hard grant. Assignment does not start research. ' + WORKER_DISPLAY_TITLE_GUIDANCE
         : descriptions[name] + (name === 'math_research' ? ' Without factId, result returns preview-only pages. Continue with nextCursor; never mix different asOf observations. Use factId for a complete proof.'
-          : name === 'math_project' ? ' operator_read shows the shared local App profile and its six question fields. If it is empty, ask about the fields one at a time in ordinary conversation; do not infer answers. Use operator_save only for the user’s own explicit answers they have explicitly agreed to share across authorized conversations in this local App and with Main and Worker in future projects. Never save credentials, secrets or chat history. operator_save patches only supplied answers; null removes an answer. spendWarningUsd is a USD warning only, not a spending cap or stop. Neither action starts research. Future create snapshots those answers only when operatorProfile is omitted; existing projects are not changed. paper_verify_math is creator-only: select a completed paper-source, settled revision proposal (proposal.tex), settled reference-verification, or paper-chapter-tree by reportId, or a frozen stitched manuscript by planReportId and finalSectionReportId. Use paper_verify_math_status, paper_verify_math_result or paper_verify_math_stop with the child reportId. The result attaches only MATH_REVIEW.json. This is mathematical review evidence, not mechanical proof verification, citation verification, compilation or publication. paper_revise also supports mode="gap-fill" (closing must-fix findings from a wrong math review using only verified factIds, or returning needs_research when factIds is empty with missingBacking) and mode="compile-fix" (minimal LaTeX fixes from compileLog only). paper_compile is creator-only: compiles a settled manuscript (source, revision, chapter tree, or stitched plan+section) in an isolated job directory using the pdflatex/pdftex path configured in Math settings (or auto-detected), runs hardened two-pass compilation (-no-shell-escape, openin_any=p, -recorder), verifies main.log/main.fls/main.pdf, and archives an immutable paper-compile report with main.pdf and COMPILE_LOG.txt. paper_deliver is creator-only: checks exact same-version binding between a manuscript, its settled MATH_REVIEW.json, and optional compileReportId (a passed paper-compile report matching mainSha256), blocks wrong verdicts unless override:{reason} is supplied (which injects a visible disclosure note on the delivered copy without mutating the archive), records ignorable findings, stages main.pdf when verified compile evidence passes (reporting compileStatus="not-run" when uncompiled; allowUncompiledTex:true stages TeX and manifest only), and never authorizes external push. paper_chapter_tree_stitch is creator-only: mechanically assembles a host manuscript and dependency-ordered chapter manuscripts with label namespacing, preamble/macro/hyperref checks, host pointer-proof replacement, cited-only bibliography filtering and optional operator-confirmed style rules into an immutable paper-chapter-tree report for downstream audit, revision, math review and delivery. Report reads may return historical failures without a tool error; check state, status and archiveError. Current validation and incomplete export remain tool errors.' : '');
+          : name === 'math_project' ? ' resume_setup accepts only projectId. Call it only when the user explicitly requests recovery of this exact existing project in its original creation conversation. It only handles a confirmed pre-kickoff Main tool-selection failure; it may send the original kickoff once, never retries uncertain delivery, and does not recreate the project, settle its failed task, or grant dashboard access. operator_read shows the shared local App profile and its six question fields. If it is empty, ask about the fields one at a time in ordinary conversation; do not infer answers. Use operator_save only for the user’s own explicit answers they have explicitly agreed to share across authorized conversations in this local App and with Main and Worker in future projects. Never save credentials, secrets or chat history. operator_save patches only supplied answers; null removes an answer. spendWarningUsd is a USD warning only, not a spending cap or stop. Neither action starts research. Future create snapshots those answers only when operatorProfile is omitted; existing projects are not changed. paper_verify_math is creator-only: select a completed paper-source, settled revision proposal (proposal.tex), settled reference-verification, or paper-chapter-tree by reportId, or a frozen stitched manuscript by planReportId and finalSectionReportId. Use paper_verify_math_status, paper_verify_math_result or paper_verify_math_stop with the child reportId. The result attaches only MATH_REVIEW.json. This is mathematical review evidence, not mechanical proof verification, citation verification, compilation or publication. paper_revise also supports mode="gap-fill" (closing must-fix findings from a wrong math review using only verified factIds, or returning needs_research when factIds is empty with missingBacking) and mode="compile-fix" (minimal LaTeX fixes from compileLog only). paper_compile is creator-only: compiles a settled manuscript (source, revision, chapter tree, or stitched plan+section) in an isolated job directory using the pdflatex/pdftex path configured in Math settings (or auto-detected), runs hardened two-pass compilation (-no-shell-escape, openin_any=p, -recorder), verifies main.log/main.fls/main.pdf, and archives an immutable paper-compile report with main.pdf and COMPILE_LOG.txt. paper_deliver is creator-only: checks exact same-version binding between a manuscript, its settled MATH_REVIEW.json, and optional compileReportId (a passed paper-compile report matching mainSha256), blocks wrong verdicts unless override:{reason} is supplied (which injects a visible disclosure note on the delivered copy without mutating the archive), records ignorable findings, stages main.pdf when verified compile evidence passes (reporting compileStatus="not-run" when uncompiled; allowUncompiledTex:true stages TeX and manifest only), and never authorizes external push. paper_chapter_tree_stitch is creator-only: mechanically assembles a host manuscript and dependency-ordered chapter manuscripts with label namespacing, preamble/macro/hyperref checks, host pointer-proof replacement, cited-only bibliography filtering and optional operator-confirmed style rules into an immutable paper-chapter-tree report for downstream audit, revision, math review and delivery. Report reads may return historical failures without a tool error; check state, status and archiveError. Current validation and incomplete export remain tool errors.' : '');
       const registration = await sdk.tools.register({ name, description, parameters: structuredClone(parameters),
-        ...(name === 'math_goal_main' ? { sessionPermission: structuredClone(MAIN_GOAL_PERMISSION) } : {}),
+        ...(name === 'math_goal_main' ? { sessionPermission: structuredClone(MAIN_GOAL_PERMISSION) }
+          : name === 'fact_get' || name === WORKER_CONTEXT_TOOL ? { sessionPermission: { readOnly: true } } : {}),
         async execute(args) { return execute(name, args); } });
       check(typeof registration === 'function', 'TOOL_REGISTRATION_INVALID'); registrations.push(registration);
     }

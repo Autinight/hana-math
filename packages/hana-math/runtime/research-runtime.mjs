@@ -6,8 +6,10 @@ import { fileURLToPath } from 'node:url';
 import { randomUUID } from 'node:crypto';
 import { isProxy } from 'node:util/types';
 import { createManagedReadOwner, managedReadOwnerFor, managedDashboardReadOwnerFor, MANAGED_READ_SLOT_BYTES } from './managed-read-owner.mjs';
+import { beforeExchangeCreate, afterExchangeCreate, exchangeFiles, retireOwnedExchange } from './owned-core-exchange.mjs';
 import { PYTHON_VERSION, pythonLaunch, matchesPythonRuntime, windowsAbsolute, sameWindowsPath, insideRoot,
   withWindowsFile, openWindowsExclusive } from './python-launch.mjs';
+import { WORKER_CONTEXT_CORE, validWorkerContextInput } from '../worker-context.mjs';
 
 const ROOT = path.resolve(fileURLToPath(new URL('../', import.meta.url)));
 const LIMIT = 1 << 20;
@@ -28,8 +30,24 @@ async function serialIpc(root, operation) {
   try { return await task; }
   finally { if (ipcQueues.get(root) === tail) ipcQueues.delete(root); }
 }
-const OPS = new Set(['gm_add', 'gm_search', 'fact_search', 'fact_revoke', 'prepare_submission', 'fact_submit', 'fact_get', 'fact_list', 'fact_list_page', 'dashboard_factgraph', 'dashboard_memory', 'local_memory_append', 'local_memory_read']);
+export const PROJECT_FACT_DIGEST_BATCH = 'fact_digest_batch';
+const OPS = new Set(['gm_add', 'gm_search', 'fact_search', 'fact_revoke', 'prepare_submission', 'fact_submit', 'fact_get', 'fact_list', 'fact_list_page', PROJECT_FACT_DIGEST_BATCH, 'dashboard_factgraph', 'dashboard_memory', 'local_memory_append', 'local_memory_read', WORKER_CONTEXT_CORE]);
+
+// Only Creator finalize mints these inputs; copying/JSON cannot recreate the brand.
+const factDigestBatchInputs = new WeakMap();
+export function projectFactDigestBatchArguments(projectId, factIds) {
+  const ids = [...factIds];
+  if (ids.length < 2 || ids.length > 64 || ids.some(id => typeof id !== 'string' || id.length !== 16 || !/^[a-f0-9]{16}$/.test(id))
+    || new Set(ids).size !== ids.length) throw fault('INVALID_REQUEST', 'Invalid finalize fact selection');
+  const args = Object.freeze({ fact_ids: Object.freeze(ids) });
+  factDigestBatchInputs.set(args, projectId);
+  return args;
+}
+export function isProjectFactDigestBatchArguments(projectId, args) {
+  return factDigestBatchInputs.has(args) && factDigestBatchInputs.get(args) === projectId;
+}
 const TERMINAL = new Set(['exited', 'failed', 'stopped']);
+const finalCleanExit = info => info.state === 'exited' && info.exitCode === 0 && info.signal == null;
 const STATES = new Set(['starting', 'ready', 'stopping', ...TERMINAL]);
 const CONTROL_ID = /^control-[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/;
 const onWindows = process.platform === 'win32';
@@ -106,6 +124,32 @@ async function json(root, file, max = LIMIT, owned = false, observeFile, windows
 // Private evidence for the original request, independent of ids and disk markers.
 const completedReadScratch = new WeakMap(), completedDashboardBusy = new WeakMap(), completedDashboardGraphFallback = new WeakMap(), projectScratchOptions = new WeakSet();
 const dashboardOptions = new WeakSet(), dashboardMemoryOptions = new WeakSet(), dashboardViewOptions = new WeakMap();
+const projectExchangeCalls = new WeakSet(), workerExchangeCalls = new WeakSet(), completedExchanges = new WeakMap();
+const projectWorkerResultCalls = new WeakMap();
+export function projectWorkerResultOptions(binding, operation) {
+  const options = Object.freeze({});
+  projectWorkerResultCalls.set(options, { binding, operation });
+  return options;
+}
+const workerExchangeOps = new Set(['gm_add', 'fact_submit', 'gm_search', 'fact_search', 'local_memory_read', 'prepare_submission', 'fact_get', WORKER_CONTEXT_CORE]);
+export function projectExchangeOptions(signal) {
+  const options = Object.freeze({ signal }); projectExchangeCalls.add(options); return options;
+}
+export function workerExchangeOptions(signal) {
+  const options = Object.freeze({ signal }); workerExchangeCalls.add(options); return options;
+}
+// Settlement must present the original bridge, promise, operation and raw value.
+// A copied value, a wrapper promise, or a restarted App cannot take the proof.
+export function takeSettledCoreExchange(bridge, attempt, operation, value) {
+  const proof = completedExchanges.get(attempt);
+  if (!proof || proof.bridge !== bridge || proof.operation !== operation || proof.value !== value) return null;
+  completedExchanges.delete(attempt);
+  let release = proof.release;
+  return (guard, authorize) => {
+    const once = release; release = null;
+    return once?.(guard, authorize);
+  };
+}
 const dashboardKinds = new Set(['conclusion', 'example', 'counterexample', 'proof_attempt', 'plan', 'direction',
   'obstacle', 'dead_end', 'verification', 'elaboration', 'master_guidance']);
 function validDashboardMemoryKeys(args, keys) {
@@ -371,8 +415,16 @@ async function reserveIpc(data, s, frameAdmission) {
     }
     const directory = path.join(root, s.requestId);
     await safe(data, root);
-    await fs.mkdir(directory, { mode: 0o700 });
-    s.directory = directory;
+    const fresh = s.freshExchange?.(data) && beforeExchangeCreate(data, root, directory);
+    if (fresh) {
+      // Pair exclusive mkdir and the first identity snapshot in one turn.
+      filesystem.mkdirSync(directory, { mode: 0o700 });
+      s.directory = directory;
+      s.exchange = afterExchangeCreate(fresh);
+    } else {
+      await fs.mkdir(directory, { mode: 0o700 });
+      s.directory = directory;
+    }
     s.withScratchLifetime?.(tenure => {
       s.scratchDirectories = [data, path.dirname(root), root, directory].map(name => [name, localStat(name)]);
       s.scratchTenure = tenure;
@@ -399,15 +451,16 @@ async function settleIpc(s) {
     // not a mathematical fact/transaction receipt: a missing marker retains the
     // reservation conservatively. No file/directory fsync or power-loss guarantee
     // is required here; fact-store durability and mutation fences are unchanged.
+    const identity = s.scratchIdentity || s.exchange?.files;
     try {
       s.markerHandle = s.launch.windows
         ? await openWindowsExclusive(marker, created => created ? safe(s.dataRoot, marker, 'file', true) : safe(s.dataRoot, s.directory),
           () => fault('CLEANUP_FAILED', 'Unsafe IPC completion marker'))
         : await fs.open(marker, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, 0o600);
-      if (s.scratchIdentity) s.scratchIdentity['.complete'] = await scratchStat(s.markerHandle);
+      if (identity) identity['.complete'] = await scratchStat(s.markerHandle);
     } catch (error) {
       if (error.code !== 'EEXIST') throw error;
-      if (s.scratchIdentity) delete s.scratchIdentity['.complete'];
+      if (identity) delete identity['.complete'];
       const info = await fs.lstat(marker);
       if (!info.isFile() || info.nlink !== 1 || info.size !== 0 || !privateMode(info)) throw fault('CLEANUP_FAILED', 'Unsafe IPC completion marker');
       if (s.launch.windows) await safe(s.dataRoot, marker, 'file', true);
@@ -565,12 +618,19 @@ export const supportsManagedDashboardReads = createCore => managedDashboardFacto
 // Composition used by the App entry and the isolated end-to-end fixture.
 // The host supplies one dedicated child per App instance. No startup IO.
 export function createAppResearchCore(sdk, { packageRoot = ROOT, timeoutMs, cleanupTimeoutMs } = {}) {
-  const owner = createManagedReadOwner(sdk);
-  const createCore = ({ taskId } = {}) => createResearchRuntime(sdk, { packageRoot, timeoutMs, cleanupTimeoutMs, taskId, managedReadOwner: owner });
-  if (process.platform === 'darwin' && process.arch === 'arm64') managedDashboardFactories.add(createCore);
-  return Object.freeze({ createCore, dispose: () => owner.dispose() });
+  const owner = createManagedReadOwner(sdk), dataDir = sdk.dataDir;
+  let closed = false;
+  // Only this composition can enroll a new exchange. Never infer whole-root
+  // exclusivity, re-adopt a previous instance's ID, or enable an untested OS.
+  const supported = process.platform === 'darwin' && process.arch === 'arm64';
+  const ownsNewExchange = supported ? data => !closed && data === dataDir && sdk.dataDir === dataDir : null;
+  const createCore = ({ taskId } = {}) => buildResearchRuntime(sdk, { packageRoot, timeoutMs, cleanupTimeoutMs, taskId,
+    managedReadOwner: owner }, ownsNewExchange);
+  if (supported) managedDashboardFactories.add(createCore);
+  return Object.freeze({ createCore, dispose: () => { closed = true; return owner.dispose(); } });
 }
-export function createResearchRuntime(sdk, { packageRoot = ROOT, platform = process.platform, arch = process.arch, timeoutMs = 20000, cleanupTimeoutMs = 3000, taskId, withExclusiveReadScratch, managedReadOwner } = {}) {
+export function createResearchRuntime(sdk, options) { return buildResearchRuntime(sdk, options); }
+function buildResearchRuntime(sdk, { packageRoot = ROOT, platform = process.platform, arch = process.arch, timeoutMs = 20000, cleanupTimeoutMs = 3000, taskId, withExclusiveReadScratch, managedReadOwner } = {}, ownsNewExchange) {
   const prepareRead = managedReadOwner === undefined ? null : managedReadOwnerFor(managedReadOwner, sdk);
   const prepareDashboardRead = managedReadOwner === undefined ? null : managedDashboardReadOwnerFor(managedReadOwner, sdk);
   // Internal construction dependency, deliberately absent at the production entry.
@@ -623,9 +683,9 @@ export function createResearchRuntime(sdk, { packageRoot = ROOT, platform = proc
     const promise = Promise.resolve().then(() => sdk.runtime[method](s.id)).then((info) => {
       const current = status(s, info);
       // A latched terminal start/watch status can mask a stale GET. Require
-      // the final GET itself to confirm a clean exit for busy-frame evidence.
-      if (s.viewGuard && method === 'get' && s.phase === 'get')
-        s.finalGetExited = info.state === 'exited' && info.exitCode === 0 && info.signal == null;
+      // the final GET itself to confirm a clean exit before reusing/retiring.
+      if ((s.viewGuard || s.exchange) && method === 'get' && s.phase === 'get')
+        s.finalGetExited = finalCleanExit(info);
       return current;
     });
     s.rpc[method] = promise; s.pendingRpc.add(promise);
@@ -782,13 +842,15 @@ export function createResearchRuntime(sdk, { packageRoot = ROOT, platform = proc
   async function execute(s, request, signal) {
     const race = (p) => Promise.race([p, s.interrupted]);
     const abort = () => s.cancel(fault('CANCELLED', 'Host cancelled research call'));
-    let timer, scratchValue, busyError, graphFallbackError;
+    let timer, scratchValue, exchangeValue, busyError, graphFallbackError;
     s.preparing = true;
     try {
       if (disposed) throw fault('DISPOSED', 'Bridge disposed');
       if (signal) { if (signal.aborted) abort(); else signal.addEventListener('abort', abort, { once: true }); }
       timer = setTimeout(() => s.cancel(fault('TIMEOUT', 'Research deadline exceeded')), timeoutMs);
       s.phase = 'installation';
+      // Do not let this one-shot exchange opt into the Windows native profile.
+      if (s.operation === PROJECT_FACT_DIGEST_BATCH && platform === 'win32') throw fault('UNSUPPORTED', 'Windows project digest reads are unavailable');
       const { executable, entry, launch } = await race(install(!!s.frameProjectId, s.projectRead));
       s.launch = launch;
       s.phase = 'data-root';
@@ -817,9 +879,10 @@ export function createResearchRuntime(sdk, { packageRoot = ROOT, platform = proc
           : await fs.open(requestPath, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, 0o600);
         try {
           await handle.writeFile(request);
-          if (s.scratchIdentity) {
+          const identity = s.scratchIdentity || s.exchange?.files;
+          if (identity) {
             const stat = await scratchStat(handle);
-            if (stat?.size === BigInt(Buffer.byteLength(request))) s.scratchIdentity['request.json'] = stat;
+            if (stat?.size === BigInt(Buffer.byteLength(request))) identity['request.json'] = stat;
           }
         } finally { await handle.close(); }
         args = [requestPath, resultPath];
@@ -862,8 +925,9 @@ export function createResearchRuntime(sdk, { packageRoot = ROOT, platform = proc
         reading.finally(() => { s.pendingRpc.delete(reading); if (s.cleanup) lateCleanup(s); }).catch(() => {});
         envelope = await race(reading);
       } else {
+        const identity = s.scratchIdentity || s.exchange?.files;
         envelope = await race(json(s.dataRoot, resultPath, LIMIT, true,
-          s.scratchIdentity && (stat => { s.scratchIdentity['result.json'] = stat; }), launch.windows));
+          identity && (stat => { identity['result.json'] = stat; }), launch.windows));
       }
       if (envelope?.schemaVersion !== 1 || envelope.requestId !== s.requestId || typeof envelope.ok !== 'boolean') throw fault('INVALID_RESULT', 'Result identity mismatch');
       if (!envelope.ok) {
@@ -882,6 +946,7 @@ export function createResearchRuntime(sdk, { packageRoot = ROOT, platform = proc
       if (!Object.hasOwn(envelope, 'result')) throw fault('INVALID_RESULT', 'Missing result');
       if (s.cancelled) throw s.cancelled;
       if ((s.scratchIdentity || s.frame) && object(envelope.result)) scratchValue = envelope.result;
+      if (s.exchange && object(envelope.result) && exactKeys(envelope, ['schemaVersion', 'requestId', 'ok', 'result'])) exchangeValue = envelope.result;
       return envelope.result;
     } catch (cause) {
       const e = cause?.code?.startsWith('RESEARCH_RUNTIME_') ? cause : fault(/DENIED|PERMISSION|NOT_GRANTED|EACCES|EPERM/.test(cause?.code || '') ? 'DENIED' : 'FAILED', cause?.message || String(cause), cause);
@@ -912,6 +977,27 @@ export function createResearchRuntime(sdk, { packageRoot = ROOT, platform = proc
         && scratchFiles.every(name => scratchFile(s.scratchIdentity[name])) && s.withScratchLifetime(() => true, s.scratchTenure)) {
         completedReadScratch.set(s.invocation.promise, { s, value: scratchValue });
       }
+      const exchange = s.exchange;
+      const liveExchange = () => s.freshExchange(s.dataRoot) && !s.cancelled && !signal?.aborted;
+      if (exchangeValue && !s.error && liveExchange() && s.startOutcome === 'acknowledged' && s.terminal && s.finalGetExited
+        && finalCleanExit(s.info) && result.confirmed && !s.startPending && !s.watchPending && !s.pendingRpc.size && !s.readers.size
+        && !s.markerHandle && exchange.files['.complete']?.size === 0n && exchangeFiles.every(name => scratchFile(exchange.files[name]))) {
+        completedExchanges.set(s.invocation.promise, { bridge: s.invocation.bridge, operation: s.operation, value: exchangeValue,
+          release: async (guard, authorize) => {
+            const deadline = Date.now() + cleanupTimeoutMs;
+            let open = true;
+            const canRetire = () => open && Date.now() < deadline && liveExchange() && guard?.() === true;
+            try {
+              await bound(serialIpc(path.dirname(exchange.directory), async () => {
+                // Optional fresh delivery authority, after the queue wait but
+                // before unlink. A timed-out authorization cannot retire late.
+                if (authorize && (!canRetire() || (await bound(authorize(), Math.max(1, deadline - Date.now()))) !== true)) return;
+                if (canRetire()) retireOwnedExchange(exchange);
+              }), cleanupTimeoutMs);
+            } catch { /* A busy lane or IO failure never changes the completed call. */ }
+            finally { open = false; }
+          } });
+      }
     }
   }
   function call(binding, operation, args = {}, verification, options = {}) {
@@ -933,7 +1019,14 @@ export function createResearchRuntime(sdk, { packageRoot = ROOT, platform = proc
       view = dashboardViewOptions.get(options);
       if (view && (view.operation !== operation || !prepareDashboardRead)) throw fault('INVALID_REQUEST', 'Dashboard view requires a managed read owner');
       const dashboard = operation === 'dashboard_factgraph' || operation === 'dashboard_memory';
-      projectRead = dashboard || (['fact_get', 'fact_list_page'].includes(operation) && taskId !== undefined && binding.role === 'main'
+      const finalizeDigests = operation === PROJECT_FACT_DIGEST_BATCH;
+      if (operation === WORKER_CONTEXT_CORE && (taskId === undefined || binding.role !== 'worker'
+        || !validWorkerContextInput(args) || args.section === 'assignment'))
+        throw fault('INVALID_REQUEST', 'Invalid active worker context read');
+      if (finalizeDigests && (!isProjectFactDigestBatchArguments(binding.projectId, args) || !projectExchangeCalls.has(options)
+        || taskId === undefined || binding.role !== 'main' || !CONTROL_ID.test(binding.runId)))
+        throw fault('INVALID_REQUEST', 'Invalid internal finalize digest read');
+      projectRead = dashboard || finalizeDigests || (['fact_get', 'fact_list_page'].includes(operation) && taskId !== undefined && binding.role === 'main'
         && (projectScratchOptions.has(options) || CONTROL_ID.test(binding.runId)));
       if (dashboard) {
         const admitted = view || (operation === 'dashboard_factgraph' ? dashboardOptions.has(options) : dashboardMemoryOptions.has(options));
@@ -959,6 +1052,15 @@ export function createResearchRuntime(sdk, { packageRoot = ROOT, platform = proc
       if (typeof withExclusiveReadScratch === 'function') s.withScratchLifetime = (action, expected) => inScratchLifetime(s.dataRoot, action, expected);
       else if (prepareRead) s.frameProjectId = binding.projectId;
     }
+    const readout = projectWorkerResultCalls.get(options);
+    const readoutExchange = taskId === undefined && readout?.binding === binding && readout.operation === operation
+      && binding.role === 'main' && ['fact_list_page', 'fact_get'].includes(operation);
+    const dashboardExchange = operation === 'dashboard_factgraph' && dashboardOptions.has(options) && Object.keys(args).length === 0
+      || operation === 'dashboard_memory' && dashboardMemoryOptions.has(options) && args.view === 'overview';
+    if (ownsNewExchange && !s.frameProjectId && !s.withScratchLifetime && (readoutExchange || taskId !== undefined
+      && ((projectExchangeCalls.has(options) || dashboardExchange) && binding.role === 'main' && CONTROL_ID.test(binding.runId)
+        || workerExchangeCalls.has(options) && binding.role === 'worker' && binding.workerId && workerExchangeOps.has(operation))))
+      s.freshExchange = ownsNewExchange;
     s.interrupted.catch(() => {});
     s.cancel = (e) => { if (!s.cancelled) { s.cancelled = e; reject(e); } };
     owned.add(s);

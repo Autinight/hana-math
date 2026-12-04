@@ -2,6 +2,7 @@ import path from 'node:path';
 import { readResearchSessionInfo } from './research-session-info.mjs';
 import { NATIVE_RESEARCH_TOOLS } from './native-literature.mjs';
 import { NATIVE_EXPLORATION_TOOLS, resolveNativeExplorer } from './native-exploration.mjs';
+import { isPreparedToolSelectionError, recoverFreshToolSelection } from './prepared-tool-selection.mjs';
 
 const APP = 'hana-math';
 const BASE_BUILTIN_TOOLS = Object.freeze([...NATIVE_RESEARCH_TOOLS, 'wait_for_tasks', 'current_status', 'loop_control']);
@@ -80,6 +81,33 @@ function unavailableToolSelection(error) {
   const listed = /^(?:session tool selection contains unavailable tool names|setSessionActiveTools: requested tools are unavailable for this session): ([a-z_]+(?:, [a-z_]+){0,3})$/.exec(error.message);
   return !!listed && listed[1].split(', ').every(name => NATIVE_EXPLORATION_TOOLS.includes(name));
 }
+// Diagnostic only: never use this projection to decide whether to retry.
+function toolSelectionFailure(operation, error, requested) {
+  const unknown = { operation, reason: 'unknown' };
+  const setting = operation === 'set';
+  try {
+    if (error?.code !== 'APP_HOST_ERROR' || error.operation !== (setting ? 'session:set-active-tools' : 'session:tool-selection')) return unknown;
+    const message = error.message;
+    if (!text(message, 512)) return unknown;
+    if (message === 'session tool selection is unavailable') return { operation, reason: 'selector-unavailable' };
+    const method = setting ? 'setSessionActiveTools' : 'getSessionToolSelection';
+    if (message === `${method}: session runtime is not loaded`) return { operation, reason: 'runtime-not-loaded' };
+    if (!setting) return unknown; // The read call does not request tool names.
+    if (isPreparedToolSelectionError(error)) return { operation, reason: 'prepared-selection-not-applied' };
+    // This Host preflight reports a count mismatch, not which tools are missing.
+    if (message === 'session tool selection names tools that are not configured for this session') return { operation, reason: 'configured-tool-count' };
+    if (message === 'setSessionActiveTools: live tool availability is unavailable') return { operation, reason: 'live-availability-unavailable' };
+    const prefix = ['session tool selection contains unavailable tool names: ',
+      'setSessionActiveTools: requested tools are unavailable for this session: '].find(value => message.startsWith(value));
+    if (!prefix) return unknown;
+    const listed = message.slice(prefix.length).split(', ');
+    if (listed.length > requested.length || listed.some(name => !name.length || name.length > 64 || /[^A-Za-z0-9_-]/.test(name))
+      || new Set(listed).size !== listed.length) return unknown;
+    // Emit only local names from this attempt, never Host-resolved aliases or message text.
+    const names = requested.filter(name => listed.includes(name));
+    return names.length ? { operation, reason: 'unavailable-tools', names } : unknown;
+  } catch { return unknown; } // A diagnostic must never replace the original error.
+}
 function confirmSelection(value, sessionId) {
   check(ok(value) && value.sessionId === sessionId && ['current', 'next-turn'].includes(value.effective)
     && toolNames(value.toolNames) && (value.pendingToolNames === null || toolNames(value.pendingToolNames)), 'TOOL_SELECTION_UNCONFIRMED');
@@ -149,13 +177,24 @@ async function confirmModelContext(sdk, state) {
   }
 }
 
+async function hasIdleMainContext(sdk, sessionId, savedModel) {
+  try {
+    const context = await sdk.sessions.context({ sessionId });
+    if (!object(context) || context.sessionId !== sessionId) return false;
+    const configured = context.model;
+    return object(configured) && configured.id === savedModel.id && configured.provider === savedModel.provider
+      && context.isStreaming === false && context.isCompacting === false && context.pendingMessageCount === 0;
+  } catch { return false; } // No idle proof; keep the original tool-selection failure.
+}
+
 /** Trusted ProjectService backend only. onState(snapshot) must durably save each
  * checkpoint (undefined is success; false/{ok:false}/{error} or a rejection fails).
  * Success returns the ready snapshot; failures throw with the latest snapshot in
  * error.state, including any unverified create locators. Never retry create from
  * an unconfirmed record. The caller serializes/idempotently gates project setup.
  * sessionModel and modelReadback are configuration evidence, never inference.
- * Only sessionId and model.id/provider may be read from sessions.context.
+ * Read only sessionId and model.id/provider from sessions.context, plus three
+ * scalar activity fields when proving idle before a tool-selection reset.
  * No Agent writes, messages, subscriptions, /loop, or session cleanup occur here.
  * Tool selection is not authority; ProjectService must authorize every operation.
  */
@@ -225,18 +264,44 @@ export async function createProjectMainSession(sdk, input) {
     state.identityConfirmed = true; state.lifecycle = info.lifecycle; state.createState = 'confirmed';
     state.phase = 'tool-selection';
     let activeRequested = requested, explorationErrorCode = null, selection;
-    try { selection = await sdk.sessions.setActiveTools({ sessionId: state.sessionId, toolNames: [...activeRequested] }); }
-    catch (error) {
-      if (!NATIVE_EXPLORATION_TOOLS.every(name => requested.includes(name)) || !unavailableToolSelection(error)) throw error;
-      explorationErrorCode = codeOf(error);
-      activeRequested = includeGoalTools ? BASE_GOAL_TOOL_NAMES : BASE_TOOL_NAMES;
-      selection = await sdk.sessions.setActiveTools({ sessionId: state.sessionId, toolNames: [...activeRequested] });
+    const sessionId = state.sessionId;
+    let operation, attempted;
+    const setActiveTools = input => {
+      operation = 'set'; attempted = [...input.toolNames];
+      return sdk.sessions.setActiveTools(input); // ProjectService supplies its setup-permit wrapper.
+    };
+    const getToolSelection = input => {
+      operation = 'get';
+      return sdk.sessions.getToolSelection(input);
+    };
+    async function setInitialTools() {
+      try { return await setActiveTools({ sessionId, toolNames: [...activeRequested] }); }
+      catch (error) {
+        if (!NATIVE_EXPLORATION_TOOLS.every(name => requested.includes(name)) || !unavailableToolSelection(error)) throw error;
+        explorationErrorCode = codeOf(error);
+        activeRequested = includeGoalTools ? BASE_GOAL_TOOL_NAMES : BASE_TOOL_NAMES;
+        return setActiveTools({ sessionId, toolNames: [...activeRequested] });
+      }
+    }
+    try {
+      selection = await setInitialTools().catch(async error => {
+        if (!isPreparedToolSelectionError(error) || activeRequested.length === 0 || !await hasIdleMainContext(sdk, sessionId, state.model)) throw error;
+        return recoverFreshToolSelection(error, { sessionId, toolNames: activeRequested }, { setActiveTools, getToolSelection });
+      });
+    } catch (error) {
+      state.toolSelectionFailure = toolSelectionFailure(operation, error, attempted);
+      throw error;
     }
     state.toolSelection = selectionInfo(selection, activeRequested, explorationErrorCode);
     confirmTools(selection, state.sessionId, activeRequested);
     // App model-facing names are host-resolved and opaque. Do not fabricate them
     // from local names; confirm the exact accepted set through the public read API.
-    const current = await sdk.sessions.getToolSelection({ sessionId: state.sessionId });
+    let current;
+    try { current = await getToolSelection({ sessionId }); }
+    catch (error) {
+      state.toolSelectionFailure = toolSelectionFailure('get', error);
+      throw error;
+    }
     confirmTools(current, state.sessionId, activeRequested);
     check(sameTools(current.toolNames, selection.toolNames), 'TOOL_SELECTION_UNCONFIRMED');
     state.toolSelection = selectionInfo(current, activeRequested, explorationErrorCode);

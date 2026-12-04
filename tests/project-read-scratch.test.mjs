@@ -78,6 +78,40 @@ async function assertSettled(g,call){
   return m;
 }
 
+test('Project retires 120 distinct Host read tasks only after each final audit is on disk', { timeout: 30_000 }, async t => {
+  const g = await setup(t, { exclusive: false }), count = 120, recycled = [], old = 'historical-task', foreign = 'foreign-task';
+  const historical = { taskId: old, pluginId: 'hana-math', scope: 'app', delivery: 'none', status: 'completed', handlerKey: null, retryable: false,
+    parentSessionId: null, parentSessionPath: null, metadata: { projectId: g.projectId, controlId: 'control-historical', externalId: 'control-historical', operation: 'fact_get' } };
+  g.f.tasks.set(old, historical); g.f.tasks.set(foreign, { ...historical, taskId: foreign, pluginId: 'other' });
+  const before = structuredClone(g.f.tasks);
+  g.hooks.start = ({ taskId, req }) => {
+    const task = g.f.tasks.get(taskId);
+    assert.partialDeepStrictEqual(task, { status: 'pending', scope: 'app', delivery: 'none',
+      metadata: { controlId: req.context.runId, externalId: req.context.runId, projectId: g.projectId } });
+  };
+  g.f.sdk.tasks.recycle = async (taskId, options) => {
+    assert.equal(options, undefined);
+    const call = g.calls.at(-1); assert.equal(call.taskId, taskId);
+    const row = await assertSettled(g, call);
+    assert.equal(row.taskStatus, 'completed'); assert.equal(row.author, 'saved-main');
+    assert.equal(g.f.tasks.delete(taskId), true); recycled.push(taskId);
+    return { ok: true };
+  };
+  for (let i = 0; i < count; i++) {
+    if (i % 2 === 0) assert.deepEqual((await g.read({ factId: facts[0].fact_id })).fact, facts[0]);
+    else assert.equal((await g.read({ limit: 1 })).facts[0].fact_id, facts[0].fact_id);
+    assert.deepEqual(g.f.tasks, before);
+  }
+  assert.deepEqual(recycled, g.calls.map(call => call.taskId));
+  assert.equal(new Set(recycled).size, count);
+  const local = await names(g.records); assert.equal(local.length, count);
+  await g.f.service.dispose(); await g.f.open();
+  assert.equal((await g.status()).coreOperations.length, count);
+  assert.deepEqual(await names(g.records), local); assert.deepEqual(g.f.tasks, before);
+  assert.equal(recycled.length, count);
+  t.diagnostic(`${count} fresh tasks, ${recycled.length} recycled, ${local.length} saved audits, ${g.f.tasks.size - before.size} new Host history entries`);
+});
+
 for (const exclusive of [false,true]) test(`Project scratch: eight validated reads preserve eight settled records (${exclusive ? 'exclusive fixture' : 'default'})`,async t=>{
   const g=await setup(t,{exclusive}); let options={limit:1}; const m=[];
   assert.equal((await fs.stat(g.ipc)).mode & 0o777, 0o700);

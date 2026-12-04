@@ -616,7 +616,9 @@ test('registered math_goal_main enforces bound-main identity and drives the actu
   const registration = await registerMathResearch(f.sdk, legacy, f.service); t.after(() => registration.dispose());
   const p = await f.create(), other = await f.create(), mainTool = tools.get('math_goal_main'), creatorTool = tools.get('math_goal');
   assert.equal(Object.hasOwn(creatorTool, 'sessionPermission'), false);
-  for (const [name, tool] of tools) if (name !== 'math_goal_main') assert.equal(Object.hasOwn(tool, 'sessionPermission'), false);
+  assert.deepEqual([...tools].filter(([, tool]) => Object.hasOwn(tool, 'sessionPermission')).map(([name]) => name).sort(),
+    ['fact_get', 'math_goal_main', 'math_worker_context']);
+  for (const name of ['fact_get', 'math_worker_context']) assert.deepEqual(tools.get(name).sessionPermission, { readOnly: true }, name);
   const permission = mainTool.sessionPermission;
   assert.deepEqual(structuredClone(permission), JSON.parse(JSON.stringify(permission)));
   assert.equal(permission.auto, 'allow'); assert.equal(Object.hasOwn(permission, 'readOnly'), false);
@@ -1932,4 +1934,68 @@ test('create/input and tool selectors cannot override identity; literature uses 
   await assert.rejects(f.service.invoke('gm_search', { query: 'opaque', projectId: 'project-other' }, p.context));
   await f.service.invoke('search_arxiv_theorems', { query: 'opaque literature' }, p.context);
   assert.deepEqual(f.calls.literature, [['opaque literature', 10]]);
+});
+
+test('setMaxRounds updates only configured project maxRounds for subsequent starts, persists across reopen, and enforces creator-only/legacy boundaries', async t => {
+  const f = await fixture(t), p = await f.create({
+    problem: 'opaque maxRounds update',
+    workerPolicy: { maxRounds: 4, roundTimeoutSeconds: 180, roundDelaySeconds: 0.5, maxConsecutiveFailures: 2 },
+  });
+  const other = await f.create({ problem: 'opaque other project', workerPolicy: { maxRounds: 9 } });
+
+  // Non-creator callers (bound main, another creator, foreign/worker sessions) are denied without mutating policy.
+  for (const denied of [p.context, { callToken: 'opaque-foreign', sessionPath: '/fixture/foreign.jsonl' }, { callToken: 'opaque-worker', sessionPath: '/fixture/worker.jsonl' }]) {
+    await assert.rejects(f.service.setMaxRounds({ projectId: p.projectId, maxRounds: 10 }, denied), { code: 'PROJECT_OWNER_DENIED' });
+  }
+  for (const bad of [{ projectId: p.projectId, maxRounds: -1 }, { projectId: p.projectId, maxRounds: 2.5 }, { projectId: p.projectId, maxRounds: '3' },
+    { projectId: p.projectId, maxRounds: 3, extra: true }]) {
+    await assert.rejects(f.service.setMaxRounds(bad, origin), { code: 'PROJECT_INVALID_INPUT' });
+  }
+
+  // Start run-1 under maxRounds=4, then update to 10 while run-1 is active.
+  await f.service.assign({ task: 'opaque round-1' }, p.context);
+  const run1 = await f.service.start({ projectId: p.projectId }, p.context);
+  assert.equal(run1.workerPolicy.maxRounds, 4);
+  const updated = await f.service.setMaxRounds({ projectId: p.projectId, maxRounds: 10 }, origin);
+  assert.deepEqual(updated, {
+    projectId: p.projectId,
+    previousMaxRounds: 4,
+    workerPolicy: { maxRounds: 10, roundTimeoutSeconds: 180, roundDelaySeconds: 0.5, maxConsecutiveFailures: 2 },
+    workerBridge: 'configured-research-rounds',
+    appliesTo: 'subsequent-worker-starts',
+  });
+  // Active run-1 keeps its captured policy; other project is untouched.
+  const during = await f.service.status(p.projectId, origin);
+  assert.deepEqual(during.workerPolicy, updated.workerPolicy);
+  assert.equal(during.worker.status.workerPolicy.maxRounds, 4);
+  assert.equal((await f.service.status(other.projectId, origin)).workerPolicy.maxRounds, 9);
+
+  // Stop run-1, start run-2: subsequent start picks up maxRounds=10, then update to 0 (unlimited) and verify persistence across reopen.
+  await f.service.stop({ projectId: p.projectId, force: true }, origin);
+  const run2 = await f.service.start({ projectId: p.projectId }, p.context);
+  assert.deepEqual(run2.workerPolicy, { maxRounds: 10, roundTimeoutSeconds: 180, roundDelaySeconds: 0.5, maxConsecutiveFailures: 2 });
+  await f.service.stop({ projectId: p.projectId, force: true }, origin);
+
+  const unlimited = await f.service.setMaxRounds({ projectId: p.projectId, maxRounds: 0 }, origin);
+  assert.equal(unlimited.previousMaxRounds, 10);
+  assert.equal(unlimited.workerPolicy.maxRounds, 0);
+  assert.equal(unlimited.workerPolicy.roundTimeoutSeconds, 180);
+
+  await f.service.dispose();
+  await f.open();
+  const reopened = await f.service.status(p.projectId, origin);
+  assert.deepEqual(reopened.workerPolicy, { maxRounds: 0, roundTimeoutSeconds: 180, roundDelaySeconds: 0.5, maxConsecutiveFailures: 2 });
+  const run3 = await f.service.start({ projectId: p.projectId }, p.context);
+  assert.equal(run3.workerPolicy.maxRounds, 0);
+  assert.equal(run3.workerPolicy.roundTimeoutSeconds, 180);
+
+  // Legacy project without workerPolicy must never be silently upgraded.
+  await f.service.dispose();
+  await persistLegacy(f, other.projectId);
+  const legacyFile = path.join(f.dataDir, 'research/projects', other.projectId, 'project.json');
+  const legacyBefore = await fs.readFile(legacyFile);
+  await f.open();
+  await assert.rejects(f.service.setMaxRounds({ projectId: other.projectId, maxRounds: 0 }, origin), { code: 'PROJECT_LEGACY_POLICY_IMMUTABLE' });
+  assert.equal(Object.hasOwn(await f.service.status(other.projectId, origin), 'workerPolicy'), false);
+  assert.deepEqual(await fs.readFile(legacyFile), legacyBefore);
 });

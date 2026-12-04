@@ -422,15 +422,45 @@ test('unrecognized Host task status keeps settlement unknown and admission block
 test('stop retains admission uncertainty and cleans late task or schedule receipts', async t => {
   for (const phase of ['task', 'schedule']) await t.test(phase, async t => {
     const gate = defer(), entered = defer(), f = await fixture(t, { [`${phase}Gate`]: gate, entered });
+    let listed = 0;
+    f.sdk.tasks.list = async () => { listed++; return [...f.tasks.values()]; };
+    f.sdk.tasks.listSchedules = async () => { listed++; return [...f.schedules.values()]; };
     const starting = f.start(); const rejected = assert.rejects(starting, { code: 'PROJECT_SUMMARY_STOPPED' });
     await entered.promise;
-    const reportId = f.calls.creates[0].metadata.reportId;
-    const stopped = await f.service.stop(f.p, { reportId }, owner);
-    assert.equal(stopped.state, 'stopped'); assert.equal(stopped.cleanupPending, true);
-    await assert.rejects(f.start(), { code: 'PROJECT_SUMMARY_BUSY' });
-    gate.resolve(); await rejected;
-    const status = await f.service.status(f.p, { reportId }, owner);
+    const reportId = f.calls.creates[0].metadata.reportId, q = { reportId };
+    const metadata = () => f.store.readJson(`${f.root(reportId)}/metadata.json`);
+    try {
+      if (phase === 'schedule') {
+        const writingStop = defer(), wroteStop = defer(), write = f.store.write;
+        f.store.write = async (name, bytes, ...rest) => {
+          if (name.endsWith('/metadata.json') && JSON.parse(bytes).stopRequested) {
+            writingStop.resolve(); await wroteStop.promise;
+          }
+          return write(name, bytes, ...rest);
+        };
+        const stopping = f.service.stop(f.p, q, owner);
+        stopping.catch(() => {});
+        let fired;
+        try {
+          await writingStop.promise;
+          fired = f.dispatch(q);
+          fired.catch(() => {});
+          assert.equal((await f.service.status(f.p, q, owner)).state, 'stopped');
+        } finally { wroteStop.resolve(); }
+        assert.equal((await fired).status, 'ignored', 'dispatch during stop persistence must not start writing');
+        assert.equal((await stopping).cleanupPending, true);
+      } else {
+        assert.equal((await f.service.stop(f.p, q, owner)).cleanupPending, true);
+      }
+      const stopped = await metadata();
+      assert.equal(stopped.state, 'stopped'); assert.equal(stopped.stopRequested, true);
+      assert.equal(stopped.cleanupPending, true); assert.equal(stopped[`${phase}Creating`], true);
+      assert.equal(stopped.taskSettlement, 'pending'); assert.equal(listed, 0);
+      await assert.rejects(f.start(), { code: 'PROJECT_SUMMARY_BUSY' });
+    } finally { gate.resolve(); await rejected; }
+    const status = await f.service.status(f.p, q, owner);
     assert.equal(status.state, 'stopped'); assert.equal(status.cleanupPending, false); assert.equal(status.taskSettlement, 'confirmed');
+    assert.equal(f.tasks.get(status.taskId).error, 'PROJECT_SUMMARY_STOPPED');
     assert.equal(f.schedules.size, 0); assert.equal(f.calls.writer.length, 0);
     assert.equal((await f.start()).state, 'queued');
   });
@@ -440,11 +470,61 @@ test('dispose cleans a late schedule receipt without starting the writer', async
   const scheduleGate = defer(), entered = defer(), f = await fixture(t, { scheduleGate, entered });
   const starting = f.start(); const rejected = assert.rejects(starting, { code: 'PROJECT_DISPOSED' });
   await entered.promise; const reportId = f.calls.creates[0].metadata.reportId;
-  assert.equal((await f.service.dispose()).cleanupPending, true);
-  scheduleGate.resolve(); await rejected;
+  try { assert.deepEqual(await f.service.dispose(), { cleanupPending: true, errors: [] }); }
+  finally { scheduleGate.resolve(); await rejected; }
   const status = await f.service.status(f.p, { reportId }, owner);
   assert.equal(status.state, 'stopped'); assert.equal(status.cleanupPending, false); assert.equal(status.taskSettlement, 'confirmed');
+  assert.equal(f.tasks.get(status.taskId).error, 'PROJECT_DISPOSED');
   assert.equal(f.schedules.size, 0); assert.equal(f.calls.writer.length, 0);
+});
+
+test('dispose during creation marker persistence does not issue the not-yet-sent Host call', async t => {
+  for (const phase of ['task', 'schedule']) await t.test(phase, async t => {
+    const entered = defer(), release = defer(), f = await fixture(t), write = f.store.write, schedule = f.sdk.tasks.schedule;
+    let scheduleCalls = 0;
+    f.sdk.tasks.schedule = input => { scheduleCalls++; return schedule(input); };
+    f.store.write = async (name, bytes, ...rest) => {
+      if (name.endsWith('/metadata.json') && JSON.parse(bytes)[`${phase}Creating`]) {
+        entered.resolve(); await release.promise;
+      }
+      return write(name, bytes, ...rest);
+    };
+    const starting = assert.rejects(f.start(), { code: 'PROJECT_DISPOSED' });
+    await entered.promise;
+    const disposing = f.service.dispose();
+    release.resolve();
+    await Promise.all([starting, disposing]);
+    assert.equal(f.calls.creates.length, phase === 'task' ? 0 : 1);
+    assert.equal(scheduleCalls, 0); assert.equal(f.calls.writer.length, 0);
+    assert.deepEqual(await f.service.dispose(), { cleanupPending: false, errors: [] });
+  });
+});
+
+test('real schedule receipt timeout retains stop and creation evidence until recovery', { timeout: 30000 }, async t => {
+  const scheduleGate = defer(), entered = defer(), f = await fixture(t, { scheduleGate, entered });
+  t.after(() => scheduleGate.resolve());
+  let listed = 0;
+  f.sdk.tasks.listSchedules = async () => { listed++; return []; };
+  const starting = assert.rejects(f.start(), { code: 'PROJECT_REPORT_CONTROL_TIMEOUT' });
+  await entered.promise;
+  const q = { reportId: f.calls.creates[0].metadata.reportId };
+  assert.equal((await f.service.stop(f.p, q, owner)).cleanupPending, true);
+  await starting; // Real control deadline, with the original SDK promise still unresolved.
+  const pending = await f.store.readJson(`${f.root(q.reportId)}/metadata.json`);
+  assert.equal(pending.state, 'stopped'); assert.equal(pending.stopRequested, true);
+  assert.equal(pending.error, 'PROJECT_REPORT_CONTROL_TIMEOUT'); assert.equal(pending.taskSettlement, 'pending');
+  assert.equal(pending.cleanupPending, true); assert.equal(pending.scheduleCreating, true);
+  assert.equal((await f.service.stop(f.p, q, owner)).cleanupPending, true);
+  assert.equal(listed, 0, 'even after the admission exits, an unresolved SDK promise rules out trusting an empty list');
+  await assert.rejects(f.start(), { code: 'PROJECT_SUMMARY_BUSY' });
+  assert.equal(f.schedules.size, 1); assert.equal(f.calls.writer.length, 0);
+
+  f.sdk.tasks.listSchedules = async () => { listed++; return [...f.schedules.values()]; };
+  await f.open();
+  const recovered = await f.service.status(f.p, q, owner);
+  assert.equal(recovered.state, 'interrupted'); assert.equal(recovered.cleanupPending, false);
+  assert.equal(recovered.taskSettlement, 'confirmed'); assert.equal(listed, 1);
+  assert.equal(f.schedules.size, 0); assert.equal(f.calls.writer.length, 0); assert.equal(f.calls.creates.length, 1);
 });
 
 test('restart never replays queued report', async t => {

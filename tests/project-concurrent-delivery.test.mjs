@@ -54,8 +54,8 @@ async function concurrentDeliveryFixture(t, deliveryByWorker) {
     models: { listAvailable: async () => ({ models: [{ provider: 'fixture-provider', id: 'fixture-model' }] }) },
     tools: {
       async list() {
-        return ['gm_add', 'gm_search', 'fact_submit', 'fact_search', 'fact_revoke', 'search_arxiv_theorems',
-          'math_assign', 'math_local_memory', 'math_verification_report', 'math_project', 'math_goal', 'math_goal_main']
+        return ['gm_add', 'gm_search', 'fact_submit', 'fact_search', 'fact_get', 'fact_revoke', 'search_arxiv_theorems',
+          'math_assign', 'math_local_memory', 'math_worker_context', 'math_verification_report', 'math_project', 'math_goal', 'math_goal_main']
           .map(name => ({ name, source: { kind: 'app', appId: APP }, availability: { registered: true } }));
       },
     },

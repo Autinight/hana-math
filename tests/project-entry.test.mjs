@@ -61,11 +61,11 @@ test('production index and project dependencies import and register through the 
   await assert.rejects(entry.default.apply({ ...context }), { code:'HANA_MATH_DUPLICATE_SETUP' });
   assert.equal(calls.length, registered);
   await assert.rejects(fs.lstat(path.join(dataDir,'research/core-calls')), {code:'ENOENT'});
-  assert.deepEqual([...tools.keys()], ['math_context', 'math_dashboard_view', 'math_research', 'gm_add', 'gm_search', 'fact_submit', 'fact_search',
-    'fact_revoke', 'search_arxiv_theorems', 'math_assign', 'math_local_memory', 'math_verification_report', 'math_project', 'math_goal', 'math_goal_main']);
+  assert.deepEqual([...tools.keys()], ['math_context', 'math_dashboard_view', 'math_research', 'gm_add', 'math_worker_context', 'gm_search', 'fact_submit', 'fact_search',
+    'fact_get', 'fact_revoke', 'search_arxiv_theorems', 'math_assign', 'math_local_memory', 'math_verification_report', 'math_project', 'math_goal', 'math_goal_main']);
   assert.deepEqual(tools.get('math_dashboard_view').view, { providerId: 'app:hana-math/live-dashboard' });
   const { LIVE_ACTIVATE, LIVE_ROUTE, livePaths } = await import(new URL('ui/dashboard/live-protocol.mjs', appRoot));
-  assert.deepEqual(routes, [['GET', '/panel'], ['GET', '/editor/assistant/:id'], ['POST', '/editor/assistant/:id'], ['GET', '/editor/role/:id'], ['POST', '/editor/role/:id'],
+  assert.deepEqual(routes, [['GET', '/panel'], ['GET', '/editor/role/:id'], ['POST', '/editor/role/:id'],
     ['GET', '/settings/tex'], ['POST', '/settings/tex'], ['POST', '/settings/tex/test'],
     ...[LIVE_ACTIVATE, ...livePaths.map(p => LIVE_ROUTE + p), `${LIVE_ROUTE}/api/fact/:factId`].map(p => ['GET', p]),
     ['GET', '/workspace-monitor/current'],

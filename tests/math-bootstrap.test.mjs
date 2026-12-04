@@ -69,8 +69,8 @@ async function applyFixture(t, { breakProbe=false, failRegistration=false, callb
     plugin:{ownerPluginId:'hana-math',visibility:'plugin_private',kind:'role',roleId} });
   const readAgents = args => {
     panelReads.push(['agents.list',args]);
-    return {agents:[{id:'fixture-assistant',name:'Named assistant',isPrimary:true,state:'active',deletedAt:null,ownerPluginId:null,visibility:'public'},
-      agent('fixture-worker','Saved worker','worker'),agent('hana-math-verifier','Recovered verifier','verifier'),
+    assert.deepEqual(args,{lifecycle:'all'});
+    return {agents:[agent('fixture-worker','Saved worker','worker'),agent('hana-math-verifier','Recovered verifier','verifier'),
       {...agent('foreign','Not public','worker'),ownerPluginId:'other-app'}]};
   };
   const readRoles = () => { panelReads.push(['roles.list']); return {roles:['main','worker','verifier','explorer']
@@ -148,21 +148,21 @@ test('real apply rejects rather than queues through assembly and reaches READY w
   assert.deepEqual(await discovery.json(),{state:'unavailable'});
   const panel = await f.panel();
   assert.equal(panel.status,200);
-  const {assistants,roles} = await panel.json();
-  assert.equal(assistants.state,'ready'); assert.equal(roles.state,'ready');
-  assert.deepEqual(assistants.items.map(row=>[row.id,row.name]),[['fixture-assistant','Named assistant']]);
+  const payload = await panel.json();
+  assert.deepEqual(Object.keys(payload),['roles','tex']);
+  const {roles} = payload;
+  assert.equal(roles.state,'ready');
   assert.deepEqual(roles.items.map(row=>[row.id,row.name,row.agentId]),[
     ['main','Preset main',null], ['worker','Saved worker','fixture-worker'],
     ['verifier','Recovered verifier','hana-math-verifier'], ['explorer','Preset explorer',null],
   ]);
-  assert.deepEqual(f.panelReads.filter(([operation])=>operation==='agents.list'),[
-    ['agents.list',{scope:'all',lifecycle:'active'}], ['agents.list',{lifecycle:'all'}],
-  ]);
+  assert.deepEqual(f.panelReads.filter(([operation])=>operation==='agents.list'),[['agents.list',{lifecycle:'all'}]]);
   assert.deepEqual(f.mutations,[]);
   const reads = f.panelReads.length;
   assert.equal((await f.panel('HEAD')).status,503);
   assert.equal(f.panelReads.length,reads);
-  for (const route of ['/editor/assistant/:id','POST /editor/assistant/:id','/editor/role/:id','POST /editor/role/:id','/live-dashboard/activate','/live-dashboard/api/overview','/workspace-monitor/api/overview']) {
+  for (const route of ['/editor/assistant/:id','POST /editor/assistant/:id']) assert.equal(f.routes.has(route),false,route);
+  for (const route of ['/editor/role/:id','POST /editor/role/:id','/settings/tex','POST /settings/tex','POST /settings/tex/test','/live-dashboard/activate','/live-dashboard/api/overview','/workspace-monitor/api/overview']) {
     const handler = f.routes.get(route);
     assert.equal(typeof handler,'function',route);
     const refused = await handler({});
@@ -220,7 +220,7 @@ for (const closing of ['failed','disposed']) test(`real apply suppresses a late 
     async onFinalRegistration({panel,ctx}) {
       const request = ctx.bus.request;
       ctx.bus.request = async (verb,args) => {
-        if (verb==='agent:list' && args.lifecycle==='active') { inPanel.resolve(); await release.promise; }
+        if (verb==='agent:list' && args.scope==null && args.lifecycle==='all') { inPanel.resolve(); await release.promise; }
         return request(verb,args);
       };
       pending = panel();

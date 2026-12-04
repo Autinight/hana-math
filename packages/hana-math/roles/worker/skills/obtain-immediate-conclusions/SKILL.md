@@ -28,7 +28,7 @@ Read from memory and current context:
 
 Publish each conclusion to global memory with `gm_add` (kind `conclusion`):
 `claim` = the conclusion's statement, `evidence` = the derivation/justification
-that makes it checkable, and carry these fields in the record:
+that makes it checkable. Put these fields in `links`:
 
 ```json
 {
@@ -55,11 +55,11 @@ Rules:
 - `gm_add` (publish the conclusion finding)
 - `gm_search` (recall related findings across the swarm)
 - `search_arxiv_theorems` for nontrivial consequences
-- Codex built-in web search for background definitions/terminology
+- `web_search` for background definitions/terminology
 
 ## Failure Logging
 
-If no meaningful consequence is found, note it in your local memory (`events`) with:
+If no meaningful consequence is found, use `math_local_memory` (`append`) to note:
 
 - `event_type="immediate_conclusions_stalled"`
 - missing assumptions and suspected blockers

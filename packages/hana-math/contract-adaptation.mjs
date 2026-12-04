@@ -45,19 +45,24 @@ const REPLACEMENTS = {
       why: 'codex session -> Hana App session.',
     },
     {
-      from: 'your own files (`local_memory/notes.jsonl`, `events.jsonl`): raw thinking and\n',
-      to: 'your own private notes through `math_local_memory` (append/read): raw thinking and\n',
-      why: 'No direct file write; local memory is a tool (parity A-03).',
+      from: 'below and in the skills under\n`agents/skills/worker/`; the *workflow* (the three memories, the verifier-gated\npromotion) is Danus\'s.',
+      to: 'below and in your role skills;\nthe *workflow* (the three memories, the verifier-gated promotion) is Danus\'s.',
+      why: 'Use the mounted role skills.',
     },
     {
-      from: 'No tool — just files.',
-      to: 'No other tool is needed for this notebook.',
-      why: 'Follows from the tool mapping above.',
+      from: 'Your own running log. Write/read/grep\n  your own files (`local_memory/notes.jsonl`, `events.jsonl`): raw thinking and\n  branch decisions into `notes`, what you did into `events`. Nobody else reads it.\n  No tool — just files.',
+      to: 'Your own running log. Read and append raw thinking,\n  branch decisions and what you did with `math_local_memory` (`read` / `append`).\n  Nobody else reads it.',
+      why: 'Private notes use the worker memory tool (parity A-03).',
+    },
+    {
+      from: '**`gm_add`**; recall with **`gm_search`** (and read the `<kind>.jsonl` files\n  directly).',
+      to: '**`gm_add`**; recall with **`gm_search`**.',
+      why: 'Remove the old direct read.',
     },
     {
       from: 'verifier-accepted facts. Read a fact directly (`fact_graph/facts/<id>.md`).',
-      to: 'verifier-accepted facts. Read a fact through `fact_search` and `math_project`\n`result` with its factId.',
-      why: 'No filesystem access to the fact graph.',
+      to: 'verifier-accepted facts. Read a known fact with `fact_get({fact_id})`, which\n  returns its Markdown and `predecessors`. Use `fact_search({query})` to find IDs.',
+      why: 'Use the current worker’s fact read and lookup tools.',
     },
     {
       from: 'You run in an autonomous outer loop: each round is a fresh codex session that',
@@ -65,14 +70,94 @@ const REPLACEMENTS = {
       why: 'codex session -> Hana worker session.',
     },
     {
-      from: 'from `fact_graph/facts/<fact_id>.md` on a relevant hit.',
-      to: 'from `math_project` `result` with that factId on a relevant hit.',
-      why: 'Same read path as above.',
+      from: '## TASK.md & master_guidance — read both first',
+      to: '## Assignment & master_guidance — read both first',
+      why: 'Use the registered worker context tool.',
     },
     {
-      from: '- Plus the skills under `agents/skills/worker/` and codex built-ins.',
-      to: '- Plus the role skills mounted with this App and the Host built-ins.',
-      why: 'Skills are package-mounted; there is no codex.',
+      from: '- **`TASK.md`** (in your worker dir) — your **per-worker assignment**: which\n  branch / subgoal is *yours* this round. The main agent writes it (`danus\n  assign`) and may re-task you between rounds, so re-read it every round.\n- **`master_guidance`** (global memory) — the main agent\'s periodic',
+      to: '- **`math_worker_context({section:"assignment"})`** reads your **per-worker\n  assignment**: which branch / subgoal is *yours* this round. The main agent may\n  re-task you between rounds, so read it every round.\n- **`math_worker_context({section:"guidance"})`** reads the latest `master_guidance`,\n  if any — the main agent\'s periodic',
+      why: 'Keep per-round steering and separate latest guidance from BM25 recall.',
+    },
+    {
+      from: '`TASK.md` narrows the shared `master_guidance` to your lane: the guidance says\n*how* to think, your `TASK.md` says *which* part is yours.\n\n**After you finish your `TASK.md` assignment — or if `TASK.md` is unassigned /\nempty — do not idle.**',
+      to: 'Your assignment narrows the shared `master_guidance` to your lane: the guidance\nsays *how* to think, your assignment says *which* part is yours.\n\n**After you finish your assignment — or if it is unassigned / empty — do not idle.**',
+      why: 'Keep the alignment and self-direction rules.',
+    },
+    {
+      from: 'new `TASK.md` the main agent writes — re-read both each round and switch back the',
+      to: 'new assignment from the main agent — re-read both each round and switch back the',
+      why: 'Keep the assignment priority.',
+    },
+    {
+      from: 'First read `TASK.md` (your assignment) and `master_guidance`; `gm_search` recent\nglobal memory (siblings\' findings, dead ends, `verification` traces); read the\nfact graph facts you might build on; recall your local memory.',
+      to: 'First call `math_worker_context({section:"assignment"})` and\n`math_worker_context({section:"guidance"})`; use `gm_search` to recall global memory\n(siblings\' findings, dead ends, `verification` traces); use `fact_get({fact_id})`\nfor facts you might build on and recall your local memory.',
+      why: 'Resume through the real input channels.',
+    },
+    {
+      from: 'the glossary check, calls the verifier, writes the fact **iff accepted**, and\n**always records the verdict to global memory** (kind `verification`), so an\noutcome is never lost. The verifier is the sole authority on correctness; no\npeer/LLM opinion substitutes for it. Two edge cases to handle from the return\nvalue: `verdict="error"` means the verify service was unavailable — just retry;\nan accepted submission with `write_error` (e.g. a predecessor was revoked) means\nthe fact was not written — re-prove or avoid that predecessor. If a submission\ndoes not pass:',
+      to: 'glossary precheck and sends a pending candidate to independent verification.\nPending is not acceptance; end the current turn and wait for actual feedback.\nThe verifier is the sole authority on correctness; no peer/LLM opinion\nsubstitutes for it. Build on the result only after `accepted: true` returns a\nconfirmed `fact_id`. If a submission does not pass:',
+      why: 'Remove obsolete return-value instructions; preserve the acceptance gate.',
+    },
+    {
+      from: 'Each `fact_submit` outcome is logged to global memory (kind `verification`);\n`gm_search` it to learn from siblings\' rejections rather than repeating them. On\naccept, **cite the returned `fact_id`** downstream and build only on facts.',
+      to: 'Recall recorded `verification` findings with `gm_search` to learn from siblings\'\nrejections rather than repeating them. On acceptance, **cite the returned\n`fact_id`** downstream and build only on facts.',
+      why: 'Do not promise a trace for a precheck rejection or operational failure.',
+    },
+    {
+      from: 'the Greek parameter names — see DATA_MODEL §3',
+      to: 'the Greek parameter names',
+      why: 'Keep the notation rule without the upstream file locator.',
+    },
+    {
+      from: 'Check the project glossary before naming something,\n  and reuse the same symbol for the same object as everyone else.',
+      to: 'Look up an exact symbol with\n  `math_worker_context({section:"glossary", symbol})` and reuse the same symbol\n  for the same object as everyone else.',
+      why: 'Keep shared notation through the registered glossary query.'
+    },
+    {
+      from: "Read only inside your own working\n  directory and the shared project stores (global memory, the fact graph). Do\n  **not** read parent directories, home-directory config, global skill\n  directories, other workers' private `local_memory/`, or any other project — the",
+      to: "Read permitted working materials and Host-mounted role\n  skills; use role tools for project stores. Do **not** read parent directories,\n  home-directory config, global skill directories, other workers' private\n  memory, or any other project — the",
+      why: 'Keep isolation while allowing the Host-mounted skills and role tools.',
+    },
+    {
+      from: 'and the required Danus\n  MCP/CLI operations are allowed, but no machine-produced computation may be used\n  to discover, test, or support mathematics.',
+      to: 'and the role tools are\n  allowed, but no machine-produced computation may be used to discover, test, or\n  support mathematics.',
+      why: 'Keep the text-only constraint and its valid exceptions.'
+    },
+    {
+      from: '- MCP: `gm_add` (publish a finding), `gm_search` (BM25 recall over findings),\n',
+      to: '- Tools: `gm_add` (publish a finding), `gm_search` (BM25 recall over findings),\n',
+      why: 'These are App tools.'
+    },
+    {
+      from: '`search_arxiv_theorems` (Matlas arXiv theorem search). Local\n  memory and all reads are direct file operations — no tool.',
+      to: '`search_arxiv_theorems` (Matlas arXiv theorem search).',
+      why: 'Remove the false direct-read instruction.'
+    },
+    {
+      from: '**`fact_search` before you prove.** Before attempting a subgoal, `fact_search`\n  the verified fact graph: if a fact like the one you need already exists, **cite\n  its `fact_id` instead of re-proving it**; and use it to find the verified facts\n  your proof can build on. Returns `{fact_id, statement}` — read the full proof\n  from `fact_graph/facts/<fact_id>.md` on a relevant hit.',
+      to: '**Check for an existing fact before you prove.** If you know its ID, call\n  `fact_get({fact_id})` directly; otherwise use `fact_search({query})` to find IDs.\n  Read a relevant fact with `fact_get({fact_id})` and **cite its `fact_id` instead\n  of re-proving it**. Use verified facts your proof can build on.',
+      why: 'Preserve deduplication, proof reading and citations through worker retrieval.'
+    },
+    {
+      from: '- Plus the skills under `agents/skills/worker/` and codex built-ins.\n',
+      to: '',
+      why: 'The mounted role skills are already introduced above.'
+    },
+    {
+      from: 'download it into the working directory, extract its text, and read the extracted\n  text before relying on it; if a useful theorem is found, read its proof too and',
+      to: 'read the full source with `web_fetch` or a permitted local copy before relying\n  on it; if a useful theorem is found, read its proof too and',
+      why: 'The worker can retrieve source text, not download or run an extractor.'
+    },
+    {
+      from: 'memory `gm_add`, fact graph `fact_submit`). Where a skill still names older Danus\n> memory channels / `verify_proof_service`, follow this prompt\'s data model — the\n> skills are being reconciled to it.',
+      to: 'memory `gm_add`, fact graph `fact_submit`).',
+      why: 'Delete the legacy tool note now that worker skills use the active contract.',
+    },
+    {
+      from: 'standing on its verified predecessors. There is no separate `blueprint_verified.md`\nartifact: a "full proof" is the target fact plus its predecessor DAG; the paper is',
+      to: 'standing on its verified predecessors. A "full proof" is the target fact plus\nits predecessor DAG; the paper is',
+      why: 'Keep the deliverable without an unused filename.',
     },
   ],
   verifier: [

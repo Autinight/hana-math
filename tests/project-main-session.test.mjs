@@ -223,6 +223,167 @@ for (const [code, operation, message] of [
   await rejected(f, code);
   assert.equal(f.calls.filter(c => c.verb === 'session:set-active-tools').length, 1);
 });
+const unavailablePrefix = 'setSessionActiveTools: requested tools are unavailable for this session: ';
+const toolSelectionVerb = { set: 'session:set-active-tools', get: 'session:tool-selection' };
+function assertToolSelectionFailure(f, error, expected, operations) {
+  assert.equal(error.state.failurePhase, 'tool-selection');
+  assert.equal(error.state.error, error.code);
+  assert.deepEqual(error.state.toolSelectionFailure, expected);
+  assert.deepEqual(f.states.at(-1), error.state);
+  assert.equal(f.states.slice(0, -1).some(state => Object.hasOwn(state, 'toolSelectionFailure')), false);
+  assert.deepEqual(f.calls.map(call => call.verb).filter(verb => Object.values(toolSelectionVerb).includes(verb)),
+    operations.map(operation => toolSelectionVerb[operation]));
+  assert.doesNotMatch(JSON.stringify(error.state), /PRIVATE|opaque-private/);
+}
+
+for (const [label, operation, message, reason, names] of [
+  ['Host availability list', 'set', `${unavailablePrefix}web_fetch, read`, 'unavailable-tools', ['read', 'web_fetch']],
+  ['mixed Host preflight list', 'set', 'session tool selection contains unavailable tool names: gm_add, PRIVATE_TOKEN, math_goal_main, write, opaque-private', 'unavailable-tools', ['gm_add']],
+  ['only unknown names', 'set', `${unavailablePrefix}PRIVATE_TOKEN, math_goal_main`, 'unknown'],
+  ['non-public prefix', 'set', `PRIVATE: ${unavailablePrefix}read`, 'unknown'],
+  ['path in list', 'set', `${unavailablePrefix}read, /PRIVATE/path`, 'unknown'],
+  ['newline in list', 'set', `${unavailablePrefix}read\n`, 'unknown'],
+  ['duplicate in list', 'set', `${unavailablePrefix}read, read`, 'unknown'],
+  ['oversized list', 'set', `${unavailablePrefix}read, ${'a'.repeat(1024)}`, 'unknown'],
+  ['known live-availability condition', 'set', 'setSessionActiveTools: live tool availability is unavailable', 'live-availability-unavailable'],
+  ['opaque read failure', 'get', 'PRIVATE_ID /PRIVATE/path PRIVATE_CONFIG PRIVATE_TOKEN', 'unknown'],
+  ['set-style list on read', 'get', `${unavailablePrefix}read`, 'unknown'],
+  ['known missing read selector', 'get', 'session tool selection is unavailable', 'selector-unavailable'],
+]) test(`main tool-selection diagnostic: ${label}`, async () => {
+  const f = fixture();
+  f.hooks[toolSelectionVerb[operation]] = () => { throw Object.assign(new Error(message), { details: { token: 'PRIVATE_TOKEN' } }); };
+  const error = await rejected(f, 'APP_HOST_ERROR');
+  assertToolSelectionFailure(f, error, { operation, reason, ...(names ? { names } : {}) }, operation === 'set' ? ['set'] : ['set', 'get']);
+});
+
+test('main tool-selection diagnostic does not trust mismatched operation metadata or classify a permission failure', async () => {
+  for (const [code, operation] of [['APP_HOST_ERROR', 'session:get'], ['APP_CAPABILITY_DENIED', toolSelectionVerb.set]]) {
+    const f = fixture();
+    f.hooks[toolSelectionVerb.set] = () => { throw new AppSdkError({ code, operation, message: `${unavailablePrefix}subagent` }); };
+    assertToolSelectionFailure(f, await rejected(f, code), { operation: 'set', reason: 'unknown' }, ['set']);
+  }
+});
+
+test('main tool-selection diagnostic uses only the baseline request on a failed exploration fallback', async () => {
+  const f = fixture(true);
+  f.hooks[toolSelectionVerb.set] = ({ toolNames }) => {
+    throw new Error(`${unavailablePrefix}${toolNames.includes('subagent') ? 'subagent' : 'read, subagent'}`);
+  };
+  assertToolSelectionFailure(f, await rejected(f, 'APP_HOST_ERROR'), { operation: 'set', reason: 'unavailable-tools', names: ['read'] }, ['set', 'set']);
+  assert.deepEqual(f.calls.filter(call => call.verb === toolSelectionVerb.set).map(call => call.input.toolNames),
+    [goalRequested, goalRequested.filter(name => !NATIVE_EXPLORATION_FIXTURES.includes(name))]);
+});
+
+test('main tool-selection diagnostic distinguishes the exact configured-tool count refusal after fallback', async () => {
+  const f = fixture();
+  f.hooks[toolSelectionVerb.set] = () => { throw new Error('session tool selection names tools that are not configured for this session'); };
+  assertToolSelectionFailure(f, await rejected(f, 'APP_HOST_ERROR'), { operation: 'set', reason: 'configured-tool-count' }, ['set', 'set']);
+});
+
+test('main tool-selection diagnostic identifies a failed read after the exploration fallback sets tools', async () => {
+  const f = fixture(true); f.availableTools.delete('subagent');
+  f.hooks[toolSelectionVerb.get] = () => { throw new Error('getSessionToolSelection: session runtime is not loaded'); };
+  const error = await rejected(f, 'APP_HOST_ERROR');
+  assert.deepEqual(error.state.toolSelection.exploration, { state: 'unavailable', errorCode: 'APP_HOST_ERROR' });
+  assertToolSelectionFailure(f, error, { operation: 'get', reason: 'runtime-not-loaded' }, ['set', 'set', 'get']);
+});
+
+const preparedSelectionError = 'Pi did not apply the complete prepared session tool selection';
+function idleMainContext(f) {
+  const context = { ...f.replies['session:context'], isStreaming: false, isCompacting: false, pendingMessageCount: 0 };
+  for (const key of ['systemPrompt', 'contextUsage', 'thinkingLevel', 'ok', 'error', 'toJSON']) {
+    Object.defineProperty(context, key, { enumerable: true, get() { assert.fail(`PRIVATE context ${key} read`); } });
+  }
+  for (const key of ['apiKey', 'headers', 'toJSON']) {
+    Object.defineProperty(context.model, key, { enumerable: true, get() { assert.fail(`PRIVATE model ${key} read`); } });
+  }
+  f.hooks['session:context'] = () => context;
+  return context;
+}
+function orderSensitiveMain(f, requestedNames = goalRequested, resolvedNames = goalResolved) {
+  // Pi keeps the old order of retained tools, even if the set is identical.
+  let active = [...resolvedNames].reverse();
+  f.hooks[toolSelectionVerb.set] = ({ sessionId, toolNames }) => {
+    assert.equal(sessionId, f.identity.sessionId);
+    const plan = toolNames.map(name => resolvedNames[requestedNames.indexOf(name)]);
+    active = [...active.filter(name => plan.includes(name)), ...plan.filter(name => !active.includes(name))];
+    if (active.some((name, index) => name !== plan[index])) throw new Error(preparedSelectionError);
+    return f.hooks[toolSelectionVerb.get]({ sessionId });
+  };
+  f.hooks[toolSelectionVerb.get] = ({ sessionId }) => ({ sessionId, toolNames: [...active], effective: 'current', pendingToolNames: null });
+}
+
+for (const explorationFallback of [false, true]) test(`main prepared-selection order recovery preserves the target (exploration fallback=${explorationFallback})`, async () => {
+  const f = fixture(true), withoutExploration = names => names.filter(name => !NATIVE_EXPLORATION_FIXTURES.includes(name));
+  const target = explorationFallback ? withoutExploration(goalRequested) : goalRequested;
+  const accepted = explorationFallback ? withoutExploration(goalResolved) : goalResolved;
+  orderSensitiveMain(f, target, accepted);
+  idleMainContext(f);
+  if (explorationFallback) {
+    const set = f.hooks[toolSelectionVerb.set];
+    f.hooks[toolSelectionVerb.set] = input => {
+      if (input.toolNames.includes('subagent')) throw new Error(`${unavailablePrefix}subagent`);
+      return set(input);
+    };
+  }
+  const result = await f.run();
+  assert.equal(result.state, 'ready');
+  assert.deepEqual(result.toolSelection.requested, target);
+  assert.deepEqual(result.toolSelection.resolved, accepted);
+  assert.equal(result.toolSelection.exploration.state, explorationFallback ? 'unavailable' : 'available');
+  assert.equal(Object.hasOwn(result, 'toolSelectionFailure'), false);
+  assert.deepEqual(f.calls.filter(c => Object.values(toolSelectionVerb).includes(c.verb)).map(c => c.input),
+    [...(explorationFallback ? [goalRequested] : []), target, [], undefined, target, undefined].map(toolNames => ({ sessionId: f.identity.sessionId, ...(toolNames ? { toolNames } : {}) })));
+  const selectionCalls = f.calls.filter(c => c.verb === 'session:context' || Object.values(toolSelectionVerb).includes(c.verb));
+  assert.deepEqual(selectionCalls.map(c => c.verb), ['session:context', ...(explorationFallback ? [toolSelectionVerb.set] : []),
+    toolSelectionVerb.set, 'session:context', toolSelectionVerb.set, toolSelectionVerb.get, toolSelectionVerb.set, toolSelectionVerb.get]);
+  assert.deepEqual(selectionCalls.filter(c => c.verb === 'session:context').map(c => c.input), [{ sessionId: f.identity.sessionId }, { sessionId: f.identity.sessionId }]);
+});
+
+for (const [label, patch] of [
+  ['busy', { isStreaming: true }],
+  ['saved model mismatch', { model: { ...model, id: 'other-model' } }],
+]) test(`main prepared-selection idle guard refuses clear on ${label}`, async () => {
+  const f = fixture(true); orderSensitiveMain(f);
+  const context = idleMainContext(f);
+  let reads = 0;
+  f.hooks['session:context'] = () => ++reads === 1 ? context : Object.assign(context, patch);
+  const error = await rejected(f, 'APP_HOST_ERROR');
+  assertToolSelectionFailure(f, error, { operation: 'set', reason: 'prepared-selection-not-applied' }, ['set']);
+  assert.deepEqual(f.calls.filter(c => c.verb === 'session:context' || c.verb === toolSelectionVerb.set).map(c => c.verb),
+    ['session:context', toolSelectionVerb.set, 'session:context']);
+});
+
+for (const [stage, defect, code, operations, diagnostic] of [
+  ['empty set', { pendingToolNames: [] }, 'TOOL_SELECTION_UNCONFIRMED', ['set', 'set'], { operation: 'set', reason: 'unknown' }],
+  ['empty get', { toolNames: ['read'] }, 'TOOL_SELECTION_UNCONFIRMED', ['set', 'set', 'get'], { operation: 'get', reason: 'unknown' }],
+  ['empty get', { sessionId: 'foreign' }, 'TOOL_SELECTION_UNCONFIRMED', ['set', 'set', 'get'], { operation: 'get', reason: 'unknown' }],
+  ['empty get', new Error('PRIVATE read failure'), 'APP_HOST_ERROR', ['set', 'set', 'get'], { operation: 'get', reason: 'unknown' }],
+  ['empty set', new Error(`${unavailablePrefix}subagent`), 'APP_HOST_ERROR', ['set', 'set'], { operation: 'set', reason: 'unknown' }],
+  ['final set', new Error(`${unavailablePrefix}subagent`), 'APP_HOST_ERROR', ['set', 'set', 'get', 'set'], { operation: 'set', reason: 'unavailable-tools', names: ['subagent'] }],
+  ['final set', new Error(preparedSelectionError), 'APP_HOST_ERROR', ['set', 'set', 'get', 'set'], { operation: 'set', reason: 'prepared-selection-not-applied' }],
+]) test(`main prepared-selection order recovery stops at ${stage}: ${defect.message ?? Object.keys(defect)}`, async () => {
+  const f = fixture(true); idleMainContext(f);
+  const deliver = value => { if (defect instanceof Error) throw defect; return { ...value, ...defect }; };
+  let attempts = 0;
+  const receipt = toolNames => ({ sessionId: f.identity.sessionId, toolNames, effective: 'current', pendingToolNames: null });
+  f.hooks[toolSelectionVerb.set] = ({ toolNames }) => {
+    if (++attempts === 1) throw new Error(preparedSelectionError);
+    if (toolNames.length === 0) return stage === 'empty set' ? deliver(receipt([])) : receipt([]);
+    assert.equal(stage, 'final set'); return deliver(receipt(goalResolved));
+  };
+  f.hooks[toolSelectionVerb.get] = () => stage === 'empty get' ? deliver(receipt([])) : receipt([]);
+  assertToolSelectionFailure(f, await rejected(f, code), diagnostic, operations);
+});
+
+test('existing Main Goal upgrade never clears tools for the prepared-selection error', async () => {
+  const f = upgradeFixture(); f.hooks[toolSelectionVerb.set] = () => { throw new Error(preparedSelectionError); };
+  await assert.rejects(f.ensure(), { code: 'APP_HOST_ERROR' });
+  assert.deepEqual(f.calls.filter(c => c.verb === toolSelectionVerb.set).map(c => c.input.toolNames), [goalRequested]);
+  assert.equal(f.calls.filter(c => c.verb === 'session:context').length, 1);
+  assertExistingOnly(f);
+});
+
 for (const pending of [false, true]) test(`confirmed unavailable Goal selection survives fresh SDK without retry, pending=${pending}`, async () => {
   const f = upgradeFixture(), baseRequested = goalRequested.filter(n => !NATIVE_EXPLORATION_FIXTURES.includes(n));
   const baseResolved = goalResolved.filter(n => !NATIVE_EXPLORATION_FIXTURES.includes(n));
@@ -253,6 +414,7 @@ test('exact Host unavailable message triggers one baseline retry', async () => {
   };
   const result = await f.run(); assert.equal(result.state, 'ready'); assert.equal(attempts, 2);
   assert.deepEqual(result.toolSelection.exploration, { state: 'unavailable', errorCode: 'APP_HOST_ERROR' });
+  assert.equal(Object.hasOwn(result, 'toolSelectionFailure'), false);
 });
 // Receipts are compared as exact name lists; one base and one exploration name are representative.
 for (const operation of ['run', 'ensure']) for (const name of ['read', 'subagent']) test(`main ${operation} rejects the same substituted native in both receipts: ${name}`, async () => {
@@ -779,7 +941,8 @@ for (const [label, patch] of [
 
 test('readback must agree with the accepted set, not just have the right length', async () => {
   const f = fixture(); f.replies['session:tool-selection'].toolNames[builtins.length] = 'other-opaque';
-  await rejected(f, 'TOOL_SELECTION_UNCONFIRMED');
+  const error = await rejected(f, 'TOOL_SELECTION_UNCONFIRMED');
+  assert.equal(Object.hasOwn(error.state, 'toolSelectionFailure'), false);
 });
 
 test('readback order is not significant and the result preserves the actual readback', async () => {

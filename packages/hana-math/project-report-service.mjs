@@ -2114,6 +2114,14 @@ export async function createProjectReportService({ sdk, store, summaryWriter, au
     if (plan) planReport = r;
     if (section) sectionReport = r;
     const admissionLinearCheck = section ? admissionSectionCheck : admissionPlanCheck;
+    const assertNotStopped = () => {
+      check(!disposed, 'PROJECT_DISPOSED'); check(!r.meta.stopRequested, 'PROJECT_SUMMARY_STOPPED');
+    };
+    const beforeCreate = marker => {
+      // A stop during the marker write can still prevent the Host call entirely.
+      if (disposed || r.meta.stopRequested) r.meta[marker] = false;
+      assertNotStopped();
+    };
     try {
       await store.mkdir(directory(p, reportId), true); await save(p, r);
       if (mathMaterial) await mathMaterial.assertSource();
@@ -2131,17 +2139,22 @@ export async function createProjectReportService({ sdk, store, summaryWriter, au
         await authorizeCreator(p, ctx); assertLive(p); check(!disposed && !r.meta.stopRequested, 'PROJECT_SUMMARY_STOPPED');
       }
       if (linear) await admissionLinearCheck();
-      r.meta.taskCreating = true; await save(p, r);
+      assertNotStopped();
+      r.awaitingCreationReceipt = r.meta.taskCreating = true; await save(p, r);
       r.taskCreatePending = true;
-      const taskCreatePromise = Promise.resolve().then(() => sdk.tasks.create({ scope: 'session', callToken: ctx.callToken, delivery: 'next-step', handlerKey: HANDLER,
-        label: spec.label, metadata: reportTaskFields(r.meta) }));
+      const taskCreatePromise = Promise.resolve().then(() => {
+        beforeCreate('taskCreating');
+        return sdk.tasks.create({ scope: 'session', callToken: ctx.callToken, delivery: 'next-step', handlerKey: HANDLER,
+          label: spec.label, metadata: reportTaskFields(r.meta) });
+      });
       r.taskCreatePromise = taskCreatePromise;
       taskCreatePromise.finally(() => { r.taskCreatePending = false; }).catch(() => {});
       const task = await bounded(taskCreatePromise);
       check(task?.pluginId === APP && task.scope === 'session' && task.handlerKey === HANDLER && task.delivery === 'next-step'
         && task.parentSessionId === p.meta.creator.sessionId && task.parentSessionPath === ctx.sessionPath
         && matchesReportTaskFields(r.meta, task.metadata) && typeof task.taskId === 'string', 'PROJECT_REPORT_TASK_UNCONFIRMED');
-      r.meta.taskId = task.taskId; r.meta.taskCreating = false; await save(p, r);
+      r.meta.taskId = task.taskId; r.awaitingCreationReceipt = r.meta.taskCreating = false; await save(p, r);
+      assertNotStopped();
       if (mathMaterial) await mathMaterial.assertSource();
       if (linear) { const receipt = await taskReceipt(p, r); check(['pending', 'running'].includes(receipt.status), 'PROJECT_REPORT_TASK_INACTIVE'); await admissionLinearCheck(); }
       if (['operator-notes', 'gap-fill', 'compile-fix'].includes(revisionRecord?.mode)) {
@@ -2151,12 +2164,15 @@ export async function createProjectReportService({ sdk, store, summaryWriter, au
         check(['pending', 'running'].includes(checkedTask.status), 'PROJECT_REPORT_TASK_INACTIVE');
         await revisionMaterial(p, revisionRecord, r, undefined, startAuthority);
       }
-      check(!disposed, 'PROJECT_DISPOSED'); check(!r.meta.stopRequested, 'PROJECT_SUMMARY_STOPPED');
-      if (mathMaterial) await mathMaterial.assertSource();
-      r.meta.scheduleCreating = true; await save(p, r);
+      assertNotStopped();
+      if (mathMaterial) { await mathMaterial.assertSource(); assertNotStopped(); }
+      r.awaitingCreationReceipt = r.meta.scheduleCreating = true; await save(p, r);
       r.scheduleCreatePending = true;
-      const scheduleCreatePromise = Promise.resolve().then(() => sdk.tasks.schedule({ scope: 'app', handlerKey: HANDLER, runAt: Date.now(), label: 'Write Math report once',
-        payload: { projectId: p.meta.projectId, reportId, nonce: r.meta.nonce } }));
+      const scheduleCreatePromise = Promise.resolve().then(() => {
+        beforeCreate('scheduleCreating');
+        return sdk.tasks.schedule({ scope: 'app', handlerKey: HANDLER, runAt: Date.now(), label: 'Write Math report once',
+          payload: { projectId: p.meta.projectId, reportId, nonce: r.meta.nonce } });
+      });
       r.scheduleCreatePromise = scheduleCreatePromise;
       scheduleCreatePromise.finally(() => { r.scheduleCreatePending = false; }).catch(() => {});
       const schedule = await bounded(scheduleCreatePromise);
@@ -2164,11 +2180,13 @@ export async function createProjectReportService({ sdk, store, summaryWriter, au
       // An immediate handler can run before the schedule receipt. Never restore
       // a schedule that the handler already confirmed removed.
       if (!r.meta.scheduleCleaned) r.meta.scheduleId = schedule.scheduleId;
-      r.meta.scheduleCreating = false; await save(p, r);
+      r.awaitingCreationReceipt = r.meta.scheduleCreating = false; await save(p, r);
+      assertNotStopped();
       if (linear && r.meta.state === 'queued') { const receipt = await taskReceipt(p, r); check(['pending', 'running'].includes(receipt.status), 'PROJECT_REPORT_TASK_INACTIVE'); await admissionLinearCheck(); }
-      check(!disposed, 'PROJECT_DISPOSED'); check(!r.meta.stopRequested, 'PROJECT_SUMMARY_STOPPED');
+      assertNotStopped();
       return { state: 'queued', projectId: p.meta.projectId, reportId, taskId: r.meta.taskId };
     } catch (error) {
+      r.awaitingCreationReceipt = false;
       if (linear && (r.job || r.meta.state === 'completed')) {
         await failStartedLinear(p, r, error, admission?.ipcRefusalFor);
         throw Object.assign(error, { reportId, projectId: p.meta.projectId });
@@ -2437,14 +2455,18 @@ export async function createProjectReportService({ sdk, store, summaryWriter, au
       }
       if (linearKind(r.meta.kind)) r.meta.cleanupPending ||= r.meta.taskCreating || r.meta.scheduleCreating
         || r.meta.writerStarting || r.failedSave;
-      if (TERMINAL.has(r.meta.state) && !r.meta.cleanupPending && r.meta.taskSettlement === 'confirmed'
+      const receiptOwned = r.awaitingCreationReceipt === true;
+      if (!receiptOwned && TERMINAL.has(r.meta.state) && !r.meta.cleanupPending && r.meta.taskSettlement === 'confirmed'
         && !(linearKind(r.meta.kind) && r.meta.scheduleId)) return view(r);
-      const taskCreatingReconciled = r.meta.taskCreating ? await reconcileTaskCreation(p, r) : false;
-      const scheduleCreatingReconciled = r.meta.scheduleCreating ? await reconcileScheduleCreation(p, r) : false;
+      // Admission will validate its own receipt. Waiting here can deadlock the
+      // Host callback, and listing cannot prove what is still being created.
+      const taskCreatingReconciled = !receiptOwned && r.meta.taskCreating ? await reconcileTaskCreation(p, r) : false;
+      const scheduleCreatingReconciled = !receiptOwned && r.meta.scheduleCreating ? await reconcileScheduleCreation(p, r) : false;
       const terminalState = r.meta.state;
       r.meta.stopRequested = true; if (!TERMINAL.has(terminalState)) r.meta.state = 'stopped';
       r.meta.cleanupPending ||= r.meta.taskCreating || r.meta.scheduleCreating || r.meta.writerStarting;
       await save(p, r);
+      if (receiptOwned && !r.job) return view(r);
       let unscheduleFailed = false;
       try { await unschedule(p, r); } catch { unscheduleFailed = true; r.meta.cleanupPending = true; }
       if (r.handle) {
@@ -2468,7 +2490,7 @@ export async function createProjectReportService({ sdk, store, summaryWriter, au
         // A recovered pre-task archive failure has no Host resources. Never clear uncertain creation markers.
         r.meta.cleanupPending = false; r.meta.taskSettlement = 'confirmed';
       }
-      if (linearKind(r.meta.kind) || math) r.meta.cleanupPending ||= r.meta.taskCreating || r.meta.scheduleCreating
+      if (receiptOwned || linearKind(r.meta.kind) || math) r.meta.cleanupPending ||= r.meta.taskCreating || r.meta.scheduleCreating
         || r.meta.writerStarting || Boolean(r.meta.scheduleId) || r.failedSave;
       await save(p, r); await settle(p, r);
       if (!r.meta.cleanupPending && r.meta.taskSettlement === 'confirmed' && (!r.job || r.jobSettled)

@@ -1,4 +1,5 @@
 """Relocated isolated entry tests, using only opaque software strings."""
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -81,6 +82,25 @@ class ResearchEntryTests(unittest.TestCase):
         self.assertTrue(second['ok'], second)
         self.assertEqual(second['result'], first['result'])
         self.assertEqual((private / 'notes.jsonl').read_bytes(), before)
+
+    @unittest.skipIf(sys.platform == 'win32', 'new Project digest read deliberately unavailable on Windows')
+    def test_packaged_control_digest_round_trip(self):
+        ids = [f'{i:016x}' for i in range(1, 17)]
+        facts = self.data / 'context/projects/fixture/shared/fact_graph/facts'
+        facts.mkdir(parents=True)
+        expected = {}
+        for fid in ids:
+            raw = f'---\nfact_id: {fid}\npredecessors: []\n---\n## proof\n不返回此正文\n'.encode('utf-8')
+            (facts / f'{fid}.md').write_bytes(raw)
+            expected[fid] = hashlib.sha256(raw).hexdigest()
+        self.document['context'].update(role='main', runId='control-00000000-0000-4000-8000-000000000001')
+        self.document.update(operation='fact_digest_batch', arguments={'fact_ids': ids[::-1]})
+        self.save()
+        result = self.invoke()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads(self.result.read_text()), {'schemaVersion': 1, 'requestId': self.directory.name,
+            'ok': True, 'result': {'factDigests': expected}})
+        self.assertLess(self.result.stat().st_size, 1600)
 
     def test_dispatch_failure_is_result_not_process_success_claim(self):
         self.document['context']['role'] = 'main'

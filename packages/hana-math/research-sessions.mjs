@@ -6,6 +6,7 @@ import { AppSdkError } from './sdk/app-contract/sdk-error.js';
 import { APP_SDK_BUS_METHODS } from './sdk/app-contract/bus-requests.js';
 import { APP_GRANTABLE_CAPABILITIES } from './sdk/app-grantable-capabilities.js';
 import { validateWorkerSelection } from './worker-selection.mjs';
+import { recoverFreshToolSelection } from './prepared-tool-selection.mjs';
 
 const APP = 'hana-math';
 const CONTROL_MS = 10000;
@@ -390,18 +391,26 @@ export function createResearchSessions(sdk) {
         check(receipt !== false && receipt?.ok !== false, 'BINDING_FAILED'); run.record.bound = true; return receipt;
       });
       await checkpoint(run, 'tool-selection');
-      let selected = await step(run, () => sdk.sessions.setActiveTools({ sessionId: run.record.sessionId, toolNames: [...run.input.toolNames] }));
-      confirmTools(selected, run.record.sessionId, run.input.toolNames, run.input.role);
+      const sessionId = run.record.sessionId, toolNames = run.input.toolNames;
+      const setActiveTools = input => step(run, () => sdk.sessions.setActiveTools(input));
+      const getToolSelection = input => step(run, () => sdk.sessions.getToolSelection(input));
+      let selected, reapplied = false;
+      try { selected = await setActiveTools({ sessionId, toolNames: [...toolNames] }); }
+      catch (error) {
+        selected = await recoverFreshToolSelection(error, { sessionId, toolNames }, { setActiveTools, getToolSelection });
+        reapplied = true;
+      }
+      confirmTools(selected, sessionId, toolNames, run.input.role);
       if (run.input.toolless) {
-        const current = await step(run, () => sdk.sessions.getToolSelection({ sessionId: run.record.sessionId }));
-        confirmTools(current, run.record.sessionId, []);
+        const current = await getToolSelection({ sessionId });
+        confirmTools(current, sessionId, []);
         check(current.toolNames.length === 0, 'TOOL_SELECTION_UNCONFIRMED');
         selected = current;
-      } else if (nativeLiterature) {
-        // New web-enabled sessions confirm the exact accepted set before sending.
-        // Legacy read-only helper callers retain their existing SDK requirements.
-        const current = await step(run, () => sdk.sessions.getToolSelection({ sessionId: run.record.sessionId }));
-        confirmTools(current, run.record.sessionId, run.input.toolNames, run.input.role);
+      } else if (nativeLiterature || reapplied) {
+        // Verify the accepted set after recovery even for legacy read-only
+        // callers, without adding a readback requirement to their normal path.
+        const current = await getToolSelection({ sessionId });
+        confirmTools(current, sessionId, toolNames, run.input.role);
         check(current.toolNames.every((name) => selected.toolNames.includes(name)), 'TOOL_SELECTION_UNCONFIRMED');
         selected = current;
       }

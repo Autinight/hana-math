@@ -4,15 +4,14 @@ const FALLBACK_AVATAR = `data:image/svg+xml,${encodeURIComponent('<svg xmlns="ht
 const TEXT_FIELDS = ['name', 'latinName', 'identity', 'agentsMd'];
 const FIELD_NAMES = { name: '名字', latinName: '罗马字名', model: '模型', identity: '身份简介', agentsMd: 'AGENTS.md', avatar: '头像', avatarDataUrl: '头像', agentId: '私有 Agent', instance: '私有 Agent 实例', binding: '角色绑定' };
 
-export function defaultSelection(items, kind, previous) {
+export function defaultSelection(items, previous) {
   if (items.some((item) => item.id === previous)) return previous;
-  if (kind === 'role') return items.find((item) => item.id === 'main')?.id ?? items[0]?.id ?? null;
-  return (items.find((item) => item.isPrimary === true) || items.find((item) => item.isCurrent === true) || items[0])?.id ?? null;
+  return items.find((item) => item.id === 'main')?.id ?? items[0]?.id ?? null;
 }
 
-export function editorPath(kind, id) {
-  if (!['assistant', 'role'].includes(kind) || typeof id !== 'string' || !id) throw new Error('无效的编辑对象');
-  return `/editor/${kind}/${encodeURIComponent(id)}`;
+export function editorPath(id) {
+  if (typeof id !== 'string' || !id) throw new Error('无效的编辑对象');
+  return `/editor/role/${encodeURIComponent(id)}`;
 }
 
 export function draftFrom(editor) {
@@ -58,8 +57,8 @@ export function saveErrorMessage(error = {}) {
   return parts.join(' ');
 }
 
-function validateEditor(editor, kind, id) {
-  if (!editor || editor.kind !== kind || editor.id !== id || typeof editor.revision !== 'string' || !editor.revision || !Array.isArray(editor.models) || TEXT_FIELDS.some((key) => typeof editor[key] !== 'string')) throw new Error('编辑数据不完整，请重新打开核对。');
+function validateEditor(editor, id) {
+  if (!editor || editor.kind !== 'role' || editor.id !== id || typeof editor.revision !== 'string' || !editor.revision || !Array.isArray(editor.models) || TEXT_FIELDS.some((key) => typeof editor[key] !== 'string')) throw new Error('编辑数据不完整，请重新打开核对。');
   if (editor.model !== null && (!editor.model || typeof editor.model.provider !== 'string' || typeof editor.model.id !== 'string')) throw new Error('模型数据不完整');
   if (editor.models.some((model) => !model || typeof model.provider !== 'string' || typeof model.id !== 'string')) throw new Error('模型目录不完整');
   return editor;
@@ -113,7 +112,6 @@ export function mountMathPanel(root, { request }) {
   const win = document.defaultView;
   const handles = new Set();
   const controllers = new Set();
-  const groups = new Map();
   const earlyPanelFailures = new WeakSet();
   let alive = true;
   let editorSession = null, cancelPanelRetry;
@@ -177,25 +175,25 @@ export function mountMathPanel(root, { request }) {
   const shell = node('div', 'math-panel');
   const title = node('h1', 'math-title', 'Math'); title.tabIndex = -1;
   shell.appendChild(title); root.appendChild(shell);
-  function makeGroup(kind, label) {
-    const section = node(kind === 'role' ? 'fieldset' : 'section', `member-group ${kind === 'role' ? 'role-group' : 'assistant-group'}`);
+  function makeRoleGroup() {
+    const label = '子代理 Agent';
+    const section = node('fieldset', 'member-group role-group');
     section.setAttribute('aria-label', label);
-    const heading = node(kind === 'role' ? 'legend' : 'h2', 'group-heading', label);
+    const heading = node('legend', 'group-heading', label);
     const cluster = node('div', 'member-cluster');
     const stage = node('div', 'avatar-stage');
     const list = node('ul', 'avatar-stack'); list.setAttribute('aria-label', label);
     const status = node('p', 'group-status', '正在读取…'); status.setAttribute('role', 'status');
     const editHost = node('div', 'edit-action'); editHost.hidden = true;
     stage.appendChild(list); cluster.append(stage, editHost, status); section.append(heading, cluster); shell.appendChild(section);
-    const group = { kind, list, stage, editHost, status, items: [], selected: null, edit: null, unavailable: false };
-    group.edit = control(editHost, 'Button', { size: 'sm', variant: 'secondary', children: '编辑', 'aria-label': kind === 'role' ? '编辑子代理' : '编辑助手', onClick: () => {
+    const group = { list, editHost, status, items: [], selected: null };
+    control(editHost, 'Button', { size: 'sm', variant: 'secondary', children: '编辑', 'aria-label': '编辑子代理', onClick: () => {
       const item = group.items.find((entry) => entry.id === group.selected);
       if (item) void openEditor(group, item);
     } });
-    groups.set(kind, group);
     return group;
   }
-  makeGroup('assistant', '助手'); makeGroup('role', '子代理 Agent');
+  const roleGroup = makeRoleGroup();
 
   // LaTeX compiler path settings section (settings-only; models cannot mutate).
   const texSection = node('section', 'member-group tex-group');
@@ -283,12 +281,11 @@ export function mountMathPanel(root, { request }) {
 
   function renderGroup(group, section) {
     const version = group.version = (group.version || 0) + 1;
-    group.unavailable = false;
     const rosterReady = section?.state === 'ready' && Array.isArray(section.items);
     group.items = rosterReady ? section.items : [];
-    group.selected = defaultSelection(group.items, group.kind, group.selected);
+    group.selected = defaultSelection(group.items, group.selected);
     group.list.replaceChildren();
-    group.status.textContent = !rosterReady ? `暂时无法读取${group.kind === 'role' ? '角色预设' : '助手'}` : !group.items.length ? `暂无可显示的${group.kind === 'role' ? '角色预设' : '助手'}` : '';
+    group.status.textContent = !rosterReady ? '暂时无法读取角色预设' : !group.items.length ? '暂无可显示的角色预设' : '';
     group.editHost.hidden = !group.selected;
     function updateSelection(focus = false) {
       for (const button of group.list.querySelectorAll('button')) {
@@ -300,9 +297,9 @@ export function mountMathPanel(root, { request }) {
     group.items.forEach((item, index) => {
       const member = node('li', 'stack-member'); member.style.setProperty('--member-z', String(group.items.length - index));
       const button = node('button', 'avatar-button'); button.type = 'button'; button.dataset.memberId = item.id;
-      const unavailable = group.kind === 'role' && item.id === 'explorer' && item.state === 'unavailable';
-      button.setAttribute('aria-label', `选择${item.name}${unavailable ? '，暂不可用，初始化或配置未确认' : group.kind === 'role' && !item.agentId ? '，角色预设' : ''}`);
-      const image = portrait(item, () => { if (alive && group.version === version) { group.unavailable = true; group.status.textContent = '头像图片不可用，已显示通用人像'; } });
+      const unavailable = item.id === 'explorer' && item.state === 'unavailable';
+      button.setAttribute('aria-label', `选择${item.name}${unavailable ? '，暂不可用，初始化或配置未确认' : !item.agentId ? '，角色预设' : ''}`);
+      const image = portrait(item, () => { if (alive && group.version === version) group.status.textContent = '头像图片不可用，已显示通用人像'; });
       const dot = node('span', 'selection-dot'); dot.setAttribute('aria-hidden', 'true');
       const name = node('span', 'member-name', `${item.name}${unavailable ? '（暂不可用）' : ''}`);
       button.append(image, dot, name); member.appendChild(button); group.list.appendChild(member);
@@ -335,11 +332,10 @@ export function mountMathPanel(root, { request }) {
         data = await call('/panel', { method: 'GET' });
       }
       if (!alive) return;
-      renderGroup(groups.get('assistant'), data.assistants);
-      renderGroup(groups.get('role'), data.roles);
+      renderGroup(roleGroup, data.roles);
       if (data?.tex) renderTexState(data.tex);
     } catch {
-      if (alive) for (const group of groups.values()) renderGroup(group, null);
+      if (alive) renderGroup(roleGroup, null);
     }
   }
 
@@ -420,10 +416,10 @@ export function mountMathPanel(root, { request }) {
     dialog.focus();
 
     try {
-      const data = await call(editorPath(group.kind, item.id), { method: 'GET' }, session);
+      const data = await call(editorPath(item.id), { method: 'GET' }, session);
       if (session.disposed || !alive) return;
       if (data.ok !== true) throw new Error('编辑资料读取失败');
-      session.snapshot = validateEditor(data.editor, group.kind, item.id);
+      session.snapshot = validateEditor(data.editor, item.id);
       session.draft = draftFrom(session.snapshot);
       const snapshot = session.snapshot;
       editorTitle.textContent = snapshot.name; editorId.textContent = snapshot.agentId || snapshot.id;
@@ -557,9 +553,9 @@ export function mountMathPanel(root, { request }) {
         closeModelMenu();
         session.pending = true; session.saveStatus = 'saving'; confirmation.hidden = true; showMessage('正在保存…'); update();
         try {
-          const data = await call(editorPath(group.kind, item.id), { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(savePayload(session.draft, session.snapshot)) }, session);
+          const data = await call(editorPath(item.id), { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(savePayload(session.draft, session.snapshot)) }, session);
           if (session.disposed || !alive) return;
-          const next = validateEditor(data.editor, group.kind, item.id);
+          const next = validateEditor(data.editor, item.id);
           if (data.ok !== true) throw new Error('保存结果不完整，请重新打开核对');
           session.snapshot = next; session.draft = draftFrom(next); session.saveStatus = 'saved';
           editorTitle.textContent = next.name; editorId.textContent = next.agentId || next.id;
