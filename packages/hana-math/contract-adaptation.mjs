@@ -167,14 +167,19 @@ const REPLACEMENTS = {
       why: 'No filesystem path is exposed to the verifier.',
     },
     {
-      from: '- `results/{run_id}/verification.json`',
-      to: '- the verification report submitted through `math_verification_report`',
-      why: 'The report is a tool call, not a file the model writes.',
+      from: 'Write the final JSON **directly** to the exact output path named in the prompt\n(there is no `write_*` tool — the verify service reads this file back):\n\n- `results/{run_id}/verification.json`\n\nStop only after this file is written successfully.',
+      to: 'Call `math_verification_report` with the final JSON. After receiving `written: true`,\nreply only "Report submitted."',
+      why: 'The report is submitted only through math_verification_report without repeating JSON in the final reply.',
+    },
+    {
+      from: 'The final response and file content must be:',
+      to: 'The JSON passed to `math_verification_report` must be:',
+      why: 'The tool payload is the sole authoritative report; the final message is only a short confirmation.',
     },
     {
       from: '5. Persist final JSON to `results/{run_id}/verification.json`.',
-      to: '5. Submit the final JSON through `math_verification_report`; the App persists it and\n   the same JSON must be the final answer.',
-      why: 'Same requirement, expressed as the write gate (parity A-04).',
+      to: '5. Call `math_verification_report` with the final JSON. After receiving `written: true`,\n   reply only "Report submitted."',
+      why: 'Same requirement via the write gate without duplicating the JSON in the final message.',
     },
   ],
 };

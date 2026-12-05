@@ -13,3 +13,7 @@ export const WORKER_SKILL_SHA256 = Object.freeze({
   'verify-proof/SKILL.md': '7c3eb4faf1a54f87133bfaf6496e9f00383671159c0ea6ab6092da31405aa5e4',
   'verify-proof/agents/openai.yaml': '2d1142d644bf4954b98784dd51822e094d89a7862a245a8549862348df5789ec',
 });
+export const VERIFIER_SKILL_SHA256 = Object.freeze({
+  'synthesize-verification-report/SKILL.md': '503bf4a0dbc8538a07d2752889c3234d0c18fc2d345c053524a2ec5356cdacb3',
+  'synthesize-verification-report/agents/openai.yaml': '8ab06f0a246f74ad3834cc63b7472b2d66f1244b0ebc396d613fae2eced102fb',
+});

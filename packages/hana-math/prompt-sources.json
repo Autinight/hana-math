@@ -35,10 +35,10 @@
       "sha256": "256229a5ee9f95c4d03ec2d1258eb3bb75f78df6e36ac193e870bea4ef32c563",
       "sourceGitHead": "839c471d0560b9b5308afc6cbb59a138819fe16c",
       "sourceLocallyModified": false,
-      "adaptedSha256": "3beba8abd4c3be50e3b89e0287876ba62ebdc7c1f1e58aec465b8768c90eacd3",
+      "adaptedSha256": "3fbbbf92d55b4717b0c5e247ff2ec6c24d049282c3fed0e3e93844acbfce52eb",
       "adaptation": {
         "module": "contract-adaptation.mjs",
-        "replacements": 3
+        "replacements": 4
       }
     }
   }

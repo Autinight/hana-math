@@ -295,7 +295,7 @@ async function fixture(t, behavior = {}, existing) {
           Object.assign(state, { state: 'failed', error: 'MODEL_TURN_FAILED', modelStopReason: 'error', failurePhase: 'awaiting-agent-end', turnEnded: true });
           await input.onUpdate({ ...state }); done.resolve({ ...state }); return;
         } else if (input.role === 'verifier') {
-          const value = behavior.report || GOOD; await invoke('math_verification_report', value); finalText = JSON.stringify(behavior.finalReport || value);
+          const value = behavior.report || GOOD; if (!behavior.noReport) await invoke('math_verification_report', value); finalText = JSON.stringify(behavior.finalReport || value);
         }
         if (state.state === 'stopped') return;
         state.finalText = finalText || 'fixture final'; state.state = 'completed'; state.roundEnded = true;
@@ -1532,7 +1532,7 @@ test('controlled precheck rejection retries in the same turn while concurrent pe
 
 for (const configured of [false, true]) for (const scenario of ['bad-report', 'unknown-write', 'resume-failure']) test(`controlled ${scenario} configured=${configured} never replays or opens another candidate`, async t => {
   const behavior = { realContexts: true };
-  if (scenario === 'bad-report') behavior.finalReport = BAD;
+  if (scenario === 'bad-report') behavior.report = { ...GOOD, repair_hints: 'contradiction' };
   if (scenario === 'unknown-write') behavior.coreError = { operation: 'fact_submit', error: Object.assign(new Error('opaque uncertain write'), { code: 'RESEARCH_RUNTIME_FAILED', indeterminate: true, cleanup: { confirmed: true } }) };
   if (scenario === 'resume-failure') behavior.resumeError = Object.assign(new Error('opaque send failure'), { code: 'APP_HOST_ERROR' });
   const f = await fixture(t, behavior); await f.prepareWorker('controlled-failure', 'worker-1');
@@ -3282,8 +3282,8 @@ test('precheck rejects without a verifier and returns bounded feedback', async (
   assert.equal(f.calls.starts.filter((s) => s.role === 'verifier').length, 0); assert.equal(f.calls.core.filter((c) => c.operation === 'fact_submit').length, 0);
 });
 
-test('missing assignment, contradictory or mismatched report fail closed', async (t) => {
-  for (const behavior of [{ noAssignment: true }, { report: { ...GOOD, repair_hints: 'contradiction' } }, { finalReport: BAD }]) {
+test('missing assignment, contradictory or missing report fail closed', async (t) => {
+  for (const behavior of [{ noAssignment: true }, { report: { ...GOOD, repair_hints: 'contradiction' } }, { noReport: true }]) {
     const f = await fixture(t, behavior); const run = await f.service.run({ problem: 'fixture' }, origin); await f.dispatch(); const result = await f.wait(run.runId);
     assert.equal(result.state, 'failed'); assert.deepEqual(result.verifiedFactIds, []); assert.equal(f.calls.core.filter((c) => c.operation === 'fact_submit').length, 0);
   }
@@ -4752,4 +4752,95 @@ test('late schedule acknowledgement is cleaned and duplicate dispatcher cannot r
   assert.ok(f.calls.unschedule.length >= 1); assert.equal((await f.dispatch()).status, 'ignored');
   assert.equal(f.calls.starts.filter((s) => s.role === 'verifier').length, 1);
   await f.service.stop(run.runId, origin);
+});
+
+test('math_verification_report is sole verdict authority across rewritten/contradictory final replies and retains missing/invalid/conflict rejections', async (t) => {
+  // 1. Tool report is correct; final chat text rewrites summary -> tool report wins and prompt requests concise confirmation only.
+  let seenVerifierPrompt = '';
+  {
+    const rewrittenSummary = { ...GOOD, verification_report: { ...GOOD.verification_report, summary: 'rewritten summary in chat' } };
+    const f = await fixture(t, {
+      turn: async ({ input, invoke, workerIndex }) => {
+        if (input.role === 'main' && input.toolNames.includes('math_assign')) await invoke('math_assign', { task: 'fixture' });
+        else if (input.role === 'worker' && workerIndex === 1) await invoke('fact_submit', candidate);
+        else if (input.role === 'verifier') {
+          seenVerifierPrompt = input.prompt;
+          const res = await invoke('math_verification_report', GOOD);
+          assert.equal(res.written, true);
+          return JSON.stringify(rewrittenSummary);
+        }
+        return 'done';
+      },
+    });
+    const run = await f.service.run({ problem: 'fixture' }, origin); await f.dispatch();
+    const status = await f.wait(run.runId);
+    assert.equal(status.state, 'finished');
+    assert.equal(status.verifiedFactIds.length, 1);
+    const submit = f.calls.core.find(c => c.operation === 'fact_submit');
+    assert.deepEqual(submit.verification.report, GOOD);
+    assert.match(seenVerifierPrompt, /Call math_verification_report\. After receiving written: true, reply only "Report submitted\."/);
+    assert.doesNotMatch(seenVerifierPrompt, /return exactly the same JSON/i);
+  }
+  // 2. Tool report is correct; final chat text claims wrong -> tool report (correct) wins.
+  {
+    const f = await fixture(t, { report: GOOD, finalReport: BAD });
+    const run = await f.service.run({ problem: 'fixture' }, origin); await f.dispatch();
+    const status = await f.wait(run.runId);
+    assert.equal(status.state, 'finished');
+    assert.equal(status.verifiedFactIds.length, 1);
+    assert.deepEqual(f.calls.core.find(c => c.operation === 'fact_submit').verification.report, GOOD);
+  }
+  // 3. Tool report is wrong; final chat text claims correct -> tool report (wrong) wins, no fact inserted.
+  {
+    const f = await fixture(t, { report: BAD, finalReport: GOOD });
+    const run = await f.service.run({ problem: 'fixture' }, origin); await f.dispatch();
+    const status = await f.wait(run.runId);
+    assert.equal(status.state, 'finished');
+    assert.deepEqual(status.verifiedFactIds, []);
+    const submit = f.calls.core.find(c => c.operation === 'fact_submit');
+    assert.deepEqual(submit.verification.report, BAD);
+  }
+  // 4. Missing math_verification_report tool call -> VERIFICATION_REPORT_MISSING even if finalText has valid JSON.
+  {
+    const f = await fixture(t, {
+      turn: async ({ input, invoke, workerIndex }) => {
+        if (input.role === 'main' && input.toolNames.includes('math_assign')) await invoke('math_assign', { task: 'fixture' });
+        else if (input.role === 'worker' && workerIndex === 1) await invoke('fact_submit', candidate);
+        else if (input.role === 'verifier') return JSON.stringify(GOOD);
+        return 'done';
+      },
+    });
+    const run = await f.service.run({ problem: 'fixture' }, origin); await f.dispatch();
+    const status = await f.wait(run.runId);
+    assert.equal(status.state, 'failed');
+    assert.equal(status.error.code, 'VERIFICATION_REPORT_MISSING');
+    assert.equal(f.calls.core.filter(c => c.operation === 'fact_submit').length, 0);
+  }
+  // 5. Invalid report payload rejected; second conflicting tool call rejected with REPORT_CONFLICT (identical retry still idempotent).
+  {
+    let invalidRejected = false, conflictRejected = false, identicalRetryOk = false;
+    const f = await fixture(t, {
+      turn: async ({ input, invoke, workerIndex }) => {
+        if (input.role === 'main' && input.toolNames.includes('math_assign')) await invoke('math_assign', { task: 'fixture' });
+        else if (input.role === 'worker' && workerIndex === 1) await invoke('fact_submit', candidate);
+        else if (input.role === 'verifier') {
+          await assert.rejects(invoke('math_verification_report', { ...GOOD, repair_hints: 'must be empty when correct' }), { code: 'REPORT_CONTRADICTION' });
+          await assert.rejects(invoke('math_verification_report', { ...GOOD, verification_report: { ...GOOD.verification_report, gaps: 'not-an-array' } }), { code: 'INVALID_REPORT' });
+          invalidRejected = true;
+          assert.deepEqual(await invoke('math_verification_report', GOOD), { written: true });
+          assert.deepEqual(await invoke('math_verification_report', GOOD), { written: true });
+          identicalRetryOk = true;
+          await assert.rejects(invoke('math_verification_report', BAD), { code: 'REPORT_CONFLICT' });
+          conflictRejected = true;
+          return 'Report submitted.';
+        }
+        return 'done';
+      },
+    });
+    const run = await f.service.run({ problem: 'fixture' }, origin); await f.dispatch();
+    const status = await f.wait(run.runId);
+    assert.equal(status.state, 'finished');
+    assert.equal(invalidRejected, true); assert.equal(identicalRetryOk, true); assert.equal(conflictRejected, true);
+    assert.deepEqual(f.calls.core.find(c => c.operation === 'fact_submit').verification.report, GOOD);
+  }
 });

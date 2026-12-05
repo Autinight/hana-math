@@ -5,7 +5,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createHash } from 'node:crypto';
 import { adaptContract, CONTRACT_REPLACEMENTS } from '../packages/hana-math/contract-adaptation.mjs';
-import { WORKER_SKILL_SHA256, WORKSPACE_REFERENCE_SHA256 } from '../packages/hana-math/worker-skill-pins.mjs';
+import { WORKER_SKILL_SHA256, VERIFIER_SKILL_SHA256, WORKSPACE_REFERENCE_SHA256 } from '../packages/hana-math/worker-skill-pins.mjs';
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../packages/hana-math');
 const read = (p) => fs.readFile(path.join(root, p), 'utf8');
 const sha = (data) => createHash('sha256').update(data).digest('hex');
@@ -32,23 +32,30 @@ test('all original static references and mounted role skills pass independent ex
   const actual = [...await files('references/danus')];
   for (const role of ['main', 'worker', 'verifier']) actual.push(...await files('roles/' + role + '/skills'));
   assert.deepEqual(actual.sort(), map.files.map((f) => f.target).sort());
-  const seen = new Set();
+  const seenWorker = new Set(), seenVerifier = new Set();
   for (const file of map.files) {
     assert.ok(safe(file.source) && safe(file.target));
     const mounted = await fs.readFile(path.join(root, file.target));
-    const skillFile = /^roles\/worker\/skills\/(.+)$/.exec(file.target)?.[1];
-    if (skillFile && Object.hasOwn(WORKER_SKILL_SHA256, skillFile)) {
-      seen.add(skillFile);
+    const workerSkill = /^roles\/worker\/skills\/(.+)$/.exec(file.target)?.[1];
+    const verifierSkill = /^roles\/verifier\/skills\/(.+)$/.exec(file.target)?.[1];
+    const adapted = workerSkill && Object.hasOwn(WORKER_SKILL_SHA256, workerSkill)
+      ? { seen: seenWorker, key: workerSkill, pin: WORKER_SKILL_SHA256[workerSkill] }
+      : verifierSkill && Object.hasOwn(VERIFIER_SKILL_SHA256, verifierSkill)
+        ? { seen: seenVerifier, key: verifierSkill, pin: VERIFIER_SKILL_SHA256[verifierSkill] }
+        : null;
+    if (adapted) {
+      adapted.seen.add(adapted.key);
       const original = map.files.find(entry => entry.target === 'references/danus/' + file.source);
       assert.deepEqual(original, { ...file, target: 'references/danus/' + file.source });
       assert.equal(sha(await read(original.target)), file.sha256, original.target);
-      assert.equal(sha(mounted), WORKER_SKILL_SHA256[skillFile], file.target);
+      assert.equal(sha(mounted), adapted.pin, file.target);
       assert.notEqual(sha(mounted), file.sha256);
     } else assert.equal(sha(mounted), file.sha256, file.target);
     assert.ok(!/(?:^|\/)(?:anchors|examples|driver|local_memory|fact_graph)(?:\/|$)/.test(file.target));
     assert.ok(!/\.(?:py|sh|js|mjs|tex)$/.test(file.target));
   }
-  assert.deepEqual([...seen].sort(), Object.keys(WORKER_SKILL_SHA256).sort());
+  assert.deepEqual([...seenWorker].sort(), Object.keys(WORKER_SKILL_SHA256).sort());
+  assert.deepEqual([...seenVerifier].sort(), Object.keys(VERIFIER_SKILL_SHA256).sort());
 });
 
 test('the original glossary is byte-identical to CP1 and explicitly mapped for every role', async () => {
@@ -122,6 +129,14 @@ test('all worker card prompt fields and all mounted skill files use current chan
   assert.match(verification, /`pending: true` — end the turn and wait for actual verification feedback/);
   assert.match(verification, /`accepted: true, fact_id` — the fact is written/);
   assert.match(verification, /critical\s+errors first, then all remaining gaps/);
+  const verifierCard = JSON.parse(await read('roles/verifier/card.json'));
+  const verifierSkill = await read('roles/verifier/skills/synthesize-verification-report/SKILL.md');
+  for (const content of [verifierCard.prompts.agents, verifierSkill]) {
+    assert.match(content, /math_verification_report/);
+    assert.match(content, /written: true/);
+    assert.match(content, /Report submitted\./);
+    assert.doesNotMatch(content, /same JSON must be the final answer|same JSON is\s+your final message|emit it as your final message|The final response and file content must be/i);
+  }
 });
 
 test('workspace maps contain only static snapshots with role-specific AGENTS and canonical-state exclusions', async () => {

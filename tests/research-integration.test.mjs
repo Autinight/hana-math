@@ -51,7 +51,8 @@ async function integration(t, scenario) {
   const confirmedModelErrors = scenario === 'controlled-configured-model-errors';
   const configured = scenario === 'controlled-configured-chain' || scenario === 'controlled-configured-unknown-write' || confirmedFailures || confirmedModelErrors;
   const chain = scenario === 'controlled-chain' || scenario === 'controlled-configured-chain';
-  const mismatch = scenario === 'mismatch' || scenario === 'controlled-mismatch';
+  const toolCorrectContradictoryFinal = scenario === 'tool-correct-contradictory-final';
+  const toolWrongContradictoryFinal = scenario === 'controlled-tool-wrong-contradictory-final';
   const lateStop = scenario === 'controlled-late-send-stop';
   const reopenAfterFailure = scenario === 'controlled-resume-failure-reopen';
   const sendFailure = scenario === 'controlled-resume-failure' || reopenAfterFailure;
@@ -353,6 +354,10 @@ async function integration(t, scenario) {
           assert.equal(calls.python.filter((call) => call.request.operation === 'fact_submit').length, 1);
           assert.deepEqual(await fs.readdir(path.join(paths.shared.factGraph, 'facts')), []);
           finalText = JSON.stringify(repaired);
+        } else if (toolWrongContradictoryFinal) {
+          assert.match(prompt, /"accepted":false/); assert.match(prompt, /"verdict":"wrong"/);
+          assert.ok(prompt.includes(WRONG_REPORT.repair_hints));
+          finalText = JSON.stringify({ noNewCandidate: true });
         } else {
           assert.match(prompt, /"accepted":true/);
           finalText = JSON.stringify({ noNewCandidate: true });
@@ -380,7 +385,7 @@ async function integration(t, scenario) {
       for (const sentinel of Object.values(RESEARCH_INPUT)) assert.ok(!index.includes(sentinel));
       for (const file of ['PROBLEM.md', 'OPERATOR.md', 'TASK.md']) assert.ok(!index.includes(path.join(session.cwd, file)));
       const candidate = chain && verifierRounds === 2 ? chainCandidate : repair && verifierRounds === 2 ? CORRECTED_CANDIDATE : CANDIDATE;
-      const report = repair && verifierRounds === 1 ? WRONG_REPORT : FIXTURE_REPORT;
+      const report = (repair && verifierRounds === 1) || toolWrongContradictoryFinal ? WRONG_REPORT : FIXTURE_REPORT;
       assert.equal(await fs.readFile(path.join(session.cwd, 'STATEMENT.md'), 'utf8'), candidate.statement);
       assert.equal(await fs.readFile(path.join(session.cwd, 'PROOF.md'), 'utf8'), candidate.proof);
       const receipt = good(await tool('math_verification_report', report, ctx));
@@ -390,11 +395,13 @@ async function integration(t, scenario) {
       const reportFile = path.join(results, submissionDirs[0], 'verification.json');
       assert.deepEqual(JSON.parse(await fs.readFile(reportFile, 'utf8')), report);
       reported.push({ reportFile, report: clone(report) });
-      // Both objects remain independently valid reports. Their disagreement must
-      // be rejected by the real orchestration comparison, not schema validation.
-      finalText = JSON.stringify(mismatch
-        ? { ...report, verification_report: { ...report.verification_report, summary: 'different opaque final JSON summary' } }
-        : report);
+      // The tool-written report is the sole authoritative verdict regardless of
+      // what the verifier replies in its final chat message.
+      finalText = toolCorrectContradictoryFinal
+        ? JSON.stringify(WRONG_REPORT)
+        : toolWrongContradictoryFinal
+          ? JSON.stringify(FIXTURE_REPORT)
+          : 'Report submitted.';
     }
     session.streaming = false;
     const stopReason = confirmedModelErrors && session.agentId === 'saved-worker' ? 'error' : 'stop';
@@ -705,23 +712,26 @@ async function integration(t, scenario) {
     }
     assert.deepEqual(calls.writes, []); return;
   }
-  if (mismatch) {
-    assert.equal(completion.status, 'failed', JSON.stringify(completion));
-    assert.equal(statusReply.isError, false); // Query succeeded; the recorded research run failed.
-    const status = statusReply.details;
-    assert.equal(status.state, 'failed'); assert.equal(status.error.code, 'VERIFICATION_REPORT_MISMATCH');
+  if (toolWrongContradictoryFinal) {
+    assert.equal(completion.status, 'completed', JSON.stringify(completion));
+    const status = good(statusReply);
+    assert.equal(status.state, 'finished', JSON.stringify(status));
     assert.equal(status.indeterminate, false); assert.deepEqual(status.verifiedFactIds, []);
     assert.equal(reported.length, 1);
-    assert.deepEqual(JSON.parse(await fs.readFile(reported[0].reportFile, 'utf8')), FIXTURE_REPORT);
+    assert.deepEqual(JSON.parse(await fs.readFile(reported[0].reportFile, 'utf8')), WRONG_REPORT);
     assert.equal(calls.python.filter((call) => call.request.operation === 'prepare_submission').length, 1);
-    assert.equal(calls.python.filter((call) => call.request.operation === 'fact_submit').length, 0);
+    const submissions = calls.python.filter((call) => call.request.operation === 'fact_submit');
+    assert.equal(submissions.length, 1);
+    assert.deepEqual(submissions[0].request.verification.report, WRONG_REPORT);
+    assert.equal(submissions[0].envelope.result.accepted, false);
+    assert.equal(submissions[0].envelope.result.verdict, 'wrong');
     const shared = path.join(dataDir, 'context/projects', status.projectId, 'shared');
     assert.deepEqual(await fs.readdir(path.join(shared, 'fact_graph/facts')), []);
-    await assert.rejects(fs.stat(path.join(shared, 'global_memory/verification.jsonl')), { code: 'ENOENT' });
+    const trace = (await fs.readFile(path.join(shared, 'global_memory/verification.jsonl'), 'utf8')).trim().split('\n').map(JSON.parse);
+    assert.equal(trace.length, 1); assert.equal(trace[0].verdict, 'wrong'); assert.equal(trace[0].fact_id, null);
     const listed = good(await tool('math_research', { action: 'result', runId: queued.runId }));
     assert.deepEqual(listed.facts, []); assert.equal(calls.stage.length, 0);
-    assert.equal(calls.create.length, projectWorker ? 2 : 3); assert.equal(subscriptions.size, 0);
-    assert.deepEqual(calls.writes, []);
+    assert.equal(subscriptions.size, 0); assert.deepEqual(calls.writes, []);
     return;
   }
   assert.equal(completion.status, 'completed', JSON.stringify(completion));
@@ -846,10 +856,10 @@ for (const [scenario, label] of [
   ['controlled-configured-model-errors', 'configured real helper counts confirmed MODEL_TURN_FAILED errors and stops at the failure threshold'],
   ['controlled-configured-chain', 'configured four-round real helper/Core preserves accepted opaque L/C and same-round cold verification'],
   ['controlled-configured-unknown-write', 'configured real helper/Core unknown write forbids another mathematical round'],
-  ['controlled-mismatch', 'controlled bad verifier report never resumes or submits to real Core'],
+  ['controlled-tool-wrong-contradictory-final', 'controlled wrong tool report rejects fact even when verifier final text says correct'],
   ['controlled-resume-failure', 'real helper resume failure retains accepted fact without replay'],
   ['controlled-resume-failure-reopen', 'accepted opaque predecessor survives resume failure and fresh service result reads without replay'],
   ['controlled-late-send-stop', 'real helper stop during resume aborts late accepted send without a new candidate'],
   ['controlled-unknown-write', 'unknown real runtime write start retains mutation and runtime uncertainty without resume'],
-  ['mismatch', 'written verifier report and final JSON mismatch prevents Core submission and any fact'],
+  ['tool-correct-contradictory-final', 'correct tool report wins and writes fact even when verifier final text says wrong'],
 ]) test(label, { timeout: 45000 }, (t) => integration(t, scenario));

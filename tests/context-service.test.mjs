@@ -182,15 +182,20 @@ test('worker diagnostic snapshots keep original skill bytes and verify the mount
   }
   const service = createContextService({ dataDir }, { packageRoot });
   const before = await service.prepare(input);
-  const names = ['roles/worker/skills/query-memory/SKILL.md', 'references/danus/agents/skills/worker/query-memory/SKILL.md'];
-  const mounted = await fs.readFile(path.join(packageRoot, names[0]));
-  const original = await fs.readFile(path.join(packageRoot, names[1]));
-  assert.notDeepEqual(mounted, original);
-  assert.deepEqual(await fs.readFile(path.join(before.roles.worker.cwd, '.agents/skills/query-memory/SKILL.md')), original);
-  for (const [index, name] of names.entries()) {
-    await fs.writeFile(path.join(packageRoot, name), index === 0 ? original : mounted);
-    assert.deepEqual((await service.inspect(input.projectId)).issues, [{ code: 'SOURCE_HASH_MISMATCH' }]);
-    await fs.writeFile(path.join(packageRoot, name), index === 0 ? mounted : original);
+  const pairs = [
+    ['worker', '.agents/skills/query-memory/SKILL.md', 'roles/worker/skills/query-memory/SKILL.md', 'references/danus/agents/skills/worker/query-memory/SKILL.md'],
+    ['verifier', '.agents/skills/synthesize-verification-report/SKILL.md', 'roles/verifier/skills/synthesize-verification-report/SKILL.md', 'references/danus/agents/skills/verify/synthesize-verification-report/SKILL.md'],
+  ];
+  for (const [role, workspaceRel, mountedRel, originalRel] of pairs) {
+    const mounted = await fs.readFile(path.join(packageRoot, mountedRel));
+    const original = await fs.readFile(path.join(packageRoot, originalRel));
+    assert.notDeepEqual(mounted, original);
+    assert.deepEqual(await fs.readFile(path.join(before.roles[role].cwd, workspaceRel)), original);
+    for (const [index, name] of [mountedRel, originalRel].entries()) {
+      await fs.writeFile(path.join(packageRoot, name), index === 0 ? original : mounted);
+      assert.deepEqual((await service.inspect(input.projectId)).issues, [{ code: 'SOURCE_HASH_MISMATCH' }]);
+      await fs.writeFile(path.join(packageRoot, name), index === 0 ? mounted : original);
+    }
   }
   assert.equal((await service.inspect(input.projectId)).state, 'ready');
 });

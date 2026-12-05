@@ -125,7 +125,7 @@ test('derived explorer quotes pinned originals without changing original roles o
   const contract = await readExplorerContract();
   assert.equal(contract.binding.originals.length, 2); assert.equal(explorerCard.skills, undefined);
   assert.deepEqual(Object.keys(RESEARCH_ROLE_TOOLS), ['main', 'worker', 'verifier']); assert.deepEqual(Object.keys(RESEARCH_IO_TOOLS), ['main', 'worker', 'verifier']);
-  for (const [file, pin] of [['roles/main/card.json', '34c08fe28c2d0771918e4d8fbf6df0e70917a224eea69ea1fc142e2af47dd072'], ['roles/worker/card.json', '99c45a270f6d54d19da1c7dce7b101f1bcea9ff1e44e00801483ac8100a410d4'], ['roles/verifier/card.json', '16ad1ca9cc77bf287157feb8a0d28fe9685e3254836a08ae046f5d79376dff19'], ['prompt-sources.json', '832ca28115098c43d709c6a4bde0fb36e8212933209595df9b97fb476d380bdc'], ['reference-sources.json', '3a099ae45a74c42dac83b4c6268bfdc470f665b1fb20305807ebed6aaae72ee1']]) {
+  for (const [file, pin] of [['roles/main/card.json', '34c08fe28c2d0771918e4d8fbf6df0e70917a224eea69ea1fc142e2af47dd072'], ['roles/worker/card.json', '99c45a270f6d54d19da1c7dce7b101f1bcea9ff1e44e00801483ac8100a410d4'], ['roles/verifier/card.json', '4a9f2be5aa3b6e5bf4510d3a2300e6ff0483fdf0b8cf3f88b5e8b25c91241b7a'], ['prompt-sources.json', 'bc4bc5f4148a318fc8fb90db538bd2440a0c576f1010282d7b46bf1171722791'], ['reference-sources.json', '3a099ae45a74c42dac83b4c6268bfdc470f665b1fb20305807ebed6aaae72ee1']]) {
     assert.equal(createHash('sha256').update(readFileSync(new URL('../packages/hana-math/' + file, import.meta.url))).digest('hex'), pin);
   }
   assert.match(explorerCard.prompts.agents, /derived Hana role/); assert.match(explorerCard.prompts.agents, /not an upstream standalone explorer file/);

@@ -136,6 +136,11 @@
   - 根因：`ensureProjectMainGoalTools` 与 `readProjectMainRecoveryReadiness` 把实时 Main 会话模型与项目创建期的旧快照 `main.model` 硬比对，并校验旧模型而非实时模型是否存在于目录，导致用户在 Hana 界面手动为 Main 换模后无法恢复 Goal。
   - 方案：已有 Main 会话恢复与 Goal 启用改为核对「仍是原绑定 Main 会话 + 当前实时模型（`sessions.context.model`）在可用目录中」，并在 `getMainBinding` 中将确认后的实时模型同步回写到 `main.model` / `main.sessionModel`（原创建期 `main.creation` 保持不变留作历史记录）。
 
+- [x] **OD-27：以 `math_verification_report` 工具写入报告为唯一判决源，移除最终回复比对（`VERIFICATION_REPORT_MISMATCH`）**
+  - 位置：`packages/hana-math/research-service.mjs`、`packages/hana-math/contract-adaptation.mjs`、`packages/hana-math/roles/verifier/card.json`、`packages/hana-math/roles/verifier/skills/synthesize-verification-report/`、`packages/hana-math/worker-skill-pins.mjs`、`packages/hana-math/context-service.mjs`
+  - 根因：流程要求 Verifier 先调用 `math_verification_report` 写入报告，再在最终聊天回复里原样输出同一份 JSON，且 `verifySubmission()` 对两者全部字段做规范化全等比对；哪怕判决同为 `correct`，只要聊天回复轻微改写 `summary` 就会抛出 `VERIFICATION_REPORT_MISMATCH` 并中止整个 Worker 运行。
+  - 方案：删除 `verifySubmission()` 中解析 `verdict.finalText` 并抛出 `VERIFICATION_REPORT_MISMATCH` 的整段代码，仅以该提交绑定路径上 `math_verification_report` 写入并经 `report()` 校验的 `actualReport` 为唯一判决源（保留 `VERIFICATION_REPORT_MISSING`、报告字段校验与二次不同写入的 `REPORT_CONFLICT`）；同步更新 `verifierPrompt()`、Verifier 契约与 `synthesize-verification-report` Skill，统一要求调用 `math_verification_report` 收到 `written: true` 后只回复 `"Report submitted."`。
+
 ---
 
 ## 必须保留的真正底线（修改过程中严格自检）

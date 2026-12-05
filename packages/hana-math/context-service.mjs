@@ -4,7 +4,7 @@ import { types } from 'node:util';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createHash, randomUUID } from 'node:crypto';
-import { WORKSPACE_REFERENCE_SHA256, WORKER_SKILL_SHA256 } from './worker-skill-pins.mjs';
+import { WORKSPACE_REFERENCE_SHA256, WORKER_SKILL_SHA256, VERIFIER_SKILL_SHA256 } from './worker-skill-pins.mjs';
 
 const ROLES = ['main', 'worker', 'verifier'];
 const DYNAMIC = ['PROBLEM.md', 'OPERATOR.md', 'TASK.md', 'CONTEXT.md', 'PATHS.json'];
@@ -197,10 +197,13 @@ export function createContextService(sdk, { packageRoot = path.dirname(fileURLTo
       const target = relative(entry.target);
       let content = await readFile(path.join(packageRoot, target), packageRoot);
       if (sha256 === WORKSPACE_REFERENCE_SHA256) {
-        const prefix = 'roles/worker/skills/';
-        const skill = target.startsWith(prefix) ? target.slice(prefix.length) : null;
-        if (skill && Object.hasOwn(WORKER_SKILL_SHA256, skill)) {
-          if (hash(content) !== WORKER_SKILL_SHA256[skill]) fail('SOURCE_HASH_MISMATCH', 'Packaged worker skill does not match its role pin');
+        const adapted = target.startsWith('roles/worker/skills/')
+          ? { role: 'worker', pins: WORKER_SKILL_SHA256, skill: target.slice('roles/worker/skills/'.length) }
+          : target.startsWith('roles/verifier/skills/')
+            ? { role: 'verifier', pins: VERIFIER_SKILL_SHA256, skill: target.slice('roles/verifier/skills/'.length) }
+            : null;
+        if (adapted && Object.hasOwn(adapted.pins, adapted.skill)) {
+          if (hash(content) !== adapted.pins[adapted.skill]) fail('SOURCE_HASH_MISMATCH', `Packaged ${adapted.role} skill does not match its role pin`);
           total += content.length;
           // Reconstruct the exact historical diagnostic/workspace bytes from the
           // separately pinned original, without repinning any existing receipt.
