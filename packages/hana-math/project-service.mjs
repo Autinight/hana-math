@@ -2466,7 +2466,12 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
       check(typeof projectMainSession.ensureProjectMainGoalTools === 'function', 'MAIN_CONTROL_DEPENDENCY_MISSING');
       const tools = await projectMainSession.ensureProjectMainGoalTools(sdk, { profiles, binding: p.meta.main });
       live(p); check(['ready', 'pending'].includes(tools?.state) && object(tools.selection), 'MAIN_CONTROL_TOOLS_UNCONFIRMED');
-      p.meta.main.toolSelection = copy(tools.selection); p.meta.main.explorer = copy(tools.explorer); await save(p);
+      p.meta.main.toolSelection = copy(tools.selection); p.meta.main.explorer = copy(tools.explorer);
+      if (tools.model) {
+        p.meta.main.model = copy(tools.model);
+        p.meta.main.sessionModel = copy(tools.model);
+      }
+      await save(p);
       await authorize(p, ctx); ready(p);
       check(tools?.state === 'ready', tools?.state === 'pending' ? 'MAIN_CONTROL_TOOLS_PENDING' : 'MAIN_CONTROL_TOOLS_UNCONFIRMED');
       live(p); return copy(p.meta.main);

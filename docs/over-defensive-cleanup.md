@@ -131,6 +131,11 @@
   - 根因：Hana Host 首次 `setActiveTools` 触发已知可恢复错误（`Pi did not apply the complete prepared session tool selection`）时，`tracked()` 已先把 `APP_HOST_ERROR` 记入 `run.record.errors`；虽然 `recoverFreshToolSelection` 立刻清空并重配成功、Worker 和 Verifier 也正常完成第 1 轮并写入事实，但第 1 轮收尾时 `researchRound()` 扫描 `snapshot.errors` 看到那条早已恢复的 `APP_HOST_ERROR`，直接抛通用码并终止整个 Worker，导致 `cleanupErrors: [APP_HOST_ERROR]`、`lastRoundOutcome: null` 且全部无法进入第 2 轮。
   - 方案：初始 `setActiveTools` 遇到 `isPreparedToolSelectionError` 且非空工具列表时，交由 `recoverFreshToolSelection` 恢复，不再往 `run.record.errors` 写入假阳性错误（恢复步骤或任意其他错误仍完整记录）；同时 `researchRound()` 抛出未恢复会话错误时保留白名单 `sdkError` 与 `sessionOperation`，不再吞成黑盒 `APP_HOST_ERROR`。
 
+- [x] **OD-26：手动切换项目 Main 会话模型后不再触发 `SESSION_MODEL_MISMATCH` 卡死 `math_goal resume`**
+  - 位置：`packages/hana-math/project-main-session.mjs`、`packages/hana-math/project-service.mjs`
+  - 根因：`ensureProjectMainGoalTools` 与 `readProjectMainRecoveryReadiness` 把实时 Main 会话模型与项目创建期的旧快照 `main.model` 硬比对，并校验旧模型而非实时模型是否存在于目录，导致用户在 Hana 界面手动为 Main 换模后无法恢复 Goal。
+  - 方案：已有 Main 会话恢复与 Goal 启用改为核对「仍是原绑定 Main 会话 + 当前实时模型（`sessions.context.model`）在可用目录中」，并在 `getMainBinding` 中将确认后的实时模型同步回写到 `main.model` / `main.sessionModel`（原创建期 `main.creation` 保持不变留作历史记录）。
+
 ---
 
 ## 必须保留的真正底线（修改过程中严格自检）

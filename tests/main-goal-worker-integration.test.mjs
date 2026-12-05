@@ -668,3 +668,33 @@ test('prepared tool-selection recovery does not poison Round 1 settlement or blo
   assert.equal(factSubmitCalls.length, 2);
   assert.ok(factSubmitCalls.every(c => c.request.context.author === 'worker-1' && c.request.context.workerId === 'worker-1'));
 });
+
+test('math_goal resume succeeds and syncs Main binding after user switches Main session model in Host', options, async t => {
+  const f = await fixture(t);
+  const p = await f.create({ maxRounds: 1, roundDelaySeconds: 0 });
+  const originalModel = { provider: 'opaque-provider', id: 'saved-main-model' };
+  const switchedModel = { provider: 'enterprise-provider', id: 'gpt-6.2-sol' };
+  const started = await f.goal(p);
+  assert.equal(started.started.state, 'active');
+  good(await f.tool('math_goal', { action: 'pause', projectId: p.projectId }));
+  // User switches the live Main session model in Hana UI (and old model is even no longer in available catalog).
+  const origListModels = f.sdk.models.listAvailable;
+  const origContext = f.sdk.sessions.context;
+  f.sdk.models.listAvailable = async () => {
+    const base = await origListModels();
+    return { models: [...base.models.filter(m => m.id !== originalModel.id), switchedModel] };
+  };
+  f.sdk.sessions.context = async input => {
+    const ctx = await origContext(input);
+    if (input.sessionId === p.main.sessionId) return { ...ctx, model: { ...switchedModel } };
+    return ctx;
+  };
+  const resumed = good(await f.tool('math_goal', { action: 'resume', projectId: p.projectId }));
+  assert.equal(resumed.state, 'active');
+  const projectRecord = JSON.parse(await fs.readFile(path.join(f.dataDir, 'research/projects', p.projectId, 'project.json'), 'utf8'));
+  assert.deepEqual(projectRecord.main.model, switchedModel);
+  assert.deepEqual(projectRecord.main.sessionModel, switchedModel);
+  // Original creation snapshot remains preserved as historical audit record.
+  assert.equal(projectRecord.main.creation.modelProvider, originalModel.provider);
+  assert.equal(projectRecord.main.creation.modelId, originalModel.id);
+});

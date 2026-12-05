@@ -142,7 +142,7 @@ function confirmToolCatalog(tools, appTools) {
       && matches[0].availability?.registered === true && matches[0].availability.modelExposureAllowed !== false;
   }), 'TOOL_NOT_AVAILABLE');
 }
-async function confirmIdentity(sdk, state) {
+async function confirmIdentity(sdk, state, { verifySavedModel = true } = {}) {
   let info;
   try { info = await readResearchSessionInfo(sdk, { sessionId: state.sessionId }, { namespace: 'home' }); }
   catch (error) {
@@ -155,11 +155,25 @@ async function confirmIdentity(sdk, state) {
     && info.lifecycle === 'active', 'SESSION_BINDING_MISMATCH');
   if (text(info.path) && info.path !== state.sessionPath) state.sessionPath = info.path;
   check(state.modelProjection, 'SESSION_MODEL_READBACK_INVALID');
-  for (const side of ['get', 'list']) for (const [key, expected] of [['modelId', state.model.id], ['modelProvider', state.model.provider]]) {
-    const field = state.modelProjection[side][key];
-    check(field.state !== 'value' || field.value === expected, 'SESSION_MODEL_MISMATCH');
+  if (verifySavedModel) {
+    for (const side of ['get', 'list']) for (const [key, expected] of [['modelId', state.model.id], ['modelProvider', state.model.provider]]) {
+      const field = state.modelProjection[side][key];
+      check(field.state !== 'value' || field.value === expected, 'SESSION_MODEL_MISMATCH');
+    }
   }
   return info;
+}
+async function readLiveMainContext(sdk, state) {
+  const context = await sdk.sessions.context({ sessionId: state.sessionId });
+  // Only configuration fields: never spread/serialize context or read prompt/usage/ok/error.
+  const sessionId = object(context) ? context.sessionId : null;
+  const configuration = object(context) ? context.model : null;
+  const id = object(configuration) ? configuration.id : undefined;
+  const provider = object(configuration) ? configuration.provider : undefined;
+  check(text(sessionId) && sessionId === state.sessionId, 'SESSION_BINDING_MISMATCH');
+  const configured = model({ id, provider });
+  check(configured, 'SESSION_MODEL_READBACK_INVALID');
+  return { context, model: configured };
 }
 async function confirmModelContext(sdk, state) {
   try {
@@ -345,19 +359,16 @@ export async function readProjectMainRecoveryReadiness(sdk, { profiles, binding 
   confirmTools({ sessionId: saved.sessionId, toolNames: target, effective: saved.effective, pendingToolNames: saved.pendingToolNames }, state.sessionId, requested);
   const selected = await profiles.getRoleModel('main'); confirmRole(selected);
   check(selected.agentId === state.agentId, 'ROLE_SELECTION_CONFLICT');
-  // Do not block historical projects just because the user changed the global default Main model.
+  // Do not block historical projects just because the user changed the global default or switched this Main session's model.
   confirmRoleTools(await profiles.getRoleToolStatus('main', { additionalAppTools: ['math_project', 'math_goal_main'] }), state.agentId, GOAL_APP_TOOLS);
-  confirmModelCatalog(await sdk.models.listAvailable(), state.model);
+  const catalog = await sdk.models.listAvailable();
   confirmToolCatalog(await sdk.tools.list({ scope: 'own' }), GOAL_APP_TOOLS);
-  await confirmIdentity(sdk, state);
+  await confirmIdentity(sdk, state, { verifySavedModel: false });
   const current = await sdk.sessions.getToolSelection({ sessionId: state.sessionId });
   confirmTools(current, state.sessionId, requested);
   check(sameTools(current.toolNames, target), 'TOOL_SELECTION_UNCONFIRMED');
-  const context = await sdk.sessions.context({ sessionId: state.sessionId });
-  check(ok(context) && context.sessionId === state.sessionId, 'SESSION_BINDING_MISMATCH');
-  const configured = model(context.model);
-  check(configured && configured.provider === state.model.provider && configured.id === state.model.id
-    && configured.provider === state.sessionModel.provider && configured.id === state.sessionModel.id, 'SESSION_MODEL_MISMATCH');
+  const { context, model: configured } = await readLiveMainContext(sdk, state);
+  confirmModelCatalog(catalog, configured);
   check(context.isStreaming === false && context.isCompacting === false && context.pendingMessageCount === 0, 'MAIN_CONTROL_MAIN_NOT_IDLE');
   return { ready: true };
 }
@@ -398,13 +409,14 @@ export async function ensureProjectMainGoalTools(sdk, input) {
   try {
     const selected = await profiles.getRoleModel('main'); confirmRole(selected);
     check(selected.agentId === state.agentId, 'ROLE_SELECTION_CONFLICT');
-    // Historical sessions keep their own bound model even if global default Main model changed.
+    // Respect user model switches on the live Main session; verify the live model is available instead of rejecting stale creation snapshots.
     confirmRoleTools(await profiles.getRoleToolStatus('main', { additionalAppTools: ['math_project', 'math_goal_main'] }), state.agentId, GOAL_APP_TOOLS);
-    confirmModelCatalog(await sdk.models.listAvailable(), state.model);
+    const catalog = await sdk.models.listAvailable();
     confirmToolCatalog(await sdk.tools.list({ scope: 'own' }), GOAL_APP_TOOLS);
-    await confirmIdentity(sdk, state);
-    state.modelReadback = { source: 'sessions.context', state: 'pending', sessionId: null, model: null, configurationConfirmed: false, error: null };
-    await confirmModelContext(sdk, state);
+    await confirmIdentity(sdk, state, { verifySavedModel: false });
+    const { model: configured } = await readLiveMainContext(sdk, state);
+    confirmModelCatalog(catalog, configured);
+    state.model = configured; state.sessionModel = configured;
 
     let selections = goalSelections.get(sdk);
     if (!selections) { selections = new Map(); goalSelections.set(sdk, selections); }
@@ -435,6 +447,7 @@ export async function ensureProjectMainGoalTools(sdk, input) {
     confirmTarget(selectedTarget(current), requested);
     selections.set(key, { target: [...target], requested: [...requested], explorationErrorCode });
     return { state: current.effective === 'current' && current.pendingToolNames === null ? 'ready' : 'pending',
-      selection: selectionInfo(current, requested, explorationErrorCode), explorer: await resolveNativeExplorer(profiles, state.agentId) };
+      selection: selectionInfo(current, requested, explorationErrorCode), explorer: await resolveNativeExplorer(profiles, state.agentId),
+      model: copy(configured) };
   } catch (error) { throw failure(codeOf(error)); }
 }

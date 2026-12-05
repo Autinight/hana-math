@@ -79,6 +79,24 @@ async function rejected(f, code) {
   return failure;
 }
 
+test('D04 readonly recovery accepts a manual live Main model switch when the new model is available', async () => {
+  const f = fixture(true);
+  const switched = { provider: 'enterprise-provider', id: 'gpt-6.2-sol' };
+  // Old saved model is removed from catalog; live session switched to the new available model.
+  f.replies['model:list'] = { models: [switched] };
+  f.replies['session:context'].model = { ...switched };
+  Object.assign(f.replies['session:context'], { isStreaming: false, isCompacting: false, pendingMessageCount: 0 });
+  // Disk get/list projection may still show the old model before the next turn or already show the new one.
+  assert.deepEqual(await f.recovery(), { ready: true });
+  const ensured = await f.ensure();
+  assert.equal(ensured.state, 'ready');
+  assert.deepEqual(ensured.model, switched);
+  // Unavailable live model still fails closed with MODEL_NOT_AVAILABLE.
+  f.replies['session:context'].model = { provider: 'enterprise-provider', id: 'missing-model' };
+  await assert.rejects(f.recovery(), { code: 'MODEL_NOT_AVAILABLE' });
+  await assert.rejects(f.ensure(), { code: 'MODEL_NOT_AVAILABLE' });
+});
+
 test('D04 readonly recovery observes saved opaque tools, current model and idle without creating or repairing', async () => {
   const f = fixture(true), before = structuredClone(f.binding);
   Object.assign(f.replies['session:context'], { isStreaming: false, isCompacting: false, pendingMessageCount: 0 });
@@ -602,10 +620,10 @@ for (const [label, change, code] of [
   ['archived SID', f => { f.row.lifecycle = 'archived'; }, 'SESSION_BINDING_MISMATCH'],
   ['saved role changed', f => { f.selected.agentId = 'other'; }, 'ROLE_SELECTION_CONFLICT'],
   ['not saved role', f => { f.selected.source = 'template'; }, 'ROLE_SELECTION_INVALID'],
-  ['get model conflict', f => { f.get.modelId = 'other'; }, 'SESSION_MODEL_MISMATCH'],
-  ['list provider conflict', f => { f.row.modelProvider = 'other'; }, 'SESSION_MODEL_MISMATCH'],
+  ['get/list model disagreement', f => { f.get.modelId = 'a'; f.row.modelId = 'b'; }, 'SESSION_INFO_INVALID'],
+  ['get/list provider disagreement', f => { f.get.modelProvider = 'a'; f.row.modelProvider = 'b'; }, 'SESSION_INFO_INVALID'],
   ['context wrong SID', f => { f.replies['session:context'].sessionId = 'other'; }, 'SESSION_BINDING_MISMATCH'],
-  ['context wrong model', f => { f.replies['session:context'].model.id = 'other'; }, 'SESSION_MODEL_MISMATCH'],
+  ['context unavailable model', f => { f.replies['session:context'].model.id = 'other'; }, 'MODEL_NOT_AVAILABLE'],
   ['context missing model', f => { f.replies['session:context'].model = null; }, 'SESSION_MODEL_READBACK_INVALID'],
   ['App disabled', f => { f.status.appEnabled = false; }, 'ROLE_TOOLS_DISABLED'],
   ['Goal disabled', f => { f.status.disabledTools = ['math_goal_main']; }, 'ROLE_TOOLS_DISABLED'],
@@ -660,7 +678,8 @@ test('ensure reads null disk model projections via context without accessing or 
   for (const key of ['apiKey', 'headers', 'toJSON']) Object.defineProperty(configuration, key, { enumerable: true, get() { assert.fail(`PRIVATE ${key}`); } });
   f.hooks['session:context'] = () => context;
   const result = await f.ensure(); assert.equal(result.state, 'ready');
-  assert.deepEqual(Object.keys(result).sort(), ['explorer', 'selection', 'state']);
+  assert.deepEqual(Object.keys(result).sort(), ['explorer', 'model', 'selection', 'state']);
+  assert.deepEqual(result.model, model);
   assert.equal(result.explorer.state, 'unavailable');
   assert.doesNotMatch(JSON.stringify(result), /PRIVATE|systemPrompt|contextUsage|messages|apiKey|headers/); assertExistingOnly(f);
 });
