@@ -6,20 +6,8 @@ coverage/
 .env.*
 !.env.example
 
-# Local development records from before the GitHub migration.
-/CHANGELOG.md
-/dev-state.md
-/docs/README.md
-/docs/danus-parity.md
-/docs/live-runs.md
-/docs/open-issues.md
-/docs/roadmap.md
-/docs/testing.md
+# Local historical archives (kept locally for traceability, not tracked).
 /docs/archive/
-/docs/design/*
-!/docs/design/context-and-memory-management.md
-!/docs/design/subgoal-drilldown-subprojects.md
-/docs/reviews/
 
 # Host SDK and local UI assets supplied by the development environment.
 /packages/hana-math/sdk/

@@ -1,13 +1,29 @@
 #!/usr/bin/env node
-/** Docs gate: resolve relative links and repo paths in living docs, enforce size limits. Read-only. */
+/** Docs gate: resolve relative links and repo paths in tracked living docs, enforce size limits. Read-only. */
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const LIVE = ['README.md', 'dev-state.md', 'CHANGELOG.md', 'docs/README.md', 'docs/danus-parity.md', 'docs/roadmap.md', 'docs/open-issues.md', 'docs/testing.md', 'docs/live-runs.md', 'docs/design/README.md', 'docs/reviews/README.md', 'packages/hana-math/README.md', 'engine/README.md', 'engine/CONTRACTS.md'];
-const LIMITS = { 'README.md': 40, 'dev-state.md': 60, 'docs/roadmap.md': 60, 'docs/testing.md': 80 };
-const MAX_REVIEWS = 4; // README + three reports
+const LIVE = [
+  'README.md',
+  'AGENTS.md',
+  'docs/README.md',
+  'docs/development.md',
+  'docs/roadmap.md',
+  'docs/design/context-and-memory-management.md',
+  'docs/design/subgoal-drilldown-subprojects.md',
+  'packages/hana-math/README.md',
+  'engine/README.md',
+  'engine/CONTRACTS.md',
+];
+const LIMITS = {
+  'README.md': 40,
+  'AGENTS.md': 20,
+  'docs/README.md': 40,
+  'docs/roadmap.md': 60,
+  'docs/development.md': 90,
+};
 const CODE_ROOTS = ['tests/', 'scripts/', 'packages/', 'engine/'];
 const errors = [];
 
@@ -29,11 +45,6 @@ for (const rel of LIVE) {
     if (!CODE_ROOTS.some((root) => plain.startsWith(root))) continue;
     if (!exists(plain) && !exists(local)) errors.push(`${rel}: path not found ${code}`);
   }
-}
-
-if (exists('docs/reviews')) {
-  const reports = fs.readdirSync(path.join(REPO, 'docs/reviews')).filter((name) => name.endsWith('.md') && name !== 'README.md');
-  if (reports.length > MAX_REVIEWS - 1) errors.push(`docs/reviews: ${reports.length} reports, keep at most ${MAX_REVIEWS - 1}`);
 }
 
 if (errors.length) { console.error(errors.join('\n')); process.exit(1); }

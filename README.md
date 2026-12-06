@@ -2,11 +2,11 @@
 
 Hana Math 将 [Danus](https://github.com/frenzymath/Danus) 的数学研究流程接入 HanaAgent：main 分派任务，worker 提交候选证明，独立 verifier 审阅，通过的事实进入项目事实图。模型核验不等于形式化证明。
 
+- [文档总索引](docs/README.md)：开发说明、当前路线图与架构设计。
 - [开始使用](packages/hana-math/README.md)：研究、看板、报告、论文导出与全文数学审稿。
-- [Python 引擎](engine/README.md)：运行环境与开发说明。
-- [项目开发说明](docs/development.md)：本地依赖、论文管线任务和验收命令。
+- [Python 引擎](engine/README.md)：运行环境与接口合同。
 
-全文审稿意见绑定到指定稿件和引用账本。软件测试不代表已用真实模型验收；论文 TeX 编译和 Windows 真机运行未在本版本验证。
+全文审稿意见绑定到指定稿件和引用账本。软件测试不代表已用真实模型验收；Windows 真机运行尚未验证。
 
 ## 开发
 
