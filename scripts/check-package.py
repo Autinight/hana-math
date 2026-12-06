@@ -5,6 +5,24 @@ from pathlib import Path
 import sys
 import zipfile
 
+SDK_EXCLUDED_FILES = {
+    'sdk/components.js', 'sdk/components.css', 'sdk/components.js.LEGAL.txt',
+    'sdk/app-ui.js', 'sdk/app-ui.css', 'sdk/app-ui.js.LEGAL.txt',
+    'sdk/ui.js',
+}
+SDK_EXCLUDED_PREFIXES = ('sdk/chalkboard-layout/', 'sdk/preview/')
+
+
+def skipped_app_source(relative: str) -> bool:
+    if not relative.startswith('sdk/'):
+        return False
+    return (
+        relative.endswith(('.d.ts', '.d.ts.map', '.js.map'))
+        or relative in SDK_EXCLUDED_FILES
+        or relative.startswith(SDK_EXCLUDED_PREFIXES)
+    )
+
+
 repo = Path(__file__).resolve().parent.parent
 archive = Path(sys.argv[1]).resolve()
 expected_version = json.loads((repo / 'packages/hana-math/manifest.json').read_text())['version']
@@ -25,6 +43,8 @@ with zipfile.ZipFile(archive) as package:
             if not source.is_file() or '__pycache__' in source.parts or source.suffix in ('.pyc', '.pyo'):
                 continue
             relative = prefix + source.relative_to(root).as_posix()
+            if not prefix and skipped_app_source(relative):
+                continue
             assert package.read(relative) == source.read_bytes(), f'source mismatch: {relative}'
             compared.append(relative)
     for name in ('LICENSE', 'UPSTREAM.json', 'RESEARCH_UPSTREAM.json'):

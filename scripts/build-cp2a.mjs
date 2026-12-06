@@ -13,12 +13,34 @@ const inside = (root, candidate) => candidate === root || candidate.startsWith(r
 const relativeSafe = (value) => typeof value === 'string' && value && !value.includes('\\') && !value.includes('\0') && !value.startsWith('/') && value.split('/').every((p) => p && p !== '.' && p !== '..');
 const skip = (rel) => rel.split('/').some((p) => EXCLUDED.has(p) || p === '.env' || p.startsWith('.env.') || p === 'auth.json' || p === 'monitor-auth-token') || /\.(?:pyc|pyo|pth|egg-link|whl)$/.test(rel);
 
+const PYTHON_EXCLUDED_STDLIB = new Set(['idlelib', 'tkinter', 'turtledemo', 'turtle.py', 'lib2to3', 'pydoc_data']);
+const SDK_EXCLUDED_DIRS = new Set(['sdk/chalkboard-layout', 'sdk/preview']);
+const SDK_EXCLUDED_FILES = new Set([
+  'sdk/components.js', 'sdk/components.css', 'sdk/components.js.LEGAL.txt',
+  'sdk/app-ui.js', 'sdk/app-ui.css', 'sdk/app-ui.js.LEGAL.txt',
+  'sdk/ui.js',
+]);
+
+export function appAllowed(rel) {
+  if (!relativeSafe(rel) || skip(rel)) return false;
+  if (rel.startsWith('sdk/')) {
+    if (/\.(?:d\.ts|d\.ts\.map|js\.map)$/.test(rel)) return false;
+    if (SDK_EXCLUDED_FILES.has(rel) || SDK_EXCLUDED_DIRS.has(rel) || [...SDK_EXCLUDED_DIRS].some((d) => rel.startsWith(d + '/'))) return false;
+  }
+  return true;
+}
+
 export function pythonAllowed(rel) {
   if (!relativeSafe(rel) || skip(rel)) return false;
   if (rel === 'BUILD') return true;
-  if (rel === 'bin') return true;
-  if (rel.startsWith('bin/')) return /^bin\/python(?:3(?:\.12)?)?$/.test(rel);
-  if (rel === 'lib' || rel.startsWith('lib/')) return true;
+  if (rel === 'bin' || rel === 'bin/python3') return true;
+  if (rel === 'lib' || rel === 'lib/python3.12') return true;
+  if (rel.startsWith('lib/python3.12/')) {
+    const sub = rel.slice('lib/python3.12/'.length).split('/')[0];
+    if (PYTHON_EXCLUDED_STDLIB.has(sub)) return false;
+    if (/^lib\/python3\.12\/lib-dynload\/_tkinter\..*\.so$/.test(rel)) return false;
+    return true;
+  }
   return /^(?:LICENSE(?:\.txt)?|COPYING|NOTICE)$/.test(rel) || rel === 'licenses' || rel.startsWith('licenses/');
 }
 
@@ -106,8 +128,8 @@ export async function buildStage({ pythonSource, pythonInventory, out, repoRoot 
     }
     plans.push({ ...file, target: PREFIX + file.relative, sha256: entry.sha256 });
   }
-  for (const [root, prefix] of [[path.join(repoRoot, 'packages/hana-math'), ''], [path.join(repoRoot, 'engine/src'), 'engine/src/']]) {
-    for (const file of await collectFiles(root)) {
+  for (const [root, prefix, allowed] of [[path.join(repoRoot, 'packages/hana-math'), '', appAllowed], [path.join(repoRoot, 'engine/src'), 'engine/src/', (rel) => !skip(rel)]]) {
+    for (const file of await collectFiles(root, allowed)) {
       if (!prefix && /^(?:dependencies|engine)(?:\/|$)/.test(file.relative)) throw new Error('App source overlaps generated runtime subtree');
       const bytes = await fs.readFile(file.source);
       assertNoSourcePaths(bytes, sourcePaths);

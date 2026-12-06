@@ -21,6 +21,11 @@ async function fixture(t) {
   const binary = Buffer.alloc(32);
   binary.writeUInt32LE(0xfeedfacf, 0); binary.writeUInt32LE(0x0100000c, 4);
   await put(python, 'bin/python3', binary, 0o755);
+  await put(python, 'bin/python', binary, 0o755);
+  await put(python, 'bin/python3.12', binary, 0o755);
+  await put(python, 'lib/libpython3.12.dylib', 'exclude unused dylib', 0o755);
+  await put(python, 'lib/tcl9.0/init.tcl', 'exclude tcl');
+  await put(python, 'lib/python3.12/idlelib/idle.py', 'exclude idle');
   await put(python, 'BUILD', 'simulated-build\n');
   await put(python, 'lib/python3.12/os.py', '# simulated stdlib\n');
   await put(python, 'lib/python3.12/LICENSE.txt', 'simulated PSF license fixture\n');
@@ -34,6 +39,8 @@ async function fixture(t) {
   await put(repo, 'packages/hana-math/manifest.json', '{"id":"hana-math"}\n');
   await put(repo, 'packages/hana-math/index.js', '// simulated App, no runtime implementation required\n');
   await put(repo, 'packages/hana-math/sdk/data.txt', 'package resource');
+  await put(repo, 'packages/hana-math/sdk/app-contract/server-client.d.ts', 'exclude types');
+  await put(repo, 'packages/hana-math/sdk/components.js', 'exclude unused ui bundle');
   await put(repo, 'engine/src/danus/core/glossary_global.json', '{}\n');
   await put(repo, 'engine/src/hana_math_engine/__init__.py', '"""simulated core"""\n');
   await put(repo, 'engine/LICENSE', 'simulated Apache license fixture');
@@ -83,7 +90,7 @@ test('stages only allowed runtime files with modes, legal files and honest local
   assert.ok(files.some((s) => s.relative === 'engine/LICENSE'));
   assert.equal(await fs.readFile(path.join(f.out, 'engine/RESEARCH_UPSTREAM.json'), 'utf8'), '{"schemaVersion":1}\n');
   assert.ok(files.some((s) => s.relative.endsWith('LICENSE.txt')));
-  assert.ok(!files.some((s) => /site-packages|__pycache__|ensurepip|\.whl$|bin\/pip|\/tests\/|Codex/.test(s.relative)));
+  assert.ok(!files.some((s) => /site-packages|__pycache__|ensurepip|\.whl$|bin\/pip|\/tests\/|Codex|bin\/python(?:3\.12)?$|libpython3\.12\.dylib|tcl9\.0|idlelib|sdk\/.*\.d\.ts$|sdk\/components\.js$/.test(s.relative)));
   for (const file of files) assert.ok(!(await fs.readFile(file.source)).includes(Buffer.from(f.root)));
   const inventory = JSON.parse(await fs.readFile(path.join(f.out, 'build-inventory.json')));
   for (const file of inventory.files) assert.equal(sha(await fs.readFile(path.join(f.out, file.path))), file.sha256);
@@ -151,7 +158,7 @@ for (const kind of ['hash', 'mode', 'missing', 'unlisted', 'version', 'architect
     if (kind === 'hash') await fs.appendFile(osFile, 'tampered');
     if (kind === 'mode') await fs.chmod(osFile, 0o755);
     if (kind === 'missing') await fs.rm(osFile);
-    if (kind === 'unlisted') await f.put(f.python, 'lib/new.py', '# unlisted');
+    if (kind === 'unlisted') await f.put(f.python, 'lib/python3.12/new.py', '# unlisted');
     if (kind === 'version') { await f.put(f.python, 'include/python3.12/patchlevel.h', '#define PY_VERSION "3.13.0"'); await f.lock(); }
     if (kind === 'architecture') { const inv = JSON.parse(await fs.readFile(f.inventory)); inv.architecture = 'linux-x64'; await fs.writeFile(f.inventory, JSON.stringify(inv)); }
     if (kind === 'executable') { await f.put(f.python, 'bin/python3', '# not a native runtime', 0o755); await f.lock(); }
@@ -163,15 +170,15 @@ for (const kind of ['hash', 'mode', 'missing', 'unlisted', 'version', 'architect
 
 test('internal symlinks are verified and materialized while escapes and cycles fail closed', async (t) => {
   const f = await fixture(t);
-  await fs.symlink('python3', path.join(f.python, 'bin/python'));
+  await fs.symlink('os.py', path.join(f.python, 'lib/python3.12/alias.py'));
   await f.lock();
   await buildStage(f.options);
-  assert.equal((await fs.lstat(path.join(f.out, 'dependencies/python/bin/python'))).isSymbolicLink(), false);
+  assert.equal((await fs.lstat(path.join(f.out, 'dependencies/python/lib/python3.12/alias.py'))).isSymbolicLink(), false);
   const g = await fixture(t);
-  await fs.symlink(g.root, path.join(g.python, 'lib/escape'));
+  await fs.symlink(g.root, path.join(g.python, 'lib/python3.12/escape'));
   await assert.rejects(buildStage(g.options), /escapes/);
-  await fs.unlink(path.join(g.python, 'lib/escape'));
-  await fs.symlink('.', path.join(g.python, 'lib/cycle'));
+  await fs.unlink(path.join(g.python, 'lib/python3.12/escape'));
+  await fs.symlink('.', path.join(g.python, 'lib/python3.12/cycle'));
   await assert.rejects(buildStage(g.options), /cyclic/);
 });
 
