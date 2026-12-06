@@ -5,8 +5,8 @@ Hana Math 接入 Danus 的数学研究流程：main 派工，worker 写证明，
 ## 开始研究
 
 1. 在 Math 设置保存 main、worker、verifier、explorer 四个角色的模型；如需编译论文 PDF，可在同一页的「LaTeX 编译」填本机 `pdflatex` / `pdftex` 路径（留空则自动探测常见 TeX Live / MacTeX 路径）并点「测试编译」确认。
-2. 在普通聊天里请助手用 `math_project create` 建项目，提供原题。`workers` 可设为 1–7 个逻辑 worker，默认 1，创建后固定；旧项目不会自动增加 worker，宿主实际并发配额不变。省略 `workerPolicy` 或给 `{}` 使用 Danus 默认研究轮次。创建者后续可用 `math_project set_max_rounds`（传入 `projectId` 与非负整数 `maxRounds`，`0` 表示不限）修改该已配置项目后续启动 worker 的最大轮次；不改其他策略字段，也不影响已运行或历史 run，且不会把缺少 `workerPolicy` 的旧项目升级为不限轮次。
-3. 确认后用 `math_goal start` 开始持续研究。main 用 `math_assign` 派工、启动 worker，按 30 分钟控制节拍和四小时策略审计推进；多 worker 项目派工和启动须指定 `workerId`。停止默认等当前数学轮结束，`force: true` 才请求立即停止。`workerStop` 是当次回执，最新结清情况看 `workerStopReconciliation`。
+2. 在普通聊天里请助手按流程建项目并启动：`math_project create` 提供原题 `problem`，按需指定 `workers`（1–7 个逻辑 worker，默认 1，创建后固定为 `worker-1..worker-N`）、`workerPolicy`（省略或 `{}` 使用 Danus 默认轮次 `0/14400/5/5`，`maxRounds: 0` 为不限），以及 `operatorProfile`（写明用户指定的各 worker 模型/思考强度偏好、名册与研究约束；省略则自动快照 `operator_save` 的共享偏好）。**创建者对话不能直接调用 `math_assign`、`math_project worker_models` 或 `math_project start`**（均为绑定 main 专用），而是由 main 读取 `OPERATOR.md` 后自行配置并派工。创建者后续可用 `math_project set_max_rounds`（传入 `projectId` 与非负整数 `maxRounds`，`0` 表示不限）修改该已配置项目后续启动 worker 的最大轮次；不改其他策略字段，也不影响已运行或历史 run，且不会把缺少 `workerPolicy` 的旧项目升级为不限轮次。
+3. `math_project create` 会异步返回 `{ state: "queued", projectId, taskId }`；等初始化任务结算且 `math_project status` 确认 `state === "ready"`、`startup.state === "accepted"` 后，再由创建者在用户明确授权后调用 `math_goal start`（传 `projectId` 和 `authorized: true`）开始持续研究。main 用 `math_assign` 派工、启动 worker，按 30 分钟控制节拍和四小时策略审计推进；多 worker 项目派工和启动须指定 `workerId`。停止默认等当前数学轮结束，`force: true` 才请求立即停止。`workerStop` 是当次回执，最新结清情况看 `workerStopReconciliation`。
 
 - **Main 初始化停在工具配置时。** 在建项目的原聊天用 `math_project status` 加 `projectId` 查看 `main.failurePhase`、`main.toolSelectionFailure`（新版失败可提供）和 `startup.state`。`APP_HOST_ERROR` 本身不能说明哪个工具不可用。Hana 1.6.7 存在工具集合正确但顺序回执不一致的情形；App 只针对这个确切错误重新配置，并在独立读回工具前不发送启动消息。其他错误保留原状。
 - **续接同一个项目。** 若原建项任务已确认失败，Main 停在工具配置，且 `startup.state` 为 `not-sent`，创建者可在原聊天明确要求 `math_project resume_setup`，只传 `projectId`。App 会核对原 Main、模型、空闲状态和无工作记录；核对通过后沿用原项目和原稿，向同一个 Main 发送一次原启动消息。启动消息待确认、送达不明、已经发送或已有工作记录时不可续接。原建项任务保留失败记录；若续接曾开始配置，不要重试，用 `status` 查看结果。
@@ -27,7 +27,7 @@ App 在 worker 的研究会话中注册并选用只读工具。`math_worker_cont
 - **结束后。** 无活动项目时，Σ 显示最近一次可信的终态快照，标明项目和结束时间；正常重启后可读回。没有活动项目或可用快照时显示空态；无法确认状态或授权时显示不可用，不扫描旧项目补位。
 - **旧项目。** 在原创建会话明确授权或撤回后，用 `math_project dashboard_follow` 或 `dashboard_unfollow` 管理 Σ 的跨重启跟踪，均只传 `projectId`。若通过 `resume_setup` 确认续接了原 Main，仍须在原创建会话显式授权 Σ；原建项任务保留失败记录，不必再次续接。「当前已保存结果」只在无活动项目、也无优先的可信终态快照时显示，以读取基准时间为准。授权不启动、停止或恢复研究。
 - **文档预览。** `.hanamathboard` 仍须在原创建聊天授权绑定当前 Preview，最多 15 分钟。`dashboard_snapshot` 导出的 `.hanamathgraph` 是不刷新的事实图；`graph` 导出的交互 HTML 只含索引和依赖，超出图上限（4096 条事实、32768 条边）时拒绝，不返回残图；Σ 实时看板面对大型事实图（如 3157 条事实、8616 条边）会自动分页拉取索引并在点击节点时按需读取证明，不提高 IPC 额度。`dashboard_overview` 可在聊天中读一次总览。
-- **查证明。** 研究 worker 用 `fact_search` 找事实，再用 `fact_get` 和 `fact_id` 读证明。项目创建者或绑定的 Main 用 `math_project result` 加 `factId` 读完整证明；无 ID 时返回一页摘要，沿 `nextCursor` 续读，图变化后从头读。
+- **查证明。** 绑定的 Main 和研究 worker 均可用 `fact_search` 找事实，再用 `fact_get` 加 `fact_id` 直接读完整证明（上限 32 KiB）。项目创建者（或需分页/附件导出的 Main）用 `math_project result` 加 `factId` 读完整证明；无 ID 时返回一页摘要，沿 `nextCursor` 续读，图变化后从头读。
 
 ## 进展报告
 

@@ -29,7 +29,7 @@ For each cited external theorem/lemma/definition:
 9. If still not found, emit a critical error:
    - location: where the citation is used,
    - issue: referenced theorem appears non-existent or incorrectly cited.
-10. When a step cites an internal `fact_id` (16 hex characters) rather than an external paper, apply the verifier contract's P3-supplement **chain check** (`agents/contracts/verifier.md`): read the cited fact from the project fact graph and, if its own statement carries an unproven conditional premise, record the inherited defect as a `critical_error`. Read and apply the wording from the contract; do not fork it here.
+10. When a step cites an internal `fact_id` (16 hex characters) rather than an external paper, apply the P3-supplement **chain check** in your role instructions: read the cited fact from the project fact graph and, if its own statement carries an unproven conditional premise, record the inherited defect as a `critical_error`. Apply the wording from your role instructions; do not fork it here.
 11. Keep each reference check in context for the synthesis step (you persist nothing —
    the verifier is stateless).
 

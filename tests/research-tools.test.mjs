@@ -981,6 +981,11 @@ test('project policy and force schemas opt in explicitly without changing legacy
     assert.equal((await f.execute('math_project', { action: 'stop', projectId: PROJECT, force })).isError, false);
     assert.deepEqual(f.calls.at(-1).args, { projectId: PROJECT, force }); assert.equal(f.calls.at(-1).context, context);
   }
+  assert.match(f.tools.get('math_project').description, /Creator startup workflow/);
+  assert.match(f.tools.get('math_project').description, /Do NOT call math_assign, math_project worker_models, or math_project start from the creator chat/);
+  assert.match(f.tools.get('math_project').description, /math_goal\(\{action:"start", projectId, authorized:true\}\)/);
+  assert.match(f.tools.get('math_project').parameters.properties.operatorProfile.description, /per-worker model\/thinkingLevel preferences/);
+  assert.match(f.tools.get('math_goal').description, /Prerequisite for start:.*state="ready"/);
   assert.match(f.tools.get('math_project').description, /no total timeout/); assert.match(f.tools.get('math_project').description, /round boundary/);
 });
 
@@ -1212,12 +1217,12 @@ test('async handles routes only assignment and the original five main tools; eve
   await until(() => f.calls.length === 1); assert.equal(f.calls[0].method, 'project.handles');
   gate.resolve(); assert.equal((await pending).isError, false);
   assert.equal(f.calls[1].method, 'project.assign'); assert.deepEqual(f.calls[1].args, assignment); assert.equal(f.calls[1].context, context);
-  for (const name of ['gm_add', 'gm_search', 'gm_recent', 'gm_get', 'fact_graph_map', 'graph_neighbors', 'math_subgoal', 'fact_search', 'fact_revoke', 'search_arxiv_theorems']) {
+  for (const name of ['gm_add', 'gm_search', 'gm_recent', 'gm_get', 'fact_graph_map', 'graph_neighbors', 'math_subgoal', 'fact_search', 'fact_get', 'fact_revoke', 'search_arxiv_theorems']) {
     const before = f.calls.length; assert.equal((await f.execute(name, valid[name])).isError, false);
     assert.deepEqual(f.calls.slice(before).map((call) => call.method), ['project.handles', `project.${name}`]);
     assert.deepEqual(f.calls.at(-1).args, valid[name]); assert.equal(f.calls.at(-1).context, context);
   }
-  for (const name of ['fact_submit', 'fact_get', 'math_local_memory', 'math_worker_context', 'math_verification_report']) {
+  for (const name of ['fact_submit', 'math_local_memory', 'math_worker_context', 'math_verification_report']) {
     const before = f.calls.length; assert.equal((await f.execute(name, valid[name])).isError, false);
     assert.deepEqual(f.calls.slice(before).map((call) => call.method), [name]);
   }
@@ -1225,7 +1230,7 @@ test('async handles routes only assignment and the original five main tools; eve
 
 test('an unhandled context retains legacy invocation, but cannot inject native workerId into it', async (t) => {
   const f = await fixture(t, { nativeProjects: true }); f.controls.handled = false;
-  for (const name of ['math_assign', 'gm_add', 'gm_search', 'gm_recent', 'gm_get', 'fact_graph_map', 'graph_neighbors', 'math_subgoal', 'fact_search', 'fact_revoke', 'search_arxiv_theorems']) {
+  for (const name of ['math_assign', 'gm_add', 'gm_search', 'gm_recent', 'gm_get', 'fact_graph_map', 'graph_neighbors', 'math_subgoal', 'fact_search', 'fact_get', 'fact_revoke', 'search_arxiv_theorems']) {
     const before = f.calls.length; assert.equal((await f.execute(name, valid[name])).isError, false);
     assert.deepEqual(f.calls.slice(before).map((call) => call.method), ['project.handles', name]);
   }

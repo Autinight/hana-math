@@ -266,7 +266,9 @@ for (const unavailable of [null, 'fact_get', 'math_worker_context']) test(`worke
   const requested = researchToolNames('worker');
   for (const name of ['fact_get', 'math_worker_context']) {
     assert.ok(registered.has(name)); assert.equal(typeof registered.get(name).execute, 'function');
-    assert.ok(requested.includes(name)); assert.ok(!researchToolNames('main').includes(name) && !researchToolNames('verifier').includes(name));
+    assert.ok(requested.includes(name));
+    assert.equal(researchToolNames('main').includes(name), name === 'fact_get');
+    assert.ok(!researchToolNames('verifier').includes(name));
   }
   assert.ok(!requested.includes('math_project'));
   const handle = f.start({ toolNames: requested });

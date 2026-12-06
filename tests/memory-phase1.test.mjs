@@ -141,7 +141,7 @@ test('Phase 1 preserves recovery readiness for legacy Main sessions and upgrades
   const model = { provider: 'fixture-provider', id: 'fixture-model' };
   const builtins = ['read', 'web_search', 'web_fetch', 'subagent', 'subagent_reply', 'subagent_message', 'subagent_close', 'wait_for_tasks', 'current_status', 'loop_control'];
   const legacyApp = ['gm_add', 'gm_search', 'fact_search', 'fact_revoke', 'search_arxiv_theorems', 'math_assign', 'math_project', 'math_goal_main'];
-  const currentApp = ['gm_add', 'gm_search', 'gm_recent', 'gm_get', 'fact_search', 'fact_revoke', 'fact_graph_map', 'graph_neighbors', 'math_subgoal', 'search_arxiv_theorems', 'math_assign', 'math_project', 'math_goal_main'];
+  const currentApp = ['gm_add', 'gm_search', 'gm_recent', 'gm_get', 'fact_search', 'fact_get', 'fact_revoke', 'fact_graph_map', 'graph_neighbors', 'math_subgoal', 'search_arxiv_theorems', 'math_assign', 'math_project', 'math_goal_main'];
   const legacyRequested = [...builtins, ...legacyApp];
   const currentRequested = [...builtins, ...currentApp];
   let liveTools = [...legacyRequested];

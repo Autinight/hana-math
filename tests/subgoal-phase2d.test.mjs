@@ -201,9 +201,13 @@ test('Phase 2D preserves recovery readiness for both pre-Phase-1 (7 tools) and P
       label: 'Phase-1 (9 app tools)',
       savedApp: ['gm_add', 'gm_search', 'gm_recent', 'gm_get', 'fact_search', 'fact_revoke', 'search_arxiv_theorems', 'math_assign', 'math_project', 'math_goal_main'],
     },
+    {
+      label: 'Phase-2 (12 app tools)',
+      savedApp: ['gm_add', 'gm_search', 'gm_recent', 'gm_get', 'fact_search', 'fact_revoke', 'fact_graph_map', 'graph_neighbors', 'math_subgoal', 'search_arxiv_theorems', 'math_assign', 'math_project', 'math_goal_main'],
+    },
   ];
-  const phase2App = [
-    'gm_add', 'gm_search', 'gm_recent', 'gm_get', 'fact_search', 'fact_revoke',
+  const currentApp = [
+    'gm_add', 'gm_search', 'gm_recent', 'gm_get', 'fact_search', 'fact_get', 'fact_revoke',
     'fact_graph_map', 'graph_neighbors', 'math_subgoal', 'search_arxiv_theorems',
     'math_assign', 'math_project', 'math_goal_main',
   ];
@@ -220,7 +224,7 @@ test('Phase 2D preserves recovery readiness for both pre-Phase-1 (7 tools) and P
     };
     const sdk = createAppSdk({
       dataDir: '/fixture/data', models: {}, hooks: {}, media: {}, providers: {}, storage: { global: {}, agent: () => ({}) },
-      tools: { async list() { return phase2App.map(name => ({ name, source: { kind: 'app', appId: APP }, availability: { registered: true } })); } },
+      tools: { async list() { return currentApp.map(name => ({ name, source: { kind: 'app', appId: APP }, availability: { registered: true } })); } },
       bus: {
         async request(verb, input) {
           if (verb === 'model:list') return { models: [model] };
@@ -250,7 +254,7 @@ test('Phase 2D preserves recovery readiness for both pre-Phase-1 (7 tools) and P
 
     const ensured = await ensureProjectMainGoalTools(sdk, { profiles, binding });
     assert.equal(ensured.state, 'ready');
-    for (const toolName of ['fact_graph_map', 'graph_neighbors', 'math_subgoal']) {
+    for (const toolName of ['fact_get', 'fact_graph_map', 'graph_neighbors', 'math_subgoal']) {
       assert.ok(ensured.selection.requested.includes(toolName), `${label} should upgrade to include ${toolName}`);
       assert.ok(liveTools.includes(toolName), `${label} live tools should include ${toolName}`);
     }
@@ -588,10 +592,14 @@ test('Phase 2D end-to-end: Project Main + Worker + Verifier + real Python Core (
   assert.equal(verifierSelection.toolNames.includes('fact_graph_map'), false, 'Verifier must stay isolated');
   assert.equal(verifierSelection.toolNames.includes('graph_neighbors'), false, 'Verifier must stay isolated');
   assert.equal(verifierSelection.toolNames.includes('math_subgoal'), false, 'Verifier must stay isolated');
+  assert.equal(verifierSelection.toolNames.includes('fact_get'), false, 'Verifier must stay isolated');
+  assert.equal(verifierSelection.toolNames.includes('fact_search'), false, 'Verifier must stay isolated');
+  assert.match(sent.get(verifierSession.sessionId).text, /^Project glossary path: .*\/shared\/fact_graph\/glossary\.json\nCanonical predecessor paths:/m);
 
-  // Verifier calling graph_neighbors or fact_graph_map is denied
+  // Verifier calling graph_neighbors, fact_graph_map, or fact_get is denied
   assert.equal((await available.get('fact_graph_map').execute({ context: verifierContext })).isError, true);
   assert.equal((await available.get('graph_neighbors').execute({ anchorId: 'sg-step-1', context: verifierContext })).isError, true);
+  assert.equal((await available.get('fact_get').execute({ fact_id: '0'.repeat(16), context: verifierContext })).isError, true);
 
   // Verifier accepts the candidate -> creates verified fact F1
   good(await available.get('math_verification_report').execute({
@@ -610,7 +618,15 @@ test('Phase 2D end-to-end: Project Main + Worker + Verifier + real Python Core (
   emitEnd(workerSession.path, true);
   await within(workerRunDone.promise, 'workerRunDone');
 
-  // 5. Main solves sg-step-1 with F1 -> local process memory folds by default, visible with include_folded:true
+  // 5. Main reads full fact via fact_get (including missing -> FACT_NOT_FOUND), then solves sg-step-1 with F1
+  const mainFact = good(await available.get('fact_get').execute({ fact_id: factId, context: mainContext }));
+  assert.equal(mainFact.fact_id, factId);
+  assert.match(mainFact.markdown, /base estimate/i);
+  assert.deepEqual(mainFact.predecessors, []);
+  const mainFactMissing = await available.get('fact_get').execute({ fact_id: '0'.repeat(16), context: mainContext });
+  assert.equal(mainFactMissing.isError, true);
+  assert.equal(mainFactMissing.details.error.code, 'FACT_NOT_FOUND');
+
   const solved = good(await available.get('math_subgoal').execute({
     action: 'solve', subgoalId: 'sg-step-1', factIds: [factId], context: mainContext,
   }));
@@ -641,6 +657,9 @@ test('Phase 2D end-to-end: Project Main + Worker + Verifier + real Python Core (
     fact_id: factId, reason: 'Synthetic revocation for Phase 2D test', context: mainContext,
   }));
   assert.deepEqual(revoked.reopenedSubgoals, ['sg-step-1']);
+  const mainFactRevoked = await available.get('fact_get').execute({ fact_id: factId, context: mainContext });
+  assert.equal(mainFactRevoked.isError, true);
+  assert.equal(mainFactRevoked.details.error.code, 'FACT_NOT_FOUND');
 
   const sg1After = good(await available.get('math_subgoal').execute({
     action: 'get', subgoalId: 'sg-step-1', context: mainContext,

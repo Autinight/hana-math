@@ -34,7 +34,7 @@ const REPLACEMENTS = {
     },
     {
       from: 'The main Codex session is configured in `.codex/config.toml` with `ultra`\nreasoning effort and the main-role Danus MCP servers. Workers use the separately\nconfigured `DANUS_WORKER_MODEL` and their own role-gated MCP surface.\n\nRequired service before proving:\n\n```bash\nbash scripts/services.sh up verify\n```\n\nPrimary controls: `danus list/new/assign/start/status/stop/finalize`; MCP tools\n`gm_add`, `gm_search`, `fact_search`, `fact_revoke`, and\n`search_arxiv_theorems`. Main-agent skills live in `.agents/skills/`.',
-      to: 'The main role runs in a Hana Agent session owned by this App, with the models\nsaved in Math settings. Workers and the verifier run in their own App-owned sessions\nwith the same saved-role models; each role\'s tools are fixed by the role table.\n\nServices are started by the Host; there is no shell entrypoint to run. The Core is\nthe App\'s bundled Python engine, reached through the App tools.\n\nPrimary controls: `math_project` (`create`, `list`, `status`, `start`, `stop`,\n`assign`), `math_assign` for per-worker tasks (with optional `subgoalId`), and\n`math_subgoal` (`create`, `update`, `solve`, `abandon`, `reopen`, `list`, `get`)\nfor flat project subgoals; Core tools `fact_graph_map`, `graph_neighbors`,\n`gm_add`, `gm_search`, `gm_recent`, `gm_get`, `fact_search`, `fact_revoke`, and\n`search_arxiv_theorems`. Role skills are mounted from this App package.',
+      to: 'The main role runs in a Hana Agent session owned by this App, with the models\nsaved in Math settings. Workers and the verifier run in their own App-owned sessions\nwith the same saved-role models; each role\'s tools are fixed by the role table.\n\nServices are started by the Host; there is no shell entrypoint to run. The Core is\nthe App\'s bundled Python engine, reached through the App tools.\n\nPrimary controls: `math_project` (`list`, `status`, `start`, `stop`, `result`,\n`worker_models`, `doctor`), `math_goal_main` for active Goal beats, `math_assign`\nfor per-worker tasks (with optional `subgoalId`), and `math_subgoal` (`create`,\n`update`, `solve`, `abandon`, `reopen`, `list`, `get`) for flat project subgoals;\nCore tools `fact_graph_map`, `graph_neighbors`, `gm_add`, `gm_search`,\n`gm_recent`, `gm_get`, `fact_search`, `fact_get`, `fact_revoke`, and\n`search_arxiv_theorems`. Role skills are mounted from this App package.',
       why: 'No codex, no services.sh, no danus CLI: the App owns sessions, models and the Core.',
     },
   ],
@@ -162,9 +162,14 @@ const REPLACEMENTS = {
   ],
   verifier: [
     {
-      from: '`fact_id`, read `runtime/projects/<PROJECT>/fact_graph/facts/<fact_id>.md` to get',
-      to: '`fact_id`, read the same fact through `fact_search` and the App `result` action to get',
-      why: 'No filesystem path is exposed to the verifier.',
+      from: '`fact_id`, read `runtime/projects/<PROJECT>/fact_graph/facts/<fact_id>.md` to get\nthat fact\'s own statement (and proof) and check the citation is really what the\nstep needs; read `runtime/projects/<PROJECT>/fact_graph/glossary.json` to resolve\nproject symbols, and `danus/core/glossary_global.json` for universal notation (Z,',
+      to: '`fact_id`, use `read` on the matching path in `Canonical predecessor paths` (or,\nif a cited `fact_id` is absent from that list, under `shared.factGraph` from\n`PATHS.json` at `facts/<fact_id>.md`) to get that fact\'s own statement (and\nproof) and check the citation is really what the step needs; use `read` on the\n`Project glossary path` supplied in the prompt (or `glossary.json` under\n`shared.factGraph` from `PATHS.json`) to resolve project symbols, and\n`danus/core/glossary_global.json` for universal notation (Z,',
+      why: 'Verifier reads canonical predecessor paths and glossary paths via read without fact_search or placeholder paths.',
+    },
+    {
+      from: '7. If no match is found, use Codex\'s built-in web search with the same referenced statement.',
+      to: '7. If no match is found, use `web_search` (and `web_fetch` to inspect the full source) with the same referenced statement.',
+      why: 'Use Hana native web_search/web_fetch tool names instead of Codex wording.',
     },
     {
       from: 'Write the final JSON **directly** to the exact output path named in the prompt\n(there is no `write_*` tool — the verify service reads this file back):\n\n- `results/{run_id}/verification.json`\n\nStop only after this file is written successfully.',
@@ -175,6 +180,11 @@ const REPLACEMENTS = {
       from: 'The final response and file content must be:',
       to: 'The JSON passed to `math_verification_report` must be:',
       why: 'The tool payload is the sole authoritative report; the final message is only a short confirmation.',
+    },
+    {
+      from: '3. External-paper references must be checked via `search_arxiv_theorems` first, then Codex\'s built-in web search.',
+      to: '3. External-paper references must be checked via `search_arxiv_theorems` first, then `web_search` / `web_fetch`.',
+      why: 'Use Hana native web_search/web_fetch tool names in the invariant list too.',
     },
     {
       from: '5. Persist final JSON to `results/{run_id}/verification.json`.',

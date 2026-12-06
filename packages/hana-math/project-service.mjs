@@ -56,7 +56,7 @@ const FACT_ID = /^[a-f0-9]{16}$/;
 const SUBGOAL_ID = /^sg-[a-z0-9][a-z0-9-]{0,60}$/;
 const DASHBOARD_MAIN_IDENTITY = ['sessionId','sessionPath','agentId','cwd','kind','namespace',
   'visibility','ownerPluginId','state','identityConfirmed','role','phase'];
-const MAIN_TOOLS = new Set(['gm_add', 'gm_search', 'gm_recent', 'gm_get', 'fact_search', 'fact_revoke', 'fact_graph_map', 'graph_neighbors', 'math_subgoal', 'search_arxiv_theorems']);
+const MAIN_TOOLS = new Set(['gm_add', 'gm_search', 'gm_recent', 'gm_get', 'fact_search', 'fact_get', 'fact_revoke', 'fact_graph_map', 'graph_neighbors', 'math_subgoal', 'search_arxiv_theorems']);
 const PAPER_ID = /^[a-z0-9][a-z0-9-]{0,63}$/, SHA256 = /^[a-f0-9]{64}$/, MAX_TARGET_FACTS = 64;
 const TARGET_KEYS = ['schemaVersion', 'projectId', 'paperId', 'factIds', 'factDigests', 'finalizedBy', 'at'];
 const object = v => v !== null && typeof v === 'object' && !Array.isArray(v) && [Object.prototype, null].includes(Object.getPrototypeOf(v));
@@ -481,11 +481,11 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
     const workerIds = workersOf(meta).map(w => w.workerId);
     return [
       `Hana Math project ${meta.projectId}; ${workerIds.length === 1 ? `logical worker ${WORKER}` : `logical workers ${workerIds.join(', ')}`}. Read PROBLEM.md, OPERATOR.md, PATHS.json and CONTEXT.md.`,
-      'Use these Hana tool mappings, not CLI execution: danus assign -> math_assign for the current logical worker; danus start/status/stop -> math_project with the corresponding action; full canonical fact reads -> math_project result with factId.',
+      'Use these Hana tool mappings, not CLI execution: danus assign -> math_assign for the current logical worker; danus start/status/stop -> math_project with the corresponding action; single full fact reads -> fact_get({fact_id}) (or math_project result with factId for attachment export / pagination without factId).',
       'Query math_project worker_models with projectId and optional offset/limit for the current model directory, supported thinking levels and persistent permission status. Assign a logical worker optional model {provider,id} and thinkingLevel via math_assign; each assignment replaces all pending choices. math_project start overrides supplied fields and inherits the others. Omit choices for saved-role/model defaults; no role preset is changed.',
       WORKER_DISPLAY_TITLE_GUIDANCE,
       FACT_PAGE_GUIDANCE,
-      'The main Core tools are gm_add, gm_search, gm_recent, gm_get, fact_search, fact_revoke, fact_graph_map, graph_neighbors, math_subgoal and search_arxiv_theorems. Use math_subgoal to manage flat project subgoals (active/solved/abandoned, optional subgoalId on math_assign), fact_graph_map for the compact flat DAG skeleton, graph_neighbors for 1-2 hop active context, gm_recent/gm_search for compact summaries and gm_get({id}) for a single full entry. clock.curr_time -> current_status with key="time".',
+      'The main Core tools are gm_add, gm_search, gm_recent, gm_get, fact_search, fact_get, fact_revoke, fact_graph_map, graph_neighbors, math_subgoal and search_arxiv_theorems. Use math_subgoal to manage flat project subgoals (active/solved/abandoned, optional subgoalId on math_assign), fact_graph_map for the compact flat DAG skeleton, graph_neighbors for 1-2 hop active context, gm_recent/gm_search for compact summaries, gm_get({id}) for a single full finding, and fact_get({fact_id}) for a single full verified fact. clock.curr_time -> current_status with key="time".',
       NATIVE_LITERATURE_GUIDANCE,
       nativeExplorationGuidance(binding.toolSelection, binding.explorer),
       'create_goal and clock.sleep have no direct entry here. Use the authorized App Goal adapter instead: math_goal start requires projectId and authorized:true from the creator after explicit operator authorization for long-term research. Only the creator may resume with projectId. Status uses projectId.',
@@ -2301,6 +2301,19 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
           const coreCode = core.coreError?.code;
           if (coreCode === 'not_found') throw Object.assign(failure('GRAPH_ANCHOR_NOT_FOUND'), { cause: error, runtime: error?.runtime || runtimeFailureInfo(core) });
           if (coreCode === 'revoked') throw Object.assign(failure('FACT_REVOKED'), { cause: error, runtime: error?.runtime || runtimeFailureInfo(core) });
+        }
+        throw error;
+      }
+    }
+    if (name === 'fact_get') {
+      try { return await queueCore(p, name, args, ctx, true); }
+      catch (error) {
+        const core = error?.cause?.code === 'RESEARCH_RUNTIME_REJECTED' && error.cause.operation === 'fact_get' ? error.cause : error;
+        if (core?.code === 'RESEARCH_RUNTIME_REJECTED' && core.operation === 'fact_get') {
+          const coreCode = core.coreError?.code;
+          if (coreCode === 'not_found' || coreCode === 'revoked') {
+            throw Object.assign(failure(coreCode === 'revoked' ? 'FACT_REVOKED' : 'FACT_NOT_FOUND'), { cause: error, runtime: error?.runtime || runtimeFailureInfo(core) });
+          }
         }
         throw error;
       }
