@@ -65,3 +65,33 @@ export async function readResearchSessionInfo(sdk, reference, options = { namesp
     })]);
   } finally { clearTimeout(timer); }
 }
+
+/** O(1) hot-path check for an already bound active session (sessions.get only, no full sessions.list scan). */
+export async function readFastSessionInfo(sdk, reference, options = { namespace: 'app' }) {
+  check(object(options) && Object.keys(options).length === 1 && Object.hasOwn(options, 'namespace')
+    && ['app', 'home'].includes(options.namespace), 'An explicit supported namespace is required');
+  const namespace = options.namespace, visibility = namespace === 'home' ? 'public' : 'plugin_private';
+  check(object(reference) && Object.keys(reference).length === 1
+    && (text(reference.sessionId) || text(reference.sessionPath))
+    && Object.keys(reference).every((key) => key === 'sessionId' || key === 'sessionPath'), 'A host session reference is required');
+  let timer;
+  const work = (async () => {
+    const result = await sdk.sessions.get(reference);
+    const session = result?.session;
+    check(object(result) && result.ok !== false && !result.error && object(session), 'Session get is unavailable');
+    check(text(session.sessionId) && (!reference.sessionId || session.sessionId === reference.sessionId)
+      && session.ownerPluginId === APP && session.visibility === visibility && session.namespace === namespace
+      && text(session.agentId) && text(session.cwd) && text(session.path), 'Session get does not prove an owned App session');
+    if (Object.hasOwn(session, 'lifecycle')) check(session.lifecycle === 'active', 'Session is not active');
+    if (Object.hasOwn(session, 'kind')) check(session.kind === null || text(session.kind), 'Session kind is invalid');
+    return { sessionId: session.sessionId, ownerPluginId: session.ownerPluginId, visibility: session.visibility,
+      namespace: session.namespace, agentId: session.agentId, cwd: session.cwd, path: session.path,
+      lifecycle: Object.hasOwn(session, 'lifecycle') ? session.lifecycle : 'active',
+      ...(Object.hasOwn(session, 'kind') ? { kind: session.kind } : {}) };
+  })();
+  try {
+    return await Promise.race([work, new Promise((_, reject) => {
+      timer = setTimeout(() => reject(Object.assign(new Error('Session identity lookup timed out'), { code: 'AUTHORITY_TIMEOUT' })), 10000);
+    })]);
+  } finally { clearTimeout(timer); }
+}

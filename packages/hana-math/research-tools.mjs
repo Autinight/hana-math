@@ -1063,7 +1063,8 @@ export async function registerMathResearch(sdk, researchService, projects) {
       } else {
         // handles is routing only, never authorization. A denial or unknown route
         // result cannot fall back to the legacy authority path.
-        const handled = projects && PROJECT_MAIN_TOOLS.has(name) ? await projects.handles(context) : false;
+        const handled = projects && PROJECT_MAIN_TOOLS.has(name) && !researchService.handlesSession?.(context.sessionPath)
+          ? await projects.handles(context) : false;
         check(typeof handled === 'boolean', 'PROJECT_ROUTE_INVALID');
         if (handled) value = name === 'math_assign' ? await projects.assign(input, context) : await projects.invoke(name, input, context);
         else { if (name === 'math_assign') validate(name, input); value = await researchService.invoke(name, input, context); }

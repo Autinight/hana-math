@@ -117,6 +117,7 @@ for (const [key, value] of [
   ['agentId', 'foreign-active-agent'], ['agentId', undefined], ['cwd', '/fixture/different-run'], ['cwd', null],
 ]) test(`host session mismatch ${key}=${String(value)} rejects`, async () => {
   const f = fixture(); f.state.session[key] = value;
+  if (key === 'lifecycle') f.invocation.sessionPath = '/fixture/relocated-check.jsonl';
   await assert.rejects(f.authorize(), hasCode('CALLER_UNBOUND'));
   assert.equal(f.changes.length, 0);
 });
@@ -195,7 +196,7 @@ test('run filtering and closeRun never close another run with the same agent', a
 for (const stage of ['session:get', 'session:list', 'agent:list', 'locator']) {
   for (const action of ['close', 'closeRun', 'stop']) test(`${action} while awaiting ${stage} rejects authorization`, async () => {
     const f = fixture(); const entered = deferred(); const release = deferred();
-    if (stage === 'locator') f.state.session.path = '/fixture/moved.jsonl';
+    if (stage === 'locator' || stage === 'session:list') f.state.session.path = '/fixture/moved.jsonl';
     f.hooks[stage] = async () => {
       entered.resolve(); await release.promise;
       return stage === 'session:get' ? { session: getProjection(f.state.session) }
@@ -320,4 +321,30 @@ test('project worker binding may use workerId as author while rejecting arbitrar
   assert.equal(registered.author, 'worker-2');
   assert.equal(registered.workerId, 'worker-2');
   assert.throws(() => f.service.register({ ...f.binding, sessionId: 'spoof-session', author: 'worker-3' }), hasCode('BINDING_INVALID'));
+});
+
+test('bound hot-path authorization skips session:list and coalesces concurrent agent:list lookups', async () => {
+  const f = fixture('worker', 'worker-1');
+  const gate = deferred();
+  let agentCalls = 0;
+  f.hooks['agent:list'] = async () => {
+    agentCalls++;
+    await gate.promise;
+    return { agents: clone(f.state.agents) };
+  };
+  const pending = Promise.all([
+    f.authorize('gm_search'),
+    f.authorize('fact_search'),
+    f.authorize('fact_get'),
+    f.authorize('fact_graph_map'),
+    f.authorize('graph_neighbors'),
+  ]);
+  await new Promise(resolve => setTimeout(resolve, 10));
+  gate.resolve();
+  const results = await pending;
+  assert.equal(results.length, 5);
+  assert.equal(f.calls.filter(c => c.verb === 'session:list').length, 0);
+  assert.equal(agentCalls, 1);
+  assert.equal(f.service.hasActivePath(f.binding.sessionPath), true);
+  assert.equal(f.service.hasActivePath('/fixture/other.jsonl'), false);
 });

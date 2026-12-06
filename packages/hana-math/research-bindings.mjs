@@ -1,6 +1,6 @@
 // Research authority comes from host session metadata and a backend-owned binding.
 // Model arguments never select a role, author, project, or filesystem root.
-import { readResearchSessionInfo } from './research-session-info.mjs';
+import { readResearchSessionInfo, readFastSessionInfo } from './research-session-info.mjs';
 import { NATIVE_RESEARCH_TOOLS } from './native-literature.mjs';
 import { WORKER_CONTEXT_TOOL } from './worker-context.mjs';
 
@@ -66,6 +66,21 @@ async function bounded(operation) {
 export function createResearchBindings(sdk, { isRunActive, onLocatorChanged = async () => {} } = {}) {
   if (typeof isRunActive !== 'function') throw new TypeError('isRunActive is required');
   const sessions = new Map();
+  let agentsInflight = null;
+  function listAgents() {
+    if (agentsInflight) return agentsInflight;
+    const promise = bounded(() => sdk.agents.list({ lifecycle: 'all' }));
+    agentsInflight = promise;
+    promise.finally(() => { if (agentsInflight === promise) agentsInflight = null; }).catch(() => {});
+    return promise;
+  }
+  function hasActivePath(sessionPath) {
+    if (typeof sessionPath !== 'string' || !sessionPath) return false;
+    for (const binding of sessions.values()) {
+      if (binding.active && binding.sessionPath === sessionPath && isRunActive(binding.runId) === true) return true;
+    }
+    return false;
+  }
   function register(binding) {
     if (!plain(binding) || typeof binding.runId !== 'string' || !SAFE_ID.test(binding.runId)
       || typeof binding.projectId !== 'string' || !SAFE_ID.test(binding.projectId)
@@ -98,7 +113,14 @@ export function createResearchBindings(sdk, { isRunActive, onLocatorChanged = as
     }
     const matchedLocator = activeBindings.some((binding) => binding.sessionPath === sessionPath);
     let session;
-    try { session = await readResearchSessionInfo(sdk, { sessionPath }); }
+    try {
+      session = matchedLocator
+        ? await readFastSessionInfo(sdk, { sessionPath })
+        : await readResearchSessionInfo(sdk, { sessionPath });
+      if (matchedLocator && session.path !== sessionPath) {
+        session = await readResearchSessionInfo(sdk, { sessionPath });
+      }
+    }
     catch (error) {
       if (error?.code === 'SESSION_INFO_INVALID') fail('CALLER_UNBOUND', error.message);
       if (!matchedLocator && ['APP_HOST_ERROR', 'APP_PERMISSION_DENIED', 'APP_CAPABILITY_DENIED', 'SESSION_NOT_FOUND', 'NOT_FOUND'].includes(error?.code)
@@ -114,7 +136,7 @@ export function createResearchBindings(sdk, { isRunActive, onLocatorChanged = as
     }
     const allowed = [...RESEARCH_ROLE_TOOLS[binding.role], ...RESEARCH_IO_TOOLS[binding.role]];
     if (!allowed.includes(toolName)) fail('ROLE_DENIED', `The ${binding.role} role cannot call ${toolName}.`);
-    const listed = await bounded(() => sdk.agents.list({ lifecycle: 'all' }));
+    const listed = await listAgents();
     if (listed?.ok === false || !Array.isArray(listed?.agents)) fail('AUTHORITY_UNAVAILABLE', 'Agent ownership could not be checked.');
     const matches = listed.agents.filter((agent) => agent?.id === binding.agentId);
     if (matches.length !== 1 || !ownedRole(matches[0], binding.role)) fail('ROLE_DENIED', 'The configured role is no longer an active owned role.');
@@ -129,7 +151,7 @@ export function createResearchBindings(sdk, { isRunActive, onLocatorChanged = as
     }
     return copy(binding);
   }
-  return { register, close, closeRun, snapshot, authorize };
+  return { register, close, closeRun, snapshot, authorize, hasActivePath };
 }
 /** Control access is tied to the exact host-stamped originating conversation.
  * It deliberately does not grant cross-conversation access or decode callToken.

@@ -10,7 +10,7 @@ import { createProjectMainSession } from './project-main-session.mjs';
 import * as projectMainSession from './project-main-session.mjs';
 import { acceptedSetupRecoveryMain, assertOriginalSetupFailure, verifyPristineSetupWorkspace, verifyResumeMain, restoreSetupTools, verifyRecoveredSetupTools } from './project-setup-recovery.mjs';
 import { createMainControlService } from './main-control-service.mjs';
-import { readResearchSessionInfo } from './research-session-info.mjs';
+import { readResearchSessionInfo, readFastSessionInfo } from './research-session-info.mjs';
 import { submissionProjection } from './submission-diagnostics.mjs';
 import { MAX_TIMER_SECONDS, normalizeResearchWorkerPolicy, RESEARCH_WORKER_POLICY_DEFAULTS } from './worker-policy.mjs';
 import { NATIVE_LITERATURE_GUIDANCE } from './native-literature.mjs';
@@ -288,6 +288,14 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
         pending: r.pending, outcome: r.outcome?.state, indeterminate: mathematicalUnsettled(r) || r.outcome?.failure?.runtime?.indeterminate === true, mathematicalUnsettled: mathematicalUnsettled(r) })),
       ...(policy ? { workerPolicy: policy } : {}), workerBridge: policy ? 'configured-research-rounds' : 'bounded-three-mathematical-rounds', theoremEstablished: false });
   }
+  let agentsListInflight = null;
+  function listAgents() {
+    if (agentsListInflight) return agentsListInflight;
+    const promise = bounded(sdk.agents.list({ lifecycle: 'all' }));
+    agentsListInflight = promise;
+    promise.finally(() => { if (agentsListInflight === promise) agentsListInflight = null; }).catch(() => {});
+    return promise;
+  }
   const ownSessionsInflight = new Map();
   function ownSessions(agentId) {
     const key = agentId ?? '';
@@ -389,10 +397,18 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
       const identitySdk = readOnly ? { sessions: Object.fromEntries(['get', 'list'].map(name => [name, async ref => {
         assertAdmission(); const value = await sdk.sessions[name](ref); assertAdmission(); return value;
       }])) } : sdk;
-      const info = await readResearchSessionInfo(identitySdk, { sessionPath: ctx.sessionPath }, { namespace: 'home' }); assertAdmission();
+      const directPath = binding.sessionPath === ctx.sessionPath;
+      let info = directPath
+        ? await readFastSessionInfo(identitySdk, { sessionPath: ctx.sessionPath }, { namespace: 'home' })
+        : await readResearchSessionInfo(identitySdk, { sessionPath: ctx.sessionPath }, { namespace: 'home' });
+      assertAdmission();
+      if (directPath && info.path !== binding.sessionPath) {
+        info = await readResearchSessionInfo(identitySdk, { sessionPath: ctx.sessionPath }, { namespace: 'home' });
+        assertAdmission();
+      }
       check(info.sessionId === binding.sessionId && info.cwd === binding.cwd && info.agentId === binding.agentId
-        && info.kind === binding.kind && info.lifecycle === 'active', 'PROJECT_MAIN_DENIED');
-      const listed = await bounded(sdk.agents.list({ lifecycle: 'all' })); assertAdmission();
+        && (info.kind === undefined || info.kind === binding.kind) && info.lifecycle === 'active', 'PROJECT_MAIN_DENIED');
+      const listed = await listAgents(); assertAdmission();
       const matches = listed?.ok !== false && !listed?.error && Array.isArray(listed?.agents) ? listed.agents.filter(a => a.id === binding.agentId) : [];
       check(matches.length === 1 && matches[0].state === 'active' && matches[0].deletedAt == null
         && matches[0].ownerPluginId === APP && ['private', 'plugin_private'].includes(matches[0].visibility)
@@ -402,7 +418,8 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
         check(before && p.meta.main === binding && projectState === 'ready' && p.meta.state === 'ready'
           && binding.state === 'ready' && binding.identityConfirmed === true
           && identityKeys.every(key => binding[key] === before[key])
-          && ['sessionId', 'agentId', 'cwd', 'kind', 'namespace', 'visibility', 'ownerPluginId'].every(key => info[key] === before[key]), 'PROJECT_MAIN_DENIED');
+          && ['sessionId', 'agentId', 'cwd', 'namespace', 'visibility', 'ownerPluginId'].every(key => info[key] === before[key])
+          && (info.kind === undefined || info.kind === before.kind), 'PROJECT_MAIN_DENIED');
         // Host-confirmed current locator may differ from the unchanged saved
         // locator; reading evidence neither migrates it in memory nor saves it.
       }
