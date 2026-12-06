@@ -151,6 +151,62 @@ class DashboardPhase2ETests(unittest.TestCase):
             res = self._call('dashboard_memory', {'view': 'channel', 'kind': kind, 'terminal': True})
             self.assertEqual(res['inventoryRevision'], ov3['inventoryRevision'])
 
+    def test_empty_facts_with_active_subgoals_and_index_mode(self):
+        # Project with zero verified facts yet, but active subgoals created by Main
+        self._call('subgoal_create', {'subgoalId': 'sg-init', 'title': 'Initial target', 'description': 'Before any fact exists'})
+        fg_full = self._call('dashboard_factgraph', {})
+        self.assertEqual(fg_full['graph']['nodes'], [])
+        self.assertEqual(fg_full['graph']['edges'], [])
+        self.assertEqual(len(fg_full['graph']['subgoals']), 1)
+        self.assertEqual(fg_full['graph']['subgoals'][0]['id'], 'sg-init')
+        self.assertEqual(fg_full['graph']['subgoal_edges'], [])
+
+        fg_idx = self._call('dashboard_factgraph', {'mode': 'index', 'offset': 0, 'limit': 512})
+        self.assertEqual(fg_idx['page']['total_nodes'], 0)
+        self.assertEqual(len(fg_idx['page']['subgoals']), 1)
+        self.assertEqual(fg_idx['page']['subgoals'][0]['id'], 'sg-init')
+
+    def test_large_graph_index_mode_with_long_subgoal_descriptions_and_inventory_parity(self):
+        from hana_math_engine import dashboard_factgraph, graph_nav, subgoal
+        n_facts = 600
+        ids = [f'{i:016x}' for i in range(1, n_facts + 1)]
+        facts_dir = self.shared / 'fact_graph/facts'
+        facts_dir.mkdir(parents=True, exist_ok=True)
+        for idx, fid in enumerate(ids):
+            preds = [ids[idx - 1]] if idx > 0 and idx % 50 != 0 else []
+            raw = (
+                f'---\nfact_id: {fid}\nproblem_id: {self.project}\nauthor: worker-1\n'
+                f'predecessors: [{", ".join(preds)}]\nexternal_refs: []\n---\n\n'
+                f'## statement\nSynthetic fact {idx}\n\n## proof\nProof {idx}.\n'
+            )
+            (facts_dir / f'{fid}.md').write_bytes(raw.encode('utf-8'))
+
+        long_desc = 'D' * 2000
+        self._call('subgoal_create', {
+            'subgoalId': 'sg-large', 'title': 'Large graph frontier',
+            'description': long_desc, 'dependsOnFactIds': [ids[0], ids[-1]],
+        })
+        p0 = self._call('dashboard_factgraph', {'mode': 'index', 'offset': 0, 'limit': 512})
+        self.assertTrue(p0['page']['has_more'])
+        self.assertEqual(len(p0['page']['subgoals']), 1)
+        self.assertEqual(len(p0['page']['subgoals'][0]['description']), 600)
+        self.assertLessEqual(len(research.encoded(p0['page'])), dashboard_factgraph.INDEX_PAGE_MAX_BYTES)
+        p1 = self._call('dashboard_factgraph', {'mode': 'index', 'offset': p0['page']['next_offset'], 'limit': 512, 'asOf': p0['asOf']})
+        self.assertNotIn('subgoals', p1['page'])
+        self.assertNotIn('subgoal_edges', p1['page'])
+
+        # Inventory-backed read parity (Windows read-only inventory snapshot path)
+        inv = research.inventory(self.shared, _shared=True)
+        self.assertEqual(subgoal.list_subgoals(self.shared)['subgoals'], subgoal.list_subgoals(Path('/nonexistent'), inventory=inv)['subgoals'])
+        self.assertEqual(
+            graph_nav.fact_graph_map(self.shared),
+            graph_nav.fact_graph_map(Path('/nonexistent'), inventory=inv),
+        )
+        self.assertEqual(
+            graph_nav.graph_neighbors(self.shared, 'sg-large', depth=1),
+            graph_nav.graph_neighbors(Path('/nonexistent'), 'sg-large', depth=1, inventory=inv),
+        )
+
 
 if __name__ == '__main__':
     unittest.main()

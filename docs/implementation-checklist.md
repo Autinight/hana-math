@@ -21,17 +21,17 @@
 
 ---
 
-## Phase 2：`subgoal` 宿主 + 图式按图索骥（进行中）
+## Phase 2：`subgoal` 宿主 + 图式按图索骥（已完成）
 
-- [x] **2A. Python Core `subgoal` 存储与状态机**
+- [x] **2A. Python Core `subgoal` 存储与状态机**（已提交 `905fba2`）
   - 新增 `engine/src/hana_math_engine/subgoal.py` 并接入 `engine/src/hana_math_engine/research.py`（不改 vendored `danus`），以 `shared/subgoals.json` 持久化，严格扁平（拒绝 `parentSubgoalId`），缺失文件时老项目视为空集合且不被 `fact_revoke` 建文件；
   - 实现仅 Main 允许的写操作（`subgoal_create` / `subgoal_update` / `subgoal_solve` / `subgoal_abandon` / `subgoal_reopen`）及 Main + Worker 只读操作（`subgoal_list` / `subgoal_get`，Verifier 严格 `forbidden`），校验前驱存在、无环、已验非撤回 `fact_id`、32 KiB 响应护栏与单文件原子落盘，同时为 Phase 3 预留 `delegated` 状态语义；
   - 接入 `fact_revoke`：直接撤回或级联撤回命中任一 `solved` `subgoal` 的 `solvedFactIds` 时，后端机械将其重开为 `active` 并返回 `reopenedSubgoals`；新增 `engine/tests/test_subgoal_phase2a.py`（Python Core 全套 199 项通过）。
-- [x] **2B. Worker 可选挂载与后端自动盖章**
+- [x] **2B. Worker 可选挂载与后端自动盖章**（已提交 `905fba2`）
   - 扩展 `math_assign`（`packages/hana-math/research-tools.mjs`、`packages/hana-math/project-service.mjs`、`packages/hana-math/context-service.mjs`）支持可选 `subgoalId: string | null`（经 `subgoal_get` 校验目标为 `active` `subgoal` 或 `null`，支持多 Worker 绑定同一 `subgoalId`），写入逻辑 Worker 分配元数据与 `project-workspace.json`，并经 `packages/hana-math/worker-context.mjs` 的 `math_worker_context({ section: "assignment" })` 暴露给对应 Worker；
   - 在 `packages/hana-math/research-bindings.mjs` 与 `packages/hana-math/research-service.mjs` 中透传 `subgoalId` 并支持运行期动态改派同步：Worker 调用 `gm_add` 时，若当前绑定了 `subgoalId` 且调用方未显式覆写或以 `null` 显式声明全局发现，由后端自动盖章 `links.subgoal = currentSubgoalId`；无挂载 Worker 与老项目保持兼容；
   - 保持 Verifier 严格隔离（不注册 `subgoal`/上下文工具、绑定与恢复校验拒绝 Verifier 携带 `subgoalId`）；新增 `tests/subgoal-phase2b.test.mjs`（含 Node → 真实 Python Core 端到端验证）。
-- [x] **2C. 折叠语义与图式只读导航（Python Core）**
+- [x] **2C. 折叠语义与图式只读导航（Python Core）**（已提交 `905fba2`）
   - 在 `engine/src/hana_math_engine/memory.py` 与 `engine/src/hana_math_engine/research.py` 接入 `closed_subgoals` 折叠语义：`gm_search` / `gm_recent` 默认折叠已 `solved` / `abandoned` `subgoal` 下挂载的局部过程记忆（传 `include_folded: true` 可显式展开，`subgoal` 被 `fact_revoke` 或 `subgoal_reopen` 重开后立即动态展开）；
   - 新增 `engine/src/hana_math_engine/graph_nav.py` 并接入 `engine/src/hana_math_engine/research.py`（Main + Worker 只读，Verifier 严格 `forbidden`，支持 POSIX 与 Windows `inventory` 对等读）：
     - `fact_graph_map`（紧凑扁平 DAG：实线已验 Fact 摘要 + 虚线 `active` Subgoal 含活跃记忆计数 + 1 行 `abandoned` 墓碑摘要 + Phase 3 `delegated` 预留，不含 proof/evidence 正文，32 KiB 护栏优先保留前驱锚定与前沿深度 Fact）；
@@ -42,16 +42,16 @@
   - 打通 `packages/hana-math/research-bindings.mjs`、`packages/hana-math/runtime/research-runtime.mjs`、`packages/hana-math/project-core-access.mjs`、`packages/hana-math/project-service.mjs`、`packages/hana-math/research-service.mjs`（含 macOS 托管读 `workerObservationMatches` DTO 校验）、`packages/hana-math/research-tools.mjs` 与 `packages/hana-math/project-main-session.mjs`（保留 Phase 1 前 7 工具与 Phase 1 9 工具两档老项目会话恢复兼容，并在 `ensureProjectMainGoalTools` 自动升级至 Phase 2 12 工具集）；
   - 更新 `packages/hana-math/contract-adaptation.mjs`、`packages/hana-math/upstream-kickoff.mjs`、Main/Worker 角色卡（`packages/hana-math/roles/main/card.json`、`packages/hana-math/roles/worker/card.json`）、`packages/hana-math/roles/worker/skills/query-memory/SKILL.md`（“先看 `fact_graph_map` → 再扩 `graph_neighbors` → 按需 `fact_get`/`gm_get`”）、`packages/hana-math/prompt-sources.json` 与 `packages/hana-math/worker-skill-pins.mjs` 哈希钉住；
   - 新增 `tests/subgoal-phase2d.test.mjs`（含完整 Project Main + Worker + Verifier → 真实 Python Core 端到端验证）并同步 11 个测试夹具，Node 17 文件核心套件 689/689、`tests/research-service.test.mjs` 399/399、Python Core 204/204（7 skipped）全部通过。
-- [x] **2E. 研究看板同步更新**
+- [x] **2E. 研究看板同步更新**（已提交 `0174422`）
   - **实时刷新版本指纹**：扩展 `engine/src/hana_math_engine/dashboard_memory.py` 的 `inventory_revision`，将 `global_memory/_status.jsonl` 与 `subgoals.json` 纳入内容摘要，确保状态变更和 `subgoal` 变更实时触发看板轮询与终端快照版本刷新；
   - **Fact Graph 扁平 DAG 叠加**：扩展 `engine/src/hana_math_engine/dashboard_factgraph.py`、`engine/src/hana_math_engine/research.py`、`packages/hana-math/project-core-access.mjs`、`packages/hana-math/workspace-snapshot-archive.mjs`、`packages/hana-math/project-service.mjs` 与前端 `packages/hana-math/ui/dashboard/app.js` / `style.css` / HTML 入口，叠加虚线 `active` Subgoal 节点、前驱依赖边、可切换显示的 `solved` 结项边 / `abandoned` 墓碑及右侧详情与双向跳转，支持大图分页模式首帧透传，保持无 `subgoals.json` 老项目与 `.hanamathgraph` 离线快照（`packages/hana-math/ui/dashboard/snapshot.mjs`、`packages/hana-math/project-graph-renderer.mjs`、`packages/hana-math/graph/snapshot.js`）向下兼容；
   - **Overview 与工作区监控**：保留全量 11 频道与 `Verifier verdicts` 审计统计，有 `subgoals.json` 时新增 `Subgoals` 状态计数卡片并在工作区监控/实时看板中实时展示各 Worker 当前挂载的 `subgoalId`（可一键跳转对应 Subgoal 节点）；
-  - **Global Memory 列表**：合并 `_status.jsonl` 显示最新 `status`（含绿色 `verified` 徽标）与 `fact_id`，展示 `links.subgoal` 标签并提供按 `subgoal` 的前端筛选胶囊，同时保留全量历史审计记录；
+  - **Global Memory 列表**：合并 `_status.jsonl` 显示最新 `status`（含绿色 `verified` 徽标）与 `fact_id`，展示 `links.subgoal` 标签并提供按 `subgoal` 筛选胶囊，同时保留全量历史审计记录；
   - 新增 `engine/tests/test_dashboard_phase2e.py` 与 `tests/dashboard-phase2e.test.mjs`（含真实 Python Core 端到端、终端归档校验与 `app.js` UI 验证），Python Core 205/205（7 skipped）、Node 30 文件看板/Phase 1–2 套件 275/275 及 `research-dashboard-*` 25/25 全部通过。
-- [ ] **2F. 测试、文档与宿主验收**
-  - 补齐 Python Core 单测（状态机、无环校验、`fact_revoke` 机械重开、多 Worker 挂载与自动盖章、折叠语义、`fact_graph_map`/`graph_neighbors` 32 KiB 护栏、看板数据与路径兼容）；
-  - 补齐 Node 单测与真实 Core 端到端测试（权限边界、Verifier 隔离、老项目恢复兼容、看板实时刷新与渲染）；
-  - 更新 [路线图](roadmap.md) 状态，跑通 `node scripts/check-docs.mjs` 与相关测试套件；发版前执行隔离 Hana Host `--smoke` 验证。
+- [x] **2F. 测试、文档与宿主验收**
+  - 在 `engine/tests/test_dashboard_phase2e.py` 补齐空 Fact 图叠加、600 节点大图分页首帧截断与 Windows `inventory` 只读对等读用例，核验打包脚本（`scripts/build-cp2a.mjs`、`scripts/build-win-x64.py`、`scripts/check-package.py`）自动纳入新增 Python 模块；
+  - 全套软件回归通过：Python Core 207/207（7 skipped）、`tests/test_build_win_x64.py` 6/6（1 skipped）、Node 28 文件核心/Phase 1–2/运行时/打包套件 1010/1010、Node 30 文件看板/归档/监控/图谱套件 275/275、`tests/research-service.test.mjs` 399/399、`tests/research-dashboard-*` 25/25；
+  - 更新 [路线图](roadmap.md) Phase 2 完成状态，`node scripts/check-docs.mjs` 通过（11 files ok）；执行官方隔离 Hana Host `--smoke`（Hana Server `1.6.25-beta-darwin-arm64` + Electron `45.2.1`）：`validate-app.mjs --dir packages/hana-math --smoke --json` 0 errors，后端 `loaded`，全部 4 个 UI 页面（`/dashboard/workspace.html`、`/dashboard/index.html`、`/dashboard/live.html`、`/panel.html`）`200` 渲染且 `sdkHandshake: passed`。
 
 ---
 
