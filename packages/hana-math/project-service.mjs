@@ -168,7 +168,7 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
   const location = (p, name = 'project.json') => `${BASE}/${p.meta.projectId}/${name}`;
   const wrap = meta => ({ meta, writes: Promise.resolve(), coreWrites: Promise.resolve(), records: new Map(), mathematicalFences: new Set(), core: null,
     coreQueue: [], coreWaiting: new Set(), coreDraining: false,
-    control: false, coreBusy: false, persistenceFailed: false, coreBlocked: false, jobs: new Set(), scheduleCleanups: new Map(), nonce: null, setup: null, setupPermit: false,
+    control: false, controlWorkers: new Set(), controlTail: Promise.resolve(), coreBusy: false, persistenceFailed: false, coreBlocked: false, jobs: new Set(), scheduleCleanups: new Map(), nonce: null, setup: null, setupPermit: false,
     targets: new Map(), targetWrites: Promise.resolve(), targetControl: Promise.resolve() });
   function save(p, followUpdate, followGuard, followRecheck) {
     p.meta.revision++;
@@ -288,17 +288,27 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
         pending: r.pending, outcome: r.outcome?.state, indeterminate: mathematicalUnsettled(r) || r.outcome?.failure?.runtime?.indeterminate === true, mathematicalUnsettled: mathematicalUnsettled(r) })),
       ...(policy ? { workerPolicy: policy } : {}), workerBridge: policy ? 'configured-research-rounds' : 'bounded-three-mathematical-rounds', theoremEstablished: false });
   }
-  async function ownSessions() {
-    const result = await bounded(sdk.sessions.list({ scope: 'own', lifecycle: 'all', ownerPluginId: APP }));
-    const identity = value => typeof value === 'string' && value.length > 0 && value.length <= 4096 && !/[\x00-\x1f]/.test(value);
-    check(object(result) && result.ok !== false && !result.error && Array.isArray(result.sessions), 'PROJECT_SESSION_LIST_INVALID');
-    // Filter out unrelated malformed rows instead of letting one bad session break all projects.
-    const valid = result.sessions.filter(row => object(row) && row.ownerPluginId === APP
-      && (row.sessionId === null || identity(row.sessionId)) && identity(row.path)
-      && ['active', 'archived'].includes(row.lifecycle) && ['public', 'plugin_private'].includes(row.visibility));
-    check(new Set(valid.filter(row => row.sessionId !== null).map(row => row.sessionId)).size === valid.filter(row => row.sessionId !== null).length
-      && new Set(valid.map(row => row.path)).size === valid.length, 'PROJECT_SESSION_LIST_INVALID');
-    return valid;
+  const ownSessionsInflight = new Map();
+  function ownSessions(agentId) {
+    const key = agentId ?? '';
+    const pending = ownSessionsInflight.get(key);
+    if (pending) return pending;
+    const query = { scope: 'own', lifecycle: 'all', ownerPluginId: APP, ...(agentId ? { agentId } : {}) };
+    const promise = (async () => {
+      const result = await bounded(sdk.sessions.list(query));
+      const identity = value => typeof value === 'string' && value.length > 0 && value.length <= 4096 && !/[\x00-\x1f]/.test(value);
+      check(object(result) && result.ok !== false && !result.error && Array.isArray(result.sessions), 'PROJECT_SESSION_LIST_INVALID');
+      // Filter out unrelated malformed rows instead of letting one bad session break all projects.
+      const valid = result.sessions.filter(row => object(row) && row.ownerPluginId === APP
+        && (row.sessionId === null || identity(row.sessionId)) && identity(row.path)
+        && ['active', 'archived'].includes(row.lifecycle) && ['public', 'plugin_private'].includes(row.visibility));
+      check(new Set(valid.filter(row => row.sessionId !== null).map(row => row.sessionId)).size === valid.filter(row => row.sessionId !== null).length
+        && new Set(valid.map(row => row.path)).size === valid.length, 'PROJECT_SESSION_LIST_INVALID');
+      return valid;
+    })();
+    ownSessionsInflight.set(key, promise);
+    promise.finally(() => { if (ownSessionsInflight.get(key) === promise) ownSessionsInflight.delete(key); }).catch(() => {});
+    return promise;
   }
   function orderedOperator(action) {
     const next = (operatorQueues.get(dataDir) ?? Promise.resolve()).catch(() => {}).then(() => {
@@ -368,9 +378,14 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
     const captured = readOnly ? p.meta.main : null, projectState = p.meta.state;
     const identityKeys = ['sessionId', 'sessionPath', 'agentId', 'cwd', 'kind', 'namespace', 'visibility', 'ownerPluginId', 'state', 'identityConfirmed'];
     const before = captured ? Object.fromEntries(identityKeys.map(key => [key, captured[key]])) : null;
-    const own = await ownSessions(); assertAdmission(); const binding = readOnly ? captured : p.meta.main;
-    const mainRoute = binding?.sessionPath === ctx.sessionPath || own.some(row => row.path === ctx.sessionPath && row.sessionId !== null && row.sessionId === binding?.sessionId);
-    if (p.meta.state === 'ready' && binding?.state === 'ready' && binding.identityConfirmed && mainRoute) {
+    const binding = readOnly ? captured : p.meta.main;
+    const mainReady = p.meta.state === 'ready' && binding?.state === 'ready' && binding.identityConfirmed;
+    let mainRoute = mainReady && binding.sessionPath === ctx.sessionPath;
+    if (mainReady && !mainRoute && binding.agentId) {
+      const mainOwn = await ownSessions(binding.agentId); assertAdmission();
+      mainRoute = mainOwn.some(row => row.path === ctx.sessionPath && row.sessionId !== null && row.sessionId === binding.sessionId);
+    }
+    if (mainReady && mainRoute) {
       const identitySdk = readOnly ? { sessions: Object.fromEntries(['get', 'list'].map(name => [name, async ref => {
         assertAdmission(); const value = await sdk.sessions[name](ref); assertAdmission(); return value;
       }])) } : sdk;
@@ -408,15 +423,20 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
     // Like legacy owner checks, this uses the Host-stamped creator locator and
     // the genuine invocation context, without an out-of-scope session read.
     check(!mainOnly && !p.meta.creatorRejected && typeof p.meta.creator?.sessionId === 'string' && p.meta.creator.sessionId
-      && p.meta.creator.sessionPath === ctx.sessionPath
-      && !own.some(row => row.path === ctx.sessionPath || row.sessionId === p.meta.creator.sessionId), 'PROJECT_OWNER_DENIED');
+      && p.meta.creator.sessionPath === ctx.sessionPath, 'PROJECT_OWNER_DENIED');
+    const own = await ownSessions(); assertAdmission();
+    check(!own.some(row => row.path === ctx.sessionPath || row.sessionId === p.meta.creator.sessionId), 'PROJECT_OWNER_DENIED');
     if (p.detailsDeferred && !finalStatus) { await ensureProjectDetails(p); assertAdmission(); }
     return 'creator';
   }
   async function boundMain(ctx, { readOnly = false } = {}) {
-    invocation(ctx); const own = await ownSessions();
-    const matches = [...projects.values()].filter(p => p.meta.main?.sessionPath === ctx.sessionPath
-      || own.some(row => row.path === ctx.sessionPath && row.sessionId !== null && row.sessionId === p.meta.main?.sessionId));
+    invocation(ctx);
+    let matches = [...projects.values()].filter(p => p.meta.main?.sessionPath === ctx.sessionPath);
+    if (!matches.length) {
+      const agentIds = [...new Set([...projects.values()].map(p => p.meta.main?.agentId).filter(Boolean))];
+      const own = agentIds.length ? (await Promise.all(agentIds.map(id => ownSessions(id)))).flat() : [];
+      matches = [...projects.values()].filter(p => own.some(row => row.path === ctx.sessionPath && row.sessionId !== null && row.sessionId === p.meta.main?.sessionId));
+    }
     check(matches.length === 1, 'PROJECT_MAIN_DENIED');
     await authorize(matches[0], ctx, true, undefined, { readOnly }); return matches[0];
   }
@@ -426,7 +446,8 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
     const bindings = [...projects.values()].map(p => p.meta.main).filter(binding => binding?.sessionPath || binding?.sessionId);
     if (bindings.some(binding => binding.sessionPath === ctx.sessionPath)) return true;
     if (!bindings.length) return false;
-    const own = await ownSessions();
+    const agentIds = [...new Set(bindings.map(binding => binding.agentId).filter(Boolean))];
+    const own = agentIds.length ? (await Promise.all(agentIds.map(id => ownSessions(id)))).flat() : [];
     return bindings.some(binding => own.some(row => row.path === ctx.sessionPath && row.sessionId !== null && row.sessionId === binding.sessionId));
   }
   function workerOf(args) { check(args.workerId === undefined || isProjectWorkerId(args.workerId), 'PROJECT_WORKER_DENIED'); }
@@ -436,9 +457,30 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
     if (args.workerId === undefined) { check(all.length === 1, 'PROJECT_WORKER_REQUIRED'); return all[0]; }
     const worker = all.find(w => w.workerId === args.workerId); check(worker, 'PROJECT_WORKER_DENIED'); return worker;
   }
-  async function control(p, action) {
-    ready(p); check(!p.control, 'PROJECT_CONTROL_BUSY'); p.control = true;
-    try { return await action(); } finally { p.control = false; }
+  async function control(p, action, workerId = null) {
+    ready(p);
+    check(!p.recoveringSetup, 'PROJECT_CONTROL_BUSY');
+    if (workerId === null) {
+      check(!p.control, 'PROJECT_CONTROL_BUSY');
+      p.control = true;
+      try { return await action(); } finally { p.control = false; }
+    }
+    check(!p.controlWorkers.has(workerId), 'PROJECT_CONTROL_BUSY');
+    check(!p.control || p.controlWorkers.size > 0, 'PROJECT_CONTROL_BUSY');
+    p.controlWorkers.add(workerId);
+    p.control = true;
+    const previous = p.controlTail;
+    let release;
+    p.controlTail = new Promise(resolve => { release = resolve; });
+    try {
+      await previous;
+      ready(p);
+      return await action();
+    } finally {
+      p.controlWorkers.delete(workerId);
+      if (p.controlWorkers.size === 0 && !p.recoveringSetup) p.control = false;
+      release();
+    }
   }
   function jobStatus(p, worker, status, runId) {
     check(status?.mode === 'project-worker' && status.projectId === p.meta.projectId && status.workerId === worker.workerId && status.runId === runId,
@@ -848,7 +890,7 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
         else { worker.assignment.state = 'unknown'; worker.assignment.error = code(error); delete worker.assignment.displayTitle; delete worker.assignment.subgoalId; }
         await save(p).catch(() => {}); throw error;
       }
-    });
+    }, workerId);
   }
   async function setMaxRounds(args, ctx) {
     fields(args, ['projectId', 'maxRounds']);
@@ -934,7 +976,7 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
         if (worker.start.runId && (closing || worker.stopRequested)) await refreshWorker(p, worker, true, closing ? { force: true } : undefined).catch(() => {});
         throw error;
       }
-    });
+    }, worker.workerId);
   }
   async function verificationReads(args, ctx) {
     fields(args, ['projectId', 'runId', 'submissionId']);

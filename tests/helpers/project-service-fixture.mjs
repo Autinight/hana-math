@@ -49,7 +49,7 @@ export async function fixture(t, behavior = {}) {
       },
       async list(input) {
         calls.lists.push(input); assert.equal(input.scope, 'own'); assert.equal(input.lifecycle, 'all'); assert.equal(input.ownerPluginId, APP);
-        if (!input.agentId && behavior.ownListError) throw behavior.ownListError;
+        if (behavior.ownListError) throw behavior.ownListError;
         if (!input.agentId && Object.hasOwn(behavior, 'ownListResponse')) return structuredClone(behavior.ownListResponse);
         return { sessions: [...host.values()].filter(s => s.ownerPluginId === APP && (!input.agentId || s.agentId === input.agentId)).map(diskProjection) };
       },

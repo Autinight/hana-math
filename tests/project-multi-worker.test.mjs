@@ -356,3 +356,27 @@ test('dispose aggregates every worker: an unsettled worker-2 keeps cleanupPendin
   const disposed = await f.service.dispose();
   assert.equal(disposed.cleanupPending, true); assert.deepEqual(f.calls.stops.map(s => s.runId), [run.runId]);
 });
+
+test('parallel assign and start across distinct workers serialize cleanly without PROJECT_CONTROL_BUSY or unscoped ownSessions scans', async t => {
+  const f = await multiWorkerFixture(t);
+  const p = await f.create({ problem: 'Synthetic parallel dispatch problem', workers: 3 });
+  const listsBefore = f.calls.lists.length;
+  const assigned = await Promise.all([
+    f.service.assign({ task: 'Branch 1', workerId: 'worker-1' }, p.context),
+    f.service.assign({ task: 'Branch 2', workerId: 'worker-2' }, p.context),
+    f.service.assign({ task: 'Branch 3', workerId: 'worker-3' }, p.context),
+  ]);
+  assert.deepEqual(assigned.map(r => r.workerId), ['worker-1', 'worker-2', 'worker-3']);
+  assert.ok(assigned.every(r => r.assigned === true));
+
+  const started = await Promise.all([
+    f.service.start({ projectId: p.projectId, workerId: 'worker-1' }, p.context),
+    f.service.start({ projectId: p.projectId, workerId: 'worker-2' }, p.context),
+    f.service.start({ projectId: p.projectId, workerId: 'worker-3' }, p.context),
+  ]);
+  assert.deepEqual(started.map(r => r.workerId), ['worker-1', 'worker-2', 'worker-3']);
+
+  await f.service.invoke('gm_add', { kind: 'plan', claim: 'Parallel test plan', evidence: '' }, p.context);
+  const mainLists = f.calls.lists.slice(listsBefore);
+  assert.equal(mainLists.filter(req => !req.agentId).length, 0, `Main hot path must not call unscoped sessions.list: ${JSON.stringify(mainLists)}`);
+});

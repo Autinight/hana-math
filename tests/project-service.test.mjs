@@ -1370,7 +1370,7 @@ test('startup adapter names actual tools and bounded capabilities without adding
   for (const fragment of ['Matlas theorem index', 'web_search', 'web_fetch', 'startChar/maxLength', 'isError=false', 'precise theorem, hypotheses', 'No executable mathematics', 'separate Host authorization']) assert.ok(message.includes(fragment), fragment);
   for (const fragment of ['Read PROBLEM.md, OPERATOR.md, PATHS.json and CONTEXT.md', 'not CLI execution',
     'danus assign -> math_assign', 'danus start/status/stop -> math_project with the corresponding action',
-    'full canonical fact reads -> math_project result', 'gm_add, gm_search, gm_recent, gm_get, fact_search, fact_revoke, fact_graph_map, graph_neighbors, math_subgoal and search_arxiv_theorems',
+    'single full fact reads -> fact_get({fact_id}) (or math_project result', 'gm_add, gm_search, gm_recent, gm_get, fact_search, fact_get, fact_revoke, fact_graph_map, graph_neighbors, math_subgoal and search_arxiv_theorems',
     'clock.curr_time -> current_status with key="time"', 'create_goal and clock.sleep have no direct entry',
     'Only the operator starts /loop', 'loop_control only manages an already active loop', 'Do not assume automatic timed control beats',
     'Exploratory subagents are for speculative text-only mathematics', 'access:"read"', 'current_status subagents', 'only one logical worker, worker-1', 'maxRounds=0 (unlimited mathematical rounds)', 'roundTimeoutSeconds=14400 per mathematical round',
@@ -1427,7 +1427,7 @@ test('real project routing preserves lookup failures after a main locator moves,
   assert.equal(legacyCalls.length, 1); assert.equal(f.calls.core.length, 0);
   assert.equal(await f.service.handles(p.context), true); // Cached routing never grants business authority.
   const cached = await invoke(p.context);
-  assert.equal(cached.isError, true); assert.equal(cached.details.error.code, 'OWN_LOOKUP_FAILED');
+  assert.equal(cached.isError, true); assert.equal(cached.details.error.code, 'SESSION_ACCESS_DENIED');
   assert.equal(legacyCalls.length, 1);
   delete f.behavior.ownListError;
   f.behavior.coreReply = { results: [] }; // Read results are not fact-acceptance receipts.
