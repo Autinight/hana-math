@@ -2502,7 +2502,7 @@ test('real TASK is authoritative across progress-only and candidate turns; no du
       assert.ok(!input.prompt.includes(task)); assert.ok(!input.prompt.includes('opaque initial A-82dda'));
       assert.match(input.prompt, /^Mathematics is text-only; do not run computation or experiments\.\nCall math_worker_context\(\{section:"assignment"\}\) for your current assignment/);
       for (const sentence of [
-        'Resume from state: call math_worker_context({section:"guidance"}) for the latest master_guidance; use gm_recent / gm_search for compact summaries of relevant findings and dead ends, then gm_get({id}) for full entries. Use fact_get({fact_id}) for known facts; use fact_search({query}) to find IDs. DO NOT restart from zero; build on what is already there.',
+        'Resume from state: call math_worker_context({section:"guidance"}) for the latest master_guidance; orient with fact_graph_map and graph_neighbors({anchorId}) (from your subgoalId or target fact_id); use gm_recent / gm_search for additional compact summaries of relevant findings and dead ends, then gm_get({id}) for full entries. Use fact_get({fact_id}) for known facts; use fact_search({query}) to find IDs. DO NOT restart from zero; build on what is already there.',
         'Keep going: assess -> pick skills adaptively -> act -> persist, repeatedly. An open problem is not a reason to stop. Do NOT finalize prematurely.',
       ]) assert.equal(input.prompt.split(sentence).length, 2);
       assert.ok(!input.prompt.includes('Continue your current assignment using prior progress in this run cwd'));
@@ -3016,9 +3016,9 @@ test('configured research rounds send the five adapted kickoff items with regist
   assert.equal((await f.wait(run.runId)).state, 'finished');
   const kickoff = [
     "You are worker 'worker-1' on project 'kickoff-fidelity'. Continue solving the problem (this is a continuation round, not a fresh start).",
-    '1. Call math_worker_context({section:"assignment"}) for your current assignment (which direction/subgoal is yours).',
+    '1. Call math_worker_context({section:"assignment"}) for your current assignment (which direction/subgoal is yours; may include a bound subgoalId).',
     '2. Drive toward a full verified result.',
-    '3. Resume from state: call math_worker_context({section:"guidance"}) for the latest master_guidance; use gm_recent / gm_search for compact summaries of relevant findings and dead ends, then gm_get({id}) for full entries. Use fact_get({fact_id}) for known facts; use fact_search({query}) to find IDs. DO NOT restart from zero; build on what is already there.',
+    '3. Resume from state: call math_worker_context({section:"guidance"}) for the latest master_guidance; orient with fact_graph_map and graph_neighbors({anchorId}) (from your subgoalId or target fact_id); use gm_recent / gm_search for additional compact summaries of relevant findings and dead ends, then gm_get({id}) for full entries. Use fact_get({fact_id}) for known facts; use fact_search({query}) to find IDs. DO NOT restart from zero; build on what is already there.',
     '4. Keep going: assess -> pick skills adaptively -> act -> persist, repeatedly. An open problem is not a reason to stop. Do NOT finalize prematurely.',
     '5. Persist as you go: rough progress via math_local_memory; shareable findings via gm_add; any verified result via fact_submit.',
   ];

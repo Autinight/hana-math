@@ -34,7 +34,7 @@ const REPLACEMENTS = {
     },
     {
       from: 'The main Codex session is configured in `.codex/config.toml` with `ultra`\nreasoning effort and the main-role Danus MCP servers. Workers use the separately\nconfigured `DANUS_WORKER_MODEL` and their own role-gated MCP surface.\n\nRequired service before proving:\n\n```bash\nbash scripts/services.sh up verify\n```\n\nPrimary controls: `danus list/new/assign/start/status/stop/finalize`; MCP tools\n`gm_add`, `gm_search`, `fact_search`, `fact_revoke`, and\n`search_arxiv_theorems`. Main-agent skills live in `.agents/skills/`.',
-      to: 'The main role runs in a Hana Agent session owned by this App, with the models\nsaved in Math settings. Workers and the verifier run in their own App-owned sessions\nwith the same saved-role models; each role\'s tools are fixed by the role table.\n\nServices are started by the Host; there is no shell entrypoint to run. The Core is\nthe App\'s bundled Python engine, reached through the App tools.\n\nPrimary controls: `math_project` (`create`, `list`, `status`, `start`, `stop`,\n`assign`), plus `math_assign` for per-worker tasks; Core tools `gm_add`,\n`gm_search`, `gm_recent`, `gm_get`, `fact_search`, `fact_revoke`, and\n`search_arxiv_theorems`. Role skills are mounted from this App package.',
+      to: 'The main role runs in a Hana Agent session owned by this App, with the models\nsaved in Math settings. Workers and the verifier run in their own App-owned sessions\nwith the same saved-role models; each role\'s tools are fixed by the role table.\n\nServices are started by the Host; there is no shell entrypoint to run. The Core is\nthe App\'s bundled Python engine, reached through the App tools.\n\nPrimary controls: `math_project` (`create`, `list`, `status`, `start`, `stop`,\n`assign`), `math_assign` for per-worker tasks (with optional `subgoalId`), and\n`math_subgoal` (`create`, `update`, `solve`, `abandon`, `reopen`, `list`, `get`)\nfor flat project subgoals; Core tools `fact_graph_map`, `graph_neighbors`,\n`gm_add`, `gm_search`, `gm_recent`, `gm_get`, `fact_search`, `fact_revoke`, and\n`search_arxiv_theorems`. Role skills are mounted from this App package.',
       why: 'No codex, no services.sh, no danus CLI: the App owns sessions, models and the Core.',
     },
   ],
@@ -91,7 +91,7 @@ const REPLACEMENTS = {
     },
     {
       from: 'First read `TASK.md` (your assignment) and `master_guidance`; `gm_search` recent\nglobal memory (siblings\' findings, dead ends, `verification` traces); read the\nfact graph facts you might build on; recall your local memory.',
-      to: 'First call `math_worker_context({section:"assignment"})` and\n`math_worker_context({section:"guidance"})`; use `gm_recent` / `gm_search` for\ncompact summaries (siblings\' findings and dead ends) and `gm_get({id})` for full\nentries; use `fact_get({fact_id})` for facts you might build on and recall your\nlocal memory with `math_local_memory` (`read` / `search`).',
+      to: 'First call `math_worker_context({section:"assignment"})` (returns your task and\noptional bound `subgoalId`) and `math_worker_context({section:"guidance"})`;\norient with `fact_graph_map` (compact flat DAG skeleton) and expand your local\ncontext via `graph_neighbors({anchorId, depth: 1..2})` starting from your\n`subgoalId` or target `fact_id`; use `gm_recent` / `gm_search` for additional\ncompact summaries, then call `fact_get({fact_id})` / `gm_get({id})` only for the\nspecific entries you need in full, and recall your local memory with\n`math_local_memory` (`read` / `search`).',
       why: 'Resume through the real two-stage and paginated input channels.',
     },
     {
@@ -126,7 +126,7 @@ const REPLACEMENTS = {
     },
     {
       from: '- MCP: `gm_add` (publish a finding), `gm_search` (BM25 recall over findings),\n',
-      to: '- Tools: `gm_add` (publish a finding), `gm_search` / `gm_recent` (compact summary\n  recall over shared findings), `gm_get` (read one full finding by ID),\n',
+      to: '- Tools: `fact_graph_map` (compact flat DAG minimap), `graph_neighbors` (1–2 hop\n  active neighborhood around a `subgoalId` or `fact_id`), `gm_add` (publish a\n  finding; auto-stamps `links.subgoal` when bound), `gm_search` / `gm_recent`\n  (compact summary recall over shared findings), `gm_get` (read one full finding\n  by ID),\n',
       why: 'Expose two-stage global memory App tools.',
     },
     {
@@ -136,7 +136,7 @@ const REPLACEMENTS = {
     },
     {
       from: '**`fact_search` before you prove.** Before attempting a subgoal, `fact_search`\n  the verified fact graph: if a fact like the one you need already exists, **cite\n  its `fact_id` instead of re-proving it**; and use it to find the verified facts\n  your proof can build on. Returns `{fact_id, statement}` — read the full proof\n  from `fact_graph/facts/<fact_id>.md` on a relevant hit.',
-      to: '**Check for an existing fact before you prove.** If you know its ID, call\n  `fact_get({fact_id})` directly; otherwise use `fact_search({query})` to find IDs.\n  Read a relevant fact with `fact_get({fact_id})` and **cite its `fact_id` instead\n  of re-proving it**. Use verified facts your proof can build on.',
+      to: '**Check for an existing fact before you prove.** Start with `fact_graph_map` and\n  `graph_neighbors({anchorId})` (or `fact_search({query})`) to see verified facts\n  and active subgoals; if you know a `fact_id`, call `fact_get({fact_id})` directly\n  and **cite its `fact_id` instead of re-proving it**. Use verified facts your\n  proof can build on.',
       why: 'Preserve deduplication, proof reading and citations through worker retrieval.'
     },
     {

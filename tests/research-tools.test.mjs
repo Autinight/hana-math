@@ -18,11 +18,13 @@ const TEXT = 256 * 1024, TOTAL = 1024 * 1024;
 const sha = (bytes) => createHash('sha256').update(bytes).digest('hex');
 const context = { sessionPath: '/fixture/origin-a.jsonl', messageId: null, messageText: null, callToken: 'host-token-fixture-a' };
 const other = { ...context, sessionPath: '/fixture/origin-b.jsonl', callToken: 'host-token-fixture-b' };
-const names = ['math_research', 'gm_add', 'math_worker_context', 'gm_search', 'gm_recent', 'gm_get', 'fact_submit', 'fact_search', 'fact_get', 'fact_revoke', 'search_arxiv_theorems', 'math_assign', 'math_local_memory', 'math_verification_report'];
+const names = ['math_research', 'gm_add', 'math_worker_context', 'gm_search', 'gm_recent', 'gm_get', 'fact_graph_map', 'graph_neighbors', 'math_subgoal', 'fact_submit', 'fact_search', 'fact_get', 'fact_revoke', 'search_arxiv_theorems', 'math_assign', 'math_local_memory', 'math_verification_report'];
 const correct = { verification_report: { summary: 'Software fixture report', critical_errors: [], gaps: [] }, verdict: 'correct', repair_hints: '' };
 const valid = {
   math_research: { action: 'run', problem: 'Software fixture only; no mathematics.' },
-  gm_add: { kind: 'plan', claim: 'Fixture claim' }, gm_search: { query: '' }, gm_recent: {}, gm_get: { id: FID }, fact_submit: { statement: 'Fixture statement', proof: 'Fixture proof only' },
+  gm_add: { kind: 'plan', claim: 'Fixture claim' }, gm_search: { query: '' }, gm_recent: {}, gm_get: { id: FID },
+  fact_graph_map: {}, graph_neighbors: { anchorId: FID }, math_subgoal: { action: 'list' },
+  fact_submit: { statement: 'Fixture statement', proof: 'Fixture proof only' },
   fact_search: { query: '' }, fact_get: { fact_id: FID }, fact_revoke: { fact_id: FID, reason: 'Fixture reason' }, search_arxiv_theorems: { query: 'Software fixture only' },
   math_assign: { task: 'Fixture assignment' }, math_local_memory: { action: 'read' }, math_worker_context: { section: 'assignment' }, math_verification_report: correct,
 };
@@ -151,6 +153,9 @@ test('registers the exact formal tool surface with strict schemas and one-argume
   assert.equal(f.tools.get('gm_search').parameters.properties.kinds.anyOf[0].items.enum.includes('verification'), false);
   assert.deepEqual(f.tools.get('gm_recent').sessionPermission, { readOnly: true });
   assert.deepEqual(f.tools.get('gm_get').sessionPermission, { readOnly: true });
+  assert.deepEqual(f.tools.get('fact_graph_map').sessionPermission, { readOnly: true });
+  assert.deepEqual(f.tools.get('graph_neighbors').sessionPermission, { readOnly: true });
+  assert.equal(Object.hasOwn(f.tools.get('math_subgoal'), 'sessionPermission'), false);
   const lookup = f.tools.get('fact_get');
   assert.deepEqual(lookup.parameters, { type: 'object', additionalProperties: false, properties: {
     fact_id: { type: 'string', pattern: '^[a-f0-9]{16}$', minLength: 16, maxLength: 16 },
@@ -281,6 +286,9 @@ test('forwards every API with original field names, nulls and original text; the
   const originals = {
     gm_add: { kind: 'plan', claim: '  Original\r\nclaim  ', evidence: '', verifiable: null, glossary: null, links: { author: 'reference data', path: 'bibliographic locator', context: { role: 'not authority' }, extra: [null, 3, false] } },
     gm_search: { query: '  original  ', kinds: null, limit_per_kind: 128 },
+    fact_graph_map: { include_solved_subgoals: true },
+    graph_neighbors: { anchorId: 'sg-demo', depth: 2, include_folded: true, include_verified: false },
+    math_subgoal: { action: 'create', title: 'Fixture subgoal', description: 'Fixture desc' },
     fact_submit: { statement: '  Original statement  ', proof: 'Original\r\nproof\n', predecessors: null, glossary_introduces: null, intuition: '', source_id: null,
       external_refs: [{ authors: ['fixture'], year: 2020, custom: { unrecognized: [null, true] }, author: 'bibliography field' }] },
     fact_search: { query: '', limit: 1 }, fact_get: valid.fact_get, fact_revoke: valid.fact_revoke,
@@ -1204,7 +1212,7 @@ test('async handles routes only assignment and the original five main tools; eve
   await until(() => f.calls.length === 1); assert.equal(f.calls[0].method, 'project.handles');
   gate.resolve(); assert.equal((await pending).isError, false);
   assert.equal(f.calls[1].method, 'project.assign'); assert.deepEqual(f.calls[1].args, assignment); assert.equal(f.calls[1].context, context);
-  for (const name of ['gm_add', 'gm_search', 'gm_recent', 'gm_get', 'fact_search', 'fact_revoke', 'search_arxiv_theorems']) {
+  for (const name of ['gm_add', 'gm_search', 'gm_recent', 'gm_get', 'fact_graph_map', 'graph_neighbors', 'math_subgoal', 'fact_search', 'fact_revoke', 'search_arxiv_theorems']) {
     const before = f.calls.length; assert.equal((await f.execute(name, valid[name])).isError, false);
     assert.deepEqual(f.calls.slice(before).map((call) => call.method), ['project.handles', `project.${name}`]);
     assert.deepEqual(f.calls.at(-1).args, valid[name]); assert.equal(f.calls.at(-1).context, context);
@@ -1217,7 +1225,7 @@ test('async handles routes only assignment and the original five main tools; eve
 
 test('an unhandled context retains legacy invocation, but cannot inject native workerId into it', async (t) => {
   const f = await fixture(t, { nativeProjects: true }); f.controls.handled = false;
-  for (const name of ['math_assign', 'gm_add', 'gm_search', 'gm_recent', 'gm_get', 'fact_search', 'fact_revoke', 'search_arxiv_theorems']) {
+  for (const name of ['math_assign', 'gm_add', 'gm_search', 'gm_recent', 'gm_get', 'fact_graph_map', 'graph_neighbors', 'math_subgoal', 'fact_search', 'fact_revoke', 'search_arxiv_theorems']) {
     const before = f.calls.length; assert.equal((await f.execute(name, valid[name])).isError, false);
     assert.deepEqual(f.calls.slice(before).map((call) => call.method), ['project.handles', name]);
   }

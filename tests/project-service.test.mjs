@@ -618,8 +618,8 @@ test('registered math_goal_main enforces bound-main identity and drives the actu
   const p = await f.create(), other = await f.create(), mainTool = tools.get('math_goal_main'), creatorTool = tools.get('math_goal');
   assert.equal(Object.hasOwn(creatorTool, 'sessionPermission'), false);
   assert.deepEqual([...tools].filter(([, tool]) => Object.hasOwn(tool, 'sessionPermission')).map(([name]) => name).sort(),
-    ['fact_get', 'gm_get', 'gm_recent', 'math_goal_main', 'math_worker_context']);
-  for (const name of ['fact_get', 'gm_get', 'gm_recent', 'math_worker_context']) assert.deepEqual(tools.get(name).sessionPermission, { readOnly: true }, name);
+    ['fact_get', 'fact_graph_map', 'gm_get', 'gm_recent', 'graph_neighbors', 'math_goal_main', 'math_worker_context']);
+  for (const name of ['fact_get', 'fact_graph_map', 'gm_get', 'gm_recent', 'graph_neighbors', 'math_worker_context']) assert.deepEqual(tools.get(name).sessionPermission, { readOnly: true }, name);
   const permission = mainTool.sessionPermission;
   assert.deepEqual(structuredClone(permission), JSON.parse(JSON.stringify(permission)));
   assert.equal(permission.auto, 'allow'); assert.equal(Object.hasOwn(permission, 'readOnly'), false);
@@ -1370,7 +1370,7 @@ test('startup adapter names actual tools and bounded capabilities without adding
   for (const fragment of ['Matlas theorem index', 'web_search', 'web_fetch', 'startChar/maxLength', 'isError=false', 'precise theorem, hypotheses', 'No executable mathematics', 'separate Host authorization']) assert.ok(message.includes(fragment), fragment);
   for (const fragment of ['Read PROBLEM.md, OPERATOR.md, PATHS.json and CONTEXT.md', 'not CLI execution',
     'danus assign -> math_assign', 'danus start/status/stop -> math_project with the corresponding action',
-    'full canonical fact reads -> math_project result', 'gm_add, gm_search, gm_recent, gm_get, fact_search, fact_revoke and search_arxiv_theorems',
+    'full canonical fact reads -> math_project result', 'gm_add, gm_search, gm_recent, gm_get, fact_search, fact_revoke, fact_graph_map, graph_neighbors, math_subgoal and search_arxiv_theorems',
     'clock.curr_time -> current_status with key="time"', 'create_goal and clock.sleep have no direct entry',
     'Only the operator starts /loop', 'loop_control only manages an already active loop', 'Do not assume automatic timed control beats',
     'Exploratory subagents are for speculative text-only mathematics', 'access:"read"', 'current_status subagents', 'only one logical worker, worker-1', 'maxRounds=0 (unlimited mathematical rounds)', 'roundTimeoutSeconds=14400 per mathematical round',

@@ -7,15 +7,22 @@ import { isPreparedToolSelectionError, recoverFreshToolSelection } from './prepa
 const APP = 'hana-math';
 const BASE_BUILTIN_TOOLS = Object.freeze([...NATIVE_RESEARCH_TOOLS, 'wait_for_tasks', 'current_status', 'loop_control']);
 const BUILTIN_TOOLS = Object.freeze([...NATIVE_RESEARCH_TOOLS, ...NATIVE_EXPLORATION_TOOLS, 'wait_for_tasks', 'current_status', 'loop_control']);
-const APP_TOOLS = Object.freeze(['gm_add', 'gm_search', 'gm_recent', 'gm_get', 'fact_search', 'fact_revoke', 'search_arxiv_theorems', 'math_assign', 'math_project']);
+const APP_TOOLS = Object.freeze(['gm_add', 'gm_search', 'gm_recent', 'gm_get', 'fact_search', 'fact_revoke', 'fact_graph_map', 'graph_neighbors', 'math_subgoal', 'search_arxiv_theorems', 'math_assign', 'math_project']);
 const LEGACY_APP_TOOLS = Object.freeze(['gm_add', 'gm_search', 'fact_search', 'fact_revoke', 'search_arxiv_theorems', 'math_assign', 'math_project']);
+const PHASE1_APP_TOOLS = Object.freeze(['gm_add', 'gm_search', 'gm_recent', 'gm_get', 'fact_search', 'fact_revoke', 'search_arxiv_theorems', 'math_assign', 'math_project']);
 const BASE_TOOL_NAMES = Object.freeze([...BASE_BUILTIN_TOOLS, ...APP_TOOLS]);
 const TOOL_NAMES = Object.freeze([...BUILTIN_TOOLS, ...APP_TOOLS]);
 const GOAL_APP_TOOLS = Object.freeze([...APP_TOOLS, 'math_goal_main']);
 const BASE_GOAL_TOOL_NAMES = Object.freeze([...BASE_TOOL_NAMES, 'math_goal_main']);
 const GOAL_TOOL_NAMES = Object.freeze([...TOOL_NAMES, 'math_goal_main']);
-const LEGACY_BASE_GOAL_TOOL_NAMES = Object.freeze([...BASE_BUILTIN_TOOLS, ...LEGACY_APP_TOOLS, 'math_goal_main']);
-const LEGACY_GOAL_TOOL_NAMES = Object.freeze([...BUILTIN_TOOLS, ...LEGACY_APP_TOOLS, 'math_goal_main']);
+const LEGACY_BASE_GOAL_TOOL_SETS = Object.freeze([
+  Object.freeze([...BASE_BUILTIN_TOOLS, ...LEGACY_APP_TOOLS, 'math_goal_main']),
+  Object.freeze([...BASE_BUILTIN_TOOLS, ...PHASE1_APP_TOOLS, 'math_goal_main']),
+]);
+const LEGACY_GOAL_TOOL_SETS = Object.freeze([
+  Object.freeze([...BUILTIN_TOOLS, ...LEGACY_APP_TOOLS, 'math_goal_main']),
+  Object.freeze([...BUILTIN_TOOLS, ...PHASE1_APP_TOOLS, 'math_goal_main']),
+]);
 // Host-resolved names only, scoped to this SDK and exact saved binding. Retaining
 // the returned selection on binding.toolSelection also preserves this evidence
 // across helper/process recreation. This cache grants no authority or readiness.
@@ -356,9 +363,9 @@ export async function readProjectMainRecoveryReadiness(sdk, { profiles, binding 
   check(state.sessionModel, 'SESSION_MODEL_READBACK_INVALID');
   const saved = binding.toolSelection;
   check(object(saved) && (sameTools(saved.requested, GOAL_TOOL_NAMES)
-    || sameTools(saved.requested, LEGACY_GOAL_TOOL_NAMES)
+    || LEGACY_GOAL_TOOL_SETS.some(legacy => sameTools(saved.requested, legacy))
     || saved.exploration?.state === 'unavailable' && saved.exploration.errorCode === 'APP_HOST_ERROR'
-      && (sameTools(saved.requested, BASE_GOAL_TOOL_NAMES) || sameTools(saved.requested, LEGACY_BASE_GOAL_TOOL_NAMES))), 'TOOL_SELECTION_UNCONFIRMED');
+      && (sameTools(saved.requested, BASE_GOAL_TOOL_NAMES) || LEGACY_BASE_GOAL_TOOL_SETS.some(legacy => sameTools(saved.requested, legacy)))), 'TOOL_SELECTION_UNCONFIRMED');
   const requested = [...saved.requested], target = Array.isArray(saved.resolved) ? [...saved.resolved] : null;
   confirmTools({ sessionId: saved.sessionId, toolNames: target, effective: saved.effective, pendingToolNames: saved.pendingToolNames }, state.sessionId, requested);
   const selected = await profiles.getRoleModel('main'); confirmRole(selected);

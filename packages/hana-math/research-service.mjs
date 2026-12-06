@@ -34,9 +34,9 @@ const MAX_JSON = 1 << 20;
 const ACTIVE = new Set(['queued', 'running']);
 const ROLES = ['main', 'worker', 'verifier'];
 const SETUP_CAPABILITIES = ['app/agents.read', 'app/agents.manage', 'app/resources.read', 'app/resources.write', 'app/runtime.execute', 'app/tools.expose-to-model', 'app/tasks.manage', 'app/session.start-turn', 'app/session.switch-model', 'app/session.tools.configure', 'app/session.stage-file'];
-const SHARED_MUTATIONS = new Set(['gm_add', 'fact_submit', 'fact_revoke']);
+const SHARED_MUTATIONS = new Set(['gm_add', 'fact_submit', 'fact_revoke', 'subgoal_create', 'subgoal_update', 'subgoal_solve', 'subgoal_abandon', 'subgoal_reopen']);
 const MUTATIONS = new Set([...SHARED_MUTATIONS, 'local_memory_append']);
-const WORKER_OBSERVATIONS = new Set(['gm_search', 'gm_recent', 'gm_get', 'fact_search', 'local_memory_read', 'local_memory_search']);
+const WORKER_OBSERVATIONS = new Set(['gm_search', 'gm_recent', 'gm_get', 'fact_search', 'fact_graph_map', 'graph_neighbors', 'local_memory_read', 'local_memory_search']);
 const WORKER_SKILL_READ_GUIDANCE = 'To use a skill listed for this round, pass only the exact <location> from its entry as the `path` argument to native `read`; if the skill is unlisted or the read fails, skip it and continue your research.';
 const SEARCH_KINDS = ['conclusion', 'example', 'counterexample', 'proof_attempt', 'plan', 'dead_end', 'direction', 'obstacle', 'master_guidance', 'elaboration'];
 function taskReceipt(value, taskId, status) {
@@ -134,6 +134,24 @@ function workerObservationMatches(operation, args, value) {
       && typeof e.claim === 'string' && typeof e.evidence === 'string'
       && typeof e.verifiable === 'boolean' && typeof e.status === 'string'
       && (e.fact_id === null || matchesId(FID, e.fact_id)) && object(e.links) && object(e.glossary);
+  }
+  if (operation === 'fact_graph_map') {
+    if (!exactKeys(value, ['facts', 'activeSubgoals', 'abandonedSubgoals', 'delegatedSubgoals', 'solvedSubgoals', 'counts', 'truncated', 'omitted'])) return false;
+    const countKeys = ['facts', 'activeSubgoals', 'abandonedSubgoals', 'delegatedSubgoals', 'solvedSubgoals'];
+    return countKeys.every(k => Array.isArray(value[k]) && value[k].every(object))
+      && exactKeys(value.counts, countKeys) && countKeys.every(k => Number.isInteger(value.counts[k]) && value.counts[k] >= 0)
+      && exactKeys(value.omitted, countKeys) && countKeys.every(k => Number.isInteger(value.omitted[k]) && value.omitted[k] >= 0)
+      && typeof value.truncated === 'boolean';
+  }
+  if (operation === 'graph_neighbors') {
+    if (!exactKeys(value, ['anchor', 'depth', 'facts', 'subgoals', 'memories', 'edges', 'counts', 'truncated'])) return false;
+    const countKeys = ['facts', 'subgoals', 'memories', 'edges'];
+    return exactKeys(value.anchor, ['kind', 'id', 'node'])
+      && ['subgoal', 'fact'].includes(value.anchor.kind) && value.anchor.id === args.anchorId && object(value.anchor.node)
+      && Number.isInteger(value.depth) && [1, 2].includes(value.depth) && value.depth === (args.depth ?? 1)
+      && countKeys.every(k => Array.isArray(value[k]) && value[k].every(object))
+      && exactKeys(value.counts, countKeys) && countKeys.every(k => Number.isInteger(value.counts[k]) && value.counts[k] >= 0)
+      && typeof value.truncated === 'boolean';
   }
   if (typeof args.query !== 'string' || value?.query !== args.query) return false;
   if (operation === 'fact_search') return exactKeys(value, ['query', 'results']) && Array.isArray(value.results)
@@ -1152,7 +1170,7 @@ export async function createResearchService(sdk, { contexts, profiles, createCor
       await phase(r, 'working');
       const task = await step(r, () => store.read(`${worker.relative}/TASK.md`));
       check(task.toString('utf8').trim().length > 0, 'MAIN_ASSIGNMENT_MISSING');
-      const prompt = `Mathematics is text-only; do not run computation or experiments.\nCall math_worker_context({section:"assignment"}) for your current assignment (which direction/subgoal is yours).\nWorker ${r.meta.mode === 'project-worker' ? 'mathematical round' : 'turn'} ${n}/3.\nResume from state: call math_worker_context({section:"guidance"}) for the latest master_guidance; use gm_recent / gm_search for compact summaries of relevant findings and dead ends, then gm_get({id}) for full entries. Use fact_get({fact_id}) for known facts; use fact_search({query}) to find IDs. DO NOT restart from zero; build on what is already there.\nKeep going: assess -> pick skills adaptively -> act -> persist, repeatedly. An open problem is not a reason to stop. Do NOT finalize prematurely.\nUse math_local_memory for ${r.meta.mode === 'project-worker' ? 'this logical worker’s persistent' : 'this run private'} notes.\n${NATIVE_LITERATURE_GUIDANCE.replace(': the verifier receives Statement/Proof and predecessor paths, not candidate metadata.', '.')}\n${feedback ? `Latest actual feedback (not proof of the entire problem):\n${JSON.stringify(feedback)}` : ''}\nAfter an explicit precheck rejection, revise and resubmit within this turn. At most one candidate may be pending. ${r.meta.mode === 'project-worker' ? 'Pending is not accepted. On pending, end the current Hana model turn to await actual verification feedback in this same session. A Hana turn ending is not the end of this mathematical round. After feedback, you may revise or submit a new candidate; only end without a candidate to finish the mathematical round.' : 'On pending, end this turn immediately and wait for verification; pending is not accepted. The coordinator verifies after the turn ends. End without submission if there is no new candidate.'}`;
+      const prompt = `Mathematics is text-only; do not run computation or experiments.\nCall math_worker_context({section:"assignment"}) for your current assignment (which direction/subgoal is yours; may include a bound subgoalId).\nWorker ${r.meta.mode === 'project-worker' ? 'mathematical round' : 'turn'} ${n}/3.\nResume from state: call math_worker_context({section:"guidance"}) for the latest master_guidance; orient with fact_graph_map and graph_neighbors({anchorId}) (from your subgoalId or target fact_id); use gm_recent / gm_search for additional compact summaries of relevant findings and dead ends, then gm_get({id}) for full entries. Use fact_get({fact_id}) for known facts; use fact_search({query}) to find IDs. DO NOT restart from zero; build on what is already there.\nKeep going: assess -> pick skills adaptively -> act -> persist, repeatedly. An open problem is not a reason to stop. Do NOT finalize prematurely.\nUse math_local_memory for ${r.meta.mode === 'project-worker' ? 'this logical worker’s persistent' : 'this run private'} notes.\n${NATIVE_LITERATURE_GUIDANCE.replace(': the verifier receives Statement/Proof and predecessor paths, not candidate metadata.', '.')}\n${feedback ? `Latest actual feedback (not proof of the entire problem):\n${JSON.stringify(feedback)}` : ''}\nAfter an explicit precheck rejection, revise and resubmit within this turn. At most one candidate may be pending. ${r.meta.mode === 'project-worker' ? 'Pending is not accepted. On pending, end the current Hana model turn to await actual verification feedback in this same session. A Hana turn ending is not the end of this mathematical round. After feedback, you may revise or submit a new candidate; only end without a candidate to finish the mathematical round.' : 'On pending, end this turn immediately and wait for verification; pending is not accepted. The coordinator verifies after the turn ends. End without submission if there is no new candidate.'}`;
       if (r.meta.mode === 'project-worker') {
         feedback = await controlledWorkerRound(r, worker, prompt) ?? feedback;
         continue;
@@ -2945,7 +2963,39 @@ export async function createResearchService(sdk, { contexts, profiles, createCor
           void terminate(r, 'failed', e); throw e;
         }
       }
-      check(['gm_add', 'gm_search', 'gm_recent', 'gm_get', 'fact_search', 'fact_revoke'].includes(name), 'TOOL_NOT_ALLOWED');
+      if (name === 'math_subgoal') {
+        check(binding.role === 'main', 'ROLE_DENIED');
+        check(typeof args.action === 'string' && ['create', 'update', 'solve', 'abandon', 'reopen', 'list', 'get'].includes(args.action), 'INVALID_INPUT');
+        const { action, ...rest } = args;
+        const op = `subgoal_${action}`;
+        try { return await coreCall(r, binding, op, rest); }
+        catch (error) {
+          if (error?.code === 'RESEARCH_RUNTIME_REJECTED' && error.operation === op) {
+            const coreCode = error.coreError?.code;
+            const mapped = coreCode === 'not_found' ? 'SUBGOAL_NOT_FOUND'
+              : coreCode === 'conflict' ? 'SUBGOAL_CONFLICT'
+              : coreCode === 'cycle_detected' ? 'SUBGOAL_CYCLE_DETECTED'
+              : coreCode === 'invalid_state' ? 'SUBGOAL_INVALID_STATE'
+              : coreCode === 'revoked' ? 'FACT_REVOKED'
+              : (coreCode === 'size_limit' && action === 'get') ? 'SUBGOAL_TEXT_LIMIT' : null;
+            if (mapped) throw Object.assign(failure(mapped), { cause: error, runtime: runtimeFailureInfo(error) });
+          }
+          throw error;
+        }
+      }
+      if (name === 'graph_neighbors') {
+        check(binding.role === 'main' || binding.role === 'worker', 'ROLE_DENIED');
+        try { return await (binding.role === 'worker' ? observe('graph_neighbors', args) : coreCall(r, binding, 'graph_neighbors', args)); }
+        catch (error) {
+          if (error?.code === 'RESEARCH_RUNTIME_REJECTED' && error.operation === 'graph_neighbors') {
+            const coreCode = error.coreError?.code;
+            if (coreCode === 'not_found') throw Object.assign(failure('GRAPH_ANCHOR_NOT_FOUND'), { cause: error, runtime: runtimeFailureInfo(error) });
+            if (coreCode === 'revoked') throw Object.assign(failure('FACT_REVOKED'), { cause: error, runtime: runtimeFailureInfo(error) });
+          }
+          throw error;
+        }
+      }
+      check(['gm_add', 'gm_search', 'gm_recent', 'gm_get', 'fact_search', 'fact_revoke', 'fact_graph_map'].includes(name), 'TOOL_NOT_ALLOWED');
       if (name === 'gm_get') {
         try { return await observe('gm_get', args); }
         catch (error) {

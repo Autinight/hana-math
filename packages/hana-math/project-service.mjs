@@ -49,14 +49,14 @@ const OPERATOR_SHARE = 'Save only your own answers you explicitly agree to share
 const APP = 'hana-math', BASE = 'research/projects', HANDLER = 'math-project-setup', WORKER = PROJECT_WORKER_IDS[0];
 const TASK_ID = /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,255}$/;
 const CORE_QUEUE_LIMIT = 16, PROJECT_CORE_QUEUE_WAIT_MS = 60000, PROJECT_CONTROL_MS = 30000;
-const CORE_MUTATIONS = new Set(['gm_add', 'fact_revoke']);
+const CORE_MUTATIONS = new Set(['gm_add', 'fact_revoke', 'subgoal_create', 'subgoal_update', 'subgoal_solve', 'subgoal_abandon', 'subgoal_reopen']);
 // These bridge errors occur before run allocation; post-admission failures carry runId.
 const START_REJECTIONS = new Set(['WORKER_BUSY', 'RUN_BUSY', 'CONFIGURATION_BUSY', 'RECOVERY_BLOCKED', 'LEGACY_PROJECT_FORBIDDEN', 'DEPENDENCY_MISSING']);
 const FACT_ID = /^[a-f0-9]{16}$/;
 const SUBGOAL_ID = /^sg-[a-z0-9][a-z0-9-]{0,60}$/;
 const DASHBOARD_MAIN_IDENTITY = ['sessionId','sessionPath','agentId','cwd','kind','namespace',
   'visibility','ownerPluginId','state','identityConfirmed','role','phase'];
-const MAIN_TOOLS = new Set(['gm_add', 'gm_search', 'gm_recent', 'gm_get', 'fact_search', 'fact_revoke', 'search_arxiv_theorems']);
+const MAIN_TOOLS = new Set(['gm_add', 'gm_search', 'gm_recent', 'gm_get', 'fact_search', 'fact_revoke', 'fact_graph_map', 'graph_neighbors', 'math_subgoal', 'search_arxiv_theorems']);
 const PAPER_ID = /^[a-z0-9][a-z0-9-]{0,63}$/, SHA256 = /^[a-f0-9]{64}$/, MAX_TARGET_FACTS = 64;
 const TARGET_KEYS = ['schemaVersion', 'projectId', 'paperId', 'factIds', 'factDigests', 'finalizedBy', 'at'];
 const object = v => v !== null && typeof v === 'object' && !Array.isArray(v) && [Object.prototype, null].includes(Object.getPrototypeOf(v));
@@ -485,7 +485,7 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
       'Query math_project worker_models with projectId and optional offset/limit for the current model directory, supported thinking levels and persistent permission status. Assign a logical worker optional model {provider,id} and thinkingLevel via math_assign; each assignment replaces all pending choices. math_project start overrides supplied fields and inherits the others. Omit choices for saved-role/model defaults; no role preset is changed.',
       WORKER_DISPLAY_TITLE_GUIDANCE,
       FACT_PAGE_GUIDANCE,
-      'The main Core tools are gm_add, gm_search, gm_recent, gm_get, fact_search, fact_revoke and search_arxiv_theorems. Use gm_recent/gm_search for compact summaries and gm_get({id}) for a single full entry. clock.curr_time -> current_status with key="time".',
+      'The main Core tools are gm_add, gm_search, gm_recent, gm_get, fact_search, fact_revoke, fact_graph_map, graph_neighbors, math_subgoal and search_arxiv_theorems. Use math_subgoal to manage flat project subgoals (active/solved/abandoned, optional subgoalId on math_assign), fact_graph_map for the compact flat DAG skeleton, graph_neighbors for 1-2 hop active context, gm_recent/gm_search for compact summaries and gm_get({id}) for a single full entry. clock.curr_time -> current_status with key="time".',
       NATIVE_LITERATURE_GUIDANCE,
       nativeExplorationGuidance(binding.toolSelection, binding.explorer),
       'create_goal and clock.sleep have no direct entry here. Use the authorized App Goal adapter instead: math_goal start requires projectId and authorized:true from the creator after explicit operator authorization for long-term research. Only the creator may resume with projectId. Status uses projectId.',
@@ -2244,12 +2244,45 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
       openForBusiness(); check(name === 'search_arxiv_theorems', 'PROJECT_TOOL_DENIED');
       return reports.invokeLiterature(name, args, ctx);
     }
-    if (name !== 'search_arxiv_theorems') args = normalizeProjectCoreArguments(name, args);
+    if (name !== 'search_arxiv_theorems' && name !== 'math_subgoal') args = normalizeProjectCoreArguments(name, args);
     const p = await boundMain(ctx); ready(p);
     if (name === 'search_arxiv_theorems') {
       fields(args, ['query', 'num_results'], ['query']); text(args.query);
       check(Buffer.byteLength(args.query) <= 16384, 'PROJECT_INVALID_INPUT');
       return literature.search(args.query, args.num_results ?? 10);
+    }
+    if (name === 'math_subgoal') {
+      check(object(args) && typeof args.action === 'string' && ['create', 'update', 'solve', 'abandon', 'reopen', 'list', 'get'].includes(args.action), 'PROJECT_INVALID_INPUT');
+      const { action, ...rest } = args;
+      const op = `subgoal_${action}`;
+      const normalized = normalizeProjectCoreArguments(op, rest);
+      try { return await queueCore(p, op, normalized, ctx, true); }
+      catch (error) {
+        const core = error?.cause?.code === 'RESEARCH_RUNTIME_REJECTED' && error.cause.operation === op ? error.cause : error;
+        if (core?.code === 'RESEARCH_RUNTIME_REJECTED' && core.operation === op) {
+          const coreCode = core.coreError?.code;
+          const mapped = coreCode === 'not_found' ? 'SUBGOAL_NOT_FOUND'
+            : coreCode === 'conflict' ? 'SUBGOAL_CONFLICT'
+            : coreCode === 'cycle_detected' ? 'SUBGOAL_CYCLE_DETECTED'
+            : coreCode === 'invalid_state' ? 'SUBGOAL_INVALID_STATE'
+            : coreCode === 'revoked' ? 'FACT_REVOKED'
+            : (coreCode === 'size_limit' && action === 'get') ? 'SUBGOAL_TEXT_LIMIT' : null;
+          if (mapped) throw Object.assign(failure(mapped), { cause: error, runtime: error?.runtime || runtimeFailureInfo(core) });
+        }
+        throw error;
+      }
+    }
+    if (name === 'graph_neighbors') {
+      try { return await queueCore(p, name, args, ctx, true); }
+      catch (error) {
+        const core = error?.cause?.code === 'RESEARCH_RUNTIME_REJECTED' && error.cause.operation === 'graph_neighbors' ? error.cause : error;
+        if (core?.code === 'RESEARCH_RUNTIME_REJECTED' && core.operation === 'graph_neighbors') {
+          const coreCode = core.coreError?.code;
+          if (coreCode === 'not_found') throw Object.assign(failure('GRAPH_ANCHOR_NOT_FOUND'), { cause: error, runtime: error?.runtime || runtimeFailureInfo(core) });
+          if (coreCode === 'revoked') throw Object.assign(failure('FACT_REVOKED'), { cause: error, runtime: error?.runtime || runtimeFailureInfo(core) });
+        }
+        throw error;
+      }
     }
     if (name === 'gm_get') {
       try { return await queueCore(p, name, args, ctx, true); }
