@@ -6,6 +6,7 @@ export const WORKER_CONTEXT_CORE = 'worker_context';
 export const WORKER_CONTEXT_SECTIONS = Object.freeze(['assignment', 'guidance', 'glossary']);
 export const WORKER_CONTEXT_SYMBOL_LIMIT = 128;
 export const WORKER_CONTEXT_SYMBOL_PATTERN = '^(?![\\s\\S]*[\\u0000-\\u001f\\u007f])[\\s\\S]*\\S';
+const SUBGOAL_ID = /^sg-[a-z0-9][a-z0-9-]{0,60}$/;
 const symbolPattern = new RegExp(WORKER_CONTEXT_SYMBOL_PATTERN);
 const TEXT = 256 * 1024, SMALL = 4096, TASK = 128 * 1024 + 1;
 const EXPOSURE = 'app/tools.expose-to-model';
@@ -66,6 +67,9 @@ export async function readWorkerAssignment(store, binding, live) {
       || !(logical ? receipt.scope === 'logical-worker' && receipt.workerId === binding.workerId && !Object.hasOwn(receipt, 'runId')
         : receipt.runId === binding.runId && !Object.hasOwn(receipt, 'workerId')) || !Array.isArray(receipt.files))
       throw fault('WORKER_ASSIGNMENT_INVALID');
+    const hasSubgoal = Object.hasOwn(receipt, 'subgoalId');
+    if (hasSubgoal && (!logical || typeof receipt.subgoalId !== 'string' || !SUBGOAL_ID.test(receipt.subgoalId)))
+      throw fault('WORKER_ASSIGNMENT_INVALID');
     const taskEntries = receipt.files.filter(file => file?.path === 'TASK.md');
     if (taskEntries.length !== 1 || taskEntries[0].kind !== 'dynamic') throw fault('WORKER_ASSIGNMENT_INVALID');
     const current = await store.readWitness(taskName);
@@ -76,7 +80,7 @@ export async function readWorkerAssignment(store, binding, live) {
     live();
     const task = decode(current.bytes);
     if (!cleanText(task, TASK, true)) throw fault('WORKER_ASSIGNMENT_INVALID');
-    return { section: 'assignment', task };
+    return hasSubgoal ? { section: 'assignment', task, subgoalId: receipt.subgoalId } : { section: 'assignment', task };
   } catch {
     live();
     // Do not expose OS paths, receipt internals or malformed file contents.
@@ -87,7 +91,10 @@ export async function readWorkerAssignment(store, binding, live) {
 export function checkedWorkerContextResult(input, value) {
   let valid = value?.section === input.section;
   if (valid && input.section === 'assignment') {
-    valid = exact(value, ['section', 'task']) && cleanText(value.task, TASK, true);
+    const hasSubgoal = Object.hasOwn(value, 'subgoalId');
+    valid = exact(value, hasSubgoal ? ['section', 'task', 'subgoalId'] : ['section', 'task'])
+      && cleanText(value.task, TASK, true)
+      && (!hasSubgoal || (typeof value.subgoalId === 'string' && SUBGOAL_ID.test(value.subgoalId)));
   } else if (valid && input.section === 'guidance') {
     const row = value.entry;
     valid = exact(value, ['section', 'entry']) && (row === null

@@ -360,6 +360,25 @@ def gm_entry_exists(
     return False
 
 
+def entry_subgoal_id(entry: Dict[str, Any]) -> Optional[str]:
+    links = entry.get('links')
+    if not isinstance(links, dict):
+        return None
+    val = links.get('subgoal')
+    return val if isinstance(val, str) and val else None
+
+
+def is_entry_folded_by_subgoal(
+    entry: Dict[str, Any],
+    kind: str,
+    closed_subgoals: Optional[Iterable[str]],
+) -> bool:
+    if not closed_subgoals or kind in OVERWRITE_GLOBAL_KINDS:
+        return False
+    sg_id = entry_subgoal_id(entry)
+    return sg_id is not None and sg_id in closed_subgoals
+
+
 def gm_search(
     root: Path,
     query: str,
@@ -367,12 +386,16 @@ def gm_search(
     kinds: Optional[List[str]] = None,
     limit_per_kind: int = DEFAULT_GM_SEARCH_LIMIT,
     include_verified: bool = False,
+    include_folded: bool = False,
+    closed_subgoals: Optional[Iterable[str]] = None,
     inventory: Optional[Dict[Path, bytes]] = None,
     read_file_bytes: Optional[Callable[[Path], bytes]] = None,
 ) -> Dict[str, Any]:
     """Two-stage BM25 search over model-visible global memory (never includes verification;
-    only the latest entry of master_guidance / elaboration enters the pool; returns compact summaries)."""
+    only the latest entry of master_guidance / elaboration enters the pool; folds entries
+    attached to solved/abandoned subgoals unless include_folded=True; returns compact summaries)."""
     chosen_kinds = list(dict.fromkeys(kinds)) if kinds else list(MODEL_GLOBAL_KINDS)
+    closed_set = frozenset(closed_subgoals) if closed_subgoals else frozenset()
     latest_status = _latest_status_map(root, inventory=inventory, read_file_bytes=read_file_bytes)
     results_by_kind: Dict[str, Dict[str, Any]] = {}
     for kind in chosen_kinds:
@@ -385,6 +408,8 @@ def gm_search(
         )
         if not include_verified:
             entries = [e for e in entries if e.get('status') != 'verified']
+        if not include_folded and closed_set:
+            entries = [e for e in entries if not is_entry_folded_by_subgoal(e, kind, closed_set)]
         docs = [tokenize(extract_gm_text(e)) for e in entries]
         scores = bm25_scores(query, docs)
         indexed = list(enumerate(zip(entries, scores)))
@@ -425,11 +450,14 @@ def gm_recent(
     subgoal: Optional[str] = None,
     before_id: Optional[str] = None,
     include_verified: bool = False,
+    include_folded: bool = False,
+    closed_subgoals: Optional[Iterable[str]] = None,
     inventory: Optional[Dict[Path, bytes]] = None,
     read_file_bytes: Optional[Callable[[Path], bytes]] = None,
 ) -> Dict[str, Any]:
     """Chronological descending (newest-first) summary listing of model-visible global memory."""
     chosen_kinds = list(dict.fromkeys(kinds)) if kinds else list(MODEL_GLOBAL_KINDS)
+    closed_set = frozenset(closed_subgoals) if closed_subgoals else frozenset()
     latest_status = _latest_status_map(root, inventory=inventory, read_file_bytes=read_file_bytes)
 
     all_visible: List[Tuple[str, int, Dict[str, Any]]] = []
@@ -449,6 +477,8 @@ def gm_recent(
             if kind not in chosen_kinds:
                 continue
             if not include_verified and entry.get('status') == 'verified':
+                continue
+            if not include_folded and is_entry_folded_by_subgoal(entry, kind, closed_set):
                 continue
             if author is not None and entry.get('author') != author:
                 continue

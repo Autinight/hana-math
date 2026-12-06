@@ -7,6 +7,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { WORKSPACE_REFERENCE_SHA256, WORKER_SKILL_SHA256, VERIFIER_SKILL_SHA256 } from './worker-skill-pins.mjs';
 
 const ROLES = ['main', 'worker', 'verifier'];
+const SUBGOAL_ID = /^sg-[a-z0-9][a-z0-9-]{0,60}$/;
 const DYNAMIC = ['PROBLEM.md', 'OPERATOR.md', 'TASK.md', 'CONTEXT.md', 'PATHS.json'];
 const MAX_FILE = 2 * 1024 * 1024;
 const hash = (bytes) => createHash('sha256').update(bytes).digest('hex');
@@ -501,8 +502,10 @@ export function createContextService(sdk, { packageRoot = path.dirname(fileURLTo
   async function validateProjectWorkspace(identity, expected) {
     await checkProjectWorkspacePaths(identity, true);
     const receipt = await store.readJson(`${identity.base}/project-workspace.json`);
-    if (!object(receipt) || Object.keys(receipt).some(key => ![...Object.keys(expected.receipt), 'files', 'state'].includes(key)) || receipt.state !== 'ready' || Object.hasOwn(receipt, 'runId')
-      || identity.role === 'main' && Object.hasOwn(receipt, 'workerId')) fail('WORKSPACE_MISMATCH', 'A ready project workspace is required');
+    const allowedReceiptKeys = [...Object.keys(expected.receipt), 'files', 'state', ...(identity.role === 'worker' ? ['subgoalId'] : [])];
+    if (!object(receipt) || Object.keys(receipt).some(key => !allowedReceiptKeys.includes(key)) || receipt.state !== 'ready' || Object.hasOwn(receipt, 'runId')
+      || identity.role === 'main' && Object.hasOwn(receipt, 'workerId')
+      || Object.hasOwn(receipt, 'subgoalId') && (identity.role !== 'worker' || typeof receipt.subgoalId !== 'string' || !SUBGOAL_ID.test(receipt.subgoalId))) fail('WORKSPACE_MISMATCH', 'A ready project workspace is required');
     // The old worker layout is accepted only after full historical inventory
     // and byte validation; do not rewrite a workspace to adopt new prompts.
     if (identity.role === 'worker' && expected.receipt.referenceSha256 === WORKSPACE_REFERENCE_SHA256
@@ -552,19 +555,22 @@ export function createContextService(sdk, { packageRoot = path.dirname(fileURLTo
   async function assignWorkerTask(input, options = {}) {
     if (!object(options) || Object.keys(options).some(key => key !== 'assertAdmission')
       || options.assertAdmission !== undefined && typeof options.assertAdmission !== 'function') fail('INVALID_INPUT', 'Invalid trusted assignment options');
-    if (!object(input) || Object.keys(input).some(key => !['projectId', 'workerId', 'task'].includes(key))) fail('INVALID_INPUT', 'Only projectId, workerId and task are accepted');
+    if (!object(input) || Object.keys(input).some(key => !['projectId', 'workerId', 'task', 'subgoalId'].includes(key))) fail('INVALID_INPUT', 'Only projectId, workerId, task and optional subgoalId are accepted');
     const { task } = input;
     if (typeof task !== 'string' || !task.trim() || task.includes('\0') || Buffer.byteLength(task) > 128 * 1024) fail('INVALID_INPUT', 'Task must be nonempty text, at most 128 KiB');
+    const hasSubgoal = Object.hasOwn(input, 'subgoalId');
+    if (hasSubgoal && input.subgoalId !== null && (typeof input.subgoalId !== 'string' || !SUBGOAL_ID.test(input.subgoalId))) fail('INVALID_INPUT', 'Invalid subgoalId');
+    const subgoalId = hasSubgoal && typeof input.subgoalId === 'string' ? input.subgoalId : null;
     const identity = projectWorkspaceIdentity({ projectId: input.projectId, workerId: input.workerId, role: 'worker' }), { base, projectId, workerId } = identity;
     if (locks.has(base)) { await locks.get(base); return assignWorkerTask(input, options); }
     const work = (async () => {
       const receipt = await validateProjectWorkspace(identity, await projectWorkspaceMaterial(identity));
-      const sha256 = await replaceWorkspaceTask(base, 'project-workspace.json', receipt, task, options.assertAdmission);
-      return { state: 'ready', projectId, workerId, taskFile: `${base}/TASK.md`, sha256 };
+      const sha256 = await replaceWorkspaceTask(base, 'project-workspace.json', receipt, task, options.assertAdmission, subgoalId);
+      return { state: 'ready', projectId, workerId, taskFile: `${base}/TASK.md`, sha256, ...(subgoalId ? { subgoalId } : {}) };
     })();
     locks.set(base, work); try { return await work; } finally { locks.delete(base); }
   }
-  async function replaceWorkspaceTask(base, receiptName, receipt, task, assertAdmission) {
+  async function replaceWorkspaceTask(base, receiptName, receipt, task, assertAdmission, subgoalId = null) {
     const taskFile = `${base}/TASK.md`, receiptFile = `${base}/${receiptName}`;
     const entries = receipt.files.filter(file => file.path === 'TASK.md');
     if (entries.length !== 1 || entries[0].kind !== 'dynamic' || entries[0].sha256 !== hash(await store.read(taskFile))) fail('FILE_HASH_MISMATCH', 'Worker task receipt does not match its file');
@@ -579,7 +585,10 @@ export function createContextService(sdk, { packageRoot = path.dirname(fileURLTo
     await store.write(taskFile, content, true);
     if (hash(await store.read(taskFile)) !== sha256) fail('FILE_HASH_MISMATCH', 'Assigned task readback failed');
     entries[0].sha256 = sha256;
-    await store.write(receiptFile, json({ ...receipt, state: 'ready' }), true);
+    const nextReceipt = { ...receipt, state: 'ready' };
+    if (subgoalId) nextReceipt.subgoalId = subgoalId;
+    else delete nextReceipt.subgoalId;
+    await store.write(receiptFile, json(nextReceipt), true);
     return sha256;
   }
   async function assignResearchTask(input) {

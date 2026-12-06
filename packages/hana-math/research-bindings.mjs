@@ -16,6 +16,7 @@ export const RESEARCH_IO_TOOLS = Object.freeze({
 });
 const APP_ID = 'hana-math';
 const SAFE_ID = /^[a-z0-9][a-z0-9-]{0,63}$/;
+const SUBGOAL_ID = /^sg-[a-z0-9][a-z0-9-]{0,60}$/;
 const AGENT_ID = /^(?=.*[A-Za-z0-9])[A-Za-z0-9_-]{1,128}$/;
 const plain = (value) => value !== null && typeof value === 'object' && !Array.isArray(value)
   && [Object.prototype, null].includes(Object.getPrototypeOf(value));
@@ -74,13 +75,15 @@ export function createResearchBindings(sdk, { isRunActive, onLocatorChanged = as
       || !localCwd(binding.cwd)
       || !(binding.author === binding.agentId || (binding.role === 'worker' && typeof binding.workerId === 'string' && binding.author === binding.workerId))
       || (Object.hasOwn(binding, 'workerId') && (binding.role !== 'worker' || typeof binding.workerId !== 'string' || !SAFE_ID.test(binding.workerId)))
+      || (Object.hasOwn(binding, 'subgoalId') && (binding.role !== 'worker' || typeof binding.subgoalId !== 'string' || !SUBGOAL_ID.test(binding.subgoalId)))
       || (binding.submissionId !== undefined && (typeof binding.submissionId !== 'string' || !SAFE_ID.test(binding.submissionId)))) fail('BINDING_INVALID', 'Invalid backend research binding.');
     if (sessions.has(binding.sessionId)) fail('BINDING_CONFLICT', 'Session is already bound.');
     const value = { runId: binding.runId, projectId: binding.projectId, role: binding.role,
       agentId: binding.agentId, author: binding.author, sessionId: binding.sessionId,
       sessionPath: binding.sessionPath, cwd: binding.cwd, active: binding.active !== false,
       ...(binding.submissionId === undefined ? {} : { submissionId: binding.submissionId }),
-      ...(Object.hasOwn(binding, 'workerId') ? { workerId: binding.workerId } : {}) };
+      ...(Object.hasOwn(binding, 'workerId') ? { workerId: binding.workerId } : {}),
+      ...(Object.hasOwn(binding, 'subgoalId') ? { subgoalId: binding.subgoalId } : {}) };
     sessions.set(value.sessionId, value);
     return copy(value);
   }

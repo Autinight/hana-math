@@ -11,6 +11,7 @@ const LIVE = [
   'docs/README.md',
   'docs/development.md',
   'docs/roadmap.md',
+  'docs/implementation-checklist.md',
   'docs/design/context-and-memory-management.md',
   'docs/design/subgoal-drilldown-subprojects.md',
   'packages/hana-math/README.md',

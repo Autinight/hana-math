@@ -64,7 +64,7 @@ export const PROJECT_CORE_STATE_PERSISTED = Symbol('persisted Project Core opera
 // Canonical shape: nine JSON values per fact, four per dependency (reference
 // and edge), plus fixed envelope/audit metadata. Byte budgets stay unchanged.
 const DASHBOARD_JSON_NODES = 9 * GRAPH_FACT_LIMIT + 4 * GRAPH_EDGE_LIMIT + 256;
-const OPS = new Set(['gm_add', 'gm_search', 'gm_recent', 'gm_get', 'fact_search', 'fact_revoke', 'fact_list', 'fact_list_page', 'fact_get']);
+const OPS = new Set(['gm_add', 'gm_search', 'gm_recent', 'gm_get', 'fact_search', 'fact_revoke', 'fact_list', 'fact_list_page', 'fact_get', 'subgoal_list', 'subgoal_get']);
 const ACTIVE_TASKS = new Set(['pending', 'running']);
 const TERMINAL_TASKS = new Set(['completed', 'failed', 'canceled', 'aborted']);
 const TASK_STATES = new Set([...ACTIVE_TASKS, ...TERMINAL_TASKS, 'paused', 'blocked', 'recovering']);
@@ -116,6 +116,7 @@ function argumentsOf(operation, args) {
     gm_get: [['id'], ['id']],
     fact_search: [['query', 'limit'], ['query']],
     fact_revoke: [['fact_id', 'reason'], ['fact_id', 'reason']], fact_get: [['fact_id'], ['fact_id']], fact_list: [[], []], fact_list_page: [['cursor', 'limit'], []],
+    subgoal_list: [['status'], []], subgoal_get: [['subgoalId'], ['subgoalId']],
   }[operation];
   check(Object.keys(value).every((key) => spec[0].includes(key)) && spec[1].every((key) => Object.hasOwn(value, key)), 'PROJECT_CORE_INVALID_INPUT');
   // Python remains the authority for the original business schemas. This boundary

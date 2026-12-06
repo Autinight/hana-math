@@ -35,7 +35,9 @@ import tempfile
 import time
 import uuid
 
+from . import graph_nav as _graph_nav
 from . import memory as _memory
+from . import subgoal as _subgoal
 from .project_lock import ProjectLockBusy, lock_project
 from danus.core.factgraph import FactGraph, parse_frontmatter, statement_of
 from danus.core.global_memory import GlobalMemory
@@ -70,7 +72,13 @@ ID = re.compile(r'[a-z0-9][a-z0-9-]{0,63}')
 AUTHOR = re.compile(r'[A-Za-z0-9][A-Za-z0-9_.-]{0,127}')
 FID = re.compile(r'[0-9a-f]{16}')
 SHA = re.compile(r'[0-9a-f]{64}')
-MUTATIONS = {'gm_add', 'fact_submit', 'fact_revoke', 'local_memory_append'}
+SUBGOAL_MUTATIONS = frozenset((
+    'subgoal_create', 'subgoal_update', 'subgoal_solve',
+    'subgoal_abandon', 'subgoal_reopen',
+))
+SUBGOAL_READS = frozenset(('subgoal_list', 'subgoal_get'))
+GRAPH_NAV_READS = frozenset(('fact_graph_map', 'graph_neighbors'))
+MUTATIONS = {'gm_add', 'fact_submit', 'fact_revoke', 'local_memory_append', *SUBGOAL_MUTATIONS}
 CANDIDATE_FIELDS = {'statement', 'proof', 'predecessors', 'glossary_introduces',
                     'intuition', 'source_id', 'external_refs'}
 
@@ -563,7 +571,9 @@ def validate_operation(op, args, role):
         return
     if op in ('prepare_submission', 'fact_submit', 'local_memory_append', 'local_memory_read', 'local_memory_search'):
         require(role == 'worker', 'forbidden', 'worker-only operation')
-    elif op in ('gm_recent', 'gm_get'):
+    elif op in SUBGOAL_MUTATIONS:
+        require(role == 'main', 'forbidden', 'project-main-only operation')
+    elif op in ('gm_recent', 'gm_get', *SUBGOAL_READS, *GRAPH_NAV_READS):
         require(role in ('main', 'worker'), 'forbidden', 'operation not allowed for role')
     elif op not in ('fact_get', 'fact_list', 'fact_list_page'):
         require(op in CoreService(Path('/'), author='validation', role=role).available_tools,
@@ -580,7 +590,7 @@ def validate_operation(op, args, role):
         require(args.get('links') is None or isinstance(args['links'], dict))
     elif op in ('gm_search', 'fact_search'):
         key = 'limit_per_kind' if op == 'gm_search' else 'limit'
-        fields(args, {'query', key, 'kinds', 'include_verified'} if op == 'gm_search' else {'query', key}, {'query'})
+        fields(args, {'query', key, 'kinds', 'include_verified', 'include_folded'} if op == 'gm_search' else {'query', key}, {'query'})
         text(args['query'], MAX_SMALL_TEXT)
         limit = args.get(key)
         if limit is None:
@@ -592,8 +602,10 @@ def validate_operation(op, args, role):
                         and all(isinstance(k, str) and k in _memory.MODEL_GLOBAL_KIND_SET for k in args['kinds']))
             if 'include_verified' in args and args['include_verified'] is not None:
                 require(type(args['include_verified']) is bool)
+            if 'include_folded' in args and args['include_folded'] is not None:
+                require(type(args['include_folded']) is bool)
     elif op == 'gm_recent':
-        fields(args, {'limit', 'kinds', 'author', 'subgoal', 'before_id', 'include_verified'})
+        fields(args, {'limit', 'kinds', 'author', 'subgoal', 'before_id', 'include_verified', 'include_folded'})
         if 'limit' in args and args['limit'] is not None:
             require(type(args['limit']) is int and 1 <= args['limit'] <= _memory.MAX_GM_RECENT_LIMIT)
         if 'kinds' in args and args['kinds'] is not None:
@@ -607,6 +619,8 @@ def validate_operation(op, args, role):
             require(matches(FID, args['before_id']), message='invalid before_id')
         if 'include_verified' in args and args['include_verified'] is not None:
             require(type(args['include_verified']) is bool)
+        if 'include_folded' in args and args['include_folded'] is not None:
+            require(type(args['include_folded']) is bool)
     elif op == 'gm_get':
         fields(args, {'id'}, {'id'})
         require(matches(FID, args['id']), message='invalid global memory ID')
@@ -634,6 +648,78 @@ def validate_operation(op, args, role):
     elif op == 'local_memory_append':
         fields(args, {'text'}, {'text'})
         text(args['text'], nonempty=True)
+    elif op == 'subgoal_list':
+        fields(args, {'status'})
+        if 'status' in args and args['status'] is not None:
+            require(args['status'] in _subgoal.SUBGOAL_STATUS_SET, message='invalid subgoal status')
+    elif op == 'subgoal_get':
+        fields(args, {'subgoalId'}, {'subgoalId'})
+        require(_subgoal.is_valid_subgoal_id(args['subgoalId']), message='invalid subgoalId')
+    elif op == 'subgoal_create':
+        fields(args, {'subgoalId', 'title', 'description', 'dependsOnFactIds', 'dependsOnSubgoalIds'}, {'title'})
+        text(args['title'], _subgoal.MAX_SUBGOAL_TITLE_BYTES, nonempty=True)
+        if 'subgoalId' in args and args['subgoalId'] is not None:
+            require(_subgoal.is_valid_subgoal_id(args['subgoalId']), message='invalid subgoalId')
+        if 'description' in args and args['description'] is not None:
+            text(args['description'], _subgoal.MAX_SUBGOAL_DESCRIPTION_BYTES)
+        if 'dependsOnFactIds' in args and args['dependsOnFactIds'] is not None:
+            dep_facts = args['dependsOnFactIds']
+            require(isinstance(dep_facts, list) and len(dep_facts) <= MAX_ITEMS
+                    and all(matches(FID, f) for f in dep_facts) and len(dep_facts) == len(set(dep_facts)),
+                    message='dependsOnFactIds must be unique 16hex IDs')
+        if 'dependsOnSubgoalIds' in args and args['dependsOnSubgoalIds'] is not None:
+            dep_sgs = args['dependsOnSubgoalIds']
+            require(isinstance(dep_sgs, list) and len(dep_sgs) <= MAX_ITEMS
+                    and all(_subgoal.is_valid_subgoal_id(s) for s in dep_sgs) and len(dep_sgs) == len(set(dep_sgs)),
+                    message='dependsOnSubgoalIds must be unique sg-* IDs')
+    elif op == 'subgoal_update':
+        fields(args, {'subgoalId', 'title', 'description', 'dependsOnFactIds', 'dependsOnSubgoalIds'}, {'subgoalId'})
+        require(_subgoal.is_valid_subgoal_id(args['subgoalId']), message='invalid subgoalId')
+        updatable = ('title', 'description', 'dependsOnFactIds', 'dependsOnSubgoalIds')
+        require(any(k in args for k in updatable), message='at least one field to update is required')
+        if 'title' in args:
+            text(args['title'], _subgoal.MAX_SUBGOAL_TITLE_BYTES, nonempty=True)
+        if 'description' in args:
+            text(args['description'], _subgoal.MAX_SUBGOAL_DESCRIPTION_BYTES)
+        if 'dependsOnFactIds' in args:
+            dep_facts = args['dependsOnFactIds']
+            require(isinstance(dep_facts, list) and len(dep_facts) <= MAX_ITEMS
+                    and all(matches(FID, f) for f in dep_facts) and len(dep_facts) == len(set(dep_facts)),
+                    message='dependsOnFactIds must be unique 16hex IDs')
+        if 'dependsOnSubgoalIds' in args:
+            dep_sgs = args['dependsOnSubgoalIds']
+            require(isinstance(dep_sgs, list) and len(dep_sgs) <= MAX_ITEMS
+                    and all(_subgoal.is_valid_subgoal_id(s) for s in dep_sgs) and len(dep_sgs) == len(set(dep_sgs)),
+                    message='dependsOnSubgoalIds must be unique sg-* IDs')
+    elif op == 'subgoal_solve':
+        fields(args, {'subgoalId', 'factIds'}, {'subgoalId', 'factIds'})
+        require(_subgoal.is_valid_subgoal_id(args['subgoalId']), message='invalid subgoalId')
+        fids = args['factIds']
+        require(isinstance(fids, list) and 1 <= len(fids) <= _subgoal.MAX_SOLVED_FACTS
+                and all(matches(FID, f) for f in fids) and len(fids) == len(set(fids)),
+                message='factIds must be non-empty unique 16hex IDs')
+    elif op == 'subgoal_abandon':
+        fields(args, {'subgoalId', 'reason'}, {'subgoalId', 'reason'})
+        require(_subgoal.is_valid_subgoal_id(args['subgoalId']), message='invalid subgoalId')
+        text(args['reason'], _subgoal.MAX_ABANDONED_REASON_BYTES, nonempty=True)
+    elif op == 'subgoal_reopen':
+        fields(args, {'subgoalId', 'reason'}, {'subgoalId', 'reason'})
+        require(_subgoal.is_valid_subgoal_id(args['subgoalId']), message='invalid subgoalId')
+        text(args['reason'], _subgoal.MAX_REOPEN_REASON_BYTES, nonempty=True)
+    elif op == 'fact_graph_map':
+        fields(args, {'include_solved_subgoals'})
+        if 'include_solved_subgoals' in args and args['include_solved_subgoals'] is not None:
+            require(type(args['include_solved_subgoals']) is bool)
+    elif op == 'graph_neighbors':
+        fields(args, {'anchorId', 'depth', 'include_folded', 'include_verified'}, {'anchorId'})
+        require(_subgoal.is_valid_subgoal_id(args['anchorId']) or matches(FID, args['anchorId']),
+                message='anchorId must be a valid subgoalId (sg-*) or 16hex fact_id')
+        if 'depth' in args and args['depth'] is not None:
+            require(type(args['depth']) is int and args['depth'] in (1, 2), message='depth must be 1 or 2')
+        if 'include_folded' in args and args['include_folded'] is not None:
+            require(type(args['include_folded']) is bool)
+        if 'include_verified' in args and args['include_verified'] is not None:
+            require(type(args['include_verified']) is bool)
     else:
         raise Rejected('unsupported_operation', 'network retrieval belongs to Node')
 
@@ -665,7 +751,7 @@ def check_control_capacity(control, operation):
                 else refusal_diagnostic('control-bytes', total, True, MAX_CONTROL_BYTES, 0))
     reserve_bytes = reserve_entries = 0
     if operation in MUTATIONS:
-        if operation.startswith('local_memory_'):
+        if operation.startswith('local_memory_') or operation in SUBGOAL_MUTATIONS:
             reserve_bytes, reserve_entries = 2 * MAX_JSON, 4
         else:
             reserve_bytes = CONTROL_SNAPSHOT_RESERVE_BYTES
@@ -873,16 +959,32 @@ def execute(root, private, request, *, _inventory=None):
         return _memory.paginate_local_notes(notes, limit=limit, offset=offset)
     if op == 'gm_search':
         limit = args.get('limit_per_kind') if args.get('limit_per_kind') is not None else _memory.DEFAULT_GM_SEARCH_LIMIT
+        include_folded = bool(args.get('include_folded', False))
+        try:
+            closed_sgs = frozenset() if include_folded else _subgoal.closed_subgoal_ids(
+                root, inventory=_inventory, read_file_bytes=read_bytes,
+            )
+        except _subgoal.SubgoalError as error:
+            raise Rejected(error.code, str(error)) from None
         return _memory.gm_search(
             root, args['query'],
             kinds=args.get('kinds'),
             limit_per_kind=limit,
             include_verified=bool(args.get('include_verified', False)),
+            include_folded=include_folded,
+            closed_subgoals=closed_sgs,
             inventory=_inventory,
             read_file_bytes=read_bytes,
         )
     if op == 'gm_recent':
         limit = args.get('limit') if args.get('limit') is not None else _memory.DEFAULT_GM_RECENT_LIMIT
+        include_folded = bool(args.get('include_folded', False))
+        try:
+            closed_sgs = frozenset() if include_folded else _subgoal.closed_subgoal_ids(
+                root, inventory=_inventory, read_file_bytes=read_bytes,
+            )
+        except _subgoal.SubgoalError as error:
+            raise Rejected(error.code, str(error)) from None
         return _memory.gm_recent(
             root,
             limit=limit,
@@ -891,6 +993,8 @@ def execute(root, private, request, *, _inventory=None):
             subgoal=args.get('subgoal'),
             before_id=args.get('before_id'),
             include_verified=bool(args.get('include_verified', False)),
+            include_folded=include_folded,
+            closed_subgoals=closed_sgs,
             inventory=_inventory,
             read_file_bytes=read_bytes,
         )
@@ -920,9 +1024,78 @@ def execute(root, private, request, *, _inventory=None):
             raws.append(raw)
         limit = args.get('limit') if args.get('limit') is not None else 10
         return _memory.fact_search(ids, raws, args['query'], limit=limit)
+    if op == 'subgoal_list':
+        try:
+            return _subgoal.list_subgoals(
+                root,
+                status=args.get('status'),
+                inventory=_inventory,
+                read_file_bytes=read_bytes,
+            )
+        except _subgoal.SubgoalError as error:
+            raise Rejected(error.code, str(error)) from None
+    if op == 'subgoal_get':
+        try:
+            found = _subgoal.get_subgoal(
+                root,
+                args['subgoalId'],
+                inventory=_inventory,
+                read_file_bytes=read_bytes,
+            )
+        except _subgoal.SubgoalError as error:
+            raise Rejected(error.code, str(error)) from None
+        require(found is not None, 'not_found', 'subgoal not found')
+        result = {'subgoal': found}
+        size = len(encoded(result))
+        require(size <= _memory.MODEL_TOOL_TEXT_BYTES, 'size_limit',
+                'subgoal exceeds 32 KiB tool text limit',
+                diagnostic=refusal_diagnostic('response-bytes', size, False, _memory.MODEL_TOOL_TEXT_BYTES, 0))
+        return result
+    if op == 'fact_graph_map':
+        try:
+            return _graph_nav.fact_graph_map(
+                root,
+                include_solved_subgoals=bool(args.get('include_solved_subgoals', False)),
+                inventory=_inventory,
+                read_file_bytes=read_bytes,
+            )
+        except (_graph_nav.GraphNavError, _subgoal.SubgoalError) as error:
+            raise Rejected(error.code, str(error)) from None
+    if op == 'graph_neighbors':
+        try:
+            depth = args['depth'] if args.get('depth') is not None else 1
+            return _graph_nav.graph_neighbors(
+                root,
+                args['anchorId'],
+                depth=depth,
+                include_folded=bool(args.get('include_folded', False)),
+                include_verified=bool(args.get('include_verified', False)),
+                inventory=_inventory,
+                read_file_bytes=read_bytes,
+            )
+        except (_graph_nav.GraphNavError, _subgoal.SubgoalError) as error:
+            raise Rejected(error.code, str(error)) from None
+    if op == 'fact_revoke' and (root / _subgoal.SUBGOALS_RELPATH).exists():
+        try:
+            _subgoal.load_store(root, read_file_bytes=read_bytes)
+        except _subgoal.SubgoalError as error:
+            raise Rejected(error.code, str(error)) from None
     service = CoreService(root, author=ctx['author'], role=ctx['role'],
                           problem_id=ctx['projectId'], verifier=provider)
     result = service.call(op, args)
+    if op == 'fact_revoke':
+        try:
+            reopened = _subgoal.reopen_for_revoked_facts(
+                root,
+                result.get('revoked') or (),
+                reason=args['reason'],
+                author=ctx['author'],
+                read_file_bytes=read_bytes,
+            )
+        except _subgoal.SubgoalError as error:
+            raise Rejected(error.code, str(error)) from None
+        result = dict(result)
+        result['reopenedSubgoals'] = reopened
     if (op == 'fact_submit' and result.get('accepted') is True
             and isinstance(result.get('fact_id'), str) and not result.get('write_error')):
         source_id = args.get('source_id')
@@ -1020,7 +1193,7 @@ def dispatch(data_dir, request):
                 return previous['response']
         if not worker_context:
             check_control_capacity(control, op)
-            if dashboard or digest_batch or _win:
+            if dashboard or digest_batch or _win or op in SUBGOAL_MUTATIONS:
                 shared_files = inventory(root, _shared=True)
             else:
                 inventory(root, _shared=True)
@@ -1030,10 +1203,45 @@ def dispatch(data_dir, request):
                 pins.enter_context(_win.pinned_directory(private))
             inventory(private)
             check_local_files(private, local_record(request) if op == 'local_memory_append' else None)
+        subgoal_payload = None
+        if op in SUBGOAL_MUTATIONS:
+            def _verify_active_fact(fid):
+                revoked_rel = Path('fact_graph') / '_revoked' / (fid + '.md')
+                require(revoked_rel not in shared_files, 'revoked', 'fact is revoked')
+                fact_rel = Path('fact_graph') / 'facts' / (fid + '.md')
+                require(fact_rel in shared_files, 'not_found', 'fact not found')
+                fact(root, fid, _inventory=shared_files)
+            try:
+                next_bytes, subgoal_result = _subgoal.prepare_mutation(
+                    op,
+                    root,
+                    author=ctx['author'],
+                    args=request['arguments'],
+                    inventory=shared_files,
+                    verify_active_fact=_verify_active_fact,
+                    read_file_bytes=read_bytes,
+                )
+            except _subgoal.SubgoalError as error:
+                raise Rejected(error.code, str(error)) from None
+            require(len(next_bytes) <= MAX_JSON, 'size_limit', 'file exceeds 1 MiB',
+                    diagnostic=refusal_diagnostic('shared-other-file-bytes', len(next_bytes), False, MAX_JSON, 0))
+            old_bytes = shared_files.get(_subgoal.SUBGOALS_RELPATH)
+            new_files = len(shared_files) + (0 if old_bytes is not None else 1)
+            require(new_files <= MAX_TREE_FILES, 'size_limit', 'project storage limit',
+                    diagnostic=refusal_diagnostic('shared-tree-files', new_files, False, MAX_TREE_FILES, 0))
+            new_total = (sum(len(v) for v in shared_files.values())
+                         - (len(old_bytes) if old_bytes is not None else 0)
+                         + len(next_bytes))
+            require(new_total <= MAX_TREE_BYTES, 'size_limit', 'project storage limit',
+                    diagnostic=refusal_diagnostic('shared-tree-bytes', new_total, False, MAX_TREE_BYTES, 0))
+            subgoal_payload = (next_bytes, subgoal_result)
         if op in MUTATIONS:
             atomic_write(journal, encoded({'state': 'started', 'fingerprint': fingerprint}))
             started = True
-        if op in MUTATIONS and not op.startswith('local_memory_'):
+        if subgoal_payload is not None:
+            atomic_write(root / _subgoal.SUBGOALS_RELPATH, subgoal_payload[0], _reason='shared-other-file-bytes')
+            result = subgoal_payload[1]
+        elif op in MUTATIONS and not op.startswith('local_memory_'):
             before = inventory(root, _shared=True)
             core_returned = False
             prepublication_refusal = None

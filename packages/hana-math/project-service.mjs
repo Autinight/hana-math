@@ -53,6 +53,7 @@ const CORE_MUTATIONS = new Set(['gm_add', 'fact_revoke']);
 // These bridge errors occur before run allocation; post-admission failures carry runId.
 const START_REJECTIONS = new Set(['WORKER_BUSY', 'RUN_BUSY', 'CONFIGURATION_BUSY', 'RECOVERY_BLOCKED', 'LEGACY_PROJECT_FORBIDDEN', 'DEPENDENCY_MISSING']);
 const FACT_ID = /^[a-f0-9]{16}$/;
+const SUBGOAL_ID = /^sg-[a-z0-9][a-z0-9-]{0,60}$/;
 const DASHBOARD_MAIN_IDENTITY = ['sessionId','sessionPath','agentId','cwd','kind','namespace',
   'visibility','ownerPluginId','state','identityConfirmed','role','phase'];
 const MAIN_TOOLS = new Set(['gm_add', 'gm_search', 'gm_recent', 'gm_get', 'fact_search', 'fact_revoke', 'search_arxiv_theorems']);
@@ -254,7 +255,8 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
         check(object(a) && typeof a.sha256 === 'string' && /^[a-f0-9]{64}$/.test(a.sha256) && uint(a.at)
           && (a.lastRun === null || typeof a.lastRun === 'string' && /^run-[a-z0-9][a-z0-9-]{0,59}$/.test(a.lastRun)), 'PROJECT_ASSIGNMENT_HISTORY_INVALID');
         return { sha256: a.sha256, at: a.at, lastRun: a.lastRun, ...(isProjectWorkerId(a.workerId) ? { workerId: a.workerId } : {}),
-          ...(Object.hasOwn(a, 'dispatch') ? { dispatch: normalizeWorkerDispatch(a.dispatch) } : {}) };
+          ...(Object.hasOwn(a, 'dispatch') ? { dispatch: normalizeWorkerDispatch(a.dispatch) } : {}),
+          ...(typeof a.subgoalId === 'string' && SUBGOAL_ID.test(a.subgoalId) ? { subgoalId: a.subgoalId } : {}) };
       });
       return { available: true, coverage: value.coverage, total: value.total, omitted: value.omitted, assignments, recordingComplete: value.recordingComplete !== false };
     } catch { return unavailable('invalid'); }
@@ -771,10 +773,13 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
     checkScope();
   }
   async function assign(args, ctx) {
-    fields(args, ['task', 'workerId', 'model', 'thinkingLevel', 'displayTitle'], ['task']); text(args.task); workerOf(args);
+    fields(args, ['task', 'workerId', 'model', 'thinkingLevel', 'displayTitle', 'subgoalId'], ['task']); text(args.task); workerOf(args);
     const hasDisplayTitle = Object.hasOwn(args, 'displayTitle');
     check(!hasDisplayTitle || typeof args.displayTitle === 'string', 'PROJECT_INVALID_INPUT');
     const displayTitle = hasDisplayTitle ? workerDisplayTitle(args.displayTitle) : undefined;
+    const hasSubgoalId = Object.hasOwn(args, 'subgoalId');
+    check(!hasSubgoalId || args.subgoalId === null || (typeof args.subgoalId === 'string' && SUBGOAL_ID.test(args.subgoalId)), 'PROJECT_INVALID_INPUT');
+    const subgoalId = hasSubgoalId && typeof args.subgoalId === 'string' ? args.subgoalId : null;
     const p = await boundMain(ctx); live(p); const worker = workerFor(p, args), workerId = worker.workerId, multi = workersOf(p.meta).length > 1;
     if (deferHistoricalWork) { await goals.prepareProject(p.meta.projectId); live(p); }
     const ticket = goals.admit(p.meta.projectId);
@@ -793,6 +798,21 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
         check(typeof research.validateWorkerDispatch === 'function', 'DEPENDENCY_MISSING');
         dispatch = await research.validateWorkerDispatch(requested); assertAdmission();
       }
+      if (subgoalId !== null) {
+        let subgoalReply;
+        try {
+          subgoalReply = await queueCore(p, 'subgoal_get', { subgoalId }, ctx, true);
+        } catch (error) {
+          const core = error?.cause?.code === 'RESEARCH_RUNTIME_REJECTED' && error.cause.operation === 'subgoal_get' ? error.cause : error;
+          if (core?.code === 'RESEARCH_RUNTIME_REJECTED' && core.operation === 'subgoal_get' && core.coreError?.code === 'not_found') {
+            throw Object.assign(failure('SUBGOAL_NOT_FOUND'), { cause: error, runtime: error?.runtime || runtimeFailureInfo(core) });
+          }
+          throw error;
+        }
+        assertAdmission();
+        check(object(subgoalReply?.subgoal) && subgoalReply.subgoal.subgoalId === subgoalId && typeof subgoalReply.subgoal.status === 'string', 'PROJECT_CORE_INVALID_RESULT');
+        check(subgoalReply.subgoal.status === 'active', 'SUBGOAL_NOT_ACTIVE');
+      }
       const content = args.task.endsWith('\n') ? args.task : args.task + '\n';
       const sha256 = createHash('sha256').update(content).digest('hex');
       const projectedHistory = assignmentProjection(p.meta.assignmentHistory);
@@ -802,17 +822,22 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
       const priorHistory = p.meta.assignmentHistory;
       try {
         live(p); assertAdmission();
-        const receipt = await bounded(track(p, contexts.assignWorkerTask({ projectId: p.meta.projectId, workerId, task: args.task }, { assertAdmission })));
+        const receipt = await bounded(track(p, contexts.assignWorkerTask(
+          { projectId: p.meta.projectId, workerId, task: args.task, ...(subgoalId ? { subgoalId } : {}) },
+          { assertAdmission },
+        )));
         check(receipt?.state === 'ready' && receipt.projectId === p.meta.projectId && receipt.workerId === workerId && receipt.sha256 === sha256
-          && receipt.taskFile === `context/projects/${p.meta.projectId}/workers/${workerId}/TASK.md`, 'PROJECT_ASSIGNMENT_UNCONFIRMED');
+          && receipt.taskFile === `context/projects/${p.meta.projectId}/workers/${workerId}/TASK.md`
+          && (!subgoalId || receipt.subgoalId === subgoalId), 'PROJECT_ASSIGNMENT_UNCONFIRMED');
         worker.assignment = { state: 'assigned', sha256, taskFile: receipt.taskFile, ...(explicit ? { dispatch: copy(dispatch) } : {}),
-          ...(displayTitle !== undefined ? { displayTitle } : {}) };
+          ...(displayTitle !== undefined ? { displayTitle } : {}),
+          ...(subgoalId ? { subgoalId } : {}) };
         const history = copy(priorHistory ? projectedHistory : { available: true, coverage: 'since-instrumentation', total: 0, omitted: 0, assignments: [] });
-        history.total++; history.assignments.push({ sha256, at: Date.now(), lastRun: worker.lastRun, ...(multi ? { workerId } : {}), ...(explicit ? { dispatch: copy(dispatch) } : {}) });
+        history.total++; history.assignments.push({ sha256, at: Date.now(), lastRun: worker.lastRun, ...(multi ? { workerId } : {}), ...(explicit ? { dispatch: copy(dispatch) } : {}), ...(subgoalId ? { subgoalId } : {}) });
         if (history.assignments.length > 128) history.assignments.splice(0, history.assignments.length - 128);
         history.omitted = history.total - history.assignments.length; p.meta.assignmentHistory = history;
         await save(p);
-        return { assigned: true, projectId: p.meta.projectId, workerId, sha256, dispatch: explicit ? copy(dispatch) : null,
+        return { assigned: true, projectId: p.meta.projectId, workerId, sha256, dispatch: explicit ? copy(dispatch) : null, subgoalId,
           lastKnownRun: worker.lastRun ? { runId: worker.lastRun, observed: 'project-status-cache', selection: copy(worker.status?.selections?.worker ?? null) } : null };
       } catch (error) {
         if (priorHistory) {
@@ -820,7 +845,7 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
           if (error !== admissionError) p.meta.assignmentHistory.recordingComplete = false;
         } else delete p.meta.assignmentHistory;
         if (error === admissionError) worker.assignment = priorAssignment;
-        else { worker.assignment.state = 'unknown'; worker.assignment.error = code(error); delete worker.assignment.displayTitle; }
+        else { worker.assignment.state = 'unknown'; worker.assignment.error = code(error); delete worker.assignment.displayTitle; delete worker.assignment.subgoalId; }
         await save(p).catch(() => {}); throw error;
       }
     });
@@ -855,6 +880,7 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
       assertAdmission(); coreGate(p); check(worker.assignment.state === 'assigned', 'PROJECT_TASK_UNASSIGNED');
       await prepareWorkerAdmission(p, assertAdmission); assertAdmission(); coreGate(p);
       const displayTitle = workerDisplayTitle(worker.assignment.displayTitle);
+      const subgoalId = typeof worker.assignment.subgoalId === 'string' && SUBGOAL_ID.test(worker.assignment.subgoalId) ? worker.assignment.subgoalId : undefined;
       const previous = await refreshWorker(p, worker); assertAdmission();
       check(!['pending', 'unknown'].includes(worker.start.state) && (!previous || !jobUnsettled(previous)), 'PROJECT_WORKER_UNSETTLED');
       const requested = { ...(worker.assignment.dispatch ?? {}), ...Object.fromEntries(['model', 'thinkingLevel'].filter(key => Object.hasOwn(args, key)).map(key => [key, args[key]])) };
@@ -872,7 +898,7 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
         const job = track(p, Promise.resolve().then(async () => {
           live(p);
           try { assertAdmission(); return await research.startWorkerRun({ projectId: p.meta.projectId, workerId: worker.workerId, ...dispatch, ...(workerPolicy ? { workerPolicy } : {}), ...(args.timeoutSeconds === undefined ? {} : { timeoutSeconds: args.timeoutSeconds }) }, ctx,
-            { assertAdmission, ...(displayTitle !== undefined ? { displayTitle } : {}) }); }
+            { assertAdmission, ...(displayTitle !== undefined ? { displayTitle } : {}), ...(subgoalId !== undefined ? { subgoalId } : {}) }); }
           catch (error) { backendRejection = error; throw error; }
         }).then(async result => {
           contextId(result?.runId); jobStatus(p, worker, result, result.runId);

@@ -62,6 +62,7 @@ function rootTaskReceipt(task, meta) {
   return task;
 }
 const FID = /^[a-f0-9]{16}$/;
+const SUBGOAL_ID = /^sg-[a-z0-9][a-z0-9-]{0,60}$/;
 const SHA = /^[a-f0-9]{64}$/;
 const copy = (x) => JSON.parse(JSON.stringify(x));
 const object = (x) => x !== null && typeof x === 'object' && !Array.isArray(x) && [null, Object.prototype].includes(Object.getPrototypeOf(x));
@@ -247,6 +248,16 @@ async function bounded(promise, ms = CONTROL_MS) {
 function ok(value) { check(value && value.ok !== false && !value.error, 'HOST_OPERATION_FAILED'); return value; }
 const coreBinding = (b) => ({ projectId: b.projectId, runId: b.runId, role: b.role, author: b.author,
   ...(b.role === 'worker' && b.workerId !== undefined ? { workerId: b.workerId } : {}) });
+function stampWorkerGmAddArgs(args, subgoalId) {
+  if (!subgoalId || !object(args)) return args;
+  const links = args.links;
+  if (links !== undefined && links !== null && !object(links)) return args;
+  if (object(links) && Object.hasOwn(links, 'subgoal')) {
+    if (links.subgoal === null) return args;
+    if (typeof links.subgoal === 'string' && links.subgoal.trim()) return args;
+  }
+  return { ...args, links: { ...(object(links) ? links : {}), subgoal: subgoalId } };
+}
 
 function candidatePending(meta) { return Object.hasOwn(meta, 'candidateSettlement') && meta.candidateSettlement !== null; }
 function candidateProjection(meta) {
@@ -818,7 +829,7 @@ export async function createResearchService(sdk, { contexts, profiles, createCor
         if (!ACTIVE.has(r.meta.state) || r.meta.finalizing || r.current !== entry) { entry.active = false; await persist(r); throw failure('RUN_INACTIVE'); }
         const isProjectWorker = r.meta.mode === 'project-worker' && role === 'worker';
         const binding = bindings.register({ runId: r.meta.runId, projectId: r.meta.projectId, role,
-          ...(isProjectWorker ? { workerId: r.meta.workerId } : {}), agentId: selection.agentId,
+          ...(isProjectWorker ? { workerId: r.meta.workerId, ...(typeof r.meta.subgoalId === 'string' && SUBGOAL_ID.test(r.meta.subgoalId) ? { subgoalId: r.meta.subgoalId } : {}) } : {}), agentId: selection.agentId,
           author: isProjectWorker ? r.meta.workerId : selection.agentId, sessionId: actual.sessionId, sessionPath: actual.sessionPath, cwd: workspace.cwd, ...(submissionId ? { submissionId } : {}) });
         entry.binding = binding;
         try { await persist(r); ensure(r); } catch (e) { bindings.close(actual.sessionId); entry.active = false; throw e; }
@@ -1634,7 +1645,10 @@ export async function createResearchService(sdk, { contexts, profiles, createCor
           : entry.role === 'verifier' && typeof entry.submissionId === 'string'
             && /^[a-z0-9][a-z0-9-]{0,63}$/.test(entry.submissionId)
             && entry.cwd === store.absolute(`context/projects/${meta.projectId}/research/${id}/verifiers/${entry.submissionId}`)
-            && (!entry.binding || !Object.hasOwn(entry.binding, 'workerId'))), 'RECOVERY_RECORD_INVALID');
+            && (!entry.binding || (!Object.hasOwn(entry.binding, 'workerId') && !Object.hasOwn(entry.binding, 'subgoalId')))), 'RECOVERY_RECORD_INVALID');
+      }
+      if (Object.hasOwn(meta, 'subgoalId')) {
+        check(meta.mode === 'project-worker' && typeof meta.subgoalId === 'string' && SUBGOAL_ID.test(meta.subgoalId), 'RECOVERY_RECORD_INVALID');
       }
       if (Object.hasOwn(meta, 'executionPolicy')) {
         readResearchExecutionPolicy(meta.executionPolicy);
@@ -1685,11 +1699,14 @@ export async function createResearchService(sdk, { contexts, profiles, createCor
   }
   async function validateWorkerDispatch(input) { return (await workerDispatchSelection(input)).dispatch; }
   async function startWorkerRun(input, context, options = {}) {
-    fields(options, ['assertAdmission', 'displayTitle'], []);
+    fields(options, ['assertAdmission', 'displayTitle', 'subgoalId'], []);
     check(options.assertAdmission === undefined || typeof options.assertAdmission === 'function', 'INVALID_ADMISSION_GUARD');
     const hasDisplayTitle = Object.hasOwn(options, 'displayTitle');
     check(!hasDisplayTitle || typeof options.displayTitle === 'string', 'INVALID_INPUT');
     const displayTitle = hasDisplayTitle ? workerDisplayTitle(options.displayTitle) : undefined;
+    const hasSubgoalId = Object.hasOwn(options, 'subgoalId') && options.subgoalId !== undefined;
+    check(!hasSubgoalId || typeof options.subgoalId === 'string' && SUBGOAL_ID.test(options.subgoalId), 'INVALID_INPUT');
+    const subgoalId = hasSubgoalId ? options.subgoalId : undefined;
     encoded(input); fields(input, ['projectId', 'workerId', 'timeoutSeconds', 'workerPolicy', 'model', 'thinkingLevel'], ['projectId', 'workerId']);
     if (Object.hasOwn(input, 'workerPolicy')) normalizeResearchWorkerPolicy(input.workerPolicy);
     contextId(input.projectId); contextId(input.workerId);
@@ -1700,7 +1717,7 @@ export async function createResearchService(sdk, { contexts, profiles, createCor
       try { selected = await workerDispatchSelection(Object.fromEntries(['model', 'thinkingLevel'].filter(key => Object.hasOwn(input, key)).map(key => [key, input[key]]))); }
       catch (error) { if (error && typeof error === 'object') workerAdmissionRejections.add(error); throw error; }
     }
-    return admit(copy(input), context, true, options.assertAdmission, selected?.selection, displayTitle);
+    return admit(copy(input), context, true, options.assertAdmission, selected?.selection, displayTitle, subgoalId);
   }
   function assertWorkerAdmission(guard) {
     if (!guard) return;
@@ -1738,7 +1755,7 @@ export async function createResearchService(sdk, { contexts, profiles, createCor
       && canonical(meta) === canonical(previous.meta), 'WORKER_RUN_REF_INVALID');
     check(cleanWorkerTerminal(meta) && !workerBusy(previous), 'WORKER_BUSY');
   }
-  async function admit(input, context, projectWorker = false, assertAdmission, workerSelection, displayTitle) {
+  async function admit(input, context, projectWorker = false, assertAdmission, workerSelection, displayTitle, subgoalId) {
     const configured = projectWorker && Object.hasOwn(input, 'workerPolicy');
     const timeout = configured && !Object.hasOwn(input, 'timeoutSeconds') ? null : configured ? input.timeoutSeconds : input.timeoutSeconds ?? 900;
     const maxTimeout = projectWorker ? MAX_TIMER_SECONDS : 900;
@@ -1759,7 +1776,7 @@ export async function createResearchService(sdk, { contexts, profiles, createCor
         && r.meta.workerId === input.workerId && workerBusy(r)), 'WORKER_BUSY');
     } else check(!active && ![...runs.values()].some(coordinatorBusy), 'RUN_BUSY');
     const runId = `run-${randomUUID()}`;
-    const r = runtime({ schemaVersion: 1, runId, ...(projectWorker ? { mode: 'project-worker', workerId: input.workerId, workerFeedbackMode: 'same-session' } : {}), projectId: projectWorker ? input.projectId : null, taskId: null, owner: null, state: 'queued', phase: 'queued', round: 0, createdAt: Date.now(), deadlineAt: timeout === null ? null : Date.now() + timeout * 1000,
+    const r = runtime({ schemaVersion: 1, runId, ...(projectWorker ? { mode: 'project-worker', workerId: input.workerId, workerFeedbackMode: 'same-session', ...(subgoalId ? { subgoalId } : {}) } : {}), projectId: projectWorker ? input.projectId : null, taskId: null, owner: null, state: 'queued', phase: 'queued', round: 0, createdAt: Date.now(), deadlineAt: timeout === null ? null : Date.now() + timeout * 1000,
       ...(configured ? { executionPolicy, roundDeadlineAt: null, consecutiveFailures: 0, lastRoundOutcome: null, stopRequested: false } : {}),
       finalizing: false, cleanupPending: false, indeterminate: false, abortOutcome: 'not-requested', cleanupErrors: [], error: null, taskCreatePending: false, schedulePending: false,
       ...(workerSelection ? { selections: { worker: copy(workerSelection) } } : {}),
@@ -2941,7 +2958,28 @@ export async function createResearchService(sdk, { contexts, profiles, createCor
         }
       }
       if (WORKER_OBSERVATIONS.has(name)) return observe(name, args);
-      const value = await coreCall(r, binding, name, args);
+      let callArgs = args;
+      if (name === 'gm_add' && binding.role === 'worker') {
+        let currentSubgoalId = null;
+        if (Object.hasOwn(binding, 'workerId')) {
+          try {
+            const receipt = await store.readJson(`context/projects/${binding.projectId}/workers/${binding.workerId}/project-workspace.json`);
+            if (object(receipt) && receipt.schemaVersion === 1 && receipt.scope === 'logical-worker'
+              && receipt.projectId === binding.projectId && receipt.workerId === binding.workerId) {
+              currentSubgoalId = typeof receipt.subgoalId === 'string' && SUBGOAL_ID.test(receipt.subgoalId) ? receipt.subgoalId : null;
+            } else if (typeof binding.subgoalId === 'string' && SUBGOAL_ID.test(binding.subgoalId)) {
+              currentSubgoalId = binding.subgoalId;
+            }
+          } catch {
+            if (typeof binding.subgoalId === 'string' && SUBGOAL_ID.test(binding.subgoalId)) currentSubgoalId = binding.subgoalId;
+          }
+        } else if (typeof binding.subgoalId === 'string' && SUBGOAL_ID.test(binding.subgoalId)) {
+          currentSubgoalId = binding.subgoalId;
+        }
+        invocationLive();
+        callArgs = stampWorkerGmAddArgs(args, currentSubgoalId);
+      }
+      const value = await coreCall(r, binding, name, callArgs);
       if (name === 'fact_revoke') {
         check(Array.isArray(value.revoked), 'REVOCATION_INVALID'); r.meta.verifiedFactIds = r.meta.verifiedFactIds.filter((id) => !value.revoked.includes(id)); await persist(r);
       }

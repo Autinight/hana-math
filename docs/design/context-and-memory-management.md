@@ -1,6 +1,6 @@
 # 上下文管理与图式记忆读取（工程方案与设计备忘）
 
-> 状态：Phase 1 已实施并通过 Python Core 与 Node 回归测试；Phase 2 / Phase 3 待实施
+> 状态：Phase 1 已实施并通过 Python Core 与 Node 回归测试；Phase 2 / Phase 3 待实施（逐项进度见[实施清单](../implementation-checklist.md)）
 
 ## 1. 现状与痛点速记
 
@@ -91,3 +91,4 @@
   - 实现 `fact_graph_map` 与 `graph_neighbors`，完成“虚线目标点亮/放弃即自动折叠”的完整闭环。
 - **Phase 3（衔接子项目机制）**：
   - 详见[`subgoal` 下钻子项目设计](./subgoal-drilldown-subprojects.md)：重量级 `subgoal` 可由母 Main 自主下钻启动独立子项目，子项目通过机械校验封装合并主 Fact 回来后，父项目对应的 `subgoal` 机械流转为 `solved(factIds)` 并自动折叠。
+
