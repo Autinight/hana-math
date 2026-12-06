@@ -139,10 +139,10 @@ async function loadOverview(binding) {
     const d = await api(binding, '/api/overview');
     if (current !== binding) return;
     connError(false);
-    renderOverview(d, d.project || '');
+    renderOverview(d, d.project || '', binding);
   } catch { if (current === binding) connError(true); }
 }
-function renderOverview(d, project) {
+function renderOverview(d, project, binding) {
     $('#project-badge').textContent = project;
     $('#refresh-note').textContent = 'updated ' + new Date(d.updated_at * 1000).toLocaleTimeString();
     const cards = [
@@ -150,6 +150,12 @@ function renderOverview(d, project) {
       ['Global-memory entries', Object.values(d.channel_counts).reduce((a, b) => a + b, 0), `${Object.keys(d.channel_counts).length} channels`],
       ['Verifier verdicts', (d.verdicts.correct || 0) + (d.verdicts.wrong || 0), `${d.verdicts.correct || 0} correct · ${d.verdicts.wrong || 0} wrong`],
     ];
+    if (d.subgoal_counts && typeof d.subgoal_counts === 'object') {
+      const sc = d.subgoal_counts;
+      const parts = [`${sc.active || 0} active`, `${sc.solved || 0} solved`, `${sc.abandoned || 0} abandoned`];
+      if (sc.delegated) parts.push(`${sc.delegated} delegated`);
+      cards.push(['Subgoals', sc.total || 0, parts.join(' · ')]);
+    }
     const c = $('#ov-cards'); c.replaceChildren();
     for (const [k, v, sub] of cards) {
       const card = el('div', 'card');
@@ -157,6 +163,40 @@ function renderOverview(d, project) {
       card.appendChild(el('div', 'v', String(v)));
       card.appendChild(el('div', 'sub', sub));
       c.appendChild(card);
+    }
+    const wp = $('#ov-workers-panel'), wl = $('#ov-workers');
+    if (wp && wl) {
+      if (Array.isArray(d.workers) && d.workers.length > 0) {
+        wp.hidden = false;
+        wl.replaceChildren();
+        const wmap = { active: 'var(--green)', idle: 'var(--text-muted)', unknown: 'var(--orange)' };
+        for (const w of d.workers) {
+          const chip = el('div', 'chip worker-chip');
+          const dot = el('span', 'dot');
+          dot.style.background = wmap[w.state] || 'var(--text-muted)';
+          chip.appendChild(dot);
+          chip.appendChild(el('span', null, textOf(w.workerId)));
+          if (typeof w.subgoalId === 'string' && w.subgoalId) {
+            const btn = el('button', 'tag subgoal', w.subgoalId);
+            btn.type = 'button';
+            btn.onclick = () => {
+              if (!binding || current !== binding) return;
+              if (binding.workspace && binding.scope) switchTab('graph', { scope: binding.scope, subgoalId: w.subgoalId });
+              else {
+                binding.pendingSubgoalJump = w.subgoalId;
+                switchTab('graph');
+              }
+            };
+            chip.appendChild(btn);
+          } else {
+            chip.appendChild(el('span', 'muted', 'unassigned'));
+          }
+          wl.appendChild(chip);
+        }
+      } else {
+        wp.hidden = true;
+        wl.replaceChildren();
+      }
     }
     bars($('#ov-channels'), d.channel_counts);
     bars($('#ov-authors'), d.facts_by_author);
@@ -185,29 +225,54 @@ function graphPalette() {
     pixel.fillRect(0, 0, 1, 1);
     return [...pixel.getImageData(0, 0, 1, 1).data].slice(0, 3);
   };
+  const cssRgb = key => `rgb(${rgb(key).join(',')})`;
+  const mix = (key, alpha) => `rgba(${rgb(key).join(',')},${alpha})`;
   return {
     shallow: rgb('--dash-depth-shallow'), deep: rgb('--dash-depth-deep'),
-    edge: `rgb(${rgb('--border-strong').join(',')})`,
-    tooltip: { backgroundColor: `rgb(${rgb('--bg-primary').join(',')})`, borderColor: `rgb(${rgb('--border').join(',')})`,
-      textStyle: { color: `rgb(${rgb('--text-primary').join(',')})` } },
+    edge: cssRgb('--border-strong'),
+    label: cssRgb('--text-secondary'),
+    subgoal: {
+      active: { color: mix('--orange', 0.16), borderColor: cssRgb('--orange'), borderWidth: 2, borderType: 'dashed' },
+      solved: { color: mix('--green', 0.16), borderColor: cssRgb('--green'), borderWidth: 2, borderType: 'solid' },
+      abandoned: { color: mix('--text-muted', 0.14), borderColor: cssRgb('--text-muted'), borderWidth: 1.5, borderType: 'dashed' },
+      delegated: { color: mix('--accent', 0.16), borderColor: cssRgb('--accent-strong'), borderWidth: 2, borderType: 'dashed' },
+    },
+    subgoalEdge: cssRgb('--orange'),
+    solvedEdge: cssRgb('--green'),
+    tooltip: { backgroundColor: cssRgb('--bg-primary'), borderColor: cssRgb('--border'),
+      textStyle: { color: cssRgb('--text-primary') } },
   };
 }
 function depthColor(depth, maxDepth, { shallow, deep }) {
   const t = maxDepth > 0 ? Math.min(1, depth / maxDepth) : 0;
   return `rgb(${shallow.map((x, i) => Math.round(x + t * (deep[i] - x))).join(',')})`;
 }
+function subgoalItemStyle(status, palette) {
+  return palette.subgoal[status] || palette.subgoal.active;
+}
 export function repaintDashboardTheme() {
   const graphChart = current?.chart;
   if (!graphChart) return;
   const palette = graphPalette(), nodes = graphChart.getOption().series[0].data;
-  const maxDepth = Math.max(1, ...nodes.map(n => n.depth));
+  const factNodes = nodes.filter(n => n.nodeKind !== 'subgoal');
+  const maxDepth = Math.max(1, ...factNodes.map(n => n.depth || 0));
   graphChart.setOption({ tooltip: palette.tooltip, series: [{ lineStyle: { color: palette.edge },
-    data: nodes.map(n => ({ ...n, itemStyle: { color: depthColor(n.depth, maxDepth, palette) } })) }] });
+    data: nodes.map(n => n.nodeKind === 'subgoal'
+      ? { ...n, itemStyle: subgoalItemStyle(n.status, palette), label: { ...(n.label || {}), color: palette.label } }
+      : { ...n, itemStyle: { color: depthColor(n.depth, maxDepth, palette) } }) }] });
 }
 export function factTooltip(data, statement) {
   const tip = el('div');
   tip.append(el('b', null, textOf(data.id).slice(0, 10)), ` · by ${textOf(data.author)}`, el('br'),
     `dependency depth: ${textOf(data.depth)} layer(s)`, el('br'), `${textOf(statement).slice(0, 100)}…`);
+  return tip;
+}
+export function subgoalTooltip(data, sg) {
+  const tip = el('div');
+  const status = sg?.status || data?.status || 'active';
+  tip.append(el('b', null, textOf(data?.id)), ` · [${status}]`, el('br'), textOf(sg?.title || '').slice(0, 120));
+  const detail = status === 'abandoned' ? sg?.abandonedReason : sg?.description;
+  if (detail) tip.append(el('br'), textOf(detail).slice(0, 120));
   return tip;
 }
 async function loadGraph(binding) {
@@ -216,6 +281,11 @@ async function loadGraph(binding) {
     if (current !== binding) return;
     connError(false);
     renderGraph(binding, d);
+    if (binding.pendingSubgoalJump) {
+      const jumpId = binding.pendingSubgoalJump;
+      binding.pendingSubgoalJump = null;
+      if (binding.subgoals?.has(jumpId)) showSubgoal(binding, jumpId);
+    }
   } catch { if (current === binding) connError(true); }
 }
 const LARGE_GRAPH_THRESHOLD = 500;
@@ -228,8 +298,63 @@ function mergeGraphFacts(prevFacts, nodes) {
     return [n.id, n];
   }));
 }
+function renderGraphSubgoalControls(binding, allSubgoals) {
+  const host = $('#graph-subgoal-controls');
+  if (!host) return;
+  if (!allSubgoals.length) {
+    host.hidden = true;
+    host.replaceChildren();
+    return;
+  }
+  host.hidden = false;
+  host.replaceChildren();
+  const solvedCount = allSubgoals.filter(s => s.status === 'solved').length;
+  const abandonedCount = allSubgoals.filter(s => s.status === 'abandoned').length;
+  const swatchWrap = el('span', 'legend');
+  swatchWrap.appendChild(el('span', 'sg-swatch'));
+  swatchWrap.appendChild(document.createTextNode('active subgoal'));
+  host.appendChild(swatchWrap);
+  const addToggle = (label, checked, onChange) => {
+    const wrap = el('label', 'graph-toggle');
+    const box = el('input');
+    box.type = 'checkbox';
+    box.checked = Boolean(checked);
+    box.onchange = () => onChange(box.checked);
+    wrap.appendChild(box);
+    wrap.appendChild(document.createTextNode(label));
+    host.appendChild(wrap);
+  };
+  addToggle(`solved (${solvedCount})`, binding.showSolvedSubgoals, checked => {
+    if (current !== binding) return;
+    binding.showSolvedSubgoals = checked;
+    if (binding.graphData) renderGraph(binding, binding.graphData);
+  });
+  addToggle(`abandoned (${abandonedCount})`, binding.showAbandonedSubgoals, checked => {
+    if (current !== binding) return;
+    binding.showAbandonedSubgoals = checked;
+    if (binding.graphData) renderGraph(binding, binding.graphData);
+  });
+}
+function attachWorkspaceGraphClick(binding) {
+  if (!binding.workspace || !binding.chart) return;
+  const click = binding.graphClick = p => {
+    if (binding.graphClick !== click || !canPickWorkspaceFact(binding) || p.dataType !== 'node') return;
+    if (p.data?.nodeKind === 'subgoal') showSubgoal(binding, p.data.id);
+    else showFact(binding, p.data.id);
+  };
+  binding.chart.off('click');
+  binding.chart.on('click', click);
+}
 function renderGraph(binding, d) {
+    binding.graphData = d;
     binding.facts = mergeGraphFacts(binding.facts, d.nodes);
+    const allSubgoals = Array.isArray(d.subgoals) ? d.subgoals : [];
+    const allSubgoalEdges = Array.isArray(d.subgoal_edges) ? d.subgoal_edges : [];
+    binding.subgoals = new Map(allSubgoals.map(s => [s.id, s]));
+    renderGraphSubgoalControls(binding, allSubgoals);
+    const visibleSubgoals = allSubgoals.filter(s => s.status === 'active' || s.status === 'delegated'
+      || (s.status === 'solved' && binding.showSolvedSubgoals)
+      || (s.status === 'abandoned' && binding.showAbandonedSubgoals));
     const maxD = d.max_depth || 1, palette = graphPalette();
     const large = d.nodes.length > LARGE_GRAPH_THRESHOLD;
     // Seed deterministic initial positions for large graphs so ECharts force
@@ -241,7 +366,13 @@ function renderGraph(binding, d) {
         const dp = n.depth || 0;
         layerCounts.set(dp, (layerCounts.get(dp) || 0) + 1);
       }
+      for (const sg of visibleSubgoals) {
+        const dp = sg.depth || 0;
+        layerCounts.set(dp, (layerCounts.get(dp) || 0) + 1);
+      }
     }
+    const factIds = new Set(d.nodes.map(n => n.id));
+    const visibleSubgoalIds = new Set(visibleSubgoals.map(s => s.id));
     const nodes = d.nodes.map((n) => {
       const dp = n.depth || 0;
       let coords = {};
@@ -254,22 +385,60 @@ function renderGraph(binding, d) {
         coords = { x: Math.cos(angle) * radius, y: Math.sin(angle) * radius };
       }
       return {
-        id: n.id, name: n.id.slice(0, 7),
+        id: n.id, name: n.id.slice(0, 7), nodeKind: 'fact',
         symbolSize: 6 + Math.min(16, dp * 2.5),        // bigger = deeper, but capped small so circles don't overlap when zoomed out
         itemStyle: { color: depthColor(dp, maxD, palette) },
         depth: dp, author: n.author,                   // no per-node label (would clutter)
         ...coords,
       };
     });
+    for (const sg of visibleSubgoals) {
+      const dp = sg.depth || 0;
+      let coords = {};
+      if (large) {
+        const idx = layerCursor.get(dp) || 0;
+        layerCursor.set(dp, idx + 1);
+        const count = layerCounts.get(dp) || 1;
+        const radius = 140 + dp * 90;
+        const angle = (2 * Math.PI * idx) / Math.max(1, count) + dp * 0.37;
+        coords = { x: Math.cos(angle) * radius, y: Math.sin(angle) * radius };
+      }
+      nodes.push({
+        id: sg.id, name: sg.id, nodeKind: 'subgoal', status: sg.status,
+        symbol: 'roundRect', symbolSize: [28, 16],
+        itemStyle: subgoalItemStyle(sg.status, palette),
+        label: { show: true, position: 'top', fontSize: 10, color: palette.label, formatter: () => sg.id },
+        depth: dp,
+        ...coords,
+      });
+    }
     const links = d.edges.map((e) => ({ source: e.source, target: e.target }));
+    for (const e of allSubgoalEdges) {
+      const srcVisible = factIds.has(e.source) || visibleSubgoalIds.has(e.source);
+      const dstVisible = factIds.has(e.target) || visibleSubgoalIds.has(e.target);
+      if (!srcVisible || !dstVisible) continue;
+      links.push({
+        source: e.source, target: e.target,
+        lineStyle: {
+          type: 'dashed',
+          width: 1.5,
+          opacity: 0.8,
+          color: e.kind === 'subgoal_solved_by' ? palette.solvedEdge : palette.subgoalEdge,
+        },
+      });
+    }
     const graphChart = binding.chart ??= echarts.init($('#graph'));
+    const rearmWorkspace = Boolean(binding.workspace && binding.graphClick);
     if (binding.workspace) binding.graphClick = null;
     graphChart.setOption({
       tooltip: {
         ...palette.tooltip, renderMode: 'html',
         // ECharts accepts an HTMLElement here. Research text is never HTML.
-        formatter: (p) => current === binding && p.dataType === 'node'
-          ? factTooltip(p.data, binding.facts.get(p.data.id)?.statement) : '',
+        formatter: (p) => {
+          if (current !== binding || p.dataType !== 'node') return '';
+          if (p.data?.nodeKind === 'subgoal') return subgoalTooltip(p.data, binding.subgoals?.get(p.data.id));
+          return factTooltip(p.data, binding.facts.get(p.data.id)?.statement);
+        },
       },
       series: [{
         type: 'graph', layout: 'force', roam: true, draggable: true,
@@ -284,9 +453,18 @@ function renderGraph(binding, d) {
     });
     if (!binding.workspace) {
       graphChart.off('click');
-      graphChart.on('click', (p) => { if (p.dataType === 'node') showFact(binding, p.data.id); });
+      graphChart.on('click', (p) => {
+        if (p.dataType !== 'node') return;
+        if (p.data?.nodeKind === 'subgoal') showSubgoal(binding, p.data.id);
+        else showFact(binding, p.data.id);
+      });
+    } else if (rearmWorkspace) {
+      attachWorkspaceGraphClick(binding);
     }
-    $('#graph-stat').textContent = `${d.nodes.length} facts · ${d.edges.length} edges · max depth ${d.max_depth}`;
+    const activeCount = allSubgoals.filter(s => s.status === 'active').length;
+    $('#graph-stat').textContent = allSubgoals.length
+      ? `${d.nodes.length} facts · ${d.edges.length} edges · max depth ${d.max_depth} · ${activeCount} active / ${allSubgoals.length} subgoals`
+      : `${d.nodes.length} facts · ${d.edges.length} edges · max depth ${d.max_depth}`;
     graphChart.resize();
 }
 function canPickWorkspaceFact(binding) {
@@ -316,10 +494,79 @@ function renderFactDetail(binding, f, { loading = false, error = false } = {}) {
     });
     d.appendChild(wrap);
   }
+  if (binding.subgoals?.size) {
+    const related = [...binding.subgoals.values()].filter(s => s.dependsOnFactIds.includes(f.id) || s.solvedFactIds.includes(f.id));
+    if (related.length) {
+      d.appendChild(el('div', 'sec-h', `Related subgoals (${related.length})`));
+      const wrap = el('div');
+      for (const sg of related) {
+        const a = el('span', 'pred-link', `${sg.id} [${sg.status}]`);
+        a.onclick = () => {
+          if (!binding.workspace || (canPickWorkspaceFact(binding) && d.contains(a))) showSubgoal(binding, sg.id);
+        };
+        wrap.appendChild(a);
+      }
+      d.appendChild(wrap);
+    }
+  }
+}
+function renderSubgoalDetail(binding, sg) {
+  const d = $('#fact-detail'); d.replaceChildren();
+  const head = el('div', 'detail-head');
+  head.appendChild(el('div', 'fid', sg.id));
+  head.appendChild(el('span', `tag status-${sg.status}`, sg.status));
+  if (sg.reopenCount > 0) head.appendChild(el('span', 'tag', `reopened ${sg.reopenCount}x`));
+  d.appendChild(head);
+  const addSec = (h, txt) => { if (!txt) return; d.appendChild(el('div', 'sec-h', h)); const m = el('div', 'math'); renderMarkdownMath(m, txt); d.appendChild(m); };
+  addSec('Title', sg.title);
+  addSec('Description', sg.description);
+  if (sg.abandonedReason) addSec('Abandoned reason', sg.abandonedReason);
+  if (sg.delegatedProjectId) {
+    d.appendChild(el('div', 'sec-h', 'Delegated subproject'));
+    d.appendChild(el('div', 'fid', sg.delegatedProjectId));
+  }
+  if (sg.dependsOnFactIds?.length) {
+    d.appendChild(el('div', 'sec-h', `Depends on facts (${sg.dependsOnFactIds.length})`));
+    const wrap = el('div');
+    for (const fid of sg.dependsOnFactIds) {
+      const a = el('span', 'pred-link', fid.slice(0, 10));
+      a.onclick = () => { if (!binding.workspace || (canPickWorkspaceFact(binding) && d.contains(a))) showFact(binding, fid); };
+      wrap.appendChild(a);
+    }
+    d.appendChild(wrap);
+  }
+  if (sg.dependsOnSubgoalIds?.length) {
+    d.appendChild(el('div', 'sec-h', `Depends on subgoals (${sg.dependsOnSubgoalIds.length})`));
+    const wrap = el('div');
+    for (const sid of sg.dependsOnSubgoalIds) {
+      const a = el('span', 'pred-link', sid);
+      a.onclick = () => { if (!binding.workspace || (canPickWorkspaceFact(binding) && d.contains(a))) showSubgoal(binding, sid); };
+      wrap.appendChild(a);
+    }
+    d.appendChild(wrap);
+  }
+  if (sg.solvedFactIds?.length) {
+    d.appendChild(el('div', 'sec-h', `Solved by facts (${sg.solvedFactIds.length})`));
+    const wrap = el('div');
+    for (const fid of sg.solvedFactIds) {
+      const a = el('span', 'pred-link', fid.slice(0, 10));
+      a.onclick = () => { if (!binding.workspace || (canPickWorkspaceFact(binding) && d.contains(a))) showFact(binding, fid); };
+      wrap.appendChild(a);
+    }
+    d.appendChild(wrap);
+  }
+}
+function showSubgoal(binding, id) {
+  if (current !== binding) return;
+  const sg = binding.subgoals?.get(id); if (!sg) return;
+  binding.selectedFact = null;
+  binding.selectedSubgoal = id;
+  renderSubgoalDetail(binding, sg);
 }
 function showFact(binding, id) {
   if (current !== binding) return;
   const f = binding.facts?.get(id); if (!f) return;
+  binding.selectedSubgoal = null;
   binding.selectedFact = id;
   if (f.detailLoaded !== false) { renderFactDetail(binding, f); return; }
   const load = binding.fetchFact ?? (binding.request ? fid => api(binding, `/api/fact/${fid}`) : null);
@@ -360,6 +607,63 @@ async function loadMemory(binding) {
     if (d.channels.length) void loadChannel(binding, d.channels[0].kind);
   } catch { if (current === binding) { connError(true); binding.memInit = false; } }
 }
+function entrySubgoal(e) {
+  return typeof e?.links?.subgoal === 'string' && e.links.subgoal.trim() ? e.links.subgoal.trim() : null;
+}
+function renderMemoryFilters(binding, rawEntries, onSelect) {
+  const host = $('#mem-filters');
+  if (!host) return;
+  const counts = new Map();
+  for (const e of rawEntries) {
+    const sg = entrySubgoal(e);
+    if (sg) counts.set(sg, (counts.get(sg) || 0) + 1);
+  }
+  if (!counts.size) {
+    binding.subgoalFilter = null;
+    host.hidden = true;
+    host.replaceChildren();
+    return;
+  }
+  if (binding.subgoalFilter && !counts.has(binding.subgoalFilter)) binding.subgoalFilter = null;
+  host.hidden = false;
+  host.replaceChildren();
+  const makePill = (label, value) => {
+    const btn = el('button', 'filter-pill' + (binding.subgoalFilter === value ? ' active' : ''), label);
+    btn.type = 'button';
+    btn.onclick = () => {
+      if (current !== binding) return;
+      binding.subgoalFilter = binding.subgoalFilter === value ? null : value;
+      onSelect();
+    };
+    return btn;
+  };
+  const allBtn = el('button', 'filter-pill' + (binding.subgoalFilter === null ? ' active' : ''), `All (${rawEntries.length})`);
+  allBtn.type = 'button';
+  allBtn.onclick = () => {
+    if (current !== binding || binding.subgoalFilter === null) return;
+    binding.subgoalFilter = null;
+    onSelect();
+  };
+  host.appendChild(allBtn);
+  for (const sg of [...counts.keys()].sort()) {
+    host.appendChild(makePill(`${sg} (${counts.get(sg)})`, sg));
+  }
+}
+function renderChannelEntriesList(binding, entries, longform, rerender) {
+  const list = $('#mem-list');
+  const filtered = binding.subgoalFilter ? entries.filter(e => entrySubgoal(e) === binding.subgoalFilter) : entries;
+  list.replaceChildren();
+  if (!filtered.length) {
+    list.appendChild(el('div', 'empty', binding.subgoalFilter ? `no entries for ${binding.subgoalFilter}` : 'no entries in this channel'));
+    return;
+  }
+  const toggleSubgoal = sg => {
+    if (current !== binding) return;
+    binding.subgoalFilter = binding.subgoalFilter === sg ? null : sg;
+    rerender();
+  };
+  for (const e of filtered) list.appendChild(renderEntry(e, longform, false, undefined, toggleSubgoal));
+}
 async function loadChannel(binding, kind) {
   const selection = binding.selection = {};
   const selected = () => current === binding && binding.selection === selection;
@@ -368,12 +672,15 @@ async function loadChannel(binding, kind) {
   try {
     const d = await api(binding, '/api/channel/' + encodeURIComponent(kind));
     if (!selected()) return;
-    list.replaceChildren();
-    if (!d.entries.length) { list.append(el('div', 'empty', 'no entries in this channel')); return; }
-    for (const e of d.entries) list.appendChild(renderEntry(e, longform));
+    binding.subgoalFilter = null;
+    const rerender = () => {
+      renderMemoryFilters(binding, d.entries, rerender);
+      renderChannelEntriesList(binding, d.entries, longform, rerender);
+    };
+    rerender();
   } catch { if (selected()) list.replaceChildren(el('div', 'empty', 'failed to load')); }
 }
-function renderEntry(e, longform, expanded = false, openProof) {
+function renderEntry(e, longform, expanded = false, openProof, onSubgoalClick) {
       const card = el('div', 'entry' + (longform ? ' longform' : ''));
       const head = el('div', 'entry-head');
       head.appendChild(el('span', 'entry-author', e.author || '?'));
@@ -387,8 +694,22 @@ function renderEntry(e, longform, expanded = false, openProof) {
         }
         head.appendChild(tag);
       }
+      const sg = entrySubgoal(e);
+      if (sg) {
+        const sgTag = el(onSubgoalClick ? 'button' : 'span', 'tag subgoal', sg);
+        if (onSubgoalClick) {
+          sgTag.type = 'button';
+          sgTag.setAttribute('aria-label', `按子目标筛选 ${sg}`);
+          sgTag.onclick = () => onSubgoalClick(sg);
+        }
+        head.appendChild(sgTag);
+      }
       if (e.cost_usd != null) head.appendChild(el('span', 'tag cost', '$' + e.cost_usd));
-      if (e.status) head.appendChild(el('span', 'tag', e.status));
+      if (e.status) {
+        const cls = e.status === 'verified' ? 'tag verified'
+          : (e.status === 'revoked' || e.status === 'abandoned') ? 'tag wrong' : 'tag';
+        head.appendChild(el('span', cls, e.status));
+      }
       head.appendChild(el('span', 'entry-ts', (e.timestamp_utc || '').slice(0, 19).replace('T', ' ')));
       card.appendChild(head);
       const claim = el('div', 'entry-claim'); renderMarkdownMath(claim, e.claim); card.appendChild(claim);
@@ -412,8 +733,13 @@ function unmountDashboard(binding) {
   binding.chart?.dispose();
   binding.chart = undefined;
   binding.facts?.clear();
-  for (const selector of ['#project-badge', '#refresh-note', '#ov-cards', '#ov-channels', '#ov-authors',
-    '#ov-verdicts', '#graph', '#graph-stat', '#mem-subtabs', '#mem-list']) $(selector).replaceChildren();
+  binding.subgoals?.clear();
+  for (const selector of ['#project-badge', '#refresh-note', '#ov-cards', '#ov-workers', '#ov-channels', '#ov-authors',
+    '#ov-verdicts', '#graph', '#graph-subgoal-controls', '#graph-stat', '#mem-subtabs', '#mem-filters', '#mem-list']) $(selector)?.replaceChildren();
+  for (const hiddenSel of ['#ov-workers-panel', '#graph-subgoal-controls', '#mem-filters']) {
+    const node = $(hiddenSel);
+    if (node) node.hidden = true;
+  }
   clearFactDetail();
   if (binding.workspace) delete document.body.dataset.hasSnapshot;
   connError(true);
@@ -425,9 +751,16 @@ const workspaceTabs = new Set(['overview', 'graph', 'memory']);
 const canonicalFactId = value => typeof value === 'string' && value.length === 16 && /^[0-9a-f]{16}$/.test(value);
 const sameWorkspaceScope = (a, b) => !!a && a.state === b.state && a.projectId === b.projectId && a.generation === b.generation
   && (a.state !== 'saved' || a.asOf === b.asOf);
-const graphLayout = d => JSON.stringify([d.max_depth, d.nodes.map(n => [n.id, n.depth, n.author]), d.edges.map(e => [e.source, e.target])]);
+const graphLayout = d => JSON.stringify([
+  d.max_depth,
+  d.nodes.map(n => [n.id, n.depth, n.author]),
+  d.edges.map(e => [e.source, e.target]),
+  Array.isArray(d.subgoals) ? d.subgoals.map(s => [s.id, s.status, s.depth]) : [],
+  Array.isArray(d.subgoal_edges) ? d.subgoal_edges.map(e => [e.source, e.target, e.kind]) : [],
+]);
 const factDetail = f => JSON.stringify([f.author, f.problem_id, f.statement, f.proof, f.intuition, f.predecessors]);
-const entryContent = e => JSON.stringify([e.author, e.verdict, e.fact_id, e.cost_usd, e.status, e.timestamp_utc, e.claim, e.evidence]);
+const subgoalDetailKey = s => JSON.stringify([s.id, s.status, s.title, s.description, s.abandonedReason, s.delegatedProjectId, s.reopenCount, s.dependsOnFactIds, s.dependsOnSubgoalIds, s.solvedFactIds]);
+const entryContent = e => JSON.stringify([e.author, e.verdict, e.fact_id, e.cost_usd, e.status, entrySubgoal(e), e.timestamp_utc, e.claim, e.evidence]);
 
 function arrange(container, nodes) {
   const keep = new Set(nodes);
@@ -440,15 +773,31 @@ function arrange(container, nodes) {
 
 function workspaceGraph(binding, data) {
   const selected = binding.selectedFact;
+  const selectedSg = binding.selectedSubgoal;
   const old = selected && binding.facts?.get(selected);
+  const oldSg = selectedSg && binding.subgoals?.get(selectedSg);
   const layout = graphLayout(data);
   if (layout !== binding.layout) {
     renderGraph(binding, data);
     binding.layout = layout;
-  } else binding.facts = mergeGraphFacts(binding.facts, data.nodes);
+  } else {
+    binding.graphData = data;
+    binding.facts = mergeGraphFacts(binding.facts, data.nodes);
+    binding.subgoals = new Map((Array.isArray(data.subgoals) ? data.subgoals : []).map(s => [s.id, s]));
+  }
   // The existing stylesheet uses this flag to reveal populated graph detail.
   // In this opt-in adapter it says nothing about the origin of the data.
   document.body.dataset.hasSnapshot = '';
+  if (selectedSg) {
+    const updatedSg = binding.subgoals?.get(selectedSg);
+    if (!updatedSg) { binding.selectedSubgoal = null; clearFactDetail(); }
+    else if (!oldSg || subgoalDetailKey(oldSg) !== subgoalDetailKey(updatedSg)) {
+      const detail = $('#fact-detail'), scroll = detail.scrollTop;
+      showSubgoal(binding, selectedSg);
+      detail.scrollTop = scroll;
+    }
+    return;
+  }
   if (!selected) return;
   const updated = binding.facts.get(selected);
   if (!updated) { binding.selectedFact = null; clearFactDetail(); }
@@ -457,6 +806,14 @@ function workspaceGraph(binding, data) {
     showFact(binding, selected);
     detail.scrollTop = scroll;
   }
+}
+
+function applyWorkspaceMemoryFilter(binding, list, channel) {
+  const visible = binding.subgoalFilter
+    ? binding.entries.filter(row => row.subgoal === binding.subgoalFilter)
+    : binding.entries;
+  arrange(list, visible.length ? visible.map(row => row.node)
+    : channel ? [el('div', 'empty', binding.subgoalFilter ? `no entries for ${binding.subgoalFilter}` : 'no entries in this channel')] : []);
 }
 
 function workspaceMemory(binding, data, channel, entries, changes) {
@@ -482,14 +839,26 @@ function workspaceMemory(binding, data, channel, entries, changes) {
   if (!changes.entries) return;
   const longform = LONGFORM.has(channel);
   const previous = channel === binding.channel ? binding.entries.slice() : [];
+  if (channel !== binding.channel) binding.subgoalFilter = null;
   binding.channel = channel;
+  const rawEntries = entries ?? [];
+  const onFilterChange = () => {
+    renderMemoryFilters(binding, rawEntries, onFilterChange);
+    applyWorkspaceMemoryFilter(binding, list, channel);
+  };
+  renderMemoryFilters(binding, rawEntries, onFilterChange);
   const byId = new Map();
   for (const item of previous) {
     const seen = byId.get(item.id) ?? [];
     seen.push(item); byId.set(item.id, seen);
   }
-  binding.entries = (entries ?? []).map(entry => {
-    const content = entryContent(entry), id = entry.id ?? content;
+  const onSubgoalClick = sg => {
+    if (current !== binding || binding.tab !== 'memory') return;
+    binding.subgoalFilter = binding.subgoalFilter === sg ? null : sg;
+    onFilterChange();
+  };
+  binding.entries = rawEntries.map(entry => {
+    const content = entryContent(entry), id = entry.id ?? content, sg = entrySubgoal(entry);
     const old = byId.get(id)?.shift();
     if (old?.content === content) return old;
     const expanded = Boolean(old?.node.querySelector('.entry-evidence.open'));
@@ -498,12 +867,13 @@ function workspaceMemory(binding, data, channel, entries, changes) {
       if (current !== binding || document.hidden || binding.tab !== 'memory' || binding.channel !== 'verification'
           || card.parentNode !== list || !binding.scope) return;
       binding.selectedFact = null;
+      binding.selectedSubgoal = null;
       clearFactDetail();
       switchTab('graph', { scope: binding.scope, factId });
     } : undefined;
-    return { id, content, node: renderEntry(entry, longform, expanded, openProof) };
+    return { id, content, subgoal: sg, node: renderEntry(entry, longform, expanded, openProof, onSubgoalClick) };
   });
-  arrange(list, binding.entries.length ? binding.entries.map(row => row.node) : channel ? [el('div', 'empty', 'no entries in this channel')] : []);
+  applyWorkspaceMemoryFilter(binding, list, channel);
 }
 
 // Explicitly mounted by the workspace page; the old card and both document
@@ -517,7 +887,7 @@ export function mountWorkspaceDashboard(onSelect, { fetchFact } = {}) {
   links.forEach((link, i) => { link.onclick = handlers[i]; });
   let binding;
   const getTab = () => $('.nav-link.active')?.dataset.tab ?? 'overview';
-  const newBinding = () => ({ workspace: onSelect, fetchFact, tab: getTab(), channels: new Map(), entries: [] });
+  const newBinding = () => ({ workspace: onSelect, fetchFact, tab: getTab(), channels: new Map(), entries: [], subgoalFilter: null });
   binding = current = newBinding();
   function clear() {
     if (current !== binding) return;
@@ -532,7 +902,7 @@ export function mountWorkspaceDashboard(onSelect, { fetchFact } = {}) {
     const project = snapshot && scope.projectName?.trim() && scope.projectName !== scope.projectId
       ? `${scope.projectName} · ${scope.projectId}` : scope.projectId;
     $('#project-badge').textContent = project;
-    if (tab === 'overview') renderOverview(data, project);
+    if (tab === 'overview') renderOverview(data, project, binding);
     if (tab === 'graph') workspaceGraph(binding, data);
     if (tab === 'memory') workspaceMemory(binding, data, channel, entries, changes);
     if (snapshot) $('#refresh-note').textContent = `结束时间 ${new Date(scope.endedAt).toISOString()}`;
@@ -543,15 +913,12 @@ export function mountWorkspaceDashboard(onSelect, { fetchFact } = {}) {
     if (current !== target || target.tab !== 'graph' || document.hidden || !sameWorkspaceScope(target.scope, scope)) return;
     const jump = target.proofJump;
     target.proofJump = null;
-    if (jump && sameWorkspaceScope(jump.scope, scope) && data.nodes.some(node => node.id === jump.factId)) showFact(target, jump.factId);
-    // Re-arm only on a confirmed graph after a tab or chart change, not on each poll.
-    if (!target.graphClick && target.chart) {
-      const click = target.graphClick = p => {
-        if (target.graphClick === click && canPickWorkspaceFact(target) && p.dataType === 'node') showFact(target, p.data.id);
-      };
-      target.chart.off('click');
-      target.chart.on('click', click);
+    if (jump && sameWorkspaceScope(jump.scope, scope)) {
+      if (jump.factId && data.nodes.some(node => node.id === jump.factId)) showFact(target, jump.factId);
+      else if (jump.subgoalId && target.subgoals?.has(jump.subgoalId)) showSubgoal(target, jump.subgoalId);
     }
+    // Re-arm only on a confirmed graph after a tab or chart change, not on each poll.
+    if (!target.graphClick && target.chart) attachWorkspaceGraphClick(target);
   }, status({ state, text }) {
     if (current !== binding) return;
     const notice = $('#landing-state');

@@ -172,7 +172,7 @@ class DashboardMemoryTests(unittest.TestCase):
         self.assertNotEqual(read(None, project_id='project-beta')['inventoryRevision'], original['inventoryRevision'])
 
         for relative in ('workers/w/local_memory/notes.jsonl', 'shared/local_memory/notes.jsonl',
-                         'shared/global_memory/foreign.jsonl', 'shared/global_memory/_status.jsonl'):
+                         'shared/global_memory/foreign.jsonl'):
             file = self.a.parent / relative
             file.parent.mkdir(parents=True, exist_ok=True)
             file.write_bytes(b'not a public dashboard channel')
@@ -181,10 +181,29 @@ class DashboardMemoryTests(unittest.TestCase):
         with patch.object(research, 'inventory', return_value=dict(reversed(list(inventory.items())))):
             self.assertEqual(read(None), original)
 
+        # Phase 2E: _status.jsonl and subgoals.json are part of the public dashboard inventory witness.
+        memory_store.set_status('0123456789abcdef', 'verified', fact_id=fid)
+        after_status = read(None)
+        self.assertEqual(after_status['asOf'], original['asOf'])
+        self.assertNotEqual(after_status['inventoryRevision'], original['inventoryRevision'])
+        verify_all(after_status['inventoryRevision'])
+
+        created = research.dispatch(self.data, {
+            'schemaVersion': 1, 'requestId': str(uuid.uuid4()), 'operation': 'subgoal_create',
+            'arguments': {'subgoalId': 'sg-witness', 'title': 'Witness subgoal', 'dependsOnFactIds': [fid]},
+            'context': {'projectId': project, 'runId': f'control-{uuid.uuid4()}', 'author': 'fixture', 'role': 'main'},
+        })
+        self.assertTrue(created['ok'], created)
+        after_subgoal = read(None)
+        self.assertEqual(after_subgoal['asOf'], original['asOf'])
+        self.assertNotEqual(after_subgoal['inventoryRevision'], after_status['inventoryRevision'])
+        verify_all(after_subgoal['inventoryRevision'])
+        (self.a / 'subgoals.json').unlink()
+
         memory_store.append('verification', 'Checked', 'Evidence', 'fixture', verdict='correct')
         amended = read(None)
         self.assertEqual(amended['asOf'], original['asOf'])
-        self.assertNotEqual(amended['inventoryRevision'], original['inventoryRevision'])
+        self.assertNotEqual(amended['inventoryRevision'], after_status['inventoryRevision'])
         verify_all(amended['inventoryRevision'])
         fact = self.a / 'fact_graph/facts' / (fid + '.md')
         fact.write_bytes(fact.read_bytes() + b'\nRevised proof.\n')

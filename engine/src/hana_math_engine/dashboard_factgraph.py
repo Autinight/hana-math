@@ -126,7 +126,84 @@ def _checked_fact(record: dict) -> tuple[dict, int]:
     return fact, size
 
 
-def build_factgraph(records: Iterable[dict]) -> dict:
+def build_subgoal_overlay(
+    subgoals: Optional[Iterable[dict]],
+    fact_ids: set[str],
+    fact_depths: Dict[str, int],
+    *,
+    max_description_chars: Optional[int] = None,
+) -> tuple[List[dict], List[dict]]:
+    """Project flat subgoals onto the verified fact DAG without mutating fact nodes/edges."""
+    if not subgoals:
+        return [], []
+    records = sorted(list(subgoals), key=lambda sg: sg['subgoalId'])
+    sg_ids = {sg['subgoalId'] for sg in records}
+    # Compute layered DAG depth across both fact dependencies and subgoal dependencies.
+    combined_deps: Dict[str, List[str]] = {}
+    for sg in records:
+        sid = sg['subgoalId']
+        dep_fids = [fid for fid in sg['dependsOnFactIds'] if fid in fact_ids]
+        dep_sids = [dep for dep in sg['dependsOnSubgoalIds'] if dep in sg_ids]
+        combined_deps[sid] = dep_fids + dep_sids
+    sg_depth: Dict[str, int] = dict(fact_depths)
+    for root in combined_deps:
+        if root in sg_depth:
+            continue
+        stack: List[tuple[str, bool]] = [(root, False)]
+        active: set[str] = set()
+        while stack:
+            nid, expanded = stack.pop()
+            if nid in sg_depth:
+                continue
+            if expanded:
+                active.discard(nid)
+                ps = combined_deps.get(nid, [])
+                sg_depth[nid] = 0 if not ps else 1 + max(sg_depth.get(p, 0) for p in ps)
+                continue
+            if nid in active:
+                continue
+            active.add(nid)
+            stack.append((nid, True))
+            for p in combined_deps.get(nid, []):
+                if p not in sg_depth and p not in active:
+                    stack.append((p, False))
+
+    sg_nodes: List[dict] = []
+    sg_edges: List[dict] = []
+    for sg in records:
+        sid = sg['subgoalId']
+        dep_fids = [fid for fid in sg['dependsOnFactIds'] if fid in fact_ids]
+        dep_sids = [dep for dep in sg['dependsOnSubgoalIds'] if dep in sg_ids]
+        solved_fids = [fid for fid in sg['solvedFactIds'] if fid in fact_ids]
+        desc = sg['description']
+        if max_description_chars is not None and len(desc) > max_description_chars:
+            desc = desc[:max_description_chars]
+        sg_nodes.append({
+            'id': sid,
+            'title': sg['title'],
+            'status': sg['status'],
+            'description': desc,
+            'dependsOnFactIds': dep_fids,
+            'dependsOnSubgoalIds': dep_sids,
+            'solvedFactIds': solved_fids,
+            'abandonedReason': sg['abandonedReason'],
+            'delegatedProjectId': sg['delegatedProjectId'],
+            'reopenCount': len(sg['reopenHistory']),
+            'depth': sg_depth.get(sid, 0),
+            'createdAt': sg['createdAt'],
+            'updatedAt': sg['updatedAt'],
+        })
+        for fid in dep_fids:
+            sg_edges.append({'source': fid, 'target': sid, 'kind': 'fact_to_subgoal'})
+        for dep_sid in dep_sids:
+            sg_edges.append({'source': dep_sid, 'target': sid, 'kind': 'subgoal_to_subgoal'})
+        if sg['status'] == 'solved':
+            for fid in solved_fids:
+                sg_edges.append({'source': sid, 'target': fid, 'kind': 'subgoal_solved_by'})
+    return sg_nodes, sg_edges
+
+
+def build_factgraph(records: Iterable[dict], *, subgoals: Optional[Iterable[dict]] = None) -> dict:
     """Build from one complete, authorized canonical observation (no filesystem IO).
 
     Unlike the upstream file walker, reject missing dependency nodes rather
@@ -158,7 +235,11 @@ def build_factgraph(records: Iterable[dict]) -> dict:
         'predecessors': deps[f['fact_id']], 'depth': depth.get(f['fact_id'], 0),
     } for f in facts]
     edges = [{'source': p, 'target': f['fact_id']} for f in facts for p in deps[f['fact_id']]]
-    result = {'nodes': nodes, 'edges': edges, 'max_depth': max(depth.values(), default=0)}
+    result: Dict[str, Any] = {'nodes': nodes, 'edges': edges, 'max_depth': max(depth.values(), default=0)}
+    sg_nodes, sg_edges = build_subgoal_overlay(subgoals, ids, depth)
+    if sg_nodes:
+        result['subgoals'] = sg_nodes
+        result['subgoal_edges'] = sg_edges
     if len(encoded(result)) > MAX_JSON:
         raise FactgraphSizeLimit('factgraph exceeds result byte budget')
     return result
@@ -197,6 +278,7 @@ def build_factgraph_index_page(
     offset: int = 0,
     limit: int = 512,
     max_bytes: int = INDEX_PAGE_MAX_BYTES,
+    subgoals: Optional[Iterable[dict]] = None,
 ) -> dict:
     """Build one bounded, lightweight topology/hover page for large graphs (up to MAX_TREE_FILES).
 
@@ -205,15 +287,26 @@ def build_factgraph_index_page(
     if type(offset) is not int or offset < 0 or type(limit) is not int or not (1 <= limit <= INDEX_PAGE_MAX_LIMIT):
         raise ValueError('invalid factgraph index pagination')
     facts, deps, depth, total_edges = _collect_checked_facts(records)
+    fact_ids = set(deps.keys())
     total_nodes = len(facts)
     max_depth = max(depth.values(), default=0)
+    sg_nodes, sg_edges = (
+        build_subgoal_overlay(subgoals, fact_ids, depth, max_description_chars=600)
+        if offset == 0 and subgoals else ([], [])
+    )
     if total_nodes == 0:
         if offset != 0:
             raise ValueError('invalid factgraph index offset')
-        return {
+        empty: Dict[str, Any] = {
             'nodes': [], 'max_depth': 0, 'total_nodes': 0, 'total_edges': 0,
             'offset': 0, 'returned': 0, 'has_more': False, 'next_offset': None,
         }
+        if sg_nodes:
+            empty['subgoals'] = sg_nodes
+            empty['subgoal_edges'] = sg_edges
+        if len(encoded(empty)) > max_bytes:
+            raise FactgraphSizeLimit('factgraph index overlay exceeds response byte budget')
+        return empty
     if offset >= total_nodes:
         raise ValueError('factgraph index offset out of range')
     rows = []
@@ -228,11 +321,14 @@ def build_factgraph_index_page(
     while True:
         end = offset + len(rows)
         has_more = end < total_nodes
-        page = {
+        page: Dict[str, Any] = {
             'nodes': rows, 'max_depth': max_depth, 'total_nodes': total_nodes,
             'total_edges': total_edges, 'offset': offset, 'returned': len(rows),
             'has_more': has_more, 'next_offset': end if has_more else None,
         }
+        if sg_nodes:
+            page['subgoals'] = sg_nodes
+            page['subgoal_edges'] = sg_edges
         if len(encoded(page)) <= max_bytes:
             return page
         if len(rows) <= 1:

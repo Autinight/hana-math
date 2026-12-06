@@ -18,7 +18,9 @@ CHANNELS = (
     ('elaboration', 'strategy'), ('master_guidance', 'strategy'),
 )
 _CHANNEL_FILES = {kind: Path('global_memory') / (kind + '.jsonl') for kind, _ in CHANNELS}
-_PUBLIC_FILES = frozenset((*_CHANNEL_FILES.values(), Path('fact_graph/revocation_log.jsonl')))
+_STATUS_FILE = Path('global_memory/_status.jsonl')
+_SUBGOALS_FILE = Path('subgoals.json')
+_PUBLIC_FILES = frozenset((*_CHANNEL_FILES.values(), _STATUS_FILE, _SUBGOALS_FILE, Path('fact_graph/revocation_log.jsonl')))
 _FACT_DIRS = {Path('fact_graph/facts'), Path('fact_graph/_revoked')}
 _ENTRY = ('id', 'timestamp_utc', 'author', 'kind', 'claim', 'evidence', 'verifiable',
           'status', 'fact_id', 'links', 'glossary')
@@ -114,6 +116,42 @@ def _entry(kind, row):
     return public
 
 
+def _status_map(inventory):
+    raw = inventory.get(_STATUS_FILE)
+    if not raw:
+        return {}
+    try:
+        text = raw.decode('utf-8')
+    except UnicodeError:
+        raise ValueError('invalid UTF-8 in shared status log') from None
+    latest = {}
+    for line in text.splitlines():
+        try:
+            row = json.loads(line.strip())
+        except json.JSONDecodeError:
+            continue
+        if isinstance(row, dict):
+            entry_id = row.get('id')
+            if type(entry_id) is str and entry_id:
+                latest[entry_id] = row
+    return latest
+
+
+def _fold_status(row, status_map):
+    entry_id = row.get('id')
+    if type(entry_id) is not str or not entry_id:
+        return row
+    override = status_map.get(entry_id)
+    if not override:
+        return row
+    merged = dict(row)
+    if type(override.get('status')) is str:
+        merged['status'] = override['status']
+    if type(override.get('fact_id')) is str and override['fact_id']:
+        merged['fact_id'] = override['fact_id']
+    return merged
+
+
 def _timestamp(row):
     value = row.get('timestamp_utc', '')
     require(type(value) is str, 'invalid_request', 'invalid shared channel timestamp')
@@ -124,8 +162,9 @@ def build_dashboard_memory(project_id, inventory, args, *, updated_at):
     require(valid_selection(args), message='invalid shared dashboard selection')
     if args['view'] == 'channel':
         kind = args['kind']
+        status_map = _status_map(inventory)
         rows = sorted(_rows(inventory, kind), key=_timestamp, reverse=True)
-        return {'kind': kind, 'count': len(rows), 'entries': [_entry(kind, row) for row in rows]}
+        return {'kind': kind, 'count': len(rows), 'entries': [_entry(kind, _fold_status(row, status_map)) for row in rows]}
     counts = {}
     verdicts = Counter()
     for kind, _ in CHANNELS:
@@ -157,5 +196,10 @@ def build_dashboard_memory(project_id, inventory, args, *, updated_at):
                 'invalid_fact', 'invalid dashboard fact metadata')
         by_author[fact['author']] += 1
         with_predecessors += bool(fact['predecessors'])
-    return {'project': project_id, 'facts': len(paths), 'facts_with_predecessors': with_predecessors,
-            'facts_by_author': dict(by_author), 'channel_counts': counts, 'verdicts': dict(verdicts), 'updated_at': updated_at}
+    overview = {'project': project_id, 'facts': len(paths), 'facts_with_predecessors': with_predecessors,
+                'facts_by_author': dict(by_author), 'channel_counts': counts, 'verdicts': dict(verdicts), 'updated_at': updated_at}
+    if _SUBGOALS_FILE in inventory:
+        from . import subgoal as _subgoal
+        store = _subgoal.load_store(Path('.'), inventory=inventory)
+        overview['subgoal_counts'] = _subgoal._counts(store['subgoals'])
+    return overview

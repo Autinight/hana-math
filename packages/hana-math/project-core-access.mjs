@@ -158,13 +158,53 @@ function dashboardEnvelope(result, projectId, terminal, fields) {
     && (!terminal || typeof result.inventoryRevision === 'string' && result.inventoryRevision.length === 64
       && /^[a-f0-9]{64}$/.test(result.inventoryRevision)), 'PROJECT_CORE_INVALID_RESULT');
 }
+const SUBGOAL_ID_RE = /^sg-[a-z0-9][a-z0-9-]{0,60}$/;
+const FACT_ID_RE = /^[a-f0-9]{16}$/;
+const SUBGOAL_STATUS_SET = new Set(['active', 'solved', 'abandoned', 'delegated']);
+const SUBGOAL_EDGE_KINDS = new Set(['fact_to_subgoal', 'subgoal_to_subgoal', 'subgoal_solved_by']);
+function validSubgoalCounts(c) {
+  const count = n => Number.isSafeInteger(n) && n >= 0;
+  return object(c) && Object.keys(c).sort().join(',') === 'abandoned,active,delegated,solved,total'
+    && Object.values(c).every(count)
+    && c.active + c.solved + c.abandoned + c.delegated === c.total;
+}
+function validSubgoalOverlay(container) {
+  const hasSg = Object.hasOwn(container, 'subgoals'), hasEdges = Object.hasOwn(container, 'subgoal_edges');
+  if (!hasSg && !hasEdges) return true;
+  if (!hasSg || !hasEdges) return false;
+  const { subgoals, subgoal_edges: edges } = container;
+  if (!Array.isArray(subgoals) || subgoals.length > 256 || !Array.isArray(edges) || edges.length > 4096) return false;
+  const nodeKeys = 'abandonedReason,createdAt,delegatedProjectId,dependsOnFactIds,dependsOnSubgoalIds,depth,description,id,reopenCount,solvedFactIds,status,title,updatedAt';
+  const count = n => Number.isSafeInteger(n) && n >= 0;
+  for (const sg of subgoals) {
+    if (!object(sg) || Object.keys(sg).sort().join(',') !== nodeKeys) return false;
+    if (typeof sg.id !== 'string' || !SUBGOAL_ID_RE.test(sg.id)) return false;
+    if (!SUBGOAL_STATUS_SET.has(sg.status)) return false;
+    if (typeof sg.title !== 'string' || typeof sg.description !== 'string') return false;
+    if (typeof sg.createdAt !== 'string' || typeof sg.updatedAt !== 'string') return false;
+    if (sg.abandonedReason !== null && typeof sg.abandonedReason !== 'string') return false;
+    if (sg.delegatedProjectId !== null && typeof sg.delegatedProjectId !== 'string') return false;
+    if (!count(sg.depth) || !count(sg.reopenCount)) return false;
+    if (!Array.isArray(sg.dependsOnFactIds) || !sg.dependsOnFactIds.every(x => typeof x === 'string' && FACT_ID_RE.test(x))) return false;
+    if (!Array.isArray(sg.dependsOnSubgoalIds) || !sg.dependsOnSubgoalIds.every(x => typeof x === 'string' && SUBGOAL_ID_RE.test(x))) return false;
+    if (!Array.isArray(sg.solvedFactIds) || !sg.solvedFactIds.every(x => typeof x === 'string' && FACT_ID_RE.test(x))) return false;
+  }
+  for (const e of edges) {
+    if (!object(e) || Object.keys(e).sort().join(',') !== 'kind,source,target') return false;
+    if (!SUBGOAL_EDGE_KINDS.has(e.kind) || typeof e.source !== 'string' || typeof e.target !== 'string') return false;
+  }
+  return true;
+}
 function dashboardResult(value, projectId, terminal, input = {}) {
   const result = copyOperation(DASHBOARD_OPERATION, value);
   if (input?.mode === 'index') {
     const page = result?.page;
     dashboardEnvelope(result, projectId, terminal, ['asOf', 'page', 'projectId']);
+    const pageKeys = object(page) ? Object.keys(page).sort().join(',') : '';
+    const validKeys = pageKeys === 'has_more,max_depth,next_offset,nodes,offset,returned,total_edges,total_nodes'
+      || (page?.offset === 0 && pageKeys === 'has_more,max_depth,next_offset,nodes,offset,returned,subgoal_edges,subgoals,total_edges,total_nodes');
     check(typeof result.asOf === 'string' && /^[a-f0-9]{64}$/.test(result.asOf)
-      && object(page) && Object.keys(page).sort().join(',') === 'has_more,max_depth,next_offset,nodes,offset,returned,total_edges,total_nodes'
+      && object(page) && validKeys && validSubgoalOverlay(page)
       && Array.isArray(page.nodes) && page.nodes.length === page.returned
       && Number.isSafeInteger(page.total_nodes) && page.total_nodes >= 0 && page.total_nodes <= GRAPH_FACT_LIMIT
       && Number.isSafeInteger(page.total_edges) && page.total_edges >= 0 && page.total_edges <= GRAPH_EDGE_LIMIT
@@ -187,8 +227,11 @@ function dashboardResult(value, projectId, terminal, input = {}) {
   }
   const graph = result?.graph;
   dashboardEnvelope(result, projectId, terminal, ['asOf', 'graph', 'projectId']);
+  const graphKeys = object(graph) ? Object.keys(graph).sort().join(',') : '';
   check(typeof result.asOf === 'string' && /^[a-f0-9]{64}$/.test(result.asOf)
-    && object(graph) && Object.keys(graph).sort().join(',') === 'edges,max_depth,nodes'
+    && object(graph)
+    && (graphKeys === 'edges,max_depth,nodes' || graphKeys === 'edges,max_depth,nodes,subgoal_edges,subgoals')
+    && validSubgoalOverlay(graph)
     && Array.isArray(graph.nodes) && graph.nodes.length <= GRAPH_FACT_LIMIT
     && Array.isArray(graph.edges) && graph.edges.length <= GRAPH_EDGE_LIMIT
     && Number.isSafeInteger(graph.max_depth) && graph.max_depth >= 0, 'PROJECT_CORE_INVALID_RESULT');
@@ -200,7 +243,11 @@ function dashboardMemoryResult(value, projectId, selection) {
   const keys = (v, expected) => object(v) && Object.keys(v).sort().join(',') === expected;
   dashboardEnvelope(result, projectId, Object.hasOwn(selection, 'terminal'), ['data', 'projectId']);
   if (selection.view === 'overview') {
-    check(keys(data, 'channel_counts,facts,facts_by_author,facts_with_predecessors,project,updated_at,verdicts')
+    const hasSubgoals = object(data) && Object.hasOwn(data, 'subgoal_counts');
+    check(keys(data, hasSubgoals
+      ? 'channel_counts,facts,facts_by_author,facts_with_predecessors,project,subgoal_counts,updated_at,verdicts'
+      : 'channel_counts,facts,facts_by_author,facts_with_predecessors,project,updated_at,verdicts')
+      && (!hasSubgoals || validSubgoalCounts(data.subgoal_counts))
       && data.project === projectId && count(data.facts) && count(data.facts_with_predecessors)
       && data.facts_with_predecessors <= data.facts && Number.isFinite(data.updated_at)
       && [data.channel_counts, data.facts_by_author, data.verdicts].every(v => object(v) && Object.values(v).every(count))

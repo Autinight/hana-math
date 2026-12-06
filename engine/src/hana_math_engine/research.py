@@ -478,6 +478,8 @@ def _dashboard_factgraph(root, project_id, shared_files, args=None):
             hashes.append([fid, digest])
             yield value
 
+    subgoals = _subgoal.load_store(root, inventory=shared_files)['subgoals']
+
     if mode == 'index':
         all_records = list(records())
         current_as_of = fact_index_as_of(project_id, hashes)
@@ -489,6 +491,7 @@ def _dashboard_factgraph(root, project_id, shared_files, args=None):
                 all_records,
                 offset=args.get('offset', 0),
                 limit=args.get('limit', 512),
+                subgoals=subgoals,
             )
         except FactgraphSizeLimit as error:
             raise Rejected('size_limit', str(error)) from None
@@ -497,7 +500,7 @@ def _dashboard_factgraph(root, project_id, shared_files, args=None):
         return {'projectId': project_id, 'asOf': current_as_of, 'page': page}
 
     try:
-        graph = build_factgraph(records())
+        graph = build_factgraph(records(), subgoals=subgoals)
     except FactgraphSizeLimit as error:
         raise Rejected('size_limit', str(error)) from None
     except ValueError:

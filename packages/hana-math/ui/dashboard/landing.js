@@ -33,6 +33,7 @@ document.body.innerHTML = `
     <!-- Overview -->
     <section id="tab-overview" class="tab active">
       <div id="ov-cards" class="cards"></div>
+      <div id="ov-workers-panel" class="panel ov-workers-panel" hidden><div class="panel-h">Worker subgoal bindings</div><div id="ov-workers" class="chips"></div></div>
       <div class="ov-grid">
         <div class="panel"><div class="panel-h">Global-memory channels</div><div id="ov-channels" class="bars"></div></div>
         <div class="panel"><div class="panel-h">Verifier verdicts</div><div id="ov-verdicts"></div></div>
@@ -48,6 +49,7 @@ document.body.innerHTML = `
           <span class="legend">axiom</span>
           <span style="width:130px;height:11px;border-radius:6px;display:inline-block;background:linear-gradient(90deg,var(--dash-depth-shallow),var(--dash-depth-deep))"></span>
           <span class="legend">deep result</span>
+          <span id="graph-subgoal-controls" class="graph-subgoal-controls" hidden></span>
           <span id="graph-stat" class="muted"></span>
         </div>
         <div id="graph" class="graph"></div>
@@ -60,6 +62,7 @@ document.body.innerHTML = `
     <!-- Global Memory -->
     <section id="tab-memory" class="tab">
       <div id="mem-subtabs" class="subtabs"></div>
+      <div id="mem-filters" class="mem-filters" hidden></div>
       <div id="mem-list" class="mem-list"></div>
     </section>
   </main>

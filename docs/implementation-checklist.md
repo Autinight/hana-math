@@ -37,16 +37,17 @@
     - `fact_graph_map`（紧凑扁平 DAG：实线已验 Fact 摘要 + 虚线 `active` Subgoal 含活跃记忆计数 + 1 行 `abandoned` 墓碑摘要 + Phase 3 `delegated` 预留，不含 proof/evidence 正文，32 KiB 护栏优先保留前驱锚定与前沿深度 Fact）；
     - `graph_neighbors({ anchorId, depth?: 1|2, include_folded?, include_verified? })`（锚点支持 `subgoalId` 或 `fact_id`，沿 Fact 前驱、Subgoal 依赖与 `gm` `links` 展开 1~2 跳活跃摘要，已 `solved` 前驱 Subgoal 桥接至其已验 `solvedFactIds` 而不泄露折叠过程噪音，绝不返回 `verification` 或 `evidence` 正文，32 KiB 护栏）；
   - 新增 `engine/tests/test_graph_nav_phase2c.py` 验证通过。
-- [x] **2D. Node App 工具面、权限、会话兼容与契约适配**
+- [x] **2D. Node App 工具面、权限、会话兼容与契约适配**（已提交 `9790ad1`）
   - 注册 Main 专用扁平子目标管理工具 `math_subgoal`（7 个 `oneOf` 动作，拒绝 `parentSubgoalId`），以及 Main + Worker 共享只读的 `fact_graph_map` 与 `graph_neighbors`（标记 `sessionPermission: { readOnly: true }`，Verifier 严格隔离不注册）；`gm_search`/`gm_recent` 暴露 `include_folded` 参数；
   - 打通 `packages/hana-math/research-bindings.mjs`、`packages/hana-math/runtime/research-runtime.mjs`、`packages/hana-math/project-core-access.mjs`、`packages/hana-math/project-service.mjs`、`packages/hana-math/research-service.mjs`（含 macOS 托管读 `workerObservationMatches` DTO 校验）、`packages/hana-math/research-tools.mjs` 与 `packages/hana-math/project-main-session.mjs`（保留 Phase 1 前 7 工具与 Phase 1 9 工具两档老项目会话恢复兼容，并在 `ensureProjectMainGoalTools` 自动升级至 Phase 2 12 工具集）；
   - 更新 `packages/hana-math/contract-adaptation.mjs`、`packages/hana-math/upstream-kickoff.mjs`、Main/Worker 角色卡（`packages/hana-math/roles/main/card.json`、`packages/hana-math/roles/worker/card.json`）、`packages/hana-math/roles/worker/skills/query-memory/SKILL.md`（“先看 `fact_graph_map` → 再扩 `graph_neighbors` → 按需 `fact_get`/`gm_get`”）、`packages/hana-math/prompt-sources.json` 与 `packages/hana-math/worker-skill-pins.mjs` 哈希钉住；
   - 新增 `tests/subgoal-phase2d.test.mjs`（含完整 Project Main + Worker + Verifier → 真实 Python Core 端到端验证）并同步 11 个测试夹具，Node 17 文件核心套件 689/689、`tests/research-service.test.mjs` 399/399、Python Core 204/204（7 skipped）全部通过。
-- [ ] **2E. 研究看板同步更新**
-  - **实时刷新版本指纹**：扩展 `engine/src/hana_math_engine/dashboard_memory.py` 的 `inventory_revision`，将 `global_memory/_status.jsonl` 与 `shared/subgoals.json` 纳入内容摘要，确保状态变更和 `subgoal` 变更实时触发看板轮询刷新；
-  - **Fact Graph 扁平 DAG 叠加**：扩展 `engine/src/hana_math_engine/dashboard_factgraph.py` 与前端 `packages/hana-math/ui/dashboard/app.js`，叠加虚线 `active` Subgoal 节点、前驱依赖边及可切换显示的 `abandoned` 墓碑 / `solved` 结项边与右侧详情面板，保持无 `subgoals.json` 老项目与 `.hanamathgraph` 离线快照（`packages/hana-math/project-graph-renderer.mjs`、`packages/hana-math/graph/snapshot.js`）向下兼容；
-  - **Overview 与工作区监控**：保留全量频道与 `Verifier verdicts` 审计统计，新增 Subgoals 状态计数卡片，并在工作区监控中展示各 Worker 当前挂载的 `subgoalId`；
-  - **Global Memory 列表**：合并 `_status.jsonl` 显示最新状态徽标（补齐 Phase 1 `verified` 展示），展示 `links.subgoal` 标签并支持按 `subgoal` 筛选，同时保留全量历史审计记录。
+- [x] **2E. 研究看板同步更新**
+  - **实时刷新版本指纹**：扩展 `engine/src/hana_math_engine/dashboard_memory.py` 的 `inventory_revision`，将 `global_memory/_status.jsonl` 与 `subgoals.json` 纳入内容摘要，确保状态变更和 `subgoal` 变更实时触发看板轮询与终端快照版本刷新；
+  - **Fact Graph 扁平 DAG 叠加**：扩展 `engine/src/hana_math_engine/dashboard_factgraph.py`、`engine/src/hana_math_engine/research.py`、`packages/hana-math/project-core-access.mjs`、`packages/hana-math/workspace-snapshot-archive.mjs`、`packages/hana-math/project-service.mjs` 与前端 `packages/hana-math/ui/dashboard/app.js` / `style.css` / HTML 入口，叠加虚线 `active` Subgoal 节点、前驱依赖边、可切换显示的 `solved` 结项边 / `abandoned` 墓碑及右侧详情与双向跳转，支持大图分页模式首帧透传，保持无 `subgoals.json` 老项目与 `.hanamathgraph` 离线快照（`packages/hana-math/ui/dashboard/snapshot.mjs`、`packages/hana-math/project-graph-renderer.mjs`、`packages/hana-math/graph/snapshot.js`）向下兼容；
+  - **Overview 与工作区监控**：保留全量 11 频道与 `Verifier verdicts` 审计统计，有 `subgoals.json` 时新增 `Subgoals` 状态计数卡片并在工作区监控/实时看板中实时展示各 Worker 当前挂载的 `subgoalId`（可一键跳转对应 Subgoal 节点）；
+  - **Global Memory 列表**：合并 `_status.jsonl` 显示最新 `status`（含绿色 `verified` 徽标）与 `fact_id`，展示 `links.subgoal` 标签并提供按 `subgoal` 的前端筛选胶囊，同时保留全量历史审计记录；
+  - 新增 `engine/tests/test_dashboard_phase2e.py` 与 `tests/dashboard-phase2e.test.mjs`（含真实 Python Core 端到端、终端归档校验与 `app.js` UI 验证），Python Core 205/205（7 skipped）、Node 30 文件看板/Phase 1–2 套件 275/275 及 `research-dashboard-*` 25/25 全部通过。
 - [ ] **2F. 测试、文档与宿主验收**
   - 补齐 Python Core 单测（状态机、无环校验、`fact_revoke` 机械重开、多 Worker 挂载与自动盖章、折叠语义、`fact_graph_map`/`graph_neighbors` 32 KiB 护栏、看板数据与路径兼容）；
   - 补齐 Node 单测与真实 Core 端到端测试（权限边界、Verifier 隔离、老项目恢复兼容、看板实时刷新与渲染）；

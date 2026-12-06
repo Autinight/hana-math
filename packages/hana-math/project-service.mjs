@@ -2082,7 +2082,7 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
         let assembled = null;
         for (let attempt = 0; attempt < 2; attempt++) {
           try {
-            let offset = 0, asOf, maxDepth = 0, totalNodes = null, lastRevision;
+            let offset = 0, asOf, maxDepth = 0, totalNodes = null, lastRevision, subgoalsOverlay = null, subgoalEdgesOverlay = null;
             const nodes = [], edges = [];
             for (let pageNo = 0; pageNo < 64; pageNo++) {
               guard();
@@ -2095,6 +2095,10 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
               check(res.asOf === asOf && page.total_nodes === totalNodes && page.offset === nodes.length, 'PROJECT_DASHBOARD_VIEW_CHANGED');
               maxDepth = page.max_depth;
               if (terminal) lastRevision = res.inventoryRevision;
+              if (page.offset === 0 && Array.isArray(page.subgoals) && Array.isArray(page.subgoal_edges)) {
+                subgoalsOverlay = page.subgoals;
+                subgoalEdgesOverlay = page.subgoal_edges;
+              }
               for (const n of page.nodes) {
                 nodes.push({ id: n.id, author: n.author, depth: n.depth, statement: n.statement,
                   predecessors: [...n.predecessors], detailLoaded: false });
@@ -2104,7 +2108,14 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
               offset = page.next_offset;
             }
             check(nodes.length === totalNodes && nodes.length <= GRAPH_FACT_LIMIT && edges.length <= GRAPH_EDGE_LIMIT, 'PROJECT_DASHBOARD_VIEW_CHANGED');
-            assembled = { graph: { nodes, edges, max_depth: maxDepth, detailOnDemand: true }, asOf, ...(terminal ? { inventoryRevision: lastRevision } : {}) };
+            assembled = {
+              graph: {
+                nodes, edges, max_depth: maxDepth, detailOnDemand: true,
+                ...(subgoalsOverlay ? { subgoals: subgoalsOverlay, subgoal_edges: subgoalEdgesOverlay } : {}),
+              },
+              asOf,
+              ...(terminal ? { inventoryRevision: lastRevision } : {}),
+            };
             break;
           } catch (pageErr) {
             if (isPageDrift(pageErr) && attempt === 0) continue;
@@ -2114,12 +2125,22 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
         result = assembled;
       }
       guard();
+      const attachWorkers = overview => {
+        if (input.view !== 'overview') return overview;
+        const workers = workersOf(p.meta).map(w => ({
+          workerId: w.workerId,
+          state: monitorWorker(projectId, w, true).state,
+          subgoalId: typeof w.assignment?.subgoalId === 'string' ? w.assignment.subgoalId : null,
+        }));
+        return Object.hasOwn(overview, 'subgoal_counts') || workers.some(w => w.subgoalId !== null)
+          ? { ...overview, workers } : overview;
+      };
       if (terminal) {
-        const data = fence.project(terminal, input, result);
+        const data = attachWorkers(fence.project(terminal, input, result));
         recordRevision?.(endedAt, result.inventoryRevision);
         return data;
       }
-      return graph ? result.graph : factDetail ? result.fact : result.data;
+      return graph ? result.graph : factDetail ? result.fact : attachWorkers(result.data);
     });
   }
   async function paperStitch(args, ctx) {

@@ -11,6 +11,9 @@ const BASE = 'context/workspace-snapshot', MANIFEST = `${BASE}/latest.json`, STA
 const VERSION = 1, PANEL_BYTES = 1 << 20, MANIFEST_BYTES = 4096;
 const panelFile = i => `${BASE}/panel-${i}.json`;
 const ID = /^[a-z0-9][a-z0-9-]{0,63}$/, SHA = /^[a-f0-9]{64}$/, FACT = /^[a-f0-9]{16}$/;
+const SUBGOAL = /^sg-[a-z0-9][a-z0-9-]{0,60}$/, WORKER_ID = /^worker-[1-7]$/;
+const SUBGOAL_STATUSES = ['active', 'solved', 'abandoned', 'delegated'];
+const SUBGOAL_EDGE_KINDS = new Set(['fact_to_subgoal', 'subgoal_to_subgoal', 'subgoal_solved_by']);
 const META = ['projectId', 'endedAt', 'scopeSeal'];
 const roles = ['result', 'result', 'result', 'result', 'judgment', 'judgment', 'deadend', 'deadend', 'verify', 'strategy', 'strategy'];
 const sha = bytes => createHash('sha256').update(bytes).digest('hex');
@@ -80,7 +83,9 @@ function counts(value, expected) {
 }
 const increment = (map, key) => map.set(key, (map.get(key) ?? 0) + 1);
 function validGraph(g) {
-  need(fields(g, ['nodes', 'edges', 'max_depth']) && Array.isArray(g.nodes) && g.nodes.length <= 2048
+  const hasOverlay = record(g) && (Object.hasOwn(g, 'subgoals') || Object.hasOwn(g, 'subgoal_edges'));
+  need(fields(g, hasOverlay ? ['nodes', 'edges', 'max_depth', 'subgoals', 'subgoal_edges'] : ['nodes', 'edges', 'max_depth'])
+    && Array.isArray(g.nodes) && g.nodes.length <= 2048
     && Array.isArray(g.edges) && count(g.max_depth));
   const nodes = new Map(), outgoing = new Map(), remaining = new Map(), best = new Map(), authors = new Map();
   let withPredecessors = 0, edgeCount = 0;
@@ -113,7 +118,36 @@ function validGraph(g) {
     }
   }
   need(queue.length === nodes.size && g.max_depth === max);
-  return { authors, withPredecessors };
+  let subgoalCounts = null;
+  if (hasOverlay) {
+    need(Array.isArray(g.subgoals) && g.subgoals.length > 0 && g.subgoals.length <= 256
+      && Array.isArray(g.subgoal_edges) && g.subgoal_edges.length <= 4096);
+    const sgIds = new Set();
+    subgoalCounts = { active: 0, solved: 0, abandoned: 0, delegated: 0, total: 0 };
+    for (const sg of g.subgoals) {
+      need(fields(sg, ['id', 'title', 'status', 'description', 'dependsOnFactIds', 'dependsOnSubgoalIds', 'solvedFactIds',
+        'abandonedReason', 'delegatedProjectId', 'reopenCount', 'depth', 'createdAt', 'updatedAt'])
+        && match(SUBGOAL, sg.id) && !sgIds.has(sg.id) && SUBGOAL_STATUSES.includes(sg.status)
+        && text(sg.title) && text(sg.description) && text(sg.createdAt) && text(sg.updatedAt)
+        && (sg.abandonedReason === null || text(sg.abandonedReason))
+        && (sg.delegatedProjectId === null || text(sg.delegatedProjectId))
+        && count(sg.reopenCount) && count(sg.depth)
+        && Array.isArray(sg.dependsOnFactIds) && sg.dependsOnFactIds.every(f => match(FACT, f) && nodes.has(f))
+        && Array.isArray(sg.dependsOnSubgoalIds) && sg.dependsOnSubgoalIds.every(s => match(SUBGOAL, s))
+        && Array.isArray(sg.solvedFactIds) && sg.solvedFactIds.every(f => match(FACT, f) && nodes.has(f)));
+      sgIds.add(sg.id);
+      subgoalCounts[sg.status]++;
+      subgoalCounts.total++;
+    }
+    for (const sg of g.subgoals) need(sg.dependsOnSubgoalIds.every(s => sgIds.has(s)));
+    for (const e of g.subgoal_edges) {
+      need(fields(e, ['source', 'target', 'kind']) && SUBGOAL_EDGE_KINDS.has(e.kind) && text(e.source) && text(e.target));
+      if (e.kind === 'fact_to_subgoal') need(nodes.has(e.source) && sgIds.has(e.target));
+      else if (e.kind === 'subgoal_to_subgoal') need(sgIds.has(e.source) && sgIds.has(e.target));
+      else need(sgIds.has(e.source) && nodes.has(e.target));
+    }
+  }
+  return { authors, withPredecessors, subgoalCounts };
 }
 const rowText = ['timestamp_utc', 'author', 'kind', 'claim', 'evidence', 'status'];
 const rowFields = new Set([...rowText, 'id', 'fact_id', 'verifiable', 'links', 'glossary']);
@@ -158,10 +192,32 @@ function validEntry(row, kind) {
 function validatePanels(panels, meta) {
   const o = panels['/api/overview'], g = panels['/api/factgraph'], c = panels['/api/channels'];
   const graph = validGraph(g);
-  need(fields(o, ['project', 'facts', 'facts_with_predecessors', 'facts_by_author', 'channel_counts', 'verdicts', 'updated_at'])
+  const overviewKeys = ['project', 'facts', 'facts_with_predecessors', 'facts_by_author', 'channel_counts', 'verdicts', 'updated_at'];
+  const hasSubgoalCounts = record(o) && Object.hasOwn(o, 'subgoal_counts');
+  const hasWorkers = record(o) && Object.hasOwn(o, 'workers');
+  if (hasSubgoalCounts) overviewKeys.push('subgoal_counts');
+  if (hasWorkers) overviewKeys.push('workers');
+  need(fields(o, overviewKeys)
     && o.project === meta.projectId && o.updated_at === meta.endedAt / 1000 && o.facts === g.nodes.length
     && o.facts_with_predecessors === graph.withPredecessors && counts(o.facts_by_author, graph.authors)
     && fields(o.channel_counts, liveChannels));
+  if (hasSubgoalCounts) {
+    const sc = o.subgoal_counts;
+    need(fields(sc, [...SUBGOAL_STATUSES, 'total']) && Object.values(sc).every(count)
+      && sc.active + sc.solved + sc.abandoned + sc.delegated === sc.total);
+    if (graph.subgoalCounts) {
+      for (const k of [...SUBGOAL_STATUSES, 'total']) need(sc[k] === graph.subgoalCounts[k]);
+    } else need(sc.total === 0);
+  } else need(graph.subgoalCounts === null);
+  if (hasWorkers) {
+    need(Array.isArray(o.workers) && o.workers.length <= 7);
+    const seenWorkers = new Set();
+    for (const w of o.workers) {
+      need(fields(w, ['workerId', 'state', 'subgoalId']) && match(WORKER_ID, w.workerId) && !seenWorkers.has(w.workerId)
+        && ['active', 'idle', 'unknown'].includes(w.state) && (w.subgoalId === null || match(SUBGOAL, w.subgoalId)));
+      seenWorkers.add(w.workerId);
+    }
+  }
   need(fields(c, ['channels']) && Array.isArray(c.channels) && c.channels.length === liveChannels.length);
   const verdicts = new Map();
   for (const [i, kind] of liveChannels.entries()) {
