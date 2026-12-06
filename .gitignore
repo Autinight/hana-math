@@ -16,7 +16,9 @@ coverage/
 /docs/roadmap.md
 /docs/testing.md
 /docs/archive/
-/docs/design/
+/docs/design/*
+!/docs/design/context-and-memory-management.md
+!/docs/design/subgoal-drilldown-subprojects.md
 /docs/reviews/
 
 # Host SDK and local UI assets supplied by the development environment.
