@@ -123,7 +123,12 @@ export async function createMainControlService(sdk, { authorize, getMainBinding,
   function markMonitorActivation(p, generation) {
     if (!active(p, generation)) return;
     // Observation is process-local, and cannot affect lifecycle on failure.
-    try { p.monitorActivation = { generation, order: nextMonitorActivation?.(), startedAt: now() }; } catch { /* unavailable */ }
+    try {
+      p.monitorCompletion = null;
+      p.monitorCompletionAttempted = false;
+      p.dashboardTerminalNotified = false;
+      p.monitorActivation = { generation, order: nextMonitorActivation?.(), startedAt: now() };
+    } catch { /* unavailable */ }
   }
   function refreshDashboardTerminal(projectId) {
     if (typeof onDashboardTerminal !== 'function' || disposed) return;
@@ -709,10 +714,15 @@ export async function createMainControlService(sdk, { authorize, getMainBinding,
   async function deactivate(p, state, ctx, force = false) {
     const stoppingWorkers = state === 'stopping' || state === 'completed';
     if (stoppingWorkers) check(!['pending', 'unknown'].includes(p.meta.workerStop.state), 'MAIN_CONTROL_WORKER_STOP_UNCONFIRMED');
+    const finalState = state === 'stopping' ? 'stopped' : state;
     const activation = p.monitorActivation, endedAt = p.meta.completion?.at;
-    const completing = state === 'completed' && activation?.generation === p.meta.generation
+    const terminating = ['completed', 'stopped', 'paused'].includes(finalState) && activation?.generation === p.meta.generation
       && active(p) && !p.meta.error && !['unknown', 'rejected'].includes(p.meta.send?.state);
-    if (state === 'completed') { p.monitorCompletionAttempted = true; p.dashboardCompletionSaving = true; }
+    if (terminating) {
+      p.monitorCompletionAttempted = true;
+      p.dashboardCompletionSaving = true;
+      p.dashboardTerminalNotified = false;
+    }
     delete p.meta.restartIntent; restartCandidates.delete(p); p.restartGuard = null; p.recoveryReview = false;
     p.ready = false; p.meta.generation++; p.meta.state = state; p.meta.waiting = true; p.meta.continueRequested = false;
     const generation = p.meta.generation;
@@ -745,9 +755,10 @@ export async function createMainControlService(sdk, { authorize, getMainBinding,
       if (state === 'stopping' && p.meta.generation === generation && p.meta.state === 'stopping') p.meta.state = 'stopped';
     }
     await clean; await save(p);
-    if (state === 'completed') p.dashboardCompletionSaving = false;
-    if (completing && !disposed && !p.failed && p.meta.state === 'completed' && p.meta.generation === generation) {
-      p.monitorCompletion = { activation, generation, endedAt };
+    if (terminating) p.dashboardCompletionSaving = false;
+    if (terminating && !disposed && !p.failed && p.meta.state === finalState && p.meta.generation === generation) {
+      const terminalEndedAt = finalState === 'completed' ? endedAt : Math.max(activation.startedAt, now());
+      p.monitorCompletion = { activation, generation, endedAt: terminalEndedAt, state: finalState };
       refreshDashboardTerminal(p.meta.projectId);
     }
     return view(p);
@@ -1009,7 +1020,15 @@ export async function createMainControlService(sdk, { authorize, getMainBinding,
     if (state === 'paused' || state === 'stopped') {
       const uncertain = error || p.sendJob || ['pending', 'unknown'].includes(p.meta.send?.state) || p.arming
         || p.alarm && (!p.alarm.meta.cleanup.removed || p.alarm.creating) || !workerStopSettled(p);
-      return uncertain ? { state, snapshotUnconfirmed: true } : { state };
+      if (uncertain) return { state, snapshotUnconfirmed: true };
+      const stamp = p.monitorCompletion;
+      const activation = stamp?.activation;
+      if (stamp?.generation === generation && stamp.state === state && activation === p.monitorActivation
+        && activation.generation === generation - 1 && Number.isSafeInteger(activation.order) && activation.order > 0
+        && time(activation.startedAt) && activation.startedAt > 0 && time(stamp.endedAt) && stamp.endedAt >= activation.startedAt) {
+        return { state, terminal: { order: activation.order, startedAt: activation.startedAt, endedAt: stamp.endedAt } };
+      }
+      return { state };
     }
     if (!active(p) || error || ['unknown', 'rejected'].includes(p.meta.send?.state)
       || p.monitorActivation?.generation !== generation) return { state: 'unknown' };
@@ -1023,17 +1042,23 @@ export async function createMainControlService(sdk, { authorize, getMainBinding,
   function dashboardCompletionSeal(projectId) {
     if (disposed || damaged.has(projectId)) return null;
     const p = goals.get(projectId), m = p?.meta, completion = m?.completion;
-    if (!p || p.failed || p.dashboardCompletionSaving || m.state !== 'completed' || m.error
+    if (!p || p.failed || p.dashboardCompletionSaving || !['completed', 'stopped', 'paused'].includes(m?.state) || m.error
       || !/^goal-[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(m.goalId) || m.generation < 2
       || p.sendJob || p.dashboardSendCommit || (m.send !== null && m.send?.state !== 'accepted') || p.arming
       || p.alarm && (p.alarm.creating || p.alarm.dashboardCleanupSaving || p.alarm.meta.creation !== 'confirmed'
-        || p.alarm.meta.id !== null || p.alarm.meta.cleanup.state !== 'confirmed' || p.alarm.meta.cleanup.removed !== true)
-      || m.workerStop.state !== 'requested' || m.workerStop.generation !== m.generation || !workerStopSettled(p)
-      || !time(completion?.at) || completion.at < m.authorization.at || !Array.isArray(completion.factIds)
-      || !completion.factIds.length || completion.factIds.length > 64 || !completion.factIds.every(id => typeof id === 'string' && FACT.test(id))
-      || new Set(completion.factIds).size !== completion.factIds.length) return null;
-    return createHash('sha256').update(JSON.stringify(['dashboard-goal-completion-v1', projectId, m.goalId,
-      m.generation, completion.at, [...completion.factIds].sort()])).digest('hex');
+        || p.alarm.meta.id !== null || p.alarm.meta.cleanup.state !== 'confirmed' || p.alarm.meta.cleanup.removed !== true)) return null;
+    if (m.state === 'completed') {
+      if (m.workerStop.state !== 'requested' || m.workerStop.generation !== m.generation || !workerStopSettled(p)
+        || !time(completion?.at) || completion.at < m.authorization.at || !Array.isArray(completion.factIds)
+        || !completion.factIds.length || completion.factIds.length > 64 || !completion.factIds.every(id => typeof id === 'string' && FACT.test(id))
+        || new Set(completion.factIds).size !== completion.factIds.length) return null;
+      return createHash('sha256').update(JSON.stringify(['dashboard-goal-completion-v1', projectId, m.goalId,
+        m.generation, completion.at, [...completion.factIds].sort()])).digest('hex');
+    }
+    if (m.state === 'stopped' && (m.workerStop.state !== 'requested' || m.workerStop.generation !== m.generation || !workerStopSettled(p))) return null;
+    if (m.state === 'paused' && !workerStopSettled(p)) return null;
+    return createHash('sha256').update(JSON.stringify(['dashboard-goal-terminal-v1', projectId, m.goalId,
+      m.generation, m.state])).digest('hex');
   }
   // Project can also signal an external worker-stop settlement edge. This only
   // re-observes the existing in-process completion stamp; it cannot mint one.

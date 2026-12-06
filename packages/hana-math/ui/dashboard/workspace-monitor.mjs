@@ -233,7 +233,7 @@ export function createWorkspaceMonitor(transport, { clear, render, status, graph
       else l.poll = setTimer(() => { l.poll = undefined; enqueue(l); }, interval);
     });
   }
-  function suspend() {
+  function suspend(keepView = false) {
     const old = life;
     life = null;
     if (old) {
@@ -241,14 +241,20 @@ export function createWorkspaceMonitor(transport, { clear, render, status, graph
       clearTimer(old.limit);
       old.abort?.abort();
     }
-    // Lifecycle cancellation is not a failed read; late replies have no live UI.
-    clearScope('pending', undefined, false);
+    // Tab visibility changes pause polling while preserving the rendered view;
+    // pagehide and dispose perform a full teardown.
+    if (!keepView) clearScope('pending', undefined, false);
   }
   function sync() {
-    if (stopped || !pageVisible || visibility.hidden) { if (life) suspend(); return; }
-    if (!life) { life = {}; publish('pending'); enqueue(life); }
+    if (stopped || !pageVisible) { if (life) suspend(false); return; }
+    if (visibility.hidden) { if (life) suspend(true); return; }
+    if (!life) {
+      life = {};
+      if (!visibleData) publish('pending');
+      enqueue(life);
+    }
   }
-  function hide() { pageVisible = false; if (life) suspend(); }
+  function hide() { pageVisible = false; if (life) suspend(false); }
   function show() { pageVisible = true; sync(); }
   visibility.addEventListener('visibilitychange', sync);
   lifecycle.addEventListener('pagehide', hide);
@@ -287,6 +293,7 @@ export function createWorkspaceMonitor(transport, { clear, render, status, graph
     visibility.removeEventListener('visibilitychange', sync);
     lifecycle.removeEventListener('pagehide', hide);
     lifecycle.removeEventListener('pageshow', show);
-    if (life) suspend();
+    if (life) suspend(false);
+    else clearScope('pending', undefined, false);
   } });
 }

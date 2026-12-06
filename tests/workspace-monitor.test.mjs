@@ -295,7 +295,7 @@ test('tab changes coalesce with an in-flight request and cannot paint the just-l
   assert.deepEqual(paths(f.requests).slice(started), ['/current', '/current', '/api/channels', '/api/channel/verification', '/current']);
 });
 
-test('visibility and two opens clear the view and immediately restart discovery, ignoring replies from suspended instances', async t => {
+test('visibility preserves rendered view while pausing polls; pagehide and dispose clear and ignore stale replies', async t => {
   const f = fixture(t, active('A')), first = f.open(); await flush();
   const pending = Promise.withResolvers();
   let calls = 0;
@@ -303,7 +303,7 @@ test('visibility and two opens clear the view and immediately restart discovery,
   await f.c.advance(interval);
   const abandoned = f.requests.at(-1);
   f.hide(true);
-  assert.equal(abandoned.signal.aborted, true); assert.equal(f.UI.badge, null); assert.equal(f.c.count(), 0);
+  assert.equal(abandoned.signal.aborted, true); assert.equal(f.UI.badge, 'A'); assert.equal(f.c.count(), 0);
   await f.c.advance(interval * 2); assert.equal(f.requests.at(-1), abandoned);
   f.setTarget(active('B')); f.hide(false); await flush();
   assert.equal(f.UI.badge, 'B');

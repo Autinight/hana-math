@@ -362,18 +362,26 @@ test('Goal waiting on a real worker coordinator wakes on graceful stop, not on a
   assert.deepEqual(workerEvents, []);
 });
 
-test('Goal pause, stop, historical completion and disposal before dispatch do not publish', { timeout: 5000 }, async t => {
-  let events = 0;
-  const onDashboardTerminal = () => { events++; throw new Error('observer must not be called'); };
+test('Goal pause and stop publish terminal snapshots, while historical completion and disposal before dispatch do not', { timeout: 5000 }, async t => {
+  const events = [];
+  const onDashboardTerminal = id => { events.push(id); };
   const a = await goalFixture(t, { onDashboardTerminal });
-  await a.start(); await a.service.pause({ projectId }, creator); await a.service.resume({ projectId }, creator);
-  await a.service.stop({ projectId }, creator); await turn(); assert.equal(events, 0);
-  const b = await goalFixture(t, { onDashboardTerminal });
+  await a.start(); await a.sendEntered.promise; await turn();
+  await a.service.pause({ projectId }, creator); await turn();
+  assert.equal(events.length, 1);
+  assert.ok(a.service.monitorLifecycle(projectId).terminal);
+  await a.service.resume({ projectId }, creator); await turn();
+  await a.service.stop({ projectId }, creator); await turn();
+  assert.equal(events.length, 2);
+  assert.ok(a.service.monitorLifecycle(projectId).terminal);
+  let suppressed = 0;
+  const deny = () => { suppressed++; throw new Error('observer must not be called'); };
+  const b = await goalFixture(t, { onDashboardTerminal: deny });
   const goal = await b.start(); await turn(); await b.complete(goal); await b.service.dispose();
-  await turn(); assert.equal(events, 0);
-  const c = await goalFixture(t, { onDashboardTerminal }, new Map(b.files));
+  await turn(); assert.equal(suppressed, 0);
+  const c = await goalFixture(t, { onDashboardTerminal: deny }, new Map(b.files));
   await c.service.activateRestarts(); c.service.refreshDashboardTerminal(projectId);
-  await turn(); assert.deepEqual(c.service.monitorLifecycle(projectId), { state: 'completed' }); assert.equal(events, 0);
+  await turn(); assert.deepEqual(c.service.monitorLifecycle(projectId), { state: 'completed' }); assert.equal(suppressed, 0);
 });
 
 test('Goal completion seal is stable across status and reload, but not pending cleanup or changed facts', { timeout: 5000 }, async t => {

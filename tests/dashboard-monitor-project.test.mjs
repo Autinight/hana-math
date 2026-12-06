@@ -320,11 +320,67 @@ test('ProjectService carries a creator Goal grant across only its confirmed matc
   }
   const before = Date.now();
   await f.service.mainGoal('complete',{ projectId:id, goalId:goal.goalId, generation:goal.generation, factIds:['aaaaaaaaaaaaaaaa'] },project.context);
-  const after = Date.now(), snapshot = dashboard.current(guard);
+  const after = Date.now(), snapshot = await dashboard.current(guard);
   assert.equal(snapshot.state,'snapshot');
   assert.equal(snapshot.projectId,id);
   assert.ok(snapshot.endedAt >= before && snapshot.endedAt <= after);
   assert.deepEqual(f.service.workspaceMonitor.current(),{ status:'idle' });
+});
+
+test('Goal lifecycle auto-follows on active, keeps snapshot on pause/stop, persists across restart, and respects explicit unfollow', async t => {
+  const f = await fixture(t), project = await f.create(), guard = () => true;
+  const id = project.projectId;
+  const settle = async () => {
+    for (let i = 0; i < 100; i++) {
+      const status = await f.service.goal('status', { projectId: id }, origin);
+      if (!status.sendInFlight && status.send?.state === 'accepted') return;
+      await new Promise(resolve => setTimeout(resolve, 5));
+    }
+  };
+  // 1. Goal start automatically activates dashboard tracking (no manual dashboard_follow needed).
+  await f.service.goal('start', { projectId: id, authorized: true }, origin);
+  await settle();
+  const active1 = await f.service.workspaceDashboard.current(guard);
+  assert.equal(active1.state, 'active');
+  assert.equal(active1.projectId, id);
+
+  // 2. Goal pause transitions cleanly to a mounted read-only snapshot instead of clearing.
+  await f.service.goal('pause', { projectId: id }, origin);
+  const pausedSnap = await f.service.workspaceDashboard.current(guard);
+  assert.equal(pausedSnap.state, 'snapshot');
+  assert.equal(pausedSnap.projectId, id);
+  assert.ok(Number.isSafeInteger(pausedSnap.endedAt) && pausedSnap.endedAt > 0);
+
+  // 3. Goal resume returns immediately to active live tracking.
+  await f.service.goal('resume', { projectId: id }, origin);
+  await settle();
+  const active2 = await f.service.workspaceDashboard.current(guard);
+  assert.equal(active2.state, 'active');
+  assert.equal(active2.projectId, id);
+  assert.notEqual(active2.generation, active1.generation);
+
+  // 4. Goal stop transitions cleanly to a mounted read-only snapshot.
+  await f.service.goal('stop', { projectId: id }, origin);
+  const stoppedSnap = await f.service.workspaceDashboard.current(guard);
+  assert.equal(stoppedSnap.state, 'snapshot');
+  assert.equal(stoppedSnap.projectId, id);
+  assert.ok(stoppedSnap.endedAt >= pausedSnap.endedAt);
+
+  // 5. Across App restart/reload, the auto-followed project stays mounted automatically.
+  await f.service.dispose();
+  await f.open();
+  f.research.projectDashboardHistorySeal = () => 'a'.repeat(64);
+  f.research.projectDashboardWriteState = () => ({ pending: false, endedAt: 0 });
+  const restored = await f.service.workspaceDashboard.current(guard);
+  assert.ok(['snapshot', 'saved'].includes(restored.state), `expected snapshot or saved after restart, got ${restored.state}`);
+  assert.equal(restored.projectId, id);
+
+  // 6. Explicit dashboard_unfollow withdraws it and stays withdrawn across restart.
+  await f.service.dashboardUnfollow({ projectId: id }, origin);
+  assert.equal((await f.service.workspaceDashboard.current(guard)).state, 'idle');
+  await f.service.dispose();
+  await f.open();
+  assert.equal((await f.service.workspaceDashboard.current(guard)).state, 'idle');
 });
 
 test('dashboard tracking survives pruned Host setup tasks, moved main session paths, and unrelated damaged project records', async t => {

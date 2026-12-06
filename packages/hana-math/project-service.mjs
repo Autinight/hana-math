@@ -2678,7 +2678,7 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
     if (record.goalOrder !== null) {
       const goal = goals.monitorLifecycle(record.grant.projectId);
       if (!(goal?.state === 'active' && goal.activation?.order === record.goalOrder
-        || goal?.state === 'completed' && goal.terminal?.order === record.goalOrder)) return;
+        || ['completed', 'stopped', 'paused'].includes(goal?.state) && goal.terminal?.order === record.goalOrder)) return;
     }
     return record.grant;
   }
@@ -2714,9 +2714,9 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
     }
     const goal = goals.monitorLifecycle(p.meta.projectId);
     if (goal !== null && !['active', 'completed', 'paused', 'stopped'].includes(goal?.state)) return;
-    const hasGoalOrder = goal?.state === 'active' || goal?.state === 'completed';
-    const goalOrder = hasGoalOrder ? (goal.activation?.order ?? goal.terminal?.order ?? null) : null;
-    if (hasGoalOrder && !Number.isSafeInteger(goalOrder)) {
+    const goalOrder = goal?.state === 'active' ? (goal.activation?.order ?? null)
+      : ['completed', 'stopped', 'paused'].includes(goal?.state) ? (goal.terminal?.order ?? null) : null;
+    if ((goal?.state === 'active' || goal?.state === 'completed') && !Number.isSafeInteger(goalOrder)) {
       if (!workersOf(p.meta).some(w => monitorWorker(p.meta.projectId, w, true).state === 'active')) return;
     }
     if (!lookupWorkspaceGrant(p)) grantWorkspaceDashboard(p, Number.isSafeInteger(goalOrder) ? goalOrder : null);
@@ -2738,11 +2738,11 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
     if (p.detailsDeferred || projects.get(id) !== p || !dashboardProjectReliable(p) || m.taskCreation !== 'confirmed' || m.taskError
       || p.control || waitingForPublication.has(p)) return null;
     const goal = goals.monitorLifecycle(id);
-    if (goal !== null && (goal.snapshotUnconfirmed || !['stopped', 'completed'].includes(goal.state))) return null;
+    if (goal !== null && (goal.snapshotUnconfirmed || !['stopped', 'completed', 'paused'].includes(goal.state))) return null;
     const goalState = goal === null ? null : goals.diagnostic(id);
     if (goal !== null && (goalState?.state !== goal.state || goalState.cleanupPending !== false || goalState.error)) return null;
-    const completion = goal?.state === 'completed' ? goals.dashboardCompletionSeal(id) : null;
-    if (goal?.state === 'completed' && (typeof completion !== 'string' || !SHA256.test(completion))) return null;
+    const completion = goal !== null ? goals.dashboardCompletionSeal(id) : null;
+    if (goal !== null && (typeof completion !== 'string' || !SHA256.test(completion))) return null;
     for (const worker of workers) {
       const state = monitorWorker(id, worker);
       if (state.state !== 'idle' || state.snapshotUnconfirmed) return null;
@@ -3020,7 +3020,7 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
     liveOwnerCheck(cur) {
       if (cur?.state !== 'active' && cur?.state !== 'snapshot') return null;
       const p = projects.get(cur.projectId), record = workspaceDashboardGrants.get(p);
-      return record?.followStamp ? guard => verifyPublicationOwner(p, guard, { allowCache: cur.state === 'active' }) : null;
+      return record?.followStamp ? guard => verifyPublicationOwner(p, guard, { allowCache: cur.state === 'active' || cur.state === 'snapshot' }) : null;
     }});
   const DASHBOARD_PREPARE_RETRY_MS = 15000;
   async function prepareDashboardCurrent(guard) {
@@ -3083,8 +3083,18 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
         const p = projects.get(result.projectId), activation = goals.monitorLifecycle(result.projectId)?.activation?.order;
         const current = goals.diagnostic(result.projectId);
         if (p && Number.isSafeInteger(activation) && activation > 0 && current?.generation === result.generation
-          && ['sessionId', 'sessionPath', 'agentId', 'cwd', 'kind'].every(k => p.meta.main?.[k] === result.main?.[k])
-          && p.meta.creator?.sessionPath === ctx.sessionPath) grantWorkspaceDashboard(p, activation);
+          && ['sessionId', 'agentId', 'cwd', 'kind'].every(k => p.meta.main?.[k] === result.main?.[k])
+          && p.meta.creator?.sessionPath === ctx.sessionPath) {
+          if (getFollowState(p) === 'absent') {
+            try { await track(p, followConsent.set(p, true, ctx)); } catch { /* fall back to in-memory active grant */ }
+          } else if (getFollowState(p) === 'enabled') {
+            const stamp = getFollowStamp(p);
+            if (savedFollowChoice?.project !== p || savedFollowChoice.stamp !== stamp) {
+              savedFollowChoice = { project: p, stamp }; savedFollowReader = null;
+            }
+          }
+          if (!lookupWorkspaceGrant(p)) grantWorkspaceDashboard(p, activation);
+        }
       } catch { /* the successful Goal result is independent of display */ }
     }
     return result;

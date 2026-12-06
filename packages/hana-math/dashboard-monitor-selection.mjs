@@ -33,10 +33,11 @@ export function observeProjectLifecycle({ reliable, goal, workers }) {
 // Snapshot eligibility is an additional observation, never an upgrade to the
 // legacy monitor's active-only contract. On a Goal project only Goal completion
 // can qualify, even when one of its workers has independently finished.
+const GOAL_SNAPSHOT_STATES = new Set(['completed', 'stopped', 'paused']);
 export function observeProjectSnapshot(goal, workers) {
   if (goal?.snapshotUnconfirmed === true || workers.some(w => !['active', 'idle'].includes(w.state) || w.snapshotUnconfirmed === true)) return unknown;
   if (workers.some(w => w.state === 'active')) return unknown;
-  const candidates = goal?.state === 'completed' ? [goal.terminal].filter(x => x !== undefined)
+  const candidates = GOAL_SNAPSHOT_STATES.has(goal?.state) ? [goal.terminal].filter(x => x !== undefined)
     : goal === null ? workers.filter(w => w.terminal !== undefined).map(w => w.terminal) : [];
   let terminal;
   for (const evidence of candidates) {
