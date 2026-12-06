@@ -36,9 +36,9 @@ const ROLES = ['main', 'worker', 'verifier'];
 const SETUP_CAPABILITIES = ['app/agents.read', 'app/agents.manage', 'app/resources.read', 'app/resources.write', 'app/runtime.execute', 'app/tools.expose-to-model', 'app/tasks.manage', 'app/session.start-turn', 'app/session.switch-model', 'app/session.tools.configure', 'app/session.stage-file'];
 const SHARED_MUTATIONS = new Set(['gm_add', 'fact_submit', 'fact_revoke']);
 const MUTATIONS = new Set([...SHARED_MUTATIONS, 'local_memory_append']);
-const WORKER_OBSERVATIONS = new Set(['gm_search', 'fact_search', 'local_memory_read']);
+const WORKER_OBSERVATIONS = new Set(['gm_search', 'gm_recent', 'gm_get', 'fact_search', 'local_memory_read', 'local_memory_search']);
 const WORKER_SKILL_READ_GUIDANCE = 'To use a skill listed for this round, pass only the exact <location> from its entry as the `path` argument to native `read`; if the skill is unlisted or the read fails, skip it and continue your research.';
-const SEARCH_KINDS = ['conclusion', 'example', 'counterexample', 'proof_attempt', 'plan', 'dead_end', 'direction', 'obstacle', 'master_guidance', 'verification', 'elaboration'];
+const SEARCH_KINDS = ['conclusion', 'example', 'counterexample', 'proof_attempt', 'plan', 'dead_end', 'direction', 'obstacle', 'master_guidance', 'elaboration'];
 function taskReceipt(value, taskId, status) {
   check(value && value.ok !== false && value.taskId === taskId && value.pluginId === 'hana-math'
     && (!status || value.status === status), 'TASK_RECEIPT_MISMATCH');
@@ -92,11 +92,47 @@ function canonical(v) { return JSON.stringify(v, (_, x) => object(x) ? Object.fr
 const exactKeys = (value, keys) => object(value) && Object.keys(value).length === keys.length && keys.every(key => Object.hasOwn(value, key));
 const matchesId = (re, value) => typeof value === 'string' && re.exec(value)?.[0] === value;
 const positiveScore = value => Number.isFinite(value) && value > 0;
+const gmSummaryMatches = (entry, expectedKind = null) => exactKeys(entry, ['id', 'kind', 'author', 'timestamp_utc', 'status', 'fact_id', 'links', 'claim_preview'])
+  && matchesId(FID, entry.id)
+  && (expectedKind !== null ? entry.kind === expectedKind : SEARCH_KINDS.includes(entry.kind))
+  && typeof entry.author === 'string' && typeof entry.timestamp_utc === 'string' && typeof entry.status === 'string'
+  && (entry.fact_id === null || matchesId(FID, entry.fact_id))
+  && object(entry.links) && typeof entry.claim_preview === 'string';
 // Pure eligibility checks on the exact trusted Core result, not on a tool DTO.
 function workerObservationMatches(operation, args, value) {
   if (operation === 'local_memory_read') {
     // Python deliberately preserves arbitrary upstream note.record objects.
-    return exactKeys(value, ['entries']) && Array.isArray(value.entries) && value.entries.every(object);
+    return exactKeys(value, ['entries', 'total', 'offset', 'limit', 'returned', 'has_more'])
+      && Array.isArray(value.entries) && value.entries.every(object)
+      && Number.isInteger(value.total) && value.total >= 0
+      && Number.isInteger(value.offset) && value.offset >= 0
+      && Number.isInteger(value.limit) && value.limit >= 1
+      && Number.isInteger(value.returned) && value.returned === value.entries.length && value.returned <= value.limit
+      && typeof value.has_more === 'boolean';
+  }
+  if (operation === 'local_memory_search') {
+    return typeof args.query === 'string' && value?.query === args.query
+      && exactKeys(value, ['query', 'count', 'results']) && Array.isArray(value.results)
+      && value.count === value.results.length && value.count <= (args.limit ?? 10)
+      && value.results.every(row => exactKeys(row, ['score', 'timestamp_utc', 'entry'])
+        && positiveScore(row.score) && typeof row.timestamp_utc === 'string' && object(row.entry));
+  }
+  if (operation === 'gm_recent') {
+    if (!exactKeys(value, ['entries', 'total', 'returned', 'has_more', 'next_before_id'])) return false;
+    if (!Array.isArray(value.entries) || value.returned !== value.entries.length || value.returned > (args.limit ?? 20)) return false;
+    if (!Number.isInteger(value.total) || value.total < 0 || typeof value.has_more !== 'boolean') return false;
+    if (value.next_before_id !== null && !matchesId(FID, value.next_before_id)) return false;
+    return value.entries.every(entry => gmSummaryMatches(entry));
+  }
+  if (operation === 'gm_get') {
+    if (!exactKeys(value, ['entry']) || !object(value.entry)) return false;
+    const e = value.entry;
+    return exactKeys(e, ['id', 'kind', 'author', 'timestamp_utc', 'claim', 'evidence', 'verifiable', 'status', 'fact_id', 'links', 'glossary'])
+      && matchesId(FID, e.id) && e.id === args.id && SEARCH_KINDS.includes(e.kind)
+      && typeof e.author === 'string' && typeof e.timestamp_utc === 'string'
+      && typeof e.claim === 'string' && typeof e.evidence === 'string'
+      && typeof e.verifiable === 'boolean' && typeof e.status === 'string'
+      && (e.fact_id === null || matchesId(FID, e.fact_id)) && object(e.links) && object(e.glossary);
   }
   if (typeof args.query !== 'string' || value?.query !== args.query) return false;
   if (operation === 'fact_search') return exactKeys(value, ['query', 'results']) && Array.isArray(value.results)
@@ -110,8 +146,7 @@ function workerObservationMatches(operation, args, value) {
       const group = value.results_by_kind[kind];
       return exactKeys(group, ['count', 'results']) && Array.isArray(group.results) && group.count === group.results.length
         && group.count <= (args.limit_per_kind ?? 10) && group.results.every(row => exactKeys(row, ['score', 'entry'])
-          && positiveScore(row.score) && object(row.entry) && matchesId(FID, row.entry.id) && row.entry.kind === kind
-          && typeof row.entry.claim === 'string' && typeof row.entry.evidence === 'string' && typeof row.entry.author === 'string');
+          && positiveScore(row.score) && gmSummaryMatches(row.entry, kind));
     });
 }
 function passedPreparationMatches(args, value) {
@@ -1106,7 +1141,7 @@ export async function createResearchService(sdk, { contexts, profiles, createCor
       await phase(r, 'working');
       const task = await step(r, () => store.read(`${worker.relative}/TASK.md`));
       check(task.toString('utf8').trim().length > 0, 'MAIN_ASSIGNMENT_MISSING');
-      const prompt = `Mathematics is text-only; do not run computation or experiments.\nCall math_worker_context({section:"assignment"}) for your current assignment (which direction/subgoal is yours).\nWorker ${r.meta.mode === 'project-worker' ? 'mathematical round' : 'turn'} ${n}/3.\nResume from state: call math_worker_context({section:"guidance"}) for the latest master_guidance; use gm_search for relevant findings and dead ends. Use fact_get({fact_id}) for known facts; use fact_search({query}) to find IDs. DO NOT restart from zero; build on what is already there.\nKeep going: assess -> pick skills adaptively -> act -> persist, repeatedly. An open problem is not a reason to stop. Do NOT finalize prematurely.\nUse math_local_memory for ${r.meta.mode === 'project-worker' ? 'this logical worker’s persistent' : 'this run private'} notes.\n${NATIVE_LITERATURE_GUIDANCE.replace(': the verifier receives Statement/Proof and predecessor paths, not candidate metadata.', '.')}\n${feedback ? `Latest actual feedback (not proof of the entire problem):\n${JSON.stringify(feedback)}` : ''}\nAfter an explicit precheck rejection, revise and resubmit within this turn. At most one candidate may be pending. ${r.meta.mode === 'project-worker' ? 'Pending is not accepted. On pending, end the current Hana model turn to await actual verification feedback in this same session. A Hana turn ending is not the end of this mathematical round. After feedback, you may revise or submit a new candidate; only end without a candidate to finish the mathematical round.' : 'On pending, end this turn immediately and wait for verification; pending is not accepted. The coordinator verifies after the turn ends. End without submission if there is no new candidate.'}`;
+      const prompt = `Mathematics is text-only; do not run computation or experiments.\nCall math_worker_context({section:"assignment"}) for your current assignment (which direction/subgoal is yours).\nWorker ${r.meta.mode === 'project-worker' ? 'mathematical round' : 'turn'} ${n}/3.\nResume from state: call math_worker_context({section:"guidance"}) for the latest master_guidance; use gm_recent / gm_search for compact summaries of relevant findings and dead ends, then gm_get({id}) for full entries. Use fact_get({fact_id}) for known facts; use fact_search({query}) to find IDs. DO NOT restart from zero; build on what is already there.\nKeep going: assess -> pick skills adaptively -> act -> persist, repeatedly. An open problem is not a reason to stop. Do NOT finalize prematurely.\nUse math_local_memory for ${r.meta.mode === 'project-worker' ? 'this logical worker’s persistent' : 'this run private'} notes.\n${NATIVE_LITERATURE_GUIDANCE.replace(': the verifier receives Statement/Proof and predecessor paths, not candidate metadata.', '.')}\n${feedback ? `Latest actual feedback (not proof of the entire problem):\n${JSON.stringify(feedback)}` : ''}\nAfter an explicit precheck rejection, revise and resubmit within this turn. At most one candidate may be pending. ${r.meta.mode === 'project-worker' ? 'Pending is not accepted. On pending, end the current Hana model turn to await actual verification feedback in this same session. A Hana turn ending is not the end of this mathematical round. After feedback, you may revise or submit a new candidate; only end without a candidate to finish the mathematical round.' : 'On pending, end this turn immediately and wait for verification; pending is not accepted. The coordinator verifies after the turn ends. End without submission if there is no new candidate.'}`;
       if (r.meta.mode === 'project-worker') {
         feedback = await controlledWorkerRound(r, worker, prompt) ?? feedback;
         continue;
@@ -2820,10 +2855,34 @@ export async function createResearchService(sdk, { contexts, profiles, createCor
         return value;
       }
       if (name === 'math_local_memory') {
-        check(binding.role === 'worker', 'ROLE_DENIED'); fields(args, ['action', 'text'], ['action']);
-        check(args.action === 'append' || args.action === 'read', 'INVALID_INPUT');
-        if (args.action === 'append') text(args.text, 256 * 1024); else check(!Object.hasOwn(args, 'text'), 'INVALID_INPUT');
-        return args.action === 'read' ? observe('local_memory_read', {}) : coreCall(r, binding, 'local_memory_append', { text: args.text });
+        check(binding.role === 'worker', 'ROLE_DENIED');
+        check(['read', 'append', 'search'].includes(args.action), 'INVALID_INPUT');
+        if (args.action === 'append') {
+          fields(args, ['action', 'text'], ['action', 'text']);
+          text(args.text, 256 * 1024);
+          return coreCall(r, binding, 'local_memory_append', { text: args.text });
+        }
+        if (args.action === 'search') {
+          fields(args, ['action', 'query', 'limit'], ['action', 'query']);
+          text(args.query, 4096);
+          const payload = { query: args.query };
+          if (args.limit !== undefined && args.limit !== null) {
+            check(Number.isInteger(args.limit) && args.limit >= 1 && args.limit <= 50, 'INVALID_INPUT');
+            payload.limit = args.limit;
+          }
+          return observe('local_memory_search', payload);
+        }
+        fields(args, ['action', 'limit', 'offset'], ['action']);
+        const payload = {};
+        if (args.limit !== undefined && args.limit !== null) {
+          check(Number.isInteger(args.limit) && args.limit >= 1 && args.limit <= 100, 'INVALID_INPUT');
+          payload.limit = args.limit;
+        }
+        if (args.offset !== undefined && args.offset !== null) {
+          check(Number.isInteger(args.offset) && args.offset >= 0 && args.offset <= Number.MAX_SAFE_INTEGER, 'INVALID_INPUT');
+          payload.offset = args.offset;
+        }
+        return observe('local_memory_read', payload);
       }
       if (name === 'fact_submit') {
         submissionStage = 'slot';
@@ -2869,7 +2928,18 @@ export async function createResearchService(sdk, { contexts, profiles, createCor
           void terminate(r, 'failed', e); throw e;
         }
       }
-      check(['gm_add', 'gm_search', 'fact_search', 'fact_revoke'].includes(name), 'TOOL_NOT_ALLOWED');
+      check(['gm_add', 'gm_search', 'gm_recent', 'gm_get', 'fact_search', 'fact_revoke'].includes(name), 'TOOL_NOT_ALLOWED');
+      if (name === 'gm_get') {
+        try { return await observe('gm_get', args); }
+        catch (error) {
+          if (error?.code === 'RESEARCH_RUNTIME_REJECTED' && error.operation === 'gm_get') {
+            const code = error.coreError?.code;
+            if (code === 'not_found') throw Object.assign(failure('GM_NOT_FOUND'), { cause: error, runtime: runtimeFailureInfo(error) });
+            if (code === 'size_limit') throw Object.assign(failure('GM_GET_TEXT_LIMIT'), { cause: error, runtime: runtimeFailureInfo(error) });
+          }
+          throw error;
+        }
+      }
       if (WORKER_OBSERVATIONS.has(name)) return observe(name, args);
       const value = await coreCall(r, binding, name, args);
       if (name === 'fact_revoke') {

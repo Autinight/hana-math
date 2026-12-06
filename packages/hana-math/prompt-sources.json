@@ -13,7 +13,7 @@
       "sha256": "2a6ba2b3fd4e267e587e90bcc63c45d0f8c73bf16e403b3ba0e18a56673ae975",
       "sourceGitHead": "839c471d0560b9b5308afc6cbb59a138819fe16c",
       "sourceLocallyModified": false,
-      "adaptedSha256": "333f947a11d6b3a71712afa5849d9fa10f250cb31a5ea4e16668792e250a8bd0",
+      "adaptedSha256": "7a588a6e74860835c74757f238d985f28548f48e95935f7d21fbe8d15da80294",
       "adaptation": {
         "module": "contract-adaptation.mjs",
         "replacements": 5
@@ -24,7 +24,7 @@
       "sha256": "44576585a4975f4417f0adf78e6ec1bb71be316fde7e4ab182020d831ef8ab19",
       "sourceGitHead": "839c471d0560b9b5308afc6cbb59a138819fe16c",
       "sourceLocallyModified": false,
-      "adaptedSha256": "9ad5a3411b4dea271fad6f521c9d1455baf33cdb6ce4e25347aa677107acc36e",
+      "adaptedSha256": "c8fab0130af4204b87ed7eb7c615ecf88167fdbe1cb9b093053f4b1c5d0b609a",
       "adaptation": {
         "module": "contract-adaptation.mjs",
         "replacements": 24

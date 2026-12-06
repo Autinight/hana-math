@@ -35,11 +35,12 @@ import tempfile
 import time
 import uuid
 
+from . import memory as _memory
 from .project_lock import ProjectLockBusy, lock_project
 from danus.core.factgraph import FactGraph, parse_frontmatter, statement_of
 from danus.core.global_memory import GlobalMemory
 from danus.core.local_memory import LocalMemory
-from danus.core.schema import GLOBAL_KINDS, compute_fact_id
+from danus.core.schema import compute_fact_id
 from .service import CoreService
 from .vendor.verify_prechecks import run_prechecks
 
@@ -560,8 +561,10 @@ def validate_operation(op, args, role):
             from .dashboard_memory import valid_selection
             require(valid_selection(args), message='invalid shared dashboard selection')
         return
-    if op in ('prepare_submission', 'fact_submit', 'local_memory_append', 'local_memory_read'):
+    if op in ('prepare_submission', 'fact_submit', 'local_memory_append', 'local_memory_read', 'local_memory_search'):
         require(role == 'worker', 'forbidden', 'worker-only operation')
+    elif op in ('gm_recent', 'gm_get'):
+        require(role in ('main', 'worker'), 'forbidden', 'operation not allowed for role')
     elif op not in ('fact_get', 'fact_list', 'fact_list_page'):
         require(op in CoreService(Path('/'), author='validation', role=role).available_tools,
                 'forbidden', 'operation not allowed for role')
@@ -569,7 +572,7 @@ def validate_operation(op, args, role):
         candidate(args)
     elif op == 'gm_add':
         fields(args, {'kind', 'claim', 'evidence', 'verifiable', 'glossary', 'links'}, {'kind', 'claim'})
-        require(args['kind'] in GLOBAL_KINDS)
+        require(args['kind'] in _memory.MODEL_GLOBAL_KIND_SET)
         text(args['claim'], nonempty=True)
         text(args.get('evidence') or '')
         require(args.get('verifiable') is None or type(args['verifiable']) is bool)
@@ -577,14 +580,36 @@ def validate_operation(op, args, role):
         require(args.get('links') is None or isinstance(args['links'], dict))
     elif op in ('gm_search', 'fact_search'):
         key = 'limit_per_kind' if op == 'gm_search' else 'limit'
-        fields(args, {'query', key, 'kinds'} if op == 'gm_search' else {'query', key}, {'query'})
+        fields(args, {'query', key, 'kinds', 'include_verified'} if op == 'gm_search' else {'query', key}, {'query'})
         text(args['query'], MAX_SMALL_TEXT)
         limit = args.get(key)
         if limit is None:
             limit = 10
         require(type(limit) is int and 1 <= limit <= MAX_ITEMS)
+        if op == 'gm_search':
+            if 'kinds' in args and args['kinds'] is not None:
+                require(isinstance(args['kinds'], list)
+                        and all(isinstance(k, str) and k in _memory.MODEL_GLOBAL_KIND_SET for k in args['kinds']))
+            if 'include_verified' in args and args['include_verified'] is not None:
+                require(type(args['include_verified']) is bool)
+    elif op == 'gm_recent':
+        fields(args, {'limit', 'kinds', 'author', 'subgoal', 'before_id', 'include_verified'})
+        if 'limit' in args and args['limit'] is not None:
+            require(type(args['limit']) is int and 1 <= args['limit'] <= _memory.MAX_GM_RECENT_LIMIT)
         if 'kinds' in args and args['kinds'] is not None:
-            require(isinstance(args['kinds'], list) and all(isinstance(k, str) and k in GLOBAL_KINDS for k in args['kinds']))
+            require(isinstance(args['kinds'], list)
+                    and all(isinstance(k, str) and k in _memory.MODEL_GLOBAL_KIND_SET for k in args['kinds']))
+        if 'author' in args and args['author'] is not None:
+            text(args['author'], 128, True)
+        if 'subgoal' in args and args['subgoal'] is not None:
+            text(args['subgoal'], 128, True)
+        if 'before_id' in args and args['before_id'] is not None:
+            require(matches(FID, args['before_id']), message='invalid before_id')
+        if 'include_verified' in args and args['include_verified'] is not None:
+            require(type(args['include_verified']) is bool)
+    elif op == 'gm_get':
+        fields(args, {'id'}, {'id'})
+        require(matches(FID, args['id']), message='invalid global memory ID')
     elif op in ('fact_get', 'fact_revoke'):
         fields(args, {'fact_id', 'reason'} if op == 'fact_revoke' else {'fact_id'},
                {'fact_id', 'reason'} if op == 'fact_revoke' else {'fact_id'})
@@ -593,8 +618,19 @@ def validate_operation(op, args, role):
             text(args['reason'], MAX_SMALL_TEXT, True)
     elif op == 'fact_list_page':
         fact_page_options(args)
-    elif op == 'fact_list' or op == 'local_memory_read':
+    elif op == 'fact_list':
         fields(args, set())
+    elif op == 'local_memory_read':
+        fields(args, {'limit', 'offset'})
+        if 'limit' in args and args['limit'] is not None:
+            require(type(args['limit']) is int and 1 <= args['limit'] <= _memory.MAX_LOCAL_READ_LIMIT)
+        if 'offset' in args and args['offset'] is not None:
+            require(type(args['offset']) is int and 0 <= args['offset'] <= MAX_SAFE_INTEGER)
+    elif op == 'local_memory_search':
+        fields(args, {'query', 'limit'}, {'query'})
+        text(args['query'], MAX_SMALL_TEXT, nonempty=True)
+        if 'limit' in args and args['limit'] is not None:
+            require(type(args['limit']) is int and 1 <= args['limit'] <= _memory.MAX_LOCAL_SEARCH_LIMIT)
     elif op == 'local_memory_append':
         fields(args, {'text'}, {'text'})
         text(args['text'], nonempty=True)
@@ -681,22 +717,54 @@ def _local_windows(private, request):
         require(observed + reserve <= MAX_JSON, 'size_limit', 'local memory channel exceeds 1 MiB',
                 diagnostic=refusal_diagnostic('other-file-bytes', observed, False, MAX_JSON, reserve))
 
-    if request['operation'] == 'local_memory_append':
+    op = request['operation']
+    args = request['arguments']
+    if op == 'local_memory_append':
         # Same record/timestamp ordering and partial-append behavior as LocalMemory.
-        for channel, fields in [('notes', {'channel': 'notes', 'record': local_record(request)}),
-                                ('events', {'event_type': 'local_append', 'channel': 'notes'})]:
-            line = json.dumps({'timestamp_utc': utc_now(), **fields}, ensure_ascii=False) + '\n'
+        for channel, payload in [('notes', {'channel': 'notes', 'record': local_record(request)}),
+                                 ('events', {'event_type': 'local_append', 'channel': 'notes'})]:
+            line = json.dumps({'timestamp_utc': utc_now(), **payload}, ensure_ascii=False) + '\n'
             _win.append(private / (channel + '.jsonl'), line.encode('utf-8'), size_check)
     check_local_files(private)
-    entries = []
+    notes = []
     for line in io.StringIO(_read_optional(private / 'notes.jsonl').decode('utf-8'), newline=None):
         try:
             item = json.loads(line.strip())
         except json.JSONDecodeError:
             continue
-        if isinstance(item, dict):
-            entries.append(item['record'])
-    return {'entries': entries}
+        if isinstance(item, dict) and isinstance(item.get('record'), dict):
+            notes.append(item)
+    if op == 'local_memory_search':
+        limit = args.get('limit') if args.get('limit') is not None else _memory.DEFAULT_LOCAL_SEARCH_LIMIT
+        return _memory.search_local_notes(notes, args['query'], limit=limit)
+    limit = (args.get('limit') if args.get('limit') is not None else _memory.DEFAULT_LOCAL_READ_LIMIT) if op == 'local_memory_read' else _memory.DEFAULT_LOCAL_READ_LIMIT
+    offset = (args.get('offset') if args.get('offset') is not None else 0) if op == 'local_memory_read' else 0
+    return _memory.paginate_local_notes(notes, limit=limit, offset=offset)
+
+
+def _record_wrong_verification_locally(private, request, result, pins):
+    """Persist a bounded copy of a rejected (verdict='wrong') fact_submit into the
+    submitting worker's private local_memory. Best-effort on 1 MiB capacity limit."""
+    record = _memory.build_wrong_verification_note(request, result)
+    safe_path(private, directory=True, create=True)
+    if _win:
+        pins.enter_context(_win.pinned_directory(private))
+    try:
+        check_local_files(private, record)
+    except Rejected as error:
+        if error.code == 'size_limit':
+            return
+        raise
+    if _win:
+        def size_check(observed, reserve):
+            require(observed + reserve <= MAX_JSON, 'size_limit', 'local memory channel exceeds 1 MiB',
+                    diagnostic=refusal_diagnostic('other-file-bytes', observed, False, MAX_JSON, reserve))
+        for channel, payload in [('notes', {'channel': 'notes', 'record': record}),
+                                 ('events', {'event_type': 'local_append', 'channel': 'notes'})]:
+            line = json.dumps({'timestamp_utc': utc_now(), **payload}, ensure_ascii=False) + '\n'
+            _win.append(private / (channel + '.jsonl'), line.encode('utf-8'), size_check)
+    else:
+        LocalMemory(private.parent).append('notes', record)
 
 
 class _ObservedPath:
@@ -727,17 +795,6 @@ def _fact_ids(root, observed):
     if observed is None:
         return FactGraph(root).list()
     return sorted(p.stem for p in _ObservedPath(observed, Path('fact_graph/facts')).glob('*.md'))
-
-
-def _search_windows(root, observed, operation, args):
-    # Reuse the upstream BM25/search implementation over verified inventory bytes.
-    if operation == 'gm_search':
-        memory = GlobalMemory(root)
-        memory.dir = _ObservedPath(observed, Path('global_memory'))
-        return memory.search(**args)
-    graph = FactGraph(root)
-    graph.facts_dir = _ObservedPath(observed, Path('fact_graph/facts'), directory=True)
-    return {'query': args['query'], 'results': graph.search(**args)}
 
 
 def execute(root, private, request, *, _inventory=None):
@@ -807,16 +864,72 @@ def execute(root, private, request, *, _inventory=None):
             # Do not expose LocalMemory.append's absolute-path return value.
             memory.append('notes', local_record(request))
         check_local_files(private)
-        # Return note.record, without timestamps/channel wrappers or events.
-        # Facade-created records are exactly {requestId, author, text}; existing
-        # upstream notes retain their original record object. No memory.json
-        # fallback, migration, or alternate format is created/read here.
-        return {'entries': [note['record'] for note in memory.read('notes')]}
-    if _inventory is not None and op in ('gm_search', 'fact_search'):
-        return _search_windows(root, _inventory, op, args)
+        notes = memory.read('notes')
+        if op == 'local_memory_search':
+            limit = args.get('limit') if args.get('limit') is not None else _memory.DEFAULT_LOCAL_SEARCH_LIMIT
+            return _memory.search_local_notes(notes, args['query'], limit=limit)
+        limit = (args.get('limit') if args.get('limit') is not None else _memory.DEFAULT_LOCAL_READ_LIMIT) if op == 'local_memory_read' else _memory.DEFAULT_LOCAL_READ_LIMIT
+        offset = (args.get('offset') if args.get('offset') is not None else 0) if op == 'local_memory_read' else 0
+        return _memory.paginate_local_notes(notes, limit=limit, offset=offset)
+    if op == 'gm_search':
+        limit = args.get('limit_per_kind') if args.get('limit_per_kind') is not None else _memory.DEFAULT_GM_SEARCH_LIMIT
+        return _memory.gm_search(
+            root, args['query'],
+            kinds=args.get('kinds'),
+            limit_per_kind=limit,
+            include_verified=bool(args.get('include_verified', False)),
+            inventory=_inventory,
+            read_file_bytes=read_bytes,
+        )
+    if op == 'gm_recent':
+        limit = args.get('limit') if args.get('limit') is not None else _memory.DEFAULT_GM_RECENT_LIMIT
+        return _memory.gm_recent(
+            root,
+            limit=limit,
+            kinds=args.get('kinds'),
+            author=args.get('author'),
+            subgoal=args.get('subgoal'),
+            before_id=args.get('before_id'),
+            include_verified=bool(args.get('include_verified', False)),
+            inventory=_inventory,
+            read_file_bytes=read_bytes,
+        )
+    if op == 'gm_get':
+        found = _memory.gm_get(root, args['id'], inventory=_inventory, read_file_bytes=read_bytes)
+        require(found is not None, 'not_found', 'global memory entry not found')
+        size = len(encoded(found))
+        require(size <= _memory.MODEL_TOOL_TEXT_BYTES, 'size_limit',
+                'global memory entry exceeds 32 KiB tool text limit',
+                diagnostic=refusal_diagnostic('response-bytes', size, False, _memory.MODEL_TOOL_TEXT_BYTES, 0))
+        return found
+    if op == 'fact_search':
+        ids = []
+        raws = []
+        for fid in _fact_ids(root, _inventory):
+            rel = Path('fact_graph') / 'facts' / (fid + '.md')
+            rev = Path('fact_graph') / '_revoked' / (fid + '.md')
+            if _inventory is not None:
+                if rev in _inventory or rel not in _inventory:
+                    continue
+                raw = _inventory[rel].decode('utf-8')
+            else:
+                if (root / rev).exists():
+                    continue
+                raw = read_bytes(root / rel, _reason='shared-fact-bytes').decode('utf-8')
+            ids.append(fid)
+            raws.append(raw)
+        limit = args.get('limit') if args.get('limit') is not None else 10
+        return _memory.fact_search(ids, raws, args['query'], limit=limit)
     service = CoreService(root, author=ctx['author'], role=ctx['role'],
                           problem_id=ctx['projectId'], verifier=provider)
-    return service.call(op, args)
+    result = service.call(op, args)
+    if (op == 'fact_submit' and result.get('accepted') is True
+            and isinstance(result.get('fact_id'), str) and not result.get('write_error')):
+        source_id = args.get('source_id')
+        if (isinstance(source_id, str) and matches(FID, source_id)
+                and _memory.gm_entry_exists(root, source_id, read_file_bytes=read_bytes)):
+            GlobalMemory(root).set_status(source_id, 'verified', fact_id=result['fact_id'])
+    return result
 
 
 def _canonical_core_bytes(relative, data, before):
@@ -966,6 +1079,8 @@ def dispatch(data_dir, request):
                         diagnostic=refusal_diagnostic('response-bytes', response_bytes, False, MAX_JSON, 0))
                 atomic_write(journal, encoded({'state': 'ended', 'fingerprint': fingerprint, 'response': response}))
                 return response
+            if op == 'fact_submit' and result.get('accepted') is False and result.get('verdict') == 'wrong':
+                _record_wrong_verification_locally(private, request, result, pins)
         elif op == 'dashboard_factgraph':
             fg_args = ({key: value for key, value in request['arguments'].items() if key != 'terminal'}
                        if terminal else request['arguments'])

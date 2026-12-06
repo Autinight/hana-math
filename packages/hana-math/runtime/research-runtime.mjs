@@ -31,7 +31,7 @@ async function serialIpc(root, operation) {
   finally { if (ipcQueues.get(root) === tail) ipcQueues.delete(root); }
 }
 export const PROJECT_FACT_DIGEST_BATCH = 'fact_digest_batch';
-const OPS = new Set(['gm_add', 'gm_search', 'fact_search', 'fact_revoke', 'prepare_submission', 'fact_submit', 'fact_get', 'fact_list', 'fact_list_page', PROJECT_FACT_DIGEST_BATCH, 'dashboard_factgraph', 'dashboard_memory', 'local_memory_append', 'local_memory_read', WORKER_CONTEXT_CORE]);
+const OPS = new Set(['gm_add', 'gm_search', 'gm_recent', 'gm_get', 'fact_search', 'fact_revoke', 'prepare_submission', 'fact_submit', 'fact_get', 'fact_list', 'fact_list_page', PROJECT_FACT_DIGEST_BATCH, 'dashboard_factgraph', 'dashboard_memory', 'local_memory_append', 'local_memory_read', 'local_memory_search', WORKER_CONTEXT_CORE]);
 
 // Only Creator finalize mints these inputs; copying/JSON cannot recreate the brand.
 const factDigestBatchInputs = new WeakMap();
@@ -131,7 +131,7 @@ export function projectWorkerResultOptions(binding, operation) {
   projectWorkerResultCalls.set(options, { binding, operation });
   return options;
 }
-const workerExchangeOps = new Set(['gm_add', 'fact_submit', 'gm_search', 'fact_search', 'local_memory_read', 'prepare_submission', 'fact_get', WORKER_CONTEXT_CORE]);
+const workerExchangeOps = new Set(['gm_add', 'fact_submit', 'gm_search', 'gm_recent', 'gm_get', 'fact_search', 'local_memory_read', 'local_memory_search', 'prepare_submission', 'fact_get', WORKER_CONTEXT_CORE]);
 export function projectExchangeOptions(signal) {
   const options = Object.freeze({ signal }); projectExchangeCalls.add(options); return options;
 }

@@ -34,7 +34,7 @@ const REPLACEMENTS = {
     },
     {
       from: 'The main Codex session is configured in `.codex/config.toml` with `ultra`\nreasoning effort and the main-role Danus MCP servers. Workers use the separately\nconfigured `DANUS_WORKER_MODEL` and their own role-gated MCP surface.\n\nRequired service before proving:\n\n```bash\nbash scripts/services.sh up verify\n```\n\nPrimary controls: `danus list/new/assign/start/status/stop/finalize`; MCP tools\n`gm_add`, `gm_search`, `fact_search`, `fact_revoke`, and\n`search_arxiv_theorems`. Main-agent skills live in `.agents/skills/`.',
-      to: 'The main role runs in a Hana Agent session owned by this App, with the models\nsaved in Math settings. Workers and the verifier run in their own App-owned sessions\nwith the same saved-role models; each role\'s tools are fixed by the role table.\n\nServices are started by the Host; there is no shell entrypoint to run. The Core is\nthe App\'s bundled Python engine, reached through the App tools.\n\nPrimary controls: `math_project` (`create`, `list`, `status`, `start`, `stop`,\n`assign`), plus `math_assign` for per-worker tasks; Core tools `gm_add`,\n`gm_search`, `fact_search`, `fact_revoke`, and `search_arxiv_theorems`. Role skills\nare mounted from this App package.',
+      to: 'The main role runs in a Hana Agent session owned by this App, with the models\nsaved in Math settings. Workers and the verifier run in their own App-owned sessions\nwith the same saved-role models; each role\'s tools are fixed by the role table.\n\nServices are started by the Host; there is no shell entrypoint to run. The Core is\nthe App\'s bundled Python engine, reached through the App tools.\n\nPrimary controls: `math_project` (`create`, `list`, `status`, `start`, `stop`,\n`assign`), plus `math_assign` for per-worker tasks; Core tools `gm_add`,\n`gm_search`, `gm_recent`, `gm_get`, `fact_search`, `fact_revoke`, and\n`search_arxiv_theorems`. Role skills are mounted from this App package.',
       why: 'No codex, no services.sh, no danus CLI: the App owns sessions, models and the Core.',
     },
   ],
@@ -51,13 +51,13 @@ const REPLACEMENTS = {
     },
     {
       from: 'Your own running log. Write/read/grep\n  your own files (`local_memory/notes.jsonl`, `events.jsonl`): raw thinking and\n  branch decisions into `notes`, what you did into `events`. Nobody else reads it.\n  No tool — just files.',
-      to: 'Your own running log. Read and append raw thinking,\n  branch decisions and what you did with `math_local_memory` (`read` / `append`).\n  Nobody else reads it.',
-      why: 'Private notes use the worker memory tool (parity A-03).',
+      to: 'Your own running log. Read, search, and append raw thinking,\n  branch decisions and what you did with `math_local_memory` (`read` / `search` /\n  `append`). Nobody else reads it.',
+      why: 'Private notes use the worker memory tool with pagination and search (parity A-03 / Phase 1).',
     },
     {
-      from: '**`gm_add`**; recall with **`gm_search`** (and read the `<kind>.jsonl` files\n  directly).',
-      to: '**`gm_add`**; recall with **`gm_search`**.',
-      why: 'Remove the old direct read.',
+      from: '**`gm_add`**; recall with **`gm_search`** (and read the `<kind>.jsonl` files\n  directly). Kinds: `conclusion` `example` `counterexample` `proof_attempt`\n  (verifiable — carry an explicit proof/construction as evidence) · `plan`\n  `dead_end` `direction` `obstacle` (judgments) · `verification` (auto-logged\n  verification outcomes — read these to learn from siblings\' rejections).',
+      to: '**`gm_add`**; recall compact summaries with **`gm_search`** or **`gm_recent`**, then\n  read one full entry with **`gm_get({id})`**. Kinds: `conclusion` `example`\n  `counterexample` `proof_attempt` (verifiable — carry an explicit proof/construction\n  as evidence) · `plan` `dead_end` `direction` `obstacle` (judgments). Your own\n  rejected `fact_submit` feedback is recorded privately in `math_local_memory`\n  (publish a concise `dead_end`/`obstacle`/`counterexample` via `gm_add` only if\n  it reveals a project-wide obstruction).',
+      why: 'Two-stage global memory summaries and removal of verification from shared model memory.',
     },
     {
       from: 'verifier-accepted facts. Read a fact directly (`fact_graph/facts/<id>.md`).',
@@ -91,8 +91,8 @@ const REPLACEMENTS = {
     },
     {
       from: 'First read `TASK.md` (your assignment) and `master_guidance`; `gm_search` recent\nglobal memory (siblings\' findings, dead ends, `verification` traces); read the\nfact graph facts you might build on; recall your local memory.',
-      to: 'First call `math_worker_context({section:"assignment"})` and\n`math_worker_context({section:"guidance"})`; use `gm_search` to recall global memory\n(siblings\' findings, dead ends, `verification` traces); use `fact_get({fact_id})`\nfor facts you might build on and recall your local memory.',
-      why: 'Resume through the real input channels.',
+      to: 'First call `math_worker_context({section:"assignment"})` and\n`math_worker_context({section:"guidance"})`; use `gm_recent` / `gm_search` for\ncompact summaries (siblings\' findings and dead ends) and `gm_get({id})` for full\nentries; use `fact_get({fact_id})` for facts you might build on and recall your\nlocal memory with `math_local_memory` (`read` / `search`).',
+      why: 'Resume through the real two-stage and paginated input channels.',
     },
     {
       from: 'the glossary check, calls the verifier, writes the fact **iff accepted**, and\n**always records the verdict to global memory** (kind `verification`), so an\noutcome is never lost. The verifier is the sole authority on correctness; no\npeer/LLM opinion substitutes for it. Two edge cases to handle from the return\nvalue: `verdict="error"` means the verify service was unavailable — just retry;\nan accepted submission with `write_error` (e.g. a predecessor was revoked) means\nthe fact was not written — re-prove or avoid that predecessor. If a submission\ndoes not pass:',
@@ -101,8 +101,8 @@ const REPLACEMENTS = {
     },
     {
       from: 'Each `fact_submit` outcome is logged to global memory (kind `verification`);\n`gm_search` it to learn from siblings\' rejections rather than repeating them. On\naccept, **cite the returned `fact_id`** downstream and build only on facts.',
-      to: 'Recall recorded `verification` findings with `gm_search` to learn from siblings\'\nrejections rather than repeating them. On acceptance, **cite the returned\n`fact_id`** downstream and build only on facts.',
-      why: 'Do not promise a trace for a precheck rejection or operational failure.',
+      to: 'Rejected `fact_submit` feedback is saved to your own `math_local_memory` (not\nshared global memory); publish a concise `dead_end`/`obstacle`/`counterexample`\nonly if it reveals a project-wide obstruction. On acceptance, **cite the\nreturned `fact_id`** downstream and build only on facts.',
+      why: 'Wrong verdicts go to submitter local memory rather than shared global memory.',
     },
     {
       from: 'the Greek parameter names — see DATA_MODEL §3',
@@ -126,8 +126,8 @@ const REPLACEMENTS = {
     },
     {
       from: '- MCP: `gm_add` (publish a finding), `gm_search` (BM25 recall over findings),\n',
-      to: '- Tools: `gm_add` (publish a finding), `gm_search` (BM25 recall over findings),\n',
-      why: 'These are App tools.'
+      to: '- Tools: `gm_add` (publish a finding), `gm_search` / `gm_recent` (compact summary\n  recall over shared findings), `gm_get` (read one full finding by ID),\n',
+      why: 'Expose two-stage global memory App tools.',
     },
     {
       from: '`search_arxiv_theorems` (Matlas arXiv theorem search). Local\n  memory and all reads are direct file operations — no tool.',

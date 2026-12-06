@@ -73,8 +73,8 @@ test('backend worker on a Windows drive retains exact Host cwd and cannot use an
 });
 
 const expectedRoles = {
-  main: ['gm_add', 'gm_search', 'fact_search', 'fact_revoke', 'search_arxiv_theorems'],
-  worker: ['gm_add', 'gm_search', 'fact_submit', 'fact_search', 'search_arxiv_theorems'],
+  main: ['gm_add', 'gm_search', 'gm_recent', 'gm_get', 'fact_search', 'fact_revoke', 'search_arxiv_theorems'],
+  worker: ['gm_add', 'gm_search', 'gm_recent', 'gm_get', 'fact_submit', 'fact_search', 'search_arxiv_theorems'],
   verifier: ['search_arxiv_theorems'],
 };
 const expectedIO = { main: ['math_assign'], worker: ['math_local_memory', 'fact_get', 'math_worker_context'], verifier: ['math_verification_report'] };

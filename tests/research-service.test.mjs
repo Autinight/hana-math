@@ -747,7 +747,7 @@ for (const boundary of ['success', 'receipt-write', 'intent-clear', 'prepare-aud
         const gm = f.exchanges.find(e => e.request.operation === 'gm_add');
         await absent(gm.input.cwd);
         const search = await invoke('gm_search', { query: claim });
-        assert.ok(search.results_by_kind.plan.results.some(({ entry }) => entry.id === gmResult.id && entry.claim === claim));
+        assert.ok(search.results_by_kind.plan.results.some(({ entry }) => entry.id === gmResult.id && entry.claim_preview === claim && !Object.hasOwn(entry, 'evidence')));
         await invoke('fact_search', { query: 'synthetic' });
         await invoke('math_local_memory', { action: 'append', text: 'synthetic private note' });
         assert.equal((await invoke('fact_submit', nonvacuousCandidate)).pending, true);
@@ -879,7 +879,7 @@ test('project worker near capacity: nine mixed real reads, preparation and canon
           const mark = f.exchanges.length, result = await invoke(tool, args);
           const exchange = f.exchanges.slice(mark).find(e => e.request.operation === operation); assert.ok(exchange);
           assert.deepEqual(result, exchange.response.result);
-          if (operation === 'gm_search') assert.ok(result.results_by_kind.plan.results.some(({ entry }) => entry.claim === claim));
+          if (operation === 'gm_search') assert.ok(result.results_by_kind.plan.results.some(({ entry }) => entry.claim_preview === claim && !Object.hasOwn(entry, 'evidence')));
           if (operation === 'fact_search') assert.ok(result.results.some(row => row.fact_id === factId));
           if (operation === 'local_memory_read') assert.deepEqual(result.entries, [{ text: 'archival fixture note' }]);
           await absentExchange(exchange.input.cwd);
@@ -2502,7 +2502,7 @@ test('real TASK is authoritative across progress-only and candidate turns; no du
       assert.ok(!input.prompt.includes(task)); assert.ok(!input.prompt.includes('opaque initial A-82dda'));
       assert.match(input.prompt, /^Mathematics is text-only; do not run computation or experiments\.\nCall math_worker_context\(\{section:"assignment"\}\) for your current assignment/);
       for (const sentence of [
-        'Resume from state: call math_worker_context({section:"guidance"}) for the latest master_guidance; use gm_search for relevant findings and dead ends. Use fact_get({fact_id}) for known facts; use fact_search({query}) to find IDs. DO NOT restart from zero; build on what is already there.',
+        'Resume from state: call math_worker_context({section:"guidance"}) for the latest master_guidance; use gm_recent / gm_search for compact summaries of relevant findings and dead ends, then gm_get({id}) for full entries. Use fact_get({fact_id}) for known facts; use fact_search({query}) to find IDs. DO NOT restart from zero; build on what is already there.',
         'Keep going: assess -> pick skills adaptively -> act -> persist, repeatedly. An open problem is not a reason to stop. Do NOT finalize prematurely.',
       ]) assert.equal(input.prompt.split(sentence).length, 2);
       assert.ok(!input.prompt.includes('Continue your current assignment using prior progress in this run cwd'));
@@ -3018,7 +3018,7 @@ test('configured research rounds send the five adapted kickoff items with regist
     "You are worker 'worker-1' on project 'kickoff-fidelity'. Continue solving the problem (this is a continuation round, not a fresh start).",
     '1. Call math_worker_context({section:"assignment"}) for your current assignment (which direction/subgoal is yours).',
     '2. Drive toward a full verified result.',
-    '3. Resume from state: call math_worker_context({section:"guidance"}) for the latest master_guidance; use gm_search for relevant findings and dead ends. Use fact_get({fact_id}) for known facts; use fact_search({query}) to find IDs. DO NOT restart from zero; build on what is already there.',
+    '3. Resume from state: call math_worker_context({section:"guidance"}) for the latest master_guidance; use gm_recent / gm_search for compact summaries of relevant findings and dead ends, then gm_get({id}) for full entries. Use fact_get({fact_id}) for known facts; use fact_search({query}) to find IDs. DO NOT restart from zero; build on what is already there.',
     '4. Keep going: assess -> pick skills adaptively -> act -> persist, repeatedly. An open problem is not a reason to stop. Do NOT finalize prematurely.',
     '5. Persist as you go: rough progress via math_local_memory; shareable findings via gm_add; any verified result via fact_submit.',
   ];

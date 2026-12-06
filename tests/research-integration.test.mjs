@@ -315,9 +315,16 @@ async function integration(t, scenario) {
         finalText = JSON.stringify(pendingReceipt);
       } else {
         const note = good(await tool('math_local_memory', { action: 'read' }, ctx));
-        assert.equal(note.entries.length, 1);
         assert.equal(note.entries[0].text, 'opaque private SOFTWARE fixture note');
-        assert.deepEqual(await fs.readFile(path.join(session.cwd, 'local_memory/notes.jsonl')), retainedNoteBytes);
+        if (repair || toolWrongContradictoryFinal) {
+          assert.equal(note.entries.length, 2);
+          assert.equal(note.entries[1].kind, 'verification_wrong');
+          assert.match(note.entries[1].text, /\[fact_submit rejected: wrong\]/);
+          assert.ok((await fs.readFile(path.join(session.cwd, 'local_memory/notes.jsonl'))).subarray(0, retainedNoteBytes.length).equals(retainedNoteBytes));
+        } else {
+          assert.equal(note.entries.length, 1);
+          assert.deepEqual(await fs.readFile(path.join(session.cwd, 'local_memory/notes.jsonl')), retainedNoteBytes);
+        }
         if (chain && workerRounds === 2) {
           const first = calls.python.filter(call => call.request.operation === 'fact_submit');
           assert.equal(first.length, 1); assert.equal(first[0].envelope.result.accepted, true);
@@ -790,8 +797,8 @@ async function integration(t, scenario) {
   }
   assert.equal(new Set(workers.map((worker) => worker.sessionId)).size, workers.length);
   assert.equal(new Set(workers.map((worker) => worker.cwd)).size, 1);
-  assert.equal((await fs.readFile(path.join(workers[0].cwd, 'local_memory/notes.jsonl'), 'utf8')).trim().split('\n').length, 1);
-  assert.equal((await fs.readFile(path.join(workers[0].cwd, 'local_memory/events.jsonl'), 'utf8')).trim().split('\n').length, 1);
+  assert.equal((await fs.readFile(path.join(workers[0].cwd, 'local_memory/notes.jsonl'), 'utf8')).trim().split('\n').length, repair ? 2 : 1);
+  assert.equal((await fs.readFile(path.join(workers[0].cwd, 'local_memory/events.jsonl'), 'utf8')).trim().split('\n').length, repair ? 2 : 1);
   assert.deepEqual(calls.profile, projectWorker ? ['saved-worker', 'saved-verifier', 'saved-worker', 'saved-verifier']
     : ['saved-main', 'saved-worker', 'saved-verifier', 'saved-main', 'saved-worker', 'saved-verifier']); assert.deepEqual(calls.writes, []);
   if (projectWorker) {

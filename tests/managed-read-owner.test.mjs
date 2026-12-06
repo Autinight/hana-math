@@ -607,7 +607,7 @@ test('managed owner: eight validated reads retain one budgeted slot, normal writ
   await assert.rejects(fs.lstat(write.input.cwd), { code:'ENOENT' });
   assert.deepEqual((await g.record(write)).outcome.result,entry);
   const search = await g.f.service.invoke('gm_search',{query:claim},g.p.context);
-  assert.ok(search.results_by_kind.plan.results.some(({entry:e})=>e.id===entry.id&&e.claim===claim));
+  assert.ok(search.results_by_kind.plan.results.some(({entry:e})=>e.id===entry.id&&e.claim_preview===claim&&!Object.hasOwn(e,'evidence')));
   assert.deepEqual(await fingerprint(s),slotSnapshot);
   const count = g.starts.length;
   const oldInstance = await g.reopenOverlapping(), beforeFresh = await g.usage();

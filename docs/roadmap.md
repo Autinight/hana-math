@@ -8,7 +8,7 @@
 
 | 阶段 | 核心目标 | 关键交付 | 详细设计 |
 | --- | --- | --- | --- |
-| **Phase 1：上下文与记忆底仓止血** | 零新对象、全兼容老项目，直接消除 32 KiB 截断与记忆噪音 | `verification` 移出全局记忆（`wrong` 仅进提交者 `local_memory`）；`master_guidance` / `elaboration` 历史版移出搜索池；`gm_search` 改两阶段摘要 + 新增 `gm_recent` / `gm_get` + 修复 BM25（去键名、支持中文/符号）；`math_local_memory` 分页 + 检索；`fact_submit` 带 `source_id` 通过时自动标 `verified` | [上下文管理设计](design/context-and-memory-management.md) |
+| **Phase 1：上下文与记忆底仓止血**（已完成） | 零新对象、全兼容老项目，直接消除 32 KiB 截断与记忆噪音 | `verification` 移出全局记忆（`wrong` 仅进提交者 `local_memory`）；`master_guidance` / `elaboration` 历史版移出搜索池；`gm_search` 改两阶段摘要 + 新增 `gm_recent` / `gm_get` + 修复 BM25（去键名、支持中文/符号）；`math_local_memory` 分页 + 检索；`fact_submit` 带 `source_id` 通过时自动标 `verified` | [上下文管理设计](design/context-and-memory-management.md) |
 | **Phase 2：`subgoal` 与图式按图索骥** | 局部过程记忆按未证目标隔离，结项自动折叠 | 引入项目内严格扁平的 `subgoal`（`active` / `solved` / `abandoned`，仅 Main 管理、无父子嵌套、仅前驱依赖边 `dependsOnSubgoalIds`）；Worker 可选挂载与后端自动盖章；与 Fact Graph 叠成扁平 DAG，提供 `fact_graph_map` / `graph_neighbors` 导航 | [上下文管理设计](design/context-and-memory-management.md) |
 | **Phase 3：`subgoal` 下钻子项目与封装合并** | 为深层独立引理提供隔离 `FactGraph` 与专属子 Main | 母 Goal `active` 时母 Main 可在配额护栏内自主下钻 `active` `subgoal` 为子项目（`delegated`）；合回母图谱不做重复 Verifier 复审，通过机械校验执行封装导入与溯源记账，并自动将 `subgoal` 置为 `solved` | [`subgoal` 下钻设计](design/subgoal-drilldown-subprojects.md) |
 

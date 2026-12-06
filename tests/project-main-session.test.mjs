@@ -10,10 +10,10 @@ import { createProjectMainSession, ensureProjectMainGoalTools, readProjectMainRe
 const model = { provider: 'fixture-provider', id: 'fixture-model' };
 const NATIVE_EXPLORATION_FIXTURES = ['subagent', 'subagent_reply', 'subagent_message', 'subagent_close'];
 const builtins = ['read', 'web_search', 'web_fetch', 'subagent', 'subagent_reply', 'subagent_message', 'subagent_close', 'wait_for_tasks', 'current_status', 'loop_control'];
-const appTools = ['gm_add', 'gm_search', 'fact_search', 'fact_revoke', 'search_arxiv_theorems', 'math_assign', 'math_project'];
+const appTools = ['gm_add', 'gm_search', 'gm_recent', 'gm_get', 'fact_search', 'fact_revoke', 'search_arxiv_theorems', 'math_assign', 'math_project'];
 const requested = [...builtins, ...appTools];
 // Opaque names are supplied by the fixture host, never computed by the helper.
-const resolved = [...builtins, 'opaque-a', 'opaque-b', 'opaque-c', 'opaque-d', 'opaque-e', 'opaque-f', 'opaque-g'];
+const resolved = [...builtins, 'opaque-a', 'opaque-b', 'opaque-r', 'opaque-g2', 'opaque-c', 'opaque-d', 'opaque-e', 'opaque-f', 'opaque-g'];
 const goalRequested = [...requested, 'math_goal_main'], goalResolved = [...resolved, 'opaque-goal'];
 function fixture(includeGoalTools = false) {
   const identity = { sessionId: 'stable-main-fixture', path: '/fixture/session.jsonl', agentId: 'hana-math-main-saved',

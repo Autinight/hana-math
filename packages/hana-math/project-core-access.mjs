@@ -64,7 +64,7 @@ export const PROJECT_CORE_STATE_PERSISTED = Symbol('persisted Project Core opera
 // Canonical shape: nine JSON values per fact, four per dependency (reference
 // and edge), plus fixed envelope/audit metadata. Byte budgets stay unchanged.
 const DASHBOARD_JSON_NODES = 9 * GRAPH_FACT_LIMIT + 4 * GRAPH_EDGE_LIMIT + 256;
-const OPS = new Set(['gm_add', 'gm_search', 'fact_search', 'fact_revoke', 'fact_list', 'fact_list_page', 'fact_get']);
+const OPS = new Set(['gm_add', 'gm_search', 'gm_recent', 'gm_get', 'fact_search', 'fact_revoke', 'fact_list', 'fact_list_page', 'fact_get']);
 const ACTIVE_TASKS = new Set(['pending', 'running']);
 const TERMINAL_TASKS = new Set(['completed', 'failed', 'canceled', 'aborted']);
 const TASK_STATES = new Set([...ACTIVE_TASKS, ...TERMINAL_TASKS, 'paused', 'blocked', 'recovering']);
@@ -111,7 +111,10 @@ function argumentsOf(operation, args) {
   const value = jsonCopy(args); check(object(value), 'PROJECT_CORE_INVALID_INPUT');
   const spec = {
     gm_add: [['kind', 'claim', 'evidence', 'verifiable', 'glossary', 'links'], ['kind', 'claim']],
-    gm_search: [['query', 'limit_per_kind', 'kinds'], ['query']], fact_search: [['query', 'limit'], ['query']],
+    gm_search: [['query', 'limit_per_kind', 'kinds', 'include_verified'], ['query']],
+    gm_recent: [['limit', 'kinds', 'author', 'subgoal', 'before_id', 'include_verified'], []],
+    gm_get: [['id'], ['id']],
+    fact_search: [['query', 'limit'], ['query']],
     fact_revoke: [['fact_id', 'reason'], ['fact_id', 'reason']], fact_get: [['fact_id'], ['fact_id']], fact_list: [[], []], fact_list_page: [['cursor', 'limit'], []],
   }[operation];
   check(Object.keys(value).every((key) => spec[0].includes(key)) && spec[1].every((key) => Object.hasOwn(value, key)), 'PROJECT_CORE_INVALID_INPUT');

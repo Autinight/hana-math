@@ -18,11 +18,11 @@ const TEXT = 256 * 1024, TOTAL = 1024 * 1024;
 const sha = (bytes) => createHash('sha256').update(bytes).digest('hex');
 const context = { sessionPath: '/fixture/origin-a.jsonl', messageId: null, messageText: null, callToken: 'host-token-fixture-a' };
 const other = { ...context, sessionPath: '/fixture/origin-b.jsonl', callToken: 'host-token-fixture-b' };
-const names = ['math_research', 'gm_add', 'math_worker_context', 'gm_search', 'fact_submit', 'fact_search', 'fact_get', 'fact_revoke', 'search_arxiv_theorems', 'math_assign', 'math_local_memory', 'math_verification_report'];
+const names = ['math_research', 'gm_add', 'math_worker_context', 'gm_search', 'gm_recent', 'gm_get', 'fact_submit', 'fact_search', 'fact_get', 'fact_revoke', 'search_arxiv_theorems', 'math_assign', 'math_local_memory', 'math_verification_report'];
 const correct = { verification_report: { summary: 'Software fixture report', critical_errors: [], gaps: [] }, verdict: 'correct', repair_hints: '' };
 const valid = {
   math_research: { action: 'run', problem: 'Software fixture only; no mathematics.' },
-  gm_add: { kind: 'plan', claim: 'Fixture claim' }, gm_search: { query: '' }, fact_submit: { statement: 'Fixture statement', proof: 'Fixture proof only' },
+  gm_add: { kind: 'plan', claim: 'Fixture claim' }, gm_search: { query: '' }, gm_recent: {}, gm_get: { id: FID }, fact_submit: { statement: 'Fixture statement', proof: 'Fixture proof only' },
   fact_search: { query: '' }, fact_get: { fact_id: FID }, fact_revoke: { fact_id: FID, reason: 'Fixture reason' }, search_arxiv_theorems: { query: 'Software fixture only' },
   math_assign: { task: 'Fixture assignment' }, math_local_memory: { action: 'read' }, math_worker_context: { section: 'assignment' }, math_verification_report: correct,
 };
@@ -146,7 +146,11 @@ test('registers the exact formal tool surface with strict schemas and one-argume
     assert.equal(tool.execute.length, 1); assert.equal(tool.parameters.additionalProperties, false);
     assert.equal(Object.hasOwn(tool.parameters.properties, 'context'), false); assert.equal(Object.hasOwn(tool, 'isEnabledForAgentConfig'), false);
   }
-  assert.equal(f.tools.get('gm_add').parameters.properties.kind.enum.length, 11);
+  assert.equal(f.tools.get('gm_add').parameters.properties.kind.enum.length, 10);
+  assert.equal(f.tools.get('gm_add').parameters.properties.kind.enum.includes('verification'), false);
+  assert.equal(f.tools.get('gm_search').parameters.properties.kinds.anyOf[0].items.enum.includes('verification'), false);
+  assert.deepEqual(f.tools.get('gm_recent').sessionPermission, { readOnly: true });
+  assert.deepEqual(f.tools.get('gm_get').sessionPermission, { readOnly: true });
   const lookup = f.tools.get('fact_get');
   assert.deepEqual(lookup.parameters, { type: 'object', additionalProperties: false, properties: {
     fact_id: { type: 'string', pattern: '^[a-f0-9]{16}$', minLength: 16, maxLength: 16 },
@@ -301,7 +305,10 @@ test('forwards every API with original field names, nulls and original text; the
 test('unknown identity/receipt/path fields are rejected for every tool and each control action', async (t) => {
   const f = await fixture(t);
   const forbidden = ['role', 'model', 'path', 'projectId', 'author', 'verification', 'sessionId', 'scope', 'callToken', 'unknown'];
-  for (const [name, input] of Object.entries(valid)) for (const key of forbidden) assert.equal((await f.execute(name, { ...input, [key]: 'spoof' })).isError, true, `${name}.${key}`);
+  for (const [name, input] of Object.entries(valid)) for (const key of forbidden) {
+    if (name === 'gm_recent' && key === 'author') continue; // Read-only finding-author filter, not caller identity.
+    assert.equal((await f.execute(name, { ...input, [key]: 'spoof' })).isError, true, `${name}.${key}`);
+  }
   for (const action of ['status', 'result', 'stop']) for (const key of forbidden) assert.equal((await f.execute('math_research', { action, runId: RUN, [key]: 'spoof' })).isError, true);
   for (const input of [{ action: 'run', problem: 'fixture', runId: RUN }, { action: 'status', runId: RUN, factId: FID }, { action: 'stop', runId: RUN, problem: 'extra' }, { action: 'result', runId: RUN, timeoutSeconds: 90 }]) {
     assert.equal((await f.execute('math_research', input)).isError, true);
@@ -1197,7 +1204,7 @@ test('async handles routes only assignment and the original five main tools; eve
   await until(() => f.calls.length === 1); assert.equal(f.calls[0].method, 'project.handles');
   gate.resolve(); assert.equal((await pending).isError, false);
   assert.equal(f.calls[1].method, 'project.assign'); assert.deepEqual(f.calls[1].args, assignment); assert.equal(f.calls[1].context, context);
-  for (const name of ['gm_add', 'gm_search', 'fact_search', 'fact_revoke', 'search_arxiv_theorems']) {
+  for (const name of ['gm_add', 'gm_search', 'gm_recent', 'gm_get', 'fact_search', 'fact_revoke', 'search_arxiv_theorems']) {
     const before = f.calls.length; assert.equal((await f.execute(name, valid[name])).isError, false);
     assert.deepEqual(f.calls.slice(before).map((call) => call.method), ['project.handles', `project.${name}`]);
     assert.deepEqual(f.calls.at(-1).args, valid[name]); assert.equal(f.calls.at(-1).context, context);
@@ -1210,7 +1217,7 @@ test('async handles routes only assignment and the original five main tools; eve
 
 test('an unhandled context retains legacy invocation, but cannot inject native workerId into it', async (t) => {
   const f = await fixture(t, { nativeProjects: true }); f.controls.handled = false;
-  for (const name of ['math_assign', 'gm_add', 'gm_search', 'fact_search', 'fact_revoke', 'search_arxiv_theorems']) {
+  for (const name of ['math_assign', 'gm_add', 'gm_search', 'gm_recent', 'gm_get', 'fact_search', 'fact_revoke', 'search_arxiv_theorems']) {
     const before = f.calls.length; assert.equal((await f.execute(name, valid[name])).isError, false);
     assert.deepEqual(f.calls.slice(before).map((call) => call.method), ['project.handles', name]);
   }

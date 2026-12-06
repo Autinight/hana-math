@@ -205,7 +205,7 @@ class ResearchTests(unittest.TestCase):
         self.assertTrue(two['ok'], two)
         expected = [{'requestId': request['requestId'], 'author': 'fixture-worker', 'text': request['arguments']['text']}
                     for request in (first, second)]
-        self.assertEqual(two['result'], {'entries': expected})
+        self.assertEqual(two['result'], {'entries': expected, 'total': 2, 'offset': 0, 'limit': 20, 'returned': 2, 'has_more': False})
         self.assertTrue((private / 'notes.jsonl').read_bytes().startswith(original_notes))
         memory = local_memory.LocalMemory(private.parent)
         notes, events = memory.read('notes'), memory.read('events')
@@ -226,13 +226,15 @@ class ResearchTests(unittest.TestCase):
         self.assertTrue(persistent['ok'], persistent)
         for context in ({'worker': 'worker-b'}, {'worker': 'worker-a', 'project': 'project-b'}, {}):
             with self.subTest(context=context):
-                self.assertEqual(self.call('local_memory_read', **context)['result'], {'entries': []})
+                self.assertEqual(self.call('local_memory_read', **context)['result'],
+                                 {'entries': [], 'total': 0, 'offset': 0, 'limit': 20, 'returned': 0, 'has_more': False})
         legacy = self.call('local_memory_append', {'text': 'opaque legacy note'})
         self.assertTrue(legacy['ok'], legacy)
         legacy_path = self.data / 'context/projects/project-a/research/run-a/worker/local_memory/notes.jsonl'
         legacy_bytes = legacy_path.read_bytes()
         self.assertEqual(self.call('local_memory_read', run='run-b', worker='worker-a')['result'], persistent['result'])
-        self.assertEqual(self.call('local_memory_read', run='run-b')['result'], {'entries': []})
+        self.assertEqual(self.call('local_memory_read', run='run-b')['result'],
+                         {'entries': [], 'total': 0, 'offset': 0, 'limit': 20, 'returned': 0, 'has_more': False})
         self.assertEqual(self.call('local_memory_read')['result'], legacy['result'])
         self.assertEqual(legacy_path.read_bytes(), legacy_bytes)
 
@@ -402,7 +404,7 @@ class ResearchTests(unittest.TestCase):
         self.assertTrue(response['ok'], response)
         expected = {'requestId': req['requestId'], 'author': req['context']['author'],
                     'text': req['arguments']['text']}
-        self.assertEqual(response['result'], {'entries': [expected]})
+        self.assertEqual(response['result'], {'entries': [expected], 'total': 1, 'offset': 0, 'limit': 20, 'returned': 1, 'has_more': False})
         self.assertEqual({p.name for p in self.private.iterdir()}, {'notes.jsonl', 'events.jsonl'})
         notes = (self.private / 'notes.jsonl').read_text().splitlines()
         events = (self.private / 'events.jsonl').read_text().splitlines()
@@ -418,7 +420,7 @@ class ResearchTests(unittest.TestCase):
         memory = local_memory.LocalMemory(self.private.parent)
         self.assertEqual(memory.read('notes'), [note])
         self.assertEqual(memory.read('events'), [event])
-        self.assertEqual(self.call('local_memory_read')['result'], {'entries': [expected]})
+        self.assertEqual(self.call('local_memory_read')['result'], {'entries': [expected], 'total': 1, 'offset': 0, 'limit': 20, 'returned': 1, 'has_more': False})
         # A completed replay adds neither a note nor another audit breadcrumb.
         self.assertEqual(r.dispatch(self.data, req), response)
         self.assertEqual(memory.read('notes'), [note])
@@ -433,7 +435,7 @@ class ResearchTests(unittest.TestCase):
         obsolete = self.private / 'memory.json'
         obsolete.write_text('[{"text":"opaque obsolete format"}]')
         before = obsolete.read_bytes()
-        self.assertEqual(self.call('local_memory_read')['result'], {'entries': [original]})
+        self.assertEqual(self.call('local_memory_read')['result'], {'entries': [original], 'total': 1, 'offset': 0, 'limit': 20, 'returned': 1, 'has_more': False})
         self.assertTrue(self.call('local_memory_append', {'text': 'opaque new note'})['ok'])
         self.assertEqual(obsolete.read_bytes(), before)
         self.assertEqual(len(local_memory.LocalMemory(self.private.parent).read('events')), 2)

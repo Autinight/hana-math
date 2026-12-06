@@ -15,7 +15,7 @@ export function upstreamKickoff(project, worker) {
     + '1. Call math_worker_context({section:"assignment"}) for your current assignment (which direction/subgoal is yours).\n'
     + '2. Drive toward a full verified result.\n'
     + '3. Resume from state: call math_worker_context({section:"guidance"}) for the latest '
-    + 'master_guidance; use gm_search for relevant findings and dead ends. Use fact_get({fact_id}) '
+    + 'master_guidance; use gm_recent / gm_search for compact summaries of relevant findings and dead ends, then gm_get({id}) for full entries. Use fact_get({fact_id}) '
     + 'for known facts; use fact_search({query}) to find IDs. DO NOT restart from zero; build on what is already there.\n'
     + '4. Keep going: assess -> pick skills adaptively -> act -> persist, repeatedly. '
     + 'An open problem is not a reason to stop. Do NOT finalize prematurely.\n'
