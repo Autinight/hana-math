@@ -20,6 +20,7 @@ import { validTerminalEnd } from './terminal-dashboard-read.mjs';
 import { readPriorProjectScope } from './research-prior-scope.mjs';
 import { factPageOptions, validateFactPage, FACT_PAGE_GUIDANCE, isCanonicalFact, MODEL_TOOL_TEXT_BYTES } from './fact-page.mjs';
 import { WORKER_CONTEXT_TOOL, WORKER_CONTEXT_CORE, validWorkerContextInput, workerContextToolEnabled, readWorkerAssignment, checkedWorkerContextResult } from './worker-context.mjs';
+import { createSessionCleanup } from './session-cleanup.mjs';
 
 const HANDLER = 'math-research-once';
 const CORE_TASK_KIND = 'core-execution';
@@ -336,10 +337,11 @@ function confirmedCoreBusy(error, operation) {
   } catch { return false; }
 }
 
-export async function createResearchService(sdk, { contexts, profiles, createCore, sessions, literature, bindings: suppliedBindings, onRecoveryProgress, deferHistoricalWork = false } = {}) {
+export async function createResearchService(sdk, { contexts, profiles, createCore, sessions, literature, bindings: suppliedBindings, onRecoveryProgress, deferHistoricalWork = false, retainVerifierSessions } = {}) {
   check(contexts?.prepare && contexts?.prepareResearchWorkspace && profiles?.getRoleModel && typeof createCore === 'function' && sessions?.start && literature?.search, 'DEPENDENCY_MISSING');
   for (const key of ['registerHandler', 'create', 'schedule', 'unschedule', 'get', 'list', 'listSchedules', 'complete', 'fail', 'getDelivery']) check(typeof sdk.tasks?.[key] === 'function', 'TASK_CAPABILITY_MISSING');
   const store = createContextStore(sdk.dataDir);
+  const sessionCleanup = createSessionCleanup(sdk, { retainVerifierSessions });
   const runs = new Map(), nonces = new Map(), recoveryErrors = [], unconfirmedWorkers = new Set();
   const projectDashboardWrites = new Map();
   // Project supplies its own current scope after authorization.
@@ -699,6 +701,7 @@ export async function createResearchService(sdk, { contexts, profiles, createCor
             && cleanGracefulStop(r)) r.gracefulRoundEndedAt = r.meta.endedAt;
         }
       } catch (e) { r.meta.taskSettlementPending = true; r.meta.cleanupPending = true; r.meta.cleanupErrors.push(errorInfo(e)); r.meta.cleanupErrors = r.meta.cleanupErrors.slice(-32); r.meta.delivery = { state: 'failed', delivered: false, error: errorInfo(e) }; await persist(r).catch(() => { r.meta.cleanupPending = true; }); }
+      sessionCleanup.retireEntries(r.meta.sessions);
       releaseCoordinator(r);
     })();
     const finishing = r.finishing;
@@ -1093,6 +1096,7 @@ export async function createResearchService(sdk, { contexts, profiles, createCor
       }
       check(!candidatePending(r.meta) && !r.persistenceFailed && !r.unsettledMutation && !r.meta.indeterminate && !r.meta.runtimeCleanupPending
         && !r.meta.pendingMutations.length && !r.operations.size && !r.pending.size, 'ROUND_UNSETTLED');
+      sessionCleanup.retireEntries(r.handles.slice(scope.firstHandle).map(item => item.entry));
     } catch (error) {
       r.meta.cleanupErrors.push(errorInfo(error));
       if (r.unsettledMutation) error.indeterminate = true;
@@ -3099,6 +3103,7 @@ export async function createResearchService(sdk, { contexts, profiles, createCor
     if (typeof registration?.disposeAsync === 'function') await bounded(registration.disposeAsync());
     else if (typeof registration === 'function') await bounded(Promise.resolve().then(registration));
     else if (typeof registration?.dispose === 'function') await bounded(registration.dispose());
+    await sessionCleanup.drain(1000);
     return { cleanupPending: recoveryErrors.length > 0 || [...runs.values()].some((r) => r.meta.cleanupPending), recoveryErrors: copy(recoveryErrors), runs: [...runs.values()].map(view) };
   }
   return Object.freeze({ run, status, setupStatus, setToolMode, result, stop, invoke, dispose, handlesSession: sessionPath => bindings.hasActivePath(sessionPath), confirmProjectAdmission, prepareProjectHistory, prepareProjectWorkerHistory, validateWorkerDispatch, isWorkerAdmissionRejection, startWorkerRun, projectWorkerStatus, projectWorkerDiagnostic, readProjectWorkerDiagnostic, projectWorkerMonitor, projectDashboardWriteState, projectDashboardHistorySeal, projectDashboardHistoricalCleanup, projectVerificationReads, projectWorkerRecheck, projectWorkerReconcile, stopProjectWorker, recordSubmissionInputRejection,

@@ -2,6 +2,7 @@ import path from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
 import { createContextStore, contextId, ContextError } from './context-service.mjs';
 import { readResearchSessionInfo } from './research-session-info.mjs';
+import { retireResearchSession } from './session-cleanup.mjs';
 
 const BUDGET_MS = 180000;
 const ACTIVE = new Set(['preparing', 'running']);
@@ -262,6 +263,7 @@ export function createContextProbe(sdk, contexts, { deferHistoricalWork = false 
       run.record.cleanupPending = Boolean(run.record.sendPending || run.setup.size || (run.record.state !== 'passed' && run.record.sessionId && run.record.abortOutcome !== 'aborted'));
       phase(run, run.record.state);
       try { await save(run.record); } catch { run.record.persistence = 'failed'; }
+      if (run.record.sessionId && !run.record.cleanupPending) void retireResearchSession(sdk, run.record.sessionId);
     })();
     run.finishing.catch(() => {});
     return run.finishing;
