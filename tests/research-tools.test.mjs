@@ -1447,3 +1447,17 @@ test('reconcile_runs validates projectId, mode, and optional unique runIds befor
   ]) assert.equal((await f.execute('math_project', input)).isError, true, JSON.stringify(input));
   assert.equal(f.calls.length, before);
 });
+
+test('direct APP_HOST_ERROR exposes allowlisted hostOperation and hostKind without leaking raw host messages', async t => {
+  const f = await fixture(t, { nativeProjects: true });
+  f.projects.goal = async () => {
+    throw Object.assign(new Error('PRIVATE_HOST_MESSAGE /secret/path'), { code: 'APP_HOST_ERROR', operation: 'session:tool-selection', kind: 'host' });
+  };
+  const reply = await f.execute('math_goal', { action: 'resume', projectId: PROJECT });
+  assert.equal(reply.isError, true);
+  assert.equal(reply.details.error.code, 'APP_HOST_ERROR');
+  assert.equal(reply.details.error.hostOperation, 'session:tool-selection');
+  assert.equal(reply.details.error.hostKind, 'host');
+  assert.match(reply.details.error.message, /session:tool-selection/);
+  assert.doesNotMatch(JSON.stringify(reply), /PRIVATE_HOST_MESSAGE|\/secret\/path/);
+});

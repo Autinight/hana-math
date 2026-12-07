@@ -1060,4 +1060,13 @@ test('syncRolePrompts auto-updates unmodified built-in prompts on upgrade while 
   const resumed = await f.service.syncRolePrompts({ roles: ['main'] });
   assert.equal(resumed.results.main.status, 'updated');
   assert.equal(f.files.get('hana-math-main/AGENTS.md').content, 'main agents v4');
+
+  // Trailing newline differences between disk and host-trimmed template must NOT trigger redundant writes.
+  f.putFile('hana-math-main', 'AGENTS.md', 'main agents v4\n');
+  const writesBeforeTrim = writes(f).length;
+  const trimCheck = await f.service.syncRolePrompts({ roles: ['main'], force: true });
+  assert.equal(trimCheck.results.main.status, 'up-to-date');
+  assert.equal(writes(f).length, writesBeforeTrim);
+  const trimEditor = await f.service.get('role', 'main');
+  assert.equal(trimEditor.promptSyncStatus, 'up-to-date');
 });

@@ -737,7 +737,7 @@ export function mountMathPanel(root, { request }) {
       function renderPromptSyncBar() {
         const tpl = session.snapshot?.templatePrompts;
         const differs = Boolean(tpl && typeof tpl.identity === 'string' && typeof tpl.agentsMd === 'string'
-          && (session.draft.identity !== tpl.identity || session.draft.agentsMd !== tpl.agentsMd));
+          && (session.draft.identity.trim() !== tpl.identity.trim() || session.draft.agentsMd.trim() !== tpl.agentsMd.trim()));
         syncBar.hidden = !differs;
         if (!differs) return;
         const outdatedBuiltin = session.snapshot.promptSyncStatus === 'outdated-builtin'

@@ -1053,6 +1053,16 @@ test('first schedule cleanup failure is retained, never swallowed or retried on 
   assert.equal(f.count('unschedule'), 3); assert.doesNotMatch(JSON.stringify(result), /PRIVATE_CLEANUP/);
 });
 
+test('host unschedule missing-schedule APP_HOST_ERROR is treated as already removed so Goal resume succeeds', async t => {
+  const behavior = {}, f = await fixture(t, behavior); await f.start();
+  behavior.unschedule = async () => { throw Object.assign(new Error('schedule does not exist or is not accessible'), { code: 'APP_HOST_ERROR', operation: 'tasks.unschedule' }); };
+  const paused = await f.service.pause({ projectId: PROJECT }, f.creator);
+  assert.equal(paused.state, 'paused'); assert.equal(paused.alarm.cleanup.removed, true); assert.equal(paused.goalCleanupPending, false);
+  behavior.unschedule = null;
+  const resumed = await f.service.resume({ projectId: PROJECT }, f.creator);
+  assert.equal(resumed.state, 'active');
+});
+
 test('early alarm coalesces locally until its original deadline without moving control/audit anchors', async t => {
   const f = await fixture(t), s = await f.start(); await f.ack();
   assert.equal(f.rawHandler({ kind: 'schedule', scheduleId: s.alarm.id, input: { projectId: PROJECT, goalId: s.goalId, generation: s.generation, token: 'foreign' } }).status, 'ignored');

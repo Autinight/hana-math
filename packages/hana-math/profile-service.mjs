@@ -211,7 +211,7 @@ export function createProfileService(sdk, { now = Date.now, maxRevisions = 128, 
     let anyOutdated = false;
     let anyCustomized = false;
     for (const field of Object.keys(FILES)) {
-      if (data[field] === tpl[field]) continue;
+      if (sha256Trim(data[field]) === sha256Trim(tpl[field])) continue;
       anyOutdated = true;
       if (!isBuiltinUnmodified(id, agentId, field, data.docs?.[field], baseline)) anyCustomized = true;
     }
@@ -641,9 +641,9 @@ export function createProfileService(sdk, { now = Date.now, maxRevisions = 128, 
               const nextBaseline = {
                 schemaVersion: 1,
                 agentId: saved.agentId,
-                identitySha256: saved.identity === tpl.identity ? sha256Trim(tpl.identity)
+                identitySha256: sha256Trim(saved.identity) === sha256Trim(tpl.identity) ? sha256Trim(tpl.identity)
                   : (dirty.includes('identity') ? null : (record(prior) && prior.agentId === saved.agentId ? prior.identitySha256 ?? null : null)),
-                agentsMdSha256: saved.agentsMd === tpl.agentsMd ? sha256Trim(tpl.agentsMd)
+                agentsMdSha256: sha256Trim(saved.agentsMd) === sha256Trim(tpl.agentsMd) ? sha256Trim(tpl.agentsMd)
                   : (dirty.includes('agentsMd') ? null : (record(prior) && prior.agentId === saved.agentId ? prior.agentsMdSha256 ?? null : null)),
               };
               if (!equal(prior, nextBaseline)) await sdk.storage.global.set(promptSyncKey(id), nextBaseline);
@@ -717,7 +717,7 @@ export function createProfileService(sdk, { now = Date.now, maxRevisions = 128, 
             const doc = await persona(agentId, field);
             const targetText = tpl[field];
             const targetSha = field === 'identity' ? targetIdentitySha : targetAgentsSha;
-            if (doc.text === targetText) {
+            if (sha256Trim(doc.text) === targetSha) {
               upToDate.push(field);
               nextBaseline[`${field}Sha256`] = targetSha;
               continue;

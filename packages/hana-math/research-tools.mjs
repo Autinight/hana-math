@@ -734,8 +734,20 @@ const factGetMessages = Object.freeze({
   SUBPROJECT_INCOMPLETE_CLOSURE: 'Merge rejected: subproject fact predecessor closure is incomplete.',
   GRAPH_ANCHOR_NOT_FOUND: 'No active fact or subgoal with that anchorId was found in this project.',
 });
+const HOST_ERROR_KINDS = new Set(['permission', 'context', 'unavailable', 'unsupported', 'timeout', 'aborted', 'invalid', 'conflict', 'host']);
+const HOST_ERROR_OP_RE = /^(?:session|sessions|agent|agents|role|roles|model|models|tool|tools|task|tasks|bus|runtime|resources|storage|documents)[:.][A-Za-z][A-Za-z0-9_.-]{0,48}$/;
+function hostErrorDiagnostics(cause) {
+  if (cause === null || typeof cause !== 'object' || isProxy(cause)) return null;
+  const op = Object.getOwnPropertyDescriptor(cause, 'operation')?.value;
+  const kind = Object.getOwnPropertyDescriptor(cause, 'kind')?.value;
+  const hostOperation = typeof op === 'string' && HOST_ERROR_OP_RE.test(op) ? op : null;
+  const hostKind = typeof kind === 'string' && HOST_ERROR_KINDS.has(kind) ? kind : null;
+  if (!hostOperation && !hostKind) return null;
+  return { ...(hostOperation ? { hostOperation } : {}), ...(hostKind ? { hostKind } : {}) };
+}
 function toolError(cause) {
   const runtime = runtimeDiagnostics(cause), code = safeCode(cause);
+  const host = runtime ? null : hostErrorDiagnostics(cause);
   const hint = code === 'RESEARCH_TOOL_INVALID_INPUT' && cause && typeof cause === 'object' ? validationHints.get(cause) : null;
   const error = { code, message: hint
     ? hint
@@ -745,7 +757,9 @@ function toolError(cause) {
     ? 'This tool requires an authorized bound session (e.g. a bound project Main, Worker, or Verifier session).'
     : Object.hasOwn(factGetMessages, code) ? factGetMessages[code]
     : Object.hasOwn(resumeSetupMessages, code) ? resumeSetupMessages[code]
-      : 'The research tool request did not complete; no identity, model or permission fallback was used.', ...(runtime ? { runtime } : {}) };
+    : host?.hostOperation
+      ? `The research tool request failed during Host operation ${host.hostOperation}; no identity, model or permission fallback was used.`
+      : 'The research tool request did not complete; no identity, model or permission fallback was used.', ...(runtime ? { runtime } : {}), ...(host || {}) };
   // Project wrappers carry the original in-memory runtime DTO, not a branded
   // replacement Error. Never promote a nested/late rejection over another code.
   const primaryCode = cause && !isProxy(cause) ? Object.getOwnPropertyDescriptor(cause, 'code')?.value : null;
@@ -988,9 +1002,11 @@ export async function registerMathResearch(sdk, researchService, projects) {
       fileId: resource.fileId, resource: { kind: 'session-file', fileId: resource.fileId, sessionId: resource.sessionId }, sha256, bytes: bytes.length };
   }
   async function execute(name, raw) {
+    let validatedAction = null;
     try {
       check(!disposed, 'RESEARCH_TOOLS_DISPOSED');
       const { input, context } = invocation(raw);
+      if (typeof input.action === 'string') validatedAction = input.action;
       try { validate(name, input, projects !== undefined); }
       catch (cause) {
         // Only this post-invocation validation boundary is observable here. The
@@ -1193,7 +1209,15 @@ export async function registerMathResearch(sdk, researchService, projects) {
       else if (name === 'math_project' && ['dashboard_snapshot', 'dashboard_overview'].includes(input.action))
         await retireDeliveredRead(deliverySource, context, input.action, value, deliveryLive);
       return response;
-    } catch (cause) { return reply({ error: toolError(cause) }, true); }
+    } catch (cause) {
+      const err = toolError(cause);
+      if (err.code === 'APP_HOST_ERROR' || err.hostOperation) {
+        const rawMsg = cause && typeof cause === 'object' && !isProxy(cause) ? Object.getOwnPropertyDescriptor(cause, 'message')?.value : null;
+        const summary = typeof rawMsg === 'string' ? rawMsg.replace(/\/[^\s"'`]+/g, '<path>').slice(0, 160) : null;
+        console.warn('[hana-math] host tool error:', JSON.stringify({ tool: name, action: validatedAction, code: err.code, operation: err.hostOperation ?? null, kind: err.hostKind ?? null, summary }));
+      }
+      return reply({ error: err }, true);
+    }
   }
   async function dispose() {
     if (disposed) return; disposed = true; delivered.clear();

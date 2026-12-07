@@ -419,7 +419,8 @@ export async function createMainControlService(sdk, { authorize, getMainBinding,
     if (alarm.cleaning) return alarm.cleaning;
     if (!alarm.meta.id) return Promise.resolve(); // Unknown creation remains visible; a late receipt performs cleanup.
     const id = alarm.meta.id;
-    const isScheduleMissing = error => ['NOT_FOUND', 'SCHEDULE_NOT_FOUND'].includes(error?.code);
+    const isScheduleMissing = error => ['NOT_FOUND', 'SCHEDULE_NOT_FOUND'].includes(error?.code)
+      || (error?.code === 'APP_HOST_ERROR' && error?.message === 'schedule does not exist or is not accessible');
     const job = Promise.resolve().then(async () => {
       alarm.meta.cleanup = { state: 'pending', removed: false, scheduleId: id, error: null }; await save(p);
       let receipt;
