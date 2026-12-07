@@ -983,9 +983,12 @@ test('project policy and force schemas opt in explicitly without changing legacy
   }
   assert.match(f.tools.get('math_project').description, /Creator startup workflow/);
   assert.match(f.tools.get('math_project').description, /Do NOT call math_assign, math_project worker_models, or math_project start from the creator chat/);
-  assert.match(f.tools.get('math_project').description, /math_goal\(\{action:"start", projectId, authorized:true\}\)/);
+  assert.match(f.tools.get('math_project').description, /startGoal:false/);
   assert.match(f.tools.get('math_project').parameters.properties.operatorProfile.description, /per-worker model\/thinkingLevel preferences/);
   assert.match(f.tools.get('math_goal').description, /Prerequisite for start:.*state="ready"/);
+  assert.equal((await f.execute('math_project', { action: 'create', problem: 'opaque idle', startGoal: false })).isError, false);
+  assert.deepEqual(f.calls.at(-1).args, { problem: 'opaque idle', startGoal: false });
+  assert.equal((await f.execute('math_project', { action: 'create', problem: 'opaque bad', startGoal: 'false' })).isError, true);
   assert.match(f.tools.get('math_project').description, /no total timeout/); assert.match(f.tools.get('math_project').description, /round boundary/);
 });
 

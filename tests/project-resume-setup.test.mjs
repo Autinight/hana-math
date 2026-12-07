@@ -119,9 +119,13 @@ test('registered resume_setup restores only the original seven-worker project/Ma
 
   const result = await run({ projectId });
   assert.deepEqual(result.details, { state: 'ready', projectId, mainSessionId: original.main.sessionId, taskId, originalTaskStatus: 'failed', startup: 'accepted', theoremEstablished: false });
-  assert.deepEqual(f.calls.sends, [{ sessionId: original.main.sessionId, text: normal.calls.sends[0].text.replaceAll(healthy.projectId, projectId) }]);
+  const stripGoal = text => text.replace(/\nActive Goal goal-[^\n]+$/, '');
+  assert.equal(f.calls.sends.length, 1);
+  assert.equal(f.calls.sends[0].sessionId, original.main.sessionId);
+  assert.equal(stripGoal(f.calls.sends[0].text), stripGoal(normal.calls.sends[0].text.replaceAll(healthy.projectId, projectId)));
+  assert.match(f.calls.sends[0].text, /\nActive Goal goal-[a-f0-9-]+, generation 1\./);
   assert.equal(h.sets.length, 1); assert.equal(h.sets[0].sessionId, original.main.sessionId);
-  assert.equal(f.calls.sessions.length, 1); assert.equal(f.calls.tasks.length, 1); assert.equal(f.calls.schedules.length, 1);
+  assert.equal(f.calls.sessions.length, 1); assert.equal(f.calls.tasks.length, 1); assert.equal(f.calls.schedules.length, 2);
   assert.deepEqual(f.calls.starts, []); assert.deepEqual(f.calls.core, []);
   assert.deepEqual(f.tasks.get(taskId), originalTask);
   assert.deepEqual(await allFiles(h.workspace), material);
@@ -205,7 +209,7 @@ function dashboardRoute(service) {
 }
 
 test('creator Goal start follows a recovered project on the dashboard', async t => {
-  const h = await failedSetup(t), { f, projectId } = h;
+  const h = await failedSetup(t, { projectInput: { ...input, startGoal: false } }), { f, projectId } = h;
   await h.resume(); await h.reopen();
   assert.equal((await f.service.goal('start', { projectId, authorized: true }, origin)).state, 'active');
   const api = dashboardRoute(f.service);
@@ -219,7 +223,7 @@ test('creator Goal start follows a recovered project on the dashboard', async t 
 test('a recovered worker is tracked on the dashboard; archive, generation and revocation survive reopen', {
   skip: process.platform !== 'darwin' || process.arch !== 'arm64', timeout: 20000,
 }, async t => {
-  const h = await failedSetup(t), { f, projectId, taskId } = h;
+  const h = await failedSetup(t, { projectInput: { ...input, startGoal: false } }), { f, projectId, taskId } = h;
   const originalTask = structuredClone(f.tasks.get(taskId)), main = { callToken: 'fixture-Main', sessionPath: h.original.main.sessionPath };
   await h.resume(); await f.service.dispose();
   const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'math-recovered-dashboard-package-')));

@@ -102,7 +102,7 @@ export async function fixture(t, behavior = {}) {
       ...(multiWorker ? { async getDelivery() { return { state: 'published', delivered: false }; } } : {}),
       async schedule(input) { calls.schedules.push(input); const scheduleId = `schedule-${calls.schedules.length}`, row = { ...input, intervalMs: input.intervalMs ?? null, scheduleId, pluginId: APP }; schedules.set(scheduleId, row);
         behavior.onSchedule?.(row);
-        if (behavior.autoDispatch) await handlers.get(input.handlerKey).run({ kind: 'schedule', ...(behavior.handlerWithoutScheduleId ? {} : { scheduleId }), input: input.payload });
+        if (behavior.autoDispatch && input.handlerKey === 'math-project-setup') await handlers.get(input.handlerKey).run({ kind: 'schedule', ...(behavior.handlerWithoutScheduleId ? {} : { scheduleId }), input: input.payload });
         if (behavior.scheduleReceiptGate) await behavior.scheduleReceiptGate.promise;
         return structuredClone(row); },
       async getSchedule(id) { return structuredClone(schedules.get(id) ?? null); },

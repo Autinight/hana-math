@@ -44,7 +44,7 @@ function originalMainConfirmed(main, creator, cwd, kind) {
 export function acceptedSetupRecoveryMain(meta, cwd, kind) {
   const { setupRecovery: recovery, startup, creator } = meta, original = recovery?.original;
   if (recovery?.state === 'accepted' && recovery.error === null && Object.keys(recovery).length === 3
-    && onlyState(startup, 'accepted') && original?.taskStatus === 'failed' && Object.keys(original).length === 4
+    && (onlyState(startup, 'accepted') || onlyState(startup, 'skipped')) && original?.taskStatus === 'failed' && Object.keys(original).length === 4
     && onlyState(original.startup, 'not-sent') && originalToolFailure(original) && originalTaskConfirmed(meta)
     && text(creator?.sessionId) && text(creator.sessionPath) && originalMainConfirmed(original.main, creator, cwd, kind)) return original.main;
   return null;

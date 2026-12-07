@@ -252,8 +252,8 @@ async function fixture(t, behavior = {}) {
     const row = [...schedules.values()].find(predicate); assert.ok(row, 'expected scheduled action');
     return scope.run({ kind: 'app' }, () => handlers.get(row.handlerKey).run({ kind: 'schedule', scheduleId: row.scheduleId, input: clone(row.payload) }));
   }
-  async function create(workerPolicy = { maxRounds: 4, roundDelaySeconds: 0 }) {
-    const queued = good(await tool('math_project', { action: 'create', problem: 'opaque joint problem fixture', ...(workerPolicy ? { workerPolicy } : {}) }));
+  async function create(workerPolicy = { maxRounds: 4, roundDelaySeconds: 0 }, { startGoal } = {}) {
+    const queued = good(await tool('math_project', { action: 'create', problem: 'opaque joint problem fixture', ...(workerPolicy ? { workerPolicy } : {}), ...(startGoal !== undefined ? { startGoal } : {}) }));
     await dispatch(row => row.payload?.projectId === queued.projectId); await wait(`task:${queued.taskId}`);
     const status = good(await tool('math_project', { action: 'status', projectId: queued.projectId })); assert.equal(status.state, 'ready');
     const main = hosts.get(status.main.sessionId); assert.ok(main); assert.ok(main.toolNames.includes('math_goal_main'));
@@ -262,7 +262,8 @@ async function fixture(t, behavior = {}) {
     return { projectId: queued.projectId, main, ctx: main.context };
   }
   async function goal(p) {
-    const started = good(await tool('math_goal', { action: 'start', projectId: p.projectId, authorized: true }));
+    const current = good(await tool('math_goal', { action: 'status', projectId: p.projectId }));
+    const started = current.managed ? current : good(await tool('math_goal', { action: 'start', projectId: p.projectId, authorized: true }));
     return { projectId: p.projectId, goalId: started.goalId, generation: started.generation, started };
   }
   return { dataDir, sdk, research, project, calls, hosts, origin, tool, create, goal, dispatch, wait, event, gate, close, behavior };
@@ -626,7 +627,7 @@ test('joint Goal force stop never clears real-runtime unknown mutation evidence'
 });
 
 test('joint Goal absence leaves Goal unmanaged; omitted policy uses Danus research rounds', options, async t => {
-  const f = await fixture(t), p = await f.create(null);
+  const f = await fixture(t), p = await f.create(null, { startGoal: false });
   assert.equal(good(await f.tool('math_goal', { action: 'status', projectId: p.projectId })).managed, false);
   const status = good(await f.tool('math_project', { action: 'status', projectId: p.projectId }, p.ctx));
   assert.equal(status.workerBridge, 'configured-research-rounds');

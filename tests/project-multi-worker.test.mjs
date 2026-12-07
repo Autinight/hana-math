@@ -115,6 +115,7 @@ test('create workers:7 prepares every workspace and worker-7 remains assignable 
   assert.match(f.calls.sends[0].text, /This session has 7 logical workers: worker-1, worker-2, worker-3, worker-4, worker-5, worker-6, worker-7\./);
   assert.deepEqual((await readMeta(f, p.projectId)).extraWorkers.map(w => w.workerId), ids.slice(1));
   await f.service.dispose(); await f.open();
+  await f.service.goal('resume', { projectId: p.projectId }, origin);
   assert.deepEqual((await f.service.status(p.projectId, origin)).workers.map(w => w.workerId), ids);
   const assigned = await f.service.assign({ task: 'opaque seventh task', workerId }, p.context);
   assert.equal(assigned.workerId, workerId);
@@ -131,7 +132,7 @@ test('create workers:7 prepares every workspace and worker-7 remains assignable 
 });
 
 test('legacy record without extraWorkers loads as N=1 with unchanged shapes', async t => {
-  const f = await multiWorkerFixture(t), p = await f.create();
+  const f = await multiWorkerFixture(t), p = await f.create({ problem: 'opaque legacy', startGoal: false });
   const meta = await readMeta(f, p.projectId); assert.equal(Object.hasOwn(meta, 'extraWorkers'), false);
   await f.service.dispose(); await f.open();
   const assigned = await f.service.assign({ task: 'opaque legacy task' }, p.context);
@@ -194,7 +195,7 @@ for (const unsettled of [false, true]) test(`stopWorkers adapter cleanupPending=
     await f.service.assign({ task: `opaque ${id}`, workerId: id }, p.context);
     await f.service.start({ projectId: p.projectId, workerId: id }, p.context);
   }
-  await f.service.goal('start', { projectId: p.projectId, authorized: true }, origin);
+  assert.equal((await f.service.goal('status', { projectId: p.projectId }, origin)).state, 'active');
   const stopped = await f.service.goal('stop', { projectId: p.projectId }, origin);
   assert.equal(stopped.workerStop.state, 'requested'); assert.equal(stopped.workerStop.cleanupPending, unsettled);
   assert.deepEqual(f.calls.stops.map(s => s.runId).sort(), ['run-1', 'run-2']);

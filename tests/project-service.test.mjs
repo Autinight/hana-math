@@ -29,7 +29,7 @@ async function fileSnapshot(root) {
 }
 
 async function doctorFixture(t, { goal = false, exhausted = false, corePending = false, startState = 'settled' } = {}) {
-  const f = await fixture(t), p = await f.create();
+  const f = await fixture(t), p = await f.create({ problem: 'opaque doctor fixture', startGoal: false });
   if (goal) { await f.service.goal('start', { projectId: p.projectId, authorized: true, maxAutomaticContinues: 1, restartAuthorization: { resume: 'preserve-budget' } }, origin); await admissionsTurn(); }
   await f.service.dispose();
   const projectFile = path.join(f.dataDir, 'research/projects', p.projectId, 'project.json'), meta = JSON.parse(await fs.readFile(projectFile));
@@ -58,7 +58,7 @@ async function doctorFixture(t, { goal = false, exhausted = false, corePending =
 }
 
 test('M04 healthy doctor is main-only, memory-based and byte-identical with no Goal readiness', async t => {
-  const f = await fixture(t), p = await f.create(), file = path.join(f.dataDir, 'research/projects', p.projectId, 'project.json');
+  const f = await fixture(t), p = await f.create({ problem: 'opaque healthy doctor', startGoal: false }), file = path.join(f.dataDir, 'research/projects', p.projectId, 'project.json');
   await f.service.dispose(); await f.open(); // Settled loaded fixture, not setup's still-draining completion receipt.
   const before = await fs.readFile(file), calls = Object.fromEntries(Object.entries(f.calls).map(([key, value]) => [key, value.length]));
   const creatorView = await f.service.doctor({ projectId: p.projectId }, origin);
@@ -209,7 +209,7 @@ test('M04 healthy diagnostic counts are known and stale started state follows th
 });
 
 test('M04 invalid history references cannot be omitted from readiness or leak their bytes', async t => {
-  const f = await fixture(t), p = await f.create();
+  const f = await fixture(t), p = await f.create({ problem: 'opaque invalid history', startGoal: false });
   await f.service.goal('start', { projectId: p.projectId, authorized: true, restartAuthorization: { resume: 'preserve-budget' } }, origin);
   await admissionsTurn(); await f.service.dispose();
   const file = path.join(f.dataDir, 'research/projects', p.projectId, 'project.json'), meta = JSON.parse(await fs.readFile(file));
@@ -223,7 +223,7 @@ test('M04 invalid history references cannot be omitted from readiness or leak th
 });
 
 test('M04 project task, startup and schedule evidence is projected and aggregated without promoting unknown', async t => {
-  const f = await fixture(t), p = await f.create(); await f.service.dispose();
+  const f = await fixture(t), p = await f.create({ problem: 'opaque doctor project', startGoal: false }); await f.service.dispose();
   const file = path.join(f.dataDir, 'research/projects', p.projectId, 'project.json'), clean = JSON.parse(await fs.readFile(file));
   const cases = [
     ['taskCreation', { taskCreation: 'pending' }, false], ['taskSettlement', { taskSettlement: 'unknown' }, 'unknown'],
@@ -246,7 +246,7 @@ test('M04 project task, startup and schedule evidence is projected and aggregate
 });
 
 test('M04 worker pending and unknown states expose only stable worker/field issues', async t => {
-  const f = await fixture(t), p = await f.create(); await f.service.dispose();
+  const f = await fixture(t), p = await f.create({ problem: 'opaque doctor worker', startGoal: false }); await f.service.dispose();
   const file = path.join(f.dataDir, 'research/projects', p.projectId, 'project.json'), clean = JSON.parse(await fs.readFile(file));
   for (const field of ['assignment', 'start']) for (const state of ['pending', 'unknown', 'PRIVATE_BAD_STATE']) {
     const meta = structuredClone(clean); meta.worker[field].state = state;
@@ -262,7 +262,7 @@ test('M04 worker pending and unknown states expose only stable worker/field issu
 });
 
 test('M04 valid worker with genuinely empty history has settled run and mutation readiness', async t => {
-  const f = await fixture(t), p = await f.create();
+  const f = await fixture(t), p = await f.create({ problem: 'opaque doctor empty', startGoal: false });
   await f.service.goal('start', { projectId: p.projectId, authorized: true, restartAuthorization: { resume: 'preserve-budget' } }, origin);
   await admissionsTurn(); await f.service.dispose(); await f.open();
   const result = await f.service.doctor({ projectId: p.projectId }, p.context);
@@ -278,7 +278,7 @@ test('M04 doctor rejects a Host main identity change during run reads instead of
 });
 
 test('M04 doctor exposes an existing persistence failure without attempting to save it again', async t => {
-  const f = await fixture(t), p = await f.create(); await f.service.dispose(); await f.open();
+  const f = await fixture(t), p = await f.create({ problem: 'opaque doctor persist', startGoal: false }); await f.service.dispose(); await f.open();
   const open = t.mock.method(fs, 'open', async () => { throw Object.assign(new Error('PRIVATE_WRITE_ERROR'), { code: 'EIO' }); }); syncBuiltinESMExports();
   try { await assert.rejects(f.service.assign({ task: 'opaque failed assignment' }, p.context), { code: 'EIO' }); }
   finally { open.mock.restore(); syncBuiltinESMExports(); }
@@ -288,7 +288,7 @@ test('M04 doctor exposes an existing persistence failure without attempting to s
 });
 
 test('M04 damaged project doctor returns a fixed code while a separate valid project remains queryable', async t => {
-  const f = await fixture(t), damaged = await f.create(), healthy = await f.create(); await f.service.dispose();
+  const f = await fixture(t), damaged = await f.create({ problem: 'opaque damaged', startGoal: false }), healthy = await f.create({ problem: 'opaque healthy', startGoal: false }); await f.service.dispose();
   const file = path.join(f.dataDir, 'research/projects', damaged.projectId, 'project.json'); await fs.writeFile(file, 'PRIVATE_BROKEN_JSON'); await f.open();
   assert.deepEqual(await f.service.doctor({ projectId: damaged.projectId }, damaged.context), { projectId: damaged.projectId, state: 'invalid', error: { code: 'PROJECT_RECORD_INVALID' } });
   assert.equal((await f.service.doctor({ projectId: healthy.projectId }, healthy.context)).ready, true);
@@ -296,7 +296,7 @@ test('M04 damaged project doctor returns a fixed code while a separate valid pro
 });
 
 test('D04 Project readiness preserves dispatch and all run history, and never starts an old worker', async t => {
-  const f = await fixture(t, { recoveryIdle: true }), p = await f.create(), validations = [];
+  const f = await fixture(t, { recoveryIdle: true }), p = await f.create({ problem: 'opaque d04', startGoal: false }), validations = [];
   f.research.validateWorkerDispatch = async input => { validations.push(structuredClone(input)); return structuredClone(input); };
   const dispatch = { model: { provider: 'fixture-provider', id: 'fixture-model' }, thinkingLevel: 'high' };
   await f.service.assign({ task: 'opaque recovery task', ...dispatch }, p.context);
@@ -312,7 +312,7 @@ test('D04 Project readiness preserves dispatch and all run history, and never st
 });
 
 for (const gate of ['historical-run', 'missing-run', 'unknown-run', 'core', 'agent', 'busy', 'dispatch', 'project-state', 'worker-state']) test(`D04 Project recovery gate ${gate} blocks without replacing main or replaying workers`, async t => {
-  const f = await fixture(t, { recoveryIdle: true }), p = await f.create();
+  const f = await fixture(t, { recoveryIdle: true }), p = await f.create({ problem: 'opaque d04 gate', startGoal: false });
   f.research.validateWorkerDispatch = async input => structuredClone(input);
   await f.service.assign({ task: 'opaque recovery gate', ...(gate === 'dispatch' ? { model: { provider: 'fixture-provider', id: 'fixture-model' } } : {}) }, p.context);
   let first;
@@ -515,7 +515,7 @@ test('Goal complete uses the same main Core admission queue for canonical fact_g
     if (operation === 'fact_list_page') { entered.resolve(); await release.promise; return { facts: [] }; }
     assert.equal(operation, 'fact_get'); return { fact_id: args.fact_id, predecessors: [], markdown: 'opaque canonical bytes' };
   } }), p = await f.create();
-  const goal = await f.service.goal('start', { projectId: p.projectId, authorized: true }, origin);
+  const goal = await f.service.goal('status', { projectId: p.projectId }, origin);
   const first = f.service.result({ projectId: p.projectId }, origin); let complete;
   try {
     await entered.promise;
@@ -615,7 +615,7 @@ test('registered math_goal_main enforces bound-main identity and drives the actu
   const unused = () => assert.fail('unexpected legacy operation');
   const legacy = Object.fromEntries(['run', 'status', 'setupStatus', 'setToolMode', 'result', 'stop', 'recordSubmissionInputRejection', 'invoke'].map(name => [name, unused]));
   const registration = await registerMathResearch(f.sdk, legacy, f.service); t.after(() => registration.dispose());
-  const p = await f.create(), other = await f.create(), mainTool = tools.get('math_goal_main'), creatorTool = tools.get('math_goal');
+  const p = await f.create({ problem: 'opaque goal main', startGoal: false }), other = await f.create(), mainTool = tools.get('math_goal_main'), creatorTool = tools.get('math_goal');
   assert.equal(Object.hasOwn(creatorTool, 'sessionPermission'), false);
   assert.deepEqual([...tools].filter(([, tool]) => Object.hasOwn(tool, 'sessionPermission')).map(([name]) => name).sort(),
     ['fact_get', 'fact_graph_map', 'gm_get', 'gm_recent', 'graph_neighbors', 'math_goal_main', 'math_worker_context']);
@@ -667,7 +667,7 @@ test('registered math_goal_main enforces bound-main identity and drives the actu
 });
 
 test('real ProjectService/MainControl honors tools readiness, authority, wait and pause semantics', async t => {
-  const f = await fixture(t, { roundBoundaryStop: true }), p = await f.create({ problem: 'opaque goal', workerPolicy: {} }), other = await f.create();
+  const f = await fixture(t, { roundBoundaryStop: true }), p = await f.create({ problem: 'opaque goal', workerPolicy: {}, startGoal: false }), other = await f.create();
   assert.equal((await f.service.goal('status', { projectId: p.projectId }, origin)).managed, false);
   await assert.rejects(f.service.goal('start', { projectId: p.projectId, authorized: true }, p.context), { code: 'MAIN_CONTROL_FORBIDDEN' });
   f.behavior.goalToolsPending = true;
@@ -696,7 +696,7 @@ test('real ProjectService/MainControl honors tools readiness, authority, wait an
 });
 
 test('Goal pause during real TASK validation prevents any preparing receipt or TASK replacement', async t => {
-  const f = await fixture(t), p = await f.create(); await f.service.assign({ task: 'opaque prior task' }, p.context);
+  const f = await fixture(t), p = await f.create({ problem: 'opaque pause task', startGoal: false }); await f.service.assign({ task: 'opaque prior task' }, p.context);
   await f.service.goal('start', { projectId: p.projectId, authorized: true }, origin);
   const taskFile = path.join(f.dataDir, 'context/projects', p.projectId, 'workers/worker-1/TASK.md'), receiptFile = path.join(path.dirname(taskFile), 'project-workspace.json');
   const beforeTask = await fs.readFile(taskFile), beforeReceipt = await fs.readFile(receiptFile);
@@ -722,7 +722,7 @@ test('Goal pause during real TASK validation prevents any preparing receipt or T
 
 test('TASK commit already issued before Goal pause finishes its receipt rather than leaving preparing state', async t => {
   const f = await fixture(t), p = await f.create(); await f.service.assign({ task: 'opaque prior task' }, p.context);
-  await f.service.goal('start', { projectId: p.projectId, authorized: true }, origin);
+  assert.equal((await f.service.goal('status', { projectId: p.projectId }, origin)).state, 'active');
   const receiptFile = path.join(f.dataDir, 'context/projects', p.projectId, 'workers/worker-1/project-workspace.json'), rename = fs.rename; let paused = false;
   const mocked = t.mock.method(fs, 'rename', async (from, to) => {
     if (!paused && to === receiptFile && JSON.parse(await fs.readFile(from)).state === 'preparing') {
@@ -740,7 +740,7 @@ test('TASK commit already issued before Goal pause finishes its receipt rather t
 for (const action of ['pause', 'stop']) test(`Goal ${action} denies a late asynchronous worker admission without starting a worker`, async t => {
   const admitted = defer(), release = defer(); t.after(() => release.resolve());
   const f = await fixture(t, { admissionGate: release, onAdmission: () => admitted.resolve(), checkLateAdmission: true }), p = await f.create();
-  await f.service.assign({ task: 'opaque goal worker' }, p.context); await f.service.goal('start', { projectId: p.projectId, authorized: true }, origin);
+  await f.service.assign({ task: 'opaque goal worker' }, p.context); assert.equal((await f.service.goal('status', { projectId: p.projectId }, origin)).state, 'active');
   const starting = f.service.start({ projectId: p.projectId }, p.context); let timer;
   try {
     await Promise.race([admitted.promise, starting.then(() => assert.fail('unexpected early start')),
@@ -758,7 +758,7 @@ for (const action of ['pause', 'stop']) test(`Goal ${action} denies a late async
 test('Goal stop reports unknown worker admission as unresolved rather than clean', async t => {
   const f = await fixture(t, { startError: true, knownRun: false }), p = await f.create();
   await f.service.assign({ task: 'opaque unknown admission' }, p.context);
-  await f.service.goal('start', { projectId: p.projectId, authorized: true }, origin);
+  assert.equal((await f.service.goal('status', { projectId: p.projectId }, origin)).state, 'active');
   await assert.rejects(f.service.start({ projectId: p.projectId }, p.context), { code: 'START_UNKNOWN' });
   const stopped = await f.service.goal('stop', { projectId: p.projectId }, origin);
   assert.equal(stopped.workerStop.state, 'requested'); assert.equal(stopped.workerStop.cleanupPending, true);
@@ -784,7 +784,7 @@ test('Goal completion reads the real Python Core for canonical, revoked and miss
   await fs.mkdir(path.join(graph, 'facts'), { recursive: true }); await fs.mkdir(path.join(graph, '_revoked'), { recursive: true });
   for (const id of [accepted, revoked]) await fs.writeFile(path.join(graph, 'facts', `${id}.md`), `---\nfact_id: ${id}\npredecessors: []\n---\nOpaque stored software fixture, not a mathematical assertion.\n`);
   await fs.writeFile(path.join(graph, '_revoked', `${revoked}.md`), 'opaque revocation fixture');
-  const goal = await f.service.goal('start', { projectId: p.projectId, authorized: true }, origin), identity = { projectId: p.projectId, goalId: goal.goalId, generation: goal.generation };
+  const goal = await f.service.goal('status', { projectId: p.projectId }, origin), identity = { projectId: p.projectId, goalId: goal.goalId, generation: goal.generation };
   for (const id of [missing, revoked]) {
     await assert.rejects(f.service.goal('complete', { ...identity, factIds: [id] }, p.context));
     assert.equal((await f.service.goal('status', { projectId: p.projectId }, origin)).state, 'active');
@@ -814,6 +814,8 @@ test('worker policy is explicit, persisted completely, and forwarded with the ge
   assert.deepEqual(p.status.workerPolicy, RESEARCH_WORKER_POLICY_DEFAULTS); assert.equal(p.status.workerBridge, 'configured-research-rounds');
   assert.deepEqual(omitted.status.workerPolicy, RESEARCH_WORKER_POLICY_DEFAULTS); assert.equal(omitted.status.workerBridge, 'configured-research-rounds');
   await f.service.dispose(); await persistLegacy(f, legacy.projectId); await f.open();
+  await f.service.goal('resume', { projectId: p.projectId }, origin);
+  await f.service.goal('resume', { projectId: legacy.projectId }, origin);
   const legacyStatus = await f.service.status(legacy.projectId, origin);
   assert.equal(Object.hasOwn(legacyStatus, 'workerPolicy'), false); assert.equal(legacyStatus.workerBridge, 'bounded-three-mathematical-rounds');
   const base = path.join(f.dataDir, 'research/projects', p.projectId);
@@ -952,7 +954,7 @@ test('force stop requested during policy admission is carried to the late confir
 });
 
 test('restored assignment metadata projects only known fields and rejects corrupt append locally', async t => {
-  const f = await fixture(t), p = await f.create(), healthy = await f.create();
+  const f = await fixture(t), p = await f.create({ problem: 'opaque assign meta', startGoal: false }), healthy = await f.create({ problem: 'opaque healthy meta', startGoal: false });
   await f.service.assign({ task: 'opaque existing assignment' }, p.context); await f.service.dispose();
   const file = path.join(f.dataDir, 'research/projects', p.projectId, 'project.json'), base = JSON.parse(await fs.readFile(file));
   const extra = structuredClone(base); extra.assignmentHistory.privateText = 'SENTINEL_PRIVATE'; extra.assignmentHistory.assignments[0].task = 'SENTINEL_PRIVATE';
@@ -1002,7 +1004,7 @@ test('assignment history records only confirmed assignment metadata, including r
 });
 
 test('assignment history truncates explicitly without imposing an assignment quota', async t => {
-  const f = await fixture(t), p = await f.create(); await f.service.dispose();
+  const f = await fixture(t), p = await f.create({ problem: 'opaque history truncate', startGoal: false }); await f.service.dispose();
   const file = path.join(f.dataDir, 'research/projects', p.projectId, 'project.json');
   const meta = JSON.parse(await fs.readFile(file));
   // Seed only the historical receipts; exercise every boundary step with a real fixture assignment.
@@ -1034,7 +1036,7 @@ test('assignment history truncates explicitly without imposing an assignment quo
 });
 
 test('old project assignment history remains unknown until explicit since-instrumentation assignments', async t => {
-  const f = await fixture(t), p = await f.create(); await f.service.assign({ task: 'opaque historical task' }, p.context); await f.service.dispose();
+  const f = await fixture(t), p = await f.create({ problem: 'opaque old history', startGoal: false }); await f.service.assign({ task: 'opaque historical task' }, p.context); await f.service.dispose();
   const file = path.join(f.dataDir, 'research/projects', p.projectId, 'project.json');
   const meta = JSON.parse(await fs.readFile(file)); delete meta.assignmentHistory; await fs.writeFile(file, JSON.stringify(meta)); await f.open();
   const old = (await f.service.status(p.projectId, origin)).assignmentHistory;
@@ -1460,6 +1462,7 @@ test('visible saved main controls two fresh jobs with one TASK and survives a ne
   f.jobs.get(first.runId).state = 'finished'; f.jobs.get(first.runId).coordinatorActive = false;
   await f.service.dispose(); await f.open();
   assert.equal(f.calls.sessions.length, 1); assert.equal(f.calls.sends.length, 1);
+  await f.service.goal('resume', { projectId: p.projectId }, origin);
   const second = await f.service.start({ projectId: p.projectId }, p.context);
   assert.notEqual(second.runId, first.runId); assert.equal(second.projectId, first.projectId);
   assert.equal(await fs.readFile(taskFile, 'utf8'), taskBody + '\n');
@@ -1609,7 +1612,7 @@ for (const cleanupFails of [false, true]) test(cleanupFails
   else { assert.equal(receipt.error, undefined); assert.equal(receipt.value.state, 'queued'); assert.equal(status.scheduleCleanup.state, 'confirmed'); }
   assert.equal(disposed.cleanupPending, cleanupFails);
   assert.equal(status.state, 'ready'); assert.equal(status.startup.state, 'accepted');
-  assert.equal(root.status, 'completed'); assert.equal(f.calls.unschedules.length, cleanupFails ? 2 : 1);
+  assert.equal(root.status, 'completed'); assert.equal(f.calls.unschedules.length, cleanupFails ? 3 : 2);
   assert.equal(f.calls.sessions.length, 1); assert.equal(f.calls.sends.length, 1);
   const meta = JSON.parse(await fs.readFile(path.join(f.dataDir, 'research/projects', projectId, 'project.json')));
   assert.equal(meta.scheduleId, cleanupFails ? 'schedule-1' : null); assert.equal(meta.taskSettlement, 'confirmed');
@@ -1809,7 +1812,7 @@ test('native public pages traverse a >1MiB opaque graph and coexist with full ex
 });
 
 test('graph uses authorized index reads only and preserves existing project/Goal/worker behavior', async t => {
-  const f = await fixture(t), p = await f.create();
+  const f = await fixture(t), p = await f.create({ problem: 'opaque graph', startGoal: false });
   for (const ctx of [origin, p.context]) {
     const snapshot = await f.service.graph({ projectId: p.projectId }, ctx);
     assert.equal(snapshot.projectId, p.projectId); assert.equal(snapshot.facts.length, 1);
@@ -1822,7 +1825,7 @@ test('graph uses authorized index reads only and preserves existing project/Goal
     await assert.rejects(f.service.graph({ projectId: p.projectId, ...extra }, origin), { code: 'PROJECT_INVALID_INPUT' });
   }
   assert.equal(f.calls.core.length, before); assert.equal(f.calls.starts.length, 0); assert.equal(f.calls.stops.length, 0);
-  assert.equal(f.calls.sends.length, 1); assert.deepEqual(await f.service.goal('status', { projectId: p.projectId }, origin), { projectId: p.projectId, managed: false });
+  assert.equal(f.calls.sends.length, 0); assert.deepEqual(await f.service.goal('status', { projectId: p.projectId }, origin), { projectId: p.projectId, managed: false });
 });
 
 test('result envelope preserves full canonical Markdown, projects listings, and rejects invalid Core receipts', async t => {
@@ -1883,7 +1886,7 @@ test('pending worker admission is persisted before bridge call; unknown failure 
 });
 
 test('unknown worker start without a run locator stays fenced across restart', async t => {
-  const behavior = { startError: true, knownRun: false }, f = await fixture(t, behavior), p = await f.create();
+  const behavior = { startError: true, knownRun: false }, f = await fixture(t, behavior), p = await f.create({ problem: 'opaque unknown start', startGoal: false });
   await f.service.assign({ task: 'opaque B' }, p.context);
   await assert.rejects(f.service.start({ projectId: p.projectId }, p.context), { code: 'START_UNKNOWN' });
   await f.service.dispose(); behavior.startError = false; await f.open();
@@ -1986,6 +1989,7 @@ test('setMaxRounds updates only configured project maxRounds for subsequent star
 
   await f.service.dispose();
   await f.open();
+  await f.service.goal('resume', { projectId: p.projectId }, origin);
   const reopened = await f.service.status(p.projectId, origin);
   assert.deepEqual(reopened.workerPolicy, { maxRounds: 0, roundTimeoutSeconds: 180, roundDelaySeconds: 0.5, maxConsecutiveFailures: 2 });
   const run3 = await f.service.start({ projectId: p.projectId }, p.context);

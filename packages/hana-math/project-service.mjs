@@ -536,7 +536,8 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
     await save(p);
     return setupCompleted;
   }
-  function setupKickoff(meta, binding) {
+  const startupSettled = state => state === 'accepted' || state === 'skipped';
+  function setupKickoff(meta, binding, goalInfo = null) {
     const workerIds = workersOf(meta).map(w => w.workerId);
     return [
       `Hana Math project ${meta.projectId}; ${workerIds.length === 1 ? `logical worker ${WORKER}` : `logical workers ${workerIds.join(', ')}`}. Read PROBLEM.md, OPERATOR.md, PATHS.json and CONTEXT.md.`,
@@ -557,6 +558,9 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
         : `This session has ${workerIds.length} logical workers: ${workerIds.join(', ')}. Each has its own TASK and local memory; all share global memory and the fact graph. math_assign and math_project start require workerId; math_project stop without workerId stops all workers. All workers and main share one project lock: avoid back-to-back reads with no pause.`),
       workerPolicyPrompt(meta),
       'Within a mathematical round, the same worker session receives verifier feedback and may continue; only one candidate may be pending at a time. The authorized main may repeatedly assign and start jobs without per-job approval.',
+      ...(goalInfo ? [
+        `Active Goal ${goalInfo.goalId}, generation ${goalInfo.generation}. A substantive initial review is due: control=${goalInfo.controlAt}, audit=${goalInfo.auditAt}. Perform the initial control beat and macro audit under the saved main contract, then acknowledge exact due points with math_goal_main using this Goal and generation.`,
+      ] : []),
     ].join('\n');
   }
   async function setup(p) {
@@ -584,17 +588,29 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
       const binding = await withSetupPermit(p, () => bounded(track(p, createMain())));
       check(binding?.state === 'ready' && binding.identityConfirmed === true && binding.cwd === cwd && binding.kind === kind
         && binding.namespace === 'home' && binding.visibility === 'public' && binding.ownerPluginId === APP && typeof binding.sessionId === 'string', 'PROJECT_MAIN_UNCONFIRMED');
+      const autoStartGoal = input.startGoal !== false;
       await withSetupPermit(p, () => { p.meta.main = copy(binding); p.meta.state = 'ready'; return save(p); });
-      await withSetupPermit(p, () => { p.meta.startup = { state: 'pending' }; return save(p); });
-      const sending = track(p, withSetupPermit(p, () => {
-        closeSetupAbort(p); // Startup is being dispatched and cannot be unsent.
-        return sdk.sessions.send({ sessionId: binding.sessionId, text: setupKickoff(p.meta, binding) });
-      }));
-      const sent = await bounded(sending);
-      check(sent?.accepted === true && sent.ok !== false && !sent.error && sent.sessionPath === binding.sessionPath
-        && (!sent.sessionId || sent.sessionId === binding.sessionId)
-        && (!sent.sessionRef || sent.sessionRef.sessionId === binding.sessionId && sent.sessionRef.sessionPath === binding.sessionPath), 'PROJECT_STARTUP_UNCONFIRMED');
-      p.meta.startup = { state: 'accepted' }; await save(p);
+      if (!autoStartGoal) {
+        await withSetupPermit(p, () => { p.meta.startup = { state: 'skipped' }; return save(p); });
+      } else {
+        let goalInfo = null;
+        await withSetupPermit(p, () => { p.meta.startup = { state: 'pending' }; return save(p); });
+        try {
+          goalInfo = await withSetupPermit(p, () => bounded(goals.startFromSetup(p.meta.projectId, binding)));
+          const sending = track(p, withSetupPermit(p, () => {
+            closeSetupAbort(p); // Startup is being dispatched and cannot be unsent.
+            return sdk.sessions.send({ sessionId: binding.sessionId, text: setupKickoff(p.meta, binding, goalInfo) });
+          }));
+          const sent = await bounded(sending);
+          check(sent?.accepted === true && sent.ok !== false && !sent.error && sent.sessionPath === binding.sessionPath
+            && (!sent.sessionId || sent.sessionId === binding.sessionId)
+            && (!sent.sessionRef || sent.sessionRef.sessionId === binding.sessionId && sent.sessionRef.sessionPath === binding.sessionPath), 'PROJECT_STARTUP_UNCONFIRMED');
+          p.meta.startup = { state: 'accepted' }; await save(p);
+        } catch (error) {
+          if (goalInfo) await goals.failSetup(p.meta.projectId, error).catch(() => {});
+          throw error;
+        }
+      }
       if (await settle(p, true)) {
         const proof = dashboardSetupProofs.get(p), creator = p.meta.creator;
         if (p.setupPermit && proof?.creator === creator && proof.sessionId === creator.sessionId
@@ -611,7 +627,8 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
     } finally { closeSetupAbort(p); p.setupPermit = false; dashboardSetupProofs.delete(p); }
   }
   async function create(input, ctx) {
-    fields(input, ['problem', 'operatorProfile', 'workerPolicy', 'workers'], ['problem']); text(input.problem); if (input.operatorProfile !== undefined) text(input.operatorProfile);
+    fields(input, ['problem', 'operatorProfile', 'workerPolicy', 'workers', 'startGoal'], ['problem']); text(input.problem); if (input.operatorProfile !== undefined) text(input.operatorProfile);
+    if (Object.hasOwn(input, 'startGoal')) check(typeof input.startGoal === 'boolean', 'PROJECT_INVALID_INPUT');
     const workers = Object.hasOwn(input, 'workers') ? input.workers : DEFAULT_PROJECT_WORKERS;
     check(isProjectWorkerCount(workers), 'PROJECT_INVALID_INPUT');
     // New projects always use Danus research rounds; omission means the Danus defaults. Projects persisted
@@ -763,7 +780,23 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
         const { toolSelectionFailure: _priorToolError, ...confirmedMain } = main;
         const binding = { ...confirmedMain, state: 'ready', phase: 'ready', error: null, failurePhase: null,
           toolSelection: copy(tools.selection), explorer: copy(tools.explorer) };
-        const kickoff = setupKickoff(meta, binding);
+        let startGoal = true;
+        try {
+          const savedInput = await store.readJson(location(p, 'input.json'));
+          if (savedInput && savedInput.startGoal === false) startGoal = false;
+        } catch {}
+        if (!startGoal) {
+          await failedTask();
+          await checkDisk();
+          await verifyRecoveredSetupTools(recoverySdk, binding);
+          await verifyMain(); guard();
+          const recovered = { ...meta, revision: meta.revision + 1, state: 'ready', error: null, main: binding,
+            startup: { state: 'skipped' }, setupRecovery: { state: 'accepted', error: null, original } };
+          p.writes = p.writes.then(() => store.writeGuarded(location(p), json(recovered), { guard }));
+          try { await p.writes; } catch (error) { p.persistenceFailed = true; throw error; }
+          Object.assign(meta, recovered);
+          return { state: 'ready', projectId: id, mainSessionId: main.sessionId, taskId, originalTaskStatus: 'failed', startup: 'skipped', theoremEstablished: false };
+        }
         // A late/unconfirmed send never updates readiness and can never cause
         // another send, even if the Host responds after this call has ended.
         await update({ startup: { state: 'pending' }, setupRecovery: { state: 'pending', error: null, original } });
@@ -771,11 +804,19 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
         await checkDisk();
         await verifyRecoveredSetupTools(recoverySdk, binding);
         await verifyMain(); guard();
-        dispatched = true;
-        const sent = await checked(() => sdk.sessions.send({ sessionId: main.sessionId, text: kickoff }));
-        check(sent?.accepted === true && sent.ok !== false && !sent.error && sent.sessionPath === main.sessionPath
-          && (!Object.hasOwn(sent, 'sessionId') || sent.sessionId === main.sessionId)
-          && (!Object.hasOwn(sent, 'sessionRef') || sent.sessionRef?.sessionId === main.sessionId && sent.sessionRef.sessionPath === main.sessionPath), 'PROJECT_RESUME_SETUP_DELIVERY_UNKNOWN');
+        let goalInfo = null;
+        try {
+          if (!goals.diagnostic(id)) goalInfo = await checked(() => goals.startFromSetup(id, binding));
+          const kickoff = setupKickoff(meta, binding, goalInfo);
+          dispatched = true;
+          const sent = await checked(() => sdk.sessions.send({ sessionId: main.sessionId, text: kickoff }));
+          check(sent?.accepted === true && sent.ok !== false && !sent.error && sent.sessionPath === main.sessionPath
+            && (!Object.hasOwn(sent, 'sessionId') || sent.sessionId === main.sessionId)
+            && (!Object.hasOwn(sent, 'sessionRef') || sent.sessionRef?.sessionId === main.sessionId && sent.sessionRef.sessionPath === main.sessionPath), 'PROJECT_RESUME_SETUP_DELIVERY_UNKNOWN');
+        } catch (error) {
+          if (goalInfo) await goals.failSetup(id, error).catch(() => {});
+          throw error;
+        }
         // Publish readiness only after the durable commit; normal business
         // routes continue to see an unconfirmed project until this succeeds.
         const recovered = { ...meta, revision: meta.revision + 1, state: 'ready', error: null, main: binding,
@@ -1540,7 +1581,7 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
     const projectView = {
       taskCreation: scalar(p.meta.taskCreation, ['not-attempted', 'pending', 'confirmed']),
       taskSettlement: scalar(p.meta.taskSettlement, ['pending', 'confirmed']),
-      startup: { state: scalar(p.meta.startup?.state, ['not-sent', 'pending', 'accepted', 'rejected']) },
+      startup: { state: scalar(p.meta.startup?.state, ['not-sent', 'pending', 'accepted', 'rejected', 'skipped']) },
       scheduleCleanup: p.meta.scheduleCleanup == null ? null : {
         state: scalar(p.meta.scheduleCleanup.state, ['pending', 'confirmed', 'failed']), removed: flag(p.meta.scheduleCleanup.removed) },
       schedulePending: p.meta.scheduleId != null, jobsPending: p.jobs.size > 0, controlPending: flag(p.control),
@@ -1549,7 +1590,7 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
     const projectConditions = [
       ['taskCreation', settledScalar(projectView.taskCreation, 'confirmed')],
       ['taskSettlement', settledScalar(projectView.taskSettlement, 'confirmed')],
-      ['startup', settledScalar(projectView.startup.state, 'accepted')],
+      ['startup', projectView.startup.state === 'unknown' ? 'unknown' : startupSettled(projectView.startup.state)],
       ['scheduleCleanup', all([!projectView.schedulePending, projectView.scheduleCleanup === null ? true
         : all([settledScalar(projectView.scheduleCleanup.state, 'confirmed'), projectView.scheduleCleanup.removed])])],
     ];
@@ -2582,7 +2623,7 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
       check(!p.control && !p.setup && !p.jobs.size && !p.coreBusy && !p.coreDraining && !p.coreQueue.length && !p.coreWaiting.size
         && !p.mathematicalFences.size && !p.meta.scheduleId
         && (!p.meta.scheduleCleanup || p.meta.scheduleCleanup.state === 'confirmed' && p.meta.scheduleCleanup.removed === true)
-        && p.meta.taskCreation === 'confirmed' && p.meta.taskSettlement === 'confirmed' && p.meta.startup?.state === 'accepted'
+        && p.meta.taskCreation === 'confirmed' && p.meta.taskSettlement === 'confirmed' && startupSettled(p.meta.startup?.state)
         && !p.meta.cleanupPending && !p.meta.indeterminate, 'PROJECT_RECOVERY_UNSETTLED');
       coreGate(p);
       check(writes[0] === p.writes && writes[1] === p.coreWrites && writes[2] === p.targetWrites, 'PROJECT_RECOVERY_CHANGED');
@@ -2624,6 +2665,17 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
   const goals = await createMainControlService(sdk, {
     deferHistoricalWork, nextMonitorActivation, recoveryReadiness, onDashboardTerminal: id => publisher?.notify(id),
     captureWorkerStopScope, observeWorkerStopScope,
+    getStartupKickoff: (projectId, mainBinding) => {
+      const p = projects.get(projectId);
+      if (!p || p.meta.startup?.state !== 'skipped') return null;
+      return setupKickoff(p.meta, mainBinding || p.meta.main);
+    },
+    onStartupKickoffAccepted: async (projectId) => {
+      const p = projects.get(projectId);
+      if (!p || p.meta.startup?.state !== 'skipped') return;
+      p.meta.startup = { state: 'accepted' };
+      await save(p);
+    },
     authorize: (ctx, { projectId, action }) => authorize(get(projectId), ctx, false, undefined, { readOnly: action === 'status' }),
     getMainBinding: async (ctx, { projectId }) => {
       const p = get(projectId); await authorize(p, ctx); ready(p);
@@ -2695,7 +2747,7 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
     const m = p.meta;
     if (disposed || damaged.has(m.projectId) || p.persistenceFailed || p.coreBlocked || p.mathematicalFences.size !== 0
       || m.state !== 'ready' || m.error || m.creatorRejected || m.main?.state !== 'ready' || m.main.identityConfirmed !== true
-      || m.startup?.state !== 'accepted' || m.taskSettlement !== 'confirmed') return false;
+      || !startupSettled(m.startup?.state) || m.taskSettlement !== 'confirmed') return false;
     if (!Object.hasOwn(m, 'setupRecovery')) return true;
     const original = originalDashboardRecoveryMain(p);
     // A current locator may move; the Host still has to confirm it for the same Main ID.
