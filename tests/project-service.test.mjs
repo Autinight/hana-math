@@ -2006,3 +2006,33 @@ test('setMaxRounds updates only configured project maxRounds for subsequent star
   assert.equal(Object.hasOwn(await f.service.status(other.projectId, origin), 'workerPolicy'), false);
   assert.deepEqual(await fs.readFile(legacyFile), legacyBefore);
 });
+
+test('worker assign and start wait cleanly for an in-flight Core read instead of failing with PROJECT_CORE_UNSETTLED', async t => {
+  const entered = defer(), release = defer();
+  t.after(() => release.resolve());
+  const behavior = {
+    coreCall: async (binding, operation) => {
+      if (operation === 'fact_list_page') {
+        entered.resolve();
+        await release.promise;
+        return { projectId: binding.projectId, facts: [{ fact_id: 'a'.repeat(16), predecessors: [] }] };
+      }
+      return { opaque: operation, accepted: true };
+    },
+  };
+  const f = await fixture(t, behavior);
+  const p = await f.create({ problem: 'opaque concurrent read' });
+  await f.service.assign({ task: 'task one' }, p.context);
+
+  // Start an in-flight Core read (simulating a live Research Dashboard poll or parallel Main read).
+  const liveRead = f.service.result({ projectId: p.projectId }, origin);
+  await entered.promise;
+
+  // Concurrent start must wait for the healthy in-flight Core read rather than throwing PROJECT_CORE_UNSETTLED.
+  const startWorker = f.service.start({ projectId: p.projectId }, p.context);
+  await new Promise(resolve => setTimeout(resolve, 15));
+  release.resolve();
+  const [readResult, started] = await Promise.all([liveRead, startWorker]);
+  assert.ok(readResult.facts);
+  assert.equal(started.workerId, 'worker-1');
+});

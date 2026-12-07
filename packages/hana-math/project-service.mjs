@@ -184,7 +184,7 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
   }
   const location = (p, name = 'project.json') => `${BASE}/${p.meta.projectId}/${name}`;
   const wrap = meta => ({ meta, writes: Promise.resolve(), coreWrites: Promise.resolve(), records: new Map(), mathematicalFences: new Set(), core: null,
-    coreQueue: [], coreWaiting: new Set(), coreDraining: false,
+    coreQueue: [], coreWaiting: new Set(), coreDraining: false, coreActiveJob: null, controlCoreGate: null,
     control: false, controlWorkers: new Set(), controlTail: Promise.resolve(), coreBusy: false, persistenceFailed: false, coreBlocked: false, jobs: new Set(), scheduleCleanups: new Map(), nonce: null, setup: null, setupPermit: false,
     targets: new Map(), targetWrites: Promise.resolve(), targetControl: Promise.resolve() });
   function save(p, followUpdate, followGuard, followRecheck) {
@@ -228,7 +228,8 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
     if (prior) return prior.promise;
     const cleanup = { removed: false, promise: null };
     p.scheduleCleanups.set(scheduleId, cleanup);
-    const isScheduleMissing = error => ['NOT_FOUND', 'SCHEDULE_NOT_FOUND'].includes(error?.code);
+    const isScheduleMissing = error => ['NOT_FOUND', 'SCHEDULE_NOT_FOUND'].includes(error?.code)
+      || (error?.code === 'APP_HOST_ERROR' && error?.message === 'schedule does not exist or is not accessible');
     cleanup.promise = track(p, Promise.resolve().then(async () => {
       p.meta.scheduleId = scheduleId;
       p.meta.scheduleCleanup = { state: 'pending', error: null, removed: false }; await save(p);
@@ -887,6 +888,25 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
       recheck(); await authorize(p, ctx, true, recheck, { readOnly: true }); recheck();
     })).finally(() => { waiting = false; waitingForPublication.delete(p); });
   }
+  async function withCoreControlGate(p, assertAdmission, action) {
+    let release;
+    const gate = new Promise(resolve => { release = resolve; });
+    const prev = p.controlCoreGate;
+    p.controlCoreGate = prev ? prev.then(() => gate) : gate;
+    try {
+      let spins = 0;
+      while (p.coreBusy && p.coreActiveJob && !p.coreBlocked && !p.detailsDeferred && spins < 8) {
+        spins++;
+        await bounded(p.coreActiveJob);
+        assertAdmission();
+        ready(p);
+      }
+      return await action();
+    } finally {
+      if (p.controlCoreGate === gate) p.controlCoreGate = null;
+      release();
+    }
+  }
   function historicalRunRefs(p) {
     return workersOf(p.meta).flatMap(w => w.runs.map(runId => ({workerId:w.workerId, runId})));
   }
@@ -915,8 +935,10 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
       assertAdmission();
       const publication = priorPublication(p, worker, ctx, assertAdmission);
       if (publication) await publication;
-      assertAdmission(); coreGate(p);
-      await prepareWorkerAdmission(p, assertAdmission); assertAdmission(); coreGate(p);
+      await withCoreControlGate(p, assertAdmission, async () => {
+        assertAdmission(); coreGate(p);
+        await prepareWorkerAdmission(p, assertAdmission); assertAdmission(); coreGate(p);
+      });
       const requested = Object.fromEntries(['model', 'thinkingLevel'].filter(key => Object.hasOwn(args, key)).map(key => [key, args[key]]));
       const explicit = Object.keys(requested).length > 0;
       let dispatch;
@@ -1003,8 +1025,10 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
       assertAdmission();
       const publication = priorPublication(p, worker, ctx, assertAdmission);
       if (publication) await publication;
-      assertAdmission(); coreGate(p); check(worker.assignment.state === 'assigned', 'PROJECT_TASK_UNASSIGNED');
-      await prepareWorkerAdmission(p, assertAdmission); assertAdmission(); coreGate(p);
+      await withCoreControlGate(p, assertAdmission, async () => {
+        assertAdmission(); coreGate(p); check(worker.assignment.state === 'assigned', 'PROJECT_TASK_UNASSIGNED');
+        await prepareWorkerAdmission(p, assertAdmission); assertAdmission(); coreGate(p);
+      });
       const displayTitle = workerDisplayTitle(worker.assignment.displayTitle);
       const subgoalId = typeof worker.assignment.subgoalId === 'string' && SUBGOAL_ID.test(worker.assignment.subgoalId) ? worker.assignment.subgoalId : undefined;
       const previous = await refreshWorker(p, worker); assertAdmission();
@@ -1379,6 +1403,8 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
     p.coreDraining = true;
     try {
       while (p.coreQueue.length) {
+        if (p.controlCoreGate) await p.controlCoreGate;
+        if (!p.coreQueue.length) break;
         const slot = p.coreQueue.shift();
         p.coreSlot = slot;
         try {
@@ -1445,6 +1471,8 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
   }
   async function coreCall(p, operation, args, ipcObserver, releaseScratch, dashboard = false, memory = false, view) {
     ready(p, view?.publication === true); coreGate(p); check(!p.coreBusy, 'PROJECT_CORE_BUSY'); p.coreBusy = true;
+    let releaseCoreJob;
+    p.coreActiveJob = new Promise(resolve => { releaseCoreJob = resolve; });
     const writesShared = CORE_MUTATIONS.has(operation);
     if (writesShared) workspaceCoreWrites.set(p, { pending:true, endedAt:0 });
     try {
@@ -1477,6 +1505,8 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
     } finally {
       if (writesShared) workspaceCoreWrites.set(p, { pending:false, endedAt:Date.now() });
       p.coreBusy = false;
+      p.coreActiveJob = null;
+      releaseCoreJob();
     }
   }
   function validatedRead(p, value, factId, options, releaseScratch) {
