@@ -711,6 +711,44 @@ export function mountMathPanel(root, { request }) {
       content.appendChild(node('hr', 'editor-divider'));
       const personaStack = node('div', 'editor-persona');
       content.appendChild(personaStack);
+      const syncBar = node('div', 'prompt-sync-bar');
+      syncBar.hidden = true;
+      const syncText = node('span', 'prompt-sync-text');
+      const syncActionHost = node('div', 'prompt-sync-action');
+      syncBar.append(syncText, syncActionHost);
+      personaStack.appendChild(syncBar);
+      function applyTemplatePrompts() {
+        const tpl = session.snapshot?.templatePrompts;
+        if (!alive || session.disposed || session.pending || !tpl) return;
+        session.draft.identity = tpl.identity;
+        session.draft.agentsMd = tpl.agentsMd;
+        session.saveStatus = 'idle';
+        showMessage('已载入当前版本默认提示词，点击「保存」即可写入。');
+        update();
+      }
+      const syncButtonProps = () => ({
+        size: 'sm',
+        variant: 'secondary',
+        children: '载入默认模板',
+        disabled: session.pending || session.blocked,
+        onClick: applyTemplatePrompts,
+      });
+      const syncButton = mount(syncActionHost, 'Button', syncButtonProps());
+      function renderPromptSyncBar() {
+        const tpl = session.snapshot?.templatePrompts;
+        const differs = Boolean(tpl && typeof tpl.identity === 'string' && typeof tpl.agentsMd === 'string'
+          && (session.draft.identity !== tpl.identity || session.draft.agentsMd !== tpl.agentsMd));
+        syncBar.hidden = !differs;
+        if (!differs) return;
+        const outdatedBuiltin = session.snapshot.promptSyncStatus === 'outdated-builtin'
+          && session.draft.identity === session.snapshot.identity
+          && session.draft.agentsMd === session.snapshot.agentsMd;
+        syncText.textContent = outdatedBuiltin
+          ? '检测到新版内置提示词（启动项目时会自动更新，也可点此立即载入）。'
+          : '当前提示词与安装包默认模板不同，可恢复为当前版本默认模板（保留模型与思考强度）。';
+        syncButton.update(syncButtonProps());
+      }
+      session.updates.push(renderPromptSyncBar);
       inputField(personaStack, 'identity', '身份简介', 'TextArea', 4);
       inputField(personaStack, 'agentsMd', 'AGENTS.md', 'TextArea', 9);
       const saveHost = node('div'); saveRow.appendChild(saveHost); saveRow.hidden = false;

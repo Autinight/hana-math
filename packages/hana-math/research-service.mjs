@@ -1351,6 +1351,7 @@ export async function createResearchService(sdk, { contexts, profiles, createCor
       const root = rootTaskReceipt(await step(r, () => sdk.tasks.get(r.meta.taskId)), r.meta);
       check(!TASK_TERMINAL.has(root.status), 'ROOT_TASK_INACTIVE');
       const roles = r.meta.mode === 'project-worker' ? ['worker', 'verifier'] : ROLES;
+      await step(r, () => (typeof profiles.syncRolePrompts === 'function' ? profiles.syncRolePrompts({ roles }).catch(() => null) : Promise.resolve(null)));
       const selections = {};
       for (const role of roles) {
         const selected = r.meta.mode === 'project-worker' && role === 'worker' && r.meta.selections?.worker

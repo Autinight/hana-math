@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { researchAppToolNames } from './research-bindings.mjs';
 import { EXPLORER_CREATION_KEY, readExplorerContract, createExplorerInstance, explorerPersonaBinding, readExplorerMemoryProfile } from './explorer-profile.mjs';
 
@@ -15,7 +15,50 @@ const equal = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 const record = (value) => value !== null && typeof value === 'object' && !Array.isArray(value);
 const active = (agent) => agent?.state === 'active' && agent.deletedAt == null;
 const bindingKey = (id) => `profile.role.${id}`;
+const promptSyncKey = (id) => `profile.promptSync.${id}`;
 const avatarKey = (kind, id) => `profile.avatar.${kind}.${id}`;
+const sha256Trim = (text) => createHash('sha256').update(String(text ?? '').trim(), 'utf8').digest('hex');
+
+// Trimmed SHA-256 hashes of shipped historical built-in prompts (from roles/*/card.json).
+// Used on first upgrade from pre-sync installs to safely detect unmodified built-in files
+// without ever overwriting user-customized prompts.
+const KNOWN_BUILTIN_PROMPT_SHAS = Object.freeze({
+  main: Object.freeze({
+    identity: new Set(['6efab6b274df0ae4df0f4ca591f71be0508f16f0cc444992796ddf1d2b230219']),
+    agentsMd: new Set([
+      'c7f5f38551fc2ebb65ebd8e4673a88d466126564642e1ac2cffc64cb3c672dbc',
+      '5c25ea40e06049762e69b0b99818a119ee85541a8fbc4a5a3b5b3230fa0b4e93',
+      'f648504faac62eac2074e7cf8ccb54a0cbe0196b43ea83e771dd8d67f86fa750',
+      '57c3e2607253da910b0226c692f8e95b572d5e47967104dd20b87820829f6164',
+      'f03e2c2ec6e5a54204816765732d0f6e3ccb8aa413e078a8a2c40a63f19237f8',
+    ]),
+  }),
+  worker: Object.freeze({
+    identity: new Set([
+      'e5f9e4a2db3aee729037d9412288e4b977d879fedf48ed6488a6a7c97fafcf71',
+      '82a5cb409ef68f4774a7a69f5495137656085762ea31b6ce982bbccaeb3e8e72',
+    ]),
+    agentsMd: new Set([
+      '024525e1e52a3b02c9081a62bad94046d9e7c1954bf99b267d75b2f82f6ed39b',
+      'cbf4633d23505301a0d71c4206477e76296cd99fc7e6853dd44ea0fc2cee864e',
+      'd5b9715f6c11fa7801658a85f41ff7ca70991596d05d9b3fe1b71b4c9f46a925',
+      '09ec1a2ffab5c176ac58f012a04964604de3a2b42ce05a09f3eda431bab8f660',
+      'd93771ae432a833202801e7adcac6280b9c27728ecad87cea41c0d129ea71c72',
+    ]),
+  }),
+  verifier: Object.freeze({
+    identity: new Set(['794084e002af305bb6e10868a6a144add0f986dcffdf501656a42f077d937b49']),
+    agentsMd: new Set([
+      '0276b34a5370ca5ab609ba1ae9de880a2f0232794733fc4e2e2cd01aee84f6e7',
+      '3b2515bbdaf22cecede7c7914b5700dbba7e7ea190055c8a78383ce542397c3d',
+      'f862f2ad8bdc71b81bf03d362dfcddd23d89e4a8f2c2ebcfe0a1ff23778310fb',
+    ]),
+  }),
+  explorer: Object.freeze({
+    identity: new Set(['d9e90365ccddf5e59fde2099f17c47f63bc74c3a53548c1552a19dc64d012624']),
+    agentsMd: new Set(['eacd5fdccffec3c7eff9cfe1fe7a45aafd12ed1fb9e771cedc35763aa39cb288']),
+  }),
+});
 
 export class ProfileError extends Error {
   constructor(code, message, status = 400, applied) {
@@ -155,6 +198,26 @@ function validateInput(input) {
 export function createProfileService(sdk, { now = Date.now, maxRevisions = 128, ttl = 20 * 60 * 1000 } = {}) {
   const revisions = new Map();
   const locks = new Map();
+  const syncedPromptSignatures = new Map();
+  function isBuiltinUnmodified(id, agentId, field, doc, baseline) {
+    if (doc?.source === 'template') return true;
+    const currentSha = sha256Trim(doc?.text);
+    if (record(baseline) && baseline.agentId === agentId && baseline[`${field}Sha256`] === currentSha) return true;
+    return Boolean(KNOWN_BUILTIN_PROMPT_SHAS[id]?.[field]?.has(currentSha));
+  }
+  function promptStatusFor(id, agentId, data, tpl, baseline) {
+    if (!agentId) return 'preset';
+    if (!tpl) return 'up-to-date';
+    let anyOutdated = false;
+    let anyCustomized = false;
+    for (const field of Object.keys(FILES)) {
+      if (data[field] === tpl[field]) continue;
+      anyOutdated = true;
+      if (!isBuiltinUnmodified(id, agentId, field, data.docs?.[field], baseline)) anyCustomized = true;
+    }
+    if (!anyOutdated) return 'up-to-date';
+    return anyCustomized ? 'customized' : 'outdated-builtin';
+  }
   function target(kind, id) {
     if (!['assistant', 'role'].includes(kind) || typeof id !== 'string' || !/^[A-Za-z0-9_-]{1,64}$/.test(id) || !/[A-Za-z0-9]/.test(id) || (kind === 'role' && !ROLE_IDS.includes(id))) fail('NOT_FOUND', '未知成员。', 404);
     return `${kind}:${id}`;
@@ -339,7 +402,7 @@ export function createProfileService(sdk, { now = Date.now, maxRevisions = 128, 
   }
   async function snapshot(kind, id) {
     target(kind, id);
-    let state; let data;
+    let state; let data; let templatePrompts = null; let promptSyncStatus = null;
     if (kind === 'assistant') {
       const agents = rows(await sdk.agents.list({ scope: 'all', lifecycle: 'active' }), 'agents');
       const matches = agents.filter((agent) => agent?.id === id);
@@ -349,7 +412,19 @@ export function createProfileService(sdk, { now = Date.now, maxRevisions = 128, 
       state = 'active';
     } else {
       const binding = await resolveRole(id); state = binding.state;
-      data = binding.agent ? await agentSnapshot(kind, id, binding.agent) : { ...await template(id), agentId: null, docs: {} };
+      if (binding.agent) {
+        data = await agentSnapshot(kind, id, binding.agent);
+        const tpl = await template(id).catch(() => null);
+        if (tpl) {
+          templatePrompts = { identity: tpl.identity, agentsMd: tpl.agentsMd };
+          const baseline = await sdk.storage.global.get(promptSyncKey(id), null).catch(() => null);
+          promptSyncStatus = promptStatusFor(id, binding.agent.id, data, tpl, baseline);
+        }
+      } else {
+        data = { ...await template(id), agentId: null, docs: {} };
+        templatePrompts = { identity: data.identity, agentsMd: data.agentsMd };
+        promptSyncStatus = 'preset';
+      }
     }
     const models = rows(await sdk.models.listAvailable(), 'models').filter((model) => modelRef(model)).map((model) => {
       const thinkingLevels = modelThinkingLevels(model);
@@ -367,7 +442,10 @@ export function createProfileService(sdk, { now = Date.now, maxRevisions = 128, 
       };
     });
     const image = await avatar(kind, id);
-    return { kind, id, ...data, ...image, models, isPreset: data.agentId === null, instanceState: state };
+    return {
+      kind, id, ...data, ...image, models, isPreset: data.agentId === null, instanceState: state,
+      ...(kind === 'role' ? { templatePrompts, promptSyncStatus } : {}),
+    };
   }
   function issue(data) {
     prune();
@@ -554,6 +632,24 @@ export function createProfileService(sdk, { now = Date.now, maxRevisions = 128, 
         }
         const saved = await snapshot(kind, id);
         if (dirty.some((field) => !equal(saved[field], nextInput[field])) || (imageChanged && saved.avatarUrl !== nextInput.avatarDataUrl)) fail('SAVE_NOT_CONFIRMED', '宿主保存后的值与草稿不一致，请重新读取。', 502);
+        if (kind === 'role') {
+          syncedPromptSignatures.delete(id);
+          if (base.agentId === null || dirty.includes('identity') || dirty.includes('agentsMd')) {
+            try {
+              const tpl = saved.templatePrompts || await template(id);
+              const prior = await sdk.storage.global.get(promptSyncKey(id), null);
+              const nextBaseline = {
+                schemaVersion: 1,
+                agentId: saved.agentId,
+                identitySha256: saved.identity === tpl.identity ? sha256Trim(tpl.identity)
+                  : (dirty.includes('identity') ? null : (record(prior) && prior.agentId === saved.agentId ? prior.identitySha256 ?? null : null)),
+                agentsMdSha256: saved.agentsMd === tpl.agentsMd ? sha256Trim(tpl.agentsMd)
+                  : (dirty.includes('agentsMd') ? null : (record(prior) && prior.agentId === saved.agentId ? prior.agentsMdSha256 ?? null : null)),
+              };
+              if (!equal(prior, nextBaseline)) await sdk.storage.global.set(promptSyncKey(id), nextBaseline);
+            } catch { /* Best-effort baseline tracking; never turn a confirmed save into partial failure. */ }
+          }
+        }
         revisions.delete(input.revision);
         return issue(saved);
       } catch (error) {
@@ -590,7 +686,77 @@ export function createProfileService(sdk, { now = Date.now, maxRevisions = 128, 
       } catch (error) { throw hostError(error); }
     });
   }
-  return { get, save, avatar, roleBindings, getRoleModel, getRoleToolStatus, setRoleToolMode, getExplorerSelection };
+  async function syncRolePrompts({ roles = ROLE_IDS, force = false } = {}) {
+    if (typeof sdk.roles?.get !== 'function' || typeof sdk.resources?.stat !== 'function'
+      || typeof sdk.resources?.read !== 'function' || typeof sdk.resources?.writeExpectedVersion !== 'function'
+      || typeof sdk.resources?.write !== 'function') {
+      return { results: {}, skipped: true };
+    }
+    const list = (Array.isArray(roles) ? roles : ROLE_IDS).filter((id) => ROLE_IDS.includes(id));
+    const results = {};
+    for (const id of list) {
+      results[id] = await serial(target('role', id), async () => {
+        try {
+          const binding = await resolveRole(id);
+          if (!binding.agent) return { status: 'skipped', reason: binding.state };
+          const agentId = binding.agent.id;
+          const tpl = await template(id);
+          const targetIdentitySha = sha256Trim(tpl.identity);
+          const targetAgentsSha = sha256Trim(tpl.agentsMd);
+          const sig = `${agentId}:${targetIdentitySha}:${targetAgentsSha}`;
+          if (!force && syncedPromptSignatures.get(id) === sig) return { status: 'cached', agentId };
+          const baseline = await sdk.storage.global.get(promptSyncKey(id), null);
+          const nextBaseline = {
+            schemaVersion: 1,
+            agentId,
+            identitySha256: record(baseline) && baseline.agentId === agentId ? baseline.identitySha256 ?? null : null,
+            agentsMdSha256: record(baseline) && baseline.agentId === agentId ? baseline.agentsMdSha256 ?? null : null,
+          };
+          const updated = [], customized = [], upToDate = [], conflicted = [];
+          for (const field of Object.keys(FILES)) {
+            const doc = await persona(agentId, field);
+            const targetText = tpl[field];
+            const targetSha = field === 'identity' ? targetIdentitySha : targetAgentsSha;
+            if (doc.text === targetText) {
+              upToDate.push(field);
+              nextBaseline[`${field}Sha256`] = targetSha;
+              continue;
+            }
+            if (!isBuiltinUnmodified(id, agentId, field, doc, baseline)) {
+              customized.push(field);
+              nextBaseline[`${field}Sha256`] = null;
+              continue;
+            }
+            if (doc.exists && !doc.version) {
+              conflicted.push(field);
+              continue;
+            }
+            const ref = { kind: 'agent', name: agentId, path: FILES[field] };
+            const written = doc.exists
+              ? await sdk.resources.writeExpectedVersion(ref, targetText, doc.version)
+              : await sdk.resources.write(ref, targetText);
+            if (!written || written.conflict || written.error || written.ok === false) {
+              conflicted.push(field);
+              continue;
+            }
+            updated.push(field);
+            nextBaseline[`${field}Sha256`] = targetSha;
+          }
+          const shouldPersistBaseline = baseline !== null
+            || nextBaseline.identitySha256 !== null
+            || nextBaseline.agentsMdSha256 !== null;
+          if (shouldPersistBaseline && !equal(baseline, nextBaseline)) await sdk.storage.global.set(promptSyncKey(id), nextBaseline);
+          if (!conflicted.length) syncedPromptSignatures.set(id, sig);
+          const status = updated.length ? 'updated' : customized.length ? 'customized' : conflicted.length ? 'conflict' : 'up-to-date';
+          return { status, agentId, updated, customized, upToDate, conflicted };
+        } catch (error) {
+          return { status: 'error', code: hostError(error).code };
+        }
+      });
+    }
+    return { results, skipped: false };
+  }
+  return { get, save, avatar, roleBindings, getRoleModel, getRoleToolStatus, setRoleToolMode, getExplorerSelection, syncRolePrompts };
 }
 
 const services = new WeakMap();

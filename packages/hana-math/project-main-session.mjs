@@ -265,6 +265,7 @@ export async function createProjectMainSession(sdk, input) {
     confirmModelCatalog(await sdk.models.listAvailable(), state.model);
     state.phase = 'tool-catalog';
     confirmToolCatalog(await sdk.tools.list({ scope: 'own' }), appTools);
+    await profiles.syncRolePrompts?.().catch(() => null);
     state.explorer = await resolveNativeExplorer(profiles, state.agentId);
 
     state.phase = 'session-create'; state.createState = 'pending';
@@ -377,6 +378,7 @@ export async function readProjectMainRecoveryReadiness(sdk, { profiles, binding 
   confirmRoleTools(await profiles.getRoleToolStatus('main', { additionalAppTools: ['math_project', 'math_goal_main'] }), state.agentId, GOAL_APP_TOOLS);
   const catalog = await sdk.models.listAvailable();
   confirmToolCatalog(await sdk.tools.list({ scope: 'own' }), GOAL_APP_TOOLS);
+  await profiles.syncRolePrompts?.().catch(() => null);
   await confirmIdentity(sdk, state, { verifySavedModel: false });
   const current = await sdk.sessions.getToolSelection({ sessionId: state.sessionId });
   confirmTools(current, state.sessionId, requested);
@@ -427,6 +429,7 @@ export async function ensureProjectMainGoalTools(sdk, input) {
     confirmRoleTools(await profiles.getRoleToolStatus('main', { additionalAppTools: ['math_project', 'math_goal_main'] }), state.agentId, GOAL_APP_TOOLS);
     const catalog = await sdk.models.listAvailable();
     confirmToolCatalog(await sdk.tools.list({ scope: 'own' }), GOAL_APP_TOOLS);
+    await profiles.syncRolePrompts?.().catch(() => null);
     await confirmIdentity(sdk, state, { verifySavedModel: false });
     const { model: configured } = await readLiveMainContext(sdk, state);
     confirmModelCatalog(catalog, configured);

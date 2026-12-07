@@ -1008,3 +1008,56 @@ test('role thinkingLevel reads, persists, clears chat_thinking_level and validat
   assert.equal(Object.hasOwn(f.configs.get('hana-math-main').models, 'chat_thinking_level'), false);
   assert.deepEqual(f.configs.get('hana-math-main').models.chat, { provider: 'p', id: 'm' });
 });
+
+test('syncRolePrompts auto-updates unmodified built-in prompts on upgrade while preserving model, thinkingLevel, and user customizations', async () => {
+  const f = fixture();
+  f.models[0].reasoning = true;
+  f.models[0].thinkingLevels = ['low', 'high'];
+  const preset = await f.service.get('role', 'main');
+  assert.equal(preset.promptSyncStatus, 'preset');
+  assert.deepEqual(preset.templatePrompts, { identity: 'main identity', agentsMd: 'main agents' });
+  const saved = await f.service.save('role', 'main', draft(preset, { name: 'Custom Main', thinkingLevel: 'high' }));
+  assert.equal(saved.promptSyncStatus, 'up-to-date');
+
+  // Simulate package upgrade changing built-in template prompts for main.
+  f.roles.get('main').prompts.agents = 'main agents v2';
+  f.roles.get('main').prompts.identity = 'main identity v2';
+  const beforeSync = await f.service.get('role', 'main');
+  assert.equal(beforeSync.promptSyncStatus, 'outdated-builtin');
+  assert.deepEqual(beforeSync.templatePrompts, { identity: 'main identity v2', agentsMd: 'main agents v2' });
+
+  const synced = await f.service.syncRolePrompts({ roles: ['main'] });
+  assert.equal(synced.results.main.status, 'updated');
+  assert.deepEqual(synced.results.main.updated.sort(), ['agentsMd', 'identity']);
+  assert.equal(f.files.get('hana-math-main/AGENTS.md').content, 'main agents v2');
+  assert.equal(f.files.get('hana-math-main/identity.md').content, 'main identity v2');
+  assert.equal(f.configs.get('hana-math-main').agent.name, 'Custom Main');
+  assert.deepEqual(f.configs.get('hana-math-main').models.chat, { provider: 'p', id: 'm' });
+  assert.equal(f.configs.get('hana-math-main').models.chat_thinking_level, 'high');
+
+  // Second sync is an instant cache hit with zero extra writes.
+  const writeCount = writes(f).length;
+  const cached = await f.service.syncRolePrompts({ roles: ['main'] });
+  assert.equal(cached.results.main.status, 'cached');
+  assert.equal(writes(f).length, writeCount);
+
+  // User customizes AGENTS.md; subsequent template upgrade must NOT silently overwrite it.
+  const current = await f.service.get('role', 'main');
+  assert.equal(current.promptSyncStatus, 'up-to-date');
+  await f.service.save('role', 'main', draft(current, { agentsMd: 'my bespoke math contract' }));
+  f.roles.get('main').prompts.agents = 'main agents v3';
+  const customizedSync = await f.service.syncRolePrompts({ roles: ['main'] });
+  assert.equal(customizedSync.results.main.status, 'customized');
+  assert.deepEqual(customizedSync.results.main.customized, ['agentsMd']);
+  assert.equal(f.files.get('hana-math-main/AGENTS.md').content, 'my bespoke math contract');
+  const afterCustom = await f.service.get('role', 'main');
+  assert.equal(afterCustom.promptSyncStatus, 'customized');
+  assert.equal(afterCustom.templatePrompts.agentsMd, 'main agents v3');
+
+  // User clicks "载入默认模板" and saves; future upgrades resume auto-syncing.
+  await f.service.save('role', 'main', draft(afterCustom, { agentsMd: afterCustom.templatePrompts.agentsMd }));
+  f.roles.get('main').prompts.agents = 'main agents v4';
+  const resumed = await f.service.syncRolePrompts({ roles: ['main'] });
+  assert.equal(resumed.results.main.status, 'updated');
+  assert.equal(f.files.get('hana-math-main/AGENTS.md').content, 'main agents v4');
+});

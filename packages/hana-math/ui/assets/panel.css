@@ -94,6 +94,10 @@ html, body { margin: 0; min-height: 100%; background: var(--math-bg); color: var
 .model-picker-empty { padding: 10px; color: var(--math-muted); font-size: 13px; }
 .editor-divider { margin: 22px 0 20px; border: 0; border-top: 1px solid var(--math-border); opacity: 0.65; }
 .editor-persona { display: flex; flex-direction: column; gap: 18px; }
+.prompt-sync-bar { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 10px 12px; border: 1px solid var(--math-border); border-radius: 10px; background: var(--math-surface); }
+.prompt-sync-bar[hidden] { display: none; }
+.prompt-sync-text { min-width: 0; flex: 1; font-size: 12px; line-height: 1.5; color: var(--math-muted); }
+.prompt-sync-action { flex: none; }
 .editor-notices { flex: none; padding: 0 28px; }
 .editor-message { white-space: pre-wrap; overflow-wrap: anywhere; margin: 0; padding: 8px 0 10px; font-size: 12px; line-height: 1.65; color: var(--math-muted); }
 .editor-message:empty { display: none; }
