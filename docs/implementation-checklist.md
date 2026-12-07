@@ -55,6 +55,30 @@
 
 ---
 
-## Phase 3：`subgoal` 下钻子项目与封装合并（待 Phase 2 完成后展开）
+## Phase 3：`subgoal` 下钻子项目与封装合并（已完成）
 
-- [ ] 参照 [`subgoal` 下钻子项目设计](design/subgoal-drilldown-subprojects.md) 细化子步清单（`delegated(childProjectId)`、只读前驱挂载、子项目机械校验封装合并回父项目、深度/并发/预算护栏，以及研究看板中 `delegated` 节点的子项目关联视图）。
+- [x] **3A. Python Core：只读种子挂载、`subgoal` 委派态流转、机械校验合并与溯源账本**
+  - 扩展 `engine/src/hana_math_engine/subgoal.py`：支持 `active -> delegated(childProjectId)`、`delegated -> solved(mergedFactIds)`、`delegated -> abandoned(reason)` 与 `delegated -> active`（中止回收）；
+  - 新增 `engine/src/hana_math_engine/subproject.py` 并接入 `engine/src/hana_math_engine/research.py`（不改 vendored `danus/core/*`）：
+    - 只读种子挂载（`mount_seeds`）：冻结并挂载母项目选定 `seedFactIds` 至子项目 `shared/fact_graph/facts/` 与 `shared/fact_graph/seeds.json`，继承 `glossary.json`，子项目内 `fact_revoke` 拒绝撤回只读种子（`seed_readonly`）；
+    - 确定性机械校验合并（`prepare_fact_import` / `import_facts`，不重跑 Verifier）：校验目标 Fact 及子项目完整前驱闭包存在、未撤回、内容哈希与 `compute_fact_id` 一致；校验闭包实际用到的母 `seedFactIds` 在母项目仍活跃且 SHA-256 未漂移；校验 `glossary_introduces` 无同名异义冲突；
+    - 支持默认 `encapsulated`（仅写入选定 1~2 条接口 Fact，`author: sub-<uuid前8位>`，`predecessors` 精确绑定母项目实际依赖 `seedFactIds` 以保证 `fact_revoke` 级联撤回闭合，`## proof` 保持纯数学文本，完整内部闭包写入独立溯源账本 `shared/fact_graph/imports.json`）与可选 `closure`（按需展开导入）两种模式，并在同一原子写入中将母 `subgoal` 置为 `solved(mergedFactIds)`；
+  - 新增 `engine/tests/test_subproject_phase3a.py` 覆盖全路径（Python Core 全套 213/213 通过，7 skipped）。
+- [x] **3B. Node App：子项目孵化、护栏与自动交接**
+  - 新增 `packages/hana-math/subproject-helpers.mjs` 并扩展 `packages/hana-math/project-service.mjs` 的 `project.json` 可选元数据（`parentProjectId`、`parentSubgoalId`、`depth`），保持老项目零迁移兼容；
+  - 落实硬护栏：`MAX_SUBPROJECT_DEPTH = 1`（禁止孙子项目）、单母项目活跃上限 3 / 累计上限 24、母 Goal 必须为 `active`、子项目默认有限预算（`workers = 2`、`maxRounds = 8`、`maxAutomaticContinues = 12`）；
+  - 自动交接：生成子项目 `PROBLEM.md`（目标 `subgoal` + `brief` + 该 `subgoal` 历史试攻活跃 `dead_end / obstacle / conclusion` 摘要）、冻结挂载 `seedFactIds` 与 `glossary.json`、切换 `subgoal -> delegated` 并通过 `context-service.mjs` `clearWorkerSubgoal` 自动解除原挂载母 Worker、创建带 `[Sub]` 标识的子项目 Main 会话（`namespace: "home"`）并启动受限子 Goal。
+- [x] **3C. Node App：母子生命周期级联、自治巡检与三种收口**
+  - 在 `packages/hana-math/main-control-service.mjs` 与 `packages/hana-math/project-service.mjs` 接入母 Goal `pause` / `stop` / `complete` 对活跃子项目的级联暂停/停止，以及 App 重启后母子 Goal 统一安全停驻（parked）；
+  - 暴露紧凑子项目巡检摘要（`{ subgoalId, childProjectId, state, verifiedFactCount, candidateFactIds, lastSummary, budgetUsed }`）并接入母 Main 巡检与状态视图；
+  - 打通母 → 子方向修正、有限预算续配（`extend`）以及三种收口闭环（机械校验合并结项 `solved`、证伪放弃 `abandoned`、中止回收摘要退回 `active`）。
+- [x] **3D. 工具面、权限、角色卡与契约同步**
+  - 在 `math_subgoal` 下扩展子项目动作（`delegate`、`subproject_status`、`subproject_message`、`subproject_extend`、`subproject_merge`、`subproject_abort`），不新增工具名，保持老项目会话无缝兼容；子项目（`depth >= 1`）拒绝 `delegate`；
+  - 同步 `packages/hana-math/contract-adaptation.mjs`、`packages/hana-math/roles/main/card.json`、`packages/hana-math/prompt-sources.json` 与 `tests/profile.test.mjs` 哈希钉住。
+- [x] **3E. 研究看板与溯源视图**
+  - 扩展 `engine/src/hana_math_engine/dashboard_factgraph.py`、`engine/src/hana_math_engine/dashboard_memory.py`、`packages/hana-math/project-core-access.mjs`、`packages/hana-math/workspace-snapshot-archive.mjs` 与前端 `packages/hana-math/ui/dashboard/app.js` / `style.css`：
+    - 母看板：`delegated` 与已合并 `subgoal` 展示子项目关联信息；`sub-*` 导入 Fact 在 `Facts by author` 清晰区分，详情支持按需展开 `imports.json` 封装溯源闭包；
+    - 子看板：图谱工具栏与 Fact 详情明确标识所属母项目与只读挂载 `seed` Fact；保持终端快照归档与老项目完全兼容。
+- [x] **3F. 端到端测试、文档与宿主验收**
+  - 新增 `tests/subproject-phase3.test.mjs`（Node → 真实 Python 3.12 Core 端到端覆盖下钻、只读种子保护、深度/活跃配额护栏、预算续配、封装合并、看板溯源、`fact_revoke` 级联撤回重开、级联暂停/停止与中止回收/放弃）；
+  - 更新 [路线图](roadmap.md)，跑通 `node scripts/check-docs.mjs`、`scripts/check-package.py` 与官方隔离 Hana Host `--smoke`。

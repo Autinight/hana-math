@@ -20,7 +20,9 @@ CHANNELS = (
 _CHANNEL_FILES = {kind: Path('global_memory') / (kind + '.jsonl') for kind, _ in CHANNELS}
 _STATUS_FILE = Path('global_memory/_status.jsonl')
 _SUBGOALS_FILE = Path('subgoals.json')
-_PUBLIC_FILES = frozenset((*_CHANNEL_FILES.values(), _STATUS_FILE, _SUBGOALS_FILE, Path('fact_graph/revocation_log.jsonl')))
+_SEEDS_FILE = Path('fact_graph/seeds.json')
+_IMPORTS_FILE = Path('fact_graph/imports.json')
+_PUBLIC_FILES = frozenset((*_CHANNEL_FILES.values(), _STATUS_FILE, _SUBGOALS_FILE, _SEEDS_FILE, _IMPORTS_FILE, Path('fact_graph/revocation_log.jsonl')))
 _FACT_DIRS = {Path('fact_graph/facts'), Path('fact_graph/_revoked')}
 _ENTRY = ('id', 'timestamp_utc', 'author', 'kind', 'claim', 'evidence', 'verifiable',
           'status', 'fact_id', 'links', 'glossary')

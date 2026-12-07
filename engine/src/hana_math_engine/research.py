@@ -38,6 +38,7 @@ import uuid
 from . import graph_nav as _graph_nav
 from . import memory as _memory
 from . import subgoal as _subgoal
+from . import subproject as _subproject
 from .project_lock import ProjectLockBusy, lock_project
 from danus.core.factgraph import FactGraph, parse_frontmatter, statement_of
 from danus.core.global_memory import GlobalMemory
@@ -75,10 +76,13 @@ SHA = re.compile(r'[0-9a-f]{64}')
 SUBGOAL_MUTATIONS = frozenset((
     'subgoal_create', 'subgoal_update', 'subgoal_solve',
     'subgoal_abandon', 'subgoal_reopen',
+    'subgoal_delegate', 'subgoal_undelegate',
 ))
 SUBGOAL_READS = frozenset(('subgoal_list', 'subgoal_get'))
 GRAPH_NAV_READS = frozenset(('fact_graph_map', 'graph_neighbors'))
-MUTATIONS = {'gm_add', 'fact_submit', 'fact_revoke', 'local_memory_append', *SUBGOAL_MUTATIONS}
+SUBPROJECT_MUTATIONS = frozenset(('subproject_mount_seeds', 'subproject_import_bundle'))
+SUBPROJECT_READS = frozenset(('subproject_prepare_seeds', 'subproject_export_bundle', 'subproject_provenance'))
+MUTATIONS = {'gm_add', 'fact_submit', 'fact_revoke', 'local_memory_append', *SUBGOAL_MUTATIONS, *SUBPROJECT_MUTATIONS}
 CANDIDATE_FIELDS = {'statement', 'proof', 'predecessors', 'glossary_introduces',
                     'intuition', 'source_id', 'external_refs'}
 
@@ -479,6 +483,11 @@ def _dashboard_factgraph(root, project_id, shared_files, args=None):
             yield value
 
     subgoals = _subgoal.load_store(root, inventory=shared_files)['subgoals']
+    from .dashboard_factgraph import build_provenance_overlay
+    provenance = build_provenance_overlay(
+        _subproject.load_seeds(root, inventory=shared_files),
+        _subproject.load_imports(root, inventory=shared_files),
+    )
 
     if mode == 'index':
         all_records = list(records())
@@ -492,6 +501,7 @@ def _dashboard_factgraph(root, project_id, shared_files, args=None):
                 offset=args.get('offset', 0),
                 limit=args.get('limit', 512),
                 subgoals=subgoals,
+                provenance=provenance,
             )
         except FactgraphSizeLimit as error:
             raise Rejected('size_limit', str(error)) from None
@@ -500,7 +510,7 @@ def _dashboard_factgraph(root, project_id, shared_files, args=None):
         return {'projectId': project_id, 'asOf': current_as_of, 'page': page}
 
     try:
-        graph = build_factgraph(records(), subgoals=subgoals)
+        graph = build_factgraph(records(), subgoals=subgoals, provenance=provenance)
     except FactgraphSizeLimit as error:
         raise Rejected('size_limit', str(error)) from None
     except ValueError:
@@ -574,7 +584,7 @@ def validate_operation(op, args, role):
         return
     if op in ('prepare_submission', 'fact_submit', 'local_memory_append', 'local_memory_read', 'local_memory_search'):
         require(role == 'worker', 'forbidden', 'worker-only operation')
-    elif op in SUBGOAL_MUTATIONS:
+    elif op in SUBGOAL_MUTATIONS or op in SUBPROJECT_MUTATIONS or op in SUBPROJECT_READS:
         require(role == 'main', 'forbidden', 'project-main-only operation')
     elif op in ('gm_recent', 'gm_get', *SUBGOAL_READS, *GRAPH_NAV_READS):
         require(role in ('main', 'worker'), 'forbidden', 'operation not allowed for role')
@@ -709,6 +719,47 @@ def validate_operation(op, args, role):
         fields(args, {'subgoalId', 'reason'}, {'subgoalId', 'reason'})
         require(_subgoal.is_valid_subgoal_id(args['subgoalId']), message='invalid subgoalId')
         text(args['reason'], _subgoal.MAX_REOPEN_REASON_BYTES, nonempty=True)
+    elif op == 'subgoal_delegate':
+        fields(args, {'subgoalId', 'delegatedProjectId'}, {'subgoalId', 'delegatedProjectId'})
+        require(_subgoal.is_valid_subgoal_id(args['subgoalId']), message='invalid subgoalId')
+        require(matches(ID, args['delegatedProjectId']), message='invalid delegatedProjectId')
+    elif op == 'subgoal_undelegate':
+        fields(args, {'subgoalId', 'targetStatus', 'reason'}, {'subgoalId', 'targetStatus', 'reason'})
+        require(_subgoal.is_valid_subgoal_id(args['subgoalId']), message='invalid subgoalId')
+        require(args['targetStatus'] in ('active', 'abandoned'), message='targetStatus must be active or abandoned')
+        text(args['reason'], _subgoal.MAX_REOPEN_REASON_BYTES, nonempty=True)
+    elif op == 'subproject_prepare_seeds':
+        fields(args, {'factIds'}, {'factIds'})
+        fids = args['factIds']
+        require(isinstance(fids, list) and len(fids) <= _subproject.MAX_SEEDS
+                and all(matches(FID, f) for f in fids) and len(fids) == len(set(fids)),
+                message='factIds must be unique 16hex IDs')
+    elif op == 'subproject_mount_seeds':
+        fields(args, {'parentProjectId', 'seeds', 'glossary'}, {'parentProjectId', 'seeds'})
+        require(matches(ID, args['parentProjectId']), message='invalid parentProjectId')
+        require(isinstance(args['seeds'], list) and len(args['seeds']) <= _subproject.MAX_SEEDS,
+                message='invalid seeds list')
+        if 'glossary' in args and args['glossary'] is not None:
+            glossary(args['glossary'])
+    elif op == 'subproject_export_bundle':
+        fields(args, {'factIds'}, {'factIds'})
+        fids = args['factIds']
+        require(isinstance(fids, list) and 1 <= len(fids) <= _subproject.MAX_SELECTED_FACTS
+                and all(matches(FID, f) for f in fids) and len(fids) == len(set(fids)),
+                message='factIds must be 1..64 unique 16hex IDs')
+    elif op == 'subproject_import_bundle':
+        fields(
+            args,
+            {'subgoalId', 'mode', 'childProjectId', 'selectedFactIds', 'reachedSeeds', 'closureFacts', 'bundleSha256'},
+            {'subgoalId', 'childProjectId', 'selectedFactIds', 'reachedSeeds', 'closureFacts', 'bundleSha256'},
+        )
+        require(_subgoal.is_valid_subgoal_id(args['subgoalId']), message='invalid subgoalId')
+        if 'mode' in args and args['mode'] is not None:
+            require(args['mode'] in ('encapsulated', 'closure'), message='mode must be encapsulated or closure')
+        require(matches(ID, args['childProjectId']), message='invalid childProjectId')
+        require(matches(SHA, args['bundleSha256']), message='invalid bundleSha256')
+    elif op == 'subproject_provenance':
+        fields(args, set())
     elif op == 'fact_graph_map':
         fields(args, {'include_solved_subgoals'})
         if 'include_solved_subgoals' in args and args['include_solved_subgoals'] is not None:
@@ -1077,6 +1128,71 @@ def execute(root, private, request, *, _inventory=None):
                 read_file_bytes=read_bytes,
             )
         except (_graph_nav.GraphNavError, _subgoal.SubgoalError) as error:
+            raise Rejected(error.code, str(error)) from None
+    if op == 'subproject_prepare_seeds':
+        try:
+            return _subproject.prepare_seeds(
+                root,
+                parent_project_id=ctx['projectId'],
+                fact_ids=args['factIds'],
+                inventory=_inventory,
+                read_file_bytes=read_bytes,
+            )
+        except _subproject.SubprojectError as error:
+            raise Rejected(error.code, str(error)) from None
+    if op == 'subproject_mount_seeds':
+        try:
+            return _subproject.mount_seeds(
+                root,
+                child_project_id=ctx['projectId'],
+                parent_project_id=args['parentProjectId'],
+                seeds=args['seeds'],
+                glossary=args.get('glossary'),
+                read_file_bytes=read_bytes,
+            )
+        except _subproject.SubprojectError as error:
+            raise Rejected(error.code, str(error)) from None
+    if op == 'subproject_export_bundle':
+        try:
+            return _subproject.export_bundle(
+                root,
+                child_project_id=ctx['projectId'],
+                fact_ids=args['factIds'],
+                inventory=_inventory,
+                read_file_bytes=read_bytes,
+            )
+        except _subproject.SubprojectError as error:
+            raise Rejected(error.code, str(error)) from None
+    if op == 'subproject_import_bundle':
+        try:
+            return _subproject.import_bundle(
+                root,
+                parent_project_id=ctx['projectId'],
+                subgoal_id=args['subgoalId'],
+                mode=args.get('mode') or 'encapsulated',
+                child_project_id=args['childProjectId'],
+                selected_fact_ids=args['selectedFactIds'],
+                reached_seeds=args['reachedSeeds'],
+                closure_facts=args['closureFacts'],
+                bundle_sha256=args['bundleSha256'],
+                read_file_bytes=read_bytes,
+            )
+        except _subproject.SubprojectError as error:
+            raise Rejected(error.code, str(error)) from None
+    if op == 'subproject_provenance':
+        try:
+            return _subproject.read_provenance(
+                root,
+                inventory=_inventory,
+                read_file_bytes=read_bytes,
+            )
+        except _subproject.SubprojectError as error:
+            raise Rejected(error.code, str(error)) from None
+    if op == 'fact_revoke':
+        try:
+            if _subproject.is_seed_fact(root, args['fact_id'], read_file_bytes=read_bytes):
+                raise Rejected('seed_readonly', 'cannot revoke read-only mounted parent seed fact')
+        except _subproject.SubprojectError as error:
             raise Rejected(error.code, str(error)) from None
     if op == 'fact_revoke' and (root / _subgoal.SUBGOALS_RELPATH).exists():
         try:

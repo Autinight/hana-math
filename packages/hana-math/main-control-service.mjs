@@ -87,7 +87,7 @@ function validateRecord(m, projectId) {
  * or trusted infrastructure. This implementation does not create a root task.
  */
 export async function createMainControlService(sdk, { authorize, getMainBinding, verifyCompletion, stopWorkers, recoveryReadiness,
-  captureWorkerStopScope, observeWorkerStopScope, nextMonitorActivation, onDashboardTerminal, getStartupKickoff, onStartupKickoffAccepted, deferHistoricalWork = false,
+  captureWorkerStopScope, observeWorkerStopScope, nextMonitorActivation, onDashboardTerminal, onStateChange, getSubprojectSummary, getStartupKickoff, onStartupKickoffAccepted, deferHistoricalWork = false,
   store = createContextStore(sdk.dataDir), clock = { now: () => Date.now(), setTimeout, clearTimeout } } = {}) {
   check([authorize, getMainBinding, verifyCompletion, stopWorkers].every(f => typeof f === 'function')
     && ['now', 'setTimeout', 'clearTimeout'].every(k => typeof clock[k] === 'function'), 'MAIN_CONTROL_DEPENDENCY_MISSING');
@@ -273,7 +273,15 @@ export async function createMainControlService(sdk, { authorize, getMainBinding,
       + nativeExplorationGuidance(p.meta.main.exploration ?? 'unknown', p.meta.main.explorer) + ' '
       + 'An exhausted continuation budget cannot be cleared by main actions; deadline reviews remain available. Only creator pause/resume can refresh that budget. '
       + 'Bound main decides Goal completion. The App only checks that canonical fact IDs exist, not that they cover the target; complete does not execute operator finalize or observe its global state.';
-    return p.startupPrefix ? `${p.startupPrefix}\n${base}` : base;
+    let subSummary = '';
+    if (points && typeof getSubprojectSummary === 'function') {
+      try {
+        const summary = getSubprojectSummary(p.meta.projectId);
+        if (typeof summary === 'string' && summary.trim().length > 0) subSummary = `\n${summary.trim()}`;
+      } catch { /* advisory */ }
+    }
+    const textBody = subSummary ? `${base}${subSummary}` : base;
+    return p.startupPrefix ? `${p.startupPrefix}\n${textBody}` : textBody;
   }
   async function checkBinding(p) {
     const info = await readResearchSessionInfo(sdk, { sessionId: p.meta.main.sessionId }, { namespace: 'home' });
@@ -566,16 +574,18 @@ export async function createMainControlService(sdk, { authorize, getMainBinding,
     try { await save(p); await subscribe(p); p.ready = true; await arm(p); kick(p); markMonitorActivation(p, generation); return view(p); }
     catch (error) { await block(p, error); throw error; }
   }
-  async function startFromSetup(projectId, mainBinding) {
+  async function startFromSetup(projectId, mainBinding, options = {}) {
     check(!disposed, 'MAIN_CONTROL_DISPOSED');
     check(typeof projectId === 'string' && PROJECT.test(projectId), 'MAIN_CONTROL_INVALID_INPUT');
     check(!damaged.has(projectId), 'MAIN_CONTROL_RECORD_INVALID');
     check(!historicalIds.has(projectId) && !goals.has(projectId), 'MAIN_CONTROL_ALREADY_EXISTS');
+    if (Object.hasOwn(options, 'maxAutomaticContinues')) check(time(options.maxAutomaticContinues), 'MAIN_CONTROL_INVALID_INPUT');
     const main = binding(mainBinding);
     const n = now(), p = wrap({ schemaVersion: 1, projectId, goalId: `goal-${randomUUID()}`, revision: 0, generation: 1,
       state: 'active', authorization: { explicit: true, at: n }, main, nextControlAt: n, nextAuditAt: n, lastAuditAt: null,
       due: { control: null, audit: null }, ack: { control: null, audit: null }, waiting: false, continueRequested: false,
-      send: null, lateDelivery: null, alarm: null, workerStop: { state: 'not-requested', cleanupPending: null }, completion: null, error: null });
+      send: null, lateDelivery: null, alarm: null, workerStop: { state: 'not-requested', cleanupPending: null }, completion: null, error: null,
+      ...(Object.hasOwn(options, 'maxAutomaticContinues') ? { continuationBudget: { limit: options.maxAutomaticContinues, reserved: 0 } } : {}) });
     goals.set(projectId, p); collectDue(p);
     // Project setup delivers the initial review notice inside its single combined kickoff message.
     if (p.meta.due.control) p.meta.due.control.notified = true;
@@ -799,6 +809,61 @@ export async function createMainControlService(sdk, { authorize, getMainBinding,
       p.monitorCompletion = { activation, generation, endedAt: terminalEndedAt, state: finalState };
       refreshDashboardTerminal(p.meta.projectId);
     }
+    if (typeof onStateChange === 'function' && !disposed && ['paused', 'stopped', 'completed'].includes(finalState)) {
+      try { await Promise.resolve(onStateChange({ projectId: p.meta.projectId, state: finalState, force })); }
+      catch { /* cascade is best-effort and cannot undo parent state transition */ }
+    }
+    return view(p);
+  }
+  function isActive(projectId) {
+    if (disposed || damaged.has(projectId)) return false;
+    const p = goals.get(projectId);
+    return Boolean(p && !p.historical && active(p));
+  }
+  function peekState(projectId) {
+    if (damaged.has(projectId)) return { managed: true, state: 'invalid', waitReason: null, continuationBudget: null };
+    const p = goals.get(projectId);
+    if (!p) return historicalIds.has(projectId)
+      ? { managed: true, state: 'blocked', waitReason: null, continuationBudget: null, historicalDeferred: true }
+      : { managed: false, state: 'unmanaged', waitReason: null, continuationBudget: null };
+    return {
+      managed: true,
+      state: visibleState(p),
+      waitReason: p.meta.waitReason ?? null,
+      continuationBudget: p.meta.continuationBudget ? copy(p.meta.continuationBudget) : null,
+      generation: p.meta.generation,
+      goalId: p.meta.goalId,
+      completion: p.meta.completion ? copy(p.meta.completion) : null,
+    };
+  }
+  async function cascadePause(projectId) {
+    if (disposed || damaged.has(projectId)) return null;
+    const p = goals.get(projectId);
+    if (!p || p.historical || p.meta.state !== 'active') return null;
+    return deactivate(p, 'paused', null, false);
+  }
+  async function cascadeStop(projectId, { force = false } = {}) {
+    if (disposed || damaged.has(projectId)) return null;
+    const p = goals.get(projectId);
+    if (!p || p.historical || ['stopped', 'completed', 'stopping'].includes(p.meta.state)) return null;
+    return deactivate(p, 'stopping', null, force === true);
+  }
+  async function extendBudget(projectId, { addAutomaticContinues, maxLimit = 64 } = {}) {
+    check(!disposed, 'MAIN_CONTROL_DISPOSED');
+    check(Number.isSafeInteger(addAutomaticContinues) && addAutomaticContinues >= 1, 'MAIN_CONTROL_INVALID_INPUT');
+    const p = get(projectId);
+    check(!p.historical && active(p), 'MAIN_CONTROL_INACTIVE');
+    const current = p.meta.continuationBudget ?? { limit: 0, reserved: 0 };
+    const nextLimit = current.limit + addAutomaticContinues;
+    check(nextLimit <= maxLimit, 'MAIN_CONTROL_BUDGET_CAP_EXCEEDED');
+    p.meta.continuationBudget = { limit: nextLimit, reserved: current.reserved };
+    if (p.meta.waitReason === BUDGET_WAIT) {
+      p.meta.waiting = false;
+      p.meta.waitReason = null;
+      p.meta.continueRequested = true;
+    }
+    await save(p);
+    kick(p);
     return view(p);
   }
   function checkCanDeactivate(p) {
@@ -1100,6 +1165,6 @@ export async function createMainControlService(sdk, { authorize, getMainBinding,
   }
   // Project can also signal an external worker-stop settlement edge. This only
   // re-observes the existing in-process completion stamp; it cannot mint one.
-  return { ...api, startFromSetup, failSetup, prepareProject, admit, assertAdmission, activateRestarts, diagnostic, monitorLifecycle, refreshDashboardTerminal, dashboardCompletionSeal, dispose,
+  return { ...api, startFromSetup, failSetup, prepareProject, admit, assertAdmission, activateRestarts, diagnostic, monitorLifecycle, refreshDashboardTerminal, dashboardCompletionSeal, isActive, peekState, cascadePause, cascadeStop, extendBudget, dispose,
     async invoke(action, args, ctx) { check(Object.hasOwn(api, action), 'MAIN_CONTROL_INVALID_ACTION'); return api[action](args, ctx); } };
 }

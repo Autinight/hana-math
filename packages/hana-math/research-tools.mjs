@@ -21,7 +21,8 @@ const TEXT = 256 * 1024, SMALL = 4096, TOTAL = 1024 * 1024, ITEMS = 128;
 const ID = /^[a-z0-9][a-z0-9-]{0,63}$/, FID = /^[a-f0-9]{16}$/;
 const SUBGOAL_ID = /^sg-[a-z0-9][a-z0-9-]{0,60}$/, ANCHOR_ID = /^(?:sg-[a-z0-9][a-z0-9-]{0,60}|[a-f0-9]{16})$/;
 const SUBGOAL_STATUSES = ['active', 'solved', 'abandoned', 'delegated'];
-const SUBGOAL_ACTIONS = ['create', 'update', 'solve', 'abandon', 'reopen', 'list', 'get'];
+const SUBGOAL_ACTIONS = ['create', 'update', 'solve', 'abandon', 'reopen', 'list', 'get',
+  'delegate', 'subproject_status', 'subproject_message', 'subproject_extend', 'subproject_merge', 'subproject_abort'];
 const KINDS = ['conclusion', 'example', 'counterexample', 'proof_attempt', 'plan', 'dead_end', 'direction', 'obstacle', 'master_guidance', 'elaboration'];
 const VERIFIED_DEFAULTS = new Set(KINDS.slice(0, 4));
 const plain = (v) => v !== null && typeof v === 'object' && !isProxy(v) && !Array.isArray(v) && [null, Object.prototype].includes(Object.getPrototypeOf(v));
@@ -313,7 +314,7 @@ function validate(name, input, projects = false) {
     if (input.include_verified === null) delete input.include_verified;
     optional(input, 'include_verified', (v) => check(typeof v === 'boolean', 'RESEARCH_TOOL_INVALID_INPUT', navHint));
   } else if (name === 'math_subgoal') {
-    const sgHint = 'Invalid math_subgoal input: flat subgoals only (no parentSubgoalId). Actions: create, update, solve, abandon, reopen, list, get.';
+    const sgHint = 'Invalid math_subgoal input: flat subgoals only (no parentSubgoalId). Actions: create, update, solve, abandon, reopen, list, get, delegate, subproject_status, subproject_message, subproject_extend, subproject_merge, subproject_abort.';
     check(typeof input.action === 'string' && SUBGOAL_ACTIONS.includes(input.action), 'RESEARCH_TOOL_INVALID_INPUT', sgHint);
     const subgoalIdCheck = (v) => check(typeof v === 'string' && SUBGOAL_ID.test(v), 'RESEARCH_TOOL_INVALID_INPUT', sgHint);
     const uniqueSubgoalIds = (v) => check(Array.isArray(v) && v.length <= ITEMS && v.every(item => typeof item === 'string' && SUBGOAL_ID.test(item)) && new Set(v).size === v.length, 'RESEARCH_TOOL_INVALID_INPUT', sgHint);
@@ -349,6 +350,50 @@ function validate(name, input, projects = false) {
       check(Array.isArray(input.factIds) && input.factIds.length >= 1 && input.factIds.length <= 64
         && input.factIds.every(item => typeof item === 'string' && FID.test(item))
         && new Set(input.factIds).size === input.factIds.length, 'RESEARCH_TOOL_INVALID_INPUT', sgHint);
+    } else if (input.action === 'delegate') {
+      fields(input, ['action', 'subgoalId', 'extraSeedFactIds', 'workers', 'maxRounds', 'maxAutomaticContinues', 'brief'], ['action', 'subgoalId'], sgHint);
+      subgoalIdCheck(input.subgoalId);
+      if (input.extraSeedFactIds === null) delete input.extraSeedFactIds;
+      optional(input, 'extraSeedFactIds', (v) => predecessors(v, sgHint));
+      if (input.workers === null) delete input.workers;
+      optional(input, 'workers', (v) => integer(v, 1, 4, sgHint));
+      if (input.maxRounds === null) delete input.maxRounds;
+      optional(input, 'maxRounds', (v) => integer(v, 1, 32, sgHint));
+      if (input.maxAutomaticContinues === null) delete input.maxAutomaticContinues;
+      optional(input, 'maxAutomaticContinues', (v) => integer(v, 1, 64, sgHint));
+      if (input.brief === null) delete input.brief;
+      optional(input, 'brief', (v) => string(v, 16384, false, sgHint));
+    } else if (input.action === 'subproject_status') {
+      if (input.subgoalId === null) delete input.subgoalId;
+      fields(input, ['action', 'subgoalId'], ['action'], sgHint);
+      optional(input, 'subgoalId', subgoalIdCheck);
+    } else if (input.action === 'subproject_message') {
+      fields(input, ['action', 'subgoalId', 'message'], ['action', 'subgoalId', 'message'], sgHint);
+      subgoalIdCheck(input.subgoalId);
+      string(input.message, 16384, true, sgHint);
+    } else if (input.action === 'subproject_extend') {
+      fields(input, ['action', 'subgoalId', 'addAutomaticContinues', 'maxRounds'], ['action', 'subgoalId'], sgHint);
+      subgoalIdCheck(input.subgoalId);
+      if (input.addAutomaticContinues === null) delete input.addAutomaticContinues;
+      if (input.maxRounds === null) delete input.maxRounds;
+      check(Object.hasOwn(input, 'addAutomaticContinues') || Object.hasOwn(input, 'maxRounds'), 'RESEARCH_TOOL_INVALID_INPUT', sgHint);
+      optional(input, 'addAutomaticContinues', (v) => integer(v, 1, 24, sgHint));
+      optional(input, 'maxRounds', (v) => integer(v, 1, 32, sgHint));
+    } else if (input.action === 'subproject_merge') {
+      fields(input, ['action', 'subgoalId', 'factIds', 'mode'], ['action', 'subgoalId', 'factIds'], sgHint);
+      subgoalIdCheck(input.subgoalId);
+      check(Array.isArray(input.factIds) && input.factIds.length >= 1 && input.factIds.length <= 64
+        && input.factIds.every(item => typeof item === 'string' && FID.test(item))
+        && new Set(input.factIds).size === input.factIds.length, 'RESEARCH_TOOL_INVALID_INPUT', sgHint);
+      if (input.mode === null) delete input.mode;
+      optional(input, 'mode', (v) => check(v === 'encapsulated' || v === 'closure', 'RESEARCH_TOOL_INVALID_INPUT', sgHint));
+    } else if (input.action === 'subproject_abort') {
+      fields(input, ['action', 'subgoalId', 'outcome', 'reason', 'force'], ['action', 'subgoalId', 'reason'], sgHint);
+      subgoalIdCheck(input.subgoalId);
+      string(input.reason, 2048, true, sgHint);
+      if (input.outcome === null) delete input.outcome;
+      optional(input, 'outcome', (v) => check(v === 'reclaim' || v === 'abandon', 'RESEARCH_TOOL_INVALID_INPUT', sgHint));
+      optional(input, 'force', (v) => check(typeof v === 'boolean', 'RESEARCH_TOOL_INVALID_INPUT', sgHint));
     } else {
       fields(input, ['action', 'subgoalId', 'reason'], ['action', 'subgoalId', 'reason'], sgHint);
       subgoalIdCheck(input.subgoalId);
@@ -457,6 +502,13 @@ const subgoalVariants = [
   obj({ action: { const: 'reopen' }, subgoalId: sgIdSchema, reason: str(2048, true) }, ['action', 'subgoalId', 'reason']),
   obj({ action: { const: 'list' }, status: nil(subgoalStatusSchema) }, ['action']),
   obj({ action: { const: 'get' }, subgoalId: sgIdSchema }, ['action', 'subgoalId']),
+  obj({ action: { const: 'delegate' }, subgoalId: sgIdSchema, extraSeedFactIds: nil(uniqueFidsSchema), workers: nil(int(1, 4)), maxRounds: nil(int(1, 32)), maxAutomaticContinues: nil(int(1, 64)), brief: nil(str(16384)) }, ['action', 'subgoalId']),
+  obj({ action: { const: 'subproject_status' }, subgoalId: nil(sgIdSchema) }, ['action']),
+  obj({ action: { const: 'subproject_message' }, subgoalId: sgIdSchema, message: str(16384, true) }, ['action', 'subgoalId', 'message']),
+  { ...obj({ action: { const: 'subproject_extend' }, subgoalId: sgIdSchema, addAutomaticContinues: nil(int(1, 24)), maxRounds: nil(int(1, 32)) }, ['action', 'subgoalId']),
+    anyOf: [{ required: ['addAutomaticContinues'] }, { required: ['maxRounds'] }] },
+  obj({ action: { const: 'subproject_merge' }, subgoalId: sgIdSchema, factIds: { type: 'array', minItems: 1, maxItems: 64, uniqueItems: true, items: fidSchema }, mode: nil({ type: 'string', enum: ['encapsulated', 'closure'] }) }, ['action', 'subgoalId', 'factIds']),
+  obj({ action: { const: 'subproject_abort' }, subgoalId: sgIdSchema, outcome: nil({ type: 'string', enum: ['reclaim', 'abandon'] }), reason: str(2048, true), force: { type: 'boolean' } }, ['action', 'subgoalId', 'reason']),
 ];
 const schemas = {
   math_research: { ...obj({ ...runProperties, action: { type: 'string', enum: ['run', 'status', 'result', 'stop', 'setup_status', 'set_tool_mode'] }, runId: idSchema, factId: fidSchema, ...pagingProperties, role: { type: 'string', enum: ['main', 'worker', 'verifier'] }, toolMode: { type: 'string', enum: ['minimal', 'light', 'standard', 'full'] } }, ['action']), oneOf: controlVariants },
@@ -468,7 +520,7 @@ const schemas = {
   gm_get: obj({ id: { ...fidSchema, minLength: 16, maxLength: 16 } }),
   fact_graph_map: obj({ include_solved_subgoals: { type: 'boolean', description: 'Also include compact solved-subgoal summaries (default false).' } }, []),
   graph_neighbors: obj({ anchorId: anchorIdSchema, depth: { type: 'integer', enum: [1, 2], description: 'Neighborhood hop radius (1 or 2, default 1).' }, include_folded: { type: 'boolean', description: 'Include solved/abandoned subgoals and their folded local memories (default false).' }, include_verified: { type: 'boolean', description: 'Include global-memory entries already marked verified (default false).' } }, ['anchorId']),
-  math_subgoal: { ...obj({ action: { type: 'string', enum: SUBGOAL_ACTIONS }, subgoalId: nil(sgIdSchema), title: str(256, true), description: nil(str(16384)), dependsOnFactIds: nil(uniqueFidsSchema), dependsOnSubgoalIds: nil(uniqueSubgoalIdsSchema), factIds: { type: 'array', minItems: 1, maxItems: 64, uniqueItems: true, items: fidSchema }, reason: str(2048, true), status: nil(subgoalStatusSchema) }, ['action']), oneOf: subgoalVariants },
+  math_subgoal: { ...obj({ action: { type: 'string', enum: SUBGOAL_ACTIONS }, subgoalId: nil(sgIdSchema), title: str(256, true), description: nil(str(16384)), dependsOnFactIds: nil(uniqueFidsSchema), dependsOnSubgoalIds: nil(uniqueSubgoalIdsSchema), factIds: { type: 'array', minItems: 1, maxItems: 64, uniqueItems: true, items: fidSchema }, reason: str(2048, true), status: nil(subgoalStatusSchema), extraSeedFactIds: nil(uniqueFidsSchema), workers: nil(int(1, 4)), maxRounds: nil(int(1, 32)), maxAutomaticContinues: nil(int(1, 64)), brief: nil(str(16384)), message: str(16384, true), addAutomaticContinues: nil(int(1, 24)), mode: nil({ type: 'string', enum: ['encapsulated', 'closure'] }), outcome: nil({ type: 'string', enum: ['reclaim', 'abandon'] }), force: { type: 'boolean' } }, ['action']), oneOf: subgoalVariants },
   fact_submit: obj({ statement: str(TEXT, true), proof: { ...str(TEXT, true), description: 'Complete proof text. Include every external citation needed by the verifier with precise theorem, hypotheses and source locator; candidate metadata is intentionally not sent to the verifier.' }, predecessors: nil({ ...list(fidSchema), uniqueItems: true }), glossary_introduces: glossarySchema, intuition: { ...str(), description: 'Optional informal intuition string (omit instead of null).' },
     source_id: { ...nil(str(SMALL)), description: 'Optional GLOBAL MEMORY finding ID being promoted, not an arXiv ID.' },
     external_refs: { ...nil(list(dictionary)), description: 'Mutable bibliography metadata, excluded from fact-ID hashing. Illustrative entry only: {"key":"HL26","authors":["Han","Liu"],"title":"...","arxiv":"2603.03817","year":2026,"cited_for":"Theorem 1.2"}. Ground actual entries in sources; this example is not evidence. Also place verifier-needed citations in proof text; metadata is not supplied to the verifier.' } }, ['statement', 'proof']),
@@ -625,7 +677,7 @@ const descriptions = {
   gm_get: 'Bound main and worker only. Read one full shared global-memory entry (including `evidence` and `glossary`) by its 16-character lowercase hex `id` from `gm_search` or `gm_recent`. Never exposes `verification` audit entries. Missing or >32 KiB entries return an explicit error, never partial text.',
   fact_graph_map: 'Bound main and worker only (read-only). Return the compact flat DAG minimap combining solid verified facts (`fact_id`, `predecessors`, `depth`, short `statement_preview`), dashed `active` subgoals (`subgoalId`, `title`, `dependsOnFactIds`, `dependsOnSubgoalIds`, `activeMemoryCount`), and 1-line `abandoned` tombstones. Never includes proof/evidence bodies or verification traces; bounded to 32 KiB.',
   graph_neighbors: 'Bound main and worker only (read-only). Expand 1 or 2 hops of active neighborhood around an anchor `subgoalId` (`sg-*`) or `fact_id` (16-hex) along Fact predecessors, Subgoal dependencies, and global-memory `links`. Hides folded (`solved`/`abandoned`) and `verified` entries by default (bridges solved predecessor subgoals directly to their verified `solvedFactIds`); never includes proof/evidence bodies or `verification`; bounded to 32 KiB. Follow up with `fact_get` or `gm_get` for specific IDs.',
-  math_subgoal: 'Bound main only. Manage strictly flat project subgoals (no parentSubgoalId; express ordering via acyclic `dependsOnSubgoalIds` and `dependsOnFactIds`). Actions: `create`, `update` (active only), `solve` (Link & Close with 1..64 verified non-revoked `factIds`, auto-folding linked local process memories), `abandon` (1-line tombstone, auto-folding linked memories), `reopen` (`solved`/`abandoned` -> `active`, immediately unfolding memories), `list` (compact previews), `get` (single full record). Revoking any bound solved fact via `fact_revoke` mechanically reopens the subgoal.',
+  math_subgoal: 'Bound main only. Manage strictly flat project subgoals (no parentSubgoalId; express ordering via acyclic `dependsOnSubgoalIds` and `dependsOnFactIds`) and drilldown subprojects. Standard actions: `create`, `update` (active only), `solve` (Link & Close with 1..64 verified non-revoked `factIds`, auto-folding linked local process memories), `abandon` (1-line tombstone, auto-folding linked memories), `reopen` (`solved`/`abandoned` -> `active`, immediately unfolding memories), `list` (compact previews), `get` (single full record). Subproject drilldown actions (depth=0 parent with active Goal only; max depth 1, max 3 active / 24 total subprojects): `delegate` (hatch an isolated subproject from an active subgoal with frozen read-only parent seeds, inherited glossary, prior trial notes, bounded workers/maxRounds/maxAutomaticContinues, and automatic unbinding of parent workers), `subproject_status` (compact inspection summary of delegated subprojects), `subproject_message` (send concise direction guidance to a subproject main), `subproject_extend` (add bounded continuation budget / maxRounds), `subproject_merge` (mechanically verify hashes, closure, live parent seeds, and glossary without re-running Verifier; default `encapsulated` writes only selected 1-2 interface facts to parent FactGraph with full provenance in `imports.json` and atomically marks subgoal `solved`, or optional `closure` expands all helper facts), and `subproject_abort` (stop subproject and either `reclaim` summary back to `active` or `abandon` with reason). Revoking any bound solved fact or seed predecessor via `fact_revoke` mechanically reopens the subgoal.',
   fact_submit: 'Bound worker only. The only way to write a fact. Runs the glossary-coverage check, calls the verifier, and writes the node IFF accepted. On reject, returns repair hints, writes nothing to the fact graph, and records the `wrong` feedback privately in your own `math_local_memory` (not in shared global memory; publish a concise `dead_end`/`obstacle`/`counterexample` via `gm_add` only if it reveals a project-wide obstruction). Cite the returned `fact_id` in downstream proofs.\n\n`source_id` optionally links the global-memory finding being promoted (automatically marked `verified` when accepted). For published results, supply structured `external_refs` metadata; it is mutable and does not affect `fact_id`. Also include verifier-needed citations in the proof text because metadata is not sent to the verifier. After `pending`, end this turn and wait for verifier feedback; pending is not acceptance.',
   fact_search: 'Bound main and worker only. BM25 search over the verified fact graph (statement, proof and glossary), rebuilt from fact files. Use it before proving to check whether a fact already exists and find verified facts relevant to your subgoal, so you can cite their `fact_id`. Returns ranked `{fact_id, score, statement}` results.',
   fact_get: 'Bound main and worker only. Read one verified fact in your current project by its 16-character lowercase hex fact_id, for example from fact_search. Returns the complete {fact_id, markdown, predecessors}, including the proof. Missing, revoked or oversized results are errors, not partial facts. Do not guess a filesystem path or use physical reads as a fallback.',
@@ -666,6 +718,20 @@ const factGetMessages = Object.freeze({
   SUBGOAL_CYCLE_DETECTED: 'Subgoal dependencies must form a strict acyclic DAG (no self-loop or cycle).',
   SUBGOAL_INVALID_STATE: 'That subgoal action is not permitted in the subgoal’s current status.',
   SUBGOAL_TEXT_LIMIT: 'The subgoal record exceeds the 32 KiB model tool text limit.',
+  SUBGOAL_NOT_DELEGATED: 'This action requires a subgoal in delegated status bound to a subproject.',
+  SUBPROJECT_DEPTH_EXCEEDED: 'Subprojects cannot delegate grandchild subprojects (MAX_SUBPROJECT_DEPTH = 1).',
+  SUBPROJECT_PARENT_GOAL_INACTIVE: 'Delegating or extending a subproject requires the parent project Goal to be active.',
+  SUBPROJECT_ACTIVE_LIMIT: 'Active subproject limit reached for this parent project (max 3 active).',
+  SUBPROJECT_TOTAL_LIMIT: 'Cumulative subproject limit reached for this parent project (max 24 total).',
+  SUBPROJECT_SEED_READONLY: 'Mounted parent seed facts are read-only inside a subproject and cannot be revoked.',
+  SUBPROJECT_SEED_REVOKED: 'Merge rejected: one or more mounted parent seed facts have been revoked in the parent project.',
+  SUBPROJECT_SEED_NOT_FOUND: 'Merge rejected: one or more mounted parent seed facts are missing in the parent project.',
+  SUBPROJECT_SEED_DRIFT: 'Merge rejected: one or more mounted parent seed facts changed since delegation.',
+  SUBPROJECT_SEED_TAMPERED: 'Merge rejected: a mounted seed file in the subproject failed integrity verification.',
+  SUBPROJECT_GLOSSARY_CONFLICT: 'Merge rejected: subproject glossary symbols conflict with existing parent glossary definitions.',
+  SUBPROJECT_FACT_INTEGRITY_FAILED: 'Merge rejected: one or more subproject facts failed canonical content-hash integrity checks.',
+  SUBPROJECT_BUNDLE_MISMATCH: 'Merge rejected: subproject bundle digest verification failed.',
+  SUBPROJECT_INCOMPLETE_CLOSURE: 'Merge rejected: subproject fact predecessor closure is incomplete.',
   GRAPH_ANCHOR_NOT_FOUND: 'No active fact or subgoal with that anchorId was found in this project.',
 });
 function toolError(cause) {

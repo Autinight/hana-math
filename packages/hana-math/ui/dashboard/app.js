@@ -301,13 +301,19 @@ function mergeGraphFacts(prevFacts, nodes) {
 function renderGraphSubgoalControls(binding, allSubgoals) {
   const host = $('#graph-subgoal-controls');
   if (!host) return;
-  if (!allSubgoals.length) {
+  const parentId = binding.provenance?.parentProjectId || null;
+  if (!allSubgoals.length && !parentId) {
     host.hidden = true;
     host.replaceChildren();
     return;
   }
   host.hidden = false;
   host.replaceChildren();
+  if (parentId) {
+    const seedCount = binding.seedFactSet?.size || 0;
+    host.appendChild(el('span', 'tag seed-tag', `Subproject of ${parentId}${seedCount ? ` · ${seedCount} mounted seed${seedCount === 1 ? '' : 's'}` : ''}`));
+  }
+  if (!allSubgoals.length) return;
   const solvedCount = allSubgoals.filter(s => s.status === 'solved').length;
   const abandonedCount = allSubgoals.filter(s => s.status === 'abandoned').length;
   const swatchWrap = el('span', 'legend');
@@ -348,6 +354,15 @@ function attachWorkspaceGraphClick(binding) {
 function renderGraph(binding, d) {
     binding.graphData = d;
     binding.facts = mergeGraphFacts(binding.facts, d.nodes);
+    const provenance = d.provenance || null;
+    binding.provenance = provenance;
+    binding.seedFactSet = new Set(Array.isArray(provenance?.seedFactIds) ? provenance.seedFactIds : []);
+    binding.importsByFactId = new Map();
+    if (Array.isArray(provenance?.imports)) {
+      for (const imp of provenance.imports) {
+        for (const fid of (imp.importedParentFactIds || [])) binding.importsByFactId.set(fid, imp);
+      }
+    }
     const allSubgoals = Array.isArray(d.subgoals) ? d.subgoals : [];
     const allSubgoalEdges = Array.isArray(d.subgoal_edges) ? d.subgoal_edges : [];
     binding.subgoals = new Map(allSubgoals.map(s => [s.id, s]));
@@ -384,10 +399,17 @@ function renderGraph(binding, d) {
         const angle = (2 * Math.PI * idx) / Math.max(1, count) + dp * 0.37;
         coords = { x: Math.cos(angle) * radius, y: Math.sin(angle) * radius };
       }
+      const isSeed = binding.seedFactSet.has(n.id) || n.author === 'parent-seed';
+      const isImported = binding.importsByFactId.has(n.id) || (typeof n.author === 'string' && n.author.startsWith('sub-'));
+      const itemStyle = {
+        color: depthColor(dp, maxD, palette),
+        ...(isSeed ? { borderColor: cssRgb('--text-muted'), borderWidth: 1.5, borderType: 'dashed' }
+          : isImported ? { borderColor: cssRgb('--accent-strong'), borderWidth: 2 } : {}),
+      };
       return {
         id: n.id, name: n.id.slice(0, 7), nodeKind: 'fact',
         symbolSize: 6 + Math.min(16, dp * 2.5),        // bigger = deeper, but capped small so circles don't overlap when zoomed out
-        itemStyle: { color: depthColor(dp, maxD, palette) },
+        itemStyle,
         depth: dp, author: n.author,                   // no per-node label (would clutter)
         ...coords,
       };
@@ -472,8 +494,17 @@ function canPickWorkspaceFact(binding) {
 }
 function renderFactDetail(binding, f, { loading = false, error = false } = {}) {
   const d = $('#fact-detail'); d.replaceChildren();
-  d.appendChild(el('div', 'fid', f.id));
+  const isSeed = binding.seedFactSet?.has(f.id) || f.author === 'parent-seed';
+  const imp = binding.importsByFactId?.get(f.id) || null;
+  const head = el('div', 'detail-head');
+  head.appendChild(el('div', 'fid', f.id));
+  if (isSeed) head.appendChild(el('span', 'tag seed-tag', 'mounted seed'));
+  if (imp) head.appendChild(el('span', 'tag import-tag', `${imp.mode} import`));
+  d.appendChild(head);
   if (f.author || f.problem_id) d.appendChild(el('div', 'muted', `${f.author || '?'} · ${f.problem_id || ''}`));
+  if (isSeed && binding.provenance?.parentProjectId) {
+    d.appendChild(el('div', 'muted', `Read-only parent seed from ${binding.provenance.parentProjectId}`));
+  }
   const addSec = (h, txt) => { if (!txt) return; d.appendChild(el('div', 'sec-h', h)); const m = el('div', 'math'); renderMarkdownMath(m, txt); d.appendChild(m); };
   addSec('Statement', f.statement);
   if (loading) d.appendChild(el('div', 'muted', 'Loading full statement and proof…'));
@@ -481,6 +512,27 @@ function renderFactDetail(binding, f, { loading = false, error = false } = {}) {
   else {
     addSec('Proof', f.proof);
     addSec('Intuition', f.intuition);
+  }
+  if (imp) {
+    d.appendChild(el('div', 'sec-h', 'Subproject provenance'));
+    const box = el('div', 'prov-box');
+    box.appendChild(el('div', 'muted', `Source: ${imp.childProjectId} · Subgoal ${imp.subgoalId} · ${imp.mode} (${imp.closureCount} internal facts)`));
+    if (Array.isArray(imp.closure) && imp.closure.length) {
+      const details = document.createElement('details');
+      details.className = 'prov-details';
+      const summary = document.createElement('summary');
+      summary.textContent = `Inspect verified subproject closure (${imp.closure.length})`;
+      details.appendChild(summary);
+      for (const item of imp.closure) {
+        const row = el('div', 'prov-row');
+        const idSpan = el('span', 'fid', item.childFactId.slice(0, 10));
+        row.appendChild(idSpan);
+        row.appendChild(el('span', 'muted', ` ${item.author}${item.selected ? ' [interface]' : ''}: ${item.statementPreview || ''}`));
+        details.appendChild(row);
+      }
+      box.appendChild(details);
+    }
+    d.appendChild(box);
   }
   if (f.predecessors.length) {
     d.appendChild(el('div', 'sec-h', `Predecessors (${f.predecessors.length})`));
@@ -524,6 +576,15 @@ function renderSubgoalDetail(binding, sg) {
   if (sg.delegatedProjectId) {
     d.appendChild(el('div', 'sec-h', 'Delegated subproject'));
     d.appendChild(el('div', 'fid', sg.delegatedProjectId));
+  }
+  const sgImports = (binding.provenance?.imports || []).filter(imp => imp.subgoalId === sg.id);
+  if (sgImports.length) {
+    d.appendChild(el('div', 'sec-h', 'Merged subproject provenance'));
+    for (const imp of sgImports) {
+      const box = el('div', 'prov-box');
+      box.appendChild(el('div', 'muted', `${imp.childProjectId} · ${imp.mode} · ${imp.closureCount} internal facts`));
+      d.appendChild(box);
+    }
   }
   if (sg.dependsOnFactIds?.length) {
     d.appendChild(el('div', 'sec-h', `Depends on facts (${sg.dependsOnFactIds.length})`));

@@ -86,6 +86,10 @@ export function createWorkspaceDashboard({ workspaceMonitor, lookupReader } = {}
       return data;
     } catch (error) {
       if (error === workspaceProjectBusy && observe(guard) === current && scope === selected) return workspaceProjectBusy;
+      const errCode = typeof error?.code === 'string' ? error.code : 'UNKNOWN';
+      if (errCode !== 'WORKSPACE_MONITOR_UNAVAILABLE' && errCode !== 'PROJECT_DASHBOARD_VIEW_DENIED') {
+        console.warn(`[hana-math:dashboard] read unavailable (${path}): ${errCode}`);
+      }
       return unavailable;
     }
   }

@@ -570,6 +570,19 @@ export function createContextService(sdk, { packageRoot = path.dirname(fileURLTo
     })();
     locks.set(base, work); try { return await work; } finally { locks.delete(base); }
   }
+  async function clearWorkerSubgoal(input) {
+    const identity = projectWorkspaceIdentity({ projectId: input.projectId, workerId: input.workerId, role: 'worker' }), { base, projectId, workerId } = identity;
+    if (locks.has(base)) { await locks.get(base); return clearWorkerSubgoal(input); }
+    const work = (async () => {
+      const receipt = await validateProjectWorkspace(identity, await projectWorkspaceMaterial(identity));
+      if (!Object.hasOwn(receipt, 'subgoalId')) return { state: 'ready', projectId, workerId, cleared: false };
+      const nextReceipt = { ...receipt };
+      delete nextReceipt.subgoalId;
+      await store.write(`${base}/project-workspace.json`, json(nextReceipt), true);
+      return { state: 'ready', projectId, workerId, cleared: true };
+    })();
+    locks.set(base, work); try { return await work; } finally { locks.delete(base); }
+  }
   async function replaceWorkspaceTask(base, receiptName, receipt, task, assertAdmission, subgoalId = null) {
     const taskFile = `${base}/TASK.md`, receiptFile = `${base}/${receiptName}`;
     const entries = receipt.files.filter(file => file.path === 'TASK.md');
@@ -606,5 +619,5 @@ export function createContextService(sdk, { packageRoot = path.dirname(fileURLTo
     })();
     locks.set(base, work); try { return await work; } finally { locks.delete(base); }
   }
-  return { prepare, inspect, prepareProbe, prepareResearchWorkspace, assignResearchTask, prepareProjectWorkspace, assignWorkerTask };
+  return { prepare, inspect, prepareProbe, prepareResearchWorkspace, assignResearchTask, prepareProjectWorkspace, assignWorkerTask, clearWorkerSubgoal };
 }

@@ -622,6 +622,117 @@ def _apply_reopen(
     return {'subgoal': copy.deepcopy(target)}
 
 
+def _apply_delegate(
+    store: Dict[str, Any],
+    *,
+    subgoal_id: str,
+    delegated_project_id: str,
+) -> Dict[str, Any]:
+    _require(is_valid_subgoal_id(subgoal_id), 'invalid_request', 'invalid subgoalId')
+    _require(
+        isinstance(delegated_project_id, str) and _PROJECT_ID_RE.fullmatch(delegated_project_id) is not None,
+        'invalid_request', 'invalid delegatedProjectId',
+    )
+
+    target = next((sg for sg in store['subgoals'] if sg['subgoalId'] == subgoal_id), None)
+    _require(target is not None, 'not_found', f'subgoal not found: {subgoal_id}')
+    _require(target['status'] == 'active', 'invalid_state',
+             f'cannot delegate subgoal in status {target["status"]}')
+    for sg in store['subgoals']:
+        if sg['status'] == 'delegated' and sg['delegatedProjectId'] == delegated_project_id:
+            raise SubgoalError('conflict', f'project {delegated_project_id} is already delegated to {sg["subgoalId"]}')
+
+    target['status'] = 'delegated'
+    target['delegatedProjectId'] = delegated_project_id
+    target['solvedFactIds'] = []
+    target['abandonedReason'] = None
+    target['updatedAt'] = utc_now()
+    return {'subgoal': copy.deepcopy(target)}
+
+
+def _apply_undelegate(
+    store: Dict[str, Any],
+    *,
+    subgoal_id: str,
+    target_status: str,
+    reason: str,
+    author: str,
+) -> Dict[str, Any]:
+    _require(is_valid_subgoal_id(subgoal_id), 'invalid_request', 'invalid subgoalId')
+    _require(target_status in ('active', 'abandoned'), 'invalid_request',
+             'targetStatus must be active or abandoned')
+    max_reason = MAX_REOPEN_REASON_BYTES if target_status == 'active' else MAX_ABANDONED_REASON_BYTES
+    _require(_is_valid_text(reason, max_reason, nonempty=True),
+             'invalid_request', 'invalid undelegate reason')
+
+    target = next((sg for sg in store['subgoals'] if sg['subgoalId'] == subgoal_id), None)
+    _require(target is not None, 'not_found', f'subgoal not found: {subgoal_id}')
+    _require(target['status'] == 'delegated', 'invalid_state',
+             f'cannot undelegate subgoal in status {target["status"]}')
+
+    now = utc_now()
+    previous_project = target['delegatedProjectId']
+    if target_status == 'active':
+        history = list(target['reopenHistory'])
+        history.append({
+            'timestamp_utc': now,
+            'fromStatus': 'delegated',
+            'reason': reason.strip(),
+            'by': author,
+            'revokedFactIds': [],
+        })
+        target['reopenHistory'] = history[-MAX_REOPEN_HISTORY:]
+        target['status'] = 'active'
+        target['solvedFactIds'] = []
+        target['abandonedReason'] = None
+        target['delegatedProjectId'] = None
+    else:
+        target['status'] = 'abandoned'
+        target['solvedFactIds'] = []
+        target['abandonedReason'] = reason.strip()
+        target['delegatedProjectId'] = None
+    target['updatedAt'] = now
+    return {'subgoal': copy.deepcopy(target), 'previousDelegatedProjectId': previous_project}
+
+
+def apply_solve_from_delegated(
+    store: Dict[str, Any],
+    *,
+    subgoal_id: str,
+    expected_project_id: str,
+    fact_ids: List[str],
+    verify_active_fact: Callable[[str], None],
+) -> Dict[str, Any]:
+    """Transition a ``delegated`` subgoal directly to ``solved`` upon verified merge."""
+    _require(is_valid_subgoal_id(subgoal_id), 'invalid_request', 'invalid subgoalId')
+    _require(
+        isinstance(expected_project_id, str) and _PROJECT_ID_RE.fullmatch(expected_project_id) is not None,
+        'invalid_request', 'invalid childProjectId',
+    )
+    solved_fids = _validate_unique_id_list(
+        fact_ids, _is_valid_fid, MAX_SOLVED_FACTS,
+        message='factIds must be non-empty unique 16hex IDs',
+    )
+    _require(len(solved_fids) >= 1, 'invalid_request', 'factIds must be non-empty')
+
+    target = next((sg for sg in store['subgoals'] if sg['subgoalId'] == subgoal_id), None)
+    _require(target is not None, 'not_found', f'subgoal not found: {subgoal_id}')
+    _require(target['status'] == 'delegated', 'invalid_state',
+             f'subgoal must be delegated to complete merge (current status: {target["status"]})')
+    _require(target['delegatedProjectId'] == expected_project_id, 'conflict',
+             f'subgoal {subgoal_id} is delegated to {target["delegatedProjectId"]}, not {expected_project_id}')
+
+    for fid in solved_fids:
+        verify_active_fact(fid)
+
+    target['status'] = 'solved'
+    target['solvedFactIds'] = solved_fids
+    target['abandonedReason'] = None
+    target['delegatedProjectId'] = None
+    target['updatedAt'] = utc_now()
+    return {'subgoal': copy.deepcopy(target)}
+
+
 def prepare_mutation(
     op: str,
     root: Path,
@@ -672,6 +783,20 @@ def prepare_mutation(
         result = _apply_reopen(
             store,
             subgoal_id=args['subgoalId'],
+            reason=args['reason'],
+            author=author,
+        )
+    elif op == 'subgoal_delegate':
+        result = _apply_delegate(
+            store,
+            subgoal_id=args['subgoalId'],
+            delegated_project_id=args['delegatedProjectId'],
+        )
+    elif op == 'subgoal_undelegate':
+        result = _apply_undelegate(
+            store,
+            subgoal_id=args['subgoalId'],
+            target_status=args['targetStatus'],
             reason=args['reason'],
             author=author,
         )

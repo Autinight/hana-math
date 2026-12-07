@@ -41,6 +41,15 @@ import { createTerminalReadFence, terminalWriteState } from './terminal-dashboar
 import { createWorkspaceSnapshotArchive } from './workspace-snapshot-archive.mjs';
 import { createWorkspaceFollowConsent, workspaceFollowBinding } from './workspace-follow-consent.mjs';
 import { createSnapshotPublisher, withPublishedWorkspaceDashboard } from './workspace-snapshot-publication.mjs';
+import {
+  MAX_SUBPROJECT_DEPTH, MAX_ACTIVE_SUBPROJECTS, MAX_TOTAL_SUBPROJECTS,
+  DEFAULT_SUBPROJECT_WORKERS, MAX_SUBPROJECT_WORKERS,
+  DEFAULT_SUBPROJECT_MAX_ROUNDS, MAX_SUBPROJECT_MAX_ROUNDS,
+  DEFAULT_SUBPROJECT_MAX_CONTINUES, MAX_SUBPROJECT_MAX_CONTINUES, MAX_SUBPROJECT_ADD_CONTINUES,
+  MAX_SUBPROJECT_BRIEF_BYTES, MAX_SUBPROJECT_MESSAGE_BYTES,
+  truncateUtf8, buildSubprojectProblem, buildSubprojectKickoff,
+  formatSubprojectReviewSummary, mapSubprojectCoreError,
+} from './subproject-helpers.mjs';
 
 // One queue per App data directory, shared by profile updates and creation snapshots.
 const operatorQueues = new Map();
@@ -49,7 +58,7 @@ const OPERATOR_SHARE = 'Save only your own answers you explicitly agree to share
 const APP = 'hana-math', BASE = 'research/projects', HANDLER = 'math-project-setup', WORKER = PROJECT_WORKER_IDS[0];
 const TASK_ID = /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,255}$/;
 const CORE_QUEUE_LIMIT = 16, PROJECT_CORE_QUEUE_WAIT_MS = 60000, PROJECT_CONTROL_MS = 30000;
-const CORE_MUTATIONS = new Set(['gm_add', 'fact_revoke', 'subgoal_create', 'subgoal_update', 'subgoal_solve', 'subgoal_abandon', 'subgoal_reopen']);
+const CORE_MUTATIONS = new Set(['gm_add', 'fact_revoke', 'subgoal_create', 'subgoal_update', 'subgoal_solve', 'subgoal_abandon', 'subgoal_reopen', 'subgoal_delegate', 'subgoal_undelegate', 'subproject_mount_seeds', 'subproject_import_bundle']);
 // These bridge errors occur before run allocation; post-admission failures carry runId.
 const START_REJECTIONS = new Set(['WORKER_BUSY', 'RUN_BUSY', 'CONFIGURATION_BUSY', 'RECOVERY_BLOCKED', 'LEGACY_PROJECT_FORBIDDEN', 'DEPENDENCY_MISSING']);
 const FACT_ID = /^[a-f0-9]{16}$/;
@@ -135,6 +144,14 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
   const bounded = (promise, ms = CONTROL_MS) => boundedFor(promise, ms);
   const { dataDir } = sdk;
   const store = createContextStore(dataDir), projects = new Map(), damaged = new Set();
+  let goals = null;
+  const subprojectAuthorities = new WeakMap();
+  const SUBPROJECT_INTERNAL_OPS = new Set([
+    'subproject_mount_seeds', 'subproject_export_bundle', 'subproject_provenance',
+    'fact_list_page', 'gm_recent', 'subgoal_list',
+  ]);
+  const subprojectsOf = parentId => [...projects.values()].filter(c => c.meta.parentProjectId === parentId);
+  const subprojectSummaryCache = new Map();
   let closing = false, disposed = false, disposal, disposeComplete = false, disposeScopeObservation = false;
   let drainingPublication = false, goalActions = 0;
   const publicationGuards = new WeakSet();
@@ -286,7 +303,16 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
       coreUnsettled: !!p.detailsDeferred || p.coreBlocked || [...p.records.values()].some(coreUnsettled) || !!p.core?.snapshot().pending,
       coreOperations: [...p.records.values()].map(r => ({ operationId: r.operationId, revision: r.revision, operation: r.operation,
         pending: r.pending, outcome: r.outcome?.state, indeterminate: mathematicalUnsettled(r) || r.outcome?.failure?.runtime?.indeterminate === true, mathematicalUnsettled: mathematicalUnsettled(r) })),
-      ...(policy ? { workerPolicy: policy } : {}), workerBridge: policy ? 'configured-research-rounds' : 'bounded-three-mathematical-rounds', theoremEstablished: false });
+      ...(policy ? { workerPolicy: policy } : {}), workerBridge: policy ? 'configured-research-rounds' : 'bounded-three-mathematical-rounds', theoremEstablished: false,
+      ...(p.meta.parentProjectId ? { parentProjectId: p.meta.parentProjectId, parentSubgoalId: p.meta.parentSubgoalId ?? null, depth: p.meta.depth ?? 1 } : {}),
+      ...(subprojectsOf(p.meta.projectId).length ? {
+        subprojects: subprojectsOf(p.meta.projectId).map(c => ({
+          childProjectId: c.meta.projectId,
+          subgoalId: c.meta.parentSubgoalId ?? null,
+          state: c.meta.state,
+          goalState: goals ? goals.peekState(c.meta.projectId).state : 'unmanaged',
+        })),
+      } : {}) });
   }
   let agentsListInflight = null;
   function listAgents() {
@@ -1262,6 +1288,35 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
     for (const worker of targets) { try { await refreshWorker(p, worker, true); } catch (error) { worker.statusError = code(error); } }
     return view(p);
   }
+  async function stopWorkersInternal(projectId, force = false) {
+    const p = projects.get(projectId);
+    if (!p || closing || p.persistenceFailed) return { requested: true, cleanupPending: false };
+    const targets = workersOf(p.meta);
+    for (const worker of targets) {
+      workerStopVersion.set(worker, {});
+      worker.stopRequested = true;
+      worker.stopForce = worker.stopForce === true || force === true;
+    }
+    try { await save(p); } catch (error) { for (const worker of targets) worker.statusError = code(error); }
+    for (const worker of targets) { try { await refreshWorker(p, worker, true); } catch (error) { worker.statusError = code(error); } }
+    const state = view(p), workers = state.workers;
+    return {
+      requested: workers.every(worker => worker.stopRequested === true),
+      cleanupPending: Boolean(state.persistenceFailed || state.coreUnsettled
+        || workers.some(worker => worker.statusError || ['pending', 'unknown'].includes(worker.start.state) || worker.lastRun && (!worker.status || jobUnsettled(worker.status)))),
+    };
+  }
+  function queueSubprojectCore(child, operation, args = {}) {
+    check(SUBPROJECT_INTERNAL_OPS.has(operation), 'PROJECT_CORE_ADMISSION_DENIED');
+    const auth = {
+      project: child,
+      operation,
+      assertActive: () => { live(child); },
+      guard: async () => { live(child); ready(child); },
+    };
+    subprojectAuthorities.set(auth, true);
+    return queueCore(child, operation, normalizeProjectCoreArguments(operation, args), null, false, auth);
+  }
   // A prospective paper start owns its own observation, never an ambient caller or queue pump.
   const paperStartIpcRefusals = new WeakMap(), ipcReadObservers = new WeakMap(), runnerIpcObservers = new WeakMap();
   const dashboardAdmissions = new WeakSet(), dashboardMemoryAdmissions = new WeakSet(), dashboardViewAdmissions = new WeakMap(), largeFactgraphProjects = new WeakSet();
@@ -1289,8 +1344,11 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
       view.guard();
     } else creatorCoreAdmission(creatorAdmission, ctx, mainOnly, reportAuthority);
     check(p.coreWaiting.size < CORE_QUEUE_LIMIT, 'PROJECT_CORE_QUEUE_FULL');
-    if (reportAuthority) check(ctx === null && ['fact_get', 'fact_list_page'].includes(operation)
-      && typeof reportAuthority.guard === 'function' && typeof reportAuthority.assertActive === 'function', 'PROJECT_REPORT_READ_DENIED');
+    if (reportAuthority) {
+      const isSubprojectAuth = subprojectAuthorities.has(reportAuthority);
+      check(ctx === null && (isSubprojectAuth ? SUBPROJECT_INTERNAL_OPS.has(operation) : ['fact_get', 'fact_list_page'].includes(operation))
+        && typeof reportAuthority.guard === 'function' && typeof reportAuthority.assertActive === 'function', 'PROJECT_REPORT_READ_DENIED');
+    }
     const dashboard = dashboardAdmissions.has(creatorAdmission), memory = dashboardMemoryAdmissions.has(creatorAdmission);
     const finalizeDigests = operation === PROJECT_FACT_DIGEST_BATCH;
     if (finalizeDigests) check(!view && creatorAdmission && !dashboard && !memory && !releaseScratch
@@ -1367,8 +1425,9 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
           if (view) {
             // Accept only the exact validated, durably settled App operation.
             // Rearming transport does not grant the view delivery authority.
+            const accepted = acceptDashboardViewRead(p.core, value);
             view.assertProjectOwned();
-            check(acceptDashboardViewRead(p.core, value), 'PROJECT_DASHBOARD_VIEW_FRAME_UNCONFIRMED');
+            check(accepted, 'PROJECT_DASHBOARD_VIEW_FRAME_UNCONFIRMED');
           } else slot.creatorAdmission?.guard();
           // Recycle is accounting, not delivery authority. Keep the final view
           // recheck after this optional RPC, with no new await before outboxing.
@@ -2176,7 +2235,7 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
       async function readFactgraphIndex() {
         for (let attempt = 0; attempt < 2; attempt++) {
           try {
-            let offset = 0, asOf, maxDepth = 0, totalNodes = null, lastRevision, subgoalsOverlay = null, subgoalEdgesOverlay = null;
+            let offset = 0, asOf, maxDepth = 0, totalNodes = null, lastRevision, subgoalsOverlay = null, subgoalEdgesOverlay = null, provenanceOverlay = null;
             const nodes = [], edges = [];
             for (let pageNo = 0; pageNo < 64; pageNo++) {
               guard();
@@ -2193,6 +2252,7 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
                 subgoalsOverlay = page.subgoals;
                 subgoalEdgesOverlay = page.subgoal_edges;
               }
+              if (page.offset === 0 && page.provenance) provenanceOverlay = page.provenance;
               for (const n of page.nodes) {
                 nodes.push({ id: n.id, author: n.author, depth: n.depth, statement: n.statement,
                   predecessors: [...n.predecessors], detailLoaded: false });
@@ -2206,6 +2266,7 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
               graph: {
                 nodes, edges, max_depth: maxDepth, detailOnDemand: true,
                 ...(subgoalsOverlay ? { subgoals: subgoalsOverlay, subgoal_edges: subgoalEdgesOverlay } : {}),
+                ...(provenanceOverlay ? { provenance: provenanceOverlay } : {}),
               },
               asOf,
               ...(terminal ? { inventoryRevision: lastRevision } : {}),
@@ -2365,6 +2426,430 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
     check(await authorize(p, ctx) === 'creator', 'PROJECT_SUMMARY_DENIED'); live(p);
     return reports.chapterTreeStitch(p, args, ctx);
   }
+  async function collectChildSummary(parent, subgoal) {
+    const childId = subgoal.delegatedProjectId;
+    const child = childId ? projects.get(childId) : null;
+    const goalState = childId && goals ? goals.peekState(childId) : { managed: false, state: 'unmanaged', waitReason: null, continuationBudget: null };
+    const base = {
+      subgoalId: subgoal.subgoalId,
+      title: subgoal.title,
+      childProjectId: childId,
+      projectState: child?.meta?.state ?? 'missing',
+      state: goalState.state,
+      waitReason: goalState.waitReason ?? null,
+      verifiedFactCount: 0,
+      candidateFactIds: [],
+      lastSummary: '',
+      budgetUsed: {
+        continuesUsed: goalState.continuationBudget?.reserved ?? 0,
+        continuesLimit: goalState.continuationBudget?.limit ?? (child?.meta?.subprojectMeta?.maxAutomaticContinues ?? DEFAULT_SUBPROJECT_MAX_CONTINUES),
+        maxRounds: child ? (projectWorkerPolicy(child.meta)?.maxRounds ?? DEFAULT_SUBPROJECT_MAX_ROUNDS) : 0,
+        workers: child ? workersOf(child.meta).length : 0,
+      },
+    };
+    if (!child || child.meta.state !== 'ready' || child.persistenceFailed) return base;
+    try {
+      const [pageRes, provRes, gmRes] = await Promise.all([
+        queueSubprojectCore(child, 'fact_list_page', { limit: 64 }).catch(() => null),
+        queueSubprojectCore(child, 'subproject_provenance', {}).catch(() => null),
+        queueSubprojectCore(child, 'gm_recent', { kinds: ['elaboration', 'conclusion', 'obstacle'], limit: 1 }).catch(() => null),
+      ]);
+      const seedIds = new Set(Object.keys(provRes?.seeds ?? {}));
+      const items = Array.isArray(pageRes?.page?.facts) ? pageRes.page.facts
+        : (Array.isArray(pageRes?.facts) ? pageRes.facts : []);
+      const childFacts = items.filter(f => typeof f?.fact_id === 'string' && !seedIds.has(f.fact_id));
+      base.verifiedFactCount = childFacts.length;
+      base.candidateFactIds = childFacts.slice(-8).map(f => f.fact_id);
+      const latest = Array.isArray(gmRes?.entries) ? gmRes.entries[0] : null;
+      if (latest) base.lastSummary = truncateUtf8(latest.claim_preview || latest.claimPreview || latest.claim || '', 300);
+    } catch { /* keep partial summary */ }
+    subprojectSummaryCache.set(childId, copy(base));
+    return base;
+  }
+
+  function activeSubprojectsFor(parentId) {
+    return subprojectsOf(parentId).filter(c => {
+      if (['queued', 'preparing'].includes(c.meta.state)) return true;
+      if (c.meta.state !== 'ready') return false;
+      const st = goals ? goals.peekState(c.meta.projectId).state : 'unmanaged';
+      return ['active', 'paused'].includes(st);
+    });
+  }
+
+  async function resolveDelegatedChild(parent, subgoalId, ctx) {
+    check(typeof subgoalId === 'string' && SUBGOAL_ID.test(subgoalId), 'PROJECT_INVALID_INPUT');
+    let sgReply;
+    try { sgReply = await queueCore(parent, 'subgoal_get', { subgoalId }, ctx, true); }
+    catch (error) { throw mapSubprojectCoreError(error, 'subgoal_get') || error; }
+    const sg = sgReply?.subgoal;
+    check(object(sg) && sg.subgoalId === subgoalId, 'PROJECT_CORE_INVALID_RESULT');
+    check(sg.status === 'delegated' && typeof sg.delegatedProjectId === 'string', 'SUBGOAL_NOT_DELEGATED');
+    const child = get(sg.delegatedProjectId);
+    check(child.meta.parentProjectId === parent.meta.projectId && child.meta.parentSubgoalId === subgoalId, 'SUBPROJECT_OWNERSHIP_MISMATCH');
+    return { subgoal: sg, child };
+  }
+
+  async function delegateSubgoal(parent, args, ctx) {
+    fields(args, ['subgoalId', 'extraSeedFactIds', 'workers', 'maxRounds', 'maxAutomaticContinues', 'brief'], ['subgoalId']);
+    check(typeof args.subgoalId === 'string' && SUBGOAL_ID.test(args.subgoalId), 'PROJECT_INVALID_INPUT');
+    const extraSeeds = Object.hasOwn(args, 'extraSeedFactIds') ? args.extraSeedFactIds : [];
+    check(Array.isArray(extraSeeds) && extraSeeds.length <= 128 && extraSeeds.every(f => typeof f === 'string' && FACT_ID.test(f))
+      && new Set(extraSeeds).size === extraSeeds.length, 'PROJECT_INVALID_INPUT');
+    const workers = Object.hasOwn(args, 'workers') ? args.workers : DEFAULT_SUBPROJECT_WORKERS;
+    check(Number.isInteger(workers) && workers >= 1 && workers <= MAX_SUBPROJECT_WORKERS && isProjectWorkerCount(workers), 'PROJECT_INVALID_INPUT');
+    const maxRounds = Object.hasOwn(args, 'maxRounds') ? args.maxRounds : DEFAULT_SUBPROJECT_MAX_ROUNDS;
+    check(Number.isInteger(maxRounds) && maxRounds >= 1 && maxRounds <= MAX_SUBPROJECT_MAX_ROUNDS, 'PROJECT_INVALID_INPUT');
+    const maxAutomaticContinues = Object.hasOwn(args, 'maxAutomaticContinues') ? args.maxAutomaticContinues : DEFAULT_SUBPROJECT_MAX_CONTINUES;
+    check(Number.isInteger(maxAutomaticContinues) && maxAutomaticContinues >= 1 && maxAutomaticContinues <= MAX_SUBPROJECT_MAX_CONTINUES, 'PROJECT_INVALID_INPUT');
+    const brief = Object.hasOwn(args, 'brief') && args.brief !== null ? args.brief : '';
+    check(typeof brief === 'string' && !brief.includes('\0') && Buffer.byteLength(brief) <= MAX_SUBPROJECT_BRIEF_BYTES, 'PROJECT_INVALID_INPUT');
+
+    // Hard guardrails: depth <= 1, active parent Goal, active/total subproject quotas.
+    check((parent.meta.depth ?? 0) < MAX_SUBPROJECT_DEPTH, 'SUBPROJECT_DEPTH_EXCEEDED');
+    check(goals?.isActive(parent.meta.projectId), 'SUBPROJECT_PARENT_GOAL_INACTIVE');
+    check(subprojectsOf(parent.meta.projectId).length < MAX_TOTAL_SUBPROJECTS, 'SUBPROJECT_TOTAL_LIMIT');
+    check(activeSubprojectsFor(parent.meta.projectId).length < MAX_ACTIVE_SUBPROJECTS, 'SUBPROJECT_ACTIVE_LIMIT');
+
+    // Fetch target subgoal and confirm active status.
+    let sgReply;
+    try { sgReply = await queueCore(parent, 'subgoal_get', { subgoalId: args.subgoalId }, ctx, true); }
+    catch (error) { throw mapSubprojectCoreError(error, 'subgoal_get') || error; }
+    const subgoal = sgReply?.subgoal;
+    check(object(subgoal) && subgoal.subgoalId === args.subgoalId, 'PROJECT_CORE_INVALID_RESULT');
+    check(subgoal.status === 'active', 'SUBGOAL_NOT_ACTIVE');
+
+    // Re-check delegated subgoal count in parent's subgoals store too.
+    const delegList = await queueCore(parent, 'subgoal_list', { status: 'delegated' }, ctx, true);
+    check((delegList?.counts?.delegated ?? 0) < MAX_ACTIVE_SUBPROJECTS, 'SUBPROJECT_ACTIVE_LIMIT');
+
+    // Prepare frozen parent seed facts + glossary + historical subgoal notes.
+    const seedFactIds = [...new Set([...(subgoal.dependsOnFactIds ?? []), ...extraSeeds])];
+    let preparedSeeds;
+    try { preparedSeeds = await queueCore(parent, 'subproject_prepare_seeds', { factIds: seedFactIds }, ctx, true); }
+    catch (error) { throw mapSubprojectCoreError(error, 'subproject_prepare_seeds') || error; }
+    let priorMemory = [];
+    try {
+      const gmRes = await queueCore(parent, 'gm_recent', {
+        subgoal: subgoal.subgoalId,
+        kinds: ['dead_end', 'obstacle', 'conclusion'],
+        limit: 20,
+      }, ctx, true);
+      if (Array.isArray(gmRes?.entries)) priorMemory = gmRes.entries;
+    } catch { /* best-effort handoff */ }
+
+    let parentOperatorProfile = 'Hana Math project.';
+    try {
+      const parentInput = await store.readJson(location(parent, 'input.json'));
+      if (typeof parentInput?.operatorProfile === 'string' && parentInput.operatorProfile.trim()) {
+        parentOperatorProfile = parentInput.operatorProfile;
+      }
+    } catch { /* fallback default */ }
+
+    const childProblem = buildSubprojectProblem({
+      parentProjectId: parent.meta.projectId,
+      subgoal,
+      brief,
+      seeds: preparedSeeds.seeds ?? [],
+      priorMemory,
+    });
+
+    const parentPolicy = projectWorkerPolicy(parent.meta) ?? normalizeResearchWorkerPolicy({});
+    const childPolicy = normalizeResearchWorkerPolicy({ ...parentPolicy, maxRounds });
+    const childProjectId = `project-${randomUUID()}`;
+    const blank = workerId => ({ workerId, assignment: { state: 'unassigned' }, start: { state: 'idle' }, lastRun: null, runs: [], status: null });
+    const child = wrap({
+      schemaVersion: 1,
+      projectId: childProjectId,
+      revision: 0,
+      state: 'preparing',
+      creator: parent.meta.creator ? copy(parent.meta.creator) : null,
+      taskId: null,
+      taskCreation: 'not-attempted',
+      taskSettlement: 'settled',
+      main: null,
+      startup: { state: 'not-sent' },
+      error: null,
+      workerPolicy: childPolicy,
+      assignmentHistory: { available: true, coverage: 'complete', total: 0, omitted: 0, assignments: [] },
+      worker: blank(WORKER),
+      ...(workers > 1 ? { extraWorkers: PROJECT_WORKER_IDS.slice(1, workers).map(blank) } : {}),
+      parentProjectId: parent.meta.projectId,
+      parentSubgoalId: subgoal.subgoalId,
+      depth: (parent.meta.depth ?? 0) + 1,
+      subprojectMeta: {
+        createdAt: Date.now(),
+        subgoalTitle: subgoal.title,
+        brief,
+        seedFactIds,
+        maxAutomaticContinues,
+      },
+    });
+    projects.set(childProjectId, child);
+    let goalInfo = null;
+    try {
+      await store.mkdir(`${BASE}/${childProjectId}`, true);
+      freshProjects.add(child);
+      await store.write(location(child, 'input.json'), json({
+        problem: childProblem,
+        operatorProfile: parentOperatorProfile,
+        workerPolicy: childPolicy,
+        workers,
+        startGoal: true,
+        parentProjectId: parent.meta.projectId,
+        parentSubgoalId: subgoal.subgoalId,
+      }));
+      await save(child);
+
+      const prepared = await bounded(contexts.prepare({
+        projectId: childProjectId,
+        problem: childProblem,
+        operatorProfile: parentOperatorProfile,
+        workerTask: 'Await assignment by the subproject main.',
+      }));
+      check(prepared?.projectId === childProjectId && prepared.state === 'ready' && prepared.reused !== true, 'PROJECT_NOT_FRESH');
+      const mainWs = await bounded(contexts.prepareProjectWorkspace({ projectId: childProjectId, role: 'main' }));
+      for (const worker of workersOf(child.meta)) {
+        await bounded(contexts.prepareProjectWorkspace({ projectId: childProjectId, role: 'worker', workerId: worker.workerId }));
+      }
+      const cwd = store.absolute(`context/projects/${childProjectId}/main`), kind = `math-project:${childProjectId}:main`;
+      check(mainWs?.state === 'ready' && mainWs.cwd === cwd && mainWs.scope === 'project-main' && mainWs.localMemory === null, 'PROJECT_WORKSPACE_MISMATCH');
+
+      const binding = await bounded(track(child, createMainSession(sdk, {
+        profiles, cwd, kind, includeGoalTools: true,
+        onState: async state => { child.meta.main = copy(state); await save(child); },
+      })));
+      check(binding?.state === 'ready' && binding.identityConfirmed === true && binding.cwd === cwd && binding.kind === kind
+        && binding.namespace === 'home' && binding.visibility === 'public' && binding.ownerPluginId === APP && typeof binding.sessionId === 'string', 'PROJECT_MAIN_UNCONFIRMED');
+      if (typeof sdk.sessions.rename === 'function') {
+        await sdk.sessions.rename({ sessionId: binding.sessionId, title: `[Sub] ${truncateUtf8(subgoal.title, 72)}` }).catch(() => {});
+      }
+
+      child.meta.main = copy(binding);
+      child.meta.state = 'ready';
+      await save(child);
+
+      // Mount frozen parent seed facts & inherited glossary BEFORE starting child Goal or sending kickoff.
+      try {
+        await queueSubprojectCore(child, 'subproject_mount_seeds', {
+          parentProjectId: parent.meta.projectId,
+          seeds: preparedSeeds.seeds ?? [],
+          glossary: preparedSeeds.glossary ?? {},
+        });
+      } catch (error) {
+        throw mapSubprojectCoreError(error, 'subproject_mount_seeds') || error;
+      }
+
+      // Transition parent subgoal -> delegated BEFORE dispatching child kickoff so parent state is consistent.
+      try {
+        await queueCore(parent, 'subgoal_delegate', { subgoalId: subgoal.subgoalId, delegatedProjectId: childProjectId }, ctx, true);
+      } catch (error) {
+        throw mapSubprojectCoreError(error, 'subgoal_delegate') || error;
+      }
+
+      // Start bounded child Goal and deliver subproject kickoff.
+      child.meta.startup = { state: 'pending' };
+      await save(child);
+      goalInfo = await bounded(goals.startFromSetup(childProjectId, binding, { maxAutomaticContinues }));
+      const baseKickoff = setupKickoff(child.meta, binding, goalInfo);
+      const childKickoff = buildSubprojectKickoff({
+        childProjectId,
+        parentProjectId: parent.meta.projectId,
+        subgoal,
+        seedFactIds,
+        workers,
+        maxRounds,
+        maxAutomaticContinues,
+        goalInfo,
+        baseKickoff,
+      });
+      const sent = await bounded(track(child, sdk.sessions.send({ sessionId: binding.sessionId, text: childKickoff })));
+      check(sent?.accepted === true && sent.ok !== false && !sent.error && sent.sessionPath === binding.sessionPath, 'PROJECT_STARTUP_UNCONFIRMED');
+      child.meta.startup = { state: 'accepted' };
+      await save(child);
+
+      // Automatically unbind any parent worker previously mounted on this subgoal.
+      const unboundParentWorkers = [];
+      let parentDirty = false;
+      for (const worker of workersOf(parent.meta)) {
+        if (worker.assignment?.subgoalId === subgoal.subgoalId) {
+          delete worker.assignment.subgoalId;
+          parentDirty = true;
+          unboundParentWorkers.push(worker.workerId);
+          if (typeof contexts.clearWorkerSubgoal === 'function') {
+            await contexts.clearWorkerSubgoal({ projectId: parent.meta.projectId, workerId: worker.workerId }).catch(() => {});
+          }
+        }
+      }
+      if (parentDirty) await save(parent);
+
+      const summary = await collectChildSummary(parent, { ...subgoal, delegatedProjectId: childProjectId });
+      return {
+        delegated: true,
+        subgoalId: subgoal.subgoalId,
+        childProjectId,
+        childMainSessionId: binding.sessionId,
+        seedFactIds,
+        budget: { workers, maxRounds, maxAutomaticContinues },
+        unboundParentWorkers,
+        summary,
+      };
+    } catch (error) {
+      if (goalInfo) await goals.failSetup(childProjectId, error).catch(() => {});
+      child.meta.state = 'unconfirmed';
+      child.meta.error = code(error);
+      await save(child).catch(() => {});
+      throw error;
+    }
+  }
+
+  async function subprojectStatus(parent, args, ctx) {
+    fields(args, ['subgoalId'], []);
+    if (Object.hasOwn(args, 'subgoalId') && args.subgoalId !== null) {
+      const { subgoal } = await resolveDelegatedChild(parent, args.subgoalId, ctx);
+      const summary = await collectChildSummary(parent, subgoal);
+      return { subprojects: [summary] };
+    }
+    const listed = await queueCore(parent, 'subgoal_list', { status: 'delegated' }, ctx, true);
+    const delegated = Array.isArray(listed?.subgoals) ? listed.subgoals : [];
+    const summaries = [];
+    for (const sg of delegated) summaries.push(await collectChildSummary(parent, sg));
+    return { subprojects: summaries };
+  }
+
+  async function subprojectMessage(parent, args, ctx) {
+    fields(args, ['subgoalId', 'message'], ['subgoalId', 'message']);
+    check(typeof args.message === 'string' && args.message.trim().length > 0 && !args.message.includes('\0')
+      && Buffer.byteLength(args.message) <= MAX_SUBPROJECT_MESSAGE_BYTES, 'PROJECT_INVALID_INPUT');
+    const { subgoal, child } = await resolveDelegatedChild(parent, args.subgoalId, ctx);
+    ready(child);
+    const textBody = `[Parent Main Guidance for ${subgoal.subgoalId}]: ${args.message.trim()}`;
+    const sent = await bounded(track(child, sdk.sessions.send({ sessionId: child.meta.main.sessionId, text: textBody })));
+    check(sent?.accepted === true && sent.ok !== false && !sent.error, 'SUBPROJECT_MESSAGE_FAILED');
+    return { delivered: true, subgoalId: subgoal.subgoalId, childProjectId: child.meta.projectId, sessionId: child.meta.main.sessionId };
+  }
+
+  async function subprojectExtend(parent, args, ctx) {
+    fields(args, ['subgoalId', 'addAutomaticContinues', 'maxRounds'], ['subgoalId']);
+    const hasContinues = Object.hasOwn(args, 'addAutomaticContinues');
+    const hasRounds = Object.hasOwn(args, 'maxRounds');
+    check(hasContinues || hasRounds, 'PROJECT_INVALID_INPUT');
+    if (hasContinues) check(Number.isInteger(args.addAutomaticContinues) && args.addAutomaticContinues >= 1 && args.addAutomaticContinues <= MAX_SUBPROJECT_ADD_CONTINUES, 'PROJECT_INVALID_INPUT');
+    if (hasRounds) check(Number.isInteger(args.maxRounds) && args.maxRounds >= 1 && args.maxRounds <= MAX_SUBPROJECT_MAX_ROUNDS, 'PROJECT_INVALID_INPUT');
+    check(goals?.isActive(parent.meta.projectId), 'SUBPROJECT_PARENT_GOAL_INACTIVE');
+    const { subgoal, child } = await resolveDelegatedChild(parent, args.subgoalId, ctx);
+    ready(child);
+    if (hasRounds) {
+      const current = projectWorkerPolicy(child.meta) ?? normalizeResearchWorkerPolicy({});
+      child.meta.workerPolicy = normalizeResearchWorkerPolicy({ ...current, maxRounds: args.maxRounds });
+      await save(child);
+    }
+    let goalView = null;
+    if (hasContinues) {
+      goalView = await goals.extendBudget(child.meta.projectId, {
+        addAutomaticContinues: args.addAutomaticContinues,
+        maxLimit: MAX_SUBPROJECT_MAX_CONTINUES,
+      });
+    }
+    const summary = await collectChildSummary(parent, subgoal);
+    return { extended: true, subgoalId: subgoal.subgoalId, childProjectId: child.meta.projectId, goal: goalView, summary };
+  }
+
+  async function subprojectMerge(parent, args, ctx) {
+    fields(args, ['subgoalId', 'factIds', 'mode'], ['subgoalId', 'factIds']);
+    check(Array.isArray(args.factIds) && args.factIds.length >= 1 && args.factIds.length <= 64
+      && args.factIds.every(f => typeof f === 'string' && FACT_ID.test(f))
+      && new Set(args.factIds).size === args.factIds.length, 'PROJECT_INVALID_INPUT');
+    const mode = Object.hasOwn(args, 'mode') && args.mode !== null ? args.mode : 'encapsulated';
+    check(['encapsulated', 'closure'].includes(mode), 'PROJECT_INVALID_INPUT');
+    const { subgoal, child } = await resolveDelegatedChild(parent, args.subgoalId, ctx);
+    ready(child);
+
+    // 1. Export & cryptographically verify transitive closure under child's project lock.
+    let bundle;
+    try { bundle = await queueSubprojectCore(child, 'subproject_export_bundle', { factIds: args.factIds }); }
+    catch (error) { throw mapSubprojectCoreError(error, 'subproject_export_bundle') || error; }
+
+    // 2. Mechanically verify seeds/hashes/glossary, write to parent FactGraph + imports.json, and solve subgoal atomically.
+    let imported;
+    try {
+      imported = await queueCore(parent, 'subproject_import_bundle', {
+        subgoalId: subgoal.subgoalId,
+        mode,
+        childProjectId: bundle.childProjectId,
+        selectedFactIds: bundle.selectedFactIds,
+        reachedSeeds: bundle.reachedSeeds,
+        closureFacts: bundle.closureFacts,
+        bundleSha256: bundle.bundleSha256,
+      }, ctx, true);
+    } catch (error) {
+      throw mapSubprojectCoreError(error, 'subproject_import_bundle') || error;
+    }
+
+    // 3. Cleanly stop child Goal & workers after durable parent merge.
+    await goals?.cascadeStop(child.meta.projectId, { force: false }).catch(() => {});
+    subprojectSummaryCache.delete(child.meta.projectId);
+    return { merged: true, childProjectId: child.meta.projectId, ...imported };
+  }
+
+  async function subprojectAbort(parent, args, ctx) {
+    fields(args, ['subgoalId', 'outcome', 'reason', 'force'], ['subgoalId', 'reason']);
+    const outcome = Object.hasOwn(args, 'outcome') && args.outcome !== null ? args.outcome : 'reclaim';
+    check(['reclaim', 'abandon'].includes(outcome), 'PROJECT_INVALID_INPUT');
+    check(typeof args.reason === 'string' && args.reason.trim().length > 0 && !args.reason.includes('\0')
+      && Buffer.byteLength(args.reason) <= 2048, 'PROJECT_INVALID_INPUT');
+    const force = args.force === true;
+    const { subgoal, child } = await resolveDelegatedChild(parent, args.subgoalId, ctx);
+
+    // 1. Collect child summary before stopping so partial insights are preserved on reclaim.
+    const childSummary = await collectChildSummary(parent, subgoal);
+
+    // 2. Cascade-stop child Goal & workers first.
+    await goals?.cascadeStop(child.meta.projectId, { force }).catch(() => {});
+    subprojectSummaryCache.delete(child.meta.projectId);
+
+    // 3. On reclaim, write a compact handback summary into parent subgoal memory (best-effort).
+    if (outcome === 'reclaim') {
+      const claim = truncateUtf8(
+        `Subproject ${child.meta.projectId} stopped (${args.reason.trim()}): verifiedFacts=${childSummary.verifiedFactCount}${childSummary.lastSummary ? `; last summary: ${childSummary.lastSummary}` : ''}`,
+        2048,
+      );
+      await queueCore(parent, 'gm_add', {
+        kind: 'plan',
+        claim,
+        verifiable: false,
+        links: { subgoal: subgoal.subgoalId, childProjectId: child.meta.projectId },
+      }, ctx, true).catch(() => {});
+    }
+
+    // 4. Transition parent subgoal delegated -> active (reclaim) or abandoned.
+    let undelegated;
+    try {
+      undelegated = await queueCore(parent, 'subgoal_undelegate', {
+        subgoalId: subgoal.subgoalId,
+        targetStatus: outcome === 'abandon' ? 'abandoned' : 'active',
+        reason: args.reason.trim(),
+      }, ctx, true);
+    } catch (error) {
+      throw mapSubprojectCoreError(error, 'subgoal_undelegate') || error;
+    }
+
+    return {
+      aborted: true,
+      outcome,
+      subgoalId: subgoal.subgoalId,
+      childProjectId: child.meta.projectId,
+      subgoal: undelegated.subgoal,
+      childSummary,
+    };
+  }
+
+  async function subprojectProvenance(projectId, ctx) {
+    const p = get(projectId);
+    await authorize(p, ctx, false, undefined, { readOnly: true });
+    ready(p);
+    return queueSubprojectCore(p, 'subproject_provenance', {});
+  }
+
   async function invoke(name, args, ctx) {
     check(MAIN_TOOLS.has(name), 'PROJECT_TOOL_DENIED');
     if (await reports.handlesLiterature(ctx)) {
@@ -2379,8 +2864,16 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
       return literature.search(args.query, args.num_results ?? 10);
     }
     if (name === 'math_subgoal') {
-      check(object(args) && typeof args.action === 'string' && ['create', 'update', 'solve', 'abandon', 'reopen', 'list', 'get'].includes(args.action), 'PROJECT_INVALID_INPUT');
+      const SUBGOAL_ALL = ['create', 'update', 'solve', 'abandon', 'reopen', 'list', 'get',
+        'delegate', 'subproject_status', 'subproject_message', 'subproject_extend', 'subproject_merge', 'subproject_abort'];
+      check(object(args) && typeof args.action === 'string' && SUBGOAL_ALL.includes(args.action), 'PROJECT_INVALID_INPUT');
       const { action, ...rest } = args;
+      if (action === 'delegate') return delegateSubgoal(p, rest, ctx);
+      if (action === 'subproject_status') return subprojectStatus(p, rest, ctx);
+      if (action === 'subproject_message') return subprojectMessage(p, rest, ctx);
+      if (action === 'subproject_extend') return subprojectExtend(p, rest, ctx);
+      if (action === 'subproject_merge') return subprojectMerge(p, rest, ctx);
+      if (action === 'subproject_abort') return subprojectAbort(p, rest, ctx);
       const op = `subgoal_${action}`;
       const normalized = normalizeProjectCoreArguments(op, rest);
       try { return await queueCore(p, op, normalized, ctx, true); }
@@ -2434,6 +2927,12 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
           if (coreCode === 'size_limit') throw Object.assign(failure('GM_GET_TEXT_LIMIT'), { cause: error, runtime: error?.runtime || runtimeFailureInfo(core) });
         }
         throw error;
+      }
+    }
+    if (name === 'fact_revoke') {
+      try { return await queueCore(p, name, args, ctx, true); }
+      catch (error) {
+        throw mapSubprojectCoreError(error, 'fact_revoke') || error;
       }
     }
     return queueCore(p, name, args, ctx, true);
@@ -2493,6 +2992,11 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
         }
       }
       check(!Object.hasOwn(meta, 'workerPlan'), 'PROJECT_RECORD_INVALID'); // Unreleased named-tier records cannot enter the per-run selection path.
+      if (Object.hasOwn(meta, 'parentProjectId')) {
+        check(typeof meta.parentProjectId === 'string' && /^project-[a-z0-9][a-z0-9-]{0,59}$/.test(meta.parentProjectId)
+          && typeof meta.parentSubgoalId === 'string' && SUBGOAL_ID.test(meta.parentSubgoalId)
+          && Number.isInteger(meta.depth) && meta.depth >= 1 && meta.depth <= MAX_SUBPROJECT_DEPTH, 'PROJECT_RECORD_INVALID');
+      }
       if (meta.state === 'ready') check(meta.main?.state === 'ready' && meta.main.identityConfirmed === true
         && meta.main.namespace === 'home' && meta.main.visibility === 'public' && meta.main.ownerPluginId === APP
         && meta.main.cwd === store.absolute(`context/projects/${projectId}/main`) && meta.main.kind === `math-project:${projectId}:main`
@@ -2668,9 +3172,41 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
     await bounded(projectMainSession.readProjectMainRecoveryReadiness(sdk, { profiles, binding: captured })); unchanged();
     return { ready: true };
   }
-  const goals = await createMainControlService(sdk, {
+  goals = await createMainControlService(sdk, {
     deferHistoricalWork, nextMonitorActivation, recoveryReadiness, onDashboardTerminal: id => publisher?.notify(id),
     captureWorkerStopScope, observeWorkerStopScope,
+    onStateChange: async ({ projectId, state, force }) => {
+      const children = subprojectsOf(projectId);
+      if (!children.length) return;
+      for (const child of children) {
+        if (state === 'paused') await goals.cascadePause(child.meta.projectId).catch(() => {});
+        else if (state === 'stopped' || state === 'completed') await goals.cascadeStop(child.meta.projectId, { force: force === true }).catch(() => {});
+      }
+    },
+    getSubprojectSummary: (projectId) => {
+      const children = activeSubprojectsFor(projectId);
+      if (!children.length) return null;
+      const summaries = children.map(child => {
+        const cached = subprojectSummaryCache.get(child.meta.projectId);
+        const goalState = goals.peekState(child.meta.projectId);
+        return {
+          subgoalId: child.meta.parentSubgoalId,
+          childProjectId: child.meta.projectId,
+          state: goalState.state,
+          waitReason: goalState.waitReason ?? null,
+          verifiedFactCount: cached?.verifiedFactCount ?? 0,
+          candidateFactIds: cached?.candidateFactIds ?? [],
+          lastSummary: cached?.lastSummary ?? '',
+          budgetUsed: {
+            continuesUsed: goalState.continuationBudget?.reserved ?? 0,
+            continuesLimit: goalState.continuationBudget?.limit ?? (child.meta.subprojectMeta?.maxAutomaticContinues ?? DEFAULT_SUBPROJECT_MAX_CONTINUES),
+            maxRounds: projectWorkerPolicy(child.meta)?.maxRounds ?? DEFAULT_SUBPROJECT_MAX_ROUNDS,
+            workers: workersOf(child.meta).length,
+          },
+        };
+      });
+      return formatSubprojectReviewSummary(summaries);
+    },
     getStartupKickoff: (projectId, mainBinding) => {
       const p = projects.get(projectId);
       if (!p || p.meta.startup?.state !== 'skipped') return null;
@@ -2705,6 +3241,7 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
       return { verified: true, projectId, factIds: [...factIds] };
     },
     stopWorkers: async (ctx, { projectId, force }) => {
+      if (ctx === null) return stopWorkersInternal(projectId, force);
       const state = await stop({ projectId, force }, ctx), workers = state.workers;
       return { requested: workers.every(worker => worker.stopRequested === true), cleanupPending: Boolean(state.persistenceFailed || state.coreUnsettled
         || workers.some(worker => worker.statusError || ['pending', 'unknown'].includes(worker.start.state) || worker.lastRun && (!worker.status || jobUnsettled(worker.status)))) };
@@ -3252,6 +3789,6 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
     paperPlan, paperPlanStatus, paperPlanResult, paperPlanStop, paperSection, paperSectionStatus, paperSectionResult, paperSectionStop, paperStitch, paperStartIpcRefusal,
     paperRevise, paperRevisionStatus, paperRevisionResult, paperRevisionStop, dashboardOverview, readDashboard: (args, ctx) => readDashboard(args, ctx), authorizeDashboardView, dashboardFollow, dashboardUnfollow,
     projectWorkerResultGuard,
-    verificationReads, recheck, reconcileRuns, doctor, invoke, handles, goal, mainGoal, workspaceMonitor, workspaceDashboard,
+    verificationReads, recheck, reconcileRuns, doctor, invoke, handles, goal, mainGoal, workspaceMonitor, workspaceDashboard, subprojectProvenance,
     activateRestarts: () => runGoalAction(() => goals.activateRestarts()), dispose });
 }

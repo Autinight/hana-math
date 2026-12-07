@@ -203,7 +203,54 @@ def build_subgoal_overlay(
     return sg_nodes, sg_edges
 
 
-def build_factgraph(records: Iterable[dict], *, subgoals: Optional[Iterable[dict]] = None) -> dict:
+def build_provenance_overlay(
+    seeds_store: Optional[dict],
+    imports_store: Optional[dict],
+) -> Optional[dict]:
+    """Build compact read-only provenance overlay for subprojects and parent imports."""
+    parent_id = seeds_store.get('parentProjectId') if isinstance(seeds_store, dict) else None
+    seeds_map = seeds_store.get('seeds') if isinstance(seeds_store, dict) and isinstance(seeds_store.get('seeds'), dict) else {}
+    raw_imports = imports_store.get('imports') if isinstance(imports_store, dict) and isinstance(imports_store.get('imports'), list) else []
+    if parent_id is None and not raw_imports:
+        return None
+    imports_out = []
+    for imp in raw_imports:
+        if not isinstance(imp, dict):
+            continue
+        closure = []
+        for entry in (imp.get('closure') or []):
+            if not isinstance(entry, dict):
+                continue
+            closure.append({
+                'childFactId': str(entry.get('childFactId', '')),
+                'author': str(entry.get('author', '')),
+                'statementPreview': str(entry.get('statementPreview', ''))[:300],
+                'selected': bool(entry.get('selected', False)),
+            })
+        imports_out.append({
+            'importId': str(imp.get('importId', '')),
+            'subgoalId': str(imp.get('subgoalId', '')),
+            'childProjectId': str(imp.get('childProjectId', '')),
+            'author': str(imp.get('author', '')),
+            'mode': str(imp.get('mode', 'encapsulated')),
+            'importedParentFactIds': list(imp.get('importedParentFactIds') or []),
+            'seedFactIds': list(imp.get('seedFactIds') or []),
+            'closureCount': len(closure),
+            'closure': closure,
+        })
+    return {
+        'parentProjectId': parent_id,
+        'seedFactIds': sorted(seeds_map.keys()),
+        'imports': imports_out,
+    }
+
+
+def build_factgraph(
+    records: Iterable[dict],
+    *,
+    subgoals: Optional[Iterable[dict]] = None,
+    provenance: Optional[dict] = None,
+) -> dict:
     """Build from one complete, authorized canonical observation (no filesystem IO).
 
     Unlike the upstream file walker, reject missing dependency nodes rather
@@ -240,6 +287,8 @@ def build_factgraph(records: Iterable[dict], *, subgoals: Optional[Iterable[dict
     if sg_nodes:
         result['subgoals'] = sg_nodes
         result['subgoal_edges'] = sg_edges
+    if provenance:
+        result['provenance'] = provenance
     if len(encoded(result)) > MAX_JSON:
         raise FactgraphSizeLimit('factgraph exceeds result byte budget')
     return result
@@ -279,6 +328,7 @@ def build_factgraph_index_page(
     limit: int = 512,
     max_bytes: int = INDEX_PAGE_MAX_BYTES,
     subgoals: Optional[Iterable[dict]] = None,
+    provenance: Optional[dict] = None,
 ) -> dict:
     """Build one bounded, lightweight topology/hover page for large graphs (up to MAX_TREE_FILES).
 
@@ -294,6 +344,7 @@ def build_factgraph_index_page(
         build_subgoal_overlay(subgoals, fact_ids, depth, max_description_chars=600)
         if offset == 0 and subgoals else ([], [])
     )
+    prov_overlay = provenance if (offset == 0 and provenance) else None
     if total_nodes == 0:
         if offset != 0:
             raise ValueError('invalid factgraph index offset')
@@ -304,6 +355,8 @@ def build_factgraph_index_page(
         if sg_nodes:
             empty['subgoals'] = sg_nodes
             empty['subgoal_edges'] = sg_edges
+        if prov_overlay:
+            empty['provenance'] = prov_overlay
         if len(encoded(empty)) > max_bytes:
             raise FactgraphSizeLimit('factgraph index overlay exceeds response byte budget')
         return empty
@@ -329,6 +382,8 @@ def build_factgraph_index_page(
         if sg_nodes:
             page['subgoals'] = sg_nodes
             page['subgoal_edges'] = sg_edges
+        if prov_overlay:
+            page['provenance'] = prov_overlay
         if len(encoded(page)) <= max_bytes:
             return page
         if len(rows) <= 1:

@@ -31,7 +31,7 @@ async function serialIpc(root, operation) {
   finally { if (ipcQueues.get(root) === tail) ipcQueues.delete(root); }
 }
 export const PROJECT_FACT_DIGEST_BATCH = 'fact_digest_batch';
-const OPS = new Set(['gm_add', 'gm_search', 'gm_recent', 'gm_get', 'fact_search', 'fact_revoke', 'prepare_submission', 'fact_submit', 'fact_get', 'fact_list', 'fact_list_page', 'subgoal_list', 'subgoal_get', 'subgoal_create', 'subgoal_update', 'subgoal_solve', 'subgoal_abandon', 'subgoal_reopen', 'fact_graph_map', 'graph_neighbors', PROJECT_FACT_DIGEST_BATCH, 'dashboard_factgraph', 'dashboard_memory', 'local_memory_append', 'local_memory_read', 'local_memory_search', WORKER_CONTEXT_CORE]);
+const OPS = new Set(['gm_add', 'gm_search', 'gm_recent', 'gm_get', 'fact_search', 'fact_revoke', 'prepare_submission', 'fact_submit', 'fact_get', 'fact_list', 'fact_list_page', 'subgoal_list', 'subgoal_get', 'subgoal_create', 'subgoal_update', 'subgoal_solve', 'subgoal_abandon', 'subgoal_reopen', 'subgoal_delegate', 'subgoal_undelegate', 'subproject_prepare_seeds', 'subproject_mount_seeds', 'subproject_export_bundle', 'subproject_import_bundle', 'subproject_provenance', 'fact_graph_map', 'graph_neighbors', PROJECT_FACT_DIGEST_BATCH, 'dashboard_factgraph', 'dashboard_memory', 'local_memory_append', 'local_memory_read', 'local_memory_search', WORKER_CONTEXT_CORE]);
 
 // Only Creator finalize mints these inputs; copying/JSON cannot recreate the brand.
 const factDigestBatchInputs = new WeakMap();
@@ -971,6 +971,9 @@ function buildResearchRuntime(sdk, { packageRoot = ROOT, platform = process.plat
           completedDashboardBusy.set(s.invocation.promise, { bridge: s.invocation.bridge, operation: s.operation, error: busyError, accept: s.frame.accept });
         } else if (settled && graphFallbackError && s.error === graphFallbackError) {
           completedDashboardGraphFallback.set(s.invocation.promise, { bridge: s.invocation.bridge, operation: s.operation, error: graphFallbackError, accept: s.frame.accept });
+        } else if (s.viewGuard && result.confirmed && (s.terminal || ['not-attempted', 'rejected-before-spawn'].includes(s.startOutcome))
+          && s.error?.code !== 'RESEARCH_RUNTIME_READ_SLOT_FENCED' && (s.cancelled || signal?.aborted || s.error?.code === 'RESEARCH_RUNTIME_TIMEOUT')) {
+          s.frame.retire?.();
         } else s.frame.fence();
       }
       if (!s.error && !result.confirmed) {

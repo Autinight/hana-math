@@ -228,13 +228,28 @@ export function createManagedReadOwner(sdk) {
             const { envelope, stamp } = await reading;
             live(); need(s.phase === 'reading');
             s.previous = stamp; s.phase = 'waiting-for-validation'; return envelope;
-          } catch (e) { s.phase = 'fenced'; throw ioError(e); }
+          } catch (e) {
+            s.phase = 'fenced';
+            if (e?.code === 'RESEARCH_RUNTIME_CANCELLED') throw e;
+            s.tampered = true;
+            throw ioError(e);
+          }
           finally { if (s.activity === reading) s.activity = null; }
         },
         fence() { if (s.generation === generation && s.phase !== 'reusable') s.phase = 'fenced'; },
+        retire() {
+          // Safe clean retirement for dashboard slots after browser abort/timeout once child settled.
+          // Never reuses old FDs/directory; closes them and allows a fresh O_EXCL slot on next poll.
+          if (slots !== dashboardSlots || s.generation !== generation || s.phase === 'reusable' || s.tampered) return false;
+          s.phase = 'fenced';
+          if (dashboardSlots.get(projectId) === s) dashboardSlots.delete(projectId);
+          void closeOriginals(s).catch(() => {});
+          return true;
+        },
         async abandonBeforeStart() {
           if (s.generation === generation && ['launched','fenced'].includes(s.phase)) {
             s.phase = 'fenced'; await closeOriginals(s);
+            if (slots === dashboardSlots && !s.tampered && dashboardSlots.get(projectId) === s) dashboardSlots.delete(projectId);
           }
         },
         accept() {
@@ -250,12 +265,17 @@ export function createManagedReadOwner(sdk) {
     try { return await activity; }
     catch (e) {
       s.phase = 'fenced';
+      const callerCancelled = e?.code === 'RESEARCH_RUNTIME_CANCELLED' || e?.code === 'RESEARCH_RUNTIME_CAPACITY'
+        || e?.code === 'PROJECT_DASHBOARD_VIEW_DENIED' || e?.code === 'PROJECT_DASHBOARD_VIEW_CHANGED';
       if (fresh && !s.creationAttempted) slots.delete(projectId);
       else {
         // No command can have started: prepare never returned its descriptor.
         // Preserve the first failure, including exact admission evidence. A
         // failed close stays recorded in closeJob; there is no path deletion.
         await closeOriginals(s).catch(() => {});
+        if (slots === dashboardSlots && callerCancelled && !s.tampered && dashboardSlots.get(projectId) === s) {
+          dashboardSlots.delete(projectId);
+        }
       }
       throw e?.code?.startsWith('RESEARCH_RUNTIME_') ? e : ioError(e);
     }

@@ -1,0 +1,447 @@
+// Phase 3 end-to-end tests: subgoal drilldown subprojects, read-only seed mounting,
+// guardrails (depth=1, active quota=3, parent Goal active), parent worker auto-unbinding,
+// mechanical merge (encapsulated + closure), provenance ledger & dashboard overlay,
+// cascade pause/stop, abort (reclaim + abandon), and fact_revoke cascade reopen.
+// Uses real Python 3.12 Core (`hana_math_engine.research.dispatch`) with synthetic fixtures.
+import assert from 'node:assert/strict';
+import { execFile } from 'node:child_process';
+import crypto from 'node:crypto';
+import fs from 'node:fs/promises';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { promisify } from 'node:util';
+import test from 'node:test';
+import { registerMathResearch } from '../packages/hana-math/research-tools.mjs';
+import { fixture as projectFixture, origin as creatorOrigin } from './helpers/project-service-fixture.mjs';
+
+const repo = fileURLToPath(new URL('../', import.meta.url));
+const exec = promisify(execFile);
+const PYTHON_CANDIDATES = ['/Users/austin/.local/bin/python3.12', 'python3.12', 'python3'];
+
+async function resolvePython312() {
+  for (const bin of PYTHON_CANDIDATES) {
+    try {
+      const { stdout } = await exec(bin, ['-c', 'import sys; print(f"{sys.version_info[0]}.{sys.version_info[1]}")']);
+      if (stdout.trim() === '3.12') return bin;
+    } catch { /* try next */ }
+  }
+  return null;
+}
+
+async function runRealPythonCore(pythonBin, dataDir, request) {
+  const script = [
+    'import json, sys',
+    'from pathlib import Path',
+    'from hana_math_engine import research',
+    'req = json.loads(sys.stdin.read())',
+    'res = research.dispatch(Path(sys.argv[1]), req)',
+    'sys.stdout.write(json.dumps(res, ensure_ascii=False))',
+  ].join('\n');
+  const { stdout } = await exec(pythonBin, ['-c', script, dataDir], {
+    env: { ...process.env, PYTHONPATH: path.join(repo, 'engine/src') },
+    input: undefined,
+    maxBuffer: 4 * 1024 * 1024,
+  }).catch(err => { throw err; });
+  return JSON.parse(stdout);
+}
+
+// Helper using spawn with stdin so large JSON requests pass cleanly without argv limits.
+import { spawn } from 'node:child_process';
+function dispatchPythonCore(pythonBin, dataDir, request) {
+  return new Promise((resolve, reject) => {
+    const script = [
+      'import json, sys',
+      'from pathlib import Path',
+      'from hana_math_engine import research',
+      'req = json.loads(sys.stdin.read())',
+      'res = research.dispatch(Path(sys.argv[1]), req)',
+      'sys.stdout.write(json.dumps(res, ensure_ascii=False))',
+    ].join('\n');
+    const child = spawn(pythonBin, ['-c', script, dataDir], {
+      env: { ...process.env, PYTHONPATH: path.join(repo, 'engine/src') },
+    });
+    let out = '', err = '';
+    child.stdout.on('data', d => { out += d; });
+    child.stderr.on('data', d => { err += d; });
+    child.on('error', reject);
+    child.on('close', code => {
+      if (code !== 0) return reject(new Error(`Python exited ${code}: ${err}`));
+      try { resolve(JSON.parse(out)); } catch (e) { reject(e); }
+    });
+    child.stdin.end(JSON.stringify(request));
+  });
+}
+
+async function submitFactDirect(pythonBin, dataDir, projectId, label, { predecessors = [], glossary_introduces = null, author = 'worker-1' } = {}) {
+  const args = {
+    statement: `Proposition (${label}): for all integers $n \\ge 1$, $Q_{${label}}(n)$ holds.`,
+    proof: `Base case ($n=1$) for ${label} holds directly. Inductive step for ${label} follows by hypothesis.`,
+    predecessors,
+    ...(glossary_introduces ? { glossary_introduces } : {}),
+  };
+  const ctx = { projectId, runId: 'run-synth-1', role: 'worker', author, workerId: author };
+  const prep = await dispatchPythonCore(pythonBin, dataDir, {
+    schemaVersion: 1, requestId: crypto.randomUUID(), operation: 'prepare_submission', context: ctx, arguments: args,
+  });
+  assert.equal(prep.ok, true, JSON.stringify(prep));
+  const res = await dispatchPythonCore(pythonBin, dataDir, {
+    schemaVersion: 1, requestId: crypto.randomUUID(), operation: 'fact_submit', context: ctx, arguments: args,
+    verification: {
+      candidateDigest: prep.result.candidateDigest,
+      predecessorDigests: prep.result.predecessorDigests,
+      verifierSessionId: 'verifier-synth-1',
+      report: {
+        verification_report: { summary: 'synthetic pass', critical_errors: [], gaps: [] },
+        verdict: 'correct',
+        repair_hints: '',
+      },
+    },
+  });
+  assert.equal(res.ok, true, JSON.stringify(res));
+  assert.equal(res.result.accepted, true, JSON.stringify(res));
+  return res.result.fact_id;
+}
+
+function good(reply) {
+  assert.equal(reply.isError, false, JSON.stringify(reply.details));
+  return reply.details;
+}
+
+test('Phase 3 tool schema registers all subproject actions under math_subgoal without adding new tool names', async t => {
+  const f = await projectFixture(t, { multiWorker: true });
+  const tools = new Map();
+  const researchStub = Object.fromEntries(
+    ['run', 'status', 'setupStatus', 'setToolMode', 'result', 'stop', 'invoke', 'recordSubmissionInputRejection']
+      .map(name => [name, async () => ({})]),
+  );
+  const reg = await registerMathResearch(
+    { dataDir: f.dataDir, tools: { register: async def => { tools.set(def.name, def); return () => tools.delete(def.name); } } },
+    researchStub,
+    f.service,
+  );
+  t.after(() => reg.dispose());
+
+  const schema = tools.get('math_subgoal').parameters;
+  for (const action of ['delegate', 'subproject_status', 'subproject_message', 'subproject_extend', 'subproject_merge', 'subproject_abort']) {
+    assert.ok(schema.properties.action.enum.includes(action), `missing action ${action}`);
+  }
+  // Validation rejects out-of-range workers / maxRounds / invalid mode
+  const badWorkers = await tools.get('math_subgoal').execute({
+    action: 'delegate', subgoalId: 'sg-0001', workers: 9, context: creatorOrigin,
+  });
+  assert.equal(badWorkers.isError, true);
+  assert.equal(badWorkers.details.error.code, 'RESEARCH_TOOL_INVALID_INPUT');
+
+  const badMode = await tools.get('math_subgoal').execute({
+    action: 'subproject_merge', subgoalId: 'sg-0001', factIds: ['0123456789abcdef'], mode: 'raw', context: creatorOrigin,
+  });
+  assert.equal(badMode.isError, true);
+  assert.equal(badMode.details.error.code, 'RESEARCH_TOOL_INVALID_INPUT');
+});
+
+test('Phase 3 end-to-end: delegate, seed mounting, depth=1 guardrail, budget extend, encapsulated merge, dashboard provenance & cascade revoke reopen', async t => {
+  const pythonBin = await resolvePython312();
+  if (!pythonBin) { t.skip('Python 3.12 not available'); return; }
+
+  let dataDirRef = null;
+  const f = await projectFixture(t, {
+    multiWorker: true,
+    coreCall: async (binding, operation, args) => {
+      const res = await dispatchPythonCore(pythonBin, dataDirRef, {
+        schemaVersion: 1,
+        requestId: crypto.randomUUID(),
+        operation,
+        context: { projectId: binding.projectId, runId: binding.runId, role: 'main', author: 'main' },
+        arguments: args,
+      });
+      if (!res.ok) {
+        throw Object.assign(new Error(res.error?.message || res.error?.code || 'core error'), {
+          code: 'RESEARCH_RUNTIME_REJECTED',
+          operation,
+          coreError: res.error,
+        });
+      }
+      return res.result;
+    },
+  });
+  dataDirRef = f.dataDir;
+
+  const tools = new Map();
+  const researchStub = Object.fromEntries(
+    ['run', 'status', 'setupStatus', 'setToolMode', 'result', 'stop', 'invoke', 'recordSubmissionInputRejection']
+      .map(name => [name, async () => ({})]),
+  );
+  const reg = await registerMathResearch(
+    { dataDir: f.dataDir, tools: { register: async def => { tools.set(def.name, def); return () => tools.delete(def.name); } } },
+    researchStub,
+    f.service,
+  );
+  t.after(() => reg.dispose());
+
+  // 1. Create parent project (Goal auto-starts active on setup!)
+  const { projectId: parentId, status: parentState, context: parentMainCtx } = await f.create({ problem: 'Prove main theorem M.', workers: 2 });
+  assert.equal(parentState.state, 'ready');
+  const goalStatus = await f.service.goal('status', { projectId: parentId }, creatorOrigin);
+  assert.equal(goalStatus.state, 'active');
+
+  // 2. Submit a verified parent seed fact with glossary, create flat subgoal, bind parent worker-1 & add obstacle note
+  const seedFid = await submitFactDirect(pythonBin, f.dataDir, parentId, 'seed-parent', {
+    glossary_introduces: { C_0: 'Base parent constant C_0 > 0' },
+  });
+  const createdSg = good(await tools.get('math_subgoal').execute({
+    action: 'create',
+    subgoalId: 'sg-sub-1',
+    title: 'Isolate spectral decay lemma',
+    description: 'Prove spectral decay from C_0 using auxiliary Fourier estimates.',
+    dependsOnFactIds: [seedFid],
+    context: parentMainCtx,
+  }));
+  assert.equal(createdSg.subgoal.status, 'active');
+
+  await f.service.assign({ task: 'Try initial decay bound', workerId: 'worker-1', subgoalId: 'sg-sub-1' }, parentMainCtx);
+  assert.equal((await f.service.status(parentId, parentMainCtx)).workers[0].assignment.subgoalId, 'sg-sub-1');
+
+  good(await tools.get('gm_add').execute({
+    kind: 'obstacle',
+    claim: 'Direct L2 integration by parts loses one derivative at boundary',
+    verifiable: false,
+    links: { subgoal: 'sg-sub-1' },
+    context: parentMainCtx,
+  }));
+
+  // 3. Parent Main delegates sg-sub-1 into an isolated subproject
+  const deleg = good(await tools.get('math_subgoal').execute({
+    action: 'delegate',
+    subgoalId: 'sg-sub-1',
+    workers: 2,
+    maxRounds: 6,
+    maxAutomaticContinues: 10,
+    brief: 'Return 1 clean spectral decay interface fact.',
+    context: parentMainCtx,
+  }));
+  assert.equal(deleg.delegated, true);
+  assert.equal(deleg.subgoalId, 'sg-sub-1');
+  assert.deepEqual(deleg.seedFactIds, [seedFid]);
+  assert.deepEqual(deleg.unboundParentWorkers, ['worker-1']);
+  assert.deepEqual(deleg.budget, { workers: 2, maxRounds: 6, maxAutomaticContinues: 10 });
+  const childId = deleg.childProjectId;
+
+  // Verify parent worker-1 was automatically unbound and parent subgoal is now delegated
+  const parentAfterDeleg = await f.service.status(parentId, parentMainCtx);
+  assert.equal(parentAfterDeleg.workers[0].assignment.subgoalId, undefined);
+  assert.equal(parentAfterDeleg.subprojects.length, 1);
+  assert.equal(parentAfterDeleg.subprojects[0].childProjectId, childId);
+
+  // Verify child PROBLEM.md contains handoff brief, mounted seed, and parent obstacle note
+  const childProblem = await fs.readFile(path.join(f.dataDir, 'context/projects', childId, 'main', 'PROBLEM.md'), 'utf8');
+  assert.match(childProblem, /\[Sub\] Isolate spectral decay lemma/);
+  assert.match(childProblem, /Return 1 clean spectral decay interface fact/);
+  assert.match(childProblem, /Direct L2 integration by parts loses one derivative/);
+  assert.match(childProblem, new RegExp(seedFid));
+
+  // Verify child Main kickoff started with [Sub] and child Goal has continuationBudget.limit === 10
+  const childState = await f.service.status(childId, creatorOrigin);
+  assert.equal(childState.parentProjectId, parentId);
+  assert.equal(childState.parentSubgoalId, 'sg-sub-1');
+  assert.equal(childState.depth, 1);
+  const childMainCtx = { sessionPath: childState.main.sessionPath, callToken: 'child-main-tok' };
+  const childKickoffSend = f.calls.sends.find(s => s.sessionId === childState.main.sessionId);
+  assert.ok(childKickoffSend && childKickoffSend.text.startsWith('[Sub] '), 'child kickoff should carry [Sub] prefix');
+  const childGoal = await f.service.goal('status', { projectId: childId }, creatorOrigin);
+  assert.equal(childGoal.state, 'active');
+  assert.deepEqual(childGoal.continuationBudget, { limit: 10, reserved: 0 });
+
+  // 4. Hard guardrails inside child: cannot revoke mounted seed, cannot delegate grandchild (depth=1)
+  const revokeSeed = await tools.get('fact_revoke').execute({
+    fact_id: seedFid, reason: 'try revoke parent seed', context: childMainCtx,
+  });
+  assert.equal(revokeSeed.isError, true);
+  assert.equal(revokeSeed.details.error.code, 'SUBPROJECT_SEED_READONLY');
+
+  good(await tools.get('math_subgoal').execute({
+    action: 'create', subgoalId: 'sg-grandchild', title: 'Grandchild attempt', context: childMainCtx,
+  }));
+  const grandAttempt = await tools.get('math_subgoal').execute({
+    action: 'delegate', subgoalId: 'sg-grandchild', context: childMainCtx,
+  });
+  assert.equal(grandAttempt.isError, true);
+  assert.equal(grandAttempt.details.error.code, 'SUBPROJECT_DEPTH_EXCEEDED');
+
+  // 5. Parent Main inspects subproject_status, sends guidance message, and extends budget
+  const msgRes = good(await tools.get('math_subgoal').execute({
+    action: 'subproject_message', subgoalId: 'sg-sub-1', message: 'Focus on the high-frequency tail.', context: parentMainCtx,
+  }));
+  assert.equal(msgRes.delivered, true);
+  assert.ok(f.calls.sends.some(s => s.sessionId === childState.main.sessionId && s.text.includes('Focus on the high-frequency tail')));
+
+  const extRes = good(await tools.get('math_subgoal').execute({
+    action: 'subproject_extend', subgoalId: 'sg-sub-1', addAutomaticContinues: 4, maxRounds: 10, context: parentMainCtx,
+  }));
+  assert.equal(extRes.extended, true);
+  assert.equal(extRes.summary.budgetUsed.continuesLimit, 14);
+  assert.equal(extRes.summary.budgetUsed.maxRounds, 10);
+
+  // 6. Child produces 2 verified facts (seed -> helper1 -> interfaceFact)
+  const helper1 = await submitFactDirect(pythonBin, f.dataDir, childId, 'child-helper-1', {
+    predecessors: [seedFid],
+    glossary_introduces: { H_sub: 'Auxiliary subproject norm' },
+  });
+  const interfaceFact = await submitFactDirect(pythonBin, f.dataDir, childId, 'child-interface-main', {
+    predecessors: [helper1],
+    glossary_introduces: { S_decay: 'Spectral decay exponent' },
+  });
+
+  const statusBeforeMerge = good(await tools.get('math_subgoal').execute({
+    action: 'subproject_status', subgoalId: 'sg-sub-1', context: parentMainCtx,
+  }));
+  assert.equal(statusBeforeMerge.subprojects[0].verifiedFactCount, 2);
+  assert.ok(statusBeforeMerge.subprojects[0].candidateFactIds.includes(interfaceFact));
+
+  // 7. Parent Main merges interfaceFact in encapsulated mode (no Verifier re-run)
+  const merged = good(await tools.get('math_subgoal').execute({
+    action: 'subproject_merge',
+    subgoalId: 'sg-sub-1',
+    factIds: [interfaceFact],
+    mode: 'encapsulated',
+    context: parentMainCtx,
+  }));
+  assert.equal(merged.merged, true);
+  assert.equal(merged.mode, 'encapsulated');
+  assert.equal(merged.closureCount, 2);
+  assert.equal(merged.writtenFactIds.length, 1);
+  assert.equal(merged.subgoal.status, 'solved');
+  const parentMergedFid = merged.importedFactIds[0];
+
+  // Child Goal was automatically stopped after merge
+  const childGoalAfterMerge = await f.service.goal('status', { projectId: childId }, creatorOrigin);
+  assert.equal(childGoalAfterMerge.state, 'stopped');
+
+  // Verify parent FactGraph has ONLY [seedFid, parentMergedFid], and provenance overlay is exposed for dashboard
+  const parentProv = await f.service.subprojectProvenance(parentId, creatorOrigin);
+  assert.equal(parentProv.imports.length, 1);
+  assert.equal(parentProv.imports[0].childProjectId, childId);
+  assert.equal(parentProv.imports[0].closure.length, 2);
+
+  const parentDashGraph = await dispatchPythonCore(pythonBin, f.dataDir, {
+    schemaVersion: 1, requestId: crypto.randomUUID(), operation: 'dashboard_factgraph',
+    context: { projectId: parentId, runId: `control-${crypto.randomUUID()}`, role: 'main', author: 'main' },
+    arguments: {},
+  });
+  assert.equal(parentDashGraph.ok, true, JSON.stringify(parentDashGraph));
+  assert.equal(parentDashGraph.result.graph.nodes.length, 2);
+  assert.equal(parentDashGraph.result.graph.provenance.imports.length, 1);
+  assert.equal(parentDashGraph.result.graph.provenance.imports[0].closureCount, 2);
+
+  const childDashGraph = await dispatchPythonCore(pythonBin, f.dataDir, {
+    schemaVersion: 1, requestId: crypto.randomUUID(), operation: 'dashboard_factgraph',
+    context: { projectId: childId, runId: `control-${crypto.randomUUID()}`, role: 'main', author: 'main' },
+    arguments: {},
+  });
+  assert.equal(childDashGraph.ok, true, JSON.stringify(childDashGraph));
+  assert.equal(childDashGraph.result.graph.provenance.parentProjectId, parentId);
+  assert.deepEqual(childDashGraph.result.graph.provenance.seedFactIds, [seedFid]);
+
+  // 8. Revoking parent seed cascades to imported fact and mechanically reopens sg-sub-1!
+  const rev = good(await tools.get('fact_revoke').execute({
+    fact_id: seedFid, reason: 'Base assumption updated', context: parentMainCtx,
+  }));
+  assert.ok(rev.revoked.includes(parentMergedFid));
+  assert.deepEqual(rev.reopenedSubgoals, ['sg-sub-1']);
+  const sgReopened = good(await tools.get('math_subgoal').execute({
+    action: 'get', subgoalId: 'sg-sub-1', context: parentMainCtx,
+  }));
+  assert.equal(sgReopened.subgoal.status, 'active');
+});
+
+test('Phase 3 lifecycle cascade (pause/stop), active subproject cap (max 3), and abort (reclaim + abandon)', async t => {
+  const pythonBin = await resolvePython312();
+  if (!pythonBin) { t.skip('Python 3.12 not available'); return; }
+
+  let dataDirRef = null;
+  const f = await projectFixture(t, {
+    multiWorker: true,
+    coreCall: async (binding, operation, args) => {
+      const res = await dispatchPythonCore(pythonBin, dataDirRef, {
+        schemaVersion: 1,
+        requestId: crypto.randomUUID(),
+        operation,
+        context: { projectId: binding.projectId, runId: binding.runId, role: 'main', author: 'main' },
+        arguments: args,
+      });
+      if (!res.ok) {
+        throw Object.assign(new Error(res.error?.message || res.error?.code || 'core error'), {
+          code: 'RESEARCH_RUNTIME_REJECTED',
+          operation,
+          coreError: res.error,
+        });
+      }
+      return res.result;
+    },
+  });
+  dataDirRef = f.dataDir;
+
+  const tools = new Map();
+  const researchStub = Object.fromEntries(
+    ['run', 'status', 'setupStatus', 'setToolMode', 'result', 'stop', 'invoke', 'recordSubmissionInputRejection']
+      .map(name => [name, async () => ({})]),
+  );
+  const reg = await registerMathResearch(
+    { dataDir: f.dataDir, tools: { register: async def => { tools.set(def.name, def); return () => tools.delete(def.name); } } },
+    researchStub,
+    f.service,
+  );
+  t.after(() => reg.dispose());
+
+  const { projectId: parentId, context: parentMainCtx } = await f.create({ problem: 'Multi subproject test', workers: 2 });
+
+  // Create 4 subgoals and delegate 3 (cap = 3 active)
+  const childIds = [];
+  for (let i = 1; i <= 4; i++) {
+    good(await tools.get('math_subgoal').execute({
+      action: 'create', subgoalId: `sg-cap-${i}`, title: `Branch ${i}`, context: parentMainCtx,
+    }));
+  }
+  for (let i = 1; i <= 3; i++) {
+    const d = good(await tools.get('math_subgoal').execute({
+      action: 'delegate', subgoalId: `sg-cap-${i}`, context: parentMainCtx,
+    }));
+    childIds.push(d.childProjectId);
+  }
+  // 4th active delegation is rejected with SUBPROJECT_ACTIVE_LIMIT
+  const capHit = await tools.get('math_subgoal').execute({
+    action: 'delegate', subgoalId: 'sg-cap-4', context: parentMainCtx,
+  });
+  assert.equal(capHit.isError, true);
+  assert.equal(capHit.details.error.code, 'SUBPROJECT_ACTIVE_LIMIT');
+
+  // Abort #1 with reclaim -> stops child #1, records summary note on parent, returns sg-cap-1 to active
+  const reclaimed = good(await tools.get('math_subgoal').execute({
+    action: 'subproject_abort', subgoalId: 'sg-cap-1', outcome: 'reclaim', reason: 'Reclaiming after partial insights', context: parentMainCtx,
+  }));
+  assert.equal(reclaimed.subgoal.status, 'active');
+  assert.equal((await f.service.goal('status', { projectId: childIds[0] }, creatorOrigin)).state, 'stopped');
+  const reclaimedNotes = good(await tools.get('gm_recent').execute({ subgoal: 'sg-cap-1', context: parentMainCtx }));
+  assert.ok(reclaimedNotes.entries.some(e => e.claim_preview.includes('Reclaiming after partial insights')));
+
+  // Abort #2 with abandon -> stops child #2 and marks sg-cap-2 abandoned
+  const abandoned = good(await tools.get('math_subgoal').execute({
+    action: 'subproject_abort', subgoalId: 'sg-cap-2', outcome: 'abandon', reason: 'Disproved via counterexample', context: parentMainCtx,
+  }));
+  assert.equal(abandoned.subgoal.status, 'abandoned');
+  assert.equal((await f.service.goal('status', { projectId: childIds[1] }, creatorOrigin)).state, 'stopped');
+
+  // Parent Goal pause cascades to remaining active child #3!
+  await f.service.goal('pause', { projectId: parentId }, creatorOrigin);
+  assert.equal((await f.service.goal('status', { projectId: childIds[2] }, creatorOrigin)).state, 'paused');
+
+  // Delegating while parent Goal is paused is rejected with SUBPROJECT_PARENT_GOAL_INACTIVE
+  const pausedDeleg = await tools.get('math_subgoal').execute({
+    action: 'delegate', subgoalId: 'sg-cap-4', context: parentMainCtx,
+  });
+  assert.equal(pausedDeleg.isError, true);
+  assert.equal(pausedDeleg.details.error.code, 'SUBPROJECT_PARENT_GOAL_INACTIVE');
+
+  // Parent Goal stop cascades stopped to paused child #3!
+  await f.service.goal('stop', { projectId: parentId }, creatorOrigin);
+  assert.equal((await f.service.goal('status', { projectId: childIds[2] }, creatorOrigin)).state, 'stopped');
+});

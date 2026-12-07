@@ -161,3 +161,9 @@ button.tag.subgoal:hover { border-color: var(--orange); }
 .filter-pill.active { background: var(--accent-bg); border-color: var(--accent-strong); color: var(--accent-strong); font-weight: 600; }
 .detail-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 4px; }
 .empty { color: var(--text-muted); padding: 30px; text-align: center; }
+.tag.seed-tag { background: color-mix(in srgb, var(--text-muted) 14%, transparent); color: var(--text-muted); border: 1px dashed var(--text-muted); }
+.tag.import-tag { background: color-mix(in srgb, var(--accent) 16%, transparent); color: var(--accent-strong); border: 1px solid color-mix(in srgb, var(--accent-strong) 45%, transparent); }
+.prov-box { margin-top: 6px; padding: 8px 10px; border-radius: 6px; border: 1px solid var(--border); background: color-mix(in srgb, var(--panel-bg, transparent) 55%, transparent); font-size: 12px; }
+.prov-details { margin-top: 6px; }
+.prov-details > summary { cursor: pointer; color: var(--accent-strong); font-weight: 500; }
+.prov-row { margin-top: 4px; line-height: 1.4; word-break: break-word; }

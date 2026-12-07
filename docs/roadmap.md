@@ -1,6 +1,6 @@
 # 路线图
 
-当前基线：`hana-math v0.39.1`（研究主流程、多 Worker 按次调配、Phase 1 上下文/记忆治理、Phase 2 `subgoal` 局部容器与图式导航、Σ 实时看板同步与 Goal 全生命周期快照挂载、进展报告与论文拼稿/引文/审稿/受管 TeX 编译/交付均已落地并完成软件回归与隔离 Hana Host 烟测）。
+当前基线：`hana-math v0.40.0`（研究主流程、多 Worker 按次调配、Phase 1 上下文/记忆治理、Phase 2 `subgoal` 局部容器与图式导航、Phase 3 `subgoal` 下钻子项目与机械校验封装合并、Σ 实时看板同步与 Goal 全生命周期快照挂载、进展报告与论文拼稿/引文/审稿/受管 TeX 编译/交付均已落地并完成软件回归与隔离 Hana Host 烟测）。
 
 ## 当前开发重心
 
@@ -10,7 +10,7 @@
 | --- | --- | --- | --- |
 | **Phase 1：上下文与记忆底仓止血**（已完成） | 零新对象、全兼容老项目，直接消除 32 KiB 截断与记忆噪音 | `verification` 移出全局记忆（`wrong` 仅进提交者 `local_memory`）；`master_guidance` / `elaboration` 历史版移出搜索池；`gm_search` 改两阶段摘要 + 新增 `gm_recent` / `gm_get` + 修复 BM25（去键名、支持中文/符号）；`math_local_memory` 分页 + 检索；`fact_submit` 带 `source_id` 通过时自动标 `verified` | [上下文管理设计](design/context-and-memory-management.md) |
 | **Phase 2：`subgoal` 与图式按图索骥**（已完成） | 局部过程记忆按未证目标隔离，结项自动折叠并同步看板 | 引入项目内严格扁平的 `subgoal`（`active` / `solved` / `abandoned`，仅 Main 管理、无父子嵌套、仅前驱依赖边 `dependsOnSubgoalIds`，`fact_revoke` 机械重开）；Worker 可选挂载与后端自动盖章；与 Fact Graph 叠成扁平 DAG，提供 `fact_graph_map` / `graph_neighbors` 只读导航与研究看板实时同步 | [上下文管理设计](design/context-and-memory-management.md) |
-| **Phase 3：`subgoal` 下钻子项目与封装合并** | 为深层独立引理提供隔离 `FactGraph` 与专属子 Main | 母 Goal `active` 时母 Main 可在配额护栏内自主下钻 `active` `subgoal` 为子项目（`delegated`）；合回母图谱不做重复 Verifier 复审，通过机械校验执行封装导入与溯源记账，并自动将 `subgoal` 置为 `solved` | [`subgoal` 下钻设计](design/subgoal-drilldown-subprojects.md) |
+| **Phase 3：`subgoal` 下钻子项目与封装合并**（已完成） | 为深层独立引理提供隔离 `FactGraph` 与专属子 Main | 母 Goal `active` 时母 Main 可在深度/配额/预算护栏内自主下钻 `active` `subgoal` 为子项目（`delegated`），冻结挂载只读父前驱与历史踩坑，级联暂停/停止；合回母图谱不重跑 Verifier，通过确定性机械校验执行封装/展开导入、溯源记账（`imports.json`）与自动 `solved` 折叠，并同步看板溯源视图 | [`subgoal` 下钻设计](design/subgoal-drilldown-subprojects.md) |
 
 ## 剩余实机观察项（随自然使用验收，不专门造错）
 

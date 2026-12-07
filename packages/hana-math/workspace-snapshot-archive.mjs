@@ -84,9 +84,18 @@ function counts(value, expected) {
 const increment = (map, key) => map.set(key, (map.get(key) ?? 0) + 1);
 function validGraph(g) {
   const hasOverlay = record(g) && (Object.hasOwn(g, 'subgoals') || Object.hasOwn(g, 'subgoal_edges'));
-  need(fields(g, hasOverlay ? ['nodes', 'edges', 'max_depth', 'subgoals', 'subgoal_edges'] : ['nodes', 'edges', 'max_depth'])
+  const hasProvenance = record(g) && Object.hasOwn(g, 'provenance');
+  const expectedKeys = ['nodes', 'edges', 'max_depth', ...(hasOverlay ? ['subgoals', 'subgoal_edges'] : []), ...(hasProvenance ? ['provenance'] : [])];
+  need(fields(g, expectedKeys)
     && Array.isArray(g.nodes) && g.nodes.length <= 2048
     && Array.isArray(g.edges) && count(g.max_depth));
+  if (hasProvenance) {
+    const prov = g.provenance;
+    need(record(prov) && fields(prov, ['parentProjectId', 'seedFactIds', 'imports'])
+      && (prov.parentProjectId === null || text(prov.parentProjectId))
+      && Array.isArray(prov.seedFactIds) && prov.seedFactIds.every(f => match(FACT, f))
+      && Array.isArray(prov.imports) && prov.imports.length <= 256);
+  }
   const nodes = new Map(), outgoing = new Map(), remaining = new Map(), best = new Map(), authors = new Map();
   let withPredecessors = 0, edgeCount = 0;
   for (const n of g.nodes) {

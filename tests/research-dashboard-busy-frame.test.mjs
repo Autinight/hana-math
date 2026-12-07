@@ -188,11 +188,8 @@ test('lookalike, damaged, unconfirmed, timed-out, and cancelled frames do not re
     ['conflicting final exit', { get: { exitCode: 7 } }],
     ['final signal', { get: { signal: 'SIGTERM' } }],
     ['watch cleanup refusal', { watch: true }],
-    ['GET beyond deadline', { delayGet: 750, timeouts: { timeoutMs: 450, cleanupTimeoutMs: 1500 } }, 'TIMEOUT'],
-    ['abort during launch', {}, 'CANCELLED'],
   ]) await t.test(name, async st => {
     const abort = new AbortController();
-    if (name === 'abort during launch') behavior.afterPublish = () => abort.abort();
     const f = await setup(st, behavior), attempt = f.call(memory, overview, abort.signal);
     const error = await rejection(attempt, code);
     assert.equal(take(f.bridge, attempt, memory, error), null);
@@ -201,6 +198,24 @@ test('lookalike, damaged, unconfirmed, timed-out, and cancelled frames do not re
     st.after(() => next.dispose());
     await rejection(next.call(binding, memory, overview, undefined, runtime.projectDashboardViewOptions(memory, undefined, () => {})), 'READ_SLOT_FENCED');
     assert.equal(f.starts.length, 1);
+  });
+  for (const [name, behavior, code] of [
+    ['GET beyond deadline', { delayGet: 750, timeouts: { timeoutMs: 450, cleanupTimeoutMs: 1500 } }, 'TIMEOUT'],
+    ['abort during launch', {}, 'CANCELLED'],
+  ]) await t.test(`${name} retires old slot without rearming and allows fresh O_EXCL slot on next poll`, async st => {
+    const abort = new AbortController();
+    if (name === 'abort during launch') behavior.afterPublish = () => abort.abort();
+    const f = await setup(st, behavior), attempt = f.call(memory, overview, abort.signal);
+    const error = await rejection(attempt, code);
+    assert.equal(take(f.bridge, attempt, memory, error), null);
+    assert.equal(error.cleanup.confirmed, true);
+    const firstDir = f.starts[0].directory;
+    assert.ok(typeof firstDir === 'string' && firstDir.length > 0);
+    const next = f.owner.createCore({ taskId: 'fixture-next-task' });
+    st.after(() => next.dispose());
+    await rejection(next.call(binding, memory, overview, undefined, runtime.projectDashboardViewOptions(memory, undefined, () => {})), code === 'TIMEOUT' ? 'TIMEOUT' : 'REJECTED');
+    assert.equal(f.starts.length, 2, 'next poll should allocate a fresh slot instead of permanently bricking with READ_SLOT_FENCED');
+    assert.notEqual(f.starts[1].directory, firstDir, 'retired slot directory must never be reused');
   });
   await t.test('pre-cancelled call never launches', async st => {
     const f = await setup(st), attempt = f.call(memory, overview, AbortSignal.abort());

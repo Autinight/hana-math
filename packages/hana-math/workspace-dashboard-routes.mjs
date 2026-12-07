@@ -82,9 +82,11 @@ export function registerWorkspaceDashboardRoutes(app, dashboard) {
         if (result === workspaceProjectBusy) return packet(busy, 409);
         if (result?.state === 'unavailable') return packet(unavailable, 409);
         return matchesSelection(resolvedSelection, result) ? packet(result) : packet(unavailable, 503);
-      } catch {
+      } catch (error) {
         // Do not serialize reader exceptions, recover data, or fall back to
         // an unbound Project/creator read after a failed guard.
+        const errCode = typeof error?.code === 'string' ? error.code : 'UNKNOWN';
+        console.warn(`[hana-math:dashboard] route 409 (${path}): ${errCode}`);
         return packet(unavailable, 409);
       }
     });
