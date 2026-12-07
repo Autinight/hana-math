@@ -57,6 +57,7 @@ MAX_JSON = 1 << 20
 MAX_TEXT = 256 << 10
 MAX_SMALL_TEXT = 4096
 MAX_ITEMS = 128
+MAX_GLOSSARY_ITEMS = 4096
 MAX_DEPTH = 6
 MAX_TREE_FILES = 4096
 MAX_TREE_ENTRIES = 2 * MAX_TREE_FILES
@@ -124,13 +125,14 @@ def encoded(value):
                       separators=(',', ':'), allow_nan=False).encode('utf-8')
 
 
-def bounded(value, depth=0):
+def bounded(value, depth=0, *, allow_large_glossary=False):
     require(depth <= MAX_DEPTH, message='object nesting limit')
     if isinstance(value, str):
         require(len(value.encode('utf-8')) <= MAX_TEXT and '\x00' not in value,
                 message='text limit or NUL')
     elif isinstance(value, dict):
-        require(len(value) <= MAX_ITEMS, message='dictionary limit')
+        limit = MAX_GLOSSARY_ITEMS if allow_large_glossary else MAX_ITEMS
+        require(len(value) <= limit, message='dictionary limit')
         for key, item in value.items():
             text(key, MAX_SMALL_TEXT)
             bounded(item, depth + 1)
@@ -140,6 +142,22 @@ def bounded(value, depth=0):
             bounded(item, depth + 1)
     else:
         require(value is None or type(value) in (bool, int), message='unsupported JSON value')
+
+
+def bounded_request(request):
+    """Validate request JSON bounds; allow inherited parent glossary up to MAX_GLOSSARY_ITEMS on subproject_mount_seeds."""
+    if (
+        isinstance(request, dict)
+        and request.get('operation') == 'subproject_mount_seeds'
+        and isinstance(request.get('arguments'), dict)
+        and isinstance(request['arguments'].get('glossary'), dict)
+    ):
+        args_copy = {k: v for k, v in request['arguments'].items() if k != 'glossary'}
+        req_copy = {k: (args_copy if k == 'arguments' else v) for k, v in request.items()}
+        bounded(req_copy)
+        bounded(request['arguments']['glossary'], depth=2, allow_large_glossary=True)
+        return
+    bounded(request)
 
 
 def text(value, maximum=MAX_TEXT, nonempty=False):
@@ -295,6 +313,17 @@ def glossary(value):
                 message='unsafe glossary key')
         require(not any(ord(c) < 32 or c in '\x7f\x85\u2028\u2029' for c in val)
                 and val == val.strip() and not val.startswith('#'), message='unsafe glossary value')
+
+
+def inherited_glossary(value):
+    """Validate an inherited parent glossary.json map (already stored in parent project)."""
+    if value is None:
+        return
+    require(isinstance(value, dict) and len(value) <= MAX_GLOSSARY_ITEMS,
+            message='inherited glossary must be an object within size limit')
+    for key, val in value.items():
+        text(key, MAX_SMALL_TEXT)
+        text(val, MAX_TEXT)
 
 
 def candidate(args):
@@ -740,7 +769,7 @@ def validate_operation(op, args, role):
         require(isinstance(args['seeds'], list) and len(args['seeds']) <= _subproject.MAX_SEEDS,
                 message='invalid seeds list')
         if 'glossary' in args and args['glossary'] is not None:
-            glossary(args['glossary'])
+            inherited_glossary(args['glossary'])
     elif op == 'subproject_export_bundle':
         fields(args, {'factIds'}, {'factIds'})
         fids = args['factIds']
@@ -1255,7 +1284,7 @@ def dispatch(data_dir, request):
         require(type(request['schemaVersion']) is int and request['schemaVersion'] == 1)
         require(isinstance(rid, str) and str(uuid.UUID(rid)) == rid, message='canonical UUID required')
         require(len(encoded(request)) <= MAX_JSON, 'size_limit', 'request exceeds 1 MiB')
-        bounded(request)
+        bounded_request(request)
         ctx = request['context']
         fields(ctx, {'projectId', 'runId', 'role', 'author', 'workerId'}, {'projectId', 'runId', 'role', 'author'})
         require(matches(ID, ctx['projectId']) and matches(ID, ctx['runId']) and matches(AUTHOR, ctx['author']))

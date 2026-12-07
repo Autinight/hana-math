@@ -149,6 +149,12 @@ const CORE_ERROR_MAP = Object.freeze({
   not_subproject: 'SUBPROJECT_NOT_SUBPROJECT',
   already_mounted: 'SUBPROJECT_ALREADY_MOUNTED',
   revoked_candidate: 'FACT_REVOKED',
+  invalid_request: 'SUBPROJECT_CORE_INVALID_REQUEST',
+  invalid_fact: 'SUBPROJECT_INVALID_FACT',
+  invalid_glossary: 'SUBPROJECT_INVALID_GLOSSARY',
+  invalid_seeds: 'SUBPROJECT_INVALID_SEEDS',
+  digest_mismatch: 'SUBPROJECT_DIGEST_MISMATCH',
+  size_limit: 'SUBPROJECT_SIZE_LIMIT',
 });
 
 export function mapSubprojectCoreError(error, operation) {

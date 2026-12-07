@@ -418,6 +418,30 @@ class SubprojectPhase3ATests(unittest.TestCase):
         self.assertFalse((self.parent_shared / sp.SEEDS_RELPATH).exists())
         self.assertFalse((self.parent_shared / sp.IMPORTS_RELPATH).exists())
 
+    # 7. Mature parent project with >128 glossary entries and colon/special math notation mounts cleanly
+    def test_mount_seeds_handles_large_inherited_glossary_with_special_notation(self):
+        seed_fid = self.submit_fact(self.parent_id, 'large-glossary-seed')
+        large_glossary = {f'sym_{i}': f'Definition of symbol {i}' for i in range(200)}
+        large_glossary['f: B^n -> R^n'] = '# notation with colon and leading hash  '
+        gloss_path = self.parent_shared / sp.GLOSSARY_RELPATH
+        gloss_path.parent.mkdir(parents=True, exist_ok=True)
+        gloss_path.write_text(json.dumps(large_glossary, ensure_ascii=False, indent=2), encoding='utf-8')
+
+        prep = self.call(self.parent_id, 'subproject_prepare_seeds', {'factIds': [seed_fid]})
+        self.assertTrue(prep['ok'], prep)
+        self.assertEqual(len(prep['result']['glossary']), 201)
+
+        mounted = self.call(self.child_id, 'subproject_mount_seeds', {
+            'parentProjectId': self.parent_id,
+            'seeds': prep['result']['seeds'],
+            'glossary': prep['result']['glossary'],
+        })
+        self.assertTrue(mounted['ok'], mounted)
+        self.assertEqual(mounted['result']['mountedCount'], 1)
+        self.assertEqual(mounted['result']['glossaryCount'], 201)
+        child_gloss = json.loads((self.child_shared / sp.GLOSSARY_RELPATH).read_text(encoding='utf-8'))
+        self.assertEqual(child_gloss['f: B^n -> R^n'], '# notation with colon and leading hash  ')
+
 
 if __name__ == '__main__':
     unittest.main()

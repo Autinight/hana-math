@@ -732,6 +732,12 @@ const factGetMessages = Object.freeze({
   SUBPROJECT_FACT_INTEGRITY_FAILED: 'Merge rejected: one or more subproject facts failed canonical content-hash integrity checks.',
   SUBPROJECT_BUNDLE_MISMATCH: 'Merge rejected: subproject bundle digest verification failed.',
   SUBPROJECT_INCOMPLETE_CLOSURE: 'Merge rejected: subproject fact predecessor closure is incomplete.',
+  SUBPROJECT_CORE_INVALID_REQUEST: 'Subproject Core rejected the request payload; check seed/glossary formatting or size limits.',
+  SUBPROJECT_INVALID_FACT: 'One or more referenced facts failed canonical markdown parsing or ownership checks.',
+  SUBPROJECT_INVALID_GLOSSARY: 'Parent or subproject glossary.json contains malformed entries.',
+  SUBPROJECT_INVALID_SEEDS: 'Subproject seeds.json metadata is malformed.',
+  SUBPROJECT_DIGEST_MISMATCH: 'Mounted seed markdown digest did not match the frozen parent fact SHA-256.',
+  SUBPROJECT_SIZE_LIMIT: 'Subproject seed/closure payload exceeded the Core size limit (1 MiB). Reduce seedFactIds and retry.',
   GRAPH_ANCHOR_NOT_FOUND: 'No active fact or subgoal with that anchorId was found in this project.',
 });
 const HOST_ERROR_KINDS = new Set(['permission', 'context', 'unavailable', 'unsupported', 'timeout', 'aborted', 'invalid', 'conflict', 'host']);
@@ -1211,10 +1217,23 @@ export async function registerMathResearch(sdk, researchService, projects) {
       return response;
     } catch (cause) {
       const err = toolError(cause);
-      if (err.code === 'APP_HOST_ERROR' || err.hostOperation) {
+      if (err.code === 'APP_HOST_ERROR' || err.hostOperation || err.code === 'RESEARCH_RUNTIME_REJECTED') {
         const rawMsg = cause && typeof cause === 'object' && !isProxy(cause) ? Object.getOwnPropertyDescriptor(cause, 'message')?.value : null;
-        const summary = typeof rawMsg === 'string' ? rawMsg.replace(/\/[^\s"'`]+/g, '<path>').slice(0, 160) : null;
-        console.warn('[hana-math] host tool error:', JSON.stringify({ tool: name, action: validatedAction, code: err.code, operation: err.hostOperation ?? null, kind: err.hostKind ?? null, summary }));
+        const innerCause = cause && typeof cause === 'object' && !isProxy(cause) ? Object.getOwnPropertyDescriptor(cause, 'cause')?.value : null;
+        const coreErr = cause && typeof cause === 'object' && !isProxy(cause)
+          ? (Object.getOwnPropertyDescriptor(cause, 'coreError')?.value
+            || (innerCause && typeof innerCause === 'object' && !isProxy(innerCause) ? Object.getOwnPropertyDescriptor(innerCause, 'coreError')?.value : null)
+            || null)
+          : null;
+        const rawCoreMsg = coreErr && typeof coreErr === 'object' ? coreErr.message : rawMsg;
+        const summary = typeof rawCoreMsg === 'string' ? rawCoreMsg.replace(/\/[^\s"'`]+/g, '<path>').slice(0, 160) : null;
+        console.warn('[hana-math] tool error:', JSON.stringify({
+          tool: name, action: validatedAction, code: err.code,
+          operation: err.hostOperation ?? err.runtime?.operation ?? null,
+          kind: err.hostKind ?? null,
+          coreCode: typeof coreErr?.code === 'string' ? coreErr.code : null,
+          summary,
+        }));
       }
       return reply({ error: err }, true);
     }
