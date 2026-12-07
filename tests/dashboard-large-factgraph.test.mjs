@@ -63,7 +63,7 @@ test('M-07 ProjectService dashboard view streams 3157 facts and 8616 edges via p
   const scale = buildScaleGraph(3157, 8616);
   let asOf = 'b'.repeat(64);
   let driftedOnce = false;
-  const indexCalls = [], factCalls = [], frameSizes = [];
+  const fullCalls = [], indexCalls = [], factCalls = [], frameSizes = [];
   const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'hana-math-m07-pkg-')));
   await fs.mkdir(path.join(root, 'dependencies/python/bin'), { recursive: true });
   await fs.writeFile(path.join(root, 'dependencies/python/bin/python3'), '#!/bin/sh\n', { mode: 0o755 });
@@ -89,7 +89,12 @@ test('M-07 ProjectService dashboard view streams 3157 facts and 8616 edges via p
       const args = request.arguments;
       let envelope;
       if (!args.mode) {
-        envelope = { schemaVersion: 1, requestId: request.requestId, ok: false, error: { code: 'size_limit', message: 'dashboard fact index exceeds 2048 facts' } };
+        fullCalls.push(args);
+        envelope = {
+          schemaVersion: 1, requestId: request.requestId, ok: false,
+          error: { code: 'size_limit', message: 'result exceeds 1 MiB; not truncated' },
+          diagnostic: { version: 1, reason: 'response-bytes', observed: 1049000, observedLowerBound: false, limit: 1048576, reserve: 0 },
+        };
       } else if (args.mode === 'index') {
         indexCalls.push(args);
         if (!driftedOnce && args.offset === 512) {
@@ -166,6 +171,12 @@ test('M-07 ProjectService dashboard view streams 3157 facts and 8616 edges via p
   assert.equal(detail.proof, `Complete proof for ${targetId}`);
   assert.deepEqual(detail.predecessors, scale.nodes[1234].predecessors);
   assert.equal(factCalls.length, 1);
+
+  // Subsequent factgraph poll skips the failing full-graph call and goes directly to index mode.
+  const second = await reader({ view: 'factgraph' }, () => true);
+  assert.equal(second.nodes.length, 3157);
+  assert.equal(second.detailOnDemand, true);
+  assert.equal(fullCalls.length, 1, 'large project does not repeat failing full-graph read on every poll');
 });
 
 test('M-07 workspace routes and monitor enforce strict factId validation and generation checks on /api/fact/:factId', async () => {

@@ -305,10 +305,12 @@ function dashboardBusyEnvelope(envelope) {
 }
 function dashboardFactgraphFallbackEnvelope(operation, envelope) {
   // Clean pre-mutation Core refusal for large fact-graph pagination fallback or page drift.
+  const hasDiagnostic = Object.hasOwn(envelope, 'diagnostic');
   return operation === 'dashboard_factgraph'
-    && exactKeys(envelope, ['schemaVersion', 'requestId', 'ok', 'error'])
+    && exactKeys(envelope, hasDiagnostic ? ['schemaVersion', 'requestId', 'ok', 'error', 'diagnostic'] : ['schemaVersion', 'requestId', 'ok', 'error'])
     && exactKeys(envelope.error, ['code', 'message'])
     && (envelope.error.code === 'size_limit' || envelope.error.code === 'fact_page_changed')
+    && (!hasDiagnostic || checkedDiagnostic(envelope.diagnostic, envelope.error.code, operation) !== null)
     && typeof envelope.error.message === 'string' && envelope.error.message.length > 0 && envelope.error.message.length <= 256;
 }
 // Only local admission faults can mint this evidence for the exact call promise.

@@ -307,16 +307,20 @@ export function createProjectCoreAccess(sdk, { projectId, author, createCore, on
   function publish(s) {
     if (s.writing) return s.writing.then(() => s.persisted === s.meta.revision ? undefined : publish(s));
     const revision = s.meta.revision, packet = copyOperation(s.meta.operation, s.meta, 2 * MAX_JSON);
-    const job = Promise.resolve().then(() => onState(packet)).then((receipt) => {
+    let job;
+    job = Promise.resolve().then(() => onState(packet)).then((receipt) => {
       check(receipt !== false && receipt?.ok !== false && !receipt?.error, 'PROJECT_CORE_PERSISTENCE_FAILED'); s.persisted = revision; s.persistenceError = null;
       if (receipt === PROJECT_CORE_STATE_PERSISTED) s.durableRevision = revision;
-    }).catch((cause) => { s.persistenceFailedOnce = true; s.persistenceError = diagnostic(cause, 'PROJECT_CORE_PERSISTENCE_FAILED'); throw fail('PROJECT_CORE_PERSISTENCE_FAILED', cause); });
+    }).catch((cause) => { s.persistenceFailedOnce = true; s.persistenceError = diagnostic(cause, 'PROJECT_CORE_PERSISTENCE_FAILED'); throw fail('PROJECT_CORE_PERSISTENCE_FAILED', cause); })
+      .finally(() => { if (s.writing === job) s.writing = null; });
     s.writing = job;
-    job.finally(() => { if (s.writing === job) s.writing = null; }).catch(() => {});
     return job;
   }
   function track(s, promise) {
-    s.pending.add(promise); promise.finally(() => s.pending.delete(promise)).catch(() => {}); return promise;
+    let tracked;
+    tracked = promise.finally(() => s.pending.delete(tracked));
+    s.pending.add(tracked);
+    return tracked;
   }
   function cancel(s, code) {
     if (!s.cancelled) { s.cancelled = true; s.cancelCode = code; s.controller.abort(); s.halt(); }
@@ -369,7 +373,7 @@ export function createProjectCoreAccess(sdk, { projectId, author, createCore, on
   function late(s) {
     if (!s.cancelled && !disposed && !s.finalizationRequested) return;
     Promise.resolve(s.finishing).catch(() => {}).then(() => {
-      if ((active === s || last === s) && unresolved(s)) return finish(s);
+      if (!s.executing && (active === s || last === s) && unresolved(s)) return finish(s);
     }).catch(() => {});
   }
   async function finish(s) {
@@ -457,9 +461,10 @@ export function createProjectCoreAccess(sdk, { projectId, author, createCore, on
       }
       const recording = publish(s);
       try { await wait(() => recording); } catch (cause) { if (!s.meta.error) { s.meta.error = diagnostic(cause, 'PROJECT_CORE_PERSISTENCE_FAILED'); touch(s); } }
+      if (s.finishing === work) s.finishing = null;
       release(s);
     })();
-    s.finishing = work; work.finally(() => { if (s.finishing === work) s.finishing = null; }).catch(() => {});
+    s.finishing = work;
     return work;
   }
   function reported(s, cause) {

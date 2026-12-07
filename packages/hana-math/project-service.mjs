@@ -1264,7 +1264,7 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
   }
   // A prospective paper start owns its own observation, never an ambient caller or queue pump.
   const paperStartIpcRefusals = new WeakMap(), ipcReadObservers = new WeakMap(), runnerIpcObservers = new WeakMap();
-  const dashboardAdmissions = new WeakSet(), dashboardMemoryAdmissions = new WeakSet(), dashboardViewAdmissions = new WeakMap();
+  const dashboardAdmissions = new WeakSet(), dashboardMemoryAdmissions = new WeakSet(), dashboardViewAdmissions = new WeakMap(), largeFactgraphProjects = new WeakSet();
   function observePaperStart(start, args, ctx) {
     const observed = new WeakMap();
     const pending = start(args, ctx, observed);
@@ -2173,13 +2173,7 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
         || err?.runtime?.coreError?.code === 'fact_page_changed'
         || err?.cause?.coreError?.code === 'fact_page_changed'
         || err?.state?.current?.outcome?.failure?.runtime?.coreError?.code === 'fact_page_changed';
-      let result;
-      try {
-        result = await queueCore(p, operation, terminal ? { ...args, terminal: true } : args, null, false, null, admission);
-      } catch (error) {
-        if (!graph || !isGraphSizeLimit(error)) throw error;
-        // Large fact graph (M-07): stream lightweight index pages within existing 1 MiB Core IPC cap.
-        let assembled = null;
+      async function readFactgraphIndex() {
         for (let attempt = 0; attempt < 2; attempt++) {
           try {
             let offset = 0, asOf, maxDepth = 0, totalNodes = null, lastRevision, subgoalsOverlay = null, subgoalEdgesOverlay = null;
@@ -2208,7 +2202,7 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
               offset = page.next_offset;
             }
             check(nodes.length === totalNodes && nodes.length <= GRAPH_FACT_LIMIT && edges.length <= GRAPH_EDGE_LIMIT, 'PROJECT_DASHBOARD_VIEW_CHANGED');
-            assembled = {
+            return {
               graph: {
                 nodes, edges, max_depth: maxDepth, detailOnDemand: true,
                 ...(subgoalsOverlay ? { subgoals: subgoalsOverlay, subgoal_edges: subgoalEdgesOverlay } : {}),
@@ -2216,13 +2210,25 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
               asOf,
               ...(terminal ? { inventoryRevision: lastRevision } : {}),
             };
-            break;
           } catch (pageErr) {
             if (isPageDrift(pageErr) && attempt === 0) continue;
             throw pageErr;
           }
         }
-        result = assembled;
+        return null;
+      }
+      let result;
+      if (graph && largeFactgraphProjects.has(p)) {
+        result = await readFactgraphIndex();
+      } else {
+        try {
+          result = await queueCore(p, operation, terminal ? { ...args, terminal: true } : args, null, false, null, admission);
+        } catch (error) {
+          if (!graph || !isGraphSizeLimit(error)) throw error;
+          // Large fact graph (M-07): stream lightweight index pages within existing 1 MiB Core IPC cap.
+          largeFactgraphProjects.add(p);
+          result = await readFactgraphIndex();
+        }
       }
       guard();
       const attachWorkers = overview => {
