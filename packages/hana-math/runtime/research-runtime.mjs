@@ -304,12 +304,12 @@ function dashboardBusyEnvelope(envelope) {
     && envelope.error.code === 'busy' && envelope.error.message === 'project is busy';
 }
 function dashboardFactgraphFallbackEnvelope(operation, envelope) {
-  // Clean pre-mutation Core refusal for large fact-graph pagination fallback or page drift.
+  // Clean pre-mutation Core refusal for large fact-graph pagination fallback, page drift, or revoked/missing fact detail.
   const hasDiagnostic = Object.hasOwn(envelope, 'diagnostic');
   return operation === 'dashboard_factgraph'
     && exactKeys(envelope, hasDiagnostic ? ['schemaVersion', 'requestId', 'ok', 'error', 'diagnostic'] : ['schemaVersion', 'requestId', 'ok', 'error'])
     && exactKeys(envelope.error, ['code', 'message'])
-    && (envelope.error.code === 'size_limit' || envelope.error.code === 'fact_page_changed')
+    && (envelope.error.code === 'size_limit' || envelope.error.code === 'fact_page_changed' || envelope.error.code === 'not_found')
     && (!hasDiagnostic || checkedDiagnostic(envelope.diagnostic, envelope.error.code, operation) !== null)
     && typeof envelope.error.message === 'string' && envelope.error.message.length > 0 && envelope.error.message.length <= 256;
 }
@@ -616,8 +616,9 @@ async function bound(promise, ms) {
   try { return await Promise.race([promise, new Promise((_, reject) => { timer = setTimeout(() => reject(fault('CLEANUP_FAILED', 'Cleanup deadline exceeded')), ms); })]); }
   finally { clearTimeout(timer); }
 }
-const managedDashboardFactories = new WeakSet();
+const managedDashboardFactories = new WeakMap();
 export const supportsManagedDashboardReads = createCore => managedDashboardFactories.has(createCore);
+export const resetManagedDashboardSlot = (createCore, projectId) => managedDashboardFactories.get(createCore)?.resetDashboardSlot?.(projectId) ?? false;
 
 // Composition used by the App entry and the isolated end-to-end fixture.
 // The host supplies one dedicated child per App instance. No startup IO.
@@ -630,7 +631,7 @@ export function createAppResearchCore(sdk, { packageRoot = ROOT, timeoutMs, clea
   const ownsNewExchange = supported ? data => !closed && data === dataDir && sdk.dataDir === dataDir : null;
   const createCore = ({ taskId } = {}) => buildResearchRuntime(sdk, { packageRoot, timeoutMs, cleanupTimeoutMs, taskId,
     managedReadOwner: owner }, ownsNewExchange);
-  if (supported) managedDashboardFactories.add(createCore);
+  if (supported) managedDashboardFactories.set(createCore, owner);
   return Object.freeze({ createCore, dispose: () => { closed = true; return owner.dispose(); } });
 }
 export function createResearchRuntime(sdk, options) { return buildResearchRuntime(sdk, options); }

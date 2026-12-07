@@ -272,7 +272,15 @@ export function createManagedReadOwner(sdk) {
     }
     return closing;
   }
-  const owner = Object.freeze({ dispose });
+  function resetDashboardSlot(projectId) {
+    if (closed || typeof projectId !== 'string' || !ID.test(projectId)) return false;
+    const s = dashboardSlots.get(projectId);
+    if (!s || s.phase !== 'fenced' || s.activity) return false;
+    dashboardSlots.delete(projectId);
+    void closeOriginals(s).catch(() => {});
+    return true;
+  }
+  const owner = Object.freeze({ dispose, resetDashboardSlot });
   owners.set(owner, { sdk, prepare: options => prepare(factSlots, options), prepareDashboard: options => prepare(dashboardSlots, options) });
   return owner;
 }

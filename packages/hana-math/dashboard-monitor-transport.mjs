@@ -7,6 +7,17 @@ import { livePaths } from './ui/dashboard/live-protocol.mjs';
 const PREFIX = '/workspace-monitor';
 const GENERATION = 'x-hana-math-monitor-generation';
 const routes = new Map(livePaths.map(path => [dashboardSelection(path), path]));
+const FACT_ID = /^[0-9a-f]{16}$/;
+function selectionPath(selection) {
+  const fixed = routes.get(selection);
+  if (fixed) return fixed;
+  if (selection && typeof selection === 'object' && !Array.isArray(selection)
+    && Reflect.ownKeys(selection).length === 2 && selection.view === 'fact'
+    && typeof selection.factId === 'string' && FACT_ID.test(selection.factId)) {
+    return `/api/fact/${selection.factId}`;
+  }
+  return null;
+}
 const unavailable = Object.freeze({ state: 'unavailable' });
 // Backend identity only; a copied JSON body or an error.code is not a receipt.
 export const workspaceProjectBusy = Object.freeze({ state: 'unavailable', reason: 'project_busy' });
@@ -54,8 +65,8 @@ export function createWorkspaceDashboard({ workspaceMonitor, lookupReader } = {}
     } catch { return clear(unavailable); }
   }
   async function read(selection, generation, guard) {
-    // Only the canonical selection returned by dashboardSelection(path) is accepted.
-    const path = routes.get(selection);
+    // Accept canonical livePaths selections or a validated immutable fact lookup.
+    const path = selectionPath(selection);
     if (!path) return unavailable;
     const current = observe(guard), selected = scope;
     if (!selected || generation !== current.generation) return unavailable;

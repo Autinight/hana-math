@@ -573,12 +573,14 @@ function showFact(binding, id) {
   if (!load) { renderFactDetail(binding, f, { error: true }); return; }
   renderFactDetail(binding, f, { loading: true });
   Promise.resolve(load(id)).then(detail => {
-    if (current !== binding || binding.facts?.get(id) !== f) return;
-    const merged = { ...f, ...detail, depth: f.depth, detailLoaded: true };
+    if (current !== binding) return;
+    const latest = binding.facts?.get(id);
+    if (!latest) return;
+    const merged = { ...latest, ...detail, depth: latest.depth, detailLoaded: true };
     binding.facts.set(id, merged);
     if (binding.selectedFact === id) renderFactDetail(binding, merged);
   }, () => {
-    if (current === binding && binding.selectedFact === id) renderFactDetail(binding, f, { error: true });
+    if (current === binding && binding.selectedFact === id) renderFactDetail(binding, binding.facts?.get(id) || f, { error: true });
   });
 }
 

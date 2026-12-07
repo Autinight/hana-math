@@ -263,20 +263,47 @@ export function createWorkspaceMonitor(transport, { clear, render, status, graph
   sync();
 
   async function readFact(factId) {
-    const l = life, activeScope = scope;
+    const l = life;
+    let activeScope = scope;
     if (!l || !activeScope || !readable(activeScope) || typeof factId !== 'string' || !/^[0-9a-f]{16}$/.test(factId)) throw refusal();
-    const abort = new AbortController();
-    const control = { again: false, busy: false, stage: 'business', first: null,
-      note() {}, fail() { return refusal(); } };
-    const detail = await packet(l, abort.signal, control, `/api/fact/${factId}`, value => {
+    const validateFact = value => {
       if (!object(value) || value.id !== factId || typeof value.statement !== 'string'
         || typeof value.proof !== 'string' || !Array.isArray(value.predecessors)) throw refusal();
       return value;
-    }, activeScope.generation);
-    control.stage = 'verify';
-    const latest = await packet(l, abort.signal, control, '/current', discovery);
-    if (!alive(l) || !same(activeScope, latest) || !same(scope, activeScope)) throw refusal();
-    return detail;
+    };
+    const abort = new AbortController();
+    let refreshedGeneration = false;
+    for (let attempt = 0; attempt < 3; attempt++) {
+      const control = { again: false, busy: false, forbidden: false, stage: 'business', first: null,
+        note() {}, fail(reason, code) { this.code = code; return refusal(); } };
+      try {
+        const detail = await packet(l, abort.signal, control, `/api/fact/${factId}`, validateFact, activeScope.generation);
+        if (!alive(l) || !same(scope, activeScope)) throw refusal();
+        return detail;
+      } catch (error) {
+        if (!alive(l) || control.forbidden) throw error;
+        if (control.busy && attempt < 2) {
+          await new Promise(resolve => setTimer(resolve, 600 * (attempt + 1)));
+          if (!alive(l)) throw refusal();
+          activeScope = scope;
+          if (!activeScope || !readable(activeScope)) throw refusal();
+          continue;
+        }
+        if (control.code === 409 && !refreshedGeneration) {
+          refreshedGeneration = true;
+          const discoverControl = { again: false, busy: false, forbidden: false, stage: 'discovery', first: null, note() {}, fail() { return refusal(); } };
+          const latest = await packet(l, abort.signal, discoverControl, '/current', discovery);
+          if (!alive(l) || !readable(latest)) throw refusal();
+          if (!same(activeScope, latest)) {
+            scope = latest;
+            activeScope = latest;
+            continue;
+          }
+        }
+        throw error;
+      }
+    }
+    throw refusal();
   }
 
   return Object.freeze({ readFact, select(next, nextChannel) {

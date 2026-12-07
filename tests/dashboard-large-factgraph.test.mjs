@@ -245,3 +245,89 @@ test('M-07 collectProjectGraph supports 3157 facts and 8616 edges within updated
   assert.equal(snapshot.facts.length, 3157);
   assert.equal(snapshot.facts.reduce((sum, f) => sum + f.predecessors.length, 0), 8616);
 });
+
+test('workspace dashboard transport, saved and archived snapshot paths all serve /api/fact/:factId and retry busy/generation conflicts', async () => {
+  const [{ createWorkspaceDashboard, workspaceProjectBusy }, { withPublishedWorkspaceDashboard }] = await Promise.all([
+    import('../packages/hana-math/dashboard-monitor-transport.mjs'),
+    import('../packages/hana-math/workspace-snapshot-publication.mjs'),
+  ]);
+  const fid = '0123456789abcdef';
+  const factPayload = { id: fid, author: 'worker-4', problem_id: 'project-m07', statement: 'Full S', proof: 'Full Proof', intuition: 'I', predecessors: [], depth: 2 };
+  const ticket = Object.freeze({ status: 'selected', selection: 'sel-1', generation: 'g1' });
+  const grant = {
+    projectId: 'project-m07',
+    read: async (selection) => {
+      if (selection.view === 'fact' && selection.factId === fid) return factPayload;
+      return { channel_counts: {}, facts_by_author: {}, verdicts: {} };
+    },
+  };
+  const live = createWorkspaceDashboard({
+    workspaceMonitor: {
+      current: () => ticket,
+      read: () => ({ status: 'ok', lifecycle: 'active', projectId: 'project-m07' }),
+    },
+    lookupReader: () => grant,
+  });
+  const cur = live.current(() => true);
+  assert.equal(cur.state, 'active');
+  const activeFact = await live.read(Object.freeze({ view: 'fact', factId: fid }), cur.generation, () => true);
+  assert.deepEqual(activeFact, factPayload);
+  assert.deepEqual(await live.read(Object.freeze({ view: 'fact', factId: 'not-hex' }), cur.generation, () => true), { state: 'unavailable' });
+
+  // Saved state serves /api/fact/:factId
+  const savedReader = Object.freeze({
+    projectId: 'project-m07', asOf: Date.now(),
+    authorize: async () => {},
+    read: async (sel) => sel.view === 'fact' && sel.factId === fid ? factPayload : { channel_counts: {}, facts_by_author: {}, verdicts: {} },
+  });
+  const savedDashboard = withPublishedWorkspaceDashboard({
+    live: { current: () => ({ state: 'idle' }), read: async () => ({ state: 'unavailable' }) },
+    archive: { latest: () => null, barrier: () => null, read: () => null },
+    allowed: () => true,
+    authorize: async () => {},
+    epoch: () => 1,
+    getSaved: () => savedReader,
+  });
+  const savedCur = await savedDashboard.current(() => true);
+  assert.equal(savedCur.state, 'saved');
+  assert.deepEqual(await savedDashboard.read(Object.freeze({ view: 'fact', factId: fid }), savedCur.generation, () => true), factPayload);
+
+  // Archived snapshot state serves /api/fact/:factId via readFact hook
+  const archivedTicket = Object.freeze({ projectId: 'project-m07', endedAt: Date.now() - 1000, scopeSeal: 's' });
+  const archivedDashboard = withPublishedWorkspaceDashboard({
+    live: { current: () => ({ state: 'idle' }), read: async () => ({ state: 'unavailable' }) },
+    archive: { latest: () => archivedTicket, barrier: () => ({ state: 'published', endedAt: archivedTicket.endedAt }), read: () => ({ channel_counts: {}, facts_by_author: {}, verdicts: {} }) },
+    allowed: () => true,
+    authorize: async () => {},
+    epoch: () => 1,
+    readFact: async (projectId, sel) => projectId === 'project-m07' && sel.factId === fid ? factPayload : workspaceProjectBusy,
+  });
+  const archCur = await archivedDashboard.current(() => true);
+  assert.equal(archCur.state, 'snapshot');
+  assert.deepEqual(await archivedDashboard.read(Object.freeze({ view: 'fact', factId: fid }), archCur.generation, () => true), factPayload);
+
+  // Monitor readFact retries transient project_busy and generation rotation cleanly
+  let currentGen = 'gen-1', factCalls = 0;
+  const listeners = new Map();
+  const stub = { hidden: false, addEventListener: (k, fn) => listeners.set(k, fn), removeEventListener() {} };
+  const monitor = createWorkspaceMonitor({
+    ready: async () => {},
+    fetch: async (url, init) => {
+      if (url === '/workspace-monitor/current') return Response.json({ state: 'active', projectId: 'project-m07', generation: currentGen });
+      if (url === '/workspace-monitor/api/overview') return Response.json({ channel_counts: {}, facts_by_author: {}, verdicts: {} });
+      if (url === `/workspace-monitor/api/fact/${fid}`) {
+        factCalls += 1;
+        if (factCalls === 1) return Response.json({ state: 'unavailable', reason: 'project_busy' }, { status: 409 });
+        if (factCalls === 2) { currentGen = 'gen-2'; return Response.json({ state: 'unavailable' }, { status: 409 }); }
+        assert.equal(init.headers['x-hana-math-monitor-generation'], 'gen-2');
+        return Response.json(factPayload);
+      }
+      return new Response(null, { status: 404 });
+    },
+  }, { clear() {}, render() {}, status() {}, graphValidated() {} }, { visibility: stub, lifecycle: stub, interval: 60000, setTimer: (fn, ms) => setTimeout(fn, ms > 5000 ? ms : 5), clearTimer: clearTimeout });
+  await new Promise(r => setImmediate(r));
+  const recovered = await monitor.readFact(fid);
+  assert.equal(recovered.proof, 'Full Proof');
+  assert.equal(factCalls, 3);
+  monitor.dispose();
+});

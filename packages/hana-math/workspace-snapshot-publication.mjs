@@ -55,9 +55,14 @@ export function createSnapshotPublisher({archive, capture, delay = ms => new Pro
     drain:()=>Promise.allSettled([...jobs.values()].map(entry=>entry.job)), close(){closed=true;}});
 }
 
+const FACT_ID = /^[0-9a-f]{16}$/;
+const isFactSelection = selection => !!selection && typeof selection === 'object' && !Array.isArray(selection)
+  && Reflect.ownKeys(selection).length === 2 && selection.view === 'fact'
+  && typeof selection.factId === 'string' && FACT_ID.test(selection.factId);
+
 // A published artifact is never handed to Core. A fixed follow may instead
 // use its own read-only reader, with separate lifecycle and owner evidence.
-export function withPublishedWorkspaceDashboard({live,archive,allowed,authorize,epoch,liveOwnerCheck,getSaved,getHistoricalSaved,getHistoricalPublication}) {
+export function withPublishedWorkspaceDashboard({live,archive,allowed,authorize,epoch,liveOwnerCheck,getSaved,getHistoricalSaved,getHistoricalPublication,readFact}) {
   let issued;
   function selectPublication(ticket,guard,choice) {
     const stamp=epoch(); requireTrue(allowed(ticket)); requireTrue(guard());
@@ -139,13 +144,18 @@ export function withPublishedWorkspaceDashboard({live,archive,allowed,authorize,
       }
       const check=()=>{ requireTrue(select(guard) === cur && issued === bound); return true; };
       if (bound.saved) {
-        // Fixed vocabulary only, separate from the verified terminal archive.
-        requireTrue(livePaths.some(path=>dashboardSelection(path) === selection));
+        // Fixed vocabulary or validated immutable fact lookup, separate from the verified terminal archive.
+        requireTrue(livePaths.some(path=>dashboardSelection(path) === selection) || isFactSelection(selection));
         await bound.saved.authorize(check); check();
         try { const value=await bound.saved.read(selection,check,bound.saved.asOf); check(); return value; }
         catch (error) { check(); return error === workspaceProjectBusy ? workspaceProjectBusy : unavailable; }
       }
       await authorize(bound.ticket,check); check();
+      if (isFactSelection(selection)) {
+        requireTrue(typeof readFact === 'function');
+        try { const value = await readFact(bound.ticket.projectId, selection, check); check(); return value; }
+        catch (error) { check(); return error === workspaceProjectBusy ? workspaceProjectBusy : unavailable; }
+      }
       const value=archive.read(bound.ticket,selection); check(); return value;
     } catch { return unavailable; }
   }

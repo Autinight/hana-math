@@ -17,7 +17,7 @@ import { NATIVE_LITERATURE_GUIDANCE } from './native-literature.mjs';
 import { nativeExplorationGuidance } from './native-exploration.mjs';
 import { verificationReadBudget } from './verification-read-audit.mjs';
 import { factPageOptions, validateFactPage, FACT_PAGE_GUIDANCE, isCanonicalFact } from './fact-page.mjs';
-import { readManagedIpcUsage, runtimeFailureInfo, runtimeRejectionInfo, supportsManagedDashboardReads, validProjectDashboardMemorySelection } from './runtime/research-runtime.mjs';
+import { readManagedIpcUsage, resetManagedDashboardSlot, runtimeFailureInfo, runtimeRejectionInfo, supportsManagedDashboardReads, validProjectDashboardMemorySelection } from './runtime/research-runtime.mjs';
 import { PROJECT_FACT_DIGEST_BATCH, projectFactDigestBatchArguments, isProjectFactDigestBatchArguments } from './runtime/research-runtime.mjs';
 import { DEFAULT_LANGUAGE, LANGUAGE } from './human-summary.mjs';
 import { createProjectReportService } from './project-report-service.mjs';
@@ -2836,6 +2836,9 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
       if (savedFollowChoice?.project === p) { savedFollowChoice = null; savedFollowReader = null; }
       workspaceDashboardGrants.delete(p); return; // Pending/revoked: retire before any regrant.
     }
+    // Explicit creator follow heals any previously fenced dashboard read slot by
+    // closing its old handles and allowing the next read to allocate a fresh slot.
+    resetManagedDashboardSlot(createCore, p.meta.projectId);
     // Nominate the exact consent even if the worker is still stopping. Do not
     // capture a reading basis or infer quiescence from the follow receipt.
     const stamp = getFollowStamp(p);
@@ -3092,7 +3095,7 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
     check(originalDashboardRecoveryMain(p) === original && isDeepStrictEqual(fence, { projectId, taskId, sessionId: original.sessionId }),
       'PROJECT_DASHBOARD_FOLLOW_UNAVAILABLE');
   }
-  const OWNER_VERIFY_TTL_MS = 5000;
+  const OWNER_VERIFY_TTL_MS = 30000;
   async function verifyPublicationOwner(p, guard, { allowCache = false } = {}) {
     guard();
     const { creator, main, taskId } = p.meta;
@@ -3147,6 +3150,12 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
   savedFollowChoice = restoreSavedFollowChoice(); // No live grant or Core read on restore.
   const publishedDashboard=withPublishedWorkspaceDashboard({live:liveDashboard,archive,allowed:publishedAllowed,authorize:authorizePublished,epoch:()=>monitorActivation,
     getSaved, getHistoricalSaved, getHistoricalPublication,
+    readFact(projectId, selection, guard) {
+      const p = projects.get(projectId);
+      if (!p || !dashboardFollowPermits(p)) throw failure('PROJECT_DASHBOARD_VIEW_DENIED');
+      const stamp = getFollowState(p) === 'enabled' ? getFollowStamp(p) : null;
+      return makeDashboardViewReader(p, 'active', undefined, stamp)(selection, guard);
+    },
     liveOwnerCheck(cur) {
       if (cur?.state !== 'active' && cur?.state !== 'snapshot') return null;
       const p = projects.get(cur.projectId), record = workspaceDashboardGrants.get(p);
