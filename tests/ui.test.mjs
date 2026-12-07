@@ -206,7 +206,7 @@ test('editor paths, allowlisted save payload, dirty checks and model options com
   draft.name = '修改名字';
   assert.equal(isDirty(draft, snapshot), true);
   draft.avatarDataUrl = 'data:image/png;base64,eA=='; draft.credentials = 'NOT_A_REAL_SECRET';
-  assert.deepEqual(Object.keys(savePayload(draft, snapshot)).sort(), ['revision', 'name', 'latinName', 'model', 'identity', 'agentsMd', 'avatarDataUrl'].sort());
+  assert.deepEqual(Object.keys(savePayload(draft, snapshot)).sort(), ['revision', 'name', 'latinName', 'model', 'thinkingLevel', 'identity', 'agentsMd', 'avatarDataUrl'].sort());
   assert.equal(savePayload(draft, snapshot).revision, 'r1');
   assert.equal(snapshot.name, 'main');
   const groups = modelOptions(snapshot.models);
@@ -335,7 +335,7 @@ test('failed save preserves all text/model drafts; unsaved close uses inline dec
   assert.match(f.root.querySelector('.editor-message').textContent, /写入失败/);
   assert.equal(f.control('SaveButton').props.disabled, false);
   const post = f.calls.find(({ init }) => init.method === 'POST');
-  assert.deepEqual(JSON.parse(post.init.body), { revision: 'r1', name: '草稿名字', latinName: 'Draft', identity: '草稿简介', agentsMd: '草稿职责', model: { provider: 'deepseek', id: 'model-b' } });
+  assert.deepEqual(JSON.parse(post.init.body), { revision: 'r1', name: '草稿名字', latinName: 'Draft', identity: '草稿简介', agentsMd: '草稿职责', model: { provider: 'deepseek', id: 'model-b' }, thinkingLevel: null });
   const close = f.control('Button', '关闭'); close.node.focus();
   const tab = f.document.dispatch('keydown', { key: 'Tab' }); assert.equal(tab.defaultPrevented, true); assert.notEqual(f.document.activeElement, close.node);
   f.document.dispatch('keydown', { key: 'Escape' }); await turn();
@@ -537,4 +537,49 @@ test('destroy aborts pending reads and detached callbacks cannot save', async ()
   const live = await setup(() => response({ ok: true, editor: editor() }));
   edit(live); await turn(); change(live, '名字', '草稿'); const staleSave = live.control('SaveButton').props.onClick;
   live.view.destroy(); staleSave(); await turn(); assert.equal(live.calls.filter(({ init }) => init.method === 'POST').length, 0);
+});
+
+test('thinkingLevel picker selects, resets on incompatible model switch, saves, and closes on Escape', async () => {
+  const snapshot = {
+    ...editor(),
+    thinkingLevel: null,
+    models: [
+      { provider: 'openai-codex', id: 'model-a', name: 'GPT-6.1 Sol', thinkingLevels: ['low', 'medium', 'high', 'xhigh'] },
+      { provider: 'deepseek', id: 'model-b', name: 'DeepSeek Flash', thinkingLevels: ['low', 'medium'] },
+    ],
+  };
+  const f = await setup((path, init) => init.method === 'GET'
+    ? response({ ok: true, editor: snapshot })
+    : response({ ok: true, editor: { ...snapshot, ...JSON.parse(init.body), revision: 'r2' } }));
+  edit(f); await turn();
+  const thinkingTrigger = f.root.querySelector('.thinking-picker-trigger');
+  assert.match(thinkingTrigger.textContent, /跟随模型默认/);
+  thinkingTrigger.click();
+  const thinkingMenu = f.root.querySelector('.thinking-picker-menu');
+  assert.equal(thinkingMenu.hidden, false);
+  const esc = f.document.dispatch('keydown', { key: 'Escape' });
+  assert.equal(esc.defaultPrevented, true);
+  assert.equal(thinkingMenu.hidden, true);
+  assert.equal(f.document.activeElement, thinkingTrigger);
+  assert.ok(f.root.querySelector('dialog'), 'Escape while thinking menu is open keeps dialog open');
+
+  thinkingTrigger.click();
+  const xhighOption = thinkingMenu.querySelectorAll('.thinking-picker-option').find((opt) => opt.getAttribute('data-value') === 'xhigh');
+  assert.ok(xhighOption);
+  xhighOption.click();
+  assert.match(thinkingTrigger.textContent, /极高/);
+  assert.equal(f.control('SaveButton').props.disabled, false);
+
+  // Switching to a model that does not support xhigh resets thinkingLevel to null (跟随模型默认)
+  selectModel(f, 'deepseek', 'model-b');
+  assert.match(thinkingTrigger.textContent, /跟随模型默认/);
+
+  // Pick medium and save
+  thinkingTrigger.click();
+  thinkingMenu.querySelectorAll('.thinking-picker-option').find((opt) => opt.getAttribute('data-value') === 'medium').click();
+  f.control('SaveButton').props.onClick(); await turn();
+  const post = f.calls.find(({ init }) => init.method === 'POST');
+  assert.equal(JSON.parse(post.init.body).thinkingLevel, 'medium');
+  assert.match(thinkingTrigger.textContent, /中/);
+  f.view.destroy();
 });

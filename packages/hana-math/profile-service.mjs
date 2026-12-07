@@ -9,7 +9,8 @@ const ROLE_STATUS_APP_TOOLS = new Set([...['main', 'worker', 'verifier'].flatMap
 const APP_ID = 'hana-math';
 const TEXT_LIMIT = 128 * 1024;
 const AVATAR_LIMIT = 512 * 1024;
-const FIELDS = ['name', 'latinName', 'model', 'identity', 'agentsMd'];
+const FIELDS = ['name', 'latinName', 'model', 'thinkingLevel', 'identity', 'agentsMd'];
+const STANDARD_THINKING_LEVELS = Object.freeze(['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max']);
 const FILES = { identity: 'identity.md', agentsMd: 'AGENTS.md' };
 const equal = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 const record = (value) => value !== null && typeof value === 'object' && !Array.isArray(value);
@@ -62,6 +63,25 @@ function modelRef(value) {
   return record(value) && typeof value.provider === 'string' && value.provider && typeof value.id === 'string' && value.id
     ? { provider: value.provider, id: value.id } : null;
 }
+function validThinkingLevel(value) {
+  if (typeof value !== 'string') return null;
+  const trimmed = value.trim();
+  if (!trimmed || trimmed.length > 128 || /[\x00-\x1f\x7f]/.test(trimmed) || trimmed === 'auto') return null;
+  return trimmed;
+}
+function modelThinkingLevels(row) {
+  const levels = [];
+  const seen = new Set();
+  for (const key of ['thinkingLevels', 'customThinkingLevels']) {
+    const list = row?.[key];
+    if (!Array.isArray(list)) continue;
+    for (const item of list) {
+      const level = validThinkingLevel(item);
+      if (level && !seen.has(level)) { seen.add(level); levels.push(level); }
+    }
+  }
+  return levels;
+}
 function versionOf(value) {
   if (!record(value) || !Object.keys(value).length) return null;
   const result = {};
@@ -100,8 +120,16 @@ function validateInput(input) {
   if (Array.from(latinName).length > 32 || (latinName && (!/^[\p{Script=Latin}0-9 ._'’()-]+$/u.test(latinName) || !/\p{Script=Latin}/u.test(latinName)))) fail('INVALID_INPUT', '英文名称须为最多 32 个拉丁字母、数字、空格或常用标点。', 400);
   for (const field of ['identity', 'agentsMd']) if (typeof input[field] !== 'string' || Buffer.byteLength(input[field], 'utf8') > TEXT_LIMIT) fail('INVALID_INPUT', '每个人格字段须为不超过 128 KiB 的文本。', 400);
   if (input.model !== null && (!record(input.model) || Object.keys(input.model).some((key) => !['provider', 'id'].includes(key)) || !modelRef(input.model))) fail('INVALID_MODEL', '模型须为目录中的 provider/id。', 400);
+  let thinkingLevel;
+  if (Object.hasOwn(input, 'thinkingLevel')) {
+    if (input.thinkingLevel === null || input.thinkingLevel === '') thinkingLevel = null;
+    else {
+      thinkingLevel = validThinkingLevel(input.thinkingLevel);
+      if (!thinkingLevel) fail('INVALID_THINKING_LEVEL', '思考强度无效。', 400);
+    }
+  }
   if (Object.hasOwn(input, 'avatarDataUrl')) validateAvatar(input.avatarDataUrl);
-  return { ...input, name: input.name.trim(), latinName, model: modelRef(input.model) };
+  return { ...input, name: input.name.trim(), latinName, model: modelRef(input.model), thinkingLevel };
 }
 
 export function createProfileService(sdk, { now = Date.now, maxRevisions = 128, ttl = 20 * 60 * 1000 } = {}) {
@@ -263,7 +291,7 @@ export function createProfileService(sdk, { now = Date.now, maxRevisions = 128, 
   async function template(id) {
     const { role } = checked(await sdk.roles.get({ roleId: id }));
     if (role?.appId !== APP_ID || role.roleId !== id || typeof role.agent?.name !== 'string' || typeof role.prompts?.identity !== 'string' || typeof role.prompts?.agents !== 'string') throw new Error('Invalid role template');
-    return { name: role.agent.name, latinName: '', model: null, identity: decodeText(role.prompts.identity), agentsMd: decodeText(role.prompts.agents) };
+    return { name: role.agent.name, latinName: '', model: null, thinkingLevel: null, identity: decodeText(role.prompts.identity), agentsMd: decodeText(role.prompts.agents) };
   }
   async function persona(agentId, field) {
     const ref = { kind: 'agent', name: agentId, path: FILES[field] };
@@ -285,6 +313,7 @@ export function createProfileService(sdk, { now = Date.now, maxRevisions = 128, 
     return {
       agentId: agent.id, name: typeof config.agent?.name === 'string' ? config.agent.name : agent.name,
       latinName: typeof config.agent?.latinName === 'string' ? config.agent.latinName : '', model: modelRef(config.models?.chat),
+      thinkingLevel: validThinkingLevel(config.models?.chat_thinking_level),
       identity: docs.identity.text, agentsMd: docs.agentsMd.text, docs,
     };
   }
@@ -302,7 +331,10 @@ export function createProfileService(sdk, { now = Date.now, maxRevisions = 128, 
       const binding = await resolveRole(id); state = binding.state;
       data = binding.agent ? await agentSnapshot(kind, id, binding.agent) : { ...await template(id), agentId: null, docs: {} };
     }
-    const models = rows(await sdk.models.listAvailable(), 'models').filter((model) => modelRef(model)).map((model) => ({ ...modelRef(model), name: typeof model.name === 'string' ? model.name : model.id }));
+    const models = rows(await sdk.models.listAvailable(), 'models').filter((model) => modelRef(model)).map((model) => {
+      const thinkingLevels = modelThinkingLevels(model);
+      return { ...modelRef(model), name: typeof model.name === 'string' ? model.name : model.id, ...(thinkingLevels.length ? { thinkingLevels } : {}) };
+    });
     const image = await avatar(kind, id);
     return { kind, id, ...data, ...image, models, isPreset: data.agentId === null, instanceState: state };
   }
@@ -403,18 +435,29 @@ export function createProfileService(sdk, { now = Date.now, maxRevisions = 128, 
         const entry = revisions.get(input.revision);
         if (!entry || entry.expires <= now() || entry.key !== key) conflict();
         const base = entry.data;
-        const fields = FIELDS.filter((field) => !equal(input[field], base[field]));
-        const imageChanged = Object.hasOwn(input, 'avatarDataUrl') && input.avatarDataUrl !== base.avatarUrl;
+        const nextInput = { ...input, thinkingLevel: input.thinkingLevel === undefined ? base.thinkingLevel : input.thinkingLevel };
+        function checkThinkingSupport(models, model, level) {
+          if (level === null) return;
+          const matched = models.find((row) => equal(modelRef(row), model));
+          if (matched?.thinkingLevels?.length) {
+            if (!matched.thinkingLevels.includes(level)) fail('INVALID_THINKING_LEVEL', '所选思考强度不被当前模型支持。', 400);
+          } else if (!STANDARD_THINKING_LEVELS.includes(level)) {
+            fail('INVALID_THINKING_LEVEL', '所选思考强度无效。', 400);
+          }
+        }
+        const fields = FIELDS.filter((field) => !equal(nextInput[field], base[field]));
+        const imageChanged = Object.hasOwn(nextInput, 'avatarDataUrl') && nextInput.avatarDataUrl !== base.avatarUrl;
         let latest = await snapshot(kind, id);
         preflight(base, latest, base.agentId === null ? FIELDS : fields, imageChanged);
-        if (fields.includes('model') && input.model !== null && !latest.models.some((model) => equal(modelRef(model), input.model))) fail('INVALID_MODEL', '所选模型不在当前 Hana 可用目录中。', 400);
+        if (fields.includes('model') && nextInput.model !== null && !latest.models.some((model) => equal(modelRef(model), nextInput.model))) fail('INVALID_MODEL', '所选模型不在当前 Hana 可用目录中。', 400);
+        if (fields.includes('thinkingLevel') || fields.includes('model')) checkThinkingSupport(latest.models, nextInput.model, nextInput.thinkingLevel);
         if (kind === 'role' && (latest.agentId === null || latest.instanceState === 'recovered')) {
-          const agent = await ensureInstance(id, applied, input.model, { explicitSave: true });
+          const agent = await ensureInstance(id, applied, nextInput.model, { explicitSave: true });
           latest = { ...latest, ...await agentSnapshot(kind, id, agent), instanceState: 'active' };
         }
         // New role instances must persist the selected model explicitly, even if the host
         // supplied the same value while creating the instance.
-        const dirty = (base.agentId === null ? FIELDS : fields).filter((field) => !equal(input[field], latest[field]));
+        const dirty = (base.agentId === null ? FIELDS : fields).filter((field) => !equal(nextInput[field], latest[field]));
         if (kind === 'role' && base.agentId === null && !dirty.includes('model')) dirty.push('model');
         for (const field of dirty) {
           if (FILES[field]) checkPersonaWrite(latest.docs[field]);
@@ -424,25 +467,30 @@ export function createProfileService(sdk, { now = Date.now, maxRevisions = 128, 
         if (dirty.includes('name')) {
           const current = await snapshot(kind, id);
           if (current.agentId !== latest.agentId || current.name !== latest.name) conflict();
-          await mutate(applied, async () => checked(await sdk.agents.update({ ...agentInput, name: input.name })), async () => {
+          await mutate(applied, async () => checked(await sdk.agents.update({ ...agentInput, name: nextInput.name })), async () => {
             const { config } = checked(await sdk.agents.config(agentInput));
-            return config?.agent?.name === input.name ? ['name'] : [];
+            return config?.agent?.name === nextInput.name ? ['name'] : [];
           });
           applied.push('name');
         }
-        const configFields = dirty.filter((field) => ['latinName', 'model'].includes(field));
+        const configFields = dirty.filter((field) => ['latinName', 'model', 'thinkingLevel'].includes(field));
         if (configFields.length) {
           const current = await snapshot(kind, id);
           if (current.agentId !== latest.agentId || configFields.some((field) => !equal(current[field], latest[field]))) conflict();
-          if (configFields.includes('model') && input.model !== null && !current.models.some((model) => equal(modelRef(model), input.model))) fail('INVALID_MODEL', '所选模型已不在 Hana 可用目录中。', 400);
+          if (configFields.includes('model') && nextInput.model !== null && !current.models.some((model) => equal(modelRef(model), nextInput.model))) fail('INVALID_MODEL', '所选模型已不在 Hana 可用目录中。', 400);
+          if (configFields.includes('model') || configFields.includes('thinkingLevel')) checkThinkingSupport(current.models, nextInput.model, nextInput.thinkingLevel);
           const partial = {};
-          if (configFields.includes('latinName')) partial.agent = { latinName: input.latinName || null, latinNameSource: input.latinName ? 'user' : null };
+          if (configFields.includes('latinName')) partial.agent = { latinName: nextInput.latinName || null, latinNameSource: nextInput.latinName ? 'user' : null };
           // Host saveConfig/deepMerge removes keys on null (bundle ZMe / Wo).
-          if (configFields.includes('model')) partial.models = { chat: input.model };
+          if (configFields.includes('model') || configFields.includes('thinkingLevel')) {
+            partial.models = {};
+            if (configFields.includes('model')) partial.models.chat = nextInput.model;
+            if (configFields.includes('thinkingLevel')) partial.models.chat_thinking_level = nextInput.thinkingLevel;
+          }
           await mutate(applied, async () => checked(await sdk.agents.updateConfig({ ...agentInput, partial })), async () => {
             const { config } = checked(await sdk.agents.config(agentInput));
-            const values = { latinName: config?.agent?.latinName || '', model: modelRef(config?.models?.chat) };
-            return configFields.filter((field) => equal(values[field], input[field]));
+            const values = { latinName: config?.agent?.latinName || '', model: modelRef(config?.models?.chat), thinkingLevel: validThinkingLevel(config?.models?.chat_thinking_level) };
+            return configFields.filter((field) => equal(values[field], nextInput[field]));
           });
           applied.push(...configFields);
         }
@@ -456,13 +504,13 @@ export function createProfileService(sdk, { now = Date.now, maxRevisions = 128, 
           // nearest absence/content check plus write/readback, not an atomic CAS.
           const result = await mutate(applied, async () => {
             const written = doc.exists
-              ? await sdk.resources.writeExpectedVersion(ref, input[field], doc.version)
-              : await sdk.resources.write(ref, input[field]);
+              ? await sdk.resources.writeExpectedVersion(ref, nextInput[field], doc.version)
+              : await sdk.resources.write(ref, nextInput[field]);
             if (written?.conflict) return written;
             return checked(written);
           }, async () => {
             const observed = await persona(latest.agentId, field);
-            return observed.exists && observed.source === 'agent' && observed.text === input[field] ? [field] : [];
+            return observed.exists && observed.source === 'agent' && observed.text === nextInput[field] ? [field] : [];
           });
           if (result?.conflict) conflict();
           applied.push(field);
@@ -471,12 +519,12 @@ export function createProfileService(sdk, { now = Date.now, maxRevisions = 128, 
         if (imageChanged) {
           const current = await avatar(kind, id);
           if (!equal(current, { avatarUrl: latest.avatarUrl, avatarSource: latest.avatarSource })) conflict();
-          await mutate(applied, () => sdk.storage.global.set(avatarKey(kind, id), input.avatarDataUrl),
-            async () => (await avatar(kind, id)).avatarUrl === input.avatarDataUrl ? ['avatar'] : []);
+          await mutate(applied, () => sdk.storage.global.set(avatarKey(kind, id), nextInput.avatarDataUrl),
+            async () => (await avatar(kind, id)).avatarUrl === nextInput.avatarDataUrl ? ['avatar'] : []);
           applied.push('avatar');
         }
         const saved = await snapshot(kind, id);
-        if (dirty.some((field) => !equal(saved[field], input[field])) || (imageChanged && saved.avatarUrl !== input.avatarDataUrl)) fail('SAVE_NOT_CONFIRMED', '宿主保存后的值与草稿不一致，请重新读取。', 502);
+        if (dirty.some((field) => !equal(saved[field], nextInput[field])) || (imageChanged && saved.avatarUrl !== nextInput.avatarDataUrl)) fail('SAVE_NOT_CONFIRMED', '宿主保存后的值与草稿不一致，请重新读取。', 502);
         revisions.delete(input.revision);
         return issue(saved);
       } catch (error) {

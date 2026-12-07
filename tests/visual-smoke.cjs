@@ -266,12 +266,12 @@ async function run() {
       viewport: { width: innerWidth, height: innerHeight },
       dialog: { width: rect.width, height: rect.height, backdrop: getComputedStyle(dialog, '::backdrop').backgroundColor },
       areas: getComputedStyle(upper).gridTemplateAreas,
-      fields: ['.editor-left', '.field-name', '.model-field', '.field-latinName'].map((selector) => getComputedStyle(document.querySelector(selector)).gridArea),
+      fields: ['.editor-left', '.field-name', '.model-field', '.field-latinName', '.thinking-field'].map((selector) => getComputedStyle(document.querySelector(selector)).gridArea),
       save: { position: getComputedStyle(document.querySelector('.save-row')).position, top: save.getBoundingClientRect().top, bottom: save.getBoundingClientRect().bottom, visible: getComputedStyle(save).visibility !== 'hidden' },
     };
   });
-  check('editor keeps clear horizontal margins, near-full-height Code layout, and reference grid', initialEditorLayout.dialog.width <= initialEditorLayout.viewport.width * 0.85 && initialEditorLayout.dialog.height <= initialEditorLayout.viewport.height * 0.97 && initialEditorLayout.dialog.height >= initialEditorLayout.viewport.height * 0.9 && initialEditorLayout.dialog.backdrop === 'rgba(0, 0, 0, 0)' && initialEditorLayout.fields.join(',') === 'avatar,name,model,latin', initialEditorLayout);
-  check('save stays visible in the editor scroll area before scrolling long persona text', initialEditorLayout.save.position === 'sticky' && initialEditorLayout.save.visible && initialEditorLayout.save.top >= 0 && initialEditorLayout.save.bottom <= initialEditorLayout.viewport.height, initialEditorLayout.save);
+  check('editor keeps clear horizontal margins, near-full-height Code layout, and reference grid', initialEditorLayout.dialog.width <= initialEditorLayout.viewport.width * 0.85 && initialEditorLayout.dialog.height <= initialEditorLayout.viewport.height * 0.97 && initialEditorLayout.dialog.height >= initialEditorLayout.viewport.height * 0.9 && initialEditorLayout.dialog.backdrop === 'rgba(0, 0, 0, 0)' && initialEditorLayout.fields.join(',') === 'avatar,name,model,latin,thinking', initialEditorLayout);
+  check('save stays visible in the editor footer before scrolling long persona text', initialEditorLayout.save.visible && initialEditorLayout.save.top >= 0 && initialEditorLayout.save.bottom <= initialEditorLayout.viewport.height, initialEditorLayout.save);
   await screenshot('editor');
   const longAgents = '# 人格定义\n\n- 先确定本轮目标、假设、范围和交付标准。\n- 将问题拆成可验证的子目标，并说明每个子目标之间的依赖关系。\n- 区分已核实事实、推测和未验证内容，不把候选结果当成结论。\n- 先检查证据，再给出结论；证据不足时说明还缺少哪些信息。\n- 保留关键约束、停止条件、错误处理方式和明确交付要求。\n- 对复杂任务列出可执行步骤，并检查各步骤之间是否冲突。\n- 每次修改前确认目标文件和允许的改动范围。\n- 保存前逐项复核名称、模型、身份简介和完整指令。\n- 发生冲突、部分失败或权限拒绝时保留草稿并停止覆盖。\n- 只使用已经授权的接口和资源，不读取底层目录或凭据。\n- 不把预览数据、示例文字或测试结果写入真实配置。\n- 对不确定内容明确说明，并指出哪些部分尚未核验。\n- 要求与已有指令冲突时先停止并报告，不擅自扩大任务范围。\n- 交付前检查功能状态、键盘焦点、滚动区域和窄屏布局。\n- 保持回答准确、克制，删去证据无法支持的承诺。\n- 完成后记录验证命令、实际结果和仍然存在的限制。';
   const values = { [nameInput]: 'Worker Fixture Saved', [latinInput]: 'Worker Test', [identityInput]: 'Isolated software fixture identity.\n不是宿主 Agent 人格。', [agentsInput]: longAgents };
@@ -317,12 +317,12 @@ async function run() {
   await waitFor(() => window.__mathPreview.saves === 2 && document.querySelector('.editor-header h2')?.textContent === 'Main Fixture Saved', 'role fixture save');
   check('role save updates its list/title without real Agent activity', await evaluate(() => document.querySelector('.role-group [data-member-id="main"] .member-name').textContent === 'Main Fixture Saved'));
   await fill(nameInput, 'Discard this role draft');
-  await click('dialog .editor-footer button');
+  await click('dialog .editor-footer .editor-close button');
   await waitFor(() => !document.querySelector('.discard-confirmation').hidden, 'dirty-close confirmation');
   await click('.discard-confirmation button', '继续编辑');
   await waitFor(() => document.querySelector('.discard-confirmation').hidden, 'continue editing');
   check('dirty-close continue preserves draft', await evaluate((selector) => document.querySelector(selector).value === 'Discard this role draft', nameInput));
-  await click('dialog .editor-footer button');
+  await click('dialog .editor-footer .editor-close button');
   await waitFor(() => !document.querySelector('.discard-confirmation').hidden, 'dirty-close confirmation again');
   await click('.discard-confirmation button', '放弃更改');
   await waitFor(() => !document.querySelector('dialog'), 'discard closes');
@@ -341,7 +341,7 @@ async function run() {
   await screenshot('narrow');
   await evaluate(() => { const body = document.querySelector('.editor-body'); body.scrollTop = body.scrollHeight; });
   await waitFor(() => document.querySelector('.editor-body').scrollTop > 0, 'modal body really scrolls');
-  check('narrow modal scrolls and retains a reachable close button', (await point('dialog .editor-footer button')).hit);
+  check('narrow modal scrolls and retains a reachable close button', (await point('dialog .editor-footer .editor-close button')).hit);
   await cleanCloseRole();
   check('all requests stayed in the isolated local fixture', result.blockedRequests.length === 0, result.blockedRequests);
   check('no browser console errors', result.consoleErrors.length === 0, result.consoleErrors);

@@ -74,7 +74,12 @@ function fixture() {
       const config = configs.get(input.agentId);
       if (Object.hasOwn(input.partial, 'tool_call_mode')) config.tool_call_mode = input.partial.tool_call_mode;
       if (input.partial.agent) for (const [key, value] of Object.entries(input.partial.agent)) { if (value === null) delete config.agent[key]; else config.agent[key] = value; }
-      if (input.partial.models) { if (input.partial.models.chat === null) delete config.models.chat; else config.models.chat = clone(input.partial.models.chat); }
+      if (input.partial.models) {
+        for (const [key, value] of Object.entries(input.partial.models)) {
+          if (value === null) delete config.models[key];
+          else config.models[key] = clone(value);
+        }
+      }
       return { config: clone(config) };
     }
     throw new Error(`Unexpected operation ${verb}`);
@@ -968,4 +973,27 @@ test('all failures are non-2xx structured envelopes, malformed JSON is 400, over
   const stale = await post.handler(ctx('main', JSON.stringify(draft(editor, { name: 'Stale' })))); assert.equal(stale.status, 409); assert.equal(stale.body.error.code, 'CONFLICT');
   const denied = await editorResponse(ctx('main'), () => { const e = new Error('SECRET'); e.code = 'APP_CAPABILITY_DENIED'; throw e; });
   assert.equal(denied.status, 403); assert.doesNotMatch(JSON.stringify(denied), /SECRET/);
+});
+
+test('role thinkingLevel reads, persists, clears chat_thinking_level and validates model support', async () => {
+  const f = fixture();
+  f.models[0].thinkingLevels = ['low', 'medium', 'high', 'xhigh', 'auto'];
+  f.models[1].thinkingLevels = ['low', 'medium'];
+  const preset = await f.service.get('role', 'main');
+  assert.equal(preset.thinkingLevel, null);
+  assert.deepEqual(preset.models[0].thinkingLevels, ['low', 'medium', 'high', 'xhigh']);
+  assert.deepEqual(preset.models[1].thinkingLevels, ['low', 'medium']);
+
+  const saved = await f.service.save('role', 'main', draft(preset, { thinkingLevel: 'xhigh' }));
+  assert.equal(saved.thinkingLevel, 'xhigh');
+  assert.equal(f.configs.get('hana-math-main').models.chat_thinking_level, 'xhigh');
+  assert.deepEqual(f.configs.get('hana-math-main').models.utility, { provider: 'hidden', id: 'utility' });
+
+  await expectCode(f.service.save('role', 'main', draft(saved, { thinkingLevel: 'auto' })), 'INVALID_THINKING_LEVEL', 400);
+  await expectCode(f.service.save('role', 'main', draft(saved, { model: { provider: 'q', id: 'n' }, thinkingLevel: 'xhigh' })), 'INVALID_THINKING_LEVEL', 400);
+
+  const cleared = await f.service.save('role', 'main', draft(saved, { thinkingLevel: null }));
+  assert.equal(cleared.thinkingLevel, null);
+  assert.equal(Object.hasOwn(f.configs.get('hana-math-main').models, 'chat_thinking_level'), false);
+  assert.deepEqual(f.configs.get('hana-math-main').models.chat, { provider: 'p', id: 'm' });
 });

@@ -2,7 +2,37 @@ import { appUi, mountAppUi } from './app-ui.js';
 
 const FALLBACK_AVATAR = `data:image/svg+xml,${encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 96 96"><rect width="96" height="96" fill="#e9e4dc"/><circle cx="48" cy="35" r="16" fill="#a49d91"/><path d="M16 94v-9a32 32 0 0 1 64 0v9" fill="#a49d91"/></svg>')}`;
 const TEXT_FIELDS = ['name', 'latinName', 'identity', 'agentsMd'];
-const FIELD_NAMES = { name: '名字', latinName: '罗马字名', model: '模型', identity: '身份简介', agentsMd: 'AGENTS.md', avatar: '头像', avatarDataUrl: '头像', agentId: '私有 Agent', instance: '私有 Agent 实例', binding: '角色绑定' };
+const FIELD_NAMES = { name: '名字', latinName: '罗马字名', model: '模型', thinkingLevel: '思考强度', identity: '身份简介', agentsMd: 'AGENTS.md', avatar: '头像', avatarDataUrl: '头像', agentId: '私有 Agent', instance: '私有 Agent 实例', binding: '角色绑定' };
+const STANDARD_THINKING_LEVELS = ['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'];
+const THINKING_LABELS = new Map([
+  ['off', '关闭'],
+  ['minimal', '极简'],
+  ['low', '低'],
+  ['medium', '中'],
+  ['high', '高'],
+  ['xhigh', '极高'],
+  ['max', '最高'],
+]);
+
+export function thinkingLevelLabel(level) {
+  if (!level) return '跟随模型默认';
+  return THINKING_LABELS.get(level) || level;
+}
+
+export function thinkingLevelOptions(models, selectedModel, currentLevel) {
+  const matched = selectedModel ? models.find((entry) => entry.provider === selectedModel.provider && entry.id === selectedModel.id) : null;
+  const source = Array.isArray(matched?.thinkingLevels) && matched.thinkingLevels.length ? matched.thinkingLevels : STANDARD_THINKING_LEVELS;
+  const levels = [];
+  const seen = new Set();
+  for (const level of source) {
+    if (typeof level === 'string' && level && level !== 'auto' && !seen.has(level)) { seen.add(level); levels.push(level); }
+  }
+  const options = [{ value: '', label: '跟随模型默认' }, ...levels.map((level) => ({ value: level, label: thinkingLevelLabel(level) }))];
+  if (currentLevel && !seen.has(currentLevel)) {
+    options.push({ value: currentLevel, label: `${thinkingLevelLabel(currentLevel)}（当前）` });
+  }
+  return options;
+}
 
 export function defaultSelection(items, previous) {
   if (items.some((item) => item.id === previous)) return previous;
@@ -15,11 +45,19 @@ export function editorPath(id) {
 }
 
 export function draftFrom(editor) {
-  return { ...Object.fromEntries(TEXT_FIELDS.map((key) => [key, editor[key]])), model: editor.model ? { provider: editor.model.provider, id: editor.model.id } : null };
+  return {
+    ...Object.fromEntries(TEXT_FIELDS.map((key) => [key, editor[key]])),
+    model: editor.model ? { provider: editor.model.provider, id: editor.model.id } : null,
+    thinkingLevel: typeof editor.thinkingLevel === 'string' && editor.thinkingLevel ? editor.thinkingLevel : null,
+  };
 }
 
 export function isDirty(draft, editor) {
-  return Boolean(draft.avatarDataUrl) || TEXT_FIELDS.some((key) => draft[key] !== editor[key]) || draft.model?.provider !== editor.model?.provider || draft.model?.id !== editor.model?.id;
+  return Boolean(draft.avatarDataUrl)
+    || TEXT_FIELDS.some((key) => draft[key] !== editor[key])
+    || draft.model?.provider !== editor.model?.provider
+    || draft.model?.id !== editor.model?.id
+    || (draft.thinkingLevel || null) !== (editor.thinkingLevel || null);
 }
 
 export function savePayload(draft, editor) {
@@ -60,6 +98,7 @@ export function saveErrorMessage(error = {}) {
 function validateEditor(editor, id) {
   if (!editor || editor.kind !== 'role' || editor.id !== id || typeof editor.revision !== 'string' || !editor.revision || !Array.isArray(editor.models) || TEXT_FIELDS.some((key) => typeof editor[key] !== 'string')) throw new Error('编辑数据不完整，请重新打开核对。');
   if (editor.model !== null && (!editor.model || typeof editor.model.provider !== 'string' || typeof editor.model.id !== 'string')) throw new Error('模型数据不完整');
+  if (editor.thinkingLevel !== undefined && editor.thinkingLevel !== null && (typeof editor.thinkingLevel !== 'string' || !editor.thinkingLevel)) throw new Error('思考强度数据不完整');
   if (editor.models.some((model) => !model || typeof model.provider !== 'string' || typeof model.id !== 'string')) throw new Error('模型目录不完整');
   return editor;
 }
@@ -357,17 +396,22 @@ export function mountMathPanel(root, { request }) {
     const editorId = node('code', 'editor-id', item.id);
     header.append(editorTitle, editorId);
     const body = node('div', 'editor-body');
-    const message = node('p', 'editor-message', '正在读取…'); message.setAttribute('role', 'status'); message.setAttribute('aria-live', 'polite');
     const content = node('div', 'editor-content'); content.hidden = true;
+    const notices = node('div', 'editor-notices');
+    const message = node('p', 'editor-message', '正在读取…'); message.setAttribute('role', 'status'); message.setAttribute('aria-live', 'polite');
     const confirmation = node('div', 'discard-confirmation'); confirmation.hidden = true;
     confirmation.setAttribute('role', 'alert');
     const confirmText = node('p', '', '有未保存的更改，确定放弃吗？');
     const confirmActions = node('div'); confirmation.append(confirmText, confirmActions);
+    notices.append(message, confirmation);
     const footer = node('footer', 'editor-footer');
-    const closeHost = node('div'); footer.appendChild(closeHost);
-    body.append(content, message, confirmation); dialog.append(header, body, footer);
+    const saveRow = node('div', 'save-row'); saveRow.hidden = true;
+    const closeHost = node('div', 'editor-close'); footer.append(saveRow, closeHost);
+    body.appendChild(content); dialog.append(header, body, notices, footer);
     let modelMenu = null;
     let closeModelMenu = () => {};
+    let thinkingMenu = null;
+    let closeThinkingMenu = () => {};
     const session = { dialog, handles: [], controllers: new Set(), snapshot: null, draft: null, pending: false, uploading: false, disposed: false, blocked: false, saveStatus: 'idle', updates: [], beforeConfirm: null };
     editorSession = session;
     function mount(host, type, props) { const handle = control(host, type, props); session.handles.push(handle); return handle; }
@@ -407,6 +451,7 @@ export function mountMathPanel(root, { request }) {
     function trap(event) {
       if (event.key === 'Escape' && !event.defaultPrevented) {
         if (modelMenu && !modelMenu.hidden) { event.preventDefault(); closeModelMenu(true); return; }
+        if (thinkingMenu && !thinkingMenu.hidden) { event.preventDefault(); closeThinkingMenu(true); return; }
         if (!expandedPopup()) { event.preventDefault(); requestClose(); }
       }
       if (event.key !== 'Tab' || event.defaultPrevented) return;
@@ -416,7 +461,12 @@ export function mountMathPanel(root, { request }) {
       else if (!event.shiftKey && (document.activeElement === last || !dialog.contains(document.activeElement) || document.activeElement === dialog)) { event.preventDefault(); first.focus(); }
     }
     function containFocus(event) { if (!session.disposed && !dialog.contains(event.target)) dialog.focus(); }
-    dialog.addEventListener('cancel', (event) => { event.preventDefault(); if (modelMenu && !modelMenu.hidden) { closeModelMenu(true); return; } if (!expandedPopup()) requestClose(); });
+    dialog.addEventListener('cancel', (event) => {
+      event.preventDefault();
+      if (modelMenu && !modelMenu.hidden) { closeModelMenu(true); return; }
+      if (thinkingMenu && !thinkingMenu.hidden) { closeThinkingMenu(true); return; }
+      if (!expandedPopup()) requestClose();
+    });
     document.addEventListener('keydown', trap); document.addEventListener('focusin', containFocus);
     if (typeof dialog.showModal === 'function') dialog.showModal();
     else { dialog.setAttribute('open', ''); dialog.setAttribute('role', 'dialog'); }
@@ -435,20 +485,33 @@ export function mountMathPanel(root, { request }) {
       const left = node('div', 'editor-left');
       upper.appendChild(left);
       content.appendChild(upper);
-      const avatarSlot = node('div', 'editor-avatar');
+      const avatarSlot = node('button', 'editor-avatar');
+      avatarSlot.type = 'button';
+      avatarSlot.setAttribute('aria-label', '更换头像');
+      avatarSlot.title = '点击更换头像';
+      const avatarFrame = node('span', 'avatar-frame');
+      const avatarOverlay = node('span', 'avatar-overlay', '更换头像');
+      avatarOverlay.setAttribute('aria-hidden', 'true');
+      avatarSlot.append(avatarFrame, avatarOverlay);
       const avatarNote = node('p', 'avatar-availability');
       const fileInput = node('input'); fileInput.type = 'file'; fileInput.accept = 'image/png,image/jpeg,image/webp'; fileInput.hidden = true;
-      const uploadHost = node('div', 'avatar-upload');
-      left.append(avatarSlot, avatarNote, uploadHost, fileInput);
+      left.append(avatarSlot, avatarNote, fileInput);
       function updateAvatar() {
         const version = session.avatarVersion = (session.avatarVersion || 0) + 1;
         avatarNote.textContent = '';
-        avatarSlot.replaceChildren(portrait({ name: session.draft.name, avatarUrl: session.draft.avatarDataUrl || session.snapshot.avatarUrl }, () => { if (!session.disposed && session.avatarVersion === version) avatarNote.textContent = '图片不可用'; }));
+        avatarFrame.replaceChildren(portrait({ name: session.draft.name, avatarUrl: session.draft.avatarDataUrl || session.snapshot.avatarUrl }, () => { if (!session.disposed && session.avatarVersion === version) avatarNote.textContent = '图片不可用'; }));
       }
       updateAvatar();
-      const uploadProps = () => ({ size: 'sm', variant: 'secondary', children: session.uploading ? '正在处理…' : '更换头像', disabled: session.pending || session.uploading, onClick: () => fileInput.click() });
-      const upload = mount(uploadHost, 'Button', uploadProps());
-      session.updates.push(() => { fileInput.disabled = session.pending || session.uploading; upload.update(uploadProps()); });
+      avatarSlot.addEventListener('click', () => {
+        if (!session.pending && !session.uploading) fileInput.click();
+      });
+      session.updates.push(() => {
+        const busy = session.pending || session.uploading;
+        fileInput.disabled = busy;
+        avatarSlot.disabled = busy;
+        avatarSlot.classList.toggle('is-uploading', session.uploading);
+        avatarOverlay.textContent = session.uploading ? '处理中…' : '更换头像';
+      });
       fileInput.addEventListener('change', async () => {
         const file = fileInput.files?.[0]; if (!file || !alive || session.disposed || session.pending || session.uploading) return;
         const controller = new AbortController(); controllers.add(controller); session.controllers.add(controller);
@@ -468,9 +531,22 @@ export function mountMathPanel(root, { request }) {
         const handle = mount(host, type, props());
         session.updates.push(() => handle.update(props()));
       }
-      const modelsField = node('div', 'editor-field model-field'); modelsField.appendChild(node('span', 'field-label', 'Ta 的模型'));
+      function placePopupMenu(trigger, menu, maxHeight = 180) {
+        if (typeof trigger.getBoundingClientRect !== 'function') return;
+        const viewportWidth = Number.isFinite(win.innerWidth) ? win.innerWidth : 1100;
+        const viewportHeight = Number.isFinite(win.innerHeight) ? win.innerHeight : 900;
+        const rect = trigger.getBoundingClientRect();
+        const width = Math.max(140, Math.min(rect.width, viewportWidth - 32));
+        const leftPos = Math.max(16, Math.min(rect.left, viewportWidth - width - 16));
+        menu.style.left = `${leftPos}px`; menu.style.width = `${width}px`;
+        const height = Math.min(menu.scrollHeight || maxHeight, Math.min(maxHeight, viewportHeight - 32));
+        const below = rect.bottom + 6;
+        const topPos = below + height <= viewportHeight - 16 ? below : Math.max(16, rect.top - height - 6);
+        menu.style.top = `${topPos}px`;
+      }
+      const modelsField = node('div', 'editor-field model-field'); modelsField.appendChild(node('span', 'field-label', '助手模型'));
       const modelPicker = node('div', 'model-picker');
-      const modelTrigger = node('button', 'model-picker-trigger'); modelTrigger.setAttribute('type', 'button'); modelTrigger.setAttribute('aria-label', 'Ta 的模型'); modelTrigger.setAttribute('aria-haspopup', 'listbox'); modelTrigger.setAttribute('aria-expanded', 'false');
+      const modelTrigger = node('button', 'model-picker-trigger'); modelTrigger.setAttribute('type', 'button'); modelTrigger.setAttribute('aria-label', '助手模型'); modelTrigger.setAttribute('aria-haspopup', 'listbox'); modelTrigger.setAttribute('aria-expanded', 'false');
       const selectedName = node('span', 'model-picker-name');
       const modelChevron = node('span', 'model-picker-chevron'); modelChevron.setAttribute('aria-hidden', 'true');
       modelTrigger.append(selectedName, modelChevron); modelPicker.appendChild(modelTrigger); modelsField.appendChild(modelPicker);
@@ -480,17 +556,6 @@ export function mountMathPanel(root, { request }) {
         modelMenu.hidden = true; modelTrigger.setAttribute('aria-expanded', 'false'); modelChevron.className = 'model-picker-chevron';
         if (restoreFocus) modelTrigger.focus();
       };
-      function placeModelMenu() {
-        if (typeof modelTrigger.getBoundingClientRect !== 'function') return;
-        const viewportWidth = Number.isFinite(win.innerWidth) ? win.innerWidth : 1100;
-        const viewportHeight = Number.isFinite(win.innerHeight) ? win.innerHeight : 900;
-        const rect = modelTrigger.getBoundingClientRect(); const width = Math.min(280, Math.max(220, Math.min(rect.width, viewportWidth - 32)));
-        const left = Math.max(16, Math.min(rect.left, viewportWidth - width - 16));
-        modelMenu.style.left = `${left}px`; modelMenu.style.width = `${width}px`;
-        const height = Math.min(modelMenu.scrollHeight || 180, Math.min(180, viewportHeight - 32));
-        const below = rect.bottom + 8; const top = below + height <= viewportHeight - 16 ? below : Math.max(16, rect.top - height - 8);
-        modelMenu.style.top = `${top}px`;
-      }
       function renderModelPicker() {
         const current = session.draft?.model || null;
         selectedName.textContent = current ? session.snapshot.models.find((model) => model.provider === current.provider && model.id === current.id)?.name || current.id : '未选择模型';
@@ -516,17 +581,23 @@ export function mountMathPanel(root, { request }) {
               if (!alive || session.disposed || session.pending || button.disabled) return;
               const model = session.snapshot.models.find((entry) => JSON.stringify([entry.provider, entry.id]) === option.value);
               if (!model) return;
-              closeModelMenu(); fieldChange('model', { provider: model.provider, id: model.id }); modelTrigger.focus();
+              closeModelMenu();
+              session.draft.model = { provider: model.provider, id: model.id };
+              if (session.draft.thinkingLevel && Array.isArray(model.thinkingLevels) && model.thinkingLevels.length && !model.thinkingLevels.includes(session.draft.thinkingLevel)) {
+                session.draft.thinkingLevel = null;
+              }
+              session.saveStatus = 'idle';
+              update();
+              modelTrigger.focus();
             });
             section.appendChild(button);
           }
           modelMenu.appendChild(section);
         }
-
       }
       modelTrigger.addEventListener('click', () => {
         if (session.pending) return;
-        if (modelMenu.hidden) { renderModelPicker(); modelMenu.hidden = false; modelTrigger.setAttribute('aria-expanded', 'true'); modelChevron.className = 'model-picker-chevron is-open'; placeModelMenu(); }
+        if (modelMenu.hidden) { closeThinkingMenu(); renderModelPicker(); modelMenu.hidden = false; modelTrigger.setAttribute('aria-expanded', 'true'); modelChevron.className = 'model-picker-chevron is-open'; placePopupMenu(modelTrigger, modelMenu, 180); }
         else closeModelMenu();
       });
       modelTrigger.addEventListener('keydown', (event) => {
@@ -543,21 +614,79 @@ export function mountMathPanel(root, { request }) {
         const next = event.key === 'Home' ? 0 : event.key === 'End' ? options.length - 1 : (index + (event.key === 'ArrowDown' ? 1 : -1) + options.length) % options.length;
         options[next].focus();
       });
-      dialog.addEventListener('click', (event) => { if (!modelPicker.contains(event.target) && !modelMenu.contains(event.target)) closeModelMenu(); });
       modelMenu.addEventListener('click', (event) => event.stopPropagation());
-      session.updates.push(renderModelPicker); renderModelPicker();
+
+      const thinkingField = node('div', 'editor-field thinking-field'); thinkingField.appendChild(node('span', 'field-label', '思考强度'));
+      const thinkingPicker = node('div', 'thinking-picker');
+      const thinkingTrigger = node('button', 'thinking-picker-trigger'); thinkingTrigger.setAttribute('type', 'button'); thinkingTrigger.setAttribute('aria-label', '思考强度'); thinkingTrigger.setAttribute('aria-haspopup', 'listbox'); thinkingTrigger.setAttribute('aria-expanded', 'false');
+      const thinkingValue = node('span', 'thinking-picker-name');
+      const thinkingChevron = node('span', 'thinking-picker-chevron'); thinkingChevron.setAttribute('aria-hidden', 'true');
+      thinkingTrigger.append(thinkingValue, thinkingChevron); thinkingPicker.appendChild(thinkingTrigger); thinkingField.appendChild(thinkingPicker);
+      upper.appendChild(thinkingField);
+      thinkingMenu = node('div', 'thinking-picker-menu'); thinkingMenu.hidden = true; thinkingMenu.setAttribute('role', 'listbox'); thinkingMenu.setAttribute('aria-label', '思考强度'); dialog.appendChild(thinkingMenu);
+      closeThinkingMenu = (restoreFocus = false) => {
+        thinkingMenu.hidden = true; thinkingTrigger.setAttribute('aria-expanded', 'false'); thinkingChevron.className = 'thinking-picker-chevron';
+        if (restoreFocus) thinkingTrigger.focus();
+      };
+      function renderThinkingPicker() {
+        const currentLevel = session.draft?.thinkingLevel || null;
+        thinkingValue.textContent = thinkingLevelLabel(currentLevel);
+        thinkingTrigger.disabled = session.pending;
+        thinkingTrigger.setAttribute('aria-expanded', String(!thinkingMenu.hidden));
+        thinkingChevron.className = `thinking-picker-chevron${thinkingMenu.hidden ? '' : ' is-open'}`;
+        const options = thinkingLevelOptions(session.snapshot.models, session.draft?.model || null, currentLevel);
+        thinkingMenu.replaceChildren();
+        for (const option of options) {
+          const button = node('button', 'thinking-picker-option', option.label);
+          button.setAttribute('type', 'button'); button.setAttribute('role', 'option'); button.setAttribute('data-value', option.value);
+          button.setAttribute('aria-selected', String(option.value === (currentLevel || '')));
+          button.addEventListener('click', () => {
+            if (!alive || session.disposed || session.pending) return;
+            closeThinkingMenu(); fieldChange('thinkingLevel', option.value || null); thinkingTrigger.focus();
+          });
+          thinkingMenu.appendChild(button);
+        }
+      }
+      thinkingTrigger.addEventListener('click', () => {
+        if (session.pending) return;
+        if (thinkingMenu.hidden) { closeModelMenu(); renderThinkingPicker(); thinkingMenu.hidden = false; thinkingTrigger.setAttribute('aria-expanded', 'true'); thinkingChevron.className = 'thinking-picker-chevron is-open'; placePopupMenu(thinkingTrigger, thinkingMenu, 220); }
+        else closeThinkingMenu();
+      });
+      thinkingTrigger.addEventListener('keydown', (event) => {
+        if (event.key === 'ArrowDown' && thinkingMenu.hidden) {
+          event.preventDefault(); thinkingTrigger.click();
+          [...thinkingMenu.querySelectorAll('[role="option"]')].find((option) => !option.disabled)?.focus();
+        }
+      });
+      thinkingMenu.addEventListener('keydown', (event) => {
+        if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) return;
+        const options = [...thinkingMenu.querySelectorAll('[role="option"]')].filter((option) => !option.disabled);
+        if (!options.length) return;
+        event.preventDefault(); const index = options.indexOf(document.activeElement);
+        const next = event.key === 'Home' ? 0 : event.key === 'End' ? options.length - 1 : (index + (event.key === 'ArrowDown' ? 1 : -1) + options.length) % options.length;
+        options[next].focus();
+      });
+      thinkingMenu.addEventListener('click', (event) => event.stopPropagation());
+
+      dialog.addEventListener('click', (event) => {
+        if (!modelPicker.contains(event.target) && !modelMenu.contains(event.target)) closeModelMenu();
+        if (!thinkingPicker.contains(event.target) && !thinkingMenu.contains(event.target)) closeThinkingMenu();
+      });
+      session.updates.push(renderModelPicker, renderThinkingPicker);
+      renderModelPicker(); renderThinkingPicker();
       inputField(upper, 'name', '名字'); inputField(upper, 'latinName', '罗马字名');
       content.appendChild(node('hr', 'editor-divider'));
-      inputField(content, 'identity', '身份简介', 'TextArea', 3);
-      inputField(content, 'agentsMd', 'AGENTS.md', 'TextArea', 7);
-      const saveRow = node('div', 'save-row');
-      const saveHost = node('div'); saveRow.appendChild(saveHost); content.appendChild(saveRow);
+      const personaStack = node('div', 'editor-persona');
+      content.appendChild(personaStack);
+      inputField(personaStack, 'identity', '身份简介', 'TextArea', 4);
+      inputField(personaStack, 'agentsMd', 'AGENTS.md', 'TextArea', 9);
+      const saveHost = node('div'); saveRow.appendChild(saveHost); saveRow.hidden = false;
       const saveProps = () => ({ status: session.saveStatus, labels: { idle: '保存', saving: '正在保存…', saved: '已保存' }, disabled: session.pending || session.uploading || session.blocked || !session.draft.model || (!session.snapshot.isPreset && !isDirty(session.draft, session.snapshot)), onSavedFeedbackEnd: () => { if (!session.disposed && session.saveStatus === 'saved') { session.saveStatus = 'idle'; update(); } }, onClick: () => void save() });
       const saveButton = mount(saveHost, 'SaveButton', saveProps());
       session.updates.push(() => saveButton.update(saveProps()));
       async function save() {
         if (!alive || session.disposed || session.pending || session.uploading || session.blocked || !session.draft.model || (!session.snapshot.isPreset && !isDirty(session.draft, session.snapshot))) return;
-        closeModelMenu();
+        closeModelMenu(); closeThinkingMenu();
         session.pending = true; session.saveStatus = 'saving'; confirmation.hidden = true; showMessage('正在保存…'); update();
         try {
           const data = await call(editorPath(item.id), { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(savePayload(session.draft, session.snapshot)) }, session);
