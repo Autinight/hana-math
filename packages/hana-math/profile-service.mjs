@@ -10,7 +10,6 @@ const APP_ID = 'hana-math';
 const TEXT_LIMIT = 128 * 1024;
 const AVATAR_LIMIT = 512 * 1024;
 const FIELDS = ['name', 'latinName', 'model', 'thinkingLevel', 'identity', 'agentsMd'];
-const STANDARD_THINKING_LEVELS = Object.freeze(['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max']);
 const FILES = { identity: 'identity.md', agentsMd: 'AGENTS.md' };
 const equal = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 const record = (value) => value !== null && typeof value === 'object' && !Array.isArray(value);
@@ -70,6 +69,7 @@ function validThinkingLevel(value) {
   return trimmed;
 }
 function modelThinkingLevels(row) {
+  if (row?.reasoning === false) return [];
   const levels = [];
   const seen = new Set();
   for (const key of ['thinkingLevels', 'customThinkingLevels']) {
@@ -81,6 +81,26 @@ function modelThinkingLevels(row) {
     }
   }
   return levels;
+}
+function modelThinkingLevelLabels(row) {
+  if (!record(row?.thinkingLevelLabels)) return null;
+  const labels = {};
+  for (const [key, value] of Object.entries(row.thinkingLevelLabels)) {
+    const k = validThinkingLevel(key);
+    const v = typeof value === 'string' && value.trim() && value.trim().length <= 64 && !/[\x00-\x1f\x7f]/.test(value) ? value.trim() : null;
+    if (k && v) labels[k] = v;
+  }
+  return Object.keys(labels).length ? labels : null;
+}
+function modelThinkingLevelOrder(row) {
+  if (!Array.isArray(row?.thinkingLevelOrder)) return [];
+  const order = [];
+  const seen = new Set();
+  for (const item of row.thinkingLevelOrder) {
+    const level = validThinkingLevel(item);
+    if (level && !seen.has(level)) { seen.add(level); order.push(level); }
+  }
+  return order;
 }
 function versionOf(value) {
   if (!record(value) || !Object.keys(value).length) return null;
@@ -333,7 +353,18 @@ export function createProfileService(sdk, { now = Date.now, maxRevisions = 128, 
     }
     const models = rows(await sdk.models.listAvailable(), 'models').filter((model) => modelRef(model)).map((model) => {
       const thinkingLevels = modelThinkingLevels(model);
-      return { ...modelRef(model), name: typeof model.name === 'string' ? model.name : model.id, ...(thinkingLevels.length ? { thinkingLevels } : {}) };
+      const thinkingLevelLabels = modelThinkingLevelLabels(model);
+      const thinkingLevelOrder = modelThinkingLevelOrder(model);
+      const defaultThinkingLevel = validThinkingLevel(model.defaultThinkingLevel);
+      return {
+        ...modelRef(model),
+        name: typeof model.name === 'string' ? model.name : model.id,
+        ...(typeof model.reasoning === 'boolean' ? { reasoning: model.reasoning } : {}),
+        ...(thinkingLevels.length ? { thinkingLevels } : {}),
+        ...(thinkingLevelLabels ? { thinkingLevelLabels } : {}),
+        ...(thinkingLevelOrder.length ? { thinkingLevelOrder } : {}),
+        ...(defaultThinkingLevel ? { defaultThinkingLevel } : {}),
+      };
     });
     const image = await avatar(kind, id);
     return { kind, id, ...data, ...image, models, isPreset: data.agentId === null, instanceState: state };
@@ -439,10 +470,8 @@ export function createProfileService(sdk, { now = Date.now, maxRevisions = 128, 
         function checkThinkingSupport(models, model, level) {
           if (level === null) return;
           const matched = models.find((row) => equal(modelRef(row), model));
-          if (matched?.thinkingLevels?.length) {
-            if (!matched.thinkingLevels.includes(level)) fail('INVALID_THINKING_LEVEL', '所选思考强度不被当前模型支持。', 400);
-          } else if (!STANDARD_THINKING_LEVELS.includes(level)) {
-            fail('INVALID_THINKING_LEVEL', '所选思考强度无效。', 400);
+          if (!matched || matched.reasoning === false || !Array.isArray(matched.thinkingLevels) || !matched.thinkingLevels.includes(level)) {
+            fail('INVALID_THINKING_LEVEL', '所选思考强度不被当前模型支持。', 400);
           }
         }
         const fields = FIELDS.filter((field) => !equal(nextInput[field], base[field]));

@@ -539,13 +539,18 @@ test('destroy aborts pending reads and detached callbacks cannot save', async ()
   live.view.destroy(); staleSave(); await turn(); assert.equal(live.calls.filter(({ init }) => init.method === 'POST').length, 0);
 });
 
-test('thinkingLevel picker selects, resets on incompatible model switch, saves, and closes on Escape', async () => {
+test('thinkingLevel picker strictly follows provider levels, labels, order and reasoning flag', async () => {
   const snapshot = {
     ...editor(),
     thinkingLevel: null,
     models: [
-      { provider: 'openai-codex', id: 'model-a', name: 'GPT-6.1 Sol', thinkingLevels: ['low', 'medium', 'high', 'xhigh'] },
-      { provider: 'deepseek', id: 'model-b', name: 'DeepSeek Flash', thinkingLevels: ['low', 'medium'] },
+      {
+        provider: 'openai-codex', id: 'model-a', name: 'GPT-6.1 Sol', reasoning: true,
+        thinkingLevels: ['low', 'medium', 'high', 'deep-math'],
+        thinkingLevelLabels: { low: '快速', 'deep-math': '深度推演' },
+        thinkingLevelOrder: ['deep-math', 'high', 'low'],
+      },
+      { provider: 'deepseek', id: 'model-b', name: 'DeepSeek Non-Reasoning', reasoning: false },
     ],
   };
   const f = await setup((path, init) => init.method === 'GET'
@@ -557,6 +562,11 @@ test('thinkingLevel picker selects, resets on incompatible model switch, saves, 
   thinkingTrigger.click();
   const thinkingMenu = f.root.querySelector('.thinking-picker-menu');
   assert.equal(thinkingMenu.hidden, false);
+  assert.deepEqual(
+    thinkingMenu.querySelectorAll('.thinking-picker-option').map((opt) => [opt.getAttribute('data-value'), opt.textContent]),
+    [['', '跟随模型默认'], ['deep-math', '深度推演'], ['high', '高'], ['low', '快速'], ['medium', '中']],
+    'options follow provider thinkingLevelOrder and thinkingLevelLabels without inventing extra levels'
+  );
   const esc = f.document.dispatch('keydown', { key: 'Escape' });
   assert.equal(esc.defaultPrevented, true);
   assert.equal(thinkingMenu.hidden, true);
@@ -564,22 +574,19 @@ test('thinkingLevel picker selects, resets on incompatible model switch, saves, 
   assert.ok(f.root.querySelector('dialog'), 'Escape while thinking menu is open keeps dialog open');
 
   thinkingTrigger.click();
-  const xhighOption = thinkingMenu.querySelectorAll('.thinking-picker-option').find((opt) => opt.getAttribute('data-value') === 'xhigh');
-  assert.ok(xhighOption);
-  xhighOption.click();
-  assert.match(thinkingTrigger.textContent, /极高/);
+  thinkingMenu.querySelectorAll('.thinking-picker-option').find((opt) => opt.getAttribute('data-value') === 'deep-math').click();
+  assert.match(thinkingTrigger.textContent, /深度推演/);
   assert.equal(f.control('SaveButton').props.disabled, false);
 
-  // Switching to a model that does not support xhigh resets thinkingLevel to null (跟随模型默认)
-  selectModel(f, 'deepseek', 'model-b');
-  assert.match(thinkingTrigger.textContent, /跟随模型默认/);
-
-  // Pick medium and save
-  thinkingTrigger.click();
-  thinkingMenu.querySelectorAll('.thinking-picker-option').find((opt) => opt.getAttribute('data-value') === 'medium').click();
+  // Save custom provider thinkingLevel
   f.control('SaveButton').props.onClick(); await turn();
   const post = f.calls.find(({ init }) => init.method === 'POST');
-  assert.equal(JSON.parse(post.init.body).thinkingLevel, 'medium');
-  assert.match(thinkingTrigger.textContent, /中/);
+  assert.equal(JSON.parse(post.init.body).thinkingLevel, 'deep-math');
+  assert.match(thinkingTrigger.textContent, /深度推演/);
+
+  // Switching to a non-reasoning model resets thinkingLevel to null and disables picker
+  selectModel(f, 'deepseek', 'model-b');
+  assert.match(thinkingTrigger.textContent, /不支持思考/);
+  assert.equal(thinkingTrigger.disabled, true);
   f.view.destroy();
 });

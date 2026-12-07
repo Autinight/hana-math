@@ -3,33 +3,59 @@ import { appUi, mountAppUi } from './app-ui.js';
 const FALLBACK_AVATAR = `data:image/svg+xml,${encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 96 96"><rect width="96" height="96" fill="#e9e4dc"/><circle cx="48" cy="35" r="16" fill="#a49d91"/><path d="M16 94v-9a32 32 0 0 1 64 0v9" fill="#a49d91"/></svg>')}`;
 const TEXT_FIELDS = ['name', 'latinName', 'identity', 'agentsMd'];
 const FIELD_NAMES = { name: '名字', latinName: '罗马字名', model: '模型', thinkingLevel: '思考强度', identity: '身份简介', agentsMd: 'AGENTS.md', avatar: '头像', avatarDataUrl: '头像', agentId: '私有 Agent', instance: '私有 Agent 实例', binding: '角色绑定' };
-const STANDARD_THINKING_LEVELS = ['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'];
-const THINKING_LABELS = new Map([
+const DEFAULT_THINKING_LABELS = new Map([
   ['off', '关闭'],
-  ['minimal', '极简'],
+  ['minimal', '极低'],
   ['low', '低'],
   ['medium', '中'],
   ['high', '高'],
-  ['xhigh', '极高'],
+  ['xhigh', '超高'],
   ['max', '最高'],
 ]);
 
-export function thinkingLevelLabel(level) {
+export function orderedThinkingLevels(model) {
+  if (!model || model.reasoning === false || !Array.isArray(model.thinkingLevels) || !model.thinkingLevels.length) return [];
+  const offered = [];
+  const offeredSet = new Set();
+  for (const level of model.thinkingLevels) {
+    if (typeof level === 'string' && level && level !== 'auto' && !offeredSet.has(level)) {
+      offeredSet.add(level);
+      offered.push(level);
+    }
+  }
+  const order = Array.isArray(model.thinkingLevelOrder) ? model.thinkingLevelOrder : [];
+  if (!order.length) return offered;
+  const result = [];
+  const placed = new Set();
+  for (const level of order) {
+    if (offeredSet.has(level) && !placed.has(level)) {
+      placed.add(level);
+      result.push(level);
+    }
+  }
+  for (const level of offered) {
+    if (!placed.has(level)) {
+      placed.add(level);
+      result.push(level);
+    }
+  }
+  return result;
+}
+
+export function thinkingLevelLabel(level, model) {
   if (!level) return '跟随模型默认';
-  return THINKING_LABELS.get(level) || level;
+  const custom = model?.thinkingLevelLabels?.[level];
+  if (typeof custom === 'string' && custom.trim()) return custom.trim();
+  return DEFAULT_THINKING_LABELS.get(level) || level;
 }
 
 export function thinkingLevelOptions(models, selectedModel, currentLevel) {
   const matched = selectedModel ? models.find((entry) => entry.provider === selectedModel.provider && entry.id === selectedModel.id) : null;
-  const source = Array.isArray(matched?.thinkingLevels) && matched.thinkingLevels.length ? matched.thinkingLevels : STANDARD_THINKING_LEVELS;
-  const levels = [];
-  const seen = new Set();
-  for (const level of source) {
-    if (typeof level === 'string' && level && level !== 'auto' && !seen.has(level)) { seen.add(level); levels.push(level); }
-  }
-  const options = [{ value: '', label: '跟随模型默认' }, ...levels.map((level) => ({ value: level, label: thinkingLevelLabel(level) }))];
+  const levels = orderedThinkingLevels(matched);
+  const seen = new Set(levels);
+  const options = [{ value: '', label: '跟随模型默认' }, ...levels.map((level) => ({ value: level, label: thinkingLevelLabel(level, matched) }))];
   if (currentLevel && !seen.has(currentLevel)) {
-    options.push({ value: currentLevel, label: `${thinkingLevelLabel(currentLevel)}（当前）` });
+    options.push({ value: currentLevel, label: `${thinkingLevelLabel(currentLevel, matched)}（当前不可用）`, disabled: true });
   }
   return options;
 }
@@ -583,7 +609,8 @@ export function mountMathPanel(root, { request }) {
               if (!model) return;
               closeModelMenu();
               session.draft.model = { provider: model.provider, id: model.id };
-              if (session.draft.thinkingLevel && Array.isArray(model.thinkingLevels) && model.thinkingLevels.length && !model.thinkingLevels.includes(session.draft.thinkingLevel)) {
+              const nextLevels = orderedThinkingLevels(model);
+              if (session.draft.thinkingLevel && !nextLevels.includes(session.draft.thinkingLevel)) {
                 session.draft.thinkingLevel = null;
               }
               session.saveStatus = 'idle';
@@ -629,19 +656,25 @@ export function mountMathPanel(root, { request }) {
         if (restoreFocus) thinkingTrigger.focus();
       };
       function renderThinkingPicker() {
+        const currentModel = session.draft?.model || null;
+        const matched = currentModel ? session.snapshot.models.find((entry) => entry.provider === currentModel.provider && entry.id === currentModel.id) : null;
         const currentLevel = session.draft?.thinkingLevel || null;
-        thinkingValue.textContent = thinkingLevelLabel(currentLevel);
-        thinkingTrigger.disabled = session.pending;
+        const options = thinkingLevelOptions(session.snapshot.models, currentModel, currentLevel);
+        const unsupported = matched?.reasoning === false && !currentLevel;
+        const noChoices = options.length <= 1;
+        thinkingValue.textContent = unsupported ? '不支持思考' : thinkingLevelLabel(currentLevel, matched);
+        thinkingTrigger.disabled = session.pending || unsupported || noChoices;
+        if (thinkingTrigger.disabled && !thinkingMenu.hidden) closeThinkingMenu();
         thinkingTrigger.setAttribute('aria-expanded', String(!thinkingMenu.hidden));
         thinkingChevron.className = `thinking-picker-chevron${thinkingMenu.hidden ? '' : ' is-open'}`;
-        const options = thinkingLevelOptions(session.snapshot.models, session.draft?.model || null, currentLevel);
         thinkingMenu.replaceChildren();
         for (const option of options) {
-          const button = node('button', 'thinking-picker-option', option.label);
+          const button = node('button', `thinking-picker-option${option.disabled ? ' is-unavailable' : ''}`, option.label);
           button.setAttribute('type', 'button'); button.setAttribute('role', 'option'); button.setAttribute('data-value', option.value);
           button.setAttribute('aria-selected', String(option.value === (currentLevel || '')));
+          if (option.disabled) button.disabled = true;
           button.addEventListener('click', () => {
-            if (!alive || session.disposed || session.pending) return;
+            if (!alive || session.disposed || session.pending || button.disabled) return;
             closeThinkingMenu(); fieldChange('thinkingLevel', option.value || null); thinkingTrigger.focus();
           });
           thinkingMenu.appendChild(button);

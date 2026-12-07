@@ -975,22 +975,33 @@ test('all failures are non-2xx structured envelopes, malformed JSON is 400, over
   assert.equal(denied.status, 403); assert.doesNotMatch(JSON.stringify(denied), /SECRET/);
 });
 
-test('role thinkingLevel reads, persists, clears chat_thinking_level and validates model support', async () => {
+test('role thinkingLevel reads, persists, clears chat_thinking_level and validates provider model settings', async () => {
   const f = fixture();
+  f.models[0].reasoning = true;
   f.models[0].thinkingLevels = ['low', 'medium', 'high', 'xhigh', 'auto'];
+  f.models[0].customThinkingLevels = ['deep-math'];
+  f.models[0].thinkingLevelLabels = { low: '快速', 'deep-math': '深度推演' };
+  f.models[0].thinkingLevelOrder = ['deep-math', 'xhigh', 'high', 'medium', 'low'];
+  f.models[0].defaultThinkingLevel = 'high';
+  f.models[1].reasoning = false;
   f.models[1].thinkingLevels = ['low', 'medium'];
   const preset = await f.service.get('role', 'main');
   assert.equal(preset.thinkingLevel, null);
-  assert.deepEqual(preset.models[0].thinkingLevels, ['low', 'medium', 'high', 'xhigh']);
-  assert.deepEqual(preset.models[1].thinkingLevels, ['low', 'medium']);
+  assert.equal(preset.models[0].reasoning, true);
+  assert.deepEqual(preset.models[0].thinkingLevels, ['low', 'medium', 'high', 'xhigh', 'deep-math']);
+  assert.deepEqual(preset.models[0].thinkingLevelLabels, { low: '快速', 'deep-math': '深度推演' });
+  assert.deepEqual(preset.models[0].thinkingLevelOrder, ['deep-math', 'xhigh', 'high', 'medium', 'low']);
+  assert.equal(preset.models[0].defaultThinkingLevel, 'high');
+  assert.equal(preset.models[1].reasoning, false);
+  assert.equal(preset.models[1].thinkingLevels, undefined, 'non-reasoning model exposes no thinkingLevels');
 
-  const saved = await f.service.save('role', 'main', draft(preset, { thinkingLevel: 'xhigh' }));
-  assert.equal(saved.thinkingLevel, 'xhigh');
-  assert.equal(f.configs.get('hana-math-main').models.chat_thinking_level, 'xhigh');
+  const saved = await f.service.save('role', 'main', draft(preset, { thinkingLevel: 'deep-math' }));
+  assert.equal(saved.thinkingLevel, 'deep-math');
+  assert.equal(f.configs.get('hana-math-main').models.chat_thinking_level, 'deep-math');
   assert.deepEqual(f.configs.get('hana-math-main').models.utility, { provider: 'hidden', id: 'utility' });
 
   await expectCode(f.service.save('role', 'main', draft(saved, { thinkingLevel: 'auto' })), 'INVALID_THINKING_LEVEL', 400);
-  await expectCode(f.service.save('role', 'main', draft(saved, { model: { provider: 'q', id: 'n' }, thinkingLevel: 'xhigh' })), 'INVALID_THINKING_LEVEL', 400);
+  await expectCode(f.service.save('role', 'main', draft(saved, { model: { provider: 'q', id: 'n' }, thinkingLevel: 'low' })), 'INVALID_THINKING_LEVEL', 400);
 
   const cleared = await f.service.save('role', 'main', draft(saved, { thinkingLevel: null }));
   assert.equal(cleared.thinkingLevel, null);
