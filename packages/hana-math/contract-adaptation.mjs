@@ -136,7 +136,7 @@ const REPLACEMENTS = {
     },
     {
       from: '**`fact_search` before you prove.** Before attempting a subgoal, `fact_search`\n  the verified fact graph: if a fact like the one you need already exists, **cite\n  its `fact_id` instead of re-proving it**; and use it to find the verified facts\n  your proof can build on. Returns `{fact_id, statement}` — read the full proof\n  from `fact_graph/facts/<fact_id>.md` on a relevant hit.',
-      to: '**Check for an existing fact before you prove.** Start with `fact_graph_map` and\n  `graph_neighbors({anchorId})` (or `fact_search({query})`) to see verified facts\n  and active subgoals; if you know a `fact_id`, call `fact_get({fact_id})` directly\n  and **cite its `fact_id` instead of re-proving it**. Use verified facts your\n  proof can build on.',
+      to: '**Check for an existing fact before you prove.** Start with `fact_graph_map` and\n  `graph_neighbors({anchorId})` (or `fact_search({query})`) to see verified facts\n  and active subgoals; if you know a `fact_id`, call `fact_get({fact_id})` directly\n  and **cite its `fact_id` instead of re-proving it**. Before citing any\n  predecessor `fact_id` in `fact_submit`, read its full statement and hypotheses\n  with `fact_get({fact_id})` rather than relying on single-line previews. Use\n  verified facts your proof can build on.',
       why: 'Preserve deduplication, proof reading and citations through worker retrieval.'
     },
     {
