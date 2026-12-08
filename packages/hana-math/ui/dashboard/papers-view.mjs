@@ -1,0 +1,447 @@
+// Research Dashboard Papers view (Phase 3A).
+// Displays Paper Studio papers, currentVersion, source project mappings,
+// sections, Auditor/Referee/Citation status, inline PDF preview, and arXiv zip download.
+'use strict';
+
+const API_BASE = '/papers/api';
+
+function el(tag, cls, text) {
+  const node = document.createElement(tag);
+  if (cls) node.className = cls;
+  if (text != null) node.textContent = String(text);
+  return node;
+}
+
+function statusBadge(status, frozen) {
+  if (status === 'READY' || frozen) return { text: 'READY', cls: 'paper-badge is-ready' };
+  if (status === 'DRAFT') return { text: 'DRAFT', cls: 'paper-badge is-draft' };
+  if (status === 'IN_PROGRESS') return { text: '起草中', cls: 'paper-badge is-progress' };
+  return { text: status || '未知', cls: 'paper-badge' };
+}
+
+function ledgerBadgeClass(status) {
+  if (status === 'verified') return 'paper-ledger-status is-verified';
+  if (status === 'user_accepted') return 'paper-ledger-status is-accepted';
+  if (status === 'mismatch' || status === 'hallucinated') return 'paper-ledger-status is-danger';
+  return 'paper-ledger-status is-unverified';
+}
+
+function fmtTime(ts) {
+  if (!Number.isSafeInteger(ts) || ts <= 0) return '—';
+  try { return new Date(ts).toLocaleString(); } catch { return '—'; }
+}
+
+export function mountPapersView(root, { fetchApi }) {
+  if (!root || typeof fetchApi !== 'function') {
+    return Object.freeze({ refresh: async () => {}, dispose: () => {} });
+  }
+
+  let disposed = false;
+  let loading = false;
+  let includeArchived = false;
+  let papers = [];
+  let selectedPaperId = null;
+  let selectedVersion = null;
+  let detailCache = null;
+  let pdfPreviewOpen = false;
+  let activeObjectUrls = [];
+
+  function revokeObjectUrls() {
+    for (const url of activeObjectUrls) {
+      try { URL.revokeObjectURL(url); } catch { /* ignore */ }
+    }
+    activeObjectUrls = [];
+  }
+
+  async function fetchJson(subPath) {
+    const res = await fetchApi(`${API_BASE}${subPath}`, { method: 'GET', cache: 'no-store' });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    return res.json();
+  }
+
+  async function fetchArtifactBlob(paperId, version, kind) {
+    const res = await fetchApi(`${API_BASE}/artifact/${encodeURIComponent(paperId)}/${encodeURIComponent(version)}/${encodeURIComponent(kind)}`, {
+      method: 'GET',
+      cache: 'no-store',
+    });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    return res.blob();
+  }
+
+  async function triggerDownload(paperId, version, kind, filename) {
+    const blob = await fetchArtifactBlob(paperId, version, kind);
+    const url = URL.createObjectURL(blob);
+    activeObjectUrls.push(url);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+  }
+
+  function renderEmpty(container, title, subtitle) {
+    container.replaceChildren();
+    const box = el('div', 'papers-empty');
+    box.append(el('h3', '', title), el('p', 'muted', subtitle));
+    container.appendChild(box);
+  }
+
+  function renderDetail(detailPane) {
+    revokeObjectUrls();
+    if (!detailCache) {
+      renderEmpty(detailPane, '请选择一篇论文', '点击左侧论文卡片查看版本快照、源项目映射、审稿/引文状态、PDF 预览与 arXiv 源码下载。');
+      return;
+    }
+
+    const d = detailCache;
+    const versions = Array.isArray(d.versions) ? d.versions : [];
+    const activeVerObj = versions.find(v => v.version === selectedVersion)
+      || versions.find(v => v.version === d.currentVersion)
+      || versions.at(-1)
+      || null;
+    if (activeVerObj) selectedVersion = activeVerObj.version;
+
+    detailPane.replaceChildren();
+
+    // Header
+    const head = el('div', 'paper-detail-head');
+    const titleWrap = el('div', 'paper-detail-title-wrap');
+    titleWrap.append(el('h2', 'paper-detail-title', d.title || d.paperId));
+    const metaRow = el('div', 'paper-meta-row');
+    metaRow.append(el('code', '', d.paperId));
+    if (d.currentVersion) {
+      metaRow.append(el('span', 'paper-badge is-ready', `当前 READY: ${d.currentVersion}`));
+    } else {
+      metaRow.append(el('span', 'paper-badge is-draft', '尚无 READY 版本'));
+    }
+    if (d.archived) metaRow.append(el('span', 'paper-badge', '已归档'));
+    titleWrap.appendChild(metaRow);
+    head.appendChild(titleWrap);
+
+    // Version pills
+    if (versions.length > 0) {
+      const verBar = el('div', 'paper-version-bar');
+      verBar.setAttribute('role', 'tablist');
+      verBar.setAttribute('aria-label', '论文版本切换');
+      for (const v of versions) {
+        const btn = el('button', `paper-ver-pill${v.version === selectedVersion ? ' active' : ''}`);
+        btn.type = 'button';
+        const badge = statusBadge(v.status, v.frozen);
+        btn.append(el('span', '', `${v.version} · ${v.pipeline === 'polish' ? '精修' : '起草'}`));
+        btn.append(el('span', badge.cls, badge.text));
+        btn.addEventListener('click', () => {
+          selectedVersion = v.version;
+          pdfPreviewOpen = false;
+          renderDetail(detailPane);
+        });
+        verBar.appendChild(btn);
+      }
+      head.appendChild(verBar);
+    }
+    detailPane.appendChild(head);
+
+    // Source project mappings
+    const srcPanel = el('div', 'panel paper-section-panel');
+    srcPanel.appendChild(el('div', 'panel-h', '源研究项目映射（严格只读）'));
+    const srcList = el('div', 'paper-sources-list');
+    for (const s of d.sources || []) {
+      const chip = el('div', 'paper-source-chip');
+      chip.append(el('strong', '', s.label || s.projectId));
+      chip.append(el('code', '', s.projectId));
+      const ids = Array.isArray(s.headlineFactIds) ? s.headlineFactIds : [];
+      chip.append(el('span', 'muted', `★ 主定理 (${ids.length}): ${ids.map(id => id.slice(0, 8)).join(', ') || '—'}`));
+      srcList.appendChild(chip);
+    }
+    srcPanel.appendChild(srcList);
+    detailPane.appendChild(srcPanel);
+
+    if (!activeVerObj) return;
+
+    // 4 KPI cards: Compile, Auditor, Referee, Citations
+    const cards = el('div', 'cards paper-kpis');
+
+    const comp = activeVerObj.compile;
+    const cCard = el('div', 'card');
+    cCard.append(el('div', 'card-label', 'TeX 编译'));
+    cCard.append(el('div', `card-value ${comp?.ok ? 'is-ok' : ''}`, comp ? (comp.ok ? `通过 · ${comp.pdfPages || 0} 页` : `失败 (${comp.errorCount || 0} 错)`) : '未编译'));
+    cCard.append(el('div', 'card-sub muted', comp ? `未定义引用: ${comp.warnings?.undefinedRefs ?? 0} · 未定义引文: ${comp.warnings?.undefinedCites ?? 0}` : '尚未运行 paper_compile'));
+    cards.appendChild(cCard);
+
+    const aud = activeVerObj.auditor || { rounds: 0, openMustFixCount: 0 };
+    const aCard = el('div', 'card');
+    aCard.append(el('div', 'card-label', '源图谱审计 (Auditor)'));
+    aCard.append(el('div', 'card-value', aud.rounds > 0 ? `${aud.openMustFixCount} must-fix` : '未审'));
+    aCard.append(el('div', 'card-sub muted', aud.rounds > 0 ? `共 ${aud.rounds} 轮 · 最新结论: ${aud.latestVerdict || '—'}` : '待派发 paper-auditor'));
+    cards.appendChild(aCard);
+
+    const ref = activeVerObj.referee || { rounds: 0, openMustFixCount: 0 };
+    const rCard = el('div', 'card');
+    rCard.append(el('div', 'card-label', '成稿盲审 (Referee)'));
+    rCard.append(el('div', 'card-value', ref.rounds > 0 ? `${ref.openMustFixCount} must-fix` : '未审'));
+    rCard.append(el('div', 'card-sub muted', ref.rounds > 0 ? `共 ${ref.rounds} 轮 · 最新结论: ${ref.latestVerdict || '—'}` : '待派发 paper-referee'));
+    cards.appendChild(rCard);
+
+    const led = d.citationLedger || { total: 0, countsByStatus: {} };
+    const counts = led.countsByStatus || {};
+    const lCard = el('div', 'card');
+    lCard.append(el('div', 'card-label', '引文核验账本'));
+    lCard.append(el('div', 'card-value', `${counts.verified || 0} / ${led.total || 0} 已核`));
+    lCard.append(el('div', 'card-sub muted', `错位: ${counts.mismatch || 0} · 未核: ${counts.unverified || 0} · 虚假: ${counts.hallucinated || 0}`));
+    cards.appendChild(lCard);
+
+    detailPane.appendChild(cards);
+
+    // Actions bar: PDF preview, PDF download, arXiv zip download
+    const actionPanel = el('div', 'panel paper-actions-panel');
+    const actionRow = el('div', 'paper-actions-row');
+    const actionStatus = el('span', 'muted paper-action-status', '');
+    const previewContainer = el('div', 'paper-pdf-preview-wrap');
+    previewContainer.hidden = true;
+
+    const previewBtn = el('button', 'landing-action paper-btn-primary', pdfPreviewOpen ? '收起 PDF 预览' : '预览 PDF');
+    previewBtn.type = 'button';
+    previewBtn.disabled = !activeVerObj.artifacts?.hasPdf;
+
+    const pdfDlBtn = el('button', 'landing-action', '下载 main.pdf');
+    pdfDlBtn.type = 'button';
+    pdfDlBtn.disabled = !activeVerObj.artifacts?.hasPdf;
+
+    const zipDlBtn = el('button', 'landing-action', '下载 arXiv 源码 (.zip)');
+    zipDlBtn.type = 'button';
+    zipDlBtn.disabled = !activeVerObj.artifacts?.hasZip;
+
+    previewBtn.addEventListener('click', async () => {
+      if (pdfPreviewOpen) {
+        pdfPreviewOpen = false;
+        previewContainer.hidden = true;
+        previewContainer.replaceChildren();
+        previewBtn.textContent = '预览 PDF';
+        return;
+      }
+      actionStatus.textContent = '正在加载 PDF…';
+      try {
+        const blob = await fetchArtifactBlob(d.paperId, activeVerObj.version, 'pdf');
+        if (disposed) return;
+        const url = URL.createObjectURL(blob);
+        activeObjectUrls.push(url);
+        const frame = el('iframe', 'paper-pdf-frame');
+        frame.title = `${d.title} (${activeVerObj.version}) PDF 预览`;
+        frame.src = url;
+        previewContainer.replaceChildren(frame);
+        previewContainer.hidden = false;
+        pdfPreviewOpen = true;
+        previewBtn.textContent = '收起 PDF 预览';
+        actionStatus.textContent = '';
+      } catch {
+        if (!disposed) actionStatus.textContent = '无法加载 PDF 预览，请确认当前版本已完成编译。';
+      }
+    });
+
+    pdfDlBtn.addEventListener('click', async () => {
+      actionStatus.textContent = '正在准备 PDF…';
+      try {
+        await triggerDownload(d.paperId, activeVerObj.version, 'pdf', `${d.paperId}-${activeVerObj.version}.pdf`);
+        if (!disposed) actionStatus.textContent = '';
+      } catch {
+        if (!disposed) actionStatus.textContent = 'PDF 下载失败。';
+      }
+    });
+
+    zipDlBtn.addEventListener('click', async () => {
+      actionStatus.textContent = '正在打包 arXiv 源码…';
+      try {
+        await triggerDownload(d.paperId, activeVerObj.version, 'zip', `${d.paperId}-${activeVerObj.version}-arxiv-source.zip`);
+        if (!disposed) actionStatus.textContent = activeVerObj.artifacts?.hasBbl ? '已下载（含 .bbl）' : '已下载';
+      } catch {
+        if (!disposed) actionStatus.textContent = '源码包下载失败。';
+      }
+    });
+
+    actionRow.append(previewBtn, pdfDlBtn, zipDlBtn, actionStatus);
+    actionPanel.append(actionRow, previewContainer);
+    detailPane.appendChild(actionPanel);
+
+    // Two-column lower grid: Sections & Review summaries | Citation ledger table
+    const lower = el('div', 'paper-lower-grid');
+
+    // Sections + Review summaries
+    const secPanel = el('div', 'panel');
+    secPanel.appendChild(el('div', 'panel-h', `章节文件 (${(activeVerObj.sections || []).length})`));
+    if ((activeVerObj.sections || []).length === 0) {
+      secPanel.appendChild(el('p', 'muted', '尚无 sections/*.tex 文件。'));
+    } else {
+      const ul = el('ul', 'paper-sections-list');
+      for (const sec of activeVerObj.sections) {
+        const li = el('li', '');
+        li.appendChild(el('code', '', `sections/${sec}`));
+        ul.appendChild(li);
+      }
+      secPanel.appendChild(ul);
+    }
+
+    if (activeVerObj.latestReviews?.auditor || activeVerObj.latestReviews?.referee) {
+      secPanel.appendChild(el('div', 'panel-h paper-sub-heading', '最新审稿摘要'));
+      for (const [label, rev] of [
+        ['源图谱审计 (Auditor)', activeVerObj.latestReviews.auditor],
+        ['成稿盲审 (Referee)', activeVerObj.latestReviews.referee],
+      ]) {
+        if (!rev) continue;
+        const box = el('div', 'paper-review-note');
+        box.append(el('div', 'paper-review-note-head', `${label} · Round ${rev.round} · ${rev.verdict} (${rev.issueCount} 项)`));
+        box.append(el('p', 'muted', rev.summary));
+        secPanel.appendChild(box);
+      }
+    }
+    lower.appendChild(secPanel);
+
+    // Citation ledger
+    const ledPanel = el('div', 'panel');
+    const entries = Array.isArray(d.ledgerEntries) ? d.ledgerEntries : [];
+    ledPanel.appendChild(el('div', 'panel-h', `引文账本 (${entries.length})`));
+    if (entries.length === 0) {
+      ledPanel.appendChild(el('p', 'muted', 'REFERENCE_LEDGER.json 暂无引文记录。'));
+    } else {
+      const table = el('table', 'paper-ledger-table');
+      const thead = el('thead');
+      const trH = el('tr');
+      for (const h of ['Key', '状态', '文献 / 标识']) trH.appendChild(el('th', '', h));
+      thead.appendChild(trH);
+      table.appendChild(thead);
+      const tbody = el('tbody');
+      for (const entry of entries.slice(0, 80)) {
+        const tr = el('tr');
+        const tdKey = el('td');
+        tdKey.appendChild(el('code', '', entry.key));
+        const tdSt = el('td');
+        tdSt.appendChild(el('span', ledgerBadgeClass(entry.status), entry.status));
+        const infoParts = [entry.title, entry.year, entry.arxiv ? `arXiv:${entry.arxiv}` : '', entry.doi ? `doi:${entry.doi}` : ''].filter(Boolean);
+        const tdInfo = el('td', '', infoParts.join(' · ') || '—');
+        tr.append(tdKey, tdSt, tdInfo);
+        tbody.appendChild(tr);
+      }
+      table.appendChild(tbody);
+      ledPanel.appendChild(table);
+    }
+    lower.appendChild(ledPanel);
+
+    detailPane.appendChild(lower);
+  }
+
+  function renderShell() {
+    root.replaceChildren();
+    const layout = el('div', 'papers-layout');
+
+    // Left sidebar
+    const sidebar = el('aside', 'papers-sidebar');
+    const sideHead = el('div', 'papers-sidebar-head');
+    sideHead.appendChild(el('span', 'panel-h', '论文列表'));
+    const controls = el('div', 'papers-sidebar-controls');
+    const archLabel = el('label', 'papers-archived-toggle');
+    const archInput = el('input');
+    archInput.type = 'checkbox';
+    archInput.checked = includeArchived;
+    archInput.addEventListener('change', () => {
+      includeArchived = archInput.checked;
+      void refresh();
+    });
+    archLabel.append(archInput, el('span', '', '含归档'));
+    const refreshBtn = el('button', 'landing-action', '刷新');
+    refreshBtn.type = 'button';
+    refreshBtn.addEventListener('click', () => void refresh());
+    controls.append(archLabel, refreshBtn);
+    sideHead.appendChild(controls);
+    sidebar.appendChild(sideHead);
+
+    const listEl = el('div', 'papers-list');
+    if (papers.length === 0) {
+      listEl.appendChild(el('div', 'papers-list-empty muted', '暂无 Paper Studio 论文。可在对话中调用 math_paper({ action: "create", sources: [...] }) 创建。'));
+    } else {
+      for (const item of papers) {
+        const card = el('button', `paper-list-item${item.paperId === selectedPaperId ? ' active' : ''}`);
+        card.type = 'button';
+        const top = el('div', 'paper-list-item-top');
+        top.appendChild(el('span', 'paper-list-item-title', item.title || item.paperId));
+        const badge = item.currentVersion
+          ? { text: `READY ${item.currentVersion}`, cls: 'paper-badge is-ready' }
+          : statusBadge(item.latestStatus, false);
+        top.appendChild(el('span', badge.cls, badge.text));
+        const sub = el('div', 'paper-list-item-sub muted',
+          `${(item.sources || []).length} 个源项目 · ${item.pdfPages ? `${item.pdfPages} 页` : '未编译'} · ${fmtTime(item.updatedAt)}`);
+        card.append(top, sub);
+        card.addEventListener('click', () => {
+          if (selectedPaperId === item.paperId) return;
+          selectedPaperId = item.paperId;
+          selectedVersion = item.currentVersion || item.latestVersion || 'v1';
+          pdfPreviewOpen = false;
+          void loadDetail();
+        });
+        listEl.appendChild(card);
+      }
+    }
+    sidebar.appendChild(listEl);
+
+    // Right detail pane
+    const detailPane = el('div', 'papers-detail');
+    renderDetail(detailPane);
+
+    layout.append(sidebar, detailPane);
+    root.appendChild(layout);
+  }
+
+  async function loadDetail() {
+    if (!selectedPaperId) {
+      detailCache = null;
+      renderShell();
+      return;
+    }
+    try {
+      const data = await fetchJson(`/status/${encodeURIComponent(selectedPaperId)}`);
+      if (disposed) return;
+      detailCache = data;
+      renderShell();
+    } catch {
+      if (!disposed) {
+        detailCache = null;
+        renderShell();
+      }
+    }
+  }
+
+  async function refresh() {
+    if (disposed || loading) return;
+    loading = true;
+    try {
+      const data = await fetchJson(`/list${includeArchived ? '?includeArchived=1' : ''}`);
+      if (disposed) return;
+      papers = Array.isArray(data?.papers) ? data.papers : [];
+      if (selectedPaperId && !papers.some(p => p.paperId === selectedPaperId)) {
+        selectedPaperId = null;
+        selectedVersion = null;
+        detailCache = null;
+      }
+      if (!selectedPaperId && papers.length > 0) {
+        selectedPaperId = papers[0].paperId;
+        selectedVersion = papers[0].currentVersion || papers[0].latestVersion || 'v1';
+      }
+      if (selectedPaperId) await loadDetail();
+      else renderShell();
+    } catch {
+      if (!disposed) {
+        root.replaceChildren();
+        renderEmpty(root, '无法读取论文列表', 'Paper Studio 服务暂不可用，请稍后重试。');
+      }
+    } finally {
+      loading = false;
+    }
+  }
+
+  renderShell();
+  return Object.freeze({
+    refresh,
+    dispose() {
+      disposed = true;
+      revokeObjectUrls();
+    },
+  });
+}

@@ -522,6 +522,7 @@ export function createPaperService(sdk, {
 
   return Object.freeze({
     store,
+    getStore: () => store,
     readQuery: query,
     sourceReader: reader,
     bindings,

@@ -99,6 +99,7 @@ export function renderMarkdownMath(node, value) {
 function switchTab(name, proofJump) {
   document.querySelectorAll('.nav-link').forEach((a) => a.classList.toggle('active', a.dataset.tab === name));
   document.querySelectorAll('.tab').forEach((t) => t.classList.toggle('active', t.id === 'tab-' + name));
+  if (name === 'papers') return;
   const binding = current;
   if (!binding) return;
   if (binding.snapshot || binding.workspace) {

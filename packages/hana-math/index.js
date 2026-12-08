@@ -39,7 +39,7 @@ export default defineApp(async sdk => {
     await boot.own(() => view.dispose());
     const services = await registerMathContext(boot.guardedSdk, { probes: delegate(() => probes), readReadiness: boot.readReadiness });
     await boot.registerHandlers();
-    await registerPanel(boot.guardedSdk, view, delegate(() => projects.workspaceDashboard), texCompiler);
+    await registerPanel(boot.guardedSdk, view, delegate(() => projects.workspaceDashboard), texCompiler, delegate(() => papers));
     if (!view.supported) await sdk.logger.warn('Math live dashboard disabled: Host documents API unavailable.');
     await view.registerTool();
     await registerMathResearch(boot.guardedSdk, delegate(() => research), delegate(() => projects));

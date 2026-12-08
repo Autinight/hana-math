@@ -7,7 +7,7 @@
 > 已确认技术决策：App 后端托管 `paper_dispatch`（6 角色固定工具集权限隔离）；多文件交付（`main.pdf` + `arxiv-source.zip`，不展平单文件）；`refs.bib` + `bibtex`（`pdflatex → bibtex → pdflatex × 2`，打包带 `.bbl`）；Phase 1 使用 `STYLE_GUIDE.md` + `BRIEF.md`；源项目 `complete` 时输出 `RESEARCH_NARRATIVE.md` 交接文档。
 ---
 
-## Phase 1：Paper Studio 核心闭环（并行新建，零破坏现有研究功能）
+## Phase 1：Paper Studio 核心闭环（并行新建，零破坏现有研究功能；commit `3e38b0e`）
 
 - [x] **1A. 源项目只读查询层与 `complete` 交接文档**
   - 新增 `paper-studio/project-read-query.mjs`（位于 `packages/hana-math/` 下）：公共跨项目只读查询层，统一封装 `Fact Graph`（含 `encapsulated` 子项目节点按需下钻）、`Global Memory`、`Glossary`、`Subgoals` 与项目元文档读取（基于 [project-core-access.mjs](../packages/hana-math/project-core-access.mjs) 与 Python Core 只读接口，支持单项目省略 `projectId`、多项目按 `projectId` 隔离）。
@@ -62,7 +62,7 @@
 
 ## Phase 3：看板 Paper 视图与旧版管线退场
 
-- [ ] **3A. 研究看板新增 Papers 视图**
+- [x] **3A. 研究看板新增 Papers 视图**
   - 在 `packages/hana-math/ui/dashboard/` 增加 **论文（Papers）** 顶栏视图：展示论文列表、`currentVersion`、源项目映射、章节与审稿/引文状态、PDF 预览与源码下载。
 
 - [ ] **3B. 彻底移除旧版 6,363 行遗留论文管线**

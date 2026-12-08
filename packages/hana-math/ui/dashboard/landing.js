@@ -4,6 +4,7 @@ import { mountDashboard } from './app.js';
 import { decodeSnapshotFile } from './snapshot.mjs';
 import { startDashboard } from './theme.js';
 import { installTabHitRegions } from './tab-hit-regions.mjs';
+import { mountPapersView } from './papers-view.mjs';
 
 // Only the legacy route opts into native document handoff; it is not a catalog entry.
 // Neither URL input nor a selected file supplies a live-project identity.
@@ -21,6 +22,7 @@ document.body.innerHTML = `
       <button type="button" class="nav-link active" data-tab="overview" aria-controls="tab-overview">总览</button>
       <button type="button" class="nav-link" data-tab="graph" aria-controls="tab-graph">事实图</button>
       <button type="button" class="nav-link" data-tab="memory" aria-controls="tab-memory">共享记忆</button>
+      ${workspaceMonitor ? '<button type="button" class="nav-link" data-tab="papers" aria-controls="tab-papers">论文</button>' : ''}
     </nav>
     <span id="refresh-note" class="refresh-note"></span>
   </header>
@@ -66,6 +68,11 @@ document.body.innerHTML = `
       <div id="mem-filters" class="mem-filters" hidden></div>
       <div id="mem-list" class="mem-list"></div>
     </section>
+
+    ${workspaceMonitor ? `<!-- Paper Studio Papers View (Phase 3A) -->
+    <section id="tab-papers" class="tab">
+      <div id="papers-root" class="papers-root"></div>
+    </section>` : ''}
   </main>
 `;
 
@@ -77,6 +84,24 @@ const status = document.querySelector('#landing-status');
 let generation = 0, importing = 0, stopSnapshot, stopDrop;
 const dashboardReady = startDashboard(hana, { workspaceMonitor });
 installTabHitRegions(hana, document.querySelector('.dashboard-landing > .header'));
+
+let papersView = null;
+if (workspaceMonitor) {
+  const papersRoot = document.querySelector('#papers-root');
+  const papersTabBtn = document.querySelector('.nav-link[data-tab="papers"]');
+  if (papersRoot && typeof hana?.api?.fetch === 'function') {
+    papersView = mountPapersView(papersRoot, {
+      fetchApi: async (path, init) => {
+        await Promise.resolve(hana.ready());
+        return hana.api.fetch(path, init);
+      },
+    });
+    papersTabBtn?.addEventListener('click', () => {
+      void papersView.refresh();
+    });
+    window.addEventListener('pagehide', () => papersView?.dispose());
+  }
+}
 
 function clearSnapshot() {
   stopSnapshot?.(); stopSnapshot = undefined;

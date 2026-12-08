@@ -1,6 +1,7 @@
 import { ROLE_IDS, PAPER_ROLE_IDS, profileService, registerEditors } from './profile-service.mjs';
 import { registerWorkspaceDashboardRoutes } from './workspace-dashboard-routes.mjs';
 import { registerTexSettings } from './paper-compile-service.mjs';
+import { registerPaperDashboardRoutes } from './paper-studio/paper-dashboard-routes.mjs';
 
 function projectRoleSubset(result, ids) {
   if (result?.ok === false || result?.error || !Array.isArray(result?.roles)) throw new Error('Invalid role list');
@@ -80,12 +81,13 @@ export async function loadPanel(sdk, texService) {
   };
 }
 
-export async function registerPanel(sdk, dashboardView, workspaceDashboard, texService) {
+export async function registerPanel(sdk, dashboardView, workspaceDashboard, texService, paperService) {
   await sdk.routes.register((app) => {
     app.get('/panel', async (context) => context.json(await loadPanel(sdk, texService)));
     registerEditors(app, profileService(sdk));
     if (texService) registerTexSettings(app, texService);
     dashboardView?.registerRoutes(app);
     if (workspaceDashboard) registerWorkspaceDashboardRoutes(app, workspaceDashboard);
+    if (paperService) registerPaperDashboardRoutes(app, paperService, { texCompiler: texService });
   });
 }
