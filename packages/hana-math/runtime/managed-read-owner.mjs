@@ -266,7 +266,9 @@ export function createManagedReadOwner(sdk) {
     catch (e) {
       s.phase = 'fenced';
       const callerCancelled = e?.code === 'RESEARCH_RUNTIME_CANCELLED' || e?.code === 'RESEARCH_RUNTIME_CAPACITY'
-        || e?.code === 'PROJECT_DASHBOARD_VIEW_DENIED' || e?.code === 'PROJECT_DASHBOARD_VIEW_CHANGED';
+        || e?.code === 'WORKSPACE_MONITOR_UNAVAILABLE'
+        || e?.code === 'PROJECT_DASHBOARD_VIEW_DENIED' || e?.code === 'PROJECT_DASHBOARD_VIEW_CHANGED'
+        || e?.code === 'PROJECT_OWNER_DENIED' || e?.code === 'PROJECT_MAIN_DENIED';
       if (fresh && !s.creationAttempted) slots.delete(projectId);
       else {
         // No command can have started: prepare never returned its descriptor.

@@ -1223,7 +1223,10 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
           if (startChanged || statusChanged || statusErrorChanged) projectUpdated = true;
         }
       }
-      if (projectUpdated) await save(p);
+      if (projectUpdated) {
+        await save(p);
+        resetManagedDashboardSlot(createCore, projectId);
+      }
     }
     return {
       projectId, mode: args.mode, projectUpdated,
@@ -3953,6 +3956,7 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
         dashboardSurfaceSelections.set(surfaceKey, { rootId: family[0].meta.projectId, projectId: target.meta.projectId });
         dashboardSubprojectScopes.delete(surfaceKey);
       }
+      resetManagedDashboardSlot(createCore, target.meta.projectId);
       return workspaceDashboard.current(guard, surfaceKey);
     },
     async read(selection, generation, guard, surfaceKey = 'default') {
@@ -3966,7 +3970,12 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
           if (!family.some(p => p.meta.projectId === scoped.projectId)) return { state: 'unavailable' };
           return await scoped.read(selection, guard);
         } catch (error) {
-          return error === workspaceProjectBusy ? workspaceProjectBusy : { state: 'unavailable' };
+          if (error === workspaceProjectBusy) return workspaceProjectBusy;
+          const errCode = typeof error?.code === 'string' ? error.code : 'UNKNOWN';
+          if (errCode !== 'WORKSPACE_MONITOR_UNAVAILABLE' && errCode !== 'PROJECT_DASHBOARD_VIEW_DENIED') {
+            console.warn(`[hana-math:dashboard] subproject read unavailable (${scoped.projectId}): ${errCode}`);
+          }
+          return { state: 'unavailable' };
         }
       }
       return baseWorkspaceDashboard.read(selection, generation, guard);
@@ -3997,6 +4006,7 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
               savedFollowChoice = { project: p, stamp }; savedFollowReader = null;
             }
           }
+          resetManagedDashboardSlot(createCore, p.meta.projectId);
           if (!lookupWorkspaceGrant(p)) grantWorkspaceDashboard(p, activation);
         }
       } catch { /* the successful Goal result is independent of display */ }
@@ -4015,8 +4025,9 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
         const current = goals.diagnostic(result.projectId);
         if (Number.isSafeInteger(activation) && activation > 0 && current?.generation === result.generation
           && ['sessionId', 'agentId', 'cwd', 'kind'].every(k => p.meta.main?.[k] === result.main?.[k])
-          && dashboardFollowPermits(p) && !lookupWorkspaceGrant(p)) {
-          grantWorkspaceDashboard(p, activation);
+          && dashboardFollowPermits(p)) {
+          resetManagedDashboardSlot(createCore, p.meta.projectId);
+          if (!lookupWorkspaceGrant(p)) grantWorkspaceDashboard(p, activation);
         }
       } catch { /* the successful Goal result is independent of display */ }
     }

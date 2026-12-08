@@ -786,3 +786,85 @@ for (const mode of ['audit EIO','unsettled task','late terminal receipt']) test(
     t.diagnostic(JSON.stringify({mode,error:expected,actualChildPublished:true,faults:hits,audit:{phase:record.phase,revision:record.revision,confirmed:record.settlement.confirmed},noSecondProcess:true,historyUnchanged:true}));
   } finally { gate.resolve(); if(hook){hook.mock.restore();syncBuiltinESMExports();} }
 });
+
+test('dashboard view-guard WORKSPACE_MONITOR_UNAVAILABLE rotation retires slot without permanently fencing project', async t => {
+  const g = await setup(t), projectId = g.p.projectId;
+  await seedDashboard(g, projectId, '代次轮换回归测试');
+  const read = await g.f.service.authorizeDashboardView({ projectId }, origin);
+  const yes = () => true;
+
+  // 1. Provision and confirm initial dashboard read slot (generation 1).
+  const first = await read({ view: 'overview' }, yes);
+  assert.equal(first.project, projectId);
+  assert.equal(first.channel_counts.plan, 1);
+  assert.equal(g.reads.length, 1);
+  const firstSlot = g.reads[0].input.cwd;
+
+  // 2. Simulate workspace monitor epoch rotation throwing WORKSPACE_MONITOR_UNAVAILABLE
+  //    mid-prepare on the reused dashboard slot (inside managed-read-owner prepare/locked).
+  const unavailable = () => Object.assign(new Error('Workspace monitor generation rotated'), { code: 'WORKSPACE_MONITOR_UNAVAILABLE' });
+  const midPrepareBridge = g.bridge(g.reads[0].input.taskId);
+  try {
+    let guardCalls = 0;
+    await assert.rejects(
+      midPrepareBridge.call(
+        { projectId, runId: 'control-00000000-0000-4000-8000-000000000098', role: 'main', author: 'saved-main' },
+        'dashboard_memory',
+        { view: 'overview' },
+        undefined,
+        projectDashboardViewOptions('dashboard_memory', undefined, () => {
+          guardCalls++;
+          if (guardCalls === 4) throw unavailable();
+        }),
+      ),
+      { code: 'RESEARCH_RUNTIME_READ_SLOT_FENCED' },
+    );
+    assert.equal(guardCalls, 4, 'must trip mid-prepare inside managed-read-owner');
+  } finally {
+    await midPrepareBridge.dispose();
+  }
+  assert.equal(g.reads.length, 1, 'no child process should spawn when view guard rotates during prepare');
+
+  // 3. The very next dashboard read must recover with a fresh slot instead of permanent HTTP 409 / READ_SLOT_FENCED.
+  const recovered = await read({ view: 'overview' }, yes);
+  assert.equal(recovered.project, projectId);
+  assert.equal(recovered.channel_counts.plan, 1);
+  assert.equal(g.reads.length, 2);
+  assert.notEqual(g.reads[1].input.cwd, firstSlot, 'retired slot is replaced by a fresh O_EXCL slot');
+  assert.equal(g.reads[1].generation, 1);
+  await g.audit(g.reads[1]);
+
+  // 4. Simulate rotation right before sdk.runtime.start (after prepareFrame succeeded) via direct bridge call.
+  const secondSlot = g.reads[1].input.cwd;
+  const preStartBridge = g.bridge(g.reads[1].input.taskId);
+  try {
+    let guardCalls = 0;
+    await assert.rejects(
+      preStartBridge.call(
+        { projectId, runId: 'control-00000000-0000-4000-8000-000000000099', role: 'main', author: 'saved-main' },
+        'dashboard_memory',
+        { view: 'overview' },
+        undefined,
+        projectDashboardViewOptions('dashboard_memory', undefined, () => {
+          guardCalls++;
+          // All 7 prepare() checks pass on warm reuse; 8th check is pre-start inside research-runtime.
+          if (guardCalls === 8) throw unavailable();
+        }),
+      ),
+      err => err?.code === 'RESEARCH_RUNTIME_FAILED' && err?.cause?.code === 'WORKSPACE_MONITOR_UNAVAILABLE',
+    );
+    assert.equal(guardCalls, 8, 'must trip at pre-start check after prepare returned descriptor');
+  } finally {
+    await preStartBridge.dispose();
+  }
+  assert.equal(g.reads.length, 2, 'pre-start view-guard rotation must not launch a child');
+
+  // 5. Next dashboard read still succeeds cleanly on a new slot.
+  const recoveredAfterPreStart = await read({ view: 'channels' }, yes);
+  assert.equal(recoveredAfterPreStart.channels.length, 11);
+  assert.equal(g.reads.length, 3);
+  assert.notEqual(g.reads[2].input.cwd, secondSlot);
+  assert.equal(g.reads[2].generation, 1);
+  await g.audit(g.reads[2]);
+  assert.deepEqual(await g.beforeHistory(), g.beforeOld);
+});
