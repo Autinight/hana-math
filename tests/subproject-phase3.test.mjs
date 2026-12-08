@@ -619,6 +619,19 @@ test('Phase 3 post-restart subproject recovery (new & legacy), parent subproject
   assert.equal(childNewRecovered.state, 'active');
   streamingSessionIds.delete(delNew.childMainSessionId);
 
+  // Parent Main can inspect/reconcile delegated subproject runs too (while foreign callers cannot).
+  const parentReconcileChild = good(await restartedTools.get('math_project').execute({
+    action: 'reconcile_runs', projectId: childLegacyId, mode: 'inspect', context: parentMainCtx,
+  }));
+  assert.equal(parentReconcileChild.projectId, childLegacyId);
+  assert.equal(parentReconcileChild.allSettled, true);
+  const foreignReconcileChild = await restartedTools.get('math_project').execute({
+    action: 'reconcile_runs', projectId: childLegacyId, mode: 'inspect',
+    context: { callToken: 'foreign-token', sessionPath: '/fixture/foreign-session.jsonl' },
+  });
+  assert.equal(foreignReconcileChild.isError, true);
+  assert.equal(foreignReconcileChild.details.error.code, 'PROJECT_OWNER_DENIED');
+
   // Creator can still pause and resume subproject Goal too.
   good(await restartedTools.get('math_goal').execute({ action: 'pause', projectId: childLegacyId, context: creatorOrigin }));
   assert.equal((await restartedService.goal('status', { projectId: childLegacyId }, creatorOrigin)).state, 'paused');

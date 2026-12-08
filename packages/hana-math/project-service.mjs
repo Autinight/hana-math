@@ -1120,20 +1120,37 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
     // No status/refresh/result/Core/Goal or locator migration on this read-only route.
     return research.projectVerificationReads({ ...ids, workerId }, { recheck, budget });
   }
+  async function authorizeRecoveryActor(p, ctx, guard) {
+    try {
+      const actor = await authorize(p, ctx, false, guard, { readOnly: true });
+      if (actor === 'creator' || actor === 'main') return actor;
+    } catch (error) {
+      if (!isSubproject(p.meta) || !['PROJECT_OWNER_DENIED', 'PROJECT_MAIN_DENIED'].includes(error?.code)) throw error;
+      const parent = projects.get(p.meta.parentProjectId);
+      check(parent && parent.meta.projectId === p.meta.parentProjectId, 'PROJECT_OWNER_DENIED');
+      const parentActor = await authorize(parent, ctx, true, guard, { readOnly: true });
+      check(parentActor === 'main', 'PROJECT_OWNER_DENIED');
+      if (p.detailsDeferred) await ensureProjectDetails(p);
+      return 'parent-main';
+    }
+    throw failure('PROJECT_OWNER_DENIED');
+  }
   async function recheck(args, ctx) {
     fields(args, ['projectId', 'workerId', 'runId']);
     check([Object.prototype, null].includes(Object.getPrototypeOf(args)) && Reflect.ownKeys(args).length === 3
       && ['projectId', 'workerId', 'runId'].every(key => Object.getOwnPropertyDescriptor(args, key)?.enumerable === true
         && Object.hasOwn(Object.getOwnPropertyDescriptor(args, key), 'value')), 'PROJECT_INVALID_INPUT');
     const ids = Object.fromEntries(['projectId', 'workerId', 'runId'].map(key => [key, contextId(args[key])]));
-    const p = get(ids.projectId), meta = p.meta, creator = meta.creator;
+    const p = get(ids.projectId), meta = p.meta, creator = meta.creator, main = meta.main;
     const creatorId = creator?.sessionId, creatorPath = creator?.sessionPath, rejected = meta.creatorRejected, callerPath = ctx?.sessionPath;
+    const mainId = main?.sessionId, mainAgent = main?.agentId;
     let worker, members;
     const guard = () => {
       openForBusiness();
       check(projects.get(ids.projectId) === p && p.meta === meta && meta.projectId === ids.projectId
         && meta.creator === creator && creator?.sessionId === creatorId && creator?.sessionPath === creatorPath
-        && meta.creatorRejected === rejected && ctx?.sessionPath === callerPath, 'PROJECT_RECHECK_CHANGED');
+        && meta.creatorRejected === rejected && meta.main === main && main?.sessionId === mainId && main?.agentId === mainAgent
+        && ctx?.sessionPath === callerPath, 'PROJECT_RECHECK_CHANGED');
       if (!worker) return;
       const all = workersOf(meta), owners = all.flatMap(w => Array.isArray(w?.runs) ? w.runs.filter(id => id === ids.runId).map(() => w) : []);
       check((!Object.hasOwn(meta, 'extraWorkers') || Array.isArray(meta.extraWorkers)) && all.length === members.length && all.every((w, i) => w === members[i])
@@ -1143,9 +1160,8 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
         && worker.workerId === ids.workerId && owners.length === 1 && owners[0] === worker, 'PROJECT_WORKER_MISMATCH');
     };
     // Authorization precedes any run/membership lookup. readOnly prevents locator
-    // migration only: this creator-only action can mutate Host cleanup resources.
-    const actor = await authorize(p, ctx, false, guard, { readOnly: true });
-    check(actor === 'creator', 'PROJECT_OWNER_DENIED'); guard();
+    // migration only: creator, bound main, or parent main (for subprojects) may settle cleanup fences.
+    await authorizeRecoveryActor(p, ctx, guard); guard();
     members = workersOf(meta); worker = members.find(w => w?.workerId === ids.workerId);
     check(worker, 'PROJECT_WORKER_MISMATCH'); guard();
     check(typeof research.projectWorkerRecheck === 'function', 'PROJECT_RECHECK_UNAVAILABLE');
@@ -1160,16 +1176,17 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
       args.runIds.forEach(id => check(typeof id === 'string' && /^run-[a-z0-9][a-z0-9-]{0,59}$/.test(id), 'PROJECT_INVALID_INPUT'));
       check(new Set(args.runIds).size === args.runIds.length, 'PROJECT_INVALID_INPUT');
     }
-    const p = get(projectId), meta = p.meta, creator = meta.creator;
+    const p = get(projectId), meta = p.meta, creator = meta.creator, main = meta.main;
     const creatorId = creator?.sessionId, creatorPath = creator?.sessionPath, rejected = meta.creatorRejected, callerPath = ctx?.sessionPath;
+    const mainId = main?.sessionId, mainAgent = main?.agentId;
     const guard = () => {
       openForBusiness();
       check(projects.get(projectId) === p && p.meta === meta && meta.projectId === projectId
         && meta.creator === creator && creator?.sessionId === creatorId && creator?.sessionPath === creatorPath
-        && meta.creatorRejected === rejected && ctx?.sessionPath === callerPath, 'PROJECT_RECONCILE_CHANGED');
+        && meta.creatorRejected === rejected && meta.main === main && main?.sessionId === mainId && main?.agentId === mainAgent
+        && ctx?.sessionPath === callerPath, 'PROJECT_RECONCILE_CHANGED');
     };
-    const actor = await authorize(p, ctx, false, guard, { readOnly: true });
-    check(actor === 'creator', 'PROJECT_OWNER_DENIED'); guard();
+    await authorizeRecoveryActor(p, ctx, guard); guard();
     const workers = workersOf(meta);
     const ownerByRun = new Map();
     for (const w of workers) {

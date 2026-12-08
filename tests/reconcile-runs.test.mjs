@@ -270,8 +270,12 @@ test('reconcile_runs inspects blockers, settles dirty stopped runs and failed AP
   let app = await boot();
   const mainCtx = { callToken: 'main-token', sessionPath: mainSession.path };
 
-  // 1. Non-creator cannot call reconcile_runs
-  await assert.rejects(app.projects.reconcileRuns({ projectId, mode: 'inspect' }, mainCtx), { code: 'PROJECT_OWNER_DENIED' });
+  // 1. Foreign callers cannot call reconcile_runs, while bound main can inspect and apply
+  const foreignCtx = { callToken: 'foreign-token', sessionPath: '/fixture/foreign-reconcile.jsonl' };
+  await assert.rejects(app.projects.reconcileRuns({ projectId, mode: 'inspect' }, foreignCtx), { code: 'PROJECT_OWNER_DENIED' });
+  const mainInspected = await app.projects.reconcileRuns({ projectId, mode: 'inspect' }, mainCtx);
+  assert.equal(mainInspected.allSettled, false);
+  assert.equal(mainInspected.runs.find(r => r.runId === run1).status, 'needs-reconcile');
 
   // 2. doctor reads the same deferred runs instead of throwing RUN_NOT_FOUND
   const docBefore = await app.projects.doctor({ projectId }, mainCtx);

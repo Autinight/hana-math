@@ -1088,7 +1088,7 @@ test('recheck strictly requires three explicit IDs, declares Host mutations and 
   const f = await fixture(t, { nativeProjects: true }), args = { projectId: PROJECT, workerId: 'worker-1', runId: RUN };
   const tool = f.tools.get('math_project'), variant = tool.parameters.oneOf.find(v => v.properties.action.const === 'recheck');
   assert.deepEqual(variant.required, ['action', 'projectId', 'workerId', 'runId']); assert.equal(variant.additionalProperties, false);
-  assert.match(tool.description, /Creator only: recheck/); assert.match(tool.description, /may remove schedules, abort sessions, fail tasks/);
+  assert.match(tool.description, /Creator or bound main \(or parent main for a delegated subproject\): recheck/); assert.match(tool.description, /may remove schedules, abort sessions, fail tasks/);
   assert.equal(tool.autoAllow, undefined);
   for (const key of Object.keys(args)) {
     const input = { action: 'recheck', ...args }; delete input[key];
@@ -1423,7 +1423,7 @@ test('reconcile_runs validates projectId, mode, and optional unique runIds befor
   assert.equal(variant.additionalProperties, false);
   assert.deepEqual(Object.keys(variant.properties).sort(), ['action', 'mode', 'projectId', 'runIds']);
   assert.deepEqual(variant.properties.mode, { type: 'string', enum: ['inspect', 'apply'] });
-  assert.match(tool.description, /Creator only: reconcile_runs/);
+  assert.match(tool.description, /Creator or bound main \(or parent main for a delegated subproject\): reconcile_runs/);
   f.projects.reconcileRuns = async (args, ctx) => {
     f.calls.push({ method: 'project.reconcileRuns', args, context: ctx });
     return { projectId: args.projectId, mode: args.mode, projectUpdated: false, allSettled: true, runs: [] };

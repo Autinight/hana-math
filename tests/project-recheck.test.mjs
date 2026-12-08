@@ -21,19 +21,27 @@ async function loaded(t, f, p) {
 }
 function counts(f) { return Object.fromEntries(['tasks', 'schedules', 'unschedules', 'sessions', 'sends', 'starts', 'stops', 'core', 'factories'].map(k => [k, f.calls[k].length])); }
 
-for (const caller of ['main', 'moved-main', 'worker', 'other-creator']) test(`recheck denies ${caller} for existing and nonexistent run before Research`, async t => {
+for (const caller of ['worker', 'other-creator']) test(`recheck denies ${caller} for existing and nonexistent run before Research`, async t => {
+  const { f, p, args } = await assigned(t);
+  const ctx = { callToken: 'genuine-fixture', sessionPath: '/fixture/' + caller };
+  f.host.set(ctx.sessionPath, { sessionId: caller, path: ctx.sessionPath, ownerPluginId: caller === 'worker' ? APP : null,
+    namespace: caller === 'worker' ? 'app' : 'home', visibility: caller === 'worker' ? 'plugin_private' : 'public', lifecycle: 'active' });
+  const before = counts(f), file = path.join(f.dataDir, 'research/projects', p.projectId, 'project.json'), bytes = await fs.readFile(file);
+  for (const runId of [args.runId, 'run-does-not-exist']) await assert.rejects(f.service.recheck({ ...args, runId }, ctx), { code: 'PROJECT_OWNER_DENIED' });
+  assert.equal(f.calls.rechecks, undefined); assert.deepEqual(counts(f), before); assert.deepEqual(await fs.readFile(file), bytes);
+});
+
+for (const caller of ['main', 'moved-main']) test(`recheck allows bound ${caller} without migrating project locator`, async t => {
   const { f, p, args } = await assigned(t); let ctx = p.context;
   if (caller === 'moved-main') {
     const row = f.host.get(ctx.sessionPath); f.host.delete(ctx.sessionPath);
     ctx = { ...ctx, sessionPath: '/fixture/moved-main.jsonl' }; f.host.set(ctx.sessionPath, { ...row, path: ctx.sessionPath });
-  } else if (caller !== 'main') {
-    ctx = { callToken: 'genuine-fixture', sessionPath: '/fixture/' + caller };
-    f.host.set(ctx.sessionPath, { sessionId: caller, path: ctx.sessionPath, ownerPluginId: caller === 'worker' ? APP : null,
-      namespace: caller === 'worker' ? 'app' : 'home', visibility: caller === 'worker' ? 'plugin_private' : 'public', lifecycle: 'active' });
   }
   const before = counts(f), file = path.join(f.dataDir, 'research/projects', p.projectId, 'project.json'), bytes = await fs.readFile(file);
-  for (const runId of [args.runId, 'run-does-not-exist']) await assert.rejects(f.service.recheck({ ...args, runId }, ctx), { code: 'PROJECT_OWNER_DENIED' });
-  assert.equal(f.calls.rechecks, undefined); assert.deepEqual(counts(f), before); assert.deepEqual(await fs.readFile(file), bytes);
+  const result = await f.service.recheck(args, ctx);
+  assert.equal(result.code, 'RECHECK_NOT_NEEDED');
+  assert.deepEqual(f.calls.rechecks, [args]);
+  assert.deepEqual(counts(f), before); assert.deepEqual(await fs.readFile(file), bytes);
 });
 
 test('recheck creator uses exact historical membership, not lastRun, with no Project writes or unrelated controls', async t => {

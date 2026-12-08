@@ -4675,7 +4675,7 @@ test('deferred recheck enforces exact identity, terminal/clean state, guard vali
 
   // End-to-end creator-only ProjectService.recheck -> Main assign unblocked under deferHistoricalWork (real restart).
   const pf = await projectFixture(t, { multiWorker: true });
-  const p = await pf.create({ problem: 'mayer deferred fixture', workers: 2 });
+  const p = await pf.create({ problem: 'mayer deferred fixture', workers: 2, startGoal: false });
   const rrun = 'run-e2e-stopped';
   const g = await fixture(t, {
     createService: (sdk, options) => createResearchService(sdk, { ...options, deferHistoricalWork: true }),
@@ -4707,14 +4707,14 @@ test('deferred recheck enforces exact identity, terminal/clean state, guard vali
   });
   t.after(() => restarted.dispose());
 
-  // Main cannot assign before recheck, and Main cannot invoke creator-only recheck.
+  // Main cannot assign before recheck, foreign callers cannot invoke recheck, and wrong worker is rejected.
   await restarted.goal('start', { projectId: p.projectId, authorized: true }, projectOrigin);
   await assert.rejects(restarted.assign({ workerId: 'worker-1', task: 'blocked task' }, p.context), { code: 'PROJECT_HISTORY_UNCONFIRMED' });
-  await assert.rejects(restarted.recheck({ projectId: p.projectId, workerId: 'worker-1', runId: rrun }, p.context), { code: 'PROJECT_OWNER_DENIED' });
-  await assert.rejects(restarted.recheck({ projectId: p.projectId, workerId: 'worker-2', runId: rrun }, projectOrigin), { code: 'PROJECT_WORKER_MISMATCH' });
+  await assert.rejects(restarted.recheck({ projectId: p.projectId, workerId: 'worker-1', runId: rrun }, { callToken: 'foreign-token', sessionPath: '/fixture/foreign-recheck.jsonl' }), { code: 'PROJECT_OWNER_DENIED' });
+  await assert.rejects(restarted.recheck({ projectId: p.projectId, workerId: 'worker-2', runId: rrun }, p.context), { code: 'PROJECT_WORKER_MISMATCH' });
 
-  // Original creator calls recheck -> settles, and Main assign now succeeds!
-  const settled = await restarted.recheck({ projectId: p.projectId, workerId: 'worker-1', runId: rrun }, projectOrigin);
+  // Bound Main calls recheck -> settles, and Main assign now succeeds!
+  const settled = await restarted.recheck({ projectId: p.projectId, workerId: 'worker-1', runId: rrun }, p.context);
   assert.equal(settled.state, 'settled'); assert.equal(settled.code, 'RECHECK_SETTLED');
   const assigned = await restarted.assign({ workerId: 'worker-1', task: 'unblocked task' }, p.context);
   assert.equal(assigned.assigned, true);
