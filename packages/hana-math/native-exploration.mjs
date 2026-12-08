@@ -1,13 +1,23 @@
 export const NATIVE_EXPLORATION_TOOLS = Object.freeze(['subagent', 'subagent_reply', 'subagent_message', 'subagent_close']);
+export const MODERN_EXPLORATION_TOOLS = Object.freeze(['agent']);
+
+export function hasNativeExplorationTools(names) {
+  return Array.isArray(names) && (MODERN_EXPLORATION_TOOLS.every(name => names.includes(name))
+    || NATIVE_EXPLORATION_TOOLS.every(name => names.includes(name)));
+}
+
+export function hasNoNativeExplorationTools(names) {
+  return Array.isArray(names) && MODERN_EXPLORATION_TOOLS.every(name => !names.includes(name))
+    && NATIVE_EXPLORATION_TOOLS.every(name => !names.includes(name));
+}
 
 export const NATIVE_EXPLORATION_GUIDANCE = 'Exploratory subagents are for speculative text-only mathematics, never accepted facts. Every NEW launch requires the confirmed DIFFERENT App explorer Agent and explicit provider/model below, with access:"read". Never omit agent/model or reuse the caller main Agent: native bootstrap/default behavior is not App main inheritance and may target a global persona. Include sufficient problem, canonical facts and context plus the full no-computation boundary in each assignment. Explore proof mechanisms, alternative routes, structural counterexamples, literature techniques, technical obstacles and architecture; no main Goal/coordinator duty, fact submission or global-memory mutation. Child tools do not inherit the parent exact active selection; Host read-only restrictions are separate. Do not use worker-local memory or raw research-session reads. All mathematics is TEXT ONLY: no numerical/symbolic programs, brute force, solvers, proof assistants or executable mathematical experiments, not even tiny checks. Advice is not an accepted fact or predecessor; promising leads must go through worker then verifier. Before using advice, confirm the exact explorer Agent identity from returned executorAgentId/agentId or native current_status subagents agentId for the actual threadId; requestedAgentId records the requested target, not child-model execution. Check any available child-model evidence, but when none is exposed record actualChildModel UNKNOWN (not verified), keep advice speculative, and do not disable exploration solely because child-model evidence is absent. current_status key=model reports the invoking main model only; the native subagent status projection exposes no child-model field. Never read raw child sessions or fabricate/infer child-model evidence from parent observer APIs or configured selection. Preserve each native threadId; use subagent_reply, subagent_message and subagent_close with that actual threadId. Existing children keep their old identities: never relabel, replace or replay them automatically. If actual Agent identity mismatches or cannot be confirmed, or native explicit model/target selection is denied, report exploration unavailable and continue worker/verifier; never fallback to Shiraha, another global/default Agent or main.';
 
 // Tool-selection availability only; a separate confirmed explorer descriptor is required. Never authority.
 export function nativeExplorationState(selection) {
-  if (selection?.exploration?.state === 'available' && Array.isArray(selection.requested)
-    && NATIVE_EXPLORATION_TOOLS.every(name => selection.requested.includes(name))) return 'available';
+  if (selection?.exploration?.state === 'available' && hasNativeExplorationTools(selection.requested)) return 'available';
   if (selection?.exploration?.state === 'unavailable' && selection.exploration.errorCode === 'APP_HOST_ERROR'
-    && Array.isArray(selection.requested) && NATIVE_EXPLORATION_TOOLS.every(name => !selection.requested.includes(name))) return 'unavailable';
+    && hasNoNativeExplorationTools(selection.requested)) return 'unavailable';
   return 'unknown';
 }
 

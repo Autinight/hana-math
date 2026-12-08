@@ -1,21 +1,31 @@
 import path from 'node:path';
 import { readResearchSessionInfo } from './research-session-info.mjs';
 import { NATIVE_RESEARCH_TOOLS } from './native-literature.mjs';
-import { NATIVE_EXPLORATION_TOOLS, resolveNativeExplorer } from './native-exploration.mjs';
+import { NATIVE_EXPLORATION_TOOLS, MODERN_EXPLORATION_TOOLS, hasNativeExplorationTools, resolveNativeExplorer } from './native-exploration.mjs';
 import { isPreparedToolSelectionError, recoverFreshToolSelection } from './prepared-tool-selection.mjs';
 
 const APP = 'hana-math';
-const BASE_BUILTIN_TOOLS = Object.freeze([...NATIVE_RESEARCH_TOOLS, 'wait_for_tasks', 'current_status', 'loop_control']);
-const BUILTIN_TOOLS = Object.freeze([...NATIVE_RESEARCH_TOOLS, ...NATIVE_EXPLORATION_TOOLS, 'wait_for_tasks', 'current_status', 'loop_control']);
+const LEGACY_TASK_TOOLS = Object.freeze(['wait_for_tasks']);
+const MODERN_TASK_TOOLS = Object.freeze(['task']);
+const CORE_REQUIRED_BUILTINS = Object.freeze([...NATIVE_RESEARCH_TOOLS, 'current_status', 'loop_control']);
+const RETIRED_BUILTIN_TOOLS = Object.freeze([...NATIVE_EXPLORATION_TOOLS, ...LEGACY_TASK_TOOLS]);
+const BASE_BUILTIN_TOOLS = Object.freeze([...NATIVE_RESEARCH_TOOLS, ...LEGACY_TASK_TOOLS, 'current_status', 'loop_control']);
+const BUILTIN_TOOLS = Object.freeze([...NATIVE_RESEARCH_TOOLS, ...NATIVE_EXPLORATION_TOOLS, ...LEGACY_TASK_TOOLS, 'current_status', 'loop_control']);
+const MODERN_BASE_BUILTIN_TOOLS = Object.freeze([...NATIVE_RESEARCH_TOOLS, ...MODERN_TASK_TOOLS, 'current_status', 'loop_control']);
+const MODERN_BUILTIN_TOOLS = Object.freeze([...NATIVE_RESEARCH_TOOLS, ...MODERN_EXPLORATION_TOOLS, ...MODERN_TASK_TOOLS, 'current_status', 'loop_control']);
 const APP_TOOLS = Object.freeze(['gm_add', 'gm_search', 'gm_recent', 'gm_get', 'fact_search', 'fact_get', 'fact_revoke', 'fact_graph_map', 'graph_neighbors', 'math_subgoal', 'search_arxiv_theorems', 'math_assign', 'math_project']);
 const LEGACY_APP_TOOLS = Object.freeze(['gm_add', 'gm_search', 'fact_search', 'fact_revoke', 'search_arxiv_theorems', 'math_assign', 'math_project']);
 const PHASE1_APP_TOOLS = Object.freeze(['gm_add', 'gm_search', 'gm_recent', 'gm_get', 'fact_search', 'fact_revoke', 'search_arxiv_theorems', 'math_assign', 'math_project']);
 const PHASE2_APP_TOOLS = Object.freeze(['gm_add', 'gm_search', 'gm_recent', 'gm_get', 'fact_search', 'fact_revoke', 'fact_graph_map', 'graph_neighbors', 'math_subgoal', 'search_arxiv_theorems', 'math_assign', 'math_project']);
 const BASE_TOOL_NAMES = Object.freeze([...BASE_BUILTIN_TOOLS, ...APP_TOOLS]);
 const TOOL_NAMES = Object.freeze([...BUILTIN_TOOLS, ...APP_TOOLS]);
+const MODERN_BASE_TOOL_NAMES = Object.freeze([...MODERN_BASE_BUILTIN_TOOLS, ...APP_TOOLS]);
+const MODERN_TOOL_NAMES = Object.freeze([...MODERN_BUILTIN_TOOLS, ...APP_TOOLS]);
 const GOAL_APP_TOOLS = Object.freeze([...APP_TOOLS, 'math_goal_main']);
 const BASE_GOAL_TOOL_NAMES = Object.freeze([...BASE_TOOL_NAMES, 'math_goal_main']);
 const GOAL_TOOL_NAMES = Object.freeze([...TOOL_NAMES, 'math_goal_main']);
+const MODERN_BASE_GOAL_TOOL_NAMES = Object.freeze([...MODERN_BASE_TOOL_NAMES, 'math_goal_main']);
+const MODERN_GOAL_TOOL_NAMES = Object.freeze([...MODERN_TOOL_NAMES, 'math_goal_main']);
 const LEGACY_BASE_GOAL_TOOL_SETS = Object.freeze([
   Object.freeze([...BASE_BUILTIN_TOOLS, ...LEGACY_APP_TOOLS, 'math_goal_main']),
   Object.freeze([...BASE_BUILTIN_TOOLS, ...PHASE1_APP_TOOLS, 'math_goal_main']),
@@ -71,7 +81,7 @@ function creationInfo(value) {
 }
 function selectionInfo(value, requested = TOOL_NAMES, explorationErrorCode = null) {
   if (!object(value)) return null;
-  const explorationAvailable = NATIVE_EXPLORATION_TOOLS.every(name => requested.includes(name));
+  const explorationAvailable = hasNativeExplorationTools(requested);
   return { sessionId: text(value.sessionId) ? value.sessionId : null, requested: [...requested],
     resolved: Array.isArray(value.toolNames) && value.toolNames.every((name) => text(name, 256)) ? [...value.toolNames] : null,
     effective: ['current', 'next-turn'].includes(value.effective) ? value.effective : null,
@@ -81,19 +91,99 @@ function selectionInfo(value, requested = TOOL_NAMES, explorationErrorCode = nul
 }
 function toolNames(value) { return Array.isArray(value) && value.every((name) => text(name, 256)) && new Set(value).size === value.length; }
 function sameTools(left, right) { return toolNames(left) && toolNames(right) && left.length === right.length && left.every((name) => right.includes(name)); }
+function normalizeBuiltinToolName(name) {
+  if (NATIVE_EXPLORATION_TOOLS.includes(name)) return MODERN_EXPLORATION_TOOLS[0];
+  if (LEGACY_TASK_TOOLS.includes(name)) return MODERN_TASK_TOOLS[0];
+  return name;
+}
+function equivalentTools(left, right) {
+  if (sameTools(left, right)) return true;
+  if (!toolNames(left) || !toolNames(right)) return false;
+  const a = new Set(left.map(normalizeBuiltinToolName)), b = new Set(right.map(normalizeBuiltinToolName));
+  return a.size === b.size && [...a].every((name) => b.has(name));
+}
 function confirmTarget(names, requested) {
-  const required = requested.includes(NATIVE_EXPLORATION_TOOLS[0]) ? BUILTIN_TOOLS : BASE_BUILTIN_TOOLS;
-  // Verify required builtins are present and no unsafe tool is enabled; tolerate Host adding new safe tools across upgrades.
-  check(toolNames(names) && names.length >= required.length && required.every((name) => names.includes(name))
+  const needsExploration = hasNativeExplorationTools(requested);
+  const hasTaskTool = Array.isArray(names) && (MODERN_TASK_TOOLS.every((name) => names.includes(name))
+    || LEGACY_TASK_TOOLS.every((name) => names.includes(name)));
+  const hasExplorationTool = !needsExploration || hasNativeExplorationTools(names);
+  const minBuiltins = CORE_REQUIRED_BUILTINS.length + 1
+    + (needsExploration ? (MODERN_EXPLORATION_TOOLS.every((name) => names.includes(name)) ? MODERN_EXPLORATION_TOOLS.length : NATIVE_EXPLORATION_TOOLS.length) : 0);
+  // Verify required builtins (supporting both Hana <=1.6.31 subagent*/wait_for_tasks and >=1.6.40 agent/task) are present
+  // and no unsafe tool is enabled; tolerate Host adding new safe tools across upgrades.
+  check(toolNames(names) && names.length >= minBuiltins
+    && CORE_REQUIRED_BUILTINS.every((name) => names.includes(name))
+    && hasTaskTool && hasExplorationTool
     && names.every((name) => !UNSAFE_TOOLS.has(name.toLowerCase())), 'TOOL_SELECTION_UNCONFIRMED');
 }
-function unavailableToolSelection(error) {
-  if (error?.code !== 'APP_HOST_ERROR' || error.operation !== 'session:set-active-tools' || typeof error.message !== 'string') return false;
+function parseUnavailableToolSelection(error) {
+  if (error?.code !== 'APP_HOST_ERROR' || error.operation !== 'session:set-active-tools' || typeof error.message !== 'string') return null;
   // These exact Host preflight errors precede persistence. All other failures
   // retain their uncertainty; a rejected receipt never enters this branch.
-  if (error.message === 'session tool selection names tools that are not configured for this session') return true;
-  const listed = /^(?:session tool selection contains unavailable tool names|setSessionActiveTools: requested tools are unavailable for this session): ([a-z_]+(?:, [a-z_]+){0,3})$/.exec(error.message);
-  return !!listed && listed[1].split(', ').every(name => NATIVE_EXPLORATION_TOOLS.includes(name));
+  if (error.message === 'session tool selection names tools that are not configured for this session') return { kind: 'count' };
+  const listed = /^(?:session tool selection contains unavailable tool names|setSessionActiveTools: requested tools are unavailable for this session): ([a-z_]+(?:, [a-z_]+){0,7})$/.exec(error.message);
+  return listed ? { kind: 'names', names: listed[1].split(', ') } : null;
+}
+async function applyToolSelectionWithCompatibility({ sessionId, initialRequested, includeGoalTools, setActiveTools, onAttempt }) {
+  const legacyFull = includeGoalTools ? GOAL_TOOL_NAMES : TOOL_NAMES;
+  const legacyBase = includeGoalTools ? BASE_GOAL_TOOL_NAMES : BASE_TOOL_NAMES;
+  const modernFull = includeGoalTools ? MODERN_GOAL_TOOL_NAMES : MODERN_TOOL_NAMES;
+  const modernBase = includeGoalTools ? MODERN_BASE_GOAL_TOOL_NAMES : MODERN_BASE_TOOL_NAMES;
+  let activeRequested = initialRequested;
+  let explorationErrorCode = null;
+  const attempt = async (nextRequested, nextExplorationErrorCode = explorationErrorCode) => {
+    activeRequested = nextRequested;
+    explorationErrorCode = nextExplorationErrorCode;
+    onAttempt?.({ requested: activeRequested, explorationErrorCode });
+    return await setActiveTools({ sessionId, toolNames: [...activeRequested] });
+  };
+  try {
+    return { selection: await attempt(activeRequested), requested: activeRequested, explorationErrorCode };
+  } catch (error) {
+    const parsed = parseUnavailableToolSelection(error);
+    if (!parsed) throw error;
+    if (parsed.kind === 'names') {
+      if (sameTools(activeRequested, legacyFull)
+        && parsed.names.every((name) => RETIRED_BUILTIN_TOOLS.includes(name))
+        && parsed.names.some((name) => LEGACY_TASK_TOOLS.includes(name))) {
+        try {
+          return { selection: await attempt(modernFull, null), requested: activeRequested, explorationErrorCode };
+        } catch (modernError) {
+          const modernParsed = parseUnavailableToolSelection(modernError);
+          if (!modernParsed || (modernParsed.kind === 'names' && !modernParsed.names.every((name) => MODERN_EXPLORATION_TOOLS.includes(name)))) throw modernError;
+          return { selection: await attempt(modernBase, codeOf(modernError)), requested: activeRequested, explorationErrorCode };
+        }
+      }
+      if (sameTools(activeRequested, legacyFull) && parsed.names.every((name) => MODERN_EXPLORATION_TOOLS.includes(name))) {
+        return { selection: await attempt(modernBase, codeOf(error)), requested: activeRequested, explorationErrorCode };
+      }
+      if (sameTools(activeRequested, legacyFull) && parsed.names.every((name) => NATIVE_EXPLORATION_TOOLS.includes(name))) {
+        try {
+          return { selection: await attempt(legacyBase, codeOf(error)), requested: activeRequested, explorationErrorCode };
+        } catch (baseError) {
+          const baseParsed = parseUnavailableToolSelection(baseError);
+          if (baseParsed?.kind === 'names' && baseParsed.names.every((name) => LEGACY_TASK_TOOLS.includes(name))) {
+            return { selection: await attempt(modernBase, explorationErrorCode), requested: activeRequested, explorationErrorCode };
+          }
+          throw baseError;
+        }
+      }
+      if (sameTools(activeRequested, legacyBase) && parsed.names.every((name) => LEGACY_TASK_TOOLS.includes(name))) {
+        return { selection: await attempt(modernBase, explorationErrorCode), requested: activeRequested, explorationErrorCode };
+      }
+      if (sameTools(activeRequested, modernFull) && parsed.names.every((name) => MODERN_EXPLORATION_TOOLS.includes(name))) {
+        return { selection: await attempt(modernBase, codeOf(error)), requested: activeRequested, explorationErrorCode };
+      }
+      throw error;
+    }
+    if (sameTools(activeRequested, legacyFull)) {
+      return { selection: await attempt(legacyBase, codeOf(error)), requested: activeRequested, explorationErrorCode };
+    }
+    if (sameTools(activeRequested, modernFull)) {
+      return { selection: await attempt(modernBase, codeOf(error)), requested: activeRequested, explorationErrorCode };
+    }
+    throw error;
+  }
 }
 // Diagnostic only: never use this projection to decide whether to retry.
 function toolSelectionFailure(operation, error, requested) {
@@ -307,13 +397,19 @@ export async function createProjectMainSession(sdk, input) {
       return sdk.sessions.getToolSelection(input);
     };
     async function setInitialTools() {
-      try { return await setActiveTools({ sessionId, toolNames: [...activeRequested] }); }
-      catch (error) {
-        if (!NATIVE_EXPLORATION_TOOLS.every(name => requested.includes(name)) || !unavailableToolSelection(error)) throw error;
-        explorationErrorCode = codeOf(error);
-        activeRequested = includeGoalTools ? BASE_GOAL_TOOL_NAMES : BASE_TOOL_NAMES;
-        return setActiveTools({ sessionId, toolNames: [...activeRequested] });
-      }
+      const applied = await applyToolSelectionWithCompatibility({
+        sessionId,
+        initialRequested: activeRequested,
+        includeGoalTools,
+        setActiveTools,
+        onAttempt(next) {
+          activeRequested = next.requested;
+          explorationErrorCode = next.explorationErrorCode;
+        },
+      });
+      activeRequested = applied.requested;
+      explorationErrorCode = applied.explorationErrorCode;
+      return applied.selection;
     }
     try {
       selection = await setInitialTools().catch(async error => {
@@ -367,9 +463,12 @@ export async function readProjectMainRecoveryReadiness(sdk, { profiles, binding,
   check(state.sessionModel, 'SESSION_MODEL_READBACK_INVALID');
   const saved = binding.toolSelection;
   check(object(saved) && (sameTools(saved.requested, GOAL_TOOL_NAMES)
+    || sameTools(saved.requested, MODERN_GOAL_TOOL_NAMES)
     || LEGACY_GOAL_TOOL_SETS.some(legacy => sameTools(saved.requested, legacy))
     || saved.exploration?.state === 'unavailable' && saved.exploration.errorCode === 'APP_HOST_ERROR'
-      && (sameTools(saved.requested, BASE_GOAL_TOOL_NAMES) || LEGACY_BASE_GOAL_TOOL_SETS.some(legacy => sameTools(saved.requested, legacy)))), 'TOOL_SELECTION_UNCONFIRMED');
+      && (sameTools(saved.requested, BASE_GOAL_TOOL_NAMES)
+        || sameTools(saved.requested, MODERN_BASE_GOAL_TOOL_NAMES)
+        || LEGACY_BASE_GOAL_TOOL_SETS.some(legacy => sameTools(saved.requested, legacy)))), 'TOOL_SELECTION_UNCONFIRMED');
   const requested = [...saved.requested], target = Array.isArray(saved.resolved) ? [...saved.resolved] : null;
   confirmTools({ sessionId: saved.sessionId, toolNames: target, effective: saved.effective, pendingToolNames: saved.pendingToolNames }, state.sessionId, requested);
   const selected = await profiles.getRoleModel('main'); confirmRole(selected);
@@ -382,7 +481,7 @@ export async function readProjectMainRecoveryReadiness(sdk, { profiles, binding,
   await confirmIdentity(sdk, state, { verifySavedModel: false });
   const current = await sdk.sessions.getToolSelection({ sessionId: state.sessionId });
   confirmTools(current, state.sessionId, requested);
-  check(sameTools(current.toolNames, target), 'TOOL_SELECTION_UNCONFIRMED');
+  check(equivalentTools(current.toolNames, target), 'TOOL_SELECTION_UNCONFIRMED');
   const { context, model: configured } = await readLiveMainContext(sdk, state);
   confirmModelCatalog(catalog, configured);
   check((allowBusyMain || (context.isStreaming === false && context.pendingMessageCount === 0))
@@ -416,7 +515,8 @@ export async function ensureProjectMainGoalTools(sdk, input) {
   const savedExplorationUnavailable = object(saved?.exploration) && saved.exploration.state === 'unavailable'
     && saved.exploration.errorCode === 'APP_HOST_ERROR';
   if (object(saved) && (sameTools(saved.requested, GOAL_TOOL_NAMES)
-    || savedExplorationUnavailable && sameTools(saved.requested, BASE_GOAL_TOOL_NAMES))) {
+    || sameTools(saved.requested, MODERN_GOAL_TOOL_NAMES)
+    || savedExplorationUnavailable && (sameTools(saved.requested, BASE_GOAL_TOOL_NAMES) || sameTools(saved.requested, MODERN_BASE_GOAL_TOOL_NAMES)))) {
     const receipt = { sessionId: saved.sessionId, toolNames: saved.resolved, pendingToolNames: saved.pendingToolNames, effective: saved.effective };
     savedRequested = [...saved.requested];
     confirmSelection(receipt, state.sessionId); confirmTarget(selectedTarget(receipt), savedRequested);
@@ -445,13 +545,17 @@ export async function ensureProjectMainGoalTools(sdk, input) {
     let target = cached?.target || savedTarget;
     let current = await sdk.sessions.getToolSelection({ sessionId: state.sessionId });
     confirmSelection(current, state.sessionId);
-    if (!target || !sameTools(selectedTarget(current), target)) {
-      let accepted;
-      try { accepted = await sdk.sessions.setActiveTools({ sessionId: state.sessionId, toolNames: [...requested] }); }
-      catch (error) {
-        if (!sameTools(requested, GOAL_TOOL_NAMES) || !unavailableToolSelection(error)) throw error;
-        explorationErrorCode = codeOf(error); requested = BASE_GOAL_TOOL_NAMES;
-        accepted = await sdk.sessions.setActiveTools({ sessionId: state.sessionId, toolNames: [...requested] });
+    if (!target || !equivalentTools(selectedTarget(current), target)) {
+      const applied = await applyToolSelectionWithCompatibility({
+        sessionId: state.sessionId,
+        initialRequested: requested,
+        includeGoalTools: true,
+        setActiveTools: (input) => sdk.sessions.setActiveTools(input),
+      });
+      const accepted = applied.selection;
+      requested = applied.requested;
+      if (applied.explorationErrorCode !== null || hasNativeExplorationTools(requested)) {
+        explorationErrorCode = applied.explorationErrorCode;
       }
       confirmSelection(accepted, state.sessionId); confirmTarget(selectedTarget(accepted), requested);
       target = [...selectedTarget(accepted)];
@@ -461,7 +565,7 @@ export async function ensureProjectMainGoalTools(sdk, input) {
       current = await sdk.sessions.getToolSelection({ sessionId: state.sessionId });
       confirmSelection(current, state.sessionId);
     }
-    check(sameTools(selectedTarget(current), target), 'TOOL_SELECTION_UNCONFIRMED');
+    check(equivalentTools(selectedTarget(current), target), 'TOOL_SELECTION_UNCONFIRMED');
     confirmTarget(selectedTarget(current), requested);
     selections.set(key, { target: [...target], requested: [...requested], explorationErrorCode });
     return { state: current.effective === 'current' && current.pendingToolNames === null ? 'ready' : 'pending',

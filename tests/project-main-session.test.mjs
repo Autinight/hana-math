@@ -3,7 +3,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createAppSdk } from '../packages/hana-math/sdk/app-contract/server-client.js';
 import { readExplorerContract } from '../packages/hana-math/explorer-profile.mjs';
-import { nativeExplorationGuidance } from '../packages/hana-math/native-exploration.mjs';
+import { nativeExplorationGuidance, nativeExplorationState } from '../packages/hana-math/native-exploration.mjs';
 import { AppSdkError } from '../packages/hana-math/sdk/app-contract/sdk-error.js';
 import { createProjectMainSession, ensureProjectMainGoalTools, readProjectMainRecoveryReadiness } from '../packages/hana-math/project-main-session.mjs';
 
@@ -1024,3 +1024,128 @@ for (const patch of [{ cwd: 'relative' }, { cwd: '/fixture/../other' }, { onStat
     await assert.rejects(f.run()); assert.equal(f.calls.length, 0);
   });
 }
+
+const modernBuiltins = ['read', 'web_search', 'web_fetch', 'agent', 'task', 'current_status', 'loop_control'];
+const modernBaseBuiltins = ['read', 'web_search', 'web_fetch', 'task', 'current_status', 'loop_control'];
+const modernGoalRequested = [...modernBuiltins, ...appTools, 'math_goal_main'];
+const modernBaseGoalRequested = [...modernBaseBuiltins, ...appTools, 'math_goal_main'];
+const opaqueGoalAppTools = goalResolved.slice(builtins.length);
+const modernGoalResolved = [...modernBuiltins, ...opaqueGoalAppTools];
+const modernBaseGoalResolved = [...modernBaseBuiltins, ...opaqueGoalAppTools];
+
+function configureModernHost(f, { agentAvailable = true } = {}) {
+  const allowed = new Set(agentAvailable ? modernGoalResolved : modernBaseGoalResolved);
+  const aliases = new Map(modernGoalRequested.map((name, i) => [name, modernGoalResolved[i]]));
+  f.availableTools.add('agent');
+  f.availableTools.add('task');
+  f.hooks['session:set-active-tools'] = input => {
+    const mapped = input.toolNames.map(name => allowed.has(name) ? name : aliases.get(name) ?? name);
+    const missing = mapped.filter(name => !allowed.has(name));
+    if (missing.length > 0) {
+      throw new AppSdkError({
+        code: 'APP_HOST_ERROR',
+        kind: 'host',
+        operation: 'session:set-active-tools',
+        message: `setSessionActiveTools: requested tools are unavailable for this session: ${missing.join(', ')}`,
+      });
+    }
+    const receipt = { sessionId: f.identity.sessionId, toolNames: mapped, effective: 'current', pendingToolNames: null };
+    f.replies['session:set-active-tools'] = structuredClone(receipt);
+    f.replies['session:tool-selection'] = structuredClone(receipt);
+    return receipt;
+  };
+}
+
+test('Hana 1.6.40+ host: createProjectMainSession falls back from retired subagent*/wait_for_tasks to agent/task', async () => {
+  const f = fixture(true);
+  configureModernHost(f, { agentAvailable: true });
+  const result = await f.run();
+  assert.equal(result.state, 'ready');
+  assert.deepEqual(result.toolSelection.requested, modernGoalRequested);
+  assert.deepEqual(result.toolSelection.resolved, modernGoalResolved);
+  assert.deepEqual(result.toolSelection.exploration, { state: 'available', errorCode: null });
+  assert.equal(nativeExplorationState(result.toolSelection), 'available');
+  assert.deepEqual(
+    f.calls.filter(c => c.verb === 'session:set-active-tools').map(c => c.input.toolNames),
+    [goalRequested, modernGoalRequested],
+  );
+});
+
+test('Hana 1.6.40+ host without agent: createProjectMainSession falls back cleanly to task-only modern base', async () => {
+  const f = fixture(true);
+  configureModernHost(f, { agentAvailable: false });
+  const result = await f.run();
+  assert.equal(result.state, 'ready');
+  assert.deepEqual(result.toolSelection.requested, modernBaseGoalRequested);
+  assert.deepEqual(result.toolSelection.resolved, modernBaseGoalResolved);
+  assert.deepEqual(result.toolSelection.exploration, { state: 'unavailable', errorCode: 'APP_HOST_ERROR' });
+  assert.equal(nativeExplorationState(result.toolSelection), 'unavailable');
+  assert.deepEqual(
+    f.calls.filter(c => c.verb === 'session:set-active-tools').map(c => c.input.toolNames),
+    [goalRequested, modernGoalRequested, modernBaseGoalRequested],
+  );
+});
+
+test('Hana 1.6.40+ host aliasing legacy names in receipt is accepted directly', async () => {
+  const f = fixture(true);
+  f.hooks['session:set-active-tools'] = () => {
+    const receipt = { sessionId: f.identity.sessionId, toolNames: [...modernGoalResolved], effective: 'current', pendingToolNames: null };
+    f.replies['session:tool-selection'] = structuredClone(receipt);
+    return receipt;
+  };
+  const result = await f.run();
+  assert.equal(result.state, 'ready');
+  assert.deepEqual(result.toolSelection.resolved, modernGoalResolved);
+  assert.equal(nativeExplorationState(result.toolSelection), 'available');
+  assert.equal(f.calls.filter(c => c.verb === 'session:set-active-tools').length, 1);
+});
+
+test('Hana 1.6.40+ host aliasing legacy request then refusing agent falls back directly to modern base', async () => {
+  const f = fixture(true);
+  f.availableTools.add('task');
+  f.hooks['session:set-active-tools'] = input => {
+    if (input.toolNames.includes('subagent') || input.toolNames.includes('agent')) {
+      throw new AppSdkError({
+        code: 'APP_HOST_ERROR',
+        kind: 'host',
+        operation: 'session:set-active-tools',
+        message: 'setSessionActiveTools: requested tools are unavailable for this session: agent',
+      });
+    }
+    assert.deepEqual(input.toolNames, modernBaseGoalRequested);
+    const receipt = { sessionId: f.identity.sessionId, toolNames: [...modernBaseGoalResolved], effective: 'current', pendingToolNames: null };
+    f.replies['session:tool-selection'] = structuredClone(receipt);
+    return receipt;
+  };
+  const result = await f.run();
+  assert.equal(result.state, 'ready');
+  assert.deepEqual(result.toolSelection.requested, modernBaseGoalRequested);
+  assert.deepEqual(result.toolSelection.exploration, { state: 'unavailable', errorCode: 'APP_HOST_ERROR' });
+  assert.equal(f.calls.filter(c => c.verb === 'session:set-active-tools').length, 2);
+});
+
+test('Hana 1.6.40+ upgrade: 1.6.31 saved binding passes recovery readiness and ensure without rewriting', async () => {
+  const f = fixture(true);
+  Object.assign(f.replies['session:context'], { isStreaming: false, isCompacting: false, pendingMessageCount: 0 });
+  f.replies['session:tool-selection'] = {
+    sessionId: f.identity.sessionId,
+    toolNames: [...modernGoalResolved],
+    effective: 'current',
+    pendingToolNames: null,
+  };
+  assert.deepEqual(await f.recovery(), { ready: true });
+  const ensured = await f.ensure();
+  assert.equal(ensured.state, 'ready');
+  assert.equal(f.calls.some(c => c.verb === 'session:set-active-tools'), false);
+});
+
+test('Hana 1.6.40+ host: ensureProjectMainGoalTools upgrades session using agent/task without losing exploration', async () => {
+  const f = upgradeFixture(false);
+  configureModernHost(f, { agentAvailable: true });
+  const result = await f.ensure();
+  assert.equal(result.state, 'ready');
+  assert.deepEqual(result.selection.requested, modernGoalRequested);
+  assert.deepEqual(result.selection.resolved, modernGoalResolved);
+  assert.deepEqual(result.selection.exploration, { state: 'available', errorCode: null });
+  assertExistingOnly(f);
+});

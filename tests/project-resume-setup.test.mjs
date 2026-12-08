@@ -499,3 +499,35 @@ test('a send timeout is terminal across restart even if the original Host call l
   await assert.rejects(h.resume(), { code: 'PROJECT_RESUME_SETUP_ALREADY_ATTEMPTED' });
   assert.equal(h.f.calls.sends.length, 1); assert.equal(h.sets.length, 1);
 });
+
+test('resume_setup recovers a failed tool-selection project on Hana 1.6.40+ host with agent/task tools', async t => {
+  const h = await failedSetup(t);
+  const retired = new Set(['subagent', 'subagent_reply', 'subagent_message', 'subagent_close', 'wait_for_tasks']);
+  let modernSelected = [];
+  h.setHook(request => {
+    const missing = request.toolNames.filter(name => retired.has(name));
+    if (missing.length > 0) {
+      throw Object.assign(new Error(`setSessionActiveTools: requested tools are unavailable for this session: ${missing.join(', ')}`), {
+        code: 'APP_HOST_ERROR',
+        kind: 'host',
+        operation: 'session:set-active-tools',
+      });
+    }
+    modernSelected = [...request.toolNames];
+    return { sessionId: request.sessionId, toolNames: [...modernSelected], effective: 'current', pendingToolNames: null };
+  });
+  h.getHook(request => ({ sessionId: request.sessionId, toolNames: [...modernSelected], effective: 'current', pendingToolNames: null }));
+  const result = await h.resume();
+  assert.equal(result.state, 'ready');
+  assert.equal(result.startup, 'accepted');
+  assert.equal(h.f.calls.sends.length, 1);
+  assert.equal(h.sets.length, 2);
+  assert.ok(h.sets[1].toolNames.includes('agent'));
+  assert.ok(h.sets[1].toolNames.includes('task'));
+  assert.ok(h.sets[1].toolNames.every(name => !retired.has(name)));
+  const saved = await h.disk();
+  assert.equal(saved.state, 'ready');
+  assert.equal(saved.main.toolSelection.exploration.state, 'available');
+  assert.ok(saved.main.toolSelection.requested.includes('agent'));
+  assert.ok(saved.main.toolSelection.requested.includes('task'));
+});
