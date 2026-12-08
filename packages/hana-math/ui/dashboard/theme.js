@@ -87,6 +87,7 @@ export function startDashboard(hana, { request, documentPreview = false, livePre
     let monitor, retryTimer, retry = false, wasHidden = document.hidden;
     const workspace = mountWorkspaceDashboard((tab, channel) => monitor?.select(tab, channel), {
       fetchFact: factId => monitor?.readFact(factId),
+      selectProject: projectId => monitor?.selectProject(projectId),
     });
     workspace.status({ state: 'pending', text: '正在确认研究状态' });
     function cancelRetry() {

@@ -99,6 +99,19 @@ function targetRecordValid(record, projectId, paperId) {
 }
 // meta.worker is worker-1; meta.extraWorkers (absent for N=1) holds worker-2..N with the same shape.
 function workersOf(meta) { return [meta.worker, ...(Array.isArray(meta.extraWorkers) ? meta.extraWorkers : [])]; }
+function isSubproject(meta) {
+  return typeof meta?.parentProjectId === 'string' && meta.parentProjectId.length > 0
+    && Number.isInteger(meta.depth) && meta.depth >= 1;
+}
+// Delegated subprojects are created synchronously by parent Main without a Host setup task.
+// Accept both new records (confirmed/confirmed) and legacy disk records (not-attempted/settled).
+function setupTaskSettled(meta) {
+  if (!meta) return false;
+  if (meta.taskCreation === 'confirmed' && meta.taskSettlement === 'confirmed') return true;
+  return isSubproject(meta) && meta.taskId === null
+    && ['not-attempted', 'confirmed'].includes(meta.taskCreation)
+    && ['settled', 'confirmed'].includes(meta.taskSettlement);
+}
 function workerRecordValid(worker, workerId) {
   return object(worker) && worker.workerId === workerId && object(worker.assignment) && object(worker.start) && Array.isArray(worker.runs);
 }
@@ -575,7 +588,7 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
       'The main Core tools are gm_add, gm_search, gm_recent, gm_get, fact_search, fact_get, fact_revoke, fact_graph_map, graph_neighbors, math_subgoal and search_arxiv_theorems. Use math_subgoal to manage flat project subgoals (active/solved/abandoned, optional subgoalId on math_assign), fact_graph_map for the compact flat DAG skeleton, graph_neighbors for 1-2 hop active context, gm_recent/gm_search for compact summaries, gm_get({id}) for a single full finding, and fact_get({fact_id}) for a single full verified fact. clock.curr_time -> current_status with key="time".',
       NATIVE_LITERATURE_GUIDANCE,
       nativeExplorationGuidance(binding.toolSelection, binding.explorer),
-      'create_goal and clock.sleep have no direct entry here. Use the authorized App Goal adapter instead: math_goal start requires projectId and authorized:true from the creator after explicit operator authorization for long-term research. Only the creator may resume with projectId. Status uses projectId.',
+      'create_goal and clock.sleep have no direct entry here. Use the authorized App Goal adapter instead: math_goal start requires projectId and authorized:true from the creator after explicit operator authorization for long-term research. Either the creator (math_goal resume) or the bound main (math_goal_main resume) may resume a paused, stopped, or parked historical Goal with projectId; parent main may resume delegated subprojects via math_subgoal subproject_resume. Status uses projectId.',
       'Read math_goal_main status for goalId, generation and due.control.at/due.audit.at. As the bound main, acknowledge with projectId, goalId, generation and the exact controlAt and/or auditAt after substantive work; accepted delivery is not acknowledgement.',
       'While the Goal is active, keep reasoning, dispatching and synthesizing under the saved main contract. Perform the 30-minute control beat and four-hour macro audit; read canonical facts/global memory and write master_guidance. Busy delivery does not prove idle or instant preemption.',
       'When no immediate work remains, call math_goal_main wait with projectId, goalId and generation. When useful work resumes in an active Goal, call continue_work with those same identity fields; it does not resume a paused Goal.',
@@ -1667,9 +1680,10 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
       return all([assignment, start]);
     })]);
     const scalar = (value, allowed) => allowed.includes(value) ? value : 'unknown';
+    const subSettled = isSubproject(p.meta) && setupTaskSettled(p.meta);
     const projectView = {
-      taskCreation: scalar(p.meta.taskCreation, ['not-attempted', 'pending', 'confirmed']),
-      taskSettlement: scalar(p.meta.taskSettlement, ['pending', 'confirmed']),
+      taskCreation: subSettled ? 'confirmed' : scalar(p.meta.taskCreation, ['not-attempted', 'pending', 'confirmed']),
+      taskSettlement: subSettled ? 'confirmed' : scalar(p.meta.taskSettlement, ['pending', 'confirmed']),
       startup: { state: scalar(p.meta.startup?.state, ['not-sent', 'pending', 'accepted', 'rejected', 'skipped']) },
       scheduleCleanup: p.meta.scheduleCleanup == null ? null : {
         state: scalar(p.meta.scheduleCleanup.state, ['pending', 'confirmed', 'failed']), removed: flag(p.meta.scheduleCleanup.removed) },
@@ -2516,6 +2530,7 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
     check(sg.status === 'delegated' && typeof sg.delegatedProjectId === 'string', 'SUBGOAL_NOT_DELEGATED');
     const child = get(sg.delegatedProjectId);
     check(child.meta.parentProjectId === parent.meta.projectId && child.meta.parentSubgoalId === subgoalId, 'SUBPROJECT_OWNERSHIP_MISMATCH');
+    if (child.detailsDeferred) await ensureProjectDetails(child);
     return { subgoal: sg, child };
   }
 
@@ -2594,8 +2609,8 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
       state: 'preparing',
       creator: parent.meta.creator ? copy(parent.meta.creator) : null,
       taskId: null,
-      taskCreation: 'not-attempted',
-      taskSettlement: 'settled',
+      taskCreation: 'confirmed',
+      taskSettlement: 'confirmed',
       main: null,
       startup: { state: 'not-sent' },
       error: null,
@@ -2784,6 +2799,37 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
     return { extended: true, subgoalId: subgoal.subgoalId, childProjectId: child.meta.projectId, goal: goalView, summary };
   }
 
+  async function subprojectResume(parent, args, ctx) {
+    fields(args, ['subgoalId', 'maxAutomaticContinues'], ['subgoalId']);
+    const hasContinues = Object.hasOwn(args, 'maxAutomaticContinues') && args.maxAutomaticContinues !== null;
+    if (hasContinues) {
+      check(Number.isInteger(args.maxAutomaticContinues) && args.maxAutomaticContinues >= 1
+        && args.maxAutomaticContinues <= MAX_SUBPROJECT_MAX_CONTINUES, 'PROJECT_INVALID_INPUT');
+    }
+    const { subgoal, child } = await resolveDelegatedChild(parent, args.subgoalId, ctx);
+    ready(child);
+    const otherActive = activeSubprojectsFor(parent.meta.projectId).filter(c => c.meta.projectId !== child.meta.projectId);
+    check(otherActive.length < MAX_ACTIVE_SUBPROJECTS, 'SUBPROJECT_ACTIVE_LIMIT');
+    // Collect child summary before activating Goal so Core reads never race with post-restart kick() readiness checks.
+    const priorSummary = await collectChildSummary(parent, subgoal);
+    const goalView = await runGoalAction(() => goals.resumeByParent(
+      child.meta.projectId,
+      hasContinues ? { maxAutomaticContinues: args.maxAutomaticContinues } : {},
+    ));
+    const summary = {
+      ...priorSummary,
+      state: goalView.state,
+      waitReason: goalView.waitReason ?? null,
+      budgetUsed: {
+        ...priorSummary.budgetUsed,
+        continuesUsed: goalView.continuationBudget?.reserved ?? priorSummary.budgetUsed.continuesUsed,
+        continuesLimit: goalView.continuationBudget?.limit ?? priorSummary.budgetUsed.continuesLimit,
+      },
+    };
+    subprojectSummaryCache.set(child.meta.projectId, copy(summary));
+    return { resumed: true, subgoalId: subgoal.subgoalId, childProjectId: child.meta.projectId, goal: goalView, summary };
+  }
+
   async function subprojectMerge(parent, args, ctx) {
     fields(args, ['subgoalId', 'factIds', 'mode'], ['subgoalId', 'factIds']);
     check(Array.isArray(args.factIds) && args.factIds.length >= 1 && args.factIds.length <= 64
@@ -2895,13 +2941,14 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
     }
     if (name === 'math_subgoal') {
       const SUBGOAL_ALL = ['create', 'update', 'solve', 'abandon', 'reopen', 'list', 'get',
-        'delegate', 'subproject_status', 'subproject_message', 'subproject_extend', 'subproject_merge', 'subproject_abort'];
+        'delegate', 'subproject_status', 'subproject_message', 'subproject_extend', 'subproject_resume', 'subproject_merge', 'subproject_abort'];
       check(object(args) && typeof args.action === 'string' && SUBGOAL_ALL.includes(args.action), 'PROJECT_INVALID_INPUT');
       const { action, ...rest } = args;
       if (action === 'delegate') return delegateSubgoal(p, rest, ctx);
       if (action === 'subproject_status') return subprojectStatus(p, rest, ctx);
       if (action === 'subproject_message') return subprojectMessage(p, rest, ctx);
       if (action === 'subproject_extend') return subprojectExtend(p, rest, ctx);
+      if (action === 'subproject_resume') return subprojectResume(p, rest, ctx);
       if (action === 'subproject_merge') return subprojectMerge(p, rest, ctx);
       if (action === 'subproject_abort') return subprojectAbort(p, rest, ctx);
       const op = `subgoal_${action}`;
@@ -3150,7 +3197,7 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
       mathematicalUnsettled: pending.some(p => p.mathematicalFences.size > 0 || [...p.records.values()].some(mathematicalUnsettled)),
       mainSessionsAborted: false, theoremEstablished: false };
   }
-  async function recoveryReadiness({ projectId, main }) {
+  async function recoveryReadiness({ projectId, main, allowBusyMain = false }) {
     const p = get(projectId), captured = p.meta.main;
     const identityKeys = ['sessionId', 'sessionPath', 'agentId', 'cwd', 'kind', 'namespace', 'visibility', 'ownerPluginId', 'state', 'identityConfirmed'];
     const identity = Object.fromEntries(identityKeys.map(key => [key, captured?.[key]]));
@@ -3163,7 +3210,7 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
       check(!p.control && !p.setup && !p.jobs.size && !p.coreBusy && !p.coreDraining && !p.coreQueue.length && !p.coreWaiting.size
         && !p.mathematicalFences.size && !p.meta.scheduleId
         && (!p.meta.scheduleCleanup || p.meta.scheduleCleanup.state === 'confirmed' && p.meta.scheduleCleanup.removed === true)
-        && p.meta.taskCreation === 'confirmed' && p.meta.taskSettlement === 'confirmed' && startupSettled(p.meta.startup?.state)
+        && setupTaskSettled(p.meta) && startupSettled(p.meta.startup?.state)
         && !p.meta.cleanupPending && !p.meta.indeterminate, 'PROJECT_RECOVERY_UNSETTLED');
       coreGate(p);
       check(writes[0] === p.writes && writes[1] === p.coreWrites && writes[2] === p.targetWrites, 'PROJECT_RECOVERY_CHANGED');
@@ -3199,7 +3246,7 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
         await bounded(research.validateWorkerDispatch(copy(worker.assignment.dispatch))); unchanged();
       }
     }
-    await bounded(projectMainSession.readProjectMainRecoveryReadiness(sdk, { profiles, binding: captured })); unchanged();
+    await bounded(projectMainSession.readProjectMainRecoveryReadiness(sdk, { profiles, binding: captured, allowBusyMain })); unchanged();
     return { ready: true };
   }
   goals = await createMainControlService(sdk, {
@@ -3249,8 +3296,13 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
       await save(p);
     },
     authorize: (ctx, { projectId, action }) => authorize(get(projectId), ctx, false, undefined, { readOnly: action === 'status' }),
-    getMainBinding: async (ctx, { projectId }) => {
-      const p = get(projectId); await authorize(p, ctx); ready(p);
+    getMainBinding: async (ctx, { projectId, parentAuthorized = false }) => {
+      const p = get(projectId);
+      if (parentAuthorized) {
+        check(isSubproject(p.meta), 'PROJECT_OWNER_DENIED');
+        if (p.detailsDeferred) await ensureProjectDetails(p);
+      } else await authorize(p, ctx);
+      ready(p);
       check(typeof projectMainSession.ensureProjectMainGoalTools === 'function', 'MAIN_CONTROL_DEPENDENCY_MISSING');
       const tools = await projectMainSession.ensureProjectMainGoalTools(sdk, { profiles, binding: p.meta.main });
       live(p); check(['ready', 'pending'].includes(tools?.state) && object(tools.selection), 'MAIN_CONTROL_TOOLS_UNCONFIRMED');
@@ -3260,7 +3312,9 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
         p.meta.main.sessionModel = copy(tools.model);
       }
       await save(p);
-      await authorize(p, ctx); ready(p);
+      if (parentAuthorized) check(isSubproject(p.meta), 'PROJECT_OWNER_DENIED');
+      else await authorize(p, ctx);
+      ready(p);
       check(tools?.state === 'ready', tools?.state === 'pending' ? 'MAIN_CONTROL_TOOLS_PENDING' : 'MAIN_CONTROL_TOOLS_UNCONFIRMED');
       live(p); return copy(p.meta.main);
     },
@@ -3320,7 +3374,7 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
     const m = p.meta;
     if (disposed || damaged.has(m.projectId) || p.persistenceFailed || p.coreBlocked || p.mathematicalFences.size !== 0
       || m.state !== 'ready' || m.error || m.creatorRejected || m.main?.state !== 'ready' || m.main.identityConfirmed !== true
-      || !startupSettled(m.startup?.state) || m.taskSettlement !== 'confirmed') return false;
+      || !startupSettled(m.startup?.state) || !setupTaskSettled(m)) return false;
     if (!Object.hasOwn(m, 'setupRecovery')) return true;
     const original = originalDashboardRecoveryMain(p);
     // A current locator may move; the Host still has to confirm it for the same Main ID.
@@ -3332,13 +3386,16 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
   }
   function observeWorkspaceProjects(forDashboard = false) {
     if (closing) return [{ lifecycle: 'unknown' }];
-    const rows = [...projects].map(([projectId, p]) => {
+    const rows = [...projects].flatMap(([projectId, p]) => {
+      // Delegated subprojects are navigated via their parent project's dashboard switcher
+      // so they never hijack or poison top-level parent workspace selection.
+      if (forDashboard && isSubproject(p.meta)) return [];
       const reliable = dashboardProjectReliable(p);
       const goal = reliable ? goals.monitorLifecycle(projectId) : null;
       const workers = reliable ? workersOf(p.meta).map(worker => monitorWorker(projectId, worker, forDashboard)) : [];
       const lifecycle = observeProjectLifecycle({ reliable, goal, workers });
-      return { project: p, projectId, ...lifecycle,
-        snapshot: lifecycle.lifecycle === 'active' || lifecycle.lifecycle === 'unknown' ? undefined : observeProjectSnapshot(goal, workers) };
+      return [{ project: p, projectId, ...lifecycle,
+        snapshot: lifecycle.lifecycle === 'active' || lifecycle.lifecycle === 'unknown' ? undefined : observeProjectSnapshot(goal, workers) }];
     });
     if (!forDashboard && damaged.size) rows.push({ lifecycle: 'unknown' });
     return rows;
@@ -3435,7 +3492,7 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
   }
   function savedFollowScope(p) {
     const m = p.meta, id = m.projectId, workers = workersOf(m);
-    if (p.detailsDeferred || projects.get(id) !== p || !dashboardProjectReliable(p) || m.taskCreation !== 'confirmed' || m.taskError
+    if (p.detailsDeferred || projects.get(id) !== p || !dashboardProjectReliable(p) || !setupTaskSettled(m) || m.taskError
       || p.control || waitingForPublication.has(p)) return null;
     const goal = goals.monitorLifecycle(id);
     if (goal !== null && (goal.snapshotUnconfirmed || !['stopped', 'completed', 'paused'].includes(goal.state))) return null;
@@ -3505,7 +3562,7 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
     for (const row of observeWorkspaceProjects(true)) {
       const p = row.project;
       if (!p || !dashboardProjectReliable(p) || p.control || waitingForPublication.has(p)
-        || p.meta.taskCreation !== 'confirmed' || p.meta.taskError || workspaceCoreWrites.get(p)?.pending
+        || !setupTaskSettled(p.meta) || p.meta.taskError || workspaceCoreWrites.get(p)?.pending
         || [...p.records.values()].some(r => CORE_MUTATIONS.has(r.operation) && coreUnsettled(r))) return null;
       if (row.lifecycle === 'active') return null;
       if (row.snapshot?.lifecycle === 'snapshot') {
@@ -3536,7 +3593,7 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
     if (!archiveHealthy || closing || goalActions) return null;
     const follow = savedFollowChoice, barrier = archive.barrier();
     const p = ticket ? projects.get(ticket.projectId) : follow?.project;
-    if (!p || !dashboardProjectReliable(p) || p.meta.taskCreation !== 'confirmed' || p.meta.taskError
+    if (!p || !dashboardProjectReliable(p) || !setupTaskSettled(p.meta) || p.meta.taskError
       || p.control || waitingForPublication.has(p) || workspaceCoreWrites.get(p)?.pending
       || [...p.records.values()].some(r => CORE_MUTATIONS.has(r.operation) && coreUnsettled(r))) return null;
     const policy = getFollowState(p), stamp = getFollowStamp(p);
@@ -3578,7 +3635,7 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
   // archive, grant access to Core, or authorize retrospective publication.
   function archiveScope(p) {
     const m = p.meta, owner = m.creator, main = m.main;
-    check(!p.detailsDeferred && dashboardProjectReliable(p) && m.taskCreation === 'confirmed' && owner?.sessionId && owner.sessionPath && m.taskId, 'PROJECT_DASHBOARD_VIEW_CHANGED');
+    check(!p.detailsDeferred && dashboardProjectReliable(p) && setupTaskSettled(m) && owner?.sessionId && owner.sessionPath && (m.taskId || (isSubproject(m) && m.parentProjectId)), 'PROJECT_DASHBOARD_VIEW_CHANGED');
     const goal = goals.monitorLifecycle(m.projectId);
     const workerSet = workersOf(m).map(w => [w.workerId,w.lastRun,w.runs]);
     const history=research.projectDashboardHistorySeal?.(m.projectId,workersOf(m).flatMap(w=>w.runs));
@@ -3625,6 +3682,12 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
   }
   async function verifyDashboardSetupTask(p, guard) {
     guard();
+    if (isSubproject(p.meta) && p.meta.taskId === null && setupTaskSettled(p.meta) && !p.meta.taskError) {
+      const parent = projects.get(p.meta.parentProjectId);
+      check(parent && parent.meta.creator?.sessionId === p.meta.creator?.sessionId
+        && parent.meta.creator?.sessionPath === p.meta.creator?.sessionPath, 'PROJECT_OWNER_DENIED');
+      return verifyDashboardSetupTask(parent, guard);
+    }
     const { projectId, taskId } = p.meta;
     const isTaskMissing = error => error?.code === 'NOT_FOUND' || error?.code === 'TASK_NOT_FOUND';
     const setupAlreadyConfirmed = p.meta.taskCreation === 'confirmed' && p.meta.taskSettlement === 'confirmed' && !p.meta.taskError;
@@ -3766,7 +3829,7 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
     }).finally(() => { entry.pending = false; });
     await entry.job;
   }
-  const workspaceDashboard = deferHistoricalWork ? Object.freeze({
+  const baseWorkspaceDashboard = deferHistoricalWork ? Object.freeze({
     async current(guard) {
       try { await prepareDashboardCurrent(guard); }
       catch { return { state: 'unavailable' }; }
@@ -3774,6 +3837,124 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
     },
     read: publishedDashboard.read, // A business request never loads absent historical scope.
   }) : publishedDashboard;
+  const dashboardSurfaceSelections = new Map();
+  const dashboardSubprojectScopes = new Map();
+  function dashboardFamilyFor(baseProjectId) {
+    const base = projects.get(baseProjectId);
+    if (!base) return [];
+    const root = isSubproject(base.meta) ? (projects.get(base.meta.parentProjectId) || base) : base;
+    const children = subprojectsOf(root.meta.projectId)
+      .filter(c => dashboardProjectReliable(c))
+      .sort((a, b) => (a.meta.subprojectMeta?.createdAt ?? 0) - (b.meta.subprojectMeta?.createdAt ?? 0)
+        || a.meta.projectId.localeCompare(b.meta.projectId));
+    return [root, ...children];
+  }
+  function dashboardProjectEntry(p) {
+    const sub = isSubproject(p.meta);
+    const goalState = goals?.peekState(p.meta.projectId)?.state ?? 'unmanaged';
+    const rawLabel = sub
+      ? (p.meta.subprojectMeta?.subgoalTitle || p.meta.parentSubgoalId || p.meta.projectId)
+      : '主项目';
+    return Object.freeze({
+      projectId: p.meta.projectId,
+      role: sub ? 'subproject' : 'parent',
+      label: truncateUtf8(rawLabel, 64),
+      state: ['active', 'paused', 'stopped', 'completed', 'blocked'].includes(goalState) ? goalState : 'idle',
+      ...(sub && p.meta.parentSubgoalId ? { subgoalId: p.meta.parentSubgoalId } : {}),
+    });
+  }
+  function subprojectIsLive(p) {
+    const goalState = goals?.peekState(p.meta.projectId)?.state;
+    if (goalState === 'active') return true;
+    return workersOf(p.meta).some(w => monitorWorker(p.meta.projectId, w, true).state === 'active');
+  }
+  const workspaceDashboard = Object.freeze({
+    current(guard, surfaceKey = 'default') {
+      const finish = baseCurrent => {
+        if (!['active', 'snapshot', 'saved'].includes(baseCurrent?.state)) {
+          dashboardSurfaceSelections.delete(surfaceKey);
+          dashboardSubprojectScopes.delete(surfaceKey);
+          return baseCurrent;
+        }
+        const family = dashboardFamilyFor(baseCurrent.projectId);
+        if (family.length <= 1) {
+          dashboardSubprojectScopes.delete(surfaceKey);
+          return baseCurrent;
+        }
+        const rootId = family[0].meta.projectId;
+        const projectList = Object.freeze(family.map(dashboardProjectEntry));
+        const selected = dashboardSurfaceSelections.get(surfaceKey);
+        const chosen = selected && selected.rootId === rootId
+          ? family.find(p => p.meta.projectId === selected.projectId)
+          : null;
+        if (!chosen || chosen.meta.projectId === baseCurrent.projectId) {
+          if (selected && !chosen) dashboardSurfaceSelections.delete(surfaceKey);
+          dashboardSubprojectScopes.delete(surfaceKey);
+          return Object.freeze({ ...baseCurrent, projects: projectList });
+        }
+        let scoped = dashboardSubprojectScopes.get(surfaceKey);
+        if (!scoped || scoped.rootId !== rootId || scoped.projectId !== chosen.meta.projectId
+          || scoped.baseGeneration !== baseCurrent.generation) {
+          scoped = {
+            rootId,
+            projectId: chosen.meta.projectId,
+            baseGeneration: baseCurrent.generation,
+            generation: randomUUID(),
+            asOf: Date.now(),
+            read: makeDashboardViewReader(chosen, 'active', undefined, null),
+          };
+          dashboardSubprojectScopes.set(surfaceKey, scoped);
+        }
+        const liveChild = subprojectIsLive(chosen);
+        return Object.freeze({
+          state: liveChild ? 'active' : 'saved',
+          projectId: chosen.meta.projectId,
+          generation: scoped.generation,
+          ...(liveChild ? {} : { asOf: scoped.asOf }),
+          projects: projectList,
+        });
+      };
+      const raw = baseWorkspaceDashboard.current(guard);
+      return raw && typeof raw.then === 'function' ? raw.then(finish) : finish(raw);
+    },
+    async select(targetProjectId, guard, surfaceKey = 'default') {
+      if (guard() !== true) return { state: 'unavailable' };
+      const baseCurrent = await baseWorkspaceDashboard.current(guard);
+      if (guard() !== true || !['active', 'snapshot', 'saved'].includes(baseCurrent?.state)) {
+        return { state: 'unavailable' };
+      }
+      const family = dashboardFamilyFor(baseCurrent.projectId);
+      const target = family.find(p => p.meta.projectId === targetProjectId);
+      if (!target) return { state: 'forbidden' };
+      if (target.meta.projectId === baseCurrent.projectId) {
+        dashboardSurfaceSelections.delete(surfaceKey);
+        dashboardSubprojectScopes.delete(surfaceKey);
+      } else {
+        if (target.detailsDeferred) await ensureProjectDetails(target).catch(() => {});
+        if (deferHistoricalWork) await goals.prepareProject(target.meta.projectId).catch(() => {});
+        if (guard() !== true) return { state: 'unavailable' };
+        dashboardSurfaceSelections.set(surfaceKey, { rootId: family[0].meta.projectId, projectId: target.meta.projectId });
+        dashboardSubprojectScopes.delete(surfaceKey);
+      }
+      return workspaceDashboard.current(guard, surfaceKey);
+    },
+    async read(selection, generation, guard, surfaceKey = 'default') {
+      const scoped = dashboardSubprojectScopes.get(surfaceKey);
+      if (scoped && scoped.generation === generation) {
+        try {
+          const baseCurrent = await baseWorkspaceDashboard.current(guard);
+          if (guard() !== true || !['active', 'snapshot', 'saved'].includes(baseCurrent?.state)
+            || baseCurrent.generation !== scoped.baseGeneration) return { state: 'unavailable' };
+          const family = dashboardFamilyFor(baseCurrent.projectId);
+          if (!family.some(p => p.meta.projectId === scoped.projectId)) return { state: 'unavailable' };
+          return await scoped.read(selection, guard);
+        } catch (error) {
+          return error === workspaceProjectBusy ? workspaceProjectBusy : { state: 'unavailable' };
+        }
+      }
+      return baseWorkspaceDashboard.read(selection, generation, guard);
+    },
+  });
   async function runGoalAction(action) {
     openForBusiness(); goalActions++;
     try { return await action(); } finally { goalActions--; }
@@ -3806,11 +3987,23 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
     return result;
   }
   async function mainGoal(action, args, ctx) {
-    check(['status', 'acknowledge', 'wait', 'continue_work', 'pause', 'stop', 'complete'].includes(action), 'PROJECT_TOOL_DENIED');
+    check(['status', 'resume', 'acknowledge', 'wait', 'continue_work', 'pause', 'stop', 'complete'].includes(action), 'PROJECT_TOOL_DENIED');
     // Internal tool permission is not authority. The genuine caller must match
     // the full currently bound main identity, never the creator or a worker.
     const p = await boundMain(ctx, { readOnly: action === 'status' }); openForBusiness(); check(args?.projectId === p.meta.projectId, 'PROJECT_MAIN_DENIED');
-    return runGoalAction(() => goals.invoke(action, args, ctx));
+    const result = await runGoalAction(() => goals.invoke(action, args, ctx));
+    if (action === 'resume' && result?.state === 'active') {
+      try {
+        const activation = goals.monitorLifecycle(result.projectId)?.activation?.order;
+        const current = goals.diagnostic(result.projectId);
+        if (Number.isSafeInteger(activation) && activation > 0 && current?.generation === result.generation
+          && ['sessionId', 'agentId', 'cwd', 'kind'].every(k => p.meta.main?.[k] === result.main?.[k])
+          && dashboardFollowPermits(p) && !lookupWorkspaceGrant(p)) {
+          grantWorkspaceDashboard(p, activation);
+        }
+      } catch { /* the successful Goal result is independent of display */ }
+    }
+    return result;
   }
   return Object.freeze({ create, resumeSetup, operatorRead, operatorSave, list, status, ipcUsage, setMaxRounds, assign, start, stop, result: (args, ctx) => result(args, ctx, null, true), graph, dashboardSnapshot, workerModels, finalize, summary, summaryStatus, summaryResult, summaryStop, paperSubgraph, paper, paperStatus, paperResult, paperStop,
     paperAudit, paperAuditStatus, paperAuditResult, paperAuditStop, paperVerify, paperVerifyStatus, paperVerifyResult, paperVerifyStop,

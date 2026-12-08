@@ -617,16 +617,34 @@ export async function createMainControlService(sdk, { authorize, getMainBinding,
   async function resume(args, ctx) {
     fields(args, ['projectId', 'maxAutomaticContinues']);
     if (Object.hasOwn(args, 'maxAutomaticContinues')) check(time(args.maxAutomaticContinues), 'MAIN_CONTROL_INVALID_INPUT');
-    await auth('resume', args, ctx, ['creator']);
+    const actor = await auth('resume', args, ctx, ['creator', 'main']);
+    if (actor === 'main' && Object.hasOwn(args, 'maxAutomaticContinues')) throw failure('MAIN_CONTROL_FORBIDDEN');
     if (deferHistoricalWork) await prepareProject(args.projectId);
     const p = get(args.projectId);
     check(!p.resumingHistorical, 'MAIN_CONTROL_RESUME_IN_PROGRESS');
-    if (!p.historical) return resumeGoal(p, args, ctx);
+    const options = { selfResume: actor === 'main' };
+    if (!p.historical) return resumeGoal(p, args, ctx, options);
     p.resumingHistorical = true;
-    try { return await resumeGoal(p, args, ctx); }
+    try { return await resumeGoal(p, args, ctx, options); }
     finally { p.resumingHistorical = false; }
   }
-  async function resumeGoal(p, args, ctx) {
+  async function resumeByParent(projectId, args = {}) {
+    check(!disposed, 'MAIN_CONTROL_DISPOSED');
+    check(typeof projectId === 'string' && PROJECT.test(projectId), 'MAIN_CONTROL_INVALID_INPUT');
+    const cleanArgs = { projectId };
+    if (Object.hasOwn(args, 'maxAutomaticContinues') && args.maxAutomaticContinues !== undefined) {
+      check(time(args.maxAutomaticContinues), 'MAIN_CONTROL_INVALID_INPUT');
+      cleanArgs.maxAutomaticContinues = args.maxAutomaticContinues;
+    }
+    if (deferHistoricalWork) await prepareProject(projectId);
+    const p = get(projectId);
+    check(!p.resumingHistorical, 'MAIN_CONTROL_RESUME_IN_PROGRESS');
+    if (!p.historical) return resumeGoal(p, cleanArgs, null, { parentAuthorized: true });
+    p.resumingHistorical = true;
+    try { return await resumeGoal(p, cleanArgs, null, { parentAuthorized: true }); }
+    finally { p.resumingHistorical = false; }
+  }
+  async function resumeGoal(p, args, ctx, { selfResume = false, parentAuthorized = false } = {}) {
     assertResumable(p, { creatorOverride: true });
     const historical = p.historical, generation = p.meta.generation;
     const initialSendState = p.meta.send?.state;
@@ -644,13 +662,13 @@ export async function createMainControlService(sdk, { authorize, getMainBinding,
       }
       check(typeof recoveryReadiness === 'function', 'MAIN_CONTROL_RECOVERY_UNAVAILABLE');
     }
-    const mainBinding = await bounded(Promise.resolve().then(() => getMainBinding(ctx, { projectId: args.projectId })));
+    const mainBinding = await bounded(Promise.resolve().then(() => getMainBinding(ctx, { projectId: args.projectId, ...(parentAuthorized ? { parentAuthorized: true } : {}) })));
     const main = binding(mainBinding);
     // Match stable main identity (sessionId, agentId, cwd, kind); allow moved sessionPath.
     check(['sessionId', 'agentId', 'cwd', 'kind'].every(k => main[k] === p.meta.main[k]), 'MAIN_CONTROL_BINDING_MISMATCH');
     if (historical) {
       guard();
-      const readiness = await bounded(Promise.resolve().then(() => recoveryReadiness({ projectId: args.projectId, main: copy(main) })), 60000);
+      const readiness = await bounded(Promise.resolve().then(() => recoveryReadiness({ projectId: args.projectId, main: copy(main), ...(selfResume ? { allowBusyMain: true } : {}) })), 60000);
       guard();
       check(readiness?.ready === true, 'MAIN_CONTROL_RECOVERY_NOT_READY');
     }
@@ -672,23 +690,30 @@ export async function createMainControlService(sdk, { authorize, getMainBinding,
     if (p.meta.send?.state === 'unknown' && !p.sendJob) p.meta.send = null;
     if (p.meta.workerStop?.state === 'unknown') p.meta.workerStop = { state: 'not-requested', cleanupPending: null };
     delete p.meta.restartIntent; restartCandidates.delete(p); p.recoveryReview = Boolean(historical);
-    p.restartGuard = historical ? generation + 1 : null;
+    p.restartGuard = historical && !selfResume ? generation + 1 : null;
     p.meta.generation++;
     p.meta.state = 'active';
     p.meta.error = null;
     p.meta.waiting = false;
     p.meta.waitReason = null;
     p.meta.continueRequested = false;
-    if (Object.hasOwn(args, 'maxAutomaticContinues') || (!historical && Object.hasOwn(p.meta, 'continuationBudget'))) {
+    if (!selfResume && (Object.hasOwn(args, 'maxAutomaticContinues') || (!historical && Object.hasOwn(p.meta, 'continuationBudget')))) {
       p.meta.continuationBudget = { limit: args.maxAutomaticContinues ?? p.meta.continuationBudget.limit, reserved: 0 };
     }
     const n = now();
     if (!p.meta.due.control) p.meta.due.control = { at: n, generation: p.meta.generation, notified: false };
     if (!p.meta.due.audit && (p.meta.lastAuditAt === null || n - p.meta.lastAuditAt >= MAIN_CONTROL_AUDIT_MS)) p.meta.due.audit = { at: n, generation: p.meta.generation, notified: false };
     collectDue(p); for (const point of Object.values(p.meta.due)) if (point) { point.generation = p.meta.generation; point.notified = false; }
-    p.endConsumed = true; p.firstSend = true;
+    if (selfResume) {
+      // Bound main receives the resumed Goal identity and due points directly in the tool reply.
+      if (p.meta.due.control) p.meta.due.control.notified = true;
+      if (p.meta.due.audit) p.meta.due.audit.notified = true;
+      p.endConsumed = false; p.firstSend = false;
+    } else {
+      p.endConsumed = true; p.firstSend = true;
+    }
     const epoch = p.meta.generation;
-    try { await save(p); await subscribe(p); p.ready = true; await arm(p); kick(p); markMonitorActivation(p, epoch); return view(p); }
+    try { await save(p); await subscribe(p); p.ready = true; await arm(p); if (!selfResume) kick(p); markMonitorActivation(p, epoch); return view(p); }
     catch (error) { await block(p, error); throw error; }
   }
   function exactGoal(p, args) { check(args.goalId === p.meta.goalId && args.generation === p.meta.generation, 'MAIN_CONTROL_STALE'); }
@@ -1166,6 +1191,6 @@ export async function createMainControlService(sdk, { authorize, getMainBinding,
   }
   // Project can also signal an external worker-stop settlement edge. This only
   // re-observes the existing in-process completion stamp; it cannot mint one.
-  return { ...api, startFromSetup, failSetup, prepareProject, admit, assertAdmission, activateRestarts, diagnostic, monitorLifecycle, refreshDashboardTerminal, dashboardCompletionSeal, isActive, peekState, cascadePause, cascadeStop, extendBudget, dispose,
+  return { ...api, startFromSetup, failSetup, prepareProject, resumeByParent, admit, assertAdmission, activateRestarts, diagnostic, monitorLifecycle, refreshDashboardTerminal, dashboardCompletionSeal, isActive, peekState, cascadePause, cascadeStop, extendBudget, dispose,
     async invoke(action, args, ctx) { check(Object.hasOwn(api, action), 'MAIN_CONTROL_INVALID_ACTION'); return api[action](args, ctx); } };
 }

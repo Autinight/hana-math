@@ -26,6 +26,7 @@ document.body.innerHTML = `
   </header>
   <div class="landing-tools">
     <span id="landing-state" role="status">${workspaceMonitor ? '正在确认研究状态' : EMPTY}</span>
+    ${workspaceMonitor ? '<div id="project-switcher" class="project-switcher" role="group" aria-label="项目与子项目切换" hidden></div>' : ''}
     ${ordinary ? '<label class="landing-action">导入只读快照 <input id="snapshot-file" type="file" accept=".hanamathgraph"></label><button class="landing-action" id="new-dashboard" type="button" disabled>新建空白看板文件…</button><span class="landing-hint">也可拖入 .hanamathboard，然后在创建项目的对话中绑定。</span>' : ''}
     <span id="landing-status" role="status"></span>
   </div>

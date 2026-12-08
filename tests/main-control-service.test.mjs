@@ -58,14 +58,19 @@ async function fixture(t, behavior = {}, seed = {}) {
       return { projectId: input.projectId, targets: input.scope.targets.map(target => ({ ...target, state: 'settled', reasons: [] })) };
     },
     async recoveryReadiness(input) {
-      assert.deepEqual(Object.keys(input).sort(), ['main', 'projectId']);
+      const keys = Object.keys(input).sort();
+      assert.ok(
+        JSON.stringify(keys) === JSON.stringify(['main', 'projectId'])
+        || (input.allowBusyMain === true && JSON.stringify(keys) === JSON.stringify(['allowBusyMain', 'main', 'projectId'])),
+      );
       callbacks.push({ name: 'recoveryReadiness', input: structuredClone(input) });
       if (behavior.recoveryReadiness) return behavior.recoveryReadiness(input);
       return { ready: true };
     },
     async authorize(ctx, input) { callbacks.push({ name: 'authorize', ctx, input }); assert.equal(Object.hasOwn(input, 'actor'), false);
       if (behavior.authorize) await behavior.authorize(ctx, input); return ctx === creator ? 'creator' : ctx === main ? 'main' : 'outsider'; },
-    async getMainBinding(ctx, input) { callbacks.push({ name: 'binding', ctx, input }); assert.strictEqual(ctx, creator);
+    async getMainBinding(ctx, input) { callbacks.push({ name: 'binding', ctx, input });
+      assert.ok(ctx === creator || ctx === main || (ctx === null && input?.parentAuthorized === true));
       if (behavior.getMainBinding) await behavior.getMainBinding(input); return { ...BINDING, ...(behavior.binding || {}), toolSelection: behavior.toolSelection ?? {
         requested: ['subagent', 'subagent_reply', 'subagent_message', 'subagent_close'], exploration: { state: 'available' } } }; },
     async verifyCompletion(ctx, input) { callbacks.push({ name: 'verify', ctx, input }); assert.strictEqual(ctx, main); return behavior.verify ? behavior.verify(input) : { verified: true, projectId: input.projectId, factIds: [...input.factIds] }; },
@@ -157,7 +162,9 @@ test('deferred resume confirms only its own alarm, fences concurrent requests, a
     if (id === old.alarm.id) { entered.resolve(); await release.promise; }
   } }, { options: { deferHistoricalWork: true }, files: [[key, image], [otherKey, otherImage]], schedules });
   const args = { projectId: PROJECT };
-  await assert.rejects(f.service.resume(args, f.main), { code: 'MAIN_CONTROL_FORBIDDEN' });
+  const outsider = { callToken: 'opaque-outsider-token', sessionPath: '/fixture/outsider.jsonl' };
+  await assert.rejects(f.service.resume(args, outsider), { code: 'MAIN_CONTROL_FORBIDDEN' });
+  await assert.rejects(f.service.resume({ ...args, maxAutomaticContinues: 5 }, f.main), { code: 'MAIN_CONTROL_FORBIDDEN' });
   assert.deepEqual(reads, []);
   await assert.rejects(f.service.start({ ...args, authorized: true }, f.creator), { code: 'MAIN_CONTROL_ALREADY_EXISTS' });
   await assert.rejects(f.service.stop(args, f.creator), { code: 'MAIN_CONTROL_HISTORY_DEFERRED' });
@@ -1177,14 +1184,54 @@ test('recovery uses formal schedule receipts and blocks pending/unknown sends ra
   assert.equal(resumed.state, 'active');
 });
 
-test('recovery of a known accepted send still needs creator resume; past boundaries are not reset', async t => {
+test('recovery of a known accepted send still needs creator or bound main resume; past boundaries are not reset', async t => {
   const f = await fixture(t), original = await f.start(); await f.ack();
   const g = await fixture(t, {}, { files: new Map(f.files), schedules: new Map(f.schedules), now: f.clock.now() + BEAT + 5 });
   const blocked = await g.status(); assert.equal(blocked.state, 'blocked'); assert.equal(g.count('send'), 0);
-  await assert.rejects(g.service.resume({ projectId: PROJECT }, g.main), { code: 'MAIN_CONTROL_FORBIDDEN' });
+  const outsider = { callToken: 'opaque-outsider-token', sessionPath: '/fixture/outsider.jsonl' };
+  await assert.rejects(g.service.resume({ projectId: PROJECT }, outsider), { code: 'MAIN_CONTROL_FORBIDDEN' });
+  await assert.rejects(g.service.resume({ projectId: PROJECT, maxAutomaticContinues: 5 }, g.main), { code: 'MAIN_CONTROL_FORBIDDEN' });
   await g.service.resume({ projectId: PROJECT }, g.creator); const resumed = await g.settled();
   assert.equal(resumed.nextControlAt, original.nextControlAt + BEAT); assert.equal(resumed.nextAuditAt, original.nextAuditAt);
   assert.equal(resumed.due.audit, null); assert.equal(g.count('send'), 1);
+});
+
+test('bound main can self-resume paused or deferred historical Goal without refilling capped budget, and resumeByParent wakes subproject', async t => {
+  const before = await fixture(t);
+  await before.start({ maxAutomaticContinues: 3 });
+  await before.ack(); before.end();
+  await until(() => before.count('send') === 2);
+  const spent = await before.settled();
+  assert.deepEqual(spent.continuationBudget, { limit: 3, reserved: 1 });
+  // Main pauses and self-resumes: preserves reserved budget and does not steer-interrupt its own active turn.
+  await before.service.pause({ projectId: PROJECT }, before.main);
+  const selfResumed = await before.service.resume({ projectId: PROJECT }, before.main);
+  assert.equal(selfResumed.state, 'active');
+  assert.deepEqual(selfResumed.continuationBudget, { limit: 3, reserved: 1 });
+  assert.equal(before.count('send'), 2);
+  // Finishing Main's current turn triggers normal automatic continuation.
+  before.end();
+  await until(() => before.count('send') === 3);
+  assert.deepEqual((await before.settled()).continuationBudget, { limit: 3, reserved: 2 });
+
+  // After restart (deferred historical), bound main can self-resume with allowBusyMain: true.
+  const key = `${BASE}/${PROJECT}.json`, image = before.files.get(key), schedules = new Map(before.schedules);
+  await before.service.dispose();
+  const afterMain = await fixture(t, {}, { options: { deferHistoricalWork: true }, files: [[key, image]], schedules });
+  const mainRecovered = await afterMain.service.resume({ projectId: PROJECT }, afterMain.main);
+  assert.equal(mainRecovered.state, 'active');
+  assert.deepEqual(mainRecovered.continuationBudget, { limit: 3, reserved: 2 });
+  assert.equal(afterMain.count('send'), 0);
+  assert.equal(afterMain.callbacks.some(c => c.name === 'recoveryReadiness' && c.input.allowBusyMain === true), true);
+
+  // Parent-authorized resume wakes historical subproject with steer send and optional new budget.
+  const afterParent = await fixture(t, {}, { options: { deferHistoricalWork: true }, files: [[key, image]], schedules });
+  const parentRecovered = await afterParent.service.resumeByParent(PROJECT, { maxAutomaticContinues: 10 });
+  assert.equal(parentRecovered.state, 'active');
+  const settledParent = await afterParent.settled();
+  assert.deepEqual(settledParent.continuationBudget, { limit: 10, reserved: 0 });
+  assert.equal(afterParent.count('send'), 1);
+  assert.equal(afterParent.callbacks.some(c => c.name === 'binding' && c.ctx === null && c.input.parentAuthorized === true), true);
 });
 
 test('M04 diagnostic is a synchronous memory-only whitelist with no caller authorization or I/O', async t => {

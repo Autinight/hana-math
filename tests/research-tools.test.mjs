@@ -837,9 +837,10 @@ test('SUBMISSION_CORE_BUSY projects static explicit-retry guidance and only safe
   assert.doesNotMatch(JSON.stringify(result), /PRIVATE|coreError|callToken/); assert.equal(f.calls.length, 1);
 });
 
-test('math_goal_main forwards the original context without routing and cannot start, resume or replenish budgets', async t => {
+test('math_goal_main forwards the original context without routing, allows resume, and cannot start or replenish budgets', async t => {
   const f = await fixture(t, { nativeProjects: true }), identity = { projectId: PROJECT, goalId: 'goal-fixture', generation: 1 };
-  for (const request of [{ action: 'status', projectId: PROJECT }, { action: 'acknowledge', ...identity, controlAt: 0 },
+  for (const request of [{ action: 'status', projectId: PROJECT }, { action: 'resume', projectId: PROJECT },
+    { action: 'acknowledge', ...identity, controlAt: 0 },
     ...['wait', 'continue_work'].map(action => ({ action, ...identity })), { action: 'pause', projectId: PROJECT },
     { action: 'stop', projectId: PROJECT, force: true }, { action: 'complete', ...identity, factIds: [FID] }]) {
     assert.equal((await f.execute('math_goal_main', request)).isError, false);
@@ -848,7 +849,7 @@ test('math_goal_main forwards the original context without routing and cannot st
   }
   assert.equal(f.calls.some(call => call.method === 'project.handles'), false);
   const before = f.calls.length;
-  for (const request of [{ action: 'start', projectId: PROJECT, authorized: true }, { action: 'resume', projectId: PROJECT },
+  for (const request of [{ action: 'start', projectId: PROJECT, authorized: true }, { action: 'resume', projectId: PROJECT, maxAutomaticContinues: 5 },
     { action: 'acknowledge', ...identity }, { action: 'wait', ...identity, generation: 0 }, { action: 'complete', ...identity, factIds: [FID, FID] },
     ...['actor', 'sessionId', 'authorized', 'maxAutomaticContinues'].map(key => ({ action: 'status', projectId: PROJECT, [key]: true }))]) {
     assert.equal((await f.execute('math_goal_main', request)).details.error.code, 'RESEARCH_TOOL_INVALID_INPUT');

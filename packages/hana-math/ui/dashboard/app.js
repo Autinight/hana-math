@@ -576,6 +576,12 @@ function renderSubgoalDetail(binding, sg) {
   if (sg.delegatedProjectId) {
     d.appendChild(el('div', 'sec-h', 'Delegated subproject'));
     d.appendChild(el('div', 'fid', sg.delegatedProjectId));
+    if (binding.workspace && typeof binding.selectProject === 'function') {
+      const jumpBtn = el('button', 'subproject-jump-btn', '切换到子项目看板 →');
+      jumpBtn.type = 'button';
+      jumpBtn.onclick = () => { void binding.selectProject(sg.delegatedProjectId); };
+      d.appendChild(jumpBtn);
+    }
   }
   const sgImports = (binding.provenance?.imports || []).filter(imp => imp.subgoalId === sg.id);
   if (sgImports.length) {
@@ -941,7 +947,7 @@ function workspaceMemory(binding, data, channel, entries, changes) {
 
 // Explicitly mounted by the workspace page; the old card and both document
 // Previews continue to use mountDashboard's independent modes.
-export function mountWorkspaceDashboard(onSelect, { fetchFact } = {}) {
+export function mountWorkspaceDashboard(onSelect, { fetchFact, selectProject } = {}) {
   if (typeof onSelect !== 'function') throw new TypeError('Workspace dashboard requires a selection sink');
   if (current) unmountDashboard(current);
   const links = [...document.querySelectorAll('.nav-link')];
@@ -949,9 +955,34 @@ export function mountWorkspaceDashboard(onSelect, { fetchFact } = {}) {
   const handlers = links.map(link => () => switchTab(link.dataset.tab));
   links.forEach((link, i) => { link.onclick = handlers[i]; });
   let binding;
+  let projectList = [], currentProjectId = null;
   const getTab = () => $('.nav-link.active')?.dataset.tab ?? 'overview';
-  const newBinding = () => ({ workspace: onSelect, fetchFact, tab: getTab(), channels: new Map(), entries: [], subgoalFilter: null });
+  const newBinding = () => ({ workspace: onSelect, fetchFact, selectProject, tab: getTab(), channels: new Map(), entries: [], subgoalFilter: null });
   binding = current = newBinding();
+  function renderProjectSwitcher() {
+    const bar = $('#project-switcher');
+    if (!bar) return;
+    if (!Array.isArray(projectList) || projectList.length < 2) {
+      bar.replaceChildren();
+      bar.hidden = true;
+      return;
+    }
+    bar.hidden = false;
+    bar.replaceChildren();
+    bar.appendChild(el('span', 'project-switcher-label', '面板视图'));
+    for (const item of projectList) {
+      const active = item.projectId === currentProjectId;
+      const btn = el('button', `project-switch-btn${active ? ' active' : ''}`);
+      btn.type = 'button';
+      btn.dataset.projectId = item.projectId;
+      btn.setAttribute('aria-pressed', active ? 'true' : 'false');
+      btn.title = `${item.projectId} (${item.state})${item.subgoalId ? ` · ${item.subgoalId}` : ''}`;
+      btn.appendChild(el('span', `project-switch-dot state-${item.state}`));
+      btn.appendChild(el('span', 'project-switch-text', item.role === 'parent' ? '主项目' : `子项目 · ${item.label}`));
+      btn.onclick = () => { if (!active && current === binding) void selectProject?.(item.projectId); };
+      bar.appendChild(btn);
+    }
+  }
   function clear() {
     if (current !== binding) return;
     unmountDashboard(binding);
@@ -971,6 +1002,11 @@ export function mountWorkspaceDashboard(onSelect, { fetchFact } = {}) {
     if (snapshot) $('#refresh-note').textContent = `结束时间 ${new Date(scope.endedAt).toISOString()}`;
     else if (scope.state === 'saved') $('#refresh-note').textContent = `读取基准时间 ${new Date(scope.asOf).toISOString()}`;
     connError(false);
+  }, projects(list, activeProjectId) {
+    if (current !== binding) return;
+    projectList = Array.isArray(list) ? list : [];
+    currentProjectId = activeProjectId ?? null;
+    renderProjectSwitcher();
   }, graphValidated(scope, data) {
     const target = binding;
     if (current !== target || target.tab !== 'graph' || document.hidden || !sameWorkspaceScope(target.scope, scope)) return;
@@ -993,6 +1029,8 @@ export function mountWorkspaceDashboard(onSelect, { fetchFact } = {}) {
     if (current !== binding) return;
     unmountDashboard(binding);
     links.forEach((link, i) => { if (link.onclick === handlers[i]) link.onclick = saved[i]; });
+    projectList = []; currentProjectId = null;
+    renderProjectSwitcher();
     const notice = $('#landing-state');
     delete notice.dataset.monitorState;
     notice.textContent = '尚未连接项目';

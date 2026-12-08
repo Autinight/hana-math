@@ -10,7 +10,31 @@ const busy = Object.freeze({ state: 'unavailable', reason: 'project_busy' });
 const packet = (value = unavailable, status = 200) => Response.json(value, { status, headers: dashboardHeaders });
 const generationId = value => id(value) && !value.includes(',');
 const projectId = value => typeof value === 'string' && /^[a-z0-9][a-z0-9-]{0,63}$/.test(value);
+const subgoalId = value => typeof value === 'string' && /^sg-[a-z0-9][a-z0-9-]{0,60}$/.test(value);
+const PROJECT_STATES = new Set(['active', 'paused', 'stopped', 'completed', 'blocked', 'idle']);
 const record = value => value !== null && typeof value === 'object' && !Array.isArray(value) && !Object.hasOwn(value, 'error');
+
+function sanitizeProjects(list) {
+  if (!Array.isArray(list) || list.length < 2 || list.length > 32) return undefined;
+  const out = [], seen = new Set();
+  for (const item of list) {
+    if (!item || typeof item !== 'object' || Array.isArray(item)) return undefined;
+    if (!projectId(item.projectId) || seen.has(item.projectId)) return undefined;
+    if (item.role !== 'parent' && item.role !== 'subproject') return undefined;
+    if (typeof item.label !== 'string' || !item.label.trim() || item.label.length > 96) return undefined;
+    if (!PROJECT_STATES.has(item.state)) return undefined;
+    if (Object.hasOwn(item, 'subgoalId') && !subgoalId(item.subgoalId)) return undefined;
+    seen.add(item.projectId);
+    out.push({
+      projectId: item.projectId,
+      role: item.role,
+      label: item.label,
+      state: item.state,
+      ...(Object.hasOwn(item, 'subgoalId') ? { subgoalId: item.subgoalId } : {}),
+    });
+  }
+  return out;
+}
 
 function scopedUi(stamp) {
   const principal = stamp?.principal;
@@ -26,14 +50,17 @@ function scopedUi(stamp) {
 
 function currentPacket(result) {
   if (result?.state === 'idle' || result?.state === 'unavailable') return packet({ state: result.state });
+  const projects = sanitizeProjects(result?.projects);
   // Same epoch-ms bounds as endedAt, but a saved read is not terminal evidence.
   if (result?.state === 'saved' && projectId(result.projectId) && generationId(result.generation) && validTerminalEnd(result.asOf)) {
-    return packet({ state: 'saved', projectId: result.projectId, generation: result.generation, asOf: result.asOf });
+    return packet({ state: 'saved', projectId: result.projectId, generation: result.generation, asOf: result.asOf,
+      ...(projects ? { projects } : {}) });
   }
   if ((result?.state === 'active' || result?.state === 'snapshot' && validTerminalEnd(result.endedAt))
     && projectId(result.projectId) && generationId(result.generation)) {
     return packet({ state: result.state, projectId: result.projectId, generation: result.generation,
-      ...(result.state === 'snapshot' && { endedAt: result.endedAt, ...(validSnapshotName(result.projectName) && { projectName: result.projectName }) }) });
+      ...(result.state === 'snapshot' && { endedAt: result.endedAt, ...(validSnapshotName(result.projectName) && { projectName: result.projectName }) }),
+      ...(projects ? { projects } : {}) });
   }
   return packet(unavailable, 503);
 }
@@ -76,7 +103,10 @@ export function registerWorkspaceDashboardRoutes(app, dashboard) {
       if (resolvedSelection ? !generationId(generation) : generation !== null) return packet(unavailable, 400);
       if (typeof dashboard?.current !== 'function' || typeof dashboard?.read !== 'function') return packet(unavailable, 503);
       try {
-        const result = resolvedSelection ? await dashboard.read(resolvedSelection, generation, guard) : await dashboard.current(guard);
+        const surfaceKey = stamp.principal.credentialId;
+        const result = resolvedSelection
+          ? await dashboard.read(resolvedSelection, generation, guard, surfaceKey)
+          : await dashboard.current(guard, surfaceKey);
         if (!guard()) return packet(unavailable, 403);
         if (!resolvedSelection) return currentPacket(result);
         if (result === workspaceProjectBusy) return packet(busy, 409);
@@ -94,4 +124,31 @@ export function registerWorkspaceDashboardRoutes(app, dashboard) {
   register(`${PREFIX}/current`, null);
   for (const path of livePaths) register(`${PREFIX}${path}`, dashboardSelection(path));
   register(`${PREFIX}/api/fact/:factId`, null);
+  if (typeof app.post === 'function') app.post(`${PREFIX}/select`, async c => {
+    const request = c.req.raw, signal = request.signal;
+    const stamp = c.get('appRequestContext');
+    const guard = () => signal?.aborted === false && c.get('appRequestContext') === stamp && scopedUi(stamp);
+    if (!guard()) return packet(unavailable, 403);
+    const url = new URL(request.url);
+    if (request.method !== 'POST') return packet(unavailable, 405);
+    if (url.pathname !== `${PREFIX}/select` || url.search || request.headers.get(GENERATION) !== null) return packet(unavailable, 400);
+    let body;
+    try { body = await request.json(); } catch { return packet(unavailable, 400); }
+    if (!guard()) return packet(unavailable, 403);
+    if (!body || typeof body !== 'object' || Array.isArray(body)) return packet(unavailable, 400);
+    const keys = Object.keys(body);
+    if (keys.length !== 1 || keys[0] !== 'projectId' || !projectId(body.projectId)) return packet(unavailable, 400);
+    if (typeof dashboard?.select !== 'function') return packet(unavailable, 503);
+    try {
+      const result = await dashboard.select(body.projectId, guard, stamp.principal.credentialId);
+      if (!guard()) return packet(unavailable, 403);
+      if (result?.state === 'forbidden') return packet(unavailable, 403);
+      if (result?.state === 'unavailable') return packet(unavailable, 409);
+      return currentPacket(result);
+    } catch (error) {
+      const errCode = typeof error?.code === 'string' ? error.code : 'UNKNOWN';
+      console.warn(`[hana-math:dashboard] route 409 (${PREFIX}/select): ${errCode}`);
+      return packet(unavailable, 409);
+    }
+  });
 }

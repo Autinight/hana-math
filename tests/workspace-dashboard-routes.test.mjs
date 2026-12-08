@@ -38,13 +38,14 @@ async function routes(build = () => ({
     for (const path of [LIVE_ACTIVATE, ...livePaths.map(p => LIVE_ROUTE + p)]) app.get(path, () => new Response());
   } };
   const monitor = !dashboard ? dashboard : { ...dashboard,
-    ...(typeof dashboard.current === 'function' && { current(guard) { calls.push(['current']); return dashboard.current(guard); } }),
-    ...(typeof dashboard.read === 'function' && { read(selection, gen, guard) { calls.push(['read', selection, gen]); return dashboard.read(selection, gen, guard); } }),
+    ...(typeof dashboard.current === 'function' && { current(guard, surfaceKey) { calls.push(['current']); return dashboard.current(guard, surfaceKey); } }),
+    ...(typeof dashboard.read === 'function' && { read(selection, gen, guard, surfaceKey) { calls.push(['read', selection, gen]); return dashboard.read(selection, gen, guard, surfaceKey); } }),
+    ...(typeof dashboard.select === 'function' && { select(projectId, guard, surfaceKey) { calls.push(['select', projectId]); return dashboard.select(projectId, guard, surfaceKey); } }),
   };
   await registerPanel({ routes: mount }, previous, monitor);
   assert.equal(registrations, 1);
-  function send(path, { stamp = () => requestStamp(), stable = true, method = 'GET', headers, signal } = {}) {
-    const raw = new Request(`http://fixture.invalid${path}`, { method, headers, signal });
+  function send(path, { stamp = () => requestStamp(), stable = true, method = 'GET', headers, body, signal } = {}) {
+    const raw = new Request(`http://fixture.invalid${path}`, { method, headers, body, signal });
     const name = new URL(raw.url).pathname;
     const handler = handlers.get(`${method} ${name}`) ?? (method === 'HEAD' && handlers.get(`GET ${name}`));
     if (!handler) return Promise.resolve(new Response(null, { status: 404 }));
@@ -62,10 +63,10 @@ async function checked(response, status, data) {
 const unavailable = { state: 'unavailable' };
 const header = { [generation]: scope.generation };
 
-test('one awaited panel registrar adds only discovery and the fixed Danus GET paths', async () => {
+test('one awaited panel registrar adds only discovery, family select, and the fixed Danus GET paths', async () => {
   const f = await routes();
   assert.deepEqual([...f.handlers.keys()].filter(x => x.includes(prefix)),
-    ['/current', ...livePaths, '/api/fact/:factId'].map(path => `GET ${prefix}${path}`));
+    [...['/current', ...livePaths, '/api/fact/:factId'].map(path => `GET ${prefix}${path}`), `POST ${prefix}/select`]);
   assert.ok(f.handlers.has(`GET ${LIVE_ACTIVATE}`));
   assert.ok(livePaths.every(path => f.handlers.has(`GET ${LIVE_ROUTE}${path}`)));
   await checked(await f.send(`${prefix}/current`), 200, scope);
@@ -199,4 +200,54 @@ test('not-ready, malformed and throwing Project interfaces fail closed without a
   await checked(await failed.send(`${prefix}/api/factgraph`, { headers: header }), 409, unavailable);
   const idle = await routes(() => ({ current: () => ({ state: 'idle', projectId: 'must-not-expose' }), read: () => assert.fail('no read') }));
   await checked(await idle.send(`${prefix}/current`), 200, { state: 'idle' });
+});
+
+test('workspace-monitor exposes sanitized project family list and switches views via POST /select', async () => {
+  const family = [
+    { projectId: 'project-parent', role: 'parent', label: '主项目', state: 'active' },
+    { projectId: 'project-child-1', role: 'subproject', label: 'Spectral lemma', state: 'paused', subgoalId: 'sg-1' },
+  ];
+  let selected = 'project-parent';
+  const f = await routes(() => ({
+    current(guard, surfaceKey) {
+      assert.equal(guard(), true);
+      assert.equal(surfaceKey, 'opaque-surface-session-label');
+      return selected === 'project-parent'
+        ? { state: 'active', projectId: 'project-parent', generation: 'gen-parent', projects: family, leaked: 'hidden' }
+        : { state: 'saved', projectId: 'project-child-1', generation: 'gen-child', asOf: 1795312000123, projects: family };
+    },
+    select(targetId, guard, surfaceKey) {
+      assert.equal(guard(), true);
+      assert.equal(surfaceKey, 'opaque-surface-session-label');
+      if (!family.some(item => item.projectId === targetId)) return { state: 'forbidden' };
+      selected = targetId;
+      return this.current(guard, surfaceKey);
+    },
+    read(selection, gen, guard) {
+      assert.equal(guard(), true);
+      const expected = selected === 'project-parent' ? 'gen-parent' : 'gen-child';
+      return gen === expected ? witness[selection.view] : unavailable;
+    },
+  }));
+  await checked(await f.send(`${prefix}/current`), 200, {
+    state: 'active', projectId: 'project-parent', generation: 'gen-parent', projects: family,
+  });
+  // Strict validation on POST /select
+  await checked(await f.send(`${prefix}/select`, { method: 'POST', body: '{}' }), 400, unavailable);
+  await checked(await f.send(`${prefix}/select`, { method: 'POST', body: JSON.stringify({ projectId: 'project-child-1', extra: true }) }), 400, unavailable);
+  await checked(await f.send(`${prefix}/select?foo=bar`, { method: 'POST', body: JSON.stringify({ projectId: 'project-child-1' }) }), 400, unavailable);
+  await checked(await f.send(`${prefix}/select`, { method: 'POST', headers: header, body: JSON.stringify({ projectId: 'project-child-1' }) }), 400, unavailable);
+  await checked(await f.send(`${prefix}/select`, { method: 'POST', stamp: () => requestStamp({ connectionKind: 'lan' }), body: JSON.stringify({ projectId: 'project-child-1' }) }), 403, unavailable);
+  // Foreign project rejected with 403
+  await checked(await f.send(`${prefix}/select`, { method: 'POST', body: JSON.stringify({ projectId: 'project-foreign' }) }), 403, unavailable);
+  // Valid subproject switch returns saved subproject scope with family list
+  await checked(await f.send(`${prefix}/select`, { method: 'POST', body: JSON.stringify({ projectId: 'project-child-1' }) }), 200, {
+    state: 'saved', projectId: 'project-child-1', generation: 'gen-child', asOf: 1795312000123, projects: family,
+  });
+  await checked(await f.send(`${prefix}/api/overview`, { headers: { [generation]: 'gen-child' } }), 200, witness.overview);
+  await checked(await f.send(`${prefix}/api/overview`, { headers: { [generation]: 'gen-parent' } }), 409, unavailable);
+  // Switch back to parent
+  await checked(await f.send(`${prefix}/select`, { method: 'POST', body: JSON.stringify({ projectId: 'project-parent' }) }), 200, {
+    state: 'active', projectId: 'project-parent', generation: 'gen-parent', projects: family,
+  });
 });

@@ -542,3 +542,64 @@ test('hide and pagehide cancel normally; late rejection and success cannot publi
     assert.ok(!f.statuses.some(row => row.state === 'unavailable'));
   }
 });
+
+test('workspace monitor publishes project family list and switches to subproject via selectProject', async t => {
+  const visibility = new EventTarget(); visibility.hidden = false;
+  const lifecycle = new EventTarget(), c = clock();
+  const family = [
+    { projectId: 'project-parent', role: 'parent', label: '主项目', state: 'active' },
+    { projectId: 'project-sub-1', role: 'subproject', label: 'Subgoal Alpha', state: 'active', subgoalId: 'sg-alpha' },
+  ];
+  let currentScope = { state: 'active', projectId: 'project-parent', generation: 'gen-parent', projects: family };
+  const projectEvents = [], commits = [], calls = [];
+  const transport = {
+    async ready() {},
+    async fetch(path, init) {
+      calls.push({ path, method: init.method, body: init.body });
+      if (path === `${prefix}/current`) return ok(currentScope);
+      if (path === `${prefix}/select`) {
+        assert.equal(init.method, 'POST');
+        const { projectId } = JSON.parse(init.body);
+        if (projectId === 'project-sub-1') {
+          currentScope = { state: 'active', projectId: 'project-sub-1', generation: 'gen-sub-1', projects: family };
+          return ok(currentScope);
+        }
+        return { ok: false, status: 403, json: async () => ({ state: 'unavailable' }) };
+      }
+      if (path === `${prefix}/api/overview`) {
+        const gen = init.headers[genHeader];
+        return ok(overview(gen, gen === 'gen-sub-1' ? 7 : 2));
+      }
+      throw new Error(`unexpected ${path}`);
+    },
+  };
+  const monitor = createWorkspaceMonitor(transport, {
+    clear() {},
+    render(payload) { commits.push(payload); },
+    status() {},
+    projects(list, activeId) { projectEvents.push({ list, activeId }); },
+  }, { visibility, lifecycle, setTimer: c.setTimer, clearTimer: c.clearTimer, interval, deadline });
+  t.after(() => monitor.dispose());
+  await flush();
+  assert.equal(commits.length, 1);
+  assert.equal(commits[0].scope.projectId, 'project-parent');
+  assert.equal(commits[0].data.facts, 2);
+  assert.deepEqual(projectEvents.at(-1), { list: family, activeId: 'project-parent' });
+
+  // Sibling state change updates projects callback without wiping/re-rendering unchanged overview.
+  const updatedFamily = [family[0], { ...family[1], state: 'paused' }];
+  currentScope = { ...currentScope, projects: updatedFamily };
+  await c.advance(interval);
+  assert.equal(commits.length, 1);
+  assert.deepEqual(projectEvents.at(-1), { list: updatedFamily, activeId: 'project-parent' });
+
+  // Clicking subproject calls POST /workspace-monitor/select and switches overview to subproject.
+  const switched = await monitor.selectProject('project-sub-1');
+  assert.equal(switched, true);
+  await flush();
+  assert.equal(commits.length, 2);
+  assert.equal(commits[1].scope.projectId, 'project-sub-1');
+  assert.equal(commits[1].data.facts, 7);
+  assert.deepEqual(projectEvents.at(-1), { list: family, activeId: 'project-sub-1' });
+  assert.ok(calls.some(entry => entry.path === `${prefix}/select` && entry.method === 'POST'));
+});

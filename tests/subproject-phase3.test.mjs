@@ -122,7 +122,7 @@ test('Phase 3 tool schema registers all subproject actions under math_subgoal wi
   t.after(() => reg.dispose());
 
   const schema = tools.get('math_subgoal').parameters;
-  for (const action of ['delegate', 'subproject_status', 'subproject_message', 'subproject_extend', 'subproject_merge', 'subproject_abort']) {
+  for (const action of ['delegate', 'subproject_status', 'subproject_message', 'subproject_extend', 'subproject_resume', 'subproject_merge', 'subproject_abort']) {
     assert.ok(schema.properties.action.enum.includes(action), `missing action ${action}`);
   }
   // Validation rejects out-of-range workers / maxRounds / invalid mode
@@ -444,4 +444,184 @@ test('Phase 3 lifecycle cascade (pause/stop), active subproject cap (max 3), and
   // Parent Goal stop cascades stopped to paused child #3!
   await f.service.goal('stop', { projectId: parentId }, creatorOrigin);
   assert.equal((await f.service.goal('status', { projectId: childIds[2] }, creatorOrigin)).state, 'stopped');
+});
+
+test('Phase 3 post-restart subproject recovery (new & legacy), parent subproject_resume, bound-main resume, and workspaceDashboard switcher', async t => {
+  const pythonBin = await resolvePython312();
+  if (!pythonBin) { t.skip('python3.12 not available'); return; }
+
+  let dataDirRef = null;
+  const dashboardReads = [];
+  const f = await projectFixture(t, {
+    multiWorker: true,
+    deferHistoricalWork: true,
+    recoveryIdle: true,
+    coreCall: async (binding, operation, args) => {
+      if (operation === 'dashboard_memory' || operation === 'dashboard_factgraph') {
+        dashboardReads.push({ projectId: binding.projectId, operation, args });
+      }
+      const res = await dispatchPythonCore(pythonBin, dataDirRef, {
+        schemaVersion: 1,
+        requestId: crypto.randomUUID(),
+        operation,
+        context: { projectId: binding.projectId, runId: binding.runId, role: 'main', author: 'main' },
+        arguments: args || {},
+      });
+      if (!res.ok) {
+        throw Object.assign(new Error(res.error?.message || res.error?.code || 'CORE_ERR'), {
+          code: 'RESEARCH_RUNTIME_REJECTED',
+          operation,
+          coreError: res.error,
+        });
+      }
+      return res.result;
+    },
+  });
+  dataDirRef = f.dataDir;
+  const tools = new Map();
+  const researchStub = Object.fromEntries(
+    ['run', 'status', 'setupStatus', 'setToolMode', 'result', 'stop', 'invoke', 'recordSubmissionInputRejection']
+      .map(name => [name, async () => ({})]),
+  );
+  const reg = await registerMathResearch(
+    { dataDir: f.dataDir, tools: { register: async def => { tools.set(def.name, def); return () => tools.delete(def.name); } } },
+    researchStub,
+    f.service,
+  );
+  t.after(() => reg.dispose());
+
+  // 1. Create parent project with active Goal and delegate 2 subprojects.
+  const parent = await f.create({ problem: 'Subproject resume & dashboard switcher E2E', workers: 2 });
+  const parentId = parent.projectId;
+  const parentMainCtx = parent.context;
+
+  good(await tools.get('math_subgoal').execute({ action: 'create', subgoalId: 'sg-res-new', title: 'New Subproject', context: parentMainCtx }));
+  good(await tools.get('math_subgoal').execute({ action: 'create', subgoalId: 'sg-res-legacy', title: 'Legacy Subproject', context: parentMainCtx }));
+  const delNew = good(await tools.get('math_subgoal').execute({ action: 'delegate', subgoalId: 'sg-res-new', workers: 1, maxAutomaticContinues: 6, context: parentMainCtx }));
+  const delLegacy = good(await tools.get('math_subgoal').execute({ action: 'delegate', subgoalId: 'sg-res-legacy', workers: 1, maxAutomaticContinues: 6, context: parentMainCtx }));
+  const childNewId = delNew.childProjectId;
+  const childLegacyId = delLegacy.childProjectId;
+  const childNewSessionInfo = await f.sdk.sessions.get({ sessionId: delNew.childMainSessionId });
+  const childNewMainCtx = { callToken: 'child-new-token', sessionPath: childNewSessionInfo.session.path };
+
+  // Seed one verified fact in parent and one in childNew so dashboard reads are distinguishable.
+  await submitFactDirect(pythonBin, f.dataDir, parentId, 'ParentFact');
+  await submitFactDirect(pythonBin, f.dataDir, childNewId, 'ChildNewFact');
+
+  // 2. Verify embedded workspaceDashboard keeps parent active, lists full family, and switches per-surface.
+  const guard = () => true;
+  const curParent = await f.service.workspaceDashboard.current(guard, 'surface-a');
+  assert.equal(curParent.state, 'active');
+  assert.equal(curParent.projectId, parentId);
+  assert.equal(curParent.projects.length, 3);
+  assert.equal(curParent.projects[0].projectId, parentId);
+  assert.equal(curParent.projects[0].role, 'parent');
+  assert.ok(curParent.projects.some(item => item.projectId === childNewId && item.role === 'subproject' && item.subgoalId === 'sg-res-new'));
+  assert.ok(curParent.projects.some(item => item.projectId === childLegacyId && item.role === 'subproject' && item.subgoalId === 'sg-res-legacy'));
+
+  // Foreign project selection is rejected with forbidden.
+  const foreignSel = await f.service.workspaceDashboard.select('project-unrelated-999', guard, 'surface-a');
+  assert.equal(foreignSel.state, 'forbidden');
+
+  // Switch surface-a to childNew while surface-b remains on parent.
+  const curChild = await f.service.workspaceDashboard.select(childNewId, guard, 'surface-a');
+  assert.equal(curChild.state, 'active');
+  assert.equal(curChild.projectId, childNewId);
+  assert.equal(curChild.projects.length, 3);
+  const curSurfaceB = await f.service.workspaceDashboard.current(guard, 'surface-b');
+  assert.equal(curSurfaceB.projectId, parentId);
+
+  // Reading overview/factgraph with child generation dispatches Core reads bound to childNewId; stale parent generation is rejected before Core.
+  const readsBefore = dashboardReads.length;
+  await f.service.workspaceDashboard.read({ view: 'overview' }, curChild.generation, guard, 'surface-a');
+  await f.service.workspaceDashboard.read({ view: 'factgraph' }, curChild.generation, guard, 'surface-a');
+  const childDispatched = dashboardReads.slice(readsBefore);
+  assert.equal(childDispatched.length, 2);
+  assert.deepEqual(childDispatched.map(r => [r.projectId, r.operation]), [
+    [childNewId, 'dashboard_memory'],
+    [childNewId, 'dashboard_factgraph'],
+  ]);
+  const readsBeforeWrong = dashboardReads.length;
+  const wrongGen = await f.service.workspaceDashboard.read({ view: 'overview' }, curParent.generation, guard, 'surface-a');
+  assert.equal(wrongGen.state, 'unavailable');
+  assert.equal(dashboardReads.length, readsBeforeWrong);
+
+  // Switch surface-a back to parent.
+  const backParent = await f.service.workspaceDashboard.select(parentId, guard, 'surface-a');
+  assert.equal(backParent.projectId, parentId);
+
+  // 3. Test live pause & resume by bound Main (root & subproject) and Parent Main.
+  good(await tools.get('math_goal_main').execute({ action: 'pause', projectId: parentId, context: parentMainCtx }));
+  assert.equal((await f.service.goal('status', { projectId: parentId }, creatorOrigin)).state, 'paused');
+  assert.equal((await f.service.goal('status', { projectId: childNewId }, creatorOrigin)).state, 'paused');
+
+  // Bound root Main can actively resume its own paused Goal!
+  const rootResumed = good(await tools.get('math_goal_main').execute({ action: 'resume', projectId: parentId, context: parentMainCtx }));
+  assert.equal(rootResumed.state, 'active');
+
+  // Parent Main can resume paused child subproject via math_subgoal subproject_resume!
+  const subResumed = good(await tools.get('math_subgoal').execute({
+    action: 'subproject_resume', subgoalId: 'sg-res-new', maxAutomaticContinues: 10, context: parentMainCtx,
+  }));
+  assert.equal(subResumed.resumed, true);
+  assert.equal(subResumed.childProjectId, childNewId);
+  assert.equal(subResumed.goal.state, 'active');
+  assert.equal(subResumed.goal.continuationBudget.limit, 10);
+
+  // Subproject Main can also pause and resume its own Goal via math_goal_main!
+  good(await tools.get('math_goal_main').execute({ action: 'pause', projectId: childNewId, context: childNewMainCtx }));
+  assert.equal((await f.service.goal('status', { projectId: childNewId }, creatorOrigin)).state, 'paused');
+  const childSelfResumed = good(await tools.get('math_goal_main').execute({ action: 'resume', projectId: childNewId, context: childNewMainCtx }));
+  assert.equal(childSelfResumed.state, 'active');
+
+  // 4. Simulate App restart: dispose + patch childLegacy project.json to legacy not-attempted/settled + f.open() with deferHistoricalWork: true.
+  await f.service.dispose();
+  const legacyMetaPath = path.join(f.dataDir, 'research/projects', childLegacyId, 'project.json');
+  const legacyMeta = JSON.parse(await fs.readFile(legacyMetaPath, 'utf8'));
+  legacyMeta.taskCreation = 'not-attempted';
+  legacyMeta.taskSettlement = 'settled';
+  await fs.writeFile(legacyMetaPath, `${JSON.stringify(legacyMeta)}\n`, 'utf8');
+
+  const restartedService = await f.open();
+  const restartedTools = new Map();
+  const reg2 = await registerMathResearch(
+    { dataDir: f.dataDir, tools: { register: async def => { restartedTools.set(def.name, def); return () => restartedTools.delete(def.name); } } },
+    researchStub,
+    restartedService,
+  );
+  t.after(() => reg2.dispose());
+
+  // After restart, root Main self-resumes historical parent Goal (even while streaming this tool turn).
+  const streamingSessionIds = new Set();
+  const baseContext = f.sdk.sessions.context.bind(f.sdk.sessions);
+  f.sdk.sessions.context = async input => {
+    const res = await baseContext(input);
+    return streamingSessionIds.has(input.sessionId) ? { ...res, isStreaming: true } : res;
+  };
+  const parentMainSessionId = f.host.get(parentMainCtx.sessionPath).sessionId;
+  streamingSessionIds.add(parentMainSessionId);
+  const parentAfterRestart = good(await restartedTools.get('math_goal_main').execute({ action: 'resume', projectId: parentId, context: parentMainCtx }));
+  assert.equal(parentAfterRestart.state, 'active');
+  streamingSessionIds.delete(parentMainSessionId);
+
+  // Parent Main resumes BOTH newly-formatted and legacy (not-attempted/settled) historical subprojects without PROJECT_RECOVERY_UNSETTLED!
+  const legacyRecovered = good(await restartedTools.get('math_subgoal').execute({
+    action: 'subproject_resume', subgoalId: 'sg-res-legacy', context: parentMainCtx,
+  }));
+  assert.equal(legacyRecovered.resumed, true);
+  assert.equal(legacyRecovered.goal.state, 'active');
+
+  // Subproject Main self-resumes its own historical Goal after restart (even while streaming).
+  streamingSessionIds.add(delNew.childMainSessionId);
+  const childNewRecovered = good(await restartedTools.get('math_goal_main').execute({
+    action: 'resume', projectId: childNewId, context: childNewMainCtx,
+  }));
+  assert.equal(childNewRecovered.state, 'active');
+  streamingSessionIds.delete(delNew.childMainSessionId);
+
+  // Creator can still pause and resume subproject Goal too.
+  good(await restartedTools.get('math_goal').execute({ action: 'pause', projectId: childLegacyId, context: creatorOrigin }));
+  assert.equal((await restartedService.goal('status', { projectId: childLegacyId }, creatorOrigin)).state, 'paused');
+  const creatorResumedChild = good(await restartedTools.get('math_goal').execute({ action: 'resume', projectId: childLegacyId, context: creatorOrigin }));
+  assert.equal(creatorResumedChild.state, 'active');
 });

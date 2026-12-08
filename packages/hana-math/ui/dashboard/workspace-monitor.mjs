@@ -7,6 +7,8 @@ const LABEL = { idle: '当前没有正在推进的研究', unavailable: '研究�
   pending: '正在确认研究状态', active: '正在跟踪研究', snapshot: '只读快照', saved: '当前已保存结果（只读）' };
 const TABS = { overview: '/api/overview', graph: '/api/factgraph', memory: '/api/channels' };
 const channelNames = new Set(liveChannels);
+const PROJECT_STATES = new Set(['active', 'paused', 'stopped', 'completed', 'blocked', 'idle']);
+const SUBGOAL_ID = /^sg-[a-z0-9][a-z0-9-]{0,60}$/;
 const object = v => !!v && typeof v === 'object' && !Array.isArray(v) && !Object.hasOwn(v, 'error');
 const readable = scope => scope.state === 'active' || scope.state === 'snapshot' || scope.state === 'saved';
 const epochMs = value => Number.isSafeInteger(value) && value > 0 && value <= 8.64e15;
@@ -29,21 +31,43 @@ export const workspaceSdkUnavailable = Object.freeze({ state: 'unavailable', tex
 const comparable = value => JSON.stringify(value, (_, part) => object(part)
   ? Object.fromEntries(Object.keys(part).sort().map(key => [key, part[key]])) : part);
 
+function parseProjects(list) {
+  if (!Array.isArray(list) || list.length < 2 || list.length > 32) return null;
+  const out = [], seen = new Set();
+  for (const item of list) {
+    if (!object(item) || !id(item.projectId) || seen.has(item.projectId)) return null;
+    if (item.role !== 'parent' && item.role !== 'subproject') return null;
+    if (typeof item.label !== 'string' || !item.label.trim() || item.label.length > 96) return null;
+    if (!PROJECT_STATES.has(item.state)) return null;
+    if (Object.hasOwn(item, 'subgoalId') && !(typeof item.subgoalId === 'string' && SUBGOAL_ID.test(item.subgoalId))) return null;
+    seen.add(item.projectId);
+    out.push(Object.freeze({
+      projectId: item.projectId, role: item.role, label: item.label, state: item.state,
+      ...(Object.hasOwn(item, 'subgoalId') ? { subgoalId: item.subgoalId } : {}),
+    }));
+  }
+  return Object.freeze(out);
+}
+
 function discovery(value) {
   if (!object(value)) throw refusal();
   if (value.state === 'idle' || value.state === 'unavailable') return { state: value.state };
   if (!readable(value) || !id(value.projectId) || !id(value.generation)) throw refusal();
+  const hasProjects = Object.hasOwn(value, 'projects');
+  const projects = hasProjects ? parseProjects(value.projects) : null;
+  if (hasProjects && !projects) throw refusal();
   const { state, projectId, generation } = value;
-  if (state === 'active') return Object.freeze({ state, projectId, generation });
+  if (state === 'active') return Object.freeze({ state, projectId, generation, ...(projects ? { projects } : {}) });
   if (state === 'saved') {
-    if (!exact(value, ['state', 'projectId', 'generation', 'asOf']) || !/^[a-z0-9][a-z0-9-]{0,63}$/.test(projectId)
+    if (!exact(value, ['state', 'projectId', 'generation', 'asOf', ...(hasProjects ? ['projects'] : [])])
+      || !/^[a-z0-9][a-z0-9-]{0,63}$/.test(projectId)
       || generation.includes(',') || !epochMs(value.asOf)) throw refusal();
-    return Object.freeze({ state, projectId, generation, asOf: value.asOf });
+    return Object.freeze({ state, projectId, generation, asOf: value.asOf, ...(projects ? { projects } : {}) });
   }
   const named = Object.hasOwn(value, 'projectName'), { endedAt, projectName } = value;
-  if (!exact(value, ['state', 'projectId', 'generation', 'endedAt', ...(named ? ['projectName'] : [])])
+  if (!exact(value, ['state', 'projectId', 'generation', 'endedAt', ...(named ? ['projectName'] : []), ...(hasProjects ? ['projects'] : [])])
     || !epochMs(endedAt) || (named && typeof projectName !== 'string')) throw refusal();
-  return Object.freeze({ state, projectId, generation, endedAt, ...(named ? { projectName } : {}) });
+  return Object.freeze({ state, projectId, generation, endedAt, ...(named ? { projectName } : {}), ...(projects ? { projects } : {}) });
 }
 
 function checked(tab, value) {
@@ -64,19 +88,27 @@ function checked(tab, value) {
 // graphValidated is a non-rendering witness for the current graph read, even on a cache hit.
 // The workspace entry supplies the Host's authenticated App route transport.
 // This controller must not choose a different transport on its own.
-export function createWorkspaceMonitor(transport, { clear, render, status, graphValidated }, {
+export function createWorkspaceMonitor(transport, { clear, render, status, graphValidated, projects: onProjects }, {
   visibility = globalThis.document, lifecycle = globalThis.window, setTimer = setTimeout, clearTimer = clearTimeout,
   interval = WORKSPACE_POLL_INTERVAL_MS, deadline = 30000, initialTab = 'overview',
 } = {}) {
   if (typeof transport?.ready !== 'function' || typeof transport?.fetch !== 'function') {
     clear();
     status({ state: 'unsupported', text: LABEL.unsupported });
-    return Object.freeze({ select() {}, dispose() {} });
+    return Object.freeze({ select() {}, selectProject() { return Promise.resolve(false); }, dispose() {} });
   }
   let stopped = false, pageVisible = true, life = null;
   let tab = Object.hasOwn(TABS, initialTab) ? initialTab : 'overview', channel = null, selection = 0;
-  let scope = null, dataCache = new Map(), visibleData = null, lastStatus = null, firstFailure = null, consecutiveFailures = 0;
+  let scope = null, dataCache = new Map(), visibleData = null, lastStatus = null, lastProjectsKey = '', firstFailure = null, consecutiveFailures = 0;
 
+  function publishProjects(list, currentProjectId) {
+    if (typeof onProjects !== 'function') return;
+    const items = Array.isArray(list) && list.length >= 2 ? list : [];
+    const key = JSON.stringify([currentProjectId ?? null, items]);
+    if (key === lastProjectsKey) return;
+    lastProjectsKey = key;
+    onProjects(items, currentProjectId ?? null);
+  }
   function publish(state, detail, showFailure = true) {
     if (state === 'idle' || (readable({ state }) && !detail)) firstFailure = null;
     else if (detail && !readable({ state })) firstFailure = detail;
@@ -85,13 +117,14 @@ export function createWorkspaceMonitor(transport, { clear, render, status, graph
     lastStatus = { state, text };
     status({ state, text });
   }
-  function clearScope(state, detail, showFailure) {
+  function clearScope(state, detail, showFailure, { keepProjects = false } = {}) {
     if (scope || visibleData) clear();
     scope = null;
     channel = null;
     dataCache = new Map();
     visibleData = null;
     consecutiveFailures = 0;
+    if (!keepProjects) publishProjects([], null);
     publish(state, detail, showFailure);
   }
 
@@ -144,9 +177,10 @@ export function createWorkspaceMonitor(transport, { clear, render, status, graph
       return false;
     }
     if (!same(scope, next)) {
-      clearScope('pending');
+      clearScope('pending', undefined, true, { keepProjects: Boolean(next.projects?.length) });
       scope = next;
     }
+    publishProjects(next.projects, next.projectId);
     return true;
   }
 
@@ -194,6 +228,7 @@ export function createWorkspaceMonitor(transport, { clear, render, status, graph
       visibleData = true;
     }
     if (target === 'graph') graphValidated?.(next, data);
+    publishProjects(latest.projects, latest.projectId);
     consecutiveFailures = 0;
     publish(next.state);
   }
@@ -306,7 +341,36 @@ export function createWorkspaceMonitor(transport, { clear, render, status, graph
     throw refusal();
   }
 
-  return Object.freeze({ readFact, select(next, nextChannel) {
+  async function selectProject(targetProjectId) {
+    if (stopped || !life || !id(targetProjectId) || scope?.projectId === targetProjectId) return false;
+    const l = life;
+    try {
+      if (!l.ready) {
+        await transport.ready();
+        if (!alive(l)) return false;
+        l.ready = true;
+      }
+      const response = await transport.fetch(`${PREFIX}/select`, {
+        method: 'POST', cache: 'no-store',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ projectId: targetProjectId }),
+      });
+      if (!alive(l) || !response?.ok) return false;
+      const body = await response.json();
+      if (!alive(l)) return false;
+      const next = discovery(body);
+      if (!readable(next)) return false;
+      l.abort?.abort();
+      applyDiscovery(next);
+      selection += 1;
+      enqueue(l);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  return Object.freeze({ readFact, selectProject, select(next, nextChannel) {
     if (stopped || !Object.hasOwn(TABS, next)) return;
     if (nextChannel !== undefined && (next !== 'memory' || !channelNames.has(nextChannel))) return;
     if (tab === next && (nextChannel === undefined || nextChannel === channel)) return;

@@ -357,7 +357,7 @@ export async function createProjectMainSession(sdk, input) {
 
 // Restart observation only: never repairs selection, resolves Explorer or creates
 // resources. A current Host receipt must match the saved opaque resolution.
-export async function readProjectMainRecoveryReadiness(sdk, { profiles, binding } = {}) {
+export async function readProjectMainRecoveryReadiness(sdk, { profiles, binding, allowBusyMain = false } = {}) {
   check(object(binding) && binding.identityConfirmed === true && binding.namespace === 'home'
     && binding.visibility === 'public' && binding.ownerPluginId === APP
     && ['sessionId', 'sessionPath', 'agentId', 'cwd'].every(key => text(binding[key]))
@@ -385,7 +385,8 @@ export async function readProjectMainRecoveryReadiness(sdk, { profiles, binding 
   check(sameTools(current.toolNames, target), 'TOOL_SELECTION_UNCONFIRMED');
   const { context, model: configured } = await readLiveMainContext(sdk, state);
   confirmModelCatalog(catalog, configured);
-  check(context.isStreaming === false && context.isCompacting === false && context.pendingMessageCount === 0, 'MAIN_CONTROL_MAIN_NOT_IDLE');
+  check((allowBusyMain || (context.isStreaming === false && context.pendingMessageCount === 0))
+    && context.isCompacting === false, 'MAIN_CONTROL_MAIN_NOT_IDLE');
   return { ready: true };
 }
 

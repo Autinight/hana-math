@@ -167,3 +167,10 @@ button.tag.subgoal:hover { border-color: var(--orange); }
 .prov-details { margin-top: 6px; }
 .prov-details > summary { cursor: pointer; color: var(--accent-strong); font-weight: 500; }
 .prov-row { margin-top: 4px; line-height: 1.4; word-break: break-word; }
+.subproject-jump-btn {
+  margin-top: 8px; padding: 5px 11px; border-radius: 6px;
+  border: 1px solid color-mix(in srgb, var(--accent-strong) 45%, transparent);
+  background: var(--accent-bg); color: var(--accent-strong);
+  font: inherit; font-size: 12px; font-weight: 600; cursor: pointer;
+}
+.subproject-jump-btn:hover { border-color: var(--accent-strong); filter: brightness(0.97); }

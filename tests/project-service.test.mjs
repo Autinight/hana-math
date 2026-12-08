@@ -625,14 +625,15 @@ test('registered math_goal_main enforces bound-main identity and drives the actu
   assert.equal(permission.auto, 'allow'); assert.equal(Object.hasOwn(permission, 'readOnly'), false);
   assert.deepEqual(permission.sideEffect, { updatesGoalState: true, mayStopProjectWorkers: true, startsNewGoal: false, replenishesContinuationAllowance: false });
   assert.match(permission.description, /Ask mode/); assert.doesNotMatch(JSON.stringify(permission.sideEffect), /actor|server|session/i);
-  assert.deepEqual(mainTool.parameters.properties.action.enum, ['status', 'acknowledge', 'wait', 'continue_work', 'pause', 'stop', 'complete']);
-  assert.equal(mainTool.parameters.oneOf.length, 7); assert.equal(mainTool.parameters.additionalProperties, false);
+  assert.deepEqual(mainTool.parameters.properties.action.enum, ['status', 'resume', 'acknowledge', 'wait', 'continue_work', 'pause', 'stop', 'complete']);
+  assert.equal(mainTool.parameters.oneOf.length, 8); assert.equal(mainTool.parameters.additionalProperties, false);
   const started = await creatorTool.execute({ action: 'start', projectId: p.projectId, authorized: true, context: origin });
   assert.equal(started.isError, false); const goal = started.details;
   const identity = { projectId: p.projectId, goalId: goal.goalId, generation: goal.generation };
   const requests = [
     { action: 'status', projectId: p.projectId }, { action: 'acknowledge', ...identity, controlAt: goal.due.control.at, auditAt: goal.due.audit.at },
     { action: 'wait', ...identity }, { action: 'continue_work', ...identity }, { action: 'pause', projectId: p.projectId },
+    { action: 'resume', projectId: p.projectId },
     { action: 'stop', projectId: p.projectId, force: true }, { action: 'complete', ...identity, factIds: ['a'.repeat(16)] },
   ];
   const callers = [origin, other.context];
@@ -645,11 +646,11 @@ test('registered math_goal_main enforces bound-main identity and drives the actu
     const response = await mainTool.execute({ ...request, context });
     assert.equal(response.isError, true); assert.equal(response.details.error.code, 'PROJECT_MAIN_DENIED');
   }
-  for (const request of [{ action: 'start', projectId: p.projectId, authorized: true }, { action: 'resume', projectId: p.projectId },
+  for (const request of [{ action: 'start', projectId: p.projectId, authorized: true }, { action: 'resume', projectId: p.projectId, maxAutomaticContinues: 5 },
     ...['authorized', 'maxAutomaticContinues', 'actor', 'sessionId', 'role'].map(key => ({ action: 'status', projectId: p.projectId, [key]: true }))]) {
     assert.equal((await mainTool.execute({ ...request, context: p.context })).details.error.code, 'RESEARCH_TOOL_INVALID_INPUT');
   }
-  for (const action of ['start', 'resume']) await assert.rejects(f.service.mainGoal(action, { projectId: p.projectId }, p.context), { code: 'PROJECT_TOOL_DENIED' });
+  await assert.rejects(f.service.mainGoal('start', { projectId: p.projectId }, p.context), { code: 'PROJECT_TOOL_DENIED' });
   const pending = await mainTool.execute({ action: 'wait', ...identity, context: p.context });
   assert.equal(pending.details.error.code, 'MAIN_CONTROL_DUE_UNACKNOWLEDGED'); assert.match(pending.details.error.message, /math_goal_main acknowledge/);
   const execute = request => mainTool.execute({ ...request, context: p.context });
