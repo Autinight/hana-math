@@ -246,3 +246,24 @@ test('bad checksums and symlinks fail closed, never inspect a symlink target or 
   await assert.rejects(refused.begin({ ...identity, endedAt: endedAt + 1 }, allow), { code: 'WORKSPACE_SNAPSHOT_STORAGE' });
   assert.equal((await fs.lstat(f.store.absolute(manifest))).isSymbolicLink(), true);
 });
+
+test('publishes and restores large-graph index mode (detailOnDemand: true) terminal snapshots cleanly', async t => {
+  const f = await fixture(t), x = f.archive, packet = publishable();
+  packet.panels['/api/factgraph'] = {
+    nodes: [
+      { id: a, author: 'fixture', depth: 0, statement: 'Preview A', predecessors: [], detailLoaded: false },
+      { id: b, author: 'fixture', depth: 1, statement: 'Preview B', predecessors: [a], detailLoaded: false },
+    ],
+    edges: [{ source: a, target: b }],
+    max_depth: 1,
+    detailOnDemand: true,
+  };
+  const ticket = await x.publish(packet, allow);
+  assert.equal(ticket.projectId, projectId);
+  const restored = f.newArchive(), loaded = await restored.load();
+  assert.deepEqual(loaded, ticket);
+  const g = restored.read(loaded, graph);
+  assert.equal(g.detailOnDemand, true);
+  assert.equal(g.nodes.length, 2);
+  assert.equal(g.nodes[0].detailLoaded, false);
+});

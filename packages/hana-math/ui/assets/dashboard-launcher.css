@@ -40,6 +40,17 @@
 .project-switch-dot.state-paused { background: var(--orange); }
 .project-switch-dot.state-blocked { background: var(--red); }
 .project-switch-dot.state-completed { background: var(--accent-strong); }
+.workspace-snapshot-tools {
+  display: inline-flex; align-items: center; gap: 6px; margin-left: auto;
+}
+.workspace-snapshot-import, .workspace-snapshot-exit {
+  padding: 2px 9px; border-radius: 999px; border: 1px solid var(--border);
+  font-size: 11px; color: var(--text-secondary);
+}
+.workspace-snapshot-import:hover, .workspace-snapshot-exit:hover {
+  border-color: var(--accent-strong); color: var(--accent-strong);
+}
+.workspace-snapshot-exit[hidden] { display: none; }
 .dashboard-landing .graph-wrap { grid-template-columns: minmax(0, 1fr) minmax(190px, 32%); height: max(350px, calc(100vh - 158px)); }
 .dashboard-landing:not([data-has-snapshot]) #fact-detail { color: transparent; }
 .dashboard-landing:not([data-has-snapshot]) #fact-detail > * { visibility: hidden; }

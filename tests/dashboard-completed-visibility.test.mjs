@@ -1,0 +1,146 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import fs from 'node:fs/promises';
+import path from 'node:path';
+import { createContextStore } from '../packages/hana-math/context-service.mjs';
+import { createProjectService } from '../packages/hana-math/project-service.mjs';
+import { createWorkspaceSnapshotArchive } from '../packages/hana-math/workspace-snapshot-archive.mjs';
+import { decodeSnapshot } from '../packages/hana-math/ui/dashboard/snapshot.mjs';
+import { fixture, origin } from './helpers/project-service-fixture.mjs';
+
+test('completed project stays visible immediately after goal complete, after deferred restart, and even with a stale pending archive barrier', async t => {
+  const f = await fixture(t), guard = () => true;
+  const project = await f.create({ problem: 'Completed dashboard visibility test', startGoal: true });
+  const id = project.projectId;
+
+  // Wait for kickoff send to settle so Goal is cleanly active.
+  let goal;
+  for (let i = 0; i < 100; i++) {
+    goal = await f.service.goal('status', { projectId: id }, origin);
+    if (!goal.sendInFlight && goal.send?.state === 'accepted') break;
+    await new Promise(resolve => setTimeout(resolve, 5));
+  }
+  assert.equal(goal.state, 'active');
+
+  // 1. Main completes the Goal (with default startGoal:true — no manual dashboard_follow called).
+  const before = Date.now();
+  await f.service.mainGoal('complete', {
+    projectId: id,
+    goalId: goal.goalId,
+    generation: goal.generation,
+    factIds: ['aaaaaaaaaaaaaaaa'],
+  }, project.context);
+  const after = Date.now();
+
+  const immediate = await f.service.workspaceDashboard.current(guard);
+  assert.ok(['snapshot', 'saved'].includes(immediate.state), `expected snapshot or saved after complete, got ${immediate.state}`);
+  assert.equal(immediate.projectId, id);
+  if (immediate.state === 'snapshot') {
+    assert.ok(immediate.endedAt >= before && immediate.endedAt <= after);
+  }
+
+  // 2. Simulate a pre-existing stale `pending` archive barrier on disk + restart with deferHistoricalWork: true.
+  await f.service.dispose();
+  const archive = createWorkspaceSnapshotArchive(createContextStore(f.dataDir));
+  await archive.begin({ projectId: id, endedAt: Date.now() + 1000, scopeSeal: 'd'.repeat(64) }, () => true);
+
+  const reopened = await createProjectService(f.sdk, {
+    contexts: f.contexts,
+    profiles: f.profiles,
+    research: f.research,
+    createCore: () => f.core,
+    literature: { search: async () => ({ results: [] }) },
+    deferHistoricalWork: true,
+  });
+  t.after(() => reopened.dispose());
+
+  // Completed project must self-heal past the stale pending barrier and remain viewable as read-only saved!
+  const restored = await reopened.workspaceDashboard.current(guard, 'surface-1');
+  assert.equal(restored.state, 'saved');
+  assert.equal(restored.projectId, id);
+  assert.ok(Number.isSafeInteger(restored.asOf) && restored.asOf > 0);
+
+  // 3. Explicit dashboard_unfollow must still hide the completed project cleanly.
+  await reopened.dashboardUnfollow({ projectId: id }, origin);
+  const unfollowed = await reopened.workspaceDashboard.current(guard, 'surface-1');
+  assert.ok(['idle', 'unavailable'].includes(unfollowed.state));
+});
+
+test('dashboard catalog exposes both active and completed root projects and switches per-surface via select()', async t => {
+  const f = await fixture(t), guard = () => true;
+  const projA = await f.create({ problem: 'Completed root A', startGoal: true });
+  let goalA;
+  for (let i = 0; i < 100; i++) {
+    goalA = await f.service.goal('status', { projectId: projA.projectId }, origin);
+    if (!goalA.sendInFlight && goalA.send?.state === 'accepted') break;
+    await new Promise(resolve => setTimeout(resolve, 5));
+  }
+  await f.service.mainGoal('complete', {
+    projectId: projA.projectId,
+    goalId: goalA.goalId,
+    generation: goalA.generation,
+    factIds: ['aaaaaaaaaaaaaaaa'],
+  }, projA.context);
+
+  const projB = await f.create({ problem: 'Active root B', startGoal: true });
+  for (let i = 0; i < 100; i++) {
+    const goalB = await f.service.goal('status', { projectId: projB.projectId }, origin);
+    if (!goalB.sendInFlight && goalB.send?.state === 'accepted') break;
+    await new Promise(resolve => setTimeout(resolve, 5));
+  }
+
+  // Active B is default, and completed A is listed in the switcher catalog.
+  const curDefault = await f.service.workspaceDashboard.current(guard, 'surface-a');
+  assert.equal(curDefault.state, 'active');
+  assert.equal(curDefault.projectId, projB.projectId);
+  assert.ok(Array.isArray(curDefault.projects));
+  assert.deepEqual(
+    curDefault.projects.map(p => ({ projectId: p.projectId, role: p.role, state: p.state })),
+    [
+      { projectId: projB.projectId, role: 'parent', state: 'active' },
+      { projectId: projA.projectId, role: 'parent', state: 'completed' },
+    ],
+  );
+
+  // Switch surface-a to completed project A; surface-b remains on active project B.
+  const switched = await f.service.workspaceDashboard.select(projA.projectId, guard, 'surface-a');
+  assert.equal(switched.state, 'saved');
+  assert.equal(switched.projectId, projA.projectId);
+  const surfaceB = await f.service.workspaceDashboard.current(guard, 'surface-b');
+  assert.equal(surfaceB.state, 'active');
+  assert.equal(surfaceB.projectId, projB.projectId);
+
+  // Switch surface-a back to active project B.
+  const back = await f.service.workspaceDashboard.select(projB.projectId, guard, 'surface-a');
+  assert.equal(back.state, 'active');
+  assert.equal(back.projectId, projB.projectId);
+});
+
+test('snapshot.mjs decoder accepts .hanamathgraph snapshots with optional subgoals and provenance overlays', () => {
+  const seedId = 'a'.repeat(16);
+  const payload = {
+    schemaVersion: 1,
+    kind: 'hana-math.factgraph-snapshot',
+    projectId: 'project-sub-snap',
+    asOf: '1'.repeat(64),
+    capturedAt: 1760000000000,
+    graph: {
+      nodes: [{
+        id: seedId, author: 'parent-seed', problem_id: 'project-sub-snap',
+        statement: 'Mounted seed', proof: 'Verified proof', intuition: '', predecessors: [], depth: 0,
+      }],
+      edges: [],
+      max_depth: 0,
+      subgoals: [{ id: 'sg-1', title: 'Lemma', status: 'active' }],
+      subgoal_edges: [],
+      provenance: { parentProjectId: 'project-parent-001', seedFactIds: [seedId], imports: [] },
+    },
+  };
+  const decoded = decodeSnapshot({
+    encoding: 'base64',
+    content: Buffer.from(JSON.stringify(payload), 'utf8').toString('base64'),
+  });
+  assert.equal(decoded.graph.provenance.parentProjectId, 'project-parent-001');
+  assert.deepEqual(decoded.graph.provenance.seedFactIds, [seedId]);
+  assert.equal(decoded.graph.subgoals.length, 1);
+});

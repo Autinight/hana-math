@@ -37,8 +37,23 @@ function decodeSnapshotBytes(bytes) {
     && matches(value.projectId, /^[a-z0-9][a-z0-9-]{0,63}$/) && matches(value.asOf, /^[a-f0-9]{64}$/)
     && integer(value.capturedAt, 8.64e15));
   const g = value.graph;
-  check(hasShape(g, ['nodes', 'edges', 'max_depth']) && boundedList(g.nodes, MAX_NODES)
+  const hasSubgoals = g !== null && typeof g === 'object' && !Array.isArray(g)
+    && (Object.hasOwn(g, 'subgoals') || Object.hasOwn(g, 'subgoal_edges'));
+  const hasProvenance = g !== null && typeof g === 'object' && !Array.isArray(g)
+    && Object.hasOwn(g, 'provenance');
+  const graphKeys = ['nodes', 'edges', 'max_depth', ...(hasSubgoals ? ['subgoals', 'subgoal_edges'] : []), ...(hasProvenance ? ['provenance'] : [])];
+  check(hasShape(g, graphKeys) && boundedList(g.nodes, MAX_NODES)
     && boundedList(g.edges, MAX_EDGES) && integer(g.max_depth, Math.max(0, g.nodes.length - 1)));
+  if (hasSubgoals) {
+    check(boundedList(g.subgoals, 256) && boundedList(g.subgoal_edges, 4096));
+  }
+  if (hasProvenance) {
+    const prov = g.provenance;
+    check(hasShape(prov, ['parentProjectId', 'seedFactIds', 'imports'])
+      && (prov.parentProjectId === null || typeof prov.parentProjectId === 'string')
+      && Array.isArray(prov.seedFactIds) && prov.seedFactIds.every(f => matches(f, FACT_ID))
+      && boundedList(prov.imports, 256));
+  }
   const nodes = new Map();
   for (const n of g.nodes) {
     check(hasShape(n, ['id', 'author', 'problem_id', 'statement', 'proof', 'intuition', 'predecessors', 'depth'])

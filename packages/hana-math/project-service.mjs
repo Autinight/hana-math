@@ -3869,12 +3869,55 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
         || a.meta.projectId.localeCompare(b.meta.projectId));
     return [root, ...children];
   }
-  function dashboardProjectEntry(p) {
+  async function prepareDeferredGoalsForCatalog() {
+    if (!deferHistoricalWork || closing || disposed) return;
+    for (const p of projects.values()) {
+      if (isSubproject(p.meta) || !dashboardProjectReliable(p) || !dashboardFollowPermits(p)) continue;
+      if (goals?.peekState(p.meta.projectId)?.historicalDeferred === true) {
+        await goals.prepareProject(p.meta.projectId).catch(() => {});
+      }
+    }
+  }
+  function completedDashboardCandidates() {
+    const list = [];
+    for (const p of projects.values()) {
+      if (isSubproject(p.meta) || !dashboardProjectReliable(p) || !dashboardFollowPermits(p)) continue;
+      const g = goals?.peekState(p.meta.projectId);
+      if (g?.state === 'completed') {
+        const at = g.completion?.at ?? p.meta.updatedAt ?? p.meta.createdAt ?? 0;
+        list.push({ p, at });
+      }
+    }
+    list.sort((a, b) => (b.at - a.at) || a.p.meta.projectId.localeCompare(b.p.meta.projectId));
+    return list.map(item => item.p);
+  }
+  function dashboardCatalogFor(primaryRootId, selectedProjectId = null) {
+    const out = [], seen = new Set();
+    const pushProject = p => {
+      if (!p || seen.has(p.meta.projectId) || out.length >= 32) return;
+      seen.add(p.meta.projectId);
+      out.push(p);
+    };
+    const pushFamily = rootId => {
+      for (const member of dashboardFamilyFor(rootId)) pushProject(member);
+    };
+    if (primaryRootId) pushFamily(primaryRootId);
+    if (selectedProjectId) {
+      const sel = projects.get(selectedProjectId);
+      if (sel && dashboardProjectReliable(sel) && dashboardFollowPermits(sel)) {
+        const selRootId = isSubproject(sel.meta) ? sel.meta.parentProjectId : sel.meta.projectId;
+        if (selRootId) pushFamily(selRootId);
+      }
+    }
+    for (const completed of completedDashboardCandidates()) pushProject(completed);
+    return out;
+  }
+  function dashboardProjectEntry(p, multipleRoots = false) {
     const sub = isSubproject(p.meta);
     const goalState = goals?.peekState(p.meta.projectId)?.state ?? 'unmanaged';
     const rawLabel = sub
       ? (p.meta.subprojectMeta?.subgoalTitle || p.meta.parentSubgoalId || p.meta.projectId)
-      : '主项目';
+      : (multipleRoots ? p.meta.projectId : '主项目');
     return Object.freeze({
       projectId: p.meta.projectId,
       role: sub ? 'subproject' : 'parent',
@@ -3888,51 +3931,113 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
     if (goalState === 'active') return true;
     return workersOf(p.meta).some(w => monitorWorker(p.meta.projectId, w, true).state === 'active');
   }
+  function rootOfProject(p) {
+    if (!p) return null;
+    return isSubproject(p.meta) ? (projects.get(p.meta.parentProjectId) || p) : p;
+  }
   const workspaceDashboard = Object.freeze({
     current(guard, surfaceKey = 'default') {
-      const finish = baseCurrent => {
-        if (!['active', 'snapshot', 'saved'].includes(baseCurrent?.state)) {
+      const resolveWith = async baseCurrent => {
+        if (guard() !== true) return { state: 'unavailable' };
+        const baseReadable = ['active', 'snapshot', 'saved'].includes(baseCurrent?.state);
+        const pendingArchiveBlocked = baseCurrent?.state === 'unavailable' && !archive.latest() && archive.barrier?.()?.state === 'pending';
+        if (!baseReadable && baseCurrent?.state !== 'idle' && !pendingArchiveBlocked) {
           dashboardSurfaceSelections.delete(surfaceKey);
           dashboardSubprojectScopes.delete(surfaceKey);
           return baseCurrent;
         }
-        const family = dashboardFamilyFor(baseCurrent.projectId);
-        if (family.length <= 1) {
+        await prepareDeferredGoalsForCatalog();
+        if (guard() !== true) return { state: 'unavailable' };
+        const selected = dashboardSurfaceSelections.get(surfaceKey);
+        const completedRoots = completedDashboardCandidates();
+        let defaultRootId = baseReadable ? rootOfProject(projects.get(baseCurrent.projectId))?.meta.projectId ?? baseCurrent.projectId : null;
+        if (!baseReadable) {
+          const preferred = (savedFollowChoice?.project && completedRoots.includes(savedFollowChoice.project))
+            ? savedFollowChoice.project : (completedRoots[0] || null);
+          if (!preferred) {
+            dashboardSurfaceSelections.delete(surfaceKey);
+            dashboardSubprojectScopes.delete(surfaceKey);
+            return baseCurrent;
+          }
+          defaultRootId = preferred.meta.projectId;
+        }
+        const catalog = dashboardCatalogFor(defaultRootId, selected?.projectId ?? null);
+        const rootCount = catalog.filter(p => !isSubproject(p.meta)).length;
+        const projectList = catalog.length >= 2 ? Object.freeze(catalog.map(p => dashboardProjectEntry(p, rootCount > 1))) : null;
+        const chosen = selected?.projectId
+          ? catalog.find(p => p.meta.projectId === selected.projectId)
+          : (!baseReadable ? projects.get(defaultRootId) : null);
+        if (baseReadable && (!chosen || chosen.meta.projectId === baseCurrent.projectId)) {
+          if (selected && !chosen) dashboardSurfaceSelections.delete(surfaceKey);
+          dashboardSubprojectScopes.delete(surfaceKey);
+          return projectList ? Object.freeze({ ...baseCurrent, projects: projectList }) : baseCurrent;
+        }
+        const target = chosen || projects.get(defaultRootId);
+        if (!target || !dashboardProjectReliable(target) || !dashboardFollowPermits(target)) {
+          dashboardSurfaceSelections.delete(surfaceKey);
           dashboardSubprojectScopes.delete(surfaceKey);
           return baseCurrent;
         }
-        const rootId = family[0].meta.projectId;
-        const projectList = Object.freeze(family.map(dashboardProjectEntry));
-        const selected = dashboardSurfaceSelections.get(surfaceKey);
-        const chosen = selected && selected.rootId === rootId
-          ? family.find(p => p.meta.projectId === selected.projectId)
-          : null;
-        if (!chosen || chosen.meta.projectId === baseCurrent.projectId) {
-          if (selected && !chosen) dashboardSurfaceSelections.delete(surfaceKey);
-          dashboardSubprojectScopes.delete(surfaceKey);
-          return Object.freeze({ ...baseCurrent, projects: projectList });
+        if (target.detailsDeferred) await ensureProjectDetails(target).catch(() => {});
+        if (deferHistoricalWork && goals?.peekState(target.meta.projectId)?.historicalDeferred === true) {
+          await goals.prepareProject(target.meta.projectId).catch(() => {});
         }
+        if (guard() !== true) return { state: 'unavailable' };
+        const baseGen = baseReadable ? baseCurrent.generation : null;
         let scoped = dashboardSubprojectScopes.get(surfaceKey);
-        if (!scoped || scoped.rootId !== rootId || scoped.projectId !== chosen.meta.projectId
-          || scoped.baseGeneration !== baseCurrent.generation) {
+        if (!scoped || scoped.projectId !== target.meta.projectId || scoped.baseGeneration !== baseGen) {
           scoped = {
-            rootId,
-            projectId: chosen.meta.projectId,
-            baseGeneration: baseCurrent.generation,
+            rootId: rootOfProject(target)?.meta.projectId ?? target.meta.projectId,
+            projectId: target.meta.projectId,
+            baseGeneration: baseGen,
             generation: randomUUID(),
             asOf: Date.now(),
-            read: makeDashboardViewReader(chosen, 'active', undefined, null),
+            read: makeDashboardViewReader(target, 'active', undefined, null),
           };
           dashboardSubprojectScopes.set(surfaceKey, scoped);
         }
-        const liveChild = subprojectIsLive(chosen);
+        const liveTarget = subprojectIsLive(target);
         return Object.freeze({
-          state: liveChild ? 'active' : 'saved',
-          projectId: chosen.meta.projectId,
+          state: liveTarget ? 'active' : 'saved',
+          projectId: target.meta.projectId,
           generation: scoped.generation,
-          ...(liveChild ? {} : { asOf: scoped.asOf }),
-          projects: projectList,
+          ...(liveTarget ? {} : { asOf: scoped.asOf }),
+          ...(projectList ? { projects: projectList } : {}),
         });
+      };
+      const finish = baseCurrent => {
+        // Preserve synchronous return on simple idle/unavailable when no deferred/completed goals exist.
+        const baseReadable = ['active', 'snapshot', 'saved'].includes(baseCurrent?.state);
+        const pendingArchiveBlocked = baseCurrent?.state === 'unavailable' && !archive.latest() && archive.barrier?.()?.state === 'pending';
+        if (!baseReadable && !pendingArchiveBlocked && baseCurrent?.state !== 'idle') {
+          dashboardSurfaceSelections.delete(surfaceKey);
+          dashboardSubprojectScopes.delete(surfaceKey);
+          return baseCurrent;
+        }
+        const hasDeferredGoal = deferHistoricalWork && [...projects.values()].some(
+          p => !isSubproject(p.meta) && dashboardProjectReliable(p) && dashboardFollowPermits(p)
+            && goals?.peekState(p.meta.projectId)?.historicalDeferred === true,
+        );
+        if (!hasDeferredGoal && !baseReadable && completedDashboardCandidates().length === 0) {
+          dashboardSurfaceSelections.delete(surfaceKey);
+          dashboardSubprojectScopes.delete(surfaceKey);
+          return baseCurrent;
+        }
+        if (!hasDeferredGoal && baseReadable) {
+          const selected = dashboardSurfaceSelections.get(surfaceKey);
+          const defaultRootId = rootOfProject(projects.get(baseCurrent.projectId))?.meta.projectId ?? baseCurrent.projectId;
+          const catalog = dashboardCatalogFor(defaultRootId, selected?.projectId ?? null);
+          const chosen = selected?.projectId ? catalog.find(p => p.meta.projectId === selected.projectId) : null;
+          if (!chosen || chosen.meta.projectId === baseCurrent.projectId) {
+            if (selected && !chosen) dashboardSurfaceSelections.delete(surfaceKey);
+            dashboardSubprojectScopes.delete(surfaceKey);
+            if (catalog.length <= 1) return baseCurrent;
+            const rootCount = catalog.filter(p => !isSubproject(p.meta)).length;
+            const projectList = Object.freeze(catalog.map(p => dashboardProjectEntry(p, rootCount > 1)));
+            return Object.freeze({ ...baseCurrent, projects: projectList });
+          }
+        }
+        return resolveWith(baseCurrent);
       };
       const raw = baseWorkspaceDashboard.current(guard);
       return raw && typeof raw.then === 'function' ? raw.then(finish) : finish(raw);
@@ -3940,20 +4045,37 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
     async select(targetProjectId, guard, surfaceKey = 'default') {
       if (guard() !== true) return { state: 'unavailable' };
       const baseCurrent = await baseWorkspaceDashboard.current(guard);
-      if (guard() !== true || !['active', 'snapshot', 'saved'].includes(baseCurrent?.state)) {
+      const baseReadable = ['active', 'snapshot', 'saved'].includes(baseCurrent?.state);
+      const pendingArchiveBlocked = baseCurrent?.state === 'unavailable' && !archive.latest() && archive.barrier?.()?.state === 'pending';
+      if (guard() !== true || (!baseReadable && baseCurrent?.state !== 'idle' && !pendingArchiveBlocked)) {
         return { state: 'unavailable' };
       }
-      const family = dashboardFamilyFor(baseCurrent.projectId);
-      const target = family.find(p => p.meta.projectId === targetProjectId);
+      await prepareDeferredGoalsForCatalog();
+      if (guard() !== true) return { state: 'unavailable' };
+      const defaultRootId = baseReadable
+        ? (rootOfProject(projects.get(baseCurrent.projectId))?.meta.projectId ?? baseCurrent.projectId)
+        : (completedDashboardCandidates()[0]?.meta.projectId ?? null);
+      const selected = dashboardSurfaceSelections.get(surfaceKey);
+      const catalog = dashboardCatalogFor(defaultRootId, selected?.projectId ?? null);
+      let target = catalog.find(p => p.meta.projectId === targetProjectId) || null;
+      if (!target) {
+        // Also allow selecting a subproject of any catalog root directly.
+        const candidate = projects.get(targetProjectId);
+        if (candidate && isSubproject(candidate.meta) && dashboardProjectReliable(candidate)
+          && catalog.some(r => !isSubproject(r.meta) && r.meta.projectId === candidate.meta.parentProjectId)) {
+          target = candidate;
+        }
+      }
       if (!target) return { state: 'forbidden' };
-      if (target.meta.projectId === baseCurrent.projectId) {
+      if (baseReadable && target.meta.projectId === baseCurrent.projectId) {
         dashboardSurfaceSelections.delete(surfaceKey);
         dashboardSubprojectScopes.delete(surfaceKey);
       } else {
         if (target.detailsDeferred) await ensureProjectDetails(target).catch(() => {});
         if (deferHistoricalWork) await goals.prepareProject(target.meta.projectId).catch(() => {});
         if (guard() !== true) return { state: 'unavailable' };
-        dashboardSurfaceSelections.set(surfaceKey, { rootId: family[0].meta.projectId, projectId: target.meta.projectId });
+        const rootId = rootOfProject(target)?.meta.projectId ?? target.meta.projectId;
+        dashboardSurfaceSelections.set(surfaceKey, { rootId, projectId: target.meta.projectId });
         dashboardSubprojectScopes.delete(surfaceKey);
       }
       resetManagedDashboardSlot(createCore, target.meta.projectId);
@@ -3964,16 +4086,22 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
       if (scoped && scoped.generation === generation) {
         try {
           const baseCurrent = await baseWorkspaceDashboard.current(guard);
-          if (guard() !== true || !['active', 'snapshot', 'saved'].includes(baseCurrent?.state)
-            || baseCurrent.generation !== scoped.baseGeneration) return { state: 'unavailable' };
-          const family = dashboardFamilyFor(baseCurrent.projectId);
-          if (!family.some(p => p.meta.projectId === scoped.projectId)) return { state: 'unavailable' };
+          if (guard() !== true) return { state: 'unavailable' };
+          const baseReadable = ['active', 'snapshot', 'saved'].includes(baseCurrent?.state);
+          const pendingArchiveBlocked = baseCurrent?.state === 'unavailable' && !archive.latest() && archive.barrier?.()?.state === 'pending';
+          if (scoped.baseGeneration !== null) {
+            if (!baseReadable || baseCurrent.generation !== scoped.baseGeneration) return { state: 'unavailable' };
+          } else if (baseReadable || (baseCurrent?.state !== 'idle' && !pendingArchiveBlocked)) {
+            return { state: 'unavailable' };
+          }
+          const target = projects.get(scoped.projectId);
+          if (!target || !dashboardProjectReliable(target) || !dashboardFollowPermits(target)) return { state: 'unavailable' };
           return await scoped.read(selection, guard);
         } catch (error) {
           if (error === workspaceProjectBusy) return workspaceProjectBusy;
           const errCode = typeof error?.code === 'string' ? error.code : 'UNKNOWN';
           if (errCode !== 'WORKSPACE_MONITOR_UNAVAILABLE' && errCode !== 'PROJECT_DASHBOARD_VIEW_DENIED') {
-            console.warn(`[hana-math:dashboard] subproject read unavailable (${scoped.projectId}): ${errCode}`);
+            console.warn(`[hana-math:dashboard] scoped read unavailable (${scoped.projectId}): ${errCode}`);
           }
           return { state: 'unavailable' };
         }
@@ -4026,8 +4154,29 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
         if (Number.isSafeInteger(activation) && activation > 0 && current?.generation === result.generation
           && ['sessionId', 'agentId', 'cwd', 'kind'].every(k => p.meta.main?.[k] === result.main?.[k])
           && dashboardFollowPermits(p)) {
+          if (getFollowState(p) === 'enabled') {
+            const stamp = getFollowStamp(p);
+            if (savedFollowChoice?.project !== p || savedFollowChoice.stamp !== stamp) {
+              savedFollowChoice = { project: p, stamp }; savedFollowReader = null;
+            }
+          }
           resetManagedDashboardSlot(createCore, p.meta.projectId);
           if (!lookupWorkspaceGrant(p)) grantWorkspaceDashboard(p, activation);
+        }
+      } catch { /* the successful Goal result is independent of display */ }
+    } else if (action === 'complete' && result?.state === 'completed') {
+      try {
+        if (dashboardFollowPermits(p)) {
+          if (getFollowState(p) === 'enabled') {
+            const stamp = getFollowStamp(p);
+            if (savedFollowChoice?.project !== p || savedFollowChoice.stamp !== stamp) {
+              savedFollowChoice = { project: p, stamp }; savedFollowReader = null;
+            }
+          }
+          resetManagedDashboardSlot(createCore, p.meta.projectId);
+          const terminalOrder = goals.monitorLifecycle(result.projectId)?.terminal?.order;
+          if (!lookupWorkspaceGrant(p)) grantWorkspaceDashboard(p, Number.isSafeInteger(terminalOrder) ? terminalOrder : null);
+          publisher?.notify(p.meta.projectId);
         }
       } catch { /* the successful Goal result is independent of display */ }
     }

@@ -8,7 +8,8 @@ import { validTerminalEnd } from './terminal-dashboard-read.mjs';
 import { exact, liveChannels, livePaths } from './ui/dashboard/live-protocol.mjs';
 
 const BASE = 'context/workspace-snapshot', MANIFEST = `${BASE}/latest.json`, STAGED = `${BASE}/ready.json`;
-const VERSION = 1, PANEL_BYTES = 1 << 20, MANIFEST_BYTES = 4096;
+const VERSION = 1, PANEL_BYTES = 1 << 20, GRAPH_INDEX_PANEL_BYTES = 2 << 20, MANIFEST_BYTES = 4096;
+const FACTGRAPH_INDEX = livePaths.indexOf('/api/factgraph');
 const panelFile = i => `${BASE}/panel-${i}.json`;
 const ID = /^[a-z0-9][a-z0-9-]{0,63}$/, SHA = /^[a-f0-9]{64}$/, FACT = /^[a-f0-9]{16}$/;
 const SUBGOAL = /^sg-[a-z0-9][a-z0-9-]{0,60}$/, WORKER_ID = /^worker-[1-7]$/;
@@ -48,10 +49,10 @@ function guarded(guard) {
 // Compact, stable JSON with no getters, hidden fields, sparse arrays, NaN or
 // toJSON. Each response has a 1 MiB Core limit; 14 fixed private files keep
 // the aggregate within that budget without bumping ContextStore's 2 MiB read cap.
-function panelBytes(value) {
-  let budget = PANEL_BYTES, nodes = 0;
+function panelBytes(value, limit = PANEL_BYTES) {
+  let budget = limit, nodes = 0;
   function copy(v, depth) {
-    need(depth <= 16 && ++nodes <= PANEL_BYTES, 'LIMIT');
+    need(depth <= 16 && ++nodes <= limit, 'LIMIT');
     if (text(v)) {
       budget -= Buffer.byteLength(v); need(budget >= 0, 'LIMIT');
       return v;
@@ -60,7 +61,7 @@ function panelBytes(value) {
     need(v !== null && typeof v === 'object' && !types.isProxy(v));
     if (Array.isArray(v)) {
       need(Object.getPrototypeOf(v) === Array.prototype);
-      need(v.length <= PANEL_BYTES, 'LIMIT');
+      need(v.length <= limit, 'LIMIT');
       need(Reflect.ownKeys(v).length === v.length + 1);
       return Array.from({ length: v.length }, (_, i) => copy(own(v, String(i)), depth + 1));
     }
@@ -74,7 +75,7 @@ function panelBytes(value) {
     return result;
   }
   const bytes = Buffer.from(JSON.stringify(copy(value, 0)));
-  need(bytes.length <= PANEL_BYTES, 'LIMIT');
+  need(bytes.length <= limit, 'LIMIT');
   return bytes;
 }
 function counts(value, expected) {
@@ -83,11 +84,12 @@ function counts(value, expected) {
 }
 const increment = (map, key) => map.set(key, (map.get(key) ?? 0) + 1);
 function validGraph(g) {
+  const isIndex = record(g) && g.detailOnDemand === true;
   const hasOverlay = record(g) && (Object.hasOwn(g, 'subgoals') || Object.hasOwn(g, 'subgoal_edges'));
   const hasProvenance = record(g) && Object.hasOwn(g, 'provenance');
-  const expectedKeys = ['nodes', 'edges', 'max_depth', ...(hasOverlay ? ['subgoals', 'subgoal_edges'] : []), ...(hasProvenance ? ['provenance'] : [])];
+  const expectedKeys = ['nodes', 'edges', 'max_depth', ...(isIndex ? ['detailOnDemand'] : []), ...(hasOverlay ? ['subgoals', 'subgoal_edges'] : []), ...(hasProvenance ? ['provenance'] : [])];
   need(fields(g, expectedKeys)
-    && Array.isArray(g.nodes) && g.nodes.length <= 2048
+    && Array.isArray(g.nodes) && g.nodes.length <= 4096
     && Array.isArray(g.edges) && count(g.max_depth));
   if (hasProvenance) {
     const prov = g.provenance;
@@ -99,10 +101,18 @@ function validGraph(g) {
   const nodes = new Map(), outgoing = new Map(), remaining = new Map(), best = new Map(), authors = new Map();
   let withPredecessors = 0, edgeCount = 0;
   for (const n of g.nodes) {
-    need(fields(n, ['id', 'author', 'problem_id', 'statement', 'proof', 'intuition', 'predecessors', 'depth'])
-      && match(FACT, n.id) && !nodes.has(n.id) && [n.author, n.problem_id, n.statement, n.proof].every(s => text(s) && s.length)
-      && text(n.intuition) && count(n.depth) && Array.isArray(n.predecessors) && n.predecessors.length <= 128
-      && n.predecessors.every(p => match(FACT, p)) && new Set(n.predecessors).size === n.predecessors.length);
+    if (isIndex) {
+      need(fields(n, ['id', 'author', 'depth', 'statement', 'predecessors', 'detailLoaded'])
+        && n.detailLoaded === false && match(FACT, n.id) && !nodes.has(n.id)
+        && text(n.author) && n.author.length && text(n.statement)
+        && count(n.depth) && Array.isArray(n.predecessors) && n.predecessors.length <= 128
+        && n.predecessors.every(p => match(FACT, p)) && new Set(n.predecessors).size === n.predecessors.length);
+    } else {
+      need(fields(n, ['id', 'author', 'problem_id', 'statement', 'proof', 'intuition', 'predecessors', 'depth'])
+        && match(FACT, n.id) && !nodes.has(n.id) && [n.author, n.problem_id, n.statement, n.proof].every(s => text(s) && s.length)
+        && text(n.intuition) && count(n.depth) && Array.isArray(n.predecessors) && n.predecessors.length <= 128
+        && n.predecessors.every(p => match(FACT, p)) && new Set(n.predecessors).size === n.predecessors.length);
+    }
     nodes.set(n.id, n); outgoing.set(n.id, new Set()); increment(authors, n.author);
     remaining.set(n.id, n.predecessors.length); best.set(n.id, 0);
     if (n.predecessors.length) withPredecessors++;
@@ -255,7 +265,8 @@ function decodeManifest(bytes) {
     const optional = Object.hasOwn(m, 'inventoryRevision') ? ['inventoryRevision'] : [];
     need(m.state === 'published' && fields(m, [...base, ...META, ...optional, 'panels']) && metadata(m)
       && (!optional.length || match(SHA, m.inventoryRevision)) && Array.isArray(m.panels) && m.panels.length === livePaths.length
-      && m.panels.every(p => fields(p, ['length', 'checksum']) && count(p.length) && p.length > 0 && p.length <= PANEL_BYTES && match(SHA, p.checksum)));
+      && m.panels.every((p, i) => fields(p, ['length', 'checksum']) && count(p.length) && p.length > 0
+        && p.length <= (i === FACTGRAPH_INDEX ? GRAPH_INDEX_PANEL_BYTES : PANEL_BYTES) && match(SHA, p.checksum)));
   }
   return m;
 }
@@ -366,7 +377,10 @@ export function createWorkspaceSnapshotArchive(store) {
       need(fields(value, [...META, ...optional, 'panels']) && (!optional.length || match(SHA, value.inventoryRevision)));
       const metadataWithRevision = { ...meta, ...(optional.length ? { inventoryRevision: value.inventoryRevision } : {}) };
       need(fields(value.panels, livePaths));
-      const bytes = livePaths.map(route => panelBytes(value.panels[route]));
+      const bytes = livePaths.map(route => panelBytes(
+        value.panels[route],
+        route === '/api/factgraph' && record(value.panels[route]) && value.panels[route].detailOnDemand === true ? GRAPH_INDEX_PANEL_BYTES : PANEL_BYTES,
+      ));
       const panels = Object.fromEntries(livePaths.map((route, i) => [route, parse(bytes[i])]));
       validatePanels(panels, meta);
       const next = { schemaVersion: VERSION, state: 'published', ...metadataWithRevision,

@@ -828,10 +828,14 @@ export async function createMainControlService(sdk, { authorize, getMainBinding,
       } catch (error) { if (p.meta.workerStop.generation === generation) p.meta.workerStop = { state: 'unknown', generation, cleanupPending: true, error: code(error) }; }
       if (state === 'stopping' && p.meta.generation === generation && p.meta.state === 'stopping') p.meta.state = 'stopped';
     }
-    await clean; await save(p);
+    await clean;
+    if (finalState === 'completed' && p.meta.completion) {
+      p.meta.completion.at = Math.max(p.meta.completion.at, activation?.startedAt ?? 0, now());
+    }
+    await save(p);
     if (terminating) p.dashboardCompletionSaving = false;
     if (terminating && !disposed && !p.failed && p.meta.state === finalState && p.meta.generation === generation) {
-      const terminalEndedAt = finalState === 'completed' ? endedAt : Math.max(activation.startedAt, now());
+      const terminalEndedAt = finalState === 'completed' ? p.meta.completion?.at : Math.max(activation.startedAt, now());
       p.monitorCompletion = { activation, generation, endedAt: terminalEndedAt, state: finalState };
       refreshDashboardTerminal(p.meta.projectId);
     }

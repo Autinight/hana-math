@@ -21,7 +21,6 @@ export function createSnapshotPublisher({archive, capture, delay = ms => new Pro
     const id = {projectId,endedAt,scopeSeal};
     const job = Promise.resolve().then(async () => {
       guard(); await c.authorize(guard); guard();
-      await archive.begin(id,guard); guard(); // Only a currently authorized publication may advance the shared watermark.
       const panels = {};
       for (const path of ['/api/overview','/api/channels','/api/factgraph',...livePaths.filter(p=>p.startsWith('/api/channel/'))]) {
         const sel = dashboardSelection(path);
@@ -42,10 +41,18 @@ export function createSnapshotPublisher({archive, capture, delay = ms => new Pro
       }
       await c.authorize(guard); guard();
       const inventoryRevision=c.getRevision(); requireTrue(typeof inventoryRevision === 'string' && /^[a-f0-9]{64}$/.test(inventoryRevision));
+      // Advance the archive watermark only after all 14 panels are captured cleanly so
+      // transient read errors never leave latest.json permanently stuck in pending.
+      await archive.begin(id,guard); guard();
       await archive.publish({...id,inventoryRevision,panels},guard);
     });
     jobs.set(key,{projectId,job});
-    job.finally(()=>jobs.delete(key)).catch(()=>{}); // Failure keeps the pending watermark; never publish a partial or an older capture.
+    job.finally(()=>jobs.delete(key)).catch(error => {
+      const code = typeof error?.code === 'string' ? error.code : 'UNKNOWN';
+      if (code !== 'WORKSPACE_SNAPSHOT_STALE') {
+        console.warn(`[hana-math:dashboard] snapshot publish skipped (${projectId}): ${code}`);
+      }
+    });
   }
   function waitForProject(projectId) {
     const prior = [...jobs.values()].filter(entry=>entry.projectId===projectId).map(entry=>entry.job);

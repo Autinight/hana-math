@@ -26,7 +26,7 @@ document.body.innerHTML = `
   </header>
   <div class="landing-tools">
     <span id="landing-state" role="status">${workspaceMonitor ? '正在确认研究状态' : EMPTY}</span>
-    ${workspaceMonitor ? '<div id="project-switcher" class="project-switcher" role="group" aria-label="项目与子项目切换" hidden></div>' : ''}
+    ${workspaceMonitor ? '<div id="project-switcher" class="project-switcher" role="group" aria-label="项目与子项目切换" hidden></div><div class="workspace-snapshot-tools"><label class="landing-action workspace-snapshot-import">导入快照 <input id="workspace-snapshot-file" type="file" accept=".hanamathgraph"></label><button class="landing-action workspace-snapshot-exit" id="workspace-snapshot-exit" type="button" hidden>返回实时看板</button></div>' : ''}
     ${ordinary ? '<label class="landing-action">导入只读快照 <input id="snapshot-file" type="file" accept=".hanamathgraph"></label><button class="landing-action" id="new-dashboard" type="button" disabled>新建空白看板文件…</button><span class="landing-hint">也可拖入 .hanamathboard，然后在创建项目的对话中绑定。</span>' : ''}
     <span id="landing-status" role="status"></span>
   </div>
@@ -70,6 +70,8 @@ document.body.innerHTML = `
 `;
 
 const input = document.querySelector('#snapshot-file');
+const workspaceSnapshotInput = document.querySelector('#workspace-snapshot-file');
+const workspaceSnapshotExit = document.querySelector('#workspace-snapshot-exit');
 const state = document.querySelector('#landing-state');
 const status = document.querySelector('#landing-status');
 let generation = 0, importing = 0, stopSnapshot, stopDrop;
@@ -79,25 +81,49 @@ installTabHitRegions(hana, document.querySelector('.dashboard-landing > .header'
 function clearSnapshot() {
   stopSnapshot?.(); stopSnapshot = undefined;
   delete document.body.dataset.hasSnapshot;
-  state.textContent = EMPTY;
+  if (workspaceSnapshotExit) workspaceSnapshotExit.hidden = true;
+  if (!workspaceMonitor) state.textContent = EMPTY;
 }
-input?.addEventListener('change', async () => {
-  const file = input.files?.length === 1 ? input.files[0] : null;
-  input.value = '';
-  if (!file) return;
+async function handleSnapshotFile(file) {
   const turn = ++importing, lifetime = generation;
   const current = () => lifetime === generation && turn === importing;
   clearSnapshot(); status.textContent = '';
   try {
     const snapshot = await decodeSnapshotFile(file);
     if (!current()) return;
+    if (workspaceMonitor) {
+      // Stop the live monitor before mounting the offline snapshot so polls cannot overwrite it.
+      startDashboard(hana, { workspaceMonitor: false });
+      const switcher = document.querySelector('#project-switcher');
+      if (switcher) { switcher.replaceChildren(); switcher.hidden = true; }
+    }
     document.body.dataset.hasSnapshot = '';
     stopSnapshot = mountDashboard({ snapshot });
     state.textContent = '本地只读快照 · 不自动刷新';
+    if (workspaceSnapshotExit) workspaceSnapshotExit.hidden = false;
   } catch {
     if (!current()) return;
-    clearSnapshot(); status.textContent = '无法导入：请选择有效的 .hanamathgraph 快照（不超过 1 MiB）。';
+    clearSnapshot();
+    status.textContent = '无法导入：请选择有效的 .hanamathgraph 快照（不超过 1 MiB）。';
   }
+}
+input?.addEventListener('change', async () => {
+  const file = input.files?.length === 1 ? input.files[0] : null;
+  input.value = '';
+  if (!file) return;
+  await handleSnapshotFile(file);
+});
+workspaceSnapshotInput?.addEventListener('change', async () => {
+  const file = workspaceSnapshotInput.files?.length === 1 ? workspaceSnapshotInput.files[0] : null;
+  workspaceSnapshotInput.value = '';
+  if (!file) return;
+  await handleSnapshotFile(file);
+});
+workspaceSnapshotExit?.addEventListener('click', () => {
+  generation++;
+  clearSnapshot();
+  status.textContent = '';
+  void startDashboard(hana, { workspaceMonitor: true });
 });
 
 async function armCard(ready) {

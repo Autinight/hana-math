@@ -986,7 +986,10 @@ export function mountWorkspaceDashboard(onSelect, { fetchFact, selectProject } =
       btn.setAttribute('aria-pressed', active ? 'true' : 'false');
       btn.title = `${item.projectId} (${item.state})${item.subgoalId ? ` · ${item.subgoalId}` : ''}`;
       btn.appendChild(el('span', `project-switch-dot state-${item.state}`));
-      btn.appendChild(el('span', 'project-switch-text', item.role === 'parent' ? '主项目' : `子项目 · ${item.label}`));
+      const parentText = item.label === '主项目'
+        ? (item.state === 'completed' ? '主项目 · 已完成' : '主项目')
+        : `${item.state === 'completed' ? '已完成' : '主项目'} · ${item.label.replace(/^project-/, '').slice(0, 8)}`;
+      btn.appendChild(el('span', 'project-switch-text', item.role === 'parent' ? parentText : `子项目 · ${item.label}`));
       btn.onclick = () => { if (!active && current === binding) void selectProject?.(item.projectId); };
       bar.appendChild(btn);
     }
