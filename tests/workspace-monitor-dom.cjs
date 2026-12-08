@@ -145,6 +145,7 @@ function monitorResponse(request, url) {
         ],
         edges: [{ source: seedId, target: importedId }],
         max_depth: 1,
+        completion_fact_ids: [importedId],
         provenance: {
           parentProjectId: 'project-parent-001',
           seedFactIds: [seedId],
@@ -539,24 +540,37 @@ async function run() {
     const subGraph = await evaluate(async () => {
       const { repaintDashboardTheme } = await import('./app.js');
       const chart = echarts.getInstanceByDom(document.querySelector('#graph'));
-      const readNodes = () => chart.getOption().series[0].data.map(n => ({ id: n.id, isSeed: n.isSeed, isImported: n.isImported, itemStyle: n.itemStyle }));
+      const readNodes = () => chart.getOption().series[0].data.map(n => ({
+        id: n.id, isSeed: n.isSeed, isImported: n.isImported, isCompletion: n.isCompletion,
+        symbol: n.symbol, labelShow: n.label?.show, itemStyle: n.itemStyle,
+      }));
       const before = readNodes();
       repaintDashboardTheme();
       const after = readNodes();
+      document.querySelector('#graph-subgoal-controls .completion-pill')?.click();
       return {
         state: document.querySelector('#landing-state')?.textContent || '',
         tag: document.querySelector('#graph-subgoal-controls .seed-tag')?.textContent || '',
+        completionPill: document.querySelector('#graph-subgoal-controls .completion-pill')?.textContent || '',
+        detailCompletionTag: document.querySelector('#fact-detail .completion-tag')?.textContent || '',
+        detailFid: document.querySelector('#fact-detail .fid')?.textContent || '',
         stat: document.querySelector('#graph-stat')?.textContent || '',
         before, after,
       };
     });
     assert.equal(subGraph.state, '正在跟踪研究');
     assert.match(subGraph.tag, /Subproject of project-parent-001 · 1 mounted seed/);
+    assert.match(subGraph.completionPill, /★ 主定理 · 2222222/);
+    assert.equal(subGraph.detailCompletionTag, '★ 主定理结果');
+    assert.equal(subGraph.detailFid, '2'.repeat(16));
     assert.equal(subGraph.before.length, 2);
     assert.equal(subGraph.before[0].isSeed, true);
     assert.equal(subGraph.before[0].itemStyle.borderType, 'dashed');
     assert.match(subGraph.before[0].itemStyle.borderColor, /^rgb\(/);
     assert.equal(subGraph.before[1].isImported, true);
+    assert.equal(subGraph.before[1].isCompletion, true);
+    assert.equal(subGraph.before[1].symbol, 'diamond');
+    assert.equal(subGraph.before[1].labelShow, true);
     assert.match(subGraph.before[1].itemStyle.borderColor, /^rgb\(/);
     assert.equal(subGraph.after[0].itemStyle.borderType, 'dashed');
     assert.match(subGraph.after[1].itemStyle.borderColor, /^rgb\(/);

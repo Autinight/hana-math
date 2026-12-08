@@ -241,6 +241,10 @@ function graphPalette() {
     solvedEdge: cssRgb('--green'),
     seedBorder: cssRgb('--text-muted'),
     importedBorder: cssRgb('--accent-strong'),
+    completionFill: cssRgb('--orange'),
+    completionBorder: cssRgb('--text-primary'),
+    completionLabel: cssRgb('--orange'),
+    completionGlow: mix('--orange', 0.45),
     tooltip: { backgroundColor: cssRgb('--bg-primary'), borderColor: cssRgb('--border'),
       textStyle: { color: cssRgb('--text-primary') } },
   };
@@ -249,7 +253,16 @@ function depthColor(depth, maxDepth, { shallow, deep }) {
   const t = maxDepth > 0 ? Math.min(1, depth / maxDepth) : 0;
   return `rgb(${shallow.map((x, i) => Math.round(x + t * (deep[i] - x))).join(',')})`;
 }
-function factItemStyle(depth, maxDepth, palette, { isSeed = false, isImported = false } = {}) {
+function factItemStyle(depth, maxDepth, palette, { isSeed = false, isImported = false, isCompletion = false } = {}) {
+  if (isCompletion) {
+    return {
+      color: palette.completionFill,
+      borderColor: palette.completionBorder,
+      borderWidth: 2.5,
+      shadowBlur: 14,
+      shadowColor: palette.completionGlow,
+    };
+  }
   return {
     color: depthColor(depth, maxDepth, palette),
     ...(isSeed ? { borderColor: palette.seedBorder, borderWidth: 1.5, borderType: 'dashed' }
@@ -268,10 +281,12 @@ export function repaintDashboardTheme() {
   graphChart.setOption({ tooltip: palette.tooltip, series: [{ lineStyle: { color: palette.edge },
     data: nodes.map(n => n.nodeKind === 'subgoal'
       ? { ...n, itemStyle: subgoalItemStyle(n.status, palette), label: { ...(n.label || {}), color: palette.label } }
-      : { ...n, itemStyle: factItemStyle(n.depth, maxDepth, palette, n) }) }] });
+      : { ...n, itemStyle: factItemStyle(n.depth, maxDepth, palette, n),
+          ...(n.isCompletion ? { label: { ...(n.label || {}), color: palette.completionLabel } } : {}) }) }] });
 }
 export function factTooltip(data, statement) {
   const tip = el('div');
+  if (data.isCompletion) tip.append(el('b', null, '★ 主定理结果'), ' · ');
   tip.append(el('b', null, textOf(data.id).slice(0, 10)), ` · by ${textOf(data.author)}`, el('br'),
     `dependency depth: ${textOf(data.depth)} layer(s)`, el('br'), `${textOf(statement).slice(0, 100)}…`);
   return tip;
@@ -311,13 +326,30 @@ function renderGraphSubgoalControls(binding, allSubgoals) {
   const host = $('#graph-subgoal-controls');
   if (!host) return;
   const parentId = binding.provenance?.parentProjectId || null;
-  if (!allSubgoals.length && !parentId) {
+  const completionIds = Array.isArray(binding.completionFactIds) ? binding.completionFactIds : [];
+  if (!allSubgoals.length && !parentId && !completionIds.length) {
     host.hidden = true;
     host.replaceChildren();
     return;
   }
   host.hidden = false;
   host.replaceChildren();
+  for (const [idx, fid] of completionIds.entries()) {
+    const label = completionIds.length > 1 ? `★ 主定理 #${idx + 1} · ${fid.slice(0, 7)}` : `★ 主定理 · ${fid.slice(0, 7)}`;
+    const btn = el('button', 'tag completion-pill', label);
+    btn.type = 'button';
+    btn.title = `点击查看主定理结论 ${fid}`;
+    btn.onclick = () => {
+      if (current !== binding) return;
+      showFact(binding, fid);
+      const dataIndex = binding.graphData?.nodes?.findIndex(n => n.id === fid) ?? -1;
+      if (dataIndex >= 0 && binding.chart) {
+        binding.chart.dispatchAction({ type: 'downplay', seriesIndex: 0 });
+        binding.chart.dispatchAction({ type: 'highlight', seriesIndex: 0, dataIndex });
+      }
+    };
+    host.appendChild(btn);
+  }
   if (parentId) {
     const seedCount = binding.seedFactSet?.size || 0;
     host.appendChild(el('span', 'tag seed-tag', `Subproject of ${parentId}${seedCount ? ` · ${seedCount} mounted seed${seedCount === 1 ? '' : 's'}` : ''}`));
@@ -374,6 +406,12 @@ function renderGraph(binding, d) {
     }
     const allSubgoals = Array.isArray(d.subgoals) ? d.subgoals : [];
     const allSubgoalEdges = Array.isArray(d.subgoal_edges) ? d.subgoal_edges : [];
+    const factIds = new Set(d.nodes.map(n => n.id));
+    const completionIds = Array.isArray(d.completion_fact_ids)
+      ? [...new Set(d.completion_fact_ids.filter(id => factIds.has(id)))]
+      : [];
+    binding.completionFactIds = completionIds;
+    binding.completionFactSet = new Set(completionIds);
     binding.subgoals = new Map(allSubgoals.map(s => [s.id, s]));
     renderGraphSubgoalControls(binding, allSubgoals);
     const visibleSubgoals = allSubgoals.filter(s => s.status === 'active' || s.status === 'delegated'
@@ -395,7 +433,6 @@ function renderGraph(binding, d) {
         layerCounts.set(dp, (layerCounts.get(dp) || 0) + 1);
       }
     }
-    const factIds = new Set(d.nodes.map(n => n.id));
     const visibleSubgoalIds = new Set(visibleSubgoals.map(s => s.id));
     const nodes = d.nodes.map((n) => {
       const dp = n.depth || 0;
@@ -410,12 +447,23 @@ function renderGraph(binding, d) {
       }
       const isSeed = binding.seedFactSet.has(n.id) || n.author === 'parent-seed';
       const isImported = binding.importsByFactId.has(n.id) || (typeof n.author === 'string' && n.author.startsWith('sub-'));
-      const itemStyle = factItemStyle(dp, maxD, palette, { isSeed, isImported });
+      const isCompletion = binding.completionFactSet.has(n.id);
+      const itemStyle = factItemStyle(dp, maxD, palette, { isSeed, isImported, isCompletion });
+      const completionIdx = isCompletion ? completionIds.indexOf(n.id) : -1;
+      const completionTag = completionIds.length > 1 ? `★ 主定理 #${completionIdx + 1}` : '★ 主定理';
       return {
         id: n.id, name: n.id.slice(0, 7), nodeKind: 'fact',
-        symbolSize: 6 + Math.min(16, dp * 2.5),        // bigger = deeper, but capped small so circles don't overlap when zoomed out
+        ...(isCompletion ? {
+          symbol: 'diamond',
+          symbolSize: Math.max(22, 12 + Math.min(16, dp * 2.5)),
+          z: 10,
+          label: { show: true, position: 'top', fontSize: 11, fontWeight: 700, color: palette.completionLabel, formatter: () => completionTag },
+          emphasis: { label: { show: true } },
+        } : {
+          symbolSize: 6 + Math.min(16, dp * 2.5),        // bigger = deeper, but capped small so circles don't overlap when zoomed out
+        }),
         itemStyle,
-        depth: dp, author: n.author, isSeed, isImported, // no per-node label (would clutter)
+        depth: dp, author: n.author, isSeed, isImported, isCompletion, // no per-node label for ordinary facts (would clutter)
         ...coords,
       };
     });
@@ -500,9 +548,11 @@ function canPickWorkspaceFact(binding) {
 function renderFactDetail(binding, f, { loading = false, error = false } = {}) {
   const d = $('#fact-detail'); d.replaceChildren();
   const isSeed = binding.seedFactSet?.has(f.id) || f.author === 'parent-seed';
+  const isCompletion = binding.completionFactSet?.has(f.id);
   const imp = binding.importsByFactId?.get(f.id) || null;
   const head = el('div', 'detail-head');
   head.appendChild(el('div', 'fid', f.id));
+  if (isCompletion) head.appendChild(el('span', 'tag completion-tag', '★ 主定理结果'));
   if (isSeed) head.appendChild(el('span', 'tag seed-tag', 'mounted seed'));
   if (imp) head.appendChild(el('span', 'tag import-tag', `${imp.mode} import`));
   d.appendChild(head);
@@ -834,6 +884,7 @@ const graphLayout = d => JSON.stringify([
   d.provenance?.parentProjectId || null,
   Array.isArray(d.provenance?.seedFactIds) ? d.provenance.seedFactIds : [],
   Array.isArray(d.provenance?.imports) ? d.provenance.imports.map(i => i.importId) : [],
+  Array.isArray(d.completion_fact_ids) ? d.completion_fact_ids : [],
 ]);
 const factDetail = f => JSON.stringify([f.author, f.problem_id, f.statement, f.proof, f.intuition, f.predecessors]);
 const subgoalDetailKey = s => JSON.stringify([s.id, s.status, s.title, s.description, s.abandonedReason, s.delegatedProjectId, s.reopenCount, s.dependsOnFactIds, s.dependsOnSubgoalIds, s.solvedFactIds]);

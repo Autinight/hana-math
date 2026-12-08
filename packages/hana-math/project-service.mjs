@@ -2366,12 +2366,22 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
         return Object.hasOwn(overview, 'subgoal_counts') || workers.some(w => w.subgoalId !== null)
           ? { ...overview, workers } : overview;
       };
+      const attachCompletionFacts = graphData => {
+        if (!graph || !graphData || !Array.isArray(graphData.nodes)) return graphData;
+        const goalState = goals?.peekState(projectId);
+        const rawIds = goalState?.state === 'completed' ? goalState.completion?.factIds : null;
+        if (!Array.isArray(rawIds) || !rawIds.length) return graphData;
+        const nodeIds = new Set(graphData.nodes.map(n => n?.id));
+        const completionIds = [...new Set(rawIds.filter(id => typeof id === 'string' && FACT_ID.test(id) && nodeIds.has(id)))];
+        return completionIds.length ? { ...graphData, completion_fact_ids: completionIds } : graphData;
+      };
       if (terminal) {
-        const data = attachWorkers(fence.project(terminal, input, result));
+        const projected = fence.project(terminal, input, result);
+        const data = graph ? attachCompletionFacts(projected) : attachWorkers(projected);
         recordRevision?.(endedAt, result.inventoryRevision);
         return data;
       }
-      return graph ? result.graph : factDetail ? result.fact : attachWorkers(result.data);
+      return graph ? attachCompletionFacts(result.graph) : factDetail ? result.fact : attachWorkers(result.data);
     });
   }
   async function paperStitch(args, ctx) {

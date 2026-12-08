@@ -41,7 +41,9 @@ function decodeSnapshotBytes(bytes) {
     && (Object.hasOwn(g, 'subgoals') || Object.hasOwn(g, 'subgoal_edges'));
   const hasProvenance = g !== null && typeof g === 'object' && !Array.isArray(g)
     && Object.hasOwn(g, 'provenance');
-  const graphKeys = ['nodes', 'edges', 'max_depth', ...(hasSubgoals ? ['subgoals', 'subgoal_edges'] : []), ...(hasProvenance ? ['provenance'] : [])];
+  const hasCompletion = g !== null && typeof g === 'object' && !Array.isArray(g)
+    && Object.hasOwn(g, 'completion_fact_ids');
+  const graphKeys = ['nodes', 'edges', 'max_depth', ...(hasSubgoals ? ['subgoals', 'subgoal_edges'] : []), ...(hasProvenance ? ['provenance'] : []), ...(hasCompletion ? ['completion_fact_ids'] : [])];
   check(hasShape(g, graphKeys) && boundedList(g.nodes, MAX_NODES)
     && boundedList(g.edges, MAX_EDGES) && integer(g.max_depth, Math.max(0, g.nodes.length - 1)));
   if (hasSubgoals) {
@@ -53,6 +55,11 @@ function decodeSnapshotBytes(bytes) {
       && (prov.parentProjectId === null || typeof prov.parentProjectId === 'string')
       && Array.isArray(prov.seedFactIds) && prov.seedFactIds.every(f => matches(f, FACT_ID))
       && boundedList(prov.imports, 256));
+  }
+  if (hasCompletion) {
+    check(Array.isArray(g.completion_fact_ids) && g.completion_fact_ids.length > 0 && g.completion_fact_ids.length <= 64
+      && g.completion_fact_ids.every(f => matches(f, FACT_ID))
+      && new Set(g.completion_fact_ids).size === g.completion_fact_ids.length);
   }
   const nodes = new Map();
   for (const n of g.nodes) {

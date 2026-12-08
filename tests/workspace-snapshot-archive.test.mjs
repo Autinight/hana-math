@@ -257,6 +257,7 @@ test('publishes and restores large-graph index mode (detailOnDemand: true) termi
     edges: [{ source: a, target: b }],
     max_depth: 1,
     detailOnDemand: true,
+    completion_fact_ids: [b],
   };
   const ticket = await x.publish(packet, allow);
   assert.equal(ticket.projectId, projectId);
@@ -266,4 +267,5 @@ test('publishes and restores large-graph index mode (detailOnDemand: true) termi
   assert.equal(g.detailOnDemand, true);
   assert.equal(g.nodes.length, 2);
   assert.equal(g.nodes[0].detailLoaded, false);
+  assert.deepEqual(g.completion_fact_ids, [b]);
 });

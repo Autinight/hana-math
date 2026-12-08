@@ -87,7 +87,8 @@ function validGraph(g) {
   const isIndex = record(g) && g.detailOnDemand === true;
   const hasOverlay = record(g) && (Object.hasOwn(g, 'subgoals') || Object.hasOwn(g, 'subgoal_edges'));
   const hasProvenance = record(g) && Object.hasOwn(g, 'provenance');
-  const expectedKeys = ['nodes', 'edges', 'max_depth', ...(isIndex ? ['detailOnDemand'] : []), ...(hasOverlay ? ['subgoals', 'subgoal_edges'] : []), ...(hasProvenance ? ['provenance'] : [])];
+  const hasCompletion = record(g) && Object.hasOwn(g, 'completion_fact_ids');
+  const expectedKeys = ['nodes', 'edges', 'max_depth', ...(isIndex ? ['detailOnDemand'] : []), ...(hasOverlay ? ['subgoals', 'subgoal_edges'] : []), ...(hasProvenance ? ['provenance'] : []), ...(hasCompletion ? ['completion_fact_ids'] : [])];
   need(fields(g, expectedKeys)
     && Array.isArray(g.nodes) && g.nodes.length <= 4096
     && Array.isArray(g.edges) && count(g.max_depth));
@@ -137,6 +138,11 @@ function validGraph(g) {
     }
   }
   need(queue.length === nodes.size && g.max_depth === max);
+  if (hasCompletion) {
+    need(Array.isArray(g.completion_fact_ids) && g.completion_fact_ids.length > 0 && g.completion_fact_ids.length <= 64
+      && g.completion_fact_ids.every(f => match(FACT, f) && nodes.has(f))
+      && new Set(g.completion_fact_ids).size === g.completion_fact_ids.length);
+  }
   let subgoalCounts = null;
   if (hasOverlay) {
     need(Array.isArray(g.subgoals) && g.subgoals.length > 0 && g.subgoals.length <= 256

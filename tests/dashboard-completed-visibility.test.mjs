@@ -134,6 +134,7 @@ test('snapshot.mjs decoder accepts .hanamathgraph snapshots with optional subgoa
       subgoals: [{ id: 'sg-1', title: 'Lemma', status: 'active' }],
       subgoal_edges: [],
       provenance: { parentProjectId: 'project-parent-001', seedFactIds: [seedId], imports: [] },
+      completion_fact_ids: [seedId],
     },
   };
   const decoded = decodeSnapshot({
@@ -142,5 +143,6 @@ test('snapshot.mjs decoder accepts .hanamathgraph snapshots with optional subgoa
   });
   assert.equal(decoded.graph.provenance.parentProjectId, 'project-parent-001');
   assert.deepEqual(decoded.graph.provenance.seedFactIds, [seedId]);
+  assert.deepEqual(decoded.graph.completion_fact_ids, [seedId]);
   assert.equal(decoded.graph.subgoals.length, 1);
 });
