@@ -33,7 +33,8 @@ import { collectPaperFacts } from './paper-facts.mjs';
 import { capturePlanMaterial, assertPlanBrief } from './paper-plan.mjs';
 import { snapshotPaperPlanRequest, snapshotPlanData } from './paper-plan-input.mjs';
 import { snapshotPaperSectionRequest, snapshotPaperStitchRequest } from './paper-section-input.mjs';
-import { paperSkeleton, normalizePaperSelection, capturePaperMaterial } from './paper-source.mjs';
+import { paperSkeleton, paperStatement, normalizePaperSelection, capturePaperMaterial } from './paper-source.mjs';
+import { formatResearchNarrative, RESEARCH_NARRATIVE_FILENAME } from './paper-studio/project-read-query.mjs';
 import { operatorFields, updateOperatorAnswers, renderOperatorProfile } from './operator-interview.mjs';
 import { observeProjectLifecycle, observeProjectSnapshot, createWorkspaceMonitorSelection, createWorkspaceDashboardSelection } from './dashboard-monitor-selection.mjs';
 import { createWorkspaceDashboard, workspaceProjectBusy } from './dashboard-monitor-transport.mjs';
@@ -592,7 +593,7 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
       'Read math_goal_main status for goalId, generation and due.control.at/due.audit.at. As the bound main, acknowledge with projectId, goalId, generation and the exact controlAt and/or auditAt after substantive work; accepted delivery is not acknowledgement.',
       'While the Goal is active, keep reasoning, dispatching and synthesizing under the saved main contract. Perform the 30-minute control beat and four-hour macro audit; read canonical facts/global memory and write master_guidance. Busy delivery does not prove idle or instant preemption.',
       'When no immediate work remains, call math_goal_main wait with projectId, goalId and generation. When useful work resumes in an active Goal, call continue_work with those same identity fields; it does not resume a paused Goal.',
-      'math_goal_main pause with projectId stops automatic main inputs, not existing workers. stop with projectId and optional force requests worker stopping too. complete requires projectId, goalId, generation and nonempty canonical factIds after you judge the whole dependency route closed; it requests worker stopping, not operator finalize.',
+      'math_goal_main pause with projectId stops automatic main inputs, not existing workers. stop with projectId and optional force requests worker stopping too. complete requires projectId, goalId, generation and nonempty canonical factIds after you judge the whole dependency route closed, plus optional concise narrative (written to RESEARCH_NARRATIVE.md for downstream paper writing); it requests worker stopping, not operator finalize.',
       'Only the operator starts /loop; loop_control only manages an already active loop. Do not assume automatic timed control beats before explicit Goal activation. ' + (workerIds.length === 1
         ? 'This session has only one logical worker, worker-1.'
         : `This session has ${workerIds.length} logical workers: ${workerIds.join(', ')}. Each has its own TASK and local memory; all share global memory and the fact graph. math_assign and math_project start require workerId; math_project stop without workerId stops all workers. All workers and main share one project lock: avoid back-to-back reads with no pause.`),
@@ -3351,8 +3352,25 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
     verifyCompletion: async (ctx, { projectId, factIds }) => {
       const p = await boundMain(ctx); check(p.meta.projectId === projectId, 'PROJECT_MAIN_DENIED');
       // Core access is serialized per project; Main control gives this check its own 60s budget.
-      for (const factId of factIds) await result({ projectId, factId }, ctx);
-      return { verified: true, projectId, factIds: [...factIds] };
+      const factStatements = {};
+      for (const factId of factIds) {
+        const read = await result({ projectId, factId }, ctx);
+        try {
+          if (read?.fact) factStatements[factId] = paperStatement(read.fact);
+        } catch { /* non-canonical statement formatting does not block completion */ }
+      }
+      return { verified: true, projectId, factIds: [...factIds], factStatements };
+    },
+    onComplete: async ({ projectId, goalId, factIds, narrative, factStatements, completedAt }) => {
+      let problemSummary = '';
+      try {
+        problemSummary = (await store.read(`context/projects/${projectId}/main/PROBLEM.md`)).toString('utf8');
+      } catch { /* optional problem excerpt */ }
+      const md = formatResearchNarrative({ projectId, goalId, completedAt, factIds, narrative, problemSummary, factStatements });
+      await store.write(`${BASE}/${projectId}/${RESEARCH_NARRATIVE_FILENAME}`, md, true);
+      try {
+        await store.write(`context/projects/${projectId}/main/${RESEARCH_NARRATIVE_FILENAME}`, md, true);
+      } catch { /* main workspace copy is best-effort */ }
     },
     stopWorkers: async (ctx, { projectId, force }) => {
       if (ctx === null) return stopWorkersInternal(projectId, force);

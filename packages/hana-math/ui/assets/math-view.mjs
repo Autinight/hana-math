@@ -240,9 +240,8 @@ export function mountMathPanel(root, { request }) {
   const shell = node('div', 'math-panel');
   const title = node('h1', 'math-title', 'Math'); title.tabIndex = -1;
   shell.appendChild(title); root.appendChild(shell);
-  function makeRoleGroup() {
-    const label = '子代理 Agent';
-    const section = node('fieldset', 'member-group role-group');
+  function makeRoleGroup({ label = '子代理 Agent', className = 'member-group role-group', editAriaLabel = '编辑子代理', mount = true } = {}) {
+    const section = node('fieldset', className);
     section.setAttribute('aria-label', label);
     const heading = node('legend', 'group-heading', label);
     const cluster = node('div', 'member-cluster');
@@ -250,15 +249,34 @@ export function mountMathPanel(root, { request }) {
     const list = node('ul', 'avatar-stack'); list.setAttribute('aria-label', label);
     const status = node('p', 'group-status', '正在读取…'); status.setAttribute('role', 'status');
     const editHost = node('div', 'edit-action'); editHost.hidden = true;
-    stage.appendChild(list); cluster.append(stage, editHost, status); section.append(heading, cluster); shell.appendChild(section);
-    const group = { list, editHost, status, items: [], selected: null };
-    control(editHost, 'Button', { size: 'sm', variant: 'secondary', children: '编辑', 'aria-label': '编辑子代理', onClick: () => {
+    stage.appendChild(list); cluster.append(stage, editHost, status); section.append(heading, cluster);
+    if (mount) shell.appendChild(section);
+    const group = { section, list, editHost, status, items: [], selected: null, mounted: mount };
+    control(editHost, 'Button', { size: 'sm', variant: 'secondary', children: '编辑', 'aria-label': editAriaLabel, onClick: () => {
       const item = group.items.find((entry) => entry.id === group.selected);
       if (item) void openEditor(group, item);
     } });
     return group;
   }
   const roleGroup = makeRoleGroup();
+  let paperRoleGroup = null;
+  function ensurePaperRoleGroup() {
+    if (paperRoleGroup) return paperRoleGroup;
+    paperRoleGroup = makeRoleGroup({
+      label: '论文角色',
+      className: 'member-group paper-role-group',
+      editAriaLabel: '编辑论文角色',
+      mount: false,
+    });
+    if (typeof shell.insertBefore === 'function') shell.insertBefore(paperRoleGroup.section, texSection);
+    else {
+      // Fallback for minimal test DOM without insertBefore: append before re-appending texSection
+      shell.appendChild(paperRoleGroup.section);
+      shell.appendChild(texSection);
+    }
+    paperRoleGroup.mounted = true;
+    return paperRoleGroup;
+  }
 
   // LaTeX compiler path settings section (settings-only; models cannot mutate).
   const texSection = node('section', 'member-group tex-group');
@@ -399,6 +417,7 @@ export function mountMathPanel(root, { request }) {
       }
       if (!alive) return;
       renderGroup(roleGroup, data.roles);
+      if (data?.paperRoles) renderGroup(ensurePaperRoleGroup(), data.paperRoles);
       if (data?.tex) renderTexState(data.tex);
     } catch {
       if (alive) {

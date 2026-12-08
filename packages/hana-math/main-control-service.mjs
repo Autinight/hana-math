@@ -6,6 +6,7 @@ import { createContextStore } from './context-service.mjs';
 import { readResearchSessionInfo } from './research-session-info.mjs';
 import { nativeExplorationGuidance, nativeExplorationState, explorerProjection } from './native-exploration.mjs';
 import { stopScope, stopObservation, combineSettlement } from './worker-stop-reconciliation.mjs';
+import { validateCompletionNarrative } from './paper-studio/project-read-query.mjs';
 
 export const MAIN_CONTROL_INTERVAL_MS = 30 * 60 * 1000;
 export const MAIN_CONTROL_AUDIT_MS = 4 * 60 * 60 * 1000;
@@ -87,7 +88,7 @@ function validateRecord(m, projectId) {
  * or trusted infrastructure. This implementation does not create a root task.
  */
 export async function createMainControlService(sdk, { authorize, getMainBinding, verifyCompletion, stopWorkers, recoveryReadiness,
-  captureWorkerStopScope, observeWorkerStopScope, nextMonitorActivation, onDashboardTerminal, onStateChange, getSubprojectSummary, getStartupKickoff, onStartupKickoffAccepted, deferHistoricalWork = false,
+  captureWorkerStopScope, observeWorkerStopScope, nextMonitorActivation, onDashboardTerminal, onStateChange, onComplete, getSubprojectSummary, getStartupKickoff, onStartupKickoffAccepted, deferHistoricalWork = false,
   store = createContextStore(sdk.dataDir), clock = { now: () => Date.now(), setTimeout, clearTimeout } } = {}) {
   check([authorize, getMainBinding, verifyCompletion, stopWorkers].every(f => typeof f === 'function')
     && ['now', 'setTimeout', 'clearTimeout'].every(k => typeof clock[k] === 'function'), 'MAIN_CONTROL_DEPENDENCY_MISSING');
@@ -905,9 +906,10 @@ export async function createMainControlService(sdk, { authorize, getMainBinding,
   async function stop(args, ctx) { fields(args, ['projectId', 'force']); check(args.force === undefined || typeof args.force === 'boolean', 'MAIN_CONTROL_INVALID_INPUT');
     await auth('stop', args, ctx, ['creator', 'main']); const p = get(args.projectId); checkCanDeactivate(p); return deactivate(p, 'stopping', ctx, args.force === true); }
   async function complete(args, ctx) {
-    fields(args, ['projectId', 'goalId', 'generation', 'factIds'], ['projectId', 'goalId', 'generation', 'factIds']);
+    fields(args, ['projectId', 'goalId', 'generation', 'factIds', 'narrative'], ['projectId', 'goalId', 'generation', 'factIds']);
     check(Array.isArray(args.factIds) && args.factIds.length > 0 && args.factIds.length <= 64 && args.factIds.every(id => typeof id === 'string' && FACT.test(id))
       && new Set(args.factIds).size === args.factIds.length, 'MAIN_CONTROL_INVALID_INPUT');
+    const narrative = validateCompletionNarrative(args.narrative);
     await auth('complete', args, ctx, ['main']);
     const p = get(args.projectId);
     exactGoal(p, args);
@@ -919,7 +921,19 @@ export async function createMainControlService(sdk, { authorize, getMainBinding,
     check(active(p), 'MAIN_CONTROL_INACTIVE');
     check(result?.verified === true && result.projectId === p.meta.projectId && Array.isArray(result.factIds)
       && result.factIds.length === ids.length && ids.every(id => result.factIds.includes(id)), 'MAIN_CONTROL_COMPLETION_UNVERIFIED');
-    p.meta.completion = { at: now(), factIds: ids };
+    const completedAt = now();
+    p.meta.completion = { at: completedAt, factIds: ids };
+    if (typeof onComplete === 'function') {
+      await Promise.resolve().then(() => onComplete({
+        projectId: p.meta.projectId,
+        goalId: p.meta.goalId,
+        generation: p.meta.generation,
+        factIds: ids,
+        narrative,
+        factStatements: object(result?.factStatements) ? result.factStatements : undefined,
+        completedAt,
+      })).catch(() => {});
+    }
     return deactivate(p, 'completed', ctx);
   }
   async function status(args, ctx) { fields(args, ['projectId']); await auth('status', args, ctx, ['creator', 'main']);

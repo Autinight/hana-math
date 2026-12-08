@@ -3,11 +3,17 @@
 // and runs pdflatex/pdftex in a private per-job directory under sdk.dataDir with
 // -no-shell-escape, openin_any=p, openout_any=p, -recorder and strict output verification.
 import { execFile as execFileCallback } from 'node:child_process';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import * as fs from 'node:fs/promises';
 import path from 'node:path';
 import { promisify } from 'node:util';
-import { buildPaperCompilePlan, checkPaperCompileOutput } from './paper-compile-plan.mjs';
+import {
+  buildPaperCompilePlan,
+  buildBibtexCompilePlan,
+  checkPaperCompileOutput,
+  parseCompileDiagnostics,
+  createZipArchive,
+} from './paper-compile-plan.mjs';
 
 const execFileAsync = promisify(execFileCallback);
 
@@ -134,11 +140,63 @@ function defaultCandidates(platform = process.platform) {
   return [...DEFAULT_LINUX_CANDIDATES];
 }
 
-function sanitizedEnv() {
+function sanitizedEnv(extra = {}) {
   const keep = ['PATH', 'HOME', 'TMPDIR', 'TEMP', 'TMP', 'LANG', 'LC_ALL', 'TEXMFHOME', 'TEXMFVAR', 'TEXMFCONFIG'];
   const out = {};
   for (const key of keep) if (typeof process.env[key] === 'string') out[key] = process.env[key];
-  return out;
+  return { ...out, ...extra };
+}
+
+const ARXIV_EXCLUDED_EXTS = new Set(['.aux', '.log', '.fls', '.fdb_latexmk', '.out', '.toc', '.lof', '.lot', '.blg', '.pdf', '.synctex', '.gz']);
+const MAX_MANUSCRIPT_FILES = 256;
+const MAX_MANUSCRIPT_BYTES = 16 * 1024 * 1024;
+
+async function collectDirectoryFiles(rootDir) {
+  const realRoot = await fs.realpath(rootDir);
+  const files = [];
+  let totalBytes = 0;
+
+  async function walk(absDir, relPrefix) {
+    const entries = await fs.readdir(absDir, { withFileTypes: true });
+    entries.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
+    for (const entry of entries) {
+      if (entry.name.startsWith('.')) continue;
+      const full = path.join(absDir, entry.name);
+      const stat = await fs.lstat(full);
+      if (stat.isSymbolicLink()) {
+        throw fail('PAPER_COMPILE_SYMLINK_REFUSED', `稿件目录禁止符号链接：${relPrefix}${entry.name}`, 400);
+      }
+      if (stat.isDirectory()) {
+        await walk(full, `${relPrefix}${entry.name}/`);
+      } else if (stat.isFile()) {
+        if (files.length >= MAX_MANUSCRIPT_FILES) {
+          throw fail('PAPER_COMPILE_SOURCE_TOO_LARGE', `稿件文件数超过上限（${MAX_MANUSCRIPT_FILES}）。`, 400);
+        }
+        const data = await fs.readFile(full);
+        totalBytes += data.length;
+        if (totalBytes > MAX_MANUSCRIPT_BYTES) {
+          throw fail('PAPER_COMPILE_SOURCE_TOO_LARGE', '稿件总大小超过 16 MiB 上限。', 400);
+        }
+        files.push({ relPath: `${relPrefix}${entry.name}`, data });
+      }
+    }
+  }
+
+  await walk(realRoot, '');
+  return files;
+}
+
+function computeTreeDigest(files) {
+  const hasher = createHash('sha256');
+  for (const file of files) {
+    hasher.update(file.relPath);
+    hasher.update('\0');
+    hasher.update(String(file.data.length));
+    hasher.update('\0');
+    hasher.update(file.data);
+    hasher.update('\0');
+  }
+  return hasher.digest('hex');
 }
 
 export function createPaperCompileService(sdk, {
@@ -161,7 +219,7 @@ export function createPaperCompileService(sdk, {
         timeout: options.timeoutMs,
         maxBuffer: 4 * 1024 * 1024,
         windowsHide: true,
-        env: sanitizedEnv(),
+        env: sanitizedEnv(options.env || {}),
       });
       return { exitCode: 0, signal: null, stdout: String(stdout ?? ''), stderr: String(stderr ?? '') };
     } catch (error) {
@@ -411,12 +469,299 @@ export function createPaperCompileService(sdk, {
     };
   }
 
+  async function resolveBibtex(resolvedTex) {
+    const binName = platform === 'win32' ? 'bibtex.exe' : 'bibtex';
+    const sibling = path.join(path.dirname(resolvedTex.resolvedPath), binName);
+    const candidates = [sibling];
+    if (resolvedTex.configuredPath) {
+      const cfgSibling = path.join(path.dirname(resolvedTex.configuredPath), binName);
+      if (cfgSibling !== sibling) candidates.push(cfgSibling);
+    }
+    candidates.push(binName);
+    try {
+      const info = await resolver(candidates);
+      if (info && typeof info.path === 'string' && info.path) {
+        const bibPath = path.normalize(info.path);
+        const readRoots = [...new Set([...resolvedTex.readRoots, ...deriveTexReadRoots(bibPath)])];
+        return { resolvedPath: bibPath, readRoots };
+      }
+    } catch {
+      // Fallback: if sibling exists directly on disk, allow resolved sibling only if inside readRoots
+    }
+    return null;
+  }
+
+  /**
+   * Compile a multi-file manuscript directory (main.tex, macros.tex, sections/*.tex, refs.bib).
+   * Copies the directory into an isolated job dir under sdk.dataDir, runs pdflatex -> bibtex -> pdflatex x2
+   * when bibliography data is used (or standard 2-pass pdflatex otherwise), enforces -no-shell-escape /
+   * openin_any=p / -recorder, persists main.pdf, compile.log, summary.json (and main.bbl if produced)
+   * into buildDir when supplied, and returns structured diagnostics.
+   */
+  async function compileDirectory({
+    manuscriptDir,
+    buildDir = null,
+    compilerPath,
+    includeBibtex = 'auto',
+    manuscriptDigest = null,
+  } = {}) {
+    if (typeof manuscriptDir !== 'string' || !path.isAbsolute(manuscriptDir)) {
+      throw fail('PAPER_COMPILE_SOURCE_INVALID', 'manuscriptDir 必须是绝对路径。', 400);
+    }
+    if (typeof sdk?.dataDir !== 'string' || !path.isAbsolute(sdk.dataDir)) {
+      throw fail('PAPER_COMPILE_WORKDIR_INVALID', '缺少有效的 App 数据目录。', 500);
+    }
+
+    const files = await collectDirectoryFiles(manuscriptDir);
+    const mainEntry = files.find(f => f.relPath === 'main.tex');
+    if (!mainEntry || mainEntry.data.length === 0) {
+      throw fail('PAPER_COMPILE_SOURCE_INVALID', '稿件目录缺少非空 main.tex。', 400);
+    }
+    const sourceBytes = mainEntry.data;
+    const sourceSha256 = createHash('sha256').update(sourceBytes).digest('hex');
+    const computedDigest = manuscriptDigest || computeTreeDigest(files);
+    const hasBibFile = files.some(f => f.relPath.endsWith('.bib'));
+
+    const resolved = await resolveCompiler(compilerPath);
+    const jobsRoot = path.join(await fs.realpath(sdk.dataDir), 'research', 'tex-jobs');
+    await fs.mkdir(jobsRoot, { recursive: true, mode: 0o700 });
+    const jobDir = await fs.mkdtemp(path.join(jobsRoot, 'compile-dir-'));
+
+    try {
+      const canonicalJobDir = await fs.realpath(jobDir);
+      for (const file of files) {
+        const dest = path.join(canonicalJobDir, ...file.relPath.split('/'));
+        await fs.mkdir(path.dirname(dest), { recursive: true, mode: 0o700 });
+        await fs.writeFile(dest, file.data, { mode: 0o600 });
+      }
+
+      const plan = buildPaperCompilePlan({
+        sourceBytes,
+        sourceSha256,
+        cwd: canonicalJobDir,
+        command: resolved.resolvedPath,
+        readRoots: resolved.readRoots,
+        taskId: `tex-${randomUUID()}`,
+      });
+
+      const readOptional = async name => {
+        try { return await fs.readFile(path.join(canonicalJobDir, name)); }
+        catch { return null; }
+      };
+      const readOutputs = async () => {
+        const [logBytes, flsBytes, pdfBytes, auxBytes, bblBytes, blgBytes] = await Promise.all([
+          readOptional('main.log'),
+          readOptional('main.fls'),
+          readOptional('main.pdf'),
+          readOptional('main.aux'),
+          readOptional('main.bbl'),
+          readOptional('main.blg'),
+        ]);
+        const logText = logBytes ? new TextDecoder('utf-8', { fatal: false }).decode(logBytes) : '';
+        const auxText = auxBytes ? new TextDecoder('utf-8', { fatal: false }).decode(auxBytes) : '';
+        const blgText = blgBytes ? new TextDecoder('utf-8', { fatal: false }).decode(blgBytes) : '';
+        return { logBytes, flsBytes, pdfBytes, bblBytes, logText, auxText, blgText };
+      };
+
+      // Pass 1: pdflatex
+      let lastPass = 1;
+      let lastExec = await runner(plan.command, plan.args, { cwd: canonicalJobDir, timeoutMs });
+      let bibtexRan = false;
+      let bibtexLog = '';
+      let bibtexFailed = false;
+
+      if (lastExec && lastExec.exitCode === 0) {
+        const pass1Out = await readOutputs();
+        const auxNeedsBibtex = /\\bibdata\{/.test(pass1Out.auxText);
+        const shouldRunBibtex = includeBibtex === true || (includeBibtex === 'auto' && hasBibFile && auxNeedsBibtex);
+        if (shouldRunBibtex) {
+          const bibResolved = await resolveBibtex(resolved);
+          if (!bibResolved) {
+            bibtexFailed = true;
+            bibtexLog = 'BibTeX executable not found alongside TeX compiler.';
+          } else {
+            const bibPlan = buildBibtexCompilePlan({
+              cwd: canonicalJobDir,
+              command: bibResolved.resolvedPath,
+              readRoots: bibResolved.readRoots,
+              taskId: `bib-${randomUUID()}`,
+            });
+            bibtexRan = true;
+            const bibExec = await runner(bibPlan.command, bibPlan.args, {
+              cwd: canonicalJobDir,
+              timeoutMs,
+              env: { openin_any: 'p', openout_any: 'p' },
+            });
+            const blgBytes = await readOptional('main.blg');
+            const blgText = blgBytes ? new TextDecoder('utf-8', { fatal: false }).decode(blgBytes) : '';
+            bibtexLog = [bibExec.stdout, bibExec.stderr, blgText].filter(Boolean).join('\n').trim();
+            if (bibExec.exitCode !== 0) bibtexFailed = true;
+          }
+        }
+
+        // Subsequent pdflatex passes: 2 more after BibTeX (total 3), or 1 more without BibTeX (total 2)
+        if (!bibtexFailed) {
+          const extraPasses = bibtexRan ? [2, 3] : [2];
+          for (const pass of extraPasses) {
+            lastPass = pass;
+            lastExec = await runner(plan.command, plan.args, { cwd: canonicalJobDir, timeoutMs });
+            if (!lastExec || lastExec.exitCode !== 0) break;
+          }
+        }
+      }
+
+      let { logBytes, flsBytes, pdfBytes, bblBytes, logText } = await readOutputs();
+      let checked = null;
+      let checkError = null;
+      if (!bibtexFailed && lastExec && lastExec.exitCode === 0) {
+        try {
+          checked = checkPaperCompileOutput({ logBytes, flsBytes, pdfBytes, cwd: canonicalJobDir, readRoots: resolved.readRoots, pass: lastPass });
+        } catch (err) {
+          if (err?.code === 'PAPER_COMPILE_REFERENCES_UNSETTLED' && lastPass < 4) {
+            lastPass += 1;
+            lastExec = await runner(plan.command, plan.args, { cwd: canonicalJobDir, timeoutMs });
+            ({ logBytes, flsBytes, pdfBytes, bblBytes, logText } = await readOutputs());
+            if (lastExec && lastExec.exitCode === 0) {
+              try {
+                checked = checkPaperCompileOutput({ logBytes, flsBytes, pdfBytes, cwd: canonicalJobDir, readRoots: resolved.readRoots, pass: lastPass });
+              } catch (retryErr) { checkError = retryErr; }
+            }
+          } else {
+            checkError = err;
+          }
+        }
+      }
+
+      const version = extractPdfTexVersion(logText);
+      const combinedLogParts = [];
+      if (logText) combinedLogParts.push(logText);
+      else if (lastExec) combinedLogParts.push(`${lastExec.stdout || ''}\n${lastExec.stderr || ''}`.trim());
+      if (bibtexLog) combinedLogParts.push(`\n===== BIBTEX LOG =====\n${bibtexLog}`);
+      const effectiveLogText = combinedLogParts.filter(Boolean).join('\n') || 'No TeX log produced.\n';
+      const effectiveLogBytes = Buffer.from(effectiveLogText, 'utf8');
+
+      const diagnostics = parseCompileDiagnostics(logText || effectiveLogText, bibtexLog);
+      const ok = Boolean(!bibtexFailed && lastExec && lastExec.exitCode === 0 && checked);
+      const errorCode = ok
+        ? null
+        : bibtexFailed
+          ? 'PAPER_COMPILE_BIBTEX_ERROR'
+          : (!lastExec || lastExec.exitCode !== 0)
+            ? (lastExec?.timedOut ? 'PAPER_COMPILE_TIMEOUT' : 'PAPER_COMPILE_TEX_ERROR')
+            : (checkError?.code || 'PAPER_COMPILE_OUTPUT_INVALID');
+      const message = ok
+        ? null
+        : bibtexFailed
+          ? 'BibTeX 参考文献编译失败'
+          : (!lastExec || lastExec.exitCode !== 0)
+            ? (lastExec?.timedOut
+              ? `TeX 编译超时（pass ${lastPass}）`
+              : `TeX 编译失败（pass ${lastPass}，退出码 ${lastExec?.exitCode ?? 'unknown'}）`)
+            : `TeX 产物核验未通过：${checkError?.code || checkError?.message || 'OUTPUT_INVALID'}`;
+
+      const buildDigest = createHash('sha256')
+        .update(computedDigest)
+        .update('\0')
+        .update(checked?.pdfSha256 || '')
+        .update('\0')
+        .update(bblBytes || Buffer.alloc(0))
+        .digest('hex');
+
+      const summary = {
+        ok,
+        pdfPages: diagnostics.pdfPages,
+        pdfBytes: pdfBytes ? pdfBytes.length : 0,
+        pdfSha256: checked?.pdfSha256 || (pdfBytes ? createHash('sha256').update(pdfBytes).digest('hex') : null),
+        errors: diagnostics.errors,
+        warnings: diagnostics.warnings,
+        buildDigest,
+        manuscriptDigest: computedDigest,
+        bibtexRan,
+        bblGenerated: Boolean(bblBytes && bblBytes.length > 0),
+        pass: lastPass,
+        executable: resolved.resolvedPath,
+        version,
+        compiledAt: Date.now(),
+        ...(errorCode ? { errorCode, message } : {}),
+      };
+
+      if (buildDir) {
+        await fs.mkdir(buildDir, { recursive: true });
+        await fs.writeFile(path.join(buildDir, 'compile.log'), effectiveLogBytes);
+        await fs.writeFile(path.join(buildDir, 'summary.json'), `${JSON.stringify(summary, null, 2)}\n`);
+        if (pdfBytes && pdfBytes.length > 0) {
+          await fs.writeFile(path.join(buildDir, 'main.pdf'), pdfBytes);
+        }
+        if (bblBytes && bblBytes.length > 0) {
+          await fs.writeFile(path.join(buildDir, 'main.bbl'), bblBytes);
+        }
+      }
+
+      return {
+        ok,
+        summary,
+        pdfBytes: ok ? pdfBytes : null,
+        logBytes: effectiveLogBytes,
+        bblBytes: bblBytes || null,
+        flsBytes: flsBytes || null,
+        logExcerpt: extractCompileLogExcerpt(effectiveLogText, ok ? 1200 : 6000),
+      };
+    } finally {
+      await fs.rm(jobDir, { recursive: true, force: true }).catch(() => {});
+    }
+  }
+
+  /**
+   * Package arXiv-ready source zip containing main.tex, sections/*.tex, macros.tex, refs.bib,
+   * other clean manuscript assets, and generated main.bbl (when available).
+   */
+  async function packageArxivSource({ manuscriptDir, bblBytes = null, bblPath = null, outputZipPath = null } = {}) {
+    if (typeof manuscriptDir !== 'string' || !path.isAbsolute(manuscriptDir)) {
+      throw fail('PAPER_COMPILE_SOURCE_INVALID', 'manuscriptDir 必须是绝对路径。', 400);
+    }
+    const files = await collectDirectoryFiles(manuscriptDir);
+    const archiveEntries = [];
+    for (const file of files) {
+      const ext = path.posix.extname(file.relPath).toLowerCase();
+      if (ARXIV_EXCLUDED_EXTS.has(ext)) continue;
+      archiveEntries.push({ name: file.relPath, data: file.data });
+    }
+    if (!archiveEntries.some(e => e.name === 'main.tex')) {
+      throw fail('PAPER_COMPILE_SOURCE_INVALID', 'arXiv 打包缺少 main.tex。', 400);
+    }
+
+    let resolvedBbl = bblBytes;
+    if (!resolvedBbl && typeof bblPath === 'string' && bblPath) {
+      try { resolvedBbl = await fs.readFile(bblPath); } catch { resolvedBbl = null; }
+    }
+    if (resolvedBbl && resolvedBbl.length > 0 && !archiveEntries.some(e => e.name === 'main.bbl')) {
+      archiveEntries.push({ name: 'main.bbl', data: resolvedBbl });
+    }
+    archiveEntries.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
+
+    const zipBytes = createZipArchive(archiveEntries);
+    const sha256 = createHash('sha256').update(zipBytes).digest('hex');
+    if (outputZipPath) {
+      await fs.mkdir(path.dirname(outputZipPath), { recursive: true });
+      await fs.writeFile(outputZipPath, zipBytes);
+    }
+    return {
+      zipBytes,
+      bytes: zipBytes.length,
+      sha256,
+      entries: archiveEntries.map(e => e.name),
+      includesBbl: archiveEntries.some(e => e.name === 'main.bbl'),
+    };
+  }
+
   return Object.freeze({
     readSettings,
     saveSettings,
     getSettingsPanel,
     resolveCompiler,
     compileTex,
+    compileDirectory,
+    packageArxivSource,
     testCompiler,
   });
 }

@@ -13,6 +13,8 @@ import { createSummaryWriter } from './report-writer.mjs';
 import { createContextProbe } from './context-probe.mjs';
 import { createMathBootstrap } from './bootstrap.mjs';
 import { createPaperCompileService } from './paper-compile-service.mjs';
+import { createPaperService } from './paper-studio/paper-service.mjs';
+import { registerPaperStudioTools } from './paper-studio/paper-tools.mjs';
 
 export const name = 'hana-math';
 const startedRoots = new Set();
@@ -24,7 +26,7 @@ export default defineApp(async sdk => {
   startedRoots.add(root);
   const boot = createMathBootstrap(sdk);
   const instance = createAppResearchCore(sdk);
-  let research, projects, probes;
+  let research, projects, probes, papers;
   // These are local implementation bindings; callers never supply service names.
   const delegate = target => new Proxy(Object.create(null), { get: (_object, method) => (...args) => {
     boot.assertReady(); return target()[method](...args);
@@ -41,6 +43,10 @@ export default defineApp(async sdk => {
     if (!view.supported) await sdk.logger.warn('Math live dashboard disabled: Host documents API unavailable.');
     await view.registerTool();
     await registerMathResearch(boot.guardedSdk, delegate(() => research), delegate(() => projects));
+    await registerPaperStudioTools(boot.guardedSdk, {
+      handlers: delegate(() => papers.toolHandlers),
+      paperService: delegate(() => papers),
+    });
     // An explicitly requested build diagnostic still fails apply honestly.
     if (await sdk.launchArgs.get('core-self-test') === true) {
       assertCoreCheck(await services.core.check());
@@ -69,6 +75,17 @@ export default defineApp(async sdk => {
       projects = await createProjectService(runtimeSdk, { contexts: services.contexts, profiles: services.profiles,
         research, createCore: instance.createCore, literature, createMainSession: createProjectMainSession, summaryWriter, texCompiler, deferHistoricalWork });
       writerOwner.transfer(); await boot.own(() => projects.dispose());
+      assertPreparing();
+      const paperSessions = createResearchSessions(runtimeSdk);
+      const paperSessionOwner = await boot.own(() => paperSessions.dispose());
+      papers = createPaperService(runtimeSdk, {
+        profiles: services.profiles,
+        sessions: paperSessions,
+        createCore: instance.createCore,
+        texCompiler,
+      });
+      paperSessionOwner.transfer();
+      await boot.own(async () => { await papers.dispose(); await paperSessions.dispose(); });
       enableGoalAlarms();
       // Do not automatically resume a previous research Goal on App load.
       // This instance can accept newly authorized work once its handlers exist.

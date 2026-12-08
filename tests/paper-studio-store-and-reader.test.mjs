@@ -1,0 +1,203 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { createPaperStore } from '../packages/hana-math/paper-studio/paper-store.mjs';
+import { createProjectReadQuery } from '../packages/hana-math/paper-studio/project-read-query.mjs';
+import { createPaperSourceReader } from '../packages/hana-math/paper-studio/paper-source-reader.mjs';
+
+const F1 = '1111111111111111';
+const F2 = '2222222222222222';
+const F3 = '3333333333333333';
+const G1 = '4444444444444444';
+
+function makeFact(id, statement, predecessors = [], { glossary = {}, externalRefs = [] } = {}) {
+  const glLines = Object.keys(glossary).length
+    ? ['glossary_introduces:', ...Object.entries(glossary).map(([k, v]) => `  ${k}: ${v}`)]
+    : ['glossary_introduces: {}'];
+  const refLine = externalRefs.length ? `external_refs: ${JSON.stringify(externalRefs)}` : 'external_refs: []';
+  return {
+    fact_id: id,
+    predecessors,
+    markdown: `---\nfact_id: ${id}\npredecessors: [${predecessors.join(', ')}]\n${glLines.join('\n')}\n${refLine}\n---\n\n## Statement\n${statement}\n\n## Proof\nComplete proof of ${id}.\n`,
+  };
+}
+
+test('paper-store enforces path sandbox, exact patchText, immutable READY freeze, and monotonic promotion', async () => {
+  const dataDir = await fs.mkdtemp(path.join(os.tmpdir(), 'hana-paper-store-'));
+  try {
+    const store = createPaperStore({ dataDir });
+    const meta = await store.createPaper({
+      paperId: 'paper-test-1',
+      title: 'Sharp Steklov Eigenvalues',
+      sources: [{ projectId: 'project-3d', label: '3D Study', headlineFactIds: [F2] }],
+    });
+    assert.equal(meta.paperId, 'paper-test-1');
+    assert.equal(meta.currentVersion, null);
+    assert.equal(meta.latestVersion, 'v1');
+    assert.deepEqual(meta.versions, ['v1']);
+
+    // Path traversal & invalid IDs rejected
+    await assert.rejects(() => store.readText('paper-test-1', '../outside.txt'), { code: 'PAPER_UNSAFE_PATH' });
+    await assert.rejects(() => store.writeText('paper-test-1', '/etc/passwd', 'x'), { code: 'PAPER_UNSAFE_PATH' });
+    await assert.rejects(() => store.readPaperMeta('bad_id!'), { code: 'PAPER_INVALID_ID' });
+
+    // Write & exact patch in v1/manuscript
+    await store.writeText('paper-test-1', 'versions/v1/manuscript/main.tex', '\\documentclass{amsart}\n\\begin{document}\nHello world.\n\\end{document}\n');
+    await store.patchText('paper-test-1', 'versions/v1/manuscript/main.tex', 'Hello world.', 'Hello math.');
+    const updatedTex = await store.readText('paper-test-1', 'versions/v1/manuscript/main.tex');
+    assert.match(updatedTex, /Hello math\./);
+
+    // Missing or ambiguous patch fails explicitly
+    await assert.rejects(() => store.patchText('paper-test-1', 'versions/v1/manuscript/main.tex', 'NONEXISTENT', 'x'), { code: 'PAPER_PATCH_NOT_FOUND' });
+    await store.writeText('paper-test-1', 'versions/v1/manuscript/sections/01-intro.tex', 'foo\nfoo\n');
+    await assert.rejects(() => store.patchText('paper-test-1', 'versions/v1/manuscript/sections/01-intro.tex', 'foo', 'bar'), { code: 'PAPER_PATCH_AMBIGUOUS' });
+
+    // Promote v1 to READY -> freezes v1 immutably and advances currentVersion
+    const digest1 = await store.computeManuscriptDigest('paper-test-1', 'v1');
+    const promoted = await store.promoteVersion('paper-test-1', 'v1', { manuscriptDigest: digest1.digest });
+    assert.equal(promoted.status, 'READY');
+    assert.equal(promoted.frozen, true);
+    const metaAfterV1 = await store.readPaperMeta('paper-test-1');
+    assert.equal(metaAfterV1.currentVersion, 'v1');
+
+    // Writes/patches to frozen v1 are refused
+    await assert.rejects(
+      () => store.writeText('paper-test-1', 'versions/v1/manuscript/main.tex', 'tamper'),
+      { code: 'PAPER_VERSION_FROZEN' },
+    );
+    await assert.rejects(
+      () => store.patchText('paper-test-1', 'versions/v1/manuscript/main.tex', 'Hello math.', 'tamper'),
+      { code: 'PAPER_VERSION_FROZEN' },
+    );
+
+    // Create v2 for polish cloning v1 manuscript; v2 as DRAFT never touches currentVersion
+    const v2Status = await store.createVersion('paper-test-1', {
+      pipeline: 'polish',
+      baseVersion: 'v1',
+      polishPlan: { theme: 'structure', goals: ['merge micro-lemmas'] },
+    });
+    assert.equal(v2Status.version, 'v2');
+    assert.equal(v2Status.baseVersion, 'v1');
+    const v2Main = await store.readText('paper-test-1', 'versions/v2/manuscript/main.tex');
+    assert.match(v2Main, /Hello math\./);
+
+    await store.markVersionDraft('paper-test-1', 'v2', { blockers: ['REF-1 still open'] });
+    const metaWhileDraft = await store.readPaperMeta('paper-test-1');
+    assert.equal(metaWhileDraft.currentVersion, 'v1');
+
+    // Archive hides from default listPapers
+    await store.archivePaper('paper-test-1', true);
+    assert.equal((await store.listPapers()).length, 0);
+    assert.equal((await store.listPapers({ includeArchived: true })).length, 1);
+  } finally {
+    await fs.rm(dataDir, { recursive: true, force: true });
+  }
+});
+
+test('paper-source-reader computes multi-project closure, seeds narrative/notation/ledger, and checks headline validity', async () => {
+  const dataDir = await fs.mkdtemp(path.join(os.tmpdir(), 'hana-paper-reader-'));
+  await fs.mkdir(path.join(dataDir, 'context/projects/project-3d/main'), { recursive: true });
+  await fs.mkdir(path.join(dataDir, 'context/projects/project-3d/shared/fact_graph'), { recursive: true });
+  await fs.mkdir(path.join(dataDir, 'context/projects/project-4d/main'), { recursive: true });
+  await fs.mkdir(path.join(dataDir, 'context/projects/project-4d/shared/fact_graph'), { recursive: true });
+  await fs.mkdir(path.join(dataDir, 'research/main-controls'), { recursive: true });
+
+  await fs.writeFile(path.join(dataDir, 'context/projects/project-3d/main/PROBLEM.md'), '# 3D Problem\n');
+  await fs.writeFile(path.join(dataDir, 'context/projects/project-3d/shared/fact_graph/glossary.json'),
+    JSON.stringify({ '\\Sigma': 'Free boundary minimal surface in B^3' }));
+  await fs.writeFile(path.join(dataDir, 'research/main-controls/project-3d.json'),
+    JSON.stringify({ state: 'completed', completion: { at: 1700000000000, factIds: [F2] } }));
+
+  await fs.writeFile(path.join(dataDir, 'context/projects/project-4d/main/PROBLEM.md'), '# 4D Problem\n');
+  await fs.writeFile(path.join(dataDir, 'context/projects/project-4d/shared/fact_graph/glossary.json'),
+    JSON.stringify({ '\\Sigma': 'Free boundary minimal hypersurface in B^4' }));
+
+  let revokedG1 = false;
+  const facts = {
+    'project-3d': {
+      [F1]: makeFact(F1, '3D base estimate.', [], {
+        glossary: { '\\sigma_1': 'First Steklov eigenvalue' },
+        externalRefs: [{ key: 'FraserSchoen2016', authors: ['A. Fraser', 'R. Schoen'], year: 2016, title: 'Sharp eigenvalue bounds', arxiv: '1209.3789', cited_for: 'Theorem 5.4' }],
+      }),
+      [F2]: makeFact(F2, '3D main theorem.', [F1], {
+        externalRefs: [{ key: 'FraserSchoen2016', cited_for: 'Corollary 5.5' }],
+      }),
+    },
+    'project-4d': {
+      [G1]: makeFact(G1, '4D main theorem.', [], {
+        externalRefs: [{ authors: ['M. Karpukhin'], year: 2021, title: 'Index of minimal spheres', arxiv: '2101.00001' }],
+      }),
+    },
+  };
+
+  const readCore = async (projectId, op, args) => {
+    if (op === 'fact_get') {
+      if (projectId === 'project-4d' && args.fact_id === G1 && revokedG1) {
+        throw Object.assign(new Error('fact revoked'), { code: 'FACT_REVOKED' });
+      }
+      const f = facts[projectId]?.[args.fact_id];
+      if (!f) throw Object.assign(new Error('not found'), { code: 'FACT_NOT_FOUND' });
+      return f;
+    }
+    if (op === 'subproject_provenance') return { parentProjectId: null, seedFactIds: [], imports: [] };
+    if (op === 'gm_recent') return { entries: [] };
+    throw new Error(`unexpected op ${op}`);
+  };
+
+  try {
+    const readQuery = createProjectReadQuery({ dataDir, readCore });
+    const reader = createPaperSourceReader({ readQuery });
+
+    // Missing completion_fact_ids AND missing explicit headlineFactIds -> hard error
+    await assert.rejects(
+      () => reader.initializeFromSources([{ projectId: 'project-4d' }]),
+      { code: 'PAPER_HEADLINE_FACTS_REQUIRED' },
+    );
+
+    // Multi-project init: project-3d inherits completionFactIds [F2], project-4d provides explicit [G1]
+    const init = await reader.initializeFromSources([
+      { projectId: 'project-3d', label: '3D Study' },
+      { projectId: 'project-4d', label: '4D Study', headlineFactIds: [G1] },
+    ]);
+
+    assert.equal(init.closure.totalFacts, 3);
+    assert.deepEqual(init.skeleton.nodes.map(n => n.ref), [
+      `project-3d:${F1}`,
+      `project-3d:${F2}`,
+      `project-4d:${G1}`,
+    ]);
+    assert.equal(init.skeleton.nodes[0].depth, 0);
+    assert.equal(init.skeleton.nodes[0].dependents, 1);
+    assert.equal(init.skeleton.nodes[1].depth, 1);
+    assert.equal(init.skeleton.nodes[1].isHeadline, true);
+    assert.equal(init.skeleton.requiresExplicitPivotSelection, false);
+
+    // NOTATION.md detects symbol collision for \Sigma across 3D and 4D
+    assert.match(init.notation, /Notation Collisions to Reconcile/);
+    assert.match(init.notation, /\\Sigma/);
+    assert.match(init.notation, /\\sigma_1/);
+
+    // REFERENCE_LEDGER.json merges duplicate keys and starts all entries unverified
+    assert.equal(init.referenceLedger.entries.length, 2);
+    const fsEntry = init.referenceLedger.entries.find(e => e.key === 'FraserSchoen2016');
+    assert.ok(fsEntry);
+    assert.equal(fsEntry.status, 'unverified');
+    assert.deepEqual(fsEntry.citedFor, ['Theorem 5.4', 'Corollary 5.5']);
+    assert.deepEqual(fsEntry.usedInFacts, [`project-3d:${F1}`, `project-3d:${F2}`]);
+
+    // Headline validity check detects live vs revoked facts
+    const validCheck = await reader.verifyHeadlineFacts(init.sources);
+    assert.equal(validCheck.valid, true);
+    assert.equal(validCheck.checkedCount, 2);
+
+    revokedG1 = true;
+    const revokedCheck = await reader.verifyHeadlineFacts(init.sources);
+    assert.equal(revokedCheck.valid, false);
+    assert.equal(revokedCheck.invalid.length, 1);
+    assert.equal(revokedCheck.invalid[0].ref, `project-4d:${G1}`);
+  } finally {
+    await fs.rm(dataDir, { recursive: true, force: true });
+  }
+});

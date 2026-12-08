@@ -92,7 +92,11 @@ test('three read-only CharacterCards pin verbatim Danus static contracts and fir
   const provenance = JSON.parse(read('prompt-sources.json'));
   assert.equal(provenance.schemaVersion, 1); assert.equal(provenance.sourceRepository, 'Danus');
   assert.deepEqual(Object.keys(provenance.roles).sort(), ['main', 'verifier', 'worker']);
-  assert.deepEqual(fs.readdirSync(path.join(app, 'roles')).sort(), ['explorer', 'main', 'verifier', 'worker']);
+  assert.deepEqual(fs.readdirSync(path.join(app, 'roles')).sort(), [
+    'explorer', 'main',
+    'paper-auditor', 'paper-citation', 'paper-editor', 'paper-reader', 'paper-referee', 'paper-writer',
+    'verifier', 'worker',
+  ]);
   // Explorer is separately derived/pinned; it is not inserted into the original verbatim map.
   for (const { id, card } of cards.filter(row => row.id !== 'explorer')) {
     assert.equal(card.kind, 'CharacterCard'); assert.equal(card.schemaVersion, 1);

@@ -136,7 +136,7 @@ function validate(name, input, projects = false) {
     check(projects, 'PROJECT_SERVICE_REQUIRED');
     const actions = { start: ['authorized', 'maxAutomaticContinues', 'restartAuthorization'], resume: name === 'math_goal_main' ? [] : ['maxAutomaticContinues'], status: [], pause: [], stop: ['force'],
       acknowledge: ['goalId', 'generation', 'controlAt', 'auditAt'], wait: ['goalId', 'generation'],
-      continue_work: ['goalId', 'generation'], complete: ['goalId', 'generation', 'factIds'] };
+      continue_work: ['goalId', 'generation'], complete: ['goalId', 'generation', 'factIds', 'narrative'] };
     check(typeof input.action === 'string' && Object.hasOwn(actions, input.action));
     if (name === 'math_goal_main') check(MAIN_GOAL_ACTIONS.includes(input.action));
     const exact = ['acknowledge', 'wait', 'continue_work', 'complete'].includes(input.action);
@@ -154,7 +154,11 @@ function validate(name, input, projects = false) {
     optional(input, 'force', value => check(typeof value === 'boolean'));
     for (const key of ['controlAt', 'auditAt']) optional(input, key, value => integer(value, 0, Number.MAX_SAFE_INTEGER));
     if (input.action === 'acknowledge') check(Object.hasOwn(input, 'controlAt') || Object.hasOwn(input, 'auditAt'));
-    if (input.action === 'complete') { check(Array.isArray(input.factIds) && input.factIds.length > 0 && input.factIds.length <= 64 && new Set(input.factIds).size === input.factIds.length); input.factIds.forEach(fid); }
+    if (input.action === 'complete') {
+      check(Array.isArray(input.factIds) && input.factIds.length > 0 && input.factIds.length <= 64 && new Set(input.factIds).size === input.factIds.length);
+      input.factIds.forEach(fid);
+      optional(input, 'narrative', value => string(value, 64 * 1024, true));
+    }
   } else if (name === 'math_project') {
     check(projects, 'PROJECT_SERVICE_REQUIRED');
     const actions = { operator_read: [], operator_save: ['answers'], create: ['problem', 'operatorProfile', 'workerPolicy', 'workers', 'startGoal'], list: [], status: ['projectId'], ipc_usage: ['projectId'], set_max_rounds: ['projectId', 'maxRounds'], start: ['projectId', 'workerId', 'timeoutSeconds', 'model', 'thinkingLevel'],
@@ -650,6 +654,7 @@ const projectSchema = { ...obj({ action: { type: 'string', enum: ['operator_read
 const goalIdentity = { projectId: { ...idSchema, pattern: '^project-[a-z0-9][a-z0-9-]{0,59}$' },
   goalId: { ...idSchema, pattern: '^goal-[a-z0-9][a-z0-9-]{0,59}$' }, generation: int(1, Number.MAX_SAFE_INTEGER) };
 const restartAuthorizationSchema = obj({ resume: { type: 'string', enum: ['none', 'preserve-budget'] } });
+const completionNarrativeSchema = { ...str(64 * 1024, true), description: 'Optional concise RESEARCH_NARRATIVE.md handoff summary written on completion for downstream paper editing.' };
 const goalVariants = [
   obj({ action: { const: 'start' }, projectId: goalIdentity.projectId, authorized: { const: true }, maxAutomaticContinues: int(0, Number.MAX_SAFE_INTEGER), restartAuthorization: restartAuthorizationSchema }, ['action', 'projectId', 'authorized']),
   ...['resume', 'status', 'pause', 'stop'].map(action => obj({ action: { const: action }, projectId: goalIdentity.projectId,
@@ -658,11 +663,11 @@ const goalVariants = [
   ...['wait', 'continue_work'].map(action => obj({ action: { const: action }, ...goalIdentity })),
   { ...obj({ action: { const: 'acknowledge' }, ...goalIdentity, controlAt: int(0, Number.MAX_SAFE_INTEGER), auditAt: int(0, Number.MAX_SAFE_INTEGER) }, ['action', ...Object.keys(goalIdentity)]),
     anyOf: [{ required: ['controlAt'] }, { required: ['auditAt'] }] },
-  obj({ action: { const: 'complete' }, ...goalIdentity, factIds: { type: 'array', minItems: 1, maxItems: 64, uniqueItems: true, items: fidSchema } }),
+  obj({ action: { const: 'complete' }, ...goalIdentity, factIds: { type: 'array', minItems: 1, maxItems: 64, uniqueItems: true, items: fidSchema }, narrative: completionNarrativeSchema }, ['action', ...Object.keys(goalIdentity), 'factIds']),
 ];
 const goalSchema = { ...obj({ action: { type: 'string', enum: ['start', 'resume', 'status', 'pause', 'stop', 'acknowledge', 'wait', 'continue_work', 'complete'] },
   ...goalIdentity, authorized: { const: true }, maxAutomaticContinues: int(0, Number.MAX_SAFE_INTEGER), restartAuthorization: restartAuthorizationSchema, force: { type: 'boolean' }, controlAt: int(0, Number.MAX_SAFE_INTEGER), auditAt: int(0, Number.MAX_SAFE_INTEGER),
-  factIds: { type: 'array', minItems: 1, maxItems: 64, uniqueItems: true, items: fidSchema } }, ['action', 'projectId']), oneOf: goalVariants };
+  factIds: { type: 'array', minItems: 1, maxItems: 64, uniqueItems: true, items: fidSchema }, narrative: completionNarrativeSchema }, ['action', 'projectId']), oneOf: goalVariants };
 const MAIN_GOAL_ACTIONS = ['status', 'resume', 'acknowledge', 'wait', 'continue_work', 'pause', 'stop', 'complete'];
 const mainGoalVariants = [
   obj({ action: { const: 'resume' }, projectId: goalIdentity.projectId }, ['action', 'projectId']),

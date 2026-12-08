@@ -1,0 +1,575 @@
+// Paper Studio workspace persistence, strict path sandbox, and immutable version snapshots.
+// Layout: <dataDir>/papers/<paperId>/{paper.json, BRIEF.md, NARRATIVE.md, OUTLINE.md,
+// NOTATION.md, STYLE_GUIDE.md, REFERENCE_LEDGER.json, versions/vN/{status.json, polish-plan.json?,
+// manuscript/, reviews/, builds/latest/}}.
+import * as fs from 'node:fs/promises';
+import { constants } from 'node:fs';
+import path from 'node:path';
+import { createHash, randomBytes } from 'node:crypto';
+import { createContextStore, contextId } from '../context-service.mjs';
+
+export const PAPER_ROOT = 'papers';
+export const PAPER_ID_RE = /^paper-[a-z0-9][a-z0-9-]{0,57}$/;
+export const VERSION_RE = /^v([1-9][0-9]*)$/;
+const FACT_ID_RE = /^[a-f0-9]{16}$/;
+const MAX_FILE_BYTES = 2 * 1024 * 1024;
+
+export const DEFAULT_STYLE_GUIDE = `# Paper Style Guide (amsart / arXiv Default)
+
+## Structure & Document Class
+- Use \`\\documentclass[11pt,reqno]{amsart}\` with clean standard AMS packages (\`amsmath\`, \`amssymb\`, \`amsthm\`, \`hyperref\`, \`cleveref\` or standard \`\\ref\`/\`\\eqref\`).
+- Keep \`macros.tex\` as the single source of custom macros; never redefine macros inside individual \`sections/*.tex\` files.
+- Keep \`refs.bib\` synchronized with every \`\\cite{...}\` in the manuscript.
+
+## Mathematical Writing Quality (Soft Guidance in V1, Core Focus in Polish)
+- State hypotheses explicitly inside every theorem/proposition/lemma statement; never hide standing assumptions only in surrounding prose without referencing them.
+- Before long or technical proofs, include a brief 2–4 sentence proof roadmap explaining the main idea and key steps.
+- Avoid mechanical "AI-style" filler transitions (e.g., "It is worth noting that", "Delving into", "Crucially, we observe that", repetitive "Furthermore/Moreover" chains). Prefer crisp, direct mathematical prose in the style of Annals / JAMS / Inventiones / Duke.
+- Group tiny single-use helper calculations into the proof that uses them rather than fragmenting the exposition into trivial micro-lemmas.
+- Maintain uniform notation consistent with \`NOTATION.md\` across all sections.
+- Never fabricate citations, external theorem numbers, or missing proof steps. If a logical step is genuinely unsupported by the source Fact Graph, mark it explicitly with \`[GAP: <description>]\`.
+`;
+
+export const DEFAULT_MACROS_TEX = `% Shared paper macros — keep synchronized with NOTATION.md
+\\newcommand{\\R}{\\mathbb{R}}
+\\newcommand{\\N}{\\mathbb{N}}
+\\newcommand{\\Z}{\\mathbb{Z}}
+\\newcommand{\\C}{\\mathbb{C}}
+`;
+
+const isPlainObject = value => value !== null && typeof value === 'object' && !Array.isArray(value)
+  && [Object.prototype, null].includes(Object.getPrototypeOf(value));
+
+function fail(code, message) {
+  const err = new Error(message || code);
+  err.code = code;
+  return err;
+}
+
+function check(ok, code, message) {
+  if (!ok) throw fail(code, message);
+}
+
+export function validatePaperId(paperId) {
+  check(typeof paperId === 'string' && PAPER_ID_RE.test(paperId), 'PAPER_INVALID_ID',
+    'paperId must match /^paper-[a-z0-9][a-z0-9-]{0,57}$/');
+  return paperId;
+}
+
+export function validateVersion(version) {
+  check(typeof version === 'string' && VERSION_RE.test(version), 'PAPER_INVALID_VERSION',
+    'version must match v1, v2, ...');
+  return version;
+}
+
+export function parseVersionNumber(version) {
+  const match = VERSION_RE.exec(validateVersion(version));
+  return Number(match[1]);
+}
+
+export function normalizeRelativePaperPath(relPath) {
+  check(typeof relPath === 'string' && relPath.length > 0 && relPath.length <= 512, 'PAPER_UNSAFE_PATH', 'relative path required');
+  check(!/[\\\x00-\x1f:]/.test(relPath) && !path.isAbsolute(relPath), 'PAPER_UNSAFE_PATH', 'unsafe path characters or absolute path');
+  const parts = relPath.split('/');
+  check(parts.every(p => p.length > 0 && p !== '.' && p !== '..'), 'PAPER_UNSAFE_PATH', 'path traversal refused');
+  return parts.join('/');
+}
+
+export function normalizeSources(sources) {
+  check(Array.isArray(sources) && sources.length > 0 && sources.length <= 16, 'PAPER_INVALID_INPUT',
+    'sources must be a non-empty array of at most 16 source projects');
+  const seen = new Set();
+  return sources.map(src => {
+    check(isPlainObject(src), 'PAPER_INVALID_INPUT', 'each source must be an object');
+    const projectId = contextId(src.projectId);
+    check(!seen.has(projectId), 'PAPER_INVALID_INPUT', `duplicate source projectId: ${projectId}`);
+    seen.add(projectId);
+    const label = typeof src.label === 'string' && src.label.trim()
+      ? src.label.trim().slice(0, 128)
+      : projectId;
+    let headlineFactIds = [];
+    if (src.headlineFactIds !== undefined) {
+      check(Array.isArray(src.headlineFactIds) && src.headlineFactIds.length <= 64,
+        'PAPER_INVALID_INPUT', 'headlineFactIds must be an array of at most 64 fact IDs');
+      for (const fid of src.headlineFactIds) {
+        check(typeof fid === 'string' && FACT_ID_RE.test(fid), 'PAPER_INVALID_INPUT', `invalid headlineFactId: ${fid}`);
+      }
+      headlineFactIds = [...new Set(src.headlineFactIds)];
+    }
+    return { projectId, label, headlineFactIds };
+  });
+}
+
+export function generatePaperId(slug = '') {
+  const clean = typeof slug === 'string'
+    ? slug.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 32)
+    : '';
+  const suffix = randomBytes(4).toString('hex');
+  return clean ? `paper-${clean}-${suffix}` : `paper-${suffix}`;
+}
+
+export function createPaperStore({ sdk = null, dataDir = sdk?.dataDir, store = null } = {}) {
+  check(store || (typeof dataDir === 'string' && path.isAbsolute(dataDir)), 'PAPER_STORE_INVALID_ROOT',
+    'dataDir or store is required');
+  const ctxStore = store || createContextStore(dataDir);
+  const rootDir = dataDir || path.dirname(ctxStore.absolute('papers'));
+
+  const paperRel = (paperId, sub = '') => {
+    const pid = validatePaperId(paperId);
+    if (!sub) return `${PAPER_ROOT}/${pid}`;
+    return `${PAPER_ROOT}/${pid}/${normalizeRelativePaperPath(sub)}`;
+  };
+
+  function absolutePath(paperId, sub = '') {
+    return ctxStore.absolute(paperRel(paperId, sub));
+  }
+
+  async function exists(relPath) {
+    try {
+      await fs.lstat(ctxStore.absolute(relPath));
+      return true;
+    } catch (error) {
+      if (error?.code === 'ENOENT') return false;
+      throw error;
+    }
+  }
+
+  async function readPaperMeta(paperId) {
+    const pid = validatePaperId(paperId);
+    try {
+      const meta = await ctxStore.readJson(paperRel(pid, 'paper.json'));
+      check(isPlainObject(meta) && meta.paperId === pid, 'PAPER_META_INVALID', 'corrupt paper.json');
+      return meta;
+    } catch (error) {
+      if (error?.code === 'ENOENT') throw fail('PAPER_NOT_FOUND', `Paper ${pid} not found`);
+      throw error;
+    }
+  }
+
+  async function writePaperMeta(paperId, meta) {
+    const pid = validatePaperId(paperId);
+    check(isPlainObject(meta) && meta.paperId === pid, 'PAPER_META_INVALID', 'invalid paper metadata');
+    const updated = { ...meta, updatedAt: Date.now() };
+    await ctxStore.write(paperRel(pid, 'paper.json'), `${JSON.stringify(updated, null, 2)}\n`, true);
+    return updated;
+  }
+
+  async function readVersionStatus(paperId, version) {
+    const pid = validatePaperId(paperId);
+    const ver = validateVersion(version);
+    try {
+      return await ctxStore.readJson(paperRel(pid, `versions/${ver}/status.json`));
+    } catch (error) {
+      if (error?.code === 'ENOENT') throw fail('PAPER_VERSION_NOT_FOUND', `Version ${ver} not found for ${pid}`);
+      throw error;
+    }
+  }
+
+  async function isVersionFrozen(paperId, version) {
+    try {
+      const status = await readVersionStatus(paperId, version);
+      return status?.frozen === true || status?.status === 'READY';
+    } catch (error) {
+      if (error?.code === 'PAPER_VERSION_NOT_FOUND') return false;
+      throw error;
+    }
+  }
+
+  /** Enforce immutable version freeze for any write inside versions/vN/... */
+  async function assertWritablePath(paperId, relPath, { allowStatusPromotion = false, allowReviewArchive = false } = {}) {
+    const norm = normalizeRelativePaperPath(relPath);
+    const match = /^versions\/(v[1-9][0-9]*)\/(.+)$/.exec(norm);
+    if (!match) return norm;
+    const [, ver, inner] = match;
+    const frozen = await isVersionFrozen(paperId, ver);
+    if (!frozen) return norm;
+    // Frozen READY versions are immutable. Only allow reading; refuse manuscript/status/build overwrites.
+    if (allowStatusPromotion && inner === 'status.json') return norm;
+    if (allowReviewArchive && inner.startsWith('reviews/')) return norm;
+    throw fail('PAPER_VERSION_FROZEN', `Version ${ver} of ${paperId} is READY/frozen and cannot be modified (${norm})`);
+  }
+
+  /** Create a new Paper Studio workspace with initial top-level docs and v1 scaffold. */
+  async function createPaper({
+    paperId = null,
+    title = 'Untitled Mathematical Paper',
+    sources,
+    brief = '',
+    narrative = '',
+    outline = '',
+    notation = '',
+    styleGuide = DEFAULT_STYLE_GUIDE,
+    referenceLedger = null,
+    creator = null,
+    autoDraft = true,
+  } = {}) {
+    const normalizedSources = normalizeSources(sources);
+    const pid = paperId ? validatePaperId(paperId) : generatePaperId(title);
+    check(!(await exists(paperRel(pid, 'paper.json'))), 'PAPER_ALREADY_EXISTS', `Paper ${pid} already exists`);
+
+    const now = Date.now();
+    await ctxStore.mkdir(paperRel(pid));
+    await ctxStore.mkdir(paperRel(pid, 'versions'));
+
+    const meta = {
+      schemaVersion: 1,
+      paperId: pid,
+      title: typeof title === 'string' && title.trim() ? title.trim().slice(0, 256) : 'Untitled Mathematical Paper',
+      sources: normalizedSources,
+      currentVersion: null,
+      latestVersion: 'v1',
+      versions: ['v1'],
+      autoDraft: Boolean(autoDraft),
+      archived: false,
+      creator: creator ? structuredClone(creator) : null,
+      editorSession: null,
+      createdAt: now,
+      updatedAt: now,
+    };
+
+    const briefText = (typeof brief === 'string' && brief.trim())
+      ? `${brief.trim()}\n`
+      : `# Paper Brief\n\n- **Title**: ${meta.title}\n- **Authors**: [Author Name(s) / Affiliation(s)]\n- **Target Venue**: arXiv (amsart)\n- **Sources**: ${normalizedSources.map(s => `${s.label} (\`${s.projectId}\`)`).join(', ')}\n`;
+
+    const ledgerObj = isPlainObject(referenceLedger)
+      ? referenceLedger
+      : { schemaVersion: 1, updatedAt: now, entries: [] };
+
+    await ctxStore.write(paperRel(pid, 'paper.json'), `${JSON.stringify(meta, null, 2)}\n`, true);
+    await ctxStore.write(paperRel(pid, 'BRIEF.md'), briefText, true);
+    await ctxStore.write(paperRel(pid, 'NARRATIVE.md'), `${(narrative || '# Research Narrative\n').trimEnd()}\n`, true);
+    await ctxStore.write(paperRel(pid, 'OUTLINE.md'), `${(outline || '# Paper Outline\n\n_Pending Editor planning._\n').trimEnd()}\n`, true);
+    await ctxStore.write(paperRel(pid, 'NOTATION.md'), `${(notation || '# Global Notation & Macros\n').trimEnd()}\n`, true);
+    await ctxStore.write(paperRel(pid, 'STYLE_GUIDE.md'), `${styleGuide.trimEnd()}\n`, true);
+    await ctxStore.write(paperRel(pid, 'REFERENCE_LEDGER.json'), `${JSON.stringify(ledgerObj, null, 2)}\n`, true);
+
+    await createVersion(pid, { version: 'v1', pipeline: 'draft' });
+    return readPaperMeta(pid);
+  }
+
+  /** Create a version directory (v1 for draft, v2+ for polish, optionally cloning manuscript from baseVersion). */
+  async function createVersion(paperId, { version = null, pipeline = 'draft', baseVersion = null, polishPlan = null } = {}) {
+    const pid = validatePaperId(paperId);
+    const meta = await readPaperMeta(pid);
+    check(['draft', 'polish'].includes(pipeline), 'PAPER_INVALID_INPUT', 'pipeline must be draft or polish');
+
+    let ver = version;
+    if (!ver) {
+      const existingNums = (Array.isArray(meta.versions) ? meta.versions : [])
+        .map(v => { try { return parseVersionNumber(v); } catch { return 0; } });
+      const nextNum = Math.max(0, ...existingNums) + 1;
+      ver = `v${nextNum}`;
+    } else {
+      validateVersion(ver);
+    }
+
+    const verBase = `versions/${ver}`;
+    check(!(await exists(paperRel(pid, `${verBase}/status.json`))), 'PAPER_VERSION_EXISTS',
+      `Version ${ver} already exists for ${pid}`);
+
+    await ctxStore.mkdir(paperRel(pid, `${verBase}/manuscript/sections`));
+    await ctxStore.mkdir(paperRel(pid, `${verBase}/reviews`));
+    await ctxStore.mkdir(paperRel(pid, `${verBase}/builds/latest`));
+
+    if (baseVersion) {
+      const baseVer = validateVersion(baseVersion);
+      const baseFiles = await listFiles(pid, `versions/${baseVer}/manuscript`);
+      for (const file of baseFiles) {
+        const suffix = file.slice(`versions/${baseVer}/manuscript/`.length);
+        const content = await readFileRaw(pid, file);
+        await writeFileRaw(pid, `${verBase}/manuscript/${suffix}`, content);
+      }
+    } else {
+      await ctxStore.write(paperRel(pid, `${verBase}/manuscript/macros.tex`), DEFAULT_MACROS_TEX, true);
+      await ctxStore.write(paperRel(pid, `${verBase}/manuscript/refs.bib`), '% BibTeX entries maintained with REFERENCE_LEDGER.json\n', true);
+    }
+
+    if (polishPlan !== null) {
+      await ctxStore.write(paperRel(pid, `${verBase}/polish-plan.json`), `${JSON.stringify(polishPlan, null, 2)}\n`, true);
+    }
+
+    const now = Date.now();
+    const digest = await computeManuscriptDigest(pid, ver);
+    const status = {
+      schemaVersion: 1,
+      paperId: pid,
+      version: ver,
+      pipeline,
+      baseVersion: baseVersion || null,
+      status: 'IN_PROGRESS',
+      frozen: false,
+      manuscriptDigest: digest.digest,
+      createdAt: now,
+      updatedAt: now,
+      promotedAt: null,
+      waivedIssues: [],
+      blockers: [],
+      warnings: [],
+    };
+    await ctxStore.write(paperRel(pid, `${verBase}/status.json`), `${JSON.stringify(status, null, 2)}\n`, true);
+
+    const versions = Array.isArray(meta.versions) ? [...meta.versions] : [];
+    if (!versions.includes(ver)) versions.push(ver);
+    versions.sort((a, b) => parseVersionNumber(a) - parseVersionNumber(b));
+    await writePaperMeta(pid, { ...meta, latestVersion: versions[versions.length - 1], versions });
+    return status;
+  }
+
+  /** Update a non-frozen version's status.json. */
+  async function updateVersionStatus(paperId, version, patch = {}) {
+    const pid = validatePaperId(paperId);
+    const ver = validateVersion(version);
+    const current = await readVersionStatus(pid, ver);
+    check(!current.frozen && current.status !== 'READY', 'PAPER_VERSION_FROZEN',
+      `Version ${ver} is frozen and cannot be mutated`);
+    const next = {
+      ...current,
+      ...patch,
+      paperId: pid,
+      version: ver,
+      updatedAt: Date.now(),
+    };
+    await ctxStore.write(paperRel(pid, `versions/${ver}/status.json`), `${JSON.stringify(next, null, 2)}\n`, true);
+    return next;
+  }
+
+  /** Promote a version to READY, freeze it immutably, and monotonically advance currentVersion. */
+  async function promoteVersion(paperId, version, { manuscriptDigest = null, warnings = [], waivedIssues = [] } = {}) {
+    const pid = validatePaperId(paperId);
+    const ver = validateVersion(version);
+    const meta = await readPaperMeta(pid);
+    const status = await readVersionStatus(pid, ver);
+
+    if (meta.currentVersion) {
+      const curNum = parseVersionNumber(meta.currentVersion);
+      const nextNum = parseVersionNumber(ver);
+      check(nextNum >= curNum, 'PAPER_VERSION_REGRESSION',
+        `Cannot regress currentVersion from ${meta.currentVersion} to ${ver}`);
+    }
+
+    const digestInfo = await computeManuscriptDigest(pid, ver);
+    const finalDigest = manuscriptDigest || digestInfo.digest;
+    check(finalDigest === digestInfo.digest, 'PAPER_DIGEST_MISMATCH',
+      'Manuscript changed since verification; re-check before promoting to READY');
+
+    const now = Date.now();
+    const promotedStatus = {
+      ...status,
+      status: 'READY',
+      frozen: true,
+      manuscriptDigest: finalDigest,
+      blockers: [],
+      warnings: Array.isArray(warnings) ? [...warnings] : [],
+      waivedIssues: Array.isArray(waivedIssues) ? [...waivedIssues] : (status.waivedIssues || []),
+      promotedAt: now,
+      updatedAt: now,
+    };
+    await ctxStore.write(paperRel(pid, `versions/${ver}/status.json`), `${JSON.stringify(promotedStatus, null, 2)}\n`, true);
+    await writePaperMeta(pid, { ...meta, currentVersion: ver });
+    return promotedStatus;
+  }
+
+  /** Mark a version as DRAFT with explicit blockers without touching currentVersion. */
+  async function markVersionDraft(paperId, version, { blockers = [], warnings = [], manuscriptDigest = null } = {}) {
+    const pid = validatePaperId(paperId);
+    const ver = validateVersion(version);
+    const status = await readVersionStatus(pid, ver);
+    check(!status.frozen && status.status !== 'READY', 'PAPER_VERSION_FROZEN',
+      `Version ${ver} is already READY and frozen`);
+    const digestInfo = await computeManuscriptDigest(pid, ver);
+    return updateVersionStatus(pid, ver, {
+      status: 'DRAFT',
+      frozen: false,
+      manuscriptDigest: manuscriptDigest || digestInfo.digest,
+      blockers: Array.isArray(blockers) ? [...blockers] : [],
+      warnings: Array.isArray(warnings) ? [...warnings] : [],
+    });
+  }
+
+  async function readFileRaw(paperId, relPath) {
+    const pid = validatePaperId(paperId);
+    const norm = normalizeRelativePaperPath(relPath);
+    return ctxStore.read(paperRel(pid, norm));
+  }
+
+  async function readText(paperId, relPath) {
+    const buf = await readFileRaw(paperId, relPath);
+    return buf.toString('utf8');
+  }
+
+  async function readJson(paperId, relPath) {
+    const pid = validatePaperId(paperId);
+    const norm = normalizeRelativePaperPath(relPath);
+    return ctxStore.readJson(paperRel(pid, norm));
+  }
+
+  async function writeFileRaw(paperId, relPath, content, options = {}) {
+    const pid = validatePaperId(paperId);
+    const norm = await assertWritablePath(pid, relPath, options);
+    const buf = Buffer.isBuffer(content) ? content : Buffer.from(String(content), 'utf8');
+    check(buf.length <= MAX_FILE_BYTES, 'PAPER_FILE_TOO_LARGE', `File exceeds ${MAX_FILE_BYTES} bytes`);
+    const dir = path.posix.dirname(norm);
+    if (dir && dir !== '.') {
+      await ctxStore.mkdir(paperRel(pid, dir));
+    }
+    await ctxStore.write(paperRel(pid, norm), buf, true);
+    return { path: norm, bytes: buf.length, sha256: createHash('sha256').update(buf).digest('hex') };
+  }
+
+  async function writeText(paperId, relPath, text, options = {}) {
+    check(typeof text === 'string' && !text.includes('\0'), 'PAPER_INVALID_INPUT', 'text must be a valid UTF-8 string without NUL');
+    return writeFileRaw(paperId, relPath, Buffer.from(text, 'utf8'), options);
+  }
+
+  async function writeJson(paperId, relPath, value, options = {}) {
+    return writeText(paperId, relPath, `${JSON.stringify(value, null, 2)}\n`, options);
+  }
+
+  /** Apply an exact unique substring replacement to a UTF-8 file inside the paper workspace. */
+  async function patchText(paperId, relPath, oldText, newText, options = {}) {
+    check(typeof oldText === 'string' && oldText.length > 0, 'PAPER_INVALID_INPUT', 'oldText must be non-empty');
+    check(typeof newText === 'string' && !newText.includes('\0'), 'PAPER_INVALID_INPUT', 'newText must be a valid string');
+    const norm = await assertWritablePath(paperId, relPath, options);
+    const current = await readText(paperId, norm);
+    const firstIdx = current.indexOf(oldText);
+    check(firstIdx !== -1, 'PAPER_PATCH_NOT_FOUND', `oldText not found in ${norm}`);
+    const secondIdx = current.indexOf(oldText, firstIdx + oldText.length);
+    check(secondIdx === -1, 'PAPER_PATCH_AMBIGUOUS', `oldText appears multiple times in ${norm}; provide more surrounding context`);
+    const next = `${current.slice(0, firstIdx)}${newText}${current.slice(firstIdx + oldText.length)}`;
+    return writeText(paperId, norm, next, options);
+  }
+
+  /** Recursively list all regular files under a paper workspace (or a subdirectory of it), sorted lexicographically. */
+  async function listFiles(paperId, subDir = '') {
+    const pid = validatePaperId(paperId);
+    const baseRel = subDir ? paperRel(pid, subDir) : paperRel(pid);
+    const baseAbs = ctxStore.absolute(baseRel);
+    const prefix = subDir ? `${normalizeRelativePaperPath(subDir)}/` : '';
+    const out = [];
+
+    async function walk(absDir, relPrefix) {
+      let entries;
+      try {
+        entries = await fs.readdir(absDir, { withFileTypes: true });
+      } catch (error) {
+        if (error?.code === 'ENOENT') return;
+        throw error;
+      }
+      entries.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
+      for (const entry of entries) {
+        const full = path.join(absDir, entry.name);
+        const stat = await fs.lstat(full);
+        if (stat.isSymbolicLink()) throw fail('PAPER_SYMLINK_REFUSED', `Symlink refused at ${relPrefix}${entry.name}`);
+        if (stat.isDirectory()) {
+          await walk(full, `${relPrefix}${entry.name}/`);
+        } else if (stat.isFile()) {
+          out.push(`${relPrefix}${entry.name}`);
+        }
+      }
+    }
+
+    await walk(baseAbs, prefix);
+    return out;
+  }
+
+  /** Compute deterministic SHA-256 digest over all files in versions/<version>/manuscript/. */
+  async function computeManuscriptDigest(paperId, version) {
+    const pid = validatePaperId(paperId);
+    const ver = validateVersion(version);
+    const dirRel = `versions/${ver}/manuscript`;
+    const files = await listFiles(pid, dirRel);
+    const hasher = createHash('sha256');
+    const manifest = [];
+    for (const file of files) {
+      const buf = await readFileRaw(pid, file);
+      const localPath = file.slice(`${dirRel}/`.length);
+      hasher.update(localPath);
+      hasher.update('\0');
+      hasher.update(String(buf.length));
+      hasher.update('\0');
+      hasher.update(buf);
+      hasher.update('\0');
+      manifest.push({
+        path: localPath,
+        bytes: buf.length,
+        sha256: createHash('sha256').update(buf).digest('hex'),
+      });
+    }
+    return {
+      version: ver,
+      digest: hasher.digest('hex'),
+      fileCount: manifest.length,
+      files: manifest,
+    };
+  }
+
+  /** List all papers under <dataDir>/papers/. */
+  async function listPapers({ includeArchived = false } = {}) {
+    let entries;
+    try {
+      entries = await fs.readdir(ctxStore.absolute(PAPER_ROOT), { withFileTypes: true });
+    } catch (error) {
+      if (error?.code === 'ENOENT') return [];
+      throw error;
+    }
+    const papers = [];
+    for (const entry of entries) {
+      if (!entry.isDirectory() || !PAPER_ID_RE.test(entry.name)) continue;
+      try {
+        const meta = await readPaperMeta(entry.name);
+        if (!includeArchived && meta.archived) continue;
+        papers.push(meta);
+      } catch {
+        // Skip damaged or incomplete directories without crashing listing
+      }
+    }
+    papers.sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
+    return papers;
+  }
+
+  async function archivePaper(paperId, archived = true) {
+    const meta = await readPaperMeta(paperId);
+    return writePaperMeta(paperId, { ...meta, archived: Boolean(archived) });
+  }
+
+  /** Safe realpath check ensuring a resolved path stays inside paperId directory. */
+  async function resolveSafeAbsolute(paperId, relPath) {
+    const abs = absolutePath(paperId, relPath);
+    const paperRoot = absolutePath(paperId);
+    check(abs === paperRoot || abs.startsWith(`${paperRoot}${path.sep}`), 'PAPER_UNSAFE_PATH', 'path outside paper root');
+    try {
+      const fd = await fs.open(abs, constants.O_RDONLY | constants.O_NOFOLLOW);
+      await fd.close();
+    } catch (error) {
+      if (error?.code === 'ELOOP') throw fail('PAPER_SYMLINK_REFUSED', 'symlink refused');
+      if (error?.code !== 'ENOENT' && error?.code !== 'EISDIR') throw error;
+    }
+    return abs;
+  }
+
+  return Object.freeze({
+    rootDir,
+    absolutePath,
+    resolveSafeAbsolute,
+    createPaper,
+    readPaperMeta,
+    writePaperMeta,
+    listPapers,
+    archivePaper,
+    createVersion,
+    readVersionStatus,
+    updateVersionStatus,
+    promoteVersion,
+    markVersionDraft,
+    isVersionFrozen,
+    readFileRaw,
+    readText,
+    readJson,
+    writeFileRaw,
+    writeText,
+    writeJson,
+    patchText,
+    listFiles,
+    computeManuscriptDigest,
+  });
+}

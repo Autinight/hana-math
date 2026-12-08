@@ -2,6 +2,7 @@
 // No attachment, runtime, resource authorization or App entrypoint is wired here.
 import path from 'node:path';
 import { createHash } from 'node:crypto';
+import { deflateRawSync } from 'node:zlib';
 
 const TEXT_MAX = 2 * 1024 * 1024, PDF_MAX = 64 * 1024 * 1024;
 const sha = bytes => createHash('sha256').update(bytes).digest('hex');
@@ -98,4 +99,181 @@ export function checkPaperCompileOutput({ logBytes, flsBytes, pdfBytes, cwd, rea
   }
   requireCheck(pwd && output && inputs.has(path.join(cwd, 'main.tex')), 'RECORDER_INVALID');
   return { inputs: [...inputs], pdfSha256: sha(pdfBytes), pdfBytes: pdfBytes.length, logSha256: sha(logBytes), flsSha256: sha(flsBytes) };
+}
+
+const ALLOWED_BIBTEX = new Set(['bibtex', 'bibtex.exe']);
+export function buildBibtexCompilePlan({ cwd, command, readRoots, taskId }) {
+  const base = typeof command === 'string' ? path.basename(command).toLowerCase() : '';
+  requireCheck(canonical(cwd) && cwd !== path.parse(cwd).root && canonical(command)
+    && ALLOWED_BIBTEX.has(base) && rootsValid(readRoots)
+    && readRoots.some(root => contains(root, command)), 'PATH_INVALID');
+  requireCheck(typeof taskId === 'string' && /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,255}$/.test(taskId), 'TASK_INVALID');
+  return { runtime: 'command', profile: 'scoped', network: 'none', taskId, command, cwd, readRoots: [...readRoots], args: ['main'] };
+}
+
+/** Parse structured errors, warnings, and PDF page count from LaTeX + optional BibTeX logs. */
+export function parseCompileDiagnostics(logText, bibtexLog = '') {
+  const log = typeof logText === 'string' ? logText : '';
+  const bib = typeof bibtexLog === 'string' ? bibtexLog : '';
+
+  const pageMatch = /Output written on main\.pdf\s*\((\d+)\s+page/i.exec(log);
+  const pdfPages = pageMatch ? Number(pageMatch[1]) : 0;
+
+  const errors = [];
+  const seenErrors = new Set();
+  const pushError = (file, line, message) => {
+    const cleanMsg = String(message || '').trim().slice(0, 400);
+    if (!cleanMsg) return;
+    const normFile = file ? String(file).replace(/^\.\//, '') : 'main.tex';
+    const normLine = Number.isInteger(line) && line > 0 ? line : null;
+    const key = `${normFile}:${normLine ?? ''}:${cleanMsg}`;
+    if (seenErrors.has(key)) return;
+    seenErrors.add(key);
+    errors.push({ file: normFile, line: normLine, message: cleanMsg });
+  };
+
+  const lines = log.split(/\r?\n/);
+  for (let i = 0; i < lines.length; i += 1) {
+    const line = lines[i];
+    // -file-line-error format: ./sections/03-main.tex:42: Undefined control sequence.
+    const fle = /^(\.?\/?[^\s:]+\.(?:tex|sty|cls|bib|bbl)):(\d+):\s*(.+)$/.exec(line);
+    if (fle) {
+      pushError(fle[1], Number(fle[2]), fle[3]);
+      continue;
+    }
+    // Classic TeX error: ! Undefined control sequence. followed soon by l.42 ...
+    const bang = /^!\s*(.+)$/.exec(line);
+    if (bang) {
+      let lineNo = null;
+      for (let j = i + 1; j < Math.min(lines.length, i + 6); j += 1) {
+        const lm = /^l\.(\d+)\b/.exec(lines[j]);
+        if (lm) { lineNo = Number(lm[1]); break; }
+      }
+      pushError('main.tex', lineNo, bang[1]);
+      continue;
+    }
+    const pkgErr = /^((?:LaTeX|Package\s+[^\s]+)\s+Error:\s*.+)$/.exec(line);
+    if (pkgErr) {
+      pushError('main.tex', null, pkgErr[1]);
+    }
+  }
+
+  if (bib) {
+    for (const line of bib.split(/\r?\n/)) {
+      if (/^(?:I couldn't|Illegal,|Database file|Repeated entry|You're missing|Too many commas|Warning--I didn't find a database entry)/i.test(line.trim())
+        || /---line (\d+) of file ([^\s]+)/i.test(line)) {
+        const bm = /---line (\d+) of file ([^\s]+)/i.exec(line);
+        if (bm) pushError(bm[2], Number(bm[1]), line.trim());
+        else if (!/^Warning--/i.test(line.trim())) pushError('refs.bib', null, line.trim());
+      }
+    }
+  }
+
+  const undefinedRefMatches = [...log.matchAll(/(?:LaTeX|Package\s+[^\s:]+)\s+Warning:\s*Reference\s+[`']([^'`]+)['`].*undefined/gi)];
+  const undefinedCiteMatches = [...log.matchAll(/(?:LaTeX|Package\s+[^\s:]+)\s+Warning:\s*Citation\s+[`']([^'`]+)['`].*undefined/gi)];
+  const bibMissingCites = bib ? [...bib.matchAll(/Warning--I didn't find a database entry for "([^"]+)"/gi)] : [];
+  const overfullMatches = [...log.matchAll(/Overfull \\hbox/g)];
+
+  const undefinedRefKeys = [...new Set(undefinedRefMatches.map(m => m[1]))];
+  const undefinedCiteKeys = [...new Set([...undefinedCiteMatches.map(m => m[1]), ...bibMissingCites.map(m => m[1])])];
+  let undefinedRefs = undefinedRefKeys.length;
+  let undefinedCites = undefinedCiteKeys.length;
+  if (undefinedRefs === 0 && /There were undefined references/i.test(log)) undefinedRefs = 1;
+  if (undefinedCites === 0 && /There were undefined citations/i.test(log)) undefinedCites = 1;
+
+  return {
+    pdfPages,
+    errors: errors.slice(0, 64),
+    warnings: {
+      undefinedRefs,
+      undefinedCites,
+      overfullBoxes: overfullMatches.length,
+      ...(undefinedRefKeys.length ? { undefinedRefKeys } : {}),
+      ...(undefinedCiteKeys.length ? { undefinedCiteKeys } : {}),
+    },
+  };
+}
+
+// Standard IEEE 802.3 CRC-32 table for pure-JS ZIP packaging (no external zip binary needed).
+const CRC32_TABLE = (() => {
+  const table = new Uint32Array(256);
+  for (let i = 0; i < 256; i += 1) {
+    let c = i;
+    for (let k = 0; k < 8; k += 1) c = (c & 1) ? (0xedb88320 ^ (c >>> 1)) : (c >>> 1);
+    table[i] = c >>> 0;
+  }
+  return table;
+})();
+
+function crc32(buf) {
+  let c = 0xffffffff;
+  for (let i = 0; i < buf.length; i += 1) c = CRC32_TABLE[(c ^ buf[i]) & 0xff] ^ (c >>> 8);
+  return (c ^ 0xffffffff) >>> 0;
+}
+
+/** Build a valid standard ZIP archive buffer from [{ name, data: Buffer | Uint8Array }]. */
+export function createZipArchive(entries) {
+  const localParts = [];
+  const centralParts = [];
+  let offset = 0;
+
+  for (const entry of entries) {
+    const name = String(entry.name || '').replace(/\\/g, '/').replace(/^\/+/, '');
+    requireCheck(name.length > 0 && !name.split('/').some(p => p === '..' || p === ''), 'ZIP_PATH_INVALID');
+    const nameBuf = Buffer.from(name, 'utf8');
+    const raw = Buffer.isBuffer(entry.data) ? entry.data : Buffer.from(entry.data);
+    const compressed = deflateRawSync(raw);
+    const method = compressed.length < raw.length ? 8 : 0;
+    const payload = method === 8 ? compressed : raw;
+    const crc = crc32(raw);
+
+    const localHeader = Buffer.alloc(30);
+    localHeader.writeUInt32LE(0x04034b50, 0);
+    localHeader.writeUInt16LE(20, 4); // version needed
+    localHeader.writeUInt16LE(0x0800, 6); // UTF-8 filename flag
+    localHeader.writeUInt16LE(method, 8);
+    localHeader.writeUInt16LE(0, 10); // mod time
+    localHeader.writeUInt16LE(0x21, 12); // mod date (1980-01-01)
+    localHeader.writeUInt32LE(crc, 14);
+    localHeader.writeUInt32LE(payload.length, 18);
+    localHeader.writeUInt32LE(raw.length, 22);
+    localHeader.writeUInt16LE(nameBuf.length, 26);
+    localHeader.writeUInt16LE(0, 28);
+    localParts.push(localHeader, nameBuf, payload);
+
+    const centralHeader = Buffer.alloc(46);
+    centralHeader.writeUInt32LE(0x02014b50, 0);
+    centralHeader.writeUInt16LE(20, 4); // version made by
+    centralHeader.writeUInt16LE(20, 6); // version needed
+    centralHeader.writeUInt16LE(0x0800, 8); // UTF-8
+    centralHeader.writeUInt16LE(method, 10);
+    centralHeader.writeUInt16LE(0, 12);
+    centralHeader.writeUInt16LE(0x21, 14);
+    centralHeader.writeUInt32LE(crc, 16);
+    centralHeader.writeUInt32LE(payload.length, 20);
+    centralHeader.writeUInt32LE(raw.length, 24);
+    centralHeader.writeUInt16LE(nameBuf.length, 28);
+    centralHeader.writeUInt16LE(0, 30);
+    centralHeader.writeUInt16LE(0, 32);
+    centralHeader.writeUInt16LE(0, 34);
+    centralHeader.writeUInt16LE(0, 36);
+    centralHeader.writeUInt32LE(0, 38);
+    centralHeader.writeUInt32LE(offset, 42);
+    centralParts.push(centralHeader, nameBuf);
+
+    offset += localHeader.length + nameBuf.length + payload.length;
+  }
+
+  const centralDir = Buffer.concat(centralParts);
+  const endRecord = Buffer.alloc(22);
+  endRecord.writeUInt32LE(0x06054b50, 0);
+  endRecord.writeUInt16LE(0, 4);
+  endRecord.writeUInt16LE(0, 6);
+  endRecord.writeUInt16LE(entries.length, 8);
+  endRecord.writeUInt16LE(entries.length, 10);
+  endRecord.writeUInt32LE(centralDir.length, 12);
+  endRecord.writeUInt32LE(offset, 16);
+  endRecord.writeUInt16LE(0, 20);
+
+  return Buffer.concat([...localParts, centralDir, endRecord]);
 }

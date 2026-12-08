@@ -1,0 +1,511 @@
+// Managed Paper Studio subagent dispatcher built on research-sessions.mjs.
+// Enforces locked per-role tool sets, pivot factIds guard (closure >= 10),
+// multi-section parallel dispatch, cold-start review contracts with Round 2+
+// open issues + Author Response + unified diff, and round budget limits.
+import { randomUUID } from 'node:crypto';
+import {
+  PAPER_DISPATCH_ROLE_MAP,
+  paperRoleToolNames,
+} from './paper-roles.mjs';
+import {
+  computeOpenMustFixIssues,
+} from './paper-review-schema.mjs';
+import {
+  loadVersionReviews,
+  readManuscriptTexFiles,
+} from './paper-tools.mjs';
+
+export const DRAFT_REVIEW_ROUND_LIMITS = Object.freeze({
+  auditor: 2,
+  citation: 2,
+  referee: 2,
+});
+
+export const POLISH_REVIEW_ROUND_LIMITS = Object.freeze({
+  auditor: 2,
+  citation: 2,
+  referee: 2,
+});
+
+const DEFAULT_SUBAGENT_TIMEOUT_MS = 10 * 60 * 1000;
+const MAX_PARALLEL_ITEMS = 8;
+
+const isPlainObject = value => value !== null && typeof value === 'object' && !Array.isArray(value);
+
+function fail(code, message, extra = {}) {
+  const err = new Error(message || code);
+  err.code = code;
+  Object.assign(err, extra);
+  return err;
+}
+
+function check(ok, code, message, extra) {
+  if (!ok) throw fail(code, message, extra);
+}
+
+/**
+ * Compute a compact, deterministic line-level unified diff between two { [relPath]: text } maps.
+ * Uses Myers-free LCS/context hunking bounded cleanly for prompt injection.
+ */
+export function computeUnifiedDiff(beforeFiles = {}, afterFiles = {}, { maxChars = 48 * 1024 } = {}) {
+  const allPaths = [...new Set([...Object.keys(beforeFiles), ...Object.keys(afterFiles)])].sort();
+  const hunks = [];
+
+  for (const filePath of allPaths) {
+    const oldText = beforeFiles[filePath] ?? '';
+    const newText = afterFiles[filePath] ?? '';
+    if (oldText === newText) continue;
+
+    const a = oldText ? oldText.split(/\r?\n/) : [];
+    const b = newText ? newText.split(/\r?\n/) : [];
+
+    // Find common prefix and suffix to keep diff tight and deterministic
+    let prefix = 0;
+    while (prefix < a.length && prefix < b.length && a[prefix] === b[prefix]) prefix += 1;
+    let suffix = 0;
+    while (suffix < (a.length - prefix) && suffix < (b.length - prefix)
+      && a[a.length - 1 - suffix] === b[b.length - 1 - suffix]) {
+      suffix += 1;
+    }
+
+    const aChanged = a.slice(prefix, a.length - suffix);
+    const bChanged = b.slice(prefix, b.length - suffix);
+    const ctxStart = Math.max(0, prefix - 2);
+    const ctxPre = a.slice(ctxStart, prefix);
+    const ctxPost = a.slice(a.length - suffix, Math.min(a.length, a.length - suffix + 2));
+
+    const lines = [
+      `--- a/${filePath}`,
+      `+++ b/${filePath}`,
+      `@@ -${ctxStart + 1},${ctxPre.length + aChanged.length + ctxPost.length} +${ctxStart + 1},${ctxPre.length + bChanged.length + ctxPost.length} @@`,
+      ...ctxPre.map(l => ` ${l}`),
+      ...aChanged.map(l => `-${l}`),
+      ...bChanged.map(l => `+${l}`),
+      ...ctxPost.map(l => ` ${l}`),
+    ];
+    hunks.push(lines.join('\n'));
+  }
+
+  const joined = hunks.join('\n\n');
+  if (!joined) return '(no textual diff in manuscript/)';
+  if (joined.length <= maxChars) return joined;
+  return `${joined.slice(0, maxChars)}\n... [diff truncated at ${maxChars} chars]`;
+}
+
+/** Snapshot all manuscript text files into a plain { [relPath]: text } object. */
+async function snapshotManuscriptMap(paperStore, paperId, version) {
+  const dir = `versions/${version}/manuscript`;
+  const files = await paperStore.listFiles(paperId, dir);
+  const map = {};
+  for (const file of files) {
+    try {
+      map[file.slice(`${dir}/`.length)] = await paperStore.readText(paperId, file);
+    } catch {
+      // Skip binary files if any
+    }
+  }
+  return map;
+}
+
+/**
+ * Create the managed Paper Studio subagent dispatcher.
+ *
+ * Options:
+ * - sessions: createResearchSessions(sdk) instance (or test double with start(input) -> { done, stop, snapshot })
+ * - profiles: profileService(sdk) instance (resolves saved role model & thinkingLevel)
+ * - paperStore: createPaperStore instance
+ * - bindings: createPaperBindings instance
+ * - resolveRoleSelection: optional async (roleId) => { agentId, model, thinkingLevel? } override
+ * - getClosureSize: optional async (paperId) => number override (defaults to reading paper meta / skeleton)
+ * - timeoutMs: per-subagent timeout (default 10m)
+ */
+export function createPaperDispatch({
+  sessions,
+  profiles = null,
+  paperStore,
+  bindings,
+  resolveRoleSelection = null,
+  getClosureSize = null,
+  timeoutMs = DEFAULT_SUBAGENT_TIMEOUT_MS,
+} = {}) {
+  check(sessions && typeof sessions.start === 'function', 'PAPER_DISPATCH_INVALID_CONFIG', 'sessions service required');
+  check(paperStore && bindings, 'PAPER_DISPATCH_INVALID_CONFIG', 'paperStore and bindings required');
+
+  const activeRuns = new Map();
+
+  async function resolveSelection(roleId) {
+    if (typeof resolveRoleSelection === 'function') {
+      return resolveRoleSelection(roleId);
+    }
+    check(profiles && typeof profiles.getRoleModel === 'function', 'PAPER_ROLE_NOT_CONFIGURED',
+      `Role ${roleId} cannot be resolved without profile service`);
+    const info = await profiles.getRoleModel(roleId);
+    let thinkingLevel;
+    try {
+      if (typeof profiles.get === 'function') {
+        const snap = await profiles.get('role', roleId);
+        if (typeof snap?.thinkingLevel === 'string' && snap.thinkingLevel) thinkingLevel = snap.thinkingLevel;
+      }
+    } catch {
+      // Optional thinkingLevel read
+    }
+    return {
+      agentId: info.agentId,
+      model: info.model,
+      ...(thinkingLevel ? { thinkingLevel } : {}),
+    };
+  }
+
+  /** Build cold-start role prompt strictly enforcing blind isolation & Round 2+ diff contracts. */
+  async function buildSubagentPrompt({
+    paperId,
+    meta,
+    version,
+    versionStatus,
+    shortRole,
+    roleId,
+    task,
+    section,
+    factIds,
+    files,
+    round,
+    authorResponse,
+  }) {
+    const pipeline = versionStatus?.pipeline || 'draft';
+    const blocks = [
+      `# Paper Studio Assignment`,
+      `- Paper ID: ${paperId}`,
+      `- Title: ${meta.title}`,
+      `- Active Version: ${version} (pipeline: ${pipeline})`,
+      `- Role: ${roleId}`,
+      ...(section ? [`- Target Section: ${section}`] : []),
+      ...(round ? [`- Review Round: ${round}`] : []),
+      '',
+      '## Task Instructions',
+      task.trim(),
+    ];
+
+    if (shortRole === 'writer') {
+      if (Array.isArray(factIds) && factIds.length > 0) {
+        blocks.push('', '## Selected Pivot Fact IDs (Fetch via paper_source_graph)', factIds.map(id => `- ${id}`).join('\n'));
+      }
+      if (Array.isArray(files) && files.length > 0) {
+        blocks.push('', '## Focus Files', files.map(f => `- ${f}`).join('\n'));
+      }
+      blocks.push(
+        '',
+        '## Writer Protocol',
+        `- Write/patch ONLY inside \`versions/${version}/manuscript/\` or \`NOTATION.md\`.`,
+        '- Use `paper_source_graph` as canonical truth; never promote `paper_source_memory` (`non-canonical-memory`) findings as proved theorems.',
+        '- Never fabricate citations or proof bridges; mark genuine missing steps with `[GAP: ...]`.',
+        '- Run `paper_compile` after editing and fix compilation errors before finishing.',
+      );
+      return blocks.join('\n');
+    }
+
+    if (shortRole === 'citation') {
+      blocks.push(
+        '',
+        '## Citation Verification Protocol',
+        `- Inspect \`REFERENCE_LEDGER.json\`, \`versions/${version}/manuscript/refs.bib\`, and all \`\\cite{...}\` in \`versions/${version}/manuscript/\`.`,
+        '- Independently verify each reference online using `search_arxiv_theorems`, `web_search`, or `web_fetch`.',
+        `- Record verdicts (\`verified\` / \`mismatch\` / \`unverified\` / \`hallucinated\`) via \`paper_ledger_update\`${round ? ` with round=${round}` : ''}.`,
+      );
+      return blocks.join('\n');
+    }
+
+    if (shortRole === 'reader') {
+      const brief = await paperStore.readText(paperId, 'BRIEF.md').catch(() => '');
+      blocks.push(
+        '',
+        '## Cold Reader Protocol',
+        '- You have ZERO source project access and NO hard-rejection power.',
+        `- Read \`BRIEF.md\`, \`STYLE_GUIDE.md\`, and \`versions/${version}/manuscript/\` using \`paper_file\`.`,
+        `- Write your structured readability diagnosis JSON to \`versions/${version}/reviews/diagnosis-${version}.json\` (or post-polish comparison JSON as instructed).`,
+      );
+      if (brief) blocks.push('', '## BRIEF.md', brief.trim());
+      return blocks.join('\n');
+    }
+
+    // Auditor & Referee: strictly cold-start review contract (§5.4)
+    const prefix = shortRole === 'auditor' ? 'audit' : 'referee';
+    const effectiveRound = round || 1;
+    const brief = await paperStore.readText(paperId, 'BRIEF.md').catch(() => '');
+    const compileSummary = await paperStore.readJson(paperId, `versions/${version}/builds/latest/summary.json`).catch(() => null);
+
+    if (brief) blocks.push('', '## BRIEF.md (External Positioning Only)', brief.trim());
+    if (compileSummary) {
+      blocks.push('', '## Latest Compilation Summary', '```json', JSON.stringify({
+        ok: compileSummary.ok,
+        pdfPages: compileSummary.pdfPages,
+        warnings: compileSummary.warnings,
+        errors: compileSummary.errors,
+        manuscriptDigest: compileSummary.manuscriptDigest,
+      }, null, 2), '```');
+    }
+
+    if (shortRole === 'auditor') {
+      if (pipeline === 'polish') {
+        blocks.push(
+          '',
+          '## Polish Pipeline Lightweight Fidelity Scope',
+          `- Mounted headlineFactIds to verify against drift: ${JSON.stringify(meta.sources.map(s => ({ projectId: s.projectId, headlineFactIds: s.headlineFactIds })))}`,
+          '- Check ONLY that headline main theorems retain faithful hypotheses and conclusions. Do NOT object to reorganized proofs or merged micro-lemmas.',
+        );
+      } else {
+        blocks.push(
+          '',
+          '## Drafting Pipeline Full Source Audit Scope',
+          `- Mounted sources: ${JSON.stringify(meta.sources)}`,
+          '- Verify every theorem/lemma/proposition statement and dependency against `paper_source_graph`. Flag any unverified Global Memory promoted as proved theorem or any confirmed source-graph `[GAP]` (`isSourceGraphGap: true`).',
+        );
+      }
+    } else {
+      // Blind Referee: NEVER inject NARRATIVE.md, OUTLINE.md, source facts, or auditor reports!
+      blocks.push(
+        '',
+        '## Blind Referee Isolation Notice',
+        '- Read ONLY `versions/' + version + '/manuscript/` via `paper_file(read, lineNumbers:true)`.',
+        '- Evaluate the manuscript strictly as a standalone top-journal submission.',
+        pipeline === 'draft'
+          ? '- In V1 drafting, reserve `must-fix` for genuine mathematical gaps, hypothesis mismatches, self-containment gaps, or broken notation. Record prose/readability suggestions as `should-fix` or `minor`.'
+          : '- In polishing, verify the refactored manuscript independently for full standalone mathematical rigor (`must-fix = 0` is the core release gate).',
+      );
+    }
+
+    if (effectiveRound >= 2) {
+      const priorReviews = (await loadVersionReviews(paperStore, paperId, version, prefix))
+        .filter(r => r.round < effectiveRound);
+      const openIssues = computeOpenMustFixIssues(priorReviews);
+      const prevSnap = await paperStore.readJson(
+        paperId,
+        `versions/${version}/reviews/snapshot-${prefix}-round-${effectiveRound - 1}.json`,
+      ).catch(() => null);
+      const currentMap = await snapshotManuscriptMap(paperStore, paperId, version);
+      const diffText = prevSnap ? computeUnifiedDiff(prevSnap, currentMap) : '(previous round snapshot unavailable)';
+
+      blocks.push(
+        '',
+        `## Round ${effectiveRound} Revision Context (Cold-Start Contract)`,
+        '### Open Issues From Previous Round (Must Resolve Every ID in `resolutions`)',
+        '```json',
+        JSON.stringify(openIssues, null, 2),
+        '```',
+        '### Editor Author Response',
+        (typeof authorResponse === 'string' && authorResponse.trim()) ? authorResponse.trim() : '(No explicit Author Response supplied.)',
+        `### Exact Unified Diff Since Round ${effectiveRound - 1}`,
+        '```diff',
+        diffText,
+        '```',
+        '### Round 2+ Etiquette',
+        '- Account for EVERY open issue ID above in `resolutions` (`resolved` or `still-open`).',
+        '- Focus on whether the diff resolves prior issues without introducing new errors; do not reopen unrelated style changes in untouched regions unless a genuine `math-gap` was previously missed.',
+      );
+    }
+
+    blocks.push(
+      '',
+      `Submit your structured report via \`paper_review_submit\` with \`round: ${effectiveRound}\` and \`${shortRole === 'auditor' ? 'AUD-*' : 'REF-*'}\` issue IDs.`,
+    );
+    return blocks.join('\n');
+  }
+
+  /** Dispatch one subagent with full guardrails and lifecycle cleanup. */
+  async function dispatchOne(editorBinding, spec) {
+    check(isPlainObject(spec) && typeof spec.role === 'string' && Object.hasOwn(PAPER_DISPATCH_ROLE_MAP, spec.role),
+      'PAPER_DISPATCH_INVALID_ROLE', `Unknown dispatch role: ${spec?.role}`);
+    check(typeof spec.task === 'string' && spec.task.trim().length > 0,
+      'PAPER_DISPATCH_INVALID_INPUT', 'task must be a non-empty string');
+
+    const shortRole = spec.role;
+    const roleId = PAPER_DISPATCH_ROLE_MAP[shortRole];
+    const paperId = editorBinding.paperId;
+    const meta = await paperStore.readPaperMeta(paperId);
+    const version = spec.version || editorBinding.activeVersion || meta.latestVersion || 'v1';
+    const versionStatus = await paperStore.readVersionStatus(paperId, version);
+    const pipeline = versionStatus.pipeline || 'draft';
+
+    // Guard 1: Immutable READY version cannot receive writes
+    if (shortRole === 'writer' && (versionStatus.frozen || versionStatus.status === 'READY')) {
+      throw fail('PAPER_VERSION_FROZEN', `Cannot dispatch writer onto frozen READY version ${version}`);
+    }
+
+    // Guard 2: Pivot factIds guard when closure >= 10 on writer drafting
+    if (shortRole === 'writer' && pipeline === 'draft') {
+      const closureSize = typeof getClosureSize === 'function'
+        ? await getClosureSize(paperId)
+        : (Number.isSafeInteger(meta.closureSize) ? meta.closureSize : 0);
+      if (closureSize >= 10) {
+        const hasPivots = Array.isArray(spec.factIds) && spec.factIds.length > 0;
+        check(hasPivots, 'PAPER_DISPATCH_PIVOT_FACTS_REQUIRED',
+          `Source closure has ${closureSize} facts (>= 10); Editor must explicitly supply pivot factIds when dispatching paper-writer`);
+      }
+    }
+
+    // Guard 3: Review round budget cap (§6.1 & §6.2)
+    let effectiveRound = spec.round || null;
+    if (['auditor', 'referee', 'citation'].includes(shortRole)) {
+      const limits = pipeline === 'polish' ? POLISH_REVIEW_ROUND_LIMITS : DRAFT_REVIEW_ROUND_LIMITS;
+      const prefix = shortRole === 'auditor' ? 'audit' : shortRole === 'referee' ? 'referee' : 'citation';
+      const existing = await loadVersionReviews(paperStore, paperId, version, prefix);
+      const nextRound = effectiveRound || (existing.length + 1);
+      check(nextRound <= limits[shortRole], 'PAPER_REVIEW_BUDGET_EXHAUSTED',
+        `${roleId} round ${nextRound} exceeds ${pipeline} budget limit (${limits[shortRole]}). Deliver DRAFT-${version} with remaining blockers or seek user guidance.`,
+        { role: roleId, round: nextRound, limit: limits[shortRole], version });
+      effectiveRound = nextRound;
+    }
+
+    const selection = await resolveSelection(roleId);
+    const toolNames = paperRoleToolNames(roleId);
+    const prompt = await buildSubagentPrompt({
+      paperId,
+      meta,
+      version,
+      versionStatus,
+      shortRole,
+      roleId,
+      task: spec.task,
+      section: spec.section,
+      factIds: spec.factIds,
+      files: spec.files,
+      round: effectiveRound,
+      authorResponse: spec.authorResponse,
+    });
+
+    const runId = `prun-${randomUUID().slice(0, 12)}`;
+    const cwd = paperStore.absolutePath(paperId);
+    const kind = `math-paper:${paperId}:${roleId}:${runId}`;
+    let boundSessionPath = null;
+
+    const handle = sessions.start({
+      role: roleId,
+      selection,
+      cwd,
+      kind,
+      toolNames,
+      prompt,
+      deadlineAt: Date.now() + timeoutMs,
+      onBound: async bound => {
+        boundSessionPath = bound.sessionPath;
+        bindings.register({
+          sessionPath: bound.sessionPath,
+          sessionId: bound.sessionId,
+          paperId,
+          roleId,
+          activeVersion: version,
+          runId,
+          round: effectiveRound,
+          pipeline,
+        });
+      },
+    });
+    activeRuns.set(runId, handle);
+
+    try {
+      const outcome = await handle.done;
+
+      // Post-run hooks for auditor/referee: archive manuscript snapshot for Round N+1 diff & check source [GAP]
+      let reviewSummary = null;
+      let sourceGraphGapDetected = false;
+      if (shortRole === 'auditor' || shortRole === 'referee') {
+        const prefix = shortRole === 'auditor' ? 'audit' : 'referee';
+        const snapMap = await snapshotManuscriptMap(paperStore, paperId, version);
+        await paperStore.writeJson(
+          paperId,
+          `versions/${version}/reviews/snapshot-${prefix}-round-${effectiveRound}.json`,
+          snapMap,
+          { allowReviewArchive: true },
+        ).catch(() => {});
+
+        const submitted = await paperStore.readJson(
+          paperId,
+          `versions/${version}/reviews/${prefix}-round-${effectiveRound}.json`,
+        ).catch(() => null);
+        if (submitted) {
+          const allReviews = await loadVersionReviews(paperStore, paperId, version, prefix);
+          const openMustFix = computeOpenMustFixIssues(allReviews);
+          const gaps = (submitted.issues || []).filter(i => i.isSourceGraphGap === true);
+          sourceGraphGapDetected = gaps.length > 0;
+          reviewSummary = {
+            round: submitted.round,
+            verdict: submitted.verdict,
+            openMustFixCount: openMustFix.length,
+            openMustFixIds: openMustFix.map(i => i.id),
+            sourceGraphGapDetected,
+            sourceGraphGapIds: gaps.map(g => g.id),
+          };
+        }
+      }
+
+      // Check for [GAP:] markers left by writer
+      let writerGapMarkers = [];
+      if (shortRole === 'writer') {
+        const texFiles = await readManuscriptTexFiles(paperStore, paperId, version);
+        for (const f of texFiles) {
+          const matches = [...f.text.matchAll(/\[GAP:[^\]]*\]/g)];
+          for (const m of matches) writerGapMarkers.push({ file: f.path, marker: m[0] });
+        }
+      }
+
+      return {
+        ok: outcome?.state === 'completed',
+        runId,
+        role: roleId,
+        shortRole,
+        version,
+        ...(spec.section ? { section: spec.section } : {}),
+        ...(effectiveRound ? { round: effectiveRound } : {}),
+        state: outcome?.state || 'unknown',
+        ...(outcome?.error ? { error: outcome.error } : {}),
+        finalText: typeof outcome?.finalText === 'string' ? outcome.finalText.slice(0, 16384) : '',
+        ...(reviewSummary ? { reviewSummary } : {}),
+        ...(sourceGraphGapDetected ? {
+          circuitBreaker: {
+            triggered: true,
+            reason: 'CONFIRMED_SOURCE_GRAPH_GAP',
+            action: `Halt pipeline immediately, deliver DRAFT-${version} with review report, and ask user to close the gap in the source research project.`,
+          },
+        } : {}),
+        ...(writerGapMarkers.length ? { writerGapMarkers } : {}),
+      };
+    } finally {
+      activeRuns.delete(runId);
+      if (boundSessionPath) bindings.unregister(boundSessionPath);
+    }
+  }
+
+  /** Dispatch one subagent or a parallel batch (items[]). */
+  async function dispatch(editorBinding, args) {
+    check(isPlainObject(args), 'PAPER_DISPATCH_INVALID_INPUT', 'dispatch arguments must be an object');
+    if (Array.isArray(args.items) && args.items.length > 0) {
+      check(args.items.length <= MAX_PARALLEL_ITEMS, 'PAPER_DISPATCH_INVALID_INPUT',
+        `At most ${MAX_PARALLEL_ITEMS} parallel dispatches per call`);
+      const settled = await Promise.allSettled(
+        args.items.map(item => dispatchOne(editorBinding, { ...item, version: args.version || item.version })),
+      );
+      const results = settled.map((res, idx) => (res.status === 'fulfilled'
+        ? res.value
+        : {
+          ok: false,
+          role: PAPER_DISPATCH_ROLE_MAP[args.items[idx]?.role] || args.items[idx]?.role,
+          error: { code: res.reason?.code || 'PAPER_DISPATCH_FAILED', message: res.reason?.message || 'dispatch failed' },
+        }));
+      return {
+        ok: results.every(r => r.ok),
+        parallel: true,
+        parallelGroup: args.parallelGroup || null,
+        results,
+        circuitBreakerTriggered: results.some(r => r.circuitBreaker?.triggered),
+      };
+    }
+    return dispatchOne(editorBinding, args);
+  }
+
+  async function dispose() {
+    const handles = [...activeRuns.values()];
+    activeRuns.clear();
+    await Promise.allSettled(handles.map(h => h.stop?.()));
+  }
+
+  return Object.freeze({ dispatch, dispatchOne, buildSubagentPrompt, dispose });
+}

@@ -41,5 +41,37 @@
         "replacements": 6
       }
     }
+  },
+  "paperRoles": {
+    "paper-editor": {
+      "cardPath": "roles/paper-editor/card.json",
+      "agentsSha256": "b7ee84847349bad95f9deb9a816524e731e093231357936087c1c73c3b9218b2",
+      "identitySha256": "1ea00cc4bd08ec93ff8d5b6c30b0af1b2ddaed506d1f29df02f2b68ef23bb176"
+    },
+    "paper-writer": {
+      "cardPath": "roles/paper-writer/card.json",
+      "agentsSha256": "ffbb710c81a616c2d9947c6dafa5f108d9ea59d2879901a42d1a376728e5e0a4",
+      "identitySha256": "578c6170b62a82561068b735e3aab4c1cab15b720a330d1279a41db148563ae1"
+    },
+    "paper-auditor": {
+      "cardPath": "roles/paper-auditor/card.json",
+      "agentsSha256": "c3b5291bdd030d048c9c8e7034d70636f45c7416a29eb3aeb8c33899b9622430",
+      "identitySha256": "97c8a6cdae73f664888be241ea5ee9dec78d80d7dd71761d8a9b419b3640f44b"
+    },
+    "paper-referee": {
+      "cardPath": "roles/paper-referee/card.json",
+      "agentsSha256": "7f3c3f96519a413df7f55d2cc6c5ff8650cca451c88e347dc492e166515f6eb8",
+      "identitySha256": "2eec8efe197f90249c651aa1e534b4727bdd3332d5e5dd995ec0d76e822862ef"
+    },
+    "paper-citation": {
+      "cardPath": "roles/paper-citation/card.json",
+      "agentsSha256": "7ac079dd70b7253e63399d92c653e3d818aad1f5f5a49e7d16ccd588e880b152",
+      "identitySha256": "dccac06856f1ee86ed5198312eeb2efec04bf4348b09de44ce76adf13ef75ebb"
+    },
+    "paper-reader": {
+      "cardPath": "roles/paper-reader/card.json",
+      "agentsSha256": "677a7f5f2aa32184d6b12d28f7a4a7446578124e5732333cb8f8612b54bdf5af",
+      "identitySha256": "aaec248a99c676de4168b21448f9d30a230249c9454c44734a87acd125fabf1a"
+    }
   }
 }

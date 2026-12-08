@@ -1,11 +1,18 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { researchAppToolNames } from './research-bindings.mjs';
 import { EXPLORER_CREATION_KEY, readExplorerContract, createExplorerInstance, explorerPersonaBinding, readExplorerMemoryProfile } from './explorer-profile.mjs';
+import { PAPER_ROLE_IDS, ALL_PAPER_INTERNAL_TOOLS, paperRoleAppToolNames, isPaperRole } from './paper-studio/paper-roles.mjs';
 
 export const ROLE_TOOL_MODES = Object.freeze(['minimal', 'light', 'standard', 'full']);
 
 export const ROLE_IDS = ['main', 'worker', 'verifier', 'explorer'];
-const ROLE_STATUS_APP_TOOLS = new Set([...['main', 'worker', 'verifier'].flatMap((role) => researchAppToolNames(role)), 'math_project', 'math_goal', 'math_goal_main']);
+export { PAPER_ROLE_IDS };
+export const ALL_ROLE_IDS = Object.freeze([...ROLE_IDS, ...PAPER_ROLE_IDS]);
+const ROLE_STATUS_APP_TOOLS = new Set([
+  ...['main', 'worker', 'verifier'].flatMap((role) => researchAppToolNames(role)),
+  'math_project', 'math_goal', 'math_goal_main',
+  'math_paper', ...ALL_PAPER_INTERNAL_TOOLS,
+]);
 const APP_ID = 'hana-math';
 const TEXT_LIMIT = 128 * 1024;
 const AVATAR_LIMIT = 512 * 1024;
@@ -219,7 +226,7 @@ export function createProfileService(sdk, { now = Date.now, maxRevisions = 128, 
     return anyCustomized ? 'customized' : 'outdated-builtin';
   }
   function target(kind, id) {
-    if (!['assistant', 'role'].includes(kind) || typeof id !== 'string' || !/^[A-Za-z0-9_-]{1,64}$/.test(id) || !/[A-Za-z0-9]/.test(id) || (kind === 'role' && !ROLE_IDS.includes(id))) fail('NOT_FOUND', '未知成员。', 404);
+    if (!['assistant', 'role'].includes(kind) || typeof id !== 'string' || !/^[A-Za-z0-9_-]{1,64}$/.test(id) || !/[A-Za-z0-9]/.test(id) || (kind === 'role' && !ALL_ROLE_IDS.includes(id))) fail('NOT_FOUND', '未知成员。', 404);
     return `${kind}:${id}`;
   }
   function prune() {
@@ -242,10 +249,10 @@ export function createProfileService(sdk, { now = Date.now, maxRevisions = 128, 
     if (['shiraha', 'xiaojingyu'].includes(id)) return { avatarUrl: `./assets/avatars/${id}.png`, avatarSource: 'reference' };
     return { avatarUrl: './assets/avatars/default.svg', avatarSource: 'default' };
   }
-  async function roleBindings() {
+  async function roleBindings(ids = ALL_ROLE_IDS) {
     const agents = rows(await sdk.agents.list({ lifecycle: 'all' }), 'agents');
     const bindings = {};
-    for (const id of ROLE_IDS) {
+    for (const id of ids) {
       try { bindings[id] = await resolveRole(id, agents); }
       catch (error) {
         bindings[id] = { agent: null, state: 'unavailable', errorCode: hostError(error).code };
@@ -316,7 +323,9 @@ export function createProfileService(sdk, { now = Date.now, maxRevisions = 128, 
         fail('INVALID_INPUT', 'Additional tools must be a bounded, unique list of this App\'s tool names.', 400);
       }
       if (role === 'explorer' && additionalAppTools.length) fail('INVALID_INPUT', 'Explorer has no App business tools.', 400);
-      const toolNames = role === 'explorer' ? [] : [...new Set([...researchAppToolNames(role), ...additionalAppTools])];
+      const toolNames = role === 'explorer'
+        ? []
+        : [...new Set([...(isPaperRole(role) ? paperRoleAppToolNames(role) : researchAppToolNames(role)), ...additionalAppTools])];
       const binding = await resolveRole(role);
       if (!binding.agent) fail('ROLE_NOT_CONFIGURED', '角色没有活跃的已保存实例。', 409);
       const agentId = binding.agent.id;
@@ -686,13 +695,13 @@ export function createProfileService(sdk, { now = Date.now, maxRevisions = 128, 
       } catch (error) { throw hostError(error); }
     });
   }
-  async function syncRolePrompts({ roles = ROLE_IDS, force = false } = {}) {
+  async function syncRolePrompts({ roles = ALL_ROLE_IDS, force = false } = {}) {
     if (typeof sdk.roles?.get !== 'function' || typeof sdk.resources?.stat !== 'function'
       || typeof sdk.resources?.read !== 'function' || typeof sdk.resources?.writeExpectedVersion !== 'function'
       || typeof sdk.resources?.write !== 'function') {
       return { results: {}, skipped: true };
     }
-    const list = (Array.isArray(roles) ? roles : ROLE_IDS).filter((id) => ROLE_IDS.includes(id));
+    const list = (Array.isArray(roles) ? roles : ALL_ROLE_IDS).filter((id) => ALL_ROLE_IDS.includes(id));
     const results = {};
     for (const id of list) {
       results[id] = await serial(target('role', id), async () => {
