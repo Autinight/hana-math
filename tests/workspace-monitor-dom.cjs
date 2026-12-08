@@ -1,5 +1,5 @@
 // Hidden isolated software window. No Hana desktop, account, Host or real data.
-// Electron 45.2.1: tests/workspace-monitor-dom.cjs <frozen ui> <exclusive evidence dir> [diagnostics|verification-proof|terminal-snapshot]
+// Electron 45.2.1: tests/workspace-monitor-dom.cjs <frozen ui> <exclusive evidence dir> [diagnostics|verification-proof|terminal-snapshot|subproject-graph]
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
@@ -136,6 +136,27 @@ function monitorResponse(request, url) {
       return answer;
     }
     if (sub === '/api/overview' && overviewStatus) return Response.json({ state: 'unavailable' }, { status: overviewStatus });
+    if (mode === 'subproject-graph' && sub === '/api/factgraph') {
+      const seedId = '1'.repeat(16), importedId = '2'.repeat(16);
+      return Response.json({
+        nodes: [
+          { ...graphRow(seedId, 'seed'), author: 'parent-seed', depth: 0 },
+          { ...graphRow(importedId, 'imported'), author: 'sub-12345678', predecessors: [seedId], depth: 1 },
+        ],
+        edges: [{ source: seedId, target: importedId }],
+        max_depth: 1,
+        provenance: {
+          parentProjectId: 'project-parent-001',
+          seedFactIds: [seedId],
+          imports: [{
+            importId: 'imp-1', subgoalId: 'sg-1', childProjectId: 'project-child-001',
+            author: 'sub-12345678', mode: 'encapsulated', importedParentFactIds: [importedId],
+            seedFactIds: [seedId], closureCount: 1,
+            closure: [{ childFactId: '3'.repeat(16), author: 'worker-1', statementPreview: 'child lemma', selected: true }],
+          }],
+        },
+      });
+    }
     const count = data.channelGrowth ? 2 : 1;
     const plan = () => ({ id: 'plan-1', timestamp_utc: '2026-01-01T00:00:00Z', author: 'Opaque planner', claim: `${data.project} plan $x^2$`,
       evidence: (`${data.project} expandable evidence.\n\n`).repeat(12) });
@@ -508,6 +529,41 @@ async function run() {
     assert.deepEqual(report.routeErrors, []);
     // Chromium may report non-2xx resource loads; unrelated console errors still fail.
     assert.ok(report.consoleErrors.every(s => /^Failed to load resource: the server responded with a status of (403|409)\b/.test(s)));
+    return;
+  }
+  if (mode === 'subproject-graph') {
+    await openWindow();
+    await until(() => document.querySelector('#ov-cards .v')?.textContent === '1', 'subproject workspace overview populated');
+    await clickSelector('[data-tab="graph"]');
+    await until(() => document.querySelector('#graph-stat').textContent.startsWith('2 facts'), 'subproject mounted seeds graph renders');
+    const subGraph = await evaluate(async () => {
+      const { repaintDashboardTheme } = await import('./app.js');
+      const chart = echarts.getInstanceByDom(document.querySelector('#graph'));
+      const readNodes = () => chart.getOption().series[0].data.map(n => ({ id: n.id, isSeed: n.isSeed, isImported: n.isImported, itemStyle: n.itemStyle }));
+      const before = readNodes();
+      repaintDashboardTheme();
+      const after = readNodes();
+      return {
+        state: document.querySelector('#landing-state')?.textContent || '',
+        tag: document.querySelector('#graph-subgoal-controls .seed-tag')?.textContent || '',
+        stat: document.querySelector('#graph-stat')?.textContent || '',
+        before, after,
+      };
+    });
+    assert.equal(subGraph.state, '正在跟踪研究');
+    assert.match(subGraph.tag, /Subproject of project-parent-001 · 1 mounted seed/);
+    assert.equal(subGraph.before.length, 2);
+    assert.equal(subGraph.before[0].isSeed, true);
+    assert.equal(subGraph.before[0].itemStyle.borderType, 'dashed');
+    assert.match(subGraph.before[0].itemStyle.borderColor, /^rgb\(/);
+    assert.equal(subGraph.before[1].isImported, true);
+    assert.match(subGraph.before[1].itemStyle.borderColor, /^rgb\(/);
+    assert.equal(subGraph.after[0].itemStyle.borderType, 'dashed');
+    assert.match(subGraph.after[1].itemStyle.borderColor, /^rgb\(/);
+    passed('Subproject Fact Graph renders mounted seeds and imported provenance nodes cleanly in live workspace', { tag: subGraph.tag, stat: subGraph.stat });
+    assert.deepEqual(report.outsideRequests, []);
+    assert.deepEqual(report.routeErrors, []);
+    assert.deepEqual(report.consoleErrors, []);
     return;
   }
   await openWindow();

@@ -239,6 +239,8 @@ function graphPalette() {
     },
     subgoalEdge: cssRgb('--orange'),
     solvedEdge: cssRgb('--green'),
+    seedBorder: cssRgb('--text-muted'),
+    importedBorder: cssRgb('--accent-strong'),
     tooltip: { backgroundColor: cssRgb('--bg-primary'), borderColor: cssRgb('--border'),
       textStyle: { color: cssRgb('--text-primary') } },
   };
@@ -246,6 +248,13 @@ function graphPalette() {
 function depthColor(depth, maxDepth, { shallow, deep }) {
   const t = maxDepth > 0 ? Math.min(1, depth / maxDepth) : 0;
   return `rgb(${shallow.map((x, i) => Math.round(x + t * (deep[i] - x))).join(',')})`;
+}
+function factItemStyle(depth, maxDepth, palette, { isSeed = false, isImported = false } = {}) {
+  return {
+    color: depthColor(depth, maxDepth, palette),
+    ...(isSeed ? { borderColor: palette.seedBorder, borderWidth: 1.5, borderType: 'dashed' }
+      : isImported ? { borderColor: palette.importedBorder, borderWidth: 2 } : {}),
+  };
 }
 function subgoalItemStyle(status, palette) {
   return palette.subgoal[status] || palette.subgoal.active;
@@ -259,7 +268,7 @@ export function repaintDashboardTheme() {
   graphChart.setOption({ tooltip: palette.tooltip, series: [{ lineStyle: { color: palette.edge },
     data: nodes.map(n => n.nodeKind === 'subgoal'
       ? { ...n, itemStyle: subgoalItemStyle(n.status, palette), label: { ...(n.label || {}), color: palette.label } }
-      : { ...n, itemStyle: { color: depthColor(n.depth, maxDepth, palette) } }) }] });
+      : { ...n, itemStyle: factItemStyle(n.depth, maxDepth, palette, n) }) }] });
 }
 export function factTooltip(data, statement) {
   const tip = el('div');
@@ -401,16 +410,12 @@ function renderGraph(binding, d) {
       }
       const isSeed = binding.seedFactSet.has(n.id) || n.author === 'parent-seed';
       const isImported = binding.importsByFactId.has(n.id) || (typeof n.author === 'string' && n.author.startsWith('sub-'));
-      const itemStyle = {
-        color: depthColor(dp, maxD, palette),
-        ...(isSeed ? { borderColor: cssRgb('--text-muted'), borderWidth: 1.5, borderType: 'dashed' }
-          : isImported ? { borderColor: cssRgb('--accent-strong'), borderWidth: 2 } : {}),
-      };
+      const itemStyle = factItemStyle(dp, maxD, palette, { isSeed, isImported });
       return {
         id: n.id, name: n.id.slice(0, 7), nodeKind: 'fact',
         symbolSize: 6 + Math.min(16, dp * 2.5),        // bigger = deeper, but capped small so circles don't overlap when zoomed out
         itemStyle,
-        depth: dp, author: n.author,                   // no per-node label (would clutter)
+        depth: dp, author: n.author, isSeed, isImported, // no per-node label (would clutter)
         ...coords,
       };
     });
@@ -826,6 +831,9 @@ const graphLayout = d => JSON.stringify([
   d.edges.map(e => [e.source, e.target]),
   Array.isArray(d.subgoals) ? d.subgoals.map(s => [s.id, s.status, s.depth]) : [],
   Array.isArray(d.subgoal_edges) ? d.subgoal_edges.map(e => [e.source, e.target, e.kind]) : [],
+  d.provenance?.parentProjectId || null,
+  Array.isArray(d.provenance?.seedFactIds) ? d.provenance.seedFactIds : [],
+  Array.isArray(d.provenance?.imports) ? d.provenance.imports.map(i => i.importId) : [],
 ]);
 const factDetail = f => JSON.stringify([f.author, f.problem_id, f.statement, f.proof, f.intuition, f.predecessors]);
 const subgoalDetailKey = s => JSON.stringify([s.id, s.status, s.title, s.description, s.abandonedReason, s.delegatedProjectId, s.reopenCount, s.dependsOnFactIds, s.dependsOnSubgoalIds, s.solvedFactIds]);
