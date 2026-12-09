@@ -67,11 +67,24 @@ export function parseVersionNumber(version) {
   return Number(match[1]);
 }
 
-export function normalizeRelativePaperPath(relPath) {
-  check(typeof relPath === 'string' && relPath.length > 0 && relPath.length <= 512, 'PAPER_UNSAFE_PATH', 'relative path required');
+export function normalizeRelativePaperPath(relPath, { allowEmpty = false } = {}) {
+  check(typeof relPath === 'string' && relPath.length <= 512, 'PAPER_UNSAFE_PATH', 'relative path required');
+  if (relPath.length === 0) {
+    check(allowEmpty, 'PAPER_UNSAFE_PATH', 'relative path required');
+    return '';
+  }
   check(!/[\\\x00-\x1f:]/.test(relPath) && !path.isAbsolute(relPath), 'PAPER_UNSAFE_PATH', 'unsafe path characters or absolute path');
-  const parts = relPath.split('/');
-  check(parts.every(p => p.length > 0 && p !== '.' && p !== '..'), 'PAPER_UNSAFE_PATH', 'path traversal refused');
+  const rawParts = relPath.split('/');
+  const parts = [];
+  for (const part of rawParts) {
+    if (part === '..') throw fail('PAPER_UNSAFE_PATH', 'path traversal refused');
+    if (part === '' || part === '.') continue;
+    parts.push(part);
+  }
+  if (parts.length === 0) {
+    check(allowEmpty, 'PAPER_UNSAFE_PATH', 'relative file path required');
+    return '';
+  }
   return parts.join('/');
 }
 

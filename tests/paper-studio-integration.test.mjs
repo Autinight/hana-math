@@ -50,8 +50,9 @@ test('createPaperEditorSession creates home/public session and falls back cleanl
     sessions: {
       create: async input => {
         assert.equal(input.namespace, 'home');
-        assert.equal(input.visibility, 'public');
-        return { sessionId: 'ed-1', sessionPath: '/home/ed-1.jsonl' };
+        assert.equal(Object.hasOwn(input, 'visibility'), false);
+        assert.equal(Object.hasOwn(input, 'title'), false);
+        return { sessionId: 'ed-1', sessionPath: '/home/ed-1.jsonl', namespace: 'home', visibility: 'public' };
       },
       setActiveTools: async ({ toolNames }) => {
         attempts.push(toolNames);
@@ -449,6 +450,144 @@ test('pivot factIds guard (>=10 closure), review budget cap, and Phase 1 [GAP] c
   }
 });
 
+test('any Hana assistant can discover source projects, inspect terminal facts, check role_status, and create a paper without PROJECT_OWNER_DENIED', async () => {
+  const dataDir = await fs.mkdtemp(path.join(os.tmpdir(), 'hana-paper-any-assistant-'));
+  // Seed two top-level projects (one completed, one in-progress) and one delegated subproject
+  await fs.mkdir(path.join(dataDir, 'research/projects/project-alpha'), { recursive: true });
+  await fs.mkdir(path.join(dataDir, 'research/projects/project-beta'), { recursive: true });
+  await fs.mkdir(path.join(dataDir, 'research/projects/project-sub-1'), { recursive: true });
+  await fs.mkdir(path.join(dataDir, 'context/projects/project-alpha/main'), { recursive: true });
+  await fs.mkdir(path.join(dataDir, 'context/projects/project-beta/main'), { recursive: true });
+  await fs.mkdir(path.join(dataDir, 'research/main-controls'), { recursive: true });
+
+  await fs.writeFile(path.join(dataDir, 'research/projects/project-alpha/project.json'), JSON.stringify({
+    projectId: 'project-alpha',
+    state: 'ready',
+    creator: { sessionId: 'secret-creator', sessionPath: '/private/other-creator.jsonl' },
+    main: { sessionId: 'secret-main', sessionPath: '/private/main.jsonl' },
+  }));
+  await fs.writeFile(path.join(dataDir, 'research/projects/project-beta/project.json'), JSON.stringify({
+    projectId: 'project-beta',
+    state: 'ready',
+    creator: { sessionId: 'secret-creator-2', sessionPath: '/private/other-creator-2.jsonl' },
+  }));
+  await fs.writeFile(path.join(dataDir, 'research/projects/project-sub-1/project.json'), JSON.stringify({
+    projectId: 'project-sub-1',
+    state: 'ready',
+    parentProjectId: 'project-alpha',
+  }));
+  await fs.writeFile(path.join(dataDir, 'context/projects/project-alpha/main/PROBLEM.md'), '# Sharp bound for n >= 5\n');
+  await fs.writeFile(path.join(dataDir, 'context/projects/project-beta/main/PROBLEM.md'), '# In-progress conjecture\n');
+  await fs.writeFile(path.join(dataDir, 'research/main-controls/project-alpha.json'), JSON.stringify({
+    state: 'completed',
+    completion: { at: 1700000000000, factIds: [hexId(2)] },
+  }));
+
+  const factsByProject = {
+    'project-alpha': {
+      [hexId(1)]: makeFact(hexId(1), 'Base lemma.', []),
+      [hexId(2)]: makeFact(hexId(2), 'Main theorem for n >= 5.', [hexId(1)]),
+    },
+    'project-beta': {
+      [hexId(3)]: makeFact(hexId(3), 'Partial estimate.', []),
+      [hexId(4)]: makeFact(hexId(4), 'Stronger intermediate theorem.', [hexId(3)]),
+    },
+  };
+
+  const sdk = {
+    dataDir,
+    sessions: {
+      create: async () => ({ sessionId: 'ed-any', sessionPath: '/home/ed-any.jsonl' }),
+      setActiveTools: async ({ sessionId, toolNames }) => ({ sessionId, toolNames, effective: 'current' }),
+      send: async () => ({ accepted: true }),
+    },
+  };
+
+  let missingWriter = true;
+  const paperService = createPaperService(sdk, {
+    texCompiler: makeMockCompiler(dataDir),
+    readCore: async (pid, op, args) => {
+      const bag = factsByProject[pid] || {};
+      if (op === 'fact_graph_map') {
+        const nodes = Object.values(bag).map(f => ({ fact_id: f.fact_id, predecessors: f.predecessors, statement: f.markdown }));
+        return { total_facts: nodes.length, facts: nodes };
+      }
+      if (op === 'fact_get') return bag[args.fact_id];
+      if (op === 'subproject_provenance') return { parentProjectId: null, seedFactIds: [], imports: [] };
+      if (op === 'gm_recent') return { entries: [] };
+      throw new Error(`unexpected op ${op}`);
+    },
+    resolveRoleSelection: async roleId => {
+      if (missingWriter && roleId === 'paper-writer') {
+        const e = new Error('ROLE_NOT_CONFIGURED');
+        e.code = 'ROLE_NOT_CONFIGURED';
+        throw e;
+      }
+      return { agentId: `hana-math-${roleId}`, model: { provider: 'openai', id: 'gpt-5' } };
+    },
+  });
+
+  // Arbitrary unrelated assistant context (e.g. Shiraha in a fresh chat)
+  const shirahaCtx = { callToken: 'shiraha-token', sessionPath: '/home/shiraha-chat.jsonl' };
+
+  try {
+    // 1. role_status reports missing paper-writer clearly, then ready: true once configured
+    const rsBefore = await paperService.invoke({ action: 'role_status' }, shirahaCtx);
+    assert.equal(rsBefore.ok, true);
+    assert.equal(rsBefore.ready, false);
+    assert.deepEqual(rsBefore.missingRoles, ['paper-writer']);
+
+    missingWriter = false;
+    const rsAfter = await paperService.invoke({ action: 'role_status' }, shirahaCtx);
+    assert.equal(rsAfter.ready, true);
+    assert.equal(rsAfter.roles.length, 6);
+
+    // 2. list_sources lists top-level projects without exposing creator/main session paths
+    const listed = await paperService.invoke({ action: 'list_sources' }, shirahaCtx);
+    assert.equal(listed.ok, true);
+    assert.deepEqual(listed.projects.map(p => p.projectId), ['project-alpha', 'project-beta']);
+    assert.equal(JSON.stringify(listed).includes('secret-creator'), false);
+    assert.equal(JSON.stringify(listed).includes('/private/'), false);
+
+    // 3. inspect_source returns completionFactIds and terminalFacts for both completed & in-progress projects
+    const alphaInfo = await paperService.invoke({ action: 'inspect_source', projectId: 'project-alpha' }, shirahaCtx);
+    assert.equal(alphaInfo.ok, true);
+    assert.equal(alphaInfo.completed, true);
+    assert.deepEqual(alphaInfo.completionFactIds, [hexId(2)]);
+    assert.deepEqual(alphaInfo.suggestedHeadlineFactIds, [hexId(2)]);
+
+    const betaInfo = await paperService.invoke({ action: 'inspect_source', projectId: 'project-beta' }, shirahaCtx);
+    assert.equal(betaInfo.ok, true);
+    assert.equal(betaInfo.completed, false);
+    assert.equal(betaInfo.totalFacts, 2);
+    assert.deepEqual(betaInfo.terminalFacts.map(f => f.factId), [hexId(4)]);
+    assert.deepEqual(betaInfo.suggestedHeadlineFactIds, [hexId(4)]);
+
+    // 4. Shiraha creates a paper from project-alpha + project-beta directly without PROJECT_OWNER_DENIED
+    const created = await paperService.invoke({
+      action: 'create',
+      paperId: 'paper-shiraha-1',
+      autoDraft: false,
+      sources: [
+        { projectId: 'project-alpha' },
+        { projectId: 'project-beta', headlineFactIds: [hexId(4)] },
+      ],
+    }, shirahaCtx);
+    assert.equal(created.ok, true);
+    assert.equal(created.paperId, 'paper-shiraha-1');
+    assert.equal(created.closureSize, 4);
+    assert.equal(created.editorSession.sessionId, 'ed-any');
+
+    // 5. Root Skill exists with valid paper-studio frontmatter
+    const skillText = await fs.readFile(new URL('../packages/hana-math/skills/paper-studio/SKILL.md', import.meta.url), 'utf8');
+    assert.match(skillText, /^---\s*\nname:\s*paper-studio\n/);
+    assert.match(skillText, /math_paper/);
+  } finally {
+    await paperService.dispose();
+    await fs.rm(dataDir, { recursive: true, force: true });
+  }
+});
+
 test('computeUnifiedDiff generates clean deterministic diffs', () => {
   const diff = computeUnifiedDiff(
     { 'sections/01.tex': 'line 1\nold line\nline 3' },
@@ -458,4 +597,445 @@ test('computeUnifiedDiff generates clean deterministic diffs', () => {
   assert.match(diff, /\+\+\+ b\/sections\/01\.tex/);
   assert.match(diff, /-old line/);
   assert.match(diff, /\+new line/);
+});
+
+test('real-host SDK contract: auto-upgrades standard role tool_call_mode to full, uses valid sessions.create/update/send(text), unpacks args.context, and supports resume on orphaned workspaces', async () => {
+  const dataDir = await fs.mkdtemp(path.join(os.tmpdir(), 'hana-paper-realhost-'));
+  await fs.mkdir(path.join(dataDir, 'research/projects/project-rh'), { recursive: true });
+  await fs.mkdir(path.join(dataDir, 'research/main-controls'), { recursive: true });
+  await fs.mkdir(path.join(dataDir, 'context/projects/project-rh/main'), { recursive: true });
+  await fs.writeFile(path.join(dataDir, 'research/projects/project-rh/project.json'), JSON.stringify({
+    projectId: 'project-rh',
+    state: 'ready',
+  }));
+  await fs.writeFile(path.join(dataDir, 'context/projects/project-rh/main/PROBLEM.md'), '# Real Host Test Problem\n');
+  await fs.writeFile(path.join(dataDir, 'research/main-controls/project-rh.json'), JSON.stringify({
+    state: 'completed',
+    completion: { at: 1700000000000, factIds: [hexId(2)] },
+  }));
+  const factsBag = {
+    [hexId(1)]: makeFact(hexId(1), 'Base Lemma.', []),
+    [hexId(2)]: makeFact(hexId(2), 'Main Theorem.', [hexId(1)]),
+  };
+
+  // Simulate Hana Host strictness:
+  // - Paper Studio role agents start in default 'standard' tool_call_mode
+  // - setActiveTools rejects paper_* tools unless the role agent is in 'full' mode
+  // - sessions.create rejects non-contract keys (visibility, title)
+  // - sessions.send requires `text` (rejects `message`)
+  // - tools execute with single object ({ ...input, context })
+  const roleModes = new Map([
+    ['paper-editor', 'standard'],
+    ['paper-writer', 'standard'],
+    ['paper-auditor', 'standard'],
+    ['paper-referee', 'standard'],
+    ['paper-citation', 'standard'],
+    ['paper-reader', 'standard'],
+  ]);
+  const updatedTitles = [];
+  const sentPayloads = [];
+  const registeredTools = new Map();
+  let sessionSeq = 0;
+  const sessionAgents = new Map();
+
+  const strictSdk = {
+    dataDir,
+    tools: {
+      async register(def) {
+        registeredTools.set(def.name, def);
+        return async () => { registeredTools.delete(def.name); };
+      },
+    },
+    sessions: {
+      async create(req) {
+        assert.equal(Object.hasOwn(req, 'visibility'), false, 'sessions.create must not pass visibility');
+        assert.equal(Object.hasOwn(req, 'title'), false, 'sessions.create must not pass title');
+        assert.equal(req.namespace, 'home');
+        assert.equal(req.memoryEnabled, false);
+        assert.equal(req.thinkingLevel, 'high', 'paper-editor sessions.create must inherit saved thinkingLevel');
+        sessionSeq += 1;
+        const sessionId = `sess-ed-${sessionSeq}`;
+        const sessionPath = `/home/sessions/${sessionId}.jsonl`;
+        sessionAgents.set(sessionId, req.agentId);
+        return {
+          ok: true,
+          sessionId,
+          sessionPath,
+          path: sessionPath,
+          agentId: req.agentId,
+          cwd: req.cwd,
+          namespace: 'home',
+          visibility: 'public',
+          ownerPluginId: 'hana-math',
+          kind: req.kind,
+        };
+      },
+      async update({ sessionId, title, thinkingLevel }) {
+        updatedTitles.push({ sessionId, title, thinkingLevel });
+        return { ok: true, sessionId };
+      },
+      async setActiveTools({ sessionId, toolNames }) {
+        const agentId = sessionAgents.get(sessionId);
+        const roleId = agentId.replace(/^hana-math-/, '');
+        if (roleModes.get(roleId) !== 'full') {
+          const unavailable = toolNames.filter(t => t.startsWith('paper_'));
+          const err = new Error(`setSessionActiveTools: requested tools are unavailable for this session: ${unavailable.join(', ')}`);
+          err.code = 'APP_HOST_ERROR';
+          err.operation = 'session:set-active-tools';
+          throw err;
+        }
+        return { sessionId, toolNames: [...toolNames], effective: 'current', pendingToolNames: null };
+      },
+      async send(req) {
+        assert.equal(Object.hasOwn(req, 'message'), false, 'sessions.send must use `text`, not `message`');
+        assert.equal(typeof req.text, 'string');
+        assert.ok(req.text.trim().length > 0);
+        sentPayloads.push(req);
+        return { ok: true, accepted: true, sessionId: req.sessionId };
+      },
+    },
+  };
+
+  const strictProfiles = {
+    async getRoleModel(role) {
+      return { role, agentId: `hana-math-${role}`, model: { provider: 'anthropic', id: 'claude-sonnet' }, thinkingLevel: 'high' };
+    },
+    async getRoleToolStatus(role) {
+      return {
+        role,
+        agentId: `hana-math-${role}`,
+        resolvedMode: roleModes.get(role),
+        appEnabled: true,
+        disabledTools: [],
+      };
+    },
+    async setRoleToolMode(role, expectedAgentId, mode) {
+      assert.equal(expectedAgentId, `hana-math-${role}`);
+      roleModes.set(role, mode);
+      return { saved: true, changed: true };
+    },
+  };
+
+  const paperService = createPaperService(strictSdk, {
+    profiles: strictProfiles,
+    readCore: async (pid, op, args) => {
+      assert.equal(pid, 'project-rh');
+      if (op === 'fact_graph_map') {
+        const nodes = Object.values(factsBag).map(f => ({ fact_id: f.fact_id, predecessors: f.predecessors, statement: f.markdown }));
+        return { total_facts: nodes.length, facts: nodes };
+      }
+      if (op === 'fact_get') return factsBag[args.fact_id];
+      if (op === 'subproject_provenance') return { parentProjectId: null, seedFactIds: [], imports: [] };
+      if (op === 'gm_recent') return { entries: [] };
+      throw new Error(`unexpected op ${op}`);
+    },
+  });
+  const disposeTools = await paperService.registerTools(strictSdk);
+
+  try {
+    // 1. Invoke math_paper using Hana Host's single-argument shape ({ ...input, context })
+    const mathPaperTool = registeredTools.get('math_paper');
+    assert.ok(mathPaperTool);
+    const createRes = await mathPaperTool.execute({
+      action: 'create',
+      paperId: 'paper-rh-1',
+      title: 'Real Host Test Paper',
+      sources: [{ projectId: 'project-rh' }],
+      context: { sessionPath: '/home/sessions/shiraha.jsonl', callToken: 'tok-1' },
+    });
+    assert.equal(createRes.isError, undefined, JSON.stringify(createRes.details));
+    assert.equal(createRes.details.ok, true);
+    assert.equal(roleModes.get('paper-editor'), 'full', 'paper-editor should be auto-upgraded to full tool_call_mode');
+    assert.equal(updatedTitles.length, 1);
+    assert.match(updatedTitles[0].title, /Real Host Test Paper/);
+    assert.equal(updatedTitles[0].thinkingLevel, 'high');
+    assert.equal(sentPayloads.length, 1);
+    assert.match(sentPayloads[0].text, /Pipeline A/);
+
+    // 2. Invoke internal paper_source_graph and paper_file using Hana Host's single-argument shape ({ ...input, context })
+    const edSessionPath = createRes.details.editorSession.sessionPath;
+    const graphRes = await registeredTools.get('paper_source_graph').execute({
+      action: 'skeleton',
+      context: { sessionPath: edSessionPath, callToken: 'tok-ed-1' },
+    });
+    assert.equal(graphRes.isError, undefined, JSON.stringify(graphRes.details));
+    assert.equal(graphRes.details.ok, true);
+    assert.equal(graphRes.details.skeleton.totalFacts, 2);
+
+    const fileRes = await registeredTools.get('paper_file').execute({
+      action: 'list',
+      context: { sessionPath: edSessionPath, callToken: 'tok-ed-2' },
+    });
+    assert.equal(fileRes.isError, undefined, JSON.stringify(fileRes.details));
+    assert.equal(fileRes.details.ok, true);
+
+    // 2b. paper_file handles '.', './', trailing '/' and hides absolute paths on missing files while still blocking '..'
+    for (const dir of ['.', './', 'versions/v1/']) {
+      const dotList = await registeredTools.get('paper_file').execute({
+        action: 'list',
+        dir,
+        context: { sessionPath: edSessionPath, callToken: 'tok-ed-dot' },
+      });
+      assert.equal(dotList.isError, undefined, `dir=${dir}: ${JSON.stringify(dotList.details)}`);
+      assert.equal(dotList.details.ok, true);
+    }
+    const dotRead = await registeredTools.get('paper_file').execute({
+      action: 'read',
+      path: './BRIEF.md',
+      context: { sessionPath: edSessionPath, callToken: 'tok-ed-read' },
+    });
+    assert.equal(dotRead.isError, undefined, JSON.stringify(dotRead.details));
+    assert.equal(dotRead.details.path, 'BRIEF.md');
+
+    const missingRead = await registeredTools.get('paper_file').execute({
+      action: 'read',
+      path: 'builds/latest/compile.log',
+      context: { sessionPath: edSessionPath, callToken: 'tok-ed-missing' },
+    });
+    assert.equal(missingRead.isError, true);
+    assert.equal(missingRead.details.error.code, 'PAPER_FILE_NOT_FOUND');
+    assert.equal(missingRead.details.error.message.includes(dataDir), false, 'must not leak absolute host path');
+
+    const traversalList = await registeredTools.get('paper_file').execute({
+      action: 'list',
+      dir: '../outside',
+      context: { sessionPath: edSessionPath, callToken: 'tok-ed-trav' },
+    });
+    assert.equal(traversalList.isError, true);
+    assert.equal(traversalList.details.error.code, 'PAPER_UNSAFE_PATH');
+
+    // 3. Simulate an orphaned workspace left with editorSession: null (like a prior failed create) and recover via resume
+    await paperService.store.createPaper({
+      paperId: 'paper-orphan-1',
+      title: 'Orphaned Workspace',
+      sources: [{ projectId: 'project-rh', label: 'rh', headlineFactIds: [hexId(2)] }],
+      brief: '',
+      narrative: '',
+      notation: '',
+      referenceLedger: { schemaVersion: 1, entries: [] },
+    });
+    roleModes.set('paper-editor', 'standard'); // Reset to standard to prove resume upgrades too
+    const resumeCreated = await mathPaperTool.execute({
+      action: 'resume',
+      paperId: 'paper-orphan-1',
+      instructions: 'Focus on Theorem 1.',
+      context: { sessionPath: '/home/sessions/shiraha.jsonl' },
+    });
+    assert.equal(resumeCreated.isError, undefined, JSON.stringify(resumeCreated.details));
+    assert.equal(resumeCreated.details.ok, true);
+    assert.equal(resumeCreated.details.resumed, 'editor-created');
+    assert.equal(roleModes.get('paper-editor'), 'full');
+    assert.equal(sentPayloads.length, 2);
+    assert.match(sentPayloads[1].text, /Focus on Theorem 1\./);
+
+    // Calling resume again on an existing editorSession sends a follow-up nudge without duplicating the session
+    const resumeNudge = await mathPaperTool.execute({
+      action: 'resume',
+      paperId: 'paper-orphan-1',
+      instructions: 'Continue drafting Section 2.',
+      context: { sessionPath: '/home/sessions/shiraha.jsonl' },
+    });
+    assert.equal(resumeNudge.isError, undefined, JSON.stringify(resumeNudge.details));
+    assert.equal(resumeNudge.details.resumed, 'message-sent');
+    assert.equal(sentPayloads.length, 3);
+    assert.equal(sentPayloads[2].text, 'Continue drafting Section 2.');
+  } finally {
+    await disposeTools();
+    await paperService.dispose();
+    await fs.rm(dataDir, { recursive: true, force: true });
+  }
+});
+
+test('paper_dispatch runs non-blocking via Host sdk.tasks, settles on completion, and supports status/result/stop', async () => {
+  const dataDir = await fs.mkdtemp(path.join(os.tmpdir(), 'hana-paper-async-dispatch-'));
+  await fs.mkdir(path.join(dataDir, 'research/projects/project-ad'), { recursive: true });
+  await fs.mkdir(path.join(dataDir, 'research/main-controls'), { recursive: true });
+  await fs.mkdir(path.join(dataDir, 'context/projects/project-ad/main'), { recursive: true });
+  await fs.writeFile(path.join(dataDir, 'research/projects/project-ad/project.json'), JSON.stringify({ projectId: 'project-ad', state: 'ready' }));
+  await fs.writeFile(path.join(dataDir, 'context/projects/project-ad/main/PROBLEM.md'), '# Async Dispatch Test\n');
+  await fs.writeFile(path.join(dataDir, 'research/main-controls/project-ad.json'), JSON.stringify({
+    state: 'completed',
+    completion: { at: 1700000000000, factIds: [hexId(2)] },
+  }));
+  const factsBag = {
+    [hexId(1)]: makeFact(hexId(1), 'Base Lemma.', []),
+    [hexId(2)]: makeFact(hexId(2), 'Main Theorem.', [hexId(1)]),
+  };
+
+  let taskSeq = 0;
+  const tasks = new Map();
+  const inFlight = new Map();
+  let stoppedCount = 0;
+
+  const asyncSdk = {
+    dataDir,
+    tasks: {
+      async create(input) {
+        assert.equal(input.scope, 'session');
+        assert.equal(input.delivery, 'next-step');
+        assert.ok(input.callToken);
+        taskSeq += 1;
+        const taskId = `task-paper-${taskSeq}`;
+        tasks.set(taskId, { taskId, status: 'running', input, result: null, error: null });
+        return { taskId, scope: 'session', delivery: 'next-step' };
+      },
+      async complete(taskId, result) {
+        const t = tasks.get(taskId);
+        t.status = 'completed';
+        t.result = result;
+        return t;
+      },
+      async fail(taskId, error) {
+        const t = tasks.get(taskId);
+        t.status = 'failed';
+        t.error = error;
+        return t;
+      },
+      async cancel(taskId, reason) {
+        const t = tasks.get(taskId);
+        t.status = 'canceled';
+        t.error = reason;
+        return t;
+      },
+    },
+    sessions: {
+      async create() { return { sessionId: 'ed-async', sessionPath: '/home/ed-async.jsonl', namespace: 'home', visibility: 'public' }; },
+      async setActiveTools({ sessionId, toolNames }) { return { sessionId, toolNames, effective: 'current' }; },
+      async send() { return { ok: true, accepted: true }; },
+    },
+  };
+
+  const deferredSessions = {
+    start(spec) {
+      let resolveDone;
+      const done = new Promise(resolve => { resolveDone = resolve; });
+      const key = `${spec.role}:${inFlight.size + 1}`;
+      inFlight.set(key, {
+        spec,
+        finish: outcome => resolveDone(outcome),
+      });
+      return {
+        done,
+        stop: async () => {
+          stoppedCount += 1;
+          resolveDone({ state: 'stopped', error: 'STOPPED', finalText: '' });
+        },
+      };
+    },
+    dispose: async () => {},
+  };
+
+  const paperService = createPaperService(asyncSdk, {
+    sessions: deferredSessions,
+    resolveRoleSelection: async role => ({ agentId: `hana-math-${role}`, model: { provider: 'openai', id: 'gpt-5' } }),
+    readCore: async (_pid, op, args) => {
+      if (op === 'fact_graph_map') {
+        const nodes = Object.values(factsBag).map(f => ({ fact_id: f.fact_id, predecessors: f.predecessors, statement: f.markdown }));
+        return { total_facts: nodes.length, facts: nodes };
+      }
+      if (op === 'fact_get') return factsBag[args.fact_id];
+      if (op === 'subproject_provenance') return { parentProjectId: null, seedFactIds: [], imports: [] };
+      if (op === 'gm_recent') return { entries: [] };
+      throw new Error(`unexpected op ${op}`);
+    },
+  });
+
+  try {
+    const created = await paperService.create({
+      paperId: 'paper-async-1',
+      autoDraft: false,
+      sources: [{ projectId: 'project-ad' }],
+    });
+    const edCtx = { sessionPath: created.editorSession.sessionPath, callToken: 'tok-async-ed' };
+
+    // 1. Parallel batch dispatch returns immediately WITHOUT waiting for subagents to finish
+    const batch = await paperService.toolHandlers.paper_dispatch({
+      parallelGroup: 'draft-v1',
+      items: [
+        { role: 'writer', section: '01-intro', task: 'Write intro' },
+        { role: 'writer', section: '02-main', task: 'Write main' },
+      ],
+    }, edCtx);
+    assert.equal(batch.ok, true);
+    assert.equal(batch.async, true);
+    assert.equal(batch.status, 'running');
+    assert.equal(batch.parallel, true);
+    assert.equal(batch.taskIds.length, 2);
+    assert.equal(inFlight.size, 2);
+
+    const run1 = batch.runs[0];
+    const run2 = batch.runs[1];
+
+    // 2. status reports 2 active runs while still in flight
+    const st = await paperService.toolHandlers.paper_dispatch({ action: 'status' }, edCtx);
+    assert.equal(st.ok, true);
+    assert.equal(st.activeCount, 2);
+
+    // 3. Complete run1 -> Host task completes and action:"result" returns full completed output
+    const [flight1, flight2] = [...inFlight.values()];
+    flight1.finish({ state: 'completed', finalText: 'Section 1 written.' });
+    await new Promise(r => setTimeout(r, 20));
+    assert.equal(tasks.get(run1.taskId).status, 'completed');
+    assert.equal(tasks.get(run1.taskId).result.finalText, 'Section 1 written.');
+
+    const res1 = await paperService.toolHandlers.paper_dispatch({ action: 'result', runId: run1.runId }, edCtx);
+    assert.equal(res1.ok, true);
+    assert.equal(res1.status, 'completed');
+    assert.equal(res1.finalText, 'Section 1 written.');
+
+    // 4. Stop run2 cleanly -> aborts handle and cancels Host task
+    const stop2 = await paperService.toolHandlers.paper_dispatch({ action: 'stop', runId: run2.runId }, edCtx);
+    assert.equal(stop2.ok, true);
+    assert.equal(stop2.status, 'stopped');
+    assert.ok(stoppedCount >= 1);
+    assert.equal(tasks.get(run2.taskId).status, 'canceled');
+    void flight2;
+
+    // 5. Self-service paper_dispatch({ action: "start_polish" }):
+    //    - Refused before v1 is READY
+    await assert.rejects(
+      () => paperService.toolHandlers.paper_dispatch({ action: 'start_polish', theme: 'structure' }, edCtx),
+      { code: 'PAPER_POLISH_REQUIRES_READY' },
+    );
+    //    - Promote v1 to READY -> start_polish creates v2, updates active version, and stays idempotent while v2 is IN_PROGRESS
+    await paperService.store.writeText('paper-async-1', 'versions/v1/manuscript/main.tex', '\\documentclass{amsart}\n\\begin{document}\nV1 text.\n\\end{document}\n');
+    const digestV1 = await paperService.store.computeManuscriptDigest('paper-async-1', 'v1');
+    await paperService.store.promoteVersion('paper-async-1', 'v1', { manuscriptDigest: digestV1.digest });
+
+    const forked = await paperService.toolHandlers.paper_dispatch({
+      action: 'start_polish',
+      theme: 'structure',
+      instructions: 'Reorganize geometric reduction ahead of Section 2.',
+    }, edCtx);
+    assert.equal(forked.ok, true);
+    assert.equal(forked.alreadyOpen, false);
+    assert.equal(forked.baseVersion, 'v1');
+    assert.equal(forked.version, 'v2');
+    assert.equal(forked.pipeline, 'polish');
+
+    // Calling start_polish again while v2 is IN_PROGRESS reuses v2 without duplicating v3
+    const repeated = await paperService.toolHandlers.paper_dispatch({ action: 'start_polish', theme: 'structure' }, edCtx);
+    assert.equal(repeated.ok, true);
+    assert.equal(repeated.alreadyOpen, true);
+    assert.equal(repeated.version, 'v2');
+
+    // v2 is editable while v1 remains frozen
+    const v2Write = await paperService.toolHandlers.paper_file({
+      action: 'write',
+      path: 'versions/v2/manuscript/main.tex',
+      content: '\\documentclass{amsart}\n\\begin{document}\nV2 polished text.\n\\end{document}\n',
+    }, edCtx);
+    assert.equal(v2Write.ok, true);
+    await assert.rejects(
+      () => paperService.toolHandlers.paper_file({
+        action: 'write',
+        path: 'versions/v1/manuscript/main.tex',
+        content: 'tamper',
+      }, edCtx),
+      { code: 'PAPER_VERSION_FROZEN' },
+    );
+  } finally {
+    await paperService.dispose();
+    await fs.rm(dataDir, { recursive: true, force: true });
+  }
 });

@@ -235,7 +235,22 @@ function confirmRoleTools(status, agentId, appTools) {
 function confirmModelCatalog(catalog, selected) {
   check(ok(catalog) && Array.isArray(catalog.models), 'MODEL_CATALOG_INVALID');
   const validModels = catalog.models.filter((row) => model(row));
-  check(validModels.some((row) => row.provider === selected.provider && row.id === selected.id), 'MODEL_NOT_AVAILABLE');
+  const matched = validModels.find((row) => row.provider === selected.provider && row.id === selected.id);
+  check(Boolean(matched), 'MODEL_NOT_AVAILABLE');
+  return matched;
+}
+function resolveSavedThinkingLevel(selected, catalogRow) {
+  const raw = selected?.thinkingLevel;
+  if (typeof raw !== 'string') return null;
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed.length > 128 || /[\x00-\x1f\x7f]/.test(trimmed) || trimmed === 'auto') return null;
+  if (catalogRow?.reasoning === false) return null;
+  const supported = [
+    ...(Array.isArray(catalogRow?.thinkingLevels) ? catalogRow.thinkingLevels : []),
+    ...(Array.isArray(catalogRow?.customThinkingLevels) ? catalogRow.customThinkingLevels : []),
+  ];
+  if (supported.length > 0 && !supported.includes(trimmed)) return null;
+  return trimmed;
 }
 function confirmToolCatalog(tools, appTools) {
   // Registration is not session availability; the Host still gates setActiveTools.
@@ -352,7 +367,9 @@ export async function createProjectMainSession(sdk, input) {
     const status = await profiles.getRoleToolStatus('main', { additionalAppTools: includeGoalTools ? ['math_project', 'math_goal_main'] : ['math_project'] });
     confirmRoleTools(status, state.agentId, appTools);
     state.phase = 'model-catalog';
-    confirmModelCatalog(await sdk.models.listAvailable(), state.model);
+    const matchedModelRow = confirmModelCatalog(await sdk.models.listAvailable(), state.model);
+    const effectiveThinkingLevel = resolveSavedThinkingLevel(selected, matchedModelRow);
+    if (effectiveThinkingLevel) state.thinkingLevel = effectiveThinkingLevel;
     state.phase = 'tool-catalog';
     confirmToolCatalog(await sdk.tools.list({ scope: 'own' }), appTools);
     await profiles.syncRolePrompts?.().catch(() => null);
@@ -362,7 +379,9 @@ export async function createProjectMainSession(sdk, input) {
     await persist(); // Failure here must not create a visible session.
     createAttempted = true;
     const created = await sdk.sessions.create({ agentId: state.agentId, cwd, namespace: 'home', memoryEnabled: false,
-      model: copy(state.model), ...(kind === null ? {} : { kind }) });
+      model: copy(state.model),
+      ...(effectiveThinkingLevel ? { thinkingLevel: effectiveThinkingLevel } : {}),
+      ...(kind === null ? {} : { kind }) });
     state.creation = creationInfo(created);
     state.sessionId = state.creation?.sessionId ?? state.creation?.sessionRef?.sessionId ?? null;
     state.sessionPath = state.creation?.sessionPath ?? state.creation?.sessionRef?.sessionPath ?? state.creation?.path ?? null;
@@ -378,6 +397,9 @@ export async function createProjectMainSession(sdk, input) {
       && created.namespace === 'home' && created.visibility === 'public' && created.ownerPluginId === APP
       && created.agentId === state.agentId && created.cwd === cwd && created.kind === kind, 'SESSION_BINDING_MISMATCH');
     check(state.sessionModel?.provider === state.model.provider && state.sessionModel?.id === state.model.id, 'SESSION_MODEL_MISMATCH');
+    if (effectiveThinkingLevel && created.thinkingLevel !== effectiveThinkingLevel && typeof sdk.sessions.update === 'function') {
+      await sdk.sessions.update({ sessionId: state.sessionId, thinkingLevel: effectiveThinkingLevel }).catch(() => null);
+    }
     const info = await confirmIdentity(sdk, state);
     state.phase = 'model-readback';
     state.modelReadback = { source: 'sessions.context', state: 'pending', sessionId: null, model: null, configurationConfirmed: false, error: null };

@@ -31,7 +31,7 @@ function fmtTime(ts) {
   try { return new Date(ts).toLocaleString(); } catch { return '—'; }
 }
 
-export function mountPapersView(root, { fetchApi }) {
+export function mountPapersView(root, { fetchApi, saveFile = null }) {
   if (!root || typeof fetchApi !== 'function') {
     return Object.freeze({ refresh: async () => {}, dispose: () => {} });
   }
@@ -68,8 +68,34 @@ export function mountPapersView(root, { fetchApi }) {
     return res.blob();
   }
 
+  function bytesToBase64(bytes) {
+    const chunkSize = 0x8000;
+    const chunks = [];
+    for (let i = 0; i < bytes.length; i += chunkSize) {
+      chunks.push(String.fromCharCode.apply(null, bytes.subarray(i, i + chunkSize)));
+    }
+    return btoa(chunks.join(''));
+  }
+
   async function triggerDownload(paperId, version, kind, filename) {
     const blob = await fetchArtifactBlob(paperId, version, kind);
+    const mimeType = kind === 'zip' ? 'application/zip' : 'application/pdf';
+    if (typeof saveFile === 'function') {
+      const bytes = new Uint8Array(await blob.arrayBuffer());
+      const result = await saveFile({
+        suggestedName: filename,
+        mimeType,
+        contentBase64: bytesToBase64(bytes),
+      });
+      if (result?.kind === 'canceled') return { status: 'canceled' };
+      if (result?.kind === 'saved') {
+        const savedPath = typeof result.resource?.path === 'string' ? result.resource.path : null;
+        return { status: 'saved', path: savedPath };
+      }
+      if (result?.kind === 'download-started') return { status: 'download-started' };
+      if (result?.kind === 'conflict') throw new Error('SAVE_CONFLICT');
+      return { status: 'saved', path: null };
+    }
     const url = URL.createObjectURL(blob);
     activeObjectUrls.push(url);
     const a = document.createElement('a');
@@ -78,6 +104,7 @@ export function mountPapersView(root, { fetchApi }) {
     document.body.appendChild(a);
     a.click();
     a.remove();
+    return { status: 'download-started' };
   }
 
   function renderEmpty(container, title, subtitle) {
@@ -241,20 +268,28 @@ export function mountPapersView(root, { fetchApi }) {
     pdfDlBtn.addEventListener('click', async () => {
       actionStatus.textContent = '正在准备 PDF…';
       try {
-        await triggerDownload(d.paperId, activeVerObj.version, 'pdf', `${d.paperId}-${activeVerObj.version}.pdf`);
-        if (!disposed) actionStatus.textContent = '';
+        const out = await triggerDownload(d.paperId, activeVerObj.version, 'pdf', `${d.paperId}-${activeVerObj.version}.pdf`);
+        if (!disposed) {
+          actionStatus.textContent = out?.status === 'canceled'
+            ? '已取消保存'
+            : out?.path ? `已保存：${out.path}` : '已保存 PDF';
+        }
       } catch {
-        if (!disposed) actionStatus.textContent = 'PDF 下载失败。';
+        if (!disposed) actionStatus.textContent = 'PDF 保存失败（请检查 Math 的文件写入权限）。';
       }
     });
 
     zipDlBtn.addEventListener('click', async () => {
       actionStatus.textContent = '正在打包 arXiv 源码…';
       try {
-        await triggerDownload(d.paperId, activeVerObj.version, 'zip', `${d.paperId}-${activeVerObj.version}-arxiv-source.zip`);
-        if (!disposed) actionStatus.textContent = activeVerObj.artifacts?.hasBbl ? '已下载（含 .bbl）' : '已下载';
+        const out = await triggerDownload(d.paperId, activeVerObj.version, 'zip', `${d.paperId}-${activeVerObj.version}-arxiv-source.zip`);
+        if (!disposed) {
+          if (out?.status === 'canceled') actionStatus.textContent = '已取消保存';
+          else if (out?.path) actionStatus.textContent = activeVerObj.artifacts?.hasBbl ? `已保存（含 .bbl）：${out.path}` : `已保存：${out.path}`;
+          else actionStatus.textContent = activeVerObj.artifacts?.hasBbl ? '已保存（含 .bbl）' : '已保存';
+        }
       } catch {
-        if (!disposed) actionStatus.textContent = '源码包下载失败。';
+        if (!disposed) actionStatus.textContent = '源码包保存失败（请检查 Math 的文件写入权限）。';
       }
     });
 

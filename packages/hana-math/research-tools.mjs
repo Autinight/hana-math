@@ -9,11 +9,6 @@ import { normalizeResearchWorkerPolicy, MAX_TIMER_SECONDS } from './worker-polic
 import { DEFAULT_PROJECT_WORKERS, MIN_PROJECT_WORKERS, MAX_PROJECT_WORKERS, PROJECT_WORKER_IDS, isProjectWorkerCount, isProjectWorkerId } from './project-workers.mjs';
 import { factPageOptions, validateFactPage, MODEL_TOOL_TEXT_BYTES } from './fact-page.mjs';
 import { normalizeWorkerDispatch, WORKER_DISPLAY_TITLE_GUIDANCE } from './worker-selection.mjs';
-import { snapshotPaperRevisionRequest } from './paper-revision-input.mjs';
-import { snapshotPaperDeliveryRequest } from './paper-delivery.mjs';
-import { snapshotChapterTreeRequest } from './paper-chapter-tree.mjs';
-import { snapshotPaperPlanRequest } from './paper-plan-input.mjs';
-import { snapshotPaperSectionRequest, snapshotPaperStitchRequest } from './paper-section-input.mjs';
 import { operatorFields, updateOperatorAnswers } from './operator-interview.mjs';
 import { WORKER_CONTEXT_TOOL, WORKER_CONTEXT_SECTIONS, WORKER_CONTEXT_SYMBOL_LIMIT, WORKER_CONTEXT_SYMBOL_PATTERN, validWorkerContextInput } from './worker-context.mjs';
 
@@ -163,19 +158,7 @@ function validate(name, input, projects = false) {
     check(projects, 'PROJECT_SERVICE_REQUIRED');
     const actions = { operator_read: [], operator_save: ['answers'], create: ['problem', 'operatorProfile', 'workerPolicy', 'workers', 'startGoal'], list: [], status: ['projectId'], ipc_usage: ['projectId'], set_max_rounds: ['projectId', 'maxRounds'], start: ['projectId', 'workerId', 'timeoutSeconds', 'model', 'thinkingLevel'],
       worker_models: ['projectId', 'offset', 'limit'], doctor: ['projectId'], resume_setup: ['projectId'], recheck: ['projectId', 'workerId', 'runId'], reconcile_runs: ['projectId', 'runIds', 'mode'], stop: ['projectId', 'workerId', 'force'], result: ['projectId', 'factId', 'cursor', 'limit'], graph: ['projectId'], dashboard_snapshot: ['projectId'], dashboard_overview: ['projectId'], dashboard_follow: ['projectId'], dashboard_unfollow: ['projectId'], verification_reads: ['projectId', 'runId', 'submissionId'],
-      finalize: ['projectId', 'paperId', 'factIds'], summary: ['projectId', 'language'], summary_status: ['projectId', 'reportId'], summary_result: ['projectId', 'reportId'], summary_stop: ['projectId', 'reportId'],
-      paper_stitch: ['projectId', 'planReportId', 'finalSectionReportId'],
-      paper_section: ['projectId', 'planReportId', 'previousSectionReportId'], paper_section_status: ['projectId', 'reportId'], paper_section_result: ['projectId', 'reportId'], paper_section_stop: ['projectId', 'reportId'],
-      paper_plan: ['projectId', 'brief', 'paperId', 'instructions', 'factIds'], paper_plan_status: ['projectId', 'reportId'], paper_plan_result: ['projectId', 'reportId'], paper_plan_stop: ['projectId', 'reportId'],
-      paper_subgraph: ['projectId', 'paperId'], paper: ['projectId', 'brief', 'paperId', 'instructions', 'factIds'], paper_status: ['projectId', 'reportId'], paper_result: ['projectId', 'reportId'], paper_stop: ['projectId', 'reportId'],
-      paper_audit: ['projectId', 'reportId', 'planReportId', 'finalSectionReportId'], paper_audit_status: ['projectId', 'reportId'], paper_audit_result: ['projectId', 'reportId'], paper_audit_stop: ['projectId', 'reportId'],
-      paper_revise: ['projectId', 'reportId', 'planReportId', 'finalSectionReportId', 'mode', 'notes', 'factIds', 'missingBacking', 'compileLog'], paper_revision_status: ['projectId', 'reportId'], paper_revision_result: ['projectId', 'reportId'], paper_revision_stop: ['projectId', 'reportId'],
-      paper_verify: ['projectId', 'reportId'], paper_verify_status: ['projectId', 'reportId'], paper_verify_result: ['projectId', 'reportId'], paper_verify_stop: ['projectId', 'reportId'],
-      paper_verify_math: ['projectId', 'reportId', 'planReportId', 'finalSectionReportId'],
-      paper_verify_math_status: ['projectId', 'reportId'], paper_verify_math_result: ['projectId', 'reportId'], paper_verify_math_stop: ['projectId', 'reportId'],
-      paper_compile: ['projectId', 'reportId', 'planReportId', 'finalSectionReportId'],
-      paper_deliver: ['projectId', 'reportId', 'planReportId', 'finalSectionReportId', 'mathReviewReportId', 'compileReportId', 'override', 'allowUncompiledTex'],
-      paper_chapter_tree_stitch: ['projectId', 'host', 'chapters', 'confirmedStyleRules'] };
+      finalize: ['projectId', 'paperId', 'factIds'], summary: ['projectId', 'language'], summary_status: ['projectId', 'reportId'], summary_result: ['projectId', 'reportId'], summary_stop: ['projectId', 'reportId'] };
     check(typeof input.action === 'string' && Object.hasOwn(actions, input.action));
     const required = input.action === 'create' ? ['action', 'problem'] : ['list', 'operator_read'].includes(input.action) ? ['action']
       : input.action === 'operator_save' ? ['action', 'answers']
@@ -183,39 +166,9 @@ function validate(name, input, projects = false) {
       : input.action === 'recheck' ? ['action', 'projectId', 'workerId', 'runId']
       : input.action === 'reconcile_runs' ? ['action', 'projectId', 'mode']
       : input.action === 'verification_reads' ? ['action', 'projectId', 'runId', 'submissionId']
-      : input.action === 'paper_stitch' ? ['action', 'projectId', 'planReportId', 'finalSectionReportId']
-      : input.action === 'paper_section' ? ['action', 'projectId', 'planReportId']
-      : input.action === 'paper_deliver' ? ['action', 'projectId', 'mathReviewReportId']
-      : input.action === 'paper_chapter_tree_stitch' ? ['action', 'projectId', 'host', 'chapters']
-      : ['paper', 'paper_plan'].includes(input.action) ? ['action', 'projectId', 'brief']
-      : ['paper_section_status', 'paper_section_result', 'paper_section_stop', 'paper_plan_status', 'paper_plan_result', 'paper_plan_stop', 'paper_revision_status', 'paper_revision_result', 'paper_revision_stop', 'summary_status', 'summary_result', 'summary_stop', 'paper_status', 'paper_result', 'paper_stop', 'paper_audit_status', 'paper_audit_result', 'paper_audit_stop', 'paper_verify', 'paper_verify_status', 'paper_verify_result', 'paper_verify_stop'].includes(input.action) ? ['action', 'projectId', 'reportId'] : ['action', 'projectId'];
+      : ['summary_status', 'summary_result', 'summary_stop'].includes(input.action) ? ['action', 'projectId', 'reportId'] : ['action', 'projectId'];
     fields(input, ['action', ...actions[input.action]], required);
     if (input.action === 'resume_setup') check(typeof input.projectId === 'string' && /^project-[a-z0-9][a-z0-9-]{0,59}$/.test(input.projectId));
-    if (input.action === 'paper_plan' || ['paper_plan_status', 'paper_plan_result', 'paper_plan_stop'].includes(input.action))
-      snapshotPaperPlanRequest(input, { tool: true, read: input.action !== 'paper_plan', code: 'RESEARCH_TOOL_INVALID_INPUT' });
-    if (['paper_section', 'paper_section_status', 'paper_section_result', 'paper_section_stop'].includes(input.action))
-      snapshotPaperSectionRequest(input, { tool: true, read: input.action !== 'paper_section', code: 'RESEARCH_TOOL_INVALID_INPUT' });
-    if (input.action === 'paper_stitch') snapshotPaperStitchRequest(input, { tool: true, code: 'RESEARCH_TOOL_INVALID_INPUT' });
-    if (input.action === 'paper_audit') {
-      const { action, ...selector } = input;
-      const code = 'RESEARCH_TOOL_INVALID_INPUT';
-      if (Object.hasOwn(selector, 'reportId')) snapshotPaperSectionRequest(selector, { read: true, code });
-      else snapshotPaperStitchRequest(selector, { code });
-    }
-    if (paperMathActions.includes(input.action)) {
-      const { action, ...selector } = input;
-      const code = 'RESEARCH_TOOL_INVALID_INPUT';
-      if (action === 'paper_verify_math' && !Object.hasOwn(selector, 'reportId')) snapshotPaperStitchRequest(selector, { code });
-      else snapshotPaperSectionRequest(selector, { read: true, code });
-    }
-    if (input.action === 'paper_revise') snapshotPaperRevisionRequest(input, { tool: true, code: 'RESEARCH_TOOL_INVALID_INPUT' });
-    if (input.action === 'paper_compile') {
-      const { action: _action, ...selector } = input;
-      if (Object.hasOwn(selector, 'reportId')) snapshotPaperSectionRequest(selector, { read: true, code: 'RESEARCH_TOOL_INVALID_INPUT' });
-      else snapshotPaperStitchRequest(selector, { code: 'RESEARCH_TOOL_INVALID_INPUT' });
-    }
-    if (input.action === 'paper_deliver') snapshotPaperDeliveryRequest(input, { tool: true, code: 'RESEARCH_TOOL_INVALID_INPUT' });
-    if (input.action === 'paper_chapter_tree_stitch') snapshotChapterTreeRequest(input, { tool: true, code: 'RESEARCH_TOOL_INVALID_INPUT' });
     if (input.action === 'operator_save') {
       try { updateOperatorAnswers({}, input.answers); } catch { throw error('RESEARCH_TOOL_INVALID_INPUT'); }
       check(Object.keys(input.answers).length > 0);
@@ -243,9 +196,7 @@ function validate(name, input, projects = false) {
       optional(input, 'reportId', v => check(typeof v === 'string' && /^report-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(v)));
       optional(input, 'timeoutSeconds', (v) => integer(v, 60, MAX_TIMER_SECONDS)); optional(input, 'force', v => check(typeof v === 'boolean'));
       optional(input, 'paperId', id);
-      optional(input, 'brief', v => string(v, 32 * 1024, true));
-      optional(input, 'instructions', v => string(v, 32 * 1024));
-      optional(input, 'factIds', v => { check(Array.isArray(v) && (['paper', 'paper_plan', 'paper_revise'].includes(input.action) || v.length > 0) && v.length <= 64 && new Set(v).size === v.length); Array.from(v).forEach(fid); });
+      optional(input, 'factIds', v => { check(Array.isArray(v) && v.length > 0 && v.length <= 64 && new Set(v).size === v.length); Array.from(v).forEach(fid); });
       optional(input, 'language', v => check(typeof v === 'string' && v.trim().length > 0 && v.length <= 64 && LANGUAGE_NAME.test(v)));
     }
   } else if (name === 'gm_add') {
@@ -557,31 +508,9 @@ const problemSchema = { ...str(128 * 1024, true), description: 'Complete origina
 const workerIdSchema = { type: 'string', enum: PROJECT_WORKER_IDS };
 const LANGUAGE_NAME = /^[^\x00-\x1f\x7f\x85\u2028\u2029]{1,64}$/;
 const languageSchema = { type: 'string', minLength: 1, maxLength: 64, description: 'Report narrative language name (e.g. English, Chinese, Japanese), default English.' };
-const paperBriefSchema = { ...str(32 * 1024, true), description: 'Required writing brief; nonblank, well-formed Unicode, no NUL, at most 32 KiB UTF-8.' };
-const paperInstructionsSchema = { ...str(32 * 1024), description: 'Optional writing instructions; well-formed Unicode, no NUL, at most 32 KiB UTF-8.' };
-const paperReportIdSchema = { type: 'string', pattern: '^report-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' };
 const operatorAnswersSchema = { ...obj(Object.fromEntries(operatorFields.map(key => [key, nil(key === 'spendWarningUsd'
   ? { type: 'number', minimum: 0, description: 'USD warning only, not a stop or charge.' }
   : str(1024, true))])), []), minProperties: 1 };
-const paperMathActions = ['paper_verify_math', 'paper_verify_math_status', 'paper_verify_math_result', 'paper_verify_math_stop'];
-const missingBackingSchema = { type: 'array', minItems: 1, maxItems: 16, items: str(1024, true) };
-const deliveryOverrideSchema = obj({ reason: str(2048, true) });
-const chapterIdSchema = { type: 'string', pattern: '^[a-z0-9][a-z0-9_-]{0,31}$' };
-const chapterHostSchema = {
-  oneOf: [
-    obj({ reportId: paperReportIdSchema, assemblyAnchor: str(1024, true) }, ['reportId']),
-    obj({ planReportId: paperReportIdSchema, finalSectionReportId: paperReportIdSchema, assemblyAnchor: str(1024, true) }, ['planReportId', 'finalSectionReportId']),
-  ],
-};
-const chapterItemSchema = {
-  oneOf: [
-    obj({ chapterId: chapterIdSchema, title: str(1024, true), reportId: paperReportIdSchema,
-      dependsOn: { type: 'array', maxItems: 32, uniqueItems: true, items: chapterIdSchema }, hostPointerLabel: str(256, true) }, ['chapterId', 'title', 'reportId']),
-    obj({ chapterId: chapterIdSchema, title: str(1024, true), planReportId: paperReportIdSchema, finalSectionReportId: paperReportIdSchema,
-      dependsOn: { type: 'array', maxItems: 32, uniqueItems: true, items: chapterIdSchema }, hostPointerLabel: str(256, true) }, ['chapterId', 'title', 'planReportId', 'finalSectionReportId']),
-  ],
-};
-const confirmedStyleRulesSchema = obj({ confirmedByOperator: { const: true }, rules: str(16 * 1024, true) });
 const projectVariants = [
   obj({ action: { const: 'operator_read' } }),
   obj({ action: { const: 'operator_save' }, answers: operatorAnswersSchema }),
@@ -602,55 +531,15 @@ const projectVariants = [
   obj({ action: { const: 'finalize' }, projectId: idSchema, paperId: idSchema, factIds: { type: 'array', minItems: 1, maxItems: 64, uniqueItems: true, items: fidSchema } }, ['action', 'projectId']),
   obj({ action: { const: 'summary' }, projectId: idSchema, language: languageSchema }, ['action', 'projectId']),
   ...['summary_status', 'summary_result', 'summary_stop'].map(action => obj({ action: { const: action }, projectId: idSchema, reportId: idSchema }, ['action', 'projectId', 'reportId'])),
-  obj({ action: { const: 'paper_subgraph' }, projectId: idSchema, paperId: idSchema }, ['action', 'projectId']),
-  obj({ action: { const: 'paper' }, projectId: idSchema, brief: paperBriefSchema, paperId: idSchema, instructions: paperInstructionsSchema,
-    factIds: { type: 'array', minItems: 0, maxItems: 64, uniqueItems: true, items: fidSchema } }, ['action', 'projectId', 'brief']),
-  obj({ action: { const: 'paper_plan' }, projectId: idSchema, brief: paperBriefSchema, paperId: idSchema, instructions: paperInstructionsSchema,
-    factIds: { type: 'array', minItems: 0, maxItems: 64, uniqueItems: true, items: fidSchema } }, ['action', 'projectId', 'brief']),
-  obj({ action: { const: 'paper_stitch' }, projectId: idSchema, planReportId: paperReportIdSchema, finalSectionReportId: paperReportIdSchema }),
-  obj({ action: { const: 'paper_section' }, projectId: idSchema, planReportId: paperReportIdSchema, previousSectionReportId: paperReportIdSchema }, ['action', 'projectId', 'planReportId']),
-  ...['paper_section_status', 'paper_section_result', 'paper_section_stop'].map(action => obj({ action: { const: action }, projectId: idSchema, reportId: paperReportIdSchema })),
-  ...['paper_plan_status', 'paper_plan_result', 'paper_plan_stop'].map(action => obj({ action: { const: action }, projectId: idSchema, reportId: paperReportIdSchema })),
-  obj({ action: { const: 'paper_revise' }, projectId: idSchema, reportId: paperReportIdSchema, mode: { const: 'citation' } }, ['action', 'projectId', 'reportId']),
-  obj({ action: { const: 'paper_revise' }, projectId: idSchema, reportId: paperReportIdSchema,
-    mode: { const: 'operator-notes' }, notes: paperBriefSchema }),
-  obj({ action: { const: 'paper_revise' }, projectId: idSchema, planReportId: paperReportIdSchema, finalSectionReportId: paperReportIdSchema,
-    mode: { const: 'operator-notes' }, notes: paperBriefSchema }),
-  obj({ action: { const: 'paper_revise' }, projectId: idSchema, reportId: paperReportIdSchema,
-    mode: { const: 'gap-fill' }, factIds: { type: 'array', minItems: 0, maxItems: 16, uniqueItems: true, items: fidSchema },
-    notes: paperBriefSchema, missingBacking: missingBackingSchema }, ['action', 'projectId', 'reportId', 'mode', 'factIds', 'notes']),
-  obj({ action: { const: 'paper_revise' }, projectId: idSchema, reportId: paperReportIdSchema,
-    mode: { const: 'compile-fix' }, compileLog: paperBriefSchema }),
-  obj({ action: { const: 'paper_revise' }, projectId: idSchema, planReportId: paperReportIdSchema, finalSectionReportId: paperReportIdSchema,
-    mode: { const: 'compile-fix' }, compileLog: paperBriefSchema }),
-  obj({ action: { const: 'paper_audit' }, projectId: idSchema, reportId: paperReportIdSchema }),
-  obj({ action: { const: 'paper_audit' }, projectId: idSchema, planReportId: paperReportIdSchema, finalSectionReportId: paperReportIdSchema }),
-  ...['paper_revision_status', 'paper_revision_result', 'paper_revision_stop', 'paper_status', 'paper_result', 'paper_stop', 'paper_audit_status', 'paper_audit_result', 'paper_audit_stop', 'paper_verify', 'paper_verify_status', 'paper_verify_result', 'paper_verify_stop'].map(action => obj({ action: { const: action }, projectId: idSchema, reportId: paperReportIdSchema })),
-  ...paperMathActions.map(action => obj({ action: { const: action }, projectId: idSchema, reportId: paperReportIdSchema })),
-  obj({ action: { const: 'paper_verify_math' }, projectId: idSchema, planReportId: paperReportIdSchema, finalSectionReportId: paperReportIdSchema }),
-  obj({ action: { const: 'paper_compile' }, projectId: idSchema, reportId: paperReportIdSchema }),
-  obj({ action: { const: 'paper_compile' }, projectId: idSchema, planReportId: paperReportIdSchema, finalSectionReportId: paperReportIdSchema }),
-  obj({ action: { const: 'paper_deliver' }, projectId: idSchema, reportId: paperReportIdSchema, mathReviewReportId: paperReportIdSchema,
-    compileReportId: paperReportIdSchema, override: deliveryOverrideSchema, allowUncompiledTex: { type: 'boolean' } }, ['action', 'projectId', 'reportId', 'mathReviewReportId']),
-  obj({ action: { const: 'paper_deliver' }, projectId: idSchema, planReportId: paperReportIdSchema, finalSectionReportId: paperReportIdSchema,
-    mathReviewReportId: paperReportIdSchema, compileReportId: paperReportIdSchema, override: deliveryOverrideSchema, allowUncompiledTex: { type: 'boolean' } },
-    ['action', 'projectId', 'planReportId', 'finalSectionReportId', 'mathReviewReportId']),
-  obj({ action: { const: 'paper_chapter_tree_stitch' }, projectId: idSchema, host: chapterHostSchema,
-    chapters: { type: 'array', minItems: 1, maxItems: 32, items: chapterItemSchema }, confirmedStyleRules: confirmedStyleRulesSchema },
-    ['action', 'projectId', 'host', 'chapters']),
   ...resultVariants('projectId'),
   ...['status', 'start', 'stop'].map((action) => obj({ action: { const: action }, projectId: idSchema,
     ...(['start', 'stop'].includes(action) ? { workerId: workerIdSchema } : {}), ...(action === 'start' ? { timeoutSeconds: int(60, MAX_TIMER_SECONDS), ...dispatchProperties } : {}),
     ...(action === 'stop' ? { force: { type: 'boolean' } } : {}) }, ['action', 'projectId'])),
 ];
-const projectSchema = { ...obj({ action: { type: 'string', enum: ['operator_read', 'operator_save', 'ipc_usage', 'set_max_rounds', 'paper_stitch', 'paper_section', 'paper_section_status', 'paper_section_result', 'paper_section_stop', 'paper_plan', 'paper_plan_status', 'paper_plan_result', 'paper_plan_stop', 'paper_revise', 'paper_revision_status', 'paper_revision_result', 'paper_revision_stop', 'create', 'resume_setup', 'list', 'status', 'start', 'stop', 'result', 'graph', 'dashboard_snapshot', 'dashboard_overview', 'dashboard_follow', 'dashboard_unfollow', 'worker_models', 'doctor', 'recheck', 'reconcile_runs', 'verification_reads', 'finalize', 'summary', 'summary_status', 'summary_result', 'summary_stop', 'paper_subgraph', 'paper', 'paper_status', 'paper_result', 'paper_stop', 'paper_audit', 'paper_audit_status', 'paper_audit_result', 'paper_audit_stop', 'paper_verify', 'paper_verify_status', 'paper_verify_result', 'paper_verify_stop', ...paperMathActions, 'paper_compile', 'paper_deliver', 'paper_chapter_tree_stitch'] },
+const projectSchema = { ...obj({ action: { type: 'string', enum: ['operator_read', 'operator_save', 'ipc_usage', 'set_max_rounds', 'create', 'resume_setup', 'list', 'status', 'start', 'stop', 'result', 'graph', 'dashboard_snapshot', 'dashboard_overview', 'dashboard_follow', 'dashboard_unfollow', 'worker_models', 'doctor', 'recheck', 'reconcile_runs', 'verification_reads', 'finalize', 'summary', 'summary_status', 'summary_result', 'summary_stop'] },
   answers: operatorAnswersSchema, problem: problemSchema, operatorProfile: operatorProfileSchema, workerPolicy: workerPolicySchema, maxRounds: int(0, Number.MAX_SAFE_INTEGER), workers: workersSchema, startGoal: { type: 'boolean' }, ...dispatchProperties, projectId: idSchema, workerId: workerIdSchema, runId: idSchema, runIds: { type: 'array', minItems: 1, maxItems: 64, uniqueItems: true, items: { ...idSchema, pattern: '^run-[a-z0-9][a-z0-9-]{0,59}$' } }, submissionId: idSchema, timeoutSeconds: int(60, 900), force: { type: 'boolean' }, factId: fidSchema, ...pagingProperties, offset: int(0, Number.MAX_SAFE_INTEGER),
-  paperId: idSchema, factIds: { type: 'array', minItems: 0, maxItems: 64, uniqueItems: true, items: fidSchema }, language: languageSchema, reportId: idSchema, planReportId: paperReportIdSchema, previousSectionReportId: paperReportIdSchema, finalSectionReportId: paperReportIdSchema, brief: paperBriefSchema, instructions: paperInstructionsSchema,
-  mode: { type: 'string', enum: ['citation', 'operator-notes', 'gap-fill', 'compile-fix', 'inspect', 'apply'] }, notes: paperBriefSchema,
-  missingBacking: missingBackingSchema, compileLog: paperBriefSchema, mathReviewReportId: paperReportIdSchema, compileReportId: paperReportIdSchema,
-  override: deliveryOverrideSchema, allowUncompiledTex: { type: 'boolean' },
-  host: chapterHostSchema, chapters: { type: 'array', minItems: 1, maxItems: 32, items: chapterItemSchema },
-  confirmedStyleRules: confirmedStyleRulesSchema }, ['action']), oneOf: projectVariants };
+  paperId: idSchema, factIds: { type: 'array', minItems: 1, maxItems: 64, uniqueItems: true, items: fidSchema }, language: languageSchema, reportId: idSchema,
+  mode: { type: 'string', enum: ['inspect', 'apply'] } }, ['action']), oneOf: projectVariants };
 const goalIdentity = { projectId: { ...idSchema, pattern: '^project-[a-z0-9][a-z0-9-]{0,59}$' },
   goalId: { ...idSchema, pattern: '^goal-[a-z0-9][a-z0-9-]{0,59}$' }, generation: int(1, Number.MAX_SAFE_INTEGER) };
 const restartAuthorizationSchema = obj({ resume: { type: 'string', enum: ['none', 'preserve-budget'] } });
@@ -684,7 +573,7 @@ const descriptions = {
   math_goal_main: 'Bound project main only. Control an already authorized Goal from its bound project main. Use status, resume, acknowledge, wait, continue_work, pause, stop, or complete with the current projectId (and exact goalId/generation for acknowledge/wait/continue_work/complete). Resume reactivates this project’s paused, stopped, blocked, or parked historical Goal after restart without replenishing a capped continuation allowance; if resume fails with PROJECT_WORKER_UNSETTLED after restart, call math_project({action:"reconcile_runs", projectId, mode:"inspect"|"apply"}) or recheck to settle confirmed terminal historical worker runs, then retry resume. Acknowledge only substantive reviews performed; wait requires all pending reviews to be acknowledged. Pause stops automatic main inputs while workers continue. Stop and complete request project workers to stop; stop.force requests immediate termination. Complete records the main decision after checking the supplied canonical facts exist; it does not assess target coverage or perform the creator’s finalize action.',
   math_goal: 'Manage the project main Goal (creator-only for start; creator or bound main for resume/status/pause/stop). Note: math_project create already activates the project Goal and starts Main in one step by default (startGoal defaults to true); only call math_goal start when the project was created with startGoal:false (or when a custom maxAutomaticContinues/restartAuthorization is needed). Prerequisite for start: the project created via math_project create MUST first finish setup and reach state="ready" (wait for the create taskId to settle or check math_project status before calling math_goal start). Starting the Goal activates the bound Main session so Main reads OPERATOR.md (including any worker roster or per-worker model/thinkingLevel preferences passed in operatorProfile), assigns tasks via math_assign, and starts workers via math_project start. Starting long-term research requires prior explicit operator authorization and authorized:true; only the creator may start. Only start accepts restartAuthorization:{resume:"none"|"preserve-budget"}; omission means no automatic restart. On App restart, old Goals stay parked and do not auto-resume. Either the creator (math_goal resume) or the bound main (math_goal_main resume) may explicitly resume a paused, stopped, or parked historical Goal after its own binding, budget and cleanup checks; parent main may also resume delegated subprojects via math_subgoal subproject_resume. preserve-budget retains its reservation policy; restarting the App never widens this authorization. start/resume.maxAutomaticContinues (creator-only) sets the continuation reservation limit: omitted or 0 means unlimited; positive values count reservations, not model calls or mathematical progress. Deadline reviews do not consume reservations. Exhaustion leaves the Goal active in budget wait; reviews, continue_work and global memory do not refill it. Creator pause/resume starts a new epoch and resets reservations. Acknowledge due reviews after substantive review work with exact goalId, generation and controlAt/auditAt; wait only when no review is pending. continue_work resumes useful work in an active Goal. Pause stops automatic main inputs while existing workers continue; stop or complete also requests worker stopping, and stop.force requests immediate termination. complete checks fact existence, not target coverage, and does not perform creator-only math_project finalize.',
   math_research: 'Run bounded research with saved roles. run requires user authorization, lasts at most 900 seconds and uses at most 3 worker turns. status and result inspect without restarting; pending/finished does not establish the whole problem. result can deliver one complete proof attachment. stop requests termination. setup_status reads role setup; set_tool_mode saves a mode after the run stops and does not grant Host permissions.',
-  math_project: 'Manage projects with saved roles. Creator startup workflow (follow in order when the user asks to configure a project and launch research): (1) Optionally call math_context({action:"role_status"}) to verify main/worker/verifier/explorer roles have saved models (if unconfigured, ask the user to configure them in Math settings), and math_project({action:"operator_read"}) to check shared preferences. (2) Call math_project({action:"create", problem, workers, workerPolicy, operatorProfile, startGoal}): set workers (1..7, default 1, fixed at create as worker-1..worker-N), optional workerPolicy ({maxRounds, roundTimeoutSeconds, roundDelaySeconds, maxConsecutiveFailures}; omit or {} for Danus defaults 0/14400/5/5; maxRounds:0 is unlimited), and put any user-requested per-worker model/thinkingLevel preferences, worker roster, or research constraints in operatorProfile (omit to snapshot saved operator_save preferences). By default (startGoal omitted or true), create activates the project Goal and sends one combined kickoff message to Main automatically once setup finishes—no separate math_goal start call is needed. Pass startGoal:false ONLY when the user explicitly wants to create an idle project without activating Goal or starting Main (0 tokens until started later via math_goal start). Do NOT call math_assign, math_project worker_models, or math_project start from the creator chat: those are bound-main-only; Main reads OPERATOR.md and configures/assigns/starts each worker itself. (3) create returns {state:"queued", projectId, taskId} asynchronously; wait for taskId to settle (or check math_project({action:"status", projectId})) until state="ready". dashboard_follow and dashboard_unfollow require an explicit request in the original project-creation conversation and only accept projectId. They grant or revoke permission for local Σ to keep following that project across restarts, for verified new activity or a confirmed terminal result associated with that project. App startup does not replay old research; an unfinished previous run can block that project’s next worker, without requiring other projects to recover it. If the project already ended and no terminal dashboard was archived, explicit follow may show its current saved results read-only when all research is confirmed idle and no active or trusted terminal view takes precedence. The reading basis is not an end time. Never infer consent or migrate an older project without it. These actions do not select an arbitrary dashboard target, start, stop or resume a Goal or worker, or change .hanamathboard document permissions. dashboard_snapshot is creator-only: export one complete fact-graph snapshot as a same-conversation attachment; no automatic refresh. dashboard_overview is creator-only: read one point-in-time project summary with counts, verdicts and sampling time; no finding bodies, attachment or automatic refresh. ipc_usage is a creator-only, non-atomic App-wide managed IPC capacity read, not project attribution or cleanup. paper_stitch is creator-only: select a frozen plan and completed terminal section to export main.tex as text. No new research, writer or compilation. paper_section is creator-only: one explicit next section from a clean settled paper_plan, with optional previousSectionReportId; omission starts index 0, explicit retries may branch. End-of-plan returns no_next_section without creating a report, task or writer. Results deliver only section.tex, SECTION_RESULT.json and inherited REFERENCE_LEDGER.md; raw response/provenance are archived separately. Flagged blockers may advance; leaks/empty output fail. Historical fragments do not certify current chain validity, body coverage, labels, macros, citations, mathematics, assembly or compilation. paper_section_status/result/stop accept projectId and reportId. paper_plan is creator-only: an explicit phase-1 linear section-plan preview, not a paper-source, automatic chunk-trigger claim, section writer, stitch or PDF. It needs a finalized target and nonblank brief; paperId defaults to main. Omitted/empty factIds covers the full target closure (including 10 or more headlines); explicit selection permits 0..64 unique IDs and must include every headline. It may cover the entire closure. Outside-target same-project selections retain warnings. Only coverage canonical statements and predecessors are supplied, never proofs/intuition or unselected ancestor statements; the reference ledger is the validation-union adaptation. paper_plan_status/result/stop use its reportId. Clean completed plans expose exact-once normalized coverage only, not section ordering, citation correctness, mathematics, style or compilation acceptance. Default files are PLANNER_BLOCKS.json, SECTION_PLAN.json and REFERENCE_LEDGER.md, not raw-response.txt or any TeX source. 128 input sections, 4096 UTF-8 bytes per title/label and 512 KiB prompt are explicit App resource guardrails, not claims about Host hard limits or upstream automatic trigger thresholds. The effective shared research-session finalText limit is 512 KiB; oversized finalText is rejected, not truncated. The planner parser/artifact guard is separately 2 MiB, not a usable session output allowance. Creator only: paper_subgraph reads the finalized target closure as a compact statement-only skeleton, with no proof or reference text; paperId defaults to main. It accepts no selection or brief, creates no writer/session/report/TeX, and does not change paper writing. Existing Core runtime/task/audit bookkeeping may occur; this is not a zero-write promise. Creator or bound main (or parent main for a delegated subproject): recheck requires explicit projectId, workerId and runId (no all/default worker), actively rechecks a loaded terminal worker run with a transient recovery fence and may remove schedules, abort sessions, fail tasks. It is not read-only or doctor and never starts/replays research. mutationAttempts are cumulative attempts for the shared cleanup job, not successful actions or actions initiated by a joiner; recheckPending means that job is still in flight. RECHECK_NOT_NEEDED means no current recovery fence and no reconciliation by this request, not proof of resource readiness or credit for a historical request. Creator or bound main (or parent main for a delegated subproject): reconcile_runs accepts projectId, mode ("inspect" or "apply"), and optional runIds (omitted covers all project runs). inspect reports per-run concrete settlement blockers (sessions, tasks, core tasks, schedules, submissions, pending mutations, flags) without writes. apply verifies run ownership and Host state, settles confirmed terminal runs preserving their true terminal state/error without replaying work or promoting unverified submissions to facts, persists settlement idempotently, and reports exact missing evidence when insufficient. Bound main only: doctor reads loaded project/Goal/run/Core diagnostics without refreshing, repairing or replaying; unknown remains unknown and does not certify recovery readiness. worker_models reads the current model directory with offset (default 0) and limit (default 32, maximum 64), supported thinking levels and persistent permission status. Optional model/thinkingLevel on math_assign replace pending choices; start overrides supplied fields and inherits others. Omission uses saved-role/model defaults without changing presets. create requires operator authorization and the original problem; workerPolicy overrides Danus round defaults; workers fixes worker-1..worker-N. set_max_rounds is creator-only: updates a configured project’s workerPolicy.maxRounds (0 means unlimited) for subsequent worker starts without changing other policy fields, running or historical runs, or legacy projects without workerPolicy. multi-worker start requires workerId; stop without it stops all. Runs have no total timeout unless timeoutSeconds is set; stop waits for a round boundary unless force is true. result returns preview pages: continue with nextCursor from the same asOf and never mix observations; factId returns a complete fact. graph: offline previews of the verified index and predecessor edges, max 2048 facts/32768 edges; drift or size refusal exports nothing. finalize is creator-only and selects paper facts. summary is creator-only; summary_status, summary_result, and summary_stop use its reportId. For a clean progress report, summary_result stages the original Markdown and, when it can be rendered offline, an HTML attachment with typeset formulas. The top-level fileId is the Markdown. For PDF, in the creator conversation, use the staged html.resource.fileId to materialize that HTML attachment, then call the Host office_html-to-pdf tool with its htmlPath and allowJavaScript:false. If HTML was not staged, report html.reason and keep the Markdown; do not print a different source. Deliver the files rather than pasting raw $...$ or LaTeX into the chat. A report refuses revoked or changed captured facts and excludes later facts; metadata records snapshot timing and advancement. paper is creator-only: needs a finalized target (paperId defaults to main) and brief. Optional factIds selects 0..64 unique canonical fact IDs; omitted/empty uses the legacy target closure only when it has fewer than 10 facts. At 10 or more, explicit selection must omit at least one closure fact, even for a superset, and every finalized headline must be selected. Selected full text only is supplied, not unselected internal statements/proofs; citation support comes from the bounded validation union ledger. Outside-target selections persist a warning. Canonical creator preflight occurs before a paper report/task/schedule/writer; Core bookkeeping may occur. Captured material is checked again at queue, model start and publication. Immutable sources; citations, mathematics and compilation remain unverified; no PDF. paper_status/result/stop use its reportId. paper_audit is a creator-only offline reference audit of a completed paper-source, settled revision proposal (proposal.tex), or frozen stitched manuscript (planReportId + finalSectionReportId); citations remain unverified. paper_verify is creator-only: from a completed reference audit, bounded online checks of unverified ledger entries only, writing a new verdicts JSON and ledger. It never changes main.tex, does not review whole-paper mathematics, and does not compile or produce a PDF. Citation status is verified only if every selected entry gets a sourced verified/corrected verdict; otherwise partial or unverified. paper_audit_status/result/stop and paper_verify_status/result/stop use the returned reportId.\n\npaper_revise is creator-only; mode omitted or citation keeps the completed verification-parent path and forbids notes. mode operator-notes requires nonblank well-formed notes (at most 32 KiB UTF-8, no NUL), accepts only a completed clean settled paper-source parent or frozen stitched manuscript (planReportId + finalSectionReportId), archives notes privately without default delivery and requests no citation verification. Notes guide requested edits and necessary adjacent repairs only, never authenticate identity or authorize fabricated verification claims, global style/gap-fill or new mathematics. Both modes return proposal-only edits; editorial-only scope is not mechanically established. In citation mode, paper_revise is creator-only and accepts only a completed, settled, clean reference-verification report, never a revision. Complete patch blocks are processed in order: empty, unchanged, missing, ambiguous or overlapping edits are individually skipped; malformed structure and whole-document/resource gates still reject the response. A new immutable reviewable proposal is produced only when final bytes change. Otherwise paper_revision_result returns no_edits_applied with bounded revisionOutcome diagnostics, proposalProduced:false and no files; repeating result never reruns the model. It never publishes a canonical paper or modifies the parent. paper_revision_status/result/stop use the child reportId. Inherited provenance is hash-bound, archive-only and not revalidated: all mapping labels remain unresolved for edited TeX; none are reusable. The bounded nonexpanding citation scan is syntactic-only literal-key membership in all inherited ledger sections; flagged or incomplete coverage is not verification, and a clean scan certifies neither source identity nor mathematical use. Detailed provenance and citation-scan diagnostics appear only in new REVISION_PROPOSAL.json artifacts; revisionOutcome exposes only bounded counts and skipped-edit reasons. Citation judgment is inherited, not a judgment on revised text; mathematics is unreviewed and compilation not-run. Citation-only scope and mathematical preservation are not certified.',
+  math_project: 'Manage projects with saved roles. Creator startup workflow (follow in order when the user asks to configure a project and launch research): (1) Optionally call math_context({action:"role_status"}) to verify main/worker/verifier/explorer roles have saved models (if unconfigured, ask the user to configure them in Math settings), and math_project({action:"operator_read"}) to check shared preferences. (2) Call math_project({action:"create", problem, workers, workerPolicy, operatorProfile, startGoal}): set workers (1..7, default 1, fixed at create as worker-1..worker-N), optional workerPolicy ({maxRounds, roundTimeoutSeconds, roundDelaySeconds, maxConsecutiveFailures}; omit or {} for Danus defaults 0/14400/5/5; maxRounds:0 is unlimited), and put any user-requested per-worker model/thinkingLevel preferences, worker roster, or research constraints in operatorProfile (omit to snapshot saved operator_save preferences). By default (startGoal omitted or true), create activates the project Goal and sends one combined kickoff message to Main automatically once setup finishes—no separate math_goal start call is needed. Pass startGoal:false ONLY when the user explicitly wants to create an idle project without activating Goal or starting Main (0 tokens until started later via math_goal start). Do NOT call math_assign, math_project worker_models, or math_project start from the creator chat: those are bound-main-only; Main reads OPERATOR.md and configures/assigns/starts each worker itself. (3) create returns {state:"queued", projectId, taskId} asynchronously; wait for taskId to settle (or check math_project({action:"status", projectId})) until state="ready". dashboard_follow and dashboard_unfollow require an explicit request in the original project-creation conversation and only accept projectId. They grant or revoke permission for local Σ to keep following that project across restarts, for verified new activity or a confirmed terminal result associated with that project. App startup does not replay old research; an unfinished previous run can block that project’s next worker, without requiring other projects to recover it. If the project already ended and no terminal dashboard was archived, explicit follow may show its current saved results read-only when all research is confirmed idle and no active or trusted terminal view takes precedence. The reading basis is not an end time. Never infer consent or migrate an older project without it. These actions do not select an arbitrary dashboard target, start, stop or resume a Goal or worker, or change .hanamathboard document permissions. dashboard_snapshot is creator-only: export one complete fact-graph snapshot as a same-conversation attachment; no automatic refresh. dashboard_overview is creator-only: read one point-in-time project summary with counts, verdicts and sampling time; no finding bodies, attachment or automatic refresh. ipc_usage is a creator-only, non-atomic App-wide managed IPC capacity read, not project attribution or cleanup. Creator or bound main (or parent main for a delegated subproject): recheck requires explicit projectId, workerId and runId (no all/default worker), actively rechecks a loaded terminal worker run with a transient recovery fence and may remove schedules, abort sessions, fail tasks. It is not read-only or doctor and never starts/replays research. mutationAttempts are cumulative attempts for the shared cleanup job, not successful actions or actions initiated by a joiner; recheckPending means that job is still in flight. RECHECK_NOT_NEEDED means no current recovery fence and no reconciliation by this request, not proof of resource readiness or credit for a historical request. Creator or bound main (or parent main for a delegated subproject): reconcile_runs accepts projectId, mode ("inspect" or "apply"), and optional runIds (omitted covers all project runs). inspect reports per-run concrete settlement blockers (sessions, tasks, core tasks, schedules, submissions, pending mutations, flags) without writes. apply verifies run ownership and Host state, settles confirmed terminal runs (preserving true terminal state/error) and pre-restart deferred historical running/queued runs (confirming Host stop/terminal state and persisting them as interrupted, while still blocking live in-process runs with RUN_ACTIVE) without replaying work or promoting unverified submissions to facts, persists settlement idempotently, and reports exact missing evidence when insufficient. Bound main only: doctor reads loaded project/Goal/run/Core diagnostics without refreshing, repairing or replaying; unknown remains unknown and does not certify recovery readiness. worker_models reads the current model directory with offset (default 0) and limit (default 32, maximum 64), supported thinking levels and persistent permission status. Optional model/thinkingLevel on math_assign replace pending choices; start overrides supplied fields and inherits others. Omission uses saved-role/model defaults without changing presets. create requires operator authorization and the original problem; workerPolicy overrides Danus round defaults; workers fixes worker-1..worker-N. set_max_rounds is creator-only: updates a configured project’s workerPolicy.maxRounds (0 means unlimited) for subsequent worker starts without changing other policy fields, running or historical runs, or legacy projects without workerPolicy. multi-worker start requires workerId; stop without it stops all. Runs have no total timeout unless timeoutSeconds is set; stop waits for a round boundary unless force is true. result returns preview pages: continue with nextCursor from the same asOf and never mix observations; factId returns a complete fact. graph: offline previews of the verified index and predecessor edges, max 2048 facts/32768 edges; drift or size refusal exports nothing. finalize is creator-only and selects headline target facts. summary is creator-only; summary_status, summary_result, and summary_stop use its reportId. For a clean progress report, summary_result stages the original Markdown and, when it can be rendered offline, an HTML attachment with typeset formulas. The top-level fileId is the Markdown. For PDF, in the creator conversation, use the staged html.resource.fileId to materialize that HTML attachment, then call the Host office_html-to-pdf tool with its htmlPath and allowJavaScript:false. If HTML was not staged, report html.reason and keep the Markdown; do not print a different source. Deliver the files rather than pasting raw $...$ or LaTeX into the chat. A report refuses revoked or changed captured facts and excludes later facts; metadata records snapshot timing and advancement. For paper writing, polishing, TeX compilation, and delivery, use the Paper Studio tool `math_paper` (open to any Hana assistant, read-only on source projects).',
   gm_add: 'Bound main and worker only. Publish a finding to shared global memory (claim + evidence). Verifiable kinds (conclusion/example/counterexample/proof_attempt) require explicit evidence; judgments (plan/direction/obstacle/master_guidance/elaboration) do not. Define your symbols in glossary and reuse project terminology.',
   [WORKER_CONTEXT_TOOL]: 'Active bound worker only. Use {section:"assignment"} to read your current assignment; {section:"guidance"} to read the last appended master guidance in your project (entry is null if none); or {section:"glossary",symbol:"R"} to look up one exact symbol. Glossary returns separate project and global definitions, each null when absent. No paths, identities or project overrides; unreadable, corrupt or oversized material is an error, not a partial result.',
   gm_search: 'Bound main and worker only. Two-stage BM25 search (English, Chinese, LaTeX/math symbols) over shared global-memory findings. Returns compact summaries `{id, kind, author, timestamp_utc, status, fact_id, links, claim_preview}` without `evidence` — call `gm_get({id})` to read one entry in full. Never includes `verification` audit logs; exposes only the latest `master_guidance`/`elaboration`; folds `verified` entries unless `include_verified:true` and folds entries attached to `solved`/`abandoned` subgoals unless `include_folded:true`.',
@@ -834,13 +723,6 @@ function failed(value) {
 function reply(value, isError = false) { return { content: [{ type: 'text', text: JSON.stringify(value) }], details: value, isError }; }
 const reportReads = new Map([
   ['summary_status', ['summary', false]], ['summary_result', ['summary', true]],
-  ['paper_status', ['paper-source', false]], ['paper_result', ['paper-source', true]],
-  ['paper_audit_status', ['reference-audit', false]], ['paper_audit_result', ['reference-audit', true]],
-  ['paper_verify_status', ['reference-verification', false]], ['paper_verify_result', ['reference-verification', true]],
-  ['paper_revision_status', ['paper-revision', false]], ['paper_revision_result', ['paper-revision', true]],
-  ['paper_plan_status', ['paper-plan', false]], ['paper_plan_result', ['paper-plan', true]],
-  ['paper_section_status', ['paper-section', false]], ['paper_section_result', ['paper-section', true]],
-  ['paper_verify_math_status', ['paper-math-verification', false]], ['paper_verify_math_result', ['paper-math-verification', true]],
 ]);
 function reportReadReply(input, value) {
   const read = reportReads.get(input.action);
@@ -958,35 +840,6 @@ export async function registerMathResearch(sdk, researchService, projects) {
       if (delivered.size >= 256) delivered.delete(delivered.keys().next().value);
       delivered.set(key, delivery); return delivery;
     });
-  }
-  async function exportStitch(stitch) {
-    const { bytes, summary, sessionId, checkDelivery } = stitch;
-    // Export only the established public summary, never internal stitch inputs.
-    const publicKeys = ['projectId', 'paperId', 'planReportId', 'finalSectionReportId', 'chainRootReportId', 'sectionCount', 'sections',
-      'bibliographyStatus', 'mathematicsStatus', 'citationStatus', 'compileStatus', 'limitations'];
-    check(plain(summary), 'PROJECT_PAPER_STITCH_EXPORT_FAILED');
-    const publicSummary = Object.fromEntries(publicKeys.flatMap(key => {
-      const field = Object.getOwnPropertyDescriptor(summary, key);
-      if (!field) return [];
-      check(field.enumerable && Object.hasOwn(field, 'value'), 'PROJECT_PAPER_STITCH_EXPORT_FAILED');
-      return [[key, field.value]];
-    }));
-    const verified = jsonValue(publicSummary, { maxText: TOTAL, maxTotal: 2 * TOTAL - 2 * SMALL - 1024, maxItems: 16384, maxDepth: 16 });
-    id(verified.projectId);
-    const sha256 = digest(bytes), failedExport = () => Object.assign(new Error('PROJECT_PAPER_STITCH_EXPORT_FAILED'), { code: 'PROJECT_PAPER_STITCH_EXPORT_FAILED' });
-    let file;
-    try { file = await exportFile(`research/project-exports/${verified.projectId}/paper-stitch/${sha256}`, 'main.tex', bytes, sha256); }
-    catch { throw failedExport(); }
-    await checkDelivery();
-    try {
-      const receipt = await sdk.resources.stage({ path: file.path, name: 'main.tex', mime: 'text/x-tex', deliverAs: 'attachment' });
-      const resource = receipt?.resource;
-      check(plain(receipt) && !failed(receipt) && plain(resource) && resource.kind === 'session-file'
-        && resource.sessionId === sessionId, 'PROJECT_PAPER_STITCH_STAGE_INVALID');
-      string(resource.fileId, SMALL, true); string(resource.sessionId, SMALL, true);
-      return { ...verified, status: 'staged', fileName: 'main.tex', fileId: resource.fileId,
-        resource: { kind: 'session-file', fileId: resource.fileId, sessionId: resource.sessionId }, sha256, bytes: file.bytes };
-    } catch { throw failedExport(); }
   }
   async function exportDashboardSnapshot(snapshot) {
     const { bytes, summary, sessionId, checkDelivery } = snapshot;
@@ -1109,61 +962,7 @@ export async function registerMathResearch(sdk, researchService, projects) {
         } else if (action === 'summary_status') value = await projects.summaryStatus(args, context);
         else if (action === 'summary_result') value = await projects.summaryResult(args, context);
         else if (action === 'summary_stop') value = await projects.summaryStop(args, context);
-        else if (action === 'paper_subgraph') {
-          check(typeof projects.paperSubgraph === 'function', 'PROJECT_PAPER_UNAVAILABLE');
-          value = await projects.paperSubgraph(args, context);
-        } else if (action === 'paper') {
-          check(typeof projects.paper === 'function', 'PROJECT_PAPER_UNAVAILABLE');
-          value = await projects.paper(args, context);
-        } else if (action === 'paper_stitch') {
-          check(typeof projects.paperStitch === 'function', 'PROJECT_PAPER_STITCH_UNAVAILABLE');
-          value = await exportStitch(await projects.paperStitch(args, context));
-        } else if (action === 'paper_section' || action === 'paper_plan') {
-          const section = action === 'paper_section', method = section ? 'paperSection' : 'paperPlan';
-          check(typeof projects[method] === 'function', section ? 'PROJECT_PAPER_SECTION_UNAVAILABLE' : 'PROJECT_PAPER_PLAN_UNAVAILABLE');
-          const pending = projects[method](args, context);
-          try { value = await pending; }
-          catch (cause) {
-            const category = safeCode(cause) === 'RESEARCH_RUNTIME_CAPACITY' && typeof projects.paperStartIpcRefusal === 'function'
-              ? projects.paperStartIpcRefusal(pending, cause) : null;
-            if (!category) throw cause;
-            return reply({ error: { ...toolError(cause), managedIpcRefusal: { source: 'current', category } } }, true);
-          }
-        } else if (action === 'paper_section_status') value = await projects.paperSectionStatus(args, context);
-        else if (action === 'paper_section_result') value = await projects.paperSectionResult(args, context);
-        else if (action === 'paper_section_stop') value = await projects.paperSectionStop(args, context);
-        else if (action === 'paper_plan_status') value = await projects.paperPlanStatus(args, context);
-        else if (action === 'paper_plan_result') value = await projects.paperPlanResult(args, context);
-        else if (action === 'paper_plan_stop') value = await projects.paperPlanStop(args, context);
-        else if (action === 'paper_status') value = await projects.paperStatus(args, context);
-        else if (action === 'paper_result') value = await projects.paperResult(args, context);
-        else if (action === 'paper_stop') value = await projects.paperStop(args, context);
-        else if (action === 'paper_audit') value = await projects.paperAudit(args, context);
-        else if (action === 'paper_audit_status') value = await projects.paperAuditStatus(args, context);
-        else if (action === 'paper_audit_result') value = await projects.paperAuditResult(args, context);
-        else if (action === 'paper_audit_stop') value = await projects.paperAuditStop(args, context);
-        else if (action === 'paper_revise') value = await projects.paperRevise(args, context);
-        else if (action === 'paper_revision_status') value = await projects.paperRevisionStatus(args, context);
-        else if (action === 'paper_revision_result') value = await projects.paperRevisionResult(args, context);
-        else if (action === 'paper_revision_stop') value = await projects.paperRevisionStop(args, context);
-        else if (action === 'paper_verify') value = await projects.paperVerify(args, context);
-        else if (action === 'paper_verify_status') value = await projects.paperVerifyStatus(args, context);
-        else if (action === 'paper_verify_result') value = await projects.paperVerifyResult(args, context);
-        else if (action === 'paper_verify_stop') value = await projects.paperVerifyStop(args, context);
-        else if (action === 'paper_verify_math') value = await projects.paperVerifyMath(args, context);
-        else if (action === 'paper_verify_math_status') value = await projects.paperVerifyMathStatus(args, context);
-        else if (action === 'paper_verify_math_result') value = await projects.paperVerifyMathResult(args, context);
-        else if (action === 'paper_verify_math_stop') value = await projects.paperVerifyMathStop(args, context);
-        else if (action === 'paper_compile') {
-          check(typeof projects.paperCompile === 'function', 'PROJECT_PAPER_COMPILE_UNAVAILABLE');
-          value = await projects.paperCompile(args, context);
-        } else if (action === 'paper_deliver') {
-          check(typeof projects.paperDeliver === 'function', 'PROJECT_PAPER_DELIVERY_UNAVAILABLE');
-          value = await projects.paperDeliver(args, context);
-        } else if (action === 'paper_chapter_tree_stitch') {
-          check(typeof projects.paperChapterTreeStitch === 'function', 'PROJECT_PAPER_TREE_UNAVAILABLE');
-          value = await projects.paperChapterTreeStitch(args, context);
-        } else value = await projects.result(args, context);
+        else value = await projects.result(args, context);
       } else {
         // handles is routing only, never authorization. A denial or unknown route
         // result cannot fall back to the legacy authority path.
@@ -1180,13 +979,6 @@ export async function registerMathResearch(sdk, researchService, projects) {
         || name === 'math_project' && ['doctor', 'recheck', 'reconcile_runs'].includes(input.action)) return reply(value);
       if (name === 'math_research' && input.action === 'set_tool_mode' && value.saved === false) return reply(value, true);
       if (name === 'math_project') {
-        if (paperMathActions.includes(input.action)) {
-          const started = input.action === 'paper_verify_math';
-          check(value.projectId === input.projectId && typeof value.reportId === 'string' && new RegExp(paperReportIdSchema.pattern).test(value.reportId)
-            && (started ? (!Object.hasOwn(value, 'kind') || value.kind === 'paper-math-verification') && value.state === 'queued'
-              && ![input.reportId, input.planReportId, input.finalSectionReportId].includes(value.reportId)
-              : value.kind === 'paper-math-verification' && value.reportId === input.reportId), 'RESEARCH_RESULT_INVALID');
-        }
         const reportRead = reportReadReply(input, value);
         if (reportRead) return reportRead;
       }
@@ -1267,7 +1059,7 @@ export async function registerMathResearch(sdk, researchService, projects) {
       const description = projects && name === 'math_assign'
         ? 'Bound main only. Assign a task. A project main may specify workerId; omission selects worker-1 only in a single-worker project. Multiple workers require workerId (PROJECT_WORKER_REQUIRED). Optional subgoalId (sg-* or null) binds the worker to an active subgoal (or unbinds it); multiple workers may share one subgoalId, and bound workers automatically stamp links.subgoal on gm_add unless explicitly overridden. Optional model {provider,id} and thinkingLevel replace the pending dispatch for this assignment; omission clears previous choices. Start overrides individual supplied fields and inherits the others. Explicit thinking must match the selected model support and requires a persistent hard grant. Assignment does not start research. ' + WORKER_DISPLAY_TITLE_GUIDANCE
         : descriptions[name] + (name === 'math_research' ? ' Without factId, result returns preview-only pages. Continue with nextCursor; never mix different asOf observations. Use factId for a complete proof.'
-          : name === 'math_project' ? ' resume_setup accepts only projectId. Call it only when the user explicitly requests recovery of this exact existing project in its original creation conversation. It only handles a confirmed pre-kickoff Main tool-selection failure; it may send the original kickoff once, never retries uncertain delivery, and does not recreate the project, settle its failed task, or grant dashboard access. operator_read shows the shared local App profile and its six question fields. If it is empty, ask about the fields one at a time in ordinary conversation; do not infer answers. Use operator_save only for the user’s own explicit answers they have explicitly agreed to share across authorized conversations in this local App and with Main and Worker in future projects. Never save credentials, secrets or chat history. operator_save patches only supplied answers; null removes an answer. spendWarningUsd is a USD warning only, not a spending cap or stop. Neither action starts research. Future create snapshots those answers only when operatorProfile is omitted; existing projects are not changed. paper_verify_math is creator-only: select a completed paper-source, settled revision proposal (proposal.tex), settled reference-verification, or paper-chapter-tree by reportId, or a frozen stitched manuscript by planReportId and finalSectionReportId. Use paper_verify_math_status, paper_verify_math_result or paper_verify_math_stop with the child reportId. The result attaches only MATH_REVIEW.json. This is mathematical review evidence, not mechanical proof verification, citation verification, compilation or publication. paper_revise also supports mode="gap-fill" (closing must-fix findings from a wrong math review using only verified factIds, or returning needs_research when factIds is empty with missingBacking) and mode="compile-fix" (minimal LaTeX fixes from compileLog only). paper_compile is creator-only: compiles a settled manuscript (source, revision, chapter tree, or stitched plan+section) in an isolated job directory using the pdflatex/pdftex path configured in Math settings (or auto-detected), runs hardened two-pass compilation (-no-shell-escape, openin_any=p, -recorder), verifies main.log/main.fls/main.pdf, and archives an immutable paper-compile report with main.pdf and COMPILE_LOG.txt. paper_deliver is creator-only: checks exact same-version binding between a manuscript, its settled MATH_REVIEW.json, and optional compileReportId (a passed paper-compile report matching mainSha256), blocks wrong verdicts unless override:{reason} is supplied (which injects a visible disclosure note on the delivered copy without mutating the archive), records ignorable findings, stages main.pdf when verified compile evidence passes (reporting compileStatus="not-run" when uncompiled; allowUncompiledTex:true stages TeX and manifest only), and never authorizes external push. paper_chapter_tree_stitch is creator-only: mechanically assembles a host manuscript and dependency-ordered chapter manuscripts with label namespacing, preamble/macro/hyperref checks, host pointer-proof replacement, cited-only bibliography filtering and optional operator-confirmed style rules into an immutable paper-chapter-tree report for downstream audit, revision, math review and delivery. Report reads may return historical failures without a tool error; check state, status and archiveError. Current validation and incomplete export remain tool errors.' : '');
+          : name === 'math_project' ? ' resume_setup accepts only projectId. Call it only when the user explicitly requests recovery of this exact existing project in its original creation conversation. It only handles a confirmed pre-kickoff Main tool-selection failure; it may send the original kickoff once, never retries uncertain delivery, and does not recreate the project, settle its failed task, or grant dashboard access. operator_read shows the shared local App profile and its six question fields. If it is empty, ask about the fields one at a time in ordinary conversation; do not infer answers. Use operator_save only for the user’s own explicit answers they have explicitly agreed to share across authorized conversations in this local App and with Main and Worker in future projects. Never save credentials, secrets or chat history. operator_save patches only supplied answers; null removes an answer. spendWarningUsd is a USD warning only, not a spending cap or stop. Neither action starts research. Future create snapshots those answers only when operatorProfile is omitted; existing projects are not changed. Report reads may return historical failures without a tool error; check state and error. Current validation and incomplete export remain tool errors.' : '');
       const registration = await sdk.tools.register({ name, description, parameters: structuredClone(parameters),
         ...(name === 'math_goal_main' ? { sessionPermission: structuredClone(MAIN_GOAL_PERMISSION) }
           : name === 'fact_get' || name === 'gm_recent' || name === 'gm_get' || name === 'fact_graph_map' || name === 'graph_neighbors' || name === WORKER_CONTEXT_TOOL ? { sessionPermission: { readOnly: true } } : {}),

@@ -1525,6 +1525,10 @@ export async function createResearchService(sdk, { contexts, profiles, createCor
       if (allowUnlistedKnownTasks && tasksKnown && coreSettled) meta.coreTaskCreatePending = false;
       else { errors.push(errorInfo(failure('CORE_TASK_CREATE_UNCONFIRMED'))); coreSettled = false; }
     }
+    if (allowUnlistedKnownTasks && tasksKnown) {
+      if (settled && !meta.taskId && taskIds.size === 1) meta.taskId = [...taskIds][0];
+      if (coreSettled && !meta.coreTaskId && coreTaskIds.size === 1) meta.coreTaskId = [...coreTaskIds][0];
+    }
     meta.taskSettlementPending = !settled || taskIds.size > 0 && !meta.taskId;
     meta.coreTaskSettlementPending = !coreSettled || coreTaskIds.size > 0 && !meta.coreTaskId;
     meta.recovery = { schedules: schedulesKnown && r.scheduleIds.size === 0, tasks: !meta.taskSettlementPending,
@@ -1858,9 +1862,14 @@ export async function createResearchService(sdk, { contexts, profiles, createCor
       && Array.isArray(m.scheduleIds) && m.scheduleIds.length === 0
       && m.sessions.every(s => typeof s.sessionId === 'string' && s.sessionId && typeof s.sessionPath === 'string' && s.sessionPath
         && s.active === false && s.cleanupPending === false && s.sendPending === false && !s.setupPending && !s.finalizing
-        && ['accepted', 'not-sent', 'rejected'].includes(s.sendState) && sessionSettled(s));
+        && (['accepted', 'not-sent', 'rejected'].includes(s.sendState) || s.sendState === 'unconfirmed' && reconciledSessionStop(m, s))
+        && sessionSettled(s));
   }
   function confirmedSessionStop(s) { return ['aborted', 'idle-confirmed'].includes(s.abortOutcome); }
+  function reconciledSessionStop(m, s) {
+    return Number.isSafeInteger(m.reconciledAt) && m.reconciledAt > 0
+      && m.recovery?.sessions === true && confirmedSessionStop(s);
+  }
   function priorJournalSettled(m) {
     return priorJournalTerminal(m, confirmedSessionStop);
   }
@@ -2261,7 +2270,7 @@ export async function createResearchService(sdk, { contexts, profiles, createCor
   function inspectWorkerRunBlockers(r) {
     const m = r.meta, blockers = [];
     const push = (kind, code, detail = {}) => blockers.push({ kind, code, ...detail });
-    if (ACTIVE.has(m.state)) push('run', 'RUN_ACTIVE', { state: m.state, phase: m.phase });
+    if (ACTIVE.has(m.state)) push('run', 'RUN_ACTIVE', { state: m.state, phase: m.phase, ...(r.deferredHistory ? { deferredHistory: true } : {}) });
     else if (!['finished', 'failed', 'stopped', 'interrupted'].includes(m.state)) push('run', 'RUN_NOT_TERMINAL', { state: m.state });
     if (coordinatorBusy(r)) push('runtime', 'COORDINATOR_ACTIVE');
     if (r.persistenceFailed) push('runtime', 'PERSISTENCE_FAILED');
@@ -2291,7 +2300,8 @@ export async function createResearchService(sdk, { contexts, profiles, createCor
         if (s.active === true) sessionIssues.push('active');
         if (s.cleanupPending === true) sessionIssues.push('cleanupPending');
         if (s.sendPending === true) sessionIssues.push('sendPending');
-        if (!['accepted', 'not-sent', 'rejected'].includes(s.sendState)) sessionIssues.push('sendUnconfirmed');
+        if (!['accepted', 'not-sent', 'rejected'].includes(s.sendState)
+          && !(s.sendState === 'unconfirmed' && reconciledSessionStop(m, s))) sessionIssues.push('sendUnconfirmed');
         if (s.setupPending === true) sessionIssues.push('setupPending');
         if (s.finalizing === true) sessionIssues.push('finalizing');
         if (!stopConfirmed && !naturalComplete) sessionIssues.push('stopUnconfirmed');
@@ -2394,9 +2404,10 @@ export async function createResearchService(sdk, { contexts, profiles, createCor
         });
         continue;
       }
+      const deferredActive = r.deferredHistory === true && r.recovered === true && ACTIVE.has(r.meta.state);
       const hardBlockers = [];
-      if (ACTIVE.has(r.meta.state)) hardBlockers.push({ kind: 'run', code: 'RUN_ACTIVE', state: r.meta.state, phase: r.meta.phase });
-      else if (!['finished', 'failed', 'stopped', 'interrupted'].includes(r.meta.state)) hardBlockers.push({ kind: 'run', code: 'RUN_NOT_TERMINAL', state: r.meta.state });
+      if (ACTIVE.has(r.meta.state) && !deferredActive) hardBlockers.push({ kind: 'run', code: 'RUN_ACTIVE', state: r.meta.state, phase: r.meta.phase });
+      else if (!ACTIVE.has(r.meta.state) && !['finished', 'failed', 'stopped', 'interrupted'].includes(r.meta.state)) hardBlockers.push({ kind: 'run', code: 'RUN_NOT_TERMINAL', state: r.meta.state });
       if (coordinatorBusy(r) || r.pending.size > 0 || r.operations.size > 0 || r.readCores.size > 0
         || r.runtimeDisposals.size > 0 || r.runtimeCleanupOwners.size > 0) hardBlockers.push({ kind: 'runtime', code: 'COORDINATOR_ACTIVE' });
       if (hardBlockers.length > 0) {
@@ -2445,14 +2456,21 @@ export async function createResearchService(sdk, { contexts, profiles, createCor
         continue;
       }
       // All Host tasks, schedules, core tasks, and sessions are confirmed terminal/stopped.
-      // Preserve true terminal state and error; never promote unverified submissions to facts.
+      // Preserve true terminal state and error; transition pre-restart active runs to interrupted.
+      // Never promote unverified submissions to facts.
       const m = r.meta;
       const clearedAudit = [];
+      if (deferredActive) {
+        clearedAudit.push('RUN_ACTIVE');
+        m.state = 'interrupted';
+        m.error ||= errorInfo(failure('INTERRUPTED'));
+      }
       if (m.runtimeCleanupPending || r.runtimeCleanupInherited || r.runtimeCleanupUnowned) clearedAudit.push('RUNTIME_CLEANUP_PENDING');
       if (m.indeterminate) clearedAudit.push('RUN_INDETERMINATE');
       if (candidatePending(m)) clearedAudit.push('CANDIDATE_SETTLEMENT_PENDING');
       if (Array.isArray(m.pendingMutations) && m.pendingMutations.length > 0) clearedAudit.push('PENDING_MUTATIONS');
-      if (clearedAudit.length > 0) m.reconciledBlockers = clearedAudit;
+      if (!m.taskId && cleanup.meta.taskId) m.taskId = cleanup.meta.taskId;
+      if (!m.coreTaskId && cleanup.meta.coreTaskId) m.coreTaskId = cleanup.meta.coreTaskId;
       m.phase = m.state;
       if (!validTerminalEnd(m.endedAt)) m.endedAt = Date.now();
       m.finalizing = false;
@@ -2483,22 +2501,31 @@ export async function createResearchService(sdk, { contexts, profiles, createCor
         || ['pending', 'failed', 'unknown'].includes(m.delivery.state) && !['failed', 'unknown'].includes(cleanup.meta.delivery.state))) {
         m.delivery = copy(cleanup.meta.delivery);
       }
+      const keptSessions = [];
       for (let i = 0; i < m.sessions.length; i++) {
         const dst = m.sessions[i], src = cleanup.meta.sessions[i];
+        if (!dst.sessionId && !src?.sessionId && src?.abortOutcome === 'idle-confirmed') {
+          clearedAudit.push('SESSION_NOT_CREATED');
+          continue;
+        }
         dst.active = false;
         dst.cleanupPending = false;
         dst.sendPending = false;
         dst.setupPending = false;
         dst.finalizing = false;
+        if (!['accepted', 'not-sent', 'rejected', 'unconfirmed'].includes(dst.sendState)) dst.sendState = 'unconfirmed';
         if (src?.sessionId) dst.sessionId = src.sessionId;
         if (src?.sessionPath) dst.sessionPath = src.sessionPath;
         if (src?.abortOutcome) dst.abortOutcome = src.abortOutcome;
-        if (['queued', 'running', 'starting', 'stopping'].includes(dst.state) || dst.state === 'stopped' && dst.phase !== 'stopped') {
+        if (['creating', 'queued', 'running', 'starting', 'stopping'].includes(dst.state) || dst.state === 'stopped' && dst.phase !== 'stopped') {
           dst.state = 'stopped'; dst.phase = 'stopped';
         } else if (['failed', 'timed-out'].includes(dst.state) && dst.phase === 'finalizing') {
           dst.phase = dst.state;
         }
+        keptSessions.push(dst);
       }
+      m.sessions = keptSessions;
+      if (clearedAudit.length > 0) m.reconciledBlockers = clearedAudit;
       for (const sub of m.submissions) {
         if (['pending', 'verifying', 'submitting'].includes(sub.state)) {
           sub.state = 'not-recorded';

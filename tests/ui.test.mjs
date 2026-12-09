@@ -590,3 +590,31 @@ test('thinkingLevel picker strictly follows provider levels, labels, order and r
   assert.equal(thinkingTrigger.disabled, true);
   f.view.destroy();
 });
+
+test('panel mounts paperRoles group inside data-hana-app-ui before mounting Button, renders both groups and TeX section', async () => {
+  const payload = {
+    ...panel(),
+    paperRoles: {
+      state: 'ready',
+      items: ['paper-editor', 'paper-writer', 'paper-auditor', 'paper-referee', 'paper-citation', 'paper-reader'].map((id) => ({
+        id, name: id, avatarUrl: '/fixtures/role.png', avatarSource: 'app-reference', agentId: null,
+      })),
+    },
+    tex: texPanel(),
+  };
+  const f = await setup((path) => response({ ok: true, editor: editor(path.split('/').pop(), true) }), payload);
+  const groups = f.root.querySelectorAll('.role-group');
+  assert.equal(groups.length, 2, 'research and paper role groups both mounted');
+  const [researchGroup, paperGroup] = groups;
+  assert.equal(researchGroup.querySelector('.group-status').textContent, '');
+  assert.equal(researchGroup.querySelectorAll('.avatar-button').length, 4);
+  assert.ok(paperGroup.className.includes('paper-role-group'), 'second group is paper-role-group');
+  assert.equal(paperGroup.querySelector('.group-status').textContent, '');
+  assert.equal(paperGroup.querySelectorAll('.avatar-button').length, 6);
+  assert.equal(f.root.querySelector('.tex-group').hidden, false);
+  assert.equal(f.root.querySelector('.math-btn'), null, 'no error retry button rendered');
+  f.control('Button', '编辑论文角色').node.click();
+  await turn();
+  assert.ok(f.calls.some(({ path }) => path === '/editor/role/paper-editor'));
+  f.view.destroy();
+});

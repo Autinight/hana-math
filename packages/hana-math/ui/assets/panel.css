@@ -34,6 +34,7 @@ html, body { margin: 0; min-height: 100%; background: var(--math-bg); color: var
 .group-status { margin: 8px 0 0; font-size: 12px; line-height: 1.5; color: var(--math-muted); }
 .group-status:empty { display: none; }
 .role-group { min-height: 184px; padding: 0 12px 8px; border: 1px dashed var(--math-border); border-radius: 16px; }
+.paper-role-group { margin-top: 18px; }
 .role-group legend { padding: 0 10px; margin-inline-start: 2px; font-weight: 400; }
 .role-group .member-cluster { padding-top: 20px; }
 .tex-group { margin-top: 18px; padding: 14px 16px 16px; border: 1px solid var(--math-border); border-radius: 14px; background: var(--math-surface); }

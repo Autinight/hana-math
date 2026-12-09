@@ -7,7 +7,7 @@ import { createPaperStore } from '../packages/hana-math/paper-studio/paper-store
 import { createProjectReadQuery, NON_CANONICAL_MEMORY_AUTHORITY } from '../packages/hana-math/paper-studio/project-read-query.mjs';
 import { createPaperSourceReader } from '../packages/hana-math/paper-studio/paper-source-reader.mjs';
 import { createPaperBindings, createPaperToolHandlers } from '../packages/hana-math/paper-studio/paper-tools.mjs';
-import { evaluateReadinessGate, scanManuscriptTex } from '../packages/hana-math/paper-studio/paper-review-schema.mjs';
+import { evaluateReadinessGate, scanManuscriptTex, validateReviewSubmission } from '../packages/hana-math/paper-studio/paper-review-schema.mjs';
 
 const F1 = '1111111111111111';
 
@@ -279,4 +279,67 @@ test('evaluateReadinessGate mechanically enforces READY matrix, non-waivable rul
   });
   assert.equal(gStaleConfirmed.ready, true);
   assert.ok(gStaleConfirmed.warnings.some(w => w.includes('micro-edit confirmation')));
+});
+
+test('validateReviewSubmission accepts strict-schema null/empty optional fields for paper-referee while rejecting non-empty source factIds', () => {
+  const accepted = validateReviewSubmission('paper-referee', {
+    round: 1,
+    verdict: 'minor-revision',
+    summary: 'Sound proof with one minor expositional remark.',
+    resolutions: null,
+    issues: [
+      {
+        id: 'REF-1',
+        severity: 'minor',
+        category: 'clarity',
+        location: {
+          file: 'sections/02-main.tex',
+          startLine: null,
+          endLine: null,
+          label: null,
+          quote: 'Consider the operator $L$.',
+          factIds: [],
+        },
+        problem: 'Notation could be introduced earlier.',
+        suggestion: 'Define $L$ in Section 1.',
+        isSourceGraphGap: null,
+      },
+      {
+        id: 'REF-2',
+        severity: 'should-fix',
+        category: 'notation',
+        location: {
+          file: 'main.tex',
+          quote: 'Let $C > 0$.',
+          factIds: null,
+        },
+        problem: 'Clarify dependence of $C$ on dimension.',
+        suggestion: 'Write $C(n) > 0$.',
+      },
+    ],
+  });
+  assert.equal(accepted.issues.length, 2);
+  assert.equal(Object.hasOwn(accepted.issues[0].location, 'factIds'), false);
+  assert.equal(Object.hasOwn(accepted.issues[1].location, 'factIds'), false);
+
+  assert.throws(
+    () => validateReviewSubmission('paper-referee', {
+      round: 1,
+      verdict: 'major-revision',
+      summary: 'Leaked source id.',
+      issues: [{
+        id: 'REF-1',
+        severity: 'must-fix',
+        category: 'math-gap',
+        location: {
+          file: 'main.tex',
+          quote: 'Theorem 1.',
+          factIds: ['1111111111111111'],
+        },
+        problem: 'Should not cite source factId.',
+        suggestion: 'Fix.',
+      }],
+    }),
+    { code: 'PAPER_REVIEW_INVALID_INPUT' },
+  );
 });

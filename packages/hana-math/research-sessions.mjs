@@ -95,7 +95,7 @@ export async function confirmResearchSessionStop(sdk, record, { allowUnconfirmed
   const receipt = ok(await bounded(Promise.resolve().then(() => sdk.sessions.abort({ sessionId, reason: 'Hana Math research round ended' }))));
   check(typeof receipt.aborted === 'boolean' && (!receipt.sessionId || receipt.sessionId === sessionId)
     && (!receipt.sessionRef || (receipt.sessionRef.sessionId === sessionId && receipt.sessionRef.sessionPath === session.path)), 'ABORT_UNCONFIRMED');
-  if (record.sendPending) return { abortOutcome: 'awaiting-send-receipt', sessionPath: session.path };
+  if (record.sendPending && !allowUnconfirmedSend) return { abortOutcome: 'awaiting-send-receipt', sessionPath: session.path };
   if (receipt.aborted) return { abortOutcome: 'aborted', sessionPath: session.path };
   const sendState = record.sendState ?? (record.state === 'completed' && record.modelStopReason === 'stop' ? 'accepted' : 'unconfirmed');
   if (!allowUnconfirmedSend) check(['not-sent', 'rejected', 'accepted'].includes(sendState), 'SEND_UNCONFIRMED');

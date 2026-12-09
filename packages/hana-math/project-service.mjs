@@ -21,19 +21,12 @@ import { readManagedIpcUsage, resetManagedDashboardSlot, runtimeFailureInfo, run
 import { PROJECT_FACT_DIGEST_BATCH, projectFactDigestBatchArguments, isProjectFactDigestBatchArguments } from './runtime/research-runtime.mjs';
 import { DEFAULT_LANGUAGE, LANGUAGE } from './human-summary.mjs';
 import { createProjectReportService } from './project-report-service.mjs';
-import { snapshotPaperRevisionRequest } from './paper-revision-input.mjs';
-import { snapshotPaperDeliveryRequest } from './paper-delivery.mjs';
-import { snapshotChapterTreeRequest } from './paper-chapter-tree.mjs';
 import { collectProjectGraph, GRAPH_FACT_LIMIT, GRAPH_EDGE_LIMIT } from './project-graph.mjs';
 import { normalizeWorkerDispatch, workerDisplayTitle, WORKER_DISPLAY_TITLE_GUIDANCE } from './worker-selection.mjs';
 import { projectWorkerModels, workerModelPage } from './worker-model-options.mjs';
 import { RUN_RESOURCE_FLAGS, runSettlementState } from './worker-stop-reconciliation.mjs';
 import { DEFAULT_PROJECT_WORKERS, PROJECT_WORKER_IDS, isProjectWorkerCount, isProjectWorkerId } from './project-workers.mjs';
-import { collectPaperFacts } from './paper-facts.mjs';
-import { capturePlanMaterial, assertPlanBrief } from './paper-plan.mjs';
-import { snapshotPaperPlanRequest, snapshotPlanData } from './paper-plan-input.mjs';
-import { snapshotPaperSectionRequest, snapshotPaperStitchRequest } from './paper-section-input.mjs';
-import { paperSkeleton, paperStatement, normalizePaperSelection, capturePaperMaterial } from './paper-source.mjs';
+import { extractCanonicalStatement } from './paper-studio/paper-source-reader.mjs';
 import { formatResearchNarrative, RESEARCH_NARRATIVE_FILENAME } from './paper-studio/project-read-query.mjs';
 import { operatorFields, updateOperatorAnswers, renderOperatorProfile } from './operator-interview.mjs';
 import { observeProjectLifecycle, observeProjectSnapshot, createWorkspaceMonitorSelection, createWorkspaceDashboardSelection } from './dashboard-monitor-selection.mjs';
@@ -149,7 +142,23 @@ function jobUnsettled(value) {
     || value.finalizing !== false || value.coreTaskCreatePending !== false || value.coreTaskSettlementPending !== false || value.recoveryUnsettled === true;
 }
 
-export async function createProjectService(sdk, { contexts, profiles, research, createCore, literature, createMainSession = createProjectMainSession, summaryWriter, texCompiler = null, deferHistoricalWork = false, timeouts = {} } = {}) {
+// Own-data snapshot before authority awaits. No model, filesystem or Core access.
+function snapshotPlanData(value, errCode = 'PROJECT_INVALID_INPUT', depth = 0) {
+  if (typeof value === 'string' || typeof value === 'boolean' || value === null || Number.isSafeInteger(value)) return value;
+  if (!value || typeof value !== 'object' || types.isProxy(value) || depth > 10
+    || (!Array.isArray(value) && ![Object.prototype, null].includes(Object.getPrototypeOf(value)))) throw failure(errCode);
+  const array = Array.isArray(value), keys = Reflect.ownKeys(value).filter(key => !(array && key === 'length'));
+  if (keys.length > 2048 || array && keys.length !== value.length) throw failure(errCode);
+  const entries = keys.map((key, index) => {
+    const descriptor = Object.getOwnPropertyDescriptor(value, key);
+    if (typeof key !== 'string' || !descriptor?.enumerable || !Object.hasOwn(descriptor, 'value')
+      || array && key !== String(index)) throw failure(errCode);
+    return [key, snapshotPlanData(descriptor.value, errCode, depth + 1)];
+  });
+  return array ? entries.map(([, item]) => item) : Object.fromEntries(entries);
+}
+
+export async function createProjectService(sdk, { contexts, profiles, research, createCore, literature, createMainSession = createProjectMainSession, summaryWriter, deferHistoricalWork = false, timeouts = {} } = {}) {
   check(contexts?.prepare && contexts?.prepareProjectWorkspace && contexts?.assignWorkerTask && profiles && research?.startWorkerRun
     && research?.projectWorkerStatus && research?.stopProjectWorker && typeof createCore === 'function' && literature?.search
     && typeof createMainSession === 'function', 'PROJECT_DEPENDENCY_MISSING');
@@ -500,7 +509,6 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
   }
   async function handles(ctx) {
     if (typeof ctx?.sessionPath !== 'string') return false;
-    if (await reports.handlesLiterature(ctx)) return true;
     const bindings = [...projects.values()].map(p => p.meta.main).filter(binding => binding?.sessionPath || binding?.sessionId);
     if (bindings.some(binding => binding.sessionPath === ctx.sessionPath)) return true;
     if (!bindings.length) return false;
@@ -1375,16 +1383,7 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
     subprojectAuthorities.set(auth, true);
     return queueCore(child, operation, normalizeProjectCoreArguments(operation, args), null, false, auth);
   }
-  // A prospective paper start owns its own observation, never an ambient caller or queue pump.
-  const paperStartIpcRefusals = new WeakMap(), ipcReadObservers = new WeakMap(), runnerIpcObservers = new WeakMap();
   const dashboardAdmissions = new WeakSet(), dashboardMemoryAdmissions = new WeakSet(), dashboardViewAdmissions = new WeakMap(), largeFactgraphProjects = new WeakSet();
-  function observePaperStart(start, args, ctx) {
-    const observed = new WeakMap();
-    const pending = start(args, ctx, observed);
-    paperStartIpcRefusals.set(pending, observed);
-    return pending;
-  }
-  function paperStartIpcRefusal(pending, error) { return paperStartIpcRefusals.get(pending)?.get(error) ?? null; }
   // Volatile admission only. No retries, persisted requests or relaxation of Core fences.
   function creatorCoreAdmission(admission, ctx, mainOnly = false, reportAuthority = null) {
     if (!admission) return;
@@ -1419,7 +1418,7 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
     let resolve, reject;
     const promise = new Promise((yes, no) => { resolve = yes; reject = no; });
     const slot = { valid: true, operation, args, ctx, mainOnly, reportAuthority, creatorAdmission, releaseScratch, resolve, reject, timer: null,
-      ipcObserver: ipcReadObservers.get(creatorAdmission ?? reportAuthority), expiresAt: Date.now() + CORE_QUEUE_WAIT_MS,
+      ipcObserver: null, expiresAt: Date.now() + CORE_QUEUE_WAIT_MS,
       invalidate(error) {
         if (!slot.valid) return;
         slot.valid = false; clearTimeout(slot.timer); p.coreWaiting.delete(slot);
@@ -1821,87 +1820,15 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
     authority.assertActive();
     const operation = factId === undefined ? 'fact_list_page' : 'fact_get';
     const args = factId === undefined ? factPageOptions(options, { projectId, code: 'PROJECT_INVALID_INPUT' }) : { fact_id: factId };
-    // Only the private linear runner gather scope is entered in this map.
-    const releaseScratch = ipcReadObservers.has(authority);
-    const value = await queueCore(p, operation, normalizeProjectCoreArguments(operation, args), null, false, authority, null, releaseScratch);
+    const value = await queueCore(p, operation, normalizeProjectCoreArguments(operation, args), null, false, authority, null, false);
     authority.assertActive();
-    return validatedRead(p, value, factId, args, releaseScratch);
+    return validatedRead(p, value, factId, args, false);
   }
   async function requireSnapshot(projectId, authority, asOf) {
     let page;
     try { page = await reportResult(projectId, { limit: 1 }, authority); }
     catch (error) { if (factPageChanged(error)) throw failure('PROJECT_SUMMARY_GRAPH_CHANGED'); throw error; }
     check(page.page.asOf === asOf, 'PROJECT_SUMMARY_GRAPH_CHANGED');
-  }
-  function assertPaperTargetRecord(p, target) {
-    live(p); check(get(p.meta.projectId) === p, 'PROJECT_NOT_FOUND');
-    check(targetRecordValid(target, p.meta.projectId, target?.paperId), 'PROJECT_TARGET_RECORD_INVALID');
-    const current = p.targets.get(target.paperId);
-    check(current?.valid === true && json(Object.fromEntries(TARGET_KEYS.map(key => [key, current[key]])))
-      === json(Object.fromEntries(TARGET_KEYS.map(key => [key, target[key]]))), 'PROJECT_TARGET_CHANGED');
-  }
-  async function assertPaperTarget(projectId, target) {
-    const p = get(projectId);
-    return targetExclusive(p, () => assertPaperTargetRecord(p, target));
-  }
-  async function withPaperTarget(projectId, target, action) {
-    const p = get(projectId);
-    return targetExclusive(p, async () => {
-      assertPaperTargetRecord(p, target);
-      return action();
-    });
-  }
-  function paperRunnerIpcScope(authority) {
-    const scoped = { ...authority }, observed = new WeakMap();
-    runnerIpcObservers.set(scoped, observed);
-    return { authority: scoped, refusalFor: error => observed.get(error) ?? null };
-  }
-  async function gatherPaperFacts(projectId, authority, target, selectedFactIds = []) {
-    const collect = scope => collectPaperFacts({ target, selectedFactIds,
-      fetchPage: options => reportResult(projectId, options, scope),
-      fetchFact: factId => reportResult(projectId, { factId }, scope),
-      assertTarget: () => assertPaperTarget(projectId, target),
-      verifySnapshot: asOf => requireSnapshot(projectId, scope, asOf) });
-    const runner = runnerIpcObservers.get(authority);
-    if (!runner) return collect(authority);
-    // A publication retry also gets a fresh gather scope. The publication callback
-    // itself is outside this read, so it cannot supply a category.
-    const scope = { ...authority }, observed = new WeakMap();
-    ipcReadObservers.set(scope, observed);
-    try { return await collect(scope); }
-    catch (error) {
-      const category = observed.get(error);
-      if (category) runner.set(error, category);
-      throw error;
-    }
-  }
-  async function paperSubgraph(args, ctx) {
-    fields(args, ['projectId', 'paperId'], ['projectId']);
-    check(Reflect.ownKeys(args).every(key => ['projectId', 'paperId'].includes(key)
-      && Object.getOwnPropertyDescriptor(args, key)?.enumerable === true
-      && Object.hasOwn(Object.getOwnPropertyDescriptor(args, key), 'value')), 'PROJECT_INVALID_INPUT');
-    const projectId = contextId(args.projectId), paperId = Object.hasOwn(args, 'paperId') ? args.paperId : 'main';
-    check(typeof paperId === 'string' && PAPER_ID.test(paperId), 'PROJECT_INVALID_INPUT');
-    const p = get(projectId), guard = paperCreatorGuard(p, ctx, 'PROJECT_PAPER_SUBGRAPH_CHANGED');
-    guard();
-    check(await authorize(p, ctx, false, guard, { readOnly: true }) === 'creator', 'PROJECT_OWNER_DENIED'); guard();
-    const target = await targetExclusive(p, () => {
-      guard(); const current = p.targets.get(paperId);
-      if (!current) return null;
-      check(current.valid === true, 'PROJECT_TARGET_RECORD_INVALID');
-      const clean = Object.fromEntries(TARGET_KEYS.map(key => [key, copy(current[key])]));
-      assertPaperTargetRecord(p, clean); return clean;
-    });
-    guard();
-    if (!target) return { projectId, paperId, status: 'needs_target' };
-    const gathered = await readCreatorPaperFacts(p, ctx, guard, target);
-    guard(); const facts = paperSkeleton(gathered.facts, target.factIds);
-    check(await authorize(p, ctx, false, guard, { readOnly: true }) === 'creator', 'PROJECT_OWNER_DENIED'); guard();
-    return targetExclusive(p, () => {
-      guard(); assertPaperTargetRecord(p, target);
-      return { projectId, paperId, status: 'ready', headline: [...target.factIds], headline_source: 'target', count: facts.length,
-        asOf: gathered.asOf, target: Object.fromEntries(TARGET_KEYS.map(key => [key, copy(target[key])])), facts };
-    });
   }
   function paperCreatorGuard(p, ctx, changedCode) {
     const meta = p.meta, projectId = meta.projectId, creator = meta.creator, main = meta.main, projectState = meta.state;
@@ -1987,30 +1914,6 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
     await recheck();
     return { guard, recheck };
   }
-  async function readCreatorPaperFacts(p, ctx, guard, target, selectedFactIds = [], ipcObserver) {
-    const projectId = p.meta.projectId, active = () => { guard(); assertPaperTargetRecord(p, target); };
-    const admission = Object.freeze({ requiredActor: 'creator', guard: active });
-    if (ipcObserver) ipcReadObservers.set(admission, ipcObserver);
-    // The private observer is supplied only by plan/section creator admission.
-    const read = options => result({ projectId, ...options }, ctx, admission, ipcReadObservers.has(admission));
-    const assertTarget = () => targetExclusive(p, active);
-    try {
-      return await collectPaperFacts({ target, selectedFactIds, fetchPage: read, fetchFact: factId => read({ factId }), assertTarget,
-        verifySnapshot: async asOf => { const page = await read({ limit: 1 }); check(page.page.asOf === asOf, 'PROJECT_SUMMARY_GRAPH_CHANGED'); } });
-    } catch (error) { if (factPageChanged(error)) throw failure('PROJECT_SUMMARY_GRAPH_CHANGED'); throw error; }
-  }
-  async function withPaperPublication(projectId, authority, target, publish, selectedFactIds = [], { retryGraphChanged = true } = {}) {
-    for (let attempt = 0; ; attempt++) {
-      let snapshot;
-      try { snapshot = await gatherPaperFacts(projectId, authority, target, selectedFactIds); }
-      catch (error) { if (error.code === 'PROJECT_SUMMARY_GRAPH_CHANGED' && attempt === 0 && retryGraphChanged) continue; throw error; }
-      authority.assertActive();
-      return withPaperTarget(projectId, target, async () => {
-        authority.assertActive();
-        return publish(snapshot);
-      });
-    }
-  }
   async function withReportPublication(projectId, authority, publish) {
     for (let attempt = 0; ; attempt++) {
       let currentSnapshot;
@@ -2019,28 +1922,6 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
       authority.assertActive();
       return publish(currentSnapshot);
     }
-  }
-  async function gatherGapFillFacts(projectId, authority, factIds) {
-    const present = new Set(), facts = [];
-    let options = {}, asOf = null;
-    try {
-      for (;;) {
-        const page = await reportResult(projectId, options, authority);
-        asOf ??= page.page.asOf;
-        check(page.page.asOf === asOf, 'PROJECT_SUMMARY_GRAPH_CHANGED');
-        for (const row of page.facts) present.add(row.fact_id);
-        if (!page.page.hasMore) break;
-        options = { cursor: page.page.nextCursor };
-      }
-      for (const factId of factIds) {
-        check(present.has(factId), 'PROJECT_PAPER_GAP_FILL_FACT_NOT_FOUND');
-        const { fact } = await reportResult(projectId, { factId }, authority);
-        check(fact && fact.fact_id === factId && Array.isArray(fact.predecessors) && typeof fact.markdown === 'string', 'PROJECT_PAPER_GAP_FILL_FACT_NOT_FOUND');
-        facts.push({ fact_id: fact.fact_id, predecessors: [...fact.predecessors], markdown: fact.markdown });
-      }
-      await requireSnapshot(projectId, authority, asOf);
-    } catch (error) { if (factPageChanged(error)) throw failure('PROJECT_SUMMARY_GRAPH_CHANGED'); throw error; }
-    return { facts, asOf };
   }
   async function gatherSummaryFacts(projectId, authority) {
     const rows = [], facts = []; let options = {}, asOf = null;
@@ -2072,92 +1953,6 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
   async function summaryStatus(args, ctx) { fields(args, ['projectId', 'reportId'], ['projectId', 'reportId']); return reports.status(get(contextId(args.projectId)), args, ctx, { kind: 'summary' }); }
   async function summaryResult(args, ctx) { fields(args, ['projectId', 'reportId'], ['projectId', 'reportId']); return reports.result(get(contextId(args.projectId)), args, ctx, { kind: 'summary' }); }
   async function summaryStop(args, ctx) { fields(args, ['projectId', 'reportId'], ['projectId', 'reportId']); return reports.stop(get(contextId(args.projectId)), args, ctx, { kind: 'summary' }); }
-  async function paper(args, ctx) {
-    fields(args, ['projectId', 'paperId', 'brief', 'instructions', 'factIds'], ['projectId', 'brief']);
-    check(Reflect.ownKeys(args).every(key => ['projectId', 'paperId', 'brief', 'instructions', 'factIds'].includes(key)
-      && Object.getOwnPropertyDescriptor(args, key)?.enumerable === true
-      && Object.hasOwn(Object.getOwnPropertyDescriptor(args, key), 'value')), 'PROJECT_INVALID_INPUT');
-    const factIds = normalizePaperSelection(args.factIds);
-    args = copy(args);
-    const projectId = contextId(args.projectId), paperId = args.paperId ?? 'main';
-    check(typeof paperId === 'string' && PAPER_ID.test(paperId), 'PROJECT_INVALID_INPUT');
-    const wellFormedText = value => typeof value === 'string' && value.isWellFormed() && !value.includes('\0') && Buffer.byteLength(value) <= 32 * 1024;
-    check(wellFormedText(args.brief) && args.brief.trim().length > 0
-      && (args.instructions === undefined || wellFormedText(args.instructions)), 'PROJECT_INVALID_INPUT');
-    const p = get(projectId), guard = paperCreatorGuard(p, ctx, 'PROJECT_PAPER_CHANGED');
-    guard(); check(await authorize(p, ctx, false, guard, { readOnly: true }) === 'creator', 'PROJECT_SUMMARY_DENIED'); guard();
-    const cleanTarget = await targetExclusive(p, () => {
-      guard(); const target = p.targets.get(paperId);
-      if (!target) return null;
-      check(target.valid === true, 'PROJECT_TARGET_RECORD_INVALID');
-      const clean = Object.fromEntries(TARGET_KEYS.map(key => [key, copy(target[key])]));
-      assertPaperTargetRecord(p, clean); return clean;
-    });
-    guard(); if (!cleanTarget) return { projectId, paperId, status: 'needs_target' };
-    const headlineField = /^\s*headline_fact_ids\s*:\s*(.*?)\s*$/i;
-    const exemplarField = /^\s*structural_exemplar\s*:\s*(.*?)\s*$/i;
-    const factTokens = /fact_[A-Za-z0-9_]+|\b[0-9a-f]{8,}\b/g;
-    const lines = args.brief.split(/\r?\n/);
-    const headlineValues = lines.map(line => headlineField.exec(line)).filter(Boolean).map(match => match[1].trim());
-    const exemplarValues = lines.map(line => exemplarField.exec(line)).filter(Boolean).map(match => match[1].trim());
-    check(headlineValues.length <= 1 && exemplarValues.length <= 1, 'PROJECT_PAPER_BRIEF_TARGET_CONFLICT');
-    const headlineValue = headlineValues[0];
-    const requestedHeadlines = headlineValue === undefined || !headlineValue || headlineValue.startsWith('<')
-      ? null : headlineValue.match(factTokens) ?? [];
-    const exemplarValue = exemplarValues[0];
-    const exemplar = exemplarValue === undefined || !exemplarValue || exemplarValue.startsWith('<') ? null : exemplarValue;
-    check(exemplar === null, 'PROJECT_PAPER_EXEMPLAR_UNAVAILABLE');
-    const target = cleanTarget;
-    if (headlineValue !== undefined && headlineValue.trim() && !headlineValue.trim().startsWith('<')) {
-      check(requestedHeadlines?.length === target.factIds.length
-        && requestedHeadlines.every((id, index) => id === target.factIds[index]), 'PROJECT_PAPER_BRIEF_TARGET_CONFLICT');
-    }
-    const gathered = await readCreatorPaperFacts(p, ctx, guard, cleanTarget, factIds ?? []);
-    guard(); const { material } = capturePaperMaterial({ ...gathered, target: cleanTarget, factIds: factIds ?? undefined });
-    const handoff = { guard: () => { guard(); assertPaperTargetRecord(p, cleanTarget); }, authorize: async () => {
-      guard(); check(await authorize(p, ctx, false, guard, { readOnly: true }) === 'creator', 'PROJECT_SUMMARY_DENIED');
-      guard(); assertPaperTargetRecord(p, cleanTarget);
-    } };
-    await handoff.authorize(); handoff.guard();
-    return reports.start(p, { projectId, language: 'English', kind: 'paper-source', paper: { paperId, target: cleanTarget,
-      brief: args.brief, instructions: args.instructions ?? '', ...(factIds ? { factIds } : {}), material } }, ctx, handoff);
-  }
-  function paperPlan(args, ctx) { return observePaperStart(startPaperPlan, args, ctx); }
-  async function startPaperPlan(args, ctx, ipcObserver) {
-    args = snapshotPaperPlanRequest(args);
-    const projectId = contextId(args.projectId), paperId = args.paperId ?? 'main', p = get(projectId);
-    const guard = paperCreatorGuard(p, ctx, 'PROJECT_PAPER_CHANGED');
-    guard(); check(await authorize(p, ctx, false, guard, { readOnly: true }) === 'creator', 'PROJECT_SUMMARY_DENIED'); guard();
-    const target = await targetExclusive(p, () => {
-      guard(); const current = p.targets.get(paperId); if (!current) return null;
-      check(current.valid === true, 'PROJECT_TARGET_RECORD_INVALID');
-      const clean = Object.fromEntries(TARGET_KEYS.map(key => [key, copy(current[key])])); assertPaperTargetRecord(p, clean); return clean;
-    });
-    guard(); if (!target) return { projectId, paperId, status: 'needs_target' };
-    assertPlanBrief(args.brief, target);
-    const factIds = args.factIds?.length ? [...args.factIds] : null;
-    const gather = () => readCreatorPaperFacts(p, ctx, guard, target, factIds ?? [], ipcObserver);
-    const gathered = await gather(); guard();
-    const { material } = capturePlanMaterial({ ...gathered, target, factIds: factIds ?? undefined });
-    const handoff = { gather, ipcRefusalFor: error => ipcObserver.get(error) ?? null, guard: () => { guard(); assertPaperTargetRecord(p, target); }, authorize: async () => {
-      guard(); check(await authorize(p, ctx, false, guard, { readOnly: true }) === 'creator', 'PROJECT_SUMMARY_DENIED');
-      guard(); assertPaperTargetRecord(p, target);
-    } };
-    await handoff.authorize(); handoff.guard();
-    return reports.start(p, { projectId, kind: 'paper-plan', language: 'English', plan: { paperId, target, brief: args.brief,
-      instructions: args.instructions ?? '', ...(factIds ? { factIds } : {}), material } }, ctx, handoff);
-  }
-  function paperSection(args, ctx) { return observePaperStart(startPaperSection, args, ctx); }
-  async function startPaperSection(args, ctx, ipcObserver) {
-    args = snapshotPaperSectionRequest(args);
-    const projectId = contextId(args.projectId), p = get(projectId), guard = paperCreatorGuard(p, ctx, 'PROJECT_PAPER_CHANGED');
-    const handoff = { guard, ipcRefusalFor: error => ipcObserver.get(error) ?? null, authorize: async () => {
-      guard(); check(await authorize(p, ctx, false, guard, { readOnly: true }) === 'creator', 'PROJECT_SUMMARY_DENIED'); guard();
-    }, gather: (target, selected) => readCreatorPaperFacts(p, ctx, guard, target, selected, ipcObserver) };
-    await handoff.authorize(); guard();
-    return reports.start(p, { projectId, kind: 'paper-section', language: 'English', section: { planReportId: args.planReportId,
-      ...(args.previousSectionReportId ? { previousSectionReportId: args.previousSectionReportId } : {}) } }, ctx, handoff);
-  }
   async function dashboardSnapshot(args, ctx) {
     const input = snapshotPlanData(args, 'PROJECT_INVALID_INPUT');
     fields(input, ['projectId']);
@@ -2384,122 +2179,6 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
       }
       return graph ? attachCompletionFacts(result.graph) : factDetail ? result.fact : attachWorkers(result.data);
     });
-  }
-  async function paperStitch(args, ctx) {
-    args = snapshotPaperStitchRequest(args);
-    const p = get(contextId(args.projectId)), guard = paperCreatorGuard(p, ctx, 'PROJECT_PAPER_STITCH_CHANGED');
-    const authorizeStitch = async () => {
-      guard(); check(await authorize(p, ctx, false, guard, { readOnly: true }) === 'creator', 'PROJECT_SUMMARY_DENIED'); guard();
-    };
-    const { bytes, summary, sessionId, checkDelivery } = await reports.stitch(p, args, authorizeStitch, guard);
-    return { bytes, summary, sessionId, checkDelivery };
-  }
-  async function paperSectionStatus(args, ctx) { args = snapshotPaperSectionRequest(args, { read: true }); return reports.status(get(contextId(args.projectId)), args, ctx, { kind: 'paper-section' }); }
-  async function paperSectionResult(args, ctx) { args = snapshotPaperSectionRequest(args, { read: true }); return reports.result(get(contextId(args.projectId)), args, ctx, { kind: 'paper-section' }); }
-  async function paperSectionStop(args, ctx) { args = snapshotPaperSectionRequest(args, { read: true }); return reports.stop(get(contextId(args.projectId)), args, ctx, { kind: 'paper-section' }); }
-  async function paperPlanStatus(args, ctx) { args = snapshotPaperPlanRequest(args, { read: true }); return reports.status(get(contextId(args.projectId)), args, ctx, { kind: 'paper-plan' }); }
-  async function paperPlanResult(args, ctx) { args = snapshotPaperPlanRequest(args, { read: true }); return reports.result(get(contextId(args.projectId)), args, ctx, { kind: 'paper-plan' }); }
-  async function paperPlanStop(args, ctx) { args = snapshotPaperPlanRequest(args, { read: true }); return reports.stop(get(contextId(args.projectId)), args, ctx, { kind: 'paper-plan' }); }
-  async function paperStatus(args, ctx) { fields(args, ['projectId', 'reportId'], ['projectId', 'reportId']); return reports.status(get(contextId(args.projectId)), args, ctx, { kind: 'paper-source' }); }
-  async function paperResult(args, ctx) { fields(args, ['projectId', 'reportId'], ['projectId', 'reportId']); return reports.result(get(contextId(args.projectId)), args, ctx, { kind: 'paper-source' }); }
-  async function paperStop(args, ctx) { fields(args, ['projectId', 'reportId'], ['projectId', 'reportId']); return reports.stop(get(contextId(args.projectId)), args, ctx, { kind: 'paper-source' }); }
-  async function paperAudit(args, ctx) {
-    args = snapshotPlanData(args);
-    const source = args && Object.hasOwn(args, 'reportId');
-    args = source ? snapshotPaperSectionRequest(args, { read: true }) : snapshotPaperStitchRequest(args);
-    const p = get(contextId(args.projectId));
-    check(await authorize(p, ctx) === 'creator', 'PROJECT_SUMMARY_DENIED'); live(p);
-    const selector = source ? { reportId: args.reportId }
-      : { planReportId: args.planReportId, finalSectionReportId: args.finalSectionReportId };
-    return reports.audit(p, selector, ctx);
-  }
-  async function paperAuditStatus(args, ctx) { fields(args, ['projectId', 'reportId'], ['projectId', 'reportId']); return reports.status(get(contextId(args.projectId)), args, ctx, { kind: 'reference-audit' }); }
-  async function paperAuditResult(args, ctx) { fields(args, ['projectId', 'reportId'], ['projectId', 'reportId']); return reports.result(get(contextId(args.projectId)), args, ctx, { kind: 'reference-audit' }); }
-  async function paperAuditStop(args, ctx) { fields(args, ['projectId', 'reportId'], ['projectId', 'reportId']); return reports.stop(get(contextId(args.projectId)), args, ctx, { kind: 'reference-audit' }); }
-  async function paperRevise(args, ctx) {
-    args = snapshotPaperRevisionRequest(args, { project: true });
-    const { projectId, ...revision } = args, p = get(contextId(projectId));
-    check(await authorize(p, ctx) === 'creator', 'PROJECT_SUMMARY_DENIED'); live(p);
-    return reports.revise(p, revision, ctx);
-  }
-  async function paperRevisionStatus(args, ctx) { fields(args, ['projectId', 'reportId'], ['projectId', 'reportId']); return reports.status(get(contextId(args.projectId)), args, ctx, { kind: 'paper-revision' }); }
-  async function paperRevisionResult(args, ctx) { fields(args, ['projectId', 'reportId'], ['projectId', 'reportId']); return reports.result(get(contextId(args.projectId)), args, ctx, { kind: 'paper-revision' }); }
-  async function paperRevisionStop(args, ctx) { fields(args, ['projectId', 'reportId'], ['projectId', 'reportId']); return reports.stop(get(contextId(args.projectId)), args, ctx, { kind: 'paper-revision' }); }
-  async function paperVerify(args, ctx) {
-    fields(args, ['projectId', 'reportId'], ['projectId', 'reportId']);
-    const projectId = contextId(args.projectId), reportId = args.reportId, p = get(projectId);
-    check(await authorize(p, ctx) === 'creator', 'PROJECT_SUMMARY_DENIED'); live(p);
-    const audit = await reports.status(p, { reportId }, ctx, { kind: 'reference-audit' });
-    check(audit.state === 'completed', 'PROJECT_REFERENCE_VERIFY_SOURCE_INVALID');
-    return reports.start(p, { kind: 'reference-verification', language: 'English', verification: { auditReportId: reportId, paperId: audit.paperId } }, ctx);
-  }
-  async function paperVerifyStatus(args, ctx) { fields(args, ['projectId', 'reportId'], ['projectId', 'reportId']); return reports.status(get(contextId(args.projectId)), args, ctx, { kind: 'reference-verification' }); }
-  async function paperVerifyResult(args, ctx) { fields(args, ['projectId', 'reportId'], ['projectId', 'reportId']); return reports.result(get(contextId(args.projectId)), args, ctx, { kind: 'reference-verification' }); }
-  async function paperVerifyStop(args, ctx) { fields(args, ['projectId', 'reportId'], ['projectId', 'reportId']); return reports.stop(get(contextId(args.projectId)), args, ctx, { kind: 'reference-verification' }); }
-  const paperMathKind = Object.freeze({ kind: 'paper-math-verification' });
-  async function paperVerifyMath(args, ctx) {
-    args = snapshotPlanData(args);
-    const source = args && Object.hasOwn(args, 'reportId');
-    args = source ? snapshotPaperSectionRequest(args, { read: true }) : snapshotPaperStitchRequest(args);
-    const p = get(contextId(args.projectId));
-    const math = source ? { sourceReportId: args.reportId }
-      : { planReportId: args.planReportId, finalSectionReportId: args.finalSectionReportId };
-    check(await authorize(p, ctx) === 'creator', 'PROJECT_SUMMARY_DENIED'); live(p);
-    return reports.start(p, { ...paperMathKind, language: 'English', math }, ctx);
-  }
-  async function paperVerifyMathStatus(args, ctx) {
-    args = snapshotPaperSectionRequest(args, { read: true });
-    return reports.status(get(contextId(args.projectId)), args, ctx, paperMathKind);
-  }
-  async function paperVerifyMathResult(args, ctx) {
-    args = snapshotPaperSectionRequest(args, { read: true });
-    const p = get(contextId(args.projectId)), owner = p.meta.creator?.sessionId;
-    const value = await reports.result(p, args, ctx, paperMathKind);
-    check(value?.projectId === args.projectId && value.reportId === args.reportId && value.kind === paperMathKind.kind,
-      'PROJECT_REPORT_ARTIFACT_INVALID');
-    const files = value.files;
-    check((files === undefined && value.readError || Array.isArray(files) && files.length <= 1), 'PROJECT_REPORT_ARTIFACT_INVALID');
-    const file = files?.[0], resource = file?.resource;
-    if (files?.length) {
-      check(file?.role === 'review' && file.name === 'MATH_REVIEW.json', 'PROJECT_REPORT_ARTIFACT_INVALID');
-      if (value.status === 'delivery-failed') {
-        fields(file, ['role', 'name', 'error']);
-      } else {
-        fields(file, ['role', 'name', 'bytes', 'sha256', 'resource']);
-        fields(resource, ['kind', 'fileId', 'sessionId']);
-        check(value.state === 'completed' && Number.isSafeInteger(file.bytes) && file.bytes > 0 && typeof file.sha256 === 'string' && SHA256.test(file.sha256)
-          && resource.kind === 'session-file' && typeof resource.fileId === 'string' && resource.fileId
-          && typeof owner === 'string' && owner && p.meta.creator?.sessionId === owner && resource.sessionId === owner, 'PROJECT_REPORT_STAGE_INVALID');
-      }
-    }
-    check(value.state !== 'completed' || value.readError || value.status === 'delivery-failed' || resource, 'PROJECT_REPORT_ARTIFACT_INVALID');
-    return value;
-  }
-  async function paperVerifyMathStop(args, ctx) {
-    args = snapshotPaperSectionRequest(args, { read: true });
-    return reports.stop(get(contextId(args.projectId)), args, ctx, paperMathKind);
-  }
-  async function paperCompile(args, ctx) {
-    args = snapshotPlanData(args);
-    const source = args && Object.hasOwn(args, 'reportId');
-    args = source ? snapshotPaperSectionRequest(args, { read: true }) : snapshotPaperStitchRequest(args);
-    const p = get(contextId(args.projectId));
-    check(await authorize(p, ctx) === 'creator', 'PROJECT_SUMMARY_DENIED'); live(p);
-    const selector = source ? { reportId: args.reportId }
-      : { planReportId: args.planReportId, finalSectionReportId: args.finalSectionReportId };
-    return reports.compilePaper(p, selector, ctx);
-  }
-  async function paperDeliver(args, ctx, options) {
-    args = snapshotPaperDeliveryRequest(args);
-    const p = get(contextId(args.projectId));
-    check(await authorize(p, ctx) === 'creator', 'PROJECT_SUMMARY_DENIED'); live(p);
-    return reports.deliver(p, args, ctx, options);
-  }
-  async function paperChapterTreeStitch(args, ctx) {
-    args = snapshotChapterTreeRequest(args);
-    const p = get(contextId(args.projectId));
-    check(await authorize(p, ctx) === 'creator', 'PROJECT_SUMMARY_DENIED'); live(p);
-    return reports.chapterTreeStitch(p, args, ctx);
   }
   async function collectChildSummary(parent, subgoal) {
     const childId = subgoal.delegatedProjectId;
@@ -2959,10 +2638,6 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
 
   async function invoke(name, args, ctx) {
     check(MAIN_TOOLS.has(name), 'PROJECT_TOOL_DENIED');
-    if (await reports.handlesLiterature(ctx)) {
-      openForBusiness(); check(name === 'search_arxiv_theorems', 'PROJECT_TOOL_DENIED');
-      return reports.invokeLiterature(name, args, ctx);
-    }
     if (name !== 'search_arxiv_theorems' && name !== 'math_subgoal') args = normalizeProjectCoreArguments(name, args);
     const p = await boundMain(ctx); ready(p);
     if (name === 'search_arxiv_theorems') {
@@ -3119,8 +2794,7 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
     isFreshProject: p => freshProjects.has(p),
     authorizeCreator: async (p, ctx) => { check(await authorize(p, ctx) === 'creator', 'PROJECT_SUMMARY_DENIED'); },
     projects: () => projects.values(), getProject: get, assertLive: live, gatherFacts: gatherSummaryFacts, withReportPublication,
-    gatherPaperFacts, gatherGapFillFacts, withPaperPublication, paperRunnerIpcScope, assertPaperTarget, withPaperTarget,
-    readInput: p => store.readJson(location(p, 'input.json')), track, projectLocation: p => `${BASE}/${p.meta.projectId}`, literature, texCompiler });
+    readInput: p => store.readJson(location(p, 'input.json')), track, projectLocation: p => `${BASE}/${p.meta.projectId}` });
   const registration = await bounded(sdk.tasks.registerHandler(HANDLER, { run: async event => {
     const p = projects.get(event?.input?.projectId);
     if (closing || event?.kind !== 'schedule' || !p || !p.nonce || p.nonce !== event.input.nonce || p.setup || p.meta.state !== 'queued') return { status: 'ignored' };
@@ -3356,7 +3030,7 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
       for (const factId of factIds) {
         const read = await result({ projectId, factId }, ctx);
         try {
-          if (read?.fact) factStatements[factId] = paperStatement(read.fact);
+          if (read?.fact) factStatements[factId] = extractCanonicalStatement(read.fact);
         } catch { /* non-canonical statement formatting does not block completion */ }
       }
       return { verified: true, projectId, factIds: [...factIds], factStatements };
@@ -4154,7 +3828,7 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
         if (p && Number.isSafeInteger(activation) && activation > 0 && current?.generation === result.generation
           && ['sessionId', 'agentId', 'cwd', 'kind'].every(k => p.meta.main?.[k] === result.main?.[k])
           && p.meta.creator?.sessionPath === ctx.sessionPath) {
-          if (getFollowState(p) === 'absent') {
+          if (getFollowState(p) === 'absent' && !(action === 'resume' && result.sendInFlight)) {
             try { await track(p, followConsent.set(p, true, ctx)); } catch { /* fall back to in-memory active grant */ }
           } else if (getFollowState(p) === 'enabled') {
             const stamp = getFollowStamp(p);
@@ -4210,12 +3884,8 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
     }
     return result;
   }
-  return Object.freeze({ create, resumeSetup, operatorRead, operatorSave, list, status, ipcUsage, setMaxRounds, assign, start, stop, result: (args, ctx) => result(args, ctx, null, true), graph, dashboardSnapshot, workerModels, finalize, summary, summaryStatus, summaryResult, summaryStop, paperSubgraph, paper, paperStatus, paperResult, paperStop,
-    paperAudit, paperAuditStatus, paperAuditResult, paperAuditStop, paperVerify, paperVerifyStatus, paperVerifyResult, paperVerifyStop,
-    paperVerifyMath, paperVerifyMathStatus, paperVerifyMathResult, paperVerifyMathStop,
-    paperCompile, paperDeliver, paperChapterTreeStitch,
-    paperPlan, paperPlanStatus, paperPlanResult, paperPlanStop, paperSection, paperSectionStatus, paperSectionResult, paperSectionStop, paperStitch, paperStartIpcRefusal,
-    paperRevise, paperRevisionStatus, paperRevisionResult, paperRevisionStop, dashboardOverview, readDashboard: (args, ctx) => readDashboard(args, ctx), authorizeDashboardView, dashboardFollow, dashboardUnfollow,
+  return Object.freeze({ create, resumeSetup, operatorRead, operatorSave, list, status, ipcUsage, setMaxRounds, assign, start, stop, result: (args, ctx) => result(args, ctx, null, true), graph, dashboardSnapshot, workerModels, finalize, summary, summaryStatus, summaryResult, summaryStop,
+    dashboardOverview, readDashboard: (args, ctx) => readDashboard(args, ctx), authorizeDashboardView, dashboardFollow, dashboardUnfollow,
     projectWorkerResultGuard,
     verificationReads, recheck, reconcileRuns, doctor, invoke, handles, goal, mainGoal, workspaceMonitor, workspaceDashboard, subprojectProvenance,
     activateRestarts: () => runGoalAction(() => goals.activateRestarts()), dispose });

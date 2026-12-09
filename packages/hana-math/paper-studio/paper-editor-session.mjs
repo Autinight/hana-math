@@ -34,6 +34,39 @@ function parseUnavailableToolsError(error) {
   return null;
 }
 
+/**
+ * Ensure an App-owned Paper Studio role instance is configured with `tool_call_mode: 'full'`
+ * so Hana Host exposes App business tools (`paper_*`, `search_arxiv_theorems`) directly in
+ * `sdk.sessions.setActiveTools`. Newly created private role instances default to `'standard'`.
+ */
+export async function ensurePaperRoleFullToolMode(profiles, roleId, agentId = null) {
+  if (!profiles || typeof profiles.getRoleToolStatus !== 'function') {
+    return { checked: false, mode: null, switched: false };
+  }
+  const status = await profiles.getRoleToolStatus(roleId);
+  check(status && typeof status === 'object', 'PAPER_ROLE_TOOL_STATUS_UNAVAILABLE',
+    `Unable to inspect tool mode for ${roleId}`);
+  check(status.appEnabled !== false, 'PAPER_ROLE_APP_DISABLED',
+    `Hana Math tools are disabled for role ${roleId}; enable Hana Math in agent settings.`);
+  if (Array.isArray(status.disabledTools) && status.disabledTools.length > 0) {
+    throw fail('PAPER_ROLE_TOOLS_DISABLED',
+      `Required tools disabled for ${roleId}: ${status.disabledTools.join(', ')}`);
+  }
+  if (status.resolvedMode === 'full') {
+    return { checked: true, mode: 'full', switched: false };
+  }
+  check(typeof profiles.setRoleToolMode === 'function', 'ROLE_TOOLS_REQUIRE_FULL',
+    `Role ${roleId} is in "${status.resolvedMode}" tool mode and requires "full" mode for Paper Studio tools.`);
+  const targetAgentId = cleanText(agentId, 128) ? agentId : status.agentId;
+  check(cleanText(targetAgentId, 128), 'PAPER_ROLE_AGENT_REQUIRED',
+    `Missing agentId while switching ${roleId} to full tool mode.`);
+  await profiles.setRoleToolMode(roleId, targetAgentId, 'full');
+  const after = await profiles.getRoleToolStatus(roleId);
+  check(after?.resolvedMode === 'full', 'ROLE_TOOLS_REQUIRE_FULL',
+    `Failed to confirm "full" tool mode for ${roleId} (current: ${after?.resolvedMode ?? 'unknown'}).`);
+  return { checked: true, mode: 'full', switched: true };
+}
+
 async function applyEditorToolSelection(sdk, sessionId) {
   const appTools = [...PAPER_ROLE_APP_TOOLS[EDITOR_ROLE]];
   const candidates = [
@@ -42,12 +75,15 @@ async function applyEditorToolSelection(sdk, sessionId) {
     [...MINIMAL_EDITOR_BUILTINS, ...appTools],
   ];
 
+  const setActiveTools = input => sdk.sessions.setActiveTools(input);
+  const getToolSelection = input => sdk.sessions.getToolSelection(input);
+
   const attemptSet = async requested => {
     try {
-      return await sdk.sessions.setActiveTools({ sessionId, toolNames: requested });
+      return await setActiveTools({ sessionId, toolNames: requested });
     } catch (error) {
-      if (isPreparedToolSelectionError(error)) {
-        return await recoverFreshToolSelection(sdk, { sessionId, requested });
+      if (isPreparedToolSelectionError(error) && typeof sdk.sessions.getToolSelection === 'function') {
+        return await recoverFreshToolSelection(error, { sessionId, toolNames: requested }, { setActiveTools, getToolSelection });
       }
       throw error;
     }
@@ -103,31 +139,48 @@ export async function createPaperEditorSession(sdk, {
     && cleanText(roleSelection.model.id, 256), 'PAPER_EDITOR_MODEL_REQUIRED',
     'paper-editor role must have a saved model in Math Settings');
 
+  // Ensure paper-editor runs in full tool mode so Host allows selecting paper_* tools.
+  await ensurePaperRoleFullToolMode(profiles, EDITOR_ROLE, roleSelection.agentId);
+  await profiles?.syncRolePrompts?.({ roles: [EDITOR_ROLE] }).catch(() => null);
+
   const kind = `math-paper:${paperId}:editor`;
   const displayTitle = typeof title === 'string' && title.trim()
     ? `Paper · ${title.trim().slice(0, 72)}`
     : `Paper · ${paperId}`;
 
+  const thinkingLevel = cleanText(roleSelection.thinkingLevel, 128) && roleSelection.thinkingLevel !== 'auto'
+    ? roleSelection.thinkingLevel.trim()
+    : null;
+
   const created = await sdk.sessions.create({
     agentId: roleSelection.agentId,
     cwd,
     namespace: 'home',
-    visibility: 'public',
+    memoryEnabled: false,
     kind,
-    title: displayTitle,
     model: { provider: roleSelection.model.provider, id: roleSelection.model.id },
-    ...(cleanText(roleSelection.thinkingLevel, 128) ? { thinkingLevel: roleSelection.thinkingLevel } : {}),
+    ...(thinkingLevel ? { thinkingLevel } : {}),
   });
 
   const sessionId = created?.sessionId || created?.sessionRef?.sessionId;
   const rawSessionPath = created?.sessionPath || created?.path || created?.sessionRef?.sessionPath;
   check(cleanText(sessionId, 256), 'PAPER_EDITOR_CREATE_FAILED', 'Host did not return sessionId');
 
+  // Set user-facing home session title (and ensure thinkingLevel if Host create did not apply it).
+  if (typeof sdk.sessions.update === 'function') {
+    const updatePatch = {
+      sessionId,
+      title: displayTitle,
+      ...(thinkingLevel && created?.thinkingLevel !== thinkingLevel ? { thinkingLevel } : {}),
+    };
+    await sdk.sessions.update(updatePatch).catch(() => null);
+  }
+
   let confirmedPath = rawSessionPath;
   let info = null;
   if (typeof sdk.sessions.get === 'function' && typeof sdk.sessions.list === 'function') {
     try {
-      info = await readResearchSessionInfo(sdk, { sessionId });
+      info = await readResearchSessionInfo(sdk, { sessionId }, { namespace: 'home' });
       confirmedPath = info.path || confirmedPath;
     } catch {
       // Fall back to create receipt path on minimal test hosts
@@ -164,7 +217,6 @@ export async function sendToPaperEditor(sdk, editorSession, message) {
     'PAPER_EDITOR_MESSAGE_INVALID', 'Non-empty message is required');
   return sdk.sessions.send({
     sessionId: editorSession.sessionId,
-    ...(editorSession.sessionPath ? { sessionPath: editorSession.sessionPath } : {}),
-    message,
+    text: message,
   });
 }

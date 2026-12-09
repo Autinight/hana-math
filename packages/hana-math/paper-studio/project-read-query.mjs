@@ -430,6 +430,140 @@ export function createProjectReadQuery({
     };
   }
 
+  /**
+   * List readable source research projects across the App dataDir (strictly read-only).
+   * Never exposes creator/main session paths, tokens, or credentials so any Hana assistant
+   * can safely discover mountable research projects for Paper Studio.
+   */
+  async function listProjects({ includeSubprojects = false } = {}) {
+    check(!disposed, 'PAPER_QUERY_DISPOSED', 'ProjectReadQuery has been disposed');
+    if (!effectiveStore) return { count: 0, projects: [] };
+    let entries;
+    try {
+      entries = await effectiveStore.list('research/projects');
+    } catch (err) {
+      if (err?.code === 'ENOENT') return { count: 0, projects: [] };
+      throw err;
+    }
+    const projectIds = [...entries]
+      .filter(name => typeof name === 'string' && /^project-[a-z0-9][a-z0-9-]{0,59}$/.test(name))
+      .filter(pid => !allowed || allowed.has(pid))
+      .sort();
+
+    const rows = [];
+    for (const pid of projectIds) {
+      const projMeta = await readOptionalJson(effectiveStore, `research/projects/${pid}/project.json`);
+      const parentProjectId = typeof projMeta?.parentProjectId === 'string' ? projMeta.parentProjectId : null;
+      const isSubproject = Boolean(parentProjectId);
+      if (isSubproject && !includeSubprojects) continue;
+
+      const problem = await readOptionalText(effectiveStore, `context/projects/${pid}/main/PROBLEM.md`);
+      const narrative = await readOptionalText(effectiveStore, `research/projects/${pid}/${RESEARCH_NARRATIVE_FILENAME}`)
+        ?? await readOptionalText(effectiveStore, `context/projects/${pid}/main/${RESEARCH_NARRATIVE_FILENAME}`);
+      const goalRecord = await readOptionalJson(effectiveStore, `research/main-controls/${pid}.json`);
+      const goalState = typeof goalRecord?.state === 'string' ? goalRecord.state : null;
+      const completionFactIds = isPlainObject(goalRecord?.completion) && Array.isArray(goalRecord.completion.factIds)
+        ? goalRecord.completion.factIds.filter(id => typeof id === 'string' && FACT_ID_RE.test(id))
+        : [];
+      const problemPreview = typeof problem === 'string'
+        ? problem.trim().replace(/\s+/g, ' ').slice(0, 240)
+        : '';
+
+      rows.push({
+        projectId: pid,
+        state: typeof projMeta?.state === 'string' ? projMeta.state : 'unknown',
+        goalState,
+        completed: goalState === 'completed' || completionFactIds.length > 0,
+        completionFactIds,
+        hasResearchNarrative: Boolean(narrative && narrative.trim()),
+        isSubproject,
+        ...(parentProjectId ? { parentProjectId } : {}),
+        problemPreview,
+      });
+    }
+    return { count: rows.length, projects: rows };
+  }
+
+  /**
+   * Read-only inspection of one source project for Paper Studio mounting:
+   * problem text, goalState, completionFactIds, narrative preview, totalFacts,
+   * and terminal (out-degree 0) verified facts as candidate headlineFactIds.
+   */
+  async function inspectProject({ projectId, maxTerminalFacts = 32 } = {}) {
+    const pid = resolveProjectId(projectId);
+    const docs = await projectDocs({ projectId: pid });
+    const limit = Number.isInteger(maxTerminalFacts) && maxTerminalFacts > 0
+      ? Math.min(maxTerminalFacts, 64)
+      : 32;
+
+    let totalFacts = 0;
+    const terminalFacts = [];
+    let graphAvailable = false;
+    try {
+      const map = await factGraphMap({ projectId: pid, includeSolvedSubgoals: true });
+      const rawNodes = Array.isArray(map?.facts) ? map.facts
+        : Array.isArray(map?.nodes) ? map.nodes
+          : [];
+      totalFacts = Number.isInteger(map?.total_facts) ? map.total_facts : rawNodes.length;
+      graphAvailable = true;
+      const referenced = new Set();
+      for (const n of rawNodes) {
+        const preds = Array.isArray(n?.predecessors) ? n.predecessors : [];
+        for (const p of preds) referenced.add(p);
+      }
+      const candidates = rawNodes.filter(n => {
+        const fid = n?.fact_id || n?.id;
+        return typeof fid === 'string' && FACT_ID_RE.test(fid) && !referenced.has(fid);
+      });
+      for (const n of candidates.slice(0, limit)) {
+        const fid = n.fact_id || n.id;
+        const preview = typeof n.statement === 'string' ? n.statement
+          : typeof n.statement_preview === 'string' ? n.statement_preview
+            : typeof n.title === 'string' ? n.title
+              : '';
+        terminalFacts.push({
+          factId: fid,
+          statementPreview: preview.trim().replace(/\s+/g, ' ').slice(0, 280),
+        });
+      }
+    } catch {
+      // Fallback: inspect via fact_list_page if fact_graph_map is unavailable
+      try {
+        const page = await factListPage({ projectId: pid, limit });
+        const items = Array.isArray(page?.facts) ? page.facts : Array.isArray(page?.items) ? page.items : [];
+        totalFacts = Number.isInteger(page?.total) ? page.total : items.length;
+        graphAvailable = true;
+        for (const item of items.slice(0, limit)) {
+          const fid = item?.fact_id || item?.id;
+          if (typeof fid === 'string' && FACT_ID_RE.test(fid)) {
+            const preview = typeof item.statement === 'string' ? item.statement : typeof item.statement_preview === 'string' ? item.statement_preview : '';
+            terminalFacts.push({ factId: fid, statementPreview: preview.trim().replace(/\s+/g, ' ').slice(0, 280) });
+          }
+        }
+      } catch {
+        graphAvailable = false;
+      }
+    }
+
+    const suggestedHeadlineFactIds = docs.completionFactIds.length > 0
+      ? [...docs.completionFactIds]
+      : terminalFacts.map(f => f.factId);
+
+    return {
+      projectId: pid,
+      goalState: docs.goalState,
+      completed: docs.goalState === 'completed' || docs.completionFactIds.length > 0,
+      problemPreview: typeof docs.problem === 'string' ? docs.problem.trim().slice(0, 2000) : '',
+      hasResearchNarrative: Boolean(docs.researchNarrative && docs.researchNarrative.trim()),
+      researchNarrativePreview: typeof docs.researchNarrative === 'string' ? docs.researchNarrative.trim().slice(0, 1500) : '',
+      completionFactIds: docs.completionFactIds,
+      graphAvailable,
+      totalFacts,
+      terminalFacts,
+      suggestedHeadlineFactIds,
+    };
+  }
+
   /** Create a scoped view restricted to a paper's mounted source projects (single project auto-defaults projectId). */
   function scope({ projectIds, defaultProjectId: scopedDefault = null } = {}) {
     check(Array.isArray(projectIds) && projectIds.length > 0, 'PAPER_QUERY_INVALID_INPUT', 'projectIds must be non-empty');
@@ -473,6 +607,8 @@ export function createProjectReadQuery({
     glossary,
     subgoals,
     projectDocs,
+    listProjects,
+    inspectProject,
     scope,
     dispose,
   });

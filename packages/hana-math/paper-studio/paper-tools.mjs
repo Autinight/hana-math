@@ -61,6 +61,27 @@ function errorReply(error, fallbackCode = 'PAPER_TOOL_FAILED') {
 }
 
 /**
+ * Unpack a Hana App v2 tool invocation.
+ * Hana Host invokes `execute({ ...modelArgs, context: hostContext })` as a single object,
+ * while unit tests may invoke `execute(args, ctx)` directly. Support both cleanly without
+ * letting `context` leak into model arguments.
+ */
+function unpackInvocation(rawArgs, explicitCtx) {
+  if (explicitCtx !== undefined) {
+    if (isPlainObject(rawArgs) && Object.hasOwn(rawArgs, 'context')) {
+      const { context: _ignored, ...input } = rawArgs;
+      return { input, ctx: explicitCtx };
+    }
+    return { input: rawArgs || {}, ctx: explicitCtx };
+  }
+  if (isPlainObject(rawArgs) && Object.hasOwn(rawArgs, 'context')) {
+    const { context, ...input } = rawArgs;
+    return { input, ctx: context ?? null };
+  }
+  return { input: rawArgs || {}, ctx: null };
+}
+
+/**
  * Backend-owned Paper Studio session binding registry.
  * Maps active sessionPath -> { paperId, roleId, activeVersion, sessionId, runId, round, pipeline }.
  * Also supports resolving persisted paper-editor sessions on demand via optional lookupEditorSession(sessionPath).
@@ -90,10 +111,11 @@ export function createPaperBindings({ lookupEditorSession = null } = {}) {
     return { ...record };
   }
 
-  function updateVersion(sessionPath, activeVersion) {
+  function updateVersion(sessionPath, activeVersion, pipeline = null) {
     const rec = bySessionPath.get(sessionPath);
     if (!rec) return null;
     rec.activeVersion = validateVersion(activeVersion);
+    if (pipeline === 'draft' || pipeline === 'polish') rec.pipeline = pipeline;
     return { ...rec };
   }
 
@@ -306,7 +328,9 @@ export function createPaperToolHandlers({
     const { paperId, roleId } = binding;
 
     if (args.action === 'list') {
-      const dir = typeof args.dir === 'string' && args.dir.trim() ? normalizeRelativePaperPath(args.dir.trim()) : '';
+      const dir = typeof args.dir === 'string' && args.dir.trim()
+        ? normalizeRelativePaperPath(args.dir.trim(), { allowEmpty: true })
+        : '';
       const all = await paperStore.listFiles(paperId, dir);
       const visible = all.filter(relPath => checkPaperFileAccess(roleId, 'read', relPath, activeVersion).ok);
       return { ok: true, paperId, activeVersion, files: visible };
@@ -318,7 +342,15 @@ export function createPaperToolHandlers({
     check(perm.ok, 'PAPER_FILE_FORBIDDEN', perm.reason);
 
     if (args.action === 'read') {
-      const text = await paperStore.readText(paperId, relPath);
+      let text;
+      try {
+        text = await paperStore.readText(paperId, relPath);
+      } catch (err) {
+        if (err?.code === 'ENOENT') {
+          throw fail('PAPER_FILE_NOT_FOUND', `File not found in paper workspace: ${relPath}. Call paper_file({action:"list"}) to see available files.`);
+        }
+        throw err;
+      }
       const sliced = sliceLines(text, args.startLine, args.endLine, Boolean(args.lineNumbers));
       return { ok: true, path: relPath, ...sliced };
     }
@@ -328,7 +360,15 @@ export function createPaperToolHandlers({
       return { ok: true, ...written };
     }
     if (args.action === 'patch') {
-      const patched = await paperStore.patchText(paperId, relPath, args.oldText, args.newText);
+      let patched;
+      try {
+        patched = await paperStore.patchText(paperId, relPath, args.oldText, args.newText);
+      } catch (err) {
+        if (err?.code === 'ENOENT') {
+          throw fail('PAPER_FILE_NOT_FOUND', `File not found in paper workspace: ${relPath}. Call paper_file({action:"list"}) to see available files.`);
+        }
+        throw err;
+      }
       return { ok: true, ...patched };
     }
     throw fail('PAPER_TOOL_INVALID_INPUT', `Unsupported paper_file action: ${args.action}`);
@@ -503,8 +543,9 @@ export function buildPaperToolDefinitions({ handlers, paperService }) {
           expandEncapsulated: { type: 'boolean' },
         },
       },
-      execute: async (args, ctx) => {
-        try { return reply(await handlers.paper_source_graph(args, ctx)); }
+      execute: async (rawArgs, explicitCtx) => {
+        const { input, ctx } = unpackInvocation(rawArgs, explicitCtx);
+        try { return reply(await handlers.paper_source_graph(input, ctx)); }
         catch (err) { return errorReply(err); }
       },
     },
@@ -532,8 +573,9 @@ export function buildPaperToolDefinitions({ handlers, paperService }) {
           includeFolded: { type: 'boolean' },
         },
       },
-      execute: async (args, ctx) => {
-        try { return reply(await handlers.paper_source_memory(args, ctx)); }
+      execute: async (rawArgs, explicitCtx) => {
+        const { input, ctx } = unpackInvocation(rawArgs, explicitCtx);
+        try { return reply(await handlers.paper_source_memory(input, ctx)); }
         catch (err) { return errorReply(err); }
       },
     },
@@ -556,8 +598,9 @@ export function buildPaperToolDefinitions({ handlers, paperService }) {
           lineNumbers: { type: 'boolean' },
         },
       },
-      execute: async (args, ctx) => {
-        try { return reply(await handlers.paper_file(args, ctx)); }
+      execute: async (rawArgs, explicitCtx) => {
+        const { input, ctx } = unpackInvocation(rawArgs, explicitCtx);
+        try { return reply(await handlers.paper_file(input, ctx)); }
         catch (err) { return errorReply(err); }
       },
     },
@@ -571,8 +614,9 @@ export function buildPaperToolDefinitions({ handlers, paperService }) {
           version: { type: 'string', pattern: '^v[1-9][0-9]*$' },
         },
       },
-      execute: async (args, ctx) => {
-        try { return reply(await handlers.paper_compile(args, ctx)); }
+      execute: async (rawArgs, explicitCtx) => {
+        const { input, ctx } = unpackInvocation(rawArgs, explicitCtx);
+        try { return reply(await handlers.paper_compile(input, ctx)); }
         catch (err) { return errorReply(err); }
       },
     },
@@ -631,8 +675,9 @@ export function buildPaperToolDefinitions({ handlers, paperService }) {
           },
         },
       },
-      execute: async (args, ctx) => {
-        try { return reply(await handlers.paper_review_submit(args, ctx)); }
+      execute: async (rawArgs, explicitCtx) => {
+        const { input, ctx } = unpackInvocation(rawArgs, explicitCtx);
+        try { return reply(await handlers.paper_review_submit(input, ctx)); }
         catch (err) { return errorReply(err); }
       },
     },
@@ -670,19 +715,23 @@ export function buildPaperToolDefinitions({ handlers, paperService }) {
           },
         },
       },
-      execute: async (args, ctx) => {
-        try { return reply(await handlers.paper_ledger_update(args, ctx)); }
+      execute: async (rawArgs, explicitCtx) => {
+        const { input, ctx } = unpackInvocation(rawArgs, explicitCtx);
+        try { return reply(await handlers.paper_ledger_update(input, ctx)); }
         catch (err) { return errorReply(err); }
       },
     },
     {
       name: 'paper_dispatch',
-      description: 'Paper Editor only: dispatch one or more specialized Paper Studio subagents (writer, auditor, referee, citation, reader) with locked per-role tool sets, saved role model/thinkingLevel, pivot factIds guard (required when closure >= 10), and cold-start review contracts.',
+      description: 'Paper Editor only: non-blocking background dispatcher for specialized Paper Studio subagents (writer, auditor, referee, citation, reader) AND self-service polish version forking. Supply {role, task, ...} for a single dispatch or {items: [{role, task, ...}, ...]} for a parallel batch — returns immediately with runId and Host taskId(s) so you never hit tool RPC timeouts. Wait for background completion using the native task tool (results also deliver automatically on completion), or inspect/retrieve/stop via action:"status"|"result"|"stop" with runId. To start a new polishing branch (v2, v3...) directly from a frozen READY currentVersion without leaving this session, call action:"start_polish" with optional theme ("structure"|"prose"|"custom") and instructions.',
       parameters: {
         type: 'object',
         additionalProperties: false,
-        required: ['role', 'task'],
         properties: {
+          action: { type: 'string', enum: ['dispatch', 'status', 'result', 'stop', 'start_polish'] },
+          runId: { type: 'string' },
+          theme: { type: 'string', enum: ['structure', 'prose', 'custom'] },
+          instructions: { type: 'string' },
           role: { type: 'string', enum: ['writer', 'auditor', 'referee', 'citation', 'reader'] },
           task: { type: 'string' },
           version: { type: 'string', pattern: '^v[1-9][0-9]*$' },
@@ -712,8 +761,9 @@ export function buildPaperToolDefinitions({ handlers, paperService }) {
           },
         },
       },
-      execute: async (args, ctx) => {
-        try { return reply(await handlers.paper_dispatch(args, ctx)); }
+      execute: async (rawArgs, explicitCtx) => {
+        const { input, ctx } = unpackInvocation(rawArgs, explicitCtx);
+        try { return reply(await handlers.paper_dispatch(input, ctx)); }
         catch (err) { return errorReply(err); }
       },
     },
@@ -741,8 +791,9 @@ export function buildPaperToolDefinitions({ handlers, paperService }) {
           staleDiffSummary: { type: 'string' },
         },
       },
-      execute: async (args, ctx) => {
-        try { return reply(await handlers.paper_deliver(args, ctx)); }
+      execute: async (rawArgs, explicitCtx) => {
+        const { input, ctx } = unpackInvocation(rawArgs, explicitCtx);
+        try { return reply(await handlers.paper_deliver(input, ctx)); }
         catch (err) { return errorReply(err); }
       },
     },
@@ -750,13 +801,15 @@ export function buildPaperToolDefinitions({ handlers, paperService }) {
 
   const externalDef = {
     name: 'math_paper',
-    description: 'Paper Studio external entry tool for managing independent mathematical paper workspaces decoupled from source research projects. Actions: create (mount 1..N source projects, auto-seed workspace, open home paper-editor session, start V1 drafting), polish (fork frozen READY currentVersion into vN for structure/prose polishing), list, status, deliver (stage main.pdf + arxiv-source.zip + DELIVERY_MANIFEST.md), archive.',
+    description: 'Paper Studio external entry tool — OPEN TO ANY HANA ASSISTANT (never restricted to a source research project’s original creator session). Use math_paper for all new paper drafting and polishing; DO NOT call legacy math_project actions (status, finalize, paper, paper_plan, paper_section) when starting a paper — those belong to the legacy creator-locked research flow and will fail with PROJECT_OWNER_DENIED in other chats. Recommended assistant startup workflow: (1) Call math_paper({action:"role_status"}) to verify the 6 Paper Studio roles (paper-editor, paper-writer, paper-auditor, paper-referee, paper-citation, paper-reader) have saved models in Math Settings; if any are unconfigured, ask the user to configure them under Math Settings -> 论文角色. (2) Call math_paper({action:"list_sources"}) to list all readable research projects, then math_paper({action:"inspect_source", projectId}) to inspect problem summary, goalState, completionFactIds, and candidate terminalFacts (strictly read-only, open to any assistant). (3) Call math_paper({action:"create", sources:[{projectId, label?, headlineFactIds?}], title?, brief?}) — title and brief are optional, and completed projects auto-inherit completionFactIds when headlineFactIds is omitted (for uncompleted projects, pass headlineFactIds picked from inspect_source). create mounts 1..N source projects read-only, auto-seeds the independent paper workspace, opens a user-visible home paper-editor session, and kicks off autonomous V1 drafting through compilation, audit/citation/referee review, and READY delivery; do NOT call internal paper_* tools from ordinary chats. (4) Use list/status to inspect progress, resume (paperId, optional instructions) to start a missing editor session or resume an existing workspace, polish (theme:"structure"|"prose"|"custom", instructions) to fork a frozen READY currentVersion into v2+ for readability/structural polishing, deliver to stage main.pdf + arxiv-source.zip + DELIVERY_MANIFEST.md, and archive to archive/unarchive.',
     parameters: {
       type: 'object',
       additionalProperties: false,
       required: ['action'],
       properties: {
-        action: { type: 'string', enum: ['create', 'polish', 'list', 'status', 'deliver', 'archive'] },
+        action: { type: 'string', enum: ['list_sources', 'inspect_source', 'role_status', 'create', 'resume', 'polish', 'list', 'status', 'deliver', 'archive'] },
+        projectId: { type: 'string' },
+        includeSubprojects: { type: 'boolean' },
         paperId: { type: 'string' },
         title: { type: 'string' },
         brief: { type: 'string' },
@@ -796,10 +849,11 @@ export function buildPaperToolDefinitions({ handlers, paperService }) {
         confirmMicroEdit: { type: 'boolean' },
       },
     },
-    execute: async (args, ctx) => {
+    execute: async (rawArgs, explicitCtx) => {
+      const { input, ctx } = unpackInvocation(rawArgs, explicitCtx);
       try {
         check(paperService && typeof paperService.invoke === 'function', 'PAPER_SERVICE_UNAVAILABLE', 'Paper Studio service is not available');
-        return reply(await paperService.invoke(args, ctx));
+        return reply(await paperService.invoke(input, ctx));
       } catch (err) {
         return errorReply(err);
       }

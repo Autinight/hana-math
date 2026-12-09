@@ -240,7 +240,7 @@ export function mountMathPanel(root, { request }) {
   const shell = node('div', 'math-panel');
   const title = node('h1', 'math-title', 'Math'); title.tabIndex = -1;
   shell.appendChild(title); root.appendChild(shell);
-  function makeRoleGroup({ label = '子代理 Agent', className = 'member-group role-group', editAriaLabel = '编辑子代理', mount = true } = {}) {
+  function makeRoleGroup({ label = '子代理 Agent', className = 'member-group role-group', editAriaLabel = '编辑子代理', before = null } = {}) {
     const section = node('fieldset', className);
     section.setAttribute('aria-label', label);
     const heading = node('legend', 'group-heading', label);
@@ -250,8 +250,12 @@ export function mountMathPanel(root, { request }) {
     const status = node('p', 'group-status', '正在读取…'); status.setAttribute('role', 'status');
     const editHost = node('div', 'edit-action'); editHost.hidden = true;
     stage.appendChild(list); cluster.append(stage, editHost, status); section.append(heading, cluster);
-    if (mount) shell.appendChild(section);
-    const group = { section, list, editHost, status, items: [], selected: null, mounted: mount };
+    if (before && typeof shell.insertBefore === 'function') shell.insertBefore(section, before);
+    else {
+      shell.appendChild(section);
+      if (before) shell.appendChild(before);
+    }
+    const group = { section, list, editHost, status, items: [], selected: null, mounted: true };
     control(editHost, 'Button', { size: 'sm', variant: 'secondary', children: '编辑', 'aria-label': editAriaLabel, onClick: () => {
       const item = group.items.find((entry) => entry.id === group.selected);
       if (item) void openEditor(group, item);
@@ -264,17 +268,10 @@ export function mountMathPanel(root, { request }) {
     if (paperRoleGroup) return paperRoleGroup;
     paperRoleGroup = makeRoleGroup({
       label: '论文角色',
-      className: 'member-group paper-role-group',
+      className: 'member-group role-group paper-role-group',
       editAriaLabel: '编辑论文角色',
-      mount: false,
+      before: texSection,
     });
-    if (typeof shell.insertBefore === 'function') shell.insertBefore(paperRoleGroup.section, texSection);
-    else {
-      // Fallback for minimal test DOM without insertBefore: append before re-appending texSection
-      shell.appendChild(paperRoleGroup.section);
-      shell.appendChild(texSection);
-    }
-    paperRoleGroup.mounted = true;
     return paperRoleGroup;
   }
 

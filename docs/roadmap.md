@@ -12,7 +12,7 @@
 | **Phase 2：`subgoal` 与图式按图索骥**（已完成） | 局部过程记忆按未证目标隔离，结项自动折叠并同步看板 | 引入项目内严格扁平的 `subgoal`（`active` / `solved` / `abandoned`，仅 Main 管理、无父子嵌套、仅前驱依赖边 `dependsOnSubgoalIds`，`fact_revoke` 机械重开）；Worker 可选挂载与后端自动盖章；与 Fact Graph 叠成扁平 DAG，提供 `fact_graph_map` / `graph_neighbors` 只读导航与研究看板实时同步 | [上下文管理设计](design/context-and-memory-management.md) |
 | **Phase 3：`subgoal` 下钻子项目与封装合并**（已完成） | 为深层独立引理提供隔离 `FactGraph` 与专属子 Main | 母 Goal `active` 时母 Main 可在深度/配额/预算护栏内自主下钻 `active` `subgoal` 为子项目（`delegated`），冻结挂载只读父前驱与历史踩坑，级联暂停/停止；合回母图谱不重跑 Verifier，通过确定性机械校验执行封装/展开导入、溯源记账（`imports.json`）与自动 `solved` 折叠，并同步看板溯源视图 | [`subgoal` 下钻设计](design/subgoal-drilldown-subprojects.md) |
 
-| **Paper Studio（规划中）** | 独立论文出版板块（起草保正确 + 精修保好读） | 6 角色隔离、不可变版本快照、双流水线（`create` / `polish`）、`paper_dispatch`、`refs.bib` + 多文件编译交付 | [Paper Studio 设计](design/paper-studio.md) · [施工清单](paper-studio-checklist.md) |
+| **Paper Studio（实测调优中；Phase 1 + 3A + 3B 已完成）** | 独立论文出版板块（起草保正确 + 精修保好读） | 6 角色隔离、不可变版本快照、双流水线（`create` / `polish`）、`paper_dispatch`、`refs.bib` + 多文件编译交付、看板 Papers 视图、旧版项目内论文管线已移除 | [Paper Studio 设计](design/paper-studio.md) · [施工清单](paper-studio-checklist.md) |
 
 ## 剩余实机观察项（随自然使用验收，不专门造错）
 

@@ -65,7 +65,7 @@
 - [x] **3A. 研究看板新增 Papers 视图**
   - 在 `packages/hana-math/ui/dashboard/` 增加 **论文（Papers）** 顶栏视图：展示论文列表、`currentVersion`、源项目映射、章节与审稿/引文状态、PDF 预览与源码下载。
 
-- [ ] **3B. 彻底移除旧版 6,363 行遗留论文管线**
-  - 删除旧版 13 个 `paper-*.mjs`（仅保留升级后的 [paper-compile-service.mjs](../packages/hana-math/paper-compile-service.mjs) 与 [paper-compile-plan.mjs](../packages/hana-math/paper-compile-plan.mjs)）；
+- [x] **3B. 彻底移除旧版 6,363 行遗留论文管线**
+  - 删除旧版 14 个遗留模块（13 个 `paper-*.mjs` 与 `reference-verification.mjs`；仅保留升级后的 [paper-compile-service.mjs](../packages/hana-math/paper-compile-service.mjs) 与 [paper-compile-plan.mjs](../packages/hana-math/paper-compile-plan.mjs)）；
   - 移除 `math_project` 中旧 `paper_*` 动作及 [project-report-service.mjs](../packages/hana-math/project-report-service.mjs) 中全部旧论文状态机分支（仅保留轻量 `human-summary` 进度报告）；
   - 同步清理旧测试与文档，跑通全量回归与打包校验（`scripts/check-package.py`、`node scripts/check-docs.mjs`）。

@@ -14,6 +14,7 @@ import {
   loadVersionReviews,
   readManuscriptTexFiles,
 } from './paper-tools.mjs';
+import { ensurePaperRoleFullToolMode } from './paper-editor-session.mjs';
 
 export const DRAFT_REVIEW_ROUND_LIMITS = Object.freeze({
   auditor: 2,
@@ -120,6 +121,7 @@ async function snapshotManuscriptMap(paperStore, paperId, version) {
  * - timeoutMs: per-subagent timeout (default 10m)
  */
 export function createPaperDispatch({
+  sdk = null,
   sessions,
   profiles = null,
   paperStore,
@@ -132,22 +134,44 @@ export function createPaperDispatch({
   check(paperStore && bindings, 'PAPER_DISPATCH_INVALID_CONFIG', 'paperStore and bindings required');
 
   const activeRuns = new Map();
+  const runRecords = new Map();
+  const MAX_RUN_HISTORY = 200;
+
+  function rememberRun(record) {
+    runRecords.set(record.runId, record);
+    while (runRecords.size > MAX_RUN_HISTORY) {
+      let oldestKey = null;
+      for (const [k, rec] of runRecords) {
+        if (rec.state !== 'running') { oldestKey = k; break; }
+      }
+      if (!oldestKey) break;
+      runRecords.delete(oldestKey);
+    }
+  }
 
   async function resolveSelection(roleId) {
     if (typeof resolveRoleSelection === 'function') {
-      return resolveRoleSelection(roleId);
+      const sel = await resolveRoleSelection(roleId);
+      if (profiles && sel?.agentId) {
+        await ensurePaperRoleFullToolMode(profiles, roleId, sel.agentId);
+      }
+      return sel;
     }
     check(profiles && typeof profiles.getRoleModel === 'function', 'PAPER_ROLE_NOT_CONFIGURED',
       `Role ${roleId} cannot be resolved without profile service`);
     const info = await profiles.getRoleModel(roleId);
-    let thinkingLevel;
-    try {
-      if (typeof profiles.get === 'function') {
-        const snap = await profiles.get('role', roleId);
-        if (typeof snap?.thinkingLevel === 'string' && snap.thinkingLevel) thinkingLevel = snap.thinkingLevel;
+    await ensurePaperRoleFullToolMode(profiles, roleId, info.agentId);
+    await profiles.syncRolePrompts?.({ roles: [roleId] }).catch(() => null);
+    let thinkingLevel = typeof info.thinkingLevel === 'string' && info.thinkingLevel ? info.thinkingLevel : undefined;
+    if (!thinkingLevel) {
+      try {
+        if (typeof profiles.get === 'function') {
+          const snap = await profiles.get('role', roleId);
+          if (typeof snap?.thinkingLevel === 'string' && snap.thinkingLevel) thinkingLevel = snap.thinkingLevel;
+        }
+      } catch {
+        // Optional thinkingLevel read
       }
-    } catch {
-      // Optional thinkingLevel read
     }
     return {
       agentId: info.agentId,
@@ -311,7 +335,7 @@ export function createPaperDispatch({
   }
 
   /** Dispatch one subagent with full guardrails and lifecycle cleanup. */
-  async function dispatchOne(editorBinding, spec) {
+  async function dispatchOne(editorBinding, spec, ctx = null, { asyncMode = false } = {}) {
     check(isPlainObject(spec) && typeof spec.role === 'string' && Object.hasOwn(PAPER_DISPATCH_ROLE_MAP, spec.role),
       'PAPER_DISPATCH_INVALID_ROLE', `Unknown dispatch role: ${spec?.role}`);
     check(typeof spec.task === 'string' && spec.task.trim().length > 0,
@@ -376,6 +400,35 @@ export function createPaperDispatch({
     const cwd = paperStore.absolutePath(paperId);
     const kind = `math-paper:${paperId}:${roleId}:${runId}`;
     let boundSessionPath = null;
+    let taskId = null;
+
+    if (asyncMode && typeof sdk?.tasks?.create === 'function' && typeof ctx?.callToken === 'string' && ctx.callToken) {
+      const labelParts = [`Paper ${shortRole}`];
+      if (spec.section) labelParts.push(spec.section);
+      if (effectiveRound) labelParts.push(`R${effectiveRound}`);
+      try {
+        const createdTask = await sdk.tasks.create({
+          scope: 'session',
+          callToken: ctx.callToken,
+          label: labelParts.join(' · '),
+          delivery: 'next-step',
+          metadata: {
+            paperId,
+            runId,
+            roleId,
+            shortRole,
+            version,
+            ...(spec.section ? { section: spec.section } : {}),
+            ...(effectiveRound ? { round: effectiveRound } : {}),
+          },
+        });
+        if (typeof createdTask?.taskId === 'string' && createdTask.taskId) {
+          taskId = createdTask.taskId;
+        }
+      } catch {
+        // Fall back to runId-tracked async mode even if Host task registration is unavailable
+      }
+    }
 
     const handle = sessions.start({
       role: roleId,
@@ -397,91 +450,299 @@ export function createPaperDispatch({
           round: effectiveRound,
           pipeline,
         });
+        return { ok: true };
       },
     });
-    activeRuns.set(runId, handle);
 
-    try {
-      const outcome = await handle.done;
+    const record = {
+      paperId,
+      runId,
+      taskId,
+      role: roleId,
+      shortRole,
+      version,
+      ...(spec.section ? { section: spec.section } : {}),
+      ...(effectiveRound ? { round: effectiveRound } : {}),
+      state: 'running',
+      startedAt: Date.now(),
+      endedAt: null,
+      result: null,
+      stopRequested: false,
+    };
+    rememberRun(record);
 
-      // Post-run hooks for auditor/referee: archive manuscript snapshot for Round N+1 diff & check source [GAP]
-      let reviewSummary = null;
-      let sourceGraphGapDetected = false;
-      if (shortRole === 'auditor' || shortRole === 'referee') {
-        const prefix = shortRole === 'auditor' ? 'audit' : 'referee';
-        const snapMap = await snapshotManuscriptMap(paperStore, paperId, version);
-        await paperStore.writeJson(
-          paperId,
-          `versions/${version}/reviews/snapshot-${prefix}-round-${effectiveRound}.json`,
-          snapMap,
-          { allowReviewArchive: true },
-        ).catch(() => {});
+    const finalizePromise = (async () => {
+      try {
+        const outcome = await handle.done;
 
-        const submitted = await paperStore.readJson(
-          paperId,
-          `versions/${version}/reviews/${prefix}-round-${effectiveRound}.json`,
-        ).catch(() => null);
-        if (submitted) {
-          const allReviews = await loadVersionReviews(paperStore, paperId, version, prefix);
-          const openMustFix = computeOpenMustFixIssues(allReviews);
-          const gaps = (submitted.issues || []).filter(i => i.isSourceGraphGap === true);
-          sourceGraphGapDetected = gaps.length > 0;
-          reviewSummary = {
-            round: submitted.round,
-            verdict: submitted.verdict,
-            openMustFixCount: openMustFix.length,
-            openMustFixIds: openMustFix.map(i => i.id),
-            sourceGraphGapDetected,
-            sourceGraphGapIds: gaps.map(g => g.id),
-          };
+        // Post-run hooks for auditor/referee: archive manuscript snapshot for Round N+1 diff & check source [GAP]
+        let reviewSummary = null;
+        let sourceGraphGapDetected = false;
+        if (shortRole === 'auditor' || shortRole === 'referee') {
+          const prefix = shortRole === 'auditor' ? 'audit' : 'referee';
+          const snapMap = await snapshotManuscriptMap(paperStore, paperId, version);
+          await paperStore.writeJson(
+            paperId,
+            `versions/${version}/reviews/snapshot-${prefix}-round-${effectiveRound}.json`,
+            snapMap,
+            { allowReviewArchive: true },
+          ).catch(() => {});
+
+          const submitted = await paperStore.readJson(
+            paperId,
+            `versions/${version}/reviews/${prefix}-round-${effectiveRound}.json`,
+          ).catch(() => null);
+          if (submitted) {
+            const allReviews = await loadVersionReviews(paperStore, paperId, version, prefix);
+            const openMustFix = computeOpenMustFixIssues(allReviews);
+            const gaps = (submitted.issues || []).filter(i => i.isSourceGraphGap === true);
+            sourceGraphGapDetected = gaps.length > 0;
+            reviewSummary = {
+              round: submitted.round,
+              verdict: submitted.verdict,
+              openMustFixCount: openMustFix.length,
+              openMustFixIds: openMustFix.map(i => i.id),
+              sourceGraphGapDetected,
+              sourceGraphGapIds: gaps.map(g => g.id),
+            };
+          }
         }
-      }
 
-      // Check for [GAP:] markers left by writer
-      let writerGapMarkers = [];
-      if (shortRole === 'writer') {
-        const texFiles = await readManuscriptTexFiles(paperStore, paperId, version);
-        for (const f of texFiles) {
-          const matches = [...f.text.matchAll(/\[GAP:[^\]]*\]/g)];
-          for (const m of matches) writerGapMarkers.push({ file: f.path, marker: m[0] });
+        // Check for [GAP:] markers left by writer
+        let writerGapMarkers = [];
+        if (shortRole === 'writer') {
+          const texFiles = await readManuscriptTexFiles(paperStore, paperId, version);
+          for (const f of texFiles) {
+            const matches = [...f.text.matchAll(/\[GAP:[^\]]*\]/g)];
+            for (const m of matches) writerGapMarkers.push({ file: f.path, marker: m[0] });
+          }
         }
-      }
 
+        const result = {
+          ok: outcome?.state === 'completed',
+          runId,
+          ...(taskId ? { taskId } : {}),
+          role: roleId,
+          shortRole,
+          version,
+          ...(spec.section ? { section: spec.section } : {}),
+          ...(effectiveRound ? { round: effectiveRound } : {}),
+          state: outcome?.state || 'unknown',
+          ...(outcome?.error ? { error: outcome.error } : {}),
+          finalText: typeof outcome?.finalText === 'string' ? outcome.finalText.slice(0, 16384) : '',
+          ...(reviewSummary ? { reviewSummary } : {}),
+          ...(sourceGraphGapDetected ? {
+            circuitBreaker: {
+              triggered: true,
+              reason: 'CONFIRMED_SOURCE_GRAPH_GAP',
+              action: `Halt pipeline immediately, deliver DRAFT-${version} with review report, and ask user to close the gap in the source research project.`,
+            },
+          } : {}),
+          ...(writerGapMarkers.length ? { writerGapMarkers } : {}),
+        };
+        record.state = result.state;
+        record.endedAt = Date.now();
+        record.result = result;
+
+        if (taskId) {
+          if (record.stopRequested && typeof sdk?.tasks?.cancel === 'function') {
+            await sdk.tasks.cancel(taskId, 'Stopped by paper_dispatch').catch(() => {});
+          } else if (result.ok && typeof sdk?.tasks?.complete === 'function') {
+            await sdk.tasks.complete(taskId, result).catch(() => {});
+          } else if (typeof sdk?.tasks?.fail === 'function') {
+            await sdk.tasks.fail(taskId, result.error || `Subagent ${roleId} ended with state ${result.state}`).catch(() => {});
+          }
+        }
+        return result;
+      } catch (err) {
+        const failedResult = {
+          ok: false,
+          runId,
+          ...(taskId ? { taskId } : {}),
+          role: roleId,
+          shortRole,
+          version,
+          ...(spec.section ? { section: spec.section } : {}),
+          ...(effectiveRound ? { round: effectiveRound } : {}),
+          state: 'failed',
+          error: typeof err?.code === 'string' ? err.code : 'PAPER_DISPATCH_FAILED',
+          finalText: '',
+        };
+        record.state = 'failed';
+        record.endedAt = Date.now();
+        record.result = failedResult;
+        if (taskId && typeof sdk?.tasks?.fail === 'function') {
+          await sdk.tasks.fail(taskId, err?.message || failedResult.error).catch(() => {});
+        }
+        return failedResult;
+      } finally {
+        activeRuns.delete(runId);
+        if (boundSessionPath) bindings.unregister(boundSessionPath);
+      }
+    })();
+
+    activeRuns.set(runId, { handle, record, promise: finalizePromise });
+
+    if (asyncMode) {
+      finalizePromise.catch(() => {});
       return {
-        ok: outcome?.state === 'completed',
+        ok: true,
+        async: true,
+        status: 'running',
         runId,
+        ...(taskId ? { taskId } : {}),
         role: roleId,
         shortRole,
         version,
         ...(spec.section ? { section: spec.section } : {}),
         ...(effectiveRound ? { round: effectiveRound } : {}),
-        state: outcome?.state || 'unknown',
-        ...(outcome?.error ? { error: outcome.error } : {}),
-        finalText: typeof outcome?.finalText === 'string' ? outcome.finalText.slice(0, 16384) : '',
-        ...(reviewSummary ? { reviewSummary } : {}),
-        ...(sourceGraphGapDetected ? {
-          circuitBreaker: {
-            triggered: true,
-            reason: 'CONFIRMED_SOURCE_GRAPH_GAP',
-            action: `Halt pipeline immediately, deliver DRAFT-${version} with review report, and ask user to close the gap in the source research project.`,
-          },
-        } : {}),
-        ...(writerGapMarkers.length ? { writerGapMarkers } : {}),
+        hint: taskId
+          ? `Subagent started in background (taskId: ${taskId}). Wait using the native task tool (task_ids: ["${taskId}"]) — results will be delivered automatically when finished, or inspect via paper_dispatch({action:"status"|"result", runId:"${runId}"}).`
+          : `Subagent started in background (runId: ${runId}). Check progress via paper_dispatch({action:"status"|"result", runId:"${runId}"}).`,
       };
-    } finally {
-      activeRuns.delete(runId);
-      if (boundSessionPath) bindings.unregister(boundSessionPath);
     }
+
+    return await finalizePromise;
   }
 
-  /** Dispatch one subagent or a parallel batch (items[]). */
-  async function dispatch(editorBinding, args) {
+  function formatRunSummary(rec) {
+    return {
+      runId: rec.runId,
+      ...(rec.taskId ? { taskId: rec.taskId } : {}),
+      role: rec.role,
+      shortRole: rec.shortRole,
+      version: rec.version,
+      ...(rec.section ? { section: rec.section } : {}),
+      ...(rec.round ? { round: rec.round } : {}),
+      status: rec.state,
+      startedAt: rec.startedAt,
+      endedAt: rec.endedAt,
+      elapsedMs: (rec.endedAt ?? Date.now()) - rec.startedAt,
+      ...(rec.result?.reviewSummary ? { reviewSummary: rec.result.reviewSummary } : {}),
+      ...(rec.result?.circuitBreaker ? { circuitBreaker: rec.result.circuitBreaker } : {}),
+    };
+  }
+
+  function requirePaperRun(paperId, runId) {
+    check(typeof runId === 'string' && runId.trim().length > 0, 'PAPER_DISPATCH_INVALID_INPUT', 'runId is required');
+    const rec = runRecords.get(runId.trim());
+    check(rec && rec.paperId === paperId, 'PAPER_DISPATCH_RUN_NOT_FOUND', `No dispatch run ${runId} found for this paper`);
+    return rec;
+  }
+
+  /** Dispatch one subagent or a parallel batch (items[]), or inspect/retrieve/stop background runs. */
+  async function dispatch(editorBinding, args, ctx = null) {
     check(isPlainObject(args), 'PAPER_DISPATCH_INVALID_INPUT', 'dispatch arguments must be an object');
+    const action = typeof args.action === 'string' ? args.action : 'dispatch';
+
+    if (action === 'status') {
+      if (args.runId) {
+        const rec = requirePaperRun(editorBinding.paperId, args.runId);
+        return { ok: true, ...formatRunSummary(rec) };
+      }
+      const runs = [...runRecords.values()]
+        .filter(r => r.paperId === editorBinding.paperId)
+        .map(formatRunSummary);
+      return {
+        ok: true,
+        paperId: editorBinding.paperId,
+        activeCount: runs.filter(r => r.status === 'running').length,
+        runs,
+      };
+    }
+
+    if (action === 'result') {
+      const rec = requirePaperRun(editorBinding.paperId, args.runId);
+      if (rec.state === 'running' || !rec.result) {
+        return { ok: true, ...formatRunSummary(rec) };
+      }
+      return { ...rec.result, status: rec.state };
+    }
+
+    if (action === 'stop') {
+      const rec = requirePaperRun(editorBinding.paperId, args.runId);
+      const entry = activeRuns.get(rec.runId);
+      rec.stopRequested = true;
+      if (entry?.handle?.stop) {
+        await Promise.resolve(entry.handle.stop()).catch(() => {});
+      }
+      if (rec.taskId && typeof sdk?.tasks?.cancel === 'function') {
+        await sdk.tasks.cancel(rec.taskId, 'Stopped by paper_dispatch').catch(() => {});
+      }
+      return { ok: true, runId: rec.runId, ...(rec.taskId ? { taskId: rec.taskId } : {}), status: 'stopped' };
+    }
+
+    if (action === 'start_polish') {
+      const pid = editorBinding.paperId;
+      const meta = await paperStore.readPaperMeta(pid);
+      check(typeof meta.currentVersion === 'string' && meta.currentVersion, 'PAPER_POLISH_REQUIRES_READY',
+        `Paper ${pid} has no READY currentVersion yet; deliver a READY version before starting polish`);
+      const baseVersion = meta.currentVersion;
+      const baseStatus = await paperStore.readVersionStatus(pid, baseVersion);
+      check(baseStatus.status === 'READY' && baseStatus.frozen === true, 'PAPER_POLISH_REQUIRES_READY',
+        `Base version ${baseVersion} must be READY and frozen`);
+
+      const theme = ['structure', 'prose', 'custom'].includes(args.theme) ? args.theme : 'structure';
+      const instructions = typeof args.instructions === 'string' ? args.instructions.trim() : '';
+
+      // Avoid duplicating an already-open IN_PROGRESS polish branch for the same frozen baseline.
+      if (meta.latestVersion && meta.latestVersion !== baseVersion) {
+        const latestStatus = await paperStore.readVersionStatus(pid, meta.latestVersion).catch(() => null);
+        if (latestStatus && latestStatus.pipeline === 'polish' && latestStatus.baseVersion === baseVersion
+          && latestStatus.status === 'IN_PROGRESS' && !latestStatus.frozen) {
+          bindings.updateVersion(editorBinding.sessionPath, meta.latestVersion, 'polish');
+          return {
+            ok: true,
+            alreadyOpen: true,
+            paperId: pid,
+            pipeline: 'polish',
+            theme: latestStatus.polishPlan?.theme || theme,
+            baseVersion,
+            version: meta.latestVersion,
+            currentVersion: baseVersion,
+            manuscriptDir: `versions/${meta.latestVersion}/manuscript`,
+            hint: `Polish branch ${meta.latestVersion} (cloned from frozen ${baseVersion}) is already open and active. Continue editing ${meta.latestVersion} without touching ${baseVersion}.`,
+          };
+        }
+      }
+
+      const polishPlan = {
+        schemaVersion: 1,
+        theme,
+        baseVersion,
+        instructions,
+        createdAt: Date.now(),
+        goals: [],
+      };
+      const nextStatus = await paperStore.createVersion(pid, {
+        pipeline: 'polish',
+        baseVersion,
+        polishPlan,
+      });
+      const newVersion = nextStatus.version;
+      bindings.updateVersion(editorBinding.sessionPath, newVersion, 'polish');
+      return {
+        ok: true,
+        alreadyOpen: false,
+        paperId: pid,
+        pipeline: 'polish',
+        theme,
+        baseVersion,
+        version: newVersion,
+        currentVersion: baseVersion,
+        manuscriptDir: `versions/${newVersion}/manuscript`,
+        hint: `Created editable polish branch ${newVersion} cloned from frozen ${baseVersion}. All paper_file, paper_compile, paper_dispatch, and paper_deliver calls now target ${newVersion}; ${baseVersion} remains frozen.`,
+      };
+    }
+
+    check(action === 'dispatch', 'PAPER_DISPATCH_INVALID_INPUT', `Unsupported paper_dispatch action: ${action}`);
+    const asyncMode = args.async === true || (args.async !== false && typeof sdk?.tasks?.create === 'function');
+
     if (Array.isArray(args.items) && args.items.length > 0) {
       check(args.items.length <= MAX_PARALLEL_ITEMS, 'PAPER_DISPATCH_INVALID_INPUT',
         `At most ${MAX_PARALLEL_ITEMS} parallel dispatches per call`);
       const settled = await Promise.allSettled(
-        args.items.map(item => dispatchOne(editorBinding, { ...item, version: args.version || item.version })),
+        args.items.map(item => dispatchOne(editorBinding, { ...item, version: args.version || item.version }, ctx, { asyncMode })),
       );
       const results = settled.map((res, idx) => (res.status === 'fulfilled'
         ? res.value
@@ -490,6 +751,22 @@ export function createPaperDispatch({
           role: PAPER_DISPATCH_ROLE_MAP[args.items[idx]?.role] || args.items[idx]?.role,
           error: { code: res.reason?.code || 'PAPER_DISPATCH_FAILED', message: res.reason?.message || 'dispatch failed' },
         }));
+      if (asyncMode) {
+        const taskIds = results.map(r => r.taskId).filter(Boolean);
+        return {
+          ok: results.every(r => r.ok),
+          async: true,
+          status: results.some(r => r.status === 'running') ? 'running' : 'failed',
+          parallel: true,
+          parallelGroup: args.parallelGroup || null,
+          taskIds,
+          runs: results,
+          results,
+          hint: taskIds.length
+            ? `Started ${taskIds.length} parallel background subagents. Wait for all of them via the native task tool (task_ids: ${JSON.stringify(taskIds)}) — results arrive automatically on completion, or inspect via paper_dispatch({action:"status"}).`
+            : 'Parallel subagents started in background. Inspect progress via paper_dispatch({action:"status"|"result"}).',
+        };
+      }
       return {
         ok: results.every(r => r.ok),
         parallel: true,
@@ -498,13 +775,19 @@ export function createPaperDispatch({
         circuitBreakerTriggered: results.some(r => r.circuitBreaker?.triggered),
       };
     }
-    return dispatchOne(editorBinding, args);
+    return dispatchOne(editorBinding, args, ctx, { asyncMode });
   }
 
   async function dispose() {
-    const handles = [...activeRuns.values()];
+    const entries = [...activeRuns.values()];
     activeRuns.clear();
-    await Promise.allSettled(handles.map(h => h.stop?.()));
+    await Promise.allSettled(entries.map(async entry => {
+      entry.record.stopRequested = true;
+      await Promise.resolve(entry.handle?.stop?.()).catch(() => {});
+      if (entry.record.taskId && typeof sdk?.tasks?.cancel === 'function') {
+        await sdk.tasks.cancel(entry.record.taskId, 'Paper Studio service disposed').catch(() => {});
+      }
+    }));
   }
 
   return Object.freeze({ dispatch, dispatchOne, buildSubagentPrompt, dispose });

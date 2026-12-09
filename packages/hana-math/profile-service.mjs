@@ -299,11 +299,15 @@ export function createProfileService(sdk, { now = Date.now, maxRevisions = 128, 
       if (!record(config)) throw new Error('Invalid config');
       const model = modelRef(config.models?.chat);
       if (!model) fail('MODEL_NOT_CONFIGURED', 'Math 角色未保存聊天模型，请先在 Math 中选择模型并保存。', 409);
+      const thinkingLevel = validThinkingLevel(config.models?.chat_thinking_level);
       const latest = await resolveRole(role);
       if (latest.agent?.id !== agentId || latest.state !== binding.state || latest.mapped !== binding.mapped) {
         fail('CONFLICT', 'Math 角色绑定或实例在读取模型时改变，请重新查询。', 409);
       }
-      return { role, agentId, instanceState: latest.state, model, source: 'saved-role' };
+      return {
+        role, agentId, instanceState: latest.state, model, source: 'saved-role',
+        ...(thinkingLevel ? { thinkingLevel } : {}),
+      };
     } catch (error) { throw hostError(error); }
   }
   // Additional App names are for trusted backend checks only, never model input
@@ -533,6 +537,13 @@ export function createProfileService(sdk, { now = Date.now, maxRevisions = 128, 
       if (result.agent?.id !== agentId) throw new Error('Unexpected created agent ID');
       const verify = rows(await sdk.agents.list({ lifecycle: 'all' }), 'agents').find((agent) => agent?.id === agentId);
       if (!ownRole(verify, id) || !active(verify)) throw new Error('Created agent ownership not verified');
+      if (isPaperRole(id) && typeof sdk.agents.updateConfig === 'function') {
+        try {
+          await sdk.agents.updateConfig({ agentId, scope: 'own', partial: { tool_call_mode: 'full' } });
+        } catch {
+          // Best-effort at role creation; paper-editor-session and paper-dispatch re-verify before session start.
+        }
+      }
       binding = { agent: verify, mapped: false };
     }
     if (!binding.mapped) {

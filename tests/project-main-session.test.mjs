@@ -1149,3 +1149,18 @@ test('Hana 1.6.40+ host: ensureProjectMainGoalTools upgrades session using agent
   assert.deepEqual(result.selection.exploration, { state: 'available', errorCode: null });
   assertExistingOnly(f);
 });
+
+test('createProjectMainSession propagates saved main thinkingLevel to sessions.create (and sessions.update fallback)', async () => {
+  const f = fixture();
+  f.selected.thinkingLevel = 'high';
+  f.replies['model:list'].models[0].thinkingLevels = ['low', 'medium', 'high'];
+  const updates = [];
+  f.hooks['session:update'] = input => { updates.push(input); return { ok: true, sessionId: input.sessionId, session: f.get }; };
+  const result = await f.run();
+  assert.equal(result.state, 'ready');
+  assert.equal(result.thinkingLevel, 'high');
+  const createCall = f.calls.find(c => c.verb === 'session:create');
+  assert.equal(createCall.input.thinkingLevel, 'high');
+  // Since fixture created reply did not echo thinkingLevel, sessions.update fallback also applied it
+  assert.deepEqual(updates, [{ sessionId: f.identity.sessionId, thinkingLevel: 'high' }]);
+});

@@ -11,7 +11,7 @@ Hana Math 接入 Danus 的数学研究流程：main 派工，worker 写证明，
 - **Main 初始化停在工具配置时。** 在建项目的原聊天用 `math_project status` 加 `projectId` 查看 `main.failurePhase`、`main.toolSelectionFailure`（新版失败可提供）和 `startup.state`。`APP_HOST_ERROR` 本身不能说明哪个工具不可用。Hana 1.6.7 存在工具集合正确但顺序回执不一致的情形；App 只针对这个确切错误重新配置，并在独立读回工具前不发送启动消息。其他错误保留原状。
 - **续接同一个项目。** 若原建项任务已确认失败，Main 停在工具配置，且 `startup.state` 为 `not-sent`，创建者可在原聊天明确要求 `math_project resume_setup`，只传 `projectId`。App 会核对原 Main、模型、空闲状态和无工作记录；核对通过后沿用原项目和原稿，向同一个 Main 发送一次原启动消息。启动消息待确认、送达不明、已经发送或已有工作记录时不可续接。原建项任务保留失败记录；若续接曾开始配置，不要重试，用 `status` 查看结果。
 - **探索。** main 用 Hana 原生 `subagent`，指定已保存的 App explorer、模型与 `access: "read"`。explorer 不可用时，worker 和 verifier 仍可工作。探索意见须经证明和核验才能成为事实。
-- **历史 Worker 结清。** 创建者可用 `math_project reconcile_runs`（`projectId`、`mode: "inspect" | "apply"`、可选 `runIds`）查看或结清已到终态但残留未结清标记的历史 worker run。`inspect` 逐条列出阻塞结清的具体会话、后台任务、Core 任务、定时调度、待核验提交或待写入标记；`apply` 核对归属与宿主状态后按真实终态（含 `failed` / `stopped` / `interrupted`）持久化结清，不重放任务、不把未核验提交写成事实，证据不足时返回缺失项，重复调用幂等。
+- **历史 Worker 结清。** 创建者或已绑定 Main 可用 `math_project reconcile_runs`（`projectId`、`mode: "inspect" | "apply"`、可选 `runIds`）查看或结清已到终态但残留未结清标记、以及 App 更新/重启前停留在 `running`/`queued` 的历史 worker run。`inspect` 逐条列出阻塞结清的具体会话、后台任务、Core 任务、定时调度、待核验提交或待写入标记；`apply` 核对归属与宿主状态后按真实终态（含 `failed` / `stopped` / `interrupted`，重启前中断的活跃记录在宿主确认已停后记为 `interrupted`，当前进程活跃运行仍以 `RUN_ACTIVE` 拒绝）持久化结清，不重放任务、不把未核验提交写成事实，证据不足时返回缺失项，重复调用幂等。
 - **调配 worker。** `math_project worker_models` 查可用模型和思考强度。`math_assign` 可为本次派工指定 `model`、`thinkingLevel` 和可公开的 `displayTitle`；后台根任务标题以 worker 编号开头。重派省略的字段不沿用上次。`start` 的显式模型与强度逐项覆盖本次派工，不改角色预设；未获思考强度授权则明确拒绝。
 - **共享偏好。** 在普通聊天用 `math_project operator_read` 查看，`operator_save` 更新本人愿意跨聊天共享的称呼、语言、时区、通知、USD 告警线和默认 worker 名册；传 `null` 清除一项。不要填密码、联系方式或其他敏感信息。显式 `operatorProfile` 优先，否则新项目复制当时的答案；旧项目不回填。告警线与名册不改变实际预算和 worker 配置。
 
@@ -35,24 +35,20 @@ App 在 worker 的研究会话中注册并选用只读工具。`math_worker_cont
 
 干净完成的报告可取 Markdown 和离线 HTML。若 HTML 需要外部资源，则保留 Markdown 并说明未附 HTML 的原因。PDF 可在原创建会话把该 HTML 交给 Host 的 `office_html-to-pdf`，关闭 JavaScript。它与论文的 TeX 编译分开。
 
-## 论文
+## 论文（Paper Studio）
 
-以下为项目创建者在 `math_project` 中使用的入口，均传 `projectId`。先用 `finalize` 加 `factIds` 选定主结果；省略时只返回建议。`paper_subgraph` 提供事实陈述与依赖骨架，供选材。
+Paper Studio 是独立于源研究项目的论文出版板块，**开放给任意 Hana 助手使用**（不限源研究项目的原始创建会话，源项目严格只读，支持单项目或多项目合并挂载）。
 
-| 要做什么 | 入口与结果 |
-| --- | --- |
-| 直接写初稿 | `paper`，提供 `brief`；输出 `main.tex` 和引用账本。显式 `factIds` 最多 64 条，须含全部主结果。目标及其前驱合计达 10 条时必须精选，不能全选 |
-| 规划、逐节写、拼稿 | `paper_plan` 生成线性计划；`paper_section` 每次传 `planReportId`，续写时另传 `previousSectionReportId`。到末节返回 `no_next_section`。用 `paper_stitch` 指定 `planReportId` 与 `finalSectionReportId`，导出同一条链的 `main.tex` |
-| 查引文 | `paper_audit` 支持已结算的整篇源稿、修订提案（`proposal.tex`）、章节树（`paper-chapter-tree`）或指定拼稿链（`planReportId` + `finalSectionReportId`）；`paper_verify` 以审计报告为输入在线核验未查实条目，未查实仍标为未确认，原稿与旧账本不变 |
-| 改稿 | `paper_revise` 支持四种模式：默认引用修订（承接核验后的账本）、`mode: operator-notes`（按作者意见定点修改源稿/拼稿链/章节树）、`mode: gap-fill`（针对 `wrong` 数学审稿报告仅用已核验 `factIds` 补证明并把新增 `external_refs` 记为未核验；空 `factIds` 配 `missingBacking` 时零模型调用返回 `needs_research`）、`mode: compile-fix`（仅按 `compileLog` 做最小编译修复）。结果均为独立提案，旧稿不覆盖；无改动时返回 `no_edits_applied` |
-| 全文数学审稿 | `paper_verify_math` 传 `projectId`，再选 `reportId`（已结算的整篇源稿、产出 `proposal.tex` 的修订提案、章节树，或已结算的引用核验报告以使用其更新后账本）或 `planReportId` 加 `finalSectionReportId`（指定拼稿链）。不接受外部文件路径或自带账本。用 `paper_verify_math_result` 和返回的审稿报告 ID 取 `MATH_REVIEW.json` |
-| 编译论文 PDF | `paper_compile` 使用 Math 设置中配置（或自动探测）的本机 `pdflatex` / `pdftex`，在私有隔离目录内执行双遍加固编译（`-no-shell-escape`、`openin_any=p`、`openout_any=p`、`-recorder`）并校验 `main.log`、`main.fls` 与 `main.pdf`，归档不可变 `paper-compile` 报告（含 `main.pdf` 与 `COMPILE_LOG.txt`）；失败时返回可喂给 `paper_revise`（`mode: compile-fix`）的日志摘要 |
-| 交付门禁 | `paper_deliver` 校验稿件与已结算 `MATH_REVIEW.json` 的同版哈希绑定。`wrong` 结论默认拦截交付；创建者可显式传 `override: { reason }` 例外放行，并在交付副本的 `\end{document}` 前插入可见 `\note{[math-override] ...}` 披露（不改动归档原稿），`DELIVERY_MANIFEST.json` 如实记录全部 `must-fix` 与 `ignorable` 意见。传入同版已通过的 `compileReportId` 时输出 `compileStatus: passed`、`deliverOk: true` 并附 `main.pdf`；未提供编译证据时如实标 `compileStatus: not-run`、`deliverOk: false`（传 `allowUncompiledTex: true` 可导出 TeX、账本、审稿与清单）；永不授权外发投稿 |
-| 章节树组装 | `paper_chapter_tree_stitch` 将主稿 `host` 与按依赖排序的章节 `chapters` 机械组装为不可变 `paper-chapter-tree` 报告：自动剥离章节壳、降级标题、`chapterId:` 命名空间防标签冲突、在 `\usepackage{hyperref}` 前插入新增宏包、拒绝宏冲突与重名标签、替换主稿指针证明、仅保留正文引用的 `\bibitem` 并汇总接缝清单；自定义作者文风规则须传 `confirmedStyleRules: { confirmedByOperator: true, rules }`。返回的 `reportId` 可直接接 `paper_revise`、`paper_audit`、`paper_verify`、`paper_verify_math` 与 `paper_deliver` |
+1. **前置配置**：在 Math 设置的「论文角色」分组中保存 6 个角色模型（`paper-editor`、`paper-writer`、`paper-auditor`、`paper-referee`、`paper-citation`、`paper-reader`），并在「LaTeX 编译」确认本机 `pdflatex`。
+2. **任意助手一键开启**：使用 `math_paper` 工具（内置 Skill `paper-studio`）：
+   - `role_status`：检查 6 个论文角色配置是否就绪；
+   - `list_sources` / `inspect_source`：跨会话只读浏览源研究项目、主定理 `completionFactIds` 与终端候选事实（不触发 `PROJECT_OWNER_DENIED`）；
+   - `create`：挂载 1..N 个源项目（`title` 与 `brief` 均可选，已完成项目自动继承 `completionFactIds`），自动在首页打开可见的 `paper-editor` 主编会话并自主推进 V1 起草、多文件 TeX+BibTeX 编译、审计/引文/盲审直至 `v1 READY`；
+   - `status` / `list` / `resume`：查看各版本编译、审稿与引文状态、恢复或续推主编会话，或在 **Σ「研究看板」→「论文（Papers）」** 视图在线预览 PDF 与保存 `main.pdf` / `arxiv-source.zip`；
+   - `polish`（或在主编会话内由 `paper-editor` 调用 `paper_dispatch start_polish`）：基于已冻结的 `READY` 版本分叉 `v2, v3...` 做结构重构或行文润色（`theme: "structure" | "prose" | "custom"`），通过冷读诊断与盲审门禁后晋升 `currentVersion`；
+   - `deliver` / `archive`：单动作交付 `main.pdf` + `arxiv-source.zip` + `DELIVERY_MANIFEST.md`，或归档论文工作区。
 
-报告类入口有对应的 `_status`、`_result` 和 `_stop`（修订提案用 `paper_revision_*`）。查询与取回报告时用 `projectId` 和该报告自己的 `reportId`。重取附件不重跑模型。`isError:false` 仅代表本次读取完成，还要检查报告状态、错误和附件。`readError` 是本次读取错误，`archiveError` 是归档问题。容量不足时看 `RESEARCH_RUNTIME_CAPACITY`；如有 `managedIpcRefusal`，`current` 表示本次，`recorded` 表示历史原因。
-
-全文审稿使用独立、无工具和无记忆的会话，只读该版 TeX 与账本，不看事实图。`must-fix` 会阻止该版通过，`ignorable` 单列；运行失败不判通过，也不会替稿件补证明。引文核验、数学审稿和 TeX 编译分别判断。当前 App 支持在隔离工作目录内执行受管 TeX 编译，但不负责投稿和发布。
+源项目创建者仍可通过 `math_project finalize` 记录主结果目标事实，或用 `math_project summary` 生成进展报告；所有论文起草、修订、引文核验、盲审、TeX 编译与交付均统一走 `math_paper`（Paper Studio）。引文核验、数学审稿和 TeX 编译各有独立证据；App 不负责外部投稿或推送 Git。
 
 ## 排查
 

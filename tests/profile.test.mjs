@@ -1070,3 +1070,18 @@ test('syncRolePrompts auto-updates unmodified built-in prompts on upgrade while 
   const trimEditor = await f.service.get('role', 'main');
   assert.equal(trimEditor.promptSyncStatus, 'up-to-date');
 });
+
+test('getRoleModel includes saved chat_thinking_level when configured and omits it when unset', async () => {
+  const f = fixture();
+  f.add(ownAgent('hana-math-main', 'main'));
+  f.store.set('profile.role.main', { agentId: 'hana-math-main' });
+  f.configs.get('hana-math-main').models.chat = { provider: 'p', id: 'm' };
+  f.configs.get('hana-math-main').models.chat_thinking_level = 'high';
+
+  const withThinking = await f.service.getRoleModel('main');
+  assert.equal(withThinking.thinkingLevel, 'high');
+
+  f.configs.get('hana-math-main').models.chat_thinking_level = null;
+  const withoutThinking = await f.service.getRoleModel('main');
+  assert.equal(Object.hasOwn(withoutThinking, 'thinkingLevel'), false);
+});

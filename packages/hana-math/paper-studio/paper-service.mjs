@@ -20,8 +20,9 @@ import {
   evaluateReadinessGate,
   renderDeliveryManifest,
 } from './paper-review-schema.mjs';
-import { createPaperEditorSession, sendToPaperEditor } from './paper-editor-session.mjs';
+import { createPaperEditorSession, sendToPaperEditor, ensurePaperRoleFullToolMode } from './paper-editor-session.mjs';
 import { createPaperDispatch } from './paper-dispatch.mjs';
+import { PAPER_ROLE_IDS } from './paper-roles.mjs';
 
 const isPlainObject = value => value !== null && typeof value === 'object' && !Array.isArray(value);
 
@@ -50,6 +51,7 @@ function buildDraftKickoffPrompt({ meta, skeleton }) {
     '- `BRIEF.md`, `NARRATIVE.md`, `NOTATION.md`, `STYLE_GUIDE.md`, `REFERENCE_LEDGER.json`, `versions/v1/manuscript/{macros.tex,refs.bib}`',
     '',
     '## Execute Pipeline A End-to-End (Zero Interruption Until v1 READY or Hard Blocker)',
+    '- **Note on `paper_dispatch`**: Dispatches run asynchronously in the background and return immediately with `runId` and Host `taskId`(s). Wait for dispatched tasks using the native `task` tool (or read completed output via `paper_dispatch({ action: "status" | "result", runId })`) instead of re-dispatching duplicates.',
     '1. Read `NARRATIVE.md`, `NOTATION.md`, `BRIEF.md`, `STYLE_GUIDE.md`, and `paper_source_graph({ action: "skeleton" })`. Reconcile any notation collisions in `NOTATION.md` and `versions/v1/manuscript/macros.tex`.',
     '2. Write `OUTLINE.md` mapping each section to curated pivot `factIds`.',
     '3. Dispatch `paper-writer` via `paper_dispatch` (parallel across independent sections where appropriate) to write `main.tex` + `sections/*.tex` + `refs.bib`. Compile full manuscript via `paper_compile` until `ok: true` with 0 errors and 0 undefined refs.',
@@ -126,6 +128,7 @@ export function createPaperService(sdk, {
 
   const dispatchService = sessions
     ? createPaperDispatch({
+      sdk,
       sessions,
       profiles,
       paperStore: store,
@@ -274,6 +277,22 @@ export function createPaperService(sdk, {
   /** Pipeline A: create paper workspace, auto-seed from sources, spawn home paper-editor, kick off V1 drafting. */
   async function create(args = {}, ctx = null) {
     check(isPlainObject(args), 'PAPER_INVALID_INPUT', 'create arguments must be an object');
+
+    // Preflight paper-editor role and full tool mode BEFORE writing workspace files to disk,
+    // preventing orphaned workspaces when role configuration is missing or blocked.
+    const wantsEditor = typeof createEditorSession === 'function' && Boolean(profiles || resolveRoleSelection);
+    let editorSelection = null;
+    if (wantsEditor) {
+      if (typeof resolveRoleSelection === 'function') {
+        editorSelection = await resolveRoleSelection('paper-editor');
+      } else if (profiles && typeof profiles.getRoleModel === 'function') {
+        editorSelection = await profiles.getRoleModel('paper-editor');
+      }
+      if (profiles && editorSelection?.agentId) {
+        await ensurePaperRoleFullToolMode(profiles, 'paper-editor', editorSelection.agentId);
+      }
+    }
+
     const init = await reader.initializeFromSources(args.sources);
 
     const defaultTitle = init.sources.length === 1
@@ -300,10 +319,7 @@ export function createPaperService(sdk, {
     });
 
     let editorSession = null;
-    if (typeof createEditorSession === 'function' && (profiles || resolveRoleSelection)) {
-      const editorSelection = typeof resolveRoleSelection === 'function'
-        ? await resolveRoleSelection('paper-editor')
-        : null;
+    if (wantsEditor) {
       editorSession = await createEditorSession(sdk, {
         profiles,
         paperId: updatedMeta.paperId,
@@ -343,6 +359,94 @@ export function createPaperService(sdk, {
       editorSession: editorSession
         ? { sessionId: editorSession.sessionId, sessionPath: editorSession.sessionPath, title: editorSession.title, namespace: editorSession.namespace, visibility: editorSession.visibility }
         : null,
+    };
+  }
+
+  /** Resume an existing workspace: attach a missing paper-editor session (e.g. after setup failure) or nudge an existing one. */
+  async function resume(args = {}) {
+    check(isPlainObject(args), 'PAPER_INVALID_INPUT', 'resume arguments must be an object');
+    const pid = validatePaperId(args.paperId);
+    const meta = await store.readPaperMeta(pid);
+    const activeVersion = meta.latestVersion || meta.currentVersion || 'v1';
+    const instructions = typeof args.instructions === 'string' ? args.instructions.trim() : '';
+
+    if (!meta.editorSession?.sessionId || !meta.editorSession?.sessionPath) {
+      check(typeof createEditorSession === 'function' && Boolean(profiles || resolveRoleSelection),
+        'PAPER_EDITOR_UNAVAILABLE', 'Paper editor session creator is unavailable');
+      const editorSelection = typeof resolveRoleSelection === 'function'
+        ? await resolveRoleSelection('paper-editor')
+        : await profiles.getRoleModel('paper-editor');
+      if (profiles && editorSelection?.agentId) {
+        await ensurePaperRoleFullToolMode(profiles, 'paper-editor', editorSelection.agentId);
+      }
+      const editorSession = await createEditorSession(sdk, {
+        profiles,
+        paperId: pid,
+        title: meta.title,
+        cwd: store.absolutePath(pid),
+        selection: editorSelection,
+      });
+      const savedMeta = await store.writePaperMeta(pid, {
+        ...meta,
+        editorSession,
+      });
+      bindings.register({
+        sessionPath: editorSession.sessionPath,
+        sessionId: editorSession.sessionId,
+        paperId: pid,
+        roleId: 'paper-editor',
+        activeVersion,
+        pipeline: 'draft',
+      });
+      if (args.autoDraft !== false && typeof sendEditorMessage === 'function') {
+        const totalFacts = Number.isSafeInteger(savedMeta.closureSize) ? savedMeta.closureSize : 0;
+        const baseKickoff = buildDraftKickoffPrompt({
+          meta: savedMeta,
+          skeleton: { totalFacts, requiresExplicitPivotSelection: totalFacts >= 10 },
+        });
+        const prompt = instructions
+          ? `${baseKickoff}\n\n## Additional User Instructions\n${instructions}`
+          : baseKickoff;
+        await sendEditorMessage(sdk, editorSession, prompt);
+      }
+      return {
+        ok: true,
+        paperId: pid,
+        resumed: 'editor-created',
+        version: activeVersion,
+        editorSession: {
+          sessionId: editorSession.sessionId,
+          sessionPath: editorSession.sessionPath,
+          title: editorSession.title,
+          namespace: editorSession.namespace,
+          visibility: editorSession.visibility,
+        },
+      };
+    }
+
+    bindings.register({
+      sessionPath: meta.editorSession.sessionPath,
+      sessionId: meta.editorSession.sessionId,
+      paperId: pid,
+      roleId: 'paper-editor',
+      activeVersion,
+      pipeline: 'draft',
+    });
+    if (typeof sendEditorMessage === 'function') {
+      const msg = instructions
+        || `Please resume working on **${meta.title}** (\`${pid}\`, version \`${activeVersion}\`). Inspect current workspace state via \`paper_file(list)\` and continue from where the pipeline left off until \`paper_deliver\` completes.`;
+      await sendEditorMessage(sdk, meta.editorSession, msg);
+    }
+    return {
+      ok: true,
+      paperId: pid,
+      resumed: 'message-sent',
+      version: activeVersion,
+      editorSession: {
+        sessionId: meta.editorSession.sessionId,
+        sessionPath: meta.editorSession.sessionPath,
+        title: meta.editorSession.title ?? null,
+      },
     };
   }
 
@@ -492,9 +596,75 @@ export function createPaperService(sdk, {
     return { ok: true, paperId: updated.paperId, archived: updated.archived };
   }
 
+  async function listSources(args = {}) {
+    check(typeof query.listProjects === 'function', 'PAPER_QUERY_UNAVAILABLE', 'Source project listing is unavailable');
+    const res = await query.listProjects({ includeSubprojects: Boolean(args?.includeSubprojects) });
+    return { ok: true, ...res };
+  }
+
+  async function inspectSource(args = {}) {
+    check(isPlainObject(args) && typeof args.projectId === 'string' && args.projectId.trim(),
+      'PAPER_INVALID_INPUT', 'projectId is required for inspect_source');
+    check(typeof query.inspectProject === 'function', 'PAPER_QUERY_UNAVAILABLE', 'Source project inspection is unavailable');
+    const res = await query.inspectProject({ projectId: args.projectId.trim() });
+    return { ok: true, ...res };
+  }
+
+  async function roleStatus() {
+    const roles = await Promise.all(PAPER_ROLE_IDS.map(async role => {
+      try {
+        let sel = null;
+        if (typeof resolveRoleSelection === 'function') {
+          sel = await resolveRoleSelection(role);
+        } else if (profiles && typeof profiles.getRoleModel === 'function') {
+          sel = await profiles.getRoleModel(role);
+        } else {
+          return { role, configured: false, model: null, errorCode: 'PROFILES_UNAVAILABLE' };
+        }
+        const model = sel?.model && typeof sel.model.provider === 'string' && typeof sel.model.id === 'string'
+          ? { provider: sel.model.provider, id: sel.model.id }
+          : null;
+        let toolCallMode = null;
+        if (profiles && typeof profiles.getRoleToolStatus === 'function' && model && sel?.agentId) {
+          try {
+            const st = await profiles.getRoleToolStatus(role);
+            if (typeof st?.resolvedMode === 'string') toolCallMode = st.resolvedMode;
+          } catch {
+            // Optional diagnostic
+          }
+        }
+        return {
+          role,
+          configured: Boolean(model && sel?.agentId),
+          model,
+          ...(toolCallMode ? { toolCallMode } : {}),
+          ...(typeof sel?.thinkingLevel === 'string' && sel.thinkingLevel ? { thinkingLevel: sel.thinkingLevel } : {}),
+        };
+      } catch (err) {
+        return {
+          role,
+          configured: false,
+          model: null,
+          errorCode: typeof err?.code === 'string' ? err.code : 'ROLE_NOT_CONFIGURED',
+        };
+      }
+    }));
+    const missingRoles = roles.filter(r => !r.configured).map(r => r.role);
+    return {
+      ok: true,
+      ready: missingRoles.length === 0,
+      missingRoles,
+      roles,
+    };
+  }
+
   async function invoke(args, ctx) {
     check(isPlainObject(args) && typeof args.action === 'string', 'PAPER_INVALID_INPUT', 'action is required');
+    if (args.action === 'list_sources') return listSources(args);
+    if (args.action === 'inspect_source') return inspectSource(args);
+    if (args.action === 'role_status') return roleStatus();
     if (args.action === 'create') return create(args, ctx);
+    if (args.action === 'resume') return resume(args);
     if (args.action === 'polish') return polish(args, ctx);
     if (args.action === 'list') return list(args);
     if (args.action === 'status') return status(args);
@@ -528,7 +698,11 @@ export function createPaperService(sdk, {
     bindings,
     dispatch: dispatchService,
     toolHandlers,
+    listSources,
+    inspectSource,
+    roleStatus,
     create,
+    resume,
     polish,
     list,
     status,

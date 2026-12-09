@@ -73,7 +73,7 @@ export default defineApp(async sdk => {
       const writerOwner = await boot.own(() => summaryWriter.dispose());
       assertPreparing();
       projects = await createProjectService(runtimeSdk, { contexts: services.contexts, profiles: services.profiles,
-        research, createCore: instance.createCore, literature, createMainSession: createProjectMainSession, summaryWriter, texCompiler, deferHistoricalWork });
+        research, createCore: instance.createCore, literature, createMainSession: createProjectMainSession, summaryWriter, deferHistoricalWork });
       writerOwner.transfer(); await boot.own(() => projects.dispose());
       assertPreparing();
       const paperSessions = createResearchSessions(runtimeSdk);

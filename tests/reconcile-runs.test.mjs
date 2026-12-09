@@ -569,12 +569,307 @@ test('reconcile_runs handles Host-unlisted tasks, pruned settled tasks, pruned u
   assert.equal(badPruned.runs[0].status, 'insufficient-evidence');
   assert.deepEqual(badPruned.runs[0].missingEvidence, ['HOST_CORE_TASK_UNCONFIRMED']);
 
-  // Restart and confirm settled runs stay settled without re-reconciling
+  // Restart and confirm settled runs (including unconfirmed-send session) stay settled without re-reconciling
   await app.projects.dispose();
   await app.research.dispose();
   app = await boot();
-  const reInspect = await app.projects.reconcileRuns({ projectId, runIds: [runUnlisted, runPrunedSettled], mode: 'inspect' }, origin);
+  const reInspect = await app.projects.reconcileRuns({ projectId, runIds: [runUnlisted, runPrunedSettled, runUnconfirmedSend], mode: 'inspect' }, origin);
   assert.equal(reInspect.allSettled, true, JSON.stringify(reInspect, null, 2));
+
+  await app.projects.dispose();
+  await app.research.dispose();
+});
+
+test('reconcile_runs settles pre-restart deferred running/verifying runs after Host confirmation, unblocks Goal resume, and still blocks live active runs', async t => {
+  const dataDir = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'hana-reconcile-active-')));
+  t.after(() => fs.rm(dataDir, { recursive: true, force: true }));
+
+  const projectId = 'project-reconcile-active-03';
+  const mainCwd = path.join(dataDir, 'context/projects', projectId, 'main');
+  await fs.mkdir(mainCwd, { recursive: true });
+  const workerIds = ['worker-1', 'worker-2', 'worker-3', 'worker-4', 'worker-5'];
+  for (const wid of workerIds) {
+    const wdir = path.join(dataDir, 'context/projects', projectId, 'workers', wid);
+    await fs.mkdir(wdir, { recursive: true });
+    await fs.writeFile(path.join(wdir, 'TASK.md'), 'opaque task\n');
+    await fs.writeFile(path.join(wdir, 'project-workspace.json'), JSON.stringify({
+      scope: 'logical-worker', state: 'ready', projectId, workerId: wid, role: 'worker', verificationId: null, cwd: wdir,
+    }));
+  }
+
+  const mainSession = {
+    sessionId: 'main-sid-3', path: '/fixture/main-active.jsonl', agentId: 'hana-math-main',
+    cwd: mainCwd, kind: `math-project:${projectId}:main`, namespace: 'home', visibility: 'public',
+    ownerPluginId: 'hana-math', lifecycle: 'active', isStreaming: false,
+  };
+  const agents = [
+    { id: 'hana-math-main', state: 'active', deletedAt: null, ownerPluginId: 'hana-math', visibility: 'plugin_private',
+      plugin: { ownerPluginId: 'hana-math', visibility: 'plugin_private', kind: 'role', roleId: 'main' } },
+    { id: 'hana-math-worker', state: 'active', deletedAt: null, ownerPluginId: 'hana-math', visibility: 'plugin_private',
+      plugin: { ownerPluginId: 'hana-math', visibility: 'plugin_private', kind: 'role', roleId: 'worker' } },
+    { id: 'hana-math-verifier', state: 'active', deletedAt: null, ownerPluginId: 'hana-math', visibility: 'plugin_private',
+      plugin: { ownerPluginId: 'hana-math', visibility: 'plugin_private', kind: 'role', roleId: 'verifier' } },
+  ];
+
+  const run1 = 'run-pre-restart-working-1';
+  const run2 = 'run-pre-restart-verifying-2';
+  const run3 = 'run-pre-restart-send-pending-3';
+  const run4 = 'run-pre-restart-queued-4';
+  const run5 = 'run-pre-restart-still-live-5';
+
+  const hostTasks = new Map([
+    ['app:hana-math:ta1', { taskId: 'app:hana-math:ta1', pluginId: 'hana-math', scope: 'session', delivery: 'next-step', handlerKey: 'math-research-once', status: 'running', parentSessionId: mainSession.sessionId, parentSessionPath: mainSession.path, metadata: { researchRunId: run1 } }],
+    ['app:hana-math:cta1', { taskId: 'app:hana-math:cta1', pluginId: 'hana-math', scope: 'app', delivery: 'none', handlerKey: null, parentSessionId: null, parentSessionPath: null, status: 'running', metadata: { researchRunId: run1, researchTaskKind: 'core-execution' } }],
+    ['app:hana-math:ta2', { taskId: 'app:hana-math:ta2', pluginId: 'hana-math', scope: 'session', delivery: 'next-step', handlerKey: 'math-research-once', status: 'aborted', parentSessionId: mainSession.sessionId, parentSessionPath: mainSession.path, metadata: { researchRunId: run2 } }],
+    ['app:hana-math:cta2', { taskId: 'app:hana-math:cta2', pluginId: 'hana-math', scope: 'app', delivery: 'none', handlerKey: null, parentSessionId: null, parentSessionPath: null, status: 'running', metadata: { researchRunId: run2, researchTaskKind: 'core-execution' } }],
+    ['app:hana-math:ta3', { taskId: 'app:hana-math:ta3', pluginId: 'hana-math', scope: 'session', delivery: 'next-step', handlerKey: 'math-research-once', status: 'canceled', parentSessionId: mainSession.sessionId, parentSessionPath: mainSession.path, metadata: { researchRunId: run3 } }],
+    ['app:hana-math:cta3', { taskId: 'app:hana-math:cta3', pluginId: 'hana-math', scope: 'app', delivery: 'none', handlerKey: null, parentSessionId: null, parentSessionPath: null, status: 'failed', metadata: { researchRunId: run3, researchTaskKind: 'core-execution' } }],
+    ['app:hana-math:ta4', { taskId: 'app:hana-math:ta4', pluginId: 'hana-math', scope: 'session', delivery: 'next-step', handlerKey: 'math-research-once', status: 'running', parentSessionId: mainSession.sessionId, parentSessionPath: mainSession.path, metadata: { researchRunId: run4 } }],
+    ['app:hana-math:ta5', { taskId: 'app:hana-math:ta5', pluginId: 'hana-math', scope: 'session', delivery: 'next-step', handlerKey: 'math-research-once', status: 'running', parentSessionId: mainSession.sessionId, parentSessionPath: mainSession.path, metadata: { researchRunId: run5 } }],
+    ['app:hana-math:cta5', { taskId: 'app:hana-math:cta5', pluginId: 'hana-math', scope: 'app', delivery: 'none', handlerKey: null, parentSessionId: null, parentSessionPath: null, status: 'running', metadata: { researchRunId: run5, researchTaskKind: 'core-execution' } }],
+  ]);
+  const hostSchedules = new Map([
+    ['sched-stale-4', { scheduleId: 'sched-stale-4', pluginId: 'hana-math', scope: 'app', handlerKey: 'math-research-once', payload: { runId: run4, nonce: 'old' }, enabled: true, runAt: 1000, intervalMs: null }],
+  ]);
+  const verifierCwd2 = path.join(dataDir, 'context/projects', projectId, 'research', run2, 'verifiers', 'sub-w2');
+  const hostSessions = new Map([
+    [mainSession.sessionId, mainSession],
+    ['sess-a1', { sessionId: 'sess-a1', path: '/fixture/a1.jsonl', agentId: 'hana-math-worker', cwd: path.join(dataDir, 'context/projects', projectId, 'workers/worker-1'), kind: `math-research:${run1}:0`, namespace: 'app', visibility: 'plugin_private', ownerPluginId: 'hana-math', lifecycle: 'active', isStreaming: true }],
+    ['sess-a2-w', { sessionId: 'sess-a2-w', path: '/fixture/a2-w.jsonl', agentId: 'hana-math-worker', cwd: path.join(dataDir, 'context/projects', projectId, 'workers/worker-2'), kind: `math-research:${run2}:0`, namespace: 'app', visibility: 'plugin_private', ownerPluginId: 'hana-math', lifecycle: 'active', isStreaming: false }],
+    ['sess-a2-v', { sessionId: 'sess-a2-v', path: '/fixture/a2-v.jsonl', agentId: 'hana-math-verifier', cwd: verifierCwd2, kind: `math-research:${run2}:1`, namespace: 'app', visibility: 'plugin_private', ownerPluginId: 'hana-math', lifecycle: 'active', isStreaming: true }],
+    ['sess-a3', { sessionId: 'sess-a3', path: '/fixture/a3.jsonl', agentId: 'hana-math-worker', cwd: path.join(dataDir, 'context/projects', projectId, 'workers/worker-3'), kind: `math-research:${run3}:0`, namespace: 'app', visibility: 'plugin_private', ownerPluginId: 'hana-math', lifecycle: 'active', isStreaming: false }],
+    ['sess-a5', { sessionId: 'sess-a5', path: '/fixture/a5.jsonl', agentId: 'hana-math-worker', cwd: path.join(dataDir, 'context/projects', projectId, 'workers/worker-5'), kind: `math-research:${run5}:0`, namespace: 'app', visibility: 'plugin_private', ownerPluginId: 'hana-math', lifecycle: 'active', isStreaming: true, refuseAbort: true }],
+  ]);
+
+  const projDir = path.join(dataDir, 'research/projects', projectId);
+  await fs.mkdir(projDir, { recursive: true });
+  const workerEntry = (workerId, runId) => ({
+    workerId, assignment: { state: 'assigned', sha256: 'c'.repeat(64), taskFile: `context/projects/${projectId}/workers/${workerId}/TASK.md` },
+    start: { state: 'started', runId }, lastRun: runId, runs: [runId], status: null,
+  });
+  await fs.writeFile(path.join(projDir, 'project.json'), JSON.stringify({
+    schemaVersion: 1, projectId, revision: 1, state: 'ready',
+    creator: { sessionId: 'creator-sid', sessionPath: origin.sessionPath },
+    taskId: 'app:hana-math:proj-setup-3', taskCreation: 'confirmed', taskSettlement: 'confirmed',
+    main: { ...mainSession, sessionPath: mainSession.path, state: 'ready', identityConfirmed: true, model: { provider: 'fixture', id: 'model-1' } },
+    startup: { state: 'accepted' }, error: null,
+    workerPolicy: { maxRounds: 5, roundTimeoutSeconds: 14400, roundDelaySeconds: 5, maxConsecutiveFailures: 5 },
+    worker: workerEntry('worker-1', run1),
+    extraWorkers: [
+      workerEntry('worker-2', run2),
+      workerEntry('worker-3', run3),
+      workerEntry('worker-4', run4),
+      workerEntry('worker-5', run5),
+    ],
+  }));
+
+  // Write a pre-restart active Goal (surfaces as blocked / historicalDeferred after restart)
+  const goalDir = path.join(dataDir, 'research/main-controls');
+  await fs.mkdir(goalDir, { recursive: true });
+  await fs.writeFile(path.join(goalDir, `${projectId}.json`), JSON.stringify({
+    schemaVersion: 1, projectId, goalId: 'goal-pre-restart-03', revision: 2, generation: 1,
+    state: 'active', authorization: { explicit: true, at: 1000 },
+    main: { sessionId: mainSession.sessionId, sessionPath: mainSession.path, agentId: mainSession.agentId, cwd: mainSession.cwd, kind: mainSession.kind, identityConfirmed: true },
+    nextControlAt: 1000 + 1800000, nextAuditAt: 1000 + 14400000, lastAuditAt: null,
+    due: { control: null, audit: null }, ack: { control: null, audit: null },
+    waiting: false, continueRequested: false, send: null, lateDelivery: null, alarm: null,
+    workerStop: { state: 'not-requested', cleanupPending: null }, completion: null, error: null,
+  }));
+
+  const writeRun = async (runId, meta) => {
+    const dir = path.join(dataDir, 'research/runs', runId);
+    await fs.mkdir(dir, { recursive: true });
+    await fs.writeFile(path.join(dir, 'run.json'), JSON.stringify(meta));
+    await fs.writeFile(path.join(dataDir, 'context/projects', projectId, 'workers', meta.workerId, 'run-ref.json'), JSON.stringify({
+      schemaVersion: 1, projectId, workerId: meta.workerId, runId,
+    }));
+  };
+
+  await writeRun(run1, {
+    schemaVersion: 1, runId: run1, mode: 'project-worker', projectId, workerId: 'worker-1', workerFeedbackMode: 'same-session',
+    taskId: 'app:hana-math:ta1', owner: { sessionId: mainSession.sessionId, sessionPath: mainSession.path },
+    coreTaskId: 'app:hana-math:cta1', coreTaskCreatePending: false, coreTaskSettlementPending: true,
+    state: 'running', phase: 'working', round: 2, createdAt: 1000, deadlineAt: null,
+    finalizing: false, cleanupPending: false, runtimeCleanupPending: false, runtimeCleanupError: null, indeterminate: false,
+    abortOutcome: 'not-requested', cleanupErrors: [], error: null,
+    taskCreatePending: false, taskSettlementPending: true, schedulePending: false, scheduleIds: [],
+    sessions: [{ role: 'worker', sessionId: 'sess-a1', sessionPath: '/fixture/a1.jsonl', agentId: 'hana-math-worker', cwd: path.join(dataDir, 'context/projects', projectId, 'workers/worker-1'), kind: `math-research:${run1}:0`, active: true, cleanupPending: false, sendPending: false, setupPending: false, finalizing: false, sendState: 'accepted', abortOutcome: 'not-requested', state: 'running', phase: 'awaiting-agent-end' }],
+    submissions: [], candidateSettlement: null, pendingMutations: [], verifiedFactIds: [], delivery: { state: 'pending', delivered: false },
+  });
+
+  await writeRun(run2, {
+    schemaVersion: 1, runId: run2, mode: 'project-worker', projectId, workerId: 'worker-2', workerFeedbackMode: 'same-session',
+    taskId: 'app:hana-math:ta2', owner: { sessionId: mainSession.sessionId, sessionPath: mainSession.path },
+    coreTaskId: 'app:hana-math:cta2', coreTaskCreatePending: false, coreTaskSettlementPending: true,
+    state: 'running', phase: 'verifying', round: 1, createdAt: 1000, deadlineAt: null,
+    finalizing: false, cleanupPending: false, runtimeCleanupPending: false, runtimeCleanupError: null, indeterminate: false,
+    abortOutcome: 'not-requested', cleanupErrors: [], error: null,
+    taskCreatePending: false, taskSettlementPending: true, schedulePending: false, scheduleIds: [],
+    sessions: [
+      { role: 'worker', sessionId: 'sess-a2-w', sessionPath: '/fixture/a2-w.jsonl', agentId: 'hana-math-worker', cwd: path.join(dataDir, 'context/projects', projectId, 'workers/worker-2'), kind: `math-research:${run2}:0`, active: true, cleanupPending: false, sendPending: false, setupPending: false, finalizing: false, sendState: 'accepted', abortOutcome: 'not-requested', state: 'running', phase: 'awaiting-agent-end' },
+      { role: 'verifier', submissionId: 'sub-w2', sessionId: 'sess-a2-v', sessionPath: '/fixture/a2-v.jsonl', agentId: 'hana-math-verifier', cwd: verifierCwd2, kind: `math-research:${run2}:1`, active: true, cleanupPending: false, sendPending: false, setupPending: false, finalizing: false, sendState: 'accepted', abortOutcome: 'not-requested', state: 'running', phase: 'awaiting-agent-end' },
+    ],
+    submissions: [{ submissionId: 'sub-w2', state: 'verifying' }],
+    candidateSettlement: null, pendingMutations: [], verifiedFactIds: [], delivery: { state: 'pending', delivered: false },
+  });
+
+  await writeRun(run3, {
+    schemaVersion: 1, runId: run3, mode: 'project-worker', projectId, workerId: 'worker-3', workerFeedbackMode: 'same-session',
+    taskId: 'app:hana-math:ta3', owner: { sessionId: mainSession.sessionId, sessionPath: mainSession.path },
+    coreTaskId: 'app:hana-math:cta3', coreTaskCreatePending: false, coreTaskSettlementPending: false, coreTaskTerminalExpected: 'failed',
+    state: 'running', phase: 'working', round: 1, createdAt: 1000, deadlineAt: null,
+    finalizing: false, cleanupPending: false, runtimeCleanupPending: false, runtimeCleanupError: null, indeterminate: false,
+    abortOutcome: 'not-requested', cleanupErrors: [], error: null,
+    taskCreatePending: false, taskSettlementPending: true, schedulePending: false, scheduleIds: [],
+    sessions: [{ role: 'worker', sessionId: 'sess-a3', sessionPath: '/fixture/a3.jsonl', agentId: 'hana-math-worker', cwd: path.join(dataDir, 'context/projects', projectId, 'workers/worker-3'), kind: `math-research:${run3}:0`, active: true, cleanupPending: false, sendPending: true, setupPending: false, finalizing: false, sendState: 'pending', abortOutcome: 'not-requested', state: 'running', phase: 'send' }],
+    submissions: [], candidateSettlement: null, pendingMutations: [], verifiedFactIds: [], delivery: { state: 'pending', delivered: false },
+  });
+
+  await writeRun(run4, {
+    schemaVersion: 1, runId: run4, mode: 'project-worker', projectId, workerId: 'worker-4', workerFeedbackMode: 'same-session',
+    taskId: null, owner: { sessionId: mainSession.sessionId, sessionPath: mainSession.path },
+    coreTaskId: null, coreTaskCreatePending: false, coreTaskSettlementPending: false,
+    state: 'queued', phase: 'queued', round: 0, createdAt: 1000, deadlineAt: null,
+    finalizing: false, cleanupPending: false, runtimeCleanupPending: false, runtimeCleanupError: null, indeterminate: false,
+    abortOutcome: 'not-requested', cleanupErrors: [], error: null,
+    taskCreatePending: true, taskSettlementPending: true, schedulePending: false, scheduleIds: ['sched-stale-4'],
+    sessions: [{ role: 'worker', sessionId: null, sessionPath: null, agentId: 'hana-math-worker', cwd: path.join(dataDir, 'context/projects', projectId, 'workers/worker-4'), kind: `math-research:${run4}:0`, active: true, cleanupPending: false, sendPending: false, setupPending: true, finalizing: false, sendState: 'not-sent', abortOutcome: 'not-requested', state: 'creating' }],
+    submissions: [], candidateSettlement: null, pendingMutations: [], verifiedFactIds: [], delivery: { state: 'pending', delivered: false },
+  });
+
+  await writeRun(run5, {
+    schemaVersion: 1, runId: run5, mode: 'project-worker', projectId, workerId: 'worker-5', workerFeedbackMode: 'same-session',
+    taskId: 'app:hana-math:ta5', owner: { sessionId: mainSession.sessionId, sessionPath: mainSession.path },
+    coreTaskId: 'app:hana-math:cta5', coreTaskCreatePending: false, coreTaskSettlementPending: true,
+    state: 'running', phase: 'working', round: 1, createdAt: 1000, deadlineAt: null,
+    finalizing: false, cleanupPending: false, runtimeCleanupPending: false, runtimeCleanupError: null, indeterminate: false,
+    abortOutcome: 'not-requested', cleanupErrors: [], error: null,
+    taskCreatePending: false, taskSettlementPending: true, schedulePending: false, scheduleIds: [],
+    sessions: [{ role: 'worker', sessionId: 'sess-a5', sessionPath: '/fixture/a5.jsonl', agentId: 'hana-math-worker', cwd: path.join(dataDir, 'context/projects', projectId, 'workers/worker-5'), kind: `math-research:${run5}:0`, active: true, cleanupPending: false, sendPending: false, setupPending: false, finalizing: false, sendState: 'accepted', abortOutcome: 'not-requested', state: 'running', phase: 'awaiting-agent-end' }],
+    submissions: [], candidateSettlement: null, pendingMutations: [], verifiedFactIds: [], delivery: { state: 'pending', delivered: false },
+  });
+
+  const boot = async ({ onSend = null } = {}) => {
+    const sdk = makeSdk(dataDir, { hostTasks, hostSessions, hostSchedules, agents, mainSession, onSend });
+    const origAbort = sdk.sessions.abort;
+    sdk.sessions.abort = async (ref) => {
+      const row = [...hostSessions.values()].find(s => (ref.sessionId && s.sessionId === ref.sessionId) || (ref.sessionPath && s.path === ref.sessionPath));
+      if (row?.refuseAbort) return { ok: true, aborted: false, sessionId: row.sessionId, path: row.path };
+      return origAbort(ref);
+    };
+    const contexts = createContextService(sdk);
+    const profiles = {
+      async getRoleModel(role) {
+        if (role === 'explorer') throw Object.assign(new Error('ROLE_NOT_CONFIGURED'), { code: 'ROLE_NOT_CONFIGURED' });
+        return { role, source: 'saved-role', agentId: `hana-math-${role}`, instanceState: 'active', model: { provider: 'fixture', id: 'model-1' } };
+      },
+      async getRoleToolStatus(role) { return { role, agentId: `hana-math-${role}`, appEnabled: true, resolvedMode: 'full', disabledTools: [] }; },
+    };
+    const sessions = { start() { throw new Error('unexpected session start'); }, async dispose() {} };
+    const research = await createResearchService(sdk, {
+      contexts, profiles, createCore: () => ({ call: async () => ({}), dispose: async () => ({ confirmed: true }) }),
+      sessions, literature: { search: async () => ({ results: [] }) }, deferHistoricalWork: true,
+    });
+    const projects = await createProjectService(sdk, {
+      contexts, profiles, research,
+      createCore: () => ({ call: async () => ({}), dispose: async () => ({ confirmed: true }) }),
+      literature: { search: async () => ({ results: [] }) },
+      createMainSession: () => ({
+        async ensureProjectMainGoalTools() { return { state: 'ready', selection: {}, explorer: null }; },
+        async readProjectMainRecoveryReadiness() { return { ready: true }; },
+      }),
+      deferHistoricalWork: true,
+    });
+    return { sdk, research, projects };
+  };
+
+  let app = await boot();
+  const mainCtx = { callToken: 'main-token-3', sessionPath: mainSession.path };
+
+  // Reproduce the exact pre-fix user actions: stop marks stopRequested + statusError, Goal resume fails with PROJECT_WORKER_UNSETTLED
+  await app.projects.stop({ projectId, force: true }, origin);
+  await assert.rejects(app.projects.goal('resume', { projectId }, origin), { code: 'PROJECT_WORKER_UNSETTLED' });
+
+  // Inspect identifies pre-restart active runs with deferredHistory: true
+  const inspected = await app.projects.reconcileRuns({ projectId, mode: 'inspect' }, origin);
+  assert.equal(inspected.allSettled, false);
+  const w2Inspect = inspected.runs.find(r => r.runId === run2);
+  assert.ok(w2Inspect.blockers.some(b => b.code === 'RUN_ACTIVE' && b.deferredHistory === true), JSON.stringify(w2Inspect.blockers));
+  assert.ok(w2Inspect.blockers.some(b => b.code === 'SUBMISSION_UNSETTLED' && b.state === 'verifying'), JSON.stringify(w2Inspect.blockers));
+
+  // Apply settles runs 1..4 via Host confirmation, while run5 honestly reports insufficient-evidence while Host still streams
+  const firstApply = await app.projects.reconcileRuns({ projectId, mode: 'apply' }, origin);
+  assert.equal(firstApply.allSettled, false);
+  assert.equal(firstApply.projectUpdated, true);
+  for (const rid of [run1, run2, run3, run4]) {
+    const row = firstApply.runs.find(r => r.runId === rid);
+    assert.equal(row.status, 'settled', JSON.stringify(row));
+    assert.equal(row.state, 'interrupted', JSON.stringify(row));
+    assert.equal(row.error?.code, 'INTERRUPTED');
+    assert.deepEqual(row.blockers, [], JSON.stringify(row.blockers));
+  }
+  const r5Blocked = firstApply.runs.find(r => r.runId === run5);
+  assert.equal(r5Blocked.status, 'insufficient-evidence');
+  assert.deepEqual(r5Blocked.missingEvidence, ['HOST_SESSIONS_UNCONFIRMED']);
+
+  // Verify run5 was NOT mutated on disk while evidence was insufficient
+  const disk5StillRunning = JSON.parse(await fs.readFile(path.join(dataDir, 'research/runs', run5, 'run.json'), 'utf8'));
+  assert.equal(disk5StillRunning.state, 'running');
+
+  // Verify worker-2's unverified verifying submission became not-recorded (never promoted to fact) and verifier session was aborted
+  const disk2 = JSON.parse(await fs.readFile(path.join(dataDir, 'research/runs', run2, 'run.json'), 'utf8'));
+  assert.equal(disk2.state, 'interrupted');
+  assert.equal(disk2.submissions[0].state, 'not-recorded');
+  assert.deepEqual(disk2.verifiedFactIds, []);
+  assert.equal(hostSessions.get('sess-a2-v').aborted, true);
+  assert.equal(hostTasks.get('app:hana-math:cta2').status, 'failed');
+
+  // Verify worker-3 truthfully preserved sendState: 'unconfirmed' (never fabricated 'accepted') while clearing sendPending
+  const disk3 = JSON.parse(await fs.readFile(path.join(dataDir, 'research/runs', run3, 'run.json'), 'utf8'));
+  assert.equal(disk3.sessions[0].sendPending, false);
+  assert.equal(disk3.sessions[0].sendState, 'unconfirmed');
+  assert.equal(disk3.sessions[0].abortOutcome, 'idle-confirmed');
+
+  // Verify worker-4 backfilled taskId, cleared stale schedule, and removed never-created phantom session
+  const disk4 = JSON.parse(await fs.readFile(path.join(dataDir, 'research/runs', run4, 'run.json'), 'utf8'));
+  assert.equal(disk4.taskId, 'app:hana-math:ta4');
+  assert.deepEqual(disk4.sessions, []);
+  assert.equal(hostSchedules.has('sched-stale-4'), false);
+  assert.equal(hostTasks.get('app:hana-math:ta4').status, 'failed');
+
+  // Once Host stops streaming sess-a5, applying run5 settles cleanly
+  hostSessions.get('sess-a5').refuseAbort = false;
+  const secondApply = await app.projects.reconcileRuns({ projectId, runIds: [run5], mode: 'apply' }, origin);
+  assert.equal(secondApply.allSettled, true, JSON.stringify(secondApply, null, 2));
+  assert.equal(secondApply.runs[0].state, 'interrupted');
+  assert.equal(hostSessions.get('sess-a5').aborted, true);
+
+  // Restart process with deferHistoricalWork: true and verify full persistence, clean doctor, Goal resume, and live RUN_ACTIVE protection
+  await app.projects.dispose();
+  await app.research.dispose();
+  let resolveResumeSend;
+  const resumeSent = new Promise(resolve => { resolveResumeSend = resolve; });
+  app = await boot({ onSend: ref => resolveResumeSend(ref) });
+
+  const postRestartInspect = await app.projects.reconcileRuns({ projectId, mode: 'inspect' }, origin);
+  assert.equal(postRestartInspect.allSettled, true, JSON.stringify(postRestartInspect, null, 2));
+  const docBeforeResume = await app.projects.doctor({ projectId }, mainCtx);
+  assert.deepEqual(docBeforeResume.issues.filter(i => i.field !== 'goal'), [], JSON.stringify(docBeforeResume.issues));
+
+  const resumed = await app.projects.goal('resume', { projectId }, origin);
+  assert.equal(resumed.state, 'active');
+  await resumeSent;
+
+  const docAfterResume = await app.projects.doctor({ projectId }, mainCtx);
+  assert.deepEqual(docAfterResume.issues, [], JSON.stringify(docAfterResume.issues));
+
+  // Start a genuinely live in-process worker run; reconcile_runs MUST still refuse it with RUN_ACTIVE
+  const liveRun = await app.projects.start({ projectId, workerId: 'worker-1' }, mainCtx);
+  assert.ok(liveRun.runId && liveRun.runId !== run1);
+  const liveReconcile = await app.projects.reconcileRuns({ projectId, runIds: [liveRun.runId], mode: 'apply' }, origin);
+  assert.equal(liveReconcile.allSettled, false);
+  assert.equal(liveReconcile.runs[0].status, 'blocked');
+  assert.ok(liveReconcile.runs[0].missingEvidence.includes('RUN_ACTIVE'), JSON.stringify(liveReconcile.runs[0]));
 
   await app.projects.dispose();
   await app.research.dispose();

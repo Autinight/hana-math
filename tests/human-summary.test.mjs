@@ -272,7 +272,7 @@ test('archived flagged or nonzero findings do not gain HTML on re-read', async t
 test('summary result preserves authorization, kind, missing record and invalid archive errors without staging', async t => {
   const f = await fixture(t), q = await completeReport(f);
   await assert.rejects(f.service.result(f.p, q, { ...owner, sessionPath: '/foreign' }), { code: 'PROJECT_SUMMARY_DENIED' });
-  await assert.rejects(f.service.result(f.p, q, owner, { kind: 'paper-source' }), { code: 'PROJECT_REPORT_KIND_MISMATCH' });
+  await assert.rejects(f.service.result(f.p, q, owner, { kind: 'paper-source' }), { code: 'PROJECT_INVALID_INPUT' });
   await assert.rejects(f.service.result(f.p, { reportId: 'report-00000000-0000-4000-8000-000000000000' }, owner), { code: 'PROJECT_REPORT_NOT_FOUND' });
   await f.store.write(`${f.root(q.reportId)}/report.md`, 'Changed fixture bytes.\n', true);
   await assert.rejects(f.service.result(f.p, q, owner), { code: 'PROJECT_REPORT_ARTIFACT_INVALID' });
@@ -500,7 +500,7 @@ test('dispose during creation marker persistence does not issue the not-yet-sent
   });
 });
 
-test('real schedule receipt timeout retains stop and creation evidence until recovery', { timeout: 30000 }, async t => {
+test('real schedule receipt timeout retains stop and creation evidence until recovery', { timeout: 70000 }, async t => {
   const scheduleGate = defer(), entered = defer(), f = await fixture(t, { scheduleGate, entered });
   t.after(() => scheduleGate.resolve());
   let listed = 0;

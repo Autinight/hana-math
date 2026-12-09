@@ -788,13 +788,6 @@ test('proof export works with Node filesystem grants limited to the module files
   const workersUrl = new URL('../packages/hana-math/project-workers.mjs', import.meta.url);
   const pageUrl = new URL('../packages/hana-math/fact-page.mjs', import.meta.url);
   const selectionUrl = new URL('../packages/hana-math/worker-selection.mjs', import.meta.url);
-  const revisionInputUrl = new URL('../packages/hana-math/paper-revision-input.mjs', import.meta.url);
-  const deliveryUrl = new URL('../packages/hana-math/paper-delivery.mjs', import.meta.url);
-  const chapterTreeUrl = new URL('../packages/hana-math/paper-chapter-tree.mjs', import.meta.url);
-  const refVerifyUrl = new URL('../packages/hana-math/reference-verification.mjs', import.meta.url);
-  const compilePlanUrl = new URL('../packages/hana-math/paper-compile-plan.mjs', import.meta.url);
-  const planInputUrl = new URL('../packages/hana-math/paper-plan-input.mjs', import.meta.url);
-  const sectionInputUrl = new URL('../packages/hana-math/paper-section-input.mjs', import.meta.url);
   const operatorUrl = new URL('../packages/hana-math/operator-interview.mjs', import.meta.url);
   const source = `import {registerMathResearch} from ${JSON.stringify(moduleUrl.href)};
     import * as fs from 'node:fs/promises';
@@ -807,7 +800,7 @@ test('proof export works with Node filesystem grants limited to the module files
     const registration=await registerMathResearch(sdk,service);
     console.log(JSON.stringify(await control.execute({...${JSON.stringify(request)},context:${JSON.stringify(context)}})));
     await registration.dispose();`;
-  const { stdout } = await promisify(execFile)(process.execPath, ['--permission', `--allow-fs-read=${fileURLToPath(moduleUrl)}`, `--allow-fs-read=${fileURLToPath(storeUrl)}`, `--allow-fs-read=${fileURLToPath(runtimeUrl)}`, `--allow-fs-read=${fileURLToPath(pythonLaunchUrl)}`, `--allow-fs-read=${fileURLToPath(ownerUrl)}`, `--allow-fs-read=${fileURLToPath(exchangeUrl)}`, `--allow-fs-read=${fileURLToPath(deliveryProofUrl)}`, `--allow-fs-read=${fileURLToPath(policyUrl)}`, `--allow-fs-read=${fileURLToPath(workersUrl)}`, `--allow-fs-read=${fileURLToPath(pageUrl)}`, `--allow-fs-read=${fileURLToPath(selectionUrl)}`, `--allow-fs-read=${fileURLToPath(revisionInputUrl)}`, `--allow-fs-read=${fileURLToPath(deliveryUrl)}`, `--allow-fs-read=${fileURLToPath(chapterTreeUrl)}`, `--allow-fs-read=${fileURLToPath(refVerifyUrl)}`, `--allow-fs-read=${fileURLToPath(compilePlanUrl)}`, `--allow-fs-read=${fileURLToPath(planInputUrl)}`, `--allow-fs-read=${fileURLToPath(sectionInputUrl)}`, `--allow-fs-read=${fileURLToPath(operatorUrl)}`,
+  const { stdout } = await promisify(execFile)(process.execPath, ['--permission', `--allow-fs-read=${fileURLToPath(moduleUrl)}`, `--allow-fs-read=${fileURLToPath(storeUrl)}`, `--allow-fs-read=${fileURLToPath(runtimeUrl)}`, `--allow-fs-read=${fileURLToPath(pythonLaunchUrl)}`, `--allow-fs-read=${fileURLToPath(ownerUrl)}`, `--allow-fs-read=${fileURLToPath(exchangeUrl)}`, `--allow-fs-read=${fileURLToPath(deliveryProofUrl)}`, `--allow-fs-read=${fileURLToPath(policyUrl)}`, `--allow-fs-read=${fileURLToPath(workersUrl)}`, `--allow-fs-read=${fileURLToPath(pageUrl)}`, `--allow-fs-read=${fileURLToPath(selectionUrl)}`, `--allow-fs-read=${fileURLToPath(operatorUrl)}`,
     ...['worker-context.mjs', 'worker-skill-pins.mjs'].map(name => `--allow-fs-read=${fileURLToPath(new URL(name, moduleUrl))}`),
     `--allow-fs-read=${f.dataDir}`, `--allow-fs-write=${f.dataDir}`, '--input-type=module', '-e', source], { timeout: 20000 });
   const reply = JSON.parse(stdout); assert.equal(reply.isError, false); assert.equal(reply.details.fileId, 'permission-fixture');
@@ -1056,7 +1049,7 @@ test('optional projects register English strict tools without changing the legac
   assert.deepEqual([...f.tools.keys()], [...names, 'math_project', 'math_goal', 'math_goal_main']);
   const project = f.tools.get('math_project');
   assert.equal(project.execute.length, 1); assert.equal(project.parameters.additionalProperties, false);
-  assert.deepEqual(project.parameters.properties.action.enum, ['operator_read', 'operator_save', 'ipc_usage', 'set_max_rounds', 'paper_stitch', 'paper_section', 'paper_section_status', 'paper_section_result', 'paper_section_stop', 'paper_plan', 'paper_plan_status', 'paper_plan_result', 'paper_plan_stop', 'paper_revise', 'paper_revision_status', 'paper_revision_result', 'paper_revision_stop', 'create', 'resume_setup', 'list', 'status', 'start', 'stop', 'result', 'graph', 'dashboard_snapshot', 'dashboard_overview', 'dashboard_follow', 'dashboard_unfollow', 'worker_models', 'doctor', 'recheck', 'reconcile_runs', 'verification_reads', 'finalize', 'summary', 'summary_status', 'summary_result', 'summary_stop', 'paper_subgraph', 'paper', 'paper_status', 'paper_result', 'paper_stop', 'paper_audit', 'paper_audit_status', 'paper_audit_result', 'paper_audit_stop', 'paper_verify', 'paper_verify_status', 'paper_verify_result', 'paper_verify_stop', 'paper_verify_math', 'paper_verify_math_status', 'paper_verify_math_result', 'paper_verify_math_stop', 'paper_compile', 'paper_deliver', 'paper_chapter_tree_stitch']);
+  assert.deepEqual(project.parameters.properties.action.enum, ['operator_read', 'operator_save', 'ipc_usage', 'set_max_rounds', 'create', 'resume_setup', 'list', 'status', 'start', 'stop', 'result', 'graph', 'dashboard_snapshot', 'dashboard_overview', 'dashboard_follow', 'dashboard_unfollow', 'worker_models', 'doctor', 'recheck', 'reconcile_runs', 'verification_reads', 'finalize', 'summary', 'summary_status', 'summary_result', 'summary_stop']);
   for (const variant of project.parameters.oneOf) assert.equal(variant.additionalProperties, false);
   assert.deepEqual(project.parameters.oneOf.find((s) => s.properties.action.const === 'create').required, ['action', 'problem']);
   assert.deepEqual(project.parameters.oneOf.find((s) => s.properties.action.const === 'list').required, ['action']);
@@ -1359,26 +1352,6 @@ test('summary is an explicit creator dispatch with projectId and optional langua
     { action: 'summary', projectId: PROJECT, paperId: 'main' }, { action: 'summary', projectId: PROJECT, factIds: ['a'.repeat(16)] },
     { action: 'finalize', projectId: PROJECT, language: 'English' }]) assert.equal((await f.execute('math_project', input)).isError, true, JSON.stringify(input));
   assert.equal(f.calls.length, before);
-});
-
-test('B2 section actions have exact schemas, preserve creator context and reject untrusted selector data', async t => {
-  const f = await fixture(t, { nativeProjects: true }), tool = f.tools.get('math_project'), reportId = 'report-01234567-89ab-cdef-0123-456789abcdef';
-  assert.match(tool.description, /^Manage projects/); assert.match(tool.description, /no_next_section/); assert.match(tool.description, /not certify/);
-  for (const [action, method] of [['paper_section', 'paperSection'], ['paper_section_status', 'paperSectionStatus'], ['paper_section_result', 'paperSectionResult'], ['paper_section_stop', 'paperSectionStop']]) {
-    const variant = tool.parameters.oneOf.find(v => v.properties.action.const === action);
-    assert.ok(tool.parameters.properties.action.enum.includes(action)); assert.equal(variant.additionalProperties, false);
-    assert.deepEqual(variant.required, ['action', 'projectId', action === 'paper_section' ? 'planReportId' : 'reportId']);
-    assert.deepEqual(Object.keys(variant.properties).sort(), (action === 'paper_section' ? ['action', 'projectId', 'planReportId', 'previousSectionReportId'] : ['action', 'projectId', 'reportId']).sort());
-    const args = { projectId: PROJECT, [action === 'paper_section' ? 'planReportId' : 'reportId']: reportId };
-    f.projects[method] = async (received, ctx) => { f.calls.push({ method, args: received, context: ctx }); return { state: 'fixture' }; };
-    assert.equal((await f.execute('math_project', { action, ...args })).isError, false); assert.deepEqual(f.calls.at(-1), { method, args, context });
-    if (action === 'paper_section') { assert.equal((await f.execute('math_project', { action, ...args, previousSectionReportId: reportId })).isError, false); assert.equal(f.calls.at(-1).args.previousSectionReportId, reportId); }
-    const before = f.calls.length;
-    for (const extra of [{ model: {} }, { path: '/caller' }, { resources: {} }, { prompt: 'caller' }, { binding: {} }, { language: 'English' }, { previousSectionReportId: null }, { planReportId: '../bad' }]) assert.equal((await f.execute('math_project', { action, ...args, ...extra })).isError, true);
-    assert.equal(f.calls.length, before);
-  }
-  let gets = 0; const raw = { action: 'paper_section', projectId: PROJECT, context }; Object.defineProperty(raw, 'planReportId', { enumerable: true, get() { gets++; return reportId; } });
-  assert.equal((await tool.execute(raw)).isError, true); assert.equal(gets, 0);
 });
 
 test('set_max_rounds validates projectId and nonnegative integer maxRounds before forwarding creator context', async t => {

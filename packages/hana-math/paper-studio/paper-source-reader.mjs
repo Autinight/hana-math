@@ -1,7 +1,6 @@
 // Cross-project closure computation, compact topological skeleton, auto-seeding
 // (NARRATIVE.md, NOTATION.md, REFERENCE_LEDGER.json), and headline fact validity check.
 // Built strictly on top of project-read-query.mjs (100% read-only on source projects).
-import { paperStatement } from '../paper-source.mjs';
 import { normalizeSources } from './paper-store.mjs';
 
 const FACT_ID_RE = /^[a-f0-9]{16}$/;
@@ -20,6 +19,35 @@ function fail(code, message, extra = {}) {
 
 function check(ok, code, message, extra) {
   if (!ok) throw fail(code, message, extra);
+}
+
+/**
+ * Extract the canonical statement from a verified fact's markdown body
+ * (requires frontmatter followed by leading `## Statement` and `## Proof`).
+ */
+export function extractCanonicalStatement(fact) {
+  check(isPlainObject(fact) && typeof fact.fact_id === 'string' && FACT_ID_RE.test(fact.fact_id)
+    && typeof fact.markdown === 'string' && fact.markdown.length > 0,
+    'PAPER_SOURCE_INVALID_FACT', 'fact must have valid fact_id and markdown');
+  const opening = /^---(?:\r\n|\n|\r)/.exec(fact.markdown);
+  const ending = /^---(?:\r\n|\n|\r|$)/gm;
+  ending.lastIndex = opening?.[0].length ?? 0;
+  const fence = ending.exec(fact.markdown);
+  check(opening && fence, 'PAPER_SOURCE_INVALID_FACT', 'missing canonical frontmatter delimiters');
+  const body = fact.markdown.slice(fence.index + fence[0].length);
+  const lines = body.split(/\r\n|\n|\r/);
+  const headings = lines.flatMap((line, index) => line.trim().startsWith('## ')
+    ? [{ index, name: line.trim().toLowerCase() }] : []);
+  check(headings[0]?.name === '## statement' && headings[0].index === lines.findIndex(line => line.trim())
+    && headings.filter(h => h.name === '## statement').length === 1
+    && headings[1]?.name === '## proof',
+    'PAPER_SOURCE_INVALID_STATEMENT', 'missing, duplicate or ambiguous canonical statement');
+  const selected = lines.slice(headings[0].index + 1, headings[1].index);
+  check(!selected.some(line => /^\s*(?:`{3,}|~{3,})/.test(line)),
+    'PAPER_SOURCE_INVALID_STATEMENT', 'ambiguous fenced statement');
+  const value = selected.map(line => line.trim()).filter(Boolean).join(' ');
+  check(value.length > 0, 'PAPER_SOURCE_INVALID_STATEMENT', 'empty canonical statement');
+  return value;
 }
 
 /** Parse canonical fact frontmatter (glossary_introduces, external_refs, author) + compact statement. */
@@ -61,7 +89,7 @@ export function parseFactMetadata(fact) {
 
   let statement = '';
   try {
-    statement = paperStatement(fact);
+    statement = extractCanonicalStatement(fact);
   } catch {
     // Fallback extraction if fact uses slightly non-standard heading layout
     const match = /##\s*Statement\s*\r?\n([\s\S]*?)(?:\r?\n##\s|$)/i.exec(fact.markdown);
@@ -158,7 +186,7 @@ export function createPaperSourceReader({ readQuery } = {}) {
         headlineFactIds = Array.isArray(docs.completionFactIds) ? [...docs.completionFactIds] : [];
       }
       check(headlineFactIds.length > 0, 'PAPER_HEADLINE_FACTS_REQUIRED',
-        `Source project ${src.projectId} has no completion_fact_ids and no explicit headlineFactIds were supplied`,
+        `Source project ${src.projectId} has no completionFactIds and no explicit headlineFactIds were supplied; call math_paper({ action: "inspect_source", projectId: "${src.projectId}" }) to pick headlineFactIds`,
         { projectId: src.projectId });
       resolved.push({
         projectId: src.projectId,

@@ -95,6 +95,12 @@ if (workspaceMonitor) {
         await Promise.resolve(hana.ready());
         return hana.api.fetch(path, init);
       },
+      saveFile: typeof hana?.resources?.saveFile === 'function'
+        ? async input => {
+          await Promise.resolve(hana.ready());
+          return hana.resources.saveFile(input);
+        }
+        : null,
     });
     papersTabBtn?.addEventListener('click', () => {
       void papersView.refresh();

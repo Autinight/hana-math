@@ -68,22 +68,22 @@ export function validateReviewSubmission(roleId, payload, { priorOpenIssueIds = 
     check(nonEmptyStr(raw.location.file, 512), 'PAPER_REVIEW_INVALID_INPUT', `issues[${idx}].location.file is required`);
     check(nonEmptyStr(raw.location.quote, 4096), 'PAPER_REVIEW_INVALID_INPUT', `issues[${idx}].location.quote is required`);
 
-    if (raw.location.startLine !== undefined) {
+    if (raw.location.startLine !== undefined && raw.location.startLine !== null) {
       check(Number.isInteger(raw.location.startLine) && raw.location.startLine >= 1,
         'PAPER_REVIEW_INVALID_INPUT', `issues[${idx}].location.startLine must be positive integer`);
     }
-    if (raw.location.endLine !== undefined) {
+    if (raw.location.endLine !== undefined && raw.location.endLine !== null) {
       check(Number.isInteger(raw.location.endLine) && raw.location.endLine >= (raw.location.startLine || 1),
         'PAPER_REVIEW_INVALID_INPUT', `issues[${idx}].location.endLine must be >= startLine`);
     }
-    if (raw.location.label !== undefined) {
+    if (raw.location.label !== undefined && raw.location.label !== null) {
       check(typeof raw.location.label === 'string' && raw.location.label.length <= 256,
         'PAPER_REVIEW_INVALID_INPUT', `issues[${idx}].location.label invalid`);
     }
 
     let factIds;
     if (isAuditor) {
-      if (raw.location.factIds !== undefined) {
+      if (raw.location.factIds !== undefined && raw.location.factIds !== null) {
         check(Array.isArray(raw.location.factIds) && raw.location.factIds.length <= 32
           && raw.location.factIds.every(f => typeof f === 'string' && f.trim().length > 0),
           'PAPER_REVIEW_INVALID_INPUT', `issues[${idx}].location.factIds must be non-empty string array`);
@@ -92,7 +92,13 @@ export function validateReviewSubmission(roleId, payload, { priorOpenIssueIds = 
         factIds = [];
       }
     } else {
-      check(raw.location.factIds === undefined, 'PAPER_REVIEW_INVALID_INPUT',
+      // Strict JSON-Schema tool calling may auto-populate optional array fields with [] or null.
+      // Reject any actual non-empty source factIds while allowing omitted / null / empty [].
+      const rawFactIds = raw.location.factIds;
+      const hasFactIds = Array.isArray(rawFactIds)
+        ? rawFactIds.some(f => typeof f !== 'string' || f.trim().length > 0)
+        : rawFactIds !== undefined && rawFactIds !== null;
+      check(!hasFactIds, 'PAPER_REVIEW_INVALID_INPUT',
         'paper-referee issues must not include source factIds (blind review isolation)');
     }
 
@@ -105,9 +111,9 @@ export function validateReviewSubmission(roleId, payload, { priorOpenIssueIds = 
       category: raw.category,
       location: {
         file: raw.location.file.trim(),
-        ...(raw.location.startLine !== undefined ? { startLine: raw.location.startLine } : {}),
-        ...(raw.location.endLine !== undefined ? { endLine: raw.location.endLine } : {}),
-        ...(raw.location.label ? { label: raw.location.label.trim() } : {}),
+        ...(raw.location.startLine !== undefined && raw.location.startLine !== null ? { startLine: raw.location.startLine } : {}),
+        ...(raw.location.endLine !== undefined && raw.location.endLine !== null ? { endLine: raw.location.endLine } : {}),
+        ...(typeof raw.location.label === 'string' && raw.location.label.trim() ? { label: raw.location.label.trim() } : {}),
         quote: raw.location.quote.trim(),
         ...(isAuditor ? { factIds } : {}),
       },
@@ -117,7 +123,7 @@ export function validateReviewSubmission(roleId, payload, { priorOpenIssueIds = 
     };
   });
 
-  const rawResolutions = payload.resolutions === undefined ? [] : payload.resolutions;
+  const rawResolutions = (payload.resolutions === undefined || payload.resolutions === null) ? [] : payload.resolutions;
   check(Array.isArray(rawResolutions) && rawResolutions.length <= 200,
     'PAPER_REVIEW_INVALID_INPUT', 'resolutions must be an array');
   const seenRes = new Set();
