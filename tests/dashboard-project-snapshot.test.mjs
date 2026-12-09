@@ -86,7 +86,7 @@ test('dashboard snapshot stages UTF-8 bytes and metadata only; settled audit sur
   assert.equal(g.calls.length,1);assert.equal(g.stages.length,1);
 });
 
-test('dashboard snapshot rejects foreign project, bound roles and malformed selectors before a Core task', async t=>{
+test('dashboard snapshot rejects App-owned roles, document principal and malformed selectors before a Core task, while allowing another external assistant', async t=>{
   const g=await setup(t), other=await g.f.create(), file=path.join(g.f.dataDir,'research/projects',other.projectId,'project.json');
   // Finish the first service's queued setup writes before seeding the foreign
   // fixture. Otherwise disposal can persist the old creator over this edit.
@@ -96,17 +96,22 @@ test('dashboard snapshot rejects foreign project, bound roles and malformed sele
   await fs.writeFile(file,JSON.stringify(meta));await g.f.open();
   const foreign={...origin,sessionPath:meta.creator.sessionPath};
   assert.equal((await g.f.service.status(other.projectId,foreign)).state,'ready');
+  g.f.host.set('/fixture/worker.jsonl',{sessionId:'worker-app-1',path:'/fixture/worker.jsonl',agentId:'worker',namespace:'app',visibility:'plugin_private',ownerPluginId:'hana-math',lifecycle:'active'});
+  g.f.host.set('/fixture/verifier.jsonl',{sessionId:'verifier-app-1',path:'/fixture/verifier.jsonl',agentId:'verifier',namespace:'app',visibility:'plugin_private',ownerPluginId:'hana-math',lifecycle:'active'});
   const start=g.f.calls.tasks.length;
   for(const [patch,context,code] of [
     [{path:'/untrusted'},origin,'RESEARCH_TOOL_INVALID_INPUT'],[{factId:A},origin,'RESEARCH_TOOL_INVALID_INPUT'],
     [{projectId:undefined},origin,'RESEARCH_TOOL_INVALID_INPUT'],[{action:'dashboard_factgraph'},origin,'RESEARCH_TOOL_INVALID_INPUT'],
-    [{projectId:other.projectId},origin,'PROJECT_OWNER_DENIED'],[{},g.p.context,'PROJECT_OWNER_DENIED'],
+    [{projectId:other.projectId},other.context,'PROJECT_OWNER_DENIED'],[{},g.p.context,'PROJECT_OWNER_DENIED'],
     [{},{...origin,sessionPath:'/fixture/worker.jsonl'},'PROJECT_OWNER_DENIED'],
     [{},{...origin,sessionPath:'/fixture/verifier.jsonl'},'PROJECT_OWNER_DENIED'],
-  ]) await t.test(`${patch.projectId===other.projectId?'other project':context===g.p.context?'bound Main':context===origin?Object.keys(patch).join(','):context.sessionPath}`,async()=>{
+    [{},{...origin,document:{id:'doc-1'}},'PROJECT_OWNER_DENIED'],
+  ]) await t.test(`${context===other.context?'other bound Main':context===g.p.context?'bound Main':context.document?'document principal':context===origin?Object.keys(patch).join(','):context.sessionPath}`,async()=>{
     checkError(await g.request(patch,context),code);
   });
   assert.equal(g.f.calls.tasks.length,start);assert.equal(g.calls.length,0);assert.equal(g.stages.length,0);await absent(g.exports);
+  const crossReply=await g.request({projectId:other.projectId},origin);
+  assert.equal(crossReply.isError,false,JSON.stringify(crossReply.details));
 });
 
 test('concurrent dashboard requests queue, and no staging before the matching task settles', async t=>{

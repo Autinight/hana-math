@@ -270,9 +270,12 @@ test('reconcile_runs inspects blockers, settles dirty stopped runs and failed AP
   let app = await boot();
   const mainCtx = { callToken: 'main-token', sessionPath: mainSession.path };
 
-  // 1. Foreign callers cannot call reconcile_runs, while bound main can inspect and apply
-  const foreignCtx = { callToken: 'foreign-token', sessionPath: '/fixture/foreign-reconcile.jsonl' };
-  await assert.rejects(app.projects.reconcileRuns({ projectId, mode: 'inspect' }, foreignCtx), { code: 'PROJECT_OWNER_DENIED' });
+  // 1. App-owned worker sessions cannot call reconcile_runs, while external Hana assistants and bound main can
+  const workerOwnedCtx = { callToken: 'worker-token', sessionPath: hostSessions.get('sess-w1').path };
+  await assert.rejects(app.projects.reconcileRuns({ projectId, mode: 'inspect' }, workerOwnedCtx), { code: 'PROJECT_OWNER_DENIED' });
+  const assistantCtx = { callToken: 'assistant-token', sessionPath: '/fixture/other-assistant.jsonl' };
+  const assistantInspected = await app.projects.reconcileRuns({ projectId, mode: 'inspect' }, assistantCtx);
+  assert.equal(assistantInspected.allSettled, false);
   const mainInspected = await app.projects.reconcileRuns({ projectId, mode: 'inspect' }, mainCtx);
   assert.equal(mainInspected.allSettled, false);
   assert.equal(mainInspected.runs.find(r => r.runId === run1).status, 'needs-reconcile');

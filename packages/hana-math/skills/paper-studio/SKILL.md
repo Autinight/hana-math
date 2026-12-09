@@ -10,7 +10,7 @@ Paper Studio 是独立于源研究项目的论文出版工作区。**任何 Hana
 ## 核心规则（务必遵守）
 
 1. **只使用 `math_paper`**：新建论文、查源项目成果、查进度、精修和交付全部通过 `math_paper` 完成。
-2. **不要调用旧版 `math_project` 论文/状态入口**：不要为了查项目或写论文去调用 `math_project` 的 `status`、`result`、`finalize`、`paper`、`paper_plan`、`paper_section` 等动作——它们绑定了源研究项目的创建会话，在普通聊天里会返回 `PROJECT_OWNER_DENIED`。Paper Studio **不需要**旧版 `finalized target`，也不强制要求非空 `brief`。
+2. **论文流程统一走 `math_paper`**：不要在写论文时去调用 `math_project` 的 `finalize` 或已退役的旧版论文动作。Paper Studio 独立于源项目，**不需要**旧版 `finalized target`，也不强制要求非空 `brief`。
 3. **不要在普通聊天调用内部 `paper_*` 工具**：`paper_source_graph`、`paper_source_memory`、`paper_file`、`paper_dispatch`、`paper_compile`、`paper_review_submit`、`paper_ledger_update`、`paper_deliver` 仅限 Paper Studio 内部角色（`paper-editor` 及其子代理）使用。
 4. **源项目严格只读**：Paper Studio 只读取源项目的 canonical Fact Graph 与记忆摘要，绝不修改原研究项目。
 

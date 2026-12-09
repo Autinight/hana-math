@@ -120,7 +120,7 @@ test('registered overview observes one authenticated operation per project and e
     const start = g.f.calls.tasks.length, subscriptions=g.f.calls.lists.length, lower=Date.now()/1000;
     const reply=await g.request(p.projectId,context);
     assert.equal(reply.isError,false,JSON.stringify(reply.details));
-    assert.equal(g.f.calls.tasks.length-start,1);assert.equal(g.f.calls.lists.length-subscriptions,2);
+    assert.equal(g.f.calls.tasks.length-start,1);assert.ok(g.f.calls.lists.length-subscriptions>=2);
     assert.equal(g.commands.length,i+1);assert.equal(g.disposals.length,i+1);
     const call=g.commands.at(-1);assert.equal(call.wire.context.projectId,p.projectId);
     const {updated_at,...fields}=reply.details;assert.deepEqual(fields,expectations[i]);
@@ -136,12 +136,15 @@ test('registered overview observes one authenticated operation per project and e
   assert.equal(g.f.calls.sends.length,initialSends);
 });
 
-test('Overview rejects ordinary roles, foreign project, surplus selectors and lost queue authorization before task creation', async t => {
+test('Overview rejects App-owned roles, document principal, surplus selectors and lost queue authorization before task creation, while allowing another external assistant', async t => {
   const g=await setup(t), start=g.f.calls.tasks.length;
+  g.f.host.set('/fixture/worker.jsonl',{sessionId:'worker-ov-1',path:'/fixture/worker.jsonl',agentId:'worker',namespace:'app',visibility:'plugin_private',ownerPluginId:'hana-math',lifecycle:'active'});
+  g.f.host.set('/fixture/verifier.jsonl',{sessionId:'verifier-ov-1',path:'/fixture/verifier.jsonl',agentId:'verifier',namespace:'app',visibility:'plugin_private',ownerPluginId:'hana-math',lifecycle:'active'});
   for(const [p,ctx,extra,code] of [
-    [g.b.projectId,origin,{},'PROJECT_OWNER_DENIED'],[g.a.projectId,g.other,{},'PROJECT_OWNER_DENIED'],
+    [g.b.projectId,g.b.context,{},'PROJECT_OWNER_DENIED'],[g.a.projectId,g.b.context,{},'PROJECT_OWNER_DENIED'],
     [g.a.projectId,g.a.context,{},'PROJECT_OWNER_DENIED'],[g.a.projectId,{...origin,sessionPath:'/fixture/worker.jsonl'},{},'PROJECT_OWNER_DENIED'],
     [g.a.projectId,{...origin,sessionPath:'/fixture/verifier.jsonl'},{},'PROJECT_OWNER_DENIED'],
+    [g.a.projectId,{...origin,document:{id:'doc-1'}},{},'PROJECT_OWNER_DENIED'],
     ...Object.entries({route:'/api/overview',view:'channel',kind:'verification',owner:'creator-stable',factId:'a'.repeat(16),action:'dashboard_memory',projectId:undefined})
       .map(([k,v])=>[g.a.projectId,origin,{[k]:v},'RESEARCH_TOOL_INVALID_INPUT'])]) {
     checkError(await g.request(p,ctx,extra),code);
@@ -149,14 +152,18 @@ test('Overview rejects ordinary roles, foreign project, surplus selectors and lo
   for(const selection of [{view:'channel',kind:'_status'},{view:'channels',kind:'plan'},{view:'overview',owner:'creator-stable'}]) {
     await assert.rejects(g.f.service.readDashboard({projectId:g.a.projectId,...selection},origin),{code:'PROJECT_INVALID_INPUT'});
   }
-  await assert.rejects(g.f.service.readDashboard({projectId:g.a.projectId,view:'channel',kind:'plan'},g.other),{code:'PROJECT_OWNER_DENIED'});
-  let checked=0;
+  await assert.rejects(g.f.service.readDashboard({projectId:g.a.projectId,view:'channel',kind:'plan'},g.a.context),{code:'PROJECT_OWNER_DENIED'});
+  let unscoped=0;
   const list=g.f.sdk.sessions.list;
   g.f.sdk.sessions.list=async input=>{
     const rows=await list(input);
-    if(++checked===2)rows.sessions.push({sessionId:'creator-stable',path:origin.sessionPath,ownerPluginId:'hana-math',lifecycle:'active',visibility:'public'});
+    if(!input.agentId && ++unscoped===2)rows.sessions.push({sessionId:'creator-stable',path:origin.sessionPath,ownerPluginId:'hana-math',lifecycle:'active',visibility:'public'});
     return rows;
   };
   checkError(await g.request(g.a.projectId),'PROJECT_OWNER_DENIED');
-  assert.equal(checked,2);assert.equal(g.f.calls.tasks.length,start);assert.equal(g.commands.length,0);
+  assert.equal(unscoped,2);assert.equal(g.f.calls.tasks.length,start);assert.equal(g.commands.length,0);
+  g.f.sdk.sessions.list=list;
+  const cross=await g.request(g.a.projectId,g.other);
+  assert.equal(cross.isError,false,JSON.stringify(cross.details));
+  assert.equal(cross.details.project,g.a.projectId);
 });

@@ -175,7 +175,7 @@ test('dashboard follow rejects incomplete recovery, a non-matching fence, or a n
     ['completed task', h => { h.f.tasks.get(h.taskId).status = 'completed'; }, 'PROJECT_OWNER_DENIED'],
     ['wrong task handler', h => { h.f.tasks.get(h.taskId).handlerKey = 'other'; }, 'PROJECT_OWNER_DENIED'],
     ['wrong task creator', h => { h.f.tasks.get(h.taskId).parentSessionId = 'other'; }, 'PROJECT_TASK_UNCONFIRMED'],
-    ['wrong creator invocation', () => {}, 'PROJECT_OWNER_DENIED', { ...origin, sessionId: 'other' }],
+    ['App-owned worker invocation', h => { h.f.host.set('/fixture/worker-own.jsonl', { sessionId: 'worker-own', path: '/fixture/worker-own.jsonl', ownerPluginId: 'hana-math', namespace: 'app', visibility: 'plugin_private', lifecycle: 'active' }); }, 'PROJECT_OWNER_DENIED', { ...origin, sessionPath: '/fixture/worker-own.jsonl' }],
     ['different Host Main workspace', h => { h.main.cwd += '/wrong'; }, 'PROJECT_MAIN_DENIED'],
     ['different Host Main role', h => { h.f.agents[0].plugin.roleId = 'worker'; }, 'PROJECT_MAIN_DENIED'],
   ];
@@ -356,10 +356,10 @@ test('a recovered worker is tracked on the dashboard; archive, generation and re
   } finally { await service?.dispose(); await core.dispose(); }
 });
 
-test('recovery requires the creator, failed task binding, original Main/workspace and known idle/no history', async t => {
+test('recovery requires an external assistant, failed task binding, original Main/workspace and known idle/no history', async t => {
   const checks = [
-    ['other conversation', h => h.resume({ ...origin, sessionPath: '/fixture/other.jsonl' }), 'PROJECT_OWNER_DENIED'],
-    ['wrong creator ID', h => h.resume({ ...origin, sessionId: 'not-creator' }), 'PROJECT_OWNER_DENIED'],
+    ['App-owned worker session', h => { h.f.host.set('/fixture/worker-resume.jsonl', { sessionId: 'worker-resume', path: '/fixture/worker-resume.jsonl', ownerPluginId: 'hana-math', namespace: 'app', visibility: 'plugin_private', lifecycle: 'active' }); return h.resume({ ...origin, sessionPath: '/fixture/worker-resume.jsonl' }); }, 'PROJECT_OWNER_DENIED'],
+    ['document principal', h => h.resume({ ...origin, document: { id: 'doc-1' } }), 'PROJECT_OWNER_DENIED'],
     ['App principal', h => h.resume({ ...origin, principal: { kind: 'app' } }), 'PROJECT_OWNER_DENIED'],
     ['missing token', h => h.resume({ sessionPath: origin.sessionPath }), 'CALLER_UNBOUND'],
     ['task canceled', h => { h.f.tasks.get(h.taskId).status = 'canceled'; return h.resume(); }, 'PROJECT_RESUME_SETUP_TASK_UNCONFIRMED'],

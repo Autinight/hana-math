@@ -21,14 +21,22 @@ async function loaded(t, f, p) {
 }
 function counts(f) { return Object.fromEntries(['tasks', 'schedules', 'unschedules', 'sessions', 'sends', 'starts', 'stops', 'core', 'factories'].map(k => [k, f.calls[k].length])); }
 
-for (const caller of ['worker', 'other-creator']) test(`recheck denies ${caller} for existing and nonexistent run before Research`, async t => {
+for (const caller of ['worker', 'verifier']) test(`recheck denies App-owned ${caller} for existing and nonexistent run before Research`, async t => {
   const { f, p, args } = await assigned(t);
   const ctx = { callToken: 'genuine-fixture', sessionPath: '/fixture/' + caller };
-  f.host.set(ctx.sessionPath, { sessionId: caller, path: ctx.sessionPath, ownerPluginId: caller === 'worker' ? APP : null,
-    namespace: caller === 'worker' ? 'app' : 'home', visibility: caller === 'worker' ? 'plugin_private' : 'public', lifecycle: 'active' });
+  f.host.set(ctx.sessionPath, { sessionId: caller, path: ctx.sessionPath, ownerPluginId: APP,
+    namespace: 'app', visibility: 'plugin_private', lifecycle: 'active' });
   const before = counts(f), file = path.join(f.dataDir, 'research/projects', p.projectId, 'project.json'), bytes = await fs.readFile(file);
   for (const runId of [args.runId, 'run-does-not-exist']) await assert.rejects(f.service.recheck({ ...args, runId }, ctx), { code: 'PROJECT_OWNER_DENIED' });
   assert.equal(f.calls.rechecks, undefined); assert.deepEqual(counts(f), before); assert.deepEqual(await fs.readFile(file), bytes);
+});
+
+test('recheck allows another external Hana assistant to inspect existing runs', async t => {
+  const { f, p, args } = await assigned(t);
+  const ctx = { callToken: 'genuine-fixture', sessionPath: '/fixture/other-assistant.jsonl' };
+  const result = await f.service.recheck(args, ctx);
+  assert.equal(result.code, 'RECHECK_NOT_NEEDED');
+  assert.deepEqual(f.calls.rechecks, [args]);
 });
 
 for (const caller of ['main', 'moved-main']) test(`recheck allows bound ${caller} without migrating project locator`, async t => {

@@ -101,7 +101,8 @@ export async function createProjectReportService({ sdk, store, summaryWriter, au
       && typeof meta.writerStarting === 'boolean' && typeof meta.language === 'string'
       && (!Object.hasOwn(meta, 'recoveryStop') || RECOVERY_STOP_OUTCOMES.has(meta.recoveryStop))
       && (!Object.hasOwn(meta, 'recoveryError') || typeof meta.recoveryError === 'string' && /^[A-Z0-9_]{1,96}$/.test(meta.recoveryError))
-      && meta.creator?.sessionId === p.meta.creator?.sessionId,
+      && typeof meta.creator?.sessionPath === 'string' && meta.creator.sessionPath.length > 0
+      && (meta.creator.sessionId === null || typeof meta.creator.sessionId === 'string' && meta.creator.sessionId.length > 0),
     'PROJECT_REPORT_RECORD_INVALID');
   }
 
@@ -117,8 +118,8 @@ export async function createProjectReportService({ sdk, store, summaryWriter, au
     const task = await bounded(sdk.tasks.get(meta.taskId));
     check(task?.taskId === meta.taskId && task.pluginId === APP && task.scope === 'session' && task.handlerKey === HANDLER
       && task.delivery === 'next-step' && matchesReportTaskFields(meta, task.metadata)
-      && task.parentSessionId === meta.creator.sessionId && task.parentSessionPath === meta.creator.sessionPath
-      && meta.creator.sessionId === p.meta.creator?.sessionId && meta.creator.sessionPath === p.meta.creator?.sessionPath,
+      && typeof meta.creator?.sessionId === 'string' && meta.creator.sessionId.length > 0
+      && task.parentSessionId === meta.creator.sessionId && task.parentSessionPath === meta.creator.sessionPath,
     'PROJECT_REPORT_TASK_UNCONFIRMED');
     return task;
   }
@@ -127,8 +128,9 @@ export async function createProjectReportService({ sdk, store, summaryWriter, au
     return object(task) && typeof task.taskId === 'string' && task.taskId.length > 0
       && task.pluginId === APP && task.scope === 'session' && task.handlerKey === HANDLER
       && task.delivery === 'next-step' && matchesReportTaskFields(m, task.metadata)
-      && task.parentSessionId === m.creator.sessionId && task.parentSessionPath === m.creator.sessionPath
-      && m.creator.sessionId === p.meta.creator?.sessionId && m.creator.sessionPath === p.meta.creator?.sessionPath;
+      && typeof task.parentSessionId === 'string' && task.parentSessionId.length > 0
+      && (m.creator?.sessionId === null || task.parentSessionId === m.creator?.sessionId)
+      && task.parentSessionPath === m.creator?.sessionPath;
   }
 
   async function reconcileTaskCreation(p, r) {
@@ -153,6 +155,7 @@ export async function createProjectReportService({ sdk, store, summaryWriter, au
       const found = matching[0];
       if (m.taskId && m.taskId !== found.taskId) return false;
       m.taskId = found.taskId;
+      if (m.creator && m.creator.sessionId === null) m.creator.sessionId = found.parentSessionId;
       m.taskCreating = false;
       return true;
     }
@@ -424,10 +427,13 @@ export async function createProjectReportService({ sdk, store, summaryWriter, au
     check(!damaged.has(p.meta.projectId) && !admitting.has(p.meta.projectId), 'PROJECT_SUMMARY_BUSY');
     if (blocker) throw Object.assign(failure('PROJECT_SUMMARY_BUSY'), { reportId: blocker.meta.reportId, projectId: p.meta.projectId });
     const reportId = `report-${randomUUID()}`;
+    const initialCreatorSessionId = typeof ctx?.sessionId === 'string' && ctx.sessionId
+      ? ctx.sessionId
+      : (ctx?.sessionPath === p.meta.creator?.sessionPath ? p.meta.creator.sessionId : null);
     const r = wrap({
       schemaVersion: 1, projectId: p.meta.projectId, reportId, state: 'queued',
       ...spec.recordFields(),
-      language: args.language, creator: copy(p.meta.creator), createdAt: Date.now(), taskId: null, taskCreating: false,
+      language: args.language, creator: { sessionId: initialCreatorSessionId, sessionPath: ctx.sessionPath }, createdAt: Date.now(), taskId: null, taskCreating: false,
       scheduleId: null, scheduleCreating: false, scheduleCleaned: false, nonce: randomBytes(24).toString('hex'),
       writerStarting: false, writer: null, cleanupPending: false, stopRequested: false, taskSettlement: 'pending', delivery: null,
     });
@@ -456,8 +462,11 @@ export async function createProjectReportService({ sdk, store, summaryWriter, au
       taskCreatePromise.finally(() => { r.taskCreatePending = false; }).catch(() => {});
       const task = await bounded(taskCreatePromise);
       check(task?.pluginId === APP && task.scope === 'session' && task.handlerKey === HANDLER && task.delivery === 'next-step'
-        && task.parentSessionId === p.meta.creator.sessionId && task.parentSessionPath === ctx.sessionPath
+        && typeof task.parentSessionId === 'string' && task.parentSessionId.length > 0
+        && (r.meta.creator.sessionId === null || task.parentSessionId === r.meta.creator.sessionId)
+        && task.parentSessionPath === ctx.sessionPath
         && matchesReportTaskFields(r.meta, task.metadata) && typeof task.taskId === 'string', 'PROJECT_REPORT_TASK_UNCONFIRMED');
+      r.meta.creator.sessionId = task.parentSessionId;
       r.meta.taskId = task.taskId; r.awaitingCreationReceipt = r.meta.taskCreating = false; await save(p, r);
       assertNotStopped();
       r.awaitingCreationReceipt = r.meta.scheduleCreating = true; await save(p, r);
@@ -542,9 +551,7 @@ export async function createProjectReportService({ sdk, store, summaryWriter, au
         && !m.flagged && !['flagged', 'invalid'].includes(m.sourceStatus)
         && Object.hasOwn(m, 'leakFindings') && Array.isArray(m.leakFindings) && m.leakFindings.length === 0
         && typeof creator.sessionId === 'string' && creator.sessionId && typeof creator.sessionPath === 'string'
-        && creator.sessionPath === ctx.sessionPath && creator.sessionPath === m.creator?.sessionPath
-        && creator.sessionPath === p.meta.creator?.sessionPath && creator.sessionId === m.creator?.sessionId
-        && creator.sessionId === p.meta.creator?.sessionId
+        && creator.sessionPath === ctx.sessionPath
         && artifact === `${dir}/report.md` && artifact === (m.publishedArtifact ?? m.artifact)
         && inputSha256 === (m.publishedArtifact ? m.publishedSha256 : m.sha256)
         && input.length === (m.publishedArtifact ? m.publishedBytes : m.bytes);
@@ -613,20 +620,28 @@ export async function createProjectReportService({ sdk, store, summaryWriter, au
     const r = getKind(p, args.reportId, options), m = r.meta;
     check(['completed', 'leak'].includes(m.state) && !m.cleanupPending && !r.failedSave, 'PROJECT_REPORT_NOT_READY');
     if (m.state === 'leak') return { ...view(r), saved: true, status: 'leak' };
-    const { sessionId, sessionPath } = p.meta.creator ?? {};
+    const expectedSessionId = typeof ctx?.sessionId === 'string' && ctx.sessionId
+      ? ctx.sessionId
+      : (ctx?.sessionPath === m.creator?.sessionPath && typeof m.creator?.sessionId === 'string' && m.creator.sessionId
+        ? m.creator.sessionId
+        : (ctx?.sessionPath === p.meta.creator?.sessionPath && typeof p.meta.creator?.sessionId === 'string' && p.meta.creator.sessionId
+          ? p.meta.creator.sessionId : null));
     const artifact = m.publishedArtifact ?? m.artifact;
     check(artifact === `${directory(p, m.reportId)}/report.md`, 'PROJECT_REPORT_ARTIFACT_INVALID');
     const expectedBytes = m.publishedArtifact ? m.publishedBytes : m.bytes;
     const expectedHash = m.publishedArtifact ? m.publishedSha256 : m.sha256;
     const bytes = await store.read(artifact);
     check(bytes.length === expectedBytes && hash(bytes) === expectedHash, 'PROJECT_REPORT_ARTIFACT_INVALID');
-    let markdownResult;
+    let markdownResult, stagedSessionId;
     try {
       const receipt = await sdk.resources.stage({ path: store.absolute(artifact), name: 'math-progress-report.md', mime: 'text/markdown', deliverAs: 'attachment' });
       const resource = receipt?.resource;
       check(receipt?.ok !== false && !receipt?.error && resource?.kind === 'session-file'
-        && typeof resource.fileId === 'string' && resource.fileId && typeof sessionId === 'string' && resource.sessionId === sessionId,
+        && typeof resource.fileId === 'string' && resource.fileId
+        && typeof resource.sessionId === 'string' && resource.sessionId
+        && (expectedSessionId === null || resource.sessionId === expectedSessionId),
       'PROJECT_REPORT_STAGE_INVALID');
+      stagedSessionId = resource.sessionId;
       m.delivery = { state: 'staged', delivered: false, fileId: resource.fileId }; await save(p, r);
       markdownResult = {
         ...view(r), saved: true, status: 'ok', fileId: resource.fileId,
@@ -637,7 +652,7 @@ export async function createProjectReportService({ sdk, store, summaryWriter, au
       m.delivery = { state: 'failed', delivered: false, error: code(error) }; await save(p, r);
       return { ...view(r), saved: true, status: 'delivery-failed', error: { code: 'PROJECT_REPORT_EXPORT_FAILED', cause: code(error) } };
     }
-    return { ...markdownResult, html: await stageSummaryHtml(p, r, ctx, { sessionId, sessionPath }, artifact, bytes, expectedHash) };
+    return { ...markdownResult, html: await stageSummaryHtml(p, r, ctx, { sessionId: stagedSessionId, sessionPath: ctx.sessionPath }, artifact, bytes, expectedHash) };
   }
 
   async function stopInternal(p, r) {

@@ -88,18 +88,17 @@ test('explicit creator consent and tombstone persist only for the selected proje
   assert.deepEqual(calls(f), before);
 });
 
-test('main, worker, external conversation, page and arguments carrying extra authority cannot enroll or revoke', async t => {
+test('main, worker, page, app principal and arguments carrying extra authority cannot enroll or revoke, while another external assistant can', async t => {
   const f = await fixture(t), { projectId, context } = await f.create();
   const args = { projectId }, file = storedPath(f, projectId), before = await fs.readFile(file);
   const worker = { sessionPath: '/fixture/worker.jsonl', callToken: 'worker-token' };
-  f.host.set(worker.sessionPath, { sessionId: 'worker-fixture-id', path: worker.sessionPath, agentId: 'worker', namespace: 'app', ownerPluginId: 'hana-math', lifecycle: 'active' });
+  f.host.set(worker.sessionPath, { sessionId: 'worker-fixture-id', path: worker.sessionPath, agentId: 'worker', namespace: 'app', visibility: 'plugin_private', ownerPluginId: 'hana-math', lifecycle: 'active' });
   for (const method of ['dashboardFollow', 'dashboardUnfollow']) {
-    for (const ctx of [context, worker, { sessionPath: '/fixture/foreign.jsonl', callToken: 'foreign-token' }]) {
+    for (const ctx of [context, worker]) {
       await assert.rejects(f.service[method](args, ctx), { code: 'PROJECT_OWNER_DENIED' });
     }
     await assert.rejects(f.service[method](args, { principal: { kind: 'app', appId: 'hana-math' } }), { code: 'CALLER_UNBOUND' });
     await assert.rejects(f.service[method](args, { ...origin, document: { id: 'doc' } }), { code: 'PROJECT_OWNER_DENIED' });
-    await assert.rejects(f.service[method](args, { ...origin, sessionId: 'not-original-session' }), { code: 'PROJECT_OWNER_DENIED' });
     await assert.rejects(f.service[method]({ ...args, creator: origin.sessionPath }, origin), { code: 'PROJECT_INVALID_INPUT' });
     const hidden = Object.defineProperty({ ...args }, 'enabled', { value: true });
     await assert.rejects(f.service[method](hidden, origin), { code: 'PROJECT_INVALID_INPUT' });
@@ -108,6 +107,9 @@ test('main, worker, external conversation, page and arguments carrying extra aut
     assert.equal(accessed, false);
   }
   assert.deepEqual(await fs.readFile(file), before);
+  const otherAssistant = { sessionPath: '/fixture/other-assistant.jsonl', callToken: 'assistant-token' };
+  assert.deepEqual(await f.service.dashboardFollow(args, otherAssistant), { projectId, enabled: true });
+  assert.deepEqual(await f.service.dashboardUnfollow(args, otherAssistant), { projectId, enabled: false });
 });
 
 test('creator path alone is insufficient when the Host setup receipt, creator isolation or main identity fails', async t => {

@@ -487,12 +487,14 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
       if (p.detailsDeferred && !finalStatus) { await ensureProjectDetails(p); assertAdmission(); }
       return 'main';
     }
-    // Like legacy owner checks, this uses the Host-stamped creator locator and
-    // the genuine invocation context, without an out-of-scope session read.
+    // Any external (non-App-owned) Hana assistant session may inspect and manage
+    // projects as operator; App-owned internal roles and UI/app principals are denied.
     check(!mainOnly && !p.meta.creatorRejected && typeof p.meta.creator?.sessionId === 'string' && p.meta.creator.sessionId
-      && p.meta.creator.sessionPath === ctx.sessionPath, 'PROJECT_OWNER_DENIED');
+      && ctx.document == null && ctx.principal?.kind !== 'app', 'PROJECT_OWNER_DENIED');
     const own = await ownSessions(); assertAdmission();
-    check(!own.some(row => row.path === ctx.sessionPath || row.sessionId === p.meta.creator.sessionId), 'PROJECT_OWNER_DENIED');
+    check(!own.some(row => row.path === ctx.sessionPath
+      || (typeof ctx.sessionId === 'string' && ctx.sessionId && row.sessionId === ctx.sessionId)
+      || row.sessionId === p.meta.creator.sessionId), 'PROJECT_OWNER_DENIED');
     if (p.detailsDeferred && !finalStatus) { await ensureProjectDetails(p); assertAdmission(); }
     return 'creator';
   }
@@ -762,8 +764,8 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
     live(p);
     const { callToken, sessionId, sessionPath } = ctx, { creator, taskId, main } = meta;
     const caller = () => check(ctx.callToken === callToken && ctx.sessionId === sessionId && ctx.sessionPath === sessionPath
-      && typeof creator?.sessionId === 'string' && creator.sessionId.length > 0 && creator.sessionPath === sessionPath
-      && (sessionId === undefined || sessionId === creator.sessionId) && ctx.document == null && ctx.principal?.kind !== 'app'
+      && typeof creator?.sessionId === 'string' && creator.sessionId.length > 0
+      && ctx.document == null && ctx.principal?.kind !== 'app'
       && !meta.creatorRejected, 'PROJECT_OWNER_DENIED');
     caller();
     check(!p.control && p.jobs.size === 0 && !p.setupPermit && !p.nonce && !setupAbortOwners.has(taskId), 'PROJECT_CONTROL_BUSY');
@@ -797,7 +799,9 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
       let original;
       try {
         const own = await ownSessions(); guard();
-        check(!own.some(row => row.path === sessionPath || row.sessionId === creator.sessionId), 'PROJECT_OWNER_DENIED');
+        check(!own.some(row => row.path === sessionPath
+          || (typeof sessionId === 'string' && sessionId && row.sessionId === sessionId)
+          || row.sessionId === creator.sessionId), 'PROJECT_OWNER_DENIED');
         assertOriginalSetupFailure(meta, workersOf(meta), store.absolute(`context/projects/${id}/main`), `math-project:${id}:main`);
         const files = await checked(() => store.list(`${BASE}/${id}`));
         check(!files.includes('setup-recovery.once'), 'PROJECT_RESUME_SETUP_ALREADY_ATTEMPTED');
@@ -1880,7 +1884,7 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
     check(value?.enumerable && Object.hasOwn(value, 'value'), 'PROJECT_INVALID_INPUT');
     const p = get(contextId(value.value));
     invocation(ctx); openForBusiness();
-    check(ctx.sessionPath === p.meta.creator?.sessionPath && ctx.document == null && ctx.principal?.kind !== 'app', 'PROJECT_OWNER_DENIED');
+    check(ctx.sessionPath !== p.meta.main?.sessionPath && ctx.document == null && ctx.principal?.kind !== 'app', 'PROJECT_OWNER_DENIED');
     return track(p, followConsent.set(p, enabled, ctx));
   }
   async function dashboardFollow(args, ctx) { return changeDashboardFollow(args, ctx, true); }
@@ -1896,8 +1900,8 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
       'PROJECT_DASHBOARD_FOLLOW_CHANGED');
       check(typeof taskId === 'string' && TASK_ID.test(taskId) && meta.taskId === taskId && meta.taskCreation === 'confirmed'
         && meta.taskSettlement === 'confirmed' && !meta.taskError, 'PROJECT_DASHBOARD_FOLLOW_UNAVAILABLE');
-      check(ctx.sessionId === sessionId && (sessionId === undefined || sessionId === creatorId) && ctx.sessionPath === sessionPath
-        && sessionPath === creatorPath && ctx.callToken === callToken && ctx.document == null && ctx.principal?.kind !== 'app', 'PROJECT_OWNER_DENIED');
+      check(ctx.sessionId === sessionId && ctx.sessionPath === sessionPath
+        && ctx.callToken === callToken && ctx.document == null && ctx.principal?.kind !== 'app', 'PROJECT_OWNER_DENIED');
       if (enabled) {
         stable();
         check(dashboardProjectReliable(p), 'PROJECT_DASHBOARD_FOLLOW_UNAVAILABLE');
@@ -1963,7 +1967,9 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
       ready(p);
     };
     await checkDelivery();
-    const sessionId = p.meta.creator.sessionId;
+    const sessionId = typeof ctx.sessionId === 'string' && ctx.sessionId
+      ? ctx.sessionId
+      : (ctx.sessionPath === p.meta.creator?.sessionPath ? p.meta.creator.sessionId : null);
     const admission = Object.freeze({ requiredActor: 'creator', guard });
     dashboardAdmissions.add(admission);
     const observed = await queueCore(p, 'dashboard_factgraph', {}, ctx, false, null, admission);
@@ -1986,7 +1992,8 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
       offerReadDelivery(snapshot, ctx, 'dashboard_snapshot', { retire,
         matches(output) {
           if (output.projectId !== projectId || output.asOf !== asOf || output.capturedAt !== capturedAt || output.sha256 !== sha256
-            || output.bytes !== size || output.resource?.sessionId !== sessionId || output.nodeCount !== graph.nodes.length || output.edgeCount !== graph.edges.length) return false;
+            || output.bytes !== size || typeof output.resource?.sessionId !== 'string' || !output.resource.sessionId
+            || (sessionId !== null && output.resource.sessionId !== sessionId) || output.nodeCount !== graph.nodes.length || output.edgeCount !== graph.edges.length) return false;
           // Same validator as the attachment consumer, in memory only. An
           // older preview schema that cannot load this graph leaves it intact.
           decodeSnapshot({ encoding: 'base64', content: bytes.toString('base64') });
@@ -3827,7 +3834,7 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
         const current = goals.diagnostic(result.projectId);
         if (p && Number.isSafeInteger(activation) && activation > 0 && current?.generation === result.generation
           && ['sessionId', 'agentId', 'cwd', 'kind'].every(k => p.meta.main?.[k] === result.main?.[k])
-          && p.meta.creator?.sessionPath === ctx.sessionPath) {
+          && ctx.document == null && ctx.principal?.kind !== 'app' && ctx.sessionPath !== p.meta.main?.sessionPath) {
           if (getFollowState(p) === 'absent' && !(action === 'resume' && result.sendInFlight)) {
             try { await track(p, followConsent.set(p, true, ctx)); } catch { /* fall back to in-memory active grant */ }
           } else if (getFollowState(p) === 'enabled') {

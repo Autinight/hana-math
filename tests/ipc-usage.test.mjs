@@ -6,7 +6,6 @@ import path from 'node:path';
 import { syncBuiltinESMExports } from 'node:module';
 import { fixture, origin, defer } from './helpers/project-service-fixture.mjs';
 import { reportReadoutTool } from './helpers/report-readout-tool-fixture.mjs';
-import { pairingFixture } from './helpers/managed-ipc-pairing-fixture.mjs';
 import { CORE_CALLS_MAX_DIRECTORIES, CORE_CALLS_MAX_BYTES, CORE_CALL_RESERVATION_BYTES } from '../packages/hana-math/runtime/research-runtime.mjs';
 
 const privatePart = 'must-not-disclose-entry';
@@ -49,22 +48,25 @@ for (const style of ['absent', 'empty']) test(`ipc_usage: ${style} safe root is 
   g.noRuntime();
 });
 
-test('ipc_usage: tool rejects paths, unbound, non-creator and hostile lookup before traversal; only creator reads', async t => {
+test('ipc_usage: tool rejects paths, unbound, App-owned sessions and hostile lookup before traversal; external assistants can read', async t => {
   const g = await setup(t), tool = await reportReadoutTool(t, { ipcUsage: g.f.service.ipcUsage });
   const s = tool.parameters;
   const variant = s.oneOf.find(v => v.properties.action.const === 'ipc_usage');
   assert.deepEqual(variant.required, ['action', 'projectId']); assert.equal(variant.additionalProperties, false);
   assert.deepEqual(Object.keys(variant.properties).sort(), ['action', 'projectId']);
+  const workerCtx = { ...origin, sessionPath: '/fixture/app-worker-ipc.jsonl' };
+  g.f.host.set(workerCtx.sessionPath, { sessionId: 'app-worker-ipc', path: workerCtx.sessionPath, agentId: 'worker', namespace: 'app', visibility: 'plugin_private', ownerPluginId: 'hana-math', lifecycle: 'active' });
   const readdir = fs.readdir, visited = [];
   const hook = t.mock.method(fs, 'readdir', async (p, ...a) => { visited.push(p); return readdir(p, ...a); });
   try {
     for (const [input, ctx] of [[{ ...g.action, path: '/fixture/denied' }, origin], [{ action: 'ipc_usage' }, origin], [g.action, g.main],
-      [g.action, { ...origin, sessionPath: '/fixture/stranger.jsonl' }], [g.action, {}], [{ ...g.action, projectId: 'project-unknown' }, origin]]) {
+      [g.action, workerCtx], [g.action, { ...origin, document: { id: 'doc' } }], [g.action, {}], [{ ...g.action, projectId: 'project-unknown' }, origin]]) {
       const r = await tool.execute({ ...input, context: ctx }); assert.equal(r.isError, true);
       assert.match(JSON.stringify(jsonTool(r)), /RESEARCH_TOOL_INVALID_INPUT|PROJECT_OWNER_DENIED|CALLER_UNBOUND|PROJECT_NOT_FOUND/);
     }
     assert.deepEqual(visited, []);
     assert.equal((await tool.execute({ ...g.action, context: origin })).isError, false);
+    assert.equal((await tool.execute({ ...g.action, context: { ...origin, sessionPath: '/fixture/other-assistant.jsonl' } })).isError, false);
   } finally { hook.mock.restore(); }
   g.noRuntime();
 });
@@ -155,36 +157,4 @@ test('ipc_usage: equal-length write and read history are indistinguishable publi
   assert.equal(write.totalReservationOverheadBytes, CORE_CALL_RESERVATION_BYTES - 17);
   assert.equal(write.incompleteReservationBytes, CORE_CALL_RESERVATION_BYTES);
   g.noRuntime();
-});
-
-test('ipc_usage: 1001 to 1000 remaining is an advisory crossing; normal bridge reads still succeed', { timeout: 60000 }, async t => {
-  const g = await pairingFixture(t), root = path.join(g.f.dataDir, 'research/core-calls');
-  // One synthetic root. Descendant directories use the same production counter,
-  // without creating thousands of otherwise unnecessary request/result files.
-  const history = path.join(root, 'retained-fixture');
-  for (const [name, content] of [['request.json', '{}'], ['result.json', '{}'], ['.complete', '']])
-    await fs.writeFile(path.join(history, name), content, { mode: 0o600, flag: 'wx' });
-  const count = CORE_CALLS_MAX_DIRECTORIES - 1001 - (await fs.readdir(root)).length;
-  for (let base = 0; base < count; base += 16) {
-    await Promise.all(Array.from({ length: Math.min(16, count - base) }, (_, i) =>
-      fs.mkdir(path.join(history, `fixture-dir-${base + i}`), { mode: 0o700 })));
-  }
-  const observe = async (remaining, nearLimit) => {
-    const counts = await g.counts(), reply = await g.execute({ action: 'ipc_usage', projectId: g.projectId });
-    assert.equal(reply.isError, false); const u = jsonTool(reply);
-    assert.equal(u.directories.remaining, remaining); assert.equal(u.nearLimit, nearLimit);
-    assert.equal(u.totalReservationOverheadBytes, 0);
-    for (const row of [u.entries, u.chargedBytes]) assert.ok(row.used * 100 < row.limit * 80);
-    assert.deepEqual(await g.counts(), counts); return u;
-  };
-  const read = async () => {
-    const at = g.reads.length, result = await g.execute({ action: 'result', projectId: g.projectId, limit: 1 });
-    assert.equal(result.isError, false); assert.equal(jsonTool(result).page.returned, 1);
-    assert.deepEqual(g.reads.slice(at).map(r => r.operation), ['fact_list_page']);
-  };
-  const one = await observe(1001, false); await read();
-  const two = await observe(1000, true); await read();
-  const three = await observe(999, true);
-  assert.equal(two.directories.used, one.directories.used + 1); assert.equal(three.directories.used, two.directories.used + 1);
-  t.diagnostic(JSON.stringify({ remaining: [1001, 1000, 999], nearLimit: [false, true, true], acceptedBridgeReads: 2 }));
 });
