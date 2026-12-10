@@ -135,16 +135,88 @@ function bars(container, obj, colorFn) {
     container.appendChild(row);
   }
 }
+let projectBadgeCopyTimer = null;
+async function copyTextToClipboard(text) {
+  if (!text) return false;
+  if (typeof navigator !== 'undefined' && navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+    try {
+      await navigator.clipboard.writeText(text);
+      return true;
+    } catch {
+      // Fallback for restricted iframe clipboard permissions.
+    }
+  }
+  if (typeof document === 'undefined' || !document.body || typeof document.execCommand !== 'function') return false;
+  const ta = document.createElement('textarea');
+  ta.value = text;
+  ta.setAttribute('readonly', '');
+  ta.style.position = 'fixed';
+  ta.style.top = '-9999px';
+  ta.style.opacity = '0';
+  document.body.appendChild(ta);
+  ta.select();
+  let ok = false;
+  try { ok = document.execCommand('copy'); } catch { ok = false; }
+  ta.remove();
+  return ok;
+}
+function setProjectBadge(displayText, copyId = displayText) {
+  const badge = $('#project-badge');
+  if (!badge) return;
+  const label = typeof displayText === 'string' ? displayText : '';
+  const value = typeof copyId === 'string' ? copyId.trim() : '';
+  badge.textContent = label;
+  if (!label || !value) {
+    clearTimeout(projectBadgeCopyTimer);
+    projectBadgeCopyTimer = null;
+    if (badge.dataset) {
+      delete badge.dataset.copyValue;
+      delete badge.dataset.copied;
+    }
+    badge.removeAttribute?.('title');
+    badge.removeAttribute?.('role');
+    badge.removeAttribute?.('tabindex');
+    badge.onclick = null;
+    badge.onkeydown = null;
+    return;
+  }
+  if (badge.dataset) badge.dataset.copyValue = value;
+  if (badge.dataset?.copied !== 'true') badge.title = `点击复制 ${value}`;
+  badge.setAttribute?.('role', 'button');
+  badge.setAttribute?.('tabindex', '0');
+  const triggerCopy = () => {
+    const target = badge.dataset?.copyValue || value;
+    if (!target) return;
+    void copyTextToClipboard(target).then(ok => {
+      if (!ok || (badge.dataset && badge.dataset.copyValue !== target)) return;
+      if (badge.dataset) badge.dataset.copied = 'true';
+      badge.title = `已复制 ${target}`;
+      clearTimeout(projectBadgeCopyTimer);
+      projectBadgeCopyTimer = setTimeout(() => {
+        projectBadgeCopyTimer = null;
+        if (badge.dataset) delete badge.dataset.copied;
+        if (badge.dataset?.copyValue) badge.title = `点击复制 ${badge.dataset.copyValue}`;
+      }, 1600);
+    });
+  };
+  badge.onclick = triggerCopy;
+  badge.onkeydown = event => {
+    if (event.key === 'Enter' || event.key === ' ') {
+      event.preventDefault();
+      triggerCopy();
+    }
+  };
+}
 async function loadOverview(binding) {
   try {
     const d = await api(binding, '/api/overview');
     if (current !== binding) return;
     connError(false);
-    renderOverview(d, d.project || '', binding);
+    renderOverview(d, d.project || '', binding, d.project || '');
   } catch { if (current === binding) connError(true); }
 }
-function renderOverview(d, project, binding) {
-    $('#project-badge').textContent = project;
+function renderOverview(d, project, binding, copyId = project) {
+    setProjectBadge(project, copyId);
     $('#refresh-note').textContent = 'updated ' + new Date(d.updated_at * 1000).toLocaleTimeString();
     const cards = [
       ['Verified facts', d.facts, `${d.facts_with_predecessors} with predecessors`],
@@ -859,6 +931,7 @@ function unmountDashboard(binding) {
   binding.chart = undefined;
   binding.facts?.clear();
   binding.subgoals?.clear();
+  setProjectBadge('');
   for (const selector of ['#project-badge', '#refresh-note', '#ov-cards', '#ov-workers', '#ov-channels', '#ov-authors',
     '#ov-verdicts', '#graph', '#graph-subgoal-controls', '#graph-stat', '#mem-subtabs', '#mem-filters', '#mem-list']) $(selector)?.replaceChildren();
   for (const hiddenSel of ['#ov-workers-panel', '#graph-subgoal-controls', '#mem-filters']) {
@@ -1041,10 +1114,16 @@ export function mountWorkspaceDashboard(onSelect, { fetchFact, selectProject } =
       const shortId = item.label.replace(/^project-/, '').slice(0, 8);
       const statePrefix = item.state === 'active' ? '进行中'
         : item.state === 'paused' ? '已暂停'
+        : item.state === 'stopped' ? '已停止'
+        : item.state === 'blocked' ? '已阻塞'
         : item.state === 'completed' ? '已完成'
         : '主项目';
       const parentText = item.label === '主项目'
-        ? (item.state === 'completed' ? '主项目 · 已完成' : '主项目')
+        ? (item.state === 'completed' ? '主项目 · 已完成'
+          : item.state === 'paused' ? '主项目 · 已暂停'
+          : item.state === 'stopped' ? '主项目 · 已停止'
+          : item.state === 'blocked' ? '主项目 · 已阻塞'
+          : '主项目')
         : `${statePrefix} · ${shortId}`;
       btn.appendChild(el('span', 'project-switch-text', item.role === 'parent' ? parentText : `子项目 · ${item.label}`));
       btn.onclick = () => {
@@ -1071,8 +1150,8 @@ export function mountWorkspaceDashboard(onSelect, { fetchFact, selectProject } =
     const snapshot = scope.state === 'snapshot';
     const project = snapshot && scope.projectName?.trim() && scope.projectName !== scope.projectId
       ? `${scope.projectName} · ${scope.projectId}` : scope.projectId;
-    $('#project-badge').textContent = project;
-    if (tab === 'overview') renderOverview(data, project, binding);
+    setProjectBadge(project, scope.projectId);
+    if (tab === 'overview') renderOverview(data, project, binding, scope.projectId);
     if (tab === 'graph') workspaceGraph(binding, data);
     if (tab === 'memory') workspaceMemory(binding, data, channel, entries, changes);
     if (snapshot) $('#refresh-note').textContent = `结束时间 ${new Date(scope.endedAt).toISOString()}`;
@@ -1122,7 +1201,7 @@ export function mountDashboard({ request, snapshot, notice } = {}) {
     const binding = current = { snapshot: true };
     try {
       connError(false);
-      $('#project-badge').textContent = snapshot.projectId;
+      setProjectBadge(snapshot.projectId, snapshot.projectId);
       $('#refresh-note').textContent = `快照 · 取样时间 ${new Date(snapshot.capturedAt).toISOString()}`;
       $('#ov-cards').append(el('div', 'empty', '此快照未包含 Overview 数据。'));
       $('#mem-list').append(el('div', 'empty', '此快照未包含 Global Memory 数据。'));

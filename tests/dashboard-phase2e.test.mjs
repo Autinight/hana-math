@@ -398,6 +398,27 @@ test('Phase 2E dashboard UI (app.js): Overview subgoals + worker bindings, Fact 
   assert.match(workerChips[0].textContent, /worker-1.*sg-step-2/);
   assert.match(workerChips[1].textContent, /worker-2.*unassigned/);
 
+  // 1b. Clicking #project-badge copies the canonical projectId without mutating textContent
+  const copiedTexts = [];
+  const prevNavDesc = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
+  Object.defineProperty(globalThis, 'navigator', {
+    configurable: true,
+    value: { clipboard: { writeText: async txt => { copiedTexts.push(txt); } } },
+  });
+  t.after(() => {
+    if (prevNavDesc) Object.defineProperty(globalThis, 'navigator', prevNavDesc);
+    else delete globalThis.navigator;
+  });
+  const badge = byId.get('#project-badge');
+  assert.equal(badge.textContent, 'project-ui');
+  assert.equal(badge.dataset.copyValue, 'project-ui');
+  assert.equal(typeof badge.onclick, 'function');
+  badge.onclick();
+  await new Promise(r => setImmediate(r));
+  assert.deepEqual(copiedTexts, ['project-ui']);
+  assert.equal(badge.dataset.copied, 'true');
+  assert.equal(badge.textContent, 'project-ui');
+
   // 2. Fact Graph shows solid facts + active subgoal by default; toggles reveal solved/abandoned; click opens subgoal detail
   const f1 = '0123456789abcdef';
   const graphData = {

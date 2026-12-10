@@ -616,20 +616,27 @@ export async function createResearchService(sdk, { contexts, profiles, createCor
     await step(r, () => creating);
     coreTaskReceipt(await step(r, () => sdk.tasks.get(r.meta.coreTaskId)), r.meta.runId, r.meta.coreTaskId, true);
   }
-  async function settleCoreTask(r, success = false, host = sdk) {
+  async function settleCoreTask(r, outcome = 'failed', host = sdk) {
     const meta = r.meta;
     if (!meta.coreTaskId) {
       check(!meta.coreTaskCreatePending && !meta.coreTaskSettlementPending, 'CORE_TASK_CREATE_UNCONFIRMED'); return;
     }
+    const mode = outcome === true ? 'completed' : outcome === false ? 'failed' : outcome;
     const task = coreTaskReceipt(await bounded(host.tasks.get(meta.coreTaskId)), meta.runId, meta.coreTaskId);
     let settledHere;
     if (!TASK_TERMINAL.has(task.status)) {
-      const expected = success ? 'completed' : 'failed';
+      const expected = mode === 'completed'
+        ? 'completed'
+        : mode === 'canceled' && typeof host.tasks?.cancel === 'function'
+          ? 'canceled'
+          : 'failed';
       meta.coreTaskSettlementPending = true; meta.coreTaskTerminalExpected = expected; await persist(r);
       const receipt = coreTaskReceipt(await bounded(expected === 'completed'
         ? host.tasks.complete(meta.coreTaskId, { runId: meta.runId, state: 'finished' })
-        : host.tasks.fail(meta.coreTaskId, taskFailure(meta, 'CORE_EXECUTION_ENDED'))), meta.runId, meta.coreTaskId);
-      check(receipt.status === expected, 'CORE_TASK_RECEIPT_MISMATCH');
+        : expected === 'canceled'
+          ? host.tasks.cancel(meta.coreTaskId, taskFailure(meta, 'STOPPED'))
+          : host.tasks.fail(meta.coreTaskId, taskFailure(meta, 'CORE_EXECUTION_ENDED'))), meta.runId, meta.coreTaskId);
+      check(expected === 'canceled' ? ['canceled', 'aborted'].includes(receipt.status) : receipt.status === expected, 'CORE_TASK_RECEIPT_MISMATCH');
       settledHere = receipt.status;
     } else if (meta.coreTaskTerminalExpected && !['canceled', 'aborted'].includes(task.status)) {
       check(task.status === meta.coreTaskTerminalExpected, 'CORE_TASK_RECEIPT_MISMATCH');
@@ -672,7 +679,10 @@ export async function createResearchService(sdk, { contexts, profiles, createCor
         try { await disposeCore(r, core); } catch (e) { errors.push(errorInfo(e)); }
       }
       clearRuntimeCleanup(r);
-      try { coreSettledHere = await settleCoreTask(r, state === 'finished' && !errors.length && !r.meta.indeterminate && !r.meta.runtimeCleanupPending); }
+      const coreClean = !errors.length && !r.meta.indeterminate && !r.meta.runtimeCleanupPending;
+      const coreOutcome = state === 'finished' && coreClean ? 'completed'
+        : state === 'stopped' && coreClean ? 'canceled' : 'failed';
+      try { coreSettledHere = await settleCoreTask(r, coreOutcome); }
       catch (e) { r.meta.coreTaskSettlementPending = true; errors.push(errorInfo(e)); }
       for (const id of [...r.scheduleIds]) { try { await unschedule(r, id); } catch (e) { errors.push(errorInfo(e)); } }
       if (r.meta.sessions.some((s) => s.state === 'creating' && !r.handles.some((h) => h.entry === s))) errors.push(errorInfo(failure('SESSION_CREATE_UNCONFIRMED')));
@@ -688,18 +698,27 @@ export async function createResearchService(sdk, { contexts, profiles, createCor
           const task = rootTaskReceipt(await bounded(sdk.tasks.get(r.meta.taskId)), r.meta);
           let settledHere;
           if (!['completed', 'failed', 'canceled', 'aborted'].includes(task.status)) {
-            const expected = state === 'finished' && !r.meta.cleanupPending ? 'completed' : 'failed';
+            const expected = state === 'finished' && !r.meta.cleanupPending
+              ? 'completed'
+              : state === 'stopped' && !r.meta.cleanupPending && typeof sdk.tasks.cancel === 'function'
+                ? 'canceled'
+                : 'failed';
             r.meta.taskTerminalExpected = expected; await persist(r);
-            const receipt = rootTaskReceipt(await bounded(expected === 'completed' ? sdk.tasks.complete(r.meta.taskId, view(r))
-              : sdk.tasks.fail(r.meta.taskId, taskFailure(r.meta, state.toUpperCase()))), r.meta);
-            check(receipt.status === expected, 'TASK_RECEIPT_MISMATCH');
+            const receipt = rootTaskReceipt(await bounded(expected === 'completed'
+              ? sdk.tasks.complete(r.meta.taskId, view(r))
+              : expected === 'canceled'
+                ? sdk.tasks.cancel(r.meta.taskId, taskFailure(r.meta, 'STOPPED'))
+                : sdk.tasks.fail(r.meta.taskId, taskFailure(r.meta, state.toUpperCase()))), r.meta);
+            check(expected === 'canceled' ? ['canceled', 'aborted'].includes(receipt.status) : receipt.status === expected, 'TASK_RECEIPT_MISMATCH');
             settledHere = receipt.status;
           }
           if (r.meta.taskTerminalExpected && !['canceled', 'aborted'].includes(task.status) && ['completed', 'failed'].includes(task.status)) check(task.status === r.meta.taskTerminalExpected, 'TASK_RECEIPT_MISMATCH');
           r.meta.taskSettlementPending = false;
           await delivery(r); await persist(r);
           if (settledHere === 'completed' && r.monitorStartedAt !== undefined) r.monitorEndedAt = r.meta.endedAt;
-          if (graceful && r.gracefulRound === graceful && settledHere === 'failed' && coreSettledHere === 'failed'
+          const rootStopSettled = r.meta.taskTerminalExpected === 'canceled' ? ['canceled', 'aborted'].includes(settledHere) : settledHere === 'failed';
+          const coreStopSettled = r.meta.coreTaskTerminalExpected === 'canceled' ? ['canceled', 'aborted'].includes(coreSettledHere) : coreSettledHere === 'failed';
+          if (graceful && r.gracefulRound === graceful && rootStopSettled && coreStopSettled
             && cleanGracefulStop(r)) r.gracefulRoundEndedAt = r.meta.endedAt;
         }
       } catch (e) { r.meta.taskSettlementPending = true; r.meta.cleanupPending = true; r.meta.cleanupErrors.push(errorInfo(e)); r.meta.cleanupErrors = r.meta.cleanupErrors.slice(-32); r.meta.delivery = { state: 'failed', delivered: false, error: errorInfo(e) }; await persist(r).catch(() => { r.meta.cleanupPending = true; }); }
@@ -1483,9 +1502,9 @@ export async function createResearchService(sdk, { contexts, profiles, createCor
       });
     }
     const priorRootTaskSettled = allowUnlistedKnownTasks && tasksKnown && !meta.finalizing && validTerminalEnd(meta.endedAt)
-      && meta.taskCreatePending === false && meta.taskSettlementPending === false && ['completed', 'failed'].includes(meta.taskTerminalExpected);
+      && meta.taskCreatePending === false && meta.taskSettlementPending === false && ['completed', 'canceled', 'failed'].includes(meta.taskTerminalExpected);
     const priorCoreTaskSettled = allowUnlistedKnownTasks && tasksKnown && !meta.finalizing && validTerminalEnd(meta.endedAt)
-      && meta.coreTaskCreatePending === false && meta.coreTaskSettlementPending === false && ['completed', 'failed'].includes(meta.coreTaskTerminalExpected);
+      && meta.coreTaskCreatePending === false && meta.coreTaskSettlementPending === false && ['completed', 'canceled', 'failed'].includes(meta.coreTaskTerminalExpected);
     let settled = tasksKnown, coreSettled = tasksKnown;
     for (const taskId of taskIds) {
       const confirmed = await attempt(async () => {
@@ -1707,8 +1726,9 @@ export async function createResearchService(sdk, { contexts, profiles, createCor
   if (!deferHistoricalWork) await recover();
   registration = await bounded(sdk.tasks.registerHandler(HANDLER, { run: launch, abort: async (taskId) => {
     const r = [...runs.values()].find(r => r.meta.taskId === taskId && !r.deferredHistory);
-    if (r) void terminate(r, 'stopped', failure('ROOT_TASK_CANCELLED'));
-    return { status: r ? 'stopping' : 'ignored' };
+    const active = !!(r && ACTIVE.has(r.meta.state) && !r.finishing);
+    if (active) void terminate(r, 'stopped', failure('ROOT_TASK_CANCELLED'));
+    return { status: active ? 'stopping' : 'ignored' };
   } }));
   if (registration?.ready) await bounded(registration.ready);
   async function run(input, context) {
@@ -2060,8 +2080,8 @@ export async function createResearchService(sdk, { contexts, profiles, createCor
     const m = r.meta;
     return !disposed && !r.recovered && !r.persistenceFailed && !r.unsettledMutation && r.coreDisposed && cleanWorkerTerminal(m)
       && m.state === 'stopped' && m.phase === 'stopped' && m.stopRequested === true && !m.error && !m.cleanupErrors.length
-      && m.abortOutcome === 'confirmed' && m.taskSettlementPending === false && m.taskTerminalExpected === 'failed'
-      && m.coreTaskTerminalExpected === 'failed' && m.lastRoundOutcome?.round === r.gracefulRound?.round
+      && m.abortOutcome === 'confirmed' && m.taskSettlementPending === false && ['canceled', 'failed'].includes(m.taskTerminalExpected)
+      && ['canceled', 'failed'].includes(m.coreTaskTerminalExpected) && m.lastRoundOutcome?.round === r.gracefulRound?.round
       && m.lastRoundOutcome?.code === 0 && !m.lastRoundOutcome.error;
   }
   // A scalar monitor observation, not a run read or a recovery command.

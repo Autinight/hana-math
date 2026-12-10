@@ -3784,6 +3784,21 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
     list.sort((a, b) => (b.order - a.order) || (b.at - a.at) || a.p.meta.projectId.localeCompare(b.p.meta.projectId));
     return list.map(item => item.p);
   }
+  const PAUSED_DASHBOARD_STATES = new Set(['paused', 'stopped', 'blocked']);
+  function pausedDashboardCandidates() {
+    const list = [];
+    for (const p of projects.values()) {
+      if (isSubproject(p.meta) || !dashboardProjectReliable(p) || !dashboardFollowPermits(p) || !isDashboardProjectAvailable(p)) continue;
+      if (subprojectIsLive(p)) continue;
+      const g = goals?.peekState(p.meta.projectId);
+      if (PAUSED_DASHBOARD_STATES.has(g?.state)) {
+        const at = g.updatedAt ?? p.meta.updatedAt ?? p.meta.createdAt ?? 0;
+        list.push({ p, at });
+      }
+    }
+    list.sort((a, b) => (b.at - a.at) || a.p.meta.projectId.localeCompare(b.p.meta.projectId));
+    return list.map(item => item.p);
+  }
   function completedDashboardCandidates() {
     const list = [];
     for (const p of projects.values()) {
@@ -3807,16 +3822,33 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
     const pushFamily = rootId => {
       for (const member of dashboardFamilyFor(rootId)) pushProject(member);
     };
-    if (primaryRootId) pushFamily(primaryRootId);
-    for (const activeRoot of activeDashboardCandidates()) pushProject(activeRoot);
+    let selRootId = null;
     if (selectedProjectId) {
       const sel = projects.get(selectedProjectId);
       if (sel && dashboardProjectReliable(sel) && dashboardFollowPermits(sel) && isDashboardProjectAvailable(sel)) {
-        const selRootId = isSubproject(sel.meta) ? sel.meta.parentProjectId : sel.meta.projectId;
-        if (selRootId) pushFamily(selRootId);
+        selRootId = isSubproject(sel.meta) ? sel.meta.parentProjectId : sel.meta.projectId;
       }
     }
-    for (const completed of completedDashboardCandidates()) pushProject(completed);
+    const pushRootInPlace = p => {
+      if (!p) return;
+      const id = p.meta.projectId;
+      if (id === primaryRootId || id === selRootId) pushFamily(id);
+      else pushProject(p);
+    };
+    // Stable canonical order independent of which pill the user clicks:
+    // 1) Active roots  2) Paused / stopped / blocked roots  3) Completed roots.
+    // Expanding subprojects happens in-place for primaryRootId / selRootId so clicking
+    // a completed or paused project never jumps it to the front of the switcher.
+    const primaryRoot = primaryRootId ? projects.get(primaryRootId) : null;
+    if (primaryRoot && !isSubproject(primaryRoot.meta) && dashboardProjectReliable(primaryRoot)
+      && dashboardFollowPermits(primaryRoot) && isDashboardProjectAvailable(primaryRoot) && subprojectIsLive(primaryRoot)) {
+      pushRootInPlace(primaryRoot);
+    }
+    for (const activeRoot of activeDashboardCandidates()) pushRootInPlace(activeRoot);
+    for (const pausedRoot of pausedDashboardCandidates()) pushRootInPlace(pausedRoot);
+    for (const completed of completedDashboardCandidates()) pushRootInPlace(completed);
+    if (primaryRootId && !seen.has(primaryRootId)) pushFamily(primaryRootId);
+    if (selRootId && !seen.has(selRootId)) pushFamily(selRootId);
     return out;
   }
   function dashboardProjectEntry(p, multipleRoots = false) {
@@ -3858,19 +3890,23 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
         }
         await prepareDeferredGoalsForCatalog();
         if (guard() !== true) return { state: 'unavailable' };
-        const hasAnyCompletedOrActive = baseReadable
+        const hasAnyViewableRoot = baseReadable
           || [...projects.values()].some(p => !isSubproject(p.meta) && dashboardProjectReliable(p) && dashboardFollowPermits(p)
-            && isDashboardProjectPresentOnDisk(p) && goals?.peekState(p.meta.projectId)?.state === 'completed');
-        if (hasAnyCompletedOrActive && projects.size > 0) {
+            && isDashboardProjectPresentOnDisk(p)
+            && (goals?.peekState(p.meta.projectId)?.state === 'completed'
+              || PAUSED_DASHBOARD_STATES.has(goals?.peekState(p.meta.projectId)?.state)));
+        if (hasAnyViewableRoot && projects.size > 0) {
           await refreshDashboardHostSnapshot();
           if (guard() !== true) return { state: 'unavailable' };
         }
         const selected = dashboardSurfaceSelections.get(surfaceKey);
+        const pausedRoots = pausedDashboardCandidates();
         const completedRoots = completedDashboardCandidates();
+        const fallbackRoots = [...pausedRoots, ...completedRoots];
         let defaultRootId = baseReadable ? rootOfProject(projects.get(baseCurrent.projectId))?.meta.projectId ?? baseCurrent.projectId : null;
         if (!baseReadable) {
-          const preferred = (savedFollowChoice?.project && completedRoots.includes(savedFollowChoice.project))
-            ? savedFollowChoice.project : (completedRoots[0] || null);
+          const preferred = (savedFollowChoice?.project && fallbackRoots.includes(savedFollowChoice.project))
+            ? savedFollowChoice.project : (fallbackRoots[0] || null);
           if (!preferred) {
             dashboardSurfaceSelections.delete(surfaceKey);
             dashboardSubprojectScopes.delete(surfaceKey);
@@ -3934,7 +3970,7 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
           p => !isSubproject(p.meta) && dashboardProjectReliable(p) && dashboardFollowPermits(p)
             && isDashboardProjectPresentOnDisk(p) && goals?.peekState(p.meta.projectId)?.historicalDeferred === true,
         );
-        if (!hasDeferredGoal && !baseReadable && completedDashboardCandidates().length === 0) {
+        if (!hasDeferredGoal && !baseReadable && pausedDashboardCandidates().length === 0 && completedDashboardCandidates().length === 0) {
           dashboardSurfaceSelections.delete(surfaceKey);
           dashboardSubprojectScopes.delete(surfaceKey);
           return baseCurrent;
@@ -3971,7 +4007,7 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
       if (guard() !== true) return { state: 'unavailable' };
       const defaultRootId = baseReadable
         ? (rootOfProject(projects.get(baseCurrent.projectId))?.meta.projectId ?? baseCurrent.projectId)
-        : (completedDashboardCandidates()[0]?.meta.projectId ?? null);
+        : (pausedDashboardCandidates()[0]?.meta.projectId ?? completedDashboardCandidates()[0]?.meta.projectId ?? null);
       const selected = dashboardSurfaceSelections.get(surfaceKey);
       const catalog = dashboardCatalogFor(defaultRootId, selected?.projectId ?? null);
       let target = catalog.find(p => p.meta.projectId === targetProjectId) || null;

@@ -45,7 +45,12 @@ code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 0
 .header h1 { margin: 0; font-size: 18px; font-weight: 700; letter-spacing: -0.01em; }
 .badge { font-size: 11px; padding: 2px 8px; border-radius: 999px; border: 1px solid var(--border); color: var(--text-secondary); background: var(--bg-tertiary); white-space: nowrap; }
 .badge-version { color: var(--accent-strong); border-color: var(--accent-bg); background: var(--accent-bg-soft); }
-.badge-project { color: var(--text-primary); font-weight: 600; }
+.badge-project { color: var(--text-primary); font-weight: 600; transition: border-color 140ms ease, background 140ms ease, color 140ms ease; }
+.badge-project[data-copy-value] { cursor: pointer; }
+.badge-project[data-copy-value]:hover { border-color: var(--accent-strong); background: var(--accent-bg-soft); }
+.badge-project[data-copy-value]:focus-visible { outline: 2px solid var(--accent-strong); outline-offset: 2px; }
+.badge-project[data-copied="true"] { border-color: var(--green); color: var(--green); }
+.badge-project[data-copied="true"]::after { content: ' · 已复制'; font-weight: 500; }
 .header-nav { display: flex; gap: 4px; margin-left: 18px; }
 .nav-link { padding: 6px 14px; border-radius: 8px; color: var(--text-secondary); cursor: pointer; font-weight: 500; user-select: none; }
 .nav-link:hover { background: var(--bg-tertiary); }

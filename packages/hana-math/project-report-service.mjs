@@ -256,6 +256,7 @@ export async function createProjectReportService({ sdk, store, summaryWriter, au
             throw err;
           }
           const good = ['completed', 'leak'].includes(m.state);
+          const stopped = m.state === 'stopped' && (!m.error || m.error === 'PROJECT_REPORT_STOPPED') && typeof sdk.tasks.cancel === 'function';
           let terminal = task;
           if (['pending', 'running'].includes(task.status)) {
             const payload = {
@@ -264,8 +265,11 @@ export async function createProjectReportService({ sdk, store, summaryWriter, au
               asOf: m.asOf ?? null, snapshotCapturedAt: m.snapshotCapturedAt ?? null,
               snapshotAdvancedDuringWriting: m.snapshotAdvancedDuringWriting === true,
             };
-            terminal = good ? await bounded(sdk.tasks.complete(m.taskId, payload))
-              : await bounded(sdk.tasks.fail(m.taskId, m.error ?? 'PROJECT_REPORT_STOPPED'));
+            terminal = good
+              ? await bounded(sdk.tasks.complete(m.taskId, payload))
+              : stopped
+                ? await bounded(sdk.tasks.cancel(m.taskId, m.error ?? 'PROJECT_REPORT_STOPPED'))
+                : await bounded(sdk.tasks.fail(m.taskId, m.error ?? 'PROJECT_REPORT_STOPPED'));
           }
           check(terminal?.taskId === task.taskId && ['completed', 'failed', 'canceled', 'aborted'].includes(terminal.status), 'PROJECT_REPORT_TASK_UNCONFIRMED');
           m.taskSettlement = 'confirmed'; m.taskError = null; await save(p, r);

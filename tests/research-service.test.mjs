@@ -120,6 +120,21 @@ async function fixture(t, behavior = {}, existing) {
         const task = tasks.get(id); if (task?.scope === 'app' && behavior.coreTaskFailError) throw behavior.coreTaskFailError;
         if (task) { task.status = 'failed'; task.error = error; } if (task?.scope === 'session') finished.resolve();
         return { ...task, ...(task?.scope === 'app' ? behavior.coreTaskFailReceipt : behavior.failReceipt) }; },
+      cancel: async (id, reason) => {
+        calls.lifecycle.push(`cancel:${id}`);
+        if (reason !== undefined) {
+          assert.equal(typeof reason, 'string');
+          assert.ok(reason.length < 300); assert.doesNotMatch(reason, /\[object Object\]/);
+        }
+        const task = tasks.get(id); if (task?.scope === 'app' && behavior.coreTaskCancelError) throw behavior.coreTaskCancelError;
+        if (task) { task.status = 'canceled'; task.error = reason ?? null; }
+        if (task?.scope === 'session') {
+          if (behavior.abortCallbackOnCancel && task.handlerKey && handlers.get(task.handlerKey)?.abort) {
+            await handlers.get(task.handlerKey).abort(id);
+          }
+          finished.resolve();
+        }
+        return { ...task, ...(task?.scope === 'app' ? behavior.coreTaskCancelReceipt : behavior.cancelReceipt) }; },
       getDelivery: async () => ({ state: 'staged', delivered: false }),
     },
   };
@@ -1190,7 +1205,7 @@ for (const scenario of ['working', 'verifying', 'submitting', 'force', 'force-se
     const hold = async () => { entered.resolve(); await release.promise; };
     const candidateRound = ['verifying', 'submitting'].includes(scenario);
     const f = await fixture(t, { realContexts: true,
-      ...(scenario === 'bad-core-receipt' ? { coreTaskFailReceipt: { status: 'completed' } } : {}),
+      ...(scenario === 'bad-core-receipt' ? { coreTaskFailReceipt: { status: 'completed' }, coreTaskCancelReceipt: { status: 'completed' } } : {}),
       ...(scenario === 'bad-cleanup' ? { onSessionStop: state => { state.cleanupPending = true; } } : {}),
       beforeCore: async ({ operation }) => { if (scenario === 'submitting' && operation === 'fact_submit') await hold(); },
       turn: async event => {
@@ -1222,10 +1237,10 @@ for (const scenario of ['working', 'verifying', 'submitting', 'force', 'force-se
       await f.service.stopProjectWorker(projectId, job.runId, { force: true });
       assert.notEqual(monitor().gracefulRound, true);
     } else if (scenario === 'force-settling') {
-      const fail = f.sdk.tasks.fail;
-      f.sdk.tasks.fail = async (id, error) => {
+      const cancel = f.sdk.tasks.cancel;
+      f.sdk.tasks.cancel = async (id, reason) => {
         if (id === job.taskId) { settling.resolve(); await finish.promise; }
-        return fail(id, error);
+        return cancel(id, reason);
       };
       release.resolve(); await settling.promise;
       assert.equal(monitor().terminal, undefined);
@@ -1246,8 +1261,8 @@ for (const scenario of ['working', 'verifying', 'submitting', 'force', 'force-se
     if (['working', 'verifying', 'submitting'].includes(scenario)) {
       assert.equal(final.state, 'stopped'); assert.equal(final.error, null);
       assert.deepEqual(final.lastRoundOutcome, { round: 1, code: 0 });
-      assert.equal(f.tasks.get(job.taskId).status, 'failed');
-      for (const task of f.tasks.values()) if (task.scope === 'app') assert.equal(task.status, 'failed');
+      assert.equal(f.tasks.get(job.taskId).status, 'canceled');
+      for (const task of f.tasks.values()) if (task.scope === 'app') assert.equal(task.status, 'canceled');
       assert.ok(result.terminal.startedAt <= result.terminal.endedAt);
       const file = `research/runs/${job.runId}/run.json`, meta = await f.store.readJson(file);
       assert.deepEqual(result, { state: 'idle', terminal: { runId: job.runId, startedAt: result.terminal.startedAt, endedAt: meta.endedAt }, gracefulRound: true });
@@ -2418,7 +2433,7 @@ test('late Core create receipt after cancellation is settled without constructin
   const stopping = f.service.stop(run.runId, origin); await tick();
   assert.equal((await f.service.status(run.runId, origin)).coreTaskCreatePending, true); assert.equal(f.calls.cores.length, 0);
   gate.resolve(); await stopping;
-  assert.equal(task.status, 'failed'); assert.equal(f.calls.cores.length, 0); assert.equal(f.calls.starts.length, 0);
+  assert.equal(task.status, 'canceled'); assert.equal(f.calls.cores.length, 0); assert.equal(f.calls.starts.length, 0);
   const status = await f.service.status(run.runId, origin); assert.equal(status.coreTaskId, task.taskId);
   assert.equal(status.coreTaskCreatePending, false); assert.equal(status.coreTaskSettlementPending, false); assert.equal(status.cleanupPending, false);
 });
@@ -4875,5 +4890,39 @@ test('math_verification_report is sole verdict authority across rewritten/contra
     assert.equal(status.state, 'finished');
     assert.equal(invalidRejected, true); assert.equal(identicalRetryOk, true); assert.equal(conflictRejected, true);
     assert.deepEqual(f.calls.core.find(c => c.operation === 'fact_submit').verification.report, GOOD);
+  }
+});
+
+test('intentional worker stops settle Host root and Core tasks as canceled (not failed) even when abort callback fires on cancel', async (t) => {
+  for (const force of [false, true]) {
+    const entered = deferred(), release = deferred();
+    t.after(() => release.resolve());
+    const f = await fixture(t, {
+      realContexts: true,
+      abortCallbackOnCancel: true,
+      turn: async () => { entered.resolve(); await release.promise; return 'done'; },
+    });
+    const projectId = `project-cancel-stop-${force ? 'force' : 'graceful'}`, workerId = 'worker-1';
+    await f.prepareWorker(projectId, workerId);
+    const job = await f.service.startWorkerRun({
+      projectId, workerId, workerPolicy: { maxRounds: 2, roundDelaySeconds: 0, roundTimeoutSeconds: 120 },
+    }, origin);
+    await f.dispatch(); await entered.promise;
+    await f.service.stopProjectWorker(projectId, job.runId, { force });
+    release.resolve();
+    const final = await f.waitIdle(job.runId);
+    assert.equal(final.state, 'stopped');
+    assert.equal(f.tasks.get(job.taskId).status, 'canceled');
+    for (const task of f.tasks.values()) {
+      if (task.scope === 'app') assert.equal(task.status, 'canceled');
+    }
+    assert.equal(f.calls.lifecycle.some(e => e.startsWith('fail:')), false);
+    assert.ok(f.calls.lifecycle.includes(`cancel:${job.taskId}`));
+    if (!force) {
+      assert.equal(final.error, null);
+      const mon = f.service.projectWorkerMonitor(projectId, workerId, job.runId);
+      assert.equal(mon.gracefulRound, true);
+      assert.ok(mon.terminal);
+    }
   }
 });

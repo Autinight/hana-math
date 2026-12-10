@@ -277,3 +277,72 @@ test('snapshot.mjs decoder accepts .hanamathgraph snapshots with optional subgoa
   assert.deepEqual(decoded.graph.completion_fact_ids, [seedId]);
   assert.equal(decoded.graph.subgoals.length, 1);
 });
+
+test('paused/stopped projects appear in dashboard switcher and selecting any completed/paused project preserves stable switcher order', async t => {
+  const f = await fixture(t), guard = () => true;
+  const waitKickoff = async projectId => {
+    for (let i = 0; i < 100; i++) {
+      const g = await f.service.goal('status', { projectId }, origin);
+      if (!g.sendInFlight && g.send?.state === 'accepted') return g;
+      await new Promise(resolve => setTimeout(resolve, 5));
+    }
+    return f.service.goal('status', { projectId }, origin);
+  };
+  const makeCompleted = async problem => {
+    const p = await f.create({ problem, startGoal: true });
+    const g = await waitKickoff(p.projectId);
+    await new Promise(r => setTimeout(r, 5));
+    await f.service.mainGoal('complete', {
+      projectId: p.projectId, goalId: g.goalId, generation: g.generation, factIds: ['aaaaaaaaaaaaaaaa'],
+    }, p.context);
+    return p;
+  };
+
+  // Create 2 completed projects, 1 paused project, 1 stopped project, and 1 active project.
+  const comp1 = await makeCompleted('Completed project 1');
+  const comp2 = await makeCompleted('Completed project 2');
+  const paused = await f.create({ problem: 'Paused project', startGoal: true });
+  await waitKickoff(paused.projectId);
+  await f.service.goal('pause', { projectId: paused.projectId }, origin);
+  await new Promise(r => setTimeout(r, 5));
+  const stopped = await f.create({ problem: 'Stopped project', startGoal: true });
+  await waitKickoff(stopped.projectId);
+  await f.service.goal('stop', { projectId: stopped.projectId }, origin);
+  const live = await f.create({ problem: 'Live project', startGoal: true });
+  await waitKickoff(live.projectId);
+
+  const initial = await f.service.workspaceDashboard.current(guard, 'surface-order');
+  assert.equal(initial.state, 'active');
+  assert.equal(initial.projectId, live.projectId);
+  const initialOrder = initial.projects.map(p => ({ projectId: p.projectId, state: p.state }));
+  assert.deepEqual(initialOrder, [
+    { projectId: live.projectId, state: 'active' },
+    { projectId: stopped.projectId, state: 'stopped' },
+    { projectId: paused.projectId, state: 'paused' },
+    { projectId: comp2.projectId, state: 'completed' },
+    { projectId: comp1.projectId, state: 'completed' },
+  ]);
+
+  // Clicking the last completed project (comp1) must NOT jump it to the front!
+  const selComp1 = await f.service.workspaceDashboard.select(comp1.projectId, guard, 'surface-order');
+  assert.equal(selComp1.state, 'saved');
+  assert.equal(selComp1.projectId, comp1.projectId);
+  assert.deepEqual(selComp1.projects.map(p => ({ projectId: p.projectId, state: p.state })), initialOrder);
+
+  // Clicking the paused project keeps the exact same order and stays selected on subsequent current() polls.
+  const selPaused = await f.service.workspaceDashboard.select(paused.projectId, guard, 'surface-order');
+  assert.equal(selPaused.state, 'saved');
+  assert.equal(selPaused.projectId, paused.projectId);
+  assert.deepEqual(selPaused.projects.map(p => ({ projectId: p.projectId, state: p.state })), initialOrder);
+  const pollPaused = await f.service.workspaceDashboard.current(guard, 'surface-order');
+  assert.equal(pollPaused.state, 'saved');
+  assert.equal(pollPaused.projectId, paused.projectId);
+  assert.deepEqual(pollPaused.projects.map(p => ({ projectId: p.projectId, state: p.state })), initialOrder);
+
+  // Even when the active project is paused too (0 active projects), paused projects stay visible in dashboard.
+  await f.service.goal('pause', { projectId: live.projectId }, origin);
+  const afterAllPaused = await f.service.workspaceDashboard.current(guard, 'surface-fresh');
+  assert.ok(['snapshot', 'saved'].includes(afterAllPaused.state), `expected snapshot or saved, got ${afterAllPaused.state}`);
+  assert.ok(afterAllPaused.projects.some(p => p.projectId === paused.projectId && p.state === 'paused'));
+  assert.ok(afterAllPaused.projects.some(p => p.projectId === live.projectId && p.state === 'paused'));
+});
