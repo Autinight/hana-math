@@ -94,7 +94,7 @@ test('three read-only CharacterCards pin verbatim Danus static contracts and fir
   assert.deepEqual(Object.keys(provenance.roles).sort(), ['main', 'verifier', 'worker']);
   assert.deepEqual(fs.readdirSync(path.join(app, 'roles')).sort(), [
     'explorer', 'main',
-    'paper-auditor', 'paper-citation', 'paper-editor', 'paper-reader', 'paper-referee', 'paper-writer',
+    'paper-citation', 'paper-editor', 'paper-reader', 'paper-referee', 'paper-writer',
     'verifier', 'worker',
   ]);
   // Explorer is separately derived/pinned; it is not inserted into the original verbatim map.

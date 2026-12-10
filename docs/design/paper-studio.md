@@ -1,6 +1,6 @@
 # Paper Studio：独立论文出版板块架构设计
 
-> 状态：已定稿（待实施，2026-12-08；Phase 1–3 落地并验证闭环后，将彻底移除旧版 `paper_*` 遗留管线）
+> 状态：Paper Studio 1.0 架构基线（已落地收口；2.0 升级后的 5 角色 × 6 阶段工作流、退役 `paper-auditor` 及用户拍板重构闭环见 [Paper Studio 2.0 工作流设计](paper-studio-2.0-methodology.md)）
 >
 > 相关代码：[project-report-service.mjs](../../packages/hana-math/project-report-service.mjs)、[paper-compile-service.mjs](../../packages/hana-math/paper-compile-service.mjs)、[profile-service.mjs](../../packages/hana-math/profile-service.mjs)、[research-sessions.mjs](../../packages/hana-math/research-sessions.mjs)
 

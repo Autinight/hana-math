@@ -13,6 +13,7 @@ export const REVIEW_CATEGORIES = Object.freeze([
 ]);
 export const LEDGER_STATUSES = Object.freeze(['verified', 'mismatch', 'unverified', 'hallucinated', 'user_accepted']);
 export const CITATION_AGENT_STATUSES = Object.freeze(['verified', 'mismatch', 'unverified', 'hallucinated']);
+export const LEDGER_ROLES = Object.freeze(['origin', 'prior_result', 'method', 'dependency']);
 
 const isPlainObject = value => value !== null && typeof value === 'object' && !Array.isArray(value)
   && [Object.prototype, null].includes(Object.getPrototypeOf(value));
@@ -32,17 +33,16 @@ function nonEmptyStr(value, maxLen = 16384) {
 }
 
 /**
- * Validate a paper_review_submit payload for paper-auditor (AUD-*) or paper-referee (REF-*).
+ * Validate a paper_review_submit payload for paper-referee (REF-*).
  * On round >= 2, enforces that every previously open issue from priorOpenIssueIds is accounted for in resolutions.
  */
 export function validateReviewSubmission(roleId, payload, { priorOpenIssueIds = [] } = {}) {
-  check(roleId === 'paper-auditor' || roleId === 'paper-referee', 'PAPER_REVIEW_ROLE_FORBIDDEN',
-    `Only paper-auditor and paper-referee may submit structured reviews (got ${roleId})`);
+  check(roleId === 'paper-referee', 'PAPER_REVIEW_ROLE_FORBIDDEN',
+    `Only paper-referee may submit structured reviews (got ${roleId})`);
   check(isPlainObject(payload), 'PAPER_REVIEW_INVALID_INPUT', 'review payload must be an object');
 
-  const isAuditor = roleId === 'paper-auditor';
-  const idPattern = isAuditor ? /^AUD-[1-9][0-9]*$/ : /^REF-[1-9][0-9]*$/;
-  const prefix = isAuditor ? 'AUD' : 'REF';
+  const idPattern = /^REF-[1-9][0-9]*$/;
+  const prefix = 'REF';
 
   check(Number.isInteger(payload.round) && payload.round >= 1 && payload.round <= 20,
     'PAPER_REVIEW_INVALID_INPUT', 'round must be an integer between 1 and 20');
@@ -81,26 +81,14 @@ export function validateReviewSubmission(roleId, payload, { priorOpenIssueIds = 
         'PAPER_REVIEW_INVALID_INPUT', `issues[${idx}].location.label invalid`);
     }
 
-    let factIds;
-    if (isAuditor) {
-      if (raw.location.factIds !== undefined && raw.location.factIds !== null) {
-        check(Array.isArray(raw.location.factIds) && raw.location.factIds.length <= 32
-          && raw.location.factIds.every(f => typeof f === 'string' && f.trim().length > 0),
-          'PAPER_REVIEW_INVALID_INPUT', `issues[${idx}].location.factIds must be non-empty string array`);
-        factIds = [...new Set(raw.location.factIds.map(f => f.trim()))];
-      } else {
-        factIds = [];
-      }
-    } else {
-      // Strict JSON-Schema tool calling may auto-populate optional array fields with [] or null.
-      // Reject any actual non-empty source factIds while allowing omitted / null / empty [].
-      const rawFactIds = raw.location.factIds;
-      const hasFactIds = Array.isArray(rawFactIds)
-        ? rawFactIds.some(f => typeof f !== 'string' || f.trim().length > 0)
-        : rawFactIds !== undefined && rawFactIds !== null;
-      check(!hasFactIds, 'PAPER_REVIEW_INVALID_INPUT',
-        'paper-referee issues must not include source factIds (blind review isolation)');
-    }
+    // Strict JSON-Schema tool calling may auto-populate optional array fields with [] or null.
+    // Reject any actual non-empty source factIds while allowing omitted / null / empty [].
+    const rawFactIds = raw.location.factIds;
+    const hasFactIds = Array.isArray(rawFactIds)
+      ? rawFactIds.some(f => typeof f !== 'string' || f.trim().length > 0)
+      : rawFactIds !== undefined && rawFactIds !== null;
+    check(!hasFactIds, 'PAPER_REVIEW_INVALID_INPUT',
+      'paper-referee issues must not include source factIds (blind review isolation)');
 
     check(nonEmptyStr(raw.problem, 8192), 'PAPER_REVIEW_INVALID_INPUT', `issues[${idx}].problem is required`);
     check(nonEmptyStr(raw.suggestion, 8192), 'PAPER_REVIEW_INVALID_INPUT', `issues[${idx}].suggestion is required`);
@@ -115,7 +103,6 @@ export function validateReviewSubmission(roleId, payload, { priorOpenIssueIds = 
         ...(raw.location.endLine !== undefined && raw.location.endLine !== null ? { endLine: raw.location.endLine } : {}),
         ...(typeof raw.location.label === 'string' && raw.location.label.trim() ? { label: raw.location.label.trim() } : {}),
         quote: raw.location.quote.trim(),
-        ...(isAuditor ? { factIds } : {}),
       },
       problem: raw.problem.trim(),
       suggestion: raw.suggestion.trim(),
@@ -268,12 +255,41 @@ export function scanManuscriptTex(texFiles) {
   };
 }
 
+/** Validate optional in-text citation discrepancy items reported during Stage 4 / Stage 5 citation audit. */
+export function validateCitationAuditIssues(rawIssues) {
+  if (rawIssues === undefined || rawIssues === null) return [];
+  check(Array.isArray(rawIssues) && rawIssues.length <= 200,
+    'PAPER_LEDGER_INVALID_INPUT', 'auditIssues must be an array of at most 200 items');
+  return rawIssues.map((item, idx) => {
+    check(isPlainObject(item), 'PAPER_LEDGER_INVALID_INPUT', `auditIssues[${idx}] must be an object`);
+    check(nonEmptyStr(item.key, 128), 'PAPER_LEDGER_INVALID_INPUT', `auditIssues[${idx}].key is required`);
+    check(nonEmptyStr(item.problem, 4096), 'PAPER_LEDGER_INVALID_INPUT', `auditIssues[${idx}].problem is required`);
+    const severity = item.severity === undefined || item.severity === null ? 'must-fix' : item.severity;
+    check(['must-fix', 'minor'].includes(severity), 'PAPER_LEDGER_INVALID_INPUT',
+      `auditIssues[${idx}].severity must be must-fix or minor`);
+    return {
+      key: item.key.trim(),
+      severity,
+      ...(typeof item.file === 'string' && item.file.trim() ? { file: item.file.trim().slice(0, 512) } : {}),
+      ...(typeof item.quote === 'string' && item.quote.trim() ? { quote: item.quote.trim().slice(0, 2048) } : {}),
+      problem: item.problem.trim(),
+      ...(typeof item.suggestion === 'string' && item.suggestion.trim() ? { suggestion: item.suggestion.trim().slice(0, 4096) } : {}),
+    };
+  });
+}
+
 /** Validate and merge citation ledger updates into REFERENCE_LEDGER.json. */
-export function applyLedgerUpdates(currentLedger, updates, { roleId = 'paper-citation' } = {}) {
+export function applyLedgerUpdates(currentLedger, updates, {
+  roleId = 'paper-citation',
+  allowEmpty = false,
+  stage = null,
+  noExternalRefsNeeded = false,
+} = {}) {
   check(roleId === 'paper-citation' || roleId === 'paper-editor', 'PAPER_LEDGER_FORBIDDEN',
     'Only paper-citation or paper-editor may update REFERENCE_LEDGER.json');
-  check(Array.isArray(updates) && updates.length > 0 && updates.length <= 200,
-    'PAPER_LEDGER_INVALID_INPUT', 'entries must be a non-empty array of at most 200 items');
+  const minItems = allowEmpty ? 0 : 1;
+  check(Array.isArray(updates) && updates.length >= minItems && updates.length <= 200,
+    'PAPER_LEDGER_INVALID_INPUT', `entries must be an array of ${minItems}..200 items`);
 
   const allowedStatuses = roleId === 'paper-editor' ? LEDGER_STATUSES : CITATION_AGENT_STATUSES;
   const existing = Array.isArray(currentLedger?.entries) ? currentLedger.entries : [];
@@ -288,6 +304,20 @@ export function applyLedgerUpdates(currentLedger, updates, { roleId = 'paper-cit
       `entries[${i}].status (${item.status}) not permitted for ${roleId}`);
 
     const key = item.key.trim();
+    if (item.role !== undefined && item.role !== null && item.role !== '') {
+      check(typeof item.role === 'string' && LEDGER_ROLES.includes(item.role.trim()),
+        'PAPER_LEDGER_INVALID_INPUT',
+        `entries[${i}].role must be one of ${LEDGER_ROLES.join(', ')}`);
+    }
+    if (item.motivation !== undefined && item.motivation !== null) {
+      check(typeof item.motivation === 'string' && !item.motivation.includes('\0') && item.motivation.length <= 2000,
+        'PAPER_LEDGER_INVALID_INPUT', `entries[${i}].motivation must be a string <= 2000 chars`);
+    }
+    if (item.verifiedNote !== undefined && item.verifiedNote !== null) {
+      check(typeof item.verifiedNote === 'string' && !item.verifiedNote.includes('\0') && item.verifiedNote.length <= 2000,
+        'PAPER_LEDGER_INVALID_INPUT', `entries[${i}].verifiedNote must be a string <= 2000 chars`);
+    }
+
     const prev = map.get(key) || {
       key,
       status: 'unverified',
@@ -306,6 +336,9 @@ export function applyLedgerUpdates(currentLedger, updates, { roleId = 'paper-cit
     const next = {
       ...prev,
       status: item.status,
+      ...(typeof item.role === 'string' && item.role.trim() ? { role: item.role.trim() } : {}),
+      ...(typeof item.motivation === 'string' ? { motivation: item.motivation.trim() } : {}),
+      ...(typeof item.verifiedNote === 'string' ? { verifiedNote: item.verifiedNote.trim() } : {}),
       ...(typeof item.title === 'string' ? { title: item.title.trim() } : {}),
       ...(Array.isArray(item.authors) ? { authors: item.authors.map(a => String(a).trim()).filter(Boolean) } : {}),
       ...(typeof item.year === 'string' || Number.isSafeInteger(item.year) ? { year: String(item.year).trim() } : {}),
@@ -326,28 +359,195 @@ export function applyLedgerUpdates(currentLedger, updates, { roleId = 'paper-cit
   for (const e of entries) {
     if (Object.hasOwn(countsByStatus, e.status)) countsByStatus[e.status] += 1;
   }
+  const prevPreDraftAt = Number.isSafeInteger(currentLedger?.preDraftCompletedAt) ? currentLedger.preDraftCompletedAt : null;
+  const preDraftCompletedAt = stage === 'pre_draft'
+    ? now
+    : prevPreDraftAt;
+  const finalNoExternal = stage === 'pre_draft' && noExternalRefsNeeded === true
+    ? true
+    : (currentLedger?.noExternalRefsNeeded === true && entries.length === 0 ? true : undefined);
   return {
-    ledger: { schemaVersion: 1, updatedAt: now, entries },
+    ledger: {
+      schemaVersion: 1,
+      updatedAt: now,
+      ...(preDraftCompletedAt ? { preDraftCompletedAt } : {}),
+      ...(finalNoExternal ? { noExternalRefsNeeded: true } : {}),
+      entries,
+    },
     countsByStatus,
+  };
+}
+
+function escapeBibValue(value) {
+  return String(value ?? '').replace(/\r?\n/g, ' ').replace(/\s+/g, ' ').trim();
+}
+
+function formatBibEntryFromLedger(entry) {
+  const key = entry.key;
+  const title = escapeBibValue(entry.title);
+  if (!title) return null;
+  const authors = Array.isArray(entry.authors) && entry.authors.length
+    ? entry.authors.map(escapeBibValue).filter(Boolean).join(' and ')
+    : '';
+  const year = escapeBibValue(entry.year);
+  const venue = escapeBibValue(entry.venue);
+  const arxiv = escapeBibValue(entry.arxiv).replace(/^arXiv:/i, '');
+  const doi = escapeBibValue(entry.doi);
+  const entryType = venue ? 'article' : 'misc';
+  const fields = [];
+  if (authors) fields.push(`  author = {${authors}},`);
+  fields.push(`  title = {{${title}}},`);
+  if (venue) fields.push(`  journal = {${venue}},`);
+  if (year) fields.push(`  year = {${year}},`);
+  if (arxiv) {
+    fields.push(`  eprint = {${arxiv}},`);
+    fields.push('  archivePrefix = {arXiv},');
+  }
+  if (doi) fields.push(`  doi = {${doi}},`);
+  if (!venue && arxiv) fields.push(`  note = {arXiv:${arxiv}},`);
+  if (fields.length > 0) {
+    fields[fields.length - 1] = fields[fields.length - 1].replace(/,$/, '');
+  }
+  return `@${entryType}{${key},\n${fields.join('\n')}\n}`;
+}
+
+/** Parse top-level BibTeX entry blocks by citation key (preserves comments/header outside entries). */
+function parseBibBlocks(text) {
+  const src = String(text || '');
+  const blocks = [];
+  let i = 0;
+  while (i < src.length) {
+    const at = src.indexOf('@', i);
+    if (at === -1) break;
+    const open = src.indexOf('{', at);
+    if (open === -1) break;
+    const typeName = src.slice(at + 1, open).trim();
+    if (!/^[A-Za-z][A-Za-z0-9_-]*$/.test(typeName)) {
+      i = at + 1;
+      continue;
+    }
+    let depth = 0;
+    let end = -1;
+    for (let j = open; j < src.length; j += 1) {
+      const ch = src[j];
+      if (ch === '{') depth += 1;
+      else if (ch === '}') {
+        depth -= 1;
+        if (depth === 0) {
+          end = j + 1;
+          break;
+        }
+      }
+    }
+    if (end === -1) break;
+    const raw = src.slice(at, end);
+    const comma = raw.indexOf(',');
+    const brace = raw.indexOf('{');
+    const key = comma > brace ? raw.slice(brace + 1, comma).trim() : '';
+    blocks.push({ key, start: at, end, raw });
+    i = end;
+  }
+  return blocks;
+}
+
+/**
+ * Deterministically sync verified/user_accepted ledger entries into refs.bib without clobbering
+ * existing manual entries unless an explicit correctedBibtex block is supplied.
+ */
+export function syncLedgerToRefsBib(existingBibText, ledgerEntries = []) {
+  const baseText = typeof existingBibText === 'string' && existingBibText.trim().length > 0
+    ? existingBibText
+    : '% BibTeX entries maintained with REFERENCE_LEDGER.json\n';
+  const blocks = parseBibBlocks(baseText);
+  const blockByKey = new Map(blocks.filter(b => b.key).map(b => [b.key, b]));
+
+  const replacements = new Map();
+  const additions = [];
+  const addedKeys = [];
+  const updatedKeys = [];
+
+  for (const entry of Array.isArray(ledgerEntries) ? ledgerEntries : []) {
+    if (!entry || typeof entry.key !== 'string' || !entry.key.trim()) continue;
+    if (entry.status === 'hallucinated') continue;
+    const key = entry.key.trim();
+    const existing = blockByKey.get(key);
+    const corrected = typeof entry.correctedBibtex === 'string' && entry.correctedBibtex.trim().startsWith('@')
+      ? entry.correctedBibtex.trim()
+      : null;
+
+    if (corrected) {
+      if (existing) {
+        if (existing.raw.trim() !== corrected) {
+          replacements.set(key, corrected);
+          updatedKeys.push(key);
+        }
+      } else {
+        additions.push(corrected);
+        addedKeys.push(key);
+      }
+      continue;
+    }
+
+    if (!existing && (entry.status === 'verified' || entry.status === 'user_accepted')) {
+      const formatted = formatBibEntryFromLedger(entry);
+      if (formatted) {
+        additions.push(formatted);
+        addedKeys.push(key);
+      }
+    }
+  }
+
+  let out = baseText;
+  if (replacements.size > 0) {
+    const ordered = [...blocks].filter(b => replacements.has(b.key)).sort((a, b) => b.start - a.start);
+    for (const blk of ordered) {
+      out = `${out.slice(0, blk.start)}${replacements.get(blk.key)}${out.slice(blk.end)}`;
+    }
+  }
+  if (additions.length > 0) {
+    const trimmed = out.trimEnd();
+    out = `${trimmed}\n\n${additions.join('\n\n')}\n`;
+  } else if (!out.endsWith('\n')) {
+    out = `${out}\n`;
+  }
+
+  return {
+    bibText: out,
+    addedKeys,
+    updatedKeys,
+    syncedKeys: [...updatedKeys, ...addedKeys],
   };
 }
 
 /**
  * Mechanically evaluate the READY vs DRAFT gate matrix anchored to current manuscriptDigest.
- * Enforces §7.1 hard gates + §7.2 human override (waived) and micro-edit stale confirmation.
+ * Enforces Paper Studio 2.0 gates (5 roles: compile + headline source facts + citation + blind referee),
+ * plus diff-driven revisionScope gating on Stage 5 (v2+):
+ *   - 'math' (default for v1 & any mathematical/structural revision): requires compile + headline + citation + referee
+ *   - 'citation_only' (only citations/bibliography/literature context changed): requires compile + headline + citation
+ *   - 'prose_only' (pure prose/formatting polish; no math or citation edits): requires compile + headline + citation ledger hygiene
  */
+export const REVISION_SCOPES = Object.freeze(['math', 'citation_only', 'prose_only']);
+
 export function evaluateReadinessGate({
   manuscriptDigest,
+  texDigest = null,
+  citationDigest = null,
   compileSummary,
   texScan,
   headlineCheck,
   ledger,
-  auditReviews = [],
+  citationReviews = [],
   refereeReviews = [],
   waivedIssues = [],
   confirmMicroEdit = false,
   staleDiffSummary = null,
+  pipeline = 'draft',
+  revisionScope = 'math',
 } = {}) {
+  const effectiveScope = pipeline === 'polish' && REVISION_SCOPES.includes(revisionScope)
+    ? revisionScope
+    : 'math';
   const blockers = [];
   const warnings = [];
   const waivedMap = new Map();
@@ -435,14 +635,57 @@ export function evaluateReadinessGate({
     warnings.push(`Author-accepted offline references: ${userAccepted.map(e => e.key).join(', ')}`);
   }
 
-  // 4 & 5. Auditor and Referee reviews (waivable per-issue via human override; micro-edit stale confirmation allowed)
+  // 3b. Stage 4 / Stage 5 In-Text Citation Fidelity Audit (separate from Stage 0 bibliographic existence)
+  let citationAuditStale = false;
+  if (citedKeys.length > 0 && effectiveScope !== 'prose_only') {
+    const audits = (Array.isArray(citationReviews) ? citationReviews : [])
+      .filter(r => r && (r.stage === 'audit' || (!r.stage && (r.citationDigest || r.manuscriptDigest || r.verdict))));
+    if (audits.length === 0) {
+      blockers.push({
+        gate: 'citation',
+        waivable: false,
+        message: 'No Stage 4 manuscript citation audit recorded (dispatch paper-citation with stage:"audit" to verify every in-text \\cite claim against sources)',
+      });
+    } else {
+      const latestAudit = [...audits]
+        .sort((a, b) => (a.round || 0) - (b.round || 0) || (a.updatedAt || 0) - (b.updatedAt || 0))
+        .at(-1);
+      const openAuditMustFix = (Array.isArray(latestAudit.issues) ? latestAudit.issues : [])
+        .filter(i => (i?.severity || 'must-fix') === 'must-fix');
+      if (latestAudit.verdict === 'issues-found' || openAuditMustFix.length > 0) {
+        blockers.push({
+          gate: 'citation',
+          waivable: false,
+          message: `Stage 4 citation audit reported unresolved in-text citation discrepancy (${openAuditMustFix.length || 1} issue(s)); fix prose/citations and re-run paper-citation (stage:"audit")`,
+        });
+      }
+      if (latestAudit.citationDigest && citationDigest) {
+        citationAuditStale = latestAudit.citationDigest !== citationDigest;
+      } else if (latestAudit.manuscriptDigest && manuscriptDigest) {
+        citationAuditStale = latestAudit.manuscriptDigest !== manuscriptDigest;
+      }
+      if (citationAuditStale) {
+        blockers.push({
+          gate: 'citation',
+          waivable: false,
+          stale: true,
+          message: 'Stage 4 citation audit is stale relative to current bibliography / citing paragraphs; re-run paper-citation (stage:"audit")',
+        });
+      }
+    }
+  }
+
+  // 4. Blind Referee review (sole mathematical gate; required whenever revisionScope === 'math' or draft pipeline)
+  // Uses texDigest (excluding refs.bib) when available so pure bibliography edits never invalidate a passing math review.
   const checkRoleGate = (gateName, reviews) => {
     if (!reviews.length) {
       blockers.push({ gate: gateName, waivable: false, message: `No ${gateName} review recorded for this version` });
       return { stale: false, openMustFix: [], waivedApplied: [] };
     }
     const latest = [...reviews].sort((a, b) => (a.round || 0) - (b.round || 0)).at(-1);
-    const stale = latest.manuscriptDigest !== manuscriptDigest;
+    const stale = (latest.texDigest && texDigest)
+      ? latest.texDigest !== texDigest
+      : latest.manuscriptDigest !== manuscriptDigest;
     const openAll = computeOpenMustFixIssues(reviews);
     const openMustFix = [];
     const waivedApplied = [];
@@ -463,13 +706,15 @@ export function evaluateReadinessGate({
     }
     if (stale) {
       if (confirmMicroEdit) {
-        warnings.push(`${gateName} review is stale (digest ${latest.manuscriptDigest?.slice(0, 12)} vs ${manuscriptDigest?.slice(0, 12)}), accepted by user micro-edit confirmation${staleDiffSummary ? `: ${staleDiffSummary}` : ''}`);
+        const prevRef = (latest.texDigest || latest.manuscriptDigest || '').slice(0, 12);
+        const currRef = (texDigest || manuscriptDigest || '').slice(0, 12);
+        warnings.push(`${gateName} review is stale (digest ${prevRef} vs ${currRef}), accepted by micro-edit confirmation${staleDiffSummary ? `: ${staleDiffSummary}` : ''}`);
       } else {
         blockers.push({
           gate: gateName,
           waivable: false,
           stale: true,
-          message: `${gateName} review is stale relative to current manuscriptDigest (re-review or confirm micro-edit)`,
+          message: `${gateName} review is stale relative to current .tex content (re-run paper-referee if math changed, or pass confirmMicroEdit:true with staleDiffSummary for verified non-math wording tweaks)`,
         });
       }
     }
@@ -479,18 +724,25 @@ export function evaluateReadinessGate({
     return { stale, openMustFix, waivedApplied };
   };
 
-  const auditGate = checkRoleGate('auditor', auditReviews);
-  const refereeGate = checkRoleGate('referee', refereeReviews);
+  let refereeGate = { stale: false, openMustFix: [], waivedApplied: [] };
+  if (effectiveScope === 'math') {
+    refereeGate = checkRoleGate('referee', refereeReviews);
+  } else {
+    warnings.push(`Revision scope "${effectiveScope}" bypassed fresh mathematical referee gate (compile + citation hygiene still enforced).`);
+  }
 
   const stamp = blockers.length === 0 ? 'READY' : 'DRAFT';
   return {
     ready: blockers.length === 0,
     stamp,
+    revisionScope: effectiveScope,
     manuscriptDigest,
+    ...(texDigest ? { texDigest } : {}),
+    ...(citationDigest ? { citationDigest } : {}),
     blockers,
     warnings,
-    waivedApplied: [...auditGate.waivedApplied, ...refereeGate.waivedApplied],
-    stale: { auditor: auditGate.stale, referee: refereeGate.stale },
+    waivedApplied: [...refereeGate.waivedApplied],
+    stale: { referee: refereeGate.stale, citation: citationAuditStale },
   };
 }
 

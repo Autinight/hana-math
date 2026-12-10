@@ -15,11 +15,12 @@ import { loadPanel, projectPaperRoles } from '../packages/hana-math/panel-servic
 
 const appRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../packages/hana-math');
 
-test('all 6 Paper Studio role cards exist, match prompt-sources.json hashes, and enforce strict tool boundaries', () => {
+test('all 5 Paper Studio role cards exist, match prompt-sources.json hashes, and enforce strict tool boundaries', () => {
   const promptSources = JSON.parse(fs.readFileSync(path.join(appRoot, 'prompt-sources.json'), 'utf8'));
   assert.deepEqual(PAPER_ROLE_IDS, [
-    'paper-editor', 'paper-writer', 'paper-auditor', 'paper-referee', 'paper-citation', 'paper-reader',
+    'paper-editor', 'paper-writer', 'paper-referee', 'paper-citation', 'paper-reader',
   ]);
+  assert.equal(fs.existsSync(path.join(appRoot, 'roles', 'paper-auditor')), false, 'paper-auditor should be retired');
 
   for (const id of PAPER_ROLE_IDS) {
     const cardPath = path.join(appRoot, 'roles', id, 'card.json');
@@ -58,16 +59,25 @@ test('all 6 Paper Studio role cards exist, match prompt-sources.json hashes, and
 });
 
 test('checkPaperFileAccess enforces per-role read/write isolation', () => {
-  // Writer: writes only active version manuscript/* and NOTATION.md
+  // Editor: owns planning docs (OUTLINE.md, BRIEF.md, NOTATION.md), cannot write manuscript/*.tex or refs.bib directly
+  assert.equal(checkPaperFileAccess('paper-editor', 'read', 'versions/v1/manuscript/main.tex', 'v1').ok, true);
+  assert.equal(checkPaperFileAccess('paper-editor', 'write', 'OUTLINE.md', 'v1').ok, true);
+  assert.equal(checkPaperFileAccess('paper-editor', 'write', 'versions/v1/manuscript/main.tex', 'v1').ok, false);
+  assert.equal(checkPaperFileAccess('paper-editor', 'patch', 'versions/v1/manuscript/sections/02-main.tex', 'v1').ok, false);
+  assert.equal(checkPaperFileAccess('paper-editor', 'write', 'versions/v1/manuscript/refs.bib', 'v1').ok, false);
+
+  // Writer: writes only active version manuscript/* (excluding refs.bib) and NOTATION.md
   assert.equal(checkPaperFileAccess('paper-writer', 'write', 'versions/v1/manuscript/main.tex', 'v1').ok, true);
+  assert.equal(checkPaperFileAccess('paper-writer', 'write', 'versions/v1/manuscript/refs.bib', 'v1').ok, false);
+  assert.equal(checkPaperFileAccess('paper-writer', 'patch', 'versions/v1/manuscript/refs.bib', 'v1').ok, false);
   assert.equal(checkPaperFileAccess('paper-writer', 'write', 'NOTATION.md', 'v1').ok, true);
   assert.equal(checkPaperFileAccess('paper-writer', 'write', 'BRIEF.md', 'v1').ok, false);
   assert.equal(checkPaperFileAccess('paper-writer', 'write', 'versions/v1/reviews/referee-round-1.json', 'v1').ok, false);
   assert.equal(checkPaperFileAccess('paper-writer', 'write', 'versions/v2/manuscript/main.tex', 'v1').ok, false);
 
-  // Auditor & Citation: strictly read-only on paper_file
-  assert.equal(checkPaperFileAccess('paper-auditor', 'read', 'versions/v1/manuscript/main.tex', 'v1').ok, true);
-  assert.equal(checkPaperFileAccess('paper-auditor', 'write', 'versions/v1/manuscript/main.tex', 'v1').ok, false);
+  // Retired paper-auditor is denied; paper-citation is strictly read-only on paper_file
+  assert.equal(checkPaperFileAccess('paper-auditor', 'read', 'versions/v1/manuscript/main.tex', 'v1').ok, false);
+  assert.equal(checkPaperFileAccess('paper-citation', 'read', 'versions/v1/manuscript/main.tex', 'v1').ok, true);
   assert.equal(checkPaperFileAccess('paper-citation', 'patch', 'REFERENCE_LEDGER.json', 'v1').ok, false);
 
   // Referee: blind read-only (blocks NARRATIVE.md, OUTLINE.md, audit reports)
@@ -86,7 +96,7 @@ test('checkPaperFileAccess enforces per-role read/write isolation', () => {
   assert.equal(checkPaperFileAccess('paper-reader', 'read', 'NARRATIVE.md', 'v2').ok, false);
 });
 
-test('panel-service exposes paperRoles group alongside research roles when all 6 cards are listed', async () => {
+test('panel-service exposes paperRoles group alongside research roles when all 5 cards are listed', async () => {
   const allIds = ['main', 'worker', 'verifier', 'explorer', ...PAPER_ROLE_IDS];
   const roleRows = allIds.map(id => {
     const card = JSON.parse(fs.readFileSync(path.join(appRoot, 'roles', id, 'card.json'), 'utf8'));

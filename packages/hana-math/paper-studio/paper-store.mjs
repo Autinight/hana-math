@@ -11,23 +11,25 @@ import { createContextStore, contextId } from '../context-service.mjs';
 export const PAPER_ROOT = 'papers';
 export const PAPER_ID_RE = /^paper-[a-z0-9][a-z0-9-]{0,57}$/;
 export const VERSION_RE = /^v([1-9][0-9]*)$/;
+export const OUTLINE_PENDING_MARKER = '_Pending Editor planning._';
 const FACT_ID_RE = /^[a-f0-9]{16}$/;
 const MAX_FILE_BYTES = 2 * 1024 * 1024;
 
-export const DEFAULT_STYLE_GUIDE = `# Paper Style Guide (amsart / arXiv Default)
+export const DEFAULT_STYLE_GUIDE = `# Paper Style Guide (amsart / arXiv — Paper Studio 2.0)
 
 ## Structure & Document Class
-- Use \`\\documentclass[11pt,reqno]{amsart}\` with clean standard AMS packages (\`amsmath\`, \`amssymb\`, \`amsthm\`, \`hyperref\`, \`cleveref\` or standard \`\\ref\`/\`\\eqref\`).
+- Use \`\\documentclass[11pt,reqno]{amsart}\` with clean standard AMS packages (\`amsmath\`, \`amssymb\`, \`amsthm\`, \`hyperref\`).
 - Keep \`macros.tex\` as the single source of custom macros; never redefine macros inside individual \`sections/*.tex\` files.
-- Keep \`refs.bib\` synchronized with every \`\\cite{...}\` in the manuscript.
+- Keep \`refs.bib\` synchronized with every \`\\cite{...}\` in the manuscript and \`REFERENCE_LEDGER.json\`.
 
-## Mathematical Writing Quality (Soft Guidance in V1, Core Focus in Polish)
-- State hypotheses explicitly inside every theorem/proposition/lemma statement; never hide standing assumptions only in surrounding prose without referencing them.
-- Before long or technical proofs, include a brief 2–4 sentence proof roadmap explaining the main idea and key steps.
-- Avoid mechanical "AI-style" filler transitions (e.g., "It is worth noting that", "Delving into", "Crucially, we observe that", repetitive "Furthermore/Moreover" chains). Prefer crisp, direct mathematical prose in the style of Annals / JAMS / Inventiones / Duke.
-- Group tiny single-use helper calculations into the proof that uses them rather than fragmenting the exposition into trivial micro-lemmas.
-- Maintain uniform notation consistent with \`NOTATION.md\` across all sections.
-- Never fabricate citations, external theorem numbers, or missing proof steps. If a logical step is genuinely unsupported by the source Fact Graph, mark it explicitly with \`[GAP: <description>]\`.
+## Mathematical Exposition Standards
+- **Explicit hypotheses**: State hypotheses explicitly inside every theorem/proposition/lemma statement; never hide standing assumptions only in prose.
+- **Skimmable lemma granularity**: Do NOT split trivial 2–3 line algebra into micro-lemmas; DO factor any self-contained technical block longer than ~15–20 lines with a clear output (inequality, identity, reduction) into a named \`Lemma\` or \`Proposition\`, even if used once, so readers can follow the conceptual spine before checking calculations.
+- **Motivate non-trivial constructions**: Before presenting a non-obvious auxiliary function, stream, weight, or test matrix, state in 1–3 sentences the concrete boundary/symmetry/saturation constraints that force its shape; if a specific constant was chosen for verification feasibility, say so plainly.
+- **Working-memory hygiene**: Keep global notation compact in \`NOTATION.md\` (\`Global Core Notation\`); confine temporary calculation shorthands to \`Section-Local Scope\` so they do not leak across sections or into the Introduction. When reusing a non-obvious symbol or lemma across sections/pages, add a brief parenthetical reminder and cite the exact \`Lemma\`/\`\\eqref\`.
+- **Proof roadmaps & clean endings**: Begin proofs longer than half a page with a 1–2 sentence roadmap. Do NOT add a filler \`Conclusion\` section; include concise \`Remark\` blocks only when backed by genuine substance (sharpness examples, subtle failure of naive monotonicity, or concrete higher-dimensional obstructions).
+- **Direct academic prose**: Avoid mechanical filler transitions ("It is worth noting that", "Delving into", "Crucially, we observe that", repetitive "Furthermore/Moreover"). Write in the crisp, direct style of Annals / JAMS / Inventiones / Acta.
+- **Zero fabrication**: Never invent citations, external theorem numbers, or unverified proof bridges. Mark any genuine missing mathematical step explicitly with \`[GAP: <description>]\`.
 `;
 
 export const DEFAULT_MACROS_TEX = `% Shared paper macros — keep synchronized with NOTATION.md
@@ -485,13 +487,19 @@ export function createPaperStore({ sdk = null, dataDir = sdk?.dataDir, store = n
     return out;
   }
 
-  /** Compute deterministic SHA-256 digest over all files in versions/<version>/manuscript/. */
+  /** Compute deterministic SHA-256 digests over versions/<version>/manuscript/:
+   *  - digest: all manuscript files (full release & compilation anchor)
+   *  - texDigest: non-.bib files (mathematical source anchor for Blind Referee)
+   *  - citationDigest: all .bib files + every .tex paragraph containing \cite (Stage 4 citation audit anchor)
+   */
   async function computeManuscriptDigest(paperId, version) {
     const pid = validatePaperId(paperId);
     const ver = validateVersion(version);
     const dirRel = `versions/${ver}/manuscript`;
     const files = await listFiles(pid, dirRel);
     const hasher = createHash('sha256');
+    const texHasher = createHash('sha256');
+    const citationHasher = createHash('sha256');
     const manifest = [];
     for (const file of files) {
       const buf = await readFileRaw(pid, file);
@@ -502,6 +510,39 @@ export function createPaperStore({ sdk = null, dataDir = sdk?.dataDir, store = n
       hasher.update('\0');
       hasher.update(buf);
       hasher.update('\0');
+
+      const lower = localPath.toLowerCase();
+      if (lower.endsWith('.bib')) {
+        citationHasher.update(localPath);
+        citationHasher.update('\0');
+        citationHasher.update(String(buf.length));
+        citationHasher.update('\0');
+        citationHasher.update(buf);
+        citationHasher.update('\0');
+      } else {
+        texHasher.update(localPath);
+        texHasher.update('\0');
+        texHasher.update(String(buf.length));
+        texHasher.update('\0');
+        texHasher.update(buf);
+        texHasher.update('\0');
+
+        if (lower.endsWith('.tex')) {
+          const text = buf.toString('utf8');
+          const paragraphs = text.split(/\r?\n[ \t]*\r?\n/);
+          for (let idx = 0; idx < paragraphs.length; idx += 1) {
+            const para = paragraphs[idx];
+            const uncommented = para.replace(/(^|[^\\])%.*$/gm, '$1');
+            if (/\\cite[a-zA-Z]*\*?(?:\[[^\]]*\])*\{/.test(uncommented)) {
+              citationHasher.update(`${localPath}#p${idx}`);
+              citationHasher.update('\0');
+              citationHasher.update(uncommented.trim());
+              citationHasher.update('\0');
+            }
+          }
+        }
+      }
+
       manifest.push({
         path: localPath,
         bytes: buf.length,
@@ -511,6 +552,8 @@ export function createPaperStore({ sdk = null, dataDir = sdk?.dataDir, store = n
     return {
       version: ver,
       digest: hasher.digest('hex'),
+      texDigest: texHasher.digest('hex'),
+      citationDigest: citationHasher.digest('hex'),
       fileCount: manifest.length,
       files: manifest,
     };

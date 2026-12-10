@@ -7,7 +7,9 @@ import {
   PAPER_DISPATCH_ROLE_MAP,
   paperRoleToolNames,
 } from './paper-roles.mjs';
+import { OUTLINE_PENDING_MARKER } from './paper-store.mjs';
 import {
+  REVISION_SCOPES,
   computeOpenMustFixIssues,
 } from './paper-review-schema.mjs';
 import {
@@ -17,13 +19,11 @@ import {
 import { ensurePaperRoleFullToolMode } from './paper-editor-session.mjs';
 
 export const DRAFT_REVIEW_ROUND_LIMITS = Object.freeze({
-  auditor: 2,
   citation: 2,
   referee: 2,
 });
 
 export const POLISH_REVIEW_ROUND_LIMITS = Object.freeze({
-  auditor: 2,
   citation: 2,
   referee: 2,
 });
@@ -189,6 +189,8 @@ export function createPaperDispatch({
     shortRole,
     roleId,
     task,
+    stage,
+    mode,
     section,
     factIds,
     files,
@@ -202,6 +204,8 @@ export function createPaperDispatch({
       `- Title: ${meta.title}`,
       `- Active Version: ${version} (pipeline: ${pipeline})`,
       `- Role: ${roleId}`,
+      ...(stage ? [`- Stage: ${stage}`] : []),
+      ...(mode ? [`- Mode: ${mode}`] : []),
       ...(section ? [`- Target Section: ${section}`] : []),
       ...(round ? [`- Review Round: ${round}`] : []),
       '',
@@ -218,41 +222,59 @@ export function createPaperDispatch({
       }
       blocks.push(
         '',
-        '## Writer Protocol',
-        `- Write/patch ONLY inside \`versions/${version}/manuscript/\` or \`NOTATION.md\`.`,
-        '- Use `paper_source_graph` as canonical truth; never promote `paper_source_memory` (`non-canonical-memory`) findings as proved theorems.',
-        '- Never fabricate citations or proof bridges; mark genuine missing steps with `[GAP: ...]`.',
+        '## Writer Protocol (Paper Studio 2.0)',
+        `- Write/patch ONLY inside \`versions/${version}/manuscript/\` (excluding \`refs.bib\`) or \`NOTATION.md\`. NEVER edit \`refs.bib\` directly—report needed bibliography changes to \`paper-editor\` / \`paper-citation\`.`,
+        '- Use `paper_file(patch)` for localized single-point fixes; use `paper_file(write)` freely for full-file skeletons, section refactorings, lemma factoring, or Introduction rewrites.',
+        '- Use `paper_source_graph` as your trusted library of verified theorems/constructions/calculations; never promote `paper_source_memory` (`non-canonical-memory`) findings as proved steps.',
+        '- Never fabricate citations (rely on `REFERENCE_LEDGER.json` `verifiedNote` & `motivation`) or proof bridges; mark genuine missing steps with `[GAP: ...]`.',
+        '- Report `SKELETON_ADJUSTMENT: ...` in your summary if filling a proof reveals a cleaner upstream statement or appendix split.',
         '- Run `paper_compile` after editing and fix compilation errors before finishing.',
       );
       return blocks.join('\n');
     }
 
     if (shortRole === 'citation') {
+      const effectiveStage = ['pre_draft', 'audit', 'revision'].includes(stage)
+        ? stage
+        : (round ? 'audit' : 'pre_draft');
       blocks.push(
         '',
-        '## Citation Verification Protocol',
-        `- Inspect \`REFERENCE_LEDGER.json\`, \`versions/${version}/manuscript/refs.bib\`, and all \`\\cite{...}\` in \`versions/${version}/manuscript/\`.`,
-        '- Independently verify each reference online using `search_arxiv_theorems`, `web_search`, or `web_fetch`.',
-        `- Record verdicts (\`verified\` / \`mismatch\` / \`unverified\` / \`hallucinated\`) via \`paper_ledger_update\`${round ? ` with round=${round}` : ''}.`,
+        '## Literature & Citation Protocol (Paper Studio 2.0)',
+        `- Inspect \`REFERENCE_LEDGER.json\`, \`versions/${version}/manuscript/refs.bib\`, source \`external_refs\`, and (when auditing) all \`\\cite{...}\` in \`versions/${version}/manuscript/\`.`,
+        '- Independently verify each reference using `search_arxiv_theorems` (Matlas) first, then `web_search` / `web_fetch`.',
+        effectiveStage === 'pre_draft'
+          ? '- **Stage 0 Pre-Draft Pooling**: Record verified references via `paper_ledger_update({ stage: "pre_draft", entries: [...] })` with `role` (`origin`|`prior_result`|`method`|`dependency`), `motivation`, and `verifiedNote` (prefix with `abstract-only:` if only the abstract was read; never guess theorem numbers). If the paper genuinely needs zero external references, call `paper_ledger_update({ stage: "pre_draft", noExternalRefsNeeded: true, entries: [] })`. Verified entries sync automatically to active `refs.bib`.'
+          : `- **Stage 4 / Stage 5 Manuscript Citation Audit**: You MUST call \`paper_ledger_update({ stage: "audit"${round ? `, round: ${round}` : ''}, auditVerdict: "pass" | "issues-found", auditSummary: "...", auditIssues: [...], entries: [...] })\` before finishing so \`versions/${version}/reviews/citation-round-${round || 'N'}.json\` is recorded for the READY gate. Check EVERY in-text \`\\cite{...}\` claim against the source text (e.g., flag if prose turns a conjecture/possibility into an established theorem in \`auditIssues\`). You may pass \`entries: []\` when ledger metadata needs no change and you are recording the audit verdict/issues.`,
       );
       return blocks.join('\n');
     }
 
     if (shortRole === 'reader') {
       const brief = await paperStore.readText(paperId, 'BRIEF.md').catch(() => '');
+      const inferredMode = ['skeleton-check', 'delivery-checkup', 'post-revision-checkup'].includes(mode)
+        ? mode
+        : (versionStatus?.frozen
+          ? (pipeline === 'polish' ? 'post-revision-checkup' : 'delivery-checkup')
+          : (/skeleton|骨架/i.test(task) ? 'skeleton-check' : 'delivery-checkup'));
+      const defaultDiagFile = inferredMode === 'skeleton-check'
+        ? `versions/${version}/reviews/diagnosis-skeleton-${version}.json`
+        : inferredMode === 'post-revision-checkup'
+          ? `versions/${version}/reviews/diagnosis-revision-${version}.json`
+          : `versions/${version}/reviews/diagnosis-delivery-${version}.json`;
       blocks.push(
         '',
-        '## Cold Reader Protocol',
-        '- You have ZERO source project access and NO hard-rejection power.',
-        `- Read \`BRIEF.md\`, \`STYLE_GUIDE.md\`, and \`versions/${version}/manuscript/\` using \`paper_file\`.`,
-        `- Write your structured readability diagnosis JSON to \`versions/${version}/reviews/diagnosis-${version}.json\` (or post-polish comparison JSON as instructed).`,
+        '## Cold Reader Protocol (Paper Studio 2.0)',
+        `- Operating mode: \`${inferredMode}\`.`,
+        '- You have ZERO source project access, NO hard-rejection power, and ZERO rewrite quota.',
+        `- Read \`BRIEF.md\`, \`STYLE_GUIDE.md\`, and the LaTeX files in \`versions/${version}/manuscript/\` using \`paper_file\` (you evaluate the LaTeX source directly; PDF inspection is not required).`,
+        `- Write your concrete, location-backed diagnosis JSON (including \`mode: "${inferredMode}"\`, \`summary\`, \`issues[]\`, and \`untouchedSections[]\`) to \`${defaultDiagFile}\` (do NOT overwrite a skeleton-check report with a delivery-checkup report).`,
       );
       if (brief) blocks.push('', '## BRIEF.md', brief.trim());
       return blocks.join('\n');
     }
 
-    // Auditor & Referee: strictly cold-start review contract (§5.4)
-    const prefix = shortRole === 'auditor' ? 'audit' : 'referee';
+    // Blind Referee: strictly cold-start review contract (sole mathematical gate)
+    const prefix = 'referee';
     const effectiveRound = round || 1;
     const brief = await paperStore.readText(paperId, 'BRIEF.md').catch(() => '');
     const compileSummary = await paperStore.readJson(paperId, `versions/${version}/builds/latest/summary.json`).catch(() => null);
@@ -268,34 +290,18 @@ export function createPaperDispatch({
       }, null, 2), '```');
     }
 
-    if (shortRole === 'auditor') {
-      if (pipeline === 'polish') {
-        blocks.push(
-          '',
-          '## Polish Pipeline Lightweight Fidelity Scope',
-          `- Mounted headlineFactIds to verify against drift: ${JSON.stringify(meta.sources.map(s => ({ projectId: s.projectId, headlineFactIds: s.headlineFactIds })))}`,
-          '- Check ONLY that headline main theorems retain faithful hypotheses and conclusions. Do NOT object to reorganized proofs or merged micro-lemmas.',
-        );
-      } else {
-        blocks.push(
-          '',
-          '## Drafting Pipeline Full Source Audit Scope',
-          `- Mounted sources: ${JSON.stringify(meta.sources)}`,
-          '- Verify every theorem/lemma/proposition statement and dependency against `paper_source_graph`. Flag any unverified Global Memory promoted as proved theorem or any confirmed source-graph `[GAP]` (`isSourceGraphGap: true`).',
-        );
-      }
-    } else {
-      // Blind Referee: NEVER inject NARRATIVE.md, OUTLINE.md, source facts, or auditor reports!
-      blocks.push(
-        '',
-        '## Blind Referee Isolation Notice',
-        '- Read ONLY `versions/' + version + '/manuscript/` via `paper_file(read, lineNumbers:true)`.',
-        '- Evaluate the manuscript strictly as a standalone top-journal submission.',
-        pipeline === 'draft'
-          ? '- In V1 drafting, reserve `must-fix` for genuine mathematical gaps, hypothesis mismatches, self-containment gaps, or broken notation. Record prose/readability suggestions as `should-fix` or `minor`.'
-          : '- In polishing, verify the refactored manuscript independently for full standalone mathematical rigor (`must-fix = 0` is the core release gate).',
-      );
-    }
+    // Blind Referee: NEVER inject NARRATIVE.md, OUTLINE.md, source facts, or legacy auditor reports!
+    blocks.push(
+      '',
+      '## Blind Referee Isolation Notice',
+      `- Read ONLY \`versions/${version}/manuscript/\` via \`paper_file(read, lineNumbers:true)\`.`,
+      '- Evaluate the manuscript strictly as a standalone top-journal submission (Annals / JAMS / Inventiones / Acta).',
+      '- You are the sole independent mathematical arbiter: verify every theorem, proposition, lemma, and proof step line-by-line for logical soundness, hidden assumptions, sign/constant errors, and self-containment.',
+      '- In your summary, explicitly record section-by-section / major-result verification outcomes; never rubber-stamp with a blank summary.',
+      pipeline === 'draft'
+        ? '- Reserve `must-fix` for genuine mathematical gaps, hypothesis/conclusion mismatches, self-containment gaps, or broken notation. Record non-blocking exposition suggestions as `should-fix` or `minor`.'
+        : '- Verify the revised manuscript independently for full standalone mathematical rigor (`must-fix = 0` is the core release gate whenever math/structure changed).',
+    );
 
     if (effectiveRound >= 2) {
       const priorReviews = (await loadVersionReviews(paperStore, paperId, version, prefix))
@@ -329,7 +335,7 @@ export function createPaperDispatch({
 
     blocks.push(
       '',
-      `Submit your structured report via \`paper_review_submit\` with \`round: ${effectiveRound}\` and \`${shortRole === 'auditor' ? 'AUD-*' : 'REF-*'}\` issue IDs.`,
+      `Submit your structured report via \`paper_review_submit\` with \`round: ${effectiveRound}\` and \`REF-*\` issue IDs.`,
     );
     return blocks.join('\n');
   }
@@ -354,6 +360,22 @@ export function createPaperDispatch({
       throw fail('PAPER_VERSION_FROZEN', `Cannot dispatch writer onto frozen READY version ${version}`);
     }
 
+    // Guard 1b: Stage 0 Pre-Draft Gate before dispatching writer on v1 draft
+    if (shortRole === 'writer' && pipeline === 'draft') {
+      const outlineText = await paperStore.readText(paperId, 'OUTLINE.md').catch(() => '');
+      const outlineTrimmed = outlineText.trim();
+      const outlineReady = outlineTrimmed.length > 0 && !outlineTrimmed.includes(OUTLINE_PENDING_MARKER);
+      check(outlineReady, 'PAPER_STAGE0_OUTLINE_REQUIRED',
+        'Stage 0 prerequisite unmet: write the logical outline into OUTLINE.md via paper_file before dispatching paper-writer.');
+
+      const ledger = await paperStore.readJson(paperId, 'REFERENCE_LEDGER.json').catch(() => ({ entries: [] }));
+      const hasPreDraftRecord = Number.isSafeInteger(ledger?.preDraftCompletedAt) && ledger.preDraftCompletedAt > 0;
+      const hasVerifiedEntries = Array.isArray(ledger?.entries)
+        && ledger.entries.some(e => e && (e.status === 'verified' || e.status === 'user_accepted'));
+      check(hasPreDraftRecord || hasVerifiedEntries, 'PAPER_STAGE0_CITATION_REQUIRED',
+        'Stage 0 prerequisite unmet: complete paper-citation (stage:"pre_draft") so REFERENCE_LEDGER.json is populated before dispatching paper-writer.');
+    }
+
     // Guard 2: Pivot factIds guard when closure >= 10 on writer drafting
     if (shortRole === 'writer' && pipeline === 'draft') {
       const closureSize = typeof getClosureSize === 'function'
@@ -366,11 +388,19 @@ export function createPaperDispatch({
       }
     }
 
-    // Guard 3: Review round budget cap (§6.1 & §6.2)
+    // Guard 3: Review round budget cap (Stage 0 citation pre_draft does NOT consume Stage 4 audit rounds)
     let effectiveRound = spec.round || null;
-    if (['auditor', 'referee', 'citation'].includes(shortRole)) {
+    const isCitationPreDraft = shortRole === 'citation' && (
+      spec.stage === 'pre_draft'
+      || (!spec.stage && !spec.round && /pre[_ -]?draft|stage\s*0|写前|建池|摸底/i.test(spec.task))
+    );
+    const citationStage = shortRole === 'citation'
+      ? (isCitationPreDraft ? 'pre_draft' : (spec.stage || 'audit'))
+      : null;
+
+    if (shortRole === 'referee' || (shortRole === 'citation' && !isCitationPreDraft)) {
       const limits = pipeline === 'polish' ? POLISH_REVIEW_ROUND_LIMITS : DRAFT_REVIEW_ROUND_LIMITS;
-      const prefix = shortRole === 'auditor' ? 'audit' : shortRole === 'referee' ? 'referee' : 'citation';
+      const prefix = shortRole === 'referee' ? 'referee' : 'citation';
       const existing = await loadVersionReviews(paperStore, paperId, version, prefix);
       const nextRound = effectiveRound || (existing.length + 1);
       check(nextRound <= limits[shortRole], 'PAPER_REVIEW_BUDGET_EXHAUSTED',
@@ -389,6 +419,8 @@ export function createPaperDispatch({
       shortRole,
       roleId,
       task: spec.task,
+      stage: citationStage || spec.stage || null,
+      mode: spec.mode || null,
       section: spec.section,
       factIds: spec.factIds,
       files: spec.files,
@@ -475,11 +507,11 @@ export function createPaperDispatch({
       try {
         const outcome = await handle.done;
 
-        // Post-run hooks for auditor/referee: archive manuscript snapshot for Round N+1 diff & check source [GAP]
+        // Post-run hooks for referee: archive manuscript snapshot for Round N+1 diff & check source [GAP]
         let reviewSummary = null;
         let sourceGraphGapDetected = false;
-        if (shortRole === 'auditor' || shortRole === 'referee') {
-          const prefix = shortRole === 'auditor' ? 'audit' : 'referee';
+        if (shortRole === 'referee') {
+          const prefix = 'referee';
           const snapMap = await snapshotManuscriptMap(paperStore, paperId, version);
           await paperStore.writeJson(
             paperId,
@@ -508,6 +540,28 @@ export function createPaperDispatch({
           }
         }
 
+        // Post-run hook for citation audit: report whether citation-round-N.json was recorded
+        let citationAuditSummary = null;
+        if (shortRole === 'citation' && !isCitationPreDraft && effectiveRound) {
+          const auditRecord = await paperStore.readJson(
+            paperId,
+            `versions/${version}/reviews/citation-round-${effectiveRound}.json`,
+          ).catch(() => null);
+          citationAuditSummary = auditRecord
+            ? {
+              recorded: true,
+              round: auditRecord.round,
+              verdict: auditRecord.verdict || 'pass',
+              openMustFixCount: auditRecord.openMustFixCount ?? 0,
+              citedKeyCount: Array.isArray(auditRecord.citedKeys) ? auditRecord.citedKeys.length : 0,
+            }
+            : {
+              recorded: false,
+              round: effectiveRound,
+              warning: `paper-citation finished without writing versions/${version}/reviews/citation-round-${effectiveRound}.json via paper_ledger_update(stage:"audit").`,
+            };
+        }
+
         // Check for [GAP:] markers left by writer
         let writerGapMarkers = [];
         if (shortRole === 'writer') {
@@ -525,12 +579,14 @@ export function createPaperDispatch({
           role: roleId,
           shortRole,
           version,
+          ...(citationStage ? { stage: citationStage } : {}),
           ...(spec.section ? { section: spec.section } : {}),
           ...(effectiveRound ? { round: effectiveRound } : {}),
           state: outcome?.state || 'unknown',
           ...(outcome?.error ? { error: outcome.error } : {}),
           finalText: typeof outcome?.finalText === 'string' ? outcome.finalText.slice(0, 16384) : '',
           ...(reviewSummary ? { reviewSummary } : {}),
+          ...(citationAuditSummary ? { citationAuditSummary } : {}),
           ...(sourceGraphGapDetected ? {
             circuitBreaker: {
               triggered: true,
@@ -597,7 +653,7 @@ export function createPaperDispatch({
         ...(spec.section ? { section: spec.section } : {}),
         ...(effectiveRound ? { round: effectiveRound } : {}),
         hint: taskId
-          ? `Subagent started in background (taskId: ${taskId}). Wait using the native task tool (task_ids: ["${taskId}"]) — results will be delivered automatically when finished, or inspect via paper_dispatch({action:"status"|"result", runId:"${runId}"}).`
+          ? `Subagent started in background (runId: ${runId}, taskId: ${taskId}). Results arrive automatically on the next turn—simply end your turn to wait. Do NOT poll task(wait) in a loop and NEVER pass terminal parameters like "match" to task(wait). Check status on demand via paper_dispatch({action:"status"|"result", runId:"${runId}"}).`
           : `Subagent started in background (runId: ${runId}). Check progress via paper_dispatch({action:"status"|"result", runId:"${runId}"}).`,
       };
     }
@@ -683,6 +739,9 @@ export function createPaperDispatch({
         `Base version ${baseVersion} must be READY and frozen`);
 
       const theme = ['structure', 'prose', 'custom'].includes(args.theme) ? args.theme : 'structure';
+      const revisionScope = REVISION_SCOPES.includes(args.revisionScope)
+        ? args.revisionScope
+        : (theme === 'prose' ? 'prose_only' : 'math');
       const instructions = typeof args.instructions === 'string' ? args.instructions.trim() : '';
 
       // Avoid duplicating an already-open IN_PROGRESS polish branch for the same frozen baseline.
@@ -697,6 +756,7 @@ export function createPaperDispatch({
             paperId: pid,
             pipeline: 'polish',
             theme: latestStatus.polishPlan?.theme || theme,
+            revisionScope: latestStatus.polishPlan?.revisionScope || revisionScope,
             baseVersion,
             version: meta.latestVersion,
             currentVersion: baseVersion,
@@ -707,8 +767,9 @@ export function createPaperDispatch({
       }
 
       const polishPlan = {
-        schemaVersion: 1,
+        schemaVersion: 2,
         theme,
+        revisionScope,
         baseVersion,
         instructions,
         createdAt: Date.now(),
@@ -727,11 +788,12 @@ export function createPaperDispatch({
         paperId: pid,
         pipeline: 'polish',
         theme,
+        revisionScope,
         baseVersion,
         version: newVersion,
         currentVersion: baseVersion,
         manuscriptDir: `versions/${newVersion}/manuscript`,
-        hint: `Created editable polish branch ${newVersion} cloned from frozen ${baseVersion}. All paper_file, paper_compile, paper_dispatch, and paper_deliver calls now target ${newVersion}; ${baseVersion} remains frozen.`,
+        hint: `Created editable revision branch ${newVersion} cloned from frozen ${baseVersion} (revisionScope: ${revisionScope}). All paper_file, paper_compile, paper_dispatch, and paper_deliver calls now target ${newVersion}; ${baseVersion} remains frozen.`,
       };
     }
 
@@ -763,7 +825,7 @@ export function createPaperDispatch({
           runs: results,
           results,
           hint: taskIds.length
-            ? `Started ${taskIds.length} parallel background subagents. Wait for all of them via the native task tool (task_ids: ${JSON.stringify(taskIds)}) — results arrive automatically on completion, or inspect via paper_dispatch({action:"status"}).`
+            ? `Started ${taskIds.length} parallel background subagents (${JSON.stringify(taskIds)}). Results arrive automatically as each completes—simply end your turn to wait. Do NOT poll task(wait) in a loop and NEVER pass terminal parameters like "match" to task(wait). Inspect progress on demand via paper_dispatch({action:"status"}).`
             : 'Parallel subagents started in background. Inspect progress via paper_dispatch({action:"status"|"result"}).',
         };
       }

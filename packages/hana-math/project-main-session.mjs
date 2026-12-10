@@ -13,10 +13,11 @@ const BASE_BUILTIN_TOOLS = Object.freeze([...NATIVE_RESEARCH_TOOLS, ...LEGACY_TA
 const BUILTIN_TOOLS = Object.freeze([...NATIVE_RESEARCH_TOOLS, ...NATIVE_EXPLORATION_TOOLS, ...LEGACY_TASK_TOOLS, 'current_status', 'loop_control']);
 const MODERN_BASE_BUILTIN_TOOLS = Object.freeze([...NATIVE_RESEARCH_TOOLS, ...MODERN_TASK_TOOLS, 'current_status', 'loop_control']);
 const MODERN_BUILTIN_TOOLS = Object.freeze([...NATIVE_RESEARCH_TOOLS, ...MODERN_EXPLORATION_TOOLS, ...MODERN_TASK_TOOLS, 'current_status', 'loop_control']);
-const APP_TOOLS = Object.freeze(['gm_add', 'gm_search', 'gm_recent', 'gm_get', 'fact_search', 'fact_get', 'fact_revoke', 'fact_graph_map', 'graph_neighbors', 'math_subgoal', 'search_arxiv_theorems', 'math_assign', 'math_project']);
+const APP_TOOLS = Object.freeze(['gm_add', 'gm_search', 'gm_recent', 'gm_get', 'fact_search', 'fact_get', 'fact_revoke', 'fact_graph_map', 'graph_neighbors', 'math_subgoal', 'math_reference_read', 'search_arxiv_theorems', 'math_assign', 'math_project']);
 const LEGACY_APP_TOOLS = Object.freeze(['gm_add', 'gm_search', 'fact_search', 'fact_revoke', 'search_arxiv_theorems', 'math_assign', 'math_project']);
 const PHASE1_APP_TOOLS = Object.freeze(['gm_add', 'gm_search', 'gm_recent', 'gm_get', 'fact_search', 'fact_revoke', 'search_arxiv_theorems', 'math_assign', 'math_project']);
 const PHASE2_APP_TOOLS = Object.freeze(['gm_add', 'gm_search', 'gm_recent', 'gm_get', 'fact_search', 'fact_revoke', 'fact_graph_map', 'graph_neighbors', 'math_subgoal', 'search_arxiv_theorems', 'math_assign', 'math_project']);
+const PHASE3_APP_TOOLS = Object.freeze(['gm_add', 'gm_search', 'gm_recent', 'gm_get', 'fact_search', 'fact_get', 'fact_revoke', 'fact_graph_map', 'graph_neighbors', 'math_subgoal', 'search_arxiv_theorems', 'math_assign', 'math_project']);
 const BASE_TOOL_NAMES = Object.freeze([...BASE_BUILTIN_TOOLS, ...APP_TOOLS]);
 const TOOL_NAMES = Object.freeze([...BUILTIN_TOOLS, ...APP_TOOLS]);
 const MODERN_BASE_TOOL_NAMES = Object.freeze([...MODERN_BASE_BUILTIN_TOOLS, ...APP_TOOLS]);
@@ -30,11 +31,13 @@ const LEGACY_BASE_GOAL_TOOL_SETS = Object.freeze([
   Object.freeze([...BASE_BUILTIN_TOOLS, ...LEGACY_APP_TOOLS, 'math_goal_main']),
   Object.freeze([...BASE_BUILTIN_TOOLS, ...PHASE1_APP_TOOLS, 'math_goal_main']),
   Object.freeze([...BASE_BUILTIN_TOOLS, ...PHASE2_APP_TOOLS, 'math_goal_main']),
+  Object.freeze([...BASE_BUILTIN_TOOLS, ...PHASE3_APP_TOOLS, 'math_goal_main']),
 ]);
 const LEGACY_GOAL_TOOL_SETS = Object.freeze([
   Object.freeze([...BUILTIN_TOOLS, ...LEGACY_APP_TOOLS, 'math_goal_main']),
   Object.freeze([...BUILTIN_TOOLS, ...PHASE1_APP_TOOLS, 'math_goal_main']),
   Object.freeze([...BUILTIN_TOOLS, ...PHASE2_APP_TOOLS, 'math_goal_main']),
+  Object.freeze([...BUILTIN_TOOLS, ...PHASE3_APP_TOOLS, 'math_goal_main']),
 ]);
 // Host-resolved names only, scoped to this SDK and exact saved binding. Retaining
 // the returned selection on binding.toolSelection also preserves this evidence

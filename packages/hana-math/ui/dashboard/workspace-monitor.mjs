@@ -100,6 +100,7 @@ export function createWorkspaceMonitor(transport, { clear, render, status, graph
   let stopped = false, pageVisible = true, life = null;
   let tab = Object.hasOwn(TABS, initialTab) ? initialTab : 'overview', channel = null, selection = 0;
   let scope = null, dataCache = new Map(), visibleData = null, lastStatus = null, lastProjectsKey = '', firstFailure = null, consecutiveFailures = 0;
+  let selectToken = 0, selectAbort = null;
 
   function publishProjects(list, currentProjectId) {
     if (typeof onProjects !== 'function') return;
@@ -240,9 +241,10 @@ export function createWorkspaceMonitor(transport, { clear, render, status, graph
     l.running = true;
     l.queued = false;
     const abort = l.abort = new AbortController();
-    const control = { again: false, busy: false, forbidden: false, stage: 'sdk', first: null,
+    const control = { again: false, busy: false, forbidden: false, superseded: false, stage: 'sdk', first: null,
       note(reason, code) { this.first ??= failureText(this.stage, reason, code); },
       fail(reason, code) { this.note(reason, code); return refusal(); } };
+    l.control = control;
     // Latch the deadline before abort listeners can report a second cause.
     const timeout = new Promise((_, reject) => {
       l.limit = setTimer(() => {
@@ -250,18 +252,21 @@ export function createWorkspaceMonitor(transport, { clear, render, status, graph
       }, deadline);
     });
     void Promise.race([read(l, abort.signal, control), timeout]).catch(() => {
+      if (control.superseded || !alive(l)) return;
       control.note('other');
-      if (!alive(l)) return;
       if (visibleData && scope && !control.forbidden && ++consecutiveFailures < 3) {
         const softDetail = control.busy ? `${LABEL[scope.state]} · 项目正忙，看板会自动重试` : `${LABEL[scope.state]} · 刷新暂未完成，稍后重试`;
         publish(scope.state, softDetail);
       } else {
-        clearScope('unavailable', control.first);
+        // Keep the project switcher visible on non-forbidden read errors so the user
+        // is never trapped on a broken or cleared project without a way to switch back.
+        clearScope('unavailable', control.first, true, { keepProjects: !control.forbidden });
       }
     }).finally(() => {
       clearTimer(l.limit);
       l.limit = undefined;
-      l.abort = undefined;
+      if (l.abort === abort) l.abort = undefined;
+      if (l.control === control) l.control = undefined;
       l.running = false;
       if (!alive(l)) return;
       if (!control.busy && (l.queued || control.again)) enqueue(l);
@@ -271,9 +276,13 @@ export function createWorkspaceMonitor(transport, { clear, render, status, graph
   function suspend(keepView = false) {
     const old = life;
     life = null;
+    selectToken += 1;
+    selectAbort?.abort();
+    selectAbort = null;
     if (old) {
       clearTimer(old.poll);
       clearTimer(old.limit);
+      if (old.control) old.control.superseded = true;
       old.abort?.abort();
     }
     // Tab visibility changes pause polling while preserving the rendered view;
@@ -344,29 +353,50 @@ export function createWorkspaceMonitor(transport, { clear, render, status, graph
   async function selectProject(targetProjectId) {
     if (stopped || !life || !id(targetProjectId) || scope?.projectId === targetProjectId) return false;
     const l = life;
+    selectAbort?.abort();
+    const myToken = ++selectToken;
+    const abort = selectAbort = new AbortController();
+    const selectTimeout = setTimer(() => abort.abort(), Math.min(deadline, 12000));
     try {
       if (!l.ready) {
         await transport.ready();
-        if (!alive(l)) return false;
+        if (!alive(l) || myToken !== selectToken) return false;
         l.ready = true;
       }
       const response = await transport.fetch(`${PREFIX}/select`, {
-        method: 'POST', cache: 'no-store',
+        method: 'POST', cache: 'no-store', signal: abort.signal,
         headers: { 'content-type': 'application/json' },
         body: JSON.stringify({ projectId: targetProjectId }),
       });
-      if (!alive(l) || !response?.ok) return false;
+      if (!alive(l) || myToken !== selectToken) return false;
+      if (!response?.ok) {
+        if (scope && readable(scope)) publish(scope.state, `${LABEL[scope.state]} · 所选项目已清理或暂不可用`);
+        enqueue(l);
+        return false;
+      }
       const body = await response.json();
-      if (!alive(l)) return false;
+      if (!alive(l) || myToken !== selectToken) return false;
       const next = discovery(body);
-      if (!readable(next)) return false;
+      if (!readable(next)) {
+        if (scope && readable(scope)) publish(scope.state, `${LABEL[scope.state]} · 所选项目已清理或暂不可用`);
+        enqueue(l);
+        return false;
+      }
+      if (l.control) l.control.superseded = true;
       l.abort?.abort();
       applyDiscovery(next);
       selection += 1;
       enqueue(l);
       return true;
     } catch {
+      if (alive(l) && myToken === selectToken) {
+        if (scope && readable(scope)) publish(scope.state, `${LABEL[scope.state]} · 切换超时或项目不可用，已保持当前视图`);
+        enqueue(l);
+      }
       return false;
+    } finally {
+      clearTimer(selectTimeout);
+      if (selectAbort === abort) selectAbort = null;
     }
   }
 

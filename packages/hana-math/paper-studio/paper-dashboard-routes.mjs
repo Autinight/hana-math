@@ -5,7 +5,7 @@ import path from 'node:path';
 import { dashboardHeaders } from '../dashboard-request.mjs';
 import { LIVE_APP } from '../ui/dashboard/live-protocol.mjs';
 import { PAPER_ID_RE, VERSION_RE } from './paper-store.mjs';
-import { loadVersionReviews } from './paper-tools.mjs';
+import { loadVersionReviews, loadVersionDiagnoses, classifyVersionDiagnoses } from './paper-tools.mjs';
 
 export const PAPERS_ROUTE_PREFIX = '/papers/api';
 
@@ -77,7 +77,7 @@ export function registerPaperDashboardRoutes(app, paperService, { texCompiler = 
       const versions = await Promise.all((detail.versions || []).map(async v => {
         const buildDir = store.absolutePath(paperId, `versions/${v.version}/builds/latest`);
         const manuscriptDir = store.absolutePath(paperId, `versions/${v.version}/manuscript`);
-        const [hasPdf, hasZip, hasManifest, hasLog, hasBbl, hasMainTex, auditList, refereeList] = await Promise.all([
+        const [hasPdf, hasZip, hasManifest, hasLog, hasBbl, hasMainTex, auditList, refereeList, diagnosisList] = await Promise.all([
           fileExistsNonEmpty(path.join(buildDir, 'main.pdf')),
           fileExistsNonEmpty(path.join(buildDir, 'arxiv-source.zip')),
           fileExistsNonEmpty(path.join(buildDir, 'DELIVERY_MANIFEST.md')),
@@ -86,9 +86,12 @@ export function registerPaperDashboardRoutes(app, paperService, { texCompiler = 
           fileExistsNonEmpty(path.join(manuscriptDir, 'main.tex')),
           loadVersionReviews(store, paperId, v.version, 'audit'),
           loadVersionReviews(store, paperId, v.version, 'referee'),
+          loadVersionDiagnoses(store, paperId, v.version),
         ]);
         const latestAudit = auditList.at(-1) || null;
         const latestReferee = refereeList.at(-1) || null;
+        const { latestDelivery, latestAny } = classifyVersionDiagnoses(diagnosisList);
+        const latestDiag = latestDelivery || latestAny;
         return {
           ...v,
           artifacts: {
@@ -98,13 +101,22 @@ export function registerPaperDashboardRoutes(app, paperService, { texCompiler = 
             hasLog,
             hasBbl,
           },
+          latestDiagnosis: latestDiag ? {
+            file: latestDiag.file,
+            summary: typeof latestDiag.data?.summary === 'string' ? latestDiag.data.summary : '',
+            issueCount: Array.isArray(latestDiag.data?.issues) ? latestDiag.data.issues.length : 0,
+            issues: Array.isArray(latestDiag.data?.issues) ? latestDiag.data.issues.slice(0, 40) : [],
+            untouchedSections: Array.isArray(latestDiag.data?.untouchedSections) ? latestDiag.data.untouchedSections : [],
+          } : null,
           latestReviews: {
-            auditor: latestAudit ? {
-              round: latestAudit.round,
-              verdict: latestAudit.verdict,
-              summary: latestAudit.summary,
-              issueCount: (latestAudit.issues || []).length,
-            } : null,
+            ...(latestAudit ? {
+              legacyAuditor: {
+                round: latestAudit.round,
+                verdict: latestAudit.verdict,
+                summary: latestAudit.summary,
+                issueCount: (latestAudit.issues || []).length,
+              },
+            } : {}),
             referee: latestReferee ? {
               round: latestReferee.round,
               verdict: latestReferee.verdict,

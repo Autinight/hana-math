@@ -12,9 +12,12 @@ import {
   createPaperToolHandlers,
   registerPaperStudioTools,
   loadVersionReviews,
+  loadVersionDiagnoses,
+  classifyVersionDiagnoses,
   readManuscriptTexFiles,
 } from './paper-tools.mjs';
 import {
+  REVISION_SCOPES,
   computeOpenMustFixIssues,
   scanManuscriptTex,
   evaluateReadinessGate,
@@ -39,7 +42,7 @@ function check(ok, code, message, extra) {
 
 function buildDraftKickoffPrompt({ meta, skeleton }) {
   const lines = [
-    `# Pipeline A — Autonomous V1 Drafting Kickoff`,
+    `# Paper Studio 2.0 — V1 Drafting Kickoff (Stage 0 -> Stage 4)`,
     '',
     `You have been assigned to draft **${meta.title}** (\`${meta.paperId}\`, version \`v1\`).`,
     '',
@@ -50,39 +53,48 @@ function buildDraftKickoffPrompt({ meta, skeleton }) {
     '## Seeded Workspace Files (already created)',
     '- `BRIEF.md`, `NARRATIVE.md`, `NOTATION.md`, `STYLE_GUIDE.md`, `REFERENCE_LEDGER.json`, `versions/v1/manuscript/{macros.tex,refs.bib}`',
     '',
-    '## Execute Pipeline A End-to-End (Zero Interruption Until v1 READY or Hard Blocker)',
-    '- **Note on `paper_dispatch`**: Dispatches run asynchronously in the background and return immediately with `runId` and Host `taskId`(s). Wait for dispatched tasks using the native `task` tool (or read completed output via `paper_dispatch({ action: "status" | "result", runId })`) instead of re-dispatching duplicates.',
-    '1. Read `NARRATIVE.md`, `NOTATION.md`, `BRIEF.md`, `STYLE_GUIDE.md`, and `paper_source_graph({ action: "skeleton" })`. Reconcile any notation collisions in `NOTATION.md` and `versions/v1/manuscript/macros.tex`.',
-    '2. Write `OUTLINE.md` mapping each section to curated pivot `factIds`.',
-    '3. Dispatch `paper-writer` via `paper_dispatch` (parallel across independent sections where appropriate) to write `main.tex` + `sections/*.tex` + `refs.bib`. Compile full manuscript via `paper_compile` until `ok: true` with 0 errors and 0 undefined refs.',
-    '4. Dispatch `paper-auditor` and `paper-citation` in parallel (max 2 rounds). Fix all `must-fix` audit issues and citation mismatches/hallucinations via targeted `paper-writer` patches and recompile.',
-    '5. Dispatch `paper-referee` for blind standalone review (max 2 rounds; Round 2 automatically receives open issues, your Author Response, and unified diff). Fix all mathematical `must-fix` issues and recompile.',
-    '6. Call `paper_deliver` to stamp `READY` (or `DRAFT-v1` if hitting a hard blocker or round budget) and deliver `main.pdf` + `arxiv-source.zip` + `DELIVERY_MANIFEST.md`.',
+    '## Execute Stage 0 -> Stage 4 End-to-End',
+    '- **Note on `paper_dispatch` (CRITICAL)**: Dispatches run asynchronously in the background and return immediately with `runId` and Host `taskId`(s). Completion results are delivered automatically on the next turn—simply end your turn to receive them. **NEVER pass terminal parameters like `match` to the native `task` tool, and do NOT poll `task(wait)` in a loop.** Use `paper_dispatch({ action: "status" | "result", runId })` if you need to check progress on demand.',
+    '- **Role Write Boundaries**: You own planning/control docs (`OUTLINE.md`, `BRIEF.md`, `NOTATION.md`, `STYLE_GUIDE.md`); NEVER edit `versions/vN/manuscript/*.tex` or `refs.bib` directly (dispatch `paper-writer` for `.tex` edits and `paper-citation` via `paper_ledger_update` for bibliography/ledger updates).',
+    '- **Stage 0 (Directed Setup & Literature Pooling — REQUIRED BEFORE STAGE 1)**: Inspect `NARRATIVE.md`, `NOTATION.md`, `BRIEF.md`, `STYLE_GUIDE.md`, `paper_source_graph({ action: "skeleton" })`, and query `paper_source_memory` on demand (and read-only `search_arxiv_theorems` for classical statements/notation). First write the logical proof order and directed search list into `OUTLINE.md`. Then dispatch `paper-citation` (`stage: "pre_draft"`) to verify literature via Matlas + web and populate `REFERENCE_LEDGER.json` (with `role`, `motivation`, `verifiedNote`) and `refs.bib`. Wait for Stage 0 `paper-citation` to finish BEFORE dispatching `paper-writer` (enforced mechanically).',
+    '- **Stage 1 (Statements-Only Skeleton)**: Dispatch `paper-writer` to write the 2–4 page statements-only skeleton in place in `versions/v1/manuscript/sections/*.tex` (definitions, exact `Theorem`/`Proposition`/`Lemma`/`Corollary` statements, 1–2 sentence transitions, `% PROOF_TODO` placeholders, NO `\\begin{proof}` yet) plus the two-tier `NOTATION.md`, and verify `paper_compile`. Then run two checks in parallel: (a) your own source check (headline targets not weakened, no `[GAP]`); (b) `paper-reader` cold read (`mode: "skeleton-check"`, writes `versions/v1/reviews/diagnosis-skeleton-v1.json`) for skimmability, notation load, and separation of conceptual spine vs calculations. Halt on confirmed `[GAP]`; allow at most 1 skeleton revision round (via `paper-writer`), then lock interfaces.',
+    '- **Stage 2 (Fill Body Proofs)**: Dispatch `paper-writer` to replace `% PROOF_TODO` in place with complete `\\begin{proof}` blocks and compile cleanly (dispatch strongly coupled main-spine sections sequentially by dependency; decoupled appendices/branches may run in parallel). Coordinate any writer-reported `SKELETON_ADJUSTMENT` cleanly.',
+    '- **Stage 3 (Post-Body Overview)**: Only after Sections 2–N compile cleanly and labels stabilize, dispatch a single `paper-writer` to write `sections/introduction.tex`, the `Abstract` in `main.tex`, and substantive `Remark`s (skip filler Conclusions) using the finalized body + motivated `REFERENCE_LEDGER.json`, then compile the full manuscript with 0 errors and 0 undefined refs/cites.',
+    '- **Stage 4 (Final Gate + Delivery + Non-Blocking Reader Checkup)**:',
+    '  1. Dispatch `paper-referee` (blind mathematical review — sole mathematical arbiter) and `paper-citation` (`stage: "audit"`, `round: 1`, which verifies every in-text `\\cite` claim and records `citation-round-1.json`) in parallel, and perform your 2-item source check (headline theorems not weakened; source numerical/polynomial coefficients not miscopied). Fix concrete `must-fix` issues via `paper-writer` (`.tex`) and/or `paper-citation` (`refs.bib` / ledger), then re-verify incrementally by changed scope (max 2 rounds). Pure `refs.bib` edits never invalidate a passing Blind Referee; if only non-mathematical citation/background wording changed after Referee `accept` (and fresh `paper_compile` + `paper-citation` `stage: "audit"` passed), call `paper_deliver({ confirmMicroEdit: true, staleDiffSummary: "..." })` instead of rerunning Referee.',
+    '  2. Call `paper_deliver` to freeze `v1 READY` (or `DRAFT-v1` on hard blocker/budget cap) and deliver `main.pdf` + `arxiv-source.zip` + `DELIVERY_MANIFEST.md`.',
+    '  3. Immediately after `v1 READY` is stamped (non-blocking), dispatch `paper-reader` once (`mode: "delivery-checkup"`) to write `versions/v1/reviews/diagnosis-delivery-v1.json` (preserving `diagnosis-skeleton-v1.json`, reporting concrete dissatisfaction items + `untouchedSections`). Present the delivered `v1 READY` artifacts together with the Reader dissatisfaction list so the user can decide whether to launch a guided `v2`.',
     '',
     '**Hard Circuit Breakers (pause & deliver DRAFT-v1 only for these)**:',
-    '- Confirmed source Fact Graph mathematical `[GAP]` (`isSourceGraphGap: true` or unbridgeable writer `[GAP:]`) — never fabricate proofs; report clearly so the user can close the gap in the source project and resume here.',
+    '- Confirmed mathematical `[GAP]` that cannot be closed from the source project — never fabricate proofs; report clearly so the user can close the gap in the source project and resume here.',
     '- Unresolved `must-fix` remaining after exhausting the 2-round budget.',
   ];
   return lines.join('\n');
 }
 
-function buildPolishKickoffPrompt({ meta, baseVersion, newVersion, theme, instructions }) {
+function buildPolishKickoffPrompt({ meta, baseVersion, newVersion, theme, revisionScope, instructions, priorDiagnosisFile }) {
   const lines = [
-    `# Pipeline B — Polishing Kickoff (${baseVersion} -> ${newVersion})`,
+    `# Paper Studio 2.0 — Stage 5 Guided Revision (${baseVersion} -> ${newVersion})`,
     '',
-    `You are polishing **${meta.title}** (\`${meta.paperId}\`).`,
+    `You are revising **${meta.title}** (\`${meta.paperId}\`) under user guidance.`,
     `- **Frozen Baseline (\`currentVersion\`)**: \`${baseVersion}\` (immutable READY snapshot — never damaged even if \`${newVersion}\` ends as DRAFT)`,
     `- **Active Target Version**: \`${newVersion}\` (cloned from \`${baseVersion}/manuscript/\`)`,
-    `- **Polish Theme**: \`${theme}\``,
-    ...(instructions ? [`- **User Instructions**: ${instructions}`] : []),
+    `- **Theme**: \`${theme}\``,
+    `- **Initial Revision Scope**: \`${revisionScope || 'math'}\` (update honestly at \`paper_deliver\` based on actual changes: \`prose_only\` | \`citation_only\` | \`math\`)`,
+    ...(priorDiagnosisFile ? [`- **Prior Reader Checkup**: \`${priorDiagnosisFile}\` (consult if user referenced Reader items)`] : []),
+    ...(instructions ? [`- **User Guidance**: ${instructions}`] : []),
     '',
-    '## Execute Pipeline B End-to-End',
-    `1. Dispatch \`paper-reader\` (cold reader, zero source access) to diagnose \`versions/${newVersion}/manuscript/\` and write \`versions/${newVersion}/reviews/diagnosis-${baseVersion}.json\`.`,
-    `2. Synthesize \`versions/${newVersion}/polish-plan.json\` combining user instructions, cold-reader diagnosis, and any prior \`should-fix\`/\`minor\` referee notes. You are free to reorganize proofs, merge fragmented micro-lemmas, add proof roadmaps, and rewrite the Introduction.`,
-    `3. Dispatch \`paper-writer\` to refactor/polish \`versions/${newVersion}/manuscript/\` and compile cleanly via \`paper_compile\`.`,
-    `4. Gate \`${newVersion}\` by dispatching \`paper-referee\` (cold-start blind review — core mathematical gate, must-fix=0) and \`paper-auditor\` (lightweight headline-theorem fidelity check only) in parallel. Allow at most 1 repair round.`,
-    `5. Dispatch \`paper-reader\` to re-read \`${newVersion}\` and confirm readability improvement against the initial diagnosis.`,
-    `6. Call \`paper_deliver({ version: "${newVersion}" })\` to promote \`currentVersion = ${newVersion}\` if all gates pass (or preserve \`DRAFT-${newVersion}\` with \`currentVersion\` safely staying at \`${baseVersion}\`).`,
+    '## Execute Stage 5 End-to-End',
+    '1. Select the lightest sufficient edit path based on the user guidance:',
+    '   - If new references are requested, dispatch `paper-citation` (`stage: "revision"`) first to verify via Matlas/web and update `REFERENCE_LEDGER.json` + `refs.bib`.',
+    '   - For targeted edits or single-section rewrites, issue a precise edit brief to `paper-writer` (`patch` for localized fixes, full-file `write` for rewrites) and run `paper_compile`.',
+    '   - For major structural refactoring or incorporating newly proved source-project theorems, re-run Stage 1 (update statements-only skeleton) -> Stage 2 (fill proofs) -> Stage 3 (sync Introduction/Abstract/Remarks) on the affected sections.',
+    '2. **Diff-Driven Re-Verification Gate** (max 1 repair round):',
+    '   - `prose_only` (no formulas, theorem statements, proof logic, or citations touched): `paper_compile` + semantic verification.',
+    '   - `citation_only` (citations/bibliography/literature context only): `paper_compile` + `paper-citation` audit.',
+    '   - `math` (any formula, statement, lemma factoring, or proof edit): `paper_compile` + `paper-referee` blind review + your 2-item source check (headlines not weakened & source coefficients not miscopied) (+ `paper-citation` if citations changed).',
+    `3. Call \`paper_deliver({ version: "${newVersion}", revisionScope })\` to promote \`currentVersion = ${newVersion}\` if gates pass (otherwise preserve \`DRAFT-${newVersion}\` while \`currentVersion\` stays safely at \`${baseVersion}\`).`,
+    `4. Immediately after \`${newVersion} READY\` is stamped (non-blocking), dispatch \`paper-reader\` (\`mode: "post-revision-checkup"\`) to write \`versions/${newVersion}/reviews/diagnosis-revision-${newVersion}.json\` confirming resolved/remaining items and present the result to the user.`,
   ];
   return lines.join('\n');
 }
@@ -93,6 +105,7 @@ export function createPaperService(sdk, {
   createCore = null,
   readCore = null,
   texCompiler = null,
+  literature = null,
   readQuery = null,
   paperStore = null,
   sourceReader = null,
@@ -164,6 +177,7 @@ export function createPaperService(sdk, {
     waiveIssues = [],
     confirmMicroEdit = false,
     staleDiffSummary = null,
+    revisionScope = undefined,
   } = {}) {
     const pid = validatePaperId(paperId);
     const meta = await store.readPaperMeta(pid);
@@ -186,20 +200,31 @@ export function createPaperService(sdk, {
     const texScan = scanManuscriptTex(texFiles);
     const headlineCheck = await reader.verifyHeadlineFacts(meta.sources);
     const ledger = await store.readJson(pid, 'REFERENCE_LEDGER.json').catch(() => ({ schemaVersion: 1, entries: [] }));
-    const auditReviews = await loadVersionReviews(store, pid, ver, 'audit');
+    const citationReviews = await loadVersionReviews(store, pid, ver, 'citation');
     const refereeReviews = await loadVersionReviews(store, pid, ver, 'referee');
+    const diagnoses = await loadVersionDiagnoses(store, pid, ver);
+    const { latestDelivery, latestAny } = classifyVersionDiagnoses(diagnoses);
+    const effectiveRevisionScope = REVISION_SCOPES.includes(revisionScope)
+      ? revisionScope
+      : (REVISION_SCOPES.includes(versionStatus?.polishPlan?.revisionScope)
+        ? versionStatus.polishPlan.revisionScope
+        : 'math');
 
     const gate = evaluateReadinessGate({
       manuscriptDigest: digestInfo.digest,
+      texDigest: digestInfo.texDigest,
+      citationDigest: digestInfo.citationDigest,
       compileSummary,
       texScan,
       headlineCheck,
       ledger,
-      auditReviews,
+      citationReviews,
       refereeReviews,
       waivedIssues: waiveIssues,
       confirmMicroEdit,
       staleDiffSummary,
+      pipeline: versionStatus?.pipeline || 'draft',
+      revisionScope: effectiveRevisionScope,
     });
 
     if (gate.ready) {
@@ -249,17 +274,32 @@ export function createPaperService(sdk, {
     }
 
     const refreshedMeta = await store.readPaperMeta(pid);
+    const latestDiagnosis = latestDelivery || latestAny;
+    const expectedCheckupMode = (versionStatus?.pipeline || 'draft') === 'polish' ? 'post-revision-checkup' : 'delivery-checkup';
+    const expectedCheckupFile = (versionStatus?.pipeline || 'draft') === 'polish'
+      ? `versions/${ver}/reviews/diagnosis-revision-${ver}.json`
+      : `versions/${ver}/reviews/diagnosis-delivery-${ver}.json`;
     return {
       ok: true,
       paperId: pid,
       version: ver,
       stamp,
       ready: gate.ready,
+      revisionScope: gate.revisionScope,
       currentVersion: refreshedMeta.currentVersion,
       manuscriptDigest: digestInfo.digest,
       blockers: gate.blockers,
       warnings: gate.warnings,
       waivedApplied: gate.waivedApplied,
+      readerDiagnosis: latestDiagnosis ? {
+        file: latestDiagnosis.file,
+        mode: latestDiagnosis.data?.mode ?? null,
+        summary: latestDiagnosis.data?.summary ?? null,
+        issueCount: Array.isArray(latestDiagnosis.data?.issues) ? latestDiagnosis.data.issues.length : 0,
+      } : null,
+      ...(gate.ready && !latestDelivery ? {
+        nextHint: `Version ${ver} is now READY and frozen. Dispatch paper-reader once (mode:"${expectedCheckupMode}", non-blocking) to leave a cold-read dissatisfaction list in ${expectedCheckupFile} so the user can decide whether to launch a guided revision.`,
+      } : {}),
       artifacts: {
         pdfPath,
         pdfBytes: pdfStat.size,
@@ -464,12 +504,20 @@ export function createPaperService(sdk, {
       `Base version ${baseVersion} must be READY and frozen`);
 
     const theme = ['structure', 'prose', 'custom'].includes(args.theme) ? args.theme : 'structure';
+    const revisionScope = REVISION_SCOPES.includes(args.revisionScope)
+      ? args.revisionScope
+      : (theme === 'prose' ? 'prose_only' : 'math');
     const instructions = typeof args.instructions === 'string' ? args.instructions.trim() : '';
+    const baseDiagnoses = await loadVersionDiagnoses(store, pid, baseVersion);
+    const { latestDelivery: baseDeliveryDiag, latestAny: baseAnyDiag } = classifyVersionDiagnoses(baseDiagnoses);
+    const priorDiagnosisFile = (baseDeliveryDiag || baseAnyDiag)?.file ?? null;
 
     const polishPlan = {
-      schemaVersion: 1,
+      schemaVersion: 2,
       theme,
+      revisionScope,
       baseVersion,
+      priorDiagnosisFile,
       instructions,
       createdAt: Date.now(),
       goals: [],
@@ -482,9 +530,17 @@ export function createPaperService(sdk, {
     const newVersion = nextStatus.version;
 
     if (meta.editorSession?.sessionPath) {
-      bindings.updateVersion(meta.editorSession.sessionPath, newVersion);
+      bindings.updateVersion(meta.editorSession.sessionPath, newVersion, 'polish');
       if (typeof sendEditorMessage === 'function') {
-        const msg = buildPolishKickoffPrompt({ meta, baseVersion, newVersion, theme, instructions });
+        const msg = buildPolishKickoffPrompt({
+          meta,
+          baseVersion,
+          newVersion,
+          theme,
+          revisionScope,
+          instructions,
+          priorDiagnosisFile,
+        });
         await sendEditorMessage(sdk, meta.editorSession, msg);
       }
     }
@@ -494,7 +550,9 @@ export function createPaperService(sdk, {
       paperId: pid,
       pipeline: 'polish',
       theme,
+      revisionScope,
       baseVersion,
+      priorDiagnosisFile,
       version: newVersion,
       currentVersion: meta.currentVersion,
       editorSession: meta.editorSession
@@ -536,7 +594,12 @@ export function createPaperService(sdk, {
       const st = await store.readVersionStatus(pid, ver).catch(() => null);
       const compile = await store.readJson(pid, `versions/${ver}/builds/latest/summary.json`).catch(() => null);
       const auditReviews = await loadVersionReviews(store, pid, ver, 'audit');
+      const citationReviews = await loadVersionReviews(store, pid, ver, 'citation');
       const refereeReviews = await loadVersionReviews(store, pid, ver, 'referee');
+      const diagnoses = await loadVersionDiagnoses(store, pid, ver);
+      const { latestSkeleton, latestDelivery, latestAny } = classifyVersionDiagnoses(diagnoses);
+      const latestDiagnosis = latestDelivery || latestAny;
+      const latestCitationAudit = citationReviews.at(-1) || null;
       const sections = (await store.listFiles(pid, `versions/${ver}/manuscript/sections`))
         .map(f => f.slice(`versions/${ver}/manuscript/sections/`.length));
       versionSummaries.push({
@@ -545,6 +608,7 @@ export function createPaperService(sdk, {
         status: st?.status || 'UNKNOWN',
         frozen: Boolean(st?.frozen),
         baseVersion: st?.baseVersion ?? null,
+        revisionScope: st?.polishPlan?.revisionScope ?? null,
         sections,
         compile: compile ? {
           ok: compile.ok,
@@ -553,16 +617,40 @@ export function createPaperService(sdk, {
           warnings: compile.warnings,
           manuscriptDigest: compile.manuscriptDigest,
         } : null,
-        auditor: {
-          rounds: auditReviews.length,
-          openMustFixCount: computeOpenMustFixIssues(auditReviews).length,
-          latestVerdict: auditReviews.at(-1)?.verdict ?? null,
+        citationAudit: {
+          rounds: citationReviews.length,
+          latestVerdict: latestCitationAudit?.verdict ?? null,
+          openMustFixCount: latestCitationAudit?.openMustFixCount ?? 0,
         },
         referee: {
           rounds: refereeReviews.length,
           openMustFixCount: computeOpenMustFixIssues(refereeReviews).length,
           latestVerdict: refereeReviews.at(-1)?.verdict ?? null,
         },
+        reader: {
+          count: diagnoses.length,
+          files: diagnoses.map(d => d.file),
+          latestFile: latestDiagnosis?.file ?? null,
+          issueCount: Array.isArray(latestDiagnosis?.data?.issues) ? latestDiagnosis.data.issues.length : 0,
+          summary: typeof latestDiagnosis?.data?.summary === 'string' ? latestDiagnosis.data.summary : null,
+          skeletonCheck: latestSkeleton ? {
+            file: latestSkeleton.file,
+            issueCount: Array.isArray(latestSkeleton.data?.issues) ? latestSkeleton.data.issues.length : 0,
+            summary: typeof latestSkeleton.data?.summary === 'string' ? latestSkeleton.data.summary : null,
+          } : null,
+          deliveryCheckup: latestDelivery ? {
+            file: latestDelivery.file,
+            issueCount: Array.isArray(latestDelivery.data?.issues) ? latestDelivery.data.issues.length : 0,
+            summary: typeof latestDelivery.data?.summary === 'string' ? latestDelivery.data.summary : null,
+          } : null,
+        },
+        ...(auditReviews.length > 0 ? {
+          legacyAuditor: {
+            rounds: auditReviews.length,
+            openMustFixCount: computeOpenMustFixIssues(auditReviews).length,
+            latestVerdict: auditReviews.at(-1)?.verdict ?? null,
+          },
+        } : {}),
       });
     }
 
@@ -658,6 +746,39 @@ export function createPaperService(sdk, {
     };
   }
 
+  async function handlesSession(ctx) {
+    if (!isPlainObject(ctx) || typeof ctx.sessionPath !== 'string' || !ctx.sessionPath) return false;
+    try {
+      await bindings.resolve(ctx);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  async function handlesLiteratureSession(ctx) {
+    if (!isPlainObject(ctx) || typeof ctx.sessionPath !== 'string' || !ctx.sessionPath) return false;
+    try {
+      const binding = await bindings.resolve(ctx);
+      return binding.roleId === 'paper-citation' || binding.roleId === 'paper-editor';
+    } catch {
+      return false;
+    }
+  }
+
+  async function searchArxivTheorems(args, ctx) {
+    await bindings.authorize('search_arxiv_theorems', ctx);
+    check(literature && typeof literature.search === 'function', 'PAPER_LITERATURE_UNAVAILABLE',
+      'Matlas literature service is not configured for Paper Studio');
+    check(isPlainObject(args) && typeof args.query === 'string' && args.query.trim().length > 0
+      && !args.query.includes('\0') && Buffer.byteLength(args.query) <= 16384,
+    'PAPER_INVALID_INPUT', 'search_arxiv_theorems requires a non-empty query string (<=16384 bytes)');
+    const numResults = args.num_results === undefined || args.num_results === null ? 10 : args.num_results;
+    check(Number.isInteger(numResults) && numResults >= 1 && numResults <= 100,
+      'PAPER_INVALID_INPUT', 'num_results must be an integer between 1 and 100');
+    return literature.search(args.query, numResults);
+  }
+
   async function invoke(args, ctx) {
     check(isPlainObject(args) && typeof args.action === 'string', 'PAPER_INVALID_INPUT', 'action is required');
     if (args.action === 'list_sources') return listSources(args);
@@ -701,6 +822,9 @@ export function createPaperService(sdk, {
     listSources,
     inspectSource,
     roleStatus,
+    handlesSession,
+    handlesLiteratureSession,
+    searchArxivTheorems,
     create,
     resume,
     polish,

@@ -22,11 +22,15 @@ import {
   REVIEW_SEVERITIES,
   REVIEW_CATEGORIES,
   LEDGER_STATUSES,
+  LEDGER_ROLES,
+  REVISION_SCOPES,
   validateReviewSubmission,
+  validateCitationAuditIssues,
   renderReviewMarkdown,
   computeOpenMustFixIssues,
   scanManuscriptTex,
   applyLedgerUpdates,
+  syncLedgerToRefsBib,
 } from './paper-review-schema.mjs';
 
 const isPlainObject = value => value !== null && typeof value === 'object' && !Array.isArray(value)
@@ -184,6 +188,43 @@ export async function loadVersionReviews(paperStore, paperId, version, prefix) {
   }
   items.sort((a, b) => (a.round || 0) - (b.round || 0));
   return items;
+}
+
+/** Load all reader diagnosis files (`diagnosis-*.json`) in a version reviews directory. */
+export async function loadVersionDiagnoses(paperStore, paperId, version) {
+  const files = await paperStore.listFiles(paperId, `versions/${version}/reviews`);
+  const re = new RegExp(`^versions/${version}/reviews/diagnosis-[A-Za-z0-9._-]+\\.json$`);
+  const items = [];
+  for (const file of files) {
+    if (!re.test(file)) continue;
+    try {
+      const data = await paperStore.readJson(paperId, file);
+      items.push({ file, data });
+    } catch {
+      // Skip unreadable diagnosis file
+    }
+  }
+  items.sort((a, b) => (a.file < b.file ? -1 : a.file > b.file ? 1 : 0));
+  return items;
+}
+
+/** Classify Reader diagnosis files into skeleton-check vs post-delivery/post-revision checkups. */
+export function classifyVersionDiagnoses(diagnoses = []) {
+  const skeletonChecks = [];
+  const deliveryCheckups = [];
+  for (const item of Array.isArray(diagnoses) ? diagnoses : []) {
+    const mode = typeof item?.data?.mode === 'string' ? item.data.mode : '';
+    const base = path.posix.basename(item?.file || '');
+    if (mode === 'skeleton-check' || /^diagnosis-skeleton-/i.test(base)) {
+      skeletonChecks.push(item);
+    } else {
+      deliveryCheckups.push(item);
+    }
+  }
+  const latestSkeleton = skeletonChecks.at(-1) || null;
+  const latestDelivery = deliveryCheckups.at(-1) || null;
+  const latestAny = latestDelivery || latestSkeleton || null;
+  return { skeletonChecks, deliveryCheckups, latestSkeleton, latestDelivery, latestAny };
 }
 
 /** Read all .tex files under versions/<version>/manuscript/ for scanning. */
@@ -356,7 +397,9 @@ export function createPaperToolHandlers({
     }
     if (args.action === 'write') {
       check(typeof args.content === 'string', 'PAPER_TOOL_INVALID_INPUT', 'content string is required');
-      const written = await paperStore.writeText(paperId, relPath, args.content);
+      const allowReviewArchive = roleId === 'paper-reader'
+        && /^versions\/v\d+\/reviews\/diagnosis-[A-Za-z0-9._-]+\.json$/.test(relPath);
+      const written = await paperStore.writeText(paperId, relPath, args.content, { allowReviewArchive });
       return { ok: true, ...written };
     }
     if (args.action === 'patch') {
@@ -399,7 +442,7 @@ export function createPaperToolHandlers({
     const binding = await bindings.authorize('paper_review_submit', ctx);
     const activeVersion = await resolveActiveVersion(binding);
     const { paperId, roleId } = binding;
-    const prefix = roleId === 'paper-auditor' ? 'audit' : 'referee';
+    const prefix = 'referee';
 
     const existingReviews = await loadVersionReviews(paperStore, paperId, activeVersion, prefix);
     const priorReviews = existingReviews.filter(r => r.round < (args?.round || 1));
@@ -413,6 +456,7 @@ export function createPaperToolHandlers({
       paperId,
       version: activeVersion,
       manuscriptDigest: digestInfo.digest,
+      texDigest: digestInfo.texDigest,
       submittedAt: Date.now(),
       ...validated,
     };
@@ -449,23 +493,91 @@ export function createPaperToolHandlers({
     const activeVersion = await resolveActiveVersion(binding);
     const { paperId, roleId } = binding;
 
+    const stage = ['pre_draft', 'audit', 'revision'].includes(args.stage) ? args.stage : null;
+    const rawEntries = args.entries === undefined || args.entries === null ? [] : args.entries;
+    const noExternalRefsNeeded = args.noExternalRefsNeeded === true;
+    const allowEmpty = stage === 'audit' || (stage === 'pre_draft' && noExternalRefsNeeded);
+
     const currentLedger = await paperStore.readJson(paperId, 'REFERENCE_LEDGER.json').catch(() => ({ schemaVersion: 1, entries: [] }));
-    const { ledger, countsByStatus } = applyLedgerUpdates(currentLedger, args.entries, { roleId });
+    const { ledger, countsByStatus } = applyLedgerUpdates(currentLedger, rawEntries, {
+      roleId,
+      allowEmpty,
+      stage,
+      noExternalRefsNeeded,
+    });
     await paperStore.writeJson(paperId, 'REFERENCE_LEDGER.json', ledger);
 
+    let syncedBibKeys = [];
+    const verStatus = await paperStore.readVersionStatus(paperId, activeVersion).catch(() => null);
+    if (!verStatus?.frozen && ledger.entries.length > 0) {
+      const bibRelPath = `versions/${activeVersion}/manuscript/refs.bib`;
+      const existingBib = await paperStore.readText(paperId, bibRelPath).catch(() => '');
+      const syncRes = syncLedgerToRefsBib(existingBib, ledger.entries);
+      if (syncRes.syncedKeys.length > 0) {
+        await paperStore.writeText(paperId, bibRelPath, syncRes.bibText);
+        syncedBibKeys = syncRes.syncedKeys;
+      }
+    }
+
+    const digestInfo = await paperStore.computeManuscriptDigest(paperId, activeVersion);
     const texFiles = await readManuscriptTexFiles(paperStore, paperId, activeVersion);
     const scan = scanManuscriptTex(texFiles);
-    const ledgerKeys = new Set(ledger.entries.map(e => e.key));
-    const missingFromLedgerKeys = scan.citeKeys.filter(k => !ledgerKeys.has(k));
+    const ledgerByKey = new Map(ledger.entries.map(e => [e.key, e]));
+    const missingFromLedgerKeys = scan.citeKeys.filter(k => !ledgerByKey.has(k));
 
     let roundPath = null;
-    if (Number.isInteger(args.round) && args.round >= 1 && args.round <= 20) {
-      roundPath = `versions/${activeVersion}/reviews/citation-round-${args.round}.json`;
+    let auditVerdict = null;
+    let auditIssues = [];
+    if (stage === 'pre_draft') {
+      roundPath = `versions/${activeVersion}/reviews/citation-pre-draft.json`;
       await paperStore.writeJson(paperId, roundPath, {
         schemaVersion: 1,
         paperId,
         version: activeVersion,
-        round: args.round,
+        stage: 'pre_draft',
+        noExternalRefsNeeded,
+        updatedAt: ledger.updatedAt,
+        countsByStatus,
+        entriesCount: ledger.entries.length,
+        entries: ledger.entries,
+      }, { allowReviewArchive: true });
+    } else if (stage === 'audit' || (Number.isInteger(args.round) && args.round >= 1 && args.round <= 20)) {
+      const existingAudits = await loadVersionReviews(paperStore, paperId, activeVersion, 'citation');
+      const effectiveRound = Number.isInteger(args.round) && args.round >= 1 && args.round <= 20
+        ? args.round
+        : (Number.isInteger(binding.round) && binding.round >= 1 && binding.round <= 20
+          ? binding.round
+          : Math.min(20, existingAudits.length + 1));
+      auditIssues = validateCitationAuditIssues(args.auditIssues);
+      const openMustFixCount = auditIssues.filter(i => i.severity === 'must-fix').length;
+      const hasLedgerProblems = missingFromLedgerKeys.length > 0
+        || scan.citeKeys.some(k => {
+          const entry = ledgerByKey.get(k);
+          return !entry || ['hallucinated', 'mismatch', 'unverified'].includes(entry.status);
+        });
+      if (args.auditVerdict !== undefined && args.auditVerdict !== null) {
+        check(['pass', 'issues-found'].includes(args.auditVerdict),
+          'PAPER_LEDGER_INVALID_INPUT', 'auditVerdict must be "pass" or "issues-found"');
+      }
+      auditVerdict = (openMustFixCount > 0 || hasLedgerProblems || args.auditVerdict === 'issues-found')
+        ? 'issues-found'
+        : 'pass';
+      const auditSummary = typeof args.auditSummary === 'string' ? args.auditSummary.trim().slice(0, 8192) : '';
+
+      roundPath = `versions/${activeVersion}/reviews/citation-round-${effectiveRound}.json`;
+      await paperStore.writeJson(paperId, roundPath, {
+        schemaVersion: 1,
+        paperId,
+        version: activeVersion,
+        round: effectiveRound,
+        stage: 'audit',
+        manuscriptDigest: digestInfo.digest,
+        texDigest: digestInfo.texDigest,
+        citationDigest: digestInfo.citationDigest,
+        verdict: auditVerdict,
+        summary: auditSummary,
+        issues: auditIssues,
+        openMustFixCount,
         updatedAt: ledger.updatedAt,
         countsByStatus,
         citedKeys: scan.citeKeys,
@@ -478,10 +590,14 @@ export function createPaperToolHandlers({
       ok: true,
       paperId,
       version: activeVersion,
+      ...(stage ? { stage } : {}),
       totalEntries: ledger.entries.length,
       countsByStatus,
       citedKeyCount: scan.citeKeys.length,
       missingFromLedgerKeys,
+      refsBibSynced: syncedBibKeys.length > 0,
+      syncedBibKeys,
+      ...(auditVerdict ? { auditVerdict, auditIssueCount: auditIssues.length } : {}),
       ...(roundPath ? { roundPath } : {}),
     };
   }
@@ -502,6 +618,7 @@ export function createPaperToolHandlers({
       waiveIssues: args?.waiveIssues,
       confirmMicroEdit: Boolean(args?.confirmMicroEdit),
       staleDiffSummary: typeof args?.staleDiffSummary === 'string' ? args.staleDiffSummary : null,
+      revisionScope: typeof args?.revisionScope === 'string' ? args.revisionScope : undefined,
       ctx,
     });
   }
@@ -523,7 +640,7 @@ export function buildPaperToolDefinitions({ handlers, paperService }) {
   const internalDefs = [
     {
       name: 'paper_source_graph',
-      description: 'Read-only access to mounted source project Fact Graphs (canonical mathematical truth). Granted to paper-editor, paper-writer, paper-auditor, and paper-citation only (never paper-referee or paper-reader). Actions: skeleton, map, get, batch_get, search, neighbors.',
+      description: 'Read-only access to mounted source project Fact Graphs (canonical mathematical truth). Granted to paper-editor, paper-writer, and paper-citation only (never paper-referee or paper-reader). Actions: skeleton, map, get, batch_get, search, neighbors.',
       parameters: {
         type: 'object',
         additionalProperties: false,
@@ -622,7 +739,7 @@ export function buildPaperToolDefinitions({ handlers, paperService }) {
     },
     {
       name: 'paper_review_submit',
-      description: 'Submit a schema-validated structured review (AUD-* for paper-auditor, REF-* for paper-referee). Persists JSON and auto-renders a human-readable Markdown review sheet. Round >= 2 must account for every open issue from the prior round in resolutions.',
+      description: 'Paper Referee only: submit a schema-validated blind mathematical review (REF-* issue IDs). Persists JSON and auto-renders a human-readable Markdown review sheet. Round >= 2 must account for every open issue from the prior round in resolutions.',
       parameters: {
         type: 'object',
         additionalProperties: false,
@@ -651,7 +768,6 @@ export function buildPaperToolDefinitions({ handlers, paperService }) {
                     endLine: { type: 'integer', minimum: 1 },
                     label: { type: 'string' },
                     quote: { type: 'string' },
-                    factIds: { type: 'array', items: { type: 'string' } },
                   },
                 },
                 problem: { type: 'string' },
@@ -683,16 +799,36 @@ export function buildPaperToolDefinitions({ handlers, paperService }) {
     },
     {
       name: 'paper_ledger_update',
-      description: 'Update REFERENCE_LEDGER.json citation verification verdicts (verified / mismatch / unverified / hallucinated; user_accepted for print-only monographs by editor) and scan manuscript \\cite{} coverage.',
+      description: 'Update REFERENCE_LEDGER.json (Stage 0 pre-draft candidate pooling with role/motivation/verifiedNote, OR Stage 4/5 manuscript citation-fidelity audit with stage:"audit", auditVerdict, auditSummary, auditIssues), automatically sync verified/correctedBibtex entries to active refs.bib, and record formal citation-round-N.json audit proof for READY delivery.',
       parameters: {
         type: 'object',
         additionalProperties: false,
-        required: ['entries'],
         properties: {
           round: { type: 'integer', minimum: 1, maximum: 20 },
+          stage: { type: 'string', enum: ['pre_draft', 'audit', 'revision'] },
+          noExternalRefsNeeded: { type: 'boolean' },
+          auditVerdict: { type: 'string', enum: ['pass', 'issues-found'] },
+          auditSummary: { type: 'string' },
+          auditIssues: {
+            type: 'array',
+            maxItems: 200,
+            items: {
+              type: 'object',
+              additionalProperties: false,
+              required: ['key', 'problem'],
+              properties: {
+                key: { type: 'string' },
+                severity: { type: 'string', enum: ['must-fix', 'minor'] },
+                file: { type: 'string' },
+                quote: { type: 'string' },
+                problem: { type: 'string' },
+                suggestion: { type: 'string' },
+              },
+            },
+          },
           entries: {
             type: 'array',
-            minItems: 1,
+            minItems: 0,
             maxItems: 200,
             items: {
               type: 'object',
@@ -701,6 +837,9 @@ export function buildPaperToolDefinitions({ handlers, paperService }) {
               properties: {
                 key: { type: 'string' },
                 status: { type: 'string', enum: LEDGER_STATUSES },
+                role: { type: 'string', enum: LEDGER_ROLES },
+                motivation: { type: 'string' },
+                verifiedNote: { type: 'string' },
                 title: { type: 'string' },
                 authors: { type: 'array', items: { type: 'string' } },
                 year: { type: 'string' },
@@ -723,7 +862,7 @@ export function buildPaperToolDefinitions({ handlers, paperService }) {
     },
     {
       name: 'paper_dispatch',
-      description: 'Paper Editor only: non-blocking background dispatcher for specialized Paper Studio subagents (writer, auditor, referee, citation, reader) AND self-service polish version forking. Supply {role, task, ...} for a single dispatch or {items: [{role, task, ...}, ...]} for a parallel batch — returns immediately with runId and Host taskId(s) so you never hit tool RPC timeouts. Wait for background completion using the native task tool (results also deliver automatically on completion), or inspect/retrieve/stop via action:"status"|"result"|"stop" with runId. To start a new polishing branch (v2, v3...) directly from a frozen READY currentVersion without leaving this session, call action:"start_polish" with optional theme ("structure"|"prose"|"custom") and instructions.',
+      description: 'Paper Editor only: non-blocking background dispatcher for specialized Paper Studio subagents (writer, referee, citation, reader) AND self-service v2+ revision version forking. Supply {role, task, ...} for a single dispatch or {items: [{role, task, ...}, ...]} for a parallel batch — returns immediately with runId and Host taskId(s). Completion results are delivered automatically on the next turn; NEVER pass terminal parameters like "match" to task(wait) and do NOT busy-poll task(wait). Inspect progress on demand via action:"status"|"result"|"stop" with runId. Stage 0 prerequisite: write OUTLINE.md and complete paper-citation (stage:"pre_draft") before dispatching paper-writer on v1. To start a new guided revision branch (v2, v3...) from a frozen READY version, call action:"start_polish".',
       parameters: {
         type: 'object',
         additionalProperties: false,
@@ -731,9 +870,12 @@ export function buildPaperToolDefinitions({ handlers, paperService }) {
           action: { type: 'string', enum: ['dispatch', 'status', 'result', 'stop', 'start_polish'] },
           runId: { type: 'string' },
           theme: { type: 'string', enum: ['structure', 'prose', 'custom'] },
+          revisionScope: { type: 'string', enum: REVISION_SCOPES },
           instructions: { type: 'string' },
-          role: { type: 'string', enum: ['writer', 'auditor', 'referee', 'citation', 'reader'] },
+          role: { type: 'string', enum: ['writer', 'referee', 'citation', 'reader'] },
           task: { type: 'string' },
+          stage: { type: 'string', enum: ['pre_draft', 'audit', 'revision'] },
+          mode: { type: 'string', enum: ['skeleton-check', 'delivery-checkup', 'post-revision-checkup'] },
           version: { type: 'string', pattern: '^v[1-9][0-9]*$' },
           section: { type: 'string' },
           factIds: { type: 'array', items: { type: 'string' } },
@@ -749,8 +891,10 @@ export function buildPaperToolDefinitions({ handlers, paperService }) {
               additionalProperties: false,
               required: ['role', 'task'],
               properties: {
-                role: { type: 'string', enum: ['writer', 'auditor', 'referee', 'citation', 'reader'] },
+                role: { type: 'string', enum: ['writer', 'referee', 'citation', 'reader'] },
                 task: { type: 'string' },
+                stage: { type: 'string', enum: ['pre_draft', 'audit', 'revision'] },
+                mode: { type: 'string', enum: ['skeleton-check', 'delivery-checkup', 'post-revision-checkup'] },
                 section: { type: 'string' },
                 factIds: { type: 'array', items: { type: 'string' } },
                 files: { type: 'array', items: { type: 'string' } },
@@ -769,12 +913,13 @@ export function buildPaperToolDefinitions({ handlers, paperService }) {
     },
     {
       name: 'paper_deliver',
-      description: 'Paper Editor only: mechanically evaluate all release gates against the latest manuscriptDigest, stamp READY (freezing & promoting currentVersion) or DRAFT-vN, package main.pdf + arxiv-source.zip (with .bbl) + DELIVERY_MANIFEST.md, and stage attachments.',
+      description: 'Paper Editor only: mechanically evaluate release gates (compile + headline facts + ledger & Stage 4 citation audit + blind referee on texDigest, or diff-driven revisionScope on v2+), stamp READY (freezing & promoting currentVersion) or DRAFT-vN, package main.pdf + arxiv-source.zip (with .bbl) + DELIVERY_MANIFEST.md, and stage attachments. Pure refs.bib edits never invalidate a passing Blind Referee; if only non-mathematical citation/background wording changed after Referee accept (and fresh compile + citation audit passed), pass confirmMicroEdit:true with staleDiffSummary.',
       parameters: {
         type: 'object',
         additionalProperties: false,
         properties: {
           version: { type: 'string', pattern: '^v[1-9][0-9]*$' },
+          revisionScope: { type: 'string', enum: REVISION_SCOPES },
           waiveIssues: {
             type: 'array',
             items: {
@@ -801,7 +946,7 @@ export function buildPaperToolDefinitions({ handlers, paperService }) {
 
   const externalDef = {
     name: 'math_paper',
-    description: 'Paper Studio external entry tool — OPEN TO ANY HANA ASSISTANT. Use math_paper for all paper drafting, polishing, TeX compilation, and delivery (strictly read-only on source research projects; do not call math_project when starting or managing a paper). Recommended assistant startup workflow: (1) Call math_paper({action:"role_status"}) to verify the 6 Paper Studio roles (paper-editor, paper-writer, paper-auditor, paper-referee, paper-citation, paper-reader) have saved models in Math Settings; if any are unconfigured, ask the user to configure them under Math Settings -> 论文角色. (2) Call math_paper({action:"list_sources"}) to list all readable research projects, then math_paper({action:"inspect_source", projectId}) to inspect problem summary, goalState, completionFactIds, and candidate terminalFacts (strictly read-only, open to any assistant). (3) Call math_paper({action:"create", sources:[{projectId, label?, headlineFactIds?}], title?, brief?}) — title and brief are optional, and completed projects auto-inherit completionFactIds when headlineFactIds is omitted (for uncompleted projects, pass headlineFactIds picked from inspect_source). create mounts 1..N source projects read-only, auto-seeds the independent paper workspace, opens a user-visible home paper-editor session, and kicks off autonomous V1 drafting through compilation, audit/citation/referee review, and READY delivery; do NOT call internal paper_* tools from ordinary chats. (4) Use list/status to inspect progress, resume (paperId, optional instructions) to start a missing editor session or resume an existing workspace, polish (theme:"structure"|"prose"|"custom", instructions) to fork a frozen READY currentVersion into v2+ for readability/structural polishing, deliver to stage main.pdf + arxiv-source.zip + DELIVERY_MANIFEST.md, and archive to archive/unarchive.',
+    description: 'Paper Studio 2.0 external entry tool — OPEN TO ANY HANA ASSISTANT. Use math_paper for all paper drafting, guided revision/polishing, TeX compilation, and delivery (strictly read-only on source research projects; do not call math_project when starting or managing a paper). Recommended assistant startup workflow: (1) Call math_paper({action:"role_status"}) to verify the 5 Paper Studio roles (paper-editor, paper-writer, paper-referee, paper-citation, paper-reader) have saved models in Math Settings; if any are unconfigured, ask the user to configure them under Math Settings -> 论文角色. (2) Call math_paper({action:"list_sources"}) to list all readable research projects, then math_paper({action:"inspect_source", projectId}) to inspect problem summary, goalState, completionFactIds, and candidate terminalFacts (strictly read-only, open to any assistant). (3) Call math_paper({action:"create", sources:[{projectId, label?, headlineFactIds?}], title?, brief?}) — title and brief are optional, and completed projects auto-inherit completionFactIds when headlineFactIds is omitted. create mounts 1..N source projects read-only, auto-seeds the independent paper workspace, opens a user-visible home paper-editor session, and kicks off the 6-stage workflow (Stage 0 directed Matlas/web literature pooling -> Stage 1 in-place statements-only skeleton -> Stage 2 body proofs -> Stage 3 post-body Introduction/Abstract -> Stage 4 blind Referee + Citation gate -> v1 READY delivery + non-blocking Reader cold-read checkup); do NOT call internal paper_* tools from ordinary chats. (4) Use list/status to inspect progress and Reader checkup notes, resume to recover/continue an editor session, polish (theme:"structure"|"prose"|"custom", optional revisionScope:"math"|"citation_only"|"prose_only", instructions) when the user decides to launch a guided v2+ revision from a frozen READY currentVersion, deliver to stage main.pdf + arxiv-source.zip + DELIVERY_MANIFEST.md, and archive to archive/unarchive.',
     parameters: {
       type: 'object',
       additionalProperties: false,
@@ -830,6 +975,7 @@ export function buildPaperToolDefinitions({ handlers, paperService }) {
           },
         },
         theme: { type: 'string', enum: ['structure', 'prose', 'custom'] },
+        revisionScope: { type: 'string', enum: REVISION_SCOPES },
         instructions: { type: 'string' },
         version: { type: 'string', pattern: '^v[1-9][0-9]*$' },
         includeArchived: { type: 'boolean' },

@@ -39,13 +39,13 @@ App 在 worker 的研究会话中注册并选用只读工具。`math_worker_cont
 
 Paper Studio 是独立于源研究项目的论文出版板块，**开放给任意 Hana 助手使用**（不限源研究项目的原始创建会话，源项目严格只读，支持单项目或多项目合并挂载）。
 
-1. **前置配置**：在 Math 设置的「论文角色」分组中保存 6 个角色模型（`paper-editor`、`paper-writer`、`paper-auditor`、`paper-referee`、`paper-citation`、`paper-reader`），并在「LaTeX 编译」确认本机 `pdflatex`。
+1. **前置配置**：在 Math 设置的「论文角色」分组中保存 5 个角色模型（`paper-editor`、`paper-writer`、`paper-referee`、`paper-citation`、`paper-reader`），并在「LaTeX 编译」确认本机 `pdflatex`。
 2. **任意助手一键开启**：使用 `math_paper` 工具（内置 Skill `paper-studio`）：
-   - `role_status`：检查 6 个论文角色配置是否就绪；
+   - `role_status`：检查 5 个论文角色配置是否就绪；
    - `list_sources` / `inspect_source`：跨会话只读浏览源研究项目、主定理 `completionFactIds` 与终端候选事实（不触发 `PROJECT_OWNER_DENIED`）；
-   - `create`：挂载 1..N 个源项目（`title` 与 `brief` 均可选，已完成项目自动继承 `completionFactIds`），自动在首页打开可见的 `paper-editor` 主编会话并自主推进 V1 起草、多文件 TeX+BibTeX 编译、审计/引文/盲审直至 `v1 READY`；
-   - `status` / `list` / `resume`：查看各版本编译、审稿与引文状态、恢复或续推主编会话，或在 **Σ「研究看板」→「论文（Papers）」** 视图在线预览 PDF 与保存 `main.pdf` / `arxiv-source.zip`；
-   - `polish`（或在主编会话内由 `paper-editor` 调用 `paper_dispatch start_polish`）：基于已冻结的 `READY` 版本分叉 `v2, v3...` 做结构重构或行文润色（`theme: "structure" | "prose" | "custom"`），通过冷读诊断与盲审门禁后晋升 `currentVersion`；
+   - `create`：挂载 1..N 个源项目（`title` 与 `brief` 均可选，已完成项目自动继承 `completionFactIds`），自动在首页打开可见的 `paper-editor` 主编会话并按 6 阶段工作流自主推进（Stage 0 Matlas/联网文献建池 → Stage 1 原地纯陈述骨架 → Stage 2 主体证明 → Stage 3 后置引言与摘要 → Stage 4 盲审与引文终审 → `v1 READY` 交付 + 非阻塞 `Reader` 冷读体检单）；
+   - `status` / `list` / `resume`：查看各版本编译、盲审、冷读体检与引文状态、恢复或续推主编会话，或在 **Σ「研究看板」→「论文（Papers）」** 视图在线预览 PDF 与保存 `main.pdf` / `arxiv-source.zip`；
+   - `polish`（或在主编会话内由 `paper-editor` 调用 `paper_dispatch start_polish`）：用户看完 `vN` 与 Reader 体检单后自主决定是否基于已冻结的 `READY` 版本分叉 `v2, v3...` 做受指导重构或精修（`theme: "structure" | "prose" | "custom"`，可选 `revisionScope: "math" | "citation_only" | "prose_only"` 按改动范围分级回检），通过门禁后晋升 `currentVersion` 并附新版 Reader 反馈；
    - `deliver` / `archive`：单动作交付 `main.pdf` + `arxiv-source.zip` + `DELIVERY_MANIFEST.md`，或归档论文工作区。
 
 源项目创建者仍可通过 `math_project finalize` 记录主结果目标事实，或用 `math_project summary` 生成进展报告；所有论文起草、修订、引文核验、盲审、TeX 编译与交付均统一走 `math_paper`（Paper Studio）。引文核验、数学审稿和 TeX 编译各有独立证据；App 不负责外部投稿或推送 Git。

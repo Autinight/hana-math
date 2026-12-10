@@ -49,7 +49,7 @@ python3 scripts/check-package.py dist/release-<version>/app-hana-math-<version>.
 | 研究与验证管线 | [research-service.mjs](../packages/hana-math/research-service.mjs)、[research-bindings.mjs](../packages/hana-math/research-bindings.mjs) | Worker 轮次调度、Verifier 核验门与角色权限绑定 |
 | 项目与 Goal 控制 | [project-service.mjs](../packages/hana-math/project-service.mjs)、[main-control-service.mjs](../packages/hana-math/main-control-service.mjs)、[project-main-session.mjs](../packages/hana-math/project-main-session.mjs) | 项目生命周期、Main 会话绑定、30m/4h 节拍与多 Worker 管理 |
 | 上下文与角色包 | [context-service.mjs](../packages/hana-math/context-service.mjs)、[worker-context.mjs](../packages/hana-math/worker-context.mjs)、[contract-adaptation.mjs](../packages/hana-math/contract-adaptation.mjs) | 工作区准备、角色契约/Skill 适配与哈希钉住 |
-| 报告与论文管线 | [project-report-service.mjs](../packages/hana-math/project-report-service.mjs)、[project-report-kinds.mjs](../packages/hana-math/project-report-kinds.mjs)、[paper-compile-service.mjs](../packages/hana-math/paper-compile-service.mjs) | 进展报告、论文规划/分节/拼稿/引文/审稿/编译与交付 |
+| 进展报告与 Paper Studio | [project-report-service.mjs](../packages/hana-math/project-report-service.mjs)、[paper-service.mjs](../packages/hana-math/paper-studio/paper-service.mjs)、[paper-dispatch.mjs](../packages/hana-math/paper-studio/paper-dispatch.mjs)、[paper-compile-service.mjs](../packages/hana-math/paper-compile-service.mjs) | 项目进展报告、独立论文工作区、角色派发、引文/审稿门禁、受管 TeX/BibTeX 编译与交付 |
 | Python Core 引擎 | [research.py](../engine/src/hana_math_engine/research.py)、[service.py](../engine/src/hana_math_engine/service.py)、[factgraph.py](../engine/src/danus/core/factgraph.py)、[global_memory.py](../engine/src/danus/core/global_memory.py) | 事实图、全局/本地记忆、项目锁与离线核心门面 |
 
 ## 开发与汇报底线

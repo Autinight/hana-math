@@ -572,7 +572,9 @@ export function createPaperCompileService(sdk, {
 
       if (lastExec && lastExec.exitCode === 0) {
         const pass1Out = await readOutputs();
-        const auxNeedsBibtex = /\\bibdata\{/.test(pass1Out.auxText);
+        const auxHasBibdata = /\\bibdata\{/.test(pass1Out.auxText);
+        const auxHasCitation = /\\citation\{/.test(pass1Out.auxText);
+        const auxNeedsBibtex = auxHasBibdata && auxHasCitation;
         const shouldRunBibtex = includeBibtex === true || (includeBibtex === 'auto' && hasBibFile && auxNeedsBibtex);
         if (shouldRunBibtex) {
           const bibResolved = await resolveBibtex(resolved);

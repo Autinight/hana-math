@@ -14,13 +14,13 @@ Paper Studio 是独立于源研究项目的论文出版工作区。**任何 Hana
 3. **不要在普通聊天调用内部 `paper_*` 工具**：`paper_source_graph`、`paper_source_memory`、`paper_file`、`paper_dispatch`、`paper_compile`、`paper_review_submit`、`paper_ledger_update`、`paper_deliver` 仅限 Paper Studio 内部角色（`paper-editor` 及其子代理）使用。
 4. **源项目严格只读**：Paper Studio 只读取源项目的 canonical Fact Graph 与记忆摘要，绝不修改原研究项目。
 
-## 启动论文起草流程（Pipeline A → `v1 READY`）
+## 启动论文起草流程（Paper Studio 2.0：Stage 0–4 → `v1 READY` + Reader 体检单）
 
 当用户提出“把某个（或多个）研究项目写成论文”时，按以下 4 步执行：
 
-1. **检查 6 个论文角色是否已配置模型**
+1. **检查 5 个论文角色是否已配置模型**
    调用 `math_paper({ action: "role_status" })`。
-   - 如果 `ready: false`，列出 `missingRoles`，请用户先在 **Math 设置 → 论文角色** 为缺失角色保存模型后再继续（必要时可在同一设置页确认「LaTeX 编译」路径）。
+   - 如果 `ready: false`，列出 `missingRoles`（`paper-editor` / `paper-writer` / `paper-referee` / `paper-citation` / `paper-reader`），请用户先在 **Math 设置 → 论文角色** 为缺失角色保存模型后再继续（必要时可在同一设置页确认「LaTeX 编译」路径）。
 2. **只读发现源项目与主定理**
    - 若用户未给精确 `projectId`，先调用 `math_paper({ action: "list_sources" })` 列出所有可挂载的研究项目（含 `goalState`、`completed`、`completionFactIds` 与 `problemPreview`）。
    - 调用 `math_paper({ action: "inspect_source", projectId })` 查看目标源项目的 `completionFactIds`、`totalFacts` 与候选终端定理 `terminalFacts`（支持一次挂载 1..N 个源项目合并写一篇论文）。
@@ -35,12 +35,12 @@ Paper Studio 是独立于源研究项目的论文出版工作区。**任何 Hana
      "brief": "可选写作说明（省略也可直接起草）"
    }
    ```
-   - `autoDraft` 默认为 `true`：后端会自动播种工作区、在首页打开用户可见的 **`paper-editor`（主编）会话**，并自主推进分章写作、多文件 `pdflatex + bibtex` 编译、事实审计/引文核验/独立数学盲审，直至交付 `v1 READY`（产出 `main.pdf` + `arxiv-source.zip` + `DELIVERY_MANIFEST.md`）。
-   - 告知用户返回的 `paperId` 与已开启的首页 `paper-editor` 会话标题，并提示可在左侧 **Σ「研究看板」→「论文（Papers）」** 顶栏视图随时预览 PDF、查看审稿状态与下载源码包。
-4. **后续跟进、恢复、精修与交付**
+   - `autoDraft` 默认为 `true`：后端会自动播种工作区、在首页打开用户可见的 **`paper-editor`（主编）会话**，并按 6 阶段工作流自主推进（Stage 0 Matlas/联网定向文献建池 → Stage 1 原地纯陈述骨架与冷读拦截 → Stage 2 主体证明 → Stage 3 后置引言与摘要 → Stage 4 盲审与引文终审），直至交付 `v1 READY`（产出 `main.pdf` + `arxiv-source.zip` + `DELIVERY_MANIFEST.md`），并在交付后附带一份非阻塞的 **`paper-reader` 冷读体检单**，由用户决定是否进一步重构。
+   - 告知用户返回的 `paperId` 与已开启的首页 `paper-editor` 会话标题，并提示可在左侧 **Σ「研究看板」→「论文（Papers）」** 顶栏视图随时预览 PDF、查看审稿/冷读体检状态与下载源码包。
+4. **后续跟进、恢复、受指导重构与交付**
    - **查进度**：`math_paper({ action: "list" })` 或 `math_paper({ action: "status", paperId })`。
-   - **恢复/补建主编会话**：若已有工作区但主编会话尚未启动（例如此前因角色配置失败留下空会话工作区），或需要向已有主编会话发送续写指令，调用 `math_paper({ action: "resume", paperId, instructions? })`（无需重新 `create`）。
-   - **可读性/结构精修（Pipeline B → `v2, v3... READY`）**：已有冻结的 `READY` 版本后，调用 `math_paper({ action: "polish", paperId, theme: "structure" | "prose" | "custom", instructions: "用户的具体改稿方向" })`。精修在全新 `vN` 分支上进行，绝不破坏已冻结的 `currentVersion`。
+   - **恢复/补建主编会话**：若已有工作区但主编会话尚未启动，或需要向已有主编会话发送续写指令，调用 `math_paper({ action: "resume", paperId, instructions? })`（无需重新 `create`）。
+   - **用户拍板的受指导重构/精修（Stage 5 → `v2, v3... READY`）**：用户看完冻结的 `READY` 版本与 Reader 体检单后决定继续改稿时，调用 `math_paper({ action: "polish", paperId, theme: "structure" | "prose" | "custom", revisionScope?: "math" | "citation_only" | "prose_only", instructions: "用户采纳的 Reader 意见或具体改稿方向" })`。修订在全新 `vN` 分支上进行，绝不破坏已冻结的 `currentVersion`，并按改动范围分级回检。
    - **交付附件**：`math_paper({ action: "deliver", paperId, version? })` 校验门禁并交付 `main.pdf`、`arxiv-source.zip` 与 `DELIVERY_MANIFEST.md`。
    - **归档**：`math_paper({ action: "archive", paperId, archived: true | false })`。
    - **`[GAP]` 熔断恢复**：若主编在起草中发现源 Fact Graph 存在真实数学缺口而产出 `DRAFT-v1`，引导用户在原研究项目补证后，直接回到首页的 `paper-editor` 会话继续恢复起草。

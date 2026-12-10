@@ -596,7 +596,7 @@ test('panel mounts paperRoles group inside data-hana-app-ui before mounting Butt
     ...panel(),
     paperRoles: {
       state: 'ready',
-      items: ['paper-editor', 'paper-writer', 'paper-auditor', 'paper-referee', 'paper-citation', 'paper-reader'].map((id) => ({
+      items: ['paper-editor', 'paper-writer', 'paper-referee', 'paper-citation', 'paper-reader'].map((id) => ({
         id, name: id, avatarUrl: '/fixtures/role.png', avatarSource: 'app-reference', agentId: null,
       })),
     },
@@ -610,7 +610,7 @@ test('panel mounts paperRoles group inside data-hana-app-ui before mounting Butt
   assert.equal(researchGroup.querySelectorAll('.avatar-button').length, 4);
   assert.ok(paperGroup.className.includes('paper-role-group'), 'second group is paper-role-group');
   assert.equal(paperGroup.querySelector('.group-status').textContent, '');
-  assert.equal(paperGroup.querySelectorAll('.avatar-button').length, 6);
+  assert.equal(paperGroup.querySelectorAll('.avatar-button').length, 5);
   assert.equal(f.root.querySelector('.tex-group').hidden, false);
   assert.equal(f.root.querySelector('.math-btn'), null, 'no error retry button rendered');
   f.control('Button', '编辑论文角色').node.click();

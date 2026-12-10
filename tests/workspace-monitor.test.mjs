@@ -603,3 +603,95 @@ test('workspace monitor publishes project family list and switches to subproject
   assert.deepEqual(projectEvents.at(-1), { list: family, activeId: 'project-sub-1' });
   assert.ok(calls.some(entry => entry.path === `${prefix}/select` && entry.method === 'POST'));
 });
+
+test('selectProject does not let an aborted in-flight poll wipe the new selection, and failed selection/read keeps the switcher usable', async t => {
+  const visibility = new EventTarget(); visibility.hidden = false;
+  const lifecycle = new EventTarget(), c = clock();
+  const projects = [
+    { projectId: 'project-a', role: 'parent', label: 'project-a', state: 'active' },
+    { projectId: 'project-b', role: 'parent', label: 'project-b', state: 'active' },
+    { projectId: 'project-stale', role: 'parent', label: 'project-stale', state: 'completed' },
+  ];
+  let currentScope = { state: 'active', projectId: 'project-a', generation: 'gen-a', projects };
+  let failOverviewForGen = null;
+  const holdFirstOverview = new Promise(() => {});
+  let overviewCalls = 0;
+  const projectEvents = [], commits = [], statuses = [];
+  const transport = {
+    async ready() {},
+    async fetch(path, init) {
+      if (path === `${prefix}/current`) return ok(currentScope);
+      if (path === `${prefix}/select`) {
+        const { projectId } = JSON.parse(init.body);
+        if (projectId === 'project-stale') {
+          // Prune stale project from next /current and return 409.
+          currentScope = { ...currentScope, projects: projects.slice(0, 2) };
+          return { ok: false, status: 409, json: async () => ({ state: 'unavailable' }) };
+        }
+        if (projectId === 'project-b') {
+          currentScope = { state: 'active', projectId: 'project-b', generation: 'gen-b', projects: currentScope.projects };
+          return ok(currentScope);
+        }
+        if (projectId === 'project-a') {
+          currentScope = { state: 'active', projectId: 'project-a', generation: 'gen-a', projects: currentScope.projects };
+          return ok(currentScope);
+        }
+        return { ok: false, status: 403, json: async () => ({ state: 'unavailable' }) };
+      }
+      if (path === `${prefix}/api/overview`) {
+        const gen = init.headers[genHeader];
+        overviewCalls += 1;
+        if (overviewCalls === 1) {
+          await new Promise((resolve, reject) => {
+            init.signal?.addEventListener('abort', () => reject(new Error('aborted')), { once: true });
+            holdFirstOverview.then(resolve, reject);
+          });
+        }
+        if (failOverviewForGen === gen) {
+          return { ok: false, status: 409, json: async () => ({ state: 'unavailable' }) };
+        }
+        return ok(overview(gen, gen === 'gen-b' ? 11 : 3));
+      }
+      throw new Error(`unexpected ${path}`);
+    },
+  };
+  const monitor = createWorkspaceMonitor(transport, {
+    clear() {},
+    render(payload) { commits.push(payload); },
+    status(payload) { statuses.push(payload); },
+    projects(list, activeId) { projectEvents.push({ list, activeId }); },
+  }, { visibility, lifecycle, setTimer: c.setTimer, clearTimer: c.clearTimer, interval, deadline });
+  t.after(() => monitor.dispose());
+
+  // First poll is suspended inside /api/overview; switch to project-b immediately.
+  await flush();
+  const switchedB = await monitor.selectProject('project-b');
+  assert.equal(switchedB, true);
+  await flush();
+  assert.equal(commits.at(-1)?.scope.projectId, 'project-b');
+  assert.equal(commits.at(-1)?.data.facts, 11);
+  assert.equal(statuses.at(-1)?.state, 'active');
+
+  // Clicking a cleared/stale project returns false, preserves project-b view, and prunes the stale pill.
+  const pickedStale = await monitor.selectProject('project-stale');
+  assert.equal(pickedStale, false);
+  await flush();
+  assert.equal(commits.at(-1)?.scope.projectId, 'project-b');
+  assert.deepEqual(projectEvents.at(-1)?.list.map(p => p.projectId), ['project-a', 'project-b']);
+
+  // If switching to project-a hits a 409 during overview read, the project switcher remains visible so the user can switch back.
+  failOverviewForGen = 'gen-a';
+  const switchedA = await monitor.selectProject('project-a');
+  assert.equal(switchedA, true);
+  await flush();
+  assert.equal(statuses.at(-1)?.state, 'unavailable');
+  assert.deepEqual(projectEvents.at(-1)?.list.map(p => p.projectId), ['project-a', 'project-b']);
+
+  // Switching back to project-b recovers cleanly.
+  failOverviewForGen = null;
+  const recoveredB = await monitor.selectProject('project-b');
+  assert.equal(recoveredB, true);
+  await flush();
+  assert.equal(commits.at(-1)?.scope.projectId, 'project-b');
+  assert.equal(statuses.at(-1)?.state, 'active');
+});

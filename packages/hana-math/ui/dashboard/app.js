@@ -1038,11 +1038,24 @@ export function mountWorkspaceDashboard(onSelect, { fetchFact, selectProject } =
       btn.setAttribute('aria-pressed', active ? 'true' : 'false');
       btn.title = `${item.projectId} (${item.state})${item.subgoalId ? ` · ${item.subgoalId}` : ''}`;
       btn.appendChild(el('span', `project-switch-dot state-${item.state}`));
+      const shortId = item.label.replace(/^project-/, '').slice(0, 8);
+      const statePrefix = item.state === 'active' ? '进行中'
+        : item.state === 'paused' ? '已暂停'
+        : item.state === 'completed' ? '已完成'
+        : '主项目';
       const parentText = item.label === '主项目'
         ? (item.state === 'completed' ? '主项目 · 已完成' : '主项目')
-        : `${item.state === 'completed' ? '已完成' : '主项目'} · ${item.label.replace(/^project-/, '').slice(0, 8)}`;
+        : `${statePrefix} · ${shortId}`;
       btn.appendChild(el('span', 'project-switch-text', item.role === 'parent' ? parentText : `子项目 · ${item.label}`));
-      btn.onclick = () => { if (!active && current === binding) void selectProject?.(item.projectId); };
+      btn.onclick = () => {
+        if (active || current !== binding || btn.disabled) return;
+        btn.disabled = true;
+        btn.setAttribute('aria-busy', 'true');
+        Promise.resolve(selectProject?.(item.projectId)).finally(() => {
+          btn.disabled = false;
+          btn.removeAttribute('aria-busy');
+        });
+      };
       bar.appendChild(btn);
     }
   }

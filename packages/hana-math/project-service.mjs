@@ -1,6 +1,7 @@
 // Trusted backend service. Callers must pass the Host-injected tool context,
 // never a model argument named context. handles() is routing, not authority.
 import { randomUUID, randomBytes, createHash } from 'node:crypto';
+import { lstatSync } from 'node:fs';
 import { isDeepStrictEqual, types } from 'node:util';
 import { createContextStore, contextId } from './context-service.mjs';
 import { createProjectCoreAccess, normalizeProjectCoreArguments, projectCoreManagedIpcRefusal, releaseValidatedProjectRead, acceptDashboardViewRead, acceptDashboardViewBusy, acceptDashboardViewGraphFallback, takeDeliveredDashboardExchange, recycleSettledProjectRead, PROJECT_CORE_STATE_PERSISTED } from './project-core-access.mjs';
@@ -28,6 +29,14 @@ import { RUN_RESOURCE_FLAGS, runSettlementState } from './worker-stop-reconcilia
 import { DEFAULT_PROJECT_WORKERS, PROJECT_WORKER_IDS, isProjectWorkerCount, isProjectWorkerId } from './project-workers.mjs';
 import { extractCanonicalStatement } from './paper-studio/paper-source-reader.mjs';
 import { formatResearchNarrative, RESEARCH_NARRATIVE_FILENAME } from './paper-studio/project-read-query.mjs';
+import {
+  REFERENCE_READ_TOOL,
+  normalizeReferenceProjects,
+  mergeReferenceProjects,
+  detachReferenceProjects,
+  formatReferenceProjectsPrompt,
+  createProjectReferenceReader,
+} from './project-references.mjs';
 import { operatorFields, updateOperatorAnswers, renderOperatorProfile } from './operator-interview.mjs';
 import { observeProjectLifecycle, observeProjectSnapshot, createWorkspaceMonitorSelection, createWorkspaceDashboardSelection } from './dashboard-monitor-selection.mjs';
 import { createWorkspaceDashboard, workspaceProjectBusy } from './dashboard-monitor-transport.mjs';
@@ -59,7 +68,7 @@ const FACT_ID = /^[a-f0-9]{16}$/;
 const SUBGOAL_ID = /^sg-[a-z0-9][a-z0-9-]{0,60}$/;
 const DASHBOARD_MAIN_IDENTITY = ['sessionId','sessionPath','agentId','cwd','kind','namespace',
   'visibility','ownerPluginId','state','identityConfirmed','role','phase'];
-const MAIN_TOOLS = new Set(['gm_add', 'gm_search', 'gm_recent', 'gm_get', 'fact_search', 'fact_get', 'fact_revoke', 'fact_graph_map', 'graph_neighbors', 'math_subgoal', 'search_arxiv_theorems']);
+const MAIN_TOOLS = new Set(['gm_add', 'gm_search', 'gm_recent', 'gm_get', 'fact_search', 'fact_get', 'fact_revoke', 'fact_graph_map', 'graph_neighbors', 'math_subgoal', REFERENCE_READ_TOOL, 'search_arxiv_theorems']);
 const PAPER_ID = /^[a-z0-9][a-z0-9-]{0,63}$/, SHA256 = /^[a-f0-9]{64}$/, MAX_TARGET_FACTS = 64;
 const TARGET_KEYS = ['schemaVersion', 'projectId', 'paperId', 'factIds', 'factDigests', 'finalizedBy', 'at'];
 const object = v => v !== null && typeof v === 'object' && !Array.isArray(v) && [Object.prototype, null].includes(Object.getPrototypeOf(v));
@@ -167,6 +176,34 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
   const bounded = (promise, ms = CONTROL_MS) => boundedFor(promise, ms);
   const { dataDir } = sdk;
   const store = createContextStore(dataDir), projects = new Map(), damaged = new Set();
+  const referenceReader = createProjectReferenceReader({
+    sdk,
+    store,
+    createCore,
+    resolveMounted: async id => {
+      const loaded = projects.get(id);
+      if (loaded) return Array.isArray(loaded.meta.referenceProjects) ? loaded.meta.referenceProjects : [];
+      try {
+        const meta = await store.readJson(`${BASE}/${id}/project.json`);
+        return Array.isArray(meta?.referenceProjects) ? meta.referenceProjects : [];
+      } catch {
+        return [];
+      }
+    },
+  });
+  async function assertReferenceProjectsExist(refs) {
+    for (const ref of refs) {
+      if (projects.has(ref.projectId)) continue;
+      let exists = false;
+      try {
+        await store.readJson(`${BASE}/${ref.projectId}/project.json`);
+        exists = true;
+      } catch {
+        exists = false;
+      }
+      check(exists, 'PROJECT_REFERENCE_NOT_FOUND');
+    }
+  }
   let goals = null;
   const subprojectAuthorities = new WeakMap();
   const SUBPROJECT_INTERNAL_OPS = new Set([
@@ -328,6 +365,7 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
       coreOperations: [...p.records.values()].map(r => ({ operationId: r.operationId, revision: r.revision, operation: r.operation,
         pending: r.pending, outcome: r.outcome?.state, indeterminate: mathematicalUnsettled(r) || r.outcome?.failure?.runtime?.indeterminate === true, mathematicalUnsettled: mathematicalUnsettled(r) })),
       ...(policy ? { workerPolicy: policy } : {}), workerBridge: policy ? 'configured-research-rounds' : 'bounded-three-mathematical-rounds', theoremEstablished: false,
+      ...(Array.isArray(p.meta.referenceProjects) && p.meta.referenceProjects.length ? { referenceProjects: p.meta.referenceProjects } : {}),
       ...(p.meta.parentProjectId ? { parentProjectId: p.meta.parentProjectId, parentSubgoalId: p.meta.parentSubgoalId ?? null, depth: p.meta.depth ?? 1 } : {}),
       ...(subprojectsOf(p.meta.projectId).length ? {
         subprojects: subprojectsOf(p.meta.projectId).map(c => ({
@@ -597,6 +635,7 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
       WORKER_DISPLAY_TITLE_GUIDANCE,
       FACT_PAGE_GUIDANCE,
       'The main Core tools are gm_add, gm_search, gm_recent, gm_get, fact_search, fact_get, fact_revoke, fact_graph_map, graph_neighbors, math_subgoal and search_arxiv_theorems. Use math_subgoal to manage flat project subgoals (active/solved/abandoned, optional subgoalId on math_assign), fact_graph_map for the compact flat DAG skeleton, graph_neighbors for 1-2 hop active context, gm_recent/gm_search for compact summaries, gm_get({id}) for a single full finding, and fact_get({fact_id}) for a single full verified fact. clock.curr_time -> current_status with key="time".',
+      ...(Array.isArray(meta.referenceProjects) && meta.referenceProjects.length ? [formatReferenceProjectsPrompt(meta.referenceProjects, { role: 'main' })] : []),
       NATIVE_LITERATURE_GUIDANCE,
       nativeExplorationGuidance(binding.toolSelection, binding.explorer),
       'create_goal and clock.sleep have no direct entry here. Use the authorized App Goal adapter instead: math_goal start requires projectId and authorized:true from the creator after explicit operator authorization for long-term research. Either the creator (math_goal resume) or the bound main (math_goal_main resume) may resume a paused, stopped, or parked historical Goal with projectId; parent main may resume delegated subprojects via math_subgoal subproject_resume. Status uses projectId.',
@@ -663,6 +702,7 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
         }
       }
       if (await settle(p, true)) {
+        invalidateDashboardProjectAvailability(p.meta.projectId);
         const proof = dashboardSetupProofs.get(p), creator = p.meta.creator;
         if (p.setupPermit && proof?.creator === creator && proof.sessionId === creator.sessionId
           && proof.sessionPath === creator.sessionPath && proof.taskId === p.meta.taskId) grantWorkspaceDashboard(p);
@@ -678,20 +718,25 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
     } finally { closeSetupAbort(p); p.setupPermit = false; dashboardSetupProofs.delete(p); }
   }
   async function create(input, ctx) {
-    fields(input, ['problem', 'operatorProfile', 'workerPolicy', 'workers', 'startGoal'], ['problem']); text(input.problem); if (input.operatorProfile !== undefined) text(input.operatorProfile);
+    fields(input, ['problem', 'operatorProfile', 'workerPolicy', 'workers', 'startGoal', 'referenceProjects'], ['problem']); text(input.problem); if (input.operatorProfile !== undefined) text(input.operatorProfile);
     if (Object.hasOwn(input, 'startGoal')) check(typeof input.startGoal === 'boolean', 'PROJECT_INVALID_INPUT');
     const workers = Object.hasOwn(input, 'workers') ? input.workers : DEFAULT_PROJECT_WORKERS;
     check(isProjectWorkerCount(workers), 'PROJECT_INVALID_INPUT');
+    const referenceProjects = Object.hasOwn(input, 'referenceProjects')
+      ? normalizeReferenceProjects(input.referenceProjects)
+      : [];
     // New projects always use Danus research rounds; omission means the Danus defaults. Projects persisted
     // without workerPolicy keep their recorded legacy bridge and are never upgraded.
     const workerPolicy = normalizeResearchWorkerPolicy(Object.hasOwn(input, 'workerPolicy') ? input.workerPolicy : {});
     invocation(ctx); openForBusiness();
+    if (referenceProjects.length) await assertReferenceProjectsExist(referenceProjects);
     const ownBefore = await ownSessions();
     check(!ownBefore.some(row => row.path === ctx.sessionPath), 'PROJECT_CREATOR_DENIED');
     const projectId = `project-${randomUUID()}`;
     const blank = workerId => ({ workerId, assignment: { state: 'unassigned' }, start: { state: 'idle' }, lastRun: null, runs: [], status: null });
     const p = wrap({ schemaVersion: 1, projectId, revision: 0, state: 'queued', creator: null, taskId: null, taskCreation: 'not-attempted',
       taskSettlement: 'pending', main: null, startup: { state: 'not-sent' }, error: null, workerPolicy,
+      ...(referenceProjects.length ? { referenceProjects } : {}),
       assignmentHistory: { available: true, coverage: 'complete', total: 0, omitted: 0, assignments: [] },
       worker: blank(WORKER), ...(workers > 1 ? { extraWorkers: PROJECT_WORKER_IDS.slice(1, workers).map(blank) } : {}) });
     projects.set(projectId, p);
@@ -1039,6 +1084,78 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
     catch (error) { p.meta.workerPolicy = previous; throw error; }
     return { projectId: p.meta.projectId, previousMaxRounds: current.maxRounds, workerPolicy: updated,
       workerBridge: 'configured-research-rounds', appliesTo: 'subsequent-worker-starts' };
+  }
+  async function attachReference(args, ctx) {
+    fields(args, ['projectId', 'referenceProjects']);
+    const p = get(args.projectId);
+    const guard = () => { live(p); check(get(args.projectId) === p, 'PROJECT_NOT_FOUND'); };
+    guard(); check(await authorize(p, ctx, false, guard, { readOnly: true }) === 'creator', 'PROJECT_OWNER_DENIED'); guard();
+    const normalized = normalizeReferenceProjects(args.referenceProjects, { selfProjectId: p.meta.projectId });
+    await assertReferenceProjectsExist(normalized);
+    guard();
+    const previous = p.meta.referenceProjects;
+    const merged = mergeReferenceProjects(previous, args.referenceProjects, { selfProjectId: p.meta.projectId });
+    p.meta.referenceProjects = merged.referenceProjects;
+    try { await save(p); }
+    catch (error) {
+      if (previous === undefined) delete p.meta.referenceProjects;
+      else p.meta.referenceProjects = previous;
+      throw error;
+    }
+    // Best-effort: if an older Main session does not yet include math_reference_read in its active tools, add it.
+    let mainToolsUpdated = false;
+    const main = p.meta.main;
+    if (main?.state === 'ready' && main.sessionId && typeof sdk?.sessions?.setActiveTools === 'function') {
+      const currentRequested = Array.isArray(main.toolSelection?.requested) ? main.toolSelection.requested : null;
+      const currentResolved = Array.isArray(main.toolSelection?.resolved) ? main.toolSelection.resolved : null;
+      if (currentRequested && !currentRequested.includes(REFERENCE_READ_TOOL) && (!currentResolved || !currentResolved.includes(REFERENCE_READ_TOOL))) {
+        try {
+          const nextRequested = [...currentRequested, REFERENCE_READ_TOOL];
+          const receipt = await bounded(sdk.sessions.setActiveTools({ sessionId: main.sessionId, toolNames: nextRequested }));
+          if (receipt?.ok !== false && Array.isArray(receipt?.toolNames)) {
+            main.toolSelection = {
+              ...main.toolSelection,
+              requested: nextRequested,
+              resolved: [...receipt.toolNames],
+              effective: receipt.effective ?? main.toolSelection.effective,
+            };
+            await save(p).catch(() => {});
+            mainToolsUpdated = true;
+          }
+        } catch {
+          // Non-fatal: active session or legacy host may defer tool refresh
+        }
+      }
+    }
+    return {
+      projectId: p.meta.projectId,
+      readOnlyReference: true,
+      referenceProjects: copy(merged.referenceProjects),
+      addedProjectIds: merged.addedProjectIds,
+      updatedProjectIds: merged.updatedProjectIds,
+      mainToolsUpdated,
+    };
+  }
+  async function detachReference(args, ctx) {
+    fields(args, ['projectId', 'referenceProjectIds']);
+    const p = get(args.projectId);
+    const guard = () => { live(p); check(get(args.projectId) === p, 'PROJECT_NOT_FOUND'); };
+    guard(); check(await authorize(p, ctx, false, guard, { readOnly: true }) === 'creator', 'PROJECT_OWNER_DENIED'); guard();
+    const previous = p.meta.referenceProjects;
+    const next = detachReferenceProjects(previous, args.referenceProjectIds);
+    if (next.referenceProjects.length) p.meta.referenceProjects = next.referenceProjects;
+    else delete p.meta.referenceProjects;
+    try { await save(p); }
+    catch (error) {
+      if (previous === undefined) delete p.meta.referenceProjects;
+      else p.meta.referenceProjects = previous;
+      throw error;
+    }
+    return {
+      projectId: p.meta.projectId,
+      referenceProjects: copy(next.referenceProjects),
+      removedProjectIds: next.removedProjectIds,
+    };
   }
   async function start(args, ctx) {
     fields(args, ['projectId', 'workerId', 'timeoutSeconds', 'model', 'thinkingLevel'], ['projectId']); workerOf(args);
@@ -2645,8 +2762,11 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
 
   async function invoke(name, args, ctx) {
     check(MAIN_TOOLS.has(name), 'PROJECT_TOOL_DENIED');
-    if (name !== 'search_arxiv_theorems' && name !== 'math_subgoal') args = normalizeProjectCoreArguments(name, args);
+    if (name !== 'search_arxiv_theorems' && name !== 'math_subgoal' && name !== REFERENCE_READ_TOOL) args = normalizeProjectCoreArguments(name, args);
     const p = await boundMain(ctx); ready(p);
+    if (name === REFERENCE_READ_TOOL) {
+      return referenceReader.read(p.meta.projectId, args);
+    }
     if (name === 'search_arxiv_theorems') {
       fields(args, ['query', 'num_results'], ['query']); text(args.query);
       check(Buffer.byteLength(args.query) <= 16384, 'PROJECT_INVALID_INPUT');
@@ -2899,6 +3019,7 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
       } catch (e) { errors.push({ projectId: p.meta.projectId, code: code(e) }); }
     }
     if (registration?.disposeAsync) await registration.disposeAsync(); else if (typeof registration === 'function') registration();
+    await referenceReader.dispose().catch(() => {});
     const pending = [...projects.values()];
     disposeComplete = true;
     return { disposed: true, errors, mainControlCleanupPending, summaryWriterCleanupPending,
@@ -3568,12 +3689,75 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
   }) : publishedDashboard;
   const dashboardSurfaceSelections = new Map();
   const dashboardSubprojectScopes = new Map();
+  const DASHBOARD_AVAILABILITY_TTL_MS = 10000;
+  const dashboardDiskAvailability = new Map();
+  let dashboardHostSnapshot = null;
+  let dashboardHostSnapshotInflight = null;
+  function invalidateDashboardProjectAvailability(projectId = null) {
+    if (projectId) dashboardDiskAvailability.delete(projectId);
+    else dashboardDiskAvailability.clear();
+    dashboardHostSnapshot = null;
+  }
+  function isDashboardHostSnapshotFresh() {
+    return !!dashboardHostSnapshot && (Date.now() - dashboardHostSnapshot.at) < DASHBOARD_AVAILABILITY_TTL_MS;
+  }
+  function isDashboardProjectPresentOnDisk(p, { force = false } = {}) {
+    const projectId = p?.meta?.projectId;
+    if (!projectId) return false;
+    const now = Date.now();
+    const cached = !force ? dashboardDiskAvailability.get(projectId) : null;
+    if (cached && (now - cached.at) < DASHBOARD_AVAILABILITY_TTL_MS) return cached.ok;
+    let ok = true;
+    try {
+      const metaStat = lstatSync(store.absolute(`${BASE}/${projectId}/project.json`));
+      const sharedStat = lstatSync(store.absolute(`context/projects/${projectId}/shared`));
+      ok = metaStat.isFile() && sharedStat.isDirectory();
+    } catch (error) {
+      if (error?.code === 'ENOENT' || error?.code === 'ENOTDIR') ok = false;
+    }
+    dashboardDiskAvailability.set(projectId, { at: now, ok });
+    return ok;
+  }
+  async function refreshDashboardHostSnapshot({ force = false } = {}) {
+    if (closing || disposed) return dashboardHostSnapshot;
+    if (!force && isDashboardHostSnapshotFresh()) return dashboardHostSnapshot;
+    if (!force && dashboardHostSnapshotInflight) return dashboardHostSnapshotInflight;
+    const job = (async () => {
+      const [sessionsResult, agentsResult] = await Promise.all([
+        ownSessions().catch(() => null),
+        listAgents().catch(() => null),
+      ]);
+      const activeSessionIds = Array.isArray(sessionsResult)
+        ? new Set(sessionsResult.filter(r => r.lifecycle === 'active' && typeof r.sessionId === 'string').map(r => r.sessionId))
+        : (dashboardHostSnapshot?.activeSessionIds ?? null);
+      const activeAgentIds = agentsResult?.ok !== false && !agentsResult?.error && Array.isArray(agentsResult?.agents)
+        ? new Set(agentsResult.agents.filter(a => a && a.deletedAt == null && a.state === 'active' && typeof a.id === 'string').map(a => a.id))
+        : (dashboardHostSnapshot?.activeAgentIds ?? null);
+      dashboardHostSnapshot = { at: Date.now(), activeSessionIds, activeAgentIds };
+      return dashboardHostSnapshot;
+    })();
+    dashboardHostSnapshotInflight = job;
+    job.finally(() => { if (dashboardHostSnapshotInflight === job) dashboardHostSnapshotInflight = null; }).catch(() => {});
+    return job;
+  }
+  function isDashboardProjectAvailable(p, { forceDisk = false } = {}) {
+    if (!p || !isDashboardProjectPresentOnDisk(p, { force: forceDisk })) return false;
+    const main = p.meta?.main;
+    if (dashboardHostSnapshot?.activeSessionIds instanceof Set && typeof main?.sessionId === 'string' && main.sessionId) {
+      if (!dashboardHostSnapshot.activeSessionIds.has(main.sessionId)) return false;
+    }
+    if (dashboardHostSnapshot?.activeAgentIds instanceof Set && typeof main?.agentId === 'string' && main.agentId) {
+      if (!dashboardHostSnapshot.activeAgentIds.has(main.agentId)) return false;
+    }
+    return true;
+  }
   function dashboardFamilyFor(baseProjectId) {
     const base = projects.get(baseProjectId);
     if (!base) return [];
     const root = isSubproject(base.meta) ? (projects.get(base.meta.parentProjectId) || base) : base;
+    if (!dashboardProjectReliable(root) || !dashboardFollowPermits(root) || !isDashboardProjectAvailable(root)) return [];
     const children = subprojectsOf(root.meta.projectId)
-      .filter(c => dashboardProjectReliable(c))
+      .filter(c => dashboardProjectReliable(c) && isDashboardProjectAvailable(c))
       .sort((a, b) => (a.meta.subprojectMeta?.createdAt ?? 0) - (b.meta.subprojectMeta?.createdAt ?? 0)
         || a.meta.projectId.localeCompare(b.meta.projectId));
     return [root, ...children];
@@ -3581,16 +3765,29 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
   async function prepareDeferredGoalsForCatalog() {
     if (!deferHistoricalWork || closing || disposed) return;
     for (const p of projects.values()) {
-      if (isSubproject(p.meta) || !dashboardProjectReliable(p) || !dashboardFollowPermits(p)) continue;
+      if (isSubproject(p.meta) || !dashboardProjectReliable(p) || !dashboardFollowPermits(p) || !isDashboardProjectPresentOnDisk(p)) continue;
       if (goals?.peekState(p.meta.projectId)?.historicalDeferred === true) {
         await goals.prepareProject(p.meta.projectId).catch(() => {});
       }
     }
   }
+  function activeDashboardCandidates() {
+    const list = [];
+    for (const p of projects.values()) {
+      if (isSubproject(p.meta) || !dashboardProjectReliable(p) || !dashboardFollowPermits(p) || !isDashboardProjectAvailable(p)) continue;
+      if (!subprojectIsLive(p)) continue;
+      const g = goals?.monitorLifecycle(p.meta.projectId);
+      const order = Number.isSafeInteger(g?.activation?.order) ? g.activation.order : 0;
+      const at = p.meta.updatedAt ?? p.meta.createdAt ?? 0;
+      list.push({ p, order, at });
+    }
+    list.sort((a, b) => (b.order - a.order) || (b.at - a.at) || a.p.meta.projectId.localeCompare(b.p.meta.projectId));
+    return list.map(item => item.p);
+  }
   function completedDashboardCandidates() {
     const list = [];
     for (const p of projects.values()) {
-      if (isSubproject(p.meta) || !dashboardProjectReliable(p) || !dashboardFollowPermits(p)) continue;
+      if (isSubproject(p.meta) || !dashboardProjectReliable(p) || !dashboardFollowPermits(p) || !isDashboardProjectAvailable(p)) continue;
       const g = goals?.peekState(p.meta.projectId);
       if (g?.state === 'completed') {
         const at = g.completion?.at ?? p.meta.updatedAt ?? p.meta.createdAt ?? 0;
@@ -3611,9 +3808,10 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
       for (const member of dashboardFamilyFor(rootId)) pushProject(member);
     };
     if (primaryRootId) pushFamily(primaryRootId);
+    for (const activeRoot of activeDashboardCandidates()) pushProject(activeRoot);
     if (selectedProjectId) {
       const sel = projects.get(selectedProjectId);
-      if (sel && dashboardProjectReliable(sel) && dashboardFollowPermits(sel)) {
+      if (sel && dashboardProjectReliable(sel) && dashboardFollowPermits(sel) && isDashboardProjectAvailable(sel)) {
         const selRootId = isSubproject(sel.meta) ? sel.meta.parentProjectId : sel.meta.projectId;
         if (selRootId) pushFamily(selRootId);
       }
@@ -3627,11 +3825,14 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
     const rawLabel = sub
       ? (p.meta.subprojectMeta?.subgoalTitle || p.meta.parentSubgoalId || p.meta.projectId)
       : (multipleRoots ? p.meta.projectId : '主项目');
+    const state = subprojectIsLive(p)
+      ? 'active'
+      : (['active', 'paused', 'stopped', 'completed', 'blocked'].includes(goalState) ? goalState : 'idle');
     return Object.freeze({
       projectId: p.meta.projectId,
       role: sub ? 'subproject' : 'parent',
       label: truncateUtf8(rawLabel, 64),
-      state: ['active', 'paused', 'stopped', 'completed', 'blocked'].includes(goalState) ? goalState : 'idle',
+      state,
       ...(sub && p.meta.parentSubgoalId ? { subgoalId: p.meta.parentSubgoalId } : {}),
     });
   }
@@ -3657,6 +3858,13 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
         }
         await prepareDeferredGoalsForCatalog();
         if (guard() !== true) return { state: 'unavailable' };
+        const hasAnyCompletedOrActive = baseReadable
+          || [...projects.values()].some(p => !isSubproject(p.meta) && dashboardProjectReliable(p) && dashboardFollowPermits(p)
+            && isDashboardProjectPresentOnDisk(p) && goals?.peekState(p.meta.projectId)?.state === 'completed');
+        if (hasAnyCompletedOrActive && projects.size > 0) {
+          await refreshDashboardHostSnapshot();
+          if (guard() !== true) return { state: 'unavailable' };
+        }
         const selected = dashboardSurfaceSelections.get(surfaceKey);
         const completedRoots = completedDashboardCandidates();
         let defaultRootId = baseReadable ? rootOfProject(projects.get(baseCurrent.projectId))?.meta.projectId ?? baseCurrent.projectId : null;
@@ -3682,7 +3890,7 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
           return projectList ? Object.freeze({ ...baseCurrent, projects: projectList }) : baseCurrent;
         }
         const target = chosen || projects.get(defaultRootId);
-        if (!target || !dashboardProjectReliable(target) || !dashboardFollowPermits(target)) {
+        if (!target || !dashboardProjectReliable(target) || !dashboardFollowPermits(target) || !isDashboardProjectAvailable(target)) {
           dashboardSurfaceSelections.delete(surfaceKey);
           dashboardSubprojectScopes.delete(surfaceKey);
           return baseCurrent;
@@ -3692,20 +3900,19 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
           await goals.prepareProject(target.meta.projectId).catch(() => {});
         }
         if (guard() !== true) return { state: 'unavailable' };
-        const baseGen = baseReadable ? baseCurrent.generation : null;
+        const liveTarget = subprojectIsLive(target);
         let scoped = dashboardSubprojectScopes.get(surfaceKey);
-        if (!scoped || scoped.projectId !== target.meta.projectId || scoped.baseGeneration !== baseGen) {
+        if (!scoped || scoped.projectId !== target.meta.projectId || scoped.live !== liveTarget) {
           scoped = {
             rootId: rootOfProject(target)?.meta.projectId ?? target.meta.projectId,
             projectId: target.meta.projectId,
-            baseGeneration: baseGen,
+            live: liveTarget,
             generation: randomUUID(),
             asOf: Date.now(),
             read: makeDashboardViewReader(target, 'active', undefined, null),
           };
           dashboardSubprojectScopes.set(surfaceKey, scoped);
         }
-        const liveTarget = subprojectIsLive(target);
         return Object.freeze({
           state: liveTarget ? 'active' : 'saved',
           projectId: target.meta.projectId,
@@ -3725,14 +3932,14 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
         }
         const hasDeferredGoal = deferHistoricalWork && [...projects.values()].some(
           p => !isSubproject(p.meta) && dashboardProjectReliable(p) && dashboardFollowPermits(p)
-            && goals?.peekState(p.meta.projectId)?.historicalDeferred === true,
+            && isDashboardProjectPresentOnDisk(p) && goals?.peekState(p.meta.projectId)?.historicalDeferred === true,
         );
         if (!hasDeferredGoal && !baseReadable && completedDashboardCandidates().length === 0) {
           dashboardSurfaceSelections.delete(surfaceKey);
           dashboardSubprojectScopes.delete(surfaceKey);
           return baseCurrent;
         }
-        if (!hasDeferredGoal && baseReadable) {
+        if (!hasDeferredGoal && baseReadable && (projects.size <= 1 || isDashboardHostSnapshotFresh())) {
           const selected = dashboardSurfaceSelections.get(surfaceKey);
           const defaultRootId = rootOfProject(projects.get(baseCurrent.projectId))?.meta.projectId ?? baseCurrent.projectId;
           const catalog = dashboardCatalogFor(defaultRootId, selected?.projectId ?? null);
@@ -3760,6 +3967,7 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
         return { state: 'unavailable' };
       }
       await prepareDeferredGoalsForCatalog();
+      await refreshDashboardHostSnapshot({ force: true });
       if (guard() !== true) return { state: 'unavailable' };
       const defaultRootId = baseReadable
         ? (rootOfProject(projects.get(baseCurrent.projectId))?.meta.projectId ?? baseCurrent.projectId)
@@ -3771,11 +3979,22 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
         // Also allow selecting a subproject of any catalog root directly.
         const candidate = projects.get(targetProjectId);
         if (candidate && isSubproject(candidate.meta) && dashboardProjectReliable(candidate)
+          && isDashboardProjectAvailable(candidate, { forceDisk: true })
           && catalog.some(r => !isSubproject(r.meta) && r.meta.projectId === candidate.meta.parentProjectId)) {
           target = candidate;
         }
       }
-      if (!target) return { state: 'forbidden' };
+      if (!target) {
+        // If target existed in projects but was cleared on disk or in Host, return unavailable (409)
+        // without corrupting the current surface selection.
+        const known = projects.get(targetProjectId);
+        if (known && !isDashboardProjectAvailable(known, { forceDisk: true })) return { state: 'unavailable' };
+        return { state: 'forbidden' };
+      }
+      if (!isDashboardProjectAvailable(target, { forceDisk: true })) {
+        invalidateDashboardProjectAvailability(target.meta.projectId);
+        return { state: 'unavailable' };
+      }
       if (baseReadable && target.meta.projectId === baseCurrent.projectId) {
         dashboardSurfaceSelections.delete(surfaceKey);
         dashboardSubprojectScopes.delete(surfaceKey);
@@ -3794,23 +4013,26 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
       const scoped = dashboardSubprojectScopes.get(surfaceKey);
       if (scoped && scoped.generation === generation) {
         try {
-          const baseCurrent = await baseWorkspaceDashboard.current(guard);
-          if (guard() !== true) return { state: 'unavailable' };
-          const baseReadable = ['active', 'snapshot', 'saved'].includes(baseCurrent?.state);
-          const pendingArchiveBlocked = baseCurrent?.state === 'unavailable' && !archive.latest() && archive.barrier?.()?.state === 'pending';
-          if (scoped.baseGeneration !== null) {
-            if (!baseReadable || baseCurrent.generation !== scoped.baseGeneration) return { state: 'unavailable' };
-          } else if (baseReadable || (baseCurrent?.state !== 'idle' && !pendingArchiveBlocked)) {
+          if (closing || disposed || guard() !== true) return { state: 'unavailable' };
+          const target = projects.get(scoped.projectId);
+          if (!target || !dashboardProjectReliable(target) || !dashboardFollowPermits(target)
+            || !isDashboardProjectAvailable(target) || subprojectIsLive(target) !== scoped.live) {
+            dashboardSubprojectScopes.delete(surfaceKey);
             return { state: 'unavailable' };
           }
-          const target = projects.get(scoped.projectId);
-          if (!target || !dashboardProjectReliable(target) || !dashboardFollowPermits(target)) return { state: 'unavailable' };
           return await scoped.read(selection, guard);
         } catch (error) {
           if (error === workspaceProjectBusy) return workspaceProjectBusy;
           const errCode = typeof error?.code === 'string' ? error.code : 'UNKNOWN';
           if (errCode !== 'WORKSPACE_MONITOR_UNAVAILABLE' && errCode !== 'PROJECT_DASHBOARD_VIEW_DENIED') {
             console.warn(`[hana-math:dashboard] scoped read unavailable (${scoped.projectId}): ${errCode}`);
+          }
+          const target = projects.get(scoped.projectId);
+          if (!target || !isDashboardProjectPresentOnDisk(target, { force: true })
+            || errCode === 'PROJECT_MAIN_DENIED' || errCode === 'PROJECT_OWNER_DENIED') {
+            invalidateDashboardProjectAvailability(scoped.projectId);
+            dashboardSurfaceSelections.delete(surfaceKey);
+            dashboardSubprojectScopes.delete(surfaceKey);
           }
           return { state: 'unavailable' };
         }
@@ -3844,6 +4066,7 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
             }
           }
           resetManagedDashboardSlot(createCore, p.meta.projectId);
+          invalidateDashboardProjectAvailability(p.meta.projectId);
           if (!lookupWorkspaceGrant(p)) grantWorkspaceDashboard(p, activation);
         }
       } catch { /* the successful Goal result is independent of display */ }
@@ -3870,6 +4093,7 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
             }
           }
           resetManagedDashboardSlot(createCore, p.meta.projectId);
+          invalidateDashboardProjectAvailability(p.meta.projectId);
           if (!lookupWorkspaceGrant(p)) grantWorkspaceDashboard(p, activation);
         }
       } catch { /* the successful Goal result is independent of display */ }
@@ -3883,6 +4107,7 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
             }
           }
           resetManagedDashboardSlot(createCore, p.meta.projectId);
+          invalidateDashboardProjectAvailability(p.meta.projectId);
           const terminalOrder = goals.monitorLifecycle(result.projectId)?.terminal?.order;
           if (!lookupWorkspaceGrant(p)) grantWorkspaceDashboard(p, Number.isSafeInteger(terminalOrder) ? terminalOrder : null);
           publisher?.notify(p.meta.projectId);
@@ -3891,7 +4116,7 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
     }
     return result;
   }
-  return Object.freeze({ create, resumeSetup, operatorRead, operatorSave, list, status, ipcUsage, setMaxRounds, assign, start, stop, result: (args, ctx) => result(args, ctx, null, true), graph, dashboardSnapshot, workerModels, finalize, summary, summaryStatus, summaryResult, summaryStop,
+  return Object.freeze({ create, resumeSetup, operatorRead, operatorSave, list, status, ipcUsage, setMaxRounds, attachReference, detachReference, assign, start, stop, result: (args, ctx) => result(args, ctx, null, true), graph, dashboardSnapshot, workerModels, finalize, summary, summaryStatus, summaryResult, summaryStop,
     dashboardOverview, readDashboard: (args, ctx) => readDashboard(args, ctx), authorizeDashboardView, dashboardFollow, dashboardUnfollow,
     projectWorkerResultGuard,
     verificationReads, recheck, reconcileRuns, doctor, invoke, handles, goal, mainGoal, workspaceMonitor, workspaceDashboard, subprojectProvenance,

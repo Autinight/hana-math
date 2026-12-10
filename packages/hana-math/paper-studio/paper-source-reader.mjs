@@ -376,14 +376,23 @@ export function createPaperSourceReader({ readQuery } = {}) {
     }
 
     const lines = [
-      '# Global Notation & Macros',
+      '# Notation Budget & Macros',
       '',
-      '> Synchronized across all sections and `macros.tex`. Writers must follow these conventions and never redefine symbols locally.',
+      '> Two-tier notation budget synchronized with `macros.tex`: keep `Global Core Notation` compact (~10–12 symbols max where possible); keep calculation-only shorthands strictly inside `Section-Local Scope` so they never leak into later sections or the Introduction.',
+      '',
+      '## Global Core Notation',
       '',
     ];
     const sortedSymbols = [...symbolMap.keys()].sort(byStr);
     if (sortedSymbols.length === 0) {
-      lines.push('_No glossary symbols seeded from source projects yet. Populate as chapters are planned._', '');
+      lines.push(
+        '_No glossary symbols seeded from source projects yet. Populate core paper-wide symbols during Stage 1 skeleton drafting._',
+        '',
+        '## Section-Local Scope',
+        '',
+        '_Record temporary calculation shorthands by section/lemma here so they stay local and never pollute the global namespace._',
+        '',
+      );
       return `${lines.join('\n')}`;
     }
 
@@ -399,7 +408,13 @@ export function createPaperSourceReader({ readQuery } = {}) {
       const safeSrc = defs.map(d => d.source).slice(0, 3).join(', ');
       lines.push(`| \`${safeSym}\` | ${safeDef} | ${safeSrc} |`);
     }
-    lines.push('');
+    lines.push(
+      '',
+      '## Section-Local Scope',
+      '',
+      '_List temporary variables scoped strictly to a single section or proof (must not leak into subsequent sections or Introduction)._',
+      '',
+    );
 
     if (collisions.length > 0) {
       lines.push('## Notation Collisions to Reconcile', '');

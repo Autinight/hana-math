@@ -46,17 +46,19 @@ test('paper internal tools enforce strict role isolation, non-canonical memory t
 
     const ctxEditor = { sessionPath: '/sess/editor' };
     const ctxWriter = { sessionPath: '/sess/writer' };
-    const ctxAuditor = { sessionPath: '/sess/auditor' };
     const ctxReferee = { sessionPath: '/sess/referee' };
     const ctxCitation = { sessionPath: '/sess/citation' };
     const ctxReader = { sessionPath: '/sess/reader' };
 
     bindings.register({ sessionPath: ctxEditor.sessionPath, paperId: 'paper-1e', roleId: 'paper-editor', activeVersion: 'v1' });
     bindings.register({ sessionPath: ctxWriter.sessionPath, paperId: 'paper-1e', roleId: 'paper-writer', activeVersion: 'v1' });
-    bindings.register({ sessionPath: ctxAuditor.sessionPath, paperId: 'paper-1e', roleId: 'paper-auditor', activeVersion: 'v1' });
     bindings.register({ sessionPath: ctxReferee.sessionPath, paperId: 'paper-1e', roleId: 'paper-referee', activeVersion: 'v1' });
     bindings.register({ sessionPath: ctxCitation.sessionPath, paperId: 'paper-1e', roleId: 'paper-citation', activeVersion: 'v1' });
     bindings.register({ sessionPath: ctxReader.sessionPath, paperId: 'paper-1e', roleId: 'paper-reader', activeVersion: 'v1' });
+
+    // Retired paper-auditor cannot bind
+    assert.throws(() => bindings.register({ sessionPath: '/sess/auditor', paperId: 'paper-1e', roleId: 'paper-auditor', activeVersion: 'v1' }),
+      { code: 'PAPER_BINDING_INVALID' });
 
     const handlers = createPaperToolHandlers({ paperStore, readQuery, sourceReader, bindings });
 
@@ -159,13 +161,113 @@ test('paper internal tools enforce strict role isolation, non-canonical memory t
     }, ctxCitation);
     assert.equal(ledRes.countsByStatus.verified, 1);
     assert.deepEqual(ledRes.missingFromLedgerKeys, []);
+    // Reader can write diagnosis-*.json even on a frozen READY version (post-delivery checkup)
+    const { digest } = await paperStore.computeManuscriptDigest('paper-1e', 'v1');
+    await paperStore.promoteVersion('paper-1e', 'v1', { manuscriptDigest: digest });
+    const postFreezeDiag = await handlers.paper_file({
+      action: 'write',
+      path: 'versions/v1/reviews/diagnosis-v1-post-delivery.json',
+      content: JSON.stringify({ mode: 'delivery-checkup', summary: 'Clean overall.', issues: [], untouchedSections: ['sections/intro.tex'] }),
+    }, ctxReader);
+    assert.equal(postFreezeDiag.ok, true);
   } finally {
     await fs.rm(dataDir, { recursive: true, force: true });
   }
 });
 
-test('evaluateReadinessGate mechanically enforces READY matrix, non-waivable rules, human override, and micro-edit stale confirmation', () => {
+test('evaluateReadinessGate supports Stage 5 diff-driven revisionScope (prose_only / citation_only / math)', () => {
+  const digest = 'c'.repeat(64);
+  const cleanCompile = {
+    ok: true,
+    pdfBytes: 2048,
+    pdfPages: 10,
+    manuscriptDigest: digest,
+    warnings: { undefinedRefs: 0, undefinedCites: 0, overfullBoxes: 0 },
+  };
+  const cleanScan = scanManuscriptTex([{ path: 'main.tex', text: 'See \\cite{A}.\n' }]);
+  const cleanHeadlines = { valid: true, checkedCount: 1, invalid: [] };
+  const cleanLedger = { entries: [{ key: 'A', status: 'verified' }] };
+  const cleanCitAudit = [{ round: 1, stage: 'audit', verdict: 'pass', manuscriptDigest: digest, citationDigest: 'd'.repeat(64), issues: [] }];
+
+  // v1 draft ALWAYS requires referee even if someone passes prose_only
+  const v1Blocked = evaluateReadinessGate({
+    manuscriptDigest: digest,
+    citationDigest: 'd'.repeat(64),
+    compileSummary: cleanCompile,
+    texScan: cleanScan,
+    headlineCheck: cleanHeadlines,
+    ledger: cleanLedger,
+    citationReviews: cleanCitAudit,
+    refereeReviews: [],
+    pipeline: 'draft',
+    revisionScope: 'prose_only',
+  });
+  assert.equal(v1Blocked.ready, false);
+  assert.equal(v1Blocked.revisionScope, 'math');
+
+  // Stage 5 polish with prose_only passes without fresh referee when compile + citations are clean
+  const v2Prose = evaluateReadinessGate({
+    manuscriptDigest: digest,
+    compileSummary: cleanCompile,
+    texScan: cleanScan,
+    headlineCheck: cleanHeadlines,
+    ledger: cleanLedger,
+    refereeReviews: [],
+    pipeline: 'polish',
+    revisionScope: 'prose_only',
+  });
+  assert.equal(v2Prose.ready, true);
+  assert.equal(v2Prose.revisionScope, 'prose_only');
+
+  // Stage 5 polish with citation_only requires both verified ledger AND Stage 4/5 citation audit
+  const v2CitBlocked = evaluateReadinessGate({
+    manuscriptDigest: digest,
+    citationDigest: 'd'.repeat(64),
+    compileSummary: cleanCompile,
+    texScan: cleanScan,
+    headlineCheck: cleanHeadlines,
+    ledger: { entries: [{ key: 'A', status: 'unverified' }] },
+    citationReviews: cleanCitAudit,
+    refereeReviews: [],
+    pipeline: 'polish',
+    revisionScope: 'citation_only',
+  });
+  assert.equal(v2CitBlocked.ready, false);
+
+  const v2CitPass = evaluateReadinessGate({
+    manuscriptDigest: digest,
+    citationDigest: 'd'.repeat(64),
+    compileSummary: cleanCompile,
+    texScan: cleanScan,
+    headlineCheck: cleanHeadlines,
+    ledger: cleanLedger,
+    citationReviews: cleanCitAudit,
+    refereeReviews: [],
+    pipeline: 'polish',
+    revisionScope: 'citation_only',
+  });
+  assert.equal(v2CitPass.ready, true);
+
+  // Stage 5 polish with math scope requires fresh referee
+  const v2MathBlocked = evaluateReadinessGate({
+    manuscriptDigest: digest,
+    citationDigest: 'd'.repeat(64),
+    compileSummary: cleanCompile,
+    texScan: cleanScan,
+    headlineCheck: cleanHeadlines,
+    ledger: cleanLedger,
+    citationReviews: cleanCitAudit,
+    refereeReviews: [],
+    pipeline: 'polish',
+    revisionScope: 'math',
+  });
+  assert.equal(v2MathBlocked.ready, false);
+});
+
+test('evaluateReadinessGate separates Stage 0 ledger existence from Stage 4 citation audit and uses texDigest for Blind Referee', () => {
   const digest = 'a'.repeat(64);
+  const texDigest = 't'.repeat(64);
+  const citDigest = 'z'.repeat(64);
   const cleanCompile = {
     ok: true,
     pdfBytes: 1234,
@@ -176,32 +278,90 @@ test('evaluateReadinessGate mechanically enforces READY matrix, non-waivable rul
   const cleanScan = scanManuscriptTex([{ path: 'main.tex', text: 'See \\cite{A}.\n' }]);
   const cleanHeadlines = { valid: true, checkedCount: 1, invalid: [] };
   const cleanLedger = { entries: [{ key: 'A', status: 'verified' }] };
-  const cleanAudit = [{ round: 1, manuscriptDigest: digest, issues: [], resolutions: [] }];
-  const cleanRef = [{ round: 1, manuscriptDigest: digest, issues: [], resolutions: [] }];
+  const cleanCitAudit = [{ round: 1, stage: 'audit', verdict: 'pass', manuscriptDigest: digest, citationDigest: citDigest, issues: [] }];
+  const cleanRef = [{ round: 1, manuscriptDigest: digest, texDigest, issues: [], resolutions: [] }];
 
   // All clean -> READY
   const g1 = evaluateReadinessGate({
     manuscriptDigest: digest,
+    texDigest,
+    citationDigest: citDigest,
     compileSummary: cleanCompile,
     texScan: cleanScan,
     headlineCheck: cleanHeadlines,
     ledger: cleanLedger,
-    auditReviews: cleanAudit,
+    citationReviews: cleanCitAudit,
     refereeReviews: cleanRef,
   });
   assert.equal(g1.ready, true);
   assert.equal(g1.stamp, 'READY');
   assert.equal(g1.warnings.length, 1); // overfull hbox is soft warning
 
+  // Verified ledger WITHOUT Stage 4 citation audit blocks READY
+  const gNoCitAudit = evaluateReadinessGate({
+    manuscriptDigest: digest,
+    texDigest,
+    citationDigest: citDigest,
+    compileSummary: cleanCompile,
+    texScan: cleanScan,
+    headlineCheck: cleanHeadlines,
+    ledger: cleanLedger,
+    citationReviews: [],
+    refereeReviews: cleanRef,
+  });
+  assert.equal(gNoCitAudit.ready, false);
+  assert.ok(gNoCitAudit.blockers.some(b => b.gate === 'citation' && /No Stage 4 manuscript citation audit/.test(b.message)));
+
+  // Stage 4 citation audit flagging in-text prose overstatement blocks READY even though ledger entry is verified
+  const gCitOverclaim = evaluateReadinessGate({
+    manuscriptDigest: digest,
+    texDigest,
+    citationDigest: citDigest,
+    compileSummary: cleanCompile,
+    texScan: cleanScan,
+    headlineCheck: cleanHeadlines,
+    ledger: cleanLedger,
+    citationReviews: [{
+      round: 1,
+      stage: 'audit',
+      verdict: 'issues-found',
+      manuscriptDigest: digest,
+      citationDigest: citDigest,
+      issues: [{ key: 'A', severity: 'must-fix', problem: 'Prose turns a conjecture into an established theorem.' }],
+    }],
+    refereeReviews: cleanRef,
+  });
+  assert.equal(gCitOverclaim.ready, false);
+  assert.ok(gCitOverclaim.blockers.some(b => b.gate === 'citation' && /discrepancy/.test(b.message)));
+
+  // Pure refs.bib edit changes manuscriptDigest & citationDigest, leaves texDigest UNCHANGED -> Referee stays FRESH!
+  const bibOnlyNewDigest = 'f'.repeat(64);
+  const bibOnlyNewCitDigest = 'e'.repeat(64);
+  const gBibOnlyUpdated = evaluateReadinessGate({
+    manuscriptDigest: bibOnlyNewDigest,
+    texDigest, // unchanged!
+    citationDigest: bibOnlyNewCitDigest,
+    compileSummary: { ...cleanCompile, manuscriptDigest: bibOnlyNewDigest },
+    texScan: cleanScan,
+    headlineCheck: cleanHeadlines,
+    ledger: cleanLedger,
+    citationReviews: [{ round: 2, stage: 'audit', verdict: 'pass', manuscriptDigest: bibOnlyNewDigest, citationDigest: bibOnlyNewCitDigest, issues: [] }],
+    refereeReviews: cleanRef, // still Round 1 with original texDigest!
+  });
+  assert.equal(gBibOnlyUpdated.ready, true, 'pure refs.bib edit must not stale Blind Referee');
+  assert.equal(gBibOnlyUpdated.stale.referee, false);
+
   // [GAP: ...] marker blocks READY
   const gapScan = scanManuscriptTex([{ path: 'main.tex', text: 'Proof: [GAP: missing bound] \\cite{A}.\n' }]);
   const gGap = evaluateReadinessGate({
     manuscriptDigest: digest,
+    texDigest,
+    citationDigest: citDigest,
     compileSummary: cleanCompile,
     texScan: gapScan,
     headlineCheck: cleanHeadlines,
     ledger: cleanLedger,
-    auditReviews: cleanAudit,
+    citationReviews: cleanCitAudit,
     refereeReviews: cleanRef,
   });
   assert.equal(gGap.ready, false);
@@ -210,11 +370,13 @@ test('evaluateReadinessGate mechanically enforces READY matrix, non-waivable rul
   // Hallucinated citation cannot be waived
   const gHall = evaluateReadinessGate({
     manuscriptDigest: digest,
+    texDigest,
+    citationDigest: citDigest,
     compileSummary: cleanCompile,
     texScan: cleanScan,
     headlineCheck: cleanHeadlines,
     ledger: { entries: [{ key: 'A', status: 'hallucinated' }] },
-    auditReviews: cleanAudit,
+    citationReviews: cleanCitAudit,
     refereeReviews: cleanRef,
     waivedIssues: [{ issueId: 'A', reason: 'trying to waive' }],
   });
@@ -224,42 +386,52 @@ test('evaluateReadinessGate mechanically enforces READY matrix, non-waivable rul
   const refWithIssue = [{
     round: 1,
     manuscriptDigest: digest,
+    texDigest,
     issues: [{ id: 'REF-1', severity: 'must-fix', category: 'notation', problem: 'Symbol clash', suggestion: 'Rename' }],
     resolutions: [],
   }];
   const gBlocked = evaluateReadinessGate({
     manuscriptDigest: digest,
+    texDigest,
+    citationDigest: citDigest,
     compileSummary: cleanCompile,
     texScan: cleanScan,
     headlineCheck: cleanHeadlines,
     ledger: cleanLedger,
-    auditReviews: cleanAudit,
+    citationReviews: cleanCitAudit,
     refereeReviews: refWithIssue,
   });
   assert.equal(gBlocked.ready, false);
 
   const gWaived = evaluateReadinessGate({
     manuscriptDigest: digest,
+    texDigest,
+    citationDigest: citDigest,
     compileSummary: cleanCompile,
     texScan: cleanScan,
     headlineCheck: cleanHeadlines,
     ledger: cleanLedger,
-    auditReviews: cleanAudit,
+    citationReviews: cleanCitAudit,
     refereeReviews: refWithIssue,
     waivedIssues: [{ issueId: 'REF-1', reason: 'Author prefers standard notation' }],
   });
   assert.equal(gWaived.ready, true);
   assert.equal(gWaived.waivedApplied.length, 1);
 
-  // Stale review blocks READY unless confirmMicroEdit is true
+  // Stale referee (.tex changed) blocks READY unless confirmMicroEdit is true (while citation audit must STILL be fresh!)
   const newDigest = 'b'.repeat(64);
+  const newTexDigest = 'u'.repeat(64);
+  const newCitDigest = 'v'.repeat(64);
+  const freshCitAfterEdit = [{ round: 2, stage: 'audit', verdict: 'pass', manuscriptDigest: newDigest, citationDigest: newCitDigest, issues: [] }];
   const gStaleBlocked = evaluateReadinessGate({
     manuscriptDigest: newDigest,
+    texDigest: newTexDigest,
+    citationDigest: newCitDigest,
     compileSummary: { ...cleanCompile, manuscriptDigest: newDigest },
     texScan: cleanScan,
     headlineCheck: cleanHeadlines,
     ledger: cleanLedger,
-    auditReviews: cleanAudit,
+    citationReviews: freshCitAfterEdit,
     refereeReviews: cleanRef,
     confirmMicroEdit: false,
   });
@@ -268,17 +440,36 @@ test('evaluateReadinessGate mechanically enforces READY matrix, non-waivable rul
 
   const gStaleConfirmed = evaluateReadinessGate({
     manuscriptDigest: newDigest,
+    texDigest: newTexDigest,
+    citationDigest: newCitDigest,
     compileSummary: { ...cleanCompile, manuscriptDigest: newDigest },
     texScan: cleanScan,
     headlineCheck: cleanHeadlines,
     ledger: cleanLedger,
-    auditReviews: cleanAudit,
+    citationReviews: freshCitAfterEdit,
     refereeReviews: cleanRef,
     confirmMicroEdit: true,
-    staleDiffSummary: 'fixed 2 typos in Section 1',
+    staleDiffSummary: 'softened Zhu background wording in Introduction after citation audit',
   });
   assert.equal(gStaleConfirmed.ready, true);
   assert.ok(gStaleConfirmed.warnings.some(w => w.includes('micro-edit confirmation')));
+
+  // confirmMicroEdit must NEVER waive a stale citation audit
+  const gStaleCitStillBlocked = evaluateReadinessGate({
+    manuscriptDigest: newDigest,
+    texDigest: newTexDigest,
+    citationDigest: newCitDigest,
+    compileSummary: { ...cleanCompile, manuscriptDigest: newDigest },
+    texScan: cleanScan,
+    headlineCheck: cleanHeadlines,
+    ledger: cleanLedger,
+    citationReviews: cleanCitAudit, // stale citationDigest!
+    refereeReviews: cleanRef,
+    confirmMicroEdit: true,
+    staleDiffSummary: 'trying to bypass citation audit',
+  });
+  assert.equal(gStaleCitStillBlocked.ready, false);
+  assert.equal(gStaleCitStillBlocked.stale.citation, true);
 });
 
 test('validateReviewSubmission accepts strict-schema null/empty optional fields for paper-referee while rejecting non-empty source factIds', () => {

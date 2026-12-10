@@ -1146,6 +1146,41 @@ for (const force of [false, true]) test(`configured unlimited worker stop force=
   assert.equal(status.state, 'stopped'); assert.equal(status.round, 1); assert.equal(f.calls.starts.length, 1);
 });
 
+for (const stopDuring of ['working', 'verifying']) test(`graceful stop during ${stopDuring} exits immediately after verifier feedback without resuming worker`, async t => {
+  const entered = deferred(), release = deferred(); t.after(() => release.resolve());
+  let workerTurnsSeen = 0;
+  const f = await fixture(t, { realContexts: true, turn: async ({ input, invoke, modelTurn }) => {
+    if (input.role === 'worker') {
+      workerTurnsSeen += 1;
+      if (stopDuring === 'working' && modelTurn === 1) { entered.resolve(); await release.promise; }
+      // Even if a worker would otherwise submit endlessly across turns, graceful stop must stop after verifier feedback.
+      await invoke('fact_submit', candidate);
+      return `worker turn ${modelTurn}`;
+    }
+    if (stopDuring === 'verifying') { entered.resolve(); await release.promise; }
+    await invoke('math_verification_report', GOOD);
+    return JSON.stringify(GOOD);
+  } });
+  await f.prepareWorker(`graceful-after-verifier-${stopDuring}`, 'worker-1');
+  const job = await f.service.startWorkerRun({
+    projectId: `graceful-after-verifier-${stopDuring}`,
+    workerId: 'worker-1',
+    workerPolicy: { maxRounds: 5, roundDelaySeconds: 0, roundTimeoutSeconds: 120 },
+  }, origin);
+  await f.dispatch(); await entered.promise;
+  const stopping = await f.service.stopProjectWorker(`graceful-after-verifier-${stopDuring}`, job.runId, { force: false });
+  assert.equal(stopping.state, 'running');
+  assert.equal(stopping.stopping, true);
+  release.resolve();
+  const status = await f.waitIdle(job.runId);
+  assert.equal(status.state, 'stopped');
+  assert.equal(status.round, 1);
+  assert.deepEqual(status.verifiedFactIds, [fid]);
+  assert.equal(workerTurnsSeen, 1, 'worker must not be resumed for another turn after verifier feedback');
+  assert.equal(f.calls.resumes.length, 0);
+  assert.equal(f.calls.starts.filter(s => s.role === 'verifier').length, 1);
+});
+
 for (const scenario of ['working', 'verifying', 'submitting', 'force', 'force-settling', 'bad-cleanup', 'round-timeout', 'run-timeout', 'bad-core-receipt', 'pre-settled-root']) {
   test(`graceful round dashboard witness: ${scenario}`, { timeout: 15000 }, async t => {
     const timeout = scenario.endsWith('timeout');
@@ -2904,9 +2939,7 @@ for (const stage of ['delay', 'read', 'commit']) for (const action of ['force', 
     await f.dispatch(); const status = await f.wait(run.runId); if (stopping) await stopping;
     assert.equal(acted, true); assert.equal(f.calls.core.filter(c => c.operation === 'fact_submit').length, 1);
     assert.equal(status.state, ['force', 'graceful'].includes(action) ? 'stopped' : 'failed');
-    assert.equal(f.calls.resumes.length, action === 'graceful' ? 1 : 0);
-    const workerSid = status.sessions.find(session => session.role === 'worker').sessionId;
-    for (const resumed of f.calls.resumes) assert.equal(resumed.sessionId, workerSid, 'graceful completion may resume only this active worker SID');
+    assert.equal(f.calls.resumes.length, 0, 'graceful stop settles verification cleanly and completes without resuming worker for another turn');
     assert.equal(status.round, 1, 'cancellation must not start another mathematical round');
     assert.equal(f.calls.starts.filter(s => s.role === 'verifier').length, 1); assert.equal(f.calls.starts.filter(s => s.role === 'worker').length, 1);
     const closed = action === 'graceful' || stage === 'commit' && !action.includes('EIO');

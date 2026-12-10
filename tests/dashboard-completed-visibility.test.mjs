@@ -116,6 +116,137 @@ test('dashboard catalog exposes both active and completed root projects and swit
   assert.equal(back.projectId, projB.projectId);
 });
 
+test('two simultaneously active root projects both appear in dashboard switcher and stay stable across sibling lifecycle changes', async t => {
+  const f = await fixture(t), guard = () => true;
+  const waitKickoff = async projectId => {
+    for (let i = 0; i < 100; i++) {
+      const g = await f.service.goal('status', { projectId }, origin);
+      if (!g.sendInFlight && g.send?.state === 'accepted') return g;
+      await new Promise(resolve => setTimeout(resolve, 5));
+    }
+    return f.service.goal('status', { projectId }, origin);
+  };
+
+  const projA = await f.create({ problem: 'Simultaneous active root A', startGoal: true });
+  await waitKickoff(projA.projectId);
+  const projB = await f.create({ problem: 'Simultaneous active root B', startGoal: true });
+  const goalB = await waitKickoff(projB.projectId);
+
+  // Both active projects must appear in the switcher catalog with state === 'active'.
+  const curDefault = await f.service.workspaceDashboard.current(guard, 'surface-a');
+  assert.equal(curDefault.state, 'active');
+  assert.equal(curDefault.projectId, projB.projectId);
+  assert.ok(Array.isArray(curDefault.projects), 'expected switcher projects list for two active roots');
+  assert.deepEqual(
+    curDefault.projects.map(p => ({ projectId: p.projectId, role: p.role, state: p.state })),
+    [
+      { projectId: projB.projectId, role: 'parent', state: 'active' },
+      { projectId: projA.projectId, role: 'parent', state: 'active' },
+    ],
+  );
+
+  // Surface A switches to projA while Surface B continues tracking projB.
+  const switchedA = await f.service.workspaceDashboard.select(projA.projectId, guard, 'surface-a');
+  assert.equal(switchedA.state, 'active');
+  assert.equal(switchedA.projectId, projA.projectId);
+  const curB = await f.service.workspaceDashboard.current(guard, 'surface-b');
+  assert.equal(curB.state, 'active');
+  assert.equal(curB.projectId, projB.projectId);
+
+  // Creating a 3rd active project (changing baseCurrent & bumping monitorActivation) must NOT invalidate surface-a's generation on projA.
+  const projC = await f.create({ problem: 'Simultaneous active root C', startGoal: true });
+  await waitKickoff(projC.projectId);
+  const stillA = await f.service.workspaceDashboard.current(guard, 'surface-a');
+  assert.equal(stillA.state, 'active');
+  assert.equal(stillA.projectId, projA.projectId);
+  assert.equal(stillA.generation, switchedA.generation);
+  assert.deepEqual(
+    stillA.projects.map(p => ({ projectId: p.projectId, state: p.state })),
+    [
+      { projectId: projC.projectId, state: 'active' },
+      { projectId: projB.projectId, state: 'active' },
+      { projectId: projA.projectId, state: 'active' },
+    ],
+  );
+
+  // Completing projB keeps surface-a on active projA and transitions projB to completed in the switcher.
+  await f.service.mainGoal('complete', {
+    projectId: projB.projectId,
+    goalId: goalB.goalId,
+    generation: goalB.generation,
+    factIds: ['aaaaaaaaaaaaaaaa'],
+  }, projB.context);
+  const afterCompleteB = await f.service.workspaceDashboard.current(guard, 'surface-a');
+  assert.equal(afterCompleteB.state, 'active');
+  assert.equal(afterCompleteB.projectId, projA.projectId);
+  assert.equal(afterCompleteB.generation, switchedA.generation);
+  assert.equal(afterCompleteB.projects.find(p => p.projectId === projB.projectId)?.state, 'completed');
+});
+
+test('cleared projects (missing disk shared dir or deleted/archived Host session) are filtered out and cannot lock up selection', async t => {
+  const f = await fixture(t), guard = () => true;
+  const completeProject = async problem => {
+    const p = await f.create({ problem, startGoal: true });
+    let g;
+    for (let i = 0; i < 100; i++) {
+      g = await f.service.goal('status', { projectId: p.projectId }, origin);
+      if (!g.sendInFlight && g.send?.state === 'accepted') break;
+      await new Promise(resolve => setTimeout(resolve, 5));
+    }
+    await f.service.mainGoal('complete', {
+      projectId: p.projectId,
+      goalId: g.goalId,
+      generation: g.generation,
+      factIds: ['aaaaaaaaaaaaaaaa'],
+    }, p.context);
+    return p;
+  };
+
+  const kept = await completeProject('Kept completed project');
+  const diskCleared = await completeProject('Disk-cleared completed project');
+  const sessionDeleted = await completeProject('Session-deleted completed project');
+  const sessionArchived = await completeProject('Session-archived completed project');
+  const live = await f.create({ problem: 'Current active project', startGoal: true });
+  for (let i = 0; i < 100; i++) {
+    const g = await f.service.goal('status', { projectId: live.projectId }, origin);
+    if (!g.sendInFlight && g.send?.state === 'accepted') break;
+    await new Promise(resolve => setTimeout(resolve, 5));
+  }
+
+  // Simulate user clearing old projects via disk cleanup or deleting/archiving Host sessions.
+  await fs.rm(path.join(f.dataDir, 'context', 'projects', diskCleared.projectId, 'shared'), { recursive: true, force: true });
+  f.host.delete(sessionDeleted.status.main.sessionPath);
+  f.host.get(sessionArchived.status.main.sessionPath).lifecycle = 'archived';
+
+  const cur = await f.service.workspaceDashboard.current(guard, 'surface-clean');
+  assert.equal(cur.state, 'active');
+  assert.equal(cur.projectId, live.projectId);
+  assert.deepEqual(
+    cur.projects.map(p => p.projectId),
+    [live.projectId, kept.projectId],
+  );
+
+  // Selecting a cleared project returns unavailable without poisoning the surface selection.
+  const pickDiskCleared = await f.service.workspaceDashboard.select(diskCleared.projectId, guard, 'surface-clean');
+  assert.equal(pickDiskCleared.state, 'unavailable');
+  const pickSessionDeleted = await f.service.workspaceDashboard.select(sessionDeleted.projectId, guard, 'surface-clean');
+  assert.equal(pickSessionDeleted.state, 'unavailable');
+  const afterRefusal = await f.service.workspaceDashboard.current(guard, 'surface-clean');
+  assert.equal(afterRefusal.state, 'active');
+  assert.equal(afterRefusal.projectId, live.projectId);
+
+  // If a selected project disappears from disk mid-view, read() auto-clears the stuck selection so current() recovers.
+  const selectedKept = await f.service.workspaceDashboard.select(kept.projectId, guard, 'surface-clean');
+  assert.equal(selectedKept.state, 'saved');
+  assert.equal(selectedKept.projectId, kept.projectId);
+  await fs.rm(path.join(f.dataDir, 'context', 'projects', kept.projectId, 'shared'), { recursive: true, force: true });
+  const failedRead = await f.service.workspaceDashboard.read({ view: 'overview' }, selectedKept.generation, guard, 'surface-clean');
+  assert.equal(failedRead.state, 'unavailable');
+  const recovered = await f.service.workspaceDashboard.current(guard, 'surface-clean');
+  assert.equal(recovered.state, 'active');
+  assert.equal(recovered.projectId, live.projectId);
+});
+
 test('snapshot.mjs decoder accepts .hanamathgraph snapshots with optional subgoals and provenance overlays', () => {
   const seedId = 'a'.repeat(16);
   const payload = {

@@ -42,7 +42,9 @@ export default defineApp(async sdk => {
     await registerPanel(boot.guardedSdk, view, delegate(() => projects.workspaceDashboard), texCompiler, delegate(() => papers));
     if (!view.supported) await sdk.logger.warn('Math live dashboard disabled: Host documents API unavailable.');
     await view.registerTool();
-    await registerMathResearch(boot.guardedSdk, delegate(() => research), delegate(() => projects));
+    await registerMathResearch(boot.guardedSdk, delegate(() => research), delegate(() => projects), {
+      papers: delegate(() => papers),
+    });
     await registerPaperStudioTools(boot.guardedSdk, {
       handlers: delegate(() => papers.toolHandlers),
       paperService: delegate(() => papers),
@@ -83,6 +85,7 @@ export default defineApp(async sdk => {
         sessions: paperSessions,
         createCore: instance.createCore,
         texCompiler,
+        literature,
       });
       paperSessionOwner.transfer();
       await boot.own(async () => { await papers.dispose(); await paperSessions.dispose(); });

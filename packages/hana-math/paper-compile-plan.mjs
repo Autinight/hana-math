@@ -160,11 +160,12 @@ export function parseCompileDiagnostics(logText, bibtexLog = '') {
 
   if (bib) {
     for (const line of bib.split(/\r?\n/)) {
-      if (/^(?:I couldn't|Illegal,|Database file|Repeated entry|You're missing|Too many commas|Warning--I didn't find a database entry)/i.test(line.trim())
-        || /---line (\d+) of file ([^\s]+)/i.test(line)) {
-        const bm = /---line (\d+) of file ([^\s]+)/i.exec(line);
-        if (bm) pushError(bm[2], Number(bm[1]), line.trim());
-        else if (!/^Warning--/i.test(line.trim())) pushError('refs.bib', null, line.trim());
+      const trimmed = line.trim();
+      if (/^(?:I couldn't|I found no \\|Illegal,|Repeated entry|You're missing|Too many commas|Warning--I didn't find a database entry)/i.test(trimmed)
+        || /---line (\d+) of file ([^\s]+)/i.test(trimmed)) {
+        const bm = /---line (\d+) of file ([^\s]+)/i.exec(trimmed);
+        if (bm) pushError(bm[2], Number(bm[1]), trimmed);
+        else if (!/^Warning--/i.test(trimmed)) pushError('refs.bib', null, trimmed);
       }
     }
   }

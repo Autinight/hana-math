@@ -96,6 +96,20 @@ test('paper dashboard routes enforce App-surface auth and serve list, status, PD
     await fs.writeFile(path.join(buildDir, 'main.pdf'), MINIMAL_PDF);
     await fs.writeFile(path.join(buildDir, 'main.bbl'), '\\begin{thebibliography}{1}\\end{thebibliography}\n');
     await fs.writeFile(path.join(buildDir, 'summary.json'), JSON.stringify({ ok: true, pdfPages: 4, errors: [], warnings: { undefinedRefs: 0, undefinedCites: 0 } }));
+    // Seed both a legacy audit-round-1.json and a Paper Studio 2.0 Reader diagnosis file to verify compatibility
+    await paperService.store.writeJson('paper-dash-1', 'versions/v1/reviews/audit-round-1.json', {
+      round: 1,
+      role: 'paper-auditor',
+      verdict: 'accept',
+      summary: 'Legacy v1.0 audit summary.',
+      issues: [],
+    }, { allowReviewArchive: true });
+    await paperService.store.writeJson('paper-dash-1', 'versions/v1/reviews/diagnosis-v1.json', {
+      mode: 'delivery-checkup',
+      summary: 'Notation is clean; Section 1 could motivate the stream construction.',
+      issues: [{ id: 'RD-1', severity: 'exposition', location: 'sections/01-intro.tex', problem: 'Add brief motivation.' }],
+      untouchedSections: ['sections/01-intro.tex'],
+    }, { allowReviewArchive: true });
 
     const { request } = makeRouteHarness(paperService, texCompiler);
 
@@ -122,6 +136,9 @@ test('paper dashboard routes enforce App-surface auth and serve list, status, PD
     assert.equal(stJson.versions[0].artifacts.hasBbl, true);
     assert.equal(stJson.ledgerEntries.length, 1);
     assert.equal(stJson.ledgerEntries[0].key, 'Ref2024');
+    assert.equal(stJson.versions[0].latestDiagnosis.issueCount, 1);
+    assert.deepEqual(stJson.versions[0].latestDiagnosis.untouchedSections, ['sections/01-intro.tex']);
+    assert.equal(stJson.versions[0].latestReviews.legacyAuditor.verdict, 'accept');
 
     // 4. Artifact PDF returns inline PDF bytes
     const pdfRes = await request('/papers/api/artifact/paper-dash-1/v1/pdf');

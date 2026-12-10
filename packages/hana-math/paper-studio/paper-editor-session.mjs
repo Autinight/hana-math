@@ -6,9 +6,9 @@ import { PAPER_ROLE_APP_TOOLS } from './paper-roles.mjs';
 
 const APP = 'hana-math';
 const EDITOR_ROLE = 'paper-editor';
-const MODERN_EDITOR_BUILTINS = Object.freeze(['read', 'web_search', 'web_fetch', 'current_status', 'task']);
-const LEGACY_EDITOR_BUILTINS = Object.freeze(['read', 'web_search', 'web_fetch', 'current_status', 'wait_for_tasks']);
-const MINIMAL_EDITOR_BUILTINS = Object.freeze(['read', 'web_search', 'web_fetch', 'current_status']);
+const MODERN_EDITOR_BUILTINS = Object.freeze(['read', 'current_status', 'task']);
+const LEGACY_EDITOR_BUILTINS = Object.freeze(['read', 'current_status', 'wait_for_tasks']);
+const MINIMAL_EDITOR_BUILTINS = Object.freeze(['read', 'current_status']);
 const UNSAFE_TOOLS = new Set(['write', 'edit', 'exec', 'exec_command', 'bash', 'shell', 'python', 'codemode', 'terminal', 'run_command', 'tool_call']);
 
 const isPlainObject = value => value !== null && typeof value === 'object' && !Array.isArray(value);

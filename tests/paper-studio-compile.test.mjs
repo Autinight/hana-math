@@ -19,10 +19,16 @@ test('parseCompileDiagnostics extracts file/line errors, warnings, and page coun
     'Overfull \\hbox (4.1pt too wide) in paragraph at lines 60--61',
     'Output written on main.pdf (14 pages, 123456 bytes).',
   ].join('\n');
-  const bibLog = 'Warning--I didn\'t find a database entry for "BibMiss2024"\n';
+  const bibLog = [
+    'This is BibTeX, Version 0.99d',
+    'The top-level auxiliary file: main.aux',
+    'The style file: plain.bst',
+    'Database file #1: refs.bib',
+    'Warning--I didn\'t find a database entry for "BibMiss2024"',
+  ].join('\n');
   const diag = parseCompileDiagnostics(log, bibLog);
   assert.equal(diag.pdfPages, 14);
-  assert.equal(diag.errors.length, 1);
+  assert.equal(diag.errors.length, 1); // Database file #1: refs.bib must NOT be counted as an error
   assert.deepEqual(diag.errors[0], {
     file: 'sections/02-main.tex',
     line: 42,
@@ -31,6 +37,14 @@ test('parseCompileDiagnostics extracts file/line errors, warnings, and page coun
   assert.equal(diag.warnings.undefinedRefs, 1);
   assert.equal(diag.warnings.undefinedCites, 2);
   assert.equal(diag.warnings.overfullBoxes, 2);
+
+  // Real BibTeX failure ("I found no \citation commands") IS captured as an error
+  const bibErrDiag = parseCompileDiagnostics(
+    'This is pdfTeX\nOutput written on main.pdf (2 pages, 100 bytes).\n',
+    'I found no \\citation commands---while reading file main.aux\n',
+  );
+  assert.equal(bibErrDiag.errors.length, 1);
+  assert.match(bibErrDiag.errors[0].message, /I found no \\citation commands/);
 });
 
 test('compileDirectory runs pdflatex -> bibtex -> pdflatex x2, writes build artifacts, and packages arxiv-source.zip with .bbl', async () => {
@@ -152,6 +166,44 @@ test('compileDirectory surfaces structured TeX errors and refuses symlinks', asy
     // Symlink refusal
     await fs.symlink('/etc/hosts', path.join(manuscriptDir, 'evil.tex'));
     await assert.rejects(() => service.compileDirectory({ manuscriptDir }), { code: 'PAPER_COMPILE_SYMLINK_REFUSED' });
+  } finally {
+    await fs.rm(dataDir, { recursive: true, force: true });
+  }
+});
+
+test('compileDirectory skips BibTeX cleanly when main.aux has \\bibdata but no \\citation (Stage 1 skeleton)', async () => {
+  const dataDir = await fs.mkdtemp(path.join(os.tmpdir(), 'hana-paper-nobib-'));
+  const manuscriptDir = path.join(dataDir, 'manuscript');
+  await fs.mkdir(manuscriptDir, { recursive: true });
+  await fs.writeFile(path.join(manuscriptDir, 'main.tex'), '\\documentclass{amsart}\n\\begin{document}\nSkeleton without cites.\n\\bibliography{refs}\n\\end{document}\n');
+  await fs.writeFile(path.join(manuscriptDir, 'refs.bib'), '% empty\n');
+
+  const invocations = [];
+  const texBin = '/Library/TeX/texbin/pdflatex';
+  const bibBin = '/Library/TeX/texbin/bibtex';
+  const service = createPaperCompileService({ dataDir }, {
+    resolveExecutable: async candidates => (candidates.some(c => c.includes('bibtex'))
+      ? { path: bibBin, mtimeMs: 1, size: 100 }
+      : { path: texBin, mtimeMs: 1, size: 100 }),
+    execCompiler: async (command, _args, options) => {
+      invocations.push(path.basename(command));
+      if (command === bibBin) {
+        return { exitCode: 2, signal: null, stdout: 'I found no \\citation commands---while reading file main.aux\n', stderr: '' };
+      }
+      await fs.writeFile(path.join(options.cwd, 'main.aux'), '\\bibstyle{plain}\n\\bibdata{refs}\n');
+      await fs.writeFile(path.join(options.cwd, 'main.pdf'), MINIMAL_PDF);
+      await fs.writeFile(path.join(options.cwd, 'main.fls'), `PWD ${options.cwd}\nINPUT ${path.join(options.cwd, 'main.tex')}\nOUTPUT ${path.join(options.cwd, 'main.pdf')}\n`);
+      await fs.writeFile(path.join(options.cwd, 'main.log'), 'This is pdfTeX, Version 3.141592653\nOutput written on main.pdf (2 pages, 42 bytes).\n');
+      return { exitCode: 0, signal: null, stdout: '', stderr: '' };
+    },
+  });
+
+  try {
+    const res = await service.compileDirectory({ manuscriptDir });
+    assert.equal(res.ok, true);
+    assert.equal(res.summary.bibtexRan, false);
+    assert.equal(res.summary.errors.length, 0);
+    assert.deepEqual(invocations, ['pdflatex', 'pdflatex']);
   } finally {
     await fs.rm(dataDir, { recursive: true, force: true });
   }

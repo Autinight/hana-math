@@ -1,10 +1,9 @@
-// Canonical registry of the 6 Paper Studio roles and their fixed, zero-branch tool boundaries.
+// Canonical registry of the 5 Paper Studio roles and their fixed, zero-branch tool boundaries.
 // Single source of truth shared by profile-service, paper-tools, paper-editor-session, and paper-dispatch.
 
 export const PAPER_ROLE_IDS = Object.freeze([
   'paper-editor',
   'paper-writer',
-  'paper-auditor',
   'paper-referee',
   'paper-citation',
   'paper-reader',
@@ -12,16 +11,14 @@ export const PAPER_ROLE_IDS = Object.freeze([
 
 export const PAPER_DISPATCH_ROLE_MAP = Object.freeze({
   writer: 'paper-writer',
-  auditor: 'paper-auditor',
   referee: 'paper-referee',
   citation: 'paper-citation',
   reader: 'paper-reader',
 });
 
 export const PAPER_ROLE_BUILTIN_TOOLS = Object.freeze({
-  'paper-editor': Object.freeze(['read', 'web_search', 'web_fetch', 'current_status', 'task']),
+  'paper-editor': Object.freeze(['read', 'current_status', 'task']),
   'paper-writer': Object.freeze(['read']),
-  'paper-auditor': Object.freeze(['read']),
   'paper-referee': Object.freeze(['read']),
   'paper-citation': Object.freeze(['read', 'web_search', 'web_fetch']),
   'paper-reader': Object.freeze(['read']),
@@ -29,6 +26,7 @@ export const PAPER_ROLE_BUILTIN_TOOLS = Object.freeze({
 
 export const PAPER_ROLE_APP_TOOLS = Object.freeze({
   'paper-editor': Object.freeze([
+    'search_arxiv_theorems',
     'paper_source_graph',
     'paper_source_memory',
     'paper_file',
@@ -41,12 +39,6 @@ export const PAPER_ROLE_APP_TOOLS = Object.freeze({
     'paper_source_memory',
     'paper_file',
     'paper_compile',
-  ]),
-  'paper-auditor': Object.freeze([
-    'paper_source_graph',
-    'paper_source_memory',
-    'paper_file',
-    'paper_review_submit',
   ]),
   'paper-referee': Object.freeze([
     'paper_file',
@@ -108,31 +100,41 @@ export function checkPaperFileAccess(roleId, action, relPath, activeVersion) {
   if (!isRead && !isWrite) return { ok: false, reason: 'invalid action' };
 
   if (roleId === 'paper-editor') {
-    // Editor may read everything in workspace and write workspace docs or active version files
-    // (immutable READY version freeze is still enforced by paper-store).
+    if (isRead) return { ok: true };
+    // Editor owns workspace planning/control docs (OUTLINE.md, BRIEF.md, NARRATIVE.md, NOTATION.md,
+    // STYLE_GUIDE.md, polish-plan.json), never edits manuscript/*.tex or refs.bib directly.
+    if (/^versions\/v\d+\/manuscript(?:\/|$)/.test(relPath)) {
+      return {
+        ok: false,
+        reason: 'paper-editor cannot edit versions/vN/manuscript/* directly; dispatch paper-writer for .tex edits or paper-citation (paper_ledger_update) for refs.bib',
+      };
+    }
     return { ok: true };
   }
 
   if (roleId === 'paper-writer') {
     if (isRead) return { ok: true };
     if (relPath === 'NOTATION.md') return { ok: true };
-    if (activeVersion && relPath.startsWith(`versions/${activeVersion}/manuscript/`)) return { ok: true };
-    return { ok: false, reason: `paper-writer may only write NOTATION.md or versions/${activeVersion || 'vN'}/manuscript/*` };
-  }
-
-  if (roleId === 'paper-auditor') {
-    if (isRead) return { ok: true };
-    return { ok: false, reason: 'paper-auditor is strictly read-only on paper files; use paper_review_submit' };
+    if (activeVersion && relPath.startsWith(`versions/${activeVersion}/manuscript/`)) {
+      if (relPath === `versions/${activeVersion}/manuscript/refs.bib` || relPath.endsWith('.bib')) {
+        return {
+          ok: false,
+          reason: 'paper-writer cannot edit refs.bib directly; request bibliography updates via paper-citation (paper_ledger_update)',
+        };
+      }
+      return { ok: true };
+    }
+    return { ok: false, reason: `paper-writer may only write NOTATION.md or versions/${activeVersion || 'vN'}/manuscript/* (excluding refs.bib)` };
   }
 
   if (roleId === 'paper-referee') {
     if (!isRead) return { ok: false, reason: 'paper-referee is strictly read-only on paper files; use paper_review_submit' };
-    // Blind referee isolation: forbid source-contaminated files (NARRATIVE.md, OUTLINE.md, audit reports)
+    // Blind referee isolation: forbid source-contaminated files (NARRATIVE.md, OUTLINE.md, legacy audit reports)
     if (relPath === 'NARRATIVE.md' || relPath === 'OUTLINE.md' || relPath === 'paper.json') {
       return { ok: false, reason: 'paper-referee cannot read source-derived NARRATIVE.md, OUTLINE.md, or paper.json' };
     }
     if (/^versions\/v\d+\/reviews\/audit-/.test(relPath)) {
-      return { ok: false, reason: 'paper-referee cannot read paper-auditor reports (blind review isolation)' };
+      return { ok: false, reason: 'paper-referee cannot read legacy audit reports (blind review isolation)' };
     }
     return { ok: true };
   }

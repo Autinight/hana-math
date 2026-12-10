@@ -185,7 +185,7 @@ export function mountPapersView(root, { fetchApi, saveFile = null }) {
 
     if (!activeVerObj) return;
 
-    // 4 KPI cards: Compile, Auditor, Referee, Citations
+    // 4 KPI cards: Compile, Referee, Reader Diagnosis, Citations
     const cards = el('div', 'cards paper-kpis');
 
     const comp = activeVerObj.compile;
@@ -195,19 +195,19 @@ export function mountPapersView(root, { fetchApi, saveFile = null }) {
     cCard.append(el('div', 'card-sub muted', comp ? `未定义引用: ${comp.warnings?.undefinedRefs ?? 0} · 未定义引文: ${comp.warnings?.undefinedCites ?? 0}` : '尚未运行 paper_compile'));
     cards.appendChild(cCard);
 
-    const aud = activeVerObj.auditor || { rounds: 0, openMustFixCount: 0 };
-    const aCard = el('div', 'card');
-    aCard.append(el('div', 'card-label', '源图谱审计 (Auditor)'));
-    aCard.append(el('div', 'card-value', aud.rounds > 0 ? `${aud.openMustFixCount} must-fix` : '未审'));
-    aCard.append(el('div', 'card-sub muted', aud.rounds > 0 ? `共 ${aud.rounds} 轮 · 最新结论: ${aud.latestVerdict || '—'}` : '待派发 paper-auditor'));
-    cards.appendChild(aCard);
-
     const ref = activeVerObj.referee || { rounds: 0, openMustFixCount: 0 };
     const rCard = el('div', 'card');
     rCard.append(el('div', 'card-label', '成稿盲审 (Referee)'));
     rCard.append(el('div', 'card-value', ref.rounds > 0 ? `${ref.openMustFixCount} must-fix` : '未审'));
     rCard.append(el('div', 'card-sub muted', ref.rounds > 0 ? `共 ${ref.rounds} 轮 · 最新结论: ${ref.latestVerdict || '—'}` : '待派发 paper-referee'));
     cards.appendChild(rCard);
+
+    const readerInfo = activeVerObj.reader || { count: 0, issueCount: 0 };
+    const rdCard = el('div', 'card');
+    rdCard.append(el('div', 'card-label', '冷读体检 (Reader)'));
+    rdCard.append(el('div', 'card-value', readerInfo.count > 0 ? `${readerInfo.issueCount} 项建议` : '未体检'));
+    rdCard.append(el('div', 'card-sub muted', readerInfo.count > 0 ? `共 ${readerInfo.count} 份冷读诊断（供决定是否重构）` : '成稿后附带冷读体检'));
+    cards.appendChild(rdCard);
 
     const led = d.citationLedger || { total: 0, countsByStatus: {} };
     const counts = led.countsByStatus || {};
@@ -315,16 +315,27 @@ export function mountPapersView(root, { fetchApi, saveFile = null }) {
       secPanel.appendChild(ul);
     }
 
-    if (activeVerObj.latestReviews?.auditor || activeVerObj.latestReviews?.referee) {
-      secPanel.appendChild(el('div', 'panel-h paper-sub-heading', '最新审稿摘要'));
+    const legacyAudRev = activeVerObj.latestReviews?.legacyAuditor || activeVerObj.latestReviews?.auditor || null;
+    if (activeVerObj.latestReviews?.referee || activeVerObj.latestDiagnosis || legacyAudRev) {
+      secPanel.appendChild(el('div', 'panel-h paper-sub-heading', '最新审稿与冷读体检摘要'));
       for (const [label, rev] of [
-        ['源图谱审计 (Auditor)', activeVerObj.latestReviews.auditor],
-        ['成稿盲审 (Referee)', activeVerObj.latestReviews.referee],
+        ['成稿盲审 (Referee)', activeVerObj.latestReviews?.referee],
+        ['历史源图谱审计 (Legacy Auditor)', legacyAudRev],
       ]) {
         if (!rev) continue;
         const box = el('div', 'paper-review-note');
         box.append(el('div', 'paper-review-note-head', `${label} · Round ${rev.round} · ${rev.verdict} (${rev.issueCount} 项)`));
         box.append(el('p', 'muted', rev.summary));
+        secPanel.appendChild(box);
+      }
+      if (activeVerObj.latestDiagnosis) {
+        const diag = activeVerObj.latestDiagnosis;
+        const box = el('div', 'paper-review-note');
+        box.append(el('div', 'paper-review-note-head', `冷读体检 (Reader) · ${diag.issueCount} 项不满意建议`));
+        if (diag.summary) box.append(el('p', 'muted', diag.summary));
+        if (diag.untouchedSections?.length) {
+          box.append(el('p', 'muted', `建议不动章节：${diag.untouchedSections.join(', ')}`));
+        }
         secPanel.appendChild(box);
       }
     }

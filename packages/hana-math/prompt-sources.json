@@ -45,33 +45,28 @@
   "paperRoles": {
     "paper-editor": {
       "cardPath": "roles/paper-editor/card.json",
-      "agentsSha256": "b7ee84847349bad95f9deb9a816524e731e093231357936087c1c73c3b9218b2",
-      "identitySha256": "1ea00cc4bd08ec93ff8d5b6c30b0af1b2ddaed506d1f29df02f2b68ef23bb176"
+      "agentsSha256": "796fe1d789ca168cb999628e56a9a86cf43293f9ac882010b0ed8aa579035588",
+      "identitySha256": "8401064c05a71df5f97b74df97193a66eb81b681f56cb2b66178bf17cd43c82d"
     },
     "paper-writer": {
       "cardPath": "roles/paper-writer/card.json",
-      "agentsSha256": "ffbb710c81a616c2d9947c6dafa5f108d9ea59d2879901a42d1a376728e5e0a4",
-      "identitySha256": "578c6170b62a82561068b735e3aab4c1cab15b720a330d1279a41db148563ae1"
-    },
-    "paper-auditor": {
-      "cardPath": "roles/paper-auditor/card.json",
-      "agentsSha256": "c3b5291bdd030d048c9c8e7034d70636f45c7416a29eb3aeb8c33899b9622430",
-      "identitySha256": "97c8a6cdae73f664888be241ea5ee9dec78d80d7dd71761d8a9b419b3640f44b"
+      "agentsSha256": "987acfcad34cb77997c35c20d48dc0fafb4aeec48b158b61f69820a0055d5179",
+      "identitySha256": "cde959a2db77679a9e7ecb927048522d66b9d1f8d1f31576ddd6dda08bf0bd68"
     },
     "paper-referee": {
       "cardPath": "roles/paper-referee/card.json",
-      "agentsSha256": "7f3c3f96519a413df7f55d2cc6c5ff8650cca451c88e347dc492e166515f6eb8",
-      "identitySha256": "2eec8efe197f90249c651aa1e534b4727bdd3332d5e5dd995ec0d76e822862ef"
+      "agentsSha256": "1c9071e0753c66e829869decc1e76181de23847160ffc2cc2ff9e5a97694fc66",
+      "identitySha256": "b25e822e49c3e636988085bbb053b11615ef8991186d10166dec0d10f2573cf5"
     },
     "paper-citation": {
       "cardPath": "roles/paper-citation/card.json",
-      "agentsSha256": "7ac079dd70b7253e63399d92c653e3d818aad1f5f5a49e7d16ccd588e880b152",
-      "identitySha256": "dccac06856f1ee86ed5198312eeb2efec04bf4348b09de44ce76adf13ef75ebb"
+      "agentsSha256": "b1b2081af588063f2b37b493ac878cc0a57b4d2b723b856cc92042739aebe8e8",
+      "identitySha256": "d33fb881f30be018593c7a4f79f01176992a9ef9ede2282e960465bb9415b1d6"
     },
     "paper-reader": {
       "cardPath": "roles/paper-reader/card.json",
-      "agentsSha256": "677a7f5f2aa32184d6b12d28f7a4a7446578124e5732333cb8f8612b54bdf5af",
-      "identitySha256": "aaec248a99c676de4168b21448f9d30a230249c9454c44734a87acd125fabf1a"
+      "agentsSha256": "7e029952c309aa53506595d1757a19eb74415abd262df3f335c67a965a03dc7b",
+      "identitySha256": "0a61ebb15a0ae33290610b5c5370fe1a54dd997da75fb976441222cdc2fda533"
     }
   }
 }

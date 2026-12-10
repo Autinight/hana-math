@@ -20,6 +20,7 @@ import { validTerminalEnd } from './terminal-dashboard-read.mjs';
 import { readPriorProjectScope } from './research-prior-scope.mjs';
 import { factPageOptions, validateFactPage, FACT_PAGE_GUIDANCE, isCanonicalFact, MODEL_TOOL_TEXT_BYTES } from './fact-page.mjs';
 import { WORKER_CONTEXT_TOOL, WORKER_CONTEXT_CORE, validWorkerContextInput, workerContextToolEnabled, readWorkerAssignment, checkedWorkerContextResult } from './worker-context.mjs';
+import { REFERENCE_READ_TOOL, formatReferenceProjectsPrompt, createProjectReferenceReader } from './project-references.mjs';
 import { createSessionCleanup } from './session-cleanup.mjs';
 
 const HANDLER = 'math-research-once';
@@ -341,6 +342,7 @@ export async function createResearchService(sdk, { contexts, profiles, createCor
   check(contexts?.prepare && contexts?.prepareResearchWorkspace && profiles?.getRoleModel && typeof createCore === 'function' && sessions?.start && literature?.search, 'DEPENDENCY_MISSING');
   for (const key of ['registerHandler', 'create', 'schedule', 'unschedule', 'get', 'list', 'listSchedules', 'complete', 'fail', 'getDelivery']) check(typeof sdk.tasks?.[key] === 'function', 'TASK_CAPABILITY_MISSING');
   const store = createContextStore(sdk.dataDir);
+  const referenceReader = createProjectReferenceReader({ sdk, store, createCore });
   const sessionCleanup = createSessionCleanup(sdk, { retainVerifierSessions });
   const runs = new Map(), nonces = new Map(), recoveryErrors = [], unconfirmedWorkers = new Set();
   const projectDashboardWrites = new Map();
@@ -974,12 +976,21 @@ export async function createResearchService(sdk, { contexts, profiles, createCor
         const feedback = await verifySubmission(r, r.roundSubmission);
         assertRound(scopeOwner); candidateFencesClear(r);
         check(!candidatePending(r.meta) && !r.unsettledMutation && r.meta.pendingMutations.length === 0 && entry.active, 'WORKER_RESUME_UNCONFIRMED');
+        r.roundFeedback = feedback; r.roundSubmission = null; entry.submitted = false;
+        // If a graceful stop was requested before or during verification, stop cleanly
+        // right after verifier feedback settles instead of resuming the worker for more turns.
+        if (r.meta.stopRequested) {
+          const completed = await step(r, () => handle.complete());
+          check(completed.sessionId === entry.sessionId && completed.modelTurn === modelTurn && completed.state === 'completed' && completed.roundEnded !== false && !completed.finalizing
+            && !completed.cleanupPending && !completed.sendPending && !completed.setupPending && !completed.updateFailed, 'SESSION_NOT_COMPLETED');
+          return r.roundFeedback;
+        }
         // Verification/Core persistence are confirmed before reopening this same
         // binding and slot. Unknown writes retain the original pending state.
         await phase(r, 'working'); assertRound(scopeOwner);
         const resumed = await step(r, () => {
           assertRound(scopeOwner); candidateFencesClear(r);
-          r.roundFeedback = feedback; r.roundSubmission = null; entry.submitted = false; r.current = entry;
+          r.current = entry;
           return handle.resume(`${r.meta.executionPolicy ? '' : `${mapping}\n`}Actual verification feedback for this mathematical round (not proof of the entire problem):\n${JSON.stringify(feedback)}\nContinue in this same worker session. A registered pending candidate requires ending the current Hana model turn to await feedback; this does not end the mathematical round. End without a new candidate to finish this mathematical round.`);
         });
         check(resumed?.accepted === true && resumed.sessionId === entry.sessionId && resumed.modelTurn === modelTurn + 1, 'SESSION_RESUME_INVALID');
@@ -1154,9 +1165,12 @@ export async function createResearchService(sdk, { contexts, profiles, createCor
           else if (feedback.verification_verdict === 'wrong') operationalExplanation = '\nNo canonical fact was registered. The prior verification did not pass; operational non-registration does not overturn that wrong verdict. Revise using available feedback or propose a new candidate; do not resubmit it unchanged. Any revised candidate still requires explicit normal submission through the original precheck and verifier gates. This new round does not provide or recover candidate text.';
         }
         // The role supplies its standing instructions. Send the round kickoff without a mapping preamble.
+        const mountedRefs = await referenceReader.getMounted(r.meta.projectId).catch(() => []);
+        const refBlock = formatReferenceProjectsPrompt(mountedRefs, { role: 'worker' });
         return controlledWorkerRound(r, worker, `${upstreamKickoff(r.meta.projectId, r.meta.workerId ?? 'worker-1')}\n`
           + `Mathematical round ${n}/${policy.maxRounds || 'unlimited'}, `
           + `round timeout ${policy.roundTimeoutSeconds} seconds; the optional whole-run deadline is separate.\n`
+          + `${refBlock ? `${refBlock}\n` : ''}`
           + `${feedback ? `Latest actual feedback (not proof of the entire problem):\n${JSON.stringify(feedback)}${operationalExplanation}` : ''}\n`
           + 'After an explicit precheck rejection, revise and resubmit. Only one candidate may be pending. Pending is not accepted: end the Hana model turn and await actual verifier feedback in this same session. After feedback, continue or repair. End without a new candidate to finish the mathematical round; a new round uses a fresh worker session.');
 
@@ -1175,7 +1189,9 @@ export async function createResearchService(sdk, { contexts, profiles, createCor
       await phase(r, 'working');
       const task = await step(r, () => store.read(`${worker.relative}/TASK.md`));
       check(task.toString('utf8').trim().length > 0, 'MAIN_ASSIGNMENT_MISSING');
-      const prompt = `Mathematics is text-only; do not run computation or experiments.\nCall math_worker_context({section:"assignment"}) for your current assignment (which direction/subgoal is yours; may include a bound subgoalId).\nWorker ${r.meta.mode === 'project-worker' ? 'mathematical round' : 'turn'} ${n}/3.\nResume from state: call math_worker_context({section:"guidance"}) for the latest master_guidance; orient with fact_graph_map and graph_neighbors({anchorId}) (from your subgoalId or target fact_id); use gm_recent / gm_search for additional compact summaries of relevant findings and dead ends, then gm_get({id}) for full entries. Use fact_get({fact_id}) for known facts; use fact_search({query}) to find IDs. DO NOT restart from zero; build on what is already there.\nKeep going: assess -> pick skills adaptively -> act -> persist, repeatedly. An open problem is not a reason to stop. Do NOT finalize prematurely.\nUse math_local_memory for ${r.meta.mode === 'project-worker' ? 'this logical worker’s persistent' : 'this run private'} notes.\n${NATIVE_LITERATURE_GUIDANCE.replace(': the verifier receives Statement/Proof and predecessor paths, not candidate metadata.', '.')}\n${feedback ? `Latest actual feedback (not proof of the entire problem):\n${JSON.stringify(feedback)}` : ''}\nAfter an explicit precheck rejection, revise and resubmit within this turn. At most one candidate may be pending. ${r.meta.mode === 'project-worker' ? 'Pending is not accepted. On pending, end the current Hana model turn to await actual verification feedback in this same session. A Hana turn ending is not the end of this mathematical round. After feedback, you may revise or submit a new candidate; only end without a candidate to finish the mathematical round.' : 'On pending, end this turn immediately and wait for verification; pending is not accepted. The coordinator verifies after the turn ends. End without submission if there is no new candidate.'}`;
+      const mountedRefs = await referenceReader.getMounted(r.meta.projectId).catch(() => []);
+      const refBlock = formatReferenceProjectsPrompt(mountedRefs, { role: 'worker' });
+      const prompt = `Mathematics is text-only; do not run computation or experiments.\nCall math_worker_context({section:"assignment"}) for your current assignment (which direction/subgoal is yours; may include a bound subgoalId).\nWorker ${r.meta.mode === 'project-worker' ? 'mathematical round' : 'turn'} ${n}/3.\nResume from state: call math_worker_context({section:"guidance"}) for the latest master_guidance; orient with fact_graph_map and graph_neighbors({anchorId}) (from your subgoalId or target fact_id); use gm_recent / gm_search for additional compact summaries of relevant findings and dead ends, then gm_get({id}) for full entries. Use fact_get({fact_id}) for known facts; use fact_search({query}) to find IDs. DO NOT restart from zero; build on what is already there.\n${refBlock ? `${refBlock}\n` : ''}Keep going: assess -> pick skills adaptively -> act -> persist, repeatedly. An open problem is not a reason to stop. Do NOT finalize prematurely.\nUse math_local_memory for ${r.meta.mode === 'project-worker' ? 'this logical worker’s persistent' : 'this run private'} notes.\n${NATIVE_LITERATURE_GUIDANCE.replace(': the verifier receives Statement/Proof and predecessor paths, not candidate metadata.', '.')}\n${feedback ? `Latest actual feedback (not proof of the entire problem):\n${JSON.stringify(feedback)}` : ''}\nAfter an explicit precheck rejection, revise and resubmit within this turn. At most one candidate may be pending. ${r.meta.mode === 'project-worker' ? 'Pending is not accepted. On pending, end the current Hana model turn to await actual verification feedback in this same session. A Hana turn ending is not the end of this mathematical round. After feedback, you may revise or submit a new candidate; only end without a candidate to finish the mathematical round.' : 'On pending, end this turn immediately and wait for verification; pending is not accepted. The coordinator verifies after the turn ends. End without submission if there is no new candidate.'}`;
       if (r.meta.mode === 'project-worker') {
         feedback = await controlledWorkerRound(r, worker, prompt) ?? feedback;
         continue;
@@ -2869,6 +2885,10 @@ export async function createResearchService(sdk, { contexts, profiles, createCor
         return r.assignmentPromise;
       }
       if (name === 'search_arxiv_theorems') { fields(args, ['query', 'num_results'], ['query']); text(args.query, 16384); return literature.search(args.query, args.num_results ?? 10, { signal: signal(r) }); }
+      if (name === REFERENCE_READ_TOOL) {
+        check(binding.role === 'worker' || binding.role === 'main', 'ROLE_DENIED');
+        return referenceReader.read(binding.projectId, args);
+      }
       if (name === 'fact_get') {
         check(binding.role === 'worker' || binding.role === 'main', 'ROLE_DENIED');
         fields(args, ['fact_id']); check(matchesId(FID, args.fact_id), 'INVALID_FACT_ID');
@@ -3132,6 +3152,7 @@ export async function createResearchService(sdk, { contexts, profiles, createCor
     else if (typeof registration === 'function') await bounded(Promise.resolve().then(registration));
     else if (typeof registration?.dispose === 'function') await bounded(registration.dispose());
     await sessionCleanup.drain(1000);
+    await referenceReader.dispose().catch(() => {});
     return { cleanupPending: recoveryErrors.length > 0 || [...runs.values()].some((r) => r.meta.cleanupPending), recoveryErrors: copy(recoveryErrors), runs: [...runs.values()].map(view) };
   }
   return Object.freeze({ run, status, setupStatus, setToolMode, result, stop, invoke, dispose, handlesSession: sessionPath => bindings.hasActivePath(sessionPath), confirmProjectAdmission, prepareProjectHistory, prepareProjectWorkerHistory, validateWorkerDispatch, isWorkerAdmissionRejection, startWorkerRun, projectWorkerStatus, projectWorkerDiagnostic, readProjectWorkerDiagnostic, projectWorkerMonitor, projectDashboardWriteState, projectDashboardHistorySeal, projectDashboardHistoricalCleanup, projectVerificationReads, projectWorkerRecheck, projectWorkerReconcile, stopProjectWorker, recordSubmissionInputRejection,
