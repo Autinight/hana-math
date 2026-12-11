@@ -170,3 +170,61 @@ test('symlink workspace and newly injected automatic contracts/Skills are reject
   await fs.mkdir(path.join(f.dataDir, '.agents/skills'), { recursive: true });
   await assert.rejects(f.service.prepareProjectWorkspace(worker), { code: 'INHERITED_SKILLS' });
 });
+
+test('pre-v1.0.0 Danus-era projects remain assignable, startable, and verifiable after upgrade while rejecting real tampering', async t => {
+  const f = await fixture(t);
+  await f.service.prepareProjectWorkspace({ projectId: input.projectId, role: 'main' });
+  const workerWs = await f.service.prepareProjectWorkspace(worker);
+
+  // Convert disk metadata to match a genuine pre-v1.0.0 project created with legacy WORKSPACE_REFERENCE_SHA256
+  const legacyRefSha = 'd2cb118ff00eae8129040fdd9998dcb71a0f2dd1bf17c46b64be022545118ddd';
+  const legacyRoleContext = '# Hana Math context\n\nLegacy CP2A context text.\n';
+  const legacyWorkerContext = '# Hana Math worker context\n\nLegacy worker context text.\n';
+  const projectJsonPath = path.join(f.dataDir, 'context/projects', input.projectId, 'project.json');
+  const projMeta = JSON.parse(await fs.readFile(projectJsonPath, 'utf8'));
+  projMeta.referenceSha256 = legacyRefSha;
+  await fs.writeFile(projectJsonPath, `${JSON.stringify(projMeta, null, 2)}\n`);
+
+  for (const role of ['main', 'worker', 'verifier']) {
+    const roleDir = path.join(f.dataDir, 'context/projects', input.projectId, 'roles', role);
+    await fs.writeFile(path.join(roleDir, 'CONTEXT.md'), legacyRoleContext);
+    const rolePaths = JSON.parse(await fs.readFile(path.join(roleDir, 'PATHS.json'), 'utf8'));
+    rolePaths.aliases = { 'fact_graph/': rolePaths.shared.factGraph, 'global_memory/': rolePaths.shared.globalMemory };
+    await fs.writeFile(path.join(roleDir, 'PATHS.json'), `${JSON.stringify(rolePaths, null, 2)}\n`);
+  }
+  await fs.writeFile(path.join(workerWs.cwd, 'CONTEXT.md'), legacyWorkerContext);
+  const workerPathsObj = JSON.parse(await fs.readFile(path.join(workerWs.cwd, 'PATHS.json'), 'utf8'));
+  workerPathsObj.aliases = { 'fact_graph/': workerPathsObj.shared.factGraph, 'global_memory/': workerPathsObj.shared.globalMemory };
+  const workerPathsText = `${JSON.stringify(workerPathsObj, null, 2)}\n`;
+  await fs.writeFile(path.join(workerWs.cwd, 'PATHS.json'), workerPathsText);
+  const workerReceiptPath = path.join(workerWs.cwd, 'project-workspace.json');
+  const workerReceipt = JSON.parse(await fs.readFile(workerReceiptPath, 'utf8'));
+  workerReceipt.referenceSha256 = legacyRefSha;
+  workerReceipt.excludedPaths = ['AGENTS.md', '.agents/skills/direct-proving/SKILL.md'];
+  workerReceipt.files.find(e => e.path === 'CONTEXT.md').sha256 = sha(legacyWorkerContext);
+  workerReceipt.files.find(e => e.path === 'PATHS.json').sha256 = sha(workerPathsText);
+  workerReceipt.files.push({ path: 'agents/contracts/worker.md', sha256: sha('legacy-static'), kind: 'reference', source: 'references/danus/agents/contracts/worker.md' });
+  await fs.writeFile(workerReceiptPath, `${JSON.stringify(workerReceipt, null, 2)}\n`);
+
+  const reopened = f.reopen();
+  const inspected = await reopened.inspect(input.projectId);
+  assert.equal(inspected.state, 'ready');
+
+  const validatedWorker = await reopened.prepareProjectWorkspace(worker);
+  assert.equal(validatedWorker.state, 'ready');
+
+  const assigned = await reopened.assignWorkerTask({ projectId: input.projectId, workerId: worker.workerId, task: 'Post-upgrade audit task', subgoalId: 'sg-01' });
+  assert.equal(assigned.state, 'ready');
+  assert.equal(assigned.subgoalId, 'sg-01');
+  assert.equal(await fs.readFile(path.join(workerWs.cwd, 'TASK.md'), 'utf8'), 'Post-upgrade audit task\n');
+
+  const cleared = await reopened.clearWorkerSubgoal({ projectId: input.projectId, workerId: worker.workerId });
+  assert.equal(cleared.cleared, true);
+
+  const verifierWs = await reopened.prepareResearchWorkspace({ projectId: input.projectId, runId: 'run-legacy-1', role: 'verifier', verificationId: 'sub-legacy-1' });
+  assert.equal(verifierWs.state, 'ready');
+
+  // Real tampering on the legacy project still fails closed
+  await fs.writeFile(path.join(workerWs.cwd, 'PROBLEM.md'), 'Tampered problem');
+  await assert.rejects(reopened.assignWorkerTask({ projectId: input.projectId, workerId: worker.workerId, task: 'Blocked' }), { code: 'FILE_HASH_MISMATCH' });
+});

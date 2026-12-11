@@ -7,6 +7,29 @@ import { createHash, randomUUID } from 'node:crypto';
 
 const ROLES = ['main', 'worker', 'verifier'];
 const SUBGOAL_ID = /^sg-[a-z0-9][a-z0-9-]{0,60}$/;
+const SHA256_HEX = /^[a-f0-9]{64}$/;
+const ZERO_SHA256 = '0'.repeat(64);
+const isLegacyReferenceSha = (sha, currentSha) => typeof sha === 'string' && SHA256_HEX.test(sha) && sha !== ZERO_SHA256 && sha !== currentSha;
+const isLegacyContextText = (bytes) => {
+  if (!Buffer.isBuffer(bytes) || bytes.length === 0 || bytes.length > 8192 || bytes.includes(0)) return false;
+  return bytes.toString('utf8').startsWith('# Hana Math');
+};
+const isValidLegacyPathsJson = (diskBytes, expectedBytes) => {
+  try {
+    const actual = JSON.parse(diskBytes.toString('utf8'));
+    const expected = JSON.parse(expectedBytes.toString('utf8'));
+    if (!object(actual) || !object(expected)) return false;
+    for (const [k, v] of Object.entries(expected)) {
+      if (json(actual[k]) !== json(v)) return false;
+    }
+    for (const k of Object.keys(actual)) {
+      if (!Object.hasOwn(expected, k) && k !== 'aliases') return false;
+    }
+    return !Object.hasOwn(actual, 'aliases') || object(actual.aliases);
+  } catch {
+    return false;
+  }
+};
 const DYNAMIC = ['PROBLEM.md', 'OPERATOR.md', 'TASK.md', 'CONTEXT.md', 'PATHS.json'];
 const MAX_FILE = 2 * 1024 * 1024;
 const hash = (bytes) => createHash('sha256').update(bytes).digest('hex');
@@ -250,14 +273,17 @@ export function createContextService(sdk, { packageRoot = path.dirname(fileURLTo
   }
   async function inspect(projectId) {
     const id = contextId(projectId); const base = projectBase(id); const issues = [];
-    let meta, input, ref;
+    let meta, input, ref, legacyRef = false;
     try {
       meta = await store.readJson(`${base}/project.json`);
       if (meta.schemaVersion !== 1 || meta.projectId !== id || meta.state !== 'ready') fail('INCOMPLETE', 'Project creation is incomplete');
       input = inputOf(await store.readJson(`${base}/request.json`));
       if (hash(json(input)) !== meta.inputSha256) fail('INPUT_HASH_MISMATCH', 'The dynamic-input archive is corrupted');
       ref = await references();
-      if (ref.sha256 !== meta.referenceSha256) fail('REFERENCE_CHANGED', 'Packaged material differs from the assembled project version');
+      if (ref.sha256 !== meta.referenceSha256) {
+        if (isLegacyReferenceSha(meta.referenceSha256, ref.sha256)) legacyRef = true;
+        else fail('REFERENCE_CHANGED', 'Packaged material differs from the assembled project version');
+      }
     } catch (error) { return { projectId: id, state: error.code === 'ENOENT' ? 'missing' : error.code === 'INCOMPLETE' ? 'incomplete' : 'invalid', issues: [{ code: error.code || 'INVALID_PROJECT' }] }; }
     const roles = {};
     const roleResults = await Promise.all(ROLES.map(async (role) => {
@@ -273,8 +299,16 @@ export function createContextService(sdk, { packageRoot = path.dirname(fileURLTo
         const checked = await Promise.all(entries.map(async (file) => {
           const sha256 = hash(file.content);
           try {
-            if (hash(await store.read(`${cwd}/${file.path}`)) !== sha256) fail('FILE_HASH_MISMATCH', 'Material hash mismatch');
-            return { entry: { path: file.path, sha256, kind: file.kind }, issue: null };
+            const diskBytes = await store.read(`${cwd}/${file.path}`);
+            const diskSha = hash(diskBytes);
+            if (diskSha !== sha256) {
+              const allowedLegacy = legacyRef && (
+                (file.path === 'CONTEXT.md' && isLegacyContextText(diskBytes))
+                || (file.path === 'PATHS.json' && isValidLegacyPathsJson(diskBytes, file.content))
+              );
+              if (!allowedLegacy) fail('FILE_HASH_MISMATCH', 'Material hash mismatch');
+            }
+            return { entry: { path: file.path, sha256: diskSha, kind: file.kind }, issue: null };
           } catch (error) {
             return { entry: { path: file.path, sha256, kind: file.kind }, issue: { role, path: file.path, code: error.code || 'INVALID_FILE' } };
           }
@@ -376,7 +410,8 @@ export function createContextService(sdk, { packageRoot = path.dirname(fileURLTo
     const ref = await references();
     const meta = await store.readJson(`${projectBase(projectId)}/project.json`);
     const input = inputOf(await store.readJson(`${projectBase(projectId)}/request.json`));
-    if (meta.referenceSha256 !== ref.sha256 || meta.inputSha256 !== hash(json(input))) fail('PROJECT_CHANGED', 'Project material changed after inspection');
+    if ((meta.referenceSha256 !== ref.sha256 && !isLegacyReferenceSha(meta.referenceSha256, ref.sha256))
+      || meta.inputSha256 !== hash(json(input))) fail('PROJECT_CHANGED', 'Project material changed after inspection');
     const base = `${projectBase(projectId)}/research/${runId}/${role === 'verifier' ? `verifiers/${verificationId}` : role}`;
     const cwd = store.absolute(base);
     const checkResearchAncestors = () => checkRoleAncestors(base);
@@ -434,7 +469,8 @@ export function createContextService(sdk, { packageRoot = path.dirname(fileURLTo
     if ((await inspect(projectId)).state !== 'ready') fail('PROJECT_NOT_READY', 'Project material has not passed integrity checks');
     const ref = await references(), meta = await store.readJson(`${projectBase(projectId)}/project.json`);
     const input = inputOf(await store.readJson(`${projectBase(projectId)}/request.json`));
-    if (meta.referenceSha256 !== ref.sha256 || meta.inputSha256 !== hash(json(input))) fail('PROJECT_CHANGED', 'Project material changed after inspection');
+    const legacyRef = isLegacyReferenceSha(meta.referenceSha256, ref.sha256);
+    if ((meta.referenceSha256 !== ref.sha256 && !legacyRef) || meta.inputSha256 !== hash(json(input))) fail('PROJECT_CHANGED', 'Project material changed after inspection');
     const scope = role === 'main' ? 'project-main' : 'logical-worker', cwd = store.absolute(base), excludedPaths = [];
     const material = (await layout(projectId, input, ref, base, role)).filter(file => {
       const name = file.path.toLowerCase();
@@ -450,7 +486,7 @@ export function createContextService(sdk, { packageRoot = path.dirname(fileURLTo
     checkTargets([...material.map(file => file.path), 'project-workspace.json']);
     const receipt = { schemaVersion: 1, scope, projectId, role, ...(role === 'worker' ? { workerId } : {}), verificationId: null,
       cwd, shared: paths.shared, localMemory: paths.localMemory, referenceSha256: ref.sha256, excludedPaths };
-    return { material, receipt };
+    return { material, receipt, legacyReferenceSha256: legacyRef ? meta.referenceSha256 : null };
   }
   async function checkProjectWorkspacePaths(identity, existing = false) {
     const { base, role } = identity;
@@ -475,10 +511,34 @@ export function createContextService(sdk, { packageRoot = path.dirname(fileURLTo
     if (!object(receipt) || Object.keys(receipt).some(key => !allowedReceiptKeys.includes(key)) || receipt.state !== 'ready' || Object.hasOwn(receipt, 'runId')
       || identity.role === 'main' && Object.hasOwn(receipt, 'workerId')
       || Object.hasOwn(receipt, 'subgoalId') && (identity.role !== 'worker' || typeof receipt.subgoalId !== 'string' || !SUBGOAL_ID.test(receipt.subgoalId))) fail('WORKSPACE_MISMATCH', 'A ready project workspace is required');
+    const legacyWorkspace = Boolean(expected.legacyReferenceSha256 && receipt.referenceSha256 === expected.legacyReferenceSha256);
     for (const [key, value] of Object.entries(expected.receipt)) {
+      if (legacyWorkspace && (key === 'referenceSha256' || key === 'excludedPaths')) continue;
       if (json(receipt[key]) !== json(value)) fail('WORKSPACE_MISMATCH', 'Project workspace identity or references changed');
     }
-    if (!Array.isArray(receipt.files) || receipt.files.length !== expected.material.length) fail('WORKSPACE_MISMATCH', 'Project workspace file inventory changed');
+    if (!Array.isArray(receipt.files)) fail('WORKSPACE_MISMATCH', 'Project workspace file inventory changed');
+    if (legacyWorkspace) {
+      const byPath = new Map();
+      for (const entry of receipt.files) {
+        if (!object(entry) || typeof entry.path !== 'string' || byPath.has(entry.path)) fail('WORKSPACE_MISMATCH', 'Project workspace file identity changed');
+        byPath.set(entry.path, entry);
+      }
+      const readBytes = await Promise.all(expected.material.map(file => store.read(`${identity.base}/${file.path}`)));
+      for (const [index, file] of expected.material.entries()) {
+        const recorded = byPath.get(file.path), bytes = readBytes[index];
+        if (!recorded || recorded.kind !== file.kind) fail('WORKSPACE_MISMATCH', 'Project workspace file identity changed');
+        if (recorded.sha256 !== hash(bytes)) fail('FILE_HASH_MISMATCH', 'Project workspace file does not match its receipt');
+        if (identity.role === 'worker' && file.path === 'TASK.md') {
+          if (!bytes.toString('utf8').trim() || bytes.includes(0) || bytes.length > 128 * 1024 + 1) fail('INVALID_INPUT', 'Stored worker task is invalid');
+        } else if (file.path === 'CONTEXT.md') {
+          if (!isLegacyContextText(bytes)) fail('FILE_HASH_MISMATCH', 'Project workspace context changed');
+        } else if (file.path === 'PATHS.json') {
+          if (!isValidLegacyPathsJson(bytes, file.content)) fail('FILE_HASH_MISMATCH', 'Project workspace paths changed');
+        } else if (recorded.sha256 !== hash(file.content)) fail('FILE_HASH_MISMATCH', 'Project workspace material changed');
+      }
+      return receipt;
+    }
+    if (receipt.files.length !== expected.material.length) fail('WORKSPACE_MISMATCH', 'Project workspace file inventory changed');
     for (const [index, file] of expected.material.entries()) {
       const recorded = receipt.files[index];
       if (!object(recorded) || recorded.path !== file.path || recorded.kind !== file.kind || recorded.source !== file.source) fail('WORKSPACE_MISMATCH', 'Project workspace file identity changed');

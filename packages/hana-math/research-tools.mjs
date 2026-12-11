@@ -778,6 +778,12 @@ const factGetMessages = Object.freeze({
   EXPLORE_CONCURRENCY_LIMIT: 'Maximum concurrent explorer runs reached for this project; wait for an active run to finish or stop one first.',
   MAIN_CONTROL_WORK_DENIED: 'Worker assignment/start is blocked because this project Goal is not in a workable state (e.g. blocked after an interruption/restart, stopping, or completed). Call math_goal_main({action:"status", projectId}) to inspect the Goal state; if blocked or parked after restart, call math_goal_main({action:"resume", projectId}) first (do not call continue_work on an inactive Goal).',
   MAIN_CONTROL_INACTIVE: 'This project Goal is not currently active (it may be blocked, paused, stopped, or parked after restart). Call math_goal_main({action:"status", projectId}) to inspect its state, and use math_goal_main({action:"resume", projectId}) to reactivate it (continue_work only applies to an already active Goal).',
+  PROJECT_NOT_READY: 'The project or its workspace material is not in a ready state (setup may still be in progress or failed integrity checks). Call math_project({action:"status", projectId}) to inspect the project state.',
+  PROJECT_WORKER_REQUIRED: 'This project has multiple workers; specify workerId explicitly (e.g. "worker-1").',
+  PROJECT_WORKER_DENIED: 'That workerId does not exist in this project.',
+  PROJECT_CONTROL_BUSY: 'Another project control operation is currently in progress for this project/worker; retry after it completes.',
+  PROJECT_CORE_UNSETTLED: 'A prior Core operation on this project is still unsettled; check math_project({action:"status", projectId}) or reconcile_runs.',
+  RECHECK_NOT_NEEDED: 'No active recovery fence exists for this worker run; recheck is not needed.',
 });
 const HOST_ERROR_KINDS = new Set(['permission', 'context', 'unavailable', 'unsupported', 'timeout', 'aborted', 'invalid', 'conflict', 'host']);
 const HOST_ERROR_OP_RE = /^(?:session|sessions|agent|agents|role|roles|model|models|tool|tools|task|tasks|bus|runtime|resources|storage|documents)[:.][A-Za-z][A-Za-z0-9_.-]{0,48}$/;
