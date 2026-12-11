@@ -8,7 +8,7 @@ import json
 import math
 from pathlib import Path
 
-from .dashboard_factgraph import _parse_fact
+from .dashboard_factgraph import _parse_fact_frontmatter
 from .research import FID, matches, require
 
 CHANNELS = (
@@ -191,7 +191,7 @@ def build_dashboard_memory(project_id, inventory, args, *, updated_at):
         require(matches(FID, p.stem) and Path('fact_graph/_revoked') / p.name not in inventory,
                 'invalid_fact', 'invalid active fact in dashboard inventory')
         try:
-            fact = _parse_fact(inventory[p].decode('utf-8'))
+            fact = _parse_fact_frontmatter(inventory[p].decode('utf-8'))
         except UnicodeError:
             raise ValueError('invalid UTF-8 in shared fact') from None
         require(fact['fact_id'] == p.stem and type(fact['author']) is str and type(fact['predecessors']) is list,

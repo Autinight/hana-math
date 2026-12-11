@@ -21,6 +21,22 @@ function connError(on) {
 // Recognize math in the Markdown parser itself, not by rewriting user text
 // into placeholder strings. Code spans, links and fenced blocks keep their own rules.
 const DISPLAY_MATH = ['$$', '\\['];
+const KATEX_CACHE_MAX = 2500;
+const MD_HTML_CACHE_MAX = 400;
+const katexCache = new Map();
+const mdHtmlCache = new Map();
+function lruGet(cache, key) {
+  if (!cache.has(key)) return undefined;
+  const val = cache.get(key);
+  cache.delete(key);
+  cache.set(key, val);
+  return val;
+}
+function lruSet(cache, key, val, max) {
+  if (cache.has(key)) cache.delete(key);
+  cache.set(key, val);
+  if (cache.size > max) cache.delete(cache.keys().next().value);
+}
 let markdown;
 function md() {
   if (!window.markdownit) return null;
@@ -67,7 +83,14 @@ function md() {
   m.renderer.rules.danus_math = (tokens, i) => {
     const { content, meta } = tokens[i];
     try {
-      if (window.katex) return window.katex.renderToString(content, { displayMode: meta.displayMode, trust: false, throwOnError: true });
+      if (window.katex) {
+        const key = (meta.displayMode ? 'D:' : 'I:') + content;
+        const hit = lruGet(katexCache, key);
+        if (hit !== undefined) return hit;
+        const rendered = window.katex.renderToString(content, { displayMode: meta.displayMode, trust: false, throwOnError: true });
+        if (content.length <= 4096) lruSet(katexCache, key, rendered, KATEX_CACHE_MAX);
+        return rendered;
+      }
     } catch { /* Keep the original formula on a parse failure. */ }
     return m.utils.escapeHtml(meta.raw);
   };
@@ -79,12 +102,19 @@ function md() {
 export function renderMarkdownMath(node, value) {
   const text = textOf(value);
   node.classList.add('md');
+  if (node.dataset && node.dataset.mdRendered === text) return;
   try {
     const parser = md();
     if (parser) {
       // Only markup emitted by the local renderers: Markdown HTML is disabled
       // and custom renderers return escaped text or KaTeX with trust disabled.
-      node.innerHTML = parser.render(text);
+      let html = text.length <= 65536 ? lruGet(mdHtmlCache, text) : undefined;
+      if (html === undefined) {
+        html = parser.render(text);
+        if (text.length <= 65536) lruSet(mdHtmlCache, text, html, MD_HTML_CACHE_MAX);
+      }
+      node.innerHTML = html;
+      if (node.dataset) node.dataset.mdRendered = text;
       return;
     }
   } catch { /* A failed Markdown render falls back to the original text. */ }
@@ -93,6 +123,7 @@ export function renderMarkdownMath(node, value) {
     if (i) node.append(el('br'));
     node.append(line);
   }
+  if (node.dataset) node.dataset.mdRendered = text;
 }
 
 // ---- tabs ---------------------------------------------------------------- //
@@ -108,12 +139,12 @@ function switchTab(name, proofJump) {
       binding.proofJump = proofJump;
       binding.graphClick = null; // Retire chart events from the previous visit.
     }
-    if (name === 'graph') binding.chart?.resize();
+    if (name === 'graph') resizeGraphChart(binding);
     binding.workspace?.(name);
     return;
   }
   if (name === 'overview') void loadOverview(binding);
-  if (name === 'graph') { binding.chart?.resize(); void loadGraph(binding); }
+  if (name === 'graph') { resizeGraphChart(binding); void loadGraph(binding); }
   if (name === 'memory') void loadMemory(binding);
 }
 
@@ -218,6 +249,9 @@ async function loadOverview(binding) {
 function renderOverview(d, project, binding, copyId = project) {
     setProjectBadge(project, copyId);
     $('#refresh-note').textContent = 'updated ' + new Date(d.updated_at * 1000).toLocaleTimeString();
+    const overviewSig = JSON.stringify([d.facts, d.facts_with_predecessors, d.channel_counts, d.facts_by_author, d.verdicts, d.subgoal_counts ?? null, d.workers ?? null]);
+    if (binding && binding.lastOverviewSig === overviewSig) return;
+    if (binding) binding.lastOverviewSig = overviewSig;
     const cards = [
       ['Verified facts', d.facts, `${d.facts_with_predecessors} with predecessors`],
       ['Global-memory entries', Object.values(d.channel_counts).reduce((a, b) => a + b, 0), `${Object.keys(d.channel_counts).length} channels`],
@@ -289,18 +323,33 @@ function renderOverview(d, project, binding, copyId = project) {
 // importance = dependency depth (longest path from an axiom/leaf up to a fact).
 // Use the same endpoints as the legend. Normalize resolved CSS colors for
 // ECharts' canvas (its palette does not resolve CSS variables itself).
-function graphPalette() {
+const PALETTE_KEYS = ['--dash-depth-shallow', '--dash-depth-deep', '--border-strong', '--text-secondary', '--orange', '--green', '--text-muted', '--accent', '--accent-strong', '--text-primary', '--bg-primary', '--border'];
+let palettePixel = null, cachedPaletteSig = '', cachedPalette = null;
+function graphPalette(forceRefresh = false) {
   const css = getComputedStyle(document.body);
-  const pixel = document.createElement('canvas').getContext('2d');
+  const raw = PALETTE_KEYS.map(key => css.getPropertyValue(key).trim());
+  const sig = raw.join('|');
+  if (!forceRefresh && cachedPalette && cachedPaletteSig === sig) return cachedPalette;
+  if (!palettePixel) {
+    const canvas = document.createElement('canvas');
+    canvas.width = 1; canvas.height = 1;
+    palettePixel = canvas.getContext('2d', { willReadFrequently: true }) || canvas.getContext('2d');
+  }
+  const rgbMap = new Map();
   const rgb = key => {
-    pixel.clearRect(0, 0, 1, 1);
-    pixel.fillStyle = css.getPropertyValue(key).trim();
-    pixel.fillRect(0, 0, 1, 1);
-    return [...pixel.getImageData(0, 0, 1, 1).data].slice(0, 3);
+    let val = rgbMap.get(key);
+    if (val) return val;
+    palettePixel.clearRect(0, 0, 1, 1);
+    palettePixel.fillStyle = css.getPropertyValue(key).trim();
+    palettePixel.fillRect(0, 0, 1, 1);
+    val = [...palettePixel.getImageData(0, 0, 1, 1).data].slice(0, 3);
+    rgbMap.set(key, val);
+    return val;
   };
   const cssRgb = key => `rgb(${rgb(key).join(',')})`;
   const mix = (key, alpha) => `rgba(${rgb(key).join(',')},${alpha})`;
-  return {
+  cachedPaletteSig = sig;
+  cachedPalette = {
     shallow: rgb('--dash-depth-shallow'), deep: rgb('--dash-depth-deep'),
     edge: cssRgb('--border-strong'),
     label: cssRgb('--text-secondary'),
@@ -321,6 +370,31 @@ function graphPalette() {
     tooltip: { backgroundColor: cssRgb('--bg-primary'), borderColor: cssRgb('--border'),
       textStyle: { color: cssRgb('--text-primary') } },
   };
+  return cachedPalette;
+}
+function resizeGraphChart(binding) {
+  const chart = binding?.chart;
+  if (!chart) return;
+  const host = $('#graph');
+  const w = host?.clientWidth || 0, h = host?.clientHeight || 0;
+  if (w > 0 && h > 0 && binding.chartSize && binding.chartSize.w === w && binding.chartSize.h === h) return;
+  if (w > 0 && h > 0) binding.chartSize = { w, h };
+  chart.resize();
+}
+function captureGraphPositions(binding) {
+  const positions = binding.nodePositions ??= new Map();
+  try {
+    const graph = binding.chart?.getModel?.()?.getSeriesByIndex?.(0)?.getGraph?.();
+    if (!graph || typeof graph.eachNode !== 'function') return positions;
+    graph.eachNode(node => {
+      const layout = node.getLayout?.();
+      if (Array.isArray(layout) && Number.isFinite(layout[0]) && Number.isFinite(layout[1])) {
+        const id = node.id ?? node.getModel?.()?.get?.('id');
+        if (id) positions.set(id, { x: layout[0], y: layout[1] });
+      }
+    });
+  } catch { /* Non-ECharts test stub or uninitialized model. */ }
+  return positions;
 }
 function depthColor(depth, maxDepth, { shallow, deep }) {
   const t = maxDepth > 0 ? Math.min(1, depth / maxDepth) : 0;
@@ -348,7 +422,7 @@ function subgoalItemStyle(status, palette) {
 export function repaintDashboardTheme() {
   const graphChart = current?.chart;
   if (!graphChart) return;
-  const palette = graphPalette(), nodes = graphChart.getOption().series[0].data;
+  const palette = graphPalette(true), nodes = graphChart.getOption().series[0].data;
   const factNodes = nodes.filter(n => n.nodeKind !== 'subgoal');
   const maxDepth = Math.max(1, ...factNodes.map(n => n.depth || 0));
   graphChart.setOption({ tooltip: palette.tooltip, series: [{ lineStyle: { color: palette.edge },
@@ -491,33 +565,50 @@ function renderGraph(binding, d) {
       || (s.status === 'solved' && binding.showSolvedSubgoals)
       || (s.status === 'abandoned' && binding.showAbandonedSubgoals));
     const maxD = d.max_depth || 1, palette = graphPalette();
+    const totalVisibleNodes = d.nodes.length + visibleSubgoals.length;
     const large = d.nodes.length > LARGE_GRAPH_THRESHOLD;
-    // Seed deterministic initial positions for large graphs so ECharts force
-    // layout starts near layered equilibrium without stalling the main thread.
-    const layerCounts = large ? new Map() : null;
-    const layerCursor = large ? new Map() : null;
-    if (large) {
-      for (const n of d.nodes) {
-        const dp = n.depth || 0;
-        layerCounts.set(dp, (layerCounts.get(dp) || 0) + 1);
-      }
-      for (const sg of visibleSubgoals) {
-        const dp = sg.depth || 0;
-        layerCounts.set(dp, (layerCounts.get(dp) || 0) + 1);
-      }
+    const medium = totalVisibleNodes > 80;
+    const hadChart = Boolean(binding.chart);
+    const savedPositions = hadChart ? captureGraphPositions(binding) : (binding.nodePositions ??= new Map());
+    // Seed deterministic layered coordinates for every node without a preserved
+    // position so ECharts starts near equilibrium instead of exploding randomly.
+    const layerCounts = new Map();
+    const layerCursor = new Map();
+    for (const n of d.nodes) {
+      const dp = n.depth || 0;
+      layerCounts.set(dp, (layerCounts.get(dp) || 0) + 1);
     }
+    for (const sg of visibleSubgoals) {
+      const dp = sg.depth || 0;
+      layerCounts.set(dp, (layerCounts.get(dp) || 0) + 1);
+    }
+    const seedCoord = (id, dp, preds) => {
+      const existing = savedPositions.get(id);
+      if (existing) return existing;
+      if (Array.isArray(preds) && preds.length) {
+        let sx = 0, sy = 0, cnt = 0;
+        for (const pid of preds) {
+          const pos = savedPositions.get(pid);
+          if (pos) { sx += pos.x; sy += pos.y; cnt++; }
+        }
+        if (cnt > 0) {
+          const idx = layerCursor.get(dp) || 0;
+          layerCursor.set(dp, idx + 1);
+          const angle = (idx * 2.39996) % (2 * Math.PI);
+          return { x: sx / cnt + Math.cos(angle) * 55, y: sy / cnt + Math.sin(angle) * 55 };
+        }
+      }
+      const idx = layerCursor.get(dp) || 0;
+      layerCursor.set(dp, idx + 1);
+      const count = layerCounts.get(dp) || 1;
+      const radius = 120 + dp * 85;
+      const angle = (2 * Math.PI * idx) / Math.max(1, count) + dp * 0.37;
+      return { x: Math.cos(angle) * radius, y: Math.sin(angle) * radius };
+    };
     const visibleSubgoalIds = new Set(visibleSubgoals.map(s => s.id));
     const nodes = d.nodes.map((n) => {
       const dp = n.depth || 0;
-      let coords = {};
-      if (large) {
-        const idx = layerCursor.get(dp) || 0;
-        layerCursor.set(dp, idx + 1);
-        const count = layerCounts.get(dp) || 1;
-        const radius = 140 + dp * 90;
-        const angle = (2 * Math.PI * idx) / Math.max(1, count) + dp * 0.37;
-        coords = { x: Math.cos(angle) * radius, y: Math.sin(angle) * radius };
-      }
+      const coords = seedCoord(n.id, dp, n.predecessors);
       const isSeed = binding.seedFactSet.has(n.id) || n.author === 'parent-seed';
       const isImported = binding.importsByFactId.has(n.id) || (typeof n.author === 'string' && n.author.startsWith('sub-'));
       const isCompletion = binding.completionFactSet.has(n.id);
@@ -542,15 +633,7 @@ function renderGraph(binding, d) {
     });
     for (const sg of visibleSubgoals) {
       const dp = sg.depth || 0;
-      let coords = {};
-      if (large) {
-        const idx = layerCursor.get(dp) || 0;
-        layerCursor.set(dp, idx + 1);
-        const count = layerCounts.get(dp) || 1;
-        const radius = 140 + dp * 90;
-        const angle = (2 * Math.PI * idx) / Math.max(1, count) + dp * 0.37;
-        coords = { x: Math.cos(angle) * radius, y: Math.sin(angle) * radius };
-      }
+      const coords = seedCoord(sg.id, dp, sg.dependsOnFactIds);
       nodes.push({
         id: sg.id, name: sg.id, nodeKind: 'subgoal', status: sg.status,
         symbol: 'roundRect', symbolSize: [28, 16],
@@ -575,10 +658,23 @@ function renderGraph(binding, d) {
         },
       });
     }
-    const graphChart = binding.chart ??= echarts.init($('#graph'));
+    const graphHost = $('#graph');
+    const graphChart = binding.chart ??= echarts.init(graphHost);
+    if (!binding.graphResizeObserver && typeof ResizeObserver === 'function' && graphHost) {
+      let resizeRaf = 0;
+      binding.graphResizeObserver = new ResizeObserver(() => {
+        if (resizeRaf) return;
+        resizeRaf = requestAnimationFrame(() => {
+          resizeRaf = 0;
+          if (current === binding && binding.chart) resizeGraphChart(binding);
+        });
+      });
+      binding.graphResizeObserver.observe(graphHost);
+    }
     const rearmWorkspace = Boolean(binding.workspace && binding.graphClick);
     if (binding.workspace) binding.graphClick = null;
     graphChart.setOption({
+      animation: !hadChart && !medium,
       tooltip: {
         ...palette.tooltip, renderMode: 'html',
         // ECharts accepts an HTMLElement here. Research text is never HTML.
@@ -592,9 +688,9 @@ function renderGraph(binding, d) {
         type: 'graph', layout: 'force', roam: true, draggable: true,
         force: large
           ? { repulsion: 90, edgeLength: 55, gravity: 0.12, layoutAnimation: false, friction: 0.65 }
-          : { repulsion: 160, edgeLength: 80, gravity: 0.06 },
+          : { repulsion: 160, edgeLength: 80, gravity: 0.06, friction: 0.65, layoutAnimation: !medium },
         label: { show: false }, emphasis: { focus: 'adjacency', label: { show: false } },
-        lineStyle: { color: palette.edge, width: 1, opacity: large ? 0.4 : 0.55, curveness: large ? 0 : 0.05 },
+        lineStyle: { color: palette.edge, width: 1, opacity: large ? 0.4 : 0.55, curveness: totalVisibleNodes > 60 ? 0 : 0.05 },
         edgeSymbol: ['none', 'arrow'], edgeSymbolSize: 5,
         data: nodes, links: links,
       }],
@@ -613,7 +709,7 @@ function renderGraph(binding, d) {
     $('#graph-stat').textContent = allSubgoals.length
       ? `${d.nodes.length} facts · ${d.edges.length} edges · max depth ${d.max_depth} · ${activeCount} active / ${allSubgoals.length} subgoals`
       : `${d.nodes.length} facts · ${d.edges.length} edges · max depth ${d.max_depth}`;
-    graphChart.resize();
+    resizeGraphChart(binding);
 }
 function canPickWorkspaceFact(binding) {
   return current === binding && binding.tab === 'graph' && !document.hidden && binding.graphClick && !binding.proofJump;
@@ -877,6 +973,24 @@ async function loadChannel(binding, kind) {
     rerender();
   } catch { if (selected()) list.replaceChildren(el('div', 'empty', 'failed to load')); }
 }
+const EVIDENCE_LAZY_THRESHOLD = 1600;
+const SYNC_ENTRY_BATCH = 24;
+const FRAME_ENTRY_BATCH = 16;
+function safePreviewSlice(text, maxChars = 1400) {
+  if (typeof text !== 'string' || text.length <= maxChars) return null;
+  // Find a clean paragraph or line break with balanced $$ and $ delimiters so KaTeX never breaks.
+  const window = text.slice(0, maxChars);
+  let cut = window.lastIndexOf('\n\n');
+  if (cut < 400) cut = window.lastIndexOf('\n');
+  if (cut < 400) return null;
+  const candidate = window.slice(0, cut);
+  const displayCount = (candidate.match(/\$\$/g) || []).length;
+  if (displayCount % 2 !== 0) return null;
+  const withoutDisplay = candidate.replace(/\$\$/g, '');
+  const inlineCount = (withoutDisplay.match(/(?<!\\)\$/g) || []).length;
+  if (inlineCount % 2 !== 0) return null;
+  return candidate;
+}
 function renderEntry(e, longform, expanded = false, openProof, onSubgoalClick) {
       const card = el('div', 'entry' + (longform ? ' longform' : ''));
       const head = el('div', 'entry-head');
@@ -912,10 +1026,22 @@ function renderEntry(e, longform, expanded = false, openProof, onSubgoalClick) {
       const claim = el('div', 'entry-claim'); renderMarkdownMath(claim, e.claim); card.appendChild(claim);
       if (e.evidence) {
         const ev = el('div', 'entry-evidence' + (longform ? '' : expanded ? ' clamp open' : ' clamp'));
-        renderMarkdownMath(ev, e.evidence); card.appendChild(ev);
+        const fullEvidence = textOf(e.evidence);
+        const lazyPreview = (!longform && !expanded && fullEvidence.length > EVIDENCE_LAZY_THRESHOLD)
+          ? safePreviewSlice(fullEvidence) : null;
+        let fullRendered = !lazyPreview;
+        renderMarkdownMath(ev, lazyPreview || fullEvidence);
+        card.appendChild(ev);
         if (!longform) {
           const more = el('div', 'more', expanded ? 'show less ▴' : 'show more ▾');
-          more.onclick = () => { const open = ev.classList.toggle('open'); more.textContent = open ? 'show less ▴' : 'show more ▾'; };
+          more.onclick = () => {
+            const open = ev.classList.toggle('open');
+            if (open && !fullRendered) {
+              fullRendered = true;
+              renderMarkdownMath(ev, fullEvidence);
+            }
+            more.textContent = open ? 'show less ▴' : 'show more ▾';
+          };
           card.appendChild(more);
         }
       }
@@ -927,8 +1053,14 @@ function unmountDashboard(binding) {
   if (current !== binding) return;
   current = undefined; // Invalidate pending work before disposing its visible state.
   clearInterval(binding.timer);
+  binding.memChunkToken = (binding.memChunkToken || 0) + 1;
+  binding.graphResizeObserver?.disconnect();
+  binding.graphResizeObserver = undefined;
   binding.chart?.dispose();
   binding.chart = undefined;
+  binding.chartSize = undefined;
+  binding.nodePositions?.clear();
+  binding.channelEntriesCache?.clear();
   binding.facts?.clear();
   binding.subgoals?.clear();
   setProjectBadge('');
@@ -1014,7 +1146,10 @@ function applyWorkspaceMemoryFilter(binding, list, channel) {
   const visible = binding.subgoalFilter
     ? binding.entries.filter(row => row.subgoal === binding.subgoalFilter)
     : binding.entries;
-  arrange(list, visible.length ? visible.map(row => row.node)
+  const readyNodes = [];
+  for (const row of visible) if (row.node) readyNodes.push(row.node);
+  arrange(list, readyNodes.length ? readyNodes
+    : visible.length ? []
     : channel ? [el('div', 'empty', binding.subgoalFilter ? `no entries for ${binding.subgoalFilter}` : 'no entries in this channel')] : []);
 }
 
@@ -1039,8 +1174,16 @@ function workspaceMemory(binding, data, channel, entries, changes) {
     binding.channels = next;
   }
   if (!changes.entries) return;
+  binding.memChunkToken = (binding.memChunkToken || 0) + 1;
+  const chunkToken = binding.memChunkToken;
   const longform = LONGFORM.has(channel);
-  const previous = channel === binding.channel ? binding.entries.slice() : [];
+  const channelCache = binding.channelEntriesCache ??= new Map();
+  if (binding.channel && binding.channel !== channel && binding.entries.length) {
+    channelCache.set(binding.channel, binding.entries.filter(row => row.node));
+  }
+  const previous = channel === binding.channel
+    ? binding.entries.slice()
+    : (channelCache.get(channel) ?? []).slice();
   if (channel !== binding.channel) binding.subgoalFilter = null;
   binding.channel = channel;
   const rawEntries = entries ?? [];
@@ -1051,6 +1194,7 @@ function workspaceMemory(binding, data, channel, entries, changes) {
   renderMemoryFilters(binding, rawEntries, onFilterChange);
   const byId = new Map();
   for (const item of previous) {
+    if (!item.node) continue;
     const seen = byId.get(item.id) ?? [];
     seen.push(item); byId.set(item.id, seen);
   }
@@ -1059,11 +1203,8 @@ function workspaceMemory(binding, data, channel, entries, changes) {
     binding.subgoalFilter = binding.subgoalFilter === sg ? null : sg;
     onFilterChange();
   };
-  binding.entries = rawEntries.map(entry => {
-    const content = entryContent(entry), id = entry.id ?? content, sg = entrySubgoal(entry);
-    const old = byId.get(id)?.shift();
-    if (old?.content === content) return old;
-    const expanded = Boolean(old?.node.querySelector('.entry-evidence.open'));
+  const buildEntryNode = (entry, old) => {
+    const expanded = Boolean(old?.node?.querySelector('.entry-evidence.open'));
     const factId = entry.fact_id;
     const openProof = channel === 'verification' && canonicalFactId(factId) ? card => {
       if (current !== binding || document.hidden || binding.tab !== 'memory' || binding.channel !== 'verification'
@@ -1073,9 +1214,40 @@ function workspaceMemory(binding, data, channel, entries, changes) {
       clearFactDetail();
       switchTab('graph', { scope: binding.scope, factId });
     } : undefined;
-    return { id, content, subgoal: sg, node: renderEntry(entry, longform, expanded, openProof, onSubgoalClick) };
+    return renderEntry(entry, longform, expanded, openProof, onSubgoalClick);
+  };
+  const deferred = [];
+  let syncBuilt = 0;
+  binding.entries = rawEntries.map(entry => {
+    const content = entryContent(entry), id = entry.id ?? content, sg = entrySubgoal(entry);
+    const old = byId.get(id)?.shift();
+    if (old?.content === content) return old;
+    if (syncBuilt < SYNC_ENTRY_BATCH || typeof requestAnimationFrame !== 'function') {
+      syncBuilt += 1;
+      return { id, content, subgoal: sg, node: buildEntryNode(entry, old) };
+    }
+    const pendingRow = { id, content, subgoal: sg, node: null };
+    deferred.push({ row: pendingRow, entry, old });
+    return pendingRow;
   });
   applyWorkspaceMemoryFilter(binding, list, channel);
+  if (deferred.length && typeof requestAnimationFrame === 'function') {
+    let cursor = 0;
+    const pump = () => {
+      if (current !== binding || binding.memChunkToken !== chunkToken) return;
+      const end = Math.min(deferred.length, cursor + FRAME_ENTRY_BATCH);
+      for (; cursor < end; cursor++) {
+        const item = deferred[cursor];
+        item.row.node = buildEntryNode(item.entry, item.old);
+      }
+      applyWorkspaceMemoryFilter(binding, list, channel);
+      if (cursor < deferred.length) requestAnimationFrame(pump);
+      else if (binding.channel === channel) channelCache.set(channel, binding.entries.slice());
+    };
+    requestAnimationFrame(pump);
+  } else if (channel) {
+    channelCache.set(channel, binding.entries.slice());
+  }
 }
 
 // Explicitly mounted by the workspace page; the old card and both document

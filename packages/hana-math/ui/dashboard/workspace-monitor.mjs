@@ -102,6 +102,7 @@ export function createWorkspaceMonitor(transport, { clear, render, status, graph
   let tab = Object.hasOwn(TABS, initialTab) ? initialTab : 'overview', channel = null, selection = 0;
   let scope = null, dataCache = new Map(), visibleData = null, lastStatus = null, lastProjectsKey = '', firstFailure = null, consecutiveFailures = 0;
   let selectToken = 0, selectAbort = null;
+  const packetRawText = new WeakMap();
 
   function publishProjects(list, currentProjectId) {
     if (typeof onProjects !== 'function') return;
@@ -159,9 +160,17 @@ export function createWorkspaceMonitor(transport, { clear, render, status, graph
       throw code === null ? control.fail('missing') : control.fail('http', code);
     }
     try {
-      const result = await response.json();
-      if (!alive(l) || signal.aborted) throw refusal();
+      let result, rawText = null;
+      if (typeof response.text === 'function') {
+        rawText = await response.text();
+        if (!alive(l) || signal.aborted) throw refusal();
+        result = JSON.parse(rawText);
+      } else {
+        result = await response.json();
+        if (!alive(l) || signal.aborted) throw refusal();
+      }
       const checked = validate(result);
+      if (rawText !== null && checked && typeof checked === 'object') packetRawText.set(checked, rawText);
       // The identical 200 packet cannot distinguish bootstrap from selection.
       if (path === '/current' && checked.state === 'unavailable') control.note('unavailable', code);
       return checked;
@@ -203,10 +212,14 @@ export function createWorkspaceMonitor(transport, { clear, render, status, graph
     control.stage = 'business';
     const readTab = (url, view) => packet(l, signal, control, url, value => checked(view, value), next.generation);
     const data = await readTab(TABS[target], target);
-    let selectedChannel = null, entries = null;
+    let selectedChannel = null, entries = null, entriesRaw = null;
     if (target === 'memory' && stamp === selection) {
       selectedChannel = data.channels.find(row => row.kind === requested)?.kind ?? data.channels[0]?.kind ?? null;
-      if (selectedChannel) entries = (await readTab(`/api/channel/${selectedChannel}`, 'entries')).entries;
+      if (selectedChannel) {
+        const entriesPacket = await readTab(`/api/channel/${selectedChannel}`, 'entries');
+        entries = entriesPacket.entries;
+        entriesRaw = packetRawText.get(entriesPacket) ?? null;
+      }
     }
     // Buffer the payload. A response can have been valid when issued yet arrive
     // after a generation transition. Only commit after a fresh route witness.
@@ -222,7 +235,12 @@ export function createWorkspaceMonitor(transport, { clear, render, status, graph
     if (stamp !== selection || !same(scope, next)) return;
     if (target === 'memory') channel = selectedChannel;
     const prior = dataCache.get(target);
-    const fresh = { data: comparable(data), channel: selectedChannel, entries: comparable(entries) };
+    const dataRaw = packetRawText.get(data) ?? null;
+    const sameDataRaw = dataRaw !== null && prior?.dataRaw === dataRaw;
+    const sameEntriesRaw = entriesRaw !== null && prior?.channel === selectedChannel && prior?.entriesRaw === entriesRaw;
+    const dataComp = sameDataRaw ? prior.data : comparable(data);
+    const entriesComp = sameEntriesRaw ? prior.entries : comparable(entries);
+    const fresh = { data: dataComp, dataRaw, channel: selectedChannel, entries: entriesComp, entriesRaw };
     const changes = { data: prior?.data !== fresh.data, channel: prior?.channel !== fresh.channel,
       entries: prior?.entries !== fresh.entries || prior?.channel !== fresh.channel };
     // Do not recreate a chart or text nodes merely because a poll completed.

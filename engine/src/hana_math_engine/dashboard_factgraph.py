@@ -16,6 +16,32 @@ from .research import MAX_ITEMS, MAX_JSON, MAX_TREE_BYTES, MAX_TREE_FILES, encod
 _FM = re.compile(r"^---\s*\n(.*?)\n---\s*\n(.*)$", re.DOTALL)
 
 
+def _parse_fact_frontmatter(text: str) -> Dict[str, Any]:
+    """Fast frontmatter-only parser (skips scanning multi-KB proof bodies for overview)."""
+    fm: Dict[str, Any] = {}
+    if text.startswith("---"):
+        nl = text.find("\n")
+        if nl != -1:
+            end = text.find("\n---", nl + 1)
+            if end != -1:
+                for line in text[nl + 1:end].splitlines():
+                    if ":" not in line:
+                        continue
+                    k, v = line.split(":", 1)
+                    k, v = k.strip(), v.strip()
+                    if v.startswith("[") and v.endswith("]"):
+                        inner = v[1:-1].strip()
+                        fm[k] = [x.strip().strip("'\"") for x in inner.split(",") if x.strip()] if inner else []
+                    else:
+                        fm[k] = v
+    return {
+        "fact_id": fm.get("fact_id", ""),
+        "problem_id": fm.get("problem_id", ""),
+        "author": fm.get("author", ""),
+        "predecessors": fm.get("predecessors", []) or [],
+    }
+
+
 def _parse_fact(text: str) -> Dict[str, Any]:
     """fact md = YAML-ish frontmatter (fact_id / problem_id / author /
     predecessors) + ``## statement`` / ``## proof`` / ``## intuition`` sections."""
@@ -34,23 +60,24 @@ def _parse_fact(text: str) -> Dict[str, Any]:
                 fm[k] = [x.strip().strip("'\"") for x in inner.split(",") if x.strip()] if inner else []
             else:
                 fm[k] = v
-    secs = {"statement": "", "proof": "", "intuition": ""}
+    secs: Dict[str, List[str]] = {"statement": [], "proof": [], "intuition": []}
     cur: Optional[str] = None
     for line in body.splitlines():
-        h = re.match(r"^##\s+(\w+)", line)
-        if h and h.group(1).lower() in secs:
-            cur = h.group(1).lower()
-            continue
+        if line.startswith("## "):
+            h = re.match(r"^##\s+(\w+)", line)
+            if h and h.group(1).lower() in secs:
+                cur = h.group(1).lower()
+                continue
         if cur:
-            secs[cur] += line + "\n"
+            secs[cur].append(line)
     return {
         "fact_id": fm.get("fact_id", ""),
         "problem_id": fm.get("problem_id", ""),
         "author": fm.get("author", ""),
         "predecessors": fm.get("predecessors", []) or [],
-        "statement": secs["statement"].strip(),
-        "proof": secs["proof"].strip(),
-        "intuition": secs["intuition"].strip(),
+        "statement": "\n".join(secs["statement"]).strip(),
+        "proof": "\n".join(secs["proof"]).strip(),
+        "intuition": "\n".join(secs["intuition"]).strip(),
     }
 
 

@@ -822,6 +822,7 @@ const factGetMessages = Object.freeze({
   MAIN_CONTROL_WORK_DENIED: 'Worker assignment/start is blocked because this project Goal is not in a workable state (e.g. blocked after an interruption/restart, stopping, or completed). Call math_goal_main({action:"status", projectId}) to inspect the Goal state; if blocked or parked after restart, call math_goal_main({action:"resume", projectId}) first (do not call continue_work on an inactive Goal).',
   MAIN_CONTROL_INACTIVE: 'This project Goal is not currently active (it may be blocked, paused, stopped, or parked after restart). Call math_goal_main({action:"status", projectId}) to inspect its state, and use math_goal_main({action:"resume", projectId}) to reactivate it (continue_work only applies to an already active Goal).',
   PROJECT_NOT_READY: 'The project or its workspace material is not ready (setup may still be running, or this is a pre-v1.0 legacy workspace incompatible with native v1.0+ execution — create a new project and optionally mount the old project read-only via referenceProjects).',
+  PROJECT_MAIN_DENIED: 'This action requires the project’s bound Main session and its own matching projectId (omit projectId or pass the exact bound projectId).',
   PROJECT_WORKER_REQUIRED: 'This project has multiple workers; specify workerId explicitly (e.g. "worker-1").',
   PROJECT_WORKER_DENIED: 'That workerId does not exist in this project.',
   PROJECT_CONTROL_BUSY: 'Another project control operation is currently in progress for this project/worker; retry after it completes.',

@@ -2,6 +2,8 @@
 // never a model argument named context. handles() is routing, not authority.
 import { randomUUID, randomBytes, createHash } from 'node:crypto';
 import { lstatSync } from 'node:fs';
+import * as fsPromises from 'node:fs/promises';
+import path from 'node:path';
 import { isDeepStrictEqual, types } from 'node:util';
 import { createContextStore, contextId } from './context-service.mjs';
 import { createProjectCoreAccess, normalizeProjectCoreArguments, projectCoreManagedIpcRefusal, releaseValidatedProjectRead, acceptDashboardViewRead, acceptDashboardViewBusy, acceptDashboardViewGraphFallback, takeDeliveredDashboardExchange, recycleSettledProjectRead, PROJECT_CORE_STATE_PERSISTED } from './project-core-access.mjs';
@@ -237,6 +239,45 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
   const dashboardSetupProofs = new WeakMap(), workspaceDashboardGrants = new WeakMap();
   let savedFollowChoice = null, savedFollowReader = null; // nomination is not a live grant or a terminal archive
   const ownerVerificationCache = new WeakMap(), dashboardHistoryPreparations = new WeakMap();
+  const dashboardReadCache = new WeakMap();
+  async function sharedDiskFingerprint(projectId) {
+    const sharedRoot = store.absolute(`context/projects/${projectId}/shared`);
+    const statSig = async (rel) => {
+      try {
+        const st = await fsPromises.lstat(path.join(sharedRoot, rel), { bigint: true });
+        return `${st.ino}:${st.size}:${st.mtimeNs}:${st.ctimeNs}`;
+      } catch (e) { return e?.code === 'ENOENT' ? '-' : null; }
+    };
+    const dirList = async (rel) => {
+      try { return await fsPromises.readdir(path.join(sharedRoot, rel)); }
+      catch (e) { return e?.code === 'ENOENT' ? [] : null; }
+    };
+    const [subgoals, seeds, imports, revLog, factsDir, revokedDir, gmDir, factsNames, gmNames] = await Promise.all([
+      statSig('subgoals.json'),
+      statSig('fact_graph/seeds.json'),
+      statSig('fact_graph/imports.json'),
+      statSig('fact_graph/revocation_log.jsonl'),
+      statSig('fact_graph/facts'),
+      statSig('fact_graph/_revoked'),
+      statSig('global_memory'),
+      dirList('fact_graph/facts'),
+      dirList('global_memory'),
+    ]);
+    if ([subgoals, seeds, imports, revLog, factsDir, revokedDir, gmDir, factsNames, gmNames].some(v => v === null)) return null;
+    const gmFiles = gmNames.filter(n => n.endsWith('.jsonl')).sort();
+    const gmStats = await Promise.all(gmFiles.map(async (name) => {
+      try {
+        const st = await fsPromises.lstat(path.join(sharedRoot, 'global_memory', name), { bigint: true });
+        return { name, size: st.size, sig: `${name}=${st.ino}:${st.size}:${st.mtimeNs}:${st.ctimeNs}` };
+      } catch { return null; }
+    }));
+    if (gmStats.some(v => v === null)) return null;
+    const factCount = factsNames.filter(n => n.endsWith('.md')).length;
+    const gmBytes = gmStats.reduce((acc, item) => acc + item.size, 0n);
+    const nonEmpty = factCount > 0 || gmBytes > 0n;
+    const key = [subgoals, seeds, imports, revLog, factsDir, `fc:${factCount}`, revokedDir, gmDir, ...gmStats.map(s => s.sig)].join('|');
+    return { key, nonEmpty };
+  }
   const archive = createWorkspaceSnapshotArchive(store);
   let archiveHealthy = true, publisher, offTerminal, offWorkerSettlement;
   try { await archive.load(); } catch { archiveHealthy = false; } // A damaged publication cannot prevent Research startup.
@@ -2316,6 +2357,44 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
         check(!own.some(row => row.path === creatorPath || row.sessionId === creatorId), 'PROJECT_OWNER_DENIED');
       };
       await recheck(); guard();
+      const attachWorkers = overview => {
+        if (input.view !== 'overview') return overview;
+        const workers = workersOf(p.meta).map(w => ({
+          workerId: w.workerId,
+          state: monitorWorker(projectId, w, true).state,
+          subgoalId: typeof w.assignment?.subgoalId === 'string' ? w.assignment.subgoalId : null,
+        }));
+        return Object.hasOwn(overview, 'subgoal_counts') || workers.some(w => w.subgoalId !== null)
+          ? { ...overview, workers } : overview;
+      };
+      const attachCompletionFacts = graphData => {
+        if (!graph || !graphData || !Array.isArray(graphData.nodes)) return graphData;
+        const goalState = goals?.peekState(projectId);
+        const rawIds = goalState?.state === 'completed' ? goalState.completion?.factIds : null;
+        if (!Array.isArray(rawIds) || !rawIds.length) return graphData;
+        const nodeIds = new Set(graphData.nodes.map(n => n?.id));
+        const completionIds = [...new Set(rawIds.filter(id => typeof id === 'string' && FACT_ID.test(id) && nodeIds.has(id)))];
+        return completionIds.length ? { ...graphData, completion_fact_ids: completionIds } : graphData;
+      };
+      const cacheableView = mode === 'active' && !terminal && !factDetail && !p.coreBlocked && !p.persistenceFailed && !p.coreBusy;
+      const cacheViewKey = cacheableView ? (graph ? 'factgraph' : input.view === 'channel' ? `channel:${input.kind}` : input.view) : null;
+      let cacheFpKey = null;
+      if (cacheableView) {
+        const fp = await sharedDiskFingerprint(projectId);
+        guard();
+        if (fp?.nonEmpty && !p.coreBlocked && !p.persistenceFailed && !p.coreBusy) {
+          const coreWriteAt = workspaceCoreWrites.get(p)?.endedAt ?? 0;
+          const researchWriteState = research.projectDashboardWriteState?.(projectId);
+          cacheFpKey = `${fp.key}|cw:${coreWriteAt}|rw:${researchWriteState?.pending ? 1 : 0}:${researchWriteState?.endedAt ?? 0}`;
+          const projectCache = dashboardReadCache.get(p);
+          const hit = projectCache?.get(cacheViewKey);
+          if (hit && hit.fpKey === cacheFpKey) {
+            if (graph) return attachCompletionFacts(hit.payload);
+            if (input.view === 'overview') return { ...attachWorkers(hit.payload), updated_at: Math.floor(Date.now() / 1000) };
+            return hit.payload;
+          }
+        }
+      }
       const operation = graph || factDetail ? 'dashboard_factgraph' : 'dashboard_memory';
       const admission = Object.freeze({});
       dashboardViewAdmissions.set(admission, Object.freeze({ project: p, operation, guard, recheck, assertProjectOwned, publication, workspace: mode !== 'document' }));
@@ -2388,30 +2467,26 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
         }
       }
       guard();
-      const attachWorkers = overview => {
-        if (input.view !== 'overview') return overview;
-        const workers = workersOf(p.meta).map(w => ({
-          workerId: w.workerId,
-          state: monitorWorker(projectId, w, true).state,
-          subgoalId: typeof w.assignment?.subgoalId === 'string' ? w.assignment.subgoalId : null,
-        }));
-        return Object.hasOwn(overview, 'subgoal_counts') || workers.some(w => w.subgoalId !== null)
-          ? { ...overview, workers } : overview;
-      };
-      const attachCompletionFacts = graphData => {
-        if (!graph || !graphData || !Array.isArray(graphData.nodes)) return graphData;
-        const goalState = goals?.peekState(projectId);
-        const rawIds = goalState?.state === 'completed' ? goalState.completion?.factIds : null;
-        if (!Array.isArray(rawIds) || !rawIds.length) return graphData;
-        const nodeIds = new Set(graphData.nodes.map(n => n?.id));
-        const completionIds = [...new Set(rawIds.filter(id => typeof id === 'string' && FACT_ID.test(id) && nodeIds.has(id)))];
-        return completionIds.length ? { ...graphData, completion_fact_ids: completionIds } : graphData;
-      };
       if (terminal) {
         const projected = fence.project(terminal, input, result);
         const data = graph ? attachCompletionFacts(projected) : attachWorkers(projected);
         recordRevision?.(endedAt, result.inventoryRevision);
         return data;
+      }
+      const rawPayload = graph ? result.graph : factDetail ? result.fact : result.data;
+      if (cacheableView && cacheFpKey && rawPayload && !p.coreBlocked && !p.persistenceFailed && !p.coreBusy) {
+        const postFp = await sharedDiskFingerprint(projectId);
+        const postWriteAt = workspaceCoreWrites.get(p)?.endedAt ?? 0;
+        const postResearch = research.projectDashboardWriteState?.(projectId);
+        const postFpKey = postFp?.nonEmpty
+          ? `${postFp.key}|cw:${postWriteAt}|rw:${postResearch?.pending ? 1 : 0}:${postResearch?.endedAt ?? 0}`
+          : null;
+        if (postFpKey === cacheFpKey) {
+          let projectCache = dashboardReadCache.get(p);
+          if (!projectCache) { projectCache = new Map(); dashboardReadCache.set(p, projectCache); }
+          projectCache.set(cacheViewKey, { fpKey: cacheFpKey, payload: rawPayload });
+          if (projectCache.size > 16) projectCache.delete(projectCache.keys().next().value);
+        }
       }
       return graph ? attachCompletionFacts(result.graph) : factDetail ? result.fact : attachWorkers(result.data);
     });
