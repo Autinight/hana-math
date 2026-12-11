@@ -324,7 +324,11 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
     check(!p.persistenceFailed, 'PROJECT_PERSISTENCE_FAILED');
   }
   function ready(p, publication = false) { live(p, publication); check(p.meta.state === 'ready' && p.meta.main?.state === 'ready' && p.meta.main.identityConfirmed === true, 'PROJECT_NOT_READY'); }
-  function coreGate(p) { check(!p.detailsDeferred && !p.coreBlocked && ![...p.records.values()].some(mathematicalUnsettled) && !p.core?.snapshot().pending, 'PROJECT_CORE_UNSETTLED'); }
+  function hasRecord(records, predicate) {
+    for (const record of records.values()) if (predicate(record)) return true;
+    return false;
+  }
+  function coreGate(p) { check(!p.detailsDeferred && !p.coreBlocked && !hasRecord(p.records, mathematicalUnsettled) && !p.core?.snapshot().pending, 'PROJECT_CORE_UNSETTLED'); }
   function get(id) { contextId(id); check(!damaged.has(id), 'PROJECT_RECORD_INVALID'); const p = projects.get(id); check(p, 'PROJECT_NOT_FOUND'); return p; }
   function assignmentProjection(value) {
     const unavailable = history => ({ available: false, history, coverage: history, recordingComplete: false });
@@ -367,7 +371,7 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
       } : null,
       assignmentHistory,
       targets: [...p.targets.entries()].sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0).map(([, target]) => target),
-      coreUnsettled: !!p.detailsDeferred || p.coreBlocked || [...p.records.values()].some(coreUnsettled) || !!p.core?.snapshot().pending,
+      coreUnsettled: !!p.detailsDeferred || p.coreBlocked || hasRecord(p.records, coreUnsettled) || !!p.core?.snapshot().pending,
       coreOperations: [...p.records.values()].map(r => ({ operationId: r.operationId, revision: r.revision, operation: r.operation,
         pending: r.pending, outcome: r.outcome?.state, indeterminate: mathematicalUnsettled(r) || r.outcome?.failure?.runtime?.indeterminate === true, mathematicalUnsettled: mathematicalUnsettled(r) })),
       ...(policy ? { workerPolicy: policy } : {}), workerBridge: policy ? 'configured-research-rounds' : 'bounded-three-mathematical-rounds', theoremEstablished: false,
@@ -471,7 +475,7 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
       return operatorView(next);
     });
   }
-  async function authorize(p, ctx, mainOnly = false, admission = () => {}, { readOnly = false, finalStatus = false } = {}) {
+  async function authorize(p, ctx, mainOnly = false, admission = () => {}, { readOnly = false, finalStatus = false, prefetchedOwn = null } = {}) {
     invocation(ctx);
     const assertAdmission = () => { admission(); if (!(readOnly && finalStatus && disposeComplete)) openForBusiness(); };
     assertAdmission();
@@ -517,6 +521,8 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
         // Host-confirmed current locator may differ from the unchanged saved
         // locator; reading evidence neither migrates it in memory nor saves it.
       }
+      const assertMainCurrent = () => check(p.meta.main === binding && (readOnly || !p.rebindingMain), 'PROJECT_MAIN_DENIED');
+      assertMainCurrent();
       if (!readOnly && binding.sessionPath !== info.path) {
         const priorFollow = getFollowState(p);
         binding.sessionPath = info.path;
@@ -529,13 +535,14 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
         await save(p); assertAdmission();
       }
       if (p.detailsDeferred && !finalStatus) { await ensureProjectDetails(p); assertAdmission(); }
+      assertMainCurrent();
       return 'main';
     }
     // Any external (non-App-owned) Hana assistant session may inspect and manage
     // projects as operator; App-owned internal roles and UI/app principals are denied.
     check(!mainOnly && !p.meta.creatorRejected && typeof p.meta.creator?.sessionId === 'string' && p.meta.creator.sessionId
       && ctx.document == null && ctx.principal?.kind !== 'app', 'PROJECT_OWNER_DENIED');
-    const own = await ownSessions(); assertAdmission();
+    const own = prefetchedOwn ?? await ownSessions(); assertAdmission();
     check(!own.some(row => row.path === ctx.sessionPath
       || (typeof ctx.sessionId === 'string' && ctx.sessionId && row.sessionId === ctx.sessionId)
       || row.sessionId === p.meta.creator.sessionId), 'PROJECT_OWNER_DENIED');
@@ -805,6 +812,61 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
       throw Object.assign(error, { projectId, taskId: p.meta.taskId });
     }
   }
+  async function resumeWithNewMain(args, ctx) {
+    fields(args, ['projectId', 'maxAutomaticContinues'], ['projectId']);
+    check(args.maxAutomaticContinues === undefined || Number.isSafeInteger(args.maxAutomaticContinues) && args.maxAutomaticContinues >= 0, 'PROJECT_INVALID_INPUT');
+    const p = get(args.projectId);
+    check(await authorize(p, ctx) === 'creator', 'PROJECT_OWNER_DENIED');
+    let owned = false;
+    try {
+      await track(p, control(p, async () => {
+      const old = p.meta.main, projectId = p.meta.projectId;
+      check(!isSubproject(p.meta) && setupTaskSettled(p.meta), 'PROJECT_MAIN_REBIND_UNAVAILABLE');
+      check(!p.rebindingMain && !p.goalMutationCount && !p.coreBusy, 'PROJECT_CONTROL_BUSY');
+      check(p.meta.mainRebind?.state !== 'creating', 'PROJECT_MAIN_REBIND_UNCONFIRMED');
+      p.rebindingMain = owned = true;
+        // Pause scheduler input without waiting for the old model turn or stopping Workers.
+        let goal = await goals.status({ projectId }, ctx);
+        if (goal.state === 'active') goal = await goals.pause({ projectId }, ctx);
+        check(goal.managed && ['paused', 'stopped', 'blocked'].includes(goal.state), 'PROJECT_MAIN_REBIND_GOAL_UNAVAILABLE');
+        const attempt = { state: 'creating', previousSessionId: old.sessionId, candidate: null, error: null };
+        p.meta.mainRebind = attempt;
+        await save(p);
+        let next;
+        try {
+          next = await createMainSession(sdk, { profiles, cwd: old.cwd, kind: old.kind, includeGoalTools: true, onState: async state => {
+            attempt.candidate = copy(state);
+            await save(p);
+            live(p);
+          } });
+          live(p);
+          check(next?.state === 'ready' && next.identityConfirmed === true && next.sessionId !== old.sessionId
+            && next.agentId === old.agentId && next.cwd === old.cwd && next.kind === old.kind
+            && next.namespace === old.namespace && next.visibility === old.visibility && next.ownerPluginId === APP,
+          'PROJECT_MAIN_UNCONFIRMED');
+        } catch (error) {
+          attempt.state = 'failed'; attempt.error = code(error);
+          await save(p);
+          throw error;
+        }
+        attempt.state = 'bound';
+        const prior = p.meta.mainHandoff;
+        p.meta.mainHandoff = { goalId: goal.goalId, previousSessionId: goal.main.sessionId, sessionId: next.sessionId };
+        p.meta.main = copy(next);
+        try { await save(p); }
+        catch (error) {
+          p.meta.main = old;
+          if (prior) p.meta.mainHandoff = prior;
+          else delete p.meta.mainHandoff;
+          attempt.state = 'failed';
+          throw error;
+        }
+        workspaceDashboardGrants.delete(p);
+        invalidateDashboardProjectAvailability(projectId);
+      }));
+      return await goals.resume(args, ctx);
+    } finally { if (owned) p.rebindingMain = false; }
+  }
   async function resumeSetup(args, ctx) {
     const project = !types.isProxy(args) && object(args) && Reflect.ownKeys(args).length === 1
       ? Object.getOwnPropertyDescriptor(args, 'projectId') : null;
@@ -952,7 +1014,7 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
     // unrelated Core operation, blocked persistence, or historic unsettled record.
     const active = p.coreBusy && dashboardViewAdmissions.get(p.coreSlot?.creatorAdmission)?.publication === true
       ? p.core?.snapshot().current : null;
-    if (!active || p.coreBlocked || [...p.records.values()].some(record => record.operationId !== active.operationId && coreUnsettled(record))) coreGate(p);
+    if (!active || p.coreBlocked || hasRecord(p.records, record => record.operationId !== active.operationId && coreUnsettled(record))) coreGate(p);
     const stopVersion = workerStopVersion.get(worker);
     let waiting = true;
     const recheck = () => {
@@ -1388,7 +1450,7 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
     return usage;
   }
   async function status(projectId, ctx) {
-    const p = get(projectId);
+    const p = projectId === undefined ? await boundMain(ctx, { readOnly: true }) : get(projectId);
     if (disposeComplete) {
       // Preserve the closed service's authorized cleanup observation without
       // admitting live work, refreshing runs, or changing ownership records.
@@ -2730,7 +2792,7 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
         2048,
       );
       await queueCore(parent, 'gm_add', {
-        kind: 'plan',
+        kind: 'direction',
         claim,
         verifiable: false,
         links: { subgoal: subgoal.subgoalId, childProjectId: child.meta.projectId },
@@ -2863,35 +2925,59 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
     return queueCore(p, name, args, ctx, true);
   }
   async function list(ctx) {
-    invocation(ctx); await ownSessions(); const result = [];
-    for (const p of projects.values()) { try { await authorize(p, ctx); result.push(view(p)); } catch (error) { if (!['PROJECT_OWNER_DENIED', 'PROJECT_MAIN_DENIED'].includes(error.code)) throw error; } }
-    return { projects: result };
+    invocation(ctx); const prefetchedOwn = await ownSessions();
+    const entries = await Promise.all([...projects.values()].map(async p => {
+      try { await authorize(p, ctx, false, () => {}, { prefetchedOwn }); return view(p); }
+      catch (error) { if (!['PROJECT_OWNER_DENIED', 'PROJECT_MAIN_DENIED'].includes(error.code)) throw error; return null; }
+    }));
+    return { projects: entries.filter(Boolean) };
   }
   // Load a project's Core journal and paper targets only when an authorized
   // caller actually requests this project. Empty maps before this read are
   // not evidence of a clean Core or an empty archive.
   async function loadProjectDetails(p) {
     const meta = p.meta, projectId = meta.projectId;
+    const DETAIL_CONCURRENCY = 32;
     try {
       let files; try { files = await store.list(location(p, 'core')); } catch (error) { if (error.code === 'ENOENT') files = []; else throw error; }
+      const ids = [];
       for (const file of files) {
         if (file.endsWith('.tmp') || file === '.DS_Store' || file.startsWith('._')) continue;
-        check(file.endsWith('.json'), 'PROJECT_CORE_RECORD_INVALID'); const id = contextId(file.slice(0, -5));
-        const record = await store.readJson(location(p, `core/${id}.json`));
-        check(record?.operationId === id && record.projectId === projectId && record.author === meta.main?.agentId && record.role === 'main'
-          && Number.isSafeInteger(record.revision), 'PROJECT_CORE_RECORD_INVALID'); p.records.set(id, record);
+        check(file.endsWith('.json'), 'PROJECT_CORE_RECORD_INVALID');
+        ids.push(contextId(file.slice(0, -5)));
       }
+      let next = 0, failed = null;
+      await Promise.all(Array.from({ length: Math.min(DETAIL_CONCURRENCY, ids.length) }, async () => {
+        while (!failed) {
+          const i = next++;
+          if (i >= ids.length) return;
+          const id = ids[i];
+          try {
+            const record = await store.readJson(location(p, `core/${id}.json`));
+            check(record?.operationId === id && record.projectId === projectId && record.author === meta.main?.agentId && record.role === 'main'
+              && Number.isSafeInteger(record.revision), 'PROJECT_CORE_RECORD_INVALID');
+            p.records.set(id, record);
+          } catch (error) { failed ||= error; return; }
+        }
+      }));
+      if (failed) throw failed;
     } catch { p.coreBlocked = true; }
     try {
       let files; try { files = await store.list(location(p, 'targets')); } catch (error) { if (error.code === 'ENOENT') files = []; else throw error; }
-      for (const file of files) {
-        if (file.endsWith('.tmp')) continue; // Leftover atomic-write temporary, never a record.
-        const paperId = file.endsWith('.json') && PAPER_ID.test(file.slice(0, -5)) ? file.slice(0, -5) : null;
-        let record = null;
-        if (paperId) { try { record = await store.readJson(location(p, `targets/${paperId}.json`)); } catch { record = null; } }
-        p.targets.set(paperId ?? file, paperId && targetRecordValid(record, projectId, paperId)
-          ? { ...record, valid: true } : { paperId, valid: false, error: 'PROJECT_TARGET_RECORD_INVALID' });
-      }
+      const targetFiles = files.filter(file => !file.endsWith('.tmp')); // Leftover atomic-write temporary, never a record.
+      let next = 0;
+      await Promise.all(Array.from({ length: Math.min(DETAIL_CONCURRENCY, targetFiles.length) }, async () => {
+        while (true) {
+          const i = next++;
+          if (i >= targetFiles.length) return;
+          const file = targetFiles[i];
+          const paperId = file.endsWith('.json') && PAPER_ID.test(file.slice(0, -5)) ? file.slice(0, -5) : null;
+          let record = null;
+          if (paperId) { try { record = await store.readJson(location(p, `targets/${paperId}.json`)); } catch { record = null; } }
+          p.targets.set(paperId ?? file, paperId && targetRecordValid(record, projectId, paperId)
+            ? { ...record, valid: true } : { paperId, valid: false, error: 'PROJECT_TARGET_RECORD_INVALID' });
+        }
+      }));
     } catch { p.targets.set('', { paperId: null, valid: false, error: 'PROJECT_TARGET_RECORD_INVALID' }); }
   }
   async function ensureProjectDetails(p) {
@@ -3146,6 +3232,14 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
       await save(p);
     },
     authorize: (ctx, { projectId, action }) => authorize(get(projectId), ctx, false, undefined, { readOnly: action === 'status' }),
+    acceptMainRebind: ({ projectId, goalId, previous, next }) => {
+      const p = get(projectId), record = p.meta.mainHandoff;
+      if (!p.persistenceFailed && record?.goalId === goalId && record.previousSessionId === previous.sessionId
+        && record.sessionId === next.sessionId && ['sessionId', 'agentId', 'cwd', 'kind'].every(k => p.meta.main[k] === next[k])) {
+        return `Continue the existing project in this replacement Main session. Read the present workspace, fact graph and global memory. Check existing Worker status before dispatching new work. Do not recreate the project or rerun setup.\n\n${setupKickoff(p.meta, p.meta.main)}`;
+      }
+      return null;
+    },
     getMainBinding: async (ctx, { projectId, parentAuthorized = false }) => {
       const p = get(projectId);
       if (parentAuthorized) {
@@ -3619,7 +3713,7 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
     check(!(await ownSessions()).some(s => s.sessionId === creator.sessionId || s.path === creator.sessionPath), 'PROJECT_OWNER_DENIED'); guard();
     const info = await readResearchSessionInfo(sdk, { sessionId: main.sessionId }, { namespace: 'home' }); guard();
     check(info.lifecycle === 'active' && ['sessionId', 'agentId', 'cwd', 'kind', 'namespace', 'visibility', 'ownerPluginId'].every(k => info[k] === main[k]), 'PROJECT_MAIN_DENIED');
-    const roster = await bounded(sdk.agents.list({ lifecycle: 'all' })); guard();
+    const roster = await listAgents(); guard();
     const roles = roster?.ok !== false && !roster?.error && Array.isArray(roster?.agents) ? roster.agents.filter(a => a.id === main.agentId) : [];
     check(roles.length === 1 && roles[0].deletedAt == null && roles[0].state === 'active' && roles[0].ownerPluginId === APP && roles[0].plugin?.ownerPluginId === APP
       && ['private', 'plugin_private'].includes(roles[0].visibility) && ['private', 'plugin_private'].includes(roles[0].plugin?.visibility)
@@ -4124,8 +4218,19 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
     openForBusiness(); goalActions++;
     try { return await action(); } finally { goalActions--; }
   }
+  async function invokeProjectGoal(action, args, ctx) {
+    const p = projects.get(args?.projectId);
+    if (!p || action === 'status') return runGoalAction(() => goals.invoke(action, args, ctx));
+    check(!p.rebindingMain, 'PROJECT_CONTROL_BUSY');
+    p.goalMutationCount = (p.goalMutationCount ?? 0) + 1;
+    try { return await runGoalAction(() => goals.invoke(action, args, ctx)); }
+    finally { p.goalMutationCount--; }
+  }
   async function goal(action, args, ctx) {
-    const result = await runGoalAction(() => goals.invoke(action, args, ctx));
+    const result = action === 'resume' && args?.newMain === true
+      ? await runGoalAction(() => { const { newMain: _, ...resume } = args; return resumeWithNewMain(resume, ctx); })
+      : await invokeProjectGoal(action, action === 'resume' && args?.newMain === false
+        ? Object.fromEntries(Object.entries(args).filter(([key]) => key !== 'newMain')) : args, ctx);
     openForBusiness();
     // MainControl itself requires 'creator' for these two actions, including
     // the existing Project authorize and bound-main readiness checks. Never
@@ -4160,8 +4265,10 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
     check(['status', 'resume', 'acknowledge', 'wait', 'continue_work', 'pause', 'stop', 'complete'].includes(action), 'PROJECT_TOOL_DENIED');
     // Internal tool permission is not authority. The genuine caller must match
     // the full currently bound main identity, never the creator or a worker.
-    const p = await boundMain(ctx, { readOnly: action === 'status' }); openForBusiness(); check(args?.projectId === p.meta.projectId, 'PROJECT_MAIN_DENIED');
-    const result = await runGoalAction(() => goals.invoke(action, args, ctx));
+    const p = await boundMain(ctx, { readOnly: action === 'status' }); openForBusiness();
+    if (action === 'status' && object(args) && !Object.hasOwn(args, 'projectId')) args = { ...args, projectId: p.meta.projectId };
+    check(args?.projectId === p.meta.projectId, 'PROJECT_MAIN_DENIED');
+    const result = await invokeProjectGoal(action, args, ctx);
     if (action === 'stop' || action === 'complete') {
       await explorerService?.stopProject(p.meta.projectId).catch(() => {});
     }

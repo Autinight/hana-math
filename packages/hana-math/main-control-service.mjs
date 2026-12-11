@@ -88,7 +88,7 @@ function validateRecord(m, projectId) {
  * or trusted infrastructure. This implementation does not create a root task.
  */
 export async function createMainControlService(sdk, { authorize, getMainBinding, verifyCompletion, stopWorkers, recoveryReadiness,
-  captureWorkerStopScope, observeWorkerStopScope, nextMonitorActivation, onDashboardTerminal, onStateChange, onComplete, getSubprojectSummary, getStartupKickoff, onStartupKickoffAccepted, deferHistoricalWork = false,
+  captureWorkerStopScope, observeWorkerStopScope, nextMonitorActivation, onDashboardTerminal, onStateChange, onComplete, getSubprojectSummary, getStartupKickoff, onStartupKickoffAccepted, acceptMainRebind, deferHistoricalWork = false,
   store = createContextStore(sdk.dataDir), clock = { now: () => Date.now(), setTimeout, clearTimeout } } = {}) {
   check([authorize, getMainBinding, verifyCompletion, stopWorkers].every(f => typeof f === 'function')
     && ['now', 'setTimeout', 'clearTimeout'].every(k => typeof clock[k] === 'function'), 'MAIN_CONTROL_DEPENDENCY_MISSING');
@@ -667,8 +667,11 @@ export async function createMainControlService(sdk, { authorize, getMainBinding,
     }
     const mainBinding = await bounded(Promise.resolve().then(() => getMainBinding(ctx, { projectId: args.projectId, ...(parentAuthorized ? { parentAuthorized: true } : {}) })));
     const main = binding(mainBinding);
-    // Match stable main identity (sessionId, agentId, cwd, kind); allow moved sessionPath.
-    check(['sessionId', 'agentId', 'cwd', 'kind'].every(k => main[k] === p.meta.main[k]), 'MAIN_CONTROL_BINDING_MISMATCH');
+    // Only a committed ProjectService handoff may replace the stable session ID.
+    const previous = p.meta.main;
+    const handoff = main.sessionId !== previous.sessionId && acceptMainRebind?.({ projectId: args.projectId, goalId: p.meta.goalId, previous, next: main });
+    check(['agentId', 'cwd', 'kind'].every(k => main[k] === previous[k])
+      && (main.sessionId === previous.sessionId || typeof handoff === 'string' && handoff.length > 0), 'MAIN_CONTROL_BINDING_MISMATCH');
     if (historical) {
       guard();
       const readiness = await bounded(Promise.resolve().then(() => recoveryReadiness({ projectId: args.projectId, main: copy(main), ...(selfResume ? { allowBusyMain: true } : {}) })), 60000);
@@ -684,9 +687,20 @@ export async function createMainControlService(sdk, { authorize, getMainBinding,
     // Awaited adapters can change settlement without changing the inactive epoch.
     guard();
     check(!p.alarm || p.alarm.meta.cleanup.removed && !p.alarm.creating, 'MAIN_CONTROL_CLEANUP_UNCONFIRMED');
+    if (handoff && p.subscription) {
+      const old = p.subscription;
+      await bounded(Promise.resolve().then(() => old.disposeAsync ? old.disposeAsync() : old()));
+      guard();
+      p.subscription = null;
+      p.subscriptionJob = null;
+    }
     if (historical) {
       check(workerStopSettled(p), 'MAIN_CONTROL_WORKER_STOP_UNCONFIRMED');
       p.historical = false;
+    }
+    if (handoff) {
+      p.startupPrefix = handoff;
+      p.meta.due.control ??= { at: now(), generation: generation + 1, notified: false };
     }
     p.meta.main = main;
     p.consecutiveModelErrors = 0;
@@ -700,7 +714,7 @@ export async function createMainControlService(sdk, { authorize, getMainBinding,
     p.meta.waiting = false;
     p.meta.waitReason = null;
     p.meta.continueRequested = false;
-    if (!selfResume && (Object.hasOwn(args, 'maxAutomaticContinues') || (!historical && Object.hasOwn(p.meta, 'continuationBudget')))) {
+    if (!selfResume && (Object.hasOwn(args, 'maxAutomaticContinues') || (!handoff && !historical && Object.hasOwn(p.meta, 'continuationBudget')))) {
       p.meta.continuationBudget = { limit: args.maxAutomaticContinues ?? p.meta.continuationBudget.limit, reserved: 0 };
     }
     const n = now();

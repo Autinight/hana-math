@@ -23,6 +23,9 @@
   - 磁盘照旧保留审稿审计日志给研究看板统计 `correct / wrong` 和人类排障；
   - `gm_search` / 全局列表与图导航**永远不包含 `verification`**；
   - `fact_submit` 被判 `wrong` 时，除同轮直接回传 `feedback` 外，后端**自动把本次 `wrong` 反馈记入该提交 Worker 自己的私有 `local_memory`**（跨轮次仅本人可见；若确实暴露全项目级真坑，由该 Worker 消化后主动写一条精简 `dead_end`/`obstacle`/`counterexample`）。
+- **`plan` 频道已全栈彻底移除（Clean-Slate 收口至 `subgoal` + `direction`）**：
+  - 工具 Schema、App 服务、Python Core 与研究看板统一精简为 **9 个正交活跃模型频道**（`conclusion` / `example` / `counterexample` / `proof_attempt` / `dead_end` / `direction` / `obstacle` / `master_guidance` / `elaboration`）+ 1 个只读审计频道（`verification`）；
+  - 路线/拆解建议由 `direction` 承载，正式子目标与过程折叠唯一由 `math_subgoal`（`shared/subgoals.json`）承载。
 - **`master_guidance` 与 `elaboration` 移出历史检索池**：
   - 两类均属 Main 的覆盖式文档，常规只暴露**最新 1 条**（历史版本留盘审计，不混进全局搜索池）。
 
@@ -37,7 +40,7 @@
 
 ### 规则 3：`subgoal` 作为局部攻关宿主 + 自动挂图与自动折叠（7 条已定边界）
 
-解决的核心问题是：绝大多数 `dead_end`、`obstacle`、`conclusion`、`plan`、`proof_attempt` 既不属于整个大 Goal，也不属于单个已验 Fact，而是**挂在一个尚未解决的局部目标（`subgoal`）上**。
+解决的核心问题是：绝大多数 `dead_end`、`obstacle`、`conclusion`、`direction`、`proof_attempt` 既不属于整个大 Goal，也不属于单个已验 Fact，而是**挂在一个尚未解决的局部目标（`subgoal`）上**。
 
 7 条已拍板的工程边界：
 
@@ -51,7 +54,8 @@
    - `subgoals` 独立存储（如 `shared/subgoals.json`），在 `fact_graph_map` / `graph_neighbors` 与研究看板中叠成一张纯扁平 DAG（实线 = Fact，虚线 = `active` Subgoal，依赖边 = `predecessors` / `dependsOnFactIds` / `dependsOnSubgoalIds`，结项边 = `solvedFactIds`）。
 4. **Worker 不强制必须挂载 `subgoal`（可选 `subgoalId: string | null`）**：
    - 初期调研、造玩具例子、全局巡查反例以及所有老项目可不挂；
-   - 一旦 Main 通过 `math_assign` 为 Worker 绑定 `subgoalId`，该 Worker 调用 `gm_add` 时后端默认自动盖章 `links.subgoal = currentSubgoalId`（零模型自觉成本）。
+   - 一旦 Main 通过 `math_assign` 为 Worker 绑定 `subgoalId`，该 Worker 调用 `gm_add` 时后端默认自动盖章 `links.subgoal = currentSubgoalId`（零模型自觉成本）；
+   - **三层强校验 `links.subgoal`**：`research-tools.mjs`、`stampWorkerGmAddArgs()` 与 Python Core `research.py` 均强制 `links.subgoal` 只能为合法 `sg-*` 编号或 `null`（严禁自由文本污染折叠匹配）。
 5. **禁止 `subgoal` 父子嵌套（项目内严格扁平，仅支持前驱依赖边）**：
    - 项目内所有 `subgoal` 严格平级，不设 `parentSubgoalId`，彻底消除与“下钻子项目”的概念重叠、状态同步冲突和套娃问题；
    - 表达“先证 A1、A2 再推 A”时，直接用与 Fact Graph 完全同构的前驱依赖边 `dependsOnSubgoalIds`（校验无环），不做包含式嵌套；

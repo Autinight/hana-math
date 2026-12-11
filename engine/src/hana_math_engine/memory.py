@@ -27,7 +27,7 @@ from danus.core.factgraph import parse_frontmatter, statement_of
 from danus.core.schema import GLOBAL_KINDS
 
 MODEL_GLOBAL_KINDS: Tuple[str, ...] = tuple(
-    kind for kind in GLOBAL_KINDS if kind != 'verification'
+    kind for kind in GLOBAL_KINDS if kind not in ('verification', 'plan')
 )
 MODEL_GLOBAL_KIND_SET = frozenset(MODEL_GLOBAL_KINDS)
 OVERWRITE_GLOBAL_KINDS = frozenset(('master_guidance', 'elaboration'))

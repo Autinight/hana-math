@@ -618,15 +618,15 @@ test('registered math_goal_main enforces bound-main identity and drives the actu
   const p = await f.create({ problem: 'opaque goal main', startGoal: false }), other = await f.create(), mainTool = tools.get('math_goal_main'), creatorTool = tools.get('math_goal');
   assert.equal(Object.hasOwn(creatorTool, 'sessionPermission'), false);
   assert.deepEqual([...tools].filter(([, tool]) => Object.hasOwn(tool, 'sessionPermission')).map(([name]) => name).sort(),
-    ['fact_get', 'fact_graph_map', 'gm_get', 'gm_recent', 'graph_neighbors', 'math_goal_main', 'math_worker_context']);
-  for (const name of ['fact_get', 'fact_graph_map', 'gm_get', 'gm_recent', 'graph_neighbors', 'math_worker_context']) assert.deepEqual(tools.get(name).sessionPermission, { readOnly: true }, name);
+    ['fact_get', 'fact_graph_map', 'gm_get', 'gm_recent', 'graph_neighbors', 'math_goal_main', 'math_reference_read', 'math_worker_context']);
+  for (const name of ['fact_get', 'fact_graph_map', 'gm_get', 'gm_recent', 'graph_neighbors', 'math_reference_read', 'math_worker_context']) assert.deepEqual(tools.get(name).sessionPermission, { readOnly: true }, name);
   const permission = mainTool.sessionPermission;
   assert.deepEqual(structuredClone(permission), JSON.parse(JSON.stringify(permission)));
   assert.equal(permission.auto, 'allow'); assert.equal(Object.hasOwn(permission, 'readOnly'), false);
   assert.deepEqual(permission.sideEffect, { updatesGoalState: true, mayStopProjectWorkers: true, startsNewGoal: false, replenishesContinuationAllowance: false });
   assert.match(permission.description, /Ask mode/); assert.doesNotMatch(JSON.stringify(permission.sideEffect), /actor|server|session/i);
   assert.deepEqual(mainTool.parameters.properties.action.enum, ['status', 'resume', 'acknowledge', 'wait', 'continue_work', 'pause', 'stop', 'complete']);
-  assert.equal(mainTool.parameters.oneOf.length, 8); assert.equal(mainTool.parameters.additionalProperties, false);
+  assert.equal(Object.hasOwn(mainTool.parameters, 'oneOf'), false); assert.equal(mainTool.parameters.additionalProperties, false);
   const started = await creatorTool.execute({ action: 'start', projectId: p.projectId, authorized: true, context: origin });
   assert.equal(started.isError, false); const goal = started.details;
   const identity = { projectId: p.projectId, goalId: goal.goalId, generation: goal.generation };
@@ -660,7 +660,8 @@ test('registered math_goal_main enforces bound-main identity and drives the actu
   assert.equal((await execute(requests[3])).details.waiting, false);
   await f.service.assign({ task: 'opaque internal tool worker' }, p.context); await f.service.start({ projectId: p.projectId }, p.context);
   assert.equal((await execute(requests[4])).details.state, 'paused'); assert.equal(f.calls.stops.length, 0);
-  assert.equal((await execute(requests[5])).details.state, 'stopped'); assert.deepEqual(f.calls.stops.at(-1).options, { force: true });
+  assert.equal((await execute(requests[5])).details.state, 'active');
+  assert.equal((await execute(requests[6])).details.state, 'stopped'); assert.deepEqual(f.calls.stops.at(-1).options, { force: true });
   const resumed = await creatorTool.execute({ action: 'resume', projectId: p.projectId, context: origin }); assert.equal(resumed.isError, false);
   const complete = await execute({ action: 'complete', ...identity, generation: resumed.details.generation, factIds: ['a'.repeat(16)] });
   assert.equal(complete.details.state, 'completed'); assert.equal(f.calls.core.at(-1).operation, 'fact_get');
@@ -806,6 +807,60 @@ test('Goal completion reads the real Python Core for canonical, revoked and miss
   assert.equal(complete.state, 'completed'); assert.deepEqual(complete.completion.factIds, [accepted]);
   assert.deepEqual(complete.completionSemantics, { decisionBy: 'bound-main', appCheck: 'canonical-fact-existence',
     targetCoverage: 'not-checked-by-app', operatorFinalize: { performedByThisAction: false, observedState: 'unknown' } });
+});
+
+test('operator resumes an active project in a new Main without waiting for the old Main', async t => {
+  const f = await fixture(t);
+  const p = await f.create();
+  const initial = await f.service.goal('status', { projectId: p.projectId }, origin);
+  assert.equal(initial.state, 'active');
+  const oldContext = f.sdk.sessions.context;
+  f.sdk.sessions.context = input => {
+    assert.notEqual(input.sessionId, initial.main.sessionId, 'must not inspect stuck Main runtime');
+    return oldContext(input);
+  };
+  const tools = new Map();
+  f.sdk.tools.register = async tool => { tools.set(tool.name, tool); return () => {}; };
+  const unused = () => assert.fail('unexpected legacy operation');
+  const legacy = Object.fromEntries(['run', 'status', 'setupStatus', 'setToolMode', 'result', 'stop', 'recordSubmissionInputRejection', 'invoke'].map(name => [name, unused]));
+  const registration = await registerMathResearch(f.sdk, legacy, f.service); t.after(() => registration.dispose());
+  const tool = tools.get('math_goal');
+  const response = await tool.execute({ action: 'resume', projectId: p.projectId, newMain: true, context: origin });
+  assert.equal(response.isError, false, JSON.stringify(response));
+  const resumed = await f.service.goal('status', { projectId: p.projectId }, origin);
+  assert.equal(resumed.state, 'active');
+  assert.equal(resumed.goalId, initial.goalId);
+  assert.notEqual(resumed.main.sessionId, initial.main.sessionId);
+  assert.equal(resumed.main.cwd, initial.main.cwd);
+  assert.equal((await f.service.status(p.projectId, origin)).main.sessionId, resumed.main.sessionId);
+  await assert.rejects(f.service.mainGoal('status', { projectId: p.projectId }, p.context), { code: 'PROJECT_MAIN_DENIED' });
+  const newContext = { ...p.context, sessionPath: resumed.main.sessionPath };
+  for (const name of ['math_project', 'math_goal_main']) {
+    const statusTool = tools.get(name);
+    const query = context => statusTool.execute({ action: 'status', context });
+    const own = await query(newContext);
+    assert.equal(own.isError, false, JSON.stringify(own));
+    assert.equal(JSON.parse(own.content[0].text).projectId, p.projectId);
+    assert.equal((await query(p.context)).isError, true);
+    assert.equal((await query(origin)).isError, true);
+    assert.equal((await statusTool.execute({ action: 'stop', context: newContext })).isError, true);
+  }
+  const paddedStatus = { action: 'status', projectId: p.projectId, goalId: resumed.goalId, generation: resumed.generation,
+    auditAt: 0, controlAt: 0, force: false, factIds: ['a'.repeat(16)], narrative: 'status check' };
+  const goalTool = tools.get('math_goal_main');
+  const padded = await goalTool.execute({ ...paddedStatus, context: newContext });
+  assert.equal(padded.isError, false, JSON.stringify(padded));
+  assert.equal(padded.details.goalId, resumed.goalId);
+  assert.equal(padded.details.state, 'active');
+  assert.equal((await goalTool.execute({ ...paddedStatus, context: origin })).isError, true);
+  assert.equal((await goalTool.execute({ ...paddedStatus, action: 'pause', context: origin })).isError, true);
+  const handoffs = () => f.calls.sends.filter(send => send.sessionId === resumed.main.sessionId && /replacement Main session/.test(send.text));
+  for (let i = 0; i < 50 && handoffs().length === 0; i++) await new Promise(resolve => setTimeout(resolve, 10));
+  assert.equal(handoffs().length, 1);
+  const paused = await goalTool.execute({ ...paddedStatus, action: 'pause', force: true, context: newContext });
+  assert.equal(paused.isError, false, JSON.stringify(paused));
+  assert.equal(paused.details.state, 'paused');
+  assert.equal(f.calls.stops.length, 0);
 });
 
 test('worker policy is explicit, persisted completely, and forwarded with the genuine main context', async t => {

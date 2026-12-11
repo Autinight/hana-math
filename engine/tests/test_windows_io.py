@@ -156,10 +156,10 @@ class WindowsIO(unittest.TestCase):
                          ['predecessorDigests'], {fact_id: hashlib.sha256(raw).hexdigest()})
         self.assertTrue(self.result(self.request('fact_search', {'query': 'opaque'}))['results'])
         self.assertEqual(json.loads((self.control / (request['requestId'] + '.json')).read_bytes())['state'], 'ended')
-        published = self.request('gm_add', {'kind': 'plan', 'claim': 'marker 是', 'evidence': 'fixture'})
+        published = self.request('gm_add', {'kind': 'direction', 'claim': 'marker 是', 'evidence': 'fixture'})
         self.result(published)
-        self.assertTrue(self.result(self.request('gm_search', {'query': 'marker', 'kinds': ['plan']}))
-                        ['results_by_kind']['plan']['results'])
+        self.assertTrue(self.result(self.request('gm_search', {'query': 'marker', 'kinds': ['direction']}))
+                        ['results_by_kind']['direction']['results'])
         memory = self.request('local_memory_append', {'text': 'UTF-8 测试\nline'})
         private = self.project / 'research/run-a/worker/local_memory'
         private.mkdir(parents=True)
@@ -177,7 +177,7 @@ class WindowsIO(unittest.TestCase):
         outside = self.root / 'outside'
         outside.mkdir()
         self.junction(self.control / 'legacy-core', outside)
-        request = self.request('gm_add', {'kind': 'plan', 'claim': 'fixture'})
+        request = self.request('gm_add', {'kind': 'direction', 'claim': 'fixture'})
         response = research.dispatch(self.data, request)
         self.assertEqual(response['error']['code'], 'unsafe_path', response)
         self.assertFalse((self.control / (request['requestId'] + '.json')).exists())

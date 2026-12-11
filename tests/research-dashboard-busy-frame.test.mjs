@@ -155,7 +155,7 @@ test('real Python busy frame stays failed and rearms its slot once after bridge 
 test('busy evidence is exclusive to branded graph/overview/memory frames, not success, fact or JSON lanes', darwin, async t => {
   for (const [name, operation, args, options, eligible] of [
     ['graph', graph, {}, () => runtime.projectDashboardViewOptions(graph, undefined, () => {}), true],
-    ['memory', memory, { view: 'channel', kind: 'plan' }, () => runtime.projectDashboardViewOptions(memory, undefined, () => {}), true],
+    ['memory', memory, { view: 'channel', kind: 'direction' }, () => runtime.projectDashboardViewOptions(memory, undefined, () => {}), true],
     ['fact read', 'fact_get', { id: 'a'.repeat(16) }, () => runtime.projectReadScratchOptions(), false],
     ['legacy dashboard', memory, overview, () => runtime.projectDashboardMemoryOptions(), false],
     ['mutation', 'gm_add', {}, () => ({}), false],

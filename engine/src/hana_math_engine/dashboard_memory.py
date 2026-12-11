@@ -13,7 +13,7 @@ from .research import FID, matches, require
 
 CHANNELS = (
     ('conclusion', 'result'), ('example', 'result'), ('counterexample', 'result'),
-    ('proof_attempt', 'result'), ('plan', 'judgment'), ('direction', 'judgment'),
+    ('proof_attempt', 'result'), ('direction', 'judgment'),
     ('obstacle', 'deadend'), ('dead_end', 'deadend'), ('verification', 'verify'),
     ('elaboration', 'strategy'), ('master_guidance', 'strategy'),
 )

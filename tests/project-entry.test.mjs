@@ -77,7 +77,7 @@ test('production index and project dependencies import and register through the 
     ['GET', '/workspace-monitor/api/channel/example'],
     ['GET', '/workspace-monitor/api/channel/counterexample'],
     ['GET', '/workspace-monitor/api/channel/proof_attempt'],
-    ['GET', '/workspace-monitor/api/channel/plan'],
+    ['GET', '/workspace-monitor/api/channel/direction'],
     ['GET', '/workspace-monitor/api/channel/direction'],
     ['GET', '/workspace-monitor/api/channel/obstacle'],
     ['GET', '/workspace-monitor/api/channel/dead_end'],

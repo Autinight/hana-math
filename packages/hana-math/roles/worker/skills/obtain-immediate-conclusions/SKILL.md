@@ -27,28 +27,14 @@ Read from memory and current context:
 ## Output Contract
 
 Publish each conclusion to global memory with `gm_add` (kind `conclusion`):
-`claim` = the conclusion's statement, `evidence` = the derivation/justification
-that makes it checkable. Put these fields in `links`:
 
-```json
-{
-  "statement": "...",
-  "justification_type": "by_definition|calculation|known_fact|logical_equivalence",
-  "confidence": 0.0,
-  "is_fragile": false,
-  "fragility_reason": "",
-  "suggested_followup": "none|construct-counterexamples",
-  "scope": "global|branch|subgoal",
-  "branch_id": "optional",
-  "subgoal_id": "optional"
-}
-```
+- `claim` = the conclusion's statement (note clearly if fragile);
+- `evidence` = the derivation/justification that makes it checkable, including justification type (`by_definition` / `calculation` / `known_fact` / `logical_equivalence`), fragility risk, and whether `$construct-counterexamples` should test it next;
+- `links` = only supported keys when relevant (`fact_ids`, `predecessors`, `source_id`; `links.subgoal` is auto-stamped with your bound `sg-*`).
 
 Rules:
 
-- `is_fragile` must always be present.
-- If `is_fragile=true`, then `fragility_reason` must explain the risk and `suggested_followup` should be `construct-counterexamples`.
-- If `is_fragile=false`, use `fragility_reason=""` and `suggested_followup="none"`.
+- Always state explicitly in `evidence` whether the conclusion is fragile and, if so, why it should be tested with `$construct-counterexamples`.
 
 ## Tools
 

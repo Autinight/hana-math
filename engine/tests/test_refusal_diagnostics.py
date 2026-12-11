@@ -129,7 +129,7 @@ class RefusalDiagnosticTests(unittest.TestCase):
         self.assertEqual((d['observedLowerBound'], d['limit'], d['reserve']), (False, 80, 0))
 
     def test_prepublication_and_started_classification_unchanged(self):
-        request = self.request('gm_add', {'kind': 'plan', 'claim': 'opaque fixture'})
+        request = self.request('gm_add', {'kind': 'direction', 'claim': 'opaque fixture'})
         original = r.execute
         def overflow(root, private, req):
             value = original(root, private, req); (root / 'opaque').write_bytes(b'x' * (r.MAX_JSON + 10)); return value
@@ -138,7 +138,7 @@ class RefusalDiagnosticTests(unittest.TestCase):
         journal = self.project / 'research/control' / (request['requestId'] + '.json')
         self.assertEqual(json.loads(journal.read_bytes())['state'], 'ended')
         self.assertEqual(r.dispatch(self.data, request), response)  # at-refusal replay, not a new usage measurement.
-        second = self.request('gm_add', {'kind': 'plan', 'claim': 'opaque second'})
+        second = self.request('gm_add', {'kind': 'direction', 'claim': 'opaque second'})
         def partial(root, private, req): overflow(root, private, req); raise OSError('opaque error')
         with patch.object(r, 'execute', partial): failed = r.dispatch(self.data, second)
         self.assertEqual(failed['error']['mutationState'], 'indeterminate')

@@ -134,8 +134,7 @@ proof step that cites it, with its complete statement + `paper_id`/`theorem_id`/
       "why_useful": "..."
     }
   ],
-  "branch_id": "optional",
-  "subgoal_id": "optional"
+  "subgoalId": "optional sg-* if bound"
 }
 ```
 

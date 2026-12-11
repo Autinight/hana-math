@@ -152,13 +152,13 @@ test('real bridge uses active App task authority; dispose precedes complete; exp
 test('only managed dashboard view requests may carry an exact terminal witness', async t => {
   const inventoryRevision = 'b'.repeat(64), projectId = 'project-a';
   const graph = { nodes: [], edges: [], max_depth: 0 };
-  const data = { kind: 'plan', count: 0, entries: [] };
+  const data = { kind: 'direction', count: 0, entries: [] };
   const outputs = { dashboard_factgraph: { projectId, asOf: 'a'.repeat(64), graph }, dashboard_memory: { projectId, data } };
   let adjust = value => value;
   const f = await fixture(t, { coreResult: (op, args) => adjust({ ...outputs[op], ...(args.terminal ? { inventoryRevision } : {}) }) });
   const guard = () => {};
   for (const [op, args, method] of [['dashboard_factgraph', {}, 'dashboardFactgraph'],
-    ['dashboard_memory', { view: 'channel', kind: 'plan' }, 'dashboardMemory']]) {
+    ['dashboard_memory', { view: 'channel', kind: 'direction' }, 'dashboardMemory']]) {
     const terminal = { ...args, terminal: true };
     const before = f.calls.length;
     await rejected(f.access[method](terminal), 'PROJECT_CORE_INVALID_INPUT');
@@ -268,7 +268,7 @@ function taskRecyclingFixture(t, overrides = {}) {
     if (operation === 'fact_get') return readFact;
     if (operation === 'fact_list_page') return fixtureFactPage([], args, 'project-a');
     if (operation === 'dashboard_factgraph') return { projectId: 'project-a', asOf: 'a'.repeat(64), graph: { nodes: [], edges: [], max_depth: 0 } };
-    if (operation === 'dashboard_memory') return { projectId: 'project-a', data: { kind: 'plan', count: 0, entries: [] } };
+    if (operation === 'dashboard_memory') return { projectId: 'project-a', data: { kind: 'direction', count: 0, entries: [] } };
     return { accepted: true };
   }, onState: () => PROJECT_CORE_STATE_PERSISTED,
   recycle(id, tasks) { calls.push(id); assert.equal(tasks.delete(id), true); return { ok: true }; }, ...overrides };
@@ -295,11 +295,11 @@ test('Host recycling requires final saved revision, exact result identity and th
   const row = f.access.snapshot().current;
   assert.deepEqual(JSON.parse(await fs.readFile(path.join(f.dataDir, row.operationId + '.json'))), row);
   assert.equal(row.taskId, id);
-  for (const read of [() => f.access.call('fact_list_page'), () => f.access.dashboardMemory({ view: 'channel', kind: 'plan' }), () => f.access.dashboardFactgraph()]) {
+  for (const read of [() => f.access.call('fact_list_page'), () => f.access.dashboardMemory({ view: 'channel', kind: 'direction' }), () => f.access.dashboardFactgraph()]) {
     await recycleSettledProjectRead(f.access, await read());
   }
   assert.equal(f.recycleCalls.length, 4); assert.equal(new Set(f.recycleCalls).size, 4); assert.equal(f.tasks.size, 0);
-  for (const [operation, args] of [['gm_add', { kind: 'plan', claim: 'opaque' }], ['fact_revoke', { fact_id: readFactId, reason: 'opaque' }],
+  for (const [operation, args] of [['gm_add', { kind: 'direction', claim: 'opaque' }], ['fact_revoke', { fact_id: readFactId, reason: 'opaque' }],
     ['gm_search', { query: 'opaque' }], ['fact_search', { query: 'opaque' }], ['fact_list', {}]]) {
     assert.equal(recycleSettledProjectRead(f.access, await f.access.call(operation, args)), undefined);
   }

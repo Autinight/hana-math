@@ -191,9 +191,8 @@ test('registered handler reads confirmed TASK.md, appended guidance, and one glo
   const def = f.available.get(TOOL);
   assert.deepEqual(def.sessionPermission, { readOnly: true });
   assert.equal(def.parameters.additionalProperties, false);
-  assert.deepEqual(def.parameters.oneOf.map(variant => [variant.properties.section.const, variant.required, variant.additionalProperties]), [
-    ['assignment', ['section'], false], ['guidance', ['section'], false], ['glossary', ['section', 'symbol'], false],
-  ]);
+  assert.deepEqual(def.parameters.properties.section.enum, ['assignment', 'guidance', 'glossary']);
+  assert.deepEqual(def.parameters.required, ['section']);
   assert.equal(def.parameters.properties.symbol.maxLength, 128);
   assert.ok(f.calls.set.some(row => row.sessionId === session.sessionId && row.toolNames.includes(TOOL)));
   assert.ok(f.selections.get(session.sessionId).toolNames.includes(alias));
@@ -201,13 +200,16 @@ test('registered handler reads confirmed TASK.md, appended guidance, and one glo
   for (const role of ['main', 'verifier']) assert.ok(!researchToolNames(role).includes(TOOL));
   const before = f.tasks.size;
   assert.equal(before, 2);
+  for (const symbol of ['R', ' ', '/', '', null]) {
+    assert.deepEqual(good(await f.tool({ section: 'assignment', symbol }, context)), { section: 'assignment', task: assignment });
+  }
   assert.deepEqual(good(await f.tool({ section: 'assignment' }, context)), { section: 'assignment', task: assignment });
   assert.equal(f.calls.core.length, 0);
   const expected = { id: 'a'.repeat(16), kind: 'master_guidance', author: 'main-fixture', timestamp_utc: '2030-01-01T00:00:00Z', claim: 'canonical guidance fixture', evidence: 'verbatim\ndetails' };
   await f.write(projectId, 'global_memory/master_guidance.jsonl', [JSON.stringify({ ...expected, timestamp_utc: '2040-01-01T00:00:00Z', claim: 'obsolete' }),
     JSON.stringify({ ...expected, path: f.dataDir, links: { projectId: 'forbidden-project' } }), ''].join('\n'));
   await f.write(projectId, 'fact_graph/glossary.json', JSON.stringify({ R: 'The local symbol R', S: 'Not requested' }));
-  assert.deepEqual(good(await f.tool({ section: 'guidance' }, context)), { section: 'guidance', entry: expected });
+  assert.deepEqual(good(await f.tool({ section: 'guidance', symbol: 'R' }, context)), { section: 'guidance', entry: expected });
   assert.deepEqual(good(await f.tool({ section: 'glossary', symbol: 'R' }, context)),
     { section: 'glossary', symbol: 'R', project: 'The local symbol R', global: 'The field of real numbers.' });
   assert.deepEqual(good(await f.tool({ section: 'glossary', symbol: '𝑥'.repeat(128) }, context)),
@@ -236,7 +238,7 @@ test('oversized worker context is an explicit error, never a truncated model rep
 
 test('strict schema, inactive identities, selection, exposure and task mismatch are refused before reads', options, async t => {
   const f = await fixture(t), { context, session, workspace } = await f.start();
-  for (const input of [{}, { section: 'assignment', path: 'TASK.md' }, { section: 'guidance', symbol: 'R' }, { section: 'glossary' },
+  for (const input of [{}, { section: 'assignment', path: 'TASK.md' }, { section: 'guidance', path: 'other' }, { section: 'glossary' },
     ...['', ' ', null, '\nX', '𝑥'.repeat(129)].map(symbol => ({ section: 'glossary', symbol })),
     ...['projectId', 'workerId', 'role', 'runId'].map(key => ({ section: 'assignment', [key]: 'override' }))]) {
     refused(await f.tool(input, context), 'RESEARCH_TOOL_INVALID_INPUT');

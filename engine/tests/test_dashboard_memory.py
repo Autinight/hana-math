@@ -129,7 +129,12 @@ class DashboardMemoryTests(unittest.TestCase):
         self.assertNotIn(marker, json.dumps(data))
         self.assertEqual(data['entries'][0]['write_error'], 'fact write failed')
         self.assertEqual(data['entries'][0]['links'], {'source_id': 'shared'})
-        self.assertEqual(len(self.read_model(project, 'channels')['channels']), 11)
+        self.assertEqual(len(self.read_model(project, 'channels')['channels']), 10)
+        self.assertNotIn('plan', [c['kind'] for c in self.read_model(project, 'channels')['channels']])
+        # Leftover legacy plan.jsonl on disk is completely ignored and channel='plan' is rejected.
+        (self.a / 'global_memory/plan.jsonl').write_text(json.dumps({'id': '0' * 16, 'kind': 'plan', 'claim': 'legacy'}) + '\n', encoding='utf-8')
+        self.assertNotIn('plan', self.read_model(project, 'overview')['channel_counts'])
+        self.assertEqual(research.dispatch(self.data, self.req(project, 'channel', kind='plan'))['error']['code'], 'invalid_request')
         graph = research.dispatch(self.data, self.req(project, None, op='dashboard_factgraph'))
         self.assertTrue(graph['ok'], graph)
         self.assertEqual(set(graph['result']), {'projectId', 'asOf', 'graph'})
@@ -140,7 +145,7 @@ class DashboardMemoryTests(unittest.TestCase):
         graph = FactGraph(self.a)
         fid = graph.add(problem_id=project, author='fixture', statement='Claim', proof='Proof.')
         memory_store = GlobalMemory(self.a)
-        memory_store.append('plan', 'Plan', 'Evidence', 'fixture')
+        memory_store.append('direction', 'Direction', 'Evidence', 'fixture')
 
         def read(view, kind=None, project_id=project):
             op = 'dashboard_memory' if view else 'dashboard_factgraph'
@@ -247,7 +252,7 @@ class DashboardMemoryTests(unittest.TestCase):
         # Reuse stock size and flock gates, not a second DataDir reader.
         directory = self.a / 'global_memory'
         directory.mkdir()
-        f = directory / 'plan.jsonl'
+        f = directory / 'direction.jsonl'
         f.write_bytes(b'x' * (research.MAX_JSON + 1))
         response = research.dispatch(self.data, self.req('project-alpha', 'channels'))
         self.assertEqual(response['error']['code'], 'size_limit')

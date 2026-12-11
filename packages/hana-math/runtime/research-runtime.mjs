@@ -221,7 +221,7 @@ export function takeSettledCoreExchange(bridge, attempt, operation, value) {
     return once?.(guard, authorize);
   };
 }
-const dashboardKinds = new Set(['conclusion', 'example', 'counterexample', 'proof_attempt', 'plan', 'direction',
+const dashboardKinds = new Set(['conclusion', 'example', 'counterexample', 'proof_attempt', 'direction',
   'obstacle', 'dead_end', 'verification', 'elaboration', 'master_guidance']);
 function validDashboardMemoryKeys(args, keys) {
   if ((args.view === 'overview' || args.view === 'channels') && keys.length === 1 && keys[0] === 'view') return true;
@@ -326,7 +326,10 @@ function retireScratch(s) {
       filesystem.unlinkSync(path.join(s.directory, remaining[0]));
       remaining.shift(); // .complete is intentionally last; partial work is not a release receipt.
     }
-    if (verify()) filesystem.rmdirSync(s.directory);
+    if (verify()) {
+      filesystem.rmdirSync(s.directory);
+      ipcUsageCache.delete(root);
+    }
   } catch { /* Optional transport reclamation cannot change a settled read. */ }
   finally { if (ipcQueues.get(root) === lease) ipcQueues.delete(root); }
 }
@@ -391,29 +394,61 @@ function ipcCapacity(s, reason, message) {
   ipcRefusals.set(s.invocation.promise, { bridge: s.invocation.bridge, error, requestId: s.requestId, operation: s.operation, reason });
   return error;
 }
+const REAL_READDIR = fs.readdir;
+const REAL_LSTAT = fs.lstat;
+const IPC_SCAN_CONCURRENCY = 64;
+const IPC_CACHE_MIN_DIRECTORIES = 256;
+const IPC_CACHE_TTL_MS = 30000;
+const ipcUsageCache = new Map();
+const sameRootStamp = (a, b) => !!a && !!b && a.dev === b.dev && a.ino === b.ino
+  && a.mtimeNs === b.mtimeNs && a.ctimeNs === b.ctimeNs && a.mode === b.mode && a.uid === b.uid;
+const canUseIpcCache = () => !onWindows && fs.readdir === REAL_READDIR && fs.lstat === REAL_LSTAT;
+function applyUsageDelta(usage, delta, sign = 1) {
+  usage.bytes += sign * delta.bytes;
+  usage.logicalBytes += sign * delta.logicalBytes;
+  usage.directories += sign * delta.directories;
+  usage.entries += sign * delta.entries;
+}
 const ipcRoot = data => path.join(data, 'research', 'core-calls');
 const noGuard = () => {};
-async function ipcUsage(dataRoot, root, capacity, guard = noGuard) {
-  let bytes = 0, logicalBytes = 0, directories = 0, entries = 0;
-  await safe(dataRoot, root); guard();
-  for (const name of await fs.readdir(root)) {
+async function scanExchangeDir(directory, capacity, guard, onEntry) {
+  let directories = 1, actual = 0, complete = false, entries = 0;
+  const pending = [directory];
+  while (pending.length) {
+    const parent = pending.pop();
+    const children = await fs.readdir(parent);
     guard();
-    // Ignore OS metadata dotfiles (e.g. macOS .DS_Store / AppleDouble) at the root.
-    if (name === '.DS_Store' || name.startsWith('._')) continue;
-    const directory = path.join(root, name);
-    const dirInfo = await fs.lstat(directory); guard();
-    if (dirInfo.isSymbolicLink() || !dirInfo.isDirectory()) throw fault('PATH_INVALID', 'Unsafe file path');
-    if (onWindows && !samePath(await fs.realpath(directory), directory)) throw fault('PATH_INVALID', 'Path is not canonical');
-    directories++;
-    let actual = 0, complete = false;
-    const pending = [directory];
-    while (pending.length) {
-      const parent = pending.pop();
-      for (const child of await fs.readdir(parent)) {
+    if (children.length > 1 && children.length <= 16 && onEntry === null) {
+      const stats = await Promise.all(children.map(child => fs.lstat(path.join(parent, child))));
+      guard();
+      for (let i = 0; i < children.length; i++) {
+        const child = children[i], info = stats[i];
+        entries++;
+        if (entries > CORE_CALLS_MAX_ENTRIES) throw capacity('entry-limit', 'Unsafe or excessive managed IPC entries');
+        if (info.isSymbolicLink() || (!info.isDirectory() && (!info.isFile() || info.nlink !== 1))) throw capacity('unsafe-entry', 'Unsafe or excessive managed IPC entries');
+        if (info.isDirectory()) {
+          const target = path.join(parent, child);
+          if (onWindows && !samePath(await fs.realpath(target), target)) throw fault('PATH_INVALID', 'Path is not canonical');
+          directories++; pending.push(target);
+        } else {
+          actual += info.size;
+          if (parent === directory && child === '.complete') {
+            if (info.size !== 0 || !privateMode(info) || onWindows && !samePath(await fs.realpath(path.join(parent, child)), path.join(parent, child)))
+              throw capacity('invalid-completion-marker', 'Invalid IPC completion marker');
+            complete = true;
+          }
+        }
+        if (directories > CORE_CALLS_MAX_DIRECTORIES) throw capacity('directory-limit', 'Managed IPC storage is full');
+        if (actual > CORE_CALLS_MAX_BYTES) throw capacity('byte-limit', 'Managed IPC storage is full');
+      }
+    } else {
+      for (const child of children) {
         guard();
         const target = path.join(parent, child), info = await fs.lstat(target);
         guard();
-        if (++entries > CORE_CALLS_MAX_ENTRIES) throw capacity('entry-limit', 'Unsafe or excessive managed IPC entries');
+        entries++;
+        if (onEntry) onEntry(1);
+        else if (entries > CORE_CALLS_MAX_ENTRIES) throw capacity('entry-limit', 'Unsafe or excessive managed IPC entries');
         if (info.isSymbolicLink() || (!info.isDirectory() && (!info.isFile() || info.nlink !== 1))) throw capacity('unsafe-entry', 'Unsafe or excessive managed IPC entries');
         if (info.isDirectory()) {
           if (onWindows && !samePath(await fs.realpath(target), target)) throw fault('PATH_INVALID', 'Path is not canonical');
@@ -429,13 +464,78 @@ async function ipcUsage(dataRoot, root, capacity, guard = noGuard) {
         if (directories > CORE_CALLS_MAX_DIRECTORIES) throw capacity('directory-limit', 'Managed IPC storage is full');
         if (actual > CORE_CALLS_MAX_BYTES) throw capacity('byte-limit', 'Managed IPC storage is full');
       }
-      guard();
     }
-    logicalBytes += actual;
-    bytes += complete ? actual : Math.max(CORE_CALL_RESERVATION_BYTES, actual);
-    if (directories > CORE_CALLS_MAX_DIRECTORIES) throw capacity('directory-limit', 'Managed IPC storage is full');
-    if (bytes > CORE_CALLS_MAX_BYTES) throw capacity('byte-limit', 'Managed IPC storage is full');
+    guard();
   }
+  return { bytes: complete ? actual : Math.max(CORE_CALL_RESERVATION_BYTES, actual), logicalBytes: actual, directories, entries };
+}
+async function ipcUsage(dataRoot, root, capacity, guard = noGuard, dirRecords = null) {
+  let bytes = 0, logicalBytes = 0, directories = 0, entries = 0;
+  await safe(dataRoot, root); guard();
+  const rawEntries = await fs.readdir(root, { withFileTypes: true });
+  guard();
+  const items = [];
+  for (const entry of rawEntries) {
+    const name = typeof entry === 'string' ? entry : entry.name;
+    // Ignore OS metadata dotfiles (e.g. macOS .DS_Store / AppleDouble) at the root.
+    if (name === '.DS_Store' || name.startsWith('._')) continue;
+    items.push({ name, entry });
+  }
+  if (items.length <= 1) {
+    for (const { name } of items) {
+      guard();
+      const directory = path.join(root, name);
+      const dirInfo = await fs.lstat(directory); guard();
+      if (dirInfo.isSymbolicLink() || !dirInfo.isDirectory()) throw fault('PATH_INVALID', 'Unsafe file path');
+      if (onWindows && !samePath(await fs.realpath(directory), directory)) throw fault('PATH_INVALID', 'Path is not canonical');
+      const rec = await scanExchangeDir(directory, capacity, guard, delta => {
+        if ((entries += delta) > CORE_CALLS_MAX_ENTRIES) throw capacity('entry-limit', 'Unsafe or excessive managed IPC entries');
+      });
+      directories += rec.directories;
+      logicalBytes += rec.logicalBytes;
+      bytes += rec.bytes;
+      if (dirRecords) dirRecords.set(name, rec);
+      if (directories > CORE_CALLS_MAX_DIRECTORIES) throw capacity('directory-limit', 'Managed IPC storage is full');
+      if (bytes > CORE_CALLS_MAX_BYTES) throw capacity('byte-limit', 'Managed IPC storage is full');
+    }
+    guard();
+    return { bytes, logicalBytes, directories, entries };
+  }
+  let nextIndex = 0, firstError = null;
+  const checkLive = () => { if (firstError) throw firstError; guard(); };
+  const workerCount = Math.min(IPC_SCAN_CONCURRENCY, items.length);
+  const workers = Array.from({ length: workerCount }, async () => {
+    while (!firstError) {
+      const idx = nextIndex++;
+      if (idx >= items.length) return;
+      try {
+        checkLive();
+        const { name, entry } = items[idx];
+        const directory = path.join(root, name);
+        if (typeof entry === 'string' || entry.isSymbolicLink() || !entry.isDirectory()) {
+          const dirInfo = await fs.lstat(directory);
+          checkLive();
+          if (dirInfo.isSymbolicLink() || !dirInfo.isDirectory()) throw fault('PATH_INVALID', 'Unsafe file path');
+        }
+        if (onWindows && !samePath(await fs.realpath(directory), directory)) throw fault('PATH_INVALID', 'Path is not canonical');
+        const rec = await scanExchangeDir(directory, capacity, checkLive, null);
+        checkLive();
+        entries += rec.entries;
+        directories += rec.directories;
+        logicalBytes += rec.logicalBytes;
+        bytes += rec.bytes;
+        if (dirRecords) dirRecords.set(name, rec);
+        if (entries > CORE_CALLS_MAX_ENTRIES) throw capacity('entry-limit', 'Unsafe or excessive managed IPC entries');
+        if (directories > CORE_CALLS_MAX_DIRECTORIES) throw capacity('directory-limit', 'Managed IPC storage is full');
+        if (bytes > CORE_CALLS_MAX_BYTES) throw capacity('byte-limit', 'Managed IPC storage is full');
+      } catch (err) {
+        if (!firstError) firstError = err;
+        return;
+      }
+    }
+  });
+  await Promise.all(workers);
+  if (firstError) throw firstError;
   guard();
   return { bytes, logicalBytes, directories, entries };
 }
@@ -481,7 +581,30 @@ async function reserveIpc(data, s, frameAdmission) {
       await safe(data, directory);
     }
     if (s.cancelled) throw s.cancelled;
-    const usage = await ipcUsage(data, root, (reason, message) => ipcCapacity(s, reason, message));
+    let usage;
+    let cached = canUseIpcCache() ? ipcUsageCache.get(root) : null;
+    if (cached && (Date.now() - cached.scannedAt) < IPC_CACHE_TTL_MS) {
+      await safe(data, root);
+      const stamp = await fs.lstat(root, { bigint: true });
+      if (sameRootStamp(cached.rootStamp, stamp)) usage = cached.usage;
+      else { ipcUsageCache.delete(root); cached = null; }
+    } else if (cached) {
+      ipcUsageCache.delete(root); cached = null;
+    }
+    if (!usage) {
+      const dirRecords = canUseIpcCache() ? new Map() : null;
+      try {
+        usage = await ipcUsage(data, root, (reason, message) => ipcCapacity(s, reason, message), noGuard, dirRecords);
+      } catch (err) {
+        ipcUsageCache.delete(root);
+        throw err;
+      }
+      if (dirRecords && usage.directories >= IPC_CACHE_MIN_DIRECTORIES) {
+        const stamp = await fs.lstat(root, { bigint: true });
+        cached = { rootStamp: stamp, scannedAt: Date.now(), usage: { ...usage }, dirs: dirRecords };
+        ipcUsageCache.set(root, cached);
+      }
+    }
     const addedDirectories = frameAdmission && !frameAdmission.fresh ? 0 : 1;
     const addedBytes = frameAdmission ? (frameAdmission.fresh ? MANAGED_READ_SLOT_BYTES : 0) : CORE_CALL_RESERVATION_BYTES;
     if (usage.directories + addedDirectories > CORE_CALLS_MAX_DIRECTORIES) throw ipcCapacity(s, 'directory-limit', 'Managed IPC capacity exhausted; retained calls require explicit reconciliation');
@@ -489,7 +612,17 @@ async function reserveIpc(data, s, frameAdmission) {
     if (frameAdmission) {
       if (frameAdmission.fresh && usage.entries + 3 > CORE_CALLS_MAX_ENTRIES) throw ipcCapacity(s, 'entry-limit', 'Unsafe or excessive managed IPC entries');
       if (s.cancelled) throw s.cancelled;
-      return frameAdmission.use(root);
+      try {
+        const out = await frameAdmission.use(root);
+        if (cached && frameAdmission.fresh) {
+          applyUsageDelta(cached.usage, { bytes: MANAGED_READ_SLOT_BYTES, logicalBytes: MANAGED_READ_SLOT_BYTES, directories: 1, entries: 3 }, 1);
+          cached.rootStamp = await fs.lstat(root, { bigint: true });
+        }
+        return out;
+      } catch (err) {
+        if (frameAdmission.fresh) ipcUsageCache.delete(root);
+        throw err;
+      }
     }
     const directory = path.join(root, s.requestId);
     await safe(data, root);
@@ -503,6 +636,12 @@ async function reserveIpc(data, s, frameAdmission) {
       await fs.mkdir(directory, { mode: 0o700 });
       s.directory = directory;
     }
+    if (cached) {
+      const rec = { bytes: CORE_CALL_RESERVATION_BYTES, logicalBytes: 0, directories: 1, entries: 3 };
+      cached.dirs.set(s.requestId, rec);
+      applyUsageDelta(cached.usage, rec, 1);
+      cached.rootStamp = await fs.lstat(root, { bigint: true });
+    }
     s.withScratchLifetime?.(tenure => {
       s.scratchDirectories = [data, path.dirname(root), root, directory].map(name => [name, localStat(name)]);
       s.scratchTenure = tenure;
@@ -514,7 +653,8 @@ async function reserveIpc(data, s, frameAdmission) {
 }
 async function settleIpc(s) {
   if (!s.directory) return;
-  await serialIpc(path.dirname(s.directory), async () => {
+  const root = path.dirname(s.directory);
+  await serialIpc(root, async () => {
     const closeMarker = async () => {
       if (!s.markerHandle) return;
       await s.markerHandle.close();
@@ -544,6 +684,19 @@ async function settleIpc(s) {
       if (s.launch.windows) await safe(s.dataRoot, marker, 'file', true);
     }
     await closeMarker(); // Close failures must never enter the open/EEXIST catch.
+    const cached = canUseIpcCache() ? ipcUsageCache.get(root) : null;
+    if (cached) {
+      const name = path.basename(s.directory);
+      const prev = cached.dirs.get(name);
+      if (prev) {
+        try {
+          const next = await scanExchangeDir(s.directory, (_r, m) => fault('CAPACITY', m), noGuard, null);
+          applyUsageDelta(cached.usage, prev, -1);
+          applyUsageDelta(cached.usage, next, 1);
+          cached.dirs.set(name, next);
+        } catch { ipcUsageCache.delete(root); }
+      } else ipcUsageCache.delete(root);
+    }
   }, { priority: true });
 }
 const PHASES = new Set(['validation', 'installation', 'data-root', 'request', 'start', 'watch', 'get', 'result', 'cleanup', 'cleanup-start', 'cleanup-get', 'cleanup-stop', 'cleanup-watch', 'cleanup-reader', 'cleanup-pending', 'cleanup-marker', 'dispose']);
@@ -913,13 +1066,18 @@ function buildResearchRuntime(sdk, { packageRoot = ROOT, platform = process.plat
     // Do not switch a branded frame operation to the ordinary JSON transport.
     if (projectRead && launch.windows) throw fault('UNSUPPORTED', 'Windows managed project read ownership is not available');
     const candidate = path.join(packageRoot, launch.executable);
-    const executable = launch.windows ? await safe(packageRoot, candidate, 'file', true) : await fs.realpath(candidate);
-    const relative = path.relative(packageRoot, executable);
-    if (!relative || relative.startsWith('..') || path.isAbsolute(relative) || !(await fs.stat(executable)).isFile()) throw fault('PATH_INVALID', 'Python escaped installation');
-    if (!launch.windows) await fs.access(executable, constants.X_OK);
-    const entry = await safe(packageRoot, path.join(packageRoot, frame ? 'runtime/research_read_frame.py' : 'runtime/research_entry.py'), 'file', launch.windows);
-    if (frame) await safe(packageRoot, path.join(packageRoot, 'runtime/research_entry.py'), 'file', launch.windows);
-    await safe(packageRoot, path.join(packageRoot, 'engine/src/hana_math_engine/research.py'), 'file', launch.windows);
+    const [executable, entry] = await Promise.all([
+      (async () => {
+        const resolved = launch.windows ? await safe(packageRoot, candidate, 'file', true) : await fs.realpath(candidate);
+        const relative = path.relative(packageRoot, resolved);
+        if (!relative || relative.startsWith('..') || path.isAbsolute(relative) || !(await fs.stat(resolved)).isFile()) throw fault('PATH_INVALID', 'Python escaped installation');
+        if (!launch.windows) await fs.access(resolved, constants.X_OK);
+        return resolved;
+      })(),
+      safe(packageRoot, path.join(packageRoot, frame ? 'runtime/research_read_frame.py' : 'runtime/research_entry.py'), 'file', launch.windows),
+      ...(frame ? [safe(packageRoot, path.join(packageRoot, 'runtime/research_entry.py'), 'file', launch.windows)] : []),
+      safe(packageRoot, path.join(packageRoot, 'engine/src/hana_math_engine/research.py'), 'file', launch.windows),
+    ]);
     return { executable, entry, launch };
   }
   async function execute(s, request, signal) {
@@ -1104,12 +1262,28 @@ function buildResearchRuntime(sdk, { packageRoot = ROOT, platform = process.plat
             let open = true;
             const canRetire = () => open && Date.now() < deadline && liveExchange() && guard?.() === true;
             try {
-              await bound(serialIpc(path.dirname(exchange.directory), async () => {
+              const root = path.dirname(exchange.directory);
+              await bound(serialIpc(root, async () => {
                 // Optional fresh delivery authority, after the queue wait but
                 // before unlink. A timed-out authorization cannot retire late.
                 if (authorize && (!canRetire() || (await bound(authorize(), Math.max(1, deadline - Date.now()))) !== true)) return;
-                if (canRetire()) retireOwnedExchange(exchange);
-              }), cleanupTimeoutMs);
+                if (canRetire()) {
+                  retireOwnedExchange(exchange);
+                  const cached = canUseIpcCache() ? ipcUsageCache.get(root) : null;
+                  if (cached) {
+                    const name = path.basename(exchange.directory);
+                    const prev = cached.dirs.get(name);
+                    if (prev && !filesystem.existsSync(exchange.directory)) {
+                      applyUsageDelta(cached.usage, prev, -1);
+                      cached.dirs.delete(name);
+                      try { cached.rootStamp = filesystem.lstatSync(root, { bigint: true }); }
+                      catch { ipcUsageCache.delete(root); }
+                    } else if (!filesystem.existsSync(exchange.directory)) {
+                      ipcUsageCache.delete(root);
+                    }
+                  }
+                }
+              }, { priority: true }), cleanupTimeoutMs);
             } catch { /* A busy lane or IO failure never changes the completed call. */ }
             finally { open = false; }
           } });

@@ -51,15 +51,19 @@ for (const style of ['absent', 'empty']) test(`ipc_usage: ${style} safe root is 
 test('ipc_usage: tool rejects paths, unbound, App-owned sessions and hostile lookup before traversal; external assistants can read', async t => {
   const g = await setup(t), tool = await reportReadoutTool(t, { ipcUsage: g.f.service.ipcUsage });
   const s = tool.parameters;
-  const variant = s.oneOf.find(v => v.properties.action.const === 'ipc_usage');
-  assert.deepEqual(variant.required, ['action', 'projectId']); assert.equal(variant.additionalProperties, false);
-  assert.deepEqual(Object.keys(variant.properties).sort(), ['action', 'projectId']);
+  assert.equal(s.type, 'object'); assert.equal(s.additionalProperties, false);
+  assert.ok(s.required.includes('action')); assert.ok(s.properties.action.enum.includes('ipc_usage'));
+  assert.equal(s.properties.projectId.type, 'string');
   const workerCtx = { ...origin, sessionPath: '/fixture/app-worker-ipc.jsonl' };
   g.f.host.set(workerCtx.sessionPath, { sessionId: 'app-worker-ipc', path: workerCtx.sessionPath, agentId: 'worker', namespace: 'app', visibility: 'plugin_private', ownerPluginId: 'hana-math', lifecycle: 'active' });
   const readdir = fs.readdir, visited = [];
   const hook = t.mock.method(fs, 'readdir', async (p, ...a) => { visited.push(p); return readdir(p, ...a); });
   try {
-    for (const [input, ctx] of [[{ ...g.action, path: '/fixture/denied' }, origin], [{ action: 'ipc_usage' }, origin], [g.action, g.main],
+    for (const input of [{ action: 'ipc_usage' }, { ...g.action, path: '/fixture/denied' }, { ...g.action, workerId: 'worker-1' }]) {
+      const r = await tool.execute({ ...input, context: origin }); assert.equal(r.isError, true);
+      assert.equal(jsonTool(r).error.code, 'RESEARCH_TOOL_INVALID_INPUT');
+    }
+    for (const [input, ctx] of [[g.action, g.main],
       [g.action, workerCtx], [g.action, { ...origin, document: { id: 'doc' } }], [g.action, {}], [{ ...g.action, projectId: 'project-unknown' }, origin]]) {
       const r = await tool.execute({ ...input, context: ctx }); assert.equal(r.isError, true);
       assert.match(JSON.stringify(jsonTool(r)), /RESEARCH_TOOL_INVALID_INPUT|PROJECT_OWNER_DENIED|CALLER_UNBOUND|PROJECT_NOT_FOUND/);

@@ -30,15 +30,15 @@ async function fixture(t) {
   return { tool: definitions.get('math_project'), projects, calls };
 }
 
-test('math_project follow actions have exact schemas and advertise explicit local consent', async t => {
+test('math_project publishes follow actions and advertises explicit local consent', async t => {
   const { tool } = await fixture(t);
   const { parameters, description } = tool;
+  assert.equal(parameters.type, 'object');
+  assert.equal(parameters.additionalProperties, false);
+  assert.ok(parameters.required.includes('action'));
+  assert.equal(parameters.properties.projectId.type, 'string');
   for (const [action] of actions) {
     assert.ok(parameters.properties.action.enum.includes(action));
-    const variants = parameters.oneOf.filter(row => row.properties.action.const === action);
-    assert.equal(variants.length, 1);
-    assert.deepEqual(variants[0], { type: 'object', additionalProperties: false,
-      required: ['action', 'projectId'], properties: { action: { const: action }, projectId: parameters.properties.projectId } });
     assert.ok(description.includes(action));
   }
   assert.match(description, /explicit request in the original project-creation conversation/);

@@ -238,33 +238,33 @@ class Phase1MemoryTests(unittest.TestCase):
     # 4. Fixed BM25: no JSON key noise, supports Chinese + LaTeX + Unicode math symbols
     def test_bm25_no_json_key_noise_and_supports_cjk_latex_unicode(self):
         e_zh = self.call('gm_add', {
-            'kind': 'plan',
+            'kind': 'direction',
             'claim': '利用大筛法与黎曼ζ函数零点密度估计改进上界',
             'evidence': '参考 \\zeta(s) \\in \\mathbb{C} 与 λ ∈ ℝ 的光滑权重',
         })['result']['id']
         self.call('gm_add', {
-            'kind': 'plan',
+            'kind': 'direction',
             'claim': 'Totally unrelated English note in general position',
             'evidence': 'simple algebra',
         })
 
         # JSON schema keys do NOT false-match
         for key_name in ('timestamp_utc', 'verifiable', 'evidence', 'claim', 'glossary', 'links'):
-            res = self.call('gm_search', {'query': key_name, 'kinds': ['plan']})['result']
-            self.assertEqual(res['results_by_kind']['plan']['count'], 0, f'JSON key {key_name} leaked into BM25')
+            res = self.call('gm_search', {'query': key_name, 'kinds': ['direction']})['result']
+            self.assertEqual(res['results_by_kind']['direction']['count'], 0, f'JSON key {key_name} leaked into BM25')
 
         # Chinese phrase and single-char queries match
-        zh_hits = self.call('gm_search', {'query': '大筛法 零点密度', 'kinds': ['plan']})['result']['results_by_kind']['plan']['results']
+        zh_hits = self.call('gm_search', {'query': '大筛法 零点密度', 'kinds': ['direction']})['result']['results_by_kind']['direction']['results']
         self.assertEqual([h['entry']['id'] for h in zh_hits], [e_zh])
 
         # LaTeX command matches and \in does NOT collide with English "in"
-        tex_hits = self.call('gm_search', {'query': '\\in', 'kinds': ['plan']})['result']['results_by_kind']['plan']['results']
+        tex_hits = self.call('gm_search', {'query': '\\in', 'kinds': ['direction']})['result']['results_by_kind']['direction']['results']
         self.assertEqual([h['entry']['id'] for h in tex_hits], [e_zh])
-        zeta_hits = self.call('gm_search', {'query': '\\zeta', 'kinds': ['plan']})['result']['results_by_kind']['plan']['results']
+        zeta_hits = self.call('gm_search', {'query': '\\zeta', 'kinds': ['direction']})['result']['results_by_kind']['direction']['results']
         self.assertEqual([h['entry']['id'] for h in zeta_hits], [e_zh])
 
         # Unicode math/Greek symbols match
-        uni_hits = self.call('gm_search', {'query': 'ℝ', 'kinds': ['plan']})['result']['results_by_kind']['plan']['results']
+        uni_hits = self.call('gm_search', {'query': 'ℝ', 'kinds': ['direction']})['result']['results_by_kind']['direction']['results']
         self.assertEqual([h['entry']['id'] for h in uni_hits], [e_zh])
 
         # fact_search also supports Chinese + LaTeX without frontmatter key pollution

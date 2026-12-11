@@ -144,7 +144,7 @@ test('only the exact fulfilled transport busy sentinel changes a protected GET c
   let result = workspaceProjectBusy, throwing = false;
   const f = await routes(() => ({ current: () => busy, async read() { if (throwing) throw result; return result; } }));
   await checked(await f.send(`${prefix}/current`), 200, unavailable);
-  for (const route of ['/api/overview', '/api/factgraph', '/api/channel/plan']) {
+  for (const route of ['/api/overview', '/api/factgraph', '/api/channel/direction']) {
     await checked(await f.send(prefix + route, { headers: header }), 409, busy);
   }
   for (const lookalike of [busy, { ...busy, private: 'do not disclose this' }, { state: 'unavailable', reason: 'other' },

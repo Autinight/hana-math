@@ -425,7 +425,7 @@ for (const concurrent of [false, true]) test(`joint prepublication GM refusal pr
       let other, retained = [];
       try {
         if (concurrent) {
-          other = tool('gm_add', { kind: 'plan', claim: 'opaque held other mutation' }, session.context);
+          other = tool('gm_add', { kind: 'direction', claim: 'opaque held other mutation' }, session.context);
           await deadline(held.promise, 'other mutation admitted');
           retained = JSON.parse(await fs.readFile(metaFile, 'utf8')).pendingMutations;
           assert.equal(retained.length, 1);

@@ -118,7 +118,7 @@ test('managed read frame: two real prepared generations, stale replay cannot cha
 
 test('managed read frame: writes and non-main reads are rejected before dispatch', async t => {
   const f = await setup(t, { fact: false });
-  const disallowed = [envelope('gm_add', { kind: 'plan', claim: 'must not execute' }), envelope('fact_get', { fact_id: factId }, { ...binding, role: 'worker' })];
+  const disallowed = [envelope('gm_add', { kind: 'direction', claim: 'must not execute' }), envelope('fact_get', { fact_id: factId }, { ...binding, role: 'worker' })];
   for (const [i, r] of disallowed.entries()) {
     await f.prepare(i + 1, r); const before = await f.snapshot();
     await refusal(f.invoke(i + 1, r.requestId), 'READ_ONLY'); assert.deepEqual(await f.snapshot(), before);

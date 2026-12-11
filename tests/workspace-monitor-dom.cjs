@@ -159,15 +159,15 @@ function monitorResponse(request, url) {
       });
     }
     const count = data.channelGrowth ? 2 : 1;
-    const plan = () => ({ id: 'plan-1', timestamp_utc: '2026-01-01T00:00:00Z', author: 'Opaque planner', claim: `${data.project} plan $x^2$`,
+    const obstacle = () => ({ id: 'obs-1', timestamp_utc: '2026-01-01T00:00:00Z', author: 'Opaque planner', claim: `${data.project} obstacle $x^2$`,
       evidence: (`${data.project} expandable evidence.\n\n`).repeat(12) });
     const payload = {
       '/api/overview': () => ({ project:data.project, facts:data.revision, facts_with_predecessors:0,
-        facts_by_author:{ 'Opaque author':data.revision }, verdicts:{ correct:data.revision }, channel_counts:{ plan:count }, updated_at:1760000000 }),
+        facts_by_author:{ 'Opaque author':data.revision }, verdicts:{ correct:data.revision }, channel_counts:{ obstacle:count }, updated_at:1760000000 }),
       '/api/factgraph': () => ({ nodes:[graphRow(`${data.project}-fact`), ...(data.revision > 1 ? [graphRow(`${data.project}-second`)] : [])], edges:[], max_depth:0 }),
-      '/api/channels': () => ({ channels:[{ kind:'direction', count:1 }, { kind:'plan', count }] }),
+      '/api/channels': () => ({ channels:[{ kind:'direction', count:1 }, { kind:'obstacle', count }] }),
       '/api/channel/direction': () => ({ entries:[{ id:'direction-1', author:'Opaque author', claim:`${data.project} direction` }] }),
-      '/api/channel/plan': () => ({ entries:[...(data.channelGrowth ? [{ id:'plan-2', author:'New author', claim:`${data.project} new plan` }] : []), plan()] }),
+      '/api/channel/obstacle': () => ({ entries:[...(data.channelGrowth ? [{ id:'obs-2', author:'New author', claim:`${data.project} new obstacle` }] : []), obstacle()] }),
     }[sub];
     assert.ok(payload, `Unexpected fixture path ${sub}`);
     const answer = Response.json(payload());
@@ -605,15 +605,15 @@ async function run() {
   await clickSelector('[data-tab="memory"]');
   await until(() => document.querySelector('#mem-list').textContent.includes('fixture-A direction'), 'memory default channel populated');
   await clickSelector('#mem-subtabs .subtab:nth-child(2)');
-  await until(() => document.querySelector('#mem-list .entry-claim')?.textContent.includes('fixture-A plan'), 'selection loads the plan channel');
+  await until(() => document.querySelector('#mem-list .entry-claim')?.textContent.includes('fixture-A obstacle'), 'selection loads the obstacle channel');
   await clickSelector('.entry .more');
   await until(() => !!document.querySelector('.entry-evidence.open'), 'real click expands evidence');
   await capture('A-memory-expanded');
   await evaluate(() => { window.firstBody = document.querySelector('.entry-evidence.open'); });
   data.channelGrowth = true;
-  await until(() => document.querySelector('#mem-list').textContent.includes('fixture-A new plan'), 'same channel receives appended data', 11500);
+  await until(() => document.querySelector('#mem-list').textContent.includes('fixture-A new obstacle'), 'same channel receives appended data', 11500);
   assert.deepEqual(await evaluate(() => ({ same: firstBody === document.querySelector('.entry-evidence.open'),
-    active: document.querySelector('#mem-subtabs .active').firstChild.textContent, math: !!firstBody.parentNode.querySelector('.katex') })), { same:true, active:'plan', math:true });
+    active: document.querySelector('#mem-subtabs .active').firstChild.textContent, math: !!firstBody.parentNode.querySelector('.katex') })), { same:true, active:'obstacle', math:true });
   passed('Channel refresh preserves selected subtab and expanded KaTeX entry DOM');
 
   Object.assign(data, { project:'fixture-B', revision:1, channelGrowth:false });

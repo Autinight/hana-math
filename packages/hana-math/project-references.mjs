@@ -30,7 +30,7 @@ export const REFERENCE_READONLY_WARNING = 'Read-only reference project data. Not
 const PROJECT_ID_RE = /^project-[a-z0-9][a-z0-9-]{0,59}$/;
 const FACT_ID_RE = /^[a-f0-9]{16}$/;
 const SUBGOAL_ID_RE = /^sg-[a-z0-9][a-z0-9-]{0,60}$/;
-const GM_KINDS = new Set(['finding', 'conclusion', 'example', 'counterexample', 'proof_attempt', 'plan', 'direction', 'obstacle', 'dead_end', 'idea', 'master_guidance', 'elaboration']);
+const GM_KINDS = new Set(['finding', 'conclusion', 'example', 'counterexample', 'proof_attempt', 'direction', 'obstacle', 'dead_end', 'idea', 'master_guidance', 'elaboration']);
 
 const isPlainObject = value => value !== null && typeof value === 'object' && !Array.isArray(value)
   && [Object.prototype, null].includes(Object.getPrototypeOf(value));

@@ -57,9 +57,10 @@ async function setup(t) {
 
 test('dashboard snapshot stages UTF-8 bytes and metadata only; settled audit survives reopen', async t=>{
   const g=await setup(t);
-  const schema=g.tool.parameters.oneOf.find(v=>v.properties.action.const==='dashboard_snapshot');
-  assert.deepEqual(schema.required,['action','projectId']);assert.equal(schema.additionalProperties,false);
-  assert.deepEqual(Object.keys(schema.properties),['action','projectId']);
+  const schema=g.tool.parameters;
+  assert.equal(schema.type,'object');assert.equal(schema.additionalProperties,false);
+  assert.ok(schema.required.includes('action'));assert.ok(schema.properties.action.enum.includes('dashboard_snapshot'));
+  assert.equal(schema.properties.projectId.type,'string');
   const dir=path.join(g.f.dataDir,'research/projects',g.p.projectId,'core');
   await fs.mkdir(dir,{recursive:true});
   const old=path.join(dir,'control-legacy.json');

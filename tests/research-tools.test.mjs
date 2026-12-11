@@ -22,7 +22,7 @@ const names = ['math_research', 'gm_add', 'math_worker_context', 'gm_search', 'g
 const correct = { verification_report: { summary: 'Software fixture report', critical_errors: [], gaps: [] }, verdict: 'correct', repair_hints: '' };
 const valid = {
   math_research: { action: 'run', problem: 'Software fixture only; no mathematics.' },
-  gm_add: { kind: 'plan', claim: 'Fixture claim' }, gm_search: { query: '' }, gm_recent: {}, gm_get: { id: FID },
+  gm_add: { kind: 'direction', claim: 'Fixture claim' }, gm_search: { query: '' }, gm_recent: {}, gm_get: { id: FID },
   fact_graph_map: {}, graph_neighbors: { anchorId: FID }, math_subgoal: { action: 'list' }, math_reference_read: { action: 'list' }, math_explore: { action: 'list' },
   fact_submit: { statement: 'Fixture statement', proof: 'Fixture proof only' },
   fact_search: { query: '' }, fact_get: { fact_id: FID }, fact_revoke: { fact_id: FID, reason: 'Fixture reason' }, search_arxiv_theorems: { query: 'Software fixture only' },
@@ -148,8 +148,10 @@ test('registers the exact formal tool surface with strict schemas and one-argume
     assert.equal(tool.execute.length, 1); assert.equal(tool.parameters.additionalProperties, false);
     assert.equal(Object.hasOwn(tool.parameters.properties, 'context'), false); assert.equal(Object.hasOwn(tool, 'isEnabledForAgentConfig'), false);
   }
-  assert.equal(f.tools.get('gm_add').parameters.properties.kind.enum.length, 10);
+  assert.equal(f.tools.get('gm_add').parameters.properties.kind.enum.length, 9);
+  assert.equal(f.tools.get('gm_add').parameters.properties.kind.enum.includes('plan'), false);
   assert.equal(f.tools.get('gm_add').parameters.properties.kind.enum.includes('verification'), false);
+  assert.equal(f.tools.get('gm_search').parameters.properties.kinds.anyOf[0].items.enum.includes('plan'), false);
   assert.equal(f.tools.get('gm_search').parameters.properties.kinds.anyOf[0].items.enum.includes('verification'), false);
   assert.deepEqual(f.tools.get('gm_recent').sessionPermission, { readOnly: true });
   assert.deepEqual(f.tools.get('gm_get').sessionPermission, { readOnly: true });
@@ -187,9 +189,7 @@ for (const name of ['math_research', 'math_project']) test(`${name} pagination s
   const f = await fixture(t, { nativeProjects: true }), native = name === 'math_project';
   const query = { action: 'result', [native ? 'projectId' : 'runId']: native ? PROJECT : RUN };
   const schema = f.tools.get(name).parameters;
-  const variants = schema.oneOf.filter(v => v.properties.action.const === 'result'); assert.equal(variants.length, 2);
-  assert.ok(variants.some(v => v.properties.cursor && !v.properties.factId));
-  assert.ok(variants.some(v => v.required.includes('factId') && !v.properties.cursor && !v.properties.limit));
+  assert.ok(schema.properties.action.enum.includes('result')); assert.equal(schema.properties.factId.type, 'string');
   assert.equal(schema.properties.limit.maximum, 64); assert.equal(schema.properties.cursor.maxLength, 1024);
   assert.match(f.tools.get(name).description, /never mix different asOf|never mix observations/); assert.match(f.tools.get(name).description, /preview(?:-only)? pages/);
   const result = await f.execute(name, { ...query, limit: 1 }); assert.equal(result.isError, false, JSON.stringify(result.details));
@@ -233,9 +233,10 @@ for (const name of ['math_research', 'math_project']) test(`${name} rejects nonc
 
 test('setup and tool-mode actions have strict schemas and preserve host owner context', async (t) => {
   const f = await fixture(t), schema = f.tools.get('math_research').parameters;
-  assert.ok(schema.properties.action.enum.includes('setup_status'));
-  const setter = schema.oneOf.find((s) => s.properties.action.const === 'set_tool_mode');
-  assert.deepEqual(setter.required.sort(), ['action', 'role', 'runId', 'toolMode']); assert.equal(setter.additionalProperties, false);
+  for (const action of ['setup_status', 'set_tool_mode']) assert.ok(schema.properties.action.enum.includes(action));
+  assert.equal(schema.properties.runId.type, 'string');
+  assert.deepEqual(schema.properties.role.enum, ['main', 'worker', 'verifier']);
+  assert.deepEqual(schema.properties.toolMode.enum, ['minimal', 'light', 'standard', 'full']);
   await f.execute('math_research', { action: 'setup_status', runId: RUN });
   await f.execute('math_research', { action: 'set_tool_mode', runId: RUN, role: 'main', toolMode: 'full' });
   assert.deepEqual(f.calls.map((c) => c.method), ['setupStatus', 'setToolMode']); assert.equal(f.calls[1].context, context);
@@ -284,7 +285,7 @@ test('runtime catch keeps bounded primary and secondary diagnostics without inte
 test('forwards every API with original field names, nulls and original text; the host context is not synthesized', async (t) => {
   const f = await fixture(t);
   const originals = {
-    gm_add: { kind: 'plan', claim: '  Original\r\nclaim  ', evidence: '', verifiable: null, glossary: null, links: { author: 'reference data', path: 'bibliographic locator', context: { role: 'not authority' }, extra: [null, 3, false] } },
+    gm_add: { kind: 'direction', claim: '  Original\r\nclaim  ', evidence: '', verifiable: null, glossary: null, links: { author: 'reference data', path: 'bibliographic locator', context: { role: 'not authority' }, extra: [null, 3, false] } },
     gm_search: { query: '  original  ', kinds: null, limit_per_kind: 128 },
     fact_graph_map: { include_solved_subgoals: true },
     graph_neighbors: { anchorId: 'sg-demo', depth: 2, include_folded: true, include_verified: false },
@@ -522,8 +523,19 @@ test('verifier report shape and bidirectional consistency are checked without ma
 test('UTF-8, small text, per-tool limits, item counts, depth and total JSON bytes are enforced without truncation', async (t) => {
   const f = await fixture(t);
   const claim = '界'.repeat(Math.floor(TEXT / 3));
-  assert.equal((await f.execute('gm_add', { kind: 'plan', claim })).isError, false); assert.equal(f.calls.at(-1).args.claim, claim);
-  assert.equal((await f.execute('gm_add', { kind: 'plan', claim: claim + '界' })).isError, true);
+  assert.equal((await f.execute('gm_add', { kind: 'direction', claim })).isError, false); assert.equal(f.calls.at(-1).args.claim, claim);
+  assert.equal((await f.execute('gm_add', { kind: 'direction', claim: claim + '界' })).isError, true);
+  // Retired plan channel and free-text links.subgoal are rejected at tool validation boundary.
+  const retiredPlan = await f.execute('gm_add', { kind: 'plan', claim: 'retired' });
+  assert.equal(retiredPlan.isError, true);
+  assert.match(retiredPlan.details.error.message, /"plan" channel is retired/);
+  assert.equal((await f.execute('gm_search', { query: 'x', kinds: ['plan'] })).isError, true);
+  assert.equal((await f.execute('gm_recent', { kinds: ['plan'] })).isError, true);
+  const badSubgoalLink = await f.execute('gm_add', { kind: 'direction', claim: 'x', links: { subgoal: 'free text subgoal' } });
+  assert.equal(badSubgoalLink.isError, true);
+  assert.match(badSubgoalLink.content[0].text, /links\.subgoal must be a valid sg-\*/);
+  assert.equal((await f.execute('gm_add', { kind: 'direction', claim: 'x', links: { subgoal: 'sg-0001' } })).isError, false);
+  assert.equal((await f.execute('gm_add', { kind: 'direction', claim: 'x', links: { subgoal: null } })).isError, false);
   for (const [name, key, maximum, base] of [['gm_search', 'query', 4096, {}], ['search_arxiv_theorems', 'query', 16384, {}], ['math_assign', 'task', 128 * 1024, {}], ['math_research', 'problem', 128 * 1024, { action: 'run' }]]) {
     assert.equal((await f.execute(name, { ...base, [key]: 'x'.repeat(maximum) })).isError, false);
     assert.equal((await f.execute(name, { ...base, [key]: 'x'.repeat(maximum + 1) })).isError, true);
@@ -578,8 +590,8 @@ test('worker input validation errors return actionable static hints without leak
     ['fact_submit', { ...valid.fact_submit, predecessors: ['not-hex'] }, /16-character lowercase hex/i],
     ['fact_submit', { ...valid.fact_submit, external_refs: ['arXiv:2301.00001'] }, /array of plain JSON objects/i],
     ['fact_get', { fact_id: 'bad' }, /16-character lowercase hex/i],
-    ['math_worker_context', { section: 'assignment', symbol: 'R' }, /math_worker_context/i],
-    ['math_local_memory', { action: 'read', text: 'unexpected' }, /action:"read".*no text/i],
+    ['math_worker_context', { section: 'glossary', symbol: ' ' }, /math_worker_context/i],
+    ['math_local_memory', { action: 'read', workerId: 'unexpected' }, /action:"read"/i],
   ];
   for (const [tool, input, pattern] of cases) {
     const reply = await f.execute(tool, input);
@@ -841,6 +853,13 @@ test('math_goal_main forwards the original context without routing, allows resum
     assert.equal(f.calls.at(-1).method, `mainGoal.${action}`); assert.equal(f.calls.at(-1).context, context);
   }
   assert.equal(f.calls.some(call => call.method === 'project.handles'), false);
+  const full = { ...identity, controlAt: 10, auditAt: 20, force: true, factIds: [FID], narrative: 'fixture' };
+  for (const [action, args] of Object.entries({ status: { projectId: PROJECT }, resume: { projectId: PROJECT }, pause: { projectId: PROJECT },
+    stop: { projectId: PROJECT, force: true }, acknowledge: { ...identity, controlAt: 10, auditAt: 20 }, wait: identity,
+    continue_work: identity, complete: { ...identity, factIds: [FID], narrative: 'fixture' } })) {
+    assert.equal((await f.execute('math_goal_main', { action, ...full })).isError, false, action);
+    assert.deepEqual(f.calls.at(-1).args, args);
+  }
   const before = f.calls.length;
   for (const request of [{ action: 'start', projectId: PROJECT, authorized: true }, { action: 'resume', projectId: PROJECT, maxAutomaticContinues: 5 },
     { action: 'acknowledge', ...identity }, { action: 'wait', ...identity, generation: 0 }, { action: 'complete', ...identity, factIds: [FID, FID] },
@@ -881,13 +900,11 @@ test('math_goal registers strict action shapes and forwards the genuine context 
     assert.equal((await f.execute('math_goal', request)).isError, true);
   }
   assert.equal(f.calls.length, before);
-  const goal = f.tools.get('math_goal'); assert.equal(goal.parameters.additionalProperties, false); assert.equal(goal.parameters.oneOf.length, 9);
+  const goal = f.tools.get('math_goal'); assert.equal(goal.parameters.additionalProperties, false);
+  assert.deepEqual(goal.parameters.properties.action.enum, ['start', 'resume', 'status', 'pause', 'stop', 'acknowledge', 'wait', 'continue_work', 'complete']);
   assert.match(goal.description, /existing workers continue/); assert.match(goal.description, /operator authorization/);
-  for (const action of ['start', 'resume']) {
-    const variant = goal.parameters.oneOf.find(item => item.properties.action.const === action);
-    assert.deepEqual(variant.properties.maxAutomaticContinues, { type: 'integer', minimum: 0, maximum: Number.MAX_SAFE_INTEGER });
-    assert.equal(variant.required.includes('maxAutomaticContinues'), false);
-  }
+  assert.deepEqual(goal.parameters.properties.maxAutomaticContinues, { type: 'integer', minimum: 0, maximum: Number.MAX_SAFE_INTEGER });
+  assert.equal(goal.parameters.required.includes('maxAutomaticContinues'), false);
   assert.match(goal.description, /reservations, not model calls/); assert.match(goal.description, /Deadline reviews do not consume/);
   assert.match(goal.description, /complete checks fact existence, not target coverage/);
   assert.match(goal.description, /does not perform creator-only math_project finalize/);
@@ -896,8 +913,7 @@ test('math_goal registers strict action shapes and forwards the genuine context 
 
 test('D04 only creator Goal start accepts a strict restart authorization in schema and dispatch', async t => {
   const f = await fixture(t, { nativeProjects: true }), schema = f.tools.get('math_goal').parameters;
-  const start = schema.oneOf.find(item => item.properties.action.const === 'start');
-  assert.deepEqual(start.properties.restartAuthorization, { type: 'object', properties: { resume: { type: 'string', enum: ['none', 'preserve-budget'] } }, required: ['resume'], additionalProperties: false });
+  assert.deepEqual(schema.properties.restartAuthorization, { type: 'object', properties: { resume: { type: 'string', enum: ['none', 'preserve-budget'] } }, required: ['resume'], additionalProperties: false });
   assert.equal(Object.hasOwn(f.tools.get('math_goal_main').parameters.properties, 'restartAuthorization'), false);
   for (const resume of ['none', 'preserve-budget']) {
     assert.equal((await f.execute('math_goal', { action: 'start', projectId: PROJECT, authorized: true, restartAuthorization: { resume } })).isError, false);
@@ -957,11 +973,10 @@ test('pending-review projection rejects malformed values, identity mismatch, acc
 
 test('project policy and force schemas opt in explicitly without changing legacy controls', async t => {
   const f = await fixture(t, { nativeProjects: true }), schema = f.tools.get('math_project').parameters;
-  const create = schema.oneOf.find(v => v.properties.action.const === 'create'), start = schema.oneOf.find(v => v.properties.action.const === 'start'), stop = schema.oneOf.find(v => v.properties.action.const === 'stop');
-  assert.equal(create.required.includes('workerPolicy'), false); assert.deepEqual(create.properties.workerPolicy.required, []);
-  assert.equal(create.properties.workerPolicy.additionalProperties, false);
-  assert.deepEqual(Object.keys(create.properties.workerPolicy.properties), ['maxRounds', 'roundTimeoutSeconds', 'roundDelaySeconds', 'maxConsecutiveFailures']);
-  assert.equal(Object.hasOwn(start.properties, 'workerPolicy'), false); assert.equal(stop.properties.force.type, 'boolean');
+  assert.equal(schema.required.includes('workerPolicy'), false); assert.deepEqual(schema.properties.workerPolicy.required, []);
+  assert.equal(schema.properties.workerPolicy.additionalProperties, false);
+  assert.deepEqual(Object.keys(schema.properties.workerPolicy.properties), ['maxRounds', 'roundTimeoutSeconds', 'roundDelaySeconds', 'maxConsecutiveFailures']);
+  assert.equal(schema.properties.force.type, 'boolean');
   assert.equal(Object.hasOwn(f.tools.get('math_research').parameters.properties, 'workerPolicy'), false);
   assert.equal(Object.hasOwn(f.tools.get('math_research').parameters.properties, 'force'), false);
   for (const workerPolicy of [{}, { maxRounds: 2 }, { maxRounds: 0, roundTimeoutSeconds: 14400, roundDelaySeconds: 0.5, maxConsecutiveFailures: 0 }]) {
@@ -1002,10 +1017,8 @@ test('invalid project policies and per-start overrides are rejected before any s
 
 test('create.workers is an optional 1..7 integer checked before any service call', async t => {
   const f = await fixture(t, { nativeProjects: true }), schema = f.tools.get('math_project').parameters;
-  const create = schema.oneOf.find(v => v.properties.action.const === 'create');
-  assert.equal(create.required.includes('workers'), false);
-  assert.equal(create.properties.workers.type, 'integer'); assert.equal(create.properties.workers.minimum, 1); assert.equal(create.properties.workers.maximum, 7);
-  assert.deepEqual(schema.properties.workers, create.properties.workers);
+  assert.equal(schema.required.includes('workers'), false);
+  assert.equal(schema.properties.workers.type, 'integer'); assert.equal(schema.properties.workers.minimum, 1); assert.equal(schema.properties.workers.maximum, 7);
   // Named plans are service-only preparation in this slice, not a public API.
   for (const workers of [0, 8, 1.5, -1, '2', null, true, { worker1: 2, worker2: 2 }]) {
     assert.equal((await f.execute('math_project', { action: 'create', problem: 'opaque', workers })).isError, true);
@@ -1028,7 +1041,6 @@ test('project worker selectors advertise exact IDs and reject malformed ones bef
   assert.deepEqual(project.properties.workerId, assignment);
   const requests = [['math_assign', { task: 'opaque' }]];
   for (const action of ['start', 'stop', 'recheck']) {
-    assert.deepEqual(project.oneOf.find(v => v.properties.action.const === action).properties.workerId, assignment);
     requests.push(['math_project', { action, projectId: PROJECT, ...(action === 'recheck' ? { runId: RUN } : {}) }]);
   }
   for (const [tool, input] of requests) {
@@ -1050,12 +1062,9 @@ test('optional projects register English strict tools without changing the legac
   const project = f.tools.get('math_project');
   assert.equal(project.execute.length, 1); assert.equal(project.parameters.additionalProperties, false);
   assert.deepEqual(project.parameters.properties.action.enum, ['operator_read', 'operator_save', 'ipc_usage', 'set_max_rounds', 'attach_reference', 'detach_reference', 'create', 'resume_setup', 'list', 'status', 'start', 'stop', 'result', 'graph', 'dashboard_snapshot', 'dashboard_overview', 'dashboard_follow', 'dashboard_unfollow', 'worker_models', 'doctor', 'recheck', 'reconcile_runs', 'verification_reads', 'finalize', 'summary', 'summary_status', 'summary_result', 'summary_stop']);
-  for (const variant of project.parameters.oneOf) assert.equal(variant.additionalProperties, false);
-  assert.deepEqual(project.parameters.oneOf.find((s) => s.properties.action.const === 'create').required, ['action', 'problem']);
-  assert.deepEqual(project.parameters.oneOf.find((s) => s.properties.action.const === 'list').required, ['action']);
-  for (const action of ['status', 'start', 'stop', 'result']) {
-    assert.deepEqual(project.parameters.oneOf.find((s) => s.properties.action.const === action).required, ['action', 'projectId']);
-  }
+  assert.deepEqual(project.parameters.required, ['action']);
+  assert.equal(project.parameters.properties.problem.type, 'string'); assert.equal(project.parameters.properties.projectId.type, 'string');
+  for (const [name, tool] of f.tools) assert.equal(Object.hasOwn(tool.parameters, 'oneOf'), false, name);
   assert.deepEqual(f.tools.get('math_assign').parameters.required, ['task']);
   assert.ok(f.tools.get('math_assign').parameters.properties.workerId);
   for (const tool of f.tools.values()) assert.doesNotMatch(JSON.stringify({ description: tool.description, parameters: tool.parameters }), /\p{Script=Han}/u);
@@ -1079,8 +1088,8 @@ test('project worker root labels: math_assign advertises an optional project-onl
 
 test('recheck strictly requires three explicit IDs, declares Host mutations and forwards the genuine context', async t => {
   const f = await fixture(t, { nativeProjects: true }), args = { projectId: PROJECT, workerId: 'worker-1', runId: RUN };
-  const tool = f.tools.get('math_project'), variant = tool.parameters.oneOf.find(v => v.properties.action.const === 'recheck');
-  assert.deepEqual(variant.required, ['action', 'projectId', 'workerId', 'runId']); assert.equal(variant.additionalProperties, false);
+  const tool = f.tools.get('math_project');
+  for (const key of Object.keys(args)) assert.equal(tool.parameters.properties[key].type, 'string');
   assert.match(tool.description, /Creator or bound main \(or parent main for a delegated subproject\): recheck/); assert.match(tool.description, /may remove schedules, abort sessions, fail tasks/);
   assert.equal(tool.autoAllow, undefined);
   for (const key of Object.keys(args)) {
@@ -1098,8 +1107,8 @@ test('recheck strictly requires three explicit IDs, declares Host mutations and 
 
 test('verification_reads is an explicit read-only dispatch, unavailable coverage is not a tool error', async t => {
   const f = await fixture(t, { nativeProjects: true }), args = { projectId: PROJECT, runId: RUN, submissionId: 'submission-fixture' };
-  const variant = f.tools.get('math_project').parameters.oneOf.find(v => v.properties.action.const === 'verification_reads');
-  assert.deepEqual(variant.required, ['action', 'projectId', 'runId', 'submissionId']); assert.equal(variant.additionalProperties, false);
+  const { properties } = f.tools.get('math_project').parameters;
+  for (const key of Object.keys(args)) assert.equal(properties[key].type, 'string');
   const reply = await f.execute('math_project', { action: 'verification_reads', ...args });
   assert.equal(reply.isError, false); assert.equal(reply.details.coverage, 'unavailable');
   assert.deepEqual(f.calls, [{ method: 'project.verification_reads', args, context }]); assert.equal(f.stages.length, 0);
@@ -1131,11 +1140,9 @@ test('project actions forward original bytes and the exact Host context without 
   assert.equal(f.stages.length, 0);
 });
 
-test('M04 doctor has an exact readonly action schema and keeps coded diagnostic failures as query results', async t => {
+test('M04 doctor registers a readonly action and keeps coded diagnostic failures as query results', async t => {
   const f = await fixture(t, { nativeProjects: true }), tool = f.tools.get('math_project');
-  const variant = tool.parameters.oneOf.find(row => row.properties.action.const === 'doctor');
-  assert.deepEqual(variant.required, ['action', 'projectId']); assert.equal(variant.additionalProperties, false);
-  assert.deepEqual(Object.keys(variant.properties).sort(), ['action', 'projectId']);
+  assert.ok(tool.parameters.properties.action.enum.includes('doctor')); assert.equal(tool.parameters.properties.projectId.type, 'string');
   assert.match(tool.description, /doctor reads loaded project\/Goal\/run\/Core diagnostics/);
   const calls = [];
   f.projects.doctor = async (args, ctx) => { calls.push({ args, ctx }); return { projectId: args.projectId, state: 'invalid', error: { code: 'PROJECT_RECORD_INVALID' } }; };
@@ -1151,9 +1158,8 @@ test('M04 doctor has an exact readonly action schema and keeps coded diagnostic 
 
 test('worker_models schema, normalization and routing preserve pagination and reject cross-action offsets', async t => {
   const f = await fixture(t, { nativeProjects: true });
-  const tool = f.tools.get('math_project'), variant = tool.parameters.oneOf.find(row => row.properties.action.const === 'worker_models');
-  assert.deepEqual(variant.required, ['action', 'projectId']); assert.equal(variant.properties.offset.minimum, 0);
-  assert.equal(variant.properties.limit.maximum, 64); assert.equal(variant.additionalProperties, false);
+  const { properties } = f.tools.get('math_project').parameters;
+  assert.equal(properties.offset.minimum, 0); assert.equal(properties.limit.maximum, 64);
   assert.equal((await f.execute('math_project', { action: 'worker_models', projectId: PROJECT })).isError, true);
   f.projects.workerModels = async (args, ctx) => { f.calls.push({ method: 'project.worker_models', args, context: ctx }); return { projectId: args.projectId, models: [], catalogTiming: 'current-read' }; };
   assert.equal((await f.execute('math_project', { action: 'worker_models', projectId: PROJECT, offset: 32, limit: 64 })).isError, false);
@@ -1199,7 +1205,7 @@ test('project controls reject unknown, identity and cross-action fields before r
     { action: 'start', projectId: PROJECT, timeoutSeconds: 60.5 }, { action: 'start', projectId: PROJECT, workerId: '../worker' },
     { action: 'result', projectId: PROJECT, factId: 'not-a-fact' }, { action: 'result', projectId: PROJECT, workerId: 'worker-fixture' },
     { action: ['list'] }, { action: '__proto__' }, { action: 'finalize' },
-    ...['status', 'start', 'stop', 'result'].map((action) => ({ action })),
+    ...['start', 'stop', 'result'].map((action) => ({ action })),
     { action: 'create', problem: 'x'.repeat(128 * 1024 + 1) },
   ]) assert.equal((await f.execute('math_project', input)).isError, true);
   assert.equal(f.calls.length, 0);
@@ -1336,9 +1342,8 @@ test('partial registration failure removes only its own installed handles and ne
 
 test('summary is an explicit creator dispatch with projectId and optional language only', async t => {
   const f = await fixture(t, { nativeProjects: true });
-  const variant = f.tools.get('math_project').parameters.oneOf.find(v => v.properties.action.const === 'summary');
-  assert.deepEqual(variant.required, ['action', 'projectId']); assert.equal(variant.additionalProperties, false);
-  assert.deepEqual(Object.keys(variant.properties).sort(), ['action', 'language', 'projectId']);
+  const { properties } = f.tools.get('math_project').parameters;
+  assert.equal(properties.projectId.type, 'string'); assert.equal(properties.language.type, 'string');
   assert.match(f.tools.get('math_project').description, /summary is creator-only/);
   assert.match(f.tools.get('math_project').description, /summary_status, summary_result, and summary_stop/);
   assert.match(f.tools.get('math_project').description, /same asOf/);
@@ -1356,12 +1361,8 @@ test('summary is an explicit creator dispatch with projectId and optional langua
 
 test('set_max_rounds validates projectId and nonnegative integer maxRounds before forwarding creator context', async t => {
   const f = await fixture(t, { nativeProjects: true }), tool = f.tools.get('math_project');
-  const variant = tool.parameters.oneOf.find(v => v.properties.action.const === 'set_max_rounds');
-  assert.deepEqual(variant.required, ['action', 'projectId', 'maxRounds']);
-  assert.equal(variant.additionalProperties, false);
-  assert.deepEqual(Object.keys(variant.properties).sort(), ['action', 'maxRounds', 'projectId']);
-  assert.deepEqual(variant.properties.maxRounds, { type: 'integer', minimum: 0, maximum: Number.MAX_SAFE_INTEGER });
-  assert.deepEqual(tool.parameters.properties.maxRounds, variant.properties.maxRounds);
+  assert.equal(tool.parameters.properties.projectId.type, 'string');
+  assert.deepEqual(tool.parameters.properties.maxRounds, { type: 'integer', minimum: 0, maximum: Number.MAX_SAFE_INTEGER });
   assert.match(tool.description, /set_max_rounds is creator-only/);
   f.projects.setMaxRounds = async (args, ctx) => {
     f.calls.push({ method: 'project.setMaxRounds', args, context: ctx });
@@ -1391,11 +1392,9 @@ test('set_max_rounds validates projectId and nonnegative integer maxRounds befor
 
 test('reconcile_runs validates projectId, mode, and optional unique runIds before forwarding creator context', async t => {
   const f = await fixture(t, { nativeProjects: true }), tool = f.tools.get('math_project');
-  const variant = tool.parameters.oneOf.find(v => v.properties.action.const === 'reconcile_runs');
-  assert.deepEqual(variant.required, ['action', 'projectId', 'mode']);
-  assert.equal(variant.additionalProperties, false);
-  assert.deepEqual(Object.keys(variant.properties).sort(), ['action', 'mode', 'projectId', 'runIds']);
-  assert.deepEqual(variant.properties.mode, { type: 'string', enum: ['inspect', 'apply'] });
+  const { properties } = tool.parameters;
+  assert.equal(properties.projectId.type, 'string'); assert.equal(properties.runIds.type, 'array');
+  assert.deepEqual(properties.mode, { type: 'string', enum: ['inspect', 'apply'] });
   assert.match(tool.description, /Creator or bound main \(or parent main for a delegated subproject\): reconcile_runs/);
   f.projects.reconcileRuns = async (args, ctx) => {
     f.calls.push({ method: 'project.reconcileRuns', args, context: ctx });

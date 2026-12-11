@@ -336,16 +336,6 @@
       "sha256": "f0df471853192a295cebc88e5805a2fc1d6b967e2f55cad93a6c78b194d3c623"
     },
     {
-      "source": "agents/skills/worker/propose-subgoal-decomposition-plans/SKILL.md",
-      "target": "roles/worker/skills/propose-subgoal-decomposition-plans/SKILL.md",
-      "sha256": "47fba96ab5cc52bd5fa6af6940e7051bd2c1a744381d2c0527465690d398508a"
-    },
-    {
-      "source": "agents/skills/worker/propose-subgoal-decomposition-plans/agents/openai.yaml",
-      "target": "roles/worker/skills/propose-subgoal-decomposition-plans/agents/openai.yaml",
-      "sha256": "a0400944fed038b18afae60e67a06f68149975305ff82b16df2404a4b68a733c"
-    },
-    {
       "source": "agents/skills/worker/query-memory/SKILL.md",
       "target": "roles/worker/skills/query-memory/SKILL.md",
       "sha256": "17a6355fdf1f78bb6be992592d5010b8090726e0b5e2434e190fd8321f913a20"
@@ -438,10 +428,6 @@
         {
           "name": "obtain-immediate-conclusions",
           "path": "roles/worker/skills/obtain-immediate-conclusions"
-        },
-        {
-          "name": "propose-subgoal-decomposition-plans",
-          "path": "roles/worker/skills/propose-subgoal-decomposition-plans"
         },
         {
           "name": "query-memory",
@@ -948,14 +934,6 @@
         "to": ".agents/skills/obtain-immediate-conclusions/agents/openai.yaml"
       },
       {
-        "from": "roles/worker/skills/propose-subgoal-decomposition-plans/SKILL.md",
-        "to": ".agents/skills/propose-subgoal-decomposition-plans/SKILL.md"
-      },
-      {
-        "from": "roles/worker/skills/propose-subgoal-decomposition-plans/agents/openai.yaml",
-        "to": ".agents/skills/propose-subgoal-decomposition-plans/agents/openai.yaml"
-      },
-      {
         "from": "roles/worker/skills/query-memory/SKILL.md",
         "to": ".agents/skills/query-memory/SKILL.md"
       },
@@ -1223,7 +1201,8 @@
     "initialize: archived reference only; no deployment or account provisioning",
     "human-summary: archived reference only; no report/PDF renderer",
     "write-paper: archived reference only; no paper driver, TeX, publishing or user anchors",
-    "Danus CLI, MCP server, research scheduling and verifier/model execution are not connected by this static snapshot"
+    "Danus CLI, MCP server, research scheduling and verifier/model execution are not connected by this static snapshot",
+    "propose-subgoal-decomposition-plans: retired in favor of math_subgoal DAG (main) and direction findings"
   ],
   "snapshotPolicy": "Original reference snapshots, not user-customization storage. Dynamic OPERATOR/PROBLEM/TASK and shared stores are never copied by these mappings."
 }

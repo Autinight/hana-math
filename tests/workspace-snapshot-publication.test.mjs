@@ -20,7 +20,8 @@ test('publisher needs no viewer; uses exactly the nonempty channels and one cano
   pub.notify(id);pub.notify(id);await pub.drain();pub.notify(id);await pub.drain();
   assert.equal(begins.length,1);assert.equal(publications.length,1);
   assert.deepEqual(Object.keys(publications[0].panels).sort(),[...livePaths].sort());
-  assert.deepEqual(publications[0].panels['/api/channel/plan'],{kind:'plan',count:0,entries:[]});
+  assert.deepEqual(publications[0].panels['/api/channel/direction'],{kind:'direction',count:0,entries:[]});
+  assert.equal(Object.hasOwn(publications[0].panels, '/api/channel/plan'), false);
   assert.deepEqual(calls.filter(s=>s.view==='channel').map(s=>s.kind),['verification']);assert.equal(calls.length,5);
   ticketSaved=null;source.read=async()=>{valid=false;return {};};pub.notify(id);await pub.drain();assert.equal(publications.length,1);
 });

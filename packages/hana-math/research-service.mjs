@@ -42,7 +42,7 @@ const SHARED_MUTATIONS = new Set(['gm_add', 'fact_submit', 'fact_revoke', 'subgo
 const MUTATIONS = new Set([...SHARED_MUTATIONS, 'local_memory_append']);
 const WORKER_OBSERVATIONS = new Set(['gm_search', 'gm_recent', 'gm_get', 'fact_search', 'fact_graph_map', 'graph_neighbors', 'local_memory_read', 'local_memory_search']);
 const WORKER_SKILL_READ_GUIDANCE = 'To use a skill listed for this round, pass only the exact <location> from its entry as the `path` argument to native `read`; if the skill is unlisted or the read fails, skip it and continue your research.';
-const SEARCH_KINDS = ['conclusion', 'example', 'counterexample', 'proof_attempt', 'plan', 'dead_end', 'direction', 'obstacle', 'master_guidance', 'elaboration'];
+const SEARCH_KINDS = ['conclusion', 'example', 'counterexample', 'proof_attempt', 'dead_end', 'direction', 'obstacle', 'master_guidance', 'elaboration'];
 function taskReceipt(value, taskId, status) {
   check(value && value.ok !== false && value.taskId === taskId && value.pluginId === 'hana-math'
     && (!status || value.status === status), 'TASK_RECEIPT_MISMATCH');
@@ -276,7 +276,10 @@ function stampWorkerGmAddArgs(args, subgoalId) {
   if (links !== undefined && links !== null && !object(links)) return args;
   if (object(links) && Object.hasOwn(links, 'subgoal')) {
     if (links.subgoal === null) return args;
-    if (typeof links.subgoal === 'string' && links.subgoal.trim()) return args;
+    if (typeof links.subgoal === 'string' && SUBGOAL_ID.test(links.subgoal.trim())) {
+      const trimmed = links.subgoal.trim();
+      return trimmed === links.subgoal ? args : { ...args, links: { ...links, subgoal: trimmed } };
+    }
   }
   return { ...args, links: { ...(object(links) ? links : {}), subgoal: subgoalId } };
 }

@@ -15,8 +15,7 @@ import { fixture, origin } from './helpers/project-service-fixture.mjs';
 const run = promisify(execFile), repo = fileURLToPath(new URL('..', import.meta.url));
 const python = process.env.HANA_TEST_DASHBOARD_PYTHON ?? 'python3.12';
 const upstream = process.env.HANA_TEST_DANUS_REPO ?? '';
-const kinds = ['conclusion','example','counterexample','proof_attempt','plan','direction','obstacle','dead_end','verification','elaboration','master_guidance'];
-const before = ['action','projectId'];
+const kinds = ['conclusion','example','counterexample','proof_attempt','direction','obstacle','dead_end','verification','elaboration','master_guidance'];
 const fail = () => assert.fail('unexpected model, resource staging or research operation');
 const seed = String.raw`import json, sys
 from pathlib import Path
@@ -30,8 +29,8 @@ ga, gb = (FactGraph(root) for root in (root_a, root_b))
 ma, mb = (GlobalMemory(root) for root in (root_a, root_b))
 f = ga.add(problem_id=a, author='作者甲', statement='SECRET-STMT-A', proof='SECRET-PROOF-A')
 ga.add(problem_id=a, author='作者乙', statement='另一条', proof='不可输出', predecessors=[f])
-ma.append('plan', 'SECRET-CLAIM-A', 'SECRET-EVIDENCE-A', '作者甲')
-ma.append('plan', '两项相同频道', '', '作者乙')
+ma.append('direction', 'SECRET-CLAIM-A', 'SECRET-EVIDENCE-A', '作者甲')
+ma.append('direction', '两项相同频道', '', '作者乙')
 for verdict in ('correct', 'correct', 'wrong', 'error'):
     ma.append('verification', '验证条目', '不可输出', '作者乙', verdict=verdict)
 gb.add(problem_id=b, author='作者丙', statement='SECRET-STMT-B', proof='SECRET-PROOF-B')
@@ -108,12 +107,13 @@ async function setup(t) {
 
 test('registered overview observes one authenticated operation per project and emits Danus aggregates only', async t => {
   const g=await setup(t);
-  const schema=g.tool.parameters.oneOf.find(v=>v.properties.action.const==='dashboard_overview');
-  assert.deepEqual(schema.required,before);assert.deepEqual(Object.keys(schema.properties),before);assert.equal(schema.additionalProperties,false);
-  assert.equal(g.tool.parameters.properties.action.enum.filter(a=>a==='dashboard_overview').length,1);
-  assert.ok(!g.tool.parameters.properties.action.enum.some(a=>['dashboard_memory','dashboard_channel','dashboard_channels'].includes(a)));
+  const schema=g.tool.parameters;
+  assert.equal(schema.type,'object');assert.equal(schema.additionalProperties,false);
+  assert.ok(schema.required.includes('action'));assert.equal(schema.properties.projectId.type,'string');
+  assert.equal(schema.properties.action.enum.filter(a=>a==='dashboard_overview').length,1);
+  assert.ok(!schema.properties.action.enum.some(a=>['dashboard_memory','dashboard_channel','dashboard_channels'].includes(a)));
   const initialSends=g.f.calls.sends.length; // The fixture sent setup messages before registering the read tool.
-  const expectations=[{project:g.a.projectId,facts:2,facts_with_predecessors:1,facts_by_author:{作者甲:1,作者乙:1},channel_counts:tally({plan:2,verification:4}),verdicts:{correct:2,wrong:1,error:1}},
+  const expectations=[{project:g.a.projectId,facts:2,facts_with_predecessors:1,facts_by_author:{作者甲:1,作者乙:1},channel_counts:tally({direction:2,verification:4}),verdicts:{correct:2,wrong:1,error:1}},
     {project:g.b.projectId,facts:1,facts_with_predecessors:0,facts_by_author:{作者丙:1},channel_counts:tally({direction:1}),verdicts:{}}];
   if(upstream) assert.deepEqual(g.expected,expectations);
   for(const [i,p,context] of [[0,g.a,origin],[1,g.b,g.other]]) {
@@ -149,10 +149,10 @@ test('Overview rejects App-owned roles, document principal, surplus selectors an
       .map(([k,v])=>[g.a.projectId,origin,{[k]:v},'RESEARCH_TOOL_INVALID_INPUT'])]) {
     checkError(await g.request(p,ctx,extra),code);
   }
-  for(const selection of [{view:'channel',kind:'_status'},{view:'channels',kind:'plan'},{view:'overview',owner:'creator-stable'}]) {
+  for(const selection of [{view:'channel',kind:'_status'},{view:'channel',kind:'plan'},{view:'channels',kind:'direction'},{view:'overview',owner:'creator-stable'}]) {
     await assert.rejects(g.f.service.readDashboard({projectId:g.a.projectId,...selection},origin),{code:'PROJECT_INVALID_INPUT'});
   }
-  await assert.rejects(g.f.service.readDashboard({projectId:g.a.projectId,view:'channel',kind:'plan'},g.a.context),{code:'PROJECT_OWNER_DENIED'});
+  await assert.rejects(g.f.service.readDashboard({projectId:g.a.projectId,view:'channel',kind:'direction'},g.a.context),{code:'PROJECT_OWNER_DENIED'});
   let unscoped=0;
   const list=g.f.sdk.sessions.list;
   g.f.sdk.sessions.list=async input=>{

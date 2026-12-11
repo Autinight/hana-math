@@ -47,8 +47,8 @@ function fixture(t, initial = { state: 'idle' }) {
   const base = new Map([
     ['/api/overview', generation => overview(generation, 1)],
     ['/api/factgraph', generation => graph(generation)],
-    ['/api/channels', () => ({ channels: [{ kind: 'plan', count: 1 }, { kind: 'verification', count: 1 }] })],
-    ['/api/channel/plan', () => entries('first plan')],
+    ['/api/channels', () => ({ channels: [{ kind: 'direction', count: 1 }, { kind: 'verification', count: 1 }] })],
+    ['/api/channel/direction', () => entries('first direction')],
     ['/api/channel/verification', () => entries('verification body')],
   ]);
   const hana = {
@@ -114,7 +114,7 @@ test('missing page transport is unsupported, not idle, and never falls back to a
       render() { assert.fail('unexpected render without page transport'); },
       status(value) { effects.push(value); },
     }, { setTimer: () => assert.fail('scheduled without page transport') });
-    monitor.select('memory', 'plan');
+    monitor.select('memory', 'direction');
     monitor.dispose();
     await flush();
     assert.deepEqual(effects, ['clear', { state: 'unsupported', text: '当前版本无法连接实时研究看板' }]);
@@ -250,7 +250,7 @@ test('active tab refreshes; unchanged graph and memory body are preserved, inclu
   assert.equal(f.UI.selectedChannel, 'verification');
   const body = f.UI.renderedEntries;
   assert.deepEqual(paths(f.requests).slice(-4), ['/current', '/api/channels', '/api/channel/verification', '/current']);
-  f.base.set('/api/channels', () => ({ channels: [{ kind: 'plan', count: 2 }, { kind: 'verification', count: 1 }] }));
+  f.base.set('/api/channels', () => ({ channels: [{ kind: 'direction', count: 2 }, { kind: 'verification', count: 1 }] }));
   await f.c.advance(interval);
   assert.equal(f.UI.memory.channels[0].count, 2); assert.equal(f.UI.renderedEntries, body);
   assert.equal(f.commits.at(-1).changes.entries, false);
@@ -260,7 +260,7 @@ test('active tab refreshes; unchanged graph and memory body are preserved, inclu
   f.setTarget(active('A', 'gen-new-incarnation'));
   await f.c.advance(interval);
   assert.equal(f.UI.detail, null); assert.equal(f.UI.graph, null);
-  assert.equal(f.UI.selectedChannel, 'plan', 'generation changes clear selection even when project id repeats');
+  assert.equal(f.UI.selectedChannel, 'direction', 'generation changes clear selection even when project id repeats');
 });
 
 test('late A response is not painted after the route rotates; clear old badge, proof and memory before B commits', async t => {
@@ -288,7 +288,7 @@ test('tab changes coalesce with an in-flight request and cannot paint the just-l
   f.setResponse(call => call.sub === '/api/factgraph' ? pending.promise : undefined);
   monitor.select('graph'); await flush();
   const started = f.requests.length;
-  monitor.select('overview'); monitor.select('memory', 'plan'); monitor.select('memory', 'verification');
+  monitor.select('overview'); monitor.select('memory', 'direction'); monitor.select('memory', 'verification');
   assert.equal(f.requests.length, started);
   pending.resolve(ok(graph('not wanted'))); await flush();
   assert.deepEqual(f.commits.map(row => row.tab), ['overview', 'memory']);

@@ -1,62 +1,49 @@
 ---
 name: identify-key-failures
-description: Synthesize the common stuck points across failed decomposition plans. Use when the current batch of decomposition plans has failed — whether they failed already at direct proving or only after further attempts.
+description: Synthesize the common stuck points across failed attempts on a subgoal or proof route so siblings avoid repeating them and the main agent can redirect, abandon, or re-decompose the subgoal DAG.
 ---
 
 # Identify Key Failures
 
-Use this skill to turn many failed attempts into reusable guidance for the next planning round.
+Use this skill to distill multiple failed proof attempts or blocked lines into reusable strategic feedback for siblings and the main agent.
 
 ## Input Contract
 
 Read:
 
-- the failed decomposition plans
-- direct-proving stuck points
-- existing `failed_paths`
-- relevant `counterexamples` and `toy_examples`
+- your current assignment (`subgoalId`) and `master_guidance`
+- active neighborhood via `graph_neighbors({anchorId})`
+- failed `proof_attempt`, `obstacle`, `dead_end`, `counterexample`, and `example` findings from `gm_recent` / `gm_search`
 
 ## Procedure
 
-1. Gather the reports from all failed plans. If only direct proving has run so far, work directly from the direct-proving failures.
-2. List the key stuck points for each plan.
-3. Identify common points across those failures:
+1. Gather the concrete failure reports across the current subgoal or proof route.
+2. List the decisive stuck points and failed proof migrations for each attempted line.
+3. Identify structural patterns across those failures:
    - recurring obstructions or counterexamples
-   - decomposition patterns that keep breaking
-   - search gaps or missing background facts
-4. Summarize what the failures suggest for the next generation of decomposition plans.
-5. When all current decomposition plans have failed and no pattern is leading anywhere, publish the synthesized `dead_end` (below): the main agent reasons or launches exploratory subagents, then delivers a fresh direction as `master_guidance`.
-6. Preserve the synthesized failure knowledge in the `dead_end` finding so later planning skills can use it.
-7. After recording the failure synthesis, return control to `$propose-subgoal-decomposition-plans`.
+   - missing hypotheses or non-transferable constructions
+   - search gaps or missing prerequisite lemmas
+4. State clearly whether the evidence suggests a *method failure* (subgoal may still hold via another mechanism) or a *proposition failure* (subgoal may be false or mis-stated).
+5. Publish a synthesized `dead_end` finding (`gm_add`) so siblings skip the dead lines and the main agent can update the subgoal DAG (`abandon`, `reopen`, `delegate`, or revise `master_guidance`).
+6. If the failure synthesis points to a concrete alternative decomposition or mechanism, also publish a concise `direction` finding (`gm_add`, kind `direction`) proposing the new route for the main agent to evaluate.
 
 ## Output Contract
 
 Publish the failure synthesis to global memory with `gm_add` (kind `dead_end`):
-`claim` = the common stuck points, `evidence` = the per-plan failures, so siblings
-skip these paths. Put these fields in `links`:
 
-```json
-{
-  "record_type": "key_failures_summary",
-  "failed_plan_ids": ["..."],
-  "plan_failures": [
-    {
-      "plan_id": "...",
-      "stuck_points": ["..."]
-    }
-  ],
-  "common_failures": ["..."],
-  "implications_for_next_plans": ["..."]
-}
-```
+- `claim` = the core common obstruction (method vs. proposition failure);
+- `evidence` = the per-attempt stuck points, counterexamples, failed proof migrations, and concrete implications for the next subgoal or mechanism;
+- `links` = only supported keys when relevant (`fact_ids`, `predecessors`, `source_id`; `links.subgoal` is auto-stamped with your bound `sg-*` when applicable).
 
-Also note with `math_local_memory` (`append`) that a new planning round is needed.
+Also record a concise summary in `math_local_memory` (`append`).
 
 ## Tools
 
-- `gm_add` (publish the dead_end synthesis)
-- `gm_search` (gather the failed plans and stuck points across the swarm)
+- `graph_neighbors({anchorId})` / `fact_graph_map` (inspect active subgoal neighborhood)
+- `gm_recent` / `gm_search` / `gm_get` (gather failed attempts and stuck points)
+- `gm_add` (publish `dead_end` synthesis and optional `direction` proposal)
+- `math_local_memory` (`append`)
 
 ## Failure Logging
 
-If the reports are too weak to identify meaningful common failures, note with `math_local_memory` (`append`) `event_type="key_failures_inconclusive"` and state what information is still missing.
+If the existing reports are too sparse to identify meaningful common failures, note `event_type="key_failures_inconclusive"` in `math_local_memory` (`append`) and state what concrete evidence is still missing.

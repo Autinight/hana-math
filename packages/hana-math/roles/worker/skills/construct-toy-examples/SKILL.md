@@ -28,20 +28,10 @@ Read:
 ## Output Contract
 
 Publish each toy example to global memory with `gm_add` (kind `example`):
-`claim` = what the example shows, `evidence` = the construction. Put these fields in `links`:
 
-```json
-{
-  "example": "...",
-  "why_relevant": "...",
-  "assumptions_satisfied": ["..."],
-  "conclusion_verified": true,
-  "where_assumptions_take_effect": "...",
-  "observed_pattern": "...",
-  "supports_branch_ids": ["optional"],
-  "subgoal_id": "optional"
-}
-```
+- `claim` = what the example shows and which pattern/invariant it suggests;
+- `evidence` = the concrete construction, verification that every assumption and the conclusion hold, and where each assumption takes effect;
+- `links` = only supported keys when relevant (`fact_ids`, `predecessors`, `source_id`; `links.subgoal` is auto-stamped with your bound `sg-*`).
 
 ## Tools
 

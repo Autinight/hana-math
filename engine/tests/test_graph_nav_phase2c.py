@@ -105,7 +105,7 @@ class Phase2CGraphNavTests(unittest.TestCase):
             'evidence': 'SECRET_EV_M2', 'links': {'subgoal': sg2},
         }, role='worker', worker='worker-2')['result']['id']
         m_global = self.call('gm_add', {
-            'kind': 'plan', 'claim': 'UniqueTokenAlpha global plan note',
+            'kind': 'direction', 'claim': 'UniqueTokenAlpha global direction note',
             'evidence': 'SECRET_EV_MG',
         }, role='main')['result']['id']
 
@@ -173,7 +173,7 @@ class Phase2CGraphNavTests(unittest.TestCase):
 
         # Attach 2 active memories + 1 promoted/verified memory to sg_act, plus 1 rejected verification audit
         self.call('gm_add', {'kind': 'dead_end', 'claim': 'Try 1', 'evidence': 'SECRET_EV_1', 'links': {'subgoal': sg_act}}, role='worker', worker='worker-1')
-        self.call('gm_add', {'kind': 'plan', 'claim': 'Try 2', 'evidence': 'SECRET_EV_2', 'links': {'subgoal': sg_act}}, role='worker', worker='worker-1')
+        self.call('gm_add', {'kind': 'direction', 'claim': 'Try 2', 'evidence': 'SECRET_EV_2', 'links': {'subgoal': sg_act}}, role='worker', worker='worker-1')
         promoted_id = self.call('gm_add', {
             'kind': 'conclusion', 'claim': 'Promoted claim', 'evidence': 'SECRET_EV_3', 'links': {'subgoal': sg_act},
         }, role='worker', worker='worker-1')['result']['id']
@@ -250,7 +250,7 @@ class Phase2CGraphNavTests(unittest.TestCase):
             'evidence': 'SECRET_EV_MINE', 'links': {'subgoal': sg_mine, 'fact_ids': [f_linked]},
         }, role='worker', worker='worker-1')['result']['id']
         m_followup = self.call('gm_add', {
-            'kind': 'plan', 'claim': 'Followup referencing m_mine',
+            'kind': 'direction', 'claim': 'Followup referencing m_mine',
             'evidence': 'SECRET_EV_FOLLOW', 'links': {'source_id': m_mine},
         }, role='worker', worker='worker-1')['result']['id']
         # Also create a verification entry on disk to confirm it never enters graph_neighbors

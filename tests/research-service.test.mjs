@@ -758,11 +758,11 @@ for (const boundary of ['success', 'receipt-write', 'intent-clear', 'prepare-aud
     }, async turn({ input, invoke, modelTurn }) {
       if (input.role === 'verifier') { await invoke('math_verification_report', GOOD); return JSON.stringify(GOOD); }
       if (input.role === 'worker' && modelTurn === 1) {
-        gmResult = await invoke('gm_add', { kind: 'plan', claim });
+        gmResult = await invoke('gm_add', { kind: 'direction', claim });
         const gm = f.exchanges.find(e => e.request.operation === 'gm_add');
         await absent(gm.input.cwd);
         const search = await invoke('gm_search', { query: claim });
-        assert.ok(search.results_by_kind.plan.results.some(({ entry }) => entry.id === gmResult.id && entry.claim_preview === claim && !Object.hasOwn(entry, 'evidence')));
+        assert.ok(search.results_by_kind.direction.results.some(({ entry }) => entry.id === gmResult.id && entry.claim_preview === claim && !Object.hasOwn(entry, 'evidence')));
         await invoke('fact_search', { query: 'synthetic' });
         await invoke('math_local_memory', { action: 'append', text: 'synthetic private note' });
         assert.equal((await invoke('fact_submit', nonvacuousCandidate)).pending, true);
@@ -822,7 +822,7 @@ for (const boundary of ['success', 'receipt-write', 'intent-clear', 'prepare-aud
 }
 
 const workerReads = [
-  ['gm_search', 'gm_search', { query: 'unique synthetic plan', kinds: ['plan'] }, { query: 'wrong request', results_by_kind: {} }],
+  ['gm_search', 'gm_search', { query: 'unique synthetic direction', kinds: ['direction'] }, { query: 'wrong request', results_by_kind: {} }],
   ['fact_search', 'fact_search', { query: 'even integers' }, { query: 'even integers', results: [{ fact_id: 'bad', score: 1, statement: '' }] }],
   ['local_memory_read', 'math_local_memory', { action: 'read' }, { entries: ['not a note record'] }],
 ];
@@ -864,7 +864,7 @@ for (const [operation, tool, args, malformed] of workerReads) {
 
 test('project worker near capacity: nine mixed real reads, preparation and canonical readback leave fact/report and historical IPC intact',
   { skip: !supportsWorkerExchange, timeout: 45000 }, async t => {
-    const projectId = 'worker-ipc-at-limit', workerId = 'worker-1', claim = 'unique synthetic plan';
+    const projectId = 'worker-ipc-at-limit', workerId = 'worker-1', claim = 'unique synthetic direction';
     let job, checked, reportPath;
     const f = await workerExchangeFixture(t, { async afterPython({ request }) {
       if (request.operation === 'fact_get' && request.context.role === 'worker') {
@@ -880,7 +880,7 @@ test('project worker near capacity: nine mixed real reads, preparation and canon
       if (input.role === 'verifier') { await invoke('math_verification_report', GOOD); return JSON.stringify(GOOD); }
       if (input.role !== 'worker') return 'fixture model turn complete';
       if (modelTurn === 1) {
-        await invoke('gm_add', { kind: 'plan', claim });
+        await invoke('gm_add', { kind: 'direction', claim });
         assert.equal((await invoke('fact_submit', nonvacuousCandidate)).pending, true);
       } else if (modelTurn === 2) {
         const run = await f.store.readJson(`research/runs/${job.runId}/run.json`);
@@ -894,7 +894,7 @@ test('project worker near capacity: nine mixed real reads, preparation and canon
           const mark = f.exchanges.length, result = await invoke(tool, args);
           const exchange = f.exchanges.slice(mark).find(e => e.request.operation === operation); assert.ok(exchange);
           assert.deepEqual(result, exchange.response.result);
-          if (operation === 'gm_search') assert.ok(result.results_by_kind.plan.results.some(({ entry }) => entry.claim_preview === claim && !Object.hasOwn(entry, 'evidence')));
+          if (operation === 'gm_search') assert.ok(result.results_by_kind.direction.results.some(({ entry }) => entry.claim_preview === claim && !Object.hasOwn(entry, 'evidence')));
           if (operation === 'fact_search') assert.ok(result.results.some(row => row.fact_id === factId));
           if (operation === 'local_memory_read') assert.deepEqual(result.entries, [{ text: 'archival fixture note' }]);
           await absentExchange(exchange.input.cwd);

@@ -26,7 +26,7 @@ class PrepublicationRefusalTests(unittest.TestCase):
         self.private = self.root.parent / 'research/run-fixture/worker/local_memory'
         self.req = {'schemaVersion': 1, 'requestId': str(uuid.uuid4()), 'operation': 'gm_add',
                     'context': {'projectId': 'refusal', 'runId': 'run-fixture', 'role': 'worker', 'author': 'opaque-fixture'},
-                    'arguments': {'kind': 'plan', 'claim': 'opaque bounded storage fixture'}}
+                    'arguments': {'kind': 'direction', 'claim': 'opaque bounded storage fixture'}}
 
     def journal(self, req=None):
         return self.control / ((req or self.req)['requestId'] + '.json')
@@ -82,7 +82,7 @@ class PrepublicationRefusalTests(unittest.TestCase):
         self.assertEqual(before, self.shared())
         self.assertEqual(self.state(), {'state': 'ended', 'fingerprint': hashlib.sha256(r.encoded(self.req)).hexdigest(), 'response': response})
         for operation, arguments in [('gm_search', {'query': 'opaque', 'limit_per_kind': 1}), ('fact_list', {}),
-                                     ('gm_add', {'kind': 'plan', 'claim': 'opaque follow-up'})]:
+                                     ('gm_add', {'kind': 'direction', 'claim': 'opaque follow-up'})]:
             req = copy.deepcopy(self.req); req.update(requestId=str(uuid.uuid4()), operation=operation, arguments=arguments)
             self.assertTrue(r.dispatch(self.data, req)['ok'])
         req = copy.deepcopy(self.req); req['requestId'] = str(uuid.uuid4())
@@ -109,7 +109,7 @@ class PrepublicationRefusalTests(unittest.TestCase):
             raise OSError(errno.EIO, 'opaque Core failure after write')
         with patch.object(r, 'execute', execute):
             self.assert_unknown(r.dispatch(self.data, self.req), 'io_error')
-        self.assertIn('global_memory/plan.jsonl', self.shared())
+        self.assertIn('global_memory/direction.jsonl', self.shared())
         self.assertEqual(self.state()['state'], 'started')
 
     def test_old_started_journal_remains_unchanged_and_is_not_recovered(self):

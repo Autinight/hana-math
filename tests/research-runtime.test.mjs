@@ -292,7 +292,7 @@ const unsafeMessage = 'Unsafe or excessive managed IPC entries';
 test('disk byte capacity rejects before runtime.start and does not delete retained IPC', async (t) => {
   const f = await fixture(t);
   const retainedDir = await retained(f, 'completed-fixture', { complete: true, bytes: CORE_CALLS_MAX_BYTES - CORE_CALL_RESERVATION_BYTES + 1 });
-  await capacityReason(f.bridge, 'gm_add', { kind: 'plan', claim: 'opaque' }, 'byte-limit', reserveMessage);
+  await capacityReason(f.bridge, 'gm_add', { kind: 'direction', claim: 'opaque' }, 'byte-limit', reserveMessage);
   assert.equal(f.starts.length, 0);
   assert.deepEqual(await fs.readdir(callsRoot(f)), ['completed-fixture']);
   assert.equal((await fs.stat(path.join(retainedDir, 'request.json'))).size, CORE_CALLS_MAX_BYTES - CORE_CALL_RESERVATION_BYTES + 1);
@@ -330,7 +330,7 @@ test('directory capacity includes completed history, precedes simultaneous byte 
   const f = await fixture(t, {}, { timeoutMs: 20000 });
   for (let index = 0; index < CORE_CALLS_MAX_DIRECTORIES; index++) await retained(f, `retained-${index}`, { complete: true,
     bytes: index === 0 ? CORE_CALLS_MAX_BYTES - CORE_CALL_RESERVATION_BYTES + 1 : 0 });
-  await capacityReason(f.bridge, 'gm_add', { kind: 'plan', claim: 'opaque' }, 'directory-limit', reserveMessage);
+  await capacityReason(f.bridge, 'gm_add', { kind: 'direction', claim: 'opaque' }, 'directory-limit', reserveMessage);
   assert.equal(f.starts.length, 0);
   assert.equal((await fs.readdir(callsRoot(f))).length, CORE_CALLS_MAX_DIRECTORIES);
 });

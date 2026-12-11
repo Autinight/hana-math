@@ -115,16 +115,18 @@ async function seedLegacy(dataDir) {
   };
 }
 
-test('operator schemas reject invalid patches; A and B share the single App record, not either legacy archive', async t => {
+test('operator publishes read/save and rejects invalid patches; A and B share the single App record, not either legacy archive', async t => {
   const a = await app(t);
   const assertLegacyUnchanged = await seedLegacy(a.f.dataDir);
   const before = a.counts();
-  const schema = action => a.tool().parameters.oneOf.find(row => row.properties.action.const === action);
-  assert.deepEqual(Object.keys(schema('operator_read').properties), ['action']);
-  assert.deepEqual(schema('operator_read').required, ['action']);
-  assert.deepEqual(schema('operator_save').required, ['action', 'answers']);
-  assert.equal(schema('operator_save').properties.answers.additionalProperties, false);
-  assert.deepEqual(Object.keys(schema('operator_save').properties.answers.properties), fields);
+  const schema = a.tool().parameters;
+  assert.equal(schema.type, 'object');
+  assert.equal(schema.additionalProperties, false);
+  assert.ok(schema.required.includes('action'));
+  for (const action of ['operator_read', 'operator_save']) assert.ok(schema.properties.action.enum.includes(action));
+  assert.equal(schema.properties.answers.type, 'object');
+  assert.equal(schema.properties.answers.additionalProperties, false);
+  assert.deepEqual(Object.keys(schema.properties.answers.properties), fields);
   const empty = await a.read();
   assert.equal(empty.scope, 'app');
   assert.deepEqual(empty.fields, fields);
@@ -141,7 +143,8 @@ test('operator schemas reject invalid patches; A and B share the single App reco
   const bytes = await fs.readFile(a.profile);
   for (const input of [
     { action: 'operator_read', owner: 'other' }, { action: 'operator_read', sessionPath: other.sessionPath },
-    { action: 'operator_read', callToken: other.callToken }, { action: 'operator_save' },
+    { action: 'operator_read', callToken: other.callToken }, { action: 'operator_read', answers: { name: 'not a read argument' } },
+    { action: 'operator_save' }, { action: 'operator_save', answers: { name: 'not saved' }, owner: 'other' },
     ...[{}, null, [], { owner: 'other' }, { language: 'bad\x00nul' }, { timezone: ' ' },
       { notifications: true }, { spendWarningUsd: -1 }, { spendWarningUsd: '1' }].map(answers => ({ action: 'operator_save', answers })),
   ]) await a.refused(input, 'RESEARCH_TOOL_INVALID_INPUT');

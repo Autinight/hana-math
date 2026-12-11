@@ -29,7 +29,7 @@ the 1–3 entries you actually need:
      `solved`/`abandoned` subgoals are folded by default (pass `include_folded: true`
      only when intentionally inspecting closed history). Useful kinds:
      - `dead_end` / `obstacle` — paths that already died (skip them);
-     - `conclusion` / `example` / `counterexample` / `proof_attempt` / `plan` — leads for further reasoning.
+     - `conclusion` / `example` / `counterexample` / `proof_attempt` / `direction` — leads for further reasoning.
    - Stage 2 (full entry): call `gm_get({id})` only for the specific 16-hex entry IDs
      whose full `evidence` you actually need.
 4. **Fact graph** (verified truth): for a known ID (from `fact_graph_map`,

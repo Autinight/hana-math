@@ -1,87 +1,51 @@
 ---
 name: direct-proving
-description: Screen a decomposition plan by first trying to prove all of its subgoals directly, then identifying the key stuck points if the plan does not fully go through. Use when a decomposition plan is created.
+description: Attempt to prove the current assigned subgoal or target statement directly using verified facts, literature adaptations, examples, and counterexamples, then pinpoint concrete stuck points if blocked.
 ---
 
 # Direct Proving
 
-Use this skill to screen decomposition plans by first trying to carry the whole plan through, and if it does not fully go through, then identify the key stuck points.
-
+Use this skill to drive the current assigned subgoal (`sg-*`) or active proof target forward directly, verify substantial self-contained results, and surface concrete obstructions if the route is blocked.
 
 ## Input Contract
 
 Read:
 
-- one decomposition plan from `subgoals`
-- relevant `immediate_conclusions`, `toy_examples`, `counterexamples`, and `failed_paths`
-- relevant search results and references
-- any previously identified external statements whose proofs may be adaptable
+- your current assignment (`math_worker_context({section: "assignment"})`, including any bound `subgoalId`) and `master_guidance`
+- the active DAG neighborhood (`fact_graph_map` and `graph_neighbors({anchorId})`)
+- relevant `conclusion`, `example`, `counterexample`, `obstacle`, and `dead_end` findings
+- relevant verified facts (`fact_get({fact_id})`) and external statements whose proofs may be adaptable
 
 ## Procedure
 
-1. Take one decomposition plan at a time.
-2. For each subgoal, actively use the searched results, toy examples, and counterexamples that are most relevant to that subgoal.
+1. Focus on your assigned subgoal (`sg-*`) or highest-leverage open target.
+2. Actively use verified predecessor facts, searched literature, toy examples, and counterexamples relevant to this target.
 3. When a similar theorem has been found, try to adapt its proof idea, construction, or reduction to the current subgoal instead of treating it as a black-box citation.
 4. If the adapted theorem is only a partial result with extra hypotheses, first analyze why its method needs those hypotheses and where it fails for the current subgoal — do not skip this by merely trying to show the current object satisfies the extra hypotheses and applying the partial result directly.
-5. First attempt to prove all subgoals in that plan directly.
-6. Try to carry the whole plan through before switching into failure diagnosis mode.
-7. For each subgoal, record whether it is:
-   - already solved directly
-   - partially advanced
-   - blocked
-8. If a subgoal is blocked or you get stuck on it, FIRST invoke `$construct-counterexamples` for that subgoal — test whether it is false, too strong, or missing hypotheses (not merely hard). If no counterexample emerges and the subgoal still resists after at least two genuine direct attempts, do not grind indefinitely: record the stuck point as an `obstacle`/`dead_end` finding (`gm_add`) so siblings skip it and the next round's `master_guidance` can bring fresh direction.
-9. If a proof adaptation attempt fails, identify why the migration fails. Be concrete: for example, note which hypothesis is missing, which construction does not transfer, which step breaks, which counterexample blocks the migration, or which part of the searched proof depends on structure absent in the current setting.
-10. If a subgoal is solved with a self-contained partial result that the rest of the plan will USE downstream, verify that partial result with `$verify-proof` before treating it as established. Adopting unverified partial results as building blocks is the single biggest correctness risk; the verifier is the sole authority on whether the partial result really holds.
-11. If all subgoals are solved directly AND the partial results that compose into a full proof have each been partial-verified as needed, mark the plan as solved and assemble the proof draft.
-12. When a direction remains viable and supports sustained progress, work on it
-    deeply for 1–2 hours and try to establish one mathematically deep result that
-    resolves a genuine obstacle or materially advances the main problem. Do not
-    turn each routine calculation into its own fact, and do not bundle shallow
-    observations merely to imitate depth; use supporting steps to prove the one
-    substantive conclusion.
-13. If the plan does not fully go through, then identify the key stuck points as concretely as possible.
-14. Focus on locating the decisive failure modes of the plan after this first full attempt, not on polishing a full proof.
+5. Attempt to prove the target directly, breaking internal bookkeeping into private reasoning (`math_local_memory`) rather than flooding shared memory.
+6. If you get stuck on an intermediate claim, FIRST invoke `$construct-counterexamples` to test whether it is false, too strong, or missing hypotheses (not merely hard). If no counterexample emerges and the route still resists after at least two genuine direct attempts, do not grind indefinitely: record the concrete stuck point as an `obstacle` or `dead_end` finding (`gm_add`) so siblings skip it and the main agent can redirect, `abandon`, or `delegate` the subgoal.
+7. If a proof adaptation attempt fails, identify why the migration fails concretely (missing hypothesis, non-transferable construction, counterexample, or structural gap).
+8. When you establish a self-contained lemma, theorem, construction, or formula that will be USED downstream, verify it with `$verify-proof` (`fact_submit`) before treating it as established. The verifier is the sole authority on correctness.
+9. When a direction remains viable and supports sustained progress, work on it deeply for 1–2 hours and aim for one mathematically deep result that resolves a genuine obstacle or materially advances the main problem. Do not split routine calculations into standalone facts, and do not bundle shallow observations to imitate depth.
+10. If your work reveals a better decomposition into distinct subgoals, publish a concise `direction` finding (`gm_add`, kind `direction`) proposing the candidate subgoals and their prerequisite facts/subgoals for the main agent to evaluate and instantiate via `math_subgoal`.
 
 ## Output Contract
 
-Publish one record per attempted subgoal to global memory with `gm_add` (kind
-`proof_attempt`): `claim` = the subgoal + its status, `evidence` = the attempt /
-the partial proof if solved. Put these fields in `links`:
-
-```json
-{
-  "plan_id": "...",
-  "attempt_type": "direct",
-  "subgoal": "...",
-  "attempt_summary": "...",
-  "status": "solved|partial|stuck",
-  "used_examples": ["..."],
-  "used_counterexamples": ["..."],
-  "counterexample_search_for_stuck_subgoal": {
-    "performed": true,
-    "summary": "...",
-    "result": "refuted|not_refuted|inconclusive|not_needed"
-  },
-  "key_stuck_points": ["..."],
-  "used_results": ["..."],
-  "adapted_from": ["relevant statements or proofs whose ideas were migrated"],
-  "migration_failures": ["why a proof adaptation or migration failed"],
-  "branch_id": "optional"
-}
-```
-
-Record the plan's updated status (`screening` / `screened` / `solved`) in your
-local memory or as a follow-up `plan` finding.
+- For a substantial partial proof or blocked direct attempt worth sharing with siblings, publish to global memory with `gm_add` (kind `proof_attempt`):
+  - `claim` = target statement + outcome (`solved` / `partial` / `stuck`);
+  - `evidence` = the derivation, partial proof, adapted references, migration failures, or concrete stuck points (complete enough to inspect).
+  - `links` = only real supported keys when applicable (`fact_ids`, `predecessors`, `source_id`). **Never put free-text in `links.subgoal`** — the runtime automatically stamps your bound `sg-*` `subgoalId` so this finding folds cleanly when the subgoal closes.
+- For a verified reusable result, submit via `fact_submit` (`$verify-proof`).
 
 ## Tools
 
-- `gm_add` (publish the proof-attempt finding)
-- `gm_search` (recall examples, counterexamples, dead ends and other shared findings)
-- `fact_search({query})` (find verified fact IDs)
-- `fact_get({fact_id})` (read a verified fact by ID; use directly when the ID is known)
-- `fact_submit` (verify any self-contained partial result before building on it; see `$verify-proof`)
+- `fact_graph_map` and `graph_neighbors({anchorId})` (orient on active subgoals and verified facts)
+- `fact_search({query})` and `fact_get({fact_id})` (find and inspect verified facts)
+- `gm_add` (publish `proof_attempt`, `obstacle`, `dead_end`, or `direction`)
+- `gm_search` / `gm_recent` / `gm_get` (recall shared findings)
+- `fact_submit` (verify self-contained results; see `$verify-proof`)
 - `search_arxiv_theorems`
 
 ## Failure Logging
 
-If a decomposition plan does not solve the problem directly after attempting all of its subgoals, publish a `dead_end` finding (`gm_add`) that summarizes the plan-local stuck points and any important proof-migration failures, so siblings skip them.
+If the assigned subgoal or route fails after genuine direct attempts, publish a concise `dead_end` or `obstacle` finding (`gm_add`) summarizing the exact stuck points and proof-migration failures so siblings skip them and the main agent can update the subgoal DAG.

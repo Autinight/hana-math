@@ -48,9 +48,9 @@ const REPLACEMENTS = {
       why: 'Keep control-beat exploration selective and route-planning-driven.',
     },
     {
-      from: 'concrete next assignments with `danus assign` wherever needed, ensure no',
-      to: 'concrete next assignments with `math_assign` wherever needed, ensure no',
-      why: 'danus assign -> math_assign.',
+      from: '6. Examine every Danus worker\'s actual progress and current assignment. Decide\n   explicitly whether it should continue, be sharpened, or be redirected; issue\n   concrete next assignments with `danus assign` wherever needed, ensure no\n   available worker is left without useful work, then start or continue the\n   swarm. Do not preserve a stale assignment merely because its process is alive,\n   and do not manufacture a cosmetic reassignment when the existing one remains\n   mathematically best.',
+      to: '6. Maintain the project\'s flat subgoal DAG with `math_subgoal` (create/update\n   committed subgoals from your synthesis and workers\' `direction` proposals,\n   `solve` completed subgoals with verified `factIds`, and `abandon` refuted\n   routes promptly so their process memory folds). Examine every Danus worker\'s\n   actual progress and current assignment. Decide explicitly whether it should\n   continue, be sharpened, or be redirected; issue concrete next assignments\n   with `math_assign` (binding `subgoalId` when working on a subgoal) wherever\n   needed, ensure no available worker is left without useful work, then start or\n   continue the swarm. Do not preserve a stale assignment merely because its\n   process is alive, and do not manufacture a cosmetic reassignment when the\n   existing one remains mathematically best.',
+      why: 'Align control beat with math_subgoal lifecycle and math_assign(subgoalId).',
     },
     {
       from: 'The main Codex session is configured in `.codex/config.toml` with `ultra`\nreasoning effort and the main-role Danus MCP servers. Workers use the separately\nconfigured `DANUS_WORKER_MODEL` and their own role-gated MCP surface.\n\nRequired service before proving:\n\n```bash\nbash scripts/services.sh up verify\n```\n\nPrimary controls: `danus list/new/assign/start/status/stop/finalize`; MCP tools\n`gm_add`, `gm_search`, `fact_search`, `fact_revoke`, and\n`search_arxiv_theorems`. Main-agent skills live in `.agents/skills/`.',
@@ -76,8 +76,8 @@ const REPLACEMENTS = {
     },
     {
       from: '**`gm_add`**; recall with **`gm_search`** (and read the `<kind>.jsonl` files\n  directly). Kinds: `conclusion` `example` `counterexample` `proof_attempt`\n  (verifiable — carry an explicit proof/construction as evidence) · `plan`\n  `dead_end` `direction` `obstacle` (judgments) · `verification` (auto-logged\n  verification outcomes — read these to learn from siblings\' rejections).',
-      to: '**`gm_add`**; recall compact summaries with **`gm_search`** or **`gm_recent`**, then\n  read one full entry with **`gm_get({id})`**. Kinds: `conclusion` `example`\n  `counterexample` `proof_attempt` (verifiable — carry an explicit proof/construction\n  as evidence) · `plan` `dead_end` `direction` `obstacle` (judgments). Your own\n  rejected `fact_submit` feedback is recorded privately in `math_local_memory`\n  (publish a concise `dead_end`/`obstacle`/`counterexample` via `gm_add` only if\n  it reveals a project-wide obstruction).',
-      why: 'Two-stage global memory summaries and removal of verification from shared model memory.',
+      to: '**`gm_add`**; recall compact summaries with **`gm_search`** or **`gm_recent`**, then\n  read one full entry with **`gm_get({id})`**. Kinds: `conclusion` `example`\n  `counterexample` `proof_attempt` (verifiable — carry an explicit proof/construction\n  as evidence) · `dead_end` `direction` `obstacle` (judgments). Your own\n  rejected `fact_submit` feedback is recorded privately in `math_local_memory`\n  (publish a concise `dead_end`/`obstacle`/`counterexample` via `gm_add` only if\n  it reveals a project-wide obstruction).',
+      why: 'Two-stage global memory summaries, retired plan channel, and removal of verification from shared model memory.',
     },
     {
       from: 'verifier-accepted facts. Read a fact directly (`fact_graph/facts/<id>.md`).',
@@ -115,6 +115,21 @@ const REPLACEMENTS = {
       why: 'Resume through the real two-stage and paginated input channels.',
     },
     {
+      from: '- Have we gathered enough information to propose multiple subgoal decomposition\n  plans?\n- What decomposition plans have already been tried, and what stuck points did they\n  reveal?',
+      to: '- Which active subgoals (`sg-*`) and verified facts appear in `fact_graph_map` /\n  `graph_neighbors`, and what stuck points have already been recorded?\n- Should we propose a new route or subgoal decomposition idea via `direction` for\n  the main agent to instantiate with `math_subgoal`?',
+      why: 'Unify planning around math_subgoal DAG and direction proposals after retiring plan.',
+    },
+    {
+      from: '- Use `$propose-subgoal-decomposition-plans` when:\n  - you have gathered enough information from examples, counterexamples, search results, and previous failures to propose multiple decomposition plans\n  - you need several materially different ways to break the theorem into subgoals\n- Use `$direct-proving` when one or more decomposition plans are created.\n- Use `$identify-key-failures` when the current decomposition plans have all been\n  attempted and failed.\n\n(Parallelism across plans/branches is provided by the swarm — the main agent\ndispatches different workers to different directions — not by a worker spawning\nsub-agents.)',
+      to: '- Use `$direct-proving` when working directly on your assigned subgoal (`sg-*`)\n  or an active proof target.\n- Use `$identify-key-failures` when repeated attempts on a subgoal or proof route\n  have stalled and you need to synthesize the common stuck points.\n\n(Parallelism across subgoals/branches is provided by the swarm — the main agent\nmanages the subgoal DAG via `math_subgoal` and dispatches workers to different\ndirections — not by a worker spawning sub-agents.)',
+      why: 'Remove retired propose-subgoal-decomposition-plans skill and align worker loop with subgoal DAG.',
+    },
+    {
+      from: '3. When you propose decomposition plans or identify stuck points, publish them\n   clearly (`plan` / `dead_end`) so later skills, sub-agents, and siblings can\n   reuse them.',
+      to: '3. When you propose a new decomposition or alternative route, publish it clearly\n   as `direction` so the main agent can evaluate and instantiate it via\n   `math_subgoal`; publish recurring stuck points as `dead_end` / `obstacle` so\n   siblings skip them. Never put free-text in `links.subgoal` (only `sg-*` or\n   `null`; the runtime auto-stamps your bound `subgoalId`).',
+      why: 'Replace retired plan publishing with direction + auto-stamped subgoal links.',
+    },
+    {
       from: 'the glossary check, calls the verifier, writes the fact **iff accepted**, and\n**always records the verdict to global memory** (kind `verification`), so an\noutcome is never lost. The verifier is the sole authority on correctness; no\npeer/LLM opinion substitutes for it. Two edge cases to handle from the return\nvalue: `verdict="error"` means the verify service was unavailable — just retry;\nan accepted submission with `write_error` (e.g. a predecessor was revoked) means\nthe fact was not written — re-prove or avoid that predecessor. If a submission\ndoes not pass:',
       to: 'glossary precheck and sends a pending candidate to independent verification.\nPending is not acceptance; end the current turn and wait for actual feedback.\nThe verifier is the sole authority on correctness; no peer/LLM opinion\nsubstitutes for it. Build on the result only after `accepted: true` returns a\nconfirmed `fact_id`. If a submission does not pass:',
       why: 'Remove obsolete return-value instructions; preserve the acceptance gate.',
@@ -123,6 +138,16 @@ const REPLACEMENTS = {
       from: 'Each `fact_submit` outcome is logged to global memory (kind `verification`);\n`gm_search` it to learn from siblings\' rejections rather than repeating them. On\naccept, **cite the returned `fact_id`** downstream and build only on facts.',
       to: 'Rejected `fact_submit` feedback is saved to your own `math_local_memory` (not\nshared global memory); publish a concise `dead_end`/`obstacle`/`counterexample`\nonly if it reveals a project-wide obstruction. On acceptance, **cite the\nreturned `fact_id`** downstream and build only on facts.',
       why: 'Wrong verdicts go to submitter local memory rather than shared global memory.',
+    },
+    {
+      from: 'If a\nfamily of decomposition plans repeatedly fails, use `$identify-key-failures` to\nsummarize the common stuck points (publish them as `dead_end`), then propose a new\ngeneration of decomposition plans.',
+      to: 'If a\nsubgoal or proof route repeatedly fails, use `$identify-key-failures` to\nsummarize the common stuck points (publish them as `dead_end`) and propose an\nalternative route as `direction` so the main agent can update the subgoal DAG.',
+      why: 'Align failure recovery with subgoal DAG and direction proposals.',
+    },
+    {
+      from: 'Judgments\n  (`plan`/`direction`/`obstacle`) are marked `verifiable=false`.',
+      to: 'Judgments\n  (`direction`/`obstacle`/`dead_end`) are marked `verifiable=false`.',
+      why: 'Remove retired plan kind from judgment examples.',
     },
     {
       from: 'the Greek parameter names — see DATA_MODEL §3',

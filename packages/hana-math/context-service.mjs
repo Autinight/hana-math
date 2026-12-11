@@ -192,11 +192,13 @@ export function createContextService(sdk, { packageRoot = path.dirname(fileURLTo
     const manifest = JSON.parse(bytes.toString('utf8')), sha256 = hash(bytes);
     if (manifest.schemaVersion !== 1 || !Array.isArray(manifest.files) || !manifest.files.length || manifest.files.length > 2048 || !object(manifest.roles) || !object(manifest.workspaces) || !Array.isArray(manifest.unavailableCapabilities) || manifest.unavailableCapabilities.some((word) => typeof word !== 'string')) fail('INVALID_REFERENCES', 'Invalid material manifest format');
     checkTargets(manifest.files.map((entry) => entry.target));
-    const files = new Map(); let total = 0;
-    for (const entry of manifest.files) {
+    const entries = manifest.files.map((entry) => {
       if (typeof entry.source !== 'string' || !/^[a-f0-9]{64}$/.test(entry.sha256)) fail('INVALID_REFERENCES', 'Invalid material source or hash');
-      const target = relative(entry.target);
+      return { entry, target: relative(entry.target) };
+    });
+    const loaded = await Promise.all(entries.map(async ({ entry, target }) => {
       let content = await readFile(path.join(packageRoot, target), packageRoot);
+      let extraBytes = 0;
       if (sha256 === WORKSPACE_REFERENCE_SHA256) {
         const adapted = target.startsWith('roles/worker/skills/')
           ? { role: 'worker', pins: WORKER_SKILL_SHA256, skill: target.slice('roles/worker/skills/'.length) }
@@ -205,13 +207,17 @@ export function createContextService(sdk, { packageRoot = path.dirname(fileURLTo
             : null;
         if (adapted && Object.hasOwn(adapted.pins, adapted.skill)) {
           if (hash(content) !== adapted.pins[adapted.skill]) fail('SOURCE_HASH_MISMATCH', `Packaged ${adapted.role} skill does not match its role pin`);
-          total += content.length;
+          extraBytes = content.length;
           // Reconstruct the exact historical diagnostic/workspace bytes from the
           // separately pinned original, without repinning any existing receipt.
           content = await readFile(path.join(packageRoot, 'references/danus', relative(entry.source)), packageRoot);
         }
       }
-      total += content.length; if (total > 32 * 1024 * 1024) fail('INVALID_REFERENCES', 'Total material size exceeds 32 MiB');
+      return { entry, content, extraBytes };
+    }));
+    const files = new Map(); let total = 0;
+    for (const { entry, content, extraBytes } of loaded) {
+      total += extraBytes + content.length; if (total > 32 * 1024 * 1024) fail('INVALID_REFERENCES', 'Total material size exceeds 32 MiB');
       if (hash(content) !== entry.sha256) fail('SOURCE_HASH_MISMATCH', 'Packaged material does not match its manifest hash');
       files.set(entry.target, content);
     }
@@ -280,8 +286,8 @@ export function createContextService(sdk, { packageRoot = path.dirname(fileURLTo
       if (ref.sha256 !== meta.referenceSha256) fail('REFERENCE_CHANGED', 'Packaged material differs from the assembled project version');
     } catch (error) { return { projectId: id, state: error.code === 'ENOENT' ? 'missing' : error.code === 'INCOMPLETE' ? 'incomplete' : 'invalid', issues: [{ code: error.code || 'INVALID_PROJECT' }] }; }
     const roles = {};
-    for (const role of ROLES) {
-      const cwd = `${base}/roles/${role}`; roles[role] = { cwd: store.absolute(cwd), files: [] };
+    const roleResults = await Promise.all(ROLES.map(async (role) => {
+      const cwd = `${base}/roles/${role}`; const info = { cwd: store.absolute(cwd), files: [] }; const roleIssues = [];
       try {
         await noInheritedContract(cwd); await checkedPath(store.absolute(cwd), false, sdk.dataDir);
         if (role === 'worker') {
@@ -289,18 +295,29 @@ export function createContextService(sdk, { packageRoot = path.dirname(fileURLTo
           await checkedPath(local, false, sdk.dataDir);
           if (!(await fs.lstat(local)).isDirectory()) fail('INVALID_LOCAL_MEMORY', 'The worker private-notes path must be a regular directory');
         }
-        for (const file of await layout(id, input, ref, cwd, role)) {
+        const entries = await layout(id, input, ref, cwd, role);
+        const checked = await Promise.all(entries.map(async (file) => {
           const sha256 = hash(file.content);
-          roles[role].files.push({ path: file.path, sha256, kind: file.kind });
-          try { if (hash(await store.read(`${cwd}/${file.path}`)) !== sha256) fail('FILE_HASH_MISMATCH', 'Material hash mismatch'); }
-          catch (error) { issues.push({ role, path: file.path, code: error.code || 'INVALID_FILE' }); }
+          try {
+            if (hash(await store.read(`${cwd}/${file.path}`)) !== sha256) fail('FILE_HASH_MISMATCH', 'Material hash mismatch');
+            return { entry: { path: file.path, sha256, kind: file.kind }, issue: null };
+          } catch (error) {
+            return { entry: { path: file.path, sha256, kind: file.kind }, issue: { role, path: file.path, code: error.code || 'INVALID_FILE' } };
+          }
+        }));
+        for (const row of checked) {
+          info.files.push(row.entry);
+          if (row.issue) roleIssues.push(row.issue);
         }
-      } catch (error) { issues.push({ role, code: error.code || 'INVALID_WORKSPACE' }); }
-    }
-    for (const name of ['shared', 'shared/fact_graph', 'shared/fact_graph/facts', 'shared/global_memory']) {
-      try { const target = store.absolute(`${base}/${name}`); await checkedPath(target, false, sdk.dataDir); if (!(await fs.lstat(target)).isDirectory()) fail('INVALID_SHARED', 'The shared root is not a directory'); }
-      catch (error) { issues.push({ path: name, code: error.code || 'INVALID_SHARED' }); }
-    }
+      } catch (error) { roleIssues.push({ role, code: error.code || 'INVALID_WORKSPACE' }); }
+      return { role, info, roleIssues };
+    }));
+    for (const { role, info, roleIssues } of roleResults) { roles[role] = info; issues.push(...roleIssues); }
+    const sharedIssues = await Promise.all(['shared', 'shared/fact_graph', 'shared/fact_graph/facts', 'shared/global_memory'].map(async (name) => {
+      try { const target = store.absolute(`${base}/${name}`); await checkedPath(target, false, sdk.dataDir); if (!(await fs.lstat(target)).isDirectory()) fail('INVALID_SHARED', 'The shared root is not a directory'); return null; }
+      catch (error) { return { path: name, code: error.code || 'INVALID_SHARED' }; }
+    }));
+    for (const issue of sharedIssues) if (issue) issues.push(issue);
     return { projectId: id, state: issues.length ? 'invalid' : 'ready', roles, shared: JSON.parse(dynamic(id, 'main', roles.main.cwd, input)['PATHS.json']).shared, issues, unavailableCapabilities: ref.manifest.unavailableCapabilities };
   }
   async function prepare(input) {
@@ -519,7 +536,10 @@ export function createContextService(sdk, { packageRoot = path.dirname(fileURLTo
     for (const [index, file] of expected.material.entries()) {
       const recorded = receipt.files[index];
       if (!object(recorded) || recorded.path !== file.path || recorded.kind !== file.kind || recorded.source !== file.source) fail('WORKSPACE_MISMATCH', 'Project workspace file identity changed');
-      const bytes = await store.read(`${identity.base}/${file.path}`);
+    }
+    const readBytes = await Promise.all(expected.material.map(file => store.read(`${identity.base}/${file.path}`)));
+    for (const [index, file] of expected.material.entries()) {
+      const recorded = receipt.files[index], bytes = readBytes[index];
       if (recorded.sha256 !== hash(bytes)) fail('FILE_HASH_MISMATCH', 'Project workspace file does not match its receipt');
       if (identity.role === 'worker' && file.path === 'TASK.md') {
         if (!bytes.toString('utf8').trim() || bytes.includes(0) || bytes.length > 128 * 1024 + 1) fail('INVALID_INPUT', 'Stored worker task is invalid');

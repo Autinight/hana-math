@@ -280,11 +280,11 @@ function dashboardMemoryResult(value, projectId, selection) {
       && data.project === projectId && count(data.facts) && count(data.facts_with_predecessors)
       && data.facts_with_predecessors <= data.facts && Number.isFinite(data.updated_at)
       && [data.channel_counts, data.facts_by_author, data.verdicts].every(v => object(v) && Object.values(v).every(count))
-      && Object.keys(data.channel_counts).length === 11
+      && Object.keys(data.channel_counts).length === 10
       && Object.keys(data.channel_counts).every(kind => validProjectDashboardMemorySelection({ view: 'channel', kind })), 'PROJECT_CORE_INVALID_RESULT');
   } else if (selection.view === 'channels') {
-    check(keys(data, 'channels') && Array.isArray(data.channels) && data.channels.length === 11
-      && new Set(data.channels.map(c => c?.kind)).size === 11
+    check(keys(data, 'channels') && Array.isArray(data.channels) && data.channels.length === 10
+      && new Set(data.channels.map(c => c?.kind)).size === 10
       && data.channels.every(c => keys(c, 'count,kind,role') && count(c.count) && typeof c.role === 'string'
         && validProjectDashboardMemorySelection({ view: 'channel', kind: c.kind })), 'PROJECT_CORE_INVALID_RESULT');
   } else {

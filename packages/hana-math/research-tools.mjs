@@ -10,7 +10,7 @@ import { DEFAULT_PROJECT_WORKERS, MIN_PROJECT_WORKERS, MAX_PROJECT_WORKERS, PROJ
 import { factPageOptions, validateFactPage, MODEL_TOOL_TEXT_BYTES } from './fact-page.mjs';
 import { normalizeWorkerDispatch, WORKER_DISPLAY_TITLE_GUIDANCE } from './worker-selection.mjs';
 import { operatorFields, updateOperatorAnswers } from './operator-interview.mjs';
-import { WORKER_CONTEXT_TOOL, WORKER_CONTEXT_SECTIONS, WORKER_CONTEXT_SYMBOL_LIMIT, WORKER_CONTEXT_SYMBOL_PATTERN, validWorkerContextInput } from './worker-context.mjs';
+import { WORKER_CONTEXT_TOOL, WORKER_CONTEXT_SECTIONS, WORKER_CONTEXT_SYMBOL_LIMIT, validWorkerContextInput } from './worker-context.mjs';
 import {
   MAX_PROJECT_REFERENCES,
   REFERENCE_READ_TOOL,
@@ -33,7 +33,7 @@ const SUBGOAL_ID = /^sg-[a-z0-9][a-z0-9-]{0,60}$/, ANCHOR_ID = /^(?:sg-[a-z0-9][
 const SUBGOAL_STATUSES = ['active', 'solved', 'abandoned', 'delegated'];
 const SUBGOAL_ACTIONS = ['create', 'update', 'solve', 'abandon', 'reopen', 'list', 'get',
   'delegate', 'subproject_status', 'subproject_message', 'subproject_extend', 'subproject_resume', 'subproject_merge', 'subproject_abort'];
-const KINDS = ['conclusion', 'example', 'counterexample', 'proof_attempt', 'plan', 'dead_end', 'direction', 'obstacle', 'master_guidance', 'elaboration'];
+const KINDS = ['conclusion', 'example', 'counterexample', 'proof_attempt', 'dead_end', 'direction', 'obstacle', 'master_guidance', 'elaboration'];
 const VERIFIED_DEFAULTS = new Set(KINDS.slice(0, 4));
 const plain = (v) => v !== null && typeof v === 'object' && !isProxy(v) && !Array.isArray(v) && [null, Object.prototype].includes(Object.getPrototypeOf(v));
 const error = (code) => Object.assign(new Error(code), { code });
@@ -63,6 +63,52 @@ function string(value, max = TEXT, nonempty = false, hint = null) {
 }
 function fields(value, names, required = names, hint = null) {
   check(plain(value) && Object.keys(value).every((name) => names.includes(name)) && required.every((name) => Object.hasOwn(value, name)), 'RESEARCH_TOOL_INVALID_INPUT', hint);
+}
+const ACTION_ARGUMENTS = 'Pass only the parameters for the selected action. Omit unused fields; do not fill in examples or placeholders from other actions.';
+const readAction = (...fields) => ({ fields });
+// The transport sees a union of several actions. Let empty scalar/list placeholders
+// reach actionFields; validation of a parameter actually consumed by an action stays strict.
+function allowEmptyTransportField(spec, key) {
+  if (spec.anyOf) { for (const option of spec.anyOf) allowEmptyTransportField(option, key); return; }
+  if (spec.type === 'string' && !spec.enum) {
+    if (spec.minLength) delete spec.minLength;
+    if (spec.pattern) spec.pattern = `(?:${spec.pattern})|^$`;
+  } else if (spec.type === 'array' && spec.minItems) delete spec.minItems;
+  else if (key === 'authorized' && spec.const === true) { delete spec.const; spec.type = 'boolean'; }
+}
+// Preserve explicit selectors and controls even on reads. Dropping e.g. workerId
+// from project.status would turn a scoped request into an all-worker observation.
+const explicitActionFields = new Set([
+  'projectId', 'runId', 'runIds', 'workerId', 'goalId', 'generation', 'subgoalId', 'factId', 'factIds',
+  'submissionId', 'paperId', 'reportId', 'referenceProjects', 'referenceProjectIds', 'dependsOnFactIds',
+  'dependsOnSubgoalIds', 'extraSeedFactIds', 'cursor', 'offset', 'limit', 'status', 'role', 'model',
+  'force', 'authorized', 'newMain', 'startGoal', 'restartAuthorization', 'mode', 'toolMode', 'timeoutSeconds',
+  'maxAutomaticContinues', 'controlAt', 'auditAt', 'operatorProfile', 'answers', 'workerPolicy',
+]);
+function neutralActionField(key, value, schema) {
+  if (value === null) return true;
+  if (value === false) return key === 'force' || key === 'authorized' || key === 'newMain';
+  const hasType = type => schema.type === type || schema.anyOf?.some(option => option.type === type);
+  if (value === '') return hasType('string');
+  if (Array.isArray(value)) return value.length === 0 && hasType('array');
+  // Empty authorization/policy objects are still explicit configuration attempts.
+  return key !== 'restartAuthorization' && key !== 'workerPolicy' && plain(value)
+    && Object.keys(value).length === 0 && hasType('object');
+}
+function actionFields(toolName, input, allowed, required, hint = `Invalid ${toolName} input: ${ACTION_ARGUMENTS}`) {
+  // Input is the private JSON copy made by invocation(), never the caller's object.
+  const properties = actionSchemas[toolName].properties;
+  const readOnly = !Array.isArray(allowed);
+  const names = ['action', ...(readOnly ? allowed.fields : allowed)];
+  const keys = Object.keys(input);
+  check(keys.every(key => Object.hasOwn(properties, key)), 'RESEARCH_TOOL_INVALID_INPUT', hint);
+  for (const key of keys) {
+    if (names.includes(key)) continue;
+    check((readOnly && !explicitActionFields.has(key)) || neutralActionField(key, input[key], properties[key]),
+      'RESEARCH_TOOL_INVALID_INPUT', hint);
+    delete input[key];
+  }
+  fields(input, names, required, hint);
 }
 function integer(value, min, max, hint = null) { check(Number.isInteger(value) && value >= min && value <= max, 'RESEARCH_TOOL_INVALID_INPUT', hint); }
 function fid(value, hint = null) { check(typeof value === 'string' && FID.test(value), 'RESEARCH_TOOL_INVALID_INPUT', hint); }
@@ -127,9 +173,9 @@ const nullable = (validate) => (value) => { if (value !== null) validate(value);
 const pageOptions = input => Object.fromEntries(['cursor', 'limit'].filter(key => Object.hasOwn(input, key)).map(key => [key, input[key]]));
 function validate(name, input, projects = false) {
   if (name === 'math_research') {
-    const actions = { run: ['problem', 'operatorProfile', 'workerTask', 'timeoutSeconds'], status: ['runId'], result: ['runId', 'factId', 'cursor', 'limit'], stop: ['runId'], setup_status: ['runId'], set_tool_mode: ['runId', 'role', 'toolMode'] };
+    const actions = { run: ['problem', 'operatorProfile', 'workerTask', 'timeoutSeconds'], status: readAction('runId'), result: readAction('runId', 'factId', 'cursor', 'limit'), stop: ['runId'], setup_status: readAction('runId'), set_tool_mode: ['runId', 'role', 'toolMode'] };
     check(typeof input.action === 'string' && Object.hasOwn(actions, input.action));
-    fields(input, ['action', ...actions[input.action]], ['action', input.action === 'run' ? 'problem' : 'runId']);
+    actionFields(name, input, actions[input.action], ['action', input.action === 'run' ? 'problem' : 'runId']);
     if (input.action === 'run') {
       string(input.problem, 128 * 1024, true);
       for (const key of ['operatorProfile', 'workerTask']) optional(input, key, (v) => string(v, 128 * 1024, true));
@@ -144,15 +190,26 @@ function validate(name, input, projects = false) {
     }
   } else if (name === 'math_goal' || name === 'math_goal_main') {
     check(projects, 'PROJECT_SERVICE_REQUIRED');
-    const actions = { start: ['authorized', 'maxAutomaticContinues', 'restartAuthorization'], resume: name === 'math_goal_main' ? [] : ['maxAutomaticContinues'], status: [], pause: [], stop: ['force'],
+    const actions = { start: ['authorized', 'maxAutomaticContinues', 'restartAuthorization'], resume: name === 'math_goal_main' ? [] : ['maxAutomaticContinues', 'newMain'], status: [], pause: [], stop: ['force'],
       acknowledge: ['goalId', 'generation', 'controlAt', 'auditAt'], wait: ['goalId', 'generation'],
       continue_work: ['goalId', 'generation'], complete: ['goalId', 'generation', 'factIds', 'narrative'] };
     check(typeof input.action === 'string' && Object.hasOwn(actions, input.action));
     if (name === 'math_goal_main') check(MAIN_GOAL_ACTIONS.includes(input.action));
     const exact = ['acknowledge', 'wait', 'continue_work', 'complete'].includes(input.action);
-    fields(input, ['action', 'projectId', ...actions[input.action]], ['action', 'projectId',
-      ...(exact ? ['goalId', 'generation'] : []), ...(input.action === 'start' ? ['authorized'] : []), ...(input.action === 'complete' ? ['factIds'] : [])]);
-    id(input.projectId); check(/^project-/.test(input.projectId));
+    const boundStatus = name === 'math_goal_main' && input.action === 'status';
+    if (name === 'math_goal_main') {
+      // A provider can populate every declared field. Only the selected action consumes it.
+      for (const key of ['goalId', 'generation', 'controlAt', 'auditAt', 'force', 'factIds', 'narrative']) {
+        if (!actions[input.action].includes(key)) delete input[key];
+      }
+      for (const key of ['controlAt', 'auditAt', 'force', 'narrative']) if (input[key] === null) delete input[key];
+    }
+    const allowed = ['projectId', ...actions[input.action]];
+    const required = ['action', ...(boundStatus ? [] : ['projectId']),
+      ...(exact ? ['goalId', 'generation'] : []), ...(input.action === 'start' ? ['authorized'] : []), ...(input.action === 'complete' ? ['factIds'] : [])];
+    if (name === 'math_goal_main') fields(input, ['action', ...allowed], required);
+    else actionFields(name, input, input.action === 'status' ? readAction(...allowed) : allowed, required);
+    optional(input, 'projectId', value => { id(value); check(/^project-/.test(value)); });
     if (exact) { id(input.goalId); check(/^goal-/.test(input.goalId)); integer(input.generation, 1, Number.MAX_SAFE_INTEGER); }
     if (input.action === 'start') check(input.authorized === true);
     if (Object.hasOwn(input, 'restartAuthorization')) {
@@ -161,6 +218,7 @@ function validate(name, input, projects = false) {
         && ['none', 'preserve-budget'].includes(Object.getOwnPropertyDescriptor(value, 'resume')?.value));
     }
     optional(input, 'maxAutomaticContinues', value => integer(value, 0, Number.MAX_SAFE_INTEGER));
+    optional(input, 'newMain', value => check(typeof value === 'boolean'));
     optional(input, 'force', value => check(typeof value === 'boolean'));
     for (const key of ['controlAt', 'auditAt']) optional(input, key, value => integer(value, 0, Number.MAX_SAFE_INTEGER));
     if (input.action === 'acknowledge') check(Object.hasOwn(input, 'controlAt') || Object.hasOwn(input, 'auditAt'));
@@ -171,11 +229,11 @@ function validate(name, input, projects = false) {
     }
   } else if (name === 'math_project') {
     check(projects, 'PROJECT_SERVICE_REQUIRED');
-    const actions = { operator_read: [], operator_save: ['answers'], create: ['problem', 'operatorProfile', 'workerPolicy', 'workers', 'startGoal', 'referenceProjects'], list: [], status: ['projectId'], ipc_usage: ['projectId'], set_max_rounds: ['projectId', 'maxRounds'], attach_reference: ['projectId', 'referenceProjects'], detach_reference: ['projectId', 'referenceProjectIds'], start: ['projectId', 'workerId', 'timeoutSeconds', 'model', 'thinkingLevel'],
-      worker_models: ['projectId', 'offset', 'limit'], doctor: ['projectId'], resume_setup: ['projectId'], recheck: ['projectId', 'workerId', 'runId'], reconcile_runs: ['projectId', 'runIds', 'mode'], stop: ['projectId', 'workerId', 'force'], result: ['projectId', 'factId', 'cursor', 'limit'], graph: ['projectId'], dashboard_snapshot: ['projectId'], dashboard_overview: ['projectId'], dashboard_follow: ['projectId'], dashboard_unfollow: ['projectId'], verification_reads: ['projectId', 'runId', 'submissionId'],
-      finalize: ['projectId', 'paperId', 'factIds'], summary: ['projectId', 'language'], summary_status: ['projectId', 'reportId'], summary_result: ['projectId', 'reportId'], summary_stop: ['projectId', 'reportId'] };
+    const actions = { operator_read: readAction(), operator_save: ['answers'], create: ['problem', 'operatorProfile', 'workerPolicy', 'workers', 'startGoal', 'referenceProjects'], list: readAction(), status: readAction('projectId'), ipc_usage: readAction('projectId'), set_max_rounds: ['projectId', 'maxRounds'], attach_reference: ['projectId', 'referenceProjects'], detach_reference: ['projectId', 'referenceProjectIds'], start: ['projectId', 'workerId', 'timeoutSeconds', 'model', 'thinkingLevel'],
+      worker_models: readAction('projectId', 'offset', 'limit'), doctor: readAction('projectId'), resume_setup: ['projectId'], recheck: ['projectId', 'workerId', 'runId'], reconcile_runs: ['projectId', 'runIds', 'mode'], stop: ['projectId', 'workerId', 'force'], result: readAction('projectId', 'factId', 'cursor', 'limit'), graph: readAction('projectId'), dashboard_snapshot: readAction('projectId'), dashboard_overview: readAction('projectId'), dashboard_follow: ['projectId'], dashboard_unfollow: ['projectId'], verification_reads: readAction('projectId', 'runId', 'submissionId'),
+      finalize: ['projectId', 'paperId', 'factIds'], summary: ['projectId', 'language'], summary_status: readAction('projectId', 'reportId'), summary_result: readAction('projectId', 'reportId'), summary_stop: ['projectId', 'reportId'] };
     check(typeof input.action === 'string' && Object.hasOwn(actions, input.action));
-    const required = input.action === 'create' ? ['action', 'problem'] : ['list', 'operator_read'].includes(input.action) ? ['action']
+    const required = input.action === 'create' ? ['action', 'problem'] : ['list', 'operator_read', 'status'].includes(input.action) ? ['action']
       : input.action === 'operator_save' ? ['action', 'answers']
       : input.action === 'set_max_rounds' ? ['action', 'projectId', 'maxRounds']
       : input.action === 'attach_reference' ? ['action', 'projectId', 'referenceProjects']
@@ -184,7 +242,7 @@ function validate(name, input, projects = false) {
       : input.action === 'reconcile_runs' ? ['action', 'projectId', 'mode']
       : input.action === 'verification_reads' ? ['action', 'projectId', 'runId', 'submissionId']
       : ['summary_status', 'summary_result', 'summary_stop'].includes(input.action) ? ['action', 'projectId', 'reportId'] : ['action', 'projectId'];
-    fields(input, ['action', ...actions[input.action]], required);
+    actionFields(name, input, actions[input.action], required);
     if (input.action === 'resume_setup') check(typeof input.projectId === 'string' && /^project-[a-z0-9][a-z0-9-]{0,59}$/.test(input.projectId));
     if (input.action === 'operator_save') {
       try { updateOperatorAnswers({}, input.answers); } catch { throw error('RESEARCH_TOOL_INVALID_INPUT'); }
@@ -223,21 +281,29 @@ function validate(name, input, projects = false) {
     fields(input, ['kind', 'claim', 'evidence', 'verifiable', 'glossary', 'links'], ['kind', 'claim'],
       'Invalid gm_add input: allowed fields are kind (required), claim (required), evidence (string or null), verifiable (boolean or null), glossary (object or null), links (object or null).');
     check(KINDS.includes(input.kind), 'RESEARCH_TOOL_INVALID_INPUT',
-      `Invalid gm_add input: kind must be one of ${KINDS.join(', ')}.`);
+      input.kind === 'plan'
+        ? `Invalid gm_add input: "plan" channel is retired; use kind="direction" for route or decomposition proposals, or math_subgoal (main only) to manage formal subgoals. Allowed kinds: ${KINDS.join(', ')}.`
+        : `Invalid gm_add input: kind must be one of ${KINDS.join(', ')}.`);
     string(input.claim, TEXT, true, 'Invalid gm_add input: claim must be a non-empty string.');
     if (input.evidence === null) input.evidence = '';
     optional(input, 'evidence', (v) => string(v, TEXT, false, 'Invalid gm_add input: evidence must be a string or null.'));
     optional(input, 'verifiable', nullable((v) => check(typeof v === 'boolean', 'RESEARCH_TOOL_INVALID_INPUT', 'Invalid gm_add input: verifiable must be a boolean or null.')));
     optional(input, 'glossary', (v) => glossary(v, 'glossary'));
-    optional(input, 'links', nullable((v) => check(plain(v), 'RESEARCH_TOOL_INVALID_INPUT', 'Invalid gm_add input: links must be null or a plain JSON object.')));
+    optional(input, 'links', nullable((v) => {
+      check(plain(v), 'RESEARCH_TOOL_INVALID_INPUT', 'Invalid gm_add input: links must be null or a plain JSON object.');
+      if (Object.hasOwn(v, 'subgoal') && v.subgoal !== null) {
+        check(typeof v.subgoal === 'string' && SUBGOAL_ID.test(v.subgoal), 'RESEARCH_TOOL_INVALID_INPUT',
+          'Invalid gm_add input: links.subgoal must be a valid sg-* subgoalId or null (never free-text).');
+      }
+    }));
     if (input.verifiable ?? VERIFIED_DEFAULTS.has(input.kind)) {
       string(input.evidence, TEXT, true,
         'Invalid gm_add input: verifiable kinds (conclusion, example, counterexample, proof_attempt, or verifiable:true) require non-empty string evidence; pass verifiable:false only for non-verifiable judgments.');
     }
   } else if (name === WORKER_CONTEXT_TOOL) {
+    if (input.section === 'assignment' || input.section === 'guidance') delete input.symbol;
     check(validWorkerContextInput(input), 'RESEARCH_TOOL_INVALID_INPUT',
       'Invalid math_worker_context input: use {section:"assignment"}, {section:"guidance"}, or {section:"glossary", symbol:"..."}.');
-    if (input.section !== 'glossary' && Object.hasOwn(input, 'symbol')) delete input.symbol;
   } else if (name === 'gm_search' || name === 'fact_search') {
     const limit = name === 'gm_search' ? 'limit_per_kind' : 'limit';
     const searchHint = name === 'gm_search'
@@ -315,13 +381,13 @@ function validate(name, input, projects = false) {
     const uniqueSubgoalIds = (v) => check(Array.isArray(v) && v.length <= ITEMS && v.every(item => typeof item === 'string' && SUBGOAL_ID.test(item)) && new Set(v).size === v.length, 'RESEARCH_TOOL_INVALID_INPUT', sgHint);
     if (input.action === 'list') {
       if (input.status === null) delete input.status;
-      fields(input, ['action', 'status'], ['action'], sgHint);
+      actionFields(name, input, readAction('status'), ['action'], sgHint);
       optional(input, 'status', (v) => check(typeof v === 'string' && SUBGOAL_STATUSES.includes(v), 'RESEARCH_TOOL_INVALID_INPUT', sgHint));
     } else if (input.action === 'get') {
-      fields(input, ['action', 'subgoalId'], ['action', 'subgoalId'], sgHint);
+      actionFields(name, input, readAction('subgoalId'), ['action', 'subgoalId'], sgHint);
       subgoalIdCheck(input.subgoalId);
     } else if (input.action === 'create') {
-      fields(input, ['action', 'subgoalId', 'title', 'description', 'dependsOnFactIds', 'dependsOnSubgoalIds'], ['action', 'title'], sgHint);
+      actionFields(name, input, ['subgoalId', 'title', 'description', 'dependsOnFactIds', 'dependsOnSubgoalIds'], ['action', 'title'], sgHint);
       string(input.title, 256, true, sgHint);
       if (input.subgoalId === null) delete input.subgoalId;
       optional(input, 'subgoalId', subgoalIdCheck);
@@ -332,7 +398,7 @@ function validate(name, input, projects = false) {
       if (input.dependsOnSubgoalIds === null) delete input.dependsOnSubgoalIds;
       optional(input, 'dependsOnSubgoalIds', uniqueSubgoalIds);
     } else if (input.action === 'update') {
-      fields(input, ['action', 'subgoalId', 'title', 'description', 'dependsOnFactIds', 'dependsOnSubgoalIds'], ['action', 'subgoalId'], sgHint);
+      actionFields(name, input, ['subgoalId', 'title', 'description', 'dependsOnFactIds', 'dependsOnSubgoalIds'], ['action', 'subgoalId'], sgHint);
       subgoalIdCheck(input.subgoalId);
       check(['title', 'description', 'dependsOnFactIds', 'dependsOnSubgoalIds'].some(k => Object.hasOwn(input, k)), 'RESEARCH_TOOL_INVALID_INPUT', sgHint);
       optional(input, 'title', (v) => string(v, 256, true, sgHint));
@@ -340,13 +406,13 @@ function validate(name, input, projects = false) {
       optional(input, 'dependsOnFactIds', (v) => predecessors(v, sgHint));
       optional(input, 'dependsOnSubgoalIds', uniqueSubgoalIds);
     } else if (input.action === 'solve') {
-      fields(input, ['action', 'subgoalId', 'factIds'], ['action', 'subgoalId', 'factIds'], sgHint);
+      actionFields(name, input, ['subgoalId', 'factIds'], ['action', 'subgoalId', 'factIds'], sgHint);
       subgoalIdCheck(input.subgoalId);
       check(Array.isArray(input.factIds) && input.factIds.length >= 1 && input.factIds.length <= 64
         && input.factIds.every(item => typeof item === 'string' && FID.test(item))
         && new Set(input.factIds).size === input.factIds.length, 'RESEARCH_TOOL_INVALID_INPUT', sgHint);
     } else if (input.action === 'delegate') {
-      fields(input, ['action', 'subgoalId', 'extraSeedFactIds', 'workers', 'maxRounds', 'maxAutomaticContinues', 'brief'], ['action', 'subgoalId'], sgHint);
+      actionFields(name, input, ['subgoalId', 'extraSeedFactIds', 'workers', 'maxRounds', 'maxAutomaticContinues', 'brief'], ['action', 'subgoalId'], sgHint);
       subgoalIdCheck(input.subgoalId);
       if (input.extraSeedFactIds === null) delete input.extraSeedFactIds;
       optional(input, 'extraSeedFactIds', (v) => predecessors(v, sgHint));
@@ -360,14 +426,14 @@ function validate(name, input, projects = false) {
       optional(input, 'brief', (v) => string(v, 16384, false, sgHint));
     } else if (input.action === 'subproject_status') {
       if (input.subgoalId === null) delete input.subgoalId;
-      fields(input, ['action', 'subgoalId'], ['action'], sgHint);
+      actionFields(name, input, readAction('subgoalId'), ['action'], sgHint);
       optional(input, 'subgoalId', subgoalIdCheck);
     } else if (input.action === 'subproject_message') {
-      fields(input, ['action', 'subgoalId', 'message'], ['action', 'subgoalId', 'message'], sgHint);
+      actionFields(name, input, ['subgoalId', 'message'], ['action', 'subgoalId', 'message'], sgHint);
       subgoalIdCheck(input.subgoalId);
       string(input.message, 16384, true, sgHint);
     } else if (input.action === 'subproject_extend') {
-      fields(input, ['action', 'subgoalId', 'addAutomaticContinues', 'maxRounds'], ['action', 'subgoalId'], sgHint);
+      actionFields(name, input, ['subgoalId', 'addAutomaticContinues', 'maxRounds'], ['action', 'subgoalId'], sgHint);
       subgoalIdCheck(input.subgoalId);
       if (input.addAutomaticContinues === null) delete input.addAutomaticContinues;
       if (input.maxRounds === null) delete input.maxRounds;
@@ -375,12 +441,12 @@ function validate(name, input, projects = false) {
       optional(input, 'addAutomaticContinues', (v) => integer(v, 1, 24, sgHint));
       optional(input, 'maxRounds', (v) => integer(v, 1, 32, sgHint));
     } else if (input.action === 'subproject_resume') {
-      fields(input, ['action', 'subgoalId', 'maxAutomaticContinues'], ['action', 'subgoalId'], sgHint);
+      actionFields(name, input, ['subgoalId', 'maxAutomaticContinues'], ['action', 'subgoalId'], sgHint);
       subgoalIdCheck(input.subgoalId);
       if (input.maxAutomaticContinues === null) delete input.maxAutomaticContinues;
       optional(input, 'maxAutomaticContinues', (v) => integer(v, 1, 64, sgHint));
     } else if (input.action === 'subproject_merge') {
-      fields(input, ['action', 'subgoalId', 'factIds', 'mode'], ['action', 'subgoalId', 'factIds'], sgHint);
+      actionFields(name, input, ['subgoalId', 'factIds', 'mode'], ['action', 'subgoalId', 'factIds'], sgHint);
       subgoalIdCheck(input.subgoalId);
       check(Array.isArray(input.factIds) && input.factIds.length >= 1 && input.factIds.length <= 64
         && input.factIds.every(item => typeof item === 'string' && FID.test(item))
@@ -388,14 +454,14 @@ function validate(name, input, projects = false) {
       if (input.mode === null) delete input.mode;
       optional(input, 'mode', (v) => check(v === 'encapsulated' || v === 'closure', 'RESEARCH_TOOL_INVALID_INPUT', sgHint));
     } else if (input.action === 'subproject_abort') {
-      fields(input, ['action', 'subgoalId', 'outcome', 'reason', 'force'], ['action', 'subgoalId', 'reason'], sgHint);
+      actionFields(name, input, ['subgoalId', 'outcome', 'reason', 'force'], ['action', 'subgoalId', 'reason'], sgHint);
       subgoalIdCheck(input.subgoalId);
       string(input.reason, 2048, true, sgHint);
       if (input.outcome === null) delete input.outcome;
       optional(input, 'outcome', (v) => check(v === 'reclaim' || v === 'abandon', 'RESEARCH_TOOL_INVALID_INPUT', sgHint));
       optional(input, 'force', (v) => check(typeof v === 'boolean', 'RESEARCH_TOOL_INVALID_INPUT', sgHint));
     } else {
-      fields(input, ['action', 'subgoalId', 'reason'], ['action', 'subgoalId', 'reason'], sgHint);
+      actionFields(name, input, ['subgoalId', 'reason'], ['action', 'subgoalId', 'reason'], sgHint);
       subgoalIdCheck(input.subgoalId);
       string(input.reason, 2048, true, sgHint);
     }
@@ -433,18 +499,20 @@ function validate(name, input, projects = false) {
     const memHint = 'Invalid math_local_memory input: use {action:"read", limit?, offset?} with no text field, {action:"append", text:"..."} with non-empty string text, or {action:"search", query:"...", limit?}.';
     check(['read', 'append', 'search'].includes(input.action), 'RESEARCH_TOOL_INVALID_INPUT', memHint);
     if (input.action === 'read') {
-      if (input.text === null || input.text === '') delete input.text;
+      delete input.text; delete input.query;
       if (input.limit === null) delete input.limit;
       if (input.offset === null) delete input.offset;
       fields(input, ['action', 'limit', 'offset'], ['action'], memHint);
       optional(input, 'limit', (v) => integer(v, 1, 100, memHint));
       optional(input, 'offset', (v) => integer(v, 0, Number.MAX_SAFE_INTEGER, memHint));
     } else if (input.action === 'search') {
+      delete input.text; delete input.offset;
       if (input.limit === null) delete input.limit;
       fields(input, ['action', 'query', 'limit'], ['action', 'query'], memHint);
       string(input.query, SMALL, true, memHint);
       optional(input, 'limit', (v) => integer(v, 1, 50, memHint));
     } else {
+      delete input.query; delete input.limit; delete input.offset;
       fields(input, ['action', 'text'], ['action', 'text'], memHint);
       string(input.text, TEXT, true, memHint);
     }
@@ -483,45 +551,23 @@ const glossarySchema = {
 };
 const runProperties = { action: { const: 'run' }, problem: str(128 * 1024, true), operatorProfile: str(128 * 1024, true), workerTask: str(128 * 1024, true), timeoutSeconds: int(60, 900) };
 const pagingProperties = { cursor: { type: 'string', minLength: 1, maxLength: 1024, pattern: '^[A-Za-z0-9_-]+$', description: 'Opaque continuation from the same project/asOf observation; not an authority token.' }, limit: int(1, 64) };
-const resultVariants = key => [obj({ action: { const: 'result' }, [key]: idSchema, ...pagingProperties }, ['action', key]),
-  obj({ action: { const: 'result' }, [key]: idSchema, factId: fidSchema })];
-const controlVariants = [obj(runProperties, ['action', 'problem']), ...['status', 'stop', 'setup_status'].map((action) => obj({ action: { const: action }, runId: idSchema }, ['action', 'runId'])), ...resultVariants('runId')];
-controlVariants.push(obj({ action: { const: 'set_tool_mode' }, runId: idSchema, role: { type: 'string', enum: ['main', 'worker', 'verifier'] }, toolMode: { type: 'string', enum: ['minimal', 'light', 'standard', 'full'] } }));
 const reportIssue = obj({ location: str(SMALL, true), issue: str(TEXT, true) });
-const contextSymbol = { ...str(WORKER_CONTEXT_SYMBOL_LIMIT, true), pattern: WORKER_CONTEXT_SYMBOL_PATTERN };
+const contextSymbol = { type: ['string', 'null'], maxLength: WORKER_CONTEXT_SYMBOL_LIMIT, description: 'Only for glossary. Omit for assignment and guidance.' };
 const sgIdSchema = { type: 'string', pattern: SUBGOAL_ID.source };
 const anchorIdSchema = { type: 'string', pattern: ANCHOR_ID.source, description: 'Target subgoalId (sg-*) or 16-character lowercase hex fact_id.' };
 const subgoalStatusSchema = { type: 'string', enum: SUBGOAL_STATUSES };
-const uniqueFidsSchema = { ...list(fidSchema), uniqueItems: true };
-const uniqueSubgoalIdsSchema = { ...list(sgIdSchema), uniqueItems: true };
-const subgoalVariants = [
-  obj({ action: { const: 'create' }, subgoalId: nil(sgIdSchema), title: str(256, true), description: nil(str(16384)), dependsOnFactIds: nil(uniqueFidsSchema), dependsOnSubgoalIds: nil(uniqueSubgoalIdsSchema) }, ['action', 'title']),
-  obj({ action: { const: 'update' }, subgoalId: sgIdSchema, title: str(256, true), description: str(16384), dependsOnFactIds: uniqueFidsSchema, dependsOnSubgoalIds: uniqueSubgoalIdsSchema }, ['action', 'subgoalId']),
-  obj({ action: { const: 'solve' }, subgoalId: sgIdSchema, factIds: { type: 'array', minItems: 1, maxItems: 64, uniqueItems: true, items: fidSchema } }, ['action', 'subgoalId', 'factIds']),
-  obj({ action: { const: 'abandon' }, subgoalId: sgIdSchema, reason: str(2048, true) }, ['action', 'subgoalId', 'reason']),
-  obj({ action: { const: 'reopen' }, subgoalId: sgIdSchema, reason: str(2048, true) }, ['action', 'subgoalId', 'reason']),
-  obj({ action: { const: 'list' }, status: nil(subgoalStatusSchema) }, ['action']),
-  obj({ action: { const: 'get' }, subgoalId: sgIdSchema }, ['action', 'subgoalId']),
-  obj({ action: { const: 'delegate' }, subgoalId: sgIdSchema, extraSeedFactIds: nil(uniqueFidsSchema), workers: nil(int(1, 4)), maxRounds: nil(int(1, 32)), maxAutomaticContinues: nil(int(1, 64)), brief: nil(str(16384)) }, ['action', 'subgoalId']),
-  obj({ action: { const: 'subproject_status' }, subgoalId: nil(sgIdSchema) }, ['action']),
-  obj({ action: { const: 'subproject_message' }, subgoalId: sgIdSchema, message: str(16384, true) }, ['action', 'subgoalId', 'message']),
-  { ...obj({ action: { const: 'subproject_extend' }, subgoalId: sgIdSchema, addAutomaticContinues: nil(int(1, 24)), maxRounds: nil(int(1, 32)) }, ['action', 'subgoalId']),
-    anyOf: [{ required: ['addAutomaticContinues'] }, { required: ['maxRounds'] }] },
-  obj({ action: { const: 'subproject_resume' }, subgoalId: sgIdSchema, maxAutomaticContinues: nil(int(1, 64)) }, ['action', 'subgoalId']),
-  obj({ action: { const: 'subproject_merge' }, subgoalId: sgIdSchema, factIds: { type: 'array', minItems: 1, maxItems: 64, uniqueItems: true, items: fidSchema }, mode: nil({ type: 'string', enum: ['encapsulated', 'closure'] }) }, ['action', 'subgoalId', 'factIds']),
-  obj({ action: { const: 'subproject_abort' }, subgoalId: sgIdSchema, outcome: nil({ type: 'string', enum: ['reclaim', 'abandon'] }), reason: str(2048, true), force: { type: 'boolean' } }, ['action', 'subgoalId', 'reason']),
-];
+const factIdListSchema = list(fidSchema);
+const subgoalIdListSchema = list(sgIdSchema);
 const schemas = {
-  math_research: { ...obj({ ...runProperties, action: { type: 'string', enum: ['run', 'status', 'result', 'stop', 'setup_status', 'set_tool_mode'] }, runId: idSchema, factId: fidSchema, ...pagingProperties, role: { type: 'string', enum: ['main', 'worker', 'verifier'] }, toolMode: { type: 'string', enum: ['minimal', 'light', 'standard', 'full'] } }, ['action']), oneOf: controlVariants },
+  math_research: obj({ ...runProperties, action: { type: 'string', enum: ['run', 'status', 'result', 'stop', 'setup_status', 'set_tool_mode'] }, runId: idSchema, factId: fidSchema, ...pagingProperties, role: { type: 'string', enum: ['main', 'worker', 'verifier'] }, toolMode: { type: 'string', enum: ['minimal', 'light', 'standard', 'full'] } }, ['action']),
   gm_add: obj({ kind: { type: 'string', enum: KINDS }, claim: str(TEXT, true), evidence: { ...str(), description: 'Proof or construction text (string only, omit instead of null). Required non-empty for conclusion, example, counterexample, proof_attempt, or verifiable:true.' }, verifiable: { type: ['boolean', 'null'] }, glossary: glossarySchema, links: nil(dictionary) }, ['kind', 'claim']),
-  [WORKER_CONTEXT_TOOL]: { ...obj({ section: { type: 'string', enum: WORKER_CONTEXT_SECTIONS }, symbol: contextSymbol }, ['section']),
-    oneOf: WORKER_CONTEXT_SECTIONS.map(section => obj({ section: { const: section }, ...(section === 'glossary' ? { symbol: contextSymbol } : {}) })) },
+  [WORKER_CONTEXT_TOOL]: obj({ section: { type: 'string', enum: WORKER_CONTEXT_SECTIONS }, symbol: contextSymbol }, ['section']),
   gm_search: obj({ query: str(SMALL), kinds: nil(list({ type: 'string', enum: KINDS })), limit_per_kind: int(1, ITEMS), include_verified: { type: 'boolean', description: 'Include entries already promoted and marked verified (default false).' }, include_folded: { type: 'boolean', description: 'Include entries attached to solved or abandoned subgoals (default false).' } }, ['query']),
   gm_recent: obj({ limit: int(1, 50), kinds: nil(list({ type: 'string', enum: KINDS })), author: nil(str(128, true)), subgoal: nil(str(128, true)), before_id: nil({ ...fidSchema, minLength: 16, maxLength: 16 }), include_verified: { type: 'boolean', description: 'Include entries already marked verified (default false).' }, include_folded: { type: 'boolean', description: 'Include entries attached to solved or abandoned subgoals (default false).' } }, []),
   gm_get: obj({ id: { ...fidSchema, minLength: 16, maxLength: 16 } }),
   fact_graph_map: obj({ include_solved_subgoals: { type: 'boolean', description: 'Also include compact solved-subgoal summaries (default false).' } }, []),
   graph_neighbors: obj({ anchorId: anchorIdSchema, depth: { type: 'integer', enum: [1, 2], description: 'Neighborhood hop radius (1 or 2, default 1).' }, include_folded: { type: 'boolean', description: 'Include solved/abandoned subgoals and their folded local memories (default false).' }, include_verified: { type: 'boolean', description: 'Include global-memory entries already marked verified (default false).' } }, ['anchorId']),
-  math_subgoal: { ...obj({ action: { type: 'string', enum: SUBGOAL_ACTIONS }, subgoalId: nil(sgIdSchema), title: str(256, true), description: nil(str(16384)), dependsOnFactIds: nil(uniqueFidsSchema), dependsOnSubgoalIds: nil(uniqueSubgoalIdsSchema), factIds: { type: 'array', minItems: 1, maxItems: 64, uniqueItems: true, items: fidSchema }, reason: str(2048, true), status: nil(subgoalStatusSchema), extraSeedFactIds: nil(uniqueFidsSchema), workers: nil(int(1, 4)), maxRounds: nil(int(1, 32)), maxAutomaticContinues: nil(int(1, 64)), brief: nil(str(16384)), message: str(16384, true), addAutomaticContinues: nil(int(1, 24)), mode: nil({ type: 'string', enum: ['encapsulated', 'closure'] }), outcome: nil({ type: 'string', enum: ['reclaim', 'abandon'] }), force: { type: 'boolean' } }, ['action']), oneOf: subgoalVariants },
+  math_subgoal: obj({ action: { type: 'string', enum: SUBGOAL_ACTIONS }, subgoalId: nil(sgIdSchema), title: str(256, true), description: nil(str(16384)), dependsOnFactIds: nil(factIdListSchema), dependsOnSubgoalIds: nil(subgoalIdListSchema), factIds: { type: 'array', minItems: 1, maxItems: 64, items: fidSchema }, reason: str(2048, true), status: nil(subgoalStatusSchema), extraSeedFactIds: nil(factIdListSchema), workers: nil(int(1, 4)), maxRounds: nil(int(1, 32)), maxAutomaticContinues: nil(int(1, 64)), brief: nil(str(16384)), message: str(16384, true), addAutomaticContinues: nil(int(1, 24)), mode: nil({ type: 'string', enum: ['encapsulated', 'closure'] }), outcome: nil({ type: 'string', enum: ['reclaim', 'abandon'] }), force: { type: 'boolean' } }, ['action']),
   [REFERENCE_READ_TOOL]: obj({
     action: { type: 'string', enum: REFERENCE_READ_ACTIONS, description: 'Read-only action: list, docs, fact_graph_map, fact_search, fact_get, graph_neighbors, gm_recent, gm_search, or gm_get.' },
     projectId: nil({ ...idSchema, pattern: '^project-[a-z0-9][a-z0-9-]{0,59}$', description: 'Mounted reference project ID (project-..., from action:"list"). Omit when only 1 reference project is mounted; required when multiple are mounted. Never pass a label or path.' }),
@@ -549,7 +595,7 @@ const schemas = {
     thinkingLevel: nil({ ...str(128, true), description: 'Optional thinking level override for spawn; omit to use saved explorer default.' }),
     timeoutSeconds: nil({ ...int(MIN_EXPLORE_TIMEOUT_SECONDS, MAX_EXPLORE_TIMEOUT_SECONDS), description: `Optional per-turn timeout in seconds (${MIN_EXPLORE_TIMEOUT_SECONDS}..${MAX_EXPLORE_TIMEOUT_SECONDS}, default 600).` }),
   }, ['action']),
-  fact_submit: obj({ statement: str(TEXT, true), proof: { ...str(TEXT, true), description: 'Complete proof text. Include every external citation needed by the verifier with precise theorem, hypotheses and source locator; candidate metadata is intentionally not sent to the verifier.' }, predecessors: nil({ ...list(fidSchema), uniqueItems: true }), glossary_introduces: glossarySchema, intuition: { ...str(), description: 'Optional informal intuition string (omit instead of null).' },
+  fact_submit: obj({ statement: str(TEXT, true), proof: { ...str(TEXT, true), description: 'Complete proof text. Include every external citation needed by the verifier with precise theorem, hypotheses and source locator; candidate metadata is intentionally not sent to the verifier.' }, predecessors: nil(list(fidSchema)), glossary_introduces: glossarySchema, intuition: { ...str(), description: 'Optional informal intuition string (omit instead of null).' },
     source_id: { ...nil(str(SMALL)), description: 'Optional GLOBAL MEMORY finding ID being promoted, not an arXiv ID.' },
     external_refs: { ...nil(list(dictionary)), description: 'Mutable bibliography metadata, excluded from fact-ID hashing. Illustrative entry only: {"key":"HL26","authors":["Han","Liu"],"title":"...","arxiv":"2603.03817","year":2026,"cited_for":"Theorem 1.2"}. Ground actual entries in sources; this example is not evidence. Also place verifier-needed citations in proof text; metadata is not supplied to the verifier.' } }, ['statement', 'proof']),
   fact_search: obj({ query: str(SMALL), limit: int(1, ITEMS) }, ['query']),
@@ -557,12 +603,9 @@ const schemas = {
   fact_revoke: obj({ fact_id: fidSchema, reason: str(SMALL, true) }),
   search_arxiv_theorems: obj({ query: str(16384, true), num_results: int(1, 100) }, ['query']),
   math_assign: obj({ task: str(128 * 1024, true) }),
-  math_local_memory: { ...obj({ action: { type: 'string', enum: ['read', 'append', 'search'] }, text: str(TEXT, true), query: str(SMALL, true), limit: int(1, 100), offset: int(0, Number.MAX_SAFE_INTEGER) }, ['action']),
-    oneOf: [
-      obj({ action: { const: 'read' }, limit: int(1, 100), offset: int(0, Number.MAX_SAFE_INTEGER) }, ['action']),
-      obj({ action: { const: 'append' }, text: str(TEXT, true) }, ['action', 'text']),
-      obj({ action: { const: 'search' }, query: str(SMALL, true), limit: int(1, 50) }, ['action', 'query']),
-    ] },
+  math_local_memory: obj({ action: { type: 'string', enum: ['read', 'append', 'search'], description: 'Use only the fields for the selected action. Never pad the other actions.' },
+    text: { type: ['string', 'null'], maxLength: TEXT, description: 'Append only; must be non-empty.' }, query: { type: ['string', 'null'], maxLength: SMALL, description: 'Search only; must be non-empty.' },
+    limit: { ...int(0, 100), type: ['integer', 'null'], description: 'Read: 1..100. Search: 1..50. Omit for append.' }, offset: { ...int(0, Number.MAX_SAFE_INTEGER), type: ['integer', 'null'], description: 'Read only.' } }, ['action']),
   math_verification_report: obj({ verification_report: obj({ summary: str(), critical_errors: list(reportIssue), gaps: list(reportIssue) }), verdict: { type: 'string', enum: ['correct', 'wrong'] }, repair_hints: str() }),
 };
 const workerPolicySchema = { ...obj({ maxRounds: int(0, Number.MAX_SAFE_INTEGER), roundTimeoutSeconds: int(1, MAX_TIMER_SECONDS),
@@ -594,73 +637,40 @@ const referenceProjectIdsSchema = {
   type: 'array',
   minItems: 1,
   maxItems: MAX_PROJECT_REFERENCES,
-  uniqueItems: true,
   items: { ...idSchema, pattern: '^project-[a-z0-9][a-z0-9-]{0,59}$' },
   description: 'Mounted reference projectId(s) to detach.',
 };
-const projectVariants = [
-  obj({ action: { const: 'operator_read' } }),
-  obj({ action: { const: 'operator_save' }, answers: operatorAnswersSchema }),
-  obj({ action: { const: 'create' }, problem: problemSchema, operatorProfile: operatorProfileSchema, workerPolicy: workerPolicySchema, workers: workersSchema, startGoal: { type: 'boolean' }, referenceProjects: referenceProjectsSchema }, ['action', 'problem']),
-  obj({ action: { const: 'list' } }),
-  obj({ action: { const: 'graph' }, projectId: idSchema }),
-  obj({ action: { const: 'dashboard_snapshot' }, projectId: idSchema }),
-  obj({ action: { const: 'dashboard_overview' }, projectId: idSchema }),
-  ...['dashboard_follow', 'dashboard_unfollow'].map(action => obj({ action: { const: action }, projectId: idSchema })),
-  obj({ action: { const: 'doctor' }, projectId: idSchema }),
-  obj({ action: { const: 'resume_setup' }, projectId: { ...idSchema, pattern: '^project-[a-z0-9][a-z0-9-]{0,59}$' } }),
-  obj({ action: { const: 'ipc_usage' }, projectId: idSchema }),
-  obj({ action: { const: 'set_max_rounds' }, projectId: idSchema, maxRounds: int(0, Number.MAX_SAFE_INTEGER) }),
-  obj({ action: { const: 'attach_reference' }, projectId: idSchema, referenceProjects: referenceProjectsSchema }),
-  obj({ action: { const: 'detach_reference' }, projectId: idSchema, referenceProjectIds: referenceProjectIdsSchema }),
-  obj({ action: { const: 'recheck' }, projectId: idSchema, workerId: workerIdSchema, runId: idSchema }),
-  obj({ action: { const: 'reconcile_runs' }, projectId: idSchema, runIds: { type: 'array', minItems: 1, maxItems: 64, uniqueItems: true, items: { ...idSchema, pattern: '^run-[a-z0-9][a-z0-9-]{0,59}$' } }, mode: { type: 'string', enum: ['inspect', 'apply'] } }, ['action', 'projectId', 'mode']),
-  obj({ action: { const: 'worker_models' }, projectId: idSchema, offset: int(0, Number.MAX_SAFE_INTEGER), limit: int(1, 64) }, ['action', 'projectId']),
-  obj({ action: { const: 'verification_reads' }, projectId: idSchema, runId: idSchema, submissionId: idSchema }),
-  obj({ action: { const: 'finalize' }, projectId: idSchema, paperId: idSchema, factIds: { type: 'array', minItems: 1, maxItems: 64, uniqueItems: true, items: fidSchema } }, ['action', 'projectId']),
-  obj({ action: { const: 'summary' }, projectId: idSchema, language: languageSchema }, ['action', 'projectId']),
-  ...['summary_status', 'summary_result', 'summary_stop'].map(action => obj({ action: { const: action }, projectId: idSchema, reportId: idSchema }, ['action', 'projectId', 'reportId'])),
-  ...resultVariants('projectId'),
-  ...['status', 'start', 'stop'].map((action) => obj({ action: { const: action }, projectId: idSchema,
-    ...(['start', 'stop'].includes(action) ? { workerId: workerIdSchema } : {}), ...(action === 'start' ? { timeoutSeconds: int(60, MAX_TIMER_SECONDS), ...dispatchProperties } : {}),
-    ...(action === 'stop' ? { force: { type: 'boolean' } } : {}) }, ['action', 'projectId'])),
-];
-const projectSchema = { ...obj({ action: { type: 'string', enum: ['operator_read', 'operator_save', 'ipc_usage', 'set_max_rounds', 'attach_reference', 'detach_reference', 'create', 'resume_setup', 'list', 'status', 'start', 'stop', 'result', 'graph', 'dashboard_snapshot', 'dashboard_overview', 'dashboard_follow', 'dashboard_unfollow', 'worker_models', 'doctor', 'recheck', 'reconcile_runs', 'verification_reads', 'finalize', 'summary', 'summary_status', 'summary_result', 'summary_stop'] },
-  answers: operatorAnswersSchema, problem: problemSchema, operatorProfile: operatorProfileSchema, workerPolicy: workerPolicySchema, maxRounds: int(0, Number.MAX_SAFE_INTEGER), workers: workersSchema, startGoal: { type: 'boolean' }, referenceProjects: referenceProjectsSchema, referenceProjectIds: referenceProjectIdsSchema, ...dispatchProperties, projectId: idSchema, workerId: workerIdSchema, runId: idSchema, runIds: { type: 'array', minItems: 1, maxItems: 64, uniqueItems: true, items: { ...idSchema, pattern: '^run-[a-z0-9][a-z0-9-]{0,59}$' } }, submissionId: idSchema, timeoutSeconds: int(60, 900), force: { type: 'boolean' }, factId: fidSchema, ...pagingProperties, offset: int(0, Number.MAX_SAFE_INTEGER),
-  paperId: idSchema, factIds: { type: 'array', minItems: 1, maxItems: 64, uniqueItems: true, items: fidSchema }, language: languageSchema, reportId: idSchema,
-  mode: { type: 'string', enum: ['inspect', 'apply'] } }, ['action']), oneOf: projectVariants };
+const projectSchema = obj({ action: { type: 'string', enum: ['operator_read', 'operator_save', 'ipc_usage', 'set_max_rounds', 'attach_reference', 'detach_reference', 'create', 'resume_setup', 'list', 'status', 'start', 'stop', 'result', 'graph', 'dashboard_snapshot', 'dashboard_overview', 'dashboard_follow', 'dashboard_unfollow', 'worker_models', 'doctor', 'recheck', 'reconcile_runs', 'verification_reads', 'finalize', 'summary', 'summary_status', 'summary_result', 'summary_stop'] },
+  answers: operatorAnswersSchema, problem: problemSchema, operatorProfile: operatorProfileSchema, workerPolicy: workerPolicySchema, maxRounds: int(0, Number.MAX_SAFE_INTEGER), workers: workersSchema, startGoal: { type: 'boolean' }, referenceProjects: referenceProjectsSchema, referenceProjectIds: referenceProjectIdsSchema, ...dispatchProperties, projectId: idSchema, workerId: workerIdSchema, runId: idSchema, runIds: { type: 'array', minItems: 1, maxItems: 64, items: { ...idSchema, pattern: '^run-[a-z0-9][a-z0-9-]{0,59}$' } }, submissionId: idSchema, timeoutSeconds: int(60, 900), force: { type: 'boolean' }, factId: fidSchema, ...pagingProperties, offset: int(0, Number.MAX_SAFE_INTEGER),
+  paperId: idSchema, factIds: { type: 'array', minItems: 1, maxItems: 64, items: fidSchema }, language: languageSchema, reportId: idSchema,
+  mode: { type: 'string', enum: ['inspect', 'apply'] } }, ['action']);
 const goalIdentity = { projectId: { ...idSchema, pattern: '^project-[a-z0-9][a-z0-9-]{0,59}$' },
   goalId: { ...idSchema, pattern: '^goal-[a-z0-9][a-z0-9-]{0,59}$' }, generation: int(1, Number.MAX_SAFE_INTEGER) };
 const restartAuthorizationSchema = obj({ resume: { type: 'string', enum: ['none', 'preserve-budget'] } });
 const completionNarrativeSchema = { ...str(64 * 1024, true), description: 'Optional concise RESEARCH_NARRATIVE.md handoff summary written on completion for downstream paper editing.' };
-const goalVariants = [
-  obj({ action: { const: 'start' }, projectId: goalIdentity.projectId, authorized: { const: true }, maxAutomaticContinues: int(0, Number.MAX_SAFE_INTEGER), restartAuthorization: restartAuthorizationSchema }, ['action', 'projectId', 'authorized']),
-  ...['resume', 'status', 'pause', 'stop'].map(action => obj({ action: { const: action }, projectId: goalIdentity.projectId,
-    ...(action === 'resume' ? { maxAutomaticContinues: int(0, Number.MAX_SAFE_INTEGER) } : {}),
-    ...(action === 'stop' ? { force: { type: 'boolean' } } : {}) }, ['action', 'projectId'])),
-  ...['wait', 'continue_work'].map(action => obj({ action: { const: action }, ...goalIdentity })),
-  { ...obj({ action: { const: 'acknowledge' }, ...goalIdentity, controlAt: int(0, Number.MAX_SAFE_INTEGER), auditAt: int(0, Number.MAX_SAFE_INTEGER) }, ['action', ...Object.keys(goalIdentity)]),
-    anyOf: [{ required: ['controlAt'] }, { required: ['auditAt'] }] },
-  obj({ action: { const: 'complete' }, ...goalIdentity, factIds: { type: 'array', minItems: 1, maxItems: 64, uniqueItems: true, items: fidSchema }, narrative: completionNarrativeSchema }, ['action', ...Object.keys(goalIdentity), 'factIds']),
-];
-const goalSchema = { ...obj({ action: { type: 'string', enum: ['start', 'resume', 'status', 'pause', 'stop', 'acknowledge', 'wait', 'continue_work', 'complete'] },
-  ...goalIdentity, authorized: { const: true }, maxAutomaticContinues: int(0, Number.MAX_SAFE_INTEGER), restartAuthorization: restartAuthorizationSchema, force: { type: 'boolean' }, controlAt: int(0, Number.MAX_SAFE_INTEGER), auditAt: int(0, Number.MAX_SAFE_INTEGER),
-  factIds: { type: 'array', minItems: 1, maxItems: 64, uniqueItems: true, items: fidSchema }, narrative: completionNarrativeSchema }, ['action', 'projectId']), oneOf: goalVariants };
+const goalSchema = obj({ action: { type: 'string', enum: ['start', 'resume', 'status', 'pause', 'stop', 'acknowledge', 'wait', 'continue_work', 'complete'] },
+  ...goalIdentity, authorized: { const: true }, maxAutomaticContinues: int(0, Number.MAX_SAFE_INTEGER), newMain: { type: 'boolean' }, restartAuthorization: restartAuthorizationSchema, force: { type: 'boolean' }, controlAt: int(0, Number.MAX_SAFE_INTEGER), auditAt: int(0, Number.MAX_SAFE_INTEGER),
+  factIds: { type: 'array', minItems: 1, maxItems: 64, items: fidSchema }, narrative: completionNarrativeSchema }, ['action', 'projectId']);
+const actionSchemas = { math_research: schemas.math_research, math_project: projectSchema, math_subgoal: schemas.math_subgoal, math_goal: goalSchema };
 const MAIN_GOAL_ACTIONS = ['status', 'resume', 'acknowledge', 'wait', 'continue_work', 'pause', 'stop', 'complete'];
-const mainGoalVariants = [
-  obj({ action: { const: 'resume' }, projectId: goalIdentity.projectId }, ['action', 'projectId']),
-  ...goalVariants.filter(variant => MAIN_GOAL_ACTIONS.includes(variant.properties.action.const) && variant.properties.action.const !== 'resume'),
-];
-const mainGoalSchema = { ...obj({ ...Object.fromEntries(Object.entries(goalSchema.properties).filter(([key]) => !['authorized', 'maxAutomaticContinues', 'restartAuthorization'].includes(key))),
-  action: { type: 'string', enum: MAIN_GOAL_ACTIONS } }, ['action', 'projectId']),
-  oneOf: mainGoalVariants };
+// Optional columns on the flat transport may contain empty placeholders. The action
+// validator above enforces the exact ID, generation, timestamps and facts when consumed.
+const mainGoalSchema = obj({ action: { type: 'string', enum: MAIN_GOAL_ACTIONS, description: 'Send only the selected action’s fields. Status, pause and resume use projectId only.' },
+  projectId: goalIdentity.projectId,
+  goalId: { type: ['string', 'null'], maxLength: 64, description: 'Exact goal-* ID for acknowledge, wait, continue_work and complete.' },
+  generation: { type: ['integer', 'null'], minimum: 0, maximum: Number.MAX_SAFE_INTEGER, description: 'Positive current generation, with goalId.' },
+  controlAt: { ...int(0, Number.MAX_SAFE_INTEGER), type: ['integer', 'null'], description: 'Acknowledge only.' },
+  auditAt: { ...int(0, Number.MAX_SAFE_INTEGER), type: ['integer', 'null'], description: 'Acknowledge only.' },
+  force: { type: ['boolean', 'null'], description: 'Stop only. Omit unless immediate worker termination is intended.' },
+  factIds: { type: ['array', 'null'], maxItems: 64, items: fidSchema, description: 'Complete only: one or more verified IDs.' },
+  narrative: { ...str(64 * 1024), type: ['string', 'null'], description: completionNarrativeSchema.description } }, ['action']);
 const MAIN_GOAL_PERMISSION = { auto: 'allow',
   description: 'Bound project main only: inspect, resume, and update an already authorized Goal, including requesting its workers to stop. Does not start new Goals or replenish continuation allowances. Ask mode may still require human confirmation.',
   sideEffect: { updatesGoalState: true, mayStopProjectWorkers: true, startsNewGoal: false, replenishesContinuationAllowance: false } };
 const PROJECT_MAIN_TOOLS = new Set(['math_assign', 'gm_add', 'gm_search', 'gm_recent', 'gm_get', 'fact_search', 'fact_get', 'fact_revoke', 'fact_graph_map', 'graph_neighbors', 'math_subgoal', REFERENCE_READ_TOOL, EXPLORE_TOOL, 'search_arxiv_theorems']);
 const descriptions = {
   math_goal_main: 'Bound project main only. Control an already authorized Goal from its bound project main. Use status, resume, acknowledge, wait, continue_work, pause, stop, or complete with the current projectId (and exact goalId/generation for acknowledge/wait/continue_work/complete). Resume reactivates this project’s paused, stopped, blocked, or parked historical Goal after restart without replenishing a capped continuation allowance; if resume fails with PROJECT_WORKER_UNSETTLED after restart, call math_project({action:"reconcile_runs", projectId, mode:"inspect"|"apply"}) or recheck to settle confirmed terminal historical worker runs, then retry resume. Acknowledge only substantive reviews performed; wait requires all pending reviews to be acknowledged. Pause stops automatic main inputs while workers continue. Stop and complete request project workers to stop; stop.force requests immediate termination. Complete records the main decision after checking the supplied canonical facts exist; it does not assess target coverage or perform the creator’s finalize action.',
-  math_goal: 'Manage the project main Goal (creator-only for start; creator or bound main for resume/status/pause/stop). Note: math_project create already activates the project Goal and starts Main in one step by default (startGoal defaults to true); only call math_goal start when the project was created with startGoal:false (or when a custom maxAutomaticContinues/restartAuthorization is needed). Prerequisite for start: the project created via math_project create MUST first finish setup and reach state="ready" (wait for the create taskId to settle or check math_project status before calling math_goal start). Starting the Goal activates the bound Main session so Main reads OPERATOR.md (including any worker roster or per-worker model/thinkingLevel preferences passed in operatorProfile), assigns tasks via math_assign, and starts workers via math_project start. Starting long-term research requires prior explicit operator authorization and authorized:true; only the creator may start. Only start accepts restartAuthorization:{resume:"none"|"preserve-budget"}; omission means no automatic restart. On App restart, old Goals stay parked and do not auto-resume. Either the creator (math_goal resume) or the bound main (math_goal_main resume) may explicitly resume a paused, stopped, or parked historical Goal after its own binding, budget and cleanup checks; parent main may also resume delegated subprojects via math_subgoal subproject_resume. preserve-budget retains its reservation policy; restarting the App never widens this authorization. start/resume.maxAutomaticContinues (creator-only) sets the continuation reservation limit: omitted or 0 means unlimited; positive values count reservations, not model calls or mathematical progress. Deadline reviews do not consume reservations. Exhaustion leaves the Goal active in budget wait; reviews, continue_work and global memory do not refill it. Creator pause/resume starts a new epoch and resets reservations. Acknowledge due reviews after substantive review work with exact goalId, generation and controlAt/auditAt; wait only when no review is pending. continue_work resumes useful work in an active Goal. Pause stops automatic main inputs while existing workers continue; stop or complete also requests worker stopping, and stop.force requests immediate termination. complete checks fact existence, not target coverage, and does not perform creator-only math_project finalize.',
+  math_goal: 'Manage the project main Goal (creator-only for start; creator or bound main for resume/status/pause/stop). When the operator explicitly requests recovery with a fresh Main, use resume with newMain:true. It binds a new session to the same project and sends the resumed Goal to it; the old session does not need to be idle. Note: math_project create already activates the project Goal and starts Main in one step by default (startGoal defaults to true); only call math_goal start when the project was created with startGoal:false (or when a custom maxAutomaticContinues/restartAuthorization is needed). Prerequisite for start: the project created via math_project create MUST first finish setup and reach state="ready" (wait for the create taskId to settle or check math_project status before calling math_goal start). Starting the Goal activates the bound Main session so Main reads OPERATOR.md (including any worker roster or per-worker model/thinkingLevel preferences passed in operatorProfile), assigns tasks via math_assign, and starts workers via math_project start. Starting long-term research requires prior explicit operator authorization and authorized:true; only the creator may start. Only start accepts restartAuthorization:{resume:"none"|"preserve-budget"}; omission means no automatic restart. On App restart, old Goals stay parked and do not auto-resume. Either the creator (math_goal resume) or the bound main (math_goal_main resume) may explicitly resume a paused, stopped, or parked historical Goal after its own binding, budget and cleanup checks; parent main may also resume delegated subprojects via math_subgoal subproject_resume. preserve-budget retains its reservation policy; restarting the App never widens this authorization. start/resume.maxAutomaticContinues (creator-only) sets the continuation reservation limit: omitted or 0 means unlimited; positive values count reservations, not model calls or mathematical progress. Deadline reviews do not consume reservations. Exhaustion leaves the Goal active in budget wait; reviews, continue_work and global memory do not refill it. Creator pause/resume starts a new epoch and resets reservations. Acknowledge due reviews after substantive review work with exact goalId, generation and controlAt/auditAt; wait only when no review is pending. continue_work resumes useful work in an active Goal. Pause stops automatic main inputs while existing workers continue; stop or complete also requests worker stopping, and stop.force requests immediate termination. complete checks fact existence, not target coverage, and does not perform creator-only math_project finalize.',
   math_research: 'Run bounded research with saved roles. run requires user authorization, lasts at most 900 seconds and uses at most 3 worker turns. status and result inspect without restarting; pending/finished does not establish the whole problem. result can deliver one complete proof attachment. stop requests termination. setup_status reads role setup; set_tool_mode saves a mode after the run stops and does not grant Host permissions.',
   math_project: 'Manage projects with saved roles. Any external Hana assistant (any ordinary user chat, not App-owned internal main/worker/verifier/paper sessions) has operator access to list, inspect, and manage Hana Math projects (including list, status, result, graph, dashboard_snapshot, dashboard_overview, dashboard_follow, dashboard_unfollow, ipc_usage, set_max_rounds, stop, recheck, reconcile_runs, doctor, verification_reads, finalize, summary*, resume_setup, and math_goal); bound-main-only actions (math_assign, math_project start, worker_models, math_goal_main) remain restricted to each project’s bound Main session. Creator startup workflow (follow in order when the user asks to configure a project and launch research): (1) Optionally call math_context({action:"role_status"}) to verify main/worker/verifier/explorer roles have saved models (if unconfigured, ask the user to configure them in Math settings), and math_project({action:"operator_read"}) to check shared preferences. (2) Call math_project({action:"create", problem, workers, workerPolicy, operatorProfile, startGoal}): set workers (1..7, default 1, fixed at create as worker-1..worker-N), optional workerPolicy ({maxRounds, roundTimeoutSeconds, roundDelaySeconds, maxConsecutiveFailures}; omit or {} for Danus defaults 0/14400/5/5; maxRounds:0 is unlimited), and put any user-requested per-worker model/thinkingLevel preferences, worker roster, or research constraints in operatorProfile (omit to snapshot saved operator_save preferences). By default (startGoal omitted or true), create activates the project Goal and sends one combined kickoff message to Main automatically once setup finishes—no separate math_goal start call is needed. Pass startGoal:false ONLY when the user explicitly wants to create an idle project without activating Goal or starting Main (0 tokens until started later via math_goal start). Do NOT call math_assign, math_project worker_models, or math_project start from the creator chat or another external assistant chat: those are bound-main-only; Main reads OPERATOR.md and configures/assigns/starts each worker itself. (3) create returns {state:"queued", projectId, taskId} asynchronously; wait for taskId to settle (or check math_project({action:"status", projectId})) until state="ready". dashboard_follow and dashboard_unfollow require an explicit user request in an external Hana assistant chat and only accept projectId. They grant or revoke permission for local Σ to keep following that project across restarts, for verified new activity or a confirmed terminal result associated with that project. App startup does not replay old research; an unfinished previous run can block that project’s next worker, without requiring other projects to recover it. If the project already ended and no terminal dashboard was archived, explicit follow may show its current saved results read-only when all research is confirmed idle and no active or trusted terminal view takes precedence. The reading basis is not an end time. Never infer consent or migrate an older project without it. These actions do not select an arbitrary dashboard target, start, stop or resume a Goal or worker, or change .hanamathboard document permissions. dashboard_snapshot is operator-only: export one complete fact-graph snapshot as a same-conversation attachment; no automatic refresh. dashboard_overview is operator-only: read one point-in-time project summary with counts, verdicts and sampling time; no finding bodies, attachment or automatic refresh. ipc_usage is an operator-only, non-atomic App-wide managed IPC capacity read, not project attribution or cleanup. Creator or bound main (or parent main for a delegated subproject): recheck requires explicit projectId, workerId and runId (no all/default worker), actively rechecks a loaded terminal worker run with a transient recovery fence and may remove schedules, abort sessions, fail tasks. It is not read-only or doctor and never starts/replays research. mutationAttempts are cumulative attempts for the shared cleanup job, not successful actions or actions initiated by a joiner; recheckPending means that job is still in flight. RECHECK_NOT_NEEDED means no current recovery fence and no reconciliation by this request, not proof of resource readiness or credit for a historical request. Creator or bound main (or parent main for a delegated subproject): reconcile_runs accepts projectId, mode ("inspect" or "apply"), and optional runIds (omitted covers all project runs). inspect reports per-run concrete settlement blockers (sessions, tasks, core tasks, schedules, submissions, pending mutations, flags) without writes. apply verifies run ownership and Host state, settles confirmed terminal runs (preserving true terminal state/error) and pre-restart deferred historical running/queued runs (confirming Host stop/terminal state and persisting them as interrupted, while still blocking live in-process runs with RUN_ACTIVE) without replaying work or promoting unverified submissions to facts, persists settlement idempotently, and reports exact missing evidence when insufficient. Bound main only: doctor reads loaded project/Goal/run/Core diagnostics without refreshing, repairing or replaying; unknown remains unknown and does not certify recovery readiness. worker_models reads the current model directory with offset (default 0) and limit (default 32, maximum 64), supported thinking levels and persistent permission status. Optional model/thinkingLevel on math_assign replace pending choices; start overrides supplied fields and inherits others. Omission uses saved-role/model defaults without changing presets. create requires operator authorization and the original problem; optional referenceProjects mounts 1..8 existing Hana Math projects read-only as background reference visible to Main and Workers via math_reference_read (invisible to Verifier; never enters current project Fact Graph); attach_reference and detach_reference add/update or remove mounted read-only reference projects on an existing project mid-flight (open to any external Hana assistant); workerPolicy overrides Danus round defaults; workers fixes worker-1..worker-N. set_max_rounds is creator-only (any external Hana assistant): updates a configured project’s workerPolicy.maxRounds (0 means unlimited) for subsequent worker starts without changing other policy fields, running or historical runs, or legacy projects without workerPolicy. multi-worker start requires workerId; stop without it stops all. Runs have no total timeout unless timeoutSeconds is set; stop waits for a round boundary unless force is true. result returns preview pages: continue with nextCursor from the same asOf and never mix observations; factId returns a complete fact. graph: offline previews of the verified index and predecessor edges, max 2048 facts/32768 edges; drift or size refusal exports nothing. finalize selects headline target facts. summary is creator-only (any external Hana assistant); summary_status, summary_result, and summary_stop use its reportId. For a clean progress report, summary_result stages the original Markdown and, when it can be rendered offline, an HTML attachment with typeset formulas. The top-level fileId is the Markdown. For PDF, in the same conversation, use the staged html.resource.fileId to materialize that HTML attachment, then call the Host office_html-to-pdf tool with its htmlPath and allowJavaScript:false. If HTML was not staged, report html.reason and keep the Markdown; do not print a different source. Deliver the files rather than pasting raw $...$ or LaTeX into the chat. A report refuses revoked or changed captured facts and excludes later facts; metadata records snapshot timing and advancement. For paper writing, polishing, TeX compilation, and delivery, use the Paper Studio tool `math_paper` (open to any Hana assistant, read-only on source projects).',
   gm_add: 'Bound main and worker only. Publish a finding to shared global memory (claim + evidence). Verifiable kinds (conclusion/example/counterexample/proof_attempt) require explicit evidence; judgments (plan/direction/obstacle/master_guidance/elaboration) do not. Define your symbols in glossary and reuse project terminology.',
@@ -1176,7 +1186,14 @@ export async function registerMathResearch(sdk, researchService, projects, { pap
         ? 'Bound main only. Assign a task. A project main may specify workerId; omission selects worker-1 only in a single-worker project. Multiple workers require workerId (PROJECT_WORKER_REQUIRED). Optional subgoalId (sg-* or null) binds the worker to an active subgoal (or unbinds it); multiple workers may share one subgoalId, and bound workers automatically stamp links.subgoal on gm_add unless explicitly overridden. Optional model {provider,id} and thinkingLevel replace the pending dispatch for this assignment; omission clears previous choices. Start overrides individual supplied fields and inherits the others. Explicit thinking must match the selected model support and requires a persistent hard grant. Assignment does not start research. ' + WORKER_DISPLAY_TITLE_GUIDANCE
         : descriptions[name] + (name === 'math_research' ? ' Without factId, result returns preview-only pages. Continue with nextCursor; never mix different asOf observations. Use factId for a complete proof.'
           : name === 'math_project' ? ' resume_setup accepts only projectId. Call it only when the user explicitly requests recovery of this exact existing project in its original creation conversation. It only handles a confirmed pre-kickoff Main tool-selection failure; it may send the original kickoff once, never retries uncertain delivery, and does not recreate the project, settle its failed task, or grant dashboard access. operator_read shows the shared local App profile and its six question fields. If it is empty, ask about the fields one at a time in ordinary conversation; do not infer answers. Use operator_save only for the user’s own explicit answers they have explicitly agreed to share across authorized conversations in this local App and with Main and Worker in future projects. Never save credentials, secrets or chat history. operator_save patches only supplied answers; null removes an answer. spendWarningUsd is a USD warning only, not a spending cap or stop. Neither action starts research. Future create snapshots those answers only when operatorProfile is omitted; existing projects are not changed. Report reads may return historical failures without a tool error; check state and error. Current validation and incomplete export remain tool errors.' : '');
-      const registration = await sdk.tools.register({ name, description, parameters: structuredClone(parameters),
+      const published = structuredClone(parameters);
+      if (Object.hasOwn(actionSchemas, name)) {
+        published.properties.action.description = ACTION_ARGUMENTS;
+        for (const [key, spec] of Object.entries(published.properties)) {
+          if (!published.required.includes(key)) allowEmptyTransportField(spec, key);
+        }
+      }
+      const registration = await sdk.tools.register({ name, description, parameters: published,
         ...(name === 'math_goal_main' ? { sessionPermission: structuredClone(MAIN_GOAL_PERMISSION) }
           : name === 'fact_get' || name === 'gm_recent' || name === 'gm_get' || name === 'fact_graph_map' || name === 'graph_neighbors' || name === WORKER_CONTEXT_TOOL || name === REFERENCE_READ_TOOL ? { sessionPermission: { readOnly: true } } : {}),
         async execute(args) { return execute(name, args); } });

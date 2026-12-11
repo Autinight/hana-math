@@ -157,11 +157,18 @@ def run(request_arg, result_arg):
     source = plain(entry.parent.parent / 'engine' / 'src', directory=True)
     for name in ('danus', 'hana_math_engine'):
         tree = plain(source / name, directory=True)
-        for parent, directories, files in os.walk(tree, followlinks=False):
-            for name in directories:
-                plain(Path(parent) / name, directory=True)
-            for name in files:
-                plain(Path(parent) / name)
+        stack = [os.fspath(tree)]
+        while stack:
+            parent_str = stack.pop()
+            with os.scandir(parent_str) as it:
+                for item in it:
+                    info = item.stat(follow_symlinks=False)
+                    mode = info.st_mode
+                    require(not stat.S_ISLNK(mode), 'symlink or nonregular path')
+                    if stat.S_ISDIR(mode):
+                        stack.append(item.path)
+                    else:
+                        require(stat.S_ISREG(mode) and info.st_nlink == 1, 'symlink or nonregular path')
     plain(source / 'hana_math_engine' / 'research.py')
     sys.path.insert(0, str(source))
     from hana_math_engine import research

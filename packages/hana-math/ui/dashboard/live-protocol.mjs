@@ -9,7 +9,7 @@ export const LIVE_ROUTE = '/live-dashboard';
 export const LIVE_ACTIVATE = `${LIVE_ROUTE}/activate`;
 export const EPOCH_HEADER = 'x-hana-math-page-epoch';
 export const SEQUENCE_HEADER = 'x-hana-math-view-sequence';
-export const liveChannels = Object.freeze(['conclusion', 'example', 'counterexample', 'proof_attempt', 'plan',
+export const liveChannels = Object.freeze(['conclusion', 'example', 'counterexample', 'proof_attempt',
   'direction', 'obstacle', 'dead_end', 'verification', 'elaboration', 'master_guidance']);
 export const livePaths = Object.freeze(['/api/overview', '/api/factgraph', '/api/channels', ...liveChannels.map(k => `/api/channel/${k}`)]);
 export const id = value => typeof value === 'string' && /^[!-~]{1,256}$/.test(value);

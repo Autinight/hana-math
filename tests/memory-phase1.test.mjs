@@ -93,9 +93,9 @@ test('Phase 1 tool schemas, validation, routing, and 32 KiB gm_get guardrail', a
 
   // gm_get enforces 16-hex ID and 32 KiB response limit
   assert.equal((await f.execute('gm_get', { id: 'bad' })).isError, true);
-  f.replies['project.gm_get'] = { entry: { id: FID, kind: 'plan', claim: 'ok', evidence: 'short' } };
+  f.replies['project.gm_get'] = { entry: { id: FID, kind: 'direction', claim: 'ok', evidence: 'short' } };
   assert.equal((await f.execute('gm_get', { id: FID })).isError, false);
-  f.replies['project.gm_get'] = { entry: { id: FID, kind: 'plan', claim: 'big', evidence: 'X'.repeat(33000) } };
+  f.replies['project.gm_get'] = { entry: { id: FID, kind: 'direction', claim: 'big', evidence: 'X'.repeat(33000) } };
   const tooBig = await f.execute('gm_get', { id: FID });
   assert.equal(tooBig.isError, true);
   assert.equal(tooBig.details.error.code, 'GM_GET_TEXT_LIMIT');
@@ -103,19 +103,19 @@ test('Phase 1 tool schemas, validation, routing, and 32 KiB gm_get guardrail', a
 
   // math_local_memory supports paginated read and search
   const fWorker = await toolsFixture(t, { nativeProjects: false });
-  assert.equal((await fWorker.execute('math_local_memory', { action: 'read', limit: 25, offset: 5 })).isError, false);
+  assert.equal((await fWorker.execute('math_local_memory', { action: 'read', limit: 25, offset: 5, query: 'progress', text: 'progress' })).isError, false);
   assert.deepEqual(fWorker.calls.at(-1), { method: 'math_local_memory', args: { action: 'read', limit: 25, offset: 5 }, context: CTX });
-  assert.equal((await fWorker.execute('math_local_memory', { action: 'search', query: '筛法 \\zeta', limit: 10 })).isError, false);
+  assert.equal((await fWorker.execute('math_local_memory', { action: 'search', query: '筛法 \\zeta', limit: 10, text: 'unused', offset: 0 })).isError, false);
   assert.deepEqual(fWorker.calls.at(-1), { method: 'math_local_memory', args: { action: 'search', query: '筛法 \\zeta', limit: 10 }, context: CTX });
   for (const bad of [
     { action: 'read', limit: 0 },
     { action: 'read', limit: 101 },
     { action: 'read', offset: -1 },
-    { action: 'read', query: 'nope' },
+    { action: 'read', path: 'foreign' },
     { action: 'search' },
     { action: 'search', query: '   ' },
     { action: 'search', query: 'ok', limit: 51 },
-    { action: 'search', query: 'ok', text: 'extra' },
+    { action: 'append', query: 'unused', limit: 5, offset: 0 },
   ]) {
     const res = await fWorker.execute('math_local_memory', bad);
     assert.equal(res.isError, true, JSON.stringify(bad));
@@ -131,7 +131,7 @@ test('Phase 1 role table and project-core-access isolate verifier and allow main
   assert.equal(researchAppToolNames('verifier').includes('gm_recent'), false);
   assert.equal(researchAppToolNames('verifier').includes('gm_get'), false);
 
-  assert.deepEqual(normalizeProjectCoreArguments('gm_recent', { limit: 10, kinds: ['plan'] }), { limit: 10, kinds: ['plan'] });
+  assert.deepEqual(normalizeProjectCoreArguments('gm_recent', { limit: 10, kinds: ['direction'] }), { limit: 10, kinds: ['direction'] });
   assert.deepEqual(normalizeProjectCoreArguments('gm_get', { id: FID }), { id: FID });
   assert.deepEqual(normalizeProjectCoreArguments('gm_search', { query: 'q', include_verified: true }), { query: 'q', include_verified: true });
   assert.throws(() => normalizeProjectCoreArguments('local_memory_search', { query: 'q' }), { code: 'PROJECT_CORE_FORBIDDEN_OPERATION' });

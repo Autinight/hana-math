@@ -389,14 +389,18 @@ test('Phase 2B end-to-end: worker_context assignment + gm_add backend auto-stamp
 
   // 3. gm_add with other links preserves them AND stamps links.subgoal = 'sg-0001'
   const fid = '0123456789abcdef';
-  const added2 = good(await callTool('gm_add', { kind: 'plan', claim: 'Followup plan', links: { fact_ids: [fid] } }));
+  const added2 = good(await callTool('gm_add', { kind: 'direction', claim: 'Followup direction', links: { fact_ids: [fid] } }));
   const got2 = good(await callTool('gm_get', { id: added2.id }));
   assert.deepEqual(got2.entry.links, { fact_ids: [fid], subgoal: 'sg-0001' });
 
   // 4. gm_add with explicit links.subgoal override keeps the explicit value
-  const added3 = good(await callTool('gm_add', { kind: 'plan', claim: 'Cross-note for sg-0002', links: { subgoal: 'sg-0002' } }));
+  const added3 = good(await callTool('gm_add', { kind: 'direction', claim: 'Cross-note for sg-0002', links: { subgoal: 'sg-0002' } }));
   const got3 = good(await callTool('gm_get', { id: added3.id }));
   assert.deepEqual(got3.entry.links, { subgoal: 'sg-0002' });
+
+  // 4b. Direct service-layer call with free-text links.subgoal is forcibly overwritten with bound sg-0001
+  const addedForced = await service.invoke('gm_add', { kind: 'direction', claim: 'Forced stamp fallback', links: { subgoal: 'free text step' } }, wCtx);
+  assert.deepEqual((await service.invoke('gm_get', { id: addedForced.id }, wCtx)).entry.links, { subgoal: 'sg-0001' });
 
   // 5. gm_add with explicit links.subgoal = null opts out (project-wide finding, NOT stamped)
   const added4 = good(await callTool('gm_add', {
@@ -407,7 +411,7 @@ test('Phase 2B end-to-end: worker_context assignment + gm_add backend auto-stamp
 
   // 6. gm_recent({ subgoal: 'sg-0001' }) sees the two stamped entries only
   const recentSg1 = good(await callTool('gm_recent', { subgoal: 'sg-0001' }));
-  assert.deepEqual(new Set(recentSg1.entries.map(e => e.id)), new Set([added1.id, added2.id]));
+  assert.deepEqual(new Set(recentSg1.entries.map(e => e.id)), new Set([added1.id, added2.id, addedForced.id]));
 
   // 7. Mid-run reassignment switches BOTH math_worker_context and gm_add auto-stamp immediately
   await contexts.assignWorkerTask({ projectId, workerId, task: 'Switch to sg-0002\n', subgoalId: 'sg-0002' });

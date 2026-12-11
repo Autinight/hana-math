@@ -146,7 +146,7 @@ sys.path.insert(0, sys.argv[1])
 from danus.core.factgraph import FactGraph
 from danus.core.global_memory import GlobalMemory
 p=Path(sys.argv[2]); fact=FactGraph(p).add(problem_id=sys.argv[3],author='作者',statement=sys.argv[4],proof='PRIVATE-LIVE-PROOF:'+sys.argv[4]);print(fact)
-GlobalMemory(p).append('plan',sys.argv[4],'PRIVATE-LIVE-EVIDENCE','合作者')`;
+GlobalMemory(p).append('direction',sys.argv[4],'PRIVATE-LIVE-EVIDENCE','合作者')`;
   return (await run(g.packagedPython,['-I','-S','-B','-c',seed,path.join(g.pkg,'engine/src'),shared,projectId,label],childOptions(shared))).stdout.trim();
 }
 
@@ -158,7 +158,7 @@ test('live dashboard uses one slot per bound project across all selections; snap
   const otherRead=await g.f.service.authorizeDashboardView({projectId:other.projectId},origin);
   caller.callToken='changed-after-mint'; caller.sessionPath='/unrelated/path';
   const start=g.f.calls.tasks.length, base=await g.usage();
-  for(const selector of [{view:'overview',projectId:other.projectId},{view:'channel',kind:'_status'}, {view:'factgraph',kind:'plan'}, {view:'gm_add'}, {}])
+  for(const selector of [{view:'overview',projectId:other.projectId},{view:'channel',kind:'_status'}, {view:'channel',kind:'plan'}, {view:'factgraph',kind:'direction'}, {view:'gm_add'}, {}])
     await assert.rejects(read(selector,yes),{code:'PROJECT_INVALID_INPUT'});
   await assert.rejects(read({view:'overview'}),{code:'PROJECT_DASHBOARD_VIEW_GUARD_REQUIRED'});
   await assert.rejects(read({view:'overview'},async()=>true),{code:'PROJECT_DASHBOARD_VIEW_GUARD_REQUIRED'});
@@ -166,12 +166,12 @@ test('live dashboard uses one slot per bound project across all selections; snap
   const av=await read({view:'overview'},yes);assert.equal(av.project,g.p.projectId);assert.equal(av.channel_counts.plan,1);
   const provision=await g.usage();assert.equal(provision.directories-base.directories,1);
   assert.equal((await read({view:'channels'},yes)).channels.length,11);
-  assert.deepEqual((await read({view:'channel',kind:'plan'},yes)).entries.map(e=>e.claim),['项目甲']);
+  assert.deepEqual((await read({view:'channel',kind:'direction'},yes)).entries.map(e=>e.claim),['项目甲']);
   const graph=await read({view:'factgraph'},yes);assert.deepEqual(graph.nodes.map(n=>n.id),[a]);
   assert.equal(graph.nodes[0].proof,'PRIVATE-LIVE-PROOF:项目甲');
   assert.deepEqual(delta(await g.usage(),provision),{directories:0,entries:0,charged:0,logical:0});
   const graph2=await otherRead({view:'factgraph'},yes);assert.deepEqual(graph2.nodes.map(n=>n.id),[b]);
-  assert.deepEqual((await otherRead({view:'channel',kind:'plan'},yes)).entries.map(e=>e.claim),['项目乙']);
+  assert.deepEqual((await otherRead({view:'channel',kind:'direction'},yes)).entries.map(e=>e.claim),['项目乙']);
   assert.equal(g.reads.length,6);assert.equal(g.f.calls.tasks.length-start,6);
   const slots=g.reads.map(r=>r.input.cwd);
   assert.deepEqual(g.reads.map(r=>r.generation),[1,2,3,4,1,2]);
@@ -444,7 +444,7 @@ test('live dashboard checks view and creator again in FIFO and before publishing
   const next=await g.f.service.authorizeDashboardView({projectId:g.p.projectId},origin);
   assert.deepEqual((await next({view:'factgraph'},()=>true)).nodes.map(x=>x.id),[id]);
   assert.equal(g.reads[4].input.cwd,liveSlot.input.cwd);assert.equal(g.reads[4].generation,3);
-  assert.deepEqual((await next({view:'channel',kind:'plan'},()=>true)).entries.map(x=>x.claim),['项目甲']);
+  assert.deepEqual((await next({view:'channel',kind:'direction'},()=>true)).entries.map(x=>x.claim),['项目甲']);
   assert.equal(g.reads[5].input.cwd,liveSlot.input.cwd);assert.equal(g.reads[5].generation,4);
   assert.deepEqual(await g.usage(),capacity);
   assert.deepEqual(await g.beforeHistory(),g.beforeOld);
@@ -548,7 +548,7 @@ test('live tool, document handshake and original Overview route reach settled Pr
   const {updated_at,...overview}=await response.json();
   assert.ok(updated_at>=earliest&&updated_at<=Date.now()/1000);
   assert.deepEqual(overview,{project:g.p.projectId,facts:1,facts_with_predecessors:0,facts_by_author:{作者:1},
-    channel_counts:Object.fromEntries(liveChannels.map(kind=>[kind,kind==='plan'?1:0])),verdicts:{}});
+    channel_counts:Object.fromEntries(liveChannels.map(kind=>[kind,kind==='direction'?1:0])),verdicts:{}});
   assert.deepEqual(fetches.at(-1),{pathname:`${LIVE_ROUTE}/api/overview`,headers});
   assert.equal(g.starts.length,1);assert.equal(g.reads.length,1);
   const [read]=g.reads;assert.equal(read.request.context.projectId,g.p.projectId);
@@ -602,7 +602,7 @@ test('managed owner: eight validated reads retain one budgeted slot, normal writ
   assert.deepEqual(await g.beforeHistory(),g.beforeOld);
   const slotSnapshot=await fingerprint(s);
   const claim = 'Fixture write using a one-shot exchange.';
-  const entry = await g.f.service.invoke('gm_add',{kind:'plan',claim},g.p.context);
+  const entry = await g.f.service.invoke('gm_add',{kind:'direction',claim},g.p.context);
   const write=g.starts.at(-1);assert.equal(write.request.operation,'gm_add');assert.equal(write.isFrame,false);
   await assert.rejects(fs.lstat(write.input.cwd), { code:'ENOENT' });
   assert.deepEqual((await g.record(write)).outcome.result,entry);

@@ -377,7 +377,7 @@ test('parallel assign and start across distinct workers serialize cleanly withou
   ]);
   assert.deepEqual(started.map(r => r.workerId), ['worker-1', 'worker-2', 'worker-3']);
 
-  await f.service.invoke('gm_add', { kind: 'plan', claim: 'Parallel test plan', evidence: '' }, p.context);
+  await f.service.invoke('gm_add', { kind: 'direction', claim: 'Parallel test direction', evidence: '' }, p.context);
   const mainLists = f.calls.lists.slice(listsBefore);
   assert.equal(mainLists.filter(req => !req.agentId).length, 0, `Main hot path must not call unscoped sessions.list: ${JSON.stringify(mainLists)}`);
 });

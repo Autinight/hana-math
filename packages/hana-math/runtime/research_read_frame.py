@@ -125,11 +125,18 @@ def dispatcher(source, plain):
     plain(source, directory=True)
     for name in ('danus', 'hana_math_engine'):
         tree = plain(source / name, directory=True)
-        for parent, directories, files in os.walk(tree, followlinks=False):
-            for child in directories:
-                plain(Path(parent) / child, directory=True)
-            for child in files:
-                plain(Path(parent) / child)
+        stack = [os.fspath(tree)]
+        while stack:
+            parent_str = stack.pop()
+            with os.scandir(parent_str) as it:
+                for item in it:
+                    info = item.stat(follow_symlinks=False)
+                    mode = info.st_mode
+                    need(not stat.S_ISLNK(mode), 'PACKAGE_INVALID')
+                    if stat.S_ISDIR(mode):
+                        stack.append(item.path)
+                    else:
+                        need(stat.S_ISREG(mode) and info.st_nlink == 1, 'PACKAGE_INVALID')
     module_path = plain(source / 'hana_math_engine' / 'research.py')
     sys.path.insert(0, str(source))
     from hana_math_engine import research

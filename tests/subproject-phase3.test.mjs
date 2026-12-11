@@ -421,7 +421,9 @@ test('Phase 3 lifecycle cascade (pause/stop), active subproject cap (max 3), and
   assert.equal(reclaimed.subgoal.status, 'active');
   assert.equal((await f.service.goal('status', { projectId: childIds[0] }, creatorOrigin)).state, 'stopped');
   const reclaimedNotes = good(await tools.get('gm_recent').execute({ subgoal: 'sg-cap-1', context: parentMainCtx }));
-  assert.ok(reclaimedNotes.entries.some(e => e.claim_preview.includes('Reclaiming after partial insights')));
+  const reclaimedEntry = reclaimedNotes.entries.find(e => e.claim_preview.includes('Reclaiming after partial insights'));
+  assert.ok(reclaimedEntry);
+  assert.equal(reclaimedEntry.kind, 'direction');
 
   // Abort #2 with abandon -> stops child #2 and marks sg-cap-2 abandoned
   const abandoned = good(await tools.get('math_subgoal').execute({

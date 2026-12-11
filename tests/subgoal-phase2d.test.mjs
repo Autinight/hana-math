@@ -562,7 +562,7 @@ test('Phase 2D end-to-end: Project Main + Worker + Verifier + real Python Core (
 
   // (c) Worker publishes a process memory (auto-stamped to sg-step-1) and submits a fact
   const mem = good(await available.get('gm_add').execute({
-    kind: 'plan', claim: 'Unique step-1 scratch token phase2dscratch', context: workerContext,
+    kind: 'direction', claim: 'Unique step-1 scratch token phase2dscratch', context: workerContext,
   }));
   const memFull = good(await available.get('gm_get').execute({ id: mem.id, context: workerContext }));
   assert.equal(memFull.entry.links.subgoal, 'sg-step-1');
@@ -640,9 +640,9 @@ test('Phase 2D end-to-end: Project Main + Worker + Verifier + real Python Core (
   assert.equal(recentExpanded.entries.some(e => e.id === mem.id), true, 'include_folded:true must expose folded memory');
 
   const searchDefault = good(await available.get('gm_search').execute({ query: 'phase2dscratch', context: mainContext }));
-  assert.equal(searchDefault.results_by_kind.plan.count, 0);
+  assert.equal(searchDefault.results_by_kind.direction.count, 0);
   const searchExpanded = good(await available.get('gm_search').execute({ query: 'phase2dscratch', include_folded: true, context: mainContext }));
-  assert.equal(searchExpanded.results_by_kind.plan.count, 1);
+  assert.equal(searchExpanded.results_by_kind.direction.count, 1);
 
   // 6. graph_neighbors around sg-step-2 bridges solved sg-step-1 directly to verified F1 without leaking folded memory
   const nbStep2 = good(await available.get('graph_neighbors').execute({

@@ -31,40 +31,15 @@ Read:
 
 ## Output Contract
 
-Publish to global memory with `gm_add` (kind `counterexample`): `claim` = what is
-refuted/tested, `evidence` = the candidate construction. Put these fields in `links`:
+Publish to global memory with `gm_add` (kind `counterexample`):
 
-```json
-{
-  "target_claim": "...",
-  "candidate_counterexample": "...",
-  "status": "refuted|not_refuted|inconclusive",
-  "assumptions_satisfied": ["..."],
-  "failed_conclusion": "...",
-  "impact": "...",
-  "branch_id": "optional",
-  "subgoal_id": "optional"
-}
-```
+- `claim` = target claim tested and status (`refuted` / `not_refuted` / `inconclusive`);
+- `evidence` = the candidate construction, which assumptions are satisfied, which conclusion fails (if refuted), and its impact on the current subgoal or route;
+- `links` = only supported keys when relevant (`fact_ids`, `predecessors`, `source_id`; `links.subgoal` is auto-stamped with your bound `sg-*`).
 
-If `status="refuted"` and it kills a branch, also publish a `dead_end` finding
-(`gm_add`, kind `dead_end`) so siblings skip that branch.
+If `status="refuted"` and it kills a route, also publish a `dead_end` finding (`gm_add`, kind `dead_end`) so siblings skip that route.
 
-If the search produced a concrete non-refuting example, also publish an `example`
-finding (`gm_add`, kind `example`), with a claim and construction as evidence, and these fields in `links`:
-
-```json
-{
-  "example": "...",
-  "why_relevant": "constructed while testing the claim ...",
-  "assumptions_satisfied": ["..."],
-  "conclusion_verified": true,
-  "where_assumptions_take_effect": "...",
-  "observed_pattern": "...",
-  "supports_branch_ids": ["optional"],
-  "subgoal_id": "optional"
-}
-```
+If the search produced a concrete non-refuting example that clarifies the mechanism, also publish an `example` finding (`gm_add`, kind `example`) with `claim` = what the example shows and `evidence` = the verified construction and observed pattern.
 
 Do this whenever the constructed example is useful enough to test future claims or clarify the current branch, even if it did not refute the target claim.
 

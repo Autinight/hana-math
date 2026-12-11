@@ -22,12 +22,12 @@ async function files(dir) {
 
 test('all original static references and mounted role skills pass independent exact pins', async () => {
   const snapshot = await read('reference-sources.json');
-  assert.equal(sha(snapshot), '3a099ae45a74c42dac83b4c6268bfdc470f665b1fb20305807ebed6aaae72ee1');
+  assert.equal(sha(snapshot), 'd2cb118ff00eae8129040fdd9998dcb71a0f2dd1bf17c46b64be022545118ddd');
   assert.equal(sha(snapshot), WORKSPACE_REFERENCE_SHA256);
   const map = JSON.parse(snapshot);
   assert.equal(map.schemaVersion, 1);
   assert.deepEqual(map.source, { gitHead: '839c471d0560b9b5308afc6cbb59a138819fe16c', url: 'https://github.com/frenzymath/Danus' });
-  assert.equal(map.files.length, 80);
+  assert.equal(map.files.length, 78);
   assert.equal(new Set(map.files.map((f) => f.target)).size, map.files.length);
   const actual = [...await files('references/danus')];
   for (const role of ['main', 'worker', 'verifier']) actual.push(...await files('roles/' + role + '/skills'));
@@ -73,10 +73,10 @@ test('the original glossary is byte-identical to CP1 and explicitly mapped for e
   }
 });
 
-test('role cards register only 1/9/3 skills and preserve the pinned contract adaptation', async () => {
+test('role cards register only 1/8/3 skills and preserve the pinned contract adaptation', async () => {
   const map = JSON.parse(await read('reference-sources.json'));
   const promptSources = JSON.parse(await read('prompt-sources.json'));
-  for (const [role, count] of Object.entries({ main: 1, worker: 9, verifier: 3 })) {
+  for (const [role, count] of Object.entries({ main: 1, worker: 8, verifier: 3 })) {
     const card = JSON.parse(await read('roles/' + role + '/card.json'));
     const contract = await read(map.roles[role].contract);
     // D-03: the card carries the upstream contract plus a registered list of
@@ -118,7 +118,10 @@ test('all worker card prompt fields and all mounted skill files use current chan
     assert.deepEqual(children.sort(), [`${directory}/SKILL.md`, `${directory}/agents/openai.yaml`]);
     for (const child of children) entries.push([child, await read(child)]);
   }
-  for (const [name, content] of entries) assert.doesNotMatch(content, legacy, name);
+  for (const [name, content] of entries) {
+    assert.doesNotMatch(content, legacy, name);
+    assert.doesNotMatch(content, /propose-subgoal-decomposition-plans|kind\s+[`"']plan[`"']|\bplan_id\b/i, name);
+  }
   for (const content of [card.prompts.agents, await read('roles/worker/skills/query-memory/SKILL.md'), await read('roles/worker/skills/verify-proof/SKILL.md')]) {
     assert.match(content, /fact_get\(\{fact_id\}\)[\s\S]+fact_search\(\{query\}\)/);
     assert.match(content, /Markdown and `predecessors`/);

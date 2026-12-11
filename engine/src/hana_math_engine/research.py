@@ -208,11 +208,12 @@ def safe_path(path, *, directory=False, create=False):
     return path
 
 
-def read_bytes(path, *, _reason='other-file-bytes'):
+def read_bytes(path, *, _reason='other-file-bytes', _verified=False):
     if _win:
         fd = _win.open_read(path)
     else:
-        safe_path(path)
+        if not _verified:
+            safe_path(path)
         fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
     with os.fdopen(fd, 'rb') as handle:
         if not _win:
@@ -249,6 +250,32 @@ def atomic_write(path, data, *, _reason='other-file-bytes'):
             os.unlink(temporary)
 
 
+def _stage_snapshot_file(working, relative, data, created_dirs, *, _reason='other-file-bytes'):
+    """Write a read-only snapshot copy into the private TemporaryDirectory without fsync."""
+    require(len(data) <= MAX_JSON, 'size_limit', 'file exceeds 1 MiB',
+            diagnostic=refusal_diagnostic(_reason, len(data), False, MAX_JSON, 0))
+    target = working / relative
+    if _win:
+        atomic_write(target, data, _reason=_reason)
+        return
+    parent = relative.parent
+    if parent != Path('.') and parent not in created_dirs:
+        current = working
+        rel_acc = Path('.')
+        for part in parent.parts:
+            rel_acc = rel_acc / part
+            current = current / part
+            if rel_acc not in created_dirs:
+                try:
+                    current.mkdir(mode=0o700)
+                except FileExistsError:
+                    pass
+                created_dirs.add(rel_acc)
+    fd = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+    with os.fdopen(fd, 'wb') as handle:
+        handle.write(data)
+
+
 def inventory(root, *, _shared=False, _windows_before=None):
     safe_path(root, directory=True)
     result = {}
@@ -260,21 +287,8 @@ def inventory(root, *, _shared=False, _windows_before=None):
         require(entries <= MAX_TREE_ENTRIES, 'size_limit', 'project directory/file entry limit',
                 diagnostic=refusal_diagnostic('shared-tree-entries', entries, True, MAX_TREE_ENTRIES, 0) if _shared else None)
 
-    def collect(path):
+    def record_file(relative, data):
         nonlocal total
-        relative = path.relative_to(root)
-        reason = shared_file_reason(relative) if _shared else 'other-file-bytes'
-        if _windows_before is None:
-            data = read_bytes(path, _reason=reason)
-        else:
-            # A lone LF can consume two bytes in upstream's temporary Windows
-            # text output. Inspect a bounded raw prefix, then charge the same
-            # canonical file/tree limits as POSIX rather than charging CRLF twice.
-            with os.fdopen(_win.open_read(path), 'rb') as stream:
-                raw = stream.read(2 * MAX_JSON + 1)
-            data = _canonical_core_bytes(relative, raw, _windows_before.get(relative))
-            require(len(data) <= MAX_JSON, 'size_limit', 'file exceeds 1 MiB',
-                    diagnostic=refusal_diagnostic(reason, MAX_JSON + 1, True, MAX_JSON, 0))
         total += len(data)
         require(len(result) < MAX_TREE_FILES and total <= MAX_TREE_BYTES,
                 'size_limit', 'project storage limit', diagnostic=(refusal_diagnostic('shared-tree-files', len(result) + 1, True, MAX_TREE_FILES, 0)
@@ -282,6 +296,22 @@ def inventory(root, *, _shared=False, _windows_before=None):
         result[relative] = data
 
     if _win:
+        def collect(path):
+            relative = path.relative_to(root)
+            reason = shared_file_reason(relative) if _shared else 'other-file-bytes'
+            if _windows_before is None:
+                data = read_bytes(path, _reason=reason)
+            else:
+                # A lone LF can consume two bytes in upstream's temporary Windows
+                # text output. Inspect a bounded raw prefix, then charge the same
+                # canonical file/tree limits as POSIX rather than charging CRLF twice.
+                with os.fdopen(_win.open_read(path), 'rb') as stream:
+                    raw = stream.read(2 * MAX_JSON + 1)
+                data = _canonical_core_bytes(relative, raw, _windows_before.get(relative))
+                require(len(data) <= MAX_JSON, 'size_limit', 'file exceeds 1 MiB',
+                        diagnostic=refusal_diagnostic(reason, MAX_JSON + 1, True, MAX_JSON, 0))
+            record_file(relative, data)
+
         seen = set()
         for path, directory, _ in _win.walk(root):
             count(1)
@@ -290,12 +320,30 @@ def inventory(root, *, _shared=False, _windows_before=None):
             if not directory:
                 collect(path)
     else:
-        for parent, directories, files in os.walk(root, followlinks=False):
-            count(len(directories) + len(files))
-            for name in directories:
-                safe_path(Path(parent) / name, directory=True)
-            for name in files:
-                collect(Path(parent) / name)
+        stack = [(os.fspath(root), Path())]
+        while stack:
+            parent_str, rel_parent = stack.pop()
+            with os.scandir(parent_str) as it:
+                dir_entries = list(it)
+            count(len(dir_entries))
+            subdirs = []
+            files = []
+            for entry in dir_entries:
+                info = entry.stat(follow_symlinks=False)
+                mode = info.st_mode
+                require(not stat.S_ISLNK(mode), 'unsafe_path', 'symlink, hardlink or nonregular path')
+                if stat.S_ISDIR(mode):
+                    subdirs.append((entry.path, rel_parent / entry.name))
+                else:
+                    require(stat.S_ISREG(mode) and info.st_nlink == 1,
+                            'unsafe_path', 'symlink, hardlink or nonregular path')
+                    files.append((entry.path, rel_parent / entry.name))
+            for file_path, relative in files:
+                reason = shared_file_reason(relative) if _shared else 'other-file-bytes'
+                data = read_bytes(Path(file_path), _reason=reason, _verified=True)
+                record_file(relative, data)
+            for subdir in reversed(subdirs):
+                stack.append(subdir)
     return result
 
 
@@ -343,7 +391,7 @@ def candidate(args):
             message='external_refs must be a list of objects')
 
 
-def fact(root, fid, *, _inventory=None):
+def fact(root, fid, *, _inventory=None, _strict_missing=False):
     require(matches(FID, fid), message='invalid fact ID')
     relative = Path('fact_graph') / 'facts' / (fid + '.md')
     revoked = Path('fact_graph') / '_revoked' / (fid + '.md')
@@ -353,11 +401,12 @@ def fact(root, fid, *, _inventory=None):
         require(not (root / revoked).exists(), 'revoked', 'fact is revoked')
         data = read_bytes(path, _reason='shared-fact-bytes')
     else:
-        if _win:
+        if _strict_missing and not _win:
+            # Internal only: bytes already safety-checked and charged by the
+            # inventory of this shared root while the same project lock is held.
+            require(relative in _inventory, 'invalid_fact', 'fact absent from project observation')
+        else:
             require(relative in _inventory, 'not_found', 'fact not found')
-        # Internal only: bytes already safety-checked and charged by the
-        # inventory of this shared root while the same project lock is held.
-        require(relative in _inventory, 'invalid_fact', 'fact absent from project observation')
         require(revoked not in _inventory, 'revoked', 'fact is revoked')
         data = _inventory[relative]
     raw = data.decode('utf-8')
@@ -624,12 +673,18 @@ def validate_operation(op, args, role):
         candidate(args)
     elif op == 'gm_add':
         fields(args, {'kind', 'claim', 'evidence', 'verifiable', 'glossary', 'links'}, {'kind', 'claim'})
-        require(args['kind'] in _memory.MODEL_GLOBAL_KIND_SET)
+        require(args['kind'] in _memory.MODEL_GLOBAL_KIND_SET,
+                message='plan channel is retired; use direction for route proposals or math_subgoal for formal subgoals'
+                if args['kind'] == 'plan' else 'invalid request')
         text(args['claim'], nonempty=True)
         text(args.get('evidence') or '')
         require(args.get('verifiable') is None or type(args['verifiable']) is bool)
         glossary(args.get('glossary'))
-        require(args.get('links') is None or isinstance(args['links'], dict))
+        links = args.get('links')
+        require(links is None or isinstance(links, dict))
+        if links is not None and 'subgoal' in links and links['subgoal'] is not None:
+            require(_subgoal.is_valid_subgoal_id(links['subgoal']),
+                    message='links.subgoal must be a valid sg-* subgoalId or null')
     elif op in ('gm_search', 'fact_search'):
         key = 'limit_per_kind' if op == 'gm_search' else 'limit'
         fields(args, {'query', key, 'kinds', 'include_verified', 'include_folded'} if op == 'gm_search' else {'query', key}, {'query'})
@@ -814,14 +869,20 @@ def check_control_capacity(control, operation):
     before mutation. Completed/unfinished historical records are never deleted.
     """
     def posix_entries():
-        for parent, directories, files in os.walk(control, followlinks=False):
-            for name in directories + files:
-                path = Path(parent) / name
-                info = path.lstat()
-                require(not stat.S_ISLNK(info.st_mode) and
-                        (stat.S_ISDIR(info.st_mode) or stat.S_ISREG(info.st_mode) and info.st_nlink == 1),
-                        'unsafe_path', 'unsafe control storage entry')
-                yield path, stat.S_ISDIR(info.st_mode), info.st_size
+        stack = [os.fspath(control)]
+        while stack:
+            parent_str = stack.pop()
+            with os.scandir(parent_str) as it:
+                for entry in it:
+                    info = entry.stat(follow_symlinks=False)
+                    mode = info.st_mode
+                    is_dir = stat.S_ISDIR(mode)
+                    require(not stat.S_ISLNK(mode) and
+                            (is_dir or stat.S_ISREG(mode) and info.st_nlink == 1),
+                            'unsafe_path', 'unsafe control storage entry')
+                    if is_dir:
+                        stack.append(entry.path)
+                    yield entry.path, is_dir, info.st_size
 
     total = count = 0
     for _, directory, size in (_win.walk(control) if _win else posix_entries()):
@@ -1341,10 +1402,7 @@ def dispatch(data_dir, request):
                 return previous['response']
         if not worker_context:
             check_control_capacity(control, op)
-            if dashboard or digest_batch or _win or op in SUBGOAL_MUTATIONS:
-                shared_files = inventory(root, _shared=True)
-            else:
-                inventory(root, _shared=True)
+            shared_files = inventory(root, _shared=True)
         if op.startswith('local_memory_'):
             safe_path(private, directory=True, create=True)
             if _win:
@@ -1390,13 +1448,14 @@ def dispatch(data_dir, request):
             atomic_write(root / _subgoal.SUBGOALS_RELPATH, subgoal_payload[0], _reason='shared-other-file-bytes')
             result = subgoal_payload[1]
         elif op in MUTATIONS and not op.startswith('local_memory_'):
-            before = inventory(root, _shared=True)
+            before = shared_files
             core_returned = False
             prepublication_refusal = None
             with tempfile.TemporaryDirectory(prefix='core-', dir=control) as temporary:
                 working = Path(temporary)
+                created_dirs = set()
                 for relative, data in before.items():
-                    atomic_write(working / relative, data, _reason=shared_file_reason(relative))
+                    _stage_snapshot_file(working, relative, data, created_dirs, _reason=shared_file_reason(relative))
                 try:
                     with _win.pinned_directory(working) if _win else nullcontext():
                         result = execute(working, private, request)
@@ -1451,10 +1510,8 @@ def dispatch(data_dir, request):
         elif worker_context:
             from .worker_context import read_worker_context
             result = read_worker_context(root, request['arguments'])
-        elif digest_batch or _win:
-            result = execute(root, private, request, _inventory=shared_files)
         else:
-            result = execute(root, private, request)
+            result = execute(root, private, request, _inventory=shared_files)
         if terminal:
             # Use the same in-memory bytes as the selected result, before unlocking.
             from .dashboard_memory import inventory_revision

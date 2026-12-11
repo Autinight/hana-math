@@ -28,7 +28,7 @@ class LockWaitTests(unittest.TestCase):
                         'operation': 'gm_add',
                         'context': {'projectId': 'project-lock', 'runId': 'run-lock',
                                     'role': 'worker', 'author': 'fixture-worker'},
-                        'arguments': {'kind': 'plan', 'claim': 'opaque lock fixture'}}
+                        'arguments': {'kind': 'direction', 'claim': 'opaque lock fixture'}}
 
     def untouched(self):
         self.assertFalse((self.project / 'shared').exists())

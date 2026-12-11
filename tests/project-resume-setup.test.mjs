@@ -104,12 +104,15 @@ test('registered resume_setup restores only the original seven-worker project/Ma
   const { f, projectId, taskId, original } = h;
   const originalTask = structuredClone(f.tasks.get(taskId)), material = await allFiles(h.workspace), originalBytes = await fs.readFile(h.file);
   const tool = await publicTool(t, f);
-  const variant = tool.parameters.oneOf.find(item => item.properties.action.const === 'resume_setup');
-  assert.deepEqual(Object.keys(variant.properties), ['action', 'projectId']);
-  assert.deepEqual(variant.required, ['action', 'projectId']); assert.equal(variant.additionalProperties, false);
+  const schema = tool.parameters;
+  assert.equal(schema.type, 'object'); assert.equal(schema.additionalProperties, false);
+  assert.ok(schema.required.includes('action')); assert.ok(schema.properties.action.enum.includes('resume_setup'));
+  assert.equal(schema.properties.projectId.type, 'string');
   const run = (args, context = origin) => tool.execute({ action: 'resume_setup', ...args, context });
-  for (const bad of [{}, { projectId: 'run-fixture' }, { projectId, workerId: 'worker-1' }, { projectId, problem: 'rewritten' }]) {
-    assert.equal((await run(bad)).details.error.code, 'RESEARCH_TOOL_INVALID_INPUT');
+  for (const bad of [{}, { projectId: 'run-fixture' }, { projectId, workerId: 'worker-1' }, { projectId, problem: 'rewritten' }, { projectId, path: '/fixture/other' }]) {
+    const result = await run(bad);
+    assert.equal(result.isError, true);
+    assert.equal(result.details.error.code, 'RESEARCH_TOOL_INVALID_INPUT');
   }
   const status = await tool.execute({ action: 'status', projectId, context: origin });
   assert.equal(status.details.state, 'unconfirmed');

@@ -561,7 +561,7 @@ class ResearchTests(unittest.TestCase):
         (leftover / 'opaque').write_bytes(b'x' * 1024)
         journal = self.control / 'retained.json'
         journal.write_text('{"state":"started"}')
-        req = self.request('gm_add', {'kind': 'plan', 'claim': 'opaque marker'})
+        req = self.request('gm_add', {'kind': 'direction', 'claim': 'opaque marker'})
         used = sum(p.stat().st_size for p in self.control.rglob('*') if p.is_file())
         with patch.object(r, 'MAX_CONTROL_BYTES', used + r.CONTROL_SNAPSHOT_RESERVE_BYTES - 1):
             with patch.object(r.CoreService, 'gm_add') as mutation:
@@ -576,7 +576,7 @@ class ResearchTests(unittest.TestCase):
             self.assertEqual(r.dispatch(self.data, req)['error']['code'], 'capacity_exceeded')
         # Enough space permits the same never-started request and repeated small calls.
         self.assertTrue(r.dispatch(self.data, req)['ok'])
-        self.assertTrue(self.call('gm_add', {'kind': 'plan', 'claim': 'second opaque marker'})['ok'])
+        self.assertTrue(self.call('gm_add', {'kind': 'direction', 'claim': 'second opaque marker'})['ok'])
 
     def test_control_capacity_rejects_symlink_in_crash_snapshot(self):
         self.call('fact_list')
@@ -597,8 +597,20 @@ class ResearchTests(unittest.TestCase):
             self.assertEqual(self.call('fact_list')['error']['code'], 'busy')
 
     def test_search_and_gm_delegate(self):
-        self.assertTrue(self.call('gm_add', {'kind': 'plan', 'claim': 'opaque fixture marker'})['ok'])
-        self.assertTrue(self.call('gm_search', {'query': 'opaque'})['result']['results_by_kind']['plan']['results'])
+        self.assertTrue(self.call('gm_add', {'kind': 'direction', 'claim': 'opaque fixture marker'})['ok'])
+        self.assertTrue(self.call('gm_search', {'query': 'opaque'})['result']['results_by_kind']['direction']['results'])
+        # Plan channel is retired and free-text links.subgoal is rejected at Core boundary.
+        plan_err = self.call('gm_add', {'kind': 'plan', 'claim': 'retired plan'})
+        self.assertFalse(plan_err['ok'])
+        self.assertEqual(plan_err['error']['code'], 'invalid_request')
+        self.assertIn('retired', plan_err['error']['message'])
+        self.assertEqual(self.call('gm_search', {'query': 'opaque', 'kinds': ['plan']})['error']['code'], 'invalid_request')
+        self.assertEqual(self.call('gm_recent', {'kinds': ['plan']})['error']['code'], 'invalid_request')
+        bad_sg = self.call('gm_add', {'kind': 'direction', 'claim': 'bad subgoal link', 'links': {'subgoal': 'prove lemma 1'}})
+        self.assertFalse(bad_sg['ok'])
+        self.assertEqual(bad_sg['error']['code'], 'invalid_request')
+        self.assertTrue(self.call('gm_add', {'kind': 'direction', 'claim': 'null subgoal link', 'links': {'subgoal': None}})['ok'])
+        self.assertTrue(self.call('gm_add', {'kind': 'direction', 'claim': 'valid subgoal link', 'links': {'subgoal': 'sg-0001'}})['ok'])
         self.add()
         self.assertTrue(self.call('fact_search', {'query': 'opaque'})['result']['results'])
 
