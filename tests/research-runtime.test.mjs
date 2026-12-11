@@ -6,7 +6,7 @@ import path from 'node:path';
 import os from 'node:os';
 import * as runtime from '../packages/hana-math/runtime/research-runtime.mjs';
 import { createManagedReadOwner } from '../packages/hana-math/runtime/managed-read-owner.mjs';
-const { createResearchRuntime, CORE_CALLS_MAX_BYTES, CORE_CALLS_MAX_DIRECTORIES, CORE_CALL_RESERVATION_BYTES } = runtime;
+const { createResearchRuntime, CORE_CALLS_MAX_BYTES, CORE_CALLS_MAX_DIRECTORIES, CORE_CALLS_MAX_ENTRIES, CORE_CALL_RESERVATION_BYTES } = runtime;
 const ipcReason = (...args) => runtime.runtimeManagedIpcRefusal?.(...args) ?? null;
 const binding = { projectId: 'project', runId: 'run', role: 'worker', author: 'fixture' };
 const deferred = () => { let resolve; const promise = new Promise((r) => { resolve = r; }); return { promise, resolve }; };
@@ -347,7 +347,7 @@ test('managed IPC scan refusals keep existing short-circuit order and messages',
     const readdir = fs.readdir, lstat = fs.lstat; let checks = 0, unsafeChecks = 0, laterChecks = 0;
     const file = { isSymbolicLink: () => false, isDirectory: () => false, isFile: () => true, nlink: 1, size: 0, mode: 0o600 };
     t.mock.method(fs, 'readdir', async (p, ...args) => p !== dir ? readdir(p, ...args) : name === 'entry before unsafe'
-      ? [...Array(16384).fill('small'), '.complete', 'later'] : name === 'file bytes before later marker' ? ['large', '.complete', 'later'] : ['.complete', 'later']);
+      ? [...Array(CORE_CALLS_MAX_ENTRIES).fill('small'), '.complete', 'later'] : name === 'file bytes before later marker' ? ['large', '.complete', 'later'] : ['.complete', 'later']);
     t.mock.method(fs, 'lstat', async (p, ...args) => {
       if (p === path.join(dir, 'small')) { checks++; return file; }
       if (p === path.join(dir, 'later')) { laterChecks++; return file; }
@@ -360,7 +360,7 @@ test('managed IPC scan refusals keep existing short-circuit order and messages',
     await capacityReason(f.bridge, 'fact_list', {}, reason, message);
     assert.equal(f.starts.length, 0); assert.deepEqual(await fs.readdir(callsRoot(f)), ['history']);
     assert.equal(laterChecks, 0); assert.equal(unsafeChecks, name === 'unsafe before marker' || name === 'marker before bytes' ? 1 : 0);
-    assert.equal(checks, name === 'entry before unsafe' ? 16384 : 0);
+    assert.equal(checks, name === 'entry before unsafe' ? CORE_CALLS_MAX_ENTRIES : 0);
   });
 });
 

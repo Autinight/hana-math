@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { validTerminalEnd, validSnapshotName } from './terminal-dashboard-read.mjs';
 import { types } from 'node:util';
 import { createDashboardRequest, dashboardHeaders, dashboardSelection } from './dashboard-request.mjs';
+import { projectCoreManagedIpcRefusal } from './project-core-access.mjs';
 import { livePaths } from './ui/dashboard/live-protocol.mjs';
 
 const PREFIX = '/workspace-monitor';
@@ -21,6 +22,12 @@ function selectionPath(selection) {
 const unavailable = Object.freeze({ state: 'unavailable' });
 // Backend identity only; a copied JSON body or an error.code is not a receipt.
 export const workspaceProjectBusy = Object.freeze({ state: 'unavailable', reason: 'project_busy' });
+const ipcCapacity = new Map([
+  ['directory-limit', 'directories'], ['byte-limit', 'bytes'], ['entry-limit', 'entries'],
+].map(([reason, resource]) => [reason, Object.freeze({ state: 'unavailable', reason: 'ipc_capacity', resource })]));
+const ipcCapacityPackets = new Set(ipcCapacity.values());
+export const workspaceIpcCapacityRefusal = error => ipcCapacity.get(projectCoreManagedIpcRefusal(error));
+export const isWorkspaceIpcCapacity = value => ipcCapacityPackets.has(value);
 const idle = Object.freeze({ state: 'idle' });
 const refused = () => Object.assign(new Error('Workspace monitor unavailable'), { code: 'WORKSPACE_MONITOR_UNAVAILABLE' });
 const response = (value, status = 200) => Response.json(value, { status, headers: dashboardHeaders });
@@ -85,7 +92,8 @@ export function createWorkspaceDashboard({ workspaceMonitor, lookupReader } = {}
       recheck();
       return data;
     } catch (error) {
-      if (error === workspaceProjectBusy && observe(guard) === current && scope === selected) return workspaceProjectBusy;
+      const conflict = error === workspaceProjectBusy ? error : workspaceIpcCapacityRefusal(error);
+      if (conflict && observe(guard) === current && scope === selected) return conflict;
       const errCode = typeof error?.code === 'string' ? error.code : 'UNKNOWN';
       if (errCode !== 'WORKSPACE_MONITOR_UNAVAILABLE' && errCode !== 'PROJECT_DASHBOARD_VIEW_DENIED') {
         console.warn(`[hana-math:dashboard] read unavailable (${path}): ${errCode}`);
@@ -133,7 +141,7 @@ export function createWorkspaceMonitorTransport(dashboard, channel) {
         const generation = input.get(GENERATION);
         const data = await dashboard.read(selection, generation, active);
         check(active() && data !== unavailable && (await dashboard.current(active)).generation === generation && active());
-        return response(data, data === workspaceProjectBusy ? 409 : 200);
+        return response(data, data === workspaceProjectBusy || isWorkspaceIpcCapacity(data) ? 409 : 200);
       } catch { return response(unavailable, 403); }
     },
     dispose() {

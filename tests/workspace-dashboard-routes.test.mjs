@@ -147,7 +147,9 @@ test('only the exact fulfilled transport busy sentinel changes a protected GET c
   for (const route of ['/api/overview', '/api/factgraph', '/api/channel/plan']) {
     await checked(await f.send(prefix + route, { headers: header }), 409, busy);
   }
-  for (const lookalike of [busy, { ...busy, private: 'do not disclose this' }, { state: 'unavailable', reason: 'other' }]) {
+  for (const lookalike of [busy, { ...busy, private: 'do not disclose this' }, { state: 'unavailable', reason: 'other' },
+    { state: 'unavailable', reason: 'ipc_capacity', resource: 'bytes' },
+    { state: 'unavailable', reason: 'ipc_capacity', resource: 'entries', private: 'do not disclose this' }]) {
     result = lookalike;
     await checked(await f.send(`${prefix}/api/overview`, { headers: header }), 409, unavailable);
   }

@@ -1,4 +1,4 @@
-import { workspaceProjectBusy } from './dashboard-monitor-transport.mjs';
+import { isWorkspaceIpcCapacity, workspaceProjectBusy } from './dashboard-monitor-transport.mjs';
 import { dashboardHeaders, dashboardSelection } from './dashboard-request.mjs';
 import { validTerminalEnd, validSnapshotName } from './terminal-dashboard-read.mjs';
 import { id, livePaths, LIVE_APP } from './ui/dashboard/live-protocol.mjs';
@@ -110,6 +110,7 @@ export function registerWorkspaceDashboardRoutes(app, dashboard) {
         if (!guard()) return packet(unavailable, 403);
         if (!resolvedSelection) return currentPacket(result);
         if (result === workspaceProjectBusy) return packet(busy, 409);
+        if (isWorkspaceIpcCapacity(result)) return packet(result, 409);
         if (result?.state === 'unavailable') return packet(unavailable, 409);
         return matchesSelection(resolvedSelection, result) ? packet(result) : packet(unavailable, 503);
       } catch (error) {

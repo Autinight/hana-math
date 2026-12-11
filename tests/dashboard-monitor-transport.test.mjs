@@ -6,11 +6,12 @@ import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
 import { fixture, origin, defer } from './helpers/project-service-fixture.mjs';
-import { createAppResearchCore } from '../packages/hana-math/runtime/research-runtime.mjs';
+import { CORE_CALLS_MAX_BYTES, createAppResearchCore } from '../packages/hana-math/runtime/research-runtime.mjs';
 import { createWorkspaceDashboard, createWorkspaceMonitorTransport, workspaceProjectBusy } from '../packages/hana-math/dashboard-monitor-transport.mjs';
 import { dashboardSelection } from '../packages/hana-math/dashboard-request.mjs';
 import { createWorkspaceMonitor } from '../packages/hana-math/ui/dashboard/workspace-monitor.mjs';
 import { liveChannels } from '../packages/hana-math/ui/dashboard/live-protocol.mjs';
+import { registerWorkspaceDashboardRoutes } from '../packages/hana-math/workspace-dashboard-routes.mjs';
 
 const prefix = '/workspace-monitor';
 const header = 'x-hana-math-monitor-generation';
@@ -84,7 +85,9 @@ async function projectFixture(t) {
     const row = f.jobs.get(runId); assert.equal(row.projectId, projectId); assert.equal(row.workerId, workerId);
     return { state: row.monitorState ?? 'active' };
   };
-  const a = await f.create(), b = await f.create();
+  // This fixture drives worker lifecycle directly; an active Goal would keep B selected after its worker goes idle.
+  const input = { problem: 'Synthetic dashboard fixture', operatorProfile: 'Synthetic operator', startGoal: false };
+  const a = await f.create(input), b = await f.create(input);
   for (const project of [a, b]) {
     await f.service.assign({ task: 'Synthetic in-memory fixture; no model' }, project.context);
     await f.service.start({ projectId: project.projectId }, project.context);
@@ -140,6 +143,8 @@ test('busy is a scoped failure, never a data packet; copied errors and revoked l
   const get = () => transport.fetch(prefix+'/api/overview',{...GET,headers:{[header]:generation}});
   const busy = await get(); assert.equal(busy.status,409); assert.deepEqual(await busy.json(),workspaceProjectBusy);
   failure = {...workspaceProjectBusy}; assert.deepEqual(await dashboard.read(selection,generation,()=>true),expected);
+  failure = Object.assign(new Error('synthetic lookalike'), {code:'RESEARCH_RUNTIME_CAPACITY', reason:'byte-limit'});
+  assert.deepEqual(await dashboard.read(selection,generation,()=>true),expected);
   failure=workspaceProjectBusy; pause=defer(); const late=dashboard.read(selection,generation,()=>true);
   grant=null; pause.resolve(); assert.deepEqual(await late,expected); transport.dispose();
 });
@@ -167,6 +172,67 @@ test('closing the trusted channel suppresses a late reader and retires the publi
   const second = createWorkspaceMonitorTransport(dashboard, { current:() => ({}) });
   await assert.rejects(second.ready(),{code:'WORKSPACE_MONITOR_UNAVAILABLE'});
   assert.notEqual(dashboard.current(() => true).generation,refreshed.generation);
+});
+
+test('a managed IPC byte refusal becomes a closed 409 on both monitor transports', managed, async t => {
+  const g = await projectFixture(t);
+  await g.grant(g.b); await g.transport.ready();
+  const { generation } = await g.current();
+  assert.equal(typeof generation, 'string');
+  const retained = path.join(g.f.dataDir, 'research/core-calls/retained-fixture');
+  const file = path.join(retained, 'synthetic-private-name');
+  await fs.mkdir(retained, { recursive: true });
+  await fs.writeFile(file, '');
+  await fs.truncate(file, CORE_CALLS_MAX_BYTES + 1); // Sparse, no payload read or Python launch.
+  const body = { state: 'unavailable', reason: 'ipc_capacity', resource: 'bytes' };
+  const reply = await g.fetch('/api/overview', generation);
+  assert.equal(reply.status, 409);
+  assert.deepEqual(await reply.json(), body);
+
+  const handlers = new Map();
+  registerWorkspaceDashboardRoutes({ get: (path, handler) => handlers.set(path, handler), post() {} }, g.dashboard);
+  const route = prefix + '/api/overview';
+  const stamp = { appId: 'hana-math', agentId: null, document: null, principal: {
+    kind: 'app', appId: 'hana-math', credentialKind: 'app_surface_session', connectionKind: 'local', credentialId: 'synthetic',
+  } };
+  const send = gen => handlers.get(route)({ req: { raw: new Request(`http://fixture.invalid${route}`, { headers: { [header]: gen } }) }, get: () => stamp });
+  const routed = await send(generation);
+  assert.equal(routed.status, 409);
+  assert.equal(routed.headers.get('cache-control'), 'no-store');
+  assert.deepEqual(await routed.json(), body);
+  const stale = await send('stale-generation');
+  assert.equal(stale.status, 409);
+  assert.deepEqual(await stale.json(), expected);
+
+  const projectDashboard = g.f.service.workspaceDashboard;
+  const base = await projectDashboard.current(() => true);
+  assert.equal(base.projectId, g.b.projectId);
+  const scoped = await projectDashboard.select(g.a.projectId, () => true);
+  assert.equal(scoped.projectId, g.a.projectId);
+  const scopedReply = await projectDashboard.read(dashboardSelection('/api/overview'), scoped.generation, () => true);
+  assert.deepEqual(scopedReply, body);
+
+  const entered = defer(), release = defer(), fail = g.f.sdk.tasks.fail;
+  t.after(() => release.resolve());
+  g.f.sdk.tasks.fail = async (...args) => { entered.resolve(); await release.promise; return fail(...args); };
+  const late = send(generation);
+  try {
+    await Promise.race([entered.promise, late.then(() => assert.fail('expected Core task failure before route delivery'))]);
+    g.grants.delete(g.b.projectId);
+  } finally { release.resolve(); }
+  const revoked = await late;
+  assert.equal(revoked.status, 409);
+  assert.deepEqual(await revoked.json(), expected);
+  g.f.sdk.tasks.fail = fail;
+  await g.grant(g.b);
+  const refreshed = await g.current();
+  assert.notEqual(refreshed.generation, generation);
+  await fs.truncate(file, 0);
+  await fs.symlink(file, path.join(retained, 'unsafe-fixture'));
+  const unsafe = await send(refreshed.generation);
+  assert.equal(unsafe.status, 409);
+  assert.deepEqual(await unsafe.json(), expected);
+  assert.deepEqual(g.starts, []);
 });
 
 test('real workspace-monitor controller traverses Project selection and creator reader to settled fixture Core', managed, async t => {

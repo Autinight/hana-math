@@ -40,6 +40,12 @@ python3 scripts/check-package.py dist/release-<version>/app-hana-math-<version>.
 
 打包发版前需使用隔离 Hana Host（`app-validation-smoke.mjs` 搭配 `HANA_APP_ELECTRON=./node_modules/.bin/electron`）验证后端加载与 4 个 UI 页面渲染。
 
+## macOS：离线归档 Core IPC
+
+用数据所属用户运行 `python3 scripts/archive-core-ipc.py`；默认只预览，可用 `--limit N` 调整批量（默认 1500）。先在 Hana 的扩展管理界面用**宿主层**开关停用 Hana Math，并保持停用至命令退出；单 Agent 停用、空闲回收或仅有 `.complete` 均不够。用 `--apply` 执行，记下输出的批次 ID；用 `--restore <批次ID>` 恢复整批，也可回滚中断的归档或继续中断的恢复。保留 `MOVE-PLAN.json`，不要手动搬动批次内文件。`--restore` 只接受本脚本创建的批次，不兼容现场临时脚本的时间戳批次及旧清单。
+
+脚本只处理默认本机安装的 `research/core-calls` 及其同卷相邻归档 `core-calls-archive`。它只搬迁至少 72 小时、形态合规且 `.complete`、`request.json`、`result.json` 齐全的交换目录；已知复用帧槽及未完成交换保持原位。它不删除数据、不释放卷空间；恢复前需自行确认 IPC 容量余量。实际移动要求宿主停用记录可验证，且 macOS 可观测的 Math App/Core 进程和打开句柄检查均通过；检查失败即停止，不提供强制绕过。仅支持当前可识别的宿主记录格式和进程形态；预览不证明停用，进程/句柄检查也不替代维护期间保持停用、避免并发写入的操作约束。
+
 ## 核心代码入口
 
 | 模块 | 入口文件 | 职责 |

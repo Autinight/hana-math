@@ -39,7 +39,7 @@ import {
 } from './project-references.mjs';
 import { operatorFields, updateOperatorAnswers, renderOperatorProfile } from './operator-interview.mjs';
 import { observeProjectLifecycle, observeProjectSnapshot, createWorkspaceMonitorSelection, createWorkspaceDashboardSelection } from './dashboard-monitor-selection.mjs';
-import { createWorkspaceDashboard, workspaceProjectBusy } from './dashboard-monitor-transport.mjs';
+import { createWorkspaceDashboard, workspaceIpcCapacityRefusal, workspaceProjectBusy } from './dashboard-monitor-transport.mjs';
 import { createTerminalReadFence, terminalWriteState } from './terminal-dashboard-read.mjs';
 import { createWorkspaceSnapshotArchive } from './workspace-snapshot-archive.mjs';
 import { createWorkspaceFollowConsent, workspaceFollowBinding } from './workspace-follow-consent.mjs';
@@ -4059,6 +4059,12 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
           return await scoped.read(selection, guard);
         } catch (error) {
           if (error === workspaceProjectBusy) return workspaceProjectBusy;
+          const capacity = workspaceIpcCapacityRefusal(error);
+          if (capacity && !closing && !disposed && guard() === true && dashboardSubprojectScopes.get(surfaceKey) === scoped) {
+            const target = projects.get(scoped.projectId);
+            if (target && dashboardProjectReliable(target) && dashboardFollowPermits(target)
+              && isDashboardProjectAvailable(target) && subprojectIsLive(target) === scoped.live) return capacity;
+          }
           const errCode = typeof error?.code === 'string' ? error.code : 'UNKNOWN';
           if (errCode !== 'WORKSPACE_MONITOR_UNAVAILABLE' && errCode !== 'PROJECT_DASHBOARD_VIEW_DENIED') {
             console.warn(`[hana-math:dashboard] scoped read unavailable (${scoped.projectId}): ${errCode}`);

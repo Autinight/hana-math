@@ -20,11 +20,12 @@ const STAGE = { sdk: 'SDK 就绪', discovery: '发现 GET', business: '业务读
 const SDK_NOT_READY = `${LABEL.unavailable} · SDK 未就绪，尚未发请求`;
 const REASON = { missing: '未收到 HTTP 响应', invalid: '响应无法使用',
   unavailable: '服务返回不可用', deadline: '超过时限', other: '未完成', busy: '项目正忙，看板会自动重试' };
+const IPC_CAPACITY = new Map([['directories', 'IPC 目录数已达上限'], ['bytes', 'IPC 存储字节数已达上限'], ['entries', 'IPC 条目数已达上限']]);
 const httpCode = value => Number.isInteger(value) && value >= 100 && value <= 599 ? value : null;
 function failureText(stage, reason, code = null) {
   if (reason === 'sdk') return SDK_NOT_READY;
   const detail = reason === 'http' ? `HTTP ${code}${code === 403 ? '（请求被拒绝）' : code === 409 ? '（读取未获确认）' : ''}`
-    : `${code === null ? '' : `HTTP ${code}：`}${REASON[reason]}`;
+    : `${code === null ? '' : `HTTP ${code}：`}${REASON[reason] ?? IPC_CAPACITY.get(reason)}`;
   return `${LABEL.unavailable} · ${STAGE[stage]}：${detail}`;
 }
 export const workspaceSdkUnavailable = Object.freeze({ state: 'unavailable', text: failureText('sdk', 'sdk') });
@@ -141,15 +142,18 @@ export function createWorkspaceMonitor(transport, { clear, render, status, graph
     const code = httpCode(response?.status);
     if (!response?.ok) {
       if (response?.ok === false && code === 409 && control.stage === 'business' && generation !== undefined) {
-        let busy = false;
+        let busy = false, capacity;
         try {
           const value = await response.json();
           busy = exact(value, ['state', 'reason']) && value.state === 'unavailable' && value.reason === 'project_busy';
+          if (exact(value, ['state', 'reason', 'resource']) && value.state === 'unavailable'
+            && value.reason === 'ipc_capacity' && IPC_CAPACITY.has(value.resource)) capacity = value.resource;
         } catch { /* Untyped or unreadable conflict stays a generic 409. */ }
         // Parsing shares the existing deadline. A late body/rejection cannot
         // classify an expired or suspended read or schedule another poll.
         if (!alive(l) || signal.aborted) throw refusal();
         if (busy) { control.busy = true; throw control.fail('busy'); }
+        if (capacity) { control.capacity = capacity; throw control.fail(capacity); }
       }
       if (code === 403) control.forbidden = true;
       throw code === null ? control.fail('missing') : control.fail('http', code);
@@ -255,8 +259,8 @@ export function createWorkspaceMonitor(transport, { clear, render, status, graph
       if (control.superseded || !alive(l)) return;
       control.note('other');
       if (visibleData && scope && !control.forbidden && ++consecutiveFailures < 3) {
-        const softDetail = control.busy ? `${LABEL[scope.state]} · 项目正忙，看板会自动重试` : `${LABEL[scope.state]} · 刷新暂未完成，稍后重试`;
-        publish(scope.state, softDetail);
+        const detail = control.busy ? REASON.busy : IPC_CAPACITY.get(control.capacity) ?? '刷新暂未完成，稍后重试';
+        publish(scope.state, `${LABEL[scope.state]} · ${detail}`);
       } else {
         // Keep the project switcher visible on non-forbidden read errors so the user
         // is never trapped on a broken or cleared project without a way to switch back.
@@ -307,7 +311,7 @@ export function createWorkspaceMonitor(transport, { clear, render, status, graph
   sync();
 
   async function readFact(factId) {
-    const l = life;
+    const l = life, stamp = selection;
     let activeScope = scope;
     if (!l || !activeScope || !readable(activeScope) || typeof factId !== 'string' || !/^[0-9a-f]{16}$/.test(factId)) throw refusal();
     const validateFact = value => {
@@ -326,6 +330,9 @@ export function createWorkspaceMonitor(transport, { clear, render, status, graph
         return detail;
       } catch (error) {
         if (!alive(l) || control.forbidden) throw error;
+        if (control.capacity && stamp === selection && same(scope, activeScope)) {
+          publish(scope.state, `${LABEL[scope.state]} · ${IPC_CAPACITY.get(control.capacity)}`);
+        }
         if (control.busy && attempt < 2) {
           await new Promise(resolve => setTimer(resolve, 600 * (attempt + 1)));
           if (!alive(l)) throw refusal();

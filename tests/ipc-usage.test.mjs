@@ -6,7 +6,7 @@ import path from 'node:path';
 import { syncBuiltinESMExports } from 'node:module';
 import { fixture, origin, defer } from './helpers/project-service-fixture.mjs';
 import { reportReadoutTool } from './helpers/report-readout-tool-fixture.mjs';
-import { CORE_CALLS_MAX_DIRECTORIES, CORE_CALLS_MAX_BYTES, CORE_CALL_RESERVATION_BYTES } from '../packages/hana-math/runtime/research-runtime.mjs';
+import { CORE_CALLS_MAX_DIRECTORIES, CORE_CALLS_MAX_ENTRIES, CORE_CALLS_MAX_BYTES, CORE_CALL_RESERVATION_BYTES } from '../packages/hana-math/runtime/research-runtime.mjs';
 
 const privatePart = 'must-not-disclose-entry';
 const err = code => Object.assign(new Error(privatePart), { code });
@@ -40,7 +40,7 @@ for (const style of ['absent', 'empty']) test(`ipc_usage: ${style} safe root is 
     assert.deepEqual(u, { scope: 'app-global-managed-ipc', atomic: false,
       countScope: { directories: 'exchange-directories-and-descendant-directories', entries: 'descendants-of-exchange-directories',
         logicalBytes: 'sum-of-regular-file-lengths', chargedBytes: 'logical-bytes-per-exchange-with-reservation-floor-when-marker-absent', attribution: 'none-project-history-read-write-not-classified' },
-      directories: item(0, CORE_CALLS_MAX_DIRECTORIES), entries: item(0, 16384), logicalBytes: 0,
+      directories: item(0, CORE_CALLS_MAX_DIRECTORIES), entries: item(0, CORE_CALLS_MAX_ENTRIES), logicalBytes: 0,
       chargedBytes: item(0, CORE_CALLS_MAX_BYTES), incompleteReservationBytes: CORE_CALL_RESERVATION_BYTES,
       totalReservationOverheadBytes: 0, nearLimit: false, nearLimitThresholds: { directoryRemaining: 1000, entryOrChargedPercent: 80 } });
   } finally { trapped.forEach(m => m.mock.restore()); syncBuiltinESMExports(); }
@@ -80,7 +80,7 @@ test('ipc_usage: measures nested real file lengths and unfinished reservation fl
   await fs.writeFile(path.join(pending, 'sparse-size'), '', { mode: 0o600 });
   await fs.truncate(path.join(pending, 'sparse-size'), CORE_CALLS_MAX_BYTES * 13 / 16);
   const u = await g.measure(); assert.equal(u.logicalBytes, CORE_CALLS_MAX_BYTES * 13 / 16 + 26);
-  assert.deepEqual(u.directories, item(3, CORE_CALLS_MAX_DIRECTORIES)); assert.deepEqual(u.entries, item(5, 16384));
+  assert.deepEqual(u.directories, item(3, CORE_CALLS_MAX_DIRECTORIES)); assert.deepEqual(u.entries, item(5, CORE_CALLS_MAX_ENTRIES));
   assert.deepEqual(u.chargedBytes, item(u.logicalBytes, CORE_CALLS_MAX_BYTES)); assert.equal(u.nearLimit, true);
   assert.equal(u.incompleteReservationBytes, CORE_CALL_RESERVATION_BYTES); assert.equal(u.totalReservationOverheadBytes, 0);
   await fs.truncate(path.join(pending, 'sparse-size'), 0);

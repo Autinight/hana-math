@@ -13,12 +13,12 @@ import { WORKER_CONTEXT_CORE, validWorkerContextInput } from '../worker-context.
 
 const ROOT = path.resolve(fileURLToPath(new URL('../', import.meta.url)));
 const LIMIT = 1 << 20;
-export const CORE_CALLS_MAX_BYTES = 512 << 20;
-// At three files per settled call, 4096 directories use 12288 of the 16384
+export const CORE_CALLS_MAX_BYTES = 2 * 1024 ** 3;
+// At three files per settled call, 16384 directories use 49152 of the 65536
 // scanned entries. The byte budget and reservations for unfinished calls still apply.
-export const CORE_CALLS_MAX_DIRECTORIES = 4096;
+export const CORE_CALLS_MAX_DIRECTORIES = 16384;
 export const CORE_CALL_RESERVATION_BYTES = 2 * LIMIT;
-const CORE_CALLS_MAX_ENTRIES = 16384;
+export const CORE_CALLS_MAX_ENTRIES = 65536;
 // Shared by every bridge in this process. Disk markers retain conservative
 // reservations across restart; absence of .complete means cleanup is unconfirmed.
 const ipcQueues = new Map();

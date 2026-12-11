@@ -430,6 +430,38 @@ test('transient project busy keeps the rendered view and recovers at the next 8s
   assert.deepEqual(f.lastStatus(), busy);
 });
 
+test('a closed IPC capacity conflict names its resource during refresh and after data is withdrawn', async t => {
+  const f = fixture(t, active('A')); f.open(); await flush();
+  const capacity = resource => ({ state: 'unavailable', reason: 'ipc_capacity', resource });
+  const respond = value => f.setResponse(call => call.sub === '/api/overview' ? conflict(async () => value) : undefined);
+  for (const [resource, text] of [['directories', 'IPC 目录数已达上限'], ['bytes', 'IPC 存储字节数已达上限'], ['entries', 'IPC 条目数已达上限']]) {
+    respond(capacity(resource));
+    await f.c.advance(interval);
+    assert.deepEqual(f.lastStatus(), { state: 'active', text: `正在跟踪研究 · ${text}` });
+    assert.equal(f.UI.overview.facts, 1);
+    await f.c.advance(interval * 2);
+    assert.deepEqual(f.lastStatus(), failure(`业务读取：${text}`));
+    assert.equal(f.UI.overview, null);
+    f.setResponse(undefined); await f.c.advance(interval);
+    assert.equal(f.lastStatus().state, 'active');
+  }
+  for (const invalid of [capacity('unknown'), capacity(['bytes']), { ...capacity('bytes'), message: confidential }]) {
+    respond(invalid); await f.c.advance(interval * 3);
+    assert.deepEqual(f.lastStatus(), genericConflict);
+  }
+  assert.doesNotMatch(JSON.stringify(f.statuses), /synthetic-private|fixture\.invalid|token/);
+});
+
+test('fact detail reports capacity without a generation retry or replacing the panel', async t => {
+  const f = fixture(t, active('A')), monitor = f.open(); await flush();
+  const route = '/api/fact/1111111111111111', before = f.requests.length;
+  f.setResponse(call => call.sub === route ? conflict(async () => ({ state: 'unavailable', reason: 'ipc_capacity', resource: 'entries' })) : undefined);
+  await assert.rejects(monitor.readFact('1111111111111111'));
+  assert.deepEqual(paths(f.requests).slice(before), [route]);
+  assert.deepEqual(f.lastStatus(), { state: 'active', text: '正在跟踪研究 · IPC 条目数已达上限' });
+  assert.equal(f.UI.overview.facts, 1);
+});
+
 test('only an exact 409 business error packet can report busy; latest failure detail updates while unavailable', async t => {
   const f = fixture(t, active('A')); f.open(); await flush();
   for (const json of [async () => ({ ...busyBody, message: confidential }), async () => ({ ...busyBody, reason: confidential }),
