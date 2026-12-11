@@ -64,7 +64,11 @@ function string(value, max = TEXT, nonempty = false, hint = null) {
   check(typeof value === 'string' && value.isWellFormed() && !value.includes('\0') && Buffer.byteLength(value) <= max && (!nonempty || value.trim().length > 0), 'RESEARCH_TOOL_INVALID_INPUT', hint);
 }
 function fields(value, names, required = names, hint = null) {
-  check(plain(value) && Object.keys(value).every((name) => names.includes(name)) && required.every((name) => Object.hasOwn(value, name)), 'RESEARCH_TOOL_INVALID_INPUT', hint);
+  if (!plain(value)) failInput(hint || 'Invalid input: expected a plain JSON object.');
+  const unknown = Object.keys(value).filter((name) => !names.includes(name));
+  if (unknown.length > 0) failInput(hint || `Invalid input: unknown field(s) [${unknown.join(', ')}]. Allowed fields: ${names.join(', ')}.`);
+  const missing = required.filter((name) => !Object.hasOwn(value, name));
+  if (missing.length > 0) failInput(hint || `Invalid input: missing required field(s) [${missing.join(', ')}]. Required: ${required.join(', ')}. Allowed: ${names.join(', ')}.`);
 }
 const ACTION_ARGUMENTS = 'Pass only the parameters for the selected action. Omit unused fields; do not fill in examples or placeholders from other actions.';
 const readAction = (...fields) => ({ fields });
@@ -411,13 +415,13 @@ function validate(name, input, projects = false) {
     const uniqueSubgoalIds = (v) => check(Array.isArray(v) && v.length <= ITEMS && v.every(item => typeof item === 'string' && SUBGOAL_ID.test(item)) && new Set(v).size === v.length, 'RESEARCH_TOOL_INVALID_INPUT', sgHint);
     if (input.action === 'list') {
       if (input.status === null) delete input.status;
-      actionFields(name, input, readAction('status'), ['action'], sgHint);
+      actionFields(name, input, readAction('status'), ['action']);
       optional(input, 'status', (v) => check(typeof v === 'string' && SUBGOAL_STATUSES.includes(v), 'RESEARCH_TOOL_INVALID_INPUT', sgHint));
     } else if (input.action === 'get') {
-      actionFields(name, input, readAction('subgoalId'), ['action', 'subgoalId'], sgHint);
+      actionFields(name, input, readAction('subgoalId'), ['action', 'subgoalId']);
       subgoalIdCheck(input.subgoalId);
     } else if (input.action === 'create') {
-      actionFields(name, input, ['subgoalId', 'title', 'description', 'dependsOnFactIds', 'dependsOnSubgoalIds'], ['action', 'title'], sgHint);
+      actionFields(name, input, ['subgoalId', 'title', 'description', 'dependsOnFactIds', 'dependsOnSubgoalIds'], ['action', 'title']);
       string(input.title, 256, true, sgHint);
       if (input.subgoalId === null) delete input.subgoalId;
       optional(input, 'subgoalId', subgoalIdCheck);
@@ -428,7 +432,7 @@ function validate(name, input, projects = false) {
       if (input.dependsOnSubgoalIds === null) delete input.dependsOnSubgoalIds;
       optional(input, 'dependsOnSubgoalIds', uniqueSubgoalIds);
     } else if (input.action === 'update') {
-      actionFields(name, input, ['subgoalId', 'title', 'description', 'dependsOnFactIds', 'dependsOnSubgoalIds'], ['action', 'subgoalId'], sgHint);
+      actionFields(name, input, ['subgoalId', 'title', 'description', 'dependsOnFactIds', 'dependsOnSubgoalIds'], ['action', 'subgoalId']);
       subgoalIdCheck(input.subgoalId);
       check(['title', 'description', 'dependsOnFactIds', 'dependsOnSubgoalIds'].some(k => Object.hasOwn(input, k)), 'RESEARCH_TOOL_INVALID_INPUT', sgHint);
       optional(input, 'title', (v) => string(v, 256, true, sgHint));
@@ -436,13 +440,13 @@ function validate(name, input, projects = false) {
       optional(input, 'dependsOnFactIds', (v) => predecessors(v, sgHint));
       optional(input, 'dependsOnSubgoalIds', uniqueSubgoalIds);
     } else if (input.action === 'solve') {
-      actionFields(name, input, ['subgoalId', 'factIds'], ['action', 'subgoalId', 'factIds'], sgHint);
+      actionFields(name, input, ['subgoalId', 'factIds'], ['action', 'subgoalId', 'factIds']);
       subgoalIdCheck(input.subgoalId);
       check(Array.isArray(input.factIds) && input.factIds.length >= 1 && input.factIds.length <= 64
         && input.factIds.every(item => typeof item === 'string' && FID.test(item))
         && new Set(input.factIds).size === input.factIds.length, 'RESEARCH_TOOL_INVALID_INPUT', sgHint);
     } else if (input.action === 'delegate') {
-      actionFields(name, input, ['subgoalId', 'extraSeedFactIds', 'workers', 'maxRounds', 'maxAutomaticContinues', 'brief'], ['action', 'subgoalId'], sgHint);
+      actionFields(name, input, ['subgoalId', 'extraSeedFactIds', 'workers', 'maxRounds', 'maxAutomaticContinues', 'brief'], ['action', 'subgoalId']);
       subgoalIdCheck(input.subgoalId);
       if (input.extraSeedFactIds === null) delete input.extraSeedFactIds;
       optional(input, 'extraSeedFactIds', (v) => predecessors(v, sgHint));
@@ -456,14 +460,14 @@ function validate(name, input, projects = false) {
       optional(input, 'brief', (v) => string(v, 16384, false, sgHint));
     } else if (input.action === 'subproject_status') {
       if (input.subgoalId === null) delete input.subgoalId;
-      actionFields(name, input, readAction('subgoalId'), ['action'], sgHint);
+      actionFields(name, input, readAction('subgoalId'), ['action']);
       optional(input, 'subgoalId', subgoalIdCheck);
     } else if (input.action === 'subproject_message') {
-      actionFields(name, input, ['subgoalId', 'message'], ['action', 'subgoalId', 'message'], sgHint);
+      actionFields(name, input, ['subgoalId', 'message'], ['action', 'subgoalId', 'message']);
       subgoalIdCheck(input.subgoalId);
       string(input.message, 16384, true, sgHint);
     } else if (input.action === 'subproject_extend') {
-      actionFields(name, input, ['subgoalId', 'addAutomaticContinues', 'maxRounds'], ['action', 'subgoalId'], sgHint);
+      actionFields(name, input, ['subgoalId', 'addAutomaticContinues', 'maxRounds'], ['action', 'subgoalId']);
       subgoalIdCheck(input.subgoalId);
       if (input.addAutomaticContinues === null) delete input.addAutomaticContinues;
       if (input.maxRounds === null) delete input.maxRounds;
@@ -471,12 +475,12 @@ function validate(name, input, projects = false) {
       optional(input, 'addAutomaticContinues', (v) => integer(v, 1, 24, sgHint));
       optional(input, 'maxRounds', (v) => integer(v, 1, 32, sgHint));
     } else if (input.action === 'subproject_resume') {
-      actionFields(name, input, ['subgoalId', 'maxAutomaticContinues'], ['action', 'subgoalId'], sgHint);
+      actionFields(name, input, ['subgoalId', 'maxAutomaticContinues'], ['action', 'subgoalId']);
       subgoalIdCheck(input.subgoalId);
       if (input.maxAutomaticContinues === null) delete input.maxAutomaticContinues;
       optional(input, 'maxAutomaticContinues', (v) => integer(v, 1, 64, sgHint));
     } else if (input.action === 'subproject_merge') {
-      actionFields(name, input, ['subgoalId', 'factIds', 'mode'], ['action', 'subgoalId', 'factIds'], sgHint);
+      actionFields(name, input, ['subgoalId', 'factIds', 'mode'], ['action', 'subgoalId', 'factIds']);
       subgoalIdCheck(input.subgoalId);
       check(Array.isArray(input.factIds) && input.factIds.length >= 1 && input.factIds.length <= 64
         && input.factIds.every(item => typeof item === 'string' && FID.test(item))
@@ -484,14 +488,14 @@ function validate(name, input, projects = false) {
       if (input.mode === null) delete input.mode;
       optional(input, 'mode', (v) => check(v === 'encapsulated' || v === 'closure', 'RESEARCH_TOOL_INVALID_INPUT', sgHint));
     } else if (input.action === 'subproject_abort') {
-      actionFields(name, input, ['subgoalId', 'outcome', 'reason', 'force'], ['action', 'subgoalId', 'reason'], sgHint);
+      actionFields(name, input, ['subgoalId', 'outcome', 'reason', 'force'], ['action', 'subgoalId', 'reason']);
       subgoalIdCheck(input.subgoalId);
       string(input.reason, 2048, true, sgHint);
       if (input.outcome === null) delete input.outcome;
       optional(input, 'outcome', (v) => check(v === 'reclaim' || v === 'abandon', 'RESEARCH_TOOL_INVALID_INPUT', sgHint));
       optional(input, 'force', (v) => check(typeof v === 'boolean', 'RESEARCH_TOOL_INVALID_INPUT', sgHint));
     } else {
-      actionFields(name, input, ['subgoalId', 'reason'], ['action', 'subgoalId', 'reason'], sgHint);
+      actionFields(name, input, ['subgoalId', 'reason'], ['action', 'subgoalId', 'reason']);
       subgoalIdCheck(input.subgoalId);
       string(input.reason, 2048, true, sgHint);
     }
@@ -797,6 +801,7 @@ const factGetMessages = Object.freeze({
   PROJECT_WORKER_DENIED: 'That workerId does not exist in this project.',
   PROJECT_CONTROL_BUSY: 'Another project control operation is currently in progress for this project/worker; retry after it completes.',
   PROJECT_CORE_UNSETTLED: 'A prior Core operation on this project is still unsettled; check math_project({action:"status", projectId}) or reconcile_runs.',
+  PROJECT_DOCTOR_CHANGED: 'Project state changed concurrently while doctor was reading; retry math_project({action:"doctor"}) alone after in-flight calls settle.',
   RECHECK_NOT_NEEDED: 'No active recovery fence exists for this worker run; recheck is not needed.',
 });
 const HOST_ERROR_KINDS = new Set(['permission', 'context', 'unavailable', 'unsupported', 'timeout', 'aborted', 'invalid', 'conflict', 'host']);
@@ -1044,7 +1049,7 @@ export async function registerMathResearch(sdk, researchService, projects, { pap
       if (projects && typeof projects.boundProjectId === 'function'
         && (input.projectId === undefined || input.projectId === null || input.projectId === '')) {
         const autoProjectAction = name === 'math_goal_main'
-          || (name === 'math_project' && ['worker_models', 'status', 'doctor', 'start', 'stop', 'result', 'graph', 'reconcile_runs', 'recheck', 'finalize'].includes(validatedAction));
+          || (name === 'math_project' && typeof validatedAction === 'string' && !['create', 'list', 'operator_read', 'operator_save'].includes(validatedAction));
         if (autoProjectAction) {
           const ownProjectId = projects.boundProjectId(context);
           if (ownProjectId) input.projectId = ownProjectId;

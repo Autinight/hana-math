@@ -127,12 +127,14 @@ test('pinpoint actionFields errors include exact offending/missing fields and ac
     goal: noop,
     boundProjectId: (ctx) => (ctx?.sessionPath === '/bound-main.jsonl' ? 'project-bound1' : null),
     workerModels: async (input, ctx) => { calls.push({ fn: 'workerModels', input, ctx }); return { models: [] }; },
+    verificationReads: async (input, ctx) => { calls.push({ fn: 'verificationReads', input, ctx }); return { coverage: 'unavailable' }; },
     mainGoal: async (action, input, ctx) => { calls.push({ fn: 'mainGoal', action, input, ctx }); return { state: 'running' }; },
   };
   const reg = await registerMathResearch(sdk, researchService, projects);
   t.after(() => reg.dispose());
   const mathProject = registered.get('math_project');
   const mathGoalMain = registered.get('math_goal_main');
+  const mathSubgoal = registered.get('math_subgoal');
   const parseErr = (res) => JSON.parse(res.content[0].text).error;
   const creatorCtx = { sessionPath: '/creator.jsonl', callToken: 'tok-creator' };
   const boundMainCtx = { sessionPath: '/bound-main.jsonl', callToken: 'tok-main' };
@@ -178,4 +180,32 @@ test('pinpoint actionFields errors include exact offending/missing fields and ac
   assert.equal(calls[1].fn, 'mainGoal');
   assert.equal(calls[1].action, 'status');
   assert.equal(calls[1].input.projectId, 'project-bound1');
+
+  // 5. Bound Main verification_reads auto-fills projectId; unbound missing fields name exact keys + example
+  const vrBoundRes = await mathProject.execute({
+    action: 'verification_reads', runId: 'run-1', submissionId: 'sub-1', context: boundMainCtx,
+  });
+  assert.equal(vrBoundRes.isError, false);
+  assert.equal(calls.length, 3);
+  assert.equal(calls[2].fn, 'verificationReads');
+  assert.equal(calls[2].input.projectId, 'project-bound1');
+
+  const vrMissingErr = parseErr(await mathProject.execute({
+    action: 'verification_reads', context: creatorCtx,
+  }));
+  assert.match(vrMissingErr.message, /missing required field\(s\) \[projectId, runId, submissionId\]/);
+  assert.equal(vrMissingErr.example?.action, 'verification_reads');
+
+  // 6. math_subgoal and math_goal_main report pinpoint missing fields (not suppressed by generic hints)
+  const sgErr = parseErr(await mathSubgoal.execute({
+    action: 'solve', subgoalId: 'sg-01', context: boundMainCtx,
+  }));
+  assert.match(sgErr.message, /missing required field\(s\) \[factIds\]/);
+  assert.equal(sgErr.example?.action, 'solve');
+
+  const goalAckErr = parseErr(await mathGoalMain.execute({
+    action: 'acknowledge', context: boundMainCtx,
+  }));
+  assert.match(goalAckErr.message, /missing required field\(s\) \[goalId, generation\]/);
+  assert.equal(goalAckErr.example?.action, 'acknowledge');
 });

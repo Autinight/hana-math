@@ -1821,7 +1821,7 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
     await bounded(authorize(p, ctx, true, guard, { readOnly: true })); guard();
     return { projectId, ...workerModelPage(options, args.offset, args.limit) };
   }
-  async function doctor(args, ctx) {
+  async function doctorOnce(args, ctx) {
     fields(args, ['projectId']); const projectId = contextId(args.projectId); invocation(ctx);
     if (damaged.has(projectId)) return { projectId, state: 'invalid', error: { code: 'PROJECT_RECORD_INVALID' } };
     const p = get(projectId), main = p.meta.main, core = p.core;
@@ -1974,6 +1974,15 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
     await bounded(authorize(p, ctx, false, guard, { readOnly: true })); guard();
     check(JSON.stringify(goals.diagnostic(projectId)) === goalBefore, 'PROJECT_DOCTOR_CHANGED');
     return result;
+  }
+  async function doctor(args, ctx) {
+    for (let attempt = 0; attempt < 3; attempt++) {
+      try { return await doctorOnce(args, ctx); }
+      catch (cause) {
+        if (cause?.code !== 'PROJECT_DOCTOR_CHANGED' || attempt === 2) throw cause;
+        await new Promise((resolve) => setTimeout(resolve, 20));
+      }
+    }
   }
   async function graph(args, ctx) {
     fields(args, ['projectId']);

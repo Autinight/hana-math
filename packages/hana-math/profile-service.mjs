@@ -46,12 +46,14 @@ const KNOWN_BUILTIN_PROMPT_SHAS = Object.freeze({
       'fd1cdd570c1333201f42373f8ea44a19391fab1716894cfa3da56d22deec1a46',
       'c93c008baa2ec35b9509f562a69b12d655fa4e9cb0fc4e704fe797e8e8f96158',
       'a0e0c82a2d33d23d6b09ce62a52b1caa56dff6e0a2af18ad4046ac3ed3d51860',
+      '8883072caaef5721944ebd8ceb3068888ccb34748ae644aee226f2dc19e30d38',
     ]),
   }),
   worker: Object.freeze({
     identity: new Set([
       'e5f9e4a2db3aee729037d9412288e4b977d879fedf48ed6488a6a7c97fafcf71',
       '82a5cb409ef68f4774a7a69f5495137656085762ea31b6ce982bbccaeb3e8e72',
+      '467c210610b4cebebea7168256d1049b59478b2c97e0ecc85b1fefe448ed93e6',
     ]),
     agentsMd: new Set([
       '024525e1e52a3b02c9081a62bad94046d9e7c1954bf99b267d75b2f82f6ed39b',
@@ -60,6 +62,7 @@ const KNOWN_BUILTIN_PROMPT_SHAS = Object.freeze({
       '09ec1a2ffab5c176ac58f012a04964604de3a2b42ce05a09f3eda431bab8f660',
       'd93771ae432a833202801e7adcac6280b9c27728ecad87cea41c0d129ea71c72',
       '2c18f9b76c7f774de2fe9d7ec5f495aa32587b0dc6e3603889e5b644530baefe',
+      'f0dcf5a6bbf96104fc502f703cc2a6dd744244c334ace6bd51ced0ed8036f7ed',
     ]),
   }),
   verifier: Object.freeze({
@@ -71,10 +74,14 @@ const KNOWN_BUILTIN_PROMPT_SHAS = Object.freeze({
     ]),
   }),
   explorer: Object.freeze({
-    identity: new Set(['d9e90365ccddf5e59fde2099f17c47f63bc74c3a53548c1552a19dc64d012624']),
+    identity: new Set([
+      'd9e90365ccddf5e59fde2099f17c47f63bc74c3a53548c1552a19dc64d012624',
+      'bcac655308ea50116b6eff8c6c4ff5b3a0531aa462222639d1de43b5150dee22',
+    ]),
     agentsMd: new Set([
       'eacd5fdccffec3c7eff9cfe1fe7a45aafd12ed1fb9e771cedc35763aa39cb288',
       'a40b6b5094bdcd00fd341569ad51f58f1699c9d88540ab60e3fb8fe49e0daf5e',
+      '31337a9691f0dd774bd2cf55540ae7ef8da49049a6ad3eae2365479a7b54e779',
     ]),
   }),
   'paper-editor': Object.freeze({

@@ -27,6 +27,7 @@ test('prepares clean native role workspaces with dynamic archive and one canonic
   assert.equal(result.reused, false);
   assert.deepEqual(Object.keys(result.roles).sort(), ['main', 'verifier', 'worker']);
   assert.equal(result.shared.factGraph, path.join(f.dataDir, 'context/projects/project-native/shared/fact_graph'));
+  assert.deepEqual(JSON.parse(await fs.readFile(path.join(result.shared.factGraph, 'glossary.json'), 'utf8')), {});
   assert.equal(result.shared.globalMemory, path.join(f.dataDir, 'context/projects/project-native/shared/global_memory'));
   for (const role of ['main', 'worker', 'verifier']) {
     const paths = JSON.parse(await fs.readFile(path.join(result.roles[role].cwd, 'PATHS.json'), 'utf8'));

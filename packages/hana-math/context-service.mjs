@@ -313,6 +313,7 @@ export function createContextService(sdk, { packageRoot = path.dirname(fileURLTo
       await store.write(`${base}/project.json`, json(meta));
       await store.write(`${base}/request.json`, json(payload));
       for (const dir of ['shared/fact_graph/facts', 'shared/global_memory']) await store.mkdir(`${base}/${dir}`);
+      await store.write(`${base}/shared/fact_graph/glossary.json`, Buffer.from('{}\n'));
       for (const role of ROLES) {
         const cwd = `${base}/roles/${role}`; await store.mkdir(cwd); await noInheritedContract(cwd);
         if (role === 'worker') await store.mkdir(`${cwd}/local_memory`, true);

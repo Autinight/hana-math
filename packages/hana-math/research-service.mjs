@@ -1213,7 +1213,7 @@ export async function createResearchService(sdk, { contexts, profiles, createCor
         const refBlock = formatReferenceProjectsPrompt(mountedRefs, { role: 'worker' });
         return controlledWorkerRound(r, worker, [
           `Project ${r.meta.projectId} | ${r.meta.workerId ?? 'worker-1'} | round ${n}/${policy.maxRounds || 'unlimited'} (timeout ${policy.roundTimeoutSeconds}s). Mathematics is text-only.`,
-          'Orient via math_worker_context({section:"assignment"}), math_worker_context({section:"guidance"}), fact_graph_map, fact_search({query}), fact_get({fact_id}), and gm_recent; build on existing state.',
+          'Read ./PROBLEM.md & ./OPERATOR.md (in cwd), then orient via math_worker_context({section:"assignment"}), math_worker_context({section:"guidance"}), fact_graph_map, fact_search({query}), fact_get({fact_id}), and gm_recent.',
           ...(refBlock ? [refBlock] : []),
           ...(feedback ? [`Latest feedback:\n${JSON.stringify(feedback)}${operationalExplanation}`] : []),
           'On fact_submit pending, end this turn to await verifier feedback in this session; end without a new candidate only to finish the round.',
@@ -1238,7 +1238,7 @@ export async function createResearchService(sdk, { contexts, profiles, createCor
       const refBlock = formatReferenceProjectsPrompt(mountedRefs, { role: 'worker' });
       const prompt = [
         `Worker ${r.meta.mode === 'project-worker' ? 'round' : 'turn'} ${n}/3 | Mathematics is text-only.`,
-        'Call math_worker_context({section:"assignment"}) and math_worker_context({section:"guidance"}), then orient with fact_graph_map, fact_search({query}), fact_get({fact_id}), and gm_recent.',
+        'Read ./PROBLEM.md & ./OPERATOR.md (in cwd), call math_worker_context({section:"assignment"}) and math_worker_context({section:"guidance"}), then orient with fact_graph_map, fact_search({query}), fact_get({fact_id}), and gm_recent.',
         ...(refBlock ? [refBlock] : []),
         ...(feedback ? [`Latest feedback:\n${JSON.stringify(feedback)}`] : []),
         'On fact_submit pending, end this turn to await verification feedback; end without a submission only when done with this turn.',
