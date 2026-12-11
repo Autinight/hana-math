@@ -97,20 +97,34 @@ function neutralActionField(key, value, schema) {
   return key !== 'restartAuthorization' && key !== 'workerPolicy' && plain(value)
     && Object.keys(value).length === 0 && hasType('object');
 }
-function actionFields(toolName, input, allowed, required, hint = `Invalid ${toolName} input: ${ACTION_ARGUMENTS}`) {
+function actionFields(toolName, input, allowed, required, hint = null) {
   // Input is the private JSON copy made by invocation(), never the caller's object.
   const properties = actionSchemas[toolName].properties;
   const readOnly = !Array.isArray(allowed);
   const names = ['action', ...(readOnly ? allowed.fields : allowed)];
+  const action = typeof input.action === 'string' ? input.action : '?';
   const keys = Object.keys(input);
-  check(keys.every(key => Object.hasOwn(properties, key)), 'RESEARCH_TOOL_INVALID_INPUT', hint);
+  const unknownKeys = keys.filter(key => !Object.hasOwn(properties, key));
+  if (unknownKeys.length > 0) {
+    failInput(hint || `Invalid ${toolName}(${action}) input: unknown field(s) [${unknownKeys.join(', ')}]. Allowed fields for "${action}": ${names.join(', ')}.`);
+  }
+  const wrongActionKeys = [];
   for (const key of keys) {
     if (names.includes(key)) continue;
-    check((readOnly && !explicitActionFields.has(key)) || neutralActionField(key, input[key], properties[key]),
-      'RESEARCH_TOOL_INVALID_INPUT', hint);
-    delete input[key];
+    if ((readOnly && !explicitActionFields.has(key)) || neutralActionField(key, input[key], properties[key])) {
+      delete input[key];
+    } else {
+      wrongActionKeys.push(key);
+    }
   }
-  fields(input, names, required, hint);
+  if (wrongActionKeys.length > 0) {
+    failInput(hint || `Invalid ${toolName}(${action}) input: field(s) [${wrongActionKeys.join(', ')}] are not used by action="${action}". Allowed fields for "${action}": ${names.join(', ')}.`);
+  }
+  const missingKeys = required.filter(name => !Object.hasOwn(input, name));
+  if (missingKeys.length > 0) {
+    failInput(hint || `Invalid ${toolName}(${action}) input: missing required field(s) [${missingKeys.join(', ')}]. Required for "${action}": ${required.join(', ')}. Allowed: ${names.join(', ')}.`);
+  }
+  fields(input, names, required, hint || `Invalid ${toolName}(${action}) input: allowed fields are ${names.join(', ')}.`);
 }
 function integer(value, min, max, hint = null) { check(Number.isInteger(value) && value >= min && value <= max, 'RESEARCH_TOOL_INVALID_INPUT', hint); }
 function fid(value, hint = null) { check(typeof value === 'string' && FID.test(value), 'RESEARCH_TOOL_INVALID_INPUT', hint); }
@@ -635,7 +649,7 @@ const workerPolicySchema = { ...obj({ maxRounds: int(0, Number.MAX_SAFE_INTEGER)
   description: 'Round policy: maxRounds (0=unlimited), roundTimeoutSeconds (default 14400), roundDelaySeconds (default 5), maxConsecutiveFailures (default 5). Round timeout is not a total-run cap.' };
 const dispatchProperties = { model: obj({ provider: str(256, true), id: str(256, true) }), thinkingLevel: str(128, true) };
 const workersSchema = { ...int(MIN_PROJECT_WORKERS, MAX_PROJECT_WORKERS), description: `Fixed worker count (1..7, default ${DEFAULT_PROJECT_WORKERS}): worker-1..worker-N.` };
-const operatorProfileSchema = { ...str(128 * 1024, true), description: 'Optional OPERATOR.md text snapshot (per-worker model/thinkingLevel preferences, roster, constraints). Omit to inherit saved operator preferences.' };
+const operatorProfileSchema = { ...str(128 * 1024, true), description: 'Optional plain-text OPERATOR.md snapshot (write per-worker model/thinkingLevel preferences, worker roster, or constraints as prose/markdown here; do not pass workerRoster/model to create). Omit to inherit saved operator preferences.' };
 const problemSchema = { ...str(128 * 1024, true), description: 'Original mathematical problem statement.' };
 const workerIdSchema = { type: 'string', enum: PROJECT_WORKER_IDS };
 const LANGUAGE_NAME = /^[^\x00-\x1f\x7f\x85\u2028\u2029]{1,64}$/;
@@ -693,7 +707,7 @@ const descriptions = {
   math_goal_main: 'Bound project main only. Control an already authorized Goal: status, resume, acknowledge, wait, continue_work, pause, stop, complete. Supply projectId (plus exact goalId/generation for acknowledge/wait/continue_work/complete). Resume reactivates a paused/stopped/blocked/parked Goal without refilling a capped budget; if blocked by PROJECT_WORKER_UNSETTLED, run math_project reconcile_runs or recheck first. Acknowledge only completed substantive reviews; wait requires no pending reviews. Pause halts main beats while workers continue; stop/complete stop workers (stop.force terminates immediately). Complete checks fact existence only, not finalize.',
   math_goal: 'Manage project Goal (start: creator-only with operator authorization and authorized:true; resume/status/pause/stop: creator or bound main; newMain:true on resume binds a fresh Main). Note: math_project create auto-starts Goal by default; only call start if created with startGoal:false or custom restartAuthorization/maxAutomaticContinues. Prerequisite for start: project must finish setup and reach state="ready". maxAutomaticContinues (0/omitted=unlimited) counts reservations, not model calls. Deadline reviews do not consume reservations. Acknowledge due reviews with exact goalId/generation/controlAt/auditAt; wait only when no review is pending. Pause keeps existing workers continue; stop/complete stop workers. complete checks fact existence, not target coverage, and does not perform creator-only math_project finalize.',
   math_research: 'Run bounded research with saved roles (user authorization, <=900s, <=3 worker turns). status/result inspect without restarting; pending/finished does not prove the problem. stop terminates; setup_status/set_tool_mode read or save role mode.',
-  math_project: 'Manage Hana Math projects (external Hana assistants have operator access; math_assign, start, worker_models, and math_goal_main are bound-main-only). Creator startup workflow: (1) optionally check math_context role_status & operator_read; (2) call create({problem, title?, workers?, workerPolicy?, operatorProfile?, referenceProjects?, startGoal?}) — starts Goal and kicks off Main automatically unless startGoal:false; Do NOT call math_assign, math_project worker_models, or math_project start from the creator chat; (3) wait for create taskId or status state="ready". Runs have no total timeout unless timeoutSeconds is set; multi-worker start requires workerId; stop waits for a round boundary unless force:true. set_max_rounds is creator-only. result returns preview pages (same asOf, never mix observations; factId returns one complete fact); graph exports offline previews. Creator or bound main (or parent main for a delegated subproject): recheck actively reconciles a loaded terminal run (may remove schedules, abort sessions, fail tasks). Creator or bound main (or parent main for a delegated subproject): reconcile_runs (mode:"inspect"|"apply") settles terminal or pre-restart deferred runs. Bound main only: doctor reads loaded project/Goal/run/Core diagnostics without mutating. dashboard_follow/unfollow require explicit user consent; dashboard_snapshot/dashboard_overview/ipc_usage/verification_reads are read-only operator queries. attach_reference/detach_reference manage read-only reference projects. finalize sets headline target facts. summary is creator-only (summary_status, summary_result, and summary_stop read/stop its reportId; deliver staged Markdown/HTML attachments). Use math_paper for Paper Studio.',
+  math_project: 'Manage Hana Math projects (external Hana assistants have operator access; math_assign, start, worker_models, and math_goal_main are bound-main-only). Creator startup workflow: (1) optionally check math_context role_status & operator_read; (2) call create({problem, title?, workers?, workerPolicy?, operatorProfile?, referenceProjects?, startGoal?}) — write any per-worker model/thinkingLevel roster as plain text inside operatorProfile (no separate workerRoster/model param); starts Goal and kicks off Main automatically unless startGoal:false; Do NOT call math_assign, math_project worker_models, or math_project start from the creator chat; (3) wait for create taskId or status state="ready". Bound main calls worker_models({projectId, offset?, limit?}) for model catalog. Runs have no total timeout unless timeoutSeconds is set; multi-worker start requires workerId; stop waits for a round boundary unless force:true. set_max_rounds is creator-only. result returns preview pages (same asOf, never mix observations; factId returns one complete fact); graph exports offline previews. Creator or bound main (or parent main for a delegated subproject): recheck actively reconciles a loaded terminal run (may remove schedules, abort sessions, fail tasks). Creator or bound main (or parent main for a delegated subproject): reconcile_runs (mode:"inspect"|"apply") settles terminal or pre-restart deferred runs. Bound main only: doctor reads loaded project/Goal/run/Core diagnostics without mutating. dashboard_follow/unfollow require explicit user consent; dashboard_snapshot/dashboard_overview/ipc_usage/verification_reads are read-only operator queries. attach_reference/detach_reference manage read-only reference projects. finalize sets headline target facts. summary is creator-only (summary_status, summary_result, and summary_stop read/stop its reportId; deliver staged Markdown/HTML attachments). Use math_paper for Paper Studio.',
   gm_add: 'Bound main and worker only. Publish a finding to shared global memory (claim + evidence). Verifiable kinds require non-empty evidence; define new symbols in glossary.',
   [WORKER_CONTEXT_TOOL]: 'Bound worker only. Read {section:"assignment"}, {section:"guidance"}, or {section:"glossary", symbol:"..."}.',
   gm_search: 'Bound main and worker only. BM25 search over shared global memory (compact summaries without evidence; call gm_get({id}) for full text). Excludes verification logs; hides verified/folded entries unless include_verified/include_folded is true.',
@@ -796,11 +810,11 @@ function hostErrorDiagnostics(cause) {
   if (!hostOperation && !hostKind) return null;
   return { ...(hostOperation ? { hostOperation } : {}), ...(hostKind ? { hostKind } : {}) };
 }
-function toolError(cause, toolName = null) {
+function toolError(cause, toolName = null, action = null) {
   const runtime = runtimeDiagnostics(cause), code = safeCode(cause);
   const host = runtime ? null : hostErrorDiagnostics(cause);
   const hint = code === 'RESEARCH_TOOL_INVALID_INPUT' && cause && typeof cause === 'object' ? validationHints.get(cause) : null;
-  const example = code === 'RESEARCH_TOOL_INVALID_INPUT' && toolName ? exampleForTool(toolName) : null;
+  const example = code === 'RESEARCH_TOOL_INVALID_INPUT' && toolName ? exampleForTool(toolName, action) : null;
   const error = { code, message: hint
     ? hint
     : code === 'SUBMISSION_CORE_BUSY'
@@ -1026,6 +1040,16 @@ export async function registerMathResearch(sdk, researchService, projects, { pap
       const { input: rawInput, context } = invocation(raw);
       const input = normalizeToolInput(name, rawInput, { allowNativeProjectFields: projects !== undefined });
       if (typeof input.action === 'string') validatedAction = input.action;
+      // For a bound Main session, auto-fill its own Host-authenticated projectId when omitted on scoped actions.
+      if (projects && typeof projects.boundProjectId === 'function'
+        && (input.projectId === undefined || input.projectId === null || input.projectId === '')) {
+        const autoProjectAction = name === 'math_goal_main'
+          || (name === 'math_project' && ['worker_models', 'status', 'doctor', 'start', 'stop', 'result', 'graph', 'reconcile_runs', 'recheck', 'finalize'].includes(validatedAction));
+        if (autoProjectAction) {
+          const ownProjectId = projects.boundProjectId(context);
+          if (ownProjectId) input.projectId = ownProjectId;
+        }
+      }
       try { validate(name, input, projects !== undefined); }
       catch (cause) {
         // Only this post-invocation validation boundary is observable here. The
@@ -1188,7 +1212,7 @@ export async function registerMathResearch(sdk, researchService, projects, { pap
         await retireDeliveredRead(deliverySource, context, input.action, value, deliveryLive);
       return response;
     } catch (cause) {
-      const err = toolError(cause, name);
+      const err = toolError(cause, name, validatedAction);
       if (err.code === 'APP_HOST_ERROR' || err.hostOperation || err.code === 'RESEARCH_RUNTIME_REJECTED') {
         const rawMsg = cause && typeof cause === 'object' && !isProxy(cause) ? Object.getOwnPropertyDescriptor(cause, 'message')?.value : null;
         const innerCause = cause && typeof cause === 'object' && !isProxy(cause) ? Object.getOwnPropertyDescriptor(cause, 'cause')?.value : null;

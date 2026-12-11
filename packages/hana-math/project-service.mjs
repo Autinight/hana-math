@@ -567,6 +567,11 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
     check(matches.length === 1, 'PROJECT_MAIN_DENIED');
     await authorize(matches[0], ctx, true, undefined, { readOnly }); return matches[0];
   }
+  function boundProjectId(ctx) {
+    if (typeof ctx?.sessionPath !== 'string' || !ctx.sessionPath) return null;
+    const matches = [...projects.values()].filter(p => p.meta.main?.sessionPath === ctx.sessionPath);
+    return matches.length === 1 ? matches[0].meta.projectId : null;
+  }
   async function handles(ctx) {
     if (typeof ctx?.sessionPath !== 'string') return false;
     const bindings = [...projects.values()].map(p => p.meta.main).filter(binding => binding?.sessionPath || binding?.sessionId);
@@ -4413,6 +4418,6 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
   return Object.freeze({ create, resumeSetup, operatorRead, operatorSave, list, status, ipcUsage, setMaxRounds, attachReference, detachReference, assign, start, stop, result: (args, ctx) => result(args, ctx, null, true), graph, dashboardSnapshot, workerModels, finalize, summary, summaryStatus, summaryResult, summaryStop,
     dashboardOverview, readDashboard: (args, ctx) => readDashboard(args, ctx), authorizeDashboardView, dashboardFollow, dashboardUnfollow,
     projectWorkerResultGuard,
-    verificationReads, recheck, reconcileRuns, doctor, invoke, handles, handlesExplorer, invokeExplorer, goal, mainGoal, workspaceMonitor, workspaceDashboard, subprojectProvenance,
+    verificationReads, recheck, reconcileRuns, doctor, invoke, handles, boundProjectId, handlesExplorer, invokeExplorer, goal, mainGoal, workspaceMonitor, workspaceDashboard, subprojectProvenance,
     activateRestarts: () => runGoalAction(() => goals.activateRestarts()), dispose });
 }

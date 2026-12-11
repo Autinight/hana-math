@@ -369,9 +369,9 @@ const TOOL_EXAMPLES = Object.freeze({
   fact_revoke: { fact_id: '0123456789abcdef', reason: 'Counterexample found' },
   gm_add: { kind: 'direction', claim: '...', links: { subgoal: 'sg-01' } },
   gm_recent: { limit: 10, kinds: ['direction', 'obstacle'] },
-  gm_search: { query: 'curvature bound', limitPerKind: 5 },
+  gm_search: { query: 'curvature bound', limit_per_kind: 5 },
   gm_get: { id: '0123456789abcdef' },
-  fact_graph_map: { includeSolvedSubgoals: false },
+  fact_graph_map: { include_solved_subgoals: false },
   graph_neighbors: { anchorId: 'sg-01', depth: 1 },
   math_assign: { task: 'Prove Lemma 2.1', workerId: 'worker-1', subgoalId: 'sg-01' },
   math_worker: { action: 'start', workerId: 'worker-1' },
@@ -393,7 +393,87 @@ const TOOL_EXAMPLES = Object.freeze({
   math_project: { action: 'status', projectId: 'project-...' },
 });
 
+const ACTION_EXAMPLES = Object.freeze({
+  math_project: Object.freeze({
+    create: {
+      action: 'create',
+      title: 'Project Title',
+      problem: 'Full mathematical problem statement...',
+      workers: 2,
+      operatorProfile: 'Worker-1: deep proving (prefer gpt-5.4, xhigh). Worker-2: formal checks.',
+    },
+    worker_models: { action: 'worker_models', projectId: 'project-...', offset: 0, limit: 50 },
+    start: { action: 'start', projectId: 'project-...', workerId: 'worker-1', model: { provider: 'openai', id: 'gpt-5.4' }, thinkingLevel: 'high' },
+    stop: { action: 'stop', projectId: 'project-...', workerId: 'worker-1' },
+    status: { action: 'status', projectId: 'project-...' },
+    list: { action: 'list' },
+    doctor: { action: 'doctor', projectId: 'project-...' },
+    result: { action: 'result', projectId: 'project-...', limit: 20 },
+    graph: { action: 'graph', projectId: 'project-...' },
+    recheck: { action: 'recheck', projectId: 'project-...', workerId: 'worker-1', runId: 'run-...' },
+    reconcile_runs: { action: 'reconcile_runs', projectId: 'project-...', mode: 'inspect' },
+    set_max_rounds: { action: 'set_max_rounds', projectId: 'project-...', maxRounds: 0 },
+    attach_reference: { action: 'attach_reference', projectId: 'project-...', referenceProjects: ['project-ref'] },
+    detach_reference: { action: 'detach_reference', projectId: 'project-...', referenceProjectIds: ['project-ref'] },
+    finalize: { action: 'finalize', projectId: 'project-...', factIds: ['0123456789abcdef'] },
+    summary: { action: 'summary', projectId: 'project-...' },
+    operator_read: { action: 'operator_read' },
+    operator_save: { action: 'operator_save', answers: { worker_models: 'Worker-1: gpt-5.4 high' } },
+  }),
+  math_subgoal: Object.freeze({
+    list: { action: 'list' },
+    get: { action: 'get', subgoalId: 'sg-01' },
+    create: { action: 'create', title: 'Lemma 2.1', description: '...' },
+    update: { action: 'update', subgoalId: 'sg-01', description: '...' },
+    solve: { action: 'solve', subgoalId: 'sg-01', factIds: ['0123456789abcdef'] },
+    abandon: { action: 'abandon', subgoalId: 'sg-01', reason: 'Superseded by simpler route' },
+    reopen: { action: 'reopen', subgoalId: 'sg-01', reason: 'Gap found in upstream fact' },
+    delegate: { action: 'delegate', subgoalId: 'sg-01', brief: '...' },
+    subproject_status: { action: 'subproject_status', subgoalId: 'sg-01' },
+    subproject_message: { action: 'subproject_message', subgoalId: 'sg-01', message: '...' },
+    subproject_merge: { action: 'subproject_merge', subgoalId: 'sg-01', factIds: ['0123456789abcdef'] },
+    subproject_abort: { action: 'subproject_abort', subgoalId: 'sg-01', reason: '...' },
+  }),
+  math_subgoal_read: Object.freeze({
+    list: { action: 'list' },
+    get: { action: 'get', subgoalId: 'sg-01' },
+  }),
+  math_goal_main: Object.freeze({
+    status: { action: 'status', projectId: 'project-...' },
+    resume: { action: 'resume', projectId: 'project-...' },
+    acknowledge: { action: 'acknowledge', projectId: 'project-...', goalId: 'goal-...', generation: 1, controlAt: 1 },
+    wait: { action: 'wait', projectId: 'project-...', goalId: 'goal-...', generation: 1 },
+    continue_work: { action: 'continue_work', projectId: 'project-...', goalId: 'goal-...', generation: 1 },
+    pause: { action: 'pause', projectId: 'project-...' },
+    stop: { action: 'stop', projectId: 'project-...' },
+    complete: { action: 'complete', projectId: 'project-...', goalId: 'goal-...', generation: 1, factIds: ['0123456789abcdef'] },
+  }),
+  math_goal: Object.freeze({
+    status: { action: 'status', projectId: 'project-...' },
+    start: { action: 'start', projectId: 'project-...', authorized: true },
+    resume: { action: 'resume', projectId: 'project-...' },
+    pause: { action: 'pause', projectId: 'project-...' },
+    stop: { action: 'stop', projectId: 'project-...' },
+    complete: { action: 'complete', projectId: 'project-...', goalId: 'goal-...', generation: 1, factIds: ['0123456789abcdef'] },
+  }),
+  math_explore: Object.freeze({
+    spawn: { action: 'spawn', task: 'Check counterexample for n=3', subgoalId: 'sg-01' },
+    reply: { action: 'reply', exploreId: 'exp-01', task: 'Now test n=4' },
+    status: { action: 'status', exploreId: 'exp-01' },
+    list: { action: 'list' },
+    result: { action: 'result', exploreId: 'exp-01' },
+    stop: { action: 'stop', exploreId: 'exp-01' },
+  }),
+  math_local_memory: Object.freeze({
+    read: { action: 'read', limit: 20 },
+    search: { action: 'search', query: 'counterexample', limit: 10 },
+    append: { action: 'append', text: 'Dead end: ...' },
+  }),
+});
+
 /** Attach concise self-healing example to invalid-input tool errors so the model recovers in 1 step. */
-export function exampleForTool(toolName) {
-  return TOOL_EXAMPLES[toolName] ? structuredClone(TOOL_EXAMPLES[toolName]) : null;
+export function exampleForTool(toolName, action = null) {
+  const byAction = action && ACTION_EXAMPLES[toolName]?.[action];
+  const example = byAction || TOOL_EXAMPLES[toolName] || null;
+  return example ? structuredClone(example) : null;
 }

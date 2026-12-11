@@ -32,7 +32,10 @@ const sha256Trim = (text) => createHash('sha256').update(String(text ?? '').trim
 // without ever overwriting user-customized prompts.
 const KNOWN_BUILTIN_PROMPT_SHAS = Object.freeze({
   main: Object.freeze({
-    identity: new Set(['6efab6b274df0ae4df0f4ca591f71be0508f16f0cc444992796ddf1d2b230219']),
+    identity: new Set([
+      '6efab6b274df0ae4df0f4ca591f71be0508f16f0cc444992796ddf1d2b230219',
+      '39e198710e121c80f5ff1cf912d0f13f6c1c398ffa3661477864e21b5b0ddb82',
+    ]),
     agentsMd: new Set([
       'c7f5f38551fc2ebb65ebd8e4673a88d466126564642e1ac2cffc64cb3c672dbc',
       '5c25ea40e06049762e69b0b99818a119ee85541a8fbc4a5a3b5b3230fa0b4e93',
@@ -42,6 +45,7 @@ const KNOWN_BUILTIN_PROMPT_SHAS = Object.freeze({
       'c33e94fbe7f4cafa780e1a36f8ffab7a68c9d326d457cd1ee98eb6e239cfbb25',
       'fd1cdd570c1333201f42373f8ea44a19391fab1716894cfa3da56d22deec1a46',
       'c93c008baa2ec35b9509f562a69b12d655fa4e9cb0fc4e704fe797e8e8f96158',
+      'a0e0c82a2d33d23d6b09ce62a52b1caa56dff6e0a2af18ad4046ac3ed3d51860',
     ]),
   }),
   worker: Object.freeze({
