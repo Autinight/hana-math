@@ -186,3 +186,21 @@ export function formatPaperSubagentTitle({ shortRole, roleId, paperId, section, 
   const detail = detailParts.join(' · ') || collapseLine(paperId) || '论文任务';
   return formatTagged([`Paper:${roleLabel}`, tag], detail, '论文任务');
 }
+
+const titleUpdateQueues = new Map();
+
+/**
+ * Serialize session title updates per agentId so concurrent sessions sharing
+ * one agent (e.g. worker-1..N) never race on the Host's unlocked
+ * agents/<agentId>/sessions/session-titles.json read-modify-write.
+ */
+export function enqueueSessionTitleUpdate(agentId, task) {
+  const key = typeof agentId === 'string' && agentId.trim() ? agentId.trim() : '__default__';
+  const prev = titleUpdateQueues.get(key) ?? Promise.resolve();
+  const next = prev.catch(() => null).then(task);
+  const tail = next.catch(() => null).finally(() => {
+    if (titleUpdateQueues.get(key) === tail) titleUpdateQueues.delete(key);
+  });
+  titleUpdateQueues.set(key, tail);
+  return next;
+}

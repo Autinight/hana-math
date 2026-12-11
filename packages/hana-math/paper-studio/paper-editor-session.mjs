@@ -2,7 +2,7 @@
 // Natively compatible with both Hana 1.6.31 (wait_for_tasks) and Hana 1.6.40+ (task).
 import { readResearchSessionInfo } from '../research-session-info.mjs';
 import { recoverFreshToolSelection, isPreparedToolSelectionError } from '../prepared-tool-selection.mjs';
-import { formatPaperEditorTitle } from '../session-naming.mjs';
+import { enqueueSessionTitleUpdate, formatPaperEditorTitle } from '../session-naming.mjs';
 import { PAPER_ROLE_APP_TOOLS } from './paper-roles.mjs';
 
 const APP = 'hana-math';
@@ -173,7 +173,7 @@ export async function createPaperEditorSession(sdk, {
       title: displayTitle,
       ...(thinkingLevel && created?.thinkingLevel !== thinkingLevel ? { thinkingLevel } : {}),
     };
-    await sdk.sessions.update(updatePatch).catch(() => null);
+    await enqueueSessionTitleUpdate(roleSelection.agentId, () => sdk.sessions.update(updatePatch)).catch(() => null);
   }
 
   let confirmedPath = rawSessionPath;

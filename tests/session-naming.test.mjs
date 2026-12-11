@@ -283,3 +283,90 @@ test('createPaperEditorSession includes sourceProjectId anchor in session title'
   assert.equal(editor.title, '[Paper · #8f3c] Sharp Zero-Density Bounds');
   assert.deepEqual(updates, [{ sessionId, title: '[Paper · #8f3c] Sharp Zero-Density Bounds' }]);
 });
+
+test('createResearchSessions updates title after send and serializes concurrent workers sharing an agentId', async () => {
+  const order = [];
+  const emitted = new Map();
+  let seq = 0;
+  let inFlightUpdates = 0;
+  let maxConcurrentUpdates = 0;
+  // Simulate Host unlocked read-modify-write on agents/<agentId>/sessions/session-titles.json
+  let persistedTitles = {};
+  const agentId = 'math-worker-shared';
+  const model = { provider: 'openai', id: 'gpt-5' };
+
+  const sdk = {
+    models: { async listAvailable() { return { ok: true, models: [model] }; } },
+    tools: { async list() { return []; } },
+    sessions: {
+      async create(req) {
+        const id = `sess-w-${++seq}`;
+        const p = `/fixture/app/${id}.jsonl`;
+        order.push(`create:${id}`);
+        return {
+          ok: true, sessionId: id, sessionPath: p, path: p, agentId: req.agentId, cwd: req.cwd, kind: req.kind,
+          namespace: 'app', visibility: 'plugin_private', ownerPluginId: 'hana-math',
+          modelProvider: model.provider, modelId: model.id,
+        };
+      },
+      async setActiveTools({ sessionId: sid, toolNames }) {
+        return { ok: true, sessionId: sid, toolNames: [...toolNames], effective: 'current', pendingToolNames: null };
+      },
+      async send({ sessionId: sid }) {
+        const p = `/fixture/app/${sid}.jsonl`;
+        order.push(`send:${sid}`);
+        queueMicrotask(() => {
+          const handler = emitted.get(p);
+          handler?.({ type: 'message_end', sessionId: sid, message: { role: 'assistant', content: 'Done', stopReason: 'stop' } }, p);
+          handler?.({ type: 'agent_end', sessionId: sid, willRetry: false }, p);
+        });
+        return { ok: true, accepted: true, sessionId: sid, sessionPath: p };
+      },
+      async update(req) {
+        inFlightUpdates += 1;
+        maxConcurrentUpdates = Math.max(maxConcurrentUpdates, inFlightUpdates);
+        order.push(`update:${req.sessionId}`);
+        const snapshot = { ...persistedTitles };
+        await new Promise((resolve) => setTimeout(resolve, 15));
+        snapshot[req.sessionId] = req.title;
+        persistedTitles = snapshot;
+        inFlightUpdates -= 1;
+        return { ok: true, sessionId: req.sessionId, session: { sessionId: req.sessionId, title: req.title } };
+      },
+    },
+    bus: {
+      async subscribe(handler, filter) {
+        emitted.set(filter.sessionPath, handler);
+        return () => { emitted.delete(filter.sessionPath); };
+      },
+    },
+  };
+
+  const sessions = createResearchSessions(sdk);
+  const titles = [
+    '[W1 · #e2d0 · sg-01] Rigidity lemma',
+    '[W2 · #e2d0 · sg-02] Curvature bound',
+    '[W3 · #e2d0 · sg-03] Spectral gap',
+  ];
+  const handles = titles.map((title, idx) => sessions.start({
+    role: 'worker',
+    selection: { agentId, model },
+    cwd: `/fixture/project/workers/worker-${idx + 1}`,
+    kind: `math-research:run-${idx + 1}:0`,
+    title,
+    toolNames: ['read'],
+    prompt: `Prove goal ${idx + 1}.`,
+    deadlineAt: Date.now() + 30_000,
+    onBound: async () => ({ ok: true }),
+  }));
+
+  const results = await Promise.all(handles.map((h) => h.done));
+  assert.equal(results.every((r) => r.state === 'completed'), true);
+  assert.equal(maxConcurrentUpdates, 1, 'concurrent workers sharing agentId must serialize sessions.update');
+  for (let i = 0; i < titles.length; i += 1) {
+    const sid = `sess-w-${i + 1}`;
+    assert.ok(order.indexOf(`send:${sid}`) < order.indexOf(`update:${sid}`), `${sid} must update title after send`);
+    assert.equal(persistedTitles[sid], titles[i], `${sid} title must not be clobbered`);
+  }
+  await sessions.dispose();
+});

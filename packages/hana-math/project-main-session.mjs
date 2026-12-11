@@ -3,6 +3,7 @@ import { readResearchSessionInfo } from './research-session-info.mjs';
 import { NATIVE_RESEARCH_TOOLS } from './native-literature.mjs';
 import { NATIVE_EXPLORATION_TOOLS, MODERN_EXPLORATION_TOOLS, hasNativeExplorationTools, resolveNativeExplorer } from './native-exploration.mjs';
 import { isPreparedToolSelectionError, recoverFreshToolSelection } from './prepared-tool-selection.mjs';
+import { enqueueSessionTitleUpdate } from './session-naming.mjs';
 
 const APP = 'hana-math';
 const LEGACY_TASK_TOOLS = Object.freeze(['wait_for_tasks']);
@@ -430,7 +431,7 @@ export async function createProjectMainSession(sdk, input) {
         ...(trimmedTitle ? { title: trimmedTitle } : {}),
         ...(needsThinkingUpdate ? { thinkingLevel: effectiveThinkingLevel } : {}),
       };
-      await sdk.sessions.update(updatePatch).catch(() => null);
+      await enqueueSessionTitleUpdate(state.agentId, () => sdk.sessions.update(updatePatch)).catch(() => null);
     }
     const info = await confirmIdentity(sdk, state);
     state.phase = 'model-readback';

@@ -7,6 +7,7 @@ import { APP_SDK_BUS_METHODS } from './sdk/app-contract/bus-requests.js';
 import { APP_GRANTABLE_CAPABILITIES } from './sdk/app-grantable-capabilities.js';
 import { validateWorkerSelection } from './worker-selection.mjs';
 import { isPreparedToolSelectionError, recoverFreshToolSelection } from './prepared-tool-selection.mjs';
+import { enqueueSessionTitleUpdate } from './session-naming.mjs';
 
 const APP = 'hana-math';
 const CONTROL_MS = 10000;
@@ -391,9 +392,6 @@ export function createResearchSessions(sdk) {
         try { return receiveSession(run, value); }
         finally { if (!ACTIVE.has(run.record.state) && run.record.sessionId) await abort(run); }
       });
-      if (run.input.title && run.record.sessionId && ACTIVE.has(run.record.state) && typeof sdk.sessions.update === 'function') {
-        await Promise.resolve().then(() => sdk.sessions.update({ sessionId: run.record.sessionId, title: run.input.title })).catch(() => null);
-      }
       await checkpoint(run, 'binding');
       await step(run, () => run.input.onBound({ sessionId: run.record.sessionId, sessionPath: run.record.sessionPath, agentId: run.record.agentId,
         role: run.record.role, model: copy(run.record.model), cwd: run.input.cwd, kind: run.input.kind,
@@ -468,6 +466,17 @@ export function createResearchSessions(sdk) {
       run.record.state = 'running'; run.record.sendState = 'pending'; run.record.sendPending = true;
       if (!await notify(run)) throw failure('UPDATE_FAILED');
       await send(run, run.input.prompt); ensure(run);
+      // Apply title after send is accepted so namespace='app' sessions are already
+      // streaming/exposed and persisted before session_metadata_updated broadcasts,
+      // and serialize per agentId so parallel workers never race on session-titles.json.
+      if (run.input.title && run.record.sessionId && ACTIVE.has(run.record.state) && typeof sdk.sessions.update === 'function') {
+        const titleWork = enqueueSessionTitleUpdate(run.record.agentId, () => {
+          if (!ACTIVE.has(run.record.state) || !run.record.sessionId) return null;
+          return bounded(Promise.resolve().then(() => sdk.sessions.update({ sessionId: run.record.sessionId, title: run.input.title }))).catch(() => null);
+        });
+        await Promise.race([titleWork, run.halt.promise]).catch(() => null);
+        ensure(run);
+      }
       phase(run, 'awaiting-agent-end'); run.turn.accepted.resolve();
     } catch (cause) {
       if (ACTIVE.has(run.record.state)) await finish(run, cause.code === 'DEADLINE_EXCEEDED' ? 'timed-out' : 'failed', cause);
