@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
   "adapterIdentitySha256": "d9e90365ccddf5e59fde2099f17c47f63bc74c3a53548c1552a19dc64d012624",
-  "adapterContractSha256": "2735f99e733a5cb182b46d0b0150102b9dd1d06955006f4b9537435580d136ee",
+  "adapterContractSha256": "16e564f8f2f6bcfbdbda372ba49a0964330131cc6b178fffed42e14913997b13",
   "scope": "Derived explorer adapter only; does not redefine original prompt-sources or original13 Skills.",
   "upstreamStandaloneExplorer": false,
   "sourceRepository": "Danus",

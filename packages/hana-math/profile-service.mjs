@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { researchAppToolNames } from './research-bindings.mjs';
 import { EXPLORER_CREATION_KEY, readExplorerContract, createExplorerInstance, explorerPersonaBinding, readExplorerMemoryProfile } from './explorer-profile.mjs';
+import { EXPLORE_APP_READ_TOOLS } from './explorer-service.mjs';
 import { PAPER_ROLE_IDS, ALL_PAPER_INTERNAL_TOOLS, paperRoleAppToolNames, isPaperRole } from './paper-studio/paper-roles.mjs';
 
 export const ROLE_TOOL_MODES = Object.freeze(['minimal', 'light', 'standard', 'full']);
@@ -39,6 +40,7 @@ const KNOWN_BUILTIN_PROMPT_SHAS = Object.freeze({
       '57c3e2607253da910b0226c692f8e95b572d5e47967104dd20b87820829f6164',
       'f03e2c2ec6e5a54204816765732d0f6e3ccb8aa413e078a8a2c40a63f19237f8',
       'c33e94fbe7f4cafa780e1a36f8ffab7a68c9d326d457cd1ee98eb6e239cfbb25',
+      'fd1cdd570c1333201f42373f8ea44a19391fab1716894cfa3da56d22deec1a46',
     ]),
   }),
   worker: Object.freeze({
@@ -327,9 +329,9 @@ export function createProfileService(sdk, { now = Date.now, maxRevisions = 128, 
         || ![...additionalAppTools].every((name) => typeof name === 'string' && ROLE_STATUS_APP_TOOLS.has(name))) {
         fail('INVALID_INPUT', 'Additional tools must be a bounded, unique list of this App\'s tool names.', 400);
       }
-      if (role === 'explorer' && additionalAppTools.length) fail('INVALID_INPUT', 'Explorer has no App business tools.', 400);
+      if (role === 'explorer' && additionalAppTools.length) fail('INVALID_INPUT', 'Explorer only uses its fixed read-only research tools.', 400);
       const toolNames = role === 'explorer'
-        ? []
+        ? [...EXPLORE_APP_READ_TOOLS]
         : [...new Set([...(isPaperRole(role) ? paperRoleAppToolNames(role) : researchAppToolNames(role)), ...additionalAppTools])];
       const binding = await resolveRole(role);
       if (!binding.agent) fail('ROLE_NOT_CONFIGURED', '角色没有活跃的已保存实例。', 409);
@@ -351,7 +353,7 @@ export function createProfileService(sdk, { now = Date.now, maxRevisions = 128, 
         modeSource: explicit ? explicitMode ? 'explicit' : 'invalid' : legacyLightweightTools === null ? 'default' : 'legacy',
         explicitMode: explicit ? explicitMode : null, legacyLightweightTools,
         appEnabled: typeof app?.enabled === 'boolean' ? app.enabled : true,
-        ...(role === 'explorer' ? { businessTools: [] } : {}),
+        ...(role === 'explorer' ? { businessTools: [], readOnlyTools: [...EXPLORE_APP_READ_TOOLS] } : {}),
         disabledTools: toolNames.filter((name) => app?.tools?.[name] === false) };
     } catch (error) { throw hostError(error); }
   }

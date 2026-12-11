@@ -1,5 +1,6 @@
 import { randomUUID, createHash } from 'node:crypto';
 import { createContextStore } from './context-service.mjs';
+import { formatReportSessionTitle } from './session-naming.mjs';
 
 const APP = 'hana-math', KIND = 'math-report-writer';
 const IDENTITY = 'Write a human-facing mathematical progress report using only the problem and results embedded in this request. Do not use tools, memory or outside sources.';
@@ -63,9 +64,11 @@ export function createSummaryWriter({ sdk, sessions, profiles }) {
       && typeof selected.model?.provider === 'string' && selected.model.provider && typeof selected.model?.id === 'string' && selected.model.id,
     'SAVED_ROLE_INVALID');
     const id = await agentId(SUMMARY, assertActive); active(assertActive);
+    const sessionTitle = formatReportSessionTitle({ projectId, reportKind: kind });
     const handle = sessions.start({
       role: 'report-writer', toolless: true, toolNames: [], prompt, cwd,
       kind: `${SUMMARY.sessionKind}:${projectId}:${reportId}`,
+      ...(sessionTitle ? { title: sessionTitle } : {}),
       selection: { agentId: id, model: structuredClone(selected.model) }, deadlineAt,
       onBound: async binding => { await onBound(binding); active(assertActive); return { ok: true }; },
       onUpdate: async snapshot => { if (onUpdate) await onUpdate(snapshot); return { ok: true }; },

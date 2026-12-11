@@ -358,8 +358,10 @@ async function hasIdleMainContext(sdk, sessionId, savedModel) {
  * Tool selection is not authority; ProjectService must authorize every operation.
  */
 export async function createProjectMainSession(sdk, input) {
-  check(object(input) && Object.keys(input).every((key) => ['profiles', 'cwd', 'kind', 'onState', 'includeGoalTools'].includes(key)), 'INVALID_INPUT');
+  check(object(input) && Object.keys(input).every((key) => ['profiles', 'cwd', 'kind', 'onState', 'includeGoalTools', 'title'].includes(key)), 'INVALID_INPUT');
   const { profiles, cwd, onState, includeGoalTools = false } = input, kind = input.kind ?? null;
+  const sessionTitle = input.title === undefined ? null : input.title;
+  check(sessionTitle === null || (text(sessionTitle, 128) && sessionTitle.trim().length > 0), 'INVALID_INPUT');
   check(typeof includeGoalTools === 'boolean', 'INVALID_INPUT');
   const requested = includeGoalTools ? GOAL_TOOL_NAMES : TOOL_NAMES, appTools = includeGoalTools ? GOAL_APP_TOOLS : APP_TOOLS;
   check(typeof profiles?.getRoleModel === 'function' && typeof profiles?.getRoleToolStatus === 'function', 'ROLE_PROFILE_UNAVAILABLE');
@@ -420,8 +422,15 @@ export async function createProjectMainSession(sdk, input) {
       && created.namespace === 'home' && created.visibility === 'public' && created.ownerPluginId === APP
       && created.agentId === state.agentId && created.cwd === cwd && created.kind === kind, 'SESSION_BINDING_MISMATCH');
     check(state.sessionModel?.provider === state.model.provider && state.sessionModel?.id === state.model.id, 'SESSION_MODEL_MISMATCH');
-    if (effectiveThinkingLevel && created.thinkingLevel !== effectiveThinkingLevel && typeof sdk.sessions.update === 'function') {
-      await sdk.sessions.update({ sessionId: state.sessionId, thinkingLevel: effectiveThinkingLevel }).catch(() => null);
+    const needsThinkingUpdate = Boolean(effectiveThinkingLevel && created.thinkingLevel !== effectiveThinkingLevel);
+    const trimmedTitle = sessionTitle ? sessionTitle.trim() : null;
+    if ((trimmedTitle || needsThinkingUpdate) && typeof sdk.sessions.update === 'function') {
+      const updatePatch = {
+        sessionId: state.sessionId,
+        ...(trimmedTitle ? { title: trimmedTitle } : {}),
+        ...(needsThinkingUpdate ? { thinkingLevel: effectiveThinkingLevel } : {}),
+      };
+      await sdk.sessions.update(updatePatch).catch(() => null);
     }
     const info = await confirmIdentity(sdk, state);
     state.phase = 'model-readback';

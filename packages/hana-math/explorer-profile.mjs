@@ -60,7 +60,7 @@ export async function createExplorerInstance(sdk, { initialModel, contract, allo
   await readOwn();
   // Only the newly created/adopted explorer is initialized.
   checked(await sdk.agents.update({ agentId, memoryPolicy: { enabled: false } }));
-  checked(await sdk.agents.updateConfig({ agentId, partial: { models: { chat: { ...initialModel } } } }));
+  checked(await sdk.agents.updateConfig({ agentId, partial: { models: { chat: { ...initialModel } }, tool_call_mode: 'full' } }));
   await readExplorerMemoryProfile(sdk, agentId);
   const config = checked(await sdk.agents.config({ agentId })).config, row = await readOwn();
   need(config?.models?.chat?.provider === initialModel.provider && config?.models?.chat?.id === initialModel.id);

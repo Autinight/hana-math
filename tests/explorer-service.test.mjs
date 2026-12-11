@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import {
   EXPLORE_TOOL,
+  EXPLORE_APP_READ_TOOLS,
   EXPLORE_TOOL_NAMES,
   validateExploreInput,
   createExplorerService,
@@ -164,6 +165,7 @@ function createFakeExplorerFixture({
 
   return {
     sdk,
+    profiles,
     tasks,
     taskCalls,
     started,
@@ -243,12 +245,15 @@ test('explorer-service runs spawn -> complete -> reply -> close via official SDK
   assert.equal(spawned.taskId, 'task-exp-1');
   assert.equal(f.started.length, 1);
 
-  // Verify strict read-only tools and controlled mode
+  // Verify full-vision read-only tools (native + read-only App tools, zero write tools) and controlled mode
   const sessionInput = f.started[0].input;
   assert.equal(sessionInput.role, 'explorer');
   assert.equal(sessionInput.turnMode, 'controlled');
   assert.deepEqual(sessionInput.toolNames, EXPLORE_TOOL_NAMES);
-  assert.deepEqual(sessionInput.toolNames, ['read', 'web_search', 'web_fetch']);
+  assert.deepEqual(sessionInput.toolNames, ['read', 'web_search', 'web_fetch', ...EXPLORE_APP_READ_TOOLS]);
+  assert.equal(sessionInput.toolNames.includes('fact_submit'), false);
+  assert.equal(sessionInput.toolNames.includes('gm_add'), false);
+  assert.equal(sessionInput.toolNames.includes('math_assign'), false);
   assert.match(sessionInput.prompt, /TEXT ONLY/);
   assert.match(sessionInput.prompt, /Route B obstruction/);
 
@@ -480,7 +485,7 @@ test('managedExplorationGuidance and Main card prompt use selective route-planni
   };
   const text = managedExplorationGuidance(descriptor);
   assert.match(text, /^[\x20-\x7e\n]+$/);
-  assert.match(text, /Use math_explore selectively during route planning/);
+  assert.match(text, /Use math_explore selectively as your full-vision read-only strategist & scout/);
   assert.match(text, /Leaving the explorer lane idle when workers already have a clear plan is normal/);
   assert.match(text, /"tool":"math_explore"/);
   assert.match(text, /"agent":"hana-math-explorer"/);
@@ -540,7 +545,7 @@ test('project-service integration: bound Main runs math_explore, non-Main is den
 
   const p = await f.create({ problem: 'Test problem for managed explorer' });
   // Kickoff prompt guides Main to math_explore selectively
-  assert.match(f.calls.sends[0].text, /Use math_explore selectively during route planning/);
+  assert.match(f.calls.sends[0].text, /Use math_explore selectively as your full-vision read-only strategist & scout/);
   assert.match(f.calls.sends[0].text, /"tool":"math_explore"/);
 
   // Non-Main (creator) is denied math_explore
@@ -559,7 +564,7 @@ test('project-service integration: bound Main runs math_explore, non-Main is den
   assert.equal(spawned.status, 'running');
   assert.equal(fake.started.length, 1);
   assert.equal(fake.started[0].input.cwd, p.status.main.cwd);
-  assert.deepEqual(fake.started[0].input.toolNames, ['read', 'web_search', 'web_fetch']);
+  assert.deepEqual(fake.started[0].input.toolNames, EXPLORE_TOOL_NAMES);
 
   // Stopping the project Goal cancels the running explorer and its Host task cleanly
   await f.service.goal('stop', { projectId: p.projectId }, origin);
@@ -599,4 +604,175 @@ test('historical pre-0.44.5 project resumes cleanly from Main even when Host kee
   const resumed = await f.service.mainGoal('resume', { projectId: p.projectId }, p.context);
   assert.equal(resumed.state, 'active');
   assert.ok(pendingUpgraded && pendingUpgraded.includes('math_explore'));
+});
+
+test('explorer-service supports subgoalId focus, session title anchor, and auto-upgrades standard explorer role to full tool mode', async (t) => {
+  const f = createFakeExplorerFixture();
+  t.after(() => f.service.dispose());
+  const modeCalls = [];
+  f.profiles.getRoleToolStatus = async (role) => ({ role, agentId: 'hana-math-explorer-1', resolvedMode: 'standard', appEnabled: true, disabledTools: [] });
+  f.profiles.setRoleToolMode = async (role, agentId, mode) => { modeCalls.push({ role, agentId, mode }); return { ok: true, resolvedMode: mode }; };
+
+  const normalized = validateExploreInput({ action: 'spawn', task: 'Audit sg-02', subgoal_id: 'sg-02' });
+  assert.equal(normalized.subgoalId, 'sg-02');
+  assert.throws(
+    () => validateExploreInput({ action: 'spawn', task: 'Bad subgoal', subgoalId: 'not-a-sg' }),
+    (err) => err.code === 'RESEARCH_TOOL_INVALID_INPUT',
+  );
+
+  const spawned = await f.service.invoke({
+    projectId: 'project-8f3ca12b-0000-4000-8000-000000000000',
+    cwd: '/tmp/hana-math-explore-test',
+    args: { action: 'spawn', task: 'Audit boundary case on sg-02', label: 'Boundary audit', subgoalId: 'sg-02' },
+  }, origin);
+
+  assert.equal(spawned.subgoalId, 'sg-02');
+  assert.deepEqual(modeCalls, [{ role: 'explorer', agentId: 'hana-math-explorer-1', mode: 'full' }]);
+  assert.equal(f.started[0].input.title, '[Explore · #8f3c · sg-02] Boundary audit');
+  assert.match(f.started[0].input.prompt, /focus: sg-02/);
+  assert.match(f.started[0].input.prompt, /math_subgoal\(\{action:"get", subgoalId:"sg-02"\}\)/);
+});
+
+test('project-service + registerMathResearch: full-vision read-only explorer reads graph/subgoals/memory/literature/references and is hard-denied on write actions', async (t) => {
+  const fake = createFakeExplorerFixture({
+    explorerAgentId: 'saved-explorer',
+    explorerModel: { provider: 'fixture-provider', id: 'fixture-model' },
+    explorerThinkingLevel: null,
+  });
+  const contract = await readExplorerContract();
+  const explorerSessionPath = '/fixture/app/explorer-read-only-1.jsonl';
+  const coreOps = [];
+  const f = await createProjectServiceFixture(t, {
+    coreCall: async (_binding, operation, args) => {
+      coreOps.push({ operation, args });
+      if (operation === 'fact_graph_map') return { facts: [], activeSubgoals: [{ subgoalId: 'sg-alpha', title: 'Subgoal Alpha' }], abandonedSubgoals: [] };
+      if (operation === 'subgoal_list') return { subgoals: [{ subgoalId: 'sg-alpha', status: 'active', title: 'Subgoal Alpha' }] };
+      if (operation === 'subgoal_get') return { subgoal: { subgoalId: args.subgoalId, status: 'active', title: 'Subgoal Alpha', description: 'Prove alpha bound' } };
+      if (operation === 'gm_recent') return { entries: [], hasMore: false };
+      if (operation === 'gm_search') return { results: [] };
+      if (operation === 'fact_search') return { results: [] };
+      if (operation === 'graph_neighbors') return { anchorId: args.anchorId, facts: [], subgoals: [], memories: [] };
+      return { opaque: operation, accepted: true };
+    },
+    explorerSessions: {
+      start: (input) => {
+        const turn = deferred();
+        const done = deferred();
+        let state = 'running';
+        const record = { input, stopCalls: 0 };
+        fake.started.push(record);
+        void Promise.resolve(input.onBound?.({
+          sessionId: 'exp-sess-ro-1',
+          sessionPath: explorerSessionPath,
+          agentId: input.selection.agentId,
+          role: 'explorer',
+          model: input.selection.model,
+          cwd: input.cwd,
+          kind: input.kind,
+        }));
+        return {
+          done: done.promise,
+          snapshot: () => ({ state, sessionId: 'exp-sess-ro-1', modelTurn: 1 }),
+          nextTurn: () => turn.promise,
+          async resume() { return { accepted: true, sessionId: 'exp-sess-ro-1', modelTurn: 2 }; },
+          async complete() { state = 'completed'; done.resolve({ state: 'completed' }); return { state: 'completed' }; },
+          async stop() { record.stopCalls += 1; state = 'stopped'; const snap = { state: 'stopped', error: 'EXPLICIT_STOP' }; turn.resolve(snap); done.resolve(snap); return snap; },
+        };
+      },
+    },
+  });
+  f.profiles.getExplorerSelection = async () => ({
+    schemaVersion: 1,
+    state: 'available',
+    role: 'explorer',
+    agentId: 'saved-explorer',
+    model: { provider: 'fixture-provider', id: 'fixture-model' },
+    contract: { ...contract.binding, configuredIdentitySha256: 'a'.repeat(64), configuredContractSha256: 'b'.repeat(64) },
+  });
+  await f.service.dispose();
+  await f.open();
+
+  const registeredTools = new Map();
+  const toolSdk = {
+    dataDir: f.sdk.dataDir,
+    tools: {
+      async register(tool) {
+        registeredTools.set(tool.name, tool);
+        return () => { registeredTools.delete(tool.name); };
+      },
+    },
+    resources: { async stage() { throw new Error('unused'); } },
+  };
+  const researchStub = {
+    async run() { throw new Error('unused'); },
+    async status() { throw new Error('unused'); },
+    async result() { throw new Error('unused'); },
+    async stop() { throw new Error('unused'); },
+    async setupStatus() { throw new Error('unused'); },
+    async setToolMode() { throw new Error('unused'); },
+    async recordSubmissionInputRejection() {},
+    handlesSession() { return false; },
+    async invoke() { throw Object.assign(new Error('LEGACY_FALLBACK_FORBIDDEN'), { code: 'LEGACY_FALLBACK_FORBIDDEN' }); },
+  };
+  const registration = await registerMathResearch(toolSdk, researchStub, f.service);
+  t.after(() => registration.dispose());
+
+  const p = await f.create({ problem: 'Full-vision explorer read-only test' });
+  const subgoalId = 'sg-alpha';
+
+  const spawned = await f.service.invoke(EXPLORE_TOOL, {
+    action: 'spawn',
+    task: 'Inspect graph and subgoal alpha',
+    subgoalId,
+    label: 'Inspect Alpha',
+  }, p.context);
+  assert.equal(spawned.ok, true);
+  assert.equal(spawned.subgoalId, subgoalId);
+
+  const explorerCtx = { sessionPath: explorerSessionPath, callToken: 'explorer-token-1', messageId: null, messageText: null };
+  assert.equal(f.service.handlesExplorer(explorerCtx), true);
+
+  // Read-only tools succeed for the active bound explorer
+  const mapRes = await registeredTools.get('fact_graph_map').execute({ context: explorerCtx });
+  assert.equal(mapRes.isError, false);
+  assert.equal(Array.isArray(mapRes.details.activeSubgoals), true);
+
+  const sgListRes = await registeredTools.get('math_subgoal').execute({ action: 'list', context: explorerCtx });
+  assert.equal(sgListRes.isError, false);
+  assert.equal(sgListRes.details.subgoals.some((s) => s.subgoalId === subgoalId), true);
+
+  const sgGetRes = await registeredTools.get('math_subgoal').execute({ action: 'get', subgoalId, context: explorerCtx });
+  assert.equal(sgGetRes.isError, false);
+  assert.equal(sgGetRes.details.subgoal.title, 'Subgoal Alpha');
+
+  const gmRecentRes = await registeredTools.get('gm_recent').execute({ limit: 5, context: explorerCtx });
+  assert.equal(gmRecentRes.isError, false);
+  assert.equal(Array.isArray(gmRecentRes.details.entries), true);
+
+  const refListRes = await registeredTools.get('math_reference_read').execute({ action: 'list', context: explorerCtx });
+  assert.equal(refListRes.isError, false);
+  assert.deepEqual(refListRes.details.referenceProjects, []);
+
+  const litRes = await registeredTools.get('search_arxiv_theorems').execute({ query: 'Riemann Siegel', num_results: 3, context: explorerCtx });
+  assert.equal(litRes.isError, false);
+
+  const readCoreCountBeforeWrites = coreOps.length;
+  // Write tools and mutating subgoal actions are hard-denied with EXPLORER_TOOL_DENIED (never reach Core or legacy)
+  for (const [toolName, args] of [
+    ['math_subgoal', { action: 'create', title: 'Forbidden', description: 'Nope' }],
+    ['gm_add', { kind: 'direction', claim: 'Forbidden write' }],
+    ['fact_submit', { statement: 'S', proof: 'P' }],
+    ['fact_revoke', { fact_id: '0123456789abcdef', reason: 'Nope' }],
+    ['math_assign', { task: 'Forbidden assignment' }],
+    ['math_explore', { action: 'list' }],
+  ]) {
+    const denied = await registeredTools.get(toolName).execute({ ...args, context: explorerCtx });
+    assert.equal(denied.isError, true, `${toolName} must be denied for explorer`);
+    assert.equal(denied.details.error.code, 'EXPLORER_TOOL_DENIED', `${toolName} must return EXPLORER_TOOL_DENIED`);
+  }
+  assert.equal(coreOps.length, readCoreCountBeforeWrites, 'denied explorer writes must never touch Core');
+
+  // Stopping explorer immediately revokes read-only session binding
+  await f.service.invoke(EXPLORE_TOOL, { action: 'stop', exploreId: spawned.exploreId }, p.context);
+  assert.equal(f.service.handlesExplorer(explorerCtx), false);
 });

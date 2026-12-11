@@ -118,6 +118,7 @@ function validate(input) {
   check(Number.isSafeInteger(input.deadlineAt) && input.deadlineAt > 0, 'INVALID_DEADLINE');
   check(typeof input.onBound === 'function' && (input.onUpdate === undefined || typeof input.onUpdate === 'function'), 'INVALID_CALLBACK');
   check(input.kind === undefined || (text(input.kind, 128) && /^[A-Za-z0-9_.:-]+$/.test(input.kind)), 'INVALID_KIND');
+  check(input.title === undefined || (text(input.title, 128) && input.title.trim().length > 0), 'INVALID_TITLE');
   const names = input.toolNames;
   if (input.role === 'reference-verifier') {
     check(input.turnMode === undefined && input.toolless === undefined && Array.isArray(names)
@@ -131,7 +132,7 @@ function validate(input) {
   }
   return { role: input.role, selection: { agentId: selection.agentId, model: { provider: selection.model.provider, id: selection.model.id },
     ...(Object.hasOwn(selection, 'thinkingLevel') ? { thinkingLevel: selection.thinkingLevel } : {}) }, cwd: input.cwd,
-    toolNames: [...names], prompt: input.prompt, deadlineAt: input.deadlineAt, onBound: input.onBound, onUpdate: input.onUpdate, kind: input.kind ?? null, controlled: input.turnMode === 'controlled', toolless: input.toolless === true };
+    toolNames: [...names], prompt: input.prompt, deadlineAt: input.deadlineAt, onBound: input.onBound, onUpdate: input.onUpdate, kind: input.kind ?? null, title: input.title ? input.title.trim() : null, controlled: input.turnMode === 'controlled', toolless: input.toolless === true };
 }
 function assistant(message) {
   if (message?.role !== 'assistant') return null;
@@ -390,6 +391,9 @@ export function createResearchSessions(sdk) {
         try { return receiveSession(run, value); }
         finally { if (!ACTIVE.has(run.record.state) && run.record.sessionId) await abort(run); }
       });
+      if (run.input.title && run.record.sessionId && ACTIVE.has(run.record.state) && typeof sdk.sessions.update === 'function') {
+        await Promise.resolve().then(() => sdk.sessions.update({ sessionId: run.record.sessionId, title: run.input.title })).catch(() => null);
+      }
       await checkpoint(run, 'binding');
       await step(run, () => run.input.onBound({ sessionId: run.record.sessionId, sessionPath: run.record.sessionPath, agentId: run.record.agentId,
         role: run.record.role, model: copy(run.record.model), cwd: run.input.cwd, kind: run.input.kind,

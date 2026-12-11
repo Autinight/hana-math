@@ -5,10 +5,35 @@
 // explorer identity, model, thinkingLevel, and strict read-only tools.
 import { randomUUID } from 'node:crypto';
 import { NATIVE_RESEARCH_TOOLS } from './native-literature.mjs';
+import { formatExplorerSessionTitle } from './session-naming.mjs';
 
 export const EXPLORE_TOOL = 'math_explore';
 export const EXPLORE_ACTIONS = Object.freeze(['spawn', 'reply', 'status', 'result', 'stop', 'list']);
-export const EXPLORE_TOOL_NAMES = Object.freeze([...NATIVE_RESEARCH_TOOLS]);
+export const EXPLORE_APP_READ_TOOLS = Object.freeze([
+  'fact_graph_map',
+  'fact_search',
+  'fact_get',
+  'graph_neighbors',
+  'gm_recent',
+  'gm_search',
+  'gm_get',
+  'math_subgoal',
+  'search_arxiv_theorems',
+  'math_reference_read',
+]);
+export const EXPLORE_CORE_READ_OPS = Object.freeze([
+  'fact_graph_map',
+  'fact_search',
+  'fact_get',
+  'graph_neighbors',
+  'gm_recent',
+  'gm_search',
+  'gm_get',
+  'subgoal_list',
+  'subgoal_get',
+]);
+export const EXPLORE_SUBGOAL_READ_ACTIONS = Object.freeze(['list', 'get']);
+export const EXPLORE_TOOL_NAMES = Object.freeze([...NATIVE_RESEARCH_TOOLS, ...EXPLORE_APP_READ_TOOLS]);
 
 export const DEFAULT_EXPLORE_TIMEOUT_MS = 10 * 60 * 1000;
 export const MIN_EXPLORE_TIMEOUT_SECONDS = 60;
@@ -22,6 +47,7 @@ const MAX_TASK_BYTES = 128 * 1024;
 const MAX_LABEL_CHARS = 128;
 const MAX_FINAL_TEXT_CHARS = 32768;
 const EXPLORE_ID = /^exp-[a-z0-9][a-z0-9-]{0,60}$/;
+const SUBGOAL_ID = /^sg-[a-z0-9][a-z0-9-]{0,60}$/;
 
 const plain = (value) => value !== null && typeof value === 'object' && !Array.isArray(value)
   && [Object.prototype, null].includes(Object.getPrototypeOf(value));
@@ -38,7 +64,7 @@ function check(ok, code, message) {
 }
 
 const EXPLORE_ALLOWED_BY_ACTION = Object.freeze({
-  spawn: Object.freeze(['action', 'task', 'label', 'model', 'thinkingLevel', 'timeoutSeconds']),
+  spawn: Object.freeze(['action', 'task', 'label', 'subgoalId', 'model', 'thinkingLevel', 'timeoutSeconds']),
   reply: Object.freeze(['action', 'exploreId', 'task', 'timeoutSeconds']),
   status: Object.freeze(['action', 'exploreId']),
   result: Object.freeze(['action', 'exploreId']),
@@ -47,7 +73,7 @@ const EXPLORE_ALLOWED_BY_ACTION = Object.freeze({
 });
 
 const EXPLORE_USAGE_BY_ACTION = Object.freeze({
-  spawn: 'Usage: {action:"spawn", task:"...", label?:"...", model?:{provider,id}, thinkingLevel?:"...", timeoutSeconds?:60..1800}.',
+  spawn: 'Usage: {action:"spawn", task:"...", label?:"...", subgoalId?:"sg-...", model?:{provider,id}, thinkingLevel?:"...", timeoutSeconds?:60..1800}.',
   reply: 'Usage: {action:"reply", exploreId:"exp-...", task:"...", timeoutSeconds?:60..1800}.',
   status: 'Usage: {action:"status", exploreId?:"exp-..."}.',
   result: 'Usage: {action:"result", exploreId:"exp-..."}.',
@@ -57,6 +83,7 @@ const EXPLORE_USAGE_BY_ACTION = Object.freeze({
 
 const EXPLORE_KEY_ALIASES = Object.freeze({
   explore_id: 'exploreId',
+  subgoal_id: 'subgoalId',
   thinking_level: 'thinkingLevel',
   timeout_seconds: 'timeoutSeconds',
 });
@@ -120,6 +147,14 @@ export function validateExploreInput(input, { errorCode = 'RESEARCH_TOOL_INVALID
     );
     out.label = out.label.trim();
   }
+  if (Object.hasOwn(out, 'subgoalId')) {
+    check(
+      typeof out.subgoalId === 'string' && SUBGOAL_ID.test(out.subgoalId.trim()),
+      errorCode,
+      `Invalid math_explore(spawn) input: subgoalId must be a valid sg-... ID. ${usage}`,
+    );
+    out.subgoalId = out.subgoalId.trim();
+  }
   if (Object.hasOwn(out, 'model')) {
     check(
       plain(out.model) && Object.keys(out.model).every((k) => k === 'provider' || k === 'id')
@@ -164,22 +199,27 @@ function resolveSavedThinkingLevel(raw, catalogRow) {
   return trimmed;
 }
 
-function buildExplorerPrompt({ projectId, label, task, turn, isFollowUp = false }) {
+function buildExplorerPrompt({ projectId, label, subgoalId = null, task, turn, isFollowUp = false }) {
   if (isFollowUp) {
     return [
-      `Follow-up exploratory question (turn ${turn}) for Hana Math project ${projectId}${label ? ` [${label}]` : ''}.`,
-      'Reminder: all mathematics is strictly TEXT ONLY (no executable code, numerical sweeps, solvers, or proof assistants). Return clearly labeled speculative advice only — never accepted facts or valid predecessors.',
+      `Follow-up exploratory question (turn ${turn}) for Hana Math project ${projectId}${subgoalId ? ` (focus: ${subgoalId})` : ''}${label ? ` [${label}]` : ''}.`,
+      'Reminder: all mathematics is strictly TEXT ONLY (no executable code, numerical sweeps, solvers, or proof assistants). Use your read-only graph/memory/literature tools freely, and return clearly labeled speculative advice only — never accepted facts or valid predecessors.',
       '',
       task,
     ].join('\n');
   }
   return [
-    `Exploratory assignment for Hana Math project ${projectId}${label ? ` [${label}]` : ''}.`,
-    'You are the App-owned speculative Math explorer. Your job is to help the main coordinator evaluate a specific question during route planning (proof mechanisms, alternative routes, structural counterexamples, literature techniques and exact hypotheses, technical obstacles, or weak interfaces).',
+    `Exploratory assignment for Hana Math project ${projectId}${subgoalId ? ` (focus: ${subgoalId})` : ''}${label ? ` [${label}]` : ''}.`,
+    'You are the App-owned read-only Math explorer (full-vision strategist & scout). Help the main coordinator evaluate a concrete question before committing workers: compare alternative proof routes, audit weak interfaces across subgoals, probe structural counterexamples, or verify exact theorem hypotheses from literature and mounted reference projects.',
+    'Read-only research tools available to you:',
+    '- Project Fact Graph & Subgoals (read-only): `fact_graph_map`, `graph_neighbors`, `fact_search`, `fact_get`, and `math_subgoal` (`list` and `get` only; write actions are rejected).',
+    '- Shared Global Memory (read-only): `gm_recent`, `gm_search`, `gm_get`.',
+    '- Literature & Reference Projects (read-only): `search_arxiv_theorems`, `math_reference_read`, `web_search`, `web_fetch`, and `read` (for `PROBLEM.md`, `OPERATOR.md`, `CONTEXT.md`, `PATHS.json`).',
+    ...(subgoalId ? [`- Focus subgoal: inspect \`${subgoalId}\` first via \`math_subgoal({action:"get", subgoalId:"${subgoalId}"})\` and \`graph_neighbors({anchorId:"${subgoalId}"})\` to ground your advice in live project state.`] : []),
     'Boundaries:',
     '- All mathematics is strictly TEXT ONLY: no executable Python/scripts, brute force, numerical/symbolic programs, SAT/SMT solvers, or proof assistants — not even tiny checks.',
-    '- Return clearly labeled speculative advice, open gaps, and candidate leads/assignments for workers. Your output is never an accepted fact or valid predecessor.',
-    '- Do not mutate project state, coordinate workers, or read worker-local memory. You may read PROBLEM.md, OPERATOR.md, CONTEXT.md, and PATHS.json in your workspace, plus read-only shared files at ../shared/fact_graph/facts/<fact_id>.md (exact 16-hex IDs), ../shared/fact_graph/glossary.json, ../shared/fact_graph/subgoals.json, and ../shared/global_memory/entries.jsonl (there is no index.json or directory listing), and use web_search / web_fetch for literature if needed.',
+    '- Strictly read-only: you cannot submit facts, write global memory, modify subgoals, coordinate workers, or read worker-local memory.',
+    '- Return concise, decision-relevant speculative advice: cite exact `fact_id`s, `subgoalId`s, and source locators you checked; clearly flag assumptions, decisive gaps, and recommended worker assignments or `gm_add` findings for main. Your output is never an accepted fact or valid predecessor.',
     '',
     'Question from main:',
     task,
@@ -201,6 +241,47 @@ export function createExplorerService({
 
   let disposed = false;
   const entriesByProject = new Map();
+  const sessionBindings = new Map();
+
+  function unbindSession(entry) {
+    if (!entry?.binding) return;
+    entry.binding.active = false;
+    if (entry.binding.sessionPath && sessionBindings.get(entry.binding.sessionPath) === entry.binding) {
+      sessionBindings.delete(entry.binding.sessionPath);
+    }
+  }
+
+  function resolveSession(sessionPath) {
+    if (disposed || typeof sessionPath !== 'string' || !sessionPath) return null;
+    const binding = sessionBindings.get(sessionPath);
+    if (!binding || !binding.active) return null;
+    return {
+      exploreId: binding.exploreId,
+      projectId: binding.projectId,
+      ...(binding.subgoalId ? { subgoalId: binding.subgoalId } : {}),
+      agentId: binding.agentId,
+      sessionId: binding.sessionId,
+      sessionPath: binding.sessionPath,
+    };
+  }
+
+  async function ensureExplorerFullToolMode(agentId) {
+    if (!agentId) return;
+    try {
+      if (typeof profiles.getRoleToolStatus === 'function' && typeof profiles.setRoleToolMode === 'function') {
+        const status = await profiles.getRoleToolStatus('explorer');
+        if (status?.resolvedMode && status.resolvedMode !== 'full') {
+          await profiles.setRoleToolMode('explorer', agentId, 'full');
+        }
+        return;
+      }
+      if (typeof sdk?.agents?.updateConfig === 'function') {
+        await sdk.agents.updateConfig({ agentId, scope: 'own', partial: { tool_call_mode: 'full' } });
+      }
+    } catch {
+      // Best-effort upgrade; minimal test hosts without agent config mutation still run.
+    }
+  }
 
   function projectMap(projectId) {
     let map = entriesByProject.get(projectId);
@@ -243,6 +324,7 @@ export function createExplorerService({
 
   async function closeIdle(entry) {
     clearTimers(entry);
+    unbindSession(entry);
     if (entry.state !== 'idle' || !entry.handle) return;
     entry.state = 'closed';
     entry.endedAt = Date.now();
@@ -346,6 +428,7 @@ export function createExplorerService({
             entry.state = 'completed';
             entry.endedAt = now;
             entry.handle = null;
+            unbindSession(entry);
           }
           await settleTask(taskId, 'complete', result);
           return result;
@@ -379,6 +462,7 @@ export function createExplorerService({
         entry.endedAt = now;
         entry.activeTaskId = null;
         entry.handle = null;
+        unbindSession(entry);
         entry.lastResult = entry.lastResult ?? failedResult;
         entry.turns.push({ turn: turnNumber, completedAt: now, state, error: errorCode });
         await settleTask(taskId, stopped ? 'cancel' : 'fail', stopped ? 'Stopped by math_explore' : errorCode);
@@ -414,6 +498,7 @@ export function createExplorerService({
         entry.updatedAt = now;
         entry.activeTaskId = null;
         entry.handle = null;
+        unbindSession(entry);
         entry.lastResult = entry.lastResult ?? failedResult;
         entry.turns.push({ turn: turnNumber, completedAt: now, state, error: errorCode });
         await settleTask(taskId, stopped ? 'cancel' : 'fail', stopped ? 'Stopped by math_explore' : errorCode);
@@ -432,6 +517,7 @@ export function createExplorerService({
       projectId: entry.projectId,
       ...(entry.activeTaskId ? { taskId: entry.activeTaskId } : entry.lastResult?.taskId ? { lastTaskId: entry.lastResult.taskId } : {}),
       ...(entry.label ? { label: entry.label } : {}),
+      ...(entry.subgoalId ? { subgoalId: entry.subgoalId } : {}),
       status: entry.state,
       canReply: entry.state === 'idle' && Boolean(entry.handle),
       turn: entry.turn,
@@ -495,26 +581,47 @@ export function createExplorerService({
     }
 
     const selection = await resolveSelection(args, mainAgentId);
+    await ensureExplorerFullToolMode(selection.agentId);
     const exploreId = `exp-${randomUUID().slice(0, 12)}`;
     const turnTimeoutMs = args.timeoutSeconds ? args.timeoutSeconds * 1000 : defaultTimeoutMs;
     const taskId = await openTask(ctx, { projectId, exploreId, label: args.label, turn: 1 });
-    const prompt = buildExplorerPrompt({ projectId, label: args.label, task: args.task, turn: 1 });
+    const prompt = buildExplorerPrompt({ projectId, label: args.label, subgoalId: args.subgoalId ?? null, task: args.task, turn: 1 });
     const now = Date.now();
+    const binding = {
+      exploreId,
+      projectId,
+      subgoalId: args.subgoalId ?? null,
+      agentId: selection.agentId,
+      sessionId: null,
+      sessionPath: null,
+      active: true,
+    };
 
     let handle;
     try {
+      const sessionTitle = formatExplorerSessionTitle({ projectId, subgoalId: args.subgoalId ?? null, label: args.label, task: args.task, exploreId });
       handle = sessions.start({
         role: 'explorer',
         turnMode: 'controlled',
         selection,
         cwd,
         kind: `math-explore:${projectId}:${exploreId}`,
+        ...(sessionTitle ? { title: sessionTitle } : {}),
         toolNames: EXPLORE_TOOL_NAMES,
         prompt,
         deadlineAt: now + Math.max(sessionLifetimeMs, turnTimeoutMs + 60_000),
-        onBound: async () => ({ ok: true }),
+        onBound: async (actual) => {
+          if (actual?.sessionId) binding.sessionId = actual.sessionId;
+          if (typeof actual?.sessionPath === 'string' && actual.sessionPath) {
+            binding.sessionPath = actual.sessionPath;
+            if (binding.active && !disposed) sessionBindings.set(actual.sessionPath, binding);
+          }
+          return { ok: true };
+        },
       });
     } catch (err) {
+      binding.active = false;
+      if (binding.sessionPath && sessionBindings.get(binding.sessionPath) === binding) sessionBindings.delete(binding.sessionPath);
       await settleTask(taskId, 'fail', typeof err?.code === 'string' ? err.code : 'EXPLORE_START_FAILED');
       throw err;
     }
@@ -523,11 +630,13 @@ export function createExplorerService({
       exploreId,
       projectId,
       label: args.label ?? null,
+      subgoalId: args.subgoalId ?? null,
       agentId: selection.agentId,
       model: copy(selection.model),
       actualModel: null,
       ...(selection.thinkingLevel ? { thinkingLevel: selection.thinkingLevel } : {}),
-      sessionId: null,
+      sessionId: binding.sessionId,
+      binding,
       state: 'running',
       turn: 1,
       startedAt: now,
@@ -559,6 +668,7 @@ export function createExplorerService({
       model: copy(selection.model),
       ...(selection.thinkingLevel ? { thinkingLevel: selection.thinkingLevel } : {}),
       ...(entry.label ? { label: entry.label } : {}),
+      ...(entry.subgoalId ? { subgoalId: entry.subgoalId } : {}),
       hint: taskId
         ? `Explorer started in background (exploreId: ${exploreId}, taskId: ${taskId}). Speculative results will arrive automatically on the next turn; continue other work or end your turn without busy-polling. Follow up later with math_explore({action:"reply", exploreId:"${exploreId}", task:"..."}) only if needed.`
         : `Explorer started in background (exploreId: ${exploreId}). Inspect progress on demand via math_explore({action:"status"|"result", exploreId:"${exploreId}"}).`,
@@ -582,7 +692,7 @@ export function createExplorerService({
     const nextTurn = entry.turn + 1;
     const turnTimeoutMs = args.timeoutSeconds ? args.timeoutSeconds * 1000 : defaultTimeoutMs;
     const taskId = await openTask(ctx, { projectId, exploreId: entry.exploreId, label: entry.label, turn: nextTurn });
-    const prompt = buildExplorerPrompt({ projectId, label: entry.label, task: args.task, turn: nextTurn, isFollowUp: true });
+    const prompt = buildExplorerPrompt({ projectId, label: entry.label, subgoalId: entry.subgoalId, task: args.task, turn: nextTurn, isFollowUp: true });
 
     entry.state = 'running';
     entry.turn = nextTurn;
@@ -596,6 +706,7 @@ export function createExplorerService({
       entry.error = typeof err?.code === 'string' ? err.code : 'EXPLORE_REPLY_FAILED';
       entry.endedAt = Date.now();
       entry.handle = null;
+      unbindSession(entry);
       await settleTask(taskId, 'fail', entry.error);
       throw err;
     }
@@ -669,6 +780,7 @@ export function createExplorerService({
 
   async function stopOne(entry) {
     clearTimers(entry);
+    unbindSession(entry);
     if (entry.state === 'running') {
       entry.stopRequested = true;
       const handle = entry.handle;
@@ -729,8 +841,9 @@ export function createExplorerService({
       }
     }
     await Promise.allSettled(jobs);
+    sessionBindings.clear();
     entriesByProject.clear();
   }
 
-  return Object.freeze({ invoke, stopProject, dispose });
+  return Object.freeze({ invoke, stopProject, resolveSession, dispose });
 }

@@ -2,6 +2,7 @@
 // Natively compatible with both Hana 1.6.31 (wait_for_tasks) and Hana 1.6.40+ (task).
 import { readResearchSessionInfo } from '../research-session-info.mjs';
 import { recoverFreshToolSelection, isPreparedToolSelectionError } from '../prepared-tool-selection.mjs';
+import { formatPaperEditorTitle } from '../session-naming.mjs';
 import { PAPER_ROLE_APP_TOOLS } from './paper-roles.mjs';
 
 const APP = 'hana-math';
@@ -124,6 +125,7 @@ export async function createPaperEditorSession(sdk, {
   title,
   cwd,
   selection = null,
+  sourceProjectId = null,
 } = {}) {
   check(cleanText(paperId, 128), 'PAPER_EDITOR_INVALID_INPUT', 'paperId is required');
   check(cleanText(cwd, 4096), 'PAPER_EDITOR_INVALID_INPUT', 'cwd is required');
@@ -144,9 +146,7 @@ export async function createPaperEditorSession(sdk, {
   await profiles?.syncRolePrompts?.({ roles: [EDITOR_ROLE] }).catch(() => null);
 
   const kind = `math-paper:${paperId}:editor`;
-  const displayTitle = typeof title === 'string' && title.trim()
-    ? `Paper · ${title.trim().slice(0, 72)}`
-    : `Paper · ${paperId}`;
+  const displayTitle = formatPaperEditorTitle({ paperId, title, sourceProjectId }) || `[Paper] ${paperId}`;
 
   const thinkingLevel = cleanText(roleSelection.thinkingLevel, 128) && roleSelection.thinkingLevel !== 'auto'
     ? roleSelection.thinkingLevel.trim()

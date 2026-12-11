@@ -366,6 +366,7 @@ export function createPaperService(sdk, {
         title: updatedMeta.title,
         cwd: store.absolutePath(updatedMeta.paperId),
         selection: editorSelection,
+        sourceProjectId: updatedMeta.sources?.[0]?.projectId ?? null,
       });
       await store.writePaperMeta(updatedMeta.paperId, {
         ...updatedMeta,
@@ -425,6 +426,7 @@ export function createPaperService(sdk, {
         title: meta.title,
         cwd: store.absolutePath(pid),
         selection: editorSelection,
+        sourceProjectId: meta.sources?.[0]?.projectId ?? null,
       });
       const savedMeta = await store.writePaperMeta(pid, {
         ...meta,

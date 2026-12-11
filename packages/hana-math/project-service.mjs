@@ -16,7 +16,7 @@ import { submissionProjection } from './submission-diagnostics.mjs';
 import { MAX_TIMER_SECONDS, normalizeResearchWorkerPolicy, RESEARCH_WORKER_POLICY_DEFAULTS } from './worker-policy.mjs';
 import { NATIVE_LITERATURE_GUIDANCE } from './native-literature.mjs';
 import { managedExplorationGuidance } from './native-exploration.mjs';
-import { EXPLORE_TOOL, createExplorerService } from './explorer-service.mjs';
+import { EXPLORE_TOOL, EXPLORE_APP_READ_TOOLS, EXPLORE_CORE_READ_OPS, EXPLORE_SUBGOAL_READ_ACTIONS, createExplorerService } from './explorer-service.mjs';
 import { createResearchSessions } from './research-sessions.mjs';
 import { verificationReadBudget } from './verification-read-audit.mjs';
 import { factPageOptions, validateFactPage, FACT_PAGE_GUIDANCE, isCanonicalFact } from './fact-page.mjs';
@@ -55,6 +55,10 @@ import {
   truncateUtf8, buildSubprojectProblem, buildSubprojectKickoff,
   formatSubprojectReviewSummary, mapSubprojectCoreError,
 } from './subproject-helpers.mjs';
+import {
+  extractProjectTitle, extractSnippet, shortProjectTag,
+  formatMainSessionTitle, formatSubprojectMainTitle,
+} from './session-naming.mjs';
 
 // One queue per App data directory, shared by profile updates and creation snapshots.
 const operatorQueues = new Map();
@@ -212,6 +216,9 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
   }
   let goals = null;
   const subprojectAuthorities = new WeakMap();
+  const explorerReadAuthorities = new WeakMap();
+  const EXPLORER_READ_TOOL_SET = new Set(EXPLORE_APP_READ_TOOLS);
+  const EXPLORER_CORE_READ_OP_SET = new Set(EXPLORE_CORE_READ_OPS);
   const SUBPROJECT_INTERNAL_OPS = new Set([
     'subproject_mount_seeds', 'subproject_export_bundle', 'subproject_provenance',
     'fact_list_page', 'gm_recent', 'subgoal_list',
@@ -683,8 +690,17 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
       // The main helper awaits readback between checkpoints. Fence its Host
       // mutations at dispatch too; an already returned locator stays recorded.
       const sessionMutation = name => (...args) => withSetupPermit(p, () => sdk.sessions[name](...args));
-      const setupSdk = { ...sdk, sessions: { ...sdk.sessions, create: sessionMutation('create'), setActiveTools: sessionMutation('setActiveTools') } };
-      const createMain = () => createMainSession(setupSdk, { profiles, cwd, kind, includeGoalTools: true, onState: async state => {
+      const setupSdk = {
+        ...sdk,
+        sessions: {
+          ...sdk.sessions,
+          create: sessionMutation('create'),
+          setActiveTools: sessionMutation('setActiveTools'),
+          ...(typeof sdk.sessions.update === 'function' ? { update: sessionMutation('update') } : {}),
+        },
+      };
+      const mainTitle = formatMainSessionTitle({ projectId: p.meta.projectId, title: p.meta.title, problem: input.problem });
+      const createMain = () => createMainSession(setupSdk, { profiles, cwd, kind, ...(mainTitle ? { title: mainTitle } : {}), includeGoalTools: true, onState: async state => {
         p.meta.main = copy(state); await save(p);
         await withSetupPermit(p);
       } });
@@ -731,7 +747,8 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
     } finally { closeSetupAbort(p); p.setupPermit = false; dashboardSetupProofs.delete(p); }
   }
   async function create(input, ctx) {
-    fields(input, ['problem', 'operatorProfile', 'workerPolicy', 'workers', 'startGoal', 'referenceProjects'], ['problem']); text(input.problem); if (input.operatorProfile !== undefined) text(input.operatorProfile);
+    fields(input, ['problem', 'title', 'operatorProfile', 'workerPolicy', 'workers', 'startGoal', 'referenceProjects'], ['problem']); text(input.problem); if (input.operatorProfile !== undefined) text(input.operatorProfile);
+    if (Object.hasOwn(input, 'title')) text(input.title, 160);
     if (Object.hasOwn(input, 'startGoal')) check(typeof input.startGoal === 'boolean', 'PROJECT_INVALID_INPUT');
     const workers = Object.hasOwn(input, 'workers') ? input.workers : DEFAULT_PROJECT_WORKERS;
     check(isProjectWorkerCount(workers), 'PROJECT_INVALID_INPUT');
@@ -746,8 +763,9 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
     const ownBefore = await ownSessions();
     check(!ownBefore.some(row => row.path === ctx.sessionPath), 'PROJECT_CREATOR_DENIED');
     const projectId = `project-${randomUUID()}`;
+    const projectTitle = extractProjectTitle(input.problem, input.title);
     const blank = workerId => ({ workerId, assignment: { state: 'unassigned' }, start: { state: 'idle' }, lastRun: null, runs: [], status: null });
-    const p = wrap({ schemaVersion: 1, projectId, revision: 0, state: 'queued', creator: null, taskId: null, taskCreation: 'not-attempted',
+    const p = wrap({ schemaVersion: 1, projectId, ...(projectTitle ? { title: projectTitle } : {}), revision: 0, state: 'queued', creator: null, taskId: null, taskCreation: 'not-attempted',
       taskSettlement: 'pending', main: null, startup: { state: 'not-sent' }, error: null, workerPolicy,
       ...(referenceProjects.length ? { referenceProjects } : {}),
       assignmentHistory: { available: true, coverage: 'complete', total: 0, omitted: 0, assignments: [] },
@@ -834,7 +852,8 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
         await save(p);
         let next;
         try {
-          next = await createMainSession(sdk, { profiles, cwd: old.cwd, kind: old.kind, includeGoalTools: true, onState: async state => {
+          const rebindTitle = formatMainSessionTitle({ projectId, title: p.meta.title });
+          next = await createMainSession(sdk, { profiles, cwd: old.cwd, kind: old.kind, ...(rebindTitle ? { title: rebindTitle } : {}), includeGoalTools: true, onState: async state => {
             attempt.candidate = copy(state);
             await save(p);
             live(p);
@@ -1116,8 +1135,10 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
         check(receipt?.state === 'ready' && receipt.projectId === p.meta.projectId && receipt.workerId === workerId && receipt.sha256 === sha256
           && receipt.taskFile === `context/projects/${p.meta.projectId}/workers/${workerId}/TASK.md`
           && (!subgoalId || receipt.subgoalId === subgoalId), 'PROJECT_ASSIGNMENT_UNCONFIRMED');
+        const taskPreview = extractSnippet(args.task, 36) || undefined;
         worker.assignment = { state: 'assigned', sha256, taskFile: receipt.taskFile, ...(explicit ? { dispatch: copy(dispatch) } : {}),
           ...(displayTitle !== undefined ? { displayTitle } : {}),
+          ...(taskPreview !== undefined ? { taskPreview } : {}),
           ...(subgoalId ? { subgoalId } : {}) };
         const history = copy(priorHistory ? projectedHistory : { available: true, coverage: 'since-instrumentation', total: 0, omitted: 0, assignments: [] });
         history.total++; history.assignments.push({ sha256, at: Date.now(), lastRun: worker.lastRun, ...(multi ? { workerId } : {}), ...(explicit ? { dispatch: copy(dispatch) } : {}), ...(subgoalId ? { subgoalId } : {}) });
@@ -1132,7 +1153,7 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
           if (error !== admissionError) p.meta.assignmentHistory.recordingComplete = false;
         } else delete p.meta.assignmentHistory;
         if (error === admissionError) worker.assignment = priorAssignment;
-        else { worker.assignment.state = 'unknown'; worker.assignment.error = code(error); delete worker.assignment.displayTitle; delete worker.assignment.subgoalId; }
+        else { worker.assignment.state = 'unknown'; worker.assignment.error = code(error); delete worker.assignment.displayTitle; delete worker.assignment.taskPreview; delete worker.assignment.subgoalId; }
         await save(p).catch(() => {}); throw error;
       }
     }, workerId);
@@ -1241,6 +1262,7 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
         await prepareWorkerAdmission(p, assertAdmission); assertAdmission(); coreGate(p);
       });
       const displayTitle = workerDisplayTitle(worker.assignment.displayTitle);
+      const taskPreview = typeof worker.assignment.taskPreview === 'string' && worker.assignment.taskPreview.trim() ? worker.assignment.taskPreview.trim() : undefined;
       const subgoalId = typeof worker.assignment.subgoalId === 'string' && SUBGOAL_ID.test(worker.assignment.subgoalId) ? worker.assignment.subgoalId : undefined;
       const previous = await refreshWorker(p, worker); assertAdmission();
       check(!['pending', 'unknown'].includes(worker.start.state) && (!previous || !jobUnsettled(previous)), 'PROJECT_WORKER_UNSETTLED');
@@ -1259,7 +1281,7 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
         const job = track(p, Promise.resolve().then(async () => {
           live(p);
           try { assertAdmission(); return await research.startWorkerRun({ projectId: p.meta.projectId, workerId: worker.workerId, ...dispatch, ...(workerPolicy ? { workerPolicy } : {}), ...(args.timeoutSeconds === undefined ? {} : { timeoutSeconds: args.timeoutSeconds }) }, ctx,
-            { assertAdmission, ...(displayTitle !== undefined ? { displayTitle } : {}), ...(subgoalId !== undefined ? { subgoalId } : {}) }); }
+            { assertAdmission, ...(displayTitle !== undefined ? { displayTitle } : {}), ...(taskPreview !== undefined ? { taskPreview } : {}), ...(subgoalId !== undefined ? { subgoalId } : {}) }); }
           catch (error) { backendRejection = error; throw error; }
         }).then(async result => {
           contextId(result?.runId); jobStatus(p, worker, result, result.runId);
@@ -1572,6 +1594,22 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
     subprojectAuthorities.set(auth, true);
     return queueCore(child, operation, normalizeProjectCoreArguments(operation, args), null, false, auth);
   }
+  function queueExplorerReadCore(p, operation, args, binding) {
+    check(EXPLORER_CORE_READ_OP_SET.has(operation), 'EXPLORER_TOOL_DENIED');
+    const assertBound = () => {
+      live(p); ready(p);
+      const current = explorerService?.resolveSession(binding.sessionPath);
+      check(current && current.projectId === p.meta.projectId && current.exploreId === binding.exploreId, 'EXPLORER_SESSION_INACTIVE');
+    };
+    const auth = {
+      project: p,
+      operation,
+      assertActive: assertBound,
+      guard: async () => { assertBound(); },
+    };
+    explorerReadAuthorities.set(auth, true);
+    return queueCore(p, operation, normalizeProjectCoreArguments(operation, args), null, false, auth);
+  }
   const dashboardAdmissions = new WeakSet(), dashboardMemoryAdmissions = new WeakSet(), dashboardViewAdmissions = new WeakMap(), largeFactgraphProjects = new WeakSet();
   // Volatile admission only. No retries, persisted requests or relaxation of Core fences.
   function creatorCoreAdmission(admission, ctx, mainOnly = false, reportAuthority = null) {
@@ -1592,8 +1630,15 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
     check(p.coreWaiting.size < CORE_QUEUE_LIMIT, 'PROJECT_CORE_QUEUE_FULL');
     if (reportAuthority) {
       const isSubprojectAuth = subprojectAuthorities.has(reportAuthority);
-      check(ctx === null && (isSubprojectAuth ? SUBPROJECT_INTERNAL_OPS.has(operation) : ['fact_get', 'fact_list_page'].includes(operation))
-        && typeof reportAuthority.guard === 'function' && typeof reportAuthority.assertActive === 'function', 'PROJECT_REPORT_READ_DENIED');
+      const isExplorerAuth = explorerReadAuthorities.has(reportAuthority);
+      const allowed = isSubprojectAuth
+        ? SUBPROJECT_INTERNAL_OPS.has(operation)
+        : isExplorerAuth
+          ? EXPLORER_CORE_READ_OP_SET.has(operation)
+          : ['fact_get', 'fact_list_page'].includes(operation);
+      check(ctx === null && allowed
+        && typeof reportAuthority.guard === 'function' && typeof reportAuthority.assertActive === 'function',
+      isExplorerAuth ? 'EXPLORER_TOOL_DENIED' : 'PROJECT_REPORT_READ_DENIED');
     }
     const dashboard = dashboardAdmissions.has(creatorAdmission), memory = dashboardMemoryAdmissions.has(creatorAdmission);
     const finalizeDigests = operation === PROJECT_FACT_DIGEST_BATCH;
@@ -2561,15 +2606,18 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
       const cwd = store.absolute(`context/projects/${childProjectId}/main`), kind = `math-project:${childProjectId}:main`;
       check(mainWs?.state === 'ready' && mainWs.cwd === cwd && mainWs.scope === 'project-main' && mainWs.localMemory === null, 'PROJECT_WORKSPACE_MISMATCH');
 
+      const subTitle = formatSubprojectMainTitle({
+        parentProjectId: parent.meta.projectId,
+        projectId: childProjectId,
+        subgoalId: subgoal.subgoalId,
+        subgoalTitle: subgoal.title,
+      });
       const binding = await bounded(track(child, createMainSession(sdk, {
-        profiles, cwd, kind, includeGoalTools: true,
+        profiles, cwd, kind, ...(subTitle ? { title: subTitle } : {}), includeGoalTools: true,
         onState: async state => { child.meta.main = copy(state); await save(child); },
       })));
       check(binding?.state === 'ready' && binding.identityConfirmed === true && binding.cwd === cwd && binding.kind === kind
         && binding.namespace === 'home' && binding.visibility === 'public' && binding.ownerPluginId === APP && typeof binding.sessionId === 'string', 'PROJECT_MAIN_UNCONFIRMED');
-      if (typeof sdk.sessions.rename === 'function') {
-        await sdk.sessions.rename({ sessionId: binding.sessionId, title: `[Sub] ${truncateUtf8(subgoal.title, 72)}` }).catch(() => {});
-      }
 
       child.meta.main = copy(binding);
       child.meta.state = 'ready';
@@ -2828,6 +2876,64 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
     return queueSubprojectCore(p, 'subproject_provenance', {});
   }
 
+  function handlesExplorer(ctx) {
+    if (typeof ctx?.sessionPath !== 'string' || !ctx.sessionPath || !explorerService) return false;
+    return explorerService.resolveSession(ctx.sessionPath) !== null;
+  }
+
+  async function invokeExplorer(name, args, ctx) {
+    invocation(ctx);
+    openForBusiness();
+    check(EXPLORER_READ_TOOL_SET.has(name), 'EXPLORER_TOOL_DENIED');
+    const binding = explorerService?.resolveSession(ctx.sessionPath);
+    check(binding !== null && binding !== undefined, 'EXPLORER_SESSION_INACTIVE');
+    const p = projects.get(binding.projectId);
+    check(p !== undefined, 'PROJECT_NOT_FOUND');
+    live(p); ready(p);
+    if (name === REFERENCE_READ_TOOL) {
+      return referenceReader.read(p.meta.projectId, args);
+    }
+    if (name === 'search_arxiv_theorems') {
+      fields(args, ['query', 'num_results'], ['query']); text(args.query);
+      check(Buffer.byteLength(args.query) <= 16384, 'PROJECT_INVALID_INPUT');
+      return literature.search(args.query, args.num_results ?? 10);
+    }
+    if (name === 'math_subgoal') {
+      check(object(args) && typeof args.action === 'string' && EXPLORE_SUBGOAL_READ_ACTIONS.includes(args.action), 'EXPLORER_TOOL_DENIED');
+      const { action, ...rest } = args;
+      const op = `subgoal_${action}`;
+      try { return await queueExplorerReadCore(p, op, rest, binding); }
+      catch (error) {
+        const core = error?.cause?.code === 'RESEARCH_RUNTIME_REJECTED' && error.cause.operation === op ? error.cause : error;
+        if (core?.code === 'RESEARCH_RUNTIME_REJECTED' && core.operation === op) {
+          const coreCode = core.coreError?.code;
+          const mapped = coreCode === 'not_found' ? 'SUBGOAL_NOT_FOUND'
+            : (coreCode === 'size_limit' && action === 'get') ? 'SUBGOAL_TEXT_LIMIT' : null;
+          if (mapped) throw Object.assign(failure(mapped), { cause: error, runtime: error?.runtime || runtimeFailureInfo(core) });
+        }
+        throw error;
+      }
+    }
+    try { return await queueExplorerReadCore(p, name, args, binding); }
+    catch (error) {
+      const core = error?.cause?.code === 'RESEARCH_RUNTIME_REJECTED' && error.cause.operation === name ? error.cause : error;
+      if (core?.code === 'RESEARCH_RUNTIME_REJECTED' && core.operation === name) {
+        const coreCode = core.coreError?.code;
+        if (name === 'fact_get') {
+          const mapped = coreCode === 'not_found' ? 'FACT_NOT_FOUND'
+            : coreCode === 'revoked' ? 'FACT_REVOKED'
+            : coreCode === 'size_limit' ? 'FACT_GET_TEXT_LIMIT' : null;
+          if (mapped) throw Object.assign(failure(mapped), { cause: error, runtime: error?.runtime || runtimeFailureInfo(core) });
+        } else if (name === 'gm_get') {
+          const mapped = coreCode === 'not_found' ? 'GM_NOT_FOUND'
+            : coreCode === 'size_limit' ? 'GM_GET_TEXT_LIMIT' : null;
+          if (mapped) throw Object.assign(failure(mapped), { cause: error, runtime: error?.runtime || runtimeFailureInfo(core) });
+        }
+      }
+      throw error;
+    }
+  }
+
   async function invoke(name, args, ctx) {
     check(MAIN_TOOLS.has(name), 'PROJECT_TOOL_DENIED');
     if (name !== 'search_arxiv_theorems' && name !== 'math_subgoal' && name !== REFERENCE_READ_TOOL && name !== EXPLORE_TOOL) args = normalizeProjectCoreArguments(name, args);
@@ -3000,6 +3106,12 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
           const displayTitle = assignment.state === 'assigned' ? workerDisplayTitle(assignment.displayTitle) : undefined;
           if (displayTitle === undefined) delete assignment.displayTitle;
           else assignment.displayTitle = displayTitle;
+        }
+        if (Object.hasOwn(assignment, 'taskPreview')) {
+          const preview = assignment.state === 'assigned' && typeof assignment.taskPreview === 'string'
+            ? extractSnippet(assignment.taskPreview, 36) : '';
+          if (!preview) delete assignment.taskPreview;
+          else assignment.taskPreview = preview;
         }
       }
       check(!Object.hasOwn(meta, 'workerPlan'), 'PROJECT_RECORD_INVALID'); // Unreleased named-tier records cannot enter the per-run selection path.
@@ -3972,7 +4084,9 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
     const goalState = goals?.peekState(p.meta.projectId)?.state ?? 'unmanaged';
     const rawLabel = sub
       ? (p.meta.subprojectMeta?.subgoalTitle || p.meta.parentSubgoalId || p.meta.projectId)
-      : (multipleRoots ? p.meta.projectId : '主项目');
+      : (p.meta.title
+        ? (multipleRoots ? `${shortProjectTag(p.meta.projectId)} ${p.meta.title}` : p.meta.title)
+        : (multipleRoots ? p.meta.projectId : '主项目'));
     const state = subprojectIsLive(p)
       ? 'active'
       : (['active', 'paused', 'stopped', 'completed', 'blocked'].includes(goalState) ? goalState : 'idle');
@@ -4312,6 +4426,6 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
   return Object.freeze({ create, resumeSetup, operatorRead, operatorSave, list, status, ipcUsage, setMaxRounds, attachReference, detachReference, assign, start, stop, result: (args, ctx) => result(args, ctx, null, true), graph, dashboardSnapshot, workerModels, finalize, summary, summaryStatus, summaryResult, summaryStop,
     dashboardOverview, readDashboard: (args, ctx) => readDashboard(args, ctx), authorizeDashboardView, dashboardFollow, dashboardUnfollow,
     projectWorkerResultGuard,
-    verificationReads, recheck, reconcileRuns, doctor, invoke, handles, goal, mainGoal, workspaceMonitor, workspaceDashboard, subprojectProvenance,
+    verificationReads, recheck, reconcileRuns, doctor, invoke, handles, handlesExplorer, invokeExplorer, goal, mainGoal, workspaceMonitor, workspaceDashboard, subprojectProvenance,
     activateRestarts: () => runGoalAction(() => goals.activateRestarts()), dispose });
 }

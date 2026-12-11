@@ -17,6 +17,7 @@ import {
   readManuscriptTexFiles,
 } from './paper-tools.mjs';
 import { ensurePaperRoleFullToolMode } from './paper-editor-session.mjs';
+import { formatPaperSubagentTitle } from '../session-naming.mjs';
 
 export const DRAFT_REVIEW_ROUND_LIMITS = Object.freeze({
   citation: 2,
@@ -462,11 +463,20 @@ export function createPaperDispatch({
       }
     }
 
+    const sessionTitle = formatPaperSubagentTitle({
+      shortRole,
+      roleId,
+      paperId,
+      section: spec.section,
+      round: effectiveRound,
+      sourceProjectId: meta.sources?.[0]?.projectId ?? null,
+    });
     const handle = sessions.start({
       role: roleId,
       selection,
       cwd,
       kind,
+      ...(sessionTitle ? { title: sessionTitle } : {}),
       toolNames,
       prompt,
       deadlineAt: Date.now() + timeoutMs,

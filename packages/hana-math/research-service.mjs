@@ -2,6 +2,7 @@
 import { randomUUID, randomBytes, createHash } from 'node:crypto';
 import { isProxy } from 'node:util/types';
 import { normalizeWorkerDispatch, validateWorkerSelection, workerDisplayTitle, DEFAULT_WORKER_DISPLAY_TITLE } from './worker-selection.mjs';
+import { extractSnippet, formatWorkerSessionTitle, formatVerifierSessionTitle } from './session-naming.mjs';
 import { ROLE_TOOL_MODES } from './profile-service.mjs';
 import { MAX_TIMER_SECONDS, normalizeResearchWorkerPolicy, readResearchExecutionPolicy } from './worker-policy.mjs';
 import { submissionProjection } from './submission-diagnostics.mjs';
@@ -860,7 +861,7 @@ export async function createResearchService(sdk, { contexts, profiles, createCor
     }
     return summary;
   }
-  async function openRound(r, role, workspace, prompt, submissionId, controlled = false) {
+  async function openRound(r, role, workspace, prompt, submissionId, controlled = false, sessionTitle = null) {
     ensure(r);
     const selection = r.meta.selections[role];
     const entry = { role, agentId: selection.agentId, model: copy(selection.model),
@@ -881,10 +882,14 @@ export async function createResearchService(sdk, { contexts, profiles, createCor
       // Initialization is now issued work; later rounds are not ticket-controlled.
       r.assertAdmission = undefined;
     }
+    const resolvedTitle = sessionTitle || (role === 'verifier'
+      ? formatVerifierSessionTitle({ projectId: r.meta.projectId, workerId: r.meta.workerId, submissionId })
+      : formatWorkerSessionTitle({ projectId: r.meta.projectId, workerId: r.meta.workerId, subgoalId: r.meta.subgoalId,
+        displayTitle: r.meta.displayTitle, task: r.meta.taskPreview, role, phase: r.meta.phase }));
     // Fresh mathematical rounds share this worker-only guidance; same-session feedback uses resume().
     const handle = sessions.start({ role, selection: copy(selection), cwd: workspace.cwd, toolNames: researchToolNames(role, { assign: r.meta.phase === 'planning' }),
       prompt: role === 'worker' ? `${prompt}\n${WORKER_SKILL_READ_GUIDANCE}` : prompt,
-      deadlineAt: deadline(r), kind: entry.kind, ...(controlled ? { turnMode: 'controlled' } : {}),
+      deadlineAt: deadline(r), kind: entry.kind, ...(resolvedTitle ? { title: resolvedTitle } : {}), ...(controlled ? { turnMode: 'controlled' } : {}),
       onBound: async (actual) => {
         check(actual.role === role && actual.agentId === selection.agentId && actual.cwd === workspace.cwd && typeof actual.sessionId === 'string' && typeof actual.sessionPath === 'string', 'SESSION_BINDING_MISMATCH');
         check(canonical(actual.model) === canonical(selection.model), 'SESSION_MODEL_MISMATCH');
@@ -933,8 +938,8 @@ export async function createResearchService(sdk, { contexts, profiles, createCor
       throw error;
     }
   }
-  async function round(r, role, workspace, prompt, submissionId) {
-    const { handle, entry } = await openRound(r, role, workspace, prompt, submissionId);
+  async function round(r, role, workspace, prompt, submissionId, sessionTitle = null) {
+    const { handle, entry } = await openRound(r, role, workspace, prompt, submissionId, false, sessionTitle);
     let result;
     try {
       result = await awaitModel(r, handle.done);
@@ -1340,7 +1345,8 @@ export async function createResearchService(sdk, { contexts, profiles, createCor
     await store.write(`${verify.relative}/PROOF.md`, payload.arguments.proof);
     await store.mkdir(`${verify.relative}/results/${sub.submissionId}`);
     sub.state = 'verifying'; await persist(r);
-    const verdict = await round(r, 'verifier', verify, verifierPrompt(r, sub.submissionId, payload.arguments), sub.submissionId);
+    const verifierTitle = formatVerifierSessionTitle({ projectId: r.meta.projectId, workerId: r.meta.workerId, statement: payload.arguments.statement, submissionId: sub.submissionId });
+    const verdict = await round(r, 'verifier', verify, verifierPrompt(r, sub.submissionId, payload.arguments), sub.submissionId, verifierTitle);
     check(sub.reportWritten === true, 'VERIFICATION_REPORT_MISSING');
     const actualReport = report(await store.readJson(sub.reportFile));
     await phase(r, 'submitting');
@@ -1788,7 +1794,7 @@ export async function createResearchService(sdk, { contexts, profiles, createCor
   }
   async function validateWorkerDispatch(input) { return (await workerDispatchSelection(input)).dispatch; }
   async function startWorkerRun(input, context, options = {}) {
-    fields(options, ['assertAdmission', 'displayTitle', 'subgoalId'], []);
+    fields(options, ['assertAdmission', 'displayTitle', 'subgoalId', 'taskPreview'], []);
     check(options.assertAdmission === undefined || typeof options.assertAdmission === 'function', 'INVALID_ADMISSION_GUARD');
     const hasDisplayTitle = Object.hasOwn(options, 'displayTitle');
     check(!hasDisplayTitle || typeof options.displayTitle === 'string', 'INVALID_INPUT');
@@ -1796,6 +1802,9 @@ export async function createResearchService(sdk, { contexts, profiles, createCor
     const hasSubgoalId = Object.hasOwn(options, 'subgoalId') && options.subgoalId !== undefined;
     check(!hasSubgoalId || typeof options.subgoalId === 'string' && SUBGOAL_ID.test(options.subgoalId), 'INVALID_INPUT');
     const subgoalId = hasSubgoalId ? options.subgoalId : undefined;
+    const hasTaskPreview = Object.hasOwn(options, 'taskPreview') && options.taskPreview !== undefined;
+    check(!hasTaskPreview || typeof options.taskPreview === 'string', 'INVALID_INPUT');
+    const taskPreview = hasTaskPreview ? extractSnippet(options.taskPreview, 36) || undefined : undefined;
     encoded(input); fields(input, ['projectId', 'workerId', 'timeoutSeconds', 'workerPolicy', 'model', 'thinkingLevel'], ['projectId', 'workerId']);
     if (Object.hasOwn(input, 'workerPolicy')) normalizeResearchWorkerPolicy(input.workerPolicy);
     contextId(input.projectId); contextId(input.workerId);
@@ -1806,7 +1815,7 @@ export async function createResearchService(sdk, { contexts, profiles, createCor
       try { selected = await workerDispatchSelection(Object.fromEntries(['model', 'thinkingLevel'].filter(key => Object.hasOwn(input, key)).map(key => [key, input[key]]))); }
       catch (error) { if (error && typeof error === 'object') workerAdmissionRejections.add(error); throw error; }
     }
-    return admit(copy(input), context, true, options.assertAdmission, selected?.selection, displayTitle, subgoalId);
+    return admit(copy(input), context, true, options.assertAdmission, selected?.selection, displayTitle, subgoalId, taskPreview);
   }
   function assertWorkerAdmission(guard) {
     if (!guard) return;
@@ -1844,7 +1853,7 @@ export async function createResearchService(sdk, { contexts, profiles, createCor
       && canonical(meta) === canonical(previous.meta), 'WORKER_RUN_REF_INVALID');
     check(cleanWorkerTerminal(meta) && !workerBusy(previous), 'WORKER_BUSY');
   }
-  async function admit(input, context, projectWorker = false, assertAdmission, workerSelection, displayTitle, subgoalId) {
+  async function admit(input, context, projectWorker = false, assertAdmission, workerSelection, displayTitle, subgoalId, taskPreview) {
     const configured = projectWorker && Object.hasOwn(input, 'workerPolicy');
     const timeout = configured && !Object.hasOwn(input, 'timeoutSeconds') ? null : configured ? input.timeoutSeconds : input.timeoutSeconds ?? 900;
     const maxTimeout = projectWorker ? MAX_TIMER_SECONDS : 900;
@@ -1865,7 +1874,8 @@ export async function createResearchService(sdk, { contexts, profiles, createCor
         && r.meta.workerId === input.workerId && workerBusy(r)), 'WORKER_BUSY');
     } else check(!active && ![...runs.values()].some(coordinatorBusy), 'RUN_BUSY');
     const runId = `run-${randomUUID()}`;
-    const r = runtime({ schemaVersion: 1, runId, ...(projectWorker ? { mode: 'project-worker', workerId: input.workerId, workerFeedbackMode: 'same-session', ...(subgoalId ? { subgoalId } : {}) } : {}), projectId: projectWorker ? input.projectId : null, taskId: null, owner: null, state: 'queued', phase: 'queued', round: 0, createdAt: Date.now(), deadlineAt: timeout === null ? null : Date.now() + timeout * 1000,
+    const resolvedTaskPreview = taskPreview || (!projectWorker ? (extractSnippet(input.workerTask || input.problem, 36) || undefined) : undefined);
+    const r = runtime({ schemaVersion: 1, runId, ...(projectWorker ? { mode: 'project-worker', workerId: input.workerId, workerFeedbackMode: 'same-session', ...(subgoalId ? { subgoalId } : {}) } : {}), ...(displayTitle ? { displayTitle } : {}), ...(resolvedTaskPreview ? { taskPreview: resolvedTaskPreview } : {}), projectId: projectWorker ? input.projectId : null, taskId: null, owner: null, state: 'queued', phase: 'queued', round: 0, createdAt: Date.now(), deadlineAt: timeout === null ? null : Date.now() + timeout * 1000,
       ...(configured ? { executionPolicy, roundDeadlineAt: null, consecutiveFailures: 0, lastRoundOutcome: null, stopRequested: false } : {}),
       finalizing: false, cleanupPending: false, indeterminate: false, abortOutcome: 'not-requested', cleanupErrors: [], error: null, taskCreatePending: false, schedulePending: false,
       ...(workerSelection ? { selections: { worker: copy(workerSelection) } } : {}),
