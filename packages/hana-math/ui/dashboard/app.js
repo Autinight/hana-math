@@ -565,43 +565,48 @@ function renderGraph(binding, d) {
       || (s.status === 'solved' && binding.showSolvedSubgoals)
       || (s.status === 'abandoned' && binding.showAbandonedSubgoals));
     const maxD = d.max_depth || 1, palette = graphPalette();
-    const totalVisibleNodes = d.nodes.length + visibleSubgoals.length;
     const large = d.nodes.length > LARGE_GRAPH_THRESHOLD;
-    const medium = totalVisibleNodes > 80;
     const hadChart = Boolean(binding.chart);
     const savedPositions = hadChart ? captureGraphPositions(binding) : (binding.nodePositions ??= new Map());
-    // Seed deterministic layered coordinates for every node without a preserved
-    // position so ECharts starts near equilibrium instead of exploding randomly.
-    const layerCounts = new Map();
-    const layerCursor = new Map();
-    for (const n of d.nodes) {
-      const dp = n.depth || 0;
-      layerCounts.set(dp, (layerCounts.get(dp) || 0) + 1);
-    }
-    for (const sg of visibleSubgoals) {
-      const dp = sg.depth || 0;
-      layerCounts.set(dp, (layerCounts.get(dp) || 0) + 1);
+    const hasSavedPositions = hadChart && savedPositions.size > 0;
+    // Seed deterministic layered coordinates for large graphs (>500 nodes) or
+    // preserve already-laid-out positions on incremental updates; normal graphs
+    // keep the clean full-repulsion ECharts force layout with generous spacing.
+    const layerCounts = (large || hasSavedPositions) ? new Map() : null;
+    const layerCursor = (large || hasSavedPositions) ? new Map() : null;
+    if (layerCounts) {
+      for (const n of d.nodes) {
+        const dp = n.depth || 0;
+        layerCounts.set(dp, (layerCounts.get(dp) || 0) + 1);
+      }
+      for (const sg of visibleSubgoals) {
+        const dp = sg.depth || 0;
+        layerCounts.set(dp, (layerCounts.get(dp) || 0) + 1);
+      }
     }
     const seedCoord = (id, dp, preds) => {
-      const existing = savedPositions.get(id);
-      if (existing) return existing;
-      if (Array.isArray(preds) && preds.length) {
-        let sx = 0, sy = 0, cnt = 0;
-        for (const pid of preds) {
-          const pos = savedPositions.get(pid);
-          if (pos) { sx += pos.x; sy += pos.y; cnt++; }
-        }
-        if (cnt > 0) {
-          const idx = layerCursor.get(dp) || 0;
-          layerCursor.set(dp, idx + 1);
-          const angle = (idx * 2.39996) % (2 * Math.PI);
-          return { x: sx / cnt + Math.cos(angle) * 55, y: sy / cnt + Math.sin(angle) * 55 };
+      if (hasSavedPositions) {
+        const existing = savedPositions.get(id);
+        if (existing) return existing;
+        if (Array.isArray(preds) && preds.length) {
+          let sx = 0, sy = 0, cnt = 0;
+          for (const pid of preds) {
+            const pos = savedPositions.get(pid);
+            if (pos) { sx += pos.x; sy += pos.y; cnt++; }
+          }
+          if (cnt > 0) {
+            const idx = layerCursor.get(dp) || 0;
+            layerCursor.set(dp, idx + 1);
+            const angle = (idx * 2.39996) % (2 * Math.PI);
+            return { x: sx / cnt + Math.cos(angle) * 80, y: sy / cnt + Math.sin(angle) * 80 };
+          }
         }
       }
+      if (!large) return {};
       const idx = layerCursor.get(dp) || 0;
       layerCursor.set(dp, idx + 1);
       const count = layerCounts.get(dp) || 1;
-      const radius = 120 + dp * 85;
+      const radius = 140 + dp * 90;
       const angle = (2 * Math.PI * idx) / Math.max(1, count) + dp * 0.37;
       return { x: Math.cos(angle) * radius, y: Math.sin(angle) * radius };
     };
@@ -674,7 +679,6 @@ function renderGraph(binding, d) {
     const rearmWorkspace = Boolean(binding.workspace && binding.graphClick);
     if (binding.workspace) binding.graphClick = null;
     graphChart.setOption({
-      animation: !hadChart && !medium,
       tooltip: {
         ...palette.tooltip, renderMode: 'html',
         // ECharts accepts an HTMLElement here. Research text is never HTML.
@@ -688,9 +692,9 @@ function renderGraph(binding, d) {
         type: 'graph', layout: 'force', roam: true, draggable: true,
         force: large
           ? { repulsion: 90, edgeLength: 55, gravity: 0.12, layoutAnimation: false, friction: 0.65 }
-          : { repulsion: 160, edgeLength: 80, gravity: 0.06, friction: 0.65, layoutAnimation: !medium },
+          : { repulsion: 160, edgeLength: 80, gravity: 0.06 },
         label: { show: false }, emphasis: { focus: 'adjacency', label: { show: false } },
-        lineStyle: { color: palette.edge, width: 1, opacity: large ? 0.4 : 0.55, curveness: totalVisibleNodes > 60 ? 0 : 0.05 },
+        lineStyle: { color: palette.edge, width: 1, opacity: large ? 0.4 : 0.55, curveness: large ? 0 : 0.05 },
         edgeSymbol: ['none', 'arrow'], edgeSymbolSize: 5,
         data: nodes, links: links,
       }],
