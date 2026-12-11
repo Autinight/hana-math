@@ -3,7 +3,7 @@ import json
 from pathlib import Path
 import re
 
-from danus.core import glossary as notation
+from hana_math_engine.core import glossary as notation
 
 from .research import AUTHOR, FID, MAX_SMALL_TEXT, MAX_TEXT, Rejected, fields, matches, read_bytes, require, safe_path
 

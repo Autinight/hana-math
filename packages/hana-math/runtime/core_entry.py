@@ -144,15 +144,15 @@ def _run(request_arg: str, result_arg: str, stack) -> dict:
 
     if win:
         stack.enter_context(win.pinned_source(source))
-        win.inspect(source / 'danus/core/glossary_global.json', False)
+        win.inspect(source / 'hana_math_engine/core/glossary_global.json', False)
         win.inspect(source / 'hana_math_engine/service.py', False)
     else:
         require(not entry.is_symlink() and entry.resolve(strict=True) == entry, "entry must be canonical")
         package = entry.parent.parent
         source = plain_path(package, "engine/src", directory=True)
-        plain_path(source, "danus/core/glossary_global.json")
+        plain_path(source, "hana_math_engine/core/glossary_global.json")
         # Refuse source-tree symlinks before executing any package module.
-        for name in ("danus", "hana_math_engine"):
+        for name in ("hana_math_engine",):
             tree = plain_path(source, name, directory=True)
             for parent, directories, files in os.walk(tree, followlinks=False):
                 for child in [*directories, *files]:
@@ -162,18 +162,18 @@ def _run(request_arg: str, result_arg: str, stack) -> dict:
 
     # Imports are fixed and originate in the relocated package, not the CWD or
     # development checkout. -I/-S exclude user/site and PYTHONPATH injection.
-    import danus.core as core
+    import hana_math_engine.core as core
     import hana_math_engine as engine
-    from danus.core.glossary import global_glossary
+    from hana_math_engine.core.glossary import global_glossary
 
     for module in (core, engine):
         location = Path(module.__file__).resolve(strict=True)
         require(location.is_relative_to(source.resolve(strict=True) if win else source), "core import escaped the packaged source")
     if win:
-        with os.fdopen(win.open_read(source / 'danus/core/glossary_global.json'), 'rb') as handle:
+        with os.fdopen(win.open_read(source / 'hana_math_engine/core/glossary_global.json'), 'rb') as handle:
             glossary_document = json.loads(handle.read().decode('utf-8'))
     else:
-        glossary_file = plain_path(source, "danus/core/glossary_global.json")
+        glossary_file = plain_path(source, "hana_math_engine/core/glossary_global.json")
         glossary_document = json.loads(glossary_file.read_text(encoding="utf-8"))
     require(isinstance(glossary_document, dict) and bool(global_glossary()), "bundled glossary is missing or empty")
 
@@ -186,9 +186,9 @@ def _run(request_arg: str, result_arg: str, stack) -> dict:
     else:
         plain_path(directory, "project", directory=True)
     service = engine.CoreService(project, author="core-diagnostic", role="worker", verifier=None)
-    finding = service.gm_add("plan", "opaque diagnostic marker", evidence="software fixture only")
-    searched = service.gm_search("opaque diagnostic marker", kinds=["plan"])
-    matches = searched["results_by_kind"]["plan"]["results"]
+    finding = service.gm_add("direction", "opaque diagnostic marker", evidence="software fixture only")
+    searched = service.gm_search("opaque diagnostic marker", kinds=["direction"])
+    matches = searched["results_by_kind"]["direction"]["results"]
     require(any(item["entry"]["id"] == finding["id"] and item["entry"]["author"] == "core-diagnostic" for item in matches), "global memory round trip failed")
     refused = service.fact_submit("opaque diagnostic record", "opaque diagnostic payload")
     require(refused.get("accepted") is False and refused.get("verdict") == "error"

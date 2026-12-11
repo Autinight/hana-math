@@ -17,7 +17,7 @@ from pathlib import Path
 import re
 from typing import Any, Callable, Dict, List, Optional, Set, Tuple
 
-from danus.core.factgraph import parse_frontmatter, statement_of
+from hana_math_engine.core.factgraph import parse_frontmatter, statement_of
 
 from . import memory as _memory
 from . import subgoal as _subgoal

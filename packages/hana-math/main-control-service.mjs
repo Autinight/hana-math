@@ -266,14 +266,10 @@ export async function createMainControlService(sdk, { authorize, getMainBinding,
   function wanted(p) { return Object.values(p.meta.due).some(v => v && !v.notified) || p.meta.continueRequested && !p.meta.waiting; }
   function prompt(p, sending) {
     const points = ['control', 'audit'].filter(k => sending.points[k] !== null).map(k => `${k}=${sending.points[k]}`).join(', ');
-    const base = `Hana Math project ${p.meta.projectId}, Goal ${p.meta.goalId}, generation ${sending.generation}. `
-      + (points ? `A substantive review is due: ${points}. Read the problem, verified facts, global memory and worker status; perform the saved main contract's control beat/macro audit, not merely a status report. ` : 'Continue useful reasoning, dispatch or synthesis under the saved main contract. ')
-      + (p.recoveryReview ? 'Restart review: first read math_project status to inspect the original worker assignments and dispatch selections, then decide whether to start new runs. Old runs are not replayed. ' : '')
-      + 'Use math_goal_main to acknowledge exact due points with this Goal and generation; delivery acceptance is not an acknowledgement. '
-      + 'Before waiting, complete and acknowledge every pending review, including any newer anchored point; wait refuses unacknowledged reviews even if not yet notified. When no immediate reasoning, dispatch or synthesis remains (including while awaiting real worker work), explicitly wait instead of inventing polling work. When real work resumes in an active Goal, use continue_work with the current Goal and generation; this does not resume a paused Goal. '
-      + managedExplorationGuidance(p.meta.main.explorer) + ' '
-      + 'An exhausted continuation budget cannot be cleared by main actions; deadline reviews remain available. Only creator pause/resume can refresh that budget. '
-      + 'Bound main decides Goal completion. The App only checks that canonical fact IDs exist, not that they cover the target; complete does not execute operator finalize or observe its global state.';
+    const base = `Project ${p.meta.projectId} | Goal ${p.meta.goalId} (gen ${sending.generation}). `
+      + (points ? `Review due: ${points}. Inspect facts, subgoals, global memory, and workers, then acknowledge exact due points via math_goal_main before waiting. ` : 'Continue active work or call math_goal_main wait when idle. ')
+      + (p.recoveryReview ? 'Restart review: first read math_project status before starting new runs. Old runs are not replayed. ' : '')
+      + managedExplorationGuidance(p.meta.main.explorer).trim();
     let subSummary = '';
     if (points && typeof getSubprojectSummary === 'function') {
       try {

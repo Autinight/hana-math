@@ -22,9 +22,9 @@ from pathlib import Path
 import re
 from typing import Any, Callable, Dict, Iterable, List, Optional, Set, Tuple
 
-from danus.core._util import utc_now
-from danus.core.factgraph import FactGraph, parse_frontmatter, serialize_fact
-from danus.core.schema import Fact, clean_external_refs, compute_fact_id
+from hana_math_engine.core._util import utc_now
+from hana_math_engine.core.factgraph import FactGraph, parse_frontmatter, serialize_fact
+from hana_math_engine.core.schema import Fact, clean_external_refs, compute_fact_id
 
 from . import memory as _memory
 from . import subgoal as _subgoal

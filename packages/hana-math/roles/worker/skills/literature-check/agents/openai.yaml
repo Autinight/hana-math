@@ -1,0 +1,7 @@
+interface:
+  display_name: "Literature Check"
+  short_description: "Verify external theorem statements and hypotheses via Matlas and web"
+  default_prompt: "Use $literature-check to verify exact theorem statements, hypotheses, and source locators before citing."
+
+policy:
+  allow_implicit_invocation: true

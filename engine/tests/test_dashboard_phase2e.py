@@ -12,8 +12,8 @@ import tempfile
 import unittest
 import uuid
 
-from danus.core.factgraph import FactGraph
-from danus.core.global_memory import GlobalMemory
+from hana_math_engine.core.factgraph import FactGraph
+from hana_math_engine.core.global_memory import GlobalMemory
 from hana_math_engine import dashboard_memory, research
 
 

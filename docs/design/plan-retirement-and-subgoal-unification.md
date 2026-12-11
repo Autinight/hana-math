@@ -1,6 +1,6 @@
 # `plan` 彻底移除与 `subgoal` 单一规划架构重构方案（Clean-Slate 版）
 
-> 状态：已落地（Clean-Slate 完成全栈移除与三层强校验，验证记录见[施工清单](../plan-subgoal-unification-checklist.md)）
+> 状态：已落地（Clean-Slate 完成全栈移除与三层强校验，验证记录见[施工清单](../archive/plan-subgoal-unification-checklist.md)）
 
 ## 一、核心目标
 
@@ -33,7 +33,7 @@
   - `subproject_abort(outcome="reclaim")` 回收子项目写入母 `subgoal` 的交接摘要，从 `kind: 'plan'` 改为 `kind: 'direction'`（保留 `links: { subgoal: subgoal.subgoalId, childProjectId }`，继续随 `subgoal` 结项自动折叠）。
 
 - **[memory.py](../../engine/src/hana_math_engine/memory.py)** & **[research.py](../../engine/src/hana_math_engine/research.py)**
-  - `MODEL_GLOBAL_KINDS` 改为排除 `('verification', 'plan')`（保持 vendored [schema.py](../../engine/src/danus/core/schema.py) 原样不侵扰，在 `hana_math_engine` 边界彻底截断 `plan`）。
+  - `MODEL_GLOBAL_KINDS` 改为排除 `('verification', 'plan')`（在 `hana_math_engine` 边界彻底截断 `plan`，后续去 Danus 原生化中也在 [schema.py](../../engine/src/hana_math_engine/core/schema.py) 中同步彻底删除）。
   - 在 `research.py` 的 `gm_add` 核心校验中同步强制校验：`links.subgoal` 若存在且不为 `None`，必须匹配合法 `sg-*`（前后端 + Core 三层机械兜底）。
 
 - **[dashboard_memory.py](../../engine/src/hana_math_engine/dashboard_memory.py)** & **[live-protocol.mjs](../../packages/hana-math/ui/dashboard/live-protocol.mjs)**
@@ -49,26 +49,19 @@
 1. **删除目录与挂载引用**：
    - 删除已退役的 `propose-subgoal-decomposition-plans` Skill 目录（位于 Worker `skills/` 下）。
    - 从 [roles/worker/card.json](../../packages/hana-math/roles/worker/card.json) 的 `skills.bundles[0].skills` 中移除 `skills/propose-subgoal-decomposition-plans`（9 → 8 个 Skill）。
-   - 从 [worker-skill-pins.mjs](../../packages/hana-math/worker-skill-pins.mjs) 中移除其 SHA-256 pin。
-   - 更新 [reference-sources.json](../../packages/hana-math/reference-sources.json)（从 `roles.worker.skills`、mounted `files` 与 `workspaces.worker` 中移出该已退役 Skill，并更新 `WORKSPACE_REFERENCE_SHA256`；在 `unavailableCapabilities` 中记录 `propose-subgoal-decomposition-plans` 已由 `math_subgoal` + `direction` 取代）。
-   - 同步更新 [tests/reference-pack.test.mjs](../../tests/reference-pack.test.mjs) 中的 Worker Skill 数量断言（`worker: 8`）与快照哈希断言。
+   - 从 `worker-skill-pins.mjs`（后随去 Danus 整体移除）与 `reference-sources.json` 移除该已退役 Skill，并更新原 `reference-pack.test.mjs` 断言。
 
-2. **清理其余保留 Worker Skill 的旧概念与幽灵 `links` 字段**（并同步更新 [worker-skill-pins.mjs](../../packages/hana-math/worker-skill-pins.mjs)）：
+2. **清理其余保留 Worker Skill 的旧概念与幽灵 `links` 字段**（后续在原生化重构中进一步合并精炼为 5 个纯方法论 Skill）：
    - **[direct-proving/SKILL.md](../../packages/hana-math/roles/worker/skills/direct-proving/SKILL.md)** & `agents/openai.yaml`：
      - 彻底改为围绕当前分配的 `subgoalId`（`sg-*`）或目标命题直接攻关；
      - 删除冲突的 `links.subgoal: "<自由文本>"`、`plan_id`、`branch_id` 及“追加 `plan` 更新状态”的旧指令；明确 `links.subgoal` 由系统自动盖章 `sg-*`。
-   - **[identify-key-failures/SKILL.md](../../packages/hana-math/roles/worker/skills/identify-key-failures/SKILL.md)** & `agents/openai.yaml`：
-     - 改为总结当前 `subgoal` / 路线的共性阻塞点，发 `gm_add(kind="dead_end")` 供 Main 决策（`abandon`/`delegate`/更新 `master_guidance`），删除 `failed_plan_ids`/`plan_failures` 与回跳 `$propose-subgoal-decomposition-plans` 的死循环。
-   - **[query-memory/SKILL.md](../../packages/hana-math/roles/worker/skills/query-memory/SKILL.md)**：
-     - 推荐频道移除 `plan`，突出 `fact_graph_map` → `graph_neighbors(anchorId)` → `gm_recent`/`gm_search`（`direction`/`dead_end`/`obstacle`/`conclusion`...）。
-   - **[obtain-immediate-conclusions/SKILL.md](../../packages/hana-math/roles/worker/skills/obtain-immediate-conclusions/SKILL.md)**、**[construct-toy-examples/SKILL.md](../../packages/hana-math/roles/worker/skills/construct-toy-examples/SKILL.md)**、**[construct-counterexamples/SKILL.md](../../packages/hana-math/roles/worker/skills/construct-counterexamples/SKILL.md)**、**[search-math-results/SKILL.md](../../packages/hana-math/roles/worker/skills/search-math-results/SKILL.md)**：
-     - 统一清理会被白名单裁剪的假 `links` 键（`subgoal_id`、`branch_id`、`supports_branch_ids` 等），明确所有数学内容写进 `claim`/`evidence` 正文，`links` 只放系统真正识别的关联键（`fact_ids`、`predecessors`、`source_id`，以及自动盖章的 `subgoal: sg-*`）。
+   - 其余旧 Worker Skills（`identify-key-failures`、`query-memory`、`obtain-immediate-conclusions`、`construct-toy-examples`、`construct-counterexamples`、`search-math-results`）清理假 `links` 键并后续精简合并至 5 个原生 Skill。
 
 ---
 
 ### 3. 角色契约重构（Main & Worker）
 
-通过 [contract-adaptation.mjs](../../packages/hana-math/contract-adaptation.mjs) 统一生成并更新 [roles/worker/card.json](../../packages/hana-math/roles/worker/card.json)、[roles/main/card.json](../../packages/hana-math/roles/main/card.json) 与 [prompt-sources.json](../../packages/hana-math/prompt-sources.json)：
+同步更新 [roles/worker/card.json](../../packages/hana-math/roles/worker/card.json) 与 [roles/main/card.json](../../packages/hana-math/roles/main/card.json)：
 
 - **Worker 契约**：
   - 彻底移除 `plan` 频道和 `$propose-subgoal-decomposition-plans` 提及；

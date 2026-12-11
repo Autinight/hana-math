@@ -26,7 +26,7 @@ class RuntimeEntryTests(unittest.TestCase):
         self.package = self.base / "relocated-install"
         (self.package / "runtime").mkdir(parents=True)
         shutil.copyfile(ENTRY, self.package / "runtime/core_entry.py")
-        for name in ("danus", "hana_math_engine"):
+        for name in ("hana_math_engine",):
             shutil.copytree(REPO / "engine/src" / name, self.package / "engine/src" / name,
                             ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
         self.request_id = str(uuid.uuid4())
@@ -63,7 +63,7 @@ class RuntimeEntryTests(unittest.TestCase):
             "checks": {"imports": True, "glossary": True, "globalMemory": True,
                        "verifierRequired": True, "noFacts": True},
         })
-        entries = [json.loads(line) for line in (self.directory / "project/global_memory/plan.jsonl").read_text().splitlines()]
+        entries = [json.loads(line) for line in (self.directory / "project/global_memory/direction.jsonl").read_text().splitlines()]
         self.assertEqual(len(entries), 1)
         self.assertEqual(entries[0]["claim"], "opaque diagnostic marker")
         self.assertEqual(entries[0]["author"], "core-diagnostic")
@@ -141,7 +141,7 @@ class RuntimeEntryTests(unittest.TestCase):
         self.assertFalse((self.directory / "project").exists())
 
     def test_empty_glossary_or_symlink_source_fails_before_project_creation(self) -> None:
-        glossary = self.package / "engine/src/danus/core/glossary_global.json"
+        glossary = self.package / "engine/src/hana_math_engine/core/glossary_global.json"
         glossary.write_text("{}", encoding="utf-8")
         self.assert_failed(self.invoke())
         glossary.unlink()
@@ -162,7 +162,7 @@ class RuntimeEntryTests(unittest.TestCase):
         first = self.invoke()
         self.assertEqual(first.returncode, 0, first.stderr)
         result_before = self.result.read_bytes()
-        memory = self.directory / "project/global_memory/plan.jsonl"
+        memory = self.directory / "project/global_memory/direction.jsonl"
         memory_before = memory.read_bytes()
         second = self.invoke()
         self.assertNotEqual(second.returncode, 0)

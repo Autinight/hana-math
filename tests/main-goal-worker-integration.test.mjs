@@ -83,8 +83,10 @@ async function fixture(t, behavior = {}) {
   await fs.mkdir(dataDir); await fs.mkdir(packageRoot);
   // Same relocated packaged-entry protocol as research-integration.test.mjs.
   const source = path.join(repo, 'packages/hana-math');
-  const manifest = JSON.parse(await fs.readFile(path.join(source, 'reference-sources.json'), 'utf8'));
-  for (const name of ['reference-sources.json', ...manifest.files.map(row => row.target), 'runtime/research_entry.py']) {
+  for (const relDir of ['roles', 'prompts']) {
+    await fs.cp(path.join(source, relDir), path.join(packageRoot, relDir), { recursive: true });
+  }
+  for (const name of ['runtime/research_entry.py', 'runtime/core_entry.py', 'runtime/research_read_frame.py']) {
     await fs.mkdir(path.dirname(path.join(packageRoot, name)), { recursive: true }); await fs.copyFile(path.join(source, name), path.join(packageRoot, name));
   }
   await fs.cp(path.join(repo, 'engine/src'), path.join(packageRoot, 'engine/src'), { recursive: true, filter: name => !name.includes('__pycache__') && !name.endsWith('.pyc') });

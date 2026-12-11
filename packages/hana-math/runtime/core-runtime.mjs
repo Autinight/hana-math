@@ -99,7 +99,7 @@ export function createCoreRuntime(sdk, {
       if (!insideRoot(root, executable) || !(await fs.stat(executable)).isFile()) throw failure('PATH_INVALID', 'Python executable is outside the install directory');
       if (!launch.windows) await fs.access(executable, constants.X_OK);
       const entry = await plainChild(root, 'runtime/core_entry.py', 'file', launch.windows);
-      await plainChild(root, 'engine/src/danus/core/glossary_global.json', 'file', launch.windows);
+      await plainChild(root, 'engine/src/hana_math_engine/core/glossary_global.json', 'file', launch.windows);
       await plainChild(root, 'engine/src/hana_math_engine/service.py', 'file', launch.windows);
       return { root, executable, entry, launch };
     } catch (error) { throw hostFailure(error, error.code === 'ENOENT' ? 'MISSING' : 'INVALID_RESULT'); }

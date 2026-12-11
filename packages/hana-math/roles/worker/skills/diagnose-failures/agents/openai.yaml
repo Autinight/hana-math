@@ -1,0 +1,7 @@
+interface:
+  display_name: "Diagnose Failures"
+  short_description: "Classify proof failures and Verifier rejections into repairs or obstructions"
+  default_prompt: "Use $diagnose-failures to pinpoint the root cause of a stuck step or Verifier rejection."
+
+policy:
+  allow_implicit_invocation: true

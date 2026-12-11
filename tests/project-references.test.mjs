@@ -168,6 +168,15 @@ test('math_reference_read enforces mounted whitelist, read-only authority tags, 
     );
     const docs2d = await reader.read('project-4d', { action: 'docs', projectId: 'project-2d' });
     assert.equal(docs2d.referenceProjectId, 'project-2d');
+    // Label auto-resolves to the uniquely matching mounted projectId (case-insensitive)
+    const docsByLabel = await reader.read('project-4d', { action: 'docs', projectId: '3d proof' });
+    assert.equal(docsByLabel.referenceProjectId, 'project-3d');
+    const docsByLabelKey = await reader.read('project-4d', { action: 'docs', label: '2D Bound' });
+    assert.equal(docsByLabelKey.referenceProjectId, 'project-2d');
+    await assert.rejects(
+      () => reader.read('project-4d', { action: 'docs', projectId: 'Unknown Label' }),
+      { code: 'PROJECT_REFERENCE_NOT_MOUNTED' },
+    );
     assert.match(docs2d.problemMd, /2D Conformal Bound/);
 
     // 5. Detaching all references blocks subsequent queries with PROJECT_REFERENCE_NONE
@@ -372,10 +381,10 @@ test('math_reference_read normalizes null optionals & snake_case aliases and sur
     },
   });
 
-  // Invalid label passed as projectId returns explicit diagnostic hint
+  // Filesystem path passed as projectId returns explicit diagnostic hint
   const badProjReply = await refTool.execute({
     action: 'docs',
-    projectId: 'Mayer',
+    projectId: '/tmp/Mayer',
     context: ctx,
   });
   assert.equal(badProjReply.isError, true);

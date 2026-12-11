@@ -147,6 +147,7 @@ const REFERENCE_READ_ALLOWED_BY_ACTION = Object.freeze({
 
 const REFERENCE_READ_ALIASES = Object.freeze({
   project_id: 'projectId',
+  label: 'projectId',
   fact_id: 'factId',
   anchor_id: 'anchorId',
   before_id: 'beforeId',
@@ -227,10 +228,14 @@ export function validateReferenceReadInput(input, { errorCode = 'RESEARCH_TOOL_I
 
   if (normalized.projectId !== undefined) {
     check(
-      typeof normalized.projectId === 'string' && PROJECT_ID_RE.test(normalized.projectId),
+      typeof normalized.projectId === 'string'
+        && normalized.projectId.trim().length > 0
+        && Buffer.byteLength(normalized.projectId.trim(), 'utf8') <= MAX_REFERENCE_LABEL_BYTES
+        && !/[\x00-\x1f\x7f/\\]/.test(normalized.projectId),
       errorCode,
-      `Invalid math_reference_read(${action}) input: projectId must be a mounted project-... ID (not a label or path; call {action:"list"} to inspect mounted projectIds).`,
+      `Invalid math_reference_read(${action}) input: projectId must be a mounted project-... ID or mounted reference label (not a path; call {action:"list"} to inspect mounted projectIds).`,
     );
+    normalized.projectId = normalized.projectId.trim();
   }
   if (action === 'fact_graph_map' && normalized.includeSolvedSubgoals !== undefined) {
     check(typeof normalized.includeSolvedSubgoals === 'boolean', errorCode,
@@ -417,13 +422,27 @@ export function createProjectReferenceReader({
 
     check(mounted.length > 0, 'PROJECT_REFERENCE_NONE', 'No reference projects are mounted on this project.');
     const allowedIds = mounted.map(m => m.projectId);
-    if (args.projectId && !allowedIds.includes(args.projectId)) {
-      throw fail('PROJECT_REFERENCE_NOT_MOUNTED', `Project ${args.projectId} is not mounted as a reference on this project.`);
-    }
-    if (!args.projectId && allowedIds.length > 1) {
+    let targetProjectId = null;
+    if (args.projectId) {
+      if (allowedIds.includes(args.projectId)) {
+        targetProjectId = args.projectId;
+      } else {
+        const needle = args.projectId.toLowerCase();
+        const labelMatches = mounted.filter(m => typeof m.label === 'string' && m.label.trim().toLowerCase() === needle);
+        if (labelMatches.length === 1) {
+          targetProjectId = labelMatches[0].projectId;
+        } else if (labelMatches.length > 1) {
+          throw fail('PROJECT_REFERENCE_AMBIGUOUS', `Reference label "${args.projectId}" matches multiple mounted projects (${labelMatches.map(m => m.projectId).join(', ')}); specify projectId.`);
+        } else {
+          const available = mounted.map(m => m.label ? `${m.projectId} ("${m.label}")` : m.projectId).join(', ');
+          throw fail('PROJECT_REFERENCE_NOT_MOUNTED', `Reference "${args.projectId}" is not mounted on this project. Mounted: ${available}.`);
+        }
+      }
+    } else if (allowedIds.length > 1) {
       throw fail('PROJECT_REFERENCE_AMBIGUOUS', `Multiple reference projects are mounted (${allowedIds.join(', ')}); specify projectId.`);
+    } else {
+      targetProjectId = allowedIds[0];
     }
-    const targetProjectId = args.projectId || allowedIds[0];
     const scoped = readQuery.scope({ projectIds: allowedIds, defaultProjectId: targetProjectId });
 
     const wrapResult = (payload, authority) => ({

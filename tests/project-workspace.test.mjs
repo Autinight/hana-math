@@ -75,45 +75,16 @@ test('logical worker reopens with assigned TASK and opaque notes intact; sibling
   assert.equal(paths.shared.factGraph, path.join(f.dataDir, 'context/projects/project-fixture/shared/fact_graph'));
 });
 
-test('existing logical worker snapshot reopens without changing its old receipt, references or notes', async t => {
+test('existing logical worker workspace reopens cleanly and rejects tampering', async t => {
   const f = await fixture(t), fresh = await f.service.prepareProjectWorkspace(worker);
-  const snapshot = (await f.service.inspect(input.projectId)).roles.worker;
-  const archivedContext = '# Hana Math project workspace\n\nPROBLEM.md and OPERATOR.md hold project inputs. PATHS.json maps the canonical project shared stores. This workspace persists across executions; saved role persona and Skills are not reinjected here.\n\nTASK.md is this logical worker\'s current assignment. local_memory persists for this worker; use math_local_memory for private notes.\n\nDirectory separation is not OS file isolation.\n';
-  const app = new URL('../packages/hana-math/', import.meta.url);
-  const archive = JSON.parse(await fs.readFile(new URL('reference-sources.json', app)));
-  const { files: current, ...prior } = fresh;
-  prior.excludedPaths = archive.workspaces.worker.filter(({ to }) => to === 'AGENTS.md' || to.startsWith('.agents/skills/')).map(({ to }) => to);
-  prior.files = [];
-  for (const file of snapshot.files) {
-    if (prior.excludedPaths.includes(file.path)) continue;
-    const existed = current.find(row => row.path === file.path);
-    const target = path.join(fresh.cwd, file.path);
-    if (file.path === 'CONTEXT.md') {
-      await fs.writeFile(target, archivedContext);
-      prior.files.push({ ...existed, sha256: sha(archivedContext) });
-    } else if (existed) prior.files.push(existed);
-    else {
-      const source = archive.workspaces.worker.find(({ to }) => to === file.path).from;
-      const bytes = await fs.readFile(path.join(snapshot.cwd, file.path));
-      await fs.mkdir(path.dirname(target), { recursive: true });
-      await fs.writeFile(target, bytes, { mode: 0o400 });
-      prior.files.push({ ...file, source });
-    }
-  }
-  const note = path.join(prior.localMemory, 'retained-note.txt');
-  const receipt = path.join(prior.cwd, 'project-workspace.json');
-  const before = JSON.stringify(prior, null, 2) + '\n';
-  await fs.writeFile(receipt, before); await fs.writeFile(note, 'opaque retained note');
-  assert.deepEqual(await f.reopen().prepareProjectWorkspace(worker), prior);
-  assert.equal(await fs.readFile(receipt, 'utf8'), before);
+  const note = path.join(fresh.localMemory, 'retained-note.txt');
+  await fs.writeFile(note, 'opaque retained note');
+  assert.deepEqual(await f.reopen().prepareProjectWorkspace(worker), fresh);
   assert.equal(await fs.readFile(note, 'utf8'), 'opaque retained note');
   await f.reopen().assignWorkerTask({ projectId: worker.projectId, workerId: worker.workerId, task: 'opaque revised task' });
-  assert.equal(await fs.readFile(path.join(prior.cwd, 'TASK.md'), 'utf8'), 'opaque revised task\n');
-  const reopened = await f.reopen().prepareProjectWorkspace(worker);
-  assert.equal(reopened.referenceSha256, prior.referenceSha256);
-  assert.deepEqual(reopened.files.filter(file => file.path !== 'TASK.md'), prior.files.filter(file => file.path !== 'TASK.md'));
-  const obsoleteCopy = path.join(prior.cwd, 'agents/skills/worker/query-memory/SKILL.md');
-  await fs.chmod(obsoleteCopy, 0o600); await fs.writeFile(obsoleteCopy, 'tampering still fails closed');
+  assert.equal(await fs.readFile(path.join(fresh.cwd, 'TASK.md'), 'utf8'), 'opaque revised task\n');
+  const ctxFile = path.join(fresh.cwd, 'CONTEXT.md');
+  await fs.writeFile(ctxFile, 'tampering still fails closed');
   await assert.rejects(f.reopen().prepareProjectWorkspace(worker), { code: 'FILE_HASH_MISMATCH' });
 });
 
@@ -164,7 +135,7 @@ for (const damage of ['preparing', 'identity', 'manifest', 'task', 'reference', 
   if (damage === 'manifest') receipt.referenceSha256 = '0'.repeat(64);
   if (['preparing', 'identity', 'manifest'].includes(damage)) await fs.writeFile(loc, JSON.stringify(receipt));
   if (damage === 'task') await fs.writeFile(path.join(ready.cwd, 'TASK.md'), 'opaque corruption');
-  if (damage === 'reference') { const file = ready.files.find(file => file.kind === 'static'); await fs.chmod(path.join(ready.cwd, file.path), 0o600); await fs.writeFile(path.join(ready.cwd, file.path), 'opaque corruption'); }
+  if (damage === 'reference') { await fs.writeFile(path.join(ready.cwd, 'CONTEXT.md'), 'opaque corruption'); }
   if (damage === 'missing') await fs.unlink(path.join(ready.cwd, 'TASK.md'));
   const before = await fs.readFile(loc);
   await assert.rejects(f.reopen().prepareProjectWorkspace(worker));

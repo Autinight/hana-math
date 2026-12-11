@@ -1,0 +1,399 @@
+// Deterministic, zero-side-effect input normalization and self-healing error helpers
+// for Hana Math model tools. Runs before strict validation so harmless LLM formatting
+// quirks (snake_case vs camelCase, "W1" vs "worker-1", "auto" thinkingLevel, numeric
+// strings, oversized read limits, single-item arrays, omitted empty repair_hints)
+// succeed cleanly while security/identity/mathematical invariants stay strictly enforced.
+
+import { isProxy } from 'node:util/types';
+
+const plain = (v) => v !== null && typeof v === 'object' && !isProxy(v) && !Array.isArray(v)
+  && [null, Object.prototype].includes(Object.getPrototypeOf(v));
+
+const SPOOF_KEYS = new Set([
+  'sessionId', 'sessionPath', 'agentId', 'callToken', 'ownerPluginId',
+  'scope', 'role', 'cwd', 'readOnly', 'budget',
+]);
+
+// Canonical key aliases per tool (only applied when the target canonical key is valid for that tool).
+const TOOL_ALIASES = Object.freeze({
+  fact_get: Object.freeze({ factId: 'fact_id', id: 'fact_id' }),
+  fact_revoke: Object.freeze({ factId: 'fact_id', id: 'fact_id' }),
+  fact_submit: Object.freeze({
+    sourceId: 'source_id',
+    externalRefs: 'external_refs',
+    glossaryIntroduces: 'glossary_introduces',
+    glossary: 'glossary_introduces',
+  }),
+  search_arxiv_theorems: Object.freeze({ numResults: 'num_results', limit: 'num_results' }),
+  fact_graph_map: Object.freeze({ includeSolvedSubgoals: 'include_solved_subgoals' }),
+  graph_neighbors: Object.freeze({
+    anchor_id: 'anchorId',
+    subgoalId: 'anchorId',
+    subgoal_id: 'anchorId',
+    factId: 'anchorId',
+    fact_id: 'anchorId',
+    includeFolded: 'include_folded',
+    includeVerified: 'include_verified',
+  }),
+  gm_search: Object.freeze({
+    limitPerKind: 'limit_per_kind',
+    limit: 'limit_per_kind',
+    includeFolded: 'include_folded',
+    includeVerified: 'include_verified',
+  }),
+  gm_recent: Object.freeze({
+    beforeId: 'before_id',
+    subgoalId: 'subgoal',
+    subgoal_id: 'subgoal',
+    includeFolded: 'include_folded',
+    includeVerified: 'include_verified',
+  }),
+  gm_get: Object.freeze({ entryId: 'id', entry_id: 'id', findingId: 'id', finding_id: 'id' }),
+  math_assign: Object.freeze({
+    worker_id: 'workerId',
+    subgoal_id: 'subgoalId',
+    subgoal: 'subgoalId',
+    thinking_level: 'thinkingLevel',
+    display_title: 'displayTitle',
+  }),
+  math_worker: Object.freeze({
+    project_id: 'projectId',
+    worker_id: 'workerId',
+    subgoal_id: 'subgoalId',
+    subgoal: 'subgoalId',
+    thinking_level: 'thinkingLevel',
+    display_title: 'displayTitle',
+    timeout_seconds: 'timeoutSeconds',
+  }),
+  math_subgoal: Object.freeze({
+    subgoal_id: 'subgoalId',
+    fact_ids: 'factIds',
+    depends_on_fact_ids: 'dependsOnFactIds',
+    depends_on_subgoal_ids: 'dependsOnSubgoalIds',
+    extra_seed_fact_ids: 'extraSeedFactIds',
+    max_rounds: 'maxRounds',
+    max_automatic_continues: 'maxAutomaticContinues',
+    add_continues: 'addContinues',
+    add_max_rounds: 'addMaxRounds',
+  }),
+  math_subproject: Object.freeze({
+    subgoal_id: 'subgoalId',
+    fact_ids: 'factIds',
+    extra_seed_fact_ids: 'extraSeedFactIds',
+    max_rounds: 'maxRounds',
+    max_automatic_continues: 'maxAutomaticContinues',
+    add_continues: 'addContinues',
+    add_max_rounds: 'addMaxRounds',
+  }),
+  math_subgoal_read: Object.freeze({
+    subgoal_id: 'subgoalId',
+    id: 'subgoalId',
+  }),
+  math_project: Object.freeze({
+    project_id: 'projectId',
+    worker_id: 'workerId',
+    run_id: 'runId',
+    run_ids: 'runIds',
+    fact_id: 'factId',
+    fact_ids: 'factIds',
+    submission_id: 'submissionId',
+    report_id: 'reportId',
+    paper_id: 'paperId',
+    max_rounds: 'maxRounds',
+    start_goal: 'startGoal',
+    operator_profile: 'operatorProfile',
+    worker_policy: 'workerPolicy',
+    thinking_level: 'thinkingLevel',
+    timeout_seconds: 'timeoutSeconds',
+    reference_projects: 'referenceProjects',
+    reference_project_ids: 'referenceProjectIds',
+  }),
+  math_goal: Object.freeze({
+    project_id: 'projectId',
+    goal_id: 'goalId',
+    fact_ids: 'factIds',
+    control_at: 'controlAt',
+    audit_at: 'auditAt',
+    new_main: 'newMain',
+    max_automatic_continues: 'maxAutomaticContinues',
+    restart_authorization: 'restartAuthorization',
+  }),
+  math_goal_main: Object.freeze({
+    project_id: 'projectId',
+    goal_id: 'goalId',
+    fact_ids: 'factIds',
+    control_at: 'controlAt',
+    audit_at: 'auditAt',
+  }),
+  math_explore: Object.freeze({
+    explore_id: 'exploreId',
+    subgoal_id: 'subgoalId',
+    thinking_level: 'thinkingLevel',
+    timeout_seconds: 'timeoutSeconds',
+  }),
+  math_reference_read: Object.freeze({
+    project_id: 'projectId',
+    fact_id: 'factId',
+    anchor_id: 'anchorId',
+    before_id: 'beforeId',
+    limit_per_kind: 'limitPerKind',
+    subgoal_id: 'subgoal',
+    subgoalId: 'subgoal',
+    include_solved_subgoals: 'includeSolvedSubgoals',
+    include_folded: 'includeFolded',
+    include_verified: 'includeVerified',
+  }),
+  math_research: Object.freeze({
+    run_id: 'runId',
+    fact_id: 'factId',
+    operator_profile: 'operatorProfile',
+    worker_task: 'workerTask',
+    timeout_seconds: 'timeoutSeconds',
+    tool_mode: 'toolMode',
+  }),
+  math_worker_context: Object.freeze({
+    max_symbols: 'maxSymbols',
+  }),
+  math_verification_report: Object.freeze({
+    verificationReport: 'verification_report',
+    repairHints: 'repair_hints',
+  }),
+  math_paper: Object.freeze({
+    paper_id: 'paperId',
+    project_id: 'projectId',
+    fact_ids: 'factIds',
+    include_archived: 'includeArchived',
+    include_subprojects: 'includeSubprojects',
+    auto_draft: 'autoDraft',
+    revision_scope: 'revisionScope',
+    waive_issues: 'waiveIssues',
+    confirm_micro_edit: 'confirmMicroEdit',
+  }),
+  paper_source_graph: Object.freeze({
+    paper_id: 'paperId',
+    project_id: 'projectId',
+    fact_id: 'factId',
+    fact_ids: 'factIds',
+    anchor_id: 'anchorId',
+    include_solved_subgoals: 'includeSolvedSubgoals',
+    include_folded: 'includeFolded',
+    include_verified: 'includeVerified',
+    expand_encapsulated: 'expandEncapsulated',
+  }),
+  paper_source_memory: Object.freeze({
+    paper_id: 'paperId',
+    project_id: 'projectId',
+    before_id: 'beforeId',
+    limit_per_kind: 'limitPerKind',
+    subgoal_id: 'subgoalId',
+    include_folded: 'includeFolded',
+    include_verified: 'includeVerified',
+  }),
+  paper_file: Object.freeze({
+    start_line: 'startLine',
+    end_line: 'endLine',
+    line_numbers: 'lineNumbers',
+    old_text: 'oldText',
+    new_text: 'newText',
+  }),
+  paper_dispatch: Object.freeze({
+    paper_id: 'paperId',
+    run_id: 'runId',
+    fact_ids: 'factIds',
+    author_response: 'authorResponse',
+    revision_scope: 'revisionScope',
+    parallel_group: 'parallelGroup',
+  }),
+  paper_deliver: Object.freeze({
+    revision_scope: 'revisionScope',
+    waive_issues: 'waiveIssues',
+    confirm_micro_edit: 'confirmMicroEdit',
+    stale_diff_summary: 'staleDiffSummary',
+  }),
+  paper_ledger_update: Object.freeze({
+    no_external_refs_needed: 'noExternalRefsNeeded',
+    audit_verdict: 'auditVerdict',
+    audit_summary: 'auditSummary',
+    audit_issues: 'auditIssues',
+  }),
+});
+
+// Read-only integer limit clamping (prevents harmless "limit: 200" errors on read queries).
+const READ_LIMIT_CLAMPS = Object.freeze({
+  fact_search: Object.freeze({ limit: [1, 128] }),
+  gm_search: Object.freeze({ limit_per_kind: [1, 128] }),
+  gm_recent: Object.freeze({ limit: [1, 50] }),
+  graph_neighbors: Object.freeze({ depth: [1, 2] }),
+  search_arxiv_theorems: Object.freeze({ num_results: [1, 100] }),
+  math_local_memory: Object.freeze({ limit: [1, 100] }),
+  math_worker_context: Object.freeze({ maxSymbols: [1, 200] }),
+  math_reference_read: Object.freeze({ limit: [1, 50], limitPerKind: [1, 25], depth: [1, 2] }),
+});
+
+const STRING_ARRAY_FIELDS = new Set([
+  'predecessors', 'factIds', 'dependsOnFactIds', 'dependsOnSubgoalIds',
+  'extraSeedFactIds', 'kinds', 'runIds', 'referenceProjectIds',
+]);
+
+const INT_FIELDS = new Set([
+  'limit', 'limitPerKind', 'limit_per_kind', 'offset', 'depth', 'num_results', 'maxSymbols',
+  'timeoutSeconds', 'maxRounds', 'workers', 'generation', 'controlAt', 'auditAt',
+  'maxAutomaticContinues', 'addContinues', 'addMaxRounds', 'round', 'startLine', 'endLine',
+]);
+
+/** Coerce compact worker aliases ("W1".."W7", "worker_1".."worker_7") into "worker-1".."worker-7". */
+export function normalizeWorkerIdValue(value) {
+  if (typeof value !== 'string') return value;
+  const trimmed = value.trim();
+  const short = /^(?:w|worker_)([1-7])$/i.exec(trimmed);
+  if (short) return `worker-${short[1]}`;
+  return value;
+}
+
+function coerceNumericString(value) {
+  if (typeof value !== 'string') return value;
+  const trimmed = value.trim();
+  if (/^\d+$/.test(trimmed)) {
+    const num = Number(trimmed);
+    if (Number.isSafeInteger(num)) return num;
+  }
+  return value;
+}
+
+function dedupeStrings(arr) {
+  const seen = new Set();
+  const out = [];
+  for (const item of arr) {
+    if (typeof item === 'string') {
+      if (!seen.has(item)) { seen.add(item); out.push(item); }
+    } else {
+      out.push(item);
+    }
+  }
+  return out;
+}
+
+/**
+ * Normalize a model tool input object in place (returns a fresh shallow clone).
+ * Never mutates the original input; preserves all security/spoof keys so downstream
+ * validation still rejects them cleanly.
+ */
+export function normalizeToolInput(toolName, raw, { allowNativeProjectFields = true } = {}) {
+  if (!plain(raw)) return raw;
+  const aliases = TOOL_ALIASES[toolName] || null;
+  const out = {};
+
+  for (const [rawKey, rawVal] of Object.entries(raw)) {
+    if (rawVal === undefined) continue;
+    // Never rewrite spoof/identity keys except legitimate tool-owned fields
+    if (SPOOF_KEYS.has(rawKey) && !(toolName === 'math_research' && rawKey === 'role')) {
+      out[rawKey] = rawVal;
+      continue;
+    }
+    let key = aliases && Object.hasOwn(aliases, rawKey) ? aliases[rawKey] : rawKey;
+    // Do not alias workerId/thinkingLevel into legacy non-project math_assign
+    if (toolName === 'math_assign' && !allowNativeProjectFields && (key === 'workerId' || key === 'thinkingLevel' || key === 'subgoalId' || key === 'displayTitle')) {
+      key = rawKey;
+    }
+    if (key !== rawKey && Object.hasOwn(raw, key) && raw[key] !== undefined && raw[key] !== null) {
+      // Explicit canonical key wins if both were supplied with equal values; keep both if conflicting so validator rejects.
+      if (JSON.stringify(raw[key]) !== JSON.stringify(rawVal)) out[rawKey] = rawVal;
+      continue;
+    }
+    out[key] = rawVal;
+  }
+
+  // Normalize workerId aliases ("W1" -> "worker-1", "worker_2" -> "worker-2")
+  if (Object.hasOwn(out, 'workerId') && (toolName !== 'math_assign' || allowNativeProjectFields)) {
+    out.workerId = normalizeWorkerIdValue(out.workerId);
+  }
+
+  // Normalize thinkingLevel harmless defaults ("auto" | "default" | "" | null -> omit)
+  if (Object.hasOwn(out, 'thinkingLevel') && ['math_assign', 'math_worker', 'math_project', 'math_explore'].includes(toolName)) {
+    if (out.thinkingLevel === null || (typeof out.thinkingLevel === 'string' && /^(?:|auto|default)$/i.test(out.thinkingLevel.trim()))) {
+      delete out.thinkingLevel;
+    }
+  }
+
+  // Normalize fact_submit harmless optionals
+  if (toolName === 'fact_submit') {
+    if (out.intuition === null) delete out.intuition;
+    if (typeof out.predecessors === 'string' && out.predecessors.trim()) out.predecessors = [out.predecessors.trim()];
+    if (Array.isArray(out.predecessors)) out.predecessors = dedupeStrings(out.predecessors);
+  }
+
+  // Normalize math_subgoal_read harmless null optionals
+  if (toolName === 'math_subgoal_read') {
+    if (out.status === null) delete out.status;
+    if (out.subgoalId === null) delete out.subgoalId;
+  }
+
+  // Normalize math_verification_report harmless quirks (auto-fill empty repair_hints on correct; strip reportPath/filePath)
+  if (toolName === 'math_verification_report') {
+    if (out.verdict === 'correct' && (out.repair_hints === undefined || out.repair_hints === null)) {
+      out.repair_hints = '';
+    }
+    if (Object.hasOwn(out, 'reportPath') && typeof out.reportPath === 'string') delete out.reportPath;
+    if (Object.hasOwn(out, 'filePath') && typeof out.filePath === 'string') delete out.filePath;
+  }
+
+  // Normalize string-array fields (single string -> [string], dedupe)
+  for (const field of STRING_ARRAY_FIELDS) {
+    if (field === 'predecessors') continue;
+    if (typeof out[field] === 'string' && out[field].trim()) {
+      out[field] = [out[field].trim()];
+    } else if (Array.isArray(out[field])) {
+      out[field] = dedupeStrings(out[field]);
+    }
+  }
+
+  // Coerce numeric strings & clamp read-only limits
+  const clamps = READ_LIMIT_CLAMPS[toolName] || null;
+  for (const field of INT_FIELDS) {
+    if (!Object.hasOwn(out, field)) continue;
+    out[field] = coerceNumericString(out[field]);
+    if (clamps && Object.hasOwn(clamps, field) && Number.isInteger(out[field])) {
+      const [min, max] = clamps[field];
+      if (out[field] > max) out[field] = max;
+      else if (out[field] < min && out[field] > 0) out[field] = min;
+    }
+  }
+
+  return out;
+}
+
+const TOOL_EXAMPLES = Object.freeze({
+  fact_get: { fact_id: '0123456789abcdef' },
+  fact_search: { query: 'compactness lemma', limit: 10 },
+  fact_submit: { statement: '...', proof: '...', predecessors: ['0123456789abcdef'] },
+  fact_revoke: { fact_id: '0123456789abcdef', reason: 'Counterexample found' },
+  gm_add: { kind: 'direction', claim: '...', links: { subgoal: 'sg-01' } },
+  gm_recent: { limit: 10, kinds: ['direction', 'obstacle'] },
+  gm_search: { query: 'curvature bound', limitPerKind: 5 },
+  gm_get: { id: '0123456789abcdef' },
+  fact_graph_map: { includeSolvedSubgoals: false },
+  graph_neighbors: { anchorId: 'sg-01', depth: 1 },
+  math_assign: { task: 'Prove Lemma 2.1', workerId: 'worker-1', subgoalId: 'sg-01' },
+  math_worker: { action: 'start', workerId: 'worker-1' },
+  math_subgoal: { action: 'create', title: 'Lemma 2.1', description: '...' },
+  math_subproject: { action: 'delegate', subgoalId: 'sg-01', brief: '...' },
+  math_subgoal_read: { action: 'list' },
+  math_explore: { action: 'spawn', task: 'Check counterexample for n=3', subgoalId: 'sg-01' },
+  math_reference_read: { action: 'list' },
+  math_local_memory: { action: 'read', limit: 20 },
+  math_worker_context: { section: 'assignment' },
+  math_verification_report: {
+    verification_report: { summary: 'Valid.', critical_errors: [], gaps: [] },
+    verdict: 'correct',
+    repair_hints: '',
+  },
+  search_arxiv_theorems: { query: 'Green-Griffiths jet differentials', num_results: 10 },
+  math_goal_main: { action: 'status', projectId: 'project-...' },
+  math_goal: { action: 'status', projectId: 'project-...' },
+  math_project: { action: 'status', projectId: 'project-...' },
+});
+
+/** Attach concise self-healing example to invalid-input tool errors so the model recovers in 1 step. */
+export function exampleForTool(toolName) {
+  return TOOL_EXAMPLES[toolName] ? structuredClone(TOOL_EXAMPLES[toolName]) : null;
+}

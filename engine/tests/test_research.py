@@ -10,9 +10,9 @@ from unittest.mock import patch
 import uuid
 
 from hana_math_engine import research as r
-from danus.core.factgraph import FactGraph
-from danus.core.global_memory import GlobalMemory
-from danus.core import local_memory
+from hana_math_engine.core.factgraph import FactGraph
+from hana_math_engine.core.global_memory import GlobalMemory
+from hana_math_engine.core import local_memory
 
 CANDIDATE = {'statement': 'opaque software fixture statement',
              'proof': 'opaque software fixture payload with several distinct tokens only'}

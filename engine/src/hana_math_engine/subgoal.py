@@ -19,7 +19,7 @@ from pathlib import Path
 import re
 from typing import Any, Callable, Dict, FrozenSet, Iterable, List, Optional, Tuple
 
-from danus.core._util import utc_now
+from hana_math_engine.core._util import utc_now
 
 from . import memory as _memory
 

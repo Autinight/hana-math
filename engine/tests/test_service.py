@@ -16,8 +16,8 @@ from dataclasses import FrozenInstanceError
 from pathlib import Path
 from unittest.mock import Mock, patch
 
-from danus.core import FactGraph, GlobalMemory
-from danus.gateway.roles import ALL_TOOLS, tools_for
+from hana_math_engine.core import FactGraph, GlobalMemory
+from hana_math_engine.roles import ALL_TOOLS, tools_for
 from hana_math_engine import CoreService
 
 STATEMENT = "opaque fixture record"
@@ -63,7 +63,7 @@ class CoreServiceTests(unittest.TestCase):
 
     def arguments(self, tool: str, root: Path) -> dict:
         if tool == "gm_add":
-            return {"kind": "plan", "claim": "opaque plan fixture"}
+            return {"kind": "direction", "claim": "opaque plan fixture"}
         if tool in {"gm_search", "fact_search", "search_arxiv_theorems"}:
             return {"query": "opaque"}
         if tool == "fact_submit":
@@ -103,7 +103,7 @@ class CoreServiceTests(unittest.TestCase):
                             elif tool == "fact_revoke":
                                 self.assertEqual(result, {"revoked": [args["fact_id"]]})
                             elif tool == "gm_add":
-                                self.assertEqual(GlobalMemory(root).read("plan")[0]["author"], "bound")
+                                self.assertEqual(GlobalMemory(root).read("direction")[0]["author"], "bound")
                             elif tool == "search_arxiv_theorems":
                                 search.assert_called_once_with("opaque", num_results=10)
 
@@ -150,12 +150,12 @@ class CoreServiceTests(unittest.TestCase):
             "DANUS_VERIFY_URL": "https://invalid.example/never-called",
         }):
             service = self.service(verifier=None)
-            service.gm_add("plan", "bound project fixture")
+            service.gm_add("direction", "bound project fixture")
             result = service.fact_submit(STATEMENT, PROOF)
             self.assertEqual(result["verdict"], "error")
             self.assertEqual(result["error"], "verifier is not configured")
             self.assertEqual(service.problem_id, "fixture-project")
-            self.assertEqual(GlobalMemory(self.project).read("plan")[0]["author"], "fixture-author")
+            self.assertEqual(GlobalMemory(self.project).read("direction")[0]["author"], "fixture-author")
             self.assertFalse((self.root / "outside").exists())
 
     def test_independent_project_roots_do_not_cross_read_write_or_revoke(self) -> None:
@@ -163,10 +163,10 @@ class CoreServiceTests(unittest.TestCase):
         second_root = self.root / "second-project"
         second = CoreService(second_root, author="second-author", role="all",
                              problem_id="shared-fixture-id", verifier=correct)
-        first.gm_add("plan", "firstonly fixture")
-        second.gm_add("plan", "secondonly fixture")
-        self.assertEqual(first.gm_search("secondonly", kinds=["plan"])["results_by_kind"]["plan"]["count"], 0)
-        self.assertEqual(second.gm_search("firstonly", kinds=["plan"])["results_by_kind"]["plan"]["count"], 0)
+        first.gm_add("direction", "firstonly fixture")
+        second.gm_add("direction", "secondonly fixture")
+        self.assertEqual(first.gm_search("secondonly", kinds=["direction"])["results_by_kind"]["direction"]["count"], 0)
+        self.assertEqual(second.gm_search("firstonly", kinds=["direction"])["results_by_kind"]["direction"]["count"], 0)
         fid = first.fact_submit(STATEMENT, PROOF)["fact_id"]
         self.assertEqual(second.fact_search("opaque"), {"query": "opaque", "results": []})
         self.assertEqual(second.fact_submit(STATEMENT, PROOF)["fact_id"], fid)
@@ -352,19 +352,19 @@ class CoreServiceTests(unittest.TestCase):
 
     def test_gm_search_limits_kinds_status_and_evidence_contract(self) -> None:
         service = self.service("main")
-        first = service.gm_add("plan", "catalogue fixture first", links={"fixture": "link"}, glossary={"label": "opaque"})
-        service.gm_add("plan", "catalogue fixture second")
+        first = service.gm_add("direction", "catalogue fixture first", links={"fixture": "link"}, glossary={"label": "opaque"})
+        service.gm_add("direction", "catalogue fixture second")
         service.gm_add("obstacle", "catalogue obstruction")
         with self.assertRaises(ValueError):
             service.gm_add("conclusion", "opaque claim without evidence")
         finding = service.gm_add("conclusion", "catalogue candidate", evidence="opaque evidence")
         GlobalMemory(self.project).set_status(first["id"], "supported")
-        result = service.gm_search("catalogue", kinds=["plan"], limit_per_kind=1)
+        result = service.gm_search("catalogue", kinds=["direction"], limit_per_kind=1)
         self.assertEqual(result["query"], "catalogue")
-        self.assertEqual(set(result["results_by_kind"]), {"plan"})
-        self.assertEqual(result["results_by_kind"]["plan"]["count"], 1)
-        first_match = service.gm_search("first", kinds=["plan"])
-        entry = first_match["results_by_kind"]["plan"]["results"][0]["entry"]
+        self.assertEqual(set(result["results_by_kind"]), {"direction"})
+        self.assertEqual(result["results_by_kind"]["direction"]["count"], 1)
+        first_match = service.gm_search("first", kinds=["direction"])
+        entry = first_match["results_by_kind"]["direction"]["results"][0]["entry"]
         self.assertEqual(entry["id"], first["id"])
         self.assertEqual(entry["status"], "supported")
         self.assertEqual(entry["links"], {"fixture": "link"})
@@ -375,7 +375,7 @@ class CoreServiceTests(unittest.TestCase):
     def test_gm_write_and_revoke_errors_propagate(self) -> None:
         with patch("hana_math_engine.service.GlobalMemory.append", side_effect=OSError("gm unavailable")):
             with self.assertRaisesRegex(OSError, "gm unavailable"):
-                self.service().gm_add("plan", "opaque fixture")
+                self.service().gm_add("direction", "opaque fixture")
         with self.assertRaisesRegex(ValueError, "unknown fact_id"):
             self.service("main").fact_revoke("0123456789abcdef", "opaque fixture")
 

@@ -6,7 +6,7 @@ import unittest
 from unittest.mock import patch
 import uuid
 
-from danus.core.global_memory import GlobalMemory
+from hana_math_engine.core.global_memory import GlobalMemory
 from hana_math_engine import research, worker_context
 from hana_math_engine.project_lock import lock_project
 
@@ -50,7 +50,7 @@ class WorkerContextTests(unittest.TestCase):
         self.assertEqual(self.result('guidance'), {'section': 'guidance', 'entry': None})
         own = GlobalMemory(self.root)
         other = GlobalMemory(self.shared('other-project'))
-        with patch('danus.core.global_memory.utc_now', side_effect=['2040-01-01T00:00:00Z', '2030-01-01T00:00:00Z']):
+        with patch('hana_math_engine.core.global_memory.utc_now', side_effect=['2040-01-01T00:00:00Z', '2030-01-01T00:00:00Z']):
             first = own.append('master_guidance', 'earlier with later timestamp', 'old evidence', 'fixture')
             latest = own.append('master_guidance', 'current full guidance\nα', '', 'main-role',
                                 unknown={'path': str(self.data), 'project': 'other-project'})

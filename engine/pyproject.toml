@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "hana-math-engine"
 version = "0.1.0"
-description = "Standalone Hana Math core with a vendored Danus compatibility namespace"
+description = "Standalone native Hana Math Python core"
 readme = "README.md"
 requires-python = ">=3.10"
 license = { file = "LICENSE" }
@@ -16,10 +16,10 @@ dev = ["pytest>=7"]
 
 [tool.setuptools.packages.find]
 where = ["src"]
-include = ["danus", "danus.*", "hana_math_engine", "hana_math_engine.*"]
+include = ["hana_math_engine", "hana_math_engine.*"]
 
 [tool.setuptools.package-data]
-"danus.core" = ["glossary_global.json", "README.md", "DATA_MODEL.md", "INTERFACES.md"]
+"hana_math_engine.core" = ["glossary_global.json"]
 
 [tool.pytest.ini_options]
 pythonpath = ["src"]

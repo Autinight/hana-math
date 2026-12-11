@@ -12,7 +12,7 @@ import unittest
 from unittest.mock import patch
 import uuid
 
-from danus.core.factgraph import FactGraph
+from hana_math_engine.core.factgraph import FactGraph
 from hana_math_engine import dashboard_factgraph as graph
 from hana_math_engine import research
 

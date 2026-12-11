@@ -17,7 +17,7 @@ export const EXPLORE_APP_READ_TOOLS = Object.freeze([
   'gm_recent',
   'gm_search',
   'gm_get',
-  'math_subgoal',
+  'math_subgoal_read',
   'search_arxiv_theorems',
   'math_reference_read',
 ]);
@@ -202,26 +202,15 @@ function resolveSavedThinkingLevel(raw, catalogRow) {
 function buildExplorerPrompt({ projectId, label, subgoalId = null, task, turn, isFollowUp = false }) {
   if (isFollowUp) {
     return [
-      `Follow-up exploratory question (turn ${turn}) for Hana Math project ${projectId}${subgoalId ? ` (focus: ${subgoalId})` : ''}${label ? ` [${label}]` : ''}.`,
-      'Reminder: all mathematics is strictly TEXT ONLY (no executable code, numerical sweeps, solvers, or proof assistants). Use your read-only graph/memory/literature tools freely, and return clearly labeled speculative advice only — never accepted facts or valid predecessors.',
+      `Follow-up (turn ${turn}) | project ${projectId}${subgoalId ? ` (focus: ${subgoalId})` : ''}${label ? ` [${label}]` : ''} | TEXT ONLY, read-only speculative advice.`,
       '',
       task,
     ].join('\n');
   }
   return [
-    `Exploratory assignment for Hana Math project ${projectId}${subgoalId ? ` (focus: ${subgoalId})` : ''}${label ? ` [${label}]` : ''}.`,
-    'You are the App-owned read-only Math explorer (full-vision strategist & scout). Help the main coordinator evaluate a concrete question before committing workers: compare alternative proof routes, audit weak interfaces across subgoals, probe structural counterexamples, or verify exact theorem hypotheses from literature and mounted reference projects.',
-    'Read-only research tools available to you:',
-    '- Project Fact Graph & Subgoals (read-only): `fact_graph_map`, `graph_neighbors`, `fact_search`, `fact_get`, and `math_subgoal` (`list` and `get` only; write actions are rejected).',
-    '- Shared Global Memory (read-only): `gm_recent`, `gm_search`, `gm_get`.',
-    '- Literature & Reference Projects (read-only): `search_arxiv_theorems`, `math_reference_read`, `web_search`, `web_fetch`, and `read` (for `PROBLEM.md`, `OPERATOR.md`, `CONTEXT.md`, `PATHS.json`).',
-    ...(subgoalId ? [`- Focus subgoal: inspect \`${subgoalId}\` first via \`math_subgoal({action:"get", subgoalId:"${subgoalId}"})\` and \`graph_neighbors({anchorId:"${subgoalId}"})\` to ground your advice in live project state.`] : []),
-    'Boundaries:',
-    '- All mathematics is strictly TEXT ONLY: no executable Python/scripts, brute force, numerical/symbolic programs, SAT/SMT solvers, or proof assistants — not even tiny checks.',
-    '- Strictly read-only: you cannot submit facts, write global memory, modify subgoals, coordinate workers, or read worker-local memory.',
-    '- Return concise, decision-relevant speculative advice: cite exact `fact_id`s, `subgoalId`s, and source locators you checked; clearly flag assumptions, decisive gaps, and recommended worker assignments or `gm_add` findings for main. Your output is never an accepted fact or valid predecessor.',
+    `Explore project ${projectId}${subgoalId ? ` (focus: ${subgoalId})` : ''}${label ? ` [${label}]` : ''} | TEXT ONLY, read-only speculative advice.`,
+    ...(subgoalId ? [`Focus: inspect \`${subgoalId}\` via \`math_subgoal_read({action:"get", subgoalId:"${subgoalId}"})\` and \`graph_neighbors({anchorId:"${subgoalId}"})\`.`] : []),
     '',
-    'Question from main:',
     task,
   ].join('\n');
 }

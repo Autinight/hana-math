@@ -220,7 +220,7 @@ try {
     'packages/hana-math/project-core-access.mjs', 'packages/hana-math/research-sessions.mjs',
     'packages/hana-math/context-service.mjs', 'packages/hana-math/research-bindings.mjs',
     'packages/hana-math/runtime/research-runtime.mjs', 'packages/hana-math/runtime/research_entry.py',
-    'engine/src/hana_math_engine/research.py', 'engine/src/danus/core/factgraph.py', 'engine/src/danus/core/schema.py',
+    'engine/src/hana_math_engine/research.py', 'engine/src/hana_math_engine/core/factgraph.py', 'engine/src/hana_math_engine/core/schema.py',
     ...['driver.mjs', 'host.mjs', 'metrics.mjs', 'gates.mjs', 'observations.mjs', 'contract-check.mjs', 'observer.py', 'seed.py'].map(name => `scripts/fixtures/m01-capacity/${name}`)];
   manifest.sourceSha256 = Object.fromEntries(await Promise.all(sourceFiles.map(async file => [file, hash(await fs.readFile(path.join(repo, file)))])));
   manifest.gitHead = (await execute('/usr/bin/git', ['rev-parse', 'HEAD'], { cwd: repo, env })).stdout.trim();

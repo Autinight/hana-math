@@ -84,8 +84,10 @@ test('Phase 1 tool schemas, validation, routing, and 32 KiB gm_get guardrail', a
   assert.equal(f.calls.at(-1).method, 'project.gm_recent');
   assert.deepEqual(f.calls.at(-1).args, { limit: 15, author: 'worker-1', subgoal: 'sg-1', before_id: FID, include_verified: true });
 
-  // gm_recent rejects out-of-range limit or malformed before_id
-  for (const bad of [{ limit: 0 }, { limit: 51 }, { before_id: 'not-hex' }, { author: '   ' }, { include_verified: 'yes' }]) {
+  // gm_recent clamps oversized limit (51 -> 50) via tool-normalizer and rejects malformed inputs
+  assert.equal((await f.execute('gm_recent', { limit: 51 })).isError, false);
+  assert.deepEqual(f.calls.at(-1).args, { limit: 50 });
+  for (const bad of [{ limit: 0 }, { before_id: 'not-hex' }, { author: '   ' }, { include_verified: 'yes' }]) {
     const res = await f.execute('gm_recent', bad);
     assert.equal(res.isError, true);
     assert.equal(res.details.error.code, 'RESEARCH_TOOL_INVALID_INPUT');
@@ -107,9 +109,10 @@ test('Phase 1 tool schemas, validation, routing, and 32 KiB gm_get guardrail', a
   assert.deepEqual(fWorker.calls.at(-1), { method: 'math_local_memory', args: { action: 'read', limit: 25, offset: 5 }, context: CTX });
   assert.equal((await fWorker.execute('math_local_memory', { action: 'search', query: '筛法 \\zeta', limit: 10, text: 'unused', offset: 0 })).isError, false);
   assert.deepEqual(fWorker.calls.at(-1), { method: 'math_local_memory', args: { action: 'search', query: '筛法 \\zeta', limit: 10 }, context: CTX });
+  assert.equal((await fWorker.execute('math_local_memory', { action: 'read', limit: 101 })).isError, false);
+  assert.deepEqual(fWorker.calls.at(-1).args, { action: 'read', limit: 100 });
   for (const bad of [
     { action: 'read', limit: 0 },
-    { action: 'read', limit: 101 },
     { action: 'read', offset: -1 },
     { action: 'read', path: 'foreign' },
     { action: 'search' },

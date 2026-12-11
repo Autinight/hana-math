@@ -289,7 +289,7 @@ test('Goal continuation binds explicit explorer config; legacy children are not 
   const f = await fixture(t, { binding: { explorer } }); await f.start(); await f.settled();
   const prompt = f.calls.find(c => c.name === 'send').input.text;
   assert.match(prompt, /"tool":"math_explore"/); assert.match(prompt, /"agent":"hana-math-explorer"/); assert.match(prompt, /"model":"fixture\/explorer-model"/);
-  assert.match(prompt, /Use math_explore selectively during route planning/); assert.doesNotMatch(prompt, /omit agent\/model overrides/);
+  assert.match(prompt, /Use math_explore selectively/); assert.doesNotMatch(prompt, /omit agent\/model overrides/);
   const old = await fixture(t, { binding: { explorer: undefined } }); await old.start(); await old.settled();
   assert.match(old.calls.find(c => c.name === 'send').input.text, /App-managed explorer \(math_explore\) persona\/model has not been confirmed/);
   assert.equal(old.count('send'), 1);

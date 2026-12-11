@@ -5,17 +5,14 @@ export const EXPLORER_CREATION_KEY = 'profile.explorer.creation';
 const bindingKey = 'profile.role.explorer';
 const sha = value => createHash('sha256').update(value).digest('hex');
 const need = (ok, code = 'EXPLORER_UNCONFIRMED') => { if (!ok) throw Object.assign(new Error(code), { code }); };
-const pins = Object.freeze({ 'AGENTS.md': '2a6ba2b3fd4e267e587e90bcc63c45d0f8c73bf16e403b3ba0e18a56673ae975', 'agents/contracts/main_agent.md': '0d7e651aa9477f1ba9714eed712e553f75527ce8baa4b08fa0ef931244120477' });
 export async function readExplorerContract() {
-  const [raw, cardRaw] = await Promise.all([readFile(new URL('./explorer-contract-sources.json', import.meta.url)), readFile(new URL('./roles/explorer/card.json', import.meta.url))]);
-  const sources = JSON.parse(raw), card = JSON.parse(cardRaw);
-  need(sources.schemaVersion === 1 && Array.isArray(sources.sources), 'EXPLORER_CONTRACT_INVALID');
+  const cardRaw = await readFile(new URL('./roles/explorer/card.json', import.meta.url));
+  const card = JSON.parse(cardRaw);
   need(typeof card?.prompts?.identity === 'string' && card.prompts.identity.trim().length > 0
     && typeof card?.prompts?.agents === 'string' && card.prompts.agents.trim().length > 0, 'EXPLORER_CONTRACT_INVALID');
   const adapterContractSha256 = sha(card.prompts.agents);
   const adapterIdentitySha256 = sha(card.prompts.identity);
-  return { card, binding: { adapterContractSha256, adapterIdentitySha256,
-    sourcesSha256: sha(raw), originals: sources.sources } };
+  return { card, binding: { adapterContractSha256, adapterIdentitySha256 } };
 }
 const own = a => a?.ownerPluginId === 'hana-math' && ['private', 'plugin_private'].includes(a.visibility)
   && a.plugin?.ownerPluginId === 'hana-math' && ['private', 'plugin_private'].includes(a.plugin.visibility) && a.plugin.kind === 'role' && a.plugin.roleId === 'explorer'

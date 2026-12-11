@@ -13,8 +13,8 @@ from dataclasses import KW_ONLY, dataclass, field
 from pathlib import Path
 from typing import Any, Protocol
 
-from danus.core import FactGraph, GlobalMemory
-from danus.gateway.roles import ALL_TOOLS, tools_for
+from hana_math_engine.core import FactGraph, GlobalMemory
+from hana_math_engine.roles import ALL_TOOLS, tools_for
 
 _LOG = logging.getLogger(__name__)
 

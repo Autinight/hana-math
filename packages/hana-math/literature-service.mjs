@@ -26,7 +26,7 @@ export function createLiteratureService(sdk) {
       const pending = Promise.resolve().then(() => sdk.network.fetch(ENDPOINT, {
         method: 'POST', redirect: 'error', signal: controller.signal,
         timeoutMs: 20000, maxResponseBytes: MAX_BYTES,
-        headers: { 'Content-Type': 'application/json', Accept: 'application/json', 'User-Agent': 'danus/1.0 (+https://frenzymath.com)' },
+        headers: { 'Content-Type': 'application/json', Accept: 'application/json', 'User-Agent': 'hana-math/1.0' },
         body: JSON.stringify({ query: q, task: TASK, num_results: numResults }),
       })).then((response) => {
         if (controller.signal.aborted) { Promise.resolve(response?.body?.cancel()).catch(() => {}); throw new Error('cancelled'); }

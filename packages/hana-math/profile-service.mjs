@@ -41,6 +41,7 @@ const KNOWN_BUILTIN_PROMPT_SHAS = Object.freeze({
       'f03e2c2ec6e5a54204816765732d0f6e3ccb8aa413e078a8a2c40a63f19237f8',
       'c33e94fbe7f4cafa780e1a36f8ffab7a68c9d326d457cd1ee98eb6e239cfbb25',
       'fd1cdd570c1333201f42373f8ea44a19391fab1716894cfa3da56d22deec1a46',
+      'c93c008baa2ec35b9509f562a69b12d655fa4e9cb0fc4e704fe797e8e8f96158',
     ]),
   }),
   worker: Object.freeze({
@@ -54,6 +55,7 @@ const KNOWN_BUILTIN_PROMPT_SHAS = Object.freeze({
       'd5b9715f6c11fa7801658a85f41ff7ca70991596d05d9b3fe1b71b4c9f46a925',
       '09ec1a2ffab5c176ac58f012a04964604de3a2b42ce05a09f3eda431bab8f660',
       'd93771ae432a833202801e7adcac6280b9c27728ecad87cea41c0d129ea71c72',
+      '2c18f9b76c7f774de2fe9d7ec5f495aa32587b0dc6e3603889e5b644530baefe',
     ]),
   }),
   verifier: Object.freeze({
@@ -66,7 +68,30 @@ const KNOWN_BUILTIN_PROMPT_SHAS = Object.freeze({
   }),
   explorer: Object.freeze({
     identity: new Set(['d9e90365ccddf5e59fde2099f17c47f63bc74c3a53548c1552a19dc64d012624']),
-    agentsMd: new Set(['eacd5fdccffec3c7eff9cfe1fe7a45aafd12ed1fb9e771cedc35763aa39cb288']),
+    agentsMd: new Set([
+      'eacd5fdccffec3c7eff9cfe1fe7a45aafd12ed1fb9e771cedc35763aa39cb288',
+      'a40b6b5094bdcd00fd341569ad51f58f1699c9d88540ab60e3fb8fe49e0daf5e',
+    ]),
+  }),
+  'paper-editor': Object.freeze({
+    identity: new Set(['8401064c05a71df5f97b74df97193a66eb81b681f56cb2b66178bf17cd43c82d']),
+    agentsMd: new Set(['1a706506624f575b01c1d2bdee0ffc758331388356fb7724b434849a20dfda31']),
+  }),
+  'paper-writer': Object.freeze({
+    identity: new Set(['cde959a2db77679a9e7ecb927048522d66b9d1f8d1f31576ddd6dda08bf0bd68']),
+    agentsMd: new Set(['468956c17b9c626551223ecac7cbab70d1b69f8b75f8dd9d87f4b9e5ec0edb8f']),
+  }),
+  'paper-referee': Object.freeze({
+    identity: new Set(['b25e822e49c3e636988085bbb053b11615ef8991186d10166dec0d10f2573cf5']),
+    agentsMd: new Set(['caf154ff35478e0dcf706817528fe8c53b5f1fd1cc05c00d64e3f59382963ba3']),
+  }),
+  'paper-citation': Object.freeze({
+    identity: new Set(['d33fb881f30be018593c7a4f79f01176992a9ef9ede2282e960465bb9415b1d6']),
+    agentsMd: new Set(['eb038e1a998ab11a9500252a2d1c8a34d8291e9e8f715b3b04709683ea4397c0']),
+  }),
+  'paper-reader': Object.freeze({
+    identity: new Set(['0a61ebb15a0ae33290610b5c5370fe1a54dd997da75fb976441222cdc2fda533']),
+    agentsMd: new Set(['00da2fc115f4f499f72b9bfa579e70dd243555bb8f964f9552f4e3c88106a4b8']),
   }),
 });
 

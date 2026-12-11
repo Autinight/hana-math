@@ -9,6 +9,7 @@ import {
   isPaperRole,
   checkPaperFileAccess,
 } from './paper-roles.mjs';
+import { normalizeToolInput } from '../tool-normalizer.mjs';
 import {
   NON_CANONICAL_MEMORY_AUTHORITY,
 } from './project-read-query.mjs';
@@ -640,7 +641,7 @@ export function buildPaperToolDefinitions({ handlers, paperService }) {
   const internalDefs = [
     {
       name: 'paper_source_graph',
-      description: 'Read-only access to mounted source project Fact Graphs (canonical mathematical truth). Granted to paper-editor, paper-writer, and paper-citation only (never paper-referee or paper-reader). Actions: skeleton, map, get, batch_get, search, neighbors.',
+      description: 'Read-only access to mounted source Fact Graphs (paper-editor, paper-writer, paper-citation only). Actions: skeleton, map, get, batch_get, search, neighbors.',
       parameters: {
         type: 'object',
         additionalProperties: false,
@@ -668,7 +669,7 @@ export function buildPaperToolDefinitions({ handlers, paperService }) {
     },
     {
       name: 'paper_source_memory',
-      description: 'Read-only access to mounted source project Global Memory, glossary, subgoals, and project docs. Every response is tagged authority="non-canonical-memory" — use ONLY for motivation, technical contrast, remarks, and notation seeding, never as proved theorems. Denied to paper-referee and paper-reader.',
+      description: 'Read-only non-canonical source memory, glossary, subgoals, and docs (for motivation/notation only, never as proved theorems; denied to referee/reader).',
       parameters: {
         type: 'object',
         additionalProperties: false,
@@ -698,7 +699,7 @@ export function buildPaperToolDefinitions({ handlers, paperService }) {
     },
     {
       name: 'paper_file',
-      description: 'Sandboxed file access inside the current Paper Studio workspace (papers/<paperId>/). Role and immutable READY version write boundaries are enforced mechanically. Actions: list, read, write, patch.',
+      description: 'Sandboxed Paper Studio workspace files (papers/<paperId>/): list, read, write, patch. Enforces role and frozen READY version boundaries.',
       parameters: {
         type: 'object',
         additionalProperties: false,
@@ -723,7 +724,7 @@ export function buildPaperToolDefinitions({ handlers, paperService }) {
     },
     {
       name: 'paper_compile',
-      description: 'Compile the active version multi-file LaTeX manuscript (pdflatex -> bibtex -> pdflatex x2) in a hardened isolated sandbox (-no-shell-escape, openin_any=p, -recorder) and return structured errors, warnings, page count, and buildDigest. Granted to paper-editor and paper-writer.',
+      description: 'Compile active LaTeX manuscript (pdflatex -> bibtex -> pdflatex x2) in isolated sandbox; returns errors, warnings, page count, buildDigest.',
       parameters: {
         type: 'object',
         additionalProperties: false,
@@ -739,7 +740,7 @@ export function buildPaperToolDefinitions({ handlers, paperService }) {
     },
     {
       name: 'paper_review_submit',
-      description: 'Paper Referee only: submit a schema-validated blind mathematical review (REF-* issue IDs). Persists JSON and auto-renders a human-readable Markdown review sheet. Round >= 2 must account for every open issue from the prior round in resolutions.',
+      description: 'Paper Referee only: submit schema-validated blind review (REF-* IDs). Round >= 2 must account for every prior open issue in resolutions.',
       parameters: {
         type: 'object',
         additionalProperties: false,
@@ -799,7 +800,7 @@ export function buildPaperToolDefinitions({ handlers, paperService }) {
     },
     {
       name: 'paper_ledger_update',
-      description: 'Update REFERENCE_LEDGER.json (Stage 0 pre-draft candidate pooling with role/motivation/verifiedNote, OR Stage 4/5 manuscript citation-fidelity audit with stage:"audit", auditVerdict, auditSummary, auditIssues), automatically sync verified/correctedBibtex entries to active refs.bib, and record formal citation-round-N.json audit proof for READY delivery.',
+      description: 'Update REFERENCE_LEDGER.json (stage:"pre_draft"|"audit"|"revision"), auto-sync verified BibTeX to refs.bib, and record citation-round-N.json audit proof.',
       parameters: {
         type: 'object',
         additionalProperties: false,
@@ -862,7 +863,7 @@ export function buildPaperToolDefinitions({ handlers, paperService }) {
     },
     {
       name: 'paper_dispatch',
-      description: 'Paper Editor only: non-blocking background dispatcher for specialized Paper Studio subagents (writer, referee, citation, reader) AND self-service v2+ revision version forking. Supply {role, task, ...} for a single dispatch or {items: [{role, task, ...}, ...]} for a parallel batch — returns immediately with runId and Host taskId(s). Completion results are delivered automatically on the next turn; NEVER pass terminal parameters like "match" to task(wait) and do NOT busy-poll task(wait). Inspect progress on demand via action:"status"|"result"|"stop" with runId. Stage 0 prerequisite: write OUTLINE.md and complete paper-citation (stage:"pre_draft") before dispatching paper-writer on v1. To start a new guided revision branch (v2, v3...) from a frozen READY version, call action:"start_polish".',
+      description: 'Paper Editor only: non-blocking subagent dispatcher (writer, referee, citation, reader; single or parallel items) plus status/result/stop and start_polish (v2+ branch). Results deliver asynchronously on next turn; do not busy-poll.',
       parameters: {
         type: 'object',
         additionalProperties: false,
@@ -913,7 +914,7 @@ export function buildPaperToolDefinitions({ handlers, paperService }) {
     },
     {
       name: 'paper_deliver',
-      description: 'Paper Editor only: mechanically evaluate release gates (compile + headline facts + ledger & Stage 4 citation audit + blind referee on texDigest, or diff-driven revisionScope on v2+), stamp READY (freezing & promoting currentVersion) or DRAFT-vN, package main.pdf + arxiv-source.zip (with .bbl) + DELIVERY_MANIFEST.md, and stage attachments. Pure refs.bib edits never invalidate a passing Blind Referee; if only non-mathematical citation/background wording changed after Referee accept (and fresh compile + citation audit passed), pass confirmMicroEdit:true with staleDiffSummary.',
+      description: 'Paper Editor only: evaluate release gates (compile, headline facts, citation audit, blind referee / revisionScope), stamp READY or DRAFT-vN, and stage main.pdf + arxiv-source.zip + DELIVERY_MANIFEST.md.',
       parameters: {
         type: 'object',
         additionalProperties: false,
@@ -946,7 +947,7 @@ export function buildPaperToolDefinitions({ handlers, paperService }) {
 
   const externalDef = {
     name: 'math_paper',
-    description: 'Paper Studio 2.0 external entry tool — OPEN TO ANY HANA ASSISTANT. Use math_paper for all paper drafting, guided revision/polishing, TeX compilation, and delivery (strictly read-only on source research projects; do not call math_project when starting or managing a paper). Recommended assistant startup workflow: (1) Call math_paper({action:"role_status"}) to verify the 5 Paper Studio roles (paper-editor, paper-writer, paper-referee, paper-citation, paper-reader) have saved models in Math Settings; if any are unconfigured, ask the user to configure them under Math Settings -> 论文角色. (2) Call math_paper({action:"list_sources"}) to list all readable research projects, then math_paper({action:"inspect_source", projectId}) to inspect problem summary, goalState, completionFactIds, and candidate terminalFacts (strictly read-only, open to any assistant). (3) Call math_paper({action:"create", sources:[{projectId, label?, headlineFactIds?}], title?, brief?}) — title and brief are optional, and completed projects auto-inherit completionFactIds when headlineFactIds is omitted. create mounts 1..N source projects read-only, auto-seeds the independent paper workspace, opens a user-visible home paper-editor session, and kicks off the 6-stage workflow (Stage 0 directed Matlas/web literature pooling -> Stage 1 in-place statements-only skeleton -> Stage 2 body proofs -> Stage 3 post-body Introduction/Abstract -> Stage 4 blind Referee + Citation gate -> v1 READY delivery + non-blocking Reader cold-read checkup); do NOT call internal paper_* tools from ordinary chats. (4) Use list/status to inspect progress and Reader checkup notes, resume to recover/continue an editor session, polish (theme:"structure"|"prose"|"custom", optional revisionScope:"math"|"citation_only"|"prose_only", instructions) when the user decides to launch a guided v2+ revision from a frozen READY currentVersion, deliver to stage main.pdf + arxiv-source.zip + DELIVERY_MANIFEST.md, and archive to archive/unarchive.',
+    description: 'Paper Studio external entry (open to any Hana assistant; strictly read-only on source projects). Workflow: (1) role_status to check the 5 paper roles; (2) list_sources / inspect_source to inspect candidate projects & facts; (3) create({sources:[{projectId, label?, headlineFactIds?}], title?, brief?}) to open the paper-editor session and kick off drafting; (4) list/status/resume/polish/deliver/archive. Do not call internal paper_* tools from ordinary chats.',
     parameters: {
       type: 'object',
       additionalProperties: false,
@@ -1015,7 +1016,19 @@ export async function registerPaperStudioTools(sdk, { handlers, paperService }) 
   const receipts = [];
   try {
     for (const def of defs) {
-      receipts.push(await sdk.tools.register(def));
+      const originalExecute = def.execute;
+      const wrapped = {
+        ...def,
+        async execute(raw) {
+          if (raw && typeof raw === 'object' && !Array.isArray(raw)) {
+            const { context, ...rest } = raw;
+            const normalized = normalizeToolInput(def.name, rest);
+            return originalExecute(Object.hasOwn(raw, 'context') ? { ...normalized, context } : normalized);
+          }
+          return originalExecute(raw);
+        },
+      };
+      receipts.push(await sdk.tools.register(wrapped));
     }
   } catch (error) {
     for (const r of receipts.reverse()) {

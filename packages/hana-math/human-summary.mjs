@@ -1,8 +1,8 @@
-// Pure report assembly and leak checks, mirroring Danus human_summary.
+// Pure report assembly and leak checks for isolated human progress reports.
 import { readFile } from 'node:fs/promises';
 
 export const WRITER_PROMPT_REL = 'REPORT_WRITER_PROMPT.md';
-const WRITER_PROMPT_URL = new URL('./references/danus/agents/skills/human-summary/REPORT_WRITER_PROMPT.md', import.meta.url);
+const WRITER_PROMPT_URL = new URL('./prompts/report-writer.md', import.meta.url);
 export const DEFAULT_LANGUAGE = 'English';
 // Only the language name crosses into the prompt: ASCII letters, spaces, hyphens.
 export const LANGUAGE = /^[A-Za-z][A-Za-z -]{0,63}$/;

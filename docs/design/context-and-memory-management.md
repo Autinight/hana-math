@@ -7,7 +7,7 @@
 - **Verifier / Explorer**：已彻底隔离全局记忆，不受记忆膨胀影响（Verifier 仅看候选正文 + 声明前驱；Explorer 无业务工具且关闭宿主记忆，完全依赖 Main 传入上下文）。
 - **真正受记忆膨胀拖垮注意力的是 Worker 与 Main**，现有 4 个核心痛点：
   1. **`gm_search` 无中间态、一次吐全文，且容易撞 32 KiB 静默截断**：默认扫全 11 个频道 × 10 条完整 JSON（含完整 `claim`/`evidence`/`verification_report`），排在后面的 `dead_end`/`obstacle`/`verification`/`elaboration` 极易被宿主 32 KiB 截断直接切丢。
-  2. **按 `kinds` + 英文 BM25 盲捞，无法表达读取目的**：`kinds` 是文体分类，不是研究拓扑；[bm25.py](../../engine/src/danus/core/bm25.py) 仅按 `[A-Za-z0-9_]+` 分词且把 JSON 键名混入打分，对中文和 LaTeX 数学符号信噪比差。
+  2. **按 `kinds` + 英文 BM25 盲捞，无法表达读取目的**：`kinds` 是文体分类，不是研究拓扑；[bm25.py](../../engine/src/hana_math_engine/core/bm25.py) 早期仅按 `[A-Za-z0-9_]+` 分词且把 JSON 键名混入打分，对中文和 LaTeX 数学符号信噪比差。
   3. **缺少增量浏览与生命周期折叠**：没有 `gm_recent`（Main 每 30 分钟巡检被迫拿 BM25 猜词或直读几百 KB 的 `.jsonl`）；`fact_submit` 通过后未自动调用 `_status.jsonl` 将来源条目打标 `verified`，历史草稿与旧版 `elaboration`/`master_guidance` 永久留在检索池抢占注意力。
   4. **`math_local_memory(read)` 全量倾倒**：Worker 私有笔记无分页/检索（Core 已有 `LocalMemory.search` 但未暴露），跨轮次累积后必然膨胀并撞 32 KiB 截断。
 

@@ -1,7 +1,0 @@
-interface:
-  display_name: "Identify Key Failures"
-  short_description: "Synthesize recurring subgoal blockers"
-  default_prompt: "Use $identify-key-failures to synthesize the common stuck points across failed attempts on the current subgoal or route."
-
-policy:
-  allow_implicit_invocation: true

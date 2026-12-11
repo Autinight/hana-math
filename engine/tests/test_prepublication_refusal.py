@@ -13,7 +13,7 @@ from unittest.mock import patch
 import uuid
 
 from hana_math_engine import research as r
-from danus.core import local_memory
+from hana_math_engine.core import local_memory
 
 
 class PrepublicationRefusalTests(unittest.TestCase):

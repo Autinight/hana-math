@@ -74,7 +74,7 @@ const FACT_ID = /^[a-f0-9]{16}$/;
 const SUBGOAL_ID = /^sg-[a-z0-9][a-z0-9-]{0,60}$/;
 const DASHBOARD_MAIN_IDENTITY = ['sessionId','sessionPath','agentId','cwd','kind','namespace',
   'visibility','ownerPluginId','state','identityConfirmed','role','phase'];
-const MAIN_TOOLS = new Set(['gm_add', 'gm_search', 'gm_recent', 'gm_get', 'fact_search', 'fact_get', 'fact_revoke', 'fact_graph_map', 'graph_neighbors', 'math_subgoal', REFERENCE_READ_TOOL, EXPLORE_TOOL, 'search_arxiv_theorems']);
+const MAIN_TOOLS = new Set(['gm_add', 'gm_search', 'gm_recent', 'gm_get', 'fact_search', 'fact_get', 'fact_revoke', 'fact_graph_map', 'graph_neighbors', 'math_subgoal', 'math_subgoal_read', REFERENCE_READ_TOOL, EXPLORE_TOOL, 'search_arxiv_theorems']);
 const PAPER_ID = /^[a-z0-9][a-z0-9-]{0,63}$/, SHA256 = /^[a-f0-9]{64}$/, MAX_TARGET_FACTS = 64;
 const TARGET_KEYS = ['schemaVersion', 'projectId', 'paperId', 'factIds', 'factDigests', 'finalizedBy', 'at'];
 const object = v => v !== null && typeof v === 'object' && !Array.isArray(v) && [Object.prototype, null].includes(Object.getPrototypeOf(v));
@@ -649,27 +649,12 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
   function setupKickoff(meta, binding, goalInfo = null) {
     const workerIds = workersOf(meta).map(w => w.workerId);
     return [
-      `Hana Math project ${meta.projectId}; ${workerIds.length === 1 ? `logical worker ${WORKER}` : `logical workers ${workerIds.join(', ')}`}. Read PROBLEM.md, OPERATOR.md, PATHS.json and CONTEXT.md.`,
-      'Use these Hana tool mappings, not CLI execution: danus assign -> math_assign for the current logical worker; danus start/status/stop -> math_project with the corresponding action; single full fact reads -> fact_get({fact_id}) (or math_project result with factId for attachment export / pagination without factId).',
-      'Query math_project worker_models with projectId and optional offset/limit for the current model directory, supported thinking levels and persistent permission status. Assign a logical worker optional model {provider,id} and thinkingLevel via math_assign; each assignment replaces all pending choices. math_project start overrides supplied fields and inherits the others. Omit choices for saved-role/model defaults; no role preset is changed.',
-      WORKER_DISPLAY_TITLE_GUIDANCE,
-      FACT_PAGE_GUIDANCE,
-      'The main Core tools are gm_add, gm_search, gm_recent, gm_get, fact_search, fact_get, fact_revoke, fact_graph_map, graph_neighbors, math_subgoal, math_explore and search_arxiv_theorems. Use math_subgoal to manage flat project subgoals (active/solved/abandoned, optional subgoalId on math_assign), math_explore selectively for on-demand speculative investigation during route planning, fact_graph_map for the compact flat DAG skeleton, graph_neighbors for 1-2 hop active context, gm_recent/gm_search for compact summaries, gm_get({id}) for a single full finding, and fact_get({fact_id}) for a single full verified fact. clock.curr_time -> current_status with key="time".',
-      ...(Array.isArray(meta.referenceProjects) && meta.referenceProjects.length ? [formatReferenceProjectsPrompt(meta.referenceProjects, { role: 'main' })] : []),
-      NATIVE_LITERATURE_GUIDANCE,
-      managedExplorationGuidance(binding.explorer),
-      'create_goal and clock.sleep have no direct entry here. Use the authorized App Goal adapter instead: math_goal start requires projectId and authorized:true from the creator after explicit operator authorization for long-term research. Either the creator (math_goal resume) or the bound main (math_goal_main resume) may resume a paused, stopped, or parked historical Goal with projectId; parent main may resume delegated subprojects via math_subgoal subproject_resume. Status uses projectId.',
-      'Read math_goal_main status for goalId, generation and due.control.at/due.audit.at. As the bound main, acknowledge with projectId, goalId, generation and the exact controlAt and/or auditAt after substantive work; accepted delivery is not acknowledgement.',
-      'While the Goal is active, keep reasoning, dispatching and synthesizing under the saved main contract. Perform the 30-minute control beat and four-hour macro audit; read canonical facts/global memory and write master_guidance. Busy delivery does not prove idle or instant preemption.',
-      'When no immediate work remains, call math_goal_main wait with projectId, goalId and generation. When useful work resumes in an active Goal, call continue_work with those same identity fields; it does not resume a paused Goal.',
-      'math_goal_main pause with projectId stops automatic main inputs, not existing workers. stop with projectId and optional force requests worker stopping too. complete requires projectId, goalId, generation and nonempty canonical factIds after you judge the whole dependency route closed, plus optional concise narrative (written to RESEARCH_NARRATIVE.md for downstream paper writing); it requests worker stopping, not operator finalize.',
-      'Only the operator starts /loop; loop_control only manages an already active loop. Do not assume automatic timed control beats before explicit Goal activation. ' + (workerIds.length === 1
-        ? 'This session has only one logical worker, worker-1.'
-        : `This session has ${workerIds.length} logical workers: ${workerIds.join(', ')}. Each has its own TASK and local memory; all share global memory and the fact graph. math_assign and math_project start require workerId; math_project stop without workerId stops all workers. All workers and main share one project lock: avoid back-to-back reads with no pause.`),
+      `Hana Math project ${meta.projectId} | workers: ${workerIds.join(', ')}. Read PROBLEM.md, OPERATOR.md, and PATHS.json.`,
       workerPolicyPrompt(meta),
-      'Within a mathematical round, the same worker session receives verifier feedback and may continue; only one candidate may be pending at a time. The authorized main may repeatedly assign and start jobs without per-job approval.',
+      ...(Array.isArray(meta.referenceProjects) && meta.referenceProjects.length ? [formatReferenceProjectsPrompt(meta.referenceProjects, { role: 'main' })] : []),
+      managedExplorationGuidance(binding.explorer).trim(),
       ...(goalInfo ? [
-        `Active Goal ${goalInfo.goalId}, generation ${goalInfo.generation}. A substantive initial review is due: control=${goalInfo.controlAt}, audit=${goalInfo.auditAt}. Perform the initial control beat and macro audit under the saved main contract, then acknowledge exact due points with math_goal_main using this Goal and generation.`,
+        `Active Goal ${goalInfo.goalId} (gen ${goalInfo.generation}) | due: control=${goalInfo.controlAt}, audit=${goalInfo.auditAt}. Review, assign/start workers, and acknowledge exact due points via math_goal_main.`,
       ] : []),
     ].join('\n');
   }
@@ -2898,7 +2883,7 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
       check(Buffer.byteLength(args.query) <= 16384, 'PROJECT_INVALID_INPUT');
       return literature.search(args.query, args.num_results ?? 10);
     }
-    if (name === 'math_subgoal') {
+    if (name === 'math_subgoal_read') {
       check(object(args) && typeof args.action === 'string' && EXPLORE_SUBGOAL_READ_ACTIONS.includes(args.action), 'EXPLORER_TOOL_DENIED');
       const { action, ...rest } = args;
       const op = `subgoal_${action}`;
@@ -2936,7 +2921,7 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
 
   async function invoke(name, args, ctx) {
     check(MAIN_TOOLS.has(name), 'PROJECT_TOOL_DENIED');
-    if (name !== 'search_arxiv_theorems' && name !== 'math_subgoal' && name !== REFERENCE_READ_TOOL && name !== EXPLORE_TOOL) args = normalizeProjectCoreArguments(name, args);
+    if (name !== 'search_arxiv_theorems' && name !== 'math_subgoal' && name !== 'math_subgoal_read' && name !== REFERENCE_READ_TOOL && name !== EXPLORE_TOOL) args = normalizeProjectCoreArguments(name, args);
     const p = await boundMain(ctx); ready(p);
     if (name === REFERENCE_READ_TOOL) {
       return referenceReader.read(p.meta.projectId, args);
@@ -2955,9 +2940,11 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
       check(Buffer.byteLength(args.query) <= 16384, 'PROJECT_INVALID_INPUT');
       return literature.search(args.query, args.num_results ?? 10);
     }
-    if (name === 'math_subgoal') {
-      const SUBGOAL_ALL = ['create', 'update', 'solve', 'abandon', 'reopen', 'list', 'get',
-        'delegate', 'subproject_status', 'subproject_message', 'subproject_extend', 'subproject_resume', 'subproject_merge', 'subproject_abort'];
+    if (name === 'math_subgoal' || name === 'math_subgoal_read') {
+      const SUBGOAL_ALL = name === 'math_subgoal_read'
+        ? EXPLORE_SUBGOAL_READ_ACTIONS
+        : ['create', 'update', 'solve', 'abandon', 'reopen', 'list', 'get',
+          'delegate', 'subproject_status', 'subproject_message', 'subproject_extend', 'subproject_resume', 'subproject_merge', 'subproject_abort'];
       check(object(args) && typeof args.action === 'string' && SUBGOAL_ALL.includes(args.action), 'PROJECT_INVALID_INPUT');
       const { action, ...rest } = args;
       if (action === 'delegate') return delegateSubgoal(p, rest, ctx);

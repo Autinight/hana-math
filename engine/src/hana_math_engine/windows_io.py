@@ -268,7 +268,7 @@ def pinned_source(source):
                     pin_tree(name, stack)
 
     with pinned_directory(source) as stable, ExitStack() as stack:
-        for child in ('danus', 'hana_math_engine'):
+        for child in ('hana_math_engine',):
             name = stable + '\\' + child
             handle = _open(name, _READ, _SHARE_READ)
             stack.callback(_close_checked, handle)

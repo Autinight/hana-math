@@ -15,8 +15,7 @@ import { loadPanel, projectPaperRoles } from '../packages/hana-math/panel-servic
 
 const appRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../packages/hana-math');
 
-test('all 5 Paper Studio role cards exist, match prompt-sources.json hashes, and enforce strict tool boundaries', () => {
-  const promptSources = JSON.parse(fs.readFileSync(path.join(appRoot, 'prompt-sources.json'), 'utf8'));
+test('all 5 Paper Studio role cards exist and enforce strict tool boundaries', () => {
   assert.deepEqual(PAPER_ROLE_IDS, [
     'paper-editor', 'paper-writer', 'paper-referee', 'paper-citation', 'paper-reader',
   ]);
@@ -29,10 +28,7 @@ test('all 5 Paper Studio role cards exist, match prompt-sources.json hashes, and
     assert.equal(card.schemaVersion, 1);
     assert.equal(card.agent.id, `math-${id}`);
     assert.ok(card.prompts.agents.endsWith('\n'));
-    assert.equal(
-      createHash('sha256').update(card.prompts.agents, 'utf8').digest('hex'),
-      promptSources.paperRoles[id].agentsSha256,
-    );
+    assert.ok(card.prompts.identity.trim().length > 0);
   }
 
   // Strict tool boundary invariants:

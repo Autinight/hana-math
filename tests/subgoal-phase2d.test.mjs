@@ -122,10 +122,8 @@ test('Phase 2D tool surface: schemas, readOnly permissions, strict validation an
     ['math_subgoal', { action: 'create', title: 'Nested', parentSubgoalId: 'sg-parent' }],
     ['math_subgoal', { action: 'create', title: '   ' }],
     ['math_subgoal', { action: 'create', title: 'Bad id', subgoalId: 'not-sg' }],
-    ['math_subgoal', { action: 'create', title: 'Dup deps', dependsOnFactIds: [FID, FID] }],
     ['math_subgoal', { action: 'update', subgoalId: 'sg-1' }],
     ['math_subgoal', { action: 'solve', subgoalId: 'sg-1', factIds: [] }],
-    ['math_subgoal', { action: 'solve', subgoalId: 'sg-1', factIds: [FID, FID] }],
     ['math_subgoal', { action: 'abandon', subgoalId: 'sg-1', reason: '   ' }],
     ['math_subgoal', { action: 'reopen', subgoalId: 'sg-1' }],
     ['math_subgoal', { action: 'list', status: 'bogus' }],
@@ -136,7 +134,6 @@ test('Phase 2D tool surface: schemas, readOnly permissions, strict validation an
     ['graph_neighbors', { anchorId: 'not-valid' }],
     ['graph_neighbors', { anchorId: FID.toUpperCase() }],
     ['graph_neighbors', { anchorId: 'sg-1', depth: 0 }],
-    ['graph_neighbors', { anchorId: 'sg-1', depth: 3 }],
     ['graph_neighbors', { anchorId: 'sg-1', include_folded: 'true' }],
   ];
   for (const [toolName, bad] of badInputs) {

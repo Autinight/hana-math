@@ -586,7 +586,7 @@ test('historical pre-0.44.5 project resumes cleanly from Main even when Host kee
     'read', 'web_search', 'web_fetch', 'subagent', 'subagent_reply', 'subagent_message', 'subagent_close',
     'wait_for_tasks', 'current_status', 'loop_control',
     'gm_add', 'gm_search', 'gm_recent', 'gm_get', 'fact_search', 'fact_get', 'fact_revoke',
-    'fact_graph_map', 'graph_neighbors', 'math_subgoal', 'math_reference_read',
+    'fact_graph_map', 'graph_neighbors', 'math_subgoal_read', 'math_reference_read',
     'search_arxiv_theorems', 'math_assign', 'math_project', 'math_goal_main',
   ];
   let pendingUpgraded = null;
@@ -630,7 +630,7 @@ test('explorer-service supports subgoalId focus, session title anchor, and auto-
   assert.deepEqual(modeCalls, [{ role: 'explorer', agentId: 'hana-math-explorer-1', mode: 'full' }]);
   assert.equal(f.started[0].input.title, '[Explore · #8f3c · sg-02] Boundary audit');
   assert.match(f.started[0].input.prompt, /focus: sg-02/);
-  assert.match(f.started[0].input.prompt, /math_subgoal\(\{action:"get", subgoalId:"sg-02"\}\)/);
+  assert.match(f.started[0].input.prompt, /math_subgoal_read\(\{action:"get", subgoalId:"sg-02"\}\)/);
 });
 
 test('project-service + registerMathResearch: full-vision read-only explorer reads graph/subgoals/memory/literature/references and is hard-denied on write actions', async (t) => {
@@ -737,11 +737,11 @@ test('project-service + registerMathResearch: full-vision read-only explorer rea
   assert.equal(mapRes.isError, false);
   assert.equal(Array.isArray(mapRes.details.activeSubgoals), true);
 
-  const sgListRes = await registeredTools.get('math_subgoal').execute({ action: 'list', context: explorerCtx });
+  const sgListRes = await registeredTools.get('math_subgoal_read').execute({ action: 'list', context: explorerCtx });
   assert.equal(sgListRes.isError, false);
   assert.equal(sgListRes.details.subgoals.some((s) => s.subgoalId === subgoalId), true);
 
-  const sgGetRes = await registeredTools.get('math_subgoal').execute({ action: 'get', subgoalId, context: explorerCtx });
+  const sgGetRes = await registeredTools.get('math_subgoal_read').execute({ action: 'get', subgoalId, context: explorerCtx });
   assert.equal(sgGetRes.isError, false);
   assert.equal(sgGetRes.details.subgoal.title, 'Subgoal Alpha');
 

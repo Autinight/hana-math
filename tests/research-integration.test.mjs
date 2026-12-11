@@ -81,12 +81,12 @@ async function integration(t, scenario) {
   for (const { location, content, available } of skillCases) if (available) {
     await fs.mkdir(path.dirname(location), { recursive: true }); await fs.writeFile(location, content);
   }
-  // Copy only project-owned package references and the frozen Python sources.
+  // Copy native package roles, prompts, runtime entrypoints, and Python Core.
   const sourcePackage = path.join(repo, 'packages/hana-math');
-  const manifest = JSON.parse(await fs.readFile(path.join(sourcePackage, 'reference-sources.json'), 'utf8'));
-  const originalWorkerSkills = manifest.files.filter(entry => entry.target.startsWith('roles/worker/skills/'))
-    .map(entry => `references/danus/${entry.source}`);
-  for (const relative of ['reference-sources.json', ...manifest.files.map((entry) => entry.target), ...originalWorkerSkills, 'runtime/research_entry.py']) {
+  for (const relDir of ['roles', 'prompts']) {
+    await fs.cp(path.join(sourcePackage, relDir), path.join(packageRoot, relDir), { recursive: true });
+  }
+  for (const relative of ['runtime/research_entry.py', 'runtime/core_entry.py', 'runtime/research_read_frame.py']) {
     const target = path.join(packageRoot, relative);
     await fs.mkdir(path.dirname(target), { recursive: true });
     await fs.copyFile(path.join(sourcePackage, relative), target);
@@ -382,12 +382,8 @@ async function integration(t, scenario) {
       assert.ok(verifierPaths.shared.factGraph.endsWith('/shared/fact_graph'));
       const index = await fs.readFile(path.join(session.cwd, 'research-workspace.json'), 'utf8');
       const references = JSON.parse(index).files.filter(file => file.kind !== 'dynamic');
-      const allowed = ['agents/contracts/verifier.md', 'danus/core/glossary_global.json', 'LICENSE',
-        ...['check-referenced-statements', 'synthesize-verification-report', 'verify-sequential-statements']
-          .flatMap(skill => ['SKILL.md', 'agents/openai.yaml'].map(leaf => `agents/skills/verify/${skill}/${leaf}`))];
-      assert.deepEqual(references.map(file => file.path).sort(), allowed.sort());
-      for (const file of references) assert.deepEqual(await fs.readFile(path.join(session.cwd, file.path)), await fs.readFile(path.join(packageRoot, file.source)));
-      for (const excluded of ['AGENTS.md', '.agents/skills', 'agents/contracts/main_agent.md', 'agents/contracts/worker.md', 'agents/skills/worker', 'references/danus/.agents/skills/write-paper'])
+      assert.deepEqual(references, []);
+      for (const excluded of ['AGENTS.md', '.agents/skills', 'agents/contracts/main_agent.md', 'agents/contracts/worker.md', 'agents/skills/worker'])
         await assert.rejects(fs.lstat(path.join(session.cwd, excluded)), { code: 'ENOENT' });
       for (const sentinel of Object.values(RESEARCH_INPUT)) assert.ok(!index.includes(sentinel));
       for (const file of ['PROBLEM.md', 'OPERATOR.md', 'TASK.md']) assert.ok(!index.includes(path.join(session.cwd, file)));

@@ -8,7 +8,7 @@ import tempfile
 import unittest
 import uuid
 
-from danus.core.global_memory import GlobalMemory
+from hana_math_engine.core.global_memory import GlobalMemory
 from hana_math_engine import graph_nav as gnav
 from hana_math_engine import memory as mem
 from hana_math_engine import research as r

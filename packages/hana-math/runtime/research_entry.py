@@ -155,7 +155,7 @@ def run(request_arg, result_arg):
             'request ID must match cwd')
     entry = plain(Path(__file__).absolute())
     source = plain(entry.parent.parent / 'engine' / 'src', directory=True)
-    for name in ('danus', 'hana_math_engine'):
+    for name in ('hana_math_engine',):
         tree = plain(source / name, directory=True)
         stack = [os.fspath(tree)]
         while stack:

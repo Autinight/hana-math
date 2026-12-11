@@ -1,6 +1,6 @@
 # Hana Math
 
-Hana Math 将 [Danus](https://github.com/frenzymath/Danus) 的数学研究流程接入 HanaAgent：main 分派任务，worker 提交候选证明，独立 verifier 审阅，通过的事实进入项目事实图。模型核验不等于形式化证明。
+Hana Math 是原生构建在 HanaAgent 上的多角色数学证明系统：main 统筹 `subgoal` DAG 并派工，worker 提交候选证明，独立冷启动 verifier 审阅，全视野只读 explorer 辅助路线规划；通过核验的事实进入项目事实图。模型核验不等于形式化证明。
 
 - [文档总索引](docs/README.md)：开发说明、当前路线图与架构设计。
 - [开始使用](packages/hana-math/README.md)：研究、看板、报告、论文导出与全文数学审稿。
@@ -16,4 +16,4 @@ Hana Math 将 [Danus](https://github.com/frenzymath/Danus) 的数学研究流程
 
 ## 上游许可
 
-保留随相关代码附带的许可证与署名：Danus 见 [引擎许可证](engine/LICENSE) 和 [随包上游许可证](packages/hana-math/references/danus/LICENSE)；看板、数学渲染库及字体见各自目录内的 LICENSE、NOTICE 或 `licenses/` 文件。
+保留随相关代码附带的许可证与署名：引擎底层算法与数据结构保留上游 Apache-2.0 [引擎许可证](engine/LICENSE)；看板、数学渲染库及字体见各自目录内的 LICENSE、NOTICE 或 `licenses/` 文件。

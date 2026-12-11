@@ -123,7 +123,7 @@ def write_state(fd, phase, generation, nonce, length, digest):
 def dispatcher(source, plain):
     # Same package-only source check as the legacy entry, not an import fallback.
     plain(source, directory=True)
-    for name in ('danus', 'hana_math_engine'):
+    for name in ('hana_math_engine',):
         tree = plain(source / name, directory=True)
         stack = [os.fspath(tree)]
         while stack:

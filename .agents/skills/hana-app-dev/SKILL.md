@@ -16,7 +16,7 @@ description: Develop and verify the Hana Math v2 App. Use when changing math_pro
 
 ## 修改与验证
 
-1. 沿 `research-tools.mjs` 的参数和分发、`project-service.mjs` 的授权、`project-report-service.mjs` 的生命周期与归档、`project-report-kinds.mjs` 的报告类型查代码。改变论文流程时查阅[仓库内的 Danus 写作规程](../../../packages/hana-math/references/danus/.agents/skills/write-paper/SKILL.md)。
+1. 沿 `research-tools.mjs` 的参数和分发、`project-service.mjs` 的授权、`project-report-service.mjs` 的生命周期与归档、`paper-studio/` 的论文管线查代码。改变论文流程时查阅[Paper Studio 2.0 方法论](../../../docs/design/paper-studio-2.0-methodology.md)。
 2. 先跑软件测试，用现有夹具覆盖归属、错版、归档损坏和未结算。核对 Host 行为时，读同版本 Hana Server 的 `APPS.md` 或 `APPS_EN.md`、App Creator 的 `references/builder.md` 和 `packages/hana-math/sdk/app-contract/` 类型声明。
 3. 需要验证包或启动时，使用官方 `validate-app.mjs`。静态检查读取清单和资源，`--smoke` 在临时 AppHost 中运行候选包。真实会话、资源授权、模型调用和托管运行时需对应的隔离场景；通用启动检查不会为原生运行或联网自动授权。外部终端使用 App Creator 包装器时，可通过 `HANA_APP_TOOLS_ROOT` 定位官方工具链。
 4. 回报变更文件、实际测试命令和结果、Host 与 SDK 版本、未验环节。真实稿件审稿使用获准的稿件及其原创建会话。按当次授权处理安装和发布。

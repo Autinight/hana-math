@@ -40,16 +40,16 @@ from . import memory as _memory
 from . import subgoal as _subgoal
 from . import subproject as _subproject
 from .project_lock import ProjectLockBusy, lock_project
-from danus.core.factgraph import FactGraph, parse_frontmatter, statement_of
-from danus.core.global_memory import GlobalMemory
-from danus.core.local_memory import LocalMemory
-from danus.core.schema import compute_fact_id
+from hana_math_engine.core.factgraph import FactGraph, parse_frontmatter, statement_of
+from hana_math_engine.core.global_memory import GlobalMemory
+from hana_math_engine.core.local_memory import LocalMemory
+from hana_math_engine.core.schema import compute_fact_id
 from .service import CoreService
 from .vendor.verify_prechecks import run_prechecks
 
 if sys.platform == 'win32':
     from . import windows_io as _win
-    from danus.core._util import utc_now
+    from hana_math_engine.core._util import utc_now
 else:
     _win = None
 

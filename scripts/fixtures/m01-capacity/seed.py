@@ -8,8 +8,8 @@ import sys
 
 package, data, project_id = sys.argv[1:]
 sys.path.insert(0, str(Path(package) / 'engine/src'))
-from danus.core.factgraph import FactGraph, serialize_fact
-from danus.core.schema import Fact, compute_fact_id
+from hana_math_engine.core.factgraph import FactGraph, serialize_fact
+from hana_math_engine.core.schema import Fact, compute_fact_id
 
 graph = FactGraph(Path(data) / 'context/projects' / project_id / 'shared')
 assert not graph.list(), 'refuse nonempty graph seed'

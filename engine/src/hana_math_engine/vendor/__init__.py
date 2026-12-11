@@ -1,1 +1,1 @@
-"""Independent stdlib-only upstream utilities; never import danus.verify."""
+"""Independent stdlib-only verification precheck utilities."""

@@ -126,15 +126,13 @@ function fixture() {
   add(publicAgent('shiraha')); add(publicAgent('second'));
   return { sdk, service, context, calls, store, agents, configs, files, profiles, models, roles, hooks, add, putFile };
 }
-test('derived explorer quotes pinned originals without changing original roles or granting business tools', async () => {
+test('native explorer card enforces read-only boundaries without granting write business tools', async () => {
   const contract = await readExplorerContract();
-  assert.equal(contract.binding.originals.length, 2); assert.equal(explorerCard.skills, undefined);
+  assert.match(contract.binding.adapterContractSha256, /^[a-f0-9]{64}$/);
+  assert.match(contract.binding.adapterIdentitySha256, /^[a-f0-9]{64}$/);
+  assert.equal(explorerCard.skills, undefined);
   assert.deepEqual(Object.keys(RESEARCH_ROLE_TOOLS), ['main', 'worker', 'verifier']); assert.deepEqual(Object.keys(RESEARCH_IO_TOOLS), ['main', 'worker', 'verifier']);
-  for (const [file, pin] of [['roles/main/card.json', 'd87587f3e1031301d4a656e221bc5eb2a0d38b633eb32aed69b3b20c8b7018f0'], ['roles/worker/card.json', '10f1a5fdcfec252ee84a3d834be67c3ce9b9d38422fb5958c7a9c6c811f9a920'], ['roles/verifier/card.json', '03e892645b3b9728b4ee847ab46c9d4c3d882d36e828ea512d48853818d90075'], ['prompt-sources.json', '48d055b57a0ec5c22f60165de37e4efe58531149814d8d3a071f0ad75d837404'], ['reference-sources.json', 'd2cb118ff00eae8129040fdd9998dcb71a0f2dd1bf17c46b64be022545118ddd']]) {
-    assert.equal(createHash('sha256').update(readFileSync(new URL('../packages/hana-math/' + file, import.meta.url))).digest('hex'), pin);
-  }
-  assert.match(explorerCard.prompts.agents, /derived Hana role/); assert.match(explorerCard.prompts.agents, /not an upstream standalone explorer file/);
-  assert.match(explorerCard.prompts.agents, /Subagents are speculative/); assert.match(explorerCard.prompts.agents, /Text-only mathematics is absolute/);
+  assert.match(explorerCard.prompts.agents, /text-only/i);
   const f = fixture(); f.add(ownAgent('hana-math-explorer', 'explorer', { memoryPolicy: { enabled: false } }));
   f.store.set('profile.role.explorer', { agentId: 'hana-math-explorer' });
   const status = await f.service.getRoleToolStatus('explorer'); assert.deepEqual(status.businessTools, []); assert.deepEqual(status.disabledTools, []);

@@ -13,8 +13,8 @@ import unittest
 from unittest.mock import patch
 import uuid
 
-from danus.core.factgraph import FactGraph
-from danus.core.global_memory import GlobalMemory
+from hana_math_engine.core.factgraph import FactGraph
+from hana_math_engine.core.global_memory import GlobalMemory
 from hana_math_engine import dashboard_memory as memory, research
 
 PIN = '6d92e8d415933ca2ef52fd1a4da73fdfcd418f1c:danus/observability/app.py'
@@ -78,7 +78,7 @@ class DashboardMemoryTests(unittest.TestCase):
         gm, fg = GlobalMemory(self.a), FactGraph(self.a)
         a = fg.add(problem_id='project-alpha', author='研究者', statement='平方非负', proof='见 $x^2$。')
         fg.add(problem_id='project-alpha', author='合作者', statement='展开', proof='由平方非负。', predecessors=[a])
-        with patch('danus.core.global_memory.utc_now', side_effect=['2026-01-03T00:00:00Z', '2026-01-01T00:00:00Z',
+        with patch('hana_math_engine.core.global_memory.utc_now', side_effect=['2026-01-03T00:00:00Z', '2026-01-01T00:00:00Z',
                    '2026-01-03T00:00:00Z', *(['2026-01-02T00:00:00Z'] * 6)]):
             first = gm.append('plan', '最新（同刻一）', '思路甲', '研究者', links={'predecessors': [a]})
             gm.append('plan', '旧计划', '', '研究者')

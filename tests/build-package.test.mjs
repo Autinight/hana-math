@@ -97,12 +97,12 @@ test('stages only allowed runtime files with modes, legal files and honest local
   await assert.rejects(buildStage(f.options), /already exists/);
 });
 
-test('stages the complete pinned reference tree and mounted role files byte-for-byte', async (t) => {
+test('stages native role cards, prompts, and runtime files byte-for-byte without Danus archives', async (t) => {
   const f = await fixture(t), app = new URL('../packages/hana-math/', import.meta.url);
-  const map = JSON.parse(await fs.readFile(new URL('reference-sources.json', app)));
-  const selected = ['prompt-sources.json', 'reference-sources.json', 'worker-skill-pins.mjs',
-    'contract-adaptation.mjs', 'context-service.mjs', 'upstream-kickoff.mjs', 'research-service.mjs',
-    'roles/main/card.json', 'roles/worker/card.json', 'roles/verifier/card.json', ...map.files.map(file => file.target)];
+  const selected = [
+    'context-service.mjs', 'research-service.mjs', 'prompts/report-writer.md',
+    'roles/main/card.json', 'roles/worker/card.json', 'roles/verifier/card.json', 'roles/explorer/card.json',
+  ];
   const source = new Map();
   for (const name of selected) {
     const bytes = await fs.readFile(new URL(name, app));
@@ -115,10 +115,7 @@ test('stages the complete pinned reference tree and mounted role files byte-for-
     assert.deepEqual(await fs.readFile(path.join(f.out, name)), bytes, name);
     assert.equal(inventory.files.find(file => file.path === name).sha256, sha(bytes), name);
   }
-  const active = 'roles/worker/skills/query-memory/SKILL.md';
-  const archive = 'references/danus/agents/skills/worker/query-memory/SKILL.md';
-  assert.notEqual(sha(source.get(active)), sha(source.get(archive)));
-  assert.match(source.get(active).toString(), /fact_get\(\{fact_id\}\)/);
+  assert.equal(inventory.files.some(file => file.path.startsWith('references/danus/')), false);
 });
 
 test('a thousand-file Python inventory keeps the bridge descriptor below 16 KiB with a verified reference', async (t) => {

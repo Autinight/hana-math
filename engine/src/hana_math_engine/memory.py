@@ -23,8 +23,8 @@ from pathlib import Path
 import re
 from typing import Any, Callable, Dict, Iterable, List, Optional, Tuple
 
-from danus.core.factgraph import parse_frontmatter, statement_of
-from danus.core.schema import GLOBAL_KINDS
+from hana_math_engine.core.factgraph import parse_frontmatter, statement_of
+from hana_math_engine.core.schema import GLOBAL_KINDS
 
 MODEL_GLOBAL_KINDS: Tuple[str, ...] = tuple(
     kind for kind in GLOBAL_KINDS if kind not in ('verification', 'plan')
