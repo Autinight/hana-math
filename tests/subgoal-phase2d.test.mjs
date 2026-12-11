@@ -208,7 +208,7 @@ test('Phase 2D preserves recovery readiness for both pre-Phase-1 (7 tools) and P
   ];
   const currentApp = [
     'gm_add', 'gm_search', 'gm_recent', 'gm_get', 'fact_search', 'fact_get', 'fact_revoke',
-    'fact_graph_map', 'graph_neighbors', 'math_subgoal', 'math_reference_read', 'search_arxiv_theorems',
+    'fact_graph_map', 'graph_neighbors', 'math_subgoal', 'math_reference_read', 'math_explore', 'search_arxiv_theorems',
     'math_assign', 'math_project', 'math_goal_main',
   ];
 
@@ -411,7 +411,7 @@ test('Phase 2D end-to-end: Project Main + Worker + Verifier + real Python Core (
       async get(id) { return clone(tasks.get(id)); },
       async schedule(input) {
         const scheduleId = `sched-${schedules.size + 1}`;
-        const row = { ...input, pluginId: APP, scheduleId };
+        const row = { ...input, intervalMs: input.intervalMs ?? null, pluginId: APP, scheduleId };
         schedules.set(scheduleId, row);
         return clone(row);
       },

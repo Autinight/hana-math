@@ -32,6 +32,8 @@ const BASE = 'research/runs';
 const MAX_DASHBOARD_HISTORY = 4096, MAX_DASHBOARD_SCAN = 16384;
 const dashboardWriteNonce = /^mutation-[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
 const CONTROL_MS = 10000;
+const WORKER_READ_CALL_MS = 25000;
+const WORKER_READ_ONLY_OPS = new Set(['gm_search', 'gm_recent', 'gm_get', 'fact_search', 'fact_get', 'fact_graph_map', 'graph_neighbors', 'local_memory_read', 'local_memory_search', WORKER_CONTEXT_CORE]);
 const MAX_JSON = 1 << 20;
 const ACTIVE = new Set(['queued', 'running']);
 const ROLES = ['main', 'worker', 'verifier'];
@@ -774,13 +776,30 @@ export async function createResearchService(sdk, { contexts, profiles, createCor
         await store.write(marker.requestFile, encoded({ binding: coreBinding(binding), operation, arguments: args, ...(verification === undefined ? {} : { verification }) }));
         ensure(r); guard();
       }
+      const readOnlyCall = !marker && binding.role === 'worker' && WORKER_READ_ONLY_OPS.has(operation);
+      let readTimer = null, readController = null, onRunAbort = null;
+      let callSignal = signal(r);
+      if (readOnlyCall) {
+        readController = new AbortController();
+        const parentSignal = callSignal;
+        onRunAbort = () => readController.abort();
+        if (parentSignal.aborted) readController.abort();
+        else parentSignal.addEventListener('abort', onRunAbort, { once: true });
+        readTimer = setTimeout(() => readController.abort(), WORKER_READ_CALL_MS);
+        readTimer.unref?.();
+        callSignal = readController.signal;
+      }
       try {
         guard();
         bridge = r.core;
-        attempt = bridge.call(coreBinding(binding), operation, args, verification, enroll ? workerExchangeOptions(signal(r)) : { signal: signal(r) });
+        attempt = bridge.call(coreBinding(binding), operation, args, verification, enroll ? workerExchangeOptions(callSignal) : { signal: callSignal });
         value = await attempt;
         if (marker && value?.write_error) throw Object.assign(failure('FACT_WRITE_FAILED'), { indeterminate: true, coreResult: value });
       } catch (e) { caught = e; latchCapacity(r, e); }
+      finally {
+        if (readTimer) clearTimeout(readTimer);
+        if (onRunAbort) signal(r).removeEventListener('abort', onRunAbort);
+      }
       if (marker) {
         if (caught && !(caught.indeterminate === false && caught.cleanup?.confirmed !== false)) caught.indeterminate = true;
         const receipt = { callTag: marker.callTag, operation, endedAt: Date.now(), ...(caught ? { ok: false, error: errorInfo(caught),
@@ -796,7 +815,10 @@ export async function createResearchService(sdk, { contexts, profiles, createCor
     } catch (e) {
       if (marker && r.meta.pendingMutations.some((m) => m.callTag === marker.callTag)) e.indeterminate = true;
       if (runtimeUnconfirmed(e)) markRuntimeCleanup(r, e, r.core);
-      if (e.indeterminate || e.cleanup?.confirmed === false || r.meta.runtimeCleanupPending) {
+      const readOnlyClean = !marker && binding.role === 'worker' && WORKER_READ_ONLY_OPS.has(operation)
+        && e.cleanup?.confirmed === true && !r.meta.runtimeCleanupPending && !runtimeUnconfirmed(e)
+        && e.coreError?.mutationState !== 'indeterminate';
+      if ((!readOnlyClean && e.indeterminate) || e.cleanup?.confirmed === false || r.meta.runtimeCleanupPending) {
         r.meta.indeterminate = true; r.meta.error ||= errorInfo(e);
         void terminate(r, 'failed', e);
       } else if (r.meta.resourceBlocked) {

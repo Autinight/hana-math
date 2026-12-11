@@ -5,7 +5,7 @@ import { NATIVE_RESEARCH_TOOLS } from './native-literature.mjs';
 import { WORKER_CONTEXT_TOOL } from './worker-context.mjs';
 
 export const RESEARCH_ROLE_TOOLS = Object.freeze({
-  main: Object.freeze(['gm_add', 'gm_search', 'gm_recent', 'gm_get', 'fact_search', 'fact_get', 'fact_revoke', 'fact_graph_map', 'graph_neighbors', 'math_subgoal', 'math_reference_read', 'search_arxiv_theorems']),
+  main: Object.freeze(['gm_add', 'gm_search', 'gm_recent', 'gm_get', 'fact_search', 'fact_get', 'fact_revoke', 'fact_graph_map', 'graph_neighbors', 'math_subgoal', 'math_reference_read', 'math_explore', 'search_arxiv_theorems']),
   worker: Object.freeze(['gm_add', 'gm_search', 'gm_recent', 'gm_get', 'fact_submit', 'fact_search', 'fact_graph_map', 'graph_neighbors', 'math_reference_read', 'search_arxiv_theorems']),
   verifier: Object.freeze(['search_arxiv_theorems']),
 });

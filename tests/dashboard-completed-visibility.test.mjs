@@ -346,3 +346,57 @@ test('paused/stopped projects appear in dashboard switcher and selecting any com
   assert.ok(afterAllPaused.projects.some(p => p.projectId === paused.projectId && p.state === 'paused'));
   assert.ok(afterAllPaused.projects.some(p => p.projectId === live.projectId && p.state === 'paused'));
 });
+
+test('after deferred restart with 0 active projects, pausing one project still exposes all paused/blocked/completed projects in dashboard (never unavailable)', async t => {
+  const f = await fixture(t), guard = () => true;
+  const waitKickoff = async projectId => {
+    for (let i = 0; i < 100; i++) {
+      const g = await f.service.goal('status', { projectId }, origin);
+      if (!g.sendInFlight && g.send?.state === 'accepted') return g;
+      await new Promise(resolve => setTimeout(resolve, 5));
+    }
+    return f.service.goal('status', { projectId }, origin);
+  };
+  const projPaused = await f.create({ problem: 'Will pause after restart', startGoal: true });
+  await waitKickoff(projPaused.projectId);
+  const projDeferred = await f.create({ problem: 'Remains deferred/blocked after restart', startGoal: true });
+  await waitKickoff(projDeferred.projectId);
+  const projCompleted = await f.create({ problem: 'Completed before restart', startGoal: true });
+  const gComp = await waitKickoff(projCompleted.projectId);
+  await f.service.mainGoal('complete', {
+    projectId: projCompleted.projectId, goalId: gComp.goalId, generation: gComp.generation, factIds: ['aaaaaaaaaaaaaaaa'],
+  }, projCompleted.context);
+
+  // Add an unrelated damaged project dir on disk and restart with deferHistoricalWork: true.
+  const brokenDir = path.join(f.dataDir, 'research/projects/project-damaged-other');
+  await fs.mkdir(brokenDir, { recursive: true });
+  await fs.writeFile(path.join(brokenDir, 'project.json'), '{not-valid-json');
+  await f.service.dispose();
+
+  const reopened = await createProjectService(f.sdk, {
+    contexts: f.contexts,
+    profiles: f.profiles,
+    research: f.research,
+    createCore: () => f.core,
+    literature: { search: async () => ({ results: [] }) },
+    deferHistoricalWork: true,
+  });
+  t.after(() => reopened.dispose());
+
+  // User pauses projPaused directly after restart (leaving 0 active projects, 1 paused, 1 deferred/blocked, 1 completed, 1 damaged).
+  const pausedGoal = await reopened.mainGoal('pause', { projectId: projPaused.projectId }, projPaused.context);
+  assert.equal(pausedGoal.state, 'paused');
+
+  const cur = await reopened.workspaceDashboard.current(guard, 'surface-restarted');
+  assert.equal(cur.state, 'saved', `expected saved catalog, got ${JSON.stringify(cur)}`);
+  assert.ok(Array.isArray(cur.projects) && cur.projects.length === 3, `expected all 3 healthy projects, got ${JSON.stringify(cur.projects)}`);
+  const byId = new Map(cur.projects.map(p => [p.projectId, p.state]));
+  assert.equal(byId.get(projPaused.projectId), 'paused');
+  assert.equal(byId.get(projDeferred.projectId), 'blocked');
+  assert.equal(byId.get(projCompleted.projectId), 'completed');
+
+  // Switching between paused and completed projects must also succeed when baseCurrent is unavailable.
+  const selComp = await reopened.workspaceDashboard.select(projCompleted.projectId, guard, 'surface-restarted');
+  assert.equal(selComp.state, 'saved');
+  assert.equal(selComp.projectId, projCompleted.projectId);
+});

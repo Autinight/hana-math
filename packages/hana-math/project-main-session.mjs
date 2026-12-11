@@ -13,11 +13,12 @@ const BASE_BUILTIN_TOOLS = Object.freeze([...NATIVE_RESEARCH_TOOLS, ...LEGACY_TA
 const BUILTIN_TOOLS = Object.freeze([...NATIVE_RESEARCH_TOOLS, ...NATIVE_EXPLORATION_TOOLS, ...LEGACY_TASK_TOOLS, 'current_status', 'loop_control']);
 const MODERN_BASE_BUILTIN_TOOLS = Object.freeze([...NATIVE_RESEARCH_TOOLS, ...MODERN_TASK_TOOLS, 'current_status', 'loop_control']);
 const MODERN_BUILTIN_TOOLS = Object.freeze([...NATIVE_RESEARCH_TOOLS, ...MODERN_EXPLORATION_TOOLS, ...MODERN_TASK_TOOLS, 'current_status', 'loop_control']);
-const APP_TOOLS = Object.freeze(['gm_add', 'gm_search', 'gm_recent', 'gm_get', 'fact_search', 'fact_get', 'fact_revoke', 'fact_graph_map', 'graph_neighbors', 'math_subgoal', 'math_reference_read', 'search_arxiv_theorems', 'math_assign', 'math_project']);
+const APP_TOOLS = Object.freeze(['gm_add', 'gm_search', 'gm_recent', 'gm_get', 'fact_search', 'fact_get', 'fact_revoke', 'fact_graph_map', 'graph_neighbors', 'math_subgoal', 'math_reference_read', 'math_explore', 'search_arxiv_theorems', 'math_assign', 'math_project']);
 const LEGACY_APP_TOOLS = Object.freeze(['gm_add', 'gm_search', 'fact_search', 'fact_revoke', 'search_arxiv_theorems', 'math_assign', 'math_project']);
 const PHASE1_APP_TOOLS = Object.freeze(['gm_add', 'gm_search', 'gm_recent', 'gm_get', 'fact_search', 'fact_revoke', 'search_arxiv_theorems', 'math_assign', 'math_project']);
 const PHASE2_APP_TOOLS = Object.freeze(['gm_add', 'gm_search', 'gm_recent', 'gm_get', 'fact_search', 'fact_revoke', 'fact_graph_map', 'graph_neighbors', 'math_subgoal', 'search_arxiv_theorems', 'math_assign', 'math_project']);
 const PHASE3_APP_TOOLS = Object.freeze(['gm_add', 'gm_search', 'gm_recent', 'gm_get', 'fact_search', 'fact_get', 'fact_revoke', 'fact_graph_map', 'graph_neighbors', 'math_subgoal', 'search_arxiv_theorems', 'math_assign', 'math_project']);
+const PHASE4_APP_TOOLS = Object.freeze(['gm_add', 'gm_search', 'gm_recent', 'gm_get', 'fact_search', 'fact_get', 'fact_revoke', 'fact_graph_map', 'graph_neighbors', 'math_subgoal', 'math_reference_read', 'search_arxiv_theorems', 'math_assign', 'math_project']);
 const BASE_TOOL_NAMES = Object.freeze([...BASE_BUILTIN_TOOLS, ...APP_TOOLS]);
 const TOOL_NAMES = Object.freeze([...BUILTIN_TOOLS, ...APP_TOOLS]);
 const MODERN_BASE_TOOL_NAMES = Object.freeze([...MODERN_BASE_BUILTIN_TOOLS, ...APP_TOOLS]);
@@ -32,12 +33,18 @@ const LEGACY_BASE_GOAL_TOOL_SETS = Object.freeze([
   Object.freeze([...BASE_BUILTIN_TOOLS, ...PHASE1_APP_TOOLS, 'math_goal_main']),
   Object.freeze([...BASE_BUILTIN_TOOLS, ...PHASE2_APP_TOOLS, 'math_goal_main']),
   Object.freeze([...BASE_BUILTIN_TOOLS, ...PHASE3_APP_TOOLS, 'math_goal_main']),
+  Object.freeze([...BASE_BUILTIN_TOOLS, ...PHASE4_APP_TOOLS, 'math_goal_main']),
+  Object.freeze([...MODERN_BASE_BUILTIN_TOOLS, ...PHASE3_APP_TOOLS, 'math_goal_main']),
+  Object.freeze([...MODERN_BASE_BUILTIN_TOOLS, ...PHASE4_APP_TOOLS, 'math_goal_main']),
 ]);
 const LEGACY_GOAL_TOOL_SETS = Object.freeze([
   Object.freeze([...BUILTIN_TOOLS, ...LEGACY_APP_TOOLS, 'math_goal_main']),
   Object.freeze([...BUILTIN_TOOLS, ...PHASE1_APP_TOOLS, 'math_goal_main']),
   Object.freeze([...BUILTIN_TOOLS, ...PHASE2_APP_TOOLS, 'math_goal_main']),
   Object.freeze([...BUILTIN_TOOLS, ...PHASE3_APP_TOOLS, 'math_goal_main']),
+  Object.freeze([...BUILTIN_TOOLS, ...PHASE4_APP_TOOLS, 'math_goal_main']),
+  Object.freeze([...MODERN_BUILTIN_TOOLS, ...PHASE3_APP_TOOLS, 'math_goal_main']),
+  Object.freeze([...MODERN_BUILTIN_TOOLS, ...PHASE4_APP_TOOLS, 'math_goal_main']),
 ]);
 // Host-resolved names only, scoped to this SDK and exact saved binding. Retaining
 // the returned selection on binding.toolSelection also preserves this evidence
@@ -118,6 +125,19 @@ function confirmTarget(names, requested) {
     && CORE_REQUIRED_BUILTINS.every((name) => names.includes(name))
     && hasTaskTool && hasExplorationTool
     && names.every((name) => !UNSAFE_TOOLS.has(name.toLowerCase())), 'TOOL_SELECTION_UNCONFIRMED');
+}
+const MIN_LEGACY_GOAL_APP_TOOLS = LEGACY_APP_TOOLS.length + 1;
+export function hasLiveGoalTools(selection, previousSelection = null) {
+  try {
+    if (!object(selection) || selection.effective !== 'next-turn' || !toolNames(selection.resolved) || !toolNames(selection.pendingToolNames)) return false;
+    const prevReq = Array.isArray(previousSelection?.requested) ? previousSelection.requested : null;
+    if (!prevReq || !prevReq.includes('math_goal_main')) return false;
+    confirmTarget(selection.resolved, BASE_GOAL_TOOL_NAMES);
+    const minBuiltins = CORE_REQUIRED_BUILTINS.length + 1;
+    return selection.resolved.length >= minBuiltins + MIN_LEGACY_GOAL_APP_TOOLS;
+  } catch {
+    return false;
+  }
 }
 function parseUnavailableToolSelection(error) {
   if (error?.code !== 'APP_HOST_ERROR' || error.operation !== 'session:set-active-tools' || typeof error.message !== 'string') return null;
@@ -495,7 +515,13 @@ export async function readProjectMainRecoveryReadiness(sdk, { profiles, binding,
         || sameTools(saved.requested, MODERN_BASE_GOAL_TOOL_NAMES)
         || LEGACY_BASE_GOAL_TOOL_SETS.some(legacy => sameTools(saved.requested, legacy)))), 'TOOL_SELECTION_UNCONFIRMED');
   const requested = [...saved.requested], target = Array.isArray(saved.resolved) ? [...saved.resolved] : null;
-  confirmTools({ sessionId: saved.sessionId, toolNames: target, effective: saved.effective, pendingToolNames: saved.pendingToolNames }, state.sessionId, requested);
+  const savedDeferredUpgrade = hasLiveGoalTools(saved, saved);
+  if (savedDeferredUpgrade) {
+    confirmSelection({ sessionId: saved.sessionId, toolNames: target, effective: saved.effective, pendingToolNames: saved.pendingToolNames }, state.sessionId);
+    confirmTarget(saved.pendingToolNames, requested);
+  } else {
+    confirmTools({ sessionId: saved.sessionId, toolNames: target, effective: saved.effective, pendingToolNames: saved.pendingToolNames }, state.sessionId, requested);
+  }
   const selected = await profiles.getRoleModel('main'); confirmRole(selected);
   check(selected.agentId === state.agentId, 'ROLE_SELECTION_CONFLICT');
   // Do not block historical projects just because the user changed the global default or switched this Main session's model.
@@ -505,8 +531,15 @@ export async function readProjectMainRecoveryReadiness(sdk, { profiles, binding,
   await profiles.syncRolePrompts?.().catch(() => null);
   await confirmIdentity(sdk, state, { verifySavedModel: false });
   const current = await sdk.sessions.getToolSelection({ sessionId: state.sessionId });
-  confirmTools(current, state.sessionId, requested);
-  check(equivalentTools(current.toolNames, target), 'TOOL_SELECTION_UNCONFIRMED');
+  if (savedDeferredUpgrade && current?.effective === 'next-turn' && current?.pendingToolNames !== null) {
+    confirmSelection(current, state.sessionId);
+    confirmTarget(current.toolNames, BASE_GOAL_TOOL_NAMES);
+    confirmTarget(current.pendingToolNames, requested);
+    check(equivalentTools(current.pendingToolNames, saved.pendingToolNames), 'TOOL_SELECTION_UNCONFIRMED');
+  } else {
+    confirmTools(current, state.sessionId, requested);
+    check(equivalentTools(current.toolNames, savedDeferredUpgrade ? saved.pendingToolNames : target), 'TOOL_SELECTION_UNCONFIRMED');
+  }
   const { context, model: configured } = await readLiveMainContext(sdk, state);
   confirmModelCatalog(catalog, configured);
   check((allowBusyMain || (context.isStreaming === false && context.pendingMessageCount === 0))

@@ -4,7 +4,7 @@
 import { randomUUID, createHash } from 'node:crypto';
 import { createContextStore } from './context-service.mjs';
 import { readResearchSessionInfo } from './research-session-info.mjs';
-import { nativeExplorationGuidance, nativeExplorationState, explorerProjection } from './native-exploration.mjs';
+import { managedExplorationGuidance, nativeExplorationState, explorerProjection } from './native-exploration.mjs';
 import { stopScope, stopObservation, combineSettlement } from './worker-stop-reconciliation.mjs';
 import { validateCompletionNarrative } from './paper-studio/project-read-query.mjs';
 
@@ -271,7 +271,7 @@ export async function createMainControlService(sdk, { authorize, getMainBinding,
       + (p.recoveryReview ? 'Restart review: first read math_project status to inspect the original worker assignments and dispatch selections, then decide whether to start new runs. Old runs are not replayed. ' : '')
       + 'Use math_goal_main to acknowledge exact due points with this Goal and generation; delivery acceptance is not an acknowledgement. '
       + 'Before waiting, complete and acknowledge every pending review, including any newer anchored point; wait refuses unacknowledged reviews even if not yet notified. When no immediate reasoning, dispatch or synthesis remains (including while awaiting real worker work), explicitly wait instead of inventing polling work. When real work resumes in an active Goal, use continue_work with the current Goal and generation; this does not resume a paused Goal. '
-      + nativeExplorationGuidance(p.meta.main.exploration ?? 'unknown', p.meta.main.explorer) + ' '
+      + managedExplorationGuidance(p.meta.main.explorer) + ' '
       + 'An exhausted continuation budget cannot be cleared by main actions; deadline reviews remain available. Only creator pause/resume can refresh that budget. '
       + 'Bound main decides Goal completion. The App only checks that canonical fact IDs exist, not that they cover the target; complete does not execute operator finalize or observe its global state.';
     let subSummary = '';
@@ -595,7 +595,9 @@ export async function createMainControlService(sdk, { authorize, getMainBinding,
     p.firstSend = false;
     const generation = p.meta.generation;
     try {
-      await save(p); await subscribe(p); p.ready = true; await arm(p); markMonitorActivation(p, generation);
+      await save(p); await subscribe(p); p.ready = true; await arm(p);
+      check(active(p, generation), p.meta.error || 'MAIN_CONTROL_SCHEDULE_UNCONFIRMED');
+      markMonitorActivation(p, generation);
       return { goalId: p.meta.goalId, generation, controlAt: p.meta.due.control?.at ?? null, auditAt: p.meta.due.audit?.at ?? null };
     } catch (error) {
       await block(p, error);
@@ -865,6 +867,7 @@ export async function createMainControlService(sdk, { authorize, getMainBinding,
       generation: p.meta.generation,
       goalId: p.meta.goalId,
       completion: p.meta.completion ? copy(p.meta.completion) : null,
+      updatedAt: p.meta.completion?.at ?? p.meta.authorization?.at ?? null,
     };
   }
   async function cascadePause(projectId) {
@@ -901,8 +904,27 @@ export async function createMainControlService(sdk, { authorize, getMainBinding,
     check(p.meta.state !== 'completed', 'MAIN_CONTROL_COMPLETED');
     check(!p.historical, 'MAIN_CONTROL_HISTORY_DEFERRED');
   }
-  async function pause(args, ctx) { fields(args, ['projectId']); await auth('pause', args, ctx, ['creator', 'main']); const p = get(args.projectId);
-    checkCanDeactivate(p); return deactivate(p, 'paused', ctx); }
+  async function pause(args, ctx) {
+    fields(args, ['projectId']);
+    await auth('pause', args, ctx, ['creator', 'main']);
+    if (deferHistoricalWork) await prepareProject(args.projectId);
+    const p = get(args.projectId);
+    check(p.meta.state !== 'completed', 'MAIN_CONTROL_COMPLETED');
+    check(!p.resumingHistorical, 'MAIN_CONTROL_RESUME_IN_PROGRESS');
+    if (p.historical) {
+      if (p.alarm && !p.alarm.creating && !p.alarm.meta.id && p.alarm.meta.creation === 'unknown') {
+        p.alarm.meta.creation = 'confirmed';
+        p.alarm.meta.cleanup = { state: 'confirmed', removed: true, scheduleId: null, error: null };
+      }
+      if (p.alarm && !p.alarm.meta.cleanup.removed) {
+        try { await reconcileAlarm(p); } catch { /* cleanupAlarm in deactivate will record error if still unsettled */ }
+      }
+      p.historical = false;
+      p.meta.error = null;
+      if (p.meta.send?.state === 'pending') { p.meta.send.state = 'unknown'; p.meta.send.error = 'MAIN_CONTROL_RESTARTED'; }
+    }
+    return deactivate(p, 'paused', ctx);
+  }
   async function stop(args, ctx) { fields(args, ['projectId', 'force']); check(args.force === undefined || typeof args.force === 'boolean', 'MAIN_CONTROL_INVALID_INPUT');
     await auth('stop', args, ctx, ['creator', 'main']); const p = get(args.projectId); checkCanDeactivate(p); return deactivate(p, 'stopping', ctx, args.force === true); }
   async function complete(args, ctx) {

@@ -1355,9 +1355,8 @@ for (const missingNative of ['read', 'web_search', 'web_fetch', 'subagent', 'sub
   if (['subagent', 'subagent_reply', 'subagent_message', 'subagent_close'].includes(missingNative)) {
     assert.equal(p.status.state, 'ready'); assert.equal(p.status.startup.state, 'accepted');
     assert.deepEqual(p.status.main.toolSelection.exploration, { state: 'unavailable', errorCode: 'APP_HOST_ERROR' });
-    assert.equal(f.calls.sends.length, 1); assert.match(f.calls.sends[0].text, /Native exploratory subagents are unavailable/);
-    assert.doesNotMatch(f.calls.sends[0].text, /Exploratory subagents are for speculative/);
-    assert.match(f.calls.sends[0].text, /worker then verifier/);
+    assert.equal(f.calls.sends.length, 1); assert.match(f.calls.sends[0].text, /math_explore/);
+    assert.match(f.calls.sends[0].text, /worker then verifier|worker assignments that pass the verifier/);
   } else {
     assert.equal(p.status.state, 'unconfirmed'); assert.equal(p.status.main.state, 'unconfirmed'); assert.equal(p.status.main.createState, 'confirmed');
     assert.equal(p.status.main.failurePhase, 'tool-selection'); assert.equal(p.status.error, 'APP_HOST_ERROR'); assert.equal(p.status.startup.state, 'not-sent');
@@ -1373,10 +1372,10 @@ test('startup adapter names actual tools and bounded capabilities without adding
   for (const fragment of ['Matlas theorem index', 'web_search', 'web_fetch', 'startChar/maxLength', 'isError=false', 'precise theorem, hypotheses', 'No executable mathematics', 'separate Host authorization']) assert.ok(message.includes(fragment), fragment);
   for (const fragment of ['Read PROBLEM.md, OPERATOR.md, PATHS.json and CONTEXT.md', 'not CLI execution',
     'danus assign -> math_assign', 'danus start/status/stop -> math_project with the corresponding action',
-    'single full fact reads -> fact_get({fact_id}) (or math_project result', 'gm_add, gm_search, gm_recent, gm_get, fact_search, fact_get, fact_revoke, fact_graph_map, graph_neighbors, math_subgoal and search_arxiv_theorems',
+    'single full fact reads -> fact_get({fact_id}) (or math_project result', 'gm_add, gm_search, gm_recent, gm_get, fact_search, fact_get, fact_revoke, fact_graph_map, graph_neighbors, math_subgoal, math_explore and search_arxiv_theorems',
     'clock.curr_time -> current_status with key="time"', 'create_goal and clock.sleep have no direct entry',
     'Only the operator starts /loop', 'loop_control only manages an already active loop', 'Do not assume automatic timed control beats',
-    'Exploratory subagents are for speculative text-only mathematics', 'access:"read"', 'current_status subagents', 'only one logical worker, worker-1', 'maxRounds=0 (unlimited mathematical rounds)', 'roundTimeoutSeconds=14400 per mathematical round',
+    'math_explore', 'only one logical worker, worker-1', 'maxRounds=0 (unlimited mathematical rounds)', 'roundTimeoutSeconds=14400 per mathematical round',
     'same worker session receives verifier feedback', 'only one candidate may be pending at a time', 'may repeatedly assign and start jobs without per-job approval']) assert.ok(message.includes(fragment), fragment);
   assert.match(message, /^[\x20-\x7e\n]+$/);
   assert.doesNotMatch(message, /at most three turns|one pending candidate per turn|at most three mathematical rounds/);

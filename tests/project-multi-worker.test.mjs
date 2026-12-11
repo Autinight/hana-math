@@ -179,11 +179,11 @@ test('startup message lists both workers for N=2 and keeps the single-worker sen
   const f = await multiWorkerFixture(t); await f.create(); await createTwo(f);
   const [one, two] = f.calls.sends.map(s => s.text);
   assert.ok(one.includes('This session has only one logical worker, worker-1.'));
-  assert.ok(one.includes('Exploratory subagents are for speculative text-only mathematics'));
+  assert.ok(one.includes('math_explore'));
   assert.ok(one.includes('; logical worker worker-1. Read PROBLEM.md'));
   assert.ok(!two.includes('only one logical worker'));
   for (const fragment of ['logical workers worker-1, worker-2. Read PROBLEM.md',
-    'This session has 2 logical workers: worker-1, worker-2.', 'Exploratory subagents are for speculative text-only mathematics', 'Each has its own TASK and local memory',
+    'This session has 2 logical workers: worker-1, worker-2.', 'math_explore', 'Each has its own TASK and local memory',
     'all share global memory and the fact graph', 'math_assign and math_project start require workerId',
     'math_project stop without workerId stops all workers', 'share one project lock']) assert.ok(two.includes(fragment), fragment);
   assert.match(two, /^[\x20-\x7e\n]+$/);

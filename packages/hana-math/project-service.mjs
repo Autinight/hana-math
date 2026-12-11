@@ -15,7 +15,9 @@ import { readResearchSessionInfo, readFastSessionInfo } from './research-session
 import { submissionProjection } from './submission-diagnostics.mjs';
 import { MAX_TIMER_SECONDS, normalizeResearchWorkerPolicy, RESEARCH_WORKER_POLICY_DEFAULTS } from './worker-policy.mjs';
 import { NATIVE_LITERATURE_GUIDANCE } from './native-literature.mjs';
-import { nativeExplorationGuidance } from './native-exploration.mjs';
+import { managedExplorationGuidance } from './native-exploration.mjs';
+import { EXPLORE_TOOL, createExplorerService } from './explorer-service.mjs';
+import { createResearchSessions } from './research-sessions.mjs';
 import { verificationReadBudget } from './verification-read-audit.mjs';
 import { factPageOptions, validateFactPage, FACT_PAGE_GUIDANCE, isCanonicalFact } from './fact-page.mjs';
 import { readManagedIpcUsage, resetManagedDashboardSlot, runtimeFailureInfo, runtimeRejectionInfo, supportsManagedDashboardReads, validProjectDashboardMemorySelection } from './runtime/research-runtime.mjs';
@@ -68,7 +70,7 @@ const FACT_ID = /^[a-f0-9]{16}$/;
 const SUBGOAL_ID = /^sg-[a-z0-9][a-z0-9-]{0,60}$/;
 const DASHBOARD_MAIN_IDENTITY = ['sessionId','sessionPath','agentId','cwd','kind','namespace',
   'visibility','ownerPluginId','state','identityConfirmed','role','phase'];
-const MAIN_TOOLS = new Set(['gm_add', 'gm_search', 'gm_recent', 'gm_get', 'fact_search', 'fact_get', 'fact_revoke', 'fact_graph_map', 'graph_neighbors', 'math_subgoal', REFERENCE_READ_TOOL, 'search_arxiv_theorems']);
+const MAIN_TOOLS = new Set(['gm_add', 'gm_search', 'gm_recent', 'gm_get', 'fact_search', 'fact_get', 'fact_revoke', 'fact_graph_map', 'graph_neighbors', 'math_subgoal', REFERENCE_READ_TOOL, EXPLORE_TOOL, 'search_arxiv_theorems']);
 const PAPER_ID = /^[a-z0-9][a-z0-9-]{0,63}$/, SHA256 = /^[a-f0-9]{64}$/, MAX_TARGET_FACTS = 64;
 const TARGET_KEYS = ['schemaVersion', 'projectId', 'paperId', 'factIds', 'factDigests', 'finalizedBy', 'at'];
 const object = v => v !== null && typeof v === 'object' && !Array.isArray(v) && [Object.prototype, null].includes(Object.getPrototypeOf(v));
@@ -167,7 +169,7 @@ function snapshotPlanData(value, errCode = 'PROJECT_INVALID_INPUT', depth = 0) {
   return array ? entries.map(([, item]) => item) : Object.fromEntries(entries);
 }
 
-export async function createProjectService(sdk, { contexts, profiles, research, createCore, literature, createMainSession = createProjectMainSession, summaryWriter, deferHistoricalWork = false, timeouts = {} } = {}) {
+export async function createProjectService(sdk, { contexts, profiles, research, createCore, literature, createMainSession = createProjectMainSession, summaryWriter, explorerSessions = null, deferHistoricalWork = false, timeouts = {} } = {}) {
   check(contexts?.prepare && contexts?.prepareProjectWorkspace && contexts?.assignWorkerTask && profiles && research?.startWorkerRun
     && research?.projectWorkerStatus && research?.stopProjectWorker && typeof createCore === 'function' && literature?.search
     && typeof createMainSession === 'function', 'PROJECT_DEPENDENCY_MISSING');
@@ -176,6 +178,10 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
   const bounded = (promise, ms = CONTROL_MS) => boundedFor(promise, ms);
   const { dataDir } = sdk;
   const store = createContextStore(dataDir), projects = new Map(), damaged = new Set();
+  const ownedExplorerSessions = explorerSessions ? null : createResearchSessions(sdk);
+  const explorerService = typeof profiles?.getExplorerSelection === 'function'
+    ? createExplorerService({ sdk, sessions: explorerSessions || ownedExplorerSessions, profiles })
+    : null;
   const referenceReader = createProjectReferenceReader({
     sdk,
     store,
@@ -634,10 +640,10 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
       'Query math_project worker_models with projectId and optional offset/limit for the current model directory, supported thinking levels and persistent permission status. Assign a logical worker optional model {provider,id} and thinkingLevel via math_assign; each assignment replaces all pending choices. math_project start overrides supplied fields and inherits the others. Omit choices for saved-role/model defaults; no role preset is changed.',
       WORKER_DISPLAY_TITLE_GUIDANCE,
       FACT_PAGE_GUIDANCE,
-      'The main Core tools are gm_add, gm_search, gm_recent, gm_get, fact_search, fact_get, fact_revoke, fact_graph_map, graph_neighbors, math_subgoal and search_arxiv_theorems. Use math_subgoal to manage flat project subgoals (active/solved/abandoned, optional subgoalId on math_assign), fact_graph_map for the compact flat DAG skeleton, graph_neighbors for 1-2 hop active context, gm_recent/gm_search for compact summaries, gm_get({id}) for a single full finding, and fact_get({fact_id}) for a single full verified fact. clock.curr_time -> current_status with key="time".',
+      'The main Core tools are gm_add, gm_search, gm_recent, gm_get, fact_search, fact_get, fact_revoke, fact_graph_map, graph_neighbors, math_subgoal, math_explore and search_arxiv_theorems. Use math_subgoal to manage flat project subgoals (active/solved/abandoned, optional subgoalId on math_assign), math_explore selectively for on-demand speculative investigation during route planning, fact_graph_map for the compact flat DAG skeleton, graph_neighbors for 1-2 hop active context, gm_recent/gm_search for compact summaries, gm_get({id}) for a single full finding, and fact_get({fact_id}) for a single full verified fact. clock.curr_time -> current_status with key="time".',
       ...(Array.isArray(meta.referenceProjects) && meta.referenceProjects.length ? [formatReferenceProjectsPrompt(meta.referenceProjects, { role: 'main' })] : []),
       NATIVE_LITERATURE_GUIDANCE,
-      nativeExplorationGuidance(binding.toolSelection, binding.explorer),
+      managedExplorationGuidance(binding.explorer),
       'create_goal and clock.sleep have no direct entry here. Use the authorized App Goal adapter instead: math_goal start requires projectId and authorized:true from the creator after explicit operator authorization for long-term research. Either the creator (math_goal resume) or the bound main (math_goal_main resume) may resume a paused, stopped, or parked historical Goal with projectId; parent main may resume delegated subprojects via math_subgoal subproject_resume. Status uses projectId.',
       'Read math_goal_main status for goalId, generation and due.control.at/due.audit.at. As the bound main, acknowledge with projectId, goalId, generation and the exact controlAt and/or auditAt after substantive work; accepted delivery is not acknowledgement.',
       'While the Goal is active, keep reasoning, dispatching and synthesizing under the saved main contract. Perform the 30-minute control beat and four-hour macro audit; read canonical facts/global memory and write master_guidance. Busy delivery does not prove idle or instant preemption.',
@@ -2762,10 +2768,19 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
 
   async function invoke(name, args, ctx) {
     check(MAIN_TOOLS.has(name), 'PROJECT_TOOL_DENIED');
-    if (name !== 'search_arxiv_theorems' && name !== 'math_subgoal' && name !== REFERENCE_READ_TOOL) args = normalizeProjectCoreArguments(name, args);
+    if (name !== 'search_arxiv_theorems' && name !== 'math_subgoal' && name !== REFERENCE_READ_TOOL && name !== EXPLORE_TOOL) args = normalizeProjectCoreArguments(name, args);
     const p = await boundMain(ctx); ready(p);
     if (name === REFERENCE_READ_TOOL) {
       return referenceReader.read(p.meta.projectId, args);
+    }
+    if (name === EXPLORE_TOOL) {
+      check(explorerService !== null, 'EXPLORER_UNAVAILABLE');
+      return explorerService.invoke({
+        projectId: p.meta.projectId,
+        cwd: p.meta.main.cwd,
+        mainAgentId: p.meta.main.agentId,
+        args,
+      }, ctx);
     }
     if (name === 'search_arxiv_theorems') {
       fields(args, ['query', 'num_results'], ['query']); text(args.query);
@@ -3004,6 +3019,8 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
       const outcome = await bounded(reports.dispose()); summaryWriterCleanupPending = outcome.cleanupPending;
       errors.push(...outcome.errors);
     } catch (error) { summaryWriterCleanupPending = true; errors.push({ code: code(error) }); }
+    try { await explorerService?.dispose(); } catch (error) { errors.push({ code: code(error) }); }
+    try { await ownedExplorerSessions?.dispose(); } catch (error) { errors.push({ code: code(error) }); }
     for (const p of projects.values()) {
       p.setupPermit = false; p.nonce = null;
       const ownsSetup = !deferHistoricalWork || freshProjects.has(p);
@@ -3137,6 +3154,7 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
       } else await authorize(p, ctx);
       ready(p);
       check(typeof projectMainSession.ensureProjectMainGoalTools === 'function', 'MAIN_CONTROL_DEPENDENCY_MISSING');
+      const previousToolSelection = p.meta.main?.toolSelection ? copy(p.meta.main.toolSelection) : null;
       const tools = await projectMainSession.ensureProjectMainGoalTools(sdk, { profiles, binding: p.meta.main });
       live(p); check(['ready', 'pending'].includes(tools?.state) && object(tools.selection), 'MAIN_CONTROL_TOOLS_UNCONFIRMED');
       p.meta.main.toolSelection = copy(tools.selection); p.meta.main.explorer = copy(tools.explorer);
@@ -3148,7 +3166,11 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
       if (parentAuthorized) check(isSubproject(p.meta), 'PROJECT_OWNER_DENIED');
       else await authorize(p, ctx);
       ready(p);
-      check(tools?.state === 'ready', tools?.state === 'pending' ? 'MAIN_CONTROL_TOOLS_PENDING' : 'MAIN_CONTROL_TOOLS_UNCONFIRMED');
+      const liveGoalUpgradeOnly = tools?.state === 'pending'
+        && typeof projectMainSession.hasLiveGoalTools === 'function'
+        && projectMainSession.hasLiveGoalTools(tools.selection, previousToolSelection);
+      check(tools?.state === 'ready' || liveGoalUpgradeOnly,
+        tools?.state === 'pending' ? 'MAIN_CONTROL_TOOLS_PENDING' : 'MAIN_CONTROL_TOOLS_UNCONFIRMED');
       live(p); return copy(p.meta.main);
     },
     verifyCompletion: async (ctx, { projectId, factIds }) => {
@@ -3877,13 +3899,27 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
     if (!p) return null;
     return isSubproject(p.meta) ? (projects.get(p.meta.parentProjectId) || p) : p;
   }
+  function hasCatalogFallbackCandidates() {
+    if (closing || disposed) return false;
+    for (const p of projects.values()) {
+      if (isSubproject(p.meta) || !dashboardProjectReliable(p) || !dashboardFollowPermits(p) || !isDashboardProjectPresentOnDisk(p)) continue;
+      const g = goals?.peekState(p.meta.projectId);
+      if ((deferHistoricalWork && g?.historicalDeferred === true)
+        || g?.state === 'completed'
+        || PAUSED_DASHBOARD_STATES.has(g?.state)) {
+        return true;
+      }
+    }
+    return false;
+  }
   const workspaceDashboard = Object.freeze({
     current(guard, surfaceKey = 'default') {
       const resolveWith = async baseCurrent => {
-        if (guard() !== true) return { state: 'unavailable' };
+        if (guard() !== true || closing || disposed) return { state: 'unavailable' };
         const baseReadable = ['active', 'snapshot', 'saved'].includes(baseCurrent?.state);
         const pendingArchiveBlocked = baseCurrent?.state === 'unavailable' && !archive.latest() && archive.barrier?.()?.state === 'pending';
-        if (!baseReadable && baseCurrent?.state !== 'idle' && !pendingArchiveBlocked) {
+        const catalogRecoverable = baseCurrent?.state === 'unavailable' && hasCatalogFallbackCandidates();
+        if (!baseReadable && baseCurrent?.state !== 'idle' && !pendingArchiveBlocked && !catalogRecoverable) {
           dashboardSurfaceSelections.delete(surfaceKey);
           dashboardSubprojectScopes.delete(surfaceKey);
           return baseCurrent;
@@ -3958,10 +3994,11 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
         });
       };
       const finish = baseCurrent => {
-        // Preserve synchronous return on simple idle/unavailable when no deferred/completed goals exist.
+        // Preserve synchronous return on simple idle/unavailable when no deferred/completed/paused goals exist.
         const baseReadable = ['active', 'snapshot', 'saved'].includes(baseCurrent?.state);
         const pendingArchiveBlocked = baseCurrent?.state === 'unavailable' && !archive.latest() && archive.barrier?.()?.state === 'pending';
-        if (!baseReadable && !pendingArchiveBlocked && baseCurrent?.state !== 'idle') {
+        const catalogRecoverable = baseCurrent?.state === 'unavailable' && hasCatalogFallbackCandidates();
+        if (!baseReadable && !pendingArchiveBlocked && !catalogRecoverable && baseCurrent?.state !== 'idle') {
           dashboardSurfaceSelections.delete(surfaceKey);
           dashboardSubprojectScopes.delete(surfaceKey);
           return baseCurrent;
@@ -3995,11 +4032,12 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
       return raw && typeof raw.then === 'function' ? raw.then(finish) : finish(raw);
     },
     async select(targetProjectId, guard, surfaceKey = 'default') {
-      if (guard() !== true) return { state: 'unavailable' };
+      if (guard() !== true || closing || disposed) return { state: 'unavailable' };
       const baseCurrent = await baseWorkspaceDashboard.current(guard);
       const baseReadable = ['active', 'snapshot', 'saved'].includes(baseCurrent?.state);
       const pendingArchiveBlocked = baseCurrent?.state === 'unavailable' && !archive.latest() && archive.barrier?.()?.state === 'pending';
-      if (guard() !== true || (!baseReadable && baseCurrent?.state !== 'idle' && !pendingArchiveBlocked)) {
+      const catalogRecoverable = baseCurrent?.state === 'unavailable' && hasCatalogFallbackCandidates();
+      if (guard() !== true || (!baseReadable && baseCurrent?.state !== 'idle' && !pendingArchiveBlocked && !catalogRecoverable)) {
         return { state: 'unavailable' };
       }
       await prepareDeferredGoalsForCatalog();
@@ -4113,6 +4151,9 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
         }
       } catch { /* the successful Goal result is independent of display */ }
     }
+    if (action === 'stop' && args?.projectId) {
+      await explorerService?.stopProject(args.projectId).catch(() => {});
+    }
     return result;
   }
   async function mainGoal(action, args, ctx) {
@@ -4121,6 +4162,9 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
     // the full currently bound main identity, never the creator or a worker.
     const p = await boundMain(ctx, { readOnly: action === 'status' }); openForBusiness(); check(args?.projectId === p.meta.projectId, 'PROJECT_MAIN_DENIED');
     const result = await runGoalAction(() => goals.invoke(action, args, ctx));
+    if (action === 'stop' || action === 'complete') {
+      await explorerService?.stopProject(p.meta.projectId).catch(() => {});
+    }
     if (action === 'resume' && result?.state === 'active') {
       try {
         const activation = goals.monitorLifecycle(result.projectId)?.activation?.order;

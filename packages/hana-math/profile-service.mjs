@@ -38,6 +38,7 @@ const KNOWN_BUILTIN_PROMPT_SHAS = Object.freeze({
       'f648504faac62eac2074e7cf8ccb54a0cbe0196b43ea83e771dd8d67f86fa750',
       '57c3e2607253da910b0226c692f8e95b572d5e47967104dd20b87820829f6164',
       'f03e2c2ec6e5a54204816765732d0f6e3ccb8aa413e078a8a2c40a63f19237f8',
+      'c33e94fbe7f4cafa780e1a36f8ffab7a68c9d326d457cd1ee98eb6e239cfbb25',
     ]),
   }),
   worker: Object.freeze({
@@ -701,6 +702,7 @@ export function createProfileService(sdk, { now = Date.now, maxRevisions = 128, 
         const catalog = rows(await sdk.models.listAvailable(), 'models').filter((m) => modelRef(m));
         if (!catalog.some(m => equal(modelRef(m), selected.model))) fail('MODEL_NOT_AVAILABLE', 'Explorer saved model is unavailable.', 409);
         return { schemaVersion: 1, state: 'available', role: 'explorer', agentId: selected.agentId, model: selected.model,
+          ...(typeof selected.thinkingLevel === 'string' && selected.thinkingLevel.trim() ? { thinkingLevel: selected.thinkingLevel.trim() } : {}),
           contract: { ...contract.binding, ...explorerPersonaBinding(docs.identity, docs.agentsMd) },
           selectionEvidence: 'saved-role-config-and-persona-readback', actualChildModel: 'unknown', nativeLaunchSupport: 'unverified' };
       } catch (error) { throw hostError(error); }

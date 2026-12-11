@@ -30,7 +30,7 @@ export async function fixture(t, behavior = {}) {
     agents: { list: async () => ({ agents: structuredClone(agents) }) },
     models: { listAvailable: async () => ({ models: [{ provider: 'fixture-provider', id: 'fixture-model' }] }) },
     tools: { list: async ({ scope }) => {
-      assert.equal(scope, 'own'); return ['gm_add', 'gm_search', 'gm_recent', 'gm_get', 'fact_search', 'fact_get', 'fact_revoke', 'fact_graph_map', 'graph_neighbors', 'math_subgoal', 'math_reference_read', 'search_arxiv_theorems', 'math_assign', 'math_project', 'math_goal', 'math_goal_main'].map(name => ({ name, source: { kind: 'app', appId: APP }, availability: { registered: true } }));
+      assert.equal(scope, 'own'); return ['gm_add', 'gm_search', 'gm_recent', 'gm_get', 'fact_search', 'fact_get', 'fact_revoke', 'fact_graph_map', 'graph_neighbors', 'math_subgoal', 'math_reference_read', 'math_explore', 'search_arxiv_theorems', 'math_assign', 'math_project', 'math_goal', 'math_goal_main'].map(name => ({ name, source: { kind: 'app', appId: APP }, availability: { registered: true } }));
     } },
     sessions: {
       async get({ sessionId, sessionPath }) {
@@ -64,7 +64,7 @@ export async function fixture(t, behavior = {}) {
       },
       async setActiveTools({ sessionId, toolNames }) {
         assert.ok([...host.values()].some(s => s.sessionId === sessionId && s.ownerPluginId === APP));
-        const available = new Set(['read', 'web_search', 'web_fetch', 'subagent', 'subagent_reply', 'subagent_message', 'subagent_close', 'wait_for_tasks', 'current_status', 'loop_control', 'gm_add', 'gm_search', 'gm_recent', 'gm_get', 'fact_search', 'fact_get', 'fact_revoke', 'fact_graph_map', 'graph_neighbors', 'math_subgoal', 'math_reference_read', 'search_arxiv_theorems', 'math_assign', 'math_project', 'math_goal_main']);
+        const available = new Set(['read', 'web_search', 'web_fetch', 'subagent', 'subagent_reply', 'subagent_message', 'subagent_close', 'wait_for_tasks', 'current_status', 'loop_control', 'gm_add', 'gm_search', 'gm_recent', 'gm_get', 'fact_search', 'fact_get', 'fact_revoke', 'fact_graph_map', 'graph_neighbors', 'math_subgoal', 'math_reference_read', 'math_explore', 'search_arxiv_theorems', 'math_assign', 'math_project', 'math_goal_main']);
         if (behavior.missingNative) available.delete(behavior.missingNative);
         if (new Set(toolNames).size !== toolNames.length || toolNames.some(name => !available.has(name))) {
           const missing = toolNames.filter(name => !available.has(name));
@@ -86,7 +86,7 @@ export async function fixture(t, behavior = {}) {
         if (behavior.disposeHandler) dispose.disposeAsync = async () => { await behavior.disposeHandler(key); dispose(); }; return dispose; },
       async create(input) {
         calls.tasks.push(input); assert.ok(!Object.hasOwn(input, 'parentSessionId')); assert.ok(!Object.hasOwn(input, 'parentSessionPath'));
-        if (input.scope === 'session') assert.equal(input.callToken, origin.callToken);
+        if (input.scope === 'session') assert.ok(input.callToken === origin.callToken || input.metadata?.role === 'explorer' && typeof input.callToken === 'string' && input.callToken.length > 0);
         else { assert.equal(input.scope, 'app'); assert.equal(input.delivery, 'none'); assert.equal(input.callToken, undefined); }
         const taskId = `task-${calls.tasks.length}`, row = { ...input, taskId, pluginId: APP, status: 'pending',
           parentSessionId: input.scope === 'session' ? 'creator-stable' : null, parentSessionPath: input.scope === 'session' ? origin.sessionPath : null };
@@ -100,7 +100,10 @@ export async function fixture(t, behavior = {}) {
       },
       async get(id) { return structuredClone(tasks.get(id)); },
       ...(multiWorker ? { async getDelivery() { return { state: 'published', delivered: false }; } } : {}),
-      async schedule(input) { calls.schedules.push(input); const scheduleId = `schedule-${calls.schedules.length}`, row = { ...input, intervalMs: input.intervalMs ?? null, scheduleId, pluginId: APP }; schedules.set(scheduleId, row);
+      async schedule(input) {
+        calls.schedules.push(input);
+        if (behavior.scheduleError && input.handlerKey === 'math-project-main-control') throw Object.assign(new Error('opaque schedule failure'), { code: 'HOST_SCHEDULE_FAILED' });
+        const scheduleId = `schedule-${calls.schedules.length}`, row = { ...input, intervalMs: input.intervalMs ?? null, scheduleId, pluginId: APP }; schedules.set(scheduleId, row);
         behavior.onSchedule?.(row);
         if (behavior.autoDispatch && input.handlerKey === 'math-project-setup') await handlers.get(input.handlerKey).run({ kind: 'schedule', ...(behavior.handlerWithoutScheduleId ? {} : { scheduleId }), input: input.payload });
         if (behavior.scheduleReceiptGate) await behavior.scheduleReceiptGate.promise;
@@ -112,8 +115,9 @@ export async function fixture(t, behavior = {}) {
         if (behavior.unscheduleError || !schedules.has(id)) throw Object.assign(new Error('Host schedule deletion failed or schedule not found'), { code: 'APP_HOST_ERROR' });
         schedules.delete(id); return { ok: true };
       },
-      async complete(id, result) { const row = tasks.get(id); row.status = row.scope === 'session' && behavior.completeUnconfirmed ? 'pending' : 'completed'; row.result = result; if (row.scope === 'session') completions.get(row.metadata.projectId)?.resolve(); return structuredClone(row); },
-      async fail(id, error) { const row = tasks.get(id); row.status = 'failed'; if (row.scope === 'session') assert.equal(typeof error, 'string'); row.error = String(error); if (row.scope === 'session') completions.get(row.metadata.projectId)?.resolve(); return structuredClone(row); },
+      async complete(id, result) { const row = tasks.get(id); row.status = row.scope === 'session' && behavior.completeUnconfirmed ? 'pending' : 'completed'; row.result = result; if (row.scope === 'session' && row.metadata?.role !== 'explorer') completions.get(row.metadata.projectId)?.resolve(); return structuredClone(row); },
+      async cancel(id, reason) { const row = tasks.get(id); row.status = 'canceled'; row.reason = String(reason ?? ''); return structuredClone(row); },
+      async fail(id, error) { const row = tasks.get(id); row.status = 'failed'; if (row.scope === 'session') assert.equal(typeof error, 'string'); row.error = String(error); if (row.scope === 'session' && row.metadata?.role !== 'explorer') completions.get(row.metadata.projectId)?.resolve(); return structuredClone(row); },
     },
   };
   const contexts = createContextService(sdk), jobs = new Map(), contextWrites = new Set();
@@ -202,6 +206,7 @@ export async function fixture(t, behavior = {}) {
     // Timing tests are written against short deterministic budgets; production defaults are longer.
     timeouts: behavior.timeouts ?? { controlMs: 10000, coreQueueWaitMs: 10000 },
     ...(multiWorker && behavior.summaryWriter ? { summaryWriter: behavior.summaryWriter } : {}),
+    ...(behavior.explorerSessions ? { explorerSessions: behavior.explorerSessions } : {}),
     ...(behavior.deferHistoricalWork ? { deferHistoricalWork: true } : {}) }); return service; }
   await open();
   t.after(async () => {

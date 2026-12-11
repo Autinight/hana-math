@@ -107,9 +107,9 @@ export async function confirmResearchSessionStop(sdk, record, { allowUnconfirmed
 }
 function validate(input) {
   check(object(input), 'INVALID_INPUT');
-  check(['main', 'worker', 'verifier', 'report-writer', 'reference-auditor', 'reference-verifier', 'paper-reviser',
+  check(['main', 'worker', 'verifier', 'explorer', 'report-writer', 'reference-auditor', 'reference-verifier', 'paper-reviser',
     'paper-writer', 'paper-referee', 'paper-citation', 'paper-reader'].includes(input.role), 'INVALID_ROLE');
-  check(input.turnMode === undefined || input.turnMode === 'controlled' && input.role === 'worker', 'INVALID_TURN_MODE');
+  check(input.turnMode === undefined || input.turnMode === 'controlled' && ['worker', 'explorer'].includes(input.role), 'INVALID_TURN_MODE');
   const selection = input.selection;
   check(object(selection) && text(selection.agentId, 128) && object(selection.model) && text(selection.model.provider) && text(selection.model.id), 'INVALID_SELECTION');
   check(!Object.hasOwn(selection, 'thinkingLevel') || text(selection.thinkingLevel) && selection.thinkingLevel.trim().length > 0 && selection.thinkingLevel !== 'auto', 'INVALID_THINKING_LEVEL');

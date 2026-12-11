@@ -21,14 +21,85 @@ export const CORE_CALL_RESERVATION_BYTES = 2 * LIMIT;
 export const CORE_CALLS_MAX_ENTRIES = 65536;
 // Shared by every bridge in this process. Disk markers retain conservative
 // reservations across restart; absence of .complete means cleanup is unconfirmed.
+export const DEFAULT_MAX_CONCURRENT_RUNTIMES = 3;
+const DEFAULT_CONCURRENCY_RETRY_DELAYS_MS = Object.freeze([100, 250, 500, 1000]);
 const ipcQueues = new Map();
-async function serialIpc(root, operation) {
-  const previous = ipcQueues.get(root) || Promise.resolve();
-  const task = previous.catch(() => {}).then(operation);
-  const tail = task.catch(() => {});
-  ipcQueues.set(root, tail);
-  try { return await task; }
-  finally { if (ipcQueues.get(root) === tail) ipcQueues.delete(root); }
+async function serialIpc(root, operation, { priority = false } = {}) {
+  let q = ipcQueues.get(root);
+  if (!q || typeof q.enqueue !== 'function') {
+    const prior = q;
+    const high = [], normal = [];
+    let running = false;
+    const drain = () => {
+      if (running) return;
+      const next = high.shift() || normal.shift();
+      if (!next) {
+        if (ipcQueues.get(root) === q) ipcQueues.delete(root);
+        return;
+      }
+      running = true;
+      Promise.resolve(prior).catch(() => {}).then(next.op).then(
+        val => { running = false; next.resolve(val); drain(); },
+        err => { running = false; next.reject(err); drain(); },
+      );
+    };
+    q = {
+      enqueue(op, hi) {
+        return new Promise((resolve, reject) => {
+          (hi ? high : normal).push({ op, resolve, reject });
+          drain();
+        });
+      },
+    };
+    ipcQueues.set(root, q);
+  }
+  return q.enqueue(operation, priority);
+}
+const runtimeGates = new WeakMap();
+function runtimeGateFor(sdk, limit) {
+  const key = sdk?.runtime && typeof sdk.runtime === 'object' ? sdk.runtime : null;
+  if (!key) return { active: 0, limit, waiters: [] };
+  let gate = runtimeGates.get(key);
+  if (!gate) { gate = { active: 0, limit, waiters: [] }; runtimeGates.set(key, gate); }
+  return gate;
+}
+function acquireRuntimeSlot(gate, interrupted) {
+  const makeRelease = () => {
+    let released = false;
+    return () => {
+      if (released) return;
+      released = true;
+      gate.active = Math.max(0, gate.active - 1);
+      while (gate.waiters.length && gate.active < gate.limit) {
+        const next = gate.waiters.shift();
+        if (next.cancelled || next.settled) continue;
+        gate.active += 1;
+        next.grant();
+      }
+    };
+  };
+  if (gate.active < gate.limit) {
+    gate.active += 1;
+    return Promise.resolve(makeRelease());
+  }
+  return new Promise((resolve, reject) => {
+    const waiter = {
+      cancelled: false,
+      settled: false,
+      grant() {
+        waiter.settled = true;
+        resolve(makeRelease());
+      },
+    };
+    gate.waiters.push(waiter);
+    interrupted.catch((err) => {
+      if (waiter.settled || waiter.cancelled) return;
+      waiter.cancelled = true;
+      const idx = gate.waiters.indexOf(waiter);
+      if (idx >= 0) gate.waiters.splice(idx, 1);
+      reject(err);
+    });
+  });
 }
 export const PROJECT_FACT_DIGEST_BATCH = 'fact_digest_batch';
 const OPS = new Set(['gm_add', 'gm_search', 'gm_recent', 'gm_get', 'fact_search', 'fact_revoke', 'prepare_submission', 'fact_submit', 'fact_get', 'fact_list', 'fact_list_page', 'subgoal_list', 'subgoal_get', 'subgoal_create', 'subgoal_update', 'subgoal_solve', 'subgoal_abandon', 'subgoal_reopen', 'subgoal_delegate', 'subgoal_undelegate', 'subproject_prepare_seeds', 'subproject_mount_seeds', 'subproject_export_bundle', 'subproject_import_bundle', 'subproject_provenance', 'fact_graph_map', 'graph_neighbors', PROJECT_FACT_DIGEST_BATCH, 'dashboard_factgraph', 'dashboard_memory', 'local_memory_append', 'local_memory_read', 'local_memory_search', WORKER_CONTEXT_CORE]);
@@ -131,7 +202,7 @@ export function projectWorkerResultOptions(binding, operation) {
   projectWorkerResultCalls.set(options, { binding, operation });
   return options;
 }
-const workerExchangeOps = new Set(['gm_add', 'fact_submit', 'gm_search', 'gm_recent', 'gm_get', 'fact_search', 'local_memory_read', 'local_memory_search', 'prepare_submission', 'fact_get', WORKER_CONTEXT_CORE]);
+const workerExchangeOps = new Set(['gm_add', 'fact_submit', 'gm_search', 'gm_recent', 'gm_get', 'fact_search', 'fact_graph_map', 'graph_neighbors', 'local_memory_read', 'local_memory_search', 'prepare_submission', 'fact_get', WORKER_CONTEXT_CORE]);
 export function projectExchangeOptions(signal) {
   const options = Object.freeze({ signal }); projectExchangeCalls.add(options); return options;
 }
@@ -330,21 +401,24 @@ async function ipcUsage(dataRoot, root, capacity, guard = noGuard) {
     // Ignore OS metadata dotfiles (e.g. macOS .DS_Store / AppleDouble) at the root.
     if (name === '.DS_Store' || name.startsWith('._')) continue;
     const directory = path.join(root, name);
-    await safe(dataRoot, directory); guard();
+    const dirInfo = await fs.lstat(directory); guard();
+    if (dirInfo.isSymbolicLink() || !dirInfo.isDirectory()) throw fault('PATH_INVALID', 'Unsafe file path');
+    if (onWindows && !samePath(await fs.realpath(directory), directory)) throw fault('PATH_INVALID', 'Path is not canonical');
     directories++;
     let actual = 0, complete = false;
     const pending = [directory];
     while (pending.length) {
       const parent = pending.pop();
-      await safe(dataRoot, parent); guard();
       for (const child of await fs.readdir(parent)) {
         guard();
         const target = path.join(parent, child), info = await fs.lstat(target);
         guard();
         if (++entries > CORE_CALLS_MAX_ENTRIES) throw capacity('entry-limit', 'Unsafe or excessive managed IPC entries');
         if (info.isSymbolicLink() || (!info.isDirectory() && (!info.isFile() || info.nlink !== 1))) throw capacity('unsafe-entry', 'Unsafe or excessive managed IPC entries');
-        if (info.isDirectory()) { directories++; pending.push(target); }
-        else {
+        if (info.isDirectory()) {
+          if (onWindows && !samePath(await fs.realpath(target), target)) throw fault('PATH_INVALID', 'Path is not canonical');
+          directories++; pending.push(target);
+        } else {
           actual += info.size;
           if (parent === directory && child === '.complete') {
             if (info.size !== 0 || !privateMode(info) || onWindows && !samePath(await fs.realpath(target), target))
@@ -470,7 +544,7 @@ async function settleIpc(s) {
       if (s.launch.windows) await safe(s.dataRoot, marker, 'file', true);
     }
     await closeMarker(); // Close failures must never enter the open/EEXIST catch.
-  });
+  }, { priority: true });
 }
 const PHASES = new Set(['validation', 'installation', 'data-root', 'request', 'start', 'watch', 'get', 'result', 'cleanup', 'cleanup-start', 'cleanup-get', 'cleanup-stop', 'cleanup-watch', 'cleanup-reader', 'cleanup-pending', 'cleanup-marker', 'dispose']);
 const START_OUTCOMES = new Set(['not-attempted', 'rejected-before-spawn', 'acknowledged', 'unknown']);
@@ -622,7 +696,7 @@ export const resetManagedDashboardSlot = (createCore, projectId) => managedDashb
 
 // Composition used by the App entry and the isolated end-to-end fixture.
 // The host supplies one dedicated child per App instance. No startup IO.
-export function createAppResearchCore(sdk, { packageRoot = ROOT, timeoutMs, cleanupTimeoutMs } = {}) {
+export function createAppResearchCore(sdk, { packageRoot = ROOT, timeoutMs, cleanupTimeoutMs, maxConcurrentRuntimes, concurrencyRetryDelaysMs } = {}) {
   const owner = createManagedReadOwner(sdk), dataDir = sdk.dataDir;
   let closed = false;
   // Only this composition can enroll a new exchange. Never infer whole-root
@@ -630,12 +704,15 @@ export function createAppResearchCore(sdk, { packageRoot = ROOT, timeoutMs, clea
   const supported = process.platform === 'darwin' && process.arch === 'arm64';
   const ownsNewExchange = supported ? data => !closed && data === dataDir && sdk.dataDir === dataDir : null;
   const createCore = ({ taskId } = {}) => buildResearchRuntime(sdk, { packageRoot, timeoutMs, cleanupTimeoutMs, taskId,
-    managedReadOwner: owner }, ownsNewExchange);
+    managedReadOwner: owner, maxConcurrentRuntimes, concurrencyRetryDelaysMs }, ownsNewExchange);
   if (supported) managedDashboardFactories.set(createCore, owner);
   return Object.freeze({ createCore, dispose: () => { closed = true; return owner.dispose(); } });
 }
 export function createResearchRuntime(sdk, options) { return buildResearchRuntime(sdk, options); }
-function buildResearchRuntime(sdk, { packageRoot = ROOT, platform = process.platform, arch = process.arch, timeoutMs = 60000, cleanupTimeoutMs = 12000, taskId, withExclusiveReadScratch, managedReadOwner } = {}, ownsNewExchange) {
+function buildResearchRuntime(sdk, { packageRoot = ROOT, platform = process.platform, arch = process.arch, timeoutMs = 60000, cleanupTimeoutMs = 12000, taskId, withExclusiveReadScratch, managedReadOwner, maxConcurrentRuntimes = DEFAULT_MAX_CONCURRENT_RUNTIMES, concurrencyRetryDelaysMs = DEFAULT_CONCURRENCY_RETRY_DELAYS_MS } = {}, ownsNewExchange) {
+  const runtimeLimit = Number.isSafeInteger(maxConcurrentRuntimes) && maxConcurrentRuntimes > 0 ? maxConcurrentRuntimes : DEFAULT_MAX_CONCURRENT_RUNTIMES;
+  const retryDelaysMs = Array.isArray(concurrencyRetryDelaysMs) ? concurrencyRetryDelaysMs.filter((n) => Number.isSafeInteger(n) && n >= 0) : DEFAULT_CONCURRENCY_RETRY_DELAYS_MS;
+  const runtimeGate = runtimeGateFor(sdk, runtimeLimit);
   const prepareRead = managedReadOwner === undefined ? null : managedReadOwnerFor(managedReadOwner, sdk);
   const prepareDashboardRead = managedReadOwner === undefined ? null : managedDashboardReadOwnerFor(managedReadOwner, sdk);
   // Internal construction dependency, deliberately absent at the production entry.
@@ -801,6 +878,7 @@ function buildResearchRuntime(sdk, { packageRoot = ROOT, platform = process.plat
       }
       if (s.pendingRpc.size) { try { await within('cleanup-pending', () => Promise.allSettled([...s.pendingRpc])); } catch (e) { errors.push(e); } }
       const processSettled = s.terminal || ['not-attempted', 'rejected-before-spawn'].includes(s.startOutcome);
+      if (processSettled && s.releaseSlot) { const release = s.releaseSlot; s.releaseSlot = null; release(); }
       if (!processSettled && !s.id) errors.push(Object.assign(fault('UNKNOWN_START', 'No confirmed runtime identity or pre-spawn rejection'), { phase: 'cleanup-start' }));
       const settled = !s.preparing && !s.startPending && !s.watchPending && !s.pendingRpc.size && !s.readers.size && processSettled;
       if (!settled && !errors.length) errors.push(Object.assign(fault('CLEANUP_PENDING', 'Owned work remains unsettled'), { phase: 'cleanup-pending' }));
@@ -847,7 +925,7 @@ function buildResearchRuntime(sdk, { packageRoot = ROOT, platform = process.plat
   async function execute(s, request, signal) {
     const race = (p) => Promise.race([p, s.interrupted]);
     const abort = () => s.cancel(fault('CANCELLED', 'Host cancelled research call'));
-    let timer, scratchValue, exchangeValue, busyError, graphFallbackError;
+    let timer, releaseSlot = null, scratchValue, exchangeValue, busyError, graphFallbackError;
     s.preparing = true;
     try {
       if (disposed) throw fault('DISPOSED', 'Bridge disposed');
@@ -864,6 +942,12 @@ function buildResearchRuntime(sdk, { packageRoot = ROOT, platform = process.plat
       const rel = path.relative(packageRoot, data), inverse = path.relative(data, packageRoot);
       if (!rel || (launch.windows ? insideRoot(packageRoot, data) || insideRoot(data, packageRoot) : !rel.startsWith('..') || !inverse.startsWith('..')))
         throw fault('PATH_INVALID', 'Install/data overlap');
+      // Bound simultaneous Host managed runtimes across the whole App below Hana's
+      // per-App hard cap (4), preventing APP_RUNTIME_CONCURRENCY_LIMIT storms under
+      // multi-worker + dashboard load. Queued cancellation stays clean (not-attempted).
+      releaseSlot = await acquireRuntimeSlot(runtimeGate, s.interrupted);
+      s.releaseSlot = () => { if (releaseSlot) { const release = releaseSlot; releaseSlot = null; release(); } };
+      if (s.cancelled) throw s.cancelled;
       // Serialize scan + reservation + directory creation across bridge instances.
       // Do not race this allocation against cancellation: cleanup must see any
       // directory it creates before deciding that no process could write there.
@@ -896,20 +980,39 @@ function buildResearchRuntime(sdk, { packageRoot = ROOT, platform = process.plat
       s.preparing = false; s.preparedResolve();
       s.phase = 'start'; s.startPending = true;
       s.startPromise = Promise.resolve().then(async () => {
-        if (s.cancelled) throw s.cancelled;
-        s.viewGuard?.();
-        s.startOutcome = 'unknown';
+        const isPreSpawnRejection = (e) =>
+          (e?.code === 'APP_CAPABILITY_DENIED' && e.capability === 'app/runtime.execute' && e.operation === 'runtime.start')
+          || (e?.code === 'APP_RUNTIME_CONCURRENCY_LIMIT' && (!e.operation || e.operation === 'runtime.start'));
         let info;
-        // Only this precise SDK start rejection is a host guarantee of no spawn.
-        // A denial from get/watch/stop or a generic transport error is not one.
+        // Only verified pre-spawn Host rejections prove no process was spawned.
         // Only the trusted constructor can bind an App task. No ambient token or
         // extra roots are supplied; Host still validates the task and its scope.
-        try { info = await sdk.runtime.start({ runtime: 'command', command: executable, args: ['-I', '-S', '-B', entry, ...args], cwd: directory,
-          profile: launch.profile, network: launch.network, ...(taskId === undefined ? {} : { taskId }) }); }
-        catch (e) {
-          s.startError = e;
-          if (e?.code === 'APP_CAPABILITY_DENIED' && e.capability === 'app/runtime.execute' && e.operation === 'runtime.start') s.startOutcome = 'rejected-before-spawn';
-          throw e;
+        const maxAttempts = 1 + retryDelaysMs.length;
+        for (let attempt = 0; attempt < maxAttempts; attempt++) {
+          if (s.cancelled) throw s.cancelled;
+          s.viewGuard?.();
+          s.startOutcome = 'unknown';
+          try {
+            info = await sdk.runtime.start({ runtime: 'command', command: executable, args: ['-I', '-S', '-B', entry, ...args], cwd: directory,
+              profile: launch.profile, network: launch.network, ...(taskId === undefined ? {} : { taskId }) });
+            break;
+          } catch (e) {
+            s.startError = e;
+            if (isPreSpawnRejection(e)) s.startOutcome = 'rejected-before-spawn';
+            if (e?.code === 'APP_RUNTIME_CONCURRENCY_LIMIT' && (!e.operation || e.operation === 'runtime.start')
+              && attempt < retryDelaysMs.length && !s.cancelled) {
+              const delayMs = retryDelaysMs[attempt];
+              let retryTimer;
+              try {
+                await Promise.race([
+                  new Promise((resolve) => { retryTimer = setTimeout(resolve, delayMs); retryTimer.unref?.(); }),
+                  s.interrupted,
+                ]);
+              } finally { clearTimeout(retryTimer); }
+              continue;
+            }
+            throw e;
+          }
         }
         const acknowledged = status(s, info); s.startOutcome = 'acknowledged'; return acknowledged;
       });
@@ -922,6 +1025,7 @@ function buildResearchRuntime(sdk, { packageRoot = ROOT, platform = process.plat
       }
       s.phase = 'get';
       const final = await race(rpc(s, 'get'));
+      if (s.terminal && s.releaseSlot) { const release = s.releaseSlot; s.releaseSlot = null; release(); }
       if (final.state !== 'exited' || final.exitCode !== 0 || final.signal) throw fault('FAILED', 'Research process did not exit successfully');
       s.phase = 'result';
       let envelope;
@@ -961,6 +1065,8 @@ function buildResearchRuntime(sdk, { packageRoot = ROOT, platform = process.plat
       s.preparing = false; s.preparedResolve();
       clearTimeout(timer); signal?.removeEventListener('abort', abort);
       const result = await cleanup(s);
+      if (s.releaseSlot) { const release = s.releaseSlot; s.releaseSlot = null; release(); }
+      else if (releaseSlot) { const release = releaseSlot; releaseSlot = null; release(); }
       if (s.frame) {
         const settled = !s.cancelled && !signal?.aborted && s.startOutcome === 'acknowledged' && s.terminal && result.confirmed;
         if (settled && scratchValue && !s.error) {

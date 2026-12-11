@@ -79,3 +79,12 @@ test('math_project create blocks setup Goal if initial kickoff send fails and re
   assert.equal(goal.managed, true);
   assert.equal(goal.state, 'blocked');
 });
+
+test('math_project create refuses to send kickoff if setup Goal alarm arming fails', async t => {
+  const f = await fixture(t, { scheduleError: true });
+  const p = await f.create({ problem: 'opaque alarm failure' });
+  assert.equal(f.calls.sends.length, 0);
+  const goal = await f.service.goal('status', { projectId: p.projectId }, origin);
+  assert.equal(goal.managed, true);
+  assert.equal(goal.state, 'blocked');
+});

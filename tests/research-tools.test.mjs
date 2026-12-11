@@ -18,12 +18,12 @@ const TEXT = 256 * 1024, TOTAL = 1024 * 1024;
 const sha = (bytes) => createHash('sha256').update(bytes).digest('hex');
 const context = { sessionPath: '/fixture/origin-a.jsonl', messageId: null, messageText: null, callToken: 'host-token-fixture-a' };
 const other = { ...context, sessionPath: '/fixture/origin-b.jsonl', callToken: 'host-token-fixture-b' };
-const names = ['math_research', 'gm_add', 'math_worker_context', 'gm_search', 'gm_recent', 'gm_get', 'fact_graph_map', 'graph_neighbors', 'math_subgoal', 'math_reference_read', 'fact_submit', 'fact_search', 'fact_get', 'fact_revoke', 'search_arxiv_theorems', 'math_assign', 'math_local_memory', 'math_verification_report'];
+const names = ['math_research', 'gm_add', 'math_worker_context', 'gm_search', 'gm_recent', 'gm_get', 'fact_graph_map', 'graph_neighbors', 'math_subgoal', 'math_reference_read', 'math_explore', 'fact_submit', 'fact_search', 'fact_get', 'fact_revoke', 'search_arxiv_theorems', 'math_assign', 'math_local_memory', 'math_verification_report'];
 const correct = { verification_report: { summary: 'Software fixture report', critical_errors: [], gaps: [] }, verdict: 'correct', repair_hints: '' };
 const valid = {
   math_research: { action: 'run', problem: 'Software fixture only; no mathematics.' },
   gm_add: { kind: 'plan', claim: 'Fixture claim' }, gm_search: { query: '' }, gm_recent: {}, gm_get: { id: FID },
-  fact_graph_map: {}, graph_neighbors: { anchorId: FID }, math_subgoal: { action: 'list' }, math_reference_read: { action: 'list' },
+  fact_graph_map: {}, graph_neighbors: { anchorId: FID }, math_subgoal: { action: 'list' }, math_reference_read: { action: 'list' }, math_explore: { action: 'list' },
   fact_submit: { statement: 'Fixture statement', proof: 'Fixture proof only' },
   fact_search: { query: '' }, fact_get: { fact_id: FID }, fact_revoke: { fact_id: FID, reason: 'Fixture reason' }, search_arxiv_theorems: { query: 'Software fixture only' },
   math_assign: { task: 'Fixture assignment' }, math_local_memory: { action: 'read' }, math_worker_context: { section: 'assignment' }, math_verification_report: correct,
@@ -801,7 +801,7 @@ test('proof export works with Node filesystem grants limited to the module files
     console.log(JSON.stringify(await control.execute({...${JSON.stringify(request)},context:${JSON.stringify(context)}})));
     await registration.dispose();`;
   const { stdout } = await promisify(execFile)(process.execPath, ['--permission', `--allow-fs-read=${fileURLToPath(moduleUrl)}`, `--allow-fs-read=${fileURLToPath(storeUrl)}`, `--allow-fs-read=${fileURLToPath(runtimeUrl)}`, `--allow-fs-read=${fileURLToPath(pythonLaunchUrl)}`, `--allow-fs-read=${fileURLToPath(ownerUrl)}`, `--allow-fs-read=${fileURLToPath(exchangeUrl)}`, `--allow-fs-read=${fileURLToPath(deliveryProofUrl)}`, `--allow-fs-read=${fileURLToPath(policyUrl)}`, `--allow-fs-read=${fileURLToPath(workersUrl)}`, `--allow-fs-read=${fileURLToPath(pageUrl)}`, `--allow-fs-read=${fileURLToPath(selectionUrl)}`, `--allow-fs-read=${fileURLToPath(operatorUrl)}`,
-    ...['worker-context.mjs', 'worker-skill-pins.mjs', 'project-references.mjs', 'project-core-access.mjs', 'project-graph.mjs', 'paper-studio/project-read-query.mjs'].map(name => `--allow-fs-read=${fileURLToPath(new URL(name, moduleUrl))}`),
+    ...['worker-context.mjs', 'worker-skill-pins.mjs', 'project-references.mjs', 'explorer-service.mjs', 'native-literature.mjs', 'project-core-access.mjs', 'project-graph.mjs', 'paper-studio/project-read-query.mjs'].map(name => `--allow-fs-read=${fileURLToPath(new URL(name, moduleUrl))}`),
     `--allow-fs-read=${f.dataDir}`, `--allow-fs-write=${f.dataDir}`, '--input-type=module', '-e', source], { timeout: 20000 });
   const reply = JSON.parse(stdout); assert.equal(reply.isError, false); assert.equal(reply.details.fileId, 'permission-fixture');
   assert.equal(reply.details.sha256, sha(Buffer.from(f.value.fact.markdown)));
@@ -1434,4 +1434,21 @@ test('direct APP_HOST_ERROR exposes allowlisted hostOperation and hostKind witho
   assert.equal(reply.details.error.hostKind, 'host');
   assert.match(reply.details.error.message, /session:tool-selection/);
   assert.doesNotMatch(JSON.stringify(reply), /PRIVATE_HOST_MESSAGE|\/secret\/path/);
+});
+
+test('MAIN_CONTROL_WORK_DENIED and MAIN_CONTROL_INACTIVE return actionable resume guidance', async t => {
+  const f = await fixture(t, { nativeProjects: true });
+  f.controls.handled = true;
+  f.controls.serviceError = Object.assign(new Error('opaque'), { code: 'MAIN_CONTROL_WORK_DENIED' });
+  const denied = await f.execute('math_assign', { task: 'test work' });
+  assert.equal(denied.isError, true);
+  assert.equal(denied.details.error.code, 'MAIN_CONTROL_WORK_DENIED');
+  assert.match(denied.details.error.message, /math_goal_main\(\{action:"status"/);
+  assert.match(denied.details.error.message, /math_goal_main\(\{action:"resume"/);
+
+  f.projects.mainGoal = async () => { throw Object.assign(new Error('opaque'), { code: 'MAIN_CONTROL_INACTIVE' }); };
+  const inactive = await f.execute('math_goal_main', { action: 'continue_work', projectId: PROJECT, goalId: 'goal-1', generation: 1 });
+  assert.equal(inactive.isError, true);
+  assert.equal(inactive.details.error.code, 'MAIN_CONTROL_INACTIVE');
+  assert.match(inactive.details.error.message, /math_goal_main\(\{action:"resume"/);
 });

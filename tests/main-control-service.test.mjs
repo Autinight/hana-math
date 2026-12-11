@@ -240,6 +240,25 @@ test('deferred completed Goal remains readable with its original negative archiv
   assert.deepEqual(f.calls.map(c => c.name), ['registerHandler', 'disposeHandler']);
 });
 
+test('deferred historical Goal can be paused directly without resuming or sending to Main', async t => {
+  const before = await fixture(t), key = `${BASE}/${PROJECT}.json`;
+  const old = await before.start({ maxAutomaticContinues: 3 });
+  const image = before.files.get(key), schedules = new Map(before.schedules);
+  await before.service.dispose();
+  const f = await fixture(t, {}, { options: { deferHistoricalWork: true }, files: [[key, image]], schedules });
+  const paused = await f.service.pause({ projectId: PROJECT }, f.main);
+  assert.equal(paused.state, 'paused');
+  assert.equal(paused.historicalDeferred, undefined);
+  assert.equal(paused.error, null);
+  assert.equal(paused.generation, old.generation + 1);
+  assert.equal(f.count('send'), 0);
+  assert.equal(f.count('schedule'), 0);
+  assert.equal(f.count('unschedule'), 1);
+  assert.equal(f.service.peekState(PROJECT).state, 'paused');
+  assert.equal(f.service.peekState(PROJECT).historicalDeferred, undefined);
+  await f.service.dispose();
+});
+
 test('explicit creator authorization; real ctx only; public actor/SID/token overrides are rejected without writes', async t => {
   const f = await fixture(t); const valid = { projectId: PROJECT, authorized: true };
   await assert.rejects(f.service.start(valid, f.main), { code: 'MAIN_CONTROL_FORBIDDEN' });
@@ -260,7 +279,7 @@ test('start immediately delivers both reviews to the saved SID, using steer but 
   assert.equal(s.send.state, 'accepted'); assert.equal(f.count('send'), 1);
   const sent = f.calls.find(c => c.name === 'send').input;
   assert.deepEqual(Object.keys(sent).sort(), ['deliverAs', 'sessionId', 'text']); assert.equal(sent.deliverAs, 'steer'); assert.equal(sent.sessionId, BINDING.sessionId);
-  assert.match(sent.text, /Exploratory subagents are for speculative text-only mathematics/);
+  assert.match(sent.text, /math_explore/);
   assert.equal(f.count('subscribe'), 1); assert.equal(f.count('schedule'), 1);
   assert.equal(f.calls.find(c => c.name === 'schedule').input.runAt, n + BEAT);
 });
@@ -269,10 +288,10 @@ test('Goal continuation binds explicit explorer config; legacy children are not 
   const contract = await readExplorerContract(), explorer = { schemaVersion: 1, state: 'available', role: 'explorer', agentId: 'hana-math-explorer', model: { provider: 'fixture', id: 'explorer-model' }, contract: { ...contract.binding, configuredIdentitySha256: 'a'.repeat(64), configuredContractSha256: 'b'.repeat(64) } };
   const f = await fixture(t, { binding: { explorer } }); await f.start(); await f.settled();
   const prompt = f.calls.find(c => c.name === 'send').input.text;
-  assert.match(prompt, /"agent":"hana-math-explorer"/); assert.match(prompt, /"model":"fixture\/explorer-model"/); assert.match(prompt, /actual child.model evidence|actual child model remain unverified/);
-  assert.match(prompt, /never relabel, replace or replay/i); assert.doesNotMatch(prompt, /omit agent\/model overrides/);
+  assert.match(prompt, /"tool":"math_explore"/); assert.match(prompt, /"agent":"hana-math-explorer"/); assert.match(prompt, /"model":"fixture\/explorer-model"/);
+  assert.match(prompt, /Use math_explore selectively during route planning/); assert.doesNotMatch(prompt, /omit agent\/model overrides/);
   const old = await fixture(t, { binding: { explorer: undefined } }); await old.start(); await old.settled();
-  assert.match(old.calls.find(c => c.name === 'send').input.text, /Explorer persona\/model has not been confirmed/);
+  assert.match(old.calls.find(c => c.name === 'send').input.text, /App-managed explorer \(math_explore\) persona\/model has not been confirmed/);
   assert.equal(old.count('send'), 1);
 });
 for (const state of ['available', 'unavailable', 'unknown']) test(`native exploration ${state} prompt survives Goal recovery without claiming extra capability`, async t => {
@@ -281,8 +300,7 @@ for (const state of ['available', 'unavailable', 'unknown']) test(`native explor
     exploration: { state, errorCode: state === 'unavailable' ? 'APP_HOST_ERROR' : null } };
   const f = await fixture(t, { toolSelection: selection }); await f.start(); await f.ack();
   const firstText = f.calls.find(c => c.name === 'send').input.text;
-  assert.match(firstText, state === 'available' ? /Exploratory subagents are for speculative/ : state === 'unavailable'
-    ? /Native exploratory subagents are unavailable/ : /availability has not been confirmed/);
+  assert.match(firstText, /App-managed explorer \(math_explore\) persona\/model has not been confirmed/);
   const disk = JSON.parse(f.files.get(BASE + '/' + PROJECT + '.json'));
   assert.equal(disk.main.exploration, state); assert.equal(Object.hasOwn(disk.main, 'toolSelection'), false);
   const seed = { files: new Map(f.files), schedules: new Map(f.schedules), now: f.clock.now() };
@@ -292,8 +310,7 @@ for (const state of ['available', 'unavailable', 'unknown']) test(`native explor
   assert.equal(recovered.state, 'blocked'); assert.equal(g.count('send'), 0);
   await g.service.resume({ projectId: PROJECT }, g.creator); await g.settled();
   assert.equal(g.count('send'), 1);
-  assert.match(g.calls.find(c => c.name === 'send').input.text, state === 'available' ? /Exploratory subagents are for speculative/
-    : state === 'unavailable' ? /Native exploratory subagents are unavailable/ : /availability has not been confirmed/);
+  assert.match(g.calls.find(c => c.name === 'send').input.text, /App-managed explorer \(math_explore\) persona\/model has not been confirmed/);
 });
 
 test('30m/4h deadlines stay anchored; missed periods coalesce once, not across every future boundary', async t => {
@@ -785,7 +802,7 @@ async function automaticContinue(f) {
   const sends = f.count('send'); f.emit({ type: 'agent_start' }); f.end();
   await until(() => f.count('send') === sends + 1);
   const receipt = f.calls.filter(c => c.name === 'send').at(-1).input;
-  assert.match(receipt.text, /Exploratory subagents are for speculative text-only mathematics/);
+  assert.match(receipt.text, /math_explore/);
   return f.settled();
 }
 

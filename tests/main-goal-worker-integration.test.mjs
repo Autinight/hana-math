@@ -541,7 +541,7 @@ test('joint actual Core prepare lock busy allows one explicit same-worker retry 
 test('joint Goal registered start/ack/wait/continue -> four real worker rounds -> canonical completion', options, async t => {
   const f = await fixture(t, { facts: true }), p = await f.create(), g = await f.goal(p);
   const identity = { projectId: p.projectId, goalId: g.goalId, generation: g.generation };
-  assert.match(f.calls.send[0].text, /Exploratory subagents are for speculative text-only mathematics/);
+  assert.match(f.calls.send[0].text, /math_explore/);
   const beforeGuard = f.calls.tools.length;
   await assert.rejects(f.tool('math_goal', { action: 'status', projectId: p.projectId }, p.ctx),
     { code: 'ERR_ASSERTION', message: 'main Goal tool must be selected by the Host fixture' });

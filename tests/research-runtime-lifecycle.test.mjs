@@ -351,7 +351,7 @@ const hostRuntimeCodes = [
   // Current server artifact 1.5.48-beta, bundle/index.js:171552–171570.
   'APP_RUNTIME_CAPABILITY_DENIED', 'APP_RUNTIME_NETWORK_DENIED', 'APP_RUNTIME_NATIVE_DENIED', 'APP_RUNTIME_LOCAL_MACHINE_DENIED',
   'APP_RUNTIME_DISPOSED', 'APP_RUNTIME_SANDBOX_UNAVAILABLE', 'APP_RUNTIME_LOOPBACK_UNSUPPORTED', 'APP_RUNTIME_INVALID_INPUT',
-  'APP_RUNTIME_SCOPE_DENIED', 'APP_RUNTIME_CONCURRENCY_LIMIT', 'APP_RUNTIME_NOT_FOUND', 'APP_RUNTIME_NOT_READY',
+  'APP_RUNTIME_SCOPE_DENIED', 'APP_RUNTIME_NOT_FOUND', 'APP_RUNTIME_NOT_READY',
   'APP_RUNTIME_FETCH_TIMEOUT', 'APP_RUNTIME_FETCH_RESPONSE_TOO_LARGE', 'APP_RUNTIME_SERVICE_STOPPED', 'APP_RUNTIME_SERVICE_UNAVAILABLE',
   'APP_RUNTIME_SERVICE_ID_CONFLICT', 'APP_RUNTIME_SERVICE_OBSERVER_LIMIT',
 ];
@@ -511,4 +511,117 @@ test('pure failure projection rejects unknown fields, getters, paths and unbound
   assert.equal(runtimeFailureInfo(null).requestId, null);
   const valid = runtimeFailureInfo({ code: 'APP_HOST_ERROR', operation: 'runtime.list', kind: 'host', capability: 'app/runtime.execute' });
   assert.equal(valid.operation, null); assert.equal(valid.sdk.operation, 'runtime.list');
+});
+
+test('App-wide concurrency semaphore bounds simultaneous sdk.runtime.start calls across bridges and queues overflow cleanly', async (t) => {
+  const base = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'runtime-conc-')));
+  t.after(() => fs.rm(base, { recursive: true, force: true }));
+  const packageRoot = path.join(base, 'package'), dataDir = path.join(base, 'data'); await fs.mkdir(dataDir);
+  const metadata = { schemaVersion: 1, platform: 'darwin', arch: 'arm64', pythonVersion: '3.12.14', executable: 'dependencies/python/bin/python3' };
+  for (const [name, text] of Object.entries({ 'dependencies/runtime.json': JSON.stringify(metadata), [metadata.executable]: 'opaque', 'runtime/research_entry.py': '# fixture', 'engine/src/hana_math_engine/research.py': '# fixture' })) {
+    const file = path.join(packageRoot, name); await fs.mkdir(path.dirname(file), { recursive: true }); await fs.writeFile(file, text);
+  }
+  await fs.chmod(path.join(packageRoot, metadata.executable), 0o700);
+
+  let active = 0, peak = 0;
+  const runtimes = new Map();
+  const sdk = {
+    dataDir,
+    runtime: {
+      async start(input) {
+        active += 1;
+        peak = Math.max(peak, active);
+        assert.ok(active <= 3, `Expected <=3 concurrent managed runtimes, saw ${active}`);
+        const request = JSON.parse(await fs.readFile(input.args[4], 'utf8'));
+        const info = { runtimeId: request.requestId, runtime: 'command', profile: 'scoped', network: 'none', state: 'ready', exitCode: null };
+        runtimes.set(request.requestId, { info, resultPath: input.args[5] });
+        return info;
+      },
+      async watch(id) {
+        const entry = runtimes.get(id);
+        await new Promise((r) => setTimeout(r, 15));
+        await fs.writeFile(entry.resultPath, JSON.stringify({ schemaVersion: 1, requestId: id, ok: true, result: { id } }), { mode: 0o600 });
+        entry.info = { ...entry.info, state: 'exited', exitCode: 0 };
+        active -= 1;
+        return new Response(JSON.stringify({ type: 'state', runtime: entry.info }) + '\n');
+      },
+      async get(id) { return runtimes.get(id).info; },
+      async stop(id) {
+        const entry = runtimes.get(id);
+        if (entry.info.state !== 'exited' && entry.info.state !== 'stopped') active -= 1;
+        entry.info = { ...entry.info, state: 'stopped' };
+        return entry.info;
+      },
+    },
+  };
+
+  // Three separate bridge instances (e.g. 5 workers + main + dashboard) sharing one sdk.runtime
+  const bridges = Array.from({ length: 6 }, () => createResearchRuntime(sdk, {
+    packageRoot, platform: 'darwin', arch: 'arm64', timeoutMs: 5000, cleanupTimeoutMs: 500, maxConcurrentRuntimes: 3,
+  }));
+  const results = await Promise.all(bridges.map((b, i) => b.call({ ...binding, runId: `run-${i}` }, 'fact_list')));
+  assert.equal(results.length, 6);
+  assert.equal(peak, 3);
+  assert.equal(active, 0);
+  await Promise.all(bridges.map((b) => b.dispose()));
+});
+
+test('cancelling a call while queued behind the runtime semaphore settles cleanly as not-attempted', async (t) => {
+  const gates = [];
+  const f = await fixture(t, {
+    watch: (info) => {
+      const gate = deferred();
+      gates.push({ gate, info });
+      return gate.promise;
+    },
+  }, { maxConcurrentRuntimes: 1, timeoutMs: 5000 });
+
+  const first = f.bridge.call(binding, 'fact_list');
+  await f.watched.promise;
+  const controller = new AbortController();
+  const second = f.bridge.call({ ...binding, runId: 'run-2' }, 'fact_list', {}, undefined, { signal: controller.signal }).catch((e) => e);
+  await new Promise((r) => setTimeout(r, 15));
+  controller.abort();
+  const err = await second;
+  const dto = runtimeFailureInfo(err);
+  assert.equal(dto.code, 'RESEARCH_RUNTIME_CANCELLED');
+  assert.equal(dto.startOutcome, 'not-attempted');
+  assert.equal(dto.cleanup.confirmed, true);
+  assert.equal(dto.indeterminate, false);
+  assert.equal(f.calls.filter((c) => c.method === 'start').length, 1);
+
+  // Release first call so bridge disposes cleanly
+  const finalInfo = { ...gates[0].info, state: 'exited', exitCode: 0 };
+  f.info = finalInfo;
+  gates[0].gate.resolve(new Response(JSON.stringify({ type: 'state', runtime: finalInfo }) + '\n'));
+  await first;
+  await f.bridge.dispose();
+});
+
+test('transient APP_RUNTIME_CONCURRENCY_LIMIT retries with backoff and succeeds cleanly', async (t) => {
+  let attempts = 0;
+  const f = await fixture(t, {
+    start: (info) => {
+      attempts += 1;
+      if (attempts <= 2) throw sdkError('runtime.start', { code: 'APP_RUNTIME_CONCURRENCY_LIMIT', capability: 'app/runtime.execute' });
+      return info;
+    },
+  }, { concurrencyRetryDelaysMs: [5, 5], timeoutMs: 2000 });
+  const result = await f.bridge.call(binding, 'fact_list');
+  assert.deepEqual(result, { facts: [] });
+  assert.equal(attempts, 3);
+  await f.bridge.dispose();
+});
+
+test('exhausted APP_RUNTIME_CONCURRENCY_LIMIT settles cleanly as rejected-before-spawn without indeterminate cleanup failure', async (t) => {
+  const original = sdkError('runtime.start', { code: 'APP_RUNTIME_CONCURRENCY_LIMIT', capability: 'app/runtime.execute' });
+  const f = await fixture(t, { startError: original }, { concurrencyRetryDelaysMs: [5, 5], timeoutMs: 2000 });
+  const error = await f.bridge.call(binding, 'fact_list').catch((e) => e);
+  const dto = runtimeFailureInfo(error);
+  assert.equal(dto.sdk.code, 'APP_RUNTIME_CONCURRENCY_LIMIT');
+  assert.equal(dto.startOutcome, 'rejected-before-spawn');
+  assert.equal(dto.cleanup.confirmed, true);
+  assert.equal(dto.indeterminate, false);
+  assert.equal(f.calls.filter((c) => c.method === 'start').length, 3);
+  await f.bridge.dispose();
 });

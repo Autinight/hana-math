@@ -5,15 +5,15 @@ import { createAppSdk } from '../packages/hana-math/sdk/app-contract/server-clie
 import { readExplorerContract } from '../packages/hana-math/explorer-profile.mjs';
 import { nativeExplorationGuidance, nativeExplorationState } from '../packages/hana-math/native-exploration.mjs';
 import { AppSdkError } from '../packages/hana-math/sdk/app-contract/sdk-error.js';
-import { createProjectMainSession, ensureProjectMainGoalTools, readProjectMainRecoveryReadiness } from '../packages/hana-math/project-main-session.mjs';
+import { createProjectMainSession, ensureProjectMainGoalTools, readProjectMainRecoveryReadiness, hasLiveGoalTools } from '../packages/hana-math/project-main-session.mjs';
 
 const model = { provider: 'fixture-provider', id: 'fixture-model' };
 const NATIVE_EXPLORATION_FIXTURES = ['subagent', 'subagent_reply', 'subagent_message', 'subagent_close'];
 const builtins = ['read', 'web_search', 'web_fetch', 'subagent', 'subagent_reply', 'subagent_message', 'subagent_close', 'wait_for_tasks', 'current_status', 'loop_control'];
-const appTools = ['gm_add', 'gm_search', 'gm_recent', 'gm_get', 'fact_search', 'fact_get', 'fact_revoke', 'fact_graph_map', 'graph_neighbors', 'math_subgoal', 'search_arxiv_theorems', 'math_assign', 'math_project'];
+const appTools = ['gm_add', 'gm_search', 'gm_recent', 'gm_get', 'fact_search', 'fact_get', 'fact_revoke', 'fact_graph_map', 'graph_neighbors', 'math_subgoal', 'math_reference_read', 'math_explore', 'search_arxiv_theorems', 'math_assign', 'math_project'];
 const requested = [...builtins, ...appTools];
 // Opaque names are supplied by the fixture host, never computed by the helper.
-const resolved = [...builtins, 'opaque-a', 'opaque-b', 'opaque-r', 'opaque-g2', 'opaque-c', 'opaque-fg', 'opaque-d', 'opaque-m', 'opaque-n', 'opaque-s', 'opaque-e', 'opaque-f', 'opaque-g'];
+const resolved = [...builtins, 'opaque-a', 'opaque-b', 'opaque-r', 'opaque-g2', 'opaque-c', 'opaque-fg', 'opaque-d', 'opaque-m', 'opaque-n', 'opaque-s', 'opaque-ref', 'opaque-exp', 'opaque-e', 'opaque-f', 'opaque-g'];
 const goalRequested = [...requested, 'math_goal_main'], goalResolved = [...resolved, 'opaque-goal'];
 function fixture(includeGoalTools = false) {
   const identity = { sessionId: 'stable-main-fixture', path: '/fixture/session.jsonl', agentId: 'hana-math-main-saved',
@@ -1163,4 +1163,50 @@ test('createProjectMainSession propagates saved main thinkingLevel to sessions.c
   assert.equal(createCall.input.thinkingLevel, 'high');
   // Since fixture created reply did not echo thinkingLevel, sessions.update fallback also applied it
   assert.deepEqual(updates, [{ sessionId: f.identity.sessionId, thinkingLevel: 'high' }]);
+});
+
+test('hasLiveGoalTools accepts frozen-prefix pending tool upgrade when live Goal tools are already active, and recovery stays valid', async () => {
+  const f = fixture(true);
+  const preExploreRequested = goalRequested.filter((n) => n !== 'math_explore');
+  const preExploreResolved = goalResolved.filter((n) => n !== 'opaque-exp');
+  const previous = {
+    sessionId: f.identity.sessionId,
+    requested: preExploreRequested,
+    resolved: preExploreResolved,
+    effective: 'current',
+    pendingToolNames: null,
+    exploration: { state: 'available', errorCode: null },
+  };
+  const deferredSelection = {
+    sessionId: f.identity.sessionId,
+    requested: [...goalRequested],
+    resolved: [...preExploreResolved],
+    effective: 'next-turn',
+    pendingToolNames: [...goalResolved],
+    exploration: { state: 'available', errorCode: null },
+  };
+  assert.equal(hasLiveGoalTools(deferredSelection, previous), true);
+  assert.equal(hasLiveGoalTools(deferredSelection, deferredSelection), true);
+  // Empty live tools, unsafe tools, or non-Goal previous selection must still fail closed
+  assert.equal(hasLiveGoalTools({ ...deferredSelection, resolved: [] }, previous), false);
+  assert.equal(hasLiveGoalTools({ ...deferredSelection, resolved: [...preExploreResolved, 'exec'] }, previous), false);
+  assert.equal(hasLiveGoalTools(deferredSelection, { ...previous, requested: requested }), false);
+
+  // Recovery readiness accepts both still-pending frozen prefix and promoted-on-reload selection
+  f.binding.toolSelection = structuredClone(deferredSelection);
+  Object.assign(f.replies['session:context'], { isStreaming: false, isCompacting: false, pendingMessageCount: 0 });
+  f.replies['session:tool-selection'] = {
+    sessionId: f.identity.sessionId,
+    toolNames: [...preExploreResolved],
+    effective: 'next-turn',
+    pendingToolNames: [...goalResolved],
+  };
+  assert.deepEqual(await f.recovery(), { ready: true });
+  f.replies['session:tool-selection'] = {
+    sessionId: f.identity.sessionId,
+    toolNames: [...goalResolved],
+    effective: 'current',
+    pendingToolNames: null,
+  };
+  assert.deepEqual(await f.recovery(), { ready: true });
 });
