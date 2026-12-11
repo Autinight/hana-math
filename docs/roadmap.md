@@ -1,6 +1,6 @@
 # 路线图
 
-当前基线：`hana-math v1.0.4`（彻底去 Danus 原生化、全角色契约与动态注入精简、零报错工具归一化中间件、全角色零消耗命名、Explorer 全视野只读参谋、`plan` 移除与 `subgoal` 统一、`subgoal` 隔离下钻、Paper Studio 2.0 以及 Core IPC/磁盘热路径性能优化均已落地）。
+当前基线：`hana-math v1.0.5`（彻底去 Danus 原生化、全角色契约与动态注入精简、零报错工具归一化中间件、全角色零消耗命名、Explorer 全视野只读参谋、`plan` 移除与 `subgoal` 统一、`subgoal` 隔离下钻、Paper Studio 2.0 以及 Core IPC/磁盘热路径性能优化均已落地）。
 
 ## 当前开发重心
 

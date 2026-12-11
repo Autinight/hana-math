@@ -63,14 +63,19 @@ const KNOWN_BUILTIN_PROMPT_SHAS = Object.freeze({
       'd93771ae432a833202801e7adcac6280b9c27728ecad87cea41c0d129ea71c72',
       '2c18f9b76c7f774de2fe9d7ec5f495aa32587b0dc6e3603889e5b644530baefe',
       'f0dcf5a6bbf96104fc502f703cc2a6dd744244c334ace6bd51ced0ed8036f7ed',
+      '09ac476da4c99ea16412a3c68ac051dedcb839ef2e928187eabcb971106ffe21',
     ]),
   }),
   verifier: Object.freeze({
-    identity: new Set(['794084e002af305bb6e10868a6a144add0f986dcffdf501656a42f077d937b49']),
+    identity: new Set([
+      '794084e002af305bb6e10868a6a144add0f986dcffdf501656a42f077d937b49',
+      '6abf50bd591cb4993dc84175d9a92148f8b17305f749084049880eba2574b9b2',
+    ]),
     agentsMd: new Set([
       '0276b34a5370ca5ab609ba1ae9de880a2f0232794733fc4e2e2cd01aee84f6e7',
       '3b2515bbdaf22cecede7c7914b5700dbba7e7ea190055c8a78383ce542397c3d',
       'f862f2ad8bdc71b81bf03d362dfcddd23d89e4a8f2c2ebcfe0a1ff23778310fb',
+      '784e80ac5625f4bacbada85a20ef7d2be6dbeaa89f08ca4842abbef93d10c67c',
     ]),
   }),
   explorer: Object.freeze({
