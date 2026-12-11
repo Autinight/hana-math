@@ -1,6 +1,6 @@
 # 路线图
 
-当前基线：`hana-math v0.45.0`（彻底去 Danus 原生化、全角色契约与动态注入精简、零报错工具归一化中间件、全角色零消耗命名、Explorer 全视野只读参谋、`plan` 移除与 `subgoal` 统一、`subgoal` 隔离下钻、Paper Studio 2.0 以及 Core IPC/磁盘热路径性能优化均已落地）。
+当前基线：`hana-math v1.0.0`（彻底去 Danus 原生化、全角色契约与动态注入精简、零报错工具归一化中间件、全角色零消耗命名、Explorer 全视野只读参谋、`plan` 移除与 `subgoal` 统一、`subgoal` 隔离下钻、Paper Studio 2.0 以及 Core IPC/磁盘热路径性能优化均已落地）。
 
 ## 当前开发重心
 
@@ -8,7 +8,7 @@
 
 | 阶段 | 状态 | 核心交付 | 详细文档 |
 | --- | --- | --- | --- |
-| **原生化（去 Danus）· 契约精简 · 零工具报错** | **已完成（`v0.45.0`）** | 内化 Python Core 移除原 Danus 源码命名空间；删除 `references/danus` 与 5 个上游锁链；新增 `tool-normalizer.mjs` 与自愈错误层；隔离 Explorer `math_subgoal_read` 与 `math_reference_read` label 反查；全角色原生契约/Skills/动态注入大幅精简与 CI 预算卫生门禁 | [架构方案](design/native-contracts-and-zero-error-tools.md) · [施工清单](native-v2-refactor-checklist.md) |
+| **原生化（去 Danus）· 契约精简 · 零工具报错** | **已完成（`v1.0.0`）** | 内化 Python Core 移除原 Danus 源码命名空间；删除 `references/danus` 与 5 个上游锁链；新增 `tool-normalizer.mjs` 与自愈错误层；隔离 Explorer `math_subgoal_read` 与 `math_reference_read` label 反查；全角色原生契约/Skills/动态注入大幅精简与 CI 预算卫生门禁 | [架构方案](design/native-contracts-and-zero-error-tools.md) · [施工清单](native-v2-refactor-checklist.md) |
 | **全角色零消耗命名 & Explorer 只读参谋** | 已完成（`main`） | 全角色 0 Token 自动命名；Explorer 开放 10 个只读项目/文献工具、支持可选 `subgoalId` 与写操作硬拒绝 | [开发说明](development.md) |
 | **`plan` 移除与 `subgoal` 统一** | 已完成（`v0.44.19`） | 全栈移除 `plan` 频道与冗余 Skill；三层锁死 `links.subgoal` 仅接受 `sg-*`/`null`；统一 Main + Worker 单一规划闭环 | [重构方案](design/plan-retirement-and-subgoal-unification.md) |
 | **Phase 1–3：记忆、`subgoal` 与子项目下钻** | 已完成 | 全局记忆分层与两阶段读取、扁平 `subgoal` DAG 与结项自动折叠、`fact_graph_map`/`graph_neighbors` 导航、`subgoal` 隔离下钻与确定性封装合并 | [上下文管理设计](design/context-and-memory-management.md) · [`subgoal` 下钻设计](design/subgoal-drilldown-subprojects.md) |
