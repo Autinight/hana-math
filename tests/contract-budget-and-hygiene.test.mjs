@@ -52,6 +52,8 @@ test('all 9 role cards meet strict byte budgets, preserve core invariants, and h
     assert.doesNotMatch(raw, LEGACY_BANNED_RE, `role ${role} card contains legacy residue`);
     assert.ok(profileSrc.includes(sha256Trim(card.prompts.agents)), `role ${role} current agents SHA missing from KNOWN_BUILTIN_PROMPT_SHAS`);
     assert.ok(profileSrc.includes(sha256Trim(card.prompts.identity)), `role ${role} current identity SHA missing from KNOWN_BUILTIN_PROMPT_SHAS`);
+    assert.equal(card.assets?.avatar, 'avatar.png', `role ${role} card.json must declare assets.avatar = "avatar.png"`);
+    assert.ok(fs.existsSync(path.join(pkgRoot, 'roles', role, 'avatar.png')), `role ${role} missing roles/${role}/avatar.png`);
   }
   assert.ok(totalAgentsBytes <= 17500, `total role prompts.agents ${totalAgentsBytes}B exceeds 17.5KB budget`);
 

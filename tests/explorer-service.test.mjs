@@ -2,6 +2,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import {
+  DEFAULT_EXPLORE_TIMEOUT_MS,
+  MAX_EXPLORE_TIMEOUT_SECONDS,
   EXPLORE_TOOL,
   EXPLORE_APP_READ_TOOLS,
   EXPLORE_TOOL_NAMES,
@@ -176,6 +178,8 @@ function createFakeExplorerFixture({
 }
 
 test('validateExploreInput normalizes null optionals and snake_case aliases and gives actionable errors', () => {
+  assert.equal(DEFAULT_EXPLORE_TIMEOUT_MS, 30 * 60 * 1000);
+  assert.equal(MAX_EXPLORE_TIMEOUT_SECONDS, 1800);
   const spawn = validateExploreInput({
     action: 'spawn',
     task: 'Check whether a boundary counterexample exists for n=4',
@@ -497,8 +501,8 @@ test('managedExplorationGuidance and Main card prompt use selective route-planni
   assert.match(unavail, /never fall back to Shiraha/);
 
   const mainCard = JSON.parse(readFileSync(new URL('../packages/hana-math/roles/main/card.json', import.meta.url), 'utf8'));
-  assert.match(mainCard.prompts.agents, /## On-demand exploratory reasoning \(`math_explore`\)/);
-  assert.match(mainCard.prompts.agents, /leave the explorer lane idle/);
+  assert.match(mainCard.prompts.agents, /## Exploratory Reasoning \(`math_explore`\)/);
+  assert.match(mainCard.prompts.agents, /otherwise keep idle/);
   assert.doesNotMatch(mainCard.prompts.agents, /A freed slot is unused mathematical capacity/);
   assert.doesNotMatch(mainCard.prompts.agents, /Leave the lane idle only when the project is\s+complete/);
 });

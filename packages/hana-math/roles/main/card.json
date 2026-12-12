@@ -22,5 +22,8 @@
         ]
       }
     ]
+  },
+  "assets": {
+    "avatar": "avatar.png"
   }
 }
