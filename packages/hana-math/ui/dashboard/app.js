@@ -355,10 +355,30 @@ function graphPalette(forceRefresh = false) {
     edge: cssRgb('--border-strong'),
     label: cssRgb('--text-secondary'),
     subgoal: {
-      active: { color: mix('--orange', 0.16), borderColor: cssRgb('--orange'), borderWidth: 2, borderType: 'dashed' },
-      solved: { color: mix('--green', 0.16), borderColor: cssRgb('--green'), borderWidth: 2, borderType: 'solid' },
-      abandoned: { color: mix('--text-muted', 0.14), borderColor: cssRgb('--text-muted'), borderWidth: 1.5, borderType: 'dashed' },
-      delegated: { color: mix('--accent', 0.16), borderColor: cssRgb('--accent-strong'), borderWidth: 2, borderType: 'dashed' },
+      active: {
+        color: cssRgb('--orange'),
+        borderColor: cssRgb('--bg-primary'),
+        borderWidth: 1.5,
+        shadowBlur: 6,
+        shadowColor: mix('--orange', 0.28),
+      },
+      solved: {
+        color: mix('--green', 0.86),
+        borderColor: cssRgb('--bg-primary'),
+        borderWidth: 1.2,
+      },
+      abandoned: {
+        color: mix('--text-muted', 0.55),
+        borderColor: cssRgb('--bg-primary'),
+        borderWidth: 1,
+      },
+      delegated: {
+        color: cssRgb('--accent-strong'),
+        borderColor: cssRgb('--bg-primary'),
+        borderWidth: 1.5,
+        shadowBlur: 6,
+        shadowColor: mix('--accent', 0.28),
+      },
     },
     subgoalEdge: cssRgb('--orange'),
     solvedEdge: cssRgb('--green'),
@@ -420,17 +440,50 @@ function factItemStyle(depth, maxDepth, palette, { isSeed = false, isImported = 
 function subgoalItemStyle(status, palette) {
   return palette.subgoal[status] || palette.subgoal.active;
 }
+function subgoalSymbolSize(status) {
+  if (status === 'solved') return 8.5;
+  if (status === 'abandoned') return 7.5;
+  return 11;
+}
+function subgoalEdgeStyle(edgeKind, targetStatus, palette, large = false) {
+  const isSolved = edgeKind === 'subgoal_solved_by' || targetStatus === 'solved';
+  const isAbandoned = !isSolved && targetStatus === 'abandoned';
+  const isDelegated = !isSolved && targetStatus === 'delegated';
+  const color = isSolved ? palette.solvedEdge
+    : isAbandoned ? palette.seedBorder
+    : isDelegated ? palette.importedBorder
+    : palette.subgoalEdge;
+  const opacity = isAbandoned
+    ? (large ? 0.14 : 0.22)
+    : isSolved
+      ? (large ? 0.2 : 0.30)
+      : (large ? 0.26 : 0.40);
+  return {
+    type: 'dashed',
+    width: isSolved || isAbandoned ? 1.05 : 1.2,
+    opacity,
+    curveness: large ? 0 : 0.08,
+    color,
+  };
+}
 export function repaintDashboardTheme() {
   const graphChart = current?.chart;
   if (!graphChart) return;
-  const palette = graphPalette(true), nodes = graphChart.getOption().series[0].data;
+  const palette = graphPalette(true);
+  const seriesOpt = graphChart.getOption().series[0];
+  const nodes = seriesOpt.data || [];
+  const links = seriesOpt.links || [];
   const factNodes = nodes.filter(n => n.nodeKind !== 'subgoal');
   const maxDepth = Math.max(1, ...factNodes.map(n => n.depth || 0));
+  const large = factNodes.length > LARGE_GRAPH_THRESHOLD;
   graphChart.setOption({ tooltip: palette.tooltip, series: [{ lineStyle: { color: palette.edge },
     data: nodes.map(n => n.nodeKind === 'subgoal'
-      ? { ...n, itemStyle: subgoalItemStyle(n.status, palette), label: { ...(n.label || {}), color: palette.label } }
+      ? { ...n, itemStyle: subgoalItemStyle(n.status, palette) }
       : { ...n, itemStyle: factItemStyle(n.depth, maxDepth, palette, n),
-          ...(n.isCompletion ? { label: { ...(n.label || {}), color: palette.completionLabel } } : {}) }) }] });
+          ...(n.isCompletion ? { label: { ...(n.label || {}), color: palette.completionLabel } } : {}) }),
+    links: links.map(l => l.edgeKind
+      ? { ...l, lineStyle: subgoalEdgeStyle(l.edgeKind, l.targetStatus, palette, large) }
+      : l) }] });
 }
 export function factTooltip(data, statement) {
   const tip = el('div');
@@ -642,9 +695,11 @@ function renderGraph(binding, d) {
       const coords = seedCoord(sg.id, dp, sg.dependsOnFactIds);
       nodes.push({
         id: sg.id, name: sg.id, nodeKind: 'subgoal', status: sg.status,
-        symbol: 'roundRect', symbolSize: [28, 16],
+        symbol: 'roundRect', symbolRotate: 45, symbolSize: subgoalSymbolSize(sg.status),
+        z: sg.status === 'active' || sg.status === 'delegated' ? 5 : 3,
         itemStyle: subgoalItemStyle(sg.status, palette),
-        label: { show: true, position: 'top', fontSize: 10, color: palette.label, formatter: () => sg.id },
+        label: { show: false },
+        emphasis: { scale: 1.35, label: { show: false } },
         depth: dp,
         ...coords,
       });
@@ -654,13 +709,15 @@ function renderGraph(binding, d) {
       const srcVisible = factIds.has(e.source) || visibleSubgoalIds.has(e.source);
       const dstVisible = factIds.has(e.target) || visibleSubgoalIds.has(e.target);
       if (!srcVisible || !dstVisible) continue;
+      const targetStatus = binding.subgoals.get(e.target)?.status || null;
       links.push({
-        source: e.source, target: e.target,
-        lineStyle: {
-          type: 'dashed',
-          width: 1.5,
-          opacity: 0.8,
-          color: e.kind === 'subgoal_solved_by' ? palette.solvedEdge : palette.subgoalEdge,
+        source: e.source, target: e.target, edgeKind: e.kind, targetStatus,
+        lineStyle: subgoalEdgeStyle(e.kind, targetStatus, palette, large),
+        emphasis: {
+          lineStyle: {
+            width: 2,
+            opacity: 0.9,
+          },
         },
       });
     }
@@ -694,7 +751,9 @@ function renderGraph(binding, d) {
         force: large
           ? { repulsion: 90, edgeLength: 55, gravity: 0.12, layoutAnimation: false, friction: 0.65 }
           : { repulsion: 160, edgeLength: 80, gravity: 0.06 },
-        label: { show: false }, emphasis: { focus: 'adjacency', label: { show: false } },
+        label: { show: false },
+        emphasis: { focus: 'adjacency', label: { show: false }, lineStyle: { width: 1.8, opacity: 0.9 } },
+        blur: { itemStyle: { opacity: 0.14 }, lineStyle: { opacity: 0.06 } },
         lineStyle: { color: palette.edge, width: 1, opacity: large ? 0.4 : 0.55, curveness: large ? 0 : 0.05 },
         edgeSymbol: ['none', 'arrow'], edgeSymbolSize: 5,
         data: nodes, links: links,

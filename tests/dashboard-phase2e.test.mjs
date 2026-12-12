@@ -451,6 +451,22 @@ test('Phase 2E dashboard UI (app.js): Overview subgoals + worker bindings, Fact 
   toggles[0].onchange();
   assert.deepEqual(lastChartOption.series[0].data.map(n => n.id), [f1, 'sg-step-1', 'sg-step-2']);
   assert.equal(lastChartOption.series[0].links.length, 3);
+  const solvedSgNode = lastChartOption.series[0].data.find(n => n.id === 'sg-step-1');
+  const activeSgNode = lastChartOption.series[0].data.find(n => n.id === 'sg-step-2');
+  assert.equal(activeSgNode.symbol, 'roundRect');
+  assert.equal(activeSgNode.symbolRotate, 45);
+  assert.equal(activeSgNode.symbolSize, 11);
+  assert.equal(activeSgNode.label.show, false);
+  assert.equal(solvedSgNode.symbol, 'roundRect');
+  assert.equal(solvedSgNode.symbolRotate, 45);
+  assert.equal(solvedSgNode.symbolSize, 8.5);
+  assert.equal(solvedSgNode.label.show, false);
+  const activeDepLink = lastChartOption.series[0].links.find(l => l.source === f1 && l.target === 'sg-step-2');
+  const solvedByLink = lastChartOption.series[0].links.find(l => l.source === 'sg-step-1' && l.target === f1);
+  assert.equal(activeDepLink.lineStyle.type, 'dashed');
+  assert.equal(activeDepLink.lineStyle.opacity, 0.4);
+  assert.equal(solvedByLink.lineStyle.opacity, 0.3);
+  assert.equal(activeDepLink.emphasis.lineStyle.opacity, 0.9);
 
   // Clicking active subgoal node renders full subgoal detail panel
   assert.ok(typeof chartClickHandler === 'function');
