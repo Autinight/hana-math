@@ -173,7 +173,7 @@ test('Phase 3A: all 6 negative pre-merge gates (unverified, unconfirmed assumpti
     });
     await proofRefinement.transitionTask({ projectId, taskId: taskA.taskId, toStatus: 'running' });
 
-    // --- Negative Gate 1: Unverified / missing candidate fact ---
+    // --- Negative Gate 1: Unverified / missing candidate fact (M2 exact error code) ---
     await assert.rejects(
       () => proofRefinement.prepareCandidateReview({
         projectId,
@@ -181,7 +181,7 @@ test('Phase 3A: all 6 negative pre-merge gates (unverified, unconfirmed assumpti
         taskId: taskA.taskId,
         candidateRootFactIds: ['deadbeefdeadbeef'],
       }),
-      (err) => err?.code === 'PROOF_FACT_MISSING' || err?.code === 'REFINEMENT_CANDIDATE_UNVERIFIED',
+      (err) => err?.code === 'PROOF_FACT_MISSING',
     );
 
     // Seed new facts for testing gates 2, 4, and valid path
@@ -268,6 +268,35 @@ test('Phase 3A: all 6 negative pre-merge gates (unverified, unconfirmed assumpti
       (err) => err?.code === 'REFINEMENT_DEPENDENCY_CYCLE',
     );
 
+    // --- Negative Gate 3b (Blocker 01 repro): real Core { source, target } transitive replacement cycle ---
+    // Base chain: A -> B_heavy -> C_old. New fact N depends on C_old; replacing B_heavy -> N creates B_heavy -> N -> C_old -> B_heavy!
+    const cycleExtra = seedFacts(sharedRoot, projectId, [
+      { key: 'N_cyclic', preds: ['C_old'], statement: 'Cyclic replacement for B_heavy depending on C_old.' },
+    ], ids);
+    await proofRefinement.recordBranchFact({
+      projectId,
+      branchId: branchA.branchId,
+      taskId: taskA.taskId,
+      factId: cycleExtra.N_cyclic,
+    });
+    const { task: taskCycleCheck } = await proofRefinement.createTask({
+      projectId,
+      branchId: branchA.branchId,
+      type: 'replace',
+      objective: 'Test real Core transitive cycle rejection',
+    });
+    await assert.rejects(
+      () => proofRefinement.prepareCandidateReview({
+        projectId,
+        branchId: branchA.branchId,
+        taskId: taskCycleCheck.taskId,
+        candidateRootFactIds: [cycleExtra.N_cyclic],
+        replacementMap: [{ oldFactId: ids.B_heavy, newFactId: cycleExtra.N_cyclic, relation: 'exact' }],
+      }),
+      (err) => err?.code === 'REFINEMENT_DEPENDENCY_CYCLE',
+      'Transitive cycle B_heavy -> N_cyclic -> C_old -> B_heavy with real Core { source, target } edges must be rejected!',
+    );
+
     // --- Negative Gate 4: Indirect transitive Forbid in candidate closure ---
     await assert.rejects(
       () => proofRefinement.prepareCandidateReview({
@@ -322,6 +351,8 @@ test('Phase 3A: all 6 negative pre-merge gates (unverified, unconfirmed assumpti
         taskId: taskA.taskId,
         decision: 'merge_promote',
         confirmed: true,
+        expectedReviewId: reviewRes.reviewId,
+        expectedReviewDigest: reviewRes.reviewDigest,
       }),
       (err) => err?.code === 'REFINEMENT_BASELINE_CONFLICT',
     );
@@ -501,7 +532,7 @@ test('Phase 3B: deterministic closure recomputation, natural Prune Preview (non-
     // Separate Main qualitative commentary
     assert.equal(diff.commentary, 'Eliminates spectral lemma B and heavy external citation Ref-Heavy-2.');
 
-    // Graph overlay roles
+    // Graph overlay roles & M1: ALL real Core dependency edges preserved with non-empty source/target/from/to (zero undefined!)
     const roleById = new Map(diff.graphOverlay.nodes.map((n) => [n.factId, n.diffRole]));
     assert.equal(roleById.get(ids.A), 'retained');
     assert.equal(roleById.get(ids.B), 'pruned');
@@ -509,6 +540,20 @@ test('Phase 3B: deterministic closure recomputation, natural Prune Preview (non-
     assert.equal(roleById.get(ids.R_old), 'pruned');
     assert.equal(roleById.get(extra.D_new), 'replaced');
     assert.equal(roleById.get(extra.R_new), 'replaced');
+
+    // Base has 3 edges (A->B, B->C, C->R_old -> all pruned), candidate has 2 edges (A->D_new, D_new->R_new -> both added), plus 2 replacement edges = 7 total edges!
+    assert.equal(diff.graphOverlay.edges.length, 7);
+    for (const e of diff.graphOverlay.edges) {
+      assert.equal(typeof e.source, 'string');
+      assert.equal(typeof e.target, 'string');
+      assert.equal(typeof e.from, 'string');
+      assert.equal(typeof e.to, 'string');
+      assert.ok(e.source.length === 16 && e.target.length === 16);
+    }
+    const edgeRoles = diff.graphOverlay.edges.reduce((acc, e) => { acc[e.diffRole] = (acc[e.diffRole] || 0) + 1; return acc; }, {});
+    assert.equal(edgeRoles.pruned, 3);
+    assert.equal(edgeRoles.added, 2);
+    assert.equal(edgeRoles.replacement, 2);
 
     // Verify exited old facts & historical v1.0 Artifact are 100% untouched & still valid!
     const oldFactB = await callCore(projectId, 'fact_get', { fact_id: ids.B });

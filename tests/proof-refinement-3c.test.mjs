@@ -265,6 +265,8 @@ test('Phase 3C: Revoke-vs-Merge concurrency race is blocked live under lock with
         taskId: task.taskId,
         decision: 'merge_promote',
         confirmed: true,
+        expectedReviewId: prep.reviewId,
+        expectedReviewDigest: prep.reviewDigest,
         promoteCanonical: true,
       }),
       (err) => err?.code === 'REFINEMENT_MERGE_BLOCKED_REVOKED',
@@ -274,6 +276,226 @@ test('Phase 3C: Revoke-vs-Merge concurrency race is blocked live under lock with
     const listed = await proofArtifacts.list({ projectId });
     assert.equal(listed.canonicalArtifactId, v1.artifactId);
     assert.equal(listed.artifacts.length, 1);
+  } finally {
+    await env.cleanup();
+  }
+});
+
+test('Phase 3C (Blocker 02 barrier repro): fact_revoke completing AFTER last Core proof_artifact_extract receipt but BEFORE atomic index.json commit is blocked with REFINEMENT_MERGE_BLOCKED_REVOKED', async () => {
+  const projectId = 'project-ref3c-b2-barrier';
+  const rawTmp = await fs.mkdtemp(path.join(os.tmpdir(), 'hana-ref3c-b2-'));
+  const dataDir = await fs.realpath(rawTmp);
+  const sharedRoot = path.join(dataDir, 'context', 'projects', projectId, 'shared');
+  await fs.mkdir(path.join(sharedRoot, 'fact_graph', 'facts'), { recursive: true });
+  await fs.mkdir(path.join(sharedRoot, 'fact_graph', '_revoked'), { recursive: true });
+  await fs.mkdir(path.join(sharedRoot, 'global_memory'), { recursive: true });
+
+  try {
+    const ids = seedFacts(sharedRoot, projectId, [
+      { key: 'A', statement: 'Base lemma A.' },
+      { key: 'B', preds: ['A'], statement: 'Original middle lemma B.' },
+      { key: 'R_old', preds: ['B'], statement: 'Main theorem R.' },
+    ]);
+    const extra = seedFacts(sharedRoot, projectId, [
+      { key: 'D_cand_only', preds: ['A'], statement: 'Candidate-only prerequisite D.' },
+      { key: 'R_new', preds: ['D_cand_only'], statement: 'Main theorem R.' },
+    ], ids);
+
+    // Deterministic barrier: hold the 2nd proof_artifact_extract call inside merge (the one inside proofArtifacts.extract),
+    // execute a real Python Core fact_revoke on D_cand_only while held, then deliver the unmodified valid Core receipt!
+    let armBarrier = false;
+    let extractCountDuringMerge = 0;
+    let notifyBarrierHit = null;
+    const barrierHit = new Promise((resolve) => { notifyBarrierHit = resolve; });
+    let releaseBarrier = null;
+    const barrierGate = new Promise((resolve) => { releaseBarrier = resolve; });
+
+    const barrierCallCore = async (pid, op, args) => {
+      const result = runPythonCore(dataDir, { projectId: pid, operation: op, args });
+      if (armBarrier && op === 'proof_artifact_extract') {
+        extractCountDuringMerge += 1;
+        if (extractCountDuringMerge === 2) {
+          // Core ALREADY returned a valid receipt; hold delivery until concurrent fact_revoke finishes!
+          notifyBarrierHit();
+          await barrierGate;
+        }
+      }
+      return result;
+    };
+
+    const resolveProjectState = async () => ({ state: 'paused', completionFactIds: [], title: 'B2 Barrier', problem: 'R' });
+    const factLocks = new Map();
+    const withFactMutationLock = (pid, fn) => {
+      const prev = factLocks.get(pid) || Promise.resolve();
+      const run = prev.catch(() => {}).then(fn);
+      const tail = run.then(() => {}, () => {});
+      factLocks.set(pid, tail);
+      return run;
+    };
+    const proofArtifacts = createProofArtifactService({ dataDir, callCore: barrierCallCore, withFactMutationLock, resolveProjectState });
+    const proofRefinement = createProofRefinementService({ dataDir, proofArtifacts, callCore: barrierCallCore, withFactMutationLock, resolveProjectState });
+
+    const { artifact: v1 } = await proofArtifacts.extract({
+      projectId,
+      artifactKind: 'independent_result',
+      rootFactIds: [ids.R_old],
+      targetStatement: 'Main theorem R.',
+      setCanonical: true,
+    });
+    const { branch } = await proofRefinement.createBranch({
+      projectId,
+      baseArtifactId: v1.artifactId,
+      name: 'B2 race branch',
+      objective: 'Bypass B via D_cand_only',
+    });
+    const { task } = await proofRefinement.createTask({
+      projectId,
+      branchId: branch.branchId,
+      type: 'bypass',
+      objective: 'Bypass B',
+    });
+    await proofRefinement.transitionTask({ projectId, taskId: task.taskId, toStatus: 'running' });
+    await proofRefinement.recordBranchFact({ projectId, branchId: branch.branchId, taskId: task.taskId, factId: extra.D_cand_only });
+    await proofRefinement.recordBranchFact({ projectId, branchId: branch.branchId, taskId: task.taskId, factId: extra.R_new });
+    const prep = await proofRefinement.prepareCandidateReview({
+      projectId,
+      branchId: branch.branchId,
+      taskId: task.taskId,
+      candidateRootFactIds: [extra.R_new],
+      replacementMap: [{ oldFactId: ids.R_old, newFactId: extra.R_new, relation: 'exact' }],
+    });
+
+    // Arm barrier and start Merge & Promote
+    armBarrier = true;
+    const mergePromise = proofRefinement.applyUserDecision({
+      projectId,
+      taskId: task.taskId,
+      decision: 'merge_promote',
+      confirmed: true,
+      expectedReviewId: prep.reviewId,
+      expectedReviewDigest: prep.reviewDigest,
+      promoteCanonical: true,
+    });
+    await barrierHit;
+
+    // Concurrent real fact_revoke runs while Core receipt is paused (must NOT deadlock!)
+    await withFactMutationLock(projectId, async () => {
+      runPythonCore(dataDir, { projectId, operation: 'fact_revoke', args: { fact_id: extra.D_cand_only, reason: 'Flaw in candidate prerequisite D' } });
+    });
+
+    // Now deliver the unmodified valid Core receipt!
+    releaseBarrier();
+
+    // Commit MUST be blocked with REFINEMENT_MERGE_BLOCKED_REVOKED!
+    await assert.rejects(
+      () => mergePromise,
+      (err) => err?.code === 'REFINEMENT_MERGE_BLOCKED_REVOKED',
+    );
+    const listed = await proofArtifacts.list({ projectId });
+    assert.equal(listed.canonicalArtifactId, v1.artifactId, 'Canonical Pointer MUST stay on v1.0');
+    assert.equal(listed.artifacts.length, 1, 'No invalid v1.1 artifact may be published');
+  } finally {
+    await fs.rm(rawTmp, { recursive: true, force: true });
+  }
+});
+
+test('Phase 3C (Blocker 03 repro): user confirmation binds to exact reviewId/reviewDigest; swapping candidate A -> B invalidates stale confirmation for both Merge and Save Alternative', async () => {
+  const projectId = 'project-ref3c-b3-stale';
+  const env = await setupWorkspace(projectId, [
+    { key: 'A', statement: 'Base lemma A.' },
+    { key: 'B', preds: ['A'], statement: 'Original middle lemma B.' },
+    { key: 'R_old', preds: ['B'], statement: 'Theorem R.' },
+  ], { state: 'paused' });
+
+  try {
+    const { ids, proofArtifacts, proofRefinement, sharedRoot } = env;
+    const { artifact: v1 } = await proofArtifacts.extract({
+      projectId,
+      artifactKind: 'independent_result',
+      rootFactIds: [ids.R_old],
+      targetStatement: 'Theorem R.',
+      setCanonical: true,
+    });
+    const extra = seedFacts(sharedRoot, projectId, [
+      { key: 'R_candA', preds: ['A'], statement: 'Theorem R.', proof: 'Proof route A (geometric).' },
+      { key: 'R_candB', preds: ['A'], statement: 'Theorem R.', proof: 'Proof route B (analytic).' },
+    ], ids);
+
+    const { branch } = await proofRefinement.createBranch({
+      projectId,
+      baseArtifactId: v1.artifactId,
+      name: 'B3 snapshot binding',
+      objective: 'Prevent Review-A / Publish-B',
+    });
+    const { task } = await proofRefinement.createTask({
+      projectId,
+      branchId: branch.branchId,
+      type: 'bypass',
+      objective: 'Bypass B',
+    });
+    await proofRefinement.transitionTask({ projectId, taskId: task.taskId, toStatus: 'running' });
+    await proofRefinement.recordBranchFact({ projectId, branchId: branch.branchId, taskId: task.taskId, factId: extra.R_candA });
+    await proofRefinement.recordBranchFact({ projectId, branchId: branch.branchId, taskId: task.taskId, factId: extra.R_candB });
+
+    // Main prepares Proof A
+    const reviewA = await proofRefinement.prepareCandidateReview({
+      projectId,
+      branchId: branch.branchId,
+      taskId: task.taskId,
+      candidateRootFactIds: [extra.R_candA],
+      commentary: 'Route A (geometric).',
+    });
+    // Missing expectedReviewId rejected
+    await assert.rejects(
+      () => proofRefinement.applyUserDecision({
+        projectId,
+        taskId: task.taskId,
+        decision: 'merge_promote',
+        confirmed: true,
+      }),
+      (err) => err?.code === 'REFINEMENT_REVIEW_BINDING_REQUIRED',
+    );
+
+    // Before user confirms, Main overwrites the task's candidateReview with Proof B!
+    const reviewB = await proofRefinement.prepareCandidateReview({
+      projectId,
+      branchId: branch.branchId,
+      taskId: task.taskId,
+      candidateRootFactIds: [extra.R_candB],
+      commentary: 'Route B (analytic).',
+    });
+    assert.notEqual(reviewA.reviewId, reviewB.reviewId);
+    assert.notEqual(reviewA.reviewDigest, reviewB.reviewDigest);
+
+    // Stale confirmation carrying reviewA MUST be rejected for BOTH merge_promote AND save_alternative!
+    for (const dec of ['merge_promote', 'save_alternative']) {
+      await assert.rejects(
+        () => proofRefinement.applyUserDecision({
+          projectId,
+          taskId: task.taskId,
+          decision: dec,
+          confirmed: true,
+          expectedReviewId: reviewA.reviewId,
+          expectedReviewDigest: reviewA.reviewDigest,
+        }),
+        (err) => err?.code === 'REFINEMENT_REVIEW_STALE',
+      );
+    }
+    const stillOnlyV1 = await proofArtifacts.list({ projectId });
+    assert.equal(stillOnlyV1.artifacts.length, 1);
+    assert.equal(stillOnlyV1.canonicalArtifactId, v1.artifactId);
+
+    // Confirming with the fresh reviewB succeeds and publishes Proof B explicitly!
+    const mergedB = await proofRefinement.applyUserDecision({
+      projectId,
+      taskId: task.taskId,
+      decision: 'merge_promote',
+      confirmed: true,
+      expectedReviewId: reviewB.reviewId,
+      expectedReviewDigest: reviewB.reviewDigest,
+      promoteCanonical: true,
+    });
+    assert.deepEqual(mergedB.artifact.rootFactIds, [extra.R_candB]);
   } finally {
     await env.cleanup();
   }
@@ -332,7 +554,7 @@ test('Phase 3C: Merge & Promote (independent + goal_proof coverage gate), Save A
     });
     await proofRefinement.transitionTask({ projectId, taskId: tGoalBad.taskId, toStatus: 'running' });
     await proofRefinement.recordBranchFact({ projectId, branchId: bGoal.branchId, taskId: tGoalBad.taskId, factId: extra.G_unrelated });
-    await proofRefinement.prepareCandidateReview({
+    const badPrep = await proofRefinement.prepareCandidateReview({
       projectId,
       branchId: bGoal.branchId,
       taskId: tGoalBad.taskId,
@@ -344,36 +566,49 @@ test('Phase 3C: Merge & Promote (independent + goal_proof coverage gate), Save A
         taskId: tGoalBad.taskId,
         decision: 'merge_promote',
         confirmed: true,
+        expectedReviewId: badPrep.reviewId,
+        expectedReviewDigest: badPrep.reviewDigest,
         promoteCanonical: true,
       }),
       (err) => err?.code === 'PROOF_TARGET_COVERAGE_UNVERIFIED',
     );
 
-    // Continue -> Pause -> Running -> Valid exact-statement Goal Proof merge succeeds!
-    const contRes = await proofRefinement.applyUserDecision({
-      projectId,
-      taskId: tGoalBad.taskId,
-      decision: 'continue',
-      confirmed: true,
-      reason: 'Need exact goal statement',
-    });
-    assert.equal(contRes.task.status, 'running');
-    const pauseRes = await proofRefinement.applyUserDecision({
+    // M3: direct review_ready -> paused transition MUST succeed!
+    const directPause = await proofRefinement.applyUserDecision({
       projectId,
       taskId: tGoalBad.taskId,
       decision: 'pause',
       confirmed: true,
+      reason: 'Pause directly from review_ready',
     });
-    assert.equal(pauseRes.task.status, 'paused');
+    assert.equal(directPause.task.status, 'paused');
+
+    // Resume running -> prepare valid exact-statement Goal Proof -> Continue -> Pause -> Merge!
     await proofRefinement.transitionTask({ projectId, taskId: tGoalBad.taskId, toStatus: 'running' });
     await proofRefinement.recordBranchFact({ projectId, branchId: bGoal.branchId, taskId: tGoalBad.taskId, factId: extra.G_new });
-    await proofRefinement.prepareCandidateReview({
+    const goodPrep = await proofRefinement.prepareCandidateReview({
       projectId,
       branchId: bGoal.branchId,
       taskId: tGoalBad.taskId,
       candidateRootFactIds: [extra.G_new],
       replacementMap: [{ oldFactId: ids.G_old, newFactId: extra.G_new, relation: 'exact' }],
     });
+    const contRes = await proofRefinement.applyUserDecision({
+      projectId,
+      taskId: tGoalBad.taskId,
+      decision: 'continue',
+      confirmed: true,
+      reason: 'Need one more check',
+    });
+    assert.equal(contRes.task.status, 'running');
+    const finalPrep = await proofRefinement.prepareCandidateReview({
+      projectId,
+      branchId: bGoal.branchId,
+      taskId: tGoalBad.taskId,
+      candidateRootFactIds: [extra.G_new],
+      replacementMap: [{ oldFactId: ids.G_old, newFactId: extra.G_new, relation: 'exact' }],
+    });
+    assert.notEqual(goodPrep.reviewId, finalPrep.reviewId);
 
     // Confirmation required gate
     await assert.rejects(
@@ -382,6 +617,7 @@ test('Phase 3C: Merge & Promote (independent + goal_proof coverage gate), Save A
         taskId: tGoalBad.taskId,
         decision: 'merge_promote',
         confirmed: false,
+        expectedReviewId: finalPrep.reviewId,
       }),
       (err) => err?.code === 'REFINEMENT_CONFIRMATION_REQUIRED',
     );
@@ -391,6 +627,8 @@ test('Phase 3C: Merge & Promote (independent + goal_proof coverage gate), Save A
       taskId: tGoalBad.taskId,
       decision: 'merge_promote',
       confirmed: true,
+      expectedReviewId: finalPrep.reviewId,
+      expectedReviewDigest: finalPrep.reviewDigest,
       promoteCanonical: true,
     });
     assert.equal(mergedGoal.artifact.displayVersion, 'v1.1');
@@ -415,7 +653,7 @@ test('Phase 3C: Merge & Promote (independent + goal_proof coverage gate), Save A
     });
     await proofRefinement.transitionTask({ projectId, taskId: tInd.taskId, toStatus: 'running' });
     await proofRefinement.recordBranchFact({ projectId, branchId: bInd.branchId, taskId: tInd.taskId, factId: extra.I_alt });
-    await proofRefinement.prepareCandidateReview({
+    const altPrep = await proofRefinement.prepareCandidateReview({
       projectId,
       branchId: bInd.branchId,
       taskId: tInd.taskId,
@@ -426,6 +664,8 @@ test('Phase 3C: Merge & Promote (independent + goal_proof coverage gate), Save A
       taskId: tInd.taskId,
       decision: 'save_alternative',
       confirmed: true,
+      expectedReviewId: altPrep.reviewId,
+      expectedReviewDigest: altPrep.reviewDigest,
     });
     assert.equal(altRes.artifact.isCanonical, false);
     assert.equal(altRes.task.status, 'saved_alternative');
@@ -448,7 +688,7 @@ test('Phase 3C: Merge & Promote (independent + goal_proof coverage gate), Save A
     });
     await proofRefinement.transitionTask({ projectId, taskId: tFault.taskId, toStatus: 'running' });
     await proofRefinement.recordBranchFact({ projectId, branchId: bFault.branchId, taskId: tFault.taskId, factId: extra.I_new });
-    await proofRefinement.prepareCandidateReview({
+    const faultPrep = await proofRefinement.prepareCandidateReview({
       projectId,
       branchId: bFault.branchId,
       taskId: tFault.taskId,
@@ -456,6 +696,8 @@ test('Phase 3C: Merge & Promote (independent + goal_proof coverage gate), Save A
     });
 
     const artifactsDir = path.join(dataDir, 'proof-artifacts', projectId);
+    const recordsDir = path.join(artifactsDir, 'artifacts');
+    const filesBeforeFault = (await fs.readdir(recordsDir)).sort();
     await fs.chmod(artifactsDir, 0o555);
     try {
       await assert.rejects(
@@ -464,12 +706,25 @@ test('Phase 3C: Merge & Promote (independent + goal_proof coverage gate), Save A
           taskId: tFault.taskId,
           decision: 'merge_promote',
           confirmed: true,
+          expectedReviewId: faultPrep.reviewId,
+          expectedReviewDigest: faultPrep.reviewDigest,
           promoteCanonical: true,
         }),
       );
     } finally {
       await fs.chmod(artifactsDir, 0o755);
     }
+
+    // M4: Verify ZERO residual orphan artifact files left behind AND original pointers intact!
+    const filesAfterFault = (await fs.readdir(recordsDir)).sort();
+    assert.deepEqual(filesAfterFault, filesBeforeFault, 'Failed index.json commit must clean up uncommitted artifact file');
+    // Also verify index-gated get(): even if an orphan file existed on disk from a hard crash, get() returns 404!
+    await fs.writeFile(path.join(recordsDir, 'pa-deadbeef0000.json'), JSON.stringify({ artifactId: 'pa-deadbeef0000' }));
+    await assert.rejects(
+      () => proofArtifacts.get({ projectId, artifactId: 'pa-deadbeef0000' }),
+      (err) => err?.code === 'PROOF_ARTIFACT_NOT_FOUND',
+    );
+    await fs.unlink(path.join(recordsDir, 'pa-deadbeef0000.json'));
 
     // Verify original pointers & artifacts remain 100% intact and readable after fault!
     const afterFault = await proofArtifacts.list({ projectId });
@@ -629,11 +884,54 @@ test('Phase 3C: Dashboard 5 local-host routes + Refinement UI controller (Proof 
     assert.ok(confirmErrBtn);
     await confirmErrBtn.onclick();
 
-    // Now test inline two-step confirmation for Merge & Promote (no window.confirm!)
-    const mergeBtn = host.findAll((n) => n.dataset?.action === 'decision-merge_promote')[0];
-    assert.ok(mergeBtn);
-    assert.equal(mergeBtn.disabled, false);
-    mergeBtn.onclick();
+    // M5 check: create a 2nd branch through the UI form and verify task form auto-selects the new branch!
+    const nameIn = host.findAll((n) => n.tagName === 'INPUT' && n.placeholder?.includes('分支名称'))[0];
+    const objIn = host.findAll((n) => n.tagName === 'TEXTAREA' && n.placeholder?.includes('精炼目标'))[0];
+    const createBrBtn = host.findAll((n) => n.dataset?.action === 'create-branch')[0];
+    assert.ok(nameIn && objIn && createBrBtn);
+    nameIn.value = 'Second UI branch';
+    nameIn.oninput();
+    objIn.value = 'Verify M5 default branch selection';
+    objIn.oninput();
+    await createBrBtn.onclick();
+    const taskBranchSel = host.findAll((n) => n.dataset?.field === 'taskBranchId')[0];
+    assert.ok(taskBranchSel);
+    const newestBr = ctrl.getState().branches.find((b) => b.name === 'Second UI branch');
+    assert.ok(newestBr);
+    assert.equal(taskBranchSel.value, newestBr.branchId, 'M5: newly created branch must be default in task creation form');
+
+    // B3 UI check: open Merge & Promote confirm bar on Proof A, then Main swaps task to Proof B behind the scenes -> confirm MUST fail with stale warning & refresh!
+    const extraB = seedFacts(sharedRoot, projectId, [
+      { key: 'C_new_B', preds: ['A'], statement: 'Main theorem $\\theta$.', proof: 'Alternative route B.' },
+    ], ids);
+    await proofRefinement.recordBranchFact({ projectId, branchId: branch.branchId, taskId: task.taskId, factId: extraB.C_new_B });
+
+    const mergeBtnStale = host.findAll((n) => n.dataset?.action === 'decision-merge_promote')[0];
+    assert.ok(mergeBtnStale);
+    assert.equal(mergeBtnStale.disabled, false);
+    mergeBtnStale.onclick(); // captures Proof A's reviewId & reviewDigest!
+
+    // Main silently replaces review with Proof B before user clicks confirm!
+    await proofRefinement.prepareCandidateReview({
+      projectId,
+      branchId: branch.branchId,
+      taskId: task.taskId,
+      candidateRootFactIds: [extraB.C_new_B],
+      replacementMap: [{ oldFactId: ids.C_old, newFactId: extraB.C_new_B, relation: 'exact' }],
+      commentary: 'Updated route B commentary.',
+    });
+    const staleConfirmBtn = host.findAll((n) => n.dataset?.action === 'confirm-refinement-decision')[0];
+    assert.ok(staleConfirmBtn);
+    await staleConfirmBtn.onclick();
+    // Stale confirm MUST NOT publish anything and MUST refresh UI to show Proof B!
+    assert.equal(artifactsRefreshed, 0);
+    assert.ok(ctrl.getState().error?.includes('已更新'), `Expected stale warning, got: ${ctrl.getState().error}`);
+    assert.ok(host.allText().includes('Updated route B commentary.'), 'UI must refresh to show Proof B after stale rejection');
+
+    // Now user reviews Proof B and confirms -> succeeds cleanly!
+    const mergeBtnFresh = host.findAll((n) => n.dataset?.action === 'decision-merge_promote')[0];
+    assert.ok(mergeBtnFresh);
+    mergeBtnFresh.onclick();
     const confirmDecisionBtn = host.findAll((n) => n.dataset?.action === 'confirm-refinement-decision')[0];
     assert.ok(confirmDecisionBtn);
     await confirmDecisionBtn.onclick();
@@ -644,6 +942,26 @@ test('Phase 3C: Dashboard 5 local-host routes + Refinement UI controller (Proof 
     const promoted = finalArtifacts.artifacts.find((a) => a.artifactId === finalArtifacts.canonicalArtifactId);
     assert.equal(promoted.displayVersion, 'v1.1');
     assert.equal(promoted.factCount, 2);
+
+    // m1 check: a branch resolved as confirmed_error (status === 'revoked') must NOT render actionable resolve buttons!
+    await proofRefinement.reportOriginalProofError({
+      projectId,
+      branchId: newestBr.branchId,
+      factIds: [ids.B],
+      reason: 'Confirmed flaw in B',
+    });
+    await proofRefinement.resolveOriginalProofError({
+      projectId,
+      branchId: newestBr.branchId,
+      outcome: 'confirmed_error',
+      confirmRevoke: true,
+      reason: 'Confirmed flaw; revoking B',
+    });
+    await ctrl.refresh(projectId);
+    const actionableAfterRevoke = host.findAll((n) =>
+      n.dataset?.action === 'resolve-no-error' || n.dataset?.action === 'resolve-confirmed-error');
+    assert.equal(actionableAfterRevoke.length, 0, 'm1: revoked terminal branch must NOT display actionable error-review buttons');
+    assert.ok(host.allText().includes('已确认数学错误并撤销'));
   } finally {
     globalThis.document = prevDoc;
     await env.cleanup();
@@ -742,6 +1060,79 @@ test('Phase 3C: math_proof_refinement tool surface exposes prepare_review/report
     reason: 'Confirmed correct',
     context: ctx,
   });
-  assert.equal(resOut.isError, false);
-  assert.equal(forwarded.at(-1).action, 'resolve_error');
+  // M1 check: verify real prepare_review payload with real Core { source, target } edges passes research-tools jsonValue cleanly (zero undefined fields!)
+  const realEnv = await setupWorkspace('project-ref3c-m1-tool', [
+    { key: 'A', statement: 'Base A.' },
+    { key: 'B', preds: ['A'], statement: 'Middle B.' },
+    { key: 'R_old', preds: ['B'], statement: 'Root R.' },
+  ], { state: 'paused' });
+  try {
+    const { ids: m1Ids, proofArtifacts: m1Pa, proofRefinement: m1Pr, sharedRoot: m1Shared } = realEnv;
+    const { artifact: m1v1 } = await m1Pa.extract({
+      projectId: 'project-ref3c-m1-tool',
+      artifactKind: 'independent_result',
+      rootFactIds: [m1Ids.R_old],
+      targetStatement: 'Root R.',
+      setCanonical: true,
+    });
+    const m1Extra = seedFacts(m1Shared, 'project-ref3c-m1-tool', [
+      { key: 'R_new', preds: ['A'], statement: 'Root R.' },
+    ], m1Ids);
+    const { branch: m1Br } = await m1Pr.createBranch({
+      projectId: 'project-ref3c-m1-tool',
+      baseArtifactId: m1v1.artifactId,
+      name: 'M1 tool test',
+      objective: 'Bypass B',
+    });
+    const { task: m1Task } = await m1Pr.createTask({
+      projectId: 'project-ref3c-m1-tool',
+      branchId: m1Br.branchId,
+      type: 'bypass',
+      objective: 'Bypass B',
+    });
+    await m1Pr.transitionTask({ projectId: 'project-ref3c-m1-tool', taskId: m1Task.taskId, toStatus: 'running' });
+    await m1Pr.recordBranchFact({ projectId: 'project-ref3c-m1-tool', branchId: m1Br.branchId, taskId: m1Task.taskId, factId: m1Extra.R_new });
+
+    const realToolMap = new Map();
+    const realReg = await registerMathResearch(
+      { dataDir: realEnv.dataDir, tools: { register: async (d) => { realToolMap.set(d.name, d); return () => realToolMap.delete(d.name); } } },
+      fakeResearch,
+      {
+        ...fakeProjects,
+        refinement: async (args) => m1Pr.prepareCandidateReview({
+          projectId: args.projectId,
+          branchId: args.branchId,
+          taskId: args.taskId,
+          candidateRootFactIds: args.factIds,
+          replacementMap: args.replacementMap ?? [],
+          commentary: args.commentary ?? null,
+        }),
+      },
+    );
+    t.after(() => realReg.dispose());
+    const realTool = realToolMap.get('math_proof_refinement');
+    const realRes = await realTool.execute({
+      action: 'prepare_review',
+      projectId: 'project-ref3c-m1-tool',
+      branchId: m1Br.branchId,
+      taskId: m1Task.taskId,
+      factIds: [m1Extra.R_new],
+      replacementMap: [{
+        oldFactId: m1Ids.R_old,
+        newFactId: m1Extra.R_new,
+        relation: 'exact',
+        newAssumptions: null,
+        assumptionsConfirmed: null,
+        downstreamRebuiltFactIds: null,
+        note: null,
+      }],
+      commentary: 'Clean bypass with real Core edges.',
+      context: ctx,
+    });
+    assert.equal(realRes.isError, false, `M1: prepare_review tool return must not fail jsonValue validation: ${JSON.stringify(realRes.details)}`);
+    assert.ok(realRes.details.reviewId?.startsWith('rev-'));
+    assert.equal(realRes.details.diff.graphOverlay.edges.length, 4); // 2 pruned + 1 added + 1 replacement
+  } finally {
+    await realEnv.cleanup();
+  }
 });

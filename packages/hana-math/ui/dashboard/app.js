@@ -788,7 +788,7 @@ function renderGraph(binding, d) {
       : null;
     const refinementNodeRoles = refinementOverlay ? new Map(refinementOverlay.nodes.map(n => [n.factId ?? n.id, n.diffRole])) : null;
     const refinementEdgeRoles = refinementOverlay
-      ? new Map((refinementOverlay.edges || []).map(e => [`${e.from ?? e.source}->${e.to ?? e.target}`, e.diffRole]))
+      ? new Map((refinementOverlay.edges || []).map(e => [`${e.source ?? e.to}->${e.target ?? e.from}`, e.diffRole]))
       : null;
     const refinementClosureSet = refinementNodeRoles ? new Set(refinementNodeRoles.keys()) : null;
     const canonicalArt = binding.proofArtifactsState?.canonicalArtifact || null;

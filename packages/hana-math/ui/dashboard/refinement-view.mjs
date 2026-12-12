@@ -99,6 +99,7 @@ export function createProofRefinementController({
   let hostEl = null;
   let refreshToken = 0;
   let disposed = false;
+  let taskBranchPinnedByUser = false;
 
   function findTaskById(taskId) {
     return state.tasks.find((t) => t.taskId === taskId) || null;
@@ -181,6 +182,7 @@ export function createProofRefinementController({
       pendingErrorResolve: null,
     };
     branchDraft = { baseArtifactId: '', name: '', objective: '' };
+    taskBranchPinnedByUser = false;
     taskDraft = {
       branchId: '',
       type: 'bypass',
@@ -230,13 +232,16 @@ export function createProofRefinementController({
     state.canRefine = data.canRefine === true;
     state.branches = Array.isArray(data.branches) ? data.branches : [];
     state.tasks = Array.isArray(data.tasks) ? data.tasks : [];
+    const openBranches = state.branches.filter((b) => b.status === 'open' && b.errorFreeze?.frozen !== true);
     if (!state.selectedBranchId && state.branches.length > 0) {
-      state.selectedBranchId = state.branches[0].branchId;
+      state.selectedBranchId = openBranches[0]?.branchId || state.branches[0].branchId;
     } else if (state.selectedBranchId && !state.branches.some((b) => b.branchId === state.selectedBranchId)) {
-      state.selectedBranchId = state.branches[0]?.branchId || null;
+      state.selectedBranchId = openBranches[0]?.branchId || state.branches[0]?.branchId || null;
     }
-    if (!taskDraft.branchId && state.selectedBranchId) {
-      taskDraft.branchId = state.selectedBranchId;
+    if (!taskBranchPinnedByUser || !openBranches.some((b) => b.branchId === taskDraft.branchId)) {
+      taskDraft.branchId = openBranches.some((b) => b.branchId === state.selectedBranchId)
+        ? state.selectedBranchId
+        : (openBranches[0]?.branchId || '');
     }
     if (state.activeOverlayTaskId && !findTaskById(state.activeOverlayTaskId)?.candidateReview?.diff?.graphOverlay) {
       state.activeOverlayTaskId = null;
@@ -288,6 +293,7 @@ export function createProofRefinementController({
       if (created?.branchId) {
         state.selectedBranchId = created.branchId;
         taskDraft.branchId = created.branchId;
+        taskBranchPinnedByUser = false;
       }
       state.statusMessage = `已创建精炼分支 ${created?.name || created?.branchId}`;
       await refresh(state.projectId);
@@ -363,15 +369,20 @@ export function createProofRefinementController({
     }
   }
 
-  async function executeDecision(task, decision, { promoteCanonical = true, reason = '' } = {}) {
+  async function executeDecision(task, decision, { expectedReviewId = null, expectedReviewDigest = null, promoteCanonical = true, reason = '' } = {}) {
     state.pendingDecision = null;
     state.error = null;
     state.statusMessage = `正在执行用户决议 (${decision})…`;
     render();
     try {
+      const needsBinding = decision === 'merge_promote' || decision === 'save_alternative';
+      const boundReviewId = expectedReviewId ?? task?.candidateReview?.reviewId ?? null;
+      const boundReviewDigest = expectedReviewDigest ?? task?.candidateReview?.reviewDigest ?? null;
       const payload = {
         decision,
         confirmed: true,
+        ...(needsBinding && boundReviewId ? { expectedReviewId: boundReviewId } : {}),
+        ...(needsBinding && boundReviewDigest ? { expectedReviewDigest: boundReviewDigest } : {}),
         ...(decision === 'merge_promote' ? { promoteCanonical: Boolean(promoteCanonical) } : {}),
         ...(reason.trim() ? { reason: reason.trim() } : {}),
       };
@@ -383,6 +394,12 @@ export function createProofRefinementController({
       const body = await res.json().catch(() => ({}));
       if (!res.ok) {
         state.statusMessage = null;
+        if (body?.error?.code === 'REFINEMENT_REVIEW_STALE') {
+          await refresh(state.projectId);
+          state.error = '候选证明在确认前已更新，已刷新为最新对比结果，请重新审阅后再确认。';
+          render();
+          return;
+        }
         state.error = body?.error?.message || body?.error?.code || `决议执行失败 (HTTP ${res.status})`;
         render();
         return;
@@ -580,7 +597,14 @@ export function createProofRefinementController({
         btn.onclick = () => {
           state.pendingDecision = isOpen
             ? null
-            : { taskId: task.taskId, decision, promoteCanonical: true, reason: '' };
+            : {
+              taskId: task.taskId,
+              decision,
+              expectedReviewId: review.reviewId || null,
+              expectedReviewDigest: review.reviewDigest || null,
+              promoteCanonical: true,
+              reason: '',
+            };
           render();
         };
         actRow.appendChild(btn);
@@ -618,7 +642,12 @@ export function createProofRefinementController({
         const okBtn = el('button', 'pa-btn pa-btn-primary', '确认执行');
         okBtn.type = 'button';
         okBtn.dataset.action = 'confirm-refinement-decision';
-        okBtn.onclick = () => executeDecision(task, pd.decision, { promoteCanonical: pd.promoteCanonical, reason: pd.reason });
+        okBtn.onclick = () => executeDecision(task, pd.decision, {
+          expectedReviewId: pd.expectedReviewId,
+          expectedReviewDigest: pd.expectedReviewDigest,
+          promoteCanonical: pd.promoteCanonical,
+          reason: pd.reason,
+        });
         const cancelBtn = el('button', 'pa-btn', '取消');
         cancelBtn.type = 'button';
         cancelBtn.dataset.action = 'cancel-refinement-decision';
@@ -718,17 +747,25 @@ export function createProofRefinementController({
       const bSel = document.createElement('select');
       bSel.className = 'pa-select';
       bSel.dataset.field = 'taskBranchId';
+      const effectiveTaskBranchId = openBranches.some((b) => b.branchId === taskDraft.branchId)
+        ? taskDraft.branchId
+        : (openBranches.some((b) => b.branchId === state.selectedBranchId)
+          ? state.selectedBranchId
+          : openBranches[0].branchId);
+      taskDraft.branchId = effectiveTaskBranchId;
       for (const b of openBranches) {
         const opt = document.createElement('option');
         opt.value = b.branchId;
         opt.textContent = `${b.name} (${b.branchId})`;
-        if (b.branchId === (taskDraft.branchId || state.selectedBranchId)) opt.selected = true;
+        if (b.branchId === effectiveTaskBranchId) opt.selected = true;
         bSel.appendChild(opt);
       }
-      if (!openBranches.some((b) => b.branchId === taskDraft.branchId)) {
-        taskDraft.branchId = openBranches[0].branchId;
-      }
-      bSel.onchange = () => { taskDraft.branchId = bSel.value; };
+      bSel.value = effectiveTaskBranchId;
+      bSel.onchange = () => {
+        taskDraft.branchId = bSel.value;
+        state.selectedBranchId = bSel.value;
+        taskBranchPinnedByUser = true;
+      };
 
       const tSel = document.createElement('select');
       tSel.className = 'pa-select';
@@ -819,49 +856,58 @@ export function createProofRefinementController({
 
       // Original-proof error freeze banner — crimson RED strictly reserved for Revoke!
       if (isFrozen) {
+        const freezeStatus = branch.errorFreeze?.status;
+        const isPendingReviewFreeze = freezeStatus === 'pending_review';
         const freezeBox = el('div', 'pr-revoke-box');
         freezeBox.dataset.semantic = 'revoke-error-freeze';
         const fHead = el('div', 'pr-prune-head');
-        fHead.appendChild(el('span', 'pr-badge pr-badge-revoke', 'Revoke · 原证明疑错冻结'));
+        fHead.appendChild(el('span', 'pr-badge pr-badge-revoke',
+          isPendingReviewFreeze ? 'Revoke · 原证明疑错冻结' : 'Revoke · 已确认数学错误并撤销'));
         freezeBox.appendChild(fHead);
-        freezeBox.appendChild(el('div', 'pr-revoke-note',
-          `怀疑存在数学错误（${(branch.errorFreeze.suspectFactIds || []).map((x) => x.slice(0, 10)).join(', ')}）：${branch.errorFreeze.reason || '待独立复核'}。在完成复核前禁止静默绕过或合并。`));
-        const fActs = el('div', 'pa-card-actions');
-        const unfreezeBtn = el('button', 'pa-btn', '复核无误·解除冻结');
-        unfreezeBtn.type = 'button';
-        unfreezeBtn.dataset.action = 'resolve-no-error';
-        unfreezeBtn.onclick = () => {
-          state.pendingErrorResolve = { branchId: branch.branchId, outcome: 'no_error' };
-          render();
-        };
-        const revokeBtn = el('button', 'pa-btn pr-btn-danger', '确认数学错误并撤销 (Revoke)');
-        revokeBtn.type = 'button';
-        revokeBtn.dataset.action = 'resolve-confirmed-error';
-        revokeBtn.onclick = () => {
-          state.pendingErrorResolve = { branchId: branch.branchId, outcome: 'confirmed_error' };
-          render();
-        };
-        fActs.append(unfreezeBtn, revokeBtn);
-        freezeBox.appendChild(fActs);
+        if (isPendingReviewFreeze) {
+          freezeBox.appendChild(el('div', 'pr-revoke-note',
+            `怀疑存在数学错误（${(branch.errorFreeze.suspectFactIds || []).map((x) => x.slice(0, 10)).join(', ')}）：${branch.errorFreeze.reason || '待独立复核'}。在完成复核前禁止静默绕过或合并。`));
+          const fActs = el('div', 'pa-card-actions');
+          const unfreezeBtn = el('button', 'pa-btn', '复核无误·解除冻结');
+          unfreezeBtn.type = 'button';
+          unfreezeBtn.dataset.action = 'resolve-no-error';
+          unfreezeBtn.onclick = () => {
+            state.pendingErrorResolve = { branchId: branch.branchId, outcome: 'no_error' };
+            render();
+          };
+          const revokeBtn = el('button', 'pa-btn pr-btn-danger', '确认数学错误并撤销 (Revoke)');
+          revokeBtn.type = 'button';
+          revokeBtn.dataset.action = 'resolve-confirmed-error';
+          revokeBtn.onclick = () => {
+            state.pendingErrorResolve = { branchId: branch.branchId, outcome: 'confirmed_error' };
+            render();
+          };
+          fActs.append(unfreezeBtn, revokeBtn);
+          freezeBox.appendChild(fActs);
 
-        if (state.pendingErrorResolve?.branchId === branch.branchId) {
-          const outcome = state.pendingErrorResolve.outcome;
-          const bar = el('div', 'pa-confirm-bar');
-          bar.appendChild(el('div', 'pa-confirm-msg', outcome === 'confirmed_error'
-            ? '高风险确认：执行 Revoke 将撤销疑似错误 Fact，并使所有依赖它的 Proof Artifact 动态标记为失效（Invalid）。确定继续？'
-            : '确认已完成独立复核且原证明无数学错误，解除该分支冻结？'));
-          const acts = el('div', 'pa-confirm-actions');
-          const ok = el('button', `pa-btn ${outcome === 'confirmed_error' ? 'pr-btn-danger' : 'pa-btn-primary'}`,
-            outcome === 'confirmed_error' ? '确认执行 Revoke' : '确认解除冻结');
-          ok.type = 'button';
-          ok.dataset.action = 'confirm-resolve-error';
-          ok.onclick = () => executeResolveError(branch, outcome);
-          const cancel = el('button', 'pa-btn', '取消');
-          cancel.type = 'button';
-          cancel.onclick = () => { state.pendingErrorResolve = null; render(); };
-          acts.append(ok, cancel);
-          bar.appendChild(acts);
-          freezeBox.appendChild(bar);
+          if (state.pendingErrorResolve?.branchId === branch.branchId) {
+            const outcome = state.pendingErrorResolve.outcome;
+            const bar = el('div', 'pa-confirm-bar');
+            bar.appendChild(el('div', 'pa-confirm-msg', outcome === 'confirmed_error'
+              ? '高风险确认：执行 Revoke 将撤销疑似错误 Fact，并使所有依赖它的 Proof Artifact 动态标记为失效（Invalid）。确定继续？'
+              : '确认已完成独立复核且原证明无数学错误，解除该分支冻结？'));
+            const acts = el('div', 'pa-confirm-actions');
+            const ok = el('button', `pa-btn ${outcome === 'confirmed_error' ? 'pr-btn-danger' : 'pa-btn-primary'}`,
+              outcome === 'confirmed_error' ? '确认执行 Revoke' : '确认解除冻结');
+            ok.type = 'button';
+            ok.dataset.action = 'confirm-resolve-error';
+            ok.onclick = () => executeResolveError(branch, outcome);
+            const cancel = el('button', 'pa-btn', '取消');
+            cancel.type = 'button';
+            cancel.onclick = () => { state.pendingErrorResolve = null; render(); };
+            acts.append(ok, cancel);
+            bar.appendChild(acts);
+            freezeBox.appendChild(bar);
+          }
+        } else {
+          const revIds = branch.errorFreeze?.resolution?.revokedFactIds || branch.errorFreeze?.suspectFactIds || [];
+          freezeBox.appendChild(el('div', 'pr-revoke-note',
+            `已确认原证明存在数学错误并执行撤销（${revIds.map((x) => x.slice(0, 10)).join(', ')}）：${branch.errorFreeze?.resolution?.reason || branch.errorFreeze?.reason || '已撤销'}。该分支已终态锁定，不可再合并。`));
         }
         card.appendChild(freezeBox);
       }

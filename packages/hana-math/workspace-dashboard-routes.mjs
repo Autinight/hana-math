@@ -169,7 +169,7 @@ export function registerWorkspaceDashboardRoutes(app, dashboard) {
   ]);
   const REFINEMENT_BRANCH_KEYS = new Set(['baseArtifactId', 'name', 'objective']);
   const REFINEMENT_TASK_KEYS = new Set(['branchId', 'type', 'objective', 'constraints', 'taskBudget']);
-  const REFINEMENT_DECISION_KEYS = new Set(['decision', 'confirmed', 'promoteCanonical', 'reason']);
+  const REFINEMENT_DECISION_KEYS = new Set(['decision', 'confirmed', 'expectedReviewId', 'expectedReviewDigest', 'promoteCanonical', 'reason']);
   const REFINEMENT_RESOLVE_ERROR_KEYS = new Set(['outcome', 'reason', 'confirmRevoke']);
   const proofErrorStatus = (errCode) => {
     switch (errCode) {
@@ -191,6 +191,7 @@ export function registerWorkspaceDashboardRoutes(app, dashboard) {
       case 'REFINEMENT_PRESERVED_FACT_MISSING':
       case 'REFINEMENT_REPLACEMENT_NOT_IN_CLOSURE':
       case 'REFINEMENT_CONFIRMATION_REQUIRED':
+      case 'REFINEMENT_REVIEW_BINDING_REQUIRED':
         return 400;
       case 'PROOF_GOAL_REQUIRES_COMPLETED_PROJECT':
       case 'PROOF_CANONICAL_REQUIRES_GOAL_PROOF':
@@ -216,6 +217,7 @@ export function registerWorkspaceDashboardRoutes(app, dashboard) {
       case 'REFINEMENT_INVALID_TRANSITION':
       case 'REFINEMENT_BRANCH_CLOSED':
       case 'REFINEMENT_REVIEW_REQUIRED':
+      case 'REFINEMENT_REVIEW_STALE':
       case 'REFINEMENT_NOT_FROZEN':
         return 409;
       default:

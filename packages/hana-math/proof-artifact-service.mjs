@@ -298,11 +298,22 @@ function permissionsForProjectState(projectState, completionFactIds = []) {
 }
 
 function mapCoreError(err, fallbackCode = 'PROOF_ARTIFACT_CORE_FAILED') {
-  const coreCode = err?.coreError?.code || err?.code;
-  const msg = err?.coreError?.message || err?.message || fallbackCode;
+  const coreCode = err?.coreError?.code
+    || err?.coreCode
+    || err?.runtime?.coreCode
+    || err?.details?.coreCode
+    || err?.cause?.coreError?.code
+    || err?.cause?.coreCode
+    || err?.cause?.runtime?.coreCode
+    || err?.code;
+  const msg = err?.coreError?.message || err?.cause?.coreError?.message || err?.message || fallbackCode;
   switch (coreCode) {
-    case 'fact_missing': return fail('PROOF_FACT_MISSING', msg);
-    case 'fact_revoked': return fail('PROOF_FACT_REVOKED', msg);
+    case 'fact_missing':
+    case 'not_found':
+      return fail('PROOF_FACT_MISSING', msg);
+    case 'fact_revoked':
+    case 'revoked':
+      return fail('PROOF_FACT_REVOKED', msg);
     case 'fact_tampered': return fail('PROOF_FACT_TAMPERED', msg);
     case 'dependency_cycle': return fail('PROOF_DEPENDENCY_CYCLE', msg);
     case 'closure_too_large': return fail('PROOF_CLOSURE_TOO_LARGE', msg);
@@ -329,6 +340,7 @@ export function createProofArtifactService({
   callCore = null,
   resolveProjectState = null,
   store = null,
+  withFactMutationLock = null,
   author = 'proof-artifact-service',
 } = {}) {
   check(typeof dataDir === 'string' && path.isAbsolute(dataDir), 'PROOF_ARTIFACT_INVALID_CONFIG', 'Absolute dataDir is required');
@@ -339,6 +351,66 @@ export function createProofArtifactService({
   const corePool = new Map();
   const coreQueues = new Map();
   let disposed = false;
+
+  const runWithFactLock = typeof withFactMutationLock === 'function'
+    ? (projectId, fn) => withFactMutationLock(projectId, fn)
+    : (_projectId, fn) => fn();
+
+  /**
+   * Direct on-disk fact-graph liveness check executed INSIDE the shared fact-mutation
+   * critical section right before atomic index.json commit (Blocker 02 fix).
+   * Eliminates the revoke-vs-publish race even when a concurrent fact_revoke completed
+   * after the last Core RPC returned and before pointer flip!
+   */
+  async function assertClosureLiveOnDisk(projectId, closureFactIds, factDigests = {}, { revokedCode = 'PROOF_FACT_REVOKED' } = {}) {
+    const fgRoot = path.join(rootDir, 'context', 'projects', projectId, 'shared', 'fact_graph');
+    const factsDir = path.join(fgRoot, 'facts');
+    const revokedDir = path.join(fgRoot, '_revoked');
+    let hasFactGraphDir = false;
+    try {
+      const st = await fs.stat(factsDir);
+      hasFactGraphDir = st.isDirectory();
+    } catch {
+      try {
+        const st = await fs.stat(revokedDir);
+        hasFactGraphDir = st.isDirectory();
+      } catch {
+        hasFactGraphDir = false;
+      }
+    }
+    if (!hasFactGraphDir) return;
+
+    for (const fid of closureFactIds || []) {
+      const revokedPath = path.join(revokedDir, `${fid}.md`);
+      const factPath = path.join(factsDir, `${fid}.md`);
+      let isRevoked = false;
+      try {
+        await fs.access(revokedPath);
+        isRevoked = true;
+      } catch {
+        isRevoked = false;
+      }
+      if (isRevoked) {
+        throw fail(revokedCode, `Fact ${fid} was revoked before atomic artifact commit; publish blocked.`, { revokedFactId: fid });
+      }
+      let rawBytes;
+      try {
+        rawBytes = await fs.readFile(factPath);
+      } catch (err) {
+        if (err?.code === 'ENOENT') {
+          throw fail(revokedCode, `Fact ${fid} is missing or revoked before atomic artifact commit; publish blocked.`, { missingFactId: fid });
+        }
+        throw err;
+      }
+      const expectedSha = factDigests?.[fid];
+      if (typeof expectedSha === 'string' && expectedSha.length === 64) {
+        const actualSha = sha256Hex(rawBytes);
+        if (actualSha !== expectedSha) {
+          throw fail('PROOF_FACT_TAMPERED', `Fact ${fid} digest changed before atomic artifact commit`, { factId: fid });
+        }
+      }
+    }
+  }
 
   function assertOpen() {
     check(!disposed, 'PROOF_ARTIFACT_DISPOSED', 'ProofArtifactService has been disposed');
@@ -753,156 +825,176 @@ export function createProofArtifactService({
         }
       }
 
-      const idx = await readIndex(projectId);
+      // Atomic commit critical section serialized jointly with fact_revoke (Blocker 02 + M4 fix).
+      // Notice Core extraction already completed above so we never hold the shared fact lock across
+      // slow Core RPCs (zero deadlock), yet we re-verify authoritative on-disk fact liveness right
+      // before writing the artifact and atomically renaming index.json!
+      return runWithFactLock(projectId, async () => {
+        assertOpen();
+        await assertClosureLiveOnDisk(
+          projectId,
+          extracted.proofManifest.closureFactIds,
+          extracted.proofManifest.factDigests,
+          { revokedCode: input.revokedErrorCode || 'PROOF_FACT_REVOKED' },
+        );
 
-      // Verify parentArtifactIds belong to this project if supplied
-      for (const pid of parentArtifactIds) {
-        check(Object.hasOwn(idx.artifacts, pid),
-          'PROOF_ARTIFACT_PARENT_NOT_FOUND', `Parent artifact ${pid} does not exist in project ${projectId}`);
-      }
+        const idx = await readIndex(projectId);
 
-      // Determine stable artifactFamilyId
-      let artifactFamilyId;
-      if (artifactKind === 'goal_proof') {
-        artifactFamilyId = GOAL_PROOF_FAMILY_ID;
-      } else if (requestedFamilyId) {
-        if (Object.hasOwn(idx.families, requestedFamilyId)) {
-          check(idx.families[requestedFamilyId].artifactKind === 'independent_result',
-            'PROOF_ARTIFACT_FAMILY_MISMATCH', 'Target family does not match artifactKind');
+        // Verify parentArtifactIds belong to this project if supplied
+        for (const pid of parentArtifactIds) {
+          check(Object.hasOwn(idx.artifacts, pid),
+            'PROOF_ARTIFACT_PARENT_NOT_FOUND', `Parent artifact ${pid} does not exist in project ${projectId}`);
         }
-        artifactFamilyId = requestedFamilyId;
-      } else {
-        artifactFamilyId = makeFamilyId();
-      }
 
-      const existingFamily = idx.families[artifactFamilyId] || null;
+        // Determine stable artifactFamilyId
+        let artifactFamilyId;
+        if (artifactKind === 'goal_proof') {
+          artifactFamilyId = GOAL_PROOF_FAMILY_ID;
+        } else if (requestedFamilyId) {
+          if (Object.hasOwn(idx.families, requestedFamilyId)) {
+            check(idx.families[requestedFamilyId].artifactKind === 'independent_result',
+              'PROOF_ARTIFACT_FAMILY_MISMATCH', 'Target family does not match artifactKind');
+          }
+          artifactFamilyId = requestedFamilyId;
+        } else {
+          artifactFamilyId = makeFamilyId();
+        }
 
-      // Phase 3C atomic concurrency guard: re-verify lineage baseline & canonical pointer under lock!
-      if (input.expectedFamilyHeadId !== undefined && input.expectedFamilyHeadId !== null) {
-        const liveHead = existingFamily?.currentArtifactId ?? null;
-        check(liveHead === input.expectedFamilyHeadId,
-          'REFINEMENT_BASELINE_CONFLICT',
-          `Lineage ${artifactFamilyId} head changed concurrently (expected ${input.expectedFamilyHeadId}, found ${liveHead || 'none'})`,
-          { artifactFamilyId, expectedFamilyHeadId: input.expectedFamilyHeadId, currentHeadId: liveHead });
-      }
-      if (input.expectedCanonicalArtifactId !== undefined) {
-        const liveCanon = idx.canonicalArtifactId ?? null;
-        check(liveCanon === input.expectedCanonicalArtifactId,
-          'REFINEMENT_BASELINE_CONFLICT',
-          `Canonical pointer changed concurrently (expected ${input.expectedCanonicalArtifactId || 'none'}, found ${liveCanon || 'none'})`,
-          { expectedCanonicalArtifactId: input.expectedCanonicalArtifactId, currentCanonicalArtifactId: liveCanon });
-      }
+        const existingFamily = idx.families[artifactFamilyId] || null;
 
-      const existingCount = existingFamily ? existingFamily.artifactIds.length : 0;
-      const displayVersion = requestedDisplayVersion || nextDisplayVersion(existingCount);
-      const artifactId = makeArtifactId();
-      const createdAt = new Date().toISOString();
+        // Phase 3C atomic concurrency guard: re-verify lineage baseline & canonical pointer under lock!
+        if (input.expectedFamilyHeadId !== undefined && input.expectedFamilyHeadId !== null) {
+          const liveHead = existingFamily?.currentArtifactId ?? null;
+          check(liveHead === input.expectedFamilyHeadId,
+            'REFINEMENT_BASELINE_CONFLICT',
+            `Lineage ${artifactFamilyId} head changed concurrently (expected ${input.expectedFamilyHeadId}, found ${liveHead || 'none'})`,
+            { artifactFamilyId, expectedFamilyHeadId: input.expectedFamilyHeadId, currentHeadId: liveHead });
+        }
+        if (input.expectedCanonicalArtifactId !== undefined) {
+          const liveCanon = idx.canonicalArtifactId ?? null;
+          check(liveCanon === input.expectedCanonicalArtifactId,
+            'REFINEMENT_BASELINE_CONFLICT',
+            `Canonical pointer changed concurrently (expected ${input.expectedCanonicalArtifactId || 'none'}, found ${liveCanon || 'none'})`,
+            { expectedCanonicalArtifactId: input.expectedCanonicalArtifactId, currentCanonicalArtifactId: liveCanon });
+        }
 
-      const effectiveParents = parentArtifactIds.length > 0
-        ? parentArtifactIds
-        : (existingFamily?.currentArtifactId ? [existingFamily.currentArtifactId] : []);
+        const existingCount = existingFamily ? existingFamily.artifactIds.length : 0;
+        const displayVersion = requestedDisplayVersion || nextDisplayVersion(existingCount);
+        const artifactId = makeArtifactId();
+        const createdAt = new Date().toISOString();
 
-      const preserveFamilyCurrent = input.preserveFamilyCurrent === true;
-      const replacementMap = Array.isArray(input.replacementMap) || isPlainObject(input.replacementMap)
-        ? structuredClone(input.replacementMap)
-        : {};
-      const refinementMetadata = isPlainObject(input.refinementMetadata)
-        ? structuredClone(input.refinementMetadata)
-        : null;
+        const effectiveParents = parentArtifactIds.length > 0
+          ? parentArtifactIds
+          : (existingFamily?.currentArtifactId ? [existingFamily.currentArtifactId] : []);
 
-      const coversOriginalGoal = artifactKind === 'goal_proof' && targetCoverageVerified === true;
-      const artifact = {
-        schemaVersion: PROOF_ARTIFACT_SCHEMA_VERSION,
-        artifactId,
-        artifactFamilyId,
-        projectId,
-        goalId: projectInfo.goalId ?? null,
-        artifactKind,
-        coversOriginalGoal,
-        displayVersion,
-        title: title || (artifactKind === 'goal_proof'
-          ? (projectInfo.title ? `${projectInfo.title} — Canonical Proof` : 'Canonical Goal Proof')
-          : targetStatement.slice(0, 80)),
-        description,
-        targetStatement: extracted.targetStatement || targetStatement,
-        parentArtifactIds: effectiveParents,
-        rootFactIds: [...extracted.rootFactIds],
-        proofManifest: structuredClone(extracted.proofManifest),
-        replacementMap,
-        ...(refinementMetadata ? { refinementMetadata } : {}),
-        facts,
-        edges: Array.isArray(extracted.edges) ? extracted.edges : [],
-        definitions: isPlainObject(extracted.definitions) ? extracted.definitions : {},
-        externalRefs: Array.isArray(extracted.externalRefs) ? extracted.externalRefs : [],
-        problemText: typeof projectInfo.problemText === 'string' ? projectInfo.problemText : null,
-        validationSnapshot: {
-          ...structuredClone(extracted.validationSnapshot),
-          targetCoverageVerified,
-          ...(resolvedConcludingFactId ? { concludingFactId: resolvedConcludingFactId } : {}),
-          ...(coverageEvidence ? { coverageEvidence } : {}),
-        },
-        contentHash: extracted.contentHash,
-        createdAt,
-        createdBy,
-      };
+        const preserveFamilyCurrent = input.preserveFamilyCurrent === true;
+        const replacementMap = Array.isArray(input.replacementMap) || isPlainObject(input.replacementMap)
+          ? structuredClone(input.replacementMap)
+          : {};
+        const refinementMetadata = isPlainObject(input.refinementMetadata)
+          ? structuredClone(input.refinementMetadata)
+          : null;
 
-      // Write immutable artifact record FIRST, then atomically update index.json.
-      // If a crash happens before index.json rename, index stays consistent (no dangling pointer).
-      await atomicWriteJson(artifactPath(projectId, artifactId), rootDir, artifact);
-
-      // Major 01 + v2.2: strictly respect explicit setCanonical (never silently promote when false/omitted);
-      // any valid Artifact (goal_proof or independent_result) may be explicitly chosen as Canonical Proof.
-      const promotedCanonical = setCanonical === true;
-
-      idx.artifacts[artifactId] = summarizeArtifact(artifact);
-      if (!idx.families[artifactFamilyId]) {
-        idx.families[artifactFamilyId] = {
+        const coversOriginalGoal = artifactKind === 'goal_proof' && targetCoverageVerified === true;
+        const artifact = {
+          schemaVersion: PROOF_ARTIFACT_SCHEMA_VERSION,
+          artifactId,
           artifactFamilyId,
+          projectId,
+          goalId: projectInfo.goalId ?? null,
           artifactKind,
-          title: artifact.title,
-          targetStatement: artifact.targetStatement,
-          currentArtifactId: preserveFamilyCurrent ? null : (artifactKind === 'independent_result' ? artifactId : (promotedCanonical ? artifactId : null)),
-          artifactIds: [artifactId],
+          coversOriginalGoal,
+          displayVersion,
+          title: title || (artifactKind === 'goal_proof'
+            ? (projectInfo.title ? `${projectInfo.title} — Canonical Proof` : 'Canonical Goal Proof')
+            : targetStatement.slice(0, 80)),
+          description,
+          targetStatement: extracted.targetStatement || targetStatement,
+          parentArtifactIds: effectiveParents,
+          rootFactIds: [...extracted.rootFactIds],
+          proofManifest: structuredClone(extracted.proofManifest),
+          replacementMap,
+          ...(refinementMetadata ? { refinementMetadata } : {}),
+          facts,
+          edges: Array.isArray(extracted.edges) ? extracted.edges : [],
+          definitions: isPlainObject(extracted.definitions) ? extracted.definitions : {},
+          externalRefs: Array.isArray(extracted.externalRefs) ? extracted.externalRefs : [],
+          problemText: typeof projectInfo.problemText === 'string' ? projectInfo.problemText : null,
+          validationSnapshot: {
+            ...structuredClone(extracted.validationSnapshot),
+            targetCoverageVerified,
+            ...(resolvedConcludingFactId ? { concludingFactId: resolvedConcludingFactId } : {}),
+            ...(coverageEvidence ? { coverageEvidence } : {}),
+          },
+          contentHash: extracted.contentHash,
           createdAt,
-          updatedAt: createdAt,
+          createdBy,
         };
-      } else {
-        idx.families[artifactFamilyId].artifactIds.push(artifactId);
-        idx.families[artifactFamilyId].updatedAt = createdAt;
-        if (!preserveFamilyCurrent && (artifactKind === 'independent_result' || promotedCanonical)) {
+
+        // Write immutable artifact record FIRST, then atomically commit index.json.
+        // If index.json write fails, clean up the uncommitted artifact file (M4 fix) so no orphan remains!
+        const artFile = artifactPath(projectId, artifactId);
+        await atomicWriteJson(artFile, rootDir, artifact);
+
+        // Major 01 + v2.2: strictly respect explicit setCanonical (never silently promote when false/omitted);
+        // any valid Artifact (goal_proof or independent_result) may be explicitly chosen as Canonical Proof.
+        const promotedCanonical = setCanonical === true;
+
+        idx.artifacts[artifactId] = summarizeArtifact(artifact);
+        if (!idx.families[artifactFamilyId]) {
+          idx.families[artifactFamilyId] = {
+            artifactFamilyId,
+            artifactKind,
+            title: artifact.title,
+            targetStatement: artifact.targetStatement,
+            currentArtifactId: preserveFamilyCurrent ? null : (artifactKind === 'independent_result' ? artifactId : (promotedCanonical ? artifactId : null)),
+            artifactIds: [artifactId],
+            createdAt,
+            updatedAt: createdAt,
+          };
+        } else {
+          idx.families[artifactFamilyId].artifactIds.push(artifactId);
+          idx.families[artifactFamilyId].updatedAt = createdAt;
+          if (!preserveFamilyCurrent && (artifactKind === 'independent_result' || promotedCanonical)) {
+            idx.families[artifactFamilyId].currentArtifactId = artifactId;
+          }
+        }
+
+        if (promotedCanonical) {
+          idx.canonicalArtifactId = artifactId;
           idx.families[artifactFamilyId].currentArtifactId = artifactId;
         }
-      }
 
-      if (promotedCanonical) {
-        idx.canonicalArtifactId = artifactId;
-        idx.families[artifactFamilyId].currentArtifactId = artifactId;
-      }
+        idx.history.push({
+          event: preserveFamilyCurrent
+            ? 'save_alternative'
+            : (promotedCanonical ? 'extract_and_promote_canonical' : 'extract'),
+          artifactId,
+          artifactFamilyId,
+          artifactKind,
+          displayVersion,
+          actor: createdBy,
+          at: createdAt,
+        });
 
-      idx.history.push({
-        event: preserveFamilyCurrent
-          ? 'save_alternative'
-          : (promotedCanonical ? 'extract_and_promote_canonical' : 'extract'),
-        artifactId,
-        artifactFamilyId,
-        artifactKind,
-        displayVersion,
-        actor: createdBy,
-        at: createdAt,
+        try {
+          await saveIndex(projectId, idx);
+        } catch (saveErr) {
+          await fs.unlink(artFile).catch(() => {});
+          throw saveErr;
+        }
+
+        return {
+          artifact: {
+            ...structuredClone(artifact),
+            currentValidity: structuredClone(extracted.currentValidity),
+            isCanonical: idx.canonicalArtifactId === artifactId,
+            isFamilyCurrent: idx.families[artifactFamilyId].currentArtifactId === artifactId,
+          },
+          canonicalArtifactId: idx.canonicalArtifactId,
+          permissions: permissionsForProjectState(projectInfo.state, projectInfo.completionFactIds),
+        };
       });
-
-      await saveIndex(projectId, idx);
-
-      return {
-        artifact: {
-          ...structuredClone(artifact),
-          currentValidity: structuredClone(extracted.currentValidity),
-          isCanonical: idx.canonicalArtifactId === artifactId,
-          isFamilyCurrent: idx.families[artifactFamilyId].currentArtifactId === artifactId,
-        },
-        canonicalArtifactId: idx.canonicalArtifactId,
-        permissions: permissionsForProjectState(projectInfo.state, projectInfo.completionFactIds),
-      };
     });
   }
 
@@ -969,15 +1061,17 @@ export function createProofArtifactService({
     };
   }
 
-  /** Read a single Proof Artifact with embedded immutable evidence + live dynamic currentValidity. */
+  /** Read a single committed Proof Artifact with embedded immutable evidence + live dynamic currentValidity. */
   async function get({ projectId: rawProjectId, artifactId, refreshValidity = true } = {}) {
     assertOpen();
     const projectId = contextId(rawProjectId);
-    const [idx, record, projectInfo] = await Promise.all([
+    // M4 fix: index.json is the commit point — uncommitted/orphan artifact files MUST NOT be readable via get().
+    const [idx, projectInfo] = await Promise.all([
       readIndex(projectId),
-      readArtifactRecord(projectId, artifactId),
       getProjectInfo(projectId),
     ]);
+    check(Object.hasOwn(idx.artifacts, artifactId), 'PROOF_ARTIFACT_NOT_FOUND', `Proof artifact ${artifactId} not found`);
+    const record = await readArtifactRecord(projectId, artifactId);
     const currentValidity = refreshValidity
       ? await evaluateCurrentValidity(projectId, record)
       : null;
@@ -1067,31 +1161,65 @@ export function createProofArtifactService({
             check(liveCompletionIds.includes(ev.concludingFactId),
               'PROOF_TARGET_COVERAGE_UNVERIFIED',
               'goal_proof concludingFactId is no longer present in authoritative Goal completion facts');
+          } else if (ev.basis === 'refined_goal_proof_exact_statement') {
+            const cf = (record.facts || []).find((f) => f.factId === ev.concludingFactId);
+            check(cf && normalizeStatement(cf.statement) === normalizeStatement(record.targetStatement),
+              'PROOF_TARGET_COVERAGE_UNVERIFIED',
+              'Refined goal_proof concluding fact statement no longer matches targetStatement');
           } else {
             check(ev.basis === 'verifier_coverage_attestation' && typeof ev.verifierSessionId === 'string' && ev.verifierSessionId.length > 0,
               'PROOF_TARGET_COVERAGE_UNVERIFIED',
               'Unrecognized goal_proof coverageEvidence basis');
           }
         }
-        idx.canonicalArtifactId = artifactId;
-        if (idx.families[record.artifactFamilyId]) {
-          idx.families[record.artifactFamilyId].currentArtifactId = artifactId;
-          idx.families[record.artifactFamilyId].updatedAt = now;
-        }
-        idx.history.push({
-          event: 'restore_canonical',
-          artifactId,
-          artifactFamilyId: record.artifactFamilyId,
-          artifactKind: record.artifactKind,
-          coversOriginalGoal,
-          previousArtifactId: previousCanonicalId,
-          actor: cleanActor,
-          at: now,
+        return runWithFactLock(projectId, async () => {
+          await assertClosureLiveOnDisk(
+            projectId,
+            record.proofManifest?.closureFactIds || [],
+            record.proofManifest?.factDigests || {},
+            { revokedCode: 'PROOF_ARTIFACT_RESTORE_BLOCKED_INVALID' },
+          );
+          idx.canonicalArtifactId = artifactId;
+          if (idx.families[record.artifactFamilyId]) {
+            idx.families[record.artifactFamilyId].currentArtifactId = artifactId;
+            idx.families[record.artifactFamilyId].updatedAt = now;
+          }
+          idx.history.push({
+            event: 'restore_canonical',
+            artifactId,
+            artifactFamilyId: record.artifactFamilyId,
+            artifactKind: record.artifactKind,
+            coversOriginalGoal,
+            previousArtifactId: previousCanonicalId,
+            actor: cleanActor,
+            at: now,
+          });
+          await saveIndex(projectId, idx);
+          return {
+            restoredArtifactId: artifactId,
+            artifactKind: record.artifactKind,
+            coversOriginalGoal,
+            artifactFamilyId: record.artifactFamilyId,
+            target: 'canonical',
+            previousCanonicalId,
+            canonicalArtifactId: idx.canonicalArtifactId,
+            previousFamilyCurrentId,
+            familyCurrentArtifactId: idx.families[record.artifactFamilyId]?.currentArtifactId ?? null,
+            currentValidity: liveValidity,
+          };
         });
-      } else {
-        // family-scoped restore: restore ONLY its own family pointer, never touching Canonical Pointer!
-        check(Object.hasOwn(idx.families, record.artifactFamilyId),
-          'PROOF_ARTIFACT_FAMILY_NOT_FOUND', `Family ${record.artifactFamilyId} missing in index`);
+      }
+
+      // family-scoped restore: restore ONLY its own family pointer, never touching Canonical Pointer!
+      check(Object.hasOwn(idx.families, record.artifactFamilyId),
+        'PROOF_ARTIFACT_FAMILY_NOT_FOUND', `Family ${record.artifactFamilyId} missing in index`);
+      return runWithFactLock(projectId, async () => {
+        await assertClosureLiveOnDisk(
+          projectId,
+          record.proofManifest?.closureFactIds || [],
+          record.proofManifest?.factDigests || {},
+          { revokedCode: 'PROOF_ARTIFACT_RESTORE_BLOCKED_INVALID' },
+        );
         idx.families[record.artifactFamilyId].currentArtifactId = artifactId;
         idx.families[record.artifactFamilyId].updatedAt = now;
         idx.history.push({
@@ -1104,22 +1232,20 @@ export function createProofArtifactService({
           actor: cleanActor,
           at: now,
         });
-      }
-
-      await saveIndex(projectId, idx);
-
-      return {
-        restoredArtifactId: artifactId,
-        artifactKind: record.artifactKind,
-        coversOriginalGoal,
-        artifactFamilyId: record.artifactFamilyId,
-        target: promoteCanonical ? 'canonical' : 'family',
-        previousCanonicalId,
-        canonicalArtifactId: idx.canonicalArtifactId,
-        previousFamilyCurrentId,
-        familyCurrentArtifactId: idx.families[record.artifactFamilyId]?.currentArtifactId ?? null,
-        currentValidity: liveValidity,
-      };
+        await saveIndex(projectId, idx);
+        return {
+          restoredArtifactId: artifactId,
+          artifactKind: record.artifactKind,
+          coversOriginalGoal,
+          artifactFamilyId: record.artifactFamilyId,
+          target: 'family',
+          previousCanonicalId,
+          canonicalArtifactId: idx.canonicalArtifactId,
+          previousFamilyCurrentId,
+          familyCurrentArtifactId: idx.families[record.artifactFamilyId]?.currentArtifactId ?? null,
+          currentValidity: liveValidity,
+        };
+      });
     });
   }
 

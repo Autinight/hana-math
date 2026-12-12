@@ -5,7 +5,7 @@
 //     whose baseline Proof Artifact has live currentValidity === 'valid'; blocks while original Goal is 'active'.
 //   - Enforces full Task state machine, V1 concurrency cap (1 active task/project), pre-start scope conflict detection,
 //     explicit transitive fact import from original project, isolated branch local memory, and L0-L4 layered context.
-import { randomBytes, randomUUID } from 'node:crypto';
+import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import * as fs from 'node:fs/promises';
 import { constants } from 'node:fs';
 import path from 'node:path';
@@ -21,6 +21,7 @@ import {
 export const REFINEMENT_SCHEMA_VERSION = 1;
 export const BRANCH_ID_RE = /^rb-[a-f0-9]{12}$/;
 export const TASK_ID_RE = /^rt-[a-f0-9]{12}$/;
+export const REVIEW_ID_RE = /^rev-[a-f0-9]{12}$/;
 export const REFINEMENT_TASK_TYPES = Object.freeze(['replace', 'bypass', 'consolidate', 'rebuild']);
 export const REFINEMENT_TASK_STATUSES = Object.freeze([
   'draft', 'ready', 'running', 'paused', 'blocked', 'failed',
@@ -44,7 +45,7 @@ const ALLOWED_TRANSITIONS = Object.freeze({
   blocked: new Set(['running', 'abandoned']),
   failed: new Set(['ready', 'running', 'abandoned']),
   validating: new Set(['review_ready', 'running', 'failed', 'blocked', 'abandoned']),
-  review_ready: new Set(['running', 'merged', 'saved_alternative', 'abandoned']),
+  review_ready: new Set(['running', 'paused', 'merged', 'saved_alternative', 'abandoned']),
   merged: new Set(),
   saved_alternative: new Set(),
   abandoned: new Set(),
@@ -348,12 +349,28 @@ export function computeBranchAllowedFactIds(branch) {
  * - callCore: async (projectId, operation, args) => result (for transitive fact import & L4 read-only search)
  * - resolveProjectState: async (projectId) => { state, goalId, title, problemText, ... }
  */
+function makeReviewId() {
+  return `rev-${randomBytes(6).toString('hex')}`;
+}
+
+function canonicalJson(value) {
+  if (value === null || typeof value !== 'object') return JSON.stringify(value);
+  if (Array.isArray(value)) return `[${value.map(canonicalJson).join(',')}]`;
+  const keys = Object.keys(value).filter((k) => value[k] !== undefined).sort();
+  return `{${keys.map((k) => `${JSON.stringify(k)}:${canonicalJson(value[k])}`).join(',')}}`;
+}
+
+function computeReviewDigest(payload) {
+  return createHash('sha256').update(canonicalJson(payload)).digest('hex');
+}
+
 export function createProofRefinementService({
   sdk = null,
   dataDir = sdk?.dataDir,
   createCore = null,
   proofArtifacts,
   callCore = null,
+  withFactMutationLock = null,
   resolveProjectState = null,
   onBranchScopeUpdated = null,
   author = 'proof-refinement-service',
@@ -368,6 +385,9 @@ export function createProofRefinementService({
   const corePool = new Map();
   const coreQueues = new Map();
   let disposed = false;
+  const runWithFactLock = typeof withFactMutationLock === 'function'
+    ? (projectId, fn) => withFactMutationLock(projectId, fn)
+    : (_projectId, fn) => fn();
 
   async function invokeCore(projectId, operation, args) {
     if (typeof callCore === 'function') {
@@ -1333,14 +1353,27 @@ export function createProofRefinementService({
     });
   }
 
-  function mapCoreExtractError(err) {
-    const coreCode = err?.coreError?.code || err?.code;
-    const msg = err?.coreError?.message || err?.message || 'Core closure extraction failed';
-    if (coreCode === 'fact_revoked' || coreCode === 'PROOF_FACT_REVOKED') {
-      return fail('REFINEMENT_MERGE_BLOCKED_REVOKED', msg, { coreCode });
+  function mapCoreExtractError(err, { forMerge = false } = {}) {
+    const coreCode = err?.coreError?.code
+      || err?.coreCode
+      || err?.runtime?.coreCode
+      || err?.details?.coreCode
+      || err?.cause?.coreError?.code
+      || err?.cause?.coreCode
+      || err?.cause?.runtime?.coreCode
+      || err?.code;
+    const msg = err?.coreError?.message
+      || err?.cause?.coreError?.message
+      || err?.message
+      || 'Core closure extraction failed';
+    if (coreCode === 'fact_revoked' || coreCode === 'revoked' || coreCode === 'PROOF_FACT_REVOKED') {
+      return fail(forMerge ? 'REFINEMENT_MERGE_BLOCKED_REVOKED' : 'PROOF_FACT_REVOKED', msg, { coreCode });
     }
     if (coreCode === 'fact_missing' || coreCode === 'not_found' || coreCode === 'PROOF_FACT_MISSING') {
-      return fail('REFINEMENT_CANDIDATE_UNVERIFIED', msg, { coreCode });
+      return fail('PROOF_FACT_MISSING', msg, { coreCode });
+    }
+    if (coreCode === 'fact_tampered' || coreCode === 'PROOF_FACT_TAMPERED') {
+      return fail('PROOF_FACT_TAMPERED', msg, { coreCode });
     }
     if (coreCode === 'dependency_cycle' || coreCode === 'PROOF_DEPENDENCY_CYCLE') {
       return fail('REFINEMENT_DEPENDENCY_CYCLE', msg, { coreCode });
@@ -1526,19 +1559,21 @@ export function createProofRefinementService({
       check(hasCoreAdapter(), 'REFINEMENT_CORE_UNAVAILABLE', 'Python Core adapter is required for fact_revoke');
 
       const revokedSet = new Set();
-      for (const fid of suspectFactIds) {
-        try {
-          const res = await invokeCore(projectId, 'fact_revoke', { fact_id: fid, reason: cleanReason });
-          for (const r of res?.revoked || [fid]) revokedSet.add(r);
-        } catch (err) {
-          const code = err?.coreError?.code || err?.code;
-          if (code === 'revoked') {
-            revokedSet.add(fid);
-          } else {
-            throw err;
+      await runWithFactLock(projectId, async () => {
+        for (const fid of suspectFactIds) {
+          try {
+            const res = await invokeCore(projectId, 'fact_revoke', { fact_id: fid, reason: cleanReason });
+            for (const r of res?.revoked || [fid]) revokedSet.add(r);
+          } catch (err) {
+            const code = err?.coreError?.code || err?.coreCode || err?.cause?.coreError?.code || err?.code;
+            if (code === 'revoked') {
+              revokedSet.add(fid);
+            } else {
+              throw err;
+            }
           }
         }
-      }
+      });
       const revokedFactIds = [...revokedSet];
 
       // Mark affected branches as revoked-frozen (cannot merge stale baseline!)
@@ -1663,7 +1698,27 @@ export function createProofRefinementService({
 
       const nowIso = new Date().toISOString();
       const nowMs = Date.now();
+      const reviewId = makeReviewId();
+      const resolvedTitle = cleanTitle || baseArtifact.title;
+      const resolvedDesc = cleanDesc || `Refined via branch "${branch.name}" (${task.type}): ${task.objective}`;
+      const resolvedConcluding = concludingFactId || (rootFactIds.length === 1 ? rootFactIds[0] : null);
+      const reviewDigest = computeReviewDigest({
+        baseArtifactId: baseArtifact.artifactId,
+        baseArtifactKind: baseArtifact.artifactKind,
+        baseContentHash: baseArtifact.contentHash ?? null,
+        candidateRootFactIds: [...rootFactIds],
+        candidateContentHash: candidateExtracted.contentHash,
+        targetStatement: effectiveTargetStatement,
+        title: resolvedTitle,
+        description: resolvedDesc,
+        concludingFactId: resolvedConcluding,
+        replacementMap: validation.replacementMap,
+        prunedFactIds: diff.prunePreview?.prunedFactIds || [],
+        commentary: diff.commentary ?? null,
+      });
       const reviewSnapshot = {
+        reviewId,
+        reviewDigest,
         preparedAt: nowIso,
         preparedBy: cleanActor,
         baseArtifactId: baseArtifact.artifactId,
@@ -1671,9 +1726,9 @@ export function createProofRefinementService({
         baseArtifactFamilyId: baseArtifact.artifactFamilyId,
         candidateRootFactIds: [...rootFactIds],
         targetStatement: effectiveTargetStatement,
-        title: cleanTitle || baseArtifact.title,
-        description: cleanDesc || `Refined via branch "${branch.name}" (${task.type}): ${task.objective}`,
-        concludingFactId: concludingFactId || (rootFactIds.length === 1 ? rootFactIds[0] : null),
+        title: resolvedTitle,
+        description: resolvedDesc,
+        concludingFactId: resolvedConcluding,
         hasVerifierCoverageAttestation: Boolean(verifierCoverageAttestation),
         replacementMap: validation.replacementMap,
         warnings: validation.warnings,
@@ -1714,6 +1769,8 @@ export function createProofRefinementService({
       await saveIndex(projectId, idx);
 
       return {
+        reviewId,
+        reviewDigest,
         task: structuredClone(task),
         branch: summarizeBranch(branch),
         validation,
@@ -1741,6 +1798,8 @@ export function createProofRefinementService({
     taskId,
     decision,
     confirmed = false,
+    expectedReviewId = null,
+    expectedReviewDigest = null,
     promoteCanonical = null,
     reason = null,
     verifierCoverageAttestation = null,
@@ -1764,9 +1823,16 @@ export function createProofRefinementService({
       return await transitionTask({ projectId, taskId, toStatus: 'abandoned', reason: cleanReason || 'User abandoned refinement', actor: cleanActor });
     }
 
-    // merge_promote & save_alternative strictly require explicit user confirmation
+    // merge_promote & save_alternative strictly require explicit user confirmation AND exact review snapshot binding (Blocker 03 fix)
     check(confirmed === true, 'REFINEMENT_CONFIRMATION_REQUIRED',
       `Explicit user confirmation (confirmed: true) is required for "${decision}"`);
+    check(typeof expectedReviewId === 'string' && REVIEW_ID_RE.test(expectedReviewId),
+      'REFINEMENT_REVIEW_BINDING_REQUIRED',
+      `User confirmation for "${decision}" must bind to the exact reviewed candidate snapshot via expectedReviewId.`);
+    if (expectedReviewDigest !== null && expectedReviewDigest !== undefined) {
+      check(typeof expectedReviewDigest === 'string' && /^[a-f0-9]{64}$/.test(expectedReviewDigest),
+        'REFINEMENT_INVALID_INPUT', 'expectedReviewDigest must be a 64-hex SHA-256 string');
+    }
     check(hasCoreAdapter(), 'REFINEMENT_CORE_UNAVAILABLE', 'Python Core adapter is required for live pre-merge re-verification');
 
     return withProjectLock(projectId, async () => {
@@ -1781,6 +1847,16 @@ export function createProofRefinementService({
         `Cannot apply "${decision}" while branch ${branch.branchId} is frozen due to original-proof error (${branch.errorFreeze?.status})`);
 
       const review = task.candidateReview;
+      check(review.reviewId === expectedReviewId,
+        'REFINEMENT_REVIEW_STALE',
+        `Candidate review changed before confirmation (confirmed ${expectedReviewId}, current ${review.reviewId || 'none'}). Refresh and re-review the new candidate before confirming.`,
+        { expectedReviewId, currentReviewId: review.reviewId ?? null, currentReviewDigest: review.reviewDigest ?? null });
+      if (expectedReviewDigest !== null && expectedReviewDigest !== undefined) {
+        check(review.reviewDigest === expectedReviewDigest,
+          'REFINEMENT_REVIEW_STALE',
+          'Candidate review content digest changed before confirmation. Refresh and re-review before confirming.',
+          { expectedReviewId, expectedReviewDigest, currentReviewDigest: review.reviewDigest ?? null });
+      }
 
       // LIVE RE-VERIFICATION UNDER LOCK (never trust earlier review_ready report blindly!)
       let baseArtifact;
@@ -1801,16 +1877,14 @@ export function createProofRefinementService({
           targetStatement: review.targetStatement,
         });
       } catch (err) {
-        const mapped = mapCoreExtractError(err);
-        if (mapped?.code === 'PROOF_FACT_REVOKED') {
-          throw fail('REFINEMENT_MERGE_BLOCKED_REVOKED',
-            `Merge blocked: candidate proof depends on a revoked fact (${mapped.message})`);
-        }
-        throw mapped;
+        throw mapCoreExtractError(err, { forMerge: true });
       }
       check(liveExtracted?.currentValidity?.status === 'valid',
         'REFINEMENT_MERGE_BLOCKED_REVOKED',
         'Candidate proof is no longer valid (a required fact was revoked or modified after review_ready); merge blocked.');
+      check(liveExtracted.contentHash === review.candidateContentHash,
+        'REFINEMENT_REVIEW_STALE',
+        'Candidate proof content hash changed after review_ready; refresh and re-review before confirming.');
 
       const liveValidation = validateCandidateClosure({
         baseArtifact,
@@ -1843,6 +1917,7 @@ export function createProofRefinementService({
             metrics: review.diff?.metrics || null,
           },
           setCanonical: false,
+          revokedErrorCode: 'REFINEMENT_MERGE_BLOCKED_REVOKED',
           createdBy: cleanActor,
         });
 
@@ -1912,6 +1987,7 @@ export function createProofRefinementService({
           ? { expectedCanonicalArtifactId: lineage.expectedCanonicalArtifactId }
           : {}),
         setCanonical: shouldPromoteCanonical,
+        revokedErrorCode: 'REFINEMENT_MERGE_BLOCKED_REVOKED',
         createdBy: cleanActor,
       });
 

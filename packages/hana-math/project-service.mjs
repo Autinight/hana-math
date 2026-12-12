@@ -260,10 +260,24 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
       problemText,
     };
   }
+  // Shared per-project serializer coordinating fact_revoke against atomic Proof Artifact publish/restore
+  // (Blocker 02 fix: guarantees linearizable joint atomicity without holding the lock across slow Core reads).
+  const factMutationLocks = new Map();
+  function withFactMutationLock(projectId, fn) {
+    const prev = factMutationLocks.get(projectId) || Promise.resolve();
+    const run = prev.catch(() => {}).then(fn);
+    const tail = run.then(() => {}, () => {});
+    factMutationLocks.set(projectId, tail);
+    tail.finally(() => {
+      if (factMutationLocks.get(projectId) === tail) factMutationLocks.delete(projectId);
+    });
+    return run;
+  }
   const proofArtifacts = createProofArtifactService({
     sdk,
     store,
     createCore,
+    withFactMutationLock,
     resolveProjectState: resolveProofProjectState,
   });
   const proofRefinement = createProofRefinementService({
@@ -271,6 +285,7 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
     dataDir,
     createCore,
     proofArtifacts,
+    withFactMutationLock,
     resolveProjectState: resolveProofProjectState,
     onBranchScopeUpdated: ({ projectId, branchId, allowedFactIds }) => {
       research.syncRefinementScope?.(projectId, branchId, allowedFactIds);
@@ -3265,7 +3280,7 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
       }
     }
     if (name === 'fact_revoke') {
-      try { return await queueCore(p, name, args, ctx, true); }
+      try { return await withFactMutationLock(p.meta.projectId, () => queueCore(p, name, args, ctx, true)); }
       catch (error) {
         throw mapSubprojectCoreError(error, 'fact_revoke') || error;
       }
@@ -4718,6 +4733,8 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
         taskId,
         decision: input.decision,
         confirmed: input.confirmed === true,
+        expectedReviewId: input.expectedReviewId ?? null,
+        expectedReviewDigest: input.expectedReviewDigest ?? null,
         promoteCanonical: typeof input.promoteCanonical === 'boolean' ? input.promoteCanonical : null,
         reason: input.reason ?? null,
         actor: 'dashboard-user',

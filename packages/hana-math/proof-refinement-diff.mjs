@@ -94,9 +94,51 @@ export function normalizeReplacementMap(raw) {
 }
 
 /**
+ * Normalize a dependency edge from either convention into a canonical dual-view record:
+ *   - Python Core (`proof_artifact.py`): `{ source: predecessor, target: dependent }`
+ *   - Internal dependent-first: `{ from: dependent, to: predecessor }`
+ * Returns `{ source: predecessor, target: dependent, from: dependent, to: predecessor }` or null.
+ */
+export function normalizeDependencyEdge(e) {
+  if (!e || typeof e !== 'object') return null;
+  if (typeof e.source === 'string' && typeof e.target === 'string' && e.source && e.target) {
+    return { source: e.source, target: e.target, from: e.target, to: e.source };
+  }
+  const dependent = e.from ?? e.dependent ?? e.factId;
+  const predecessor = e.to ?? e.predecessor;
+  if (typeof dependent === 'string' && typeof predecessor === 'string' && dependent && predecessor) {
+    return { source: predecessor, target: dependent, from: dependent, to: predecessor };
+  }
+  return null;
+}
+
+/** Collect all deduplicated dependency edges from an artifact/extraction (both `.edges` and `.facts[].predecessors`). */
+function collectFactEdges(record) {
+  const byKey = new Map();
+  const add = (raw) => {
+    const norm = normalizeDependencyEdge(raw);
+    if (!norm) return;
+    const key = `${norm.source}->${norm.target}`;
+    if (!byKey.has(key)) byKey.set(key, norm);
+  };
+  for (const e of record?.edges || []) add(e);
+  for (const f of record?.facts || []) {
+    const fid = f?.factId ?? f?.id;
+    if (typeof fid !== 'string' || !fid) continue;
+    for (const pred of f?.predecessors || []) {
+      if (typeof pred === 'string' && pred) {
+        add({ source: pred, target: fid });
+      }
+    }
+  }
+  return [...byKey.values()].sort((a, b) => (a.source < b.source ? -1 : a.source > b.source ? 1 : (a.target < b.target ? -1 : a.target > b.target ? 1 : 0)));
+}
+
+/**
  * Full union-graph cycle detection across base closure edges, candidate closure edges,
  * imported closure edges, and explicit replacement/rebuild edges.
- * Directed edge convention: dependent -> predecessor (from -> to).
+ * Directed edge convention inside DFS: dependent -> predecessor (`from -> to`),
+ * plus replacement edges `oldFactId -> newFactId` to catch circular/transitive replacements.
  */
 export function detectFullGraphCycles({
   baseEdges = [],
@@ -113,14 +155,14 @@ export function detectFullGraphCycles({
   };
 
   for (const list of [baseEdges, candidateEdges, importedEdges, extraEdges]) {
-    for (const e of list || []) {
-      const from = e?.from ?? e?.dependent ?? e?.factId;
-      const to = e?.to ?? e?.predecessor;
-      if (from && to) addEdge(from, to);
+    for (const raw of list || []) {
+      const norm = normalizeDependencyEdge(raw);
+      if (norm) addEdge(norm.from, norm.to);
     }
   }
-  // If any replacement declares oldFactId -> newFactId AND newFactId transitively depends on oldFactId,
-  // or a mutual replacement cycle exists, adding oldFactId -> newFactId catches circular replacements!
+  // If any replacement declares oldFactId -> newFactId AND newFactId transitively depends on oldFactId
+  // (e.g. B replaced by N, N depends on C, C depends on B -> B -> N -> C -> B),
+  // adding oldFactId -> newFactId catches both direct and multi-hop circular replacements!
   for (const r of replacementMap || []) {
     if (r?.oldFactId && r?.newFactId) {
       addEdge(r.oldFactId, r.newFactId);
@@ -229,10 +271,10 @@ export function validateCandidateClosure({
     }
   }
 
-  // Full union-graph cycle detection
+  // Full union-graph cycle detection (combining both .edges and .facts[].predecessors)
   detectFullGraphCycles({
-    baseEdges: baseArtifact?.edges || [],
-    candidateEdges: candidateExtracted?.edges || [],
+    baseEdges: collectFactEdges(baseArtifact),
+    candidateEdges: collectFactEdges(candidateExtracted),
     importedEdges,
     replacementMap: normalizedReplacements,
   });
@@ -443,12 +485,16 @@ export function computeProofDiff({
     };
   });
 
-  const edgeKey = (e) => `${e.from}->${e.to}`;
-  const baseEdgeMap = new Map((baseArtifact?.edges || []).map((e) => [edgeKey(e), e]));
-  const candEdgeMap = new Map((candidateExtracted?.edges || []).map((e) => [edgeKey(e), e]));
+  const edgeKey = (e) => `${e.source}->${e.target}`;
+  const baseEdgesNorm = collectFactEdges(baseArtifact);
+  const candEdgesNorm = collectFactEdges(candidateExtracted);
+  const baseEdgeMap = new Map(baseEdgesNorm.map((e) => [edgeKey(e), e]));
+  const candEdgeMap = new Map(candEdgesNorm.map((e) => [edgeKey(e), e]));
   const graphEdges = [];
   for (const [k, e] of candEdgeMap) {
     graphEdges.push({
+      source: e.source,
+      target: e.target,
       from: e.from,
       to: e.to,
       diffRole: baseEdgeMap.has(k) ? 'retained' : 'added',
@@ -457,6 +503,8 @@ export function computeProofDiff({
   for (const [k, e] of baseEdgeMap) {
     if (!candEdgeMap.has(k)) {
       graphEdges.push({
+        source: e.source,
+        target: e.target,
         from: e.from,
         to: e.to,
         diffRole: 'pruned',
@@ -465,6 +513,8 @@ export function computeProofDiff({
   }
   for (const r of normalizedReplacements) {
     graphEdges.push({
+      source: r.oldFactId,
+      target: r.newFactId,
       from: r.oldFactId,
       to: r.newFactId,
       diffRole: 'replacement',
