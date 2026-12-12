@@ -86,7 +86,10 @@ export default defineApp(async sdk => {
         createCore: instance.createCore,
         texCompiler,
         literature,
+        proofArtifacts: projects.proofArtifacts,
+        proofRefinement: projects.proofRefinement,
       });
+      projects.setPaperRevocationNotifier?.((payload) => papers?.scanRevocationImpact?.(payload));
       paperSessionOwner.transfer();
       await boot.own(async () => { await papers.dispose(); await paperSessions.dispose(); });
       enableGoalAlarms();

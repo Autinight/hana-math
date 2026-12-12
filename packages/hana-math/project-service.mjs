@@ -280,6 +280,48 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
     withFactMutationLock,
     resolveProjectState: resolveProofProjectState,
   });
+  let paperRevocationNotifier = null;
+  function setPaperRevocationNotifier(fn) {
+    paperRevocationNotifier = typeof fn === 'function' ? fn : null;
+  }
+  async function broadcastFactRevocation({ projectId, revokedFactIds = [], reason = '', actor = 'main', skipBranchMark = false } = {}) {
+    const revList = Array.isArray(revokedFactIds) ? [...new Set(revokedFactIds.filter(Boolean))] : [];
+    if (!projectId || revList.length === 0) {
+      return { projectId: projectId || null, revokedFactIds: [], affectedArtifacts: [], affectedBranches: [], affectedPapers: [] };
+    }
+    let affectedArtifacts = [];
+    try {
+      const refreshed = await proofArtifacts.list({ projectId, refreshValidity: true });
+      affectedArtifacts = (refreshed.artifacts || [])
+        .filter((a) => a.currentValidity?.status === 'invalid')
+        .map((a) => ({
+          artifactId: a.artifactId,
+          artifactFamilyId: a.artifactFamilyId,
+          artifactKind: a.artifactKind,
+          isCanonical: a.isCanonical,
+          revokedFactIds: a.currentValidity?.revokedFactIds || [],
+        }));
+    } catch { /* non-fatal broadcast */ }
+
+    let affectedBranches = [];
+    if (!skipBranchMark) {
+      try {
+        const br = await proofRefinement.markRevokedFactsImpact({ projectId, revokedFactIds: revList, reason, actor });
+        affectedBranches = br.affectedBranches || [];
+      } catch { /* non-fatal broadcast */ }
+    }
+
+    let affectedPapers = [];
+    if (typeof paperRevocationNotifier === 'function') {
+      try {
+        const pr = await paperRevocationNotifier({ projectId, revokedFactIds: revList, reason });
+        affectedPapers = pr?.affectedPapers || [];
+      } catch { /* non-fatal broadcast */ }
+    }
+
+    return { projectId, revokedFactIds: revList, affectedArtifacts, affectedBranches, affectedPapers };
+  }
+
   const proofRefinement = createProofRefinementService({
     sdk,
     dataDir,
@@ -290,6 +332,13 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
     onBranchScopeUpdated: ({ projectId, branchId, allowedFactIds }) => {
       research.syncRefinementScope?.(projectId, branchId, allowedFactIds);
     },
+    onFactsRevoked: async ({ projectId, revokedFactIds, reason, actor }) => broadcastFactRevocation({
+      projectId,
+      revokedFactIds,
+      reason,
+      actor,
+      skipBranchMark: true,
+    }),
   });
   async function assertReferenceProjectsExist(refs) {
     for (const ref of refs) {
@@ -3280,8 +3329,21 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
       }
     }
     if (name === 'fact_revoke') {
-      try { return await withFactMutationLock(p.meta.projectId, () => queueCore(p, name, args, ctx, true)); }
-      catch (error) {
+      try {
+        const revokeResult = await withFactMutationLock(p.meta.projectId, () => queueCore(p, name, args, ctx, true));
+        const revokedIds = Array.isArray(revokeResult?.revoked) && revokeResult.revoked.length > 0
+          ? revokeResult.revoked
+          : (typeof args?.fact_id === 'string' ? [args.fact_id] : []);
+        if (revokedIds.length > 0) {
+          await broadcastFactRevocation({
+            projectId: p.meta.projectId,
+            revokedFactIds: revokedIds,
+            reason: typeof args?.reason === 'string' ? args.reason : '',
+            actor: 'main',
+          }).catch(() => {});
+        }
+        return revokeResult;
+      } catch (error) {
         throw mapSubprojectCoreError(error, 'fact_revoke') || error;
       }
     }
@@ -5122,6 +5184,6 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
   return Object.freeze({ create, resumeSetup, operatorRead, operatorSave, list, status, ipcUsage, setMaxRounds, configureWorkers, attachReference, detachReference, assign, start, stop, result: (args, ctx) => result(args, ctx, null, true), graph, dashboardSnapshot, workerModels, finalize, summary, summaryStatus, summaryResult, summaryStop,
     dashboardOverview, readDashboard: (args, ctx) => readDashboard(args, ctx), authorizeDashboardView, dashboardFollow, dashboardUnfollow,
     projectWorkerResultGuard,
-    verificationReads, recheck, reconcileRuns, doctor, invoke, handles, boundProjectId, handlesExplorer, invokeExplorer, goal, mainGoal, workspaceMonitor, workspaceDashboard, subprojectProvenance, proofArtifacts, proofRefinement, refinement,
+    verificationReads, recheck, reconcileRuns, doctor, invoke, handles, boundProjectId, handlesExplorer, invokeExplorer, goal, mainGoal, workspaceMonitor, workspaceDashboard, subprojectProvenance, proofArtifacts, proofRefinement, refinement, setPaperRevocationNotifier, broadcastFactRevocation,
     activateRestarts: () => runGoalAction(() => goals.activateRestarts()), dispose });
 }

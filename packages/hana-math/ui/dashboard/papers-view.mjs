@@ -168,19 +168,47 @@ export function mountPapersView(root, { fetchApi, saveFile = null }) {
     }
     detailPane.appendChild(head);
 
-    // Source project mappings
+    // Source project & pinned Proof Artifact mappings (Phase 4A/4B/4C)
     const srcPanel = el('div', 'panel paper-section-panel');
-    srcPanel.appendChild(el('div', 'panel-h', '源研究项目映射（严格只读）'));
+    srcPanel.appendChild(el('div', 'panel-h', '源研究项目与固定 Proof Artifact 绑定（严格只读）'));
     const srcList = el('div', 'paper-sources-list');
+    const bindingByKey = new Map(
+      (Array.isArray(d.artifactBindings) ? d.artifactBindings : [])
+        .map(b => [b.artifactId ? `${b.projectId}:${b.artifactId}` : b.projectId, b]),
+    );
     for (const s of d.sources || []) {
       const chip = el('div', 'paper-source-chip');
       chip.append(el('strong', '', s.label || s.projectId));
       chip.append(el('code', '', s.projectId));
+      const bind = bindingByKey.get(s.artifactId ? `${s.projectId}:${s.artifactId}` : s.projectId) || null;
+      if (s.artifactId) {
+        chip.append(el('span', 'paper-badge', `📌 ${s.artifactDisplayVersion || s.artifactId} · hash ${(s.artifactContentHash || '').slice(0, 10)}`));
+        if (bind?.currentValidity?.status === 'invalid') {
+          chip.append(el('span', 'paper-badge is-draft', `⚠ 依赖含已撤销事实 (${(bind.currentValidity.revokedFactIds || []).length})`));
+        }
+        if (bind?.upgradeAvailable && bind?.latestArtifact) {
+          const delta = bind.diffSummary?.factCountDelta ?? 0;
+          const deltaStr = delta > 0 ? `+${delta}` : String(delta);
+          chip.append(el('span', 'paper-badge is-progress',
+            `⬆ 可选升级 ${bind.latestArtifact.displayVersion} (Δ ${deltaStr} facts, 现版本保持锁定)`));
+        }
+      }
       const ids = Array.isArray(s.headlineFactIds) ? s.headlineFactIds : [];
       chip.append(el('span', 'muted', `★ 主定理 (${ids.length}): ${ids.map(id => id.slice(0, 8)).join(', ') || '—'}`));
       srcList.appendChild(chip);
     }
     srcPanel.appendChild(srcList);
+    if (Array.isArray(d.revocationAlerts) && d.revocationAlerts.length > 0) {
+      const latestAlert = d.revocationAlerts.at(-1);
+      srcPanel.appendChild(el('div', 'pa-alert pa-alert-error',
+        `⚠ 跨版本撤销广播：源项目 ${latestAlert.projectId} 撤销了 ${(latestAlert.revokedFactIds || []).length} 条事实，历史论文快照保持完整但请复核数学有效性。`));
+    }
+    if (Array.isArray(d.refinementProposals) && d.refinementProposals.length > 0) {
+      const pending = d.refinementProposals.filter(p => p.status === 'pending_authorization').length;
+      const authorized = d.refinementProposals.filter(p => p.status === 'authorized').length;
+      srcPanel.appendChild(el('div', 'muted',
+        `精炼提案 (Refinement Proposals)：共 ${d.refinementProposals.length} 条 · 待授权 ${pending} · 已转源项目精炼 ${authorized}`));
+    }
     detailPane.appendChild(srcPanel);
 
     if (!activeVerObj) return;

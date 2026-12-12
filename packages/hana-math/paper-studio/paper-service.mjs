@@ -26,6 +26,10 @@ import {
 import { createPaperEditorSession, sendToPaperEditor, ensurePaperRoleFullToolMode } from './paper-editor-session.mjs';
 import { createPaperDispatch } from './paper-dispatch.mjs';
 import { PAPER_ROLE_IDS } from './paper-roles.mjs';
+import {
+  createRefinementProposalRecord,
+  validateProposalId,
+} from './refinement-proposals.mjs';
 
 const isPlainObject = value => value !== null && typeof value === 'object' && !Array.isArray(value);
 
@@ -109,6 +113,8 @@ export function createPaperService(sdk, {
   readQuery = null,
   paperStore = null,
   sourceReader = null,
+  proofArtifacts = null,
+  proofRefinement = null,
   createEditorSession = createPaperEditorSession,
   sendEditorMessage = sendToPaperEditor,
   resolveRoleSelection = null,
@@ -116,7 +122,7 @@ export function createPaperService(sdk, {
 } = {}) {
   const store = paperStore || createPaperStore({ sdk });
   const query = readQuery || createProjectReadQuery({ sdk, createCore, readCore });
-  const reader = sourceReader || createPaperSourceReader({ readQuery: query });
+  const reader = sourceReader || createPaperSourceReader({ readQuery: query, proofArtifacts });
 
   // Persist-backed lookup so home paper-editor sessions remain authorized across App restarts
   // (enables Phase 1 conversational recovery after fixing a source [GAP]!).
@@ -662,6 +668,18 @@ export function createPaperService(sdk, {
       if (Object.hasOwn(ledgerCounts, e.status)) ledgerCounts[e.status] += 1;
     }
 
+    const [artifactBindings, refinementProposals, revocationAlerts] = await Promise.all([
+      typeof reader.inspectPinnedArtifactUpdates === 'function'
+        ? reader.inspectPinnedArtifactUpdates(meta.sources).catch(() => [])
+        : Promise.resolve([]),
+      typeof store.readProposals === 'function'
+        ? store.readProposals(pid).catch(() => [])
+        : Promise.resolve([]),
+      typeof store.readRevocationAlerts === 'function'
+        ? store.readRevocationAlerts(pid).catch(() => [])
+        : Promise.resolve([]),
+    ]);
+
     return {
       ok: true,
       paperId: meta.paperId,
@@ -675,6 +693,9 @@ export function createPaperService(sdk, {
         ? { sessionId: meta.editorSession.sessionId, sessionPath: meta.editorSession.sessionPath, title: meta.editorSession.title }
         : null,
       citationLedger: { total: (ledger.entries || []).length, countsByStatus: ledgerCounts },
+      artifactBindings,
+      refinementProposals,
+      revocationAlerts,
       versions: versionSummaries,
     };
   }
@@ -781,6 +802,235 @@ export function createPaperService(sdk, {
     return literature.search(args.query, numResults);
   }
 
+  /** Phase 4B: Editor creates a structured Refinement Proposal (never auto-launches refinement). */
+  async function proposeRefinement(paperId, rawProposal = {}, { activeVersion = null, createdBy = 'paper-editor' } = {}) {
+    const pid = validatePaperId(paperId);
+    const meta = await store.readPaperMeta(pid);
+    const proposal = createRefinementProposalRecord(rawProposal, {
+      paperMeta: meta,
+      activeVersion: activeVersion || meta.latestVersion || meta.currentVersion || 'v1',
+      createdBy,
+    });
+    const existing = await store.readProposals(pid);
+    existing.push(proposal);
+    await store.saveProposals(pid, existing);
+    return { ok: true, proposal };
+  }
+
+  /** Phase 4B: List Refinement Proposals for one paper or across all papers. */
+  async function listProposals(args = {}) {
+    if (args?.paperId) {
+      const pid = validatePaperId(args.paperId);
+      await store.readPaperMeta(pid);
+      const proposals = await store.readProposals(pid);
+      return { ok: true, paperId: pid, count: proposals.length, proposals };
+    }
+    const papers = await store.listPapers({ includeArchived: Boolean(args?.includeArchived) });
+    const all = [];
+    for (const meta of papers) {
+      const listForPaper = await store.readProposals(meta.paperId).catch(() => []);
+      all.push(...listForPaper);
+    }
+    all.sort((a, b) => String(b.createdAt || '').localeCompare(String(a.createdAt || '')));
+    return { ok: true, count: all.length, proposals: all };
+  }
+
+  /**
+   * Phase 4B: User authorizes a pending Editor Refinement Proposal, spawning a formal
+   * Proof Refinement Branch & Task on the source project without altering the paper.
+   */
+  async function authorizeProposal(args = {}) {
+    check(isPlainObject(args), 'PAPER_INVALID_INPUT', 'authorize_proposal arguments must be an object');
+    const pid = validatePaperId(args.paperId);
+    const proposalId = validateProposalId(args.proposalId);
+    check(args.authorized === true, 'PAPER_PROPOSAL_AUTHORIZATION_REQUIRED',
+      'Explicit user authorization (authorized: true) is required to convert a Refinement Proposal into a source-project Refinement Task');
+    check(proofRefinement && typeof proofRefinement.createBranch === 'function' && typeof proofRefinement.createTask === 'function',
+      'PAPER_REFINEMENT_UNAVAILABLE', 'ProofRefinementService is not attached to PaperService');
+
+    await store.readPaperMeta(pid);
+    const proposals = await store.readProposals(pid);
+    const idx = proposals.findIndex((p) => p.proposalId === proposalId);
+    check(idx >= 0, 'PAPER_PROPOSAL_NOT_FOUND', `Refinement proposal ${proposalId} not found in ${pid}`);
+    const proposal = proposals[idx];
+    check(proposal.status === 'pending_authorization', 'PAPER_PROPOSAL_NOT_PENDING',
+      `Proposal ${proposalId} is already "${proposal.status}" and cannot be authorized again`);
+
+    // Resolve baseArtifactId: explicit override > proposal.sourceArtifactId > project Canonical Artifact
+    let baseArtifactId = typeof args.baseArtifactId === 'string' && args.baseArtifactId.trim()
+      ? args.baseArtifactId.trim()
+      : proposal.sourceArtifactId;
+    if (!baseArtifactId && proofArtifacts && typeof proofArtifacts.list === 'function') {
+      const listed = await proofArtifacts.list({ projectId: proposal.sourceProjectId, refreshValidity: true });
+      baseArtifactId = listed.canonicalArtifactId
+        || (listed.artifacts || []).find((a) => a.currentValidity?.status === 'valid')?.artifactId
+        || null;
+    }
+    check(baseArtifactId, 'PAPER_PROPOSAL_BASE_ARTIFACT_REQUIRED',
+      `No valid baseArtifactId available on ${proposal.sourceProjectId}; extract a Proof Artifact first or pass baseArtifactId explicitly`);
+
+    const branchName = (typeof args.branchName === 'string' && args.branchName.trim())
+      ? args.branchName.trim().slice(0, 160)
+      : `Paper ${pid} (${proposal.sourcePaperVersion}): ${proposal.proposalId}`;
+    const branchRes = await proofRefinement.createBranch({
+      projectId: proposal.sourceProjectId,
+      baseArtifactId,
+      name: branchName,
+      objective: proposal.motivation,
+      createdBy: 'paper-proposal-authorized',
+    });
+    const scope = proposal.suggestedScope || {};
+    const taskRes = await proofRefinement.createTask({
+      projectId: proposal.sourceProjectId,
+      branchId: branchRes.branch.branchId,
+      type: scope.taskType || 'replace',
+      objective: `${scope.objective || proposal.motivation}\n\n[From Paper Proposal ${proposal.proposalId} (${pid} ${proposal.sourcePaperVersion})]\nCandidate argument: ${proposal.candidateArgument}`.slice(0, 4096),
+      scope: {
+        targetFactIds: scope.targetFactIds || proposal.targetFactIds,
+        forbidFactIds: scope.forbidFactIds || [],
+        preserveFactIds: scope.preserveFactIds || [],
+        preferredMethods: scope.preferredMethods || [],
+        excludedMethods: scope.excludedMethods || [],
+      },
+      createdBy: 'paper-proposal-authorized',
+    });
+
+    const now = new Date().toISOString();
+    const updated = {
+      ...proposal,
+      status: 'authorized',
+      refinementLink: {
+        projectId: proposal.sourceProjectId,
+        baseArtifactId,
+        branchId: branchRes.branch.branchId,
+        taskId: taskRes.task.taskId,
+        authorizedAt: now,
+        authorizedBy: 'user',
+      },
+      updatedAt: now,
+    };
+    proposals[idx] = updated;
+    await store.saveProposals(pid, proposals);
+
+    return {
+      ok: true,
+      paperId: pid,
+      proposal: updated,
+      branch: branchRes.branch,
+      task: taskRes.task,
+    };
+  }
+
+  /** Phase 4B: Reject an Editor Refinement Proposal without touching the source project. */
+  async function rejectProposal(args = {}) {
+    check(isPlainObject(args), 'PAPER_INVALID_INPUT', 'reject_proposal arguments must be an object');
+    const pid = validatePaperId(args.paperId);
+    const proposalId = validateProposalId(args.proposalId);
+    const reason = typeof args.reason === 'string' ? args.reason.trim().slice(0, 2048) : '';
+    await store.readPaperMeta(pid);
+    const proposals = await store.readProposals(pid);
+    const idx = proposals.findIndex((p) => p.proposalId === proposalId);
+    check(idx >= 0, 'PAPER_PROPOSAL_NOT_FOUND', `Refinement proposal ${proposalId} not found in ${pid}`);
+    const proposal = proposals[idx];
+    check(proposal.status === 'pending_authorization', 'PAPER_PROPOSAL_NOT_PENDING',
+      `Proposal ${proposalId} is already "${proposal.status}"`);
+
+    const now = new Date().toISOString();
+    const updated = {
+      ...proposal,
+      status: 'rejected',
+      rejectionReason: reason || 'Rejected by user',
+      updatedAt: now,
+    };
+    proposals[idx] = updated;
+    await store.saveProposals(pid, proposals);
+    return { ok: true, paperId: pid, proposal: updated };
+  }
+
+  /**
+   * Phase 4C: Cross-version revocation broadcast into Paper Studio.
+   * Scans all papers bound to `projectId` (both pinned Proof Artifact papers and legacy project papers),
+   * records non-destructive revocation alerts in REVOCATION_ALERTS.json (never modifying frozen vN snapshots),
+   * and returns the exact list of affected papers.
+   */
+  async function scanRevocationImpact({ projectId, revokedFactIds = [], reason = '' } = {}) {
+    const revSet = new Set(Array.isArray(revokedFactIds) ? revokedFactIds : []);
+    if (!projectId || revSet.size === 0) {
+      return { projectId: projectId || null, affectedPapers: [] };
+    }
+    const papers = await store.listPapers({ includeArchived: true });
+    const affectedPapers = [];
+    const now = new Date().toISOString();
+
+    for (const meta of papers) {
+      const matchingSources = (meta.sources || []).filter((s) => s.projectId === projectId);
+      if (matchingSources.length === 0) continue;
+
+      const hitArtifacts = [];
+      const hitHeadlines = [];
+      for (const src of matchingSources) {
+        if (src.artifactId && proofArtifacts && typeof proofArtifacts.get === 'function') {
+          try {
+            const { artifact } = await proofArtifacts.get({
+              projectId,
+              artifactId: src.artifactId,
+              refreshValidity: true,
+            });
+            const closureHit = (artifact.proofManifest?.closureFactIds || []).filter((fid) => revSet.has(fid));
+            const liveRevoked = artifact.currentValidity?.revokedFactIds || [];
+            const affectedIds = [...new Set([...closureHit, ...liveRevoked])];
+            if (artifact.currentValidity?.status === 'invalid' || affectedIds.length > 0) {
+              hitArtifacts.push({
+                artifactId: src.artifactId,
+                artifactDisplayVersion: src.artifactDisplayVersion || artifact.displayVersion,
+                artifactContentHash: src.artifactContentHash || artifact.contentHash,
+                revokedFactIds: affectedIds,
+                currentValidity: artifact.currentValidity,
+              });
+            }
+          } catch {
+            hitArtifacts.push({
+              artifactId: src.artifactId,
+              revokedFactIds: [...revSet],
+              currentValidity: { status: 'invalid', reason: 'Pinned artifact check failed after revocation' },
+            });
+          }
+        } else {
+          for (const fid of src.headlineFactIds || []) {
+            if (revSet.has(fid)) hitHeadlines.push(fid);
+          }
+        }
+      }
+
+      if (hitArtifacts.length > 0 || hitHeadlines.length > 0) {
+        const alert = {
+          alertId: `rev-alert-${Date.now().toString(36)}-${Math.random().toString(16).slice(2, 8)}`,
+          projectId,
+          revokedFactIds: [...revSet],
+          reason: typeof reason === 'string' ? reason.slice(0, 1024) : '',
+          affectedArtifacts: hitArtifacts,
+          affectedHeadlineFactIds: hitHeadlines,
+          recordedAt: now,
+          historicalVersionsPreserved: true,
+        };
+        const existingAlerts = await store.readRevocationAlerts(meta.paperId);
+        existingAlerts.push(alert);
+        await store.saveRevocationAlerts(meta.paperId, existingAlerts);
+        affectedPapers.push({
+          paperId: meta.paperId,
+          title: meta.title,
+          currentVersion: meta.currentVersion,
+          latestVersion: meta.latestVersion,
+          affectedArtifacts: hitArtifacts,
+          affectedHeadlineFactIds: hitHeadlines,
+          alertId: alert.alertId,
+        });
+      }
+    }
+
+    return { projectId, affectedPapers };
+  }
+
   async function invoke(args, ctx) {
     check(isPlainObject(args) && typeof args.action === 'string', 'PAPER_INVALID_INPUT', 'action is required');
     if (args.action === 'list_sources') return listSources(args);
@@ -793,6 +1043,9 @@ export function createPaperService(sdk, {
     if (args.action === 'status') return status(args);
     if (args.action === 'deliver') return deliver(args);
     if (args.action === 'archive') return archive(args);
+    if (args.action === 'list_proposals') return listProposals(args);
+    if (args.action === 'authorize_proposal') return authorizeProposal(args);
+    if (args.action === 'reject_proposal') return rejectProposal(args);
     throw fail('PAPER_INVALID_INPUT', `Unsupported math_paper action: ${args.action}`);
   }
 
@@ -804,6 +1057,11 @@ export function createPaperService(sdk, {
     bindings,
     onDispatch: dispatchService ? (binding, args, ctx) => dispatchService.dispatch(binding, args, ctx) : null,
     onDeliver: opts => deliver(opts),
+    onProposeRefinement: (binding, args) => proposeRefinement(binding.paperId, args, {
+      activeVersion: binding.activeVersion,
+      createdBy: binding.roleId || 'paper-editor',
+    }),
+    onListProposals: (binding) => listProposals({ paperId: binding.paperId }),
   });
 
   async function dispose() {
@@ -834,6 +1092,11 @@ export function createPaperService(sdk, {
     status,
     deliver,
     archive,
+    proposeRefinement,
+    listProposals,
+    authorizeProposal,
+    rejectProposal,
+    scanRevocationImpact,
     invoke,
     registerTools: targetSdk => registerPaperStudioTools(targetSdk || sdk, {
       handlers: toolHandlers,

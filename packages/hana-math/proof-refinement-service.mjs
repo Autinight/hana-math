@@ -22,6 +22,7 @@ export const REFINEMENT_SCHEMA_VERSION = 1;
 export const BRANCH_ID_RE = /^rb-[a-f0-9]{12}$/;
 export const TASK_ID_RE = /^rt-[a-f0-9]{12}$/;
 export const REVIEW_ID_RE = /^rev-[a-f0-9]{12}$/;
+export const DISCOVERY_REVIEW_ID_RE = /^dr-[a-f0-9]{12}$/;
 export const REFINEMENT_TASK_TYPES = Object.freeze(['replace', 'bypass', 'consolidate', 'rebuild']);
 export const REFINEMENT_TASK_STATUSES = Object.freeze([
   'draft', 'ready', 'running', 'paused', 'blocked', 'failed',
@@ -353,6 +354,10 @@ function makeReviewId() {
   return `rev-${randomBytes(6).toString('hex')}`;
 }
 
+function makeDiscoveryReviewId() {
+  return `dr-${randomBytes(6).toString('hex')}`;
+}
+
 function canonicalJson(value) {
   if (value === null || typeof value !== 'object') return JSON.stringify(value);
   if (Array.isArray(value)) return `[${value.map(canonicalJson).join(',')}]`;
@@ -373,6 +378,8 @@ export function createProofRefinementService({
   withFactMutationLock = null,
   resolveProjectState = null,
   onBranchScopeUpdated = null,
+  onFactsRevoked = null,
+  onDiscoveryReviewCreated = null,
   author = 'proof-refinement-service',
 } = {}) {
   check(typeof dataDir === 'string' && path.isAbsolute(dataDir),
@@ -456,6 +463,145 @@ export function createProofRefinementService({
 
   function taskPath(projectId, taskId) {
     return path.join(projectDir(projectId), 'tasks', `${taskId}.json`);
+  }
+
+  function discoveryReviewPath(projectId, reviewId) {
+    return path.join(projectDir(projectId), 'discovery-reviews', `${reviewId}.json`);
+  }
+
+  async function saveDiscoveryReview(projectId, review) {
+    await atomicWriteJson(discoveryReviewPath(projectId, review.reviewId), rootDir, review);
+  }
+
+  async function readDiscoveryReview(projectId, reviewId) {
+    check(typeof reviewId === 'string' && DISCOVERY_REVIEW_ID_RE.test(reviewId),
+      'REFINEMENT_INVALID_INPUT', 'Invalid discovery reviewId');
+    try {
+      const rec = await safeReadJson(discoveryReviewPath(projectId, reviewId), rootDir);
+      check(isPlainObject(rec) && rec.reviewId === reviewId && rec.projectId === projectId,
+        'REFINEMENT_INVALID_RECORD', 'Corrupt discovery review record');
+      return rec;
+    } catch (err) {
+      if (err?.code === 'ENOENT') throw fail('REFINEMENT_DISCOVERY_REVIEW_NOT_FOUND', `Discovery review ${reviewId} not found`);
+      throw err;
+    }
+  }
+
+  function summarizeDiscoveryReview(dr) {
+    return {
+      reviewId: dr.reviewId,
+      projectId: dr.projectId,
+      branchId: dr.branchId,
+      taskId: dr.taskId,
+      baseArtifactId: dr.baseArtifactId,
+      decision: dr.decision,
+      exitedCount: Array.isArray(dr.exitedResults) ? dr.exitedResults.length : 0,
+      newlyCreatedCount: Array.isArray(dr.newlyCreatedResults) ? dr.newlyCreatedResults.length : 0,
+      hasUnmergedAlternative: Boolean(dr.alternativeMethods?.hasUnmergedAlternative),
+      exported: Boolean(dr.exportStatus?.exported),
+      createdAt: dr.createdAt,
+    };
+  }
+
+  /**
+   * Phase 4C: Persist a structured Discovery Review snapshot on refinement completion
+   * (merged / saved_alternative / abandoned). Covers exited old facts, newly created facts,
+   * and alternative/unmerged methods. Runs 100% standalone offline without any external discovery system.
+   */
+  async function persistDiscoveryReview({ projectId, branch, task, decision, publishedArtifact = null, idx }) {
+    const candidateReview = task.candidateReview || null;
+    const diff = candidateReview?.diff || null;
+    const structural = diff?.structural || {};
+    const nowIso = new Date().toISOString();
+
+    const exitedResults = (structural.removed || []).map((item) => ({
+      factId: item.factId,
+      statement: item.statement || '',
+      wasReplaced: Boolean(item.wasReplaced),
+      preservedInHistory: true,
+      isRevoked: false,
+      candidateForIndependentArchive: true,
+    }));
+
+    const newlyCreatedById = new Map();
+    for (const item of structural.added || []) {
+      newlyCreatedById.set(item.factId, {
+        factId: item.factId,
+        statement: item.statement || '',
+        isReplacement: Boolean(item.isReplacement),
+        rebuiltDownstream: Boolean(item.rebuiltDownstream),
+      });
+    }
+    for (const rec of branch.newFactRecords || []) {
+      if (rec?.factId && !newlyCreatedById.has(rec.factId)) {
+        newlyCreatedById.set(rec.factId, {
+          factId: rec.factId,
+          statement: rec.statement || '',
+          isReplacement: false,
+          rebuiltDownstream: false,
+        });
+      }
+    }
+    for (const fid of branch.newFactIds || []) {
+      if (!newlyCreatedById.has(fid)) {
+        newlyCreatedById.set(fid, { factId: fid, statement: '', isReplacement: false, rebuiltDownstream: false });
+      }
+    }
+
+    const strengthenedResults = (structural.strengthened || []).map((s) => ({
+      oldFactId: s.oldFactId,
+      newFactId: s.newFactId,
+      newStatement: s.newStatement || '',
+      note: s.note || '',
+    }));
+
+    const alternativeMethods = {
+      decision,
+      branchName: branch.name,
+      branchObjective: branch.objective,
+      taskType: task.type,
+      taskObjective: task.objective,
+      commentary: diff?.commentary || task.handoff || null,
+      replacementMap: candidateReview?.replacementMap || [],
+      publishedArtifactId: publishedArtifact?.artifactId || null,
+      publishedDisplayVersion: publishedArtifact?.displayVersion || null,
+      hasUnmergedAlternative: decision === 'saved_alternative' || (decision === 'abandoned' && newlyCreatedById.size > 0),
+    };
+
+    const record = {
+      schemaVersion: 1,
+      reviewId: makeDiscoveryReviewId(),
+      projectId,
+      branchId: branch.branchId,
+      taskId: task.taskId,
+      baseArtifactId: branch.baseArtifactId,
+      decision,
+      exitedResults,
+      newlyCreatedResults: [...newlyCreatedById.values()],
+      strengthenedResults,
+      alternativeMethods,
+      exportStatus: {
+        exported: false,
+        externalSystem: null,
+        externalRef: null,
+        exportedAt: null,
+      },
+      createdAt: nowIso,
+      updatedAt: nowIso,
+    };
+
+    await saveDiscoveryReview(projectId, record);
+    if (!isPlainObject(idx.discoveryReviews)) idx.discoveryReviews = {};
+    idx.discoveryReviews[record.reviewId] = summarizeDiscoveryReview(record);
+
+    if (typeof onDiscoveryReviewCreated === 'function') {
+      try {
+        await onDiscoveryReviewCreated(structuredClone(record));
+      } catch {
+        // Loose coupling: external discovery system failure must NEVER disrupt refinement settlement!
+      }
+    }
+    return record;
   }
 
   async function readIndex(projectId) {
@@ -1604,12 +1750,29 @@ export function createProofRefinementService({
           revokedFactIds: a.currentValidity?.revokedFactIds || [],
         }));
 
+      // Phase 4C: Broadcast revocation downstream (e.g. bound Paper Studio papers) without blocking error resolution!
+      let downstreamBroadcast = null;
+      if (typeof onFactsRevoked === 'function') {
+        try {
+          downstreamBroadcast = await onFactsRevoked({
+            projectId,
+            revokedFactIds,
+            reason: cleanReason,
+            actor: cleanActor,
+            affectedArtifacts,
+          });
+        } catch {
+          downstreamBroadcast = null;
+        }
+      }
+
       return {
         projectId,
         branchId,
         outcome: 'confirmed_error',
         revokedFactIds,
         affectedArtifacts,
+        ...(downstreamBroadcast ? { downstreamBroadcast } : {}),
         errorFreeze: structuredClone(branch.errorFreeze),
       };
     });
@@ -1820,7 +1983,27 @@ export function createProofRefinementService({
       return await transitionTask({ projectId, taskId, toStatus: 'paused', reason: cleanReason || 'User paused refinement', actor: cleanActor });
     }
     if (decision === 'abandon') {
-      return await transitionTask({ projectId, taskId, toStatus: 'abandoned', reason: cleanReason || 'User abandoned refinement', actor: cleanActor });
+      const abandoned = await transitionTask({ projectId, taskId, toStatus: 'abandoned', reason: cleanReason || 'User abandoned refinement', actor: cleanActor });
+      // Phase 4C: Also capture Discovery Review for abandoned refinements with verified new facts / prepared candidate
+      // so valuable alternative ideas or partial results are never lost!
+      let discoveryReview = null;
+      try {
+        discoveryReview = await withProjectLock(projectId, async () => {
+          const idx = await readIndex(projectId);
+          const task = await readTask(projectId, taskId);
+          const branch = await readBranch(projectId, task.branchId);
+          if (!task.candidateReview && (!branch.newFactIds || branch.newFactIds.length === 0)) return null;
+          const dr = await persistDiscoveryReview({ projectId, branch, task, decision: 'abandoned', publishedArtifact: null, idx });
+          await saveIndex(projectId, idx);
+          return dr;
+        });
+      } catch {
+        discoveryReview = null;
+      }
+      return {
+        ...abandoned,
+        ...(discoveryReview ? { discoveryReview: structuredClone(discoveryReview) } : {}),
+      };
     }
 
     // merge_promote & save_alternative strictly require explicit user confirmation AND exact review snapshot binding (Blocker 03 fix)
@@ -1939,6 +2122,15 @@ export function createProofRefinementService({
         };
         if (idx.activeTaskId === taskId) idx.activeTaskId = null;
 
+        const discoveryReview = await persistDiscoveryReview({
+          projectId,
+          branch,
+          task,
+          decision: 'saved_alternative',
+          publishedArtifact: saved.artifact,
+          idx,
+        });
+
         await saveTask(projectId, task);
         idx.tasks[taskId] = summarizeTask(task);
         await saveIndex(projectId, idx);
@@ -1949,6 +2141,7 @@ export function createProofRefinementService({
           canonicalArtifactId: saved.canonicalArtifactId,
           task: structuredClone(task),
           branch: summarizeBranch(branch),
+          discoveryReview: structuredClone(discoveryReview),
         };
       }
 
@@ -2014,6 +2207,15 @@ export function createProofRefinementService({
       branch.mergedArtifactId = published.artifact.artifactId;
       if (idx.activeTaskId === taskId) idx.activeTaskId = null;
 
+      const discoveryReview = await persistDiscoveryReview({
+        projectId,
+        branch,
+        task,
+        decision: 'merged',
+        publishedArtifact: published.artifact,
+        idx,
+      });
+
       await saveTask(projectId, task);
       await saveBranch(projectId, branch);
       idx.branches[branch.branchId] = summarizeBranch(branch);
@@ -2026,7 +2228,104 @@ export function createProofRefinementService({
         canonicalArtifactId: published.canonicalArtifactId,
         task: structuredClone(task),
         branch: summarizeBranch(branch),
+        discoveryReview: structuredClone(discoveryReview),
       };
+    });
+  }
+
+  /**
+   * Phase 4C: Mark any open refinement branches impacted by external `fact_revoke` as revoked-frozen
+   * so stale branches cannot be merged after upstream facts are invalidated.
+   */
+  async function markRevokedFactsImpact({ projectId: rawProjectId, revokedFactIds = [], reason = '', actor = 'system' } = {}) {
+    assertOpen();
+    const projectId = contextId(rawProjectId);
+    const revSet = new Set(Array.isArray(revokedFactIds) ? revokedFactIds : []);
+    if (revSet.size === 0) return { projectId, affectedBranches: [] };
+    const cleanReason = cleanText(reason, 2048, 'REFINEMENT_INVALID_INPUT') || 'Referenced fact was revoked';
+    const cleanActor = cleanText(actor, 128, 'REFINEMENT_INVALID_INPUT', { singleLine: true }) || 'system';
+
+    return withProjectLock(projectId, async () => {
+      assertOpen();
+      const idx = await readIndex(projectId);
+      const affectedBranches = [];
+      const nowIso = new Date().toISOString();
+      for (const bid of Object.keys(idx.branches)) {
+        const b = await readBranch(projectId, bid);
+        const hit = computeBranchAllowedFactIds(b).filter((fid) => revSet.has(fid));
+        if (hit.length > 0) {
+          b.errorFreeze = {
+            ...(b.errorFreeze || { suspectFactIds: hit, reportedBy: cleanActor, reportedAt: nowIso }),
+            frozen: true,
+            status: 'revoked',
+            suspectFactIds: [...new Set([...(b.errorFreeze?.suspectFactIds || []), ...hit])],
+            reason: cleanReason,
+            resolution: {
+              outcome: 'confirmed_error',
+              reason: cleanReason,
+              actor: cleanActor,
+              revokedFactIds: [...revSet],
+              resolvedAt: nowIso,
+            },
+          };
+          await saveBranch(projectId, b);
+          idx.branches[bid] = summarizeBranch(b);
+          affectedBranches.push({ branchId: bid, status: b.status, revokedFactIds: hit });
+        }
+      }
+      if (affectedBranches.length > 0) {
+        await saveIndex(projectId, idx);
+      }
+      return { projectId, affectedBranches };
+    });
+  }
+
+  /** Phase 4C: List persisted Discovery Review snapshots (loose-coupled interface for future Math Career System). */
+  async function listDiscoveryReviews({ projectId: rawProjectId, pendingOnly = false } = {}) {
+    assertOpen();
+    const projectId = contextId(rawProjectId);
+    const idx = await readIndex(projectId);
+    const summaries = Object.values(idx.discoveryReviews || {});
+    const reviews = [];
+    for (const s of summaries) {
+      if (pendingOnly && s.exported) continue;
+      try {
+        reviews.push(await readDiscoveryReview(projectId, s.reviewId));
+      } catch { /* ignore unreadable review */ }
+    }
+    reviews.sort((a, b) => String(b.createdAt || '').localeCompare(String(a.createdAt || '')));
+    return { projectId, count: reviews.length, reviews };
+  }
+
+  async function getDiscoveryReview({ projectId: rawProjectId, reviewId } = {}) {
+    assertOpen();
+    const projectId = contextId(rawProjectId);
+    const review = await readDiscoveryReview(projectId, reviewId);
+    return { projectId, review: structuredClone(review) };
+  }
+
+  async function markDiscoveryReviewExported({ projectId: rawProjectId, reviewId, externalSystem, externalRef = null } = {}) {
+    assertOpen();
+    const projectId = contextId(rawProjectId);
+    const cleanSys = cleanText(externalSystem, 128, 'REFINEMENT_INVALID_INPUT', { required: true, singleLine: true });
+    const cleanRef = cleanText(externalRef, 256, 'REFINEMENT_INVALID_INPUT', { singleLine: true });
+    return withProjectLock(projectId, async () => {
+      assertOpen();
+      const idx = await readIndex(projectId);
+      const review = await readDiscoveryReview(projectId, reviewId);
+      const nowIso = new Date().toISOString();
+      review.exportStatus = {
+        exported: true,
+        externalSystem: cleanSys,
+        externalRef: cleanRef,
+        exportedAt: nowIso,
+      };
+      review.updatedAt = nowIso;
+      await saveDiscoveryReview(projectId, review);
+      if (!isPlainObject(idx.discoveryReviews)) idx.discoveryReviews = {};
+      idx.discoveryReviews[review.reviewId] = summarizeDiscoveryReview(review);
+      await saveIndex(projectId, idx);
+      return { projectId, review: structuredClone(review) };
     });
   }
 
@@ -2063,6 +2362,9 @@ export function createProofRefinementService({
     }
     tasks.sort((a, b) => String(b.updatedAt || b.createdAt).localeCompare(String(a.updatedAt || a.createdAt)));
 
+    const discoveryReviews = Object.values(idx.discoveryReviews || {})
+      .sort((a, b) => String(b.createdAt || '').localeCompare(String(a.createdAt || '')));
+
     return {
       projectId,
       projectState: projectInfo?.state || 'unmanaged',
@@ -2070,6 +2372,7 @@ export function createProofRefinementService({
       activeTaskId: idx.activeTaskId,
       branches,
       tasks,
+      discoveryReviews,
     };
   }
 
@@ -2100,6 +2403,10 @@ export function createProofRefinementService({
     resolveOriginalProofError,
     prepareCandidateReview,
     applyUserDecision,
+    markRevokedFactsImpact,
+    listDiscoveryReviews,
+    getDiscoveryReview,
+    markDiscoveryReviewExported,
     getProjectRefinementOverview,
     validateScopeConstraints,
     computeBranchAllowedFactIds,

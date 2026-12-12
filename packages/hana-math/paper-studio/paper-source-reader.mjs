@@ -165,22 +165,73 @@ function normalizeRefKey(ref, fallbackIndex) {
   return `${firstAuthor.toLowerCase().replace(/[^a-z0-9]+/g, '') || 'ref'}${year}`;
 }
 
-export function createPaperSourceReader({ readQuery } = {}) {
+export function createPaperSourceReader({ readQuery, proofArtifacts = null } = {}) {
   check(readQuery && typeof readQuery.factGet === 'function', 'PAPER_SOURCE_READER_INVALID',
     'readQuery (createProjectReadQuery instance) is required');
 
   /**
-   * Resolve sources: inherit completionFactIds for any source missing explicit headlineFactIds.
-   * Throws PAPER_HEADLINE_FACTS_REQUIRED if any source has neither explicit nor completion headline facts.
+   * Resolve sources:
+   * - Pinned Proof Artifact sources (Phase 4A): load immutable Proof Artifact, verify live validity
+   *   and optional contentHash pin, and lock artifactId + artifactContentHash + rootFactIds.
+   * - Legacy raw projectId sources: inherit completionFactIds when headlineFactIds omitted.
    */
-  async function resolveSources(rawSources) {
+  async function resolveSources(rawSources, { allowInvalidPinned = false } = {}) {
     const sources = normalizeSources(rawSources);
     const resolved = [];
     const docsByProject = new Map();
+    const pinnedArtifactsByKey = new Map();
 
     for (const src of sources) {
-      const docs = await readQuery.projectDocs({ projectId: src.projectId });
-      docsByProject.set(src.projectId, docs);
+      if (!docsByProject.has(src.projectId)) {
+        const docs = await readQuery.projectDocs({ projectId: src.projectId }).catch(() => ({}));
+        docsByProject.set(src.projectId, docs);
+      }
+      const docs = docsByProject.get(src.projectId) || {};
+
+      if (src.artifactId) {
+        check(proofArtifacts && typeof proofArtifacts.get === 'function',
+          'PAPER_ARTIFACT_SERVICE_REQUIRED',
+          'ProofArtifactService is required to bind a paper to a pinned Proof Artifact');
+        const res = await proofArtifacts.get({
+          projectId: src.projectId,
+          artifactId: src.artifactId,
+          refreshValidity: true,
+        });
+        const artifact = res.artifact;
+        if (!allowInvalidPinned) {
+          check(artifact.currentValidity?.status === 'valid',
+            'PAPER_ARTIFACT_INVALID',
+            `Pinned Proof Artifact ${src.artifactId} is not currently valid (${artifact.currentValidity?.status || 'unknown'}): ${artifact.currentValidity?.reason || 'revoked or missing dependency'}`,
+            { projectId: src.projectId, artifactId: src.artifactId, currentValidity: artifact.currentValidity });
+        }
+        if (src.artifactContentHash) {
+          check(artifact.contentHash === src.artifactContentHash,
+            'PAPER_ARTIFACT_HASH_MISMATCH',
+            `Pinned Proof Artifact ${src.artifactId} contentHash mismatch (expected ${src.artifactContentHash}, got ${artifact.contentHash})`,
+            { projectId: src.projectId, artifactId: src.artifactId });
+        }
+        const headlineFactIds = src.headlineFactIds.length > 0
+          ? [...new Set(src.headlineFactIds)]
+          : [...(artifact.rootFactIds || [])];
+        check(headlineFactIds.length > 0, 'PAPER_HEADLINE_FACTS_REQUIRED',
+          `Pinned Proof Artifact ${src.artifactId} has no rootFactIds`);
+        const pinKey = `${src.projectId}:${src.artifactId}`;
+        pinnedArtifactsByKey.set(pinKey, artifact);
+        resolved.push({
+          projectId: src.projectId,
+          label: src.label === `${src.projectId}:${src.artifactId}` && artifact.title
+            ? artifact.title
+            : src.label,
+          headlineFactIds,
+          artifactId: artifact.artifactId,
+          artifactFamilyId: artifact.artifactFamilyId,
+          artifactContentHash: artifact.contentHash,
+          artifactDisplayVersion: artifact.displayVersion,
+          artifactKind: artifact.artifactKind,
+        });
+        continue;
+      }
+
       let headlineFactIds = src.headlineFactIds;
       if (!headlineFactIds.length) {
         headlineFactIds = Array.isArray(docs.completionFactIds) ? [...docs.completionFactIds] : [];
@@ -194,16 +245,18 @@ export function createPaperSourceReader({ readQuery } = {}) {
         headlineFactIds: [...new Set(headlineFactIds)],
       });
     }
-    return { sources: resolved, docsByProject };
+    return { sources: resolved, docsByProject, pinnedArtifactsByKey };
   }
 
   /**
-   * Compute full transitive predecessor closure across 1..N mounted source projects.
-   * Facts are uniquely addressed globally via `${projectId}:${factId}`.
+   * Compute full transitive predecessor closure across 1..N mounted source projects or pinned Proof Artifacts.
+   * For pinned Proof Artifacts (Phase 4A), reads exclusively from the immutable pinned Artifact snapshot so
+   * later versions in the source project NEVER silently drift the paper's mathematical foundation.
    */
-  async function computeClosure(rawSources) {
-    const { sources, docsByProject } = await resolveSources(rawSources);
+  async function computeClosure(rawSources, { allowInvalidPinned = false } = {}) {
+    const { sources, docsByProject, pinnedArtifactsByKey } = await resolveSources(rawSources, { allowInvalidPinned });
     const nodes = [];
+    const seenRefs = new Set();
     const glossariesByProject = new Map();
     const provenanceByProject = new Map();
     let totalCount = 0;
@@ -212,9 +265,64 @@ export function createPaperSourceReader({ readQuery } = {}) {
       const pid = src.projectId;
       const headlineSet = new Set(src.headlineFactIds);
 
-      // Load optional glossary & subproject provenance for this source project
+      if (src.artifactId) {
+        const artifact = pinnedArtifactsByKey.get(`${pid}:${src.artifactId}`);
+        check(artifact, 'PAPER_ARTIFACT_NOT_FOUND', `Pinned artifact ${src.artifactId} not loaded`);
+        const mergedGl = { ...(glossariesByProject.get(pid) || {}), ...(artifact.definitions || {}) };
+        glossariesByProject.set(pid, mergedGl);
+
+        const factMap = new Map();
+        for (const af of artifact.facts || []) {
+          const fid = af.factId;
+          if (!fid) continue;
+          check(totalCount < MAX_CLOSURE_FACTS, 'PAPER_CLOSURE_TOO_LARGE',
+            `Cross-project closure exceeds ${MAX_CLOSURE_FACTS} facts`);
+          const syntheticMd = typeof af.rawMarkdown === 'string' && af.rawMarkdown.trim()
+            ? af.rawMarkdown
+            : `---\nfact_id: ${fid}\nauthor: ${af.author || 'unknown'}\n---\n## Statement\n${af.statement || ''}\n\n## Proof\n${af.proof || ''}\n`;
+          factMap.set(fid, {
+            fact_id: fid,
+            predecessors: Array.isArray(af.predecessors) ? [...af.predecessors] : [],
+            statement: af.statement || '',
+            author: af.author || null,
+            glossaryIntroduces: af.glossaryIntroduces || {},
+            externalRefs: Array.isArray(af.externalRefs) ? af.externalRefs : [],
+            markdown: syntheticMd,
+          });
+          totalCount += 1;
+        }
+        const ordered = topoOrderProject(factMap, headlineSet);
+        for (const item of ordered) {
+          const f = item.fact;
+          const ref = `${pid}:${f.fact_id}`;
+          if (seenRefs.has(ref)) continue;
+          seenRefs.add(ref);
+          nodes.push({
+            ref,
+            projectId: pid,
+            sourceLabel: src.label,
+            artifactId: src.artifactId,
+            artifactContentHash: src.artifactContentHash,
+            factId: f.fact_id,
+            statement: f.statement || `(Fact ${f.fact_id})`,
+            depth: item.depth,
+            dependents: item.dependents,
+            isHeadline: item.isHeadline,
+            predecessors: f.predecessors.map(p => `${pid}:${p}`),
+            localPredecessors: f.predecessors,
+            glossaryIntroduces: f.glossaryIntroduces || {},
+            externalRefs: f.externalRefs || [],
+            encapsulatedFrom: null,
+            author: f.author || null,
+            markdown: f.markdown,
+          });
+        }
+        continue;
+      }
+
+      // Load optional glossary & subproject provenance for legacy raw project source
       const gl = await readQuery.glossary({ projectId: pid }).catch(() => ({ glossary: {} }));
-      glossariesByProject.set(pid, gl?.glossary || {});
+      glossariesByProject.set(pid, { ...(glossariesByProject.get(pid) || {}), ...(gl?.glossary || {}) });
 
       let prov = null;
       try {
@@ -257,9 +365,12 @@ export function createPaperSourceReader({ readQuery } = {}) {
       const ordered = topoOrderProject(factMap, headlineSet);
       for (const item of ordered) {
         const parsed = parseFactMetadata(item.fact);
+        const ref = `${pid}:${parsed.factId}`;
+        if (seenRefs.has(ref)) continue;
+        seenRefs.add(ref);
         const enc = encapsulatedByFact.get(parsed.factId) || null;
         nodes.push({
-          ref: `${pid}:${parsed.factId}`,
+          ref,
           projectId: pid,
           sourceLabel: src.label,
           factId: parsed.factId,
@@ -481,12 +592,52 @@ export function createPaperSourceReader({ readQuery } = {}) {
     };
   }
 
-  /** Mechanical validity check: confirm every mounted headlineFactId is still active (not revoked) in its source project. */
+  /** Mechanical validity check: confirm every mounted headlineFactId (and pinned Proof Artifact closure) is still valid. */
   async function verifyHeadlineFacts(sources) {
     const normalized = normalizeSources(sources);
     const invalid = [];
     const checked = [];
     for (const src of normalized) {
+      if (src.artifactId && proofArtifacts && typeof proofArtifacts.get === 'function') {
+        try {
+          const { artifact } = await proofArtifacts.get({
+            projectId: src.projectId,
+            artifactId: src.artifactId,
+            refreshValidity: true,
+          });
+          if (src.artifactContentHash && artifact.contentHash !== src.artifactContentHash) {
+            invalid.push({
+              projectId: src.projectId,
+              artifactId: src.artifactId,
+              ref: `${src.projectId}:${src.artifactId}`,
+              code: 'PAPER_ARTIFACT_HASH_MISMATCH',
+              message: `Pinned artifact ${src.artifactId} contentHash changed unexpectedly`,
+            });
+          } else if (artifact.currentValidity?.status !== 'valid') {
+            invalid.push({
+              projectId: src.projectId,
+              artifactId: src.artifactId,
+              ref: `${src.projectId}:${src.artifactId}`,
+              code: 'PAPER_PINNED_ARTIFACT_INVALID',
+              revokedFactIds: artifact.currentValidity?.revokedFactIds || [],
+              missingFactIds: artifact.currentValidity?.missingFactIds || [],
+              message: artifact.currentValidity?.reason || `Pinned artifact ${src.artifactId} is invalid`,
+            });
+          } else {
+            checked.push(`${src.projectId}:${src.artifactId}`);
+          }
+        } catch (error) {
+          invalid.push({
+            projectId: src.projectId,
+            artifactId: src.artifactId,
+            ref: `${src.projectId}:${src.artifactId}`,
+            code: error?.code || 'PAPER_ARTIFACT_UNAVAILABLE',
+            message: error?.message || `Pinned artifact ${src.artifactId} unavailable`,
+          });
+        }
+        continue;
+      }
+
       for (const factId of src.headlineFactIds) {
         try {
           await readQuery.factGet({ projectId: src.projectId, factId });
@@ -508,6 +659,129 @@ export function createPaperSourceReader({ readQuery } = {}) {
       checked,
       invalid,
     };
+  }
+
+  /**
+   * Phase 4A: Inspect all pinned Proof Artifact bindings for:
+   * - live dynamic currentValidity (surfaces revoked dependencies immediately without altering frozen paper)
+   * - optional upgrade availability when the source lineage has published a newer valid Artifact,
+   *   including a deterministic Diff summary (never silently mutates any paper version!).
+   */
+  async function inspectPinnedArtifactUpdates(sources) {
+    const normalized = normalizeSources(sources);
+    const bindings = [];
+    for (const src of normalized) {
+      if (!src.artifactId) {
+        bindings.push({
+          projectId: src.projectId,
+          label: src.label,
+          pinned: false,
+          bindingMode: 'legacy_project',
+          headlineFactIds: [...src.headlineFactIds],
+          upgradeAvailable: false,
+        });
+        continue;
+      }
+      if (!proofArtifacts || typeof proofArtifacts.get !== 'function') {
+        bindings.push({
+          projectId: src.projectId,
+          label: src.label,
+          pinned: true,
+          bindingMode: 'proof_artifact',
+          artifactId: src.artifactId,
+          artifactFamilyId: src.artifactFamilyId || null,
+          artifactContentHash: src.artifactContentHash || null,
+          artifactDisplayVersion: src.artifactDisplayVersion || null,
+          currentValidity: { status: 'unknown', reason: 'ProofArtifactService unavailable' },
+          upgradeAvailable: false,
+        });
+        continue;
+      }
+      try {
+        const { artifact } = await proofArtifacts.get({
+          projectId: src.projectId,
+          artifactId: src.artifactId,
+          refreshValidity: true,
+        });
+        const familyId = src.artifactFamilyId || artifact.artifactFamilyId;
+        const listed = await proofArtifacts.list({
+          projectId: src.projectId,
+          artifactFamilyId: familyId,
+          refreshValidity: true,
+        });
+        const familyMeta = listed.families?.[familyId] || null;
+        const familyCurrentId = familyMeta?.currentArtifactId || null;
+        const candidates = (listed.artifacts || []).filter(a => a.currentValidity?.status === 'valid');
+        const latestValid = (familyCurrentId && candidates.find(a => a.artifactId === familyCurrentId))
+          || candidates[0]
+          || null;
+
+        let upgradeAvailable = false;
+        let latestArtifact = null;
+        let diffSummary = null;
+        if (latestValid && latestValid.artifactId !== artifact.artifactId
+          && String(latestValid.createdAt || '') >= String(artifact.createdAt || '')) {
+          upgradeAvailable = true;
+          latestArtifact = {
+            artifactId: latestValid.artifactId,
+            displayVersion: latestValid.displayVersion,
+            contentHash: latestValid.contentHash,
+            factCount: latestValid.factCount,
+            maxDepth: latestValid.maxDepth,
+            isCanonical: Boolean(latestValid.isCanonical),
+            createdAt: latestValid.createdAt,
+          };
+          const pinnedSet = new Set(artifact.proofManifest?.closureFactIds || []);
+          const latestSet = new Set(latestValid.closureFactIds || []);
+          const addedFactIds = [...latestSet].filter(id => !pinnedSet.has(id));
+          const removedFactIds = [...pinnedSet].filter(id => !latestSet.has(id));
+          diffSummary = {
+            pinnedFactCount: pinnedSet.size,
+            latestFactCount: latestSet.size,
+            factCountDelta: latestSet.size - pinnedSet.size,
+            addedCount: addedFactIds.length,
+            removedCount: removedFactIds.length,
+            addedFactIds: addedFactIds.slice(0, 32),
+            removedFactIds: removedFactIds.slice(0, 32),
+            notice: 'Optional upgrade available. Existing paper versions remain pinned and unmodified until you explicitly start a new paper version.',
+          };
+        }
+
+        bindings.push({
+          projectId: src.projectId,
+          label: src.label,
+          pinned: true,
+          bindingMode: 'proof_artifact',
+          artifactId: artifact.artifactId,
+          artifactFamilyId: familyId,
+          artifactKind: artifact.artifactKind,
+          artifactDisplayVersion: artifact.displayVersion,
+          artifactContentHash: src.artifactContentHash || artifact.contentHash,
+          hashIntact: !src.artifactContentHash || artifact.contentHash === src.artifactContentHash,
+          validationSnapshot: artifact.validationSnapshot || null,
+          currentValidity: artifact.currentValidity || null,
+          upgradeAvailable,
+          latestArtifact,
+          diffSummary,
+        });
+      } catch (error) {
+        bindings.push({
+          projectId: src.projectId,
+          label: src.label,
+          pinned: true,
+          bindingMode: 'proof_artifact',
+          artifactId: src.artifactId,
+          artifactFamilyId: src.artifactFamilyId || null,
+          artifactContentHash: src.artifactContentHash || null,
+          currentValidity: {
+            status: 'invalid',
+            reason: error?.message || error?.code || 'Pinned Proof Artifact unavailable',
+          },
+          upgradeAvailable: false,
+        });
+      }
+    }
+    return bindings;
   }
 
   /** One-shot initialization bundle for creating a new Paper workspace from source projects. */
@@ -535,6 +809,7 @@ export function createPaperSourceReader({ readQuery } = {}) {
     seedNotation,
     seedReferenceLedger,
     verifyHeadlineFacts,
+    inspectPinnedArtifactUpdates,
     initializeFromSources,
   });
 }

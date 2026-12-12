@@ -91,17 +91,17 @@
 
 ## Phase 4：Paper Studio 联动、撤销广播与发现审查预留
 
-- [ ] **4A. Paper Studio 绑定固定 `Proof Artifact`**
+- [x] **4A. Paper Studio 绑定固定 `Proof Artifact`**
   - 扩展 [packages/hana-math/paper-studio/paper-store.mjs](../packages/hana-math/paper-studio/paper-store.mjs)、[packages/hana-math/paper-studio/paper-source-reader.mjs](../packages/hana-math/paper-studio/paper-source-reader.mjs) 与 [packages/hana-math/paper-studio/paper-service.mjs](../packages/hana-math/paper-studio/paper-service.mjs)：支持论文来源绑定一个或多个不可变 `Proof Artifact`（兼容现有直接绑定 `projectId` 的历史论文）。
   - 锁定 `artifactId` + `contentHash`：源项目后续发布新版规范 Artifact 时，**绝不静默改动**既有论文版本，仅在看板与 `paper_status` 推送可选升级提示及 Diff 摘要。
   - **验收**：[tests/paper-studio-integration.test.mjs](../tests/paper-studio-integration.test.mjs) 与新增 Artifact 绑定测试全绿。
 
-- [ ] **4B. Editor 发起 `Refinement Proposal` 闭环**
+- [x] **4B. Editor 发起 `Refinement Proposal` 闭环**
   - 在 [packages/hana-math/paper-studio/paper-tools.mjs](../packages/hana-math/paper-studio/paper-tools.mjs) 增加 `Refinement Proposal` 创建与查询接口（记录 `sourcePaperId`、`sourcePaperVersion`、`sourceArtifactId`、`targetFactIds`、`motivation`、`candidateArgument`、`affectedSections`、`suggestedScope`）。
   - 明确边界：纯英语润色/符号/章节重排/展开省略步由 Editor 直接处理；引入实质新论证、删引理、改假设、换外部定理或大段重建则发起提案，由用户授权原项目 Main 转为正式 `Refinement Task`。
   - **验收**：Editor 提案 → 项目建分支 → 新 Artifact 生成 → 论文端收到可选升级提示端到端集成测试通过。
 
-- [ ] **4C. 跨版本撤销广播与 `Discovery Review` 松耦合预留**
+- [x] **4C. 跨版本撤销广播与 `Discovery Review` 松耦合预留**
   - 在 `fact_revoke` 链路接入跨 Artifact 与关联 Paper 的影响扫描：任一 Fact 撤销后，所有依赖该 Fact 的 Artifact（含当前规范版、历史版、进行中分支）与绑定论文均实时标记 `currentValidity: invalid` 与明确风险原因，且不删除历史记录。
   - 在每次精炼收尾生成结构化 `Discovery Review` 报告（持久化至项目精炼记录，**同时审视退出闭包的旧成果、精炼新增独立成果及具推广价值的替代方法含未合并 Alternative**），为后续“数学生涯系统”预留标准读取/迁移接口；无外部发现系统时精炼 100% 独立运行。
   - **验收**：跨版本撤销广播测试、离线无发现系统运行测试、`python3.12 scripts/check-package.py` 与隔离 Hana Host `validate_app.mjs --smoke` 全绿。

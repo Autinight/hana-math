@@ -253,6 +253,8 @@ export function createPaperToolHandlers({
   bindings,
   onDispatch = null,
   onDeliver = null,
+  onProposeRefinement = null,
+  onListProposals = null,
 } = {}) {
   async function scopedQueryFor(paperId) {
     const meta = await paperStore.readPaperMeta(paperId);
@@ -275,7 +277,7 @@ export function createPaperToolHandlers({
     const { meta, query } = await scopedQueryFor(binding.paperId);
 
     if (args.action === 'skeleton') {
-      const closure = await sourceReader.computeClosure(meta.sources);
+      const closure = await sourceReader.computeClosure(meta.sources, { allowInvalidPinned: true });
       return { ok: true, skeleton: sourceReader.buildSkeleton(closure) };
     }
     if (args.action === 'map') {
@@ -605,6 +607,15 @@ export function createPaperToolHandlers({
 
   async function handleDispatch(args, ctx) {
     const binding = await bindings.authorize('paper_dispatch', ctx);
+    if (args?.action === 'propose_refinement') {
+      check(typeof onProposeRefinement === 'function', 'PAPER_PROPOSAL_UNAVAILABLE', 'Refinement proposal handler is not configured');
+      const activeVersion = await resolveActiveVersion(binding);
+      return onProposeRefinement({ ...binding, activeVersion }, args, ctx);
+    }
+    if (args?.action === 'list_proposals') {
+      check(typeof onListProposals === 'function', 'PAPER_PROPOSAL_UNAVAILABLE', 'Refinement proposal handler is not configured');
+      return onListProposals(binding, args, ctx);
+    }
     check(typeof onDispatch === 'function', 'PAPER_DISPATCH_UNAVAILABLE', 'Paper dispatch service is not configured');
     return onDispatch(binding, args, ctx);
   }
@@ -863,12 +874,12 @@ export function buildPaperToolDefinitions({ handlers, paperService }) {
     },
     {
       name: 'paper_dispatch',
-      description: 'Paper Editor only: non-blocking subagent dispatcher (writer, referee, citation, reader; single or parallel items) plus status/result/stop and start_polish (v2+ branch). Results deliver asynchronously on next turn; do not busy-poll.',
+      description: 'Paper Editor only: non-blocking subagent dispatcher (writer, referee, citation, reader), start_polish (v2+), and propose_refinement/list_proposals for substantive proof refinements. Results deliver asynchronously; do not poll.',
       parameters: {
         type: 'object',
         additionalProperties: false,
         properties: {
-          action: { type: 'string', enum: ['dispatch', 'status', 'result', 'stop', 'start_polish'] },
+          action: { type: 'string', enum: ['dispatch', 'status', 'result', 'stop', 'start_polish', 'propose_refinement', 'list_proposals'] },
           runId: { type: 'string' },
           theme: { type: 'string', enum: ['structure', 'prose', 'custom'] },
           revisionScope: { type: 'string', enum: REVISION_SCOPES },
@@ -884,6 +895,25 @@ export function buildPaperToolDefinitions({ handlers, paperService }) {
           round: { type: 'integer', minimum: 1, maximum: 20 },
           authorResponse: { type: 'string' },
           parallelGroup: { type: 'string' },
+          sourceProjectId: { type: 'string' },
+          sourceArtifactId: { type: 'string' },
+          changeCategory: { type: 'string' },
+          targetFactIds: { type: 'array', items: { type: 'string' }, maxItems: 64 },
+          motivation: { type: 'string' },
+          candidateArgument: { type: 'string' },
+          affectedSections: { type: 'array', items: { type: 'string' }, maxItems: 32 },
+          suggestedScope: {
+            type: 'object',
+            additionalProperties: false,
+            properties: {
+              taskType: { type: 'string', enum: ['replace', 'bypass', 'consolidate', 'rebuild'] },
+              forbidFactIds: { type: 'array', items: { type: 'string' }, maxItems: 64 },
+              preserveFactIds: { type: 'array', items: { type: 'string' }, maxItems: 64 },
+              preferredMethods: { type: 'array', items: { type: 'string' }, maxItems: 16 },
+              excludedMethods: { type: 'array', items: { type: 'string' }, maxItems: 16 },
+              objective: { type: 'string' },
+            },
+          },
           items: {
             type: 'array',
             description: 'Optional batch of parallel subagent dispatches in the same turn.',
@@ -947,13 +977,13 @@ export function buildPaperToolDefinitions({ handlers, paperService }) {
 
   const externalDef = {
     name: 'math_paper',
-    description: 'Paper Studio external entry (open to any Hana assistant; strictly read-only on source projects). Workflow: (1) role_status to check the 5 paper roles; (2) list_sources / inspect_source to inspect candidate projects & facts; (3) create({sources:[{projectId, label?, headlineFactIds?}], title?, brief?}) to open the paper-editor session and kick off drafting; (4) list/status/resume/polish/deliver/archive. Do not call internal paper_* tools from ordinary chats.',
+    description: 'Paper Studio external entry (read-only on sources): role_status, list_sources/inspect_source, create({sources:[{projectId, artifactId?, label?, headlineFactIds?}], title?, brief?}), list/status/resume/polish/deliver/archive, and list_proposals/authorize_proposal/reject_proposal.',
     parameters: {
       type: 'object',
       additionalProperties: false,
       required: ['action'],
       properties: {
-        action: { type: 'string', enum: ['list_sources', 'inspect_source', 'role_status', 'create', 'resume', 'polish', 'list', 'status', 'deliver', 'archive'] },
+        action: { type: 'string', enum: ['list_sources', 'inspect_source', 'role_status', 'create', 'resume', 'polish', 'list', 'status', 'deliver', 'archive', 'list_proposals', 'authorize_proposal', 'reject_proposal'] },
         projectId: { type: 'string' },
         includeSubprojects: { type: 'boolean' },
         paperId: { type: 'string' },
@@ -970,11 +1000,18 @@ export function buildPaperToolDefinitions({ handlers, paperService }) {
             required: ['projectId'],
             properties: {
               projectId: { type: 'string' },
+              artifactId: { type: 'string' },
+              artifactContentHash: { type: 'string' },
               label: { type: 'string' },
               headlineFactIds: { type: 'array', items: { type: 'string' }, maxItems: 64 },
             },
           },
         },
+        proposalId: { type: 'string' },
+        authorized: { type: 'boolean' },
+        baseArtifactId: { type: 'string' },
+        branchName: { type: 'string' },
+        reason: { type: 'string' },
         theme: { type: 'string', enum: ['structure', 'prose', 'custom'] },
         revisionScope: { type: 'string', enum: REVISION_SCOPES },
         instructions: { type: 'string' },

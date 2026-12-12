@@ -13,6 +13,8 @@ export const PAPER_ID_RE = /^paper-[a-z0-9][a-z0-9-]{0,57}$/;
 export const VERSION_RE = /^v([1-9][0-9]*)$/;
 export const OUTLINE_PENDING_MARKER = '_Pending Editor planning._';
 const FACT_ID_RE = /^[a-f0-9]{16}$/;
+const ARTIFACT_ID_RE = /^pa-[a-f0-9]{12}$/;
+const SHA256_HEX_RE = /^[a-f0-9]{64}$/;
 const MAX_FILE_BYTES = 2 * 1024 * 1024;
 
 export const DEFAULT_STYLE_GUIDE = `# Paper Style Guide (amsart / arXiv — Paper Studio 2.0)
@@ -92,18 +94,43 @@ export function normalizeRelativePaperPath(relPath, { allowEmpty = false } = {})
 
 export function normalizeSources(sources) {
   check(Array.isArray(sources) && sources.length > 0 && sources.length <= 16, 'PAPER_INVALID_INPUT',
-    'sources must be a non-empty array of at most 16 source projects');
+    'sources must be a non-empty array of at most 16 source entries');
   const seen = new Set();
   return sources.map(src => {
     check(isPlainObject(src), 'PAPER_INVALID_INPUT', 'each source must be an object');
     const projectId = contextId(src.projectId);
-    check(!seen.has(projectId), 'PAPER_INVALID_INPUT', `duplicate source projectId: ${projectId}`);
-    seen.add(projectId);
+    let artifactId = null;
+    if (src.artifactId !== undefined && src.artifactId !== null && src.artifactId !== '') {
+      check(typeof src.artifactId === 'string' && ARTIFACT_ID_RE.test(src.artifactId),
+        'PAPER_INVALID_INPUT', `invalid artifactId: ${String(src.artifactId)}`);
+      artifactId = src.artifactId;
+    }
+    const dedupeKey = artifactId ? `${projectId}:${artifactId}` : projectId;
+    check(!seen.has(dedupeKey), 'PAPER_INVALID_INPUT',
+      artifactId ? `duplicate pinned source artifact: ${dedupeKey}` : `duplicate source projectId: ${projectId}`);
+    seen.add(dedupeKey);
+
+    let artifactContentHash = null;
+    if (src.artifactContentHash !== undefined && src.artifactContentHash !== null && src.artifactContentHash !== '') {
+      check(typeof src.artifactContentHash === 'string' && SHA256_HEX_RE.test(src.artifactContentHash),
+        'PAPER_INVALID_INPUT', 'invalid artifactContentHash');
+      artifactContentHash = src.artifactContentHash;
+    }
+    const artifactFamilyId = typeof src.artifactFamilyId === 'string' && src.artifactFamilyId.trim()
+      ? src.artifactFamilyId.trim().slice(0, 64)
+      : null;
+    const artifactDisplayVersion = typeof src.artifactDisplayVersion === 'string' && src.artifactDisplayVersion.trim()
+      ? src.artifactDisplayVersion.trim().slice(0, 32)
+      : null;
+    const artifactKind = (src.artifactKind === 'goal_proof' || src.artifactKind === 'independent_result')
+      ? src.artifactKind
+      : null;
+
     const label = typeof src.label === 'string' && src.label.trim()
       ? src.label.trim().slice(0, 128)
-      : projectId;
+      : (artifactId ? `${projectId}:${artifactId}` : projectId);
     let headlineFactIds = [];
-    if (src.headlineFactIds !== undefined) {
+    if (src.headlineFactIds !== undefined && src.headlineFactIds !== null) {
       check(Array.isArray(src.headlineFactIds) && src.headlineFactIds.length <= 64,
         'PAPER_INVALID_INPUT', 'headlineFactIds must be an array of at most 64 fact IDs');
       for (const fid of src.headlineFactIds) {
@@ -111,7 +138,18 @@ export function normalizeSources(sources) {
       }
       headlineFactIds = [...new Set(src.headlineFactIds)];
     }
-    return { projectId, label, headlineFactIds };
+    return {
+      projectId,
+      label,
+      headlineFactIds,
+      ...(artifactId ? {
+        artifactId,
+        ...(artifactFamilyId ? { artifactFamilyId } : {}),
+        ...(artifactContentHash ? { artifactContentHash } : {}),
+        ...(artifactDisplayVersion ? { artifactDisplayVersion } : {}),
+        ...(artifactKind ? { artifactKind } : {}),
+      } : {}),
+    };
   });
 }
 
@@ -603,6 +641,44 @@ export function createPaperStore({ sdk = null, dataDir = sdk?.dataDir, store = n
     return abs;
   }
 
+  async function readProposals(paperId) {
+    const pid = validatePaperId(paperId);
+    try {
+      const data = await ctxStore.readJson(paperRel(pid, 'REFINEMENT_PROPOSALS.json'));
+      return Array.isArray(data?.proposals) ? data.proposals : [];
+    } catch (error) {
+      if (error?.code === 'ENOENT') return [];
+      throw error;
+    }
+  }
+
+  async function saveProposals(paperId, proposals) {
+    const pid = validatePaperId(paperId);
+    check(Array.isArray(proposals), 'PAPER_INVALID_INPUT', 'proposals must be an array');
+    const payload = { schemaVersion: 1, updatedAt: Date.now(), proposals };
+    await ctxStore.write(paperRel(pid, 'REFINEMENT_PROPOSALS.json'), `${JSON.stringify(payload, null, 2)}\n`, true);
+    return payload;
+  }
+
+  async function readRevocationAlerts(paperId) {
+    const pid = validatePaperId(paperId);
+    try {
+      const data = await ctxStore.readJson(paperRel(pid, 'REVOCATION_ALERTS.json'));
+      return Array.isArray(data?.alerts) ? data.alerts : [];
+    } catch (error) {
+      if (error?.code === 'ENOENT') return [];
+      throw error;
+    }
+  }
+
+  async function saveRevocationAlerts(paperId, alerts) {
+    const pid = validatePaperId(paperId);
+    check(Array.isArray(alerts), 'PAPER_INVALID_INPUT', 'alerts must be an array');
+    const payload = { schemaVersion: 1, updatedAt: Date.now(), alerts };
+    await ctxStore.write(paperRel(pid, 'REVOCATION_ALERTS.json'), `${JSON.stringify(payload, null, 2)}\n`, true);
+    return payload;
+  }
+
   return Object.freeze({
     rootDir,
     absolutePath,
@@ -627,5 +703,9 @@ export function createPaperStore({ sdk = null, dataDir = sdk?.dataDir, store = n
     patchText,
     listFiles,
     computeManuscriptDigest,
+    readProposals,
+    saveProposals,
+    readRevocationAlerts,
+    saveRevocationAlerts,
   });
 }
