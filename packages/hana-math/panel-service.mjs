@@ -1,4 +1,4 @@
-import { ROLE_IDS, PAPER_ROLE_IDS, profileService, registerEditors } from './profile-service.mjs';
+import { ROLE_IDS, PAPER_ROLE_IDS, profileService, registerEditors, roleDefaultAvatarUrl } from './profile-service.mjs';
 import { registerWorkspaceDashboardRoutes } from './workspace-dashboard-routes.mjs';
 import { registerTexSettings } from './paper-compile-service.mjs';
 import { registerPaperDashboardRoutes } from './paper-studio/paper-dashboard-routes.mjs';
@@ -34,10 +34,10 @@ async function enrichRoleItems(items, profiles, bindings) {
     const binding = bindings[item.id];
     if (!binding || binding.state === 'unavailable') {
       return { ...item, agentId: null, state: 'unavailable', errorCode: binding?.errorCode ?? 'ROLE_BINDING_UNAVAILABLE',
-        avatarUrl: './assets/avatars/preset.png', avatarSource: 'reference' };
+        avatarUrl: roleDefaultAvatarUrl(item.id), avatarSource: 'reference' };
     }
     const agent = binding.agent;
-    const avatarInfo = await profiles.avatar('role', item.id).catch(() => ({ avatarUrl: './assets/avatars/preset.png', avatarSource: 'reference' }));
+    const avatarInfo = await profiles.avatar('role', item.id).catch(() => ({ avatarUrl: roleDefaultAvatarUrl(item.id), avatarSource: 'reference' }));
     return { ...item, ...(agent ? { name: agent.name, yuan: typeof agent.yuan === 'string' ? agent.yuan : item.yuan } : {}), agentId: agent?.id || null, ...avatarInfo };
   }));
 }

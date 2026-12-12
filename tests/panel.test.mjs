@@ -38,7 +38,10 @@ test('panel needs no public assistant list and returns roles with their App avat
   assert.deepEqual(Object.keys(data), ['roles']);
   assert.equal(data.roles.state, 'ready');
   assert.deepEqual(data.roles.items.map((item) => [item.id, item.agentId]), [['main', null], ['worker', null], ['verifier', null], ['explorer', null]]);
-  assert.ok(data.roles.items.every((item) => item.avatarUrl === './assets/avatars/preset.png'));
+  assert.ok(data.roles.items.every((item) => item.avatarUrl === `./assets/avatars/role-${item.id}.png`));
+  for (const id of ['main', 'worker', 'verifier', 'explorer', 'paper-editor', 'paper-writer', 'paper-referee', 'paper-citation', 'paper-reader']) {
+    assert.ok(fs.existsSync(path.join(app, 'ui', 'assets', 'avatars', `role-${id}.png`)), `missing role-${id}.png`);
+  }
 });
 
 test('role settings and optional TeX settings report read failures independently', async () => {

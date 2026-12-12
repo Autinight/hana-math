@@ -9,6 +9,11 @@ export const ROLE_TOOL_MODES = Object.freeze(['minimal', 'light', 'standard', 'f
 export const ROLE_IDS = ['main', 'worker', 'verifier', 'explorer'];
 export { PAPER_ROLE_IDS };
 export const ALL_ROLE_IDS = Object.freeze([...ROLE_IDS, ...PAPER_ROLE_IDS]);
+export function roleDefaultAvatarUrl(id) {
+  return typeof id === 'string' && ALL_ROLE_IDS.includes(id)
+    ? `./assets/avatars/role-${id}.png`
+    : './assets/avatars/preset.png';
+}
 const ROLE_STATUS_APP_TOOLS = new Set([
   ...['main', 'worker', 'verifier'].flatMap((role) => researchAppToolNames(role)),
   'math_project', 'math_project_main', 'math_goal', 'math_goal_main',
@@ -338,7 +343,7 @@ export function createProfileService(sdk, { now = Date.now, maxRevisions = 128, 
   async function avatar(kind, id) {
     const value = await sdk.storage.global.get(avatarKey(kind, id), null);
     if (value !== null) return { avatarUrl: validateAvatar(value), avatarSource: 'math' };
-    if (kind === 'role') return { avatarUrl: './assets/avatars/preset.png', avatarSource: 'reference' };
+    if (kind === 'role') return { avatarUrl: roleDefaultAvatarUrl(id), avatarSource: 'reference' };
     if (['shiraha', 'xiaojingyu'].includes(id)) return { avatarUrl: `./assets/avatars/${id}.png`, avatarSource: 'reference' };
     return { avatarUrl: './assets/avatars/default.svg', avatarSource: 'default' };
   }
