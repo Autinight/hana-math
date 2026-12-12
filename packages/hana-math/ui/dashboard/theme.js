@@ -1,4 +1,4 @@
-import { mountDashboard, mountWorkspaceDashboard, repaintDashboardTheme } from './app.js';
+import { mountDashboard, mountWorkspaceDashboard, repaintDashboardTheme, renderMarkdownMath } from './app.js';
 import { decodeSnapshot, isReadOnlyPreview, samePreview } from './snapshot.mjs';
 import { createLivePage } from './live-page.mjs';
 import { createWorkspaceMonitor, WORKSPACE_POLL_INTERVAL_MS, workspaceSdkUnavailable } from './workspace-monitor.mjs';
@@ -99,6 +99,7 @@ export function startDashboard(hana, { request, documentPreview = false, livePre
             return hana.resources.saveFile(input);
           }
           : null,
+        renderMath: renderMarkdownMath,
         onStateChange: (paState) => workspace?.setProofArtifactsState?.(paState),
         onHighlightClosure: (hl) => workspace?.setHighlightClosure?.(hl),
       })

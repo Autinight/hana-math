@@ -44,9 +44,34 @@ function defaultTriggerDownload(bytes, filename) {
   setTimeout(() => URL.revokeObjectURL(url), 5000);
 }
 
+const BARE_LATEX_CMD_RE = /(\\(?:mathbb|mathcal|mathfrak|mathrm|mathbf|operatorname)\{[^{}]+\}(?:[_^](?:\{[^{}]+\}|[A-Za-z0-9]))*|\\(?:alpha|beta|gamma|delta|epsilon|varepsilon|zeta|eta|theta|vartheta|iota|kappa|lambda|mu|nu|xi|pi|varpi|rho|varrho|sigma|varsigma|tau|upsilon|phi|varphi|chi|psi|omega|Gamma|Delta|Theta|Lambda|Xi|Pi|Sigma|Upsilon|Phi|Psi|Omega|infty|partial|nabla|pm|mp|times|cdot|leq|geq|neq|approx|equiv|sim|subset|subseteq|supset|in|notin|forall|exists|to|mapsto|rightarrow|Rightarrow|leftrightarrow|Leftrightarrow)(?:[_^](?:\{[^{}]+\}|[A-Za-z0-9]))*)/g;
+
+/** Wrap bare LaTeX commands (e.g. `\theta` in a title) in `$...$` only when no explicit math delimiters exist. */
+export function normalizeInlineLatex(text) {
+  const s = String(text ?? '');
+  if (!s || s.includes('$') || s.includes('\\(') || s.includes('\\[')) return s;
+  if (!s.includes('\\')) return s;
+  return s.replace(BARE_LATEX_CMD_RE, '$$$1$$');
+}
+
+/** Truncate math-bearing text without slicing inside an open `$...$` span. */
+function safeMathPreview(text, maxChars = 280) {
+  const s = String(text ?? '').trim();
+  if (s.length <= maxChars) return s;
+  let cut = s.slice(0, maxChars);
+  // If we cut inside an unclosed inline `$`, roll back before that `$`.
+  const unescapedDollars = (cut.match(/(?<!\\)\$/g) || []).length;
+  if (unescapedDollars % 2 === 1) {
+    const lastDollar = cut.lastIndexOf('$');
+    if (lastDollar > 20) cut = cut.slice(0, lastDollar).trimEnd();
+  }
+  return `${cut}…`;
+}
+
 export function createProofArtifactsController({
   fetchApi,
   saveFile = null,
+  renderMath = null,
   confirmAction = (msg) => (typeof window !== 'undefined' && typeof window.confirm === 'function' ? window.confirm(msg) : false),
   onStateChange = () => {},
   onHighlightClosure = () => {},
@@ -69,6 +94,7 @@ export function createProofArtifactsController({
     },
     selectedRoots: [],
     highlightedArtifactId: null,
+    closureViewMode: null, // null | 'highlight' | 'isolate'
   };
   let formDraft = {
     artifactKind: 'independent_result',
@@ -95,6 +121,7 @@ export function createProofArtifactsController({
       permissions: state.permissions,
       selectedRoots: [...state.selectedRoots],
       highlightedArtifactId: state.highlightedArtifactId,
+      closureViewMode: state.closureViewMode,
     });
   }
 
@@ -110,6 +137,7 @@ export function createProofArtifactsController({
       artifacts: [],
       selectedRoots: [],
       highlightedArtifactId: null,
+      closureViewMode: null,
     };
     formDraft = { artifactKind: 'independent_result', targetStatement: '', title: '', setCanonical: false };
     onHighlightClosure(null);
@@ -179,7 +207,27 @@ export function createProofArtifactsController({
 
   function clearHighlight() {
     state.highlightedArtifactId = null;
+    state.closureViewMode = null;
     onHighlightClosure(null);
+    emitState();
+    render();
+  }
+
+  function setArtifactGraphView(artifact, mode) {
+    if (!artifact) {
+      clearHighlight();
+      return;
+    }
+    state.highlightedArtifactId = artifact.artifactId;
+    state.closureViewMode = mode;
+    onHighlightClosure({
+      mode,
+      artifactId: artifact.artifactId,
+      title: artifact.title || artifact.displayVersion,
+      closureFactIds: artifact.closureFactIds || artifact.proofManifest?.closureFactIds || [],
+      rootFactIds: artifact.rootFactIds || [],
+      maxDepth: artifact.maxDepth ?? artifact.proofManifest?.maxDepth ?? null,
+    });
     emitState();
     render();
   }
@@ -232,15 +280,7 @@ export function createProofArtifactsController({
       state.statusMessage = `已提取 ${created.displayVersion}（${created.proofManifest.factCount} 条闭包含事实）`;
       await refresh(state.projectId);
       if (created?.artifactId) {
-        state.highlightedArtifactId = created.artifactId;
-        onHighlightClosure({
-          artifactId: created.artifactId,
-          title: created.title || created.displayVersion,
-          closureFactIds: created.proofManifest.closureFactIds,
-          rootFactIds: created.rootFactIds,
-        });
-        emitState();
-        render();
+        setArtifactGraphView(created, 'highlight');
       }
     } catch {
       state.statusMessage = null;
@@ -476,33 +516,45 @@ export function createProofArtifactsController({
       cardHead.appendChild(el('span', `pa-badge ${vm.cls}`, vm.label));
       card.appendChild(cardHead);
 
-      if (a.title) card.appendChild(el('div', 'pa-card-title', a.title));
-      card.appendChild(el('div', 'pa-card-stmt', String(a.targetStatement || '').slice(0, 160)));
+      if (a.title) {
+        const titleEl = el('div', 'pa-card-title');
+        const titleText = normalizeInlineLatex(a.title);
+        if (typeof renderMath === 'function') renderMath(titleEl, titleText);
+        else titleEl.textContent = a.title;
+        card.appendChild(titleEl);
+      }
+      const stmtEl = el('div', 'pa-card-stmt');
+      const stmtPreview = normalizeInlineLatex(safeMathPreview(a.targetStatement || '', 280));
+      if (typeof renderMath === 'function') renderMath(stmtEl, stmtPreview);
+      else stmtEl.textContent = stmtPreview;
+      card.appendChild(stmtEl);
 
       const meta = el('div', 'pa-card-meta');
       meta.textContent = `${a.factCount} facts · depth ${a.maxDepth} · ${a.externalRefCount} refs · hash ${shortHash(a.contentHash)} · 创建快照: ${a.validationSnapshot?.status || 'verified'}`;
       card.appendChild(meta);
 
       const btnRow = el('div', 'pa-card-actions');
-      const isHighlighted = state.highlightedArtifactId === a.artifactId;
-      const hlBtn = el('button', 'pa-btn', isHighlighted ? '取消高亮' : '高亮闭包');
+      const isHighlighted = state.highlightedArtifactId === a.artifactId && state.closureViewMode === 'highlight';
+      const isIsolated = state.highlightedArtifactId === a.artifactId && state.closureViewMode === 'isolate';
+
+      const hlBtn = el('button', `pa-btn${isHighlighted ? ' is-active' : ''}`, isHighlighted ? '取消高亮' : '高亮闭包');
       hlBtn.type = 'button';
+      hlBtn.dataset.action = 'highlight-closure';
       hlBtn.onclick = () => {
-        if (isHighlighted) {
-          clearHighlight();
-        } else {
-          state.highlightedArtifactId = a.artifactId;
-          onHighlightClosure({
-            artifactId: a.artifactId,
-            title: a.title || a.displayVersion,
-            closureFactIds: a.closureFactIds || [],
-            rootFactIds: a.rootFactIds || [],
-          });
-          emitState();
-          render();
-        }
+        if (isHighlighted) clearHighlight();
+        else setArtifactGraphView(a, 'highlight');
       };
       btnRow.appendChild(hlBtn);
+
+      const isoBtn = el('button', `pa-btn${isIsolated ? ' is-active' : ''}`, isIsolated ? '返回全图' : '仅看闭包');
+      isoBtn.type = 'button';
+      isoBtn.dataset.action = 'isolate-closure';
+      isoBtn.title = '隐藏全部无关节点与子目标，仅对该闭包重新自适应布局';
+      isoBtn.onclick = () => {
+        if (isIsolated) clearHighlight();
+        else setArtifactGraphView(a, 'isolate');
+      };
+      btnRow.appendChild(isoBtn);
 
       const expBtn = el('button', 'pa-btn', '导出 .zip');
       expBtn.type = 'button';

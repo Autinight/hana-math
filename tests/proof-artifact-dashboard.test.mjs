@@ -7,7 +7,7 @@ import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { registerWorkspaceDashboardRoutes } from '../packages/hana-math/workspace-dashboard-routes.mjs';
 import { createProofArtifactService } from '../packages/hana-math/proof-artifact-service.mjs';
-import { createProofArtifactsController } from '../packages/hana-math/ui/dashboard/proof-artifacts-view.mjs';
+import { createProofArtifactsController, normalizeInlineLatex } from '../packages/hana-math/ui/dashboard/proof-artifacts-view.mjs';
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const ENGINE_SRC = path.join(REPO_ROOT, 'engine', 'src');
@@ -385,8 +385,81 @@ test('Phase 1D UI controller: unfinished project exposes independent extraction 
     assert.equal(extractedPayloads[0].artifactKind, 'independent_result');
     assert.deepEqual(extractedPayloads[0].rootFactIds, ['0000000000000002']);
     assert.equal(highlighted?.artifactId, 'pa-abcdef012345');
+    assert.equal(highlighted?.mode, 'highlight');
     assert.equal(emitted?.artifacts?.length, 1);
 
+    // Toggle "仅看闭包" (isolate mode) and back to full graph
+    const isoBtn = dom.root.findAll((n) => n.dataset?.action === 'isolate-closure')[0];
+    assert.ok(isoBtn, 'Isolate closure button must be rendered on artifact cards');
+    isoBtn.onclick();
+    assert.equal(highlighted?.mode, 'isolate');
+    assert.equal(highlighted?.artifactId, 'pa-abcdef012345');
+    const backBtn = dom.root.findAll((n) => n.dataset?.action === 'isolate-closure')[0];
+    assert.equal(backBtn.textContent, '返回全图');
+    backBtn.onclick();
+    assert.equal(highlighted, null, 'Clicking 返回全图 must clear isolated closure view');
+
+    controller.dispose();
+  } finally {
+    dom.restore();
+  }
+});
+
+test('Phase 1D UI math rendering: normalizeInlineLatex wraps bare commands while preserving explicit delimiters, and renderMath is invoked for artifact titles & statements', async () => {
+  assert.equal(normalizeInlineLatex('\\theta 图刚性定理'), '$\\theta$ 图刚性定理');
+  assert.equal(normalizeInlineLatex('设 \\Sigma \\to \\mathbb{B}^3 有边界 \\Gamma_1'), '设 $\\Sigma$ $\\to$ $\\mathbb{B}^3$ 有边界 $\\Gamma_1$');
+  assert.equal(normalizeInlineLatex('Already wrapped $\\theta$-graph'), 'Already wrapped $\\theta$-graph');
+  assert.equal(normalizeInlineLatex('Plain text without latex'), 'Plain text without latex');
+
+  const dom = installFakeDom();
+  try {
+    const renderedCalls = [];
+    const controller = createProofArtifactsController({
+      fetchApi: async () => ({
+        ok: true,
+        status: 200,
+        json: async () => ({
+          projectId: 'project-math-render',
+          canonicalArtifactId: null,
+          families: {},
+          artifacts: [{
+            artifactId: 'pa-123456abcdef',
+            artifactFamilyId: 'fam-123456abcdef',
+            projectId: 'project-math-render',
+            artifactKind: 'independent_result',
+            displayVersion: 'v1.0',
+            title: '\\theta 图刚性定理',
+            targetStatement: '设 $X: \\Sigma \\to \\mathbb{B}^3$ 满足 $\\lambda_1 \\ge 1$',
+            rootFactIds: ['0000000000000002'],
+            closureFactIds: ['0000000000000001', '0000000000000002'],
+            factCount: 2,
+            maxDepth: 1,
+            externalRefCount: 0,
+            contentHash: 'b'.repeat(64),
+            validationSnapshot: { status: 'verified' },
+            currentValidity: { status: 'valid' },
+            isCanonical: false,
+            isFamilyCurrent: true,
+          }],
+          permissions: {
+            projectState: 'paused',
+            isCompleted: false,
+            canExtractIndependent: true,
+            canExtractGoalProof: false,
+            canPromoteCanonical: false,
+            canRefine: false,
+          },
+        }),
+      }),
+      renderMath: (node, text) => {
+        renderedCalls.push({ cls: node.className, text });
+        node.textContent = `[MATH:${text}]`;
+      },
+    });
+    controller.mount(dom.root);
+    await controller.refresh('project-math-render');
+    assert.ok(renderedCalls.some((c) => c.cls === 'pa-card-title' && c.text === '$\\theta$ 图刚性定理'));
+    assert.ok(renderedCalls.some((c) => c.cls === 'pa-card-stmt' && c.text.includes('$X: \\Sigma \\to \\mathbb{B}^3$')));
     controller.dispose();
   } finally {
     dom.restore();

@@ -548,6 +548,10 @@ function renderGraphViewModeControls(binding) {
     if (current !== binding) return;
     binding.graphViewMode = 'research';
     binding.graphViewModeUserPinned = true;
+    if (binding.highlightClosure?.mode === 'isolate') {
+      pa?.clearHighlight?.();
+      binding.highlightClosure = null;
+    }
     if (binding.graphData) renderGraph(binding, binding.graphData);
   };
 
@@ -591,7 +595,9 @@ function renderGraphViewModeControls(binding) {
 
   if (binding.highlightClosure && mode === 'research') {
     const hl = binding.highlightClosure;
-    const chip = el('button', 'tag pa-hl-pill', `闭包高亮: ${hl.title || hl.artifactId} (${hl.closureFactIds.length}) ×`);
+    const isIso = hl.mode === 'isolate';
+    const prefix = isIso ? '仅看闭包' : '闭包高亮';
+    const chip = el('button', `tag pa-hl-pill${isIso ? ' is-isolate' : ''}`, `${prefix}: ${hl.title || hl.artifactId} (${hl.closureFactIds.length}) ×`);
     chip.type = 'button';
     chip.onclick = () => {
       if (current !== binding) return;
@@ -699,29 +705,45 @@ function renderGraph(binding, d) {
     const canonicalClosureSet = (binding.graphViewMode === 'canonical' && canonicalArt && Array.isArray(canonicalArt.closureFactIds) && canonicalArt.closureFactIds.length)
       ? new Set(canonicalArt.closureFactIds)
       : null;
+    const isolatedHl = (!canonicalClosureSet && binding.highlightClosure?.mode === 'isolate' && Array.isArray(binding.highlightClosure.closureFactIds) && binding.highlightClosure.closureFactIds.length)
+      ? binding.highlightClosure
+      : null;
+    const isolatedClosureSet = isolatedHl ? new Set(isolatedHl.closureFactIds) : null;
+    const activeSubsetSet = canonicalClosureSet || isolatedClosureSet;
     const canonicalRootSet = canonicalClosureSet ? new Set(canonicalArt.rootFactIds || []) : null;
-    const displayFactNodes = canonicalClosureSet
-      ? d.nodes.filter(n => canonicalClosureSet.has(n.id))
+    const isolatedRootSet = isolatedHl ? new Set(isolatedHl.rootFactIds || []) : null;
+    const subsetKey = canonicalClosureSet
+      ? `canonical:${canonicalArt.artifactId}`
+      : isolatedHl
+        ? `isolate:${isolatedHl.artifactId}`
+        : 'research';
+    const subsetChanged = binding.lastGraphSubsetKey !== undefined && binding.lastGraphSubsetKey !== subsetKey;
+    binding.lastGraphSubsetKey = subsetKey;
+    const displayFactNodes = activeSubsetSet
+      ? d.nodes.filter(n => activeSubsetSet.has(n.id))
       : d.nodes;
     const displayFactIds = new Set(displayFactNodes.map(n => n.id));
-    const displayFactEdges = canonicalClosureSet
+    const displayFactEdges = activeSubsetSet
       ? d.edges.filter(e => displayFactIds.has(e.source) && displayFactIds.has(e.target))
       : d.edges;
-    const highlightClosureSet = (!canonicalClosureSet && binding.highlightClosure && Array.isArray(binding.highlightClosure.closureFactIds))
+    const highlightClosureSet = (!activeSubsetSet && binding.highlightClosure && Array.isArray(binding.highlightClosure.closureFactIds))
       ? new Set(binding.highlightClosure.closureFactIds)
       : null;
     const highlightRootSet = highlightClosureSet
       ? new Set(binding.highlightClosure.rootFactIds || [])
       : null;
-    renderGraphSubgoalControls(binding, canonicalClosureSet ? [] : allSubgoals);
-    const visibleSubgoals = canonicalClosureSet ? [] : allSubgoals.filter(s => s.status === 'active' || s.status === 'delegated'
+    renderGraphSubgoalControls(binding, activeSubsetSet ? [] : allSubgoals);
+    const visibleSubgoals = activeSubsetSet ? [] : allSubgoals.filter(s => s.status === 'active' || s.status === 'delegated'
       || (s.status === 'solved' && binding.showSolvedSubgoals)
       || (s.status === 'abandoned' && binding.showAbandonedSubgoals));
     const maxD = d.max_depth || 1, palette = graphPalette();
     const large = displayFactNodes.length > LARGE_GRAPH_THRESHOLD;
     const hadChart = Boolean(binding.chart);
-    const savedPositions = hadChart ? captureGraphPositions(binding) : (binding.nodePositions ??= new Map());
-    const hasSavedPositions = hadChart && savedPositions.size > 0;
+    // When switching between full Research Graph and an isolated/canonical closure,
+    // discard previous coordinates so ECharts runs a fresh centered adaptive layout.
+    if (subsetChanged) binding.nodePositions?.clear();
+    const savedPositions = (hadChart && !subsetChanged) ? captureGraphPositions(binding) : (binding.nodePositions ??= new Map());
+    const hasSavedPositions = hadChart && !subsetChanged && savedPositions.size > 0;
     // Seed deterministic layered coordinates for large graphs (>500 nodes) or
     // preserve already-laid-out positions on incremental updates; normal graphs
     // keep the clean full-repulsion ECharts force layout with generous spacing.
@@ -770,8 +792,9 @@ function renderGraph(binding, d) {
       const isSeed = binding.seedFactSet.has(n.id) || n.author === 'parent-seed';
       const isImported = binding.importsByFactId.has(n.id) || (typeof n.author === 'string' && n.author.startsWith('sub-'));
       const isCanonicalRoot = Boolean(canonicalRootSet?.has(n.id));
+      const isIsolatedRoot = Boolean(isolatedRootSet?.has(n.id));
       const isHighlightRoot = Boolean(highlightRootSet?.has(n.id));
-      const isCompletion = isCanonicalRoot || isHighlightRoot || binding.completionFactSet.has(n.id);
+      const isCompletion = isCanonicalRoot || isIsolatedRoot || isHighlightRoot || binding.completionFactSet.has(n.id);
       const baseStyle = factItemStyle(dp, maxD, palette, { isSeed, isImported, isCompletion });
       const dimmed = highlightClosureSet && !highlightClosureSet.has(n.id);
       const itemStyle = dimmed
@@ -782,9 +805,11 @@ function renderGraph(binding, d) {
       const completionIdx = isCompletion ? completionIds.indexOf(n.id) : -1;
       const completionTag = isCanonicalRoot
         ? `★ 规范根结论`
-        : isHighlightRoot
-          ? `★ 闭包根事实`
-          : (completionIds.length > 1 ? `★ 主定理 #${completionIdx + 1}` : '★ 主定理');
+        : isIsolatedRoot
+          ? `★ 成果根结论`
+          : isHighlightRoot
+            ? `★ 闭包根事实`
+            : (completionIds.length > 1 ? `★ 主定理 #${completionIdx + 1}` : '★ 主定理');
       return {
         id: n.id, name: n.id.slice(0, 7), nodeKind: 'fact',
         ...(isCompletion ? {
@@ -825,7 +850,7 @@ function renderGraph(binding, d) {
           : { opacity: 0.08 },
       };
     });
-    for (const e of (canonicalClosureSet ? [] : allSubgoalEdges)) {
+    for (const e of (activeSubsetSet ? [] : allSubgoalEdges)) {
       const srcVisible = displayFactIds.has(e.source) || visibleSubgoalIds.has(e.source);
       const dstVisible = displayFactIds.has(e.target) || visibleSubgoalIds.has(e.target);
       if (!srcVisible || !dstVisible) continue;
@@ -856,6 +881,11 @@ function renderGraph(binding, d) {
     }
     const rearmWorkspace = Boolean(binding.workspace && binding.graphClick);
     if (binding.workspace) binding.graphClick = null;
+    const focusedForce = activeSubsetSet && !large
+      ? { repulsion: 260, edgeLength: 105, gravity: 0.08 }
+      : (large
+        ? { repulsion: 90, edgeLength: 55, gravity: 0.12, layoutAnimation: false, friction: 0.65 }
+        : { repulsion: 160, edgeLength: 80, gravity: 0.06 });
     graphChart.setOption({
       tooltip: {
         ...palette.tooltip, renderMode: 'html',
@@ -868,17 +898,15 @@ function renderGraph(binding, d) {
       },
       series: [{
         type: 'graph', layout: 'force', roam: true, draggable: true,
-        force: large
-          ? { repulsion: 90, edgeLength: 55, gravity: 0.12, layoutAnimation: false, friction: 0.65 }
-          : { repulsion: 160, edgeLength: 80, gravity: 0.06 },
+        force: focusedForce,
         label: { show: false },
         emphasis: { focus: 'adjacency', label: { show: false }, lineStyle: { width: 1.8, opacity: 0.9 } },
         blur: { itemStyle: { opacity: 0.14 }, lineStyle: { opacity: 0.06 } },
-        lineStyle: { color: palette.edge, width: 1, opacity: large ? 0.4 : 0.55, curveness: large ? 0 : 0.05 },
-        edgeSymbol: ['none', 'arrow'], edgeSymbolSize: 5,
+        lineStyle: { color: palette.edge, width: activeSubsetSet ? 1.4 : 1, opacity: activeSubsetSet ? 0.75 : (large ? 0.4 : 0.55), curveness: large ? 0 : 0.05 },
+        edgeSymbol: ['none', 'arrow'], edgeSymbolSize: activeSubsetSet ? 6 : 5,
         data: nodes, links: links,
       }],
-    });
+    }, subsetChanged);
     if (!binding.workspace) {
       graphChart.off('click');
       graphChart.on('click', (p) => {
@@ -892,9 +920,11 @@ function renderGraph(binding, d) {
     const activeCount = allSubgoals.filter(s => s.status === 'active').length;
     $('#graph-stat').textContent = canonicalClosureSet
       ? `Canonical Proof (${canonicalArt.displayVersion}) · ${displayFactNodes.length}/${d.nodes.length} facts · ${displayFactEdges.length} edges · depth ${canonicalArt.maxDepth ?? d.max_depth}`
-      : (allSubgoals.length
-        ? `${d.nodes.length} facts · ${d.edges.length} edges · max depth ${d.max_depth} · ${activeCount} active / ${allSubgoals.length} subgoals`
-        : `${d.nodes.length} facts · ${d.edges.length} edges · max depth ${d.max_depth}`);
+      : isolatedHl
+        ? `仅看闭包 (${isolatedHl.title || isolatedHl.artifactId}) · ${displayFactNodes.length}/${d.nodes.length} facts · ${displayFactEdges.length} edges${isolatedHl.maxDepth != null ? ` · depth ${isolatedHl.maxDepth}` : ''}`
+        : (allSubgoals.length
+          ? `${d.nodes.length} facts · ${d.edges.length} edges · max depth ${d.max_depth} · ${activeCount} active / ${allSubgoals.length} subgoals`
+          : `${d.nodes.length} facts · ${d.edges.length} edges · max depth ${d.max_depth}`);
     resizeGraphChart(binding);
 }
 function canPickWorkspaceFact(binding) {

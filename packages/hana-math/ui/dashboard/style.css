@@ -250,6 +250,7 @@ button.tag.completion-pill:hover {
 .graph-mode-btn:disabled { opacity: 0.45; cursor: not-allowed; }
 .pa-drawer-toggle { border: 1px solid var(--border); border-radius: 8px; background: var(--bg-secondary); }
 .pa-hl-pill { cursor: pointer; border: 1px solid color-mix(in srgb, var(--orange) 45%, transparent); background: color-mix(in srgb, var(--orange) 12%, transparent); color: var(--orange); font-size: 11px; }
+.pa-hl-pill.is-isolate { border-color: color-mix(in srgb, var(--accent) 55%, transparent); background: var(--accent-bg); color: var(--accent-strong); font-weight: 600; }
 .pa-pick-root-btn { margin-left: auto; border: 1px solid var(--border); border-radius: 6px; background: var(--bg-primary); color: var(--text-secondary); font-size: 11px; padding: 2px 8px; cursor: pointer; }
 .pa-pick-root-btn:hover { border-color: var(--accent); color: var(--accent-strong); }
 .pa-pick-root-btn.is-selected { background: var(--accent-bg); border-color: var(--accent); color: var(--accent-strong); font-weight: 600; }
@@ -273,6 +274,7 @@ button.tag.completion-pill:hover {
 .pa-form-actions, .pa-card-actions { display: flex; flex-wrap: wrap; gap: 6px; }
 .pa-btn { border: 1px solid var(--border); border-radius: 7px; background: var(--bg-secondary); color: var(--text-primary); font-size: 11.5px; padding: 4px 9px; cursor: pointer; }
 .pa-btn:hover:not(:disabled) { border-color: var(--accent); color: var(--accent-strong); }
+.pa-btn.is-active { background: var(--accent-bg); border-color: var(--accent); color: var(--accent-strong); font-weight: 600; }
 .pa-btn:disabled { opacity: 0.45; cursor: not-allowed; }
 .pa-btn-primary { background: var(--accent); border-color: var(--accent); color: #fff; font-weight: 600; }
 .pa-btn-primary:hover:not(:disabled) { opacity: 0.9; color: #fff; }
@@ -292,7 +294,11 @@ button.tag.completion-pill:hover {
 .pa-badge-invalid { background: color-mix(in srgb, var(--red) 16%, transparent); color: var(--red); }
 .pa-badge-warn { background: color-mix(in srgb, var(--orange) 16%, transparent); color: var(--orange); }
 .pa-badge-muted { background: var(--bg-tertiary); color: var(--text-secondary); }
-.pa-card-title { font-weight: 600; color: var(--text-primary); font-size: 12.5px; }
-.pa-card-stmt { color: var(--text-secondary); font-size: 11.5px; line-height: 1.45; }
+.pa-card-title { font-weight: 600; color: var(--text-primary); font-size: 12.5px; line-height: 1.4; }
+.pa-card-title.md p { margin: 0; }
+.pa-card-stmt { color: var(--text-secondary); font-size: 11.5px; line-height: 1.5; }
+.pa-card-stmt.md p { margin: 0 0 4px; }
+.pa-card-stmt.md p:last-child { margin-bottom: 0; }
+.pa-card-title .katex, .pa-card-stmt .katex { font-size: 1em; }
 .pa-card-meta { font-family: ui-monospace, monospace; font-size: 10.5px; color: var(--text-muted); }
 .pa-empty { padding: 8px 2px; font-size: 12px; }
