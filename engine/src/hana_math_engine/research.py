@@ -85,6 +85,8 @@ GRAPH_NAV_READS = frozenset(('fact_graph_map', 'graph_neighbors'))
 SUBPROJECT_MUTATIONS = frozenset(('subproject_mount_seeds', 'subproject_import_bundle'))
 SUBPROJECT_READS = frozenset(('subproject_prepare_seeds', 'subproject_export_bundle', 'subproject_provenance'))
 PROOF_ARTIFACT_READS = frozenset(('proof_artifact_extract', 'proof_artifact_check_validity'))
+REFINEMENT_GM_OPS = frozenset(('gm_add', 'gm_recent', 'gm_search', 'gm_get'))
+REFINEMENT_SUBGOAL_OPS = SUBGOAL_MUTATIONS | SUBGOAL_READS
 MUTATIONS = {'gm_add', 'fact_submit', 'fact_revoke', 'local_memory_append', *SUBGOAL_MUTATIONS, *SUBPROJECT_MUTATIONS}
 CANDIDATE_FIELDS = {'statement', 'proof', 'predecessors', 'glossary_introduces',
                     'intuition', 'source_id', 'external_refs'}
@@ -127,19 +129,19 @@ def encoded(value):
                       separators=(',', ':'), allow_nan=False).encode('utf-8')
 
 
-def bounded(value, depth=0, *, allow_large_glossary=False):
+def bounded(value, depth=0, *, allow_large_glossary=False, max_list_items=MAX_ITEMS, max_dict_items=MAX_ITEMS):
     require(depth <= MAX_DEPTH, message='object nesting limit')
     if isinstance(value, str):
         require(len(value.encode('utf-8')) <= MAX_TEXT and '\x00' not in value,
                 message='text limit or NUL')
     elif isinstance(value, dict):
-        limit = MAX_GLOSSARY_ITEMS if allow_large_glossary else MAX_ITEMS
+        limit = MAX_GLOSSARY_ITEMS if allow_large_glossary else max_dict_items
         require(len(value) <= limit, message='dictionary limit')
         for key, item in value.items():
             text(key, MAX_SMALL_TEXT)
             bounded(item, depth + 1)
     elif isinstance(value, list):
-        require(len(value) <= MAX_ITEMS, message='list limit')
+        require(len(value) <= max_list_items, message='list limit')
         for item in value:
             bounded(item, depth + 1)
     else:
@@ -147,19 +149,96 @@ def bounded(value, depth=0, *, allow_large_glossary=False):
 
 
 def bounded_request(request):
-    """Validate request JSON bounds; allow inherited parent glossary up to MAX_GLOSSARY_ITEMS on subproject_mount_seeds."""
-    if (
-        isinstance(request, dict)
-        and request.get('operation') == 'subproject_mount_seeds'
-        and isinstance(request.get('arguments'), dict)
-        and isinstance(request['arguments'].get('glossary'), dict)
-    ):
-        args_copy = {k: v for k, v in request['arguments'].items() if k != 'glossary'}
-        req_copy = {k: (args_copy if k == 'arguments' else v) for k, v in request.items()}
-        bounded(req_copy)
-        bounded(request['arguments']['glossary'], depth=2, allow_large_glossary=True)
+    """Validate request JSON bounds with explicit allowances for large glossary, closure validity, and refinementScope lists."""
+    if not isinstance(request, dict):
+        bounded(request)
         return
-    bounded(request)
+    req_copy = dict(request)
+    ref_scope = req_copy.pop('refinementScope', None)
+    if ref_scope is not None:
+        require(isinstance(ref_scope, dict), message='refinementScope must be an object')
+        scope_copy = {k: v for k, v in ref_scope.items() if k not in ('allowedFactIds', 'forbiddenFactIds')}
+        bounded(scope_copy, depth=1)
+        for key in ('allowedFactIds', 'forbiddenFactIds'):
+            if key in ref_scope and ref_scope[key] is not None:
+                bounded(ref_scope[key], depth=2, max_list_items=_proof_artifact.MAX_CLOSURE_FACTS)
+    op = req_copy.get('operation')
+    args = req_copy.get('arguments')
+    if op == 'subproject_mount_seeds' and isinstance(args, dict) and isinstance(args.get('glossary'), dict):
+        args_copy = {k: v for k, v in args.items() if k != 'glossary'}
+        req_copy['arguments'] = args_copy
+        bounded(req_copy)
+        bounded(args['glossary'], depth=2, allow_large_glossary=True)
+        return
+    if op == 'proof_artifact_check_validity' and isinstance(args, dict):
+        args_copy = {k: v for k, v in args.items() if k not in ('closureFactIds', 'factDigests')}
+        req_copy['arguments'] = args_copy
+        bounded(req_copy)
+        if 'closureFactIds' in args:
+            bounded(args['closureFactIds'], depth=2, max_list_items=_proof_artifact.MAX_CLOSURE_FACTS)
+        if 'factDigests' in args and args['factDigests'] is not None:
+            bounded(args['factDigests'], depth=2, max_dict_items=_proof_artifact.MAX_CLOSURE_FACTS)
+        return
+    bounded(req_copy)
+
+
+def validate_refinement_scope(scope):
+    """Validate trusted Node-provided proof refinement scope envelope."""
+    if scope is None:
+        return None
+    fields(scope, {'branchId', 'allowedFactIds', 'forbiddenFactIds'}, {'branchId', 'allowedFactIds'})
+    require(matches(ID, scope['branchId']), message='invalid refinementScope.branchId')
+    allowed = scope['allowedFactIds']
+    require(isinstance(allowed, list) and len(allowed) <= _proof_artifact.MAX_CLOSURE_FACTS
+            and all(matches(FID, f) for f in allowed) and len(allowed) == len(set(allowed)),
+            message='refinementScope.allowedFactIds must be unique 16hex IDs')
+    forbidden = scope.get('forbiddenFactIds') or []
+    require(isinstance(forbidden, list) and len(forbidden) <= _proof_artifact.MAX_CLOSURE_FACTS
+            and all(matches(FID, f) for f in forbidden) and len(forbidden) == len(set(forbidden)),
+            message='refinementScope.forbiddenFactIds must be unique 16hex IDs')
+    return {
+        'branchId': scope['branchId'],
+        'allowed': frozenset(allowed),
+        'forbidden': frozenset(forbidden),
+    }
+
+
+def _check_refinement_predecessors(root, predecessors, scope, *, _inventory=None):
+    """Enforce direct AND transitive refinement scope constraints on submitted predecessors."""
+    allowed = scope['allowed']
+    forbidden = scope['forbidden']
+    visited = set()
+    for direct in predecessors:
+        if direct in forbidden:
+            raise Rejected(
+                'predecessor_forbidden_in_refinement',
+                f'predecessor {direct} is forbidden in refinement branch {scope["branchId"]}',
+            )
+        if direct not in allowed:
+            raise Rejected(
+                'predecessor_out_of_refinement_scope',
+                f'predecessor {direct} is outside the active refinement closure; import it explicitly first',
+            )
+        stack = [direct]
+        while stack:
+            cur = stack.pop()
+            if cur in visited:
+                continue
+            visited.add(cur)
+            value, _ = fact(root, cur, _inventory=_inventory)
+            for anc in value['predecessors']:
+                if anc in forbidden:
+                    raise Rejected(
+                        'predecessor_forbidden_in_refinement',
+                        f'transitive predecessor {anc} (via {direct}) is forbidden in refinement branch {scope["branchId"]}',
+                    )
+                if anc not in allowed:
+                    raise Rejected(
+                        'predecessor_out_of_refinement_scope',
+                        f'transitive predecessor {anc} (via {direct}) is outside the active refinement closure; import full dependency closure first',
+                    )
+                if anc not in visited:
+                    stack.append(anc)
 
 
 def text(value, maximum=MAX_TEXT, nonempty=False):
@@ -470,10 +549,12 @@ def fact_index_as_of(project_id, hashes):
         'projectId': project_id, 'facts': hashes})).hexdigest()
 
 
-def fact_list_page(root, project_id, args, *, _inventory=None):
+def fact_list_page(root, project_id, args, *, _inventory=None, allowed_fact_ids=None):
     # Syntax/project/scalars precede observation; drift precedes offset vs total.
     cursor, limit = fact_page_options(args, project_id)
     ids = _fact_ids(root, _inventory)
+    if allowed_fact_ids is not None:
+        ids = [fid for fid in ids if fid in allowed_fact_ids]
     hashes = [[fid, fact(root, fid, _inventory=_inventory)[1]] for fid in ids]
     as_of = fact_index_as_of(project_id, hashes)
     start = cursor['offset'] if cursor else 0
@@ -1051,8 +1132,22 @@ def _fact_ids(root, observed):
 def execute(root, private, request, *, _inventory=None):
     op, args, ctx = request['operation'], request['arguments'], request['context']
     verification = request.get('verification')
+    scope = validate_refinement_scope(request.get('refinementScope'))
+    if scope is not None:
+        if op in REFINEMENT_GM_OPS:
+            raise Rejected(
+                'refinement_memory_isolated',
+                'original project global memory is isolated during proof refinement; use branch memory or explicit L4 read-only search',
+            )
+        if op in REFINEMENT_SUBGOAL_OPS:
+            raise Rejected(
+                'refinement_subgoal_isolated',
+                'original project subgoals are isolated during proof refinement',
+            )
     provider = None
     if op in ('prepare_submission', 'fact_submit'):
+        if scope is not None:
+            _check_refinement_predecessors(root, args.get('predecessors') or [], scope, _inventory=_inventory)
         candidate_id = compute_fact_id(problem_id=ctx['projectId'],
             predecessors=args.get('predecessors') or [],
             glossary_introduces=args.get('glossary_introduces') or {},
@@ -1091,6 +1186,11 @@ def execute(root, private, request, *, _inventory=None):
         # accepting provider or a fallback on verifier failure.
         provider = lambda statement, proof: verification['report']
     if op == 'fact_get':
+        if scope is not None and args['fact_id'] not in scope['allowed']:
+            raise Rejected(
+                'fact_out_of_refinement_scope',
+                f"fact {args['fact_id']} is outside the active refinement closure; import it explicitly first",
+            )
         return fact(root, args['fact_id'], _inventory=_inventory)[0]
     if op == 'fact_digest_batch':
         # Validate just the selected facts from the same budgeted inventory and
@@ -1103,9 +1203,15 @@ def execute(root, private, request, *, _inventory=None):
             digests[fid] = digest
         return {'factDigests': digests}
     if op == 'fact_list':
-        return {'facts': [fact(root, fid, _inventory=_inventory)[0] for fid in _fact_ids(root, _inventory)]}
+        ids = _fact_ids(root, _inventory)
+        if scope is not None:
+            ids = [fid for fid in ids if fid in scope['allowed']]
+        return {'facts': [fact(root, fid, _inventory=_inventory)[0] for fid in ids]}
     if op == 'fact_list_page':
-        return fact_list_page(root, ctx['projectId'], args, _inventory=_inventory)
+        return fact_list_page(
+            root, ctx['projectId'], args, _inventory=_inventory,
+            allowed_fact_ids=scope['allowed'] if scope is not None else None,
+        )
     if op.startswith('local_memory_'):
         if _win:
             return _local_windows(private, request)
@@ -1175,6 +1281,8 @@ def execute(root, private, request, *, _inventory=None):
         ids = []
         raws = []
         for fid in _fact_ids(root, _inventory):
+            if scope is not None and fid not in scope['allowed']:
+                continue
             rel = Path('fact_graph') / 'facts' / (fid + '.md')
             rev = Path('fact_graph') / '_revoked' / (fid + '.md')
             if _inventory is not None:
@@ -1223,6 +1331,8 @@ def execute(root, private, request, *, _inventory=None):
                 include_solved_subgoals=bool(args.get('include_solved_subgoals', False)),
                 inventory=_inventory,
                 read_file_bytes=read_bytes,
+                allowed_fact_ids=scope['allowed'] if scope is not None else None,
+                include_subgoals=(scope is None),
             )
         except (_graph_nav.GraphNavError, _subgoal.SubgoalError) as error:
             raise Rejected(error.code, str(error)) from None
@@ -1237,6 +1347,9 @@ def execute(root, private, request, *, _inventory=None):
                 include_verified=bool(args.get('include_verified', False)),
                 inventory=_inventory,
                 read_file_bytes=read_bytes,
+                allowed_fact_ids=scope['allowed'] if scope is not None else None,
+                include_subgoals=(scope is None),
+                include_memories=(scope is None),
             )
         except (_graph_nav.GraphNavError, _subgoal.SubgoalError) as error:
             raise Rejected(error.code, str(error)) from None
@@ -1348,7 +1461,7 @@ def execute(root, private, request, *, _inventory=None):
             raise Rejected(error.code, str(error)) from None
         result = dict(result)
         result['reopenedSubgoals'] = reopened
-    if (op == 'fact_submit' and result.get('accepted') is True
+    if (scope is None and op == 'fact_submit' and result.get('accepted') is True
             and isinstance(result.get('fact_id'), str) and not result.get('write_error')):
         source_id = args.get('source_id')
         if (isinstance(source_id, str) and matches(FID, source_id)
@@ -1383,12 +1496,13 @@ def dispatch(data_dir, request):
     journal = None
     pins = ExitStack()
     try:
-        fields(request, {'schemaVersion', 'requestId', 'operation', 'context', 'arguments', 'verification'},
+        fields(request, {'schemaVersion', 'requestId', 'operation', 'context', 'arguments', 'verification', 'refinementScope'},
                {'schemaVersion', 'requestId', 'operation', 'context', 'arguments'})
         require(type(request['schemaVersion']) is int and request['schemaVersion'] == 1)
         require(isinstance(rid, str) and str(uuid.UUID(rid)) == rid, message='canonical UUID required')
         require(len(encoded(request)) <= MAX_JSON, 'size_limit', 'request exceeds 1 MiB')
         bounded_request(request)
+        refinement_scope = validate_refinement_scope(request.get('refinementScope'))
         ctx = request['context']
         fields(ctx, {'projectId', 'runId', 'role', 'author', 'workerId'}, {'projectId', 'runId', 'role', 'author'})
         require(matches(ID, ctx['projectId']) and matches(ID, ctx['runId']) and matches(AUTHOR, ctx['author']))
@@ -1400,6 +1514,17 @@ def dispatch(data_dir, request):
         require(isinstance(op, str) and isinstance(request['arguments'], dict))
         require('verification' not in request or op == 'fact_submit', message='unexpected verification')
         validate_operation(op, request['arguments'], ctx['role'])
+        if refinement_scope is not None:
+            if op in REFINEMENT_GM_OPS:
+                raise Rejected(
+                    'refinement_memory_isolated',
+                    'original project global memory is isolated during proof refinement; use branch memory or explicit L4 read-only search',
+                )
+            if op in REFINEMENT_SUBGOAL_OPS:
+                raise Rejected(
+                    'refinement_subgoal_isolated',
+                    'original project subgoals are isolated during proof refinement',
+                )
         dashboard = op in ('dashboard_factgraph', 'dashboard_memory')
         digest_batch = op == 'fact_digest_batch'
         worker_context = op == 'worker_context'

@@ -1058,7 +1058,7 @@ test('project worker selectors advertise exact IDs and reject malformed ones bef
 
 test('optional projects register English strict tools without changing the legacy schema', async (t) => {
   const f = await fixture(t, { nativeProjects: true });
-  assert.deepEqual([...f.tools.keys()], [...names, 'math_project', 'math_project_main', 'math_goal', 'math_goal_main']);
+  assert.deepEqual([...f.tools.keys()], [...names, 'math_project', 'math_project_main', 'math_goal', 'math_goal_main', 'math_proof_refinement']);
   const project = f.tools.get('math_project');
   assert.equal(project.execute.length, 1); assert.equal(project.parameters.additionalProperties, false);
   assert.deepEqual(project.parameters.properties.action.enum, ['operator_read', 'operator_save', 'ipc_usage', 'set_max_rounds', 'configure_workers', 'attach_reference', 'detach_reference', 'create', 'resume_setup', 'list', 'status', 'start', 'stop', 'result', 'graph', 'dashboard_snapshot', 'dashboard_overview', 'dashboard_follow', 'dashboard_unfollow', 'worker_models', 'doctor', 'recheck', 'reconcile_runs', 'verification_reads', 'finalize', 'summary', 'summary_status', 'summary_result', 'summary_stop']);
@@ -1073,7 +1073,7 @@ test('optional projects register English strict tools without changing the legac
   assert.deepEqual(legacy.tools.get('math_assign').parameters.required, ['task']);
   assert.equal(Object.hasOwn(legacy.tools.get('math_assign').parameters.properties, 'workerId'), false);
   assert.equal((await legacy.execute('math_assign', { task: 'fixture', workerId: 'worker-fixture' })).isError, true);
-  await f.registration.dispose(); assert.deepEqual(f.removed, [...names, 'math_project', 'math_project_main', 'math_goal', 'math_goal_main']);
+  await f.registration.dispose(); assert.deepEqual(f.removed, [...names, 'math_project', 'math_project_main', 'math_goal', 'math_goal_main', 'math_proof_refinement']);
 });
 
 test('project worker root labels: math_assign advertises an optional project-only displayTitle', async t => {

@@ -1,0 +1,1284 @@
+// Proof Refinement Branch & Task Service (Phase 2A + 2B App-layer L0-L4 context & scope).
+// Strictly decoupled from MainControl / original Goal lifecycle:
+//   - Never resets, resumes, or mutates original Goal state, beats, or Global Memory.
+//   - Entry gate (v2.2): allows refinement on any non-active project (completed / paused / stopped / blocked / unmanaged)
+//     whose baseline Proof Artifact has live currentValidity === 'valid'; blocks while original Goal is 'active'.
+//   - Enforces full Task state machine, V1 concurrency cap (1 active task/project), pre-start scope conflict detection,
+//     explicit transitive fact import from original project, isolated branch local memory, and L0-L4 layered context.
+import { randomBytes, randomUUID } from 'node:crypto';
+import * as fs from 'node:fs/promises';
+import { constants } from 'node:fs';
+import path from 'node:path';
+import { contextId } from './context-service.mjs';
+import { ARTIFACT_ID_RE } from './proof-artifact-service.mjs';
+
+export const REFINEMENT_SCHEMA_VERSION = 1;
+export const BRANCH_ID_RE = /^rb-[a-f0-9]{12}$/;
+export const TASK_ID_RE = /^rt-[a-f0-9]{12}$/;
+export const REFINEMENT_TASK_TYPES = Object.freeze(['replace', 'bypass', 'consolidate', 'rebuild']);
+export const REFINEMENT_TASK_STATUSES = Object.freeze([
+  'draft', 'ready', 'running', 'paused', 'blocked', 'failed',
+  'validating', 'review_ready', 'merged', 'saved_alternative', 'abandoned',
+]);
+export const ACTIVE_REFINEMENT_STATUSES = Object.freeze(new Set(['running', 'validating']));
+export const TERMINAL_REFINEMENT_STATUSES = Object.freeze(new Set(['merged', 'saved_alternative', 'abandoned']));
+export const MAX_ACTIVE_REFINEMENT_TASKS_PER_PROJECT = 1;
+export const ORIGINAL_PROJECT_READONLY_AUTHORITY = 'original-project-readonly';
+export const REFINEMENT_MEMORY_AUTHORITY = 'refinement-branch-non-canonical-memory';
+
+const FACT_ID_RE = /^[a-f0-9]{16}$/;
+const MAX_SCOPE_IDS = 128;
+const MAX_METHODS = 16;
+const MAX_RECORD_BYTES = 16 * 1024 * 1024;
+const ALLOWED_TRANSITIONS = Object.freeze({
+  draft: new Set(['ready', 'abandoned']),
+  ready: new Set(['running', 'abandoned']),
+  running: new Set(['paused', 'validating', 'blocked', 'failed', 'abandoned']),
+  paused: new Set(['running', 'abandoned']),
+  blocked: new Set(['running', 'abandoned']),
+  failed: new Set(['ready', 'running', 'abandoned']),
+  validating: new Set(['review_ready', 'running', 'failed', 'blocked', 'abandoned']),
+  review_ready: new Set(['running', 'merged', 'saved_alternative', 'abandoned']),
+  merged: new Set(),
+  saved_alternative: new Set(),
+  abandoned: new Set(),
+});
+
+const isPlainObject = (v) => v !== null && typeof v === 'object' && !Array.isArray(v)
+  && [Object.prototype, null].includes(Object.getPrototypeOf(v));
+
+function fail(code, message, details = null) {
+  const err = new Error(message || code);
+  err.code = code;
+  if (details && typeof details === 'object') err.details = details;
+  return err;
+}
+
+function check(ok, code, message, details = null) {
+  if (!ok) throw fail(code, message, details);
+}
+
+function cleanText(value, maxBytes, code, { required = false, singleLine = false } = {}) {
+  if (value === undefined || value === null || value === '') {
+    if (required) throw fail(code, 'Required text field is missing');
+    return null;
+  }
+  check(typeof value === 'string' && !value.includes('\0'), code, 'Text must be a UTF-8 string without NUL bytes');
+  if (singleLine) check(!/[\x00-\x1f\x7f]/.test(value), code, 'Text must be single-line');
+  const trimmed = value.trim();
+  if (!trimmed) {
+    if (required) throw fail(code, 'Required text field cannot be blank');
+    return null;
+  }
+  check(Buffer.byteLength(trimmed, 'utf8') <= maxBytes, code, `Text exceeds ${maxBytes} bytes`);
+  return trimmed;
+}
+
+function normalizeFactIdList(raw, fieldName, { required = false } = {}) {
+  if (raw === undefined || raw === null) {
+    if (required) throw fail('REFINEMENT_INVALID_INPUT', `${fieldName} is required`);
+    return [];
+  }
+  check(Array.isArray(raw) && raw.length <= MAX_SCOPE_IDS,
+    'REFINEMENT_INVALID_INPUT', `${fieldName} must be an array of <= ${MAX_SCOPE_IDS} fact IDs`);
+  const out = [];
+  const seen = new Set();
+  for (const id of raw) {
+    check(typeof id === 'string' && FACT_ID_RE.test(id),
+      'REFINEMENT_INVALID_INPUT', `Invalid factId in ${fieldName}: ${String(id)}`);
+    if (!seen.has(id)) {
+      seen.add(id);
+      out.push(id);
+    }
+  }
+  if (required) check(out.length > 0, 'REFINEMENT_INVALID_INPUT', `${fieldName} must contain at least 1 factId`);
+  return out;
+}
+
+function normalizeMethodList(raw, fieldName) {
+  if (raw === undefined || raw === null) return [];
+  check(Array.isArray(raw) && raw.length <= MAX_METHODS,
+    'REFINEMENT_INVALID_INPUT', `${fieldName} must be an array of <= ${MAX_METHODS} strings`);
+  const out = [];
+  const seen = new Set();
+  for (const item of raw) {
+    const clean = cleanText(item, 256, 'REFINEMENT_INVALID_INPUT', { required: true, singleLine: true });
+    const key = clean.toLowerCase();
+    if (!seen.has(key)) {
+      seen.add(key);
+      out.push(clean);
+    }
+  }
+  return out;
+}
+
+function normalizeBudget(raw) {
+  if (raw === undefined || raw === null) {
+    return { maxRounds: 6, maxWorkers: 2, timeoutSeconds: 900 };
+  }
+  check(isPlainObject(raw), 'REFINEMENT_INVALID_INPUT', 'budget must be an object');
+  const maxRounds = raw.maxRounds === undefined ? 6 : raw.maxRounds;
+  const maxWorkers = raw.maxWorkers === undefined ? 2 : raw.maxWorkers;
+  const timeoutSeconds = raw.timeoutSeconds === undefined ? 900 : raw.timeoutSeconds;
+  check(Number.isSafeInteger(maxRounds) && maxRounds >= 1 && maxRounds <= 64,
+    'REFINEMENT_INVALID_INPUT', 'budget.maxRounds must be an integer 1..64');
+  check(Number.isSafeInteger(maxWorkers) && maxWorkers >= 1 && maxWorkers <= 4,
+    'REFINEMENT_INVALID_INPUT', 'budget.maxWorkers must be an integer 1..4');
+  check(Number.isSafeInteger(timeoutSeconds) && timeoutSeconds >= 60 && timeoutSeconds <= 7200,
+    'REFINEMENT_INVALID_INPUT', 'budget.timeoutSeconds must be an integer 60..7200');
+  return { maxRounds, maxWorkers, timeoutSeconds };
+}
+
+function makeBranchId() {
+  return `rb-${randomBytes(6).toString('hex')}`;
+}
+
+function makeTaskId() {
+  return `rt-${randomBytes(6).toString('hex')}`;
+}
+
+function makeMemoryId() {
+  return `rm-${randomBytes(6).toString('hex')}`;
+}
+
+async function ensureSafeDir(dirPath, rootDir) {
+  const boundary = path.resolve(rootDir);
+  const resolved = path.resolve(dirPath);
+  check(resolved === boundary || resolved.startsWith(`${boundary}${path.sep}`),
+    'REFINEMENT_UNSAFE_PATH', 'Path escapes data root');
+  const rootStat = await fs.lstat(boundary);
+  check(!rootStat.isSymbolicLink() && rootStat.isDirectory(), 'REFINEMENT_UNSAFE_PATH', 'Data root is invalid');
+  const rel = path.relative(boundary, resolved);
+  const parts = rel ? rel.split(path.sep).filter(Boolean) : [];
+  let cur = boundary;
+  for (const part of parts) {
+    cur = path.join(cur, part);
+    try {
+      const st = await fs.lstat(cur);
+      check(!st.isSymbolicLink() && st.isDirectory(), 'REFINEMENT_UNSAFE_PATH', 'Unsafe directory component');
+    } catch (err) {
+      if (err?.code !== 'ENOENT') throw err;
+      try { await fs.mkdir(cur, { mode: 0o700 }); } catch (mkErr) { if (mkErr?.code !== 'EEXIST') throw mkErr; }
+      const st = await fs.lstat(cur);
+      check(!st.isSymbolicLink() && st.isDirectory(), 'REFINEMENT_UNSAFE_PATH', 'Unsafe directory component');
+    }
+  }
+  return resolved;
+}
+
+async function atomicWriteJson(filePath, rootDir, payload) {
+  const target = path.resolve(filePath);
+  await ensureSafeDir(path.dirname(target), rootDir);
+  const bytes = Buffer.from(`${JSON.stringify(payload, null, 2)}\n`, 'utf8');
+  check(bytes.length <= MAX_RECORD_BYTES, 'REFINEMENT_RECORD_TOO_LARGE', 'Record exceeds 16 MiB limit');
+  try {
+    const existing = await fs.lstat(target);
+    check(!existing.isSymbolicLink() && existing.isFile(), 'REFINEMENT_UNSAFE_PATH', 'Target is not a regular file');
+  } catch (err) {
+    if (err?.code !== 'ENOENT') throw err;
+  }
+  const tmp = `${target}.${randomUUID()}.tmp`;
+  const handle = await fs.open(tmp, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, 0o600);
+  try {
+    await handle.writeFile(bytes);
+  } finally {
+    await handle.close();
+  }
+  try {
+    await fs.rename(tmp, target);
+  } catch (err) {
+    await fs.unlink(tmp).catch(() => {});
+    throw err;
+  }
+}
+
+async function safeReadJson(filePath, rootDir) {
+  const target = path.resolve(filePath);
+  const boundary = path.resolve(rootDir);
+  check(target.startsWith(`${boundary}${path.sep}`), 'REFINEMENT_UNSAFE_PATH', 'Path escapes data root');
+  const parts = path.relative(boundary, target).split(path.sep).filter(Boolean);
+  let cur = boundary;
+  for (let i = 0; i < parts.length; i += 1) {
+    cur = path.join(cur, parts[i]);
+    const st = await fs.lstat(cur);
+    check(!st.isSymbolicLink(), 'REFINEMENT_UNSAFE_PATH', 'Symlink refused');
+    if (i < parts.length - 1) check(st.isDirectory(), 'REFINEMENT_UNSAFE_PATH', 'Non-directory parent');
+  }
+  const handle = await fs.open(target, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+  try {
+    const st = await handle.stat();
+    check(st.isFile() && st.size <= MAX_RECORD_BYTES, 'REFINEMENT_INVALID_RECORD', 'Invalid refinement file');
+    const raw = await handle.readFile();
+    return JSON.parse(raw.toString('utf8'));
+  } finally {
+    await handle.close();
+  }
+}
+
+function makeEmptyIndex(projectId) {
+  return {
+    schemaVersion: REFINEMENT_SCHEMA_VERSION,
+    projectId,
+    branches: {},
+    tasks: {},
+    activeTaskId: null,
+    updatedAt: null,
+  };
+}
+
+/** Compute transitive predecessors for a set of seed factIds given a factId -> predecessors[] adjacency map. */
+function collectAncestors(seedIds, predsByFactId) {
+  const visited = new Set();
+  const stack = [...seedIds];
+  while (stack.length > 0) {
+    const id = stack.pop();
+    const preds = predsByFactId.get(id) || [];
+    for (const p of preds) {
+      if (!visited.has(p)) {
+        visited.add(p);
+        stack.push(p);
+      }
+    }
+  }
+  return visited;
+}
+
+/**
+ * Pure pre-start validator for refinement scope constraints (Start/Target/Preserve/Allow/Forbid/Prefer/Avoid).
+ * Detects:
+ *   1) Direct conflicts: any fact in Forbid ∩ (Start ∪ Target ∪ Preserve ∪ Allow)
+ *   2) Out-of-scope references: any fact in Start/Target/Preserve/Allow outside branch allowedFactIds
+ *   3) Transitive conflicts: any fact in Forbid that is a transitive predecessor of Start or Preserve
+ *   4) Method conflicts: any method in Prefer ∩ Avoid (case-insensitive)
+ */
+export function validateScopeConstraints(scope, { allowedFactIds, predsByFactId = new Map() } = {}) {
+  const allowedSet = new Set(allowedFactIds || []);
+  const start = scope.startFactIds || [];
+  const target = scope.targetFactIds || [];
+  const preserve = scope.preserveFactIds || [];
+  const allow = scope.allowFactIds || [];
+  const forbid = scope.forbidFactIds || [];
+  const forbidSet = new Set(forbid);
+
+  const positiveGroups = [
+    ['startFactIds', start],
+    ['targetFactIds', target],
+    ['preserveFactIds', preserve],
+    ['allowFactIds', allow],
+  ];
+
+  // 1) Direct conflicts with Forbid
+  for (const [field, ids] of positiveGroups) {
+    const overlap = ids.filter((id) => forbidSet.has(id));
+    if (overlap.length > 0) {
+      throw fail('REFINEMENT_SCOPE_CONFLICT',
+        `Scope conflict: ${field} overlaps with forbidFactIds (${overlap.join(', ')})`,
+        { field, conflictFactIds: overlap });
+    }
+  }
+
+  // 2) Out-of-branch-closure facts in positive constraints
+  for (const [field, ids] of positiveGroups) {
+    const outside = ids.filter((id) => !allowedSet.has(id));
+    if (outside.length > 0) {
+      throw fail('REFINEMENT_SCOPE_FACT_OUT_OF_CLOSURE',
+        `Scope ${field} references fact(s) outside branch closure (${outside.join(', ')}). Explicitly import them first via importProjectFacts.`,
+        { field, outsideFactIds: outside });
+    }
+  }
+
+  // 3) Transitive conflict: forbidding a transitive predecessor of Start or Preserve
+  if (forbidSet.size > 0 && predsByFactId instanceof Map && predsByFactId.size > 0) {
+    const anchored = [...new Set([...start, ...preserve])];
+    if (anchored.length > 0) {
+      const requiredAncestors = collectAncestors(anchored, predsByFactId);
+      const transConflicts = forbid.filter((id) => requiredAncestors.has(id));
+      if (transConflicts.length > 0) {
+        throw fail('REFINEMENT_SCOPE_TRANSITIVE_CONFLICT',
+          `Transitive scope conflict: forbidFactIds (${transConflicts.join(', ')}) are transitive predecessors of startFactIds/preserveFactIds.`,
+          { conflictFactIds: transConflicts });
+      }
+    }
+  }
+
+  // 4) Method conflicts
+  const avoidLower = new Set((scope.excludedMethods || []).map((m) => m.toLowerCase()));
+  const methodOverlap = (scope.preferredMethods || []).filter((m) => avoidLower.has(m.toLowerCase()));
+  if (methodOverlap.length > 0) {
+    throw fail('REFINEMENT_SCOPE_METHOD_CONFLICT',
+      `Method conflict: preferredMethods overlaps with excludedMethods (${methodOverlap.join(', ')})`,
+      { conflictMethods: methodOverlap });
+  }
+
+  return { ok: true };
+}
+
+/** Compute the effective Branch scope (allowedFactIds = baseClosure ∪ importedFactIds ∪ newFactIds). */
+export function computeBranchAllowedFactIds(branch) {
+  const out = [];
+  const seen = new Set();
+  for (const list of [branch.baseClosureFactIds, branch.importedFactIds, branch.newFactIds]) {
+    for (const id of Array.isArray(list) ? list : []) {
+      if (FACT_ID_RE.test(id) && !seen.has(id)) {
+        seen.add(id);
+        out.push(id);
+      }
+    }
+  }
+  return out;
+}
+
+/**
+ * Create the Proof Refinement Branch & Task Service (Phase 2A + 2B App layer).
+ *
+ * Options:
+ * - dataDir: App data root
+ * - proofArtifacts: ProofArtifactService instance (for baseline lookup & live currentValidity checks)
+ * - callCore: async (projectId, operation, args) => result (for transitive fact import & L4 read-only search)
+ * - resolveProjectState: async (projectId) => { state, goalId, title, problemText, ... }
+ */
+export function createProofRefinementService({
+  dataDir,
+  proofArtifacts,
+  callCore = null,
+  resolveProjectState = null,
+} = {}) {
+  check(typeof dataDir === 'string' && path.isAbsolute(dataDir),
+    'REFINEMENT_INVALID_CONFIG', 'Absolute dataDir is required');
+  check(proofArtifacts && typeof proofArtifacts.get === 'function',
+    'REFINEMENT_INVALID_CONFIG', 'proofArtifacts service is required');
+
+  const rootDir = path.resolve(dataDir);
+  const projectLocks = new Map();
+  let disposed = false;
+
+  function assertOpen() {
+    check(!disposed, 'REFINEMENT_DISPOSED', 'ProofRefinementService has been disposed');
+  }
+
+  function withProjectLock(projectId, fn) {
+    const prev = projectLocks.get(projectId) || Promise.resolve();
+    const run = prev.catch(() => {}).then(fn);
+    const tail = run.then(() => {}, () => {});
+    projectLocks.set(projectId, tail);
+    tail.finally(() => {
+      if (projectLocks.get(projectId) === tail) projectLocks.delete(projectId);
+    });
+    return run;
+  }
+
+  function projectDir(projectId) {
+    return path.join(rootDir, 'proof-refinement', projectId);
+  }
+
+  function indexPath(projectId) {
+    return path.join(projectDir(projectId), 'index.json');
+  }
+
+  function branchPath(projectId, branchId) {
+    return path.join(projectDir(projectId), 'branches', `${branchId}.json`);
+  }
+
+  function taskPath(projectId, taskId) {
+    return path.join(projectDir(projectId), 'tasks', `${taskId}.json`);
+  }
+
+  async function readIndex(projectId) {
+    try {
+      const idx = await safeReadJson(indexPath(projectId), rootDir);
+      check(isPlainObject(idx) && idx.schemaVersion === REFINEMENT_SCHEMA_VERSION && idx.projectId === projectId,
+        'REFINEMENT_INDEX_CORRUPT', 'Refinement index schema mismatch');
+      return idx;
+    } catch (err) {
+      if (err?.code === 'ENOENT') return makeEmptyIndex(projectId);
+      throw err;
+    }
+  }
+
+  async function saveIndex(projectId, idx) {
+    idx.updatedAt = new Date().toISOString();
+    await atomicWriteJson(indexPath(projectId), rootDir, idx);
+  }
+
+  async function readBranch(projectId, branchId) {
+    check(typeof branchId === 'string' && BRANCH_ID_RE.test(branchId),
+      'REFINEMENT_INVALID_INPUT', 'Invalid branchId');
+    try {
+      const rec = await safeReadJson(branchPath(projectId, branchId), rootDir);
+      check(isPlainObject(rec) && rec.branchId === branchId && rec.projectId === projectId,
+        'REFINEMENT_INVALID_RECORD', 'Corrupt branch record');
+      return rec;
+    } catch (err) {
+      if (err?.code === 'ENOENT') throw fail('REFINEMENT_BRANCH_NOT_FOUND', `Branch ${branchId} not found`);
+      throw err;
+    }
+  }
+
+  async function saveBranch(projectId, branch) {
+    branch.updatedAt = new Date().toISOString();
+    await atomicWriteJson(branchPath(projectId, branch.branchId), rootDir, branch);
+  }
+
+  async function readTask(projectId, taskId) {
+    check(typeof taskId === 'string' && TASK_ID_RE.test(taskId),
+      'REFINEMENT_INVALID_INPUT', 'Invalid taskId');
+    try {
+      const rec = await safeReadJson(taskPath(projectId, taskId), rootDir);
+      check(isPlainObject(rec) && rec.taskId === taskId && rec.projectId === projectId,
+        'REFINEMENT_INVALID_RECORD', 'Corrupt task record');
+      return rec;
+    } catch (err) {
+      if (err?.code === 'ENOENT') throw fail('REFINEMENT_TASK_NOT_FOUND', `Task ${taskId} not found`);
+      throw err;
+    }
+  }
+
+  async function saveTask(projectId, task) {
+    task.updatedAt = new Date().toISOString();
+    await atomicWriteJson(taskPath(projectId, task.taskId), rootDir, task);
+  }
+
+  function summarizeBranch(b) {
+    return {
+      branchId: b.branchId,
+      projectId: b.projectId,
+      baseArtifactId: b.baseArtifactId,
+      artifactFamilyId: b.artifactFamilyId,
+      artifactKind: b.artifactKind,
+      name: b.name,
+      objective: b.objective,
+      status: b.status,
+      baseFactCount: b.baseClosureFactIds.length,
+      importedFactCount: b.importedFactIds.length,
+      newFactCount: b.newFactIds.length,
+      taskCount: b.taskIds.length,
+      createdAt: b.createdAt,
+      updatedAt: b.updatedAt,
+    };
+  }
+
+  function summarizeTask(t) {
+    return {
+      taskId: t.taskId,
+      branchId: t.branchId,
+      projectId: t.projectId,
+      baseArtifactId: t.baseArtifactId,
+      type: t.type,
+      objective: t.objective,
+      status: t.status,
+      createdAt: t.createdAt,
+      updatedAt: t.updatedAt,
+    };
+  }
+
+  /** Assert project Goal is NOT actively running ('active') and baseline Artifact is currently valid. */
+  async function assertRefinementEntryGate(projectId, baseArtifactId) {
+    const projectInfo = typeof resolveProjectState === 'function'
+      ? await resolveProjectState(projectId)
+      : null;
+    const { artifact, permissions } = await proofArtifacts.get({
+      projectId,
+      artifactId: baseArtifactId,
+      refreshValidity: true,
+    });
+    const projectState = projectInfo?.state || permissions?.projectState || 'unknown';
+    check(projectState !== 'active', 'REFINEMENT_PROJECT_GOAL_ACTIVE',
+      'Cannot start or create refinement while the original Goal is actively running ("active"). Pause, stop, or complete the original Goal first to prevent concurrent research conflicts.');
+    check(artifact.currentValidity?.status === 'valid', 'REFINEMENT_BASELINE_INVALID',
+      artifact.currentValidity?.reason || 'Baseline Proof Artifact is currently invalid (contains revoked/missing dependencies) and cannot be refined.',
+      { currentValidity: artifact.currentValidity });
+    return { artifact, permissions, projectState };
+  }
+
+  /** Build factId -> predecessors[] map from baseline artifact + branch imported/new facts. */
+  function buildBranchPredsMap(artifact, branch) {
+    const map = new Map();
+    for (const f of artifact.facts || []) {
+      map.set(f.factId, Array.isArray(f.predecessors) ? [...f.predecessors] : []);
+    }
+    for (const entry of branch.importedFactRecords || []) {
+      if (!map.has(entry.factId)) {
+        map.set(entry.factId, Array.isArray(entry.predecessors) ? [...entry.predecessors] : []);
+      }
+    }
+    for (const entry of branch.newFactRecords || []) {
+      map.set(entry.factId, Array.isArray(entry.predecessors) ? [...entry.predecessors] : []);
+    }
+    return map;
+  }
+
+  /** Build factId -> fact record map for L0-L3 layered context generation. */
+  function buildBranchFactsMap(artifact, branch) {
+    const map = new Map();
+    for (const f of artifact.facts || []) map.set(f.factId, f);
+    for (const f of branch.importedFactRecords || []) if (!map.has(f.factId)) map.set(f.factId, f);
+    for (const f of branch.newFactRecords || []) map.set(f.factId, f);
+    return map;
+  }
+
+  /** Create a new isolated Refinement Branch anchored on an immutable valid Proof Artifact. */
+  async function createBranch(input = {}) {
+    assertOpen();
+    check(isPlainObject(input), 'REFINEMENT_INVALID_INPUT', 'Input must be a plain object');
+    const projectId = contextId(input.projectId);
+    const baseArtifactId = input.baseArtifactId;
+    check(typeof baseArtifactId === 'string' && ARTIFACT_ID_RE.test(baseArtifactId),
+      'REFINEMENT_INVALID_INPUT', 'Valid baseArtifactId is required');
+    const name = cleanText(input.name, 160, 'REFINEMENT_INVALID_INPUT', { required: true, singleLine: true });
+    const objective = cleanText(input.objective, 4096, 'REFINEMENT_INVALID_INPUT', { required: true });
+    const createdBy = cleanText(input.createdBy, 128, 'REFINEMENT_INVALID_INPUT', { singleLine: true }) || 'user';
+
+    return withProjectLock(projectId, async () => {
+      assertOpen();
+      const { artifact, projectState } = await assertRefinementEntryGate(projectId, baseArtifactId);
+      const idx = await readIndex(projectId);
+      const branchId = makeBranchId();
+      const now = new Date().toISOString();
+
+      const branch = {
+        schemaVersion: REFINEMENT_SCHEMA_VERSION,
+        branchId,
+        projectId,
+        baseArtifactId,
+        artifactFamilyId: artifact.artifactFamilyId,
+        artifactKind: artifact.artifactKind,
+        name,
+        objective,
+        baseClosureFactIds: [...artifact.proofManifest.closureFactIds],
+        baseRootFactIds: [...artifact.rootFactIds],
+        importedFactIds: [],
+        importedFactRecords: [],
+        importedClosures: [],
+        newFactIds: [],
+        newFactRecords: [],
+        proposedReplacements: [],
+        localMemory: [],
+        taskIds: [],
+        status: 'open',
+        createdAt: now,
+        updatedAt: now,
+        createdBy,
+      };
+
+      await saveBranch(projectId, branch);
+      idx.branches[branchId] = summarizeBranch(branch);
+      await saveIndex(projectId, idx);
+
+      return {
+        branch: structuredClone(branch),
+        projectState,
+        allowedFactIds: computeBranchAllowedFactIds(branch),
+      };
+    });
+  }
+
+  async function listBranches({ projectId: rawProjectId, baseArtifactId = null, status = null } = {}) {
+    assertOpen();
+    const projectId = contextId(rawProjectId);
+    const idx = await readIndex(projectId);
+    let items = Object.values(idx.branches);
+    if (baseArtifactId) items = items.filter((b) => b.baseArtifactId === baseArtifactId);
+    if (status) items = items.filter((b) => b.status === status);
+    items.sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt)));
+    return {
+      projectId,
+      activeTaskId: idx.activeTaskId,
+      branches: structuredClone(items),
+    };
+  }
+
+  async function getBranch({ projectId: rawProjectId, branchId } = {}) {
+    assertOpen();
+    const projectId = contextId(rawProjectId);
+    const branch = await readBranch(projectId, branchId);
+    return {
+      branch: structuredClone(branch),
+      allowedFactIds: computeBranchAllowedFactIds(branch),
+    };
+  }
+
+  /**
+   * Explicitly import verified fact(s) from the original Research Project into a Refinement Branch.
+   * Automatically pulls their full transitive predecessor closure via Python Core proof_artifact_extract
+   * so imported facts are mathematically closed and verified (unverified memory can NEVER be imported).
+   */
+  async function importProjectFacts(input = {}) {
+    assertOpen();
+    check(isPlainObject(input), 'REFINEMENT_INVALID_INPUT', 'Input must be a plain object');
+    const projectId = contextId(input.projectId);
+    const branchId = input.branchId;
+    const factIds = normalizeFactIdList(input.factIds, 'factIds', { required: true });
+    const reason = cleanText(input.reason, 2048, 'REFINEMENT_INVALID_INPUT') || 'Explicit import from original project Fact Graph';
+    const actor = cleanText(input.actor, 128, 'REFINEMENT_INVALID_INPUT', { singleLine: true }) || 'main';
+    check(typeof callCore === 'function', 'REFINEMENT_CORE_UNAVAILABLE', 'Python Core adapter is required to import verified facts');
+
+    return withProjectLock(projectId, async () => {
+      assertOpen();
+      const idx = await readIndex(projectId);
+      const branch = await readBranch(projectId, branchId);
+      check(branch.status === 'open', 'REFINEMENT_BRANCH_CLOSED', `Branch ${branchId} is ${branch.status}`);
+
+      // Extract full verified transitive closure for requested facts via Python Core.
+      // Any missing, revoked, tampered, or cyclic fact is rejected deterministically by Core.
+      const extracted = await callCore(projectId, 'proof_artifact_extract', {
+        rootFactIds: factIds,
+        artifactKind: 'independent_result',
+        targetStatement: `Explicit branch import into ${branchId}`,
+      });
+      check(isPlainObject(extracted) && isPlainObject(extracted.proofManifest) && Array.isArray(extracted.facts),
+        'REFINEMENT_CORE_INVALID', 'Invalid response from proof_artifact_extract during import');
+
+      const existingAllowed = new Set(computeBranchAllowedFactIds(branch));
+      const importedSet = new Set(branch.importedFactIds);
+      const recordById = new Map((branch.importedFactRecords || []).map((f) => [f.factId, f]));
+      const newlyAddedFactIds = [];
+
+      for (const f of extracted.facts) {
+        if (!existingAllowed.has(f.factId)) {
+          newlyAddedFactIds.push(f.factId);
+          existingAllowed.add(f.factId);
+        }
+        if (!branch.baseClosureFactIds.includes(f.factId) && !importedSet.has(f.factId)) {
+          importedSet.add(f.factId);
+          branch.importedFactIds.push(f.factId);
+        }
+        if (!recordById.has(f.factId)) {
+          recordById.set(f.factId, f);
+          branch.importedFactRecords.push(f);
+        }
+      }
+
+      const now = new Date().toISOString();
+      branch.importedClosures.push({
+        requestedFactIds: factIds,
+        closureFactIds: [...extracted.proofManifest.closureFactIds],
+        newlyAddedFactIds,
+        reason,
+        actor,
+        importedAt: now,
+      });
+
+      await saveBranch(projectId, branch);
+      idx.branches[branchId] = summarizeBranch(branch);
+      await saveIndex(projectId, idx);
+
+      return {
+        branchId,
+        requestedFactIds: factIds,
+        importedClosureFactIds: [...extracted.proofManifest.closureFactIds],
+        newlyAddedFactIds,
+        allowedFactIds: computeBranchAllowedFactIds(branch),
+      };
+    });
+  }
+
+  /** Record a newly Verifier-accepted Fact into the Refinement Branch (never mutates baseline Artifact or Canonical Pointer). */
+  async function recordBranchFact({ projectId: rawProjectId, branchId, taskId = null, fact = null, factId = null } = {}) {
+    assertOpen();
+    const projectId = contextId(rawProjectId);
+    let resolvedFact = fact;
+    if (!resolvedFact && typeof factId === 'string' && FACT_ID_RE.test(factId)) {
+      const fetched = await callCore(projectId, 'fact_get', { fact_id: factId });
+      const md = typeof fetched?.markdown === 'string' ? fetched.markdown : '';
+      const stmtMatch = md.match(/##\s+Statement\s*\n([\s\S]*?)(?=\n##\s+|$)/i);
+      const proofMatch = md.match(/##\s+Proof\s*\n([\s\S]*?)(?=\n##\s+|$)/i);
+      resolvedFact = {
+        factId,
+        statement: stmtMatch ? stmtMatch[1].trim() : md.slice(0, 512),
+        proof: proofMatch ? proofMatch[1].trim() : '',
+        predecessors: Array.isArray(fetched?.predecessors) ? [...fetched.predecessors] : [],
+        author: 'worker',
+      };
+    }
+    check(isPlainObject(resolvedFact) && typeof resolvedFact.factId === 'string' && FACT_ID_RE.test(resolvedFact.factId),
+      'REFINEMENT_INVALID_INPUT', 'Valid verified fact object with factId is required');
+    return withProjectLock(projectId, async () => {
+      assertOpen();
+      const idx = await readIndex(projectId);
+      const branch = await readBranch(projectId, branchId);
+      check(branch.status === 'open', 'REFINEMENT_BRANCH_CLOSED', `Branch ${branchId} is ${branch.status}`);
+      if (!branch.newFactIds.includes(resolvedFact.factId)) {
+        branch.newFactIds.push(resolvedFact.factId);
+        branch.newFactRecords.push({
+          factId: resolvedFact.factId,
+          statement: String(resolvedFact.statement || ''),
+          proof: String(resolvedFact.proof || ''),
+          intuition: String(resolvedFact.intuition || ''),
+          predecessors: Array.isArray(resolvedFact.predecessors) ? [...resolvedFact.predecessors] : [],
+          author: String(resolvedFact.author || 'worker'),
+          sha256: typeof resolvedFact.sha256 === 'string' ? resolvedFact.sha256 : null,
+          recordedAt: new Date().toISOString(),
+        });
+      }
+      await saveBranch(projectId, branch);
+      idx.branches[branchId] = summarizeBranch(branch);
+      if (taskId && Object.hasOwn(idx.tasks, taskId)) {
+        const task = await readTask(projectId, taskId);
+        task.metrics.newFactsAdded = (task.metrics.newFactsAdded || 0) + 1;
+        task.metrics.verificationsRun = (task.metrics.verificationsRun || 0) + 1;
+        await saveTask(projectId, task);
+      }
+      await saveIndex(projectId, idx);
+      return {
+        branchId,
+        factId: resolvedFact.factId,
+        newFactIds: [...branch.newFactIds],
+        allowedFactIds: computeBranchAllowedFactIds(branch),
+      };
+    });
+  }
+
+  /** Append a note to branch-local isolated memory (never writes to original Goal Global Memory). */
+  async function appendBranchMemory({ projectId: rawProjectId, branchId, kind = 'note', author = 'main', claim, evidence = '', detail = '' } = {}) {
+    assertOpen();
+    const projectId = contextId(rawProjectId);
+    const cleanClaim = cleanText(claim, 8192, 'REFINEMENT_INVALID_INPUT', { required: true });
+    const cleanEvidence = cleanText(evidence || detail, 32768, 'REFINEMENT_INVALID_INPUT') || '';
+    const cleanKind = cleanText(kind, 64, 'REFINEMENT_INVALID_INPUT', { singleLine: true }) || 'note';
+    const cleanAuthor = cleanText(author, 128, 'REFINEMENT_INVALID_INPUT', { singleLine: true }) || 'main';
+    return withProjectLock(projectId, async () => {
+      assertOpen();
+      const branch = await readBranch(projectId, branchId);
+      check(branch.status === 'open', 'REFINEMENT_BRANCH_CLOSED', `Branch ${branchId} is ${branch.status}`);
+      const entry = {
+        id: makeMemoryId(),
+        authority: REFINEMENT_MEMORY_AUTHORITY,
+        kind: cleanKind,
+        author: cleanAuthor,
+        claim: cleanClaim,
+        evidence: cleanEvidence,
+        createdAt: new Date().toISOString(),
+      };
+      branch.localMemory.push(entry);
+      await saveBranch(projectId, branch);
+      return { branchId, entry };
+    });
+  }
+
+  /** Create a Refinement Task on a Branch with full pre-start scope conflict detection. */
+  async function createTask(input = {}) {
+    assertOpen();
+    check(isPlainObject(input), 'REFINEMENT_INVALID_INPUT', 'Input must be a plain object');
+    const projectId = contextId(input.projectId);
+    const branchId = input.branchId;
+    const type = input.type;
+    check(REFINEMENT_TASK_TYPES.includes(type),
+      'REFINEMENT_INVALID_INPUT', `type must be one of ${REFINEMENT_TASK_TYPES.join(', ')}`);
+    const objective = cleanText(input.objective, 8192, 'REFINEMENT_INVALID_INPUT', { required: true });
+    const createdBy = cleanText(input.createdBy, 128, 'REFINEMENT_INVALID_INPUT', { singleLine: true }) || 'user';
+    const budget = normalizeBudget(input.budget);
+    const autoReady = input.autoReady !== false;
+
+    const rawScope = isPlainObject(input.scope) ? input.scope : input;
+    const scope = {
+      startFactIds: normalizeFactIdList(rawScope.startFactIds ?? rawScope.sourceFactIds, 'startFactIds'),
+      targetFactIds: normalizeFactIdList(rawScope.targetFactIds, 'targetFactIds'),
+      preserveFactIds: normalizeFactIdList(rawScope.preserveFactIds ?? rawScope.requiredFactIds, 'preserveFactIds'),
+      allowFactIds: normalizeFactIdList(rawScope.allowFactIds, 'allowFactIds'),
+      forbidFactIds: normalizeFactIdList(rawScope.forbidFactIds ?? rawScope.forbiddenFactIds, 'forbidFactIds'),
+      preferredMethods: normalizeMethodList(rawScope.preferredMethods, 'preferredMethods'),
+      excludedMethods: normalizeMethodList(rawScope.excludedMethods, 'excludedMethods'),
+    };
+
+    return withProjectLock(projectId, async () => {
+      assertOpen();
+      const idx = await readIndex(projectId);
+      const branch = await readBranch(projectId, branchId);
+      check(branch.status === 'open', 'REFINEMENT_BRANCH_CLOSED', `Branch ${branchId} is ${branch.status}`);
+      const { artifact } = await assertRefinementEntryGate(projectId, branch.baseArtifactId);
+
+      // Default targetFactIds to baseline artifact's rootFactIds if omitted
+      if (scope.targetFactIds.length === 0) {
+        scope.targetFactIds = [...branch.baseRootFactIds];
+      }
+
+      const allowedFactIds = computeBranchAllowedFactIds(branch);
+      const predsByFactId = buildBranchPredsMap(artifact, branch);
+      validateScopeConstraints(scope, { allowedFactIds, predsByFactId });
+
+      const taskId = makeTaskId();
+      const now = new Date().toISOString();
+      const initialStatus = autoReady ? 'ready' : 'draft';
+      const task = {
+        schemaVersion: REFINEMENT_SCHEMA_VERSION,
+        taskId,
+        branchId,
+        projectId,
+        baseArtifactId: branch.baseArtifactId,
+        type,
+        objective,
+        scope,
+        budget,
+        status: initialStatus,
+        statusHistory: [
+          { from: null, to: 'draft', reason: 'Task created', actor: createdBy, at: now },
+          ...(autoReady ? [{ from: 'draft', to: 'ready', reason: 'Scope validated', actor: createdBy, at: now }] : []),
+        ],
+        metrics: {
+          factsRead: 0,
+          newFactsAdded: 0,
+          verificationsRun: 0,
+          importedFactsCount: branch.importedFactIds.length,
+          startedAt: null,
+          finishedAt: null,
+          elapsedMs: 0,
+        },
+        result: null,
+        handoff: null,
+        createdAt: now,
+        updatedAt: now,
+        createdBy,
+      };
+
+      await saveTask(projectId, task);
+      branch.taskIds.push(taskId);
+      await saveBranch(projectId, branch);
+      idx.branches[branchId] = summarizeBranch(branch);
+      idx.tasks[taskId] = summarizeTask(task);
+      await saveIndex(projectId, idx);
+
+      return {
+        task: structuredClone(task),
+        effectiveScope: buildEffectiveCoreScope(branch, task),
+      };
+    });
+  }
+
+  function buildEffectiveCoreScope(branch, task) {
+    const allowedFactIds = computeBranchAllowedFactIds(branch);
+    const forbiddenFactIds = task?.scope?.forbidFactIds ? [...task.scope.forbidFactIds] : [];
+    const forbiddenSet = new Set(forbiddenFactIds);
+    // Allowed for reading/citation excludes forbidden facts at submission boundary
+    return {
+      branchId: branch.branchId,
+      taskId: task?.taskId ?? null,
+      allowedFactIds,
+      permittedPremiseFactIds: allowedFactIds.filter((id) => !forbiddenSet.has(id)),
+      forbiddenFactIds,
+      startFactIds: task?.scope?.startFactIds ? [...task.scope.startFactIds] : [],
+      targetFactIds: task?.scope?.targetFactIds ? [...task.scope.targetFactIds] : [...branch.baseRootFactIds],
+      preserveFactIds: task?.scope?.preserveFactIds ? [...task.scope.preserveFactIds] : [],
+    };
+  }
+
+  /** Transition a Refinement Task cleanly through the validated state machine. */
+  async function transitionTask({ projectId: rawProjectId, taskId, toStatus, reason = null, actor = 'user', result = undefined, handoff = undefined } = {}) {
+    assertOpen();
+    const projectId = contextId(rawProjectId);
+    check(REFINEMENT_TASK_STATUSES.includes(toStatus), 'REFINEMENT_INVALID_INPUT', `Invalid target status: ${String(toStatus)}`);
+    const cleanActor = cleanText(actor, 128, 'REFINEMENT_INVALID_INPUT', { singleLine: true }) || 'user';
+    const cleanReason = cleanText(reason, 2048, 'REFINEMENT_INVALID_INPUT');
+    const cleanHandoff = handoff === undefined ? undefined : cleanText(handoff, 32768, 'REFINEMENT_INVALID_INPUT');
+
+    return withProjectLock(projectId, async () => {
+      assertOpen();
+      const idx = await readIndex(projectId);
+      const task = await readTask(projectId, taskId);
+      const branch = await readBranch(projectId, task.branchId);
+      const fromStatus = task.status;
+
+      const allowedNext = ALLOWED_TRANSITIONS[fromStatus];
+      check(allowedNext && allowedNext.has(toStatus), 'REFINEMENT_INVALID_TRANSITION',
+        `Cannot transition refinement task ${taskId} from "${fromStatus}" to "${toStatus}"`,
+        { from: fromStatus, to: toStatus });
+
+      // Entering active execution ('running' or 'validating') enforces entry gate + V1 concurrency cap + scope validation!
+      if (ACTIVE_REFINEMENT_STATUSES.has(toStatus)) {
+        const { artifact } = await assertRefinementEntryGate(projectId, branch.baseArtifactId);
+        const otherActive = Object.values(idx.tasks).filter(
+          (t) => t.taskId !== taskId && ACTIVE_REFINEMENT_STATUSES.has(t.status),
+        );
+        check(otherActive.length < MAX_ACTIVE_REFINEMENT_TASKS_PER_PROJECT, 'REFINEMENT_CONCURRENCY_LIMIT',
+          `Project ${projectId} already has an active refinement task (${otherActive[0]?.taskId}); V1 allows at most ${MAX_ACTIVE_REFINEMENT_TASKS_PER_PROJECT} concurrent running task per project.`,
+          { activeTaskId: otherActive[0]?.taskId });
+        validateScopeConstraints(task.scope, {
+          allowedFactIds: computeBranchAllowedFactIds(branch),
+          predsByFactId: buildBranchPredsMap(artifact, branch),
+        });
+      }
+
+      const nowIso = new Date().toISOString();
+      const nowMs = Date.now();
+      task.status = toStatus;
+      task.statusHistory.push({
+        from: fromStatus,
+        to: toStatus,
+        reason: cleanReason || `Transition ${fromStatus} -> ${toStatus}`,
+        actor: cleanActor,
+        at: nowIso,
+      });
+
+      if (toStatus === 'running' && !task.metrics.startedAt) {
+        task.metrics.startedAt = nowMs;
+      }
+      if (TERMINAL_REFINEMENT_STATUSES.has(toStatus) || toStatus === 'review_ready' || toStatus === 'failed') {
+        task.metrics.finishedAt = nowMs;
+        if (task.metrics.startedAt) {
+          task.metrics.elapsedMs = Math.max(0, nowMs - task.metrics.startedAt);
+        }
+      }
+      if (result !== undefined) {
+        check(result === null || isPlainObject(result), 'REFINEMENT_INVALID_INPUT', 'result must be an object or null');
+        task.result = result === null ? null : structuredClone(result);
+      }
+      if (cleanHandoff !== undefined) {
+        task.handoff = cleanHandoff;
+      }
+
+      if (ACTIVE_REFINEMENT_STATUSES.has(toStatus)) {
+        idx.activeTaskId = taskId;
+      } else if (idx.activeTaskId === taskId) {
+        idx.activeTaskId = null;
+      }
+
+      if (toStatus === 'merged') branch.status = 'merged';
+      else if (toStatus === 'abandoned' && branch.status === 'open') {
+        // Branch stays open if other non-abandoned tasks remain, else mark abandoned
+        const otherLive = branch.taskIds.some((tid) => tid !== taskId && !TERMINAL_REFINEMENT_STATUSES.has(idx.tasks[tid]?.status));
+        if (!otherLive) branch.status = 'abandoned';
+      }
+
+      await saveTask(projectId, task);
+      await saveBranch(projectId, branch);
+      idx.branches[branch.branchId] = summarizeBranch(branch);
+      idx.tasks[taskId] = summarizeTask(task);
+      await saveIndex(projectId, idx);
+
+      return {
+        task: structuredClone(task),
+        branchStatus: branch.status,
+        activeTaskId: idx.activeTaskId,
+        effectiveScope: buildEffectiveCoreScope(branch, task),
+      };
+    });
+  }
+
+  async function listTasks({ projectId: rawProjectId, branchId = null, status = null } = {}) {
+    assertOpen();
+    const projectId = contextId(rawProjectId);
+    const idx = await readIndex(projectId);
+    let items = Object.values(idx.tasks);
+    if (branchId) items = items.filter((t) => t.branchId === branchId);
+    if (status) items = items.filter((t) => t.status === status);
+    items.sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt)));
+    return {
+      projectId,
+      activeTaskId: idx.activeTaskId,
+      tasks: structuredClone(items),
+    };
+  }
+
+  async function getTask({ projectId: rawProjectId, taskId } = {}) {
+    assertOpen();
+    const projectId = contextId(rawProjectId);
+    const task = await readTask(projectId, taskId);
+    const branch = await readBranch(projectId, task.branchId);
+    return {
+      task: structuredClone(task),
+      branch: summarizeBranch(branch),
+      effectiveScope: buildEffectiveCoreScope(branch, task),
+    };
+  }
+
+  /**
+   * Read layered local context (L0-L4) for a Refinement Branch/Task without loading full project noise.
+   * - L0: Objective, original problem assumptions, target statement, scope constraints
+   * - L1: Direct predecessors of targetFactIds & downstream interface (statements + IDs only, no proof bodies)
+   * - L2: Full proof bodies of local subgraph (Start..Target + newly added branch facts)
+   * - L3: Extended closure facts + branch-local isolated memory + prior handoffs
+   * - L4: On-demand read-only search in original Research Project (facts or non-canonical memory)
+   */
+  async function readContextLayer({ projectId: rawProjectId, branchId, taskId = null, level = 'L0', query = null, limit = 10, searchKind = 'facts' } = {}) {
+    assertOpen();
+    const projectId = contextId(rawProjectId);
+    const normLevel = String(level || 'L0').toUpperCase();
+    check(['L0', 'L1', 'L2', 'L3', 'L4'].includes(normLevel),
+      'REFINEMENT_INVALID_INPUT', 'level must be L0, L1, L2, L3, or L4');
+
+    const branch = await readBranch(projectId, branchId);
+    const task = taskId ? await readTask(projectId, taskId) : null;
+    if (task) check(task.branchId === branchId, 'REFINEMENT_INVALID_INPUT', 'taskId does not belong to branchId');
+
+    const { artifact } = await proofArtifacts.get({
+      projectId,
+      artifactId: branch.baseArtifactId,
+      refreshValidity: false,
+    });
+    const factsById = buildBranchFactsMap(artifact, branch);
+    const predsByFactId = buildBranchPredsMap(artifact, branch);
+    const targetIds = task?.scope?.targetFactIds?.length ? task.scope.targetFactIds : branch.baseRootFactIds;
+    const startIds = task?.scope?.startFactIds || [];
+    const forbidSet = new Set(task?.scope?.forbidFactIds || []);
+
+    const recordReadCount = async (count) => {
+      if (!task || count <= 0) return;
+      await withProjectLock(projectId, async () => {
+        const fresh = await readTask(projectId, task.taskId);
+        fresh.metrics.factsRead = (fresh.metrics.factsRead || 0) + count;
+        await saveTask(projectId, fresh);
+      }).catch(() => {});
+    };
+
+    if (normLevel === 'L0') {
+      return {
+        level: 'L0',
+        projectId,
+        branchId,
+        taskId: task?.taskId ?? null,
+        baseArtifactId: branch.baseArtifactId,
+        targetStatement: artifact.targetStatement,
+        objective: task?.objective || branch.objective,
+        taskType: task?.type || null,
+        problemText: artifact.problemText || null,
+        definitions: artifact.definitions || {},
+        scope: task?.scope || {
+          startFactIds: [],
+          targetFactIds: [...branch.baseRootFactIds],
+          preserveFactIds: [],
+          allowFactIds: [],
+          forbidFactIds: [],
+          preferredMethods: [],
+          excludedMethods: [],
+        },
+        closureStats: {
+          baseFactCount: branch.baseClosureFactIds.length,
+          importedFactCount: branch.importedFactIds.length,
+          newFactCount: branch.newFactIds.length,
+          maxDepth: artifact.proofManifest?.maxDepth ?? 0,
+        },
+      };
+    }
+
+    if (normLevel === 'L1') {
+      const targetFacts = [];
+      const directPredIds = new Set();
+      const downstreamInterface = [];
+      const targetSet = new Set(targetIds);
+
+      for (const tid of targetIds) {
+        const f = factsById.get(tid);
+        if (f) {
+          targetFacts.push({ factId: f.factId, statement: f.statement, predecessors: f.predecessors || [], depth: f.depth ?? 0 });
+          for (const p of f.predecessors || []) directPredIds.add(p);
+        }
+      }
+      // Find any closure facts that directly cite any targetFactId (downstream interface!)
+      for (const f of factsById.values()) {
+        if (targetSet.has(f.factId)) continue;
+        const usedTargets = (f.predecessors || []).filter((p) => targetSet.has(p));
+        if (usedTargets.length > 0) {
+          downstreamInterface.push({
+            factId: f.factId,
+            statement: f.statement,
+            usesTargetFactIds: usedTargets,
+          });
+        }
+      }
+      const directPredecessors = [...directPredIds].map((pid) => {
+        const f = factsById.get(pid);
+        return f ? { factId: f.factId, statement: f.statement, predecessors: f.predecessors || [], forbidden: forbidSet.has(pid) } : { factId: pid, missing: true };
+      });
+      await recordReadCount(targetFacts.length + directPredecessors.length + downstreamInterface.length);
+      return {
+        level: 'L1',
+        projectId,
+        branchId,
+        taskId: task?.taskId ?? null,
+        targetFacts,
+        directPredecessors,
+        downstreamInterface,
+      };
+    }
+
+    if (normLevel === 'L2') {
+      // Local subgraph between Start (if specified) and Target, plus branch new facts.
+      const targetAncestors = collectAncestors(targetIds, predsByFactId);
+      const startAncestors = startIds.length ? collectAncestors(startIds, predsByFactId) : new Set();
+      const localIds = new Set([...targetIds, ...startIds, ...branch.newFactIds]);
+      for (const id of targetAncestors) {
+        if (startIds.length === 0 || !startAncestors.has(id)) localIds.add(id);
+      }
+      const localFacts = [...localIds]
+        .filter((id) => factsById.has(id))
+        .map((id) => {
+          const f = factsById.get(id);
+          return {
+            factId: f.factId,
+            statement: f.statement,
+            proof: f.proof || '',
+            predecessors: f.predecessors || [],
+            forbidden: forbidSet.has(id),
+            isNewInBranch: branch.newFactIds.includes(id),
+          };
+        });
+      await recordReadCount(localFacts.length);
+      return {
+        level: 'L2',
+        projectId,
+        branchId,
+        taskId: task?.taskId ?? null,
+        facts: localFacts,
+      };
+    }
+
+    if (normLevel === 'L3') {
+      const allClosureFacts = [...factsById.values()].map((f) => ({
+        factId: f.factId,
+        statement: f.statement,
+        proof: f.proof || '',
+        predecessors: f.predecessors || [],
+        depth: f.depth ?? 0,
+        forbidden: forbidSet.has(f.factId),
+        origin: branch.newFactIds.includes(f.factId)
+          ? 'branch-new'
+          : branch.importedFactIds.includes(f.factId)
+            ? 'imported'
+            : 'baseline-closure',
+      }));
+      const priorHandoffs = [];
+      for (const tid of branch.taskIds) {
+        try {
+          const t = await readTask(projectId, tid);
+          if (t.handoff) priorHandoffs.push({ taskId: t.taskId, status: t.status, handoff: t.handoff, updatedAt: t.updatedAt });
+        } catch { /* ignore unreadable task */ }
+      }
+      await recordReadCount(allClosureFacts.length);
+      return {
+        level: 'L3',
+        projectId,
+        branchId,
+        taskId: task?.taskId ?? null,
+        facts: allClosureFacts,
+        localMemory: structuredClone(branch.localMemory || []),
+        importedClosures: structuredClone(branch.importedClosures || []),
+        priorHandoffs,
+      };
+    }
+
+    // L4: On-demand read-only lookup into the original Research Project (facts or non-canonical memory).
+    const cleanQuery = cleanText(query, 512, 'REFINEMENT_INVALID_INPUT', { required: true, singleLine: true });
+    const boundedLimit = Number.isSafeInteger(limit) && limit >= 1 && limit <= 50 ? limit : 10;
+    check(typeof callCore === 'function', 'REFINEMENT_CORE_UNAVAILABLE', 'Python Core adapter is unavailable for L4 lookup');
+    check(['facts', 'memory'].includes(searchKind), 'REFINEMENT_INVALID_INPUT', 'searchKind must be "facts" or "memory"');
+
+    if (searchKind === 'facts') {
+      const raw = await callCore(projectId, 'fact_search', { query: cleanQuery, limit: boundedLimit });
+      const allowedSet = new Set(computeBranchAllowedFactIds(branch));
+      const results = (Array.isArray(raw?.results) ? raw.results : Array.isArray(raw) ? raw : []).map((item) => ({
+        ...item,
+        inBranchScope: allowedSet.has(item.fact_id || item.factId),
+      }));
+      return {
+        level: 'L4',
+        authority: ORIGINAL_PROJECT_READONLY_AUTHORITY,
+        warning: 'Read-only original project search. Facts with inBranchScope=false MUST be explicitly imported via importProjectFacts before citing as predecessors.',
+        projectId,
+        branchId,
+        searchKind: 'facts',
+        query: cleanQuery,
+        results,
+      };
+    }
+
+    const rawMem = await callCore(projectId, 'gm_search', { query: cleanQuery, limit_per_kind: Math.min(boundedLimit, 10) });
+    return {
+      level: 'L4',
+      authority: 'original-project-non-canonical-memory',
+      warning: 'Non-canonical original project research memory. NEVER cite unverified memory entries as mathematical premises.',
+      projectId,
+      branchId,
+      searchKind: 'memory',
+      query: cleanQuery,
+      results: rawMem,
+    };
+  }
+
+  /** Attach a launched Worker run to a running Refinement Task (for stop/status tracking). */
+  async function attachWorkerRun({ projectId: rawProjectId, taskId, workerId, runId } = {}) {
+    assertOpen();
+    const projectId = contextId(rawProjectId);
+    check(typeof workerId === 'string' && workerId.trim().length > 0, 'REFINEMENT_INVALID_INPUT', 'workerId required');
+    check(typeof runId === 'string' && runId.trim().length > 0, 'REFINEMENT_INVALID_INPUT', 'runId required');
+    return withProjectLock(projectId, async () => {
+      assertOpen();
+      const task = await readTask(projectId, taskId);
+      task.activeWorkerRun = { workerId: workerId.trim(), runId: runId.trim(), startedAt: new Date().toISOString() };
+      task.metrics.workerRuns = (task.metrics.workerRuns || 0) + 1;
+      await saveTask(projectId, task);
+      return { task: structuredClone(task) };
+    });
+  }
+
+  /** Record a Worker handoff on a Refinement Task without touching the original Goal. */
+  async function recordTaskHandoff({ projectId: rawProjectId, taskId, handoff } = {}) {
+    assertOpen();
+    const projectId = contextId(rawProjectId);
+    check(isPlainObject(handoff), 'REFINEMENT_INVALID_INPUT', 'handoff must be an object');
+    return withProjectLock(projectId, async () => {
+      assertOpen();
+      const task = await readTask(projectId, taskId);
+      const summary = typeof handoff.summary === 'string' ? handoff.summary.trim() : '';
+      const status = typeof handoff.status === 'string' ? handoff.status.trim() : 'completed';
+      const factIds = Array.isArray(handoff.factIds) ? handoff.factIds.filter((f) => typeof f === 'string' && FACT_ID_RE.test(f)) : [];
+      task.lastWorkerHandoff = {
+        status,
+        factIds,
+        summary,
+        runId: typeof handoff.runId === 'string' ? handoff.runId : null,
+        workerId: typeof handoff.workerId === 'string' ? handoff.workerId : null,
+        at: new Date().toISOString(),
+      };
+      if (summary) task.handoff = summary;
+      if (task.activeWorkerRun && handoff.runId && task.activeWorkerRun.runId === handoff.runId) {
+        task.activeWorkerRun = null;
+      }
+      await saveTask(projectId, task);
+      return { task: structuredClone(task) };
+    });
+  }
+
+  /** Record a Worker run exit on a Refinement Task without touching the original Goal. */
+  async function recordWorkerExit({ projectId: rawProjectId, taskId, state, runId = null, workerId = null } = {}) {
+    assertOpen();
+    const projectId = contextId(rawProjectId);
+    return withProjectLock(projectId, async () => {
+      assertOpen();
+      const task = await readTask(projectId, taskId);
+      task.lastWorkerExit = {
+        state: typeof state === 'string' ? state : 'unknown',
+        runId: typeof runId === 'string' ? runId : null,
+        workerId: typeof workerId === 'string' ? workerId : null,
+        at: new Date().toISOString(),
+      };
+      if (task.activeWorkerRun && (!runId || task.activeWorkerRun.runId === runId)) {
+        task.activeWorkerRun = null;
+      }
+      await saveTask(projectId, task);
+      return { task: structuredClone(task) };
+    });
+  }
+
+  async function dispose() {
+    disposed = true;
+  }
+
+  return Object.freeze({
+    createBranch,
+    listBranches,
+    getBranch,
+    importProjectFacts,
+    recordBranchFact,
+    appendBranchMemory,
+    createTask,
+    transitionTask,
+    listTasks,
+    getTask,
+    readContextLayer,
+    attachWorkerRun,
+    recordTaskHandoff,
+    recordWorkerExit,
+    validateScopeConstraints,
+    computeBranchAllowedFactIds,
+    dispose,
+  });
+}

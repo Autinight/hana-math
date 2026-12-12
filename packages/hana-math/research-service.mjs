@@ -10,7 +10,7 @@ import { ROLE_TOOL_MODES } from './profile-service.mjs';
 import { MAX_TIMER_SECONDS, normalizeResearchWorkerPolicy, readResearchExecutionPolicy } from './worker-policy.mjs';
 import { submissionProjection } from './submission-diagnostics.mjs';
 export { submissionProjection } from './submission-diagnostics.mjs';
-import { runtimeDiagnostics, runtimeFailureInfo, workerExchangeOptions, projectWorkerResultOptions, takeSettledCoreExchange } from './runtime/research-runtime.mjs';
+import { runtimeDiagnostics, runtimeFailureInfo, workerExchangeOptions, scopedCallOptions, projectWorkerResultOptions, takeSettledCoreExchange } from './runtime/research-runtime.mjs';
 import { offerReadDelivery } from './runtime/settled-read-delivery.mjs';
 import { confirmResearchSessionStop, researchSessionDiagnostics, researchSdkErrorInfo } from './research-sessions.mjs';
 import { AppSdkError } from './sdk/app-contract/sdk-error.js';
@@ -489,6 +489,7 @@ export async function createResearchService(sdk, { contexts, profiles, createCor
           projectId: m.projectId,
           workerId: m.workerId ?? 'worker-1',
           ...(m.workerLabel ? { workerLabel: m.workerLabel } : {}),
+          ...(m.refinementScope ? { refinementBranchId: m.refinementScope.branchId, refinementTaskId: m.refinementScope.taskId ?? null } : {}),
           runId: m.runId,
           subgoalId: m.handoff.subgoalId ?? m.subgoalId ?? null,
           status: m.handoff.status,
@@ -503,6 +504,7 @@ export async function createResearchService(sdk, { contexts, profiles, createCor
           projectId: m.projectId,
           workerId: m.workerId ?? 'worker-1',
           ...(m.workerLabel ? { workerLabel: m.workerLabel } : {}),
+          ...(m.refinementScope ? { refinementBranchId: m.refinementScope.branchId, refinementTaskId: m.refinementScope.taskId ?? null } : {}),
           runId: m.runId,
           subgoalId: m.subgoalId ?? null,
           state: m.state,
@@ -848,7 +850,17 @@ export async function createResearchService(sdk, { contexts, profiles, createCor
       try {
         guard();
         bridge = r.core;
-        attempt = bridge.call(coreBinding(binding), operation, args, verification, enroll ? workerExchangeOptions(callSignal) : { signal: callSignal });
+        const activeRefScope = r.meta.refinementScope && binding.role === 'worker'
+          ? {
+            branchId: r.meta.refinementScope.branchId,
+            allowedFactIds: [...r.meta.refinementScope.allowedFactIds],
+            forbiddenFactIds: [...(r.meta.refinementScope.forbiddenFactIds ?? [])],
+          }
+          : null;
+        const callOpts = enroll
+          ? workerExchangeOptions(callSignal, activeRefScope)
+          : (activeRefScope ? scopedCallOptions(callSignal, activeRefScope) : { signal: callSignal });
+        attempt = bridge.call(coreBinding(binding), operation, args, verification, callOpts);
         value = await attempt;
         if (marker && value?.write_error) throw Object.assign(failure('FACT_WRITE_FAILED'), { indeterminate: true, coreResult: value });
       } catch (e) { caught = e; latchCapacity(r, e); }
@@ -1265,7 +1277,13 @@ export async function createResearchService(sdk, { contexts, profiles, createCor
         const mountedRefs = await referenceReader.getMounted(r.meta.projectId).catch(() => []);
         const refBlock = formatReferenceProjectsPrompt(mountedRefs, { role: 'worker' });
         const sgTag = typeof r.meta.subgoalId === 'string' && SUBGOAL_ID.test(r.meta.subgoalId) ? ` | subgoal: ${r.meta.subgoalId}` : '';
-        return controlledWorkerRound(r, worker, [
+        const refTag = r.meta.refinementScope ? ` | refinement-branch: ${r.meta.refinementScope.branchId}` : '';
+        return controlledWorkerRound(r, worker, r.meta.refinementScope ? [
+          `Project ${r.meta.projectId} | ${r.meta.workerId ?? 'worker-1'}${refTag} | round ${n}/${policy.maxRounds || 'unlimited'} (timeout ${policy.roundTimeoutSeconds}s). Proof Refinement Mode (closure-isolated, text-only).`,
+          'Read ./TASK.md (your scoped refinement assignment), then inspect ONLY the active branch closure via fact_graph_map, fact_search({query}), fact_get({fact_id}), and graph_neighbors. Original project global memory and out-of-closure facts are isolated.',
+          ...(feedback ? [`Latest feedback:\n${JSON.stringify(feedback)}${operationalExplanation}`] : []),
+          'On fact_submit pending, end this turn to await verifier feedback. Once your refinement target is proved (with verified fact_ids) or blocked, call math_worker_handoff to finish cleanly.',
+        ].join('\n') : [
           `Project ${r.meta.projectId} | ${r.meta.workerId ?? 'worker-1'}${sgTag} | round ${n}/${policy.maxRounds || 'unlimited'} (timeout ${policy.roundTimeoutSeconds}s). Mathematics is text-only.`,
           `Read ./PROBLEM.md & ./OPERATOR.md (in cwd), then orient via math_worker_context({section:"assignment"}), math_worker_context({section:"guidance"}), ${sgTag ? `math_subgoal_read({action:"get", subgoalId:"${r.meta.subgoalId}"}), ` : ''}fact_graph_map, fact_search({query}), fact_get({fact_id}), and gm_recent.`,
           ...(refBlock ? [refBlock] : []),
@@ -1290,7 +1308,12 @@ export async function createResearchService(sdk, { contexts, profiles, createCor
       check(task.toString('utf8').trim().length > 0, 'MAIN_ASSIGNMENT_MISSING');
       const mountedRefs = await referenceReader.getMounted(r.meta.projectId).catch(() => []);
       const refBlock = formatReferenceProjectsPrompt(mountedRefs, { role: 'worker' });
-      const prompt = [
+      const prompt = r.meta.refinementScope ? [
+        `Worker ${r.meta.mode === 'project-worker' ? 'round' : 'turn'} ${n}/3 | Proof Refinement Mode (closure-isolated, text-only).`,
+        'Read ./TASK.md (your scoped refinement assignment), then inspect ONLY the active branch closure via fact_graph_map, fact_search({query}), fact_get({fact_id}), and graph_neighbors. Original project global memory and out-of-closure facts are isolated.',
+        ...(feedback ? [`Latest feedback:\n${JSON.stringify(feedback)}`] : []),
+        'On fact_submit pending, end this turn to await verification feedback; end without a submission only when done with this turn.',
+      ].join('\n') : [
         `Worker ${r.meta.mode === 'project-worker' ? 'round' : 'turn'} ${n}/3 | Mathematics is text-only.`,
         'Read ./PROBLEM.md & ./OPERATOR.md (in cwd), call math_worker_context({section:"assignment"}) and math_worker_context({section:"guidance"}), then orient with fact_graph_map, fact_search({query}), fact_get({fact_id}), and gm_recent.',
         ...(refBlock ? [refBlock] : []),
@@ -1467,11 +1490,19 @@ export async function createResearchService(sdk, { contexts, profiles, createCor
     const feedback = { submissionId: sub.submissionId, accepted: outcome.accepted, verdict: actualReport.verdict,
       fact_id: sub.factId || null, repair_hints: actualReport.repair_hints };
     if (outcome.accepted && r.meta.mode === 'project-worker' && sub.factId) {
+      if (r.meta.refinementScope) {
+        const forbiddenSet = new Set(r.meta.refinementScope.forbiddenFactIds ?? []);
+        if (!forbiddenSet.has(sub.factId) && !r.meta.refinementScope.allowedFactIds.includes(sub.factId)) {
+          r.meta.refinementScope.allowedFactIds.push(sub.factId);
+          await persist(r).catch(() => {});
+        }
+      }
       notifyWorkerEvent({
         kind: 'fact_accepted',
         projectId: r.meta.projectId,
         workerId: r.meta.workerId ?? 'worker-1',
         ...(r.meta.workerLabel ? { workerLabel: r.meta.workerLabel } : {}),
+        ...(r.meta.refinementScope ? { refinementBranchId: r.meta.refinementScope.branchId, refinementTaskId: r.meta.refinementScope.taskId ?? null } : {}),
         runId: r.meta.runId,
         subgoalId: r.meta.subgoalId ?? null,
         factId: sub.factId,
@@ -1813,6 +1844,15 @@ export async function createResearchService(sdk, { contexts, profiles, createCor
       if (Object.hasOwn(meta, 'subgoalId')) {
         check(meta.mode === 'project-worker' && typeof meta.subgoalId === 'string' && SUBGOAL_ID.test(meta.subgoalId), 'RECOVERY_RECORD_INVALID');
       }
+      if (Object.hasOwn(meta, 'refinementScope')) {
+        const rs = meta.refinementScope;
+        check(meta.mode === 'project-worker' && object(rs)
+          && typeof rs.branchId === 'string' && /^[a-z0-9][a-z0-9-]{0,63}$/.test(rs.branchId)
+          && Array.isArray(rs.allowedFactIds) && rs.allowedFactIds.every((fid) => typeof fid === 'string' && FID.test(fid))
+          && Array.isArray(rs.forbiddenFactIds) && rs.forbiddenFactIds.every((fid) => typeof fid === 'string' && FID.test(fid))
+          && (rs.taskId === undefined || rs.taskId === null || typeof rs.taskId === 'string' && /^[a-z0-9][a-z0-9-]{0,63}$/.test(rs.taskId)),
+          'RECOVERY_RECORD_INVALID');
+      }
       if (Object.hasOwn(meta, 'executionPolicy')) {
         readResearchExecutionPolicy(meta.executionPolicy);
         check(meta.mode === 'project-worker' && (meta.executionPolicy.totalTimeoutSeconds === null
@@ -1863,7 +1903,7 @@ export async function createResearchService(sdk, { contexts, profiles, createCor
   }
   async function validateWorkerDispatch(input) { return (await workerDispatchSelection(input)).dispatch; }
   async function startWorkerRun(input, context, options = {}) {
-    fields(options, ['assertAdmission', 'displayTitle', 'subgoalId', 'taskPreview', 'workerLabel'], []);
+    fields(options, ['assertAdmission', 'displayTitle', 'subgoalId', 'taskPreview', 'workerLabel', 'refinementScope'], []);
     check(options.assertAdmission === undefined || typeof options.assertAdmission === 'function', 'INVALID_ADMISSION_GUARD');
     const hasDisplayTitle = Object.hasOwn(options, 'displayTitle');
     check(!hasDisplayTitle || typeof options.displayTitle === 'string', 'INVALID_INPUT');
@@ -1879,6 +1919,21 @@ export async function createResearchService(sdk, { contexts, profiles, createCor
       try { workerLabel = normalizeWorkerLabel(options.workerLabel) || undefined; }
       catch { throw failure('INVALID_INPUT'); }
     }
+    let refinementScope;
+    if (Object.hasOwn(options, 'refinementScope') && options.refinementScope !== undefined && options.refinementScope !== null) {
+      const rs = copy(options.refinementScope);
+      check(object(rs) && typeof rs.branchId === 'string' && /^[a-z0-9][a-z0-9-]{0,63}$/.test(rs.branchId)
+        && Array.isArray(rs.allowedFactIds) && rs.allowedFactIds.every(f => typeof f === 'string' && FID.test(f))
+        && (rs.forbiddenFactIds === undefined || Array.isArray(rs.forbiddenFactIds) && rs.forbiddenFactIds.every(f => typeof f === 'string' && FID.test(f)))
+        && (rs.taskId === undefined || rs.taskId === null || typeof rs.taskId === 'string' && /^[a-z0-9][a-z0-9-]{0,63}$/.test(rs.taskId)),
+        'INVALID_INPUT');
+      refinementScope = {
+        branchId: rs.branchId,
+        ...(rs.taskId ? { taskId: rs.taskId } : {}),
+        allowedFactIds: [...new Set(rs.allowedFactIds)],
+        forbiddenFactIds: [...new Set(rs.forbiddenFactIds ?? [])],
+      };
+    }
     encoded(input); fields(input, ['projectId', 'workerId', 'timeoutSeconds', 'workerPolicy', 'model', 'thinkingLevel'], ['projectId', 'workerId']);
     if (Object.hasOwn(input, 'workerPolicy')) normalizeResearchWorkerPolicy(input.workerPolicy);
     contextId(input.projectId); contextId(input.workerId);
@@ -1889,7 +1944,7 @@ export async function createResearchService(sdk, { contexts, profiles, createCor
       try { selected = await workerDispatchSelection(Object.fromEntries(['model', 'thinkingLevel'].filter(key => Object.hasOwn(input, key)).map(key => [key, input[key]]))); }
       catch (error) { if (error && typeof error === 'object') workerAdmissionRejections.add(error); throw error; }
     }
-    return admit(copy(input), context, true, options.assertAdmission, selected?.selection, displayTitle, subgoalId, taskPreview, workerLabel);
+    return admit(copy(input), context, true, options.assertAdmission, selected?.selection, displayTitle, subgoalId, taskPreview, workerLabel, refinementScope);
   }
   function assertWorkerAdmission(guard) {
     if (!guard) return;
@@ -1927,7 +1982,7 @@ export async function createResearchService(sdk, { contexts, profiles, createCor
       && canonical(meta) === canonical(previous.meta), 'WORKER_RUN_REF_INVALID');
     check(cleanWorkerTerminal(meta) && !workerBusy(previous), 'WORKER_BUSY');
   }
-  async function admit(input, context, projectWorker = false, assertAdmission, workerSelection, displayTitle, subgoalId, taskPreview, workerLabel) {
+  async function admit(input, context, projectWorker = false, assertAdmission, workerSelection, displayTitle, subgoalId, taskPreview, workerLabel, refinementScope) {
     const configured = projectWorker && Object.hasOwn(input, 'workerPolicy');
     const timeout = configured && !Object.hasOwn(input, 'timeoutSeconds') ? null : configured ? input.timeoutSeconds : input.timeoutSeconds ?? 900;
     const maxTimeout = projectWorker ? MAX_TIMER_SECONDS : 900;
@@ -1949,7 +2004,7 @@ export async function createResearchService(sdk, { contexts, profiles, createCor
     } else check(!active && ![...runs.values()].some(coordinatorBusy), 'RUN_BUSY');
     const runId = `run-${randomUUID()}`;
     const resolvedTaskPreview = taskPreview || (!projectWorker ? (extractSnippet(input.workerTask || input.problem, 36) || undefined) : undefined);
-    const r = runtime({ schemaVersion: 1, runId, ...(projectWorker ? { mode: 'project-worker', workerId: input.workerId, ...(workerLabel ? { workerLabel } : {}), workerFeedbackMode: 'same-session', ...(subgoalId ? { subgoalId } : {}) } : {}), ...(displayTitle ? { displayTitle } : {}), ...(resolvedTaskPreview ? { taskPreview: resolvedTaskPreview } : {}), projectId: projectWorker ? input.projectId : null, taskId: null, owner: null, state: 'queued', phase: 'queued', round: 0, createdAt: Date.now(), deadlineAt: timeout === null ? null : Date.now() + timeout * 1000,
+    const r = runtime({ schemaVersion: 1, runId, ...(projectWorker ? { mode: 'project-worker', workerId: input.workerId, ...(workerLabel ? { workerLabel } : {}), workerFeedbackMode: 'same-session', ...(subgoalId ? { subgoalId } : {}), ...(refinementScope ? { refinementScope: copy(refinementScope) } : {}) } : {}), ...(displayTitle ? { displayTitle } : {}), ...(resolvedTaskPreview ? { taskPreview: resolvedTaskPreview } : {}), projectId: projectWorker ? input.projectId : null, taskId: null, owner: null, state: 'queued', phase: 'queued', round: 0, createdAt: Date.now(), deadlineAt: timeout === null ? null : Date.now() + timeout * 1000,
       ...(configured ? { executionPolicy, roundDeadlineAt: null, consecutiveFailures: 0, lastRoundOutcome: null, stopRequested: false } : {}),
       finalizing: false, cleanupPending: false, indeterminate: false, abortOutcome: 'not-requested', cleanupErrors: [], error: null, taskCreatePending: false, schedulePending: false,
       ...(workerSelection ? { selections: { worker: copy(workerSelection) } } : {}),

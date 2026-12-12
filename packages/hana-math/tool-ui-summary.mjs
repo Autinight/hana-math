@@ -286,6 +286,16 @@ export function formatToolUiSummary(name, rawInput, details, isError = false) {
       if (Array.isArray(fids) && fids.length > 0) parts.push(`${fids.length} facts`);
       break;
     }
+    case 'math_proof_refinement': {
+      const proj = shortProject(own(input, 'projectId'));
+      const branch = cleanText(own(input, 'branchId') ?? own(input, 'name'), 24);
+      const task = cleanText(own(input, 'taskId'), 24);
+      if (action) parts.push(action);
+      if (branch) parts.push(branch);
+      if (task) parts.push(task);
+      if (proj) parts.push(proj);
+      break;
+    }
     default: {
       if (action) parts.push(action);
       const hint = cleanText(

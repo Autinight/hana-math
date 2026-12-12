@@ -41,21 +41,21 @@
 
 ## Phase 2：基于闭包的精炼分支与局部研究执行
 
-- [ ] **2A. `Refinement Branch` 与 `Refinement Task` 独立生命周期**
+- [x] **2A. `Refinement Branch` 与 `Refinement Task` 独立生命周期**
   - 在 `packages/hana-math/` 新建 `proof-refinement-service.mjs`，与 [packages/hana-math/main-control-service.mjs](../packages/hana-math/main-control-service.mjs) 原 Goal 状态机完全解耦（不重置原 Goal、不改完成时间、不清空原研究记忆）。
   - 强制入口门禁：允许对非运行中项目（`completed / paused / stopped / blocked`）的任意有效 `Proof Artifact`（含 `independent_result` 与 `goal_proof`）创建精炼分支；仅原 Goal 正在 `active` 自动推进时明确拒绝并提示先暂停，避免与原研究并发冲突。
   - 实现完整任务状态机：`Draft -> Ready -> Running (<-> Paused) -> Validating -> Review Ready -> Merged | Saved Alternative | Abandoned`（异常转 `Blocked / Failed`）；V1 限制单项目并发运行任务数，支持 App 重启后精确恢复分支与任务状态。
   - 实现作用域约束模型（`Start / Target / Preserve / Allow / Forbid / Prefer / Avoid`）及启动前冲突检测（如同一 Fact 同时出现在 `Preserve` 与 `Forbid` 时直接阻断并提示）。
   - **验收**：状态机流转、未完成项目拒绝、约束冲突检测、并发上限与重启恢复单测全绿。
 
-- [ ] **2B. 闭包默认隔离、底层提交强约束与 `L0–L4` 局部上下文**
+- [x] **2B. 闭包默认隔离、底层提交强约束与 `L0–L4` 局部上下文**
   - 在 [packages/hana-math/worker-context.mjs](../packages/hana-math/worker-context.mjs)、[engine/src/hana_math_engine/worker_context.py](../engine/src/hana_math_engine/worker_context.py) 与 [engine/src/hana_math_engine/research.py](../engine/src/hana_math_engine/research.py) 中强制落实精炼作用域边界：
     - 不仅限制检索工具（`fact_search` / `fact_graph_map` / `graph_neighbors`），更必须在底层事实读取（`fact_get`）与提交验证边界（`fact_submit` 前置依赖 `predecessors` 解析）硬性执行作用域约束：**任何域外 Fact 未经显式引入及依赖闭合，严禁直接作为新证明的数学前提**（防止 Worker 凭已知旧 `fact_id` 绕过检索隔离）；
     - 按 `L0（目标与假设）→ L1（直接前置与下游接口）→ L2（局部正文）→ L3（扩展依赖）→ L4（按需只读回查原项目）` 分层提供读取接口。
   - 允许 Main 按需只读检索原项目完整 `Fact Graph` 与历史记忆，并通过显式动作引入原项目已验 Fact（自动连同其传递前置依赖纳入分支）；Explorer 保持全视野只读，但其建议同样不得绕过正式引入机制；硬禁令阻止未验记忆作数学前提。
   - **验收**：上下文隔离、`fact_get`/`fact_submit` 域外前置强拒绝、显式引入闭合单测全绿，大项目（300+ Facts）精炼启动上下文不膨胀。
 
-- [ ] **2C. 复用既有研究角色与精炼工具面（GPT Strict-Schema 兼容）**
+- [x] **2C. 复用既有研究角色与精炼工具面（GPT Strict-Schema 兼容）**
   - 在 [packages/hana-math/research-tools.mjs](../packages/hana-math/research-tools.mjs) 与 [packages/hana-math/tool-normalizer.mjs](../packages/hana-math/tool-normalizer.mjs) 接入紧凑的证明管理与精炼工具（所有可选字段均遵循 `nil(...)` 严格 Schema 与 snake/camel 自动归一化）：
     - Creator / 授权 Main 按角色权限隔离动作（Main 不可未经授权切换 `Canonical Pointer`，Worker 仅走既有 `fact_submit` → Verifier 门禁，Explorer 保持全视野只读）。
   - 复用现有 [packages/hana-math/research-service.mjs](../packages/hana-math/research-service.mjs) / [packages/hana-math/project-service.mjs](../packages/hana-math/project-service.mjs) 的 Worker 与 Verifier 调度管线执行 `Replace / Bypass / Consolidate / Rebuild`；记录增量资源统计（读取 Fact 数、新增 Fact/验证数、耗时）。

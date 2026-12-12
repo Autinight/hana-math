@@ -196,6 +196,7 @@ async function json(root, file, max = LIMIT, owned = false, observeFile, windows
 const completedReadScratch = new WeakMap(), completedDashboardBusy = new WeakMap(), completedDashboardGraphFallback = new WeakMap(), projectScratchOptions = new WeakSet();
 const dashboardOptions = new WeakSet(), dashboardMemoryOptions = new WeakSet(), dashboardViewOptions = new WeakMap();
 const projectExchangeCalls = new WeakSet(), workerExchangeCalls = new WeakSet(), completedExchanges = new WeakMap();
+const refinementScopeOptions = new WeakMap();
 const projectWorkerResultCalls = new WeakMap();
 export function projectWorkerResultOptions(binding, operation) {
   const options = Object.freeze({});
@@ -203,11 +204,22 @@ export function projectWorkerResultOptions(binding, operation) {
   return options;
 }
 const workerExchangeOps = new Set(['gm_add', 'fact_submit', 'gm_search', 'gm_recent', 'gm_get', 'fact_search', 'fact_graph_map', 'graph_neighbors', 'local_memory_read', 'local_memory_search', 'prepare_submission', 'fact_get', WORKER_CONTEXT_CORE]);
-export function projectExchangeOptions(signal) {
-  const options = Object.freeze({ signal }); projectExchangeCalls.add(options); return options;
+export function projectExchangeOptions(signal, refinementScope = null) {
+  const options = Object.freeze({ signal });
+  projectExchangeCalls.add(options);
+  if (refinementScope) refinementScopeOptions.set(options, structuredClone(refinementScope));
+  return options;
 }
-export function workerExchangeOptions(signal) {
-  const options = Object.freeze({ signal }); workerExchangeCalls.add(options); return options;
+export function workerExchangeOptions(signal, refinementScope = null) {
+  const options = Object.freeze({ signal });
+  workerExchangeCalls.add(options);
+  if (refinementScope) refinementScopeOptions.set(options, structuredClone(refinementScope));
+  return options;
+}
+export function scopedCallOptions(signal, refinementScope = null) {
+  const options = Object.freeze({ signal });
+  if (refinementScope) refinementScopeOptions.set(options, structuredClone(refinementScope));
+  return options;
 }
 // Settlement must present the original bridge, promise, operation and raw value.
 // A copied value, a wrapper promise, or a restarted App cannot take the proof.
@@ -1330,7 +1342,17 @@ function buildResearchRuntime(sdk, { packageRoot = ROOT, platform = process.plat
         plain(verification);
         if (operation !== 'fact_submit' || !object(verification) || Object.keys(verification).sort().join(',') !== 'candidateDigest,predecessorDigests,report,verifierSessionId' || typeof verification.candidateDigest !== 'string' || !/^[a-f0-9]{64}$/.test(verification.candidateDigest) || !object(verification.predecessorDigests) || !Object.entries(verification.predecessorDigests).every(([k, v]) => /^[a-f0-9]{16}$/.test(k) && typeof v === 'string' && /^[a-f0-9]{64}$/.test(v)) || typeof verification.verifierSessionId !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$/.test(verification.verifierSessionId) || !object(verification.report)) throw fault('INVALID_REQUEST', 'Invalid internal verification');
       }
-      request = JSON.stringify({ schemaVersion: 1, requestId, operation, context: binding, arguments: args, ...(verification === undefined ? {} : { verification }) });
+      const refinementScope = refinementScopeOptions.get(options) ?? null;
+      if (refinementScope !== null) plain(refinementScope);
+      request = JSON.stringify({
+        schemaVersion: 1,
+        requestId,
+        operation,
+        context: binding,
+        arguments: args,
+        ...(verification === undefined ? {} : { verification }),
+        ...(refinementScope === null ? {} : { refinementScope }),
+      });
       if (Buffer.byteLength(request) > LIMIT) throw fault('INVALID_REQUEST', 'Request exceeds 1 MiB');
     } catch (cause) { const e = fault('INVALID_REQUEST', cause.message, cause); Object.assign(e, { requestId, operation: OPS.has(operation) ? operation : null, phase: 'validation', startOutcome: 'not-attempted', processTerminalConfirmed: false, runtimeId: null, indeterminate: false, cleanup: { confirmed: true, errors: [] } }); throw e; }
     let reject, preparedResolve;

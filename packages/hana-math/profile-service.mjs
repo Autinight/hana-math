@@ -16,7 +16,7 @@ export function roleDefaultAvatarUrl(id) {
 }
 const ROLE_STATUS_APP_TOOLS = new Set([
   ...['main', 'worker', 'verifier'].flatMap((role) => researchAppToolNames(role)),
-  'math_project', 'math_project_main', 'math_goal', 'math_goal_main',
+  'math_project', 'math_project_main', 'math_goal', 'math_goal_main', 'math_proof_refinement',
   'math_paper', ...ALL_PAPER_INTERNAL_TOOLS,
 ]);
 const APP_ID = 'hana-math';

@@ -57,6 +57,7 @@ def _load_active_facts(
     *,
     inventory: Optional[Dict[Path, bytes]] = None,
     read_file_bytes: Optional[Callable[[Path], bytes]] = None,
+    allowed_fact_ids: Optional[Set[str]] = None,
 ) -> Dict[str, Dict[str, Any]]:
     raw_by_id: Dict[str, str] = {}
     if inventory is not None:
@@ -68,6 +69,8 @@ def _load_active_facts(
             fid = rel.stem
             if not _FID_RE.fullmatch(fid):
                 continue
+            if allowed_fact_ids is not None and fid not in allowed_fact_ids:
+                continue
             if (revoked_dir / rel.name) in inventory:
                 continue
             raw_by_id[fid] = inventory[rel].decode('utf-8')
@@ -78,6 +81,8 @@ def _load_active_facts(
             for path in sorted(facts_dir.glob('*.md'), key=lambda p: p.name):
                 fid = path.stem
                 if not _FID_RE.fullmatch(fid):
+                    continue
+                if allowed_fact_ids is not None and fid not in allowed_fact_ids:
                     continue
                 if (revoked_dir / path.name).exists():
                     continue
@@ -91,6 +96,7 @@ def _load_active_facts(
         preds = [
             p for p in (raw_preds if isinstance(raw_preds, list) else [])
             if isinstance(p, str) and _FID_RE.fullmatch(p)
+            and (allowed_fact_ids is None or p in allowed_fact_ids)
         ]
         # Preserve order while deduplicating
         preds = list(dict.fromkeys(preds))
@@ -168,12 +174,20 @@ def fact_graph_map(
     inventory: Optional[Dict[Path, bytes]] = None,
     read_file_bytes: Optional[Callable[[Path], bytes]] = None,
     max_bytes: int = _memory.MODEL_TOOL_TEXT_BYTES,
+    allowed_fact_ids: Optional[Set[str]] = None,
+    include_subgoals: bool = True,
 ) -> Dict[str, Any]:
     """Build the compact flat DAG minimap (solid facts + dashed active subgoals + tombstones)."""
-    facts_by_id = _load_active_facts(root, inventory=inventory, read_file_bytes=read_file_bytes)
-    store = _subgoal.load_store(root, inventory=inventory, read_file_bytes=read_file_bytes)
-    subgoals = store['subgoals']
-    memories = _load_model_memories(root, inventory=inventory, read_file_bytes=read_file_bytes)
+    facts_by_id = _load_active_facts(
+        root, inventory=inventory, read_file_bytes=read_file_bytes, allowed_fact_ids=allowed_fact_ids,
+    )
+    if include_subgoals:
+        store = _subgoal.load_store(root, inventory=inventory, read_file_bytes=read_file_bytes)
+        subgoals = store['subgoals']
+        memories = _load_model_memories(root, inventory=inventory, read_file_bytes=read_file_bytes)
+    else:
+        subgoals = []
+        memories = []
 
     active_records = [sg for sg in subgoals if sg['status'] == 'active']
     abandoned_records = [sg for sg in subgoals if sg['status'] == 'abandoned']
@@ -355,6 +369,9 @@ def graph_neighbors(
     inventory: Optional[Dict[Path, bytes]] = None,
     read_file_bytes: Optional[Callable[[Path], bytes]] = None,
     max_bytes: int = _memory.MODEL_TOOL_TEXT_BYTES,
+    allowed_fact_ids: Optional[Set[str]] = None,
+    include_subgoals: bool = True,
+    include_memories: bool = True,
 ) -> Dict[str, Any]:
     """Expand 1..2 hops of active neighborhood around a subgoalId or fact_id anchor."""
     if type(depth) is not int or depth not in (1, 2):
@@ -364,15 +381,30 @@ def graph_neighbors(
     is_fact_anchor = _FID_RE.fullmatch(anchor_id) is not None if isinstance(anchor_id, str) else False
     if not (is_subgoal_anchor or is_fact_anchor):
         raise GraphNavError('invalid_request', 'anchorId must be a valid subgoalId (sg-*) or 16hex fact_id')
+    if is_subgoal_anchor and not include_subgoals:
+        raise GraphNavError('refinement_subgoal_isolated', 'original project subgoals are isolated during proof refinement')
+    if is_fact_anchor and allowed_fact_ids is not None and anchor_id not in allowed_fact_ids:
+        raise GraphNavError(
+            'fact_out_of_refinement_scope',
+            f'fact {anchor_id} is outside the active refinement closure; import it explicitly first',
+        )
 
-    facts_by_id = _load_active_facts(root, inventory=inventory, read_file_bytes=read_file_bytes)
-    store = _subgoal.load_store(root, inventory=inventory, read_file_bytes=read_file_bytes)
-    subgoals_by_id = {sg['subgoalId']: sg for sg in store['subgoals']}
+    facts_by_id = _load_active_facts(
+        root, inventory=inventory, read_file_bytes=read_file_bytes, allowed_fact_ids=allowed_fact_ids,
+    )
+    if include_subgoals:
+        store = _subgoal.load_store(root, inventory=inventory, read_file_bytes=read_file_bytes)
+        subgoals_by_id = {sg['subgoalId']: sg for sg in store['subgoals']}
+    else:
+        subgoals_by_id = {}
     closed_set = frozenset(
         sg_id for sg_id, sg in subgoals_by_id.items()
         if sg['status'] in _subgoal.CLOSED_SUBGOAL_STATUSES
     )
-    memories = _load_model_memories(root, inventory=inventory, read_file_bytes=read_file_bytes)
+    memories = (
+        _load_model_memories(root, inventory=inventory, read_file_bytes=read_file_bytes)
+        if include_memories else []
+    )
     active_ids = {sg_id for sg_id, sg in subgoals_by_id.items() if sg['status'] == 'active'}
     mem_counts = _active_memory_counts(memories, active_ids)
 

@@ -100,6 +100,7 @@ export function createProofArtifactsController({
   };
   let formDraft = {
     artifactKind: 'independent_result',
+    artifactFamilyId: '',
     targetStatement: '',
     targetStatementAuto: true,
     title: '',
@@ -186,6 +187,7 @@ export function createProofArtifactsController({
     };
     formDraft = {
       artifactKind: 'independent_result',
+      artifactFamilyId: '',
       targetStatement: '',
       targetStatementAuto: true,
       title: '',
@@ -309,6 +311,7 @@ export function createProofArtifactsController({
       rootFactIds: [...state.selectedRoots],
       targetStatement: stmt,
       setCanonical: Boolean(formDraft.setCanonical),
+      ...(kind === 'independent_result' && formDraft.artifactFamilyId ? { artifactFamilyId: formDraft.artifactFamilyId } : {}),
       ...(formDraft.title.trim() ? { title: formDraft.title.trim() } : {}),
       ...(kind === 'goal_proof' ? {
         coverageBasis: 'verified_concluding_fact',
@@ -336,6 +339,7 @@ export function createProofArtifactsController({
       formDraft.targetStatement = '';
       formDraft.targetStatementAuto = true;
       formDraft.title = '';
+      formDraft.artifactFamilyId = '';
       formDraft.setCanonical = false;
       formDraft.concludingFactId = null;
       state.statusMessage = `已提取 ${created.displayVersion}（${created.proofManifest.factCount} 条闭包含事实）`;
@@ -460,6 +464,7 @@ export function createProofArtifactsController({
     kindSelect.onchange = () => {
       formDraft.artifactKind = kindSelect.value;
       if (formDraft.artifactKind === 'goal_proof') {
+        formDraft.artifactFamilyId = '';
         autoPrefillGoalRoots();
       } else {
         formDraft.setCanonical = false;
@@ -469,6 +474,28 @@ export function createProofArtifactsController({
     };
     kindRow.appendChild(kindSelect);
     form.appendChild(kindRow);
+
+    // Optional lineage continuation selector for independent_result (v1.0 -> v1.1 under existing family)
+    const indFamilies = Object.values(state.families || {}).filter((f) => f && f.artifactKind === 'independent_result');
+    if (formDraft.artifactKind === 'independent_result' && indFamilies.length > 0) {
+      const famSelect = document.createElement('select');
+      famSelect.className = 'pa-select';
+      famSelect.dataset.field = 'artifact-family';
+      const optNew = document.createElement('option');
+      optNew.value = '';
+      optNew.textContent = '保存方式：创建新的独立成果谱系';
+      famSelect.appendChild(optNew);
+      for (const fam of indFamilies) {
+        const opt = document.createElement('option');
+        opt.value = fam.artifactFamilyId;
+        const count = Array.isArray(fam.artifactIds) ? fam.artifactIds.length : 1;
+        opt.textContent = `续接已有成果：${String(fam.title || fam.artifactFamilyId).slice(0, 36)} (→ v1.${count})`;
+        famSelect.appendChild(opt);
+      }
+      famSelect.value = indFamilies.some((f) => f.artifactFamilyId === formDraft.artifactFamilyId) ? formDraft.artifactFamilyId : '';
+      famSelect.onchange = () => { formDraft.artifactFamilyId = famSelect.value; };
+      form.appendChild(famSelect);
+    }
 
     // Selected target conclusion chips + quick selector
     const rootsRow = el('div', 'pa-roots-row');

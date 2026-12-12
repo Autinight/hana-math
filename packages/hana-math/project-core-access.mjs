@@ -505,6 +505,9 @@ export function createProjectCoreAccess(sdk, { projectId, author, createCore, on
     return error;
   }
   function call(operation, args = {}) { return runCall(operation, args, false, arguments.length <= 2); }
+  function callScoped(operation, args = {}, refinementScope = null) {
+    return runCall(operation, args, false, arguments.length >= 2 && arguments.length <= 3, false, false, undefined, refinementScope);
+  }
   function callReadScratch(operation, args = {}) { return runCall(operation, args, true, arguments.length <= 2); }
   // Separate internal method: broad operation dispatch/normalization never
   // accepts this operation. A future Project caller must authorize first.
@@ -514,10 +517,17 @@ export function createProjectCoreAccess(sdk, { projectId, author, createCore, on
     const graph = operation === DASHBOARD_OPERATION, memory = operation === DASHBOARD_MEMORY;
     return runCall(operation, args, true, arguments.length === 3 && (graph || memory) && typeof guard === 'function', graph, memory, guard);
   }
-  async function runCall(operation, args, captureScratch, validArity, dashboard = false, memory = false, viewGuard) {
-    let input;
+  async function runCall(operation, args, captureScratch, validArity, dashboard = false, memory = false, viewGuard, refinementScope = null) {
+    let input, scopeCopy = null;
     try {
       check(validArity, 'PROJECT_CORE_INVALID_INPUT');
+      if (refinementScope !== null && refinementScope !== undefined) {
+        scopeCopy = jsonCopy(refinementScope);
+        check(object(scopeCopy) && typeof scopeCopy.branchId === 'string' && ID.test(scopeCopy.branchId)
+          && Array.isArray(scopeCopy.allowedFactIds) && scopeCopy.allowedFactIds.every(f => typeof f === 'string' && /^[0-9a-f]{16}$/.test(f))
+          && (scopeCopy.forbiddenFactIds === undefined || Array.isArray(scopeCopy.forbiddenFactIds) && scopeCopy.forbiddenFactIds.every(f => typeof f === 'string' && /^[0-9a-f]{16}$/.test(f))),
+          'PROJECT_CORE_INVALID_INPUT');
+      }
       viewGuard?.();
       if (operation === PROJECT_FACT_DIGEST_BATCH) {
         check(!captureScratch && isProjectFactDigestBatchArguments(projectId, args), 'PROJECT_CORE_FORBIDDEN_OPERATION');
@@ -574,7 +584,7 @@ export function createProjectCoreAccess(sdk, { projectId, author, createCore, on
           const options = viewGuard ? projectDashboardViewOptions(operation, s.controller.signal, viewGuard)
             : dashboard ? projectDashboardFactgraphOptions(s.controller.signal)
             : memory ? projectDashboardMemoryOptions(s.controller.signal)
-            : captureScratch ? projectReadScratchOptions(s.controller.signal) : projectExchangeOptions(s.controller.signal);
+            : captureScratch ? projectReadScratchOptions(s.controller.signal) : projectExchangeOptions(s.controller.signal, scopeCopy);
           coreAttempt = s.core.call({ projectId, runId: operationId, role: 'main', author }, operation, input, undefined, options);
           return coreAttempt;
         }).then((value) => {
@@ -650,6 +660,6 @@ export function createProjectCoreAccess(sdk, { projectId, author, createCore, on
     if (state.pending) { const error = fail('PROJECT_CORE_CLEANUP_FAILED'); error.state = state; throw error; }
     return state;
   }
-  const access = Object.freeze({ call, callReadScratch, dashboardFactgraph, dashboardMemory, dashboardViewRead, snapshot, dispose });
+  const access = Object.freeze({ call, callScoped, callReadScratch, dashboardFactgraph, dashboardMemory, dashboardViewRead, snapshot, dispose });
   return access;
 }

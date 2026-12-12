@@ -66,6 +66,7 @@ import {
   formatSubgoalReviewSummary, formatAssignSubgoalAdvisory,
 } from './subgoal-telemetry.mjs';
 import { createProofArtifactService } from './proof-artifact-service.mjs';
+import { createProofRefinementService } from './proof-refinement-service.mjs';
 
 // One queue per App data directory, shared by profile updates and creation snapshots.
 const operatorQueues = new Map();
@@ -212,57 +213,65 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
       }
     },
   });
+  async function resolveProofProjectState(projectId) {
+    const loaded = projects.get(projectId);
+    let meta = loaded?.meta ?? null;
+    if (!meta) {
+      try { meta = await store.readJson(`${BASE}/${projectId}/project.json`); }
+      catch { meta = null; }
+    }
+    const liveGoal = goals?.peekState(projectId) ?? null;
+    let goalState = liveGoal?.state ?? null;
+    let goalId = liveGoal?.goalId ?? null;
+    let completionFactIds = Array.isArray(liveGoal?.completion?.factIds) ? [...liveGoal.completion.factIds] : [];
+    let completionAt = Number.isSafeInteger(liveGoal?.completion?.at) ? liveGoal.completion.at : null;
+    if (!goalState || goalState === 'unmanaged' || liveGoal?.historicalDeferred === true || (goalState === 'completed' && completionFactIds.length === 0)) {
+      let g = null;
+      try { g = await store.readJson(`research/main-controls/${projectId}.json`); }
+      catch { g = null; }
+      if (!object(g)) {
+        try { g = await store.readJson(`${BASE}/${projectId}/goal.json`); }
+        catch { g = null; }
+      }
+      if (object(g)) {
+        if (typeof g.state === 'string') goalState = g.state;
+        if (typeof g.goalId === 'string') goalId = g.goalId;
+        if (object(g.completion) && Array.isArray(g.completion.factIds)) {
+          completionFactIds = [...g.completion.factIds];
+          if (Number.isSafeInteger(g.completion.at)) completionAt = g.completion.at;
+        } else if (Array.isArray(g.completionFactIds)) {
+          completionFactIds = [...g.completionFactIds];
+        }
+      }
+    }
+    let problemText = null;
+    try { problemText = (await store.read(`context/projects/${projectId}/shared/PROBLEM.md`)).toString('utf8'); }
+    catch {
+      try { problemText = (await store.read(`context/projects/${projectId}/main/PROBLEM.md`)).toString('utf8'); }
+      catch { problemText = null; }
+    }
+    return {
+      exists: Boolean(meta),
+      state: goalState || 'unmanaged',
+      goalId,
+      completionFactIds,
+      completionAt,
+      title: typeof meta?.title === 'string' ? meta.title : null,
+      problemText,
+    };
+  }
   const proofArtifacts = createProofArtifactService({
     sdk,
     store,
     createCore,
-    resolveProjectState: async (projectId) => {
-      const loaded = projects.get(projectId);
-      let meta = loaded?.meta ?? null;
-      if (!meta) {
-        try { meta = await store.readJson(`${BASE}/${projectId}/project.json`); }
-        catch { meta = null; }
-      }
-      const liveGoal = goals?.peekState(projectId) ?? null;
-      let goalState = liveGoal?.state ?? null;
-      let goalId = liveGoal?.goalId ?? null;
-      let completionFactIds = Array.isArray(liveGoal?.completion?.factIds) ? [...liveGoal.completion.factIds] : [];
-      let completionAt = Number.isSafeInteger(liveGoal?.completion?.at) ? liveGoal.completion.at : null;
-      if (!goalState || goalState === 'unmanaged' || liveGoal?.historicalDeferred === true || (goalState === 'completed' && completionFactIds.length === 0)) {
-        let g = null;
-        try { g = await store.readJson(`research/main-controls/${projectId}.json`); }
-        catch { g = null; }
-        if (!object(g)) {
-          try { g = await store.readJson(`${BASE}/${projectId}/goal.json`); }
-          catch { g = null; }
-        }
-        if (object(g)) {
-          if (typeof g.state === 'string') goalState = g.state;
-          if (typeof g.goalId === 'string') goalId = g.goalId;
-          if (object(g.completion) && Array.isArray(g.completion.factIds)) {
-            completionFactIds = [...g.completion.factIds];
-            if (Number.isSafeInteger(g.completion.at)) completionAt = g.completion.at;
-          } else if (Array.isArray(g.completionFactIds)) {
-            completionFactIds = [...g.completionFactIds];
-          }
-        }
-      }
-      let problemText = null;
-      try { problemText = (await store.read(`context/projects/${projectId}/shared/PROBLEM.md`)).toString('utf8'); }
-      catch {
-        try { problemText = (await store.read(`context/projects/${projectId}/main/PROBLEM.md`)).toString('utf8'); }
-        catch { problemText = null; }
-      }
-      return {
-        exists: Boolean(meta),
-        state: goalState || 'unmanaged',
-        goalId,
-        completionFactIds,
-        completionAt,
-        title: typeof meta?.title === 'string' ? meta.title : null,
-        problemText,
-      };
-    },
+    resolveProjectState: resolveProofProjectState,
+  });
+  const proofRefinement = createProofRefinementService({
+    sdk,
+    store,
+    createCore,
+    proofArtifacts,
+    resolveProjectState: resolveProofProjectState,
   });
   async function assertReferenceProjectsExist(refs) {
     for (const ref of refs) {
@@ -3465,6 +3474,7 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
     }
     if (registration?.disposeAsync) await registration.disposeAsync(); else if (typeof registration === 'function') registration();
     await referenceReader.dispose().catch(() => {});
+    await proofRefinement.dispose().catch(() => {});
     await proofArtifacts.dispose().catch(() => {});
     const pending = [...projects.values()];
     disposeComplete = true;
@@ -4093,7 +4103,44 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
         return candidate.read(selection, internal, endedAt);
       } };
   }});
+  async function handleRefinementWorkerEvent(event) {
+    if (!event?.projectId || !event?.refinementBranchId) return;
+    if (event.kind === 'fact_accepted' && event.factId) {
+      await proofRefinement.recordBranchFact({
+        projectId: event.projectId,
+        branchId: event.refinementBranchId,
+        taskId: event.refinementTaskId ?? null,
+        factId: event.factId,
+      });
+    } else if (event.kind === 'worker_handoff' && event.refinementTaskId) {
+      await proofRefinement.recordTaskHandoff({
+        projectId: event.projectId,
+        taskId: event.refinementTaskId,
+        handoff: {
+          status: event.status,
+          factIds: event.factIds,
+          summary: event.summary,
+          runId: event.runId,
+          workerId: event.workerId,
+          at: event.at,
+        },
+      });
+    } else if (event.kind === 'worker_exited' && event.refinementTaskId) {
+      await proofRefinement.recordWorkerExit({
+        projectId: event.projectId,
+        taskId: event.refinementTaskId,
+        state: event.state,
+        runId: event.runId,
+        workerId: event.workerId,
+      });
+    }
+  }
   if (typeof research.subscribeProjectWorkerEvents === 'function') offWorkerEvents = research.subscribeProjectWorkerEvents(event => {
+    if (event?.refinementBranchId) {
+      // Proof Refinement worker events are strictly isolated from original Goal beats & state.
+      void handleRefinementWorkerEvent(event).catch(() => {});
+      return;
+    }
     const proj = projects.get(event.projectId);
     const workerRec = proj ? workersOf(proj.meta).find(w => w.workerId === event.workerId) : null;
     const workerLabel = event.workerLabel || (typeof workerRec?.label === 'string' && workerRec.label ? workerRec.label : null);
@@ -4712,9 +4759,229 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
     }
     return result;
   }
+  async function refinement(args, ctx) {
+    check(object(args) && typeof args.action === 'string', 'INVALID_INPUT');
+    const { action } = args;
+    const p = get(args.projectId);
+    const actorRole = await authorize(p, ctx, true);
+    live(p);
+    const projectId = p.meta.projectId;
+    if (action === 'branch_create') {
+      return await proofRefinement.createBranch({
+        projectId,
+        baseArtifactId: args.baseArtifactId,
+        name: args.name,
+        objective: args.objective,
+        createdBy: actorRole,
+      });
+    }
+    if (action === 'branch_list') {
+      return await proofRefinement.listBranches({ projectId });
+    }
+    if (action === 'branch_get') {
+      return await proofRefinement.getBranch({ projectId, branchId: args.branchId });
+    }
+    if (action === 'import_facts') {
+      return await proofRefinement.importProjectFacts({
+        projectId,
+        branchId: args.branchId,
+        factIds: args.factIds,
+        reason: args.reason ?? null,
+        importedBy: actorRole,
+      });
+    }
+    if (action === 'task_create') {
+      return await proofRefinement.createTask({
+        projectId,
+        branchId: args.branchId,
+        type: args.type,
+        objective: args.objective,
+        scope: args.constraints ?? {},
+        budget: args.taskBudget ?? {},
+        createdBy: actorRole,
+      });
+    }
+    if (action === 'task_list') {
+      return await proofRefinement.listTasks({
+        projectId,
+        branchId: args.branchId ?? null,
+        status: args.status ?? null,
+      });
+    }
+    if (action === 'task_get') {
+      return await proofRefinement.getTask({ projectId, taskId: args.taskId });
+    }
+    if (action === 'task_transition') {
+      // Main and model tools can NEVER flip Canonical Pointer or self-merge; merging requires explicit user approval in Phase 3.
+      check(args.toStatus !== 'merged', 'REFINEMENT_MERGE_REQUIRES_USER_APPROVAL');
+      return await proofRefinement.transitionTask({
+        projectId,
+        taskId: args.taskId,
+        toStatus: args.toStatus,
+        reason: args.reason ?? null,
+        actor: actorRole,
+        handoff: args.handoff,
+      });
+    }
+    if (action === 'context_layer') {
+      return await proofRefinement.readContextLayer({
+        projectId,
+        branchId: args.branchId,
+        taskId: args.taskId ?? null,
+        level: args.layer ?? 'L0',
+        query: args.query ?? null,
+        limit: args.limit ?? 10,
+        searchKind: args.searchKind ?? 'facts',
+      });
+    }
+    if (action === 'branch_memory_add') {
+      return await proofRefinement.appendBranchMemory({
+        projectId,
+        branchId: args.branchId,
+        taskId: args.taskId ?? null,
+        kind: args.kind,
+        claim: args.claim,
+        detail: args.detail ?? '',
+        author: actorRole,
+      });
+    }
+    if (action === 'run_worker') {
+      const liveState = await resolveProofProjectState(projectId);
+      check(liveState.state !== 'active', 'REFINEMENT_PROJECT_GOAL_ACTIVE');
+      let taskInfo = await proofRefinement.getTask({ projectId, taskId: args.taskId });
+      check(taskInfo.task.branchId === args.branchId, 'REFINEMENT_INVALID_INPUT');
+      if (taskInfo.task.status === 'ready' || taskInfo.task.status === 'paused') {
+        await proofRefinement.transitionTask({
+          projectId,
+          taskId: args.taskId,
+          toStatus: 'running',
+          reason: 'Launching scoped refinement worker',
+          actor: actorRole,
+        });
+        taskInfo = await proofRefinement.getTask({ projectId, taskId: args.taskId });
+      }
+      check(taskInfo.task.status === 'running', 'REFINEMENT_INVALID_TRANSITION');
+      const worker = workerFor(p, { workerId: args.workerId });
+      const assertRefinementAdmission = () => {
+        live(p);
+        const peeked = goals?.peekState(projectId);
+        check(!peeked || peeked.state !== 'active', 'REFINEMENT_PROJECT_GOAL_ACTIVE');
+        return true;
+      };
+      const l0 = await proofRefinement.readContextLayer({ projectId, branchId: args.branchId, taskId: args.taskId, level: 'L0' });
+      const l1 = await proofRefinement.readContextLayer({ projectId, branchId: args.branchId, taskId: args.taskId, level: 'L1' });
+      const scopedTaskBody = [
+        `# Proof Refinement Assignment (${taskInfo.branch.branchId} / ${taskInfo.task.taskId})`,
+        '',
+        '## Isolation Contract (Hard-Enforced by Core)',
+        '- Mode: **Proof Refinement** (isolated from original Goal beats, original Global Memory, and out-of-closure facts).',
+        `- Allowed closure facts: ${taskInfo.effectiveScope.allowedFactIds.length} verified facts.`,
+        `- Forbidden facts (direct & transitive): ${taskInfo.effectiveScope.forbiddenFactIds.length ? taskInfo.effectiveScope.forbiddenFactIds.join(', ') : '(none)'}.`,
+        '- Text-only mathematics. Submit every new lemma/proof through `fact_submit` (independent Verifier gate).',
+        '',
+        '## L0 Objective & Target',
+        `- Branch: ${l0.branchName} — ${l0.branchObjective}`,
+        `- Target Statement: ${l0.targetStatement}`,
+        `- Task (${taskInfo.task.type}): ${taskInfo.task.objective}`,
+        '',
+        '## L1 Local Interface (Statements Only)',
+        ...(Array.isArray(l1.targetNodes) && l1.targetNodes.length
+          ? l1.targetNodes.map(n => `- Target [${n.factId}]: ${n.statement}`)
+          : ['- (See allowed closure via fact_graph_map / fact_get)']),
+        '',
+        '## Specific Worker Instructions',
+        args.workerTask,
+      ].join('\n');
+
+      return await control(p, async () => {
+        assertRefinementAdmission();
+        await prepareWorkerAdmission(p, assertRefinementAdmission);
+        assertRefinementAdmission();
+        const previous = await refreshWorker(p, worker);
+        check(!['pending', 'unknown'].includes(worker.start.state) && (!previous || !jobUnsettled(previous)), 'PROJECT_WORKER_UNSETTLED');
+        const requested = Object.fromEntries(['model', 'thinkingLevel'].filter(k => Object.hasOwn(args, k) && args[k] !== undefined).map(k => [k, args[k]]));
+        let dispatch = {};
+        if (Object.keys(requested).length) {
+          check(typeof research.validateWorkerDispatch === 'function', 'DEPENDENCY_MISSING');
+          dispatch = await research.validateWorkerDispatch(requested);
+        }
+        assertRefinementAdmission();
+        const receipt = await bounded(track(p, contexts.assignWorkerTask(
+          { projectId, workerId: worker.workerId, task: scopedTaskBody },
+          { assertAdmission: assertRefinementAdmission },
+        )));
+        check(receipt?.state === 'ready' && receipt.projectId === projectId && receipt.workerId === worker.workerId, 'PROJECT_ASSIGNMENT_UNCONFIRMED');
+        const basePolicy = projectWorkerPolicy(p.meta);
+        const taskMaxRounds = taskInfo.task.budget?.maxRounds;
+        const workerPolicy = basePolicy
+          ? { ...basePolicy, ...(Number.isInteger(taskMaxRounds) && taskMaxRounds > 0 ? { maxRounds: taskMaxRounds } : {}) }
+          : undefined;
+        const refinementScope = {
+          branchId: taskInfo.branch.branchId,
+          taskId: taskInfo.task.taskId,
+          allowedFactIds: [...taskInfo.effectiveScope.allowedFactIds],
+          forbiddenFactIds: [...taskInfo.effectiveScope.forbiddenFactIds],
+        };
+        const runResult = await bounded(track(p, research.startWorkerRun(
+          {
+            projectId,
+            workerId: worker.workerId,
+            ...dispatch,
+            ...(workerPolicy ? { workerPolicy } : {}),
+            ...(args.timeoutSeconds === undefined ? {} : { timeoutSeconds: args.timeoutSeconds }),
+          },
+          ctx,
+          {
+            assertAdmission: assertRefinementAdmission,
+            displayTitle: `Refinement · ${taskInfo.branch.name}`,
+            taskPreview: taskInfo.task.objective,
+            ...(typeof worker.label === 'string' && worker.label ? { workerLabel: worker.label } : {}),
+            refinementScope,
+          },
+        )));
+        await proofRefinement.attachWorkerRun({
+          projectId,
+          taskId: taskInfo.task.taskId,
+          workerId: worker.workerId,
+          runId: runResult.runId,
+        });
+        return {
+          projectId,
+          branchId: taskInfo.branch.branchId,
+          taskId: taskInfo.task.taskId,
+          workerId: worker.workerId,
+          run: copy(runResult),
+          refinementScope,
+          originalGoalUntouched: true,
+        };
+      }, worker.workerId);
+    }
+    if (action === 'stop_worker') {
+      const taskInfo = await proofRefinement.getTask({ projectId, taskId: args.taskId });
+      const activeRun = taskInfo.task.activeWorkerRun;
+      const targetRunId = args.runId || activeRun?.runId || null;
+      check(typeof targetRunId === 'string' && targetRunId.length > 0, 'REFINEMENT_NO_ACTIVE_WORKER');
+      const stopRes = await bounded(research.stopProjectWorker(projectId, targetRunId, { force: args.force === true }));
+      await proofRefinement.recordWorkerExit({
+        projectId,
+        taskId: args.taskId,
+        state: stopRes?.state || 'stopped',
+        runId: targetRunId,
+        workerId: activeRun?.workerId ?? args.workerId ?? null,
+      });
+      return {
+        projectId,
+        taskId: args.taskId,
+        runId: targetRunId,
+        workerStop: copy(stopRes),
+        originalGoalUntouched: true,
+      };
+    }
+    throw failure('INVALID_INPUT');
+  }
   return Object.freeze({ create, resumeSetup, operatorRead, operatorSave, list, status, ipcUsage, setMaxRounds, configureWorkers, attachReference, detachReference, assign, start, stop, result: (args, ctx) => result(args, ctx, null, true), graph, dashboardSnapshot, workerModels, finalize, summary, summaryStatus, summaryResult, summaryStop,
     dashboardOverview, readDashboard: (args, ctx) => readDashboard(args, ctx), authorizeDashboardView, dashboardFollow, dashboardUnfollow,
     projectWorkerResultGuard,
-    verificationReads, recheck, reconcileRuns, doctor, invoke, handles, boundProjectId, handlesExplorer, invokeExplorer, goal, mainGoal, workspaceMonitor, workspaceDashboard, subprojectProvenance, proofArtifacts,
+    verificationReads, recheck, reconcileRuns, doctor, invoke, handles, boundProjectId, handlesExplorer, invokeExplorer, goal, mainGoal, workspaceMonitor, workspaceDashboard, subprojectProvenance, proofArtifacts, proofRefinement, refinement,
     activateRestarts: () => runGoalAction(() => goals.activateRestarts()), dispose });
 }

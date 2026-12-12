@@ -708,6 +708,12 @@ export function createProofArtifactService({
         } else {
           check(inGoalCompletion, 'PROOF_TARGET_COVERAGE_UNVERIFIED',
             `Fact ${resolvedConcludingFactId} is not in authoritative Goal completion facts (${authoritativeCompletionIds.length ? authoritativeCompletionIds.join(', ') : 'none recorded'}) and has no Verifier coverage attestation. Extract an independent_result or bind Goal completion evidence.`);
+          // If Goal completion recorded multiple headline facts (e.g. G = A ∧ B), selecting only a strict subset
+          // without a Verifier coverage attestation cannot claim full coversOriginalGoal: true.
+          const closureSet = new Set(extracted.proofManifest.closureFactIds || []);
+          const missingCompletionIds = authoritativeCompletionIds.filter((id) => !closureSet.has(id));
+          check(missingCompletionIds.length === 0, 'PROOF_TARGET_COVERAGE_INCOMPLETE',
+            `Closure does not cover all authoritative Goal completion facts (missing: ${missingCompletionIds.join(', ')}). Include all completion facts or extract as independent_result.`);
           check(statementExactMatch, 'PROOF_TARGET_COVERAGE_UNVERIFIED',
             'The verified statement of concludingFactId does not match targetStatement, and no Verifier coverage attestation links them. Phase 1 refuses unverified goal_proof coverage; extract an independent_result instead.');
           coverageEvidence = {

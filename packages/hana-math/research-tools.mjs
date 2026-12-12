@@ -250,6 +250,90 @@ function validate(name, input, projects = false) {
       input.factIds.forEach(fid);
       optional(input, 'narrative', value => string(value, 64 * 1024, true));
     }
+  } else if (name === 'math_proof_refinement') {
+    check(projects, 'PROJECT_SERVICE_REQUIRED');
+    const actions = {
+      branch_create: ['projectId', 'baseArtifactId', 'name', 'objective'],
+      branch_list: ['projectId'],
+      branch_get: ['projectId', 'branchId'],
+      import_facts: ['projectId', 'branchId', 'factIds', 'reason'],
+      task_create: ['projectId', 'branchId', 'type', 'objective', 'constraints', 'taskBudget'],
+      task_list: ['projectId', 'branchId', 'status'],
+      task_get: ['projectId', 'taskId'],
+      task_transition: ['projectId', 'taskId', 'toStatus', 'reason', 'handoff'],
+      context_layer: ['projectId', 'branchId', 'taskId', 'layer', 'query', 'limit', 'searchKind'],
+      branch_memory_add: ['projectId', 'branchId', 'taskId', 'kind', 'claim', 'detail'],
+      run_worker: ['projectId', 'branchId', 'taskId', 'workerId', 'workerTask', 'timeoutSeconds', 'model', 'thinkingLevel'],
+      stop_worker: ['projectId', 'taskId', 'workerId', 'runId', 'force'],
+    };
+    check(typeof input.action === 'string' && Object.hasOwn(actions, input.action),
+      'RESEARCH_TOOL_INVALID_INPUT',
+      `Invalid math_proof_refinement input: action must be one of ${Object.keys(actions).join(', ')}.`);
+    const allowedKeys = actions[input.action];
+    for (const key of Object.keys(proofRefinementSchema.properties)) {
+      if (key === 'action') continue;
+      if (!allowedKeys.includes(key)) delete input[key];
+    }
+    for (const key of allowedKeys) {
+      if (input[key] === null) delete input[key];
+    }
+    const requiredByAction = {
+      branch_create: ['action', 'projectId', 'baseArtifactId', 'name', 'objective'],
+      branch_list: ['action', 'projectId'],
+      branch_get: ['action', 'projectId', 'branchId'],
+      import_facts: ['action', 'projectId', 'branchId', 'factIds'],
+      task_create: ['action', 'projectId', 'branchId', 'type', 'objective'],
+      task_list: ['action', 'projectId'],
+      task_get: ['action', 'projectId', 'taskId'],
+      task_transition: ['action', 'projectId', 'taskId', 'toStatus'],
+      context_layer: ['action', 'projectId', 'branchId', 'layer'],
+      branch_memory_add: ['action', 'projectId', 'branchId', 'kind', 'claim'],
+      run_worker: ['action', 'projectId', 'branchId', 'taskId', 'workerTask'],
+      stop_worker: ['action', 'projectId', 'taskId'],
+    };
+    fields(input, ['action', ...allowedKeys], requiredByAction[input.action]);
+    id(input.projectId);
+    optional(input, 'baseArtifactId', id);
+    optional(input, 'branchId', id);
+    optional(input, 'taskId', id);
+    optional(input, 'workerId', v => check(isProjectWorkerId(v)));
+    optional(input, 'runId', id);
+    optional(input, 'name', v => string(v, 160, true));
+    optional(input, 'objective', v => string(v, 4096, true));
+    optional(input, 'reason', v => string(v, 2048, false));
+    optional(input, 'handoff', v => string(v, 32768, false));
+    optional(input, 'workerTask', v => string(v, 64 * 1024, true));
+    optional(input, 'claim', v => string(v, 4096, true));
+    optional(input, 'detail', v => string(v, 16384, false));
+    optional(input, 'query', v => string(v, SMALL, false));
+    optional(input, 'limit', v => integer(v, 1, 50));
+    optional(input, 'timeoutSeconds', v => integer(v, 60, MAX_TIMER_SECONDS));
+    optional(input, 'force', v => check(typeof v === 'boolean'));
+    optional(input, 'factIds', v => {
+      check(Array.isArray(v) && v.length > 0 && v.length <= 64 && new Set(v).size === v.length);
+      v.forEach(fid);
+    });
+    if (input.action === 'task_create') {
+      check(['replace', 'bypass', 'consolidate', 'rebuild'].includes(input.type), 'RESEARCH_TOOL_INVALID_INPUT');
+      optional(input, 'constraints', v => check(plain(v), 'RESEARCH_TOOL_INVALID_INPUT'));
+      optional(input, 'taskBudget', v => check(plain(v), 'RESEARCH_TOOL_INVALID_INPUT'));
+    }
+    if (input.action === 'task_transition') {
+      check(input.toStatus !== 'merged', 'REFINEMENT_MERGE_REQUIRES_USER_APPROVAL',
+        'Merging a refinement into a Canonical Proof requires explicit user approval.');
+      check(['draft', 'ready', 'running', 'paused', 'validating', 'review_ready', 'saved_alternative', 'abandoned', 'blocked', 'failed'].includes(input.toStatus),
+        'RESEARCH_TOOL_INVALID_INPUT');
+    }
+    if (input.action === 'context_layer') {
+      check(['L0', 'L1', 'L2', 'L3', 'L4'].includes(String(input.layer).toUpperCase()), 'RESEARCH_TOOL_INVALID_INPUT');
+      optional(input, 'searchKind', v => check(['facts', 'memory'].includes(v), 'RESEARCH_TOOL_INVALID_INPUT'));
+    }
+    if (input.action === 'branch_memory_add') {
+      check(['insight', 'dead_end', 'obstacle', 'handoff', 'note'].includes(input.kind), 'RESEARCH_TOOL_INVALID_INPUT');
+    }
+    if (input.action === 'run_worker') {
+      normalizeWorkerDispatch(Object.fromEntries(['model', 'thinkingLevel'].filter(k => Object.hasOwn(input, k)).map(k => [k, input[k]])));
+    }
   } else if (name === 'math_project' || name === 'math_project_main') {
     check(projects, 'PROJECT_SERVICE_REQUIRED');
     const actions = { operator_read: readAction(), operator_save: ['answers'], create: ['problem', 'title', 'operatorProfile', 'workerPolicy', 'workers', 'workerLabels', 'startGoal', 'referenceProjects'], list: readAction(), status: readAction('projectId'), ipc_usage: readAction('projectId'), set_max_rounds: ['projectId', 'maxRounds'], configure_workers: ['projectId', 'workers', 'workerLabels'], attach_reference: ['projectId', 'referenceProjects'], detach_reference: ['projectId', 'referenceProjectIds'], start: ['projectId', 'workerId', 'timeoutSeconds', 'model', 'thinkingLevel'],
@@ -803,7 +887,39 @@ const mainProjectSchema = obj({
   limit: { ...nil(pagingProperties.limit), description: 'result and worker_models only (1..64); null for other actions.' },
   offset: { ...nil(int(0, Number.MAX_SAFE_INTEGER)), description: 'worker_models only; null for other actions.' },
 }, ['action']);
-const actionSchemas = { math_research: schemas.math_research, math_project: projectSchema, math_project_main: mainProjectSchema, math_subgoal: schemas.math_subgoal, math_goal: goalSchema };
+const PROOF_REFINEMENT_ACTIONS = ['branch_create', 'branch_list', 'branch_get', 'import_facts', 'task_create', 'task_list', 'task_get', 'task_transition', 'context_layer', 'branch_memory_add', 'run_worker', 'stop_worker'];
+const proofRefinementSchema = obj({
+  action: { type: 'string', enum: PROOF_REFINEMENT_ACTIONS },
+  projectId: idSchema,
+  baseArtifactId: nil(idSchema),
+  branchId: nil(idSchema),
+  taskId: nil(idSchema),
+  name: nil(str(160, true)),
+  objective: nil(str(4096, true)),
+  type: nil({ type: 'string', enum: ['replace', 'bypass', 'consolidate', 'rebuild'] }),
+  constraints: nil({ type: 'object', additionalProperties: true }),
+  taskBudget: nil({ type: 'object', additionalProperties: true }),
+  factIds: nil({ type: 'array', minItems: 1, maxItems: 64, items: fidSchema }),
+  toStatus: nil({ type: 'string', enum: ['draft', 'ready', 'running', 'paused', 'validating', 'review_ready', 'saved_alternative', 'abandoned', 'blocked', 'failed'] }),
+  status: nil(str(32, true)),
+  reason: nil(str(2048, false)),
+  handoff: nil(str(32768, false)),
+  layer: nil({ type: 'string', enum: ['L0', 'L1', 'L2', 'L3', 'L4'] }),
+  query: nil(str(SMALL, false)),
+  limit: nil(int(1, 50)),
+  searchKind: nil({ type: 'string', enum: ['facts', 'memory'] }),
+  kind: nil({ type: 'string', enum: ['insight', 'dead_end', 'obstacle', 'handoff', 'note'] }),
+  claim: nil(str(4096, true)),
+  detail: nil(str(16384, false)),
+  workerId: nil(workerIdSchema),
+  workerTask: nil(str(64 * 1024, true)),
+  runId: nil(idSchema),
+  timeoutSeconds: nil(int(60, MAX_TIMER_SECONDS)),
+  model: nil(dispatchProperties.model),
+  thinkingLevel: nil(dispatchProperties.thinkingLevel),
+  force: { type: ['boolean', 'null'] },
+}, ['action', 'projectId']);
+const actionSchemas = { math_research: schemas.math_research, math_project: projectSchema, math_project_main: mainProjectSchema, math_subgoal: schemas.math_subgoal, math_goal: goalSchema, math_proof_refinement: proofRefinementSchema };
 const MAIN_GOAL_ACTIONS = ['status', 'resume', 'acknowledge', 'wait', 'continue_work', 'pause', 'stop', 'complete'];
 // Optional columns on the flat transport may contain empty placeholders. The action
 // validator above enforces the exact ID, generation, timestamps and facts when consumed.
@@ -822,6 +938,7 @@ const MAIN_GOAL_PERMISSION = { auto: 'allow',
 const PROJECT_MAIN_TOOLS = new Set(['math_assign', 'gm_add', 'gm_search', 'gm_recent', 'gm_get', 'fact_search', 'fact_get', 'fact_revoke', 'fact_graph_map', 'graph_neighbors', 'math_subgoal', 'math_subgoal_read', REFERENCE_READ_TOOL, EXPLORE_TOOL, 'search_arxiv_theorems']);
 const descriptions = {
   math_goal_main: 'Bound project main only. Control an already authorized Goal: status, resume, acknowledge, wait, continue_work, pause, stop, complete. Supply projectId (plus exact goalId/generation for acknowledge/wait/continue_work/complete). Resume reactivates a paused/stopped/blocked/parked Goal without refilling a capped budget; if blocked by PROJECT_WORKER_UNSETTLED, run math_project_main reconcile_runs or recheck first. Acknowledge only completed substantive reviews; wait requires no pending reviews (event wakeups need no acknowledge). Pause halts main beats while workers continue; stop/complete stop workers (stop.force terminates immediately). Complete checks fact existence only.',
+  math_proof_refinement: 'Manage isolated Proof Refinement branches, tasks, closure imports, L0-L4 context, and scoped workers on non-active projects.',
   math_project_main: 'Bound project main only. Manage workers and runtime for your project (projectId auto-fills when omitted): status (project/worker state & latest handoffs), worker_models (available models), start (launch assigned worker; multi-worker requires workerId), stop (round-boundary stop; force:true immediate), doctor (troubleshooting only, run alone), recheck / reconcile_runs (settle terminal/deferred runs), result (paginated fact list or single factId).',
   math_goal: 'Manage project Goal (start: creator-only with operator authorization and authorized:true; resume/status/pause/stop: creator or bound main; newMain:true on resume binds a fresh Main). Note: math_project create auto-starts Goal by default; only call start if created with startGoal:false or custom restartAuthorization/maxAutomaticContinues. Prerequisite for start: project must finish setup and reach state="ready". maxAutomaticContinues (0/omitted=unlimited) counts reservations, not model calls. Deadline reviews do not consume reservations. Acknowledge due reviews with exact goalId/generation/controlAt/auditAt; wait only when no review is pending. Pause keeps existing workers continue; stop/complete stop workers. complete checks fact existence, not target coverage, and does not perform creator-only math_project finalize.',
   math_research: 'Run bounded research with saved roles (user authorization, <=900s, <=3 worker turns). status/result inspect without restarting; pending/finished does not prove the problem. stop terminates; setup_status/set_tool_mode read or save role mode.',
@@ -1208,6 +1325,9 @@ export async function registerMathResearch(sdk, researchService, projects, { pap
           if (pending) return reply({ error: pending }, true);
           throw cause;
         }
+      } else if (name === 'math_proof_refinement') {
+        check(typeof projects.refinement === 'function', 'PROJECT_REFINEMENT_UNAVAILABLE');
+        value = await projects.refinement(input, context);
       } else if (name === 'math_project' || name === 'math_project_main') {
         const { action, ...args } = input;
         if (action === 'create') value = await projects.create(args, context);
@@ -1368,7 +1488,7 @@ export async function registerMathResearch(sdk, researchService, projects, { pap
     const subgoalIdSchema = { ...nil({ type: 'string', pattern: '^sg-[a-z0-9][a-z0-9-]{0,60}$' }),
       description: 'Optional active subgoalId (sg-*) to bind this worker to, or null to unbind. Multiple workers may bind to the same subgoalId. When bound, worker gm_add automatically stamps links.subgoal unless explicitly overridden.' };
     const registeredSchemas = projects ? { ...schemas, math_assign: obj({ task: str(128 * 1024, true), workerId: nil(workerIdSchema), model: nil(dispatchProperties.model), thinkingLevel: nil(dispatchProperties.thinkingLevel),
-      displayTitle: { ...nil({ type: 'string' }), description: WORKER_DISPLAY_TITLE_GUIDANCE }, subgoalId: subgoalIdSchema }, ['task']), math_project: projectSchema, math_project_main: mainProjectSchema, math_goal: goalSchema, math_goal_main: mainGoalSchema } : schemas;
+      displayTitle: { ...nil({ type: 'string' }), description: WORKER_DISPLAY_TITLE_GUIDANCE }, subgoalId: subgoalIdSchema }, ['task']), math_project: projectSchema, math_project_main: mainProjectSchema, math_goal: goalSchema, math_goal_main: mainGoalSchema, math_proof_refinement: proofRefinementSchema } : schemas;
     for (const [name, parameters] of Object.entries(registeredSchemas)) {
       const description = projects && name === 'math_assign'
         ? descriptions.math_assign + ' ' + WORKER_DISPLAY_TITLE_GUIDANCE

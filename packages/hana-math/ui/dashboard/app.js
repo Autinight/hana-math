@@ -593,6 +593,11 @@ function renderGraphViewModeControls(binding) {
     host.appendChild(toggleBtn);
   }
 
+  if (binding.proofArtifactsState?.canonicalArtifact?.currentValidity?.status === 'invalid') {
+    const warn = el('span', 'tag pa-canon-invalid-warn', '⚠ 当前主维护版本存在已撤销依赖，请复核后再继续精炼');
+    host.appendChild(warn);
+  }
+
   if (binding.highlightClosure && mode === 'research') {
     const hl = binding.highlightClosure;
     const isIso = hl.mode === 'isolate';
@@ -1341,8 +1346,14 @@ function workspaceGraph(binding, data) {
   const oldSg = selectedSg && binding.subgoals?.get(selectedSg);
   const layout = graphLayout(data);
   if (layout !== binding.layout) {
+    const hadPreviousLayout = binding.layout !== undefined;
     renderGraph(binding, data);
     binding.layout = layout;
+    // When the project's Fact Graph changes (e.g. after fact_revoke or new verified fact),
+    // refresh Proof Artifacts so live currentValidity updates immediately on screen.
+    if (hadPreviousLayout && binding.proofArtifacts && binding.scope?.projectId) {
+      void binding.proofArtifacts.refresh(binding.scope.projectId);
+    }
   } else {
     binding.graphData = data;
     binding.facts = mergeGraphFacts(binding.facts, data.nodes);
