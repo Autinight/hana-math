@@ -1,11 +1,19 @@
 # 路线图
 
-当前基线：`hana-math v1.0.14`（思想受 Danus 启发，代码与架构已完全独立演进：原生化零上游绑定、全角色契约精简、零报错工具归一化与 GPT 严格 Schema 兼容、`math_project_main` 最小权限隔离、`math_worker_handoff` 主动交卷秒停 + Main 三级事件唤醒、`configure_workers` 在线扩槽与自定义 `workerLabels`、全角色零消耗命名与 UI 摘要、Explorer 全视野只读参谋、`subgoal` 动态演进与隔离下钻、Paper Studio 2.0、研究看板与 Core 热路径全栈提速均已落地）。
+当前基线：`hana-math v1.0.18`（思想受 Danus 启发，代码与架构已完全独立演进：原生化零上游绑定、全角色契约精简、零报错工具归一化与 GPT 严格 Schema 兼容、`math_project_main` 最小权限隔离、`math_worker_handoff` 主动交卷秒停 + Main 三级事件唤醒、`configure_workers` 在线扩槽与自定义 `workerLabels`、Explorer 30 分钟默认超时与全视野只读参谋、无字迷你方钻 Subgoal 事实图、9 角色 HanaAgent 专属头像（面板 + 角色卡）、`subgoal` 动态演进与隔离下钻、Paper Studio 2.0 与 Core 热路径全栈提速均已落地）。
+
+## 下一主线（规划与待施工）
+
+| 方向 | 状态 | 核心范围 | 详细文档 |
+| --- | --- | --- | --- |
+| **Proof Management & Refinement（证明管理与精炼）** | **设计定稿（v2.1 Frozen），待启动 Phase 1** | 以第一等对象 `Proof Artifact`（版本化证明闭包 $\operatorname{Cl}_V(R_V)$）为核心，分 4 阶段落地确定性提取、不可变快照 + 动态有效性双轨、基于闭包的精炼分支与自然精简、双形态导出及 Paper Studio 固定版本绑定 | [设计方案](design/proof-refinement.md) · [施工清单](proof-refinement-checklist.md) |
+| **数学生涯系统（含全局发现沉淀）** | **滞后规划** | 跨项目长期研究脉络、独立发现沉淀与候选新课题孵化；与证明精炼系统保持松耦合 `Discovery Review` 预留接口 | 待通盘设计 |
 
 ## 已落地里程碑
 
 | 阶段 | 状态 | 核心交付 | 详细文档 |
 | --- | --- | --- | --- |
+| **看板重塑 · 9 角色头像 · Explorer 长程** | **已完成（`v1.0.15–v1.0.18`）** | 市场卡片元数据与实机预览图；事实图 Subgoal 升级为无字迷你方钻 + 中等透明度弧形虚线与聚光灯；9 位研究/论文角色统一接入 HanaAgent 风格头像（面板 + `roles/*/avatar.png` 角色卡）；Explorer 默认单轮超时延至 30 分钟 | [开发说明](development.md) |
 | **事件驱动协同 · 权限隔离 · 动态 Worker 槽位** | **已完成（`v1.0.11–v1.0.14`）** | 宿主边界零消耗工具 UI 摘要；`math_worker_handoff` 主动交卷防幻觉秒停 + Main 三级事件唤醒与忙碌缓冲；`math_project_main` 8 动作最小权限隔离与 GPT 严格 Schema 全面兼容；9 角色全历史 SHA 自动同步；创建者专属 `configure_workers` 在线扩槽（1–7）与自定义 `workerLabels` 全链路透传 | [事件唤醒与交卷设计](design/event-driven-worker-handoff.md) |
 | **Subgoal 动态演进闭环** | **已完成（`v1.0.10`）** | 里程碑级粒度规范、Beat 实时 Subgoal 态势诊断、可逆 `abandon` 换路自动折叠记忆与 Worker 只读 `math_subgoal_read` | [Subgoal 动态演进设计](design/subgoal-dynamic-evolution.md) |
 | **原生化（去 Danus）· 契约精简 · 零工具报错** | **已完成（`v1.0.0`）** | 内化 Python Core 移除原 Danus 源码命名空间；删除 `references/danus` 与 5 个上游锁链；新增 `tool-normalizer.mjs` 与自愈错误层；隔离 Explorer `math_subgoal_read` 与 `math_reference_read` label 反查；全角色原生契约/Skills/动态注入大幅精简与 CI 预算卫生门禁 | [架构方案](design/native-contracts-and-zero-error-tools.md) · [施工清单](native-v2-refactor-checklist.md) |
