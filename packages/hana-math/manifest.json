@@ -2,7 +2,8 @@
   "manifestVersion": 2,
   "id": "hana-math",
   "name": "Hana Math",
-  "version": "1.0.14",
+  "description": "多角色自主数学研究与论文写作系统：冷启动 Verifier 事实图、Subgoal DAG、事件驱动异构多 Worker 与 Paper Studio 2.0。",
+  "version": "1.0.15",
   "entry": "index.js",
   "capabilities": ["app/agents.read", "app/agents.manage", "app/resources.read", "app/resources.write", "app/runtime.execute", "app/runtime.native", "app/runtime.network", "app/process.spawn", "app/tools.expose-to-model", "app/tasks.manage", "app/session.start-turn", "app/session.switch-model", "app/session.thinking-level", "app/session.tools.configure", "app/session.stage-file", "app/sessions.home"],
   "network": {
