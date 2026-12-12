@@ -30,7 +30,7 @@ import { collectProjectGraph, GRAPH_FACT_LIMIT, GRAPH_EDGE_LIMIT } from './proje
 import { normalizeWorkerDispatch, workerDisplayTitle, WORKER_DISPLAY_TITLE_GUIDANCE } from './worker-selection.mjs';
 import { projectWorkerModels, workerModelPage } from './worker-model-options.mjs';
 import { RUN_RESOURCE_FLAGS, runSettlementState } from './worker-stop-reconciliation.mjs';
-import { DEFAULT_PROJECT_WORKERS, PROJECT_WORKER_IDS, isProjectWorkerCount, isProjectWorkerId } from './project-workers.mjs';
+import { DEFAULT_PROJECT_WORKERS, MAX_PROJECT_WORKERS, PROJECT_WORKER_IDS, isProjectWorkerCount, isProjectWorkerId, normalizeWorkerLabel, normalizeWorkerLabelsInput, formatWorkerDisplay } from './project-workers.mjs';
 import { extractCanonicalStatement } from './paper-studio/paper-source-reader.mjs';
 import { formatResearchNarrative, RESEARCH_NARRATIVE_FILENAME } from './paper-studio/project-read-query.mjs';
 import {
@@ -128,7 +128,11 @@ function setupTaskSettled(meta) {
     && ['settled', 'confirmed'].includes(meta.taskSettlement);
 }
 function workerRecordValid(worker, workerId) {
-  return object(worker) && worker.workerId === workerId && object(worker.assignment) && object(worker.start) && Array.isArray(worker.runs);
+  if (!(object(worker) && worker.workerId === workerId && object(worker.assignment) && object(worker.start) && Array.isArray(worker.runs))) return false;
+  if (Object.hasOwn(worker, 'label')) {
+    try { if (normalizeWorkerLabel(worker.label) !== worker.label) return false; } catch { return false; }
+  }
+  return true;
 }
 function projectWorkerPolicy(meta) {
   if (!Object.hasOwn(meta, 'workerPolicy')) return undefined;
@@ -697,9 +701,9 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
   }
   const startupSettled = state => state === 'accepted' || state === 'skipped';
   function setupKickoff(meta, binding, goalInfo = null) {
-    const workerIds = workersOf(meta).map(w => w.workerId);
+    const workerDescriptors = workersOf(meta).map(formatWorkerDisplay);
     return [
-      `Hana Math project ${meta.projectId} | workers: ${workerIds.join(', ')}. Read ./PROBLEM.md, ./OPERATOR.md, and ./PATHS.json.`,
+      `Hana Math project ${meta.projectId} | workers: ${workerDescriptors.join(', ')}. Read ./PROBLEM.md, ./OPERATOR.md, and ./PATHS.json.`,
       'Decompose into milestone-sized flat math_subgoal DAG (1-4 verified facts each, layered via dependsOnSubgoalIds) before assigning workers via math_assign(subgoalId).',
       workerPolicyPrompt(meta),
       ...(Array.isArray(meta.referenceProjects) && meta.referenceProjects.length ? [formatReferenceProjectsPrompt(meta.referenceProjects, { role: 'main' })] : []),
@@ -783,11 +787,18 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
     } finally { closeSetupAbort(p); p.setupPermit = false; dashboardSetupProofs.delete(p); }
   }
   async function create(input, ctx) {
-    fields(input, ['problem', 'title', 'operatorProfile', 'workerPolicy', 'workers', 'startGoal', 'referenceProjects'], ['problem']); text(input.problem); if (input.operatorProfile !== undefined) text(input.operatorProfile);
+    fields(input, ['problem', 'title', 'operatorProfile', 'workerPolicy', 'workers', 'workerLabels', 'startGoal', 'referenceProjects'], ['problem']); text(input.problem); if (input.operatorProfile !== undefined) text(input.operatorProfile);
     if (Object.hasOwn(input, 'title')) text(input.title, 160);
     if (Object.hasOwn(input, 'startGoal')) check(typeof input.startGoal === 'boolean', 'PROJECT_INVALID_INPUT');
-    const workers = Object.hasOwn(input, 'workers') ? input.workers : DEFAULT_PROJECT_WORKERS;
+    const inferredWorkers = !Object.hasOwn(input, 'workers') && Array.isArray(input.workerLabels) && input.workerLabels.length > 0
+      ? input.workerLabels.length : DEFAULT_PROJECT_WORKERS;
+    const workers = Object.hasOwn(input, 'workers') ? input.workers : inferredWorkers;
     check(isProjectWorkerCount(workers), 'PROJECT_INVALID_INPUT');
+    let workerLabelsMap = {};
+    if (Object.hasOwn(input, 'workerLabels') && input.workerLabels !== null && input.workerLabels !== undefined) {
+      try { workerLabelsMap = normalizeWorkerLabelsInput(input.workerLabels, workers); }
+      catch { throw failure('PROJECT_INVALID_INPUT'); }
+    }
     const referenceProjects = Object.hasOwn(input, 'referenceProjects')
       ? normalizeReferenceProjects(input.referenceProjects)
       : [];
@@ -800,7 +811,11 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
     check(!ownBefore.some(row => row.path === ctx.sessionPath), 'PROJECT_CREATOR_DENIED');
     const projectId = `project-${randomUUID()}`;
     const projectTitle = extractProjectTitle(input.problem, input.title);
-    const blank = workerId => ({ workerId, assignment: { state: 'unassigned' }, start: { state: 'idle' }, lastRun: null, runs: [], status: null });
+    const blank = workerId => ({
+      workerId,
+      ...(workerLabelsMap[workerId] ? { label: workerLabelsMap[workerId] } : {}),
+      assignment: { state: 'unassigned' }, start: { state: 'idle' }, lastRun: null, runs: [], status: null,
+    });
     const p = wrap({ schemaVersion: 1, projectId, ...(projectTitle ? { title: projectTitle } : {}), revision: 0, state: 'queued', creator: null, taskId: null, taskCreation: 'not-attempted',
       taskSettlement: 'pending', main: null, startup: { state: 'not-sent' }, error: null, workerPolicy,
       ...(referenceProjects.length ? { referenceProjects } : {}),
@@ -1224,6 +1239,71 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
     return { projectId: p.meta.projectId, previousMaxRounds: current.maxRounds, workerPolicy: updated,
       workerBridge: 'configured-research-rounds', appliesTo: 'subsequent-worker-starts' };
   }
+  async function configureWorkers(args, ctx) {
+    fields(args, ['projectId', 'workers', 'workerLabels'], ['projectId']);
+    const hasWorkers = Object.hasOwn(args, 'workers') && args.workers !== undefined && args.workers !== null;
+    const hasLabels = Object.hasOwn(args, 'workerLabels') && args.workerLabels !== undefined && args.workerLabels !== null;
+    check(hasWorkers || hasLabels, 'PROJECT_INVALID_INPUT');
+    if (hasWorkers) check(isProjectWorkerCount(args.workers), 'PROJECT_INVALID_INPUT');
+    const p = get(args.projectId);
+    const guard = () => { live(p); check(get(args.projectId) === p, 'PROJECT_NOT_FOUND'); };
+    guard(); check(await authorize(p, ctx, false, guard, { readOnly: true }) === 'creator', 'PROJECT_OWNER_DENIED'); guard();
+    ready(p);
+    check(!p.recoveringSetup, 'PROJECT_CONTROL_BUSY');
+    const currentWorkers = workersOf(p.meta);
+    const previousCount = currentWorkers.length;
+    const targetCount = hasWorkers ? args.workers : previousCount;
+    check(targetCount >= previousCount && targetCount <= MAX_PROJECT_WORKERS, 'PROJECT_INVALID_INPUT');
+    let labelMap = {};
+    if (hasLabels) {
+      try { labelMap = normalizeWorkerLabelsInput(args.workerLabels, targetCount); }
+      catch { throw failure('PROJECT_INVALID_INPUT'); }
+    }
+    const addedIds = targetCount > previousCount ? PROJECT_WORKER_IDS.slice(previousCount, targetCount) : [];
+    for (const workerId of addedIds) {
+      await bounded(contexts.prepareProjectWorkspace({ projectId: p.meta.projectId, role: 'worker', workerId }));
+      guard();
+    }
+    // Re-check current worker count after awaits in case another concurrent call mutated slots.
+    const latestWorkers = workersOf(p.meta);
+    check(latestWorkers.length === previousCount, 'PROJECT_CONTROL_BUSY');
+    const prevExtra = Object.hasOwn(p.meta, 'extraWorkers') ? copy(p.meta.extraWorkers) : undefined;
+    const prevLabels = latestWorkers.map(w => (Object.hasOwn(w, 'label') ? w.label : undefined));
+    const blank = workerId => ({ workerId, assignment: { state: 'unassigned' }, start: { state: 'idle' }, lastRun: null, runs: [], status: null });
+    if (addedIds.length > 0) {
+      const nextExtra = Array.isArray(p.meta.extraWorkers) ? [...p.meta.extraWorkers] : [];
+      for (const workerId of addedIds) nextExtra.push(blank(workerId));
+      p.meta.extraWorkers = nextExtra;
+    }
+    for (const w of workersOf(p.meta)) {
+      if (Object.hasOwn(labelMap, w.workerId)) {
+        if (labelMap[w.workerId] === null) delete w.label;
+        else w.label = labelMap[w.workerId];
+      }
+    }
+    try { await save(p); }
+    catch (error) {
+      if (prevExtra === undefined) delete p.meta.extraWorkers;
+      else p.meta.extraWorkers = prevExtra;
+      workersOf(p.meta).forEach((w, idx) => {
+        if (idx < prevLabels.length) {
+          if (prevLabels[idx] === undefined) delete w.label;
+          else w.label = prevLabels[idx];
+        }
+      });
+      throw error;
+    }
+    live(p);
+    publisher?.notify(p.meta.projectId);
+    const finalWorkers = workersOf(p.meta);
+    return {
+      projectId: p.meta.projectId,
+      previousWorkerCount: previousCount,
+      workerCount: finalWorkers.length,
+      addedWorkers: addedIds,
+      workers: finalWorkers.map(w => ({ workerId: w.workerId, ...(w.label ? { label: w.label } : {}) })),
+    };
+  }
   async function attachReference(args, ctx) {
     fields(args, ['projectId', 'referenceProjects']);
     const p = get(args.projectId);
@@ -1331,7 +1411,7 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
         const job = track(p, Promise.resolve().then(async () => {
           live(p);
           try { assertAdmission(); return await research.startWorkerRun({ projectId: p.meta.projectId, workerId: worker.workerId, ...dispatch, ...(workerPolicy ? { workerPolicy } : {}), ...(args.timeoutSeconds === undefined ? {} : { timeoutSeconds: args.timeoutSeconds }) }, ctx,
-            { assertAdmission, ...(displayTitle !== undefined ? { displayTitle } : {}), ...(taskPreview !== undefined ? { taskPreview } : {}), ...(subgoalId !== undefined ? { subgoalId } : {}) }); }
+            { assertAdmission, ...(displayTitle !== undefined ? { displayTitle } : {}), ...(taskPreview !== undefined ? { taskPreview } : {}), ...(subgoalId !== undefined ? { subgoalId } : {}), ...(typeof worker.label === 'string' && worker.label ? { workerLabel: worker.label } : {}) }); }
           catch (error) { backendRejection = error; throw error; }
         }).then(async result => {
           contextId(result?.runId); jobStatus(p, worker, result, result.runId);
@@ -2381,10 +2461,11 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
         if (input.view !== 'overview') return overview;
         const workers = workersOf(p.meta).map(w => ({
           workerId: w.workerId,
+          ...(typeof w.label === 'string' && w.label ? { label: w.label } : {}),
           state: monitorWorker(projectId, w, true).state,
           subgoalId: typeof w.assignment?.subgoalId === 'string' ? w.assignment.subgoalId : null,
         }));
-        return Object.hasOwn(overview, 'subgoal_counts') || workers.some(w => w.subgoalId !== null)
+        return Object.hasOwn(overview, 'subgoal_counts') || workers.some(w => w.subgoalId !== null || w.label)
           ? { ...overview, workers } : overview;
       };
       const attachCompletionFacts = graphData => {
@@ -3412,6 +3493,7 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
       const totalVerifiedFacts = countLocalVerifiedFactsSync(sharedDir);
       const workers = workersOf(p.meta).map(w => ({
         workerId: w.workerId,
+        ...(typeof w.label === 'string' && w.label ? { label: w.label } : {}),
         subgoalId: typeof w.assignment?.subgoalId === 'string' && SUBGOAL_ID.test(w.assignment.subgoalId) ? w.assignment.subgoalId : null,
         assigned: w.assignment?.state === 'assigned',
         running: Boolean(w.status && jobUnsettled(w.status)),
@@ -3958,7 +4040,10 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
       } };
   }});
   if (typeof research.subscribeProjectWorkerEvents === 'function') offWorkerEvents = research.subscribeProjectWorkerEvents(event => {
-    goals.notifyEvent?.(event.projectId, event);
+    const proj = projects.get(event.projectId);
+    const workerRec = proj ? workersOf(proj.meta).find(w => w.workerId === event.workerId) : null;
+    const workerLabel = event.workerLabel || (typeof workerRec?.label === 'string' && workerRec.label ? workerRec.label : null);
+    goals.notifyEvent?.(event.projectId, workerLabel ? { ...event, workerLabel } : event);
   });
   if (archiveHealthy && typeof research.subscribeProjectDashboardTerminal==='function') offTerminal=research.subscribeProjectDashboardTerminal(publisher.notify);
   if (archiveHealthy && typeof research.subscribeProjectWorkerSettlement==='function') offWorkerSettlement=research.subscribeProjectWorkerSettlement(id=>{
@@ -4537,7 +4622,7 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
     }
     return result;
   }
-  return Object.freeze({ create, resumeSetup, operatorRead, operatorSave, list, status, ipcUsage, setMaxRounds, attachReference, detachReference, assign, start, stop, result: (args, ctx) => result(args, ctx, null, true), graph, dashboardSnapshot, workerModels, finalize, summary, summaryStatus, summaryResult, summaryStop,
+  return Object.freeze({ create, resumeSetup, operatorRead, operatorSave, list, status, ipcUsage, setMaxRounds, configureWorkers, attachReference, detachReference, assign, start, stop, result: (args, ctx) => result(args, ctx, null, true), graph, dashboardSnapshot, workerModels, finalize, summary, summaryStatus, summaryResult, summaryStop,
     dashboardOverview, readDashboard: (args, ctx) => readDashboard(args, ctx), authorizeDashboardView, dashboardFollow, dashboardUnfollow,
     projectWorkerResultGuard,
     verificationReads, recheck, reconcileRuns, doctor, invoke, handles, boundProjectId, handlesExplorer, invokeExplorer, goal, mainGoal, workspaceMonitor, workspaceDashboard, subprojectProvenance,

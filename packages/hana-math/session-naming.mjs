@@ -129,17 +129,18 @@ export function formatSubprojectMainTitle({ parentProjectId, projectId, subgoalI
   return formatTagged(['Sub', anchor], body, '子项目');
 }
 
-/** Worker (or legacy research main) session: [W1 · #8f3c · sg-02] <displayTitle 或 任务首句> */
-export function formatWorkerSessionTitle({ projectId, workerId, subgoalId, displayTitle, task, role = 'worker', phase = null } = {}) {
+/** Worker (or legacy research main) session: [W1 · <label?> · #8f3c · sg-02] <displayTitle 或 任务首句> */
+export function formatWorkerSessionTitle({ projectId, workerId, workerLabel, subgoalId, displayTitle, task, role = 'worker', phase = null } = {}) {
   const tag = shortProjectTag(projectId);
   if (role === 'main') {
     const phaseLabel = phase === 'planning' ? '规划任务' : phase === 'summarizing' ? '汇总结果' : '研究主控';
     return formatTagged(['Main', tag], phaseLabel);
   }
   const wTag = shortWorkerTag(workerId) || 'Worker';
+  const wLabel = truncateChars(workerLabel, 18);
   const sg = collapseLine(subgoalId);
   const body = truncateChars(displayTitle, 32) || extractSnippet(task, 32) || '证明任务';
-  return formatTagged([wTag, tag, sg], body, '证明任务');
+  return formatTagged([wTag, wLabel, tag, sg], body, '证明任务');
 }
 
 /** Verifier session: [Verify · #8f3c · W1] <待审命题首句> */

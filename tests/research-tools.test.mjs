@@ -1061,7 +1061,7 @@ test('optional projects register English strict tools without changing the legac
   assert.deepEqual([...f.tools.keys()], [...names, 'math_project', 'math_project_main', 'math_goal', 'math_goal_main']);
   const project = f.tools.get('math_project');
   assert.equal(project.execute.length, 1); assert.equal(project.parameters.additionalProperties, false);
-  assert.deepEqual(project.parameters.properties.action.enum, ['operator_read', 'operator_save', 'ipc_usage', 'set_max_rounds', 'attach_reference', 'detach_reference', 'create', 'resume_setup', 'list', 'status', 'start', 'stop', 'result', 'graph', 'dashboard_snapshot', 'dashboard_overview', 'dashboard_follow', 'dashboard_unfollow', 'worker_models', 'doctor', 'recheck', 'reconcile_runs', 'verification_reads', 'finalize', 'summary', 'summary_status', 'summary_result', 'summary_stop']);
+  assert.deepEqual(project.parameters.properties.action.enum, ['operator_read', 'operator_save', 'ipc_usage', 'set_max_rounds', 'configure_workers', 'attach_reference', 'detach_reference', 'create', 'resume_setup', 'list', 'status', 'start', 'stop', 'result', 'graph', 'dashboard_snapshot', 'dashboard_overview', 'dashboard_follow', 'dashboard_unfollow', 'worker_models', 'doctor', 'recheck', 'reconcile_runs', 'verification_reads', 'finalize', 'summary', 'summary_status', 'summary_result', 'summary_stop']);
   assert.deepEqual(project.parameters.required, ['action']);
   assert.equal(project.parameters.properties.problem.type, 'string'); assert.equal(project.parameters.properties.projectId.type, 'string');
   for (const [name, tool] of f.tools) assert.equal(Object.hasOwn(tool.parameters, 'oneOf'), false, name);

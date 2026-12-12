@@ -4,6 +4,7 @@ import * as fs from 'node:fs/promises';
 import path from 'node:path';
 import { isProxy } from 'node:util/types';
 import { normalizeWorkerDispatch, validateWorkerSelection, workerDisplayTitle, DEFAULT_WORKER_DISPLAY_TITLE } from './worker-selection.mjs';
+import { normalizeWorkerLabel } from './project-workers.mjs';
 import { extractSnippet, formatWorkerSessionTitle, formatVerifierSessionTitle } from './session-naming.mjs';
 import { ROLE_TOOL_MODES } from './profile-service.mjs';
 import { MAX_TIMER_SECONDS, normalizeResearchWorkerPolicy, readResearchExecutionPolicy } from './worker-policy.mjs';
@@ -487,6 +488,7 @@ export async function createResearchService(sdk, { contexts, profiles, createCor
           kind: 'worker_handoff',
           projectId: m.projectId,
           workerId: m.workerId ?? 'worker-1',
+          ...(m.workerLabel ? { workerLabel: m.workerLabel } : {}),
           runId: m.runId,
           subgoalId: m.handoff.subgoalId ?? m.subgoalId ?? null,
           status: m.handoff.status,
@@ -500,6 +502,7 @@ export async function createResearchService(sdk, { contexts, profiles, createCor
           kind: 'worker_exited',
           projectId: m.projectId,
           workerId: m.workerId ?? 'worker-1',
+          ...(m.workerLabel ? { workerLabel: m.workerLabel } : {}),
           runId: m.runId,
           subgoalId: m.subgoalId ?? null,
           state: m.state,
@@ -933,7 +936,7 @@ export async function createResearchService(sdk, { contexts, profiles, createCor
     }
     const resolvedTitle = sessionTitle || (role === 'verifier'
       ? formatVerifierSessionTitle({ projectId: r.meta.projectId, workerId: r.meta.workerId, submissionId })
-      : formatWorkerSessionTitle({ projectId: r.meta.projectId, workerId: r.meta.workerId, subgoalId: r.meta.subgoalId,
+      : formatWorkerSessionTitle({ projectId: r.meta.projectId, workerId: r.meta.workerId, workerLabel: r.meta.workerLabel, subgoalId: r.meta.subgoalId,
         displayTitle: r.meta.displayTitle, task: r.meta.taskPreview, role, phase: r.meta.phase }));
     // Fresh mathematical rounds share this worker-only guidance; same-session feedback uses resume().
     const handle = sessions.start({ role, selection: copy(selection), cwd: workspace.cwd, toolNames: researchToolNames(role, { assign: r.meta.phase === 'planning' }),
@@ -1468,6 +1471,7 @@ export async function createResearchService(sdk, { contexts, profiles, createCor
         kind: 'fact_accepted',
         projectId: r.meta.projectId,
         workerId: r.meta.workerId ?? 'worker-1',
+        ...(r.meta.workerLabel ? { workerLabel: r.meta.workerLabel } : {}),
         runId: r.meta.runId,
         subgoalId: r.meta.subgoalId ?? null,
         factId: sub.factId,
@@ -1859,7 +1863,7 @@ export async function createResearchService(sdk, { contexts, profiles, createCor
   }
   async function validateWorkerDispatch(input) { return (await workerDispatchSelection(input)).dispatch; }
   async function startWorkerRun(input, context, options = {}) {
-    fields(options, ['assertAdmission', 'displayTitle', 'subgoalId', 'taskPreview'], []);
+    fields(options, ['assertAdmission', 'displayTitle', 'subgoalId', 'taskPreview', 'workerLabel'], []);
     check(options.assertAdmission === undefined || typeof options.assertAdmission === 'function', 'INVALID_ADMISSION_GUARD');
     const hasDisplayTitle = Object.hasOwn(options, 'displayTitle');
     check(!hasDisplayTitle || typeof options.displayTitle === 'string', 'INVALID_INPUT');
@@ -1870,6 +1874,11 @@ export async function createResearchService(sdk, { contexts, profiles, createCor
     const hasTaskPreview = Object.hasOwn(options, 'taskPreview') && options.taskPreview !== undefined;
     check(!hasTaskPreview || typeof options.taskPreview === 'string', 'INVALID_INPUT');
     const taskPreview = hasTaskPreview ? extractSnippet(options.taskPreview, 36) || undefined : undefined;
+    let workerLabel;
+    if (Object.hasOwn(options, 'workerLabel') && options.workerLabel !== undefined) {
+      try { workerLabel = normalizeWorkerLabel(options.workerLabel) || undefined; }
+      catch { throw failure('INVALID_INPUT'); }
+    }
     encoded(input); fields(input, ['projectId', 'workerId', 'timeoutSeconds', 'workerPolicy', 'model', 'thinkingLevel'], ['projectId', 'workerId']);
     if (Object.hasOwn(input, 'workerPolicy')) normalizeResearchWorkerPolicy(input.workerPolicy);
     contextId(input.projectId); contextId(input.workerId);
@@ -1880,7 +1889,7 @@ export async function createResearchService(sdk, { contexts, profiles, createCor
       try { selected = await workerDispatchSelection(Object.fromEntries(['model', 'thinkingLevel'].filter(key => Object.hasOwn(input, key)).map(key => [key, input[key]]))); }
       catch (error) { if (error && typeof error === 'object') workerAdmissionRejections.add(error); throw error; }
     }
-    return admit(copy(input), context, true, options.assertAdmission, selected?.selection, displayTitle, subgoalId, taskPreview);
+    return admit(copy(input), context, true, options.assertAdmission, selected?.selection, displayTitle, subgoalId, taskPreview, workerLabel);
   }
   function assertWorkerAdmission(guard) {
     if (!guard) return;
@@ -1918,7 +1927,7 @@ export async function createResearchService(sdk, { contexts, profiles, createCor
       && canonical(meta) === canonical(previous.meta), 'WORKER_RUN_REF_INVALID');
     check(cleanWorkerTerminal(meta) && !workerBusy(previous), 'WORKER_BUSY');
   }
-  async function admit(input, context, projectWorker = false, assertAdmission, workerSelection, displayTitle, subgoalId, taskPreview) {
+  async function admit(input, context, projectWorker = false, assertAdmission, workerSelection, displayTitle, subgoalId, taskPreview, workerLabel) {
     const configured = projectWorker && Object.hasOwn(input, 'workerPolicy');
     const timeout = configured && !Object.hasOwn(input, 'timeoutSeconds') ? null : configured ? input.timeoutSeconds : input.timeoutSeconds ?? 900;
     const maxTimeout = projectWorker ? MAX_TIMER_SECONDS : 900;
@@ -1940,7 +1949,7 @@ export async function createResearchService(sdk, { contexts, profiles, createCor
     } else check(!active && ![...runs.values()].some(coordinatorBusy), 'RUN_BUSY');
     const runId = `run-${randomUUID()}`;
     const resolvedTaskPreview = taskPreview || (!projectWorker ? (extractSnippet(input.workerTask || input.problem, 36) || undefined) : undefined);
-    const r = runtime({ schemaVersion: 1, runId, ...(projectWorker ? { mode: 'project-worker', workerId: input.workerId, workerFeedbackMode: 'same-session', ...(subgoalId ? { subgoalId } : {}) } : {}), ...(displayTitle ? { displayTitle } : {}), ...(resolvedTaskPreview ? { taskPreview: resolvedTaskPreview } : {}), projectId: projectWorker ? input.projectId : null, taskId: null, owner: null, state: 'queued', phase: 'queued', round: 0, createdAt: Date.now(), deadlineAt: timeout === null ? null : Date.now() + timeout * 1000,
+    const r = runtime({ schemaVersion: 1, runId, ...(projectWorker ? { mode: 'project-worker', workerId: input.workerId, ...(workerLabel ? { workerLabel } : {}), workerFeedbackMode: 'same-session', ...(subgoalId ? { subgoalId } : {}) } : {}), ...(displayTitle ? { displayTitle } : {}), ...(resolvedTaskPreview ? { taskPreview: resolvedTaskPreview } : {}), projectId: projectWorker ? input.projectId : null, taskId: null, owner: null, state: 'queued', phase: 'queued', round: 0, createdAt: Date.now(), deadlineAt: timeout === null ? null : Date.now() + timeout * 1000,
       ...(configured ? { executionPolicy, roundDeadlineAt: null, consecutiveFailures: 0, lastRoundOutcome: null, stopRequested: false } : {}),
       finalizing: false, cleanupPending: false, indeterminate: false, abortOutcome: 'not-requested', cleanupErrors: [], error: null, taskCreatePending: false, schedulePending: false,
       ...(workerSelection ? { selections: { worker: copy(workerSelection) } } : {}),

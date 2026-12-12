@@ -85,22 +85,23 @@ export function formatSubgoalReviewSummary({ subgoals = [], workers = [], totalV
 
   for (const w of workerList) {
     if (!w || typeof w.workerId !== 'string') continue;
+    const workerTag = typeof w.label === 'string' && w.label.trim() ? `${w.workerId}(${w.label.trim()})` : w.workerId;
     const sgId = typeof w.subgoalId === 'string' && w.subgoalId ? w.subgoalId : null;
     const fids = Array.isArray(w.verifiedFactIds) ? w.verifiedFactIds : [];
     workerFactTotal += fids.length;
     if (!sgId) {
-      if (w.assigned || w.running) unboundWorkers.push(w.workerId);
+      if (w.assigned || w.running) unboundWorkers.push(workerTag);
       continue;
     }
     const target = byId.get(sgId);
     if (!target) {
-      staleBindings.push(`${w.workerId}->missing:${sgId}`);
+      staleBindings.push(`${workerTag}->missing:${sgId}`);
     } else if (target.status !== 'active') {
-      staleBindings.push(`${w.workerId}->${target.status}:${sgId}`);
+      staleBindings.push(`${workerTag}->${target.status}:${sgId}`);
     } else {
       let bucket = workersBySubgoal.get(sgId);
       if (!bucket) { bucket = []; workersBySubgoal.set(sgId, bucket); }
-      bucket.push({ workerId: w.workerId, verifiedFactIds: fids });
+      bucket.push({ workerId: workerTag, verifiedFactIds: fids });
     }
   }
 

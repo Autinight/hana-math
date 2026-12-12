@@ -282,7 +282,8 @@ function renderOverview(d, project, binding, copyId = project) {
           const dot = el('span', 'dot');
           dot.style.background = wmap[w.state] || 'var(--text-muted)';
           chip.appendChild(dot);
-          chip.appendChild(el('span', null, textOf(w.workerId)));
+          const wTitle = typeof w.label === 'string' && w.label.trim() ? `${textOf(w.workerId)} · ${w.label.trim()}` : textOf(w.workerId);
+          chip.appendChild(el('span', null, wTitle));
           if (typeof w.subgoalId === 'string' && w.subgoalId) {
             const btn = el('button', 'tag subgoal', w.subgoalId);
             btn.type = 'button';

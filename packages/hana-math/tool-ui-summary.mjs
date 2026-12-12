@@ -265,6 +265,12 @@ export function formatToolUiSummary(name, rawInput, details, isError = false) {
       const worker = cleanText(own(input, 'workerId'), 16);
       const title = cleanText(own(input, 'title'), 36);
       const proj = shortProject(own(input, 'projectId'));
+      if (action === 'configure_workers') {
+        const count = own(d, 'workerCount') ?? own(input, 'workers');
+        parts.push(Number.isInteger(count) ? `配置 Worker (${count} 槽位)` : '配置 Worker');
+        if (proj) parts.push(proj);
+        break;
+      }
       if (action) parts.push(action);
       if (worker) parts.push(worker);
       if (title) parts.push(title);

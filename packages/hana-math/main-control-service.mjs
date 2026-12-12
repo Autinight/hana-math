@@ -316,18 +316,19 @@ export async function createMainControlService(sdk, { authorize, getMainBinding,
   }
   function formatEventLines(events) {
     return events.map(ev => {
+      const workerTag = ev.workerLabel ? `${ev.workerId} (${ev.workerLabel})` : ev.workerId;
       const sg = ev.subgoalId ? ` on ${ev.subgoalId}` : '';
       if (ev.kind === 'worker_handoff') {
         const fids = Array.isArray(ev.factIds) && ev.factIds.length ? ` | facts: [${ev.factIds.map(id => id.slice(0, 8)).join(', ')}]` : '';
         const sum = ev.summary ? ` | "${ev.summary.replace(/\s+/g, ' ').slice(0, 140)}"` : '';
-        return `- [worker_handoff] ${ev.workerId} finished (${ev.status || 'completed'})${sg}${fids}${sum}`;
+        return `- [worker_handoff] ${workerTag} finished (${ev.status || 'completed'})${sg}${fids}${sum}`;
       }
       if (ev.kind === 'worker_exited') {
-        return `- [worker_exited] ${ev.workerId} ended (${ev.state || 'finished'})${sg} and is now idle.`;
+        return `- [worker_exited] ${workerTag} ended (${ev.state || 'finished'})${sg} and is now idle.`;
       }
       const fids = Array.isArray(ev.factIds) && ev.factIds.length ? ev.factIds : (ev.factId ? [ev.factId] : []);
       const fidText = fids.length ? fids.map(id => id.slice(0, 8)).join(', ') : 'new fact';
-      return `- [fact_accepted] ${ev.workerId} verified ${fidText}${sg}`;
+      return `- [fact_accepted] ${workerTag} verified ${fidText}${sg}`;
     });
   }
   async function block(p, error) {

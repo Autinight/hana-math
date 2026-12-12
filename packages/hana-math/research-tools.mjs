@@ -6,7 +6,7 @@ import { createContextStore } from './context-service.mjs';
 import { runtimeDiagnostics, runtimeRejectionInfo } from './runtime/research-runtime.mjs';
 import { retireDeliveredRead } from './runtime/settled-read-delivery.mjs';
 import { normalizeResearchWorkerPolicy, MAX_TIMER_SECONDS } from './worker-policy.mjs';
-import { DEFAULT_PROJECT_WORKERS, MIN_PROJECT_WORKERS, MAX_PROJECT_WORKERS, PROJECT_WORKER_IDS, isProjectWorkerCount, isProjectWorkerId } from './project-workers.mjs';
+import { DEFAULT_PROJECT_WORKERS, MIN_PROJECT_WORKERS, MAX_PROJECT_WORKERS, MAX_WORKER_LABEL_CHARS, PROJECT_WORKER_IDS, isProjectWorkerCount, isProjectWorkerId, normalizeWorkerLabelsInput } from './project-workers.mjs';
 import { factPageOptions, validateFactPage, MODEL_TOOL_TEXT_BYTES } from './fact-page.mjs';
 import { normalizeWorkerDispatch, WORKER_DISPLAY_TITLE_GUIDANCE } from './worker-selection.mjs';
 import { operatorFields, updateOperatorAnswers } from './operator-interview.mjs';
@@ -90,7 +90,7 @@ const explicitActionFields = new Set([
   'submissionId', 'paperId', 'reportId', 'referenceProjects', 'referenceProjectIds', 'dependsOnFactIds',
   'dependsOnSubgoalIds', 'extraSeedFactIds', 'cursor', 'offset', 'limit', 'status', 'role', 'model',
   'force', 'authorized', 'newMain', 'startGoal', 'restartAuthorization', 'mode', 'toolMode', 'timeoutSeconds',
-  'maxAutomaticContinues', 'controlAt', 'auditAt', 'operatorProfile', 'answers', 'workerPolicy',
+  'maxAutomaticContinues', 'controlAt', 'auditAt', 'operatorProfile', 'answers', 'workerPolicy', 'workerLabels',
 ]);
 function neutralActionField(key, value, schema) {
   if (value === null) return true;
@@ -252,7 +252,7 @@ function validate(name, input, projects = false) {
     }
   } else if (name === 'math_project' || name === 'math_project_main') {
     check(projects, 'PROJECT_SERVICE_REQUIRED');
-    const actions = { operator_read: readAction(), operator_save: ['answers'], create: ['problem', 'title', 'operatorProfile', 'workerPolicy', 'workers', 'startGoal', 'referenceProjects'], list: readAction(), status: readAction('projectId'), ipc_usage: readAction('projectId'), set_max_rounds: ['projectId', 'maxRounds'], attach_reference: ['projectId', 'referenceProjects'], detach_reference: ['projectId', 'referenceProjectIds'], start: ['projectId', 'workerId', 'timeoutSeconds', 'model', 'thinkingLevel'],
+    const actions = { operator_read: readAction(), operator_save: ['answers'], create: ['problem', 'title', 'operatorProfile', 'workerPolicy', 'workers', 'workerLabels', 'startGoal', 'referenceProjects'], list: readAction(), status: readAction('projectId'), ipc_usage: readAction('projectId'), set_max_rounds: ['projectId', 'maxRounds'], configure_workers: ['projectId', 'workers', 'workerLabels'], attach_reference: ['projectId', 'referenceProjects'], detach_reference: ['projectId', 'referenceProjectIds'], start: ['projectId', 'workerId', 'timeoutSeconds', 'model', 'thinkingLevel'],
       worker_models: readAction('projectId', 'offset', 'limit'), doctor: readAction('projectId'), resume_setup: ['projectId'], recheck: ['projectId', 'workerId', 'runId'], reconcile_runs: ['projectId', 'runIds', 'mode'], stop: ['projectId', 'workerId', 'force'], result: readAction('projectId', 'factId', 'cursor', 'limit'), graph: readAction('projectId'), dashboard_snapshot: readAction('projectId'), dashboard_overview: readAction('projectId'), dashboard_follow: ['projectId'], dashboard_unfollow: ['projectId'], verification_reads: readAction('projectId', 'runId', 'submissionId'),
       finalize: ['projectId', 'paperId', 'factIds'], summary: ['projectId', 'language'], summary_status: readAction('projectId', 'reportId'), summary_result: readAction('projectId', 'reportId'), summary_stop: ['projectId', 'reportId'] };
     check(typeof input.action === 'string' && Object.hasOwn(actions, input.action) && (name !== 'math_project_main' || MAIN_PROJECT_ACTIONS.includes(input.action)),
@@ -288,8 +288,25 @@ function validate(name, input, projects = false) {
     } else if (input.action === 'create') {
       string(input.problem, 128 * 1024, true); optional(input, 'title', (v) => string(v, 160, true)); optional(input, 'operatorProfile', (v) => string(v, 128 * 1024, true));
       optional(input, 'workerPolicy', normalizeResearchWorkerPolicy); optional(input, 'workers', v => check(isProjectWorkerCount(v)));
+      if (input.workerLabels === null) delete input.workerLabels;
+      if (Object.hasOwn(input, 'workerLabels')) {
+        const targetCount = Object.hasOwn(input, 'workers') ? input.workers : (Array.isArray(input.workerLabels) && input.workerLabels.length > 0 ? input.workerLabels.length : DEFAULT_PROJECT_WORKERS);
+        try { normalizeWorkerLabelsInput(input.workerLabels, targetCount); }
+        catch (cause) { failInput(cause?.message || 'Invalid workerLabels.'); }
+      }
       optional(input, 'startGoal', v => check(typeof v === 'boolean'));
       optional(input, 'referenceProjects', v => normalizeReferenceProjects(v, { errorCode: 'RESEARCH_TOOL_INVALID_INPUT' }));
+    } else if (input.action === 'configure_workers') {
+      id(input.projectId);
+      if (input.workers === null) delete input.workers;
+      if (input.workerLabels === null) delete input.workerLabels;
+      check(Object.hasOwn(input, 'workers') || Object.hasOwn(input, 'workerLabels'),
+        'RESEARCH_TOOL_INVALID_INPUT', 'configure_workers requires workers (1..7, append-only) and/or workerLabels.');
+      optional(input, 'workers', v => check(isProjectWorkerCount(v)));
+      if (Object.hasOwn(input, 'workerLabels')) {
+        try { normalizeWorkerLabelsInput(input.workerLabels, input.workers ?? MAX_PROJECT_WORKERS); }
+        catch (cause) { failInput(cause?.message || 'Invalid workerLabels.'); }
+      }
     } else {
       optional(input, 'projectId', id); optional(input, 'workerId', v => check(isProjectWorkerId(v))); optional(input, 'factId', fid);
       if (input.action === 'set_max_rounds') integer(input.maxRounds, 0, Number.MAX_SAFE_INTEGER);
@@ -696,7 +713,16 @@ const workerPolicySchema = { ...obj({ maxRounds: int(0, Number.MAX_SAFE_INTEGER)
   roundDelaySeconds: { type: 'number', minimum: 0, maximum: MAX_TIMER_SECONDS }, maxConsecutiveFailures: int(0, Number.MAX_SAFE_INTEGER) }, []),
   description: 'Round policy: maxRounds (0=unlimited), roundTimeoutSeconds (default 14400), roundDelaySeconds (default 5), maxConsecutiveFailures (default 5). Round timeout is not a total-run cap.' };
 const dispatchProperties = { model: obj({ provider: str(256, true), id: str(256, true) }), thinkingLevel: str(128, true) };
-const workersSchema = { ...int(MIN_PROJECT_WORKERS, MAX_PROJECT_WORKERS), description: `Fixed worker count (1..7, default ${DEFAULT_PROJECT_WORKERS}): worker-1..worker-N.` };
+const workersSchema = { ...int(MIN_PROJECT_WORKERS, MAX_PROJECT_WORKERS), description: `Logical worker count (1..7, default ${DEFAULT_PROJECT_WORKERS}): worker-1..worker-N (append-only expandable via configure_workers).` };
+const workerLabelValueSchema = { type: ['string', 'null'], maxLength: MAX_WORKER_LABEL_CHARS * 4 };
+const workerLabelsSchema = {
+  anyOf: [
+    { type: 'object', additionalProperties: false, properties: Object.fromEntries(PROJECT_WORKER_IDS.map(k => [k, workerLabelValueSchema])) },
+    { type: 'array', maxItems: MAX_PROJECT_WORKERS, items: workerLabelValueSchema },
+    { type: 'null' },
+  ],
+  description: 'create/configure_workers only. Optional human-readable names per slot (object {"worker-1":"Main Prover"} or array ["Main Prover","Scout"]; null/"" clears).',
+};
 const operatorProfileSchema = { ...str(128 * 1024, true), description: 'Optional plain-text OPERATOR.md snapshot (write per-worker model/thinkingLevel preferences, worker roster, or constraints as prose/markdown here; do not pass workerRoster/model to create). Omit to inherit saved operator preferences.' };
 const problemSchema = { ...str(128 * 1024, true), description: 'Original mathematical problem statement.' };
 const workerIdSchema = { type: 'string', enum: PROJECT_WORKER_IDS };
@@ -723,7 +749,7 @@ const referenceProjectIdsSchema = {
   maxItems: MAX_PROJECT_REFERENCES,
   items: { ...idSchema, pattern: '^project-[a-z0-9][a-z0-9-]{0,59}$' },
 };
-const projectSchema = obj({ action: { type: 'string', enum: ['operator_read', 'operator_save', 'ipc_usage', 'set_max_rounds', 'attach_reference', 'detach_reference', 'create', 'resume_setup', 'list', 'status', 'start', 'stop', 'result', 'graph', 'dashboard_snapshot', 'dashboard_overview', 'dashboard_follow', 'dashboard_unfollow', 'worker_models', 'doctor', 'recheck', 'reconcile_runs', 'verification_reads', 'finalize', 'summary', 'summary_status', 'summary_result', 'summary_stop'] },
+const projectSchema = obj({ action: { type: 'string', enum: ['operator_read', 'operator_save', 'ipc_usage', 'set_max_rounds', 'configure_workers', 'attach_reference', 'detach_reference', 'create', 'resume_setup', 'list', 'status', 'start', 'stop', 'result', 'graph', 'dashboard_snapshot', 'dashboard_overview', 'dashboard_follow', 'dashboard_unfollow', 'worker_models', 'doctor', 'recheck', 'reconcile_runs', 'verification_reads', 'finalize', 'summary', 'summary_status', 'summary_result', 'summary_stop'] },
   answers: { ...operatorAnswersSchema, description: 'operator_save only.' },
   problem: problemSchema,
   title: { ...str(160, true), description: 'create only. Optional short project title for session naming and dashboard display; omitted auto-extracts from problem.' },
@@ -731,6 +757,7 @@ const projectSchema = obj({ action: { type: 'string', enum: ['operator_read', 'o
   workerPolicy: workerPolicySchema,
   maxRounds: int(0, Number.MAX_SAFE_INTEGER),
   workers: workersSchema,
+  workerLabels: workerLabelsSchema,
   startGoal: { type: 'boolean', description: 'create only (default true).' },
   referenceProjects: referenceProjectsSchema,
   referenceProjectIds: { ...referenceProjectIdsSchema, description: 'detach_reference only.' },
@@ -798,7 +825,7 @@ const descriptions = {
   math_project_main: 'Bound project main only. Manage workers and runtime for your project (projectId auto-fills when omitted): status (project/worker state & latest handoffs), worker_models (available models), start (launch assigned worker; multi-worker requires workerId), stop (round-boundary stop; force:true immediate), doctor (troubleshooting only, run alone), recheck / reconcile_runs (settle terminal/deferred runs), result (paginated fact list or single factId).',
   math_goal: 'Manage project Goal (start: creator-only with operator authorization and authorized:true; resume/status/pause/stop: creator or bound main; newMain:true on resume binds a fresh Main). Note: math_project create auto-starts Goal by default; only call start if created with startGoal:false or custom restartAuthorization/maxAutomaticContinues. Prerequisite for start: project must finish setup and reach state="ready". maxAutomaticContinues (0/omitted=unlimited) counts reservations, not model calls. Deadline reviews do not consume reservations. Acknowledge due reviews with exact goalId/generation/controlAt/auditAt; wait only when no review is pending. Pause keeps existing workers continue; stop/complete stop workers. complete checks fact existence, not target coverage, and does not perform creator-only math_project finalize.',
   math_research: 'Run bounded research with saved roles (user authorization, <=900s, <=3 worker turns). status/result inspect without restarting; pending/finished does not prove the problem. stop terminates; setup_status/set_tool_mode read or save role mode.',
-  math_project: 'Manage Hana Math projects (creator/operator chat; bound Main uses math_project_main + math_goal_main). Creator startup workflow: (1) check math_context role_status & operator_read; (2) create({problem, title?, workers?, workerPolicy?, operatorProfile?, referenceProjects?, startGoal?}) — write roster inside operatorProfile; starts Goal unless startGoal:false; Do NOT call math_assign, math_project worker_models, or math_project start from the creator chat; (3) wait for status state="ready". Runs have no total timeout unless timeoutSeconds is set; multi-worker start requires workerId; stop waits for a round boundary unless force:true. set_max_rounds is creator-only; summary is creator-only (summary_status, summary_result, and summary_stop); creator-only: attach_reference/detach_reference, dashboard_follow/unfollow, dashboard_snapshot/dashboard_overview/ipc_usage/verification_reads, finalize. result returns preview pages (same asOf, never mix observations; factId returns one fact), graph. Creator or bound main (or parent main for a delegated subproject): recheck (may remove schedules, abort sessions, fail tasks); Creator or bound main (or parent main for a delegated subproject): reconcile_runs (mode:"inspect"|"apply"). doctor reads loaded project/Goal/run/Core diagnostics. Use math_paper for Paper Studio.',
+  math_project: 'Manage Hana Math projects (creator/operator chat; bound Main uses math_project_main + math_goal_main). Creator startup workflow: (1) check math_context role_status & operator_read; (2) create({problem, title?, workers?, workerLabels?, workerPolicy?, operatorProfile?, referenceProjects?, startGoal?}) — write roster inside operatorProfile; starts Goal unless startGoal:false; Do NOT call math_assign, math_project worker_models, or math_project start from the creator chat; (3) wait for status state="ready". Runs have no total timeout unless timeoutSeconds is set; multi-worker start requires workerId; stop waits for a round boundary unless force:true. set_max_rounds is creator-only; configure_workers (creator-only: expand slots 1..7 append-only & set workerLabels); summary is creator-only (summary_status, summary_result, and summary_stop); creator-only: attach_reference/detach_reference, dashboard_follow/unfollow, dashboard_snapshot/dashboard_overview/ipc_usage/verification_reads, finalize. result returns preview pages (same asOf, never mix observations; factId returns one fact), graph. Creator or bound main (or parent main for a delegated subproject): recheck (may remove schedules, abort sessions, fail tasks); Creator or bound main (or parent main for a delegated subproject): reconcile_runs (mode:"inspect"|"apply"). doctor reads loaded project/Goal/run/Core diagnostics. Use math_paper for Paper Studio.',
   gm_add: 'Bound main and worker only. Publish a finding to shared global memory (claim + evidence). Verifiable kinds require non-empty evidence; define new symbols in glossary.',
   [WORKER_CONTEXT_TOOL]: 'Bound worker only. Read {section:"assignment"}, {section:"guidance"}, or {section:"glossary", symbol:"..."}.',
   gm_search: 'Bound main and worker only. BM25 search over shared global memory (compact summaries without evidence; call gm_get({id}) for full text). Excludes verification logs; hides verified/folded entries unless include_verified/include_folded is true.',
@@ -1191,6 +1218,7 @@ export async function registerMathResearch(sdk, researchService, projects, { pap
         else if (action === 'status') value = await projects.status(args.projectId, context);
         else if (action === 'ipc_usage') { check(typeof projects.ipcUsage === 'function', 'PROJECT_IPC_USAGE_UNAVAILABLE'); value = await projects.ipcUsage(args, context); }
         else if (action === 'set_max_rounds') { check(typeof projects.setMaxRounds === 'function', 'PROJECT_SET_MAX_ROUNDS_UNAVAILABLE'); value = await projects.setMaxRounds(args, context); }
+        else if (action === 'configure_workers') { check(typeof projects.configureWorkers === 'function', 'PROJECT_CONFIGURE_WORKERS_UNAVAILABLE'); value = await projects.configureWorkers(args, context); }
         else if (action === 'attach_reference') { check(typeof projects.attachReference === 'function', 'PROJECT_REFERENCE_UNAVAILABLE'); value = await projects.attachReference(args, context); }
         else if (action === 'detach_reference') { check(typeof projects.detachReference === 'function', 'PROJECT_REFERENCE_UNAVAILABLE'); value = await projects.detachReference(args, context); }
         else if (action === 'doctor') { check(typeof projects.doctor === 'function', 'PROJECT_DOCTOR_UNAVAILABLE'); value = await projects.doctor(args, context); }
