@@ -10,6 +10,7 @@ import * as fs from 'node:fs/promises';
 import { constants } from 'node:fs';
 import path from 'node:path';
 import { contextId } from './context-service.mjs';
+import { createProjectCoreAccess, PROJECT_CORE_STATE_PERSISTED } from './project-core-access.mjs';
 import { ARTIFACT_ID_RE } from './proof-artifact-service.mjs';
 
 export const REFINEMENT_SCHEMA_VERSION = 1;
@@ -338,10 +339,14 @@ export function computeBranchAllowedFactIds(branch) {
  * - resolveProjectState: async (projectId) => { state, goalId, title, problemText, ... }
  */
 export function createProofRefinementService({
-  dataDir,
+  sdk = null,
+  dataDir = sdk?.dataDir,
+  createCore = null,
   proofArtifacts,
   callCore = null,
   resolveProjectState = null,
+  onBranchScopeUpdated = null,
+  author = 'proof-refinement-service',
 } = {}) {
   check(typeof dataDir === 'string' && path.isAbsolute(dataDir),
     'REFINEMENT_INVALID_CONFIG', 'Absolute dataDir is required');
@@ -350,7 +355,47 @@ export function createProofRefinementService({
 
   const rootDir = path.resolve(dataDir);
   const projectLocks = new Map();
+  const corePool = new Map();
+  const coreQueues = new Map();
   let disposed = false;
+
+  async function invokeCore(projectId, operation, args) {
+    if (typeof callCore === 'function') {
+      return await callCore(projectId, operation, args);
+    }
+    check(sdk && typeof createCore === 'function', 'REFINEMENT_CORE_UNAVAILABLE', 'Python Core adapter is unavailable');
+    const prev = coreQueues.get(projectId) || Promise.resolve();
+    let release;
+    const gate = new Promise((resolve) => { release = resolve; });
+    coreQueues.set(projectId, prev.catch(() => {}).then(() => gate));
+    await prev.catch(() => {});
+    try {
+      let access = corePool.get(projectId);
+      if (!access) {
+        access = createProjectCoreAccess(sdk, {
+          projectId,
+          author,
+          createCore,
+          onState: () => PROJECT_CORE_STATE_PERSISTED,
+        });
+        corePool.set(projectId, access);
+      }
+      return await access.call(operation, args);
+    } finally {
+      release();
+    }
+  }
+
+  function hasCoreAdapter() {
+    return typeof callCore === 'function' || Boolean(sdk && typeof createCore === 'function');
+  }
+
+  function emitScopeUpdate(projectId, branchId, allowedFactIds) {
+    if (typeof onBranchScopeUpdated !== 'function') return;
+    try {
+      onBranchScopeUpdated({ projectId, branchId, allowedFactIds: [...allowedFactIds] });
+    } catch { /* best-effort live worker sync */ }
+  }
 
   function assertOpen() {
     check(!disposed, 'REFINEMENT_DISPOSED', 'ProofRefinementService has been disposed');
@@ -609,8 +654,8 @@ export function createProofRefinementService({
     const branchId = input.branchId;
     const factIds = normalizeFactIdList(input.factIds, 'factIds', { required: true });
     const reason = cleanText(input.reason, 2048, 'REFINEMENT_INVALID_INPUT') || 'Explicit import from original project Fact Graph';
-    const actor = cleanText(input.actor, 128, 'REFINEMENT_INVALID_INPUT', { singleLine: true }) || 'main';
-    check(typeof callCore === 'function', 'REFINEMENT_CORE_UNAVAILABLE', 'Python Core adapter is required to import verified facts');
+    const actor = cleanText(input.actor ?? input.importedBy, 128, 'REFINEMENT_INVALID_INPUT', { singleLine: true }) || 'main';
+    check(hasCoreAdapter(), 'REFINEMENT_CORE_UNAVAILABLE', 'Python Core adapter is required to import verified facts');
 
     return withProjectLock(projectId, async () => {
       assertOpen();
@@ -620,7 +665,7 @@ export function createProofRefinementService({
 
       // Extract full verified transitive closure for requested facts via Python Core.
       // Any missing, revoked, tampered, or cyclic fact is rejected deterministically by Core.
-      const extracted = await callCore(projectId, 'proof_artifact_extract', {
+      const extracted = await invokeCore(projectId, 'proof_artifact_extract', {
         rootFactIds: factIds,
         artifactKind: 'independent_result',
         targetStatement: `Explicit branch import into ${branchId}`,
@@ -661,13 +706,15 @@ export function createProofRefinementService({
       await saveBranch(projectId, branch);
       idx.branches[branchId] = summarizeBranch(branch);
       await saveIndex(projectId, idx);
+      const nextAllowed = computeBranchAllowedFactIds(branch);
+      emitScopeUpdate(projectId, branchId, nextAllowed);
 
       return {
         branchId,
         requestedFactIds: factIds,
         importedClosureFactIds: [...extracted.proofManifest.closureFactIds],
         newlyAddedFactIds,
-        allowedFactIds: computeBranchAllowedFactIds(branch),
+        allowedFactIds: nextAllowed,
       };
     });
   }
@@ -678,7 +725,7 @@ export function createProofRefinementService({
     const projectId = contextId(rawProjectId);
     let resolvedFact = fact;
     if (!resolvedFact && typeof factId === 'string' && FACT_ID_RE.test(factId)) {
-      const fetched = await callCore(projectId, 'fact_get', { fact_id: factId });
+      const fetched = await invokeCore(projectId, 'fact_get', { fact_id: factId });
       const md = typeof fetched?.markdown === 'string' ? fetched.markdown : '';
       const stmtMatch = md.match(/##\s+Statement\s*\n([\s\S]*?)(?=\n##\s+|$)/i);
       const proofMatch = md.match(/##\s+Proof\s*\n([\s\S]*?)(?=\n##\s+|$)/i);
@@ -719,11 +766,13 @@ export function createProofRefinementService({
         await saveTask(projectId, task);
       }
       await saveIndex(projectId, idx);
+      const nextAllowed = computeBranchAllowedFactIds(branch);
+      emitScopeUpdate(projectId, branchId, nextAllowed);
       return {
         branchId,
         factId: resolvedFact.factId,
         newFactIds: [...branch.newFactIds],
-        allowedFactIds: computeBranchAllowedFactIds(branch),
+        allowedFactIds: nextAllowed,
       };
     });
   }
@@ -1158,11 +1207,11 @@ export function createProofRefinementService({
     // L4: On-demand read-only lookup into the original Research Project (facts or non-canonical memory).
     const cleanQuery = cleanText(query, 512, 'REFINEMENT_INVALID_INPUT', { required: true, singleLine: true });
     const boundedLimit = Number.isSafeInteger(limit) && limit >= 1 && limit <= 50 ? limit : 10;
-    check(typeof callCore === 'function', 'REFINEMENT_CORE_UNAVAILABLE', 'Python Core adapter is unavailable for L4 lookup');
+    check(hasCoreAdapter(), 'REFINEMENT_CORE_UNAVAILABLE', 'Python Core adapter is unavailable for L4 lookup');
     check(['facts', 'memory'].includes(searchKind), 'REFINEMENT_INVALID_INPUT', 'searchKind must be "facts" or "memory"');
 
     if (searchKind === 'facts') {
-      const raw = await callCore(projectId, 'fact_search', { query: cleanQuery, limit: boundedLimit });
+      const raw = await invokeCore(projectId, 'fact_search', { query: cleanQuery, limit: boundedLimit });
       const allowedSet = new Set(computeBranchAllowedFactIds(branch));
       const results = (Array.isArray(raw?.results) ? raw.results : Array.isArray(raw) ? raw : []).map((item) => ({
         ...item,
@@ -1180,7 +1229,7 @@ export function createProofRefinementService({
       };
     }
 
-    const rawMem = await callCore(projectId, 'gm_search', { query: cleanQuery, limit_per_kind: Math.min(boundedLimit, 10) });
+    const rawMem = await invokeCore(projectId, 'gm_search', { query: cleanQuery, limit_per_kind: Math.min(boundedLimit, 10) });
     return {
       level: 'L4',
       authority: 'original-project-non-canonical-memory',
@@ -1260,6 +1309,10 @@ export function createProofRefinementService({
 
   async function dispose() {
     disposed = true;
+    const accesses = [...corePool.values()];
+    corePool.clear();
+    coreQueues.clear();
+    await Promise.allSettled(accesses.map((a) => a.dispose()));
   }
 
   return Object.freeze({

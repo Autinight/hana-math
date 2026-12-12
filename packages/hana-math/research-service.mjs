@@ -1465,6 +1465,14 @@ export async function createResearchService(sdk, { contexts, profiles, createCor
     if (outcome.write_error || outcome.accepted && !FID.test(outcome.fact_id || '')) throw Object.assign(failure('FACT_WRITE_FAILED', 'Verifier acceptance did not confirm fact persistence'), { indeterminate: true });
     if (outcome.accepted) {
       assertCandidate(owner);
+      // Include newly accepted fact_id in the Worker's active refinementScope BEFORE canonical readback
+      // so Core's fact_get readback accepts the just-persisted branch fact cleanly.
+      if (r.meta.refinementScope) {
+        const forbiddenSet = new Set(r.meta.refinementScope.forbiddenFactIds ?? []);
+        if (!forbiddenSet.has(outcome.fact_id) && !r.meta.refinementScope.allowedFactIds.includes(outcome.fact_id)) {
+          r.meta.refinementScope.allowedFactIds.push(outcome.fact_id);
+        }
+      }
       r.meta.candidateSettlement = owner.marker = { ...r.meta.candidateSettlement, stage: 'canonical-readback', factId: outcome.fact_id, resultFile: sub.resultFile };
       await persist(r); assertCandidate(owner);
       const stored = await readCanonical(owner, payload.binding, outcome.fact_id, retire => { retireLookup = retire; });
@@ -1490,13 +1498,6 @@ export async function createResearchService(sdk, { contexts, profiles, createCor
     const feedback = { submissionId: sub.submissionId, accepted: outcome.accepted, verdict: actualReport.verdict,
       fact_id: sub.factId || null, repair_hints: actualReport.repair_hints };
     if (outcome.accepted && r.meta.mode === 'project-worker' && sub.factId) {
-      if (r.meta.refinementScope) {
-        const forbiddenSet = new Set(r.meta.refinementScope.forbiddenFactIds ?? []);
-        if (!forbiddenSet.has(sub.factId) && !r.meta.refinementScope.allowedFactIds.includes(sub.factId)) {
-          r.meta.refinementScope.allowedFactIds.push(sub.factId);
-          await persist(r).catch(() => {});
-        }
-      }
       notifyWorkerEvent({
         kind: 'fact_accepted',
         projectId: r.meta.projectId,
@@ -3356,6 +3357,13 @@ export async function createResearchService(sdk, { contexts, profiles, createCor
           await releaseSubmissionSlot(r, binding, entry, hostContext, () => confirmedCoreBusy(error, 'prepare_submission'));
           throw Object.assign(failure('SUBMISSION_CORE_BUSY'), { runtime: runtimeFailureInfo(error) });
         }
+        if (submissionStage === 'prepare' && error?.code === 'RESEARCH_RUNTIME_REJECTED'
+          && ['predecessor_forbidden_in_refinement', 'predecessor_out_of_refinement_scope'].includes(error?.coreError?.code)
+          && error?.indeterminate === false) {
+          await persist(r);
+          await releaseSubmissionSlot(r, binding, entry, hostContext);
+          throw error;
+        }
         await persist(r).catch(() => {}); // persist latches storage uncertainty; preserve the original submission error.
       }
       throw error;
@@ -3401,7 +3409,31 @@ export async function createResearchService(sdk, { contexts, profiles, createCor
     await referenceReader.dispose().catch(() => {});
     return { cleanupPending: recoveryErrors.length > 0 || [...runs.values()].some((r) => r.meta.cleanupPending), recoveryErrors: copy(recoveryErrors), runs: [...runs.values()].map(view) };
   }
-  return Object.freeze({ run, status, setupStatus, setToolMode, result, stop, invoke, dispose, handlesSession: sessionPath => bindings.hasActivePath(sessionPath), confirmProjectAdmission, prepareProjectHistory, prepareProjectWorkerHistory, validateWorkerDispatch, isWorkerAdmissionRejection, startWorkerRun, projectWorkerStatus, projectWorkerDiagnostic, readProjectWorkerDiagnostic, projectWorkerMonitor, projectDashboardWriteState, projectDashboardHistorySeal, projectDashboardHistoricalCleanup, projectVerificationReads, projectWorkerRecheck, projectWorkerReconcile, stopProjectWorker, recordSubmissionInputRejection,
+  /** Live-sync updated branch closure facts into any active refinement Worker runs on the same branch. */
+  function syncRefinementScope(projectId, branchId, allowedFactIds, forbiddenFactIds = null) {
+    if (disposed || typeof projectId !== 'string' || typeof branchId !== 'string' || !Array.isArray(allowedFactIds)) return 0;
+    const validAllowed = allowedFactIds.filter(f => typeof f === 'string' && FID.test(f));
+    const validForbidden = Array.isArray(forbiddenFactIds) ? forbiddenFactIds.filter(f => typeof f === 'string' && FID.test(f)) : null;
+    let updated = 0;
+    for (const r of runs.values()) {
+      const m = r.meta;
+      if (r.recovered || m.mode !== 'project-worker' || m.projectId !== projectId
+        || m.refinementScope?.branchId !== branchId || !ACTIVE.has(m.state)) continue;
+      const mergedAllowed = [...new Set([...m.refinementScope.allowedFactIds, ...validAllowed])];
+      const nextForbidden = validForbidden !== null ? [...new Set(validForbidden)] : m.refinementScope.forbiddenFactIds;
+      const changed = mergedAllowed.length !== m.refinementScope.allowedFactIds.length
+        || mergedAllowed.some((id, idx) => m.refinementScope.allowedFactIds[idx] !== id)
+        || (validForbidden !== null && (nextForbidden.length !== m.refinementScope.forbiddenFactIds.length
+          || nextForbidden.some((id, idx) => m.refinementScope.forbiddenFactIds[idx] !== id)));
+      if (!changed) continue;
+      m.refinementScope.allowedFactIds = mergedAllowed;
+      if (validForbidden !== null) m.refinementScope.forbiddenFactIds = nextForbidden;
+      updated += 1;
+      void persist(r).catch(() => {});
+    }
+    return updated;
+  }
+  return Object.freeze({ run, status, setupStatus, setToolMode, result, stop, invoke, dispose, handlesSession: sessionPath => bindings.hasActivePath(sessionPath), confirmProjectAdmission, prepareProjectHistory, prepareProjectWorkerHistory, validateWorkerDispatch, isWorkerAdmissionRejection, startWorkerRun, syncRefinementScope, projectWorkerStatus, projectWorkerDiagnostic, readProjectWorkerDiagnostic, projectWorkerMonitor, projectDashboardWriteState, projectDashboardHistorySeal, projectDashboardHistoricalCleanup, projectVerificationReads, projectWorkerRecheck, projectWorkerReconcile, stopProjectWorker, recordSubmissionInputRejection,
     // Synchronous refusal-only shutdown witness; includes non-Project research.
     dashboardShutdownIdle: () => !disposed && !dataRootFailed && !configuring && unconfirmedWorkers.size === 0
       && [...runs.values()].every(r => !workerBusy(r) && !r.recoveryCheck && !r.persistenceFailed && !r.unsettledMutation

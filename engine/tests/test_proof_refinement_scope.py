@@ -225,6 +225,7 @@ class TestProofRefinementScope(unittest.TestCase):
         for op, args in [
             ('subgoal_list', {}),
             ('subgoal_get', {'subgoalId': self.subgoal_id}),
+            ('subgoal_create', {'title': 'Attempted subgoal write from scoped worker'}),
         ]:
             res = _dispatch(
                 self.data_dir, self.project_id, op, args, refinement_scope=self.scope,

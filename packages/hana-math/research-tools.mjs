@@ -315,8 +315,37 @@ function validate(name, input, projects = false) {
     });
     if (input.action === 'task_create') {
       check(['replace', 'bypass', 'consolidate', 'rebuild'].includes(input.type), 'RESEARCH_TOOL_INVALID_INPUT');
-      optional(input, 'constraints', v => check(plain(v), 'RESEARCH_TOOL_INVALID_INPUT'));
-      optional(input, 'taskBudget', v => check(plain(v), 'RESEARCH_TOOL_INVALID_INPUT'));
+      optional(input, 'constraints', v => {
+        check(plain(v), 'RESEARCH_TOOL_INVALID_INPUT');
+        const allowedConstraintKeys = Object.keys(refinementConstraintsSchema.properties);
+        for (const k of Object.keys(v)) {
+          check(allowedConstraintKeys.includes(k), 'RESEARCH_TOOL_INVALID_INPUT');
+          if (v[k] === null) delete v[k];
+        }
+        for (const k of ['startFactIds', 'targetFactIds', 'preserveFactIds', 'allowFactIds', 'forbidFactIds']) {
+          if (Object.hasOwn(v, k)) {
+            check(Array.isArray(v[k]) && v[k].length <= 128 && new Set(v[k]).size === v[k].length, 'RESEARCH_TOOL_INVALID_INPUT');
+            v[k].forEach(fid);
+          }
+        }
+        for (const k of ['preferMethods', 'avoidMethods']) {
+          if (Object.hasOwn(v, k)) {
+            check(Array.isArray(v[k]) && v[k].length <= 16, 'RESEARCH_TOOL_INVALID_INPUT');
+            v[k].forEach(item => string(item, 128, true));
+          }
+        }
+      });
+      optional(input, 'taskBudget', v => {
+        check(plain(v), 'RESEARCH_TOOL_INVALID_INPUT');
+        const allowedBudgetKeys = Object.keys(refinementBudgetSchema.properties);
+        for (const k of Object.keys(v)) {
+          check(allowedBudgetKeys.includes(k), 'RESEARCH_TOOL_INVALID_INPUT');
+          if (v[k] === null) delete v[k];
+        }
+        if (Object.hasOwn(v, 'maxRounds')) integer(v.maxRounds, 0, 1000);
+        if (Object.hasOwn(v, 'maxFacts')) integer(v.maxFacts, 1, 512);
+        if (Object.hasOwn(v, 'maxWallTimeMs')) integer(v.maxWallTimeMs, 1000, 86400000);
+      });
     }
     if (input.action === 'task_transition') {
       check(input.toStatus !== 'merged', 'REFINEMENT_MERGE_REQUIRES_USER_APPROVAL',
@@ -888,6 +917,22 @@ const mainProjectSchema = obj({
   offset: { ...nil(int(0, Number.MAX_SAFE_INTEGER)), description: 'worker_models only; null for other actions.' },
 }, ['action']);
 const PROOF_REFINEMENT_ACTIONS = ['branch_create', 'branch_list', 'branch_get', 'import_facts', 'task_create', 'task_list', 'task_get', 'task_transition', 'context_layer', 'branch_memory_add', 'run_worker', 'stop_worker'];
+const refinementFidList = { type: 'array', maxItems: 128, items: fidSchema };
+const refinementMethodList = { type: 'array', maxItems: 16, items: str(128, true) };
+const refinementConstraintsSchema = obj({
+  startFactIds: nil(refinementFidList),
+  targetFactIds: nil(refinementFidList),
+  preserveFactIds: nil(refinementFidList),
+  allowFactIds: nil(refinementFidList),
+  forbidFactIds: nil(refinementFidList),
+  preferMethods: nil(refinementMethodList),
+  avoidMethods: nil(refinementMethodList),
+});
+const refinementBudgetSchema = obj({
+  maxRounds: nil(int(0, 1000)),
+  maxFacts: nil(int(1, 512)),
+  maxWallTimeMs: nil(int(1000, 86400000)),
+});
 const proofRefinementSchema = obj({
   action: { type: 'string', enum: PROOF_REFINEMENT_ACTIONS },
   projectId: idSchema,
@@ -897,8 +942,8 @@ const proofRefinementSchema = obj({
   name: nil(str(160, true)),
   objective: nil(str(4096, true)),
   type: nil({ type: 'string', enum: ['replace', 'bypass', 'consolidate', 'rebuild'] }),
-  constraints: nil({ type: 'object', additionalProperties: true }),
-  taskBudget: nil({ type: 'object', additionalProperties: true }),
+  constraints: nil(refinementConstraintsSchema),
+  taskBudget: nil(refinementBudgetSchema),
   factIds: nil({ type: 'array', minItems: 1, maxItems: 64, items: fidSchema }),
   toStatus: nil({ type: 'string', enum: ['draft', 'ready', 'running', 'paused', 'validating', 'review_ready', 'saved_alternative', 'abandoned', 'blocked', 'failed'] }),
   status: nil(str(32, true)),

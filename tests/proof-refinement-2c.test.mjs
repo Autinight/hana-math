@@ -141,6 +141,19 @@ test('Phase 2C: math_proof_refinement strict schema, normalizer, UI summary, and
     assert.ok(allowsNull, `math_proof_refinement.${key} must allow null`);
   }
 
+  // Nested objects (constraints & taskBudget) MUST also be closed (additionalProperties: false) for OpenAI strict mode
+  for (const nestedKey of ['constraints', 'taskBudget']) {
+    const nestedSpec = tool.parameters.properties[nestedKey];
+    const objBranch = (nestedSpec.anyOf || []).find((b) => b?.type === 'object');
+    assert.ok(objBranch, `math_proof_refinement.${nestedKey} must have an object schema branch`);
+    assert.equal(objBranch.additionalProperties, false, `math_proof_refinement.${nestedKey} must forbid additionalProperties`);
+    assert.deepEqual(
+      [...objBranch.required].sort(),
+      Object.keys(objBranch.properties).sort(),
+      `math_proof_refinement.${nestedKey} must require all declared properties (nullable for optionality)`,
+    );
+  }
+
   // Normalizer absorbs snake_case aliases while preserving SPOOF_KEYS rejection
   const norm = normalizeToolInput('math_proof_refinement', {
     action: 'branch_create',

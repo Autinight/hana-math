@@ -292,7 +292,7 @@ function permissionsForProjectState(projectState, completionFactIds = []) {
     canPromoteCanonical: true,
     canRefine: !activeGoal,
     canRefineIndependent: !activeGoal,
-    canRefineGoalProof: completed,
+    canRefineGoalProof: !activeGoal,
     completionFactIds: Object.freeze(normalizedIds),
   });
 }

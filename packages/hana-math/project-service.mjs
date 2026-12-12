@@ -268,10 +268,13 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
   });
   const proofRefinement = createProofRefinementService({
     sdk,
-    store,
+    dataDir,
     createCore,
     proofArtifacts,
     resolveProjectState: resolveProofProjectState,
+    onBranchScopeUpdated: ({ projectId, branchId, allowedFactIds }) => {
+      research.syncRefinementScope?.(projectId, branchId, allowedFactIds);
+    },
   });
   async function assertReferenceProjectsExist(refs) {
     for (const ref of refs) {
@@ -4763,7 +4766,7 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
     check(object(args) && typeof args.action === 'string', 'INVALID_INPUT');
     const { action } = args;
     const p = get(args.projectId);
-    const actorRole = await authorize(p, ctx, true);
+    const actorRole = await authorize(p, ctx, false);
     live(p);
     const projectId = p.meta.projectId;
     if (action === 'branch_create') {

@@ -1513,7 +1513,6 @@ def dispatch(data_dir, request):
         op = request['operation']
         require(isinstance(op, str) and isinstance(request['arguments'], dict))
         require('verification' not in request or op == 'fact_submit', message='unexpected verification')
-        validate_operation(op, request['arguments'], ctx['role'])
         if refinement_scope is not None:
             if op in REFINEMENT_GM_OPS:
                 raise Rejected(
@@ -1525,6 +1524,7 @@ def dispatch(data_dir, request):
                     'refinement_subgoal_isolated',
                     'original project subgoals are isolated during proof refinement',
                 )
+        validate_operation(op, request['arguments'], ctx['role'])
         dashboard = op in ('dashboard_factgraph', 'dashboard_memory')
         digest_batch = op == 'fact_digest_batch'
         worker_context = op == 'worker_context'
