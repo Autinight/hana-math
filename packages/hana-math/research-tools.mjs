@@ -95,7 +95,9 @@ const explicitActionFields = new Set([
 function neutralActionField(key, value, schema) {
   if (value === null) return true;
   if (value === false) return key === 'force' || key === 'authorized' || key === 'newMain';
-  const hasType = type => schema.type === type || schema.anyOf?.some(option => option.type === type);
+  const hasType = type => schema.type === type
+    || (Array.isArray(schema.type) && schema.type.includes(type))
+    || schema.anyOf?.some(option => option.type === type || (Array.isArray(option.type) && option.type.includes(type)));
   if (value === '') return hasType('string');
   if (Array.isArray(value)) return value.length === 0 && hasType('array');
   // Empty authorization/policy objects are still explicit configuration attempts.
@@ -256,6 +258,19 @@ function validate(name, input, projects = false) {
     check(typeof input.action === 'string' && Object.hasOwn(actions, input.action) && (name !== 'math_project_main' || MAIN_PROJECT_ACTIONS.includes(input.action)),
       'RESEARCH_TOOL_INVALID_INPUT',
       name === 'math_project_main' ? `Invalid math_project_main input: action must be one of ${MAIN_PROJECT_ACTIONS.join(', ')}.` : null);
+    if (name === 'math_project_main') {
+      // Providers using strict tool schemas (e.g. GPT) populate every declared field.
+      // Mirror math_goal_main: discard declared fields not used by the selected action and null optionals.
+      const allowedSpec = actions[input.action];
+      const allowedKeys = Array.isArray(allowedSpec) ? allowedSpec : allowedSpec.fields;
+      for (const key of Object.keys(mainProjectSchema.properties)) {
+        if (key === 'action') continue;
+        if (!allowedKeys.includes(key)) delete input[key];
+      }
+      for (const key of allowedKeys) {
+        if (input[key] === null) delete input[key];
+      }
+    }
     const required = input.action === 'create' ? ['action', 'problem'] : ['list', 'operator_read', 'status'].includes(input.action) ? ['action']
       : input.action === 'operator_save' ? ['action', 'answers']
       : input.action === 'set_max_rounds' ? ['action', 'projectId', 'maxRounds']
@@ -437,6 +452,7 @@ function validate(name, input, projects = false) {
     } else if (input.action === 'update') {
       actionFields(name, input, ['subgoalId', 'title', 'description', 'dependsOnFactIds', 'dependsOnSubgoalIds'], ['action', 'subgoalId']);
       subgoalIdCheck(input.subgoalId);
+      for (const key of ['title', 'description', 'dependsOnFactIds', 'dependsOnSubgoalIds']) if (input[key] === null) delete input[key];
       check(['title', 'description', 'dependsOnFactIds', 'dependsOnSubgoalIds'].some(k => Object.hasOwn(input, k)), 'RESEARCH_TOOL_INVALID_INPUT', sgHint);
       optional(input, 'title', (v) => string(v, 256, true, sgHint));
       optional(input, 'description', (v) => string(v, 16384, false, sgHint));
@@ -496,6 +512,7 @@ function validate(name, input, projects = false) {
       string(input.reason, 2048, true, sgHint);
       if (input.outcome === null) delete input.outcome;
       optional(input, 'outcome', (v) => check(v === 'reclaim' || v === 'abandon', 'RESEARCH_TOOL_INVALID_INPUT', sgHint));
+      if (input.force === null) delete input.force;
       optional(input, 'force', (v) => check(typeof v === 'boolean', 'RESEARCH_TOOL_INVALID_INPUT', sgHint));
     } else {
       actionFields(name, input, ['subgoalId', 'reason'], ['action', 'subgoalId', 'reason']);
@@ -527,6 +544,9 @@ function validate(name, input, projects = false) {
   } else if (name === 'math_assign') {
     fields(input, projects ? ['task', 'workerId', 'model', 'thinkingLevel', 'displayTitle', 'subgoalId'] : ['task'], ['task']); string(input.task, 128 * 1024, true);
     if (projects) {
+      for (const key of ['workerId', 'model', 'thinkingLevel', 'displayTitle']) {
+        if (input[key] === null) delete input[key];
+      }
       optional(input, 'workerId', v => check(isProjectWorkerId(v)));
       optional(input, 'displayTitle', value => check(typeof value === 'string'));
       optional(input, 'subgoalId', value => check(value === null || (typeof value === 'string' && /^sg-[a-z0-9][a-z0-9-]{0,60}$/.test(value))));
@@ -613,19 +633,19 @@ const factIdListSchema = list(fidSchema);
 const subgoalIdListSchema = list(sgIdSchema);
 const schemas = {
   math_research: obj({ ...runProperties, action: { type: 'string', enum: ['run', 'status', 'result', 'stop', 'setup_status', 'set_tool_mode'] }, runId: idSchema, factId: fidSchema, ...pagingProperties, role: { type: 'string', enum: ['main', 'worker', 'verifier'] }, toolMode: { type: 'string', enum: ['minimal', 'light', 'standard', 'full'] } }, ['action']),
-  gm_add: obj({ kind: { type: 'string', enum: KINDS }, claim: str(TEXT, true), evidence: { ...str(), description: 'Proof or construction text (string only, omit instead of null). Required non-empty for conclusion, example, counterexample, proof_attempt, or verifiable:true.' }, verifiable: { type: ['boolean', 'null'] }, glossary: glossarySchema, links: nil(dictionary) }, ['kind', 'claim']),
+  gm_add: obj({ kind: { type: 'string', enum: KINDS }, claim: str(TEXT, true), evidence: { ...nil(str()), description: 'Proof or construction text (string or null). Required non-empty for conclusion, example, counterexample, proof_attempt, or verifiable:true.' }, verifiable: { type: ['boolean', 'null'] }, glossary: glossarySchema, links: nil(dictionary) }, ['kind', 'claim']),
   [WORKER_CONTEXT_TOOL]: obj({ section: { type: 'string', enum: WORKER_CONTEXT_SECTIONS }, symbol: contextSymbol }, ['section']),
-  gm_search: obj({ query: str(SMALL), kinds: nil(list({ type: 'string', enum: KINDS })), limit_per_kind: int(1, ITEMS), include_verified: { type: 'boolean', description: 'Include entries already promoted and marked verified (default false).' }, include_folded: { type: 'boolean', description: 'Include entries attached to solved or abandoned subgoals (default false).' } }, ['query']),
-  gm_recent: obj({ limit: int(1, 50), kinds: nil(list({ type: 'string', enum: KINDS })), author: nil(str(128, true)), subgoal: nil(str(128, true)), before_id: nil({ ...fidSchema, minLength: 16, maxLength: 16 }), include_verified: { type: 'boolean', description: 'Include entries already marked verified (default false).' }, include_folded: { type: 'boolean', description: 'Include entries attached to solved or abandoned subgoals (default false).' } }, []),
+  gm_search: obj({ query: str(SMALL), kinds: nil(list({ type: 'string', enum: KINDS })), limit_per_kind: nil(int(1, ITEMS)), include_verified: { type: ['boolean', 'null'], description: 'Include entries already promoted and marked verified (default false).' }, include_folded: { type: ['boolean', 'null'], description: 'Include entries attached to solved or abandoned subgoals (default false).' } }, ['query']),
+  gm_recent: obj({ limit: nil(int(1, 50)), kinds: nil(list({ type: 'string', enum: KINDS })), author: nil(str(128, true)), subgoal: nil(str(128, true)), before_id: nil({ ...fidSchema, minLength: 16, maxLength: 16 }), include_verified: { type: ['boolean', 'null'], description: 'Include entries already marked verified (default false).' }, include_folded: { type: ['boolean', 'null'], description: 'Include entries attached to solved or abandoned subgoals (default false).' } }, []),
   gm_get: obj({ id: { ...fidSchema, minLength: 16, maxLength: 16 } }),
-  fact_graph_map: obj({ include_solved_subgoals: { type: 'boolean', description: 'Also include compact solved-subgoal summaries (default false).' } }, []),
-  graph_neighbors: obj({ anchorId: anchorIdSchema, depth: { type: 'integer', enum: [1, 2], description: 'Neighborhood hop radius (1 or 2, default 1).' }, include_folded: { type: 'boolean', description: 'Include solved/abandoned subgoals and their folded local memories (default false).' }, include_verified: { type: 'boolean', description: 'Include global-memory entries already marked verified (default false).' } }, ['anchorId']),
+  fact_graph_map: obj({ include_solved_subgoals: { type: ['boolean', 'null'], description: 'Also include compact solved-subgoal summaries (default false).' } }, []),
+  graph_neighbors: obj({ anchorId: anchorIdSchema, depth: { ...nil({ type: 'integer', enum: [1, 2] }), description: 'Neighborhood hop radius (1 or 2, default 1).' }, include_folded: { type: ['boolean', 'null'], description: 'Include solved/abandoned subgoals and their folded local memories (default false).' }, include_verified: { type: ['boolean', 'null'], description: 'Include global-memory entries already marked verified (default false).' } }, ['anchorId']),
   math_subgoal_read: obj({
     action: { type: 'string', enum: ['list', 'get'], description: 'Read-only subgoal action: list or get.' },
     subgoalId: nil(sgIdSchema),
     status: nil(subgoalStatusSchema),
   }, ['action']),
-  math_subgoal: obj({ action: { type: 'string', enum: SUBGOAL_ACTIONS }, subgoalId: nil(sgIdSchema), title: str(256, true), description: nil(str(16384)), dependsOnFactIds: nil(factIdListSchema), dependsOnSubgoalIds: nil(subgoalIdListSchema), factIds: { type: 'array', minItems: 1, maxItems: 64, items: fidSchema }, reason: str(2048, true), status: nil(subgoalStatusSchema), extraSeedFactIds: nil(factIdListSchema), workers: nil(int(1, 4)), maxRounds: nil(int(1, 32)), maxAutomaticContinues: nil(int(1, 64)), brief: nil(str(16384)), message: str(16384, true), addAutomaticContinues: nil(int(1, 24)), mode: nil({ type: 'string', enum: ['encapsulated', 'closure'] }), outcome: nil({ type: 'string', enum: ['reclaim', 'abandon'] }), force: { type: 'boolean' } }, ['action']),
+  math_subgoal: obj({ action: { type: 'string', enum: SUBGOAL_ACTIONS }, subgoalId: nil(sgIdSchema), title: nil(str(256, true)), description: nil(str(16384)), dependsOnFactIds: nil(factIdListSchema), dependsOnSubgoalIds: nil(subgoalIdListSchema), factIds: nil({ type: 'array', minItems: 1, maxItems: 64, items: fidSchema }), reason: nil(str(2048, true)), status: nil(subgoalStatusSchema), extraSeedFactIds: nil(factIdListSchema), workers: nil(int(1, 4)), maxRounds: nil(int(1, 32)), maxAutomaticContinues: nil(int(1, 64)), brief: nil(str(16384)), message: nil(str(16384, true)), addAutomaticContinues: nil(int(1, 24)), mode: nil({ type: 'string', enum: ['encapsulated', 'closure'] }), outcome: nil({ type: 'string', enum: ['reclaim', 'abandon'] }), force: { type: ['boolean', 'null'] } }, ['action']),
   [REFERENCE_READ_TOOL]: obj({
     action: { type: 'string', enum: REFERENCE_READ_ACTIONS, description: 'Read-only action.' },
     projectId: nil({ ...str(128, true), description: 'Mounted project-... ID or mounted label (omit if only 1 mounted).' }),
@@ -654,13 +674,13 @@ const schemas = {
     thinkingLevel: nil(str(128, true)),
     timeoutSeconds: nil(int(MIN_EXPLORE_TIMEOUT_SECONDS, MAX_EXPLORE_TIMEOUT_SECONDS)),
   }, ['action']),
-  fact_submit: obj({ statement: str(TEXT, true), proof: { ...str(TEXT, true), description: 'Complete proof text. Include every external citation needed by the verifier with precise theorem, hypotheses and source locator.' }, predecessors: nil(list(fidSchema)), glossary_introduces: glossarySchema, intuition: str(),
+  fact_submit: obj({ statement: str(TEXT, true), proof: { ...str(TEXT, true), description: 'Complete proof text. Include every external citation needed by the verifier with precise theorem, hypotheses and source locator.' }, predecessors: nil(list(fidSchema)), glossary_introduces: glossarySchema, intuition: nil(str()),
     source_id: { ...nil(str(SMALL)), description: 'Optional global memory finding ID being promoted (not an arXiv ID).' },
     external_refs: { ...nil(list(dictionary)), description: 'Optional mutable bibliography metadata (excluded from fact_id). Illustrative entry only: {"key":"HL26","authors":["Han","Liu"],"title":"...","arxiv":"2603.03817","year":2026,"cited_for":"Theorem 1.2"}. Also cite in proof text; metadata is not supplied to the verifier.' } }, ['statement', 'proof']),
-  fact_search: obj({ query: str(SMALL), limit: int(1, ITEMS) }, ['query']),
+  fact_search: obj({ query: str(SMALL), limit: nil(int(1, ITEMS)) }, ['query']),
   fact_get: obj({ fact_id: { ...fidSchema, minLength: 16, maxLength: 16 } }),
   fact_revoke: obj({ fact_id: fidSchema, reason: str(SMALL, true) }),
-  search_arxiv_theorems: obj({ query: str(16384, true), num_results: int(1, 100) }, ['query']),
+  search_arxiv_theorems: obj({ query: str(16384, true), num_results: nil(int(1, 100)) }, ['query']),
   math_assign: obj({ task: str(128 * 1024, true) }),
   math_local_memory: obj({ action: { type: 'string', enum: ['read', 'append', 'search'], description: 'Use only the fields for the selected action.' },
     text: { type: ['string', 'null'], maxLength: TEXT }, query: { type: ['string', 'null'], maxLength: SMALL },
@@ -742,19 +762,19 @@ const goalSchema = obj({ action: { type: 'string', enum: ['start', 'resume', 'st
 const MAIN_PROJECT_ACTIONS = ['status', 'start', 'stop', 'worker_models', 'doctor', 'recheck', 'reconcile_runs', 'result'];
 const mainProjectSchema = obj({
   action: { type: 'string', enum: MAIN_PROJECT_ACTIONS },
-  projectId: idSchema,
-  workerId: workerIdSchema,
-  model: { ...dispatchProperties.model, description: 'start only.' },
-  thinkingLevel: { ...dispatchProperties.thinkingLevel, description: 'start only.' },
-  timeoutSeconds: { ...int(60, 900), description: 'start only.' },
-  force: { type: 'boolean', description: 'stop only.' },
-  runId: { ...idSchema, description: 'recheck only.' },
-  runIds: { type: 'array', minItems: 1, maxItems: 64, items: { ...idSchema, pattern: '^run-[a-z0-9][a-z0-9-]{0,59}$' }, description: 'reconcile_runs only.' },
-  mode: { type: 'string', enum: ['inspect', 'apply'], description: 'reconcile_runs only.' },
-  factId: { ...fidSchema, description: 'result only (returns one complete fact).' },
-  cursor: { ...pagingProperties.cursor, description: 'result only.' },
-  limit: { ...pagingProperties.limit, description: 'result and worker_models only (1..64); omit on status/doctor.' },
-  offset: { ...int(0, Number.MAX_SAFE_INTEGER), description: 'worker_models only; omit on status/result.' },
+  projectId: nil(idSchema),
+  workerId: nil(workerIdSchema),
+  model: { ...nil(dispatchProperties.model), description: 'start only; null for other actions.' },
+  thinkingLevel: { ...nil(dispatchProperties.thinkingLevel), description: 'start only; null for other actions.' },
+  timeoutSeconds: { ...nil(int(60, 900)), description: 'start only; null for other actions.' },
+  force: { type: ['boolean', 'null'], description: 'stop only; null for other actions.' },
+  runId: { ...nil(idSchema), description: 'recheck only; null for other actions.' },
+  runIds: { ...nil({ type: 'array', minItems: 1, maxItems: 64, items: { ...idSchema, pattern: '^run-[a-z0-9][a-z0-9-]{0,59}$' } }), description: 'reconcile_runs only; null for other actions.' },
+  mode: { ...nil({ type: 'string', enum: ['inspect', 'apply'] }), description: 'reconcile_runs only; null for other actions.' },
+  factId: { ...nil(fidSchema), description: 'result only (returns one complete fact); null for other actions.' },
+  cursor: { ...nil(pagingProperties.cursor), description: 'result only; null for other actions.' },
+  limit: { ...nil(pagingProperties.limit), description: 'result and worker_models only (1..64); null for other actions.' },
+  offset: { ...nil(int(0, Number.MAX_SAFE_INTEGER)), description: 'worker_models only; null for other actions.' },
 }, ['action']);
 const actionSchemas = { math_research: schemas.math_research, math_project: projectSchema, math_project_main: mainProjectSchema, math_subgoal: schemas.math_subgoal, math_goal: goalSchema };
 const MAIN_GOAL_ACTIONS = ['status', 'resume', 'acknowledge', 'wait', 'continue_work', 'pause', 'stop', 'complete'];
@@ -1319,8 +1339,8 @@ export async function registerMathResearch(sdk, researchService, projects, { pap
   try {
     const subgoalIdSchema = { ...nil({ type: 'string', pattern: '^sg-[a-z0-9][a-z0-9-]{0,60}$' }),
       description: 'Optional active subgoalId (sg-*) to bind this worker to, or null to unbind. Multiple workers may bind to the same subgoalId. When bound, worker gm_add automatically stamps links.subgoal unless explicitly overridden.' };
-    const registeredSchemas = projects ? { ...schemas, math_assign: obj({ task: str(128 * 1024, true), workerId: workerIdSchema, ...dispatchProperties,
-      displayTitle: { type: 'string', description: WORKER_DISPLAY_TITLE_GUIDANCE }, subgoalId: subgoalIdSchema }, ['task']), math_project: projectSchema, math_project_main: mainProjectSchema, math_goal: goalSchema, math_goal_main: mainGoalSchema } : schemas;
+    const registeredSchemas = projects ? { ...schemas, math_assign: obj({ task: str(128 * 1024, true), workerId: nil(workerIdSchema), model: nil(dispatchProperties.model), thinkingLevel: nil(dispatchProperties.thinkingLevel),
+      displayTitle: { ...nil({ type: 'string' }), description: WORKER_DISPLAY_TITLE_GUIDANCE }, subgoalId: subgoalIdSchema }, ['task']), math_project: projectSchema, math_project_main: mainProjectSchema, math_goal: goalSchema, math_goal_main: mainGoalSchema } : schemas;
     for (const [name, parameters] of Object.entries(registeredSchemas)) {
       const description = projects && name === 'math_assign'
         ? descriptions.math_assign + ' ' + WORKER_DISPLAY_TITLE_GUIDANCE

@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
+import { createHash } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { normalizeToolInput, exampleForTool } from '../packages/hana-math/tool-normalizer.mjs';
 import { EXPLORE_APP_READ_TOOLS } from '../packages/hana-math/explorer-service.mjs';
@@ -39,6 +40,8 @@ function walkFiles(dir) {
 
 test('all 9 role cards meet strict byte budgets, preserve core invariants, and have zero legacy residue', () => {
   let totalAgentsBytes = 0;
+  const profileSrc = fs.readFileSync(path.join(pkgRoot, 'profile-service.mjs'), 'utf8');
+  const sha256Trim = (s) => createHash('sha256').update(String(s ?? '').replace(/\r\n/g, '\n').trim()).digest('hex');
   for (const [role, maxBytes] of Object.entries(ROLE_CARD_BUDGETS)) {
     const cardPath = path.join(pkgRoot, 'roles', role, 'card.json');
     const raw = fs.readFileSync(cardPath, 'utf8');
@@ -47,6 +50,8 @@ test('all 9 role cards meet strict byte budgets, preserve core invariants, and h
     totalAgentsBytes += agentsBytes;
     assert.ok(agentsBytes <= maxBytes, `role ${role} prompts.agents ${agentsBytes}B exceeds budget ${maxBytes}B`);
     assert.doesNotMatch(raw, LEGACY_BANNED_RE, `role ${role} card contains legacy residue`);
+    assert.ok(profileSrc.includes(sha256Trim(card.prompts.agents)), `role ${role} current agents SHA missing from KNOWN_BUILTIN_PROMPT_SHAS`);
+    assert.ok(profileSrc.includes(sha256Trim(card.prompts.identity)), `role ${role} current identity SHA missing from KNOWN_BUILTIN_PROMPT_SHAS`);
   }
   assert.ok(totalAgentsBytes <= 17500, `total role prompts.agents ${totalAgentsBytes}B exceeds 17.5KB budget`);
 

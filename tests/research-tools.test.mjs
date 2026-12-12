@@ -1037,8 +1037,8 @@ test('project worker selectors advertise exact IDs and reject malformed ones bef
   const f = await fixture(t, { nativeProjects: true }), project = f.tools.get('math_project').parameters;
   const assignment = f.tools.get('math_assign').parameters.properties.workerId;
   const accepted = Array.from({ length: 7 }, (_, i) => `worker-${i + 1}`);
-  assert.deepEqual(assignment, { type: 'string', enum: accepted });
-  assert.deepEqual(project.properties.workerId, assignment);
+  assert.deepEqual(assignment, { anyOf: [{ type: 'string', enum: accepted }, { type: 'null' }] });
+  assert.deepEqual(project.properties.workerId, { type: 'string', enum: accepted });
   const requests = [['math_assign', { task: 'opaque' }]];
   for (const action of ['start', 'stop', 'recheck']) {
     requests.push(['math_project', { action, projectId: PROJECT, ...(action === 'recheck' ? { runId: RUN } : {}) }]);
@@ -1080,7 +1080,7 @@ test('project worker root labels: math_assign advertises an optional project-onl
   const project = (await fixture(t, { nativeProjects: true })).tools.get('math_assign').parameters;
   const legacyFixture = await fixture(t), legacy = legacyFixture.tools.get('math_assign').parameters;
   assert.deepEqual(project.required, ['task']); assert.equal(project.additionalProperties, false);
-  assert.equal(project.properties.displayTitle?.type, 'string');
+  assert.ok(project.properties.displayTitle?.anyOf?.some(opt => opt.type === 'string'));
   assert.deepEqual(legacy.required, ['task']); assert.equal(Object.hasOwn(legacy.properties, 'displayTitle'), false);
   assert.equal((await legacyFixture.execute('math_assign', { task: 'Opaque instruction', displayTitle: 'Public title' })).isError, true);
   assert.deepEqual(legacyFixture.calls, []);

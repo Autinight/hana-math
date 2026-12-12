@@ -35,6 +35,7 @@ const KNOWN_BUILTIN_PROMPT_SHAS = Object.freeze({
     identity: new Set([
       '6efab6b274df0ae4df0f4ca591f71be0508f16f0cc444992796ddf1d2b230219',
       '39e198710e121c80f5ff1cf912d0f13f6c1c398ffa3661477864e21b5b0ddb82',
+      'dd893d447b9340d6b7c9cc849be0f320168b462411d1a864794faa1a82ddccaa',
     ]),
     agentsMd: new Set([
       'c7f5f38551fc2ebb65ebd8e4673a88d466126564642e1ac2cffc64cb3c672dbc',
@@ -47,6 +48,7 @@ const KNOWN_BUILTIN_PROMPT_SHAS = Object.freeze({
       'c93c008baa2ec35b9509f562a69b12d655fa4e9cb0fc4e704fe797e8e8f96158',
       'a0e0c82a2d33d23d6b09ce62a52b1caa56dff6e0a2af18ad4046ac3ed3d51860',
       '8883072caaef5721944ebd8ceb3068888ccb34748ae644aee226f2dc19e30d38',
+      'c13241b5ea0b617f49d6d473be9808b274337743590f850d2543f7ce7dd672d4',
       '9fcb0d63d131592bff4a338befd6aac2308275a77b58dd36e1b3fc62784a4fbd',
       'e00aad8f35953bb83df27110648a57d993174138d19a5d32e43cdbf88cc6614d',
     ]),
@@ -66,6 +68,7 @@ const KNOWN_BUILTIN_PROMPT_SHAS = Object.freeze({
       '2c18f9b76c7f774de2fe9d7ec5f495aa32587b0dc6e3603889e5b644530baefe',
       'f0dcf5a6bbf96104fc502f703cc2a6dd744244c334ace6bd51ced0ed8036f7ed',
       '09ac476da4c99ea16412a3c68ac051dedcb839ef2e928187eabcb971106ffe21',
+      '6b59819aaff009c1b83604d4162c84c801577fc0d42a53253499f8414e95eb4d',
       '727c5454d28e01a16a9a4a1dc951d788fced1f944c6d6fbc6ac080ad45efea3c',
       'd717980ba1dc4d30c5cd847eb41e56efb5c5fe55c9ed3f9765b8cea8fd4372ab',
     ]),
@@ -80,6 +83,7 @@ const KNOWN_BUILTIN_PROMPT_SHAS = Object.freeze({
       '3b2515bbdaf22cecede7c7914b5700dbba7e7ea190055c8a78383ce542397c3d',
       'f862f2ad8bdc71b81bf03d362dfcddd23d89e4a8f2c2ebcfe0a1ff23778310fb',
       '784e80ac5625f4bacbada85a20ef7d2be6dbeaa89f08ca4842abbef93d10c67c',
+      '5ae8d3ef1519c05db3ddbcfe7817a2b50bafc2361743aa4cd42586571f250b62',
     ]),
   }),
   explorer: Object.freeze({
@@ -91,27 +95,68 @@ const KNOWN_BUILTIN_PROMPT_SHAS = Object.freeze({
       'eacd5fdccffec3c7eff9cfe1fe7a45aafd12ed1fb9e771cedc35763aa39cb288',
       'a40b6b5094bdcd00fd341569ad51f58f1699c9d88540ab60e3fb8fe49e0daf5e',
       '31337a9691f0dd774bd2cf55540ae7ef8da49049a6ad3eae2365479a7b54e779',
+      'da7e3b4917f9be4b9322606d299ef4800c8f6b747e5dd47c5e84cb5d9845ad28',
     ]),
   }),
   'paper-editor': Object.freeze({
-    identity: new Set(['8401064c05a71df5f97b74df97193a66eb81b681f56cb2b66178bf17cd43c82d']),
-    agentsMd: new Set(['1a706506624f575b01c1d2bdee0ffc758331388356fb7724b434849a20dfda31']),
+    identity: new Set([
+      '8401064c05a71df5f97b74df97193a66eb81b681f56cb2b66178bf17cd43c82d',
+      '4cfc809f7d66f6cf72b4be520deb82a0c5c95a867070f18a6e119fb66a43f442',
+      '1ea00cc4bd08ec93ff8d5b6c30b0af1b2ddaed506d1f29df02f2b68ef23bb176',
+    ]),
+    agentsMd: new Set([
+      '1a706506624f575b01c1d2bdee0ffc758331388356fb7724b434849a20dfda31',
+      '8170a264213de6bd6e2a93ef4374197ea494a072cda6c437bb988eb597b1b28c',
+      '3e0026c07db345bc453b6b80b87a66b410613f3c7f2cb4bc0493cb88026e1bb4',
+    ]),
   }),
   'paper-writer': Object.freeze({
-    identity: new Set(['cde959a2db77679a9e7ecb927048522d66b9d1f8d1f31576ddd6dda08bf0bd68']),
-    agentsMd: new Set(['468956c17b9c626551223ecac7cbab70d1b69f8b75f8dd9d87f4b9e5ec0edb8f']),
+    identity: new Set([
+      'cde959a2db77679a9e7ecb927048522d66b9d1f8d1f31576ddd6dda08bf0bd68',
+      'e664b22fe53c7c7206c11fd8670c6a0203dce460f929373d492b1529ed76201b',
+      '578c6170b62a82561068b735e3aab4c1cab15b720a330d1279a41db148563ae1',
+    ]),
+    agentsMd: new Set([
+      '468956c17b9c626551223ecac7cbab70d1b69f8b75f8dd9d87f4b9e5ec0edb8f',
+      '6e9911f4adc3a49ea1553b59c64d74e8e602250bef42a1c3177fd0113905a46a',
+      'd8f5fa798a1c9490ac09d2d9157f884463e73aa50ffbca60f4f6d0a7c048a5ed',
+    ]),
   }),
   'paper-referee': Object.freeze({
-    identity: new Set(['b25e822e49c3e636988085bbb053b11615ef8991186d10166dec0d10f2573cf5']),
-    agentsMd: new Set(['caf154ff35478e0dcf706817528fe8c53b5f1fd1cc05c00d64e3f59382963ba3']),
+    identity: new Set([
+      'b25e822e49c3e636988085bbb053b11615ef8991186d10166dec0d10f2573cf5',
+      '82912f619acc269fa88af78ef03542b71fe48de2943343d389d03025741a746f',
+      '2eec8efe197f90249c651aa1e534b4727bdd3332d5e5dd995ec0d76e822862ef',
+    ]),
+    agentsMd: new Set([
+      'caf154ff35478e0dcf706817528fe8c53b5f1fd1cc05c00d64e3f59382963ba3',
+      '6e6528889fc3bf629a9ee1e4912be76a1755e037802d983c0f944b7ac4b7bd26',
+      '990be626221c2ec9fc51124b40f74b4bd1cc7a9f83fcf966bc74af5418c58d2c',
+    ]),
   }),
   'paper-citation': Object.freeze({
-    identity: new Set(['d33fb881f30be018593c7a4f79f01176992a9ef9ede2282e960465bb9415b1d6']),
-    agentsMd: new Set(['eb038e1a998ab11a9500252a2d1c8a34d8291e9e8f715b3b04709683ea4397c0']),
+    identity: new Set([
+      'd33fb881f30be018593c7a4f79f01176992a9ef9ede2282e960465bb9415b1d6',
+      '4559bdcd5ea0aae7cd37c408e029ed1941c2aaf1017e9735e7735f91aa9db9e1',
+      'dccac06856f1ee86ed5198312eeb2efec04bf4348b09de44ce76adf13ef75ebb',
+    ]),
+    agentsMd: new Set([
+      'eb038e1a998ab11a9500252a2d1c8a34d8291e9e8f715b3b04709683ea4397c0',
+      '9ba1bf6aa4aaf1c966565aa132c7099a67ce9c5ab6fc66005cb6a66758cd5a93',
+      '026a581eac1f89c5f711a2068ec6d7a8d7c9849ddc4debc5cd70bb209d019ef4',
+    ]),
   }),
   'paper-reader': Object.freeze({
-    identity: new Set(['0a61ebb15a0ae33290610b5c5370fe1a54dd997da75fb976441222cdc2fda533']),
-    agentsMd: new Set(['00da2fc115f4f499f72b9bfa579e70dd243555bb8f964f9552f4e3c88106a4b8']),
+    identity: new Set([
+      '0a61ebb15a0ae33290610b5c5370fe1a54dd997da75fb976441222cdc2fda533',
+      '8232be437f255f2e2371af8c54838709aad50a9a1e87cb579dd8f4524db977fe',
+      'aaec248a99c676de4168b21448f9d30a230249c9454c44734a87acd125fabf1a',
+    ]),
+    agentsMd: new Set([
+      '00da2fc115f4f499f72b9bfa579e70dd243555bb8f964f9552f4e3c88106a4b8',
+      'cf2570ddae7ad1616032ecbee0b44494b9aee8f6c07741d08a6b1ab445479327',
+      '6b0c5c9808aaa64d08eb7e0c40fef89bac3ddfbf6764defd2d0f99677e93159f',
+    ]),
   }),
 });
 

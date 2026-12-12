@@ -77,7 +77,7 @@ test('math_project_main exposes only the 8 Main-legal actions and blocks creator
   const noop = async () => ({});
   const researchStub = { run: noop, status: noop, setupStatus: noop, setToolMode: noop, result: noop, stop: noop, invoke: noop, recordSubmissionInputRejection: noop };
   const projects = {
-    create: noop, list: noop, assign: noop, start: noop, stop: noop, result: noop, invoke: noop, handles: async () => false, goal: noop, mainGoal: noop,
+    create: noop, list: noop, assign: noop, start: noop, stop: noop, result: noop, invoke: noop, handles: async (ctx) => ctx.sessionPath === mainCtx.sessionPath, goal: noop, mainGoal: noop,
     boundProjectId: (ctx) => (ctx.sessionPath === mainCtx.sessionPath ? PROJECT : null),
     async status(id) { calls.push(['status', id]); return { projectId: id, state: 'ready' }; },
     async dashboardOverview() { throw Object.assign(new Error('creator only'), { code: 'PROJECT_OWNER_DENIED' }); },
@@ -94,6 +94,70 @@ test('math_project_main exposes only the 8 Main-legal actions and blocks creator
     const okStatus = await mainTool.execute({ action: 'status', context: mainCtx });
     assert.equal(okStatus.isError, false);
     assert.deepEqual(calls, [['status', PROJECT]]);
+
+    // GPT strict-schema tolerance: every optional field is nullable AND unused declared fields
+    // (including non-null placeholders populated by strict providers) are stripped cleanly.
+    for (const [field, spec] of Object.entries(mainTool.parameters.properties)) {
+      if (field === 'action') continue;
+      const allowsNull = (Array.isArray(spec.type) && spec.type.includes('null'))
+        || (Array.isArray(spec.anyOf) && spec.anyOf.some(opt => opt.type === 'null'));
+      assert.ok(allowsNull, `math_project_main.${field} must allow null for strict-schema providers`);
+    }
+    const gptStrictStatus = await mainTool.execute({
+      action: 'status',
+      projectId: PROJECT,
+      workerId: 'worker-1',
+      model: { provider: 'openai', id: 'gpt-6.3-astra' },
+      thinkingLevel: '',
+      timeoutSeconds: 60,
+      force: false,
+      runId: '',
+      runIds: [],
+      mode: 'inspect',
+      factId: '',
+      cursor: '',
+      limit: 20,
+      offset: 0,
+      context: mainCtx,
+    });
+    assert.equal(gptStrictStatus.isError, false, 'math_project_main(status) must tolerate provider-populated unused fields');
+
+    const gptStrictNullStatus = await mainTool.execute({
+      action: 'status',
+      projectId: null,
+      workerId: null,
+      model: null,
+      thinkingLevel: null,
+      timeoutSeconds: null,
+      force: null,
+      runId: null,
+      runIds: null,
+      mode: null,
+      factId: null,
+      cursor: null,
+      limit: null,
+      offset: null,
+      context: mainCtx,
+    });
+    assert.equal(gptStrictNullStatus.isError, false, 'math_project_main(status) must tolerate all-null optional fields');
+
+    // Unknown fields outside mainProjectSchema must still be rejected
+    const unknownKey = await mainTool.execute({ action: 'status', projectId: PROJECT, bogusField: 123, context: mainCtx });
+    assert.equal(unknownKey.isError, true);
+    assert.equal(unknownKey.details.error.code, 'RESEARCH_TOOL_INVALID_INPUT');
+
+    // math_assign also tolerates null optional fields from strict-schema providers
+    const assignTool = tools.get('math_assign');
+    const gptStrictAssign = await assignTool.execute({
+      task: 'Prove lemma 1',
+      workerId: null,
+      model: null,
+      thinkingLevel: null,
+      displayTitle: null,
+      subgoalId: null,
+      context: mainCtx,
+    });
+    assert.equal(gptStrictAssign.isError, false, 'math_assign must tolerate null optional fields');
 
     // Physically rejects creator-only actions like dashboard_overview / finalize / summary / create
     for (const forbidden of ['dashboard_overview', 'dashboard_snapshot', 'create', 'finalize', 'summary', 'set_max_rounds', 'attach_reference']) {
