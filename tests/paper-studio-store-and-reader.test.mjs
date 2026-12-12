@@ -201,3 +201,45 @@ test('paper-source-reader computes multi-project closure, seeds narrative/notati
     await fs.rm(dataDir, { recursive: true, force: true });
   }
 });
+
+test('listFiles skips atomic staging temp files, tolerates concurrent rename ENOENT, and still refuses symlinks', async () => {
+  const dataDir = await fs.mkdtemp(path.join(os.tmpdir(), 'hana-paper-store-race-'));
+  try {
+    const store = createPaperStore({ dataDir });
+    const created = await store.createPaper({
+      title: 'Concurrent Review Listing',
+      sources: [{ projectId: 'project-race', label: 'Race', headlineFactIds: ['0123456789abcdef'] }],
+    });
+    const pid = created.paperId;
+    const reviewsDir = store.absolutePath(pid, 'versions/v1/reviews');
+    await fs.mkdir(reviewsDir, { recursive: true });
+
+    // 1) Transient atomic staging file (<name>.<uuid>.tmp) must never appear in listFiles
+    const tmpName = 'referee-round-1.json.12345678-1234-4123-8123-123456789abc.tmp';
+    await fs.writeFile(path.join(reviewsDir, tmpName), '{"partial":true}', 'utf8');
+    await store.writeJson(pid, 'versions/v1/reviews/citation-round-1.json', { round: 1, verdict: 'pass' });
+    const listedWithTmp = await store.listFiles(pid, 'versions/v1/reviews');
+    assert.deepEqual(listedWithTmp, ['versions/v1/reviews/citation-round-1.json']);
+    await fs.unlink(path.join(reviewsDir, tmpName));
+
+    // 2) Parallel atomic writes + concurrent listFiles must never throw ENOENT or leak .tmp names
+    const ops = [];
+    for (let i = 0; i < 30; i++) {
+      ops.push(store.writeJson(pid, `versions/v1/reviews/referee-round-${(i % 5) + 1}.json`, { round: (i % 5) + 1, iter: i }));
+      ops.push(store.listFiles(pid, 'versions/v1/reviews').then((files) => {
+        for (const f of files) assert.equal(f.endsWith('.tmp'), false, `Transient temp file leaked: ${f}`);
+      }));
+    }
+    await Promise.all(ops);
+
+    // 3) Symlinks remain strictly refused even when named like an atomic staging temp file
+    const symlinkPath = path.join(reviewsDir, 'evil.12345678-1234-4123-8123-123456789abc.tmp');
+    await fs.symlink('/etc/hosts', symlinkPath);
+    await assert.rejects(
+      () => store.listFiles(pid, 'versions/v1/reviews'),
+      (err) => err.code === 'PAPER_SYMLINK_REFUSED',
+    );
+  } finally {
+    await fs.rm(dataDir, { recursive: true, force: true });
+  }
+});

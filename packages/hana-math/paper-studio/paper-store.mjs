@@ -493,6 +493,8 @@ export function createPaperStore({ sdk = null, dataDir = sdk?.dataDir, store = n
   }
 
   /** Recursively list all regular files under a paper workspace (or a subdirectory of it), sorted lexicographically. */
+  const ATOMIC_STAGING_TMP_RE = /\.[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.tmp$/i;
+
   async function listFiles(paperId, subDir = '') {
     const pid = validatePaperId(paperId);
     const baseRel = subDir ? paperRel(pid, subDir) : paperRel(pid);
@@ -510,8 +512,16 @@ export function createPaperStore({ sdk = null, dataDir = sdk?.dataDir, store = n
       }
       entries.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
       for (const entry of entries) {
+        if (entry.isSymbolicLink()) throw fail('PAPER_SYMLINK_REFUSED', `Symlink refused at ${relPrefix}${entry.name}`);
+        if (ATOMIC_STAGING_TMP_RE.test(entry.name)) continue;
         const full = path.join(absDir, entry.name);
-        const stat = await fs.lstat(full);
+        let stat;
+        try {
+          stat = await fs.lstat(full);
+        } catch (error) {
+          if (error?.code === 'ENOENT') continue;
+          throw error;
+        }
         if (stat.isSymbolicLink()) throw fail('PAPER_SYMLINK_REFUSED', `Symlink refused at ${relPrefix}${entry.name}`);
         if (stat.isDirectory()) {
           await walk(full, `${relPrefix}${entry.name}/`);
