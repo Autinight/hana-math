@@ -6,7 +6,7 @@
 
 | 方向 | 状态 | 核心范围 | 详细文档 |
 | --- | --- | --- | --- |
-| **Proof Management & Refinement（证明管理与精炼）** | **设计定稿（v2.1 Frozen），待启动 Phase 1** | 以第一等对象 `Proof Artifact`（版本化证明闭包 $\operatorname{Cl}_V(R_V)$）为核心，分 4 阶段落地确定性提取、不可变快照 + 动态有效性双轨、基于闭包的精炼分支与自然精简、双形态导出及 Paper Studio 固定版本绑定 | [设计方案](design/proof-refinement.md) · [施工清单](proof-refinement-checklist.md) |
+| **Proof Management & Refinement（证明管理与精炼）** | **设计定稿（v2.2 Frozen），Phase 1 已验收，待启动 Phase 2** | 以第一等对象 `Proof Artifact`（版本化证明闭包 $\operatorname{Cl}_V(R_V)$）与 `verified / isCanonical / coversOriginalGoal` 三属性解耦为核心，分 4 阶段落地确定性提取、不可变快照 + 动态有效性双轨、基于闭包的精炼分支与自然精简、双形态导出及 Paper Studio 固定版本绑定 | [设计方案](design/proof-refinement.md) · [施工清单](proof-refinement-checklist.md) |
 | **数学生涯系统（含全局发现沉淀）** | **滞后规划** | 跨项目长期研究脉络、独立发现沉淀与候选新课题孵化；与证明精炼系统保持松耦合 `Discovery Review` 预留接口 | 待通盘设计 |
 
 ## 已落地里程碑

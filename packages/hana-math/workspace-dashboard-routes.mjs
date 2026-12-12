@@ -297,13 +297,16 @@ export function registerWorkspaceDashboardRoutes(app, dashboard) {
       let body;
       try { body = await request.json(); } catch { return packet(unavailable, 400); }
       if (!guard()) return packet(unavailable, 403);
+      const restoreKeys = body && typeof body === 'object' && !Array.isArray(body) ? Object.keys(body) : [];
+      const target = restoreKeys.includes('target') ? body.target : 'auto';
       if (!body || typeof body !== 'object' || Array.isArray(body) || body.confirm !== true
-        || Object.keys(body).length !== 1) {
-        return packet({ ok: false, error: { code: 'PROOF_RESTORE_CONFIRMATION_REQUIRED', message: 'Explicit user confirmation ({ confirm: true }) is required.' } }, 400);
+        || !restoreKeys.every(k => k === 'confirm' || k === 'target')
+        || !['auto', 'canonical', 'family'].includes(target)) {
+        return packet({ ok: false, error: { code: 'PROOF_RESTORE_CONFIRMATION_REQUIRED', message: 'Explicit user confirmation ({ confirm: true, target? }) is required.' } }, 400);
       }
       if (typeof dashboard?.restoreProofArtifact !== 'function') return packet(unavailable, 503);
       try {
-        const result = await dashboard.restoreProofArtifact(match[1], guard, stamp.principal.credentialId);
+        const result = await dashboard.restoreProofArtifact(match[1], guard, stamp.principal.credentialId, target);
         if (!guard()) return packet(unavailable, 403);
         if (result?.state === 'unavailable') return packet(unavailable, 409);
         return packet(result, 200);

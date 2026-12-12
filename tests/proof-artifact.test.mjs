@@ -181,7 +181,7 @@ test('Phase 1B: 3-row permission matrix, isomorphic Test A/B/C closures, and str
       }),
     });
 
-    // --- Unfinished project: Test A (7-fact independent_result closure) ---
+    // --- Unfinished (paused) project: Test A (7-fact independent_result closure) ---
     const resA = await svc.extract({
       projectId: pid,
       artifactKind: 'independent_result',
@@ -190,12 +190,13 @@ test('Phase 1B: 3-row permission matrix, isomorphic Test A/B/C closures, and str
       title: 'Theta-Graph Rigidity',
     });
     assert.equal(resA.artifact.artifactKind, 'independent_result');
+    assert.equal(resA.artifact.coversOriginalGoal, false, 'v2.2: independent_result always has coversOriginalGoal: false');
     assert.equal(resA.artifact.proofManifest.factCount, 7, 'Test A closure must contain exactly 7 facts');
-    assert.equal(resA.canonicalArtifactId, null, 'independent_result must never become canonical');
+    assert.equal(resA.canonicalArtifactId, null, 'setCanonical omitted/false must leave canonicalArtifactId null');
     assert.equal(resA.permissions.canExtractIndependent, true);
     assert.equal(resA.permissions.canExtractGoalProof, false);
-    assert.equal(resA.permissions.canPromoteCanonical, false);
-    assert.equal(resA.permissions.canRefine, false);
+    assert.equal(resA.permissions.canPromoteCanonical, true, 'v2.2: user may explicitly promote valid independent_result to Canonical');
+    assert.equal(resA.permissions.canRefine, true, 'v2.2: paused project permits isolated refinement');
     // Test C: faithful inclusion of spectral predecessor fDirichlet, and exclusion of unrelated branches
     const closureA = new Set(resA.artifact.proofManifest.closureFactIds);
     assert.equal(closureA.has(env.facts.fDirichlet), true, 'Test C: must faithfully keep declared spectral predecessor');
@@ -211,7 +212,7 @@ test('Phase 1B: 3-row permission matrix, isomorphic Test A/B/C closures, and str
     });
     assert.equal(resB.artifact.proofManifest.factCount, 8, 'Test B multi-root union must deduplicate shared predecessor to 8 facts');
 
-    // --- Unfinished project MUST refuse goal_proof and setCanonical ---
+    // --- Unfinished project MUST still refuse goal_proof (coversOriginalGoal: true requires completed + evidence) ---
     await assert.rejects(
       () => svc.extract({
         projectId: pid,
@@ -221,16 +222,24 @@ test('Phase 1B: 3-row permission matrix, isomorphic Test A/B/C closures, and str
       }),
       (err) => err.code === 'PROOF_GOAL_REQUIRES_COMPLETED_PROJECT',
     );
-    await assert.rejects(
-      () => svc.extract({
-        projectId: pid,
-        artifactKind: 'independent_result',
-        rootFactIds: [env.facts.fThetaRoot],
-        targetStatement: 'Attempt canonical promotion of independent result',
-        setCanonical: true,
-      }),
-      (err) => err.code === 'PROOF_CANONICAL_REQUIRES_GOAL_PROOF',
-    );
+    // v2.2: Explicit promotion of valid independent_result to Canonical Proof IS allowed on paused project
+    // with { verified: true, isCanonical: true, coversOriginalGoal: false }, without mutating original Goal state!
+    const canonInd = await svc.extract({
+      projectId: pid,
+      artifactKind: 'independent_result',
+      rootFactIds: [env.facts.fThetaRoot],
+      targetStatement: 'θ 图刚性与正高度合并端对',
+      setCanonical: true,
+    });
+    assert.equal(canonInd.canonicalArtifactId, canonInd.artifact.artifactId);
+    assert.equal(canonInd.artifact.isCanonical, true);
+    assert.equal(canonInd.artifact.coversOriginalGoal, false);
+    assert.equal(projectState, 'paused', 'Promoting independent_result must never mutate original Goal state');
+    // Active project disables refinement until paused/stopped
+    projectState = 'active';
+    const activeList = await svc.list({ projectId: pid });
+    assert.equal(activeList.permissions.isActiveGoal, true);
+    assert.equal(activeList.permissions.canRefine, false, 'active project must pause/stop before refinement');
 
     // --- Completed project: strict target-coverage gate (§1B + Blocker 01) ---
     projectState = 'completed';
@@ -310,7 +319,8 @@ test('Phase 1B: 3-row permission matrix, isomorphic Test A/B/C closures, and str
       (err) => err.code === 'PROOF_TARGET_COVERAGE_INCOMPLETE',
     );
 
-    // Major 01 regression: first goal_proof with setCanonical: false MUST NOT auto-promote Canonical Pointer!
+    // Major 01 regression: goal_proof with setCanonical: false MUST NOT overwrite existing Canonical Pointer!
+    const prevCanonBeforeCand = canonInd.artifact.artifactId;
     const goalCand = await svc.extract({
       projectId: pid,
       artifactKind: 'goal_proof',
@@ -319,8 +329,9 @@ test('Phase 1B: 3-row permission matrix, isomorphic Test A/B/C closures, and str
       coverageBasis: 'verified_concluding_fact',
       setCanonical: false,
     });
-    assert.equal(goalCand.canonicalArtifactId, null, 'Major 01: setCanonical:false on first goal_proof must leave Canonical Pointer null');
+    assert.equal(goalCand.canonicalArtifactId, prevCanonBeforeCand, 'Major 01: setCanonical:false must not overwrite Canonical Pointer');
     assert.equal(goalCand.artifact.isCanonical, false);
+    assert.equal(goalCand.artifact.coversOriginalGoal, true);
     assert.equal(goalCand.artifact.validationSnapshot.coverageEvidence.basis, 'goal_completion_exact_statement');
 
     // Valid goal_proof with explicit setCanonical: true promotes Canonical Pointer
@@ -333,22 +344,22 @@ test('Phase 1B: 3-row permission matrix, isomorphic Test A/B/C closures, and str
       setCanonical: true,
     });
     assert.equal(goalV1.artifact.artifactKind, 'goal_proof');
+    assert.equal(goalV1.artifact.coversOriginalGoal, true);
     assert.equal(goalV1.artifact.artifactFamilyId, GOAL_PROOF_FAMILY_ID);
     assert.equal(goalV1.canonicalArtifactId, goalV1.artifact.artifactId);
     assert.equal(goalV1.artifact.validationSnapshot.targetCoverageVerified, true);
     assert.equal(goalV1.permissions.canRefine, true);
 
-    // Completed project still forbids promoting independent_result to Canonical
-    await assert.rejects(
-      () => svc.extract({
-        projectId: pid,
-        artifactKind: 'independent_result',
-        rootFactIds: [env.facts.fVarRoot],
-        targetStatement: 'Variational formula',
-        setCanonical: true,
-      }),
-      (err) => err.code === 'PROOF_CANONICAL_REQUIRES_GOAL_PROOF',
-    );
+    // v2.2: Completed project also permits explicitly promoting an independent_result to Canonical while keeping coversOriginalGoal: false
+    const promotedIndCompleted = await svc.extract({
+      projectId: pid,
+      artifactKind: 'independent_result',
+      rootFactIds: [env.facts.fVarRoot],
+      targetStatement: 'Variational formula',
+      setCanonical: true,
+    });
+    assert.equal(promotedIndCompleted.canonicalArtifactId, promotedIndCompleted.artifact.artifactId);
+    assert.equal(promotedIndCompleted.artifact.coversOriginalGoal, false);
 
     await svc.dispose();
   } finally {
@@ -420,14 +431,20 @@ test('Phase 1B: multi-family independent evolution, dual Restore semantics, revo
     assert.deepEqual(diff.structural.removedFactIds, []);
     assert.equal(diff.metrics.factCountDelta, 1);
 
-    // Dual Restore #1: restoring independent family A to v1.0 MUST NOT touch project Canonical Pointer!
+    // Dual Restore #1: default/family restore on independent_result MUST NOT touch project Canonical Pointer!
     const restFam = await svc.restore({ projectId: pid, artifactId: famA1.artifact.artifactId });
-    assert.equal(restFam.canonicalArtifactId, g2.artifact.artifactId, 'Restoring independent_result must not touch Canonical Pointer');
+    assert.equal(restFam.canonicalArtifactId, g2.artifact.artifactId, 'Family restore of independent_result must not touch Canonical Pointer');
     assert.equal(restFam.familyCurrentArtifactId, famA1.artifact.artifactId);
+
+    // Dual Restore #1b (v2.2): explicit target:'canonical' promotes independent_result to Canonical with coversOriginalGoal: false
+    const promoteFamCanon = await svc.restore({ projectId: pid, artifactId: famA1.artifact.artifactId, target: 'canonical' });
+    assert.equal(promoteFamCanon.canonicalArtifactId, famA1.artifact.artifactId);
+    assert.equal(promoteFamCanon.coversOriginalGoal, false);
 
     // Dual Restore #2: restoring goal_proof v1.0 updates Canonical Pointer without deleting v1.1 or touching family A
     const restGoal = await svc.restore({ projectId: pid, artifactId: g1.artifact.artifactId });
     assert.equal(restGoal.canonicalArtifactId, g1.artifact.artifactId);
+    assert.equal(restGoal.coversOriginalGoal, true);
     const listedBeforeRevoke = await svc.list({ projectId: pid });
     assert.equal(listedBeforeRevoke.artifacts.length, 4, 'Restore must never delete historical versions');
     assert.equal(listedBeforeRevoke.families[famA1.artifact.artifactFamilyId].currentArtifactId, famA1.artifact.artifactId);

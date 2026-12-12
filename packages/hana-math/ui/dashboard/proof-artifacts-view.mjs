@@ -86,16 +86,17 @@ export function createProofArtifactsController({
     permissions: {
       projectState: 'unknown',
       isCompleted: false,
+      isActiveGoal: false,
       canExtractIndependent: true,
       canExtractGoalProof: false,
-      canPromoteCanonical: false,
-      canRefine: false,
+      canPromoteCanonical: true,
+      canRefine: true,
       completionFactIds: [],
     },
     selectedRoots: [],
     highlightedArtifactId: null,
     closureViewMode: null, // null | 'highlight' | 'isolate'
-    pendingConfirmArtifactId: null,
+    pendingConfirm: null, // { artifactId, target: 'canonical' | 'family' }
   };
   let formDraft = {
     artifactKind: 'independent_result',
@@ -181,7 +182,7 @@ export function createProofArtifactsController({
       selectedRoots: [],
       highlightedArtifactId: null,
       closureViewMode: null,
-      pendingConfirmArtifactId: null,
+      pendingConfirm: null,
     };
     formDraft = {
       artifactKind: 'independent_result',
@@ -307,10 +308,10 @@ export function createProofArtifactsController({
       artifactKind: kind,
       rootFactIds: [...state.selectedRoots],
       targetStatement: stmt,
+      setCanonical: Boolean(formDraft.setCanonical),
       ...(formDraft.title.trim() ? { title: formDraft.title.trim() } : {}),
       ...(kind === 'goal_proof' ? {
         coverageBasis: 'verified_concluding_fact',
-        setCanonical: Boolean(formDraft.setCanonical),
         concludingFactId: concludingId,
       } : {}),
     };
@@ -377,8 +378,8 @@ export function createProofArtifactsController({
     }
   }
 
-  async function executeRestore(artifact) {
-    state.pendingConfirmArtifactId = null;
+  async function executeRestore(artifact, target = 'canonical') {
+    state.pendingConfirm = null;
     state.error = null;
     state.statusMessage = `正在复核依赖并切换至 ${artifact.displayVersion}…`;
     render();
@@ -386,7 +387,7 @@ export function createProofArtifactsController({
       const res = await fetchApi(`${PREFIX}/${artifact.artifactId}/restore`, {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ confirm: true }),
+        body: JSON.stringify({ confirm: true, target }),
       });
       const body = await res.json().catch(() => ({}));
       if (!res.ok) {
@@ -395,9 +396,8 @@ export function createProofArtifactsController({
         render();
         return;
       }
-      const isGoal = artifact.artifactKind === 'goal_proof';
-      state.statusMessage = isGoal
-        ? `已将 ${artifact.displayVersion} 设为本项目规范证明（历史版本均已保留）`
+      state.statusMessage = target === 'canonical'
+        ? `已将 ${artifact.displayVersion} 设为本项目主维护规范版（历史版本保留，原 Goal 状态不变）`
         : `已将 ${artifact.displayVersion} 设为该谱系当前版本`;
       await refresh(state.projectId);
     } catch {
@@ -424,8 +424,10 @@ export function createProofArtifactsController({
 
     const permBanner = el('div', `pa-perm-banner ${perms.isCompleted ? 'is-completed' : 'is-unfinished'}`);
     permBanner.textContent = perms.isCompleted
-      ? '已完成项目 · 支持提取独立成果与规范证明，支持切换规范版与独立导出。'
-      : `未完成项目（${perms.projectState}）· 允许提取、高亮与导出独立成果；规范证明与证明精炼需项目完成后启用。`;
+      ? '已完成项目 · 支持提取独立成果与原 Goal 证明、显式设为项目规范版与独立导出。'
+      : perms.isActiveGoal
+        ? '研究进行中（active）· 支持提取独立成果、显式设为项目规范版与导出（不影响原 Goal）；启动证明精炼需先暂停原 Goal。'
+        : `非运行中项目（${perms.projectState}）· 支持提取独立成果、显式设为项目主维护规范版与导出（不改原 Goal 状态）；Phase 2 起支持直接精炼。`;
     hostEl.appendChild(permBanner);
 
     if (state.error) hostEl.appendChild(el('div', 'pa-alert pa-alert-error', state.error));
@@ -561,20 +563,16 @@ export function createProofArtifactsController({
     extractBtn.onclick = () => handleExtract();
     actionsRow.appendChild(extractBtn);
 
-    const promoteBtn = el('button', 'pa-btn pa-btn-muted', '设为规范证明');
+    const promoteBtn = el('button', `pa-btn${formDraft.setCanonical ? ' is-active' : ''}`,
+      formDraft.setCanonical ? '✓ 提取并设为规范版' : '提取并设为规范版');
     promoteBtn.type = 'button';
     promoteBtn.dataset.action = 'promote-canonical';
-    if (!perms.canPromoteCanonical) {
-      promoteBtn.disabled = true;
-      promoteBtn.title = '未完成项目禁止将成果设为项目规范证明';
-    } else {
-      promoteBtn.disabled = formDraft.artifactKind !== 'goal_proof';
-      promoteBtn.textContent = formDraft.setCanonical ? '✓ 提取并设为规范证明' : '设为规范证明';
-      promoteBtn.onclick = () => {
-        formDraft.setCanonical = !formDraft.setCanonical;
-        render();
-      };
-    }
+    promoteBtn.disabled = !perms.canPromoteCanonical;
+    promoteBtn.title = '显式将本次提取成果设为本项目当前主维护规范版（不改变原 Goal 状态）';
+    promoteBtn.onclick = () => {
+      formDraft.setCanonical = !formDraft.setCanonical;
+      render();
+    };
     actionsRow.appendChild(promoteBtn);
 
     const refineBtn = el('button', 'pa-btn pa-btn-muted', '启动证明精炼');
@@ -582,8 +580,8 @@ export function createProofArtifactsController({
     refineBtn.dataset.action = 'start-refinement';
     refineBtn.disabled = true;
     refineBtn.title = perms.canRefine
-      ? '证明精炼分支将在 Phase 2 开放'
-      : '未完成项目禁止启动证明精炼（仅已完成项目可用）';
+      ? '证明精炼分支将在 Phase 2 开放（当前项目状态已满足精炼条件）'
+      : '原 Goal 正在运行中（active），请先暂停或完成原 Goal 后再启动精炼';
     actionsRow.appendChild(refineBtn);
 
     form.appendChild(actionsRow);
@@ -600,11 +598,12 @@ export function createProofArtifactsController({
 
     const list = el('div', 'pa-list');
     for (const a of state.artifacts) {
+      const coversGoal = a.coversOriginalGoal === true;
       const card = el('div', `pa-card${a.isCanonical ? ' is-canonical' : ''}${state.highlightedArtifactId === a.artifactId ? ' is-highlighted' : ''}`);
       const cardHead = el('div', 'pa-card-head');
       cardHead.appendChild(el('span', 'pa-ver', a.displayVersion || 'v1.0'));
-      cardHead.appendChild(el('span', `pa-kind ${a.artifactKind === 'goal_proof' ? 'is-goal' : 'is-ind'}`,
-        a.artifactKind === 'goal_proof' ? '规范目标证明' : '独立成果'));
+      cardHead.appendChild(el('span', `pa-kind ${coversGoal ? 'is-goal' : 'is-ind'}`,
+        coversGoal ? '覆盖原 Goal' : '独立成果'));
       if (a.isCanonical) cardHead.appendChild(el('span', 'pa-badge-canon', '★ Canonical'));
       else if (a.isFamilyCurrent && a.artifactKind === 'independent_result') {
         cardHead.appendChild(el('span', 'pa-badge-fam', '当前谱系版'));
@@ -659,43 +658,58 @@ export function createProofArtifactsController({
       btnRow.appendChild(expBtn);
 
       const isGoal = a.artifactKind === 'goal_proof';
-      const isCurrent = isGoal ? a.isCanonical : a.isFamilyCurrent;
-      const canSwitch = !isCurrent && a.currentValidity?.status === 'valid'
-        && (!isGoal || perms.isCompleted);
-      const switchLabel = isGoal
-        ? (isCurrent ? '已是规范版' : '设为规范版')
-        : (isCurrent ? '已是当前版' : '设为当前版');
-      const switchBtn = el('button', `pa-btn${state.pendingConfirmArtifactId === a.artifactId ? ' is-active' : ''}`, switchLabel);
-      switchBtn.type = 'button';
-      switchBtn.dataset.action = 'switch-version';
-      switchBtn.disabled = !canSwitch;
-      if (isCurrent) switchBtn.title = isGoal ? '已是当前项目规范证明' : '已是该谱系当前版本';
-      else if (a.currentValidity?.status !== 'valid') switchBtn.title = '含已撤销或失效依赖，禁止切换';
-      switchBtn.onclick = () => {
-        state.pendingConfirmArtifactId = state.pendingConfirmArtifactId === a.artifactId ? null : a.artifactId;
+      const isValid = a.currentValidity?.status === 'valid';
+      const canPromoteCanon = !a.isCanonical && isValid && (!isGoal || perms.isCompleted);
+      const isCanonConfirmOpen = state.pendingConfirm?.artifactId === a.artifactId && state.pendingConfirm?.target === 'canonical';
+      const canonBtn = el('button', `pa-btn${isCanonConfirmOpen ? ' is-active' : ''}`, a.isCanonical ? '已是规范版' : '设为规范版');
+      canonBtn.type = 'button';
+      canonBtn.dataset.action = 'switch-version';
+      canonBtn.disabled = !canPromoteCanon;
+      if (a.isCanonical) canonBtn.title = '已是当前项目主维护规范版';
+      else if (!isValid) canonBtn.title = '含已撤销或失效依赖，禁止切换';
+      canonBtn.onclick = () => {
+        state.pendingConfirm = isCanonConfirmOpen ? null : { artifactId: a.artifactId, target: 'canonical' };
         render();
       };
-      btnRow.appendChild(switchBtn);
+      btnRow.appendChild(canonBtn);
+
+      // For independent_result versions that are not current in their own family, allow family-only switch without touching Canonical
+      if (!isGoal && !a.isFamilyCurrent) {
+        const isFamConfirmOpen = state.pendingConfirm?.artifactId === a.artifactId && state.pendingConfirm?.target === 'family';
+        const famBtn = el('button', `pa-btn${isFamConfirmOpen ? ' is-active' : ''}`, '设为谱系版');
+        famBtn.type = 'button';
+        famBtn.dataset.action = 'switch-family-version';
+        famBtn.disabled = !isValid;
+        famBtn.title = isValid ? '仅切换该独立成果谱系的当前版本，不改动项目规范版' : '含已撤销或失效依赖，禁止切换';
+        famBtn.onclick = () => {
+          state.pendingConfirm = isFamConfirmOpen ? null : { artifactId: a.artifactId, target: 'family' };
+          render();
+        };
+        btnRow.appendChild(famBtn);
+      }
 
       card.appendChild(btnRow);
 
       // Inline two-step confirmation bar (safe inside Hana sandboxed iframes where window.confirm is blocked)
-      if (state.pendingConfirmArtifactId === a.artifactId && canSwitch) {
+      if (state.pendingConfirm?.artifactId === a.artifactId && isValid) {
+        const target = state.pendingConfirm.target;
         const confirmBar = el('div', 'pa-confirm-bar');
-        const msg = isGoal
-          ? `确认将 ${a.displayVersion} 设为本项目规范证明（Canonical Proof）？历史版本均会保留。`
-          : `确认将 ${a.displayVersion} 设为独立成果谱系 ${a.artifactFamilyId} 的当前版本？（不影响项目规范证明）`;
+        const msg = target === 'canonical'
+          ? (coversGoal
+            ? `确认将 ${a.displayVersion} 设为本项目规范版（Canonical Proof，覆盖原 Goal）？历史版本均会保留。`
+            : `确认将独立成果 ${a.displayVersion} 设为本项目主维护规范版（Canonical Proof，coversOriginalGoal: false）？不会改变原 Goal 状态，历史版本均会保留。`)
+          : `确认将 ${a.displayVersion} 设为独立成果谱系 ${a.artifactFamilyId} 的当前版本？（不影响项目规范版）`;
         confirmBar.appendChild(el('div', 'pa-confirm-msg', msg));
         const confirmActions = el('div', 'pa-confirm-actions');
         const okBtn = el('button', 'pa-btn pa-btn-primary', '确认切换');
         okBtn.type = 'button';
         okBtn.dataset.action = 'confirm-switch-version';
-        okBtn.onclick = () => executeRestore(a);
+        okBtn.onclick = () => executeRestore(a, target);
         const cancelBtn = el('button', 'pa-btn', '取消');
         cancelBtn.type = 'button';
         cancelBtn.dataset.action = 'cancel-switch-version';
         cancelBtn.onclick = () => {
-          state.pendingConfirmArtifactId = null;
+          state.pendingConfirm = null;
           render();
         };
         confirmActions.append(okBtn, cancelBtn);

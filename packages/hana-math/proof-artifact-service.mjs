@@ -251,12 +251,16 @@ function makeEmptyIndex(projectId) {
 }
 
 function summarizeArtifact(artifact) {
+  const coversOriginalGoal = typeof artifact.coversOriginalGoal === 'boolean'
+    ? artifact.coversOriginalGoal
+    : (artifact.artifactKind === 'goal_proof' && artifact.validationSnapshot?.targetCoverageVerified === true);
   return {
     artifactId: artifact.artifactId,
     artifactFamilyId: artifact.artifactFamilyId,
     projectId: artifact.projectId,
     goalId: artifact.goalId ?? null,
     artifactKind: artifact.artifactKind,
+    coversOriginalGoal,
     displayVersion: artifact.displayVersion,
     title: artifact.title ?? null,
     description: artifact.description ?? null,
@@ -277,15 +281,17 @@ function summarizeArtifact(artifact) {
 
 function permissionsForProjectState(projectState, completionFactIds = []) {
   const completed = projectState === 'completed';
+  const activeGoal = projectState === 'active';
   const normalizedIds = normalizeCompletionFactIds(completionFactIds);
   return Object.freeze({
     projectState: projectState || 'unknown',
     isCompleted: completed,
+    isActiveGoal: activeGoal,
     canExtractIndependent: true,
     canExtractGoalProof: completed,
-    canPromoteCanonical: completed,
-    canRefine: completed,
-    canRefineIndependent: completed,
+    canPromoteCanonical: true,
+    canRefine: !activeGoal,
+    canRefineIndependent: !activeGoal,
     canRefineGoalProof: completed,
     completionFactIds: Object.freeze(normalizedIds),
   });
@@ -618,15 +624,13 @@ export function createProofArtifactService({
       const projectInfo = await getProjectInfo(projectId);
       const isCompleted = projectInfo.state === 'completed';
 
-      // --- 3-row Permission Matrix ---
+      // --- v2.2 Permission Matrix (verified / isCanonical / coversOriginalGoal decoupled) ---
       if (artifactKind === 'goal_proof') {
         check(isCompleted, 'PROOF_GOAL_REQUIRES_COMPLETED_PROJECT',
-          `Cannot extract goal_proof while project state is "${projectInfo.state}". Only completed projects can establish a goal_proof; extract an independent_result instead.`);
+          `Cannot extract goal_proof while project state is "${projectInfo.state}". Only completed projects can establish a goal_proof (coversOriginalGoal: true); extract an independent_result instead.`);
         check(!requestedFamilyId || requestedFamilyId === GOAL_PROOF_FAMILY_ID,
           'PROOF_ARTIFACT_INVALID_INPUT', 'goal_proof must use the goal-proof lineage');
       } else {
-        check(!setCanonical, 'PROOF_CANONICAL_REQUIRES_GOAL_PROOF',
-          'independent_result cannot be promoted to project Canonical Proof');
         check(requestedFamilyId !== GOAL_PROOF_FAMILY_ID,
           'PROOF_ARTIFACT_INVALID_INPUT', 'independent_result cannot use the goal-proof lineage');
       }
@@ -752,6 +756,7 @@ export function createProofArtifactService({
         ? parentArtifactIds
         : (existingFamily?.currentArtifactId ? [existingFamily.currentArtifactId] : []);
 
+      const coversOriginalGoal = artifactKind === 'goal_proof' && targetCoverageVerified === true;
       const artifact = {
         schemaVersion: PROOF_ARTIFACT_SCHEMA_VERSION,
         artifactId,
@@ -759,6 +764,7 @@ export function createProofArtifactService({
         projectId,
         goalId: projectInfo.goalId ?? null,
         artifactKind,
+        coversOriginalGoal,
         displayVersion,
         title: title || (artifactKind === 'goal_proof'
           ? (projectInfo.title ? `${projectInfo.title} — Canonical Proof` : 'Canonical Goal Proof')
@@ -789,8 +795,9 @@ export function createProofArtifactService({
       // If a crash happens before index.json rename, index stays consistent (no dangling pointer).
       await atomicWriteJson(artifactPath(projectId, artifactId), rootDir, artifact);
 
-      // Major 01 fix: strictly respect explicit setCanonical (never silently promote on first goal_proof when false/omitted).
-      const promotedCanonical = artifactKind === 'goal_proof' && setCanonical === true;
+      // Major 01 + v2.2: strictly respect explicit setCanonical (never silently promote when false/omitted);
+      // any valid Artifact (goal_proof or independent_result) may be explicitly chosen as Canonical Proof.
+      const promotedCanonical = setCanonical === true;
 
       idx.artifacts[artifactId] = summarizeArtifact(artifact);
       if (!idx.families[artifactFamilyId]) {
@@ -882,8 +889,12 @@ export function createProofArtifactService({
         }
       }
       const family = idx.families[summary.artifactFamilyId];
+      const coversOriginalGoal = typeof summary.coversOriginalGoal === 'boolean'
+        ? summary.coversOriginalGoal
+        : (summary.artifactKind === 'goal_proof' && summary.validationSnapshot?.targetCoverageVerified === true);
       items.push({
         ...structuredClone(summary),
+        coversOriginalGoal,
         isCanonical: idx.canonicalArtifactId === summary.artifactId,
         isFamilyCurrent: family?.currentArtifactId === summary.artifactId,
         ...(currentValidity ? { currentValidity } : {}),
@@ -914,9 +925,13 @@ export function createProofArtifactService({
       ? await evaluateCurrentValidity(projectId, record)
       : null;
     const family = idx.families[record.artifactFamilyId];
+    const coversOriginalGoal = typeof record.coversOriginalGoal === 'boolean'
+      ? record.coversOriginalGoal
+      : (record.artifactKind === 'goal_proof' && record.validationSnapshot?.targetCoverageVerified === true);
     return {
       artifact: {
         ...structuredClone(record),
+        coversOriginalGoal,
         isCanonical: idx.canonicalArtifactId === artifactId,
         isFamilyCurrent: family?.currentArtifactId === artifactId,
         ...(currentValidity ? { currentValidity } : {}),
@@ -927,15 +942,20 @@ export function createProofArtifactService({
   }
 
   /**
-   * Restore a historical Proof Artifact version (dual semantics):
-   * - goal_proof: restores project Canonical Pointer; requires project completed, verified goal coverage, and live currentValidity === 'valid'.
-   * - independent_result: restores ONLY its own artifactFamilyId current pointer; NEVER mutates project Canonical Pointer; requires live currentValidity === 'valid'.
-   * Never deletes newer historical versions.
+   * Restore / switch active Proof Artifact version (v2.2 dual-scope semantics):
+   * - target: 'canonical' (or 'auto' for goal_proof): promotes any valid Artifact to project Canonical Pointer
+   *   (goal_proof re-checks completed + coverageEvidence; independent_result keeps coversOriginalGoal: false and
+   *   NEVER mutates original Goal state).
+   * - target: 'family' (or 'auto' for independent_result): restores ONLY its own artifactFamilyId current pointer
+   *   and NEVER touches project Canonical Pointer.
+   * Always re-verifies live currentValidity === 'valid' inside project lock; never deletes historical versions.
    */
-  async function restore({ projectId: rawProjectId, artifactId, actor = 'user' } = {}) {
+  async function restore({ projectId: rawProjectId, artifactId, actor = 'user', target = 'auto' } = {}) {
     assertOpen();
     const projectId = contextId(rawProjectId);
     const cleanActor = cleanText(actor, 128, 'PROOF_ARTIFACT_INVALID_INPUT', { singleLine: true }) || 'user';
+    check(['auto', 'canonical', 'family'].includes(target),
+      'PROOF_ARTIFACT_INVALID_INPUT', 'target must be "auto", "canonical", or "family"');
 
     return withProjectLock(projectId, async () => {
       assertOpen();
@@ -951,44 +971,50 @@ export function createProofArtifactService({
         { currentValidity: liveValidity });
 
       const now = new Date().toISOString();
-      let previousCanonicalId = idx.canonicalArtifactId;
-      let previousFamilyCurrentId = idx.families[record.artifactFamilyId]?.currentArtifactId ?? null;
+      const previousCanonicalId = idx.canonicalArtifactId;
+      const previousFamilyCurrentId = idx.families[record.artifactFamilyId]?.currentArtifactId ?? null;
+      const promoteCanonical = target === 'canonical' || (target === 'auto' && record.artifactKind === 'goal_proof');
+      const coversOriginalGoal = typeof record.coversOriginalGoal === 'boolean'
+        ? record.coversOriginalGoal
+        : (record.artifactKind === 'goal_proof' && record.validationSnapshot?.targetCoverageVerified === true);
 
-      if (record.artifactKind === 'goal_proof') {
-        check(projectInfo.state === 'completed', 'PROOF_GOAL_REQUIRES_COMPLETED_PROJECT',
-          'Cannot restore canonical goal_proof when project is not completed');
-        check(record.validationSnapshot?.targetCoverageVerified === true, 'PROOF_TARGET_COVERAGE_UNVERIFIED',
-          'Cannot restore goal_proof without verified target coverage');
-        // Blocker 01 fix: re-verify traceable Goal coverage evidence on every canonical restore.
-        const ev = record.validationSnapshot?.coverageEvidence;
-        check(isPlainObject(ev) && typeof ev.concludingFactId === 'string'
-          && typeof ev.concludingFactSha256 === 'string' && typeof ev.targetStatementSha256 === 'string',
-        'PROOF_TARGET_COVERAGE_UNVERIFIED',
-        'Historical goal_proof lacks traceable coverageEvidence and cannot be restored as Canonical Proof');
-        check(record.rootFactIds.includes(ev.concludingFactId)
-          && record.proofManifest?.factDigests?.[ev.concludingFactId] === ev.concludingFactSha256,
-        'PROOF_TARGET_COVERAGE_UNVERIFIED',
-        'goal_proof coverageEvidence concludingFactSha256 no longer matches manifest digest');
-        const expectedTargetSha = sha256Hex(Buffer.from(normalizeStatement(record.targetStatement), 'utf8'));
-        check(ev.targetStatementSha256 === expectedTargetSha, 'PROOF_TARGET_COVERAGE_UNVERIFIED',
-          'goal_proof coverageEvidence targetStatementSha256 mismatch');
-        if (projectInfo.goalId && ev.goalId) {
-          check(projectInfo.goalId === ev.goalId, 'PROOF_TARGET_COVERAGE_UNVERIFIED',
-            'goal_proof coverageEvidence goalId does not match current project Goal');
-        }
-        if (ev.basis === 'goal_completion_exact_statement') {
-          const cf = (record.facts || []).find((f) => f.factId === ev.concludingFactId);
-          check(cf && normalizeStatement(cf.statement) === normalizeStatement(record.targetStatement),
-            'PROOF_TARGET_COVERAGE_UNVERIFIED',
-            'goal_proof concluding fact statement no longer matches targetStatement');
-          const liveCompletionIds = normalizeCompletionFactIds(projectInfo.completionFactIds);
-          check(liveCompletionIds.includes(ev.concludingFactId),
-            'PROOF_TARGET_COVERAGE_UNVERIFIED',
-            'goal_proof concludingFactId is no longer present in authoritative Goal completion facts');
-        } else {
-          check(ev.basis === 'verifier_coverage_attestation' && typeof ev.verifierSessionId === 'string' && ev.verifierSessionId.length > 0,
-            'PROOF_TARGET_COVERAGE_UNVERIFIED',
-            'Unrecognized goal_proof coverageEvidence basis');
+      if (promoteCanonical) {
+        if (record.artifactKind === 'goal_proof') {
+          check(projectInfo.state === 'completed', 'PROOF_GOAL_REQUIRES_COMPLETED_PROJECT',
+            'Cannot restore canonical goal_proof when project is not completed');
+          check(record.validationSnapshot?.targetCoverageVerified === true, 'PROOF_TARGET_COVERAGE_UNVERIFIED',
+            'Cannot restore goal_proof without verified target coverage');
+          // Blocker 01: re-verify traceable Goal coverage evidence on every goal_proof canonical restore.
+          const ev = record.validationSnapshot?.coverageEvidence;
+          check(isPlainObject(ev) && typeof ev.concludingFactId === 'string'
+            && typeof ev.concludingFactSha256 === 'string' && typeof ev.targetStatementSha256 === 'string',
+          'PROOF_TARGET_COVERAGE_UNVERIFIED',
+          'Historical goal_proof lacks traceable coverageEvidence and cannot be restored as Canonical Proof');
+          check(record.rootFactIds.includes(ev.concludingFactId)
+            && record.proofManifest?.factDigests?.[ev.concludingFactId] === ev.concludingFactSha256,
+          'PROOF_TARGET_COVERAGE_UNVERIFIED',
+          'goal_proof coverageEvidence concludingFactSha256 no longer matches manifest digest');
+          const expectedTargetSha = sha256Hex(Buffer.from(normalizeStatement(record.targetStatement), 'utf8'));
+          check(ev.targetStatementSha256 === expectedTargetSha, 'PROOF_TARGET_COVERAGE_UNVERIFIED',
+            'goal_proof coverageEvidence targetStatementSha256 mismatch');
+          if (projectInfo.goalId && ev.goalId) {
+            check(projectInfo.goalId === ev.goalId, 'PROOF_TARGET_COVERAGE_UNVERIFIED',
+              'goal_proof coverageEvidence goalId does not match current project Goal');
+          }
+          if (ev.basis === 'goal_completion_exact_statement') {
+            const cf = (record.facts || []).find((f) => f.factId === ev.concludingFactId);
+            check(cf && normalizeStatement(cf.statement) === normalizeStatement(record.targetStatement),
+              'PROOF_TARGET_COVERAGE_UNVERIFIED',
+              'goal_proof concluding fact statement no longer matches targetStatement');
+            const liveCompletionIds = normalizeCompletionFactIds(projectInfo.completionFactIds);
+            check(liveCompletionIds.includes(ev.concludingFactId),
+              'PROOF_TARGET_COVERAGE_UNVERIFIED',
+              'goal_proof concludingFactId is no longer present in authoritative Goal completion facts');
+          } else {
+            check(ev.basis === 'verifier_coverage_attestation' && typeof ev.verifierSessionId === 'string' && ev.verifierSessionId.length > 0,
+              'PROOF_TARGET_COVERAGE_UNVERIFIED',
+              'Unrecognized goal_proof coverageEvidence basis');
+          }
         }
         idx.canonicalArtifactId = artifactId;
         if (idx.families[record.artifactFamilyId]) {
@@ -999,13 +1025,14 @@ export function createProofArtifactService({
           event: 'restore_canonical',
           artifactId,
           artifactFamilyId: record.artifactFamilyId,
-          artifactKind: 'goal_proof',
+          artifactKind: record.artifactKind,
+          coversOriginalGoal,
           previousArtifactId: previousCanonicalId,
           actor: cleanActor,
           at: now,
         });
       } else {
-        // independent_result: restore ONLY its own family pointer, never touching Canonical Pointer!
+        // family-scoped restore: restore ONLY its own family pointer, never touching Canonical Pointer!
         check(Object.hasOwn(idx.families, record.artifactFamilyId),
           'PROOF_ARTIFACT_FAMILY_NOT_FOUND', `Family ${record.artifactFamilyId} missing in index`);
         idx.families[record.artifactFamilyId].currentArtifactId = artifactId;
@@ -1014,7 +1041,8 @@ export function createProofArtifactService({
           event: 'restore_family',
           artifactId,
           artifactFamilyId: record.artifactFamilyId,
-          artifactKind: 'independent_result',
+          artifactKind: record.artifactKind,
+          coversOriginalGoal,
           previousArtifactId: previousFamilyCurrentId,
           actor: cleanActor,
           at: now,
@@ -1026,7 +1054,9 @@ export function createProofArtifactService({
       return {
         restoredArtifactId: artifactId,
         artifactKind: record.artifactKind,
+        coversOriginalGoal,
         artifactFamilyId: record.artifactFamilyId,
+        target: promoteCanonical ? 'canonical' : 'family',
         previousCanonicalId,
         canonicalArtifactId: idx.canonicalArtifactId,
         previousFamilyCurrentId,

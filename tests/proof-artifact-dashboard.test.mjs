@@ -206,7 +206,7 @@ test('Phase 1D routes: scopedUi auth gate, unfinished independent_result extract
       listProofArtifacts: (guard) => (guard() ? paSvc.list({ projectId: pid }) : { state: 'unavailable' }),
       getProofArtifact: (id, guard) => (guard() ? paSvc.get({ projectId: pid, artifactId: id }) : { state: 'unavailable' }),
       extractProofArtifact: (input, guard) => (guard() ? paSvc.extract({ ...input, projectId: pid, createdBy: 'dashboard-user' }) : { state: 'unavailable' }),
-      restoreProofArtifact: (id, guard) => (guard() ? paSvc.restore({ projectId: pid, artifactId: id, actor: 'dashboard-user' }) : { state: 'unavailable' }),
+      restoreProofArtifact: (id, guard, _surface, target) => (guard() ? paSvc.restore({ projectId: pid, artifactId: id, actor: 'dashboard-user', target }) : { state: 'unavailable' }),
     };
     const send = mountRoutes(dashboard);
 
@@ -215,7 +215,7 @@ test('Phase 1D routes: scopedUi auth gate, unfinished independent_result extract
     assert.equal((await send(`${PREFIX}/api/proof-artifacts`, { stamp: badStamp })).status, 403);
     assert.equal((await send(`${PREFIX}/api/proof-artifacts/extract`, { method: 'POST', stamp: badStamp, body: { artifactKind: 'independent_result', rootFactIds: [f2], targetStatement: 'S' } })).status, 403);
 
-    // 2) Unfinished project: list returns empty artifacts (legacy compat) & permissions forbid goal_proof/refine
+    // 2) Paused project (v2.2): list returns empty artifacts, permits independent extraction, canonical promotion & isolated refinement (not goal_proof)
     const list0 = await send(`${PREFIX}/api/proof-artifacts`);
     assert.equal(list0.status, 200);
     const list0Json = await list0.json();
@@ -223,8 +223,8 @@ test('Phase 1D routes: scopedUi auth gate, unfinished independent_result extract
     assert.equal(list0Json.canonicalArtifactId, null);
     assert.equal(list0Json.permissions.canExtractIndependent, true);
     assert.equal(list0Json.permissions.canExtractGoalProof, false);
-    assert.equal(list0Json.permissions.canPromoteCanonical, false);
-    assert.equal(list0Json.permissions.canRefine, false);
+    assert.equal(list0Json.permissions.canPromoteCanonical, true);
+    assert.equal(list0Json.permissions.canRefine, true);
 
     // 3) Unfinished project: goal_proof extract rejected 403; spoofed extra field rejected 400
     const badGoal = await send(`${PREFIX}/api/proof-artifacts/extract`, {
@@ -332,10 +332,11 @@ test('Phase 1D UI controller: unfinished project exposes independent extraction 
               permissions: {
                 projectState: 'paused',
                 isCompleted: false,
+                isActiveGoal: false,
                 canExtractIndependent: true,
                 canExtractGoalProof: false,
-                canPromoteCanonical: false,
-                canRefine: false,
+                canPromoteCanonical: true,
+                canRefine: true,
               },
             }),
           };
@@ -370,14 +371,14 @@ test('Phase 1D UI controller: unfinished project exposes independent extraction 
     ]));
     await controller.refresh('project-unfinished');
 
-    // Verify unfinished banner & disabled buttons
-    assert.match(dom.root.allText(), /未完成项目/);
+    // Verify v2.2 paused banner & button states (extract + promote-canonical enabled; Phase 2 refine disabled)
+    assert.match(dom.root.allText(), /非运行中项目/);
     const extractBtn = dom.root.findAll((n) => n.dataset?.action === 'extract')[0];
     const promoteBtn = dom.root.findAll((n) => n.dataset?.action === 'promote-canonical')[0];
     const refineBtn = dom.root.findAll((n) => n.dataset?.action === 'start-refinement')[0];
-    assert.equal(extractBtn.disabled, false, 'Extract button must be enabled on unfinished projects');
-    assert.equal(promoteBtn.disabled, true, 'Promote canonical button must be disabled on unfinished projects');
-    assert.equal(refineBtn.disabled, true, 'Start refinement button must be disabled on unfinished projects');
+    assert.equal(extractBtn.disabled, false, 'Extract button must be enabled on paused projects');
+    assert.equal(promoteBtn.disabled, false, 'v2.2: promote canonical toggle must be enabled on paused projects');
+    assert.equal(refineBtn.disabled, true, 'Start refinement button stays disabled until Phase 2');
 
     // Select a root fact and trigger extraction -> must submit independent_result and highlight closure
     controller.toggleRoot('0000000000000002');
@@ -568,7 +569,7 @@ test('Phase 1D UI UX fixes: inline two-step version switch (no window.confirm) +
     const confirmBtn = dom.root.findAll((n) => n.dataset?.action === 'confirm-switch-version')[0];
     assert.ok(confirmBtn, 'Inline confirmation button must appear after clicking 设为规范版');
     await confirmBtn.onclick();
-    assert.deepEqual(restoreCalls, [{ confirm: true }]);
+    assert.deepEqual(restoreCalls, [{ confirm: true, target: 'canonical' }]);
 
     controller.dispose();
   } finally {

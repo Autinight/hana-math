@@ -4,7 +4,7 @@
 
 | 主题 | 文档 | 说明 |
 | --- | --- | --- |
-| **下一施工清单** | [Proof Management & Refinement（证明管理与精炼）施工清单](proof-refinement-checklist.md) | **下一主线（v2.1 Frozen）**：Phase 1–4 逐子步待办、精确模块落点与验证门禁 |
+| **下一施工清单** | [Proof Management & Refinement（证明管理与精炼）施工清单](proof-refinement-checklist.md) | **当前主线（v2.2 Frozen）**：Phase 1 已完结验收，Phase 2–4 逐子步待办与验证门禁 |
 | **证明管理与精炼（定稿基线）** | [Proof Management & Refinement（证明管理与精炼）设计方案](design/proof-refinement.md) | 以 `Proof Artifact` 证明闭包为核心：提取、版本/导出、闭包精炼与论文/发现联动 |
 | 路线图 | [路线图](roadmap.md) | 当前基线（`v1.0.18`）、下一主线规划与已落地阶段总览 |
 | 开发与验证 | [开发说明](development.md) | 本地依赖、测试命令、离线 IPC 归档、打包核验与核心代码入口 |

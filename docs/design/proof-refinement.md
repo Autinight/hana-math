@@ -1,6 +1,6 @@
 # Hana Math — Proof Management & Refinement（证明管理与精炼系统）设计方案
 
-- **状态**：设计定稿（v2.1 Frozen，开发需求基线）
+- **状态**：设计定稿（v2.2 Frozen，三属性解耦修订基线）
 - **核心抽象**：以第一等对象 **`Proof Artifact`（证明闭包交付物）** 为中心，构建 **Proof Extraction（提取）· Proof Versioning（版本/导出）· Proof Refinement（精炼）** 三大能力
 - **关联系统**：`Fact Graph`、`Math Project`、`Paper Studio`、全局发现库（`Discovery / Research Horizons`）
 
@@ -25,15 +25,20 @@ Hana Math 明确区分三类生命周期与存储边界各不相同的资产：
 
 **先将证明从研究历史中提炼出来，再对证明本身做精炼与写作**：
 - 一个大型研究项目含三类资产：**核心证明**（必须进入精炼）、**未入最终证明的独立已验成果**（默认不进闭包，按需只读检索引入）、**研究历史**（失败尝试/Subgoal/Worker 调度，默认隔离不进入）。
-- **权限矩阵（提取 / 精炼 / 规范证明分离）**：
+- **三属性正交解耦（v2.2 核心修订）**：系统严格分离三个相互独立的属性，不再强制绑定：
+  1. **`verified`（数学可靠性）**：闭包全部依赖经 Verifier 核验、实时传播 `fact_revoke`、不可变历史（永不妥协的底线）。
+  2. **`isCanonical`（研究者选定的主维护版本）**：由用户显式确认作为本项目当前重点维护/精炼的权威版本，**不要求**先完成原 Goal，也绝不改变原 Goal 状态。
+  3. **`coversOriginalGoal`（原 Goal 覆盖）**：如实标注该 Artifact 是否通过可追溯证据完整覆盖项目最初问题（`true` | `false`），允许 `{ verified: true, isCanonical: true, coversOriginalGoal: false }` 合法存在。
+- **权限矩阵（提取 / 精炼 / 主维护规范版分离）**：
 
-| 来源项目状态 | `artifactKind` | 允许提取 | 允许精炼 | 可成为项目规范证明 |
-| --- | --- | :---: | :---: | :---: |
-| 未完成 | `independent_result`（独立成果） | ✓ | — | — |
-| 已完成 | `independent_result`（独立成果） | ✓ | ✓ | — |
-| 已完成 | `goal_proof`（原 Goal 证明） | ✓ | ✓ | ✓ |
+| 来源项目状态 | `artifactKind` | 允许提取 | 允许精炼 | 可显式设为项目规范版 | `coversOriginalGoal` |
+| --- | --- | :---: | :---: | :---: | :---: |
+| 运行中（`active`） | `independent_result` | ✓ | 需先暂停/停止 | ✓（不改原 Goal） | `false` |
+| 暂停 / 停止 / 阻塞 | `independent_result` | ✓ | ✓（隔离原 Goal） | ✓（不改原 Goal） | `false` |
+| 已完成（`completed`） | `independent_result` | ✓ | ✓ | ✓（不改原 Goal） | `false` |
+| 已完成（`completed`） | `goal_proof` | ✓（需覆盖证据） | ✓ | ✓ | `true` |
 
-  > **硬约束**：仅完整覆盖原始 Goal 的 `goal_proof` Artifact 有资格指向 `Canonical Pointer`；`independent_result` 不改变原 Goal 完成状态，也不得直接提升为原 Goal 的规范证明。
+  > **硬约束**：① 任何合法有效 Artifact 均须经用户显式确认（绝不因首次提取而静默覆盖 `setCanonical: false`）才可指向 `Canonical Pointer`；② `independent_result` 无论是否设为 `Canonical`，均**严禁**修改原 Goal 状态，且必须如实标记 `coversOriginalGoal: false`；③ `goal_proof` 仍须具备可追溯的目标覆盖证据才可标记 `coversOriginalGoal: true`；④ 原 Goal 处于 `active` 自动研究时暂停开启精炼，避免与正式研究并发冲突。
 
 **V1 明确非目标**：不自动寻找全局最短证明；不以长度/节点数自动切版；不由 LLM 非正式判定等价或绕过 Verifier；不修改原 Goal 数学含义；不支持永久删除数学证据、复杂多分支自动合并或未经用户确认自动切换规范证明。
 
@@ -68,7 +73,7 @@ Hana Math Project
 ### 3.2 `Proof Artifact` 组成与双形态导出
 
 每个 `Proof Artifact` 是一份具备完整数学语境、可独立阅读与核验的正式交付物：
-- **必须包含**：`artifactKind`（`goal_proof` 或 `independent_result`）、`artifactFamilyId`（所属成果谱系标识，使原 Goal 与多项独立成果各自独立演进版本链）、`targetStatement`（当前 Artifact 实际证明的精确数学结论）、原始问题上下文、最终结论根集 `rootFactIds`（$R_V$）、完整版本化依赖闭包 `proofManifest`、全部必需 Fact 证明正文、数学符号与定义、外部定理与文献引用、溯源信息（原 `projectId` / `fact_id` / `replacementMap` / `contentHash`——仅覆盖不可变数学内容、排除动态有效性等可变字段）以及**分离的两类验证状态**：
+- **必须包含**：`artifactKind`（`goal_proof` 或 `independent_result`）、`coversOriginalGoal`（布尔值，如实记录是否通过可追溯证据覆盖原 Goal）、`artifactFamilyId`（所属成果谱系标识，使原 Goal 与多项独立成果各自独立演进版本链）、`targetStatement`（当前 Artifact 实际证明的精确数学结论）、原始问题上下文、最终结论根集 `rootFactIds`（$R_V$）、完整版本化依赖闭包 `proofManifest`、全部必需 Fact 证明正文、数学符号与定义、外部定理与文献引用、溯源信息（原 `projectId` / `fact_id` / `replacementMap` / `contentHash`——仅覆盖不可变数学内容、排除动态有效性等可变字段）以及**分离的两类验证状态**：
   - `validationSnapshot`（不可变）：创建 Artifact 时的验证记录；
   - `currentValidity`（动态计算）：根据当前证据有效性实时推导（例如 *Created as verified; currently invalid due to revoked dependency*），既不篡改历史，也不把已失效快照视为当前有效。
 - **建议包含**：证明结构概述、核心数学思想。
@@ -109,16 +114,16 @@ Completed Project ─▶ Extract Cl_V0(R_V0) ─▶ Proof Artifact v1.0
 - **Consolidate**：合并碎片引理；逐项验证下游真实用途，不凭“更一般”直觉认定替代。
 - **Rebuild**：指定 `Start / Target / Preserve / Allow / Forbid / Prefer / Avoid` 局部重建；启动前校验约束冲突，`Start` 节点原始前提仍受完整追踪。
 - **Prune（自然生成）**：重算新版闭包后，自动列出 $\mathcal{P} = \operatorname{Cl}_{V_0}(R_{V_0}) \setminus \operatorname{Cl}_{V_1}(R_{V_1})$ 供用户预览与发现审查，无破坏性删库动作。
-- **Restore（区分两类对象）**：回切任一历史有效 Artifact（不删后续版本，回切前重验全部依赖有效且无撤销）：
-  - `goal_proof`：恢复为项目的历史规范证明，要求完整覆盖原始 Goal；
-  - `independent_result`：恢复该独立成果的历史版本，只要求覆盖其自身 `targetStatement`，不得改变项目的 `Canonical Pointer`。
+- **Restore / 显式切版（支持两类作用域）**：切换任一历史有效 Artifact（不删后续版本，切版前持锁重验全部依赖有效且无撤销）：
+  - `target: 'canonical'`（设为项目主维护规范版）：任意已验证且有效的 Artifact 均可经用户显式确认设为 `Canonical Pointer`（若为 `goal_proof` 仍须复核 `coverageEvidence` 与 `completed` 状态；若为 `independent_result` 则如实保持 `coversOriginalGoal: false` 且绝不改原 Goal 状态）；
+  - `target: 'family'`（仅切谱系当前版）：仅恢复该独立成果所属 `artifactFamilyId` 的当前指针，不触碰项目 `Canonical Pointer`。
 
 ### 4.3 替代认证、防循环与合并前门禁
 - **四类替代关系**：`Exact`（同命题同条件）、`Stronger`（验蕴含；若增新假设须确认下游具备或重建下游）、`Contextual`（逐处验下游用法）、`Incompatible`（禁止）。
 - **不可变下游接线（二选一，严禁仅改 ID 映射绕过验证）**：
   1. **重建受影响下游 Fact（V1 优先落地）**：新建引用替代 Fact 的下游节点并重新过 Verifier；技术风险最低、与现有 Verifier/Fact Graph 完全兼容，应作为 V1 默认实现路径。
   2. **经 Verifier 认证的接口替代证书（演进增强）**：保留原下游 Fact，在 Artifact 版本层记录认证过的接口满足证书；仅当 Verifier 能安全严格认证命题接口等价/蕴含时启用，避免过早引入复杂替代语义。
-- **目标覆盖的验证责任（V1 实施重点）**：全部根 Fact 均已验证 ≠ 这些根 Fact 合起来已证明目标；确定性闭包提取只保证依赖结构完整，不自动保证数学结论覆盖。若现有根事实未直接、明确给出 `targetStatement`，必须补充经 Verifier 验证的最终归纳事实后，才能认定该 Artifact 完整覆盖目标；严禁简单继承旧项目的 `Completed` 标记作为数学覆盖性的充分证据。
+- **目标覆盖的验证责任（V1 实施重点）**：全部根 Fact 均已验证 ≠ 这些根 Fact 合起来已证明原 Goal；确定性闭包提取只保证依赖结构完整，不自动保证原 Goal 覆盖。仅当存在可追溯的结题主定理覆盖证据或 Verifier 覆盖证明时，才允许标记为 `goal_proof`（`coversOriginalGoal: true`）；缺少该证据时拒绝标记为 `goal_proof`，但**仍允许**用户作为 `independent_result`（`coversOriginalGoal: false`）提取、设为项目主维护规范版并独立精炼。
 - **默认隔离，按需回查**：精炼作用域不仅限制检索工具，更必须在 `fact_get` 与 `fact_submit` 前置依赖解析等底层边界强制执行；任何域外 Fact 未经显式引入及依赖闭合不得作数学前提（Explorer 保持全视野只读，同样不得绕过正式引入机制）。
 - **合并前强制检查与切版复核**：目标覆盖完整（满足上条）、必需事实均过验、全图无环（联合原依赖/新增依赖/替代关系/桥接/跨项目前提）、无悬空/撤销/传递禁用依赖、无未确认新增假设、谱系基线无未处理冲突（`goal_proof` 对照 `Canonical Pointer`，`independent_result` 对照所属 `artifactFamilyId` 当前指针）；原子切版时须持锁再次复核依赖有效性与基线未变，防撤销与合并并发竞态。
 
@@ -164,7 +169,7 @@ Completed Project ─▶ Extract Cl_V0(R_V0) ─▶ Proof Artifact v1.0
 | **Phase 4：生态联动** | Paper Studio 切换为绑定 `Proof Artifact` + Editor 精炼提案与新版提示、`Discovery Review` 联动、跨版本撤销影响广播 | 彻底贯通 Research、Proof、Paper、Discovery 四层 |
 
 ### 核心 V1 验收门槛
-1. **提取与权限矩阵**：未完成项目仅允许提取 `independent_result` 且禁止精炼/升为规范证明；已完成项目可精炼 `independent_result` 与 `goal_proof`，且仅覆盖原 Goal 的 `goal_proof` 有资格成为 `Canonical Pointer`。
+1. **三属性解耦与权限矩阵**：`verified` / `isCanonical` / `coversOriginalGoal` 严格分离；任意已验证有效 Artifact 均可经用户显式确认设为项目主维护规范版（不改变原 Goal 状态、不静默覆盖 `setCanonical: false`）；非运行中项目（`completed / paused / stopped / blocked`）均可对其有效 Artifact 启动隔离精炼；仅具可追溯原 Goal 覆盖证据的 `goal_proof` 标记 `coversOriginalGoal: true`。
 2. **版本化闭包与自然精简**：$\operatorname{Cl}_V(R_V)$ 按版本根集与依赖选择严格闭合；新路径过验并重算 $\operatorname{Cl}_{V_1}(R_{V_1})$ 后，退出集 $\operatorname{Cl}_{V_0}(R_{V_0}) \setminus \operatorname{Cl}_{V_1}(R_{V_1})$ 自然退出新版，原 Fact 与历史 Artifact 完整可查。
 3. **验证状态双轨**：历史 Artifact 保留不可变 `validationSnapshot`，底层 Fact 撤销后 `currentValidity` 实时标为失效并阻断恢复，跨 Artifact 与关联论文同步标明风险。
 4. **默认隔离与按需回查**：精炼默认仅加载当前闭包上下文，按需只读引入原项目已验 Fact 时自动补齐其依赖，禁止引入未验记忆作前提。

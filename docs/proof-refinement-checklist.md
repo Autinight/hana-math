@@ -1,6 +1,6 @@
 # Proof Management & Refinement（证明管理与精炼系统）施工清单
 
-> 对应定稿设计基线：[Proof Management & Refinement 设计方案（v2.1 Frozen）](design/proof-refinement.md)
+> 对应定稿设计基线：[Proof Management & Refinement 设计方案（v2.2 Frozen）](design/proof-refinement.md)
 > 原则：以第一等对象 `Proof Artifact`（版本化证明闭包 $\operatorname{Cl}_V(R_V)$）为核心，先落地确定性提取与版本底座，再叠闭包精炼分支、安全替代合并与 Paper Studio 联动；全局发现 / 数学生涯系统保持松耦合预留，不阻塞主线。每完成一个子步即跑对应单测与门禁，保持全绿推进。
 
 ---
@@ -17,11 +17,11 @@
 - [x] **1B. `Proof Artifact` 持久化存储、持久化保留保障与双权限矩阵**
   - 在 `packages/hana-math/` 新建 `proof-artifact-service.mjs`（原子写 + 串行锁），存储结构置于项目数据目录下独立 `proof-artifacts/` 分区，并内嵌/固定引用证据的不可变快照保障（确保原项目归档、迁移或清理后，被 Artifact 引用的 Fact 证据仍可访问）。
   - 落实核心字段：`artifactId`、`artifactFamilyId`（成果谱系标识，区分原 Goal 规范链与各独立成果演化链）、`projectId`、`goalId`、`artifactKind`（`goal_proof` | `independent_result`）、`targetStatement`、`parentArtifactIds`、`displayVersion`、`rootFactIds`、`proofManifest`、`replacementMap`、`validationSnapshot`（不可变）、`currentValidity`（动态计算）、`contentHash`、`createdAt/By`。
-  - 严格执行三行权限矩阵与目标覆盖检查：
-    - 未完成项目仅允许提取 `independent_result`，严禁升为项目规范证明、严禁改变原 Goal 状态；
-    - 已完成项目允许提取 `goal_proof` 与 `independent_result`，但仅完整覆盖原 Goal 的 `goal_proof` 有资格指向 `Canonical Pointer`；
-    - 严禁仅凭旧项目的 `completed` 标记推断数学覆盖性：若现有 `rootFactIds` 未直接明确覆盖 `targetStatement`，仅允许人工重新指定目标与根事实；若仍缺少完整数学覆盖，则**必须补验最终归纳 Fact**，严禁仅凭人工确认将其标为完整的 `goal_proof`（Phase 1 无 AI 环境下遇到此类项目应明确提示缺少最终归纳事实、拒绝完成规范基线初始化）。
-  - 实现原子指针切换与两类 `Restore`：`goal_proof` 恢复项目规范证明并校验覆盖原 Goal；`independent_result` 仅恢复其所属 `artifactFamilyId` 谱系的历史版本、不触碰项目 `Canonical Pointer`；含已撤销依赖的版本一律阻断恢复。
+  - 落实三属性解耦（`verified` / `isCanonical` / `coversOriginalGoal`）与权限矩阵（v2.2）：
+    - 任意状态项目均可提取 `independent_result`（`coversOriginalGoal: false`），并允许经用户显式确认将其设为项目主维护规范版（`Canonical Pointer`），**严禁改变原 Goal 状态**，且严禁在 `setCanonical: false` 时静默提升规范指针；
+    - 仅 `completed` 项目且具备可追溯结题/Verifier 覆盖证据时才允许提取 `goal_proof`（`coversOriginalGoal: true`），严禁仅凭旧 `completed` 标记或无关 Fact 冒充原 Goal 覆盖；
+    - 非运行中项目（`completed / paused / stopped / blocked`）允许在 Phase 2 对任意有效 Artifact 启动精炼，运行中（`active`）项目需先暂停/停止再精炼。
+  - 实现原子指针切换与双作用域 `Restore`：`target: 'canonical'` 显式切换项目 `Canonical Pointer`（`goal_proof` 复核 `coverageEvidence`，`independent_result` 保持 `coversOriginalGoal: false` 且不动原 Goal）；`target: 'family'` 仅恢复所属 `artifactFamilyId` 谱系当前指针；含已撤销依赖的版本一律阻断恢复。新增只读 `diagnose()` 诊断孤立磁盘记录。
   - **验收**：新建 `proof-artifact-service` 单测覆盖三行权限矩阵、不可变快照与动态撤销、缺失目标覆盖拒绝、多 `artifactFamilyId` 独立演进、双类 `Restore`、异常中断原子性及重启恢复。
 
 - [x] **1C. 双形态导出（内部逻辑导出 + 独立物理成果包）**
@@ -33,7 +33,7 @@
 - [x] **1D. 看板 Phase 1 视图（`Research Graph` vs `Canonical Proof Graph` + 未完成项目独立成果提取入口）**
   - 扩展 [packages/hana-math/workspace-dashboard-routes.mjs](../packages/hana-math/workspace-dashboard-routes.mjs) 与 [packages/hana-math/ui/dashboard/app.js](../packages/hana-math/ui/dashboard/app.js)：
     - 事实图支持切换 **`Research Graph`**（全量研究图）与 **`Canonical Proof Graph`**（当前规范 Artifact 闭包，已完成项目默认优先展示）；
-    - **未完成项目与已完结项目均提供 `Proof Artifacts` 面板与提取入口**：未完成项目允许选中已验 Fact 直接提取、查看与导出 `independent_result`（并明确置灰/隐藏「启动精炼」与「设为规范证明」），已完结项目开放完整版本历史、动态有效性标记与导出/恢复操作（所有变更操作保持本地 `scopedUi` 鉴权与显式用户确认）。
+    - **全状态项目均提供 `Proof Artifacts` 面板与提取/切版入口**：支持选中已验 Fact 直接提取、高亮与「仅看闭包」自适应布局、KaTeX 公式渲染、导出 `.zip` 以及卡片内联二次确认切换规范版/谱系当前版（明确展示 `coversOriginalGoal` 与 `currentValidity` 状态；`active` 研究中项目提示需先暂停再启动 Phase 2 精炼）。
   - **验收**：看板路由与 UI 单测全绿（含无 Artifact 旧项目兼容、未完成项目独立成果提取入口与精炼禁用态测试）。
   - **Phase 1 真实项目里程碑验收**：Phase 1 全部通过后，先在真实多成果未完成项目上完成一次独立成果提取、闭包完整性核验与权限矩阵实测，确认无误再进入 Phase 2。
 
@@ -43,7 +43,7 @@
 
 - [ ] **2A. `Refinement Branch` 与 `Refinement Task` 独立生命周期**
   - 在 `packages/hana-math/` 新建 `proof-refinement-service.mjs`，与 [packages/hana-math/main-control-service.mjs](../packages/hana-math/main-control-service.mjs) 原 Goal 状态机完全解耦（不重置原 Goal、不改完成时间、不清空原研究记忆）。
-  - 强制入口门禁：仅 `completed` 项目允许创建精炼分支（支持精炼 `goal_proof` 与 `independent_result`）；未完成项目明确拒绝并说明原因。
+  - 强制入口门禁：允许对非运行中项目（`completed / paused / stopped / blocked`）的任意有效 `Proof Artifact`（含 `independent_result` 与 `goal_proof`）创建精炼分支；仅原 Goal 正在 `active` 自动推进时明确拒绝并提示先暂停，避免与原研究并发冲突。
   - 实现完整任务状态机：`Draft -> Ready -> Running (<-> Paused) -> Validating -> Review Ready -> Merged | Saved Alternative | Abandoned`（异常转 `Blocked / Failed`）；V1 限制单项目并发运行任务数，支持 App 重启后精确恢复分支与任务状态。
   - 实现作用域约束模型（`Start / Target / Preserve / Allow / Forbid / Prefer / Avoid`）及启动前冲突检测（如同一 Fact 同时出现在 `Preserve` 与 `Forbid` 时直接阻断并提示）。
   - **验收**：状态机流转、未完成项目拒绝、约束冲突检测、并发上限与重启恢复单测全绿。

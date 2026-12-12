@@ -561,8 +561,8 @@ function renderGraphViewModeControls(binding) {
   btnCanon.disabled = !hasCanonical;
   btnCanon.setAttribute('aria-pressed', mode === 'canonical' ? 'true' : 'false');
   btnCanon.title = hasCanonical
-    ? `仅显示当前规范证明闭包（${paState.canonicalArtifact.displayVersion} · ${paState.canonicalArtifact.factCount} facts）`
-    : '暂无规范证明版本（需项目完成后提取 goal_proof）';
+    ? `仅显示当前规范版闭包（${paState.canonicalArtifact.displayVersion} · ${paState.canonicalArtifact.factCount} facts${paState.canonicalArtifact.coversOriginalGoal ? ' · 覆盖原 Goal' : ' · 独立成果'}）`
+    : '暂无项目规范版（可点击任一有效证明成果的“设为规范版”）';
   btnCanon.onclick = () => {
     if (current !== binding || !hasCanonical) return;
     binding.graphViewMode = 'canonical';

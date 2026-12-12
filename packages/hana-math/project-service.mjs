@@ -4607,13 +4607,13 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
       const result = await proofArtifacts.extract({ ...input, projectId: cur.projectId, createdBy: 'dashboard-user' });
       return guard() === true ? result : { state: 'unavailable' };
     },
-    async restoreProofArtifact(artifactId, guard, surfaceKey = 'default') {
+    async restoreProofArtifact(artifactId, guard, surfaceKey = 'default', target = 'auto') {
       if (guard() !== true || closing || disposed) return { state: 'unavailable' };
       const cur = await workspaceDashboard.current(guard, surfaceKey);
       if (guard() !== true || !cur || !['active', 'saved', 'snapshot'].includes(cur.state) || typeof cur.projectId !== 'string') {
         return { state: 'unavailable' };
       }
-      const result = await proofArtifacts.restore({ projectId: cur.projectId, artifactId, actor: 'dashboard-user' });
+      const result = await proofArtifacts.restore({ projectId: cur.projectId, artifactId, actor: 'dashboard-user', target });
       return guard() === true ? result : { state: 'unavailable' };
     },
   });
