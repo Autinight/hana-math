@@ -223,16 +223,29 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
         try { meta = await store.readJson(`${BASE}/${projectId}/project.json`); }
         catch { meta = null; }
       }
-      let goalState = goals?.peekState(projectId)?.state ?? null;
-      let goalId = goals?.peekState(projectId)?.goalId ?? null;
-      if (!goalState || goalState === 'unmanaged' || goals?.peekState(projectId)?.historicalDeferred === true) {
-        try {
-          const g = await store.readJson(`${BASE}/${projectId}/goal.json`);
-          if (object(g)) {
-            if (typeof g.state === 'string') goalState = g.state;
-            if (typeof g.goalId === 'string') goalId = g.goalId;
+      const liveGoal = goals?.peekState(projectId) ?? null;
+      let goalState = liveGoal?.state ?? null;
+      let goalId = liveGoal?.goalId ?? null;
+      let completionFactIds = Array.isArray(liveGoal?.completion?.factIds) ? [...liveGoal.completion.factIds] : [];
+      let completionAt = Number.isSafeInteger(liveGoal?.completion?.at) ? liveGoal.completion.at : null;
+      if (!goalState || goalState === 'unmanaged' || liveGoal?.historicalDeferred === true || (goalState === 'completed' && completionFactIds.length === 0)) {
+        let g = null;
+        try { g = await store.readJson(`research/main-controls/${projectId}.json`); }
+        catch { g = null; }
+        if (!object(g)) {
+          try { g = await store.readJson(`${BASE}/${projectId}/goal.json`); }
+          catch { g = null; }
+        }
+        if (object(g)) {
+          if (typeof g.state === 'string') goalState = g.state;
+          if (typeof g.goalId === 'string') goalId = g.goalId;
+          if (object(g.completion) && Array.isArray(g.completion.factIds)) {
+            completionFactIds = [...g.completion.factIds];
+            if (Number.isSafeInteger(g.completion.at)) completionAt = g.completion.at;
+          } else if (Array.isArray(g.completionFactIds)) {
+            completionFactIds = [...g.completionFactIds];
           }
-        } catch { /* no persisted goal.json */ }
+        }
       }
       let problemText = null;
       try { problemText = (await store.read(`context/projects/${projectId}/shared/PROBLEM.md`)).toString('utf8'); }
@@ -244,6 +257,8 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
         exists: Boolean(meta),
         state: goalState || 'unmanaged',
         goalId,
+        completionFactIds,
+        completionAt,
         title: typeof meta?.title === 'string' ? meta.title : null,
         problemText,
       };

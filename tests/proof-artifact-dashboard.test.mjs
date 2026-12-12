@@ -193,6 +193,8 @@ test('Phase 1D routes: scopedUi auth gate, unfinished independent_result extract
         exists: true,
         state: projectState,
         goalId: 'goal-1',
+        completionFactIds: projectState === 'completed' ? [f2] : [],
+        completionAt: projectState === 'completed' ? 1797000000000 : null,
         title: 'Index-4 Dashboard Sample',
         problemText: '# Synthetic Dashboard Problem\n',
       }),
@@ -257,11 +259,11 @@ test('Phase 1D routes: scopedUi auth gate, unfinished independent_result extract
     projectState = 'completed';
     const g1 = await (await send(`${PREFIX}/api/proof-artifacts/extract`, {
       method: 'POST',
-      body: { artifactKind: 'goal_proof', rootFactIds: [f2], targetStatement: 'Main Goal', setCanonical: true },
+      body: { artifactKind: 'goal_proof', rootFactIds: [f2], targetStatement: 'Theta Rigidity Theorem', setCanonical: true },
     })).json();
     const g2 = await (await send(`${PREFIX}/api/proof-artifacts/extract`, {
       method: 'POST',
-      body: { artifactKind: 'goal_proof', rootFactIds: [f2, f3], concludingFactId: f2, targetStatement: 'Main Goal', setCanonical: true },
+      body: { artifactKind: 'goal_proof', rootFactIds: [f2, f3], concludingFactId: f2, targetStatement: 'Theta Rigidity Theorem', setCanonical: true },
     })).json();
     assert.equal(g2.canonicalArtifactId, g2.artifact.artifactId);
 
@@ -460,6 +462,114 @@ test('Phase 1D UI math rendering: normalizeInlineLatex wraps bare commands while
     await controller.refresh('project-math-render');
     assert.ok(renderedCalls.some((c) => c.cls === 'pa-card-title' && c.text === '$\\theta$ 图刚性定理'));
     assert.ok(renderedCalls.some((c) => c.cls === 'pa-card-stmt' && c.text.includes('$X: \\Sigma \\to \\mathbb{B}^3$')));
+    controller.dispose();
+  } finally {
+    dom.restore();
+  }
+});
+
+test('Phase 1D UI UX fixes: inline two-step version switch (no window.confirm) + goal_proof auto-prefill & multi-theorem concludingFactId selector', async () => {
+  const dom = installFakeDom();
+  try {
+    const restoreCalls = [];
+    const controller = createProofArtifactsController({
+      fetchApi: async (url, init) => {
+        if (url === `${PREFIX}/api/proof-artifacts` && (!init || init.method === 'GET')) {
+          return {
+            ok: true,
+            status: 200,
+            json: async () => ({
+              projectId: 'project-mayer',
+              canonicalArtifactId: 'pa-aaaaaaaaaaaa',
+              families: {},
+              artifacts: [
+                {
+                  artifactId: 'pa-bbbbbbbbbbbb',
+                  artifactFamilyId: 'goal-proof',
+                  projectId: 'project-mayer',
+                  artifactKind: 'goal_proof',
+                  displayVersion: 'v1.1',
+                  title: 'Mayer v1.1',
+                  targetStatement: 'Main Theorem 2',
+                  rootFactIds: ['0000000000000002'],
+                  closureFactIds: ['0000000000000001', '0000000000000002'],
+                  factCount: 2,
+                  maxDepth: 1,
+                  externalRefCount: 0,
+                  contentHash: 'c'.repeat(64),
+                  validationSnapshot: { status: 'verified' },
+                  currentValidity: { status: 'valid' },
+                  isCanonical: false,
+                  isFamilyCurrent: false,
+                },
+                {
+                  artifactId: 'pa-aaaaaaaaaaaa',
+                  artifactFamilyId: 'goal-proof',
+                  projectId: 'project-mayer',
+                  artifactKind: 'goal_proof',
+                  displayVersion: 'v1.0',
+                  title: 'Mayer v1.0',
+                  targetStatement: 'Main Theorem 1',
+                  rootFactIds: ['0000000000000001'],
+                  closureFactIds: ['0000000000000001'],
+                  factCount: 1,
+                  maxDepth: 0,
+                  externalRefCount: 0,
+                  contentHash: 'd'.repeat(64),
+                  validationSnapshot: { status: 'verified' },
+                  currentValidity: { status: 'valid' },
+                  isCanonical: true,
+                  isFamilyCurrent: true,
+                },
+              ],
+              permissions: {
+                projectState: 'completed',
+                isCompleted: true,
+                canExtractIndependent: true,
+                canExtractGoalProof: true,
+                canPromoteCanonical: true,
+                canRefine: true,
+                completionFactIds: ['0000000000000001', '0000000000000002'],
+              },
+            }),
+          };
+        }
+        if (url === `${PREFIX}/api/proof-artifacts/pa-bbbbbbbbbbbb/restore` && init?.method === 'POST') {
+          restoreCalls.push(JSON.parse(init.body));
+          return { ok: true, status: 200, json: async () => ({ canonicalArtifactId: 'pa-bbbbbbbbbbbb' }) };
+        }
+        return { ok: false, status: 404, json: async () => ({}) };
+      },
+    });
+
+    controller.mount(dom.root);
+    controller.setFacts(new Map([
+      ['0000000000000001', { id: '0000000000000001', statement: 'Main Theorem 1' }],
+      ['0000000000000002', { id: '0000000000000002', statement: 'Main Theorem 2' }],
+    ]), ['0000000000000001', '0000000000000002']);
+    await controller.refresh('project-mayer');
+
+    // 1) Switching artifactKind to goal_proof auto-prefills both completion facts and renders concludingFactId selector
+    const kindSelect = dom.root.findAll((n) => n.dataset?.field === 'artifact-kind')[0];
+    kindSelect.value = 'goal_proof';
+    kindSelect.onchange();
+    assert.deepEqual(controller.getState().selectedRoots, ['0000000000000001', '0000000000000002']);
+    const concSelect = dom.root.findAll((n) => n.dataset?.field === 'concluding-fact')[0];
+    assert.ok(concSelect, 'Multi-theorem goal_proof must show concludingFactId selector');
+
+    // 2) Clicking "设为规范版" on v1.1 opens inline confirmation bar (works without window.confirm)
+    const switchBtns = dom.root.findAll((n) => n.dataset?.action === 'switch-version');
+    assert.equal(switchBtns[0].textContent, '设为规范版');
+    assert.equal(switchBtns[0].disabled, false);
+    assert.equal(switchBtns[1].textContent, '已是规范版');
+    assert.equal(switchBtns[1].disabled, true);
+
+    switchBtns[0].onclick();
+    const confirmBtn = dom.root.findAll((n) => n.dataset?.action === 'confirm-switch-version')[0];
+    assert.ok(confirmBtn, 'Inline confirmation button must appear after clicking 设为规范版');
+    await confirmBtn.onclick();
+    assert.deepEqual(restoreCalls, [{ confirm: true }]);
+
     controller.dispose();
   } finally {
     dom.restore();

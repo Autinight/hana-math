@@ -26,6 +26,29 @@ const MAX_TITLE_BYTES = 200;
 const MAX_DESCRIPTION_BYTES = 8 * 1024;
 const MAX_ARTIFACT_FILE_BYTES = 16 * 1024 * 1024;
 const COVERAGE_BASES = new Set(['verified_concluding_fact', 'human_confirmation_only', 'legacy_completed_flag']);
+const TRUSTED_VERIFIER_ATTESTATIONS = new WeakSet();
+
+/** Mint an unforgeable in-process Verifier Goal-Coverage attestation (plain JSON from untrusted callers is rejected). */
+export function mintVerifierCoverageAttestation({ verifierSessionId, goalId = null, concludingFactId, concludingFactSha256, targetStatementSha256 }) {
+  check(typeof verifierSessionId === 'string' && verifierSessionId.trim().length > 0 && verifierSessionId.length <= 128,
+    'PROOF_TARGET_COVERAGE_UNVERIFIED', 'verifierSessionId is required');
+  check(typeof concludingFactId === 'string' && FACT_ID_RE.test(concludingFactId),
+    'PROOF_TARGET_COVERAGE_UNVERIFIED', 'Valid concludingFactId is required');
+  check(typeof concludingFactSha256 === 'string' && /^[a-f0-9]{64}$/.test(concludingFactSha256),
+    'PROOF_TARGET_COVERAGE_UNVERIFIED', 'Valid concludingFactSha256 is required');
+  check(typeof targetStatementSha256 === 'string' && /^[a-f0-9]{64}$/.test(targetStatementSha256),
+    'PROOF_TARGET_COVERAGE_UNVERIFIED', 'Valid targetStatementSha256 is required');
+  const attestation = Object.freeze({
+    verdict: 'correct',
+    verifierSessionId: verifierSessionId.trim(),
+    goalId: typeof goalId === 'string' && goalId.trim() ? goalId.trim() : null,
+    concludingFactId,
+    concludingFactSha256,
+    targetStatementSha256,
+  });
+  TRUSTED_VERIFIER_ATTESTATIONS.add(attestation);
+  return attestation;
+}
 
 const isPlainObject = (v) => v !== null && typeof v === 'object' && !Array.isArray(v)
   && [Object.prototype, null].includes(Object.getPrototypeOf(v));
@@ -87,6 +110,55 @@ function makeFamilyId() {
 
 function sha256Hex(value) {
   return createHash('sha256').update(value).digest('hex');
+}
+
+/** Deterministic normalization for exact mathematical statement identity checks (no heuristic equivalence). */
+export function normalizeStatement(value) {
+  return String(value ?? '')
+    .replace(/\r\n/g, '\n')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .replace(/[.。]+$/, '')
+    .trim();
+}
+
+function normalizeCompletionFactIds(raw) {
+  if (!Array.isArray(raw)) return [];
+  const out = [];
+  const seen = new Set();
+  for (const id of raw) {
+    if (typeof id === 'string' && FACT_ID_RE.test(id) && !seen.has(id)) {
+      seen.add(id);
+      out.push(id);
+    }
+  }
+  return out;
+}
+
+function validateVerifierCoverageAttestation(raw, { goalId, concludingFactId, concludingFactSha256, targetStatementSha256 }) {
+  if (raw === undefined || raw === null) return null;
+  check(TRUSTED_VERIFIER_ATTESTATIONS.has(raw), 'PROOF_TARGET_COVERAGE_UNVERIFIED',
+    'Untrusted or unbranded verifierCoverageAttestation rejected');
+  check(isPlainObject(raw), 'PROOF_TARGET_COVERAGE_UNVERIFIED', 'verifierCoverageAttestation must be an object');
+  check(raw.verdict === 'correct', 'PROOF_TARGET_COVERAGE_UNVERIFIED', 'Verifier coverage attestation verdict must be "correct"');
+  check(typeof raw.verifierSessionId === 'string' && raw.verifierSessionId.trim().length > 0 && raw.verifierSessionId.length <= 128,
+    'PROOF_TARGET_COVERAGE_UNVERIFIED', 'Verifier coverage attestation requires verifierSessionId');
+  check(raw.concludingFactId === concludingFactId, 'PROOF_TARGET_COVERAGE_UNVERIFIED',
+    'Verifier coverage attestation concludingFactId mismatch');
+  check(typeof raw.concludingFactSha256 === 'string' && raw.concludingFactSha256 === concludingFactSha256,
+    'PROOF_TARGET_COVERAGE_UNVERIFIED', 'Verifier coverage attestation concludingFactSha256 mismatch');
+  check(typeof raw.targetStatementSha256 === 'string' && raw.targetStatementSha256 === targetStatementSha256,
+    'PROOF_TARGET_COVERAGE_UNVERIFIED', 'Verifier coverage attestation targetStatementSha256 mismatch');
+  if (goalId && raw.goalId !== undefined && raw.goalId !== null) {
+    check(raw.goalId === goalId, 'PROOF_TARGET_COVERAGE_UNVERIFIED', 'Verifier coverage attestation goalId mismatch');
+  }
+  return {
+    verifierSessionId: raw.verifierSessionId.trim(),
+    goalId: raw.goalId ?? goalId ?? null,
+    concludingFactId,
+    concludingFactSha256,
+    targetStatementSha256,
+  };
 }
 
 async function ensureSafeDir(dirPath, rootDir) {
@@ -203,8 +275,9 @@ function summarizeArtifact(artifact) {
   };
 }
 
-function permissionsForProjectState(projectState) {
+function permissionsForProjectState(projectState, completionFactIds = []) {
   const completed = projectState === 'completed';
+  const normalizedIds = normalizeCompletionFactIds(completionFactIds);
   return Object.freeze({
     projectState: projectState || 'unknown',
     isCompleted: completed,
@@ -214,6 +287,7 @@ function permissionsForProjectState(projectState) {
     canRefine: completed,
     canRefineIndependent: completed,
     canRefineGoalProof: completed,
+    completionFactIds: Object.freeze(normalizedIds),
   });
 }
 
@@ -355,13 +429,27 @@ export function createProofArtifactService({
     catch (err) { if (err?.code !== 'ENOENT') throw err; }
     let goalState = 'unmanaged';
     let goalId = null;
-    try {
-      const g = await ctxStore.readJson(`research/projects/${projectId}/goal.json`);
-      if (isPlainObject(g)) {
-        if (typeof g.state === 'string') goalState = g.state;
-        if (typeof g.goalId === 'string') goalId = g.goalId;
+    let completionFactIds = [];
+    let completionAt = null;
+    // Prefer authoritative MainControl goal record (research/main-controls/<pid>.json),
+    // falling back to research/projects/<pid>/goal.json for legacy/synthetic fixtures.
+    let g = null;
+    try { g = await ctxStore.readJson(`research/main-controls/${projectId}.json`); }
+    catch { g = null; }
+    if (!isPlainObject(g)) {
+      try { g = await ctxStore.readJson(`research/projects/${projectId}/goal.json`); }
+      catch { g = null; }
+    }
+    if (isPlainObject(g)) {
+      if (typeof g.state === 'string') goalState = g.state;
+      if (typeof g.goalId === 'string') goalId = g.goalId;
+      if (isPlainObject(g.completion)) {
+        completionFactIds = normalizeCompletionFactIds(g.completion.factIds);
+        if (Number.isSafeInteger(g.completion.at)) completionAt = g.completion.at;
+      } else if (Array.isArray(g.completionFactIds)) {
+        completionFactIds = normalizeCompletionFactIds(g.completionFactIds);
       }
-    } catch { /* no goal record yet */ }
+    }
     let problemText = null;
     try {
       problemText = (await ctxStore.read(`context/projects/${projectId}/shared/PROBLEM.md`)).toString('utf8');
@@ -374,6 +462,8 @@ export function createProofArtifactService({
       exists: Boolean(meta),
       state: goalState,
       goalId,
+      completionFactIds,
+      completionAt,
       title: typeof meta?.title === 'string' ? meta.title : null,
       problemText,
     };
@@ -541,9 +631,10 @@ export function createProofArtifactService({
           'PROOF_ARTIFACT_INVALID_INPUT', 'independent_result cannot use the goal-proof lineage');
       }
 
-      // --- Strict Target-Coverage Gate for goal_proof (§1B) ---
+      // --- Strict Target-Coverage Gate for goal_proof (§1B + Blocker 01 fix) ---
       let resolvedConcludingFactId = null;
       let targetCoverageVerified = false;
+      let coverageEvidence = null;
       if (artifactKind === 'goal_proof') {
         check(coverageBasis !== 'human_confirmation_only' && coverageBasis !== 'legacy_completed_flag',
           'PROOF_TARGET_COVERAGE_UNVERIFIED',
@@ -562,7 +653,6 @@ export function createProofArtifactService({
           throw fail('PROOF_TARGET_COVERAGE_INCOMPLETE',
             'Multiple rootFactIds for goal_proof require an explicit Verifier-verified concludingFactId directly establishing targetStatement (Phase 1 cannot infer joint coverage without a concluding fact).');
         }
-        targetCoverageVerified = true;
       }
 
       // --- Deterministic Closure Extraction via Python Core ---
@@ -576,6 +666,60 @@ export function createProofArtifactService({
       'PROOF_ARTIFACT_CORE_INVALID', 'Unexpected response from proof_artifact_extract');
 
       const facts = await hydrateOmittedBodies(projectId, extracted);
+
+      // --- Substantive Goal-Coverage Evidence Verification (Blocker 01 fix) ---
+      // Proving R ⊆ F_verified is NOT sufficient for Cl(R) ⊢ G_original:
+      // require traceable binding between Goal completion facts (or Verifier attestation),
+      // concludingFactId + sha256, and targetStatement.
+      if (artifactKind === 'goal_proof') {
+        const concludingFact = facts.find((f) => f.factId === resolvedConcludingFactId);
+        check(concludingFact && typeof concludingFact.statement === 'string' && typeof concludingFact.sha256 === 'string',
+          'PROOF_TARGET_COVERAGE_UNVERIFIED',
+          `Concluding fact ${resolvedConcludingFactId} missing from verified closure`);
+        const normTarget = normalizeStatement(targetStatement);
+        const normConcluding = normalizeStatement(concludingFact.statement);
+        const targetStatementSha256 = sha256Hex(Buffer.from(normTarget, 'utf8'));
+        const statementExactMatch = normTarget.length > 0 && normTarget === normConcluding;
+        const authoritativeCompletionIds = normalizeCompletionFactIds(projectInfo.completionFactIds);
+        const inGoalCompletion = authoritativeCompletionIds.includes(resolvedConcludingFactId);
+
+        const validatedAttestation = validateVerifierCoverageAttestation(input.verifierCoverageAttestation, {
+          goalId: projectInfo.goalId ?? null,
+          concludingFactId: resolvedConcludingFactId,
+          concludingFactSha256: concludingFact.sha256,
+          targetStatementSha256,
+        });
+
+        if (validatedAttestation) {
+          coverageEvidence = {
+            basis: 'verifier_coverage_attestation',
+            goalId: validatedAttestation.goalId,
+            concludingFactId: resolvedConcludingFactId,
+            concludingFactSha256: concludingFact.sha256,
+            targetStatementSha256,
+            statementExactMatch,
+            verifierSessionId: validatedAttestation.verifierSessionId,
+          };
+          targetCoverageVerified = true;
+        } else {
+          check(inGoalCompletion, 'PROOF_TARGET_COVERAGE_UNVERIFIED',
+            `Fact ${resolvedConcludingFactId} is not in authoritative Goal completion facts (${authoritativeCompletionIds.length ? authoritativeCompletionIds.join(', ') : 'none recorded'}) and has no Verifier coverage attestation. Extract an independent_result or bind Goal completion evidence.`);
+          check(statementExactMatch, 'PROOF_TARGET_COVERAGE_UNVERIFIED',
+            'The verified statement of concludingFactId does not match targetStatement, and no Verifier coverage attestation links them. Phase 1 refuses unverified goal_proof coverage; extract an independent_result instead.');
+          coverageEvidence = {
+            basis: 'goal_completion_exact_statement',
+            goalId: projectInfo.goalId ?? null,
+            concludingFactId: resolvedConcludingFactId,
+            concludingFactSha256: concludingFact.sha256,
+            targetStatementSha256,
+            statementExactMatch: true,
+            completionAt: projectInfo.completionAt ?? null,
+            completionFactIds: authoritativeCompletionIds,
+          };
+          targetCoverageVerified = true;
+        }
+      }
+
       const idx = await readIndex(projectId);
 
       // Verify parentArtifactIds belong to this project if supplied
@@ -634,6 +778,7 @@ export function createProofArtifactService({
           ...structuredClone(extracted.validationSnapshot),
           targetCoverageVerified,
           ...(resolvedConcludingFactId ? { concludingFactId: resolvedConcludingFactId } : {}),
+          ...(coverageEvidence ? { coverageEvidence } : {}),
         },
         contentHash: extracted.contentHash,
         createdAt,
@@ -644,6 +789,9 @@ export function createProofArtifactService({
       // If a crash happens before index.json rename, index stays consistent (no dangling pointer).
       await atomicWriteJson(artifactPath(projectId, artifactId), rootDir, artifact);
 
+      // Major 01 fix: strictly respect explicit setCanonical (never silently promote on first goal_proof when false/omitted).
+      const promotedCanonical = artifactKind === 'goal_proof' && setCanonical === true;
+
       idx.artifacts[artifactId] = summarizeArtifact(artifact);
       if (!idx.families[artifactFamilyId]) {
         idx.families[artifactFamilyId] = {
@@ -651,7 +799,7 @@ export function createProofArtifactService({
           artifactKind,
           title: artifact.title,
           targetStatement: artifact.targetStatement,
-          currentArtifactId: artifactId,
+          currentArtifactId: artifactKind === 'independent_result' ? artifactId : (promotedCanonical ? artifactId : null),
           artifactIds: [artifactId],
           createdAt,
           updatedAt: createdAt,
@@ -659,12 +807,11 @@ export function createProofArtifactService({
       } else {
         idx.families[artifactFamilyId].artifactIds.push(artifactId);
         idx.families[artifactFamilyId].updatedAt = createdAt;
-        if (artifactKind === 'independent_result' || setCanonical || !idx.families[artifactFamilyId].currentArtifactId) {
+        if (artifactKind === 'independent_result' || promotedCanonical) {
           idx.families[artifactFamilyId].currentArtifactId = artifactId;
         }
       }
 
-      const promotedCanonical = artifactKind === 'goal_proof' && (setCanonical || idx.canonicalArtifactId === null);
       if (promotedCanonical) {
         idx.canonicalArtifactId = artifactId;
         idx.families[artifactFamilyId].currentArtifactId = artifactId;
@@ -690,7 +837,7 @@ export function createProofArtifactService({
           isFamilyCurrent: idx.families[artifactFamilyId].currentArtifactId === artifactId,
         },
         canonicalArtifactId: idx.canonicalArtifactId,
-        permissions: permissionsForProjectState(projectInfo.state),
+        permissions: permissionsForProjectState(projectInfo.state, projectInfo.completionFactIds),
       };
     });
   }
@@ -750,7 +897,7 @@ export function createProofArtifactService({
       families: structuredClone(idx.families),
       artifacts: items,
       history: structuredClone(idx.history),
-      permissions: permissionsForProjectState(projectInfo.state),
+      permissions: permissionsForProjectState(projectInfo.state, projectInfo.completionFactIds),
     };
   }
 
@@ -775,7 +922,7 @@ export function createProofArtifactService({
         ...(currentValidity ? { currentValidity } : {}),
       },
       canonicalArtifactId: idx.canonicalArtifactId,
-      permissions: permissionsForProjectState(projectInfo.state),
+      permissions: permissionsForProjectState(projectInfo.state, projectInfo.completionFactIds),
     };
   }
 
@@ -812,6 +959,37 @@ export function createProofArtifactService({
           'Cannot restore canonical goal_proof when project is not completed');
         check(record.validationSnapshot?.targetCoverageVerified === true, 'PROOF_TARGET_COVERAGE_UNVERIFIED',
           'Cannot restore goal_proof without verified target coverage');
+        // Blocker 01 fix: re-verify traceable Goal coverage evidence on every canonical restore.
+        const ev = record.validationSnapshot?.coverageEvidence;
+        check(isPlainObject(ev) && typeof ev.concludingFactId === 'string'
+          && typeof ev.concludingFactSha256 === 'string' && typeof ev.targetStatementSha256 === 'string',
+        'PROOF_TARGET_COVERAGE_UNVERIFIED',
+        'Historical goal_proof lacks traceable coverageEvidence and cannot be restored as Canonical Proof');
+        check(record.rootFactIds.includes(ev.concludingFactId)
+          && record.proofManifest?.factDigests?.[ev.concludingFactId] === ev.concludingFactSha256,
+        'PROOF_TARGET_COVERAGE_UNVERIFIED',
+        'goal_proof coverageEvidence concludingFactSha256 no longer matches manifest digest');
+        const expectedTargetSha = sha256Hex(Buffer.from(normalizeStatement(record.targetStatement), 'utf8'));
+        check(ev.targetStatementSha256 === expectedTargetSha, 'PROOF_TARGET_COVERAGE_UNVERIFIED',
+          'goal_proof coverageEvidence targetStatementSha256 mismatch');
+        if (projectInfo.goalId && ev.goalId) {
+          check(projectInfo.goalId === ev.goalId, 'PROOF_TARGET_COVERAGE_UNVERIFIED',
+            'goal_proof coverageEvidence goalId does not match current project Goal');
+        }
+        if (ev.basis === 'goal_completion_exact_statement') {
+          const cf = (record.facts || []).find((f) => f.factId === ev.concludingFactId);
+          check(cf && normalizeStatement(cf.statement) === normalizeStatement(record.targetStatement),
+            'PROOF_TARGET_COVERAGE_UNVERIFIED',
+            'goal_proof concluding fact statement no longer matches targetStatement');
+          const liveCompletionIds = normalizeCompletionFactIds(projectInfo.completionFactIds);
+          check(liveCompletionIds.includes(ev.concludingFactId),
+            'PROOF_TARGET_COVERAGE_UNVERIFIED',
+            'goal_proof concludingFactId is no longer present in authoritative Goal completion facts');
+        } else {
+          check(ev.basis === 'verifier_coverage_attestation' && typeof ev.verifierSessionId === 'string' && ev.verifierSessionId.length > 0,
+            'PROOF_TARGET_COVERAGE_UNVERIFIED',
+            'Unrecognized goal_proof coverageEvidence basis');
+        }
         idx.canonicalArtifactId = artifactId;
         if (idx.families[record.artifactFamilyId]) {
           idx.families[record.artifactFamilyId].currentArtifactId = artifactId;
@@ -908,6 +1086,47 @@ export function createProofArtifactService({
     };
   }
 
+  /** Read-only storage consistency diagnostic (Minor 01): reports orphaned disk records without deleting mathematical evidence. */
+  async function diagnose({ projectId: rawProjectId } = {}) {
+    assertOpen();
+    const projectId = contextId(rawProjectId);
+    const idx = await readIndex(projectId);
+    const indexedIds = new Set(Object.keys(idx.artifacts));
+    const artifactsDir = path.join(projectDir(projectId), 'artifacts');
+    const diskArtifactIds = [];
+    const staleTempFiles = [];
+    try {
+      const entries = await fs.readdir(artifactsDir);
+      for (const name of entries.sort()) {
+        if (name.endsWith('.tmp')) {
+          staleTempFiles.push(name);
+          continue;
+        }
+        if (name.endsWith('.json')) {
+          const id = name.slice(0, -5);
+          if (ARTIFACT_ID_RE.test(id)) diskArtifactIds.push(id);
+        }
+      }
+    } catch (err) {
+      if (err?.code !== 'ENOENT') throw err;
+    }
+    const diskSet = new Set(diskArtifactIds);
+    const orphanedArtifactIds = diskArtifactIds.filter((id) => !indexedIds.has(id));
+    const missingDiskArtifactIds = [...indexedIds].filter((id) => !diskSet.has(id));
+    const canonicalMissing = Boolean(idx.canonicalArtifactId && (!indexedIds.has(idx.canonicalArtifactId) || !diskSet.has(idx.canonicalArtifactId)));
+    return {
+      projectId,
+      indexedCount: indexedIds.size,
+      diskRecordCount: diskArtifactIds.length,
+      orphanedArtifactIds,
+      missingDiskArtifactIds,
+      staleTempFiles,
+      canonicalArtifactId: idx.canonicalArtifactId,
+      canonicalConsistent: !canonicalMissing,
+      healthy: orphanedArtifactIds.length === 0 && missingDiskArtifactIds.length === 0 && staleTempFiles.length === 0 && !canonicalMissing,
+    };
+  }
+
   /** Fast helper to check whether a project has a canonical Proof Artifact and return its closure IDs for Dashboard dual-graph view. */
   async function canonicalSummary(rawProjectId) {
     assertOpen();
@@ -932,6 +1151,7 @@ export function createProofArtifactService({
     get,
     restore,
     compare,
+    diagnose,
     canonicalSummary,
     evaluateCurrentValidity,
     permissionsForProjectState,

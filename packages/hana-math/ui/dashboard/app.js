@@ -699,7 +699,7 @@ function renderGraph(binding, d) {
     binding.completionFactIds = completionIds;
     binding.completionFactSet = new Set(completionIds);
     binding.subgoals = new Map(allSubgoals.map(s => [s.id, s]));
-    binding.proofArtifacts?.setFacts?.(binding.facts);
+    binding.proofArtifacts?.setFacts?.(binding.facts, completionIds);
     renderGraphViewModeControls(binding);
     const canonicalArt = binding.proofArtifactsState?.canonicalArtifact || null;
     const canonicalClosureSet = (binding.graphViewMode === 'canonical' && canonicalArt && Array.isArray(canonicalArt.closureFactIds) && canonicalArt.closureFactIds.length)
@@ -942,7 +942,7 @@ function renderFactDetail(binding, f, { loading = false, error = false } = {}) {
   if (imp) head.appendChild(el('span', 'tag import-tag', `${imp.mode} import`));
   if (binding.proofArtifacts) {
     const selectedRoot = binding.proofArtifacts.isRootSelected?.(f.id) === true;
-    const pickBtn = el('button', `pa-pick-root-btn${selectedRoot ? ' is-selected' : ''}`, selectedRoot ? '✓ 已选根事实' : '+ 选为根事实');
+    const pickBtn = el('button', `pa-pick-root-btn${selectedRoot ? ' is-selected' : ''}`, selectedRoot ? '✓ 已选目标结论' : '+ 选为目标结论');
     pickBtn.type = 'button';
     pickBtn.onclick = () => {
       if (current !== binding) return;

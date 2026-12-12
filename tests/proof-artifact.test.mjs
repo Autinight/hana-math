@@ -166,6 +166,7 @@ test('Phase 1B: 3-row permission matrix, isomorphic Test A/B/C closures, and str
   const env = await createSyntheticWorkspace(pid, { state: 'paused' });
   try {
     let projectState = 'paused';
+    let completionFactIds = [];
     const svc = createProofArtifactService({
       dataDir: env.dataDir,
       callCore: env.callCore,
@@ -173,6 +174,8 @@ test('Phase 1B: 3-row permission matrix, isomorphic Test A/B/C closures, and str
         exists: true,
         state: projectState,
         goalId: 'goal-1',
+        completionFactIds,
+        completionAt: projectState === 'completed' ? 1797000000000 : null,
         title: 'Index-4 Rigidity',
         problemText: '# Synthetic Index-4 Rigidity\n',
       }),
@@ -229,8 +232,44 @@ test('Phase 1B: 3-row permission matrix, isomorphic Test A/B/C closures, and str
       (err) => err.code === 'PROOF_CANONICAL_REQUIRES_GOAL_PROOF',
     );
 
-    // --- Completed project: strict target-coverage gate (§1B) ---
+    // --- Completed project: strict target-coverage gate (§1B + Blocker 01) ---
     projectState = 'completed';
+    // Legacy completed project with NO completionFactIds -> MUST reject goal_proof!
+    await assert.rejects(
+      () => svc.extract({
+        projectId: pid,
+        artifactKind: 'goal_proof',
+        rootFactIds: [env.facts.fThetaRoot],
+        targetStatement: 'θ 图刚性与正高度合并端对',
+      }),
+      (err) => err.code === 'PROOF_TARGET_COVERAGE_UNVERIFIED',
+    );
+
+    // Bind authoritative Goal completion facts
+    completionFactIds = [env.facts.fThetaRoot];
+
+    // Blocker 01 regression: verified fact in graph (and even in completionFactIds) whose statement does NOT match targetStatement MUST be rejected!
+    await assert.rejects(
+      () => svc.extract({
+        projectId: pid,
+        artifactKind: 'goal_proof',
+        rootFactIds: [env.facts.fThetaRoot],
+        targetStatement: 'There exist infinitely many prime numbers.',
+        setCanonical: false,
+      }),
+      (err) => err.code === 'PROOF_TARGET_COVERAGE_UNVERIFIED',
+    );
+    // Non-completion fact with matching statement still rejected for goal_proof (allowed as independent_result)
+    await assert.rejects(
+      () => svc.extract({
+        projectId: pid,
+        artifactKind: 'goal_proof',
+        rootFactIds: [env.facts.fVarRoot],
+        targetStatement: '支撑差界面变分公式',
+      }),
+      (err) => err.code === 'PROOF_TARGET_COVERAGE_UNVERIFIED',
+    );
+
     await assert.rejects(
       () => svc.extract({
         projectId: pid,
@@ -256,7 +295,7 @@ test('Phase 1B: 3-row permission matrix, isomorphic Test A/B/C closures, and str
         projectId: pid,
         artifactKind: 'goal_proof',
         rootFactIds: [env.facts.fThetaRoot, env.facts.fVarRoot],
-        targetStatement: 'Full Goal without single concluding fact',
+        targetStatement: 'θ 图刚性与正高度合并端对',
       }),
       (err) => err.code === 'PROOF_TARGET_COVERAGE_INCOMPLETE',
     );
@@ -265,13 +304,26 @@ test('Phase 1B: 3-row permission matrix, isomorphic Test A/B/C closures, and str
         projectId: pid,
         artifactKind: 'goal_proof',
         rootFactIds: [env.facts.fThetaRoot],
-        targetStatement: 'Full Goal missing concluding synthesis',
+        targetStatement: 'θ 图刚性与正高度合并端对',
         missingConcludingFact: true,
       }),
       (err) => err.code === 'PROOF_TARGET_COVERAGE_INCOMPLETE',
     );
 
-    // Valid goal_proof with single verified concluding root
+    // Major 01 regression: first goal_proof with setCanonical: false MUST NOT auto-promote Canonical Pointer!
+    const goalCand = await svc.extract({
+      projectId: pid,
+      artifactKind: 'goal_proof',
+      rootFactIds: [env.facts.fThetaRoot],
+      targetStatement: 'θ 图刚性与正高度合并端对',
+      coverageBasis: 'verified_concluding_fact',
+      setCanonical: false,
+    });
+    assert.equal(goalCand.canonicalArtifactId, null, 'Major 01: setCanonical:false on first goal_proof must leave Canonical Pointer null');
+    assert.equal(goalCand.artifact.isCanonical, false);
+    assert.equal(goalCand.artifact.validationSnapshot.coverageEvidence.basis, 'goal_completion_exact_statement');
+
+    // Valid goal_proof with explicit setCanonical: true promotes Canonical Pointer
     const goalV1 = await svc.extract({
       projectId: pid,
       artifactKind: 'goal_proof',
@@ -315,6 +367,8 @@ test('Phase 1B: multi-family independent evolution, dual Restore semantics, revo
         exists: true,
         state: 'completed',
         goalId: 'goal-1',
+        completionFactIds: [env.facts.fThetaRoot],
+        completionAt: 1797000000000,
         title: 'Multi-Family Test',
         problemText: '# Multi-Family Problem\n',
       }),
@@ -326,7 +380,7 @@ test('Phase 1B: multi-family independent evolution, dual Restore semantics, revo
       projectId: pid,
       artifactKind: 'goal_proof',
       rootFactIds: [env.facts.fThetaRoot],
-      targetStatement: 'Goal Statement',
+      targetStatement: 'θ 图刚性与正高度合并端对',
       setCanonical: true,
     });
     const g2 = await svc.extract({
@@ -334,7 +388,7 @@ test('Phase 1B: multi-family independent evolution, dual Restore semantics, revo
       artifactKind: 'goal_proof',
       rootFactIds: [env.facts.fThetaRoot, env.facts.fVarRoot],
       concludingFactId: env.facts.fThetaRoot,
-      targetStatement: 'Goal Statement',
+      targetStatement: 'θ 图刚性与正高度合并端对',
       setCanonical: true,
     });
     assert.equal(g2.artifact.displayVersion, 'v1.1');
@@ -377,6 +431,17 @@ test('Phase 1B: multi-family independent evolution, dual Restore semantics, revo
     const listedBeforeRevoke = await svc.list({ projectId: pid });
     assert.equal(listedBeforeRevoke.artifacts.length, 4, 'Restore must never delete historical versions');
     assert.equal(listedBeforeRevoke.families[famA1.artifact.artifactFamilyId].currentArtifactId, famA1.artifact.artifactId);
+
+    // Minor 01 diagnostic: healthy before orphan injection, detects orphaned disk record without deleting it
+    const diagClean = await svc.diagnose({ projectId: pid });
+    assert.equal(diagClean.healthy, true);
+    assert.equal(diagClean.orphanedArtifactIds.length, 0);
+    const orphanPath = path.join(env.dataDir, 'proof-artifacts', pid, 'artifacts', 'pa-deadbeef0001.json');
+    await fs.writeFile(orphanPath, '{"schemaVersion":1,"artifactId":"pa-deadbeef0001"}\n', 'utf8');
+    const diagOrphan = await svc.diagnose({ projectId: pid });
+    assert.equal(diagOrphan.healthy, false);
+    assert.deepEqual(diagOrphan.orphanedArtifactIds, ['pa-deadbeef0001']);
+    await fs.access(orphanPath); // diagnose() MUST remain read-only and never auto-delete
 
     // Revoke fDirichlet in live fact_graph via real Python Core!
     const hashBeforeRevoke = g1.artifact.contentHash;
@@ -545,4 +610,140 @@ test('Phase 1 runtime allowlist regression: both project-core-access and researc
     }),
     { closureFactIds: [fid], factDigests: { [fid]: 'a'.repeat(64) } },
   );
+});
+
+test('Blocker 01 regression: unrelated fact ("2+1=3" vs "infinitely many primes") rejected, Verifier attestation accepted, and restore re-checks coverageEvidence', async () => {
+  const pid = 'project-blocker01-reg';
+  const env = await createSyntheticWorkspace(pid, {
+    state: 'completed',
+    problemText: '# Problem\nThere exist infinitely many prime numbers.\n',
+  });
+  try {
+    const fAdd1 = addSyntheticFact(env.sharedRoot, pid, {
+      statement: '1 + 1 = 2',
+      proof: 'Peano arithmetic.',
+    });
+    const fAdd2 = addSyntheticFact(env.sharedRoot, pid, {
+      statement: '2 + 1 = 3',
+      proof: 'Follows from 1 + 1 = 2.',
+      predecessors: [fAdd1],
+    });
+
+    let liveCompletionIds = [fAdd2];
+    const svc = createProofArtifactService({
+      dataDir: env.dataDir,
+      callCore: env.callCore,
+      resolveProjectState: async () => ({
+        exists: true,
+        state: 'completed',
+        goalId: 'goal-primes',
+        completionFactIds: liveCompletionIds,
+        completionAt: 1797000000000,
+        title: 'Infinitely Many Primes',
+        problemText: '# Problem\nThere exist infinitely many prime numbers.\n',
+      }),
+    });
+
+    // Exact auditor Blocker 01 reproduction: "2+1=3" claiming "There exist infinitely many prime numbers." -> MUST BE REJECTED!
+    await assert.rejects(
+      () => svc.extract({
+        projectId: pid,
+        artifactKind: 'goal_proof',
+        rootFactIds: [fAdd2],
+        targetStatement: 'There exist infinitely many prime numbers.',
+        setCanonical: false,
+      }),
+      (err) => err.code === 'PROOF_TARGET_COVERAGE_UNVERIFIED',
+    );
+    // Double-root with explicit concludingFactId = fAdd2 -> STILL REJECTED!
+    await assert.rejects(
+      () => svc.extract({
+        projectId: pid,
+        artifactKind: 'goal_proof',
+        rootFactIds: [fAdd1, fAdd2],
+        concludingFactId: fAdd2,
+        targetStatement: 'There exist infinitely many prime numbers.',
+        setCanonical: true,
+      }),
+      (err) => err.code === 'PROOF_TARGET_COVERAGE_UNVERIFIED',
+    );
+
+    // Same fact extracted as independent_result is still allowed!
+    const ind = await svc.extract({
+      projectId: pid,
+      artifactKind: 'independent_result',
+      rootFactIds: [fAdd2],
+      targetStatement: '2 + 1 = 3',
+    });
+    assert.equal(ind.canonicalArtifactId, null);
+
+    // Valid goal_proof with matching statement + authoritative completionFactIds
+    const validGoal = await svc.extract({
+      projectId: pid,
+      artifactKind: 'goal_proof',
+      rootFactIds: [fAdd2],
+      targetStatement: '2 + 1 = 3.',
+      setCanonical: false,
+    });
+    assert.equal(validGoal.canonicalArtifactId, null, 'setCanonical:false must not promote');
+    assert.equal(validGoal.artifact.validationSnapshot.coverageEvidence.basis, 'goal_completion_exact_statement');
+
+    // Restore re-checks coverageEvidence against live completionFactIds: if removed from completionFactIds -> BLOCKED!
+    liveCompletionIds = [];
+    await assert.rejects(
+      () => svc.restore({ projectId: pid, artifactId: validGoal.artifact.artifactId }),
+      (err) => err.code === 'PROOF_TARGET_COVERAGE_UNVERIFIED',
+    );
+
+    // Once restored in authoritative completionFactIds -> Restore succeeds!
+    liveCompletionIds = [fAdd2];
+    const promoted = await svc.restore({ projectId: pid, artifactId: validGoal.artifact.artifactId });
+    assert.equal(promoted.canonicalArtifactId, validGoal.artifact.artifactId);
+
+    // Plain forged JSON attestation MUST be rejected; only trusted branded attestation is accepted
+    const { normalizeStatement, mintVerifierCoverageAttestation } = await import('../packages/hana-math/proof-artifact-service.mjs');
+    const { createHash } = await import('node:crypto');
+    const targetStmt = 'There exist infinitely many prime numbers.';
+    const targetSha = createHash('sha256').update(normalizeStatement(targetStmt), 'utf8').digest('hex');
+    const factSha = validGoal.artifact.proofManifest.factDigests[fAdd2];
+    const forgedPayload = {
+      verdict: 'correct',
+      verifierSessionId: 'forged-sess',
+      goalId: 'goal-primes',
+      concludingFactId: fAdd2,
+      concludingFactSha256: factSha,
+      targetStatementSha256: targetSha,
+    };
+    await assert.rejects(
+      () => svc.extract({
+        projectId: pid,
+        artifactKind: 'goal_proof',
+        rootFactIds: [fAdd2],
+        targetStatement: targetStmt,
+        setCanonical: false,
+        verifierCoverageAttestation: forgedPayload,
+      }),
+      (err) => err.code === 'PROOF_TARGET_COVERAGE_UNVERIFIED',
+    );
+    const attested = await svc.extract({
+      projectId: pid,
+      artifactKind: 'goal_proof',
+      rootFactIds: [fAdd2],
+      targetStatement: targetStmt,
+      setCanonical: false,
+      verifierCoverageAttestation: mintVerifierCoverageAttestation({
+        verifierSessionId: 'ver-sess-001',
+        goalId: 'goal-primes',
+        concludingFactId: fAdd2,
+        concludingFactSha256: factSha,
+        targetStatementSha256: targetSha,
+      }),
+    });
+    assert.equal(attested.artifact.validationSnapshot.coverageEvidence.basis, 'verifier_coverage_attestation');
+    assert.equal(attested.canonicalArtifactId, validGoal.artifact.artifactId, 'setCanonical:false must not overwrite existing canonical');
+
+    await svc.dispose();
+  } finally {
+    await env.cleanup();
+  }
 });
