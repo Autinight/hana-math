@@ -1,0 +1,308 @@
+// Zero-token UI summary decoration for Hana Host tool rows.
+// Only touches `result.details` (never `result.content`, never model schemas).
+// Populates both `details.summary` (forward-compatible native field) and
+// `details.locations` (rendered as plain muted text in Hana 1.6.x when
+// `openable` is omitted).
+
+const MAX_SUMMARY_CHARS = 128;
+
+function isPlain(value) {
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) return false;
+  const proto = Object.getPrototypeOf(value);
+  return proto === Object.prototype || proto === null;
+}
+
+function own(obj, key) {
+  if (!isPlain(obj)) return undefined;
+  const desc = Object.getOwnPropertyDescriptor(obj, key);
+  return desc && Object.hasOwn(desc, 'value') ? desc.value : undefined;
+}
+
+function cleanText(value, max = 48) {
+  if (typeof value !== 'string') return '';
+  const single = value.replace(/\s+/g, ' ').trim();
+  if (!single) return '';
+  return single.length <= max ? single : `${single.slice(0, Math.max(1, max - 1))}…`;
+}
+
+function shortHex(value) {
+  if (typeof value !== 'string') return '';
+  const trimmed = value.trim();
+  if (!trimmed) return '';
+  return /^[a-f0-9]{16}$/i.test(trimmed) ? trimmed.slice(0, 8) : cleanText(trimmed, 24);
+}
+
+function shortProject(value) {
+  if (typeof value !== 'string') return '';
+  const m = /^project-([a-z0-9]{4,8})/i.exec(value.trim());
+  return m ? `#${m[1]}` : cleanText(value, 20);
+}
+
+function countArray(obj, key) {
+  const arr = own(obj, key);
+  return Array.isArray(arr) ? arr.length : null;
+}
+
+function countGmSearchResults(details) {
+  const byKind = own(details, 'results_by_kind');
+  if (!isPlain(byKind)) return null;
+  let total = 0;
+  for (const key of Object.keys(byKind)) {
+    const rows = own(byKind, key);
+    if (Array.isArray(rows)) total += rows.length;
+  }
+  return total;
+}
+
+function extractFactStatement(details) {
+  const direct = cleanText(own(details, 'statement'), 44);
+  if (direct) return direct;
+  const fact = own(details, 'fact');
+  const fromFact = cleanText(own(fact, 'statement'), 44);
+  if (fromFact) return fromFact;
+  const md = own(details, 'markdown') ?? own(fact, 'markdown');
+  if (typeof md === 'string') {
+    const body = md.replace(/^---[\s\S]*?---\s*/, '');
+    const firstHeadingOrLine = body.split('\n').map(l => l.replace(/^#+\s*/, '').trim()).find(Boolean);
+    if (firstHeadingOrLine) return cleanText(firstHeadingOrLine, 44);
+  }
+  return '';
+}
+
+function formatErrorTag(details) {
+  const err = own(details, 'error');
+  const code = typeof err === 'string' ? err : own(err, 'code');
+  return typeof code === 'string' && code.trim() ? cleanText(code, 36) : 'error';
+}
+
+export function formatToolUiSummary(name, rawInput, details, isError = false) {
+  const toolName = typeof name === 'string' ? name.trim() : '';
+  if (!toolName) return '';
+  const input = isPlain(rawInput) ? rawInput : {};
+  const d = isPlain(details) ? details : {};
+  const action = cleanText(own(input, 'action'), 24);
+  const parts = [toolName];
+
+  switch (toolName) {
+    case 'fact_submit': {
+      const stmt = cleanText(own(input, 'statement'), 48);
+      if (isError) {
+        parts.push(`提交失败 (${formatErrorTag(d)})`);
+      } else if (own(d, 'pending') === true) {
+        const subId = cleanText(own(d, 'submissionId') ?? own(d, 'submission_id'), 20);
+        parts.push(subId ? `提交证明 → 待验证 (${subId})` : '提交证明 → 待验证');
+      } else if (own(d, 'accepted') === true) {
+        const fid = shortHex(own(d, 'fact_id'));
+        parts.push(fid ? `证明通过 (${fid})` : '证明通过');
+      } else {
+        parts.push('提交证明');
+      }
+      if (stmt) parts.push(stmt);
+      break;
+    }
+    case 'fact_get': {
+      const fid = shortHex(own(input, 'fact_id'));
+      parts.push(fid ? `读定理 ${fid}` : '读定理');
+      const stmt = !isError ? extractFactStatement(d) : '';
+      if (stmt) parts.push(stmt);
+      break;
+    }
+    case 'fact_search': {
+      const q = cleanText(own(input, 'query'), 36);
+      const count = !isError ? countArray(d, 'results') : null;
+      parts.push(q ? `搜定理 "${q}"` : '搜定理');
+      if (count !== null) parts.push(`${count} 条`);
+      break;
+    }
+    case 'fact_graph_map': {
+      const counts = own(d, 'counts');
+      const facts = own(counts, 'facts') ?? countArray(d, 'facts');
+      const activeSg = own(counts, 'activeSubgoals') ?? countArray(d, 'activeSubgoals');
+      if (!isError && Number.isInteger(facts) && Number.isInteger(activeSg)) {
+        parts.push(`图谱总览 (${facts} 定理 · ${activeSg} 活跃子目标)`);
+      } else {
+        parts.push('图谱总览');
+      }
+      break;
+    }
+    case 'graph_neighbors': {
+      const anchor = shortHex(own(input, 'anchorId'));
+      const depth = own(input, 'depth');
+      const counts = own(d, 'counts');
+      const label = anchor ? `查邻域 ${anchor}` : '查邻域';
+      parts.push(Number.isInteger(depth) ? `${label} (d=${depth})` : label);
+      if (!isError && isPlain(counts)) {
+        const f = own(counts, 'facts'), m = own(counts, 'memories'), sg = own(counts, 'subgoals');
+        if (Number.isInteger(f) && Number.isInteger(m)) {
+          parts.push(`${f} 定理 · ${sg ?? 0} 子目标 · ${m} 记忆`);
+        }
+      }
+      break;
+    }
+    case 'fact_revoke': {
+      const fid = shortHex(own(input, 'fact_id'));
+      const reason = cleanText(own(input, 'reason'), 40);
+      parts.push(fid ? `撤销定理 ${fid}` : '撤销定理');
+      if (reason) parts.push(reason);
+      break;
+    }
+    case 'gm_add': {
+      const kind = cleanText(own(input, 'kind'), 20);
+      const claim = cleanText(own(input, 'claim'), 54);
+      parts.push(kind ? `记全局记忆 [${kind}]` : '记全局记忆');
+      if (claim) parts.push(claim);
+      break;
+    }
+    case 'gm_search': {
+      const q = cleanText(own(input, 'query'), 36);
+      const count = !isError ? countGmSearchResults(d) : null;
+      parts.push(q ? `搜全局记忆 "${q}"` : '搜全局记忆');
+      if (count !== null) parts.push(`${count} 条`);
+      break;
+    }
+    case 'gm_recent': {
+      const subgoal = cleanText(own(input, 'subgoal'), 24);
+      const author = cleanText(own(input, 'author'), 16);
+      const tags = [subgoal, author].filter(Boolean).join('/');
+      parts.push(tags ? `最近全局记忆 (${tags})` : '最近全局记忆');
+      const returned = !isError ? (own(d, 'returned') ?? countArray(d, 'entries')) : null;
+      if (Number.isInteger(returned)) parts.push(`${returned} 条`);
+      break;
+    }
+    case 'gm_get': {
+      const id = shortHex(own(input, 'id'));
+      parts.push(id ? `读全局记忆 ${id}` : '读全局记忆');
+      const entry = !isError ? own(d, 'entry') : null;
+      const claim = cleanText(own(entry, 'claim'), 44);
+      if (claim) parts.push(claim);
+      break;
+    }
+    case 'math_worker_context': {
+      const section = cleanText(own(input, 'section'), 20);
+      const symbol = cleanText(own(input, 'symbol'), 24);
+      parts.push(section ? `读上下文 ${section}` : '读上下文');
+      if (symbol) parts.push(symbol);
+      break;
+    }
+    case 'math_local_memory': {
+      const q = cleanText(own(input, 'query'), 32);
+      const txt = cleanText(own(input, 'text'), 44);
+      parts.push(action ? `私有笔记 ${action}` : '私有笔记');
+      if (q) parts.push(`"${q}"`);
+      else if (txt) parts.push(txt);
+      else if (!isError && action === 'read') {
+        const returned = own(d, 'returned') ?? countArray(d, 'entries');
+        if (Number.isInteger(returned)) parts.push(`${returned} 条`);
+      }
+      break;
+    }
+    case 'math_subgoal_read':
+    case 'math_subgoal': {
+      const sgId = cleanText(own(input, 'subgoalId'), 32);
+      const title = cleanText(own(input, 'title') ?? own(own(d, 'subgoal'), 'title'), 40);
+      const status = cleanText(own(input, 'status'), 16);
+      parts.push(action ? `子目标 ${action}` : '子目标');
+      if (sgId) parts.push(sgId);
+      else if (status) parts.push(`(${status})`);
+      if (title) parts.push(title);
+      else if (!isError && action === 'list') {
+        const total = own(own(d, 'counts'), 'total') ?? countArray(d, 'subgoals');
+        if (Number.isInteger(total)) parts.push(`${total} 个`);
+      }
+      break;
+    }
+    case 'math_assign': {
+      const worker = cleanText(own(input, 'workerId'), 16);
+      const sgId = cleanText(own(input, 'subgoalId'), 28);
+      const title = cleanText(own(input, 'displayTitle') ?? own(input, 'task'), 40);
+      parts.push(worker ? `派活 ${worker}` : '派活');
+      if (sgId) parts.push(`→ ${sgId}`);
+      if (title) parts.push(title);
+      break;
+    }
+    case 'math_explore': {
+      const label = cleanText(own(input, 'label'), 36);
+      const expId = cleanText(own(input, 'exploreId'), 24);
+      parts.push(action ? `探索员 ${action}` : '探索员');
+      if (label) parts.push(label);
+      else if (expId) parts.push(expId);
+      break;
+    }
+    case 'math_reference_read': {
+      const q = cleanText(own(input, 'query'), 32);
+      const fid = shortHex(own(input, 'factId') ?? own(input, 'anchorId') ?? own(input, 'id'));
+      parts.push(action ? `参考项目 ${action}` : '参考项目');
+      if (q) parts.push(`"${q}"`);
+      else if (fid) parts.push(fid);
+      break;
+    }
+    case 'search_arxiv_theorems': {
+      const q = cleanText(own(input, 'query'), 40);
+      const count = !isError ? (countArray(d, 'results') ?? countArray(d, 'theorems')) : null;
+      parts.push(q ? `搜 arXiv "${q}"` : '搜 arXiv');
+      if (count !== null) parts.push(`${count} 条`);
+      break;
+    }
+    case 'math_verification_report': {
+      const verdict = cleanText(own(input, 'verdict'), 16);
+      const report = own(input, 'verification_report');
+      const summary = cleanText(own(report, 'summary'), 48);
+      parts.push(verdict ? `审查结论 ${verdict}` : '审查结论');
+      if (summary) parts.push(summary);
+      break;
+    }
+    case 'math_project': {
+      const worker = cleanText(own(input, 'workerId'), 16);
+      const title = cleanText(own(input, 'title'), 36);
+      const proj = shortProject(own(input, 'projectId'));
+      if (action) parts.push(action);
+      if (worker) parts.push(worker);
+      if (title) parts.push(title);
+      else if (proj) parts.push(proj);
+      break;
+    }
+    case 'math_goal':
+    case 'math_goal_main': {
+      const proj = shortProject(own(input, 'projectId'));
+      if (action) parts.push(action);
+      if (proj) parts.push(proj);
+      const fids = own(input, 'factIds');
+      if (Array.isArray(fids) && fids.length > 0) parts.push(`${fids.length} facts`);
+      break;
+    }
+    default: {
+      if (action) parts.push(action);
+      const hint = cleanText(
+        own(input, 'title') ?? own(input, 'label') ?? own(input, 'query')
+        ?? own(input, 'paperId') ?? own(input, 'runId'),
+        36,
+      );
+      if (hint) parts.push(hint);
+      break;
+    }
+  }
+
+  if (isError && toolName !== 'fact_submit') {
+    parts.push(`✗ ${formatErrorTag(d)}`);
+  }
+
+  return cleanText(parts.join(' · '), MAX_SUMMARY_CHARS);
+}
+
+export function attachToolUiSummary(name, rawInput, result) {
+  try {
+    if (!isPlain(result) || !isPlain(result.details)) return result;
+    const summary = formatToolUiSummary(name, rawInput, result.details, result.isError === true);
+    if (!summary) return result;
+    const existingLocations = own(result.details, 'locations');
+    const existingSummary = own(result.details, 'summary');
+    const nextDetails = {
+      ...result.details,
+      ...(existingSummary === undefined ? { summary } : {}),
+      ...(existingLocations === undefined ? { locations: [{ path: summary }] } : {}),
+    };
+    return { ...result, details: nextDetails };
+  } catch {
+    return result;
+  }
+}

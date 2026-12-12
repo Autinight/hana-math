@@ -1,4 +1,5 @@
 import { isMathContextStatus } from './math-context-tool.mjs';
+import { attachToolUiSummary } from './tool-ui-summary.mjs';
 
 // One App-lifetime gate. Nothing is queued at the gate, including Host wakes
 // and aborts: the SDK does not prove a deferred delivery is still valid.
@@ -132,7 +133,7 @@ export function createMathBootstrap(sdk) {
     return retain(await sdk.tools.register({ ...definition, async execute(...args) {
       if (phase === 'ready') {
         const result = await definition.execute(...args);
-        if (phase === 'ready') return result;
+        if (phase === 'ready') return attachToolUiSummary(definition.name, args[0], result);
       }
       const details = { error: { code: code() } };
       // This is a receipt from the gate, not an early call to the tool owner.

@@ -180,18 +180,26 @@ test('real apply rejects rather than queues through assembly and reaches READY w
   });
   const readiness = readReceipt(status.details.result.readiness,
     {state:'ready',ready:true,...zeroProgress});
-  assert.deepEqual(status, toolReply({ action:'status', result:{
+  const expectedStatus = { action:'status', result:{
     checkpoint:'CP2B', actions:['status','role_status','core_check','prepare','inspect','probe','probe_status','probe_stop'],
     core:'use_core_check', roleReading:'use_probe_status', modelSource:'saved-role', roleModels:'use_role_status',
     researchScheduling:'use_math_research', researchToolAdapter:'six_role_bound_tools', mcpReplacement:'partial',
     verificationEvidence:'query_actual_run_and_facts', readiness,
-  } },false));
+  } };
+  assert.deepEqual(status, {
+    ...toolReply(expectedStatus, false),
+    details: { ...expectedStatus, summary: 'math_context · status', locations: [{ path: 'math_context · status' }] },
+  });
   assert.deepEqual(await f.handlers.get('math-research-once').run(event),{status:'ignored'},'the existing owner adjudicates only this fresh callback');
   assert.deepEqual(f.calls,[]);
   t.mock.restoreAll(); syncBuiltinESMExports();
   assert.equal(await fs.readFile(f.file,'utf8'),f.record);
   const invalid = await f.tools.get('math_context').execute({action:'status',projectId:'opaque-extra'});
-  assert.deepEqual(invalid, toolReply({error:{code:'MATH_CONTEXT_INVALID_INPUT',message:'The action contains unsupported arguments.'}}));
+  const expectedInvalid = {error:{code:'MATH_CONTEXT_INVALID_INPUT',message:'The action contains unsupported arguments.'}};
+  assert.deepEqual(invalid, {
+    ...toolReply(expectedInvalid),
+    details: { ...expectedInvalid, summary: 'math_context · status · ✗ MATH_CONTEXT_INVALID_INPUT', locations: [{ path: 'math_context · status · ✗ MATH_CONTEXT_INVALID_INPUT' }] },
+  });
 });
 
 test('failed registration never starts history; failed preparation is unavailable, never successful', async t => {
