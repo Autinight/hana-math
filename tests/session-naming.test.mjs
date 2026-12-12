@@ -137,7 +137,7 @@ test('createProjectMainSession applies title via sessions.update without passing
     tools: {
       async list() {
         return [
-          'math_project', 'math_goal_main', 'math_assign', 'math_subgoal', 'math_explore', 'math_reference_read',
+          'math_project', 'math_project_main', 'math_goal_main', 'math_assign', 'math_subgoal', 'math_explore', 'math_reference_read',
           'fact_graph_map', 'graph_neighbors', 'gm_add', 'gm_search', 'gm_recent', 'gm_get',
           'fact_search', 'fact_get', 'fact_revoke', 'search_arxiv_theorems',
         ].map(name => ({ name, source: { kind: 'app', appId: 'hana-math' }, availability: { registered: true } }));

@@ -108,6 +108,22 @@ const TOOL_ALIASES = Object.freeze({
     reference_projects: 'referenceProjects',
     reference_project_ids: 'referenceProjectIds',
   }),
+  math_project_main: Object.freeze({
+    project_id: 'projectId',
+    worker_id: 'workerId',
+    run_id: 'runId',
+    run_ids: 'runIds',
+    fact_id: 'factId',
+    thinking_level: 'thinkingLevel',
+    timeout_seconds: 'timeoutSeconds',
+  }),
+  math_worker_handoff: Object.freeze({
+    factIds: 'fact_ids',
+    fact_id: 'fact_ids',
+    factId: 'fact_ids',
+    reason: 'summary',
+    note: 'summary',
+  }),
   math_goal: Object.freeze({
     project_id: 'projectId',
     goal_id: 'goalId',
@@ -231,7 +247,7 @@ const READ_LIMIT_CLAMPS = Object.freeze({
 });
 
 const STRING_ARRAY_FIELDS = new Set([
-  'predecessors', 'factIds', 'dependsOnFactIds', 'dependsOnSubgoalIds',
+  'predecessors', 'factIds', 'fact_ids', 'dependsOnFactIds', 'dependsOnSubgoalIds',
   'extraSeedFactIds', 'kinds', 'runIds', 'referenceProjectIds',
 ]);
 
@@ -382,6 +398,7 @@ const TOOL_EXAMPLES = Object.freeze({
   math_reference_read: { action: 'list' },
   math_local_memory: { action: 'read', limit: 20 },
   math_worker_context: { section: 'assignment' },
+  math_worker_handoff: { status: 'completed', summary: 'Proved target lemma.', fact_ids: ['0123456789abcdef'] },
   math_verification_report: {
     verification_report: { summary: 'Valid.', critical_errors: [], gaps: [] },
     verdict: 'correct',
@@ -390,10 +407,21 @@ const TOOL_EXAMPLES = Object.freeze({
   search_arxiv_theorems: { query: 'Green-Griffiths jet differentials', num_results: 10 },
   math_goal_main: { action: 'status', projectId: 'project-...' },
   math_goal: { action: 'status', projectId: 'project-...' },
+  math_project_main: { action: 'status', projectId: 'project-...' },
   math_project: { action: 'status', projectId: 'project-...' },
 });
 
 const ACTION_EXAMPLES = Object.freeze({
+  math_project_main: Object.freeze({
+    worker_models: { action: 'worker_models', projectId: 'project-...', offset: 0, limit: 50 },
+    start: { action: 'start', projectId: 'project-...', workerId: 'worker-1', model: { provider: 'openai', id: 'gpt-5.4' }, thinkingLevel: 'high' },
+    stop: { action: 'stop', projectId: 'project-...', workerId: 'worker-1' },
+    status: { action: 'status', projectId: 'project-...' },
+    doctor: { action: 'doctor', projectId: 'project-...' },
+    result: { action: 'result', projectId: 'project-...', limit: 20 },
+    recheck: { action: 'recheck', projectId: 'project-...', workerId: 'worker-1', runId: 'run-...' },
+    reconcile_runs: { action: 'reconcile_runs', projectId: 'project-...', mode: 'inspect' },
+  }),
   math_project: Object.freeze({
     create: {
       action: 'create',
@@ -457,6 +485,22 @@ const ACTION_EXAMPLES = Object.freeze({
     pause: { action: 'pause', projectId: 'project-...' },
     stop: { action: 'stop', projectId: 'project-...' },
     complete: { action: 'complete', projectId: 'project-...', goalId: 'goal-...', generation: 1, factIds: ['0123456789abcdef'] },
+  }),
+  math_project_main: Object.freeze({
+    project_id: 'projectId',
+    worker_id: 'workerId',
+    run_id: 'runId',
+    run_ids: 'runIds',
+    fact_id: 'factId',
+    thinking_level: 'thinkingLevel',
+    timeout_seconds: 'timeoutSeconds',
+  }),
+  math_worker_handoff: Object.freeze({
+    factIds: 'fact_ids',
+    fact_id: 'fact_ids',
+    factId: 'fact_ids',
+    reason: 'summary',
+    note: 'summary',
   }),
   math_goal: Object.freeze({
     status: { action: 'status', projectId: 'project-...' },

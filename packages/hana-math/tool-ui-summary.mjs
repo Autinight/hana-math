@@ -243,6 +243,15 @@ export function formatToolUiSummary(name, rawInput, details, isError = false) {
       if (count !== null) parts.push(`${count} 条`);
       break;
     }
+    case 'math_worker_handoff': {
+      const status = cleanText(own(input, 'status'), 16);
+      const sg = cleanText(own(d, 'subgoalId'), 28);
+      const summary = cleanText(own(input, 'summary'), 44);
+      parts.push(status ? `交卷 [${status}]` : '交卷');
+      if (sg) parts.push(sg);
+      if (summary) parts.push(summary);
+      break;
+    }
     case 'math_verification_report': {
       const verdict = cleanText(own(input, 'verdict'), 16);
       const report = own(input, 'verification_report');
@@ -251,7 +260,8 @@ export function formatToolUiSummary(name, rawInput, details, isError = false) {
       if (summary) parts.push(summary);
       break;
     }
-    case 'math_project': {
+    case 'math_project':
+    case 'math_project_main': {
       const worker = cleanText(own(input, 'workerId'), 16);
       const title = cleanText(own(input, 'title'), 36);
       const proj = shortProject(own(input, 'projectId'));

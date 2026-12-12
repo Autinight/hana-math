@@ -77,7 +77,7 @@ const expectedRoles = {
   worker: ['gm_add', 'gm_search', 'gm_recent', 'gm_get', 'fact_submit', 'fact_search', 'fact_graph_map', 'graph_neighbors', 'math_subgoal_read', 'math_reference_read', 'search_arxiv_theorems'],
   verifier: ['search_arxiv_theorems'],
 };
-const expectedIO = { main: ['math_assign'], worker: ['math_local_memory', 'fact_get', 'math_worker_context'], verifier: ['math_verification_report'] };
+const expectedIO = { main: ['math_assign'], worker: ['math_local_memory', 'fact_get', 'math_worker_context', 'math_worker_handoff'], verifier: ['math_verification_report'] };
 
 test('host resolves invocation path to stable ID; only host locator changes persist', async () => {
   const f = fixture();

@@ -11,7 +11,7 @@ export { PAPER_ROLE_IDS };
 export const ALL_ROLE_IDS = Object.freeze([...ROLE_IDS, ...PAPER_ROLE_IDS]);
 const ROLE_STATUS_APP_TOOLS = new Set([
   ...['main', 'worker', 'verifier'].flatMap((role) => researchAppToolNames(role)),
-  'math_project', 'math_goal', 'math_goal_main',
+  'math_project', 'math_project_main', 'math_goal', 'math_goal_main',
   'math_paper', ...ALL_PAPER_INTERNAL_TOOLS,
 ]);
 const APP_ID = 'hana-math';
@@ -48,6 +48,7 @@ const KNOWN_BUILTIN_PROMPT_SHAS = Object.freeze({
       'a0e0c82a2d33d23d6b09ce62a52b1caa56dff6e0a2af18ad4046ac3ed3d51860',
       '8883072caaef5721944ebd8ceb3068888ccb34748ae644aee226f2dc19e30d38',
       '9fcb0d63d131592bff4a338befd6aac2308275a77b58dd36e1b3fc62784a4fbd',
+      'e00aad8f35953bb83df27110648a57d993174138d19a5d32e43cdbf88cc6614d',
     ]),
   }),
   worker: Object.freeze({
@@ -66,6 +67,7 @@ const KNOWN_BUILTIN_PROMPT_SHAS = Object.freeze({
       'f0dcf5a6bbf96104fc502f703cc2a6dd744244c334ace6bd51ced0ed8036f7ed',
       '09ac476da4c99ea16412a3c68ac051dedcb839ef2e928187eabcb971106ffe21',
       '727c5454d28e01a16a9a4a1dc951d788fced1f944c6d6fbc6ac080ad45efea3c',
+      'd717980ba1dc4d30c5cd847eb41e56efb5c5fe55c9ed3f9765b8cea8fd4372ab',
     ]),
   }),
   verifier: Object.freeze({

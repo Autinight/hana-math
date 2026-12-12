@@ -139,7 +139,7 @@ function projectWorkerPolicy(meta) {
 function workerPolicyPrompt(meta) {
   const policy = projectWorkerPolicy(meta);
   if (!policy) return 'Each job has at most three mathematical rounds and a 60-900 second timeout (default 900). For this legacy project, math_project stop is immediate.';
-  return `Research worker policy: maxRounds=${policy.maxRounds} (${policy.maxRounds === 0 ? 'unlimited mathematical rounds' : 'maximum mathematical rounds'}), roundTimeoutSeconds=${policy.roundTimeoutSeconds} per mathematical round, roundDelaySeconds=${policy.roundDelaySeconds}, maxConsecutiveFailures=${policy.maxConsecutiveFailures} (${policy.maxConsecutiveFailures === 0 ? 'failure cutoff disabled' : 'consecutive-failure cutoff'}). Omitting start.timeoutSeconds sets no total run time cap; an explicit 60-900 seconds caps the whole run, not each round. math_project stop requests a stop at the mathematical round boundary; force=true requests immediate termination.`;
+  return `Research worker policy: maxRounds=${policy.maxRounds} (${policy.maxRounds === 0 ? 'unlimited mathematical rounds' : 'maximum mathematical rounds'}), roundTimeoutSeconds=${policy.roundTimeoutSeconds} per mathematical round, roundDelaySeconds=${policy.roundDelaySeconds}, maxConsecutiveFailures=${policy.maxConsecutiveFailures} (${policy.maxConsecutiveFailures === 0 ? 'failure cutoff disabled' : 'consecutive-failure cutoff'}). Omitting start.timeoutSeconds sets no total run time cap; an explicit 60-900 seconds caps the whole run, not each round. math_project_main stop requests a stop at the mathematical round boundary; force=true requests immediate termination.`;
 }
 function invocation(ctx) { check(typeof ctx?.callToken === 'string' && ctx.callToken && typeof ctx.sessionPath === 'string' && ctx.sessionPath, 'CALLER_UNBOUND'); }
 function boundedFor(promise, ms) {
@@ -283,7 +283,7 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
     return { key, nonEmpty };
   }
   const archive = createWorkspaceSnapshotArchive(store);
-  let archiveHealthy = true, publisher, offTerminal, offWorkerSettlement;
+  let archiveHealthy = true, publisher, offTerminal, offWorkerSettlement, offWorkerEvents;
   try { await archive.load(); } catch { archiveHealthy = false; } // A damaged publication cannot prevent Research startup.
   const workspaceCoreWrites = new WeakMap(); // only App-managed shared mutations, not reads / polling
   // Only a confirmed create receipt in this process can own cancellation.
@@ -1351,6 +1351,7 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
           }
           if (goal === null) publisher?.notify(p.meta.projectId); // A very short run can settle before admission returns.
         }
+        goals.clearWorkerEvents?.(p.meta.projectId, worker.workerId);
         return copy(result);
       } catch (error) {
         if (error && typeof error === 'object' && !('runId' in error)
@@ -3288,7 +3289,7 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
     return disposal;
   }
   async function disposeInternal() {
-    offTerminal?.(); offWorkerSettlement?.();
+    offTerminal?.(); offWorkerSettlement?.(); offWorkerEvents?.();
     setupAbortOwners.clear();
     try {
       if (canDrainPublication()) {
@@ -3956,6 +3957,9 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
         return candidate.read(selection, internal, endedAt);
       } };
   }});
+  if (typeof research.subscribeProjectWorkerEvents === 'function') offWorkerEvents = research.subscribeProjectWorkerEvents(event => {
+    goals.notifyEvent?.(event.projectId, event);
+  });
   if (archiveHealthy && typeof research.subscribeProjectDashboardTerminal==='function') offTerminal=research.subscribeProjectDashboardTerminal(publisher.notify);
   if (archiveHealthy && typeof research.subscribeProjectWorkerSettlement==='function') offWorkerSettlement=research.subscribeProjectWorkerSettlement(id=>{
     goals.refreshDashboardTerminal(id);

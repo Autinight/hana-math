@@ -14,12 +14,13 @@ const BASE_BUILTIN_TOOLS = Object.freeze([...NATIVE_RESEARCH_TOOLS, ...LEGACY_TA
 const BUILTIN_TOOLS = Object.freeze([...NATIVE_RESEARCH_TOOLS, ...NATIVE_EXPLORATION_TOOLS, ...LEGACY_TASK_TOOLS, 'current_status', 'loop_control']);
 const MODERN_BASE_BUILTIN_TOOLS = Object.freeze([...NATIVE_RESEARCH_TOOLS, ...MODERN_TASK_TOOLS, 'current_status', 'loop_control']);
 const MODERN_BUILTIN_TOOLS = Object.freeze([...NATIVE_RESEARCH_TOOLS, ...MODERN_EXPLORATION_TOOLS, ...MODERN_TASK_TOOLS, 'current_status', 'loop_control']);
-const APP_TOOLS = Object.freeze(['gm_add', 'gm_search', 'gm_recent', 'gm_get', 'fact_search', 'fact_get', 'fact_revoke', 'fact_graph_map', 'graph_neighbors', 'math_subgoal', 'math_reference_read', 'math_explore', 'search_arxiv_theorems', 'math_assign', 'math_project']);
+const APP_TOOLS = Object.freeze(['gm_add', 'gm_search', 'gm_recent', 'gm_get', 'fact_search', 'fact_get', 'fact_revoke', 'fact_graph_map', 'graph_neighbors', 'math_subgoal', 'math_reference_read', 'math_explore', 'search_arxiv_theorems', 'math_assign', 'math_project_main']);
 const LEGACY_APP_TOOLS = Object.freeze(['gm_add', 'gm_search', 'fact_search', 'fact_revoke', 'search_arxiv_theorems', 'math_assign', 'math_project']);
 const PHASE1_APP_TOOLS = Object.freeze(['gm_add', 'gm_search', 'gm_recent', 'gm_get', 'fact_search', 'fact_revoke', 'search_arxiv_theorems', 'math_assign', 'math_project']);
 const PHASE2_APP_TOOLS = Object.freeze(['gm_add', 'gm_search', 'gm_recent', 'gm_get', 'fact_search', 'fact_revoke', 'fact_graph_map', 'graph_neighbors', 'math_subgoal', 'search_arxiv_theorems', 'math_assign', 'math_project']);
 const PHASE3_APP_TOOLS = Object.freeze(['gm_add', 'gm_search', 'gm_recent', 'gm_get', 'fact_search', 'fact_get', 'fact_revoke', 'fact_graph_map', 'graph_neighbors', 'math_subgoal', 'search_arxiv_theorems', 'math_assign', 'math_project']);
 const PHASE4_APP_TOOLS = Object.freeze(['gm_add', 'gm_search', 'gm_recent', 'gm_get', 'fact_search', 'fact_get', 'fact_revoke', 'fact_graph_map', 'graph_neighbors', 'math_subgoal', 'math_reference_read', 'search_arxiv_theorems', 'math_assign', 'math_project']);
+const PHASE5_APP_TOOLS = Object.freeze(['gm_add', 'gm_search', 'gm_recent', 'gm_get', 'fact_search', 'fact_get', 'fact_revoke', 'fact_graph_map', 'graph_neighbors', 'math_subgoal', 'math_reference_read', 'math_explore', 'search_arxiv_theorems', 'math_assign', 'math_project']);
 const BASE_TOOL_NAMES = Object.freeze([...BASE_BUILTIN_TOOLS, ...APP_TOOLS]);
 const TOOL_NAMES = Object.freeze([...BUILTIN_TOOLS, ...APP_TOOLS]);
 const MODERN_BASE_TOOL_NAMES = Object.freeze([...MODERN_BASE_BUILTIN_TOOLS, ...APP_TOOLS]);
@@ -37,6 +38,8 @@ const LEGACY_BASE_GOAL_TOOL_SETS = Object.freeze([
   Object.freeze([...BASE_BUILTIN_TOOLS, ...PHASE4_APP_TOOLS, 'math_goal_main']),
   Object.freeze([...MODERN_BASE_BUILTIN_TOOLS, ...PHASE3_APP_TOOLS, 'math_goal_main']),
   Object.freeze([...MODERN_BASE_BUILTIN_TOOLS, ...PHASE4_APP_TOOLS, 'math_goal_main']),
+  Object.freeze([...BASE_BUILTIN_TOOLS, ...PHASE5_APP_TOOLS, 'math_goal_main']),
+  Object.freeze([...MODERN_BASE_BUILTIN_TOOLS, ...PHASE5_APP_TOOLS, 'math_goal_main']),
 ]);
 const LEGACY_GOAL_TOOL_SETS = Object.freeze([
   Object.freeze([...BUILTIN_TOOLS, ...LEGACY_APP_TOOLS, 'math_goal_main']),
@@ -46,6 +49,8 @@ const LEGACY_GOAL_TOOL_SETS = Object.freeze([
   Object.freeze([...BUILTIN_TOOLS, ...PHASE4_APP_TOOLS, 'math_goal_main']),
   Object.freeze([...MODERN_BUILTIN_TOOLS, ...PHASE3_APP_TOOLS, 'math_goal_main']),
   Object.freeze([...MODERN_BUILTIN_TOOLS, ...PHASE4_APP_TOOLS, 'math_goal_main']),
+  Object.freeze([...BUILTIN_TOOLS, ...PHASE5_APP_TOOLS, 'math_goal_main']),
+  Object.freeze([...MODERN_BUILTIN_TOOLS, ...PHASE5_APP_TOOLS, 'math_goal_main']),
 ]);
 // Host-resolved names only, scoped to this SDK and exact saved binding. Retaining
 // the returned selection on binding.toolSelection also preserves this evidence
@@ -390,7 +395,7 @@ export async function createProjectMainSession(sdk, input) {
     state.agentId = selected.agentId; state.model = model(selected.model);
     state.selection = { role: 'main', agentId: state.agentId, model: copy(state.model), source: 'saved-role', instanceState: selected.instanceState };
     state.phase = 'role-tools';
-    const status = await profiles.getRoleToolStatus('main', { additionalAppTools: includeGoalTools ? ['math_project', 'math_goal_main'] : ['math_project'] });
+    const status = await profiles.getRoleToolStatus('main', { additionalAppTools: includeGoalTools ? ['math_project_main', 'math_goal_main'] : ['math_project_main'] });
     confirmRoleTools(status, state.agentId, appTools);
     state.phase = 'model-catalog';
     const matchedModelRow = confirmModelCatalog(await sdk.models.listAvailable(), state.model);
@@ -535,7 +540,7 @@ export async function readProjectMainRecoveryReadiness(sdk, { profiles, binding,
   const selected = await profiles.getRoleModel('main'); confirmRole(selected);
   check(selected.agentId === state.agentId, 'ROLE_SELECTION_CONFLICT');
   // Do not block historical projects just because the user changed the global default or switched this Main session's model.
-  confirmRoleTools(await profiles.getRoleToolStatus('main', { additionalAppTools: ['math_project', 'math_goal_main'] }), state.agentId, GOAL_APP_TOOLS);
+  confirmRoleTools(await profiles.getRoleToolStatus('main', { additionalAppTools: ['math_project_main', 'math_goal_main'] }), state.agentId, GOAL_APP_TOOLS);
   const catalog = await sdk.models.listAvailable();
   confirmToolCatalog(await sdk.tools.list({ scope: 'own' }), GOAL_APP_TOOLS);
   await profiles.syncRolePrompts?.().catch(() => null);
@@ -595,7 +600,7 @@ export async function ensureProjectMainGoalTools(sdk, input) {
     const selected = await profiles.getRoleModel('main'); confirmRole(selected);
     check(selected.agentId === state.agentId, 'ROLE_SELECTION_CONFLICT');
     // Respect user model switches on the live Main session; verify the live model is available instead of rejecting stale creation snapshots.
-    confirmRoleTools(await profiles.getRoleToolStatus('main', { additionalAppTools: ['math_project', 'math_goal_main'] }), state.agentId, GOAL_APP_TOOLS);
+    confirmRoleTools(await profiles.getRoleToolStatus('main', { additionalAppTools: ['math_project_main', 'math_goal_main'] }), state.agentId, GOAL_APP_TOOLS);
     const catalog = await sdk.models.listAvailable();
     confirmToolCatalog(await sdk.tools.list({ scope: 'own' }), GOAL_APP_TOOLS);
     await profiles.syncRolePrompts?.().catch(() => null);

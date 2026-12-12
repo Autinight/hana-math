@@ -1,5 +1,7 @@
 // Bounded, host-authorized orchestration. Mathematics is text-only; no execution fallback.
 import { randomUUID, randomBytes, createHash } from 'node:crypto';
+import * as fs from 'node:fs/promises';
+import path from 'node:path';
 import { isProxy } from 'node:util/types';
 import { normalizeWorkerDispatch, validateWorkerSelection, workerDisplayTitle, DEFAULT_WORKER_DISPLAY_TITLE } from './worker-selection.mjs';
 import { extractSnippet, formatWorkerSessionTitle, formatVerifierSessionTitle } from './session-naming.mjs';
@@ -429,7 +431,16 @@ export async function createResearchService(sdk, { contexts, profiles, createCor
   }
   const workerKey = (projectId, workerId) => `${contextId(projectId)}/${contextId(workerId)}`;
   let active = null, disposed = false, dataRootFailed = false, registration, configuring = false;
-  const dashboardTerminalObservers = new Set(), workerSettlementObservers = new Set();
+  const dashboardTerminalObservers = new Set(), workerSettlementObservers = new Set(), workerEventObservers = new Set();
+  function notifyWorkerEvent(event) {
+    if (disposed || !event || typeof event.projectId !== 'string') return;
+    const payload = copy(event);
+    for (const subscription of workerEventObservers) setImmediate(() => {
+      if (!workerEventObservers.has(subscription)) return;
+      const { fn } = subscription;
+      try { Promise.resolve(fn(payload)).catch(() => {}); } catch { /* advisory */ }
+    });
+  }
   function subscribe(observers, fn) {
     check(typeof fn === 'function', 'INVALID_OBSERVER');
     const subscription = { fn };
@@ -468,6 +479,33 @@ export async function createResearchService(sdk, { contexts, profiles, createCor
     if (!r.workerSettlementNotified && !workerBusy(r) && !r.persistenceFailed && !r.unsettledMutation) {
       r.workerSettlementNotified = true;
       notifyProject(workerSettlementObservers, m.projectId);
+    }
+    if (!r.workerEventTerminalNotified && !workerBusy(r)) {
+      if (m.handoff) {
+        r.workerEventTerminalNotified = true;
+        notifyWorkerEvent({
+          kind: 'worker_handoff',
+          projectId: m.projectId,
+          workerId: m.workerId ?? 'worker-1',
+          runId: m.runId,
+          subgoalId: m.handoff.subgoalId ?? m.subgoalId ?? null,
+          status: m.handoff.status,
+          factIds: Array.isArray(m.handoff.factIds) ? [...m.handoff.factIds] : [],
+          summary: m.handoff.summary,
+          at: m.handoff.at ?? Date.now(),
+        });
+      } else if (!m.stopRequested && ['finished', 'failed'].includes(m.state)) {
+        r.workerEventTerminalNotified = true;
+        notifyWorkerEvent({
+          kind: 'worker_exited',
+          projectId: m.projectId,
+          workerId: m.workerId ?? 'worker-1',
+          runId: m.runId,
+          subgoalId: m.subgoalId ?? null,
+          state: m.state,
+          at: Date.now(),
+        });
+      }
     }
   }
   function markRuntimeCleanup(r, error, core) {
@@ -568,6 +606,7 @@ export async function createResearchService(sdk, { contexts, profiles, createCor
       round: r.meta.round, deadlineAt: r.meta.deadlineAt, finalizing: r.meta.finalizing, cleanupPending: r.meta.cleanupPending || r.meta.runtimeCleanupPending,
       runtimeCleanupPending: r.meta.runtimeCleanupPending, runtimeCleanupError: r.meta.runtimeCleanupError ? errorInfo(r.meta.runtimeCleanupError) : null,
       indeterminate: r.meta.indeterminate, abortOutcome: r.meta.runtimeCleanupPending ? 'unconfirmed' : r.meta.abortOutcome, verifiedFactIds: r.meta.verifiedFactIds,
+      ...(r.meta.handoff ? { handoff: r.meta.handoff } : {}),
       submissionDiagnostics: diagnostics,
       ...(Object.hasOwn(r.meta, 'candidateSettlement') ? { candidateSettlement: candidateProjection(r.meta) } : {}),
       ...(r.meta.resourceBlocked ? { resourceBlocked: {
@@ -1207,7 +1246,7 @@ export async function createResearchService(sdk, { contexts, profiles, createCor
     const policy = r.meta.executionPolicy.workerPolicy;
     let feedback = null;
     for (let n = 1; !policy.maxRounds || n <= policy.maxRounds; n++) {
-      ensure(r); if (r.meta.stopRequested) return;
+      ensure(r); if (r.meta.stopRequested || r.handoffRequested) return;
       check(Number.isSafeInteger(n), 'ROUND_COUNTER_EXHAUSTED');
       r.meta.round = n; r.roundSubmission = null; r.roundFeedback = null;
       const result = await researchRound(r, async () => {
@@ -1228,12 +1267,12 @@ export async function createResearchService(sdk, { contexts, profiles, createCor
           `Read ./PROBLEM.md & ./OPERATOR.md (in cwd), then orient via math_worker_context({section:"assignment"}), math_worker_context({section:"guidance"}), ${sgTag ? `math_subgoal_read({action:"get", subgoalId:"${r.meta.subgoalId}"}), ` : ''}fact_graph_map, fact_search({query}), fact_get({fact_id}), and gm_recent.`,
           ...(refBlock ? [refBlock] : []),
           ...(feedback ? [`Latest feedback:\n${JSON.stringify(feedback)}${operationalExplanation}`] : []),
-          'On fact_submit pending, end this turn to await verifier feedback in this session; end without a new candidate only to finish the round.',
+          'On fact_submit pending, end this turn to await verifier feedback in this session. Once your subgoal is proved (with verified fact_ids), blocked, or needs splitting, call math_worker_handoff to finish cleanly and wake Main.',
         ].join('\n'));
 
       });
       feedback = result ?? r.roundFeedback ?? feedback;
-      if (r.meta.stopRequested) return;
+      if (r.meta.stopRequested || r.handoffRequested) return;
       check(!policy.maxConsecutiveFailures || r.meta.consecutiveFailures < policy.maxConsecutiveFailures, 'CONSECUTIVE_ROUND_FAILURES');
       if (!policy.maxRounds || n < policy.maxRounds) await researchDelay(r, policy.roundDelaySeconds);
     }
@@ -1257,6 +1296,7 @@ export async function createResearchService(sdk, { contexts, profiles, createCor
       ].join('\n');
       if (r.meta.mode === 'project-worker') {
         feedback = await controlledWorkerRound(r, worker, prompt) ?? feedback;
+        if (r.handoffRequested) return;
         continue;
       }
       await round(r, 'worker', worker, prompt);
@@ -1423,6 +1463,17 @@ export async function createResearchService(sdk, { contexts, profiles, createCor
     if (retireExchange) await retireExchange(accepted);
     const feedback = { submissionId: sub.submissionId, accepted: outcome.accepted, verdict: actualReport.verdict,
       fact_id: sub.factId || null, repair_hints: actualReport.repair_hints };
+    if (outcome.accepted && r.meta.mode === 'project-worker' && sub.factId) {
+      notifyWorkerEvent({
+        kind: 'fact_accepted',
+        projectId: r.meta.projectId,
+        workerId: r.meta.workerId ?? 'worker-1',
+        runId: r.meta.runId,
+        subgoalId: r.meta.subgoalId ?? null,
+        factId: sub.factId,
+        at: Date.now(),
+      });
+    }
     return feedback;
   }
   async function pipeline(r) {
@@ -3054,6 +3105,52 @@ export async function createResearchService(sdk, { contexts, profiles, createCor
         }
         return observe('local_memory_read', payload);
       }
+      if (name === 'math_worker_handoff') {
+        check(binding.role === 'worker', 'ROLE_DENIED');
+        const activeSub = r.roundSubmission ? r.meta.submissions.find((s) => s.submissionId === r.roundSubmission) : null;
+        check(!activeSub || !['pending', 'verifying'].includes(activeSub.state), 'HANDOFF_SUBMISSION_PENDING');
+        fields(args, ['status', 'summary', 'fact_ids'], ['status', 'summary']);
+        check(['completed', 'blocked', 'needs_split'].includes(args.status), 'INVALID_INPUT');
+        text(args.summary, 4096);
+        const factIds = Array.isArray(args.fact_ids) ? [...args.fact_ids] : [];
+        check(factIds.length <= 32 && new Set(factIds).size === factIds.length && factIds.every((id) => matchesId(FID, id)), 'INVALID_INPUT');
+        if (args.status === 'completed') check(factIds.length > 0, 'HANDOFF_UNVERIFIED_FACTS');
+        if (factIds.length > 0) {
+          const factsDir = store.absolute(`context/projects/${r.meta.projectId}/shared/fact_graph/facts`);
+          let hasDiskFactsDir = false;
+          try { hasDiskFactsDir = (await fs.stat(factsDir)).isDirectory(); } catch { hasDiskFactsDir = false; }
+          if (hasDiskFactsDir) {
+            for (const fid of factIds) {
+              let exists = false;
+              try { exists = (await fs.stat(path.join(factsDir, `${fid}.md`))).isFile(); } catch { exists = false; }
+              check(exists, 'HANDOFF_UNVERIFIED_FACTS');
+            }
+          } else {
+            for (const fid of factIds) {
+              check(r.meta.verifiedFactIds.includes(fid), 'HANDOFF_UNVERIFIED_FACTS');
+            }
+          }
+        }
+        const handoff = {
+          status: args.status,
+          summary: args.summary.trim(),
+          factIds,
+          subgoalId: r.meta.subgoalId ?? null,
+          round: r.meta.round,
+          at: Date.now(),
+        };
+        r.meta.handoff = handoff;
+        r.handoffRequested = true;
+        await persist(r); ensure(r);
+        return {
+          ok: true,
+          handoffRecorded: true,
+          status: handoff.status,
+          subgoalId: handoff.subgoalId,
+          factIds: handoff.factIds,
+          nextAction: 'End this turn now; this worker run will finish cleanly and notify Main for review and reassignment.',
+        };
+      }
       if (name === 'fact_submit') {
         submissionStage = 'slot';
         check(binding.role === 'worker' && !entry.submitted, 'SUBMISSION_ALREADY_PENDING');
@@ -3207,7 +3304,7 @@ export async function createResearchService(sdk, { contexts, profiles, createCor
     } finally { r.operations.delete(job); }
   }
   async function dispose() {
-    disposed = true; nonces.clear(); dashboardTerminalObservers.clear(); workerSettlementObservers.clear();
+    disposed = true; nonces.clear(); dashboardTerminalObservers.clear(); workerSettlementObservers.clear(); workerEventObservers.clear();
     await Promise.all([...runs.values()].map(async (r) => {
       const activeAtDispose = !r.deferredHistory && ACTIVE.has(r.meta.state); let runtimeChanged = false;
       if (activeAtDispose) await terminate(r, 'stopped', failure('DISPOSED'));
@@ -3246,5 +3343,6 @@ export async function createResearchService(sdk, { contexts, profiles, createCor
       && [...runs.values()].every(r => !workerBusy(r) && !r.recoveryCheck && !r.persistenceFailed && !r.unsettledMutation
         && !r.pending.size && !r.operations.size),
     subscribeProjectDashboardTerminal: fn => subscribe(dashboardTerminalObservers, fn),
-    subscribeProjectWorkerSettlement: fn => subscribe(workerSettlementObservers, fn) });
+    subscribeProjectWorkerSettlement: fn => subscribe(workerSettlementObservers, fn),
+    subscribeProjectWorkerEvents: fn => subscribe(workerEventObservers, fn) });
 }

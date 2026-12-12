@@ -206,7 +206,7 @@ test('Phase 2D preserves recovery readiness for both pre-Phase-1 (7 tools) and P
   const currentApp = [
     'gm_add', 'gm_search', 'gm_recent', 'gm_get', 'fact_search', 'fact_get', 'fact_revoke',
     'fact_graph_map', 'graph_neighbors', 'math_subgoal', 'math_reference_read', 'math_explore', 'search_arxiv_theorems',
-    'math_assign', 'math_project', 'math_goal_main',
+    'math_assign', 'math_project', 'math_project_main', 'math_goal_main',
   ];
 
   for (const { label, savedApp } of historicalSets) {

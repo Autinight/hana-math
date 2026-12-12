@@ -10,6 +10,10 @@ import { validateCompletionNarrative } from './paper-studio/project-read-query.m
 
 export const MAIN_CONTROL_INTERVAL_MS = 30 * 60 * 1000;
 export const MAIN_CONTROL_AUDIT_MS = 4 * 60 * 60 * 1000;
+export const MAIN_EVENT_URGENT_DEBOUNCE_MS = 3000;
+export const MAIN_EVENT_FACT_DEBOUNCE_MS = 45000;
+export const MAIN_EVENT_COOLDOWN_MS = 20000;
+const MAX_PENDING_EVENTS = 16;
 const APP = 'hana-math', BASE = 'research/main-controls', HANDLER = 'math-project-main-control', CONTROL_MS = 30000;
 const BUDGET_WAIT = 'continuation-budget';
 const STATES = new Set(['active', 'paused', 'stopping', 'stopped', 'completed', 'blocked']);
@@ -89,7 +93,11 @@ function validateRecord(m, projectId) {
  */
 export async function createMainControlService(sdk, { authorize, getMainBinding, verifyCompletion, stopWorkers, recoveryReadiness,
   captureWorkerStopScope, observeWorkerStopScope, nextMonitorActivation, onDashboardTerminal, onStateChange, onComplete, getSubprojectSummary, getSubgoalSummary, getStartupKickoff, onStartupKickoffAccepted, acceptMainRebind, deferHistoricalWork = false,
+  eventTiming = {},
   store = createContextStore(sdk.dataDir), clock = { now: () => Date.now(), setTimeout, clearTimeout } } = {}) {
+  const urgentDebounceMs = Number.isInteger(eventTiming.urgentDebounceMs) && eventTiming.urgentDebounceMs >= 0 ? eventTiming.urgentDebounceMs : MAIN_EVENT_URGENT_DEBOUNCE_MS;
+  const factDebounceMs = Number.isInteger(eventTiming.factDebounceMs) && eventTiming.factDebounceMs >= 0 ? eventTiming.factDebounceMs : MAIN_EVENT_FACT_DEBOUNCE_MS;
+  const cooldownMs = Number.isInteger(eventTiming.cooldownMs) && eventTiming.cooldownMs >= 0 ? eventTiming.cooldownMs : MAIN_EVENT_COOLDOWN_MS;
   check([authorize, getMainBinding, verifyCompletion, stopWorkers].every(f => typeof f === 'function')
     && ['now', 'setTimeout', 'clearTimeout'].every(k => typeof clock[k] === 'function'), 'MAIN_CONTROL_DEPENDENCY_MISSING');
   const goals = new Map(), damaged = new Set(), tickets = new WeakMap(), restartCandidates = new Map();
@@ -108,7 +116,8 @@ export async function createMainControlService(sdk, { authorize, getMainBinding,
   }
   const wrap = meta => ({ meta, writes: Promise.resolve(), failed: false, ready: false, jobs: new Set(), sendJob: null,
     arming: null, subscription: null, subscriptionJob: null, events: Promise.resolve(), activity: 0, endConsumed: true,
-    firstSend: true, consecutiveModelErrors: 0, alarm: meta.alarm ? { meta: meta.alarm, creating: false, cleaning: null, fired: false } : null });
+    firstSend: true, consecutiveModelErrors: 0, alarm: meta.alarm ? { meta: meta.alarm, creating: false, cleaning: null, fired: false } : null,
+    pendingEvents: [], eventSeq: 0, eventTimer: null, eventDueAt: null, lastEventSentAt: 0, eventWakeReady: false });
   function save(p) {
     p.meta.revision++; const packet = JSON.stringify(p.meta);
     check(Buffer.byteLength(packet) <= 64 * 1024, 'MAIN_CONTROL_RECORD_TOO_LARGE');
@@ -233,8 +242,97 @@ export async function createMainControlService(sdk, { authorize, getMainBinding,
     const actor = await bounded(Promise.resolve().then(() => authorize(ctx, { projectId: args.projectId, action })));
     check(allowed.includes(actor), 'MAIN_CONTROL_FORBIDDEN'); return actor;
   }
+  function clearEventTimer(p) {
+    if (!p?.eventTimer) return;
+    clock.clearTimeout(p.eventTimer);
+    p.eventTimer = null;
+    p.eventDueAt = null;
+  }
+  function scheduleEventWake(p, baseDelayMs) {
+    if (!active(p) || !p.meta.waiting || !p.pendingEvents.length || budgetExhausted(p)) return;
+    const generation = p.meta.generation;
+    const current = now();
+    const cooldownWait = p.lastEventSentAt > 0 ? Math.max(0, p.lastEventSentAt + cooldownMs - current) : 0;
+    const delay = Math.max(baseDelayMs, cooldownWait);
+    const targetAt = current + delay;
+    if (p.eventTimer && p.eventDueAt !== null && p.eventDueAt <= targetAt) return;
+    clearEventTimer(p);
+    p.eventDueAt = targetAt;
+    p.eventTimer = clock.setTimeout(() => {
+      p.eventTimer = null;
+      p.eventDueAt = null;
+      if (!active(p, generation) || !p.meta.waiting || !p.pendingEvents.length || budgetExhausted(p)) return;
+      p.eventWakeReady = true;
+      kick(p);
+    }, delay);
+  }
+  function notifyEvent(projectId, event) {
+    if (disposed || damaged.has(projectId) || !event || typeof event !== 'object') return false;
+    const p = goals.get(projectId);
+    if (!p || p.historical || !active(p)) return false;
+    if (!['worker_handoff', 'worker_exited', 'fact_accepted'].includes(event.kind)) return false;
+    const workerId = typeof event.workerId === 'string' && event.workerId.trim() ? event.workerId.trim() : 'worker-1';
+    const seq = ++p.eventSeq;
+    const entry = {
+      seq,
+      kind: event.kind,
+      workerId,
+      ...(typeof event.runId === 'string' ? { runId: event.runId } : {}),
+      ...(typeof event.subgoalId === 'string' ? { subgoalId: event.subgoalId } : { subgoalId: null }),
+      ...(typeof event.status === 'string' ? { status: event.status } : {}),
+      ...(typeof event.state === 'string' ? { state: event.state } : {}),
+      ...(typeof event.factId === 'string' ? { factId: event.factId } : {}),
+      ...(Array.isArray(event.factIds) ? { factIds: [...event.factIds] } : {}),
+      ...(typeof event.summary === 'string' && event.summary.trim() ? { summary: event.summary.trim().slice(0, 240) } : {}),
+      at: Number.isSafeInteger(event.at) ? event.at : now(),
+    };
+    const existingIdx = p.pendingEvents.findIndex(item => item.workerId === workerId && item.kind === event.kind);
+    if (existingIdx >= 0) {
+      if (event.kind === 'fact_accepted' && entry.factId) {
+        const prev = p.pendingEvents[existingIdx];
+        const mergedIds = [...new Set([...(prev.factIds || (prev.factId ? [prev.factId] : [])), entry.factId])].slice(-8);
+        entry.factIds = mergedIds;
+      }
+      p.pendingEvents.splice(existingIdx, 1);
+    }
+    p.pendingEvents.push(entry);
+    if (p.pendingEvents.length > MAX_PENDING_EVENTS) p.pendingEvents.splice(0, p.pendingEvents.length - MAX_PENDING_EVENTS);
+    if (p.meta.waiting && !budgetExhausted(p)) {
+      scheduleEventWake(p, event.kind === 'fact_accepted' ? factDebounceMs : urgentDebounceMs);
+    }
+    return true;
+  }
+  function clearWorkerEvents(projectId, workerId) {
+    if (disposed || damaged.has(projectId) || typeof workerId !== 'string' || !workerId.trim()) return 0;
+    const p = goals.get(projectId);
+    if (!p || !p.pendingEvents.length) return 0;
+    const before = p.pendingEvents.length;
+    p.pendingEvents = p.pendingEvents.filter(item => !(item.workerId === workerId && (item.kind === 'worker_handoff' || item.kind === 'worker_exited')));
+    if (p.pendingEvents.length === 0) {
+      clearEventTimer(p);
+      p.eventWakeReady = false;
+    }
+    return before - p.pendingEvents.length;
+  }
+  function formatEventLines(events) {
+    return events.map(ev => {
+      const sg = ev.subgoalId ? ` on ${ev.subgoalId}` : '';
+      if (ev.kind === 'worker_handoff') {
+        const fids = Array.isArray(ev.factIds) && ev.factIds.length ? ` | facts: [${ev.factIds.map(id => id.slice(0, 8)).join(', ')}]` : '';
+        const sum = ev.summary ? ` | "${ev.summary.replace(/\s+/g, ' ').slice(0, 140)}"` : '';
+        return `- [worker_handoff] ${ev.workerId} finished (${ev.status || 'completed'})${sg}${fids}${sum}`;
+      }
+      if (ev.kind === 'worker_exited') {
+        return `- [worker_exited] ${ev.workerId} ended (${ev.state || 'finished'})${sg} and is now idle.`;
+      }
+      const fids = Array.isArray(ev.factIds) && ev.factIds.length ? ev.factIds : (ev.factId ? [ev.factId] : []);
+      const fidText = fids.length ? fids.map(id => id.slice(0, 8)).join(', ') : 'new fact';
+      return `- [fact_accepted] ${ev.workerId} verified ${fidText}${sg}`;
+    });
+  }
   async function block(p, error) {
     if (p.meta.state === 'active') { p.ready = false; p.meta.state = 'blocked'; p.meta.generation++; }
+    clearEventTimer(p); p.eventWakeReady = false;
     cancelAlarmCallback(p.alarm);
     p.meta.error ||= code(error); await save(p).catch(() => {});
     await cleanupAlarm(p, p.alarm).catch(() => {});
@@ -263,15 +361,27 @@ export async function createMainControlService(sdk, { authorize, getMainBinding,
     p.meta.waitReason = BUDGET_WAIT;
     p.meta.continueRequested = false;
   }
-  function wanted(p) { return Object.values(p.meta.due).some(v => v && !v.notified) || p.meta.continueRequested && !p.meta.waiting; }
-  function prompt(p, sending) {
+  function wanted(p) {
+    return Object.values(p.meta.due).some(v => v && !v.notified)
+      || p.meta.continueRequested && !p.meta.waiting
+      || p.eventWakeReady && p.meta.waiting && p.pendingEvents.length > 0 && !budgetExhausted(p);
+  }
+  function prompt(p, sending, promptEvents = []) {
     const points = ['control', 'audit'].filter(k => sending.points[k] !== null).map(k => `${k}=${sending.points[k]}`).join(', ');
+    const isEvent = sending.kind === 'event';
     const base = `Project ${p.meta.projectId} | Goal ${p.meta.goalId} (gen ${sending.generation}). `
-      + (points ? `Review due: ${points}. Inspect facts, subgoals, global memory, and workers, then acknowledge exact due points via math_goal_main before waiting. ` : 'Continue active work or call math_goal_main wait when idle. ')
-      + (p.recoveryReview ? 'Restart review: first read math_project status before starting new runs. Old runs are not replayed. ' : '')
+      + (points
+        ? `Review due: ${points}. Inspect facts, subgoals, global memory, and workers, then acknowledge exact due points via math_goal_main before waiting. `
+        : isEvent
+          ? 'Event update (no beat due; no acknowledge needed; call math_goal_main wait when done). Inspect handoffs/verified facts, evolve subgoals (solve/split/abandon), and reassign idle workers via math_assign + math_project_main(start). '
+          : 'Continue active work or call math_goal_main wait when idle. ')
+      + (p.recoveryReview ? 'Restart review: first read math_project_main status before starting new runs. Old runs are not replayed. ' : '')
       + managedExplorationGuidance(p.meta.main.explorer).trim();
     const extras = [];
-    if (points && typeof getSubgoalSummary === 'function') {
+    if (promptEvents.length > 0) {
+      extras.push(['Worker events:', ...formatEventLines(promptEvents)].join('\n'));
+    }
+    if ((points || isEvent) && typeof getSubgoalSummary === 'function') {
       try {
         const sgSummary = getSubgoalSummary(p.meta.projectId);
         if (typeof sgSummary === 'string' && sgSummary.trim().length > 0) extras.push(sgSummary.trim());
@@ -308,8 +418,14 @@ export async function createMainControlService(sdk, { authorize, getMainBinding,
       }
       const sending = { id: `send-${randomUUID()}`, generation, state: 'pending', invoked: false, at: now(), settledAt: null, late: false,
         points: Object.fromEntries(['control', 'audit'].map(k => [k, p.meta.due[k] && !p.meta.due[k].notified ? p.meta.due[k].at : null])) };
-      sending.kind = Object.values(sending.points).some(v => v !== null) ? 'review' : 'continue';
-      if (sending.kind === 'continue') {
+      const hasDue = Object.values(sending.points).some(v => v !== null);
+      const isEventWake = !hasDue && p.eventWakeReady && p.meta.waiting && p.pendingEvents.length > 0;
+      sending.kind = hasDue ? 'review' : isEventWake ? 'event' : 'continue';
+      const promptEvents = p.pendingEvents.length > 0 ? p.pendingEvents.map(copy) : [];
+      const eventMaxSeq = promptEvents.length > 0 ? promptEvents.at(-1).seq : 0;
+      p.eventWakeReady = false;
+      clearEventTimer(p);
+      if (sending.kind === 'continue' || sending.kind === 'event') {
         if (budgetExhausted(p)) {
           enterBudgetWait(p);
           await save(p);
@@ -318,6 +434,10 @@ export async function createMainControlService(sdk, { authorize, getMainBinding,
         // This is a durable reservation, not an actual model invocation count.
         // Cancellation, rejection and unknown delivery never refund it.
         if (p.meta.continuationBudget?.limit > 0) p.meta.continuationBudget.reserved++;
+        if (sending.kind === 'event') {
+          p.meta.waiting = false;
+          p.meta.waitReason = null;
+        }
       } else if (budgetExhausted(p)) {
         enterBudgetWait(p);
       } else {
@@ -337,7 +457,7 @@ export async function createMainControlService(sdk, { authorize, getMainBinding,
       const raw = track(p, Promise.resolve().then(() => {
         if (!active(p, generation) || sending.kind === 'continue' && p.meta.waiting) { sending.notSent = true; return { accepted: false, sessionId: p.meta.main.sessionId, sessionPath: p.meta.main.sessionPath }; }
         sending.invoked = true;
-        return sdk.sessions.send({ sessionId: p.meta.main.sessionId, deliverAs: 'steer', text: prompt(p, sending) });
+        return sdk.sessions.send({ sessionId: p.meta.main.sessionId, deliverAs: 'steer', text: prompt(p, sending, promptEvents) });
       }).then(async receipt => {
         const identity = receipt?.sessionPath === p.meta.main.sessionPath && (!receipt.sessionId || receipt.sessionId === p.meta.main.sessionId)
           && (!receipt.sessionRef || receipt.sessionRef.sessionId === p.meta.main.sessionId && receipt.sessionRef.sessionPath === p.meta.main.sessionPath);
@@ -352,8 +472,12 @@ export async function createMainControlService(sdk, { authorize, getMainBinding,
           p.startupPrefix = null;
           try { await onStartupKickoffAccepted?.(p.meta.projectId); } catch {}
         }
-        if (sending.state === 'accepted') for (const k of ['control', 'audit']) {
-          if (p.meta.due[k]?.generation === generation && p.meta.due[k].at === sending.points[k]) p.meta.due[k].notified = true;
+        if (sending.state === 'accepted') {
+          for (const k of ['control', 'audit']) {
+            if (p.meta.due[k]?.generation === generation && p.meta.due[k].at === sending.points[k]) p.meta.due[k].notified = true;
+          }
+          if (eventMaxSeq > 0) p.pendingEvents = p.pendingEvents.filter(item => item.seq > eventMaxSeq);
+          if (sending.kind === 'event') p.lastEventSentAt = now();
         }
         // A raw send receipt can arrive after the bounded sendJob has cleared.
         // Do not wake the dashboard until the acceptance is durably recorded.
@@ -530,7 +654,11 @@ export async function createMainControlService(sdk, { authorize, getMainBinding,
       return;
     }
     p.consecutiveModelErrors = 0;
-    if (p.endConsumed) return; p.endConsumed = true;
+    if (p.endConsumed) {
+      if (p.meta.waiting && p.pendingEvents.length > 0 && !budgetExhausted(p)) scheduleEventWake(p, 0);
+      return;
+    }
+    p.endConsumed = true;
     const activity = p.activity;
     p.events = p.events.then(async () => {
       if (!active(p, generation) || p.activity !== activity) return;
@@ -784,7 +912,9 @@ export async function createMainControlService(sdk, { authorize, getMainBinding,
     p.meta.continueRequested = false;
     await save(p);
     currentGoal(p, args);
-    return view(p);
+    const out = view(p);
+    if (p.pendingEvents.length > 0 && !budgetExhausted(p)) out.pendingEventsCount = p.pendingEvents.length;
+    return out;
   }
   async function continue_work(args, ctx) {
     fields(args, ['projectId', 'goalId', 'generation'], ['projectId', 'goalId', 'generation']);
@@ -836,6 +966,7 @@ export async function createMainControlService(sdk, { authorize, getMainBinding,
         }
       } catch { /* Failed capture never changes the original stop semantics. */ }
     }
+    clearEventTimer(p); p.eventWakeReady = false;
     cancelAlarmCallback(p.alarm);
     await save(p); // Both the inactive epoch and stop intent precede external cleanup.
     const clean = cleanupAlarm(p, p.alarm).catch(error => { p.meta.error ||= code(error); });
@@ -1124,6 +1255,7 @@ export async function createMainControlService(sdk, { authorize, getMainBinding,
     disposed = true; const errors = [], eligible = [];
     for (const p of goals.values()) {
       if (p.historical) continue;
+      clearEventTimer(p); p.eventWakeReady = false;
       cancelAlarmCallback(p.alarm);
       const priorActive = p.meta.state === 'active';
       delete p.meta.restartIntent; restartCandidates.delete(p); p.restartGuard = null;
@@ -1247,6 +1379,6 @@ export async function createMainControlService(sdk, { authorize, getMainBinding,
   }
   // Project can also signal an external worker-stop settlement edge. This only
   // re-observes the existing in-process completion stamp; it cannot mint one.
-  return { ...api, startFromSetup, failSetup, prepareProject, resumeByParent, admit, assertAdmission, activateRestarts, diagnostic, monitorLifecycle, refreshDashboardTerminal, dashboardCompletionSeal, isActive, peekState, cascadePause, cascadeStop, extendBudget, dispose,
+  return { ...api, startFromSetup, failSetup, prepareProject, resumeByParent, admit, assertAdmission, activateRestarts, diagnostic, monitorLifecycle, refreshDashboardTerminal, dashboardCompletionSeal, isActive, peekState, cascadePause, cascadeStop, extendBudget, notifyEvent, clearWorkerEvents, dispose,
     async invoke(action, args, ctx) { check(Object.hasOwn(api, action), 'MAIN_CONTROL_INVALID_ACTION'); return api[action](args, ctx); } };
 }

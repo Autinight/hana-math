@@ -420,7 +420,7 @@ test('additional names are snapshotted before asynchronous binding/config reads'
   assert.deepEqual(writes(f), []);
 });
 
-for (const [name, includeGoalTools] of [['math_project', false], ['math_project', true], ['math_goal_main', true]]) test(`project main (Goal=${includeGoalTools}) rejects disabled ${name} from the formal profile before creation`, async () => {
+for (const [name, includeGoalTools] of [['math_project_main', false], ['math_project_main', true], ['math_goal_main', true]]) test(`project main (Goal=${includeGoalTools}) rejects disabled ${name} from the formal profile before creation`, async () => {
   const f = fixture(), id = 'hana-math-main'; f.add(ownAgent(id, 'main'));
   const config = f.configs.get(id); config.tool_call_mode = 'full';
   config.extensions = { app: { 'hana-math': { tools: { [name]: false } } } };

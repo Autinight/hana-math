@@ -1287,7 +1287,7 @@ test('D04 authorized crash recovery is deferred, shared once, preserves budget a
   assert.equal(result.nextControlAt, original.nextControlAt); assert.equal(result.nextAuditAt, original.nextAuditAt);
   assert.equal(g.callbacks.filter(c => c.name === 'recoveryReadiness').length, 2);
   assert.equal(g.callbacks.filter(c => c.name === 'binding').length, 0);
-  assert.equal(g.count('send'), 1); assert.match(g.calls.find(c => c.name === 'send').input.text, /first read math_project status/);
+  assert.equal(g.count('send'), 1); assert.match(g.calls.find(c => c.name === 'send').input.text, /first read math_project_main status/);
   assert.equal(result.due.control.generation, result.generation);
 });
 

@@ -11,7 +11,7 @@ export const RESEARCH_ROLE_TOOLS = Object.freeze({
 });
 export const RESEARCH_IO_TOOLS = Object.freeze({
   main: Object.freeze(['math_assign']),
-  worker: Object.freeze(['math_local_memory', 'fact_get', WORKER_CONTEXT_TOOL]),
+  worker: Object.freeze(['math_local_memory', 'fact_get', WORKER_CONTEXT_TOOL, 'math_worker_handoff']),
   verifier: Object.freeze(['math_verification_report']),
 });
 const APP_ID = 'hana-math';

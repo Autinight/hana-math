@@ -10,7 +10,7 @@ import { createProjectMainSession, ensureProjectMainGoalTools, readProjectMainRe
 const model = { provider: 'fixture-provider', id: 'fixture-model' };
 const NATIVE_EXPLORATION_FIXTURES = ['subagent', 'subagent_reply', 'subagent_message', 'subagent_close'];
 const builtins = ['read', 'web_search', 'web_fetch', 'subagent', 'subagent_reply', 'subagent_message', 'subagent_close', 'wait_for_tasks', 'current_status', 'loop_control'];
-const appTools = ['gm_add', 'gm_search', 'gm_recent', 'gm_get', 'fact_search', 'fact_get', 'fact_revoke', 'fact_graph_map', 'graph_neighbors', 'math_subgoal', 'math_reference_read', 'math_explore', 'search_arxiv_theorems', 'math_assign', 'math_project'];
+const appTools = ['gm_add', 'gm_search', 'gm_recent', 'gm_get', 'fact_search', 'fact_get', 'fact_revoke', 'fact_graph_map', 'graph_neighbors', 'math_subgoal', 'math_reference_read', 'math_explore', 'search_arxiv_theorems', 'math_assign', 'math_project_main'];
 const requested = [...builtins, ...appTools];
 // Opaque names are supplied by the fixture host, never computed by the helper.
 const resolved = [...builtins, 'opaque-a', 'opaque-b', 'opaque-r', 'opaque-g2', 'opaque-c', 'opaque-fg', 'opaque-d', 'opaque-m', 'opaque-n', 'opaque-s', 'opaque-ref', 'opaque-exp', 'opaque-e', 'opaque-f', 'opaque-g'];
@@ -180,7 +180,7 @@ test('saved main gets one public App-owned home session, with durable checkpoint
     model, configurationConfirmed: true, error: null });
   assert.equal(f.states[0].createState, 'pending'); assert.equal(f.states[0].sessionId, null);
   assert.equal(f.states[1].sessionId, f.identity.sessionId); assert.equal(f.states[1].identityConfirmed, false);
-  assert.deepEqual(f.calls.find((call) => call.verb === 'getRoleToolStatus').input, { role: 'main', options: { additionalAppTools: ['math_project'] } });
+  assert.deepEqual(f.calls.find((call) => call.verb === 'getRoleToolStatus').input, { role: 'main', options: { additionalAppTools: ['math_project_main'] } });
   assert.deepEqual(result.selection, f.selected); assert.deepEqual(result.model, model); assert.deepEqual(result.sessionModel, model);
   assert.equal(Object.hasOwn(result, 'actualModel'), false);
   for (const state of f.states) assert.equal(Object.hasOwn(state, 'actualModel'), false);
@@ -515,7 +515,7 @@ test('includeGoalTools creates the same saved main with the complete original co
   const f = fixture(true), result = await f.run();
   assert.equal(result.state, 'ready'); assert.equal(result.identityConfirmed, true);
   assert.deepEqual(f.calls.find(({ verb }) => verb === 'session:set-active-tools').input, { sessionId: f.identity.sessionId, toolNames: goalRequested });
-  assert.deepEqual(f.calls.find(({ verb }) => verb === 'getRoleToolStatus').input.options, { additionalAppTools: ['math_project', 'math_goal_main'] });
+  assert.deepEqual(f.calls.find(({ verb }) => verb === 'getRoleToolStatus').input.options, { additionalAppTools: ['math_project_main', 'math_goal_main'] });
   assert.deepEqual(result.toolSelection, { sessionId: f.identity.sessionId, requested: goalRequested, resolved: goalResolved, effective: 'current', pendingToolNames: null,
     exploration: { state: 'available', errorCode: null } });
   assert.equal(f.calls.filter(({ verb }) => verb === 'session:create').length, 1);
@@ -525,7 +525,7 @@ test('includeGoalTools creates the same saved main with the complete original co
 test('explicit includeGoalTools=false does not require math_goal_main registration or permission', async () => {
   const f = fixture(); f.input.includeGoalTools = false; f.status.disabledTools = ['math_goal_main'];
   assert.deepEqual((await f.run()).toolSelection.requested, requested);
-  assert.deepEqual(f.calls.find(({ verb }) => verb === 'getRoleToolStatus').input.options, { additionalAppTools: ['math_project'] });
+  assert.deepEqual(f.calls.find(({ verb }) => verb === 'getRoleToolStatus').input.options, { additionalAppTools: ['math_project_main'] });
 });
 
 for (const value of [null, 'true', 1, {}]) test(`includeGoalTools=${JSON.stringify(value)} is rejected before Host access`, async () => {
@@ -712,7 +712,7 @@ test('a profile facade that does not yet allow math_goal_main fails closed, with
   for (const operation of ['run', 'ensure']) {
     const f = fixture(true);
     f.input.profiles.getRoleToolStatus = async (role, options) => {
-      assert.equal(role, 'main'); assert.deepEqual(options.additionalAppTools, ['math_project', 'math_goal_main']);
+      assert.equal(role, 'main'); assert.deepEqual(options.additionalAppTools, ['math_project_main', 'math_goal_main']);
       throw Object.assign(new Error('opaque profile whitelist'), { code: 'INVALID_INPUT' });
     };
     await assert.rejects(f[operation](), { code: 'INVALID_INPUT' });
@@ -788,7 +788,7 @@ for (const [label, change, code] of [
   ['changed binding', (f) => { f.status.agentId = 'another-main'; }, 'ROLE_SELECTION_CONFLICT'],
   ['non-full tools', (f) => { f.status.resolvedMode = 'standard'; }, 'ROLE_TOOLS_REQUIRE_FULL'],
   ['App disabled', (f) => { f.status.appEnabled = false; }, 'ROLE_TOOLS_DISABLED'],
-  ['project tool disabled', (f) => { f.status.disabledTools = ['math_project']; }, 'ROLE_TOOLS_DISABLED'],
+  ['project tool disabled', (f) => { f.status.disabledTools = ['math_project_main']; }, 'ROLE_TOOLS_DISABLED'],
   ['original main tool disabled', (f) => { f.status.disabledTools = ['gm_add']; }, 'ROLE_TOOLS_DISABLED'],
   ['original assign tool disabled', (f) => { f.status.disabledTools = ['math_assign']; }, 'ROLE_TOOLS_DISABLED'],
   ['malformed disabled tools', (f) => { f.status.disabledTools = null; }, 'ROLE_TOOLS_DISABLED'],

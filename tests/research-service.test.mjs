@@ -3057,17 +3057,17 @@ test('configured research rounds send concise native kickoff with registered wor
   const run = await f.service.startWorkerRun({ projectId: 'kickoff-fidelity', workerId: 'worker-1', workerPolicy: { maxRounds: 2, roundTimeoutSeconds: 60, roundDelaySeconds: 0, maxConsecutiveFailures: 0 } }, origin);
   await f.dispatch();
   assert.equal((await f.wait(run.runId)).state, 'finished');
-  const closing = 'On fact_submit pending, end this turn to await verifier feedback in this session; end without a new candidate only to finish the round.';
+  const closing = 'On fact_submit pending, end this turn to await verifier feedback in this session. Once your subgoal is proved (with verified fact_ids), blocked, or needs splitting, call math_worker_handoff to finish cleanly and wake Main.';
   const mappingPreamble = /Hana Math research-rounds mode|Hana Math bounded-run adapter/;
   const workers = f.calls.starts.filter(s => s.role === 'worker');
   assert.equal(workers.length, 2);
   for (const [index, { prompt, toolNames }] of workers.entries()) {
     assert.doesNotMatch(prompt, /\b(?:TASK|AGENTS|worker)\.md\b|PATHS\.json|read the fact graph|\bmath_project\b|\bresult returns one bounded|(?:fact_graph|global_memory|local_memory)\/|\.jsonl|glossary\.json/i);
-    for (const name of ['read', 'math_worker_context', 'math_local_memory', 'fact_get', 'fact_search', 'gm_search', 'gm_add', 'fact_submit']) assert.ok(toolNames.includes(name), name);
+    for (const name of ['read', 'math_worker_context', 'math_local_memory', 'fact_get', 'fact_search', 'gm_search', 'gm_add', 'fact_submit', 'math_worker_handoff']) assert.ok(toolNames.includes(name), name);
     assert.doesNotMatch(prompt, mappingPreamble);
     const lines = prompt.split('\n');
     assert.equal(lines[0], `Project kickoff-fidelity | worker-1 | round ${index + 1}/2 (timeout 60s). Mathematics is text-only.`);
-    assert.equal(lines[1], 'Orient via math_worker_context({section:"assignment"}), math_worker_context({section:"guidance"}), fact_graph_map, fact_search({query}), fact_get({fact_id}), and gm_recent; build on existing state.');
+    assert.equal(lines[1], 'Read ./PROBLEM.md & ./OPERATOR.md (in cwd), then orient via math_worker_context({section:"assignment"}), math_worker_context({section:"guidance"}), fact_graph_map, fact_search({query}), fact_get({fact_id}), and gm_recent.');
     if (index === 0) assert.deepEqual(lines.slice(2), [closing, SKILL_GUIDANCE]);
     else {
       const [header, feedback, ...rest] = lines.slice(2);
@@ -3102,7 +3102,7 @@ for (const verdict of [GOOD, BAD]) test(`normal configured ${verdict.verdict} fe
   assert.deepEqual(Object.keys(feedback).sort(), ['accepted', 'fact_id', 'repair_hints', 'submissionId', 'verdict']);
   assert.ok(!prompt.includes('/submissions/'), 'operational result paths must stay in the internal audit, not in worker feedback');
   assert.doesNotMatch(prompt, /No canonical fact was registered|independent verifier passed this candidate|prior verification did not pass|does not provide or recover candidate text/);
-  assert.equal(prompt.slice(prompt.indexOf('\nOn fact_submit pending')), `\nOn fact_submit pending, end this turn to await verifier feedback in this session; end without a new candidate only to finish the round.\n${SKILL_GUIDANCE}`);
+  assert.equal(prompt.slice(prompt.indexOf('\nOn fact_submit pending')), `\nOn fact_submit pending, end this turn to await verifier feedback in this session. Once your subgoal is proved (with verified fact_ids), blocked, or needs splitting, call math_worker_handoff to finish cleanly and wake Main.\n${SKILL_GUIDANCE}`);
 });
 
 test('confirmed prepare busy permits only explicit same-SID same-round retry', async t => {
