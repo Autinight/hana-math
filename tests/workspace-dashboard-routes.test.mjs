@@ -65,8 +65,15 @@ const header = { [generation]: scope.generation };
 
 test('one awaited panel registrar adds only discovery, family select, and the fixed Danus GET paths', async () => {
   const f = await routes();
-  assert.deepEqual([...f.handlers.keys()].filter(x => x.includes(prefix)),
-    [...['/current', ...livePaths, '/api/fact/:factId'].map(path => `GET ${prefix}${path}`), `POST ${prefix}/select`]);
+  assert.deepEqual([...f.handlers.keys()].filter(x => x.includes(prefix)), [
+    ...['/current', ...livePaths, '/api/fact/:factId'].map(path => `GET ${prefix}${path}`),
+    `POST ${prefix}/select`,
+    `GET ${prefix}/api/proof-artifacts`,
+    `GET ${prefix}/api/proof-artifacts/:artifactId`,
+    `GET ${prefix}/api/proof-artifacts/:artifactId/export`,
+    `POST ${prefix}/api/proof-artifacts/extract`,
+    `POST ${prefix}/api/proof-artifacts/:artifactId/restore`,
+  ]);
   assert.ok(f.handlers.has(`GET ${LIVE_ACTIVATE}`));
   assert.ok(livePaths.every(path => f.handlers.has(`GET ${LIVE_ROUTE}${path}`)));
   await checked(await f.send(`${prefix}/current`), 200, scope);

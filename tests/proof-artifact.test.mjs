@@ -1,0 +1,524 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { execFileSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+import { createProofArtifactService, GOAL_PROOF_FAMILY_ID } from '../packages/hana-math/proof-artifact-service.mjs';
+import {
+  BUNDLE_POINT_IN_TIME_DISCLAIMER,
+  buildProofArtifactBundleFiles,
+  buildProofArtifactZip,
+  writeProofArtifactBundleDirectory,
+  exportAndStageProofArtifact,
+} from '../packages/hana-math/proof-artifact-export.mjs';
+
+const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const ENGINE_SRC = path.join(REPO_ROOT, 'engine', 'src');
+
+/** Invoke the real Python Core engine on a synthetic dataDir. */
+function runPythonCore(dataDir, request) {
+  const script = `
+import json, sys, uuid
+from pathlib import Path
+from hana_math_engine import research
+req = json.loads(sys.stdin.read())
+res = research.dispatch(Path(req['dataDir']), {
+    'schemaVersion': 1,
+    'requestId': str(uuid.uuid4()),
+    'operation': req['operation'],
+    'arguments': req.get('args', {}),
+    'context': {
+        'projectId': req['projectId'],
+        'runId': req.get('runId', 'control-test01'),
+        'author': req.get('author', 'proof-artifact-test'),
+        'role': req.get('role', 'main'),
+    },
+})
+sys.stdout.write(json.dumps(res, ensure_ascii=False))
+`;
+  const stdout = execFileSync('python3.12', ['-B', '-c', script], {
+    env: { ...process.env, PYTHONPATH: ENGINE_SRC },
+    input: JSON.stringify({ dataDir, ...request }),
+    encoding: 'utf8',
+    maxBuffer: 8 * 1024 * 1024,
+  });
+  const parsed = JSON.parse(stdout);
+  if (parsed.ok === false) {
+    const err = new Error(parsed.error?.message || parsed.error?.code || 'core_error');
+    err.coreError = parsed.error;
+    err.code = parsed.error?.code;
+    throw err;
+  }
+  return parsed.result;
+}
+
+/** Seed a synthetic fact directly via Python Core FactGraph.add(). */
+function addSyntheticFact(sharedRoot, projectId, { statement, proof, predecessors = [], glossary = {}, externalRefs = [], author = 'worker-1' }) {
+  const script = `
+import json, sys
+from pathlib import Path
+from hana_math_engine.core.factgraph import FactGraph
+req = json.loads(sys.stdin.read())
+fg = FactGraph(Path(req['sharedRoot']))
+fid = fg.add(
+    problem_id=req['projectId'],
+    author=req['author'],
+    predecessors=req['predecessors'],
+    glossary_introduces=req['glossary'],
+    external_refs=req['externalRefs'],
+    statement=req['statement'],
+    proof=req['proof'],
+    intuition='Synthetic test intuition.',
+)
+sys.stdout.write(json.dumps({'factId': fid}))
+`;
+  const out = execFileSync('python3.12', ['-B', '-c', script], {
+    env: { ...process.env, PYTHONPATH: ENGINE_SRC },
+    input: JSON.stringify({ sharedRoot, projectId, statement, proof, predecessors, glossary, externalRefs, author }),
+    encoding: 'utf8',
+  });
+  return JSON.parse(out).factId;
+}
+
+async function createSyntheticWorkspace(projectId, { state = 'paused', problemText = '# Synthetic Index-4 Rigidity\n' } = {}) {
+  const rawTmp = await fs.mkdtemp(path.join(os.tmpdir(), 'hana-pa-test-'));
+  const dataDir = await fs.realpath(rawTmp);
+  const sharedRoot = path.join(dataDir, 'context', 'projects', projectId, 'shared');
+  const projDir = path.join(dataDir, 'research', 'projects', projectId);
+  await fs.mkdir(path.join(sharedRoot, 'fact_graph', 'facts'), { recursive: true });
+  await fs.mkdir(path.join(sharedRoot, 'fact_graph', '_revoked'), { recursive: true });
+  await fs.mkdir(projDir, { recursive: true });
+  await fs.writeFile(path.join(sharedRoot, 'PROBLEM.md'), problemText, 'utf8');
+  await fs.writeFile(path.join(projDir, 'project.json'), JSON.stringify({ projectId, title: 'Index-4 Rigidity' }), 'utf8');
+  await fs.writeFile(path.join(projDir, 'goal.json'), JSON.stringify({ goalId: 'goal-1', state }), 'utf8');
+
+  // Build isomorphic Test A / B / C graph:
+  // 7-fact closure for theta_root, +1 extra root var_root sharing predecessor f_dirichlet (total union = 8 facts),
+  // +2 unrelated facts (onesided, genus1) that MUST NOT enter the closure.
+  const fDirichlet = addSyntheticFact(sharedRoot, projectId, {
+    statement: '支撑函数与 Dirichlet 谱性质 (Index-4 spectral base)',
+    proof: 'Spectral estimate via Rayleigh quotient.',
+    glossary: { '\\lambda_1': 'First Dirichlet eigenvalue of support function' },
+    externalRefs: [{ title: 'Fraser-Schoen 2016', author: 'A. Fraser and R. Schoen', year: 2016, doi: '10.1007/s00222-015-0604-x' }],
+  });
+  const fRadial = addSyntheticFact(sharedRoot, projectId, {
+    statement: '径向映射与嵌入性质',
+    proof: 'Radial projection yields embedded boundary.',
+    predecessors: [fDirichlet],
+  });
+  const fConvex = addSyntheticFact(sharedRoot, projectId, {
+    statement: '凸补盘与 Gauss 映射结构',
+    proof: 'Convex complementary disks govern Gauss map.',
+    predecessors: [fRadial],
+  });
+  const fSpecCount = addSyntheticFact(sharedRoot, projectId, {
+    statement: '闭 Gauss 覆盖谱计数',
+    proof: 'Eigenvalue multiplicity bound on closed cover.',
+    predecessors: [fDirichlet, fConvex],
+  });
+  const fGenusZero = addSyntheticFact(sharedRoot, projectId, {
+    statement: '一般属零指标下界与 Gauss 延拓',
+    proof: 'Genus-zero index lower bound via Gauss extension.',
+    predecessors: [fSpecCount, fConvex],
+  });
+  const fSixDomain = addSyntheticFact(sharedRoot, projectId, {
+    statement: 'Gauss 双覆盖六域定理',
+    proof: 'Double cover decomposes into six nodal domains.',
+    predecessors: [fGenusZero],
+    glossary: { '\\Theta': 'Theta-graph nodal decomposition of Gauss double cover' },
+  });
+  const fThetaRoot = addSyntheticFact(sharedRoot, projectId, {
+    statement: 'θ 图刚性与正高度合并端对',
+    proof: 'Theta-graph rigidity forces merged positive-height ends.',
+    predecessors: [fSixDomain],
+  });
+  const fVarRoot = addSyntheticFact(sharedRoot, projectId, {
+    statement: '支撑差界面变分公式',
+    proof: 'First variation of support difference across interface.',
+    predecessors: [fDirichlet],
+  });
+  // Unrelated branches
+  const fOnesided = addSyntheticFact(sharedRoot, projectId, {
+    statement: '单侧曲面辅助估计 (unrelated)',
+    proof: 'One-sided surface lemma.',
+  });
+  const fGenus1 = addSyntheticFact(sharedRoot, projectId, {
+    statement: '属一曲面局部引理 (unrelated)',
+    proof: 'Genus-1 local bound.',
+    predecessors: [fOnesided],
+  });
+
+  const callCore = async (pid, op, args) => runPythonCore(dataDir, { projectId: pid, operation: op, args });
+
+  return {
+    dataDir,
+    sharedRoot,
+    callCore,
+    facts: { fDirichlet, fRadial, fConvex, fSpecCount, fGenusZero, fSixDomain, fThetaRoot, fVarRoot, fOnesided, fGenus1 },
+    cleanup: () => fs.rm(dataDir, { recursive: true, force: true }),
+  };
+}
+
+test('Phase 1B: 3-row permission matrix, isomorphic Test A/B/C closures, and strict target-coverage gate', async () => {
+  const pid = 'project-index4-synth';
+  const env = await createSyntheticWorkspace(pid, { state: 'paused' });
+  try {
+    let projectState = 'paused';
+    const svc = createProofArtifactService({
+      dataDir: env.dataDir,
+      callCore: env.callCore,
+      resolveProjectState: async () => ({
+        exists: true,
+        state: projectState,
+        goalId: 'goal-1',
+        title: 'Index-4 Rigidity',
+        problemText: '# Synthetic Index-4 Rigidity\n',
+      }),
+    });
+
+    // --- Unfinished project: Test A (7-fact independent_result closure) ---
+    const resA = await svc.extract({
+      projectId: pid,
+      artifactKind: 'independent_result',
+      rootFactIds: [env.facts.fThetaRoot],
+      targetStatement: 'θ 图刚性与正高度合并端对',
+      title: 'Theta-Graph Rigidity',
+    });
+    assert.equal(resA.artifact.artifactKind, 'independent_result');
+    assert.equal(resA.artifact.proofManifest.factCount, 7, 'Test A closure must contain exactly 7 facts');
+    assert.equal(resA.canonicalArtifactId, null, 'independent_result must never become canonical');
+    assert.equal(resA.permissions.canExtractIndependent, true);
+    assert.equal(resA.permissions.canExtractGoalProof, false);
+    assert.equal(resA.permissions.canPromoteCanonical, false);
+    assert.equal(resA.permissions.canRefine, false);
+    // Test C: faithful inclusion of spectral predecessor fDirichlet, and exclusion of unrelated branches
+    const closureA = new Set(resA.artifact.proofManifest.closureFactIds);
+    assert.equal(closureA.has(env.facts.fDirichlet), true, 'Test C: must faithfully keep declared spectral predecessor');
+    assert.equal(closureA.has(env.facts.fOnesided), false, 'unrelated one-sided branch must not enter closure');
+    assert.equal(closureA.has(env.facts.fGenus1), false, 'unrelated genus-1 branch must not enter closure');
+
+    // --- Unfinished project: Test B (multi-root union = 8 facts, deduplicated shared predecessor) ---
+    const resB = await svc.extract({
+      projectId: pid,
+      artifactKind: 'independent_result',
+      rootFactIds: [env.facts.fThetaRoot, env.facts.fVarRoot],
+      targetStatement: 'θ 图刚性与支撑差界面变分公式联合成果',
+    });
+    assert.equal(resB.artifact.proofManifest.factCount, 8, 'Test B multi-root union must deduplicate shared predecessor to 8 facts');
+
+    // --- Unfinished project MUST refuse goal_proof and setCanonical ---
+    await assert.rejects(
+      () => svc.extract({
+        projectId: pid,
+        artifactKind: 'goal_proof',
+        rootFactIds: [env.facts.fThetaRoot],
+        targetStatement: 'Full Index-4 Rigidity Goal',
+      }),
+      (err) => err.code === 'PROOF_GOAL_REQUIRES_COMPLETED_PROJECT',
+    );
+    await assert.rejects(
+      () => svc.extract({
+        projectId: pid,
+        artifactKind: 'independent_result',
+        rootFactIds: [env.facts.fThetaRoot],
+        targetStatement: 'Attempt canonical promotion of independent result',
+        setCanonical: true,
+      }),
+      (err) => err.code === 'PROOF_CANONICAL_REQUIRES_GOAL_PROOF',
+    );
+
+    // --- Completed project: strict target-coverage gate (§1B) ---
+    projectState = 'completed';
+    await assert.rejects(
+      () => svc.extract({
+        projectId: pid,
+        artifactKind: 'goal_proof',
+        rootFactIds: [env.facts.fThetaRoot],
+        targetStatement: 'Full Goal',
+        coverageBasis: 'human_confirmation_only',
+      }),
+      (err) => err.code === 'PROOF_TARGET_COVERAGE_UNVERIFIED',
+    );
+    await assert.rejects(
+      () => svc.extract({
+        projectId: pid,
+        artifactKind: 'goal_proof',
+        rootFactIds: [env.facts.fThetaRoot],
+        targetStatement: 'Full Goal',
+        coverageBasis: 'legacy_completed_flag',
+      }),
+      (err) => err.code === 'PROOF_TARGET_COVERAGE_UNVERIFIED',
+    );
+    await assert.rejects(
+      () => svc.extract({
+        projectId: pid,
+        artifactKind: 'goal_proof',
+        rootFactIds: [env.facts.fThetaRoot, env.facts.fVarRoot],
+        targetStatement: 'Full Goal without single concluding fact',
+      }),
+      (err) => err.code === 'PROOF_TARGET_COVERAGE_INCOMPLETE',
+    );
+    await assert.rejects(
+      () => svc.extract({
+        projectId: pid,
+        artifactKind: 'goal_proof',
+        rootFactIds: [env.facts.fThetaRoot],
+        targetStatement: 'Full Goal missing concluding synthesis',
+        missingConcludingFact: true,
+      }),
+      (err) => err.code === 'PROOF_TARGET_COVERAGE_INCOMPLETE',
+    );
+
+    // Valid goal_proof with single verified concluding root
+    const goalV1 = await svc.extract({
+      projectId: pid,
+      artifactKind: 'goal_proof',
+      rootFactIds: [env.facts.fThetaRoot],
+      targetStatement: 'θ 图刚性与正高度合并端对',
+      coverageBasis: 'verified_concluding_fact',
+      setCanonical: true,
+    });
+    assert.equal(goalV1.artifact.artifactKind, 'goal_proof');
+    assert.equal(goalV1.artifact.artifactFamilyId, GOAL_PROOF_FAMILY_ID);
+    assert.equal(goalV1.canonicalArtifactId, goalV1.artifact.artifactId);
+    assert.equal(goalV1.artifact.validationSnapshot.targetCoverageVerified, true);
+    assert.equal(goalV1.permissions.canRefine, true);
+
+    // Completed project still forbids promoting independent_result to Canonical
+    await assert.rejects(
+      () => svc.extract({
+        projectId: pid,
+        artifactKind: 'independent_result',
+        rootFactIds: [env.facts.fVarRoot],
+        targetStatement: 'Variational formula',
+        setCanonical: true,
+      }),
+      (err) => err.code === 'PROOF_CANONICAL_REQUIRES_GOAL_PROOF',
+    );
+
+    await svc.dispose();
+  } finally {
+    await env.cleanup();
+  }
+});
+
+test('Phase 1B: multi-family independent evolution, dual Restore semantics, revoke-blocks-restore, contentHash stability, and cross-archive durability', async () => {
+  const pid = 'project-multi-fam';
+  const env = await createSyntheticWorkspace(pid, { state: 'completed' });
+  try {
+    const makeSvc = () => createProofArtifactService({
+      dataDir: env.dataDir,
+      callCore: env.callCore,
+      resolveProjectState: async () => ({
+        exists: true,
+        state: 'completed',
+        goalId: 'goal-1',
+        title: 'Multi-Family Test',
+        problemText: '# Multi-Family Problem\n',
+      }),
+    });
+    const svc = makeSvc();
+
+    // Goal proof v1.0 & v1.1
+    const g1 = await svc.extract({
+      projectId: pid,
+      artifactKind: 'goal_proof',
+      rootFactIds: [env.facts.fThetaRoot],
+      targetStatement: 'Goal Statement',
+      setCanonical: true,
+    });
+    const g2 = await svc.extract({
+      projectId: pid,
+      artifactKind: 'goal_proof',
+      rootFactIds: [env.facts.fThetaRoot, env.facts.fVarRoot],
+      concludingFactId: env.facts.fThetaRoot,
+      targetStatement: 'Goal Statement',
+      setCanonical: true,
+    });
+    assert.equal(g2.artifact.displayVersion, 'v1.1');
+    assert.equal(g2.canonicalArtifactId, g2.artifact.artifactId);
+
+    // Independent family A: v1.0 -> v1.1
+    const famA1 = await svc.extract({
+      projectId: pid,
+      artifactKind: 'independent_result',
+      rootFactIds: [env.facts.fVarRoot],
+      targetStatement: 'Independent A',
+    });
+    const famA2 = await svc.extract({
+      projectId: pid,
+      artifactKind: 'independent_result',
+      artifactFamilyId: famA1.artifact.artifactFamilyId,
+      rootFactIds: [env.facts.fVarRoot, env.facts.fOnesided],
+      targetStatement: 'Independent A extended',
+    });
+    assert.equal(famA2.artifact.displayVersion, 'v1.1');
+
+    // Compare g1 vs g2
+    const diff = await svc.compare({
+      projectId: pid,
+      baseArtifactId: g1.artifact.artifactId,
+      candidateArtifactId: g2.artifact.artifactId,
+    });
+    assert.deepEqual(diff.structural.addedFactIds, [env.facts.fVarRoot]);
+    assert.deepEqual(diff.structural.removedFactIds, []);
+    assert.equal(diff.metrics.factCountDelta, 1);
+
+    // Dual Restore #1: restoring independent family A to v1.0 MUST NOT touch project Canonical Pointer!
+    const restFam = await svc.restore({ projectId: pid, artifactId: famA1.artifact.artifactId });
+    assert.equal(restFam.canonicalArtifactId, g2.artifact.artifactId, 'Restoring independent_result must not touch Canonical Pointer');
+    assert.equal(restFam.familyCurrentArtifactId, famA1.artifact.artifactId);
+
+    // Dual Restore #2: restoring goal_proof v1.0 updates Canonical Pointer without deleting v1.1 or touching family A
+    const restGoal = await svc.restore({ projectId: pid, artifactId: g1.artifact.artifactId });
+    assert.equal(restGoal.canonicalArtifactId, g1.artifact.artifactId);
+    const listedBeforeRevoke = await svc.list({ projectId: pid });
+    assert.equal(listedBeforeRevoke.artifacts.length, 4, 'Restore must never delete historical versions');
+    assert.equal(listedBeforeRevoke.families[famA1.artifact.artifactFamilyId].currentArtifactId, famA1.artifact.artifactId);
+
+    // Revoke fDirichlet in live fact_graph via real Python Core!
+    const hashBeforeRevoke = g1.artifact.contentHash;
+    runPythonCore(env.dataDir, {
+      projectId: pid,
+      operation: 'fact_revoke',
+      args: { fact_id: env.facts.fDirichlet, reason: 'Synthetic gap found in spectral lemma' },
+    });
+
+    // Live currentValidity immediately flips to invalid while validationSnapshot & contentHash remain immutable!
+    const afterRevoke = await svc.get({ projectId: pid, artifactId: g1.artifact.artifactId });
+    assert.equal(afterRevoke.artifact.contentHash, hashBeforeRevoke, 'contentHash MUST NOT change after fact revocation');
+    assert.equal(afterRevoke.artifact.validationSnapshot.status, 'verified', 'validationSnapshot MUST remain immutable');
+    assert.equal(afterRevoke.artifact.currentValidity.status, 'invalid');
+    assert.ok(afterRevoke.artifact.currentValidity.revokedFactIds.includes(env.facts.fDirichlet));
+    assert.equal(afterRevoke.artifact.currentValidity.revokedFactIds.length, 7, 'Cascading revocation must mark all 7 dependent closure facts');
+
+    // Restore MUST be blocked when any closure fact is revoked
+    await assert.rejects(
+      () => svc.restore({ projectId: pid, artifactId: g2.artifact.artifactId }),
+      (err) => err.code === 'PROOF_ARTIFACT_RESTORE_BLOCKED_INVALID',
+    );
+
+    // Restart recovery + cross-archive durability: delete source fact_graph and create fresh service instance
+    await svc.dispose();
+    await fs.rm(path.join(env.dataDir, 'context', 'projects', pid), { recursive: true, force: true });
+    const svcAfterRestart = createProofArtifactService({
+      dataDir: env.dataDir,
+      // No callCore override -> checks disk presence honestly
+      resolveProjectState: async () => ({ exists: false, state: 'archived', goalId: 'goal-1', title: 'Archived', problemText: null }),
+    });
+    const archivedGet = await svcAfterRestart.get({ projectId: pid, artifactId: g1.artifact.artifactId });
+    assert.equal(archivedGet.artifact.contentHash, hashBeforeRevoke);
+    assert.equal(archivedGet.artifact.facts.length, 7, 'Embedded immutable facts must remain readable after source removal');
+    assert.equal(archivedGet.artifact.currentValidity.status, 'source_unavailable');
+    assert.equal(archivedGet.artifact.currentValidity.sourceAvailable, false);
+    await svcAfterRestart.dispose();
+  } finally {
+    await env.cleanup();
+  }
+});
+
+test('Phase 1C: physical standalone export bundle completeness, UTF-8, point-in-time disclaimer, ZIP verification, staging, and path-escape guards', async () => {
+  const pid = 'project-export-test';
+  const env = await createSyntheticWorkspace(pid, { state: 'paused' });
+  try {
+    const svc = createProofArtifactService({
+      dataDir: env.dataDir,
+      callCore: env.callCore,
+      resolveProjectState: async () => ({
+        exists: true,
+        state: 'paused',
+        goalId: 'goal-1',
+        title: 'Export Sample',
+        problemText: '# Problem Statement\nProve θ-graph rigidity.\n',
+      }),
+    });
+    const { artifact } = await svc.extract({
+      projectId: pid,
+      artifactKind: 'independent_result',
+      rootFactIds: [env.facts.fThetaRoot],
+      targetStatement: 'θ 图刚性与正高度合并端对',
+      title: 'Theta-Graph Rigidity',
+    });
+
+    // Directory export
+    const outDir = path.join(env.dataDir, 'proof-artifacts', pid, 'exports', 'bundle-dir');
+    const dirRes = await writeProofArtifactBundleDirectory(artifact, outDir, env.dataDir);
+    for (const required of [
+      'PROBLEM.md', 'THEOREM.md', 'PROOF_OVERVIEW.md', 'MANIFEST.json',
+      'GLOSSARY.md', 'REFERENCES.bib', 'graph/dependencies.json', 'verification/provenance.json',
+    ]) {
+      assert.ok(dirRes.entries.includes(required), `Missing required bundle file: ${required}`);
+      const content = await fs.readFile(path.join(outDir, required), 'utf8');
+      assert.ok(content.length > 0, `Empty bundle file: ${required}`);
+    }
+    for (const fid of artifact.proofManifest.closureFactIds) {
+      assert.ok(dirRes.entries.includes(`facts/${fid}.md`), `Missing fact file facts/${fid}.md`);
+    }
+
+    const manifest = JSON.parse(await fs.readFile(path.join(outDir, 'MANIFEST.json'), 'utf8'));
+    const provenance = JSON.parse(await fs.readFile(path.join(outDir, 'verification/provenance.json'), 'utf8'));
+    assert.equal(manifest.pointInTimeDisclaimer, BUNDLE_POINT_IN_TIME_DISCLAIMER);
+    assert.equal(provenance.pointInTimeDisclaimer, BUNDLE_POINT_IN_TIME_DISCLAIMER);
+    assert.equal(manifest.contentHash, artifact.contentHash);
+    assert.equal(provenance.contentHash, artifact.contentHash);
+
+    const bib = await fs.readFile(path.join(outDir, 'REFERENCES.bib'), 'utf8');
+    assert.match(bib, /@misc\{/);
+    assert.match(bib, /Fraser-Schoen 2016/);
+
+    // Path-escape refusal
+    await assert.rejects(
+      () => writeProofArtifactBundleDirectory(artifact, path.join(env.dataDir, '..', 'escaped-bundle'), env.dataDir),
+      (err) => err.code === 'PROOF_EXPORT_UNSAFE_PATH',
+    );
+
+    // ZIP packaging + sdk.resources.stage delivery
+    const stagedCalls = [];
+    const mockSdk = {
+      resources: {
+        stage: async (arg) => {
+          stagedCalls.push(arg);
+          return { stagedId: 'stg-1', ...arg };
+        },
+      },
+    };
+    const zipRes = await exportAndStageProofArtifact({
+      artifact,
+      dataDir: env.dataDir,
+      sdk: mockSdk,
+      stage: true,
+      format: 'zip',
+    });
+    assert.equal(zipRes.format, 'zip');
+    assert.equal(stagedCalls.length, 1);
+    assert.equal(stagedCalls[0].mime, 'application/zip');
+    assert.equal(stagedCalls[0].deliverAs, 'attachment');
+
+    // Verify ZIP archive integrity with Python stdlib zipfile
+    const zipEntriesJson = execFileSync('python3.12', ['-B', '-c', `
+import json, sys, zipfile
+with zipfile.ZipFile(sys.argv[1], 'r') as zf:
+    assert zf.testzip() is None
+    names = zf.namelist()
+    manifest_name = [n for n in names if n.endswith('/MANIFEST.json')][0]
+    m = json.loads(zf.read(manifest_name).decode('utf-8'))
+    sys.stdout.write(json.dumps({'names': names, 'contentHash': m['contentHash'], 'disclaimer': m['pointInTimeDisclaimer']}))
+`, zipRes.zipPath], { encoding: 'utf8' });
+    const zipCheck = JSON.parse(zipEntriesJson);
+    assert.equal(zipCheck.contentHash, artifact.contentHash);
+    assert.equal(zipCheck.disclaimer, BUNDLE_POINT_IN_TIME_DISCLAIMER);
+    assert.equal(zipCheck.names.length, 8 + 7, '8 standard files + 7 closure fact markdowns');
+
+    // Pure helper sanity
+    const pureFiles = buildProofArtifactBundleFiles(artifact);
+    const pureZip = buildProofArtifactZip(artifact);
+    assert.equal(pureFiles.length, 15);
+    assert.ok(pureZip.zipBytes.length > 200);
+
+    await svc.dispose();
+  } finally {
+    await env.cleanup();
+  }
+});

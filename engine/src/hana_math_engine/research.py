@@ -37,6 +37,7 @@ import uuid
 
 from . import graph_nav as _graph_nav
 from . import memory as _memory
+from . import proof_artifact as _proof_artifact
 from . import subgoal as _subgoal
 from . import subproject as _subproject
 from .project_lock import ProjectLockBusy, lock_project
@@ -83,6 +84,7 @@ SUBGOAL_READS = frozenset(('subgoal_list', 'subgoal_get'))
 GRAPH_NAV_READS = frozenset(('fact_graph_map', 'graph_neighbors'))
 SUBPROJECT_MUTATIONS = frozenset(('subproject_mount_seeds', 'subproject_import_bundle'))
 SUBPROJECT_READS = frozenset(('subproject_prepare_seeds', 'subproject_export_bundle', 'subproject_provenance'))
+PROOF_ARTIFACT_READS = frozenset(('proof_artifact_extract', 'proof_artifact_check_validity'))
 MUTATIONS = {'gm_add', 'fact_submit', 'fact_revoke', 'local_memory_append', *SUBGOAL_MUTATIONS, *SUBPROJECT_MUTATIONS}
 CANDIDATE_FIELDS = {'statement', 'proof', 'predecessors', 'glossary_introduces',
                     'intuition', 'source_id', 'external_refs'}
@@ -662,7 +664,7 @@ def validate_operation(op, args, role):
         return
     if op in ('prepare_submission', 'fact_submit', 'local_memory_append', 'local_memory_read', 'local_memory_search'):
         require(role == 'worker', 'forbidden', 'worker-only operation')
-    elif op in SUBGOAL_MUTATIONS or op in SUBPROJECT_MUTATIONS or op in SUBPROJECT_READS:
+    elif op in SUBGOAL_MUTATIONS or op in SUBPROJECT_MUTATIONS or op in SUBPROJECT_READS or op in PROOF_ARTIFACT_READS:
         require(role == 'main', 'forbidden', 'project-main-only operation')
     elif op in ('gm_recent', 'gm_get', *SUBGOAL_READS, *GRAPH_NAV_READS):
         require(role in ('main', 'worker'), 'forbidden', 'operation not allowed for role')
@@ -844,6 +846,25 @@ def validate_operation(op, args, role):
         require(matches(SHA, args['bundleSha256']), message='invalid bundleSha256')
     elif op == 'subproject_provenance':
         fields(args, set())
+    elif op == 'proof_artifact_extract':
+        fields(args, {'rootFactIds', 'artifactKind', 'targetStatement'}, {'rootFactIds', 'artifactKind', 'targetStatement'})
+        fids = args['rootFactIds']
+        require(isinstance(fids, list) and 1 <= len(fids) <= _proof_artifact.MAX_ROOT_FACTS
+                and all(matches(FID, f) for f in fids) and len(fids) == len(set(fids)),
+                message='rootFactIds must be 1..64 unique 16hex IDs')
+        require(args['artifactKind'] in _proof_artifact.ARTIFACT_KINDS,
+                message='artifactKind must be goal_proof or independent_result')
+        text(args['targetStatement'], _proof_artifact.MAX_TARGET_STATEMENT_BYTES, nonempty=True)
+    elif op == 'proof_artifact_check_validity':
+        fields(args, {'closureFactIds', 'factDigests'}, {'closureFactIds'})
+        fids = args['closureFactIds']
+        require(isinstance(fids, list) and 1 <= len(fids) <= _proof_artifact.MAX_CLOSURE_FACTS
+                and all(matches(FID, f) for f in fids) and len(fids) == len(set(fids)),
+                message='closureFactIds must be 1..512 unique 16hex IDs')
+        if 'factDigests' in args and args['factDigests'] is not None:
+            require(isinstance(args['factDigests'], dict)
+                    and all(matches(FID, k) and matches(SHA, v) for k, v in args['factDigests'].items()),
+                    message='factDigests must map 16hex factIds to 64hex sha256 digests')
     elif op == 'fact_graph_map':
         fields(args, {'include_solved_subgoals'})
         if 'include_solved_subgoals' in args and args['include_solved_subgoals'] is not None:
@@ -1277,6 +1298,28 @@ def execute(root, private, request, *, _inventory=None):
                 read_file_bytes=read_bytes,
             )
         except _subproject.SubprojectError as error:
+            raise Rejected(error.code, str(error)) from None
+    if op == 'proof_artifact_extract':
+        try:
+            return _proof_artifact.extract_closure(
+                root,
+                project_id=ctx['projectId'],
+                root_fact_ids=args['rootFactIds'],
+                artifact_kind=args['artifactKind'],
+                target_statement=args['targetStatement'],
+                read_file_bytes=read_bytes,
+            )
+        except _proof_artifact.ProofArtifactError as error:
+            raise Rejected(error.code, str(error)) from None
+    if op == 'proof_artifact_check_validity':
+        try:
+            return _proof_artifact.check_validity(
+                root,
+                closure_fact_ids=args['closureFactIds'],
+                fact_digests=args.get('factDigests'),
+                read_file_bytes=read_bytes,
+            )
+        except _proof_artifact.ProofArtifactError as error:
             raise Rejected(error.code, str(error)) from None
     if op == 'fact_revoke':
         try:

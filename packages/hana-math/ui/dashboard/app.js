@@ -523,6 +523,85 @@ function mergeGraphFacts(prevFacts, nodes) {
     return [n.id, n];
   }));
 }
+function renderGraphViewModeControls(binding) {
+  const host = $('#graph-view-mode');
+  if (!host) return;
+  const pa = binding.proofArtifacts;
+  const paState = binding.proofArtifactsState || null;
+  if (!pa && !paState) {
+    host.hidden = true;
+    host.replaceChildren();
+    return;
+  }
+  host.hidden = false;
+  host.replaceChildren();
+
+  const hasCanonical = Boolean(paState?.canonicalArtifact && Array.isArray(paState.canonicalArtifact.closureFactIds) && paState.canonicalArtifact.closureFactIds.length > 0);
+  const mode = (binding.graphViewMode === 'canonical' && hasCanonical) ? 'canonical' : 'research';
+
+  const group = el('span', 'graph-mode-group');
+  const btnResearch = el('button', `graph-mode-btn${mode === 'research' ? ' active' : ''}`, 'Research Graph');
+  btnResearch.type = 'button';
+  btnResearch.dataset.graphMode = 'research';
+  btnResearch.setAttribute('aria-pressed', mode === 'research' ? 'true' : 'false');
+  btnResearch.onclick = () => {
+    if (current !== binding) return;
+    binding.graphViewMode = 'research';
+    binding.graphViewModeUserPinned = true;
+    if (binding.graphData) renderGraph(binding, binding.graphData);
+  };
+
+  const btnCanon = el('button', `graph-mode-btn${mode === 'canonical' ? ' active' : ''}`, 'Canonical Proof Graph');
+  btnCanon.type = 'button';
+  btnCanon.dataset.graphMode = 'canonical';
+  btnCanon.disabled = !hasCanonical;
+  btnCanon.setAttribute('aria-pressed', mode === 'canonical' ? 'true' : 'false');
+  btnCanon.title = hasCanonical
+    ? `仅显示当前规范证明闭包（${paState.canonicalArtifact.displayVersion} · ${paState.canonicalArtifact.factCount} facts）`
+    : '暂无规范证明版本（需项目完成后提取 goal_proof）';
+  btnCanon.onclick = () => {
+    if (current !== binding || !hasCanonical) return;
+    binding.graphViewMode = 'canonical';
+    binding.graphViewModeUserPinned = true;
+    if (binding.graphData) renderGraph(binding, binding.graphData);
+  };
+  group.append(btnResearch, btnCanon);
+  host.appendChild(group);
+
+  if (pa) {
+    const count = Array.isArray(paState?.artifacts) ? paState.artifacts.length : 0;
+    const panelOpen = Boolean(binding.proofPanelOpen);
+    const toggleBtn = el('button', `graph-mode-btn pa-drawer-toggle${panelOpen ? ' active' : ''}`, `证明成果 (${count})`);
+    toggleBtn.type = 'button';
+    toggleBtn.dataset.action = 'toggle-proof-artifacts';
+    toggleBtn.setAttribute('aria-pressed', panelOpen ? 'true' : 'false');
+    toggleBtn.title = '打开 Proof Artifacts 面板（未完成项目可直接提取独立成果，已完成项目支持规范证明与恢复）';
+    toggleBtn.onclick = () => {
+      if (current !== binding) return;
+      binding.proofPanelOpen = !binding.proofPanelOpen;
+      const panel = $('#proof-artifacts-panel');
+      if (panel) panel.hidden = !binding.proofPanelOpen;
+      const detail = $('#fact-detail');
+      if (detail) detail.hidden = Boolean(binding.proofPanelOpen);
+      renderGraphViewModeControls(binding);
+      if (binding.proofPanelOpen && binding.scope?.projectId) void pa.refresh(binding.scope.projectId);
+    };
+    host.appendChild(toggleBtn);
+  }
+
+  if (binding.highlightClosure && mode === 'research') {
+    const hl = binding.highlightClosure;
+    const chip = el('button', 'tag pa-hl-pill', `闭包高亮: ${hl.title || hl.artifactId} (${hl.closureFactIds.length}) ×`);
+    chip.type = 'button';
+    chip.onclick = () => {
+      if (current !== binding) return;
+      pa?.clearHighlight?.();
+      binding.highlightClosure = null;
+      if (binding.graphData) renderGraph(binding, binding.graphData);
+    };
+    host.appendChild(chip);
+  }
+}
 function renderGraphSubgoalControls(binding, allSubgoals) {
   const host = $('#graph-subgoal-controls');
   if (!host) return;
@@ -614,12 +693,32 @@ function renderGraph(binding, d) {
     binding.completionFactIds = completionIds;
     binding.completionFactSet = new Set(completionIds);
     binding.subgoals = new Map(allSubgoals.map(s => [s.id, s]));
-    renderGraphSubgoalControls(binding, allSubgoals);
-    const visibleSubgoals = allSubgoals.filter(s => s.status === 'active' || s.status === 'delegated'
+    binding.proofArtifacts?.setFacts?.(binding.facts);
+    renderGraphViewModeControls(binding);
+    const canonicalArt = binding.proofArtifactsState?.canonicalArtifact || null;
+    const canonicalClosureSet = (binding.graphViewMode === 'canonical' && canonicalArt && Array.isArray(canonicalArt.closureFactIds) && canonicalArt.closureFactIds.length)
+      ? new Set(canonicalArt.closureFactIds)
+      : null;
+    const canonicalRootSet = canonicalClosureSet ? new Set(canonicalArt.rootFactIds || []) : null;
+    const displayFactNodes = canonicalClosureSet
+      ? d.nodes.filter(n => canonicalClosureSet.has(n.id))
+      : d.nodes;
+    const displayFactIds = new Set(displayFactNodes.map(n => n.id));
+    const displayFactEdges = canonicalClosureSet
+      ? d.edges.filter(e => displayFactIds.has(e.source) && displayFactIds.has(e.target))
+      : d.edges;
+    const highlightClosureSet = (!canonicalClosureSet && binding.highlightClosure && Array.isArray(binding.highlightClosure.closureFactIds))
+      ? new Set(binding.highlightClosure.closureFactIds)
+      : null;
+    const highlightRootSet = highlightClosureSet
+      ? new Set(binding.highlightClosure.rootFactIds || [])
+      : null;
+    renderGraphSubgoalControls(binding, canonicalClosureSet ? [] : allSubgoals);
+    const visibleSubgoals = canonicalClosureSet ? [] : allSubgoals.filter(s => s.status === 'active' || s.status === 'delegated'
       || (s.status === 'solved' && binding.showSolvedSubgoals)
       || (s.status === 'abandoned' && binding.showAbandonedSubgoals));
     const maxD = d.max_depth || 1, palette = graphPalette();
-    const large = d.nodes.length > LARGE_GRAPH_THRESHOLD;
+    const large = displayFactNodes.length > LARGE_GRAPH_THRESHOLD;
     const hadChart = Boolean(binding.chart);
     const savedPositions = hadChart ? captureGraphPositions(binding) : (binding.nodePositions ??= new Map());
     const hasSavedPositions = hadChart && savedPositions.size > 0;
@@ -629,7 +728,7 @@ function renderGraph(binding, d) {
     const layerCounts = (large || hasSavedPositions) ? new Map() : null;
     const layerCursor = (large || hasSavedPositions) ? new Map() : null;
     if (layerCounts) {
-      for (const n of d.nodes) {
+      for (const n of displayFactNodes) {
         const dp = n.depth || 0;
         layerCounts.set(dp, (layerCounts.get(dp) || 0) + 1);
       }
@@ -665,15 +764,27 @@ function renderGraph(binding, d) {
       return { x: Math.cos(angle) * radius, y: Math.sin(angle) * radius };
     };
     const visibleSubgoalIds = new Set(visibleSubgoals.map(s => s.id));
-    const nodes = d.nodes.map((n) => {
+    const nodes = displayFactNodes.map((n) => {
       const dp = n.depth || 0;
       const coords = seedCoord(n.id, dp, n.predecessors);
       const isSeed = binding.seedFactSet.has(n.id) || n.author === 'parent-seed';
       const isImported = binding.importsByFactId.has(n.id) || (typeof n.author === 'string' && n.author.startsWith('sub-'));
-      const isCompletion = binding.completionFactSet.has(n.id);
-      const itemStyle = factItemStyle(dp, maxD, palette, { isSeed, isImported, isCompletion });
+      const isCanonicalRoot = Boolean(canonicalRootSet?.has(n.id));
+      const isHighlightRoot = Boolean(highlightRootSet?.has(n.id));
+      const isCompletion = isCanonicalRoot || isHighlightRoot || binding.completionFactSet.has(n.id);
+      const baseStyle = factItemStyle(dp, maxD, palette, { isSeed, isImported, isCompletion });
+      const dimmed = highlightClosureSet && !highlightClosureSet.has(n.id);
+      const itemStyle = dimmed
+        ? { ...baseStyle, opacity: 0.18 }
+        : (highlightClosureSet && highlightClosureSet.has(n.id)
+          ? { ...baseStyle, borderColor: palette.completionLabel || '#b45309', borderWidth: isHighlightRoot ? 2.5 : 1.5, opacity: 1 }
+          : baseStyle);
       const completionIdx = isCompletion ? completionIds.indexOf(n.id) : -1;
-      const completionTag = completionIds.length > 1 ? `★ 主定理 #${completionIdx + 1}` : '★ 主定理';
+      const completionTag = isCanonicalRoot
+        ? `★ 规范根结论`
+        : isHighlightRoot
+          ? `★ 闭包根事实`
+          : (completionIds.length > 1 ? `★ 主定理 #${completionIdx + 1}` : '★ 主定理');
       return {
         id: n.id, name: n.id.slice(0, 7), nodeKind: 'fact',
         ...(isCompletion ? {
@@ -697,17 +808,26 @@ function renderGraph(binding, d) {
         id: sg.id, name: sg.id, nodeKind: 'subgoal', status: sg.status,
         symbol: 'roundRect', symbolRotate: 45, symbolSize: subgoalSymbolSize(sg.status),
         z: sg.status === 'active' || sg.status === 'delegated' ? 5 : 3,
-        itemStyle: subgoalItemStyle(sg.status, palette),
+        itemStyle: highlightClosureSet ? { ...subgoalItemStyle(sg.status, palette), opacity: 0.14 } : subgoalItemStyle(sg.status, palette),
         label: { show: false },
         emphasis: { scale: 1.35, label: { show: false } },
         depth: dp,
         ...coords,
       });
     }
-    const links = d.edges.map((e) => ({ source: e.source, target: e.target }));
-    for (const e of allSubgoalEdges) {
-      const srcVisible = factIds.has(e.source) || visibleSubgoalIds.has(e.source);
-      const dstVisible = factIds.has(e.target) || visibleSubgoalIds.has(e.target);
+    const links = displayFactEdges.map((e) => {
+      if (!highlightClosureSet) return { source: e.source, target: e.target };
+      const inClosure = highlightClosureSet.has(e.source) && highlightClosureSet.has(e.target);
+      return {
+        source: e.source, target: e.target,
+        lineStyle: inClosure
+          ? { color: palette.completionLabel || '#b45309', width: 1.8, opacity: 0.9 }
+          : { opacity: 0.08 },
+      };
+    });
+    for (const e of (canonicalClosureSet ? [] : allSubgoalEdges)) {
+      const srcVisible = displayFactIds.has(e.source) || visibleSubgoalIds.has(e.source);
+      const dstVisible = displayFactIds.has(e.target) || visibleSubgoalIds.has(e.target);
       if (!srcVisible || !dstVisible) continue;
       const targetStatus = binding.subgoals.get(e.target)?.status || null;
       links.push({
@@ -770,9 +890,11 @@ function renderGraph(binding, d) {
       attachWorkspaceGraphClick(binding);
     }
     const activeCount = allSubgoals.filter(s => s.status === 'active').length;
-    $('#graph-stat').textContent = allSubgoals.length
-      ? `${d.nodes.length} facts · ${d.edges.length} edges · max depth ${d.max_depth} · ${activeCount} active / ${allSubgoals.length} subgoals`
-      : `${d.nodes.length} facts · ${d.edges.length} edges · max depth ${d.max_depth}`;
+    $('#graph-stat').textContent = canonicalClosureSet
+      ? `Canonical Proof (${canonicalArt.displayVersion}) · ${displayFactNodes.length}/${d.nodes.length} facts · ${displayFactEdges.length} edges · depth ${canonicalArt.maxDepth ?? d.max_depth}`
+      : (allSubgoals.length
+        ? `${d.nodes.length} facts · ${d.edges.length} edges · max depth ${d.max_depth} · ${activeCount} active / ${allSubgoals.length} subgoals`
+        : `${d.nodes.length} facts · ${d.edges.length} edges · max depth ${d.max_depth}`);
     resizeGraphChart(binding);
 }
 function canPickWorkspaceFact(binding) {
@@ -788,6 +910,17 @@ function renderFactDetail(binding, f, { loading = false, error = false } = {}) {
   if (isCompletion) head.appendChild(el('span', 'tag completion-tag', '★ 主定理结果'));
   if (isSeed) head.appendChild(el('span', 'tag seed-tag', 'mounted seed'));
   if (imp) head.appendChild(el('span', 'tag import-tag', `${imp.mode} import`));
+  if (binding.proofArtifacts) {
+    const selectedRoot = binding.proofArtifacts.isRootSelected?.(f.id) === true;
+    const pickBtn = el('button', `pa-pick-root-btn${selectedRoot ? ' is-selected' : ''}`, selectedRoot ? '✓ 已选根事实' : '+ 选为根事实');
+    pickBtn.type = 'button';
+    pickBtn.onclick = () => {
+      if (current !== binding) return;
+      binding.proofArtifacts.toggleRoot(f.id);
+      renderFactDetail(binding, f, { loading, error });
+    };
+    head.appendChild(pickBtn);
+  }
   d.appendChild(head);
   if (f.author || f.problem_id) d.appendChild(el('div', 'muted', `${f.author || '?'} · ${f.problem_id || ''}`));
   if (isSeed && binding.provenance?.parentProjectId) {
@@ -1129,11 +1262,13 @@ function unmountDashboard(binding) {
   binding.subgoals?.clear();
   setProjectBadge('');
   for (const selector of ['#project-badge', '#refresh-note', '#ov-cards', '#ov-workers', '#ov-channels', '#ov-authors',
-    '#ov-verdicts', '#graph', '#graph-subgoal-controls', '#graph-stat', '#mem-subtabs', '#mem-filters', '#mem-list']) $(selector)?.replaceChildren();
-  for (const hiddenSel of ['#ov-workers-panel', '#graph-subgoal-controls', '#mem-filters']) {
+    '#ov-verdicts', '#graph', '#graph-view-mode', '#graph-subgoal-controls', '#graph-stat', '#mem-subtabs', '#mem-filters', '#mem-list']) $(selector)?.replaceChildren();
+  for (const hiddenSel of ['#ov-workers-panel', '#graph-view-mode', '#graph-subgoal-controls', '#mem-filters', '#proof-artifacts-panel']) {
     const node = $(hiddenSel);
     if (node) node.hidden = true;
   }
+  const detailNode = $('#fact-detail');
+  if (detailNode) detailNode.hidden = false;
   clearFactDetail();
   if (binding.workspace) delete document.body.dataset.hasSnapshot;
   connError(true);
@@ -1316,7 +1451,7 @@ function workspaceMemory(binding, data, channel, entries, changes) {
 
 // Explicitly mounted by the workspace page; the old card and both document
 // Previews continue to use mountDashboard's independent modes.
-export function mountWorkspaceDashboard(onSelect, { fetchFact, selectProject } = {}) {
+export function mountWorkspaceDashboard(onSelect, { fetchFact, selectProject, proofArtifacts = null } = {}) {
   if (typeof onSelect !== 'function') throw new TypeError('Workspace dashboard requires a selection sink');
   if (current) unmountDashboard(current);
   const links = [...document.querySelectorAll('.nav-link')];
@@ -1324,10 +1459,26 @@ export function mountWorkspaceDashboard(onSelect, { fetchFact, selectProject } =
   const handlers = links.map(link => () => switchTab(link.dataset.tab));
   links.forEach((link, i) => { link.onclick = handlers[i]; });
   let binding;
-  let projectList = [], currentProjectId = null;
+  let projectList = [], currentProjectId = null, lastProofRefreshProjectId = null;
   const getTab = () => $('.nav-link.active')?.dataset.tab ?? 'overview';
-  const newBinding = () => ({ workspace: onSelect, fetchFact, selectProject, tab: getTab(), channels: new Map(), entries: [], subgoalFilter: null });
+  const newBinding = () => ({
+    workspace: onSelect,
+    fetchFact,
+    selectProject,
+    proofArtifacts,
+    proofArtifactsState: null,
+    proofPanelOpen: false,
+    graphViewMode: 'research',
+    graphViewModeUserPinned: false,
+    highlightClosure: null,
+    tab: getTab(),
+    channels: new Map(),
+    entries: [],
+    subgoalFilter: null,
+  });
   binding = current = newBinding();
+  const paHost = $('#proof-artifacts-panel');
+  if (proofArtifacts && paHost) proofArtifacts.mount(paHost);
   function renderProjectSwitcher() {
     const bar = $('#project-switcher');
     if (!bar) return;
@@ -1376,6 +1527,7 @@ export function mountWorkspaceDashboard(onSelect, { fetchFact, selectProject } =
   }
   function clear() {
     if (current !== binding) return;
+    lastProofRefreshProjectId = null;
     unmountDashboard(binding);
     binding = current = newBinding();
   }
@@ -1388,7 +1540,13 @@ export function mountWorkspaceDashboard(onSelect, { fetchFact, selectProject } =
       ? `${scope.projectName} · ${scope.projectId}` : scope.projectId;
     setProjectBadge(project, scope.projectId);
     if (tab === 'overview') renderOverview(data, project, binding, scope.projectId);
-    if (tab === 'graph') workspaceGraph(binding, data);
+    if (tab === 'graph') {
+      workspaceGraph(binding, data);
+      if (proofArtifacts && lastProofRefreshProjectId !== scope.projectId) {
+        lastProofRefreshProjectId = scope.projectId;
+        void proofArtifacts.refresh(scope.projectId);
+      }
+    }
     if (tab === 'memory') workspaceMemory(binding, data, channel, entries, changes);
     if (snapshot) $('#refresh-note').textContent = `结束时间 ${new Date(scope.endedAt).toISOString()}`;
     else if (scope.state === 'saved') $('#refresh-note').textContent = `读取基准时间 ${new Date(scope.asOf).toISOString()}`;
@@ -1416,8 +1574,29 @@ export function mountWorkspaceDashboard(onSelect, { fetchFact, selectProject } =
     notice.textContent = text;
   }, select(tab) {
     if (current === binding && workspaceTabs.has(tab)) switchTab(tab);
+  }, setProofArtifactsState(paState) {
+    if (current !== binding) return;
+    binding.proofArtifactsState = paState;
+    const hasCanonical = Boolean(paState?.canonicalArtifact?.closureFactIds?.length);
+    if (!binding.graphViewModeUserPinned) {
+      binding.graphViewMode = (paState?.permissions?.isCompleted && hasCanonical) ? 'canonical' : 'research';
+    } else if (binding.graphViewMode === 'canonical' && !hasCanonical) {
+      binding.graphViewMode = 'research';
+    }
+    renderGraphViewModeControls(binding);
+    if (binding.graphData && binding.tab === 'graph') renderGraph(binding, binding.graphData);
+  }, setHighlightClosure(hl) {
+    if (current !== binding) return;
+    binding.highlightClosure = hl || null;
+    if (hl && binding.graphViewMode === 'canonical') {
+      binding.graphViewMode = 'research';
+      binding.graphViewModeUserPinned = true;
+    }
+    renderGraphViewModeControls(binding);
+    if (binding.graphData && binding.tab === 'graph') renderGraph(binding, binding.graphData);
   }, getTab, dispose() {
     if (current !== binding) return;
+    lastProofRefreshProjectId = null;
     unmountDashboard(binding);
     links.forEach((link, i) => { if (link.onclick === handlers[i]) link.onclick = saved[i]; });
     projectList = []; currentProjectId = null;

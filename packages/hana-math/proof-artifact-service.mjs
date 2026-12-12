@@ -1,0 +1,940 @@
+// Proof Artifact management service (Phase 1B).
+// Manages first-class immutable Proof Artifacts (versioned closures Cl_V(R_V)) with:
+//   - strict 3-row permission matrix (unfinished vs completed; goal_proof vs independent_result)
+//   - strict target-coverage gate (never inferring coverage from legacy completed flag or human-only sign-off)
+//   - independent artifactFamilyId lineages (goal-proof canonical chain vs per-family independent results)
+//   - immutable validationSnapshot & contentHash separated from live dynamic currentValidity
+//   - embedded evidence persistence guarantee (readable even if source project is archived/removed)
+//   - atomic serialized persistence & dual-semantics Restore
+import { createHash, randomBytes, randomUUID } from 'node:crypto';
+import * as fs from 'node:fs/promises';
+import { constants } from 'node:fs';
+import path from 'node:path';
+import { createContextStore, contextId } from './context-service.mjs';
+import { createProjectCoreAccess, PROJECT_CORE_STATE_PERSISTED } from './project-core-access.mjs';
+
+export const PROOF_ARTIFACT_SCHEMA_VERSION = 1;
+export const PROOF_ARTIFACT_KINDS = Object.freeze(['goal_proof', 'independent_result']);
+export const GOAL_PROOF_FAMILY_ID = 'goal-proof';
+export const ARTIFACT_ID_RE = /^pa-[a-f0-9]{12}$/;
+export const FAMILY_ID_RE = /^(?:goal-proof|fam-[a-f0-9]{12})$/;
+const FACT_ID_RE = /^[a-f0-9]{16}$/;
+const DISPLAY_VERSION_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,31}$/;
+const MAX_ROOT_FACTS = 64;
+const MAX_TARGET_STATEMENT_BYTES = 32 * 1024;
+const MAX_TITLE_BYTES = 200;
+const MAX_DESCRIPTION_BYTES = 8 * 1024;
+const MAX_ARTIFACT_FILE_BYTES = 16 * 1024 * 1024;
+const COVERAGE_BASES = new Set(['verified_concluding_fact', 'human_confirmation_only', 'legacy_completed_flag']);
+
+const isPlainObject = (v) => v !== null && typeof v === 'object' && !Array.isArray(v)
+  && [Object.prototype, null].includes(Object.getPrototypeOf(v));
+
+function fail(code, message, details = null) {
+  const err = new Error(message || code);
+  err.code = code;
+  if (details && typeof details === 'object') err.details = details;
+  return err;
+}
+
+function check(ok, code, message, details = null) {
+  if (!ok) throw fail(code, message, details);
+}
+
+function cleanText(value, maxBytes, code, { required = false, singleLine = false } = {}) {
+  if (value === undefined || value === null || value === '') {
+    if (required) throw fail(code, 'Required text field is missing');
+    return null;
+  }
+  check(typeof value === 'string' && !value.includes('\0'), code, 'Text must be a string without NUL bytes');
+  if (singleLine) check(!/[\x00-\x1f\x7f]/.test(value), code, 'Text must be single-line');
+  const trimmed = value.trim();
+  if (!trimmed) {
+    if (required) throw fail(code, 'Required text field cannot be blank');
+    return null;
+  }
+  check(Buffer.byteLength(trimmed, 'utf8') <= maxBytes, code, `Text exceeds ${maxBytes} bytes`);
+  return trimmed;
+}
+
+function normalizeRootFactIds(raw) {
+  check(Array.isArray(raw) && raw.length >= 1 && raw.length <= MAX_ROOT_FACTS,
+    'PROOF_ARTIFACT_INVALID_INPUT', `rootFactIds must contain 1..${MAX_ROOT_FACTS} fact IDs`);
+  const out = [];
+  const seen = new Set();
+  for (const id of raw) {
+    check(typeof id === 'string' && FACT_ID_RE.test(id),
+      'PROOF_ARTIFACT_INVALID_INPUT', `Invalid factId: ${String(id)}`);
+    check(!seen.has(id), 'PROOF_ARTIFACT_INVALID_INPUT', `Duplicate root factId: ${id}`);
+    seen.add(id);
+    out.push(id);
+  }
+  return out;
+}
+
+function nextDisplayVersion(existingCount) {
+  if (!Number.isSafeInteger(existingCount) || existingCount <= 0) return 'v1.0';
+  return `v1.${existingCount}`;
+}
+
+function makeArtifactId() {
+  return `pa-${randomBytes(6).toString('hex')}`;
+}
+
+function makeFamilyId() {
+  return `fam-${randomBytes(6).toString('hex')}`;
+}
+
+function sha256Hex(value) {
+  return createHash('sha256').update(value).digest('hex');
+}
+
+async function ensureSafeDir(dirPath, rootDir) {
+  const boundary = path.resolve(rootDir);
+  const resolved = path.resolve(dirPath);
+  check(resolved === boundary || resolved.startsWith(`${boundary}${path.sep}`),
+    'PROOF_ARTIFACT_UNSAFE_PATH', 'Path escapes data root');
+  const rootStat = await fs.lstat(boundary);
+  check(!rootStat.isSymbolicLink() && rootStat.isDirectory(),
+    'PROOF_ARTIFACT_UNSAFE_PATH', 'Data root is invalid');
+  const rel = path.relative(boundary, resolved);
+  const parts = rel ? rel.split(path.sep).filter(Boolean) : [];
+  let cur = boundary;
+  for (const part of parts) {
+    cur = path.join(cur, part);
+    try {
+      const st = await fs.lstat(cur);
+      check(!st.isSymbolicLink() && st.isDirectory(), 'PROOF_ARTIFACT_UNSAFE_PATH', 'Unsafe directory component');
+    } catch (err) {
+      if (err?.code !== 'ENOENT') throw err;
+      try { await fs.mkdir(cur, { mode: 0o700 }); } catch (mkErr) { if (mkErr?.code !== 'EEXIST') throw mkErr; }
+      const st = await fs.lstat(cur);
+      check(!st.isSymbolicLink() && st.isDirectory(), 'PROOF_ARTIFACT_UNSAFE_PATH', 'Unsafe directory component');
+    }
+  }
+  return resolved;
+}
+
+async function atomicWriteJson(filePath, rootDir, payload) {
+  const target = path.resolve(filePath);
+  const dir = path.dirname(target);
+  await ensureSafeDir(dir, rootDir);
+  const bytes = Buffer.from(`${JSON.stringify(payload, null, 2)}\n`, 'utf8');
+  check(bytes.length <= MAX_ARTIFACT_FILE_BYTES, 'PROOF_ARTIFACT_TOO_LARGE', 'Artifact JSON exceeds 16 MiB limit');
+  try {
+    const existing = await fs.lstat(target);
+    check(!existing.isSymbolicLink() && existing.isFile(), 'PROOF_ARTIFACT_UNSAFE_PATH', 'Target is not a regular file');
+  } catch (err) {
+    if (err?.code !== 'ENOENT') throw err;
+  }
+  const tmp = `${target}.${randomUUID()}.tmp`;
+  const handle = await fs.open(tmp, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, 0o600);
+  try {
+    await handle.writeFile(bytes);
+  } finally {
+    await handle.close();
+  }
+  try {
+    await fs.rename(tmp, target);
+  } catch (err) {
+    await fs.unlink(tmp).catch(() => {});
+    throw err;
+  }
+}
+
+async function safeReadJson(filePath, rootDir) {
+  const target = path.resolve(filePath);
+  const boundary = path.resolve(rootDir);
+  check(target.startsWith(`${boundary}${path.sep}`), 'PROOF_ARTIFACT_UNSAFE_PATH', 'Path escapes data root');
+  // Verify no symlinks along path inside rootDir
+  const parts = path.relative(boundary, target).split(path.sep).filter(Boolean);
+  let cur = boundary;
+  for (let i = 0; i < parts.length; i += 1) {
+    cur = path.join(cur, parts[i]);
+    const st = await fs.lstat(cur);
+    check(!st.isSymbolicLink(), 'PROOF_ARTIFACT_UNSAFE_PATH', 'Symlink refused');
+    if (i < parts.length - 1) check(st.isDirectory(), 'PROOF_ARTIFACT_UNSAFE_PATH', 'Non-directory parent');
+  }
+  const handle = await fs.open(target, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+  try {
+    const st = await handle.stat();
+    check(st.isFile() && st.size <= MAX_ARTIFACT_FILE_BYTES, 'PROOF_ARTIFACT_INVALID_RECORD', 'Invalid artifact file');
+    const raw = await handle.readFile();
+    return JSON.parse(raw.toString('utf8'));
+  } finally {
+    await handle.close();
+  }
+}
+
+function makeEmptyIndex(projectId) {
+  return {
+    schemaVersion: PROOF_ARTIFACT_SCHEMA_VERSION,
+    projectId,
+    canonicalArtifactId: null,
+    families: {},
+    artifacts: {},
+    history: [],
+    updatedAt: null,
+  };
+}
+
+function summarizeArtifact(artifact) {
+  return {
+    artifactId: artifact.artifactId,
+    artifactFamilyId: artifact.artifactFamilyId,
+    projectId: artifact.projectId,
+    goalId: artifact.goalId ?? null,
+    artifactKind: artifact.artifactKind,
+    displayVersion: artifact.displayVersion,
+    title: artifact.title ?? null,
+    description: artifact.description ?? null,
+    targetStatement: artifact.targetStatement,
+    parentArtifactIds: Array.isArray(artifact.parentArtifactIds) ? [...artifact.parentArtifactIds] : [],
+    rootFactIds: [...artifact.rootFactIds],
+    closureFactIds: [...artifact.proofManifest.closureFactIds],
+    factCount: artifact.proofManifest.factCount,
+    edgeCount: artifact.proofManifest.edgeCount,
+    maxDepth: artifact.proofManifest.maxDepth,
+    externalRefCount: Array.isArray(artifact.externalRefs) ? artifact.externalRefs.length : 0,
+    contentHash: artifact.contentHash,
+    validationSnapshot: structuredClone(artifact.validationSnapshot),
+    createdAt: artifact.createdAt,
+    createdBy: artifact.createdBy,
+  };
+}
+
+function permissionsForProjectState(projectState) {
+  const completed = projectState === 'completed';
+  return Object.freeze({
+    projectState: projectState || 'unknown',
+    isCompleted: completed,
+    canExtractIndependent: true,
+    canExtractGoalProof: completed,
+    canPromoteCanonical: completed,
+    canRefine: completed,
+    canRefineIndependent: completed,
+    canRefineGoalProof: completed,
+  });
+}
+
+function mapCoreError(err, fallbackCode = 'PROOF_ARTIFACT_CORE_FAILED') {
+  const coreCode = err?.coreError?.code || err?.code;
+  const msg = err?.coreError?.message || err?.message || fallbackCode;
+  switch (coreCode) {
+    case 'fact_missing': return fail('PROOF_FACT_MISSING', msg);
+    case 'fact_revoked': return fail('PROOF_FACT_REVOKED', msg);
+    case 'fact_tampered': return fail('PROOF_FACT_TAMPERED', msg);
+    case 'dependency_cycle': return fail('PROOF_DEPENDENCY_CYCLE', msg);
+    case 'closure_too_large': return fail('PROOF_CLOSURE_TOO_LARGE', msg);
+    case 'invalid_request': return fail('PROOF_ARTIFACT_INVALID_INPUT', msg);
+    default: return fail(typeof coreCode === 'string' && coreCode.startsWith('PROOF_') ? coreCode : fallbackCode, msg);
+  }
+}
+
+/**
+ * Create the Proof Artifact persistence & version management service.
+ *
+ * Options:
+ * - sdk: Hana App SDK (provides dataDir and tasks)
+ * - dataDir: explicit root override for unit tests
+ * - createCore: Python Core factory (used via createProjectCoreAccess)
+ * - callCore: optional test injection `async (projectId, operation, args) => result`
+ * - resolveProjectState: optional `async (projectId) => { exists, state, goalId, title, problemText }`
+ * - store: optional createContextStore(dataDir)
+ */
+export function createProofArtifactService({
+  sdk = null,
+  dataDir = sdk?.dataDir,
+  createCore = null,
+  callCore = null,
+  resolveProjectState = null,
+  store = null,
+  author = 'proof-artifact-service',
+} = {}) {
+  check(typeof dataDir === 'string' && path.isAbsolute(dataDir), 'PROOF_ARTIFACT_INVALID_CONFIG', 'Absolute dataDir is required');
+  const rootDir = path.resolve(dataDir);
+  const ctxStore = store || createContextStore(rootDir);
+
+  const projectLocks = new Map();
+  const corePool = new Map();
+  const coreQueues = new Map();
+  let disposed = false;
+
+  function assertOpen() {
+    check(!disposed, 'PROOF_ARTIFACT_DISPOSED', 'ProofArtifactService has been disposed');
+  }
+
+  function withProjectLock(projectId, fn) {
+    const prev = projectLocks.get(projectId) || Promise.resolve();
+    const run = prev.catch(() => {}).then(fn);
+    const tail = run.then(() => {}, () => {});
+    projectLocks.set(projectId, tail);
+    tail.finally(() => {
+      if (projectLocks.get(projectId) === tail) projectLocks.delete(projectId);
+    });
+    return run;
+  }
+
+  function projectDir(projectId) {
+    return path.join(rootDir, 'proof-artifacts', projectId);
+  }
+
+  function indexPath(projectId) {
+    return path.join(projectDir(projectId), 'index.json');
+  }
+
+  function artifactPath(projectId, artifactId) {
+    return path.join(projectDir(projectId), 'artifacts', `${artifactId}.json`);
+  }
+
+  async function readIndex(projectId) {
+    try {
+      const idx = await safeReadJson(indexPath(projectId), rootDir);
+      check(isPlainObject(idx) && idx.schemaVersion === PROOF_ARTIFACT_SCHEMA_VERSION && idx.projectId === projectId,
+        'PROOF_ARTIFACT_INDEX_CORRUPT', 'Proof artifact index schema mismatch');
+      return idx;
+    } catch (err) {
+      if (err?.code === 'ENOENT') return makeEmptyIndex(projectId);
+      throw err;
+    }
+  }
+
+  async function saveIndex(projectId, idx) {
+    idx.updatedAt = new Date().toISOString();
+    await atomicWriteJson(indexPath(projectId), rootDir, idx);
+  }
+
+  async function readArtifactRecord(projectId, artifactId) {
+    check(typeof artifactId === 'string' && ARTIFACT_ID_RE.test(artifactId),
+      'PROOF_ARTIFACT_INVALID_INPUT', 'Invalid artifactId');
+    try {
+      const rec = await safeReadJson(artifactPath(projectId, artifactId), rootDir);
+      check(isPlainObject(rec) && rec.schemaVersion === PROOF_ARTIFACT_SCHEMA_VERSION
+        && rec.artifactId === artifactId && rec.projectId === projectId,
+      'PROOF_ARTIFACT_INVALID_RECORD', 'Corrupt artifact record');
+      return rec;
+    } catch (err) {
+      if (err?.code === 'ENOENT') throw fail('PROOF_ARTIFACT_NOT_FOUND', `Proof artifact ${artifactId} not found`);
+      throw err;
+    }
+  }
+
+  async function invokeCore(projectId, operation, args) {
+    if (typeof callCore === 'function') {
+      try { return await callCore(projectId, operation, args); }
+      catch (err) { throw mapCoreError(err); }
+    }
+    check(sdk && typeof createCore === 'function', 'PROOF_ARTIFACT_CORE_UNAVAILABLE', 'Python Core adapter is unavailable');
+    const prev = coreQueues.get(projectId) || Promise.resolve();
+    let release;
+    const gate = new Promise((resolve) => { release = resolve; });
+    coreQueues.set(projectId, prev.catch(() => {}).then(() => gate));
+    await prev.catch(() => {});
+    try {
+      let access = corePool.get(projectId);
+      if (!access) {
+        access = createProjectCoreAccess(sdk, {
+          projectId,
+          author,
+          createCore,
+          onState: () => PROJECT_CORE_STATE_PERSISTED,
+        });
+        corePool.set(projectId, access);
+      }
+      return await access.call(operation, args);
+    } catch (err) {
+      throw mapCoreError(err);
+    } finally {
+      release();
+    }
+  }
+
+  async function defaultResolveProjectState(projectId) {
+    let meta = null;
+    try { meta = await ctxStore.readJson(`research/projects/${projectId}/project.json`); }
+    catch (err) { if (err?.code !== 'ENOENT') throw err; }
+    let goalState = 'unmanaged';
+    let goalId = null;
+    try {
+      const g = await ctxStore.readJson(`research/projects/${projectId}/goal.json`);
+      if (isPlainObject(g)) {
+        if (typeof g.state === 'string') goalState = g.state;
+        if (typeof g.goalId === 'string') goalId = g.goalId;
+      }
+    } catch { /* no goal record yet */ }
+    let problemText = null;
+    try {
+      problemText = (await ctxStore.read(`context/projects/${projectId}/shared/PROBLEM.md`)).toString('utf8');
+    } catch {
+      try {
+        problemText = (await ctxStore.read(`context/projects/${projectId}/main/PROBLEM.md`)).toString('utf8');
+      } catch { problemText = null; }
+    }
+    return {
+      exists: Boolean(meta),
+      state: goalState,
+      goalId,
+      title: typeof meta?.title === 'string' ? meta.title : null,
+      problemText,
+    };
+  }
+
+  async function getProjectInfo(projectId) {
+    if (typeof resolveProjectState === 'function') {
+      const info = await resolveProjectState(projectId);
+      if (isPlainObject(info)) return info;
+    }
+    return defaultResolveProjectState(projectId);
+  }
+
+  async function sourceFactGraphPresent(projectId) {
+    if (typeof callCore === 'function') return true;
+    try {
+      const st = await fs.lstat(path.join(rootDir, 'context', 'projects', projectId, 'shared', 'fact_graph'));
+      return !st.isSymbolicLink() && st.isDirectory();
+    } catch {
+      return false;
+    }
+  }
+
+  /** Dynamically check current mathematical validity against live fact_graph without mutating immutable snapshots. */
+  async function evaluateCurrentValidity(projectId, artifact) {
+    const checkedAt = new Date().toISOString();
+    const present = await sourceFactGraphPresent(projectId);
+    if (!present) {
+      return {
+        status: 'source_unavailable',
+        checkedAt,
+        sourceAvailable: false,
+        revokedFactIds: [],
+        missingFactIds: [],
+        tamperedFactIds: [],
+        revocationReasons: {},
+        reason: 'Source project fact_graph is no longer present on disk; preserved immutable evidence snapshot remains readable.',
+      };
+    }
+    try {
+      const res = await invokeCore(projectId, 'proof_artifact_check_validity', {
+        closureFactIds: artifact.proofManifest.closureFactIds,
+        factDigests: artifact.proofManifest.factDigests,
+      });
+      return {
+        status: res.status === 'valid' ? 'valid' : 'invalid',
+        checkedAt: res.checkedAt || checkedAt,
+        sourceAvailable: true,
+        revokedFactIds: Array.isArray(res.revokedFactIds) ? res.revokedFactIds : [],
+        missingFactIds: Array.isArray(res.missingFactIds) ? res.missingFactIds : [],
+        tamperedFactIds: Array.isArray(res.tamperedFactIds) ? res.tamperedFactIds : [],
+        revocationReasons: isPlainObject(res.revocationReasons) ? res.revocationReasons : {},
+        reason: typeof res.reason === 'string' ? res.reason : null,
+      };
+    } catch (err) {
+      return {
+        status: 'source_unavailable',
+        checkedAt,
+        sourceAvailable: false,
+        revokedFactIds: [],
+        missingFactIds: [],
+        tamperedFactIds: [],
+        revocationReasons: {},
+        reason: `Unable to evaluate live fact_graph validity (${err?.code || 'CORE_UNAVAILABLE'}).`,
+      };
+    }
+  }
+
+  /** Hydrate omitted proof bodies when Core returned bodiesOmitted=true for very large closures. */
+  async function hydrateOmittedBodies(projectId, extracted) {
+    if (!extracted.bodiesOmitted) return extracted.facts;
+    const digests = extracted.proofManifest?.factDigests || {};
+    const hydrated = [];
+    for (const item of extracted.facts) {
+      const fid = item.factId;
+      const got = await invokeCore(projectId, 'fact_get', { fact_id: fid });
+      if (typeof got?.markdown === 'string' && digests[fid]) {
+        const actualSha = sha256Hex(Buffer.from(got.markdown, 'utf8'));
+        check(actualSha === digests[fid], 'PROOF_FACT_TAMPERED',
+          `Hydrated fact ${fid} digest mismatch against Core closure manifest`);
+      }
+      hydrated.push({
+        ...item,
+        proof: typeof got?.proof === 'string' ? got.proof : '',
+        intuition: typeof got?.intuition === 'string' ? got.intuition : '',
+      });
+    }
+    return hydrated;
+  }
+
+  /**
+   * Extract a deterministic versioned Proof Artifact Cl_V(R_V).
+   *
+   * Enforces:
+   * - 3-row permission matrix: unfinished projects -> independent_result ONLY;
+   *   completed projects -> goal_proof or independent_result;
+   *   only goal_proof with verified target coverage can become Canonical Proof.
+   * - Strict target-coverage gate for goal_proof:
+   *   NEVER infers coverage from legacy completed flag or human-only confirmation.
+   */
+  async function extract(input = {}) {
+    assertOpen();
+    check(isPlainObject(input), 'PROOF_ARTIFACT_INVALID_INPUT', 'Input must be a plain object');
+    const projectId = contextId(input.projectId);
+    const artifactKind = input.artifactKind;
+    check(PROOF_ARTIFACT_KINDS.includes(artifactKind),
+      'PROOF_ARTIFACT_INVALID_INPUT', 'artifactKind must be goal_proof or independent_result');
+    const rootFactIds = normalizeRootFactIds(input.rootFactIds);
+    const targetStatement = cleanText(input.targetStatement, MAX_TARGET_STATEMENT_BYTES,
+      'PROOF_ARTIFACT_INVALID_INPUT', { required: true });
+    const title = cleanText(input.title, MAX_TITLE_BYTES, 'PROOF_ARTIFACT_INVALID_INPUT', { singleLine: true });
+    const description = cleanText(input.description, MAX_DESCRIPTION_BYTES, 'PROOF_ARTIFACT_INVALID_INPUT');
+    const createdBy = cleanText(input.createdBy, 128, 'PROOF_ARTIFACT_INVALID_INPUT', { singleLine: true }) || 'user';
+    const setCanonical = input.setCanonical === true;
+    const coverageBasis = input.coverageBasis === undefined ? null : input.coverageBasis;
+    if (coverageBasis !== null) {
+      check(typeof coverageBasis === 'string' && COVERAGE_BASES.has(coverageBasis),
+        'PROOF_ARTIFACT_INVALID_INPUT', 'Invalid coverageBasis');
+    }
+    const concludingFactId = input.concludingFactId === undefined || input.concludingFactId === null
+      ? null
+      : input.concludingFactId;
+    if (concludingFactId !== null) {
+      check(typeof concludingFactId === 'string' && FACT_ID_RE.test(concludingFactId),
+        'PROOF_ARTIFACT_INVALID_INPUT', 'concludingFactId must be a 16-char lowercase hex fact ID');
+    }
+    let requestedFamilyId = null;
+    if (input.artifactFamilyId !== undefined && input.artifactFamilyId !== null && input.artifactFamilyId !== '') {
+      check(typeof input.artifactFamilyId === 'string' && FAMILY_ID_RE.test(input.artifactFamilyId),
+        'PROOF_ARTIFACT_INVALID_INPUT', 'Invalid artifactFamilyId');
+      requestedFamilyId = input.artifactFamilyId;
+    }
+    let requestedDisplayVersion = null;
+    if (input.displayVersion !== undefined && input.displayVersion !== null && input.displayVersion !== '') {
+      check(typeof input.displayVersion === 'string' && DISPLAY_VERSION_RE.test(input.displayVersion),
+        'PROOF_ARTIFACT_INVALID_INPUT', 'Invalid displayVersion');
+      requestedDisplayVersion = input.displayVersion;
+    }
+    const parentArtifactIds = [];
+    if (input.parentArtifactIds !== undefined) {
+      check(Array.isArray(input.parentArtifactIds) && input.parentArtifactIds.length <= 16,
+        'PROOF_ARTIFACT_INVALID_INPUT', 'parentArtifactIds must be an array of <= 16 artifact IDs');
+      for (const pid of input.parentArtifactIds) {
+        check(typeof pid === 'string' && ARTIFACT_ID_RE.test(pid),
+          'PROOF_ARTIFACT_INVALID_INPUT', `Invalid parentArtifactId: ${String(pid)}`);
+        parentArtifactIds.push(pid);
+      }
+    }
+
+    return withProjectLock(projectId, async () => {
+      assertOpen();
+      const projectInfo = await getProjectInfo(projectId);
+      const isCompleted = projectInfo.state === 'completed';
+
+      // --- 3-row Permission Matrix ---
+      if (artifactKind === 'goal_proof') {
+        check(isCompleted, 'PROOF_GOAL_REQUIRES_COMPLETED_PROJECT',
+          `Cannot extract goal_proof while project state is "${projectInfo.state}". Only completed projects can establish a goal_proof; extract an independent_result instead.`);
+        check(!requestedFamilyId || requestedFamilyId === GOAL_PROOF_FAMILY_ID,
+          'PROOF_ARTIFACT_INVALID_INPUT', 'goal_proof must use the goal-proof lineage');
+      } else {
+        check(!setCanonical, 'PROOF_CANONICAL_REQUIRES_GOAL_PROOF',
+          'independent_result cannot be promoted to project Canonical Proof');
+        check(requestedFamilyId !== GOAL_PROOF_FAMILY_ID,
+          'PROOF_ARTIFACT_INVALID_INPUT', 'independent_result cannot use the goal-proof lineage');
+      }
+
+      // --- Strict Target-Coverage Gate for goal_proof (§1B) ---
+      let resolvedConcludingFactId = null;
+      let targetCoverageVerified = false;
+      if (artifactKind === 'goal_proof') {
+        check(coverageBasis !== 'human_confirmation_only' && coverageBasis !== 'legacy_completed_flag',
+          'PROOF_TARGET_COVERAGE_UNVERIFIED',
+          'Human confirmation or legacy completed status alone cannot certify goal_proof mathematical coverage; a Verifier-verified concluding fact directly covering targetStatement is required.');
+        check(input.missingConcludingFact !== true && input.rootDirectlyCoversTarget !== false,
+          'PROOF_TARGET_COVERAGE_INCOMPLETE',
+          'Root facts do not directly cover targetStatement. Re-select target/roots or verify a concluding synthesis fact via Verifier before initializing goal_proof.');
+        if (concludingFactId) {
+          check(rootFactIds.includes(concludingFactId),
+            'PROOF_TARGET_COVERAGE_INCOMPLETE',
+            'concludingFactId must be one of rootFactIds');
+          resolvedConcludingFactId = concludingFactId;
+        } else if (rootFactIds.length === 1) {
+          resolvedConcludingFactId = rootFactIds[0];
+        } else {
+          throw fail('PROOF_TARGET_COVERAGE_INCOMPLETE',
+            'Multiple rootFactIds for goal_proof require an explicit Verifier-verified concludingFactId directly establishing targetStatement (Phase 1 cannot infer joint coverage without a concluding fact).');
+        }
+        targetCoverageVerified = true;
+      }
+
+      // --- Deterministic Closure Extraction via Python Core ---
+      const extracted = await invokeCore(projectId, 'proof_artifact_extract', {
+        rootFactIds,
+        artifactKind,
+        targetStatement,
+      });
+      check(isPlainObject(extracted) && isPlainObject(extracted.proofManifest)
+        && Array.isArray(extracted.facts) && typeof extracted.contentHash === 'string',
+      'PROOF_ARTIFACT_CORE_INVALID', 'Unexpected response from proof_artifact_extract');
+
+      const facts = await hydrateOmittedBodies(projectId, extracted);
+      const idx = await readIndex(projectId);
+
+      // Verify parentArtifactIds belong to this project if supplied
+      for (const pid of parentArtifactIds) {
+        check(Object.hasOwn(idx.artifacts, pid),
+          'PROOF_ARTIFACT_PARENT_NOT_FOUND', `Parent artifact ${pid} does not exist in project ${projectId}`);
+      }
+
+      // Determine stable artifactFamilyId
+      let artifactFamilyId;
+      if (artifactKind === 'goal_proof') {
+        artifactFamilyId = GOAL_PROOF_FAMILY_ID;
+      } else if (requestedFamilyId) {
+        if (Object.hasOwn(idx.families, requestedFamilyId)) {
+          check(idx.families[requestedFamilyId].artifactKind === 'independent_result',
+            'PROOF_ARTIFACT_FAMILY_MISMATCH', 'Target family does not match artifactKind');
+        }
+        artifactFamilyId = requestedFamilyId;
+      } else {
+        artifactFamilyId = makeFamilyId();
+      }
+
+      const existingFamily = idx.families[artifactFamilyId] || null;
+      const existingCount = existingFamily ? existingFamily.artifactIds.length : 0;
+      const displayVersion = requestedDisplayVersion || nextDisplayVersion(existingCount);
+      const artifactId = makeArtifactId();
+      const createdAt = new Date().toISOString();
+
+      const effectiveParents = parentArtifactIds.length > 0
+        ? parentArtifactIds
+        : (existingFamily?.currentArtifactId ? [existingFamily.currentArtifactId] : []);
+
+      const artifact = {
+        schemaVersion: PROOF_ARTIFACT_SCHEMA_VERSION,
+        artifactId,
+        artifactFamilyId,
+        projectId,
+        goalId: projectInfo.goalId ?? null,
+        artifactKind,
+        displayVersion,
+        title: title || (artifactKind === 'goal_proof'
+          ? (projectInfo.title ? `${projectInfo.title} — Canonical Proof` : 'Canonical Goal Proof')
+          : targetStatement.slice(0, 80)),
+        description,
+        targetStatement: extracted.targetStatement || targetStatement,
+        parentArtifactIds: effectiveParents,
+        rootFactIds: [...extracted.rootFactIds],
+        proofManifest: structuredClone(extracted.proofManifest),
+        replacementMap: {},
+        facts,
+        edges: Array.isArray(extracted.edges) ? extracted.edges : [],
+        definitions: isPlainObject(extracted.definitions) ? extracted.definitions : {},
+        externalRefs: Array.isArray(extracted.externalRefs) ? extracted.externalRefs : [],
+        problemText: typeof projectInfo.problemText === 'string' ? projectInfo.problemText : null,
+        validationSnapshot: {
+          ...structuredClone(extracted.validationSnapshot),
+          targetCoverageVerified,
+          ...(resolvedConcludingFactId ? { concludingFactId: resolvedConcludingFactId } : {}),
+        },
+        contentHash: extracted.contentHash,
+        createdAt,
+        createdBy,
+      };
+
+      // Write immutable artifact record FIRST, then atomically update index.json.
+      // If a crash happens before index.json rename, index stays consistent (no dangling pointer).
+      await atomicWriteJson(artifactPath(projectId, artifactId), rootDir, artifact);
+
+      idx.artifacts[artifactId] = summarizeArtifact(artifact);
+      if (!idx.families[artifactFamilyId]) {
+        idx.families[artifactFamilyId] = {
+          artifactFamilyId,
+          artifactKind,
+          title: artifact.title,
+          targetStatement: artifact.targetStatement,
+          currentArtifactId: artifactId,
+          artifactIds: [artifactId],
+          createdAt,
+          updatedAt: createdAt,
+        };
+      } else {
+        idx.families[artifactFamilyId].artifactIds.push(artifactId);
+        idx.families[artifactFamilyId].updatedAt = createdAt;
+        if (artifactKind === 'independent_result' || setCanonical || !idx.families[artifactFamilyId].currentArtifactId) {
+          idx.families[artifactFamilyId].currentArtifactId = artifactId;
+        }
+      }
+
+      const promotedCanonical = artifactKind === 'goal_proof' && (setCanonical || idx.canonicalArtifactId === null);
+      if (promotedCanonical) {
+        idx.canonicalArtifactId = artifactId;
+        idx.families[artifactFamilyId].currentArtifactId = artifactId;
+      }
+
+      idx.history.push({
+        event: promotedCanonical ? 'extract_and_promote_canonical' : 'extract',
+        artifactId,
+        artifactFamilyId,
+        artifactKind,
+        displayVersion,
+        actor: createdBy,
+        at: createdAt,
+      });
+
+      await saveIndex(projectId, idx);
+
+      return {
+        artifact: {
+          ...structuredClone(artifact),
+          currentValidity: structuredClone(extracted.currentValidity),
+          isCanonical: idx.canonicalArtifactId === artifactId,
+          isFamilyCurrent: idx.families[artifactFamilyId].currentArtifactId === artifactId,
+        },
+        canonicalArtifactId: idx.canonicalArtifactId,
+        permissions: permissionsForProjectState(projectInfo.state),
+      };
+    });
+  }
+
+  /** List all Proof Artifacts for a project with live dynamic currentValidity and permission flags. */
+  async function list({ projectId: rawProjectId, artifactKind = null, artifactFamilyId = null, refreshValidity = true } = {}) {
+    assertOpen();
+    const projectId = contextId(rawProjectId);
+    if (artifactKind !== null && artifactKind !== undefined) {
+      check(PROOF_ARTIFACT_KINDS.includes(artifactKind), 'PROOF_ARTIFACT_INVALID_INPUT', 'Invalid artifactKind filter');
+    }
+    if (artifactFamilyId !== null && artifactFamilyId !== undefined) {
+      check(typeof artifactFamilyId === 'string' && FAMILY_ID_RE.test(artifactFamilyId),
+        'PROOF_ARTIFACT_INVALID_INPUT', 'Invalid artifactFamilyId filter');
+    }
+
+    const [idx, projectInfo] = await Promise.all([
+      readIndex(projectId),
+      getProjectInfo(projectId),
+    ]);
+
+    const items = [];
+    for (const summary of Object.values(idx.artifacts)) {
+      if (artifactKind && summary.artifactKind !== artifactKind) continue;
+      if (artifactFamilyId && summary.artifactFamilyId !== artifactFamilyId) continue;
+      let currentValidity = null;
+      if (refreshValidity) {
+        try {
+          const full = await readArtifactRecord(projectId, summary.artifactId);
+          currentValidity = await evaluateCurrentValidity(projectId, full);
+        } catch (err) {
+          currentValidity = {
+            status: 'invalid',
+            checkedAt: new Date().toISOString(),
+            sourceAvailable: false,
+            revokedFactIds: [],
+            missingFactIds: [],
+            tamperedFactIds: [],
+            revocationReasons: {},
+            reason: `Artifact record unreadable (${err?.code || 'READ_ERROR'})`,
+          };
+        }
+      }
+      const family = idx.families[summary.artifactFamilyId];
+      items.push({
+        ...structuredClone(summary),
+        isCanonical: idx.canonicalArtifactId === summary.artifactId,
+        isFamilyCurrent: family?.currentArtifactId === summary.artifactId,
+        ...(currentValidity ? { currentValidity } : {}),
+      });
+    }
+    items.sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt)));
+
+    return {
+      projectId,
+      canonicalArtifactId: idx.canonicalArtifactId,
+      families: structuredClone(idx.families),
+      artifacts: items,
+      history: structuredClone(idx.history),
+      permissions: permissionsForProjectState(projectInfo.state),
+    };
+  }
+
+  /** Read a single Proof Artifact with embedded immutable evidence + live dynamic currentValidity. */
+  async function get({ projectId: rawProjectId, artifactId, refreshValidity = true } = {}) {
+    assertOpen();
+    const projectId = contextId(rawProjectId);
+    const [idx, record, projectInfo] = await Promise.all([
+      readIndex(projectId),
+      readArtifactRecord(projectId, artifactId),
+      getProjectInfo(projectId),
+    ]);
+    const currentValidity = refreshValidity
+      ? await evaluateCurrentValidity(projectId, record)
+      : null;
+    const family = idx.families[record.artifactFamilyId];
+    return {
+      artifact: {
+        ...structuredClone(record),
+        isCanonical: idx.canonicalArtifactId === artifactId,
+        isFamilyCurrent: family?.currentArtifactId === artifactId,
+        ...(currentValidity ? { currentValidity } : {}),
+      },
+      canonicalArtifactId: idx.canonicalArtifactId,
+      permissions: permissionsForProjectState(projectInfo.state),
+    };
+  }
+
+  /**
+   * Restore a historical Proof Artifact version (dual semantics):
+   * - goal_proof: restores project Canonical Pointer; requires project completed, verified goal coverage, and live currentValidity === 'valid'.
+   * - independent_result: restores ONLY its own artifactFamilyId current pointer; NEVER mutates project Canonical Pointer; requires live currentValidity === 'valid'.
+   * Never deletes newer historical versions.
+   */
+  async function restore({ projectId: rawProjectId, artifactId, actor = 'user' } = {}) {
+    assertOpen();
+    const projectId = contextId(rawProjectId);
+    const cleanActor = cleanText(actor, 128, 'PROOF_ARTIFACT_INVALID_INPUT', { singleLine: true }) || 'user';
+
+    return withProjectLock(projectId, async () => {
+      assertOpen();
+      const idx = await readIndex(projectId);
+      check(Object.hasOwn(idx.artifacts, artifactId), 'PROOF_ARTIFACT_NOT_FOUND', `Artifact ${artifactId} not found`);
+      const record = await readArtifactRecord(projectId, artifactId);
+      const projectInfo = await getProjectInfo(projectId);
+
+      // Re-verify live validity inside the project lock right before pointer flip!
+      const liveValidity = await evaluateCurrentValidity(projectId, record);
+      check(liveValidity.status === 'valid', 'PROOF_ARTIFACT_RESTORE_BLOCKED_INVALID',
+        liveValidity.reason || 'Cannot restore artifact whose dependencies are no longer valid',
+        { currentValidity: liveValidity });
+
+      const now = new Date().toISOString();
+      let previousCanonicalId = idx.canonicalArtifactId;
+      let previousFamilyCurrentId = idx.families[record.artifactFamilyId]?.currentArtifactId ?? null;
+
+      if (record.artifactKind === 'goal_proof') {
+        check(projectInfo.state === 'completed', 'PROOF_GOAL_REQUIRES_COMPLETED_PROJECT',
+          'Cannot restore canonical goal_proof when project is not completed');
+        check(record.validationSnapshot?.targetCoverageVerified === true, 'PROOF_TARGET_COVERAGE_UNVERIFIED',
+          'Cannot restore goal_proof without verified target coverage');
+        idx.canonicalArtifactId = artifactId;
+        if (idx.families[record.artifactFamilyId]) {
+          idx.families[record.artifactFamilyId].currentArtifactId = artifactId;
+          idx.families[record.artifactFamilyId].updatedAt = now;
+        }
+        idx.history.push({
+          event: 'restore_canonical',
+          artifactId,
+          artifactFamilyId: record.artifactFamilyId,
+          artifactKind: 'goal_proof',
+          previousArtifactId: previousCanonicalId,
+          actor: cleanActor,
+          at: now,
+        });
+      } else {
+        // independent_result: restore ONLY its own family pointer, never touching Canonical Pointer!
+        check(Object.hasOwn(idx.families, record.artifactFamilyId),
+          'PROOF_ARTIFACT_FAMILY_NOT_FOUND', `Family ${record.artifactFamilyId} missing in index`);
+        idx.families[record.artifactFamilyId].currentArtifactId = artifactId;
+        idx.families[record.artifactFamilyId].updatedAt = now;
+        idx.history.push({
+          event: 'restore_family',
+          artifactId,
+          artifactFamilyId: record.artifactFamilyId,
+          artifactKind: 'independent_result',
+          previousArtifactId: previousFamilyCurrentId,
+          actor: cleanActor,
+          at: now,
+        });
+      }
+
+      await saveIndex(projectId, idx);
+
+      return {
+        restoredArtifactId: artifactId,
+        artifactKind: record.artifactKind,
+        artifactFamilyId: record.artifactFamilyId,
+        previousCanonicalId,
+        canonicalArtifactId: idx.canonicalArtifactId,
+        previousFamilyCurrentId,
+        familyCurrentArtifactId: idx.families[record.artifactFamilyId]?.currentArtifactId ?? null,
+        currentValidity: liveValidity,
+      };
+    });
+  }
+
+  /** Deterministic structural diff between two Proof Artifacts in the same project. */
+  async function compare({ projectId: rawProjectId, baseArtifactId, candidateArtifactId } = {}) {
+    assertOpen();
+    const projectId = contextId(rawProjectId);
+    const [base, cand] = await Promise.all([
+      readArtifactRecord(projectId, baseArtifactId),
+      readArtifactRecord(projectId, candidateArtifactId),
+    ]);
+    const baseSet = new Set(base.proofManifest.closureFactIds);
+    const candSet = new Set(cand.proofManifest.closureFactIds);
+    const addedFactIds = cand.proofManifest.closureFactIds.filter((id) => !baseSet.has(id));
+    const removedFactIds = base.proofManifest.closureFactIds.filter((id) => !candSet.has(id));
+    const retainedFactIds = cand.proofManifest.closureFactIds.filter((id) => baseSet.has(id));
+
+    const baseRoots = new Set(base.rootFactIds);
+    const candRoots = new Set(cand.rootFactIds);
+    const addedRootIds = cand.rootFactIds.filter((id) => !baseRoots.has(id));
+    const removedRootIds = base.rootFactIds.filter((id) => !candRoots.has(id));
+
+    const baseRefs = Array.isArray(base.externalRefs) ? base.externalRefs.length : 0;
+    const candRefs = Array.isArray(cand.externalRefs) ? cand.externalRefs.length : 0;
+
+    return {
+      projectId,
+      baseArtifactId,
+      candidateArtifactId,
+      sameContentHash: base.contentHash === cand.contentHash,
+      structural: {
+        addedFactIds,
+        removedFactIds,
+        retainedFactIds,
+        addedRootIds,
+        removedRootIds,
+      },
+      metrics: {
+        baseFactCount: base.proofManifest.factCount,
+        candidateFactCount: cand.proofManifest.factCount,
+        factCountDelta: cand.proofManifest.factCount - base.proofManifest.factCount,
+        baseEdgeCount: base.proofManifest.edgeCount,
+        candidateEdgeCount: cand.proofManifest.edgeCount,
+        baseMaxDepth: base.proofManifest.maxDepth,
+        candidateMaxDepth: cand.proofManifest.maxDepth,
+        maxDepthDelta: cand.proofManifest.maxDepth - base.proofManifest.maxDepth,
+        baseExternalRefCount: baseRefs,
+        candidateExternalRefCount: candRefs,
+        externalRefDelta: candRefs - baseRefs,
+      },
+    };
+  }
+
+  /** Fast helper to check whether a project has a canonical Proof Artifact and return its closure IDs for Dashboard dual-graph view. */
+  async function canonicalSummary(rawProjectId) {
+    assertOpen();
+    const projectId = contextId(rawProjectId);
+    const idx = await readIndex(projectId);
+    if (!idx.canonicalArtifactId || !idx.artifacts[idx.canonicalArtifactId]) return null;
+    const summary = idx.artifacts[idx.canonicalArtifactId];
+    return structuredClone(summary);
+  }
+
+  async function dispose() {
+    if (disposed) return;
+    disposed = true;
+    const accesses = [...corePool.values()];
+    corePool.clear();
+    await Promise.allSettled(accesses.map((a) => a.dispose?.()));
+  }
+
+  return Object.freeze({
+    extract,
+    list,
+    get,
+    restore,
+    compare,
+    canonicalSummary,
+    evaluateCurrentValidity,
+    permissionsForProjectState,
+    dispose,
+  });
+}

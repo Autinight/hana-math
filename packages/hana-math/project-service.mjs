@@ -65,6 +65,7 @@ import {
   readLocalSubgoalsSync, countLocalVerifiedFactsSync,
   formatSubgoalReviewSummary, formatAssignSubgoalAdvisory,
 } from './subgoal-telemetry.mjs';
+import { createProofArtifactService } from './proof-artifact-service.mjs';
 
 // One queue per App data directory, shared by profile updates and creation snapshots.
 const operatorQueues = new Map();
@@ -209,6 +210,43 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
       } catch {
         return [];
       }
+    },
+  });
+  const proofArtifacts = createProofArtifactService({
+    sdk,
+    store,
+    createCore,
+    resolveProjectState: async (projectId) => {
+      const loaded = projects.get(projectId);
+      let meta = loaded?.meta ?? null;
+      if (!meta) {
+        try { meta = await store.readJson(`${BASE}/${projectId}/project.json`); }
+        catch { meta = null; }
+      }
+      let goalState = goals?.peekState(projectId)?.state ?? null;
+      let goalId = goals?.peekState(projectId)?.goalId ?? null;
+      if (!goalState || goalState === 'unmanaged' || goals?.peekState(projectId)?.historicalDeferred === true) {
+        try {
+          const g = await store.readJson(`${BASE}/${projectId}/goal.json`);
+          if (object(g)) {
+            if (typeof g.state === 'string') goalState = g.state;
+            if (typeof g.goalId === 'string') goalId = g.goalId;
+          }
+        } catch { /* no persisted goal.json */ }
+      }
+      let problemText = null;
+      try { problemText = (await store.read(`context/projects/${projectId}/shared/PROBLEM.md`)).toString('utf8'); }
+      catch {
+        try { problemText = (await store.read(`context/projects/${projectId}/main/PROBLEM.md`)).toString('utf8'); }
+        catch { problemText = null; }
+      }
+      return {
+        exists: Boolean(meta),
+        state: goalState || 'unmanaged',
+        goalId,
+        title: typeof meta?.title === 'string' ? meta.title : null,
+        problemText,
+      };
     },
   });
   async function assertReferenceProjectsExist(refs) {
@@ -3412,6 +3450,7 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
     }
     if (registration?.disposeAsync) await registration.disposeAsync(); else if (typeof registration === 'function') registration();
     await referenceReader.dispose().catch(() => {});
+    await proofArtifacts.dispose().catch(() => {});
     const pending = [...projects.values()];
     disposeComplete = true;
     return { disposed: true, errors, mainControlCleanupPending, summaryWriterCleanupPending,
@@ -4526,6 +4565,42 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
       }
       return baseWorkspaceDashboard.read(selection, generation, guard);
     },
+    async listProofArtifacts(guard, surfaceKey = 'default', filters = {}) {
+      if (guard() !== true || closing || disposed) return { state: 'unavailable' };
+      const cur = await workspaceDashboard.current(guard, surfaceKey);
+      if (guard() !== true || !cur || !['active', 'saved', 'snapshot'].includes(cur.state) || typeof cur.projectId !== 'string') {
+        return { state: 'unavailable' };
+      }
+      const result = await proofArtifacts.list({ projectId: cur.projectId, ...filters });
+      return guard() === true ? result : { state: 'unavailable' };
+    },
+    async getProofArtifact(artifactId, guard, surfaceKey = 'default') {
+      if (guard() !== true || closing || disposed) return { state: 'unavailable' };
+      const cur = await workspaceDashboard.current(guard, surfaceKey);
+      if (guard() !== true || !cur || !['active', 'saved', 'snapshot'].includes(cur.state) || typeof cur.projectId !== 'string') {
+        return { state: 'unavailable' };
+      }
+      const result = await proofArtifacts.get({ projectId: cur.projectId, artifactId });
+      return guard() === true ? result : { state: 'unavailable' };
+    },
+    async extractProofArtifact(input, guard, surfaceKey = 'default') {
+      if (guard() !== true || closing || disposed) return { state: 'unavailable' };
+      const cur = await workspaceDashboard.current(guard, surfaceKey);
+      if (guard() !== true || !cur || !['active', 'saved', 'snapshot'].includes(cur.state) || typeof cur.projectId !== 'string') {
+        return { state: 'unavailable' };
+      }
+      const result = await proofArtifacts.extract({ ...input, projectId: cur.projectId, createdBy: 'dashboard-user' });
+      return guard() === true ? result : { state: 'unavailable' };
+    },
+    async restoreProofArtifact(artifactId, guard, surfaceKey = 'default') {
+      if (guard() !== true || closing || disposed) return { state: 'unavailable' };
+      const cur = await workspaceDashboard.current(guard, surfaceKey);
+      if (guard() !== true || !cur || !['active', 'saved', 'snapshot'].includes(cur.state) || typeof cur.projectId !== 'string') {
+        return { state: 'unavailable' };
+      }
+      const result = await proofArtifacts.restore({ projectId: cur.projectId, artifactId, actor: 'dashboard-user' });
+      return guard() === true ? result : { state: 'unavailable' };
+    },
   });
   async function runGoalAction(action) {
     openForBusiness(); goalActions++;
@@ -4625,6 +4700,6 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
   return Object.freeze({ create, resumeSetup, operatorRead, operatorSave, list, status, ipcUsage, setMaxRounds, configureWorkers, attachReference, detachReference, assign, start, stop, result: (args, ctx) => result(args, ctx, null, true), graph, dashboardSnapshot, workerModels, finalize, summary, summaryStatus, summaryResult, summaryStop,
     dashboardOverview, readDashboard: (args, ctx) => readDashboard(args, ctx), authorizeDashboardView, dashboardFollow, dashboardUnfollow,
     projectWorkerResultGuard,
-    verificationReads, recheck, reconcileRuns, doctor, invoke, handles, boundProjectId, handlesExplorer, invokeExplorer, goal, mainGoal, workspaceMonitor, workspaceDashboard, subprojectProvenance,
+    verificationReads, recheck, reconcileRuns, doctor, invoke, handles, boundProjectId, handlesExplorer, invokeExplorer, goal, mainGoal, workspaceMonitor, workspaceDashboard, subprojectProvenance, proofArtifacts,
     activateRestarts: () => runGoalAction(() => goals.activateRestarts()), dispose });
 }

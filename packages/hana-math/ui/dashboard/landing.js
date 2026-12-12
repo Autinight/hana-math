@@ -48,6 +48,7 @@ document.body.innerHTML = `
     <section id="tab-graph" class="tab">
       <div class="graph-wrap">
         <div class="graph-toolbar">
+          <span id="graph-view-mode" class="graph-view-mode" hidden></span>
           <span class="muted">size + shade = dependency depth:</span>
           <span class="legend">axiom</span>
           <span style="width:130px;height:11px;border-radius:6px;display:inline-block;background:linear-gradient(90deg,var(--dash-depth-shallow),var(--dash-depth-deep))"></span>
@@ -59,6 +60,7 @@ document.body.innerHTML = `
         <aside id="fact-detail" class="fact-detail">
           <div class="muted">Click a node to inspect its statement, proof, and predecessors.</div>
         </aside>
+        ${workspaceMonitor ? '<aside id="proof-artifacts-panel" class="proof-artifacts-panel" hidden></aside>' : ''}
       </div>
     </section>
 

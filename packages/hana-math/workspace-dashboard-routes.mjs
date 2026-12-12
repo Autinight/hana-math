@@ -2,6 +2,8 @@ import { isWorkspaceIpcCapacity, workspaceProjectBusy } from './dashboard-monito
 import { dashboardHeaders, dashboardSelection } from './dashboard-request.mjs';
 import { validTerminalEnd, validSnapshotName } from './terminal-dashboard-read.mjs';
 import { id, livePaths, LIVE_APP } from './ui/dashboard/live-protocol.mjs';
+import { ARTIFACT_ID_RE } from './proof-artifact-service.mjs';
+import { buildProofArtifactZip } from './proof-artifact-export.mjs';
 
 const PREFIX = '/workspace-monitor';
 const GENERATION = 'x-hana-math-monitor-generation';
@@ -152,4 +154,162 @@ export function registerWorkspaceDashboardRoutes(app, dashboard) {
       return packet(unavailable, 409);
     }
   });
+
+  // --- Phase 1D: Proof Artifacts routes (same scopedUi local App-surface gate) ---
+  const ARTIFACT_GET_PATH = new RegExp(`^${PREFIX}/api/proof-artifacts/(pa-[0-9a-f]{12})$`);
+  const ARTIFACT_EXPORT_PATH = new RegExp(`^${PREFIX}/api/proof-artifacts/(pa-[0-9a-f]{12})/export$`);
+  const ARTIFACT_RESTORE_PATH = new RegExp(`^${PREFIX}/api/proof-artifacts/(pa-[0-9a-f]{12})/restore$`);
+  const EXTRACT_ALLOWED_KEYS = new Set([
+    'artifactKind', 'rootFactIds', 'targetStatement', 'title', 'description',
+    'artifactFamilyId', 'displayVersion', 'parentArtifactIds', 'setCanonical',
+    'concludingFactId', 'coverageBasis', 'missingConcludingFact', 'rootDirectlyCoversTarget',
+  ]);
+  const proofErrorStatus = (errCode) => {
+    switch (errCode) {
+      case 'PROOF_ARTIFACT_INVALID_INPUT':
+      case 'PROOF_TARGET_COVERAGE_INCOMPLETE':
+      case 'PROOF_TARGET_COVERAGE_UNVERIFIED':
+        return 400;
+      case 'PROOF_GOAL_REQUIRES_COMPLETED_PROJECT':
+      case 'PROOF_CANONICAL_REQUIRES_GOAL_PROOF':
+        return 403;
+      case 'PROOF_ARTIFACT_NOT_FOUND':
+      case 'PROOF_FACT_MISSING':
+        return 404;
+      case 'PROOF_ARTIFACT_RESTORE_BLOCKED_INVALID':
+      case 'PROOF_FACT_REVOKED':
+      case 'PROOF_FACT_TAMPERED':
+      case 'PROOF_DEPENDENCY_CYCLE':
+        return 409;
+      default:
+        return 500;
+    }
+  };
+  const proofErrPacket = (error, fallbackCode) => {
+    const errCode = typeof error?.code === 'string' && /^[A-Z0-9_]{1,96}$/.test(error.code) ? error.code : fallbackCode;
+    const message = typeof error?.message === 'string' && error.message.length <= 400 ? error.message : errCode;
+    return packet({ ok: false, error: { code: errCode, message } }, proofErrorStatus(errCode));
+  };
+
+  app.get(`${PREFIX}/api/proof-artifacts`, async c => {
+    const request = c.req.raw, signal = request.signal;
+    const stamp = c.get('appRequestContext');
+    const guard = () => signal?.aborted === false && c.get('appRequestContext') === stamp && scopedUi(stamp);
+    if (!guard()) return packet(unavailable, 403);
+    const url = new URL(request.url);
+    if (request.method !== 'GET') return packet(unavailable, 405);
+    if (url.pathname !== `${PREFIX}/api/proof-artifacts` || url.search || request.body !== null) return packet(unavailable, 400);
+    if (typeof dashboard?.listProofArtifacts !== 'function') return packet(unavailable, 503);
+    try {
+      const result = await dashboard.listProofArtifacts(guard, stamp.principal.credentialId);
+      if (!guard()) return packet(unavailable, 403);
+      if (result?.state === 'unavailable') return packet(unavailable, 409);
+      return packet(result, 200);
+    } catch (error) {
+      return proofErrPacket(error, 'PROOF_ARTIFACT_LIST_FAILED');
+    }
+  });
+
+  app.get(`${PREFIX}/api/proof-artifacts/:artifactId`, async c => {
+    const request = c.req.raw, signal = request.signal;
+    const stamp = c.get('appRequestContext');
+    const guard = () => signal?.aborted === false && c.get('appRequestContext') === stamp && scopedUi(stamp);
+    if (!guard()) return packet(unavailable, 403);
+    const url = new URL(request.url);
+    if (request.method !== 'GET') return packet(unavailable, 405);
+    const match = ARTIFACT_GET_PATH.exec(url.pathname);
+    if (!match || !ARTIFACT_ID_RE.test(match[1]) || url.search || request.body !== null) return packet(unavailable, 400);
+    if (typeof dashboard?.getProofArtifact !== 'function') return packet(unavailable, 503);
+    try {
+      const result = await dashboard.getProofArtifact(match[1], guard, stamp.principal.credentialId);
+      if (!guard()) return packet(unavailable, 403);
+      if (result?.state === 'unavailable') return packet(unavailable, 409);
+      return packet(result, 200);
+    } catch (error) {
+      return proofErrPacket(error, 'PROOF_ARTIFACT_GET_FAILED');
+    }
+  });
+
+  app.get(`${PREFIX}/api/proof-artifacts/:artifactId/export`, async c => {
+    const request = c.req.raw, signal = request.signal;
+    const stamp = c.get('appRequestContext');
+    const guard = () => signal?.aborted === false && c.get('appRequestContext') === stamp && scopedUi(stamp);
+    if (!guard()) return packet(unavailable, 403);
+    const url = new URL(request.url);
+    if (request.method !== 'GET') return packet(unavailable, 405);
+    const match = ARTIFACT_EXPORT_PATH.exec(url.pathname);
+    if (!match || !ARTIFACT_ID_RE.test(match[1]) || url.search || request.body !== null) return packet(unavailable, 400);
+    if (typeof dashboard?.getProofArtifact !== 'function') return packet(unavailable, 503);
+    try {
+      const result = await dashboard.getProofArtifact(match[1], guard, stamp.principal.credentialId);
+      if (!guard()) return packet(unavailable, 403);
+      if (result?.state === 'unavailable' || !result?.artifact) return packet(unavailable, 409);
+      const pkg = buildProofArtifactZip(result.artifact);
+      return new Response(pkg.zipBytes, {
+        status: 200,
+        headers: {
+          ...dashboardHeaders,
+          'content-type': 'application/zip',
+          'content-disposition': `attachment; filename="${pkg.filename}"`,
+          'x-hana-math-artifact-hash': result.artifact.contentHash,
+        },
+      });
+    } catch (error) {
+      return proofErrPacket(error, 'PROOF_ARTIFACT_EXPORT_FAILED');
+    }
+  });
+
+  if (typeof app.post === 'function') {
+    app.post(`${PREFIX}/api/proof-artifacts/extract`, async c => {
+      const request = c.req.raw, signal = request.signal;
+      const stamp = c.get('appRequestContext');
+      const guard = () => signal?.aborted === false && c.get('appRequestContext') === stamp && scopedUi(stamp);
+      if (!guard()) return packet(unavailable, 403);
+      const url = new URL(request.url);
+      if (request.method !== 'POST') return packet(unavailable, 405);
+      if (url.pathname !== `${PREFIX}/api/proof-artifacts/extract` || url.search) return packet(unavailable, 400);
+      let body;
+      try { body = await request.json(); } catch { return packet(unavailable, 400); }
+      if (!guard()) return packet(unavailable, 403);
+      if (!body || typeof body !== 'object' || Array.isArray(body)) return packet(unavailable, 400);
+      const keys = Object.keys(body);
+      if (keys.length === 0 || !keys.every(k => EXTRACT_ALLOWED_KEYS.has(k))) return packet(unavailable, 400);
+      if (typeof dashboard?.extractProofArtifact !== 'function') return packet(unavailable, 503);
+      try {
+        const result = await dashboard.extractProofArtifact(body, guard, stamp.principal.credentialId);
+        if (!guard()) return packet(unavailable, 403);
+        if (result?.state === 'unavailable') return packet(unavailable, 409);
+        return packet(result, 200);
+      } catch (error) {
+        return proofErrPacket(error, 'PROOF_ARTIFACT_EXTRACT_FAILED');
+      }
+    });
+
+    app.post(`${PREFIX}/api/proof-artifacts/:artifactId/restore`, async c => {
+      const request = c.req.raw, signal = request.signal;
+      const stamp = c.get('appRequestContext');
+      const guard = () => signal?.aborted === false && c.get('appRequestContext') === stamp && scopedUi(stamp);
+      if (!guard()) return packet(unavailable, 403);
+      const url = new URL(request.url);
+      if (request.method !== 'POST') return packet(unavailable, 405);
+      const match = ARTIFACT_RESTORE_PATH.exec(url.pathname);
+      if (!match || !ARTIFACT_ID_RE.test(match[1]) || url.search) return packet(unavailable, 400);
+      let body;
+      try { body = await request.json(); } catch { return packet(unavailable, 400); }
+      if (!guard()) return packet(unavailable, 403);
+      if (!body || typeof body !== 'object' || Array.isArray(body) || body.confirm !== true
+        || Object.keys(body).length !== 1) {
+        return packet({ ok: false, error: { code: 'PROOF_RESTORE_CONFIRMATION_REQUIRED', message: 'Explicit user confirmation ({ confirm: true }) is required.' } }, 400);
+      }
+      if (typeof dashboard?.restoreProofArtifact !== 'function') return packet(unavailable, 503);
+      try {
+        const result = await dashboard.restoreProofArtifact(match[1], guard, stamp.principal.credentialId);
+        if (!guard()) return packet(unavailable, 403);
+        if (result?.state === 'unavailable') return packet(unavailable, 409);
+        return packet(result, 200);
+      } catch (error) {
+        return proofErrPacket(error, 'PROOF_ARTIFACT_RESTORE_FAILED');
+      }
+    });
+  }
 }

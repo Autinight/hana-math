@@ -7,14 +7,14 @@
 
 ## Phase 1：证明提取与版本管理底座（无 AI 即可闭环）
 
-- [ ] **1A. Python Core 确定性闭包提取与动态有效性计算**
+- [x] **1A. Python Core 确定性闭包提取与动态有效性计算**
   - 在 `engine/src/hana_math_engine/` 新建 `proof_artifact.py` 并接入 [engine/src/hana_math_engine/research.py](../engine/src/hana_math_engine/research.py) 分发入口（复用 [engine/src/hana_math_engine/core/factgraph.py](../engine/src/hana_math_engine/core/factgraph.py) 只读图遍历与 [engine/src/hana_math_engine/project_lock.py](../engine/src/hana_math_engine/project_lock.py) 项目锁）。
   - 实现严格版本化闭包 $\operatorname{Cl}_V(R_V) = \bigcap\{S \subseteq \mathcal{F} : R_V \subseteq S,\ \forall f \in S,\ \operatorname{Pred}_V(f) \subseteq S\}$：V1 中 $\operatorname{Pred}_V(f)$ 必须直接取各 Fact 已验证的真实 `predecessors`，禁止版本层任意改写；同时检测悬空依赖与环路。
   - 实现 `compute_validity(artifact)` 动态计算 `currentValidity`（区分不可变 `validationSnapshot` 与实时依赖有效性，如某前置 Fact 被 `fact_revoke` 撤销时立即标为 `invalid` 并列出具体失效 `fact_id`）。
   - 计算不可变 `contentHash`：严格覆盖数学陈述与证明正文、真实前置依赖、`rootFactIds`、必要定义与外部引用、`artifactKind`、`targetStatement`；**严格排除** `currentValidity`、最近访问时间、运行状态、动态风险提示等一切可变字段（确保后续 Fact 撤销不破坏历史哈希与论文绑定）。
   - **验收**：新建 Python Core 单测覆盖闭包闭合性、缺失/撤销依赖拦截、动态有效性传播与 `contentHash` 稳定性（撤销前后 `contentHash` 不变、`currentValidity` 实时失效）；`(cd engine && PYTHONPATH=src python3.12 -B -m unittest discover -s tests)` 全绿。
 
-- [ ] **1B. `Proof Artifact` 持久化存储、持久化保留保障与双权限矩阵**
+- [x] **1B. `Proof Artifact` 持久化存储、持久化保留保障与双权限矩阵**
   - 在 `packages/hana-math/` 新建 `proof-artifact-service.mjs`（原子写 + 串行锁），存储结构置于项目数据目录下独立 `proof-artifacts/` 分区，并内嵌/固定引用证据的不可变快照保障（确保原项目归档、迁移或清理后，被 Artifact 引用的 Fact 证据仍可访问）。
   - 落实核心字段：`artifactId`、`artifactFamilyId`（成果谱系标识，区分原 Goal 规范链与各独立成果演化链）、`projectId`、`goalId`、`artifactKind`（`goal_proof` | `independent_result`）、`targetStatement`、`parentArtifactIds`、`displayVersion`、`rootFactIds`、`proofManifest`、`replacementMap`、`validationSnapshot`（不可变）、`currentValidity`（动态计算）、`contentHash`、`createdAt/By`。
   - 严格执行三行权限矩阵与目标覆盖检查：
@@ -24,13 +24,13 @@
   - 实现原子指针切换与两类 `Restore`：`goal_proof` 恢复项目规范证明并校验覆盖原 Goal；`independent_result` 仅恢复其所属 `artifactFamilyId` 谱系的历史版本、不触碰项目 `Canonical Pointer`；含已撤销依赖的版本一律阻断恢复。
   - **验收**：新建 `proof-artifact-service` 单测覆盖三行权限矩阵、不可变快照与动态撤销、缺失目标覆盖拒绝、多 `artifactFamilyId` 独立演进、双类 `Restore`、异常中断原子性及重启恢复。
 
-- [ ] **1C. 双形态导出（内部逻辑导出 + 独立物理成果包）**
+- [x] **1C. 双形态导出（内部逻辑导出 + 独立物理成果包）**
   - 内部逻辑导出作为默认形态（复用不可变证据并保障跨归档可访问）。
   - 实现独立物理成果包导出（输出目录/zip：`PROBLEM.md`、`THEOREM.md`、`PROOF_OVERVIEW.md`、`MANIFEST.json`、`GLOSSARY.md`、`REFERENCES.bib`、`facts/*.md`、`graph/dependencies.json`、`verification/provenance.json`），在 `MANIFEST.json` 与 `provenance.json` 中显式声明导出时点验证快照（脱离原项目后不自动同步后续撤销）。
   - 复用现有 SessionFile 附件路径交付物理导出包（不绕过 `sdk.resources`）。
   - **验收**：导出包结构完整性、UTF-8 编码、路径防逃逸与时点验证声明单测全绿。
 
-- [ ] **1D. 看板 Phase 1 视图（`Research Graph` vs `Canonical Proof Graph` + 未完成项目独立成果提取入口）**
+- [x] **1D. 看板 Phase 1 视图（`Research Graph` vs `Canonical Proof Graph` + 未完成项目独立成果提取入口）**
   - 扩展 [packages/hana-math/workspace-dashboard-routes.mjs](../packages/hana-math/workspace-dashboard-routes.mjs) 与 [packages/hana-math/ui/dashboard/app.js](../packages/hana-math/ui/dashboard/app.js)：
     - 事实图支持切换 **`Research Graph`**（全量研究图）与 **`Canonical Proof Graph`**（当前规范 Artifact 闭包，已完成项目默认优先展示）；
     - **未完成项目与已完结项目均提供 `Proof Artifacts` 面板与提取入口**：未完成项目允许选中已验 Fact 直接提取、查看与导出 `independent_result`（并明确置灰/隐藏「启动精炼」与「设为规范证明」），已完结项目开放完整版本历史、动态有效性标记与导出/恢复操作（所有变更操作保持本地 `scopedUi` 鉴权与显式用户确认）。
