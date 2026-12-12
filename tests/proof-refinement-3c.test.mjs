@@ -1136,3 +1136,95 @@ test('Phase 3C: math_proof_refinement tool surface exposes prepare_review/report
     await realEnv.cleanup();
   }
 });
+
+test('Phase 3C legacy compatibility: refinement merge accepts historical goal_proof lacking explicit coversOriginalGoal field when targetCoverageVerified is true', async () => {
+  const projectId = 'project-ref3c-legacy-goal';
+  const env = await setupWorkspace(projectId, [
+    { key: 'A', statement: 'Base Axiom A.' },
+    { key: 'B', preds: ['A'], statement: 'Intermediate Lemma B.' },
+    { key: 'R_old', preds: ['B'], statement: 'Main Goal Theorem.' },
+  ], { state: 'completed', completionFactKeys: ['R_old'] });
+
+  try {
+    const { dataDir, sharedRoot, ids, proofArtifacts, proofRefinement } = env;
+    const { artifact: v1 } = await proofArtifacts.extract({
+      projectId,
+      artifactKind: 'goal_proof',
+      rootFactIds: [ids.R_old],
+      targetStatement: 'Main Goal Theorem.',
+      title: 'Legacy Goal Proof v1.0',
+      setCanonical: true,
+    });
+
+    // Simulate pre-v2.2 persisted artifact record on disk where coversOriginalGoal field did not exist yet
+    const artifactFile = path.join(dataDir, 'proof-artifacts', projectId, 'artifacts', `${v1.artifactId}.json`);
+    const diskRec = JSON.parse(await fs.readFile(artifactFile, 'utf8'));
+    delete diskRec.coversOriginalGoal;
+    assert.equal(diskRec.artifactKind, 'goal_proof');
+    assert.equal(diskRec.validationSnapshot.targetCoverageVerified, true);
+    await fs.writeFile(artifactFile, JSON.stringify(diskRec, null, 2), 'utf8');
+
+    // Confirm read path sees coversOriginalGoal === true
+    const readBack = await proofArtifacts.get({ projectId, artifactId: v1.artifactId });
+    assert.equal(readBack.artifact.coversOriginalGoal, true);
+
+    // Refine & merge bypassing B with exact same Goal statement
+    const extra = seedFacts(sharedRoot, projectId, [
+      { key: 'R_new', preds: ['A'], statement: 'Main Goal Theorem.' },
+    ], ids);
+    const { branch } = await proofRefinement.createBranch({
+      projectId,
+      baseArtifactId: v1.artifactId,
+      name: 'Legacy goal merge branch',
+      objective: 'Bypass B cleanly',
+    });
+    const { task } = await proofRefinement.createTask({
+      projectId,
+      branchId: branch.branchId,
+      type: 'bypass',
+      objective: 'Bypass B',
+    });
+    await proofRefinement.transitionTask({ projectId, taskId: task.taskId, toStatus: 'running' });
+    await proofRefinement.recordBranchFact({ projectId, branchId: branch.branchId, taskId: task.taskId, factId: extra.R_new });
+    const rev = await proofRefinement.prepareCandidateReview({
+      projectId,
+      branchId: branch.branchId,
+      taskId: task.taskId,
+      candidateRootFactIds: [extra.R_new],
+      replacementMap: [{ oldFactId: ids.R_old, newFactId: extra.R_new, relation: 'exact' }],
+    });
+
+    const merged = await proofRefinement.applyUserDecision({
+      projectId,
+      taskId: task.taskId,
+      decision: 'merge_promote',
+      confirmed: true,
+      expectedReviewId: rev.reviewId,
+      expectedReviewDigest: rev.reviewDigest,
+      promoteCanonical: true,
+    });
+    assert.equal(merged.artifact.artifactKind, 'goal_proof');
+    assert.equal(merged.artifact.coversOriginalGoal, true);
+    assert.equal(merged.artifact.isCanonical, true);
+    assert.equal(merged.canonicalArtifactId, merged.artifact.artifactId);
+
+    // Negative guard: legacy goal_proof with targetCoverageVerified !== true MUST still be rejected!
+    const badDiskRec = JSON.parse(await fs.readFile(artifactFile, 'utf8'));
+    delete badDiskRec.coversOriginalGoal;
+    badDiskRec.validationSnapshot.targetCoverageVerified = false;
+    await fs.writeFile(artifactFile, JSON.stringify(badDiskRec, null, 2), 'utf8');
+    await assert.rejects(
+      () => proofArtifacts.extract({
+        projectId,
+        artifactKind: 'goal_proof',
+        rootFactIds: [extra.R_new],
+        targetStatement: 'Main Goal Theorem.',
+        parentArtifactIds: [v1.artifactId],
+        refinementMetadata: { baseArtifactId: v1.artifactId },
+      }),
+      (err) => err.code === 'PROOF_TARGET_COVERAGE_UNVERIFIED',
+    );
+  } finally {
+    await env.cleanup();
+  }
+});

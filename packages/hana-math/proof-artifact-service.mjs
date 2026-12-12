@@ -250,10 +250,13 @@ function makeEmptyIndex(projectId) {
   };
 }
 
+function resolveCoversOriginalGoal(record) {
+  if (typeof record?.coversOriginalGoal === 'boolean') return record.coversOriginalGoal;
+  return record?.artifactKind === 'goal_proof' && record?.validationSnapshot?.targetCoverageVerified === true;
+}
+
 function summarizeArtifact(artifact) {
-  const coversOriginalGoal = typeof artifact.coversOriginalGoal === 'boolean'
-    ? artifact.coversOriginalGoal
-    : (artifact.artifactKind === 'goal_proof' && artifact.validationSnapshot?.targetCoverageVerified === true);
+  const coversOriginalGoal = resolveCoversOriginalGoal(artifact);
   return {
     artifactId: artifact.artifactId,
     artifactFamilyId: artifact.artifactFamilyId,
@@ -780,11 +783,14 @@ export function createProofArtifactService({
         } else if (isPlainObject(input.refinementMetadata) && typeof input.refinementMetadata.baseArtifactId === 'string'
           && parentArtifactIds.includes(input.refinementMetadata.baseArtifactId)) {
           // Refinement merge of an already-verified goal_proof:
-          // The parent artifact MUST already have coversOriginalGoal === true with the exact same normalized targetStatement,
-          // AND the newly Verifier-accepted concludingFactId MUST match targetStatement verbatim!
+          // The parent artifact MUST already cover the original Goal (including legacy goal_proof records
+          // lacking an explicit coversOriginalGoal field but carrying validationSnapshot.targetCoverageVerified === true)
+          // with the exact same normalized targetStatement, AND the newly Verifier-accepted concludingFactId
+          // MUST match targetStatement verbatim!
           const parentRec = await readArtifactRecord(projectId, input.refinementMetadata.baseArtifactId);
           const parentNormTarget = normalizeStatement(parentRec.targetStatement || '');
-          check(parentRec.artifactKind === 'goal_proof' && parentRec.coversOriginalGoal === true
+          const parentCoversOriginalGoal = resolveCoversOriginalGoal(parentRec);
+          check(parentRec.artifactKind === 'goal_proof' && parentCoversOriginalGoal
             && parentNormTarget.length > 0 && parentNormTarget === normTarget,
           'PROOF_TARGET_COVERAGE_UNVERIFIED',
           'Refinement merge cannot alter original Goal statement or promote a non-goal_proof parent to goal_proof.');
@@ -1038,9 +1044,7 @@ export function createProofArtifactService({
         }
       }
       const family = idx.families[summary.artifactFamilyId];
-      const coversOriginalGoal = typeof summary.coversOriginalGoal === 'boolean'
-        ? summary.coversOriginalGoal
-        : (summary.artifactKind === 'goal_proof' && summary.validationSnapshot?.targetCoverageVerified === true);
+      const coversOriginalGoal = resolveCoversOriginalGoal(summary);
       items.push({
         ...structuredClone(summary),
         coversOriginalGoal,
@@ -1076,9 +1080,7 @@ export function createProofArtifactService({
       ? await evaluateCurrentValidity(projectId, record)
       : null;
     const family = idx.families[record.artifactFamilyId];
-    const coversOriginalGoal = typeof record.coversOriginalGoal === 'boolean'
-      ? record.coversOriginalGoal
-      : (record.artifactKind === 'goal_proof' && record.validationSnapshot?.targetCoverageVerified === true);
+    const coversOriginalGoal = resolveCoversOriginalGoal(record);
     return {
       artifact: {
         ...structuredClone(record),
@@ -1125,9 +1127,7 @@ export function createProofArtifactService({
       const previousCanonicalId = idx.canonicalArtifactId;
       const previousFamilyCurrentId = idx.families[record.artifactFamilyId]?.currentArtifactId ?? null;
       const promoteCanonical = target === 'canonical' || (target === 'auto' && record.artifactKind === 'goal_proof');
-      const coversOriginalGoal = typeof record.coversOriginalGoal === 'boolean'
-        ? record.coversOriginalGoal
-        : (record.artifactKind === 'goal_proof' && record.validationSnapshot?.targetCoverageVerified === true);
+      const coversOriginalGoal = resolveCoversOriginalGoal(record);
 
       if (promoteCanonical) {
         if (record.artifactKind === 'goal_proof') {
