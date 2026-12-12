@@ -371,9 +371,9 @@ function validate(name, input, projects = false) {
       });
     }
     if (input.action === 'task_transition') {
-      check(input.toStatus !== 'merged', 'REFINEMENT_MERGE_REQUIRES_USER_APPROVAL',
-        'Merging a refinement into a Canonical Proof requires explicit user approval.');
-      check(['draft', 'ready', 'running', 'paused', 'validating', 'review_ready', 'saved_alternative', 'abandoned', 'blocked', 'failed'].includes(input.toStatus),
+      check(input.toStatus !== 'merged' && input.toStatus !== 'saved_alternative', 'REFINEMENT_MERGE_REQUIRES_USER_APPROVAL',
+        'Merging or saving an alternative Proof Artifact requires explicit user approval via the Review panel.');
+      check(['draft', 'ready', 'running', 'paused', 'validating', 'review_ready', 'abandoned', 'blocked', 'failed'].includes(input.toStatus),
         'RESEARCH_TOOL_INVALID_INPUT');
     }
     if (input.action === 'context_layer') {
@@ -1003,7 +1003,7 @@ const proofRefinementSchema = obj({
   constraints: nil(refinementConstraintsSchema),
   taskBudget: nil(refinementBudgetSchema),
   factIds: nil({ type: 'array', minItems: 1, maxItems: 64, items: fidSchema }),
-  toStatus: nil({ type: 'string', enum: ['draft', 'ready', 'running', 'paused', 'validating', 'review_ready', 'saved_alternative', 'abandoned', 'blocked', 'failed'] }),
+  toStatus: nil({ type: 'string', enum: ['draft', 'ready', 'running', 'paused', 'validating', 'review_ready', 'abandoned', 'blocked', 'failed'] }),
   status: nil(str(32, true)),
   reason: nil(str(2048, false)),
   handoff: nil(str(32768, false)),

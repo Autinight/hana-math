@@ -77,13 +77,187 @@ function unpackInvocation(rawArgs, explicitCtx) {
       const { context: _ignored, ...input } = rawArgs;
       return { input, ctx: explicitCtx };
     }
-    return { input: rawArgs || {}, ctx: explicitCtx };
+    return { input: rawArgs === undefined ? {} : rawArgs, ctx: explicitCtx };
   }
   if (isPlainObject(rawArgs) && Object.hasOwn(rawArgs, 'context')) {
     const { context, ...input } = rawArgs;
     return { input, ctx: context ?? null };
   }
-  return { input: rawArgs || {}, ctx: null };
+  return { input: rawArgs === undefined ? {} : rawArgs, ctx: null };
+}
+
+/**
+ * Recursively convert a JSON Schema object into OpenAI / GPT Strict Schema form:
+ * - Every object schema (top-level and nested, including array items) has `additionalProperties: false`
+ *   and lists ALL declared `properties` in `required`.
+ * - Every originally-optional property accepts `null` via `{ anyOf: [strictInner, { type: 'null' }] }`.
+ */
+export function strictifyPaperSchema(schema) {
+  if (!schema || typeof schema !== 'object') return schema;
+  if (Array.isArray(schema.anyOf)) {
+    return { ...schema, anyOf: schema.anyOf.map(strictifyPaperSchema) };
+  }
+  if (schema.type === 'array') {
+    return { ...schema, items: strictifyPaperSchema(schema.items) };
+  }
+  if (schema.type === 'object' && schema.properties && typeof schema.properties === 'object') {
+    const origRequired = new Set(Array.isArray(schema.required) ? schema.required : []);
+    const nextProps = {};
+    for (const [key, propSchema] of Object.entries(schema.properties)) {
+      const strictProp = strictifyPaperSchema(propSchema);
+      if (origRequired.has(key)) {
+        nextProps[key] = strictProp;
+      } else {
+        const { description, ...inner } = strictProp;
+        const alreadyNullable = (Array.isArray(inner.type) && inner.type.includes('null'))
+          || (Array.isArray(inner.anyOf) && inner.anyOf.some(b => b?.type === 'null'));
+        nextProps[key] = alreadyNullable
+          ? strictProp
+          : { ...(description ? { description } : {}), anyOf: [inner, { type: 'null' }] };
+      }
+    }
+    return {
+      ...schema,
+      additionalProperties: false,
+      properties: nextProps,
+      required: Object.keys(nextProps),
+    };
+  }
+  return schema;
+}
+
+const PAPER_ACTION_ALLOWED_KEYS = Object.freeze({
+  math_paper: Object.freeze({
+    list_sources: new Set(['action', 'includeSubprojects']),
+    inspect_source: new Set(['action', 'projectId']),
+    role_status: new Set(['action']),
+    create: new Set(['action', 'sources', 'title', 'brief', 'paperId', 'autoDraft']),
+    resume: new Set(['action', 'paperId', 'instructions', 'autoDraft']),
+    polish: new Set(['action', 'paperId', 'theme', 'revisionScope', 'instructions']),
+    list: new Set(['action', 'includeArchived']),
+    status: new Set(['action', 'paperId']),
+    deliver: new Set(['action', 'paperId', 'version', 'waiveIssues', 'confirmMicroEdit', 'revisionScope']),
+    archive: new Set(['action', 'paperId', 'archived']),
+    list_proposals: new Set(['action', 'paperId', 'includeArchived']),
+    authorize_proposal: new Set(['action', 'paperId', 'proposalId', 'authorized', 'baseArtifactId', 'branchName']),
+    reject_proposal: new Set(['action', 'paperId', 'proposalId', 'reason']),
+  }),
+  paper_dispatch: Object.freeze({
+    dispatch: new Set(['action', 'role', 'task', 'stage', 'mode', 'version', 'section', 'factIds', 'files', 'round', 'authorResponse', 'parallelGroup', 'items']),
+    status: new Set(['action', 'runId']),
+    result: new Set(['action', 'runId']),
+    stop: new Set(['action', 'runId']),
+    start_polish: new Set(['action', 'theme', 'revisionScope', 'instructions']),
+    propose_refinement: new Set(['action', 'sourceProjectId', 'sourceArtifactId', 'changeCategory', 'targetFactIds', 'motivation', 'candidateArgument', 'affectedSections', 'suggestedScope']),
+    list_proposals: new Set(['action']),
+  }),
+  paper_source_graph: Object.freeze({
+    skeleton: new Set(['action', 'projectId', 'expandEncapsulated']),
+    map: new Set(['action', 'projectId', 'includeSolvedSubgoals']),
+    get: new Set(['action', 'projectId', 'factId']),
+    batch_get: new Set(['action', 'projectId', 'factIds']),
+    search: new Set(['action', 'projectId', 'query', 'limit']),
+    neighbors: new Set(['action', 'projectId', 'anchorId', 'depth', 'includeFolded', 'includeVerified']),
+  }),
+  paper_source_memory: Object.freeze({
+    gm_recent: new Set(['action', 'projectId', 'kinds', 'author', 'subgoal', 'subgoalId', 'beforeId', 'limit', 'includeVerified', 'includeFolded']),
+    gm_search: new Set(['action', 'projectId', 'query', 'kinds', 'limitPerKind', 'includeVerified', 'includeFolded']),
+    gm_get: new Set(['action', 'projectId', 'id']),
+    glossary: new Set(['action', 'projectId']),
+    subgoals: new Set(['action', 'projectId', 'status']),
+    project_docs: new Set(['action', 'projectId']),
+  }),
+  paper_file: Object.freeze({
+    list: new Set(['action', 'dir']),
+    read: new Set(['action', 'path', 'startLine', 'endLine', 'lineNumbers']),
+    write: new Set(['action', 'path', 'content']),
+    patch: new Set(['action', 'path', 'oldText', 'newText']),
+  }),
+});
+
+function validateValueAgainstRawSchema(value, schema, fieldPath) {
+  if (!schema || typeof schema !== 'object') return value;
+  if (schema.type === 'object') {
+    check(isPlainObject(value), 'PAPER_INVALID_INPUT', `${fieldPath} must be a plain object`);
+    const props = schema.properties || {};
+    const required = new Set(Array.isArray(schema.required) ? schema.required : []);
+    for (const key of Object.keys(value)) {
+      check(Object.hasOwn(props, key), 'PAPER_INVALID_INPUT', `Unknown parameter "${key}" at ${fieldPath}`);
+    }
+    const cleaned = {};
+    for (const reqKey of required) {
+      check(Object.hasOwn(value, reqKey) && value[reqKey] !== undefined && value[reqKey] !== null,
+        'PAPER_INVALID_INPUT', `Required parameter "${reqKey}" is missing or null at ${fieldPath}`);
+    }
+    for (const [key, propVal] of Object.entries(value)) {
+      if (propVal === undefined) continue;
+      if (propVal === null) {
+        // Already guaranteed non-required above; strip optional nulls sent by strict-schema providers.
+        continue;
+      }
+      cleaned[key] = validateValueAgainstRawSchema(propVal, props[key], `${fieldPath}.${key}`);
+    }
+    return cleaned;
+  }
+  if (schema.type === 'array') {
+    check(Array.isArray(value), 'PAPER_INVALID_INPUT', `${fieldPath} must be an array`);
+    if (typeof schema.minItems === 'number') {
+      check(value.length >= schema.minItems, 'PAPER_INVALID_INPUT', `${fieldPath} must contain at least ${schema.minItems} item(s)`);
+    }
+    if (typeof schema.maxItems === 'number') {
+      check(value.length <= schema.maxItems, 'PAPER_INVALID_INPUT', `${fieldPath} must contain at most ${schema.maxItems} item(s)`);
+    }
+    return value.map((item, idx) => validateValueAgainstRawSchema(item, schema.items, `${fieldPath}[${idx}]`));
+  }
+  if (schema.type === 'string') {
+    check(typeof value === 'string' && !value.includes('\0'), 'PAPER_INVALID_INPUT', `${fieldPath} must be a string`);
+    if (Array.isArray(schema.enum)) {
+      check(schema.enum.includes(value), 'PAPER_INVALID_INPUT', `${fieldPath} must be one of: ${schema.enum.join(', ')}`);
+    }
+    if (typeof schema.pattern === 'string') {
+      check(new RegExp(schema.pattern).test(value), 'PAPER_INVALID_INPUT', `${fieldPath} does not match pattern ${schema.pattern}`);
+    }
+    if (typeof schema.minLength === 'number') {
+      check(value.length >= schema.minLength, 'PAPER_INVALID_INPUT', `${fieldPath} length must be >= ${schema.minLength}`);
+    }
+    if (typeof schema.maxLength === 'number') {
+      check(value.length <= schema.maxLength, 'PAPER_INVALID_INPUT', `${fieldPath} length must be <= ${schema.maxLength}`);
+    }
+    return value;
+  }
+  if (schema.type === 'integer') {
+    check(typeof value === 'number' && Number.isInteger(value), 'PAPER_INVALID_INPUT', `${fieldPath} must be an integer`);
+    if (typeof schema.minimum === 'number') {
+      check(value >= schema.minimum, 'PAPER_INVALID_INPUT', `${fieldPath} must be >= ${schema.minimum}`);
+    }
+    if (typeof schema.maximum === 'number') {
+      check(value <= schema.maximum, 'PAPER_INVALID_INPUT', `${fieldPath} must be <= ${schema.maximum}`);
+    }
+    return value;
+  }
+  if (schema.type === 'boolean') {
+    check(typeof value === 'boolean', 'PAPER_INVALID_INPUT', `${fieldPath} must be a boolean`);
+    return value;
+  }
+  return value;
+}
+
+function validateAndStripPaperArgs(toolName, rawInput, rawSchema) {
+  const cleaned = validateValueAgainstRawSchema(rawInput, rawSchema, toolName);
+  const actionMap = PAPER_ACTION_ALLOWED_KEYS[toolName];
+  if (actionMap) {
+    const effectiveAction = typeof cleaned.action === 'string'
+      ? cleaned.action
+      : (toolName === 'paper_dispatch' ? 'dispatch' : null);
+    if (effectiveAction && Object.hasOwn(actionMap, effectiveAction)) {
+      const allowed = actionMap[effectiveAction];
+      for (const key of Object.keys(cleaned)) {
+        check(allowed.has(key), 'PAPER_INVALID_INPUT',
+          `Parameter "${key}" is not allowed for ${toolName}(action="${effectiveAction}")`);
+      }
+    }
+  }
+  return cleaned;
 }
 
 /**
@@ -1044,7 +1218,25 @@ export function buildPaperToolDefinitions({ handlers, paperService }) {
     },
   };
 
-  return [externalDef, ...internalDefs];
+  return [externalDef, ...internalDefs].map(def => {
+    const rawSchema = def.parameters;
+    const strictParameters = strictifyPaperSchema(rawSchema);
+    const baseExecute = def.execute;
+    return {
+      ...def,
+      parameters: strictParameters,
+      async execute(rawArgs, explicitCtx) {
+        const { input, ctx } = unpackInvocation(rawArgs, explicitCtx);
+        let validated;
+        try {
+          validated = validateAndStripPaperArgs(def.name, input, rawSchema);
+        } catch (err) {
+          return errorReply(err);
+        }
+        return baseExecute(validated, ctx);
+      },
+    };
+  });
 }
 
 /** Register math_paper and all 8 internal paper_* tools on sdk.tools, returning an async disposer. */
@@ -1056,13 +1248,16 @@ export async function registerPaperStudioTools(sdk, { handlers, paperService }) 
       const originalExecute = def.execute;
       const wrapped = {
         ...def,
-        async execute(raw) {
+        async execute(raw, explicitCtx) {
           if (raw && typeof raw === 'object' && !Array.isArray(raw)) {
             const { context, ...rest } = raw;
-            const normalized = normalizeToolInput(def.name, rest);
-            return originalExecute(Object.hasOwn(raw, 'context') ? { ...normalized, context } : normalized);
+            const normalized = normalizeToolInput(def.name, rest, { coerceTypes: false });
+            return originalExecute(
+              Object.hasOwn(raw, 'context') ? { ...normalized, context } : normalized,
+              explicitCtx,
+            );
           }
-          return originalExecute(raw);
+          return originalExecute(raw, explicitCtx);
         },
       };
       receipts.push(await sdk.tools.register(wrapped));

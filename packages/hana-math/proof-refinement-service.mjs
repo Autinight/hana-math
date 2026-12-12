@@ -497,6 +497,7 @@ export function createProofRefinementService({
       decision: dr.decision,
       exitedCount: Array.isArray(dr.exitedResults) ? dr.exitedResults.length : 0,
       newlyCreatedCount: Array.isArray(dr.newlyCreatedResults) ? dr.newlyCreatedResults.length : 0,
+      importedCount: Array.isArray(dr.importedExistingResults) ? dr.importedExistingResults.length : 0,
       hasUnmergedAlternative: Boolean(dr.alternativeMethods?.hasUnmergedAlternative),
       exported: Boolean(dr.exportStatus?.exported),
       createdAt: dr.createdAt,
@@ -505,7 +506,8 @@ export function createProofRefinementService({
 
   /**
    * Phase 4C: Persist a structured Discovery Review snapshot on refinement completion
-   * (merged / saved_alternative / abandoned). Covers exited old facts, newly created facts,
+   * (merged / saved_alternative / abandoned). Covers exited old facts, newly created facts
+   * (strictly excluding pre-existing imported project facts), imported existing facts,
    * and alternative/unmerged methods. Runs 100% standalone offline without any external discovery system.
    */
   async function persistDiscoveryReview({ projectId, branch, task, decision, publishedArtifact = null, idx }) {
@@ -523,14 +525,26 @@ export function createProofRefinementService({
       candidateForIndependentArchive: true,
     }));
 
+    const newFactIdSet = new Set(branch.newFactIds || []);
+    const importedFactIdSet = new Set(branch.importedFactIds || []);
     const newlyCreatedById = new Map();
+    const importedExistingById = new Map();
     for (const item of structural.added || []) {
-      newlyCreatedById.set(item.factId, {
-        factId: item.factId,
-        statement: item.statement || '',
-        isReplacement: Boolean(item.isReplacement),
-        rebuiltDownstream: Boolean(item.rebuiltDownstream),
-      });
+      if (newFactIdSet.has(item.factId)) {
+        newlyCreatedById.set(item.factId, {
+          factId: item.factId,
+          statement: item.statement || '',
+          isReplacement: Boolean(item.isReplacement),
+          rebuiltDownstream: Boolean(item.rebuiltDownstream),
+        });
+      } else {
+        importedExistingById.set(item.factId, {
+          factId: item.factId,
+          statement: item.statement || '',
+          wasExplicitlyImported: importedFactIdSet.has(item.factId),
+          isReplacement: Boolean(item.isReplacement),
+        });
+      }
     }
     for (const rec of branch.newFactRecords || []) {
       if (rec?.factId && !newlyCreatedById.has(rec.factId)) {
@@ -578,6 +592,7 @@ export function createProofRefinementService({
       decision,
       exitedResults,
       newlyCreatedResults: [...newlyCreatedById.values()],
+      importedExistingResults: [...importedExistingById.values()],
       strengthenedResults,
       alternativeMethods,
       exportStatus: {
@@ -1120,6 +1135,11 @@ export function createProofRefinementService({
         `Cannot transition refinement task ${taskId} from "${fromStatus}" to "${toStatus}"`,
         { from: fromStatus, to: toStatus });
 
+      // Both 'merged' and 'saved_alternative' publish a Proof Artifact and require explicit user confirmation
+      // via applyUserDecision({ decision, confirmed: true, expectedReviewId }) — never allow raw transition bypasses!
+      check(toStatus !== 'merged' && toStatus !== 'saved_alternative', 'REFINEMENT_MERGE_REQUIRES_USER_APPROVAL',
+        `Direct transition to "${toStatus}" is blocked; publish via applyUserDecision with confirmed: true and expectedReviewId.`);
+
       // Entering active execution ('running' or 'validating') enforces entry gate + V1 concurrency cap + scope validation!
       if (ACTIVE_REFINEMENT_STATUSES.has(toStatus)) {
         check(!branch.errorFreeze?.frozen, 'REFINEMENT_FROZEN_ORIGINAL_ERROR',
@@ -1179,6 +1199,18 @@ export function createProofRefinementService({
         if (!otherLive) branch.status = 'abandoned';
       }
 
+      let discoveryReview = null;
+      if (toStatus === 'abandoned' && (task.candidateReview || (branch.newFactIds && branch.newFactIds.length > 0))) {
+        discoveryReview = await persistDiscoveryReview({
+          projectId,
+          branch,
+          task,
+          decision: 'abandoned',
+          publishedArtifact: null,
+          idx,
+        });
+      }
+
       await saveTask(projectId, task);
       await saveBranch(projectId, branch);
       idx.branches[branch.branchId] = summarizeBranch(branch);
@@ -1190,6 +1222,7 @@ export function createProofRefinementService({
         branchStatus: branch.status,
         activeTaskId: idx.activeTaskId,
         effectiveScope: buildEffectiveCoreScope(branch, task),
+        ...(discoveryReview ? { discoveryReview: structuredClone(discoveryReview) } : {}),
       };
     });
   }
@@ -1722,10 +1755,13 @@ export function createProofRefinementService({
       });
       const revokedFactIds = [...revokedSet];
 
-      // Mark affected branches as revoked-frozen (cannot merge stale baseline!)
+      // Mark ONLY branches actually affected by the confirmed revocation (never terminate unrelated pending_review branches!)
       for (const bid of Object.keys(idx.branches)) {
         const b = bid === branchId ? branch : await readBranch(projectId, bid);
-        if (b.errorFreeze?.frozen || computeBranchAllowedFactIds(b).some((f) => revokedSet.has(f))) {
+        const overlapsRevoked = bid === branchId
+          || computeBranchAllowedFactIds(b).some((f) => revokedSet.has(f))
+          || (b.errorFreeze?.suspectFactIds || []).some((f) => revokedSet.has(f));
+        if (overlapsRevoked) {
           b.errorFreeze = {
             ...(b.errorFreeze || { suspectFactIds }),
             frozen: true,
@@ -1983,27 +2019,8 @@ export function createProofRefinementService({
       return await transitionTask({ projectId, taskId, toStatus: 'paused', reason: cleanReason || 'User paused refinement', actor: cleanActor });
     }
     if (decision === 'abandon') {
-      const abandoned = await transitionTask({ projectId, taskId, toStatus: 'abandoned', reason: cleanReason || 'User abandoned refinement', actor: cleanActor });
-      // Phase 4C: Also capture Discovery Review for abandoned refinements with verified new facts / prepared candidate
-      // so valuable alternative ideas or partial results are never lost!
-      let discoveryReview = null;
-      try {
-        discoveryReview = await withProjectLock(projectId, async () => {
-          const idx = await readIndex(projectId);
-          const task = await readTask(projectId, taskId);
-          const branch = await readBranch(projectId, task.branchId);
-          if (!task.candidateReview && (!branch.newFactIds || branch.newFactIds.length === 0)) return null;
-          const dr = await persistDiscoveryReview({ projectId, branch, task, decision: 'abandoned', publishedArtifact: null, idx });
-          await saveIndex(projectId, idx);
-          return dr;
-        });
-      } catch {
-        discoveryReview = null;
-      }
-      return {
-        ...abandoned,
-        ...(discoveryReview ? { discoveryReview: structuredClone(discoveryReview) } : {}),
-      };
+      // transitionTask('abandoned') atomically persists Discovery Review whenever candidateReview or newFactIds exist.
+      return await transitionTask({ projectId, taskId, toStatus: 'abandoned', reason: cleanReason || 'User abandoned refinement', actor: cleanActor });
     }
 
     // merge_promote & save_alternative strictly require explicit user confirmation AND exact review snapshot binding (Blocker 03 fix)
@@ -2376,6 +2393,33 @@ export function createProofRefinementService({
     };
   }
 
+  /** Roll back a freshly created empty branch (0 tasks, 0 new facts) when a compound workflow (e.g. proposal authorization) fails mid-flight. */
+  async function rollbackEmptyBranch({ projectId: rawProjectId, branchId } = {}) {
+    assertOpen();
+    const projectId = contextId(rawProjectId);
+    check(typeof branchId === 'string' && BRANCH_ID_RE.test(branchId),
+      'REFINEMENT_INVALID_INPUT', 'Invalid branchId');
+    return withProjectLock(projectId, async () => {
+      assertOpen();
+      const idx = await readIndex(projectId);
+      if (!Object.hasOwn(idx.branches, branchId)) return { rolledBack: false, branchId };
+      const branch = await readBranch(projectId, branchId);
+      check(
+        branch.status === 'open'
+        && (!branch.taskIds || branch.taskIds.length === 0)
+        && (!branch.newFactIds || branch.newFactIds.length === 0),
+        'REFINEMENT_BRANCH_NOT_EMPTY',
+        `Branch ${branchId} already has tasks or verified facts and cannot be rolled back`,
+      );
+      await fs.unlink(branchPath(projectId, branchId)).catch((err) => {
+        if (err?.code !== 'ENOENT') throw err;
+      });
+      delete idx.branches[branchId];
+      await saveIndex(projectId, idx);
+      return { rolledBack: true, branchId };
+    });
+  }
+
   async function dispose() {
     disposed = true;
     const accesses = [...corePool.values()];
@@ -2386,6 +2430,7 @@ export function createProofRefinementService({
 
   return Object.freeze({
     createBranch,
+    rollbackEmptyBranch,
     listBranches,
     getBranch,
     importProjectFacts,

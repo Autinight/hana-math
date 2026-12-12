@@ -330,7 +330,7 @@ function dedupeStrings(arr) {
  * Never mutates the original input; preserves all security/spoof keys so downstream
  * validation still rejects them cleanly.
  */
-export function normalizeToolInput(toolName, raw, { allowNativeProjectFields = true } = {}) {
+export function normalizeToolInput(toolName, raw, { allowNativeProjectFields = true, coerceTypes = true } = {}) {
   if (!plain(raw)) return raw;
   const aliases = TOOL_ALIASES[toolName] || null;
   const out = {};
@@ -392,7 +392,7 @@ export function normalizeToolInput(toolName, raw, { allowNativeProjectFields = t
   // Normalize string-array fields (single string -> [string], dedupe)
   for (const field of STRING_ARRAY_FIELDS) {
     if (field === 'predecessors') continue;
-    if (typeof out[field] === 'string' && out[field].trim()) {
+    if (coerceTypes && typeof out[field] === 'string' && out[field].trim()) {
       out[field] = [out[field].trim()];
     } else if (Array.isArray(out[field])) {
       out[field] = dedupeStrings(out[field]);
@@ -403,7 +403,7 @@ export function normalizeToolInput(toolName, raw, { allowNativeProjectFields = t
   const clamps = READ_LIMIT_CLAMPS[toolName] || null;
   for (const field of INT_FIELDS) {
     if (!Object.hasOwn(out, field)) continue;
-    out[field] = coerceNumericString(out[field]);
+    if (coerceTypes) out[field] = coerceNumericString(out[field]);
     if (clamps && Object.hasOwn(clamps, field) && Number.isInteger(out[field])) {
       const [min, max] = clamps[field];
       if (out[field] > max) out[field] = max;

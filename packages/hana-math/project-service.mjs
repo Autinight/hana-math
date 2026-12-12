@@ -4969,8 +4969,8 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
       return await proofRefinement.getTask({ projectId, taskId: args.taskId });
     }
     if (action === 'task_transition') {
-      // Main and model tools can NEVER flip Canonical Pointer or self-merge; merging requires explicit user approval in Phase 3.
-      check(args.toStatus !== 'merged', 'REFINEMENT_MERGE_REQUIRES_USER_APPROVAL');
+      // Main and model tools can NEVER flip Canonical Pointer, self-merge, or save_alternative without explicit user confirmation.
+      check(args.toStatus !== 'merged' && args.toStatus !== 'saved_alternative', 'REFINEMENT_MERGE_REQUIRES_USER_APPROVAL');
       return await proofRefinement.transitionTask({
         projectId,
         taskId: args.taskId,

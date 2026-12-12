@@ -210,11 +210,20 @@ export function createPaperSourceReader({ readQuery, proofArtifacts = null } = {
             `Pinned Proof Artifact ${src.artifactId} contentHash mismatch (expected ${src.artifactContentHash}, got ${artifact.contentHash})`,
             { projectId: src.projectId, artifactId: src.artifactId });
         }
+        const closureSet = new Set(
+          Array.isArray(artifact.proofManifest?.closureFactIds) && artifact.proofManifest.closureFactIds.length > 0
+            ? artifact.proofManifest.closureFactIds
+            : (artifact.facts || []).map((f) => f?.factId).filter(Boolean),
+        );
         const headlineFactIds = src.headlineFactIds.length > 0
           ? [...new Set(src.headlineFactIds)]
           : [...(artifact.rootFactIds || [])];
         check(headlineFactIds.length > 0, 'PAPER_HEADLINE_FACTS_REQUIRED',
           `Pinned Proof Artifact ${src.artifactId} has no rootFactIds`);
+        const outsideHeadlineFactIds = headlineFactIds.filter((fid) => !closureSet.has(fid));
+        check(outsideHeadlineFactIds.length === 0, 'PAPER_HEADLINE_OUT_OF_ARTIFACT',
+          `Headline fact(s) [${outsideHeadlineFactIds.join(', ')}] do not belong to pinned Proof Artifact ${src.artifactId} closure`,
+          { projectId: src.projectId, artifactId: src.artifactId, outsideHeadlineFactIds });
         const pinKey = `${src.projectId}:${src.artifactId}`;
         pinnedArtifactsByKey.set(pinKey, artifact);
         resolved.push({
@@ -605,7 +614,18 @@ export function createPaperSourceReader({ readQuery, proofArtifacts = null } = {
             artifactId: src.artifactId,
             refreshValidity: true,
           });
+          const closureSet = new Set(
+            Array.isArray(artifact.proofManifest?.closureFactIds) && artifact.proofManifest.closureFactIds.length > 0
+              ? artifact.proofManifest.closureFactIds
+              : (artifact.facts || []).map((f) => f?.factId).filter(Boolean),
+          );
+          const expectedHeadlines = src.headlineFactIds.length > 0
+            ? [...new Set(src.headlineFactIds)]
+            : [...(artifact.rootFactIds || [])];
+          const outsideHeadlineFactIds = expectedHeadlines.filter((fid) => !closureSet.has(fid));
+          let sourceValid = true;
           if (src.artifactContentHash && artifact.contentHash !== src.artifactContentHash) {
+            sourceValid = false;
             invalid.push({
               projectId: src.projectId,
               artifactId: src.artifactId,
@@ -614,6 +634,7 @@ export function createPaperSourceReader({ readQuery, proofArtifacts = null } = {
               message: `Pinned artifact ${src.artifactId} contentHash changed unexpectedly`,
             });
           } else if (artifact.currentValidity?.status !== 'valid') {
+            sourceValid = false;
             invalid.push({
               projectId: src.projectId,
               artifactId: src.artifactId,
@@ -623,7 +644,30 @@ export function createPaperSourceReader({ readQuery, proofArtifacts = null } = {
               missingFactIds: artifact.currentValidity?.missingFactIds || [],
               message: artifact.currentValidity?.reason || `Pinned artifact ${src.artifactId} is invalid`,
             });
-          } else {
+          }
+          if (expectedHeadlines.length === 0) {
+            sourceValid = false;
+            invalid.push({
+              projectId: src.projectId,
+              artifactId: src.artifactId,
+              ref: `${src.projectId}:${src.artifactId}`,
+              code: 'PAPER_HEADLINE_FACTS_REQUIRED',
+              message: `Pinned artifact ${src.artifactId} has no headlineFactIds`,
+            });
+          } else if (outsideHeadlineFactIds.length > 0) {
+            sourceValid = false;
+            for (const fid of outsideHeadlineFactIds) {
+              invalid.push({
+                projectId: src.projectId,
+                artifactId: src.artifactId,
+                factId: fid,
+                ref: `${src.projectId}:${fid}`,
+                code: 'PAPER_HEADLINE_OUT_OF_ARTIFACT',
+                message: `Headline fact ${fid} does not belong to pinned Proof Artifact ${src.artifactId} closure`,
+              });
+            }
+          }
+          if (sourceValid) {
             checked.push(`${src.projectId}:${src.artifactId}`);
           }
         } catch (error) {

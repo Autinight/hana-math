@@ -267,9 +267,14 @@ test('Phase 2A: entry gates (v2.2 active blocked / paused allowed / invalid base
       handoff: 'Found pure geometric proof bypassing specBase.',
       result: { candidateRootFactIds: [env.ids.root] },
     });
-    const saved = await ref.transitionTask({ projectId: pid, taskId: t1.taskId, toStatus: 'saved_alternative' });
-    assert.equal(saved.task.status, 'saved_alternative');
-    assert.equal(saved.activeTaskId, null);
+    // Direct transition to saved_alternative is blocked (requires explicit user decision + Artifact publication)
+    await assert.rejects(
+      () => ref.transitionTask({ projectId: pid, taskId: t1.taskId, toStatus: 'saved_alternative' }),
+      (err) => err.code === 'REFINEMENT_MERGE_REQUIRES_USER_APPROVAL',
+    );
+    const abandoned = await ref.transitionTask({ projectId: pid, taskId: t1.taskId, toStatus: 'abandoned' });
+    assert.equal(abandoned.task.status, 'abandoned');
+    assert.equal(abandoned.activeTaskId, null);
 
     // Terminal state cannot transition further
     await assert.rejects(
@@ -292,7 +297,7 @@ test('Phase 2A: entry gates (v2.2 active blocked / paused allowed / invalid base
     assert.equal(loadedBranch.branch.importedFactIds.length, 2);
     assert.equal(loadedBranch.branch.localMemory.length, 1);
     const loadedTask = await refReloaded.getTask({ projectId: pid, taskId: t1.taskId });
-    assert.equal(loadedTask.task.status, 'saved_alternative');
+    assert.equal(loadedTask.task.status, 'abandoned');
     assert.equal(loadedTask.task.handoff, 'Found pure geometric proof bypassing specBase.');
 
     // 8) Revoking a baseline fact blocks starting t2 (invalid baseline entry gate!)

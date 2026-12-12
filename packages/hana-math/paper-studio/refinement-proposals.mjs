@@ -109,6 +109,10 @@ export function createRefinementProposalRecord(raw, { paperMeta, activeVersion, 
     `changeCategory must be one of ${SUBSTANTIVE_PROPOSAL_CATEGORIES.join(', ')}`);
 
   // Resolve sourceProjectId & sourceArtifactId against mounted sources on this paper
+  if (raw.sourceProjectId !== undefined && raw.sourceProjectId !== null) {
+    check(typeof raw.sourceProjectId === 'string' && raw.sourceProjectId.trim().length > 0,
+      'PAPER_PROPOSAL_INVALID', 'sourceProjectId must be a non-empty string');
+  }
   const requestedProjectId = raw.sourceProjectId ? contextId(raw.sourceProjectId) : null;
   const requestedArtifactId = raw.sourceArtifactId ?? null;
   if (requestedArtifactId !== null) {
@@ -142,17 +146,28 @@ export function createRefinementProposalRecord(raw, { paperMeta, activeVersion, 
     }
   }
 
+  if (raw.suggestedScope !== undefined && raw.suggestedScope !== null) {
+    check(isPlainObject(raw.suggestedScope), 'PAPER_PROPOSAL_INVALID', 'suggestedScope must be an object');
+  }
   const rawScope = isPlainObject(raw.suggestedScope) ? raw.suggestedScope : {};
-  const taskType = rawScope.taskType || 'replace';
-  check(PROPOSAL_TASK_TYPES.includes(taskType),
+  const taskType = rawScope.taskType ?? 'replace';
+  check(typeof taskType === 'string' && PROPOSAL_TASK_TYPES.includes(taskType),
     'PAPER_PROPOSAL_INVALID', `suggestedScope.taskType must be one of ${PROPOSAL_TASK_TYPES.join(', ')}`);
   const forbidFactIds = cleanFactIdList(rawScope.forbidFactIds, 'suggestedScope.forbidFactIds');
   const preserveFactIds = cleanFactIdList(rawScope.preserveFactIds, 'suggestedScope.preserveFactIds');
+  if (rawScope.preferredMethods !== undefined && rawScope.preferredMethods !== null) {
+    check(Array.isArray(rawScope.preferredMethods) && rawScope.preferredMethods.length <= 16,
+      'PAPER_PROPOSAL_INVALID', 'suggestedScope.preferredMethods must be an array of <= 16 strings');
+  }
+  if (rawScope.excludedMethods !== undefined && rawScope.excludedMethods !== null) {
+    check(Array.isArray(rawScope.excludedMethods) && rawScope.excludedMethods.length <= 16,
+      'PAPER_PROPOSAL_INVALID', 'suggestedScope.excludedMethods must be an array of <= 16 strings');
+  }
   const preferredMethods = Array.isArray(rawScope.preferredMethods)
-    ? rawScope.preferredMethods.map((m) => cleanText(m, 128, { required: true })).slice(0, 16)
+    ? rawScope.preferredMethods.map((m) => cleanText(m, 128, { required: true }))
     : [];
   const excludedMethods = Array.isArray(rawScope.excludedMethods)
-    ? rawScope.excludedMethods.map((m) => cleanText(m, 128, { required: true })).slice(0, 16)
+    ? rawScope.excludedMethods.map((m) => cleanText(m, 128, { required: true }))
     : [];
   const scopeObjective = cleanText(rawScope.objective, 4096) || motivation.slice(0, 1024);
 

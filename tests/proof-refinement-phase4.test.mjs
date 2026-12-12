@@ -643,3 +643,495 @@ test('Phase 4C: Cross-version revocation broadcast (Artifacts + Branches + Pinne
     await env.cleanup();
   }
 });
+
+async function createPhase4Env(projectId) {
+  const env = await setupPhase4Env(projectId, [
+    { key: 'A', statement: 'Foundational Geometric Axiom A.' },
+    { key: 'B', preds: ['A'], statement: 'Intermediate Lemma B.' },
+    { key: 'C', preds: ['B'], statement: 'Technical Lemma C.' },
+    { key: 'R_old', preds: ['C'], statement: 'Main theorem (old route).' },
+    { key: 'X_alt', preds: ['A'], statement: 'Independent auxiliary Lemma X_alt.' },
+  ], { state: 'completed', completionFactKeys: ['R_old'] });
+  return { ...env, projectId };
+}
+
+test('Phase 4 Audit B1: Pinned Proof Artifact rejects out-of-closure and nonexistent headlineFactIds at create and verifyHeadlineFacts', async () => {
+  const env = await createPhase4Env('project-p4-b1');
+  try {
+    const { projectId, ids, proofArtifacts, paperService } = env;
+    const { artifact: artA } = await proofArtifacts.extract({
+      projectId,
+      rootFactIds: [ids.R_old],
+      artifactKind: 'independent_result',
+      targetStatement: 'Main theorem (old route).',
+      title: 'Pinned Route A',
+    });
+
+    // 1) Same-project fact NOT in artA closure (ids.X_alt) must be rejected at create
+    await assert.rejects(
+      () => paperService.create({
+        title: 'Bad Headline Same Project',
+        sources: [{ projectId, artifactId: artA.artifactId, headlineFactIds: [ids.X_alt] }],
+        autoDraft: false,
+      }),
+      (err) => err.code === 'PAPER_HEADLINE_OUT_OF_ARTIFACT',
+    );
+
+    // 2) Completely nonexistent 16-hex factId must be rejected at create
+    const fakeFactId = 'deadbeefcafebabe';
+    await assert.rejects(
+      () => paperService.create({
+        title: 'Bad Headline Nonexistent',
+        sources: [{ projectId, artifactId: artA.artifactId, headlineFactIds: [fakeFactId] }],
+        autoDraft: false,
+      }),
+      (err) => err.code === 'PAPER_HEADLINE_OUT_OF_ARTIFACT',
+    );
+
+    // 3) Zero papers persisted on disk from rejected creates
+    const listed = await paperService.list({});
+    assert.equal(listed.papers.length, 0);
+
+    // 4) Direct verifyHeadlineFacts check also rejects out-of-closure & nonexistent headlines on a valid pinned Artifact
+    const checkSameProj = await paperService.sourceReader.verifyHeadlineFacts([
+      { projectId, artifactId: artA.artifactId, artifactContentHash: artA.contentHash, headlineFactIds: [ids.X_alt] },
+    ]);
+    assert.equal(checkSameProj.valid, false);
+    assert.equal(checkSameProj.invalid[0].code, 'PAPER_HEADLINE_OUT_OF_ARTIFACT');
+
+    const checkFake = await paperService.sourceReader.verifyHeadlineFacts([
+      { projectId, artifactId: artA.artifactId, artifactContentHash: artA.contentHash, headlineFactIds: [fakeFactId] },
+    ]);
+    assert.equal(checkFake.valid, false);
+    assert.equal(checkFake.invalid[0].code, 'PAPER_HEADLINE_OUT_OF_ARTIFACT');
+
+    // 5) Genuine root fact inside artA passes both create & verifyHeadlineFacts
+    const okPaper = await paperService.create({
+      title: 'Valid Pinned Headline',
+      sources: [{ projectId, artifactId: artA.artifactId, headlineFactIds: [ids.R_old] }],
+      autoDraft: false,
+    });
+    const checkOk = await paperService.sourceReader.verifyHeadlineFacts(okPaper.sources);
+    assert.equal(checkOk.valid, true);
+  } finally {
+    await env.cleanup();
+  }
+});
+
+test('Phase 4 Audit B2: confirmed_error on Proof A never terminates unrelated pending_review branch Z', async () => {
+  const env = await createPhase4Env('project-p4-b2');
+  try {
+    const { projectId, sharedRoot, ids, proofArtifacts, proofRefinement } = env;
+    // Seed completely disjoint Proof Z (Z0 -> Z1) sharing zero facts with Proof A (A -> B -> C -> R_old)
+    const zIds = seedFacts(sharedRoot, projectId, [
+      { key: 'Z0', statement: 'Independent Base Z0.' },
+      { key: 'Z1', preds: ['Z0'], statement: 'Independent Theorem Z1.' },
+    ], ids);
+
+    const { artifact: artA } = await proofArtifacts.extract({
+      projectId,
+      rootFactIds: [ids.R_old],
+      artifactKind: 'independent_result',
+      targetStatement: 'Proof A theorem.',
+      title: 'Proof A',
+    });
+    const { artifact: artZ } = await proofArtifacts.extract({
+      projectId,
+      rootFactIds: [zIds.Z1],
+      artifactKind: 'independent_result',
+      targetStatement: 'Proof Z theorem.',
+      title: 'Proof Z',
+    });
+
+    const { branch: brA } = await proofRefinement.createBranch({
+      projectId,
+      baseArtifactId: artA.artifactId,
+      name: 'Branch A',
+      objective: 'Refine A',
+    });
+    const { branch: brZ } = await proofRefinement.createBranch({
+      projectId,
+      baseArtifactId: artZ.artifactId,
+      name: 'Branch Z',
+      objective: 'Refine Z',
+    });
+
+    // Freeze BOTH A and Z into pending_review independently
+    await proofRefinement.reportOriginalProofError({
+      projectId,
+      branchId: brA.branchId,
+      factIds: [ids.A],
+      reason: 'Suspected flaw in A',
+    });
+    await proofRefinement.reportOriginalProofError({
+      projectId,
+      branchId: brZ.branchId,
+      factIds: [zIds.Z0],
+      reason: 'Suspected flaw in Z0',
+    });
+
+    // Confirm error on A -> revokes A only!
+    const revA = await proofRefinement.resolveOriginalProofError({
+      projectId,
+      branchId: brA.branchId,
+      outcome: 'confirmed_error',
+      confirmRevoke: true,
+      reason: 'Confirmed flaw in A',
+    });
+    assert.ok(revA.revokedFactIds.includes(ids.A));
+
+    // Verify A is revoked while Z stays pending_review and artZ stays valid!
+    const loadedA = await proofRefinement.getBranch({ projectId, branchId: brA.branchId });
+    const loadedZ = await proofRefinement.getBranch({ projectId, branchId: brZ.branchId });
+    assert.equal(loadedA.branch.errorFreeze.status, 'revoked');
+    assert.equal(loadedZ.branch.errorFreeze.status, 'pending_review');
+    assert.equal(loadedZ.branch.errorFreeze.frozen, true);
+    const liveArtZ = await proofArtifacts.get({ projectId, artifactId: artZ.artifactId, refreshValidity: true });
+    assert.equal(liveArtZ.artifact.currentValidity.status, 'valid');
+
+    // Z must cleanly resolve no_error without HTTP 409 REFINEMENT_NOT_FROZEN!
+    const clearZ = await proofRefinement.resolveOriginalProofError({
+      projectId,
+      branchId: brZ.branchId,
+      outcome: 'no_error',
+      reason: 'Z0 verified sound',
+    });
+    assert.equal(clearZ.outcome, 'no_error');
+    assert.equal(clearZ.errorFreeze.status, 'cleared');
+    assert.equal(clearZ.errorFreeze.frozen, false);
+  } finally {
+    await env.cleanup();
+  }
+});
+
+test('Phase 4 Audit B3 & M1: Proposal concurrency serialization (no lost writes / mutually exclusive decisions) & failed authorize rolls back empty branch', async () => {
+  const env = await createPhase4Env('project-p4-b3m1');
+  try {
+    const { projectId, ids, proofArtifacts, proofRefinement, paperService } = env;
+    const { artifact: v1 } = await proofArtifacts.extract({
+      projectId,
+      rootFactIds: [ids.R_old],
+      artifactKind: 'independent_result',
+      targetStatement: 'Main theorem (old route).',
+      title: 'Pinned v1.0',
+      setCanonical: true,
+    });
+
+    // Register real tools on mock SDK
+    const tools = new Map();
+    const mockSdk = {
+      tools: {
+        register: async (def) => {
+          tools.set(def.name, def);
+          return { disposeAsync: async () => tools.delete(def.name) };
+        },
+      },
+    };
+    const disposeTools = await paperService.registerTools(mockSdk);
+
+    const createdPaper = await paperService.create({
+      title: 'Concurrency Test Paper',
+      sources: [{ projectId, artifactId: v1.artifactId }],
+      autoDraft: false,
+    });
+    const paperId = createdPaper.paperId;
+    const editorCtx = { sessionPath: '/tmp/b3-editor.jsonl', sessionId: 'sess-b3-ed' };
+    paperService.bindings.register({ sessionPath: editorCtx.sessionPath, paperId, roleId: 'paper-editor', activeVersion: 'v1' });
+
+    const paperDispatchTool = tools.get('paper_dispatch');
+    const mathPaperTool = tools.get('math_paper');
+
+    // 1) B3: 3 concurrent Editor proposals must all persist (0 lost writes)
+    const propCalls = await Promise.all([1, 2, 3].map((n) => paperDispatchTool.execute({
+      action: 'propose_refinement',
+      sourceProjectId: projectId,
+      sourceArtifactId: v1.artifactId,
+      changeCategory: 'eliminate_lemma',
+      targetFactIds: [ids.R_old],
+      motivation: `Concurrent proposal #${n}`,
+      candidateArgument: `Alternative geometric argument #${n}`,
+      suggestedScope: { taskType: 'bypass', forbidFactIds: [ids.B] },
+    }, editorCtx)));
+    for (const res of propCalls) {
+      assert.equal(res.isError, undefined, JSON.stringify(res.details));
+      assert.equal(res.details.ok, true);
+    }
+    const listAfter3 = await paperService.listProposals({ paperId });
+    assert.equal(listAfter3.count, 3, 'All 3 concurrent proposals must be saved without lost updates');
+    const [p1, p2, p3] = listAfter3.proposals;
+
+    // 2) B3: Same proposal authorized twice concurrently -> exactly 1 succeeds (1 branch + 1 task), 1 rejected PAPER_PROPOSAL_NOT_PENDING
+    const [auth1, auth2] = await Promise.all([
+      mathPaperTool.execute({ action: 'authorize_proposal', paperId, proposalId: p1.proposalId, authorized: true }),
+      mathPaperTool.execute({ action: 'authorize_proposal', paperId, proposalId: p1.proposalId, authorized: true }),
+    ]);
+    const authSuccesses = [auth1, auth2].filter((r) => !r.isError);
+    const authFailures = [auth1, auth2].filter((r) => r.isError);
+    assert.equal(authSuccesses.length, 1);
+    assert.equal(authFailures.length, 1);
+    assert.equal(authFailures[0].details.error.code, 'PAPER_PROPOSAL_NOT_PENDING');
+    assert.equal((await proofRefinement.listBranches({ projectId })).branches.length, 1);
+    assert.equal((await proofRefinement.listTasks({ projectId })).tasks.length, 1);
+
+    // 3) B3: Same proposal authorized and rejected concurrently -> strictly mutually exclusive
+    const [raceAuth, raceRej] = await Promise.all([
+      mathPaperTool.execute({ action: 'authorize_proposal', paperId, proposalId: p2.proposalId, authorized: true }),
+      mathPaperTool.execute({ action: 'reject_proposal', paperId, proposalId: p2.proposalId, reason: 'Concurrent reject' }),
+    ]);
+    const raceSuccesses = [raceAuth, raceRej].filter((r) => !r.isError);
+    const raceFailures = [raceAuth, raceRej].filter((r) => r.isError);
+    assert.equal(raceSuccesses.length, 1);
+    assert.equal(raceFailures.length, 1);
+    assert.equal(raceFailures[0].details.error.code, 'PAPER_PROPOSAL_NOT_PENDING');
+
+    // 4) M1: Authorize failure (createTask rejects scope conflict forbid+preserve) rolls back empty branch (0 orphan branches!)
+    const branchesBeforeM1 = (await proofRefinement.listBranches({ projectId })).branches.length;
+    const conflictPropRes = await paperDispatchTool.execute({
+      action: 'propose_refinement',
+      sourceProjectId: projectId,
+      sourceArtifactId: v1.artifactId,
+      changeCategory: 'eliminate_lemma',
+      targetFactIds: [ids.R_old],
+      motivation: 'Conflicting scope proposal',
+      candidateArgument: 'Both forbid and preserve B',
+      suggestedScope: { taskType: 'bypass', forbidFactIds: [ids.B], preserveFactIds: [ids.B] },
+    }, editorCtx);
+    assert.equal(conflictPropRes.details.ok, true);
+    const badPropId = conflictPropRes.details.proposal.proposalId;
+
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const failAuth = await mathPaperTool.execute({
+        action: 'authorize_proposal',
+        paperId,
+        proposalId: badPropId,
+        authorized: true,
+      });
+      assert.equal(failAuth.isError, true);
+      assert.equal(failAuth.details.error.code, 'REFINEMENT_SCOPE_CONFLICT');
+    }
+    const branchesAfterM1 = (await proofRefinement.listBranches({ projectId })).branches.length;
+    assert.equal(branchesAfterM1, branchesBeforeM1, 'Failed authorize_proposal must roll back freshly created empty branch');
+    // Proposal stays pending_authorization after rollback
+    const pBadCheck = (await paperService.listProposals({ paperId })).proposals.find((x) => x.proposalId === badPropId);
+    assert.equal(pBadCheck.status, 'pending_authorization');
+    // Unused p3 still pending
+    const p3Check = (await paperService.listProposals({ paperId })).proposals.find((x) => x.proposalId === p3.proposalId);
+    assert.equal(p3Check.status, 'pending_authorization');
+
+    await disposeTools();
+  } finally {
+    await env.cleanup();
+  }
+});
+
+test('Phase 4 Audit M2, M3, M4, M5: No terminal bypass, Discovery Review separates imported vs newly created, 9/9 Paper Strict Schemas & strict runtime validation', async () => {
+  const env = await createPhase4Env('project-p4-m2345');
+  try {
+    const { projectId, sharedRoot, ids, proofArtifacts, proofRefinement, paperService } = env;
+    const { artifact: v1 } = await proofArtifacts.extract({
+      projectId,
+      rootFactIds: [ids.R_old],
+      artifactKind: 'independent_result',
+      targetStatement: 'Main theorem (old route).',
+      title: 'Baseline v1.0',
+      setCanonical: true,
+    });
+
+    // --- M2: Direct transitionTask('saved_alternative') blocked; direct transitionTask('abandoned') persists Discovery Review ---
+    const { branch: brM2 } = await proofRefinement.createBranch({
+      projectId,
+      baseArtifactId: v1.artifactId,
+      name: 'M2 Terminal Guard Branch',
+      objective: 'Verify no bypass',
+    });
+    const { task: tM2 } = await proofRefinement.createTask({
+      projectId,
+      branchId: brM2.branchId,
+      type: 'replace',
+      objective: 'Test M2',
+    });
+    const m2Extra = seedFacts(sharedRoot, projectId, [
+      { key: 'N_m2', preds: ['A'], statement: 'Speculative M2 Lemma.' },
+    ], ids);
+    await proofRefinement.transitionTask({ projectId, taskId: tM2.taskId, toStatus: 'running' });
+    await proofRefinement.recordBranchFact({ projectId, branchId: brM2.branchId, taskId: tM2.taskId, factId: m2Extra.N_m2 });
+    await proofRefinement.transitionTask({ projectId, taskId: tM2.taskId, toStatus: 'validating' });
+    await proofRefinement.transitionTask({ projectId, taskId: tM2.taskId, toStatus: 'review_ready' });
+
+    await assert.rejects(
+      () => proofRefinement.transitionTask({ projectId, taskId: tM2.taskId, toStatus: 'saved_alternative' }),
+      (err) => err.code === 'REFINEMENT_MERGE_REQUIRES_USER_APPROVAL',
+    );
+    await assert.rejects(
+      () => proofRefinement.transitionTask({ projectId, taskId: tM2.taskId, toStatus: 'merged' }),
+      (err) => err.code === 'REFINEMENT_MERGE_REQUIRES_USER_APPROVAL',
+    );
+    const directAbandon = await proofRefinement.transitionTask({
+      projectId,
+      taskId: tM2.taskId,
+      toStatus: 'abandoned',
+      reason: 'Abandoned via direct transitionTask',
+    });
+    assert.equal(directAbandon.task.status, 'abandoned');
+    assert.ok(directAbandon.discoveryReview, 'Direct transitionTask("abandoned") must persist a Discovery Review');
+    assert.equal(directAbandon.discoveryReview.decision, 'abandoned');
+    assert.equal(directAbandon.discoveryReview.newlyCreatedResults.length, 1);
+    assert.equal(directAbandon.discoveryReview.newlyCreatedResults[0].factId, m2Extra.N_m2);
+
+    // --- M3: Discovery Review strictly separates imported existing project facts from newly created branch facts ---
+    const { branch: brM3 } = await proofRefinement.createBranch({
+      projectId,
+      baseArtifactId: v1.artifactId,
+      name: 'M3 Imported vs New Branch',
+      objective: 'Use pre-existing X_alt + 1 new theorem fact R_using_imported',
+    });
+    await proofRefinement.importProjectFacts({
+      projectId,
+      branchId: brM3.branchId,
+      factIds: [ids.X_alt],
+    });
+    const m3New = seedFacts(sharedRoot, projectId, [
+      { key: 'R_imp', preds: ['A', 'X_alt'], statement: 'Main theorem proved using imported X_alt.' },
+    ], ids);
+    const { task: tM3 } = await proofRefinement.createTask({
+      projectId,
+      branchId: brM3.branchId,
+      type: 'bypass',
+      objective: 'Bypass B and C via imported X_alt',
+    });
+    await proofRefinement.transitionTask({ projectId, taskId: tM3.taskId, toStatus: 'running' });
+    await proofRefinement.recordBranchFact({ projectId, branchId: brM3.branchId, taskId: tM3.taskId, factId: m3New.R_imp });
+    const revM3 = await proofRefinement.prepareCandidateReview({
+      projectId,
+      branchId: brM3.branchId,
+      taskId: tM3.taskId,
+      candidateRootFactIds: [m3New.R_imp],
+      replacementMap: [{ oldFactId: ids.R_old, newFactId: m3New.R_imp, relation: 'exact' }],
+    });
+    const mergedM3 = await proofRefinement.applyUserDecision({
+      projectId,
+      taskId: tM3.taskId,
+      decision: 'merge_promote',
+      confirmed: true,
+      expectedReviewId: revM3.reviewId,
+      expectedReviewDigest: revM3.reviewDigest,
+    });
+    assert.equal(mergedM3.discoveryReview.newlyCreatedResults.length, 1, 'Only genuinely new branch fact R_imp belongs in newlyCreatedResults');
+    assert.equal(mergedM3.discoveryReview.newlyCreatedResults[0].factId, m3New.R_imp);
+    assert.equal(mergedM3.discoveryReview.importedExistingResults.length, 1, 'Pre-existing imported fact X_alt must be classified under importedExistingResults');
+    assert.equal(mergedM3.discoveryReview.importedExistingResults[0].factId, ids.X_alt);
+
+    // --- M4: All 9 Paper tools satisfy recursive OpenAI/GPT Strict Schema rules ---
+    const tools = new Map();
+    const mockSdk = {
+      tools: {
+        register: async (def) => {
+          tools.set(def.name, def);
+          return { disposeAsync: async () => tools.delete(def.name) };
+        },
+      },
+    };
+    const disposeTools = await paperService.registerTools(mockSdk);
+    assert.equal(tools.size, 9, 'Expected math_paper + 8 internal paper_* tools');
+
+    function assertStrictSchemaRecursive(node, pathLabel) {
+      if (!node || typeof node !== 'object') return;
+      if (Array.isArray(node.anyOf)) {
+        for (let i = 0; i < node.anyOf.length; i++) {
+          assertStrictSchemaRecursive(node.anyOf[i], `${pathLabel}.anyOf[${i}]`);
+        }
+        return;
+      }
+      if (node.type === 'array') {
+        assertStrictSchemaRecursive(node.items, `${pathLabel}[]`);
+        return;
+      }
+      if (node.type === 'object') {
+        assert.equal(node.additionalProperties, false, `${pathLabel} must set additionalProperties: false`);
+        assert.ok(node.properties && typeof node.properties === 'object', `${pathLabel} must declare properties`);
+        assert.ok(Array.isArray(node.required), `${pathLabel} must declare required[]`);
+        assert.deepEqual(
+          [...node.required].sort(),
+          Object.keys(node.properties).sort(),
+          `${pathLabel} must list every property key in required[] for OpenAI strict mode`,
+        );
+        for (const [k, propSpec] of Object.entries(node.properties)) {
+          assertStrictSchemaRecursive(propSpec, `${pathLabel}.${k}`);
+        }
+      }
+    }
+
+    for (const [toolName, def] of tools.entries()) {
+      assertStrictSchemaRecursive(def.parameters, toolName);
+    }
+
+    // --- M5: Strict runtime argument validation (0 side effects on bad inputs, strict-mode nulls accepted) ---
+    const mathPaperTool = tools.get('math_paper');
+    const paperDispatchTool = tools.get('paper_dispatch');
+    const paperCompileTool = tools.get('paper_compile');
+    const paperFileTool = tools.get('paper_file');
+
+    // Strict-mode provider sending all unused optional fields as null succeeds cleanly
+    const allNullMathPaper = Object.fromEntries(Object.keys(mathPaperTool.parameters.properties).map((k) => [k, null]));
+    const nullListRes = await mathPaperTool.execute({ ...allNullMathPaper, action: 'list' });
+    assert.equal(nullListRes.isError, undefined, JSON.stringify(nullListRes.details));
+    assert.equal(nullListRes.details.ok, true);
+
+    // Create a paper & pending proposal for M5 negative tests
+    const paper = await paperService.create({
+      title: 'M5 Validation Paper',
+      sources: [{ projectId, artifactId: v1.artifactId }],
+      autoDraft: false,
+    });
+    const editorCtx = { sessionPath: '/tmp/m5-editor.jsonl', sessionId: 'sess-m5-ed' };
+    paperService.bindings.register({ sessionPath: editorCtx.sessionPath, paperId: paper.paperId, roleId: 'paper-editor', activeVersion: 'v1' });
+    const propRes = await paperService.proposeRefinement(paper.paperId, {
+      sourceProjectId: projectId,
+      sourceArtifactId: v1.artifactId,
+      changeCategory: 'eliminate_lemma',
+      targetFactIds: [ids.R_old],
+      motivation: 'Valid proposal for M5 test',
+      candidateArgument: 'Clean proof',
+    });
+    const proposalId = propRes.proposal.proposalId;
+    const branchesBefore = (await proofRefinement.listBranches({ projectId })).branches.length;
+
+    const badCalls = [
+      // Unknown / extra fields
+      () => mathPaperTool.execute({ action: 'list', unknownExtra: true }),
+      () => mathPaperTool.execute({ action: 'create', sources: [{ projectId, artifactId: v1.artifactId, extraNested: 1 }], autoDraft: false }),
+      // Cross-action fields
+      () => mathPaperTool.execute({ action: 'authorize_proposal', paperId: paper.paperId, proposalId, authorized: true, title: 'cross-action' }),
+      () => mathPaperTool.execute({ action: 'reject_proposal', paperId: paper.paperId, proposalId, authorized: true }),
+      // Wrong primitive / structured types (must NOT silently coerce or create side effects!)
+      () => mathPaperTool.execute({ action: 'authorize_proposal', paperId: paper.paperId, proposalId, authorized: true, baseArtifactId: 12345 }),
+      () => mathPaperTool.execute({ action: 'authorize_proposal', paperId: paper.paperId, proposalId, authorized: true, branchName: 999 }),
+      () => mathPaperTool.execute({ action: 'authorize_proposal', paperId: paper.paperId, proposalId, authorized: true, branchName: {} }),
+      () => mathPaperTool.execute({ action: 'reject_proposal', paperId: paper.paperId, proposalId, reason: 42 }),
+      () => mathPaperTool.execute({ action: 'create', title: 123, sources: [{ projectId, artifactId: v1.artifactId }], autoDraft: false }),
+      () => mathPaperTool.execute({ action: 'create', sources: [{ projectId, artifactId: v1.artifactId }], autoDraft: 'false' }),
+      () => mathPaperTool.execute({ action: 'list', includeArchived: 'true' }),
+      () => paperDispatchTool.execute({ action: 'propose_refinement', sourceProjectId: projectId, targetFactIds: ids.R_old, motivation: 'm', candidateArgument: 'c' }, editorCtx),
+      () => paperDispatchTool.execute({ action: 'propose_refinement', sourceProjectId: projectId, targetFactIds: [ids.R_old], motivation: 'm', candidateArgument: 'c', suggestedScope: { taskType: 'bypass', extraScopeKey: 1 } }, editorCtx),
+      () => paperDispatchTool.execute({ action: 'propose_refinement', sourceProjectId: projectId, targetFactIds: [ids.R_old], motivation: 'm', candidateArgument: 'c', role: 'writer' }, editorCtx),
+      () => paperCompileTool.execute({ version: 1 }, editorCtx),
+      () => paperFileTool.execute({ action: 'read', path: 'BRIEF.md', startLine: '1' }, editorCtx),
+    ];
+
+    for (let i = 0; i < badCalls.length; i++) {
+      const res = await badCalls[i]();
+      assert.equal(res.isError, true, `M5 bad call #${i} must be rejected`);
+      assert.equal(res.details.error.code, 'PAPER_INVALID_INPUT', `M5 bad call #${i} must return PAPER_INVALID_INPUT, got ${JSON.stringify(res.details)}`);
+    }
+
+    // Confirm ZERO side effects occurred from any rejected call!
+    assert.equal((await proofRefinement.listBranches({ projectId })).branches.length, branchesBefore);
+    const propAfterM5 = (await paperService.listProposals({ paperId: paper.paperId })).proposals.find((p) => p.proposalId === proposalId);
+    assert.equal(propAfterM5.status, 'pending_authorization');
+    assert.equal((await paperService.list({})).papers.length, 1);
+
+    await disposeTools();
+  } finally {
+    await env.cleanup();
+  }
+});
