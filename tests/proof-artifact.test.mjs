@@ -522,3 +522,27 @@ with zipfile.ZipFile(sys.argv[1], 'r') as zf:
     await env.cleanup();
   }
 });
+
+test('Phase 1 runtime allowlist regression: both project-core-access and research-runtime admit proof_artifact_extract & proof_artifact_check_validity', async () => {
+  const { normalizeProjectCoreArguments } = await import('../packages/hana-math/project-core-access.mjs');
+  const runtimeSrc = await fs.readFile(path.join(REPO_ROOT, 'packages/hana-math/runtime/research-runtime.mjs'), 'utf8');
+  for (const op of ['proof_artifact_extract', 'proof_artifact_check_validity']) {
+    assert.ok(runtimeSrc.includes(`'${op}'`), `research-runtime.mjs OPS allowlist must include ${op}`);
+  }
+  const fid = '0123456789abcdef';
+  assert.deepEqual(
+    normalizeProjectCoreArguments('proof_artifact_extract', {
+      rootFactIds: [fid],
+      artifactKind: 'independent_result',
+      targetStatement: 'S',
+    }),
+    { rootFactIds: [fid], artifactKind: 'independent_result', targetStatement: 'S' },
+  );
+  assert.deepEqual(
+    normalizeProjectCoreArguments('proof_artifact_check_validity', {
+      closureFactIds: [fid],
+      factDigests: { [fid]: 'a'.repeat(64) },
+    }),
+    { closureFactIds: [fid], factDigests: { [fid]: 'a'.repeat(64) } },
+  );
+});
