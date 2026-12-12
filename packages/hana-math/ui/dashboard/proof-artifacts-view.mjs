@@ -74,6 +74,7 @@ export function createProofArtifactsController({
   renderMath = null,
   onStateChange = () => {},
   onHighlightClosure = () => {},
+  onStartRefinement = null,
 } = {}) {
   let state = {
     projectId: null,
@@ -605,10 +606,20 @@ export function createProofArtifactsController({
     const refineBtn = el('button', 'pa-btn pa-btn-muted', '启动证明精炼');
     refineBtn.type = 'button';
     refineBtn.dataset.action = 'start-refinement';
-    refineBtn.disabled = true;
-    refineBtn.title = perms.canRefine
-      ? '证明精炼分支将在 Phase 2 开放（当前项目状态已满足精炼条件）'
-      : '原 Goal 正在运行中（active），请先暂停或完成原 Goal 后再启动精炼';
+    const validForRefine = canonicalArtifact()?.currentValidity?.status === 'valid'
+      ? canonicalArtifact()
+      : state.artifacts.find((item) => item?.currentValidity?.status === 'valid') || null;
+    refineBtn.disabled = !(typeof onStartRefinement === 'function' && perms.canRefine && validForRefine);
+    refineBtn.title = !perms.canRefine
+      ? '原 Goal 正在运行中（active），请先暂停或完成原 Goal 后再启动精炼'
+      : !validForRefine
+        ? '请先提取至少一份有效的 Proof Artifact 后再启动精炼'
+        : '打开证明精炼面板，基于已提取的有效 Proof Artifact 创建精炼分支';
+    if (typeof onStartRefinement === 'function') {
+      refineBtn.onclick = () => {
+        if (perms.canRefine && validForRefine) onStartRefinement(validForRefine);
+      };
+    }
     actionsRow.appendChild(refineBtn);
 
     form.appendChild(actionsRow);
@@ -683,6 +694,22 @@ export function createProofArtifactsController({
       expBtn.type = 'button';
       expBtn.onclick = () => handleExportZip(a);
       btnRow.appendChild(expBtn);
+
+      if (typeof onStartRefinement === 'function') {
+        const cardRefineBtn = el('button', 'pa-btn', '精炼此成果');
+        cardRefineBtn.type = 'button';
+        cardRefineBtn.dataset.action = 'refine-artifact';
+        cardRefineBtn.disabled = !(perms.canRefine && a.currentValidity?.status === 'valid');
+        cardRefineBtn.title = !perms.canRefine
+          ? '原 Goal 正在运行中（active），请先暂停或完成原 Goal 后再精炼'
+          : a.currentValidity?.status !== 'valid'
+            ? '当前成果含已撤销/失效依赖，不可作为精炼基线'
+            : '以该版本为基线创建证明精炼分支';
+        cardRefineBtn.onclick = () => {
+          if (perms.canRefine && a.currentValidity?.status === 'valid') onStartRefinement(a);
+        };
+        btnRow.appendChild(cardRefineBtn);
+      }
 
       const isGoal = a.artifactKind === 'goal_proof';
       const isValid = a.currentValidity?.status === 'valid';

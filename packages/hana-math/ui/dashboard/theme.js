@@ -3,6 +3,7 @@ import { decodeSnapshot, isReadOnlyPreview, samePreview } from './snapshot.mjs';
 import { createLivePage } from './live-page.mjs';
 import { createWorkspaceMonitor, WORKSPACE_POLL_INTERVAL_MS, workspaceSdkUnavailable } from './workspace-monitor.mjs';
 import { createProofArtifactsController } from './proof-artifacts-view.mjs';
+import { createProofRefinementController } from './refinement-view.mjs';
 
 const PREVIEW_PENDING = '正在读取 Hana 绑定的快照…';
 const PREVIEW_UNBOUND = '请在 Hana 中打开 .hanamathgraph 附件。此视图未绑定文档。';
@@ -87,12 +88,17 @@ export function startDashboard(hana, { request, documentPreview = false, livePre
   function startWorkspace(id) {
     let monitor, retryTimer, retry = false, wasHidden = document.hidden;
     let workspace = null;
-    const proofArtifacts = typeof hana?.api?.fetch === 'function'
+    const apiFetch = typeof hana?.api?.fetch === 'function'
+      ? async (path, init) => {
+        await Promise.resolve(hana.ready());
+        return hana.api.fetch(path, init);
+      }
+      : null;
+    let proofRefinement = null;
+    let proofArtifacts = null;
+    proofArtifacts = apiFetch
       ? createProofArtifactsController({
-        fetchApi: async (path, init) => {
-          await Promise.resolve(hana.ready());
-          return hana.api.fetch(path, init);
-        },
+        fetchApi: apiFetch,
         saveFile: typeof hana?.resources?.saveFile === 'function'
           ? async (input) => {
             await Promise.resolve(hana.ready());
@@ -100,14 +106,31 @@ export function startDashboard(hana, { request, documentPreview = false, livePre
           }
           : null,
         renderMath: renderMarkdownMath,
-        onStateChange: (paState) => workspace?.setProofArtifactsState?.(paState),
+        onStateChange: (paState) => {
+          workspace?.setProofArtifactsState?.(paState);
+          proofRefinement?.setArtifacts?.(paState?.artifacts || []);
+        },
         onHighlightClosure: (hl) => workspace?.setHighlightClosure?.(hl),
+        onStartRefinement: (artifact) => workspace?.openRefinementForArtifact?.(artifact),
+      })
+      : null;
+    proofRefinement = apiFetch
+      ? createProofRefinementController({
+        fetchApi: apiFetch,
+        renderMath: renderMarkdownMath,
+        onStateChange: (prState) => workspace?.setRefinementState?.(prState),
+        onOverlayChange: (overlay) => workspace?.setRefinementOverlay?.(overlay),
+        onArtifactsChanged: () => {
+          const pid = proofArtifacts?.getState?.()?.projectId;
+          if (pid) void proofArtifacts.refresh(pid);
+        },
       })
       : null;
     workspace = mountWorkspaceDashboard((tab, channel) => monitor?.select(tab, channel), {
       fetchFact: factId => monitor?.readFact(factId),
       selectProject: projectId => monitor?.selectProject(projectId),
       proofArtifacts,
+      proofRefinement,
     });
     workspace.status({ state: 'pending', text: '正在确认研究状态' });
     function cancelRetry() {
@@ -122,7 +145,7 @@ export function startDashboard(hana, { request, documentPreview = false, livePre
     }
     const stopWatching = () => { cancelRetry(); document.removeEventListener('visibilitychange', onVisibility); };
     document.addEventListener('visibilitychange', onVisibility);
-    stopData = () => { stopWatching(); monitor?.dispose(); proofArtifacts?.dispose(); workspace.dispose(); };
+    stopData = () => { stopWatching(); monitor?.dispose(); proofArtifacts?.dispose(); proofRefinement?.dispose(); workspace.dispose(); };
     async function initialize() {
       // Only a settled failure may arm the next attempt. Keep its diagnostic
       // visible until the existing monitor takes over.

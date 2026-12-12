@@ -159,6 +159,13 @@ const TOOL_ALIASES = Object.freeze({
     timeout_seconds: 'timeoutSeconds',
     thinking_level: 'thinkingLevel',
     task_budget: 'taskBudget',
+    candidate_root_fact_ids: 'factIds',
+    candidateRootFactIds: 'factIds',
+    replacement_map: 'replacementMap',
+    target_statement: 'targetStatement',
+    suspect_fact_ids: 'factIds',
+    suspectFactIds: 'factIds',
+    confirm_revoke: 'confirmRevoke',
   }),
   math_explore: Object.freeze({
     explore_id: 'exploreId',
@@ -540,6 +547,9 @@ const ACTION_EXAMPLES = Object.freeze({
     branch_memory_add: { action: 'branch_memory_add', projectId: 'project-...', branchId: 'rb-...', kind: 'insight', claim: 'Direct bound avoids spectral lemma' },
     run_worker: { action: 'run_worker', projectId: 'project-...', branchId: 'rb-...', taskId: 'rt-...', workerTask: 'Prove target directly from base lemma.' },
     stop_worker: { action: 'stop_worker', projectId: 'project-...', taskId: 'rt-...' },
+    prepare_review: { action: 'prepare_review', projectId: 'project-...', branchId: 'rb-...', taskId: 'rt-...', factIds: ['0123456789abcdef'], commentary: 'Eliminates heavy intermediate lemma.' },
+    report_error: { action: 'report_error', projectId: 'project-...', branchId: 'rb-...', factIds: ['0123456789abcdef'], reason: 'Suspected sign gap in lemma 2.' },
+    resolve_error: { action: 'resolve_error', projectId: 'project-...', branchId: 'rb-...', outcome: 'no_error', reason: 'Independent re-check confirmed original step.' },
   }),
 });
 

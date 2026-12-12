@@ -4666,6 +4666,80 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
       const result = await proofArtifacts.restore({ projectId: cur.projectId, artifactId, actor: 'dashboard-user', target });
       return guard() === true ? result : { state: 'unavailable' };
     },
+    async getProofRefinementState(guard, surfaceKey = 'default') {
+      if (guard() !== true || closing || disposed) return { state: 'unavailable' };
+      const cur = await workspaceDashboard.current(guard, surfaceKey);
+      if (guard() !== true || !cur || !['active', 'saved', 'snapshot'].includes(cur.state) || typeof cur.projectId !== 'string') {
+        return { state: 'unavailable' };
+      }
+      const result = await proofRefinement.getProjectRefinementOverview({ projectId: cur.projectId });
+      return guard() === true ? result : { state: 'unavailable' };
+    },
+    async createRefinementBranch(input, guard, surfaceKey = 'default') {
+      if (guard() !== true || closing || disposed) return { state: 'unavailable' };
+      const cur = await workspaceDashboard.current(guard, surfaceKey);
+      if (guard() !== true || !cur || !['active', 'saved', 'snapshot'].includes(cur.state) || typeof cur.projectId !== 'string') {
+        return { state: 'unavailable' };
+      }
+      const result = await proofRefinement.createBranch({
+        projectId: cur.projectId,
+        baseArtifactId: input.baseArtifactId,
+        name: input.name,
+        objective: input.objective,
+        createdBy: 'dashboard-user',
+      });
+      return guard() === true ? result : { state: 'unavailable' };
+    },
+    async createRefinementTask(input, guard, surfaceKey = 'default') {
+      if (guard() !== true || closing || disposed) return { state: 'unavailable' };
+      const cur = await workspaceDashboard.current(guard, surfaceKey);
+      if (guard() !== true || !cur || !['active', 'saved', 'snapshot'].includes(cur.state) || typeof cur.projectId !== 'string') {
+        return { state: 'unavailable' };
+      }
+      const result = await proofRefinement.createTask({
+        projectId: cur.projectId,
+        branchId: input.branchId,
+        type: input.type,
+        objective: input.objective,
+        scope: input.constraints ?? input.scope ?? {},
+        budget: input.taskBudget ?? input.budget ?? {},
+        createdBy: 'dashboard-user',
+      });
+      return guard() === true ? result : { state: 'unavailable' };
+    },
+    async decideRefinementTask(taskId, input, guard, surfaceKey = 'default') {
+      if (guard() !== true || closing || disposed) return { state: 'unavailable' };
+      const cur = await workspaceDashboard.current(guard, surfaceKey);
+      if (guard() !== true || !cur || !['active', 'saved', 'snapshot'].includes(cur.state) || typeof cur.projectId !== 'string') {
+        return { state: 'unavailable' };
+      }
+      const result = await proofRefinement.applyUserDecision({
+        projectId: cur.projectId,
+        taskId,
+        decision: input.decision,
+        confirmed: input.confirmed === true,
+        promoteCanonical: typeof input.promoteCanonical === 'boolean' ? input.promoteCanonical : null,
+        reason: input.reason ?? null,
+        actor: 'dashboard-user',
+      });
+      return guard() === true ? result : { state: 'unavailable' };
+    },
+    async resolveRefinementError(branchId, input, guard, surfaceKey = 'default') {
+      if (guard() !== true || closing || disposed) return { state: 'unavailable' };
+      const cur = await workspaceDashboard.current(guard, surfaceKey);
+      if (guard() !== true || !cur || !['active', 'saved', 'snapshot'].includes(cur.state) || typeof cur.projectId !== 'string') {
+        return { state: 'unavailable' };
+      }
+      const result = await proofRefinement.resolveOriginalProofError({
+        projectId: cur.projectId,
+        branchId,
+        outcome: input.outcome,
+        reason: input.reason ?? null,
+        confirmRevoke: input.confirmRevoke === true,
+        actor: 'dashboard-user',
+      });
+      return guard() === true ? result : { state: 'unavailable' };
+    },
   });
   async function runGoalAction(action) {
     openForBusiness(); goalActions++;
@@ -4966,6 +5040,44 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
           originalGoalUntouched: true,
         };
       }, worker.workerId);
+    }
+    if (action === 'prepare_review') {
+      return await proofRefinement.prepareCandidateReview({
+        projectId,
+        branchId: args.branchId,
+        taskId: args.taskId,
+        candidateRootFactIds: args.factIds,
+        targetStatement: args.targetStatement ?? null,
+        replacementMap: args.replacementMap ?? [],
+        commentary: args.commentary ?? null,
+        title: args.name ?? null,
+        description: args.reason ?? null,
+        actor: actorRole,
+      });
+    }
+    if (action === 'report_error') {
+      return await proofRefinement.reportOriginalProofError({
+        projectId,
+        branchId: args.branchId,
+        factIds: args.factIds,
+        reason: args.reason,
+        evidence: args.detail ?? '',
+        actor: actorRole,
+      });
+    }
+    if (action === 'resolve_error') {
+      // Only Creator may authorize revoking confirmed erroneous facts via tool
+      if (args.outcome === 'confirmed_error') {
+        check(actorRole === 'creator', 'PROJECT_OWNER_DENIED');
+      }
+      return await proofRefinement.resolveOriginalProofError({
+        projectId,
+        branchId: args.branchId,
+        outcome: args.outcome,
+        reason: args.reason ?? null,
+        confirmRevoke: args.confirmRevoke === true,
+        actor: actorRole,
+      });
     }
     if (action === 'stop_worker') {
       const taskInfo = await proofRefinement.getTask({ projectId, taskId: args.taskId });

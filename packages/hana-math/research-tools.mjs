@@ -265,6 +265,9 @@ function validate(name, input, projects = false) {
       branch_memory_add: ['projectId', 'branchId', 'taskId', 'kind', 'claim', 'detail'],
       run_worker: ['projectId', 'branchId', 'taskId', 'workerId', 'workerTask', 'timeoutSeconds', 'model', 'thinkingLevel'],
       stop_worker: ['projectId', 'taskId', 'workerId', 'runId', 'force'],
+      prepare_review: ['projectId', 'branchId', 'taskId', 'factIds', 'targetStatement', 'replacementMap', 'commentary', 'name', 'reason'],
+      report_error: ['projectId', 'branchId', 'factIds', 'reason', 'detail'],
+      resolve_error: ['projectId', 'branchId', 'outcome', 'reason', 'confirmRevoke'],
     };
     check(typeof input.action === 'string' && Object.hasOwn(actions, input.action),
       'RESEARCH_TOOL_INVALID_INPUT',
@@ -290,6 +293,9 @@ function validate(name, input, projects = false) {
       branch_memory_add: ['action', 'projectId', 'branchId', 'kind', 'claim'],
       run_worker: ['action', 'projectId', 'branchId', 'taskId', 'workerTask'],
       stop_worker: ['action', 'projectId', 'taskId'],
+      prepare_review: ['action', 'projectId', 'branchId', 'taskId', 'factIds'],
+      report_error: ['action', 'projectId', 'branchId', 'factIds', 'reason'],
+      resolve_error: ['action', 'projectId', 'branchId', 'outcome'],
     };
     fields(input, ['action', ...allowedKeys], requiredByAction[input.action]);
     id(input.projectId);
@@ -379,6 +385,31 @@ function validate(name, input, projects = false) {
     }
     if (input.action === 'run_worker') {
       normalizeWorkerDispatch(Object.fromEntries(['model', 'thinkingLevel'].filter(k => Object.hasOwn(input, k)).map(k => [k, input[k]])));
+    }
+    if (input.action === 'prepare_review') {
+      optional(input, 'targetStatement', v => string(v, 32768, true));
+      optional(input, 'commentary', v => string(v, 16384, false));
+      optional(input, 'replacementMap', v => {
+        check(Array.isArray(v) && v.length <= 128, 'RESEARCH_TOOL_INVALID_INPUT');
+        for (const item of v) {
+          check(plain(item), 'RESEARCH_TOOL_INVALID_INPUT');
+          for (const k of Object.keys(item)) {
+            check(Object.keys(refinementReplacementItemSchema.properties).includes(k), 'RESEARCH_TOOL_INVALID_INPUT');
+            if (item[k] === null) delete item[k];
+          }
+          fid(item.oldFactId);
+          fid(item.newFactId);
+          optional(item, 'relation', r => check(['exact', 'stronger', 'contextual', 'incompatible'].includes(r), 'RESEARCH_TOOL_INVALID_INPUT'));
+          optional(item, 'assumptionsConfirmed', b => check(typeof b === 'boolean', 'RESEARCH_TOOL_INVALID_INPUT'));
+          optional(item, 'note', s => string(s, 2048, false));
+          optional(item, 'newAssumptions', arr => { check(Array.isArray(arr) && arr.length <= 32, 'RESEARCH_TOOL_INVALID_INPUT'); arr.forEach(a => string(a, 1024, true)); });
+          optional(item, 'downstreamRebuiltFactIds', arr => { check(Array.isArray(arr) && arr.length <= 64, 'RESEARCH_TOOL_INVALID_INPUT'); arr.forEach(fid); });
+        }
+      });
+    }
+    if (input.action === 'resolve_error') {
+      check(['no_error', 'confirmed_error'].includes(input.outcome), 'RESEARCH_TOOL_INVALID_INPUT');
+      optional(input, 'confirmRevoke', v => check(typeof v === 'boolean', 'RESEARCH_TOOL_INVALID_INPUT'));
     }
   } else if (name === 'math_project' || name === 'math_project_main') {
     check(projects, 'PROJECT_SERVICE_REQUIRED');
@@ -933,9 +964,18 @@ const mainProjectSchema = obj({
   limit: { ...nil(pagingProperties.limit), description: 'result and worker_models only (1..64); null for other actions.' },
   offset: { ...nil(int(0, Number.MAX_SAFE_INTEGER)), description: 'worker_models only; null for other actions.' },
 }, ['action']);
-const PROOF_REFINEMENT_ACTIONS = ['branch_create', 'branch_list', 'branch_get', 'import_facts', 'task_create', 'task_list', 'task_get', 'task_transition', 'context_layer', 'branch_memory_add', 'run_worker', 'stop_worker'];
+const PROOF_REFINEMENT_ACTIONS = ['branch_create', 'branch_list', 'branch_get', 'import_facts', 'task_create', 'task_list', 'task_get', 'task_transition', 'context_layer', 'branch_memory_add', 'run_worker', 'stop_worker', 'prepare_review', 'report_error', 'resolve_error'];
 const refinementFidList = { type: 'array', maxItems: 128, items: fidSchema };
 const refinementMethodList = { type: 'array', maxItems: 16, items: str(128, true) };
+const refinementReplacementItemSchema = obj({
+  oldFactId: fidSchema,
+  newFactId: fidSchema,
+  relation: nil({ type: 'string', enum: ['exact', 'stronger', 'contextual', 'incompatible'] }),
+  newAssumptions: nil({ type: 'array', maxItems: 32, items: str(1024, true) }),
+  assumptionsConfirmed: { type: ['boolean', 'null'] },
+  downstreamRebuiltFactIds: nil({ type: 'array', maxItems: 64, items: fidSchema }),
+  note: nil(str(2048, false)),
+});
 const refinementConstraintsSchema = obj({
   startFactIds: nil(refinementFidList),
   targetFactIds: nil(refinementFidList),
@@ -981,6 +1021,11 @@ const proofRefinementSchema = obj({
   model: nil(dispatchProperties.model),
   thinkingLevel: nil(dispatchProperties.thinkingLevel),
   force: { type: ['boolean', 'null'] },
+  targetStatement: nil(str(32768, true)),
+  replacementMap: nil({ type: 'array', maxItems: 128, items: refinementReplacementItemSchema }),
+  commentary: nil(str(16384, false)),
+  outcome: nil({ type: 'string', enum: ['no_error', 'confirmed_error'] }),
+  confirmRevoke: { type: ['boolean', 'null'] },
 }, ['action', 'projectId']);
 const actionSchemas = { math_research: schemas.math_research, math_project: projectSchema, math_project_main: mainProjectSchema, math_subgoal: schemas.math_subgoal, math_goal: goalSchema, math_proof_refinement: proofRefinementSchema };
 const MAIN_GOAL_ACTIONS = ['status', 'resume', 'acknowledge', 'wait', 'continue_work', 'pause', 'stop', 'complete'];

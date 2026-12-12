@@ -60,7 +60,7 @@ document.body.innerHTML = `
         <aside id="fact-detail" class="fact-detail">
           <div class="muted">Click a node to inspect its statement, proof, and predecessors.</div>
         </aside>
-        ${workspaceMonitor ? '<aside id="proof-artifacts-panel" class="proof-artifacts-panel" hidden></aside>' : ''}
+        ${workspaceMonitor ? '<aside id="proof-artifacts-panel" class="proof-artifacts-panel" hidden></aside><aside id="proof-refinement-panel" class="proof-refinement-panel" hidden></aside>' : ''}
       </div>
     </section>
 

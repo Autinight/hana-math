@@ -523,12 +523,45 @@ function mergeGraphFacts(prevFacts, nodes) {
     return [n.id, n];
   }));
 }
+function refinementRoleStyle(role) {
+  switch (role) {
+    case 'added':
+      return { color: '#10b981', borderColor: '#047857', borderWidth: 2, opacity: 1 };
+    case 'replaced':
+      return { color: '#3b82f6', borderColor: '#1d4ed8', borderWidth: 2, opacity: 1 };
+    case 'pruned':
+      // Warm amber dashed — strictly distinct from red mathematical revocation (Revoke)
+      return { color: '#fef3c7', borderColor: '#d97706', borderWidth: 2, borderType: 'dashed', opacity: 0.85 };
+    case 'rewired':
+      return { color: '#8b5cf6', borderColor: '#6d28d9', borderWidth: 2, opacity: 1 };
+    case 'forbidden':
+      return { color: '#fee2e2', borderColor: '#dc2626', borderWidth: 2.5, opacity: 0.9 };
+    case 'retained':
+    default:
+      return { color: '#64748b', borderColor: '#475569', borderWidth: 1.2, opacity: 0.92 };
+  }
+}
+function refinementEdgeStyle(role) {
+  if (role === 'added') return { color: '#059669', width: 2, opacity: 0.92 };
+  if (role === 'pruned') return { color: '#d97706', width: 1.4, type: 'dashed', opacity: 0.72 };
+  return { color: '#64748b', width: 1.3, opacity: 0.72 };
+}
+function syncSidePanels(binding) {
+  const paPanel = $('#proof-artifacts-panel');
+  const prPanel = $('#proof-refinement-panel');
+  const detail = $('#fact-detail');
+  if (paPanel) paPanel.hidden = !binding.proofPanelOpen;
+  if (prPanel) prPanel.hidden = !binding.refinementPanelOpen;
+  if (detail) detail.hidden = Boolean(binding.proofPanelOpen || binding.refinementPanelOpen);
+}
 function renderGraphViewModeControls(binding) {
   const host = $('#graph-view-mode');
   if (!host) return;
   const pa = binding.proofArtifacts;
   const paState = binding.proofArtifactsState || null;
-  if (!pa && !paState) {
+  const pr = binding.proofRefinement;
+  const prState = binding.refinementState || null;
+  if (!pa && !paState && !pr && !prState) {
     host.hidden = true;
     host.replaceChildren();
     return;
@@ -537,7 +570,12 @@ function renderGraphViewModeControls(binding) {
   host.replaceChildren();
 
   const hasCanonical = Boolean(paState?.canonicalArtifact && Array.isArray(paState.canonicalArtifact.closureFactIds) && paState.canonicalArtifact.closureFactIds.length > 0);
-  const mode = (binding.graphViewMode === 'canonical' && hasCanonical) ? 'canonical' : 'research';
+  const hasRefinementOverlay = Boolean(binding.refinementOverlay && Array.isArray(binding.refinementOverlay.nodes) && binding.refinementOverlay.nodes.length > 0);
+  const mode = (binding.graphViewMode === 'refinement' && hasRefinementOverlay)
+    ? 'refinement'
+    : (binding.graphViewMode === 'canonical' && hasCanonical)
+      ? 'canonical'
+      : 'research';
 
   const group = el('span', 'graph-mode-group');
   const btnResearch = el('button', `graph-mode-btn${mode === 'research' ? ' active' : ''}`, 'Research Graph');
@@ -569,7 +607,22 @@ function renderGraphViewModeControls(binding) {
     binding.graphViewModeUserPinned = true;
     if (binding.graphData) renderGraph(binding, binding.graphData);
   };
-  group.append(btnResearch, btnCanon);
+
+  const btnRefine = el('button', `graph-mode-btn${mode === 'refinement' ? ' active' : ''}`, 'Refinement Graph');
+  btnRefine.type = 'button';
+  btnRefine.dataset.graphMode = 'refinement';
+  btnRefine.disabled = !hasRefinementOverlay;
+  btnRefine.setAttribute('aria-pressed', mode === 'refinement' ? 'true' : 'false');
+  btnRefine.title = hasRefinementOverlay
+    ? `精炼结构对比视图（绿=新增，蓝=替代，琥珀虚线=自然退出新版闭包 Prune/非撤销，灰=保留）`
+    : '暂无待审核的 Proof Diff 对比（在“证明精炼”面板选择任一待审核任务即可叠加）';
+  btnRefine.onclick = () => {
+    if (current !== binding || !hasRefinementOverlay) return;
+    binding.graphViewMode = 'refinement';
+    binding.graphViewModeUserPinned = true;
+    if (binding.graphData) renderGraph(binding, binding.graphData);
+  };
+  group.append(btnResearch, btnCanon, btnRefine);
   host.appendChild(group);
 
   if (pa) {
@@ -583,17 +636,41 @@ function renderGraphViewModeControls(binding) {
     toggleBtn.onclick = () => {
       if (current !== binding) return;
       binding.proofPanelOpen = !binding.proofPanelOpen;
-      const panel = $('#proof-artifacts-panel');
-      if (panel) panel.hidden = !binding.proofPanelOpen;
-      const detail = $('#fact-detail');
-      if (detail) detail.hidden = Boolean(binding.proofPanelOpen);
+      if (binding.proofPanelOpen) binding.refinementPanelOpen = false;
+      syncSidePanels(binding);
       renderGraphViewModeControls(binding);
       if (binding.proofPanelOpen && binding.scope?.projectId) void pa.refresh(binding.scope.projectId);
     };
     host.appendChild(toggleBtn);
   }
 
-  if (binding.proofArtifactsState?.canonicalArtifact?.currentValidity?.status === 'invalid') {
+  if (pr) {
+    const branchCount = Array.isArray(prState?.branches) ? prState.branches.length : 0;
+    const reviewReadyCount = Array.isArray(prState?.tasks) ? prState.tasks.filter(t => t.status === 'review_ready').length : 0;
+    const prOpen = Boolean(binding.refinementPanelOpen);
+    const label = reviewReadyCount > 0 ? `证明精炼 (${branchCount} · ${reviewReadyCount}待审)` : `证明精炼 (${branchCount})`;
+    const prBtn = el('button', `graph-mode-btn pr-drawer-toggle${prOpen ? ' active' : ''}`, label);
+    prBtn.type = 'button';
+    prBtn.dataset.action = 'toggle-proof-refinement';
+    prBtn.setAttribute('aria-pressed', prOpen ? 'true' : 'false');
+    prBtn.title = '打开 Proof Refinement 面板（创建精炼分支/任务、查看 Proof Diff 与 Prune 预览、用户显式确认合并）';
+    prBtn.onclick = () => {
+      if (current !== binding) return;
+      binding.refinementPanelOpen = !binding.refinementPanelOpen;
+      if (binding.refinementPanelOpen) binding.proofPanelOpen = false;
+      syncSidePanels(binding);
+      renderGraphViewModeControls(binding);
+      if (binding.refinementPanelOpen && binding.scope?.projectId) {
+        void pr.refresh(binding.scope.projectId);
+        void pa?.refresh?.(binding.scope.projectId);
+      }
+    };
+    host.appendChild(prBtn);
+  }
+
+  if (prState?.hasFrozenBranch) {
+    host.appendChild(el('span', 'tag pa-canon-invalid-warn', '⚠ 精炼发现原证明疑似错误并已冻结，请复核'));
+  } else if (binding.proofArtifactsState?.canonicalArtifact?.currentValidity?.status === 'invalid') {
     const warn = el('span', 'tag pa-canon-invalid-warn', '⚠ 当前主维护版本存在已撤销依赖，请复核后再继续精炼');
     host.appendChild(warn);
   }
@@ -706,22 +783,32 @@ function renderGraph(binding, d) {
     binding.subgoals = new Map(allSubgoals.map(s => [s.id, s]));
     binding.proofArtifacts?.setFacts?.(binding.facts, completionIds);
     renderGraphViewModeControls(binding);
+    const refinementOverlay = (binding.graphViewMode === 'refinement' && binding.refinementOverlay && Array.isArray(binding.refinementOverlay.nodes) && binding.refinementOverlay.nodes.length)
+      ? binding.refinementOverlay
+      : null;
+    const refinementNodeRoles = refinementOverlay ? new Map(refinementOverlay.nodes.map(n => [n.factId ?? n.id, n.diffRole])) : null;
+    const refinementEdgeRoles = refinementOverlay
+      ? new Map((refinementOverlay.edges || []).map(e => [`${e.from ?? e.source}->${e.to ?? e.target}`, e.diffRole]))
+      : null;
+    const refinementClosureSet = refinementNodeRoles ? new Set(refinementNodeRoles.keys()) : null;
     const canonicalArt = binding.proofArtifactsState?.canonicalArtifact || null;
-    const canonicalClosureSet = (binding.graphViewMode === 'canonical' && canonicalArt && Array.isArray(canonicalArt.closureFactIds) && canonicalArt.closureFactIds.length)
+    const canonicalClosureSet = (!refinementClosureSet && binding.graphViewMode === 'canonical' && canonicalArt && Array.isArray(canonicalArt.closureFactIds) && canonicalArt.closureFactIds.length)
       ? new Set(canonicalArt.closureFactIds)
       : null;
-    const isolatedHl = (!canonicalClosureSet && binding.highlightClosure?.mode === 'isolate' && Array.isArray(binding.highlightClosure.closureFactIds) && binding.highlightClosure.closureFactIds.length)
+    const isolatedHl = (!refinementClosureSet && !canonicalClosureSet && binding.highlightClosure?.mode === 'isolate' && Array.isArray(binding.highlightClosure.closureFactIds) && binding.highlightClosure.closureFactIds.length)
       ? binding.highlightClosure
       : null;
     const isolatedClosureSet = isolatedHl ? new Set(isolatedHl.closureFactIds) : null;
-    const activeSubsetSet = canonicalClosureSet || isolatedClosureSet;
+    const activeSubsetSet = refinementClosureSet || canonicalClosureSet || isolatedClosureSet;
     const canonicalRootSet = canonicalClosureSet ? new Set(canonicalArt.rootFactIds || []) : null;
     const isolatedRootSet = isolatedHl ? new Set(isolatedHl.rootFactIds || []) : null;
-    const subsetKey = canonicalClosureSet
-      ? `canonical:${canonicalArt.artifactId}`
-      : isolatedHl
-        ? `isolate:${isolatedHl.artifactId}`
-        : 'research';
+    const subsetKey = refinementOverlay
+      ? `refinement:${refinementOverlay.taskId}`
+      : canonicalClosureSet
+        ? `canonical:${canonicalArt.artifactId}`
+        : isolatedHl
+          ? `isolate:${isolatedHl.artifactId}`
+          : 'research';
     const subsetChanged = binding.lastGraphSubsetKey !== undefined && binding.lastGraphSubsetKey !== subsetKey;
     binding.lastGraphSubsetKey = subsetKey;
     const displayFactNodes = activeSubsetSet
@@ -800,11 +887,14 @@ function renderGraph(binding, d) {
       const isIsolatedRoot = Boolean(isolatedRootSet?.has(n.id));
       const isHighlightRoot = Boolean(highlightRootSet?.has(n.id));
       const isCompletion = isCanonicalRoot || isIsolatedRoot || isHighlightRoot || binding.completionFactSet.has(n.id);
-      const baseStyle = factItemStyle(dp, maxD, palette, { isSeed, isImported, isCompletion });
-      const dimmed = highlightClosureSet && !highlightClosureSet.has(n.id);
+      const diffRole = refinementNodeRoles?.get(n.id) || null;
+      const baseStyle = diffRole
+        ? refinementRoleStyle(diffRole)
+        : factItemStyle(dp, maxD, palette, { isSeed, isImported, isCompletion });
+      const dimmed = !diffRole && highlightClosureSet && !highlightClosureSet.has(n.id);
       const itemStyle = dimmed
         ? { ...baseStyle, opacity: 0.18 }
-        : (highlightClosureSet && highlightClosureSet.has(n.id)
+        : (!diffRole && highlightClosureSet && highlightClosureSet.has(n.id)
           ? { ...baseStyle, borderColor: palette.completionLabel || '#b45309', borderWidth: isHighlightRoot ? 2.5 : 1.5, opacity: 1 }
           : baseStyle);
       const completionIdx = isCompletion ? completionIds.indexOf(n.id) : -1;
@@ -846,6 +936,10 @@ function renderGraph(binding, d) {
       });
     }
     const links = displayFactEdges.map((e) => {
+      if (refinementEdgeRoles) {
+        const er = refinementEdgeRoles.get(`${e.source}->${e.target}`) || 'retained';
+        return { source: e.source, target: e.target, lineStyle: refinementEdgeStyle(er) };
+      }
       if (!highlightClosureSet) return { source: e.source, target: e.target };
       const inClosure = highlightClosureSet.has(e.source) && highlightClosureSet.has(e.target);
       return {
@@ -923,13 +1017,15 @@ function renderGraph(binding, d) {
       attachWorkspaceGraphClick(binding);
     }
     const activeCount = allSubgoals.filter(s => s.status === 'active').length;
-    $('#graph-stat').textContent = canonicalClosureSet
-      ? `Canonical Proof (${canonicalArt.displayVersion}) · ${displayFactNodes.length}/${d.nodes.length} facts · ${displayFactEdges.length} edges · depth ${canonicalArt.maxDepth ?? d.max_depth}`
-      : isolatedHl
-        ? `仅看闭包 (${isolatedHl.title || isolatedHl.artifactId}) · ${displayFactNodes.length}/${d.nodes.length} facts · ${displayFactEdges.length} edges${isolatedHl.maxDepth != null ? ` · depth ${isolatedHl.maxDepth}` : ''}`
-        : (allSubgoals.length
-          ? `${d.nodes.length} facts · ${d.edges.length} edges · max depth ${d.max_depth} · ${activeCount} active / ${allSubgoals.length} subgoals`
-          : `${d.nodes.length} facts · ${d.edges.length} edges · max depth ${d.max_depth}`);
+    $('#graph-stat').textContent = refinementOverlay
+      ? `Refinement Graph (${refinementOverlay.branchName}) · 绿=新增(${refinementOverlay.metrics?.addedCount ?? 0}) · 琥珀虚线=自然退出闭包 Prune(${refinementOverlay.pruneCount ?? 0}, 非撤销) · 灰=保留`
+      : canonicalClosureSet
+        ? `Canonical Proof (${canonicalArt.displayVersion}) · ${displayFactNodes.length}/${d.nodes.length} facts · ${displayFactEdges.length} edges · depth ${canonicalArt.maxDepth ?? d.max_depth}`
+        : isolatedHl
+          ? `仅看闭包 (${isolatedHl.title || isolatedHl.artifactId}) · ${displayFactNodes.length}/${d.nodes.length} facts · ${displayFactEdges.length} edges${isolatedHl.maxDepth != null ? ` · depth ${isolatedHl.maxDepth}` : ''}`
+          : (allSubgoals.length
+            ? `${d.nodes.length} facts · ${d.edges.length} edges · max depth ${d.max_depth} · ${activeCount} active / ${allSubgoals.length} subgoals`
+            : `${d.nodes.length} facts · ${d.edges.length} edges · max depth ${d.max_depth}`);
     resizeGraphChart(binding);
 }
 function canPickWorkspaceFact(binding) {
@@ -1298,7 +1394,7 @@ function unmountDashboard(binding) {
   setProjectBadge('');
   for (const selector of ['#project-badge', '#refresh-note', '#ov-cards', '#ov-workers', '#ov-channels', '#ov-authors',
     '#ov-verdicts', '#graph', '#graph-view-mode', '#graph-subgoal-controls', '#graph-stat', '#mem-subtabs', '#mem-filters', '#mem-list']) $(selector)?.replaceChildren();
-  for (const hiddenSel of ['#ov-workers-panel', '#graph-view-mode', '#graph-subgoal-controls', '#mem-filters', '#proof-artifacts-panel']) {
+  for (const hiddenSel of ['#ov-workers-panel', '#graph-view-mode', '#graph-subgoal-controls', '#mem-filters', '#proof-artifacts-panel', '#proof-refinement-panel']) {
     const node = $(hiddenSel);
     if (node) node.hidden = true;
   }
@@ -1351,8 +1447,9 @@ function workspaceGraph(binding, data) {
     binding.layout = layout;
     // When the project's Fact Graph changes (e.g. after fact_revoke or new verified fact),
     // refresh Proof Artifacts so live currentValidity updates immediately on screen.
-    if (hadPreviousLayout && binding.proofArtifacts && binding.scope?.projectId) {
-      void binding.proofArtifacts.refresh(binding.scope.projectId);
+    if (hadPreviousLayout && binding.scope?.projectId) {
+      if (binding.proofArtifacts) void binding.proofArtifacts.refresh(binding.scope.projectId);
+      if (binding.proofRefinement && binding.refinementPanelOpen) void binding.proofRefinement.refresh(binding.scope.projectId);
     }
   } else {
     binding.graphData = data;
@@ -1492,7 +1589,7 @@ function workspaceMemory(binding, data, channel, entries, changes) {
 
 // Explicitly mounted by the workspace page; the old card and both document
 // Previews continue to use mountDashboard's independent modes.
-export function mountWorkspaceDashboard(onSelect, { fetchFact, selectProject, proofArtifacts = null } = {}) {
+export function mountWorkspaceDashboard(onSelect, { fetchFact, selectProject, proofArtifacts = null, proofRefinement = null } = {}) {
   if (typeof onSelect !== 'function') throw new TypeError('Workspace dashboard requires a selection sink');
   if (current) unmountDashboard(current);
   const links = [...document.querySelectorAll('.nav-link')];
@@ -1509,6 +1606,10 @@ export function mountWorkspaceDashboard(onSelect, { fetchFact, selectProject, pr
     proofArtifacts,
     proofArtifactsState: null,
     proofPanelOpen: false,
+    proofRefinement,
+    refinementState: null,
+    refinementOverlay: null,
+    refinementPanelOpen: false,
     graphViewMode: 'research',
     graphViewModeUserPinned: false,
     highlightClosure: null,
@@ -1520,6 +1621,8 @@ export function mountWorkspaceDashboard(onSelect, { fetchFact, selectProject, pr
   binding = current = newBinding();
   const paHost = $('#proof-artifacts-panel');
   if (proofArtifacts && paHost) proofArtifacts.mount(paHost);
+  const prHost = $('#proof-refinement-panel');
+  if (proofRefinement && prHost) proofRefinement.mount(prHost);
   function renderProjectSwitcher() {
     const bar = $('#project-switcher');
     if (!bar) return;
@@ -1583,9 +1686,10 @@ export function mountWorkspaceDashboard(onSelect, { fetchFact, selectProject, pr
     if (tab === 'overview') renderOverview(data, project, binding, scope.projectId);
     if (tab === 'graph') {
       workspaceGraph(binding, data);
-      if (proofArtifacts && lastProofRefreshProjectId !== scope.projectId) {
+      if ((proofArtifacts || proofRefinement) && lastProofRefreshProjectId !== scope.projectId) {
         lastProofRefreshProjectId = scope.projectId;
-        void proofArtifacts.refresh(scope.projectId);
+        void proofArtifacts?.refresh?.(scope.projectId);
+        void proofRefinement?.refresh?.(scope.projectId);
       }
     }
     if (tab === 'memory') workspaceMemory(binding, data, channel, entries, changes);
@@ -1629,12 +1733,35 @@ export function mountWorkspaceDashboard(onSelect, { fetchFact, selectProject, pr
   }, setHighlightClosure(hl) {
     if (current !== binding) return;
     binding.highlightClosure = hl || null;
-    if (hl && binding.graphViewMode === 'canonical') {
+    if (hl && (binding.graphViewMode === 'canonical' || binding.graphViewMode === 'refinement')) {
       binding.graphViewMode = 'research';
       binding.graphViewModeUserPinned = true;
     }
     renderGraphViewModeControls(binding);
     if (binding.graphData && binding.tab === 'graph') renderGraph(binding, binding.graphData);
+  }, setRefinementState(prState) {
+    if (current !== binding) return;
+    binding.refinementState = prState || null;
+    renderGraphViewModeControls(binding);
+  }, setRefinementOverlay(overlay) {
+    if (current !== binding) return;
+    binding.refinementOverlay = overlay || null;
+    if (overlay && overlay.nodes?.length) {
+      binding.graphViewMode = 'refinement';
+      binding.graphViewModeUserPinned = true;
+    } else if (!overlay && binding.graphViewMode === 'refinement') {
+      binding.graphViewMode = 'research';
+    }
+    renderGraphViewModeControls(binding);
+    if (binding.graphData && binding.tab === 'graph') renderGraph(binding, binding.graphData);
+  }, openRefinementForArtifact(artifact) {
+    if (current !== binding || !proofRefinement) return;
+    binding.proofPanelOpen = false;
+    binding.refinementPanelOpen = true;
+    syncSidePanels(binding);
+    proofRefinement.prefillBranchFromArtifact?.(artifact);
+    renderGraphViewModeControls(binding);
+    if (binding.scope?.projectId) void proofRefinement.refresh(binding.scope.projectId);
   }, getTab, dispose() {
     if (current !== binding) return;
     lastProofRefreshProjectId = null;

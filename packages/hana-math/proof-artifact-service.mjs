@@ -705,6 +705,29 @@ export function createProofArtifactService({
             verifierSessionId: validatedAttestation.verifierSessionId,
           };
           targetCoverageVerified = true;
+        } else if (isPlainObject(input.refinementMetadata) && typeof input.refinementMetadata.baseArtifactId === 'string'
+          && parentArtifactIds.includes(input.refinementMetadata.baseArtifactId)) {
+          // Refinement merge of an already-verified goal_proof:
+          // The parent artifact MUST already have coversOriginalGoal === true with the exact same normalized targetStatement,
+          // AND the newly Verifier-accepted concludingFactId MUST match targetStatement verbatim!
+          const parentRec = await readArtifactRecord(projectId, input.refinementMetadata.baseArtifactId);
+          const parentNormTarget = normalizeStatement(parentRec.targetStatement || '');
+          check(parentRec.artifactKind === 'goal_proof' && parentRec.coversOriginalGoal === true
+            && parentNormTarget.length > 0 && parentNormTarget === normTarget,
+          'PROOF_TARGET_COVERAGE_UNVERIFIED',
+          'Refinement merge cannot alter original Goal statement or promote a non-goal_proof parent to goal_proof.');
+          check(statementExactMatch, 'PROOF_TARGET_COVERAGE_UNVERIFIED',
+            'Refined concluding fact statement does not match original Goal targetStatement and has no Verifier coverage attestation.');
+          coverageEvidence = {
+            basis: 'refined_goal_proof_exact_statement',
+            goalId: projectInfo.goalId ?? parentRec.goalId ?? null,
+            baseArtifactId: parentRec.artifactId,
+            concludingFactId: resolvedConcludingFactId,
+            concludingFactSha256: concludingFact.sha256,
+            targetStatementSha256,
+            statementExactMatch: true,
+          };
+          targetCoverageVerified = true;
         } else {
           check(inGoalCompletion, 'PROOF_TARGET_COVERAGE_UNVERIFIED',
             `Fact ${resolvedConcludingFactId} is not in authoritative Goal completion facts (${authoritativeCompletionIds.length ? authoritativeCompletionIds.join(', ') : 'none recorded'}) and has no Verifier coverage attestation. Extract an independent_result or bind Goal completion evidence.`);
@@ -753,6 +776,23 @@ export function createProofArtifactService({
       }
 
       const existingFamily = idx.families[artifactFamilyId] || null;
+
+      // Phase 3C atomic concurrency guard: re-verify lineage baseline & canonical pointer under lock!
+      if (input.expectedFamilyHeadId !== undefined && input.expectedFamilyHeadId !== null) {
+        const liveHead = existingFamily?.currentArtifactId ?? null;
+        check(liveHead === input.expectedFamilyHeadId,
+          'REFINEMENT_BASELINE_CONFLICT',
+          `Lineage ${artifactFamilyId} head changed concurrently (expected ${input.expectedFamilyHeadId}, found ${liveHead || 'none'})`,
+          { artifactFamilyId, expectedFamilyHeadId: input.expectedFamilyHeadId, currentHeadId: liveHead });
+      }
+      if (input.expectedCanonicalArtifactId !== undefined) {
+        const liveCanon = idx.canonicalArtifactId ?? null;
+        check(liveCanon === input.expectedCanonicalArtifactId,
+          'REFINEMENT_BASELINE_CONFLICT',
+          `Canonical pointer changed concurrently (expected ${input.expectedCanonicalArtifactId || 'none'}, found ${liveCanon || 'none'})`,
+          { expectedCanonicalArtifactId: input.expectedCanonicalArtifactId, currentCanonicalArtifactId: liveCanon });
+      }
+
       const existingCount = existingFamily ? existingFamily.artifactIds.length : 0;
       const displayVersion = requestedDisplayVersion || nextDisplayVersion(existingCount);
       const artifactId = makeArtifactId();
@@ -761,6 +801,14 @@ export function createProofArtifactService({
       const effectiveParents = parentArtifactIds.length > 0
         ? parentArtifactIds
         : (existingFamily?.currentArtifactId ? [existingFamily.currentArtifactId] : []);
+
+      const preserveFamilyCurrent = input.preserveFamilyCurrent === true;
+      const replacementMap = Array.isArray(input.replacementMap) || isPlainObject(input.replacementMap)
+        ? structuredClone(input.replacementMap)
+        : {};
+      const refinementMetadata = isPlainObject(input.refinementMetadata)
+        ? structuredClone(input.refinementMetadata)
+        : null;
 
       const coversOriginalGoal = artifactKind === 'goal_proof' && targetCoverageVerified === true;
       const artifact = {
@@ -780,7 +828,8 @@ export function createProofArtifactService({
         parentArtifactIds: effectiveParents,
         rootFactIds: [...extracted.rootFactIds],
         proofManifest: structuredClone(extracted.proofManifest),
-        replacementMap: {},
+        replacementMap,
+        ...(refinementMetadata ? { refinementMetadata } : {}),
         facts,
         edges: Array.isArray(extracted.edges) ? extracted.edges : [],
         definitions: isPlainObject(extracted.definitions) ? extracted.definitions : {},
@@ -812,7 +861,7 @@ export function createProofArtifactService({
           artifactKind,
           title: artifact.title,
           targetStatement: artifact.targetStatement,
-          currentArtifactId: artifactKind === 'independent_result' ? artifactId : (promotedCanonical ? artifactId : null),
+          currentArtifactId: preserveFamilyCurrent ? null : (artifactKind === 'independent_result' ? artifactId : (promotedCanonical ? artifactId : null)),
           artifactIds: [artifactId],
           createdAt,
           updatedAt: createdAt,
@@ -820,7 +869,7 @@ export function createProofArtifactService({
       } else {
         idx.families[artifactFamilyId].artifactIds.push(artifactId);
         idx.families[artifactFamilyId].updatedAt = createdAt;
-        if (artifactKind === 'independent_result' || promotedCanonical) {
+        if (!preserveFamilyCurrent && (artifactKind === 'independent_result' || promotedCanonical)) {
           idx.families[artifactFamilyId].currentArtifactId = artifactId;
         }
       }
@@ -831,7 +880,9 @@ export function createProofArtifactService({
       }
 
       idx.history.push({
-        event: promotedCanonical ? 'extract_and_promote_canonical' : 'extract',
+        event: preserveFamilyCurrent
+          ? 'save_alternative'
+          : (promotedCanonical ? 'extract_and_promote_canonical' : 'extract'),
         artifactId,
         artifactFamilyId,
         artifactKind,

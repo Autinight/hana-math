@@ -66,7 +66,7 @@
 
 ## Phase 3：安全替代、重算闭包与原子合并
 
-- [ ] **3A. 下游重建（V1 默认）、传递禁用检查与全图防环**
+- [x] **3A. 下游重建（V1 默认）、传递禁用检查与全图防环**
   - V1 优先落地**重建受影响下游 Fact 并重过 Verifier** 的安全路径（暂缓高风险的通用接口替代证书，严禁仅靠 ID 映射绕过 Verifier）。
   - 实现合并前强制完整性检查器：
     - 目标覆盖检查（必须存在直接覆盖 `targetStatement` 的已验根事实）；
@@ -77,12 +77,12 @@
   - 发现原规范证明存在实质数学错误时：自动冻结受影响合并，切换至复核与 `fact_revoke` 流程，并如实更新受影响 Artifact 的 `currentValidity` 与项目状态。
   - **验收**：覆盖未验 Fact、新增未证假设、循环依赖、间接引用 `Forbid` 节点、多谱系基线冲突与原证明错误冻结 6 类负向用例全绿。
 
-- [ ] **3B. 重算闭包 $\operatorname{Cl}_{V_1}(R_{V_1})$ 自然精简与 `Proof Diff` 报告**
+- [x] **3B. 重算闭包 $\operatorname{Cl}_{V_1}(R_{V_1})$ 自然精简与 `Proof Diff` 报告**
   - 新证明路径过验后，基于新根集 $R_{V_1}$ 确定性重算 $\operatorname{Cl}_{V_1}(R_{V_1})$，自动生成自然退出集合 $\mathcal{P} = \operatorname{Cl}_{V_0}(R_{V_0}) \setminus \operatorname{Cl}_{V_1}(R_{V_1})$ 与 `Prune Preview`（不修改/删除任何底层 Fact）。
   - 生成结构化 `Proof Diff`：结构分类（`Added / Removed / Replaced / Retained / Rewired / Strengthened / Weakened / New Assumptions / External Dependencies`）、量化指标表（闭包 Fact 数、最大深度、外部定理数、新增/退出数）以及 Main 独立文字质量评述（不合并为单一自动决策分数）。
   - **验收**：`Proof Diff` 与 `Prune Preview` 确定性测试通过，验证旧 Fact 与历史 Artifact 完整可查。
 
-- [ ] **3C. 用户确认决策、原子切版与看板 `Refinement Graph`**
+- [x] **3C. 用户确认决策、原子切版与看板 `Refinement Graph`**
   - 实现 `Review Ready` 阶段全量用户决策：`Merge & Promote`（在持锁原子切换指针前**再次实时复核依赖有效性与谱系基线指针未变**，绝不盲信先前生成的验证报告）、`Save Alternative`（保留为非规范有效版本，不动当前指针）、`Continue Refinement`、`Pause`、`Abandon`。
   - 在 [packages/hana-math/ui/dashboard/app.js](../packages/hana-math/ui/dashboard/app.js) 新增 **`Refinement Graph`** 视图（高亮新增/替换/退出节点差异）、`Proof Diff` 审阅面板与任务创建交互；界面上严格隔离 `Prune` 与 `Revoke` 的视觉、文案与确认弹窗。
   - **验收**：原子切版故障注入测试、**撤销与合并并发测试**（候选版过检后关键 Fact 被撤销，此时确认合并必须被实时阻断）、Alternative 保留测试与看板 UI 交互测试全绿。

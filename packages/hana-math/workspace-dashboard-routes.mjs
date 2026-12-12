@@ -3,6 +3,7 @@ import { dashboardHeaders, dashboardSelection } from './dashboard-request.mjs';
 import { validTerminalEnd, validSnapshotName } from './terminal-dashboard-read.mjs';
 import { id, livePaths, LIVE_APP } from './ui/dashboard/live-protocol.mjs';
 import { ARTIFACT_ID_RE } from './proof-artifact-service.mjs';
+import { BRANCH_ID_RE, TASK_ID_RE } from './proof-refinement-service.mjs';
 import { buildProofArtifactZip } from './proof-artifact-export.mjs';
 
 const PREFIX = '/workspace-monitor';
@@ -159,27 +160,63 @@ export function registerWorkspaceDashboardRoutes(app, dashboard) {
   const ARTIFACT_GET_PATH = new RegExp(`^${PREFIX}/api/proof-artifacts/(pa-[0-9a-f]{12})$`);
   const ARTIFACT_EXPORT_PATH = new RegExp(`^${PREFIX}/api/proof-artifacts/(pa-[0-9a-f]{12})/export$`);
   const ARTIFACT_RESTORE_PATH = new RegExp(`^${PREFIX}/api/proof-artifacts/(pa-[0-9a-f]{12})/restore$`);
+  const REFINEMENT_DECISION_PATH = new RegExp(`^${PREFIX}/api/proof-refinement/tasks/(rt-[0-9a-f]{12})/decision$`);
+  const REFINEMENT_RESOLVE_ERROR_PATH = new RegExp(`^${PREFIX}/api/proof-refinement/branches/(rb-[0-9a-f]{12})/resolve-error$`);
   const EXTRACT_ALLOWED_KEYS = new Set([
     'artifactKind', 'rootFactIds', 'targetStatement', 'title', 'description',
     'artifactFamilyId', 'displayVersion', 'parentArtifactIds', 'setCanonical',
     'concludingFactId', 'coverageBasis', 'missingConcludingFact', 'rootDirectlyCoversTarget',
   ]);
+  const REFINEMENT_BRANCH_KEYS = new Set(['baseArtifactId', 'name', 'objective']);
+  const REFINEMENT_TASK_KEYS = new Set(['branchId', 'type', 'objective', 'constraints', 'taskBudget']);
+  const REFINEMENT_DECISION_KEYS = new Set(['decision', 'confirmed', 'promoteCanonical', 'reason']);
+  const REFINEMENT_RESOLVE_ERROR_KEYS = new Set(['outcome', 'reason', 'confirmRevoke']);
   const proofErrorStatus = (errCode) => {
     switch (errCode) {
       case 'PROOF_ARTIFACT_INVALID_INPUT':
       case 'PROOF_TARGET_COVERAGE_INCOMPLETE':
       case 'PROOF_TARGET_COVERAGE_UNVERIFIED':
+      case 'PROOF_RESTORE_CONFIRMATION_REQUIRED':
+      case 'REFINEMENT_INVALID_INPUT':
+      case 'REFINEMENT_SCOPE_CONFLICT':
+      case 'REFINEMENT_SCOPE_FACT_OUT_OF_CLOSURE':
+      case 'REFINEMENT_SCOPE_TRANSITIVE_CONFLICT':
+      case 'REFINEMENT_SCOPE_METHOD_CONFLICT':
+      case 'REFINEMENT_REPLACEMENT_INCOMPATIBLE':
+      case 'REFINEMENT_UNCONFIRMED_ASSUMPTIONS':
+      case 'REFINEMENT_CANDIDATE_EMPTY':
+      case 'REFINEMENT_CANDIDATE_UNVERIFIED':
+      case 'REFINEMENT_CANDIDATE_OUT_OF_SCOPE':
+      case 'REFINEMENT_FORBIDDEN_IN_CLOSURE':
+      case 'REFINEMENT_PRESERVED_FACT_MISSING':
+      case 'REFINEMENT_REPLACEMENT_NOT_IN_CLOSURE':
+      case 'REFINEMENT_CONFIRMATION_REQUIRED':
         return 400;
       case 'PROOF_GOAL_REQUIRES_COMPLETED_PROJECT':
       case 'PROOF_CANONICAL_REQUIRES_GOAL_PROOF':
+      case 'REFINEMENT_PROJECT_GOAL_ACTIVE':
+      case 'REFINEMENT_MERGE_REQUIRES_USER_APPROVAL':
         return 403;
       case 'PROOF_ARTIFACT_NOT_FOUND':
       case 'PROOF_FACT_MISSING':
+      case 'REFINEMENT_BRANCH_NOT_FOUND':
+      case 'REFINEMENT_TASK_NOT_FOUND':
         return 404;
       case 'PROOF_ARTIFACT_RESTORE_BLOCKED_INVALID':
       case 'PROOF_FACT_REVOKED':
       case 'PROOF_FACT_TAMPERED':
       case 'PROOF_DEPENDENCY_CYCLE':
+      case 'REFINEMENT_BASELINE_INVALID':
+      case 'REFINEMENT_BASELINE_CONFLICT':
+      case 'REFINEMENT_DEPENDENCY_CYCLE':
+      case 'REFINEMENT_FROZEN_ORIGINAL_ERROR':
+      case 'REFINEMENT_MERGE_BLOCKED_REVOKED':
+      case 'REFINEMENT_CANDIDATE_INVALID':
+      case 'REFINEMENT_CONCURRENCY_LIMIT':
+      case 'REFINEMENT_INVALID_TRANSITION':
+      case 'REFINEMENT_BRANCH_CLOSED':
+      case 'REFINEMENT_REVIEW_REQUIRED':
+      case 'REFINEMENT_NOT_FROZEN':
         return 409;
       default:
         return 500;
@@ -312,6 +349,130 @@ export function registerWorkspaceDashboardRoutes(app, dashboard) {
         return packet(result, 200);
       } catch (error) {
         return proofErrPacket(error, 'PROOF_ARTIFACT_RESTORE_FAILED');
+      }
+    });
+  }
+
+  // --- Phase 3C: Proof Refinement Dashboard Routes (strictly local-host scopedUi gate) ---
+  app.get(`${PREFIX}/api/proof-refinement`, async c => {
+    const request = c.req.raw, signal = request.signal;
+    const stamp = c.get('appRequestContext');
+    const guard = () => signal?.aborted === false && c.get('appRequestContext') === stamp && scopedUi(stamp);
+    if (!guard()) return packet(unavailable, 403);
+    const url = new URL(request.url);
+    if (request.method !== 'GET') return packet(unavailable, 405);
+    if (url.pathname !== `${PREFIX}/api/proof-refinement` || url.search || request.body !== null) return packet(unavailable, 400);
+    if (typeof dashboard?.getProofRefinementState !== 'function') return packet(unavailable, 503);
+    try {
+      const result = await dashboard.getProofRefinementState(guard, stamp.principal.credentialId);
+      if (!guard()) return packet(unavailable, 403);
+      if (result?.state === 'unavailable') return packet(unavailable, 409);
+      return packet(result, 200);
+    } catch (error) {
+      return proofErrPacket(error, 'REFINEMENT_STATE_FAILED');
+    }
+  });
+
+  if (typeof app.post === 'function') {
+    app.post(`${PREFIX}/api/proof-refinement/branches`, async c => {
+      const request = c.req.raw, signal = request.signal;
+      const stamp = c.get('appRequestContext');
+      const guard = () => signal?.aborted === false && c.get('appRequestContext') === stamp && scopedUi(stamp);
+      if (!guard()) return packet(unavailable, 403);
+      const url = new URL(request.url);
+      if (request.method !== 'POST') return packet(unavailable, 405);
+      if (url.pathname !== `${PREFIX}/api/proof-refinement/branches` || url.search) return packet(unavailable, 400);
+      let body;
+      try { body = await request.json(); } catch { return packet(unavailable, 400); }
+      if (!guard()) return packet(unavailable, 403);
+      if (!body || typeof body !== 'object' || Array.isArray(body)) return packet(unavailable, 400);
+      const keys = Object.keys(body);
+      if (keys.length === 0 || !keys.every(k => REFINEMENT_BRANCH_KEYS.has(k))) return packet(unavailable, 400);
+      if (typeof dashboard?.createRefinementBranch !== 'function') return packet(unavailable, 503);
+      try {
+        const result = await dashboard.createRefinementBranch(body, guard, stamp.principal.credentialId);
+        if (!guard()) return packet(unavailable, 403);
+        if (result?.state === 'unavailable') return packet(unavailable, 409);
+        return packet(result, 200);
+      } catch (error) {
+        return proofErrPacket(error, 'REFINEMENT_BRANCH_CREATE_FAILED');
+      }
+    });
+
+    app.post(`${PREFIX}/api/proof-refinement/tasks`, async c => {
+      const request = c.req.raw, signal = request.signal;
+      const stamp = c.get('appRequestContext');
+      const guard = () => signal?.aborted === false && c.get('appRequestContext') === stamp && scopedUi(stamp);
+      if (!guard()) return packet(unavailable, 403);
+      const url = new URL(request.url);
+      if (request.method !== 'POST') return packet(unavailable, 405);
+      if (url.pathname !== `${PREFIX}/api/proof-refinement/tasks` || url.search) return packet(unavailable, 400);
+      let body;
+      try { body = await request.json(); } catch { return packet(unavailable, 400); }
+      if (!guard()) return packet(unavailable, 403);
+      if (!body || typeof body !== 'object' || Array.isArray(body)) return packet(unavailable, 400);
+      const keys = Object.keys(body);
+      if (keys.length === 0 || !keys.every(k => REFINEMENT_TASK_KEYS.has(k))) return packet(unavailable, 400);
+      if (typeof dashboard?.createRefinementTask !== 'function') return packet(unavailable, 503);
+      try {
+        const result = await dashboard.createRefinementTask(body, guard, stamp.principal.credentialId);
+        if (!guard()) return packet(unavailable, 403);
+        if (result?.state === 'unavailable') return packet(unavailable, 409);
+        return packet(result, 200);
+      } catch (error) {
+        return proofErrPacket(error, 'REFINEMENT_TASK_CREATE_FAILED');
+      }
+    });
+
+    app.post(`${PREFIX}/api/proof-refinement/tasks/:taskId/decision`, async c => {
+      const request = c.req.raw, signal = request.signal;
+      const stamp = c.get('appRequestContext');
+      const guard = () => signal?.aborted === false && c.get('appRequestContext') === stamp && scopedUi(stamp);
+      if (!guard()) return packet(unavailable, 403);
+      const url = new URL(request.url);
+      if (request.method !== 'POST') return packet(unavailable, 405);
+      const match = REFINEMENT_DECISION_PATH.exec(url.pathname);
+      if (!match || !TASK_ID_RE.test(match[1]) || url.search) return packet(unavailable, 400);
+      let body;
+      try { body = await request.json(); } catch { return packet(unavailable, 400); }
+      if (!guard()) return packet(unavailable, 403);
+      if (!body || typeof body !== 'object' || Array.isArray(body)) return packet(unavailable, 400);
+      const keys = Object.keys(body);
+      if (keys.length === 0 || !keys.every(k => REFINEMENT_DECISION_KEYS.has(k))) return packet(unavailable, 400);
+      if (typeof dashboard?.decideRefinementTask !== 'function') return packet(unavailable, 503);
+      try {
+        const result = await dashboard.decideRefinementTask(match[1], body, guard, stamp.principal.credentialId);
+        if (!guard()) return packet(unavailable, 403);
+        if (result?.state === 'unavailable') return packet(unavailable, 409);
+        return packet(result, 200);
+      } catch (error) {
+        return proofErrPacket(error, 'REFINEMENT_DECISION_FAILED');
+      }
+    });
+
+    app.post(`${PREFIX}/api/proof-refinement/branches/:branchId/resolve-error`, async c => {
+      const request = c.req.raw, signal = request.signal;
+      const stamp = c.get('appRequestContext');
+      const guard = () => signal?.aborted === false && c.get('appRequestContext') === stamp && scopedUi(stamp);
+      if (!guard()) return packet(unavailable, 403);
+      const url = new URL(request.url);
+      if (request.method !== 'POST') return packet(unavailable, 405);
+      const match = REFINEMENT_RESOLVE_ERROR_PATH.exec(url.pathname);
+      if (!match || !BRANCH_ID_RE.test(match[1]) || url.search) return packet(unavailable, 400);
+      let body;
+      try { body = await request.json(); } catch { return packet(unavailable, 400); }
+      if (!guard()) return packet(unavailable, 403);
+      if (!body || typeof body !== 'object' || Array.isArray(body)) return packet(unavailable, 400);
+      const keys = Object.keys(body);
+      if (keys.length === 0 || !keys.every(k => REFINEMENT_RESOLVE_ERROR_KEYS.has(k))) return packet(unavailable, 400);
+      if (typeof dashboard?.resolveRefinementError !== 'function') return packet(unavailable, 503);
+      try {
+        const result = await dashboard.resolveRefinementError(match[1], body, guard, stamp.principal.credentialId);
+        if (!guard()) return packet(unavailable, 403);
+        if (result?.state === 'unavailable') return packet(unavailable, 409);
+        return packet(result, 200);
+      } catch (error) {
+        return proofErrPacket(error, 'REFINEMENT_ERROR_RESOLVE_FAILED');
       }
     });
   }

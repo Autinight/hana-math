@@ -12,6 +12,11 @@ import path from 'node:path';
 import { contextId } from './context-service.mjs';
 import { createProjectCoreAccess, PROJECT_CORE_STATE_PERSISTED } from './project-core-access.mjs';
 import { ARTIFACT_ID_RE } from './proof-artifact-service.mjs';
+import {
+  normalizeReplacementMap,
+  validateCandidateClosure,
+  computeProofDiff,
+} from './proof-refinement-diff.mjs';
 
 export const REFINEMENT_SCHEMA_VERSION = 1;
 export const BRANCH_ID_RE = /^rb-[a-f0-9]{12}$/;
@@ -849,6 +854,9 @@ export function createProofRefinementService({
       const idx = await readIndex(projectId);
       const branch = await readBranch(projectId, branchId);
       check(branch.status === 'open', 'REFINEMENT_BRANCH_CLOSED', `Branch ${branchId} is ${branch.status}`);
+      check(!branch.errorFreeze?.frozen, 'REFINEMENT_FROZEN_ORIGINAL_ERROR',
+        `Refinement branch ${branchId} is frozen due to reported original-proof error (${branch.errorFreeze?.status}); resolve review before creating new tasks.`,
+        { errorFreeze: branch.errorFreeze });
       const { artifact } = await assertRefinementEntryGate(projectId, branch.baseArtifactId);
 
       // Default targetFactIds to baseline artifact's rootFactIds if omitted
@@ -948,6 +956,9 @@ export function createProofRefinementService({
 
       // Entering active execution ('running' or 'validating') enforces entry gate + V1 concurrency cap + scope validation!
       if (ACTIVE_REFINEMENT_STATUSES.has(toStatus)) {
+        check(!branch.errorFreeze?.frozen, 'REFINEMENT_FROZEN_ORIGINAL_ERROR',
+          `Refinement branch ${branch.branchId} is frozen due to reported original-proof error (${branch.errorFreeze?.status}); resolve review before running tasks.`,
+          { errorFreeze: branch.errorFreeze });
         const { artifact } = await assertRefinementEntryGate(projectId, branch.baseArtifactId);
         const otherActive = Object.values(idx.tasks).filter(
           (t) => t.taskId !== taskId && ACTIVE_REFINEMENT_STATUSES.has(t.status),
@@ -1322,6 +1333,670 @@ export function createProofRefinementService({
     });
   }
 
+  function mapCoreExtractError(err) {
+    const coreCode = err?.coreError?.code || err?.code;
+    const msg = err?.coreError?.message || err?.message || 'Core closure extraction failed';
+    if (coreCode === 'fact_revoked' || coreCode === 'PROOF_FACT_REVOKED') {
+      return fail('REFINEMENT_MERGE_BLOCKED_REVOKED', msg, { coreCode });
+    }
+    if (coreCode === 'fact_missing' || coreCode === 'not_found' || coreCode === 'PROOF_FACT_MISSING') {
+      return fail('REFINEMENT_CANDIDATE_UNVERIFIED', msg, { coreCode });
+    }
+    if (coreCode === 'dependency_cycle' || coreCode === 'PROOF_DEPENDENCY_CYCLE') {
+      return fail('REFINEMENT_DEPENDENCY_CYCLE', msg, { coreCode });
+    }
+    if (typeof err?.code === 'string' && (err.code.startsWith('REFINEMENT_') || err.code.startsWith('PROOF_'))) {
+      return err;
+    }
+    return fail('REFINEMENT_CORE_ERROR', msg, { coreCode });
+  }
+
+  function buildImportedEdges(branch) {
+    const edges = [];
+    for (const f of branch.importedFactRecords || []) {
+      for (const p of f.predecessors || []) {
+        edges.push({ from: f.factId, to: p });
+      }
+    }
+    for (const f of branch.newFactRecords || []) {
+      for (const p of f.predecessors || []) {
+        edges.push({ from: f.factId, to: p });
+      }
+    }
+    return edges;
+  }
+
+  /**
+   * Lineage-aware baseline conflict detection (Phase 3A):
+   * - goal_proof: checks project Canonical Pointer (when canonical is goal_proof) and fam-goal-proof current head.
+   * - independent_result: checks ONLY its own artifactFamilyId current head (never falsely collides with goal_proof or sibling families!).
+   */
+  async function checkLineageBaseline(projectId, baseArtifact) {
+    const listed = await proofArtifacts.list({ projectId, refreshValidity: false });
+    const family = listed.families?.[baseArtifact.artifactFamilyId] || null;
+    const familyHeadId = family?.currentArtifactId ?? null;
+    const canonicalId = listed.canonicalArtifactId ?? null;
+
+    if (baseArtifact.artifactKind === 'goal_proof') {
+      const canonicalSummary = canonicalId ? (listed.artifacts || []).find((a) => a.artifactId === canonicalId) : null;
+      const goalCanonicalMoved = Boolean(canonicalSummary && canonicalSummary.artifactKind === 'goal_proof' && canonicalId !== baseArtifact.artifactId);
+      const goalFamilyMoved = Boolean(familyHeadId && familyHeadId !== baseArtifact.artifactId);
+      if (goalCanonicalMoved || goalFamilyMoved) {
+        throw fail(
+          'REFINEMENT_BASELINE_CONFLICT',
+          `Goal proof baseline ${baseArtifact.artifactId} is behind current head (${goalCanonicalMoved ? canonicalId : familyHeadId}). Recheck diff or save as an alternative instead of silent overwrite.`,
+          {
+            artifactKind: 'goal_proof',
+            artifactFamilyId: baseArtifact.artifactFamilyId,
+            baseArtifactId: baseArtifact.artifactId,
+            currentHeadId: goalCanonicalMoved ? canonicalId : familyHeadId,
+            canonicalArtifactId: canonicalId,
+            suggestedActions: ['recheck', 'save_alternative'],
+          },
+        );
+      }
+      return {
+        artifactFamilyId: baseArtifact.artifactFamilyId,
+        expectedFamilyHeadId: familyHeadId,
+        expectedCanonicalArtifactId: canonicalId,
+      };
+    }
+
+    // independent_result: compare strictly against its OWN artifactFamilyId current head
+    if (familyHeadId && familyHeadId !== baseArtifact.artifactId) {
+      throw fail(
+        'REFINEMENT_BASELINE_CONFLICT',
+        `Independent result family ${baseArtifact.artifactFamilyId} head moved to ${familyHeadId} (branch based on ${baseArtifact.artifactId}). Recheck diff or save as an alternative.`,
+        {
+          artifactKind: 'independent_result',
+          artifactFamilyId: baseArtifact.artifactFamilyId,
+          baseArtifactId: baseArtifact.artifactId,
+          currentHeadId: familyHeadId,
+          canonicalArtifactId: canonicalId,
+          suggestedActions: ['recheck', 'save_alternative'],
+        },
+      );
+    }
+    return {
+      artifactFamilyId: baseArtifact.artifactFamilyId,
+      expectedFamilyHeadId: familyHeadId,
+      expectedCanonicalArtifactId: undefined,
+    };
+  }
+
+  /**
+   * Phase 3A: Report a potential substantive mathematical error in the original proof.
+   * Immediately freezes merge operations on this branch and any other open branches
+   * whose baseline closure depends on any suspect fact, until independent review resolves it.
+   */
+  async function reportOriginalProofError({ projectId: rawProjectId, branchId, factIds, reason, evidence = '', actor = 'main' } = {}) {
+    assertOpen();
+    const projectId = contextId(rawProjectId);
+    const suspectFactIds = normalizeFactIdList(factIds, 'factIds', { required: true });
+    const cleanReason = cleanText(reason, 2048, 'REFINEMENT_INVALID_INPUT', { required: true });
+    const cleanEvidence = cleanText(evidence, 16384, 'REFINEMENT_INVALID_INPUT') || '';
+    const cleanActor = cleanText(actor, 128, 'REFINEMENT_INVALID_INPUT', { singleLine: true }) || 'main';
+
+    return withProjectLock(projectId, async () => {
+      assertOpen();
+      const idx = await readIndex(projectId);
+      const primaryBranch = await readBranch(projectId, branchId);
+      const now = new Date().toISOString();
+      const freezeRecord = {
+        frozen: true,
+        status: 'pending_review',
+        suspectFactIds,
+        reason: cleanReason,
+        evidence: cleanEvidence,
+        reportedBy: cleanActor,
+        reportedAt: now,
+        resolution: null,
+      };
+
+      const frozenBranchIds = [];
+      const suspectSet = new Set(suspectFactIds);
+      for (const bid of Object.keys(idx.branches)) {
+        const b = bid === branchId ? primaryBranch : await readBranch(projectId, bid);
+        const affected = bid === branchId || (b.status === 'open' && computeBranchAllowedFactIds(b).some((fid) => suspectSet.has(fid)));
+        if (affected) {
+          b.errorFreeze = structuredClone(freezeRecord);
+          await saveBranch(projectId, b);
+          idx.branches[bid] = summarizeBranch(b);
+          frozenBranchIds.push(bid);
+        }
+      }
+      await saveIndex(projectId, idx);
+      return {
+        projectId,
+        branchId,
+        frozenBranchIds,
+        errorFreeze: structuredClone(freezeRecord),
+      };
+    });
+  }
+
+  /**
+   * Phase 3A: Resolve an active original-proof error freeze after independent mathematical review.
+   * - outcome: 'no_error' -> clears freeze and resumes refinement.
+   * - outcome: 'confirmed_error' (requires confirmRevoke: true) -> revokes suspect facts via Core fact_revoke
+   *   and refreshes live validity across project Proof Artifacts (never hides mathematical invalidity).
+   */
+  async function resolveOriginalProofError({ projectId: rawProjectId, branchId, outcome, reason = null, confirmRevoke = false, actor = 'user' } = {}) {
+    assertOpen();
+    const projectId = contextId(rawProjectId);
+    check(['no_error', 'confirmed_error'].includes(outcome),
+      'REFINEMENT_INVALID_INPUT', 'outcome must be "no_error" or "confirmed_error"');
+    const cleanReason = cleanText(reason, 2048, 'REFINEMENT_INVALID_INPUT') || (outcome === 'no_error' ? 'Independent review found no error' : 'Independent review confirmed mathematical error');
+    const cleanActor = cleanText(actor, 128, 'REFINEMENT_INVALID_INPUT', { singleLine: true }) || 'user';
+
+    return withProjectLock(projectId, async () => {
+      assertOpen();
+      const idx = await readIndex(projectId);
+      const branch = await readBranch(projectId, branchId);
+      check(branch.errorFreeze?.frozen === true && branch.errorFreeze?.status === 'pending_review',
+        'REFINEMENT_NOT_FROZEN', `Branch ${branchId} does not have a pending original-proof error freeze`);
+
+      const suspectFactIds = [...(branch.errorFreeze.suspectFactIds || [])];
+      const now = new Date().toISOString();
+
+      if (outcome === 'no_error') {
+        const suspectSet = new Set(suspectFactIds);
+        const unfrozenBranchIds = [];
+        for (const bid of Object.keys(idx.branches)) {
+          const b = bid === branchId ? branch : await readBranch(projectId, bid);
+          if (b.errorFreeze?.frozen && (bid === branchId || (b.errorFreeze.suspectFactIds || []).some((f) => suspectSet.has(f)))) {
+            b.errorFreeze = {
+              ...b.errorFreeze,
+              frozen: false,
+              status: 'cleared',
+              resolution: { outcome: 'no_error', reason: cleanReason, actor: cleanActor, resolvedAt: now },
+            };
+            await saveBranch(projectId, b);
+            idx.branches[bid] = summarizeBranch(b);
+            unfrozenBranchIds.push(bid);
+          }
+        }
+        await saveIndex(projectId, idx);
+        return { projectId, branchId, outcome: 'no_error', unfrozenBranchIds, errorFreeze: structuredClone(branch.errorFreeze) };
+      }
+
+      // confirmed_error -> require explicit confirmation and execute Core fact_revoke
+      check(confirmRevoke === true, 'REFINEMENT_CONFIRMATION_REQUIRED',
+        'confirmRevoke: true is required to revoke confirmed erroneous facts');
+      check(hasCoreAdapter(), 'REFINEMENT_CORE_UNAVAILABLE', 'Python Core adapter is required for fact_revoke');
+
+      const revokedSet = new Set();
+      for (const fid of suspectFactIds) {
+        try {
+          const res = await invokeCore(projectId, 'fact_revoke', { fact_id: fid, reason: cleanReason });
+          for (const r of res?.revoked || [fid]) revokedSet.add(r);
+        } catch (err) {
+          const code = err?.coreError?.code || err?.code;
+          if (code === 'revoked') {
+            revokedSet.add(fid);
+          } else {
+            throw err;
+          }
+        }
+      }
+      const revokedFactIds = [...revokedSet];
+
+      // Mark affected branches as revoked-frozen (cannot merge stale baseline!)
+      for (const bid of Object.keys(idx.branches)) {
+        const b = bid === branchId ? branch : await readBranch(projectId, bid);
+        if (b.errorFreeze?.frozen || computeBranchAllowedFactIds(b).some((f) => revokedSet.has(f))) {
+          b.errorFreeze = {
+            ...(b.errorFreeze || { suspectFactIds }),
+            frozen: true,
+            status: 'revoked',
+            resolution: { outcome: 'confirmed_error', reason: cleanReason, actor: cleanActor, revokedFactIds, resolvedAt: now },
+          };
+          await saveBranch(projectId, b);
+          idx.branches[bid] = summarizeBranch(b);
+        }
+      }
+      await saveIndex(projectId, idx);
+
+      // Re-evaluate live validity across project Proof Artifacts so invalidation propagates immediately
+      const refreshed = await proofArtifacts.list({ projectId, refreshValidity: true });
+      const affectedArtifacts = (refreshed.artifacts || [])
+        .filter((a) => a.currentValidity?.status === 'invalid')
+        .map((a) => ({
+          artifactId: a.artifactId,
+          artifactFamilyId: a.artifactFamilyId,
+          artifactKind: a.artifactKind,
+          isCanonical: a.isCanonical,
+          revokedFactIds: a.currentValidity?.revokedFactIds || [],
+        }));
+
+      return {
+        projectId,
+        branchId,
+        outcome: 'confirmed_error',
+        revokedFactIds,
+        affectedArtifacts,
+        errorFreeze: structuredClone(branch.errorFreeze),
+      };
+    });
+  }
+
+  /**
+   * Phase 3A + 3B: Validate candidate proof closure Cl_{V1}(R_{V1}), run all 6 pre-merge
+   * mathematical safety checks, compute deterministic Proof Diff & natural Prune Preview,
+   * and transition the Refinement Task to review_ready for explicit user decision.
+   */
+  async function prepareCandidateReview({
+    projectId: rawProjectId,
+    branchId,
+    taskId,
+    candidateRootFactIds,
+    targetStatement = null,
+    replacementMap = [],
+    commentary = null,
+    title = null,
+    description = null,
+    concludingFactId = null,
+    verifierCoverageAttestation = null,
+    actor = 'main',
+  } = {}) {
+    assertOpen();
+    const projectId = contextId(rawProjectId);
+    const rootFactIds = normalizeFactIdList(candidateRootFactIds, 'candidateRootFactIds', { required: true });
+    const normalizedReplacements = normalizeReplacementMap(replacementMap);
+    const cleanCommentary = cleanText(commentary, 16384, 'REFINEMENT_INVALID_INPUT');
+    const cleanTitle = cleanText(title, 200, 'REFINEMENT_INVALID_INPUT', { singleLine: true });
+    const cleanDesc = cleanText(description, 4096, 'REFINEMENT_INVALID_INPUT');
+    const cleanActor = cleanText(actor, 128, 'REFINEMENT_INVALID_INPUT', { singleLine: true }) || 'main';
+    check(hasCoreAdapter(), 'REFINEMENT_CORE_UNAVAILABLE', 'Python Core adapter is required to validate candidate closure');
+
+    return withProjectLock(projectId, async () => {
+      assertOpen();
+      const idx = await readIndex(projectId);
+      const branch = await readBranch(projectId, branchId);
+      const task = await readTask(projectId, taskId);
+      check(task.branchId === branchId, 'REFINEMENT_INVALID_INPUT', 'taskId does not belong to branchId');
+      check(branch.status === 'open', 'REFINEMENT_BRANCH_CLOSED', `Branch ${branchId} is ${branch.status}`);
+      check(!branch.errorFreeze?.frozen, 'REFINEMENT_FROZEN_ORIGINAL_ERROR',
+        `Refinement branch ${branchId} is frozen due to reported original-proof error (${branch.errorFreeze?.status}); resolve review before preparing merge.`,
+        { errorFreeze: branch.errorFreeze });
+      check(['ready', 'running', 'paused', 'validating', 'review_ready'].includes(task.status),
+        'REFINEMENT_INVALID_TRANSITION', `Cannot prepare candidate review from task status "${task.status}"`);
+
+      // 1. Entry gate & baseline validity check
+      const { artifact: baseArtifact } = await assertRefinementEntryGate(projectId, branch.baseArtifactId);
+
+      // 2. Lineage-aware baseline conflict check (goal_proof vs independent_result families)
+      await checkLineageBaseline(projectId, baseArtifact);
+
+      // 3. Deterministic Core closure extraction for Cl_{V1}(R_{V1})
+      const effectiveTargetStatement = cleanText(targetStatement, 32768, 'REFINEMENT_INVALID_INPUT')
+        || baseArtifact.targetStatement;
+      let candidateExtracted;
+      try {
+        candidateExtracted = await invokeCore(projectId, 'proof_artifact_extract', {
+          rootFactIds,
+          artifactKind: baseArtifact.artifactKind,
+          targetStatement: effectiveTargetStatement,
+        });
+      } catch (err) {
+        throw mapCoreExtractError(err);
+      }
+
+      // 4. Full Phase 3A safety validation (scope, transitive Forbid, Preserve, replacementMap, full union-graph cycles)
+      const validation = validateCandidateClosure({
+        baseArtifact,
+        candidateExtracted,
+        allowedFactIds: computeBranchAllowedFactIds(branch),
+        importedEdges: buildImportedEdges(branch),
+        scope: task.scope,
+        replacementMap: normalizedReplacements,
+      });
+
+      // 5. Phase 3B deterministic Proof Diff & Natural Prune Preview
+      const diff = computeProofDiff({
+        baseArtifact,
+        candidateExtracted,
+        replacementMap: validation.replacementMap,
+        scope: task.scope,
+        commentary: cleanCommentary,
+      });
+
+      const nowIso = new Date().toISOString();
+      const nowMs = Date.now();
+      const reviewSnapshot = {
+        preparedAt: nowIso,
+        preparedBy: cleanActor,
+        baseArtifactId: baseArtifact.artifactId,
+        baseArtifactKind: baseArtifact.artifactKind,
+        baseArtifactFamilyId: baseArtifact.artifactFamilyId,
+        candidateRootFactIds: [...rootFactIds],
+        targetStatement: effectiveTargetStatement,
+        title: cleanTitle || baseArtifact.title,
+        description: cleanDesc || `Refined via branch "${branch.name}" (${task.type}): ${task.objective}`,
+        concludingFactId: concludingFactId || (rootFactIds.length === 1 ? rootFactIds[0] : null),
+        hasVerifierCoverageAttestation: Boolean(verifierCoverageAttestation),
+        replacementMap: validation.replacementMap,
+        warnings: validation.warnings,
+        candidateContentHash: candidateExtracted.contentHash,
+        diff,
+      };
+
+      // Walk task state cleanly to review_ready
+      const prevStatus = task.status;
+      if (prevStatus !== 'review_ready') {
+        if (prevStatus !== 'validating') {
+          task.statusHistory.push({
+            from: prevStatus,
+            to: 'validating',
+            reason: 'Validating candidate closure Cl_{V1}(R_{V1})',
+            actor: cleanActor,
+            at: nowIso,
+          });
+        }
+        task.status = 'review_ready';
+        task.statusHistory.push({
+          from: 'validating',
+          to: 'review_ready',
+          reason: `Candidate closure validated (${diff.metrics.candidateFactCount} facts, delta ${diff.metrics.factDelta >= 0 ? '+' : ''}${diff.metrics.factDelta})`,
+          actor: cleanActor,
+          at: nowIso,
+        });
+      }
+      if (!task.metrics.startedAt) task.metrics.startedAt = nowMs;
+      task.metrics.finishedAt = nowMs;
+      task.metrics.elapsedMs = Math.max(0, nowMs - task.metrics.startedAt);
+      task.candidateReview = reviewSnapshot;
+
+      if (idx.activeTaskId === taskId) idx.activeTaskId = null;
+
+      await saveTask(projectId, task);
+      idx.tasks[taskId] = summarizeTask(task);
+      await saveIndex(projectId, idx);
+
+      return {
+        task: structuredClone(task),
+        branch: summarizeBranch(branch),
+        validation,
+        diff: structuredClone(diff),
+        prunePreview: structuredClone(diff.prunePreview),
+        candidateReview: structuredClone(reviewSnapshot),
+      };
+    });
+  }
+
+  /**
+   * Phase 3C: Apply explicit user decision on a Refinement Task.
+   * Decisions: 'merge_promote' | 'save_alternative' | 'continue' | 'pause' | 'abandon'.
+   *
+   * Safety guarantees:
+   * - 'merge_promote' and 'save_alternative' require confirmed: true (USER-ONLY).
+   * - 'merge_promote' RE-VERIFIES live Core closure validity, non-frozen branch, scope invariants,
+   *   and unchanged lineage baseline UNDER LOCK immediately before atomic Proof Artifact publication
+   *   (preventing revoke-vs-merge race conditions!).
+   * - 'save_alternative' creates a non-canonical Artifact without moving Canonical Pointer or
+   *   original family head.
+   */
+  async function applyUserDecision({
+    projectId: rawProjectId,
+    taskId,
+    decision,
+    confirmed = false,
+    promoteCanonical = null,
+    reason = null,
+    verifierCoverageAttestation = null,
+    actor = 'user',
+  } = {}) {
+    assertOpen();
+    const projectId = contextId(rawProjectId);
+    const VALID_DECISIONS = ['merge_promote', 'save_alternative', 'continue', 'pause', 'abandon'];
+    check(VALID_DECISIONS.includes(decision),
+      'REFINEMENT_INVALID_INPUT', `decision must be one of ${VALID_DECISIONS.join(', ')}`);
+    const cleanActor = cleanText(actor, 128, 'REFINEMENT_INVALID_INPUT', { singleLine: true }) || 'user';
+    const cleanReason = cleanText(reason, 2048, 'REFINEMENT_INVALID_INPUT');
+
+    if (decision === 'continue') {
+      return await transitionTask({ projectId, taskId, toStatus: 'running', reason: cleanReason || 'User continued refinement', actor: cleanActor });
+    }
+    if (decision === 'pause') {
+      return await transitionTask({ projectId, taskId, toStatus: 'paused', reason: cleanReason || 'User paused refinement', actor: cleanActor });
+    }
+    if (decision === 'abandon') {
+      return await transitionTask({ projectId, taskId, toStatus: 'abandoned', reason: cleanReason || 'User abandoned refinement', actor: cleanActor });
+    }
+
+    // merge_promote & save_alternative strictly require explicit user confirmation
+    check(confirmed === true, 'REFINEMENT_CONFIRMATION_REQUIRED',
+      `Explicit user confirmation (confirmed: true) is required for "${decision}"`);
+    check(hasCoreAdapter(), 'REFINEMENT_CORE_UNAVAILABLE', 'Python Core adapter is required for live pre-merge re-verification');
+
+    return withProjectLock(projectId, async () => {
+      assertOpen();
+      const idx = await readIndex(projectId);
+      const task = await readTask(projectId, taskId);
+      const branch = await readBranch(projectId, task.branchId);
+      check(task.status === 'review_ready' && isPlainObject(task.candidateReview),
+        'REFINEMENT_REVIEW_REQUIRED', `Task ${taskId} must be in review_ready state with a prepared candidateReview before "${decision}"`);
+      check(branch.status === 'open', 'REFINEMENT_BRANCH_CLOSED', `Branch ${branch.branchId} is ${branch.status}`);
+      check(!branch.errorFreeze?.frozen, 'REFINEMENT_FROZEN_ORIGINAL_ERROR',
+        `Cannot apply "${decision}" while branch ${branch.branchId} is frozen due to original-proof error (${branch.errorFreeze?.status})`);
+
+      const review = task.candidateReview;
+
+      // LIVE RE-VERIFICATION UNDER LOCK (never trust earlier review_ready report blindly!)
+      let baseArtifact;
+      try {
+        ({ artifact: baseArtifact } = await assertRefinementEntryGate(projectId, branch.baseArtifactId));
+      } catch (err) {
+        if (err?.code === 'REFINEMENT_BASELINE_INVALID' && String(err?.message || '').toLowerCase().includes('revoked')) {
+          throw fail('REFINEMENT_MERGE_BLOCKED_REVOKED',
+            `Merge blocked: baseline proof became invalid due to revoked dependency (${err.message})`);
+        }
+        throw err;
+      }
+      let liveExtracted;
+      try {
+        liveExtracted = await invokeCore(projectId, 'proof_artifact_extract', {
+          rootFactIds: review.candidateRootFactIds,
+          artifactKind: baseArtifact.artifactKind,
+          targetStatement: review.targetStatement,
+        });
+      } catch (err) {
+        const mapped = mapCoreExtractError(err);
+        if (mapped?.code === 'PROOF_FACT_REVOKED') {
+          throw fail('REFINEMENT_MERGE_BLOCKED_REVOKED',
+            `Merge blocked: candidate proof depends on a revoked fact (${mapped.message})`);
+        }
+        throw mapped;
+      }
+      check(liveExtracted?.currentValidity?.status === 'valid',
+        'REFINEMENT_MERGE_BLOCKED_REVOKED',
+        'Candidate proof is no longer valid (a required fact was revoked or modified after review_ready); merge blocked.');
+
+      const liveValidation = validateCandidateClosure({
+        baseArtifact,
+        candidateExtracted: liveExtracted,
+        allowedFactIds: computeBranchAllowedFactIds(branch),
+        importedEdges: buildImportedEdges(branch),
+        scope: task.scope,
+        replacementMap: review.replacementMap || [],
+      });
+
+      const nowIso = new Date().toISOString();
+
+      if (decision === 'save_alternative') {
+        // Save as non-canonical independent alternative in a fresh alternative lineage (zero change to Canonical or base family head!)
+        const saved = await proofArtifacts.extract({
+          projectId,
+          rootFactIds: review.candidateRootFactIds,
+          artifactKind: 'independent_result',
+          targetStatement: review.targetStatement,
+          title: `${review.title} (Alternative)`,
+          description: cleanReason || review.description,
+          parentArtifactIds: [branch.baseArtifactId],
+          replacementMap: liveValidation.replacementMap,
+          refinementMetadata: {
+            branchId: branch.branchId,
+            taskId: task.taskId,
+            baseArtifactId: branch.baseArtifactId,
+            decision: 'save_alternative',
+            prunedFactIds: review.diff?.prunePreview?.prunedFactIds || [],
+            metrics: review.diff?.metrics || null,
+          },
+          setCanonical: false,
+          createdBy: cleanActor,
+        });
+
+        task.status = 'saved_alternative';
+        task.statusHistory.push({
+          from: 'review_ready',
+          to: 'saved_alternative',
+          reason: cleanReason || `Saved non-canonical alternative ${saved.artifact.artifactId}`,
+          actor: cleanActor,
+          at: nowIso,
+        });
+        task.result = {
+          decision: 'save_alternative',
+          alternativeArtifactId: saved.artifact.artifactId,
+          artifactFamilyId: saved.artifact.artifactFamilyId,
+          displayVersion: saved.artifact.displayVersion,
+          contentHash: saved.artifact.contentHash,
+          canonicalArtifactId: saved.canonicalArtifactId,
+        };
+        if (idx.activeTaskId === taskId) idx.activeTaskId = null;
+
+        await saveTask(projectId, task);
+        idx.tasks[taskId] = summarizeTask(task);
+        await saveIndex(projectId, idx);
+
+        return {
+          decision: 'save_alternative',
+          artifact: saved.artifact,
+          canonicalArtifactId: saved.canonicalArtifactId,
+          task: structuredClone(task),
+          branch: summarizeBranch(branch),
+        };
+      }
+
+      // decision === 'merge_promote'
+      // Re-check lineage baseline conflict LIVE right before atomic Artifact publication!
+      const lineage = await checkLineageBaseline(projectId, baseArtifact);
+      const listedBefore = await proofArtifacts.list({ projectId, refreshValidity: false });
+      const baseWasCanonical = listedBefore.canonicalArtifactId === branch.baseArtifactId;
+      const shouldPromoteCanonical = typeof promoteCanonical === 'boolean' ? promoteCanonical : baseWasCanonical;
+
+      // Determine merged artifactKind: if base was goal_proof and we have coverage evidence / verifier attestation,
+      // keep goal_proof; otherwise fall back cleanly to independent_result when base was independent_result.
+      const mergedKind = baseArtifact.artifactKind;
+      const published = await proofArtifacts.extract({
+        projectId,
+        rootFactIds: review.candidateRootFactIds,
+        artifactKind: mergedKind,
+        artifactFamilyId: mergedKind === 'independent_result' ? baseArtifact.artifactFamilyId : null,
+        targetStatement: review.targetStatement,
+        title: review.title,
+        description: cleanReason || review.description,
+        parentArtifactIds: [branch.baseArtifactId],
+        concludingFactId: review.concludingFactId,
+        verifierCoverageAttestation,
+        replacementMap: liveValidation.replacementMap,
+        refinementMetadata: {
+          branchId: branch.branchId,
+          taskId: task.taskId,
+          baseArtifactId: branch.baseArtifactId,
+          decision: 'merge_promote',
+          prunedFactIds: review.diff?.prunePreview?.prunedFactIds || [],
+          metrics: review.diff?.metrics || null,
+        },
+        expectedFamilyHeadId: lineage.expectedFamilyHeadId,
+        ...(shouldPromoteCanonical && mergedKind === 'goal_proof'
+          ? { expectedCanonicalArtifactId: lineage.expectedCanonicalArtifactId }
+          : {}),
+        setCanonical: shouldPromoteCanonical,
+        createdBy: cleanActor,
+      });
+
+      // Only transition branch & task to 'merged' AFTER atomic Proof Artifact publication succeeded!
+      task.status = 'merged';
+      task.statusHistory.push({
+        from: 'review_ready',
+        to: 'merged',
+        reason: cleanReason || `Merged as ${published.artifact.displayVersion} (${published.artifact.artifactId})`,
+        actor: cleanActor,
+        at: nowIso,
+      });
+      task.result = {
+        decision: 'merge_promote',
+        mergedArtifactId: published.artifact.artifactId,
+        artifactFamilyId: published.artifact.artifactFamilyId,
+        displayVersion: published.artifact.displayVersion,
+        contentHash: published.artifact.contentHash,
+        promotedCanonical: published.artifact.isCanonical,
+        canonicalArtifactId: published.canonicalArtifactId,
+        prunedFactIds: review.diff?.prunePreview?.prunedFactIds || [],
+      };
+      branch.status = 'merged';
+      branch.mergedArtifactId = published.artifact.artifactId;
+      if (idx.activeTaskId === taskId) idx.activeTaskId = null;
+
+      await saveTask(projectId, task);
+      await saveBranch(projectId, branch);
+      idx.branches[branch.branchId] = summarizeBranch(branch);
+      idx.tasks[taskId] = summarizeTask(task);
+      await saveIndex(projectId, idx);
+
+      return {
+        decision: 'merge_promote',
+        artifact: published.artifact,
+        canonicalArtifactId: published.canonicalArtifactId,
+        task: structuredClone(task),
+        branch: summarizeBranch(branch),
+      };
+    });
+  }
+
+  /** Return complete refinement overview for Dashboard Refinement Graph & Review UI. */
+  async function getProjectRefinementOverview({ projectId: rawProjectId } = {}) {
+    assertOpen();
+    const projectId = contextId(rawProjectId);
+    const idx = await readIndex(projectId);
+    const projectInfo = typeof resolveProjectState === 'function'
+      ? await resolveProjectState(projectId)
+      : null;
+    const branches = [];
+    for (const bid of Object.keys(idx.branches)) {
+      try {
+        const b = await readBranch(projectId, bid);
+        branches.push({
+          ...summarizeBranch(b),
+          baseClosureFactIds: [...(b.baseClosureFactIds || [])],
+          importedFactIds: [...(b.importedFactIds || [])],
+          newFactIds: [...(b.newFactIds || [])],
+          errorFreeze: b.errorFreeze ? structuredClone(b.errorFreeze) : null,
+          mergedArtifactId: b.mergedArtifactId || null,
+        });
+      } catch { /* ignore unreadable branch */ }
+    }
+    branches.sort((a, b) => String(b.updatedAt || b.createdAt).localeCompare(String(a.updatedAt || a.createdAt)));
+
+    const tasks = [];
+    for (const tid of Object.keys(idx.tasks)) {
+      try {
+        const t = await readTask(projectId, tid);
+        tasks.push(structuredClone(t));
+      } catch { /* ignore unreadable task */ }
+    }
+    tasks.sort((a, b) => String(b.updatedAt || b.createdAt).localeCompare(String(a.updatedAt || a.createdAt)));
+
+    return {
+      projectId,
+      projectState: projectInfo?.state || 'unmanaged',
+      canRefine: projectInfo?.state !== 'active',
+      activeTaskId: idx.activeTaskId,
+      branches,
+      tasks,
+    };
+  }
+
   async function dispose() {
     disposed = true;
     const accesses = [...corePool.values()];
@@ -1345,6 +2020,11 @@ export function createProofRefinementService({
     attachWorkerRun,
     recordTaskHandoff,
     recordWorkerExit,
+    reportOriginalProofError,
+    resolveOriginalProofError,
+    prepareCandidateReview,
+    applyUserDecision,
+    getProjectRefinementOverview,
     validateScopeConstraints,
     computeBranchAllowedFactIds,
     dispose,

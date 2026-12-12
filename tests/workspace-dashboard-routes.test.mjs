@@ -73,6 +73,11 @@ test('one awaited panel registrar adds only discovery, family select, and the fi
     `GET ${prefix}/api/proof-artifacts/:artifactId/export`,
     `POST ${prefix}/api/proof-artifacts/extract`,
     `POST ${prefix}/api/proof-artifacts/:artifactId/restore`,
+    `GET ${prefix}/api/proof-refinement`,
+    `POST ${prefix}/api/proof-refinement/branches`,
+    `POST ${prefix}/api/proof-refinement/tasks`,
+    `POST ${prefix}/api/proof-refinement/tasks/:taskId/decision`,
+    `POST ${prefix}/api/proof-refinement/branches/:branchId/resolve-error`,
   ]);
   assert.ok(f.handlers.has(`GET ${LIVE_ACTIVATE}`));
   assert.ok(livePaths.every(path => f.handlers.has(`GET ${LIVE_ROUTE}${path}`)));
