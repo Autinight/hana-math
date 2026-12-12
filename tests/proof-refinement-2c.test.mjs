@@ -181,6 +181,34 @@ test('Phase 2C: math_proof_refinement strict schema, normalizer, UI summary, and
   assert.equal(calls.at(-1).args.action, 'branch_list');
   assert.equal(Object.hasOwn(calls.at(-1).args, 'branchId'), false);
 
+  // Non-null constraints (including preferMethods/avoidMethods aliases) and taskBudget (including maxWallTimeMs alias) preserve all fields
+  const resTaskAlias = await tool.execute({
+    action: 'task_create',
+    projectId: 'project-abc',
+    branchId: 'rb-1234567890ab',
+    type: 'bypass',
+    objective: 'Bypass via pure geometry',
+    constraints: { preferMethods: ['pure-geometry'], avoidMethods: ['spectral'], startFactIds: null },
+    taskBudget: { maxRounds: 4, maxFacts: 7, maxWallTimeMs: 120000, maxWorkers: null },
+    context: hostCtx,
+  });
+  assert.equal(resTaskAlias.isError, false, JSON.stringify(resTaskAlias.details));
+  assert.deepEqual(calls.at(-1).args.constraints, { preferredMethods: ['pure-geometry'], excludedMethods: ['spectral'] });
+  assert.deepEqual(calls.at(-1).args.taskBudget, { maxRounds: 4, maxFacts: 7, timeoutSeconds: 120 });
+
+  // Out-of-range maxRounds (65 > 64) rejected consistently at tool boundary
+  const resBadRounds = await tool.execute({
+    action: 'task_create',
+    projectId: 'project-abc',
+    branchId: 'rb-1234567890ab',
+    type: 'bypass',
+    objective: 'Invalid budget',
+    taskBudget: { maxRounds: 65 },
+    context: hostCtx,
+  });
+  assert.equal(resBadRounds.isError, true);
+  assert.equal(resBadRounds.details.error.code, 'RESEARCH_TOOL_INVALID_INPUT');
+
   // Main / model tool CANNOT transition a task to 'merged' (Canonical Pointer is user-only)
   const resMerge = await tool.execute({
     action: 'task_transition',

@@ -256,7 +256,7 @@ function validate(name, input, projects = false) {
       branch_create: ['projectId', 'baseArtifactId', 'name', 'objective'],
       branch_list: ['projectId'],
       branch_get: ['projectId', 'branchId'],
-      import_facts: ['projectId', 'branchId', 'factIds', 'reason'],
+      import_facts: ['projectId', 'branchId', 'taskId', 'factIds', 'reason'],
       task_create: ['projectId', 'branchId', 'type', 'objective', 'constraints', 'taskBudget'],
       task_list: ['projectId', 'branchId', 'status'],
       task_get: ['projectId', 'taskId'],
@@ -317,6 +317,15 @@ function validate(name, input, projects = false) {
       check(['replace', 'bypass', 'consolidate', 'rebuild'].includes(input.type), 'RESEARCH_TOOL_INVALID_INPUT');
       optional(input, 'constraints', v => {
         check(plain(v), 'RESEARCH_TOOL_INVALID_INPUT');
+        // Normalize short method aliases cleanly before strict key check
+        if (Object.hasOwn(v, 'preferMethods') && !Object.hasOwn(v, 'preferredMethods')) {
+          v.preferredMethods = v.preferMethods;
+          delete v.preferMethods;
+        }
+        if (Object.hasOwn(v, 'avoidMethods') && !Object.hasOwn(v, 'excludedMethods')) {
+          v.excludedMethods = v.avoidMethods;
+          delete v.avoidMethods;
+        }
         const allowedConstraintKeys = Object.keys(refinementConstraintsSchema.properties);
         for (const k of Object.keys(v)) {
           check(allowedConstraintKeys.includes(k), 'RESEARCH_TOOL_INVALID_INPUT');
@@ -328,7 +337,7 @@ function validate(name, input, projects = false) {
             v[k].forEach(fid);
           }
         }
-        for (const k of ['preferMethods', 'avoidMethods']) {
+        for (const k of ['preferredMethods', 'excludedMethods']) {
           if (Object.hasOwn(v, k)) {
             check(Array.isArray(v[k]) && v[k].length <= 16, 'RESEARCH_TOOL_INVALID_INPUT');
             v[k].forEach(item => string(item, 128, true));
@@ -337,14 +346,22 @@ function validate(name, input, projects = false) {
       });
       optional(input, 'taskBudget', v => {
         check(plain(v), 'RESEARCH_TOOL_INVALID_INPUT');
+        if (Object.hasOwn(v, 'maxWallTimeMs') && !Object.hasOwn(v, 'timeoutSeconds')) {
+          if (v.maxWallTimeMs !== null) {
+            integer(v.maxWallTimeMs, 60000, 7200000);
+            v.timeoutSeconds = Math.round(v.maxWallTimeMs / 1000);
+          }
+          delete v.maxWallTimeMs;
+        }
         const allowedBudgetKeys = Object.keys(refinementBudgetSchema.properties);
         for (const k of Object.keys(v)) {
           check(allowedBudgetKeys.includes(k), 'RESEARCH_TOOL_INVALID_INPUT');
           if (v[k] === null) delete v[k];
         }
-        if (Object.hasOwn(v, 'maxRounds')) integer(v.maxRounds, 0, 1000);
+        if (Object.hasOwn(v, 'maxRounds')) integer(v.maxRounds, 1, 64);
+        if (Object.hasOwn(v, 'maxWorkers')) integer(v.maxWorkers, 1, 4);
         if (Object.hasOwn(v, 'maxFacts')) integer(v.maxFacts, 1, 512);
-        if (Object.hasOwn(v, 'maxWallTimeMs')) integer(v.maxWallTimeMs, 1000, 86400000);
+        if (Object.hasOwn(v, 'timeoutSeconds')) integer(v.timeoutSeconds, 60, 7200);
       });
     }
     if (input.action === 'task_transition') {
@@ -925,13 +942,14 @@ const refinementConstraintsSchema = obj({
   preserveFactIds: nil(refinementFidList),
   allowFactIds: nil(refinementFidList),
   forbidFactIds: nil(refinementFidList),
-  preferMethods: nil(refinementMethodList),
-  avoidMethods: nil(refinementMethodList),
+  preferredMethods: nil(refinementMethodList),
+  excludedMethods: nil(refinementMethodList),
 });
 const refinementBudgetSchema = obj({
-  maxRounds: nil(int(0, 1000)),
+  maxRounds: nil(int(1, 64)),
+  maxWorkers: nil(int(1, 4)),
   maxFacts: nil(int(1, 512)),
-  maxWallTimeMs: nil(int(1000, 86400000)),
+  timeoutSeconds: nil(int(60, 7200)),
 });
 const proofRefinementSchema = obj({
   action: { type: 'string', enum: PROOF_REFINEMENT_ACTIONS },

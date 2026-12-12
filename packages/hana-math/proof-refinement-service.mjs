@@ -115,19 +115,24 @@ function normalizeMethodList(raw, fieldName) {
 
 function normalizeBudget(raw) {
   if (raw === undefined || raw === null) {
-    return { maxRounds: 6, maxWorkers: 2, timeoutSeconds: 900 };
+    return { maxRounds: 6, maxWorkers: 2, maxFacts: null, timeoutSeconds: 900 };
   }
   check(isPlainObject(raw), 'REFINEMENT_INVALID_INPUT', 'budget must be an object');
-  const maxRounds = raw.maxRounds === undefined ? 6 : raw.maxRounds;
-  const maxWorkers = raw.maxWorkers === undefined ? 2 : raw.maxWorkers;
-  const timeoutSeconds = raw.timeoutSeconds === undefined ? 900 : raw.timeoutSeconds;
+  const maxRounds = raw.maxRounds === undefined || raw.maxRounds === null ? 6 : raw.maxRounds;
+  const maxWorkers = raw.maxWorkers === undefined || raw.maxWorkers === null ? 2 : raw.maxWorkers;
+  const maxFacts = raw.maxFacts === undefined || raw.maxFacts === null ? null : raw.maxFacts;
+  const derivedTimeout = raw.timeoutSeconds !== undefined && raw.timeoutSeconds !== null
+    ? raw.timeoutSeconds
+    : (Number.isSafeInteger(raw.maxWallTimeMs) ? Math.round(raw.maxWallTimeMs / 1000) : 900);
   check(Number.isSafeInteger(maxRounds) && maxRounds >= 1 && maxRounds <= 64,
     'REFINEMENT_INVALID_INPUT', 'budget.maxRounds must be an integer 1..64');
   check(Number.isSafeInteger(maxWorkers) && maxWorkers >= 1 && maxWorkers <= 4,
     'REFINEMENT_INVALID_INPUT', 'budget.maxWorkers must be an integer 1..4');
-  check(Number.isSafeInteger(timeoutSeconds) && timeoutSeconds >= 60 && timeoutSeconds <= 7200,
+  check(maxFacts === null || (Number.isSafeInteger(maxFacts) && maxFacts >= 1 && maxFacts <= 512),
+    'REFINEMENT_INVALID_INPUT', 'budget.maxFacts must be null or an integer 1..512');
+  check(Number.isSafeInteger(derivedTimeout) && derivedTimeout >= 60 && derivedTimeout <= 7200,
     'REFINEMENT_INVALID_INPUT', 'budget.timeoutSeconds must be an integer 60..7200');
-  return { maxRounds, maxWorkers, timeoutSeconds };
+  return { maxRounds, maxWorkers, maxFacts, timeoutSeconds: derivedTimeout };
 }
 
 function makeBranchId() {
@@ -705,6 +710,16 @@ export function createProofRefinementService({
 
       await saveBranch(projectId, branch);
       idx.branches[branchId] = summarizeBranch(branch);
+      if (newlyAddedFactIds.length > 0) {
+        const targetTaskId = (typeof input.taskId === 'string' && Object.hasOwn(idx.tasks, input.taskId))
+          ? input.taskId
+          : (idx.activeTaskId && idx.tasks[idx.activeTaskId]?.branchId === branchId ? idx.activeTaskId : null);
+        if (targetTaskId) {
+          const t = await readTask(projectId, targetTaskId);
+          t.metrics.importedFactsCount = (t.metrics.importedFactsCount || 0) + newlyAddedFactIds.length;
+          await saveTask(projectId, t);
+        }
+      }
       await saveIndex(projectId, idx);
       const nextAllowed = computeBranchAllowedFactIds(branch);
       emitScopeUpdate(projectId, branchId, nextAllowed);
@@ -825,8 +840,8 @@ export function createProofRefinementService({
       preserveFactIds: normalizeFactIdList(rawScope.preserveFactIds ?? rawScope.requiredFactIds, 'preserveFactIds'),
       allowFactIds: normalizeFactIdList(rawScope.allowFactIds, 'allowFactIds'),
       forbidFactIds: normalizeFactIdList(rawScope.forbidFactIds ?? rawScope.forbiddenFactIds, 'forbidFactIds'),
-      preferredMethods: normalizeMethodList(rawScope.preferredMethods, 'preferredMethods'),
-      excludedMethods: normalizeMethodList(rawScope.excludedMethods, 'excludedMethods'),
+      preferredMethods: normalizeMethodList(rawScope.preferredMethods ?? rawScope.preferMethods, 'preferredMethods'),
+      excludedMethods: normalizeMethodList(rawScope.excludedMethods ?? rawScope.avoidMethods, 'excludedMethods'),
     };
 
     return withProjectLock(projectId, async () => {

@@ -315,13 +315,17 @@ class TestProofRefinementScope(unittest.TestCase):
         self.assertTrue(submit['result']['accepted'])
         self.assertIsInstance(submit['result']['fact_id'], str)
 
-        # Verify original GM entry was NOT mutated to 'verified'
+        # Verify original GM entry was NOT mutated to 'verified' AND shared/global_memory/ received ZERO writes
         gm_check = _dispatch(
             self.data_dir, self.project_id, 'gm_get',
             {'id': self.gm_id}, role='main', refinement_scope=None,
         )
         self.assertTrue(gm_check['ok'], gm_check)
         self.assertNotEqual(gm_check['result'].get('status'), 'verified')
+        self.assertFalse((self.shared_root / 'global_memory' / 'verification.jsonl').exists())
+        branch_audit = self.shared_root / 'refinement_audit' / self.scope['branchId'] / 'global_memory' / 'verification.jsonl'
+        self.assertTrue(branch_audit.exists())
+        self.assertIn(submit['result']['fact_id'], branch_audit.read_text('utf-8'))
 
         # 6. Even if prepare_submission was done unscoped, fact_submit with scope STILL rejects forbidden predecessors
         forbid_run = 'run-ref-submit-forbid'

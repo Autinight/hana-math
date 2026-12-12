@@ -121,6 +121,8 @@ def shared_file_reason(relative):
         return 'shared-glossary-bytes'
     if parts == ('global_memory', 'verification.jsonl'):
         return 'shared-verification-bytes'
+    if len(parts) == 4 and parts[0] == 'refinement_audit' and parts[2:] == ('global_memory', 'verification.jsonl'):
+        return 'shared-verification-bytes'
     return 'shared-other-file-bytes'
 
 
@@ -1445,8 +1447,10 @@ def execute(root, private, request, *, _inventory=None):
             _subgoal.load_store(root, read_file_bytes=read_bytes)
         except _subgoal.SubgoalError as error:
             raise Rejected(error.code, str(error)) from None
+    audit_dir = (root / 'refinement_audit' / scope['branchId']) if (scope is not None and op == 'fact_submit') else None
     service = CoreService(root, author=ctx['author'], role=ctx['role'],
-                          problem_id=ctx['projectId'], verifier=provider)
+                          problem_id=ctx['projectId'], verifier=provider,
+                          verification_audit_dir=audit_dir)
     result = service.call(op, args)
     if op == 'fact_revoke':
         try:

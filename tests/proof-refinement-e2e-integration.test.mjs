@@ -33,6 +33,18 @@ function sha256(buf) {
   return createHash('sha256').update(buf).digest('hex');
 }
 
+async function snapshotDir(dirPath) {
+  const out = {};
+  let entries = [];
+  try { entries = await fs.readdir(dirPath); } catch (e) { if (e?.code === 'ENOENT') return out; throw e; }
+  for (const name of entries.sort()) {
+    const full = path.join(dirPath, name);
+    const st = await fs.stat(full);
+    if (st.isFile()) out[name] = { bytes: st.size, sha256: sha256(await fs.readFile(full)) };
+  }
+  return out;
+}
+
 function seedFacts(sharedRoot, projectId, specs) {
   const script = `
 import json, sys
@@ -537,7 +549,7 @@ test('Phase 2 E2E (Blocker 1 + Blocker 2 + Major 1): real ProjectService + Resea
     },
   });
 
-  const { projectId, ids, goalPath } = await f.createReadyProject({
+  const { projectId, ids, goalPath, status: readyStatus } = await f.createReadyProject({
     problem: '# Synthetic E2E Rigidity\nProve Target Theorem cleanly without heavy spectral lemma.',
     state: 'paused',
     specs: [
@@ -551,6 +563,15 @@ test('Phase 2 E2E (Blocker 1 + Blocker 2 + Major 1): real ProjectService + Resea
   capturedProjectId = projectId;
   capturedIds = ids;
 
+  // Verify bound Main's active tool selection includes math_proof_refinement!
+  assert.ok(
+    Array.isArray(readyStatus.main?.toolSelection?.resolved)
+    && readyStatus.main.toolSelection.resolved.includes('math_proof_refinement'),
+    'Bound Main active tool selection must include math_proof_refinement',
+  );
+
+  const gmDir = path.join(f.dataDir, 'context', 'projects', projectId, 'shared', 'global_memory');
+  const gmDiskBefore = await snapshotDir(gmDir);
   const goalShaBefore = sha256(await fs.readFile(goalPath));
   const sendsBefore = f.mainSessionSends.length;
 
@@ -597,9 +618,29 @@ test('Phase 2 E2E (Blocker 1 + Blocker 2 + Major 1): real ProjectService + Resea
       startFactIds: [ids.base],
       targetFactIds: [ids.root],
       forbidFactIds: [ids.heavy],
+      preferredMethods: ['pure-geometry'],
+      excludedMethods: ['spectral-theory'],
     },
-    taskBudget: { maxRounds: 4 },
+    taskBudget: { maxRounds: 4, maxWorkers: 2, maxFacts: 7, timeoutSeconds: 180 },
   }, f.creatorOrigin);
+
+  // Verify non-null constraints & taskBudget round-trip faithfully!
+  assert.deepEqual(task.scope.preferredMethods, ['pure-geometry']);
+  assert.deepEqual(task.scope.excludedMethods, ['spectral-theory']);
+  assert.deepEqual(task.budget, { maxRounds: 4, maxWorkers: 2, maxFacts: 7, timeoutSeconds: 180 });
+
+  // Verify Prefer ∩ Avoid conflict is rejected cleanly
+  await assert.rejects(
+    () => f.projectSvc.refinement({
+      action: 'task_create',
+      projectId,
+      branchId: branch.branchId,
+      type: 'bypass',
+      objective: 'Conflicting methods',
+      constraints: { preferMethods: ['pure-geometry'], avoidMethods: ['pure-geometry'] },
+    }, f.creatorOrigin),
+    { code: 'REFINEMENT_SCOPE_METHOD_CONFLICT' },
+  );
 
   // Add branch-private memory (must NEVER enter original GM)
   await f.projectSvc.refinement({
@@ -620,6 +661,17 @@ test('Phase 2 E2E (Blocker 1 + Blocker 2 + Major 1): real ProjectService + Resea
   }, f.creatorOrigin);
   const capturedRunId = launched.run.runId;
   assert.equal(launched.originalGoalUntouched, true);
+
+  // Inspect actual generated Worker TASK.md on disk — must have ZERO undefined & exact L0/L1 fields!
+  const workerTaskMd = await fs.readFile(
+    path.join(f.dataDir, 'context', 'projects', projectId, 'workers', 'worker-1', 'TASK.md'),
+    'utf8',
+  );
+  assert.doesNotMatch(workerTaskMd, /undefined/);
+  assert.match(workerTaskMd, /Branch: Direct Geometry — Bypass Heavy Spectral Lemma\./);
+  assert.match(workerTaskMd, /Preferred methods: pure-geometry\./);
+  assert.match(workerTaskMd, /Excluded methods: spectral-theory\./);
+  assert.match(workerTaskMd, /Target Theorem \(via Heavy Spectral Lemma\)\./);
 
   // Execute the scheduled Worker run to completion (Rounds 1 -> live import -> Round 2 verify/readback -> Round 3 handoff!)
   await f.launchScheduledWorkerRun(capturedRunId);
@@ -652,13 +704,21 @@ test('Phase 2 E2E (Blocker 1 + Blocker 2 + Major 1): real ProjectService + Resea
   assert.equal(taskFinal.task.lastWorkerHandoff?.status, 'completed');
   assert.deepEqual(taskFinal.task.lastWorkerHandoff?.factIds, [submittedFactId]);
   assert.equal(taskFinal.task.metrics.newFactsAdded, 1);
+  assert.equal(taskFinal.task.metrics.importedFactsCount, 2, 'importedFactsCount must track both ext0 and ext1');
 
   // Lifecycle isolation assertions:
   // (a) Original Goal file SHA-256 unchanged, zero wakeups sent to Main session
   assert.equal(sha256(await fs.readFile(goalPath)), goalShaBefore);
   assert.equal(f.mainSessionSends.length, sendsBefore);
 
-  // (b) Original project Global Memory untouched (no branch memory leak)
+  // (b) Original project shared/global_memory/ directory is 100% PHYSICALLY UNTOUCHED (zero bytes written!)
+  //     while verification audit is durably stored in shared/refinement_audit/<branchId>/global_memory/verification.jsonl
+  const gmDiskAfter = await snapshotDir(gmDir);
+  assert.deepEqual(gmDiskAfter, gmDiskBefore, 'Original project shared/global_memory/ must receive zero writes during refinement');
+  const branchAuditPath = path.join(f.dataDir, 'context', 'projects', projectId, 'shared', 'refinement_audit', branch.branchId, 'global_memory', 'verification.jsonl');
+  const branchAuditText = await fs.readFile(branchAuditPath, 'utf8');
+  assert.match(branchAuditText, new RegExp(submittedFactId));
+
   const coreCheck = f.createCore();
   try {
     const gmLeak = await coreCheck.call(
@@ -666,7 +726,8 @@ test('Phase 2 E2E (Blocker 1 + Blocker 2 + Major 1): real ProjectService + Resea
       'gm_search',
       { query: 'PRIVATE_BRANCH_NOTE_E2E' },
     );
-    const totalHits = Object.values(gmLeak.results || {}).reduce((n, arr) => n + (Array.isArray(arr) ? arr.length : 0), 0);
+    const byKind = gmLeak.results_by_kind || gmLeak.results || {};
+    const totalHits = Object.values(byKind).reduce((n, v) => n + (Array.isArray(v?.results) ? v.results.length : Array.isArray(v) ? v.length : 0), 0);
     assert.equal(totalHits, 0);
   } finally {
     await coreCheck.dispose();

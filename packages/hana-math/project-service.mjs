@@ -4788,6 +4788,7 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
       return await proofRefinement.importProjectFacts({
         projectId,
         branchId: args.branchId,
+        taskId: args.taskId ?? null,
         factIds: args.factIds,
         reason: args.reason ?? null,
         importedBy: actorRole,
@@ -4873,6 +4874,8 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
       };
       const l0 = await proofRefinement.readContextLayer({ projectId, branchId: args.branchId, taskId: args.taskId, level: 'L0' });
       const l1 = await proofRefinement.readContextLayer({ projectId, branchId: args.branchId, taskId: args.taskId, level: 'L1' });
+      const preferredMethods = Array.isArray(l0.scope?.preferredMethods) ? l0.scope.preferredMethods : [];
+      const excludedMethods = Array.isArray(l0.scope?.excludedMethods) ? l0.scope.excludedMethods : [];
       const scopedTaskBody = [
         `# Proof Refinement Assignment (${taskInfo.branch.branchId} / ${taskInfo.task.taskId})`,
         '',
@@ -4880,17 +4883,22 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
         '- Mode: **Proof Refinement** (isolated from original Goal beats, original Global Memory, and out-of-closure facts).',
         `- Allowed closure facts: ${taskInfo.effectiveScope.allowedFactIds.length} verified facts.`,
         `- Forbidden facts (direct & transitive): ${taskInfo.effectiveScope.forbiddenFactIds.length ? taskInfo.effectiveScope.forbiddenFactIds.join(', ') : '(none)'}.`,
+        ...(preferredMethods.length ? [`- Preferred methods: ${preferredMethods.join(', ')}.`] : []),
+        ...(excludedMethods.length ? [`- Excluded methods: ${excludedMethods.join(', ')}.`] : []),
         '- Text-only mathematics. Submit every new lemma/proof through `fact_submit` (independent Verifier gate).',
         '',
         '## L0 Objective & Target',
-        `- Branch: ${l0.branchName} — ${l0.branchObjective}`,
+        `- Branch: ${taskInfo.branch.name} — ${taskInfo.branch.objective}`,
         `- Target Statement: ${l0.targetStatement}`,
         `- Task (${taskInfo.task.type}): ${taskInfo.task.objective}`,
         '',
         '## L1 Local Interface (Statements Only)',
-        ...(Array.isArray(l1.targetNodes) && l1.targetNodes.length
-          ? l1.targetNodes.map(n => `- Target [${n.factId}]: ${n.statement}`)
+        ...(Array.isArray(l1.targetFacts) && l1.targetFacts.length
+          ? l1.targetFacts.map(n => `- Target [${n.factId}]: ${n.statement}`)
           : ['- (See allowed closure via fact_graph_map / fact_get)']),
+        ...(Array.isArray(l1.directPredecessors) && l1.directPredecessors.length
+          ? l1.directPredecessors.map(n => `- Predecessor [${n.factId}]${n.forbidden ? ' (FORBIDDEN)' : ''}: ${n.statement || '(missing)'}`)
+          : []),
         '',
         '## Specific Worker Instructions',
         args.workerTask,

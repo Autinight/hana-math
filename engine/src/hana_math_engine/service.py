@@ -47,6 +47,7 @@ class CoreService:
     verifier: Verifier | None = field(default=None, repr=False)
     literature_search: LiteratureSearch | None = field(default=None, repr=False)
     problem_id: str | None = None
+    verification_audit_dir: Path | None = None
 
     def __post_init__(self) -> None:
         if not isinstance(self.author, str) or not isinstance(self.role, str):
@@ -164,7 +165,10 @@ class CoreService:
 
         # Match upstream even for a dict with a missing or unknown verdict.
         # Do not catch append failures: the adapter must reconcile partial writes.
-        gm.append(
+        # In Proof Refinement mode, write verification audits to the branch-isolated
+        # audit directory so the original project's global_memory/ stays physically untouched.
+        audit_gm = GlobalMemory(self.verification_audit_dir) if self.verification_audit_dir is not None else gm
+        audit_gm.append(
             "verification",
             claim=statement,
             evidence="verdict: correct" if accepted else (result.get("repair_hints") or "verdict: wrong"),
