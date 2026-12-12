@@ -1130,6 +1130,93 @@ test('Phase 4 Audit M2, M3, M4, M5: No terminal bypass, Discovery Review separat
     assert.equal(propAfterM5.status, 'pending_authorization');
     assert.equal((await paperService.list({})).papers.length, 1);
 
+    // --- M5 Action-Whitelist Alignment (all 5 combinations x plain & strict-null forms = 10 cases) ---
+    const paperSourceGraphTool = tools.get('paper_source_graph');
+    const paperSourceMemoryTool = tools.get('paper_source_memory');
+    const allNullGraph = Object.fromEntries(Object.keys(paperSourceGraphTool.parameters.properties).map((k) => [k, null]));
+    const allNullMemory = Object.fromEntries(Object.keys(paperSourceMemoryTool.parameters.properties).map((k) => [k, null]));
+
+    // Ensure fakeReadQuery supports factBatchGet / subgoals / gmRecent for live end-to-end tool calls
+    const baseQuery = env.paperService.readQuery;
+    const origBatchGet = baseQuery.factBatchGet;
+    const origSubgoals = baseQuery.subgoals;
+    const origGmRecent = baseQuery.gmRecent;
+    let gmRecentCalls = 0;
+    baseQuery.factBatchGet = async ({ projectId: pid, factIds, expandEncapsulated }) => ({
+      projectId: pid,
+      facts: factIds.map((fid) => ({ fact_id: fid })),
+      expandEncapsulated,
+    });
+    baseQuery.subgoals = async ({ projectId: pid, status, subgoalId }) => ({
+      projectId: pid,
+      subgoals: [],
+      status: status ?? null,
+      subgoalId: subgoalId ?? null,
+    });
+    baseQuery.gmRecent = async ({ projectId: pid, subgoal }) => {
+      gmRecentCalls += 1;
+      return { projectId: pid, entries: [], subgoal: subgoal ?? null };
+    };
+
+    try {
+      for (const pad of [{}, allNullGraph]) {
+        // 1) paper_source_graph.get + expandEncapsulated: true -> ALLOWED
+        const resGet = await paperSourceGraphTool.execute(
+          { ...pad, action: 'get', projectId, factId: ids.R_old, expandEncapsulated: true },
+          editorCtx,
+        );
+        assert.equal(resGet.isError, undefined, `paper_source_graph.get(expandEncapsulated:true) must succeed: ${JSON.stringify(resGet.details)}`);
+
+        // 2) paper_source_graph.batch_get + expandEncapsulated: true -> ALLOWED
+        const resBatch = await paperSourceGraphTool.execute(
+          { ...pad, action: 'batch_get', projectId, factIds: [ids.R_old], expandEncapsulated: true },
+          editorCtx,
+        );
+        assert.equal(resBatch.isError, undefined, `paper_source_graph.batch_get(expandEncapsulated:true) must succeed: ${JSON.stringify(resBatch.details)}`);
+        assert.equal(resBatch.details.expandEncapsulated, true);
+
+        // 3) paper_source_graph.skeleton + expandEncapsulated: true -> REJECTED
+        const resSkel = await paperSourceGraphTool.execute(
+          { ...pad, action: 'skeleton', expandEncapsulated: true },
+          editorCtx,
+        );
+        assert.equal(resSkel.isError, true, 'paper_source_graph.skeleton(expandEncapsulated:true) must be rejected');
+        assert.equal(resSkel.details.error.code, 'PAPER_INVALID_INPUT');
+      }
+
+      for (const pad of [{}, allNullMemory]) {
+        // 4) paper_source_memory.subgoals + subgoalId -> ALLOWED
+        const resSg = await paperSourceMemoryTool.execute(
+          { ...pad, action: 'subgoals', projectId, subgoalId: 'sg-01' },
+          editorCtx,
+        );
+        assert.equal(resSg.isError, undefined, `paper_source_memory.subgoals(subgoalId) must succeed: ${JSON.stringify(resSg.details)}`);
+        assert.equal(resSg.details.subgoalId, 'sg-01');
+
+        // 5) paper_source_memory.gm_recent + subgoalId -> REJECTED (zero backend query!)
+        const beforeGm = gmRecentCalls;
+        const resGmBad = await paperSourceMemoryTool.execute(
+          { ...pad, action: 'gm_recent', projectId, subgoalId: 'sg-01' },
+          editorCtx,
+        );
+        assert.equal(resGmBad.isError, true, 'paper_source_memory.gm_recent(subgoalId) must be rejected');
+        assert.equal(resGmBad.details.error.code, 'PAPER_INVALID_INPUT');
+        assert.equal(gmRecentCalls, beforeGm, 'Rejected gm_recent(subgoalId) must not invoke backend query');
+
+        // Control: paper_source_memory.gm_recent + subgoal -> ALLOWED
+        const resGmOk = await paperSourceMemoryTool.execute(
+          { ...pad, action: 'gm_recent', projectId, subgoal: 'sg-01' },
+          editorCtx,
+        );
+        assert.equal(resGmOk.isError, undefined, `paper_source_memory.gm_recent(subgoal) must succeed: ${JSON.stringify(resGmOk.details)}`);
+        assert.equal(resGmOk.details.subgoal, 'sg-01');
+      }
+    } finally {
+      baseQuery.factBatchGet = origBatchGet;
+      baseQuery.subgoals = origSubgoals;
+      baseQuery.gmRecent = origGmRecent;
+    }
+
     await disposeTools();
   } finally {
     await env.cleanup();
