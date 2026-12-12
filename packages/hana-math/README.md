@@ -1,18 +1,18 @@
 # Hana Math 使用说明
 
-Hana Math 是原生构建在 Hana App v2 上的数学研究系统：main 统筹 `subgoal` DAG 并派工，worker 写证明，独立冷启动 verifier 核验，全视野只读 explorer 辅助路线规划。只有通过核验并入图的事实可作证明前驱；探索建议和共享记忆只供参考。模型核验不等于形式化证明。
+Hana Math 是原生构建在 Hana App v2 上的自主数学研究与论文写作系统（思想受 Danus 启发，代码与架构已完全独立演进）：main 统筹里程碑级 `subgoal` DAG 并派工，异构 worker 写证明并在完成/受阻时主动交卷秒停唤醒 main，独立冷启动 verifier 严守唯一入图门，全视野只读 explorer 辅助路线规划。只有通过核验并入图的事实可作证明前驱；探索建议和共享记忆只供参考。模型核验不等于形式化证明。
 
 ## 开始研究
 
 1. 在 Math 设置保存 main、worker、verifier、explorer 四个角色的模型；如需编译论文 PDF，可在同一页的「LaTeX 编译」填本机 `pdflatex` / `pdftex` 路径（留空则自动探测常见 TeX Live / MacTeX 路径）并点「测试编译」确认。
-2. 在普通聊天里请助手按流程建项目并启动：`math_project create` 提供原题 `problem`，按需指定 `workers`（1–7 个逻辑 worker，默认 1，创建后固定为 `worker-1..worker-N`）、`workerPolicy`（省略或 `{}` 使用默认轮次 `0/14400/5/5`，`maxRounds: 0` 为不限），以及 `operatorProfile`（写明用户指定的各 worker 模型/思考强度偏好、名册与研究约束；省略则自动快照 `operator_save` 的共享偏好）。**创建者对话不能直接调用 `math_assign`、`math_project worker_models` 或 `math_project start`**（均为绑定 main 专用），而是由 main 读取 `OPERATOR.md` 后自行配置并派工。创建者后续可用 `math_project set_max_rounds`（传入 `projectId` 与非负整数 `maxRounds`，`0` 表示不限）修改该已配置项目后续启动 worker 的最大轮次；不改其他策略字段，也不影响已运行或历史 run，且不会把缺少 `workerPolicy` 的旧项目升级为不限轮次。
-3. `math_project create` 会异步返回 `{ state: "queued", projectId, taskId }`；等初始化任务结算且 `math_project status` 确认 `state === "ready"`、`startup.state === "accepted"` 后，再由创建者在用户明确授权后调用 `math_goal start`（传 `projectId` 和 `authorized: true`）开始持续研究。main 用 `math_assign` 派工、启动 worker，按 30 分钟控制节拍和四小时策略审计推进；多 worker 项目派工和启动须指定 `workerId`。停止默认等当前数学轮结束，`force: true` 才请求立即停止。`workerStop` 是当次回执，最新结清情况看 `workerStopReconciliation`。
+2. 在普通聊天里请助手按流程建项目并启动：`math_project create` 提供原题 `problem`，按需指定 `workers`（1–7 个逻辑 worker，默认 1，后续可由创建者经 `configure_workers` 在线只增不减扩容）、`workerLabels`（可选，为各槽位起易懂名称如 `{"worker-1":"主攻-GPT5.4","worker-2":"反例-Gemini"}` 或数组形式，自动透传到 Main 视野、会话标题与研究看板）、`workerPolicy`（省略或 `{}` 使用默认轮次 `0/14400/5/5`，`maxRounds: 0` 为不限），以及 `operatorProfile`（写明用户指定的各 worker 模型/思考强度偏好、名册与研究约束；省略则自动快照 `operator_save` 的共享偏好）。**创建者对话不能直接调用 `math_assign`、`worker_models` 或 `start`**（均为绑定 main 专用，Main 通过最小权限隔离工具 `math_project_main` + `math_goal_main` 操作），而是由 main 读取 `OPERATOR.md` 后自行配置并派工。创建者后续可用 `math_project set_max_rounds` 修改后续启动 worker 的最大轮次，或用 `math_project configure_workers` 追加槽位与改名（均不影响正在运行的老 worker 与历史 run）。
+3. `math_project create` 默认自动启动 Goal（除非显式传 `startGoal: false`），异步返回 `{ state: "queued", projectId, taskId }`；初始化完成达到 `state === "ready"` 后即可持续推进。main 用 `math_assign` 派工、经 `math_project_main start` 启动 worker；worker 证出目标、受阻或需拆分时调用 `math_worker_handoff` 主动交卷秒停并触发 main 三级事件驱动唤醒（无须干等 30 分钟 Beat；30 分钟控制节拍与 4 小时审计仍作为兜底）。多 worker 项目派工和启动须指定 `workerId`。停止默认等当前数学轮结束，`force: true` 才请求立即停止。`workerStop` 是当次回执，最新结清情况看 `workerStopReconciliation`。
 
 - **Main 初始化停在工具配置时。** 在建项目的原聊天用 `math_project status` 加 `projectId` 查看 `main.failurePhase`、`main.toolSelectionFailure`（新版失败可提供）和 `startup.state`。`APP_HOST_ERROR` 本身不能说明哪个工具不可用。Hana 1.6.7 存在工具集合正确但顺序回执不一致的情形；App 只针对这个确切错误重新配置，并在独立读回工具前不发送启动消息。其他错误保留原状。
 - **续接同一个项目。** 若原建项任务已确认失败，Main 停在工具配置，且 `startup.state` 为 `not-sent`，创建者可在原聊天明确要求 `math_project resume_setup`，只传 `projectId`。App 会核对原 Main、模型、空闲状态和无工作记录；核对通过后沿用原项目和原稿，向同一个 Main 发送一次原启动消息。启动消息待确认、送达不明、已经发送或已有工作记录时不可续接。原建项任务保留失败记录；若续接曾开始配置，不要重试，用 `status` 查看结果。
 - **探索。** main 通过 `math_explore` 调度已保存的只读 App explorer（拥有图谱、`math_subgoal_read`、共享记忆、挂载参考项目与文献的只读视野，零写权限）。explorer 不可用时，worker 和 verifier 仍可工作。探索意见须经证明和核验才能成为事实。
 - **历史 Worker 结清。** 创建者或已绑定 Main 可用 `math_project reconcile_runs`（`projectId`、`mode: "inspect" | "apply"`、可选 `runIds`）查看或结清已到终态但残留未结清标记、以及 App 更新/重启前停留在 `running`/`queued` 的历史 worker run。`inspect` 逐条列出阻塞结清的具体会话、后台任务、Core 任务、定时调度、待核验提交或待写入标记；`apply` 核对归属与宿主状态后按真实终态（含 `failed` / `stopped` / `interrupted`，重启前中断的活跃记录在宿主确认已停后记为 `interrupted`，当前进程活跃运行仍以 `RUN_ACTIVE` 拒绝）持久化结清，不重放任务、不把未核验提交写成事实，证据不足时返回缺失项，重复调用幂等。
-- **调配 worker。** `math_project worker_models` 查可用模型和思考强度。`math_assign` 可为本次派工指定 `model`、`thinkingLevel` 和可公开的 `displayTitle`；后台根任务标题以 worker 编号开头。重派省略的字段不沿用上次。`start` 的显式模型与强度逐项覆盖本次派工，不改角色预设；未获思考强度授权则明确拒绝。
+- **调配 worker。** Main 通过 `math_project_main worker_models` 查可用模型和思考强度，在 `math_assign` 或 `math_project_main start` 中临时覆盖单个 worker 的 `model`、`thinkingLevel` 和 `displayTitle`（不改全局预设）；创建者可通过 `math_project configure_workers` 在线追加槽位（上限 7）或命名/改名（`workerLabels`）。
 - **共享偏好。** 在普通聊天用 `math_project operator_read` 查看，`operator_save` 更新本人愿意跨聊天共享的称呼、语言、时区、通知、USD 告警线和默认 worker 名册；传 `null` 清除一项。不要填密码、联系方式或其他敏感信息。显式 `operatorProfile` 优先，否则新项目复制当时的答案；旧项目不回填。告警线与名册不改变实际预算和 worker 配置。
 
 ## Worker 如何取材料（0.38.14）

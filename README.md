@@ -1,19 +1,28 @@
 # Hana Math
 
-Hana Math 是原生构建在 HanaAgent 上的多角色数学证明系统：main 统筹 `subgoal` DAG 并派工，worker 提交候选证明，独立冷启动 verifier 审阅，全视野只读 explorer 辅助路线规划；通过核验的事实进入项目事实图。模型核验不等于形式化证明。
+Hana Math 是原生构建在 HanaAgent（App v2）上的自主数学研究与论文写作系统（思想受 Danus 启发，代码与架构已完全独立演进）。
+
+## 核心架构
+
+- **Verifier 门禁与事实图**：冷启动独立 Verifier 审阅候选证明，只有通过核验的命题才能经 `fact_submit` 进入不可变 Fact Graph DAG；模型核验不等于形式化证明。
+- **Subgoal DAG 与事件驱动协同**：Main 统筹里程碑级扁平 `subgoal` DAG 及隔离 `subproject` 下钻；支持 1–7 个异构 Worker 在线扩容与自定义命名（`configure_workers`），Worker 完成后通过 `math_worker_handoff` 主动秒停并触发 Main 三级事件唤醒，全视野只读 Explorer（`math_explore`）辅助路线规划。
+- **最小权限与零报错工具面**：Main 仅暴露 `math_project_main` / `math_goal_main` 最小权限集合，配合统一归一化层与严格 Schema 兼容机制降低跨模型调用报错。
+- **实时看板与 Paper Studio 2.0**：内置 Σ 实时事实图谱看板、进展报告，以及独立 5 角色论文起草、引文核验、盲审与受管 TeX 编译管线。
+
+## 文档导航
 
 - [文档总索引](docs/README.md)：开发说明、当前路线图与架构设计。
-- [开始使用](packages/hana-math/README.md)：研究、看板、报告、论文导出与全文数学审稿。
-- [Python 引擎](engine/README.md)：运行环境与接口合同。
+- [使用说明](packages/hana-math/README.md)：研究、看板、报告、论文写作与全文数学审稿。
+- [Python 引擎](engine/README.md)：零依赖核心包结构与接口合同。
 
 全文审稿意见绑定到指定稿件和引用账本。软件测试不代表已用真实模型验收；Windows 真机运行尚未验证。
 
 ## 开发
 
-这里提供 App 源码、Python 引擎、构建脚本和软件测试。安装包、研究数据和本机验收产物不入库。构建 App 需从有权使用的 HanaAgent 开发环境提供匹配版本的 SDK、预构建 UI 库、所用头像资源，以及目标平台的 Python 运行时。
+本仓库包含 App 源码、Python 引擎、构建脚本与软件测试；安装包、研究数据与本机验收产物不入库。构建 App 需提供匹配的官方 Hana v2 SDK、预构建 UI 资源、头像及目标平台 Python 运行时。
 
-在仓库根目录可单独测试 Python 引擎：`(cd engine && PYTHONPATH=src python3.12 -B -m unittest discover -s tests)`。
+单独运行 Python 引擎测试：`(cd engine && PYTHONPATH=src python3.12 -B -m unittest discover -s tests)`。
 
-## 上游许可
+## 致谢与许可
 
-保留随相关代码附带的许可证与署名：引擎底层算法与数据结构保留上游 Apache-2.0 [引擎许可证](engine/LICENSE)；看板、数学渲染库及字体见各自目录内的 LICENSE、NOTICE 或 `licenses/` 文件。
+核心设计理念受 Danus 的独立 Verifier 门禁与分层记忆范式启发；底层引擎保留上游 Apache-2.0 [引擎许可证](engine/LICENSE)，看板、数学渲染库及字体见各自目录的 LICENSE / NOTICE 文件。
