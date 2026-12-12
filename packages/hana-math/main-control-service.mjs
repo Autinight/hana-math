@@ -88,7 +88,7 @@ function validateRecord(m, projectId) {
  * or trusted infrastructure. This implementation does not create a root task.
  */
 export async function createMainControlService(sdk, { authorize, getMainBinding, verifyCompletion, stopWorkers, recoveryReadiness,
-  captureWorkerStopScope, observeWorkerStopScope, nextMonitorActivation, onDashboardTerminal, onStateChange, onComplete, getSubprojectSummary, getStartupKickoff, onStartupKickoffAccepted, acceptMainRebind, deferHistoricalWork = false,
+  captureWorkerStopScope, observeWorkerStopScope, nextMonitorActivation, onDashboardTerminal, onStateChange, onComplete, getSubprojectSummary, getSubgoalSummary, getStartupKickoff, onStartupKickoffAccepted, acceptMainRebind, deferHistoricalWork = false,
   store = createContextStore(sdk.dataDir), clock = { now: () => Date.now(), setTimeout, clearTimeout } } = {}) {
   check([authorize, getMainBinding, verifyCompletion, stopWorkers].every(f => typeof f === 'function')
     && ['now', 'setTimeout', 'clearTimeout'].every(k => typeof clock[k] === 'function'), 'MAIN_CONTROL_DEPENDENCY_MISSING');
@@ -270,14 +270,20 @@ export async function createMainControlService(sdk, { authorize, getMainBinding,
       + (points ? `Review due: ${points}. Inspect facts, subgoals, global memory, and workers, then acknowledge exact due points via math_goal_main before waiting. ` : 'Continue active work or call math_goal_main wait when idle. ')
       + (p.recoveryReview ? 'Restart review: first read math_project status before starting new runs. Old runs are not replayed. ' : '')
       + managedExplorationGuidance(p.meta.main.explorer).trim();
-    let subSummary = '';
+    const extras = [];
+    if (points && typeof getSubgoalSummary === 'function') {
+      try {
+        const sgSummary = getSubgoalSummary(p.meta.projectId);
+        if (typeof sgSummary === 'string' && sgSummary.trim().length > 0) extras.push(sgSummary.trim());
+      } catch { /* advisory */ }
+    }
     if (points && typeof getSubprojectSummary === 'function') {
       try {
         const summary = getSubprojectSummary(p.meta.projectId);
-        if (typeof summary === 'string' && summary.trim().length > 0) subSummary = `\n${summary.trim()}`;
+        if (typeof summary === 'string' && summary.trim().length > 0) extras.push(summary.trim());
       } catch { /* advisory */ }
     }
-    const textBody = subSummary ? `${base}${subSummary}` : base;
+    const textBody = extras.length ? `${base}\n${extras.join('\n')}` : base;
     return p.startupPrefix ? `${p.startupPrefix}\n${textBody}` : textBody;
   }
   async function checkBinding(p) {

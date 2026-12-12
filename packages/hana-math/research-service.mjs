@@ -40,7 +40,7 @@ const ROLES = ['main', 'worker', 'verifier'];
 const SETUP_CAPABILITIES = ['app/agents.read', 'app/agents.manage', 'app/resources.read', 'app/resources.write', 'app/runtime.execute', 'app/tools.expose-to-model', 'app/tasks.manage', 'app/session.start-turn', 'app/session.switch-model', 'app/session.tools.configure', 'app/session.stage-file'];
 const SHARED_MUTATIONS = new Set(['gm_add', 'fact_submit', 'fact_revoke', 'subgoal_create', 'subgoal_update', 'subgoal_solve', 'subgoal_abandon', 'subgoal_reopen']);
 const MUTATIONS = new Set([...SHARED_MUTATIONS, 'local_memory_append']);
-const WORKER_OBSERVATIONS = new Set(['gm_search', 'gm_recent', 'gm_get', 'fact_search', 'fact_graph_map', 'graph_neighbors', 'local_memory_read', 'local_memory_search']);
+const WORKER_OBSERVATIONS = new Set(['gm_search', 'gm_recent', 'gm_get', 'fact_search', 'fact_graph_map', 'graph_neighbors', 'subgoal_list', 'subgoal_get', 'local_memory_read', 'local_memory_search']);
 const WORKER_SKILL_READ_GUIDANCE = 'To use a skill listed for this round, pass only the exact <location> from its entry as the `path` argument to native `read`; if the skill is unlisted or the read fails, skip it and continue your research.';
 const SEARCH_KINDS = ['conclusion', 'example', 'counterexample', 'proof_attempt', 'dead_end', 'direction', 'obstacle', 'master_guidance', 'elaboration'];
 function taskReceipt(value, taskId, status) {
@@ -156,6 +156,17 @@ function workerObservationMatches(operation, args, value) {
       && countKeys.every(k => Array.isArray(value[k]) && value[k].every(object))
       && exactKeys(value.counts, countKeys) && countKeys.every(k => Number.isInteger(value.counts[k]) && value.counts[k] >= 0)
       && typeof value.truncated === 'boolean';
+  }
+  if (operation === 'subgoal_list') {
+    if (!exactKeys(value, ['subgoals', 'counts', 'truncated'])) return false;
+    const countKeys = ['active', 'solved', 'abandoned', 'delegated', 'total'];
+    return Array.isArray(value.subgoals) && value.subgoals.every(object)
+      && exactKeys(value.counts, countKeys) && countKeys.every(k => Number.isInteger(value.counts[k]) && value.counts[k] >= 0)
+      && typeof value.truncated === 'boolean';
+  }
+  if (operation === 'subgoal_get') {
+    return exactKeys(value, ['subgoal']) && object(value.subgoal)
+      && typeof value.subgoal.subgoalId === 'string' && value.subgoal.subgoalId === args.subgoalId;
   }
   if (typeof args.query !== 'string' || value?.query !== args.query) return false;
   if (operation === 'fact_search') return exactKeys(value, ['query', 'results']) && Array.isArray(value.results)
@@ -1211,9 +1222,10 @@ export async function createResearchService(sdk, { contexts, profiles, createCor
         // The role supplies its standing instructions. Send the round kickoff without a mapping preamble.
         const mountedRefs = await referenceReader.getMounted(r.meta.projectId).catch(() => []);
         const refBlock = formatReferenceProjectsPrompt(mountedRefs, { role: 'worker' });
+        const sgTag = typeof r.meta.subgoalId === 'string' && SUBGOAL_ID.test(r.meta.subgoalId) ? ` | subgoal: ${r.meta.subgoalId}` : '';
         return controlledWorkerRound(r, worker, [
-          `Project ${r.meta.projectId} | ${r.meta.workerId ?? 'worker-1'} | round ${n}/${policy.maxRounds || 'unlimited'} (timeout ${policy.roundTimeoutSeconds}s). Mathematics is text-only.`,
-          'Read ./PROBLEM.md & ./OPERATOR.md (in cwd), then orient via math_worker_context({section:"assignment"}), math_worker_context({section:"guidance"}), fact_graph_map, fact_search({query}), fact_get({fact_id}), and gm_recent.',
+          `Project ${r.meta.projectId} | ${r.meta.workerId ?? 'worker-1'}${sgTag} | round ${n}/${policy.maxRounds || 'unlimited'} (timeout ${policy.roundTimeoutSeconds}s). Mathematics is text-only.`,
+          `Read ./PROBLEM.md & ./OPERATOR.md (in cwd), then orient via math_worker_context({section:"assignment"}), math_worker_context({section:"guidance"}), ${sgTag ? `math_subgoal_read({action:"get", subgoalId:"${r.meta.subgoalId}"}), ` : ''}fact_graph_map, fact_search({query}), fact_get({fact_id}), and gm_recent.`,
           ...(refBlock ? [refBlock] : []),
           ...(feedback ? [`Latest feedback:\n${JSON.stringify(feedback)}${operationalExplanation}`] : []),
           'On fact_submit pending, end this turn to await verifier feedback in this session; end without a new candidate only to finish the round.',
@@ -3084,6 +3096,22 @@ export async function createResearchService(sdk, { contexts, profiles, createCor
         } catch (e) {
           sub.reportWriting = false;
           void terminate(r, 'failed', e); throw e;
+        }
+      }
+      if (name === 'math_subgoal_read') {
+        check(binding.role === 'main' || binding.role === 'worker', 'ROLE_DENIED');
+        check(typeof args.action === 'string' && ['list', 'get'].includes(args.action), 'INVALID_INPUT');
+        const { action, ...rest } = args;
+        const op = `subgoal_${action}`;
+        try { return await (binding.role === 'worker' ? observe(op, rest) : coreCall(r, binding, op, rest)); }
+        catch (error) {
+          if (error?.code === 'RESEARCH_RUNTIME_REJECTED' && error.operation === op) {
+            const coreCode = error.coreError?.code;
+            const mapped = coreCode === 'not_found' ? 'SUBGOAL_NOT_FOUND'
+              : (coreCode === 'size_limit' && action === 'get') ? 'SUBGOAL_TEXT_LIMIT' : null;
+            if (mapped) throw Object.assign(failure(mapped), { cause: error, runtime: runtimeFailureInfo(error) });
+          }
+          throw error;
         }
       }
       if (name === 'math_subgoal') {

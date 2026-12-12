@@ -1607,3 +1607,16 @@ for (const receiptState of ['pending', 'unknown']) test(`workerStop restart cann
   const g = await fixture(t, {}, { files, schedules: new Map(f.schedules), now: f.clock.now() });
   await g.service.activateRestarts(); assert.equal((await g.status()).error, 'MAIN_CONTROL_WORKER_STOP_UNCONFIRMED'); assert.equal(g.count('send'), 0);
 });
+
+test('review beats append advisory getSubgoalSummary telemetry without failing if the callback throws', async t => {
+  const summaryLine = 'Subgoals: 2 active (sg-01[worker-1, +2 verified], sg-02[idle]), 0 solved.\nSubgoal action: solve completed milestones.';
+  const f = await fixture(t, {}, { options: { getSubgoalSummary: (projectId) => (projectId === PROJECT ? summaryLine : null) } });
+  await f.start();
+  const sent = f.calls.filter(c => c.name === 'send');
+  assert.equal(sent.length, 1);
+  assert.ok(sent[0].input.text.includes(summaryLine), 'review beat prompt should include Subgoal health telemetry');
+
+  const failing = await fixture(t, {}, { options: { getSubgoalSummary: () => { throw new Error('advisory read error'); } } });
+  await failing.start();
+  assert.equal(failing.calls.filter(c => c.name === 'send').length, 1, 'throwing getSubgoalSummary must not block beat delivery');
+});

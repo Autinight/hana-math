@@ -14,6 +14,7 @@ const LIVE = [
   'docs/native-v2-refactor-checklist.md',
   'docs/design/native-contracts-and-zero-error-tools.md',
   'docs/design/plan-retirement-and-subgoal-unification.md',
+  'docs/design/subgoal-dynamic-evolution.md',
   'docs/design/context-and-memory-management.md',
   'docs/design/subgoal-drilldown-subprojects.md',
   'docs/design/paper-studio-2.0-methodology.md',

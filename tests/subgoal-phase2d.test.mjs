@@ -519,11 +519,25 @@ test('Phase 2D end-to-end: Project Main + Worker + Verifier + real Python Core (
   const mainMap = good(await available.get('fact_graph_map').execute({ context: mainContext }));
   assert.deepEqual(mainMap.activeSubgoals.map(s => s.subgoalId), ['sg-step-1', 'sg-step-2']);
 
-  // 3. Main binds worker-1 to sg-step-1 and starts a worker run
+  // 3. Main tests non-blocking assign advisory, then binds worker-1 to sg-step-1 and starts a worker run
+  const unboundAssigned = good(await available.get('math_assign').execute({
+    task: 'Temporary unbound probe', context: mainContext,
+  }));
+  assert.equal(unboundAssigned.subgoalId, null);
+  assert.match(unboundAssigned.advisory, /sg-step-1, sg-step-2/);
+
+  const explicitUnbind = good(await available.get('math_assign').execute({
+    task: 'Explicitly unbound task', subgoalId: null, context: mainContext,
+  }));
+  assert.equal(explicitUnbind.subgoalId, null);
+  assert.equal(Object.hasOwn(explicitUnbind, 'advisory'), false);
+
   const assigned = good(await available.get('math_assign').execute({
     task: 'Prove base estimate for sg-step-1', subgoalId: 'sg-step-1', context: mainContext,
   }));
   assert.equal(assigned.subgoalId, 'sg-step-1');
+  assert.equal(assigned.subgoalTitle, 'Establish base estimate');
+  assert.equal(Object.hasOwn(assigned, 'advisory'), false);
 
   const started = good(await available.get('math_project').execute({
     action: 'start', projectId, context: mainContext,
@@ -538,13 +552,23 @@ test('Phase 2D end-to-end: Project Main + Worker + Verifier + real Python Core (
   const workerSelection = selections.get(workerSession.sessionId);
   assert.ok(workerSelection.toolNames.includes('fact_graph_map'));
   assert.ok(workerSelection.toolNames.includes('graph_neighbors'));
+  assert.ok(workerSelection.toolNames.includes('math_subgoal_read'), 'Worker must receive read-only math_subgoal_read');
   assert.equal(workerSelection.toolNames.includes('math_subgoal'), false, 'Worker must NOT receive math_subgoal');
+  const workerKickoffText = sent.get(workerSession.sessionId)?.text ?? '';
+  assert.match(workerKickoffText, /\| subgoal: sg-step-1 \|/);
+  assert.match(workerKickoffText, /math_subgoal_read\(\{action:"get", subgoalId:"sg-step-1"\}\)/);
 
   // 4. Inside worker turn:
   // (a) Worker calling math_subgoal directly is denied
   const workerSubgoalDenied = await available.get('math_subgoal').execute({ action: 'list', context: workerContext });
   assert.equal(workerSubgoalDenied.isError, true);
   assert.equal(workerSubgoalDenied.details.error.code, 'ROLE_DENIED');
+
+  // (a2) Worker calling read-only math_subgoal_read succeeds against real Python Core
+  const workerSgList = good(await available.get('math_subgoal_read').execute({ action: 'list', context: workerContext }));
+  assert.equal(workerSgList.counts.active, 2);
+  const workerSgGet = good(await available.get('math_subgoal_read').execute({ action: 'get', subgoalId: 'sg-step-1', context: workerContext }));
+  assert.equal(workerSgGet.subgoal.title, 'Establish base estimate');
 
   // (b) Worker reads fact_graph_map and graph_neighbors (exercises workerObservationMatches on macOS!)
   const workerMap = good(await available.get('fact_graph_map').execute({ context: workerContext }));

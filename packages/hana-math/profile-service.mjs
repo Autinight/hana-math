@@ -47,6 +47,7 @@ const KNOWN_BUILTIN_PROMPT_SHAS = Object.freeze({
       'c93c008baa2ec35b9509f562a69b12d655fa4e9cb0fc4e704fe797e8e8f96158',
       'a0e0c82a2d33d23d6b09ce62a52b1caa56dff6e0a2af18ad4046ac3ed3d51860',
       '8883072caaef5721944ebd8ceb3068888ccb34748ae644aee226f2dc19e30d38',
+      '9fcb0d63d131592bff4a338befd6aac2308275a77b58dd36e1b3fc62784a4fbd',
     ]),
   }),
   worker: Object.freeze({
@@ -64,6 +65,7 @@ const KNOWN_BUILTIN_PROMPT_SHAS = Object.freeze({
       '2c18f9b76c7f774de2fe9d7ec5f495aa32587b0dc6e3603889e5b644530baefe',
       'f0dcf5a6bbf96104fc502f703cc2a6dd744244c334ace6bd51ced0ed8036f7ed',
       '09ac476da4c99ea16412a3c68ac051dedcb839ef2e928187eabcb971106ffe21',
+      '727c5454d28e01a16a9a4a1dc951d788fced1f944c6d6fbc6ac080ad45efea3c',
     ]),
   }),
   verifier: Object.freeze({

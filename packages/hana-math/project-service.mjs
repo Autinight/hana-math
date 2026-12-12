@@ -61,6 +61,10 @@ import {
   extractProjectTitle, extractSnippet, shortProjectTag,
   formatMainSessionTitle, formatSubprojectMainTitle,
 } from './session-naming.mjs';
+import {
+  readLocalSubgoalsSync, countLocalVerifiedFactsSync,
+  formatSubgoalReviewSummary, formatAssignSubgoalAdvisory,
+} from './subgoal-telemetry.mjs';
 
 // One queue per App data directory, shared by profile updates and creation snapshots.
 const operatorQueues = new Map();
@@ -695,12 +699,13 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
   function setupKickoff(meta, binding, goalInfo = null) {
     const workerIds = workersOf(meta).map(w => w.workerId);
     return [
-      `Hana Math project ${meta.projectId} | workers: ${workerIds.join(', ')}. Read PROBLEM.md, OPERATOR.md, and PATHS.json.`,
+      `Hana Math project ${meta.projectId} | workers: ${workerIds.join(', ')}. Read ./PROBLEM.md, ./OPERATOR.md, and ./PATHS.json.`,
+      'Decompose into milestone-sized flat math_subgoal DAG (1-4 verified facts each, layered via dependsOnSubgoalIds) before assigning workers via math_assign(subgoalId).',
       workerPolicyPrompt(meta),
       ...(Array.isArray(meta.referenceProjects) && meta.referenceProjects.length ? [formatReferenceProjectsPrompt(meta.referenceProjects, { role: 'main' })] : []),
       managedExplorationGuidance(binding.explorer).trim(),
       ...(goalInfo ? [
-        `Active Goal ${goalInfo.goalId} (gen ${goalInfo.generation}) | due: control=${goalInfo.controlAt}, audit=${goalInfo.auditAt}. Review, assign/start workers, and acknowledge exact due points via math_goal_main.`,
+        `Active Goal ${goalInfo.goalId} (gen ${goalInfo.generation}) | due: control=${goalInfo.controlAt}, audit=${goalInfo.auditAt}. Create subgoals, assign/start workers, and acknowledge exact due points via math_goal_main.`,
       ] : []),
     ].join('\n');
   }
@@ -1135,6 +1140,7 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
         check(typeof research.validateWorkerDispatch === 'function', 'DEPENDENCY_MISSING');
         dispatch = await research.validateWorkerDispatch(requested); assertAdmission();
       }
+      let subgoalTitle = null;
       if (subgoalId !== null) {
         let subgoalReply;
         try {
@@ -1149,6 +1155,9 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
         assertAdmission();
         check(object(subgoalReply?.subgoal) && subgoalReply.subgoal.subgoalId === subgoalId && typeof subgoalReply.subgoal.status === 'string', 'PROJECT_CORE_INVALID_RESULT');
         check(subgoalReply.subgoal.status === 'active', 'SUBGOAL_NOT_ACTIVE');
+        if (typeof subgoalReply.subgoal.title === 'string' && subgoalReply.subgoal.title.trim()) {
+          subgoalTitle = subgoalReply.subgoal.title.trim();
+        }
       }
       const content = args.task.endsWith('\n') ? args.task : args.task + '\n';
       const sha256 = createHash('sha256').update(content).digest('hex');
@@ -1176,7 +1185,17 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
         if (history.assignments.length > 128) history.assignments.splice(0, history.assignments.length - 128);
         history.omitted = history.total - history.assignments.length; p.meta.assignmentHistory = history;
         await save(p);
+        let advisory;
+        if (!hasSubgoalId) {
+          const sharedDir = store.absolute(`context/projects/${p.meta.projectId}/shared`);
+          const activeSubgoalIds = readLocalSubgoalsSync(sharedDir)
+            .filter(sg => sg?.status === 'active' && typeof sg.subgoalId === 'string')
+            .map(sg => sg.subgoalId);
+          advisory = formatAssignSubgoalAdvisory({ activeSubgoalIds });
+        }
         return { assigned: true, projectId: p.meta.projectId, workerId, sha256, dispatch: explicit ? copy(dispatch) : null, subgoalId,
+          ...(subgoalTitle ? { subgoalTitle } : {}),
+          ...(advisory ? { advisory } : {}),
           lastKnownRun: worker.lastRun ? { runId: worker.lastRun, observed: 'project-status-cache', selection: copy(worker.status?.selections?.worker ?? null) } : null };
       } catch (error) {
         if (priorHistory) {
@@ -3383,6 +3402,21 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
         if (state === 'paused') await goals.cascadePause(child.meta.projectId).catch(() => {});
         else if (state === 'stopped' || state === 'completed') await goals.cascadeStop(child.meta.projectId, { force: force === true }).catch(() => {});
       }
+    },
+    getSubgoalSummary: (projectId) => {
+      const p = projects.get(projectId);
+      if (!p) return null;
+      const sharedDir = store.absolute(`context/projects/${projectId}/shared`);
+      const subgoals = readLocalSubgoalsSync(sharedDir);
+      const totalVerifiedFacts = countLocalVerifiedFactsSync(sharedDir);
+      const workers = workersOf(p.meta).map(w => ({
+        workerId: w.workerId,
+        subgoalId: typeof w.assignment?.subgoalId === 'string' && SUBGOAL_ID.test(w.assignment.subgoalId) ? w.assignment.subgoalId : null,
+        assigned: w.assignment?.state === 'assigned',
+        running: Boolean(w.status && jobUnsettled(w.status)),
+        verifiedFactIds: Array.isArray(w.status?.verifiedFactIds) ? w.status.verifiedFactIds : [],
+      }));
+      return formatSubgoalReviewSummary({ subgoals, workers, totalVerifiedFacts });
     },
     getSubprojectSummary: (projectId) => {
       const children = activeSubprojectsFor(projectId);
