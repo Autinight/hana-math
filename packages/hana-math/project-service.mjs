@@ -3434,6 +3434,7 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
       fields: options.fields ?? null,
       limit: options.limit ?? null,
       cursor: options.cursor ?? null,
+      scope: 'projects:list',
       searchKeys: ['projectId', 'title', 'state', 'problem'],
     });
     return {

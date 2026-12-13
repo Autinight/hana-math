@@ -1180,6 +1180,7 @@ export function createProofArtifactService({
       fields,
       limit,
       cursor,
+      scope: JSON.stringify(['artifacts:list', projectId, artifactKind || '', artifactFamilyId || '']),
       searchKeys: ['artifactId', 'artifactFamilyId', 'artifactKind', 'title', 'targetStatement', 'displayVersion'],
     });
 

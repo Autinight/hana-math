@@ -861,7 +861,13 @@ export function createProofRefinementService({
     if (baseArtifactId) items = items.filter((b) => b.baseArtifactId === baseArtifactId);
     if (status) items = items.filter((b) => b.status === status);
     items.sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt)));
-    const page = queryListItems(items, { query, fields, limit, cursor });
+    const page = queryListItems(items, {
+      query,
+      fields,
+      limit,
+      cursor,
+      scope: JSON.stringify(['refinement:branches', projectId, baseArtifactId || '', status || '']),
+    });
     return {
       projectId,
       activeTaskId: idx.activeTaskId,
@@ -1335,7 +1341,13 @@ export function createProofRefinementService({
     if (branchId) items = items.filter((t) => t.branchId === branchId);
     if (status) items = items.filter((t) => t.status === status);
     items.sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt)));
-    const page = queryListItems(items, { query, fields, limit, cursor });
+    const page = queryListItems(items, {
+      query,
+      fields,
+      limit,
+      cursor,
+      scope: JSON.stringify(['refinement:tasks', projectId, branchId || '', status || '']),
+    });
     return {
       projectId,
       activeTaskId: idx.activeTaskId,

@@ -1410,4 +1410,68 @@ test('Wave 2 QA Closure B1: modifying positive offset (1 -> 2) or replaying curs
   const replayRes = await paths.find((p) => p.name === 'math_proof_refinement(task_list)').call(branchCursor);
   assert.equal(replayRes.isError, true, 'Cross-endpoint cursor replay must be rejected');
   assert.equal(replayRes.details.error.code, 'LIST_CURSOR_INVALID');
+
+  // Same-boundary bidirectional scope swap: global list_proposals vs per-paper list_proposals(paperA)
+  // Reproduce exact QA counterexample: Paper B has 1 earlier proposal (乙1), Paper A has 3 newer proposals (甲1, 甲2, 甲3).
+  // Under global (newest-first: 甲3, 甲2, 甲1, 乙1) vs per-paper A (insertion order: 甲1, 甲2, 甲3):
+  //   - limit: 2 -> BOTH page 1s end on the EXACT same boundary proposal 甲2!
+  //   - limit: 1 -> global ends on 甲3, per-paper ends on 甲1 (plus when timestamps match, still distinct scopes!)
+  // Swapping cursors in BOTH directions MUST fail with LIST_CURSOR_INVALID!
+  const envScope = await createWave2ServiceEnv(t);
+  const paperA = await envScope.paperService.create({ sources: [{ projectId: envScope.projectId, artifactId: envScope.baseArtifactId, headlineFactIds: [FACT_C] }], title: 'Paper A', autoDraft: false }, ctx);
+  const paperB = await envScope.paperService.create({ sources: [{ projectId: envScope.projectId, artifactId: envScope.baseArtifactId, headlineFactIds: [FACT_C] }], title: 'Paper B', autoDraft: false }, ctx);
+  const waitTick = () => new Promise((r) => setTimeout(r, 15));
+  await envScope.paperService.proposeRefinement(paperB.paperId, { sourceProjectId: envScope.projectId, sourceArtifactId: envScope.baseArtifactId, changeCategory: 'eliminate_lemma', targetFactIds: [FACT_B], motivation: 'B1', candidateArgument: 'Arg B1' });
+  await waitTick();
+  await envScope.paperService.proposeRefinement(paperA.paperId, { sourceProjectId: envScope.projectId, sourceArtifactId: envScope.baseArtifactId, changeCategory: 'eliminate_lemma', targetFactIds: [FACT_B], motivation: 'A1', candidateArgument: 'Arg A1' });
+  await waitTick();
+  const propA2 = await envScope.paperService.proposeRefinement(paperA.paperId, { sourceProjectId: envScope.projectId, sourceArtifactId: envScope.baseArtifactId, changeCategory: 'eliminate_lemma', targetFactIds: [FACT_B], motivation: 'A2', candidateArgument: 'Arg A2' });
+  await waitTick();
+  await envScope.paperService.proposeRefinement(paperA.paperId, { sourceProjectId: envScope.projectId, sourceArtifactId: envScope.baseArtifactId, changeCategory: 'eliminate_lemma', targetFactIds: [FACT_B], motivation: 'A3', candidateArgument: 'Arg A3' });
+
+  const mp = envScope.tools.get('math_paper');
+  const mpNulls = Object.fromEntries(Object.keys(mp.parameters.properties).map((k) => [k, null]));
+
+  for (const pageLimit of [1, 2]) {
+    const globalP1 = await mp.execute({ ...mpNulls, action: 'list_proposals', limit: pageLimit, context: ctx });
+    const paperAP1 = await mp.execute({ ...mpNulls, action: 'list_proposals', paperId: paperA.paperId, limit: pageLimit, context: ctx });
+    assert.equal(globalP1.isError ?? false, false);
+    assert.equal(paperAP1.isError ?? false, false);
+    assert.ok(globalP1.details.nextCursor && paperAP1.details.nextCursor);
+    if (pageLimit === 2) {
+      // Confirm exact same boundary record (甲2) on both lists!
+      assert.equal(globalP1.details.proposals.at(-1).proposalId, propA2.proposal.proposalId);
+      assert.equal(paperAP1.details.proposals.at(-1).proposalId, propA2.proposal.proposalId);
+    }
+    assert.notEqual(globalP1.details.nextCursor, paperAP1.details.nextCursor, 'Different list scopes MUST NOT emit identical cursors even on identical boundary record');
+
+    // Global -> Paper A swap MUST fail with LIST_CURSOR_INVALID
+    const gToA = await mp.execute({ ...mpNulls, action: 'list_proposals', paperId: paperA.paperId, limit: pageLimit, cursor: globalP1.details.nextCursor, context: ctx });
+    assert.equal(gToA.isError, true, `limit=${pageLimit}: global -> per-paper cursor swap MUST be rejected`);
+    assert.equal(gToA.details.error.code, 'LIST_CURSOR_INVALID');
+
+    // Paper A -> Global swap MUST fail with LIST_CURSOR_INVALID
+    const aToG = await mp.execute({ ...mpNulls, action: 'list_proposals', limit: pageLimit, cursor: paperAP1.details.nextCursor, context: ctx });
+    assert.equal(aToG.isError, true, `limit=${pageLimit}: per-paper -> global cursor swap MUST be rejected`);
+    assert.equal(aToG.details.error.code, 'LIST_CURSOR_INVALID');
+
+    // Normal same-scope pagination still succeeds!
+    const globalP2 = await mp.execute({ ...mpNulls, action: 'list_proposals', limit: pageLimit, cursor: globalP1.details.nextCursor, context: ctx });
+    const paperAP2 = await mp.execute({ ...mpNulls, action: 'list_proposals', paperId: paperA.paperId, limit: pageLimit, cursor: paperAP1.details.nextCursor, context: ctx });
+    assert.equal(globalP2.isError ?? false, false);
+    assert.equal(paperAP2.isError ?? false, false);
+  }
+
+  // Also test same-boundary scope swap on task_list (project-wide vs branch-scoped)!
+  const mr = env.tools.get('math_proof_refinement');
+  const taskAllP1 = await mr.execute({ ...refNulls, action: 'task_list', projectId: env.projectId, limit: 1, context: ctx });
+  const taskBrP1 = await mr.execute({ ...refNulls, action: 'task_list', projectId: env.projectId, branchId: br1.branch.branchId, limit: 1, context: ctx });
+  assert.equal(taskAllP1.details.tasks[0].taskId, taskBrP1.details.tasks[0].taskId, 'Both task_list scopes start on the exact same boundary task');
+  assert.notEqual(taskAllP1.details.nextCursor, taskBrP1.details.nextCursor);
+  const taskSwap1 = await mr.execute({ ...refNulls, action: 'task_list', projectId: env.projectId, branchId: br1.branch.branchId, limit: 1, cursor: taskAllP1.details.nextCursor, context: ctx });
+  assert.equal(taskSwap1.isError, true);
+  assert.equal(taskSwap1.details.error.code, 'LIST_CURSOR_INVALID');
+  const taskSwap2 = await mr.execute({ ...refNulls, action: 'task_list', projectId: env.projectId, limit: 1, cursor: taskBrP1.details.nextCursor, context: ctx });
+  assert.equal(taskSwap2.isError, true);
+  assert.equal(taskSwap2.details.error.code, 'LIST_CURSOR_INVALID');
 });

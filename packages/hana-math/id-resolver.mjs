@@ -94,7 +94,7 @@ export function resolveShortId(rawInput, candidates = [], {
 }
 
 function shortDigest(text) {
-  return createHash('sha256').update(String(text)).digest('hex').slice(0, 12);
+  return createHash('sha256').update(String(text)).digest('hex').slice(0, 8);
 }
 
 function boundaryDigest(item) {
@@ -106,19 +106,20 @@ function boundaryDigest(item) {
   return shortDigest(JSON.stringify(item));
 }
 
-function encodeCursor(offset, { needle = null, boundaryItem = null } = {}) {
+function encodeCursor(offset, { needle = null, boundaryItem = null, scope = '' } = {}) {
   const payload = JSON.stringify({
     v: 1,
     o: offset,
     q: shortDigest(needle || ''),
     b: boundaryDigest(boundaryItem),
+    s: shortDigest(scope || ''),
   });
   const bodyBuf = Buffer.from(payload, 'utf8');
   const tag = createHmac('sha256', CURSOR_SECRET).update(bodyBuf).digest().subarray(0, 16);
   return Buffer.concat([tag, bodyBuf]).toString('base64url');
 }
 
-function decodeCursor(raw, { needle = null, filtered = [] } = {}) {
+function decodeCursor(raw, { needle = null, filtered = [], scope = '' } = {}) {
   if (raw === undefined || raw === null || raw === '') return 0;
   check(typeof raw === 'string' && raw.length >= 28 && raw.length <= 128 && /^[A-Za-z0-9_-]+$/.test(raw),
     'LIST_CURSOR_INVALID', 'Invalid pagination cursor format.');
@@ -141,7 +142,8 @@ function decodeCursor(raw, { needle = null, filtered = [] } = {}) {
     && parsed.v === 1
     && Number.isInteger(parsed.o) && parsed.o >= 1 && parsed.o <= filtered.length
     && typeof parsed.q === 'string' && parsed.q === shortDigest(needle || '')
-    && typeof parsed.b === 'string' && parsed.b === boundaryDigest(filtered[parsed.o - 1]),
+    && typeof parsed.b === 'string' && parsed.b === boundaryDigest(filtered[parsed.o - 1])
+    && typeof parsed.s === 'string' && parsed.s === shortDigest(scope || ''),
     'LIST_CURSOR_INVALID',
     'Invalid or mismatched pagination cursor payload.',
   );
@@ -197,6 +199,7 @@ export function queryListItems(items = [], {
   fields = null,
   limit = null,
   cursor = null,
+  scope = '',
   searchKeys = ['projectId', 'branchId', 'taskId', 'artifactId', 'paperId', 'proposalId', 'id', 'title', 'name', 'objective', 'status', 'targetStatement', 'motivation'],
 } = {}) {
   const list = Array.isArray(items) ? items : [];
@@ -217,7 +220,7 @@ export function queryListItems(items = [], {
     : list;
 
   const total = filtered.length;
-  const offset = decodeCursor(cursor, { needle, filtered });
+  const offset = decodeCursor(cursor, { needle, filtered, scope });
   const hasPaging = (limit !== undefined && limit !== null) || (cursor !== undefined && cursor !== null && cursor !== '');
   const pageSize = hasPaging ? (limit ?? 50) : total;
   const sliced = hasPaging ? filtered.slice(offset, offset + pageSize) : filtered;
@@ -232,7 +235,7 @@ export function queryListItems(items = [], {
     total,
     count: projected.length,
     hasMore,
-    nextCursor: hasMore ? encodeCursor(nextOffset, { needle, boundaryItem: filtered[nextOffset - 1] }) : null,
+    nextCursor: hasMore ? encodeCursor(nextOffset, { needle, boundaryItem: filtered[nextOffset - 1], scope }) : null,
   };
 }
 

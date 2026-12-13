@@ -731,6 +731,7 @@ export function createPaperService(sdk, {
       fields: args?.fields ?? null,
       limit: args?.limit ?? null,
       cursor: args?.cursor ?? null,
+      scope: JSON.stringify(['papers:list', Boolean(args?.includeArchived)]),
     });
     return {
       ok: true,
@@ -1004,6 +1005,7 @@ export function createPaperService(sdk, {
         fields: args.fields ?? null,
         limit: args.limit ?? null,
         cursor: args.cursor ?? null,
+        scope: JSON.stringify(['papers:proposals', `paper:${pid}`]),
       });
       return {
         ok: true,
@@ -1027,6 +1029,7 @@ export function createPaperService(sdk, {
       fields: args.fields ?? null,
       limit: args.limit ?? null,
       cursor: args.cursor ?? null,
+      scope: JSON.stringify(['papers:proposals', 'global', Boolean(args.includeArchived)]),
     });
     return {
       ok: true,
