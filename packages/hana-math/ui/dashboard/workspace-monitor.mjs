@@ -89,7 +89,7 @@ function checked(tab, value) {
 // graphValidated is a non-rendering witness for the current graph read, even on a cache hit.
 // The workspace entry supplies the Host's authenticated App route transport.
 // This controller must not choose a different transport on its own.
-export function createWorkspaceMonitor(transport, { clear, render, status, graphValidated, projects: onProjects }, {
+export function createWorkspaceMonitor(transport, { clear, render, status, graphValidated, projects: onProjects, synced: onSynced }, {
   visibility = globalThis.document, lifecycle = globalThis.window, setTimer = setTimeout, clearTimer = clearTimeout,
   interval = WORKSPACE_POLL_INTERVAL_MS, deadline = 30000, initialTab = 'overview',
 } = {}) {
@@ -252,6 +252,7 @@ export function createWorkspaceMonitor(transport, { clear, render, status, graph
     }
     if (target === 'graph') graphValidated?.(next, data);
     publishProjects(latest.projects, latest.projectId);
+    onSynced?.(latest);
     consecutiveFailures = 0;
     publish(next.state);
   }

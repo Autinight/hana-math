@@ -6,7 +6,7 @@
 // compliant (zero 25-null mega-tool bloat). All writes resolve short IDs -> canonical full IDs
 // before persisting, reuse Wave 1 crash-safe idempotency, and obey Wave 1 R4 error redaction.
 
-import { strictifyJsonSchema, validateAgainstRawSchema } from './action-registry.mjs';
+import { strictifyJsonSchema, validateAgainstRawSchema, validateStrictJsonSchemaValue } from './action-registry.mjs';
 import { classifyToolError } from './error-catalog.mjs';
 import { resolveShortId, summarizeWorkflowResult } from './id-resolver.mjs';
 
@@ -212,6 +212,8 @@ const FORK_PROJECT_FROM_PROOF_RAW_SCHEMA = {
     detail: { type: 'string', enum: ['summary', 'full'] },
   },
 };
+
+const FORK_PROJECT_FROM_PROOF_STRICT_SCHEMA = strictifyJsonSchema(FORK_PROJECT_FROM_PROOF_RAW_SCHEMA);
 
 async function resolveProjectIdFromService(projects, rawProjectId, ctx) {
   let listed = null;
@@ -523,13 +525,15 @@ export function buildWorkflowToolDefinitions({ projects, proofArtifacts = projec
       name: 'fork_project_from_proof',
       description: 'Fork a clean project from a verified Proof Artifact (supersede or derive).',
       rawSchema: FORK_PROJECT_FROM_PROOF_RAW_SCHEMA,
-      parameters: strictifyJsonSchema(FORK_PROJECT_FROM_PROOF_RAW_SCHEMA),
+      parameters: FORK_PROJECT_FROM_PROOF_STRICT_SCHEMA,
       execute: async (rawArgs, explicitCtx) => {
         const { input, ctx } = unpackInvocation(rawArgs, explicitCtx);
         let cleaned = null;
         let resolvedArgs = null;
         try {
           assertNoSpoofKeys(input);
+          const strictRes = validateStrictJsonSchemaValue(input, FORK_PROJECT_FROM_PROOF_STRICT_SCHEMA, 'fork_project_from_proof');
+          check(strictRes.ok, 'WORKFLOW_INVALID_INPUT', strictRes.error || 'Arguments failed strict schema validation.');
           cleaned = validateAgainstRawSchema(input, FORK_PROJECT_FROM_PROOF_RAW_SCHEMA, {
             fieldPath: 'fork_project_from_proof',
             errorCode: 'WORKFLOW_INVALID_INPUT',

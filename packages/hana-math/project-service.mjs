@@ -4631,6 +4631,24 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
     list.sort((a, b) => (b.at - a.at) || a.p.meta.projectId.localeCompare(b.p.meta.projectId));
     return list.map(item => item.p);
   }
+  function isIdleForkedDashboardCandidate(p) {
+    if (!p || isHiddenFromPrimaryDashboard(p.meta)) return false;
+    if (!dashboardProjectReliable(p) || !dashboardFollowPermits(p)) return false;
+    if (subprojectIsLive(p)) return false;
+    const gState = goals?.peekState(p.meta.projectId)?.state;
+    if (gState && gState !== 'unmanaged') return false;
+    return Boolean(p.meta.derivedFrom) || (Number.isInteger(p.meta.workspaceGeneration) && p.meta.workspaceGeneration >= 2);
+  }
+  function idleForkedDashboardCandidates() {
+    const list = [];
+    for (const p of projects.values()) {
+      if (!isIdleForkedDashboardCandidate(p) || !isDashboardProjectAvailable(p)) continue;
+      const at = p.meta.updatedAt ?? p.meta.createdAt ?? 0;
+      list.push({ p, at });
+    }
+    list.sort((a, b) => (b.at - a.at) || a.p.meta.projectId.localeCompare(b.p.meta.projectId));
+    return list.map(item => item.p);
+  }
   function completedDashboardCandidates() {
     const list = [];
     for (const p of projects.values()) {
@@ -4680,6 +4698,7 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
     }
     for (const activeRoot of activeDashboardCandidates()) pushRootInPlace(activeRoot);
     for (const pausedRoot of pausedDashboardCandidates()) pushRootInPlace(pausedRoot);
+    for (const idleForked of idleForkedDashboardCandidates()) pushRootInPlace(idleForked);
     for (const completed of completedDashboardCandidates()) pushRootInPlace(completed);
     if (primaryRootId && !seen.has(primaryRootId)) pushFamily(primaryRootId);
     if (selRootId && !seen.has(selRootId)) pushFamily(selRootId);
@@ -4720,7 +4739,8 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
       const g = goals?.peekState(p.meta.projectId);
       if ((deferHistoricalWork && g?.historicalDeferred === true)
         || g?.state === 'completed'
-        || PAUSED_DASHBOARD_STATES.has(g?.state)) {
+        || PAUSED_DASHBOARD_STATES.has(g?.state)
+        || isIdleForkedDashboardCandidate(p)) {
         return true;
       }
     }
@@ -4750,10 +4770,12 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
     current(guard, surfaceKey = 'default') {
       const resolveWith = async baseCurrent => {
         if (guard() !== true || closing || disposed) return { state: 'unavailable' };
-        const baseReadable = ['active', 'snapshot', 'saved'].includes(baseCurrent?.state);
+        const baseRawReadable = ['active', 'snapshot', 'saved'].includes(baseCurrent?.state);
+        const baseProj = baseRawReadable && baseCurrent?.projectId ? projects.get(baseCurrent.projectId) : null;
+        const baseReadable = baseRawReadable && (!baseProj || !isHiddenFromPrimaryDashboard(baseProj.meta));
         const pendingArchiveBlocked = baseCurrent?.state === 'unavailable' && !archive.latest() && archive.barrier?.()?.state === 'pending';
         const catalogRecoverable = baseCurrent?.state === 'unavailable' && hasCatalogFallbackCandidates();
-        if (!baseReadable && baseCurrent?.state !== 'idle' && !pendingArchiveBlocked && !catalogRecoverable) {
+        if (!baseRawReadable && baseCurrent?.state !== 'idle' && !pendingArchiveBlocked && !catalogRecoverable) {
           dashboardSurfaceSelections.delete(surfaceKey);
           dashboardSubprojectScopes.delete(surfaceKey);
           return baseCurrent;
@@ -4764,15 +4786,17 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
           || [...projects.values()].some(p => !isHiddenFromPrimaryDashboard(p.meta) && dashboardProjectReliable(p) && dashboardFollowPermits(p)
             && isDashboardProjectPresentOnDisk(p)
             && (goals?.peekState(p.meta.projectId)?.state === 'completed'
-              || PAUSED_DASHBOARD_STATES.has(goals?.peekState(p.meta.projectId)?.state)));
+              || PAUSED_DASHBOARD_STATES.has(goals?.peekState(p.meta.projectId)?.state)
+              || isIdleForkedDashboardCandidate(p)));
         if (hasAnyViewableRoot && projects.size > 0) {
           await refreshDashboardHostSnapshot();
           if (guard() !== true) return { state: 'unavailable' };
         }
         const selected = dashboardSurfaceSelections.get(surfaceKey);
         const pausedRoots = pausedDashboardCandidates();
+        const idleForkedRoots = idleForkedDashboardCandidates();
         const completedRoots = completedDashboardCandidates();
-        const fallbackRoots = [...pausedRoots, ...completedRoots];
+        const fallbackRoots = [...pausedRoots, ...idleForkedRoots, ...completedRoots];
         let defaultRootId = baseReadable ? rootOfProject(projects.get(baseCurrent.projectId))?.meta.projectId ?? baseCurrent.projectId : null;
         if (!baseReadable) {
           const preferred = (savedFollowChoice?.project && fallbackRoots.includes(savedFollowChoice.project))
@@ -4833,10 +4857,12 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
       };
       const finish = baseCurrent => {
         // Preserve synchronous return on simple idle/unavailable when no deferred/completed/paused goals exist.
-        const baseReadable = ['active', 'snapshot', 'saved'].includes(baseCurrent?.state);
+        const baseRawReadable = ['active', 'snapshot', 'saved'].includes(baseCurrent?.state);
+        const baseProj = baseRawReadable && baseCurrent?.projectId ? projects.get(baseCurrent.projectId) : null;
+        const baseReadable = baseRawReadable && (!baseProj || !isHiddenFromPrimaryDashboard(baseProj.meta));
         const pendingArchiveBlocked = baseCurrent?.state === 'unavailable' && !archive.latest() && archive.barrier?.()?.state === 'pending';
         const catalogRecoverable = baseCurrent?.state === 'unavailable' && hasCatalogFallbackCandidates();
-        if (!baseReadable && !pendingArchiveBlocked && !catalogRecoverable && baseCurrent?.state !== 'idle') {
+        if (!baseRawReadable && !pendingArchiveBlocked && !catalogRecoverable && baseCurrent?.state !== 'idle') {
           dashboardSurfaceSelections.delete(surfaceKey);
           dashboardSubprojectScopes.delete(surfaceKey);
           return baseCurrent;
@@ -4845,7 +4871,7 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
           p => !isSubproject(p.meta) && dashboardProjectReliable(p) && dashboardFollowPermits(p)
             && isDashboardProjectPresentOnDisk(p) && goals?.peekState(p.meta.projectId)?.historicalDeferred === true,
         );
-        if (!hasDeferredGoal && !baseReadable && pausedDashboardCandidates().length === 0 && completedDashboardCandidates().length === 0) {
+        if (!hasDeferredGoal && !baseReadable && pausedDashboardCandidates().length === 0 && idleForkedDashboardCandidates().length === 0 && completedDashboardCandidates().length === 0) {
           dashboardSurfaceSelections.delete(surfaceKey);
           dashboardSubprojectScopes.delete(surfaceKey);
           return baseCurrent;
@@ -4878,10 +4904,12 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
     async select(targetProjectId, guard, surfaceKey = 'default') {
       if (guard() !== true || closing || disposed) return { state: 'unavailable' };
       const baseCurrent = await baseWorkspaceDashboard.current(guard);
-      const baseReadable = ['active', 'snapshot', 'saved'].includes(baseCurrent?.state);
+      const baseRawReadable = ['active', 'snapshot', 'saved'].includes(baseCurrent?.state);
+      const baseProj = baseRawReadable && baseCurrent?.projectId ? projects.get(baseCurrent.projectId) : null;
+      const baseReadable = baseRawReadable && (!baseProj || !isHiddenFromPrimaryDashboard(baseProj.meta));
       const pendingArchiveBlocked = baseCurrent?.state === 'unavailable' && !archive.latest() && archive.barrier?.()?.state === 'pending';
       const catalogRecoverable = baseCurrent?.state === 'unavailable' && hasCatalogFallbackCandidates();
-      if (guard() !== true || (!baseReadable && baseCurrent?.state !== 'idle' && !pendingArchiveBlocked && !catalogRecoverable)) {
+      if (guard() !== true || (!baseRawReadable && baseCurrent?.state !== 'idle' && !pendingArchiveBlocked && !catalogRecoverable)) {
         return { state: 'unavailable' };
       }
       await prepareDeferredGoalsForCatalog();
@@ -4889,7 +4917,10 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
       if (guard() !== true) return { state: 'unavailable' };
       const defaultRootId = baseReadable
         ? (rootOfProject(projects.get(baseCurrent.projectId))?.meta.projectId ?? baseCurrent.projectId)
-        : (pausedDashboardCandidates()[0]?.meta.projectId ?? completedDashboardCandidates()[0]?.meta.projectId ?? null);
+        : (pausedDashboardCandidates()[0]?.meta.projectId
+          ?? idleForkedDashboardCandidates()[0]?.meta.projectId
+          ?? completedDashboardCandidates()[0]?.meta.projectId
+          ?? null);
       const selected = dashboardSurfaceSelections.get(surfaceKey);
       const catalog = dashboardCatalogFor(defaultRootId, selected?.projectId ?? null);
       let target = catalog.find(p => p.meta.projectId === targetProjectId) || null;
@@ -6287,6 +6318,8 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
             child.meta.startup = { state: 'skipped' };
             await save(child);
           }
+          invalidateDashboardProjectAvailability(newProjectId);
+          invalidateDashboardProjectAvailability(sourceProjectId);
 
           return {
             mode,
@@ -6369,6 +6402,8 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
     restored.meta.lifecycle = 'active';
     restored.meta.supersededByProjectId = null;
     await save(restored);
+    invalidateDashboardProjectAvailability(projectId);
+    invalidateDashboardProjectAvailability(restoreProjectId);
 
     return {
       rolledBackProjectId: projectId,

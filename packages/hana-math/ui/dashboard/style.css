@@ -382,3 +382,4 @@ button.tag.completion-pill:hover {
 .lineage-alert-text { flex: 1 1 auto; }
 .lineage-alert-toggle { padding: 1px 8px; border-radius: 6px; border: 1px solid color-mix(in srgb, var(--orange) 50%, transparent); background: transparent; color: var(--orange); font-size: 11px; cursor: pointer; }
 .lineage-alert-list { display: flex; flex-direction: column; gap: 3px; padding: 4px 10px 6px; font-size: 11px; color: var(--text-secondary); }
+.lineage-fact-id { font-family: ui-monospace, monospace; font-size: 11px; padding: 1px 5px; border-radius: 4px; background: var(--bg-tertiary); border: 1px solid var(--border); user-select: all; }

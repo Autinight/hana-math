@@ -70,6 +70,7 @@ export function createProofRefinementController({
     error: null,
     statusMessage: null,
     projectState: 'unknown',
+    isSuperseded: false,
     canRefine: false,
     branches: [],
     tasks: [],
@@ -132,6 +133,7 @@ export function createProofRefinementController({
     onStateChange({
       projectId: state.projectId,
       projectState: state.projectState,
+      isSuperseded: state.isSuperseded,
       canRefine: state.canRefine,
       branches: state.branches,
       tasks: state.tasks,
@@ -172,6 +174,8 @@ export function createProofRefinementController({
     state = {
       ...state,
       projectId,
+      canRefine: false,
+      isSuperseded: false,
       error: null,
       statusMessage: null,
       branches: [],
@@ -229,7 +233,8 @@ export function createProofRefinementController({
     state.loading = false;
     state.projectId = data.projectId || projectId || state.projectId;
     state.projectState = data.projectState || 'unknown';
-    state.canRefine = data.canRefine === true;
+    state.isSuperseded = data.isSuperseded === true;
+    state.canRefine = data.canRefine === true && !state.isSuperseded;
     state.branches = Array.isArray(data.branches) ? data.branches : [];
     state.tasks = Array.isArray(data.tasks) ? data.tasks : [];
     const openBranches = state.branches.filter((b) => b.status === 'open' && b.errorFreeze?.frozen !== true);
@@ -676,10 +681,12 @@ export function createProofRefinementController({
     head.appendChild(refreshBtn);
     hostEl.appendChild(head);
 
-    const statusBanner = el('div', `pa-perm-banner ${state.canRefine ? 'is-completed' : 'is-unfinished'}`);
-    statusBanner.textContent = state.canRefine
-      ? `当前项目状态（${state.projectState}）允许创建与执行证明精炼。自然精简（Prune）仅让旧 Fact 退出新版闭包，绝不等于错误撤销（Revoke）。`
-      : `原 Goal 正在运行（${state.projectState}）· 请先暂停或完成原 Goal 后再启动证明精炼（避免双管线互相干扰）。`;
+    const statusBanner = el('div', `pa-perm-banner ${state.isSuperseded ? 'is-superseded' : (state.canRefine ? 'is-completed' : 'is-unfinished')}`);
+    statusBanner.textContent = state.isSuperseded
+      ? '已换代旧代际（只读封存）· 仅允许只读查阅历史精炼分支与任务；禁止新建或继续精炼，请切换到现役代际继续研究。'
+      : (state.canRefine
+        ? `当前项目状态（${state.projectState}）允许创建与执行证明精炼。自然精简（Prune）仅让旧 Fact 退出新版闭包，绝不等于错误撤销（Revoke）。`
+        : `原 Goal 正在运行（${state.projectState}）· 请先暂停或完成原 Goal 后再启动证明精炼（避免双管线互相干扰）。`);
     hostEl.appendChild(statusBanner);
 
     if (state.error) hostEl.appendChild(el('div', 'pa-alert pa-alert-error', state.error));

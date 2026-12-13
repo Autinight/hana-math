@@ -1597,7 +1597,7 @@ export function mountWorkspaceDashboard(onSelect, { fetchFact, selectProject, pr
   const handlers = links.map(link => () => switchTab(link.dataset.tab));
   links.forEach((link, i) => { link.onclick = handlers[i]; });
   let binding;
-  let projectList = [], currentProjectId = null, lastProofRefreshProjectId = null, lastLineageRefreshProjectId = null;
+  let projectList = [], currentProjectId = null, lastProofRefreshProjectId = null, lastLineageRefreshProjectId = null, lineageRefreshedOnRender = false;
   const getTab = () => $('.nav-link.active')?.dataset.tab ?? 'overview';
   const newBinding = () => ({
     workspace: onSelect,
@@ -1675,6 +1675,7 @@ export function mountWorkspaceDashboard(onSelect, { fetchFact, selectProject, pr
     if (current !== binding) return;
     lastProofRefreshProjectId = null;
     lastLineageRefreshProjectId = null;
+    lineageRefreshedOnRender = false;
     projectLineage?.clear?.();
     unmountDashboard(binding);
     binding = current = newBinding();
@@ -1689,6 +1690,7 @@ export function mountWorkspaceDashboard(onSelect, { fetchFact, selectProject, pr
     setProjectBadge(project, scope.projectId);
     if (projectLineage && lastLineageRefreshProjectId !== scope.projectId) {
       lastLineageRefreshProjectId = scope.projectId;
+      lineageRefreshedOnRender = true;
       void projectLineage.refresh(scope.projectId);
     }
     if (tab === 'overview') renderOverview(data, project, binding, scope.projectId);
@@ -1709,6 +1711,15 @@ export function mountWorkspaceDashboard(onSelect, { fetchFact, selectProject, pr
     projectList = Array.isArray(list) ? list : [];
     currentProjectId = activeProjectId ?? null;
     renderProjectSwitcher();
+  }, synced(scope) {
+    if (current !== binding || !projectLineage || !scope?.projectId) return;
+    if (lineageRefreshedOnRender && lastLineageRefreshProjectId === scope.projectId) {
+      lineageRefreshedOnRender = false;
+      return;
+    }
+    lineageRefreshedOnRender = false;
+    lastLineageRefreshProjectId = scope.projectId;
+    void projectLineage.refresh(scope.projectId);
   }, graphValidated(scope, data) {
     const target = binding;
     if (current !== target || target.tab !== 'graph' || document.hidden || !sameWorkspaceScope(target.scope, scope)) return;

@@ -18,6 +18,8 @@ import { registerWorkflowTools, buildWorkflowToolDefinitions } from '../packages
 import { validateStrictJsonSchemaValue } from '../packages/hana-math/action-registry.mjs';
 import { registerWorkspaceDashboardRoutes } from '../packages/hana-math/workspace-dashboard-routes.mjs';
 import { createProjectLineageController } from '../packages/hana-math/ui/dashboard/lineage-view.mjs';
+import { createProofRefinementController } from '../packages/hana-math/ui/dashboard/refinement-view.mjs';
+import { createWorkspaceMonitor } from '../packages/hana-math/ui/dashboard/workspace-monitor.mjs';
 import { LIVE_APP } from '../packages/hana-math/ui/dashboard/live-protocol.mjs';
 import { fixture, origin } from './helpers/project-service-fixture.mjs';
 
@@ -37,14 +39,14 @@ async function resolvePythonBin() {
 
 const PYTHON_BIN = await resolvePythonBin();
 
-async function dispatchRealCore(dataDir, { projectId, operation, args = {}, role = 'main', author = 'saved-main', workerId = null, verification = null }) {
+async function dispatchRealCore(dataDir, { projectId, operation, args = {}, role = 'main', author = 'saved-main', runId = 'run-p4-test', workerId = null, verification = null }) {
   const req = {
     schemaVersion: 1,
     requestId: randomUUID(),
     operation,
     context: {
       projectId,
-      runId: 'run-p4-test',
+      runId,
       role,
       author,
       ...(workerId ? { workerId } : {}),
@@ -124,6 +126,7 @@ async function createFixtureWithRealCore(t) {
           projectId: binding.projectId,
           operation,
           args,
+          runId: binding.runId || 'run-p4-test',
           role: binding.role || 'main',
           author: binding.author || 'saved-main',
         });
@@ -132,6 +135,7 @@ async function createFixtureWithRealCore(t) {
     }),
   });
   activeDataDir = f.dataDir;
+  f.research.projectDashboardWriteState = () => Object.freeze({ pending: false, endedAt: 0 });
   return f;
 }
 
@@ -200,20 +204,33 @@ function createMiniDom() {
       this.textContent = '';
       this.title = '';
       this.type = '';
+      this.value = '';
+      this.placeholder = '';
+      this.rows = 0;
+      this.disabled = false;
+      this.selected = false;
       this.hidden = false;
       this.dataset = {};
       this.attributes = {};
       this.childNodes = [];
       this.onclick = null;
+      this.onchange = null;
+      this.oninput = null;
       this.ownerDocument = doc;
     }
     setAttribute(k, v) { this.attributes[k] = String(v); }
     getAttribute(k) { return this.attributes[k] ?? null; }
     appendChild(child) { this.childNodes.push(child); return child; }
+    append(...children) { this.childNodes.push(...children); }
     replaceChildren(...children) { this.childNodes = [...children]; }
+    allText() {
+      return `${this.textContent || ''}${this.childNodes.map((ch) => (typeof ch === 'string' ? ch : ch.allText())).join('')}`;
+    }
     findAll(pred, out = []) {
       if (pred(this)) out.push(this);
-      for (const ch of this.childNodes) ch.findAll(pred, out);
+      for (const ch of this.childNodes) {
+        if (ch && typeof ch.findAll === 'function') ch.findAll(pred, out);
+      }
       return out;
     }
   }
@@ -673,10 +690,15 @@ test('4B: Dashboard classification excludes superseded from main list, preserves
 
     const alertBanner = root.findAll((n) => n.dataset.role === 'seed-review-alert-banner')[0];
     assert.ok(alertBanner, 'Source project with pending seed alert must render top read-only alert banner');
-    const alertText = alertBanner.findAll((n) => n.className === 'lineage-alert-text')[0].textContent;
+    const alertTextEl = alertBanner.findAll((n) => n.className === 'lineage-alert-text')[0];
+    const alertText = alertTextEl.allText();
     assert.match(alertText, /待复核基座告警（1）/);
     assert.match(alertText, /Theta Graph Follow-up/);
-    assert.match(alertText, new RegExp(gen1.fidB.slice(0, 10)));
+    assert.ok(alertText.includes(gen1.fidB), `Alert banner must expose full 16-char Fact ID ${gen1.fidB}`);
+    const fidCode = alertBanner.findAll((n) => n.tagName === 'CODE' && n.className === 'lineage-fact-id')[0];
+    assert.ok(fidCode, 'Alert banner must render copyable <code class="lineage-fact-id">');
+    assert.equal(fidCode.textContent, gen1.fidB);
+    assert.equal(fidCode.dataset.factId, gen1.fidB);
     assert.match(alertText, /Agent/);
 
     // Attempting to POST a refinement branch while viewing superseded Gen 1 MUST return HTTP 403 PROJECT_SUPERSEDED_READONLY
@@ -704,6 +726,407 @@ test('4B: Dashboard classification excludes superseded from main list, preserves
     assert.match(derivedBtn.textContent, /衍生自：Index-4 Rigidity · Uniqueness Theorem C/);
     await derivedBtn.onclick();
     assert.equal(selectedHistory.at(-1), gen1.projectId);
+  } finally {
+    await svc.dispose();
+  }
+});
+
+// =========================================================================
+// Phase 4 QA Closure Regressions (P4-1 .. P4-5)
+// =========================================================================
+
+test('P4-1: Unmanaged forked primary projects (startGoal=false) are immediately navigable in /current and /select', async (t) => {
+  const f = await createFixtureWithRealCore(t);
+  const svc = f.service;
+  try {
+    // Gen 1 starts & pauses (so baseWorkspaceDashboard has a saved publication for Gen 1)
+    const gen1 = await setupSeededProject(f, svc, { title: 'P4-1 Gen 1' });
+    await svc.goal('start', { projectId: gen1.projectId, authorized: true }, origin);
+    await svc.goal('pause', { projectId: gen1.projectId }, origin);
+
+    // 1. supersede_goal with DEFAULT startGoal=false (NEVER start Gen 2's Goal!)
+    const sup = await svc.forkFromProof({
+      sourceProjectId: gen1.projectId,
+      sourceArtifactId: gen1.artifactId,
+      mode: 'supersede_goal',
+      title: 'P4-1 Gen 2 Unmanaged',
+      confirmSupersede: true,
+      idempotencyKey: 'p4-1-sup',
+    }, origin);
+    const gen2Id = sup.projectId;
+    const gen2Goal = await svc.goal('status', { projectId: gen2Id }, origin);
+    assert.equal(gen2Goal.managed, false, 'Gen 2 Goal must remain unmanaged');
+
+    const app = createMockHonoApp();
+    registerWorkspaceDashboardRoutes(app, svc.workspaceDashboard);
+
+    // Even when Gen 2 is the ONLY active primary project and Gen 1 had a saved snapshot,
+    // /current MUST default to active Gen 2 (not superseded Gen 1!) and allow navigating to Gen 1!
+    const curSingleResp = await app.request('GET', '/workspace-monitor/current', { stamp: LOCAL_STAMP });
+    assert.equal(curSingleResp.status, 200);
+    const curSingle = await curSingleResp.json();
+    assert.equal(curSingle.projectId, gen2Id, 'Default dashboard view must land on active unmanaged Gen 2, not superseded Gen 1');
+
+    const linSingleResp = await app.request('GET', '/workspace-monitor/api/project-lineage', { stamp: LOCAL_STAMP });
+    assert.equal(linSingleResp.status, 200);
+    const linSingle = await linSingleResp.json();
+    assert.equal(linSingle.workspaceGeneration, 2);
+    assert.equal(linSingle.historicalGenerations.length, 1);
+    assert.equal(linSingle.historicalGenerations[0].projectId, gen1.projectId);
+    assert.equal(linSingle.historicalGenerations[0].selectable, true);
+
+    // 2. derive_new_goal with explicit startGoal=false (NEVER start D1's Goal!)
+    const der = await svc.forkFromProof({
+      sourceProjectId: gen1.projectId,
+      sourceArtifactId: gen1.artifactId,
+      mode: 'derive_new_goal',
+      title: 'P4-1 Derived Unmanaged',
+      newProblem: 'Explore downstream corollary without starting Goal yet.',
+      startGoal: false,
+      idempotencyKey: 'p4-1-der',
+    }, origin);
+    const d1Id = der.projectId;
+    const d1Goal = await svc.goal('status', { projectId: d1Id }, origin);
+    assert.equal(d1Goal.managed, false, 'D1 Goal must remain unmanaged');
+
+    // /current MUST list BOTH unmanaged primary projects (Gen 2 & D1) while excluding superseded Gen 1
+    const curMultiResp = await app.request('GET', '/workspace-monitor/current', { stamp: LOCAL_STAMP });
+    assert.equal(curMultiResp.status, 200);
+    const curMulti = await curMultiResp.json();
+    assert.ok(Array.isArray(curMulti.projects), 'Multi-root primary list must be present');
+    const listedIds = curMulti.projects.map((p) => p.projectId);
+    assert.equal(listedIds.includes(gen2Id), true, 'Unmanaged Gen 2 must appear in /current primary list');
+    assert.equal(listedIds.includes(d1Id), true, 'Unmanaged derived D1 must appear in /current primary list');
+    assert.equal(listedIds.includes(gen1.projectId), false, 'Superseded Gen 1 must remain excluded from primary list');
+
+    // /select MUST return 200 (never 403) for BOTH unmanaged Gen 2 and unmanaged D1, AND read-only Gen 1!
+    for (const targetId of [d1Id, gen2Id, gen1.projectId, d1Id]) {
+      const selResp = await app.request('POST', '/workspace-monitor/select', {
+        stamp: LOCAL_STAMP,
+        body: { projectId: targetId },
+      });
+      assert.equal(selResp.status, 200, `POST /select must return 200 for ${targetId}`);
+      const selBody = await selResp.json();
+      assert.equal(selBody.projectId, targetId);
+    }
+
+    // Verify D1 lineage metadata is readable without starting research
+    const d1Lin = await (await app.request('GET', '/workspace-monitor/api/project-lineage', { stamp: LOCAL_STAMP })).json();
+    assert.equal(d1Lin.projectId, d1Id);
+    assert.equal(d1Lin.derivedFrom?.sourceProjectId, gen1.projectId);
+    assert.equal(d1Lin.derivedFrom?.sourceSelectable, true);
+  } finally {
+    await svc.dispose();
+  }
+});
+
+test('P4-2 & P4-4: Same-project polling dynamically syncs seed alerts (0 -> 1 -> 2 -> 0) with full 16-char copyable Fact IDs', async (t) => {
+  const f = await createFixtureWithRealCore(t);
+  const svc = f.service;
+  try {
+    const gen1 = await setupSeededProject(f, svc, { title: 'P4-2 Source Gen 1' });
+    await svc.goal('start', { projectId: gen1.projectId, authorized: true }, origin);
+    await svc.goal('pause', { projectId: gen1.projectId }, origin);
+
+    const d1 = await svc.forkFromProof({
+      sourceProjectId: gen1.projectId,
+      sourceArtifactId: gen1.artifactId,
+      mode: 'derive_new_goal',
+      title: 'P4-2 Downstream D1',
+      newProblem: 'Check stability of Lemma B and Lemma A.',
+      startGoal: false,
+      idempotencyKey: 'p4-2-d1',
+    }, origin);
+
+    const app = createMockHonoApp();
+    registerWorkspaceDashboardRoutes(app, svc.workspaceDashboard);
+
+    // Select Gen 1 and keep staying on Gen 1 across all poll cycles (NO project switch!)
+    const selGen1 = await app.request('POST', '/workspace-monitor/select', {
+      stamp: LOCAL_STAMP,
+      body: { projectId: gen1.projectId },
+    });
+    assert.equal(selGen1.status, 200);
+
+    const { root } = createMiniDom();
+    let lastLineageRefreshPromise = Promise.resolve();
+    const fetchApi = async (urlPath) => app.request('GET', urlPath, { stamp: LOCAL_STAMP });
+    const lineageCtrl = createProjectLineageController({ fetchApi });
+    lineageCtrl.mount(root);
+    t.after(() => lineageCtrl.dispose());
+
+    // Wire real createWorkspaceMonitor -> synced callback -> lineageCtrl.refresh
+    // /current and /api/project-lineage execute through real registerWorkspaceDashboardRoutes;
+    // /api/overview reads real Python Core dashboard_memory with stabilized timestamp so overview stays identical across same-project polls.
+    const transport = {
+      async ready() { return true; },
+      async fetch(urlPath, opts = {}) {
+        if (urlPath === '/workspace-monitor/api/overview') {
+          const coreRes = await dispatchRealCore(f.dataDir, {
+            projectId: gen1.projectId,
+            operation: 'dashboard_memory',
+            runId: `control-${randomUUID()}`,
+            args: { view: 'overview' },
+          });
+          const payload = { ...coreRes.data, updated_at: 1700000000 };
+          const text = JSON.stringify(payload);
+          return { ok: true, status: 200, text: async () => text, json: async () => payload };
+        }
+        const resp = await app.request(opts.method || 'GET', urlPath, {
+          stamp: LOCAL_STAMP,
+          headers: opts.headers || {},
+        });
+        const text = await resp.text();
+        return {
+          ok: resp.ok,
+          status: resp.status,
+          text: async () => text,
+          json: async () => JSON.parse(text),
+        };
+      },
+    };
+    const timers = [];
+    let pollWaiter = null;
+    const notifyPollScheduled = () => {
+      if (pollWaiter) {
+        const resolve = pollWaiter;
+        pollWaiter = null;
+        resolve();
+      }
+    };
+    const waitForPollScheduled = async () => {
+      const deadlineAt = Date.now() + 5000;
+      while (Date.now() < deadlineAt) {
+        const found = [...timers].reverse().find((x) => !x.cleared && x.ms === 5000);
+        if (found) return found;
+        await new Promise((resolve) => {
+          pollWaiter = resolve;
+          setTimeout(resolve, 25);
+        });
+      }
+      throw new Error('Timed out waiting for workspace monitor poll timer');
+    };
+    let renderCount = 0;
+    const monitor = createWorkspaceMonitor(transport, {
+      clear() { lineageCtrl.clear(); },
+      render() { renderCount += 1; },
+      status() {},
+      graphValidated() {},
+      projects() {},
+      synced(scope) {
+        if (scope?.projectId) {
+          lastLineageRefreshPromise = lineageCtrl.refresh(scope.projectId);
+        }
+      },
+    }, {
+      visibility: { hidden: false, addEventListener() {}, removeEventListener() {} },
+      lifecycle: { addEventListener() {}, removeEventListener() {} },
+      setTimer(fn, ms) {
+        const id = timers.length + 1;
+        timers.push({ id, fn, ms, cleared: false });
+        if (ms === 5000) notifyPollScheduled();
+        return id;
+      },
+      clearTimer(id) { const item = timers.find((x) => x.id === id); if (item) item.cleared = true; },
+      interval: 5000,
+      deadline: 30000,
+      initialTab: 'overview',
+    });
+    t.after(() => monitor.dispose());
+
+    const runOnePollCycle = async () => {
+      const pending = await waitForPollScheduled();
+      pending.cleared = true;
+      pending.fn();
+      await waitForPollScheduled();
+      await lastLineageRefreshPromise;
+    };
+
+    // Cycle 0: monitor auto-starts -> initial poll on Gen 1 (0 pending alerts -> hidden)
+    await waitForPollScheduled();
+    await lastLineageRefreshPromise;
+    const initialRenderCount = renderCount;
+    assert.equal(initialRenderCount, 1, 'Initial poll renders overview once');
+    assert.equal(root.hidden, true, 'Initially Gen 1 has 0 alerts -> strip hidden');
+    assert.equal(root.findAll((n) => n.dataset.role === 'seed-review-alert-banner').length, 0);
+
+    // Cycle 1: Downstream D1 invalidates Lemma B -> pendingCount becomes 1
+    // Stay on Gen 1 (same project, overview data unchanged!) -> single poll MUST render banner!
+    await svc.invalidateProjectSeed({
+      projectId: d1.projectId,
+      factId: gen1.fidB,
+      reason: 'Lemma B convexity counterexample found',
+      evidenceSummary: 'Boundary singularity',
+    }, origin);
+
+    await runOnePollCycle();
+    assert.equal(renderCount, initialRenderCount, 'Overview data did NOT change (same project, unchanged overview)');
+    assert.equal(root.hidden, false, 'Alert banner must appear dynamically on same-project poll without remount');
+    let banners = root.findAll((n) => n.dataset.role === 'seed-review-alert-banner');
+    assert.equal(banners.length, 1);
+    let codes = banners[0].findAll((n) => n.tagName === 'CODE' && n.className === 'lineage-fact-id');
+    assert.equal(codes.length, 1);
+    assert.equal(codes[0].textContent, gen1.fidB, 'P4-4: must expose full 16-char Fact ID');
+    assert.equal(codes[0].dataset.factId, gen1.fidB);
+    assert.equal(root.findAll((n) => ['FORM', 'INPUT', 'TEXTAREA'].includes(n.tagName)).length, 0);
+
+    // Cycle 2: Downstream D1 ALSO invalidates Lemma A -> pendingCount becomes 2 -> expand list exposes BOTH full 16-char IDs!
+    await svc.invalidateProjectSeed({
+      projectId: d1.projectId,
+      factId: gen1.fidA,
+      reason: 'Lemma A boundary sign failure',
+      evidenceSummary: 'Negative test vector',
+    }, origin);
+
+    await runOnePollCycle();
+    const toggleAlertsBtn = root.findAll((n) => n.dataset.action === 'toggle-alerts-list')[0];
+    assert.ok(toggleAlertsBtn, '2 alerts must show toggle button');
+    toggleAlertsBtn.onclick();
+    const listCodes = root.findAll((n) => n.className === 'lineage-alert-list')[0]
+      .findAll((n) => n.tagName === 'CODE' && n.className === 'lineage-fact-id')
+      .map((c) => c.textContent);
+    assert.equal(listCodes.includes(gen1.fidB), true, 'Expanded list must include full 16-char fidB');
+    assert.equal(listCodes.includes(gen1.fidA), true, 'Expanded list must include full 16-char fidA');
+
+    // Cycle 3: Source Gen 1 formally revokes fidA (which cascades to fidB) -> pendingCount becomes 0
+    // Single same-project poll MUST immediately clear the old alert banner!
+    await dispatchRealCore(f.dataDir, {
+      projectId: gen1.projectId,
+      operation: 'fact_revoke',
+      args: { fact_id: gen1.fidA, reason: 'Confirmed error via downstream review' },
+    });
+    await svc.broadcastFactRevocation(gen1.projectId, [gen1.fidA, gen1.fidB], { reason: 'Confirmed error via downstream review' });
+
+    await runOnePollCycle();
+    assert.equal(root.findAll((n) => n.dataset.role === 'seed-review-alert-banner').length, 0, 'Banner must clear immediately on same-project poll once pendingCount returns to 0');
+    assert.equal(root.hidden, true, 'Strip must hide cleanly again when Gen 1 has no history/derivedFrom/alerts');
+  } finally {
+    await svc.dispose();
+  }
+});
+
+test('P4-3: Superseded project refinement panel displays read-only superseded status instead of active Goal message', async (t) => {
+  const f = await createFixtureWithRealCore(t);
+  const svc = f.service;
+  const prevDoc = globalThis.document;
+  try {
+    const gen1 = await setupSeededProject(f, svc, { title: 'P4-3 Gen 1' });
+    await svc.goal('start', { projectId: gen1.projectId, authorized: true }, origin);
+    await svc.goal('pause', { projectId: gen1.projectId }, origin);
+
+    const sup = await svc.forkFromProof({
+      sourceProjectId: gen1.projectId,
+      sourceArtifactId: gen1.artifactId,
+      mode: 'supersede_goal',
+      title: 'P4-3 Gen 2',
+      confirmSupersede: true,
+      idempotencyKey: 'p4-3-sup',
+    }, origin);
+
+    const app = createMockHonoApp();
+    registerWorkspaceDashboardRoutes(app, svc.workspaceDashboard);
+
+    // Select superseded Gen 1 read-only
+    const selGen1 = await app.request('POST', '/workspace-monitor/select', {
+      stamp: LOCAL_STAMP,
+      body: { projectId: gen1.projectId },
+    });
+    assert.equal(selGen1.status, 200);
+
+    const { doc, root } = createMiniDom();
+    globalThis.document = doc;
+
+    const fetchApi = async (urlPath, opts = {}) => app.request(opts.method || 'GET', urlPath, { stamp: LOCAL_STAMP });
+    const prCtrl = createProofRefinementController({ fetchApi });
+    prCtrl.mount(root);
+    t.after(() => prCtrl.dispose());
+
+    const data = await prCtrl.refresh(gen1.projectId);
+    assert.equal(data.isSuperseded, true);
+    assert.equal(data.projectState, 'paused');
+    assert.equal(data.canRefine, false);
+
+    const banner = root.findAll((n) => n.className.includes('pa-perm-banner'))[0];
+    assert.ok(banner, 'Refinement panel must render status banner');
+    assert.ok(banner.className.includes('is-superseded'), 'Status banner must carry is-superseded class');
+    assert.match(banner.textContent, /已换代旧代际（只读封存）/, 'Must explain superseded read-only status');
+    assert.equal(/原 Goal 正在运行/.test(banner.textContent), false, 'Must NOT falsely say 原 Goal 正在运行');
+
+    const createBranchBtn = root.findAll((n) => n.dataset.action === 'create-branch')[0];
+    assert.ok(createBranchBtn);
+    assert.equal(createBranchBtn.disabled, true, 'Create branch button must stay disabled on superseded project');
+
+    // Switching to active Gen 2 resets isSuperseded cleanly
+    const selGen2 = await app.request('POST', '/workspace-monitor/select', {
+      stamp: LOCAL_STAMP,
+      body: { projectId: sup.projectId },
+    });
+    assert.equal(selGen2.status, 200);
+    await prCtrl.refresh(sup.projectId);
+    assert.equal(prCtrl.getState().isSuperseded, false);
+  } finally {
+    globalThis.document = prevDoc;
+    await svc.dispose();
+  }
+});
+
+test('P4-5: fork_project_from_proof direct execute() rejects missing strict keys identically to Strict Schema without side effects', async (t) => {
+  const f = await createFixtureWithRealCore(t);
+  const svc = f.service;
+  try {
+    const gen1 = await setupSeededProject(f, svc, { title: 'P4-5 Strict Parity' });
+    await svc.goal('start', { projectId: gen1.projectId, authorized: true }, origin);
+    await svc.goal('pause', { projectId: gen1.projectId }, origin);
+
+    const registered = new Map();
+    await registerWorkflowTools(
+      { tools: { register(def) { registered.set(def.name, def); return () => {}; } } },
+      { projects: svc, proofArtifacts: svc.proofArtifacts, papers: {} },
+    );
+    const forkTool = registered.get('fork_project_from_proof');
+    assert.ok(forkTool);
+
+    const basePayload = {
+      sourceProjectId: gen1.projectId,
+      sourceArtifactId: gen1.artifactId,
+      sourceBranchId: null,
+      seedRootFactIds: null,
+      mode: 'derive_new_goal',
+      title: 'P4-5 Derived Child',
+      newProblem: 'Prove corollary from Theorem C.',
+      startGoal: false,
+      confirmSupersede: null,
+      idempotencyKey: 'p4-5-key-1',
+      detail: null,
+    };
+
+    const beforeCount = (await svc.list(origin, { includeSubprojects: true })).projects.length;
+
+    // 1. Delete `detail` -> BOTH Strict Schema AND direct execute() MUST reject, creating ZERO projects!
+    const missingDetail = { ...basePayload };
+    delete missingDetail.detail;
+    assert.equal(validateStrictJsonSchemaValue(missingDetail, forkTool.parameters, 'fork_project_from_proof').ok, false);
+
+    const resMissingDetail = await forkTool.execute(missingDetail, origin);
+    assert.equal(resMissingDetail.isError, true, 'Direct execute() must reject payload missing `detail`');
+    assert.equal(resMissingDetail.details?.error?.code, 'WORKFLOW_INVALID_INPUT');
+    assert.equal((await svc.list(origin, { includeSubprojects: true })).projects.length, beforeCount, 'Rejected call must create ZERO projects');
+
+    // 2. Delete another optional key (`sourceBranchId`) -> also rejected with ZERO projects created!
+    const missingBranchId = { ...basePayload, idempotencyKey: 'p4-5-key-2' };
+    delete missingBranchId.sourceBranchId;
+    assert.equal(validateStrictJsonSchemaValue(missingBranchId, forkTool.parameters, 'fork_project_from_proof').ok, false);
+
+    const resMissingBranch = await forkTool.execute(missingBranchId, origin);
+    assert.equal(resMissingBranch.isError, true);
+    assert.equal(resMissingBranch.details?.error?.code, 'WORKFLOW_INVALID_INPUT');
+    assert.equal((await svc.list(origin, { includeSubprojects: true })).projects.length, beforeCount);
+
+    // 3. Positive control: full strict payload with `detail: null` succeeds cleanly!
+    assert.equal(validateStrictJsonSchemaValue(basePayload, forkTool.parameters, 'fork_project_from_proof').ok, true);
+    const resOk = await forkTool.execute(basePayload, origin);
+    assert.notEqual(resOk.isError, true);
+    assert.equal((await svc.list(origin, { includeSubprojects: true })).projects.length, beforeCount + 1);
   } finally {
     await svc.dispose();
   }

@@ -34,6 +34,7 @@ export function createProjectLineageController({
   let state = {
     projectId: null,
     data: null,
+    dataDigest: null,
     loading: false,
   };
 
@@ -165,9 +166,15 @@ export function createProjectLineageController({
       const reporter = first.reporterProjectTitle
         ? truncateText(first.reporterProjectTitle, 24)
         : shortTag(first.reporterProjectId);
-      const shortFid = typeof first.sourceFactId === 'string' ? first.sourceFactId.slice(0, 10) : '';
-      const summaryLine = `待复核基座告警（${pendingAlerts.length}）：来自 ${reporter} · Fact ${shortFid} — ${truncateText(first.reason, 72)} · 请在对话中交由 Agent 复核处理`;
-      banner.appendChild(makeEl(doc, 'span', 'lineage-alert-text', summaryLine));
+      const fullFid = typeof first.sourceFactId === 'string' ? first.sourceFactId : '';
+      const alertTextEl = makeEl(doc, 'span', 'lineage-alert-text');
+      alertTextEl.appendChild(makeEl(doc, 'span', '', `待复核基座告警（${pendingAlerts.length}）：来自 ${reporter} · Fact `));
+      const fidCode = makeEl(doc, 'code', 'lineage-fact-id', fullFid);
+      fidCode.dataset.factId = fullFid;
+      fidCode.title = '完整 Fact ID，可复制后在对话中交由 Agent 复核';
+      alertTextEl.appendChild(fidCode);
+      alertTextEl.appendChild(makeEl(doc, 'span', '', ` — ${truncateText(first.reason, 72)} · 请复制 Fact ID 并在对话中交由 Agent 复核处理`));
+      banner.appendChild(alertTextEl);
 
       if (pendingAlerts.length > 1) {
         const moreBtn = makeEl(doc, 'button', 'lineage-alert-toggle', alertsExpanded ? '收起' : `查看全部 ${pendingAlerts.length} 条`);
@@ -187,13 +194,15 @@ export function createProjectLineageController({
           const rep = alert.reporterProjectTitle
             ? truncateText(alert.reporterProjectTitle, 24)
             : shortTag(alert.reporterProjectId);
-          const fid = typeof alert.sourceFactId === 'string' ? alert.sourceFactId.slice(0, 10) : '';
-          details.appendChild(makeEl(
-            doc,
-            'div',
-            'lineage-alert-item',
-            `• ${rep} → Fact ${fid}：${truncateText(alert.reason, 110)}`,
-          ));
+          const fid = typeof alert.sourceFactId === 'string' ? alert.sourceFactId : '';
+          const itemEl = makeEl(doc, 'div', 'lineage-alert-item');
+          itemEl.appendChild(makeEl(doc, 'span', '', `• ${rep} → Fact `));
+          const itemFid = makeEl(doc, 'code', 'lineage-fact-id', fid);
+          itemFid.dataset.factId = fid;
+          itemFid.title = '完整 Fact ID，可复制后在对话中交由 Agent 复核';
+          itemEl.appendChild(itemFid);
+          itemEl.appendChild(makeEl(doc, 'span', '', `：${truncateText(alert.reason, 110)}`));
+          details.appendChild(itemEl);
         }
         hostEl.appendChild(details);
       }
@@ -214,22 +223,32 @@ export function createProjectLineageController({
       if (disposed || token !== requestToken) return null;
       if (!resp || !resp.ok) {
         state.loading = false;
+        const hadData = state.data !== null;
         state.data = null;
-        render();
+        state.dataDigest = null;
+        if (hadData) render();
         return null;
       }
       const data = await resp.json();
       if (disposed || token !== requestToken) return null;
       state.loading = false;
-      state.projectId = data?.projectId ?? projectId;
-      state.data = data && typeof data === 'object' ? data : null;
-      render();
+      const nextData = data && typeof data === 'object' ? data : null;
+      const nextDigest = nextData ? JSON.stringify(nextData) : null;
+      state.projectId = nextData?.projectId ?? projectId;
+      if (nextDigest !== state.dataDigest) {
+        state.data = nextData;
+        state.dataDigest = nextDigest;
+        render();
+      }
       return state.data;
     } catch {
       if (disposed || token !== requestToken) return null;
       state.loading = false;
-      state.data = null;
-      render();
+      if (state.data !== null) {
+        state.data = null;
+        state.dataDigest = null;
+        render();
+      }
       return null;
     }
   }
@@ -238,7 +257,7 @@ export function createProjectLineageController({
     requestToken += 1;
     drawerOpen = false;
     alertsExpanded = false;
-    state = { projectId: null, data: null, loading: false };
+    state = { projectId: null, data: null, dataDigest: null, loading: false };
     render();
   }
 
