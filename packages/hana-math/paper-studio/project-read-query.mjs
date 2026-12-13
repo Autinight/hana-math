@@ -4,6 +4,7 @@
 // authority: "non-canonical-memory" so no consumer mistakes findings/obstacles for proved theorems.
 import { createContextStore, contextId } from '../context-service.mjs';
 import { createProjectCoreAccess, PROJECT_CORE_STATE_PERSISTED } from '../project-core-access.mjs';
+import { normalizeProjectLineage } from '../data-compat.mjs';
 
 export const CANONICAL_GRAPH_AUTHORITY = 'canonical-fact-graph';
 export const NON_CANONICAL_MEMORY_AUTHORITY = 'non-canonical-memory';
@@ -453,8 +454,17 @@ export function createProjectReadQuery({
     const rows = [];
     for (const pid of projectIds) {
       const projMeta = await readOptionalJson(effectiveStore, `research/projects/${pid}/project.json`);
-      const parentProjectId = typeof projMeta?.parentProjectId === 'string' ? projMeta.parentProjectId : null;
-      const isSubproject = Boolean(parentProjectId);
+      const parentProjectId = typeof projMeta?.parentProjectId === 'string' && projMeta.parentProjectId.length > 0
+        ? projMeta.parentProjectId : null;
+      let isSubproject = Boolean(parentProjectId) || (Number.isInteger(projMeta?.depth) && projMeta.depth >= 1)
+        || projMeta?.projectKind === 'subproject';
+      if (isPlainObject(projMeta)) {
+        try {
+          isSubproject = normalizeProjectLineage(projMeta, { projectId: pid }).projectKind === 'subproject';
+        } catch {
+          // Keep conservative structural fallback for partially written/corrupt disk records.
+        }
+      }
       if (isSubproject && !includeSubprojects) continue;
 
       const problem = await readOptionalText(effectiveStore, `context/projects/${pid}/main/PROBLEM.md`);

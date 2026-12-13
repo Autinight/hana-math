@@ -120,8 +120,10 @@ function targetRecordValid(record, projectId, paperId) {
 // meta.worker is worker-1; meta.extraWorkers (absent for N=1) holds worker-2..N with the same shape.
 function workersOf(meta) { return [meta.worker, ...(Array.isArray(meta.extraWorkers) ? meta.extraWorkers : [])]; }
 function isSubproject(meta) {
-  return typeof meta?.parentProjectId === 'string' && meta.parentProjectId.length > 0
-    && Number.isInteger(meta.depth) && meta.depth >= 1;
+  if (!meta || typeof meta !== 'object') return false;
+  if (typeof meta.parentProjectId === 'string' && meta.parentProjectId.length > 0) return true;
+  if (Number.isInteger(meta.depth) && meta.depth >= 1) return true;
+  return meta.projectKind === 'subproject';
 }
 // Delegated subprojects are created synchronously by parent Main without a Host setup task.
 // Accept both new records (confirmed/confirmed) and legacy disk records (not-attempted/settled).
@@ -548,7 +550,10 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
       return worker;
     };
     const workers = workersOf(p.meta).map(project), worker = workers[0];
+    const goalState = goals ? goals.peekState(p.meta.projectId)?.state ?? null : null;
+    const lineage = normalizeProjectLineage(p.meta, { projectId: p.meta.projectId, goalState });
     return copy({ projectId: p.meta.projectId, taskId: p.meta.taskId, state: p.meta.state, error: p.meta.error,
+      ...lineage,
       main: p.meta.main, startup: p.meta.startup, worker, workers, persistenceFailed: p.persistenceFailed,
       ...(p.meta.setupRecovery ? { setupRecovery: { state: p.meta.setupRecovery.state, error: p.meta.setupRecovery.error,
         originalError: p.meta.setupRecovery.original?.error, originalFailurePhase: p.meta.setupRecovery.original?.main?.failurePhase,
@@ -565,7 +570,7 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
         pending: r.pending, outcome: r.outcome?.state, indeterminate: mathematicalUnsettled(r) || r.outcome?.failure?.runtime?.indeterminate === true, mathematicalUnsettled: mathematicalUnsettled(r) })),
       ...(policy ? { workerPolicy: policy } : {}), workerBridge: policy ? 'configured-research-rounds' : 'bounded-three-mathematical-rounds', theoremEstablished: false,
       ...(Array.isArray(p.meta.referenceProjects) && p.meta.referenceProjects.length ? { referenceProjects: p.meta.referenceProjects } : {}),
-      ...(p.meta.parentProjectId ? { parentProjectId: p.meta.parentProjectId, parentSubgoalId: p.meta.parentSubgoalId ?? null, depth: p.meta.depth ?? 1 } : {}),
+      ...(lineage.projectKind === 'subproject' ? { parentProjectId: p.meta.parentProjectId ?? null, parentSubgoalId: p.meta.parentSubgoalId ?? null, depth: p.meta.depth ?? 1 } : {}),
       ...(subprojectsOf(p.meta.projectId).length ? {
         subprojects: subprojectsOf(p.meta.projectId).map(c => ({
           childProjectId: c.meta.projectId,
@@ -3522,13 +3527,14 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
         }
       }
       check(!Object.hasOwn(meta, 'workerPlan'), 'PROJECT_RECORD_INVALID'); // Unreleased named-tier records cannot enter the per-run selection path.
-      if (Object.hasOwn(meta, 'parentProjectId')) {
-        check(typeof meta.parentProjectId === 'string' && /^project-[a-z0-9][a-z0-9-]{0,59}$/.test(meta.parentProjectId)
-          && typeof meta.parentSubgoalId === 'string' && SUBGOAL_ID.test(meta.parentSubgoalId)
-          && Number.isInteger(meta.depth) && meta.depth >= 1 && meta.depth <= MAX_SUBPROJECT_DEPTH, 'PROJECT_RECORD_INVALID');
-      }
       // Single load boundary validation for project classification & lineage (read-only; never mutates meta on disk).
       normalizeProjectLineage(meta, { projectId });
+      if (Object.hasOwn(meta, 'depth') && meta.depth !== undefined && meta.depth !== null) {
+        check(Number.isInteger(meta.depth) && meta.depth >= 1 && meta.depth <= MAX_SUBPROJECT_DEPTH, 'PROJECT_RECORD_INVALID');
+      }
+      if (Object.hasOwn(meta, 'parentSubgoalId') && meta.parentSubgoalId !== undefined && meta.parentSubgoalId !== null) {
+        check(typeof meta.parentSubgoalId === 'string' && SUBGOAL_ID.test(meta.parentSubgoalId), 'PROJECT_RECORD_INVALID');
+      }
       if (meta.state === 'ready') check(meta.main?.state === 'ready' && meta.main.identityConfirmed === true
         && meta.main.namespace === 'home' && meta.main.visibility === 'public' && meta.main.ownerPluginId === APP
         && meta.main.cwd === store.absolute(`context/projects/${projectId}/main`) && meta.main.kind === `math-project:${projectId}:main`

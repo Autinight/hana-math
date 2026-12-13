@@ -1,6 +1,6 @@
 # `plan` 彻底移除与 `subgoal` 单一规划架构重构方案（Clean-Slate 版）
 
-> 状态：已落地（Clean-Slate 完成全栈移除与三层强校验，验证记录见[施工清单](../archive/plan-subgoal-unification-checklist.md)）
+> 状态：已落地（Clean-Slate 完成全栈移除与三层强校验，验证记录已归档至 `docs/archive/plan-subgoal-unification-checklist.md`）
 
 ## 一、核心目标
 

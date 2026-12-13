@@ -1,6 +1,6 @@
 # 上下文管理与图式记忆读取（工程方案与设计备忘）
 
-> 状态：Phase 1–3 已全部实施并通过回归测试（逐项记录已归档至[三期归档清单](../archive/implementation-checklist-phase1-3.md)）
+> 状态：Phase 1–3 已全部实施并通过回归测试（逐项记录已归档至 `docs/archive/implementation-checklist-phase1-3.md`）
 
 ## 1. 现状与痛点速记
 

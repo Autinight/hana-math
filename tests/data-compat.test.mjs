@@ -17,6 +17,8 @@ import {
   loadProjectMeta,
 } from '../packages/hana-math/data-compat.mjs';
 import { createProofArtifactService } from '../packages/hana-math/proof-artifact-service.mjs';
+import { createProjectReadQuery } from '../packages/hana-math/paper-studio/project-read-query.mjs';
+import { fixture as projectFixture, origin as projectOrigin } from './helpers/project-service-fixture.mjs';
 
 test('Wave 1A: Proof Artifact compatibility normalizes legacy records without fabricating evidence or altering contentHash', () => {
   const fixedHash = 'a'.repeat(64);
@@ -417,4 +419,144 @@ test('Succession Phase 1A: project classification & lineage compat protects lega
       `Expected PROJECT_RECORD_INVALID for ${raw.projectId}`,
     );
   }
+});
+
+test('Succession Phase 1A (A1 closure): real ProjectService load boundary classifies depth-only, parent-only, and full legacy subprojects consistently without mutating disk', async (t) => {
+  const f = await projectFixture(t);
+  const parent = await f.create({ problem: 'Primary research parent goal' });
+  const parentId = parent.projectId;
+  const parentMetaPath = path.join(f.dataDir, 'research', 'projects', parentId, 'project.json');
+  const baseMeta = JSON.parse(await fs.readFile(parentMetaPath, 'utf8'));
+
+  async function writeLegacyProject(projectId, patch) {
+    const dir = path.join(f.dataDir, 'research', 'projects', projectId);
+    await fs.mkdir(dir, { recursive: true });
+    const cwd = path.join(f.dataDir, 'context', 'projects', projectId, 'main');
+    await fs.mkdir(cwd, { recursive: true });
+    const sessionId = `legacy-main-${projectId}`;
+    const sessionPath = `/fixture/${sessionId}.jsonl`;
+    f.host.set(sessionPath, {
+      sessionId,
+      path: sessionPath,
+      agentId: 'saved-main',
+      cwd,
+      kind: `math-project:${projectId}:main`,
+      namespace: 'home',
+      visibility: 'public',
+      ownerPluginId: 'hana-math',
+      lifecycle: 'active',
+    });
+    const record = {
+      ...structuredClone(baseMeta),
+      projectId,
+      taskId: null,
+      taskCreation: 'not-attempted',
+      taskSettlement: 'settled',
+      main: {
+        ...structuredClone(baseMeta.main),
+        sessionId,
+        sessionPath,
+        cwd,
+        kind: `math-project:${projectId}:main`,
+      },
+      ...patch,
+    };
+    const raw = JSON.stringify(record, null, 2);
+    const file = path.join(dir, 'project.json');
+    await fs.writeFile(file, raw, 'utf8');
+    return { file, raw };
+  }
+
+  // Case 1: legacy subproject with ONLY depth: 1 (no parentProjectId, no parentSubgoalId)
+  const depthOnlyId = 'project-legacy-depth-only';
+  const depthOnlyDisk = await writeLegacyProject(depthOnlyId, { depth: 1 });
+
+  // Case 2: legacy subproject with ONLY parentProjectId (no parentSubgoalId, no depth)
+  const parentOnlyId = 'project-legacy-parent-only';
+  const parentOnlyDisk = await writeLegacyProject(parentOnlyId, { parentProjectId: parentId });
+
+  // Case 3: full legacy subproject (parentProjectId + parentSubgoalId + depth: 1)
+  const fullSubId = 'project-legacy-sub-full';
+  const fullSubDisk = await writeLegacyProject(fullSubId, {
+    parentProjectId: parentId,
+    parentSubgoalId: 'sg-1',
+    depth: 1,
+  });
+
+  // Case 4: corrupt project (subproject fields forced as primary) -> isolated as damaged without crashing siblings
+  const corruptId = 'project-legacy-corrupt-kind';
+  await writeLegacyProject(corruptId, {
+    parentProjectId: parentId,
+    depth: 1,
+    projectKind: 'primary',
+  });
+
+  await f.service.dispose();
+  const reopened = await f.open();
+  const listed = await reopened.list(projectOrigin);
+  const byId = new Map(listed.projects.map((p) => [p.projectId, p]));
+
+  // Primary parent stays primary
+  assert.equal(byId.get(parentId)?.projectKind, 'primary');
+  assert.equal(byId.get(parentId)?.goalLineageId, parentId);
+  assert.equal(byId.get(parentId)?.workspaceGeneration, 1);
+
+  // Depth-only legacy record loads cleanly and classifies as subproject (NOT primary!)
+  const depthOnly = byId.get(depthOnlyId);
+  assert.ok(depthOnly, 'depth-only legacy subproject must load cleanly');
+  assert.equal(depthOnly.projectKind, 'subproject');
+  assert.equal(depthOnly.goalLineageId, null);
+  assert.equal(depthOnly.workspaceGeneration, null);
+  assert.equal(depthOnly.depth, 1);
+
+  // Parent-only legacy record loads cleanly (NOT damaged!) and classifies as subproject
+  const parentOnly = byId.get(parentOnlyId);
+  assert.ok(parentOnly, 'parentProjectId-only legacy subproject must NOT be rejected as damaged');
+  assert.equal(parentOnly.projectKind, 'subproject');
+  assert.equal(parentOnly.parentProjectId, parentId);
+  assert.equal(parentOnly.goalLineageId, null);
+  assert.equal(parentOnly.workspaceGeneration, null);
+
+  // Full legacy subproject loads cleanly as subproject
+  const fullSub = byId.get(fullSubId);
+  assert.ok(fullSub, 'full legacy subproject must load cleanly');
+  assert.equal(fullSub.projectKind, 'subproject');
+  assert.equal(fullSub.parentProjectId, parentId);
+  assert.equal(fullSub.parentSubgoalId, 'sg-1');
+  assert.equal(fullSub.depth, 1);
+
+  // Subproject-only operational guards (goal resume with newMain) reject ALL three legacy subprojects
+  for (const subId of [depthOnlyId, parentOnlyId, fullSubId]) {
+    await assert.rejects(
+      () => reopened.goal('resume', { projectId: subId, newMain: true }, projectOrigin),
+      (err) => err.code === 'PROJECT_MAIN_REBIND_UNAVAILABLE',
+      `goal(resume, newMain:true) must recognize ${subId} as subproject`,
+    );
+  }
+
+  // Paper Studio read-query also excludes all 3 legacy subproject shapes when includeSubprojects is false
+  const readQuery = createProjectReadQuery({ dataDir: f.dataDir });
+  const primaryOnly = await readQuery.listProjects({ includeSubprojects: false });
+  const primaryOnlyIds = new Set(primaryOnly.projects.map((row) => row.projectId));
+  assert.equal(primaryOnlyIds.has(parentId), true);
+  assert.equal(primaryOnlyIds.has(depthOnlyId), false);
+  assert.equal(primaryOnlyIds.has(parentOnlyId), false);
+  assert.equal(primaryOnlyIds.has(fullSubId), false);
+  const allRows = await readQuery.listProjects({ includeSubprojects: true });
+  const rowById = new Map(allRows.projects.map((row) => [row.projectId, row]));
+  assert.equal(rowById.get(depthOnlyId)?.isSubproject, true);
+  assert.equal(rowById.get(parentOnlyId)?.isSubproject, true);
+  assert.equal(rowById.get(fullSubId)?.isSubproject, true);
+
+  // Corrupt record is isolated as damaged (absent from list, rejected on status)
+  assert.equal(byId.has(corruptId), false);
+  await assert.rejects(
+    () => reopened.status(corruptId, projectOrigin),
+    (err) => err.code === 'PROJECT_RECORD_INVALID',
+  );
+
+  // Historical disk files remain byte-for-byte untouched
+  assert.equal(await fs.readFile(depthOnlyDisk.file, 'utf8'), depthOnlyDisk.raw);
+  assert.equal(await fs.readFile(parentOnlyDisk.file, 'utf8'), parentOnlyDisk.raw);
+  assert.equal(await fs.readFile(fullSubDisk.file, 'utf8'), fullSubDisk.raw);
 });
