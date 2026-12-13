@@ -70,7 +70,7 @@
 
 ## Wave 3（P2）：工具调用质量可观测
 
-- [x] **3A. 脱敏工具调用质量指标**
-  - 在 [packages/hana-math/tool-metrics.mjs](../packages/hana-math/tool-metrics.mjs) 实现严格 8 字段白名单（`ts`/`tool`/`action`/`ok`/`errorCategory`/`errorCode`/`latencyMs`/`idempotentHit`）的脱敏轻量采集器，采用 O(1) 有界内存环形缓冲与异步非阻塞 JSONL 落盘（`<dataDir>/telemetry/tool-metrics.jsonl`，`0o600` 权限、体积轮转、符号链接拒写，绝不落盘数学原文、路径、凭据或原始错误消息）。
+- [x] **3A. 脱敏工具调用质量指标（已收口：`9ff31a8`）**
+  - 在 [packages/hana-math/tool-metrics.mjs](../packages/hana-math/tool-metrics.mjs) 实现严格 8 字段白名单（`ts`/`tool`/`action`/`ok`/`errorCategory`/`errorCode`/`latencyMs`/`idempotentHit`）的脱敏轻量采集器，采用 O(1) 有界内存环形缓冲与异步非阻塞 JSONL 落盘（`<dataDir>/telemetry/tool-metrics.jsonl`，`0o600` 权限、单批超限即时分块轮转、有效事件重启满窗口加载、符号链接拒写，绝不落盘数学原文、路径、凭据或原始错误消息）。
   - 在 [packages/hana-math/index.js](../packages/hana-math/index.js) 通过 `toolMetrics.wrapSdk(...)` 零侵入覆盖全部 38 个研究/论文/高层工作流工具边界（工具描述预算仍为 `10,464 / 10,500 B` 零增长），并在 [packages/hana-math/math-context-tool.mjs](../packages/hana-math/math-context-tool.mjs)（只读 `action: "tool_metrics"`）与 [packages/hana-math/panel-service.mjs](../packages/hana-math/panel-service.mjs)（仅限本地 App 界面的 `GET /api/tool-metrics`）提供按错误率排序的只读诊断查询接口。
-  - **验收**：[tests/tool-metrics.test.mjs](../tests/tool-metrics.test.mjs) 脱敏白名单校验、真实工具边界包装、轮转与重启加载、符号链接拒写、本地权限边界与 2,000 次非阻塞低开销单测全绿。
+  - **验收**：[tests/tool-metrics.test.mjs](../tests/tool-metrics.test.mjs) 脱敏白名单校验、真实工具边界包装、单批超限分块轮转（R1）、满容量含损坏行重启有效窗口加载（R2）、符号链接拒写、本地权限边界与 2,000 次非阻塞低开销单测全绿。

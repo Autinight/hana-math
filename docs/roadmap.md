@@ -1,18 +1,18 @@
 # 路线图
 
-当前基线：`hana-math v1.0.26`（Agent 接口工程重构 v1.1 Wave 1 `0ef64e7` 与 Wave 2 `f720878` 均已独立终审 PASS 冻结并打包验证，Wave 3 脱敏工具调用质量可观测已落地待终审；Proof Management & Refinement v2.2 Frozen Phase 1–4、原生化零上游绑定、全角色契约精简、零报错工具归一化与 GPT 严格 Schema 兼容、`math_project_main` 最小权限隔离、`math_worker_handoff` 主动交卷秒停 + Main 三级事件唤醒、`configure_workers` 在线扩槽与自定义 `workerLabels`、Explorer 30 分钟默认超时与全视野只读参谋、9 角色 HanaAgent 专属头像、`subgoal` 动态演进与隔离下钻、Paper Studio 2.0 均已落地）。
+当前基线：`hana-math v1.0.26`（Agent 接口工程重构 v1.1 Wave 1 `0ef64e7`、Wave 2 `f720878`、Wave 3A `9ff31a8` 全部收口冻结；Proof Management & Refinement v2.2 Frozen Phase 1–4、原生化零上游绑定、全角色契约精简、零报错工具归一化与 GPT 严格 Schema 兼容、`math_project_main` 最小权限隔离、`math_worker_handoff` 主动交卷秒停 + Main 三级事件唤醒、`configure_workers` 在线扩槽与自定义 `workerLabels`、Explorer 30 分钟默认超时与全视野只读参谋、9 角色 HanaAgent 专属头像、`subgoal` 动态演进与隔离下钻、Paper Studio 2.0 均已落地）。
 
 ## 下一主线（规划与待施工）
 
 | 方向 | 状态 | 核心范围 | 详细文档 |
 | --- | --- | --- | --- |
-| **Agent 接口工程重构（v1.1）** | **Wave 1–2 已冻结（`v1.0.26`），Wave 3 已实现待验收** | Wave 1（P0 `0ef64e7` 冻结）完成历史兼容、预检同源、崩溃级写幂等、五分类可恢复错误与 `ActionRegistry`；Wave 2（P1 `f720878` 冻结）完成 3 个窄面高层工具、短 ID/HMAC 范围绑定分页/紧凑摘要与 4 套官方专属 Skill；Wave 3（P2）完成 8 字段白名单脱敏工具调用质量指标与只读诊断接口 | [设计方案](design/agent-interface-refactor.md) · [施工清单](agent-interface-refactor-checklist.md) |
 | **数学生涯系统（含全局发现沉淀）** | **远期规划** | 跨项目长期研究脉络、独立发现沉淀与候选新课题孵化；其中 Research Horizons 已有 V1.0 Draft，未实施、未排期，与证明精炼系统的 `Discovery Review` 预留接口保持松耦合 | [Research Horizons 设计草案](design/research-horizons.md) |
 
 ## 已落地里程碑
 
 | 阶段 | 状态 | 核心交付 | 详细文档 |
 | --- | --- | --- | --- |
+| **Agent 接口工程重构（v1.1 Frozen）** | **已完成（Wave 1–3 全部收口）** | Wave 1（P0 `0ef64e7` 冻结）完成统一历史兼容、合并预检同源、崩溃级写幂等、五分类可恢复错误与 `ActionRegistry`；Wave 2（P1 `f720878` 冻结，`v1.0.26` 已打包验证）完成 3 个窄面高层工具、短 ID/HMAC 范围绑定分页/紧凑摘要与 4 套官方专属 Skill；Wave 3A（P2 `9ff31a8` 收口）完成 8 字段白名单脱敏工具调用质量指标、单批超限即时轮转、有效事件重启回放与双只读诊断接口 | [设计方案](design/agent-interface-refactor.md) · [施工清单](agent-interface-refactor-checklist.md) |
 | **Proof Management & Refinement（v2.2 Frozen）** | **已完成（`v1.0.19–v1.0.25`）** | Phase 1–4 全部独立验收放行：`Proof Artifact` 不可变闭包与三属性解耦、双形态导出、基于闭包的精炼分支与 Core 硬作用域隔离、联合图防环/Proof Diff/原子切版/审核快照强绑定、Paper Studio 固定 Artifact 绑定与精炼提案闭环、跨版本撤销广播、离线 `Discovery Review`、Paper 9 工具递归 Strict Schema 及历史 `goal_proof` 兼容修复 | [设计方案](design/proof-refinement.md) · [施工清单](proof-refinement-checklist.md) |
 | **看板重塑 · 9 角色头像 · Explorer 长程** | **已完成（`v1.0.15–v1.0.18`）** | 市场卡片元数据与实机预览图；事实图 Subgoal 升级为无字迷你方钻 + 中等透明度弧形虚线与聚光灯；9 位研究/论文角色统一接入 HanaAgent 风格头像（面板 + `roles/*/avatar.png` 角色卡）；Explorer 默认单轮超时延至 30 分钟 | [开发说明](development.md) |
 | **事件驱动协同 · 权限隔离 · 动态 Worker 槽位** | **已完成（`v1.0.11–v1.0.14`）** | 宿主边界零消耗工具 UI 摘要；`math_worker_handoff` 主动交卷防幻觉秒停 + Main 三级事件唤醒与忙碌缓冲；`math_project_main` 8 动作最小权限隔离与 GPT 严格 Schema 全面兼容；9 角色全历史 SHA 自动同步；创建者专属 `configure_workers` 在线扩槽（1–7）与自定义 `workerLabels` 全链路透传 | [事件唤醒与交卷设计](design/event-driven-worker-handoff.md) |
