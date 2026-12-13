@@ -1,6 +1,6 @@
 # 路线图
 
-当前基线：`hana-math v1.0.26` + **Project Succession & Derivation v1.1 Frozen 全部收官**（Phase 1 `f79e50c`、Phase 2 `533c217`、Phase 3 `46d5cc5`、Phase 4 `93d7832` 全部独立终验冻结；Agent 接口工程重构 v1.1 Wave 1 `0ef64e7`、Wave 2 `f720878`、Wave 3A `9ff31a8` 全部收口冻结；Proof Management & Refinement v2.2 Frozen Phase 1–4、原生化零上游绑定、全角色契约精简、零报错工具归一化与 GPT 严格 Schema 兼容、`math_project_main` 最小权限隔离、`math_worker_handoff` 主动交卷秒停 + Main 三级事件唤醒、`configure_workers` 在线扩槽与自定义 `workerLabels`、Explorer 30 分钟默认超时与全视野只读参谋、9 角色 HanaAgent 专属头像、`subgoal` 动态演进与隔离下钻、Paper Studio 2.0 均已落地）。
+当前基线：`hana-math v1.0.27`（**Project Succession & Derivation v1.1 Frozen 全部收官**：Phase 1 `f79e50c`、Phase 2 `533c217`、Phase 3 `46d5cc5`、Phase 4 `93d7832` 全部独立终验冻结；Agent 接口工程重构 v1.1 Wave 1 `0ef64e7`、Wave 2 `f720878`、Wave 3A `9ff31a8` 全部收口冻结；Proof Management & Refinement v2.2 Frozen Phase 1–4、原生化零上游绑定、全角色契约精简、零报错工具归一化与 GPT 严格 Schema 兼容、`math_project_main` 最小权限隔离、`math_worker_handoff` 主动交卷秒停 + Main 三级事件唤醒、`configure_workers` 在线扩槽与自定义 `workerLabels`、Explorer 30 分钟默认超时与全视野只读参谋、9 角色 HanaAgent 专属头像、`subgoal` 动态演进与隔离下钻、Paper Studio 2.0 均已落地）。
 
 ## 远期规划（待排期）
 
