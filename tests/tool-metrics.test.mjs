@@ -387,3 +387,154 @@ test('Wave 3A: low-overhead hot path handles 2,000 events non-blockingly under 5
   assert.equal(q.summary.errorCount, 200);
   assert.equal(q.summary.idempotentHitCount, 400);
 });
+
+test('Wave 3A QA Closure R1: single over-threshold batch rotates mid-batch (both 4KB and default 2MiB) with exact order and 0o600 permissions', async (t) => {
+  // 1. Small threshold (4,096 B) single batch of 32 events (~5,399 B)
+  const dirSmall = await makeTempDir(t);
+  const mSmall = createToolMetrics({ dataDir: dirSmall, persist: true, maxMemoryEvents: 64, maxFileBytes: 4096 });
+  t.after(() => mSmall.dispose());
+  const expectedSmall = [];
+  for (let i = 0; i < 32; i += 1) {
+    expectedSmall.push(mSmall.record({
+      tool: 'math_project',
+      action: 'status',
+      ok: i % 4 !== 0,
+      errorCategory: i % 4 === 0 ? 'recoverable_state' : null,
+      errorCode: i % 4 === 0 ? 'PROJECT_HISTORY_UNCONFIRMED' : null,
+      latencyMs: i + 1,
+      idempotentHit: i % 3 === 0,
+      ts: 1_700_000_000_000 + i,
+    }));
+  }
+  await mSmall.flush();
+
+  const smallActive = path.join(dirSmall, 'telemetry', 'tool-metrics.jsonl');
+  const smallBackup = path.join(dirSmall, 'telemetry', 'tool-metrics.1.jsonl');
+  const stActive = await fs.stat(smallActive);
+  const stBackup = await fs.stat(smallBackup);
+  assert.ok(stActive.size > 0 && stActive.size <= 4096, `active size ${stActive.size} must be <= 4096`);
+  assert.ok(stBackup.size > 0 && stBackup.size <= 4096, `backup size ${stBackup.size} must be <= 4096`);
+  if (process.platform !== 'win32') {
+    assert.equal(stActive.mode & 0o777, 0o600);
+    assert.equal(stBackup.mode & 0o777, 0o600);
+  }
+  const combinedSmall = [
+    ...(await fs.readFile(smallBackup, 'utf8')).trim().split('\n'),
+    ...(await fs.readFile(smallActive, 'utf8')).trim().split('\n'),
+  ].map((line) => JSON.parse(line));
+  assert.deepEqual(combinedSmall, expectedSmall, 'Backup + active log must contain all 32 events in exact order');
+
+  // 2. Default 2 MiB threshold with 16,000 events in one single batch (~2.4 MiB > 2,097,152 B)
+  const dirDefault = await makeTempDir(t);
+  const mDef = createToolMetrics({ dataDir: dirDefault, persist: true });
+  t.after(() => mDef.dispose());
+  for (let i = 0; i < 16_000; i += 1) {
+    mDef.record({
+      tool: 'math_paper',
+      action: 'list',
+      ok: i % 10 !== 0,
+      errorCategory: i % 10 === 0 ? 'invalid_input' : null,
+      errorCode: i % 10 === 0 ? 'PAPER_INVALID_INPUT' : null,
+      latencyMs: i % 100,
+      idempotentHit: false,
+      ts: 1_700_000_100_000 + i,
+    });
+  }
+  await mDef.flush();
+  const defActive = path.join(dirDefault, 'telemetry', 'tool-metrics.jsonl');
+  const defBackup = path.join(dirDefault, 'telemetry', 'tool-metrics.1.jsonl');
+  const stDefActive = await fs.stat(defActive);
+  const stDefBackup = await fs.stat(defBackup);
+  assert.ok(stDefActive.size > 0 && stDefActive.size <= 2 * 1024 * 1024);
+  assert.ok(stDefBackup.size > 0 && stDefBackup.size <= 2 * 1024 * 1024);
+  const defTotalLines = (await fs.readFile(defBackup, 'utf8')).trim().split('\n').length
+    + (await fs.readFile(defActive, 'utf8')).trim().split('\n').length;
+  assert.equal(defTotalLines, 16_000, 'Default 2MiB rotation must retain all 16,000 complete lines');
+});
+
+test('Wave 3A QA Closure R2: hydrateFromDisk recovers exact min(N_valid, cap) events across trailing newlines, corrupt lines, and rotation', async (t) => {
+  // 1. Default 2,000 capacity with event #0 as error -> pre-restart and post-restart stats identical!
+  const dir2k = await makeTempDir(t);
+  const m1 = createToolMetrics({ dataDir: dir2k, persist: true, maxMemoryEvents: 2000 });
+  for (let i = 0; i < 2000; i += 1) {
+    const isErr = i % 10 === 0; // Event #0 is an error!
+    m1.record({
+      tool: 'math_project',
+      action: 'status',
+      ok: !isErr,
+      errorCategory: isErr ? 'recoverable_state' : null,
+      errorCode: isErr ? 'PROJECT_HISTORY_UNCONFIRMED' : null,
+      latencyMs: (i % 100) + 1,
+      idempotentHit: i % 5 === 0,
+      ts: 1_700_000_200_000 + i,
+    });
+  }
+  await m1.flush();
+  const before = m1.query().summary;
+  await m1.dispose();
+
+  const m2 = createToolMetrics({ dataDir: dir2k, persist: true, maxMemoryEvents: 2000 });
+  t.after(() => m2.dispose());
+  const loaded2k = await m2.hydrateFromDisk();
+  assert.equal(loaded2k, 2000, 'Must hydrate all 2,000 valid events without trailing newline stealing a slot');
+  const after = m2.query().summary;
+  assert.deepEqual(after, before, 'Post-restart statistics must match pre-restart statistics identically');
+
+  // 2. Capacity=16 controlled matrix: N = 15, 16, 17, 32 (normal trailing newline) + corrupt tail line
+  for (const count of [15, 16, 17, 32]) {
+    const dirN = await makeTempDir(t);
+    const writer = createToolMetrics({ dataDir: dirN, persist: true, maxMemoryEvents: 16 });
+    for (let i = 0; i < count; i += 1) {
+      writer.record({ tool: 'math_goal', action: 'status', ok: true, latencyMs: i + 1, ts: 1_700_000_300_000 + i });
+    }
+    await writer.flush();
+    await writer.dispose();
+
+    const reader = createToolMetrics({ dataDir: dirN, persist: true, maxMemoryEvents: 16 });
+    t.after(() => reader.dispose());
+    const loaded = await reader.hydrateFromDisk();
+    assert.equal(loaded, Math.min(count, 16), `count=${count} with cap=16 must recover ${Math.min(count, 16)}`);
+    const q = reader.query();
+    assert.equal(q.summary.windowStartTs, 1_700_000_300_000 + Math.max(0, count - 16));
+    assert.equal(q.summary.windowEndTs, 1_700_000_300_000 + count - 1);
+  }
+
+  // 3. 17 valid events + 1 corrupt line near tail with cap=16 -> must STILL recover 16 valid events!
+  const dirCorrupt = await makeTempDir(t);
+  await fs.mkdir(path.join(dirCorrupt, 'telemetry'), { recursive: true });
+  const corruptLines = [];
+  for (let i = 0; i < 17; i += 1) {
+    if (i === 15) corruptLines.push('CORRUPT_NON_JSON_LINE');
+    corruptLines.push(JSON.stringify({
+      ts: 1_700_000_400_000 + i,
+      tool: 'math_project',
+      action: 'list',
+      ok: true,
+      errorCategory: null,
+      errorCode: null,
+      latencyMs: i,
+      idempotentHit: false,
+    }));
+  }
+  await fs.writeFile(path.join(dirCorrupt, 'telemetry', 'tool-metrics.jsonl'), `${corruptLines.join('\n')}\n`, 'utf8');
+  const mCorrupt = createToolMetrics({ dataDir: dirCorrupt, persist: true, maxMemoryEvents: 16 });
+  t.after(() => mCorrupt.dispose());
+  assert.equal(await mCorrupt.hydrateFromDisk(), 16, 'Corrupt lines must not consume capacity slots');
+  assert.equal(mCorrupt.query().summary.windowStartTs, 1_700_000_400_001);
+  assert.equal(mCorrupt.query().summary.windowEndTs, 1_700_000_400_016);
+
+  // 4. Hydration across rotated backup + active file preserves full window in chronological order!
+  const dirRot = await makeTempDir(t);
+  const mRot1 = createToolMetrics({ dataDir: dirRot, persist: true, maxMemoryEvents: 32, maxFileBytes: 4096 });
+  for (let i = 0; i < 32; i += 1) {
+    mRot1.record({ tool: 'math_paper', action: 'status', ok: true, latencyMs: i + 1, ts: 1_700_000_500_000 + i });
+  }
+  await mRot1.flush();
+  const beforeRot = mRot1.query().summary;
+  await mRot1.dispose();
+
+  const mRot2 = createToolMetrics({ dataDir: dirRot, persist: true, maxMemoryEvents: 32, maxFileBytes: 4096 });
+  t.after(() => mRot2.dispose());
+  assert.equal(await mRot2.hydrateFromDisk(), 32);
+  assert.deepEqual(mRot2.query().summary, beforeRot);
+});

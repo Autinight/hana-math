@@ -103,27 +103,64 @@ async function ensureSafeTelemetryDir(dataDir) {
   return telemetryDir;
 }
 
-async function safeAppendMetricsLines(dataDir, linesText, maxFileBytes) {
+async function appendChunk(filePath, text) {
+  const flags = constants.O_WRONLY | constants.O_CREAT | constants.O_APPEND | (constants.O_NOFOLLOW || 0);
+  const handle = await fs.open(filePath, flags, 0o600);
+  try {
+    await handle.writeFile(text, 'utf8');
+  } finally {
+    await handle.close();
+  }
+}
+
+async function rotateMetricsFile(filePath, backupPath) {
+  await fs.unlink(backupPath).catch(() => {});
+  await fs.rename(filePath, backupPath);
+}
+
+/**
+ * Append complete JSONL lines while enforcing `maxFileBytes` even within a single large batch.
+ * Never truncates a line; rotates mid-batch whenever appending the next line would exceed the cap.
+ */
+async function safeAppendMetricsLines(dataDir, lines, maxFileBytes) {
+  if (!Array.isArray(lines) || lines.length === 0) return;
   const dir = await ensureSafeTelemetryDir(dataDir);
   if (!dir) return;
   const filePath = path.join(dir, 'tool-metrics.jsonl');
   const backupPath = path.join(dir, 'tool-metrics.1.jsonl');
+
+  let currentSize = 0;
   try {
     const st = await fs.lstat(filePath);
     if (st.isSymbolicLink() || !st.isFile()) return;
-    if (st.size + Buffer.byteLength(linesText, 'utf8') > maxFileBytes) {
-      await fs.unlink(backupPath).catch(() => {});
-      await fs.rename(filePath, backupPath).catch(() => {});
-    }
+    currentSize = st.size;
   } catch (err) {
     if (err?.code !== 'ENOENT') return;
   }
-  const flags = constants.O_WRONLY | constants.O_CREAT | constants.O_APPEND | (constants.O_NOFOLLOW || 0);
-  const handle = await fs.open(filePath, flags, 0o600);
-  try {
-    await handle.writeFile(linesText, 'utf8');
-  } finally {
-    await handle.close();
+
+  let chunk = [];
+  let chunkBytes = 0;
+
+  for (const line of lines) {
+    const lineBytes = Buffer.byteLength(line, 'utf8');
+    if (currentSize + chunkBytes + lineBytes > maxFileBytes && (currentSize > 0 || chunkBytes > 0)) {
+      if (chunk.length > 0) {
+        await appendChunk(filePath, chunk.join(''));
+        currentSize += chunkBytes;
+        chunk = [];
+        chunkBytes = 0;
+      }
+      if (currentSize > 0) {
+        await rotateMetricsFile(filePath, backupPath);
+        currentSize = 0;
+      }
+    }
+    chunk.push(line);
+    chunkBytes += lineBytes;
+  }
+
+  if (chunk.length > 0) {
+    await appendChunk(filePath, chunk.join(''));
   }
 }
 
@@ -177,7 +214,7 @@ export function createToolMetrics({
     setImmediate(() => {
       flushScheduled = false;
       if (pendingLines.length === 0) return;
-      const batch = pendingLines.join('');
+      const batch = pendingLines;
       pendingLines = [];
       writeChain = writeChain
         .then(() => safeAppendMetricsLines(dataDir, batch, fileLimit))
@@ -201,7 +238,7 @@ export function createToolMetrics({
   async function flush() {
     if (!persistenceEnabled) return;
     if (pendingLines.length > 0) {
-      const batch = pendingLines.join('');
+      const batch = pendingLines;
       pendingLines = [];
       flushScheduled = false;
       writeChain = writeChain
@@ -211,31 +248,49 @@ export function createToolMetrics({
     await writeChain;
   }
 
-  /** Hydrate up to `cap` sanitized recent events from persisted JSONL without failing startup. */
+  /**
+   * Hydrate up to `cap` valid sanitized recent events from persisted JSONL (newest-first across
+   * active log + rotated backup if needed) so trailing newlines and corrupt lines NEVER consume
+   * capacity slots, preserving exact chronological order.
+   */
   async function hydrateFromDisk() {
     if (!persistenceEnabled || disposed) return 0;
     try {
       const dir = await ensureSafeTelemetryDir(dataDir);
       if (!dir) return 0;
-      const filePath = path.join(dir, 'tool-metrics.jsonl');
-      const st = await fs.lstat(filePath);
-      if (st.isSymbolicLink() || !st.isFile() || st.size === 0) return 0;
-      const rawText = await fs.readFile(filePath, 'utf8');
-      const lines = rawText.split('\n');
-      const tail = lines.length > cap ? lines.slice(-cap) : lines;
-      let loaded = 0;
-      for (const line of tail) {
-        if (!line || Buffer.byteLength(line, 'utf8') > MAX_LINE_BYTES) continue;
+      const filesNewestFirst = [
+        path.join(dir, 'tool-metrics.jsonl'),
+        path.join(dir, 'tool-metrics.1.jsonl'),
+      ];
+      const collectedNewestFirst = [];
+      for (const filePath of filesNewestFirst) {
+        if (collectedNewestFirst.length >= cap) break;
+        let st;
         try {
-          const parsed = JSON.parse(line);
-          if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) continue;
-          pushToRing(sanitizeMetricEvent(parsed));
-          loaded += 1;
+          st = await fs.lstat(filePath);
         } catch {
-          // Skip malformed lines cleanly
+          continue;
+        }
+        if (st.isSymbolicLink() || !st.isFile() || st.size === 0) continue;
+        const rawText = await fs.readFile(filePath, 'utf8');
+        const lines = rawText.split('\n');
+        for (let i = lines.length - 1; i >= 0 && collectedNewestFirst.length < cap; i -= 1) {
+          const line = lines[i];
+          if (!line || Buffer.byteLength(line, 'utf8') > MAX_LINE_BYTES) continue;
+          try {
+            const parsed = JSON.parse(line);
+            if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) continue;
+            collectedNewestFirst.push(sanitizeMetricEvent(parsed));
+          } catch {
+            // Skip malformed lines without consuming capacity slots
+          }
         }
       }
-      return loaded;
+      collectedNewestFirst.reverse();
+      for (const ev of collectedNewestFirst) {
+        pushToRing(ev);
+      }
+      return collectedNewestFirst.length;
     } catch {
       return 0;
     }
