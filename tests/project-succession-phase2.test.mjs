@@ -11,6 +11,7 @@ import path from 'node:path';
 import { promisify } from 'node:util';
 import { fileURLToPath } from 'node:url';
 import { createProjectLineageService } from '../packages/hana-math/project-lineage-service.mjs';
+import { createProjectReadQuery } from '../packages/hana-math/paper-studio/project-read-query.mjs';
 import { fixture, origin } from './helpers/project-service-fixture.mjs';
 
 const execFileAsync = promisify(execFile);
@@ -704,4 +705,290 @@ test('Phase 2A unit: ProjectLineageService rejects concurrent stale commits and 
     ],
   }));
   await assert.rejects(() => svc.read('project-bad-lin'), (err) => err.code === 'LINEAGE_RECORD_INVALID');
+});
+
+test('Phase 2 QA Closure R1: crash recovery -> rollback -> retry original idempotencyKey preserves archived Gen 2 and NEVER creates Gen 3', async (t) => {
+  let crashed = false;
+  let committedGen2Id = null;
+  const { f, sourceId, artifact } = await createSeededSourceProject(t, {
+    onSuccessionPhase: async (phase, info) => {
+      if (phase === 'after_lineage_commit' && !crashed) {
+        crashed = true;
+        committedGen2Id = info.newProjectId;
+        const err = new Error('SIMULATED_SIGKILL_R1');
+        err.code = 'SIMULATED_SIGKILL';
+        err.simulateProcessCrash = true;
+        throw err;
+      }
+    },
+  });
+
+  // 1) Crash right after atomic lineage commit (intent stays in_progress on disk)
+  await assert.rejects(
+    () => f.service.forkFromProof({
+      sourceProjectId: sourceId,
+      sourceArtifactId: artifact.artifactId,
+      mode: 'supersede_goal',
+      confirmSupersede: true,
+      idempotencyKey: 'idem-r1-rollback',
+    }, origin),
+    (err) => err.code === 'SIMULATED_SIGKILL',
+  );
+  assert.ok(committedGen2Id);
+
+  // 2) Restart -> reconciles Gen 2 active, Gen 1 superseded
+  await f.service.dispose();
+  const reopened = await f.open();
+  assert.equal((await reopened.status(committedGen2Id, origin)).lifecycle, 'active');
+  assert.equal((await reopened.status(sourceId, origin)).lifecycle, 'superseded');
+
+  // 3) User rolls back Gen 2 BEFORE original idempotencyKey is retried
+  const rb = await reopened.rollbackSuccession({
+    projectId: committedGen2Id,
+    confirmRollback: true,
+    reason: 'Rollback before retry',
+  }, origin);
+  assert.equal(rb.restoredProjectId, sourceId);
+  assert.equal((await reopened.status(committedGen2Id, origin)).lifecycle, 'archived');
+  assert.equal((await reopened.status(sourceId, origin)).lifecycle, 'active');
+
+  // 4) Retry original request with SAME idempotencyKey:
+  // MUST adopt committedGen2Id, MUST NOT delete archived Gen 2 from disk, MUST NOT create Gen 3!
+  const retried = await reopened.forkFromProof({
+    sourceProjectId: sourceId,
+    sourceArtifactId: artifact.artifactId,
+    mode: 'supersede_goal',
+    confirmSupersede: true,
+    idempotencyKey: 'idem-r1-rollback',
+  }, origin);
+  assert.equal(retried.projectId, committedGen2Id);
+  assert.equal(retried.workspaceGeneration, 2);
+  assert.equal(retried.idempotentReplay, true);
+  assert.equal(retried.recoveredFromCrash, true);
+
+  // Verify archived Gen 2 STILL exists on disk & in service, lineage STILL has 2 generations, Gen 1 STILL active!
+  const gen2DiskPath = path.join(f.dataDir, 'research', 'projects', committedGen2Id, 'project.json');
+  const gen2Disk = JSON.parse(await fs.readFile(gen2DiskPath, 'utf8'));
+  assert.equal(gen2Disk.lifecycle, 'archived');
+  assert.equal((await reopened.status(committedGen2Id, origin)).lifecycle, 'archived');
+  assert.equal((await reopened.status(sourceId, origin)).lifecycle, 'active');
+  const lin = await reopened.lineages.read(sourceId);
+  assert.equal(lin.generations.length, 2, 'Lineage must still have exactly 2 generations (no rogue Gen 3)');
+  assert.equal(lin.activeProjectId, sourceId);
+  const dirs = await fs.readdir(path.join(f.dataDir, 'research', 'projects'));
+  assert.equal(dirs.length, 2, 'Disk must contain both Gen 1 and archived Gen 2 (0 deletions, 0 rogue Gen 3)');
+});
+
+test('Phase 2 QA Closure R2: stopped and settled Worker does NOT falsely block supersede_goal or rollbackSuccession (while running Worker still blocks)', async (t) => {
+  const { f, sourceId, artifact } = await createSeededSourceProject(t);
+  const srcStatus = await f.service.status(sourceId, origin);
+  const mainCtx = { callToken: 'opaque-main-token', sessionPath: srcStatus.main.sessionPath };
+
+  // Assign & start a real Worker run on sourceId -> running Worker MUST block supersede_goal!
+  await f.service.assign({ task: 'Verify auxiliary bound' }, mainCtx);
+  const started = await f.service.start({ projectId: sourceId }, mainCtx);
+  assert.equal(started.state, 'running');
+  await assert.rejects(
+    () => f.service.forkFromProof({
+      sourceProjectId: sourceId,
+      sourceArtifactId: artifact.artifactId,
+      mode: 'supersede_goal',
+      confirmSupersede: true,
+    }, origin),
+    (err) => err.code === 'PROJECT_SUCCESSION_SOURCE_BUSY',
+  );
+
+  // Stop & settle the Worker (worker.start.state === 'settled', worker.runs === ['run-1'])
+  await f.service.stop({ projectId: sourceId, force: true }, origin);
+  const afterStop = await f.service.status(sourceId, origin);
+  assert.equal(afterStop.worker.start.state, 'settled');
+  assert.ok(afterStop.worker.runs.length >= 1);
+
+  // Now supersede_goal MUST SUCCEED!
+  const gen2 = await f.service.forkFromProof({
+    sourceProjectId: sourceId,
+    sourceArtifactId: artifact.artifactId,
+    mode: 'supersede_goal',
+    confirmSupersede: true,
+  }, origin);
+  assert.equal(gen2.workspaceGeneration, 2);
+
+  // Also test R2 on rollbackSuccession: run & stop/settle a 0-fact Worker on Gen 2, then rollback MUST SUCCEED!
+  const gen2Status = await f.service.status(gen2.projectId, origin);
+  const gen2MainCtx = { callToken: 'opaque-main-token-g2', sessionPath: gen2Status.main.sessionPath };
+  await f.service.assign({ task: 'Exploratory read-only check' }, gen2MainCtx);
+  await f.service.start({ projectId: gen2.projectId }, gen2MainCtx);
+  await assert.rejects(
+    () => f.service.rollbackSuccession({ projectId: gen2.projectId, confirmRollback: true }, origin),
+    (err) => err.code === 'PROJECT_ROLLBACK_BUSY',
+  );
+  await f.service.stop({ projectId: gen2.projectId, force: true }, origin);
+  const rb = await f.service.rollbackSuccession({ projectId: gen2.projectId, confirmRollback: true }, origin);
+  assert.equal(rb.restoredProjectId, sourceId);
+});
+
+test('Phase 2 QA Closure R3: revoking source Fact before final commit blocks BOTH supersede_goal and derive_new_goal with zero active invalid project', async (t) => {
+  // Part A: supersede_goal — source Fact revoked during after_staging_ready right before atomic lineage commit!
+  {
+    let revokedOnce = false;
+    let sourceIdRef = null;
+    let fidBRef = null;
+    let dataDirRef = null;
+    const { f, sourceId, fidB, artifact } = await createSeededSourceProject(t, {
+      onSuccessionPhase: async (phase) => {
+        if (phase === 'after_staging_ready' && !revokedOnce) {
+          revokedOnce = true;
+          await dispatchRealCore(dataDirRef, {
+            projectId: sourceIdRef,
+            operation: 'fact_revoke',
+            args: { fact_id: fidBRef, reason: 'R3 late revocation right before succession commit' },
+          });
+        }
+      },
+    });
+    sourceIdRef = sourceId;
+    fidBRef = fidB;
+    dataDirRef = f.dataDir;
+
+    await assert.rejects(
+      () => f.service.forkFromProof({
+        sourceProjectId: sourceId,
+        sourceArtifactId: artifact.artifactId,
+        mode: 'supersede_goal',
+        confirmSupersede: true,
+      }, origin),
+      (err) => err.code === 'FORK_ARTIFACT_INVALID',
+    );
+    // Source remains paused & NOT superseded; no second project became active!
+    const srcAfterR3 = await f.service.status(sourceId, origin);
+    assert.equal(srcAfterR3.lifecycle, 'paused');
+    assert.equal(srcAfterR3.supersededByProjectId, null);
+    const lin = await f.service.lineages.read(sourceId);
+    assert.equal(lin.activeProjectId, sourceId);
+    assert.equal(lin.generations.length, 1);
+    assert.equal((await f.service.list(origin)).projects.length, 1);
+  }
+
+  // Part B: derive_new_goal — source Fact revoked right before staging -> active promotion!
+  {
+    let revokedOnce = false;
+    let sourceIdRef = null;
+    let fidBRef = null;
+    let dataDirRef = null;
+    const { f, sourceId, fidB, artifact } = await createSeededSourceProject(t, {
+      onSuccessionPhase: async (phase) => {
+        if (phase === 'after_staging_ready' && !revokedOnce) {
+          revokedOnce = true;
+          await dispatchRealCore(dataDirRef, {
+            projectId: sourceIdRef,
+            operation: 'fact_revoke',
+            args: { fact_id: fidBRef, reason: 'R3 late revocation right before derive promotion' },
+          });
+        }
+      },
+    });
+    sourceIdRef = sourceId;
+    fidBRef = fidB;
+    dataDirRef = f.dataDir;
+
+    await assert.rejects(
+      () => f.service.forkFromProof({
+        sourceProjectId: sourceId,
+        sourceArtifactId: artifact.artifactId,
+        mode: 'derive_new_goal',
+        newProblem: 'Derived goal that must be aborted on late revoke',
+      }, origin),
+      (err) => err.code === 'FORK_ARTIFACT_INVALID',
+    );
+    assert.equal((await f.service.list(origin)).projects.length, 1, 'No invalid derived project may survive');
+  }
+});
+
+test('Phase 2 QA Closure R4 & R5: idempotency key rejects modified snapshotTitle/snapshotTargetStatement, and Paper listProjects skips truncated JSON without crashing', async (t) => {
+  const { f, sourceId, fidA, artifact } = await createSeededSourceProject(t);
+
+  // R4: Branch fork with idempotencyKey -> modifying snapshotTitle or snapshotTargetStatement MUST reject IDEMPOTENCY_KEY_CONFLICT!
+  const br = await f.service.proofRefinement.createBranch({
+    projectId: sourceId,
+    baseArtifactId: artifact.artifactId,
+    name: 'R4 Branch',
+    objective: 'Test R4 snapshot payload digest',
+  });
+  const fidN = await submitVerifiedFact(f.dataDir, sourceId, {
+    statement: 'R4 Fact N derived from Axiom A.',
+    proof: 'Derived directly from Axiom A for R4 idempotency payload conflict verification.',
+    predecessors: [fidA],
+  });
+  await f.service.proofRefinement.recordBranchFact({
+    projectId: sourceId,
+    branchId: br.branch.branchId,
+    factId: fidN,
+    statement: 'R4 Fact N derived from Axiom A.',
+    predecessors: [fidA],
+    author: 'worker-1',
+  });
+
+  const first = await f.service.forkFromProof({
+    sourceProjectId: sourceId,
+    sourceBranchId: br.branch.branchId,
+    seedRootFactIds: [fidN],
+    snapshotTitle: 'Original Snapshot Title',
+    snapshotTargetStatement: 'Original Snapshot Target Statement.',
+    mode: 'derive_new_goal',
+    newProblem: 'R4 derived problem statement',
+    idempotencyKey: 'idem-r4-snap',
+  }, origin);
+  assert.equal(first.snapshotCreatedFromBranch, true);
+
+  await assert.rejects(
+    () => f.service.forkFromProof({
+      sourceProjectId: sourceId,
+      sourceBranchId: br.branch.branchId,
+      seedRootFactIds: [fidN],
+      snapshotTitle: 'Modified Snapshot Title',
+      snapshotTargetStatement: 'Original Snapshot Target Statement.',
+      mode: 'derive_new_goal',
+      newProblem: 'R4 derived problem statement',
+      idempotencyKey: 'idem-r4-snap',
+    }, origin),
+    (err) => err.code === 'IDEMPOTENCY_KEY_CONFLICT',
+  );
+  await assert.rejects(
+    () => f.service.forkFromProof({
+      sourceProjectId: sourceId,
+      sourceBranchId: br.branch.branchId,
+      seedRootFactIds: [fidN],
+      snapshotTitle: 'Original Snapshot Title',
+      snapshotTargetStatement: 'Modified Snapshot Target Statement.',
+      mode: 'derive_new_goal',
+      newProblem: 'R4 derived problem statement',
+      idempotencyKey: 'idem-r4-snap',
+    }, origin),
+    (err) => err.code === 'IDEMPOTENCY_KEY_CONFLICT',
+  );
+
+  // R5: Single truncated project.json & truncated goal.json MUST NOT crash Paper listProjects!
+  const truncDir = path.join(f.dataDir, 'research', 'projects', 'project-truncated-01');
+  await fs.mkdir(truncDir, { recursive: true });
+  await fs.writeFile(path.join(truncDir, 'project.json'), '{"schemaVersion":1,"projectId":"project-truncated-01",', 'utf8');
+
+  const contraDir = path.join(f.dataDir, 'research', 'projects', 'project-contradictory-01');
+  await fs.mkdir(contraDir, { recursive: true });
+  await fs.writeFile(path.join(contraDir, 'project.json'), JSON.stringify({
+    schemaVersion: 1,
+    projectId: 'project-contradictory-01',
+    parentProjectId: sourceId,
+    depth: 1,
+    projectKind: 'primary',
+  }), 'utf8');
+
+  const readQuery = createProjectReadQuery({ dataDir: f.dataDir });
+  for (const includeSubprojects of [false, true]) {
+    const listed = await readQuery.listProjects({ includeSubprojects });
+    const ids = new Set(listed.projects.map((p) => p.projectId));
+    assert.equal(ids.has(sourceId), true);
+    assert.equal(ids.has(first.projectId), true);
+    assert.equal(ids.has('project-truncated-01'), false, 'Truncated project.json must be skipped cleanly');
+    assert.equal(ids.has('project-contradictory-01'), false, 'Contradictory project.json must be skipped cleanly');
+  }
 });

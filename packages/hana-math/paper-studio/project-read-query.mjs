@@ -453,14 +453,23 @@ export function createProjectReadQuery({
 
     const rows = [];
     for (const pid of projectIds) {
-      const projMeta = await readOptionalJson(effectiveStore, `research/projects/${pid}/project.json`);
+      let projMeta = null;
+      try {
+        projMeta = await readOptionalJson(effectiveStore, `research/projects/${pid}/project.json`);
+      } catch {
+        // R5 fix: skip single truncated/corrupt project.json instead of crashing the whole project listing.
+        continue;
+      }
+      if (projMeta !== null && !isPlainObject(projMeta)) continue;
       const parentProjectId = typeof projMeta?.parentProjectId === 'string' && projMeta.parentProjectId.length > 0
         ? projMeta.parentProjectId : null;
       let isSubproject = Boolean(parentProjectId) || (Number.isInteger(projMeta?.depth) && projMeta.depth >= 1)
         || projMeta?.projectKind === 'subproject';
       if (isPlainObject(projMeta)) {
         try {
-          isSubproject = normalizeProjectLineage(projMeta, { projectId: pid }).projectKind === 'subproject';
+          const norm = normalizeProjectLineage(projMeta, { projectId: pid });
+          if (norm.lifecycle === 'staging') continue;
+          isSubproject = norm.projectKind === 'subproject';
         } catch (err) {
           if (err?.code === 'PROJECT_RECORD_INVALID') continue;
           throw err;
@@ -471,7 +480,12 @@ export function createProjectReadQuery({
       const problem = await readOptionalText(effectiveStore, `context/projects/${pid}/main/PROBLEM.md`);
       const narrative = await readOptionalText(effectiveStore, `research/projects/${pid}/${RESEARCH_NARRATIVE_FILENAME}`)
         ?? await readOptionalText(effectiveStore, `context/projects/${pid}/main/${RESEARCH_NARRATIVE_FILENAME}`);
-      const goalRecord = await readOptionalJson(effectiveStore, `research/main-controls/${pid}.json`);
+      let goalRecord = null;
+      try {
+        goalRecord = await readOptionalJson(effectiveStore, `research/main-controls/${pid}.json`);
+      } catch {
+        goalRecord = null;
+      }
       const goalState = typeof goalRecord?.state === 'string' ? goalRecord.state : null;
       const completionFactIds = isPlainObject(goalRecord?.completion) && Array.isArray(goalRecord.completion.factIds)
         ? goalRecord.completion.factIds.filter(id => typeof id === 'string' && FACT_ID_RE.test(id))

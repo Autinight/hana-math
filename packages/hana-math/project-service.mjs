@@ -5462,6 +5462,72 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
     throw failure('INVALID_INPUT');
   }
 
+  async function isAnyWorkerBusy(p) {
+    if (p.coreBusy || hasRecord(p.records, coreUnsettled)) return true;
+    for (const w of workersOf(p.meta)) {
+      if (['pending', 'unknown'].includes(w.start?.state)) return true;
+      if (w.lastRun) {
+        let st = w.status;
+        if (!st || jobUnsettled(st) || w.start?.state === 'started') {
+          try {
+            st = await refreshWorker(p, w);
+          } catch {
+            return true;
+          }
+        }
+        if (!st || jobUnsettled(st)) return true;
+      }
+      if (!['idle', 'settled'].includes(w.start?.state)) return true;
+    }
+    return false;
+  }
+
+  async function assertSourceArtifactClosureLiveOnDisk(sourceProjectId, artifact) {
+    const fgRoot = path.join(dataDir, 'context', 'projects', sourceProjectId, 'shared', 'fact_graph');
+    const factsDir = path.join(fgRoot, 'facts');
+    const revokedDir = path.join(fgRoot, '_revoked');
+    try {
+      const st = await fsPromises.stat(factsDir);
+      if (!st.isDirectory()) throw failure('FORK_ARTIFACT_SOURCE_UNAVAILABLE');
+    } catch (err) {
+      if (err?.code === 'ENOENT') throw failure('FORK_ARTIFACT_SOURCE_UNAVAILABLE');
+      throw err;
+    }
+    let invalidatedSeeds = null;
+    try {
+      const rawSeeds = JSON.parse(await fsPromises.readFile(path.join(fgRoot, 'seeds.json'), 'utf8'));
+      if (object(rawSeeds?.invalidated)) invalidatedSeeds = rawSeeds.invalidated;
+    } catch (err) {
+      if (err?.code !== 'ENOENT') throw failure('FORK_ARTIFACT_INVALID');
+    }
+    const closureIds = Array.isArray(artifact?.proofManifest?.closureFactIds) && artifact.proofManifest.closureFactIds.length > 0
+      ? artifact.proofManifest.closureFactIds
+      : (Array.isArray(artifact?.facts) ? artifact.facts.map((f) => f.factId) : []);
+    check(closureIds.length > 0, 'FORK_ARTIFACT_INVALID');
+    const digests = object(artifact?.proofManifest?.factDigests) ? artifact.proofManifest.factDigests : {};
+    for (const fid of closureIds) {
+      if (invalidatedSeeds && Object.hasOwn(invalidatedSeeds, fid)) {
+        throw failure('FORK_ARTIFACT_INVALID');
+      }
+      const factFile = path.join(factsDir, `${fid}.md`);
+      const revFile = path.join(revokedDir, `${fid}.md`);
+      let rawBytes;
+      try {
+        rawBytes = await fsPromises.readFile(factFile);
+      } catch (err) {
+        if (err?.code === 'ENOENT') {
+          try { await fsPromises.access(revFile); } catch { /* missing either way -> invalid */ }
+          throw failure('FORK_ARTIFACT_INVALID');
+        }
+        throw err;
+      }
+      if (typeof digests[fid] === 'string' && SHA256.test(digests[fid])) {
+        const liveSha = createHash('sha256').update(rawBytes).digest('hex');
+        if (liveSha !== digests[fid]) throw failure('FORK_ARTIFACT_INVALID');
+      }
+    }
+  }
+
   async function assertSourceStationaryForSuccession(source) {
     const sourceId = source.meta.projectId;
     const sourceLineage = normalizeProjectLineage(source.meta, { projectId: sourceId });
@@ -5475,10 +5541,7 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
     const peekedGoal = goals?.peekState(sourceId)?.state ?? null;
     const resolvedState = await resolveProofProjectState(sourceId);
     check(peekedGoal !== 'active' && resolvedState.state !== 'active', 'PROJECT_SUCCESSION_GOAL_ACTIVE');
-    const workerBusy = source.coreBusy || hasRecord(source.records, coreUnsettled)
-      || workersOf(source.meta).some((w) => w.start?.state !== 'idle'
-        || w.runs.some((r) => !['finished', 'failed', 'stopped', 'interrupted'].includes(r.state)));
-    check(!workerBusy, 'PROJECT_SUCCESSION_SOURCE_BUSY');
+    check(!(await isAnyWorkerBusy(source)), 'PROJECT_SUCCESSION_SOURCE_BUSY');
     const tasksRes = await proofRefinement.listTasks({ projectId: sourceId });
     const activeRefTask = (tasksRes?.tasks || []).find((t) => ['running', 'validating'].includes(t.status));
     check(!activeRefTask, 'PROJECT_SUCCESSION_REFINEMENT_ACTIVE');
@@ -5540,6 +5603,8 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
       text(input.newProblem);
     }
     if (input.title !== undefined && input.title !== null) text(input.title, 160);
+    if (input.snapshotTitle !== undefined && input.snapshotTitle !== null) text(input.snapshotTitle, 160);
+    if (input.snapshotTargetStatement !== undefined && input.snapshotTargetStatement !== null) text(input.snapshotTargetStatement, 32768);
     if (input.startGoal !== undefined) check(typeof input.startGoal === 'boolean', 'PROJECT_INVALID_INPUT');
     const startGoal = input.startGoal === undefined ? false : input.startGoal;
 
@@ -5577,6 +5642,8 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
         sourceArtifactId: hasArtifact ? input.sourceArtifactId : null,
         sourceBranchId: hasBranch ? input.sourceBranchId : null,
         seedRootFactIds: hasBranch ? [...input.seedRootFactIds] : null,
+        snapshotTitle: hasBranch ? (input.snapshotTitle ?? null) : null,
+        snapshotTargetStatement: hasBranch ? (input.snapshotTargetStatement ?? null) : null,
         title: input.title ?? null,
         newProblem: input.newProblem ?? null,
         workers,
@@ -5596,27 +5663,33 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
         if (!prevPlannedId) return null;
         if (mode === 'supersede_goal' && prevLineageId) {
           const rec = await lineages.read(prevLineageId);
-          if (rec && rec.activeProjectId === prevPlannedId) {
+          // R1 fix: ANY generation already committed in lineage.generations (active, superseded, OR rolled_back)
+          // means the original request ALREADY succeeded! NEVER delete an archived/rolled_back generation or re-run!
+          const committedGen = rec?.generations?.find((g) => g.projectId === prevPlannedId) || null;
+          if (committedGen) {
             const adopted = projects.get(prevPlannedId);
-            if (adopted) {
-              const adoptedLineage = normalizeProjectLineage(adopted.meta, { projectId: prevPlannedId });
-              const df = adoptedLineage.derivedFrom;
-              return {
-                mode,
-                projectId: prevPlannedId,
-                sourceProjectId,
-                sourceArtifactId: df?.sourceArtifactId ?? null,
-                sourceContentHash: df?.sourceContentHash ?? null,
-                goalLineageId: adoptedLineage.goalLineageId,
-                workspaceGeneration: adoptedLineage.workspaceGeneration,
-                supersedesProjectId: adoptedLineage.supersedesProjectId,
-                snapshotCreatedFromBranch: hasBranch,
-                mountedSeedCount: adopted.meta.seedSummary?.mountedCount ?? null,
-                mountedEdgeCount: adopted.meta.seedSummary?.edgeCount ?? null,
-              };
-            }
+            const adoptedLineage = adopted ? normalizeProjectLineage(adopted.meta, { projectId: prevPlannedId }) : null;
+            const df = adoptedLineage?.derivedFrom ?? null;
+            return {
+              mode,
+              projectId: prevPlannedId,
+              sourceProjectId,
+              sourceArtifactId: df?.sourceArtifactId ?? committedGen.sourceArtifactId ?? null,
+              sourceContentHash: df?.sourceContentHash ?? committedGen.sourceContentHash ?? null,
+              goalLineageId: prevLineageId,
+              workspaceGeneration: committedGen.workspaceGeneration,
+              supersedesProjectId: committedGen.supersedesProjectId ?? sourceProjectId,
+              snapshotCreatedFromBranch: hasBranch,
+              mountedSeedCount: adopted?.meta?.seedSummary?.mountedCount ?? null,
+              mountedEdgeCount: adopted?.meta?.seedSummary?.edgeCount ?? null,
+              ...(committedGen.status !== 'active' ? { generationStatus: committedGen.status } : {}),
+            };
           }
-          // Uncommitted staging left behind from an interrupted attempt: clean before retry.
+          // Only clean up strictly uncommitted staging leftovers (never delete any non-staging project on disk!).
+          const maybeStaged = projects.get(prevPlannedId);
+          if (maybeStaged && maybeStaged.meta?.lifecycle !== 'staging') {
+            return null;
+          }
           await lineages.abortStaging({ goalLineageId: prevLineageId, stagedProjectId: prevPlannedId }).catch(() => {});
           projects.delete(prevPlannedId);
           await fsPromises.rm(path.join(dataDir, 'research', 'projects', prevPlannedId), { recursive: true, force: true }).catch(() => {});
@@ -5625,7 +5698,7 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
         }
         const existingDerived = projects.get(prevPlannedId);
         if (existingDerived && existingDerived.meta?.state === 'ready'
-            && existingDerived.meta?.lifecycle === 'active'
+            && existingDerived.meta?.lifecycle !== 'staging'
             && Number.isInteger(existingDerived.meta?.seedSummary?.mountedCount)) {
           const dLineage = normalizeProjectLineage(existingDerived.meta, { projectId: prevPlannedId });
           const df = dLineage.derivedFrom;
@@ -5643,9 +5716,11 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
             mountedEdgeCount: existingDerived.meta.seedSummary?.edgeCount ?? null,
           };
         }
-        projects.delete(prevPlannedId);
-        await fsPromises.rm(path.join(dataDir, 'research', 'projects', prevPlannedId), { recursive: true, force: true }).catch(() => {});
-        await fsPromises.rm(path.join(dataDir, 'context', 'projects', prevPlannedId), { recursive: true, force: true }).catch(() => {});
+        if (!existingDerived || existingDerived.meta?.lifecycle === 'staging') {
+          projects.delete(prevPlannedId);
+          await fsPromises.rm(path.join(dataDir, 'research', 'projects', prevPlannedId), { recursive: true, force: true }).catch(() => {});
+          await fsPromises.rm(path.join(dataDir, 'context', 'projects', prevPlannedId), { recursive: true, force: true }).catch(() => {});
+        }
         return null;
       },
       run: async (intent) => {
@@ -5885,29 +5960,43 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
           };
           await save(child);
 
-          if (mode === 'supersede_goal') {
-            if (typeof onSuccessionPhase === 'function') {
-              await onSuccessionPhase('after_staging_ready', {
-                goalLineageId: resolvedLineageId,
-                sourceProjectId,
-                newProjectId,
-                workspaceGeneration: nextWorkspaceGeneration,
-              });
-            }
-
-            // Re-check stationary gate right before the single atomic commit point.
-            await assertSourceStationaryForSuccession(source);
-
-            // SINGLE ATOMIC COMMIT POINT (fsync + rename on research/lineages/<goalLineageId>.json).
-            await lineages.commitSuccession({
+          if (typeof onSuccessionPhase === 'function') {
+            await onSuccessionPhase('after_staging_ready', {
               goalLineageId: resolvedLineageId,
-              previousProjectId: sourceProjectId,
+              sourceProjectId,
               newProjectId,
-              newWorkspaceGeneration: nextWorkspaceGeneration,
-              sourceArtifactId: resolvedArtifactId,
-              sourceContentHash: artifact.contentHash,
+              workspaceGeneration: nextWorkspaceGeneration,
+              mode,
             });
-            committedSuccession = true;
+          }
+
+          // R3 fix: re-verify live source artifact validity right before final commit (both via Core AND under
+          // the shared fact-mutation lock serialized with fact_revoke so no revoked fact can ever become active!).
+          const liveRecheck = await proofArtifacts.get({
+            projectId: sourceProjectId,
+            artifactId: resolvedArtifactId,
+            refreshValidity: true,
+          });
+          if (liveRecheck?.artifact?.currentValidity?.status === 'source_unavailable') {
+            throw failure('FORK_ARTIFACT_SOURCE_UNAVAILABLE');
+          }
+          check(liveRecheck?.artifact?.currentValidity?.status === 'valid', 'FORK_ARTIFACT_INVALID');
+
+          if (mode === 'supersede_goal') {
+            // SINGLE ATOMIC COMMIT POINT serialized with fact_revoke on sourceProjectId.
+            await withFactMutationLock(sourceProjectId, async () => {
+              await assertSourceStationaryForSuccession(source);
+              await assertSourceArtifactClosureLiveOnDisk(sourceProjectId, artifact);
+              await lineages.commitSuccession({
+                goalLineageId: resolvedLineageId,
+                previousProjectId: sourceProjectId,
+                newProjectId,
+                newWorkspaceGeneration: nextWorkspaceGeneration,
+                sourceArtifactId: resolvedArtifactId,
+                sourceContentHash: artifact.contentHash,
+              });
+              committedSuccession = true;
+            });
 
             if (typeof onSuccessionPhase === 'function') {
               await onSuccessionPhase('after_lineage_commit', {
@@ -5915,6 +6004,7 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
                 sourceProjectId,
                 newProjectId,
                 workspaceGeneration: nextWorkspaceGeneration,
+                mode,
               });
             }
 
@@ -5928,6 +6018,7 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
                 sourceProjectId,
                 newProjectId,
                 workspaceGeneration: nextWorkspaceGeneration,
+                mode,
               });
             }
 
@@ -5938,9 +6029,13 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
             source.meta.lifecycle = 'superseded';
             await save(source);
           } else {
-            // Only promote derive_new_goal from staging -> active AFTER full-DAG seeds are durably mounted.
-            child.meta.lifecycle = 'active';
-            await save(child);
+            // Only promote derive_new_goal from staging -> active AFTER re-verifying live closure under lock.
+            await withFactMutationLock(sourceProjectId, async () => {
+              await assertSourceArtifactClosureLiveOnDisk(sourceProjectId, artifact);
+              child.meta.lifecycle = 'active';
+              await save(child);
+              committedSuccession = true;
+            });
           }
 
           if (startGoal) {
@@ -6002,14 +6097,11 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
     const restored = get(restoreProjectId);
     live(restored);
 
-    // Target project must be stationary before rollback.
+    // Target project must be stationary before rollback (R2 fix: use canonical settled worker check).
     const peekedGoal = goals?.peekState(projectId)?.state ?? null;
     const resolvedState = await resolveProofProjectState(projectId);
     check(peekedGoal !== 'active' && resolvedState.state !== 'active', 'PROJECT_ROLLBACK_GOAL_ACTIVE');
-    const busy = p.coreBusy || hasRecord(p.records, coreUnsettled)
-      || workersOf(p.meta).some((w) => w.start?.state !== 'idle'
-        || w.runs.some((r) => !['finished', 'failed', 'stopped', 'interrupted'].includes(r.state)));
-    check(!busy, 'PROJECT_ROLLBACK_BUSY');
+    check(!(await isAnyWorkerBusy(p)), 'PROJECT_ROLLBACK_BUSY');
 
     // Enforce 0-new-facts invariant: rollback is only allowed when the new generation has 0 new non-seed facts.
     const [seedRes, factListRes] = await Promise.all([
