@@ -215,6 +215,40 @@ export function classifyToolError(code, { cause = null, args = null } = {}) {
         retryable: true,
         message: 'A write operation with the same idempotencyKey is currently in progress; wait briefly or inspect state before retrying.',
       };
+    case 'PAPER_EDITOR_MODEL_REQUIRED':
+      return {
+        category: 'recoverable_state',
+        retryable: false,
+        message: 'The paper-editor role requires a saved model in Math Settings before creating or resuming a Paper Studio editor session.',
+        recovery: {
+          tool: 'math_paper',
+          action: 'role_status',
+          arguments: {},
+          requiresUserApproval: false,
+        },
+      };
+    case 'PAPER_EDITOR_CREATE_FAILED':
+    case 'PAPER_EDITOR_TOOLS_FAILED':
+    case 'PAPER_EDITOR_UNAVAILABLE':
+      return {
+        category: 'internal_error',
+        retryable: true,
+        message: 'Failed to initialize the Paper Studio editor session in Host; no raw Host error details were forwarded.',
+      };
+    case 'PAPER_DISPATCH_FAILED':
+    case 'PAPER_DISPATCH_UNAVAILABLE':
+      return {
+        category: 'internal_error',
+        retryable: true,
+        message: 'Paper Studio subagent dispatch did not complete; no raw Host error details were forwarded.',
+      };
+    case 'PAPER_DELIVER_FAILED':
+    case 'PAPER_DELIVER_UNAVAILABLE':
+      return {
+        category: 'internal_error',
+        retryable: false,
+        message: 'Paper Studio delivery did not complete; check readiness status and retry.',
+      };
 
     // --- User Decision Required ---
     case 'REFINEMENT_MERGE_REQUIRES_USER_APPROVAL':

@@ -1288,3 +1288,303 @@ test('QA Retest B3 & M1 & M2: corrupt forbidFactIds/proposals rejected without d
   assert.equal(errRes.details.error.hostKind, 'host');
   assert.doesNotMatch(JSON.stringify(errRes.details), /SECRET_HOST_FAILURE|\/Users\/austin|credentials\.json/);
 });
+
+
+test('QA Retest R1-R4: complete paper crash-recovery (6/6 docs + brief + Editor + kickoff), EIO heal abort (0 duplicates), liveDiff metadata tamper rejection, and PAPER_EDITOR_CREATE_FAILED redaction', async (t) => {
+  // --- R1: Early crash right after paper.json write (0/6 init docs, no v1, no Editor, no kickoff) ---
+  const pidR1 = 'project-retest-r1';
+  const envR1 = await setupMathWorkspace(t, pidR1, [
+    { key: 'A', statement: 'Base Lemma R1.' },
+    { key: 'T', preds: ['A'], statement: 'Main Theorem R1.' },
+  ], { state: 'completed', goalStatement: 'Main Theorem R1.', completionFactKeys: ['T'] });
+  const { artifact: artR1 } = await envR1.proofArtifacts.extract({
+    projectId: pidR1,
+    artifactKind: 'goal_proof',
+    rootFactIds: [envR1.ids.T],
+    targetStatement: 'Main Theorem R1.',
+    title: 'R1 Canonical',
+    setCanonical: true,
+  });
+
+  const paperStore = createPaperStore({ dataDir: envR1.dataDir });
+  const readQuery = createProjectReadQuery({
+    dataDir: envR1.dataDir,
+    callCore: async (p, op, a) => envR1.callCore(p, op, a),
+    listProjects: async () => [{ projectId: pidR1, title: 'R1 Project', state: 'completed' }],
+    getProjectStatus: async () => ({ projectId: pidR1, state: 'completed', goalState: 'completed', completionFactIds: [envR1.ids.T] }),
+  });
+  const sourceReader = createPaperSourceReader({ readQuery, proofArtifacts: envR1.proofArtifacts });
+  let editorCreateCount = 0;
+  let kickoffSendCount = 0;
+  const paperSvc = createPaperService({ dataDir: envR1.dataDir }, {
+    paperStore,
+    readQuery,
+    sourceReader,
+    proofArtifacts: envR1.proofArtifacts,
+    proofRefinement: envR1.proofRefinement,
+    createEditorSession: async (_sdk, opts) => {
+      editorCreateCount += 1;
+      return { sessionId: `ed-r1-${editorCreateCount}`, sessionPath: `/tmp/ed-r1-${editorCreateCount}.jsonl`, agentId: 'paper-editor', title: opts.title, namespace: 'home', visibility: 'public' };
+    },
+    sendEditorMessage: async () => {
+      kickoffSendCount += 1;
+      return { accepted: true };
+    },
+    profiles: { getRoleModel: async () => ({ role: 'paper-editor', instanceState: 'active', agentId: 'paper-editor', model: { provider: 'p', id: 'm' } }) },
+  });
+
+  const userBrief = 'CUSTOM USER BRIEF R1: Emphasize geometric barrier invariance in Section 2.';
+  const createArgs = {
+    sources: [{ projectId: pidR1, artifactId: artR1.artifactId, headlineFactIds: [envR1.ids.T] }],
+    title: 'R1 Crash Recovery Paper',
+    brief: userBrief,
+    autoDraft: true,
+    idempotencyKey: 'idem-r1-early-sigkill',
+  };
+
+  // Seed initial creation, then strip ALL 6 init docs, v1, editorSession, kickoffSent & revert intent to in_progress
+  // (exact disk state of SIGKILL right after first atomic paper.json write!)
+  const first = await paperSvc.create(createArgs);
+  const paperDir = paperStore.absolutePath(first.paperId);
+  const sixDocs = ['BRIEF.md', 'NARRATIVE.md', 'OUTLINE.md', 'NOTATION.md', 'STYLE_GUIDE.md', 'REFERENCE_LEDGER.json'];
+  for (const doc of sixDocs) {
+    await fs.rm(path.join(paperDir, doc), { force: true });
+  }
+  await fs.rm(path.join(paperDir, 'versions', 'v1'), { recursive: true, force: true });
+  const rawMeta = JSON.parse(await fs.readFile(path.join(paperDir, 'paper.json'), 'utf8'));
+  rawMeta.editorSession = null;
+  delete rawMeta.kickoffSent;
+  await fs.writeFile(path.join(paperDir, 'paper.json'), `${JSON.stringify(rawMeta, null, 2)}\n`, 'utf8');
+  const paperIdemDir = path.join(paperStore.rootDir, 'idempotency');
+  for (const sub of await fs.readdir(paperIdemDir)) {
+    for (const file of await fs.readdir(path.join(paperIdemDir, sub))) {
+      const fp = path.join(paperIdemDir, sub, file);
+      const rec = JSON.parse(await fs.readFile(fp, 'utf8'));
+      if (rec.key === 'idem-r1-early-sigkill') {
+        rec.status = 'in_progress';
+        delete rec.result;
+        await fs.writeFile(fp, `${JSON.stringify(rec, null, 2)}\n`, 'utf8');
+      }
+    }
+  }
+  editorCreateCount = 0;
+  kickoffSendCount = 0;
+
+  // Retry after early SIGKILL: must adopt exact same paperId, heal 6/6 docs + brief + v1 + 1 Editor + 1 kickoff!
+  const recoveredPaper = await paperSvc.create(createArgs);
+  assert.equal(recoveredPaper.paperId, first.paperId);
+  assert.equal(recoveredPaper.recoveredFromCrash, true);
+  assert.equal((await paperStore.listPapers()).length, 1, 'Must have exactly 1 paper');
+  assert.equal(editorCreateCount, 1, 'Must create Editor session once on recovery');
+  assert.equal(kickoffSendCount, 1, 'Must send kickoff once on recovery');
+  for (const doc of sixDocs) {
+    const content = await paperStore.readText(first.paperId, doc);
+    assert.ok(content.length > 0, `Recovered workspace missing ${doc}`);
+  }
+  assert.match(await paperStore.readText(first.paperId, 'BRIEF.md'), /CUSTOM USER BRIEF R1/, 'User brief must be preserved');
+  assert.ok(await paperStore.readVersionStatus(first.paperId, 'v1'), 'v1 scaffold must be complete');
+
+  // Replaying again does NOT duplicate paper, Editor, or kickoff
+  const replayed = await paperSvc.create(createArgs);
+  assert.equal(replayed.paperId, first.paperId);
+  assert.equal(replayed.idempotentReplay, true);
+  assert.equal(editorCreateCount, 1);
+  assert.equal(kickoffSendCount, 1);
+
+  // --- R2: Healing write failure (EACCES/EIO) during branch/task reconcile MUST abort, NEVER duplicate entity! ---
+  const pidR2 = 'project-retest-r2';
+  const envR2 = await setupMathWorkspace(t, pidR2, [{ key: 'R', statement: 'R2 Lemma.' }], { state: 'paused' });
+  const { artifact: artR2 } = await envR2.proofArtifacts.extract({
+    projectId: pidR2,
+    artifactKind: 'independent_result',
+    rootFactIds: [envR2.ids.R],
+    targetStatement: 'R2 Lemma.',
+    title: 'R2 Art',
+    setCanonical: true,
+  });
+
+  const { branch: brR2 } = await envR2.proofRefinement.createBranch({
+    projectId: pidR2,
+    baseArtifactId: artR2.artifactId,
+    name: 'R2 Branch',
+    objective: 'Test heal failure abort',
+    idempotencyKey: 'idem-r2-branch',
+  });
+  const refProjDir = path.join(envR2.dataDir, 'proof-refinement', pidR2);
+  const refIdxPath = path.join(refProjDir, 'index.json');
+  const idxR2 = JSON.parse(await fs.readFile(refIdxPath, 'utf8'));
+  delete idxR2.branches[brR2.branchId];
+  await fs.writeFile(refIdxPath, `${JSON.stringify(idxR2, null, 2)}\n`, 'utf8');
+  const idemDirR2 = path.join(envR2.dataDir, 'idempotency');
+  for (const sub of await fs.readdir(idemDirR2)) {
+    for (const file of await fs.readdir(path.join(idemDirR2, sub))) {
+      const fp = path.join(idemDirR2, sub, file);
+      const rec = JSON.parse(await fs.readFile(fp, 'utf8'));
+      if (rec.key === 'idem-r2-branch') {
+        rec.status = 'in_progress';
+        delete rec.result;
+        await fs.writeFile(fp, `${JSON.stringify(rec, null, 2)}\n`, 'utf8');
+      }
+    }
+  }
+  // Make refinement project directory read-only so saveIndex() atomic tmp write fails with EACCES!
+  await fs.chmod(refProjDir, 0o500);
+  try {
+    await assert.rejects(
+      () => envR2.proofRefinement.createBranch({
+        projectId: pidR2,
+        baseArtifactId: artR2.artifactId,
+        name: 'R2 Branch',
+        objective: 'Test heal failure abort',
+        idempotencyKey: 'idem-r2-branch',
+      }),
+    );
+  } finally {
+    await fs.chmod(refProjDir, 0o700);
+  }
+  // Confirm NO duplicate branch file was created!
+  const branchFilesAfterFail = (await fs.readdir(path.join(refProjDir, 'branches'))).filter((f) => f.endsWith('.json'));
+  assert.equal(branchFilesAfterFail.length, 1, 'Failed index heal MUST NOT create a duplicate branch');
+
+  // Next retry after write error clears completes healing and returns original branchId!
+  const brR2Healed = await envR2.proofRefinement.createBranch({
+    projectId: pidR2,
+    baseArtifactId: artR2.artifactId,
+    name: 'R2 Branch',
+    objective: 'Test heal failure abort',
+    idempotencyKey: 'idem-r2-branch',
+  });
+  assert.equal(brR2Healed.branch.branchId, brR2.branchId);
+  assert.equal((await envR2.proofRefinement.listBranches({ projectId: pidR2 })).branches.length, 1);
+
+  // Same EACCES heal-abort test for Task!
+  const { task: taskR2 } = await envR2.proofRefinement.createTask({
+    projectId: pidR2,
+    branchId: brR2.branchId,
+    type: 'replace',
+    objective: 'Test task heal abort',
+    idempotencyKey: 'idem-r2-task',
+  });
+  const idxR2t = JSON.parse(await fs.readFile(refIdxPath, 'utf8'));
+  delete idxR2t.tasks[taskR2.taskId];
+  await fs.writeFile(refIdxPath, `${JSON.stringify(idxR2t, null, 2)}\n`, 'utf8');
+  for (const sub of await fs.readdir(idemDirR2)) {
+    for (const file of await fs.readdir(path.join(idemDirR2, sub))) {
+      const fp = path.join(idemDirR2, sub, file);
+      const rec = JSON.parse(await fs.readFile(fp, 'utf8'));
+      if (rec.key === 'idem-r2-task') {
+        rec.status = 'in_progress';
+        delete rec.result;
+        await fs.writeFile(fp, `${JSON.stringify(rec, null, 2)}\n`, 'utf8');
+      }
+    }
+  }
+  await fs.chmod(refProjDir, 0o500);
+  try {
+    await assert.rejects(
+      () => envR2.proofRefinement.createTask({
+        projectId: pidR2,
+        branchId: brR2.branchId,
+        type: 'replace',
+        objective: 'Test task heal abort',
+        idempotencyKey: 'idem-r2-task',
+      }),
+    );
+  } finally {
+    await fs.chmod(refProjDir, 0o700);
+  }
+  const taskFilesAfterFail = (await fs.readdir(path.join(refProjDir, 'tasks'))).filter((f) => f.endsWith('.json'));
+  assert.equal(taskFilesAfterFail.length, 1, 'Failed task index heal MUST NOT create a duplicate task');
+  const taskR2Healed = await envR2.proofRefinement.createTask({
+    projectId: pidR2,
+    branchId: brR2.branchId,
+    type: 'replace',
+    objective: 'Test task heal abort',
+    idempotencyKey: 'idem-r2-task',
+  });
+  assert.equal(taskR2Healed.task.taskId, taskR2.taskId);
+  assert.equal((await envR2.proofRefinement.listTasks({ projectId: pidR2 })).tasks.length, 1);
+
+  // --- R3: Tampering review.diff.prunePreview.prunedFactIds & diff.metrics.prunedCount=777 rejected for BOTH merge_promote and save_alternative ---
+  const pidR3 = 'project-retest-r3';
+  const envR3 = await setupMathWorkspace(t, pidR3, [
+    { key: 'A', statement: 'R3 Base.' },
+    { key: 'B', preds: ['A'], statement: 'R3 Heavy.' },
+    { key: 'Old', preds: ['B'], statement: 'R3 Target.' },
+  ], { state: 'paused' });
+  const { artifact: v1R3 } = await envR3.proofArtifacts.extract({
+    projectId: pidR3,
+    artifactKind: 'independent_result',
+    rootFactIds: [envR3.ids.Old],
+    targetStatement: 'R3 Target.',
+    title: 'R3 v1',
+    setCanonical: true,
+  });
+  const extraR3 = seedFacts(envR3.sharedRoot, pidR3, [
+    { key: 'New', preds: ['A'], statement: 'R3 Target.', proof: 'Direct proof R3.' },
+  ], envR3.ids);
+  const { branch: brR3 } = await envR3.proofRefinement.createBranch({
+    projectId: pidR3,
+    baseArtifactId: v1R3.artifactId,
+    name: 'R3 Branch',
+    objective: 'Verify liveDiff metadata integrity',
+  });
+  const { task: tR3 } = await envR3.proofRefinement.createTask({
+    projectId: pidR3,
+    branchId: brR3.branchId,
+    type: 'bypass',
+    objective: 'Bypass B',
+  });
+  await envR3.proofRefinement.transitionTask({ projectId: pidR3, taskId: tR3.taskId, toStatus: 'running' });
+  await envR3.proofRefinement.recordBranchFact({ projectId: pidR3, branchId: brR3.branchId, taskId: tR3.taskId, factId: extraR3.New });
+  const prepR3 = await envR3.proofRefinement.prepareCandidateReview({
+    projectId: pidR3,
+    branchId: brR3.branchId,
+    taskId: tR3.taskId,
+    candidateRootFactIds: [extraR3.New],
+    replacementMap: [{ oldFactId: envR3.ids.Old, newFactId: extraR3.New, relation: 'exact' }],
+  });
+
+  const tR3Path = path.join(envR3.dataDir, 'proof-refinement', pidR3, 'tasks', `${tR3.taskId}.json`);
+  const tR3Orig = JSON.parse(await fs.readFile(tR3Path, 'utf8'));
+  const tR3Tampered = structuredClone(tR3Orig);
+  // Keep candidate roots, concludingFactId, contentHash, reviewId, reviewDigest UNTOUCHED; tamper ONLY diff metadata!
+  tR3Tampered.candidateReview.diff.prunePreview.prunedFactIds = [envR3.ids.A]; // A is still in new closure!
+  tR3Tampered.candidateReview.diff.metrics.prunedCount = 777;
+  await fs.writeFile(tR3Path, `${JSON.stringify(tR3Tampered, null, 2)}\n`, 'utf8');
+
+  for (const decision of ['merge_promote', 'save_alternative']) {
+    await assert.rejects(
+      () => envR3.proofRefinement.applyUserDecision({
+        projectId: pidR3,
+        branchId: brR3.branchId,
+        taskId: tR3.taskId,
+        decision,
+        expectedReviewId: prepR3.reviewId,
+        expectedReviewDigest: prepR3.reviewDigest,
+        confirmed: true,
+      }),
+      (err) => err.code === 'REFINEMENT_REVIEW_STALE',
+      `${decision} must reject tampered diff metadata`,
+    );
+  }
+
+  // --- R4: PAPER_EDITOR_CREATE_FAILED must NEVER leak raw underlying Host error message or arbitrary path ---
+  const r4Defs = buildPaperToolDefinitions({
+    handlers: {},
+    paperService: {
+      invoke: async () => {
+        const err = new Error('SYNTHETIC_HOST_LEAK_TOKEN at /srv/internal/vault/session.db');
+        err.code = 'PAPER_EDITOR_CREATE_FAILED';
+        throw err;
+      },
+    },
+  });
+  const r4Tool = r4Defs.find((d) => d.name === 'math_paper');
+  const r4Nulls = Object.fromEntries(Object.keys(r4Tool.parameters.properties).map((k) => [k, null]));
+  const r4Res = await r4Tool.execute({ ...r4Nulls, action: 'role_status' });
+  assert.equal(r4Res.isError, true);
+  assert.equal(r4Res.details.error.code, 'PAPER_EDITOR_CREATE_FAILED');
+  assert.doesNotMatch(JSON.stringify(r4Res.details), /SYNTHETIC_HOST_LEAK_TOKEN|\/srv\/internal|vault\/session\.db/);
+  assert.doesNotMatch(r4Res.content[0].text, /SYNTHETIC_HOST_LEAK_TOKEN|\/srv\/internal|vault\/session\.db/);
+});

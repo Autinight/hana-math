@@ -63,29 +63,42 @@ function reply(payload, isError = false) {
 
 const PAPER_HOST_ERROR_KINDS = new Set(['permission', 'context', 'unavailable', 'unsupported', 'timeout', 'aborted', 'invalid', 'conflict', 'host']);
 const PAPER_HOST_OP_RE = /^(?:session|sessions|agent|agents|role|roles|model|models|tool|tools|task|tasks|bus|runtime|resources|storage|documents)[:.][A-Za-z][A-Za-z0-9_.-]{0,48}$/;
-const SAFE_PAPER_MESSAGE_PREFIXES = [
-  'PAPER_INVALID_',
-  'PAPER_TOOL_INVALID_',
+// R4: Exact, auditable allowlist of pure app-authored validation/business error codes whose
+// concise message may be surfaced (still scrubbed). External/Host/Editor/Dispatch/Delivery/FS
+// errors (such as PAPER_EDITOR_CREATE_FAILED, APP_HOST_ERROR, HOST_*) NEVER pass raw error.message.
+const SAFE_PAPER_EXACT_CODES = new Set([
+  'PAPER_INVALID_INPUT',
+  'PAPER_INVALID_ID',
+  'PAPER_TOOL_INVALID_INPUT',
   'PAPER_TOOL_FORBIDDEN',
   'PAPER_CALLER_UNBOUND',
-  'PAPER_FILE_',
-  'PAPER_VERSION_',
+  'PAPER_FILE_FORBIDDEN',
+  'PAPER_FILE_NOT_FOUND',
+  'PAPER_VERSION_FROZEN',
+  'PAPER_VERSION_EXISTS',
   'PAPER_NOT_FOUND',
   'PAPER_ALREADY_EXISTS',
-  'PAPER_META_',
-  'PAPER_SOURCE_',
-  'PAPER_ARTIFACT_',
-  'PAPER_REVIEW_',
-  'PAPER_LEDGER_',
-  'PAPER_PROPOSAL_',
-  'PAPER_EDITOR_',
-  'PAPER_DELIVER_',
-  'PAPER_SERVICE_',
-  'IDEMPOTENCY_',
-  'PROOF_',
-  'REFINEMENT_',
-];
-const ABSOLUTE_PATH_RE = /(?:\/(?:Users|private|var|tmp|etc|home|opt|Volumes)\/[^\s"'`<>]+|[A-Za-z]:\\[^\s"'`<>]+)/g;
+  'PAPER_META_INVALID',
+  'PAPER_SOURCE_INVALID',
+  'PAPER_SOURCE_NOT_FOUND',
+  'PAPER_ARTIFACT_INVALID',
+  'PAPER_ARTIFACT_HASH_MISMATCH',
+  'PAPER_ARTIFACT_HEADLINE_OUT_OF_CLOSURE',
+  'PAPER_ARTIFACT_SERVICE_REQUIRED',
+  'PAPER_REVIEW_INVALID_INPUT',
+  'PAPER_LEDGER_INVALID_INPUT',
+  'PAPER_PROPOSALS_INVALID',
+  'PAPER_PROPOSAL_INVALID',
+  'PAPER_PROPOSAL_SOURCE_MISMATCH',
+  'PAPER_PROPOSAL_AUTHORIZATION_REQUIRED',
+  'PAPER_PROPOSAL_ALREADY_RESOLVED',
+  'PAPER_PROPOSAL_NOT_FOUND',
+  'IDEMPOTENCY_KEY_CONFLICT',
+  'IDEMPOTENCY_INVALID_KEY',
+  'IDEMPOTENCY_IN_PROGRESS',
+]);
+const SAFE_PAPER_DOMAIN_PREFIXES = ['PROOF_', 'REFINEMENT_'];
+const ABSOLUTE_PATH_RE = /(?:(?:\/[A-Za-z0-9._-]+){2,}|[A-Za-z]:\\[^\s"'`<>]+)/g;
 
 function extractSafePaperHostDiagnostics(error) {
   if (!error || typeof error !== 'object') return null;
@@ -108,7 +121,8 @@ function safePaperErrorMessage(code, error, classified, host) {
     }
     return classified.message || 'The Paper Studio request failed due to a Host or storage error.';
   }
-  const allowAppMessage = SAFE_PAPER_MESSAGE_PREFIXES.some((prefix) => code.startsWith(prefix));
+  const allowAppMessage = SAFE_PAPER_EXACT_CODES.has(code)
+    || SAFE_PAPER_DOMAIN_PREFIXES.some((prefix) => code.startsWith(prefix));
   if (allowAppMessage && typeof error?.message === 'string' && error.message.trim()) {
     const scrubbed = error.message
       .replace(ABSOLUTE_PATH_RE, '<redacted-path>')

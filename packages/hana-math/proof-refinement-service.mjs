@@ -784,20 +784,25 @@ export function createProofRefinementService({
         } catch { /* directory may not exist yet */ }
         for (const bid of candidateIds) {
           if (!BRANCH_ID_RE.test(bid)) continue;
+          let b = null;
           try {
-            const b = await readBranch(projectId, bid);
-            if (b.idempotencyKey === idempotencyKey) {
-              if (!idx.branches[b.branchId]) {
-                idx.branches[b.branchId] = summarizeBranch(b);
-                await saveIndex(projectId, idx);
-              }
-              return {
-                branch: structuredClone(b),
-                projectState: 'reconciled',
-                allowedFactIds: computeBranchAllowedFactIds(b),
-              };
+            b = await readBranch(projectId, bid);
+          } catch {
+            continue;
+          }
+          if (b.idempotencyKey === idempotencyKey) {
+            // R2: Healing write is strictly OUTSIDE read try/catch!
+            // If saveIndex() fails (e.g. EIO), abort and propagate instead of falling through to duplicate creation.
+            if (!idx.branches[b.branchId]) {
+              idx.branches[b.branchId] = summarizeBranch(b);
+              await saveIndex(projectId, idx);
             }
-          } catch { /* ignore unreadable */ }
+            return {
+              branch: structuredClone(b),
+              projectState: 'reconciled',
+              allowedFactIds: computeBranchAllowedFactIds(b),
+            };
+          }
         }
         return null;
       }),
@@ -1090,26 +1095,31 @@ export function createProofRefinementService({
         } catch { /* directory may not exist yet */ }
         for (const tid of candidateIds) {
           if (!TASK_ID_RE.test(tid)) continue;
+          let t = null;
           try {
-            const t = await readTask(projectId, tid);
-            if (t.branchId === branchId && t.idempotencyKey === idempotencyKey) {
-              let healed = false;
-              if (!branch.taskIds.includes(t.taskId)) {
-                branch.taskIds.push(t.taskId);
-                await saveBranch(projectId, branch);
-                healed = true;
-              }
-              if (!idx.tasks[t.taskId] || healed) {
-                idx.branches[branchId] = summarizeBranch(branch);
-                idx.tasks[t.taskId] = summarizeTask(t);
-                await saveIndex(projectId, idx);
-              }
-              return {
-                task: structuredClone(t),
-                effectiveScope: buildEffectiveCoreScope(branch, t),
-              };
+            t = await readTask(projectId, tid);
+          } catch {
+            continue;
+          }
+          if (t.branchId === branchId && t.idempotencyKey === idempotencyKey) {
+            // R2: Healing writes are strictly OUTSIDE read try/catch!
+            // If saveBranch()/saveIndex() fails (e.g. EIO), abort and propagate instead of duplicating task.
+            let healed = false;
+            if (!branch.taskIds.includes(t.taskId)) {
+              branch.taskIds.push(t.taskId);
+              await saveBranch(projectId, branch);
+              healed = true;
             }
-          } catch { /* ignore unreadable */ }
+            if (!idx.tasks[t.taskId] || healed) {
+              idx.branches[branchId] = summarizeBranch(branch);
+              idx.tasks[t.taskId] = summarizeTask(t);
+              await saveIndex(projectId, idx);
+            }
+            return {
+              task: structuredClone(t),
+              effectiveScope: buildEffectiveCoreScope(branch, t),
+            };
+          }
         }
         return null;
       }),
@@ -2233,7 +2243,29 @@ export function createProofRefinementService({
           'Candidate review payload no longer matches the user-confirmed expectedReviewDigest; refresh and re-review before confirming.',
           { expectedReviewId, expectedReviewDigest, liveReviewDigest });
       }
+      // R3: Verify persisted diff prune/metrics metadata matches lock-recomputed liveDiff,
+      // and ALWAYS persist liveDiff metadata into published artifacts, task results, and discovery reviews!
+      if (isPlainObject(review.diff)) {
+        const persistedPruned = review.diff?.prunePreview?.prunedFactIds ?? [];
+        const livePruned = liveDiff.prunePreview?.prunedFactIds ?? [];
+        check(canonicalJson(persistedPruned) === canonicalJson(livePruned),
+          'REFINEMENT_REVIEW_STALE',
+          'Candidate review prunedFactIds metadata does not match live closure diff; re-run prepare_review before confirming.',
+          { expectedReviewId });
+        if (review.diff.metrics !== undefined) {
+          check(canonicalJson(review.diff.metrics) === canonicalJson(liveDiff.metrics),
+            'REFINEMENT_REVIEW_STALE',
+            'Candidate review diff metrics do not match live closure diff; re-run prepare_review before confirming.',
+            { expectedReviewId });
+        }
+      }
+      task.candidateReview = {
+        ...review,
+        diff: structuredClone(liveDiff),
+      };
 
+      const livePrunedFactIds = [...(liveDiff.prunePreview?.prunedFactIds || [])];
+      const liveDiffMetrics = liveDiff.metrics ? structuredClone(liveDiff.metrics) : null;
       const nowIso = new Date().toISOString();
 
       if (decision === 'save_alternative') {
@@ -2252,8 +2284,8 @@ export function createProofRefinementService({
             taskId: task.taskId,
             baseArtifactId: branch.baseArtifactId,
             decision: 'save_alternative',
-            prunedFactIds: review.diff?.prunePreview?.prunedFactIds || [],
-            metrics: review.diff?.metrics || null,
+            prunedFactIds: livePrunedFactIds,
+            metrics: liveDiffMetrics,
           },
           setCanonical: false,
           revokedErrorCode: 'REFINEMENT_MERGE_BLOCKED_REVOKED',
@@ -2328,8 +2360,8 @@ export function createProofRefinementService({
           taskId: task.taskId,
           baseArtifactId: branch.baseArtifactId,
           decision: 'merge_promote',
-          prunedFactIds: review.diff?.prunePreview?.prunedFactIds || [],
-          metrics: review.diff?.metrics || null,
+          prunedFactIds: livePrunedFactIds,
+          metrics: liveDiffMetrics,
         },
         expectedFamilyHeadId: lineage.expectedFamilyHeadId,
         ...(shouldPromoteCanonical && mergedKind === 'goal_proof'
@@ -2357,7 +2389,7 @@ export function createProofRefinementService({
         contentHash: published.artifact.contentHash,
         promotedCanonical: published.artifact.isCanonical,
         canonicalArtifactId: published.canonicalArtifactId,
-        prunedFactIds: review.diff?.prunePreview?.prunedFactIds || [],
+        prunedFactIds: livePrunedFactIds,
       };
       branch.status = 'merged';
       branch.mergedArtifactId = published.artifact.artifactId;

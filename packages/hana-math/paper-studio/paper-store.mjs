@@ -284,23 +284,79 @@ export function createPaperStore({ sdk = null, dataDir = sdk?.dataDir, store = n
       updatedAt: now,
     };
 
+    await ctxStore.write(paperRel(pid, 'paper.json'), `${JSON.stringify(meta, null, 2)}\n`, true);
+    await ensurePaperScaffold(pid, {
+      title: meta.title,
+      sources: normalizedSources,
+      brief,
+      narrative,
+      outline,
+      notation,
+      styleGuide,
+      referenceLedger,
+    });
+    return readPaperMeta(pid);
+  }
+
+  /**
+   * Idempotently ensure all 6 top-level Paper Studio initialization documents and the v1
+   * version scaffold exist on disk without overwriting already-present files.
+   * Used both during normal createPaper() and during crash-recovery reconciliation (R1).
+   */
+  async function ensurePaperScaffold(paperId, {
+    title = null,
+    sources = null,
+    brief = '',
+    narrative = '',
+    outline = '',
+    notation = '',
+    styleGuide = DEFAULT_STYLE_GUIDE,
+    referenceLedger = null,
+  } = {}) {
+    const pid = validatePaperId(paperId);
+    const meta = await readPaperMeta(pid);
+    const effectiveTitle = typeof title === 'string' && title.trim() ? title.trim().slice(0, 256) : meta.title;
+    const effectiveSources = Array.isArray(sources) && sources.length > 0 ? sources : (meta.sources || []);
+    const now = Date.now();
+
+    await ctxStore.mkdir(paperRel(pid));
+    await ctxStore.mkdir(paperRel(pid, 'versions'));
+
     const briefText = (typeof brief === 'string' && brief.trim())
       ? `${brief.trim()}\n`
-      : `# Paper Brief\n\n- **Title**: ${meta.title}\n- **Authors**: [Author Name(s) / Affiliation(s)]\n- **Target Venue**: arXiv (amsart)\n- **Sources**: ${normalizedSources.map(s => `${s.label} (\`${s.projectId}\`)`).join(', ')}\n`;
+      : `# Paper Brief\n\n- **Title**: ${effectiveTitle}\n- **Authors**: [Author Name(s) / Affiliation(s)]\n- **Target Venue**: arXiv (amsart)\n- **Sources**: ${effectiveSources.map(s => `${s.label || s.projectId} (\`${s.projectId}\`)`).join(', ')}\n`;
 
     const ledgerObj = isPlainObject(referenceLedger)
       ? referenceLedger
       : { schemaVersion: 1, updatedAt: now, entries: [] };
 
-    await ctxStore.write(paperRel(pid, 'paper.json'), `${JSON.stringify(meta, null, 2)}\n`, true);
-    await ctxStore.write(paperRel(pid, 'BRIEF.md'), briefText, true);
-    await ctxStore.write(paperRel(pid, 'NARRATIVE.md'), `${(narrative || '# Research Narrative\n').trimEnd()}\n`, true);
-    await ctxStore.write(paperRel(pid, 'OUTLINE.md'), `${(outline || '# Paper Outline\n\n_Pending Editor planning._\n').trimEnd()}\n`, true);
-    await ctxStore.write(paperRel(pid, 'NOTATION.md'), `${(notation || '# Global Notation & Macros\n').trimEnd()}\n`, true);
-    await ctxStore.write(paperRel(pid, 'STYLE_GUIDE.md'), `${styleGuide.trimEnd()}\n`, true);
-    await ctxStore.write(paperRel(pid, 'REFERENCE_LEDGER.json'), `${JSON.stringify(ledgerObj, null, 2)}\n`, true);
+    const initDocs = [
+      ['BRIEF.md', briefText],
+      ['NARRATIVE.md', `${(narrative || '# Research Narrative\n').trimEnd()}\n`],
+      ['OUTLINE.md', `${(outline || '# Paper Outline\n\n_Pending Editor planning._\n').trimEnd()}\n`],
+      ['NOTATION.md', `${(notation || '# Global Notation & Macros\n').trimEnd()}\n`],
+      ['STYLE_GUIDE.md', `${(styleGuide || DEFAULT_STYLE_GUIDE).trimEnd()}\n`],
+      ['REFERENCE_LEDGER.json', `${JSON.stringify(ledgerObj, null, 2)}\n`],
+    ];
+    for (const [rel, body] of initDocs) {
+      if (!(await exists(paperRel(pid, rel)))) {
+        await ctxStore.write(paperRel(pid, rel), body, true);
+      }
+    }
 
-    await createVersion(pid, { version: 'v1', pipeline: 'draft' });
+    if (!(await exists(paperRel(pid, 'versions/v1/status.json')))) {
+      await createVersion(pid, { version: 'v1', pipeline: 'draft' });
+    } else {
+      await ctxStore.mkdir(paperRel(pid, 'versions/v1/manuscript/sections'));
+      await ctxStore.mkdir(paperRel(pid, 'versions/v1/reviews'));
+      await ctxStore.mkdir(paperRel(pid, 'versions/v1/builds/latest'));
+      if (!(await exists(paperRel(pid, 'versions/v1/manuscript/macros.tex')))) {
+        await ctxStore.write(paperRel(pid, 'versions/v1/manuscript/macros.tex'), DEFAULT_MACROS_TEX, true);
+      }
+      if (!(await exists(paperRel(pid, 'versions/v1/manuscript/refs.bib')))) {
+        await ctxStore.write(paperRel(pid, 'versions/v1/manuscript/refs.bib'), '% BibTeX entries maintained with REFERENCE_LEDGER.json\n', true);
+      }
+    }
     return readPaperMeta(pid);
   }
 
@@ -698,6 +754,7 @@ export function createPaperStore({ sdk = null, dataDir = sdk?.dataDir, store = n
     absolutePath,
     resolveSafeAbsolute,
     createPaper,
+    ensurePaperScaffold,
     readPaperMeta,
     writePaperMeta,
     listPapers,

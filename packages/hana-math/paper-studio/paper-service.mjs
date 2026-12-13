@@ -370,24 +370,99 @@ export function createPaperService(sdk, {
       },
       reconcile: async () => {
         const papers = await store.listPapers({ includeArchived: true });
-        const existing = papers.find((m) => m.idempotencyKey === idempotencyKey);
+        let existing = papers.find((m) => m.idempotencyKey === idempotencyKey);
         if (!existing) return null;
-        // Heal missing v1 scaffold if process crashed right after atomic paper.json creation
-        const hasV1 = await store.readVersionStatus(existing.paperId, 'v1').then(() => true).catch(() => false);
-        if (!hasV1) {
-          await store.createVersion(existing.paperId, { version: 'v1', pipeline: 'draft' }).catch(() => {});
+
+        // R1: Full crash-recovery completion! If SIGKILL happened right after paper.json write
+        // (before the 6 initialization docs, v1 scaffold, or Editor session + kickoff finished),
+        // complete EVERY missing piece deterministically using the caller's original args (brief, autoDraft)
+        // before settling the idempotency record to completed. Any I/O error aborts without duplicating.
+        const requiredDocs = [
+          'BRIEF.md',
+          'NARRATIVE.md',
+          'OUTLINE.md',
+          'NOTATION.md',
+          'STYLE_GUIDE.md',
+          'REFERENCE_LEDGER.json',
+          'versions/v1/status.json',
+        ];
+        const existingFiles = new Set(await store.listFiles(existing.paperId));
+        const missingScaffold = requiredDocs.some((rel) => !existingFiles.has(rel));
+        const needsEditor = wantsEditor && !existing.editorSession;
+
+        let init = null;
+        if (missingScaffold || needsEditor) {
+          init = await reader.initializeFromSources(args.sources);
         }
+        if (missingScaffold) {
+          existing = await store.ensurePaperScaffold(existing.paperId, {
+            title: existing.title,
+            sources: existing.sources,
+            brief: typeof args.brief === 'string' ? args.brief : '',
+            narrative: init.narrative,
+            notation: init.notation,
+            referenceLedger: init.referenceLedger,
+          });
+          if (!Number.isInteger(existing.closureSize)) {
+            existing = await store.writePaperMeta(existing.paperId, {
+              ...existing,
+              closureSize: init.closure.totalFacts,
+            });
+          }
+        }
+
+        const autoDraft = args.autoDraft !== false;
+        const needsKickoff = wantsEditor && autoDraft && typeof sendEditorMessage === 'function' && existing.kickoffSent !== true;
+        let editorSession = existing.editorSession || null;
+        if (needsEditor) {
+          editorSession = await createEditorSession(sdk, {
+            profiles,
+            paperId: existing.paperId,
+            title: existing.title,
+            cwd: store.absolutePath(existing.paperId),
+            selection: editorSelection,
+            sourceProjectId: existing.sources?.[0]?.projectId ?? null,
+          });
+          existing = await store.writePaperMeta(existing.paperId, {
+            ...existing,
+            editorSession,
+          });
+        }
+        if (editorSession) {
+          bindings.register({
+            sessionPath: editorSession.sessionPath,
+            sessionId: editorSession.sessionId,
+            paperId: existing.paperId,
+            roleId: 'paper-editor',
+            activeVersion: existing.latestVersion || 'v1',
+            pipeline: 'draft',
+          });
+          if (needsKickoff) {
+            if (!init) init = await reader.initializeFromSources(args.sources);
+            const kickoff = buildDraftKickoffPrompt({ meta: existing, skeleton: init.skeleton });
+            await sendEditorMessage(sdk, editorSession, kickoff);
+            existing = await store.writePaperMeta(existing.paperId, {
+              ...existing,
+              kickoffSent: true,
+            });
+          }
+        }
+
         return {
           ok: true,
           paperId: existing.paperId,
           title: existing.title,
           sources: existing.sources,
-          closureSize: existing.closureSize ?? 0,
+          closureSize: existing.closureSize ?? init?.closure?.totalFacts ?? 0,
+          ...(init ? {
+            requiresExplicitPivotSelection: init.skeleton.requiresExplicitPivotSelection,
+            seededLedgerEntries: init.referenceLedger.entries.length,
+          } : {}),
           currentVersion: existing.currentVersion ?? null,
           latestVersion: existing.latestVersion || 'v1',
           autoDraft: existing.autoDraft !== false,
-          editorSession: existing.editorSession
-            ? { sessionId: existing.editorSession.sessionId, sessionPath: existing.editorSession.sessionPath, title: existing.editorSession.title, namespace: existing.editorSession.namespace, visibility: existing.editorSession.visibility }
+          editorSession: editorSession
+            ? { sessionId: editorSession.sessionId, sessionPath: editorSession.sessionPath, title: editorSession.title, namespace: editorSession.namespace, visibility: editorSession.visibility }
             : null,
         };
       },
@@ -441,6 +516,11 @@ export function createPaperService(sdk, {
           if (autoDraft && typeof sendEditorMessage === 'function') {
             const kickoff = buildDraftKickoffPrompt({ meta: updatedMeta, skeleton: init.skeleton });
             await sendEditorMessage(sdk, editorSession, kickoff);
+            await store.writePaperMeta(updatedMeta.paperId, {
+              ...updatedMeta,
+              editorSession,
+              kickoffSent: true,
+            });
           }
         }
 
