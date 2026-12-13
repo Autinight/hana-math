@@ -812,3 +812,479 @@ test('Wave 1E: ActionRegistry single-source schemas satisfy recursive Strict Sch
   assert.equal(badRef.isError, true);
   assert.equal(badRef.details.error.code, 'RESEARCH_TOOL_INVALID_INPUT');
 });
+
+
+test('QA Retest B1: user-confirmed reviewDigest is cryptographically recomputed under lock (swapping concludingFactId A->B or swapping candidateRootFactIds+contentHash is rejected)', async (t) => {
+  const projectId = 'project-retest-b1';
+  const goalStatement = 'Main Rigidity Theorem B1.';
+  const env = await setupMathWorkspace(t, projectId, [
+    { key: 'Base', statement: 'Base Axiom.' },
+    { key: 'Old', preds: ['Base'], statement: goalStatement, proof: 'Original proof.' },
+  ], { state: 'completed', goalStatement, completionFactKeys: ['Old'] });
+  const { dataDir, sharedRoot, ids, callCore, proofArtifacts, proofRefinement } = env;
+
+  const { artifact: v1 } = await proofArtifacts.extract({
+    projectId,
+    artifactKind: 'goal_proof',
+    rootFactIds: [ids.Old],
+    targetStatement: goalStatement,
+    title: 'Goal v1.0',
+    setCanonical: true,
+  });
+
+  // Two distinct facts A and B proving the EXACT same goalStatement with different proofs
+  const extra = seedFacts(sharedRoot, projectId, [
+    { key: 'A', preds: ['Base'], statement: goalStatement, proof: 'Alternative direct proof A.' },
+    { key: 'B', preds: ['Base'], statement: goalStatement, proof: 'Alternative direct proof B.' },
+  ], ids);
+  assert.notEqual(extra.A, extra.B);
+
+  const { branch } = await proofRefinement.createBranch({
+    projectId,
+    baseArtifactId: v1.artifactId,
+    name: 'B1 tampering test',
+    objective: 'Verify cryptographic digest rebinding under lock',
+  });
+  const { task } = await proofRefinement.createTask({
+    projectId,
+    branchId: branch.branchId,
+    type: 'replace',
+    objective: 'Test A vs B',
+  });
+  await proofRefinement.transitionTask({ projectId, taskId: task.taskId, toStatus: 'running' });
+  await proofRefinement.recordBranchFact({ projectId, branchId: branch.branchId, taskId: task.taskId, factId: extra.A });
+  await proofRefinement.recordBranchFact({ projectId, branchId: branch.branchId, taskId: task.taskId, factId: extra.B });
+
+  // Prepare review explicitly selecting A out of [A, B]
+  const prep = await proofRefinement.prepareCandidateReview({
+    projectId,
+    branchId: branch.branchId,
+    taskId: task.taskId,
+    candidateRootFactIds: [extra.A, extra.B],
+    concludingFactId: extra.A,
+    replacementMap: [{ oldFactId: ids.Old, newFactId: extra.A, relation: 'exact' }],
+  });
+  assert.equal(prep.candidateReview.concludingFactId, extra.A);
+
+  const taskPath = path.join(dataDir, 'proof-refinement', projectId, 'tasks', `${task.taskId}.json`);
+  const origDisk = JSON.parse(await fs.readFile(taskPath, 'utf8'));
+
+  // Counterexample B1a: mutate ONLY concludingFactId A -> B on disk, preserving reviewId, reviewDigest, candidateContentHash!
+  const tamperAtoB = structuredClone(origDisk);
+  tamperAtoB.candidateReview.concludingFactId = extra.B;
+  await fs.writeFile(taskPath, `${JSON.stringify(tamperAtoB, null, 2)}\n`, 'utf8');
+
+  await assert.rejects(
+    () => proofRefinement.applyUserDecision({
+      projectId,
+      branchId: branch.branchId,
+      taskId: task.taskId,
+      decision: 'merge_promote',
+      expectedReviewId: prep.reviewId,
+      expectedReviewDigest: prep.reviewDigest,
+      confirmed: true,
+    }),
+    (err) => err.code === 'REFINEMENT_REVIEW_STALE',
+  );
+  // Canonical pointer MUST remain v1.0
+  assert.equal((await proofArtifacts.list({ projectId })).canonicalArtifactId, v1.artifactId);
+
+  // Counterexample B1b: replace candidateRootFactIds=[B] AND candidateContentHash with B's real Core hash, preserving reviewId & reviewDigest!
+  const bExtract = await callCore(projectId, 'proof_artifact_extract', {
+    rootFactIds: [extra.B],
+    artifactKind: 'goal_proof',
+    targetStatement: goalStatement,
+  });
+  const tamperRoots = structuredClone(origDisk);
+  tamperRoots.candidateReview.candidateRootFactIds = [extra.B];
+  tamperRoots.candidateReview.concludingFactId = extra.B;
+  tamperRoots.candidateReview.candidateContentHash = bExtract.contentHash;
+  tamperRoots.candidateReview.replacementMap = [{ oldFactId: ids.Old, newFactId: extra.B, relation: 'exact', newAssumptions: [], assumptionsConfirmed: false, downstreamRebuiltFactIds: [], note: '' }];
+  await fs.writeFile(taskPath, `${JSON.stringify(tamperRoots, null, 2)}\n`, 'utf8');
+
+  await assert.rejects(
+    () => proofRefinement.applyUserDecision({
+      projectId,
+      branchId: branch.branchId,
+      taskId: task.taskId,
+      decision: 'merge_promote',
+      expectedReviewId: prep.reviewId,
+      expectedReviewDigest: prep.reviewDigest,
+      confirmed: true,
+    }),
+    (err) => err.code === 'REFINEMENT_REVIEW_STALE',
+  );
+  assert.equal((await proofArtifacts.list({ projectId })).canonicalArtifactId, v1.artifactId);
+
+  // Restore untampered review -> merge succeeds and publishes A!
+  await fs.writeFile(taskPath, `${JSON.stringify(origDisk, null, 2)}\n`, 'utf8');
+  const okMerge = await proofRefinement.applyUserDecision({
+    projectId,
+    branchId: branch.branchId,
+    taskId: task.taskId,
+    decision: 'merge_promote',
+    expectedReviewId: prep.reviewId,
+    expectedReviewDigest: prep.reviewDigest,
+    confirmed: true,
+  });
+  assert.equal(okMerge.task.status, 'merged');
+  assert.equal(okMerge.artifact.validationSnapshot.coverageEvidence.concludingFactId, extra.A);
+});
+
+test('QA Retest B2: run ownership never mis-binds an unrelated normal run-2, and earlier SIGKILL windows never duplicate branches/tasks/papers', async (t) => {
+  // B2a: Refinement worker run-1 crashes before attachWorkerRun -> same worker legitimately executes normal run-2 ->
+  // retry refinement request MUST bind run-1 (NOT run-2!)
+  let crashOnce = true;
+  let projCore = null;
+  const f = await fixture(t, {
+    createCore: () => ({
+      async call(binding, operation, args) {
+        if (projCore) return projCore(binding.projectId, operation, args);
+        return { opaque: operation, accepted: true };
+      },
+      async dispose() { return { confirmed: true }; },
+    }),
+    onAfterRefinementWorkerLaunch: async () => {
+      if (crashOnce) {
+        crashOnce = false;
+        const err = new Error('Simulated SIGKILL before attach');
+        err.code = 'SIMULATED_PROCESS_CRASH';
+        err.simulateProcessCrash = true;
+        throw err;
+      }
+    },
+  });
+
+  const created = await f.create({ problem: 'B2 run ownership isolation theorem.', startGoal: false });
+  const pid = created.projectId;
+  const projShared = path.join(f.dataDir, 'context', 'projects', pid, 'shared');
+  await fs.mkdir(path.join(projShared, 'fact_graph', 'facts'), { recursive: true });
+  await fs.mkdir(path.join(projShared, 'fact_graph', '_revoked'), { recursive: true });
+  const projIds = seedFacts(projShared, pid, [{ key: 'Root', statement: 'B2 Root Lemma.' }]);
+  projCore = makeDirectCoreCaller(f.dataDir);
+
+  const { artifact: art } = await f.service.proofArtifacts.extract({
+    projectId: pid,
+    artifactKind: 'independent_result',
+    rootFactIds: [projIds.Root],
+    targetStatement: 'B2 Root Lemma.',
+    title: 'B2 Art',
+    setCanonical: true,
+  });
+  const { branch } = await f.service.refinement({
+    action: 'branch_create',
+    projectId: pid,
+    baseArtifactId: art.artifactId,
+    name: 'B2 Branch',
+    objective: 'Test run ownership across interleaved runs',
+  }, origin);
+  const { task } = await f.service.refinement({
+    action: 'task_create',
+    projectId: pid,
+    branchId: branch.branchId,
+    type: 'replace',
+    objective: 'Replace Root',
+  }, origin);
+
+  const refArgs = {
+    action: 'run_worker',
+    projectId: pid,
+    branchId: branch.branchId,
+    taskId: task.taskId,
+    workerTask: 'Prove B2 Root directly.',
+    idempotencyKey: 'idem-b2-ownership',
+  };
+
+  // Launch run-1 and simulate SIGKILL before attachWorkerRun
+  await assert.rejects(() => f.service.refinement(refArgs, origin), (e) => e.code === 'SIMULATED_PROCESS_CRASH');
+  assert.equal(f.calls.starts.length, 1);
+  const run1Id = [...f.jobs.keys()][0];
+
+  // Mark run-1 settled in host fixture so the same worker can legally execute normal run-2!
+  f.jobs.get(run1Id).state = 'stopped';
+  f.jobs.get(run1Id).coordinatorActive = false;
+
+  // Simulate restart, then legitimately run a normal (Goal) worker run-2 on the SAME worker
+  await f.service.dispose();
+  delete f.behavior.onAfterRefinementWorkerLaunch;
+  await f.open();
+
+  await f.service.goal('start', { projectId: pid, authorized: true }, origin);
+  await f.service.assign({ task: 'Normal goal task for run-2' }, created.context);
+  const normalRun2 = await f.service.start({ projectId: pid, idempotencyKey: 'idem-normal-run2' }, created.context);
+  assert.notEqual(normalRun2.runId, run1Id);
+  f.jobs.get(normalRun2.runId).state = 'stopped';
+  f.jobs.get(normalRun2.runId).coordinatorActive = false;
+  await f.service.goal('pause', { projectId: pid }, origin);
+
+  // Now retry the original refinement run_worker (key 'idem-b2-ownership'):
+  // MUST bind run-1 (NOT run-2!) and NOT start a 3rd run!
+  const recovered = await f.service.refinement(refArgs, origin);
+  assert.equal(recovered.run.runId, run1Id, `Must recover original ${run1Id}, NEVER mis-bind unrelated ${normalRun2.runId}`);
+  assert.equal(recovered.recoveredFromCrash, true);
+  assert.equal(f.calls.starts.length, 2, 'Total worker launches must remain 2 (run-1 + normal run-2)');
+
+  // B2b: Earlier SIGKILL windows for branch / task / paper -> 0 duplicates!
+  const proj2 = 'project-retest-b2-disk';
+  const env2 = await setupMathWorkspace(t, proj2, [{ key: 'R', statement: 'Disk crash lemma.' }], { state: 'paused' });
+  const { artifact: base2 } = await env2.proofArtifacts.extract({
+    projectId: proj2,
+    artifactKind: 'independent_result',
+    rootFactIds: [env2.ids.R],
+    targetStatement: 'Disk crash lemma.',
+    title: 'Base2',
+    setCanonical: true,
+  });
+
+  // (i) Branch file written on disk, index.json NOT updated, idempotency intent in_progress
+  const { branch: realBranch } = await env2.proofRefinement.createBranch({
+    projectId: proj2,
+    baseArtifactId: base2.artifactId,
+    name: 'Branch Disk Crash',
+    objective: 'Survive pre-index crash',
+    idempotencyKey: 'idem-b2-branch-crash',
+  });
+  // Roll back index.json to empty AND revert idempotency intent back to in_progress (simulating SIGKILL between saveBranch and saveIndex)
+  const refIdxPath = path.join(env2.dataDir, 'proof-refinement', proj2, 'index.json');
+  const idxObj = JSON.parse(await fs.readFile(refIdxPath, 'utf8'));
+  delete idxObj.branches[realBranch.branchId];
+  await fs.writeFile(refIdxPath, `${JSON.stringify(idxObj, null, 2)}\n`, 'utf8');
+  const idemDir = path.join(env2.dataDir, 'idempotency');
+  for (const sub of await fs.readdir(idemDir)) {
+    for (const file of await fs.readdir(path.join(idemDir, sub))) {
+      const fp = path.join(idemDir, sub, file);
+      const rec = JSON.parse(await fs.readFile(fp, 'utf8'));
+      if (rec.key === 'idem-b2-branch-crash') {
+        rec.status = 'in_progress';
+        delete rec.result;
+        await fs.writeFile(fp, `${JSON.stringify(rec, null, 2)}\n`, 'utf8');
+      }
+    }
+  }
+  const recoveredBranch = await env2.proofRefinement.createBranch({
+    projectId: proj2,
+    baseArtifactId: base2.artifactId,
+    name: 'Branch Disk Crash',
+    objective: 'Survive pre-index crash',
+    idempotencyKey: 'idem-b2-branch-crash',
+  });
+  assert.equal(recoveredBranch.branch.branchId, realBranch.branchId);
+  assert.equal(recoveredBranch.recoveredFromCrash, true);
+  assert.equal((await env2.proofRefinement.listBranches({ projectId: proj2 })).branches.length, 1);
+
+  // (ii) Task file written on disk, branch.taskIds & index.json NOT updated, intent in_progress
+  const { task: realTask } = await env2.proofRefinement.createTask({
+    projectId: proj2,
+    branchId: realBranch.branchId,
+    type: 'replace',
+    objective: 'Survive task pre-index crash',
+    idempotencyKey: 'idem-b2-task-crash',
+  });
+  const idxObj2 = JSON.parse(await fs.readFile(refIdxPath, 'utf8'));
+  delete idxObj2.tasks[realTask.taskId];
+  await fs.writeFile(refIdxPath, `${JSON.stringify(idxObj2, null, 2)}\n`, 'utf8');
+  const branchPath = path.join(env2.dataDir, 'proof-refinement', proj2, 'branches', `${realBranch.branchId}.json`);
+  const brObj = JSON.parse(await fs.readFile(branchPath, 'utf8'));
+  brObj.taskIds = [];
+  await fs.writeFile(branchPath, `${JSON.stringify(brObj, null, 2)}\n`, 'utf8');
+  for (const sub of await fs.readdir(idemDir)) {
+    for (const file of await fs.readdir(path.join(idemDir, sub))) {
+      const fp = path.join(idemDir, sub, file);
+      const rec = JSON.parse(await fs.readFile(fp, 'utf8'));
+      if (rec.key === 'idem-b2-task-crash') {
+        rec.status = 'in_progress';
+        delete rec.result;
+        await fs.writeFile(fp, `${JSON.stringify(rec, null, 2)}\n`, 'utf8');
+      }
+    }
+  }
+  const recoveredTask = await env2.proofRefinement.createTask({
+    projectId: proj2,
+    branchId: realBranch.branchId,
+    type: 'replace',
+    objective: 'Survive task pre-index crash',
+    idempotencyKey: 'idem-b2-task-crash',
+  });
+  assert.equal(recoveredTask.task.taskId, realTask.taskId);
+  assert.equal(recoveredTask.recoveredFromCrash, true);
+  assert.equal((await env2.proofRefinement.listTasks({ projectId: proj2 })).tasks.length, 1);
+
+  // (iii) Paper workspace created with atomic idempotencyKey in paper.json, versions/v1 missing & intent in_progress
+  const paperStore = createPaperStore({ dataDir: env2.dataDir });
+  const readQuery = createProjectReadQuery({
+    dataDir: env2.dataDir,
+    callCore: async (p, op, a) => env2.callCore(p, op, a),
+    listProjects: async () => [{ projectId: proj2, title: 'B2 Paper', state: 'paused' }],
+    getProjectStatus: async () => ({ projectId: proj2, state: 'paused', goalState: 'paused', completionFactIds: [] }),
+  });
+  const sourceReader = createPaperSourceReader({ readQuery, proofArtifacts: env2.proofArtifacts });
+  const paperSvc = createPaperService({ dataDir: env2.dataDir }, {
+    paperStore,
+    readQuery,
+    sourceReader,
+    proofArtifacts: env2.proofArtifacts,
+    proofRefinement: env2.proofRefinement,
+    createEditorSession: async () => ({ sessionId: 'ed-b2', sessionPath: '/tmp/ed-b2.jsonl', agentId: 'paper-editor' }),
+    sendEditorMessage: async () => ({ accepted: true }),
+    profiles: { getRoleModel: async () => ({ role: 'paper-editor', instanceState: 'active', agentId: 'paper-editor', model: { provider: 'p', id: 'm' } }) },
+  });
+  const createdPaper = await paperSvc.create({
+    sources: [{ projectId: proj2, artifactId: base2.artifactId, headlineFactIds: [env2.ids.R] }],
+    title: 'Paper Atomic Key',
+    autoDraft: false,
+    idempotencyKey: 'idem-b2-paper-crash',
+  });
+  // Verify paper.json ALREADY persisted idempotencyKey, then delete versions/v1 and revert intent to in_progress
+  const paperMetaOnDisk = JSON.parse(await fs.readFile(path.join(paperStore.absolutePath(createdPaper.paperId), 'paper.json'), 'utf8'));
+  assert.equal(paperMetaOnDisk.idempotencyKey, 'idem-b2-paper-crash');
+  await fs.rm(path.join(paperStore.absolutePath(createdPaper.paperId), 'versions', 'v1'), { recursive: true, force: true });
+  const paperIdemDir = path.join(paperStore.rootDir, 'idempotency');
+  for (const sub of await fs.readdir(paperIdemDir)) {
+    for (const file of await fs.readdir(path.join(paperIdemDir, sub))) {
+      const fp = path.join(paperIdemDir, sub, file);
+      const rec = JSON.parse(await fs.readFile(fp, 'utf8'));
+      if (rec.key === 'idem-b2-paper-crash') {
+        rec.status = 'in_progress';
+        delete rec.result;
+        await fs.writeFile(fp, `${JSON.stringify(rec, null, 2)}\n`, 'utf8');
+      }
+    }
+  }
+  const recoveredPaper = await paperSvc.create({
+    sources: [{ projectId: proj2, artifactId: base2.artifactId, headlineFactIds: [env2.ids.R] }],
+    title: 'Paper Atomic Key',
+    autoDraft: false,
+    idempotencyKey: 'idem-b2-paper-crash',
+  });
+  assert.equal(recoveredPaper.paperId, createdPaper.paperId);
+  assert.equal(recoveredPaper.recoveredFromCrash, true);
+  assert.equal((await paperStore.listPapers()).length, 1);
+});
+
+test('QA Retest B3 & M1 & M2: corrupt forbidFactIds/proposals rejected without data loss, Paper Host error redacted, and proposal payload conflict checks all fields', async (t) => {
+  const projectId = 'project-retest-b3';
+  const env = await setupMathWorkspace(t, projectId, [
+    { key: 'A', statement: 'Lemma A.' },
+    { key: 'B', preds: ['A'], statement: 'Forbidden Lemma B.' },
+    { key: 'T', preds: ['B'], statement: 'Target T.' },
+  ], { state: 'paused' });
+  const { dataDir, ids, proofArtifacts, proofRefinement, callCore } = env;
+
+  const { artifact: v1 } = await proofArtifacts.extract({
+    projectId,
+    artifactKind: 'independent_result',
+    rootFactIds: [ids.T],
+    targetStatement: 'Target T.',
+    title: 'B3 Art',
+    setCanonical: true,
+  });
+  const { branch } = await proofRefinement.createBranch({
+    projectId,
+    baseArtifactId: v1.artifactId,
+    name: 'B3 Branch',
+    objective: 'Verify corrupt forbidFactIds fails closed',
+  });
+  const { task } = await proofRefinement.createTask({
+    projectId,
+    branchId: branch.branchId,
+    type: 'bypass',
+    objective: 'Forbid B',
+    scope: { forbidFactIds: [ids.B] },
+  });
+  await proofRefinement.transitionTask({ projectId, taskId: task.taskId, toStatus: 'running' });
+
+  // B3a: Corrupt forbidFactIds from array -> bare string on disk MUST throw REFINEMENT_INVALID_RECORD (NEVER clear to []!)
+  const taskPath = path.join(dataDir, 'proof-refinement', projectId, 'tasks', `${task.taskId}.json`);
+  const taskDisk = JSON.parse(await fs.readFile(taskPath, 'utf8'));
+  taskDisk.scope.forbidFactIds = ids.B; // corrupt string instead of [ids.B]
+  await fs.writeFile(taskPath, `${JSON.stringify(taskDisk, null, 2)}\n`, 'utf8');
+
+  await assert.rejects(
+    () => proofRefinement.prepareCandidateReview({
+      projectId,
+      branchId: branch.branchId,
+      taskId: task.taskId,
+      candidateRootFactIds: [ids.T],
+    }),
+    (err) => err.code === 'REFINEMENT_INVALID_RECORD',
+  );
+
+  // B3b & M2: Corrupt REFINEMENT_PROPOSALS.json MUST reject without overwriting existing data; proposal conflict checks affectedSections & suggestedScope!
+  const paperStore = createPaperStore({ dataDir });
+  const readQuery = createProjectReadQuery({
+    dataDir,
+    callCore: async (p, op, a) => callCore(p, op, a),
+    listProjects: async () => [{ projectId, title: 'B3 Paper', state: 'paused' }],
+    getProjectStatus: async () => ({ projectId, state: 'paused', goalState: 'paused', completionFactIds: [] }),
+  });
+  const sourceReader = createPaperSourceReader({ readQuery, proofArtifacts });
+  const paperSvc = createPaperService({ dataDir }, {
+    paperStore,
+    readQuery,
+    sourceReader,
+    proofArtifacts,
+    proofRefinement,
+    createEditorSession: async () => ({ sessionId: 'ed-b3', sessionPath: '/tmp/ed-b3.jsonl', agentId: 'paper-editor' }),
+    sendEditorMessage: async () => ({ accepted: true }),
+    profiles: { getRoleModel: async () => ({ role: 'paper-editor', instanceState: 'active', agentId: 'paper-editor', model: { provider: 'p', id: 'm' } }) },
+  });
+  const paper = await paperSvc.create({
+    sources: [{ projectId, artifactId: v1.artifactId, headlineFactIds: [ids.T] }],
+    title: 'B3 Proposal Paper',
+    autoDraft: false,
+  });
+
+  // M2: same idempotencyKey with different affectedSections or suggestedScope MUST throw IDEMPOTENCY_KEY_CONFLICT!
+  const baseProp = {
+    sourceProjectId: projectId,
+    sourceArtifactId: v1.artifactId,
+    changeCategory: 'eliminate_lemma',
+    targetFactIds: [ids.T],
+    motivation: 'Eliminate B',
+    candidateArgument: 'Direct proof from A',
+    affectedSections: ['sec-2'],
+    suggestedScope: { taskType: 'bypass', forbidFactIds: [ids.B] },
+    idempotencyKey: 'idem-m2-prop',
+  };
+  await paperSvc.proposeRefinement(paper.paperId, baseProp, { activeVersion: 'v1' });
+  await assert.rejects(
+    () => paperSvc.proposeRefinement(paper.paperId, { ...baseProp, affectedSections: ['sec-3'] }, { activeVersion: 'v1' }),
+    (err) => err.code === 'IDEMPOTENCY_KEY_CONFLICT',
+  );
+  await assert.rejects(
+    () => paperSvc.proposeRefinement(paper.paperId, { ...baseProp, suggestedScope: { taskType: 'rebuild', forbidFactIds: [ids.B] } }, { activeVersion: 'v1' }),
+    (err) => err.code === 'IDEMPOTENCY_KEY_CONFLICT',
+  );
+
+  // B3b: Corrupt REFINEMENT_PROPOSALS.json container -> MUST throw PAPER_PROPOSALS_INVALID and NEVER overwrite disk file!
+  const propFilePath = path.join(paperStore.absolutePath(paper.paperId), 'REFINEMENT_PROPOSALS.json');
+  const corruptBytes = `${JSON.stringify({ schemaVersion: 1, proposals: 'corrupt-container-preserving-data' }, null, 2)}\n`;
+  await fs.writeFile(propFilePath, corruptBytes, 'utf8');
+  await assert.rejects(
+    () => paperSvc.proposeRefinement(paper.paperId, { ...baseProp, idempotencyKey: 'idem-b3-new' }, { activeVersion: 'v1' }),
+    (err) => err.code === 'PAPER_PROPOSALS_INVALID',
+  );
+  assert.equal(await fs.readFile(propFilePath, 'utf8'), corruptBytes, 'Corrupt proposals file must NOT be overwritten');
+
+  // M1: Paper tool errorReply MUST redact underlying Host error message and absolute paths!
+  const paperDefs = buildPaperToolDefinitions({
+    handlers: {},
+    paperService: {
+      invoke: async () => {
+        const err = new Error('SECRET_HOST_FAILURE at /Users/austin/private/credentials.json');
+        err.code = 'APP_HOST_ERROR';
+        err.operation = 'sessions.create';
+        err.kind = 'host';
+        throw err;
+      },
+    },
+  });
+  const mathPaperTool = paperDefs.find((d) => d.name === 'math_paper');
+  const allNulls = Object.fromEntries(Object.keys(mathPaperTool.parameters.properties).map((k) => [k, null]));
+  const errRes = await mathPaperTool.execute({ ...allNulls, action: 'role_status' });
+  assert.equal(errRes.isError, true);
+  assert.equal(errRes.details.error.code, 'APP_HOST_ERROR');
+  assert.equal(errRes.details.error.hostOperation, 'sessions.create');
+  assert.equal(errRes.details.error.hostKind, 'host');
+  assert.doesNotMatch(JSON.stringify(errRes.details), /SECRET_HOST_FAILURE|\/Users\/austin|credentials\.json/);
+});

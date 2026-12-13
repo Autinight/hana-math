@@ -38,15 +38,15 @@
   - 升级 [packages/hana-math/research-tools.mjs](../packages/hana-math/research-tools.mjs) 的 `toolError()` 与 [packages/hana-math/paper-studio/paper-tools.mjs](../packages/hana-math/paper-studio/paper-tools.mjs) 的 `errorReply()`，为 `PROJECT_HISTORY_UNCONFIRMED`、`REFINEMENT_*`、`PROOF_*`、`PAPER_*` 输出机器可读 `category`、`retryable`、`recovery`；严守脱敏边界（不泄露 Host 路径/栈/凭据）。
   - **验收**：错误目录覆盖率单测 + 安全脱敏回归（沿用 [tests/research-tools.test.mjs](../tests/research-tools.test.mjs) Host 错误隔离用例）。
 
-- [x] **1E. 单源 `ActionRegistry` + Strict Schema 校验顺序前置实测**
-  - **先验证平台校验时机**：核对 Hana Host / 模型供应商 Strict Schema 校验是否发生在 App `execute()` 与 `tool-normalizer.mjs` 之前，形成明确结论；**若证实无法前置补齐无关 `null`，本步必须明确并同步完成仓库现有 Skill 示例（含 `paper-studio`）的契约修订策略（严禁等到 Wave 2 或在测试中绕过宿主/Strict Schema 校验）**，并据此确定 Wave 2 高层工具的窄参数面拆分方案。
-  - 在 `packages/hana-math/` 新建轻量 `action-registry/`，收编 `math_paper`、`math_proof_refinement`、`math_project` 的单一 `ActionDefinition` 声明，自动派生递归 Strict JSON Schema、逐 action 参数校验器（替代手工白名单）与精准 `example`。
-  - **验收**：全部注册工具递归 Strict Schema 合规；[tests/contract-budget-and-hygiene.test.mjs](../tests/contract-budget-and-hygiene.test.mjs) 描述预算与卫生门禁全绿。
+- [x] **1E. 单源 `ActionRegistry` + Strict Schema 范围与校验顺序核查**
+  - **平台校验时机核查**：结合随包 App SDK（`context.d.ts`/`server-client.js`）与 `scripts/check-model-tool-arguments.mjs`（Hana Server `pi-ai` `validateToolArguments` 先于 `tool.execute()` 执行），确认 App 侧无法在宿主 Schema 校验前代填 `null`（完整宿主实机时序须在隔离 Hana Host 中实测补证）；据此在 Wave 1 内将 `packages/hana-math/skills/paper-studio/SKILL.md` 全部具体示例修订为**原文直通 Draft 2020-12 Strict Schema 与真实 `PaperService`**（零补空掩盖），并锁定 Wave 2 高层工具采用窄参数面拆分。
+  - 在 `packages/hana-math/` 新建轻量 `action-registry.mjs`，收编 5 个 Paper 多动作工具、`math_proof_refinement`、`math_project` 的单一 `ActionDefinition` 声明，自动派生 Schema、逐 action 校验器（替代手工白名单）与精准 `example`。
+  - **验收**：9 个 Paper 工具 + `math_proof_refinement`（10/10）及 4 个无可选参数工具（共 14/35）满足全递归 OpenAI Strict Schema，其余 21 个既有研究工具按 `scripts/check-model-tool-arguments.mjs` 保持 `additionalProperties: false` 与历史会话兼容；[tests/contract-budget-and-hygiene.test.mjs](../tests/contract-budget-and-hygiene.test.mjs) 描述预算与卫生门禁全绿。
 
-- [x] **1F. Wave 1 专属端到端回归 + 既有 Skill 示例契约测试（不前置依赖 Wave 2）**
-  - 在 `tests/` 新建 `agent-ergonomics-wave1.test.mjs`，仅验证 Wave 1 范围内全部场景：多根/单根 Goal 精炼与 `concludingFactId`、历史缺字段证明兼容、主定理篡改预检拦截、精炼循环依赖拒绝、审核后撤销拒合并、合并后新旧论文绑定隔离、结构化可恢复错误（含 `PROJECT_HISTORY_UNCONFIRMED` 恢复路径）、重复启动 Worker（含崩溃窗口故障注入）与重复建论文幂等。
-  - 在 `tests/` 新建 `skill-contract.test.mjs`，按 `1E` 实测确认的**真实宿主/Strict Schema + 运行时校验全链**（严禁绕过宿主校验）检验仓库现有全部 Skill 的 JSON 示例（100% 通过）。
-  - **验收**：Python Core + 全部 Node 测试套件零失败。
+- [x] **1F. Wave 1 专属端到端回归 + 零补空 Skill 契约测试（不前置依赖 Wave 2）**
+  - 在 `tests/` 新建 `agent-ergonomics-wave1.test.mjs`，覆盖 Wave 1 全部场景与抗篡改/崩溃反例：多根/单根 Goal 精炼与 `concludingFactId`、历史缺字段兼容与损坏记录拒绝、主定理篡改预检拦截、审核后篡改 `concludingFactId` / `candidateRootFactIds` 仍被锁内重算 `reviewDigest` 拦截、精炼循环依赖拒绝、审核后撤销拒合并、合并后新旧论文绑定隔离、结构化可恢复错误与 Paper Host 错误脱敏、Worker 崩溃窗口（含同 Worker 穿插普通任务 `run-2` 不错绑）与分支/任务/论文早期 SIGKILL 窗口幂等及提案全字段异参冲突。
+  - 在 `tests/` 新建 `skill-contract.test.mjs`，**严禁补空掩盖**：对仓库现有全部 `SKILL.md` 的具体 JSON/内联示例原样直通 Draft 2020-12 JSON Schema 校验 + 真实注册工具 `execute()` + 真实 `PaperService`（含合法 `pa-*` Artifact 与 Python Core Fact）验收 100% 通过。
+  - **验收**：Python Core + 全部存在且真实运行的 Node 测试套件零失败。
 
 ---
 

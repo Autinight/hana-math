@@ -49,8 +49,11 @@
 
 ### 3.5 单源 `ActionRegistry` 与 Strict Schema 门禁（P0）
 在 `packages/hana-math/` 建立轻量单文件 `action-registry.mjs`，从单一 `ActionDefinition`（`name`、`description`、`properties`、`actions` 含 `required`/`optional`/`sideEffects`/`permissions`/`example`）派生递归 Strict JSON Schema、逐动作运行时校验器（替代手工 `PAPER_ACTION_ALLOWED_KEYS` 及 `math_proof_refinement` / `math_project` 重复白名单）与精准 `example`。
-- **Wave 1 平台校验时机实测结论（已确认）**：核查官方 App SDK 契约（`packages/hana-math/sdk/app-contract/context.d.ts` 中 `HanaPluginToolsV2.register({ name, description, parameters, execute })`）确认，`parameters` 静态注册给 Hana Host 后直接下发至模型供应商校验，**早于** App 的 `execute()` 与 `tool-normalizer.mjs` 执行，因此 App 侧无法在宿主/供应商 Strict Schema 校验前代填无关 `null`。
-- **落盘策略**：(1) Wave 1 内已同步修订 `packages/hana-math/skills/paper-studio/SKILL.md` 为真实可调用载荷并补明 Strict Schema `null` 契约，且 `tests/skill-contract.test.mjs` 通过真实 `validateStrictJsonSchemaValue` 与真实注册工具 `execute()` 全链验收（严禁绕过宿主/Strict Schema 校验）；(2) Wave 2 新增高层业务工具（`start_refinement`、`submit_refinement_review`、`create_paper_from_artifact`）**正式锁定为窄参数面独立工具**（每工具仅 3–6 个核心参数），从根源避免大工具的无关 `null` 负担。
+- **Wave 1 平台校验时机核查结论**：结合随包官方 App SDK 契约（`packages/hana-math/sdk/app-contract/context.d.ts`、`server-client.js` 中 `sdk.tools.register` 静态传递 `parameters`）与仓库既有宿主参数校验脚本（`scripts/check-model-tool-arguments.mjs` 调用 Hana Server `@earendil-works/pi-ai` 的 `validateToolArguments(tool, { name, arguments })` 先于 `tool.execute()` 执行），可确认宿主/模型供应商的 Schema 校验早于 App `execute()` 与 `tool-normalizer.mjs`，App 侧无法在宿主校验前代填无关 `null`（完整实机宿主/供应商交互时序仍以隔离 Hana Host 实测为准，不以离线静态分析替代）。
+- **Schema 范围边界（如实区分新旧工具）**：
+  - **10 个 ActionRegistry / Paper / Proof Refinement 工具**（`math_paper`、8 个内部 `paper_*`、`math_proof_refinement`）+ 4 个无可选参数工具（`fact_get`、`fact_revoke`、`gm_get`、`math_verification_report`）共 **14/35** 满足全递归 OpenAI Strict Schema；
+  - 其余 **21 个既有底层研究工具**（`math_project`、`math_goal`、`math_subgoal`、`gm_add`、`fact_submit` 等）按 `scripts/check-model-tool-arguments.mjs` 与既有 Main/Worker 会话兼容基线保留 `additionalProperties: false` + 最小 `required`（不破坏历史会话与开放字典字段 `glossary`/`links`）。
+- **落盘策略**：(1) Wave 1 内已将 `packages/hana-math/skills/paper-studio/SKILL.md` 全部具体 JSON 示例修订为**未经补空即原样通过 Draft 2020-12 JSON Schema 与真实 `PaperService` 业务校验**的合法载荷（如合法 `pa-0123456789ab`、`0123456789abcdef` 及完整可空 `null` 键），`tests/skill-contract.test.mjs` **严禁补空掩盖**；(2) Wave 2 新增高层业务工具（`start_refinement`、`submit_refinement_review`、`create_paper_from_artifact`）**正式锁定为窄参数面独立工具**（每工具仅 3–6 个核心参数，原生满足递归 Strict Schema），从根源避免大工具的无关 `null` 负担。
 
 ### 3.6 高层业务工具、上下文瘦身与专属 Skill（P1）
 - **轻量高层业务工具**（位于既有 Service 之上，保留旧底层工具兼容）：承接 `start_refinement`、`submit_refinement_review`、`create_paper_from_artifact` 等高频确定性流程（基于 P0 幂等性安全收敛前置检查，仅在需拍板时返回 `user_decision_required`）。

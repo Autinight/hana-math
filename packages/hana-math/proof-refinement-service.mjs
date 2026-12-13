@@ -770,12 +770,27 @@ export function createProofRefinementService({
       scope: `refinement:branch:${projectId}`,
       key: idempotencyKey,
       payload: { projectId, baseArtifactId, name, objective },
-      reconcile: async () => {
+      reconcile: async () => withProjectLock(projectId, async () => {
         const idx = await readIndex(projectId);
-        for (const bid of Object.keys(idx.branches)) {
+        // Scan BOTH index.json AND actual branches/*.json directory on disk so a SIGKILL
+        // between saveBranch() and saveIndex() still adopts the created branch & heals index.json!
+        const candidateIds = new Set(Object.keys(idx.branches));
+        const branchesDir = path.join(projectDir(projectId), 'branches');
+        try {
+          const entries = await fs.readdir(branchesDir);
+          for (const entry of entries) {
+            if (entry.endsWith('.json')) candidateIds.add(entry.slice(0, -5));
+          }
+        } catch { /* directory may not exist yet */ }
+        for (const bid of candidateIds) {
+          if (!BRANCH_ID_RE.test(bid)) continue;
           try {
             const b = await readBranch(projectId, bid);
             if (b.idempotencyKey === idempotencyKey) {
+              if (!idx.branches[b.branchId]) {
+                idx.branches[b.branchId] = summarizeBranch(b);
+                await saveIndex(projectId, idx);
+              }
               return {
                 branch: structuredClone(b),
                 projectState: 'reconciled',
@@ -785,7 +800,7 @@ export function createProofRefinementService({
           } catch { /* ignore unreadable */ }
         }
         return null;
-      },
+      }),
       run: async () => withProjectLock(projectId, async () => {
         assertOpen();
         const { artifact, projectState } = await assertRefinementEntryGate(projectId, baseArtifactId);
@@ -1059,15 +1074,36 @@ export function createProofRefinementService({
       scope: `refinement:task:${projectId}:${branchId}`,
       key: idempotencyKey,
       payload: { projectId, branchId, type, objective, scope, budget, autoReady },
-      reconcile: async () => {
+      reconcile: async () => withProjectLock(projectId, async () => {
         const idx = await readIndex(projectId);
         let branch = null;
         try { branch = await readBranch(projectId, branchId); } catch { return null; }
-        for (const tid of Object.keys(idx.tasks)) {
-          if (idx.tasks[tid]?.branchId !== branchId) continue;
+        // Scan BOTH index.json AND actual tasks/*.json directory on disk so a SIGKILL
+        // between saveTask() and saveBranch()/saveIndex() adopts the task & heals branch/index!
+        const candidateIds = new Set(Object.keys(idx.tasks));
+        const tasksDir = path.join(projectDir(projectId), 'tasks');
+        try {
+          const entries = await fs.readdir(tasksDir);
+          for (const entry of entries) {
+            if (entry.endsWith('.json')) candidateIds.add(entry.slice(0, -5));
+          }
+        } catch { /* directory may not exist yet */ }
+        for (const tid of candidateIds) {
+          if (!TASK_ID_RE.test(tid)) continue;
           try {
             const t = await readTask(projectId, tid);
-            if (t.idempotencyKey === idempotencyKey) {
+            if (t.branchId === branchId && t.idempotencyKey === idempotencyKey) {
+              let healed = false;
+              if (!branch.taskIds.includes(t.taskId)) {
+                branch.taskIds.push(t.taskId);
+                await saveBranch(projectId, branch);
+                healed = true;
+              }
+              if (!idx.tasks[t.taskId] || healed) {
+                idx.branches[branchId] = summarizeBranch(branch);
+                idx.tasks[t.taskId] = summarizeTask(t);
+                await saveIndex(projectId, idx);
+              }
               return {
                 task: structuredClone(t),
                 effectiveScope: buildEffectiveCoreScope(branch, t),
@@ -1076,7 +1112,7 @@ export function createProofRefinementService({
           } catch { /* ignore unreadable */ }
         }
         return null;
-      },
+      }),
       run: async () => withProjectLock(projectId, async () => {
         assertOpen();
         const idx = await readIndex(projectId);
@@ -2161,6 +2197,42 @@ export function createProofRefinementService({
         scope: task.scope,
         replacementMap: review.replacementMap || [],
       });
+
+      // B1 cryptographic binding: recompute reviewDigest LIVE from actual persisted review
+      // fields + freshly extracted Core closure/diff so ANY disk tampering (e.g., swapping
+      // concludingFactId A -> B or swapping candidateRootFactIds/candidateContentHash while
+      // leaving reviewId/reviewDigest untouched) is deterministically rejected under lock!
+      const liveDiff = computeProofDiff({
+        baseArtifact,
+        candidateExtracted: liveExtracted,
+        replacementMap: liveValidation.replacementMap,
+        scope: task.scope,
+        commentary: review.diff?.commentary ?? null,
+      });
+      const liveReviewDigest = computeReviewDigest({
+        baseArtifactId: baseArtifact.artifactId,
+        baseArtifactKind: baseArtifact.artifactKind,
+        baseContentHash: baseArtifact.contentHash ?? null,
+        candidateRootFactIds: [...(review.candidateRootFactIds || [])],
+        candidateContentHash: liveExtracted.contentHash,
+        targetStatement: review.targetStatement,
+        title: review.title,
+        description: review.description,
+        concludingFactId: review.concludingFactId ?? null,
+        replacementMap: liveValidation.replacementMap,
+        prunedFactIds: liveDiff.prunePreview?.prunedFactIds || [],
+        commentary: liveDiff.commentary ?? null,
+      });
+      check(liveReviewDigest === review.reviewDigest,
+        'REFINEMENT_REVIEW_STALE',
+        'Candidate review payload no longer matches its recorded reviewDigest (tampering or drift detected); re-run prepare_review and re-confirm.',
+        { expectedReviewId, recordedReviewDigest: review.reviewDigest ?? null, liveReviewDigest });
+      if (expectedReviewDigest !== null && expectedReviewDigest !== undefined) {
+        check(liveReviewDigest === expectedReviewDigest,
+          'REFINEMENT_REVIEW_STALE',
+          'Candidate review payload no longer matches the user-confirmed expectedReviewDigest; refresh and re-review before confirming.',
+          { expectedReviewId, expectedReviewDigest, liveReviewDigest });
+      }
 
       const nowIso = new Date().toISOString();
 

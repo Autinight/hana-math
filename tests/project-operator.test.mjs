@@ -180,7 +180,9 @@ test('operator read and save require trusted tool context and reject App-owned s
       lifecycle, visibility: namespace === 'home' ? 'public' : 'plugin_private' });
     for (const input of [{ action: 'operator_read' }, { action: 'operator_save', answers: { name: 'unauthorized' } }]) {
       const error = await a.refused(input, 'PROJECT_OPERATOR_DENIED', ctx);
-      assert.deepEqual(Object.keys(error).sort(), ['code', 'message']);
+      assert.deepEqual(Object.keys(error).sort(), ['category', 'code', 'message', 'retryable']);
+      assert.equal(error.category, 'permission_denied');
+      assert.equal(error.retryable, false);
       assert.doesNotMatch(JSON.stringify(error), /PRIVATE_PROFILE_SENTINEL|callToken|\/fixture\//);
     }
     await a.refused(a.createInput, 'PROJECT_CREATOR_DENIED', ctx);

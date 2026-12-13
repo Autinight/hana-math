@@ -372,6 +372,11 @@ export function createPaperService(sdk, {
         const papers = await store.listPapers({ includeArchived: true });
         const existing = papers.find((m) => m.idempotencyKey === idempotencyKey);
         if (!existing) return null;
+        // Heal missing v1 scaffold if process crashed right after atomic paper.json creation
+        const hasV1 = await store.readVersionStatus(existing.paperId, 'v1').then(() => true).catch(() => false);
+        if (!hasV1) {
+          await store.createVersion(existing.paperId, { version: 'v1', pipeline: 'draft' }).catch(() => {});
+        }
         return {
           ok: true,
           paperId: existing.paperId,
@@ -395,7 +400,9 @@ export function createPaperService(sdk, {
         const title = typeof args.title === 'string' && args.title.trim() ? args.title.trim() : defaultTitle;
         const autoDraft = args.autoDraft !== false;
 
-        const meta = await store.createPaper({
+        // Write idempotencyKey & closureSize atomically inside the VERY FIRST paper.json write
+        // so there is zero crash window between workspace creation and idempotencyKey persistence!
+        const updatedMeta = await store.createPaper({
           paperId: args.paperId || null,
           title,
           sources: init.sources,
@@ -404,13 +411,9 @@ export function createPaperService(sdk, {
           notation: init.notation,
           referenceLedger: init.referenceLedger,
           autoDraft,
-          creator: ctx?.sessionPath ? { sessionPath: ctx.sessionPath } : null,
-        });
-
-        const updatedMeta = await store.writePaperMeta(meta.paperId, {
-          ...meta,
           closureSize: init.closure.totalFacts,
-          ...(idempotencyKey ? { idempotencyKey } : {}),
+          idempotencyKey: idempotencyKey || null,
+          creator: ctx?.sessionPath ? { sessionPath: ctx.sessionPath } : null,
         });
 
         let editorSession = null;
@@ -868,6 +871,8 @@ export function createPaperService(sdk, {
         targetFactIds: rawProposal?.targetFactIds ?? [],
         motivation: rawProposal?.motivation ?? '',
         candidateArgument: rawProposal?.candidateArgument ?? '',
+        affectedSections: rawProposal?.affectedSections ?? [],
+        suggestedScope: rawProposal?.suggestedScope ?? null,
       },
       reconcile: async () => {
         const existing = await store.readProposals(pid);
@@ -905,7 +910,7 @@ export function createPaperService(sdk, {
     const papers = await store.listPapers({ includeArchived: Boolean(args.includeArchived) });
     const all = [];
     for (const meta of papers) {
-      const listForPaper = await store.readProposals(meta.paperId).catch(() => []);
+      const listForPaper = await store.readProposals(meta.paperId);
       all.push(...listForPaper);
     }
     all.sort((a, b) => String(b.createdAt || '').localeCompare(String(a.createdAt || '')));

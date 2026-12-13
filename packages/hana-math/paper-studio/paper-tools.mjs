@@ -61,14 +61,72 @@ function reply(payload, isError = false) {
   };
 }
 
+const PAPER_HOST_ERROR_KINDS = new Set(['permission', 'context', 'unavailable', 'unsupported', 'timeout', 'aborted', 'invalid', 'conflict', 'host']);
+const PAPER_HOST_OP_RE = /^(?:session|sessions|agent|agents|role|roles|model|models|tool|tools|task|tasks|bus|runtime|resources|storage|documents)[:.][A-Za-z][A-Za-z0-9_.-]{0,48}$/;
+const SAFE_PAPER_MESSAGE_PREFIXES = [
+  'PAPER_INVALID_',
+  'PAPER_TOOL_INVALID_',
+  'PAPER_TOOL_FORBIDDEN',
+  'PAPER_CALLER_UNBOUND',
+  'PAPER_FILE_',
+  'PAPER_VERSION_',
+  'PAPER_NOT_FOUND',
+  'PAPER_ALREADY_EXISTS',
+  'PAPER_META_',
+  'PAPER_SOURCE_',
+  'PAPER_ARTIFACT_',
+  'PAPER_REVIEW_',
+  'PAPER_LEDGER_',
+  'PAPER_PROPOSAL_',
+  'PAPER_EDITOR_',
+  'PAPER_DELIVER_',
+  'PAPER_SERVICE_',
+  'IDEMPOTENCY_',
+  'PROOF_',
+  'REFINEMENT_',
+];
+const ABSOLUTE_PATH_RE = /(?:\/(?:Users|private|var|tmp|etc|home|opt|Volumes)\/[^\s"'`<>]+|[A-Za-z]:\\[^\s"'`<>]+)/g;
+
+function extractSafePaperHostDiagnostics(error) {
+  if (!error || typeof error !== 'object') return null;
+  const op = Object.getOwnPropertyDescriptor(error, 'operation')?.value;
+  const kind = Object.getOwnPropertyDescriptor(error, 'kind')?.value;
+  const hostOperation = typeof op === 'string' && PAPER_HOST_OP_RE.test(op) ? op : null;
+  const hostKind = typeof kind === 'string' && PAPER_HOST_ERROR_KINDS.has(kind) ? kind : null;
+  if (!hostOperation && !hostKind) return null;
+  return { ...(hostOperation ? { hostOperation } : {}), ...(hostKind ? { hostKind } : {}) };
+}
+
+function safePaperErrorMessage(code, error, classified, host) {
+  const isHostOrFsError = Boolean(host)
+    || code === 'APP_HOST_ERROR'
+    || code.startsWith('HOST_')
+    || Boolean(error && typeof error === 'object' && (Object.hasOwn(error, 'syscall') || Object.hasOwn(error, 'path') || Object.hasOwn(error, 'operation')));
+  if (isHostOrFsError) {
+    if (host?.hostOperation) {
+      return `The Paper Studio request failed during Host operation ${host.hostOperation}; no raw Host error details were forwarded.`;
+    }
+    return classified.message || 'The Paper Studio request failed due to a Host or storage error.';
+  }
+  const allowAppMessage = SAFE_PAPER_MESSAGE_PREFIXES.some((prefix) => code.startsWith(prefix));
+  if (allowAppMessage && typeof error?.message === 'string' && error.message.trim()) {
+    const scrubbed = error.message
+      .replace(ABSOLUTE_PATH_RE, '<redacted-path>')
+      .replace(/[\r\n]+/g, ' ')
+      .trim()
+      .slice(0, 512);
+    if (scrubbed) return scrubbed;
+  }
+  return classified.message || 'The Paper Studio tool request did not complete.';
+}
+
 function errorReply(error, fallbackCode = 'PAPER_TOOL_FAILED', rawArgs = null) {
   const code = typeof error?.code === 'string' && /^[A-Z0-9_]{1,96}$/.test(error.code)
     ? error.code
     : fallbackCode;
   const classified = classifyToolError(code, { cause: error, args: rawArgs });
-  const message = typeof error?.message === 'string' && error.message
-    ? error.message.slice(0, 512)
-    : (classified.message || code);
+  const host = extractSafePaperHostDiagnostics(error);
+  const message = safePaperErrorMessage(code, error, classified, host);
   return reply({
     ok: false,
     error: {
@@ -78,6 +136,7 @@ function errorReply(error, fallbackCode = 'PAPER_TOOL_FAILED', rawArgs = null) {
       message,
       ...(classified.recovery ? { recovery: classified.recovery } : {}),
       ...(classified.details ? { details: classified.details } : {}),
+      ...(host || {}),
     },
   }, true);
 }

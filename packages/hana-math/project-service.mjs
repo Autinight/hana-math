@@ -1552,17 +1552,18 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
         priorRunIds: Array.isArray(worker.runs) ? [...worker.runs] : [],
       },
       reconcile: async (intent) => {
-        const priorSet = new Set(Array.isArray(intent?.metadata?.priorRunIds) ? intent.metadata.priorRunIds : []);
-        const discoveredRunId = (Array.isArray(worker.runs) ? worker.runs : []).filter((rid) => !priorSet.has(rid)).at(-1)
-          ?? (worker.lastRun && !priorSet.has(worker.lastRun) ? worker.lastRun : null);
-        const liveStatus = await refreshWorker(p, worker);
-        if (liveStatus && liveStatus.runId && (liveStatus.runId === discoveredRunId || jobUnsettled(liveStatus))) {
-          return copy(liveStatus);
+        const ownership = object(worker.runOwnership) ? worker.runOwnership : {};
+        const ownedRunId = (Array.isArray(worker.runs) ? worker.runs : []).findLast((rid) => {
+          const meta = ownership[rid];
+          return meta && meta.kind === 'goal' && meta.idempotencyKey === intent.key;
+        }) ?? null;
+        if (!ownedRunId) return null;
+        try {
+          const runStatus = jobStatus(p, worker, await bounded(research.projectWorkerStatus(p.meta.projectId, ownedRunId)), ownedRunId);
+          return copy(runStatus);
+        } catch {
+          return { runId: ownedRunId, projectId: p.meta.projectId, workerId: worker.workerId, state: worker.status?.state || 'settled' };
         }
-        if (discoveredRunId) {
-          return { runId: discoveredRunId, projectId: p.meta.projectId, workerId: worker.workerId, state: worker.status?.state || 'settled' };
-        }
-        return null;
       },
       run: async () => {
         const ticket = goals.admit(p.meta.projectId); let admissionError;
@@ -1601,6 +1602,8 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
           contextId(result?.runId); jobStatus(p, worker, result, result.runId);
           workerRunsStartedHere.set(worker, result.runId);
           worker.lastRun = result.runId; if (!worker.runs.includes(result.runId)) worker.runs.push(result.runId);
+          worker.runOwnership = object(worker.runOwnership) ? worker.runOwnership : {};
+          worker.runOwnership[result.runId] = { kind: 'goal', idempotencyKey: idempotencyKey || null };
           worker.start.runId = result.runId; worker.status = copy(result); await save(p);
           if (closing || worker.stopRequested) return await refreshWorker(p, worker, true, closing ? { force: true } : undefined);
           return result;
@@ -5142,41 +5145,50 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
         },
         reconcile: async (intent) => {
           // Crash-window reconciliation (project-service launch -> attachWorkerRun):
-          // Deterministic runId diff against pre-launch `priorRunIds` handles live, finished,
-          // AND stopped-on-restart workers without any wall-clock dependence.
+          // Strict runOwnership match (kind='refinement' + taskId + idempotencyKey) guarantees
+          // we NEVER mis-bind an unrelated normal worker run (e.g. run-2) or another task's run!
           const latestTask = await proofRefinement.getTask({ projectId, taskId: taskInfo.task.taskId });
           const attachedRunId = latestTask.task?.activeWorkerRun?.runId ?? null;
-          const priorSet = new Set(Array.isArray(intent?.metadata?.priorRunIds) ? intent.metadata.priorRunIds : []);
-          const newlyRecordedRuns = (Array.isArray(worker.runs) ? worker.runs : []).filter((rid) => !priorSet.has(rid));
-          const discoveredRunId = newlyRecordedRuns.at(-1)
-            ?? (worker.lastRun && !priorSet.has(worker.lastRun) ? worker.lastRun : null)
-            ?? attachedRunId;
-          const liveWorker = await refreshWorker(p, worker);
-          const effectiveRunId = discoveredRunId
-            ?? (liveWorker && liveWorker.runId && jobUnsettled(liveWorker) ? liveWorker.runId : null);
-          if (effectiveRunId) {
-            if (attachedRunId !== effectiveRunId) {
-              await proofRefinement.attachWorkerRun({
-                projectId,
-                taskId: taskInfo.task.taskId,
-                workerId: worker.workerId,
-                runId: effectiveRunId,
-              });
-            }
-            const runSummary = liveWorker && liveWorker.runId === effectiveRunId
-              ? copy(liveWorker)
-              : { runId: effectiveRunId, workerId: worker.workerId, state: worker.status?.state || 'attached' };
-            return {
+          const ownership = object(worker.runOwnership) ? worker.runOwnership : {};
+          const ownedRunId = (Array.isArray(worker.runs) ? worker.runs : []).findLast((rid) => {
+            const meta = ownership[rid];
+            return meta
+              && meta.kind === 'refinement'
+              && meta.taskId === taskInfo.task.taskId
+              && meta.idempotencyKey === intent.key;
+          }) ?? null;
+          const attachedValid = attachedRunId
+            && (!ownership[attachedRunId]
+              || (ownership[attachedRunId].kind === 'refinement'
+                && ownership[attachedRunId].taskId === taskInfo.task.taskId
+                && (!ownership[attachedRunId].idempotencyKey || ownership[attachedRunId].idempotencyKey === intent.key)));
+          const effectiveRunId = ownedRunId ?? (attachedValid ? attachedRunId : null);
+          if (!effectiveRunId) return null;
+
+          if (attachedRunId !== effectiveRunId) {
+            await proofRefinement.attachWorkerRun({
               projectId,
-              branchId: taskInfo.branch.branchId,
               taskId: taskInfo.task.taskId,
               workerId: worker.workerId,
-              run: runSummary,
-              refinementScope: refinementScopeBase,
-              originalGoalUntouched: true,
-            };
+              runId: effectiveRunId,
+            });
           }
-          return null;
+          let runSummary = { runId: effectiveRunId, workerId: worker.workerId, state: 'attached' };
+          try {
+            const statusObj = jobStatus(p, worker, await bounded(research.projectWorkerStatus(projectId, effectiveRunId)), effectiveRunId);
+            runSummary = copy(statusObj);
+          } catch {
+            // Fall back to persisted summary if live status is unavailable
+          }
+          return {
+            projectId,
+            branchId: taskInfo.branch.branchId,
+            taskId: taskInfo.task.taskId,
+            workerId: worker.workerId,
+            run: runSummary,
+            refinementScope: refinementScopeBase,
+            originalGoalUntouched: true,
+          };
         },
         run: async () => control(p, async () => {
           assertRefinementAdmission();
@@ -5230,6 +5242,13 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
               workerRunsStartedHere.set(worker, runResult.runId);
               worker.lastRun = runResult.runId;
               if (!worker.runs.includes(runResult.runId)) worker.runs.push(runResult.runId);
+              worker.runOwnership = object(worker.runOwnership) ? worker.runOwnership : {};
+              worker.runOwnership[runResult.runId] = {
+                kind: 'refinement',
+                branchId: taskInfo.branch.branchId,
+                taskId: taskInfo.task.taskId,
+                idempotencyKey: idempotencyKey || null,
+              };
               worker.start = { state: jobUnsettled(runResult) ? 'started' : 'settled', runId: runResult.runId };
               worker.status = copy(runResult);
               await save(p);

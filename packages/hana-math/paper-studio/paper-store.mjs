@@ -255,6 +255,8 @@ export function createPaperStore({ sdk = null, dataDir = sdk?.dataDir, store = n
     referenceLedger = null,
     creator = null,
     autoDraft = true,
+    closureSize = null,
+    idempotencyKey = null,
   } = {}) {
     const normalizedSources = normalizeSources(sources);
     const pid = paperId ? validatePaperId(paperId) : generatePaperId(title);
@@ -276,6 +278,8 @@ export function createPaperStore({ sdk = null, dataDir = sdk?.dataDir, store = n
       archived: false,
       creator: creator ? structuredClone(creator) : null,
       editorSession: null,
+      ...(Number.isInteger(closureSize) ? { closureSize } : {}),
+      ...(typeof idempotencyKey === 'string' && idempotencyKey ? { idempotencyKey } : {}),
       createdAt: now,
       updatedAt: now,
     };

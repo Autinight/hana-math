@@ -7,6 +7,9 @@
 // - NEVER fabricates missing mathematical verification evidence: when coversOriginalGoal is absent
 //   on a historical goal_proof AND validationSnapshot.targetCoverageVerified is also absent,
 //   marks coversOriginalGoal as 'unknown' (which fails closed on merge/restore).
+// - STRICT CORRUPTION REJECTION (B3): distinguishes genuinely omitted legacy fields (undefined/null)
+//   from present-but-corrupt fields (wrong type, non-array where array required, corrupt containers).
+//   Corrupt fields ALWAYS throw rather than silently coercing to empty arrays/objects.
 
 const isPlainObject = (v) => v !== null && typeof v === 'object' && !Array.isArray(v)
   && [Object.prototype, null].includes(Object.getPrototypeOf(v));
@@ -24,16 +27,72 @@ function check(ok, code, message, details = null) {
 
 const VALID_ARTIFACT_KINDS = new Set(['goal_proof', 'independent_result']);
 
+function pickDefined(obj, keys) {
+  for (const k of keys) {
+    if (Object.hasOwn(obj, k) && obj[k] !== undefined) {
+      return { found: true, key: k, value: obj[k] };
+    }
+  }
+  return { found: false, key: keys[0], value: undefined };
+}
+
+function optionalStringArray(obj, keys, code, label) {
+  const { found, value } = pickDefined(obj, Array.isArray(keys) ? keys : [keys]);
+  if (!found || value === null) return [];
+  check(Array.isArray(value), code, `Corrupt ${label}: expected array of strings`);
+  for (const item of value) {
+    check(typeof item === 'string' && item.length > 0, code, `Corrupt ${label}: every element must be a non-empty string`);
+  }
+  return [...value];
+}
+
+function optionalObjectArray(value, code, label) {
+  if (value === undefined || value === null) return [];
+  check(Array.isArray(value), code, `Corrupt ${label}: expected array of objects`);
+  for (const item of value) {
+    check(isPlainObject(item), code, `Corrupt ${label}: every element must be a plain object`);
+  }
+  return structuredClone(value);
+}
+
+function optionalPlainObject(value, code, label) {
+  if (value === undefined || value === null) return {};
+  check(isPlainObject(value), code, `Corrupt ${label}: expected plain object`);
+  return structuredClone(value);
+}
+
+function optionalNullablePlainObject(value, code, label) {
+  if (value === undefined || value === null) return null;
+  check(isPlainObject(value), code, `Corrupt ${label}: expected plain object or null`);
+  return structuredClone(value);
+}
+
+function optionalNullableString(value, code, label) {
+  if (value === undefined || value === null) return null;
+  check(typeof value === 'string', code, `Corrupt ${label}: expected string or null`);
+  return value;
+}
+
+function optionalInt(value, fallback, code, label) {
+  if (value === undefined || value === null) return fallback;
+  check(typeof value === 'number' && Number.isInteger(value), code, `Corrupt ${label}: expected integer`);
+  return value;
+}
+
 /**
  * Determine coversOriginalGoal without fabricating verification evidence:
  * - explicit boolean on record -> preserved as-is
+ * - non-boolean present coversOriginalGoal -> fail closed (corrupt)
  * - independent_result -> false
  * - goal_proof with validationSnapshot.targetCoverageVerified === true -> true
  * - goal_proof with validationSnapshot.targetCoverageVerified === false -> false
  * - goal_proof lacking both explicit boolean and verification snapshot -> 'unknown' (fail-closed)
  */
 export function resolveCoversOriginalGoal(record) {
-  if (typeof record?.coversOriginalGoal === 'boolean') return record.coversOriginalGoal;
+  if (record && Object.hasOwn(record, 'coversOriginalGoal') && record.coversOriginalGoal !== undefined && record.coversOriginalGoal !== null) {
+    if (typeof record.coversOriginalGoal === 'boolean') return record.coversOriginalGoal;
+    return 'unknown';
+  }
   if (record?.artifactKind === 'independent_result') return false;
   if (record?.artifactKind === 'goal_proof') {
     const verified = record?.validationSnapshot?.targetCoverageVerified;
@@ -57,6 +116,14 @@ export function loadProofArtifactSummary(raw, { projectId = null, artifactId = n
     'PROOF_ARTIFACT_INVALID_RECORD', 'Artifact summary missing artifactId');
   check(VALID_ARTIFACT_KINDS.has(raw.artifactKind),
     'PROOF_ARTIFACT_INVALID_RECORD', `Unsupported artifactKind: ${String(raw.artifactKind)}`);
+  if (Object.hasOwn(raw, 'coversOriginalGoal') && raw.coversOriginalGoal !== undefined && raw.coversOriginalGoal !== null) {
+    check(typeof raw.coversOriginalGoal === 'boolean' || raw.coversOriginalGoal === 'unknown',
+      'PROOF_ARTIFACT_INVALID_RECORD', 'Corrupt coversOriginalGoal field');
+  }
+  if (Object.hasOwn(raw, 'artifactFamilyId') && raw.artifactFamilyId !== undefined && raw.artifactFamilyId !== null) {
+    check(typeof raw.artifactFamilyId === 'string' && raw.artifactFamilyId.length > 0,
+      'PROOF_ARTIFACT_INVALID_RECORD', 'Corrupt artifactFamilyId');
+  }
 
   const coversOriginalGoal = resolveCoversOriginalGoal(raw);
   const artifactFamilyId = typeof raw.artifactFamilyId === 'string' && raw.artifactFamilyId
@@ -67,9 +134,9 @@ export function loadProofArtifactSummary(raw, { projectId = null, artifactId = n
     ...structuredClone(raw),
     artifactFamilyId,
     coversOriginalGoal,
-    parentArtifactIds: Array.isArray(raw.parentArtifactIds) ? [...raw.parentArtifactIds] : [],
-    rootFactIds: Array.isArray(raw.rootFactIds) ? [...raw.rootFactIds] : [],
-    closureFactIds: Array.isArray(raw.closureFactIds) ? [...raw.closureFactIds] : [],
+    parentArtifactIds: optionalStringArray(raw, 'parentArtifactIds', 'PROOF_ARTIFACT_INVALID_RECORD', 'parentArtifactIds'),
+    rootFactIds: optionalStringArray(raw, 'rootFactIds', 'PROOF_ARTIFACT_INVALID_RECORD', 'rootFactIds'),
+    closureFactIds: optionalStringArray(raw, 'closureFactIds', 'PROOF_ARTIFACT_INVALID_RECORD', 'closureFactIds'),
   };
 }
 
@@ -92,23 +159,45 @@ export function loadProofArtifact(raw, { projectId = null, artifactId = null } =
     'PROOF_ARTIFACT_INVALID_RECORD', `Unsupported artifactKind: ${String(raw.artifactKind)}`);
   check(isPlainObject(raw.proofManifest),
     'PROOF_ARTIFACT_INVALID_RECORD', 'Artifact missing proofManifest');
+  if (Object.hasOwn(raw, 'coversOriginalGoal') && raw.coversOriginalGoal !== undefined && raw.coversOriginalGoal !== null) {
+    check(typeof raw.coversOriginalGoal === 'boolean' || raw.coversOriginalGoal === 'unknown',
+      'PROOF_ARTIFACT_INVALID_RECORD', 'Corrupt coversOriginalGoal field');
+  }
+  if (Object.hasOwn(raw, 'artifactFamilyId') && raw.artifactFamilyId !== undefined && raw.artifactFamilyId !== null) {
+    check(typeof raw.artifactFamilyId === 'string' && raw.artifactFamilyId.length > 0,
+      'PROOF_ARTIFACT_INVALID_RECORD', 'Corrupt artifactFamilyId');
+  }
+  if (Object.hasOwn(raw, 'validationSnapshot') && raw.validationSnapshot !== undefined && raw.validationSnapshot !== null) {
+    check(isPlainObject(raw.validationSnapshot), 'PROOF_ARTIFACT_INVALID_RECORD', 'Corrupt validationSnapshot');
+  }
 
   const coversOriginalGoal = resolveCoversOriginalGoal(raw);
   const artifactFamilyId = typeof raw.artifactFamilyId === 'string' && raw.artifactFamilyId
     ? raw.artifactFamilyId
     : (raw.artifactKind === 'goal_proof' ? 'goal-proof' : `fam-${raw.artifactId.replace(/^pa-/, '')}`);
 
+  let replacementMap = [];
+  if (raw.replacementMap !== undefined && raw.replacementMap !== null) {
+    if (Array.isArray(raw.replacementMap)) {
+      replacementMap = optionalObjectArray(raw.replacementMap, 'PROOF_ARTIFACT_INVALID_RECORD', 'replacementMap');
+    } else if (isPlainObject(raw.replacementMap)) {
+      replacementMap = structuredClone(raw.replacementMap);
+    } else {
+      throw fail('PROOF_ARTIFACT_INVALID_RECORD', 'Corrupt replacementMap: expected array of objects or plain object');
+    }
+  }
+
   return {
     ...structuredClone(raw),
     schemaVersion: 1,
     artifactFamilyId,
     coversOriginalGoal,
-    parentArtifactIds: Array.isArray(raw.parentArtifactIds) ? [...raw.parentArtifactIds] : [],
-    rootFactIds: Array.isArray(raw.rootFactIds) ? [...raw.rootFactIds] : [],
-    replacementMap: Array.isArray(raw.replacementMap) ? structuredClone(raw.replacementMap) : [],
-    facts: Array.isArray(raw.facts) ? structuredClone(raw.facts) : [],
-    definitions: isPlainObject(raw.definitions) ? structuredClone(raw.definitions) : {},
-    externalReferences: Array.isArray(raw.externalReferences) ? structuredClone(raw.externalReferences) : [],
+    parentArtifactIds: optionalStringArray(raw, 'parentArtifactIds', 'PROOF_ARTIFACT_INVALID_RECORD', 'parentArtifactIds'),
+    rootFactIds: optionalStringArray(raw, 'rootFactIds', 'PROOF_ARTIFACT_INVALID_RECORD', 'rootFactIds'),
+    replacementMap,
+    facts: optionalObjectArray(raw.facts, 'PROOF_ARTIFACT_INVALID_RECORD', 'facts'),
+    definitions: optionalPlainObject(raw.definitions, 'PROOF_ARTIFACT_INVALID_RECORD', 'definitions'),
+    externalReferences: optionalObjectArray(raw.externalReferences, 'PROOF_ARTIFACT_INVALID_RECORD', 'externalReferences'),
     // Preserve contentHash and validationSnapshot verbatim (never rewrite historical proof identity/evidence)
     contentHash: raw.contentHash,
     validationSnapshot: isPlainObject(raw.validationSnapshot) ? structuredClone(raw.validationSnapshot) : raw.validationSnapshot,
@@ -122,20 +211,19 @@ export function loadProofArtifactIndex(raw, { projectId } = {}) {
   check(schemaVersion === 1 && raw.projectId === projectId,
     'PROOF_ARTIFACT_INDEX_CORRUPT', 'Proof artifact index schema mismatch');
 
+  const rawArtifacts = optionalPlainObject(raw.artifacts, 'PROOF_ARTIFACT_INDEX_CORRUPT', 'artifacts');
   const artifacts = {};
-  if (isPlainObject(raw.artifacts)) {
-    for (const [aid, summary] of Object.entries(raw.artifacts)) {
-      artifacts[aid] = loadProofArtifactSummary(summary, { projectId, artifactId: aid });
-    }
+  for (const [aid, summary] of Object.entries(rawArtifacts)) {
+    artifacts[aid] = loadProofArtifactSummary(summary, { projectId, artifactId: aid });
   }
   return {
     ...structuredClone(raw),
     schemaVersion: 1,
     projectId,
-    canonicalArtifactId: typeof raw.canonicalArtifactId === 'string' ? raw.canonicalArtifactId : null,
-    families: isPlainObject(raw.families) ? structuredClone(raw.families) : {},
+    canonicalArtifactId: optionalNullableString(raw.canonicalArtifactId, 'PROOF_ARTIFACT_INDEX_CORRUPT', 'canonicalArtifactId'),
+    families: optionalPlainObject(raw.families, 'PROOF_ARTIFACT_INDEX_CORRUPT', 'families'),
     artifacts,
-    history: Array.isArray(raw.history) ? structuredClone(raw.history) : [],
+    history: optionalObjectArray(raw.history, 'PROOF_ARTIFACT_INDEX_CORRUPT', 'history'),
   };
 }
 
@@ -156,20 +244,20 @@ export function loadRefinementBranch(raw, { projectId = null, branchId = null } 
   return {
     ...structuredClone(raw),
     schemaVersion: 1,
-    baseClosureFactIds: Array.isArray(raw.baseClosureFactIds) ? [...raw.baseClosureFactIds] : [],
-    baseRootFactIds: Array.isArray(raw.baseRootFactIds) ? [...raw.baseRootFactIds] : [],
-    importedFactIds: Array.isArray(raw.importedFactIds) ? [...raw.importedFactIds] : [],
-    importedFactRecords: Array.isArray(raw.importedFactRecords) ? structuredClone(raw.importedFactRecords) : [],
-    newFactIds: Array.isArray(raw.newFactIds) ? [...raw.newFactIds] : [],
-    newFactRecords: Array.isArray(raw.newFactRecords) ? structuredClone(raw.newFactRecords) : [],
-    taskIds: Array.isArray(raw.taskIds) ? [...raw.taskIds] : [],
-    localMemory: Array.isArray(raw.localMemory) ? structuredClone(raw.localMemory) : [],
-    errorFreeze: isPlainObject(raw.errorFreeze) ? structuredClone(raw.errorFreeze) : null,
-    mergedArtifactId: typeof raw.mergedArtifactId === 'string' ? raw.mergedArtifactId : null,
+    baseClosureFactIds: optionalStringArray(raw, 'baseClosureFactIds', 'REFINEMENT_INVALID_RECORD', 'baseClosureFactIds'),
+    baseRootFactIds: optionalStringArray(raw, 'baseRootFactIds', 'REFINEMENT_INVALID_RECORD', 'baseRootFactIds'),
+    importedFactIds: optionalStringArray(raw, 'importedFactIds', 'REFINEMENT_INVALID_RECORD', 'importedFactIds'),
+    importedFactRecords: optionalObjectArray(raw.importedFactRecords, 'REFINEMENT_INVALID_RECORD', 'importedFactRecords'),
+    newFactIds: optionalStringArray(raw, 'newFactIds', 'REFINEMENT_INVALID_RECORD', 'newFactIds'),
+    newFactRecords: optionalObjectArray(raw.newFactRecords, 'REFINEMENT_INVALID_RECORD', 'newFactRecords'),
+    taskIds: optionalStringArray(raw, 'taskIds', 'REFINEMENT_INVALID_RECORD', 'taskIds'),
+    localMemory: optionalObjectArray(raw.localMemory, 'REFINEMENT_INVALID_RECORD', 'localMemory'),
+    errorFreeze: optionalNullablePlainObject(raw.errorFreeze, 'REFINEMENT_INVALID_RECORD', 'errorFreeze'),
+    mergedArtifactId: optionalNullableString(raw.mergedArtifactId, 'REFINEMENT_INVALID_RECORD', 'mergedArtifactId'),
   };
 }
 
-/** Normalize a Refinement Task record from tasks/<taskId>.json (absorbs historical scope/budget aliases). */
+/** Normalize a Refinement Task record from tasks/<taskId>.json (absorbs historical scope/budget aliases, rejects corrupt fields). */
 export function loadRefinementTask(raw, { projectId = null, taskId = null } = {}) {
   check(isPlainObject(raw), 'REFINEMENT_INVALID_RECORD', 'Corrupt task record');
   const schemaVersion = raw.schemaVersion ?? 1;
@@ -183,35 +271,41 @@ export function loadRefinementTask(raw, { projectId = null, taskId = null } = {}
   check(typeof raw.taskId === 'string' && raw.taskId.length > 0 && typeof raw.projectId === 'string' && raw.projectId.length > 0,
     'REFINEMENT_INVALID_RECORD', 'Corrupt task identity');
 
-  const rawScope = isPlainObject(raw.scope) ? raw.scope : {};
+  const rawScope = optionalPlainObject(raw.scope, 'REFINEMENT_INVALID_RECORD', 'task.scope');
   const scope = {
-    startFactIds: Array.isArray(rawScope.startFactIds ?? rawScope.sourceFactIds) ? [...(rawScope.startFactIds ?? rawScope.sourceFactIds)] : [],
-    targetFactIds: Array.isArray(rawScope.targetFactIds) ? [...rawScope.targetFactIds] : [],
-    preserveFactIds: Array.isArray(rawScope.preserveFactIds ?? rawScope.requiredFactIds) ? [...(rawScope.preserveFactIds ?? rawScope.requiredFactIds)] : [],
-    allowFactIds: Array.isArray(rawScope.allowFactIds) ? [...rawScope.allowFactIds] : [],
-    forbidFactIds: Array.isArray(rawScope.forbidFactIds ?? rawScope.forbiddenFactIds) ? [...(rawScope.forbidFactIds ?? rawScope.forbiddenFactIds)] : [],
-    preferredMethods: Array.isArray(rawScope.preferredMethods ?? rawScope.preferMethods) ? [...(rawScope.preferredMethods ?? rawScope.preferMethods)] : [],
-    excludedMethods: Array.isArray(rawScope.excludedMethods ?? rawScope.avoidMethods) ? [...(rawScope.excludedMethods ?? rawScope.avoidMethods)] : [],
+    startFactIds: optionalStringArray(rawScope, ['startFactIds', 'sourceFactIds'], 'REFINEMENT_INVALID_RECORD', 'scope.startFactIds'),
+    targetFactIds: optionalStringArray(rawScope, 'targetFactIds', 'REFINEMENT_INVALID_RECORD', 'scope.targetFactIds'),
+    preserveFactIds: optionalStringArray(rawScope, ['preserveFactIds', 'requiredFactIds'], 'REFINEMENT_INVALID_RECORD', 'scope.preserveFactIds'),
+    allowFactIds: optionalStringArray(rawScope, 'allowFactIds', 'REFINEMENT_INVALID_RECORD', 'scope.allowFactIds'),
+    forbidFactIds: optionalStringArray(rawScope, ['forbidFactIds', 'forbiddenFactIds'], 'REFINEMENT_INVALID_RECORD', 'scope.forbidFactIds'),
+    preferredMethods: optionalStringArray(rawScope, ['preferredMethods', 'preferMethods'], 'REFINEMENT_INVALID_RECORD', 'scope.preferredMethods'),
+    excludedMethods: optionalStringArray(rawScope, ['excludedMethods', 'avoidMethods'], 'REFINEMENT_INVALID_RECORD', 'scope.excludedMethods'),
   };
 
-  const rawBudget = isPlainObject(raw.budget) ? raw.budget : {};
-  const timeoutSeconds = Number.isInteger(rawBudget.timeoutSeconds)
-    ? rawBudget.timeoutSeconds
-    : (Number.isInteger(rawBudget.maxWallTimeMs) ? Math.max(60, Math.round(rawBudget.maxWallTimeMs / 1000)) : 900);
+  const rawBudget = optionalPlainObject(raw.budget, 'REFINEMENT_INVALID_RECORD', 'task.budget');
+  let timeoutSeconds;
+  if (Object.hasOwn(rawBudget, 'timeoutSeconds') && rawBudget.timeoutSeconds !== undefined && rawBudget.timeoutSeconds !== null) {
+    timeoutSeconds = optionalInt(rawBudget.timeoutSeconds, 900, 'REFINEMENT_INVALID_RECORD', 'budget.timeoutSeconds');
+  } else if (Object.hasOwn(rawBudget, 'maxWallTimeMs') && rawBudget.maxWallTimeMs !== undefined && rawBudget.maxWallTimeMs !== null) {
+    const ms = optionalInt(rawBudget.maxWallTimeMs, 900000, 'REFINEMENT_INVALID_RECORD', 'budget.maxWallTimeMs');
+    timeoutSeconds = Math.max(60, Math.round(ms / 1000));
+  } else {
+    timeoutSeconds = 900;
+  }
   const budget = {
-    maxRounds: Number.isInteger(rawBudget.maxRounds) ? rawBudget.maxRounds : 8,
-    maxWorkers: Number.isInteger(rawBudget.maxWorkers) ? rawBudget.maxWorkers : 2,
-    maxFacts: Number.isInteger(rawBudget.maxFacts) ? rawBudget.maxFacts : 64,
+    maxRounds: optionalInt(rawBudget.maxRounds, 8, 'REFINEMENT_INVALID_RECORD', 'budget.maxRounds'),
+    maxWorkers: optionalInt(rawBudget.maxWorkers, 2, 'REFINEMENT_INVALID_RECORD', 'budget.maxWorkers'),
+    maxFacts: optionalInt(rawBudget.maxFacts, 64, 'REFINEMENT_INVALID_RECORD', 'budget.maxFacts'),
     timeoutSeconds,
   };
 
-  const rawMetrics = isPlainObject(raw.metrics) ? raw.metrics : {};
+  const rawMetrics = optionalPlainObject(raw.metrics, 'REFINEMENT_INVALID_RECORD', 'task.metrics');
   const metrics = {
-    ...structuredClone(rawMetrics),
-    factsRead: Number.isInteger(rawMetrics.factsRead) ? rawMetrics.factsRead : 0,
-    newFactsAdded: Number.isInteger(rawMetrics.newFactsAdded) ? rawMetrics.newFactsAdded : 0,
-    verificationsRun: Number.isInteger(rawMetrics.verificationsRun) ? rawMetrics.verificationsRun : 0,
-    importedFactsCount: Number.isInteger(rawMetrics.importedFactsCount) ? rawMetrics.importedFactsCount : 0,
+    ...rawMetrics,
+    factsRead: optionalInt(rawMetrics.factsRead, 0, 'REFINEMENT_INVALID_RECORD', 'metrics.factsRead'),
+    newFactsAdded: optionalInt(rawMetrics.newFactsAdded, 0, 'REFINEMENT_INVALID_RECORD', 'metrics.newFactsAdded'),
+    verificationsRun: optionalInt(rawMetrics.verificationsRun, 0, 'REFINEMENT_INVALID_RECORD', 'metrics.verificationsRun'),
+    importedFactsCount: optionalInt(rawMetrics.importedFactsCount, 0, 'REFINEMENT_INVALID_RECORD', 'metrics.importedFactsCount'),
   };
 
   return {
@@ -220,8 +314,8 @@ export function loadRefinementTask(raw, { projectId = null, taskId = null } = {}
     scope,
     budget,
     metrics,
-    statusHistory: Array.isArray(raw.statusHistory) ? structuredClone(raw.statusHistory) : [],
-    candidateReview: isPlainObject(raw.candidateReview) ? structuredClone(raw.candidateReview) : null,
+    statusHistory: optionalObjectArray(raw.statusHistory, 'REFINEMENT_INVALID_RECORD', 'task.statusHistory'),
+    candidateReview: optionalNullablePlainObject(raw.candidateReview, 'REFINEMENT_INVALID_RECORD', 'task.candidateReview'),
   };
 }
 
@@ -235,10 +329,10 @@ export function loadRefinementIndex(raw, { projectId } = {}) {
     ...structuredClone(raw),
     schemaVersion: 1,
     projectId,
-    activeTaskId: typeof raw.activeTaskId === 'string' ? raw.activeTaskId : null,
-    branches: isPlainObject(raw.branches) ? structuredClone(raw.branches) : {},
-    tasks: isPlainObject(raw.tasks) ? structuredClone(raw.tasks) : {},
-    discoveryReviews: isPlainObject(raw.discoveryReviews) ? structuredClone(raw.discoveryReviews) : {},
+    activeTaskId: optionalNullableString(raw.activeTaskId, 'REFINEMENT_INDEX_CORRUPT', 'activeTaskId'),
+    branches: optionalPlainObject(raw.branches, 'REFINEMENT_INDEX_CORRUPT', 'branches'),
+    tasks: optionalPlainObject(raw.tasks, 'REFINEMENT_INDEX_CORRUPT', 'tasks'),
+    discoveryReviews: optionalPlainObject(raw.discoveryReviews, 'REFINEMENT_INDEX_CORRUPT', 'discoveryReviews'),
   };
 }
 
@@ -251,14 +345,23 @@ export function loadPaperMeta(raw, { paperId = null } = {}) {
     check(raw.paperId === paperId, 'PAPER_META_INVALID', 'corrupt paper.json: paperId mismatch');
   }
   check(typeof raw.paperId === 'string' && raw.paperId.length > 0, 'PAPER_META_INVALID', 'paper.json missing paperId');
+  if (Object.hasOwn(raw, 'archived') && raw.archived !== undefined && raw.archived !== null) {
+    check(typeof raw.archived === 'boolean', 'PAPER_META_INVALID', 'corrupt paper.json: archived must be boolean');
+  }
+  if (Object.hasOwn(raw, 'sources') && raw.sources !== undefined && raw.sources !== null) {
+    check(Array.isArray(raw.sources), 'PAPER_META_INVALID', 'corrupt paper.json: sources must be an array');
+  }
 
   const sources = Array.isArray(raw.sources)
     ? raw.sources.map((src) => {
       check(isPlainObject(src) && typeof src.projectId === 'string' && src.projectId.length > 0,
         'PAPER_META_INVALID', 'corrupt source entry in paper.json');
+      if (Object.hasOwn(src, 'artifactId') && src.artifactId !== undefined && src.artifactId !== null) {
+        check(typeof src.artifactId === 'string', 'PAPER_META_INVALID', 'corrupt source.artifactId in paper.json');
+      }
       return {
         ...structuredClone(src),
-        headlineFactIds: Array.isArray(src.headlineFactIds) ? [...src.headlineFactIds] : [],
+        headlineFactIds: optionalStringArray(src, 'headlineFactIds', 'PAPER_META_INVALID', 'source.headlineFactIds'),
         bindingMode: typeof src.artifactId === 'string' && src.artifactId ? 'proof_artifact' : 'legacy_project',
       };
     })
@@ -269,36 +372,47 @@ export function loadPaperMeta(raw, { paperId = null } = {}) {
     schemaVersion: 1,
     archived: Boolean(raw.archived),
     sources,
-    versions: Array.isArray(raw.versions) ? [...raw.versions] : [],
+    versions: optionalStringArray(raw, 'versions', 'PAPER_META_INVALID', 'versions'),
   };
 }
 
-/** Normalize Paper Studio REFINEMENT_PROPOSALS.json payload into a clean array of proposal records. */
+/** Normalize Paper Studio REFINEMENT_PROPOSALS.json payload into a clean array of proposal records.
+ *  Strictly rejects corrupt containers or corrupt entries so subsequent writes can NEVER overwrite existing proposals. */
 export function loadPaperProposals(raw) {
+  let list;
   if (Array.isArray(raw)) {
-    return raw.filter(isPlainObject).map(normalizeProposalEntry);
+    list = raw;
+  } else {
+    check(isPlainObject(raw), 'PAPER_PROPOSALS_INVALID', 'corrupt REFINEMENT_PROPOSALS.json');
+    const schemaVersion = raw.schemaVersion ?? 1;
+    check(schemaVersion === 1, 'PAPER_PROPOSALS_INVALID', `Unsupported proposals schemaVersion: ${String(schemaVersion)}`);
+    check(Array.isArray(raw.proposals), 'PAPER_PROPOSALS_INVALID', 'corrupt REFINEMENT_PROPOSALS.json: proposals must be an array');
+    list = raw.proposals;
   }
-  check(isPlainObject(raw), 'PAPER_PROPOSALS_INVALID', 'corrupt REFINEMENT_PROPOSALS.json');
-  const schemaVersion = raw.schemaVersion ?? 1;
-  check(schemaVersion === 1, 'PAPER_PROPOSALS_INVALID', `Unsupported proposals schemaVersion: ${String(schemaVersion)}`);
-  const list = Array.isArray(raw.proposals) ? raw.proposals : [];
-  return list.filter(isPlainObject).map(normalizeProposalEntry);
+  return list.map(normalizeProposalEntry);
 }
 
 function normalizeProposalEntry(p) {
-  const rawScope = isPlainObject(p.suggestedScope) ? p.suggestedScope : {};
+  check(isPlainObject(p), 'PAPER_PROPOSALS_INVALID', 'corrupt proposal entry in REFINEMENT_PROPOSALS.json');
+  check(typeof p.proposalId === 'string' && p.proposalId.length > 0,
+    'PAPER_PROPOSALS_INVALID', 'corrupt proposal entry: missing proposalId');
+  const rawScope = optionalPlainObject(p.suggestedScope, 'PAPER_PROPOSALS_INVALID', 'proposal.suggestedScope');
+  if (Object.hasOwn(rawScope, 'taskType') && rawScope.taskType !== undefined && rawScope.taskType !== null) {
+    check(typeof rawScope.taskType === 'string' && rawScope.taskType.length > 0,
+      'PAPER_PROPOSALS_INVALID', 'corrupt proposal.suggestedScope.taskType');
+  }
   return {
     ...structuredClone(p),
     schemaVersion: p.schemaVersion ?? 1,
-    targetFactIds: Array.isArray(p.targetFactIds) ? [...p.targetFactIds] : [],
-    affectedSections: Array.isArray(p.affectedSections) ? [...p.affectedSections] : [],
+    targetFactIds: optionalStringArray(p, 'targetFactIds', 'PAPER_PROPOSALS_INVALID', 'proposal.targetFactIds'),
+    affectedSections: optionalStringArray(p, 'affectedSections', 'PAPER_PROPOSALS_INVALID', 'proposal.affectedSections'),
     suggestedScope: {
-      ...structuredClone(rawScope),
+      ...rawScope,
       taskType: typeof rawScope.taskType === 'string' ? rawScope.taskType : 'replace',
-      forbidFactIds: Array.isArray(rawScope.forbidFactIds) ? [...rawScope.forbidFactIds] : [],
-      preserveFactIds: Array.isArray(rawScope.preserveFactIds) ? [...rawScope.preserveFactIds] : [],
-      preferredMethods: Array.isArray(rawScope.preferredMethods ?? rawScope.preferMethods) ? [...(rawScope.preferredMethods ?? rawScope.preferMethods)] : [],
-      excludedMethods: Array.isArray(rawScope.excludedMethods ?? rawScope.avoidMethods) ? [...(rawScope.excludedMethods ?? rawScope.avoidMethods)] : [],
+      forbidFactIds: optionalStringArray(rawScope, ['forbidFactIds', 'forbiddenFactIds'], 'PAPER_PROPOSALS_INVALID', 'suggestedScope.forbidFactIds'),
+      preserveFactIds: optionalStringArray(rawScope, ['preserveFactIds', 'requiredFactIds'], 'PAPER_PROPOSALS_INVALID', 'suggestedScope.preserveFactIds'),
+      preferredMethods: optionalStringArray(rawScope, ['preferredMethods', 'preferMethods'], 'PAPER_PROPOSALS_INVALID', 'suggestedScope.preferredMethods'),
+      excludedMethods: optionalStringArray(rawScope, ['excludedMethods', 'avoidMethods'], 'PAPER_PROPOSALS_INVALID', 'suggestedScope.excludedMethods'),
     },
   };
 }
