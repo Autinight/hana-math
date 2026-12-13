@@ -17,6 +17,7 @@ import {
   loadProofArtifact,
   loadProofArtifactIndex,
 } from './data-compat.mjs';
+import { queryListItems } from './id-resolver.mjs';
 
 export const PROOF_ARTIFACT_SCHEMA_VERSION = 1;
 export const PROOF_ARTIFACT_KINDS = Object.freeze(['goal_proof', 'independent_result']);
@@ -1118,7 +1119,16 @@ export function createProofArtifactService({
   }
 
   /** List all Proof Artifacts for a project with live dynamic currentValidity and permission flags. */
-  async function list({ projectId: rawProjectId, artifactKind = null, artifactFamilyId = null, refreshValidity = true } = {}) {
+  async function list({
+    projectId: rawProjectId,
+    artifactKind = null,
+    artifactFamilyId = null,
+    refreshValidity = true,
+    query = null,
+    fields = null,
+    limit = null,
+    cursor = null,
+  } = {}) {
     assertOpen();
     const projectId = contextId(rawProjectId);
     if (artifactKind !== null && artifactKind !== undefined) {
@@ -1165,12 +1175,22 @@ export function createProofArtifactService({
       });
     }
     items.sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt)));
+    const paged = queryListItems(items, {
+      query,
+      fields,
+      limit,
+      cursor,
+      searchKeys: ['artifactId', 'artifactFamilyId', 'artifactKind', 'title', 'targetStatement', 'displayVersion'],
+    });
 
     return {
       projectId,
       canonicalArtifactId: idx.canonicalArtifactId,
       families: structuredClone(idx.families),
-      artifacts: items,
+      artifacts: paged.items,
+      total: paged.total,
+      hasMore: paged.hasMore,
+      nextCursor: paged.nextCursor,
       history: structuredClone(idx.history),
       permissions: permissionsForProjectState(projectInfo.state, projectInfo.completionFactIds),
     };

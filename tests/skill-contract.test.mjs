@@ -1,8 +1,11 @@
-// Wave 1F (B4 fixed): Zero-Masking Skill Example Contract Test
-// Validates EVERY JSON & concrete inline tool call example across all repository SKILL.md files:
+// Wave 1F + Wave 2C: Zero-Masking Skill Example Contract Test
+// Validates EVERY JSON & concrete inline tool call example across ALL repository SKILL.md files
+// (all 5 official Skills: paper-studio, research-studio, proof-artifacts, proof-refinement,
+// research-diagnostics + all 6 role Skills):
 //   1. RAW (zero padStrictNullableFields!) against real Draft 2020-12 Strict JSON Schema (tool.parameters)
-//   2. Against real registered tool execute() AND real PaperService + ProofArtifactService + PaperStore
-//      (confirming valid IDs like pa-0123456789ab / 0123456789abcdef pass real business validation 100%)
+//   2. Against real registered tool execute() AND real PaperService + ProofArtifactService +
+//      ProofRefinementService + workflow-tools (confirming valid IDs like project-example-001 /
+//      pa-0123456789ab / rb-0123456789ab / rt-0123456789ab / 0123456789abcdef pass real validation 100%)
 //   3. Negative controls proving unpadded shorthand, invalid Artifact IDs, missing required fields, and
 //      unknown keys FAIL without any bypass or masking.
 import test from 'node:test';
@@ -15,12 +18,15 @@ import { fileURLToPath } from 'node:url';
 
 import { registerMathResearch } from '../packages/hana-math/research-tools.mjs';
 import { registerPaperStudioTools, buildPaperToolDefinitions } from '../packages/hana-math/paper-studio/paper-tools.mjs';
+import { registerWorkflowTools } from '../packages/hana-math/workflow-tools.mjs';
 import { createPaperStore } from '../packages/hana-math/paper-studio/paper-store.mjs';
 import { createPaperSourceReader } from '../packages/hana-math/paper-studio/paper-source-reader.mjs';
 import { createPaperService } from '../packages/hana-math/paper-studio/paper-service.mjs';
 import { createProjectReadQuery } from '../packages/hana-math/paper-studio/project-read-query.mjs';
 import { createProofArtifactService } from '../packages/hana-math/proof-artifact-service.mjs';
+import { createProofRefinementService } from '../packages/hana-math/proof-refinement-service.mjs';
 import { validateStrictJsonSchemaValue } from '../packages/hana-math/action-registry.mjs';
+import { queryListItems } from '../packages/hana-math/id-resolver.mjs';
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const PKG_ROOT = path.join(REPO_ROOT, 'packages', 'hana-math');
@@ -50,7 +56,7 @@ function extractJsonBlocks(markdown, relPath, knownTools) {
 
 function extractConcreteInlineCalls(markdown, relPath) {
   const calls = [];
-  const inlineRe = /`(math_[a-z_]+|paper_[a-z_]+|gm_[a-z_]+|fact_[a-z_]+)\((\{[^`]+\})\)`/g;
+  const inlineRe = /`(math_[a-z_]+|paper_[a-z_]+|gm_[a-z_]+|fact_[a-z_]+|start_refinement|submit_refinement_review|create_paper_from_artifact)\((\{[^`]+\})\)`/g;
   let match;
   while ((match = inlineRe.exec(markdown)) !== null) {
     const toolName = match[1];
@@ -63,13 +69,13 @@ function extractConcreteInlineCalls(markdown, relPath) {
         calls.push({ file: relPath, toolName, payload: parsed });
       }
     } catch {
-      // Bare symbolic template like { action: "inspect_source", projectId } — skip
+      // Bare symbolic template — skip
     }
   }
   return calls;
 }
 
-async function setupRealPaperEnv(t) {
+async function setupRealContractEnv(t) {
   const base = await fsp.realpath(await fsp.mkdtemp(path.join(os.tmpdir(), 'hana-skill-real-')));
   t.after(() => fsp.rm(base, { recursive: true, force: true }));
   const dataDir = path.join(base, 'data');
@@ -77,10 +83,13 @@ async function setupRealPaperEnv(t) {
   const projectId = 'project-example-001';
   const factId = '0123456789abcdef';
   const artifactId = 'pa-0123456789ab';
+  const branchId = 'rb-0123456789ab';
+  const taskId = 'rt-0123456789ab';
   const contentHash = 'a'.repeat(64);
   const statement = 'Main Theorem on Synthetic Domain.';
+  const now = new Date().toISOString();
 
-  // Seed a real ProofArtifact record + index matching the exact concrete Skill example IDs
+  // 1. Seed a real ProofArtifact record + index matching exact Skill example IDs
   const artDir = path.join(dataDir, 'proof-artifacts', projectId, 'artifacts');
   await fsp.mkdir(artDir, { recursive: true });
   const artifactRecord = {
@@ -121,9 +130,9 @@ async function setupRealPaperEnv(t) {
       status: 'verified',
       targetCoverageVerified: true,
       statementExactMatch: true,
-      verifiedAt: new Date().toISOString(),
+      verifiedAt: now,
     },
-    createdAt: new Date().toISOString(),
+    createdAt: now,
     createdBy: 'skill-contract-test',
   };
   await fsp.writeFile(path.join(artDir, `${artifactId}.json`), `${JSON.stringify(artifactRecord, null, 2)}\n`, 'utf8');
@@ -159,18 +168,128 @@ async function setupRealPaperEnv(t) {
         externalRefCount: 0,
         contentHash,
         validationSnapshot: artifactRecord.validationSnapshot,
-        createdAt: artifactRecord.createdAt,
+        createdAt: now,
         createdBy: artifactRecord.createdBy,
       },
     },
     history: [],
-    updatedAt: new Date().toISOString(),
+    updatedAt: now,
   };
   await fsp.writeFile(path.join(dataDir, 'proof-artifacts', projectId, 'index.json'), `${JSON.stringify(indexRecord, null, 2)}\n`, 'utf8');
+
+  // 2. Seed a real ProofRefinement branch + task matching exact Skill example IDs (rb-0123456789ab / rt-0123456789ab)
+  const refRoot = path.join(dataDir, 'proof-refinement', projectId);
+  await fsp.mkdir(path.join(refRoot, 'branches'), { recursive: true });
+  await fsp.mkdir(path.join(refRoot, 'tasks'), { recursive: true });
+  const branchRec = {
+    schemaVersion: 1,
+    branchId,
+    projectId,
+    baseArtifactId: artifactId,
+    baseArtifactVersion: 'v1.0',
+    baseArtifactKind: 'goal_proof',
+    baseArtifactFamilyId: 'goal-proof',
+    baseArtifactContentHash: contentHash,
+    baseClosureFactIds: [factId],
+    importedFactIds: [],
+    createdFactIds: [],
+    name: 'Synthetic Direct Proof',
+    objective: 'Simplify synthetic theorem proof.',
+    status: 'open',
+    taskIds: [taskId],
+    frozenReason: null,
+    errorReport: null,
+    createdAt: now,
+    updatedAt: now,
+    createdBy: 'creator',
+  };
+  const taskRec = {
+    schemaVersion: 1,
+    taskId,
+    branchId,
+    projectId,
+    type: 'bypass',
+    objective: 'Simplify synthetic theorem proof.',
+    status: 'running',
+    scope: {
+      startFactIds: [],
+      targetFactIds: [factId],
+      preserveFactIds: [],
+      allowFactIds: [],
+      forbidFactIds: [],
+      preferredMethods: [],
+      excludedMethods: [],
+    },
+    budget: { maxRounds: 8, maxWorkers: 1, maxFacts: 32, timeoutSeconds: 600 },
+    activeWorkerRun: null,
+    handoffHistory: [],
+    candidateReview: null,
+    result: null,
+    createdAt: now,
+    updatedAt: now,
+    createdBy: 'creator',
+  };
+  await fsp.writeFile(path.join(refRoot, 'branches', `${branchId}.json`), `${JSON.stringify(branchRec, null, 2)}\n`, 'utf8');
+  await fsp.writeFile(path.join(refRoot, 'tasks', `${taskId}.json`), `${JSON.stringify(taskRec, null, 2)}\n`, 'utf8');
+  const refIndex = {
+    schemaVersion: 1,
+    projectId,
+    branches: {
+      [branchId]: {
+        branchId,
+        projectId,
+        baseArtifactId: artifactId,
+        baseArtifactVersion: 'v1.0',
+        baseArtifactKind: 'goal_proof',
+        baseArtifactFamilyId: 'goal-proof',
+        name: branchRec.name,
+        objective: branchRec.objective,
+        status: 'open',
+        taskCount: 1,
+        createdFactCount: 0,
+        importedFactCount: 0,
+        createdAt: now,
+        updatedAt: now,
+      },
+    },
+    tasks: {
+      [taskId]: {
+        taskId,
+        branchId,
+        projectId,
+        type: 'bypass',
+        objective: taskRec.objective,
+        status: 'running',
+        activeWorkerRun: null,
+        createdAt: now,
+        updatedAt: now,
+      },
+    },
+    updatedAt: now,
+  };
+  await fsp.writeFile(path.join(refRoot, 'index.json'), `${JSON.stringify(refIndex, null, 2)}\n`, 'utf8');
 
   const callCore = async (_pid, op) => {
     if (op === 'proof_artifact_check_validity') {
       return { status: 'valid', valid: true, missingFactIds: [], revokedFactIds: [], tamperedFactIds: [] };
+    }
+    if (op === 'proof_artifact_extract') {
+      return {
+        proofManifest: {
+          rootFactIds: [factId],
+          closureFactIds: [factId],
+          factCount: 1,
+          edgeCount: 0,
+          maxDepth: 0,
+          edges: [],
+          factDigests: { [factId]: 'b'.repeat(64) },
+        },
+        facts: [{ factId, statement, proof: 'Complete synthetic proof.', predecessors: [], sha256: 'b'.repeat(64) }],
+        definitions: {},
+        externalReferences: [],
+        contentHash,
+        currentValidity: { status: 'valid', checkedAt: now, sourceAvailable: true, revokedFactIds: [], missingFactIds: [], tamperedFactIds: [], revocationReasons: {} },
+      };
     }
     if (op === 'fact_get') {
       return { fact_id: factId, statement, proof: 'Complete synthetic proof.', predecessors: [], external_refs: [], markdown: `---\nfact_id: ${factId}\npredecessors: []\n---\n${statement}\n` };
@@ -187,12 +306,19 @@ async function setupRealPaperEnv(t) {
     callCore,
     resolveProjectState: async () => ({ state: 'completed', goalStatement: statement, completionFactIds: [factId] }),
   });
+  const proofRefinement = createProofRefinementService({
+    dataDir,
+    callCore,
+    proofArtifacts,
+    resolveProjectState: async () => ({ state: 'completed', goalStatement: statement, completionFactIds: [factId] }),
+  });
   const paperStore = createPaperStore({ dataDir });
+  const projectSummary = { projectId, title: 'Synthetic Skill Project', state: 'completed', goalState: 'completed', completionFactIds: [factId] };
   const readQuery = createProjectReadQuery({
     dataDir,
     callCore,
-    listProjects: async () => [{ projectId, title: 'Synthetic Skill Project', state: 'completed', goalState: 'completed', completionFactIds: [factId] }],
-    getProjectStatus: async () => ({ projectId, title: 'Synthetic Skill Project', state: 'completed', goalState: 'completed', completionFactIds: [factId] }),
+    listProjects: async () => [projectSummary],
+    getProjectStatus: async () => projectSummary,
   });
   const sourceReader = createPaperSourceReader({ readQuery, proofArtifacts });
   const profiles = {
@@ -204,10 +330,100 @@ async function setupRealPaperEnv(t) {
     readQuery,
     sourceReader,
     proofArtifacts,
+    proofRefinement,
     profiles,
     createEditorSession: async () => ({ sessionId: 'ed-skill-1', sessionPath: '/tmp/ed-skill-1.jsonl', agentId: 'paper-editor' }),
     sendEditorMessage: async () => ({ accepted: true }),
   });
+
+  const projectAdapter = {
+    proofArtifacts,
+    proofRefinement,
+    create: async () => ({ ok: true }),
+    list: async (_ctx, options = null) => {
+      if (!options) return { projects: [projectSummary] };
+      const paged = queryListItems([projectSummary], { ...options, searchKeys: ['projectId', 'title', 'state'] });
+      return { projects: paged.items, total: paged.total, hasMore: paged.hasMore, nextCursor: paged.nextCursor };
+    },
+    status: async (pid) => ({ projectId: pid || projectId, title: 'Synthetic Skill Project', state: 'ready', goal: { state: 'completed' } }),
+    doctor: async ({ projectId: pid }) => ({ projectId: pid, healthy: true, state: 'ready', issues: [] }),
+    reconcileRuns: async ({ projectId: pid, mode }) => ({ projectId: pid, mode, projectUpdated: false, allSettled: true, runs: [] }),
+    goal: async (action, args) => ({ projectId: args?.projectId || projectId, action, state: action === 'pause' ? 'paused' : 'completed' }),
+    mainGoal: async (action, args) => ({ projectId: args?.projectId || projectId, action, state: 'completed' }),
+    assign: async () => ({ ok: true }),
+    start: async () => ({ ok: true }),
+    stop: async () => ({ ok: true }),
+    result: async () => ({ projectId, facts: [], page: { cursor: null, nextCursor: null, limit: 20, total: 0, hasMore: false, asOf: now } }),
+    invoke: async () => ({ ok: true }),
+    handles: async () => false,
+    refinement: async (args) => {
+      if (args.action === 'branch_list') {
+        return proofRefinement.listBranches({
+          projectId: args.projectId,
+          query: args.query ?? null,
+          fields: args.fields ?? null,
+          limit: args.limit ?? null,
+          cursor: args.cursor ?? null,
+        });
+      }
+      if (args.action === 'task_list') {
+        return proofRefinement.listTasks({
+          projectId: args.projectId,
+          branchId: args.branchId ?? null,
+          status: args.status ?? null,
+          query: args.query ?? null,
+          fields: args.fields ?? null,
+          limit: args.limit ?? null,
+          cursor: args.cursor ?? null,
+        });
+      }
+      if (args.action === 'branch_create') {
+        return proofRefinement.createBranch({
+          projectId: args.projectId,
+          baseArtifactId: args.baseArtifactId,
+          name: args.name,
+          objective: args.objective,
+          idempotencyKey: args.idempotencyKey ?? null,
+          createdBy: 'creator',
+        });
+      }
+      if (args.action === 'task_create') {
+        return proofRefinement.createTask({
+          projectId: args.projectId,
+          branchId: args.branchId,
+          type: args.type,
+          objective: args.objective,
+          idempotencyKey: args.idempotencyKey ?? null,
+          createdBy: 'creator',
+        });
+      }
+      if (args.action === 'run_worker') {
+        await proofRefinement.transitionTask({ projectId: args.projectId, taskId: args.taskId, toStatus: 'ready', actor: 'creator' }).catch(() => {});
+        await proofRefinement.transitionTask({ projectId: args.projectId, taskId: args.taskId, toStatus: 'running', actor: 'creator' }).catch(() => {});
+        await proofRefinement.attachWorkerRun({ projectId: args.projectId, taskId: args.taskId, workerId: 'worker-1', runId: 'run-skill-001' });
+        return {
+          projectId: args.projectId,
+          branchId: args.branchId,
+          taskId: args.taskId,
+          workerId: 'worker-1',
+          run: { runId: 'run-skill-001', workerId: 'worker-1', state: 'running' },
+          originalGoalUntouched: true,
+        };
+      }
+      if (args.action === 'prepare_review') {
+        return proofRefinement.prepareCandidateReview({
+          projectId: args.projectId,
+          branchId: args.branchId,
+          taskId: args.taskId,
+          candidateRootFactIds: args.factIds,
+          concludingFactId: args.concludingFactId ?? null,
+          replacementMap: args.replacementMap ?? [],
+          actor: 'creator',
+        });
+      }
+      throw new Error(`Unexpected refinement action in skill contract: ${args.action}`);
+    },
+  };
 
   const tools = new Map();
   const sdk = {
@@ -223,7 +439,7 @@ async function setupRealPaperEnv(t) {
   const regResearch = await registerMathResearch(
     sdk,
     { run: noop, status: noop, setupStatus: noop, setToolMode: noop, result: noop, stop: noop, invoke: noop, recordSubmissionInputRejection: noop },
-    { create: noop, list: noop, status: noop, assign: noop, start: noop, stop: noop, result: noop, invoke: noop, handles: noop, goal: noop, mainGoal: noop, refinement: noop },
+    projectAdapter,
   );
   const disposePaper = await registerPaperStudioTools(sdk, {
     handlers: Object.fromEntries(
@@ -233,20 +449,35 @@ async function setupRealPaperEnv(t) {
     ),
     paperService,
   });
+  const disposeWorkflow = await registerWorkflowTools(sdk, {
+    projects: projectAdapter,
+    proofArtifacts,
+    papers: paperService,
+  });
   t.after(async () => {
+    await disposeWorkflow();
     await disposePaper();
     await regResearch.dispose();
   });
-  return { tools, dataDir, paperService };
+  return { tools, dataDir, paperService, proofArtifacts, proofRefinement };
 }
 
-test('Skill contract (zero-masking): every JSON & concrete inline tool example in repo SKILL.md passes RAW Strict JSON Schema + real PaperService', async (t) => {
-  const { tools } = await setupRealPaperEnv(t);
+test('Skill contract (zero-masking): every JSON & concrete inline tool example across ALL 5 official Skills + 6 role Skills passes RAW Draft 2020-12 Schema + real services', async (t) => {
+  const { tools } = await setupRealContractEnv(t);
   const skillFiles = walkSkillFiles(PKG_ROOT);
-  assert.ok(skillFiles.length >= 7, `Expected >= 7 SKILL.md files (paper-studio + main + 5 worker), found ${skillFiles.length}`);
+  assert.ok(skillFiles.length >= 11, `Expected >= 11 SKILL.md files (5 official Skills + 6 role Skills), found ${skillFiles.length}`);
+
+  const officialSkillNames = ['paper-studio', 'research-studio', 'proof-artifacts', 'proof-refinement', 'research-diagnostics'];
+  for (const name of officialSkillNames) {
+    assert.ok(
+      fs.existsSync(path.join(PKG_ROOT, 'skills', name, 'SKILL.md')),
+      `Missing official Skill: packages/hana-math/skills/${name}/SKILL.md`,
+    );
+  }
 
   const hostCtx = { sessionId: 'sess-skill-1', sessionPath: '/tmp/skill.jsonl', agentId: 'operator', callToken: 'tok-skill', ownerPluginId: null };
   let checkedCount = 0;
+  const checkedBySkill = new Map();
 
   for (const absPath of skillFiles) {
     const relPath = path.relative(REPO_ROOT, absPath);
@@ -261,22 +492,23 @@ test('Skill contract (zero-masking): every JSON & concrete inline tool example i
       const tool = tools.get(block.inferredTool);
       assert.ok(tool, `${relPath}: unknown tool "${block.inferredTool}"`);
 
-      // Validate RAW payload directly against registered tool.parameters (Draft 2020-12 Strict Schema, ZERO padding!)
+      // Validate RAW payload directly against registered tool.parameters (Draft 2020-12 Schema, ZERO padding!)
       const rawStrictCheck = validateStrictJsonSchemaValue(payload, tool.parameters, `${relPath} -> ${tool.name}`);
       assert.equal(
         rawStrictCheck.ok,
         true,
-        `${relPath} (${tool.name}, action=${payload.action}) FAILED RAW Strict Schema (zero padding allowed!): ${rawStrictCheck.errors.join('; ')}`,
+        `${relPath} (${tool.name}, action=${payload.action || 'n/a'}) FAILED RAW Schema (zero padding allowed!): ${rawStrictCheck.errors.join('; ')}`,
       );
 
-      // Execute RAW payload through REAL registered tool + REAL PaperService!
+      // Execute RAW payload through REAL registered tool + REAL backing services!
       const res = await tool.execute({ ...payload, context: hostCtx });
       assert.equal(
         res.isError ?? false,
         false,
-        `${relPath} (${tool.name}, action=${payload.action}) FAILED REAL service execute: ${JSON.stringify(res.details)}`,
+        `${relPath} (${tool.name}, action=${payload.action || 'n/a'}) FAILED REAL service execute: ${JSON.stringify(res.details)}`,
       );
       checkedCount += 1;
+      checkedBySkill.set(relPath, (checkedBySkill.get(relPath) || 0) + 1);
     }
 
     // 2. Check ANY concrete inline tool calls RAW (ZERO padding!)
@@ -288,7 +520,7 @@ test('Skill contract (zero-masking): every JSON & concrete inline tool example i
       assert.equal(
         rawStrictCheck.ok,
         true,
-        `${relPath} inline (${tool.name}) FAILED RAW Strict Schema: ${rawStrictCheck.errors.join('; ')}`,
+        `${relPath} inline (${tool.name}) FAILED RAW Schema: ${rawStrictCheck.errors.join('; ')}`,
       );
       const res = await tool.execute({ ...call.payload, context: hostCtx });
       assert.equal(
@@ -297,21 +529,27 @@ test('Skill contract (zero-masking): every JSON & concrete inline tool example i
         `${relPath} inline (${tool.name}) FAILED REAL execute: ${JSON.stringify(res.details)}`,
       );
       checkedCount += 1;
+      checkedBySkill.set(relPath, (checkedBySkill.get(relPath) || 0) + 1);
     }
   }
 
-  assert.ok(checkedCount >= 4, `Expected >= 4 concrete RAW Skill tool examples verified against real PaperService, got ${checkedCount}`);
+  for (const name of officialSkillNames) {
+    const key = path.join('packages', 'hana-math', 'skills', name, 'SKILL.md');
+    assert.ok((checkedBySkill.get(key) || 0) >= 1, `Official Skill ${key} must have at least 1 verified RAW JSON example`);
+  }
+  assert.ok(checkedCount >= 14, `Expected >= 14 concrete RAW Skill tool examples verified against real services, got ${checkedCount}`);
 });
 
 test('Skill contract negative controls: unpadded shorthand, invalid Artifact ID, missing required fields, and unknown keys all FAIL', async (t) => {
-  const { tools } = await setupRealPaperEnv(t);
+  const { tools } = await setupRealContractEnv(t);
   const mathPaper = tools.get('math_paper');
+  const startRefinement = tools.get('start_refinement');
   const hostCtx = { sessionId: 'sess-skill-2', sessionPath: '/tmp/skill2.jsonl', agentId: 'operator', callToken: 'tok-skill-2', ownerPluginId: null };
 
-  // 1. Unpadded shorthand FAILS raw Strict JSON Schema (proving zero masking!)
+  // 1. Unpadded shorthand FAILS raw Strict JSON Schema on BOTH mega-tool AND narrow workflow tool
   const rawShorthand = { action: 'role_status' };
-  const rawStrictCheck = validateStrictJsonSchemaValue(rawShorthand, mathPaper.parameters, 'math_paper');
-  assert.equal(rawStrictCheck.ok, false, 'Unpadded shorthand must fail Strict Schema directly');
+  assert.equal(validateStrictJsonSchemaValue(rawShorthand, mathPaper.parameters, 'math_paper').ok, false);
+  assert.equal(validateStrictJsonSchemaValue({ projectId: 'project-example-001', objective: 'Short' }, startRefinement.parameters, 'start_refinement').ok, false);
 
   // 2. Invalid artifactId format (`pa-example-001` instead of `pa-<12 hex>`) FAILS real PaperService!
   const allNulls = Object.fromEntries(Object.keys(mathPaper.parameters.properties).map((k) => [k, null]));

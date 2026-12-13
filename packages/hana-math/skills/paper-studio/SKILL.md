@@ -43,6 +43,10 @@ Paper Studio 是独立于源研究项目的论文出版工作区。**任何 Hana
      "version": null,
      "includeArchived": null,
      "archived": null,
+     "query": null,
+     "fields": null,
+     "limit": null,
+     "cursor": null,
      "waiveIssues": null,
      "confirmMicroEdit": null
    }
@@ -73,6 +77,10 @@ Paper Studio 是独立于源研究项目的论文出版工作区。**任何 Hana
        "version": null,
        "includeArchived": null,
        "archived": null,
+       "query": null,
+       "fields": null,
+       "limit": null,
+       "cursor": null,
        "waiveIssues": null,
        "confirmMicroEdit": null
      }
@@ -112,6 +120,10 @@ Paper Studio 是独立于源研究项目的论文出版工作区。**任何 Hana
      "version": null,
      "includeArchived": null,
      "archived": null,
+     "query": null,
+     "fields": null,
+     "limit": null,
+     "cursor": null,
      "waiveIssues": null,
      "confirmMicroEdit": null
    }
@@ -143,6 +155,10 @@ Paper Studio 是独立于源研究项目的论文出版工作区。**任何 Hana
        "version": null,
        "includeArchived": false,
        "archived": null,
+       "query": null,
+       "fields": null,
+       "limit": null,
+       "cursor": null,
        "waiveIssues": null,
        "confirmMicroEdit": null
      }

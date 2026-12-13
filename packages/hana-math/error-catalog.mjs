@@ -30,8 +30,26 @@ function safeDetails(cause) {
   if (!cause || typeof cause !== 'object') return null;
   const src = (cause.details && typeof cause.details === 'object') ? cause.details : cause;
   const out = {};
-  const candidates = safeFidList(src.candidates);
-  if (candidates) out.candidates = candidates;
+  if (Array.isArray(src.candidates)) {
+    const safeCands = src.candidates
+      .map((c) => {
+        if (typeof c === 'string') return safeId(c);
+        if (c && typeof c === 'object' && typeof c.factId === 'string' && SAFE_FID_RE.test(c.factId)) {
+          return { factId: c.factId };
+        }
+        return null;
+      })
+      .filter(Boolean)
+      .slice(0, 16);
+    if (safeCands.length > 0) out.candidates = safeCands;
+  }
+  if (typeof src.entityType === 'string' && /^[a-z_]{1,32}$/.test(src.entityType)) {
+    out.entityType = src.entityType;
+  }
+  if (Array.isArray(src.missingRoles)) {
+    const roles = src.missingRoles.filter((r) => typeof r === 'string' && /^[a-z0-9_-]{1,40}$/.test(r)).slice(0, 16);
+    if (roles.length > 0) out.missingRoles = roles;
+  }
   const exactMatches = safeFidList(src.exactMatches);
   if (exactMatches) out.exactMatches = exactMatches;
   const activeTaskId = safeId(src.activeTaskId);
@@ -216,16 +234,45 @@ export function classifyToolError(code, { cause = null, args = null } = {}) {
         message: 'A write operation with the same idempotencyKey is currently in progress; wait briefly or inspect state before retrying.',
       };
     case 'PAPER_EDITOR_MODEL_REQUIRED':
+    case 'PAPER_ROLES_NOT_READY':
       return {
-        category: 'recoverable_state',
+        category: 'user_decision_required',
         retryable: false,
-        message: 'The paper-editor role requires a saved model in Math Settings before creating or resuming a Paper Studio editor session.',
+        message: 'One or more required Paper Studio roles do not have a saved model in Math Settings. Configure the missing roles before starting Paper Studio drafting.',
         recovery: {
           tool: 'math_paper',
           action: 'role_status',
           arguments: {},
-          requiresUserApproval: false,
+          requiresUserApproval: true,
         },
+        ...(details ? { details } : {}),
+      };
+    case 'WORKFLOW_USER_DECISION_REQUIRED':
+    case 'REFINEMENT_NO_CANONICAL_ARTIFACT':
+      return {
+        category: 'user_decision_required',
+        retryable: false,
+        message: 'Explicit user decision is required before continuing this workflow (e.g. select or extract a Proof Artifact, or settle active/ambiguous runs).',
+        ...(details ? { details } : {}),
+      };
+    case 'ID_AMBIGUOUS':
+      return {
+        category: 'invalid_input',
+        retryable: false,
+        message: 'The provided short ID prefix matched multiple records. Provide a longer prefix or full canonical ID from details.candidates.',
+        ...(details ? { details } : {}),
+      };
+    case 'ID_NOT_FOUND':
+    case 'ID_INVALID_FORMAT':
+    case 'LIST_CURSOR_INVALID':
+    case 'LIST_QUERY_INVALID':
+    case 'LIST_FIELDS_INVALID':
+    case 'LIST_LIMIT_INVALID':
+      return {
+        category: 'invalid_input',
+        retryable: false,
+        message: null,
+        ...(details ? { details } : {}),
       };
     case 'PAPER_EDITOR_CREATE_FAILED':
     case 'PAPER_EDITOR_TOOLS_FAILED':

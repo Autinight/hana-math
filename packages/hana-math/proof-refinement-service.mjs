@@ -13,6 +13,7 @@ import { contextId } from './context-service.mjs';
 import { createProjectCoreAccess, PROJECT_CORE_STATE_PERSISTED } from './project-core-access.mjs';
 import { ARTIFACT_ID_RE } from './proof-artifact-service.mjs';
 import { createIdempotencyStore, normalizeIdempotencyKey } from './idempotency-store.mjs';
+import { queryListItems } from './id-resolver.mjs';
 import {
   loadRefinementIndex,
   loadRefinementBranch,
@@ -852,7 +853,7 @@ export function createProofRefinementService({
     });
   }
 
-  async function listBranches({ projectId: rawProjectId, baseArtifactId = null, status = null } = {}) {
+  async function listBranches({ projectId: rawProjectId, baseArtifactId = null, status = null, query = null, fields = null, limit = null, cursor = null } = {}) {
     assertOpen();
     const projectId = contextId(rawProjectId);
     const idx = await readIndex(projectId);
@@ -860,10 +861,14 @@ export function createProofRefinementService({
     if (baseArtifactId) items = items.filter((b) => b.baseArtifactId === baseArtifactId);
     if (status) items = items.filter((b) => b.status === status);
     items.sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt)));
+    const page = queryListItems(items, { query, fields, limit, cursor });
     return {
       projectId,
       activeTaskId: idx.activeTaskId,
-      branches: structuredClone(items),
+      branches: structuredClone(page.items),
+      total: page.total,
+      hasMore: page.hasMore,
+      nextCursor: page.nextCursor,
     };
   }
 
@@ -1322,7 +1327,7 @@ export function createProofRefinementService({
     });
   }
 
-  async function listTasks({ projectId: rawProjectId, branchId = null, status = null } = {}) {
+  async function listTasks({ projectId: rawProjectId, branchId = null, status = null, query = null, fields = null, limit = null, cursor = null } = {}) {
     assertOpen();
     const projectId = contextId(rawProjectId);
     const idx = await readIndex(projectId);
@@ -1330,10 +1335,14 @@ export function createProofRefinementService({
     if (branchId) items = items.filter((t) => t.branchId === branchId);
     if (status) items = items.filter((t) => t.status === status);
     items.sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt)));
+    const page = queryListItems(items, { query, fields, limit, cursor });
     return {
       projectId,
       activeTaskId: idx.activeTaskId,
-      tasks: structuredClone(items),
+      tasks: structuredClone(page.items),
+      total: page.total,
+      hasMore: page.hasMore,
+      nextCursor: page.nextCursor,
     };
   }
 

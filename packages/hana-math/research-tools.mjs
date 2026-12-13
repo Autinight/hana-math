@@ -90,7 +90,7 @@ function allowEmptyTransportField(spec, key) {
 const explicitActionFields = new Set([
   'projectId', 'runId', 'runIds', 'workerId', 'goalId', 'generation', 'subgoalId', 'factId', 'factIds',
   'submissionId', 'paperId', 'reportId', 'referenceProjects', 'referenceProjectIds', 'dependsOnFactIds',
-  'dependsOnSubgoalIds', 'extraSeedFactIds', 'cursor', 'offset', 'limit', 'status', 'role', 'model',
+  'dependsOnSubgoalIds', 'extraSeedFactIds', 'cursor', 'offset', 'limit', 'query', 'fields', 'status', 'role', 'model',
   'force', 'authorized', 'newMain', 'startGoal', 'restartAuthorization', 'mode', 'toolMode', 'timeoutSeconds',
   'maxAutomaticContinues', 'controlAt', 'auditAt', 'operatorProfile', 'answers', 'workerPolicy', 'workerLabels',
 ]);
@@ -279,7 +279,11 @@ function validate(name, input, projects = false) {
     optional(input, 'claim', v => string(v, 4096, true));
     optional(input, 'detail', v => string(v, 16384, false));
     optional(input, 'query', v => string(v, SMALL, false));
-    optional(input, 'limit', v => integer(v, 1, 50));
+    optional(input, 'fields', v => {
+      check(Array.isArray(v) && v.length <= 32 && v.every(f => typeof f === 'string' && /^[A-Za-z0-9_]{1,64}$/.test(f)), 'RESEARCH_TOOL_INVALID_INPUT');
+    });
+    optional(input, 'cursor', v => string(v, 128, false));
+    optional(input, 'limit', v => integer(v, 1, 100));
     optional(input, 'timeoutSeconds', v => integer(v, 60, MAX_TIMER_SECONDS));
     optional(input, 'force', v => check(typeof v === 'boolean'));
     optional(input, 'factIds', v => {
@@ -442,6 +446,14 @@ function validate(name, input, projects = false) {
       if (input.action === 'worker_models') {
         optional(input, 'offset', v => integer(v, 0, Number.MAX_SAFE_INTEGER));
         optional(input, 'limit', v => integer(v, 1, 64));
+      }
+      if (input.action === 'list') {
+        optional(input, 'query', v => string(v, 256, false));
+        optional(input, 'fields', v => {
+          check(Array.isArray(v) && v.length <= 32 && v.every(f => typeof f === 'string' && /^[A-Za-z0-9_]{1,64}$/.test(f)), 'RESEARCH_TOOL_INVALID_INPUT');
+        });
+        optional(input, 'limit', v => integer(v, 1, 100));
+        optional(input, 'cursor', v => string(v, 128, false));
       }
       if (input.action === 'result') factPageOptions(pageOptions(input), { factId: input.factId, projectId: input.projectId, code: 'RESEARCH_TOOL_INVALID_INPUT' });
       optional(input, 'runId', id);
@@ -895,8 +907,10 @@ const PROJECT_ACTION_REGISTRY = defineActionTool({
     timeoutSeconds: { ...int(60, 900), description: 'start only.' },
     force: { type: 'boolean', description: 'stop only.' },
     factId: { ...fidSchema, description: 'result only (returns one complete fact).' },
-    cursor: { ...pagingProperties.cursor, description: 'result only. Opaque continuation from the same project/asOf observation.' },
-    limit: { ...pagingProperties.limit, description: 'result and worker_models only (1..64); omit on status/doctor/graph.' },
+    cursor: { ...pagingProperties.cursor, description: 'result and list only. Opaque continuation cursor.' },
+    limit: { ...pagingProperties.limit, description: 'result, list, and worker_models only (1..64); omit on status/doctor/graph.' },
+    query: { ...str(256, false), description: 'list only. Case-insensitive substring filter.' },
+    fields: { type: 'array', maxItems: 32, items: { type: 'string', pattern: '^[A-Za-z0-9_]{1,64}$' }, description: 'list only. Field projection.' },
     offset: { ...int(0, Number.MAX_SAFE_INTEGER), description: 'worker_models only; omit on status/result.' },
     paperId: { ...idSchema, description: 'finalize only.' },
     factIds: { type: 'array', minItems: 1, maxItems: 64, items: fidSchema, description: 'finalize only.' },
@@ -915,7 +929,7 @@ const PROJECT_ACTION_REGISTRY = defineActionTool({
     detach_reference: { required: ['projectId', 'referenceProjectIds'], sideEffects: true, example: { action: 'detach_reference', projectId: 'project-1', referenceProjectIds: ['project-ref'] } },
     create: { required: ['problem'], optional: ['title', 'operatorProfile', 'workerPolicy', 'workers', 'workerLabels', 'startGoal', 'referenceProjects'], sideEffects: true, example: { action: 'create', problem: 'Prove theorem statement.' } },
     resume_setup: { required: ['projectId'], sideEffects: true, example: { action: 'resume_setup', projectId: 'project-1' } },
-    list: { optional: [], sideEffects: false, example: { action: 'list' } },
+    list: { optional: ['query', 'fields', 'limit', 'cursor'], sideEffects: false, example: { action: 'list' } },
     status: { optional: ['projectId'], sideEffects: false, example: { action: 'status', projectId: 'project-1' } },
     start: { required: ['projectId'], optional: ['workerId', 'timeoutSeconds', 'model', 'thinkingLevel', 'idempotencyKey'], sideEffects: true, example: { action: 'start', projectId: 'project-1', workerId: 'worker-1' } },
     stop: { required: ['projectId'], optional: ['workerId', 'force'], sideEffects: true, example: { action: 'stop', projectId: 'project-1' } },
@@ -1010,7 +1024,9 @@ const PROOF_REFINEMENT_REGISTRY = defineActionTool({
     handoff: str(32768, false),
     layer: { type: 'string', enum: ['L0', 'L1', 'L2', 'L3', 'L4'] },
     query: str(SMALL, false),
-    limit: int(1, 50),
+    fields: { type: 'array', maxItems: 32, items: { type: 'string', pattern: '^[A-Za-z0-9_]{1,64}$' } },
+    cursor: str(128, false),
+    limit: int(1, 100),
     searchKind: { type: 'string', enum: ['facts', 'memory'] },
     kind: { type: 'string', enum: ['insight', 'dead_end', 'obstacle', 'handoff', 'note'] },
     claim: str(4096, true),
@@ -1032,11 +1048,11 @@ const PROOF_REFINEMENT_REGISTRY = defineActionTool({
   },
   actions: {
     branch_create: { required: ['baseArtifactId', 'name', 'objective'], optional: ['idempotencyKey'], sideEffects: true, example: { action: 'branch_create', projectId: 'project-1', baseArtifactId: 'pa-1', name: 'Direct proof', objective: 'Eliminate intermediate lemma' } },
-    branch_list: { optional: [], sideEffects: false, example: { action: 'branch_list', projectId: 'project-1' } },
+    branch_list: { optional: ['query', 'fields', 'limit', 'cursor'], sideEffects: false, example: { action: 'branch_list', projectId: 'project-1' } },
     branch_get: { required: ['branchId'], sideEffects: false, example: { action: 'branch_get', projectId: 'project-1', branchId: 'rb-1' } },
     import_facts: { required: ['branchId', 'factIds'], optional: ['taskId', 'reason'], sideEffects: true, example: { action: 'import_facts', projectId: 'project-1', branchId: 'rb-1', factIds: ['0123456789abcdef'] } },
     task_create: { required: ['branchId', 'type', 'objective'], optional: ['constraints', 'taskBudget', 'idempotencyKey'], sideEffects: true, example: { action: 'task_create', projectId: 'project-1', branchId: 'rb-1', type: 'bypass', objective: 'Bypass lemma B' } },
-    task_list: { optional: ['branchId', 'status'], sideEffects: false, example: { action: 'task_list', projectId: 'project-1' } },
+    task_list: { optional: ['branchId', 'status', 'query', 'fields', 'limit', 'cursor'], sideEffects: false, example: { action: 'task_list', projectId: 'project-1' } },
     task_get: { required: ['taskId'], sideEffects: false, example: { action: 'task_get', projectId: 'project-1', taskId: 'rt-1' } },
     task_transition: { required: ['taskId', 'toStatus'], optional: ['reason', 'handoff'], sideEffects: true, example: { action: 'task_transition', projectId: 'project-1', taskId: 'rt-1', toStatus: 'paused' } },
     context_layer: { required: ['branchId', 'layer'], optional: ['taskId', 'query', 'limit', 'searchKind'], sideEffects: false, example: { action: 'context_layer', projectId: 'project-1', branchId: 'rb-1', layer: 'L1' } },
@@ -1487,7 +1503,10 @@ export async function registerMathResearch(sdk, researchService, projects, { pap
         else if (action === 'resume_setup') { check(typeof projects.resumeSetup === 'function', 'PROJECT_RESUME_SETUP_UNAVAILABLE'); value = await projects.resumeSetup(args, context); }
         else if (action === 'operator_read') value = await projects.operatorRead(context);
         else if (action === 'operator_save') value = await projects.operatorSave(args, context);
-        else if (action === 'list') value = await projects.list(context);
+        else if (action === 'list') {
+          const listOpts = Object.fromEntries(['query', 'fields', 'limit', 'cursor'].filter(k => Object.hasOwn(args, k)).map(k => [k, args[k]]));
+          value = Object.keys(listOpts).length > 0 ? await projects.list(context, listOpts) : await projects.list(context);
+        }
         else if (action === 'status') value = await projects.status(args.projectId, context);
         else if (action === 'ipc_usage') { check(typeof projects.ipcUsage === 'function', 'PROJECT_IPC_USAGE_UNAVAILABLE'); value = await projects.ipcUsage(args, context); }
         else if (action === 'set_max_rounds') { check(typeof projects.setMaxRounds === 'function', 'PROJECT_SET_MAX_ROUNDS_UNAVAILABLE'); value = await projects.setMaxRounds(args, context); }

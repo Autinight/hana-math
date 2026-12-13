@@ -15,6 +15,7 @@ import { createMathBootstrap } from './bootstrap.mjs';
 import { createPaperCompileService } from './paper-compile-service.mjs';
 import { createPaperService } from './paper-studio/paper-service.mjs';
 import { registerPaperStudioTools } from './paper-studio/paper-tools.mjs';
+import { registerWorkflowTools } from './workflow-tools.mjs';
 
 export const name = 'hana-math';
 const startedRoots = new Set();
@@ -48,6 +49,11 @@ export default defineApp(async sdk => {
     await registerPaperStudioTools(boot.guardedSdk, {
       handlers: delegate(() => papers.toolHandlers),
       paperService: delegate(() => papers),
+    });
+    await registerWorkflowTools(boot.guardedSdk, {
+      projects: delegate(() => projects),
+      proofArtifacts: delegate(() => projects.proofArtifacts),
+      papers: delegate(() => papers),
     });
     // An explicitly requested build diagnostic still fails apply honestly.
     if (await sdk.launchArgs.get('core-self-test') === true) {

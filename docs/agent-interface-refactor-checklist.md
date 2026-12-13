@@ -52,19 +52,19 @@
 
 ## Wave 2（P1）：窄面高层业务工具、上下文瘦身与专属 Skill
 
-- [ ] **2A. 新增高层业务工具（保留旧底层工具兼容）**
-  - 结合 `1E` 的 Strict Schema 实测结论，按窄参数面设计轻量高层业务工具（承接 `start_refinement`、`submit_refinement_review`、`create_paper_from_artifact`），基于 `1C` 幂等底座自动处理安全确定的前置状态检查（如已完成项目重启后历史运行核对），需用户拍板时返回 `user_decision_required`。
+- [x] **2A. 新增高层业务工具（保留旧底层工具兼容）**
+  - 结合 `1E` 的 Strict Schema 实测结论，在 [packages/hana-math/workflow-tools.mjs](../packages/hana-math/workflow-tools.mjs) 按窄参数面（每工具 7 参数、原生全递归 Strict Schema）实现 `start_refinement`、`submit_refinement_review`、`create_paper_from_artifact` 并在 [packages/hana-math/index.js](../packages/hana-math/index.js) 注册（透传 `delegate(() => projects.proofArtifacts)`），基于 `1C` 幂等底座自动处理安全确定的前置状态检查（重启后先只读 `reconcile_runs(mode: "inspect")`，仅当 `allSettled: true` 才 `apply`；有未终结运行或缺规范证明时返回 `user_decision_required`）。
   - 保留既有底层工具与历史 Main 会话 `setActiveTools` 恢复兼容，不破坏现有角色卡。
-  - **验收**：高层业务工具端到端回归（含已完成项目重启后发起精炼自动核对恢复）+ 历史 Main 恢复就绪测试 + 工具描述预算门禁全绿。
+  - **验收**：[tests/agent-ergonomics-wave2.test.mjs](../tests/agent-ergonomics-wave2.test.mjs) 高层业务工具端到端回归（含已完成项目重启后安全自动核对 vs 未终结拦截、代理委托与 R4 脱敏）+ [tests/project-main-session.test.mjs](../tests/project-main-session.test.mjs) 历史 Main 恢复就绪测试 + [tests/contract-budget-and-hygiene.test.mjs](../tests/contract-budget-and-hygiene.test.mjs) 38 工具描述预算门禁全绿。
 
-- [ ] **2B. 短 ID 解析、列表分页裁剪与默认业务摘要**
-  - 在 `packages/hana-math/` 新建 `id-resolver.mjs`，统一支持项目/分支/任务/Artifact/论文/提案唯一前缀解析（歧义返回候选列表；写操作先转唯一完整 ID）。
-  - 为 `list` 类接口补齐 `query`、`fields`、`limit`、`cursor`；写/启动接口默认返回精简业务摘要，`detail: "full"` 按需展开完整诊断。
-  - **验收**：短 ID 唯一/歧义/空匹配单测 + 分页裁剪与摘要体积对比回归。
+- [x] **2B. 短 ID 解析、列表分页裁剪与默认业务摘要**
+  - 在 [packages/hana-math/id-resolver.mjs](../packages/hana-math/id-resolver.mjs) 实现 `resolveShortId`（精确匹配优先 + $\ge 4$ 有效字符唯一前缀展开、歧义报 `ID_AMBIGUOUS` 并返回候选、写前强制展开为规范完整 ID）、`queryListItems`（不透明游标防篡改）与 `summarizeWorkflowResult`。
+  - 为 `projects.list`、`proofArtifacts.list`、`proofRefinement.listBranches/listTasks`、`paperService.list/listProposals` 以及 `math_project(list)`、`math_proof_refinement(branch_list/task_list)`、`math_paper(list/list_proposals)` 补齐 `query`、`fields`、`limit`、`cursor`；高层写/启动接口默认返回 `detail: "summary"` 精简业务摘要，`detail: "full"` 按需展开完整诊断。
+  - **验收**：短 ID 唯一/歧义/过短/空匹配单测 + 全列表接口分页裁剪与摘要体积对比回归全绿。
 
-- [ ] **2C. 补齐 4 套官方专属 Skill 并纳入全量契约测试**
-  - 补齐 `research-studio`、`proof-artifacts`、`proof-refinement`（含 11 步标准流与看板确认边界）、`research-diagnostics` 4 套 Skill，全部接入 `skill-contract.test.mjs`。
-  - **验收**：5 套 Skill 全部示例 100% 通过契约测试；通用 Agent 零源码读取黑盒跑通主流程。
+- [x] **2C. 补齐 4 套官方专属 Skill 并纳入全量契约测试**
+  - 在 `packages/hana-math/skills/` 补齐 `research-studio`、`proof-artifacts`、`proof-refinement`（含 11 步标准流与看板确认边界）、`research-diagnostics` 4 套 Skill，与 `paper-studio` 一并接入 [tests/skill-contract.test.mjs](../tests/skill-contract.test.mjs) 零补空全量契约测试。
+  - **验收**：5 套官方 Skill + 6 套角色 Skill 全部具体 JSON 示例未经补空 100% 通过 Draft 2020-12 Schema 与真实业务服务校验。
 
 ---
 

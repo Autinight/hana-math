@@ -1,0 +1,258 @@
+// Unified Short ID Resolver, Deterministic List Filtering/Projection/Paging,
+// and Compact Write-Summary Helpers (Wave 2B — v1.1 P1).
+//
+// Safety invariants:
+// - Zero fuzzy guessing: only exact match OR unique prefix match (>= minPrefixLength chars).
+// - Ambiguous prefixes ALWAYS fail closed with ID_AMBIGUOUS and candidate list.
+// - Write operations MUST resolve any short ID to its canonical full ID BEFORE persisting.
+// - Opaque cursors reject malformed/tampered inputs with LIST_CURSOR_INVALID.
+
+const KNOWN_PREFIX_RE = /^(?:project|rb|rt|pa|paper|prp|sg|run|goal)-/;
+const SHORT_ID_SAFE_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,95}$/;
+
+function fail(code, message, details = null) {
+  const err = new Error(message || code);
+  err.code = code;
+  if (details) err.details = details;
+  return err;
+}
+
+function check(ok, code, message, details = null) {
+  if (!ok) throw fail(code, message, details);
+}
+
+/**
+ * Resolve a full ID or unique short prefix/body fragment against a candidate list of canonical IDs.
+ * Examples:
+ *   resolveShortId('a01d', ['project-a01d4f2c-...']) -> { id: 'project-a01d4f2c-...', matchedBy: 'unique_prefix' }
+ *   resolveShortId('rb-3148', ['rb-314843352764'])   -> { id: 'rb-314843352764', matchedBy: 'unique_prefix' }
+ */
+export function resolveShortId(rawInput, candidates = [], {
+  entityType = 'entity',
+  minPrefixLength = 4,
+  exactOnly = false,
+} = {}) {
+  check(typeof rawInput === 'string' && rawInput.trim().length > 0 && SHORT_ID_SAFE_RE.test(rawInput.trim()),
+    'ID_INVALID_FORMAT', `Invalid ${entityType} identifier format.`);
+  const query = rawInput.trim();
+  const uniqueIds = [...new Set(
+    (Array.isArray(candidates) ? candidates : [])
+      .filter((c) => typeof c === 'string' && c.length > 0),
+  )];
+
+  // 1. Exact match always wins deterministically
+  if (uniqueIds.includes(query)) {
+    return { ok: true, id: query, matchedBy: 'exact', input: query };
+  }
+
+  if (exactOnly) {
+    throw fail('ID_NOT_FOUND', `No ${entityType} found matching "${query}".`, { entityType });
+  }
+
+  const normalizedQuery = query.toLowerCase();
+  const strippedQuery = normalizedQuery.replace(KNOWN_PREFIX_RE, '');
+  const effectiveLen = strippedQuery.length;
+  if (strippedQuery.length < minPrefixLength) {
+    throw fail('ID_NOT_FOUND',
+      `Short ${entityType} prefix "${query}" is too short (minimum ${minPrefixLength} significant characters) and did not exactly match any ${entityType}.`,
+      { entityType });
+  }
+
+  const matches = [];
+  for (const id of uniqueIds) {
+    const lowerId = id.toLowerCase();
+    const lowerBody = lowerId.replace(KNOWN_PREFIX_RE, '');
+    const fullPrefixMatch = lowerId.startsWith(normalizedQuery);
+    const bodyPrefixMatch = !KNOWN_PREFIX_RE.test(normalizedQuery)
+      && normalizedQuery.length >= minPrefixLength
+      && lowerBody.startsWith(normalizedQuery);
+    if (fullPrefixMatch || bodyPrefixMatch) {
+      matches.push(id);
+    }
+  }
+
+  if (matches.length === 1) {
+    return {
+      ok: true,
+      id: matches[0],
+      matchedBy: 'unique_prefix',
+      input: query,
+      prefixLength: effectiveLen,
+    };
+  }
+  if (matches.length > 1) {
+    throw fail(
+      'ID_AMBIGUOUS',
+      `Ambiguous ${entityType} prefix "${query}" matched ${matches.length} candidates; provide a longer prefix or full ID.`,
+      { entityType, candidates: matches.slice(0, 16) },
+    );
+  }
+  throw fail('ID_NOT_FOUND', `No ${entityType} found matching "${query}".`, { entityType });
+}
+
+function encodeCursor(offset) {
+  return Buffer.from(JSON.stringify({ v: 1, o: offset }), 'utf8').toString('base64url');
+}
+
+function decodeCursor(raw) {
+  if (raw === undefined || raw === null || raw === '') return 0;
+  check(typeof raw === 'string' && raw.length <= 128 && /^[A-Za-z0-9_-]+$/.test(raw),
+    'LIST_CURSOR_INVALID', 'Invalid pagination cursor format.');
+  let parsed;
+  try {
+    parsed = JSON.parse(Buffer.from(raw, 'base64url').toString('utf8'));
+  } catch {
+    throw fail('LIST_CURSOR_INVALID', 'Malformed pagination cursor.');
+  }
+  check(parsed && typeof parsed === 'object' && parsed.v === 1 && Number.isInteger(parsed.o) && parsed.o >= 0,
+    'LIST_CURSOR_INVALID', 'Invalid pagination cursor payload.');
+  return parsed.o;
+}
+
+function collectSearchText(item, searchKeys) {
+  if (!item || typeof item !== 'object') return '';
+  const parts = [];
+  for (const key of searchKeys) {
+    const val = item[key];
+    if (typeof val === 'string') parts.push(val);
+    else if (Array.isArray(val)) {
+      for (const el of val) {
+        if (typeof el === 'string') parts.push(el);
+      }
+    }
+  }
+  return parts.join(' ').toLowerCase();
+}
+
+function detectPrimaryIdKey(item) {
+  if (Object.hasOwn(item, 'proposalId')) return 'proposalId';
+  if (Object.hasOwn(item, 'paperId')) return 'paperId';
+  if (Object.hasOwn(item, 'artifactId')) return 'artifactId';
+  if (Object.hasOwn(item, 'branchId') && Object.hasOwn(item, 'taskId')) return 'taskId';
+  if (Object.hasOwn(item, 'branchId')) return 'branchId';
+  if (Object.hasOwn(item, 'projectId')) return 'projectId';
+  if (Object.hasOwn(item, 'taskId')) return 'taskId';
+  if (Object.hasOwn(item, 'id')) return 'id';
+  return null;
+}
+
+function projectItem(item, fields, primaryIdKey = null) {
+  if (!Array.isArray(fields) || fields.length === 0) return item;
+  if (!item || typeof item !== 'object') return item;
+  const out = {};
+  const wanted = new Set(fields.filter((f) => typeof f === 'string' && f.length > 0));
+  const idKey = (primaryIdKey && Object.hasOwn(item, primaryIdKey)) ? primaryIdKey : detectPrimaryIdKey(item);
+  if (idKey) out[idKey] = item[idKey];
+  for (const key of wanted) {
+    if (Object.hasOwn(item, key)) out[key] = item[key];
+  }
+  return out;
+}
+
+/**
+ * Filter, paginate, and project any list of domain records deterministically.
+ * When none of query/fields/limit/cursor are supplied, preserves all items unchanged.
+ */
+export function queryListItems(items = [], {
+  query = null,
+  fields = null,
+  limit = null,
+  cursor = null,
+  searchKeys = ['projectId', 'branchId', 'taskId', 'artifactId', 'paperId', 'proposalId', 'id', 'title', 'name', 'objective', 'status', 'targetStatement', 'motivation'],
+} = {}) {
+  const list = Array.isArray(items) ? items : [];
+  if (query !== undefined && query !== null) {
+    check(typeof query === 'string' && query.length <= 256, 'LIST_QUERY_INVALID', 'query must be a string (<=256 chars)');
+  }
+  if (fields !== undefined && fields !== null) {
+    check(Array.isArray(fields) && fields.length <= 32 && fields.every((f) => typeof f === 'string' && /^[A-Za-z0-9_]{1,64}$/.test(f)),
+      'LIST_FIELDS_INVALID', 'fields must be an array of valid field names');
+  }
+  if (limit !== undefined && limit !== null) {
+    check(Number.isInteger(limit) && limit >= 1 && limit <= 100, 'LIST_LIMIT_INVALID', 'limit must be an integer between 1 and 100');
+  }
+
+  const needle = typeof query === 'string' && query.trim() ? query.trim().toLowerCase() : null;
+  const filtered = needle
+    ? list.filter((item) => collectSearchText(item, searchKeys).includes(needle))
+    : list;
+
+  const total = filtered.length;
+  const offset = decodeCursor(cursor);
+  const hasPaging = (limit !== undefined && limit !== null) || (cursor !== undefined && cursor !== null && cursor !== '');
+  const pageSize = hasPaging ? (limit ?? 50) : total;
+  const sliced = hasPaging ? filtered.slice(offset, offset + pageSize) : filtered;
+  const nextOffset = offset + sliced.length;
+  const hasMore = hasPaging && nextOffset < total;
+  const projected = Array.isArray(fields) && fields.length > 0
+    ? sliced.map((item) => projectItem(item, fields))
+    : sliced;
+
+  return {
+    items: projected,
+    total,
+    count: projected.length,
+    hasMore,
+    nextCursor: hasMore ? encodeCursor(nextOffset) : null,
+  };
+}
+
+/**
+ * Format compact default business summaries for high-level write operations (`detail: "summary"`),
+ * or return the full diagnostic payload when `detail: "full"`.
+ */
+export function summarizeWorkflowResult(kind, payload, detail = 'summary') {
+  if (detail === 'full') return payload;
+  if (kind === 'start_refinement') {
+    return {
+      ok: true,
+      projectId: payload.projectId,
+      baseArtifactId: payload.baseArtifactId,
+      branchId: payload.branchId,
+      taskId: payload.taskId,
+      workerId: payload.workerId,
+      runId: payload.runId,
+      runState: payload.runState,
+      ...(payload.reconciledHistory ? { reconciledHistory: true } : {}),
+      ...(payload.idempotentReplay ? { idempotentReplay: true } : {}),
+      ...(payload.recoveredFromCrash ? { recoveredFromCrash: true } : {}),
+      nextStep: 'Wait for the refinement worker to finish and submit verified candidate facts, then call submit_refinement_review.',
+    };
+  }
+  if (kind === 'submit_refinement_review') {
+    return {
+      ok: true,
+      projectId: payload.projectId,
+      branchId: payload.branchId,
+      taskId: payload.taskId,
+      status: payload.status,
+      reviewId: payload.reviewId,
+      reviewDigest: payload.reviewDigest,
+      concludingFactId: payload.concludingFactId ?? null,
+      metrics: payload.metrics ?? null,
+      prunedCount: payload.prunedCount ?? 0,
+      requiresUserApproval: true,
+      nextStep: 'Review the Proof Diff in the Research Dashboard and explicitly confirm Merge & Promote or Save Alternative.',
+    };
+  }
+  if (kind === 'create_paper_from_artifact') {
+    return {
+      ok: true,
+      paperId: payload.paperId,
+      title: payload.title,
+      projectId: payload.projectId,
+      artifactId: payload.artifactId,
+      artifactDisplayVersion: payload.artifactDisplayVersion ?? null,
+      closureSize: payload.closureSize ?? 0,
+      latestVersion: payload.latestVersion ?? 'v1',
+      autoDraft: payload.autoDraft !== false,
+      editorSessionId: payload.editorSession?.sessionId ?? null,
+      ...(payload.idempotentReplay ? { idempotentReplay: true } : {}),
+      ...(payload.recoveredFromCrash ? { recoveredFromCrash: true } : {}),
+      nextStep: payload.editorSession?.sessionId
+        ? 'Paper workspace and paper-editor session are ready; monitor progress via math_paper(action:"status") or the Research Dashboard Papers tab.'
+        : 'Paper workspace created; call math_paper(action:"resume") when ready to launch the paper-editor session.',
+    };
+  }
+  return payload;
+}

@@ -34,6 +34,7 @@ import { DEFAULT_PROJECT_WORKERS, MAX_PROJECT_WORKERS, PROJECT_WORKER_IDS, isPro
 import { extractCanonicalStatement } from './paper-studio/paper-source-reader.mjs';
 import { formatResearchNarrative, RESEARCH_NARRATIVE_FILENAME } from './paper-studio/project-read-query.mjs';
 import { createIdempotencyStore, normalizeIdempotencyKey } from './idempotency-store.mjs';
+import { queryListItems } from './id-resolver.mjs';
 import {
   REFERENCE_READ_TOOL,
   normalizeReferenceProjects,
@@ -3409,13 +3410,38 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
     }
     return queueCore(p, name, args, ctx, true);
   }
-  async function list(ctx) {
+  async function list(ctx, options = null) {
     invocation(ctx); const prefetchedOwn = await ownSessions();
+    const hasQueryOpts = options && typeof options === 'object'
+      && (options.query !== undefined || options.fields !== undefined || options.limit !== undefined || options.cursor !== undefined);
     const entries = await Promise.all([...projects.values()].map(async p => {
-      try { await authorize(p, ctx, false, () => {}, { prefetchedOwn }); return view(p); }
-      catch (error) { if (!['PROJECT_OWNER_DENIED', 'PROJECT_MAIN_DENIED'].includes(error.code)) throw error; return null; }
+      try {
+        await authorize(p, ctx, false, () => {}, { prefetchedOwn });
+        const row = view(p);
+        if (hasQueryOpts && typeof p.meta.title === 'string' && !Object.hasOwn(row, 'title')) {
+          row.title = p.meta.title;
+        }
+        return row;
+      } catch (error) {
+        if (!['PROJECT_OWNER_DENIED', 'PROJECT_MAIN_DENIED'].includes(error.code)) throw error;
+        return null;
+      }
     }));
-    return { projects: entries.filter(Boolean) };
+    const visible = entries.filter(Boolean);
+    if (!hasQueryOpts) return { projects: visible };
+    const paged = queryListItems(visible, {
+      query: options.query ?? null,
+      fields: options.fields ?? null,
+      limit: options.limit ?? null,
+      cursor: options.cursor ?? null,
+      searchKeys: ['projectId', 'title', 'state', 'problem'],
+    });
+    return {
+      projects: paged.items,
+      total: paged.total,
+      hasMore: paged.hasMore,
+      nextCursor: paged.nextCursor,
+    };
   }
   // Load a project's Core journal and paper targets only when an authorized
   // caller actually requests this project. Empty maps before this read are
@@ -4993,7 +5019,13 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
       });
     }
     if (action === 'branch_list') {
-      return await proofRefinement.listBranches({ projectId });
+      return await proofRefinement.listBranches({
+        projectId,
+        query: args.query ?? null,
+        fields: args.fields ?? null,
+        limit: args.limit ?? null,
+        cursor: args.cursor ?? null,
+      });
     }
     if (action === 'branch_get') {
       return await proofRefinement.getBranch({ projectId, branchId: args.branchId });
@@ -5025,6 +5057,10 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
         projectId,
         branchId: args.branchId ?? null,
         status: args.status ?? null,
+        query: args.query ?? null,
+        fields: args.fields ?? null,
+        limit: args.limit ?? null,
+        cursor: args.cursor ?? null,
       });
     }
     if (action === 'task_get') {

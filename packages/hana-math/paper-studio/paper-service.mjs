@@ -31,6 +31,7 @@ import {
   validateProposalId,
 } from './refinement-proposals.mjs';
 import { createIdempotencyStore, normalizeIdempotencyKey } from '../idempotency-store.mjs';
+import { queryListItems } from '../id-resolver.mjs';
 
 const isPlainObject = value => value !== null && typeof value === 'object' && !Array.isArray(value);
 
@@ -725,7 +726,20 @@ export function createPaperService(sdk, {
         updatedAt: meta.updatedAt,
       };
     }));
-    return { ok: true, count: items.length, papers: items };
+    const page = queryListItems(items, {
+      query: args?.query ?? null,
+      fields: args?.fields ?? null,
+      limit: args?.limit ?? null,
+      cursor: args?.cursor ?? null,
+    });
+    return {
+      ok: true,
+      count: page.count,
+      total: page.total,
+      hasMore: page.hasMore,
+      nextCursor: page.nextCursor,
+      papers: page.items,
+    };
   }
 
   async function status(args = {}) {
@@ -985,7 +999,21 @@ export function createPaperService(sdk, {
       const pid = validatePaperId(args.paperId);
       await store.readPaperMeta(pid);
       const proposals = await store.readProposals(pid);
-      return { ok: true, paperId: pid, count: proposals.length, proposals };
+      const page = queryListItems(proposals, {
+        query: args.query ?? null,
+        fields: args.fields ?? null,
+        limit: args.limit ?? null,
+        cursor: args.cursor ?? null,
+      });
+      return {
+        ok: true,
+        paperId: pid,
+        count: page.count,
+        total: page.total,
+        hasMore: page.hasMore,
+        nextCursor: page.nextCursor,
+        proposals: page.items,
+      };
     }
     const papers = await store.listPapers({ includeArchived: Boolean(args.includeArchived) });
     const all = [];
@@ -994,7 +1022,20 @@ export function createPaperService(sdk, {
       all.push(...listForPaper);
     }
     all.sort((a, b) => String(b.createdAt || '').localeCompare(String(a.createdAt || '')));
-    return { ok: true, count: all.length, proposals: all };
+    const page = queryListItems(all, {
+      query: args.query ?? null,
+      fields: args.fields ?? null,
+      limit: args.limit ?? null,
+      cursor: args.cursor ?? null,
+    });
+    return {
+      ok: true,
+      count: page.count,
+      total: page.total,
+      hasMore: page.hasMore,
+      nextCursor: page.nextCursor,
+      proposals: page.items,
+    };
   }
 
   /**

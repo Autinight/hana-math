@@ -9,6 +9,7 @@ import { EXPLORE_APP_READ_TOOLS } from '../packages/hana-math/explorer-service.m
 import { managedExplorationGuidance } from '../packages/hana-math/native-exploration.mjs';
 import { registerMathResearch } from '../packages/hana-math/research-tools.mjs';
 import { buildPaperToolDefinitions } from '../packages/hana-math/paper-studio/paper-tools.mjs';
+import { buildWorkflowToolDefinitions } from '../packages/hana-math/workflow-tools.mjs';
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const pkgRoot = path.join(repoRoot, 'packages/hana-math');
@@ -134,7 +135,8 @@ test('registered research + paper tool descriptions meet strict byte budgets, En
   await reg.dispose();
 
   const paperDefs = buildPaperToolDefinitions({ handlers: {}, paperService: {} });
-  const allTools = [...registered, ...paperDefs];
+  const workflowDefs = buildWorkflowToolDefinitions({ projects: {}, papers: {} });
+  const allTools = [...registered, ...paperDefs, ...workflowDefs];
 
   let totalDescBytes = 0;
   for (const tool of allTools) {

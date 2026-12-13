@@ -1,0 +1,508 @@
+// Narrow-Parameter High-Level Business Workflow Tools (Wave 2A — v1.1 P1).
+// Sits cleanly atop existing ProjectService, ProofArtifactService, ProofRefinementService,
+// and PaperService WITHOUT altering or breaking legacy low-level tools or historical Main sessions.
+//
+// Each tool exposes only 7 focused parameters and is natively recursive OpenAI Strict Schema
+// compliant (zero 25-null mega-tool bloat). All writes resolve short IDs -> canonical full IDs
+// before persisting, reuse Wave 1 crash-safe idempotency, and obey Wave 1 R4 error redaction.
+
+import { strictifyJsonSchema, validateAgainstRawSchema } from './action-registry.mjs';
+import { classifyToolError } from './error-catalog.mjs';
+import { resolveShortId, summarizeWorkflowResult } from './id-resolver.mjs';
+
+const isPlainObject = (v) => v !== null && typeof v === 'object' && !Array.isArray(v)
+  && [Object.prototype, null].includes(Object.getPrototypeOf(v));
+
+const SPOOF_KEYS = new Set([
+  'sessionId', 'sessionPath', 'agentId', 'callToken', 'ownerPluginId',
+  'scope', 'role', 'cwd', 'readOnly', 'budget',
+]);
+
+const WORKFLOW_HOST_ERROR_KINDS = new Set(['permission', 'context', 'unavailable', 'unsupported', 'timeout', 'aborted', 'invalid', 'conflict', 'host']);
+const WORKFLOW_HOST_OP_RE = /^(?:session|sessions|agent|agents|role|roles|model|models|tool|tools|task|tasks|bus|runtime|resources|storage|documents)[:.][A-Za-z][A-Za-z0-9_.-]{0,48}$/;
+const ABSOLUTE_PATH_RE = /(?:(?:\/[A-Za-z0-9._-]+){2,}|[A-Za-z]:\\[^\s"'`<>]+)/g;
+
+const SAFE_WORKFLOW_EXACT_CODES = new Set([
+  'WORKFLOW_INVALID_INPUT',
+  'WORKFLOW_USER_DECISION_REQUIRED',
+  'REFINEMENT_NO_CANONICAL_ARTIFACT',
+  'PAPER_ROLES_NOT_READY',
+  'PAPER_ARTIFACT_INVALID',
+  'PAPER_ARTIFACT_HASH_MISMATCH',
+  'PAPER_ARTIFACT_HEADLINE_OUT_OF_CLOSURE',
+  'PAPER_INVALID_INPUT',
+  'ID_AMBIGUOUS',
+  'ID_NOT_FOUND',
+  'ID_INVALID_FORMAT',
+  'IDEMPOTENCY_KEY_CONFLICT',
+  'IDEMPOTENCY_INVALID_KEY',
+  'IDEMPOTENCY_IN_PROGRESS',
+  'PROJECT_OWNER_DENIED',
+  'PROJECT_MAIN_DENIED',
+  'PROJECT_HISTORY_UNCONFIRMED',
+  'PROJECT_WORKER_UNSETTLED',
+]);
+const SAFE_WORKFLOW_PREFIXES = ['PROOF_', 'REFINEMENT_'];
+
+function fail(code, message, details = null) {
+  const err = new Error(message || code);
+  err.code = code;
+  if (details) err.details = details;
+  return err;
+}
+
+function check(ok, code, message, details = null) {
+  if (!ok) throw fail(code, message, details);
+}
+
+function reply(payload, isError = false) {
+  return {
+    content: [{ type: 'text', text: JSON.stringify(payload) }],
+    details: payload,
+    ...(isError ? { isError: true } : {}),
+  };
+}
+
+function unpackInvocation(rawArgs, explicitCtx) {
+  if (explicitCtx !== undefined) {
+    if (isPlainObject(rawArgs) && Object.hasOwn(rawArgs, 'context')) {
+      const { context: _ignored, ...input } = rawArgs;
+      return { input, ctx: explicitCtx };
+    }
+    return { input: rawArgs === undefined ? {} : rawArgs, ctx: explicitCtx };
+  }
+  if (isPlainObject(rawArgs) && Object.hasOwn(rawArgs, 'context')) {
+    const { context, ...input } = rawArgs;
+    return { input, ctx: context ?? null };
+  }
+  return { input: rawArgs === undefined ? {} : rawArgs, ctx: null };
+}
+
+function extractSafeHostDiagnostics(error) {
+  if (!error || typeof error !== 'object') return null;
+  const op = Object.getOwnPropertyDescriptor(error, 'operation')?.value;
+  const kind = Object.getOwnPropertyDescriptor(error, 'kind')?.value;
+  const hostOperation = typeof op === 'string' && WORKFLOW_HOST_OP_RE.test(op) ? op : null;
+  const hostKind = typeof kind === 'string' && WORKFLOW_HOST_ERROR_KINDS.has(kind) ? kind : null;
+  if (!hostOperation && !hostKind) return null;
+  return { ...(hostOperation ? { hostOperation } : {}), ...(hostKind ? { hostKind } : {}) };
+}
+
+function workflowErrorReply(error, rawArgs = null) {
+  const code = typeof error?.code === 'string' && /^[A-Z0-9_]{1,96}$/.test(error.code)
+    ? error.code
+    : 'WORKFLOW_FAILED';
+  const classified = classifyToolError(code, { cause: error, args: rawArgs });
+  const host = extractSafeHostDiagnostics(error);
+  const isHostOrFsError = Boolean(host)
+    || code === 'APP_HOST_ERROR'
+    || code.startsWith('HOST_')
+    || Boolean(error && typeof error === 'object' && (Object.hasOwn(error, 'syscall') || Object.hasOwn(error, 'path') || Object.hasOwn(error, 'operation')));
+  let message;
+  if (isHostOrFsError) {
+    message = host?.hostOperation
+      ? `The workflow request failed during Host operation ${host.hostOperation}; no raw Host error details were forwarded.`
+      : (classified.message || 'The workflow request failed due to a Host or storage error.');
+  } else if (
+    (SAFE_WORKFLOW_EXACT_CODES.has(code) || SAFE_WORKFLOW_PREFIXES.some((p) => code.startsWith(p)))
+    && typeof error?.message === 'string' && error.message.trim()
+  ) {
+    message = error.message.replace(ABSOLUTE_PATH_RE, '<redacted-path>').replace(/[\r\n]+/g, ' ').trim().slice(0, 512);
+  } else {
+    message = classified.message || 'The workflow request did not complete.';
+  }
+  return reply({
+    ok: false,
+    error: {
+      code,
+      category: classified.category,
+      retryable: classified.retryable,
+      message,
+      ...(classified.recovery ? { recovery: classified.recovery } : {}),
+      ...(classified.details ? { details: classified.details } : {}),
+      ...(host || {}),
+    },
+  }, true);
+}
+
+const FID_PATTERN = '^[a-f0-9]{16}$';
+const SHORT_ID_PATTERN = '^[A-Za-z0-9][A-Za-z0-9._-]{0,95}$';
+const WORKFLOW_IDEM_PATTERN = '^[A-Za-z0-9][A-Za-z0-9._:@/-]{0,95}$';
+
+const START_REFINEMENT_RAW_SCHEMA = {
+  type: 'object',
+  additionalProperties: false,
+  required: ['projectId', 'objective'],
+  properties: {
+    projectId: { type: 'string', minLength: 1, maxLength: 96, pattern: SHORT_ID_PATTERN },
+    baseArtifactId: { type: 'string', minLength: 1, maxLength: 96, pattern: SHORT_ID_PATTERN },
+    objective: { type: 'string', minLength: 1, maxLength: 4096 },
+    workerTask: { type: 'string', minLength: 1, maxLength: 65536 },
+    type: { type: 'string', enum: ['replace', 'bypass', 'consolidate', 'rebuild'] },
+    idempotencyKey: { type: 'string', pattern: WORKFLOW_IDEM_PATTERN },
+    detail: { type: 'string', enum: ['summary', 'full'] },
+  },
+};
+
+const SUBMIT_REFINEMENT_REVIEW_RAW_SCHEMA = {
+  type: 'object',
+  additionalProperties: false,
+  required: ['projectId', 'branchId', 'taskId', 'candidateRootFactIds'],
+  properties: {
+    projectId: { type: 'string', minLength: 1, maxLength: 96, pattern: SHORT_ID_PATTERN },
+    branchId: { type: 'string', minLength: 1, maxLength: 96, pattern: SHORT_ID_PATTERN },
+    taskId: { type: 'string', minLength: 1, maxLength: 96, pattern: SHORT_ID_PATTERN },
+    candidateRootFactIds: { type: 'array', minItems: 1, maxItems: 64, items: { type: 'string', pattern: FID_PATTERN } },
+    concludingFactId: { type: 'string', pattern: FID_PATTERN },
+    replacementMap: {
+      type: 'array',
+      maxItems: 128,
+      items: {
+        type: 'object',
+        additionalProperties: false,
+        required: ['oldFactId', 'newFactId'],
+        properties: {
+          oldFactId: { type: 'string', pattern: FID_PATTERN },
+          newFactId: { type: 'string', pattern: FID_PATTERN },
+          relation: { type: 'string', enum: ['exact', 'stronger', 'contextual', 'incompatible'] },
+          newAssumptions: { type: 'array', maxItems: 32, items: { type: 'string', minLength: 1, maxLength: 1024 } },
+          assumptionsConfirmed: { type: 'boolean' },
+          downstreamRebuiltFactIds: { type: 'array', maxItems: 64, items: { type: 'string', pattern: FID_PATTERN } },
+          note: { type: 'string', maxLength: 2048 },
+        },
+      },
+    },
+    detail: { type: 'string', enum: ['summary', 'full'] },
+  },
+};
+
+const CREATE_PAPER_FROM_ARTIFACT_RAW_SCHEMA = {
+  type: 'object',
+  additionalProperties: false,
+  required: ['projectId'],
+  properties: {
+    projectId: { type: 'string', minLength: 1, maxLength: 96, pattern: SHORT_ID_PATTERN },
+    artifactId: { type: 'string', minLength: 1, maxLength: 96, pattern: SHORT_ID_PATTERN },
+    title: { type: 'string', minLength: 1, maxLength: 256 },
+    brief: { type: 'string', maxLength: 32768 },
+    autoDraft: { type: 'boolean' },
+    idempotencyKey: { type: 'string', pattern: WORKFLOW_IDEM_PATTERN },
+    detail: { type: 'string', enum: ['summary', 'full'] },
+  },
+};
+
+async function resolveProjectIdFromService(projects, rawProjectId, ctx) {
+  let listed = null;
+  if (typeof projects?.list === 'function') {
+    try {
+      listed = await projects.list(ctx);
+    } catch {
+      listed = null;
+    }
+  }
+  if (/^project-[a-z0-9][a-z0-9-]{0,59}$/.test(rawProjectId)) {
+    if (listed) {
+      const ids = (listed?.projects || []).map((p) => p?.projectId).filter(Boolean);
+      if (ids.includes(rawProjectId)) return rawProjectId;
+      if (ids.length > 0) {
+        return resolveShortId(rawProjectId, ids, { entityType: 'project' }).id;
+      }
+    }
+    return rawProjectId;
+  }
+  check(listed !== null, 'WORKFLOW_INVALID_INPUT', 'Cannot resolve short projectId without project listing');
+  const ids = (listed?.projects || []).map((p) => p?.projectId).filter(Boolean);
+  return resolveShortId(rawProjectId, ids, { entityType: 'project' }).id;
+}
+
+async function resolveArtifactFromProject(proofArtifacts, projectId, rawArtifactId) {
+  check(proofArtifacts && typeof proofArtifacts.list === 'function',
+    'PROOF_ARTIFACT_UNAVAILABLE', 'ProofArtifactService is not available');
+  const listed = await proofArtifacts.list({ projectId, refreshValidity: true });
+  const artifacts = Array.isArray(listed?.artifacts) ? listed.artifacts : [];
+  if (rawArtifactId) {
+    const resolvedId = resolveShortId(rawArtifactId, artifacts.map((a) => a.artifactId), { entityType: 'artifact' }).id;
+    const full = await proofArtifacts.get({ projectId, artifactId: resolvedId, refreshValidity: true });
+    return full.artifact;
+  }
+  if (!listed?.canonicalArtifactId) {
+    const validIds = artifacts
+      .filter((a) => a.currentValidity?.status === 'valid')
+      .map((a) => a.artifactId);
+    throw fail(
+      'REFINEMENT_NO_CANONICAL_ARTIFACT',
+      'Project has no Canonical Proof Artifact yet. Extract a Proof Artifact or specify baseArtifactId/artifactId explicitly.',
+      { candidates: validIds, reason: 'canonical_artifact_missing' },
+    );
+  }
+  const full = await proofArtifacts.get({ projectId, artifactId: listed.canonicalArtifactId, refreshValidity: true });
+  return full.artifact;
+}
+
+/**
+ * Safely settle purely terminal historical runs after an App restart on a non-active project.
+ * Runs read-only `reconcile_runs(mode:"inspect")` FIRST and ONLY calls `apply` when inspect
+ * confirms every historical run is already cleanly settled (zero active/ambiguous runs).
+ */
+async function trySafeHistoryReconcile(projects, projectId, ctx) {
+  if (typeof projects?.reconcileRuns !== 'function') return false;
+  const inspected = await projects.reconcileRuns({ projectId, mode: 'inspect' }, ctx);
+  const runs = Array.isArray(inspected?.runs) ? inspected.runs : [];
+  if (runs.length === 0) return false;
+  const allSafeToApply = inspected?.allSettled === true
+    && runs.every((r) => r?.settled === true);
+  if (!allSafeToApply) {
+    throw fail(
+      'WORKFLOW_USER_DECISION_REQUIRED',
+      'Project has active or unsettled historical runs that require explicit user inspection via math_project(reconcile_runs, mode:"inspect") before starting refinement.',
+      { reason: 'unsettled_historical_runs' },
+    );
+  }
+  await projects.reconcileRuns({ projectId, mode: 'apply' }, ctx);
+  return true;
+}
+
+function assertNoSpoofKeys(input) {
+  if (!isPlainObject(input)) return;
+  for (const key of Object.keys(input)) {
+    check(!SPOOF_KEYS.has(key), 'WORKFLOW_INVALID_INPUT', `Forbidden identity/authority parameter "${key}"`);
+  }
+}
+
+/** Build the 3 narrow, recursive Strict Schema high-level workflow tool definitions. */
+export function buildWorkflowToolDefinitions({ projects, proofArtifacts = projects?.proofArtifacts, papers } = {}) {
+  const defs = [
+    {
+      name: 'start_refinement',
+      description: 'High-level workflow: prepare project, create/reuse refinement branch+task, start worker.',
+      rawSchema: START_REFINEMENT_RAW_SCHEMA,
+      parameters: strictifyJsonSchema(START_REFINEMENT_RAW_SCHEMA),
+      execute: async (rawArgs, explicitCtx) => {
+        const { input, ctx } = unpackInvocation(rawArgs, explicitCtx);
+        let cleaned = null;
+        try {
+          assertNoSpoofKeys(input);
+          cleaned = validateAgainstRawSchema(input, START_REFINEMENT_RAW_SCHEMA, {
+            fieldPath: 'start_refinement',
+            errorCode: 'WORKFLOW_INVALID_INPUT',
+          });
+          check(projects && typeof projects.refinement === 'function', 'WORKFLOW_UNAVAILABLE', 'Project refinement service unavailable');
+
+          const projectId = await resolveProjectIdFromService(projects, cleaned.projectId, ctx);
+          const baseArtifact = await resolveArtifactFromProject(proofArtifacts, projectId, cleaned.baseArtifactId ?? null);
+          check(baseArtifact?.currentValidity?.status === 'valid',
+            'REFINEMENT_BASELINE_INVALID',
+            `Selected baseline artifact ${baseArtifact?.artifactId || ''} is not currently valid.`);
+
+          const idemBase = cleaned.idempotencyKey ?? null;
+          const branchName = `Refinement: ${cleaned.objective.slice(0, 72)}`;
+          const taskType = cleaned.type || 'bypass';
+          const workerTask = cleaned.workerTask || cleaned.objective;
+
+          let reconciledHistory = false;
+          const runStepWithSafeReconcile = async (fn) => {
+            try {
+              return await fn();
+            } catch (err) {
+              if ((err?.code === 'PROJECT_HISTORY_UNCONFIRMED' || err?.code === 'PROJECT_WORKER_UNSETTLED') && !reconciledHistory) {
+                reconciledHistory = await trySafeHistoryReconcile(projects, projectId, ctx);
+                if (reconciledHistory) return await fn();
+              }
+              throw err;
+            }
+          };
+
+          const branchRes = await runStepWithSafeReconcile(() => projects.refinement({
+            action: 'branch_create',
+            projectId,
+            baseArtifactId: baseArtifact.artifactId,
+            name: branchName,
+            objective: cleaned.objective,
+            ...(idemBase ? { idempotencyKey: `${idemBase}:branch` } : {}),
+          }, ctx));
+
+          const taskRes = await runStepWithSafeReconcile(() => projects.refinement({
+            action: 'task_create',
+            projectId,
+            branchId: branchRes.branch.branchId,
+            type: taskType,
+            objective: cleaned.objective,
+            ...(idemBase ? { idempotencyKey: `${idemBase}:task` } : {}),
+          }, ctx));
+
+          const workerRes = await runStepWithSafeReconcile(() => projects.refinement({
+            action: 'run_worker',
+            projectId,
+            branchId: branchRes.branch.branchId,
+            taskId: taskRes.task.taskId,
+            workerTask,
+            ...(idemBase ? { idempotencyKey: `${idemBase}:worker` } : {}),
+          }, ctx));
+
+          const fullResult = {
+            ok: true,
+            projectId,
+            baseArtifactId: baseArtifact.artifactId,
+            branchId: branchRes.branch.branchId,
+            taskId: taskRes.task.taskId,
+            workerId: workerRes.workerId,
+            runId: workerRes.run?.runId ?? null,
+            runState: workerRes.run?.state ?? null,
+            reconciledHistory,
+            idempotentReplay: Boolean(branchRes.idempotentReplay || taskRes.idempotentReplay || workerRes.idempotentReplay),
+            recoveredFromCrash: Boolean(branchRes.recoveredFromCrash || taskRes.recoveredFromCrash || workerRes.recoveredFromCrash),
+            branch: branchRes.branch,
+            task: taskRes.task,
+            run: workerRes.run,
+          };
+          return reply(summarizeWorkflowResult('start_refinement', fullResult, cleaned.detail || 'summary'));
+        } catch (err) {
+          return workflowErrorReply(err, cleaned || input);
+        }
+      },
+    },
+    {
+      name: 'submit_refinement_review',
+      description: 'High-level workflow: preflight candidate proof closure and submit for dashboard review.',
+      rawSchema: SUBMIT_REFINEMENT_REVIEW_RAW_SCHEMA,
+      parameters: strictifyJsonSchema(SUBMIT_REFINEMENT_REVIEW_RAW_SCHEMA),
+      execute: async (rawArgs, explicitCtx) => {
+        const { input, ctx } = unpackInvocation(rawArgs, explicitCtx);
+        let cleaned = null;
+        try {
+          assertNoSpoofKeys(input);
+          cleaned = validateAgainstRawSchema(input, SUBMIT_REFINEMENT_REVIEW_RAW_SCHEMA, {
+            fieldPath: 'submit_refinement_review',
+            errorCode: 'WORKFLOW_INVALID_INPUT',
+          });
+          check(projects && typeof projects.refinement === 'function', 'WORKFLOW_UNAVAILABLE', 'Project refinement service unavailable');
+
+          const projectId = await resolveProjectIdFromService(projects, cleaned.projectId, ctx);
+          const branchesRes = await projects.refinement({ action: 'branch_list', projectId }, ctx);
+          const branchId = resolveShortId(
+            cleaned.branchId,
+            (branchesRes?.branches || []).map((b) => b.branchId),
+            { entityType: 'branch' },
+          ).id;
+          const tasksRes = await projects.refinement({ action: 'task_list', projectId, branchId }, ctx);
+          const taskId = resolveShortId(
+            cleaned.taskId,
+            (tasksRes?.tasks || []).map((t) => t.taskId),
+            { entityType: 'task' },
+          ).id;
+
+          const prep = await projects.refinement({
+            action: 'prepare_review',
+            projectId,
+            branchId,
+            taskId,
+            factIds: cleaned.candidateRootFactIds,
+            ...(cleaned.concludingFactId ? { concludingFactId: cleaned.concludingFactId } : {}),
+            ...(cleaned.replacementMap ? { replacementMap: cleaned.replacementMap } : {}),
+          }, ctx);
+
+          const fullResult = {
+            ok: true,
+            projectId,
+            branchId,
+            taskId,
+            status: prep.task?.status || 'review_ready',
+            reviewId: prep.reviewId,
+            reviewDigest: prep.reviewDigest,
+            concludingFactId: prep.candidateReview?.concludingFactId ?? null,
+            metrics: prep.diff?.metrics ?? null,
+            prunedCount: prep.diff?.prunePreview?.prunedFactIds?.length ?? 0,
+            requiresUserApproval: true,
+            diff: prep.diff,
+            candidateReview: prep.candidateReview,
+          };
+          return reply(summarizeWorkflowResult('submit_refinement_review', fullResult, cleaned.detail || 'summary'));
+        } catch (err) {
+          return workflowErrorReply(err, cleaned || input);
+        }
+      },
+    },
+    {
+      name: 'create_paper_from_artifact',
+      description: 'High-level workflow: verify pinned Proof Artifact and create Paper Studio workspace.',
+      rawSchema: CREATE_PAPER_FROM_ARTIFACT_RAW_SCHEMA,
+      parameters: strictifyJsonSchema(CREATE_PAPER_FROM_ARTIFACT_RAW_SCHEMA),
+      execute: async (rawArgs, explicitCtx) => {
+        const { input, ctx } = unpackInvocation(rawArgs, explicitCtx);
+        let cleaned = null;
+        try {
+          assertNoSpoofKeys(input);
+          cleaned = validateAgainstRawSchema(input, CREATE_PAPER_FROM_ARTIFACT_RAW_SCHEMA, {
+            fieldPath: 'create_paper_from_artifact',
+            errorCode: 'WORKFLOW_INVALID_INPUT',
+          });
+          check(papers && typeof papers.create === 'function', 'WORKFLOW_UNAVAILABLE', 'Paper Studio service unavailable');
+
+          const projectId = await resolveProjectIdFromService(projects, cleaned.projectId, ctx);
+          const artifact = await resolveArtifactFromProject(proofArtifacts, projectId, cleaned.artifactId ?? null);
+          check(artifact?.currentValidity?.status === 'valid',
+            'PAPER_ARTIFACT_INVALID',
+            `Pinned Proof Artifact ${artifact?.artifactId || ''} is not currently valid (${artifact?.currentValidity?.status || 'unknown'}).`);
+
+          const autoDraft = cleaned.autoDraft !== false;
+          if (autoDraft && typeof papers.roleStatus === 'function') {
+            const roles = await papers.roleStatus();
+            if (roles && roles.ready === false) {
+              throw fail(
+                'PAPER_ROLES_NOT_READY',
+                `Cannot auto-start Paper Studio drafting; missing configured roles: ${(roles.missingRoles || []).join(', ')}.`,
+                { missingRoles: roles.missingRoles || [] },
+              );
+            }
+          }
+
+          const created = await papers.create({
+            sources: [{
+              projectId,
+              artifactId: artifact.artifactId,
+              artifactContentHash: artifact.contentHash,
+              headlineFactIds: [...(artifact.rootFactIds || [])],
+              ...(artifact.title ? { label: artifact.title.slice(0, 48) } : {}),
+            }],
+            ...(cleaned.title ? { title: cleaned.title } : (artifact.title ? { title: artifact.title } : {})),
+            ...(cleaned.brief !== undefined ? { brief: cleaned.brief } : {}),
+            autoDraft,
+            ...(cleaned.idempotencyKey ? { idempotencyKey: cleaned.idempotencyKey } : {}),
+          }, ctx);
+
+          const fullResult = {
+            ...created,
+            projectId,
+            artifactId: artifact.artifactId,
+            artifactDisplayVersion: artifact.displayVersion ?? null,
+          };
+          return reply(summarizeWorkflowResult('create_paper_from_artifact', fullResult, cleaned.detail || 'summary'));
+        } catch (err) {
+          return workflowErrorReply(err, cleaned || input);
+        }
+      },
+    },
+  ];
+  return defs.map(({ rawSchema: _raw, ...pub }) => pub);
+}
+
+/** Register the 3 narrow workflow tools on sdk.tools, returning an async disposer. */
+export async function registerWorkflowTools(sdk, { projects, proofArtifacts = projects?.proofArtifacts, papers } = {}) {
+  const defs = buildWorkflowToolDefinitions({ projects, proofArtifacts, papers });
+  const receipts = [];
+  try {
+    for (const def of defs) {
+      receipts.push(await sdk.tools.register(def));
+    }
+  } catch (error) {
+    for (const r of receipts.reverse()) {
+      await Promise.resolve().then(() => (typeof r?.disposeAsync === 'function' ? r.disposeAsync() : r?.())).catch(() => {});
+    }
+    throw error;
+  }
+  return async function dispose() {
+    for (const r of receipts.splice(0).reverse()) {
+      await Promise.resolve().then(() => (typeof r?.disposeAsync === 'function' ? r.disposeAsync() : r?.())).catch(() => {});
+    }
+  };
+}

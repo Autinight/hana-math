@@ -1,0 +1,61 @@
+---
+name: research-studio
+description: Create, list, filter, inspect, pause, and monitor Hana Math mathematical research projects and Goals using math_project and math_goal. Use whenever the user asks to start a new math research project, check project progress, list or search projects, pause/resume a Goal, or manage project workers and references.
+---
+
+# Hana Math Research Studio 助手操作指南
+
+Research Studio 用于管理自主数学研究项目（Fact Graph、Subgoal DAG、异构多 Worker 与受控 Goal 调度）。
+
+## 核心规则（务必遵守）
+
+1. **创建前检查角色与偏好**：首次创建研究项目前，调用 `math_context` 检查角色模型配置，并可调用 `math_project` 的 `operator_read` 读取默认研究偏好。
+2. **不要在创建者会话中调用底层 Worker 启动**：`math_project` 的 `create` 默认自动启动 Goal（`startGoal: true`）并由项目绑定的 Main 自主调度 Worker；创建者会话**不要**手动调用 `math_assign`、`worker_models` 或 `start`。
+3. **写论文请走 Paper Studio**：完成研究或提取 Proof Artifact 后，使用 `create_paper_from_artifact` 或 `math_paper`（见 `proof-artifacts` 与 `paper-studio` Skill），不要使用已退役的旧版论文流程。
+4. **善用列表过滤与字段裁剪**：查看大量项目时，优先使用 `query`、`fields`、`limit`、`cursor` 控制返回体积，避免刷爆上下文窗口。
+
+## 常用操作与标准调用示例
+
+### 1. 过滤、裁剪并分页列出研究项目
+
+使用 `math_project`：
+```json
+{
+  "action": "list",
+  "query": "Synthetic",
+  "fields": ["projectId", "title", "state"],
+  "limit": 10
+}
+```
+- 若返回 `hasMore: true`，可将 `nextCursor` 传入下一次调用的 `cursor` 继续翻页。
+- 省略 `query` / `fields` / `limit` / `cursor` 时返回完整项目列表（向后兼容）。
+
+### 2. 查询单个研究项目状态
+
+使用 `math_project`：
+```json
+{
+  "action": "status",
+  "projectId": "project-example-001"
+}
+```
+- 重点关注 `state`（`preparing` / `ready` / `unconfirmed`）、Goal 状态（`active` / `paused` / `completed`）、已验证事实数与各 Worker 最近交接状态。
+
+### 3. 查询或控制项目 Goal 生命周期
+
+查询 Goal 状态，使用 `math_goal`：
+```json
+{
+  "action": "status",
+  "projectId": "project-example-001"
+}
+```
+- 需要对已完成或暂停的项目开展证明精炼时，必须确保 Goal 不处于 `active` 状态；若仍在运行，先调用 `math_goal` 暂停（`action: "pause"`）。
+- `math_goal` 的 `complete` 仅验证事实存在性，不等于 Proof Artifact 提取或 Paper Studio 建稿。
+
+## 下游衔接
+
+- 提取并管理独立或规范证明成果：参见 `proof-artifacts` Skill。
+- 对已验证证明开展增量精炼与简化：参见 `proof-refinement` Skill。
+- 诊断运行异常、重启后历史核对与结构化错误恢复：参见 `research-diagnostics` Skill。
+- 从已验证证明成果起草 LaTeX 论文：参见 `paper-studio` Skill。
