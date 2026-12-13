@@ -1903,6 +1903,19 @@ export async function createResearchService(sdk, { contexts, profiles, createCor
       ...(Object.hasOwn(chosen, 'thinkingLevel') ? { thinkingLevel: chosen.thinkingLevel } : {}) } };
   }
   async function validateWorkerDispatch(input) { return (await workerDispatchSelection(input)).dispatch; }
+  async function assertProjectNotSupersededOnDisk(projectId) {
+    if (typeof projectId !== 'string' || !projectId) return;
+    let meta = null;
+    try {
+      meta = await store.readJson(`research/projects/${projectId}/project.json`);
+    } catch {
+      return;
+    }
+    if (object(meta) && (meta.lifecycle === 'superseded'
+      || (typeof meta.supersededByProjectId === 'string' && meta.supersededByProjectId.length > 0))) {
+      throw failure('PROJECT_SUPERSEDED_READONLY');
+    }
+  }
   async function startWorkerRun(input, context, options = {}) {
     fields(options, ['assertAdmission', 'displayTitle', 'subgoalId', 'taskPreview', 'workerLabel', 'refinementScope'], []);
     check(options.assertAdmission === undefined || typeof options.assertAdmission === 'function', 'INVALID_ADMISSION_GUARD');
@@ -1938,6 +1951,7 @@ export async function createResearchService(sdk, { contexts, profiles, createCor
     encoded(input); fields(input, ['projectId', 'workerId', 'timeoutSeconds', 'workerPolicy', 'model', 'thinkingLevel'], ['projectId', 'workerId']);
     if (Object.hasOwn(input, 'workerPolicy')) normalizeResearchWorkerPolicy(input.workerPolicy);
     contextId(input.projectId); contextId(input.workerId);
+    await assertProjectNotSupersededOnDisk(input.projectId);
     check(typeof contexts.prepareProjectWorkspace === 'function', 'DEPENDENCY_MISSING');
     const explicit = Object.hasOwn(input, 'model') || Object.hasOwn(input, 'thinkingLevel');
     let selected;
@@ -2991,6 +3005,10 @@ export async function createResearchService(sdk, { contexts, profiles, createCor
     const { r, binding, entry } = await authorizedInvocation(name, hostContext);
     const invocationLive = () => assertInvocation(r, binding, entry);
     invocationLive();
+    if (SHARED_MUTATIONS.has(name) && name !== 'fact_revoke') {
+      await assertProjectNotSupersededOnDisk(r.meta.projectId);
+      invocationLive();
+    }
     async function releaseAfterAuthority(retire, delivered = () => true) {
       invocationLive();
       check(await workerToolStillEnabled(r, name), 'ROLE_DENIED');

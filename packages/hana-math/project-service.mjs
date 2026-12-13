@@ -36,6 +36,12 @@ import { formatResearchNarrative, RESEARCH_NARRATIVE_FILENAME } from './paper-st
 import { createIdempotencyStore, normalizeIdempotencyKey } from './idempotency-store.mjs';
 import { normalizeProjectLineage } from './data-compat.mjs';
 import { createProjectLineageService } from './project-lineage-service.mjs';
+import {
+  appendSeedReviewAlert,
+  evaluateSeedInvalidationImpact,
+  evaluateUpstreamSeedProvenance,
+  readSeedReviewAlerts,
+} from './seed-provenance.mjs';
 import { queryListItems } from './id-resolver.mjs';
 import {
   REFERENCE_READ_TOOL,
@@ -120,6 +126,13 @@ function targetRecordValid(record, projectId, paperId) {
 }
 // meta.worker is worker-1; meta.extraWorkers (absent for N=1) holds worker-2..N with the same shape.
 function workersOf(meta) { return [meta.worker, ...(Array.isArray(meta.extraWorkers) ? meta.extraWorkers : [])]; }
+function isProjectSuperseded(meta) {
+  return Boolean(meta && (meta.lifecycle === 'superseded'
+    || (typeof meta.supersededByProjectId === 'string' && meta.supersededByProjectId.length > 0)));
+}
+function assertNotSuperseded(p) {
+  check(!isProjectSuperseded(p?.meta), 'PROJECT_SUPERSEDED_READONLY');
+}
 function isSubproject(meta) {
   if (!meta || typeof meta !== 'object') return false;
   if (typeof meta.parentProjectId === 'string' && meta.parentProjectId.length > 0) return true;
@@ -265,6 +278,8 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
       completionFactIds,
       completionAt,
       title: typeof meta?.title === 'string' ? meta.title : null,
+      lifecycle: typeof meta?.lifecycle === 'string' ? meta.lifecycle : null,
+      isSuperseded: isProjectSuperseded(meta),
       problemText,
     };
   }
@@ -1027,6 +1042,7 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
     check(args.maxAutomaticContinues === undefined || Number.isSafeInteger(args.maxAutomaticContinues) && args.maxAutomaticContinues >= 0, 'PROJECT_INVALID_INPUT');
     const p = get(args.projectId);
     check(await authorize(p, ctx) === 'creator', 'PROJECT_OWNER_DENIED');
+    assertNotSuperseded(p);
     let owned = false;
     try {
       await track(p, control(p, async () => {
@@ -1277,7 +1293,7 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
     const hasSubgoalId = Object.hasOwn(args, 'subgoalId');
     check(!hasSubgoalId || args.subgoalId === null || (typeof args.subgoalId === 'string' && SUBGOAL_ID.test(args.subgoalId)), 'PROJECT_INVALID_INPUT');
     const subgoalId = hasSubgoalId && typeof args.subgoalId === 'string' ? args.subgoalId : null;
-    const p = await boundMain(ctx); live(p); const worker = workerFor(p, args), workerId = worker.workerId, multi = workersOf(p.meta).length > 1;
+    const p = await boundMain(ctx); live(p); assertNotSuperseded(p); const worker = workerFor(p, args), workerId = worker.workerId, multi = workersOf(p.meta).length > 1;
     if (deferHistoricalWork) { await goals.prepareProject(p.meta.projectId); live(p); }
     const taskContent = args.task.endsWith('\n') ? args.task : args.task + '\n';
     const taskSha = createHash('sha256').update(taskContent).digest('hex');
@@ -1394,6 +1410,7 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
     const p = get(args.projectId);
     const guard = () => { live(p); check(get(args.projectId) === p, 'PROJECT_NOT_FOUND'); };
     guard(); check(await authorize(p, ctx, false, guard, { readOnly: true }) === 'creator', 'PROJECT_OWNER_DENIED'); guard();
+    assertNotSuperseded(p);
     const current = projectWorkerPolicy(p.meta);
     check(current !== undefined, 'PROJECT_LEGACY_POLICY_IMMUTABLE');
     const updated = normalizeResearchWorkerPolicy({ ...current, maxRounds: args.maxRounds });
@@ -1413,6 +1430,7 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
     const p = get(args.projectId);
     const guard = () => { live(p); check(get(args.projectId) === p, 'PROJECT_NOT_FOUND'); };
     guard(); check(await authorize(p, ctx, false, guard, { readOnly: true }) === 'creator', 'PROJECT_OWNER_DENIED'); guard();
+    assertNotSuperseded(p);
     ready(p);
     check(!p.recoveringSetup, 'PROJECT_CONTROL_BUSY');
     const currentWorkers = workersOf(p.meta);
@@ -1474,6 +1492,7 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
     const p = get(args.projectId);
     const guard = () => { live(p); check(get(args.projectId) === p, 'PROJECT_NOT_FOUND'); };
     guard(); check(await authorize(p, ctx, false, guard, { readOnly: true }) === 'creator', 'PROJECT_OWNER_DENIED'); guard();
+    assertNotSuperseded(p);
     const normalized = normalizeReferenceProjects(args.referenceProjects, { selfProjectId: p.meta.projectId });
     await assertReferenceProjectsExist(normalized);
     guard();
@@ -1525,6 +1544,7 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
     const p = get(args.projectId);
     const guard = () => { live(p); check(get(args.projectId) === p, 'PROJECT_NOT_FOUND'); };
     guard(); check(await authorize(p, ctx, false, guard, { readOnly: true }) === 'creator', 'PROJECT_OWNER_DENIED'); guard();
+    assertNotSuperseded(p);
     const previous = p.meta.referenceProjects;
     const next = detachReferenceProjects(previous, args.referenceProjectIds);
     if (next.referenceProjects.length) p.meta.referenceProjects = next.referenceProjects;
@@ -1545,7 +1565,7 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
     fields(args, ['projectId', 'workerId', 'timeoutSeconds', 'model', 'thinkingLevel', 'idempotencyKey'], ['projectId']); workerOf(args);
     const idempotencyKey = normalizeIdempotencyKey(args.idempotencyKey);
     if (args.timeoutSeconds !== undefined) check(Number.isInteger(args.timeoutSeconds) && args.timeoutSeconds >= 60 && args.timeoutSeconds <= MAX_TIMER_SECONDS, 'INVALID_TIMEOUT');
-    const p = get(args.projectId); await authorize(p, ctx, true); live(p); const worker = workerFor(p, args);
+    const p = get(args.projectId); await authorize(p, ctx, true); live(p); assertNotSuperseded(p); const worker = workerFor(p, args);
     if (deferHistoricalWork) { await goals.prepareProject(p.meta.projectId); live(p); }
     return idempotency.execute({
       scope: `project:start:${p.meta.projectId}:${worker.workerId}`,
@@ -2361,6 +2381,7 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
       catch (error) { if (!factPageChanged(error)) throw error; suggested = await terminalFacts(projectId, ctx); }
       return { projectId, paperId, suggested };
     }
+    assertNotSuperseded(p);
     let factDigests, batchGuard;
     if (factIds.length === 1) {
       const [factId] = factIds;
@@ -3263,7 +3284,7 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
     check(binding !== null && binding !== undefined, 'EXPLORER_SESSION_INACTIVE');
     const p = projects.get(binding.projectId);
     check(p !== undefined, 'PROJECT_NOT_FOUND');
-    live(p); ready(p);
+    live(p); ready(p); assertNotSuperseded(p);
     if (name === REFERENCE_READ_TOOL) {
       return referenceReader.read(p.meta.projectId, args);
     }
@@ -3316,6 +3337,7 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
       return referenceReader.read(p.meta.projectId, args);
     }
     if (name === EXPLORE_TOOL) {
+      assertNotSuperseded(p);
       check(explorerService !== null, 'EXPLORER_UNAVAILABLE');
       return explorerService.invoke({
         projectId: p.meta.projectId,
@@ -3336,6 +3358,9 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
           'delegate', 'subproject_status', 'subproject_message', 'subproject_extend', 'subproject_resume', 'subproject_merge', 'subproject_abort'];
       check(object(args) && typeof args.action === 'string' && SUBGOAL_ALL.includes(args.action), 'PROJECT_INVALID_INPUT');
       const { action, ...rest } = args;
+      if (action !== 'list' && action !== 'get' && action !== 'subproject_status') {
+        assertNotSuperseded(p);
+      }
       if (action === 'delegate') return delegateSubgoal(p, rest, ctx);
       if (action === 'subproject_status') return subprojectStatus(p, rest, ctx);
       if (action === 'subproject_message') return subprojectMessage(p, rest, ctx);
@@ -3416,6 +3441,9 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
       } catch (error) {
         throw mapSubprojectCoreError(error, 'fact_revoke') || error;
       }
+    }
+    if (name === 'gm_add') {
+      assertNotSuperseded(p);
     }
     return queueCore(p, name, args, ctx, true);
   }
@@ -3845,7 +3873,12 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
       p.meta.startup = { state: 'accepted' };
       await save(p);
     },
-    authorize: (ctx, { projectId, action }) => authorize(get(projectId), ctx, false, undefined, { readOnly: action === 'status' }),
+    authorize: async (ctx, { projectId, action }) => {
+      const p = get(projectId);
+      const actor = await authorize(p, ctx, false, undefined, { readOnly: action === 'status' });
+      if (action !== 'status') assertNotSuperseded(p);
+      return actor;
+    },
     acceptMainRebind: ({ projectId, goalId, previous, next }) => {
       const p = get(projectId), record = p.meta.mainHandoff;
       if (!p.persistenceFailed && record?.goalId === goalId && record.previousSessionId === previous.sessionId
@@ -3883,6 +3916,20 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
     },
     verifyCompletion: async (ctx, { projectId, factIds }) => {
       const p = await boundMain(ctx); check(p.meta.projectId === projectId, 'PROJECT_MAIN_DENIED');
+      assertNotSuperseded(p);
+      // Phase 3B: Block Goal completion if any completion fact depends on a locally invalidated
+      // or upstream revoked/invalidated/tampered mounted closure seed.
+      const seedImpact = await evaluateSeedInvalidationImpact(dataDir, projectId);
+      if (seedImpact.affectedFactIds.length > 0) {
+        const affectedSet = new Set(seedImpact.affectedFactIds);
+        const blockedIds = factIds.filter((fid) => affectedSet.has(fid));
+        if (blockedIds.length > 0) {
+          throw Object.assign(failure('PROJECT_COMPLETION_BLOCKED_SEED_INVALIDATED'), {
+            blockedFactIds: blockedIds,
+            invalidSeedFactIds: seedImpact.combinedInvalidSeedFactIds,
+          });
+        }
+      }
       // Core access is serialized per project; Main control gives this check its own 60s budget.
       const factStatements = {};
       for (const factId of factIds) {
@@ -5037,6 +5084,7 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
     // Internal tool permission is not authority. The genuine caller must match
     // the full currently bound main identity, never the creator or a worker.
     const p = await boundMain(ctx, { readOnly: action === 'status' }); openForBusiness();
+    if (action !== 'status') assertNotSuperseded(p);
     if (action === 'status' && object(args) && !Object.hasOwn(args, 'projectId')) args = { ...args, projectId: p.meta.projectId };
     check(args?.projectId === p.meta.projectId, 'PROJECT_MAIN_DENIED');
     const result = await invokeProjectGoal(action, args, ctx);
@@ -5087,6 +5135,9 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
     const actorRole = await authorize(p, ctx, false);
     live(p);
     const projectId = p.meta.projectId;
+    if (!['branch_list', 'branch_get', 'task_list', 'task_get', 'context_layer'].includes(action)) {
+      assertNotSuperseded(p);
+    }
     if (action === 'branch_create') {
       return await proofRefinement.createBranch({
         projectId,
@@ -5550,6 +5601,9 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
         if (liveSha !== digests[fid]) throw failure('FORK_ARTIFACT_INVALID');
       }
     }
+    const upstream = await evaluateUpstreamSeedProvenance(dataDir, sourceProjectId, closureIds);
+    if (upstream.status === 'invalid') throw failure('FORK_ARTIFACT_INVALID');
+    if (upstream.status === 'source_unavailable') throw failure('FORK_ARTIFACT_SOURCE_UNAVAILABLE');
   }
 
   async function assertSourceStationaryForSuccession(source) {
@@ -5760,6 +5814,7 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
         let resolvedArtifactId = hasArtifact ? input.sourceArtifactId : null;
         let snapshotCreatedFromBranch = false;
         if (hasBranch) {
+          assertNotSuperseded(source);
           const branchInfo = await proofRefinement.getBranch({ projectId: sourceProjectId, branchId: input.sourceBranchId });
           const br = branchInfo.branch;
           const allowedBranchFacts = new Set([
@@ -6184,10 +6239,162 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
     };
   }
 
+  /**
+   * Phase 3B (Reverse): Locally invalidate a mounted closure seed fact on a derived/successor project.
+   * - Calls Python Core `seed_invalidate` (strictly local to this project; never touches source fact_graph/).
+   * - Refreshes local Proof Artifacts' live `currentValidity` & freezes any affected open refinement branches.
+   * - Appends a structured read-only review alert to the source project (`seed-review-alerts.jsonl`)
+   *   so the source researcher can review and decide whether to run formal `fact_revoke`.
+   */
+  async function invalidateProjectSeed(args, ctx) {
+    openForBusiness();
+    fields(args, ['projectId', 'factId', 'reason', 'evidenceSummary'], ['projectId', 'factId', 'reason']);
+    const projectId = contextId(args.projectId);
+    check(typeof args.factId === 'string' && FACT_ID.test(args.factId), 'PROJECT_INVALID_INPUT');
+    check(typeof args.reason === 'string' && args.reason.trim().length > 0 && !args.reason.includes('\0')
+      && Buffer.byteLength(args.reason, 'utf8') <= 4096, 'PROJECT_INVALID_INPUT');
+    let evidenceSummary = null;
+    if (args.evidenceSummary !== undefined && args.evidenceSummary !== null) {
+      check(typeof args.evidenceSummary === 'string' && !args.evidenceSummary.includes('\0')
+        && Buffer.byteLength(args.evidenceSummary, 'utf8') <= 4096, 'PROJECT_INVALID_INPUT');
+      evidenceSummary = args.evidenceSummary.trim() || null;
+    }
+    const p = get(projectId);
+    live(p); ready(p);
+    const actorRole = await authorize(p, ctx, false);
+    live(p);
+    assertNotSuperseded(p);
+
+    const coreRes = await withFactMutationLock(projectId, async () => {
+      try {
+        return await queueSubprojectCore(p, 'seed_invalidate', {
+          factId: args.factId,
+          reason: args.reason.trim(),
+          ...(evidenceSummary !== null ? { evidenceSummary } : {}),
+        });
+      } catch (error) {
+        const core = error?.cause?.code === 'RESEARCH_RUNTIME_REJECTED' ? error.cause : error;
+        const coreCode = core?.coreError?.code || core?.coreCode || null;
+        if (coreCode === 'not_a_seed') throw Object.assign(failure('SEED_NOT_FOUND'), { cause: error });
+        if (coreCode === 'already_invalidated') throw Object.assign(failure('SEED_ALREADY_INVALIDATED'), { cause: error });
+        if (coreCode === 'unsupported_seed_mode') throw Object.assign(failure('SEED_INVALIDATION_UNSUPPORTED'), { cause: error });
+        if (coreCode === 'invalid_request') throw Object.assign(failure('PROJECT_INVALID_INPUT'), { cause: error });
+        throw error;
+      }
+    });
+
+    // Refresh local Proof Artifacts dynamically (immutable contentHash & validationSnapshot untouched)
+    const affectedSet = new Set(Array.isArray(coreRes?.affectedFactIds) ? coreRes.affectedFactIds : [args.factId]);
+    let affectedArtifacts = [];
+    try {
+      const listed = await proofArtifacts.list({ projectId, refreshValidity: true });
+      affectedArtifacts = (listed.artifacts || [])
+        .filter((a) => a.currentValidity?.status !== 'valid'
+          && (a.currentValidity?.invalidatedSeedFactIds || []).some((fid) => affectedSet.has(fid)))
+        .map((a) => ({
+          artifactId: a.artifactId,
+          status: a.currentValidity?.status || 'invalid',
+          invalidatedSeedFactIds: a.currentValidity?.invalidatedSeedFactIds || [],
+        }));
+    } catch {
+      affectedArtifacts = [];
+    }
+
+    // Freeze any open local refinement branches impacted by the invalidated seed
+    if (typeof proofRefinement?.handleExternalFactRevocation === 'function') {
+      await proofRefinement.handleExternalFactRevocation({
+        projectId,
+        revokedFactIds: [...affectedSet],
+        reason: coreRes.reason,
+        actor: actorRole,
+      }).catch(() => {});
+    }
+
+    // Append read-only review alert to the source project (NEVER mutates source fact_graph!)
+    const prov = object(coreRes?.seedProvenance) ? coreRes.seedProvenance : null;
+    const sourceAlert = prov?.sourceProjectId
+      ? await appendSeedReviewAlert(dataDir, prov.sourceProjectId, {
+        sourceArtifactId: prov.sourceArtifactId ?? null,
+        sourceFactId: prov.sourceFactId ?? args.factId,
+        sourceContentSha256: prov.sourceContentSha256 ?? null,
+        reporterProjectId: projectId,
+        reporterProjectTitle: typeof p.meta.title === 'string' ? p.meta.title : null,
+        reporterActor: actorRole,
+        reason: coreRes.reason,
+        evidenceSummary: coreRes.evidenceSummary ?? null,
+        reporterAffectedSeedFactIds: coreRes.affectedSeedFactIds || [],
+        reporterAffectedLocalFactIds: coreRes.affectedLocalFactIds || [],
+      })
+      : { delivered: false, reason: 'NO_SOURCE_PROVENANCE' };
+
+    return {
+      projectId,
+      invalidatedFactId: coreRes.invalidatedFactId,
+      seedProvenance: copy(prov),
+      reason: coreRes.reason,
+      evidenceSummary: coreRes.evidenceSummary ?? null,
+      author: coreRes.author,
+      invalidatedAt: coreRes.invalidatedAt,
+      affectedSeedFactIds: [...(coreRes.affectedSeedFactIds || [])],
+      affectedLocalFactIds: [...(coreRes.affectedLocalFactIds || [])],
+      affectedFactIds: [...(coreRes.affectedFactIds || [])],
+      affectedArtifacts,
+      sourceAlert,
+    };
+  }
+
+  /** Phase 3B: Read downstream seed invalidation review alerts recorded on a source project (allowed on active & superseded). */
+  async function listSeedReviewAlerts(projectIdRaw, ctx) {
+    openForBusiness();
+    const projectId = contextId(projectIdRaw);
+    const p = get(projectId);
+    live(p);
+    await authorize(p, ctx, false, undefined, { readOnly: true });
+    return await readSeedReviewAlerts(dataDir, projectId);
+  }
+
+  /** Phase 3B (Forward): Read mounted closure seed status overlaid with live upstream `seedProvenance` validity & downstream impact. */
+  async function seedStatus(projectIdRaw, ctx) {
+    openForBusiness();
+    const projectId = contextId(projectIdRaw);
+    const p = get(projectId);
+    live(p); ready(p);
+    await authorize(p, ctx, false, undefined, { readOnly: true });
+    const coreRes = await queueSubprojectCore(p, 'seed_status', {});
+    if (coreRes?.mode !== 'closure_dag') {
+      return {
+        ...coreRes,
+        upstreamStatus: 'valid',
+        upstreamRevokedFactIds: [],
+        upstreamRevocationReasons: {},
+        upstreamInvalidatedFactIds: [],
+        upstreamInvalidationReasons: {},
+        upstreamTamperedFactIds: [],
+        upstreamUnavailableFactIds: [],
+        combinedInvalidSeedFactIds: [],
+      };
+    }
+    const impact = await evaluateSeedInvalidationImpact(dataDir, projectId);
+    return {
+      ...coreRes,
+      upstreamStatus: impact.upstream.status,
+      upstreamRevokedFactIds: impact.upstream.upstreamRevokedFactIds,
+      upstreamRevocationReasons: impact.upstream.upstreamRevocationReasons,
+      upstreamInvalidatedFactIds: impact.upstream.upstreamInvalidatedFactIds,
+      upstreamInvalidationReasons: impact.upstream.upstreamInvalidationReasons,
+      upstreamTamperedFactIds: impact.upstream.upstreamTamperedFactIds,
+      upstreamUnavailableFactIds: impact.upstream.upstreamUnavailableFactIds,
+      combinedInvalidSeedFactIds: impact.combinedInvalidSeedFactIds,
+      affectedSeedFactIds: impact.affectedSeedFactIds,
+      affectedLocalFactIds: impact.affectedLocalFactIds,
+      affectedFactIds: impact.affectedFactIds,
+    };
+  }
+
   return Object.freeze({ create, resumeSetup, operatorRead, operatorSave, list, status, ipcUsage, setMaxRounds, configureWorkers, attachReference, detachReference, assign, start, stop, result: (args, ctx) => result(args, ctx, null, true), graph, dashboardSnapshot, workerModels, finalize, summary, summaryStatus, summaryResult, summaryStop,
     dashboardOverview, readDashboard: (args, ctx) => readDashboard(args, ctx), authorizeDashboardView, dashboardFollow, dashboardUnfollow,
     projectWorkerResultGuard,
     verificationReads, recheck, reconcileRuns, doctor, invoke, handles, boundProjectId, handlesExplorer, invokeExplorer, goal, mainGoal, workspaceMonitor, workspaceDashboard, subprojectProvenance, proofArtifacts, proofRefinement, refinement, setPaperRevocationNotifier, broadcastFactRevocation,
-    forkFromProof, rollbackSuccession, lineageInfo, lineages,
+    forkFromProof, rollbackSuccession, lineageInfo, lineages, invalidateProjectSeed, listSeedReviewAlerts, seedStatus,
     activateRestarts: () => runGoalAction(() => goals.activateRestarts()), dispose });
 }

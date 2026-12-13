@@ -18,6 +18,10 @@ import {
   loadProofArtifactIndex,
 } from './data-compat.mjs';
 import { queryListItems } from './id-resolver.mjs';
+import {
+  evaluateUpstreamSeedProvenance,
+  readSeedsStore,
+} from './seed-provenance.mjs';
 
 export const PROOF_ARTIFACT_SCHEMA_VERSION = 1;
 export const PROOF_ARTIFACT_KINDS = Object.freeze(['goal_proof', 'independent_result']);
@@ -283,20 +287,22 @@ function summarizeArtifact(artifact) {
   };
 }
 
-function permissionsForProjectState(projectState, completionFactIds = []) {
+function permissionsForProjectState(projectState, completionFactIds = [], { isSuperseded = false } = {}) {
   const completed = projectState === 'completed';
   const activeGoal = projectState === 'active';
+  const superseded = isSuperseded === true;
   const normalizedIds = normalizeCompletionFactIds(completionFactIds);
   return Object.freeze({
     projectState: projectState || 'unknown',
     isCompleted: completed,
     isActiveGoal: activeGoal,
+    isSuperseded: superseded,
     canExtractIndependent: true,
     canExtractGoalProof: completed,
     canPromoteCanonical: true,
-    canRefine: !activeGoal,
-    canRefineIndependent: !activeGoal,
-    canRefineGoalProof: !activeGoal,
+    canRefine: !activeGoal && !superseded,
+    canRefineIndependent: !activeGoal && !superseded,
+    canRefineGoalProof: !activeGoal && !superseded,
     completionFactIds: Object.freeze(normalizedIds),
   });
 }
@@ -384,7 +390,15 @@ export function createProofArtifactService({
     }
     if (!hasFactGraphDir) return;
 
+    const seedsStore = await readSeedsStore(rootDir, projectId);
+    const localInvalidatedSeeds = seedsStore && seedsStore.version === 2 && isPlainObject(seedsStore.invalidated)
+      ? seedsStore.invalidated
+      : null;
+
     for (const fid of closureFactIds || []) {
+      if (localInvalidatedSeeds && Object.hasOwn(localInvalidatedSeeds, fid)) {
+        throw fail(revokedCode, `Seed fact ${fid} is locally invalidated; atomic artifact commit blocked.`, { invalidatedSeedFactId: fid });
+      }
       const revokedPath = path.join(revokedDir, `${fid}.md`);
       const factPath = path.join(factsDir, `${fid}.md`);
       let isRevoked = false;
@@ -413,6 +427,19 @@ export function createProofArtifactService({
           throw fail('PROOF_FACT_TAMPERED', `Fact ${fid} digest changed before atomic artifact commit`, { factId: fid });
         }
       }
+    }
+
+    const upstream = await evaluateUpstreamSeedProvenance(rootDir, projectId, closureFactIds || []);
+    if (upstream.status === 'invalid') {
+      const firstId = upstream.upstreamRevokedFactIds[0]
+        || upstream.upstreamInvalidatedFactIds[0]
+        || upstream.upstreamTamperedFactIds[0]
+        || null;
+      throw fail(revokedCode, `Upstream seeded dependency ${firstId || ''} is invalid/revoked; atomic artifact commit blocked.`, {
+        upstreamRevokedFactIds: upstream.upstreamRevokedFactIds,
+        upstreamInvalidatedFactIds: upstream.upstreamInvalidatedFactIds,
+        upstreamTamperedFactIds: upstream.upstreamTamperedFactIds,
+      });
     }
   }
 
@@ -542,6 +569,9 @@ export function createProofArtifactService({
       completionFactIds,
       completionAt,
       title: typeof meta?.title === 'string' ? meta.title : null,
+      lifecycle: typeof meta?.lifecycle === 'string' ? meta.lifecycle : null,
+      isSuperseded: Boolean(meta && (meta.lifecycle === 'superseded'
+        || (typeof meta.supersededByProjectId === 'string' && meta.supersededByProjectId.length > 0))),
       problemText,
     };
   }
@@ -585,15 +615,51 @@ export function createProofArtifactService({
         closureFactIds: artifact.proofManifest.closureFactIds,
         factDigests: artifact.proofManifest.factDigests,
       });
+      const localStatus = res.status === 'valid' ? 'valid' : 'invalid';
+      const invalidatedSeedFactIds = Array.isArray(res.invalidatedSeedFactIds) ? res.invalidatedSeedFactIds : [];
+      const invalidationReasons = isPlainObject(res.invalidationReasons) ? res.invalidationReasons : {};
+      const upstream = await evaluateUpstreamSeedProvenance(rootDir, projectId, artifact.proofManifest.closureFactIds);
+
+      let finalStatus = localStatus;
+      let sourceAvailable = true;
+      const reasonParts = [];
+      if (typeof res.reason === 'string' && res.reason) {
+        reasonParts.push(res.reason);
+      }
+      if (upstream.status === 'invalid') {
+        finalStatus = 'invalid';
+        if (upstream.upstreamRevokedFactIds.length > 0) {
+          reasonParts.push(`upstream revoked seed dependency (${upstream.upstreamRevokedFactIds.length}): ${upstream.upstreamRevokedFactIds.join(', ')}`);
+        }
+        if (upstream.upstreamInvalidatedFactIds.length > 0) {
+          reasonParts.push(`upstream invalidated seed dependency (${upstream.upstreamInvalidatedFactIds.length}): ${upstream.upstreamInvalidatedFactIds.join(', ')}`);
+        }
+        if (upstream.upstreamTamperedFactIds.length > 0) {
+          reasonParts.push(`upstream seed digest mismatch (${upstream.upstreamTamperedFactIds.length}): ${upstream.upstreamTamperedFactIds.join(', ')}`);
+        }
+      } else if (upstream.status === 'source_unavailable' && localStatus === 'valid') {
+        finalStatus = 'source_unavailable';
+        sourceAvailable = false;
+        reasonParts.push(`upstream source fact_graph is unavailable for seeded dependency (${upstream.upstreamUnavailableFactIds.length}): ${upstream.upstreamUnavailableFactIds.join(', ')}`);
+      }
+
       return {
-        status: res.status === 'valid' ? 'valid' : 'invalid',
+        status: finalStatus,
         checkedAt: res.checkedAt || checkedAt,
-        sourceAvailable: true,
+        sourceAvailable,
         revokedFactIds: Array.isArray(res.revokedFactIds) ? res.revokedFactIds : [],
+        invalidatedSeedFactIds,
         missingFactIds: Array.isArray(res.missingFactIds) ? res.missingFactIds : [],
         tamperedFactIds: Array.isArray(res.tamperedFactIds) ? res.tamperedFactIds : [],
         revocationReasons: isPlainObject(res.revocationReasons) ? res.revocationReasons : {},
-        reason: typeof res.reason === 'string' ? res.reason : null,
+        invalidationReasons,
+        upstreamRevokedFactIds: upstream.upstreamRevokedFactIds,
+        upstreamRevocationReasons: upstream.upstreamRevocationReasons,
+        upstreamInvalidatedFactIds: upstream.upstreamInvalidatedFactIds,
+        upstreamInvalidationReasons: upstream.upstreamInvalidationReasons,
+        upstreamTamperedFactIds: upstream.upstreamTamperedFactIds,
+        upstreamUnavailableFactIds: upstream.upstreamUnavailableFactIds,
+        reason: finalStatus === 'valid' ? null : reasonParts.join('; '),
       };
     } catch (err) {
       return {
@@ -1112,7 +1178,7 @@ export function createProofArtifactService({
             isFamilyCurrent: idx.families[artifactFamilyId].currentArtifactId === artifactId,
           },
           canonicalArtifactId: idx.canonicalArtifactId,
-          permissions: permissionsForProjectState(projectInfo.state, projectInfo.completionFactIds),
+          permissions: permissionsForProjectState(projectInfo.state, projectInfo.completionFactIds, { isSuperseded: projectInfo.isSuperseded }),
         };
       });
     });
@@ -1193,7 +1259,7 @@ export function createProofArtifactService({
       hasMore: paged.hasMore,
       nextCursor: paged.nextCursor,
       history: structuredClone(idx.history),
-      permissions: permissionsForProjectState(projectInfo.state, projectInfo.completionFactIds),
+      permissions: permissionsForProjectState(projectInfo.state, projectInfo.completionFactIds, { isSuperseded: projectInfo.isSuperseded }),
     };
   }
 
@@ -1220,7 +1286,7 @@ export function createProofArtifactService({
         ...(currentValidity ? { currentValidity } : {}),
       },
       canonicalArtifactId: idx.canonicalArtifactId,
-      permissions: permissionsForProjectState(projectInfo.state, projectInfo.completionFactIds),
+      permissions: permissionsForProjectState(projectInfo.state, projectInfo.completionFactIds, { isSuperseded: projectInfo.isSuperseded }),
     };
   }
 

@@ -709,11 +709,19 @@ export function createProofRefinementService({
     };
   }
 
+  async function assertProjectNotSuperseded(projectId) {
+    if (typeof resolveProjectState !== 'function') return null;
+    const projectInfo = await resolveProjectState(projectId);
+    if (projectInfo && (projectInfo.isSuperseded === true || projectInfo.lifecycle === 'superseded')) {
+      throw fail('PROJECT_SUPERSEDED_READONLY',
+        `Project ${projectId} has been superseded and is read-only for refinement writes.`);
+    }
+    return projectInfo;
+  }
+
   /** Assert project Goal is NOT actively running ('active') and baseline Artifact is currently valid. */
   async function assertRefinementEntryGate(projectId, baseArtifactId) {
-    const projectInfo = typeof resolveProjectState === 'function'
-      ? await resolveProjectState(projectId)
-      : null;
+    const projectInfo = await assertProjectNotSuperseded(projectId);
     const { artifact, permissions } = await proofArtifacts.get({
       projectId,
       artifactId: baseArtifactId,
@@ -759,6 +767,7 @@ export function createProofRefinementService({
     assertOpen();
     check(isPlainObject(input), 'REFINEMENT_INVALID_INPUT', 'Input must be a plain object');
     const projectId = contextId(input.projectId);
+    await assertProjectNotSuperseded(projectId);
     const baseArtifactId = input.baseArtifactId;
     check(typeof baseArtifactId === 'string' && ARTIFACT_ID_RE.test(baseArtifactId),
       'REFINEMENT_INVALID_INPUT', 'Valid baseArtifactId is required');
@@ -897,6 +906,7 @@ export function createProofRefinementService({
     assertOpen();
     check(isPlainObject(input), 'REFINEMENT_INVALID_INPUT', 'Input must be a plain object');
     const projectId = contextId(input.projectId);
+    await assertProjectNotSuperseded(projectId);
     const branchId = input.branchId;
     const factIds = normalizeFactIdList(input.factIds, 'factIds', { required: true });
     const reason = cleanText(input.reason, 2048, 'REFINEMENT_INVALID_INPUT') || 'Explicit import from original project Fact Graph';
@@ -979,6 +989,7 @@ export function createProofRefinementService({
   async function recordBranchFact({ projectId: rawProjectId, branchId, taskId = null, fact = null, factId = null } = {}) {
     assertOpen();
     const projectId = contextId(rawProjectId);
+    await assertProjectNotSuperseded(projectId);
     let resolvedFact = fact;
     if (!resolvedFact && typeof factId === 'string' && FACT_ID_RE.test(factId)) {
       const fetched = await invokeCore(projectId, 'fact_get', { fact_id: factId });
@@ -1037,6 +1048,7 @@ export function createProofRefinementService({
   async function appendBranchMemory({ projectId: rawProjectId, branchId, kind = 'note', author = 'main', claim, evidence = '', detail = '' } = {}) {
     assertOpen();
     const projectId = contextId(rawProjectId);
+    await assertProjectNotSuperseded(projectId);
     const cleanClaim = cleanText(claim, 8192, 'REFINEMENT_INVALID_INPUT', { required: true });
     const cleanEvidence = cleanText(evidence || detail, 32768, 'REFINEMENT_INVALID_INPUT') || '';
     const cleanKind = cleanText(kind, 64, 'REFINEMENT_INVALID_INPUT', { singleLine: true }) || 'note';
@@ -1065,6 +1077,7 @@ export function createProofRefinementService({
     assertOpen();
     check(isPlainObject(input), 'REFINEMENT_INVALID_INPUT', 'Input must be a plain object');
     const projectId = contextId(input.projectId);
+    await assertProjectNotSuperseded(projectId);
     const branchId = input.branchId;
     const type = input.type;
     check(REFINEMENT_TASK_TYPES.includes(type),
@@ -1224,6 +1237,7 @@ export function createProofRefinementService({
   async function transitionTask({ projectId: rawProjectId, taskId, toStatus, reason = null, actor = 'user', result = undefined, handoff = undefined } = {}) {
     assertOpen();
     const projectId = contextId(rawProjectId);
+    await assertProjectNotSuperseded(projectId);
     check(REFINEMENT_TASK_STATUSES.includes(toStatus), 'REFINEMENT_INVALID_INPUT', `Invalid target status: ${String(toStatus)}`);
     const cleanActor = cleanText(actor, 128, 'REFINEMENT_INVALID_INPUT', { singleLine: true }) || 'user';
     const cleanReason = cleanText(reason, 2048, 'REFINEMENT_INVALID_INPUT');
@@ -1587,6 +1601,7 @@ export function createProofRefinementService({
   async function attachWorkerRun({ projectId: rawProjectId, taskId, workerId, runId } = {}) {
     assertOpen();
     const projectId = contextId(rawProjectId);
+    await assertProjectNotSuperseded(projectId);
     check(typeof workerId === 'string' && workerId.trim().length > 0, 'REFINEMENT_INVALID_INPUT', 'workerId required');
     check(typeof runId === 'string' && runId.trim().length > 0, 'REFINEMENT_INVALID_INPUT', 'runId required');
     return withProjectLock(projectId, async () => {
@@ -1603,6 +1618,7 @@ export function createProofRefinementService({
   async function recordTaskHandoff({ projectId: rawProjectId, taskId, handoff } = {}) {
     assertOpen();
     const projectId = contextId(rawProjectId);
+    await assertProjectNotSuperseded(projectId);
     check(isPlainObject(handoff), 'REFINEMENT_INVALID_INPUT', 'handoff must be an object');
     return withProjectLock(projectId, async () => {
       assertOpen();
@@ -1631,6 +1647,7 @@ export function createProofRefinementService({
   async function recordWorkerExit({ projectId: rawProjectId, taskId, state, runId = null, workerId = null } = {}) {
     assertOpen();
     const projectId = contextId(rawProjectId);
+    await assertProjectNotSuperseded(projectId);
     return withProjectLock(projectId, async () => {
       assertOpen();
       const task = await readTask(projectId, taskId);
@@ -1760,6 +1777,7 @@ export function createProofRefinementService({
   async function reportOriginalProofError({ projectId: rawProjectId, branchId, factIds, reason, evidence = '', actor = 'main' } = {}) {
     assertOpen();
     const projectId = contextId(rawProjectId);
+    await assertProjectNotSuperseded(projectId);
     const suspectFactIds = normalizeFactIdList(factIds, 'factIds', { required: true });
     const cleanReason = cleanText(reason, 2048, 'REFINEMENT_INVALID_INPUT', { required: true });
     const cleanEvidence = cleanText(evidence, 16384, 'REFINEMENT_INVALID_INPUT') || '';
@@ -1812,6 +1830,7 @@ export function createProofRefinementService({
   async function resolveOriginalProofError({ projectId: rawProjectId, branchId, outcome, reason = null, confirmRevoke = false, actor = 'user' } = {}) {
     assertOpen();
     const projectId = contextId(rawProjectId);
+    await assertProjectNotSuperseded(projectId);
     check(['no_error', 'confirmed_error'].includes(outcome),
       'REFINEMENT_INVALID_INPUT', 'outcome must be "no_error" or "confirmed_error"');
     const cleanReason = cleanText(reason, 2048, 'REFINEMENT_INVALID_INPUT') || (outcome === 'no_error' ? 'Independent review found no error' : 'Independent review confirmed mathematical error');
@@ -1951,6 +1970,7 @@ export function createProofRefinementService({
   } = {}) {
     assertOpen();
     const projectId = contextId(rawProjectId);
+    await assertProjectNotSuperseded(projectId);
     const rootFactIds = normalizeFactIdList(candidateRootFactIds, 'candidateRootFactIds', { required: true });
     const normalizedReplacements = normalizeReplacementMap(replacementMap);
     const cleanCommentary = cleanText(commentary, 16384, 'REFINEMENT_INVALID_INPUT');
@@ -2140,6 +2160,7 @@ export function createProofRefinementService({
   } = {}) {
     assertOpen();
     const projectId = contextId(rawProjectId);
+    await assertProjectNotSuperseded(projectId);
     const VALID_DECISIONS = ['merge_promote', 'save_alternative', 'continue', 'pause', 'abandon'];
     check(VALID_DECISIONS.includes(decision),
       'REFINEMENT_INVALID_INPUT', `decision must be one of ${VALID_DECISIONS.join(', ')}`);

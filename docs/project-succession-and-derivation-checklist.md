@@ -42,13 +42,13 @@
 
 ## Phase 3：`superseded` 只读边界与跨项目基座纠错闭环
 
-- [ ] **3A. `superseded` 旧项目精确权限矩阵**
+- [x] **3A. `superseded` 旧项目精确权限矩阵**
   - 在 [packages/hana-math/project-service.mjs](../packages/hana-math/project-service.mjs)、[packages/hana-math/proof-refinement-service.mjs](../packages/hana-math/proof-refinement-service.mjs)、[packages/hana-math/paper-studio/paper-service.mjs](../packages/hana-math/paper-studio/paper-service.mjs) 落实只读边界：
     - **禁止**：启动/恢复原 Goal、派发 Worker/Explorer、新建或继续 Refinement 分支/任务、写入新 Fact / `Subgoal` / `GM`（统一返回结构化错误 `PROJECT_SUPERSEDED_READONLY`）；
     - **允许**：只读浏览历史、导出已有 Artifact、维持已有 Paper 稿件、**使用已有 `currentValidity.status === 'valid'` 的 Artifact 新建 Paper 论文**、**使用已有有效 Artifact 派生新课题（`derive_new_goal`）**。
   - **验收**：权限矩阵正负用例 100% 覆盖，全部禁止入口零磁盘漂移，全部允许入口真实可执行。
 
-- [ ] **3B. 双向基座失效传播与源项目待复核告警**
+- [x] **3B. 双向基座失效传播与源项目待复核告警**
   - **本地标记失效 + 回源通知**：新项目本地执行 `seed_invalidate` 后，刷新本项目相关 `Proof Artifact` 的动态 `currentValidity` 并阻断结题；同时向源项目追加只读待复核告警（绝不撤销或改写源 Fact Graph），供源项目人工复核决定是否执行正式 `fact_revoke`。
   - **源项目撤销正向同步**：新项目刷新有效性时按 `seedProvenance` 校验源 Fact 状态，源 Fact 已被撤销时自动标记对应基座与下游受影响（源项目不可达时如实标记 `source_unavailable`）。
   - **验收**：正向撤销同步、反向本地失效 + 源项目 Fact Graph 零改动 + 源项目待复核告警落盘与读取、结题阻断全部通过。

@@ -345,6 +345,20 @@ export function classifyToolError(code, { cause = null, args = null } = {}) {
       };
 
     // --- Permission Denied ---
+    case 'PROJECT_SUPERSEDED_READONLY':
+      return {
+        category: 'permission_denied',
+        retryable: false,
+        message: 'This project has been superseded by a newer workspace generation and is read-only. You may inspect history, export existing Proof Artifacts, maintain or create Papers from valid Artifacts, derive a new goal, or execute formal fact_revoke after review; continue active research in the active generation instead.',
+        ...(details ? { details } : {}),
+      };
+    case 'PROJECT_COMPLETION_BLOCKED_SEED_INVALIDATED':
+      return {
+        category: 'recoverable_state',
+        retryable: false,
+        message: 'Goal completion is blocked because one or more completion facts depend on a locally invalidated or upstream-revoked mounted seed fact. Inspect seed status and rebuild the proof without invalid seeds.',
+        ...(details ? { details } : {}),
+      };
     case 'PROJECT_OWNER_DENIED':
     case 'PROJECT_MAIN_DENIED':
     case 'PROJECT_WORKER_DENIED':
