@@ -5105,17 +5105,10 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
       check(liveState.state !== 'active', 'REFINEMENT_PROJECT_GOAL_ACTIVE');
       let taskInfo = await proofRefinement.getTask({ projectId, taskId: args.taskId });
       check(taskInfo.task.branchId === args.branchId, 'REFINEMENT_INVALID_INPUT');
-      if (taskInfo.task.status === 'ready' || taskInfo.task.status === 'paused') {
-        await proofRefinement.transitionTask({
-          projectId,
-          taskId: args.taskId,
-          toStatus: 'running',
-          reason: 'Launching scoped refinement worker',
-          actor: actorRole,
-        });
-        taskInfo = await proofRefinement.getTask({ projectId, taskId: args.taskId });
-      }
-      check(taskInfo.task.status === 'running', 'REFINEMENT_INVALID_TRANSITION');
+      // A2 fix: DO NOT transition task to 'running' before historical/worker admission checks pass!
+      // Otherwise a rejected launch (e.g. PROJECT_HISTORY_UNCONFIRMED / PROJECT_WORKER_UNSETTLED)
+      // leaves a phantom running task with activeWorkerRun: null occupying the concurrency slot.
+      check(['ready', 'paused', 'running'].includes(taskInfo.task.status), 'REFINEMENT_INVALID_TRANSITION');
       const worker = workerFor(p, { workerId: args.workerId });
       const assertRefinementAdmission = () => {
         live(p);
@@ -5244,6 +5237,22 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
             { assertAdmission: assertRefinementAdmission },
           )));
           check(receipt?.state === 'ready' && receipt.projectId === projectId && receipt.workerId === worker.workerId, 'PROJECT_ASSIGNMENT_UNCONFIRMED');
+          // Transition task to 'running' ONLY AFTER all historical/worker/dispatch/assignment
+          // admission checks have succeeded. Enforces concurrency cap, freeze, and entry gate.
+          let transitionedToRunning = false;
+          const preLaunchTask = await proofRefinement.getTask({ projectId, taskId: args.taskId });
+          if (preLaunchTask.task.status === 'ready' || preLaunchTask.task.status === 'paused') {
+            await proofRefinement.transitionTask({
+              projectId,
+              taskId: args.taskId,
+              toStatus: 'running',
+              reason: 'Launching scoped refinement worker',
+              actor: actorRole,
+            });
+            transitionedToRunning = true;
+          } else {
+            check(preLaunchTask.task.status === 'running', 'REFINEMENT_INVALID_TRANSITION');
+          }
           const basePolicy = projectWorkerPolicy(p.meta);
           const taskMaxRounds = taskInfo.task.budget?.maxRounds;
           const workerPolicy = basePolicy
@@ -5290,7 +5299,8 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
               await save(p);
             }
           } catch (launchErr) {
-            if (launchErr && typeof launchErr === 'object' && typeof launchErr.runId === 'string') {
+            const hasRunId = Boolean(launchErr && typeof launchErr === 'object' && typeof launchErr.runId === 'string');
+            if (hasRunId) {
               worker.lastRun = launchErr.runId;
               if (!worker.runs.includes(launchErr.runId)) worker.runs.push(launchErr.runId);
               worker.start = { state: 'unknown', runId: launchErr.runId, error: code(launchErr) };
@@ -5300,6 +5310,17 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
               worker.start = { state: 'unknown', runId: null, error: code(launchErr) };
             }
             await save(p).catch(() => {});
+            // If no worker run was created and we just moved the task to 'running', roll back
+            // to 'paused' so no phantom running task holds the active refinement concurrency slot.
+            if (transitionedToRunning && !hasRunId) {
+              await proofRefinement.transitionTask({
+                projectId,
+                taskId: args.taskId,
+                toStatus: 'paused',
+                reason: `Worker launch aborted (${code(launchErr)}) before run started`,
+                actor: actorRole,
+              }).catch(() => {});
+            }
             throw launchErr;
           }
           if (typeof onAfterRefinementWorkerLaunch === 'function') {

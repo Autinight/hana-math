@@ -45,14 +45,14 @@ Proof Refinement 用于在**不修改原 Goal、不污染原 Global Memory、不
 
 ### 2. 预检并提交候选证明进入看板审核
 
-Worker 产出已验证候选事实后，使用窄参数高层工具 `submit_refinement_review`：
+Worker 产出已验证候选事实后（示例中的 `d0fb9ec26403982b` 为 Python Core 对合成规范事实 `problem_id="project-example-001"`、`statement="Main Theorem on Synthetic Domain."`、`proof="Complete synthetic proof."`、`predecessors=[]` 计算得到的真实内容寻址 ID），使用窄参数高层工具 `submit_refinement_review`：
 ```json
 {
   "projectId": "project-example-001",
   "branchId": "rb-0123456789ab",
   "taskId": "rt-0123456789ab",
-  "candidateRootFactIds": ["0123456789abcdef"],
-  "concludingFactId": "0123456789abcdef",
+  "candidateRootFactIds": ["d0fb9ec26403982b"],
+  "concludingFactId": "d0fb9ec26403982b",
   "replacementMap": null,
   "detail": "summary"
 }

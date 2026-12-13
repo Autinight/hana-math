@@ -5,8 +5,11 @@
 // - Zero fuzzy guessing: only exact match OR unique prefix match (>= minPrefixLength chars).
 // - Ambiguous prefixes ALWAYS fail closed with ID_AMBIGUOUS and candidate list.
 // - Write operations MUST resolve any short ID to its canonical full ID BEFORE persisting.
-// - Opaque cursors reject malformed/tampered inputs with LIST_CURSOR_INVALID.
+// - Opaque cursors are HMAC-SHA256 authenticated and bound to query + boundary item, rejecting
+//   any forged, replayed, or offset-modified cursor with LIST_CURSOR_INVALID.
+import { createHash, createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
 
+const CURSOR_SECRET = randomBytes(32);
 const KNOWN_PREFIX_RE = /^(?:project|rb|rt|pa|paper|prp|sg|run|goal)-/;
 const SHORT_ID_SAFE_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,95}$/;
 
@@ -90,22 +93,58 @@ export function resolveShortId(rawInput, candidates = [], {
   throw fail('ID_NOT_FOUND', `No ${entityType} found matching "${query}".`, { entityType });
 }
 
-function encodeCursor(offset) {
-  return Buffer.from(JSON.stringify({ v: 1, o: offset }), 'utf8').toString('base64url');
+function shortDigest(text) {
+  return createHash('sha256').update(String(text)).digest('hex').slice(0, 12);
 }
 
-function decodeCursor(raw) {
+function boundaryDigest(item) {
+  if (!item || typeof item !== 'object') return shortDigest(String(item));
+  const idKey = detectPrimaryIdKey(item);
+  if (idKey && typeof item[idKey] === 'string' && item[idKey].length > 0) {
+    return shortDigest(`${idKey}:${item[idKey]}`);
+  }
+  return shortDigest(JSON.stringify(item));
+}
+
+function encodeCursor(offset, { needle = null, boundaryItem = null } = {}) {
+  const payload = JSON.stringify({
+    v: 1,
+    o: offset,
+    q: shortDigest(needle || ''),
+    b: boundaryDigest(boundaryItem),
+  });
+  const bodyBuf = Buffer.from(payload, 'utf8');
+  const tag = createHmac('sha256', CURSOR_SECRET).update(bodyBuf).digest().subarray(0, 16);
+  return Buffer.concat([tag, bodyBuf]).toString('base64url');
+}
+
+function decodeCursor(raw, { needle = null, filtered = [] } = {}) {
   if (raw === undefined || raw === null || raw === '') return 0;
-  check(typeof raw === 'string' && raw.length <= 128 && /^[A-Za-z0-9_-]+$/.test(raw),
+  check(typeof raw === 'string' && raw.length >= 28 && raw.length <= 128 && /^[A-Za-z0-9_-]+$/.test(raw),
     'LIST_CURSOR_INVALID', 'Invalid pagination cursor format.');
+  const bytes = Buffer.from(raw, 'base64url');
+  check(bytes.toString('base64url') === raw && bytes.length > 16,
+    'LIST_CURSOR_INVALID', 'Invalid pagination cursor encoding.');
+  const tag = bytes.subarray(0, 16);
+  const bodyBuf = bytes.subarray(16);
+  const expectedTag = createHmac('sha256', CURSOR_SECRET).update(bodyBuf).digest().subarray(0, 16);
+  check(tag.length === expectedTag.length && timingSafeEqual(tag, expectedTag),
+    'LIST_CURSOR_INVALID', 'Pagination cursor failed integrity verification.');
   let parsed;
   try {
-    parsed = JSON.parse(Buffer.from(raw, 'base64url').toString('utf8'));
+    parsed = JSON.parse(bodyBuf.toString('utf8'));
   } catch {
     throw fail('LIST_CURSOR_INVALID', 'Malformed pagination cursor.');
   }
-  check(parsed && typeof parsed === 'object' && parsed.v === 1 && Number.isInteger(parsed.o) && parsed.o >= 0,
-    'LIST_CURSOR_INVALID', 'Invalid pagination cursor payload.');
+  check(
+    parsed && typeof parsed === 'object'
+    && parsed.v === 1
+    && Number.isInteger(parsed.o) && parsed.o >= 1 && parsed.o <= filtered.length
+    && typeof parsed.q === 'string' && parsed.q === shortDigest(needle || '')
+    && typeof parsed.b === 'string' && parsed.b === boundaryDigest(filtered[parsed.o - 1]),
+    'LIST_CURSOR_INVALID',
+    'Invalid or mismatched pagination cursor payload.',
+  );
   return parsed.o;
 }
 
@@ -178,7 +217,7 @@ export function queryListItems(items = [], {
     : list;
 
   const total = filtered.length;
-  const offset = decodeCursor(cursor);
+  const offset = decodeCursor(cursor, { needle, filtered });
   const hasPaging = (limit !== undefined && limit !== null) || (cursor !== undefined && cursor !== null && cursor !== '');
   const pageSize = hasPaging ? (limit ?? 50) : total;
   const sliced = hasPaging ? filtered.slice(offset, offset + pageSize) : filtered;
@@ -193,7 +232,7 @@ export function queryListItems(items = [], {
     total,
     count: projected.length,
     hasMore,
-    nextCursor: hasMore ? encodeCursor(nextOffset) : null,
+    nextCursor: hasMore ? encodeCursor(nextOffset, { needle, boundaryItem: filtered[nextOffset - 1] }) : null,
   };
 }
 

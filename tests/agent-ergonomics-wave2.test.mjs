@@ -1014,3 +1014,400 @@ test('Wave 2A: Real ProjectService fixture exposes list(ctx, options) with query
   assert.equal(res2.nextCursor, null);
   assert.deepEqual(Object.keys(res2.projects[0]).sort(), ['projectId', 'state', 'title']);
 });
+
+// ============================================================================
+// QA Closure A1: Recovery arguments contain canonical full IDs and execute verbatim
+// ============================================================================
+test('Wave 2 QA Closure A1: REFINEMENT_PROJECT_GOAL_ACTIVE recovery carries canonical full projectId and executes verbatim via math_goal', async (t) => {
+  const env = await createWave2ServiceEnv(t, { projectState: 'paused' });
+  env.setProjectState('active');
+  const ctx = { sessionId: 'sess-a1', sessionPath: '/tmp/a1.jsonl', agentId: 'operator', callToken: 'tok-a1', ownerPluginId: null };
+
+  // Wire math_goal pause to actually transition env projectState -> paused
+  const origMathGoal = env.tools.get('math_goal');
+  assert.ok(origMathGoal, 'math_goal must be registered');
+
+  // 1. Trigger active-Goal block using SHORT projectId ('a01d')
+  const blocked = await env.tools.get('start_refinement').execute({
+    projectId: 'a01d',
+    baseArtifactId: null,
+    objective: 'Test A1 verbatim recovery',
+    workerTask: null,
+    type: 'bypass',
+    idempotencyKey: 'a1-test-key',
+    detail: 'summary',
+    context: ctx,
+  });
+  assert.equal(blocked.isError, true);
+  assert.equal(blocked.details.error.code, 'REFINEMENT_PROJECT_GOAL_ACTIVE');
+  const recovery = blocked.details.error.recovery;
+  assert.equal(recovery.tool, 'math_goal');
+  assert.equal(recovery.action, 'pause');
+  assert.equal(recovery.arguments.projectId, env.projectId, 'Recovery MUST carry canonical full projectId, NEVER short ID');
+
+  // 2. Execute returned recovery instruction VERBATIM without modifying any argument!
+  const pauseRes = await env.tools.get(recovery.tool).execute({
+    action: recovery.action,
+    ...recovery.arguments,
+    context: ctx,
+  });
+  assert.equal(pauseRes.isError ?? false, false, `Verbatim recovery execution failed: ${JSON.stringify(pauseRes.details)}`);
+  env.setProjectState('paused');
+
+  // 3. Retry start_refinement -> succeeds!
+  const resumed = await env.tools.get('start_refinement').execute({
+    projectId: 'a01d',
+    baseArtifactId: null,
+    objective: 'Test A1 verbatim recovery',
+    workerTask: null,
+    type: 'bypass',
+    idempotencyKey: 'a1-test-key',
+    detail: 'summary',
+    context: ctx,
+  });
+  assert.equal(resumed.isError ?? false, false, JSON.stringify(resumed.details));
+  assert.equal(resumed.details.projectId, env.projectId);
+});
+
+// ============================================================================
+// QA Closure A2 (Blocker): Blocked historical admission leaves ZERO phantom running tasks
+// ============================================================================
+test('Wave 2 QA Closure A2 (REAL ProjectService): blocked historical admission never transitions task to running or leaks concurrency slot', async (t) => {
+  let blockHistory = true;
+  let forceStartReject = false;
+  let startCount = 0;
+
+  const fx = await createProjectServiceFixture(t, {
+    deferHistoricalWork: true,
+    createCore: () => ({
+      async call(_binding, operation) {
+        if (operation === 'proof_artifact_check_validity') {
+          return { status: 'valid', valid: true, missingFactIds: [], revokedFactIds: [], tamperedFactIds: [] };
+        }
+        return { ok: true };
+      },
+      async dispose() { return { confirmed: true }; },
+    }),
+  });
+  const created = await fx.create({ problem: GOAL_STMT, title: 'A2 Real Project' });
+  const projectId = created.projectId;
+  // Pause Goal so refinement is permitted
+  await fx.service.goal('pause', { projectId }, creatorOrigin);
+
+  // Seed a baseline valid ProofArtifact directly on fx.service.proofArtifacts
+  const artDir = path.join(fx.dataDir, 'proof-artifacts', projectId, 'artifacts');
+  await fsp.mkdir(artDir, { recursive: true });
+  const now = new Date().toISOString();
+  const baseArtifactId = 'pa-a20000000001';
+  const artRecord = {
+    schemaVersion: 1,
+    artifactId: baseArtifactId,
+    artifactFamilyId: 'fam-a20000000001',
+    projectId,
+    goalId: null,
+    artifactKind: 'independent_result',
+    coversOriginalGoal: false,
+    displayVersion: 'v1.0',
+    title: 'A2 Baseline',
+    description: 'A2 baseline',
+    targetStatement: GOAL_STMT,
+    parentArtifactIds: [],
+    rootFactIds: [FACT_A],
+    proofManifest: { closureFactIds: [FACT_A], factCount: 1, edgeCount: 0, maxDepth: 0, edges: [], factDigests: {} },
+    facts: [{ factId: FACT_A, statement: GOAL_STMT, proof: 'Proof A.', predecessors: [], sha256: 'a'.repeat(64) }],
+    definitions: {},
+    externalReferences: [],
+    contentHash: 'e'.repeat(64),
+    validationSnapshot: { status: 'verified', targetCoverageVerified: true, statementExactMatch: true, verifiedAt: now },
+    createdAt: now,
+    createdBy: 'creator',
+  };
+  await fsp.writeFile(path.join(artDir, `${baseArtifactId}.json`), JSON.stringify(artRecord, null, 2));
+  await fsp.writeFile(path.join(fx.dataDir, 'proof-artifacts', projectId, 'index.json'), JSON.stringify({
+    schemaVersion: 1,
+    projectId,
+    canonicalArtifactId: baseArtifactId,
+    families: { 'fam-a20000000001': { artifactFamilyId: 'fam-a20000000001', artifactKind: 'independent_result', currentArtifactId: baseArtifactId, versionIds: [baseArtifactId] } },
+    artifacts: {
+      [baseArtifactId]: {
+        artifactId: baseArtifactId,
+        artifactFamilyId: 'fam-a20000000001',
+        projectId,
+        goalId: null,
+        artifactKind: 'independent_result',
+        coversOriginalGoal: false,
+        displayVersion: 'v1.0',
+        title: 'A2 Baseline',
+        targetStatement: GOAL_STMT,
+        parentArtifactIds: [],
+        rootFactIds: [FACT_A],
+        closureFactIds: [FACT_A],
+        factCount: 1,
+        edgeCount: 0,
+        maxDepth: 0,
+        externalRefCount: 0,
+        contentHash: 'e'.repeat(64),
+        validationSnapshot: artRecord.validationSnapshot,
+        createdAt: now,
+        createdBy: 'creator',
+      },
+    },
+    history: [],
+    updatedAt: now,
+  }, null, 2));
+
+  // Create real fact_graph directory on disk so real proofArtifacts.evaluateCurrentValidity hits createCore!
+  await fsp.mkdir(path.join(fx.dataDir, 'context', 'projects', projectId, 'shared', 'fact_graph'), { recursive: true });
+  fx.behavior.coreReply = { status: 'valid', valid: true, missingFactIds: [], revokedFactIds: [], tamperedFactIds: [] };
+
+  // Seed one historical run on worker-1 so reconcileRuns(inspect) actually inspects it
+  const metaPath = path.join(fx.dataDir, 'research', 'projects', projectId, 'project.json');
+  const meta = JSON.parse(await fsp.readFile(metaPath, 'utf8'));
+  meta.worker.runs = ['run-live-99'];
+  meta.worker.lastRun = 'run-live-99';
+  meta.worker.start = { state: 'settled', runId: 'run-live-99' };
+  await fsp.writeFile(metaPath, JSON.stringify(meta, null, 2));
+  fx.jobs.set('run-live-99', {
+    projectId,
+    workerId: 'worker-1',
+    runId: 'run-live-99',
+    mode: 'project-worker',
+    state: 'finished',
+    coordinatorActive: false,
+    cleanupPending: false,
+    runtimeCleanupPending: false,
+    indeterminate: false,
+    finalizing: false,
+    coreTaskCreatePending: false,
+    coreTaskSettlementPending: false,
+    resourceBlocked: false,
+    taskCreatePending: false,
+    taskSettlementPending: false,
+    schedulePending: false,
+    recoveryUnsettled: false,
+    theoremEstablished: false,
+  });
+  // Reopen ProjectService to load the persisted historical run on restart (deferHistoricalWork: true)
+  await fx.service.dispose();
+  await fx.open();
+
+  // Intercept research.confirmProjectAdmission & startWorkerRun on real ProjectService fixture
+  const origConfirm = fx.research.confirmProjectAdmission;
+  fx.research.confirmProjectAdmission = async (...args) => {
+    if (blockHistory) throw Object.assign(new Error('Unconfirmed historical runs'), { code: 'PROJECT_HISTORY_UNCONFIRMED' });
+    return origConfirm ? origConfirm(...args) : true;
+  };
+  const origReconcile = fx.research.projectWorkerReconcile;
+  fx.research.projectWorkerReconcile = async (req, opts) => {
+    if (blockHistory) {
+      return { runs: [{ runId: 'run-live-99', workerId: 'worker-1', settled: false, state: 'running' }] };
+    }
+    return origReconcile ? origReconcile(req, opts) : { runs: [] };
+  };
+  const origStart = fx.research.startWorkerRun;
+  fx.research.startWorkerRun = async (...args) => {
+    if (forceStartReject) throw Object.assign(new Error('Worker busy'), { code: 'WORKER_BUSY' });
+    startCount += 1;
+    return origStart(...args);
+  };
+
+  const wfTools = new Map();
+  const disposeWf = await registerWorkflowTools(
+    { dataDir: fx.dataDir, tools: { register: async (d) => { wfTools.set(d.name, d); return () => {}; } } },
+    { projects: fx.service, proofArtifacts: fx.service.proofArtifacts, papers: {} },
+  );
+  t.after(() => disposeWf());
+
+  const startRef = wfTools.get('start_refinement');
+  const shortPid = projectId.slice(8, 14);
+
+  // 1. Blocked by unsettled historical run with idempotencyKey: null
+  const blocked = await startRef.execute({
+    projectId: shortPid,
+    baseArtifactId: null,
+    objective: 'Blocked refinement A',
+    workerTask: 'Try direct proof A',
+    type: 'bypass',
+    idempotencyKey: null,
+    detail: 'summary',
+    context: creatorOrigin,
+  });
+  assert.equal(blocked.isError, true);
+  assert.equal(blocked.details.error.code, 'WORKFLOW_USER_DECISION_REQUIRED');
+  assert.equal(startCount, 0);
+
+  // Verify on-disk task is NOT 'running' (ZERO phantom running task!)
+  const tasksAfterBlock = await fx.service.proofRefinement.listTasks({ projectId });
+  assert.equal(tasksAfterBlock.tasks.length, 1);
+  assert.equal(tasksAfterBlock.tasks[0].status, 'ready', 'Blocked launch MUST NOT leave task in running state');
+  const fullBlockedTask = await fx.service.proofRefinement.getTask({ projectId, taskId: tasksAfterBlock.tasks[0].taskId });
+  assert.equal(fullBlockedTask.task.status, 'ready');
+  assert.equal(fullBlockedTask.task.activeWorkerRun ?? null, null);
+
+  // 2. Old run settles -> starting a BRAND NEW independent refinement with idempotencyKey: null MUST SUCCEED (no REFINEMENT_CONCURRENCY_LIMIT!)
+  blockHistory = false;
+  const fresh = await startRef.execute({
+    projectId: shortPid,
+    baseArtifactId: null,
+    objective: 'Fresh refinement B after settle',
+    workerTask: 'Try direct proof B',
+    type: 'bypass',
+    idempotencyKey: null,
+    detail: 'summary',
+    context: creatorOrigin,
+  });
+  assert.equal(fresh.isError ?? false, false, `Expected fresh refinement to succeed after settle, got: ${JSON.stringify(fresh.details)}`);
+  assert.equal(startCount, 1);
+
+  // 3. Also test pre-launch WORKER_BUSY rollback on a third task after pausing task B
+  await fx.service.proofRefinement.transitionTask({ projectId, taskId: fresh.details.taskId, toStatus: 'paused', actor: 'creator' });
+  forceStartReject = true;
+  const busyRes = await startRef.execute({
+    projectId: shortPid,
+    baseArtifactId: null,
+    objective: 'Busy rejection C',
+    workerTask: 'Try direct proof C',
+    type: 'bypass',
+    idempotencyKey: null,
+    detail: 'summary',
+    context: creatorOrigin,
+  });
+  assert.equal(busyRes.isError, true);
+  const allTasks = await fx.service.proofRefinement.listTasks({ projectId });
+  const runningTasks = allTasks.tasks.filter((task) => task.status === 'running');
+  assert.equal(runningTasks.length, 0, 'Clean WORKER_BUSY admission rejection must roll back task out of running');
+});
+
+// ============================================================================
+// QA Closure B1: HMAC Tamper-Evident Pagination Cursors Across ALL 7 List Paths
+// ============================================================================
+test('Wave 2 QA Closure B1: modifying positive offset (1 -> 2) or replaying cursor fails with LIST_CURSOR_INVALID across all 7 list paths', async (t) => {
+  const env = await createWave2ServiceEnv(t);
+  const ctx = { sessionId: 'sess-b1', sessionPath: '/tmp/b1.jsonl', agentId: 'operator', callToken: 'tok-b1', ownerPluginId: null };
+
+  // Helper: take a real returned cursor, decode its bytes, tamper valid positive offset 1 -> 2, re-encode!
+  function tamperOffsetToTwo(validCursor) {
+    const raw = Buffer.from(validCursor, 'base64url');
+    const tag = raw.subarray(0, 16);
+    const body = raw.subarray(16).toString('utf8');
+    const parsed = JSON.parse(body);
+    const tamperedBody = Buffer.from(JSON.stringify({ ...parsed, o: parsed.o + 1 }), 'utf8');
+    return Buffer.concat([tag, tamperedBody]).toString('base64url');
+  }
+
+  // Seed enough records (>= 3) across ALL 6 entity types
+  // (a) 3 projects
+  const origList = env.projects.list;
+  const threeProjects = [
+    { projectId: env.projectId, title: 'Proj 0', state: 'completed' },
+    { projectId: env.projectId2, title: 'Proj 1', state: 'paused' },
+    { projectId: 'project-99990000-3333-4444-8888-cccccccccccc', title: 'Proj 2', state: 'paused' },
+  ];
+  env.projects.list = async (_c, opts) => {
+    if (!opts) return { projects: threeProjects };
+    const paged = queryListItems(threeProjects, { ...opts, searchKeys: ['projectId', 'title', 'state'] });
+    return { projects: paged.items, total: paged.total, hasMore: paged.hasMore, nextCursor: paged.nextCursor };
+  };
+  assert.ok(origList);
+
+  // (b) 3 artifacts
+  await env.proofArtifacts.extract({ projectId: env.projectId, rootFactIds: [FACT_A], artifactKind: 'independent_result', title: 'Art 1', targetStatement: 'Base Axiom A.', setCanonical: false, createdBy: 'creator' });
+  await env.proofArtifacts.extract({ projectId: env.projectId, rootFactIds: [FACT_B], artifactKind: 'independent_result', title: 'Art 2', targetStatement: 'Intermediate Lemma B.', setCanonical: false, createdBy: 'creator' });
+
+  // (c) 3 branches + 3 tasks
+  const br1 = await env.proofRefinement.createBranch({ projectId: env.projectId, baseArtifactId: env.baseArtifactId, name: 'Br 0', objective: 'O0', createdBy: 'creator' });
+  await env.proofRefinement.createBranch({ projectId: env.projectId, baseArtifactId: env.baseArtifactId, name: 'Br 1', objective: 'O1', createdBy: 'creator' });
+  await env.proofRefinement.createBranch({ projectId: env.projectId, baseArtifactId: env.baseArtifactId, name: 'Br 2', objective: 'O2', createdBy: 'creator' });
+  await env.proofRefinement.createTask({ projectId: env.projectId, branchId: br1.branch.branchId, type: 'bypass', objective: 'T0', createdBy: 'creator' });
+  await env.proofRefinement.createTask({ projectId: env.projectId, branchId: br1.branch.branchId, type: 'bypass', objective: 'T1', createdBy: 'creator' });
+  await env.proofRefinement.createTask({ projectId: env.projectId, branchId: br1.branch.branchId, type: 'bypass', objective: 'T2', createdBy: 'creator' });
+
+  // (d) 3 papers + 3 proposals
+  const p0 = await env.paperService.create({ sources: [{ projectId: env.projectId, artifactId: env.baseArtifactId, headlineFactIds: [FACT_C] }], title: 'Paper 0', autoDraft: false }, ctx);
+  await env.paperService.create({ sources: [{ projectId: env.projectId, artifactId: env.baseArtifactId, headlineFactIds: [FACT_C] }], title: 'Paper 1', autoDraft: false }, ctx);
+  await env.paperService.create({ sources: [{ projectId: env.projectId, artifactId: env.baseArtifactId, headlineFactIds: [FACT_C] }], title: 'Paper 2', autoDraft: false }, ctx);
+  for (let i = 0; i < 3; i += 1) {
+    await env.paperService.proposeRefinement(p0.paperId, {
+      sourceProjectId: env.projectId,
+      sourceArtifactId: env.baseArtifactId,
+      changeCategory: 'eliminate_lemma',
+      targetFactIds: [FACT_B],
+      motivation: `Proposal ${i}`,
+      candidateArgument: `Direct argument ${i}`,
+    });
+  }
+
+  const mathProject = env.tools.get('math_project');
+  const mathRef = env.tools.get('math_proof_refinement');
+  const mathPaper = env.tools.get('math_paper');
+  const refNulls = Object.fromEntries(Object.keys(mathRef.parameters.properties).map((k) => [k, null]));
+  const paperNulls = Object.fromEntries(Object.keys(mathPaper.parameters.properties).map((k) => [k, null]));
+
+  const paths = [
+    {
+      name: 'math_project(list)',
+      call: (cursor) => mathProject.execute({ action: 'list', limit: 1, ...(cursor ? { cursor } : {}), context: ctx }),
+    },
+    {
+      name: 'proofArtifacts.list',
+      call: async (cursor) => {
+        try {
+          const r = await env.proofArtifacts.list({ projectId: env.projectId, limit: 1, ...(cursor ? { cursor } : {}) });
+          return { isError: false, details: r };
+        } catch (err) {
+          return { isError: true, details: { error: { code: err.code } } };
+        }
+      },
+    },
+    {
+      name: 'math_proof_refinement(branch_list)',
+      call: (cursor) => mathRef.execute({ ...refNulls, action: 'branch_list', projectId: env.projectId, limit: 1, cursor: cursor || null, context: ctx }),
+    },
+    {
+      name: 'math_proof_refinement(task_list)',
+      call: (cursor) => mathRef.execute({ ...refNulls, action: 'task_list', projectId: env.projectId, limit: 1, cursor: cursor || null, context: ctx }),
+    },
+    {
+      name: 'math_paper(list)',
+      call: (cursor) => mathPaper.execute({ ...paperNulls, action: 'list', limit: 1, cursor: cursor || null, context: ctx }),
+    },
+    {
+      name: 'math_paper(list_proposals global)',
+      call: (cursor) => mathPaper.execute({ ...paperNulls, action: 'list_proposals', limit: 1, cursor: cursor || null, context: ctx }),
+    },
+    {
+      name: 'math_paper(list_proposals per-paper)',
+      call: (cursor) => mathPaper.execute({ ...paperNulls, action: 'list_proposals', paperId: p0.paperId, limit: 1, cursor: cursor || null, context: ctx }),
+    },
+  ];
+
+  const validCursors = [];
+  for (const p of paths) {
+    // Normal page 1 -> page 2 succeeds
+    const page1 = await p.call(null);
+    assert.equal(page1.isError ?? false, false, `${p.name} page 1 failed: ${JSON.stringify(page1.details)}`);
+    assert.ok(page1.details.nextCursor, `${p.name} missing nextCursor`);
+    validCursors.push({ name: p.name, cursor: page1.details.nextCursor });
+
+    const page2 = await p.call(page1.details.nextCursor);
+    assert.equal(page2.isError ?? false, false, `${p.name} normal page 2 failed: ${JSON.stringify(page2.details)}`);
+
+    // Tampering positive offset 1 -> 2 MUST be rejected with LIST_CURSOR_INVALID!
+    const tampered = tamperOffsetToTwo(page1.details.nextCursor);
+    const badRes = await p.call(tampered);
+    assert.equal(badRes.isError, true, `${p.name} ACCEPTED tampered positive-offset cursor!`);
+    assert.equal(badRes.details.error.code, 'LIST_CURSOR_INVALID', `${p.name} wrong error code: ${JSON.stringify(badRes.details)}`);
+
+    // Unsigned legacy-shaped cursor { v: 1, o: 2 } MUST be rejected!
+    const unsigned = Buffer.from(JSON.stringify({ v: 1, o: 2 }), 'utf8').toString('base64url');
+    const badUnsigned = await p.call(unsigned);
+    assert.equal(badUnsigned.isError, true, `${p.name} ACCEPTED unsigned cursor!`);
+    assert.equal(badUnsigned.details.error.code, 'LIST_CURSOR_INVALID');
+  }
+
+  // Cross-endpoint cursor replay (branch_list cursor passed into task_list) MUST fail!
+  const branchCursor = validCursors.find((c) => c.name === 'math_proof_refinement(branch_list)').cursor;
+  const replayRes = await paths.find((p) => p.name === 'math_proof_refinement(task_list)').call(branchCursor);
+  assert.equal(replayRes.isError, true, 'Cross-endpoint cursor replay must be rejected');
+  assert.equal(replayRes.details.error.code, 'LIST_CURSOR_INVALID');
+});

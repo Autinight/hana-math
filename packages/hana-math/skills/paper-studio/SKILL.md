@@ -106,7 +106,7 @@ Paper Studio 是独立于源研究项目的论文出版工作区。**任何 Hana
          "artifactId": "pa-0123456789ab",
          "artifactContentHash": null,
          "label": "Main-Theorem",
-         "headlineFactIds": ["0123456789abcdef"]
+         "headlineFactIds": ["d0fb9ec26403982b"]
        }
      ],
      "proposalId": null,

@@ -280,16 +280,20 @@ export function buildWorkflowToolDefinitions({ projects, proofArtifacts = projec
       execute: async (rawArgs, explicitCtx) => {
         const { input, ctx } = unpackInvocation(rawArgs, explicitCtx);
         let cleaned = null;
+        let resolvedArgs = null;
         try {
           assertNoSpoofKeys(input);
           cleaned = validateAgainstRawSchema(input, START_REFINEMENT_RAW_SCHEMA, {
             fieldPath: 'start_refinement',
             errorCode: 'WORKFLOW_INVALID_INPUT',
           });
+          resolvedArgs = { ...cleaned };
           check(projects && typeof projects.refinement === 'function', 'WORKFLOW_UNAVAILABLE', 'Project refinement service unavailable');
 
           const projectId = await resolveProjectIdFromService(projects, cleaned.projectId, ctx);
+          resolvedArgs.projectId = projectId;
           const baseArtifact = await resolveArtifactFromProject(proofArtifacts, projectId, cleaned.baseArtifactId ?? null);
+          resolvedArgs.baseArtifactId = baseArtifact.artifactId;
           check(baseArtifact?.currentValidity?.status === 'valid',
             'REFINEMENT_BASELINE_INVALID',
             `Selected baseline artifact ${baseArtifact?.artifactId || ''} is not currently valid.`);
@@ -320,6 +324,7 @@ export function buildWorkflowToolDefinitions({ projects, proofArtifacts = projec
             objective: cleaned.objective,
             ...(idemBase ? { idempotencyKey: `${idemBase}:branch` } : {}),
           }, ctx));
+          resolvedArgs.branchId = branchRes.branch.branchId;
 
           const taskRes = await runStepWithSafeReconcile(() => projects.refinement({
             action: 'task_create',
@@ -329,6 +334,7 @@ export function buildWorkflowToolDefinitions({ projects, proofArtifacts = projec
             objective: cleaned.objective,
             ...(idemBase ? { idempotencyKey: `${idemBase}:task` } : {}),
           }, ctx));
+          resolvedArgs.taskId = taskRes.task.taskId;
 
           const workerRes = await runStepWithSafeReconcile(() => projects.refinement({
             action: 'run_worker',
@@ -357,7 +363,7 @@ export function buildWorkflowToolDefinitions({ projects, proofArtifacts = projec
           };
           return reply(summarizeWorkflowResult('start_refinement', fullResult, cleaned.detail || 'summary'));
         } catch (err) {
-          return workflowErrorReply(err, cleaned || input);
+          return workflowErrorReply(err, resolvedArgs || cleaned || input);
         }
       },
     },
@@ -369,27 +375,32 @@ export function buildWorkflowToolDefinitions({ projects, proofArtifacts = projec
       execute: async (rawArgs, explicitCtx) => {
         const { input, ctx } = unpackInvocation(rawArgs, explicitCtx);
         let cleaned = null;
+        let resolvedArgs = null;
         try {
           assertNoSpoofKeys(input);
           cleaned = validateAgainstRawSchema(input, SUBMIT_REFINEMENT_REVIEW_RAW_SCHEMA, {
             fieldPath: 'submit_refinement_review',
             errorCode: 'WORKFLOW_INVALID_INPUT',
           });
+          resolvedArgs = { ...cleaned };
           check(projects && typeof projects.refinement === 'function', 'WORKFLOW_UNAVAILABLE', 'Project refinement service unavailable');
 
           const projectId = await resolveProjectIdFromService(projects, cleaned.projectId, ctx);
+          resolvedArgs.projectId = projectId;
           const branchesRes = await projects.refinement({ action: 'branch_list', projectId }, ctx);
           const branchId = resolveShortId(
             cleaned.branchId,
             (branchesRes?.branches || []).map((b) => b.branchId),
             { entityType: 'branch' },
           ).id;
+          resolvedArgs.branchId = branchId;
           const tasksRes = await projects.refinement({ action: 'task_list', projectId, branchId }, ctx);
           const taskId = resolveShortId(
             cleaned.taskId,
             (tasksRes?.tasks || []).map((t) => t.taskId),
             { entityType: 'task' },
           ).id;
+          resolvedArgs.taskId = taskId;
 
           const prep = await projects.refinement({
             action: 'prepare_review',
@@ -418,7 +429,7 @@ export function buildWorkflowToolDefinitions({ projects, proofArtifacts = projec
           };
           return reply(summarizeWorkflowResult('submit_refinement_review', fullResult, cleaned.detail || 'summary'));
         } catch (err) {
-          return workflowErrorReply(err, cleaned || input);
+          return workflowErrorReply(err, resolvedArgs || cleaned || input);
         }
       },
     },
@@ -430,16 +441,20 @@ export function buildWorkflowToolDefinitions({ projects, proofArtifacts = projec
       execute: async (rawArgs, explicitCtx) => {
         const { input, ctx } = unpackInvocation(rawArgs, explicitCtx);
         let cleaned = null;
+        let resolvedArgs = null;
         try {
           assertNoSpoofKeys(input);
           cleaned = validateAgainstRawSchema(input, CREATE_PAPER_FROM_ARTIFACT_RAW_SCHEMA, {
             fieldPath: 'create_paper_from_artifact',
             errorCode: 'WORKFLOW_INVALID_INPUT',
           });
+          resolvedArgs = { ...cleaned };
           check(papers && typeof papers.create === 'function', 'WORKFLOW_UNAVAILABLE', 'Paper Studio service unavailable');
 
           const projectId = await resolveProjectIdFromService(projects, cleaned.projectId, ctx);
+          resolvedArgs.projectId = projectId;
           const artifact = await resolveArtifactFromProject(proofArtifacts, projectId, cleaned.artifactId ?? null);
+          resolvedArgs.artifactId = artifact.artifactId;
           check(artifact?.currentValidity?.status === 'valid',
             'PAPER_ARTIFACT_INVALID',
             `Pinned Proof Artifact ${artifact?.artifactId || ''} is not currently valid (${artifact?.currentValidity?.status || 'unknown'}).`);
@@ -478,7 +493,7 @@ export function buildWorkflowToolDefinitions({ projects, proofArtifacts = projec
           };
           return reply(summarizeWorkflowResult('create_paper_from_artifact', fullResult, cleaned.detail || 'summary'));
         } catch (err) {
-          return workflowErrorReply(err, cleaned || input);
+          return workflowErrorReply(err, resolvedArgs || cleaned || input);
         }
       },
     },

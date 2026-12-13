@@ -1,11 +1,10 @@
-// Wave 1F + Wave 2C: Zero-Masking Skill Example Contract Test
+// Wave 1F + Wave 2C (C1 closed): Zero-Masking Skill Example Contract Test (REAL Python Core!)
 // Validates EVERY JSON & concrete inline tool call example across ALL repository SKILL.md files
 // (all 5 official Skills: paper-studio, research-studio, proof-artifacts, proof-refinement,
 // research-diagnostics + all 6 role Skills):
 //   1. RAW (zero padStrictNullableFields!) against real Draft 2020-12 Strict JSON Schema (tool.parameters)
-//   2. Against real registered tool execute() AND real PaperService + ProofArtifactService +
-//      ProofRefinementService + workflow-tools (confirming valid IDs like project-example-001 /
-//      pa-0123456789ab / rb-0123456789ab / rt-0123456789ab / 0123456789abcdef pass real validation 100%)
+//   2. Against real registered tool execute() AND REAL Python Core (hana_math_engine.research.dispatch
+//      + FactGraph.add) + REAL PaperService + ProofArtifactService + ProofRefinementService + workflow-tools!
 //   3. Negative controls proving unpadded shorthand, invalid Artifact IDs, missing required fields, and
 //      unknown keys FAIL without any bypass or masking.
 import test from 'node:test';
@@ -14,6 +13,7 @@ import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
 import { registerMathResearch } from '../packages/hana-math/research-tools.mjs';
@@ -30,6 +30,70 @@ import { queryListItems } from '../packages/hana-math/id-resolver.mjs';
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const PKG_ROOT = path.join(REPO_ROOT, 'packages', 'hana-math');
+const ENGINE_SRC = path.join(REPO_ROOT, 'engine', 'src');
+
+function runRealPythonCore(dataDir, { projectId, operation, args = {}, role = 'main', author = 'skill-contract-test' }) {
+  const script = `
+import json, sys, uuid
+from pathlib import Path
+from hana_math_engine import research
+req = json.loads(sys.stdin.read())
+res = research.dispatch(Path(req['dataDir']), {
+    'schemaVersion': 1,
+    'requestId': str(uuid.uuid4()),
+    'operation': req['operation'],
+    'arguments': req.get('args', {}),
+    'context': {
+        'projectId': req['projectId'],
+        'runId': 'control-skill01',
+        'author': req.get('author', 'skill-contract-test'),
+        'role': req.get('role', 'main'),
+    },
+})
+sys.stdout.write(json.dumps(res, ensure_ascii=False))
+`;
+  const stdout = execFileSync('python3.12', ['-B', '-c', script], {
+    env: { ...process.env, PYTHONPATH: ENGINE_SRC },
+    input: JSON.stringify({ dataDir, projectId, operation, args, role, author }),
+    encoding: 'utf8',
+    maxBuffer: 8 * 1024 * 1024,
+  });
+  const parsed = JSON.parse(stdout);
+  if (parsed.ok === false) {
+    const err = new Error(parsed.error?.message || parsed.error?.code || 'core_error');
+    err.coreError = parsed.error;
+    err.code = parsed.error?.code;
+    throw err;
+  }
+  return parsed.result;
+}
+
+function seedRealCoreFact(sharedRoot, { projectId, statement, proof, predecessors = [], glossary = {}, externalRefs = [], author = 'worker-1' }) {
+  const script = `
+import json, sys
+from pathlib import Path
+from hana_math_engine.core.factgraph import FactGraph
+req = json.loads(sys.stdin.read())
+fg = FactGraph(Path(req['sharedRoot']))
+fid = fg.add(
+    problem_id=req['projectId'],
+    author=req['author'],
+    predecessors=req['predecessors'],
+    glossary_introduces=req['glossary'],
+    external_refs=req['externalRefs'],
+    statement=req['statement'],
+    proof=req['proof'],
+    intuition='Canonical synthetic skill-contract fact.',
+)
+sys.stdout.write(json.dumps({'factId': fid}))
+`;
+  const stdout = execFileSync('python3.12', ['-B', '-c', script], {
+    env: { ...process.env, PYTHONPATH: ENGINE_SRC },
+    input: JSON.stringify({ sharedRoot, projectId, statement, proof, predecessors, glossary, externalRefs, author }),
+    encoding: 'utf8',
+  });
+  return JSON.parse(stdout).factId;
+}
 
 function walkSkillFiles(dir, out = []) {
   if (!fs.existsSync(dir)) return out;
@@ -81,15 +145,32 @@ async function setupRealContractEnv(t) {
   const dataDir = path.join(base, 'data');
 
   const projectId = 'project-example-001';
-  const factId = '0123456789abcdef';
+  const expectedFactId = 'd0fb9ec26403982b';
   const artifactId = 'pa-0123456789ab';
   const branchId = 'rb-0123456789ab';
   const taskId = 'rt-0123456789ab';
-  const contentHash = 'a'.repeat(64);
   const statement = 'Main Theorem on Synthetic Domain.';
+  const proof = 'Complete synthetic proof.';
   const now = new Date().toISOString();
 
-  // 1. Seed a real ProofArtifact record + index matching exact Skill example IDs
+  // 1. Seed REAL Python Core FactGraph on disk and verify content-addressed Fact ID matches Skills!
+  const sharedRoot = path.join(dataDir, 'context', 'projects', projectId, 'shared');
+  await fsp.mkdir(path.join(sharedRoot, 'fact_graph', 'facts'), { recursive: true });
+  await fsp.writeFile(path.join(sharedRoot, 'fact_graph', 'glossary.json'), '{}\n', 'utf8');
+  const factId = seedRealCoreFact(sharedRoot, { projectId, statement, proof });
+  assert.equal(factId, expectedFactId, 'Real Python Core compute_fact_id must match the canonical Skill fact_id');
+
+  const callCore = async (pid, op, args = {}) => runRealPythonCore(dataDir, { projectId: pid, operation: op, args });
+
+  // Extract genuine closure, digests, and contentHash via REAL Python Core!
+  const realExtracted = await callCore(projectId, 'proof_artifact_extract', {
+    rootFactIds: [factId],
+    artifactKind: 'goal_proof',
+    targetStatement: statement,
+  });
+  const contentHash = realExtracted.contentHash;
+
+  // 2. Persist real ProofArtifact record + index with exact Skill artifactId (pa-0123456789ab)
   const artDir = path.join(dataDir, 'proof-artifacts', projectId, 'artifacts');
   await fsp.mkdir(artDir, { recursive: true });
   const artifactRecord = {
@@ -102,29 +183,14 @@ async function setupRealContractEnv(t) {
     coversOriginalGoal: true,
     displayVersion: 'v1.0',
     title: 'Main Theorem on Synthetic Domain',
-    description: 'Synthetic skill-contract artifact',
+    description: 'Synthetic skill-contract artifact backed by real Python Core',
     targetStatement: statement,
     parentArtifactIds: [],
     rootFactIds: [factId],
-    proofManifest: {
-      closureFactIds: [factId],
-      factCount: 1,
-      edgeCount: 0,
-      maxDepth: 0,
-      edges: [],
-      factDigests: {},
-    },
-    facts: [
-      {
-        factId,
-        statement,
-        proof: 'Complete synthetic proof.',
-        predecessors: [],
-        sha256: 'b'.repeat(64),
-      },
-    ],
-    definitions: {},
-    externalReferences: [],
+    proofManifest: realExtracted.proofManifest,
+    facts: realExtracted.facts,
+    definitions: realExtracted.definitions || {},
+    externalReferences: realExtracted.externalReferences || [],
     contentHash,
     validationSnapshot: {
       status: 'verified',
@@ -161,10 +227,10 @@ async function setupRealContractEnv(t) {
         targetStatement: statement,
         parentArtifactIds: [],
         rootFactIds: [factId],
-        closureFactIds: [factId],
-        factCount: 1,
-        edgeCount: 0,
-        maxDepth: 0,
+        closureFactIds: realExtracted.proofManifest.closureFactIds,
+        factCount: realExtracted.proofManifest.factCount,
+        edgeCount: realExtracted.proofManifest.edgeCount,
+        maxDepth: realExtracted.proofManifest.maxDepth,
         externalRefCount: 0,
         contentHash,
         validationSnapshot: artifactRecord.validationSnapshot,
@@ -177,7 +243,7 @@ async function setupRealContractEnv(t) {
   };
   await fsp.writeFile(path.join(dataDir, 'proof-artifacts', projectId, 'index.json'), `${JSON.stringify(indexRecord, null, 2)}\n`, 'utf8');
 
-  // 2. Seed a real ProofRefinement branch + task matching exact Skill example IDs (rb-0123456789ab / rt-0123456789ab)
+  // 3. Seed real ProofRefinement branch + task matching exact Skill IDs (rb-0123456789ab / rt-0123456789ab)
   const refRoot = path.join(dataDir, 'proof-refinement', projectId);
   await fsp.mkdir(path.join(refRoot, 'branches'), { recursive: true });
   await fsp.mkdir(path.join(refRoot, 'tasks'), { recursive: true });
@@ -268,38 +334,6 @@ async function setupRealContractEnv(t) {
     updatedAt: now,
   };
   await fsp.writeFile(path.join(refRoot, 'index.json'), `${JSON.stringify(refIndex, null, 2)}\n`, 'utf8');
-
-  const callCore = async (_pid, op) => {
-    if (op === 'proof_artifact_check_validity') {
-      return { status: 'valid', valid: true, missingFactIds: [], revokedFactIds: [], tamperedFactIds: [] };
-    }
-    if (op === 'proof_artifact_extract') {
-      return {
-        proofManifest: {
-          rootFactIds: [factId],
-          closureFactIds: [factId],
-          factCount: 1,
-          edgeCount: 0,
-          maxDepth: 0,
-          edges: [],
-          factDigests: { [factId]: 'b'.repeat(64) },
-        },
-        facts: [{ factId, statement, proof: 'Complete synthetic proof.', predecessors: [], sha256: 'b'.repeat(64) }],
-        definitions: {},
-        externalReferences: [],
-        contentHash,
-        currentValidity: { status: 'valid', checkedAt: now, sourceAvailable: true, revokedFactIds: [], missingFactIds: [], tamperedFactIds: [], revocationReasons: {} },
-      };
-    }
-    if (op === 'fact_get') {
-      return { fact_id: factId, statement, proof: 'Complete synthetic proof.', predecessors: [], external_refs: [], markdown: `---\nfact_id: ${factId}\npredecessors: []\n---\n${statement}\n` };
-    }
-    if (op === 'fact_graph_map') {
-      return { facts: [{ fact_id: factId, predecessors: [], depth: 0, statement }], subgoals: [], abandoned: [] };
-    }
-    if (op === 'glossary') return { glossary: {} };
-    return {};
-  };
 
   const proofArtifacts = createProofArtifactService({
     dataDir,
@@ -459,10 +493,10 @@ async function setupRealContractEnv(t) {
     await disposePaper();
     await regResearch.dispose();
   });
-  return { tools, dataDir, paperService, proofArtifacts, proofRefinement };
+  return { tools, dataDir, paperService, proofArtifacts, proofRefinement, factId };
 }
 
-test('Skill contract (zero-masking): every JSON & concrete inline tool example across ALL 5 official Skills + 6 role Skills passes RAW Draft 2020-12 Schema + real services', async (t) => {
+test('Skill contract (zero-masking + REAL Python Core): every JSON & concrete inline tool example across ALL 5 official Skills + 6 role Skills passes RAW Draft 2020-12 Schema + REAL Python Core + real services', async (t) => {
   const { tools } = await setupRealContractEnv(t);
   const skillFiles = walkSkillFiles(PKG_ROOT);
   assert.ok(skillFiles.length >= 11, `Expected >= 11 SKILL.md files (5 official Skills + 6 role Skills), found ${skillFiles.length}`);
@@ -500,12 +534,12 @@ test('Skill contract (zero-masking): every JSON & concrete inline tool example a
         `${relPath} (${tool.name}, action=${payload.action || 'n/a'}) FAILED RAW Schema (zero padding allowed!): ${rawStrictCheck.errors.join('; ')}`,
       );
 
-      // Execute RAW payload through REAL registered tool + REAL backing services!
+      // Execute RAW payload through REAL registered tool + REAL Python Core + REAL backing services!
       const res = await tool.execute({ ...payload, context: hostCtx });
       assert.equal(
         res.isError ?? false,
         false,
-        `${relPath} (${tool.name}, action=${payload.action || 'n/a'}) FAILED REAL service execute: ${JSON.stringify(res.details)}`,
+        `${relPath} (${tool.name}, action=${payload.action || 'n/a'}) FAILED REAL service + Core execute: ${JSON.stringify(res.details)}`,
       );
       checkedCount += 1;
       checkedBySkill.set(relPath, (checkedBySkill.get(relPath) || 0) + 1);
@@ -537,11 +571,11 @@ test('Skill contract (zero-masking): every JSON & concrete inline tool example a
     const key = path.join('packages', 'hana-math', 'skills', name, 'SKILL.md');
     assert.ok((checkedBySkill.get(key) || 0) >= 1, `Official Skill ${key} must have at least 1 verified RAW JSON example`);
   }
-  assert.ok(checkedCount >= 14, `Expected >= 14 concrete RAW Skill tool examples verified against real services, got ${checkedCount}`);
+  assert.ok(checkedCount >= 14, `Expected >= 14 concrete RAW Skill tool examples verified against REAL Python Core + services, got ${checkedCount}`);
 });
 
 test('Skill contract negative controls: unpadded shorthand, invalid Artifact ID, missing required fields, and unknown keys all FAIL', async (t) => {
-  const { tools } = await setupRealContractEnv(t);
+  const { tools, factId } = await setupRealContractEnv(t);
   const mathPaper = tools.get('math_paper');
   const startRefinement = tools.get('start_refinement');
   const hostCtx = { sessionId: 'sess-skill-2', sessionPath: '/tmp/skill2.jsonl', agentId: 'operator', callToken: 'tok-skill-2', ownerPluginId: null };
@@ -557,7 +591,7 @@ test('Skill contract negative controls: unpadded shorthand, invalid Artifact ID,
     ...allNulls,
     action: 'create',
     autoDraft: false,
-    sources: [{ projectId: 'project-example-001', artifactId: 'pa-example-001', artifactContentHash: null, label: 'Bad', headlineFactIds: ['0123456789abcdef'] }],
+    sources: [{ projectId: 'project-example-001', artifactId: 'pa-example-001', artifactContentHash: null, label: 'Bad', headlineFactIds: [factId] }],
     context: hostCtx,
   });
   assert.equal(badArtifactRes.isError, true, 'Malformed pa-example-001 must fail real PaperService');
