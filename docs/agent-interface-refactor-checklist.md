@@ -70,6 +70,7 @@
 
 ## Wave 3（P2）：工具调用质量可观测
 
-- [ ] **3A. 脱敏工具调用质量指标**
-  - 在工具执行边界记录脱敏轻量指标（`tool`、`action`、`errorCategory`、`errorCode`、`latencyMs`、`idempotentHit`，不落盘数学原文或私密参数），提供只读诊断查询接口用于持续收敛高错误率动作。
-  - **验收**：脱敏校验与低开销单测通过。
+- [x] **3A. 脱敏工具调用质量指标**
+  - 在 [packages/hana-math/tool-metrics.mjs](../packages/hana-math/tool-metrics.mjs) 实现严格 8 字段白名单（`ts`/`tool`/`action`/`ok`/`errorCategory`/`errorCode`/`latencyMs`/`idempotentHit`）的脱敏轻量采集器，采用 O(1) 有界内存环形缓冲与异步非阻塞 JSONL 落盘（`<dataDir>/telemetry/tool-metrics.jsonl`，`0o600` 权限、体积轮转、符号链接拒写，绝不落盘数学原文、路径、凭据或原始错误消息）。
+  - 在 [packages/hana-math/index.js](../packages/hana-math/index.js) 通过 `toolMetrics.wrapSdk(...)` 零侵入覆盖全部 38 个研究/论文/高层工作流工具边界（工具描述预算仍为 `10,464 / 10,500 B` 零增长），并在 [packages/hana-math/math-context-tool.mjs](../packages/hana-math/math-context-tool.mjs)（只读 `action: "tool_metrics"`）与 [packages/hana-math/panel-service.mjs](../packages/hana-math/panel-service.mjs)（仅限本地 App 界面的 `GET /api/tool-metrics`）提供按错误率排序的只读诊断查询接口。
+  - **验收**：[tests/tool-metrics.test.mjs](../tests/tool-metrics.test.mjs) 脱敏白名单校验、真实工具边界包装、轮转与重启加载、符号链接拒写、本地权限边界与 2,000 次非阻塞低开销单测全绿。

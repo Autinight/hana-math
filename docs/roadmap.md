@@ -1,12 +1,12 @@
 # 路线图
 
-当前基线：`hana-math v1.0.25`（Proof Management & Refinement v2.2 Frozen Phase 1–4 全部独立验收放行，历史 `goal_proof` 合并兼容与 Paper Studio `listFiles` 并发竞态已闭环；原生化零上游绑定、全角色契约精简、零报错工具归一化与 GPT 严格 Schema 兼容、`math_project_main` 最小权限隔离、`math_worker_handoff` 主动交卷秒停 + Main 三级事件唤醒、`configure_workers` 在线扩槽与自定义 `workerLabels`、Explorer 30 分钟默认超时与全视野只读参谋、9 角色 HanaAgent 专属头像、`subgoal` 动态演进与隔离下钻、Paper Studio 2.0 均已落地）。
+当前基线：`hana-math v1.0.26`（Agent 接口工程重构 v1.1 Wave 1 `0ef64e7` 与 Wave 2 `f720878` 均已独立终审 PASS 冻结并打包验证，Wave 3 脱敏工具调用质量可观测已落地待终审；Proof Management & Refinement v2.2 Frozen Phase 1–4、原生化零上游绑定、全角色契约精简、零报错工具归一化与 GPT 严格 Schema 兼容、`math_project_main` 最小权限隔离、`math_worker_handoff` 主动交卷秒停 + Main 三级事件唤醒、`configure_workers` 在线扩槽与自定义 `workerLabels`、Explorer 30 分钟默认超时与全视野只读参谋、9 角色 HanaAgent 专属头像、`subgoal` 动态演进与隔离下钻、Paper Studio 2.0 均已落地）。
 
 ## 下一主线（规划与待施工）
 
 | 方向 | 状态 | 核心范围 | 详细文档 |
 | --- | --- | --- | --- |
-| **Agent 接口工程重构（v1.1）** | **设计定稿（v1.1 Frozen），待启动 Wave 1** | 不新增研究算法功能，保留旧底层工具兼容；Wave 1（P0）先完成可靠性闭环（统一数据兼容、合并预检同源、写操作幂等、五分类可恢复错误、单源 `ActionRegistry` 与 Strict Schema 实测），Wave 2（P1）再落窄面高层业务工具、短 ID/分页/摘要与 4 套专属 Skill | [设计方案](design/agent-interface-refactor.md) · [施工清单](agent-interface-refactor-checklist.md) |
+| **Agent 接口工程重构（v1.1）** | **Wave 1–2 已冻结（`v1.0.26`），Wave 3 已实现待验收** | Wave 1（P0 `0ef64e7` 冻结）完成历史兼容、预检同源、崩溃级写幂等、五分类可恢复错误与 `ActionRegistry`；Wave 2（P1 `f720878` 冻结）完成 3 个窄面高层工具、短 ID/HMAC 范围绑定分页/紧凑摘要与 4 套官方专属 Skill；Wave 3（P2）完成 8 字段白名单脱敏工具调用质量指标与只读诊断接口 | [设计方案](design/agent-interface-refactor.md) · [施工清单](agent-interface-refactor-checklist.md) |
 | **数学生涯系统（含全局发现沉淀）** | **远期规划** | 跨项目长期研究脉络、独立发现沉淀与候选新课题孵化；其中 Research Horizons 已有 V1.0 Draft，未实施、未排期，与证明精炼系统的 `Discovery Review` 预留接口保持松耦合 | [Research Horizons 设计草案](design/research-horizons.md) |
 
 ## 已落地里程碑

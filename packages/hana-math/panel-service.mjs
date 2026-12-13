@@ -2,6 +2,16 @@ import { ROLE_IDS, PAPER_ROLE_IDS, profileService, registerEditors, roleDefaultA
 import { registerWorkspaceDashboardRoutes } from './workspace-dashboard-routes.mjs';
 import { registerTexSettings } from './paper-compile-service.mjs';
 import { registerPaperDashboardRoutes } from './paper-studio/paper-dashboard-routes.mjs';
+import { dashboardHeaders } from './dashboard-request.mjs';
+import { LIVE_APP } from './ui/dashboard/live-protocol.mjs';
+
+function isLocalAppSurface(stamp) {
+  const principal = stamp?.principal;
+  return stamp?.appId === LIVE_APP && stamp.agentId === null && stamp.document === null
+    && principal?.kind === 'app' && principal.appId === LIVE_APP
+    && principal.credentialKind === 'app_surface_session' && principal.connectionKind === 'local'
+    && typeof principal.credentialId === 'string' && principal.credentialId.length > 0;
+}
 
 function projectRoleSubset(result, ids) {
   if (result?.ok === false || result?.error || !Array.isArray(result?.roles)) throw new Error('Invalid role list');
@@ -81,7 +91,7 @@ export async function loadPanel(sdk, texService) {
   };
 }
 
-export async function registerPanel(sdk, dashboardView, workspaceDashboard, texService, paperService) {
+export async function registerPanel(sdk, dashboardView, workspaceDashboard, texService, paperService, toolMetrics = null) {
   await sdk.routes.register((app) => {
     app.get('/panel', async (context) => context.json(await loadPanel(sdk, texService)));
     registerEditors(app, profileService(sdk));
@@ -89,5 +99,45 @@ export async function registerPanel(sdk, dashboardView, workspaceDashboard, texS
     dashboardView?.registerRoutes(app);
     if (workspaceDashboard) registerWorkspaceDashboardRoutes(app, workspaceDashboard);
     if (paperService) registerPaperDashboardRoutes(app, paperService, { texCompiler: texService });
+    if (toolMetrics && typeof toolMetrics.query === 'function') {
+      app.get('/api/tool-metrics', async (c) => {
+        const stamp = typeof c.get === 'function' ? c.get('appRequestContext') : null;
+        if (!isLocalAppSurface(stamp)) {
+          return Response.json(
+            { ok: false, error: { code: 'TOOL_METRICS_FORBIDDEN', message: 'Local App surface session required.' } },
+            { status: 403, headers: dashboardHeaders },
+          );
+        }
+        try {
+          const url = new URL(c.req.url, 'http://localhost');
+          const allowedParams = new Set(['tool', 'action', 'errorCategory', 'errorCode', 'sinceMs', 'limit', 'minCalls']);
+          for (const key of url.searchParams.keys()) {
+            if (!allowedParams.has(key)) {
+              const err = new Error(`Unsupported query parameter: ${key}`);
+              err.code = 'TOOL_METRICS_INVALID_INPUT';
+              throw err;
+            }
+          }
+          const tool = url.searchParams.get('tool') || null;
+          const action = url.searchParams.get('action') || null;
+          const errorCategory = url.searchParams.get('errorCategory') || null;
+          const errorCode = url.searchParams.get('errorCode') || null;
+          const sinceMsRaw = url.searchParams.get('sinceMs');
+          const limitRaw = url.searchParams.get('limit');
+          const minCallsRaw = url.searchParams.get('minCalls');
+          const sinceMs = sinceMsRaw !== null && sinceMsRaw !== '' ? Number(sinceMsRaw) : null;
+          const limit = limitRaw !== null && limitRaw !== '' ? Number(limitRaw) : 20;
+          const minCalls = minCallsRaw !== null && minCallsRaw !== '' ? Number(minCallsRaw) : 1;
+          const data = toolMetrics.query({ tool, action, errorCategory, errorCode, sinceMs, limit, minCalls });
+          return Response.json(data, { status: 200, headers: dashboardHeaders });
+        } catch (err) {
+          const code = err?.code === 'TOOL_METRICS_INVALID_INPUT' ? err.code : 'TOOL_METRICS_QUERY_FAILED';
+          return Response.json(
+            { ok: false, error: { code, message: 'Invalid tool metrics query parameters.' } },
+            { status: 400, headers: dashboardHeaders },
+          );
+        }
+      });
+    }
   });
 }

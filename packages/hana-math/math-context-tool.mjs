@@ -2,8 +2,10 @@ import { createCoreRuntime } from './runtime/core-runtime.mjs';
 import { createContextService } from './context-service.mjs';
 import { createContextProbe } from './context-probe.mjs';
 import { ROLE_IDS, profileService, ProfileError } from './profile-service.mjs';
+import { createToolMetrics } from './tool-metrics.mjs';
 
 const PROBE_ROLE_IDS = Object.freeze(['main', 'worker', 'verifier']);
+const CP2B_STATUS_ACTIONS = Object.freeze(['status', 'role_status', 'core_check', 'prepare', 'inspect', 'probe', 'probe_status', 'probe_stop']);
 const ACTION_FIELDS = {
   status: [],
   role_status: ['role'],
@@ -13,12 +15,14 @@ const ACTION_FIELDS = {
   probe: ['projectId', 'role'],
   probe_status: ['probeId'],
   probe_stop: ['probeId'],
+  tool_metrics: ['tool', 'actionFilter', 'errorCategory', 'sinceMs', 'limit'],
 };
 const REQUIRED = {
   status: [], role_status: [], core_check: [],
   prepare: ['problem', 'operatorProfile', 'workerTask'],
   inspect: ['projectId'], probe: ['projectId', 'role'],
   probe_status: ['probeId'], probe_stop: ['probeId'],
+  tool_metrics: [],
 };
 // Keep editor localization out of model input; do not alter saved role content.
 function modelErrorMessage(error) {
@@ -97,6 +101,11 @@ export async function registerMathContext(sdk, services = {}) {
         workerTask: { type: 'string', description: 'Verbatim task for the current worker.' },
         role: { type: 'string', enum: ROLE_IDS, description: 'role_status reads any of the four configurable roles: main, worker, verifier or explorer. The model-starting probe action accepts only main, worker or verifier; explorer is not a probe/business role.' },
         probeId: { type: 'string', description: 'Diagnostic ID returned by probe.' },
+        tool: { type: 'string', description: 'tool_metrics only: optional tool name filter.' },
+        actionFilter: { type: 'string', description: 'tool_metrics only: optional action name filter.' },
+        errorCategory: { type: 'string', enum: ['invalid_input', 'recoverable_state', 'permission_denied', 'user_decision_required', 'internal_error'], description: 'tool_metrics only: optional error category filter.' },
+        sinceMs: { type: 'integer', minimum: 0, description: 'tool_metrics only: optional lookback window in milliseconds.' },
+        limit: { type: 'integer', minimum: 1, maximum: 100, description: 'tool_metrics only: maximum recent error entries to return (1..100).' },
       },
       required: ['action'],
     },
@@ -109,7 +118,7 @@ export async function registerMathContext(sdk, services = {}) {
         switch (action) {
           case 'status':
             if (!isMathContextStatus(args)) invalid('The action contains unsupported arguments.');
-            result = { checkpoint: 'CP2B', actions: Object.keys(ACTION_FIELDS), core: 'use_core_check',
+            result = { checkpoint: 'CP2B', actions: [...CP2B_STATUS_ACTIONS], core: 'use_core_check',
               roleReading: 'use_probe_status', modelSource: 'saved-role', roleModels: 'use_role_status',
               researchScheduling: 'use_math_research', researchToolAdapter: 'six_role_bound_tools',
               mcpReplacement: 'partial', verificationEvidence: 'query_actual_run_and_facts' };
@@ -140,6 +149,22 @@ export async function registerMathContext(sdk, services = {}) {
           }
           case 'probe_status': result = await probes.get(payload.probeId); break;
           case 'probe_stop': result = await probes.stop(payload.probeId); break;
+          case 'tool_metrics': {
+            const filter = {
+              tool: payload.tool ?? null,
+              action: payload.actionFilter ?? null,
+              errorCategory: payload.errorCategory ?? null,
+              sinceMs: payload.sinceMs ?? null,
+              limit: payload.limit ?? 20,
+            };
+            if (services.toolMetrics && typeof services.toolMetrics.query === 'function') {
+              result = services.toolMetrics.query(filter);
+            } else {
+              const fallback = createToolMetrics({ persist: false });
+              result = { ...fallback.query(filter), available: false };
+            }
+            break;
+          }
         }
         if (failedResult(result)) return reply({ action, result }, true);
         if (action === 'core_check') assertCoreCheck(result);

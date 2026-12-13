@@ -16,6 +16,7 @@ import { createPaperCompileService } from './paper-compile-service.mjs';
 import { createPaperService } from './paper-studio/paper-service.mjs';
 import { registerPaperStudioTools } from './paper-studio/paper-tools.mjs';
 import { registerWorkflowTools } from './workflow-tools.mjs';
+import { createToolMetrics } from './tool-metrics.mjs';
 
 export const name = 'hana-math';
 const startedRoots = new Set();
@@ -27,6 +28,8 @@ export default defineApp(async sdk => {
   startedRoots.add(root);
   const boot = createMathBootstrap(sdk);
   const instance = createAppResearchCore(sdk);
+  const toolMetrics = createToolMetrics({ dataDir: sdk.dataDir });
+  const instrumentedSdk = toolMetrics.wrapSdk(boot.guardedSdk);
   let research, projects, probes, papers;
   // These are local implementation bindings; callers never supply service names.
   const delegate = target => new Proxy(Object.create(null), { get: (_object, method) => (...args) => {
@@ -36,21 +39,22 @@ export default defineApp(async sdk => {
   const texCompiler = createPaperCompileService(boot.guardedSdk);
   try {
     await boot.own(() => { startedRoots.delete(root); });
+    await boot.own(() => toolMetrics.dispose());
     await boot.own(() => instance.dispose());
     await boot.own(() => view.dispose());
-    const services = await registerMathContext(boot.guardedSdk, { probes: delegate(() => probes), readReadiness: boot.readReadiness });
+    const services = await registerMathContext(boot.guardedSdk, { probes: delegate(() => probes), readReadiness: boot.readReadiness, toolMetrics });
     await boot.registerHandlers();
-    await registerPanel(boot.guardedSdk, view, delegate(() => projects.workspaceDashboard), texCompiler, delegate(() => papers));
+    await registerPanel(boot.guardedSdk, view, delegate(() => projects.workspaceDashboard), texCompiler, delegate(() => papers), toolMetrics);
     if (!view.supported) await sdk.logger.warn('Math live dashboard disabled: Host documents API unavailable.');
     await view.registerTool();
-    await registerMathResearch(boot.guardedSdk, delegate(() => research), delegate(() => projects), {
+    await registerMathResearch(instrumentedSdk, delegate(() => research), delegate(() => projects), {
       papers: delegate(() => papers),
     });
-    await registerPaperStudioTools(boot.guardedSdk, {
+    await registerPaperStudioTools(instrumentedSdk, {
       handlers: delegate(() => papers.toolHandlers),
       paperService: delegate(() => papers),
     });
-    await registerWorkflowTools(boot.guardedSdk, {
+    await registerWorkflowTools(instrumentedSdk, {
       projects: delegate(() => projects),
       proofArtifacts: delegate(() => projects.proofArtifacts),
       papers: delegate(() => papers),
@@ -61,6 +65,8 @@ export default defineApp(async sdk => {
       await sdk.logger.info('Math CP2A managed core self-test passed.');
     }
     boot.start(async ({ assertPreparing, enableGoalAlarms }) => {
+      await toolMetrics.hydrateFromDisk().catch(() => {});
+      assertPreparing();
       // Constructors bind their original handlers to the exact registrations
       // above; all other SDK capabilities continue to go to the real SDK.
       const runtimeSdk = { ...sdk, tasks: { ...sdk.tasks, registerHandler: boot.attachHandler } };
