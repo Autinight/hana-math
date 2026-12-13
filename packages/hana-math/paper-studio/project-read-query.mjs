@@ -108,6 +108,27 @@ async function readOptionalJson(store, relativePath) {
   }
 }
 
+function isCorruptJsonError(error) {
+  return error instanceof SyntaxError
+    || error?.name === 'SyntaxError'
+    || ['CONTEXT_INVALID_JSON', 'CONTEXT_JSON_INVALID', 'INVALID_JSON'].includes(error?.code);
+}
+
+/**
+ * Distinguish missing file (ENOENT), corrupt JSON syntax (SyntaxError), and real OS/storage I/O errors (e.g. EIO).
+ * Real I/O failures are ALWAYS rethrown so callers never silently lose valid projects.
+ */
+async function readJsonStatus(store, relativePath) {
+  try {
+    const value = await store.readJson(relativePath);
+    return { status: 'ok', value };
+  } catch (error) {
+    if (error?.code === 'ENOENT') return { status: 'missing', value: null };
+    if (isCorruptJsonError(error)) return { status: 'corrupt', value: null };
+    throw error;
+  }
+}
+
 /**
  * Create a strictly read-only cross-project query service.
  *
@@ -453,14 +474,12 @@ export function createProjectReadQuery({
 
     const rows = [];
     for (const pid of projectIds) {
-      let projMeta = null;
-      try {
-        projMeta = await readOptionalJson(effectiveStore, `research/projects/${pid}/project.json`);
-      } catch {
-        // R5 fix: skip single truncated/corrupt project.json instead of crashing the whole project listing.
-        continue;
-      }
-      if (projMeta !== null && !isPlainObject(projMeta)) continue;
+      const metaRead = await readJsonStatus(effectiveStore, `research/projects/${pid}/project.json`);
+      if (metaRead.status === 'corrupt') continue;
+      // File exists on disk with JSON literal `null` or any non-plain-object root value -> corrupt, skip!
+      // Only a genuinely missing file (`ENOENT`) preserves legacy bare-directory compatibility.
+      if (metaRead.status === 'ok' && !isPlainObject(metaRead.value)) continue;
+      const projMeta = metaRead.status === 'ok' ? metaRead.value : null;
       const parentProjectId = typeof projMeta?.parentProjectId === 'string' && projMeta.parentProjectId.length > 0
         ? projMeta.parentProjectId : null;
       let isSubproject = Boolean(parentProjectId) || (Number.isInteger(projMeta?.depth) && projMeta.depth >= 1)
@@ -480,12 +499,8 @@ export function createProjectReadQuery({
       const problem = await readOptionalText(effectiveStore, `context/projects/${pid}/main/PROBLEM.md`);
       const narrative = await readOptionalText(effectiveStore, `research/projects/${pid}/${RESEARCH_NARRATIVE_FILENAME}`)
         ?? await readOptionalText(effectiveStore, `context/projects/${pid}/main/${RESEARCH_NARRATIVE_FILENAME}`);
-      let goalRecord = null;
-      try {
-        goalRecord = await readOptionalJson(effectiveStore, `research/main-controls/${pid}.json`);
-      } catch {
-        goalRecord = null;
-      }
+      const goalRead = await readJsonStatus(effectiveStore, `research/main-controls/${pid}.json`);
+      const goalRecord = goalRead.status === 'ok' && isPlainObject(goalRead.value) ? goalRead.value : null;
       const goalState = typeof goalRecord?.state === 'string' ? goalRecord.state : null;
       const completionFactIds = isPlainObject(goalRecord?.completion) && Array.isArray(goalRecord.completion.factIds)
         ? goalRecord.completion.factIds.filter(id => typeof id === 'string' && FACT_ID_RE.test(id))

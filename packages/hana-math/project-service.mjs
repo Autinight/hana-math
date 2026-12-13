@@ -3561,17 +3561,41 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
       supersedesProjectId,
       supersededByProjectId,
       lifecycle,
+      lineageStatus,
     }) => {
       const p = projects.get(projectId);
       if (!p) return false;
       const current = normalizeProjectLineage(p.meta, { projectId });
+      const effectiveStatus = lineageStatus || (lifecycle === 'superseded' ? 'superseded' : (lifecycle === 'archived' ? 'rolled_back' : 'active'));
+      if (effectiveStatus === 'active') {
+        // Distinguish active lineage generation from project running lifecycle (e.g. paused/completed/archived).
+        // Only transition lifecycle to 'active' when healing an uncommitted 'staging' or previously 'superseded' record.
+        const rawLifecycle = p.meta.lifecycle;
+        const lifecycleNeedsHealing = rawLifecycle === 'staging' || rawLifecycle === 'superseded';
+        const pointerNeedsUpdate = current.goalLineageId !== goalLineageId
+          || current.workspaceGeneration !== workspaceGeneration
+          || current.supersedesProjectId !== supersedesProjectId
+          || current.supersededByProjectId !== null
+          || (p.meta.supersededByProjectId ?? null) !== null;
+        if (!lifecycleNeedsHealing && !pointerNeedsUpdate) return false;
+        p.meta.projectKind = 'primary';
+        p.meta.goalLineageId = goalLineageId;
+        p.meta.workspaceGeneration = workspaceGeneration;
+        p.meta.supersedesProjectId = supersedesProjectId;
+        p.meta.supersededByProjectId = null;
+        if (lifecycleNeedsHealing) {
+          p.meta.lifecycle = 'active';
+        }
+        await save(p);
+        return true;
+      }
       const needsUpdate = current.goalLineageId !== goalLineageId
         || current.workspaceGeneration !== workspaceGeneration
         || current.supersedesProjectId !== supersedesProjectId
         || current.supersededByProjectId !== supersededByProjectId
         || current.lifecycle !== lifecycle
         || p.meta.lifecycle !== lifecycle
-        || p.meta.supersededByProjectId !== supersededByProjectId;
+        || (p.meta.supersededByProjectId ?? null) !== supersededByProjectId;
       if (!needsUpdate) return false;
       p.meta.projectKind = 'primary';
       p.meta.goalLineageId = goalLineageId;
@@ -5865,6 +5889,7 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
         projects.set(newProjectId, child);
 
         let committedSuccession = false;
+        let createdMainSessionId = null;
         try {
           await store.mkdir(`${BASE}/${newProjectId}`, true);
           freshProjects.add(child);
@@ -5921,6 +5946,7 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
           check(binding?.state === 'ready' && binding.identityConfirmed === true && binding.cwd === cwd && binding.kind === kind
             && binding.namespace === 'home' && binding.visibility === 'public' && binding.ownerPluginId === APP
             && typeof binding.sessionId === 'string', 'PROJECT_MAIN_UNCONFIRMED');
+          createdMainSessionId = binding.sessionId;
 
           child.meta.main = copy(binding);
           child.meta.state = 'ready';
@@ -6065,6 +6091,10 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
           };
         } catch (err) {
           if (!committedSuccession && err?.simulateProcessCrash !== true) {
+            // Respect visible-main non-deletion contract: archive only if Host exposes archive; never delete visible main.
+            if (createdMainSessionId && typeof sdk.sessions?.archive === 'function') {
+              await bounded(sdk.sessions.archive({ sessionId: createdMainSessionId })).catch(() => {});
+            }
             if (mode === 'supersede_goal') {
               await lineages.abortStaging({ goalLineageId: resolvedLineageId, stagedProjectId: newProjectId }).catch(() => {});
             }

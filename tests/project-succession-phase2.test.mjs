@@ -238,9 +238,12 @@ test('Phase 2A: single-file atomic lineage commit point enforces single-active i
     await f.service.dispose();
     const reopened = await f.open();
     const listed = await reopened.list(origin);
-    const activeInLineage = listed.projects.filter((p) => p.goalLineageId === sourceId && p.lifecycle === 'active');
-    assert.equal(activeInLineage.length, 1, 'Exactly ONE active generation after pre-commit crash');
-    assert.equal(activeInLineage[0].projectId, sourceId);
+    const nonSupersededInLineage = listed.projects.filter(
+      (p) => p.goalLineageId === sourceId && !['superseded', 'staging', 'archived'].includes(p.lifecycle),
+    );
+    assert.equal(nonSupersededInLineage.length, 1, 'Exactly ONE active generation after pre-commit crash');
+    assert.equal(nonSupersededInLineage[0].projectId, sourceId);
+    assert.equal(nonSupersededInLineage[0].lifecycle, 'paused', 'Pre-commit crash reconcile must preserve paused lifecycle');
     assert.equal(listed.projects.some((p) => p.projectId === rawStagingId), false, 'Uncommitted staging cleaned up');
     const lin = await reopened.lineages.read(sourceId);
     assert.equal(lin.activeProjectId, sourceId);
@@ -859,14 +862,37 @@ test('Phase 2 QA Closure R3: revoking source Fact before final commit blocks BOT
       }, origin),
       (err) => err.code === 'FORK_ARTIFACT_INVALID',
     );
-    // Source remains paused & NOT superseded; no second project became active!
+    // Source remains paused & NOT superseded; bootstrap lineage file cleaned up; no second project became active!
     const srcAfterR3 = await f.service.status(sourceId, origin);
     assert.equal(srcAfterR3.lifecycle, 'paused');
     assert.equal(srcAfterR3.supersededByProjectId, null);
-    const lin = await f.service.lineages.read(sourceId);
-    assert.equal(lin.activeProjectId, sourceId);
-    assert.equal(lin.generations.length, 1);
+    assert.equal((await f.service.goal('status', { projectId: sourceId }, origin)).state, 'paused');
+    assert.equal(await f.service.lineages.read(sourceId), null, 'Aborted Gen 1 bootstrap lineage file must be cleaned up');
     assert.equal((await f.service.list(origin)).projects.length, 1);
+
+    // R3 restart check: reopening service MUST keep lifecycle === 'paused' and Goal === 'paused' (never drift to 'active'!)
+    await f.service.dispose();
+    const reopenedR3 = await f.open();
+    const srcAfterRestart = await reopenedR3.status(sourceId, origin);
+    assert.equal(srcAfterRestart.lifecycle, 'paused', 'Failed supersede_goal must NOT flip paused project to active after restart');
+    assert.equal(srcAfterRestart.supersededByProjectId, null);
+    assert.equal((await reopenedR3.goal('status', { projectId: sourceId }, origin)).state, 'paused');
+
+    // Even when a lineage file IS retained on disk (e.g., pre-commit crash leaving lineage file behind),
+    // startup reconcile MUST preserve a paused active generation's lifecycle instead of overwriting it to 'active'!
+    await reopenedR3.lineages.beginStaging({
+      goalLineageId: sourceId,
+      currentActiveProjectId: sourceId,
+      currentWorkspaceGeneration: 1,
+      stagedProjectId: 'project-aborted-sigkill-stage',
+      sourceArtifactId: artifact.artifactId,
+      sourceContentHash: artifact.contentHash,
+    });
+    await reopenedR3.dispose();
+    const reopenedWithLineage = await f.open();
+    assert.equal((await reopenedWithLineage.status(sourceId, origin)).lifecycle, 'paused',
+      'Startup reconcile must preserve paused lifecycle on active generation even when lineage file exists');
+    assert.equal((await reopenedWithLineage.goal('status', { projectId: sourceId }, origin)).state, 'paused');
   }
 
   // Part B: derive_new_goal — source Fact revoked right before staging -> active promotion!
@@ -967,10 +993,15 @@ test('Phase 2 QA Closure R4 & R5: idempotency key rejects modified snapshotTitle
     (err) => err.code === 'IDEMPOTENCY_KEY_CONFLICT',
   );
 
-  // R5: Single truncated project.json & truncated goal.json MUST NOT crash Paper listProjects!
+  // R5: Single truncated project.json, JSON literal `null`, & contradictory record skipped;
+  // legacy missing project.json preserved; real OS I/O errors (EIO) MUST propagate (never swallowed)!
   const truncDir = path.join(f.dataDir, 'research', 'projects', 'project-truncated-01');
   await fs.mkdir(truncDir, { recursive: true });
   await fs.writeFile(path.join(truncDir, 'project.json'), '{"schemaVersion":1,"projectId":"project-truncated-01",', 'utf8');
+
+  const nullDir = path.join(f.dataDir, 'research', 'projects', 'project-null-literal-01');
+  await fs.mkdir(nullDir, { recursive: true });
+  await fs.writeFile(path.join(nullDir, 'project.json'), 'null\n', 'utf8');
 
   const contraDir = path.join(f.dataDir, 'research', 'projects', 'project-contradictory-01');
   await fs.mkdir(contraDir, { recursive: true });
@@ -982,13 +1013,60 @@ test('Phase 2 QA Closure R4 & R5: idempotency key rejects modified snapshotTitle
     projectKind: 'primary',
   }), 'utf8');
 
+  // Legacy bare directory with missing project.json (ENOENT) remains backward-compatible
+  const bareDir = path.join(f.dataDir, 'research', 'projects', 'project-legacy-bare-01');
+  await fs.mkdir(bareDir, { recursive: true });
+  const bareMain = path.join(f.dataDir, 'context', 'projects', 'project-legacy-bare-01', 'main');
+  await fs.mkdir(bareMain, { recursive: true });
+  await fs.writeFile(path.join(bareMain, 'PROBLEM.md'), 'Legacy bare problem statement.', 'utf8');
+
   const readQuery = createProjectReadQuery({ dataDir: f.dataDir });
   for (const includeSubprojects of [false, true]) {
     const listed = await readQuery.listProjects({ includeSubprojects });
     const ids = new Set(listed.projects.map((p) => p.projectId));
     assert.equal(ids.has(sourceId), true);
     assert.equal(ids.has(first.projectId), true);
+    assert.equal(ids.has('project-legacy-bare-01'), true, 'Genuinely missing project.json (ENOENT) preserves legacy compat');
     assert.equal(ids.has('project-truncated-01'), false, 'Truncated project.json must be skipped cleanly');
+    assert.equal(ids.has('project-null-literal-01'), false, 'JSON literal null project.json must be skipped in both modes');
     assert.equal(ids.has('project-contradictory-01'), false, 'Contradictory project.json must be skipped cleanly');
   }
+
+  // Inject real EIO on project.json read -> MUST reject with EIO (never silently drop valid projects!)
+  const eioOnMeta = createProjectReadQuery({
+    store: {
+      list: async (rel) => fs.readdir(path.join(f.dataDir, rel)),
+      readJson: async (rel) => {
+        if (rel === `research/projects/${sourceId}/project.json`) {
+          throw Object.assign(new Error('i/o error'), { code: 'EIO' });
+        }
+        return JSON.parse(await fs.readFile(path.join(f.dataDir, rel), 'utf8'));
+      },
+      read: async (rel) => fs.readFile(path.join(f.dataDir, rel)),
+    },
+  });
+  await assert.rejects(
+    () => eioOnMeta.listProjects({ includeSubprojects: false }),
+    (err) => err.code === 'EIO',
+    'EIO reading project.json must propagate to caller',
+  );
+
+  // Inject real EIO on main-controls/<pid>.json read -> MUST reject with EIO too!
+  const eioOnGoal = createProjectReadQuery({
+    store: {
+      list: async (rel) => fs.readdir(path.join(f.dataDir, rel)),
+      readJson: async (rel) => {
+        if (rel === `research/main-controls/${sourceId}.json`) {
+          throw Object.assign(new Error('i/o error'), { code: 'EIO' });
+        }
+        return JSON.parse(await fs.readFile(path.join(f.dataDir, rel), 'utf8'));
+      },
+      read: async (rel) => fs.readFile(path.join(f.dataDir, rel)),
+    },
+  });
+  await assert.rejects(
+    () => eioOnGoal.listProjects({ includeSubprojects: true }),
+    (err) => err.code === 'EIO',
+    'EIO reading goal control record must propagate to caller',
+  );
 });

@@ -371,6 +371,21 @@ export function createProjectLineageService({ dataDir } = {}) {
       if (!record) return null;
       const nextStaging = record.staging.filter((s) => s.projectId !== stagedProjectId);
       if (nextStaging.length === record.staging.length) return record;
+      // If this lineage file was only bootstrapped for an aborted first succession (single Gen 1, no history),
+      // remove it cleanly so failed staging leaves zero lineage residue on disk.
+      const isBootstrapOnly = nextStaging.length === 0
+        && record.generations.length === 1
+        && record.generations[0].workspaceGeneration === 1
+        && record.generations[0].status === 'active'
+        && (record.generations[0].supersedesProjectId ?? null) === null
+        && (record.generations[0].supersededByProjectId ?? null) === null
+        && (record.generations[0].sourceArtifactId ?? null) === null;
+      if (isBootstrapOnly) {
+        await fs.unlink(filePathFor(goalLineageId)).catch((err) => {
+          if (err?.code !== 'ENOENT') throw err;
+        });
+        return null;
+      }
       return writeRecord({
         ...record,
         staging: nextStaging,
@@ -481,6 +496,7 @@ export function createProjectLineageService({ dataDir } = {}) {
             supersedesProjectId: gen.supersedesProjectId ?? null,
             supersededByProjectId: targetSupersededBy,
             lifecycle: targetLifecycle,
+            lineageStatus: gen.status,
           });
           if (changed) reconciledProjects.push(gen.projectId);
         }
