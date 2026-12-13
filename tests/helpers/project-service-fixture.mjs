@@ -208,7 +208,8 @@ export async function fixture(t, behavior = {}) {
     ...(multiWorker && behavior.summaryWriter ? { summaryWriter: behavior.summaryWriter } : {}),
     ...(behavior.explorerSessions ? { explorerSessions: behavior.explorerSessions } : {}),
     ...(behavior.deferHistoricalWork ? { deferHistoricalWork: true } : {}),
-    ...(behavior.onAfterRefinementWorkerLaunch ? { onAfterRefinementWorkerLaunch: behavior.onAfterRefinementWorkerLaunch } : {}) }); return service; }
+    ...(behavior.onAfterRefinementWorkerLaunch ? { onAfterRefinementWorkerLaunch: behavior.onAfterRefinementWorkerLaunch } : {}),
+    ...(behavior.onSuccessionPhase ? { onSuccessionPhase: behavior.onSuccessionPhase } : {}) }); return service; }
   await open();
   t.after(async () => {
     await service.dispose();

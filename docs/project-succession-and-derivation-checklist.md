@@ -25,12 +25,12 @@
 
 ## Phase 2：单提交点原子谱系切换与统一 `Artifact -> Project` 派生编排
 
-- [ ] **2A. 单文件权威谱系指针与崩溃自愈对账**
+- [x] **2A. 单文件权威谱系指针与崩溃自愈对账**
   - 在 `packages/hana-math/` 新建轻量 `project-lineage-service.mjs`，维护 `research/lineages/<goalLineageId>.json`（临时文件 + `fsync` + 原子 `rename`），作为同一 `goalLineageId` 现役 `activeProjectId` 与 `activeWorkspaceGeneration` 的唯一事实来源。
   - 实现启动/加载自动对账（reconcile）：以权威谱系指针为准，自动收敛 `activeProjectId` 为 `active`、其余历史代际为 `superseded`，并标记/清理未提交的 `staging` 半成品；支持新代际 0 新 Fact 时的原子回退恢复旧代际。
   - **验收**：真实崩溃窗口故障注入测试（`staging` 阶段崩溃、单文件 `rename` 提交点后立即崩溃、双边 `project.json` 写入间隙崩溃），100% 验证任意时刻同一 `goalLineageId` 现役数严格为 1。
 
-- [ ] **2B. 统一派生编排与分支快照前置收口**
+- [x] **2B. 统一派生编排与分支快照前置收口**
   - 在 [packages/hana-math/project-service.mjs](../packages/hana-math/project-service.mjs) 实现唯一派生编排入口 `Proof Artifact -> New Project`：
     - 强制实时校验源 Artifact 满足 **`currentValidity.status === 'valid'`**（拒绝 `invalid`、`source_unavailable`，禁止以历史 `validationSnapshot` 代替动态有效性）；
     - 从精炼分支触发时，强制先对显式选定的已过验根集 $R_{\text{seed}}$ 调用 [packages/hana-math/proof-artifact-service.mjs](../packages/hana-math/proof-artifact-service.mjs) 落盘不可变快照 Artifact（`independent_result`，不触碰 `Canonical Pointer`），再进入统一派生流程；

@@ -35,6 +35,7 @@ import { extractCanonicalStatement } from './paper-studio/paper-source-reader.mj
 import { formatResearchNarrative, RESEARCH_NARRATIVE_FILENAME } from './paper-studio/project-read-query.mjs';
 import { createIdempotencyStore, normalizeIdempotencyKey } from './idempotency-store.mjs';
 import { normalizeProjectLineage } from './data-compat.mjs';
+import { createProjectLineageService } from './project-lineage-service.mjs';
 import { queryListItems } from './id-resolver.mjs';
 import {
   REFERENCE_READ_TOOL,
@@ -78,7 +79,7 @@ const OPERATOR_SHARE = 'Save only your own answers you explicitly agree to share
 const APP = 'hana-math', BASE = 'research/projects', HANDLER = 'math-project-setup', WORKER = PROJECT_WORKER_IDS[0];
 const TASK_ID = /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,255}$/;
 const CORE_QUEUE_LIMIT = 16, PROJECT_CORE_QUEUE_WAIT_MS = 60000, PROJECT_CONTROL_MS = 30000;
-const CORE_MUTATIONS = new Set(['gm_add', 'fact_revoke', 'subgoal_create', 'subgoal_update', 'subgoal_solve', 'subgoal_abandon', 'subgoal_reopen', 'subgoal_delegate', 'subgoal_undelegate', 'subproject_mount_seeds', 'subproject_import_bundle']);
+const CORE_MUTATIONS = new Set(['gm_add', 'fact_revoke', 'subgoal_create', 'subgoal_update', 'subgoal_solve', 'subgoal_abandon', 'subgoal_reopen', 'subgoal_delegate', 'subgoal_undelegate', 'subproject_mount_seeds', 'subproject_import_bundle', 'seed_mount_closure', 'seed_invalidate']);
 // These bridge errors occur before run allocation; post-admission failures carry runId.
 const START_REJECTIONS = new Set(['WORKER_BUSY', 'RUN_BUSY', 'CONFIGURATION_BUSY', 'RECOVERY_BLOCKED', 'LEGACY_PROJECT_FORBIDDEN', 'DEPENDENCY_MISSING']);
 const FACT_ID = /^[a-f0-9]{16}$/;
@@ -190,7 +191,7 @@ function snapshotPlanData(value, errCode = 'PROJECT_INVALID_INPUT', depth = 0) {
   return array ? entries.map(([, item]) => item) : Object.fromEntries(entries);
 }
 
-export async function createProjectService(sdk, { contexts, profiles, research, createCore, literature, createMainSession = createProjectMainSession, summaryWriter, explorerSessions = null, deferHistoricalWork = false, timeouts = {}, onAfterRefinementWorkerLaunch = null } = {}) {
+export async function createProjectService(sdk, { contexts, profiles, research, createCore, literature, createMainSession = createProjectMainSession, summaryWriter, explorerSessions = null, deferHistoricalWork = false, timeouts = {}, onAfterRefinementWorkerLaunch = null, onSuccessionPhase = null } = {}) {
   check(contexts?.prepare && contexts?.prepareProjectWorkspace && contexts?.assignWorkerTask && profiles && research?.startWorkerRun
     && research?.projectWorkerStatus && research?.stopProjectWorker && typeof createCore === 'function' && literature?.search
     && typeof createMainSession === 'function', 'PROJECT_DEPENDENCY_MISSING');
@@ -200,6 +201,7 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
   const { dataDir } = sdk;
   const store = createContextStore(dataDir), projects = new Map(), damaged = new Set();
   const idempotency = createIdempotencyStore({ dataDir });
+  const lineages = createProjectLineageService({ dataDir });
   const ownedExplorerSessions = explorerSessions ? null : createResearchSessions(sdk);
   const explorerService = typeof profiles?.getExplorerSelection === 'function'
     ? createExplorerService({ sdk, sessions: explorerSessions || ownedExplorerSessions, profiles })
@@ -366,7 +368,8 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
   const EXPLORER_CORE_READ_OP_SET = new Set(EXPLORE_CORE_READ_OPS);
   const SUBPROJECT_INTERNAL_OPS = new Set([
     'subproject_mount_seeds', 'subproject_export_bundle', 'subproject_provenance',
-    'fact_list_page', 'gm_recent', 'subgoal_list',
+    'seed_mount_closure', 'seed_invalidate', 'seed_status',
+    'fact_list', 'fact_get', 'fact_list_page', 'gm_recent', 'subgoal_list',
   ]);
   const subprojectsOf = parentId => [...projects.values()].filter(c => c.meta.parentProjectId === parentId);
   const subprojectSummaryCache = new Map();
@@ -3421,6 +3424,7 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
     const hasQueryOpts = options && typeof options === 'object'
       && (options.query !== undefined || options.fields !== undefined || options.limit !== undefined || options.cursor !== undefined);
     const entries = await Promise.all([...projects.values()].map(async p => {
+      if (p.meta?.lifecycle === 'staging') return null;
       try {
         await authorize(p, ctx, false, () => {}, { prefetchedOwn });
         const row = view(p);
@@ -3545,6 +3549,47 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
       if (!deferHistoricalWork) await loadProjectDetails(p);
     } catch { damaged.add(projectId); }
   }
+  await lineages.reconcile({
+    listLoadedProjects: () => [...projects.values()].map((p) => ({
+      projectId: p.meta.projectId,
+      ...normalizeProjectLineage(p.meta, { projectId: p.meta.projectId }),
+    })),
+    materializeProject: async ({
+      projectId,
+      goalLineageId,
+      workspaceGeneration,
+      supersedesProjectId,
+      supersededByProjectId,
+      lifecycle,
+    }) => {
+      const p = projects.get(projectId);
+      if (!p) return false;
+      const current = normalizeProjectLineage(p.meta, { projectId });
+      const needsUpdate = current.goalLineageId !== goalLineageId
+        || current.workspaceGeneration !== workspaceGeneration
+        || current.supersedesProjectId !== supersedesProjectId
+        || current.supersededByProjectId !== supersededByProjectId
+        || current.lifecycle !== lifecycle
+        || p.meta.lifecycle !== lifecycle
+        || p.meta.supersededByProjectId !== supersededByProjectId;
+      if (!needsUpdate) return false;
+      p.meta.projectKind = 'primary';
+      p.meta.goalLineageId = goalLineageId;
+      p.meta.workspaceGeneration = workspaceGeneration;
+      p.meta.supersedesProjectId = supersedesProjectId;
+      p.meta.supersededByProjectId = supersededByProjectId;
+      p.meta.lifecycle = lifecycle;
+      await save(p);
+      return true;
+    },
+    cleanupStagingProject: async ({ projectId }) => {
+      const staged = projects.get(projectId);
+      if (staged && staged.meta?.lifecycle !== 'staging') return;
+      projects.delete(projectId);
+      await fsPromises.rm(path.join(dataDir, 'research', 'projects', projectId), { recursive: true, force: true }).catch(() => {});
+      await fsPromises.rm(path.join(dataDir, 'context', 'projects', projectId), { recursive: true, force: true }).catch(() => {});
+    },
+  });
   reports = await createProjectReportService({ sdk, store, summaryWriter, deferHistoricalWork,
     isFreshProject: p => freshProjects.has(p),
     authorizeCreator: async (p, ctx) => { check(await authorize(p, ctx) === 'creator', 'PROJECT_SUMMARY_DENIED'); },
@@ -5416,9 +5461,611 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
     }
     throw failure('INVALID_INPUT');
   }
+
+  async function assertSourceStationaryForSuccession(source) {
+    const sourceId = source.meta.projectId;
+    const sourceLineage = normalizeProjectLineage(source.meta, { projectId: sourceId });
+    check(sourceLineage.projectKind === 'primary', 'PROJECT_SUCCESSION_SUBPROJECT_FORBIDDEN');
+    check(sourceLineage.lifecycle !== 'superseded' && sourceLineage.lifecycle !== 'staging',
+      'PROJECT_ALREADY_SUPERSEDED');
+    const existingLineage = await lineages.read(sourceLineage.goalLineageId);
+    if (existingLineage) {
+      check(existingLineage.activeProjectId === sourceId, 'PROJECT_LINEAGE_CONFLICT');
+    }
+    const peekedGoal = goals?.peekState(sourceId)?.state ?? null;
+    const resolvedState = await resolveProofProjectState(sourceId);
+    check(peekedGoal !== 'active' && resolvedState.state !== 'active', 'PROJECT_SUCCESSION_GOAL_ACTIVE');
+    const workerBusy = source.coreBusy || hasRecord(source.records, coreUnsettled)
+      || workersOf(source.meta).some((w) => w.start?.state !== 'idle'
+        || w.runs.some((r) => !['finished', 'failed', 'stopped', 'interrupted'].includes(r.state)));
+    check(!workerBusy, 'PROJECT_SUCCESSION_SOURCE_BUSY');
+    const tasksRes = await proofRefinement.listTasks({ projectId: sourceId });
+    const activeRefTask = (tasksRes?.tasks || []).find((t) => ['running', 'validating'].includes(t.status));
+    check(!activeRefTask, 'PROJECT_SUCCESSION_REFINEMENT_ACTIVE');
+    return sourceLineage;
+  }
+
+  function buildForkProblemText({ mode, baseProblem, newProblem, sourceProjectId, artifact }) {
+    const body = typeof newProblem === 'string' && newProblem.trim()
+      ? newProblem.trim()
+      : (typeof baseProblem === 'string' && baseProblem.trim() ? baseProblem.trim() : artifact.targetStatement);
+    const header = mode === 'supersede_goal'
+      ? `Succession Workspace (same Goal, clean DAG closure from ${sourceProjectId} / ${artifact.artifactId})`
+      : `Derived Research Goal (seeded from ${sourceProjectId} / ${artifact.artifactId})`;
+    return [
+      body,
+      '',
+      '---',
+      `<!-- ${header} -->`,
+      `Seeded Proof Artifact: \`${artifact.artifactId}\` (source \`${sourceProjectId}\`, hash \`${artifact.contentHash.slice(0, 12)}\`, ${artifact.facts.length} verified closure facts mounted as read-only DAG seeds).`,
+      'Read `./SEED_PROVENANCE.json` for exact seed provenance. All mounted seed facts and their intermediate lemmas may be cited directly as verified predecessors.',
+    ].join('\n');
+  }
+
+  async function forkFromProof(input, ctx) {
+    openForBusiness();
+    check(object(input), 'PROJECT_INVALID_INPUT');
+    fields(input, [
+      'sourceProjectId', 'sourceArtifactId', 'sourceBranchId', 'seedRootFactIds',
+      'snapshotTitle', 'snapshotTargetStatement',
+      'mode', 'title', 'newProblem', 'workers', 'workerLabels', 'workerPolicy',
+      'startGoal', 'confirmSupersede', 'idempotencyKey',
+    ], ['sourceProjectId', 'mode']);
+
+    const sourceProjectId = contextId(input.sourceProjectId);
+    const mode = input.mode;
+    check(mode === 'supersede_goal' || mode === 'derive_new_goal', 'PROJECT_INVALID_INPUT');
+    if (mode === 'supersede_goal') {
+      check(input.confirmSupersede === true, 'PROJECT_SUCCESSION_CONFIRMATION_REQUIRED');
+    }
+
+    const hasArtifact = typeof input.sourceArtifactId === 'string' && input.sourceArtifactId.length > 0;
+    const hasBranch = typeof input.sourceBranchId === 'string' && input.sourceBranchId.length > 0;
+    check(hasArtifact !== hasBranch, 'PROJECT_INVALID_INPUT');
+    if (hasArtifact) {
+      check(/^pa-[a-z0-9][a-z0-9-]{0,63}$/.test(input.sourceArtifactId), 'PROJECT_INVALID_INPUT');
+      check(input.seedRootFactIds === undefined || input.seedRootFactIds === null, 'PROJECT_INVALID_INPUT');
+    } else {
+      check(/^rb-[a-z0-9][a-z0-9-]{0,63}$/.test(input.sourceBranchId), 'PROJECT_INVALID_INPUT');
+      check(Array.isArray(input.seedRootFactIds) && input.seedRootFactIds.length >= 1
+        && input.seedRootFactIds.length <= 64
+        && input.seedRootFactIds.every((fid) => typeof fid === 'string' && FACT_ID.test(fid))
+        && new Set(input.seedRootFactIds).size === input.seedRootFactIds.length,
+      'PROJECT_INVALID_INPUT');
+    }
+
+    if (mode === 'derive_new_goal') {
+      text(input.newProblem);
+    } else if (input.newProblem !== undefined && input.newProblem !== null) {
+      text(input.newProblem);
+    }
+    if (input.title !== undefined && input.title !== null) text(input.title, 160);
+    if (input.startGoal !== undefined) check(typeof input.startGoal === 'boolean', 'PROJECT_INVALID_INPUT');
+    const startGoal = input.startGoal === undefined ? false : input.startGoal;
+
+    const source = get(sourceProjectId);
+    live(source);
+    check(await authorize(source, ctx) === 'creator', 'PROJECT_OWNER_DENIED');
+    const sourceLineage = normalizeProjectLineage(source.meta, { projectId: sourceProjectId });
+    check(sourceLineage.projectKind === 'primary', 'PROJECT_SUCCESSION_SUBPROJECT_FORBIDDEN');
+
+    const inferredWorkers = !Object.hasOwn(input, 'workers') && Array.isArray(input.workerLabels) && input.workerLabels.length > 0
+      ? input.workerLabels.length
+      : (workersOf(source.meta).length || DEFAULT_PROJECT_WORKERS);
+    const workers = Object.hasOwn(input, 'workers') ? input.workers : inferredWorkers;
+    check(isProjectWorkerCount(workers), 'PROJECT_INVALID_INPUT');
+    let workerLabelsMap = {};
+    if (Object.hasOwn(input, 'workerLabels') && input.workerLabels !== null) {
+      try { workerLabelsMap = normalizeWorkerLabelsInput(input.workerLabels, workers); }
+      catch { throw failure('PROJECT_INVALID_INPUT'); }
+    }
+    const basePolicy = projectWorkerPolicy(source.meta) ?? normalizeResearchWorkerPolicy({});
+    const workerPolicy = Object.hasOwn(input, 'workerPolicy') && input.workerPolicy !== null
+      ? normalizeResearchWorkerPolicy(input.workerPolicy)
+      : normalizeResearchWorkerPolicy(basePolicy);
+
+    const idemKey = normalizeIdempotencyKey(input.idempotencyKey);
+    const plannedProjectId = `project-${randomUUID()}`;
+    const goalLineageId = mode === 'supersede_goal' ? sourceLineage.goalLineageId : plannedProjectId;
+
+    return idempotency.execute({
+      scope: `project:fork:${sourceProjectId}`,
+      key: idemKey,
+      payload: {
+        sourceProjectId,
+        mode,
+        sourceArtifactId: hasArtifact ? input.sourceArtifactId : null,
+        sourceBranchId: hasBranch ? input.sourceBranchId : null,
+        seedRootFactIds: hasBranch ? [...input.seedRootFactIds] : null,
+        title: input.title ?? null,
+        newProblem: input.newProblem ?? null,
+        workers,
+        workerLabels: workerLabelsMap,
+        workerPolicy,
+        startGoal,
+      },
+      metadata: {
+        plannedProjectId,
+        goalLineageId,
+        mode,
+        sourceProjectId,
+      },
+      reconcile: async (intent) => {
+        const prevPlannedId = intent?.metadata?.plannedProjectId;
+        const prevLineageId = intent?.metadata?.goalLineageId;
+        if (!prevPlannedId) return null;
+        if (mode === 'supersede_goal' && prevLineageId) {
+          const rec = await lineages.read(prevLineageId);
+          if (rec && rec.activeProjectId === prevPlannedId) {
+            const adopted = projects.get(prevPlannedId);
+            if (adopted) {
+              const adoptedLineage = normalizeProjectLineage(adopted.meta, { projectId: prevPlannedId });
+              const df = adoptedLineage.derivedFrom;
+              return {
+                mode,
+                projectId: prevPlannedId,
+                sourceProjectId,
+                sourceArtifactId: df?.sourceArtifactId ?? null,
+                sourceContentHash: df?.sourceContentHash ?? null,
+                goalLineageId: adoptedLineage.goalLineageId,
+                workspaceGeneration: adoptedLineage.workspaceGeneration,
+                supersedesProjectId: adoptedLineage.supersedesProjectId,
+                snapshotCreatedFromBranch: hasBranch,
+                mountedSeedCount: adopted.meta.seedSummary?.mountedCount ?? null,
+                mountedEdgeCount: adopted.meta.seedSummary?.edgeCount ?? null,
+              };
+            }
+          }
+          // Uncommitted staging left behind from an interrupted attempt: clean before retry.
+          await lineages.abortStaging({ goalLineageId: prevLineageId, stagedProjectId: prevPlannedId }).catch(() => {});
+          projects.delete(prevPlannedId);
+          await fsPromises.rm(path.join(dataDir, 'research', 'projects', prevPlannedId), { recursive: true, force: true }).catch(() => {});
+          await fsPromises.rm(path.join(dataDir, 'context', 'projects', prevPlannedId), { recursive: true, force: true }).catch(() => {});
+          return null;
+        }
+        const existingDerived = projects.get(prevPlannedId);
+        if (existingDerived && existingDerived.meta?.state === 'ready'
+            && existingDerived.meta?.lifecycle === 'active'
+            && Number.isInteger(existingDerived.meta?.seedSummary?.mountedCount)) {
+          const dLineage = normalizeProjectLineage(existingDerived.meta, { projectId: prevPlannedId });
+          const df = dLineage.derivedFrom;
+          return {
+            mode,
+            projectId: prevPlannedId,
+            sourceProjectId,
+            sourceArtifactId: df?.sourceArtifactId ?? null,
+            sourceContentHash: df?.sourceContentHash ?? null,
+            goalLineageId: dLineage.goalLineageId,
+            workspaceGeneration: dLineage.workspaceGeneration,
+            supersedesProjectId: null,
+            snapshotCreatedFromBranch: hasBranch,
+            mountedSeedCount: existingDerived.meta.seedSummary?.mountedCount ?? null,
+            mountedEdgeCount: existingDerived.meta.seedSummary?.edgeCount ?? null,
+          };
+        }
+        projects.delete(prevPlannedId);
+        await fsPromises.rm(path.join(dataDir, 'research', 'projects', prevPlannedId), { recursive: true, force: true }).catch(() => {});
+        await fsPromises.rm(path.join(dataDir, 'context', 'projects', prevPlannedId), { recursive: true, force: true }).catch(() => {});
+        return null;
+      },
+      run: async (intent) => {
+        const newProjectId = intent?.metadata?.plannedProjectId || plannedProjectId;
+        const resolvedLineageId = mode === 'supersede_goal' ? sourceLineage.goalLineageId : newProjectId;
+
+        // 1. Stationary gate BEFORE any snapshot or staging write for supersede_goal.
+        if (mode === 'supersede_goal') {
+          await assertSourceStationaryForSuccession(source);
+        }
+
+        // 2. Unified single-channel entry: branch forks MUST materialize an immutable snapshot Proof Artifact first (setCanonical: false).
+        let resolvedArtifactId = hasArtifact ? input.sourceArtifactId : null;
+        let snapshotCreatedFromBranch = false;
+        if (hasBranch) {
+          const branchInfo = await proofRefinement.getBranch({ projectId: sourceProjectId, branchId: input.sourceBranchId });
+          const br = branchInfo.branch;
+          const allowedBranchFacts = new Set([
+            ...(br.baseClosureFactIds || []),
+            ...(br.importedFactIds || []),
+            ...(br.newFactIds || []),
+          ]);
+          for (const fid of input.seedRootFactIds) {
+            check(allowedBranchFacts.has(fid), 'FORK_BRANCH_FACT_OUT_OF_SCOPE');
+          }
+          const snapTarget = typeof input.snapshotTargetStatement === 'string' && input.snapshotTargetStatement.trim()
+            ? input.snapshotTargetStatement.trim()
+            : `Verified closure snapshot from refinement branch ${input.sourceBranchId} (roots: ${input.seedRootFactIds.join(', ')})`;
+          const snapTitle = typeof input.snapshotTitle === 'string' && input.snapshotTitle.trim()
+            ? input.snapshotTitle.trim()
+            : `Branch ${input.sourceBranchId} Snapshot`;
+          const snap = await proofArtifacts.extract({
+            projectId: sourceProjectId,
+            rootFactIds: input.seedRootFactIds,
+            artifactKind: 'independent_result',
+            targetStatement: snapTarget,
+            title: snapTitle,
+            setCanonical: false,
+            createdBy: 'fork_branch_snapshot',
+          });
+          resolvedArtifactId = snap.artifact.artifactId;
+          snapshotCreatedFromBranch = true;
+        }
+
+        // 3. Real-time dynamic currentValidity.status === 'valid' gate (NEVER trust validationSnapshot alone).
+        const artRes = await proofArtifacts.get({
+          projectId: sourceProjectId,
+          artifactId: resolvedArtifactId,
+          refreshValidity: true,
+        });
+        const artifact = artRes.artifact;
+        const validityStatus = artifact?.currentValidity?.status;
+        if (validityStatus === 'source_unavailable') {
+          throw failure('FORK_ARTIFACT_SOURCE_UNAVAILABLE');
+        }
+        check(validityStatus === 'valid', 'FORK_ARTIFACT_INVALID');
+        check(Array.isArray(artifact.facts) && artifact.facts.length >= 1
+          && Array.isArray(artifact.rootFactIds) && artifact.rootFactIds.length >= 1
+          && typeof artifact.contentHash === 'string' && SHA256.test(artifact.contentHash),
+        'FORK_ARTIFACT_INVALID');
+
+        // 4. Read source problem & operatorProfile (read-only; never mutates source).
+        let sourceProblem = '';
+        let sourceOperatorProfile = 'Hana Math project.';
+        try {
+          const srcInput = await store.readJson(location(source, 'input.json'));
+          if (typeof srcInput?.problem === 'string') sourceProblem = srcInput.problem;
+          if (typeof srcInput?.operatorProfile === 'string' && srcInput.operatorProfile.trim()) {
+            sourceOperatorProfile = srcInput.operatorProfile;
+          }
+        } catch { /* fallback */ }
+
+        const createdAtIso = new Date().toISOString();
+        let nextWorkspaceGeneration = 1;
+        if (mode === 'supersede_goal') {
+          const stagedLineage = await lineages.beginStaging({
+            goalLineageId: resolvedLineageId,
+            currentActiveProjectId: sourceProjectId,
+            currentWorkspaceGeneration: sourceLineage.workspaceGeneration,
+            stagedProjectId: newProjectId,
+            sourceArtifactId: resolvedArtifactId,
+            sourceContentHash: artifact.contentHash,
+          });
+          nextWorkspaceGeneration = stagedLineage.allocatedWorkspaceGeneration;
+        }
+
+        const childTitle = typeof input.title === 'string' && input.title.trim()
+          ? input.title.trim()
+          : (mode === 'supersede_goal'
+            ? (typeof source.meta.title === 'string' && source.meta.title.trim() ? source.meta.title.trim() : null)
+            : (typeof artifact.title === 'string' && artifact.title.trim() ? artifact.title.trim() : null));
+        const forkProblem = buildForkProblemText({
+          mode,
+          baseProblem: sourceProblem,
+          newProblem: input.newProblem,
+          sourceProjectId,
+          artifact,
+        });
+
+        const blank = (workerId) => ({
+          workerId,
+          ...(workerLabelsMap[workerId] ? { label: workerLabelsMap[workerId] } : {}),
+          assignment: { state: 'unassigned' },
+          start: { state: 'idle' },
+          lastRun: null,
+          runs: [],
+          status: null,
+        });
+        const derivedFrom = {
+          sourceProjectId,
+          sourceArtifactId: resolvedArtifactId,
+          sourceArtifactFamilyId: artifact.artifactFamilyId ?? null,
+          sourceContentHash: artifact.contentHash,
+          mode,
+          createdAt: createdAtIso,
+        };
+        const child = wrap({
+          schemaVersion: 1,
+          projectId: newProjectId,
+          revision: 0,
+          state: 'preparing',
+          ...(childTitle ? { title: childTitle } : {}),
+          projectKind: 'primary',
+          goalLineageId: resolvedLineageId,
+          workspaceGeneration: nextWorkspaceGeneration,
+          supersedesProjectId: mode === 'supersede_goal' ? sourceProjectId : null,
+          supersededByProjectId: null,
+          lifecycle: 'staging',
+          derivedFrom,
+          creator: source.meta.creator ? copy(source.meta.creator) : null,
+          taskId: null,
+          taskCreation: 'confirmed',
+          taskSettlement: 'confirmed',
+          main: null,
+          startup: { state: 'not-sent' },
+          error: null,
+          workerPolicy,
+          assignmentHistory: { available: true, coverage: 'complete', total: 0, omitted: 0, assignments: [] },
+          worker: blank(WORKER),
+          ...(workers > 1 ? { extraWorkers: PROJECT_WORKER_IDS.slice(1, workers).map(blank) } : {}),
+        });
+        projects.set(newProjectId, child);
+
+        let committedSuccession = false;
+        try {
+          await store.mkdir(`${BASE}/${newProjectId}`, true);
+          freshProjects.add(child);
+          await store.write(location(child, 'input.json'), json({
+            problem: forkProblem,
+            ...(childTitle ? { title: childTitle } : {}),
+            operatorProfile: sourceOperatorProfile,
+            workerPolicy,
+            workers,
+            ...(Object.keys(workerLabelsMap).length ? { workerLabels: workerLabelsMap } : {}),
+            startGoal,
+            derivedFrom,
+          }));
+          await save(child);
+
+          const prepared = await bounded(contexts.prepare({
+            projectId: newProjectId,
+            problem: forkProblem,
+            operatorProfile: sourceOperatorProfile,
+            workerTask: 'Await assignment by the project main.',
+          }));
+          check(prepared?.projectId === newProjectId && prepared.state === 'ready' && prepared.reused !== true, 'PROJECT_NOT_FRESH');
+          const mainWs = await bounded(contexts.prepareProjectWorkspace({ projectId: newProjectId, role: 'main' }));
+          for (const worker of workersOf(child.meta)) {
+            await bounded(contexts.prepareProjectWorkspace({ projectId: newProjectId, role: 'worker', workerId: worker.workerId }));
+          }
+          const cwd = store.absolute(`context/projects/${newProjectId}/main`);
+          const kind = `math-project:${newProjectId}:main`;
+          check(mainWs?.state === 'ready' && mainWs.cwd === cwd && mainWs.scope === 'project-main' && mainWs.localMemory === null,
+            'PROJECT_WORKSPACE_MISMATCH');
+
+          await store.write(`context/projects/${newProjectId}/main/SEED_PROVENANCE.json`, json({
+            schemaVersion: 1,
+            mode,
+            sourceProjectId,
+            sourceArtifactId: resolvedArtifactId,
+            sourceArtifactFamilyId: artifact.artifactFamilyId ?? null,
+            sourceContentHash: artifact.contentHash,
+            rootFactIds: [...artifact.rootFactIds],
+            closureFactIds: artifact.facts.map((f) => f.factId),
+            goalLineageId: resolvedLineageId,
+            workspaceGeneration: nextWorkspaceGeneration,
+            createdAt: createdAtIso,
+          }));
+
+          const binding = await bounded(track(child, createMainSession(sdk, {
+            profiles,
+            cwd,
+            kind,
+            ...(childTitle ? { title: childTitle } : {}),
+            includeGoalTools: true,
+            onState: async (state) => { child.meta.main = copy(state); await save(child); },
+          })));
+          check(binding?.state === 'ready' && binding.identityConfirmed === true && binding.cwd === cwd && binding.kind === kind
+            && binding.namespace === 'home' && binding.visibility === 'public' && binding.ownerPluginId === APP
+            && typeof binding.sessionId === 'string', 'PROJECT_MAIN_UNCONFIRMED');
+
+          child.meta.main = copy(binding);
+          child.meta.state = 'ready';
+          await save(child);
+
+          // Mount full-DAG read-only closure seeds in Python Core BEFORE committing succession!
+          const seedFactsPayload = artifact.facts.map((f) => ({
+            factId: f.factId,
+            sourceContentSha256: f.sha256 || artifact.proofManifest?.factDigests?.[f.factId],
+            problemId: f.problemId || sourceProjectId,
+            author: f.author || 'worker-1',
+            predecessors: Array.isArray(f.predecessors) ? [...f.predecessors] : [],
+            statement: f.statement,
+            proof: f.proof,
+            intuition: typeof f.intuition === 'string' ? f.intuition : '',
+            glossaryIntroduces: object(f.glossaryIntroduces) ? { ...f.glossaryIntroduces } : {},
+            externalRefs: Array.isArray(f.externalRefs) ? copy(f.externalRefs) : [],
+          }));
+          const mountRes = await queueSubprojectCore(child, 'seed_mount_closure', {
+            sourceProjectId,
+            sourceArtifactId: resolvedArtifactId,
+            sourceContentHash: artifact.contentHash,
+            rootFactIds: [...artifact.rootFactIds],
+            facts: seedFactsPayload,
+            glossary: object(artifact.definitions) ? { ...artifact.definitions } : {},
+          });
+          const mountedSeedCount = Number.isInteger(mountRes?.mountedCount) ? mountRes.mountedCount : seedFactsPayload.length;
+          const mountedEdgeCount = Number.isInteger(mountRes?.edgeCount)
+            ? mountRes.edgeCount
+            : seedFactsPayload.reduce((acc, f) => acc + f.predecessors.length, 0);
+          child.meta.seedSummary = {
+            mode: 'closure_dag',
+            mountedCount: mountedSeedCount,
+            edgeCount: mountedEdgeCount,
+            sourceArtifactId: resolvedArtifactId,
+            sourceContentHash: artifact.contentHash,
+          };
+          await save(child);
+
+          if (mode === 'supersede_goal') {
+            if (typeof onSuccessionPhase === 'function') {
+              await onSuccessionPhase('after_staging_ready', {
+                goalLineageId: resolvedLineageId,
+                sourceProjectId,
+                newProjectId,
+                workspaceGeneration: nextWorkspaceGeneration,
+              });
+            }
+
+            // Re-check stationary gate right before the single atomic commit point.
+            await assertSourceStationaryForSuccession(source);
+
+            // SINGLE ATOMIC COMMIT POINT (fsync + rename on research/lineages/<goalLineageId>.json).
+            await lineages.commitSuccession({
+              goalLineageId: resolvedLineageId,
+              previousProjectId: sourceProjectId,
+              newProjectId,
+              newWorkspaceGeneration: nextWorkspaceGeneration,
+              sourceArtifactId: resolvedArtifactId,
+              sourceContentHash: artifact.contentHash,
+            });
+            committedSuccession = true;
+
+            if (typeof onSuccessionPhase === 'function') {
+              await onSuccessionPhase('after_lineage_commit', {
+                goalLineageId: resolvedLineageId,
+                sourceProjectId,
+                newProjectId,
+                workspaceGeneration: nextWorkspaceGeneration,
+              });
+            }
+
+            // Materialize new project -> active, then old project -> superseded.
+            child.meta.lifecycle = 'active';
+            await save(child);
+
+            if (typeof onSuccessionPhase === 'function') {
+              await onSuccessionPhase('after_new_materialized', {
+                goalLineageId: resolvedLineageId,
+                sourceProjectId,
+                newProjectId,
+                workspaceGeneration: nextWorkspaceGeneration,
+              });
+            }
+
+            source.meta.projectKind = 'primary';
+            source.meta.goalLineageId = resolvedLineageId;
+            source.meta.workspaceGeneration = sourceLineage.workspaceGeneration;
+            source.meta.supersededByProjectId = newProjectId;
+            source.meta.lifecycle = 'superseded';
+            await save(source);
+          } else {
+            // Only promote derive_new_goal from staging -> active AFTER full-DAG seeds are durably mounted.
+            child.meta.lifecycle = 'active';
+            await save(child);
+          }
+
+          if (startGoal) {
+            child.meta.startup = { state: 'pending' };
+            await save(child);
+            const goalInfo = await bounded(goals.startFromSetup(newProjectId, binding));
+            const kickoffText = setupKickoff(child.meta, binding, goalInfo);
+            const sent = await bounded(track(child, sdk.sessions.send({ sessionId: binding.sessionId, text: kickoffText })));
+            check(sent?.accepted === true && sent.ok !== false && !sent.error && sent.sessionPath === binding.sessionPath,
+              'PROJECT_STARTUP_UNCONFIRMED');
+            child.meta.startup = { state: 'accepted' };
+            await save(child);
+          }
+
+          return {
+            mode,
+            projectId: newProjectId,
+            sourceProjectId,
+            sourceArtifactId: resolvedArtifactId,
+            sourceContentHash: artifact.contentHash,
+            goalLineageId: resolvedLineageId,
+            workspaceGeneration: nextWorkspaceGeneration,
+            supersedesProjectId: mode === 'supersede_goal' ? sourceProjectId : null,
+            snapshotCreatedFromBranch,
+            mountedSeedCount,
+            mountedEdgeCount,
+          };
+        } catch (err) {
+          if (!committedSuccession && err?.simulateProcessCrash !== true) {
+            if (mode === 'supersede_goal') {
+              await lineages.abortStaging({ goalLineageId: resolvedLineageId, stagedProjectId: newProjectId }).catch(() => {});
+            }
+            projects.delete(newProjectId);
+            await fsPromises.rm(path.join(dataDir, 'research', 'projects', newProjectId), { recursive: true, force: true }).catch(() => {});
+            await fsPromises.rm(path.join(dataDir, 'context', 'projects', newProjectId), { recursive: true, force: true }).catch(() => {});
+          }
+          throw err;
+        }
+      },
+    });
+  }
+
+  async function rollbackSuccession(input, ctx) {
+    openForBusiness();
+    check(object(input), 'PROJECT_INVALID_INPUT');
+    fields(input, ['projectId', 'reason', 'confirmRollback'], ['projectId']);
+    check(input.confirmRollback === true, 'PROJECT_ROLLBACK_CONFIRMATION_REQUIRED');
+    if (input.reason !== undefined && input.reason !== null) text(input.reason, 4096);
+
+    const projectId = contextId(input.projectId);
+    const p = get(projectId);
+    live(p);
+    check(await authorize(p, ctx) === 'creator', 'PROJECT_OWNER_DENIED');
+
+    const pLineage = normalizeProjectLineage(p.meta, { projectId });
+    check(pLineage.projectKind === 'primary' && pLineage.workspaceGeneration >= 2
+      && typeof pLineage.supersedesProjectId === 'string', 'PROJECT_ROLLBACK_INVALID');
+    const restoreProjectId = pLineage.supersedesProjectId;
+    const restored = get(restoreProjectId);
+    live(restored);
+
+    // Target project must be stationary before rollback.
+    const peekedGoal = goals?.peekState(projectId)?.state ?? null;
+    const resolvedState = await resolveProofProjectState(projectId);
+    check(peekedGoal !== 'active' && resolvedState.state !== 'active', 'PROJECT_ROLLBACK_GOAL_ACTIVE');
+    const busy = p.coreBusy || hasRecord(p.records, coreUnsettled)
+      || workersOf(p.meta).some((w) => w.start?.state !== 'idle'
+        || w.runs.some((r) => !['finished', 'failed', 'stopped', 'interrupted'].includes(r.state)));
+    check(!busy, 'PROJECT_ROLLBACK_BUSY');
+
+    // Enforce 0-new-facts invariant: rollback is only allowed when the new generation has 0 new non-seed facts.
+    const [seedRes, factListRes] = await Promise.all([
+      queueSubprojectCore(p, 'seed_status', {}),
+      queueSubprojectCore(p, 'fact_list', {}),
+    ]);
+    const seedIds = new Set(Array.isArray(seedRes?.seedFactIds) ? seedRes.seedFactIds : []);
+    const allFacts = Array.isArray(factListRes?.facts) ? factListRes.facts : [];
+    const newFacts = allFacts.filter((f) => typeof f?.fact_id === 'string' && !seedIds.has(f.fact_id));
+    check(newFacts.length === 0, 'PROJECT_ROLLBACK_HAS_NEW_FACTS');
+
+    const committed = await lineages.commitRollback({
+      goalLineageId: pLineage.goalLineageId,
+      activeProjectId: projectId,
+      restoreProjectId,
+      reason: input.reason ?? null,
+    });
+
+    p.meta.lifecycle = 'archived';
+    p.meta.supersededByProjectId = null;
+    await save(p);
+
+    restored.meta.lifecycle = 'active';
+    restored.meta.supersededByProjectId = null;
+    await save(restored);
+
+    return {
+      rolledBackProjectId: projectId,
+      restoredProjectId: restoreProjectId,
+      goalLineageId: pLineage.goalLineageId,
+      activeWorkspaceGeneration: committed.activeWorkspaceGeneration,
+    };
+  }
+
+  async function lineageInfo(projectIdRaw, ctx) {
+    openForBusiness();
+    const projectId = contextId(projectIdRaw);
+    const p = get(projectId);
+    live(p);
+    await authorize(p, ctx);
+    const norm = normalizeProjectLineage(p.meta, { projectId });
+    if (norm.projectKind !== 'primary') {
+      return { projectId, ...norm, lineage: null };
+    }
+    const record = await lineages.read(norm.goalLineageId);
+    return {
+      projectId,
+      ...norm,
+      lineage: record,
+    };
+  }
+
   return Object.freeze({ create, resumeSetup, operatorRead, operatorSave, list, status, ipcUsage, setMaxRounds, configureWorkers, attachReference, detachReference, assign, start, stop, result: (args, ctx) => result(args, ctx, null, true), graph, dashboardSnapshot, workerModels, finalize, summary, summaryStatus, summaryResult, summaryStop,
     dashboardOverview, readDashboard: (args, ctx) => readDashboard(args, ctx), authorizeDashboardView, dashboardFollow, dashboardUnfollow,
     projectWorkerResultGuard,
     verificationReads, recheck, reconcileRuns, doctor, invoke, handles, boundProjectId, handlesExplorer, invokeExplorer, goal, mainGoal, workspaceMonitor, workspaceDashboard, subprojectProvenance, proofArtifacts, proofRefinement, refinement, setPaperRevocationNotifier, broadcastFactRevocation,
+    forkFromProof, rollbackSuccession, lineageInfo, lineages,
     activateRestarts: () => runGoalAction(() => goals.activateRestarts()), dispose });
 }

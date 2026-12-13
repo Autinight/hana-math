@@ -64,7 +64,7 @@ export const PROJECT_CORE_STATE_PERSISTED = Symbol('persisted Project Core opera
 // Canonical shape: nine JSON values per fact, four per dependency (reference
 // and edge), plus fixed envelope/audit metadata. Byte budgets stay unchanged.
 const DASHBOARD_JSON_NODES = 9 * GRAPH_FACT_LIMIT + 4 * GRAPH_EDGE_LIMIT + 256;
-const OPS = new Set(['gm_add', 'gm_search', 'gm_recent', 'gm_get', 'fact_search', 'fact_revoke', 'fact_list', 'fact_list_page', 'fact_get', 'subgoal_list', 'subgoal_get', 'subgoal_create', 'subgoal_update', 'subgoal_solve', 'subgoal_abandon', 'subgoal_reopen', 'subgoal_delegate', 'subgoal_undelegate', 'subproject_prepare_seeds', 'subproject_mount_seeds', 'subproject_export_bundle', 'subproject_import_bundle', 'subproject_provenance', 'fact_graph_map', 'graph_neighbors', 'proof_artifact_extract', 'proof_artifact_check_validity']);
+const OPS = new Set(['gm_add', 'gm_search', 'gm_recent', 'gm_get', 'fact_search', 'fact_revoke', 'fact_list', 'fact_list_page', 'fact_get', 'subgoal_list', 'subgoal_get', 'subgoal_create', 'subgoal_update', 'subgoal_solve', 'subgoal_abandon', 'subgoal_reopen', 'subgoal_delegate', 'subgoal_undelegate', 'subproject_prepare_seeds', 'subproject_mount_seeds', 'subproject_export_bundle', 'subproject_import_bundle', 'subproject_provenance', 'seed_mount_closure', 'seed_invalidate', 'seed_status', 'fact_graph_map', 'graph_neighbors', 'proof_artifact_extract', 'proof_artifact_check_validity']);
 const ACTIVE_TASKS = new Set(['pending', 'running']);
 const TERMINAL_TASKS = new Set(['completed', 'failed', 'canceled', 'aborted']);
 const TASK_STATES = new Set([...ACTIVE_TASKS, ...TERMINAL_TASKS, 'paused', 'blocked', 'recovering']);
@@ -129,6 +129,9 @@ function argumentsOf(operation, args) {
     subproject_export_bundle: [['factIds'], ['factIds']],
     subproject_import_bundle: [['subgoalId', 'mode', 'childProjectId', 'selectedFactIds', 'reachedSeeds', 'closureFacts', 'bundleSha256'], ['subgoalId', 'childProjectId', 'selectedFactIds', 'reachedSeeds', 'closureFacts', 'bundleSha256']],
     subproject_provenance: [[], []],
+    seed_mount_closure: [['sourceProjectId', 'sourceArtifactId', 'sourceContentHash', 'rootFactIds', 'facts', 'glossary'], ['sourceProjectId', 'sourceArtifactId', 'sourceContentHash', 'rootFactIds', 'facts']],
+    seed_invalidate: [['factId', 'reason', 'evidenceSummary'], ['factId', 'reason']],
+    seed_status: [[], []],
     fact_graph_map: [['include_solved_subgoals'], []],
     graph_neighbors: [['anchorId', 'depth', 'include_folded', 'include_verified'], ['anchorId']],
     proof_artifact_extract: [['rootFactIds', 'artifactKind', 'targetStatement'], ['rootFactIds', 'artifactKind', 'targetStatement']],

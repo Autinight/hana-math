@@ -461,8 +461,9 @@ export function createProjectReadQuery({
       if (isPlainObject(projMeta)) {
         try {
           isSubproject = normalizeProjectLineage(projMeta, { projectId: pid }).projectKind === 'subproject';
-        } catch {
-          // Keep conservative structural fallback for partially written/corrupt disk records.
+        } catch (err) {
+          if (err?.code === 'PROJECT_RECORD_INVALID') continue;
+          throw err;
         }
       }
       if (isSubproject && !includeSubprojects) continue;
