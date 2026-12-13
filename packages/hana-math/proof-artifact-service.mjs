@@ -620,8 +620,9 @@ export function createProofArtifactService({
       const invalidationReasons = isPlainObject(res.invalidationReasons) ? res.invalidationReasons : {};
       const upstream = await evaluateUpstreamSeedProvenance(rootDir, projectId, artifact.proofManifest.closureFactIds);
 
+      const upstreamUnavailable = upstream.upstreamUnavailableFactIds.length > 0;
+      const sourceAvailable = !upstreamUnavailable;
       let finalStatus = localStatus;
-      let sourceAvailable = true;
       const reasonParts = [];
       if (typeof res.reason === 'string' && res.reason) {
         reasonParts.push(res.reason);
@@ -637,9 +638,11 @@ export function createProofArtifactService({
         if (upstream.upstreamTamperedFactIds.length > 0) {
           reasonParts.push(`upstream seed digest mismatch (${upstream.upstreamTamperedFactIds.length}): ${upstream.upstreamTamperedFactIds.join(', ')}`);
         }
-      } else if (upstream.status === 'source_unavailable' && localStatus === 'valid') {
-        finalStatus = 'source_unavailable';
-        sourceAvailable = false;
+      }
+      if (upstreamUnavailable) {
+        if (finalStatus === 'valid') {
+          finalStatus = 'source_unavailable';
+        }
         reasonParts.push(`upstream source fact_graph is unavailable for seeded dependency (${upstream.upstreamUnavailableFactIds.length}): ${upstream.upstreamUnavailableFactIds.join(', ')}`);
       }
 

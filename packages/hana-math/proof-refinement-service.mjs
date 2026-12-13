@@ -387,6 +387,7 @@ export function createProofRefinementService({
   onBranchScopeUpdated = null,
   onFactsRevoked = null,
   onDiscoveryReviewCreated = null,
+  internalRevokeAuthority = null,
   author = 'proof-refinement-service',
 } = {}) {
   check(typeof dataDir === 'string' && path.isAbsolute(dataDir),
@@ -1416,6 +1417,10 @@ export function createProofRefinementService({
 
     const recordReadCount = async (count) => {
       if (!task || count <= 0) return;
+      if (typeof resolveProjectState === 'function') {
+        const info = await resolveProjectState(projectId).catch(() => null);
+        if (info?.isSuperseded === true) return;
+      }
       await withProjectLock(projectId, async () => {
         const fresh = await readTask(projectId, task.taskId);
         fresh.metrics.factsRead = (fresh.metrics.factsRead || 0) + count;
@@ -2463,14 +2468,51 @@ export function createProofRefinementService({
     });
   }
 
+  async function isFactPhysicallyRevokedOnDisk(projectId, fid) {
+    if (typeof fid !== 'string' || !FACT_ID_RE.test(fid)) return false;
+    const fgRoot = path.join(rootDir, 'context', 'projects', projectId, 'shared', 'fact_graph');
+    const factPath = path.join(fgRoot, 'facts', `${fid}.md`);
+    const revokedPath = path.join(fgRoot, '_revoked', `${fid}.md`);
+    try {
+      const factExists = await fs.lstat(factPath).then((st) => !st.isSymbolicLink() && st.isFile(), () => false);
+      if (factExists) return false;
+      const revExists = await fs.lstat(revokedPath).then((st) => !st.isSymbolicLink() && st.isFile(), () => false);
+      return revExists;
+    } catch {
+      return false;
+    }
+  }
+
   /**
    * Phase 4C: Mark any open refinement branches impacted by external `fact_revoke` as revoked-frozen
    * so stale branches cannot be merged after upstream facts are invalidated.
+   *
+   * Phase 3A (P3-2): Direct calls on a `superseded` project are rejected with `PROJECT_SUPERSEDED_READONLY`.
+   * Only the internal formal-`fact_revoke` broadcast holding the unforgeable `internalRevokeAuthority`
+   * (and backed by physically revoked `_revoked/<fid>.md` files on disk) may update superseded branches.
    */
-  async function markRevokedFactsImpact({ projectId: rawProjectId, revokedFactIds = [], reason = '', actor = 'system' } = {}) {
+  async function markRevokedFactsImpact(
+    { projectId: rawProjectId, revokedFactIds = [], reason = '', actor = 'system' } = {},
+    internalGrant = null,
+  ) {
     assertOpen();
     const projectId = contextId(rawProjectId);
-    const revSet = new Set(Array.isArray(revokedFactIds) ? revokedFactIds : []);
+    const isAuthorizedFormalBroadcast = internalRevokeAuthority !== null && internalGrant === internalRevokeAuthority;
+    if (!isAuthorizedFormalBroadcast) {
+      await assertProjectNotSuperseded(projectId);
+    }
+    let revList = Array.isArray(revokedFactIds) ? [...new Set(revokedFactIds.filter(Boolean))] : [];
+    if (isAuthorizedFormalBroadcast && typeof resolveProjectState === 'function') {
+      const info = await resolveProjectState(projectId).catch(() => null);
+      if (info?.isSuperseded === true) {
+        const verified = [];
+        for (const fid of revList) {
+          if (await isFactPhysicallyRevokedOnDisk(projectId, fid)) verified.push(fid);
+        }
+        revList = verified;
+      }
+    }
+    const revSet = new Set(revList);
     if (revSet.size === 0) return { projectId, affectedBranches: [] };
     const cleanReason = cleanText(reason, 2048, 'REFINEMENT_INVALID_INPUT') || 'Referenced fact was revoked';
     const cleanActor = cleanText(actor, 128, 'REFINEMENT_INVALID_INPUT', { singleLine: true }) || 'system';
@@ -2537,6 +2579,7 @@ export function createProofRefinementService({
   async function markDiscoveryReviewExported({ projectId: rawProjectId, reviewId, externalSystem, externalRef = null } = {}) {
     assertOpen();
     const projectId = contextId(rawProjectId);
+    await assertProjectNotSuperseded(projectId);
     const cleanSys = cleanText(externalSystem, 128, 'REFINEMENT_INVALID_INPUT', { required: true, singleLine: true });
     const cleanRef = cleanText(externalRef, 256, 'REFINEMENT_INVALID_INPUT', { singleLine: true });
     return withProjectLock(projectId, async () => {
@@ -2598,7 +2641,8 @@ export function createProofRefinementService({
     return {
       projectId,
       projectState: projectInfo?.state || 'unmanaged',
-      canRefine: projectInfo?.state !== 'active',
+      isSuperseded: projectInfo?.isSuperseded === true,
+      canRefine: projectInfo?.state !== 'active' && projectInfo?.isSuperseded !== true,
       activeTaskId: idx.activeTaskId,
       branches,
       tasks,
@@ -2610,6 +2654,7 @@ export function createProofRefinementService({
   async function rollbackEmptyBranch({ projectId: rawProjectId, branchId } = {}) {
     assertOpen();
     const projectId = contextId(rawProjectId);
+    await assertProjectNotSuperseded(projectId);
     check(typeof branchId === 'string' && BRANCH_ID_RE.test(branchId),
       'REFINEMENT_INVALID_INPUT', 'Invalid branchId');
     return withProjectLock(projectId, async () => {

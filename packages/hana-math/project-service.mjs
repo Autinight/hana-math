@@ -303,11 +303,12 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
     withFactMutationLock,
     resolveProjectState: resolveProofProjectState,
   });
+  const INTERNAL_REVOKE_AUTHORITY = Object.freeze({});
   let paperRevocationNotifier = null;
   function setPaperRevocationNotifier(fn) {
     paperRevocationNotifier = typeof fn === 'function' ? fn : null;
   }
-  async function broadcastFactRevocation({ projectId, revokedFactIds = [], reason = '', actor = 'main', skipBranchMark = false } = {}) {
+  async function broadcastFactRevocation({ projectId, revokedFactIds = [], reason = '', actor = 'main', skipBranchMark = false } = {}, internalGrant = null) {
     const revList = Array.isArray(revokedFactIds) ? [...new Set(revokedFactIds.filter(Boolean))] : [];
     if (!projectId || revList.length === 0) {
       return { projectId: projectId || null, revokedFactIds: [], affectedArtifacts: [], affectedBranches: [], affectedPapers: [] };
@@ -329,7 +330,10 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
     let affectedBranches = [];
     if (!skipBranchMark) {
       try {
-        const br = await proofRefinement.markRevokedFactsImpact({ projectId, revokedFactIds: revList, reason, actor });
+        const br = await proofRefinement.markRevokedFactsImpact(
+          { projectId, revokedFactIds: revList, reason, actor },
+          internalGrant === INTERNAL_REVOKE_AUTHORITY ? INTERNAL_REVOKE_AUTHORITY : null,
+        );
         affectedBranches = br.affectedBranches || [];
       } catch { /* non-fatal broadcast */ }
     }
@@ -352,6 +356,7 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
     proofArtifacts,
     withFactMutationLock,
     resolveProjectState: resolveProofProjectState,
+    internalRevokeAuthority: INTERNAL_REVOKE_AUTHORITY,
     onBranchScopeUpdated: ({ projectId, branchId, allowedFactIds }) => {
       research.syncRefinementScope?.(projectId, branchId, allowedFactIds);
     },
@@ -3435,7 +3440,7 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
             revokedFactIds: revokedIds,
             reason: typeof args?.reason === 'string' ? args.reason : '',
             actor: 'main',
-          }).catch(() => {});
+          }, INTERNAL_REVOKE_AUTHORITY).catch(() => {});
         }
         return revokeResult;
       } catch (error) {
@@ -6301,8 +6306,8 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
     }
 
     // Freeze any open local refinement branches impacted by the invalidated seed
-    if (typeof proofRefinement?.handleExternalFactRevocation === 'function') {
-      await proofRefinement.handleExternalFactRevocation({
+    if (typeof proofRefinement?.markRevokedFactsImpact === 'function') {
+      await proofRefinement.markRevokedFactsImpact({
         projectId,
         revokedFactIds: [...affectedSet],
         reason: coreRes.reason,
@@ -6364,6 +6369,7 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
     if (coreRes?.mode !== 'closure_dag') {
       return {
         ...coreRes,
+        sourceAvailable: true,
         upstreamStatus: 'valid',
         upstreamRevokedFactIds: [],
         upstreamRevocationReasons: {},
@@ -6377,6 +6383,7 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
     const impact = await evaluateSeedInvalidationImpact(dataDir, projectId);
     return {
       ...coreRes,
+      sourceAvailable: impact.upstream.sourceAvailable,
       upstreamStatus: impact.upstream.status,
       upstreamRevokedFactIds: impact.upstream.upstreamRevokedFactIds,
       upstreamRevocationReasons: impact.upstream.upstreamRevocationReasons,

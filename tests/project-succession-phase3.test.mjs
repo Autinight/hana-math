@@ -8,6 +8,7 @@ import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 import fs from 'node:fs/promises';
+import os from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
 import { fileURLToPath } from 'node:url';
@@ -15,6 +16,8 @@ import { createPaperService } from '../packages/hana-math/paper-studio/paper-ser
 import { createProjectReadQuery } from '../packages/hana-math/paper-studio/project-read-query.mjs';
 import { buildProofArtifactZip } from '../packages/hana-math/proof-artifact-export.mjs';
 import { classifyToolError } from '../packages/hana-math/error-catalog.mjs';
+import { createAppResearchCore } from '../packages/hana-math/runtime/research-runtime.mjs';
+import { PYTHON_VERSION } from '../packages/hana-math/runtime/python-launch.mjs';
 import { fixture, origin } from './helpers/project-service-fixture.mjs';
 
 const execFileAsync = promisify(execFile);
@@ -767,10 +770,13 @@ test('3B Forward: formal source fact_revoke propagates to 1-hop & 2-hop derived 
     assert.equal(orphanArt.artifact.currentValidity.status, 'valid');
 
     // Remove src2's fact_graph directory from disk
+    const orphanSeedBefore = await svc.seedStatus(orphan.projectId, origin);
+    assert.equal(orphanSeedBefore.sourceAvailable, true);
     await fs.rm(path.join(f.dataDir, 'context', 'projects', src2.projectId, 'shared', 'fact_graph'), { recursive: true, force: true });
 
     const orphanSeedSt = await svc.seedStatus(orphan.projectId, origin);
     assert.equal(orphanSeedSt.upstreamStatus, 'source_unavailable');
+    assert.equal(orphanSeedSt.sourceAvailable, false);
     assert.ok(orphanSeedSt.upstreamUnavailableFactIds.includes(src2.fidA));
     assert.ok(orphanSeedSt.upstreamUnavailableFactIds.includes(src2.fidB));
     assert.ok(orphanSeedSt.upstreamUnavailableFactIds.includes(src2.fidC));
@@ -794,7 +800,8 @@ test('3B Forward: formal source fact_revoke propagates to 1-hop & 2-hop derived 
       (err) => err?.code === 'FORK_ARTIFACT_SOURCE_UNAVAILABLE',
     );
 
-    // Local invalidation takes precedence over upstream source_unavailable!
+    // P3-3: Local invalidation takes precedence over upstream source_unavailable,
+    // while sourceAvailable MUST remain false because upstream source is still unreachable!
     await svc.invalidateProjectSeed({
       projectId: orphan.projectId,
       factId: src2.fidB,
@@ -806,7 +813,15 @@ test('3B Forward: formal source fact_revoke propagates to 1-hop & 2-hop derived 
       refreshValidity: true,
     });
     assert.equal(orphanArtLocalInvalid.artifact.currentValidity.status, 'invalid');
+    assert.equal(orphanArtLocalInvalid.artifact.currentValidity.sourceAvailable, false);
     assert.deepEqual(orphanArtLocalInvalid.artifact.currentValidity.invalidatedSeedFactIds, [src2.fidB]);
+    assert.equal(orphanArtLocalInvalid.artifact.currentValidity.upstreamUnavailableFactIds.length, 3);
+
+    const orphanSeedAfterLocalInv = await svc.seedStatus(orphan.projectId, origin);
+    assert.equal(orphanSeedAfterLocalInv.sourceAvailable, false);
+    assert.equal(orphanSeedAfterLocalInv.upstreamStatus, 'source_unavailable');
+    assert.deepEqual(orphanSeedAfterLocalInv.invalidatedSeedFactIds, [src2.fidB]);
+    assert.equal(orphanSeedAfterLocalInv.upstreamUnavailableFactIds.length, 3);
   } finally {
     await svc.dispose();
   }
@@ -1021,5 +1036,290 @@ test('3A/3B Adversarial Edge Cases: pre-existing refinement branch frozen after 
     );
   } finally {
     await svc.dispose();
+  }
+});
+
+test('P3-1 Regression: createAppResearchCore factory in isolated Host executes seed_mount_closure, seed_status, and seed_invalidate end-to-end with role boundaries preserved', async (t) => {
+  // Build a real packaged layout in a temp directory (no symlinks inside packageRoot, matching research_entry.py plain() check).
+  const packageRoot = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'hana-math-p3-1-pkg-')));
+  t.after(() => fs.rm(packageRoot, { recursive: true, force: true }));
+
+  await fs.mkdir(path.join(packageRoot, 'dependencies', 'python', 'bin'), { recursive: true });
+  await fs.mkdir(path.join(packageRoot, 'runtime'), { recursive: true });
+  await fs.mkdir(path.join(packageRoot, 'engine', 'src'), { recursive: true });
+  await fs.writeFile(path.join(packageRoot, 'dependencies', 'python', 'bin', 'python3'), '#!/bin/sh\nexit 0\n', { mode: 0o700 });
+  await fs.writeFile(path.join(packageRoot, 'dependencies', 'runtime.json'), JSON.stringify({
+    schemaVersion: 1,
+    platform: process.platform,
+    arch: process.arch,
+    pythonVersion: PYTHON_VERSION,
+    executable: 'dependencies/python/bin/python3',
+  }));
+  await fs.copyFile(path.join(REPO_ROOT, 'packages', 'hana-math', 'runtime', 'research_entry.py'), path.join(packageRoot, 'runtime', 'research_entry.py'));
+  await fs.copyFile(path.join(REPO_ROOT, 'packages', 'hana-math', 'runtime', 'research_read_frame.py'), path.join(packageRoot, 'runtime', 'research_read_frame.py'));
+  await fs.cp(path.join(ENGINE_SRC, 'hana_math_engine'), path.join(packageRoot, 'engine', 'src', 'hana_math_engine'), {
+    recursive: true,
+    filter: (src) => !src.includes('__pycache__'),
+  });
+
+  // Attach a real isolated Host runtime runner that spawns PYTHON_BIN on packaged research_entry.py
+  const runtimeStates = new Map();
+  const observedOps = [];
+  let appCore = null;
+  let coreFactory = null;
+  const f = await fixture(t, {
+    createCore: (...args) => coreFactory(...args),
+  });
+  f.sdk.runtime = {
+    async start(input) {
+      assert.equal(input.profile, 'scoped');
+      assert.equal(input.network, 'none');
+      assert.equal(input.command, path.join(packageRoot, 'dependencies', 'python', 'bin', 'python3'));
+      const reqDoc = JSON.parse(await fs.readFile(input.args[4], 'utf8'));
+      observedOps.push(reqDoc.operation);
+      await execFileAsync(PYTHON_BIN, input.args, { cwd: input.cwd, timeout: 15000, maxBuffer: 4 * 1024 * 1024 });
+      const info = { runtimeId: randomUUID(), state: 'exited', exitCode: 0, signal: null, runtime: 'command', profile: 'scoped', network: 'none' };
+      runtimeStates.set(info.runtimeId, info);
+      return structuredClone(info);
+    },
+    async get(id) { return structuredClone(runtimeStates.get(id)); },
+    async watch() { assert.fail('isolated runtime already exited before watch'); },
+    async stop(id) { return structuredClone(runtimeStates.get(id)); },
+  };
+
+  appCore = createAppResearchCore(f.sdk, { packageRoot, timeoutMs: 15000 });
+  coreFactory = appCore.createCore;
+  t.after(() => appCore.dispose());
+
+  const svc = f.service;
+  try {
+    // 1. Create source project with facts and extract artifact, then fork -> mounts seeds via REAL createAppResearchCore!
+    const gen1 = await setupSeededProject(f, svc, { title: 'Runtime P3-1 Source' });
+    const forked = await svc.forkFromProof({
+      sourceProjectId: gen1.projectId,
+      sourceArtifactId: gen1.artifactId,
+      mode: 'derive_new_goal',
+      title: 'Runtime P3-1 Derived',
+      newProblem: 'Verify real createAppResearchCore handles seed_mount_closure, seed_status, and seed_invalidate.',
+      startGoal: false,
+      idempotencyKey: 'p3-1-runtime-fork',
+    }, origin);
+    assert.equal(forked.mountedSeedCount, 3);
+    assert.equal(forked.mountedEdgeCount, 2);
+
+    // 2. Query seedStatus via REAL createAppResearchCore
+    const stBefore = await svc.seedStatus(forked.projectId, origin);
+    assert.equal(stBefore.mode, 'closure_dag');
+    assert.equal(stBefore.seedCount, 3);
+    assert.equal(stBefore.sourceAvailable, true);
+    assert.equal(stBefore.upstreamStatus, 'valid');
+    assert.deepEqual(stBefore.invalidatedSeedFactIds, []);
+
+    // 3. Invalidate a seed via REAL createAppResearchCore
+    const inv = await svc.invalidateProjectSeed({
+      projectId: forked.projectId,
+      factId: gen1.fidB,
+      reason: 'Runtime P3-1 verification invalidation',
+      evidenceSummary: 'Executed through real createAppResearchCore -> research_entry.py',
+    }, origin);
+    assert.equal(inv.invalidatedFactId, gen1.fidB);
+    assert.equal(inv.sourceAlert.delivered, true);
+
+    const stAfter = await svc.seedStatus(forked.projectId, origin);
+    assert.deepEqual(stAfter.invalidatedSeedFactIds, [gen1.fidB]);
+    assert.deepEqual(stAfter.affectedSeedFactIds, [gen1.fidC]);
+    assert.ok(observedOps.includes('seed_mount_closure'), 'seed_mount_closure must execute through real App runtime');
+    assert.ok(observedOps.includes('seed_status'), 'seed_status must execute through real App runtime');
+    assert.ok(observedOps.includes('seed_invalidate'), 'seed_invalidate must execute through real App runtime');
+
+    // 4. Role boundary checks directly through createAppResearchCore.createCore()
+    const directBridge = appCore.createCore({ taskId: undefined });
+    t.after(() => directBridge.dispose());
+    const workerBinding = { projectId: forked.projectId, runId: 'run-worker-check', role: 'worker', author: 'worker-1', workerId: 'worker-1' };
+    const verifierBinding = { projectId: forked.projectId, runId: 'run-verifier-check', role: 'verifier', author: 'verifier-1' };
+
+    // Worker can read seed_status, but is forbidden from seed_invalidate & seed_mount_closure
+    const workerSeedSt = await directBridge.call(workerBinding, 'seed_status', {});
+    assert.equal(workerSeedSt.mode, 'closure_dag');
+    await assert.rejects(
+      () => directBridge.call(workerBinding, 'seed_invalidate', { factId: gen1.fidA, reason: 'worker forbidden' }),
+      (err) => err?.code === 'RESEARCH_RUNTIME_REJECTED' && err?.coreError?.code === 'forbidden',
+    );
+    await assert.rejects(
+      () => directBridge.call(workerBinding, 'seed_mount_closure', {
+        sourceProjectId: gen1.projectId,
+        sourceArtifactId: gen1.artifactId,
+        sourceContentHash: gen1.contentHash,
+        rootFactIds: [gen1.fidC],
+        facts: [],
+      }),
+      (err) => err?.code === 'RESEARCH_RUNTIME_REJECTED' && err?.coreError?.code === 'forbidden',
+    );
+    // Verifier is forbidden from seed_status
+    await assert.rejects(
+      () => directBridge.call(verifierBinding, 'seed_status', {}),
+      (err) => err?.code === 'RESEARCH_RUNTIME_REJECTED' && err?.coreError?.code === 'forbidden',
+    );
+  } finally {
+    await svc.dispose();
+  }
+});
+
+test('P3-2 Regression: superseded project blocks rollbackEmptyBranch, markDiscoveryReviewExported, and direct markRevokedFactsImpact with zero proof-refinement/ drift across restart, while preserving formal fact_revoke broadcast', async (t) => {
+  const f = await createFixtureWithRealCore(t);
+  const svc = f.service;
+  let reopened = null;
+  try {
+    const gen1 = await setupSeededProject(f, svc, { title: 'P3-2 Refinement Guard Source' });
+
+    // 1. Pre-existing empty branch (target for rollbackEmptyBranch)
+    const emptyBr = await svc.proofRefinement.createBranch({
+      projectId: gen1.projectId,
+      baseArtifactId: gen1.artifactId,
+      name: 'Empty Branch Before Supersede',
+      objective: 'Should never be deleted after superseded',
+    });
+
+    // 2. Pre-existing branch whose task is abandoned -> creates a real pending Discovery Review (target for markDiscoveryReviewExported)
+    const reviewBr = await svc.proofRefinement.createBranch({
+      projectId: gen1.projectId,
+      baseArtifactId: gen1.artifactId,
+      name: 'Review Branch Before Supersede',
+      objective: 'Produce pending Discovery Review before succession',
+    });
+    const reviewTask = await svc.proofRefinement.createTask({
+      projectId: gen1.projectId,
+      branchId: reviewBr.branch.branchId,
+      type: 'replace',
+      objective: 'Explore alternate proof of Lemma B',
+      scope: { targetFactIds: [gen1.fidB] },
+    });
+    const branchFact = await submitVerifiedFact(f.dataDir, gen1.projectId, {
+      statement: 'Refinement Branch Lemma B2: Alternate elementary estimate from Base Lemma A.',
+      proof: 'By Base Lemma A, integrating g(|nabla v|) directly establishes an alternate convexity estimate cleanly.',
+      predecessors: [gen1.fidA],
+    });
+    await svc.proofRefinement.recordBranchFact({
+      projectId: gen1.projectId,
+      branchId: reviewBr.branch.branchId,
+      taskId: reviewTask.task.taskId,
+      factId: branchFact,
+    });
+    await svc.proofRefinement.transitionTask({
+      projectId: gen1.projectId,
+      taskId: reviewTask.task.taskId,
+      toStatus: 'abandoned',
+      reason: 'Abandon before succession to persist Discovery Review',
+      actor: 'creator',
+    });
+    const pendingBefore = await svc.proofRefinement.listDiscoveryReviews({ projectId: gen1.projectId, pendingOnly: true });
+    assert.equal(pendingBefore.count, 1);
+    const pendingReviewId = pendingBefore.reviews[0].reviewId;
+
+    // 3. Pre-existing open branch with ready task (target for markRevokedFactsImpact & readContextLayer)
+    const openBr = await svc.proofRefinement.createBranch({
+      projectId: gen1.projectId,
+      baseArtifactId: gen1.artifactId,
+      name: 'Open Branch Before Supersede',
+      objective: 'Active before succession, read-only after',
+    });
+    const openTask = await svc.proofRefinement.createTask({
+      projectId: gen1.projectId,
+      branchId: openBr.branch.branchId,
+      type: 'replace',
+      objective: 'Replace Lemma B',
+      scope: { targetFactIds: [gen1.fidB] },
+    });
+
+    // Supersede Gen 1 -> Gen 2
+    await svc.forkFromProof({
+      sourceProjectId: gen1.projectId,
+      sourceArtifactId: gen1.artifactId,
+      mode: 'supersede_goal',
+      confirmSupersede: true,
+      title: 'P3-2 Gen 2',
+      startGoal: false,
+      idempotencyKey: 'p3-2-supersede',
+    }, origin);
+
+    // Snapshot FULL proof-refinement/<gen1Id>/ tree + project/shared/main-control BEFORE forbidden calls
+    const fullPaths = {
+      researchProject: path.join(f.dataDir, 'research', 'projects', gen1.projectId),
+      sharedContext: path.join(f.dataDir, 'context', 'projects', gen1.projectId, 'shared'),
+      mainControl: path.join(f.dataDir, 'research', 'main-controls', `${gen1.projectId}.json`),
+      proofRefinement: path.join(f.dataDir, 'proof-refinement', gen1.projectId),
+    };
+    const beforeAll = await snapshotTreeHashes(fullPaths);
+    assert.ok(Object.keys(beforeAll).some((k) => k.startsWith('proofRefinement/')), 'proof-refinement tree must be populated in snapshot');
+
+    // All three previously-unprotected write methods MUST reject with PROJECT_SUPERSEDED_READONLY
+    await assert.rejects(
+      () => svc.proofRefinement.rollbackEmptyBranch({ projectId: gen1.projectId, branchId: emptyBr.branch.branchId }),
+      (err) => err?.code === 'PROJECT_SUPERSEDED_READONLY',
+    );
+    await assert.rejects(
+      () => svc.proofRefinement.markDiscoveryReviewExported({
+        projectId: gen1.projectId,
+        reviewId: pendingReviewId,
+        externalSystem: 'research-horizons',
+        externalRef: 'ext-1',
+      }),
+      (err) => err?.code === 'PROJECT_SUPERSEDED_READONLY',
+    );
+    await assert.rejects(
+      () => svc.proofRefinement.markRevokedFactsImpact({
+        projectId: gen1.projectId,
+        revokedFactIds: [gen1.fidB],
+        reason: 'Direct spoofed revoke impact on superseded project',
+      }),
+      (err) => err?.code === 'PROJECT_SUPERSEDED_READONLY',
+    );
+
+    // Public broadcastFactRevocation without formal fact_revoke MUST NOT bypass superseded guard either
+    const spoofBroadcast = await svc.broadcastFactRevocation({
+      projectId: gen1.projectId,
+      revokedFactIds: [gen1.fidB],
+      reason: 'External broadcast without formal fact_revoke',
+    });
+    assert.deepEqual(spoofBroadcast.affectedBranches, []);
+
+    // Read-only context_layer L1 with taskId MUST succeed AND NOT mutate tasks/<taskId>.json
+    const l1 = await svc.refinement({
+      action: 'context_layer',
+      projectId: gen1.projectId,
+      branchId: openBr.branch.branchId,
+      taskId: openTask.task.taskId,
+      layer: 'L1',
+    }, origin);
+    assert.equal(l1.level, 'L1');
+
+    // Full-tree SHA-256 across ALL 4 directories (including proof-refinement/<gen1Id>/) MUST have ZERO drift!
+    const afterForbidden = await snapshotTreeHashes(fullPaths);
+    assert.deepEqual(afterForbidden, beforeAll, 'proof-refinement/<projectId>/ and all other superseded trees must have ZERO disk drift');
+
+    // Restart ProjectService and verify persistent state is completely intact
+    await svc.dispose();
+    reopened = await f.open();
+    const overviewAfterRestart = await reopened.proofRefinement.getProjectRefinementOverview({ projectId: gen1.projectId });
+    assert.equal(overviewAfterRestart.isSuperseded, true);
+    assert.equal(overviewAfterRestart.canRefine, false);
+    assert.ok(overviewAfterRestart.branches.some((b) => b.branchId === emptyBr.branch.branchId), 'Empty branch must still exist after restart');
+    const pendingAfterRestart = await reopened.proofRefinement.listDiscoveryReviews({ projectId: gen1.projectId, pendingOnly: true });
+    assert.equal(pendingAfterRestart.count, 1);
+    assert.equal(pendingAfterRestart.reviews[0].reviewId, pendingReviewId);
+    const openBrAfterRestart = await reopened.proofRefinement.getBranch({ projectId: gen1.projectId, branchId: openBr.branch.branchId });
+    assert.equal(openBrAfterRestart.branch.errorFreeze, null);
+
+    // Formal fact_revoke on superseded Gen 1 STILL legally runs internal revocation broadcast and freezes affected branches!
+    await reopened.invoke('fact_revoke', {
+      fact_id: gen1.fidB,
+      reason: 'Formal confirmed error on superseded source project',
+    }, gen1.mainCtx);
+    const openBrAfterFormalRevoke = await reopened.proofRefinement.getBranch({ projectId: gen1.projectId, branchId: openBr.branch.branchId });
+    assert.equal(openBrAfterFormalRevoke.branch.errorFreeze?.frozen, true);
+    assert.equal(openBrAfterFormalRevoke.branch.errorFreeze?.status, 'revoked');
+  } finally {
+    if (reopened) await reopened.dispose();
+    else await svc.dispose();
   }
 });

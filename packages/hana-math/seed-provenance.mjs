@@ -244,6 +244,7 @@ export async function evaluateUpstreamSeedProvenance(dataDir, projectId, targetF
   const empty = {
     checked: false,
     status: 'valid',
+    sourceAvailable: true,
     checkedSeedFactIds: [],
     upstreamRevokedFactIds: [],
     upstreamRevocationReasons: {},
@@ -330,6 +331,8 @@ export async function evaluateUpstreamSeedProvenance(dataDir, projectId, targetF
       result.upstreamUnavailableReasons[fid] = inspected.reason;
     }
   }
+
+  result.sourceAvailable = result.upstreamUnavailableFactIds.length === 0;
 
   if (result.upstreamRevokedFactIds.length > 0
     || result.upstreamInvalidatedFactIds.length > 0
