@@ -4,6 +4,7 @@ import { createLivePage } from './live-page.mjs';
 import { createWorkspaceMonitor, WORKSPACE_POLL_INTERVAL_MS, workspaceSdkUnavailable } from './workspace-monitor.mjs';
 import { createProofArtifactsController } from './proof-artifacts-view.mjs';
 import { createProofRefinementController } from './refinement-view.mjs';
+import { createProjectLineageController } from './lineage-view.mjs';
 
 const PREVIEW_PENDING = '正在读取 Hana 绑定的快照…';
 const PREVIEW_UNBOUND = '请在 Hana 中打开 .hanamathgraph 附件。此视图未绑定文档。';
@@ -96,6 +97,13 @@ export function startDashboard(hana, { request, documentPreview = false, livePre
       : null;
     let proofRefinement = null;
     let proofArtifacts = null;
+    let projectLineage = null;
+    projectLineage = apiFetch
+      ? createProjectLineageController({
+        fetchApi: apiFetch,
+        onSelectProject: (projectId) => monitor?.selectProject(projectId),
+      })
+      : null;
     proofArtifacts = apiFetch
       ? createProofArtifactsController({
         fetchApi: apiFetch,
@@ -131,6 +139,7 @@ export function startDashboard(hana, { request, documentPreview = false, livePre
       selectProject: projectId => monitor?.selectProject(projectId),
       proofArtifacts,
       proofRefinement,
+      projectLineage,
     });
     workspace.status({ state: 'pending', text: '正在确认研究状态' });
     function cancelRetry() {
@@ -145,7 +154,7 @@ export function startDashboard(hana, { request, documentPreview = false, livePre
     }
     const stopWatching = () => { cancelRetry(); document.removeEventListener('visibilitychange', onVisibility); };
     document.addEventListener('visibilitychange', onVisibility);
-    stopData = () => { stopWatching(); monitor?.dispose(); proofArtifacts?.dispose(); proofRefinement?.dispose(); workspace.dispose(); };
+    stopData = () => { stopWatching(); monitor?.dispose(); proofArtifacts?.dispose(); proofRefinement?.dispose(); projectLineage?.dispose(); workspace.dispose(); };
     async function initialize() {
       // Only a settled failure may arm the next attempt. Keep its diagnostic
       // visible until the existing monitor takes over.

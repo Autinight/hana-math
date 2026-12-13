@@ -120,10 +120,17 @@
 
 ---
 
-## 5. 工具与看板入口概览（遵循 v1.1 窄工具原则）
+## 5. 工具与看板入口概览（遵循 v1.1 窄工具与清爽看板原则）
 
-- **工具入口**：新增单一窄面高层工具 `fork_project_from_proof`（原样满足递归 Strict Schema 与工具描述预算门禁），核心参数：`sourceProjectId`、`sourceArtifactId`（从分支派生时由先置快照步骤产出 `artifactId` 或由统一编排自动先落快照再调用）、`mode`（`"supersede_goal"` | `"derive_new_goal"`）、`title`、`newProblem`（`derive_new_goal` 必填；`supersede_goal` 可省略并沿用原 Goal）、`idempotencyKey`。**`supersede_goal` 会冻结旧代际，须经用户显式确认。**
-- **看板交互**：
-  - 在有效 `Proof Artifact` 卡片提供两个明确入口：**「换代继续研究（同 Goal）」** 与 **「基于此成果开新课题（新 Goal）」**；在精炼分支页提供 **「先生成快照并派生研究」** 入口。
-  - 主列表默认按状态展示 `projectKind === 'primary'` 且 `lifecycle !== 'superseded'`；现役项目展示代际徽章（如 `Gen 2 · 含 1 个历史代际`）或血缘徽章（如 `衍生自：<源项目> · <Artifact>`），展开即可只读查看旧代际或跳转源项目。
-  - 若源项目存在来自子代/派生项目的基座纠错通知，在源项目看板顶部展示显式待复核提示。
+### 5.1 交互分工原则：复杂编排归 Agent，看板保持清爽观测
+- **研究看板绝不做成重型操作台**：用户不应在研究看板中填写大段数学陈述、挑选复杂参数或操作多步表单。所有涉及文字撰写与多步编排的工作（如撰写新课题 `newProblem`、从精炼分支选定根事实并生成快照、确认换代或派生参数、复核基座告警并决定是否执行正式 `fact_revoke`）**统一交由 Agent 在对话中调用工具完成**。
+- **看板定位**：保持结构清晰、信息清爽、低视觉噪音，专注于**项目分类导航、谱系关系呈现、历史代际只读查阅与关键告警提示**。
+
+### 5.2 工具入口（Agent 主操作面）
+- 新增单一窄面高层工具 `fork_project_from_proof`（原样满足递归 Strict Schema 与工具描述预算门禁），核心参数：`sourceProjectId`、`sourceArtifactId`（或分支派生时的 `sourceBranchId` + `seedRootFactIds`，由统一编排自动先落不可变快照 Artifact 再派生）、`mode`（`"supersede_goal"` | `"derive_new_goal"`）、`title`、`newProblem`（`derive_new_goal` 必填；`supersede_goal` 可省略并沿用原 Goal）、`confirmSupersede`、`idempotencyKey`。**`supersede_goal` 会冻结旧代际，须经用户显式确认。**
+
+### 5.3 看板展示（清爽只读视图，不堆叠复杂表单）
+- **清爽主列表**：主列表默认按状态仅展示 `projectKind === 'primary'` 且 `lifecycle !== 'superseded'`，杜绝同名旧代际污染主列表；历史下钻子项目仍归属挂载在父项目之下。
+- **紧凑代际与血缘标识**：现役项目展示轻量代际徽章（如 `Gen 2 · 历史 1 代` 折叠抽屉，展开即可只读切换查看旧代际）与精简来源徽章（如 `衍生自：<源项目> · <Artifact>`，点击只读跳转源项目）。
+- **只读告警提示**：若源项目存在来自子代/派生项目的未处理基座纠错通知，在源项目看板顶部展示一条克制的只读待复核提示（呈现来源项目、Fact ID 与摘要，引导在对话中交由 Agent 复核处理）。
+- **明确不做**：不在看板的 `Proof Artifact` 卡片或精炼分支页中堆叠多行文本表单、根事实选择器或复杂换代/派生配置台；仅保留清晰的只读 ID/状态展示，便于用户直接向 Agent 下达自然语言指令。

@@ -427,12 +427,14 @@ export function createProofArtifactsController({
     head.appendChild(refreshBtn);
     hostEl.appendChild(head);
 
-    const permBanner = el('div', `pa-perm-banner ${perms.isCompleted ? 'is-completed' : 'is-unfinished'}`);
-    permBanner.textContent = perms.isCompleted
-      ? '已完成项目 · 支持提取独立成果与原 Goal 证明、显式设为项目规范版与独立导出。'
-      : perms.isActiveGoal
-        ? '研究进行中（active）· 支持提取独立成果、显式设为项目规范版与导出（不影响原 Goal）；启动证明精炼需先暂停原 Goal。'
-        : `非运行中项目（${perms.projectState}）· 支持提取独立成果、显式设为项目主维护规范版与导出（不改原 Goal 状态）；Phase 2 起支持直接精炼。`;
+    const permBanner = el('div', `pa-perm-banner ${perms.isSuperseded ? 'is-superseded' : (perms.isCompleted ? 'is-completed' : 'is-unfinished')}`);
+    permBanner.textContent = perms.isSuperseded
+      ? '已换代旧代际（只读封存）· 可浏览、高亮与导出已有成果；如需基于有效成果派生新课题或起草论文，请在对话中交由 Agent 编排。'
+      : perms.isCompleted
+        ? '已完成项目 · 支持提取独立成果与原 Goal 证明、显式设为项目规范版与独立导出。'
+        : perms.isActiveGoal
+          ? '研究进行中（active）· 支持提取独立成果、显式设为项目规范版与导出（不影响原 Goal）；启动证明精炼需先暂停原 Goal。'
+          : `非运行中项目（${perms.projectState}）· 支持提取独立成果、显式设为项目主维护规范版与导出（不改原 Goal 状态）；支持直接精炼。`;
     hostEl.appendChild(permBanner);
 
     if (state.error) hostEl.appendChild(el('div', 'pa-alert pa-alert-error', state.error));

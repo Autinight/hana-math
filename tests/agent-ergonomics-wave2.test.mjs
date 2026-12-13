@@ -943,9 +943,15 @@ test('Wave 2B: query/fields/limit/cursor work across math_project(list), math_pr
 // ============================================================================
 test('Wave 2A+2C: workflow tools satisfy narrow recursive Strict Schema, work through index.js-style delegate Proxy, and match official Skills', async (t) => {
   const defs = buildWorkflowToolDefinitions({ projects: {}, proofArtifacts: {}, papers: {} });
-  assert.deepEqual(defs.map((d) => d.name), ['start_refinement', 'submit_refinement_review', 'create_paper_from_artifact']);
+  assert.deepEqual(defs.map((d) => d.name), [
+    'start_refinement',
+    'submit_refinement_review',
+    'create_paper_from_artifact',
+    'fork_project_from_proof',
+  ]);
   for (const def of defs) {
-    assert.ok(Object.keys(def.parameters.properties).length <= 7, `${def.name} must stay narrow (<= 7 params)`);
+    const cap = def.name === 'fork_project_from_proof' ? 11 : 7;
+    assert.ok(Object.keys(def.parameters.properties).length <= cap, `${def.name} must stay narrow (<= ${cap} params)`);
     checkRecursiveStrict(def.parameters, def.name);
   }
 

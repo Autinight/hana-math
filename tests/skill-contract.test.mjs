@@ -120,7 +120,7 @@ function extractJsonBlocks(markdown, relPath, knownTools) {
 
 function extractConcreteInlineCalls(markdown, relPath) {
   const calls = [];
-  const inlineRe = /`(math_[a-z_]+|paper_[a-z_]+|gm_[a-z_]+|fact_[a-z_]+|start_refinement|submit_refinement_review|create_paper_from_artifact)\((\{[^`]+\})\)`/g;
+  const inlineRe = /`(math_[a-z_]+|paper_[a-z_]+|gm_[a-z_]+|fact_[a-z_]+|start_refinement|submit_refinement_review|create_paper_from_artifact|fork_project_from_proof)\((\{[^`]+\})\)`/g;
   let match;
   while ((match = inlineRe.exec(markdown)) !== null) {
     const toolName = match[1];
@@ -390,6 +390,27 @@ async function setupRealContractEnv(t) {
     result: async () => ({ projectId, facts: [], page: { cursor: null, nextCursor: null, limit: 20, total: 0, hasMore: false, asOf: now } }),
     invoke: async () => ({ ok: true }),
     handles: async () => false,
+    forkFromProof: async (args) => {
+      const art = await proofArtifacts.get({
+        projectId: args.sourceProjectId,
+        artifactId: args.sourceArtifactId,
+        refreshValidity: true,
+      });
+      assert.equal(art.artifact.currentValidity?.status, 'valid');
+      return {
+        mode: args.mode,
+        projectId: 'project-forked-skill-001',
+        sourceProjectId: args.sourceProjectId,
+        sourceArtifactId: art.artifact.artifactId,
+        sourceContentHash: art.artifact.contentHash,
+        goalLineageId: args.mode === 'supersede_goal' ? args.sourceProjectId : 'project-forked-skill-001',
+        workspaceGeneration: args.mode === 'supersede_goal' ? 2 : 1,
+        supersedesProjectId: args.mode === 'supersede_goal' ? args.sourceProjectId : null,
+        snapshotCreatedFromBranch: false,
+        mountedSeedCount: art.artifact.facts.length,
+        mountedEdgeCount: 0,
+      };
+    },
     refinement: async (args) => {
       if (args.action === 'branch_list') {
         return proofRefinement.listBranches({

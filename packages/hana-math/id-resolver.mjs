@@ -296,5 +296,25 @@ export function summarizeWorkflowResult(kind, payload, detail = 'summary') {
         : 'Paper workspace created; call math_paper(action:"resume") when ready to launch the paper-editor session.',
     };
   }
+  if (kind === 'fork_project_from_proof') {
+    return {
+      ok: true,
+      mode: payload.mode,
+      projectId: payload.projectId,
+      sourceProjectId: payload.sourceProjectId,
+      sourceArtifactId: payload.sourceArtifactId,
+      goalLineageId: payload.goalLineageId,
+      workspaceGeneration: payload.workspaceGeneration,
+      ...(payload.supersedesProjectId ? { supersedesProjectId: payload.supersedesProjectId } : {}),
+      ...(payload.snapshotCreatedFromBranch ? { snapshotCreatedFromBranch: true } : {}),
+      mountedSeedCount: payload.mountedSeedCount ?? null,
+      mountedEdgeCount: payload.mountedEdgeCount ?? null,
+      ...(payload.idempotentReplay ? { idempotentReplay: true } : {}),
+      ...(payload.recoveredFromCrash ? { recoveredFromCrash: true } : {}),
+      nextStep: payload.mode === 'supersede_goal'
+        ? 'New workspace generation is active with the mounted full-DAG read-only seed closure; previous generation is now superseded read-only.'
+        : 'New independent project is ready with the mounted full-DAG read-only seed closure; source project remains untouched.',
+    };
+  }
   return payload;
 }

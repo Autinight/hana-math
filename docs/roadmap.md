@@ -6,7 +6,7 @@
 
 | 方向 | 状态 | 核心范围 | 详细文档 |
 | --- | --- | --- | --- |
-| **Project Succession & Derivation（v1.1 Frozen）** | **设计定稿，待启动 Phase 1** | 坚持「一项目一 Goal」：统一 `Proof Artifact -> New Project` 派生通道、Python Core 完整 DAG 只读基座、单文件权威谱系指针原子换代（防崩溃双现役）、`superseded` 只读边界与看板代际收纳 | [设计方案](design/project-succession-and-derivation.md) · [施工清单](project-succession-and-derivation-checklist.md) |
+| **Project Succession & Derivation（v1.1 Frozen）** | **Phase 1–3 已冻结（`f79e50c` / `533c217` / `46d5cc5`），待启动 Phase 4** | 坚持「一项目一 Goal」与「复杂编排归 Agent、看板清爽观测」：统一 `Proof Artifact -> New Project` 派生通道、Python Core 完整 DAG 只读基座、单文件权威谱系指针原子换代、`superseded` 只读边界、双向基座纠错告警、`fork_project_from_proof` 窄面工具与清爽看板代际收纳 | [设计方案](design/project-succession-and-derivation.md) · [施工清单](project-succession-and-derivation-checklist.md) |
 | **数学生涯系统（含全局发现沉淀）** | **远期规划** | 跨项目长期研究脉络、独立发现沉淀与候选新课题孵化；其中 Research Horizons 已有 V1.0 Draft，未实施、未排期，与证明精炼 `Discovery Review` 及项目谱系元数据保持松耦合 | [Research Horizons 设计草案](design/research-horizons.md) |
 
 ## 已落地里程碑

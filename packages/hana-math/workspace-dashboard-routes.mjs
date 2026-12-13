@@ -197,6 +197,7 @@ export function registerWorkspaceDashboardRoutes(app, dashboard) {
       case 'PROOF_CANONICAL_REQUIRES_GOAL_PROOF':
       case 'REFINEMENT_PROJECT_GOAL_ACTIVE':
       case 'REFINEMENT_MERGE_REQUIRES_USER_APPROVAL':
+      case 'PROJECT_SUPERSEDED_READONLY':
         return 403;
       case 'PROOF_ARTIFACT_NOT_FOUND':
       case 'PROOF_FACT_MISSING':
@@ -478,4 +479,24 @@ export function registerWorkspaceDashboardRoutes(app, dashboard) {
       }
     });
   }
+
+  // --- Phase 4B: Read-only Project Lineage, Historical Generations & Seed Review Alerts ---
+  app.get(`${PREFIX}/api/project-lineage`, async c => {
+    const request = c.req.raw, signal = request.signal;
+    const stamp = c.get('appRequestContext');
+    const guard = () => signal?.aborted === false && c.get('appRequestContext') === stamp && scopedUi(stamp);
+    if (!guard()) return packet(unavailable, 403);
+    const url = new URL(request.url);
+    if (request.method !== 'GET') return packet(unavailable, 405);
+    if (url.pathname !== `${PREFIX}/api/project-lineage` || url.search || request.body !== null) return packet(unavailable, 400);
+    if (typeof dashboard?.getProjectLineage !== 'function') return packet(unavailable, 503);
+    try {
+      const result = await dashboard.getProjectLineage(guard, stamp.principal.credentialId);
+      if (!guard()) return packet(unavailable, 403);
+      if (result?.state === 'unavailable') return packet(unavailable, 409);
+      return packet(result, 200);
+    } catch (error) {
+      return proofErrPacket(error, 'PROJECT_LINEAGE_READ_FAILED');
+    }
+  });
 }

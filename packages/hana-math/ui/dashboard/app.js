@@ -1589,7 +1589,7 @@ function workspaceMemory(binding, data, channel, entries, changes) {
 
 // Explicitly mounted by the workspace page; the old card and both document
 // Previews continue to use mountDashboard's independent modes.
-export function mountWorkspaceDashboard(onSelect, { fetchFact, selectProject, proofArtifacts = null, proofRefinement = null } = {}) {
+export function mountWorkspaceDashboard(onSelect, { fetchFact, selectProject, proofArtifacts = null, proofRefinement = null, projectLineage = null } = {}) {
   if (typeof onSelect !== 'function') throw new TypeError('Workspace dashboard requires a selection sink');
   if (current) unmountDashboard(current);
   const links = [...document.querySelectorAll('.nav-link')];
@@ -1597,7 +1597,7 @@ export function mountWorkspaceDashboard(onSelect, { fetchFact, selectProject, pr
   const handlers = links.map(link => () => switchTab(link.dataset.tab));
   links.forEach((link, i) => { link.onclick = handlers[i]; });
   let binding;
-  let projectList = [], currentProjectId = null, lastProofRefreshProjectId = null;
+  let projectList = [], currentProjectId = null, lastProofRefreshProjectId = null, lastLineageRefreshProjectId = null;
   const getTab = () => $('.nav-link.active')?.dataset.tab ?? 'overview';
   const newBinding = () => ({
     workspace: onSelect,
@@ -1623,6 +1623,8 @@ export function mountWorkspaceDashboard(onSelect, { fetchFact, selectProject, pr
   if (proofArtifacts && paHost) proofArtifacts.mount(paHost);
   const prHost = $('#proof-refinement-panel');
   if (proofRefinement && prHost) proofRefinement.mount(prHost);
+  const lineageHost = $('#project-lineage-bar');
+  if (projectLineage && lineageHost) projectLineage.mount(lineageHost);
   function renderProjectSwitcher() {
     const bar = $('#project-switcher');
     if (!bar) return;
@@ -1672,6 +1674,8 @@ export function mountWorkspaceDashboard(onSelect, { fetchFact, selectProject, pr
   function clear() {
     if (current !== binding) return;
     lastProofRefreshProjectId = null;
+    lastLineageRefreshProjectId = null;
+    projectLineage?.clear?.();
     unmountDashboard(binding);
     binding = current = newBinding();
   }
@@ -1683,6 +1687,10 @@ export function mountWorkspaceDashboard(onSelect, { fetchFact, selectProject, pr
     const project = snapshot && scope.projectName?.trim() && scope.projectName !== scope.projectId
       ? `${scope.projectName} · ${scope.projectId}` : scope.projectId;
     setProjectBadge(project, scope.projectId);
+    if (projectLineage && lastLineageRefreshProjectId !== scope.projectId) {
+      lastLineageRefreshProjectId = scope.projectId;
+      void projectLineage.refresh(scope.projectId);
+    }
     if (tab === 'overview') renderOverview(data, project, binding, scope.projectId);
     if (tab === 'graph') {
       workspaceGraph(binding, data);

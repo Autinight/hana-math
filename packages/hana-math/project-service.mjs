@@ -130,6 +130,13 @@ function isProjectSuperseded(meta) {
   return Boolean(meta && (meta.lifecycle === 'superseded'
     || (typeof meta.supersededByProjectId === 'string' && meta.supersededByProjectId.length > 0)));
 }
+function isHiddenFromPrimaryDashboard(meta) {
+  if (!meta || typeof meta !== 'object') return true;
+  if (isSubproject(meta)) return true;
+  if (isProjectSuperseded(meta)) return true;
+  if (meta.lifecycle === 'staging') return true;
+  return false;
+}
 function assertNotSuperseded(p) {
   check(!isProjectSuperseded(p?.meta), 'PROJECT_SUPERSEDED_READONLY');
 }
@@ -4019,9 +4026,9 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
   function observeWorkspaceProjects(forDashboard = false) {
     if (closing) return [{ lifecycle: 'unknown' }];
     const rows = [...projects].flatMap(([projectId, p]) => {
-      // Delegated subprojects are navigated via their parent project's dashboard switcher
-      // so they never hijack or poison top-level parent workspace selection.
-      if (forDashboard && isSubproject(p.meta)) return [];
+      // Delegated subprojects, superseded historical generations, and uncommitted staging workspaces
+      // never hijack or poison top-level active workspace selection.
+      if (forDashboard && isHiddenFromPrimaryDashboard(p.meta)) return [];
       const reliable = dashboardProjectReliable(p);
       const goal = reliable ? goals.monitorLifecycle(projectId) : null;
       const workers = reliable ? workersOf(p.meta).map(worker => monitorWorker(projectId, worker, forDashboard)) : [];
@@ -4590,7 +4597,7 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
   async function prepareDeferredGoalsForCatalog() {
     if (!deferHistoricalWork || closing || disposed) return;
     for (const p of projects.values()) {
-      if (isSubproject(p.meta) || !dashboardProjectReliable(p) || !dashboardFollowPermits(p) || !isDashboardProjectPresentOnDisk(p)) continue;
+      if (isHiddenFromPrimaryDashboard(p.meta) || !dashboardProjectReliable(p) || !dashboardFollowPermits(p) || !isDashboardProjectPresentOnDisk(p)) continue;
       if (goals?.peekState(p.meta.projectId)?.historicalDeferred === true) {
         await goals.prepareProject(p.meta.projectId).catch(() => {});
       }
@@ -4599,7 +4606,7 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
   function activeDashboardCandidates() {
     const list = [];
     for (const p of projects.values()) {
-      if (isSubproject(p.meta) || !dashboardProjectReliable(p) || !dashboardFollowPermits(p) || !isDashboardProjectAvailable(p)) continue;
+      if (isHiddenFromPrimaryDashboard(p.meta) || !dashboardProjectReliable(p) || !dashboardFollowPermits(p) || !isDashboardProjectAvailable(p)) continue;
       if (!subprojectIsLive(p)) continue;
       const g = goals?.monitorLifecycle(p.meta.projectId);
       const order = Number.isSafeInteger(g?.activation?.order) ? g.activation.order : 0;
@@ -4613,7 +4620,7 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
   function pausedDashboardCandidates() {
     const list = [];
     for (const p of projects.values()) {
-      if (isSubproject(p.meta) || !dashboardProjectReliable(p) || !dashboardFollowPermits(p) || !isDashboardProjectAvailable(p)) continue;
+      if (isHiddenFromPrimaryDashboard(p.meta) || !dashboardProjectReliable(p) || !dashboardFollowPermits(p) || !isDashboardProjectAvailable(p)) continue;
       if (subprojectIsLive(p)) continue;
       const g = goals?.peekState(p.meta.projectId);
       if (PAUSED_DASHBOARD_STATES.has(g?.state)) {
@@ -4627,7 +4634,7 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
   function completedDashboardCandidates() {
     const list = [];
     for (const p of projects.values()) {
-      if (isSubproject(p.meta) || !dashboardProjectReliable(p) || !dashboardFollowPermits(p) || !isDashboardProjectAvailable(p)) continue;
+      if (isHiddenFromPrimaryDashboard(p.meta) || !dashboardProjectReliable(p) || !dashboardFollowPermits(p) || !isDashboardProjectAvailable(p)) continue;
       const g = goals?.peekState(p.meta.projectId);
       if (g?.state === 'completed') {
         const at = g.completion?.at ?? p.meta.updatedAt ?? p.meta.createdAt ?? 0;
@@ -4641,6 +4648,7 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
     const out = [], seen = new Set();
     const pushProject = p => {
       if (!p || seen.has(p.meta.projectId) || out.length >= 32) return;
+      if (!isSubproject(p.meta) && (isProjectSuperseded(p.meta) || p.meta?.lifecycle === 'staging')) return;
       seen.add(p.meta.projectId);
       out.push(p);
     };
@@ -4650,7 +4658,8 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
     let selRootId = null;
     if (selectedProjectId) {
       const sel = projects.get(selectedProjectId);
-      if (sel && dashboardProjectReliable(sel) && dashboardFollowPermits(sel) && isDashboardProjectAvailable(sel)) {
+      if (sel && !isProjectSuperseded(sel.meta) && sel.meta?.lifecycle !== 'staging'
+        && dashboardProjectReliable(sel) && dashboardFollowPermits(sel) && isDashboardProjectAvailable(sel)) {
         selRootId = isSubproject(sel.meta) ? sel.meta.parentProjectId : sel.meta.projectId;
       }
     }
@@ -4662,10 +4671,10 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
     };
     // Stable canonical order independent of which pill the user clicks:
     // 1) Active roots  2) Paused / stopped / blocked roots  3) Completed roots.
-    // Expanding subprojects happens in-place for primaryRootId / selRootId so clicking
-    // a completed or paused project never jumps it to the front of the switcher.
+    // Primary catalog strictly contains projectKind === 'primary' with lifecycle !== 'superseded'
+    // (plus subprojects expanded in-place under their parent project).
     const primaryRoot = primaryRootId ? projects.get(primaryRootId) : null;
-    if (primaryRoot && !isSubproject(primaryRoot.meta) && dashboardProjectReliable(primaryRoot)
+    if (primaryRoot && !isHiddenFromPrimaryDashboard(primaryRoot.meta) && dashboardProjectReliable(primaryRoot)
       && dashboardFollowPermits(primaryRoot) && isDashboardProjectAvailable(primaryRoot) && subprojectIsLive(primaryRoot)) {
       pushRootInPlace(primaryRoot);
     }
@@ -4707,13 +4716,33 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
   function hasCatalogFallbackCandidates() {
     if (closing || disposed) return false;
     for (const p of projects.values()) {
-      if (isSubproject(p.meta) || !dashboardProjectReliable(p) || !dashboardFollowPermits(p) || !isDashboardProjectPresentOnDisk(p)) continue;
+      if (isHiddenFromPrimaryDashboard(p.meta) || !dashboardProjectReliable(p) || !dashboardFollowPermits(p) || !isDashboardProjectPresentOnDisk(p)) continue;
       const g = goals?.peekState(p.meta.projectId);
       if ((deferHistoricalWork && g?.historicalDeferred === true)
         || g?.state === 'completed'
         || PAUSED_DASHBOARD_STATES.has(g?.state)) {
         return true;
       }
+    }
+    return false;
+  }
+  function isHistoricalOrDerivedViewable(candidate, catalog, selectedProjectId = null) {
+    if (!candidate || candidate.meta?.lifecycle === 'staging' || isSubproject(candidate.meta)) return false;
+    if (!dashboardProjectReliable(candidate) || !dashboardFollowPermits(candidate) || !isDashboardProjectAvailable(candidate, { forceDisk: true })) {
+      return false;
+    }
+    const candNorm = normalizeProjectLineage(candidate.meta, { projectId: candidate.meta.projectId });
+    const candId = candidate.meta.projectId;
+    const refs = [...catalog];
+    if (selectedProjectId) {
+      const selProj = projects.get(selectedProjectId);
+      if (selProj) refs.push(selProj);
+    }
+    for (const item of refs) {
+      if (isSubproject(item.meta)) continue;
+      const itemNorm = normalizeProjectLineage(item.meta, { projectId: item.meta.projectId });
+      if (candNorm.goalLineageId && itemNorm.goalLineageId === candNorm.goalLineageId) return true;
+      if (itemNorm.derivedFrom?.sourceProjectId === candId) return true;
     }
     return false;
   }
@@ -4732,7 +4761,7 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
         await prepareDeferredGoalsForCatalog();
         if (guard() !== true) return { state: 'unavailable' };
         const hasAnyViewableRoot = baseReadable
-          || [...projects.values()].some(p => !isSubproject(p.meta) && dashboardProjectReliable(p) && dashboardFollowPermits(p)
+          || [...projects.values()].some(p => !isHiddenFromPrimaryDashboard(p.meta) && dashboardProjectReliable(p) && dashboardFollowPermits(p)
             && isDashboardProjectPresentOnDisk(p)
             && (goals?.peekState(p.meta.projectId)?.state === 'completed'
               || PAUSED_DASHBOARD_STATES.has(goals?.peekState(p.meta.projectId)?.state)));
@@ -4759,7 +4788,11 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
         const rootCount = catalog.filter(p => !isSubproject(p.meta)).length;
         const projectList = catalog.length >= 2 ? Object.freeze(catalog.map(p => dashboardProjectEntry(p, rootCount > 1))) : null;
         const chosen = selected?.projectId
-          ? catalog.find(p => p.meta.projectId === selected.projectId)
+          ? (catalog.find(p => p.meta.projectId === selected.projectId)
+            || (() => {
+              const cand = projects.get(selected.projectId);
+              return isHistoricalOrDerivedViewable(cand, catalog) ? cand : null;
+            })())
           : (!baseReadable ? projects.get(defaultRootId) : null);
         if (baseReadable && (!chosen || chosen.meta.projectId === baseCurrent.projectId)) {
           if (selected && !chosen) dashboardSurfaceSelections.delete(surfaceKey);
@@ -4821,7 +4854,13 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
           const selected = dashboardSurfaceSelections.get(surfaceKey);
           const defaultRootId = rootOfProject(projects.get(baseCurrent.projectId))?.meta.projectId ?? baseCurrent.projectId;
           const catalog = dashboardCatalogFor(defaultRootId, selected?.projectId ?? null);
-          const chosen = selected?.projectId ? catalog.find(p => p.meta.projectId === selected.projectId) : null;
+          const chosen = selected?.projectId
+            ? (catalog.find(p => p.meta.projectId === selected.projectId)
+              || (() => {
+                const cand = projects.get(selected.projectId);
+                return isHistoricalOrDerivedViewable(cand, catalog) ? cand : null;
+              })())
+            : null;
           if (!chosen || chosen.meta.projectId === baseCurrent.projectId) {
             if (selected && !chosen) dashboardSurfaceSelections.delete(surfaceKey);
             dashboardSubprojectScopes.delete(surfaceKey);
@@ -4855,11 +4894,13 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
       const catalog = dashboardCatalogFor(defaultRootId, selected?.projectId ?? null);
       let target = catalog.find(p => p.meta.projectId === targetProjectId) || null;
       if (!target) {
-        // Also allow selecting a subproject of any catalog root directly.
+        // Allow selecting a subproject of any catalog root, OR a read-only historical generation / derived source.
         const candidate = projects.get(targetProjectId);
         if (candidate && isSubproject(candidate.meta) && dashboardProjectReliable(candidate)
           && isDashboardProjectAvailable(candidate, { forceDisk: true })
           && catalog.some(r => !isSubproject(r.meta) && r.meta.projectId === candidate.meta.parentProjectId)) {
+          target = candidate;
+        } else if (isHistoricalOrDerivedViewable(candidate, catalog, selected?.projectId ?? null)) {
           target = candidate;
         }
       }
@@ -5035,6 +5076,114 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
         actor: 'dashboard-user',
       });
       return guard() === true ? result : { state: 'unavailable' };
+    },
+    async getProjectLineage(guard, surfaceKey = 'default') {
+      if (guard() !== true || closing || disposed) return { state: 'unavailable' };
+      const cur = await workspaceDashboard.current(guard, surfaceKey);
+      if (guard() !== true || !cur || !['active', 'saved', 'snapshot'].includes(cur.state) || typeof cur.projectId !== 'string') {
+        return { state: 'unavailable' };
+      }
+      const p = projects.get(cur.projectId);
+      if (!p) return { state: 'unavailable' };
+      const norm = normalizeProjectLineage(p.meta, { projectId: p.meta.projectId });
+      const catalog = dashboardCatalogFor(cur.projectId, cur.projectId);
+      let activeProjectId = p.meta.projectId;
+      let activeWorkspaceGeneration = norm.workspaceGeneration ?? 1;
+      const historicalGenerations = [];
+
+      if (norm.projectKind === 'primary' && norm.goalLineageId) {
+        const rec = await lineages.read(norm.goalLineageId).catch(() => null);
+        if (guard() !== true) return { state: 'unavailable' };
+        if (rec) {
+          activeProjectId = rec.activeProjectId || activeProjectId;
+          activeWorkspaceGeneration = Number.isInteger(rec.activeWorkspaceGeneration)
+            ? rec.activeWorkspaceGeneration
+            : activeWorkspaceGeneration;
+          for (const g of rec.generations || []) {
+            if (!g || g.projectId === activeProjectId) continue;
+            const hist = projects.get(g.projectId);
+            const selectable = Boolean(hist && isHistoricalOrDerivedViewable(hist, catalog));
+            historicalGenerations.push({
+              projectId: g.projectId,
+              workspaceGeneration: g.workspaceGeneration,
+              title: typeof hist?.meta?.title === 'string' && hist.meta.title.trim() ? hist.meta.title.trim() : null,
+              lifecycle: hist?.meta?.lifecycle || g.status || 'superseded',
+              status: g.status || 'superseded',
+              sourceArtifactId: g.sourceArtifactId ?? null,
+              selectable,
+            });
+          }
+          historicalGenerations.sort((a, b) => (b.workspaceGeneration - a.workspaceGeneration));
+        }
+      }
+
+      let derivedFrom = null;
+      if (norm.derivedFrom && typeof norm.derivedFrom.sourceProjectId === 'string') {
+        const srcProj = projects.get(norm.derivedFrom.sourceProjectId);
+        let sourceArtifactTitle = null;
+        let sourceArtifactDisplayVersion = null;
+        if (norm.derivedFrom.sourceArtifactId) {
+          try {
+            const art = await proofArtifacts.get({
+              projectId: norm.derivedFrom.sourceProjectId,
+              artifactId: norm.derivedFrom.sourceArtifactId,
+              refreshValidity: false,
+            });
+            sourceArtifactTitle = typeof art?.artifact?.title === 'string' ? art.artifact.title : null;
+            sourceArtifactDisplayVersion = typeof art?.artifact?.displayVersion === 'string' ? art.artifact.displayVersion : null;
+          } catch { /* optional display enrichment */ }
+        }
+        if (guard() !== true) return { state: 'unavailable' };
+        const sourceSelectable = Boolean(
+          srcProj && (
+            catalog.some(item => item.meta.projectId === srcProj.meta.projectId)
+            || isHistoricalOrDerivedViewable(srcProj, catalog)
+          ),
+        );
+        derivedFrom = {
+          sourceProjectId: norm.derivedFrom.sourceProjectId,
+          sourceProjectTitle: typeof srcProj?.meta?.title === 'string' && srcProj.meta.title.trim() ? srcProj.meta.title.trim() : null,
+          sourceArtifactId: norm.derivedFrom.sourceArtifactId ?? null,
+          sourceArtifactTitle,
+          sourceArtifactDisplayVersion,
+          mode: norm.derivedFrom.mode ?? null,
+          sourceSelectable,
+        };
+      }
+
+      const seedReviewAlerts = await readSeedReviewAlerts(dataDir, p.meta.projectId).catch(() => ({
+        projectId: p.meta.projectId, count: 0, pendingCount: 0, alerts: [],
+      }));
+      if (guard() !== true) return { state: 'unavailable' };
+
+      return {
+        projectId: p.meta.projectId,
+        title: typeof p.meta.title === 'string' && p.meta.title.trim() ? p.meta.title.trim() : null,
+        projectKind: norm.projectKind,
+        lifecycle: norm.lifecycle,
+        isSuperseded: isProjectSuperseded(p.meta),
+        goalLineageId: norm.goalLineageId ?? null,
+        workspaceGeneration: norm.workspaceGeneration ?? null,
+        activeProjectId,
+        activeWorkspaceGeneration,
+        historicalGenerations,
+        derivedFrom,
+        seedReviewAlerts: {
+          count: seedReviewAlerts.count,
+          pendingCount: seedReviewAlerts.pendingCount,
+          alerts: (seedReviewAlerts.alerts || []).slice(-20).map((a) => ({
+            alertId: a.alertId,
+            sourceFactId: a.sourceFactId,
+            reporterProjectId: a.reporterProjectId,
+            reporterProjectTitle: a.reporterProjectTitle ?? null,
+            reason: a.reason,
+            evidenceSummary: a.evidenceSummary ?? null,
+            sourceFactStatus: a.sourceFactStatus,
+            reviewStatus: a.reviewStatus,
+            createdAt: a.createdAt,
+          })),
+        },
+      };
     },
   });
   async function runGoalAction(action) {
@@ -6133,6 +6282,9 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
             check(sent?.accepted === true && sent.ok !== false && !sent.error && sent.sessionPath === binding.sessionPath,
               'PROJECT_STARTUP_UNCONFIRMED');
             child.meta.startup = { state: 'accepted' };
+            await save(child);
+          } else {
+            child.meta.startup = { state: 'skipped' };
             await save(child);
           }
 

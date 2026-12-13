@@ -50,3 +50,30 @@ Proof Artifact（证明成果）是 Hana Math 中独立于研究历史的第一�
 - **前置校验与幂等保护**：建稿前自动校验 `currentValidity.status === "valid"` 与论文角色配置（`autoDraft: true` 时若角色未配置直接返回 `PAPER_ROLES_NOT_READY`，不残留空工作区）；携带 `idempotencyKey` 时支持崩溃级重试零重复建稿。
 - **紧凑摘要与完整展开**：`detail: "summary"`（默认）返回精简业务回执（`paperId`、`artifactId`、`closureSize`、`nextStep`）；需要完整诊断字段时传 `detail: "full"`。
 - **多源合并论文与精修**：若需同时挂载多个源项目或多个 Artifact 合并撰写一篇论文，请使用 `math_paper`（见 `paper-studio` Skill）。
+
+## 从已验 Proof Artifact 换代或派生新研究项目（`fork_project_from_proof`）
+
+研究看板只做清爽观测，**换代继续攻关（`supersede_goal`）**与**基于成果开新课题（`derive_new_goal`）**统一在对话中通过窄面工具 `fork_project_from_proof` 编排完成，挂载完整内部 DAG 只读基座并清空历史噪声：
+
+```json
+{
+  "sourceProjectId": "project-example-001",
+  "mode": "derive_new_goal",
+  "sourceArtifactId": "pa-0123456789ab",
+  "sourceBranchId": null,
+  "seedRootFactIds": null,
+  "title": "Follow-up Study on Synthetic Domain",
+  "newProblem": "Extend Main Theorem on Synthetic Domain to non-compact boundaries.",
+  "confirmSupersede": null,
+  "startGoal": false,
+  "idempotencyKey": "workflow-fork-example-001",
+  "detail": "summary"
+}
+```
+
+### 关键约束
+
+- **`supersede_goal`（同 Goal 换代）**：会冻结旧代际为 `superseded`（只读归档）并原子切换现役工作区；**必须先经用户显式确认后传 `confirmSupersede: true`**，且源项目须处于非运行态（原 Goal 非 `active`、无未结算任务）。
+- **`derive_new_goal`（异 Goal 派生）**：`newProblem` 必填；源项目状态零修改（也允许直接从 `superseded` 项目的有效 Artifact 派生新课题）。
+- **分支快照统一收口**：若从精炼分支派生，传 `sourceBranchId` 与显式已验 `seedRootFactIds`（此时 `sourceArtifactId` 传 `null`），系统会先落盘不可变快照 Artifact（不触碰 `Canonical Pointer`）再挂载完整 DAG 基座。
+- **动态有效性门禁**：始终实时校验 `currentValidity.status === "valid"`；若源 Artifact 已失效或源图不可达，拒绝派生并返回结构化恢复引导。

@@ -57,14 +57,14 @@
 
 ## Phase 4：窄面高层工具、Skill 契约与看板项目分类视图
 
-- [ ] **4A. 窄面高层工具、错误目录与官方 Skill 契约**
+- [x] **4A. 窄面高层工具、错误目录与官方 Skill 契约**
   - 在 [packages/hana-math/workflow-tools.mjs](../packages/hana-math/workflow-tools.mjs)、[packages/hana-math/error-catalog.mjs](../packages/hana-math/error-catalog.mjs)、[packages/hana-math/index.js](../packages/hana-math/index.js) 注册窄面工具 `fork_project_from_proof`（原生递归 Strict Schema、`supersede_goal` 要求显式用户确认），新增结构化错误码与恢复引导，并更新对应官方 Skill 示例。
   - **验收**：[tests/contract-budget-and-hygiene.test.mjs](../tests/contract-budget-and-hygiene.test.mjs) 工具描述总字节预算门禁通过，[tests/skill-contract.test.mjs](../tests/skill-contract.test.mjs) 零补空 Draft 2020-12 Schema + 真实后端校验 100% 通过。
 
-- [ ] **4B. 看板项目分类视图、历史代际抽屉与告警展示**
-  - 更新 [packages/hana-math/panel-service.mjs](../packages/hana-math/panel-service.mjs) 与 [packages/hana-math/ui/panel.html](../packages/hana-math/ui/panel.html)：
-    - 主列表默认仅展示 `projectKind === 'primary'` 且 `lifecycle !== 'superseded'`；
-    - 现役项目展示 `Gen N · 历史 M 代` 折叠抽屉（点击只读展开历史代际）及 `衍生自：<源项目> · <Artifact>` 来源徽章；
-    - 在有效 `Proof Artifact` 卡片增加 **「换代继续研究（同 Goal）」** 与 **「基于此成果开新课题（新 Goal）」**，在精炼分支页增加 **「生成快照并派生研究」**；
-    - 源项目存在来自子代/派生项目的基座纠错通知时，顶部显示显式待复核提示。
-  - **验收**：看板路由权限与视图渲染单测、主列表无 `superseded` 重复条目、历史子项目仍正确挂在父项目下、全量 Python Core + Node 回归及 `node scripts/check-docs.mjs` 全绿。
+- [x] **4B. 看板清爽项目分类视图、历史代际抽屉与告警提示（只读观测，不做重型操作台）**
+  - 更新 [packages/hana-math/panel-service.mjs](../packages/hana-math/panel-service.mjs)、看板路由/控制器与前端视图（遵循「复杂编排与长文本输入归 Agent，看板只做清爽观测与导航」原则，**不在看板内堆叠换代/派生文本表单或复杂操作台**）：
+    - 主列表默认仅展示 `projectKind === 'primary'` 且 `lifecycle !== 'superseded'`；历史下钻子项目仍正确挂在父项目下；
+    - 现役项目展示紧凑的 `Gen N · 历史 M 代` 折叠抽屉（点击只读展开/查看历史代际）及 `衍生自：<源项目> · <Artifact>` 来源徽章（点击只读查看源项目）；
+    - 源项目存在来自子代/派生项目的未处理基座纠错通知时，在顶部显示一条克制的只读待复核提示（展示 Fact ID、来源项目与原因摘要，引导交由 Agent 对话复核）；
+    - `Proof Artifact` 卡片与精炼分支页保持清爽，仅呈现清晰只读标识与状态，不内嵌多行输入表单或重型派生配置台（派生与换代操作统一由 Agent 通过 `fork_project_from_proof` 完成）。
+  - **验收**：看板路由权限与视图渲染单测、主列表无 `superseded` 重复条目、历史子项目仍正确挂在父项目下、待复核告警只读展示准确、无重型操作表单堆叠、全量 Python Core + Node 回归及 `node scripts/check-docs.mjs` 全绿。

@@ -32,6 +32,7 @@ document.body.innerHTML = `
     ${ordinary ? '<label class="landing-action">导入只读快照 <input id="snapshot-file" type="file" accept=".hanamathgraph"></label><button class="landing-action" id="new-dashboard" type="button" disabled>新建空白看板文件…</button><span class="landing-hint">也可拖入 .hanamathboard，然后在创建项目的对话中绑定。</span>' : ''}
     <span id="landing-status" role="status"></span>
   </div>
+  ${workspaceMonitor ? '<div id="project-lineage-bar" class="project-lineage-bar" hidden></div>' : ''}
   <main class="main">
     <!-- Overview -->
     <section id="tab-overview" class="tab active">

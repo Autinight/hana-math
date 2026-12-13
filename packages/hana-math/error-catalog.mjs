@@ -71,8 +71,9 @@ function safeDetails(cause) {
  * optional machine-readable `recovery`, and safe allowlisted `details`).
  */
 export function classifyToolError(code, { cause = null, args = null } = {}) {
-  const projectId = safeId(args?.projectId);
-  const branchId = safeId(args?.branchId);
+  const projectId = safeId(args?.projectId) || safeId(args?.sourceProjectId);
+  const branchId = safeId(args?.branchId) || safeId(args?.sourceBranchId);
+  const artifactId = safeId(args?.artifactId) || safeId(args?.sourceArtifactId);
   const taskId = safeId(args?.taskId);
   const paperId = safeId(args?.paperId);
   const proposalId = safeId(args?.proposalId);
@@ -118,6 +119,67 @@ export function classifyToolError(code, { cause = null, args = null } = {}) {
           arguments: { ...(projectId ? { projectId } : {}) },
           requiresUserApproval: false,
         },
+      };
+    case 'PROJECT_SUCCESSION_GOAL_ACTIVE':
+    case 'PROJECT_ROLLBACK_GOAL_ACTIVE':
+      return {
+        category: 'recoverable_state',
+        retryable: false,
+        message: 'Cannot supersede or roll back a project while its Goal is actively running. Pause the Goal first.',
+        recovery: {
+          tool: 'math_goal',
+          action: 'pause',
+          arguments: { ...(projectId ? { projectId } : {}) },
+          requiresUserApproval: false,
+        },
+      };
+    case 'PROJECT_SUCCESSION_BUSY':
+    case 'PROJECT_ROLLBACK_BUSY':
+      return {
+        category: 'recoverable_state',
+        retryable: true,
+        message: 'Source project has running or unsettled Worker/Refinement tasks. Wait for them to settle or stop them before proceeding.',
+        recovery: {
+          tool: 'math_project',
+          action: 'status',
+          arguments: { ...(projectId ? { projectId } : {}) },
+          requiresUserApproval: false,
+        },
+      };
+    case 'PROJECT_ALREADY_SUPERSEDED':
+      return {
+        category: 'recoverable_state',
+        retryable: false,
+        message: 'This project has already been superseded by a newer workspace generation. Use mode="derive_new_goal" to start a new Goal from its valid Proof Artifact, or supersede from the active generation instead.',
+        ...(details ? { details } : {}),
+      };
+    case 'PROJECT_LINEAGE_CONFLICT':
+      return {
+        category: 'recoverable_state',
+        retryable: false,
+        message: 'Project lineage pointer changed concurrently or no longer points to this generation. Inspect project status and retry against the active generation.',
+        ...(details ? { details } : {}),
+      };
+    case 'FORK_ARTIFACT_INVALID':
+      return {
+        category: 'recoverable_state',
+        retryable: false,
+        message: 'Source Proof Artifact is not currently valid (currentValidity.status !== "valid"). Select another valid Proof Artifact or re-extract from verified facts.',
+        ...(details ? { details } : {}),
+      };
+    case 'FORK_ARTIFACT_SOURCE_UNAVAILABLE':
+      return {
+        category: 'recoverable_state',
+        retryable: false,
+        message: 'Source project or upstream fact_graph is unavailable on disk, so live Proof Artifact validity cannot be verified for forking.',
+        ...(details ? { details } : {}),
+      };
+    case 'PROJECT_ROLLBACK_HAS_NEW_FACTS':
+      return {
+        category: 'recoverable_state',
+        retryable: false,
+        message: 'Cannot roll back this workspace generation because it already contains newly verified non-seed facts.',
+        ...(details ? { details } : {}),
       };
     case 'REFINEMENT_PROJECT_GOAL_ACTIVE':
       return {
@@ -298,6 +360,23 @@ export function classifyToolError(code, { cause = null, args = null } = {}) {
       };
 
     // --- User Decision Required ---
+    case 'PROJECT_SUCCESSION_CONFIRMATION_REQUIRED':
+      return {
+        category: 'user_decision_required',
+        retryable: false,
+        message: 'mode="supersede_goal" freezes the source project as read-only superseded and switches the active generation. Obtain explicit user confirmation and retry with confirmSupersede: true.',
+        recovery: {
+          tool: 'fork_project_from_proof',
+          action: 'supersede_goal',
+          arguments: {
+            ...(projectId ? { sourceProjectId: projectId } : {}),
+            ...(artifactId ? { sourceArtifactId: artifactId } : {}),
+            mode: 'supersede_goal',
+            confirmSupersede: true,
+          },
+          requiresUserApproval: true,
+        },
+      };
     case 'REFINEMENT_MERGE_REQUIRES_USER_APPROVAL':
     case 'REFINEMENT_CONFIRMATION_REQUIRED':
       return {
@@ -374,6 +453,12 @@ export function classifyToolError(code, { cause = null, args = null } = {}) {
       };
 
     // --- Invalid Input ---
+    case 'PROJECT_SUCCESSION_SUBPROJECT_FORBIDDEN':
+    case 'FORK_BRANCH_FACT_OUT_OF_SCOPE':
+    case 'PROJECT_ROLLBACK_INVALID':
+    case 'SEED_NOT_FOUND':
+    case 'SEED_ALREADY_INVALIDATED':
+    case 'SEED_INVALIDATION_UNSUPPORTED':
     case 'RESEARCH_TOOL_INVALID_INPUT':
     case 'PAPER_INVALID_INPUT':
     case 'PAPER_TOOL_INVALID_INPUT':

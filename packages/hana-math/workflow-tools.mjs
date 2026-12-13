@@ -41,8 +41,11 @@ const SAFE_WORKFLOW_EXACT_CODES = new Set([
   'PROJECT_MAIN_DENIED',
   'PROJECT_HISTORY_UNCONFIRMED',
   'PROJECT_WORKER_UNSETTLED',
+  'PROJECT_ALREADY_SUPERSEDED',
+  'PROJECT_SUPERSEDED_READONLY',
+  'PROJECT_COMPLETION_BLOCKED_SEED_INVALIDATED',
 ]);
-const SAFE_WORKFLOW_PREFIXES = ['PROOF_', 'REFINEMENT_'];
+const SAFE_WORKFLOW_PREFIXES = ['PROOF_', 'REFINEMENT_', 'PROJECT_SUCCESSION_', 'PROJECT_LINEAGE_', 'PROJECT_ROLLBACK_', 'FORK_', 'SEED_'];
 
 function fail(code, message, details = null) {
   const err = new Error(message || code);
@@ -191,6 +194,25 @@ const CREATE_PAPER_FROM_ARTIFACT_RAW_SCHEMA = {
   },
 };
 
+const FORK_PROJECT_FROM_PROOF_RAW_SCHEMA = {
+  type: 'object',
+  additionalProperties: false,
+  required: ['sourceProjectId', 'mode'],
+  properties: {
+    sourceProjectId: { type: 'string', minLength: 1, maxLength: 96, pattern: SHORT_ID_PATTERN },
+    mode: { type: 'string', enum: ['supersede_goal', 'derive_new_goal'] },
+    sourceArtifactId: { type: 'string', minLength: 1, maxLength: 96, pattern: SHORT_ID_PATTERN },
+    sourceBranchId: { type: 'string', minLength: 1, maxLength: 96, pattern: SHORT_ID_PATTERN },
+    seedRootFactIds: { type: 'array', minItems: 1, maxItems: 64, items: { type: 'string', pattern: FID_PATTERN } },
+    title: { type: 'string', minLength: 1, maxLength: 160 },
+    newProblem: { type: 'string', minLength: 1, maxLength: 16384 },
+    confirmSupersede: { type: 'boolean' },
+    startGoal: { type: 'boolean' },
+    idempotencyKey: { type: 'string', pattern: WORKFLOW_IDEM_PATTERN },
+    detail: { type: 'string', enum: ['summary', 'full'] },
+  },
+};
+
 async function resolveProjectIdFromService(projects, rawProjectId, ctx) {
   let listed = null;
   if (typeof projects?.list === 'function') {
@@ -269,12 +291,12 @@ function assertNoSpoofKeys(input) {
   }
 }
 
-/** Build the 3 narrow, recursive Strict Schema high-level workflow tool definitions. */
+/** Build the 4 narrow, recursive Strict Schema high-level workflow tool definitions. */
 export function buildWorkflowToolDefinitions({ projects, proofArtifacts = projects?.proofArtifacts, papers } = {}) {
   const defs = [
     {
       name: 'start_refinement',
-      description: 'High-level workflow: prepare project, create/reuse refinement branch+task, start worker.',
+      description: 'Prepare project, create/reuse refinement branch+task, and start worker.',
       rawSchema: START_REFINEMENT_RAW_SCHEMA,
       parameters: strictifyJsonSchema(START_REFINEMENT_RAW_SCHEMA),
       execute: async (rawArgs, explicitCtx) => {
@@ -369,7 +391,7 @@ export function buildWorkflowToolDefinitions({ projects, proofArtifacts = projec
     },
     {
       name: 'submit_refinement_review',
-      description: 'High-level workflow: preflight candidate proof closure and submit for dashboard review.',
+      description: 'Preflight candidate proof closure and submit for dashboard review.',
       rawSchema: SUBMIT_REFINEMENT_REVIEW_RAW_SCHEMA,
       parameters: strictifyJsonSchema(SUBMIT_REFINEMENT_REVIEW_RAW_SCHEMA),
       execute: async (rawArgs, explicitCtx) => {
@@ -435,7 +457,7 @@ export function buildWorkflowToolDefinitions({ projects, proofArtifacts = projec
     },
     {
       name: 'create_paper_from_artifact',
-      description: 'High-level workflow: verify pinned Proof Artifact and create Paper Studio workspace.',
+      description: 'Verify pinned Proof Artifact and create Paper Studio workspace.',
       rawSchema: CREATE_PAPER_FROM_ARTIFACT_RAW_SCHEMA,
       parameters: strictifyJsonSchema(CREATE_PAPER_FROM_ARTIFACT_RAW_SCHEMA),
       execute: async (rawArgs, explicitCtx) => {
@@ -497,11 +519,92 @@ export function buildWorkflowToolDefinitions({ projects, proofArtifacts = projec
         }
       },
     },
+    {
+      name: 'fork_project_from_proof',
+      description: 'Fork a clean project from a verified Proof Artifact (supersede or derive).',
+      rawSchema: FORK_PROJECT_FROM_PROOF_RAW_SCHEMA,
+      parameters: strictifyJsonSchema(FORK_PROJECT_FROM_PROOF_RAW_SCHEMA),
+      execute: async (rawArgs, explicitCtx) => {
+        const { input, ctx } = unpackInvocation(rawArgs, explicitCtx);
+        let cleaned = null;
+        let resolvedArgs = null;
+        try {
+          assertNoSpoofKeys(input);
+          cleaned = validateAgainstRawSchema(input, FORK_PROJECT_FROM_PROOF_RAW_SCHEMA, {
+            fieldPath: 'fork_project_from_proof',
+            errorCode: 'WORKFLOW_INVALID_INPUT',
+          });
+          resolvedArgs = { ...cleaned };
+          check(projects && typeof projects.forkFromProof === 'function',
+            'WORKFLOW_UNAVAILABLE', 'Project succession service unavailable');
+
+          const hasArtifact = typeof cleaned.sourceArtifactId === 'string' && cleaned.sourceArtifactId.length > 0;
+          const hasBranch = typeof cleaned.sourceBranchId === 'string' && cleaned.sourceBranchId.length > 0;
+          const hasSeedRoots = Array.isArray(cleaned.seedRootFactIds) && cleaned.seedRootFactIds.length > 0;
+          check(!(hasArtifact && hasBranch), 'WORKFLOW_INVALID_INPUT',
+            'Provide either sourceArtifactId or sourceBranchId (+ seedRootFactIds), not both.');
+          check(!hasBranch || hasSeedRoots, 'WORKFLOW_INVALID_INPUT',
+            'sourceBranchId requires explicit seedRootFactIds to materialize an immutable snapshot Proof Artifact.');
+          check(!hasSeedRoots || hasBranch, 'WORKFLOW_INVALID_INPUT',
+            'seedRootFactIds may only be supplied together with sourceBranchId.');
+          if (cleaned.mode === 'derive_new_goal') {
+            check(typeof cleaned.newProblem === 'string' && cleaned.newProblem.trim().length > 0,
+              'WORKFLOW_INVALID_INPUT', 'newProblem is required when mode is "derive_new_goal".');
+          }
+
+          const sourceProjectId = await resolveProjectIdFromService(projects, cleaned.sourceProjectId, ctx);
+          resolvedArgs.sourceProjectId = sourceProjectId;
+          resolvedArgs.projectId = sourceProjectId;
+
+          let resolvedArtifactId = null;
+          let resolvedBranchId = null;
+          if (hasBranch) {
+            check(typeof projects.refinement === 'function', 'WORKFLOW_UNAVAILABLE', 'Project refinement service unavailable');
+            const branchesRes = await projects.refinement({ action: 'branch_list', projectId: sourceProjectId }, ctx);
+            resolvedBranchId = resolveShortId(
+              cleaned.sourceBranchId,
+              (branchesRes?.branches || []).map((b) => b.branchId),
+              { entityType: 'branch' },
+            ).id;
+            resolvedArgs.sourceBranchId = resolvedBranchId;
+          } else {
+            const artifact = await resolveArtifactFromProject(proofArtifacts, sourceProjectId, hasArtifact ? cleaned.sourceArtifactId : null);
+            resolvedArtifactId = artifact.artifactId;
+            resolvedArgs.sourceArtifactId = resolvedArtifactId;
+          }
+
+          if (cleaned.mode === 'supersede_goal') {
+            check(cleaned.confirmSupersede === true, 'PROJECT_SUCCESSION_CONFIRMATION_REQUIRED',
+              'mode="supersede_goal" freezes the source project as read-only superseded; confirm explicitly with confirmSupersede: true.');
+          }
+
+          const forked = await projects.forkFromProof({
+            sourceProjectId,
+            mode: cleaned.mode,
+            ...(resolvedArtifactId ? { sourceArtifactId: resolvedArtifactId } : {}),
+            ...(resolvedBranchId ? { sourceBranchId: resolvedBranchId, seedRootFactIds: cleaned.seedRootFactIds } : {}),
+            ...(cleaned.title ? { title: cleaned.title } : {}),
+            ...(cleaned.newProblem ? { newProblem: cleaned.newProblem } : {}),
+            ...(cleaned.confirmSupersede !== undefined ? { confirmSupersede: cleaned.confirmSupersede } : {}),
+            ...(cleaned.startGoal !== undefined ? { startGoal: cleaned.startGoal } : {}),
+            ...(cleaned.idempotencyKey ? { idempotencyKey: cleaned.idempotencyKey } : {}),
+          }, ctx);
+
+          const fullResult = {
+            ok: true,
+            ...forked,
+          };
+          return reply(summarizeWorkflowResult('fork_project_from_proof', fullResult, cleaned.detail || 'summary'));
+        } catch (err) {
+          return workflowErrorReply(err, resolvedArgs || cleaned || input);
+        }
+      },
+    },
   ];
   return defs.map(({ rawSchema: _raw, ...pub }) => pub);
 }
 
-/** Register the 3 narrow workflow tools on sdk.tools, returning an async disposer. */
+/** Register the 4 narrow workflow tools on sdk.tools, returning an async disposer. */
 export async function registerWorkflowTools(sdk, { projects, proofArtifacts = projects?.proofArtifacts, papers } = {}) {
   const defs = buildWorkflowToolDefinitions({ projects, proofArtifacts, papers });
   const receipts = [];

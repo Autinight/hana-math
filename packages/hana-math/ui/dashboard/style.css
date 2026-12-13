@@ -361,3 +361,24 @@ button.tag.completion-pill:hover {
 .pr-inline-check { display: flex; align-items: center; gap: 5px; font-size: 11.5px; color: var(--text-primary); cursor: pointer; }
 .pr-btn-danger { background: var(--red); border-color: var(--red); color: #fff; font-weight: 600; }
 .pr-btn-danger:hover:not(:disabled) { opacity: 0.9; color: #fff; }
+
+/* Phase 4B: Clean read-only Project Lineage strip, historical drawer & seed review alert banner */
+.project-lineage-bar { display: flex; flex-direction: column; gap: 6px; padding: 6px 14px; border-bottom: 1px solid var(--border); background: var(--bg-secondary); font-size: 12px; }
+.project-lineage-bar[hidden] { display: none; }
+.lineage-strip-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.lineage-pill, .lineage-btn { display: inline-flex; align-items: center; gap: 4px; padding: 2px 9px; border-radius: 999px; font-size: 11.5px; line-height: 1.5; border: 1px solid var(--border); background: var(--bg-tertiary); color: var(--text-primary); }
+.lineage-btn { cursor: pointer; transition: background 0.12s ease, border-color 0.12s ease; }
+.lineage-btn:hover { border-color: var(--accent-strong, var(--border)); background: var(--accent-bg, var(--bg-tertiary)); }
+.lineage-pill-superseded { border-color: color-mix(in srgb, var(--orange) 45%, transparent); background: color-mix(in srgb, var(--orange) 12%, transparent); color: var(--orange); font-weight: 600; }
+.lineage-btn-return { border-color: var(--accent-strong, var(--border)); color: var(--accent-strong, var(--text-primary)); font-weight: 600; }
+.lineage-derived-badge { color: var(--text-secondary); }
+.lineage-history-drawer { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding: 6px 8px; border-radius: 8px; border: 1px solid var(--border); background: var(--bg-primary, var(--bg-secondary)); }
+.lineage-drawer-hint { font-size: 11px; color: var(--text-muted); margin-right: 4px; }
+.lineage-history-list { display: flex; flex-wrap: wrap; gap: 6px; }
+.lineage-history-item { padding: 2px 8px; border-radius: 6px; border: 1px solid var(--border); background: var(--bg-tertiary); color: var(--text-primary); font-size: 11.5px; cursor: pointer; }
+.lineage-history-item:hover { border-color: var(--accent-strong, var(--border)); }
+.lineage-history-item.is-disabled { opacity: 0.6; cursor: default; }
+.lineage-alert-banner { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; padding: 6px 10px; border-radius: 8px; border: 1px solid color-mix(in srgb, var(--orange) 45%, transparent); background: color-mix(in srgb, var(--orange) 12%, transparent); color: var(--text-primary); font-size: 11.5px; }
+.lineage-alert-text { flex: 1 1 auto; }
+.lineage-alert-toggle { padding: 1px 8px; border-radius: 6px; border: 1px solid color-mix(in srgb, var(--orange) 50%, transparent); background: transparent; color: var(--orange); font-size: 11px; cursor: pointer; }
+.lineage-alert-list { display: flex; flex-direction: column; gap: 3px; padding: 4px 10px 6px; font-size: 11px; color: var(--text-secondary); }
