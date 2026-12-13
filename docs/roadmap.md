@@ -6,25 +6,26 @@
 
 | 方向 | 状态 | 核心范围 | 详细文档 |
 | --- | --- | --- | --- |
-| **数学生涯系统（含全局发现沉淀）** | **远期规划** | 跨项目长期研究脉络、独立发现沉淀与候选新课题孵化；其中 Research Horizons 已有 V1.0 Draft，未实施、未排期，与证明精炼系统的 `Discovery Review` 预留接口保持松耦合 | [Research Horizons 设计草案](design/research-horizons.md) |
+| **Project Succession & Derivation（v1.1 Frozen）** | **设计定稿，待启动 Phase 1** | 坚持「一项目一 Goal」：统一 `Proof Artifact -> New Project` 派生通道、Python Core 完整 DAG 只读基座、单文件权威谱系指针原子换代（防崩溃双现役）、`superseded` 只读边界与看板代际收纳 | [设计方案](design/project-succession-and-derivation.md) · [施工清单](project-succession-and-derivation-checklist.md) |
+| **数学生涯系统（含全局发现沉淀）** | **远期规划** | 跨项目长期研究脉络、独立发现沉淀与候选新课题孵化；其中 Research Horizons 已有 V1.0 Draft，未实施、未排期，与证明精炼 `Discovery Review` 及项目谱系元数据保持松耦合 | [Research Horizons 设计草案](design/research-horizons.md) |
 
 ## 已落地里程碑
 
 | 阶段 | 状态 | 核心交付 | 详细文档 |
 | --- | --- | --- | --- |
-| **Agent 接口工程重构（v1.1 Frozen）** | **已完成（Wave 1–3 全部收口）** | Wave 1（P0 `0ef64e7` 冻结）完成统一历史兼容、合并预检同源、崩溃级写幂等、五分类可恢复错误与 `ActionRegistry`；Wave 2（P1 `f720878` 冻结，`v1.0.26` 已打包验证）完成 3 个窄面高层工具、短 ID/HMAC 范围绑定分页/紧凑摘要与 4 套官方专属 Skill；Wave 3A（P2 `9ff31a8` 收口）完成 8 字段白名单脱敏工具调用质量指标、单批超限即时轮转、有效事件重启回放与双只读诊断接口 | [设计方案](design/agent-interface-refactor.md) · [施工清单](agent-interface-refactor-checklist.md) |
-| **Proof Management & Refinement（v2.2 Frozen）** | **已完成（`v1.0.19–v1.0.25`）** | Phase 1–4 全部独立验收放行：`Proof Artifact` 不可变闭包与三属性解耦、双形态导出、基于闭包的精炼分支与 Core 硬作用域隔离、联合图防环/Proof Diff/原子切版/审核快照强绑定、Paper Studio 固定 Artifact 绑定与精炼提案闭环、跨版本撤销广播、离线 `Discovery Review`、Paper 9 工具递归 Strict Schema 及历史 `goal_proof` 兼容修复 | [设计方案](design/proof-refinement.md) · [施工清单](proof-refinement-checklist.md) |
+| **Agent 接口工程重构（v1.1 Frozen）** | **已完成（Wave 1–3 全部收口）** | Wave 1（P0 `0ef64e7` 冻结）完成统一历史兼容、合并预检同源、崩溃级写幂等、五分类可恢复错误与 `ActionRegistry`；Wave 2（P1 `f720878` 冻结，`v1.0.26` 已打包验证）完成 3 个窄面高层工具、短 ID/HMAC 范围绑定分页/紧凑摘要与 4 套官方专属 Skill；Wave 3A（P2 `9ff31a8` 收口）完成 8 字段白名单脱敏工具调用质量指标、单批超限即时轮转、有效事件重启回放与双只读诊断接口 | [设计方案](design/agent-interface-refactor.md) |
+| **Proof Management & Refinement（v2.2 Frozen）** | **已完成（`v1.0.19–v1.0.25`）** | Phase 1–4 全部独立验收放行：`Proof Artifact` 不可变闭包与三属性解耦、双形态导出、基于闭包的精炼分支与 Core 硬作用域隔离、联合图防环/Proof Diff/原子切版/审核快照强绑定、Paper Studio 固定 Artifact 绑定与精炼提案闭环、跨版本撤销广播、离线 `Discovery Review`、Paper 9 工具递归 Strict Schema 及历史 `goal_proof` 兼容修复 | [设计方案](design/proof-refinement.md) |
 | **看板重塑 · 9 角色头像 · Explorer 长程** | **已完成（`v1.0.15–v1.0.18`）** | 市场卡片元数据与实机预览图；事实图 Subgoal 升级为无字迷你方钻 + 中等透明度弧形虚线与聚光灯；9 位研究/论文角色统一接入 HanaAgent 风格头像（面板 + `roles/*/avatar.png` 角色卡）；Explorer 默认单轮超时延至 30 分钟 | [开发说明](development.md) |
 | **事件驱动协同 · 权限隔离 · 动态 Worker 槽位** | **已完成（`v1.0.11–v1.0.14`）** | 宿主边界零消耗工具 UI 摘要；`math_worker_handoff` 主动交卷防幻觉秒停 + Main 三级事件唤醒与忙碌缓冲；`math_project_main` 8 动作最小权限隔离与 GPT 严格 Schema 全面兼容；9 角色全历史 SHA 自动同步；创建者专属 `configure_workers` 在线扩槽（1–7）与自定义 `workerLabels` 全链路透传 | [事件唤醒与交卷设计](design/event-driven-worker-handoff.md) |
 | **Subgoal 动态演进闭环** | **已完成（`v1.0.10`）** | 里程碑级粒度规范、Beat 实时 Subgoal 态势诊断、可逆 `abandon` 换路自动折叠记忆与 Worker 只读 `math_subgoal_read` | [Subgoal 动态演进设计](design/subgoal-dynamic-evolution.md) |
-| **原生化（去 Danus）· 契约精简 · 零工具报错** | **已完成（`v1.0.0`）** | 内化 Python Core 移除原 Danus 源码命名空间；删除 `references/danus` 与 5 个上游锁链；新增 `tool-normalizer.mjs` 与自愈错误层；隔离 Explorer `math_subgoal_read` 与 `math_reference_read` label 反查；全角色原生契约/Skills/动态注入大幅精简与 CI 预算卫生门禁 | [架构方案](design/native-contracts-and-zero-error-tools.md) · [施工清单](native-v2-refactor-checklist.md) |
+| **原生化（去 Danus）· 契约精简 · 零工具报错** | **已完成（`v1.0.0`）** | 内化 Python Core 移除原 Danus 源码命名空间；删除 `references/danus` 与 5 个上游锁链；新增 `tool-normalizer.mjs` 与自愈错误层；隔离 Explorer `math_subgoal_read` 与 `math_reference_read` label 反查；全角色原生契约/Skills/动态注入大幅精简与 CI 预算卫生门禁 | [架构方案](design/native-contracts-and-zero-error-tools.md) |
 | **全角色零消耗命名 & Explorer 只读参谋** | 已完成（`main`） | 全角色 0 Token 自动命名；Explorer 开放 10 个只读项目/文献工具、支持可选 `subgoalId` 与写操作硬拒绝 | [开发说明](development.md) |
 | **`plan` 移除与 `subgoal` 统一** | 已完成（`v0.44.19`） | 全栈移除 `plan` 频道与冗余 Skill；三层锁死 `links.subgoal` 仅接受 `sg-*`/`null`；统一 Main + Worker 单一规划闭环 | [重构方案](design/plan-retirement-and-subgoal-unification.md) |
 | **Phase 1–3：记忆、`subgoal` 与子项目下钻** | 已完成 | 全局记忆分层与两阶段读取、扁平 `subgoal` DAG 与结项自动折叠、`fact_graph_map`/`graph_neighbors` 导航、`subgoal` 隔离下钻与确定性封装合并 | [上下文管理设计](design/context-and-memory-management.md) · [`subgoal` 下钻设计](design/subgoal-drilldown-subprojects.md) |
 | **Paper Studio 2.0** | 已落地（待自然实机对比） | 5 角色 × 6 阶段高质量证明写作、Matlas 文献路由与选材动机账本、原地纯陈述骨架先行、交付附带非阻塞 Reader 体检单与分级回检 | [2.0 工作流设计](design/paper-studio-2.0-methodology.md) |
 | **IPC 与磁盘热路径性能优化** | 已完成（`v0.44.18`） | `ipcUsage` 并行化与增量 O(1) 缓存、临时 staging 去冗余 `fsync`、`os.scandir` 目录扫描与项目加载并行化 | [开发说明](development.md) |
 
-*(已完成的历史施工清单统一归档在 `docs/archive/`：`implementation-checklist-phase1-3.md`、`paper-studio-1.0-checklist.md`、`paper-studio-2.0-checklist.md`、`plan-subgoal-unification-checklist.md`。)*
+*(已完成的历史施工清单统一归档在 `docs/archive/`：`implementation-checklist-phase1-3.md`、`paper-studio-1.0-checklist.md`、`paper-studio-2.0-checklist.md`、`plan-subgoal-unification-checklist.md`、`native-v2-refactor-checklist.md`、`proof-refinement-checklist.md`、`agent-interface-refactor-checklist.md`。)*
 
 ## 剩余实机观察项（随自然使用验收，不阻断主线）
 
