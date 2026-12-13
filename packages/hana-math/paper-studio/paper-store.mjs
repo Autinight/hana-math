@@ -7,6 +7,7 @@ import { constants } from 'node:fs';
 import path from 'node:path';
 import { createHash, randomBytes } from 'node:crypto';
 import { createContextStore, contextId } from '../context-service.mjs';
+import { loadPaperMeta, loadPaperProposals } from '../data-compat.mjs';
 
 export const PAPER_ROOT = 'papers';
 export const PAPER_ID_RE = /^paper-[a-z0-9][a-z0-9-]{0,57}$/;
@@ -191,8 +192,7 @@ export function createPaperStore({ sdk = null, dataDir = sdk?.dataDir, store = n
     const pid = validatePaperId(paperId);
     try {
       const meta = await ctxStore.readJson(paperRel(pid, 'paper.json'));
-      check(isPlainObject(meta) && meta.paperId === pid, 'PAPER_META_INVALID', 'corrupt paper.json');
-      return meta;
+      return loadPaperMeta(meta, { paperId: pid });
     } catch (error) {
       if (error?.code === 'ENOENT') throw fail('PAPER_NOT_FOUND', `Paper ${pid} not found`);
       throw error;
@@ -655,7 +655,7 @@ export function createPaperStore({ sdk = null, dataDir = sdk?.dataDir, store = n
     const pid = validatePaperId(paperId);
     try {
       const data = await ctxStore.readJson(paperRel(pid, 'REFINEMENT_PROPOSALS.json'));
-      return Array.isArray(data?.proposals) ? data.proposals : [];
+      return loadPaperProposals(data);
     } catch (error) {
       if (error?.code === 'ENOENT') return [];
       throw error;

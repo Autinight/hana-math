@@ -55,6 +55,7 @@ const TOOL_ALIASES = Object.freeze({
     subgoal: 'subgoalId',
     thinking_level: 'thinkingLevel',
     display_title: 'displayTitle',
+    idempotency_key: 'idempotencyKey',
   }),
   math_worker: Object.freeze({
     project_id: 'projectId',
@@ -110,6 +111,7 @@ const TOOL_ALIASES = Object.freeze({
     timeout_seconds: 'timeoutSeconds',
     reference_projects: 'referenceProjects',
     reference_project_ids: 'referenceProjectIds',
+    idempotency_key: 'idempotencyKey',
   }),
   math_project_main: Object.freeze({
     project_id: 'projectId',
@@ -161,11 +163,13 @@ const TOOL_ALIASES = Object.freeze({
     task_budget: 'taskBudget',
     candidate_root_fact_ids: 'factIds',
     candidateRootFactIds: 'factIds',
+    concluding_fact_id: 'concludingFactId',
     replacement_map: 'replacementMap',
     target_statement: 'targetStatement',
     suspect_fact_ids: 'factIds',
     suspectFactIds: 'factIds',
     confirm_revoke: 'confirmRevoke',
+    idempotency_key: 'idempotencyKey',
   }),
   math_explore: Object.freeze({
     explore_id: 'exploreId',
@@ -213,6 +217,7 @@ const TOOL_ALIASES = Object.freeze({
     revision_scope: 'revisionScope',
     waive_issues: 'waiveIssues',
     confirm_micro_edit: 'confirmMicroEdit',
+    idempotency_key: 'idempotencyKey',
   }),
   paper_source_graph: Object.freeze({
     paper_id: 'paperId',
@@ -255,6 +260,7 @@ const TOOL_ALIASES = Object.freeze({
     candidate_argument: 'candidateArgument',
     affected_sections: 'affectedSections',
     suggested_scope: 'suggestedScope',
+    idempotency_key: 'idempotencyKey',
   }),
   paper_deliver: Object.freeze({
     revision_scope: 'revisionScope',

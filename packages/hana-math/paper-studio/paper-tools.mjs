@@ -10,6 +10,12 @@ import {
   checkPaperFileAccess,
 } from './paper-roles.mjs';
 import { normalizeToolInput } from '../tool-normalizer.mjs';
+import { classifyToolError } from '../error-catalog.mjs';
+import {
+  strictifyJsonSchema,
+  validateAgainstRawSchema,
+  defineActionTool,
+} from '../action-registry.mjs';
 import {
   NON_CANONICAL_MEMORY_AUTHORITY,
 } from './project-read-query.mjs';
@@ -55,14 +61,25 @@ function reply(payload, isError = false) {
   };
 }
 
-function errorReply(error, fallbackCode = 'PAPER_TOOL_FAILED') {
+function errorReply(error, fallbackCode = 'PAPER_TOOL_FAILED', rawArgs = null) {
   const code = typeof error?.code === 'string' && /^[A-Z0-9_]{1,96}$/.test(error.code)
     ? error.code
     : fallbackCode;
+  const classified = classifyToolError(code, { cause: error, args: rawArgs });
   const message = typeof error?.message === 'string' && error.message
     ? error.message.slice(0, 512)
-    : code;
-  return reply({ ok: false, error: { code, message } }, true);
+    : (classified.message || code);
+  return reply({
+    ok: false,
+    error: {
+      code,
+      category: classified.category,
+      retryable: classified.retryable,
+      message,
+      ...(classified.recovery ? { recovery: classified.recovery } : {}),
+      ...(classified.details ? { details: classified.details } : {}),
+    },
+  }, true);
 }
 
 /**
@@ -86,178 +103,232 @@ function unpackInvocation(rawArgs, explicitCtx) {
   return { input: rawArgs === undefined ? {} : rawArgs, ctx: null };
 }
 
-/**
- * Recursively convert a JSON Schema object into OpenAI / GPT Strict Schema form:
- * - Every object schema (top-level and nested, including array items) has `additionalProperties: false`
- *   and lists ALL declared `properties` in `required`.
- * - Every originally-optional property accepts `null` via `{ anyOf: [strictInner, { type: 'null' }] }`.
- */
-export function strictifyPaperSchema(schema) {
-  if (!schema || typeof schema !== 'object') return schema;
-  if (Array.isArray(schema.anyOf)) {
-    return { ...schema, anyOf: schema.anyOf.map(strictifyPaperSchema) };
-  }
-  if (schema.type === 'array') {
-    return { ...schema, items: strictifyPaperSchema(schema.items) };
-  }
-  if (schema.type === 'object' && schema.properties && typeof schema.properties === 'object') {
-    const origRequired = new Set(Array.isArray(schema.required) ? schema.required : []);
-    const nextProps = {};
-    for (const [key, propSchema] of Object.entries(schema.properties)) {
-      const strictProp = strictifyPaperSchema(propSchema);
-      if (origRequired.has(key)) {
-        nextProps[key] = strictProp;
-      } else {
-        const { description, ...inner } = strictProp;
-        const alreadyNullable = (Array.isArray(inner.type) && inner.type.includes('null'))
-          || (Array.isArray(inner.anyOf) && inner.anyOf.some(b => b?.type === 'null'));
-        nextProps[key] = alreadyNullable
-          ? strictProp
-          : { ...(description ? { description } : {}), anyOf: [inner, { type: 'null' }] };
-      }
-    }
-    return {
-      ...schema,
-      additionalProperties: false,
-      properties: nextProps,
-      required: Object.keys(nextProps),
-    };
-  }
-  return schema;
-}
+export const strictifyPaperSchema = strictifyJsonSchema;
 
-const PAPER_ACTION_ALLOWED_KEYS = Object.freeze({
-  math_paper: Object.freeze({
-    list_sources: new Set(['action', 'includeSubprojects']),
-    inspect_source: new Set(['action', 'projectId']),
-    role_status: new Set(['action']),
-    create: new Set(['action', 'sources', 'title', 'brief', 'paperId', 'autoDraft']),
-    resume: new Set(['action', 'paperId', 'instructions', 'autoDraft']),
-    polish: new Set(['action', 'paperId', 'theme', 'revisionScope', 'instructions']),
-    list: new Set(['action', 'includeArchived']),
-    status: new Set(['action', 'paperId']),
-    deliver: new Set(['action', 'paperId', 'version', 'waiveIssues', 'confirmMicroEdit', 'revisionScope']),
-    archive: new Set(['action', 'paperId', 'archived']),
-    list_proposals: new Set(['action', 'paperId', 'includeArchived']),
-    authorize_proposal: new Set(['action', 'paperId', 'proposalId', 'authorized', 'baseArtifactId', 'branchName']),
-    reject_proposal: new Set(['action', 'paperId', 'proposalId', 'reason']),
+// Single-source ActionRegistry definitions for all 5 multi-action Paper Studio tools.
+// Derives rawSchema, recursive strictSchema, per-action allowed/required keys, and examples
+// from one authoritative declaration so schema and runtime whitelist can never drift.
+export const PAPER_ACTION_REGISTRIES = Object.freeze({
+  paper_source_graph: defineActionTool({
+    name: 'paper_source_graph',
+    description: 'Read-only access to mounted source Fact Graphs (paper-editor, paper-writer, paper-citation only). Actions: skeleton, map, get, batch_get, search, neighbors.',
+    properties: {
+      projectId: { type: 'string' },
+      factId: { type: 'string' },
+      factIds: { type: 'array', items: { type: 'string' }, minItems: 1, maxItems: 64 },
+      query: { type: 'string' },
+      anchorId: { type: 'string' },
+      depth: { type: 'integer', minimum: 1, maximum: 2 },
+      limit: { type: 'integer', minimum: 1, maximum: 50 },
+      includeSolvedSubgoals: { type: 'boolean' },
+      includeFolded: { type: 'boolean' },
+      includeVerified: { type: 'boolean' },
+      expandEncapsulated: { type: 'boolean' },
+    },
+    actions: {
+      skeleton: { optional: ['projectId'], sideEffects: false, example: { action: 'skeleton' } },
+      map: { optional: ['projectId', 'includeSolvedSubgoals'], sideEffects: false, example: { action: 'map', projectId: 'project-1' } },
+      get: { optional: ['projectId', 'factId', 'expandEncapsulated'], sideEffects: false, example: { action: 'get', projectId: 'project-1', factId: '0123456789abcdef' } },
+      batch_get: { optional: ['projectId', 'factIds', 'expandEncapsulated'], sideEffects: false, example: { action: 'batch_get', projectId: 'project-1', factIds: ['0123456789abcdef'] } },
+      search: { optional: ['projectId', 'query', 'limit'], sideEffects: false, example: { action: 'search', projectId: 'project-1', query: 'rigidity', limit: 10 } },
+      neighbors: { optional: ['projectId', 'anchorId', 'depth', 'includeFolded', 'includeVerified'], sideEffects: false, example: { action: 'neighbors', projectId: 'project-1', anchorId: '0123456789abcdef', depth: 1 } },
+    },
   }),
-  paper_dispatch: Object.freeze({
-    dispatch: new Set(['action', 'role', 'task', 'stage', 'mode', 'version', 'section', 'factIds', 'files', 'round', 'authorResponse', 'parallelGroup', 'items']),
-    status: new Set(['action', 'runId']),
-    result: new Set(['action', 'runId']),
-    stop: new Set(['action', 'runId']),
-    start_polish: new Set(['action', 'theme', 'revisionScope', 'instructions']),
-    propose_refinement: new Set(['action', 'sourceProjectId', 'sourceArtifactId', 'changeCategory', 'targetFactIds', 'motivation', 'candidateArgument', 'affectedSections', 'suggestedScope']),
-    list_proposals: new Set(['action']),
+  paper_source_memory: defineActionTool({
+    name: 'paper_source_memory',
+    description: 'Read-only non-canonical source memory, glossary, subgoals, and docs (for motivation/notation only, never as proved theorems; denied to referee/reader).',
+    properties: {
+      projectId: { type: 'string' },
+      query: { type: 'string' },
+      id: { type: 'string' },
+      kinds: { type: 'array', items: { type: 'string' } },
+      author: { type: 'string' },
+      subgoal: { type: 'string' },
+      subgoalId: { type: 'string' },
+      status: { type: 'string' },
+      beforeId: { type: 'string' },
+      limit: { type: 'integer', minimum: 1, maximum: 50 },
+      limitPerKind: { type: 'integer', minimum: 1, maximum: 25 },
+      includeVerified: { type: 'boolean' },
+      includeFolded: { type: 'boolean' },
+    },
+    actions: {
+      gm_recent: { optional: ['projectId', 'kinds', 'author', 'subgoal', 'beforeId', 'limit', 'includeVerified', 'includeFolded'], sideEffects: false, example: { action: 'gm_recent', projectId: 'project-1', limit: 10 } },
+      gm_search: { optional: ['projectId', 'query', 'kinds', 'limitPerKind', 'includeVerified', 'includeFolded'], sideEffects: false, example: { action: 'gm_search', projectId: 'project-1', query: 'curvature' } },
+      gm_get: { optional: ['projectId', 'id'], sideEffects: false, example: { action: 'gm_get', projectId: 'project-1', id: '0123456789abcdef' } },
+      glossary: { optional: ['projectId'], sideEffects: false, example: { action: 'glossary', projectId: 'project-1' } },
+      subgoals: { optional: ['projectId', 'status', 'subgoalId'], sideEffects: false, example: { action: 'subgoals', projectId: 'project-1' } },
+      project_docs: { optional: ['projectId'], sideEffects: false, example: { action: 'project_docs', projectId: 'project-1' } },
+    },
   }),
-  paper_source_graph: Object.freeze({
-    skeleton: new Set(['action', 'projectId']),
-    map: new Set(['action', 'projectId', 'includeSolvedSubgoals']),
-    get: new Set(['action', 'projectId', 'factId', 'expandEncapsulated']),
-    batch_get: new Set(['action', 'projectId', 'factIds', 'expandEncapsulated']),
-    search: new Set(['action', 'projectId', 'query', 'limit']),
-    neighbors: new Set(['action', 'projectId', 'anchorId', 'depth', 'includeFolded', 'includeVerified']),
+  paper_file: defineActionTool({
+    name: 'paper_file',
+    description: 'Sandboxed Paper Studio workspace files (papers/<paperId>/): list, read, write, patch. Enforces role and frozen READY version boundaries.',
+    properties: {
+      dir: { type: 'string' },
+      path: { type: 'string' },
+      content: { type: 'string' },
+      oldText: { type: 'string' },
+      newText: { type: 'string' },
+      startLine: { type: 'integer', minimum: 1 },
+      endLine: { type: 'integer', minimum: 1 },
+      lineNumbers: { type: 'boolean' },
+    },
+    actions: {
+      list: { optional: ['dir'], sideEffects: false, example: { action: 'list' } },
+      read: { optional: ['path', 'startLine', 'endLine', 'lineNumbers'], sideEffects: false, example: { action: 'read', path: 'versions/v1/manuscript/main.tex' } },
+      write: { optional: ['path', 'content'], sideEffects: true, example: { action: 'write', path: 'versions/v1/manuscript/sections/intro.tex', content: '% section' } },
+      patch: { optional: ['path', 'oldText', 'newText'], sideEffects: true, example: { action: 'patch', path: 'versions/v1/manuscript/main.tex', oldText: 'old', newText: 'new' } },
+    },
   }),
-  paper_source_memory: Object.freeze({
-    gm_recent: new Set(['action', 'projectId', 'kinds', 'author', 'subgoal', 'beforeId', 'limit', 'includeVerified', 'includeFolded']),
-    gm_search: new Set(['action', 'projectId', 'query', 'kinds', 'limitPerKind', 'includeVerified', 'includeFolded']),
-    gm_get: new Set(['action', 'projectId', 'id']),
-    glossary: new Set(['action', 'projectId']),
-    subgoals: new Set(['action', 'projectId', 'status', 'subgoalId']),
-    project_docs: new Set(['action', 'projectId']),
+  paper_dispatch: defineActionTool({
+    name: 'paper_dispatch',
+    description: 'Paper Editor only: non-blocking subagent dispatcher (writer, referee, citation, reader), start_polish (v2+), and propose_refinement/list_proposals for substantive proof refinements. Results deliver asynchronously; do not poll.',
+    defaultAction: 'dispatch',
+    properties: {
+      runId: { type: 'string' },
+      theme: { type: 'string', enum: ['structure', 'prose', 'custom'] },
+      revisionScope: { type: 'string', enum: REVISION_SCOPES },
+      instructions: { type: 'string' },
+      role: { type: 'string', enum: ['writer', 'referee', 'citation', 'reader'] },
+      task: { type: 'string' },
+      stage: { type: 'string', enum: ['pre_draft', 'audit', 'revision'] },
+      mode: { type: 'string', enum: ['skeleton-check', 'delivery-checkup', 'post-revision-checkup'] },
+      version: { type: 'string', pattern: '^v[1-9][0-9]*$' },
+      section: { type: 'string' },
+      factIds: { type: 'array', items: { type: 'string' } },
+      files: { type: 'array', items: { type: 'string' } },
+      round: { type: 'integer', minimum: 1, maximum: 20 },
+      authorResponse: { type: 'string' },
+      parallelGroup: { type: 'string' },
+      sourceProjectId: { type: 'string' },
+      sourceArtifactId: { type: 'string' },
+      changeCategory: { type: 'string' },
+      targetFactIds: { type: 'array', items: { type: 'string' }, maxItems: 64 },
+      motivation: { type: 'string' },
+      candidateArgument: { type: 'string' },
+      affectedSections: { type: 'array', items: { type: 'string' }, maxItems: 32 },
+      idempotencyKey: { type: 'string', pattern: '^[A-Za-z0-9][A-Za-z0-9._:@/-]{0,127}$' },
+      suggestedScope: {
+        type: 'object',
+        additionalProperties: false,
+        properties: {
+          taskType: { type: 'string', enum: ['replace', 'bypass', 'consolidate', 'rebuild'] },
+          forbidFactIds: { type: 'array', items: { type: 'string' }, maxItems: 64 },
+          preserveFactIds: { type: 'array', items: { type: 'string' }, maxItems: 64 },
+          preferredMethods: { type: 'array', items: { type: 'string' }, maxItems: 16 },
+          excludedMethods: { type: 'array', items: { type: 'string' }, maxItems: 16 },
+          objective: { type: 'string' },
+        },
+      },
+      items: {
+        type: 'array',
+        description: 'Optional batch of parallel subagent dispatches in the same turn.',
+        items: {
+          type: 'object',
+          additionalProperties: false,
+          required: ['role', 'task'],
+          properties: {
+            role: { type: 'string', enum: ['writer', 'referee', 'citation', 'reader'] },
+            task: { type: 'string' },
+            stage: { type: 'string', enum: ['pre_draft', 'audit', 'revision'] },
+            mode: { type: 'string', enum: ['skeleton-check', 'delivery-checkup', 'post-revision-checkup'] },
+            section: { type: 'string' },
+            factIds: { type: 'array', items: { type: 'string' } },
+            files: { type: 'array', items: { type: 'string' } },
+            round: { type: 'integer', minimum: 1, maximum: 20 },
+            authorResponse: { type: 'string' },
+          },
+        },
+      },
+    },
+    actions: {
+      dispatch: { optional: ['role', 'task', 'stage', 'mode', 'version', 'section', 'factIds', 'files', 'round', 'authorResponse', 'parallelGroup', 'items'], sideEffects: true, example: { action: 'dispatch', role: 'writer', task: 'Draft section 2' } },
+      status: { optional: ['runId'], sideEffects: false, example: { action: 'status', runId: 'run-1' } },
+      result: { optional: ['runId'], sideEffects: false, example: { action: 'result', runId: 'run-1' } },
+      stop: { optional: ['runId'], sideEffects: true, example: { action: 'stop', runId: 'run-1' } },
+      start_polish: { optional: ['theme', 'revisionScope', 'instructions'], sideEffects: true, example: { action: 'start_polish', theme: 'prose', instructions: 'Tighten introduction' } },
+      propose_refinement: { optional: ['sourceProjectId', 'sourceArtifactId', 'changeCategory', 'targetFactIds', 'motivation', 'candidateArgument', 'affectedSections', 'suggestedScope', 'idempotencyKey'], sideEffects: true, example: { action: 'propose_refinement', sourceProjectId: 'project-1', changeCategory: 'eliminate_lemma', targetFactIds: ['0123456789abcdef'], motivation: 'Eliminate intermediate spectral lemma', candidateArgument: 'Prove directly from geometric barrier estimate.' } },
+      list_proposals: { optional: [], sideEffects: false, example: { action: 'list_proposals' } },
+    },
   }),
-  paper_file: Object.freeze({
-    list: new Set(['action', 'dir']),
-    read: new Set(['action', 'path', 'startLine', 'endLine', 'lineNumbers']),
-    write: new Set(['action', 'path', 'content']),
-    patch: new Set(['action', 'path', 'oldText', 'newText']),
+  math_paper: defineActionTool({
+    name: 'math_paper',
+    description: 'Paper Studio external entry (read-only on sources): role_status, list_sources/inspect_source, create({sources:[{projectId, artifactId?, label?, headlineFactIds?}], title?, brief?}), list/status/resume/polish/deliver/archive, and list_proposals/authorize_proposal/reject_proposal.',
+    properties: {
+      projectId: { type: 'string' },
+      includeSubprojects: { type: 'boolean' },
+      paperId: { type: 'string' },
+      title: { type: 'string' },
+      brief: { type: 'string' },
+      autoDraft: { type: 'boolean' },
+      idempotencyKey: { type: 'string', pattern: '^[A-Za-z0-9][A-Za-z0-9._:@/-]{0,127}$' },
+      sources: {
+        type: 'array',
+        minItems: 1,
+        maxItems: 16,
+        items: {
+          type: 'object',
+          additionalProperties: false,
+          required: ['projectId'],
+          properties: {
+            projectId: { type: 'string' },
+            artifactId: { type: 'string' },
+            artifactContentHash: { type: 'string' },
+            label: { type: 'string' },
+            headlineFactIds: { type: 'array', items: { type: 'string' }, maxItems: 64 },
+          },
+        },
+      },
+      proposalId: { type: 'string' },
+      authorized: { type: 'boolean' },
+      baseArtifactId: { type: 'string' },
+      branchName: { type: 'string' },
+      reason: { type: 'string' },
+      theme: { type: 'string', enum: ['structure', 'prose', 'custom'] },
+      revisionScope: { type: 'string', enum: REVISION_SCOPES },
+      instructions: { type: 'string' },
+      version: { type: 'string', pattern: '^v[1-9][0-9]*$' },
+      includeArchived: { type: 'boolean' },
+      archived: { type: 'boolean' },
+      waiveIssues: {
+        type: 'array',
+        items: {
+          type: 'object',
+          additionalProperties: false,
+          required: ['issueId', 'reason'],
+          properties: {
+            issueId: { type: 'string' },
+            reason: { type: 'string' },
+          },
+        },
+      },
+      confirmMicroEdit: { type: 'boolean' },
+    },
+    actions: {
+      list_sources: { optional: ['includeSubprojects'], sideEffects: false, example: { action: 'list_sources' } },
+      inspect_source: { optional: ['projectId'], sideEffects: false, example: { action: 'inspect_source', projectId: 'project-1' } },
+      role_status: { optional: [], sideEffects: false, example: { action: 'role_status' } },
+      create: { optional: ['sources', 'title', 'brief', 'paperId', 'autoDraft', 'idempotencyKey'], sideEffects: true, example: { action: 'create', sources: [{ projectId: 'project-1' }], title: 'Main Theorem' } },
+      resume: { optional: ['paperId', 'instructions', 'autoDraft'], sideEffects: true, example: { action: 'resume', paperId: 'paper-1' } },
+      polish: { optional: ['paperId', 'theme', 'revisionScope', 'instructions'], sideEffects: true, example: { action: 'polish', paperId: 'paper-1', theme: 'prose', instructions: 'Clarify notation' } },
+      list: { optional: ['includeArchived'], sideEffects: false, example: { action: 'list' } },
+      status: { optional: ['paperId'], sideEffects: false, example: { action: 'status', paperId: 'paper-1' } },
+      deliver: { optional: ['paperId', 'version', 'waiveIssues', 'confirmMicroEdit', 'revisionScope'], sideEffects: true, example: { action: 'deliver', paperId: 'paper-1' } },
+      archive: { optional: ['paperId', 'archived'], sideEffects: true, example: { action: 'archive', paperId: 'paper-1', archived: true } },
+      list_proposals: { optional: ['paperId', 'includeArchived'], sideEffects: false, example: { action: 'list_proposals', paperId: 'paper-1' } },
+      authorize_proposal: { optional: ['paperId', 'proposalId', 'authorized', 'baseArtifactId', 'branchName'], sideEffects: true, example: { action: 'authorize_proposal', paperId: 'paper-1', proposalId: 'prp-1', authorized: true } },
+      reject_proposal: { optional: ['paperId', 'proposalId', 'reason'], sideEffects: true, example: { action: 'reject_proposal', paperId: 'paper-1', proposalId: 'prp-1', reason: 'Keep current proof' } },
+    },
   }),
 });
 
-function validateValueAgainstRawSchema(value, schema, fieldPath) {
-  if (!schema || typeof schema !== 'object') return value;
-  if (schema.type === 'object') {
-    check(isPlainObject(value), 'PAPER_INVALID_INPUT', `${fieldPath} must be a plain object`);
-    const props = schema.properties || {};
-    const required = new Set(Array.isArray(schema.required) ? schema.required : []);
-    for (const key of Object.keys(value)) {
-      check(Object.hasOwn(props, key), 'PAPER_INVALID_INPUT', `Unknown parameter "${key}" at ${fieldPath}`);
-    }
-    const cleaned = {};
-    for (const reqKey of required) {
-      check(Object.hasOwn(value, reqKey) && value[reqKey] !== undefined && value[reqKey] !== null,
-        'PAPER_INVALID_INPUT', `Required parameter "${reqKey}" is missing or null at ${fieldPath}`);
-    }
-    for (const [key, propVal] of Object.entries(value)) {
-      if (propVal === undefined) continue;
-      if (propVal === null) {
-        // Already guaranteed non-required above; strip optional nulls sent by strict-schema providers.
-        continue;
-      }
-      cleaned[key] = validateValueAgainstRawSchema(propVal, props[key], `${fieldPath}.${key}`);
-    }
-    return cleaned;
-  }
-  if (schema.type === 'array') {
-    check(Array.isArray(value), 'PAPER_INVALID_INPUT', `${fieldPath} must be an array`);
-    if (typeof schema.minItems === 'number') {
-      check(value.length >= schema.minItems, 'PAPER_INVALID_INPUT', `${fieldPath} must contain at least ${schema.minItems} item(s)`);
-    }
-    if (typeof schema.maxItems === 'number') {
-      check(value.length <= schema.maxItems, 'PAPER_INVALID_INPUT', `${fieldPath} must contain at most ${schema.maxItems} item(s)`);
-    }
-    return value.map((item, idx) => validateValueAgainstRawSchema(item, schema.items, `${fieldPath}[${idx}]`));
-  }
-  if (schema.type === 'string') {
-    check(typeof value === 'string' && !value.includes('\0'), 'PAPER_INVALID_INPUT', `${fieldPath} must be a string`);
-    if (Array.isArray(schema.enum)) {
-      check(schema.enum.includes(value), 'PAPER_INVALID_INPUT', `${fieldPath} must be one of: ${schema.enum.join(', ')}`);
-    }
-    if (typeof schema.pattern === 'string') {
-      check(new RegExp(schema.pattern).test(value), 'PAPER_INVALID_INPUT', `${fieldPath} does not match pattern ${schema.pattern}`);
-    }
-    if (typeof schema.minLength === 'number') {
-      check(value.length >= schema.minLength, 'PAPER_INVALID_INPUT', `${fieldPath} length must be >= ${schema.minLength}`);
-    }
-    if (typeof schema.maxLength === 'number') {
-      check(value.length <= schema.maxLength, 'PAPER_INVALID_INPUT', `${fieldPath} length must be <= ${schema.maxLength}`);
-    }
-    return value;
-  }
-  if (schema.type === 'integer') {
-    check(typeof value === 'number' && Number.isInteger(value), 'PAPER_INVALID_INPUT', `${fieldPath} must be an integer`);
-    if (typeof schema.minimum === 'number') {
-      check(value >= schema.minimum, 'PAPER_INVALID_INPUT', `${fieldPath} must be >= ${schema.minimum}`);
-    }
-    if (typeof schema.maximum === 'number') {
-      check(value <= schema.maximum, 'PAPER_INVALID_INPUT', `${fieldPath} must be <= ${schema.maximum}`);
-    }
-    return value;
-  }
-  if (schema.type === 'boolean') {
-    check(typeof value === 'boolean', 'PAPER_INVALID_INPUT', `${fieldPath} must be a boolean`);
-    return value;
-  }
-  return value;
-}
-
 function validateAndStripPaperArgs(toolName, rawInput, rawSchema) {
-  const cleaned = validateValueAgainstRawSchema(rawInput, rawSchema, toolName);
-  const actionMap = PAPER_ACTION_ALLOWED_KEYS[toolName];
-  if (actionMap) {
-    const effectiveAction = typeof cleaned.action === 'string'
-      ? cleaned.action
-      : (toolName === 'paper_dispatch' ? 'dispatch' : null);
-    if (effectiveAction && Object.hasOwn(actionMap, effectiveAction)) {
-      const allowed = actionMap[effectiveAction];
-      for (const key of Object.keys(cleaned)) {
-        check(allowed.has(key), 'PAPER_INVALID_INPUT',
-          `Parameter "${key}" is not allowed for ${toolName}(action="${effectiveAction}")`);
-      }
-    }
+  const registry = PAPER_ACTION_REGISTRIES[toolName];
+  if (registry) {
+    return registry.validateAndStrip(rawInput, { errorCode: 'PAPER_INVALID_INPUT' });
   }
-  return cleaned;
+  return validateAgainstRawSchema(rawInput, rawSchema, { fieldPath: toolName, errorCode: 'PAPER_INVALID_INPUT' });
 }
 
 /**
@@ -825,86 +896,33 @@ export function createPaperToolHandlers({
 export function buildPaperToolDefinitions({ handlers, paperService }) {
   const internalDefs = [
     {
-      name: 'paper_source_graph',
-      description: 'Read-only access to mounted source Fact Graphs (paper-editor, paper-writer, paper-citation only). Actions: skeleton, map, get, batch_get, search, neighbors.',
-      parameters: {
-        type: 'object',
-        additionalProperties: false,
-        required: ['action'],
-        properties: {
-          action: { type: 'string', enum: ['skeleton', 'map', 'get', 'batch_get', 'search', 'neighbors'] },
-          projectId: { type: 'string' },
-          factId: { type: 'string' },
-          factIds: { type: 'array', items: { type: 'string' }, minItems: 1, maxItems: 64 },
-          query: { type: 'string' },
-          anchorId: { type: 'string' },
-          depth: { type: 'integer', minimum: 1, maximum: 2 },
-          limit: { type: 'integer', minimum: 1, maximum: 50 },
-          includeSolvedSubgoals: { type: 'boolean' },
-          includeFolded: { type: 'boolean' },
-          includeVerified: { type: 'boolean' },
-          expandEncapsulated: { type: 'boolean' },
-        },
-      },
+      name: PAPER_ACTION_REGISTRIES.paper_source_graph.name,
+      description: PAPER_ACTION_REGISTRIES.paper_source_graph.description,
+      parameters: PAPER_ACTION_REGISTRIES.paper_source_graph.rawSchema,
       execute: async (rawArgs, explicitCtx) => {
         const { input, ctx } = unpackInvocation(rawArgs, explicitCtx);
         try { return reply(await handlers.paper_source_graph(input, ctx)); }
-        catch (err) { return errorReply(err); }
+        catch (err) { return errorReply(err, 'PAPER_TOOL_FAILED', input); }
       },
     },
     {
-      name: 'paper_source_memory',
-      description: 'Read-only non-canonical source memory, glossary, subgoals, and docs (for motivation/notation only, never as proved theorems; denied to referee/reader).',
-      parameters: {
-        type: 'object',
-        additionalProperties: false,
-        required: ['action'],
-        properties: {
-          action: { type: 'string', enum: ['gm_recent', 'gm_search', 'gm_get', 'glossary', 'subgoals', 'project_docs'] },
-          projectId: { type: 'string' },
-          query: { type: 'string' },
-          id: { type: 'string' },
-          kinds: { type: 'array', items: { type: 'string' } },
-          author: { type: 'string' },
-          subgoal: { type: 'string' },
-          subgoalId: { type: 'string' },
-          status: { type: 'string' },
-          beforeId: { type: 'string' },
-          limit: { type: 'integer', minimum: 1, maximum: 50 },
-          limitPerKind: { type: 'integer', minimum: 1, maximum: 25 },
-          includeVerified: { type: 'boolean' },
-          includeFolded: { type: 'boolean' },
-        },
-      },
+      name: PAPER_ACTION_REGISTRIES.paper_source_memory.name,
+      description: PAPER_ACTION_REGISTRIES.paper_source_memory.description,
+      parameters: PAPER_ACTION_REGISTRIES.paper_source_memory.rawSchema,
       execute: async (rawArgs, explicitCtx) => {
         const { input, ctx } = unpackInvocation(rawArgs, explicitCtx);
         try { return reply(await handlers.paper_source_memory(input, ctx)); }
-        catch (err) { return errorReply(err); }
+        catch (err) { return errorReply(err, 'PAPER_TOOL_FAILED', input); }
       },
     },
     {
-      name: 'paper_file',
-      description: 'Sandboxed Paper Studio workspace files (papers/<paperId>/): list, read, write, patch. Enforces role and frozen READY version boundaries.',
-      parameters: {
-        type: 'object',
-        additionalProperties: false,
-        required: ['action'],
-        properties: {
-          action: { type: 'string', enum: ['list', 'read', 'write', 'patch'] },
-          dir: { type: 'string' },
-          path: { type: 'string' },
-          content: { type: 'string' },
-          oldText: { type: 'string' },
-          newText: { type: 'string' },
-          startLine: { type: 'integer', minimum: 1 },
-          endLine: { type: 'integer', minimum: 1 },
-          lineNumbers: { type: 'boolean' },
-        },
-      },
+      name: PAPER_ACTION_REGISTRIES.paper_file.name,
+      description: PAPER_ACTION_REGISTRIES.paper_file.description,
+      parameters: PAPER_ACTION_REGISTRIES.paper_file.rawSchema,
       execute: async (rawArgs, explicitCtx) => {
         const { input, ctx } = unpackInvocation(rawArgs, explicitCtx);
         try { return reply(await handlers.paper_file(input, ctx)); }
-        catch (err) { return errorReply(err); }
+        catch (err) { return errorReply(err, 'PAPER_TOOL_FAILED', input); }
       },
     },
     {
@@ -920,7 +938,7 @@ export function buildPaperToolDefinitions({ handlers, paperService }) {
       execute: async (rawArgs, explicitCtx) => {
         const { input, ctx } = unpackInvocation(rawArgs, explicitCtx);
         try { return reply(await handlers.paper_compile(input, ctx)); }
-        catch (err) { return errorReply(err); }
+        catch (err) { return errorReply(err, 'PAPER_TOOL_FAILED', input); }
       },
     },
     {
@@ -980,7 +998,7 @@ export function buildPaperToolDefinitions({ handlers, paperService }) {
       execute: async (rawArgs, explicitCtx) => {
         const { input, ctx } = unpackInvocation(rawArgs, explicitCtx);
         try { return reply(await handlers.paper_review_submit(input, ctx)); }
-        catch (err) { return errorReply(err); }
+        catch (err) { return errorReply(err, 'PAPER_TOOL_FAILED', input); }
       },
     },
     {
@@ -1043,77 +1061,17 @@ export function buildPaperToolDefinitions({ handlers, paperService }) {
       execute: async (rawArgs, explicitCtx) => {
         const { input, ctx } = unpackInvocation(rawArgs, explicitCtx);
         try { return reply(await handlers.paper_ledger_update(input, ctx)); }
-        catch (err) { return errorReply(err); }
+        catch (err) { return errorReply(err, 'PAPER_TOOL_FAILED', input); }
       },
     },
     {
-      name: 'paper_dispatch',
-      description: 'Paper Editor only: non-blocking subagent dispatcher (writer, referee, citation, reader), start_polish (v2+), and propose_refinement/list_proposals for substantive proof refinements. Results deliver asynchronously; do not poll.',
-      parameters: {
-        type: 'object',
-        additionalProperties: false,
-        properties: {
-          action: { type: 'string', enum: ['dispatch', 'status', 'result', 'stop', 'start_polish', 'propose_refinement', 'list_proposals'] },
-          runId: { type: 'string' },
-          theme: { type: 'string', enum: ['structure', 'prose', 'custom'] },
-          revisionScope: { type: 'string', enum: REVISION_SCOPES },
-          instructions: { type: 'string' },
-          role: { type: 'string', enum: ['writer', 'referee', 'citation', 'reader'] },
-          task: { type: 'string' },
-          stage: { type: 'string', enum: ['pre_draft', 'audit', 'revision'] },
-          mode: { type: 'string', enum: ['skeleton-check', 'delivery-checkup', 'post-revision-checkup'] },
-          version: { type: 'string', pattern: '^v[1-9][0-9]*$' },
-          section: { type: 'string' },
-          factIds: { type: 'array', items: { type: 'string' } },
-          files: { type: 'array', items: { type: 'string' } },
-          round: { type: 'integer', minimum: 1, maximum: 20 },
-          authorResponse: { type: 'string' },
-          parallelGroup: { type: 'string' },
-          sourceProjectId: { type: 'string' },
-          sourceArtifactId: { type: 'string' },
-          changeCategory: { type: 'string' },
-          targetFactIds: { type: 'array', items: { type: 'string' }, maxItems: 64 },
-          motivation: { type: 'string' },
-          candidateArgument: { type: 'string' },
-          affectedSections: { type: 'array', items: { type: 'string' }, maxItems: 32 },
-          suggestedScope: {
-            type: 'object',
-            additionalProperties: false,
-            properties: {
-              taskType: { type: 'string', enum: ['replace', 'bypass', 'consolidate', 'rebuild'] },
-              forbidFactIds: { type: 'array', items: { type: 'string' }, maxItems: 64 },
-              preserveFactIds: { type: 'array', items: { type: 'string' }, maxItems: 64 },
-              preferredMethods: { type: 'array', items: { type: 'string' }, maxItems: 16 },
-              excludedMethods: { type: 'array', items: { type: 'string' }, maxItems: 16 },
-              objective: { type: 'string' },
-            },
-          },
-          items: {
-            type: 'array',
-            description: 'Optional batch of parallel subagent dispatches in the same turn.',
-            items: {
-              type: 'object',
-              additionalProperties: false,
-              required: ['role', 'task'],
-              properties: {
-                role: { type: 'string', enum: ['writer', 'referee', 'citation', 'reader'] },
-                task: { type: 'string' },
-                stage: { type: 'string', enum: ['pre_draft', 'audit', 'revision'] },
-                mode: { type: 'string', enum: ['skeleton-check', 'delivery-checkup', 'post-revision-checkup'] },
-                section: { type: 'string' },
-                factIds: { type: 'array', items: { type: 'string' } },
-                files: { type: 'array', items: { type: 'string' } },
-                round: { type: 'integer', minimum: 1, maximum: 20 },
-                authorResponse: { type: 'string' },
-              },
-            },
-          },
-        },
-      },
+      name: PAPER_ACTION_REGISTRIES.paper_dispatch.name,
+      description: PAPER_ACTION_REGISTRIES.paper_dispatch.description,
+      parameters: PAPER_ACTION_REGISTRIES.paper_dispatch.rawSchema,
       execute: async (rawArgs, explicitCtx) => {
         const { input, ctx } = unpackInvocation(rawArgs, explicitCtx);
         try { return reply(await handlers.paper_dispatch(input, ctx)); }
-        catch (err) { return errorReply(err); }
+        catch (err) { return errorReply(err, 'PAPER_TOOL_FAILED', input); }
       },
     },
     {
@@ -1144,76 +1102,22 @@ export function buildPaperToolDefinitions({ handlers, paperService }) {
       execute: async (rawArgs, explicitCtx) => {
         const { input, ctx } = unpackInvocation(rawArgs, explicitCtx);
         try { return reply(await handlers.paper_deliver(input, ctx)); }
-        catch (err) { return errorReply(err); }
+        catch (err) { return errorReply(err, 'PAPER_TOOL_FAILED', input); }
       },
     },
   ];
 
   const externalDef = {
-    name: 'math_paper',
-    description: 'Paper Studio external entry (read-only on sources): role_status, list_sources/inspect_source, create({sources:[{projectId, artifactId?, label?, headlineFactIds?}], title?, brief?}), list/status/resume/polish/deliver/archive, and list_proposals/authorize_proposal/reject_proposal.',
-    parameters: {
-      type: 'object',
-      additionalProperties: false,
-      required: ['action'],
-      properties: {
-        action: { type: 'string', enum: ['list_sources', 'inspect_source', 'role_status', 'create', 'resume', 'polish', 'list', 'status', 'deliver', 'archive', 'list_proposals', 'authorize_proposal', 'reject_proposal'] },
-        projectId: { type: 'string' },
-        includeSubprojects: { type: 'boolean' },
-        paperId: { type: 'string' },
-        title: { type: 'string' },
-        brief: { type: 'string' },
-        autoDraft: { type: 'boolean' },
-        sources: {
-          type: 'array',
-          minItems: 1,
-          maxItems: 16,
-          items: {
-            type: 'object',
-            additionalProperties: false,
-            required: ['projectId'],
-            properties: {
-              projectId: { type: 'string' },
-              artifactId: { type: 'string' },
-              artifactContentHash: { type: 'string' },
-              label: { type: 'string' },
-              headlineFactIds: { type: 'array', items: { type: 'string' }, maxItems: 64 },
-            },
-          },
-        },
-        proposalId: { type: 'string' },
-        authorized: { type: 'boolean' },
-        baseArtifactId: { type: 'string' },
-        branchName: { type: 'string' },
-        reason: { type: 'string' },
-        theme: { type: 'string', enum: ['structure', 'prose', 'custom'] },
-        revisionScope: { type: 'string', enum: REVISION_SCOPES },
-        instructions: { type: 'string' },
-        version: { type: 'string', pattern: '^v[1-9][0-9]*$' },
-        includeArchived: { type: 'boolean' },
-        archived: { type: 'boolean' },
-        waiveIssues: {
-          type: 'array',
-          items: {
-            type: 'object',
-            additionalProperties: false,
-            required: ['issueId', 'reason'],
-            properties: {
-              issueId: { type: 'string' },
-              reason: { type: 'string' },
-            },
-          },
-        },
-        confirmMicroEdit: { type: 'boolean' },
-      },
-    },
+    name: PAPER_ACTION_REGISTRIES.math_paper.name,
+    description: PAPER_ACTION_REGISTRIES.math_paper.description,
+    parameters: PAPER_ACTION_REGISTRIES.math_paper.rawSchema,
     execute: async (rawArgs, explicitCtx) => {
       const { input, ctx } = unpackInvocation(rawArgs, explicitCtx);
       try {
         check(paperService && typeof paperService.invoke === 'function', 'PAPER_SERVICE_UNAVAILABLE', 'Paper Studio service is not available');
         return reply(await paperService.invoke(input, ctx));
       } catch (err) {
-        return errorReply(err);
+        return errorReply(err, 'PAPER_TOOL_FAILED', input);
       }
     },
   };
@@ -1231,7 +1135,7 @@ export function buildPaperToolDefinitions({ handlers, paperService }) {
         try {
           validated = validateAndStripPaperArgs(def.name, input, rawSchema);
         } catch (err) {
-          return errorReply(err);
+          return errorReply(err, 'PAPER_TOOL_FAILED', input);
         }
         return baseExecute(validated, ctx);
       },

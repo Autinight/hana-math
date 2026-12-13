@@ -33,6 +33,7 @@ import { RUN_RESOURCE_FLAGS, runSettlementState } from './worker-stop-reconcilia
 import { DEFAULT_PROJECT_WORKERS, MAX_PROJECT_WORKERS, PROJECT_WORKER_IDS, isProjectWorkerCount, isProjectWorkerId, normalizeWorkerLabel, normalizeWorkerLabelsInput, formatWorkerDisplay } from './project-workers.mjs';
 import { extractCanonicalStatement } from './paper-studio/paper-source-reader.mjs';
 import { formatResearchNarrative, RESEARCH_NARRATIVE_FILENAME } from './paper-studio/project-read-query.mjs';
+import { createIdempotencyStore, normalizeIdempotencyKey } from './idempotency-store.mjs';
 import {
   REFERENCE_READ_TOOL,
   normalizeReferenceProjects,
@@ -185,7 +186,7 @@ function snapshotPlanData(value, errCode = 'PROJECT_INVALID_INPUT', depth = 0) {
   return array ? entries.map(([, item]) => item) : Object.fromEntries(entries);
 }
 
-export async function createProjectService(sdk, { contexts, profiles, research, createCore, literature, createMainSession = createProjectMainSession, summaryWriter, explorerSessions = null, deferHistoricalWork = false, timeouts = {} } = {}) {
+export async function createProjectService(sdk, { contexts, profiles, research, createCore, literature, createMainSession = createProjectMainSession, summaryWriter, explorerSessions = null, deferHistoricalWork = false, timeouts = {}, onAfterRefinementWorkerLaunch = null } = {}) {
   check(contexts?.prepare && contexts?.prepareProjectWorkspace && contexts?.assignWorkerTask && profiles && research?.startWorkerRun
     && research?.projectWorkerStatus && research?.stopProjectWorker && typeof createCore === 'function' && literature?.search
     && typeof createMainSession === 'function', 'PROJECT_DEPENDENCY_MISSING');
@@ -194,6 +195,7 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
   const bounded = (promise, ms = CONTROL_MS) => boundedFor(promise, ms);
   const { dataDir } = sdk;
   const store = createContextStore(dataDir), projects = new Map(), damaged = new Set();
+  const idempotency = createIdempotencyStore({ dataDir });
   const ownedExplorerSessions = explorerSessions ? null : createResearchSessions(sdk);
   const explorerService = typeof profiles?.getExplorerSelection === 'function'
     ? createExplorerService({ sdk, sessions: explorerSessions || ownedExplorerSessions, profiles })
@@ -1257,7 +1259,8 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
     checkScope();
   }
   async function assign(args, ctx) {
-    fields(args, ['task', 'workerId', 'model', 'thinkingLevel', 'displayTitle', 'subgoalId'], ['task']); text(args.task); workerOf(args);
+    fields(args, ['task', 'workerId', 'model', 'thinkingLevel', 'displayTitle', 'subgoalId', 'idempotencyKey'], ['task']); text(args.task); workerOf(args);
+    const idempotencyKey = normalizeIdempotencyKey(args.idempotencyKey);
     const hasDisplayTitle = Object.hasOwn(args, 'displayTitle');
     check(!hasDisplayTitle || typeof args.displayTitle === 'string', 'PROJECT_INVALID_INPUT');
     const displayTitle = hasDisplayTitle ? workerDisplayTitle(args.displayTitle) : undefined;
@@ -1266,10 +1269,31 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
     const subgoalId = hasSubgoalId && typeof args.subgoalId === 'string' ? args.subgoalId : null;
     const p = await boundMain(ctx); live(p); const worker = workerFor(p, args), workerId = worker.workerId, multi = workersOf(p.meta).length > 1;
     if (deferHistoricalWork) { await goals.prepareProject(p.meta.projectId); live(p); }
-    const ticket = goals.admit(p.meta.projectId);
-    let admissionError;
-    const assertAdmission = () => { try { return goals.assertAdmission(ticket); } catch (error) { admissionError = error; throw error; } };
-    return control(p, async () => {
+    const taskContent = args.task.endsWith('\n') ? args.task : args.task + '\n';
+    const taskSha = createHash('sha256').update(taskContent).digest('hex');
+    return idempotency.execute({
+      scope: `project:assign:${p.meta.projectId}:${workerId}`,
+      key: idempotencyKey,
+      payload: { projectId: p.meta.projectId, workerId, taskSha, displayTitle: displayTitle ?? null, subgoalId, model: args.model ?? null, thinkingLevel: args.thinkingLevel ?? null },
+      reconcile: async () => {
+        if (worker.assignment?.state === 'assigned' && worker.assignment?.sha256 === taskSha) {
+          return {
+            assigned: true,
+            projectId: p.meta.projectId,
+            workerId,
+            sha256: taskSha,
+            dispatch: null,
+            subgoalId,
+            lastKnownRun: worker.lastRun ? { runId: worker.lastRun, observed: 'project-status-cache', selection: copy(worker.status?.selections?.worker ?? null) } : null,
+          };
+        }
+        return null;
+      },
+      run: async () => {
+        const ticket = goals.admit(p.meta.projectId);
+        let admissionError;
+        const assertAdmission = () => { try { return goals.assertAdmission(ticket); } catch (error) { admissionError = error; throw error; } };
+        return control(p, async () => {
       assertAdmission();
       const publication = priorPublication(p, worker, ctx, assertAdmission);
       if (publication) await publication;
@@ -1351,6 +1375,8 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
         await save(p).catch(() => {}); throw error;
       }
     }, workerId);
+      },
+    });
   }
   async function setMaxRounds(args, ctx) {
     fields(args, ['projectId', 'maxRounds']);
@@ -1506,13 +1532,42 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
     };
   }
   async function start(args, ctx) {
-    fields(args, ['projectId', 'workerId', 'timeoutSeconds', 'model', 'thinkingLevel'], ['projectId']); workerOf(args);
+    fields(args, ['projectId', 'workerId', 'timeoutSeconds', 'model', 'thinkingLevel', 'idempotencyKey'], ['projectId']); workerOf(args);
+    const idempotencyKey = normalizeIdempotencyKey(args.idempotencyKey);
     if (args.timeoutSeconds !== undefined) check(Number.isInteger(args.timeoutSeconds) && args.timeoutSeconds >= 60 && args.timeoutSeconds <= MAX_TIMER_SECONDS, 'INVALID_TIMEOUT');
     const p = get(args.projectId); await authorize(p, ctx, true); live(p); const worker = workerFor(p, args);
     if (deferHistoricalWork) { await goals.prepareProject(p.meta.projectId); live(p); }
-    const ticket = goals.admit(p.meta.projectId); let admissionError;
-    const assertAdmission = () => { try { return goals.assertAdmission(ticket); } catch (error) { admissionError = error; throw error; } };
-    return control(p, async () => {
+    return idempotency.execute({
+      scope: `project:start:${p.meta.projectId}:${worker.workerId}`,
+      key: idempotencyKey,
+      payload: {
+        projectId: p.meta.projectId,
+        workerId: worker.workerId,
+        assignmentSha: worker.assignment?.sha256 ?? null,
+        timeoutSeconds: args.timeoutSeconds ?? null,
+        model: args.model ?? null,
+        thinkingLevel: args.thinkingLevel ?? null,
+      },
+      metadata: {
+        priorRunIds: Array.isArray(worker.runs) ? [...worker.runs] : [],
+      },
+      reconcile: async (intent) => {
+        const priorSet = new Set(Array.isArray(intent?.metadata?.priorRunIds) ? intent.metadata.priorRunIds : []);
+        const discoveredRunId = (Array.isArray(worker.runs) ? worker.runs : []).filter((rid) => !priorSet.has(rid)).at(-1)
+          ?? (worker.lastRun && !priorSet.has(worker.lastRun) ? worker.lastRun : null);
+        const liveStatus = await refreshWorker(p, worker);
+        if (liveStatus && liveStatus.runId && (liveStatus.runId === discoveredRunId || jobUnsettled(liveStatus))) {
+          return copy(liveStatus);
+        }
+        if (discoveredRunId) {
+          return { runId: discoveredRunId, projectId: p.meta.projectId, workerId: worker.workerId, state: worker.status?.state || 'settled' };
+        }
+        return null;
+      },
+      run: async () => {
+        const ticket = goals.admit(p.meta.projectId); let admissionError;
+        const assertAdmission = () => { try { return goals.assertAdmission(ticket); } catch (error) { admissionError = error; throw error; } };
+        return control(p, async () => {
       assertAdmission();
       const publication = priorPublication(p, worker, ctx, assertAdmission);
       if (publication) await publication;
@@ -1578,6 +1633,8 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
         throw error;
       }
     }, worker.workerId);
+      },
+    });
   }
   async function verificationReads(args, ctx) {
     fields(args, ['projectId', 'runId', 'submissionId']);
@@ -4928,6 +4985,7 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
         baseArtifactId: args.baseArtifactId,
         name: args.name,
         objective: args.objective,
+        idempotencyKey: args.idempotencyKey ?? null,
         createdBy: actorRole,
       });
     }
@@ -4955,6 +5013,7 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
         objective: args.objective,
         scope: args.constraints ?? {},
         budget: args.taskBudget ?? {},
+        idempotencyKey: args.idempotencyKey ?? null,
         createdBy: actorRole,
       });
     }
@@ -5057,68 +5116,157 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
         args.workerTask,
       ].join('\n');
 
-      return await control(p, async () => {
-        assertRefinementAdmission();
-        await prepareWorkerAdmission(p, assertRefinementAdmission);
-        assertRefinementAdmission();
-        const previous = await refreshWorker(p, worker);
-        check(!['pending', 'unknown'].includes(worker.start.state) && (!previous || !jobUnsettled(previous)), 'PROJECT_WORKER_UNSETTLED');
-        const requested = Object.fromEntries(['model', 'thinkingLevel'].filter(k => Object.hasOwn(args, k) && args[k] !== undefined).map(k => [k, args[k]]));
-        let dispatch = {};
-        if (Object.keys(requested).length) {
-          check(typeof research.validateWorkerDispatch === 'function', 'DEPENDENCY_MISSING');
-          dispatch = await research.validateWorkerDispatch(requested);
-        }
-        assertRefinementAdmission();
-        const receipt = await bounded(track(p, contexts.assignWorkerTask(
-          { projectId, workerId: worker.workerId, task: scopedTaskBody },
-          { assertAdmission: assertRefinementAdmission },
-        )));
-        check(receipt?.state === 'ready' && receipt.projectId === projectId && receipt.workerId === worker.workerId, 'PROJECT_ASSIGNMENT_UNCONFIRMED');
-        const basePolicy = projectWorkerPolicy(p.meta);
-        const taskMaxRounds = taskInfo.task.budget?.maxRounds;
-        const workerPolicy = basePolicy
-          ? { ...basePolicy, ...(Number.isInteger(taskMaxRounds) && taskMaxRounds > 0 ? { maxRounds: taskMaxRounds } : {}) }
-          : undefined;
-        const refinementScope = {
+      const refinementScopeBase = {
+        branchId: taskInfo.branch.branchId,
+        taskId: taskInfo.task.taskId,
+        allowedFactIds: [...taskInfo.effectiveScope.allowedFactIds],
+        forbiddenFactIds: [...taskInfo.effectiveScope.forbiddenFactIds],
+      };
+      const idempotencyKey = normalizeIdempotencyKey(args.idempotencyKey);
+
+      return await idempotency.execute({
+        scope: `refinement:run_worker:${projectId}:${taskInfo.task.taskId}`,
+        key: idempotencyKey,
+        payload: {
+          projectId,
           branchId: taskInfo.branch.branchId,
           taskId: taskInfo.task.taskId,
-          allowedFactIds: [...taskInfo.effectiveScope.allowedFactIds],
-          forbiddenFactIds: [...taskInfo.effectiveScope.forbiddenFactIds],
-        };
-        const runResult = await bounded(track(p, research.startWorkerRun(
-          {
+          workerId: worker.workerId,
+          workerTask: args.workerTask,
+          timeoutSeconds: args.timeoutSeconds ?? null,
+          model: args.model ?? null,
+          thinkingLevel: args.thinkingLevel ?? null,
+        },
+        metadata: {
+          priorRunIds: Array.isArray(worker.runs) ? [...worker.runs] : [],
+        },
+        reconcile: async (intent) => {
+          // Crash-window reconciliation (project-service launch -> attachWorkerRun):
+          // Deterministic runId diff against pre-launch `priorRunIds` handles live, finished,
+          // AND stopped-on-restart workers without any wall-clock dependence.
+          const latestTask = await proofRefinement.getTask({ projectId, taskId: taskInfo.task.taskId });
+          const attachedRunId = latestTask.task?.activeWorkerRun?.runId ?? null;
+          const priorSet = new Set(Array.isArray(intent?.metadata?.priorRunIds) ? intent.metadata.priorRunIds : []);
+          const newlyRecordedRuns = (Array.isArray(worker.runs) ? worker.runs : []).filter((rid) => !priorSet.has(rid));
+          const discoveredRunId = newlyRecordedRuns.at(-1)
+            ?? (worker.lastRun && !priorSet.has(worker.lastRun) ? worker.lastRun : null)
+            ?? attachedRunId;
+          const liveWorker = await refreshWorker(p, worker);
+          const effectiveRunId = discoveredRunId
+            ?? (liveWorker && liveWorker.runId && jobUnsettled(liveWorker) ? liveWorker.runId : null);
+          if (effectiveRunId) {
+            if (attachedRunId !== effectiveRunId) {
+              await proofRefinement.attachWorkerRun({
+                projectId,
+                taskId: taskInfo.task.taskId,
+                workerId: worker.workerId,
+                runId: effectiveRunId,
+              });
+            }
+            const runSummary = liveWorker && liveWorker.runId === effectiveRunId
+              ? copy(liveWorker)
+              : { runId: effectiveRunId, workerId: worker.workerId, state: worker.status?.state || 'attached' };
+            return {
+              projectId,
+              branchId: taskInfo.branch.branchId,
+              taskId: taskInfo.task.taskId,
+              workerId: worker.workerId,
+              run: runSummary,
+              refinementScope: refinementScopeBase,
+              originalGoalUntouched: true,
+            };
+          }
+          return null;
+        },
+        run: async () => control(p, async () => {
+          assertRefinementAdmission();
+          await prepareWorkerAdmission(p, assertRefinementAdmission);
+          assertRefinementAdmission();
+          const previous = await refreshWorker(p, worker);
+          check(!['pending', 'unknown'].includes(worker.start.state) && (!previous || !jobUnsettled(previous)), 'PROJECT_WORKER_UNSETTLED');
+          const requested = Object.fromEntries(['model', 'thinkingLevel'].filter(k => Object.hasOwn(args, k) && args[k] !== undefined).map(k => [k, args[k]]));
+          let dispatch = {};
+          if (Object.keys(requested).length) {
+            check(typeof research.validateWorkerDispatch === 'function', 'DEPENDENCY_MISSING');
+            dispatch = await research.validateWorkerDispatch(requested);
+          }
+          assertRefinementAdmission();
+          const receipt = await bounded(track(p, contexts.assignWorkerTask(
+            { projectId, workerId: worker.workerId, task: scopedTaskBody },
+            { assertAdmission: assertRefinementAdmission },
+          )));
+          check(receipt?.state === 'ready' && receipt.projectId === projectId && receipt.workerId === worker.workerId, 'PROJECT_ASSIGNMENT_UNCONFIRMED');
+          const basePolicy = projectWorkerPolicy(p.meta);
+          const taskMaxRounds = taskInfo.task.budget?.maxRounds;
+          const workerPolicy = basePolicy
+            ? { ...basePolicy, ...(Number.isInteger(taskMaxRounds) && taskMaxRounds > 0 ? { maxRounds: taskMaxRounds } : {}) }
+            : undefined;
+          const refinementScope = { ...refinementScopeBase };
+          const priorStart = copy(worker.start);
+          worker.stopRequested = false;
+          worker.stopForce = false;
+          worker.start = { state: 'pending', runId: null };
+          await save(p);
+          let runResult;
+          try {
+            runResult = await bounded(track(p, research.startWorkerRun(
+              {
+                projectId,
+                workerId: worker.workerId,
+                ...dispatch,
+                ...(workerPolicy ? { workerPolicy } : {}),
+                ...(args.timeoutSeconds === undefined ? {} : { timeoutSeconds: args.timeoutSeconds }),
+              },
+              ctx,
+              {
+                assertAdmission: assertRefinementAdmission,
+                displayTitle: `Refinement · ${taskInfo.branch.name}`,
+                taskPreview: taskInfo.task.objective,
+                ...(typeof worker.label === 'string' && worker.label ? { workerLabel: worker.label } : {}),
+                refinementScope,
+              },
+            )));
+            if (typeof runResult?.runId === 'string' && runResult.runId) {
+              workerRunsStartedHere.set(worker, runResult.runId);
+              worker.lastRun = runResult.runId;
+              if (!worker.runs.includes(runResult.runId)) worker.runs.push(runResult.runId);
+              worker.start = { state: jobUnsettled(runResult) ? 'started' : 'settled', runId: runResult.runId };
+              worker.status = copy(runResult);
+              await save(p);
+            }
+          } catch (launchErr) {
+            if (launchErr && typeof launchErr === 'object' && typeof launchErr.runId === 'string') {
+              worker.lastRun = launchErr.runId;
+              if (!worker.runs.includes(launchErr.runId)) worker.runs.push(launchErr.runId);
+              worker.start = { state: 'unknown', runId: launchErr.runId, error: code(launchErr) };
+            } else if (launchErr && typeof launchErr === 'object' && (START_REJECTIONS.has(launchErr.code) || research.isWorkerAdmissionRejection?.(launchErr) === true)) {
+              worker.start = { ...priorStart, error: code(launchErr) };
+            } else {
+              worker.start = { state: 'unknown', runId: null, error: code(launchErr) };
+            }
+            await save(p).catch(() => {});
+            throw launchErr;
+          }
+          if (typeof onAfterRefinementWorkerLaunch === 'function') {
+            await onAfterRefinementWorkerLaunch({ projectId, branchId: taskInfo.branch.branchId, taskId: taskInfo.task.taskId, workerId: worker.workerId, runId: runResult.runId });
+          }
+          await proofRefinement.attachWorkerRun({
             projectId,
+            taskId: taskInfo.task.taskId,
             workerId: worker.workerId,
-            ...dispatch,
-            ...(workerPolicy ? { workerPolicy } : {}),
-            ...(args.timeoutSeconds === undefined ? {} : { timeoutSeconds: args.timeoutSeconds }),
-          },
-          ctx,
-          {
-            assertAdmission: assertRefinementAdmission,
-            displayTitle: `Refinement · ${taskInfo.branch.name}`,
-            taskPreview: taskInfo.task.objective,
-            ...(typeof worker.label === 'string' && worker.label ? { workerLabel: worker.label } : {}),
+            runId: runResult.runId,
+          });
+          return {
+            projectId,
+            branchId: taskInfo.branch.branchId,
+            taskId: taskInfo.task.taskId,
+            workerId: worker.workerId,
+            run: copy(runResult),
             refinementScope,
-          },
-        )));
-        await proofRefinement.attachWorkerRun({
-          projectId,
-          taskId: taskInfo.task.taskId,
-          workerId: worker.workerId,
-          runId: runResult.runId,
-        });
-        return {
-          projectId,
-          branchId: taskInfo.branch.branchId,
-          taskId: taskInfo.task.taskId,
-          workerId: worker.workerId,
-          run: copy(runResult),
-          refinementScope,
-          originalGoalUntouched: true,
-        };
-      }, worker.workerId);
+            originalGoalUntouched: true,
+          };
+        }, worker.workerId),
+      });
     }
     if (action === 'prepare_review') {
       return await proofRefinement.prepareCandidateReview({
@@ -5126,6 +5274,7 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
         branchId: args.branchId,
         taskId: args.taskId,
         candidateRootFactIds: args.factIds,
+        concludingFactId: args.concludingFactId ?? null,
         targetStatement: args.targetStatement ?? null,
         replacementMap: args.replacementMap ?? [],
         commentary: args.commentary ?? null,

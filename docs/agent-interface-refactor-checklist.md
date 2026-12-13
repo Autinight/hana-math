@@ -1,0 +1,75 @@
+# Agent 接口工程重构（v1.1）施工清单
+
+> 对应定稿基线：[Agent 接口工程重构设计方案（v1.1 Frozen）](design/agent-interface-refactor.md)
+> 原则：不新增数学研究算法功能；**新增高层业务工具并保留旧底层工具兼容**；优先完成 Wave 1（P0）可靠性闭环（含写幂等前置），严控抽象复杂度；Wave 1 与 Wave 2 各自独立验收，严禁测试依赖倒置。
+
+---
+
+## 前置热修（已完成）
+
+- [x] **0. 历史 `goal_proof` 缺失 `coversOriginalGoal` 合并兼容修复**
+  - 已在 `3b5dd3a`（`v1.0.25`）于 [packages/hana-math/proof-artifact-service.mjs](../packages/hana-math/proof-artifact-service.mjs) 抽取 `resolveCoversOriginalGoal`，统一读取、列表、恢复与精炼合并 5 处判定，并补齐正/负回归测试（[tests/proof-refinement-3c.test.mjs](../tests/proof-refinement-3c.test.mjs)）。
+
+---
+
+## Wave 1（P0）：可靠性闭环、幂等底座与同源契约
+
+- [x] **1A. 统一历史数据兼容层（Single Load Boundary）**
+  - 在 `packages/hana-math/` 新建轻量 `data-compat.mjs`，实现 `Proof Artifact`、`Refinement Branch/Task`、`Paper Meta/Proposals` 的 `migrate -> normalize -> validate` 单一加载入口。
+  - 接入 [packages/hana-math/proof-artifact-service.mjs](../packages/hana-math/proof-artifact-service.mjs)、[packages/hana-math/proof-refinement-service.mjs](../packages/hana-math/proof-refinement-service.mjs)、[packages/hana-math/paper-studio/paper-store.mjs](../packages/hana-math/paper-studio/paper-store.mjs)，移除散落各处的原始字段兜底逻辑。
+  - 保障：不改写磁盘历史文件、不改变 `contentHash` 语义、证据不足时显式标记 `unknown`。
+  - **验收**：历史 Schema 夹具单测覆盖缺失字段兼容、损坏字段拒绝、证据不足拒绝与 `contentHash` 零变化。
+
+- [x] **1B. 证明精炼审核与合并预检同源（`concludingFactId` + Merge Preflight）**
+  - 从 [packages/hana-math/proof-artifact-service.mjs](../packages/hana-math/proof-artifact-service.mjs) 抽取纯函数 `evaluateGoalCoveragePreflight`（复用 `resolveCoversOriginalGoal`、规范陈述精确匹配与多根结题覆盖校验）。
+  - 在 `math_proof_refinement(action: "prepare_review")`（[packages/hana-math/research-tools.mjs](../packages/hana-math/research-tools.mjs) 与 [packages/hana-math/project-service.mjs](../packages/hana-math/project-service.mjs)）显式透传可选 `concludingFactId`。
+  - 在 `prepareCandidateReview`（[packages/hana-math/proof-refinement-service.mjs](../packages/hana-math/proof-refinement-service.mjs)）中实现：显式 `concludingFactId` 校验、多根唯一严格匹配自动选定 / 0 个或多匹配直接拒绝并列候选（严禁模糊相似度），并在进入 `review_ready` 前调用 `evaluateGoalCoveragePreflight` 完成全部静态合并预检。
+  - **最终合并绝不削弱**：`applyUserDecision('merge_promote')` 与 `proofArtifacts.extract` 在锁内仍必须完整复跑 `evaluateGoalCoveragePreflight` 及实时 Core 闭包/防环/作用域/撤销/基线校验，严禁直接信任历史预检结论。
+  - **验收**：单根自动识别、多根显式指定与歧义拦截、未授权改主定理陈述在 `prepare_review` 阶段 100% 拦截，且篡改已审核记录或状态漂移时最终合并仍 100% 拦截。
+
+- [x] **1C. 崩溃安全的写操作幂等性（`idempotencyKey`，P0 前置底座）**
+  - 为 `start`、`assign`、`run_worker`、`math_paper(create)`、`branch_create`、`task_create`、`propose_refinement` 增加可选 `idempotencyKey`；明确区分「事后去重」与「崩溃级至多一次副作用」：
+    - **意图先于副作用落盘**：启动 Worker 或创建实体前，先原子持久化 `in_progress` 操作意图；
+    - **重启/重试先核对实态**：遇到 `in_progress` 意图时（如 [packages/hana-math/project-service.mjs](../packages/hana-math/project-service.mjs) 中 Worker 已启动但尚未绑定到精炼任务的崩溃窗口），重启或重试先核对实际运行/落盘结果，已生效则接管绑定并返回原 `runId`/实体，确认未生效才重试；同键异参返回 `IDEMPOTENCY_KEY_CONFLICT`。
+  - **验收**：并发重复提交、重试及**进程崩溃窗口故障注入测试**（覆盖 Worker 启动后、绑定落盘前崩溃与重启恢复），确认 0 重复 Worker、0 重复论文、0 重复分支/任务。
+
+- [x] **1D. 五分类结构化可恢复错误体系**
+  - 在 `packages/hana-math/` 新建 `error-catalog.mjs`，统一定义 `invalid_input` / `recoverable_state` / `permission_denied` / `user_decision_required` / `internal_error` 五类错误元数据与 `recovery` 构造器。
+  - 升级 [packages/hana-math/research-tools.mjs](../packages/hana-math/research-tools.mjs) 的 `toolError()` 与 [packages/hana-math/paper-studio/paper-tools.mjs](../packages/hana-math/paper-studio/paper-tools.mjs) 的 `errorReply()`，为 `PROJECT_HISTORY_UNCONFIRMED`、`REFINEMENT_*`、`PROOF_*`、`PAPER_*` 输出机器可读 `category`、`retryable`、`recovery`；严守脱敏边界（不泄露 Host 路径/栈/凭据）。
+  - **验收**：错误目录覆盖率单测 + 安全脱敏回归（沿用 [tests/research-tools.test.mjs](../tests/research-tools.test.mjs) Host 错误隔离用例）。
+
+- [x] **1E. 单源 `ActionRegistry` + Strict Schema 校验顺序前置实测**
+  - **先验证平台校验时机**：核对 Hana Host / 模型供应商 Strict Schema 校验是否发生在 App `execute()` 与 `tool-normalizer.mjs` 之前，形成明确结论；**若证实无法前置补齐无关 `null`，本步必须明确并同步完成仓库现有 Skill 示例（含 `paper-studio`）的契约修订策略（严禁等到 Wave 2 或在测试中绕过宿主/Strict Schema 校验）**，并据此确定 Wave 2 高层工具的窄参数面拆分方案。
+  - 在 `packages/hana-math/` 新建轻量 `action-registry/`，收编 `math_paper`、`math_proof_refinement`、`math_project` 的单一 `ActionDefinition` 声明，自动派生递归 Strict JSON Schema、逐 action 参数校验器（替代手工白名单）与精准 `example`。
+  - **验收**：全部注册工具递归 Strict Schema 合规；[tests/contract-budget-and-hygiene.test.mjs](../tests/contract-budget-and-hygiene.test.mjs) 描述预算与卫生门禁全绿。
+
+- [x] **1F. Wave 1 专属端到端回归 + 既有 Skill 示例契约测试（不前置依赖 Wave 2）**
+  - 在 `tests/` 新建 `agent-ergonomics-wave1.test.mjs`，仅验证 Wave 1 范围内全部场景：多根/单根 Goal 精炼与 `concludingFactId`、历史缺字段证明兼容、主定理篡改预检拦截、精炼循环依赖拒绝、审核后撤销拒合并、合并后新旧论文绑定隔离、结构化可恢复错误（含 `PROJECT_HISTORY_UNCONFIRMED` 恢复路径）、重复启动 Worker（含崩溃窗口故障注入）与重复建论文幂等。
+  - 在 `tests/` 新建 `skill-contract.test.mjs`，按 `1E` 实测确认的**真实宿主/Strict Schema + 运行时校验全链**（严禁绕过宿主校验）检验仓库现有全部 Skill 的 JSON 示例（100% 通过）。
+  - **验收**：Python Core + 全部 Node 测试套件零失败。
+
+---
+
+## Wave 2（P1）：窄面高层业务工具、上下文瘦身与专属 Skill
+
+- [ ] **2A. 新增高层业务工具（保留旧底层工具兼容）**
+  - 结合 `1E` 的 Strict Schema 实测结论，按窄参数面设计轻量高层业务工具（承接 `start_refinement`、`submit_refinement_review`、`create_paper_from_artifact`），基于 `1C` 幂等底座自动处理安全确定的前置状态检查（如已完成项目重启后历史运行核对），需用户拍板时返回 `user_decision_required`。
+  - 保留既有底层工具与历史 Main 会话 `setActiveTools` 恢复兼容，不破坏现有角色卡。
+  - **验收**：高层业务工具端到端回归（含已完成项目重启后发起精炼自动核对恢复）+ 历史 Main 恢复就绪测试 + 工具描述预算门禁全绿。
+
+- [ ] **2B. 短 ID 解析、列表分页裁剪与默认业务摘要**
+  - 在 `packages/hana-math/` 新建 `id-resolver.mjs`，统一支持项目/分支/任务/Artifact/论文/提案唯一前缀解析（歧义返回候选列表；写操作先转唯一完整 ID）。
+  - 为 `list` 类接口补齐 `query`、`fields`、`limit`、`cursor`；写/启动接口默认返回精简业务摘要，`detail: "full"` 按需展开完整诊断。
+  - **验收**：短 ID 唯一/歧义/空匹配单测 + 分页裁剪与摘要体积对比回归。
+
+- [ ] **2C. 补齐 4 套官方专属 Skill 并纳入全量契约测试**
+  - 补齐 `research-studio`、`proof-artifacts`、`proof-refinement`（含 11 步标准流与看板确认边界）、`research-diagnostics` 4 套 Skill，全部接入 `skill-contract.test.mjs`。
+  - **验收**：5 套 Skill 全部示例 100% 通过契约测试；通用 Agent 零源码读取黑盒跑通主流程。
+
+---
+
+## Wave 3（P2）：工具调用质量可观测
+
+- [ ] **3A. 脱敏工具调用质量指标**
+  - 在工具执行边界记录脱敏轻量指标（`tool`、`action`、`errorCategory`、`errorCode`、`latencyMs`、`idempotentHit`，不落盘数学原文或私密参数），提供只读诊断查询接口用于持续收敛高错误率动作。
+  - **验收**：脱敏校验与低开销单测通过。

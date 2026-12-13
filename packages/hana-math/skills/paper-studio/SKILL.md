@@ -26,15 +26,25 @@ Paper Studio 是独立于源研究项目的论文出版工作区。**任何 Hana
    - 调用 `math_paper({ action: "inspect_source", projectId })` 查看目标源项目的 `completionFactIds`、`totalFacts` 与候选终端定理 `terminalFacts`（支持一次挂载 1..N 个源项目合并写一篇论文）。
    - 若源项目已完成且 `completionFactIds` 非空，建稿时可省略 `headlineFactIds` 自动继承；若源项目尚未 `complete`（`completionFactIds` 为空），从 `terminalFacts` 中与用户确认或选定 `headlineFactIds` 传入。
 3. **创建工作区并启动 V1 起草**
-   调用：
+   调用 `math_paper`（可传入 `artifactId` 固定绑定指定 Proof Artifact 版本，或传入 `headlineFactIds` 为 16 位十六进制 `fact_id` 列表；若源项目已完成且绑定规范证明可省略 `headlineFactIds`；建议附带 `idempotencyKey` 防止重试重复建稿）：
    ```json
    {
      "action": "create",
-     "sources": [{ "projectId": "project-...", "label": "可选短标签", "headlineFactIds": ["可选，已完成项目可省略"] }],
-     "title": "可选标题（省略自动生成）",
-     "brief": "可选写作说明（省略也可直接起草）"
+     "sources": [
+       {
+         "projectId": "project-example-001",
+         "artifactId": "pa-example-001",
+         "label": "Main-Theorem",
+         "headlineFactIds": ["0123456789abcdef"]
+       }
+     ],
+     "title": "Main Theorem on Synthetic Domain",
+     "brief": "Present the verified proof chain clearly with self-contained preliminaries.",
+     "autoDraft": true,
+     "idempotencyKey": "paper-create-example-001"
    }
    ```
+   > **Strict Schema 调用说明**：Hana Host 与严格模式（Strict Schema）模型供应商会在 App 执行之前校验静态 `parameters` Schema。在严格模式下，调用 `math_paper` 时未使用的可选字段需传 `null`（App 运行时会自动剥离可选 `null` 并按 `action` 校验有效字段）；非严格模式可直接省略未使用的可选字段。
    - `autoDraft` 默认为 `true`：后端会自动播种工作区、在首页打开用户可见的 **`paper-editor`（主编）会话**，并按 6 阶段工作流自主推进（Stage 0 Matlas/联网定向文献建池 → Stage 1 原地纯陈述骨架与冷读拦截 → Stage 2 主体证明 → Stage 3 后置引言与摘要 → Stage 4 盲审与引文终审），直至交付 `v1 READY`（产出 `main.pdf` + `arxiv-source.zip` + `DELIVERY_MANIFEST.md`），并在交付后附带一份非阻塞的 **`paper-reader` 冷读体检单**，由用户决定是否进一步重构。
    - 告知用户返回的 `paperId` 与已开启的首页 `paper-editor` 会话标题，并提示可在左侧 **Σ「研究看板」→「论文（Papers）」** 顶栏视图随时预览 PDF、查看审稿/冷读体检状态与下载源码包。
 4. **后续跟进、恢复、受指导重构与交付**

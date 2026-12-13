@@ -12,6 +12,11 @@ import { constants } from 'node:fs';
 import path from 'node:path';
 import { createContextStore, contextId } from './context-service.mjs';
 import { createProjectCoreAccess, PROJECT_CORE_STATE_PERSISTED } from './project-core-access.mjs';
+import {
+  resolveCoversOriginalGoal,
+  loadProofArtifact,
+  loadProofArtifactIndex,
+} from './data-compat.mjs';
 
 export const PROOF_ARTIFACT_SCHEMA_VERSION = 1;
 export const PROOF_ARTIFACT_KINDS = Object.freeze(['goal_proof', 'independent_result']);
@@ -250,11 +255,6 @@ function makeEmptyIndex(projectId) {
   };
 }
 
-function resolveCoversOriginalGoal(record) {
-  if (typeof record?.coversOriginalGoal === 'boolean') return record.coversOriginalGoal;
-  return record?.artifactKind === 'goal_proof' && record?.validationSnapshot?.targetCoverageVerified === true;
-}
-
 function summarizeArtifact(artifact) {
   const coversOriginalGoal = resolveCoversOriginalGoal(artifact);
   return {
@@ -445,9 +445,7 @@ export function createProofArtifactService({
   async function readIndex(projectId) {
     try {
       const idx = await safeReadJson(indexPath(projectId), rootDir);
-      check(isPlainObject(idx) && idx.schemaVersion === PROOF_ARTIFACT_SCHEMA_VERSION && idx.projectId === projectId,
-        'PROOF_ARTIFACT_INDEX_CORRUPT', 'Proof artifact index schema mismatch');
-      return idx;
+      return loadProofArtifactIndex(idx, { projectId });
     } catch (err) {
       if (err?.code === 'ENOENT') return makeEmptyIndex(projectId);
       throw err;
@@ -464,10 +462,7 @@ export function createProofArtifactService({
       'PROOF_ARTIFACT_INVALID_INPUT', 'Invalid artifactId');
     try {
       const rec = await safeReadJson(artifactPath(projectId, artifactId), rootDir);
-      check(isPlainObject(rec) && rec.schemaVersion === PROOF_ARTIFACT_SCHEMA_VERSION
-        && rec.artifactId === artifactId && rec.projectId === projectId,
-      'PROOF_ARTIFACT_INVALID_RECORD', 'Corrupt artifact record');
-      return rec;
+      return loadProofArtifact(rec, { projectId, artifactId });
     } catch (err) {
       if (err?.code === 'ENOENT') throw fail('PROOF_ARTIFACT_NOT_FOUND', `Proof artifact ${artifactId} not found`);
       throw err;
@@ -636,6 +631,196 @@ export function createProofArtifactService({
   }
 
   /**
+   * Shared Goal-coverage resolver & preflight evaluator (Wave 1B).
+   * Used identically by BOTH `proofRefinement.prepareCandidateReview` (early fail-fast gate)
+   * AND `proofArtifacts.extract` (final atomic commit under lock — NEVER weakened!).
+   */
+  function evaluateGoalCoveragePreflightSync({
+    targetStatement,
+    rootFactIds,
+    closureFactIds,
+    facts,
+    concludingFactId = null,
+    allowAutoSelectUniqueMatch = false,
+    verifierCoverageAttestation = null,
+    parentRec = null,
+    projectInfo = {},
+  }) {
+    check(projectInfo.state === 'completed', 'PROOF_GOAL_REQUIRES_COMPLETED_PROJECT',
+      `Cannot establish goal_proof while project state is "${projectInfo.state || 'unknown'}". Only completed projects can establish a goal_proof (coversOriginalGoal: true); extract an independent_result instead.`);
+
+    const normTarget = normalizeStatement(targetStatement || '');
+    const targetStatementSha256 = sha256Hex(Buffer.from(normTarget, 'utf8'));
+
+    // Resolve concludingFactId strictly without fuzzy similarity:
+    const exactMatches = [];
+    for (const fid of rootFactIds) {
+      const f = facts.find((x) => x.factId === fid);
+      if (f && typeof f.statement === 'string' && normTarget.length > 0 && normalizeStatement(f.statement) === normTarget) {
+        exactMatches.push(fid);
+      }
+    }
+
+    let resolvedConcludingFactId = null;
+    let autoSelectedConcludingFact = false;
+    if (concludingFactId !== null && concludingFactId !== undefined) {
+      check(typeof concludingFactId === 'string' && FACT_ID_RE.test(concludingFactId),
+        'PROOF_ARTIFACT_INVALID_INPUT', 'concludingFactId must be a 16-hex factId');
+      check(rootFactIds.includes(concludingFactId),
+        'PROOF_TARGET_COVERAGE_INCOMPLETE',
+        'concludingFactId must be one of rootFactIds',
+        { candidates: [...rootFactIds], exactMatches });
+      resolvedConcludingFactId = concludingFactId;
+    } else if (rootFactIds.length === 1) {
+      resolvedConcludingFactId = rootFactIds[0];
+      autoSelectedConcludingFact = true;
+    } else if (allowAutoSelectUniqueMatch && exactMatches.length === 1) {
+      resolvedConcludingFactId = exactMatches[0];
+      autoSelectedConcludingFact = true;
+    } else {
+      throw fail(
+        'PROOF_TARGET_COVERAGE_INCOMPLETE',
+        exactMatches.length > 1
+          ? `Multiple candidate roots [${exactMatches.join(', ')}] strictly match targetStatement; pass concludingFactId explicitly.`
+          : 'Multiple rootFactIds for goal_proof require an explicit Verifier-verified concludingFactId directly establishing targetStatement (no unique strict match found).',
+        {
+          candidates: [...rootFactIds],
+          exactMatches,
+          reason: exactMatches.length > 1 ? 'ambiguous_concluding_fact' : 'concluding_fact_required',
+        },
+      );
+    }
+
+    const concludingFact = facts.find((f) => f.factId === resolvedConcludingFactId);
+    check(concludingFact && typeof concludingFact.statement === 'string' && typeof concludingFact.sha256 === 'string',
+      'PROOF_TARGET_COVERAGE_UNVERIFIED',
+      `Concluding fact ${resolvedConcludingFactId} missing from verified closure`);
+    const normConcluding = normalizeStatement(concludingFact.statement);
+    const statementExactMatch = normTarget.length > 0 && normTarget === normConcluding;
+    const authoritativeCompletionIds = normalizeCompletionFactIds(projectInfo.completionFactIds);
+    const inGoalCompletion = authoritativeCompletionIds.includes(resolvedConcludingFactId);
+
+    const validatedAttestation = validateVerifierCoverageAttestation(verifierCoverageAttestation, {
+      goalId: projectInfo.goalId ?? null,
+      concludingFactId: resolvedConcludingFactId,
+      concludingFactSha256: concludingFact.sha256,
+      targetStatementSha256,
+    });
+
+    if (validatedAttestation) {
+      return {
+        concludingFactId: resolvedConcludingFactId,
+        autoSelectedConcludingFact,
+        targetCoverageVerified: true,
+        coverageEvidence: {
+          basis: 'verifier_coverage_attestation',
+          goalId: validatedAttestation.goalId,
+          concludingFactId: resolvedConcludingFactId,
+          concludingFactSha256: concludingFact.sha256,
+          targetStatementSha256,
+          statementExactMatch,
+          verifierSessionId: validatedAttestation.verifierSessionId,
+        },
+      };
+    }
+
+    if (parentRec) {
+      const parentNormTarget = normalizeStatement(parentRec.targetStatement || '');
+      check(parentRec.artifactKind === 'goal_proof' && parentRec.coversOriginalGoal === true
+        && parentNormTarget.length > 0 && parentNormTarget === normTarget,
+      'PROOF_TARGET_COVERAGE_UNVERIFIED',
+      'Refinement merge cannot alter original Goal statement or promote a non-goal_proof parent (or one with unknown coverage) to goal_proof.');
+      check(statementExactMatch, 'PROOF_TARGET_COVERAGE_UNVERIFIED',
+        'Refined concluding fact statement does not match original Goal targetStatement and has no Verifier coverage attestation.',
+        { candidates: [...rootFactIds], exactMatches, concludingFactId: resolvedConcludingFactId });
+      return {
+        concludingFactId: resolvedConcludingFactId,
+        autoSelectedConcludingFact,
+        targetCoverageVerified: true,
+        coverageEvidence: {
+          basis: 'refined_goal_proof_exact_statement',
+          goalId: projectInfo.goalId ?? parentRec.goalId ?? null,
+          baseArtifactId: parentRec.artifactId,
+          concludingFactId: resolvedConcludingFactId,
+          concludingFactSha256: concludingFact.sha256,
+          targetStatementSha256,
+          statementExactMatch: true,
+        },
+      };
+    }
+
+    check(inGoalCompletion, 'PROOF_TARGET_COVERAGE_UNVERIFIED',
+      `Fact ${resolvedConcludingFactId} is not in authoritative Goal completion facts (${authoritativeCompletionIds.length ? authoritativeCompletionIds.join(', ') : 'none recorded'}) and has no Verifier coverage attestation. Extract an independent_result or bind Goal completion evidence.`);
+    const closureSet = new Set(closureFactIds || []);
+    const missingCompletionIds = authoritativeCompletionIds.filter((id) => !closureSet.has(id));
+    check(missingCompletionIds.length === 0, 'PROOF_TARGET_COVERAGE_INCOMPLETE',
+      `Closure does not cover all authoritative Goal completion facts (missing: ${missingCompletionIds.join(', ')}). Include all completion facts or extract as independent_result.`);
+    check(statementExactMatch, 'PROOF_TARGET_COVERAGE_UNVERIFIED',
+      'The verified statement of concludingFactId does not match targetStatement, and no Verifier coverage attestation links them. Phase 1 refuses unverified goal_proof coverage; extract an independent_result instead.');
+    return {
+      concludingFactId: resolvedConcludingFactId,
+      autoSelectedConcludingFact,
+      targetCoverageVerified: true,
+      coverageEvidence: {
+        basis: 'goal_completion_exact_statement',
+        goalId: projectInfo.goalId ?? null,
+        concludingFactId: resolvedConcludingFactId,
+        concludingFactSha256: concludingFact.sha256,
+        targetStatementSha256,
+        statementExactMatch: true,
+        completionAt: projectInfo.completionAt ?? null,
+        completionFactIds: authoritativeCompletionIds,
+      },
+    };
+  }
+
+  /**
+   * Async preflight entry point called by ProofRefinementService.prepareCandidateReview BEFORE review_ready.
+   * Executes the exact same Goal coverage validation used by final atomic extract().
+   */
+  async function preflightMergeCoverage({
+    projectId: rawProjectId,
+    baseArtifactId,
+    rootFactIds,
+    closureFactIds,
+    facts,
+    targetStatement,
+    concludingFactId = null,
+    verifierCoverageAttestation = null,
+  } = {}) {
+    assertOpen();
+    const projectId = contextId(rawProjectId);
+    const [projectInfo, parentRec] = await Promise.all([
+      getProjectInfo(projectId),
+      readArtifactRecord(projectId, baseArtifactId),
+    ]);
+    if (parentRec.artifactKind !== 'goal_proof') {
+      return {
+        artifactKind: parentRec.artifactKind,
+        concludingFactId: concludingFactId ?? (rootFactIds.length === 1 ? rootFactIds[0] : null),
+        autoSelectedConcludingFact: !concludingFactId && rootFactIds.length === 1,
+        targetCoverageVerified: false,
+        coverageEvidence: null,
+      };
+    }
+    const evaluated = evaluateGoalCoveragePreflightSync({
+      targetStatement: targetStatement || parentRec.targetStatement,
+      rootFactIds,
+      closureFactIds,
+      facts,
+      concludingFactId,
+      allowAutoSelectUniqueMatch: true,
+      verifierCoverageAttestation,
+      parentRec,
+      projectInfo,
+    });
+    return {
+      artifactKind: 'goal_proof',
+      ...evaluated,
+    };
+  }
+
+  /**
    * Extract a deterministic versioned Proof Artifact Cl_V(R_V).
    *
    * Enforces:
@@ -721,17 +906,6 @@ export function createProofArtifactService({
         check(input.missingConcludingFact !== true && input.rootDirectlyCoversTarget !== false,
           'PROOF_TARGET_COVERAGE_INCOMPLETE',
           'Root facts do not directly cover targetStatement. Re-select target/roots or verify a concluding synthesis fact via Verifier before initializing goal_proof.');
-        if (concludingFactId) {
-          check(rootFactIds.includes(concludingFactId),
-            'PROOF_TARGET_COVERAGE_INCOMPLETE',
-            'concludingFactId must be one of rootFactIds');
-          resolvedConcludingFactId = concludingFactId;
-        } else if (rootFactIds.length === 1) {
-          resolvedConcludingFactId = rootFactIds[0];
-        } else {
-          throw fail('PROOF_TARGET_COVERAGE_INCOMPLETE',
-            'Multiple rootFactIds for goal_proof require an explicit Verifier-verified concludingFactId directly establishing targetStatement (Phase 1 cannot infer joint coverage without a concluding fact).');
-        }
       }
 
       // --- Deterministic Closure Extraction via Python Core ---
@@ -746,89 +920,28 @@ export function createProofArtifactService({
 
       const facts = await hydrateOmittedBodies(projectId, extracted);
 
-      // --- Substantive Goal-Coverage Evidence Verification (Blocker 01 fix) ---
-      // Proving R ⊆ F_verified is NOT sufficient for Cl(R) ⊢ G_original:
-      // require traceable binding between Goal completion facts (or Verifier attestation),
-      // concludingFactId + sha256, and targetStatement.
+      // --- Substantive Goal-Coverage Evidence Verification (shared with prepareCandidateReview; NEVER weakened!) ---
       if (artifactKind === 'goal_proof') {
-        const concludingFact = facts.find((f) => f.factId === resolvedConcludingFactId);
-        check(concludingFact && typeof concludingFact.statement === 'string' && typeof concludingFact.sha256 === 'string',
-          'PROOF_TARGET_COVERAGE_UNVERIFIED',
-          `Concluding fact ${resolvedConcludingFactId} missing from verified closure`);
-        const normTarget = normalizeStatement(targetStatement);
-        const normConcluding = normalizeStatement(concludingFact.statement);
-        const targetStatementSha256 = sha256Hex(Buffer.from(normTarget, 'utf8'));
-        const statementExactMatch = normTarget.length > 0 && normTarget === normConcluding;
-        const authoritativeCompletionIds = normalizeCompletionFactIds(projectInfo.completionFactIds);
-        const inGoalCompletion = authoritativeCompletionIds.includes(resolvedConcludingFactId);
-
-        const validatedAttestation = validateVerifierCoverageAttestation(input.verifierCoverageAttestation, {
-          goalId: projectInfo.goalId ?? null,
-          concludingFactId: resolvedConcludingFactId,
-          concludingFactSha256: concludingFact.sha256,
-          targetStatementSha256,
+        const isRefinementMerge = isPlainObject(input.refinementMetadata)
+          && typeof input.refinementMetadata.baseArtifactId === 'string'
+          && parentArtifactIds.includes(input.refinementMetadata.baseArtifactId);
+        const parentRec = isRefinementMerge
+          ? await readArtifactRecord(projectId, input.refinementMetadata.baseArtifactId)
+          : null;
+        const preflight = evaluateGoalCoveragePreflightSync({
+          targetStatement,
+          rootFactIds,
+          closureFactIds: extracted.proofManifest.closureFactIds || [],
+          facts,
+          concludingFactId,
+          allowAutoSelectUniqueMatch: false,
+          verifierCoverageAttestation: input.verifierCoverageAttestation,
+          parentRec,
+          projectInfo,
         });
-
-        if (validatedAttestation) {
-          coverageEvidence = {
-            basis: 'verifier_coverage_attestation',
-            goalId: validatedAttestation.goalId,
-            concludingFactId: resolvedConcludingFactId,
-            concludingFactSha256: concludingFact.sha256,
-            targetStatementSha256,
-            statementExactMatch,
-            verifierSessionId: validatedAttestation.verifierSessionId,
-          };
-          targetCoverageVerified = true;
-        } else if (isPlainObject(input.refinementMetadata) && typeof input.refinementMetadata.baseArtifactId === 'string'
-          && parentArtifactIds.includes(input.refinementMetadata.baseArtifactId)) {
-          // Refinement merge of an already-verified goal_proof:
-          // The parent artifact MUST already cover the original Goal (including legacy goal_proof records
-          // lacking an explicit coversOriginalGoal field but carrying validationSnapshot.targetCoverageVerified === true)
-          // with the exact same normalized targetStatement, AND the newly Verifier-accepted concludingFactId
-          // MUST match targetStatement verbatim!
-          const parentRec = await readArtifactRecord(projectId, input.refinementMetadata.baseArtifactId);
-          const parentNormTarget = normalizeStatement(parentRec.targetStatement || '');
-          const parentCoversOriginalGoal = resolveCoversOriginalGoal(parentRec);
-          check(parentRec.artifactKind === 'goal_proof' && parentCoversOriginalGoal
-            && parentNormTarget.length > 0 && parentNormTarget === normTarget,
-          'PROOF_TARGET_COVERAGE_UNVERIFIED',
-          'Refinement merge cannot alter original Goal statement or promote a non-goal_proof parent to goal_proof.');
-          check(statementExactMatch, 'PROOF_TARGET_COVERAGE_UNVERIFIED',
-            'Refined concluding fact statement does not match original Goal targetStatement and has no Verifier coverage attestation.');
-          coverageEvidence = {
-            basis: 'refined_goal_proof_exact_statement',
-            goalId: projectInfo.goalId ?? parentRec.goalId ?? null,
-            baseArtifactId: parentRec.artifactId,
-            concludingFactId: resolvedConcludingFactId,
-            concludingFactSha256: concludingFact.sha256,
-            targetStatementSha256,
-            statementExactMatch: true,
-          };
-          targetCoverageVerified = true;
-        } else {
-          check(inGoalCompletion, 'PROOF_TARGET_COVERAGE_UNVERIFIED',
-            `Fact ${resolvedConcludingFactId} is not in authoritative Goal completion facts (${authoritativeCompletionIds.length ? authoritativeCompletionIds.join(', ') : 'none recorded'}) and has no Verifier coverage attestation. Extract an independent_result or bind Goal completion evidence.`);
-          // If Goal completion recorded multiple headline facts (e.g. G = A ∧ B), selecting only a strict subset
-          // without a Verifier coverage attestation cannot claim full coversOriginalGoal: true.
-          const closureSet = new Set(extracted.proofManifest.closureFactIds || []);
-          const missingCompletionIds = authoritativeCompletionIds.filter((id) => !closureSet.has(id));
-          check(missingCompletionIds.length === 0, 'PROOF_TARGET_COVERAGE_INCOMPLETE',
-            `Closure does not cover all authoritative Goal completion facts (missing: ${missingCompletionIds.join(', ')}). Include all completion facts or extract as independent_result.`);
-          check(statementExactMatch, 'PROOF_TARGET_COVERAGE_UNVERIFIED',
-            'The verified statement of concludingFactId does not match targetStatement, and no Verifier coverage attestation links them. Phase 1 refuses unverified goal_proof coverage; extract an independent_result instead.');
-          coverageEvidence = {
-            basis: 'goal_completion_exact_statement',
-            goalId: projectInfo.goalId ?? null,
-            concludingFactId: resolvedConcludingFactId,
-            concludingFactSha256: concludingFact.sha256,
-            targetStatementSha256,
-            statementExactMatch: true,
-            completionAt: projectInfo.completionAt ?? null,
-            completionFactIds: authoritativeCompletionIds,
-          };
-          targetCoverageVerified = true;
-        }
+        resolvedConcludingFactId = preflight.concludingFactId;
+        coverageEvidence = preflight.coverageEvidence;
+        targetCoverageVerified = preflight.targetCoverageVerified;
       }
 
       // Atomic commit critical section serialized jointly with fact_revoke (Blocker 02 + M4 fix).
@@ -1044,10 +1157,8 @@ export function createProofArtifactService({
         }
       }
       const family = idx.families[summary.artifactFamilyId];
-      const coversOriginalGoal = resolveCoversOriginalGoal(summary);
       items.push({
         ...structuredClone(summary),
-        coversOriginalGoal,
         isCanonical: idx.canonicalArtifactId === summary.artifactId,
         isFamilyCurrent: family?.currentArtifactId === summary.artifactId,
         ...(currentValidity ? { currentValidity } : {}),
@@ -1080,11 +1191,9 @@ export function createProofArtifactService({
       ? await evaluateCurrentValidity(projectId, record)
       : null;
     const family = idx.families[record.artifactFamilyId];
-    const coversOriginalGoal = resolveCoversOriginalGoal(record);
     return {
       artifact: {
         ...structuredClone(record),
-        coversOriginalGoal,
         isCanonical: idx.canonicalArtifactId === artifactId,
         isFamilyCurrent: family?.currentArtifactId === artifactId,
         ...(currentValidity ? { currentValidity } : {}),
@@ -1127,7 +1236,7 @@ export function createProofArtifactService({
       const previousCanonicalId = idx.canonicalArtifactId;
       const previousFamilyCurrentId = idx.families[record.artifactFamilyId]?.currentArtifactId ?? null;
       const promoteCanonical = target === 'canonical' || (target === 'auto' && record.artifactKind === 'goal_proof');
-      const coversOriginalGoal = resolveCoversOriginalGoal(record);
+      const coversOriginalGoal = record.coversOriginalGoal;
 
       if (promoteCanonical) {
         if (record.artifactKind === 'goal_proof') {
@@ -1360,6 +1469,7 @@ export function createProofArtifactService({
 
   return Object.freeze({
     extract,
+    preflightMergeCoverage,
     list,
     get,
     restore,

@@ -12,6 +12,12 @@ import path from 'node:path';
 import { contextId } from './context-service.mjs';
 import { createProjectCoreAccess, PROJECT_CORE_STATE_PERSISTED } from './project-core-access.mjs';
 import { ARTIFACT_ID_RE } from './proof-artifact-service.mjs';
+import { createIdempotencyStore, normalizeIdempotencyKey } from './idempotency-store.mjs';
+import {
+  loadRefinementIndex,
+  loadRefinementBranch,
+  loadRefinementTask,
+} from './data-compat.mjs';
 import {
   normalizeReplacementMap,
   validateCandidateClosure,
@@ -388,6 +394,7 @@ export function createProofRefinementService({
     'REFINEMENT_INVALID_CONFIG', 'proofArtifacts service is required');
 
   const rootDir = path.resolve(dataDir);
+  const idempotency = createIdempotencyStore({ dataDir: rootDir });
   const projectLocks = new Map();
   const corePool = new Map();
   const coreQueues = new Map();
@@ -622,9 +629,7 @@ export function createProofRefinementService({
   async function readIndex(projectId) {
     try {
       const idx = await safeReadJson(indexPath(projectId), rootDir);
-      check(isPlainObject(idx) && idx.schemaVersion === REFINEMENT_SCHEMA_VERSION && idx.projectId === projectId,
-        'REFINEMENT_INDEX_CORRUPT', 'Refinement index schema mismatch');
-      return idx;
+      return loadRefinementIndex(idx, { projectId });
     } catch (err) {
       if (err?.code === 'ENOENT') return makeEmptyIndex(projectId);
       throw err;
@@ -641,9 +646,7 @@ export function createProofRefinementService({
       'REFINEMENT_INVALID_INPUT', 'Invalid branchId');
     try {
       const rec = await safeReadJson(branchPath(projectId, branchId), rootDir);
-      check(isPlainObject(rec) && rec.branchId === branchId && rec.projectId === projectId,
-        'REFINEMENT_INVALID_RECORD', 'Corrupt branch record');
-      return rec;
+      return loadRefinementBranch(rec, { projectId, branchId });
     } catch (err) {
       if (err?.code === 'ENOENT') throw fail('REFINEMENT_BRANCH_NOT_FOUND', `Branch ${branchId} not found`);
       throw err;
@@ -660,9 +663,7 @@ export function createProofRefinementService({
       'REFINEMENT_INVALID_INPUT', 'Invalid taskId');
     try {
       const rec = await safeReadJson(taskPath(projectId, taskId), rootDir);
-      check(isPlainObject(rec) && rec.taskId === taskId && rec.projectId === projectId,
-        'REFINEMENT_INVALID_RECORD', 'Corrupt task record');
-      return rec;
+      return loadRefinementTask(rec, { projectId, taskId });
     } catch (err) {
       if (err?.code === 'ENOENT') throw fail('REFINEMENT_TASK_NOT_FOUND', `Task ${taskId} not found`);
       throw err;
@@ -763,48 +764,71 @@ export function createProofRefinementService({
     const name = cleanText(input.name, 160, 'REFINEMENT_INVALID_INPUT', { required: true, singleLine: true });
     const objective = cleanText(input.objective, 4096, 'REFINEMENT_INVALID_INPUT', { required: true });
     const createdBy = cleanText(input.createdBy, 128, 'REFINEMENT_INVALID_INPUT', { singleLine: true }) || 'user';
+    const idempotencyKey = normalizeIdempotencyKey(input.idempotencyKey);
 
-    return withProjectLock(projectId, async () => {
-      assertOpen();
-      const { artifact, projectState } = await assertRefinementEntryGate(projectId, baseArtifactId);
-      const idx = await readIndex(projectId);
-      const branchId = makeBranchId();
-      const now = new Date().toISOString();
+    return idempotency.execute({
+      scope: `refinement:branch:${projectId}`,
+      key: idempotencyKey,
+      payload: { projectId, baseArtifactId, name, objective },
+      reconcile: async () => {
+        const idx = await readIndex(projectId);
+        for (const bid of Object.keys(idx.branches)) {
+          try {
+            const b = await readBranch(projectId, bid);
+            if (b.idempotencyKey === idempotencyKey) {
+              return {
+                branch: structuredClone(b),
+                projectState: 'reconciled',
+                allowedFactIds: computeBranchAllowedFactIds(b),
+              };
+            }
+          } catch { /* ignore unreadable */ }
+        }
+        return null;
+      },
+      run: async () => withProjectLock(projectId, async () => {
+        assertOpen();
+        const { artifact, projectState } = await assertRefinementEntryGate(projectId, baseArtifactId);
+        const idx = await readIndex(projectId);
+        const branchId = makeBranchId();
+        const now = new Date().toISOString();
 
-      const branch = {
-        schemaVersion: REFINEMENT_SCHEMA_VERSION,
-        branchId,
-        projectId,
-        baseArtifactId,
-        artifactFamilyId: artifact.artifactFamilyId,
-        artifactKind: artifact.artifactKind,
-        name,
-        objective,
-        baseClosureFactIds: [...artifact.proofManifest.closureFactIds],
-        baseRootFactIds: [...artifact.rootFactIds],
-        importedFactIds: [],
-        importedFactRecords: [],
-        importedClosures: [],
-        newFactIds: [],
-        newFactRecords: [],
-        proposedReplacements: [],
-        localMemory: [],
-        taskIds: [],
-        status: 'open',
-        createdAt: now,
-        updatedAt: now,
-        createdBy,
-      };
+        const branch = {
+          schemaVersion: REFINEMENT_SCHEMA_VERSION,
+          branchId,
+          projectId,
+          baseArtifactId,
+          artifactFamilyId: artifact.artifactFamilyId,
+          artifactKind: artifact.artifactKind,
+          name,
+          objective,
+          baseClosureFactIds: [...artifact.proofManifest.closureFactIds],
+          baseRootFactIds: [...artifact.rootFactIds],
+          importedFactIds: [],
+          importedFactRecords: [],
+          importedClosures: [],
+          newFactIds: [],
+          newFactRecords: [],
+          proposedReplacements: [],
+          localMemory: [],
+          taskIds: [],
+          status: 'open',
+          ...(idempotencyKey ? { idempotencyKey } : {}),
+          createdAt: now,
+          updatedAt: now,
+          createdBy,
+        };
 
-      await saveBranch(projectId, branch);
-      idx.branches[branchId] = summarizeBranch(branch);
-      await saveIndex(projectId, idx);
+        await saveBranch(projectId, branch);
+        idx.branches[branchId] = summarizeBranch(branch);
+        await saveIndex(projectId, idx);
 
-      return {
-        branch: structuredClone(branch),
-        projectState,
-        allowedFactIds: computeBranchAllowedFactIds(branch),
-      };
+        return {
+          branch: structuredClone(branch),
+          projectState,
+          allowedFactIds: computeBranchAllowedFactIds(branch),
+        };
+      }),
     });
   }
 
@@ -1018,6 +1042,7 @@ export function createProofRefinementService({
     const createdBy = cleanText(input.createdBy, 128, 'REFINEMENT_INVALID_INPUT', { singleLine: true }) || 'user';
     const budget = normalizeBudget(input.budget);
     const autoReady = input.autoReady !== false;
+    const idempotencyKey = normalizeIdempotencyKey(input.idempotencyKey);
 
     const rawScope = isPlainObject(input.scope) ? input.scope : input;
     const scope = {
@@ -1030,70 +1055,94 @@ export function createProofRefinementService({
       excludedMethods: normalizeMethodList(rawScope.excludedMethods ?? rawScope.avoidMethods, 'excludedMethods'),
     };
 
-    return withProjectLock(projectId, async () => {
-      assertOpen();
-      const idx = await readIndex(projectId);
-      const branch = await readBranch(projectId, branchId);
-      check(branch.status === 'open', 'REFINEMENT_BRANCH_CLOSED', `Branch ${branchId} is ${branch.status}`);
-      check(!branch.errorFreeze?.frozen, 'REFINEMENT_FROZEN_ORIGINAL_ERROR',
-        `Refinement branch ${branchId} is frozen due to reported original-proof error (${branch.errorFreeze?.status}); resolve review before creating new tasks.`,
-        { errorFreeze: branch.errorFreeze });
-      const { artifact } = await assertRefinementEntryGate(projectId, branch.baseArtifactId);
+    return idempotency.execute({
+      scope: `refinement:task:${projectId}:${branchId}`,
+      key: idempotencyKey,
+      payload: { projectId, branchId, type, objective, scope, budget, autoReady },
+      reconcile: async () => {
+        const idx = await readIndex(projectId);
+        let branch = null;
+        try { branch = await readBranch(projectId, branchId); } catch { return null; }
+        for (const tid of Object.keys(idx.tasks)) {
+          if (idx.tasks[tid]?.branchId !== branchId) continue;
+          try {
+            const t = await readTask(projectId, tid);
+            if (t.idempotencyKey === idempotencyKey) {
+              return {
+                task: structuredClone(t),
+                effectiveScope: buildEffectiveCoreScope(branch, t),
+              };
+            }
+          } catch { /* ignore unreadable */ }
+        }
+        return null;
+      },
+      run: async () => withProjectLock(projectId, async () => {
+        assertOpen();
+        const idx = await readIndex(projectId);
+        const branch = await readBranch(projectId, branchId);
+        check(branch.status === 'open', 'REFINEMENT_BRANCH_CLOSED', `Branch ${branchId} is ${branch.status}`);
+        check(!branch.errorFreeze?.frozen, 'REFINEMENT_FROZEN_ORIGINAL_ERROR',
+          `Refinement branch ${branchId} is frozen due to reported original-proof error (${branch.errorFreeze?.status}); resolve review before creating new tasks.`,
+          { errorFreeze: branch.errorFreeze });
+        const { artifact } = await assertRefinementEntryGate(projectId, branch.baseArtifactId);
 
-      // Default targetFactIds to baseline artifact's rootFactIds if omitted
-      if (scope.targetFactIds.length === 0) {
-        scope.targetFactIds = [...branch.baseRootFactIds];
-      }
+        // Default targetFactIds to baseline artifact's rootFactIds if omitted
+        if (scope.targetFactIds.length === 0) {
+          scope.targetFactIds = [...branch.baseRootFactIds];
+        }
 
-      const allowedFactIds = computeBranchAllowedFactIds(branch);
-      const predsByFactId = buildBranchPredsMap(artifact, branch);
-      validateScopeConstraints(scope, { allowedFactIds, predsByFactId });
+        const allowedFactIds = computeBranchAllowedFactIds(branch);
+        const predsByFactId = buildBranchPredsMap(artifact, branch);
+        validateScopeConstraints(scope, { allowedFactIds, predsByFactId });
 
-      const taskId = makeTaskId();
-      const now = new Date().toISOString();
-      const initialStatus = autoReady ? 'ready' : 'draft';
-      const task = {
-        schemaVersion: REFINEMENT_SCHEMA_VERSION,
-        taskId,
-        branchId,
-        projectId,
-        baseArtifactId: branch.baseArtifactId,
-        type,
-        objective,
-        scope,
-        budget,
-        status: initialStatus,
-        statusHistory: [
-          { from: null, to: 'draft', reason: 'Task created', actor: createdBy, at: now },
-          ...(autoReady ? [{ from: 'draft', to: 'ready', reason: 'Scope validated', actor: createdBy, at: now }] : []),
-        ],
-        metrics: {
-          factsRead: 0,
-          newFactsAdded: 0,
-          verificationsRun: 0,
-          importedFactsCount: branch.importedFactIds.length,
-          startedAt: null,
-          finishedAt: null,
-          elapsedMs: 0,
-        },
-        result: null,
-        handoff: null,
-        createdAt: now,
-        updatedAt: now,
-        createdBy,
-      };
+        const taskId = makeTaskId();
+        const now = new Date().toISOString();
+        const initialStatus = autoReady ? 'ready' : 'draft';
+        const task = {
+          schemaVersion: REFINEMENT_SCHEMA_VERSION,
+          taskId,
+          branchId,
+          projectId,
+          baseArtifactId: branch.baseArtifactId,
+          type,
+          objective,
+          scope,
+          budget,
+          status: initialStatus,
+          ...(idempotencyKey ? { idempotencyKey } : {}),
+          statusHistory: [
+            { from: null, to: 'draft', reason: 'Task created', actor: createdBy, at: now },
+            ...(autoReady ? [{ from: 'draft', to: 'ready', reason: 'Scope validated', actor: createdBy, at: now }] : []),
+          ],
+          metrics: {
+            factsRead: 0,
+            newFactsAdded: 0,
+            verificationsRun: 0,
+            importedFactsCount: branch.importedFactIds.length,
+            startedAt: null,
+            finishedAt: null,
+            elapsedMs: 0,
+          },
+          result: null,
+          handoff: null,
+          createdAt: now,
+          updatedAt: now,
+          createdBy,
+        };
 
-      await saveTask(projectId, task);
-      branch.taskIds.push(taskId);
-      await saveBranch(projectId, branch);
-      idx.branches[branchId] = summarizeBranch(branch);
-      idx.tasks[taskId] = summarizeTask(task);
-      await saveIndex(projectId, idx);
+        await saveTask(projectId, task);
+        branch.taskIds.push(taskId);
+        await saveBranch(projectId, branch);
+        idx.branches[branchId] = summarizeBranch(branch);
+        idx.tasks[taskId] = summarizeTask(task);
+        await saveIndex(projectId, idx);
 
-      return {
-        task: structuredClone(task),
-        effectiveScope: buildEffectiveCoreScope(branch, task),
-      };
+        return {
+          task: structuredClone(task),
+          effectiveScope: buildEffectiveCoreScope(branch, task),
+        };
+      }),
     });
   }
 
@@ -1886,6 +1935,22 @@ export function createProofRefinementService({
         replacementMap: normalizedReplacements,
       });
 
+      // 4b. Wave 1B: Shared Merge Preflight BEFORE entering review_ready (same Goal coverage gate as final merge!).
+      // Final merge inside applyUserDecision('merge_promote') STILL re-runs the full check under lock — never weakened!
+      let mergePreflight = null;
+      if (typeof proofArtifacts.preflightMergeCoverage === 'function') {
+        mergePreflight = await proofArtifacts.preflightMergeCoverage({
+          projectId,
+          baseArtifactId: baseArtifact.artifactId,
+          rootFactIds,
+          closureFactIds: candidateExtracted.proofManifest?.closureFactIds || [],
+          facts: candidateExtracted.facts || [],
+          targetStatement: effectiveTargetStatement,
+          concludingFactId,
+          verifierCoverageAttestation,
+        });
+      }
+
       // 5. Phase 3B deterministic Proof Diff & Natural Prune Preview
       const diff = computeProofDiff({
         baseArtifact,
@@ -1900,7 +1965,9 @@ export function createProofRefinementService({
       const reviewId = makeReviewId();
       const resolvedTitle = cleanTitle || baseArtifact.title;
       const resolvedDesc = cleanDesc || `Refined via branch "${branch.name}" (${task.type}): ${task.objective}`;
-      const resolvedConcluding = concludingFactId || (rootFactIds.length === 1 ? rootFactIds[0] : null);
+      const resolvedConcluding = mergePreflight?.concludingFactId
+        ?? concludingFactId
+        ?? (rootFactIds.length === 1 ? rootFactIds[0] : null);
       const reviewDigest = computeReviewDigest({
         baseArtifactId: baseArtifact.artifactId,
         baseArtifactKind: baseArtifact.artifactKind,

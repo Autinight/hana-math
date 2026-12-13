@@ -207,7 +207,8 @@ export async function fixture(t, behavior = {}) {
     timeouts: behavior.timeouts ?? { controlMs: 10000, coreQueueWaitMs: 10000 },
     ...(multiWorker && behavior.summaryWriter ? { summaryWriter: behavior.summaryWriter } : {}),
     ...(behavior.explorerSessions ? { explorerSessions: behavior.explorerSessions } : {}),
-    ...(behavior.deferHistoricalWork ? { deferHistoricalWork: true } : {}) }); return service; }
+    ...(behavior.deferHistoricalWork ? { deferHistoricalWork: true } : {}),
+    ...(behavior.onAfterRefinementWorkerLaunch ? { onAfterRefinementWorkerLaunch: behavior.onAfterRefinementWorkerLaunch } : {}) }); return service; }
   await open();
   t.after(async () => {
     await service.dispose();

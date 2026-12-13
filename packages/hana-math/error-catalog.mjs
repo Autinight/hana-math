@@ -1,0 +1,332 @@
+// Five-category structured recoverable error catalog (Wave 1D — P0).
+// Shared across research-tools.mjs and paper-tools.mjs.
+//
+// Security invariant:
+// - NEVER forwards raw Error.message from unknown/Host exceptions, stack traces, local paths, or credentials.
+// - Recovery arguments and diagnostic details are strictly allowlisted and regex-validated IDs/counts only.
+
+export const ERROR_CATEGORIES = Object.freeze([
+  'invalid_input',
+  'recoverable_state',
+  'permission_denied',
+  'user_decision_required',
+  'internal_error',
+]);
+
+const SAFE_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,95}$/;
+const SAFE_FID_RE = /^[a-f0-9]{16}$/;
+
+function safeId(value) {
+  return typeof value === 'string' && SAFE_ID_RE.test(value) ? value : null;
+}
+
+function safeFidList(list) {
+  if (!Array.isArray(list)) return null;
+  const out = list.filter((x) => typeof x === 'string' && SAFE_FID_RE.test(x)).slice(0, 64);
+  return out.length > 0 ? out : null;
+}
+
+function safeDetails(cause) {
+  if (!cause || typeof cause !== 'object') return null;
+  const src = (cause.details && typeof cause.details === 'object') ? cause.details : cause;
+  const out = {};
+  const candidates = safeFidList(src.candidates);
+  if (candidates) out.candidates = candidates;
+  const exactMatches = safeFidList(src.exactMatches);
+  if (exactMatches) out.exactMatches = exactMatches;
+  const activeTaskId = safeId(src.activeTaskId);
+  if (activeTaskId) out.activeTaskId = activeTaskId;
+  const currentReviewId = safeId(src.currentReviewId);
+  if (currentReviewId) out.currentReviewId = currentReviewId;
+  const currentHeadId = safeId(src.currentHeadId);
+  if (currentHeadId) out.currentHeadId = currentHeadId;
+  const outside = safeFidList(src.outsideHeadlineFactIds);
+  if (outside) out.outsideHeadlineFactIds = outside;
+  if (typeof src.reason === 'string' && /^[a-z0-9_]{1,64}$/.test(src.reason)) {
+    out.reasonCode = src.reason;
+  }
+  return Object.keys(out).length > 0 ? out : null;
+}
+
+/**
+ * Look up structured error metadata (`category`, `retryable`, actionable `message`,
+ * optional machine-readable `recovery`, and safe allowlisted `details`).
+ */
+export function classifyToolError(code, { cause = null, args = null } = {}) {
+  const projectId = safeId(args?.projectId);
+  const branchId = safeId(args?.branchId);
+  const taskId = safeId(args?.taskId);
+  const paperId = safeId(args?.paperId);
+  const proposalId = safeId(args?.proposalId);
+  const details = safeDetails(cause);
+
+  switch (code) {
+    // --- Recoverable State Errors (machine-readable recovery path) ---
+    case 'PROJECT_HISTORY_UNCONFIRMED':
+    case 'PROJECT_RUN_HISTORY_UNCONFIRMED':
+      return {
+        category: 'recoverable_state',
+        retryable: false,
+        message: 'Project has unconfirmed historical run records from a prior session/restart. Inspect and reconcile them before starting new runs.',
+        recovery: {
+          tool: 'math_project',
+          action: 'reconcile_runs',
+          arguments: { ...(projectId ? { projectId } : {}), mode: 'inspect' },
+          requiresUserApproval: false,
+        },
+        ...(details ? { details } : {}),
+      };
+    case 'MAIN_CONTROL_INACTIVE':
+    case 'MAIN_CONTROL_WORK_DENIED':
+      return {
+        category: 'recoverable_state',
+        retryable: false,
+        message: 'Project Goal is not currently active (paused, blocked, stopped, or parked after restart). Inspect status or resume the Goal before continuing work.',
+        recovery: {
+          tool: 'math_goal_main',
+          action: 'resume',
+          arguments: { ...(projectId ? { projectId } : {}) },
+          requiresUserApproval: false,
+        },
+      };
+    case 'MAIN_CONTROL_DUE_UNACKNOWLEDGED':
+      return {
+        category: 'recoverable_state',
+        retryable: false,
+        message: 'Pending Goal review points must be acknowledged before waiting again.',
+        recovery: {
+          tool: 'math_goal_main',
+          action: 'status',
+          arguments: { ...(projectId ? { projectId } : {}) },
+          requiresUserApproval: false,
+        },
+      };
+    case 'REFINEMENT_PROJECT_GOAL_ACTIVE':
+      return {
+        category: 'recoverable_state',
+        retryable: false,
+        message: 'Cannot start or run Proof Refinement while the original project Goal is actively running. Pause the original Goal first.',
+        recovery: {
+          tool: 'math_goal',
+          action: 'pause',
+          arguments: { ...(projectId ? { projectId } : {}) },
+          requiresUserApproval: false,
+        },
+      };
+    case 'REFINEMENT_CONCURRENCY_LIMIT':
+      return {
+        category: 'recoverable_state',
+        retryable: false,
+        message: 'Another refinement task is already active in this project (V1 allows at most 1 concurrent active refinement task). Inspect or pause the active task first.',
+        recovery: {
+          tool: 'math_proof_refinement',
+          action: 'task_list',
+          arguments: { ...(projectId ? { projectId } : {}) },
+          requiresUserApproval: false,
+        },
+        ...(details ? { details } : {}),
+      };
+    case 'REFINEMENT_REVIEW_STALE':
+      return {
+        category: 'recoverable_state',
+        retryable: false,
+        message: 'Candidate review snapshot changed before confirmation. Fetch the latest task review snapshot and re-review before confirming.',
+        recovery: {
+          tool: 'math_proof_refinement',
+          action: 'task_get',
+          arguments: { ...(projectId ? { projectId } : {}), ...(taskId ? { taskId } : {}) },
+          requiresUserApproval: false,
+        },
+        ...(details ? { details } : {}),
+      };
+    case 'REFINEMENT_BASELINE_CONFLICT':
+      return {
+        category: 'recoverable_state',
+        retryable: false,
+        message: 'Baseline Proof Artifact is behind the current lineage head. Refresh diff or save as a non-canonical alternative instead of overwriting.',
+        recovery: {
+          tool: 'math_proof_refinement',
+          action: 'branch_get',
+          arguments: { ...(projectId ? { projectId } : {}), ...(branchId ? { branchId } : {}) },
+          requiresUserApproval: false,
+        },
+        ...(details ? { details } : {}),
+      };
+    case 'REFINEMENT_FROZEN_ORIGINAL_ERROR':
+      return {
+        category: 'recoverable_state',
+        retryable: false,
+        message: 'Refinement branch is frozen pending original-proof error review. Resolve the error review before running tasks or preparing merge.',
+        recovery: {
+          tool: 'math_proof_refinement',
+          action: 'branch_get',
+          arguments: { ...(projectId ? { projectId } : {}), ...(branchId ? { branchId } : {}) },
+          requiresUserApproval: false,
+        },
+      };
+    case 'REFINEMENT_SCOPE_OUTSIDE_CLOSURE':
+      return {
+        category: 'recoverable_state',
+        retryable: false,
+        message: 'Referenced fact is outside the refinement branch closure scope. Explicitly import the fact (with its transitive predecessors) via import_facts first.',
+        recovery: {
+          tool: 'math_proof_refinement',
+          action: 'import_facts',
+          arguments: { ...(projectId ? { projectId } : {}), ...(branchId ? { branchId } : {}) },
+          requiresUserApproval: false,
+        },
+      };
+    case 'PROJECT_CONTROL_BUSY':
+    case 'SUBMISSION_CORE_BUSY':
+    case 'EXPLORE_BUSY':
+    case 'PROJECT_DOCTOR_CHANGED':
+      return {
+        category: 'recoverable_state',
+        retryable: true,
+        message: null,
+      };
+    case 'PROJECT_WORKER_UNSETTLED':
+      return {
+        category: 'recoverable_state',
+        retryable: false,
+        message: 'Worker still has an unsettled run. Check project status or run reconcile_runs/recheck before starting another run.',
+        recovery: {
+          tool: 'math_project',
+          action: 'status',
+          arguments: { ...(projectId ? { projectId } : {}) },
+          requiresUserApproval: false,
+        },
+      };
+    case 'PROJECT_TASK_UNASSIGNED':
+      return {
+        category: 'recoverable_state',
+        retryable: false,
+        message: 'Worker has no assigned task yet. Assign a task via math_assign before starting the worker.',
+        recovery: {
+          tool: 'math_assign',
+          action: 'assign',
+          arguments: {},
+          requiresUserApproval: false,
+        },
+      };
+    case 'IDEMPOTENCY_IN_PROGRESS':
+      return {
+        category: 'recoverable_state',
+        retryable: true,
+        message: 'A write operation with the same idempotencyKey is currently in progress; wait briefly or inspect state before retrying.',
+      };
+
+    // --- User Decision Required ---
+    case 'REFINEMENT_MERGE_REQUIRES_USER_APPROVAL':
+    case 'REFINEMENT_CONFIRMATION_REQUIRED':
+      return {
+        category: 'user_decision_required',
+        retryable: false,
+        message: 'Publishing or promoting a refined Proof Artifact (merge_promote or save_alternative) requires explicit user confirmation in the Dashboard Review panel.',
+        recovery: {
+          tool: 'dashboard_ui',
+          action: 'confirm_refinement_decision',
+          arguments: { ...(projectId ? { projectId } : {}), ...(taskId ? { taskId } : {}) },
+          requiresUserApproval: true,
+        },
+      };
+    case 'PAPER_PROPOSAL_AUTHORIZATION_REQUIRED':
+      return {
+        category: 'user_decision_required',
+        retryable: false,
+        message: 'Authorizing a Paper Studio Refinement Proposal into a source-project refinement task requires explicit user authorization (authorized: true).',
+        recovery: {
+          tool: 'math_paper',
+          action: 'authorize_proposal',
+          arguments: { ...(paperId ? { paperId } : {}), ...(proposalId ? { proposalId } : {}), authorized: true },
+          requiresUserApproval: true,
+        },
+      };
+    case 'PROOF_TARGET_COVERAGE_INCOMPLETE':
+      return {
+        category: 'user_decision_required',
+        retryable: false,
+        message: 'Multiple candidate root facts exist without a unique strict match to targetStatement (or concludingFactId is missing). Pass concludingFactId explicitly from the candidate roots.',
+        recovery: {
+          tool: 'math_proof_refinement',
+          action: 'prepare_review',
+          arguments: { ...(projectId ? { projectId } : {}), ...(branchId ? { branchId } : {}), ...(taskId ? { taskId } : {}) },
+          requiresUserApproval: false,
+        },
+        ...(details ? { details } : {}),
+      };
+    case 'PROOF_TARGET_COVERAGE_UNVERIFIED':
+      return {
+        category: 'user_decision_required',
+        retryable: false,
+        message: 'Candidate concluding fact does not strictly match the original Goal statement and lacks a Verifier coverage attestation. Verify a concluding fact matching the Goal or extract as independent_result.',
+        ...(details ? { details } : {}),
+      };
+
+    // --- Permission Denied ---
+    case 'PROJECT_OWNER_DENIED':
+    case 'PROJECT_MAIN_DENIED':
+    case 'PROJECT_WORKER_DENIED':
+    case 'CALLER_UNBOUND':
+    case 'ROLE_DENIED':
+    case 'PAPER_TOOL_FORBIDDEN':
+    case 'PAPER_FILE_FORBIDDEN':
+    case 'PAPER_BINDING_UNAUTHORIZED':
+      return {
+        category: 'permission_denied',
+        retryable: false,
+        message: null,
+      };
+
+    // --- Invalid Input ---
+    case 'RESEARCH_TOOL_INVALID_INPUT':
+    case 'PAPER_INVALID_INPUT':
+    case 'PAPER_TOOL_INVALID_INPUT':
+    case 'PAPER_PROPOSAL_INVALID':
+    case 'PAPER_PROPOSAL_NOT_SUBSTANTIVE':
+    case 'PAPER_PROPOSAL_INVALID_ID':
+    case 'PAPER_HEADLINE_OUT_OF_ARTIFACT':
+    case 'PAPER_ARTIFACT_HASH_MISMATCH':
+    case 'REFINEMENT_INVALID_INPUT':
+    case 'REFINEMENT_SCOPE_CONFLICT':
+    case 'REFINEMENT_DEPENDENCY_CYCLE':
+    case 'REFINEMENT_INVALID_TRANSITION':
+    case 'PROOF_ARTIFACT_INVALID_INPUT':
+    case 'PROJECT_INVALID_INPUT':
+    case 'IDEMPOTENCY_INVALID_KEY':
+    case 'IDEMPOTENCY_KEY_CONFLICT':
+    case 'REPORT_CONTRADICTION':
+    case 'HANDOFF_UNVERIFIED_FACTS':
+    case 'HANDOFF_SUBMISSION_PENDING':
+      return {
+        category: 'invalid_input',
+        retryable: false,
+        message: code === 'IDEMPOTENCY_KEY_CONFLICT'
+          ? 'This idempotencyKey was already used with a different request payload. Generate a fresh idempotencyKey for a different request.'
+          : (code === 'REFINEMENT_DEPENDENCY_CYCLE'
+            ? 'Candidate replacement introduces a dependency cycle in the union proof graph. Revise the replacementMap or rebuild downstream facts.'
+            : (code === 'PAPER_HEADLINE_OUT_OF_ARTIFACT'
+              ? 'One or more headlineFactIds do not belong to the pinned Proof Artifact closure. Select headlineFactIds strictly from artifact.proofManifest.closureFactIds.'
+              : null)),
+        ...(details ? { details } : {}),
+      };
+
+    default:
+      if (typeof code === 'string') {
+        if (code.endsWith('_DENIED') || code.endsWith('_FORBIDDEN') || code.includes('UNAUTHORIZED')) {
+          return { category: 'permission_denied', retryable: false, message: null };
+        }
+        if (code.includes('INVALID_') || code.endsWith('_INVALID') || code.endsWith('_REQUIRED') || code.endsWith('_MISMATCH') || code.endsWith('_CONFLICT')) {
+          return { category: 'invalid_input', retryable: false, message: null, ...(details ? { details } : {}) };
+        }
+        if (code.endsWith('_NOT_PENDING') || code.endsWith('_FROZEN') || code.endsWith('_REVOKED') || code.endsWith('_BUSY') || code.endsWith('_UNCONFIRMED')) {
+          return { category: 'recoverable_state', retryable: false, message: null, ...(details ? { details } : {}) };
+        }
+      }
+      return {
+        category: 'internal_error',
+        retryable: false,
+        message: null,
+      };
+  }
+}

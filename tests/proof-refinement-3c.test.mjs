@@ -539,7 +539,7 @@ test('Phase 3C: Merge & Promote (independent + goal_proof coverage gate), Save A
       { key: 'I_alt', preds: ['A'], statement: 'Independent corollary I.' },
     ], ids);
 
-    // 2. Goal Proof Merge & Promote: unrelated statement MUST be rejected even during refinement merge!
+    // 2. Goal Proof Merge & Promote: unrelated statement MUST be rejected EARLY at prepareCandidateReview (Wave 1B Merge Preflight)!
     const { branch: bGoal } = await proofRefinement.createBranch({
       projectId,
       baseArtifactId: goalV1.artifactId,
@@ -554,25 +554,28 @@ test('Phase 3C: Merge & Promote (independent + goal_proof coverage gate), Save A
     });
     await proofRefinement.transitionTask({ projectId, taskId: tGoalBad.taskId, toStatus: 'running' });
     await proofRefinement.recordBranchFact({ projectId, branchId: bGoal.branchId, taskId: tGoalBad.taskId, factId: extra.G_unrelated });
-    const badPrep = await proofRefinement.prepareCandidateReview({
-      projectId,
-      branchId: bGoal.branchId,
-      taskId: tGoalBad.taskId,
-      candidateRootFactIds: [extra.G_unrelated],
-    });
     await assert.rejects(
-      () => proofRefinement.applyUserDecision({
+      () => proofRefinement.prepareCandidateReview({
         projectId,
+        branchId: bGoal.branchId,
         taskId: tGoalBad.taskId,
-        decision: 'merge_promote',
-        confirmed: true,
-        expectedReviewId: badPrep.reviewId,
-        expectedReviewDigest: badPrep.reviewDigest,
-        promoteCanonical: true,
+        candidateRootFactIds: [extra.G_unrelated],
       }),
       (err) => err?.code === 'PROOF_TARGET_COVERAGE_UNVERIFIED',
     );
+    // Task MUST remain running (never polluted into review_ready!)
+    const stillRunning = await proofRefinement.getTask({ projectId, taskId: tGoalBad.taskId });
+    assert.equal(stillRunning.task.status, 'running');
 
+    // Prepare valid exact-statement Goal Proof -> test M3 direct review_ready -> paused transition -> resume -> Continue -> Merge!
+    await proofRefinement.recordBranchFact({ projectId, branchId: bGoal.branchId, taskId: tGoalBad.taskId, factId: extra.G_new });
+    const goodPrep = await proofRefinement.prepareCandidateReview({
+      projectId,
+      branchId: bGoal.branchId,
+      taskId: tGoalBad.taskId,
+      candidateRootFactIds: [extra.G_new],
+      replacementMap: [{ oldFactId: ids.G_old, newFactId: extra.G_new, relation: 'exact' }],
+    });
     // M3: direct review_ready -> paused transition MUST succeed!
     const directPause = await proofRefinement.applyUserDecision({
       projectId,
@@ -583,10 +586,9 @@ test('Phase 3C: Merge & Promote (independent + goal_proof coverage gate), Save A
     });
     assert.equal(directPause.task.status, 'paused');
 
-    // Resume running -> prepare valid exact-statement Goal Proof -> Continue -> Pause -> Merge!
+    // Resume running -> prepare valid exact-statement Goal Proof -> Continue -> Final Prepare -> Merge!
     await proofRefinement.transitionTask({ projectId, taskId: tGoalBad.taskId, toStatus: 'running' });
-    await proofRefinement.recordBranchFact({ projectId, branchId: bGoal.branchId, taskId: tGoalBad.taskId, factId: extra.G_new });
-    const goodPrep = await proofRefinement.prepareCandidateReview({
+    const goodPrep2 = await proofRefinement.prepareCandidateReview({
       projectId,
       branchId: bGoal.branchId,
       taskId: tGoalBad.taskId,
@@ -608,7 +610,7 @@ test('Phase 3C: Merge & Promote (independent + goal_proof coverage gate), Save A
       candidateRootFactIds: [extra.G_new],
       replacementMap: [{ oldFactId: ids.G_old, newFactId: extra.G_new, relation: 'exact' }],
     });
-    assert.notEqual(goodPrep.reviewId, finalPrep.reviewId);
+    assert.notEqual(goodPrep2.reviewId, finalPrep.reviewId);
 
     // Confirmation required gate
     await assert.rejects(

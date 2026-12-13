@@ -30,6 +30,7 @@ import {
   createRefinementProposalRecord,
   validateProposalId,
 } from './refinement-proposals.mjs';
+import { createIdempotencyStore, normalizeIdempotencyKey } from '../idempotency-store.mjs';
 
 const isPlainObject = value => value !== null && typeof value === 'object' && !Array.isArray(value);
 
@@ -121,6 +122,7 @@ export function createPaperService(sdk, {
   dispatchTimeoutMs,
 } = {}) {
   const store = paperStore || createPaperStore({ sdk });
+  const idempotency = createIdempotencyStore({ dataDir: store.rootDir });
   const query = readQuery || createProjectReadQuery({ sdk, createCore, readCore });
   const reader = sourceReader || createPaperSourceReader({ readQuery: query, proofArtifacts });
 
@@ -355,74 +357,107 @@ export function createPaperService(sdk, {
       }
     }
 
-    const init = await reader.initializeFromSources(args.sources);
+    const idempotencyKey = normalizeIdempotencyKey(args.idempotencyKey);
+    return idempotency.execute({
+      scope: 'paper:create',
+      key: idempotencyKey,
+      payload: {
+        sources: args.sources,
+        title: typeof args.title === 'string' ? args.title.trim() : null,
+        brief: typeof args.brief === 'string' ? args.brief : '',
+        paperId: args.paperId || null,
+        autoDraft: args.autoDraft !== false,
+      },
+      reconcile: async () => {
+        const papers = await store.listPapers({ includeArchived: true });
+        const existing = papers.find((m) => m.idempotencyKey === idempotencyKey);
+        if (!existing) return null;
+        return {
+          ok: true,
+          paperId: existing.paperId,
+          title: existing.title,
+          sources: existing.sources,
+          closureSize: existing.closureSize ?? 0,
+          currentVersion: existing.currentVersion ?? null,
+          latestVersion: existing.latestVersion || 'v1',
+          autoDraft: existing.autoDraft !== false,
+          editorSession: existing.editorSession
+            ? { sessionId: existing.editorSession.sessionId, sessionPath: existing.editorSession.sessionPath, title: existing.editorSession.title, namespace: existing.editorSession.namespace, visibility: existing.editorSession.visibility }
+            : null,
+        };
+      },
+      run: async () => {
+        const init = await reader.initializeFromSources(args.sources);
 
-    const defaultTitle = init.sources.length === 1
-      ? `Manuscript from ${init.sources[0].label}`
-      : `Unified Study: ${init.sources.map(s => s.label).join(' & ')}`;
-    const title = typeof args.title === 'string' && args.title.trim() ? args.title.trim() : defaultTitle;
-    const autoDraft = args.autoDraft !== false;
+        const defaultTitle = init.sources.length === 1
+          ? `Manuscript from ${init.sources[0].label}`
+          : `Unified Study: ${init.sources.map(s => s.label).join(' & ')}`;
+        const title = typeof args.title === 'string' && args.title.trim() ? args.title.trim() : defaultTitle;
+        const autoDraft = args.autoDraft !== false;
 
-    const meta = await store.createPaper({
-      paperId: args.paperId || null,
-      title,
-      sources: init.sources,
-      brief: typeof args.brief === 'string' ? args.brief : '',
-      narrative: init.narrative,
-      notation: init.notation,
-      referenceLedger: init.referenceLedger,
-      autoDraft,
-      creator: ctx?.sessionPath ? { sessionPath: ctx.sessionPath } : null,
+        const meta = await store.createPaper({
+          paperId: args.paperId || null,
+          title,
+          sources: init.sources,
+          brief: typeof args.brief === 'string' ? args.brief : '',
+          narrative: init.narrative,
+          notation: init.notation,
+          referenceLedger: init.referenceLedger,
+          autoDraft,
+          creator: ctx?.sessionPath ? { sessionPath: ctx.sessionPath } : null,
+        });
+
+        const updatedMeta = await store.writePaperMeta(meta.paperId, {
+          ...meta,
+          closureSize: init.closure.totalFacts,
+          ...(idempotencyKey ? { idempotencyKey } : {}),
+        });
+
+        let editorSession = null;
+        if (wantsEditor) {
+          editorSession = await createEditorSession(sdk, {
+            profiles,
+            paperId: updatedMeta.paperId,
+            title: updatedMeta.title,
+            cwd: store.absolutePath(updatedMeta.paperId),
+            selection: editorSelection,
+            sourceProjectId: updatedMeta.sources?.[0]?.projectId ?? null,
+          });
+          await store.writePaperMeta(updatedMeta.paperId, {
+            ...updatedMeta,
+            editorSession,
+          });
+          bindings.register({
+            sessionPath: editorSession.sessionPath,
+            sessionId: editorSession.sessionId,
+            paperId: updatedMeta.paperId,
+            roleId: 'paper-editor',
+            activeVersion: 'v1',
+            pipeline: 'draft',
+          });
+          if (autoDraft && typeof sendEditorMessage === 'function') {
+            const kickoff = buildDraftKickoffPrompt({ meta: updatedMeta, skeleton: init.skeleton });
+            await sendEditorMessage(sdk, editorSession, kickoff);
+          }
+        }
+
+        return {
+          ok: true,
+          paperId: updatedMeta.paperId,
+          title: updatedMeta.title,
+          sources: updatedMeta.sources,
+          closureSize: init.closure.totalFacts,
+          requiresExplicitPivotSelection: init.skeleton.requiresExplicitPivotSelection,
+          seededLedgerEntries: init.referenceLedger.entries.length,
+          currentVersion: null,
+          latestVersion: 'v1',
+          autoDraft,
+          editorSession: editorSession
+            ? { sessionId: editorSession.sessionId, sessionPath: editorSession.sessionPath, title: editorSession.title, namespace: editorSession.namespace, visibility: editorSession.visibility }
+            : null,
+        };
+      },
     });
-
-    const updatedMeta = await store.writePaperMeta(meta.paperId, {
-      ...meta,
-      closureSize: init.closure.totalFacts,
-    });
-
-    let editorSession = null;
-    if (wantsEditor) {
-      editorSession = await createEditorSession(sdk, {
-        profiles,
-        paperId: updatedMeta.paperId,
-        title: updatedMeta.title,
-        cwd: store.absolutePath(updatedMeta.paperId),
-        selection: editorSelection,
-        sourceProjectId: updatedMeta.sources?.[0]?.projectId ?? null,
-      });
-      await store.writePaperMeta(updatedMeta.paperId, {
-        ...updatedMeta,
-        editorSession,
-      });
-      bindings.register({
-        sessionPath: editorSession.sessionPath,
-        sessionId: editorSession.sessionId,
-        paperId: updatedMeta.paperId,
-        roleId: 'paper-editor',
-        activeVersion: 'v1',
-        pipeline: 'draft',
-      });
-      if (autoDraft && typeof sendEditorMessage === 'function') {
-        const kickoff = buildDraftKickoffPrompt({ meta: updatedMeta, skeleton: init.skeleton });
-        await sendEditorMessage(sdk, editorSession, kickoff);
-      }
-    }
-
-    return {
-      ok: true,
-      paperId: updatedMeta.paperId,
-      title: updatedMeta.title,
-      sources: updatedMeta.sources,
-      closureSize: init.closure.totalFacts,
-      requiresExplicitPivotSelection: init.skeleton.requiresExplicitPivotSelection,
-      seededLedgerEntries: init.referenceLedger.entries.length,
-      currentVersion: null,
-      latestVersion: 'v1',
-      autoDraft,
-      editorSession: editorSession
-        ? { sessionId: editorSession.sessionId, sessionPath: editorSession.sessionPath, title: editorSession.title, namespace: editorSession.namespace, visibility: editorSession.visibility }
-        : null,
-    };
   }
 
   /** Resume an existing workspace: attach a missing paper-editor session (e.g. after setup failure) or nudge an existing one. */
@@ -821,17 +856,37 @@ export function createPaperService(sdk, {
   /** Phase 4B: Editor creates a structured Refinement Proposal (never auto-launches refinement). */
   async function proposeRefinement(paperId, rawProposal = {}, { activeVersion = null, createdBy = 'paper-editor' } = {}) {
     const pid = validatePaperId(paperId);
-    return withPaperProposalLock(pid, async () => {
-      const meta = await store.readPaperMeta(pid);
-      const proposal = createRefinementProposalRecord(rawProposal, {
-        paperMeta: meta,
-        activeVersion: activeVersion || meta.latestVersion || meta.currentVersion || 'v1',
-        createdBy,
-      });
-      const existing = await store.readProposals(pid);
-      existing.push(proposal);
-      await store.saveProposals(pid, existing);
-      return { ok: true, proposal };
+    const idempotencyKey = normalizeIdempotencyKey(rawProposal?.idempotencyKey);
+    return idempotency.execute({
+      scope: `paper:propose:${pid}`,
+      key: idempotencyKey,
+      payload: {
+        paperId: pid,
+        sourceProjectId: rawProposal?.sourceProjectId ?? null,
+        sourceArtifactId: rawProposal?.sourceArtifactId ?? null,
+        changeCategory: rawProposal?.changeCategory ?? 'substantive_math',
+        targetFactIds: rawProposal?.targetFactIds ?? [],
+        motivation: rawProposal?.motivation ?? '',
+        candidateArgument: rawProposal?.candidateArgument ?? '',
+      },
+      reconcile: async () => {
+        const existing = await store.readProposals(pid);
+        const found = existing.find((p) => p.idempotencyKey === idempotencyKey);
+        return found ? { ok: true, proposal: found } : null;
+      },
+      run: async () => withPaperProposalLock(pid, async () => {
+        const meta = await store.readPaperMeta(pid);
+        const proposal = createRefinementProposalRecord(rawProposal, {
+          paperMeta: meta,
+          activeVersion: activeVersion || meta.latestVersion || meta.currentVersion || 'v1',
+          createdBy,
+        });
+        const record = idempotencyKey ? { ...proposal, idempotencyKey } : proposal;
+        const existing = await store.readProposals(pid);
+        existing.push(record);
+        await store.saveProposals(pid, existing);
+        return { ok: true, proposal: record };
+      }),
     });
   }
 
