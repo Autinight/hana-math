@@ -274,7 +274,63 @@ export function summarizeWorkflowResult(kind, payload, detail = 'summary') {
       metrics: payload.metrics ?? null,
       prunedCount: payload.prunedCount ?? 0,
       requiresUserApproval: true,
-      nextStep: 'Review the Proof Diff in the Research Dashboard and explicitly confirm Merge & Promote or Save Alternative.',
+      nextStep: 'Present the Proof Diff metrics and reviewId to the user; once confirmed, call decide_refinement_review with confirm: true and the exact reviewId.',
+    };
+  }
+  if (kind === 'manage_proof_artifact') {
+    if (payload.action === 'list') {
+      return {
+        ok: true,
+        action: 'list',
+        projectId: payload.projectId,
+        canonicalArtifactId: payload.canonicalArtifactId ?? null,
+        count: Array.isArray(payload.artifacts) ? payload.artifacts.length : 0,
+        artifacts: (payload.artifacts || []).map((a) => ({
+          artifactId: a.artifactId,
+          displayVersion: a.displayVersion ?? null,
+          artifactKind: a.artifactKind,
+          title: a.title ?? null,
+          isCanonical: a.isCanonical === true,
+          coversOriginalGoal: a.coversOriginalGoal === true,
+          factCount: a.factCount ?? 0,
+          validity: a.currentValidity?.status ?? 'unknown',
+          contentHash: a.contentHash ?? null,
+        })),
+      };
+    }
+    const art = payload.artifact || {};
+    return {
+      ok: true,
+      action: payload.action,
+      projectId: payload.projectId,
+      artifactId: art.artifactId ?? payload.artifactId ?? null,
+      displayVersion: art.displayVersion ?? null,
+      artifactKind: art.artifactKind ?? null,
+      title: art.title ?? null,
+      isCanonical: art.isCanonical === true,
+      coversOriginalGoal: art.coversOriginalGoal === true,
+      factCount: art.factCount ?? null,
+      validity: art.currentValidity?.status ?? null,
+      contentHash: art.contentHash ?? null,
+      canonicalArtifactId: payload.canonicalArtifactId ?? null,
+    };
+  }
+  if (kind === 'decide_refinement_review') {
+    const pub = payload.artifact || payload.publishedArtifact || null;
+    return {
+      ok: true,
+      projectId: payload.projectId,
+      branchId: payload.branch?.branchId ?? payload.branchId ?? payload.task?.branchId ?? null,
+      taskId: payload.taskId ?? payload.task?.taskId ?? null,
+      decision: payload.decision,
+      taskStatus: payload.task?.status ?? null,
+      ...(pub ? {
+        publishedArtifactId: pub.artifactId,
+        publishedVersion: pub.displayVersion ?? null,
+        isCanonical: pub.isCanonical === true,
+        contentHash: pub.contentHash ?? null,
+      } : {}),
+      ...(payload.canonicalArtifactId ? { canonicalArtifactId: payload.canonicalArtifactId } : {}),
     };
   }
   if (kind === 'create_paper_from_artifact') {

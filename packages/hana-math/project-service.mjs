@@ -6585,10 +6585,90 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
     };
   }
 
+  async function manageProofArtifact(input, ctx) {
+    openForBusiness();
+    check(object(input), 'PROJECT_INVALID_INPUT');
+    fields(input, [
+      'action', 'projectId', 'artifactId', 'rootFactIds', 'artifactKind',
+      'targetStatement', 'title', 'description', 'concludingFactId',
+      'artifactFamilyId', 'setCanonical', 'target', 'confirm',
+    ], ['action', 'projectId']);
+    const action = input.action;
+    check(['list', 'get', 'extract', 'restore'].includes(action), 'PROJECT_INVALID_INPUT');
+    const projectId = contextId(input.projectId);
+    const p = get(projectId);
+    live(p); ready(p);
+    const readOnly = action === 'list' || action === 'get';
+    const actorRole = await authorize(p, ctx, false, undefined, { readOnly });
+    if (action === 'list') {
+      return await proofArtifacts.list({ projectId, refreshValidity: true });
+    }
+    if (action === 'get') {
+      check(typeof input.artifactId === 'string' && input.artifactId.length > 0, 'PROJECT_INVALID_INPUT');
+      return await proofArtifacts.get({ projectId, artifactId: input.artifactId, refreshValidity: true });
+    }
+    // Mutating Proof Artifact actions are strictly creator-only and forbidden on superseded generations.
+    check(actorRole === 'creator', 'PROJECT_OWNER_DENIED');
+    assertNotSuperseded(p);
+    if (action === 'extract') {
+      return await proofArtifacts.extract({
+        projectId,
+        rootFactIds: input.rootFactIds,
+        artifactKind: input.artifactKind,
+        targetStatement: input.targetStatement,
+        title: input.title ?? null,
+        description: input.description ?? null,
+        concludingFactId: input.concludingFactId ?? null,
+        artifactFamilyId: input.artifactFamilyId ?? null,
+        setCanonical: input.setCanonical === true,
+        createdBy: 'creator',
+      });
+    }
+    // action === 'restore'
+    check(typeof input.artifactId === 'string' && input.artifactId.length > 0, 'PROJECT_INVALID_INPUT');
+    check(input.confirm === true, 'PROOF_RESTORE_CONFIRMATION_REQUIRED');
+    const target = input.target ?? 'canonical';
+    check(target === 'canonical' || target === 'family', 'PROJECT_INVALID_INPUT');
+    return await proofArtifacts.restore({
+      projectId,
+      artifactId: input.artifactId,
+      target,
+      actor: 'creator',
+    });
+  }
+
+  async function decideRefinementReview(input, ctx) {
+    openForBusiness();
+    check(object(input), 'PROJECT_INVALID_INPUT');
+    fields(input, ['projectId', 'taskId', 'decision', 'reviewId', 'reviewDigest', 'promoteCanonical', 'confirm', 'reason'], ['projectId', 'taskId', 'decision']);
+    const projectId = contextId(input.projectId);
+    const p = get(projectId);
+    live(p); ready(p);
+    // Final refinement decisions (especially merge_promote / save_alternative / abandon) are strictly creator-only.
+    check(await authorize(p, ctx) === 'creator', 'PROJECT_OWNER_DENIED');
+    assertNotSuperseded(p);
+    const decision = input.decision;
+    check(['merge_promote', 'save_alternative', 'continue', 'pause', 'abandon'].includes(decision), 'PROJECT_INVALID_INPUT');
+    if (['merge_promote', 'save_alternative', 'abandon'].includes(decision)) {
+      check(input.confirm === true, 'REFINEMENT_DECISION_CONFIRMATION_REQUIRED');
+    }
+    return await proofRefinement.applyUserDecision({
+      projectId,
+      taskId: input.taskId,
+      decision,
+      confirmed: input.confirm === true,
+      expectedReviewId: input.reviewId ?? null,
+      expectedReviewDigest: input.reviewDigest ?? null,
+      promoteCanonical: typeof input.promoteCanonical === 'boolean' ? input.promoteCanonical : null,
+      reason: input.reason ?? null,
+      actor: 'creator',
+    });
+  }
+
   return Object.freeze({ create, resumeSetup, operatorRead, operatorSave, list, status, ipcUsage, setMaxRounds, configureWorkers, attachReference, detachReference, assign, start, stop, result: (args, ctx) => result(args, ctx, null, true), graph, dashboardSnapshot, workerModels, finalize, summary, summaryStatus, summaryResult, summaryStop,
     dashboardOverview, readDashboard: (args, ctx) => readDashboard(args, ctx), authorizeDashboardView, dashboardFollow, dashboardUnfollow,
     projectWorkerResultGuard,
-    verificationReads, recheck, reconcileRuns, doctor, invoke, handles, boundProjectId, handlesExplorer, invokeExplorer, goal, mainGoal, workspaceMonitor, workspaceDashboard, subprojectProvenance, proofArtifacts, proofRefinement, refinement, setPaperRevocationNotifier, broadcastFactRevocation,
+    verificationReads, recheck, reconcileRuns, doctor, invoke, handles, boundProjectId, handlesExplorer, invokeExplorer, goal, mainGoal, workspaceMonitor, workspaceDashboard, subprojectProvenance, proofArtifacts, proofRefinement, refinement, manageProofArtifact, decideRefinementReview, setPaperRevocationNotifier, broadcastFactRevocation,
     forkFromProof, rollbackSuccession, lineageInfo, lineages, invalidateProjectSeed, listSeedReviewAlerts, seedStatus,
     activateRestarts: () => runGoalAction(() => goals.activateRestarts()), dispose });
 }

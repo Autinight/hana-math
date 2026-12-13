@@ -1052,9 +1052,9 @@ test('P4-3: Superseded project refinement panel displays read-only superseded st
     assert.match(banner.textContent, /已换代旧代际（只读封存）/, 'Must explain superseded read-only status');
     assert.equal(/原 Goal 正在运行/.test(banner.textContent), false, 'Must NOT falsely say 原 Goal 正在运行');
 
-    const createBranchBtn = root.findAll((n) => n.dataset.action === 'create-branch')[0];
-    assert.ok(createBranchBtn);
-    assert.equal(createBranchBtn.disabled, true, 'Create branch button must stay disabled on superseded project');
+    // Dashboard is strictly pure read-only: ZERO forms/inputs/selects and NO create-branch button!
+    assert.equal(root.findAll((n) => ['FORM', 'INPUT', 'TEXTAREA', 'SELECT'].includes(n.tagName)).length, 0);
+    assert.equal(root.findAll((n) => n.dataset.action === 'create-branch').length, 0);
 
     // Switching to active Gen 2 resets isSuperseded cleanly
     const selGen2 = await app.request('POST', '/workspace-monitor/select', {
@@ -1127,6 +1127,184 @@ test('P4-5: fork_project_from_proof direct execute() rejects missing strict keys
     const resOk = await forkTool.execute(basePayload, origin);
     assert.notEqual(resOk.isError, true);
     assert.equal((await svc.list(origin, { includeSubprojects: true })).projects.length, beforeCount + 1);
+  } finally {
+    await svc.dispose();
+  }
+});
+
+test('Agent-First Workflow Tools: manage_proof_artifact & decide_refinement_review (creator-only, strict schema, confirm gates, snapshot binding, Main blocked)', async (t) => {
+  const f = await createFixtureWithRealCore(t);
+  const svc = f.service;
+  try {
+    const gen1 = await setupSeededProject(f, svc, { title: 'Agent-First Proof Project' });
+    await svc.goal('start', { projectId: gen1.projectId, authorized: true }, origin);
+    await svc.goal('pause', { projectId: gen1.projectId }, origin);
+
+    const status = await svc.status(gen1.projectId, origin);
+    const mainCtx = { callToken: 'opaque-main-token', sessionPath: status.main.sessionPath };
+
+    const registered = new Map();
+    await registerWorkflowTools(
+      { tools: { register(def) { registered.set(def.name, def); return () => {}; } } },
+      { projects: svc, proofArtifacts: svc.proofArtifacts, papers: {} },
+    );
+    const manageTool = registered.get('manage_proof_artifact');
+    const decideTool = registered.get('decide_refinement_review');
+    assert.ok(manageTool && decideTool);
+    assertRecursiveStrictSchema(manageTool.parameters, 'manage_proof_artifact');
+    assertRecursiveStrictSchema(decideTool.parameters, 'decide_refinement_review');
+
+    // 1. manage_proof_artifact: list + extract (strict missing key rejected, Main rejected, Creator succeeds!)
+    const badMissingKey = { action: 'list', projectId: gen1.projectId };
+    const badRes = await manageTool.execute(badMissingKey, origin);
+    assert.equal(badRes.isError, true);
+    assert.equal(badRes.details?.error?.code, 'WORKFLOW_INVALID_INPUT');
+
+    const nullManageBase = {
+      action: 'list',
+      projectId: gen1.projectId.slice(0, 12),
+      artifactId: null,
+      rootFactIds: null,
+      artifactKind: null,
+      targetStatement: null,
+      title: null,
+      concludingFactId: null,
+      artifactFamilyId: null,
+      setCanonical: null,
+      target: null,
+      confirm: null,
+      detail: 'summary',
+    };
+    const listRes = await manageTool.execute(nullManageBase, origin);
+    assert.notEqual(listRes.isError, true);
+    assert.equal(listRes.details.count, 1);
+
+    // Main MUST be denied on extract (PROJECT_OWNER_DENIED)
+    const mainExtract = await manageTool.execute({
+      ...nullManageBase,
+      action: 'extract',
+      rootFactIds: [gen1.fidB],
+      artifactKind: 'independent_result',
+      targetStatement: 'Intermediate Lemma B: Under Base Lemma A, energy E(u) is strictly convex.',
+      title: 'Main Blocked Extract',
+    }, mainCtx);
+    assert.equal(mainExtract.isError, true);
+    assert.equal(mainExtract.details?.error?.code, 'PROJECT_OWNER_DENIED');
+
+    // Creator extracts a 2nd independent artifact cleanly
+    const creatorExtract = await manageTool.execute({
+      ...nullManageBase,
+      action: 'extract',
+      rootFactIds: [gen1.fidB],
+      artifactKind: 'independent_result',
+      targetStatement: 'Intermediate Lemma B: Under Base Lemma A, energy E(u) is strictly convex.',
+      title: 'Strict Convexity Lemma B',
+      setCanonical: false,
+    }, origin);
+    assert.notEqual(creatorExtract.isError, true);
+    const art2Id = creatorExtract.details.artifactId;
+    assert.ok(art2Id && art2Id !== gen1.artifactId);
+
+    // restore without confirm: true MUST be rejected with PROOF_RESTORE_CONFIRMATION_REQUIRED
+    const restoreNoConfirm = await manageTool.execute({
+      ...nullManageBase,
+      action: 'restore',
+      artifactId: art2Id.slice(0, 8),
+      target: 'canonical',
+      confirm: false,
+    }, origin);
+    assert.equal(restoreNoConfirm.isError, true);
+    assert.equal(restoreNoConfirm.details?.error?.code, 'PROOF_RESTORE_CONFIRMATION_REQUIRED');
+
+    // restore with confirm: true succeeds via short ID and switches Canonical cleanly (then switch back to gen1.artifactId)
+    const restoreOk = await manageTool.execute({
+      ...nullManageBase,
+      action: 'restore',
+      artifactId: art2Id.slice(0, 8),
+      target: 'canonical',
+      confirm: true,
+    }, origin);
+    assert.notEqual(restoreOk.isError, true);
+    assert.equal(restoreOk.details.canonicalArtifactId, art2Id);
+
+    await manageTool.execute({
+      ...nullManageBase,
+      action: 'restore',
+      artifactId: gen1.artifactId,
+      target: 'canonical',
+      confirm: true,
+    }, origin);
+
+    // 2. decide_refinement_review: create branch + task + submit refined fact -> prepare_review -> decide_refinement_review!
+    const br = await svc.refinement({
+      action: 'branch_create',
+      projectId: gen1.projectId,
+      baseArtifactId: gen1.artifactId,
+      name: 'Direct Proof Branch',
+      objective: 'Bypass Lemma B directly from Lemma A',
+    }, origin);
+    const tk = await svc.refinement({
+      action: 'task_create',
+      projectId: gen1.projectId,
+      branchId: br.branch.branchId,
+      type: 'bypass',
+      objective: 'Direct proof of Main Theorem C from Base Lemma A',
+    }, origin);
+    const directFact = await submitVerifiedFact(f.dataDir, gen1.projectId, {
+      statement: 'Main Theorem C: Strict convexity from Lemma B implies uniqueness of minimizers.',
+      proof: 'Direct variational proof straight from Base Lemma A without needing intermediate Lemma B.',
+      predecessors: [gen1.fidA],
+    });
+    await svc.proofRefinement.recordBranchFact({
+      projectId: gen1.projectId,
+      branchId: br.branch.branchId,
+      taskId: tk.task.taskId,
+      factId: directFact,
+    });
+    const prep = await svc.refinement({
+      action: 'prepare_review',
+      projectId: gen1.projectId,
+      branchId: br.branch.branchId,
+      taskId: tk.task.taskId,
+      factIds: [directFact],
+      replacementMap: [{ oldFactId: gen1.fidC, newFactId: directFact, relation: 'exact' }],
+    }, origin);
+    assert.equal(prep.task.status, 'review_ready');
+
+    const decideBase = {
+      projectId: gen1.projectId.slice(0, 12),
+      taskId: tk.task.taskId.slice(0, 8),
+      decision: 'merge_promote',
+      reviewId: prep.reviewId,
+      reviewDigest: prep.reviewDigest,
+      promoteCanonical: true,
+      confirm: true,
+      reason: 'User confirmed cleaner direct proof in chat',
+      detail: 'summary',
+    };
+
+    // Main MUST be blocked from decide_refinement_review (PROJECT_OWNER_DENIED)
+    const mainDecide = await decideTool.execute(decideBase, mainCtx);
+    assert.equal(mainDecide.isError, true);
+    assert.equal(mainDecide.details?.error?.code, 'PROJECT_OWNER_DENIED');
+
+    // Missing confirm: true MUST be rejected (REFINEMENT_DECISION_CONFIRMATION_REQUIRED)
+    const noConfirmDecide = await decideTool.execute({ ...decideBase, confirm: false }, origin);
+    assert.equal(noConfirmDecide.isError, true);
+    assert.equal(noConfirmDecide.details?.error?.code, 'REFINEMENT_DECISION_CONFIRMATION_REQUIRED');
+
+    // Stale reviewId MUST be rejected (REFINEMENT_REVIEW_STALE)
+    const staleDecide = await decideTool.execute({ ...decideBase, reviewId: 'rev-000000000000' }, origin);
+    assert.equal(staleDecide.isError, true);
+    assert.equal(staleDecide.details?.error?.code, 'REFINEMENT_REVIEW_STALE');
+
+    // Creator with confirm: true + exact reviewId atomically merges & promotes!
+    const okDecide = await decideTool.execute(decideBase, origin);
+    assert.notEqual(okDecide.isError, true);
+    assert.equal(okDecide.details.decision, 'merge_promote');
+    assert.equal(okDecide.details.taskStatus, 'merged');
+    assert.equal(okDecide.details.publishedVersion, 'v1.1');
+    assert.equal(okDecide.details.isCanonical, true);
   } finally {
     await svc.dispose();
   }

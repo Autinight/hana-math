@@ -411,6 +411,43 @@ async function setupRealContractEnv(t) {
         mountedEdgeCount: 0,
       };
     },
+    manageProofArtifact: async (args) => {
+      if (args.action === 'list') return proofArtifacts.list({ projectId: args.projectId, refreshValidity: true });
+      if (args.action === 'get') return proofArtifacts.get({ projectId: args.projectId, artifactId: args.artifactId, refreshValidity: true });
+      if (args.action === 'extract') {
+        return proofArtifacts.extract({
+          projectId: args.projectId,
+          rootFactIds: args.rootFactIds,
+          artifactKind: args.artifactKind,
+          targetStatement: args.targetStatement,
+          title: args.title ?? null,
+          concludingFactId: args.concludingFactId ?? null,
+          artifactFamilyId: args.artifactFamilyId ?? null,
+          setCanonical: args.setCanonical === true,
+          createdBy: 'creator',
+        });
+      }
+      if (args.action === 'restore') {
+        return proofArtifacts.restore({
+          projectId: args.projectId,
+          artifactId: args.artifactId,
+          target: args.target ?? 'canonical',
+          actor: 'creator',
+        });
+      }
+      throw new Error(`Unexpected manageProofArtifact action: ${args.action}`);
+    },
+    decideRefinementReview: async (args) => proofRefinement.applyUserDecision({
+      projectId: args.projectId,
+      taskId: args.taskId,
+      decision: args.decision,
+      confirmed: args.confirm === true,
+      expectedReviewId: args.reviewId ?? null,
+      expectedReviewDigest: args.reviewDigest ?? null,
+      promoteCanonical: typeof args.promoteCanonical === 'boolean' ? args.promoteCanonical : null,
+      reason: args.reason ?? null,
+      actor: 'creator',
+    }),
     refinement: async (args) => {
       if (args.action === 'branch_list') {
         return proofRefinement.listBranches({

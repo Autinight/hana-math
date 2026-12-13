@@ -878,43 +878,33 @@ test('Phase 3C: Dashboard 5 local-host routes + Refinement UI controller (Proof 
     assert.ok(revokeBoxes[0].className.includes('pr-revoke-box'));
     assert.ok(revokeBoxes[0].allText().includes('Revoke · 原证明疑错冻结'));
 
-    // Test inline two-step confirmation for unfreezing frozenBr (no_error)
-    const noErrBtn = host.findAll((n) => n.dataset?.action === 'resolve-no-error')[0];
-    assert.ok(noErrBtn);
-    noErrBtn.onclick();
-    const confirmErrBtn = host.findAll((n) => n.dataset?.action === 'confirm-resolve-error')[0];
-    assert.ok(confirmErrBtn);
-    await confirmErrBtn.onclick();
+    // Verify STRICT read-only observation surface (ZERO forms/inputs/selects/textareas and ZERO write buttons!)
+    assert.equal(host.findAll((n) => ['FORM', 'INPUT', 'TEXTAREA', 'SELECT'].includes(n.tagName)).length, 0,
+      'Refinement UI must render ZERO creation forms or inputs');
+    assert.equal(host.findAll((n) => ['create-branch', 'create-task', 'decision-merge_promote', 'resolve-no-error', 'resolve-confirmed-error'].includes(n.dataset?.action)).length, 0,
+      'Refinement UI must NOT render mutation/decision buttons');
 
-    // M5 check: create a 2nd branch through the UI form and verify task form auto-selects the new branch!
-    const nameIn = host.findAll((n) => n.tagName === 'INPUT' && n.placeholder?.includes('分支名称'))[0];
-    const objIn = host.findAll((n) => n.tagName === 'TEXTAREA' && n.placeholder?.includes('精炼目标'))[0];
-    const createBrBtn = host.findAll((n) => n.dataset?.action === 'create-branch')[0];
-    assert.ok(nameIn && objIn && createBrBtn);
-    nameIn.value = 'Second UI branch';
-    nameIn.oninput();
-    objIn.value = 'Verify M5 default branch selection';
-    objIn.oninput();
-    await createBrBtn.onclick();
-    const taskBranchSel = host.findAll((n) => n.dataset?.field === 'taskBranchId')[0];
-    assert.ok(taskBranchSel);
-    const newestBr = ctrl.getState().branches.find((b) => b.name === 'Second UI branch');
-    assert.ok(newestBr);
-    assert.equal(taskBranchSel.value, newestBr.branchId, 'M5: newly created branch must be default in task creation form');
+    // Unfreeze frozenBr (no_error) via service, then refresh UI -> review_ready hint exposes exact copyable reviewId!
+    await proofRefinement.resolveOriginalProofError({
+      projectId,
+      branchId: frozenBr.branchId,
+      outcome: 'no_error',
+      reason: 'Verified correct via Agent',
+    });
+    await ctrl.refresh(projectId);
+    const reviewHint = host.findAll((n) => n.dataset?.role === 'refinement-review-readonly-hint')[0];
+    assert.ok(reviewHint, 'review_ready task must render read-only Agent guidance with copyable reviewId');
+    const reviewIdCode = reviewHint.findAll((n) => n.tagName === 'CODE' && Boolean(n.dataset?.reviewId))[0];
+    assert.ok(reviewIdCode && reviewIdCode.dataset.reviewId === snapState.tasks[0].candidateReview.reviewId);
 
-    // B3 UI check: open Merge & Promote confirm bar on Proof A, then Main swaps task to Proof B behind the scenes -> confirm MUST fail with stale warning & refresh!
+    // Verify backend route B3 stale protection & fresh merge still work through the local-gated API route
     const extraB = seedFacts(sharedRoot, projectId, [
       { key: 'C_new_B', preds: ['A'], statement: 'Main theorem $\\theta$.', proof: 'Alternative route B.' },
     ], ids);
     await proofRefinement.recordBranchFact({ projectId, branchId: branch.branchId, taskId: task.taskId, factId: extraB.C_new_B });
 
-    const mergeBtnStale = host.findAll((n) => n.dataset?.action === 'decision-merge_promote')[0];
-    assert.ok(mergeBtnStale);
-    assert.equal(mergeBtnStale.disabled, false);
-    mergeBtnStale.onclick(); // captures Proof A's reviewId & reviewDigest!
-
-    // Main silently replaces review with Proof B before user clicks confirm!
-    await proofRefinement.prepareCandidateReview({
+    const staleReviewId = snapState.tasks[0].candidateReview.reviewId;
+    const freshReview = await proofRefinement.prepareCandidateReview({
       projectId,
       branchId: branch.branchId,
       taskId: task.taskId,
@@ -922,48 +912,40 @@ test('Phase 3C: Dashboard 5 local-host routes + Refinement UI controller (Proof 
       replacementMap: [{ oldFactId: ids.C_old, newFactId: extraB.C_new_B, relation: 'exact' }],
       commentary: 'Updated route B commentary.',
     });
-    const staleConfirmBtn = host.findAll((n) => n.dataset?.action === 'confirm-refinement-decision')[0];
-    assert.ok(staleConfirmBtn);
-    await staleConfirmBtn.onclick();
-    // Stale confirm MUST NOT publish anything and MUST refresh UI to show Proof B!
-    assert.equal(artifactsRefreshed, 0);
-    assert.ok(ctrl.getState().error?.includes('已更新'), `Expected stale warning, got: ${ctrl.getState().error}`);
-    assert.ok(host.allText().includes('Updated route B commentary.'), 'UI must refresh to show Proof B after stale rejection');
+    const staleResp = await invoke('POST', `${PREFIX}/api/proof-refinement/tasks/${task.taskId}/decision`, {
+      body: { decision: 'merge_promote', confirmed: true, expectedReviewId: staleReviewId, promoteCanonical: true },
+    });
+    assert.equal(staleResp.status, 409);
+    assert.equal((await staleResp.json()).error?.code, 'REFINEMENT_REVIEW_STALE');
 
-    // Now user reviews Proof B and confirms -> succeeds cleanly!
-    const mergeBtnFresh = host.findAll((n) => n.dataset?.action === 'decision-merge_promote')[0];
-    assert.ok(mergeBtnFresh);
-    mergeBtnFresh.onclick();
-    const confirmDecisionBtn = host.findAll((n) => n.dataset?.action === 'confirm-refinement-decision')[0];
-    assert.ok(confirmDecisionBtn);
-    await confirmDecisionBtn.onclick();
-
-    assert.equal(artifactsRefreshed, 1);
+    const freshResp = await invoke('POST', `${PREFIX}/api/proof-refinement/tasks/${task.taskId}/decision`, {
+      body: { decision: 'merge_promote', confirmed: true, expectedReviewId: freshReview.reviewId, promoteCanonical: true },
+    });
+    assert.equal(freshResp.status, 200);
     const finalArtifacts = await proofArtifacts.list({ projectId });
     assert.equal(finalArtifacts.artifacts.length, 2);
     const promoted = finalArtifacts.artifacts.find((a) => a.artifactId === finalArtifacts.canonicalArtifactId);
     assert.equal(promoted.displayVersion, 'v1.1');
     assert.equal(promoted.factCount, 2);
 
-    // m1 check: a branch resolved as confirmed_error (status === 'revoked') must NOT render actionable resolve buttons!
+    // Re-freeze & confirm error -> refreshing UI shows terminal revoked banner with full suspect Fact ID and zero write buttons
     await proofRefinement.reportOriginalProofError({
       projectId,
-      branchId: newestBr.branchId,
+      branchId: frozenBr.branchId,
       factIds: [ids.B],
       reason: 'Confirmed flaw in B',
     });
     await proofRefinement.resolveOriginalProofError({
       projectId,
-      branchId: newestBr.branchId,
+      branchId: frozenBr.branchId,
       outcome: 'confirmed_error',
       confirmRevoke: true,
       reason: 'Confirmed flaw; revoking B',
     });
     await ctrl.refresh(projectId);
-    const actionableAfterRevoke = host.findAll((n) =>
-      n.dataset?.action === 'resolve-no-error' || n.dataset?.action === 'resolve-confirmed-error');
-    assert.equal(actionableAfterRevoke.length, 0, 'm1: revoked terminal branch must NOT display actionable error-review buttons');
     assert.ok(host.allText().includes('已确认数学错误并撤销'));
+    assert.ok(host.allText().includes(ids.B), 'Revoked freeze banner must display full 16-char Fact ID');
+    assert.equal(host.findAll((n) => ['FORM', 'INPUT', 'TEXTAREA', 'SELECT'].includes(n.tagName)).length, 0);
   } finally {
     globalThis.document = prevDoc;
     await env.cleanup();

@@ -294,14 +294,16 @@ test('Phase 1D routes: scopedUi auth gate, unfinished independent_result extract
   }
 });
 
-test('Phase 1D UI controller: unfinished project exposes independent extraction while disabling goal_proof, canonical promotion, and refinement', async () => {
+test('Phase 1D UI controller: strictly read-only observation (zero forms/POSTs), closure highlight/isolate, and ZIP export', async () => {
   const dom = installFakeDom();
   try {
     let emitted = null;
     let highlighted = null;
-    const extractedPayloads = [];
+    const savedFiles = [];
+    const postCalls = [];
     const controller = createProofArtifactsController({
       fetchApi: async (url, init) => {
+        if (init?.method && init.method !== 'GET') postCalls.push({ url, method: init.method });
         if (url === `${PREFIX}/api/proof-artifacts` && (!init || init.method === 'GET')) {
           return {
             ok: true,
@@ -310,7 +312,7 @@ test('Phase 1D UI controller: unfinished project exposes independent extraction 
               projectId: 'project-unfinished',
               canonicalArtifactId: null,
               families: {},
-              artifacts: extractedPayloads.length ? [{
+              artifacts: [{
                 artifactId: 'pa-abcdef012345',
                 artifactFamilyId: 'fam-111111111111',
                 projectId: 'project-unfinished',
@@ -328,7 +330,7 @@ test('Phase 1D UI controller: unfinished project exposes independent extraction 
                 currentValidity: { status: 'valid' },
                 isCanonical: false,
                 isFamilyCurrent: true,
-              }] : [],
+              }],
               permissions: {
                 projectState: 'paused',
                 isCompleted: false,
@@ -341,57 +343,36 @@ test('Phase 1D UI controller: unfinished project exposes independent extraction 
             }),
           };
         }
-        if (url === `${PREFIX}/api/proof-artifacts/extract` && init?.method === 'POST') {
-          const payload = JSON.parse(init.body);
-          extractedPayloads.push(payload);
-          return {
-            ok: true,
-            status: 200,
-            json: async () => ({
-              artifact: {
-                artifactId: 'pa-abcdef012345',
-                displayVersion: 'v1.0',
-                title: payload.title || 'Theta',
-                rootFactIds: payload.rootFactIds,
-                proofManifest: { factCount: 2, closureFactIds: ['0000000000000001', '0000000000000002'] },
-              },
-            }),
-          };
+        if (url === `${PREFIX}/api/proof-artifacts/pa-abcdef012345/export` && (!init || init.method === 'GET')) {
+          return { ok: true, status: 200, arrayBuffer: async () => new Uint8Array([80, 75, 5, 6]).buffer };
         }
         return { ok: false, status: 404, json: async () => ({}) };
       },
+      saveFile: async (f) => { savedFiles.push(f); },
       onStateChange: (s) => { emitted = s; },
       onHighlightClosure: (hl) => { highlighted = hl; },
     });
 
     controller.mount(dom.root);
-    controller.setFacts(new Map([
-      ['0000000000000001', { id: '0000000000000001', statement: 'Base Lemma' }],
-      ['0000000000000002', { id: '0000000000000002', statement: 'Theta Rigidity Theorem' }],
-    ]));
     await controller.refresh('project-unfinished');
 
-    // Verify v2.2 paused banner & button states (extract + promote-canonical enabled; Phase 2 refine disabled)
-    assert.match(dom.root.allText(), /非运行中项目/);
-    const extractBtn = dom.root.findAll((n) => n.dataset?.action === 'extract')[0];
-    const promoteBtn = dom.root.findAll((n) => n.dataset?.action === 'promote-canonical')[0];
-    const refineBtn = dom.root.findAll((n) => n.dataset?.action === 'start-refinement')[0];
-    assert.equal(extractBtn.disabled, false, 'Extract button must be enabled on paused projects');
-    assert.equal(promoteBtn.disabled, false, 'v2.2: promote canonical toggle must be enabled on paused projects');
-    assert.equal(refineBtn.disabled, true, 'Start refinement button stays disabled until Phase 2');
+    // Strictly read-only: ZERO forms/inputs/textareas/selects and ZERO mutation buttons!
+    assert.match(dom.root.allText(), /只读观测面板/);
+    assert.equal(dom.root.findAll((n) => ['FORM', 'INPUT', 'TEXTAREA', 'SELECT'].includes(n.tagName)).length, 0);
+    assert.equal(dom.root.findAll((n) => ['extract', 'promote-canonical', 'start-refinement', 'switch-version', 'switch-family-version'].includes(n.dataset?.action)).length, 0);
 
-    // Select a root fact and trigger extraction -> must submit independent_result and highlight closure
-    controller.toggleRoot('0000000000000002');
-    const latestExtractBtn = dom.root.findAll((n) => n.dataset?.action === 'extract')[0];
-    await latestExtractBtn.onclick();
-    assert.equal(extractedPayloads.length, 1);
-    assert.equal(extractedPayloads[0].artifactKind, 'independent_result');
-    assert.deepEqual(extractedPayloads[0].rootFactIds, ['0000000000000002']);
-    assert.equal(highlighted?.artifactId, 'pa-abcdef012345');
-    assert.equal(highlighted?.mode, 'highlight');
+    // Exposes full copyable artifactId
+    const idCode = dom.root.findAll((n) => n.tagName === 'CODE' && n.dataset?.artifactId === 'pa-abcdef012345')[0];
+    assert.ok(idCode, 'Card must display full copyable artifactId');
     assert.equal(emitted?.artifacts?.length, 1);
 
-    // Toggle "仅看闭包" (isolate mode) and back to full graph
+    // Toggle "高亮闭包" -> "仅看闭包" -> "返回全图"
+    const hlBtn = dom.root.findAll((n) => n.dataset?.action === 'highlight-closure')[0];
+    assert.ok(hlBtn);
+    hlBtn.onclick();
+    assert.equal(highlighted?.artifactId, 'pa-abcdef012345');
+    assert.equal(highlighted?.mode, 'highlight');
+
     const isoBtn = dom.root.findAll((n) => n.dataset?.action === 'isolate-closure')[0];
     assert.ok(isoBtn, 'Isolate closure button must be rendered on artifact cards');
     isoBtn.onclick();
@@ -401,6 +382,13 @@ test('Phase 1D UI controller: unfinished project exposes independent extraction 
     assert.equal(backBtn.textContent, '返回全图');
     backBtn.onclick();
     assert.equal(highlighted, null, 'Clicking 返回全图 must clear isolated closure view');
+
+    // Read-only ZIP export still works cleanly
+    const expBtn = dom.root.findAll((n) => n.dataset?.action === 'export-zip')[0];
+    assert.ok(expBtn);
+    await expBtn.onclick();
+    assert.equal(savedFiles.length, 1);
+    assert.equal(postCalls.length, 0, 'Read-only panel must NEVER issue POST mutations');
 
     controller.dispose();
   } finally {
@@ -469,13 +457,13 @@ test('Phase 1D UI math rendering: normalizeInlineLatex wraps bare commands while
   }
 });
 
-test('Phase 1D UI UX fixes: inline two-step version switch (no window.confirm) + goal_proof auto-prefill & multi-theorem concludingFactId selector', async () => {
+test('Phase 1D UI read-only multi-version view: renders Canonical/version badges & full IDs with ZERO write controls', async () => {
   const dom = installFakeDom();
   try {
-    const restoreCalls = [];
     const controller = createProofArtifactsController({
       fetchApi: async (url, init) => {
-        if (url === `${PREFIX}/api/proof-artifacts` && (!init || init.method === 'GET')) {
+        assert.equal(init?.method || 'GET', 'GET', 'Read-only panel must only issue GET requests');
+        if (url === `${PREFIX}/api/proof-artifacts`) {
           return {
             ok: true,
             status: 200,
@@ -489,6 +477,7 @@ test('Phase 1D UI UX fixes: inline two-step version switch (no window.confirm) +
                   artifactFamilyId: 'goal-proof',
                   projectId: 'project-mayer',
                   artifactKind: 'goal_proof',
+                  coversOriginalGoal: true,
                   displayVersion: 'v1.1',
                   title: 'Mayer v1.1',
                   targetStatement: 'Main Theorem 2',
@@ -508,6 +497,7 @@ test('Phase 1D UI UX fixes: inline two-step version switch (no window.confirm) +
                   artifactFamilyId: 'goal-proof',
                   projectId: 'project-mayer',
                   artifactKind: 'goal_proof',
+                  coversOriginalGoal: true,
                   displayVersion: 'v1.0',
                   title: 'Mayer v1.0',
                   targetStatement: 'Main Theorem 1',
@@ -535,41 +525,21 @@ test('Phase 1D UI UX fixes: inline two-step version switch (no window.confirm) +
             }),
           };
         }
-        if (url === `${PREFIX}/api/proof-artifacts/pa-bbbbbbbbbbbb/restore` && init?.method === 'POST') {
-          restoreCalls.push(JSON.parse(init.body));
-          return { ok: true, status: 200, json: async () => ({ canonicalArtifactId: 'pa-bbbbbbbbbbbb' }) };
-        }
         return { ok: false, status: 404, json: async () => ({}) };
       },
     });
 
     controller.mount(dom.root);
-    controller.setFacts(new Map([
-      ['0000000000000001', { id: '0000000000000001', statement: 'Main Theorem 1' }],
-      ['0000000000000002', { id: '0000000000000002', statement: 'Main Theorem 2' }],
-    ]), ['0000000000000001', '0000000000000002']);
     await controller.refresh('project-mayer');
 
-    // 1) Switching artifactKind to goal_proof auto-prefills both completion facts and renders concludingFactId selector
-    const kindSelect = dom.root.findAll((n) => n.dataset?.field === 'artifact-kind')[0];
-    kindSelect.value = 'goal_proof';
-    kindSelect.onchange();
-    assert.deepEqual(controller.getState().selectedRoots, ['0000000000000001', '0000000000000002']);
-    const concSelect = dom.root.findAll((n) => n.dataset?.field === 'concluding-fact')[0];
-    assert.ok(concSelect, 'Multi-theorem goal_proof must show concludingFactId selector');
-
-    // 2) Clicking "设为规范版" on v1.1 opens inline confirmation bar (works without window.confirm)
-    const switchBtns = dom.root.findAll((n) => n.dataset?.action === 'switch-version');
-    assert.equal(switchBtns[0].textContent, '设为规范版');
-    assert.equal(switchBtns[0].disabled, false);
-    assert.equal(switchBtns[1].textContent, '已是规范版');
-    assert.equal(switchBtns[1].disabled, true);
-
-    switchBtns[0].onclick();
-    const confirmBtn = dom.root.findAll((n) => n.dataset?.action === 'confirm-switch-version')[0];
-    assert.ok(confirmBtn, 'Inline confirmation button must appear after clicking 设为规范版');
-    await confirmBtn.onclick();
-    assert.deepEqual(restoreCalls, [{ confirm: true, target: 'canonical' }]);
+    // Renders both versions, Canonical badge, copyable IDs, and ZERO forms/mutation controls
+    const fullText = dom.root.allText();
+    assert.ok(fullText.includes('Mayer v1.1'));
+    assert.ok(fullText.includes('Mayer v1.0'));
+    assert.ok(fullText.includes('★ Canonical'));
+    assert.equal(dom.root.findAll((n) => ['FORM', 'INPUT', 'TEXTAREA', 'SELECT'].includes(n.tagName)).length, 0);
+    assert.equal(dom.root.findAll((n) => n.dataset?.action === 'switch-version').length, 0);
+    assert.equal(dom.root.findAll((n) => n.tagName === 'CODE' && Boolean(n.dataset?.artifactId)).length, 2);
 
     controller.dispose();
   } finally {

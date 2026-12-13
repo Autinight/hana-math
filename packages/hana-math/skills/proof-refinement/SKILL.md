@@ -1,6 +1,6 @@
 ---
 name: proof-refinement
-description: Run isolated, reversible Proof Refinement workflows on non-active Hana Math projects using start_refinement, submit_refinement_review, and math_proof_refinement. Use whenever the user asks to simplify a proof, bypass an intermediate lemma, consolidate lemmas, rebuild a proof chain, inspect refinement branches/tasks, or submit a candidate refined proof for dashboard review.
+description: Run isolated, reversible Proof Refinement workflows on non-active Hana Math projects using start_refinement, submit_refinement_review, decide_refinement_review, and math_proof_refinement. Use whenever the user asks to simplify a proof, bypass an intermediate lemma, consolidate lemmas, rebuild a proof chain, inspect refinement branches/tasks, submit a candidate refined proof for review, or finalize a creator-confirmed merge/alternative decision.
 ---
 
 # Hana Math Proof Refinement 证明精炼操作指南
@@ -19,9 +19,10 @@ Proof Refinement 用于在**不修改原 Goal、不污染原 Global Memory、不
 8. **运行隔离精炼 Worker**：由 `start_refinement` 或 `math_proof_refinement`（`run_worker`）启动隔离 Worker。新证明必须经独立 Verifier 严格验证后才可入图；验证审计独立落盘于分支目录，原项目 Global Memory 保持零写入。
 9. **检查候选事实与无环性**：等待 Worker 交卷并确认全部新事实已通过 Verifier 验证，且未引入循环依赖或未确认的新假设。
 10. **预检并提交候选审核（`review_ready`）**：调用 `submit_refinement_review`（或 `math_proof_refinement` 的 `prepare_review`），传入候选根事实 `candidateRootFactIds`（多根 `goal_proof` 须准确指定 `concludingFactId`，存在节点替换时传入 `replacementMap`）。后端在进入 `review_ready` 前会完整执行同源 `evaluateGoalCoveragePreflight`、全联合图防环、`forbid`/`preserve` 传递检查与 Diff 计算，并生成不可篡改的 `reviewId` 与 `reviewDigest`。
-11. **看板人工确认边界（不可逾越的硬红线）**：
-    - **任何 Agent 与工具均禁止自动合并、自动切版或修改 Canonical Pointer**（调用 `task_transition` 传入 `merged` / `saved_alternative` 会被后端硬拒绝 `REFINEMENT_MERGE_REQUIRES_USER_APPROVAL`）。
-    - 提交审核成功后，向用户简洁汇报 `reviewId`、精简指标（`metrics`、`prunedCount`）与核心数学变化，引导用户在左侧 **Σ「研究看板」→「Proof Refinement」** 审阅 Proof Diff 与自然精简列表，并由用户亲自点击 **Merge & Promote（合并并提升规范版）** 或 **Save Alternative（另存备选版本）**。
+11. **创建者显式确认边界（看板纯只读、全部变更归 Agent）**：
+    - **项目内部自主角色（Main / Worker）与 `math_proof_refinement` 工具严禁自动合并、自动切版或修改 Canonical Pointer**（调用 `task_transition` 传入 `merged` / `saved_alternative` 会被后端硬拒绝 `REFINEMENT_MERGE_REQUIRES_USER_APPROVAL`）。
+    - 左侧 **Σ「研究看板」→「Proof Refinement」** 仅提供只读观测（Proof Diff、自然精简列表与 Refinement Graph 叠加），不放写表单或操作按钮。
+    - 提交审核成功后，向用户简洁汇报 `reviewId`、精简指标（`metrics`、`prunedCount`）与核心数学变化；**获得用户明确授权后**，在创建者会话中调用 `decide_refinement_review`（携带 `confirm: true` 与精确 `reviewId`）执行 `merge_promote`（合并并提升规范版）、`save_alternative`（另存备选版本）、`continue`、`pause` 或 `abandon`。
     - 最终合并时后端会在锁内重新校验 `reviewDigest`、实时 Core 闭包、撤销状态与谱系基线，确保用户确认的版本与实际发布的版本逐比特一致。
 
 ## 高层标准调用示例
@@ -58,7 +59,20 @@ Worker 产出已验证候选事实后（示例中的 `d0fb9ec26403982b` 为 Pyth
 }
 ```
 - 成功返回 `status: "review_ready"`、`reviewId`、`reviewDigest` 与 `requiresUserApproval: true`。
-- 随后必须停下来等待用户在看板亲自确认，切勿尝试绕过审核。
+- 向用户汇报 `reviewId` 与 Proof Diff 指标并获得显式授权后，在创建者对话中调用 `decide_refinement_review` 执行最终决议（`merge_promote` / `save_alternative` / `abandon` 必须传 `confirm: true`，其中前两者须绑定精确 `reviewId`）：
+```json
+{
+  "projectId": "project-example-001",
+  "taskId": "rt-0123456789ab",
+  "decision": "pause",
+  "reviewId": null,
+  "reviewDigest": null,
+  "promoteCanonical": null,
+  "confirm": null,
+  "reason": "Pause pending user review of the proof diff.",
+  "detail": "summary"
+}
+```
 
 ### 3. 底层精细查询示例（分页与字段裁剪）
 

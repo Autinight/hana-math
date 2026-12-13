@@ -1041,17 +1041,6 @@ function renderFactDetail(binding, f, { loading = false, error = false } = {}) {
   if (isCompletion) head.appendChild(el('span', 'tag completion-tag', '★ 主定理结果'));
   if (isSeed) head.appendChild(el('span', 'tag seed-tag', 'mounted seed'));
   if (imp) head.appendChild(el('span', 'tag import-tag', `${imp.mode} import`));
-  if (binding.proofArtifacts) {
-    const selectedRoot = binding.proofArtifacts.isRootSelected?.(f.id) === true;
-    const pickBtn = el('button', `pa-pick-root-btn${selectedRoot ? ' is-selected' : ''}`, selectedRoot ? '✓ 已选目标结论' : '+ 选为目标结论');
-    pickBtn.type = 'button';
-    pickBtn.onclick = () => {
-      if (current !== binding) return;
-      binding.proofArtifacts.toggleRoot(f.id);
-      renderFactDetail(binding, f, { loading, error });
-    };
-    head.appendChild(pickBtn);
-  }
   d.appendChild(head);
   if (f.author || f.problem_id) d.appendChild(el('div', 'muted', `${f.author || '?'} · ${f.problem_id || ''}`));
   if (isSeed && binding.provenance?.parentProjectId) {
@@ -1773,14 +1762,6 @@ export function mountWorkspaceDashboard(onSelect, { fetchFact, selectProject, pr
     }
     renderGraphViewModeControls(binding);
     if (binding.graphData && binding.tab === 'graph') renderGraph(binding, binding.graphData);
-  }, openRefinementForArtifact(artifact) {
-    if (current !== binding || !proofRefinement) return;
-    binding.proofPanelOpen = false;
-    binding.refinementPanelOpen = true;
-    syncSidePanels(binding);
-    proofRefinement.prefillBranchFromArtifact?.(artifact);
-    renderGraphViewModeControls(binding);
-    if (binding.scope?.projectId) void proofRefinement.refresh(binding.scope.projectId);
   }, getTab, dispose() {
     if (current !== binding) return;
     lastProofRefreshProjectId = null;

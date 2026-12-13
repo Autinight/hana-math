@@ -8,7 +8,7 @@
 | **Agent 接口工程重构（已落地）** | [Agent 接口工程重构设计方案](design/agent-interface-refactor.md) | **v1.1 Frozen Wave 1–3 全部收口**：统一数据兼容、合并预检同源、崩溃级写幂等、五分类可恢复错误、ActionRegistry、3 个窄面高层工具、4 套官方 Skill 与脱敏工具质量可观测 |
 | **证明管理与精炼（已落地）** | [Proof Management & Refinement 设计方案](design/proof-refinement.md) | **v2.2 Frozen Phase 1–4 全部签字放行**：`Proof Artifact`、闭包精炼、安全替代合并与 Paper 固定绑定 |
 | 全局数学发现与研究机会管理（草案） | [Research Horizons（暂定）](design/research-horizons.md) | V1.0 Draft：跨项目发现沉淀与候选新课题孵化，未实施、未排期 |
-| 路线图 | [路线图](roadmap.md) | 当前基线（`v1.0.27` · Project Succession & Derivation v1.1 收官）、远期规划与已落地阶段总览 |
+| 路线图 | [路线图](roadmap.md) | 当前基线（`v1.0.28` · 看板全只读 + 全量 Agent 编排）、远期规划与已落地阶段总览 |
 | 开发与验证 | [开发说明](development.md) | 本地依赖、测试命令、离线 IPC 归档、打包核验与核心代码入口 |
 | 原生化与零报错（已落地） | [原生化、契约精简与零工具报错方案](design/native-contracts-and-zero-error-tools.md) | 彻底去 Danus、契约 10× 精简、按角色拆工具与统一归一化零报错层 |
 | `plan` 退场（已落地） | [`plan` 退场与 `subgoal` 统一重构方案](design/plan-retirement-and-subgoal-unification.md) | Clean-Slate 移除 `plan` 频道与冗余 Skill、三层强校验 `links.subgoal` |

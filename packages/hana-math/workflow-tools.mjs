@@ -215,6 +215,48 @@ const FORK_PROJECT_FROM_PROOF_RAW_SCHEMA = {
 
 const FORK_PROJECT_FROM_PROOF_STRICT_SCHEMA = strictifyJsonSchema(FORK_PROJECT_FROM_PROOF_RAW_SCHEMA);
 
+const MANAGE_PROOF_ARTIFACT_RAW_SCHEMA = {
+  type: 'object',
+  additionalProperties: false,
+  required: ['action', 'projectId'],
+  properties: {
+    action: { type: 'string', enum: ['list', 'get', 'extract', 'restore'] },
+    projectId: { type: 'string', minLength: 1, maxLength: 96, pattern: SHORT_ID_PATTERN },
+    artifactId: { type: 'string', minLength: 1, maxLength: 96, pattern: SHORT_ID_PATTERN },
+    rootFactIds: { type: 'array', minItems: 1, maxItems: 64, items: { type: 'string', pattern: FID_PATTERN } },
+    artifactKind: { type: 'string', enum: ['independent_result', 'goal_proof'] },
+    targetStatement: { type: 'string', minLength: 1, maxLength: 16384 },
+    title: { type: 'string', minLength: 1, maxLength: 160 },
+    concludingFactId: { type: 'string', pattern: FID_PATTERN },
+    artifactFamilyId: { type: 'string', minLength: 1, maxLength: 96, pattern: SHORT_ID_PATTERN },
+    setCanonical: { type: 'boolean' },
+    target: { type: 'string', enum: ['canonical', 'family'] },
+    confirm: { type: 'boolean' },
+    detail: { type: 'string', enum: ['summary', 'full'] },
+  },
+};
+
+const MANAGE_PROOF_ARTIFACT_STRICT_SCHEMA = strictifyJsonSchema(MANAGE_PROOF_ARTIFACT_RAW_SCHEMA);
+
+const DECIDE_REFINEMENT_REVIEW_RAW_SCHEMA = {
+  type: 'object',
+  additionalProperties: false,
+  required: ['projectId', 'taskId', 'decision'],
+  properties: {
+    projectId: { type: 'string', minLength: 1, maxLength: 96, pattern: SHORT_ID_PATTERN },
+    taskId: { type: 'string', minLength: 1, maxLength: 96, pattern: SHORT_ID_PATTERN },
+    decision: { type: 'string', enum: ['merge_promote', 'save_alternative', 'continue', 'pause', 'abandon'] },
+    reviewId: { type: 'string', minLength: 1, maxLength: 96, pattern: SHORT_ID_PATTERN },
+    reviewDigest: { type: 'string', pattern: '^[a-f0-9]{64}$' },
+    promoteCanonical: { type: 'boolean' },
+    confirm: { type: 'boolean' },
+    reason: { type: 'string', minLength: 1, maxLength: 2048 },
+    detail: { type: 'string', enum: ['summary', 'full'] },
+  },
+};
+
+const DECIDE_REFINEMENT_REVIEW_STRICT_SCHEMA = strictifyJsonSchema(DECIDE_REFINEMENT_REVIEW_RAW_SCHEMA);
+
 async function resolveProjectIdFromService(projects, rawProjectId, ctx) {
   let listed = null;
   if (typeof projects?.list === 'function') {
@@ -393,7 +435,7 @@ export function buildWorkflowToolDefinitions({ projects, proofArtifacts = projec
     },
     {
       name: 'submit_refinement_review',
-      description: 'Preflight candidate proof closure and submit for dashboard review.',
+      description: 'Preflight candidate proof closure and prepare review for creator approval.',
       rawSchema: SUBMIT_REFINEMENT_REVIEW_RAW_SCHEMA,
       parameters: strictifyJsonSchema(SUBMIT_REFINEMENT_REVIEW_RAW_SCHEMA),
       execute: async (rawArgs, explicitCtx) => {
@@ -604,11 +646,151 @@ export function buildWorkflowToolDefinitions({ projects, proofArtifacts = projec
         }
       },
     },
+    {
+      name: 'manage_proof_artifact',
+      description: 'List, get, extract, or switch Canonical/family Proof Artifacts.',
+      rawSchema: MANAGE_PROOF_ARTIFACT_RAW_SCHEMA,
+      parameters: MANAGE_PROOF_ARTIFACT_STRICT_SCHEMA,
+      execute: async (rawArgs, explicitCtx) => {
+        const { input, ctx } = unpackInvocation(rawArgs, explicitCtx);
+        let cleaned = null;
+        let resolvedArgs = null;
+        try {
+          assertNoSpoofKeys(input);
+          const strictRes = validateStrictJsonSchemaValue(input, MANAGE_PROOF_ARTIFACT_STRICT_SCHEMA, 'manage_proof_artifact');
+          check(strictRes.ok, 'WORKFLOW_INVALID_INPUT', strictRes.error || 'Arguments failed strict schema validation.');
+          cleaned = validateAgainstRawSchema(input, MANAGE_PROOF_ARTIFACT_RAW_SCHEMA, {
+            fieldPath: 'manage_proof_artifact',
+            errorCode: 'WORKFLOW_INVALID_INPUT',
+          });
+          resolvedArgs = { ...cleaned };
+          check(projects && typeof projects.manageProofArtifact === 'function',
+            'WORKFLOW_UNAVAILABLE', 'Proof Artifact management service unavailable');
+
+          const projectId = await resolveProjectIdFromService(projects, cleaned.projectId, ctx);
+          resolvedArgs.projectId = projectId;
+
+          let resolvedArtifactId = null;
+          if (cleaned.action === 'get' || cleaned.action === 'restore') {
+            check(typeof cleaned.artifactId === 'string' && cleaned.artifactId.length > 0,
+              'WORKFLOW_INVALID_INPUT', `artifactId is required for action "${cleaned.action}".`);
+            const listed = await projects.manageProofArtifact({ action: 'list', projectId }, ctx);
+            resolvedArtifactId = resolveShortId(
+              cleaned.artifactId,
+              (listed?.artifacts || []).map((a) => a.artifactId),
+              { entityType: 'artifact' },
+            ).id;
+            resolvedArgs.artifactId = resolvedArtifactId;
+          }
+          if (cleaned.action === 'extract') {
+            check(Array.isArray(cleaned.rootFactIds) && cleaned.rootFactIds.length > 0,
+              'WORKFLOW_INVALID_INPUT', 'rootFactIds is required for action "extract".');
+            check(typeof cleaned.artifactKind === 'string' && cleaned.artifactKind.length > 0,
+              'WORKFLOW_INVALID_INPUT', 'artifactKind is required for action "extract".');
+            check(typeof cleaned.targetStatement === 'string' && cleaned.targetStatement.trim().length > 0,
+              'WORKFLOW_INVALID_INPUT', 'targetStatement is required for action "extract".');
+          }
+          if (cleaned.action === 'restore') {
+            check(cleaned.confirm === true, 'PROOF_RESTORE_CONFIRMATION_REQUIRED',
+              'Switching Proof Artifact pointers requires explicit user confirmation (confirm: true).');
+          }
+
+          const res = await projects.manageProofArtifact({
+            action: cleaned.action,
+            projectId,
+            ...(resolvedArtifactId ? { artifactId: resolvedArtifactId } : {}),
+            ...(cleaned.rootFactIds ? { rootFactIds: cleaned.rootFactIds } : {}),
+            ...(cleaned.artifactKind ? { artifactKind: cleaned.artifactKind } : {}),
+            ...(cleaned.targetStatement ? { targetStatement: cleaned.targetStatement } : {}),
+            ...(cleaned.title ? { title: cleaned.title } : {}),
+            ...(cleaned.concludingFactId ? { concludingFactId: cleaned.concludingFactId } : {}),
+            ...(cleaned.artifactFamilyId ? { artifactFamilyId: cleaned.artifactFamilyId } : {}),
+            ...(cleaned.setCanonical !== undefined ? { setCanonical: cleaned.setCanonical } : {}),
+            ...(cleaned.target ? { target: cleaned.target } : {}),
+            ...(cleaned.confirm !== undefined ? { confirm: cleaned.confirm } : {}),
+          }, ctx);
+
+          const fullResult = {
+            ok: true,
+            action: cleaned.action,
+            projectId,
+            ...res,
+          };
+          return reply(summarizeWorkflowResult('manage_proof_artifact', fullResult, cleaned.detail || 'summary'));
+        } catch (err) {
+          return workflowErrorReply(err, resolvedArgs || cleaned || input);
+        }
+      },
+    },
+    {
+      name: 'decide_refinement_review',
+      description: 'Creator-only decision on a refinement review (merge_promote, save_alternative, continue, pause, abandon).',
+      rawSchema: DECIDE_REFINEMENT_REVIEW_RAW_SCHEMA,
+      parameters: DECIDE_REFINEMENT_REVIEW_STRICT_SCHEMA,
+      execute: async (rawArgs, explicitCtx) => {
+        const { input, ctx } = unpackInvocation(rawArgs, explicitCtx);
+        let cleaned = null;
+        let resolvedArgs = null;
+        try {
+          assertNoSpoofKeys(input);
+          const strictRes = validateStrictJsonSchemaValue(input, DECIDE_REFINEMENT_REVIEW_STRICT_SCHEMA, 'decide_refinement_review');
+          check(strictRes.ok, 'WORKFLOW_INVALID_INPUT', strictRes.error || 'Arguments failed strict schema validation.');
+          cleaned = validateAgainstRawSchema(input, DECIDE_REFINEMENT_REVIEW_RAW_SCHEMA, {
+            fieldPath: 'decide_refinement_review',
+            errorCode: 'WORKFLOW_INVALID_INPUT',
+          });
+          resolvedArgs = { ...cleaned };
+          check(projects && typeof projects.decideRefinementReview === 'function',
+            'WORKFLOW_UNAVAILABLE', 'Refinement review decision service unavailable');
+
+          const projectId = await resolveProjectIdFromService(projects, cleaned.projectId, ctx);
+          resolvedArgs.projectId = projectId;
+
+          let resolvedTaskId = cleaned.taskId;
+          if (typeof projects.refinement === 'function') {
+            const tasksRes = await projects.refinement({ action: 'task_list', projectId }, ctx);
+            resolvedTaskId = resolveShortId(
+              cleaned.taskId,
+              (tasksRes?.tasks || []).map((t) => t.taskId),
+              { entityType: 'task' },
+            ).id;
+          }
+          resolvedArgs.taskId = resolvedTaskId;
+
+          if (['merge_promote', 'save_alternative', 'abandon'].includes(cleaned.decision)) {
+            check(cleaned.confirm === true, 'REFINEMENT_DECISION_CONFIRMATION_REQUIRED',
+              `decision="${cleaned.decision}" requires explicit user confirmation (confirm: true).`);
+          }
+
+          const res = await projects.decideRefinementReview({
+            projectId,
+            taskId: resolvedTaskId,
+            decision: cleaned.decision,
+            ...(cleaned.reviewId ? { reviewId: cleaned.reviewId } : {}),
+            ...(cleaned.reviewDigest ? { reviewDigest: cleaned.reviewDigest } : {}),
+            ...(cleaned.promoteCanonical !== undefined ? { promoteCanonical: cleaned.promoteCanonical } : {}),
+            ...(cleaned.confirm !== undefined ? { confirm: cleaned.confirm } : {}),
+            ...(cleaned.reason ? { reason: cleaned.reason } : {}),
+          }, ctx);
+
+          const fullResult = {
+            ok: true,
+            projectId,
+            taskId: resolvedTaskId,
+            decision: cleaned.decision,
+            ...res,
+          };
+          return reply(summarizeWorkflowResult('decide_refinement_review', fullResult, cleaned.detail || 'summary'));
+        } catch (err) {
+          return workflowErrorReply(err, resolvedArgs || cleaned || input);
+        }
+      },
+    },
   ];
   return defs.map(({ rawSchema: _raw, ...pub }) => pub);
 }
 
-/** Register the 4 narrow workflow tools on sdk.tools, returning an async disposer. */
+/** Register the 6 narrow workflow tools on sdk.tools, returning an async disposer. */
 export async function registerWorkflowTools(sdk, { projects, proofArtifacts = projects?.proofArtifacts, papers } = {}) {
   const defs = buildWorkflowToolDefinitions({ projects, proofArtifacts, papers });
   const receipts = [];

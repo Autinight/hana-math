@@ -119,7 +119,6 @@ export function startDashboard(hana, { request, documentPreview = false, livePre
           proofRefinement?.setArtifacts?.(paState?.artifacts || []);
         },
         onHighlightClosure: (hl) => workspace?.setHighlightClosure?.(hl),
-        onStartRefinement: (artifact) => workspace?.openRefinementForArtifact?.(artifact),
       })
       : null;
     proofRefinement = apiFetch
@@ -128,10 +127,6 @@ export function startDashboard(hana, { request, documentPreview = false, livePre
         renderMath: renderMarkdownMath,
         onStateChange: (prState) => workspace?.setRefinementState?.(prState),
         onOverlayChange: (overlay) => workspace?.setRefinementOverlay?.(overlay),
-        onArtifactsChanged: () => {
-          const pid = proofArtifacts?.getState?.()?.projectId;
-          if (pid) void proofArtifacts.refresh(pid);
-        },
       })
       : null;
     workspace = mountWorkspaceDashboard((tab, channel) => monitor?.select(tab, channel), {

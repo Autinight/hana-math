@@ -1,6 +1,6 @@
 ---
 name: proof-artifacts
-description: Understand, manage, and build papers from first-class immutable Hana Math Proof Artifacts (Cl_V(R_V)) using create_paper_from_artifact and the Research Dashboard. Use whenever the user asks about Proof Artifacts, Canonical Proof pointers, independent results, proof closure extraction, ZIP export, or starting a paper from a pinned Proof Artifact.
+description: Understand, extract, switch, fork, and build papers from first-class immutable Hana Math Proof Artifacts (Cl_V(R_V)) using manage_proof_artifact, create_paper_from_artifact, and fork_project_from_proof. Use whenever the user asks about Proof Artifacts, Canonical Proof pointers, independent results, proof closure extraction, ZIP export, or starting a paper or new project from a pinned Proof Artifact.
 ---
 
 # Hana Math Proof Artifacts 证明成果操作指南
@@ -19,13 +19,32 @@ Proof Artifact（证明成果）是 Hana Math 中独立于研究历史的第一�
 每份 Proof Artifact 的三项属性相互解耦：
 
 - **数学可靠性（Verified）**：由不可变 `validationSnapshot` 与实时动态计算的 `currentValidity` 共同表达。所有依赖事实必须已通过 Verifier 验证；若源项目某前置事实后续被撤销，`currentValidity.status` 会实时变为 `invalid`（原快照与 `contentHash` 永久保留不篡改）。
-- **规范维护指针（`isCanonical`）**：研究者当前选定的主要维护版本（可指向 `goal_proof` 或暂停/运行中项目提取的 `independent_result`）。切换规范指针须由用户在看板显式确认。
+- **规范维护指针（`isCanonical`）**：研究者当前选定的主要维护版本（可指向 `goal_proof` 或暂停/运行中项目提取的 `independent_result`）。切换规范指针由用户在对话中明确确认后，经创建者专属工具 `manage_proof_artifact`（`action: "restore"`, `confirm: true`）执行。
 - **原目标覆盖（`coversOriginalGoal`）**：是否完整覆盖项目最初提出的 Goal（`independent_result` 恒为 `false`，且绝不修改原 Goal 状态）。
 
-## 看板提取、版本管理与物理导出
+## 看板只读观测与 Agent 专属工具（`manage_proof_artifact`）
 
-- 在左侧 **Σ「研究看板」→「Proof Artifacts」** 面板中，用户可从已完成或未完成项目提取 `independent_result` 或 `goal_proof`，执行「仅看闭包」高亮、独立谱系（`artifactFamilyId`）版本回退、切换 Canonical Pointer 以及导出离线可审计 `.zip` 证明包。
+- 左侧 **Σ「研究看板」→「Proof Artifacts」** 面板严格保持**纯只读观测**：仅提供成果列表浏览、闭包高亮 /「仅看闭包」隔离布局与离线 `.zip` 证明包导出，不放置写表单或修改按钮。
 - 导出包内含 `MANIFEST.json`、`PROVENANCE.json`、完整 Markdown/TeX 证明文件与全部 SHA-256 摘要，脱离源研究项目仍可独立核验。
+- 提取新证明闭包（`extract`）、查看列表/详情（`list` / `get`）以及切换 Canonical / 谱系版本（`restore`，须经用户确认后传 `confirm: true`）统一在对话中通过 `manage_proof_artifact` 完成：
+
+```json
+{
+  "action": "extract",
+  "projectId": "project-example-001",
+  "artifactId": null,
+  "rootFactIds": ["d0fb9ec26403982b"],
+  "artifactKind": "independent_result",
+  "targetStatement": "Main Theorem on Synthetic Domain.",
+  "title": "Extracted Independent Theorem",
+  "concludingFactId": null,
+  "artifactFamilyId": null,
+  "setCanonical": false,
+  "target": null,
+  "confirm": null,
+  "detail": "summary"
+}
+```
 
 ## 从 Proof Artifact 一键创建 Paper Studio 论文工作区
 

@@ -948,9 +948,17 @@ test('Wave 2A+2C: workflow tools satisfy narrow recursive Strict Schema, work th
     'submit_refinement_review',
     'create_paper_from_artifact',
     'fork_project_from_proof',
+    'manage_proof_artifact',
+    'decide_refinement_review',
   ]);
   for (const def of defs) {
-    const cap = def.name === 'fork_project_from_proof' ? 11 : 7;
+    const cap = def.name === 'manage_proof_artifact'
+      ? 13
+      : def.name === 'fork_project_from_proof'
+        ? 11
+        : def.name === 'decide_refinement_review'
+          ? 9
+          : 7;
     assert.ok(Object.keys(def.parameters.properties).length <= cap, `${def.name} must stay narrow (<= ${cap} params)`);
     checkRecursiveStrict(def.parameters, def.name);
   }
@@ -991,12 +999,13 @@ test('Wave 2A+2C: workflow tools satisfy narrow recursive Strict Schema, work th
   assert.equal(proxyRes.isError ?? false, false, `index.js delegate Proxy failed: ${JSON.stringify(proxyRes.details)}`);
   assert.equal(proxyRes.details.artifactId, env.baseArtifactId);
 
-  // Verify 2C: proof-refinement Skill covers the 11-step workflow & explicit Dashboard confirmation boundary
+  // Verify 2C: proof-refinement Skill covers the 11-step workflow & explicit creator confirmation boundary
   const refSkill = fs.readFileSync(path.join(PKG_ROOT, 'skills', 'proof-refinement', 'SKILL.md'), 'utf8');
-  assert.match(refSkill, /11\.\s*\*\*看板人工确认边界/);
+  assert.match(refSkill, /11\.\s*\*\*创建者显式确认边界/);
   assert.match(refSkill, /REFINEMENT_MERGE_REQUIRES_USER_APPROVAL/);
   assert.match(refSkill, /start_refinement/);
   assert.match(refSkill, /submit_refinement_review/);
+  assert.match(refSkill, /decide_refinement_review/);
 
   // Verify summarizeWorkflowResult fallback
   assert.deepEqual(summarizeWorkflowResult('unknown', { a: 1 }, 'summary'), { a: 1 });

@@ -1,9 +1,6 @@
-// Proof Artifacts Panel UI controller (Phase 1D).
-// Available on BOTH unfinished and completed projects inside the Workspace Dashboard:
-// - Unfinished projects: extract, inspect, highlight closure, and export independent_result;
-//   clearly disables goal_proof extraction, canonical promotion, and Proof Refinement.
-// - Completed projects: full support for independent_result + goal_proof, canonical view,
-//   version history with immutable validationSnapshot vs live currentValidity, export & confirmed restore.
+// Proof Artifacts Panel UI controller — strictly read-only observation, closure visualization & ZIP export.
+// All mutations (extract, switch Canonical/family version, start refinement) are executed by Agent in chat
+// via `manage_proof_artifact` and `start_refinement`.
 'use strict';
 
 const PREFIX = '/workspace-monitor/api/proof-artifacts';
@@ -59,7 +56,6 @@ function safeMathPreview(text, maxChars = 280) {
   const s = String(text ?? '').trim();
   if (s.length <= maxChars) return s;
   let cut = s.slice(0, maxChars);
-  // If we cut inside an unclosed inline `$`, roll back before that `$`.
   const unescapedDollars = (cut.match(/(?<!\\)\$/g) || []).length;
   if (unescapedDollars % 2 === 1) {
     const lastDollar = cut.lastIndexOf('$');
@@ -74,7 +70,6 @@ export function createProofArtifactsController({
   renderMath = null,
   onStateChange = () => {},
   onHighlightClosure = () => {},
-  onStartRefinement = null,
 } = {}) {
   let state = {
     projectId: null,
@@ -86,6 +81,7 @@ export function createProofArtifactsController({
     artifacts: [],
     permissions: {
       projectState: 'unknown',
+      isSuperseded: false,
       isCompleted: false,
       isActiveGoal: false,
       canExtractIndependent: true,
@@ -94,64 +90,12 @@ export function createProofArtifactsController({
       canRefine: true,
       completionFactIds: [],
     },
-    selectedRoots: [],
     highlightedArtifactId: null,
     closureViewMode: null, // null | 'highlight' | 'isolate'
-    pendingConfirm: null, // { artifactId, target: 'canonical' | 'family' }
-  };
-  let formDraft = {
-    artifactKind: 'independent_result',
-    artifactFamilyId: '',
-    targetStatement: '',
-    targetStatementAuto: true,
-    title: '',
-    setCanonical: false,
-    concludingFactId: null,
   };
   let hostEl = null;
-  let factsMap = new Map();
-  let graphCompletionFactIds = [];
   let refreshToken = 0;
   let disposed = false;
-
-  function effectiveCompletionFactIds() {
-    const fromPerms = Array.isArray(state.permissions?.completionFactIds) ? state.permissions.completionFactIds : [];
-    return fromPerms.length > 0 ? fromPerms : graphCompletionFactIds;
-  }
-
-  function syncConcludingAndStatement({ forceStatement = false } = {}) {
-    const compIds = effectiveCompletionFactIds();
-    if (formDraft.artifactKind === 'goal_proof') {
-      if (!formDraft.concludingFactId || !state.selectedRoots.includes(formDraft.concludingFactId)) {
-        const preferred = state.selectedRoots.find((id) => compIds.includes(id))
-          || state.selectedRoots[state.selectedRoots.length - 1]
-          || null;
-        formDraft.concludingFactId = preferred;
-      }
-      if (formDraft.concludingFactId && (forceStatement || formDraft.targetStatementAuto || !formDraft.targetStatement.trim())) {
-        const f = factsMap.get(formDraft.concludingFactId);
-        if (f?.statement) {
-          formDraft.targetStatement = String(f.statement).trim();
-          formDraft.targetStatementAuto = true;
-        }
-      }
-    } else if (state.selectedRoots.length === 1 && (forceStatement || formDraft.targetStatementAuto || !formDraft.targetStatement.trim())) {
-      const f = factsMap.get(state.selectedRoots[0]);
-      if (f?.statement) {
-        formDraft.targetStatement = String(f.statement).trim();
-        formDraft.targetStatementAuto = true;
-      }
-    }
-  }
-
-  function autoPrefillGoalRoots() {
-    const compIds = effectiveCompletionFactIds();
-    if (compIds.length === 0) return;
-    if (state.selectedRoots.length === 0) {
-      state.selectedRoots = [...compIds];
-    }
-    syncConcludingAndStatement({ forceStatement: formDraft.targetStatementAuto || !formDraft.targetStatement.trim() });
-  }
 
   function canonicalArtifact() {
     if (!state.canonicalArtifactId) return null;
@@ -165,7 +109,6 @@ export function createProofArtifactsController({
       canonicalArtifact: canonicalArtifact(),
       artifacts: state.artifacts,
       permissions: state.permissions,
-      selectedRoots: [...state.selectedRoots],
       highlightedArtifactId: state.highlightedArtifactId,
       closureViewMode: state.closureViewMode,
     });
@@ -181,21 +124,9 @@ export function createProofArtifactsController({
       canonicalArtifactId: null,
       families: {},
       artifacts: [],
-      selectedRoots: [],
       highlightedArtifactId: null,
       closureViewMode: null,
-      pendingConfirm: null,
     };
-    formDraft = {
-      artifactKind: 'independent_result',
-      artifactFamilyId: '',
-      targetStatement: '',
-      targetStatementAuto: true,
-      title: '',
-      setCanonical: false,
-      concludingFactId: null,
-    };
-    graphCompletionFactIds = [];
     onHighlightClosure(null);
     emitState();
     render();
@@ -225,10 +156,6 @@ export function createProofArtifactsController({
       state.families = data.families || {};
       state.artifacts = Array.isArray(data.artifacts) ? data.artifacts : [];
       state.permissions = data.permissions || state.permissions;
-      if (!state.permissions.canExtractGoalProof && formDraft.artifactKind === 'goal_proof') {
-        formDraft.artifactKind = 'independent_result';
-        formDraft.setCanonical = false;
-      }
       emitState();
       render();
       return data;
@@ -239,24 +166,6 @@ export function createProofArtifactsController({
       render();
       return null;
     }
-  }
-
-  function toggleRoot(factId) {
-    if (!factId) return false;
-    const idx = state.selectedRoots.indexOf(factId);
-    let selected;
-    if (idx >= 0) {
-      state.selectedRoots.splice(idx, 1);
-      selected = false;
-      if (formDraft.concludingFactId === factId) formDraft.concludingFactId = null;
-    } else {
-      state.selectedRoots.push(factId);
-      selected = true;
-    }
-    syncConcludingAndStatement();
-    emitState();
-    render();
-    return selected;
   }
 
   function clearHighlight() {
@@ -284,75 +193,6 @@ export function createProofArtifactsController({
     });
     emitState();
     render();
-  }
-
-  async function handleExtract() {
-    if (state.selectedRoots.length === 0) {
-      state.error = '请先至少选择 1 条已验证 Fact 作为目标结论。';
-      render();
-      return;
-    }
-    const stmt = formDraft.targetStatement.trim();
-    if (!stmt) {
-      state.error = '请填写该证明成果对应的数学结论陈述（targetStatement）。';
-      render();
-      return;
-    }
-    const kind = state.permissions.canExtractGoalProof ? formDraft.artifactKind : 'independent_result';
-    const concludingId = kind === 'goal_proof'
-      ? (state.selectedRoots.length === 1 ? state.selectedRoots[0] : (formDraft.concludingFactId || null))
-      : null;
-    if (kind === 'goal_proof' && !concludingId) {
-      state.error = '多条目标结论提取 goal_proof 时，请先在下方指定最终归纳主定理（concludingFactId）。';
-      render();
-      return;
-    }
-    const payload = {
-      artifactKind: kind,
-      rootFactIds: [...state.selectedRoots],
-      targetStatement: stmt,
-      setCanonical: Boolean(formDraft.setCanonical),
-      ...(kind === 'independent_result' && formDraft.artifactFamilyId ? { artifactFamilyId: formDraft.artifactFamilyId } : {}),
-      ...(formDraft.title.trim() ? { title: formDraft.title.trim() } : {}),
-      ...(kind === 'goal_proof' ? {
-        coverageBasis: 'verified_concluding_fact',
-        concludingFactId: concludingId,
-      } : {}),
-    };
-    state.error = null;
-    state.statusMessage = '正在提取确定性证明闭包…';
-    render();
-    try {
-      const res = await fetchApi(`${PREFIX}/extract`, {
-        method: 'POST',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify(payload),
-      });
-      const body = await res.json().catch(() => ({}));
-      if (!res.ok) {
-        state.statusMessage = null;
-        state.error = body?.error?.message || body?.error?.code || `提取失败 (HTTP ${res.status})`;
-        render();
-        return;
-      }
-      const created = body.artifact;
-      state.selectedRoots = [];
-      formDraft.targetStatement = '';
-      formDraft.targetStatementAuto = true;
-      formDraft.title = '';
-      formDraft.artifactFamilyId = '';
-      formDraft.setCanonical = false;
-      formDraft.concludingFactId = null;
-      state.statusMessage = `已提取 ${created.displayVersion}（${created.proofManifest.factCount} 条闭包含事实）`;
-      await refresh(state.projectId);
-      if (created?.artifactId) {
-        setArtifactGraphView(created, 'highlight');
-      }
-    } catch {
-      state.statusMessage = null;
-      state.error = '提取请求失败';
-      render();
-    }
   }
 
   async function handleExportZip(artifact) {
@@ -383,41 +223,11 @@ export function createProofArtifactsController({
     }
   }
 
-  async function executeRestore(artifact, target = 'canonical') {
-    state.pendingConfirm = null;
-    state.error = null;
-    state.statusMessage = `正在复核依赖并切换至 ${artifact.displayVersion}…`;
-    render();
-    try {
-      const res = await fetchApi(`${PREFIX}/${artifact.artifactId}/restore`, {
-        method: 'POST',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ confirm: true, target }),
-      });
-      const body = await res.json().catch(() => ({}));
-      if (!res.ok) {
-        state.statusMessage = null;
-        state.error = body?.error?.message || body?.error?.code || `切换失败 (HTTP ${res.status})`;
-        render();
-        return;
-      }
-      state.statusMessage = target === 'canonical'
-        ? `已将 ${artifact.displayVersion} 设为本项目主维护规范版（历史版本保留，原 Goal 状态不变）`
-        : `已将 ${artifact.displayVersion} 设为该谱系当前版本`;
-      await refresh(state.projectId);
-    } catch {
-      state.statusMessage = null;
-      state.error = '切换版本请求失败';
-      render();
-    }
-  }
-
   function render() {
     if (!hostEl) return;
     hostEl.replaceChildren();
     const perms = state.permissions;
 
-    // Header + permission status banner
     const head = el('div', 'pa-head');
     head.appendChild(el('div', 'pa-title', 'Proof Artifacts · 证明成果'));
     const refreshBtn = el('button', 'pa-btn pa-btn-ghost', state.loading ? '刷新中…' : '刷新');
@@ -429,210 +239,18 @@ export function createProofArtifactsController({
 
     const permBanner = el('div', `pa-perm-banner ${perms.isSuperseded ? 'is-superseded' : (perms.isCompleted ? 'is-completed' : 'is-unfinished')}`);
     permBanner.textContent = perms.isSuperseded
-      ? '已换代旧代际（只读封存）· 可浏览、高亮与导出已有成果；如需基于有效成果派生新课题或起草论文，请在对话中交由 Agent 编排。'
-      : perms.isCompleted
-        ? '已完成项目 · 支持提取独立成果与原 Goal 证明、显式设为项目规范版与独立导出。'
-        : perms.isActiveGoal
-          ? '研究进行中（active）· 支持提取独立成果、显式设为项目规范版与导出（不影响原 Goal）；启动证明精炼需先暂停原 Goal。'
-          : `非运行中项目（${perms.projectState}）· 支持提取独立成果、显式设为项目主维护规范版与导出（不改原 Goal 状态）；支持直接精炼。`;
+      ? '已换代旧代际（只读封存）· 看板仅提供只读浏览、闭包高亮与离线导出；基于有效成果派生新课题或起草论文请在对话中交由 Agent 完成。'
+      : '只读观测面板 · 看板仅提供闭包浏览、高亮/隔离与离线导出；提取新证明成果、切换规范版、精炼或换代派生请在对话中交由 Agent 完成。';
     hostEl.appendChild(permBanner);
 
     if (state.error) hostEl.appendChild(el('div', 'pa-alert pa-alert-error', state.error));
     if (state.statusMessage) hostEl.appendChild(el('div', 'pa-alert pa-alert-ok', state.statusMessage));
 
-    const compIds = effectiveCompletionFactIds();
-    const compSet = new Set(compIds);
-
-    // Extraction composer
-    const form = el('div', 'pa-form');
-    form.appendChild(el('div', 'pa-sec-h', '提取确定性证明闭包 Cl(R)'));
-
-    // Artifact kind selector FIRST so switching to goal_proof immediately prefills ★ 主定理!
-    const kindRow = el('div', 'pa-kind-row');
-    const kindSelect = document.createElement('select');
-    kindSelect.className = 'pa-select';
-    kindSelect.dataset.field = 'artifact-kind';
-    const optInd = document.createElement('option');
-    optInd.value = 'independent_result';
-    optInd.textContent = 'independent_result（独立数学成果）';
-    kindSelect.appendChild(optInd);
-    const optGoal = document.createElement('option');
-    optGoal.value = 'goal_proof';
-    optGoal.textContent = perms.canExtractGoalProof
-      ? `goal_proof（项目原 Goal 规范证明${compIds.length ? ` · 含 ${compIds.length} 条结题主定理` : ''}）`
-      : 'goal_proof（需项目完成后可用）';
-    optGoal.disabled = !perms.canExtractGoalProof;
-    kindSelect.appendChild(optGoal);
-    kindSelect.value = perms.canExtractGoalProof ? formDraft.artifactKind : 'independent_result';
-    kindSelect.onchange = () => {
-      formDraft.artifactKind = kindSelect.value;
-      if (formDraft.artifactKind === 'goal_proof') {
-        formDraft.artifactFamilyId = '';
-        autoPrefillGoalRoots();
-      } else {
-        formDraft.setCanonical = false;
-        formDraft.concludingFactId = null;
-      }
-      render();
-    };
-    kindRow.appendChild(kindSelect);
-    form.appendChild(kindRow);
-
-    // Optional lineage continuation selector for independent_result (v1.0 -> v1.1 under existing family)
-    const indFamilies = Object.values(state.families || {}).filter((f) => f && f.artifactKind === 'independent_result');
-    if (formDraft.artifactKind === 'independent_result' && indFamilies.length > 0) {
-      const famSelect = document.createElement('select');
-      famSelect.className = 'pa-select';
-      famSelect.dataset.field = 'artifact-family';
-      const optNew = document.createElement('option');
-      optNew.value = '';
-      optNew.textContent = '保存方式：创建新的独立成果谱系';
-      famSelect.appendChild(optNew);
-      for (const fam of indFamilies) {
-        const opt = document.createElement('option');
-        opt.value = fam.artifactFamilyId;
-        const count = Array.isArray(fam.artifactIds) ? fam.artifactIds.length : 1;
-        opt.textContent = `续接已有成果：${String(fam.title || fam.artifactFamilyId).slice(0, 36)} (→ v1.${count})`;
-        famSelect.appendChild(opt);
-      }
-      famSelect.value = indFamilies.some((f) => f.artifactFamilyId === formDraft.artifactFamilyId) ? formDraft.artifactFamilyId : '';
-      famSelect.onchange = () => { formDraft.artifactFamilyId = famSelect.value; };
-      form.appendChild(famSelect);
-    }
-
-    // Selected target conclusion chips + quick selector
-    const rootsRow = el('div', 'pa-roots-row');
-    if (state.selectedRoots.length === 0) {
-      rootsRow.appendChild(el('span', 'muted', '尚未选择目标结论（点击图节点后按“选为目标结论”，或在下方添加）'));
-    } else {
-      for (const fid of state.selectedRoots) {
-        const chip = el('span', `pa-root-chip${compSet.has(fid) ? ' is-completion' : ''}`);
-        chip.appendChild(el('span', 'fid', `${compSet.has(fid) ? '★ ' : ''}${fid.slice(0, 10)}`));
-        const rm = el('button', 'pa-chip-rm', '×');
-        rm.type = 'button';
-        rm.title = `移除 ${fid}`;
-        rm.onclick = () => toggleRoot(fid);
-        chip.appendChild(rm);
-        rootsRow.appendChild(chip);
-      }
-    }
-    form.appendChild(rootsRow);
-
-    if (factsMap.size > 0) {
-      const pickerRow = el('div', 'pa-picker-row');
-      const select = document.createElement('select');
-      select.className = 'pa-select';
-      const placeholder = document.createElement('option');
-      placeholder.value = '';
-      placeholder.textContent = '+ 从已验证 Fact 添加目标结论…';
-      select.appendChild(placeholder);
-      const sortedFacts = [...factsMap.values()].sort((a, b) => Number(compSet.has(b.id)) - Number(compSet.has(a.id)));
-      for (const f of sortedFacts) {
-        if (state.selectedRoots.includes(f.id)) continue;
-        const opt = document.createElement('option');
-        opt.value = f.id;
-        const preview = String(f.statement || '').replace(/\s+/g, ' ').trim().slice(0, 48);
-        opt.textContent = `${compSet.has(f.id) ? '★ ' : ''}${f.id.slice(0, 8)} · ${preview || '(fact)'}`;
-        select.appendChild(opt);
-      }
-      select.onchange = () => {
-        if (select.value) toggleRoot(select.value);
-      };
-      pickerRow.appendChild(select);
-      form.appendChild(pickerRow);
-    }
-
-    // Multi-theorem concludingFactId selector when extracting goal_proof with 2+ targets
-    if (formDraft.artifactKind === 'goal_proof' && state.selectedRoots.length > 1) {
-      const concWrap = el('div', 'pa-concluding-wrap');
-      concWrap.appendChild(el('div', 'pa-hint', '多主定理提取 goal_proof 需指定最终归纳主定理（若彼此独立无总定理，请改选 independent_result）：'));
-      const concSelect = document.createElement('select');
-      concSelect.className = 'pa-select';
-      concSelect.dataset.field = 'concluding-fact';
-      for (const fid of state.selectedRoots) {
-        const f = factsMap.get(fid);
-        const opt = document.createElement('option');
-        opt.value = fid;
-        const preview = String(f?.statement || '').replace(/\s+/g, ' ').trim().slice(0, 46);
-        opt.textContent = `${compSet.has(fid) ? '★ 结题主定理 · ' : ''}${fid.slice(0, 8)} · ${preview || '(fact)'}`;
-        concSelect.appendChild(opt);
-      }
-      concSelect.value = formDraft.concludingFactId || state.selectedRoots[0];
-      concSelect.onchange = () => {
-        formDraft.concludingFactId = concSelect.value;
-        syncConcludingAndStatement({ forceStatement: true });
-        render();
-      };
-      concWrap.appendChild(concSelect);
-      form.appendChild(concWrap);
-    }
-
-    const titleInput = document.createElement('input');
-    titleInput.className = 'pa-input';
-    titleInput.type = 'text';
-    titleInput.placeholder = '成果名称（可选，如 θ 图刚性定理）';
-    titleInput.value = formDraft.title;
-    titleInput.oninput = () => { formDraft.title = titleInput.value; };
-    form.appendChild(titleInput);
-
-    const stmtInput = document.createElement('textarea');
-    stmtInput.className = 'pa-textarea';
-    stmtInput.rows = 2;
-    stmtInput.placeholder = '目标数学结论陈述（targetStatement，必填；goal_proof 须与最终主定理陈述一致）';
-    stmtInput.value = formDraft.targetStatement;
-    stmtInput.oninput = () => {
-      formDraft.targetStatement = stmtInput.value;
-      formDraft.targetStatementAuto = false;
-    };
-    form.appendChild(stmtInput);
-
-    const actionsRow = el('div', 'pa-form-actions');
-    const extractBtn = el('button', 'pa-btn pa-btn-primary', '提取证明闭包');
-    extractBtn.type = 'button';
-    extractBtn.dataset.action = 'extract';
-    extractBtn.onclick = () => handleExtract();
-    actionsRow.appendChild(extractBtn);
-
-    const promoteBtn = el('button', `pa-btn${formDraft.setCanonical ? ' is-active' : ''}`,
-      formDraft.setCanonical ? '✓ 提取并设为规范版' : '提取并设为规范版');
-    promoteBtn.type = 'button';
-    promoteBtn.dataset.action = 'promote-canonical';
-    promoteBtn.disabled = !perms.canPromoteCanonical;
-    promoteBtn.title = '显式将本次提取成果设为本项目当前主维护规范版（不改变原 Goal 状态）';
-    promoteBtn.onclick = () => {
-      formDraft.setCanonical = !formDraft.setCanonical;
-      render();
-    };
-    actionsRow.appendChild(promoteBtn);
-
-    const refineBtn = el('button', 'pa-btn pa-btn-muted', '启动证明精炼');
-    refineBtn.type = 'button';
-    refineBtn.dataset.action = 'start-refinement';
-    const validForRefine = canonicalArtifact()?.currentValidity?.status === 'valid'
-      ? canonicalArtifact()
-      : state.artifacts.find((item) => item?.currentValidity?.status === 'valid') || null;
-    refineBtn.disabled = !(typeof onStartRefinement === 'function' && perms.canRefine && validForRefine);
-    refineBtn.title = !perms.canRefine
-      ? '原 Goal 正在运行中（active），请先暂停或完成原 Goal 后再启动精炼'
-      : !validForRefine
-        ? '请先提取至少一份有效的 Proof Artifact 后再启动精炼'
-        : '打开证明精炼面板，基于已提取的有效 Proof Artifact 创建精炼分支';
-    if (typeof onStartRefinement === 'function') {
-      refineBtn.onclick = () => {
-        if (perms.canRefine && validForRefine) onStartRefinement(validForRefine);
-      };
-    }
-    actionsRow.appendChild(refineBtn);
-
-    form.appendChild(actionsRow);
-    hostEl.appendChild(form);
-
-    // Version list
     const listTitle = el('div', 'pa-sec-h', `已提取成果 (${state.artifacts.length})`);
     hostEl.appendChild(listTitle);
 
     if (state.artifacts.length === 0) {
-      hostEl.appendChild(el('div', 'muted pa-empty', '尚无 Proof Artifact。可选择任意已验证 Fact 提取独立数学成果闭包。'));
+      hostEl.appendChild(el('div', 'muted pa-empty', '尚无 Proof Artifact。如需从已验证 Fact 提取独立成果或规范证明，请在对话中交由 Agent 执行。'));
       return;
     }
 
@@ -666,9 +284,14 @@ export function createProofArtifactsController({
       card.appendChild(stmtEl);
 
       const meta = el('div', 'pa-card-meta');
-      meta.textContent = `${a.factCount} facts · depth ${a.maxDepth} · ${a.externalRefCount} refs · hash ${shortHash(a.contentHash)} · 创建快照: ${a.validationSnapshot?.status || 'verified'}`;
+      const idCode = el('code', 'lineage-fact-id', a.artifactId);
+      idCode.dataset.artifactId = a.artifactId;
+      idCode.title = '完整 Artifact ID，可复制后在对话中交由 Agent 操作';
+      meta.appendChild(idCode);
+      meta.appendChild(el('span', '', ` · ${a.factCount} facts · depth ${a.maxDepth} · ${a.externalRefCount} refs · hash ${shortHash(a.contentHash)} · 创建快照: ${a.validationSnapshot?.status || 'verified'}`));
       card.appendChild(meta);
 
+      // Strictly read-only visualization & local export actions (ZERO project mutations)
       const btnRow = el('div', 'pa-card-actions');
       const isHighlighted = state.highlightedArtifactId === a.artifactId && state.closureViewMode === 'highlight';
       const isIsolated = state.highlightedArtifactId === a.artifactId && state.closureViewMode === 'isolate';
@@ -694,85 +317,11 @@ export function createProofArtifactsController({
 
       const expBtn = el('button', 'pa-btn', '导出 .zip');
       expBtn.type = 'button';
+      expBtn.dataset.action = 'export-zip';
       expBtn.onclick = () => handleExportZip(a);
       btnRow.appendChild(expBtn);
 
-      if (typeof onStartRefinement === 'function') {
-        const cardRefineBtn = el('button', 'pa-btn', '精炼此成果');
-        cardRefineBtn.type = 'button';
-        cardRefineBtn.dataset.action = 'refine-artifact';
-        cardRefineBtn.disabled = !(perms.canRefine && a.currentValidity?.status === 'valid');
-        cardRefineBtn.title = !perms.canRefine
-          ? '原 Goal 正在运行中（active），请先暂停或完成原 Goal 后再精炼'
-          : a.currentValidity?.status !== 'valid'
-            ? '当前成果含已撤销/失效依赖，不可作为精炼基线'
-            : '以该版本为基线创建证明精炼分支';
-        cardRefineBtn.onclick = () => {
-          if (perms.canRefine && a.currentValidity?.status === 'valid') onStartRefinement(a);
-        };
-        btnRow.appendChild(cardRefineBtn);
-      }
-
-      const isGoal = a.artifactKind === 'goal_proof';
-      const isValid = a.currentValidity?.status === 'valid';
-      const canPromoteCanon = !a.isCanonical && isValid && (!isGoal || perms.isCompleted);
-      const isCanonConfirmOpen = state.pendingConfirm?.artifactId === a.artifactId && state.pendingConfirm?.target === 'canonical';
-      const canonBtn = el('button', `pa-btn${isCanonConfirmOpen ? ' is-active' : ''}`, a.isCanonical ? '已是规范版' : '设为规范版');
-      canonBtn.type = 'button';
-      canonBtn.dataset.action = 'switch-version';
-      canonBtn.disabled = !canPromoteCanon;
-      if (a.isCanonical) canonBtn.title = '已是当前项目主维护规范版';
-      else if (!isValid) canonBtn.title = '含已撤销或失效依赖，禁止切换';
-      canonBtn.onclick = () => {
-        state.pendingConfirm = isCanonConfirmOpen ? null : { artifactId: a.artifactId, target: 'canonical' };
-        render();
-      };
-      btnRow.appendChild(canonBtn);
-
-      // For independent_result versions that are not current in their own family, allow family-only switch without touching Canonical
-      if (!isGoal && !a.isFamilyCurrent) {
-        const isFamConfirmOpen = state.pendingConfirm?.artifactId === a.artifactId && state.pendingConfirm?.target === 'family';
-        const famBtn = el('button', `pa-btn${isFamConfirmOpen ? ' is-active' : ''}`, '设为谱系版');
-        famBtn.type = 'button';
-        famBtn.dataset.action = 'switch-family-version';
-        famBtn.disabled = !isValid;
-        famBtn.title = isValid ? '仅切换该独立成果谱系的当前版本，不改动项目规范版' : '含已撤销或失效依赖，禁止切换';
-        famBtn.onclick = () => {
-          state.pendingConfirm = isFamConfirmOpen ? null : { artifactId: a.artifactId, target: 'family' };
-          render();
-        };
-        btnRow.appendChild(famBtn);
-      }
-
       card.appendChild(btnRow);
-
-      // Inline two-step confirmation bar (safe inside Hana sandboxed iframes where window.confirm is blocked)
-      if (state.pendingConfirm?.artifactId === a.artifactId && isValid) {
-        const target = state.pendingConfirm.target;
-        const confirmBar = el('div', 'pa-confirm-bar');
-        const msg = target === 'canonical'
-          ? (coversGoal
-            ? `确认将 ${a.displayVersion} 设为本项目规范版（Canonical Proof，覆盖原 Goal）？历史版本均会保留。`
-            : `确认将独立成果 ${a.displayVersion} 设为本项目主维护规范版（Canonical Proof，coversOriginalGoal: false）？不会改变原 Goal 状态，历史版本均会保留。`)
-          : `确认将 ${a.displayVersion} 设为独立成果谱系 ${a.artifactFamilyId} 的当前版本？（不影响项目规范版）`;
-        confirmBar.appendChild(el('div', 'pa-confirm-msg', msg));
-        const confirmActions = el('div', 'pa-confirm-actions');
-        const okBtn = el('button', 'pa-btn pa-btn-primary', '确认切换');
-        okBtn.type = 'button';
-        okBtn.dataset.action = 'confirm-switch-version';
-        okBtn.onclick = () => executeRestore(a, target);
-        const cancelBtn = el('button', 'pa-btn', '取消');
-        cancelBtn.type = 'button';
-        cancelBtn.dataset.action = 'cancel-switch-version';
-        cancelBtn.onclick = () => {
-          state.pendingConfirm = null;
-          render();
-        };
-        confirmActions.append(okBtn, cancelBtn);
-        confirmBar.appendChild(confirmActions);
-        card.appendChild(confirmBar);
-      }
-
       list.appendChild(card);
     }
     hostEl.appendChild(list);
@@ -783,23 +332,14 @@ export function createProofArtifactsController({
       hostEl = container;
       render();
     },
-    setFacts(nextFactsMap, nextCompletionFactIds = null) {
-      factsMap = nextFactsMap instanceof Map ? nextFactsMap : new Map();
-      if (Array.isArray(nextCompletionFactIds)) {
-        graphCompletionFactIds = [...nextCompletionFactIds];
-      }
-      render();
-    },
+    setFacts() {},
     resetForProject,
     refresh,
-    toggleRoot,
     clearHighlight,
     getState: () => ({
       ...state,
       canonicalArtifact: canonicalArtifact(),
-      selectedRoots: [...state.selectedRoots],
     }),
-    isRootSelected: (factId) => state.selectedRoots.includes(factId),
     dispose() {
       disposed = true;
       hostEl = null;

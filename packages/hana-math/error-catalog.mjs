@@ -422,6 +422,20 @@ export function classifyToolError(code, { cause = null, args = null } = {}) {
         message: 'Candidate concluding fact does not strictly match the original Goal statement and lacks a Verifier coverage attestation. Verify a concluding fact matching the Goal or extract as independent_result.',
         ...(details ? { details } : {}),
       };
+    case 'PROOF_RESTORE_CONFIRMATION_REQUIRED':
+      return {
+        category: 'user_decision_required',
+        retryable: false,
+        message: 'Switching the Canonical or family Proof Artifact pointer requires explicit user confirmation. Retry with confirm: true once confirmed.',
+        ...(details ? { details } : {}),
+      };
+    case 'REFINEMENT_DECISION_CONFIRMATION_REQUIRED':
+      return {
+        category: 'user_decision_required',
+        retryable: false,
+        message: 'Finalizing a refinement review (merge_promote, save_alternative, or abandon) requires explicit user confirmation. Retry with confirm: true and the exact reviewId once confirmed.',
+        ...(details ? { details } : {}),
+      };
 
     // --- Permission Denied ---
     case 'PROJECT_SUPERSEDED_READONLY':
