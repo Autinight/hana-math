@@ -217,11 +217,33 @@ def _load_seed_hashes(shared_root: Path, read_file_bytes: Callable[[Path], bytes
         seeds = store.get('seeds') if isinstance(store, dict) else None
         if not isinstance(seeds, dict):
             return {}
-        return {
-            fid: rec['sha256']
-            for fid, rec in seeds.items()
-            if isinstance(fid, str) and isinstance(rec, dict) and isinstance(rec.get('sha256'), str)
-        }
+        out: Dict[str, str] = {}
+        for fid, rec in seeds.items():
+            if not (isinstance(fid, str) and isinstance(rec, dict)):
+                continue
+            digest = rec.get('mountedSha256') or rec.get('sha256')
+            if isinstance(digest, str):
+                out[fid] = digest
+        return out
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+        return {}
+
+
+def _load_invalidated_seeds(shared_root: Path, read_file_bytes: Callable[[Path], bytes]) -> Dict[str, str]:
+    path = shared_root / _subproject.SEEDS_RELPATH
+    if not path.exists():
+        return {}
+    try:
+        store = json.loads(read_file_bytes(path).decode('utf-8'))
+        inv = store.get('invalidated') if isinstance(store, dict) else None
+        if not isinstance(inv, dict):
+            return {}
+        out: Dict[str, str] = {}
+        for fid, rec in inv.items():
+            if isinstance(fid, str) and isinstance(rec, dict):
+                reason = rec.get('reason')
+                out[fid] = reason.strip() if isinstance(reason, str) and reason.strip() else 'locally invalidated seed'
+        return out
     except (OSError, UnicodeDecodeError, json.JSONDecodeError):
         return {}
 
@@ -282,6 +304,7 @@ def extract_closure(
     facts_dir = shared_root / 'fact_graph' / 'facts'
     revoked_dir = shared_root / 'fact_graph' / '_revoked'
     seed_hashes = _load_seed_hashes(shared_root, reader)
+    invalidated_seeds = _load_invalidated_seeds(shared_root, reader)
     parsed_by_id: Dict[str, Dict[str, Any]] = {}
     digest_by_id: Dict[str, str] = {}
 
@@ -296,6 +319,9 @@ def extract_closure(
             raise ProofArtifactError('dependency_cycle', f'cyclic fact dependency detected at {fid}')
         color[fid] = 1
 
+        if fid in invalidated_seeds:
+            raise ProofArtifactError('seed_invalidated',
+                                     f'seed fact {fid} is locally invalidated: {invalidated_seeds[fid]}')
         revoked_path = revoked_dir / f'{fid}.md'
         fact_path = facts_dir / f'{fid}.md'
         if revoked_path.exists() and not fact_path.exists():
@@ -494,9 +520,12 @@ def check_validity(
 
     facts_dir = shared_root / 'fact_graph' / 'facts'
     revoked_dir = shared_root / 'fact_graph' / '_revoked'
+    invalidated_seeds = _load_invalidated_seeds(shared_root, reader)
     revoked_ids: List[str] = []
     missing_ids: List[str] = []
     tampered_ids: List[str] = []
+    invalidated_seed_ids: List[str] = []
+    invalidation_reasons: Dict[str, str] = {}
 
     for fid in ids:
         fact_path = facts_dir / f'{fid}.md'
@@ -507,6 +536,9 @@ def check_validity(
         if not fact_path.exists():
             missing_ids.append(fid)
             continue
+        if fid in invalidated_seeds:
+            invalidated_seed_ids.append(fid)
+            invalidation_reasons[fid] = invalidated_seeds[fid]
         if fid in digests:
             live_sha = _sha256_bytes(reader(fact_path))
             if live_sha != digests[fid]:
@@ -519,10 +551,12 @@ def check_validity(
             if fid in all_reasons:
                 revocation_reasons[fid] = all_reasons[fid]
 
-    valid = not revoked_ids and not missing_ids and not tampered_ids
+    valid = not revoked_ids and not missing_ids and not tampered_ids and not invalidated_seed_ids
     reason_parts: List[str] = []
     if revoked_ids:
         reason_parts.append(f'revoked dependency ({len(revoked_ids)}): {", ".join(revoked_ids)}')
+    if invalidated_seed_ids:
+        reason_parts.append(f'invalidated seed dependency ({len(invalidated_seed_ids)}): {", ".join(invalidated_seed_ids)}')
     if missing_ids:
         reason_parts.append(f'missing dependency ({len(missing_ids)}): {", ".join(missing_ids)}')
     if tampered_ids:
@@ -532,8 +566,10 @@ def check_validity(
         'status': 'valid' if valid else 'invalid',
         'checkedAt': utc_now(),
         'revokedFactIds': revoked_ids,
+        'invalidatedSeedFactIds': invalidated_seed_ids,
         'missingFactIds': missing_ids,
         'tamperedFactIds': tampered_ids,
         'revocationReasons': revocation_reasons,
+        'invalidationReasons': invalidation_reasons,
         'reason': None if valid else f'Created as verified; currently invalid due to {"; ".join(reason_parts)}',
     }

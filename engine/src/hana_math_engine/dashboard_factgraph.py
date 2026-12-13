@@ -234,8 +234,18 @@ def build_provenance_overlay(
     seeds_store: Optional[dict],
     imports_store: Optional[dict],
 ) -> Optional[dict]:
-    """Build compact read-only provenance overlay for subprojects and parent imports."""
-    parent_id = seeds_store.get('parentProjectId') if isinstance(seeds_store, dict) else None
+    """Build compact read-only provenance overlay for subprojects, closure seeds, and parent imports."""
+    parent_id = None
+    seed_mode = None
+    invalidated_seed_ids: List[str] = []
+    if isinstance(seeds_store, dict):
+        if seeds_store.get('version') == 2 and isinstance(seeds_store.get('source'), dict):
+            parent_id = seeds_store['source'].get('sourceProjectId')
+            seed_mode = seeds_store.get('mode', 'closure_dag')
+            if isinstance(seeds_store.get('invalidated'), dict):
+                invalidated_seed_ids = sorted(seeds_store['invalidated'].keys())
+        else:
+            parent_id = seeds_store.get('parentProjectId')
     seeds_map = seeds_store.get('seeds') if isinstance(seeds_store, dict) and isinstance(seeds_store.get('seeds'), dict) else {}
     raw_imports = imports_store.get('imports') if isinstance(imports_store, dict) and isinstance(imports_store.get('imports'), list) else []
     if parent_id is None and not raw_imports:
@@ -265,11 +275,15 @@ def build_provenance_overlay(
             'closureCount': len(closure),
             'closure': closure,
         })
-    return {
+    out = {
         'parentProjectId': parent_id,
         'seedFactIds': sorted(seeds_map.keys()),
         'imports': imports_out,
     }
+    if seed_mode is not None:
+        out['seedMode'] = seed_mode
+        out['invalidatedSeedFactIds'] = invalidated_seed_ids
+    return out
 
 
 def build_factgraph(

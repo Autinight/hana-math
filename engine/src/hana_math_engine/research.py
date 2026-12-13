@@ -84,10 +84,12 @@ SUBGOAL_READS = frozenset(('subgoal_list', 'subgoal_get'))
 GRAPH_NAV_READS = frozenset(('fact_graph_map', 'graph_neighbors'))
 SUBPROJECT_MUTATIONS = frozenset(('subproject_mount_seeds', 'subproject_import_bundle'))
 SUBPROJECT_READS = frozenset(('subproject_prepare_seeds', 'subproject_export_bundle', 'subproject_provenance'))
+SEED_MUTATIONS = frozenset(('seed_mount_closure', 'seed_invalidate'))
+SEED_READS = frozenset(('seed_status',))
 PROOF_ARTIFACT_READS = frozenset(('proof_artifact_extract', 'proof_artifact_check_validity'))
 REFINEMENT_GM_OPS = frozenset(('gm_add', 'gm_recent', 'gm_search', 'gm_get'))
 REFINEMENT_SUBGOAL_OPS = SUBGOAL_MUTATIONS | SUBGOAL_READS
-MUTATIONS = {'gm_add', 'fact_submit', 'fact_revoke', 'local_memory_append', *SUBGOAL_MUTATIONS, *SUBPROJECT_MUTATIONS}
+MUTATIONS = {'gm_add', 'fact_submit', 'fact_revoke', 'local_memory_append', *SUBGOAL_MUTATIONS, *SUBPROJECT_MUTATIONS, *SEED_MUTATIONS}
 CANDIDATE_FIELDS = {'statement', 'proof', 'predecessors', 'glossary_introduces',
                     'intuition', 'source_id', 'external_refs'}
 
@@ -171,6 +173,15 @@ def bounded_request(request):
         req_copy['arguments'] = args_copy
         bounded(req_copy)
         bounded(args['glossary'], depth=2, allow_large_glossary=True)
+        return
+    if op == 'seed_mount_closure' and isinstance(args, dict):
+        args_copy = {k: v for k, v in args.items() if k not in ('facts', 'glossary')}
+        req_copy['arguments'] = args_copy
+        bounded(req_copy)
+        if 'facts' in args:
+            bounded(args['facts'], depth=2, max_list_items=_subproject.MAX_CLOSURE_SEEDS)
+        if 'glossary' in args and args['glossary'] is not None:
+            bounded(args['glossary'], depth=2, allow_large_glossary=True)
         return
     if op == 'proof_artifact_check_validity' and isinstance(args, dict):
         args_copy = {k: v for k, v in args.items() if k not in ('closureFactIds', 'factDigests')}
@@ -747,9 +758,9 @@ def validate_operation(op, args, role):
         return
     if op in ('prepare_submission', 'fact_submit', 'local_memory_append', 'local_memory_read', 'local_memory_search'):
         require(role == 'worker', 'forbidden', 'worker-only operation')
-    elif op in SUBGOAL_MUTATIONS or op in SUBPROJECT_MUTATIONS or op in SUBPROJECT_READS or op in PROOF_ARTIFACT_READS:
+    elif op in SUBGOAL_MUTATIONS or op in SUBPROJECT_MUTATIONS or op in SUBPROJECT_READS or op in SEED_MUTATIONS or op in PROOF_ARTIFACT_READS:
         require(role == 'main', 'forbidden', 'project-main-only operation')
-    elif op in ('gm_recent', 'gm_get', *SUBGOAL_READS, *GRAPH_NAV_READS):
+    elif op in ('gm_recent', 'gm_get', *SUBGOAL_READS, *GRAPH_NAV_READS, *SEED_READS):
         require(role in ('main', 'worker'), 'forbidden', 'operation not allowed for role')
     elif op not in ('fact_get', 'fact_list', 'fact_list_page'):
         require(op in CoreService(Path('/'), author='validation', role=role).available_tools,
@@ -928,6 +939,33 @@ def validate_operation(op, args, role):
         require(matches(ID, args['childProjectId']), message='invalid childProjectId')
         require(matches(SHA, args['bundleSha256']), message='invalid bundleSha256')
     elif op == 'subproject_provenance':
+        fields(args, set())
+    elif op == 'seed_mount_closure':
+        fields(
+            args,
+            {'sourceProjectId', 'sourceArtifactId', 'sourceContentHash', 'rootFactIds', 'facts', 'glossary'},
+            {'sourceProjectId', 'sourceArtifactId', 'sourceContentHash', 'rootFactIds', 'facts'},
+        )
+        require(matches(ID, args['sourceProjectId']), message='invalid sourceProjectId')
+        require(isinstance(args['sourceArtifactId'], str)
+                and _subproject._ARTIFACT_ID_RE.fullmatch(args['sourceArtifactId']) is not None,
+                message='invalid sourceArtifactId')
+        require(matches(SHA, args['sourceContentHash']), message='invalid sourceContentHash')
+        roots = args['rootFactIds']
+        require(isinstance(roots, list) and 1 <= len(roots) <= _subproject.MAX_CLOSURE_ROOTS
+                and all(matches(FID, f) for f in roots) and len(roots) == len(set(roots)),
+                message='rootFactIds must be 1..64 unique 16hex IDs')
+        require(isinstance(args['facts'], list) and 1 <= len(args['facts']) <= _subproject.MAX_CLOSURE_SEEDS,
+                message='facts must be 1..512 items')
+        if 'glossary' in args and args['glossary'] is not None:
+            inherited_glossary(args['glossary'])
+    elif op == 'seed_invalidate':
+        fields(args, {'factId', 'reason', 'evidenceSummary'}, {'factId', 'reason'})
+        require(matches(FID, args['factId']), message='invalid factId')
+        text(args['reason'], _subproject.MAX_INVALIDATION_REASON_BYTES, nonempty=True)
+        if 'evidenceSummary' in args and args['evidenceSummary'] is not None:
+            text(args['evidenceSummary'], _subproject.MAX_INVALIDATION_REASON_BYTES)
+    elif op == 'seed_status':
         fields(args, set())
     elif op == 'proof_artifact_extract':
         fields(args, {'rootFactIds', 'artifactKind', 'targetStatement'}, {'rootFactIds', 'artifactKind', 'targetStatement'})
@@ -1169,6 +1207,15 @@ def execute(root, private, request, *, _inventory=None):
             require(isinstance(verification['predecessorDigests'], dict) and
                     all(matches(FID, k) and matches(SHA, v) for k, v in verification['predecessorDigests'].items()))
             report(verification['report'])
+        try:
+            inv_info = _subproject.invalidated_seed_closure(root, inventory=_inventory, read_file_bytes=read_bytes)
+        except _subproject.SubprojectError as error:
+            raise Rejected(error.code, str(error)) from None
+        if inv_info['affectedFactIds']:
+            for pred in (args.get('predecessors') or []):
+                if pred in inv_info['affectedFactIds']:
+                    raise Rejected('seed_invalidated',
+                                   f'predecessor {pred} is or depends on a locally invalidated seed fact')
         try:
             predecessors = snapshot(root, args, _inventory)
         except Rejected as error:
@@ -1414,6 +1461,42 @@ def execute(root, private, request, *, _inventory=None):
             )
         except _subproject.SubprojectError as error:
             raise Rejected(error.code, str(error)) from None
+    if op == 'seed_mount_closure':
+        try:
+            return _subproject.mount_closure_seeds(
+                root,
+                project_id=ctx['projectId'],
+                source_project_id=args['sourceProjectId'],
+                source_artifact_id=args['sourceArtifactId'],
+                source_content_hash=args['sourceContentHash'],
+                root_fact_ids=args['rootFactIds'],
+                facts=args['facts'],
+                glossary=args.get('glossary'),
+                read_file_bytes=read_bytes,
+            )
+        except _subproject.SubprojectError as error:
+            raise Rejected(error.code, str(error)) from None
+    if op == 'seed_invalidate':
+        try:
+            return _subproject.invalidate_seed(
+                root,
+                fact_id=args['factId'],
+                reason=args['reason'],
+                author=ctx['author'],
+                evidence_summary=args.get('evidenceSummary'),
+                read_file_bytes=read_bytes,
+            )
+        except _subproject.SubprojectError as error:
+            raise Rejected(error.code, str(error)) from None
+    if op == 'seed_status':
+        try:
+            return _subproject.seed_status(
+                root,
+                inventory=_inventory,
+                read_file_bytes=read_bytes,
+            )
+        except _subproject.SubprojectError as error:
+            raise Rejected(error.code, str(error)) from None
     if op == 'proof_artifact_extract':
         try:
             return _proof_artifact.extract_closure(
@@ -1439,7 +1522,7 @@ def execute(root, private, request, *, _inventory=None):
     if op == 'fact_revoke':
         try:
             if _subproject.is_seed_fact(root, args['fact_id'], read_file_bytes=read_bytes):
-                raise Rejected('seed_readonly', 'cannot revoke read-only mounted parent seed fact')
+                raise Rejected('seed_readonly', 'cannot revoke read-only mounted seed fact')
         except _subproject.SubprojectError as error:
             raise Rejected(error.code, str(error)) from None
     if op == 'fact_revoke' and (root / _subgoal.SUBGOALS_RELPATH).exists():
@@ -1583,6 +1666,16 @@ def dispatch(data_dir, request):
             check_local_files(private, local_record(request) if op == 'local_memory_append' else None)
         subgoal_payload = None
         if op in SUBGOAL_MUTATIONS:
+            if op == 'subgoal_solve':
+                try:
+                    inv_info = _subproject.invalidated_seed_closure(root, inventory=shared_files)
+                except _subproject.SubprojectError as error:
+                    raise Rejected(error.code, str(error)) from None
+                if inv_info['affectedFactIds']:
+                    for fid in request['arguments'].get('factIds') or ():
+                        if fid in inv_info['affectedFactIds']:
+                            raise Rejected('seed_invalidated',
+                                           f'fact {fid} is or depends on a locally invalidated seed fact')
             def _verify_active_fact(fid):
                 revoked_rel = Path('fact_graph') / '_revoked' / (fid + '.md')
                 require(revoked_rel not in shared_files, 'revoked', 'fact is revoked')

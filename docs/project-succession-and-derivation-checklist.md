@@ -7,14 +7,14 @@
 
 ## Phase 1：数据模型、历史兼容与 Python Core 完整 DAG 只读基座
 
-- [ ] **1A. 项目分类与谱系兼容层（Single Load Boundary）**
+- [x] **1A. 项目分类与谱系兼容层（Single Load Boundary）**
   - 在 [packages/hana-math/data-compat.mjs](../packages/hana-math/data-compat.mjs) 新增项目元数据规范化入口，只读内存推导字段（绝不静默改写磁盘历史文件）：
     - 存量项目凡带非空 `parentProjectId` 或 `depth >= 1`，**必须归类为 `projectKind: "subproject"`**，严禁误归 `primary`；
     - 其余非子项目历史记录规范化为 `projectKind: "primary"`、`goalLineageId: projectId`、`workspaceGeneration: 1`、`lifecycle` 按既有态映射；
     - 规范化 `supersedesProjectId`、`supersededByProjectId`、`derivedFrom`（含 `sourceProjectId` / `sourceArtifactId` / `sourceArtifactFamilyId` / `sourceContentHash` / `mode` / `createdAt`），对损坏字段明确拒绝。
   - **验收**：单测覆盖存量主课题、存量下钻子项目、换代项目、派生项目与损坏夹具，确认零误归类且历史磁盘文件零写入。
 
-- [ ] **1B. Python Core 完整 DAG 只读基座挂载与本地失效标记**
+- [x] **1B. Python Core 完整 DAG 只读基座挂载与本地失效标记**
   - 扩展 [engine/src/hana_math_engine/subproject.py](../engine/src/hana_math_engine/subproject.py)、[engine/src/hana_math_engine/research.py](../engine/src/hana_math_engine/research.py)、[engine/src/hana_math_engine/proof_artifact.py](../engine/src/hana_math_engine/proof_artifact.py)：
     - 新增完整闭包基座挂载操作（保留全部内部依赖边 `predecessors`，不采用扁平黑盒种子），一次性写入闭包节点、内部 DAG、`glossary`、`external_refs` 及逐节点 `seedProvenance`（`sourceProjectId` / `sourceArtifactId` / `sourceFactId` / `sourceContentSha256`）；挂载前强制校验无环、无悬空依赖、禁止重复挂载；
     - 基座节点标 `origin: "seeded"`、`readonly: true`：支持读取、搜索、图导航、被新 Fact 引用（含中间引理）及作为完整证明闭包重新提取 `Proof Artifact`，但 `fact_revoke` 对基座节点返回 `seed_readonly` 拒绝；

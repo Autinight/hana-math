@@ -13,6 +13,8 @@ import {
   loadRefinementIndex,
   loadPaperMeta,
   loadPaperProposals,
+  normalizeProjectLineage,
+  loadProjectMeta,
 } from '../packages/hana-math/data-compat.mjs';
 import { createProofArtifactService } from '../packages/hana-math/proof-artifact-service.mjs';
 
@@ -234,5 +236,185 @@ test('Wave 1A: ProofArtifactService reads legacy disk records cleanly without mu
     await svc.dispose();
   } finally {
     await fs.rm(dataDir, { recursive: true, force: true });
+  }
+});
+
+test('Succession Phase 1A: project classification & lineage compat protects legacy subprojects and rejects corrupt metadata', () => {
+  const hash = 'a'.repeat(64);
+
+  // 1) Legacy primary project (no lineage fields on disk) -> normalized read-only without mutating input
+  const legacyPrimaryRaw = {
+    schemaVersion: 1,
+    projectId: 'project-legacy-main',
+    revision: 3,
+    state: 'ready',
+  };
+  const legacyPrimarySnapshot = JSON.stringify(legacyPrimaryRaw);
+  const legacyPrimary = loadProjectMeta(legacyPrimaryRaw, { projectId: 'project-legacy-main', goalState: 'paused' });
+  assert.equal(legacyPrimary.projectKind, 'primary');
+  assert.equal(legacyPrimary.goalLineageId, 'project-legacy-main');
+  assert.equal(legacyPrimary.workspaceGeneration, 1);
+  assert.equal(legacyPrimary.supersedesProjectId, null);
+  assert.equal(legacyPrimary.supersededByProjectId, null);
+  assert.equal(legacyPrimary.lifecycle, 'paused');
+  assert.equal(legacyPrimary.derivedFrom, null);
+  assert.equal(JSON.stringify(legacyPrimaryRaw), legacyPrimarySnapshot, 'Input raw object must never be mutated');
+
+  // Legacy archived primary
+  const legacyArchived = normalizeProjectLineage(
+    { schemaVersion: 1, projectId: 'project-legacy-arch', archived: true },
+    { projectId: 'project-legacy-arch' },
+  );
+  assert.equal(legacyArchived.projectKind, 'primary');
+  assert.equal(legacyArchived.lifecycle, 'archived');
+
+  // 2) Legacy subprojects (with parentProjectId and/or depth >= 1) MUST classify as subproject, NEVER primary
+  const legacySubByParent = loadProjectMeta({
+    schemaVersion: 1,
+    projectId: 'project-sub-001',
+    parentProjectId: 'project-legacy-main',
+    parentSubgoalId: 'sg-1',
+    depth: 1,
+  }, { projectId: 'project-sub-001' });
+  assert.equal(legacySubByParent.projectKind, 'subproject');
+  assert.equal(legacySubByParent.goalLineageId, null);
+  assert.equal(legacySubByParent.workspaceGeneration, null);
+  assert.equal(legacySubByParent.supersedesProjectId, null);
+  assert.equal(legacySubByParent.supersededByProjectId, null);
+  assert.equal(legacySubByParent.derivedFrom, null);
+
+  const legacySubByDepth = normalizeProjectLineage({
+    schemaVersion: 1,
+    projectId: 'project-sub-002',
+    depth: 2,
+  });
+  assert.equal(legacySubByDepth.projectKind, 'subproject');
+  assert.equal(legacySubByDepth.goalLineageId, null);
+  assert.equal(legacySubByDepth.workspaceGeneration, null);
+
+  // 3) Valid Gen 2 succession project and superseded Gen 1 project
+  const gen1Superseded = loadProjectMeta({
+    schemaVersion: 1,
+    projectId: 'project-lin-gen1',
+    projectKind: 'primary',
+    goalLineageId: 'lin-index4',
+    workspaceGeneration: 1,
+    supersededByProjectId: 'project-lin-gen2',
+    lifecycle: 'superseded',
+  }, { projectId: 'project-lin-gen1' });
+  assert.equal(gen1Superseded.projectKind, 'primary');
+  assert.equal(gen1Superseded.goalLineageId, 'lin-index4');
+  assert.equal(gen1Superseded.workspaceGeneration, 1);
+  assert.equal(gen1Superseded.lifecycle, 'superseded');
+  assert.equal(gen1Superseded.supersededByProjectId, 'project-lin-gen2');
+
+  const gen2Active = loadProjectMeta({
+    schemaVersion: 1,
+    projectId: 'project-lin-gen2',
+    projectKind: 'primary',
+    goalLineageId: 'lin-index4',
+    workspaceGeneration: 2,
+    supersedesProjectId: 'project-lin-gen1',
+    lifecycle: 'active',
+    derivedFrom: {
+      sourceProjectId: 'project-lin-gen1',
+      sourceArtifactId: 'pa-1234567890ab',
+      sourceArtifactFamilyId: 'fam-theta',
+      sourceContentHash: hash,
+      mode: 'supersede_goal',
+      createdAt: '2026-12-13T16:00:00.000Z',
+    },
+  }, { projectId: 'project-lin-gen2' });
+  assert.equal(gen2Active.workspaceGeneration, 2);
+  assert.equal(gen2Active.supersedesProjectId, 'project-lin-gen1');
+  assert.equal(gen2Active.derivedFrom.mode, 'supersede_goal');
+  assert.equal(gen2Active.derivedFrom.sourceContentHash, hash);
+
+  // 4) Valid derived new-goal project
+  const derivedNewGoal = loadProjectMeta({
+    schemaVersion: 1,
+    projectId: 'project-theta-ext',
+    projectKind: 'primary',
+    goalLineageId: 'project-theta-ext',
+    workspaceGeneration: 1,
+    lifecycle: 'active',
+    derivedFrom: {
+      sourceProjectId: 'project-lin-gen1',
+      sourceArtifactId: 'pa-abcdef012345',
+      sourceContentHash: hash,
+      mode: 'derive_new_goal',
+      createdAt: 1797148800000,
+    },
+  });
+  assert.equal(derivedNewGoal.projectKind, 'primary');
+  assert.equal(derivedNewGoal.workspaceGeneration, 1);
+  assert.equal(derivedNewGoal.supersedesProjectId, null);
+  assert.equal(derivedNewGoal.derivedFrom.mode, 'derive_new_goal');
+  assert.equal(derivedNewGoal.derivedFrom.sourceArtifactFamilyId, null);
+
+  // 5) Strict corruption rejections (fail closed with PROJECT_RECORD_INVALID)
+  const invalidCases = [
+    // Subproject falsely labeled primary
+    { projectId: 'project-bad-1', parentProjectId: 'project-p', depth: 1, projectKind: 'primary' },
+    // Non-subproject falsely labeled subproject
+    { projectId: 'project-bad-2', projectKind: 'subproject' },
+    // Subproject carrying primary-only lineage fields
+    { projectId: 'project-bad-3', parentProjectId: 'project-p', depth: 1, goalLineageId: 'lin-x' },
+    { projectId: 'project-bad-4', parentProjectId: 'project-p', depth: 1, workspaceGeneration: 1 },
+    { projectId: 'project-bad-5', parentProjectId: 'project-p', depth: 1, lifecycle: 'superseded' },
+    // Invalid workspaceGeneration
+    { projectId: 'project-bad-6', workspaceGeneration: 0 },
+    { projectId: 'project-bad-7', workspaceGeneration: 1.5 },
+    { projectId: 'project-bad-8', workspaceGeneration: '2', supersedesProjectId: 'project-old' },
+    // Generation vs supersedesProjectId mismatch
+    { projectId: 'project-bad-9', workspaceGeneration: 2 },
+    { projectId: 'project-bad-10', workspaceGeneration: 1, supersedesProjectId: 'project-old' },
+    { projectId: 'project-bad-11', workspaceGeneration: 2, supersedesProjectId: 'project-bad-11' },
+    // Lifecycle vs supersededByProjectId mismatch
+    { projectId: 'project-bad-12', lifecycle: 'superseded' },
+    { projectId: 'project-bad-13', lifecycle: 'active', supersededByProjectId: 'project-new' },
+    // Corrupt derivedFrom
+    { projectId: 'project-bad-14', derivedFrom: 'bad' },
+    {
+      projectId: 'project-bad-15',
+      workspaceGeneration: 2,
+      supersedesProjectId: 'project-old',
+      derivedFrom: {
+        sourceProjectId: 'project-other',
+        sourceArtifactId: 'pa-1234567890ab',
+        sourceContentHash: hash,
+        mode: 'supersede_goal',
+        createdAt: '2026-12-13T16:00:00.000Z',
+      },
+    },
+    {
+      projectId: 'project-bad-16',
+      workspaceGeneration: 2,
+      supersedesProjectId: 'project-old',
+      derivedFrom: {
+        sourceProjectId: 'project-old',
+        sourceArtifactId: 'pa-1234567890ab',
+        sourceContentHash: hash,
+        mode: 'derive_new_goal',
+        createdAt: '2026-12-13T16:00:00.000Z',
+      },
+    },
+    {
+      projectId: 'project-bad-17',
+      derivedFrom: {
+        sourceProjectId: 'project-old',
+        sourceArtifactId: 'not-an-artifact',
+        sourceContentHash: hash,
+        mode: 'derive_new_goal',
+        createdAt: '2026-12-13T16:00:00.000Z',
+      },
+    },
+  ];
+  for (const raw of invalidCases) {
+    assert.throws(
+      () => loadProjectMeta({ schemaVersion: 1, ...raw }),
+      (err) => err.code === 'PROJECT_RECORD_INVALID',
+      `Expected PROJECT_RECORD_INVALID for ${raw.projectId}`,
+    );
   }
 });

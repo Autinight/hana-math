@@ -34,6 +34,7 @@ import { DEFAULT_PROJECT_WORKERS, MAX_PROJECT_WORKERS, PROJECT_WORKER_IDS, isPro
 import { extractCanonicalStatement } from './paper-studio/paper-source-reader.mjs';
 import { formatResearchNarrative, RESEARCH_NARRATIVE_FILENAME } from './paper-studio/project-read-query.mjs';
 import { createIdempotencyStore, normalizeIdempotencyKey } from './idempotency-store.mjs';
+import { normalizeProjectLineage } from './data-compat.mjs';
 import { queryListItems } from './id-resolver.mjs';
 import {
   REFERENCE_READ_TOOL,
@@ -3526,6 +3527,8 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
           && typeof meta.parentSubgoalId === 'string' && SUBGOAL_ID.test(meta.parentSubgoalId)
           && Number.isInteger(meta.depth) && meta.depth >= 1 && meta.depth <= MAX_SUBPROJECT_DEPTH, 'PROJECT_RECORD_INVALID');
       }
+      // Single load boundary validation for project classification & lineage (read-only; never mutates meta on disk).
+      normalizeProjectLineage(meta, { projectId });
       if (meta.state === 'ready') check(meta.main?.state === 'ready' && meta.main.identityConfirmed === true
         && meta.main.namespace === 'home' && meta.main.visibility === 'public' && meta.main.ownerPluginId === APP
         && meta.main.cwd === store.absolute(`context/projects/${projectId}/main`) && meta.main.kind === `math-project:${projectId}:main`

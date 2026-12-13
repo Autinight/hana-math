@@ -26,6 +26,14 @@ function check(ok, code, message, details = null) {
 }
 
 const VALID_ARTIFACT_KINDS = new Set(['goal_proof', 'independent_result']);
+const PROJECT_ID_RE = /^project-[a-z0-9][a-z0-9-]{0,59}$/;
+const LINEAGE_ID_RE = /^(?:lin|project)-[a-z0-9][a-z0-9-]{0,63}$/;
+const ARTIFACT_ID_RE = /^pa-[a-z0-9][a-z0-9-]{0,63}$/;
+const SHA256_RE = /^[0-9a-f]{64}$/;
+const VALID_PROJECT_KINDS = new Set(['primary', 'subproject']);
+const VALID_PRIMARY_LIFECYCLES = new Set(['staging', 'active', 'paused', 'completed', 'archived', 'superseded']);
+const VALID_SUBPROJECT_LIFECYCLES = new Set(['active', 'paused', 'completed', 'archived']);
+const VALID_DERIVED_MODES = new Set(['supersede_goal', 'derive_new_goal']);
 
 function pickDefined(obj, keys) {
   for (const k of keys) {
@@ -414,5 +422,208 @@ function normalizeProposalEntry(p) {
       preferredMethods: optionalStringArray(rawScope, ['preferredMethods', 'preferMethods'], 'PAPER_PROPOSALS_INVALID', 'suggestedScope.preferredMethods'),
       excludedMethods: optionalStringArray(rawScope, ['excludedMethods', 'avoidMethods'], 'PAPER_PROPOSALS_INVALID', 'suggestedScope.excludedMethods'),
     },
+  };
+}
+
+function mapGoalStateToLifecycle(goalState) {
+  if (goalState === 'completed') return 'completed';
+  if (goalState === 'paused' || goalState === 'stopped' || goalState === 'blocked') return 'paused';
+  return 'active';
+}
+
+function normalizeDerivedFrom(rawDerived, selfProjectId) {
+  if (rawDerived === undefined || rawDerived === null) return null;
+  check(isPlainObject(rawDerived), 'PROJECT_RECORD_INVALID', 'Corrupt derivedFrom: expected plain object');
+  check(typeof rawDerived.sourceProjectId === 'string' && PROJECT_ID_RE.test(rawDerived.sourceProjectId)
+    && rawDerived.sourceProjectId !== selfProjectId,
+  'PROJECT_RECORD_INVALID', 'Corrupt derivedFrom.sourceProjectId');
+  check(typeof rawDerived.sourceArtifactId === 'string' && ARTIFACT_ID_RE.test(rawDerived.sourceArtifactId),
+    'PROJECT_RECORD_INVALID', 'Corrupt derivedFrom.sourceArtifactId');
+  let sourceArtifactFamilyId = null;
+  if (Object.hasOwn(rawDerived, 'sourceArtifactFamilyId')
+      && rawDerived.sourceArtifactFamilyId !== undefined && rawDerived.sourceArtifactFamilyId !== null) {
+    check(typeof rawDerived.sourceArtifactFamilyId === 'string' && rawDerived.sourceArtifactFamilyId.trim().length > 0,
+      'PROJECT_RECORD_INVALID', 'Corrupt derivedFrom.sourceArtifactFamilyId');
+    sourceArtifactFamilyId = rawDerived.sourceArtifactFamilyId;
+  }
+  check(typeof rawDerived.sourceContentHash === 'string' && SHA256_RE.test(rawDerived.sourceContentHash),
+    'PROJECT_RECORD_INVALID', 'Corrupt derivedFrom.sourceContentHash');
+  check(typeof rawDerived.mode === 'string' && VALID_DERIVED_MODES.has(rawDerived.mode),
+    'PROJECT_RECORD_INVALID', 'Corrupt derivedFrom.mode');
+  const createdAt = rawDerived.createdAt;
+  const validCreatedAt = (typeof createdAt === 'number' && Number.isSafeInteger(createdAt) && createdAt >= 0)
+    || (typeof createdAt === 'string' && createdAt.trim().length > 0);
+  check(validCreatedAt, 'PROJECT_RECORD_INVALID', 'Corrupt derivedFrom.createdAt');
+  return {
+    sourceProjectId: rawDerived.sourceProjectId,
+    sourceArtifactId: rawDerived.sourceArtifactId,
+    sourceArtifactFamilyId,
+    sourceContentHash: rawDerived.sourceContentHash,
+    mode: rawDerived.mode,
+    createdAt,
+  };
+}
+
+/**
+ * Derive and strictly validate project classification & lineage metadata in memory
+ * without mutating the input record or rewriting legacy project.json files on disk.
+ *
+ * Legacy compatibility invariants:
+ * - Existing subprojects (parentProjectId non-empty or depth >= 1) ALWAYS classify as 'subproject'.
+ * - Existing non-subprojects default to projectKind='primary', goalLineageId=projectId, workspaceGeneration=1.
+ * - Corrupt or contradictory fields fail closed with PROJECT_RECORD_INVALID.
+ */
+export function normalizeProjectLineage(raw, { projectId = null, goalState = null } = {}) {
+  check(isPlainObject(raw), 'PROJECT_RECORD_INVALID', 'Corrupt project.json');
+  const schemaVersion = raw.schemaVersion ?? 1;
+  check(schemaVersion === 1, 'PROJECT_RECORD_INVALID', `Unsupported project.json schemaVersion: ${String(schemaVersion)}`);
+  check(typeof raw.projectId === 'string' && PROJECT_ID_RE.test(raw.projectId),
+    'PROJECT_RECORD_INVALID', 'Corrupt project.json: invalid projectId');
+  if (projectId !== null) {
+    check(raw.projectId === projectId, 'PROJECT_RECORD_INVALID', 'Corrupt project.json: projectId mismatch');
+  }
+
+  let parentProjectId = null;
+  if (Object.hasOwn(raw, 'parentProjectId') && raw.parentProjectId !== undefined && raw.parentProjectId !== null) {
+    check(typeof raw.parentProjectId === 'string' && PROJECT_ID_RE.test(raw.parentProjectId)
+      && raw.parentProjectId !== raw.projectId,
+    'PROJECT_RECORD_INVALID', 'Corrupt project.json: invalid parentProjectId');
+    parentProjectId = raw.parentProjectId;
+  }
+  let depth = null;
+  if (Object.hasOwn(raw, 'depth') && raw.depth !== undefined && raw.depth !== null) {
+    check(typeof raw.depth === 'number' && Number.isInteger(raw.depth) && raw.depth >= 1,
+      'PROJECT_RECORD_INVALID', 'Corrupt project.json: invalid depth');
+    depth = raw.depth;
+  }
+  if (Object.hasOwn(raw, 'archived') && raw.archived !== undefined && raw.archived !== null) {
+    check(typeof raw.archived === 'boolean', 'PROJECT_RECORD_INVALID', 'Corrupt project.json: archived must be boolean');
+  }
+
+  const inferredSubproject = parentProjectId !== null || (depth !== null && depth >= 1);
+  if (Object.hasOwn(raw, 'projectKind') && raw.projectKind !== undefined && raw.projectKind !== null) {
+    check(typeof raw.projectKind === 'string' && VALID_PROJECT_KINDS.has(raw.projectKind),
+      'PROJECT_RECORD_INVALID', `Corrupt project.json: invalid projectKind ${String(raw.projectKind)}`);
+    if (inferredSubproject) {
+      check(raw.projectKind === 'subproject',
+        'PROJECT_RECORD_INVALID', 'Subproject record cannot be classified as primary');
+    } else {
+      check(raw.projectKind === 'primary',
+        'PROJECT_RECORD_INVALID', 'Subproject classification requires parentProjectId or depth >= 1');
+    }
+  }
+  const projectKind = inferredSubproject ? 'subproject' : 'primary';
+
+  if (projectKind === 'subproject') {
+    for (const primaryOnly of ['goalLineageId', 'workspaceGeneration', 'supersedesProjectId', 'supersededByProjectId', 'derivedFrom']) {
+      if (Object.hasOwn(raw, primaryOnly) && raw[primaryOnly] !== undefined && raw[primaryOnly] !== null) {
+        throw fail('PROJECT_RECORD_INVALID', `Subproject record cannot set primary-only field ${primaryOnly}`);
+      }
+    }
+    let lifecycle;
+    if (Object.hasOwn(raw, 'lifecycle') && raw.lifecycle !== undefined && raw.lifecycle !== null) {
+      check(typeof raw.lifecycle === 'string' && VALID_SUBPROJECT_LIFECYCLES.has(raw.lifecycle),
+        'PROJECT_RECORD_INVALID', `Corrupt subproject lifecycle: ${String(raw.lifecycle)}`);
+      lifecycle = raw.lifecycle;
+    } else {
+      lifecycle = raw.archived === true ? 'archived' : mapGoalStateToLifecycle(goalState);
+    }
+    return {
+      projectKind: 'subproject',
+      goalLineageId: null,
+      workspaceGeneration: null,
+      supersedesProjectId: null,
+      supersededByProjectId: null,
+      lifecycle,
+      derivedFrom: null,
+    };
+  }
+
+  let goalLineageId = raw.projectId;
+  if (Object.hasOwn(raw, 'goalLineageId') && raw.goalLineageId !== undefined && raw.goalLineageId !== null) {
+    check(typeof raw.goalLineageId === 'string' && LINEAGE_ID_RE.test(raw.goalLineageId),
+      'PROJECT_RECORD_INVALID', 'Corrupt project.json: invalid goalLineageId');
+    goalLineageId = raw.goalLineageId;
+  }
+
+  let workspaceGeneration = 1;
+  if (Object.hasOwn(raw, 'workspaceGeneration') && raw.workspaceGeneration !== undefined && raw.workspaceGeneration !== null) {
+    check(typeof raw.workspaceGeneration === 'number' && Number.isSafeInteger(raw.workspaceGeneration)
+      && raw.workspaceGeneration >= 1,
+    'PROJECT_RECORD_INVALID', 'Corrupt project.json: workspaceGeneration must be a positive integer');
+    workspaceGeneration = raw.workspaceGeneration;
+  }
+
+  let supersedesProjectId = null;
+  if (Object.hasOwn(raw, 'supersedesProjectId') && raw.supersedesProjectId !== undefined && raw.supersedesProjectId !== null) {
+    check(typeof raw.supersedesProjectId === 'string' && PROJECT_ID_RE.test(raw.supersedesProjectId)
+      && raw.supersedesProjectId !== raw.projectId,
+    'PROJECT_RECORD_INVALID', 'Corrupt project.json: invalid supersedesProjectId');
+    supersedesProjectId = raw.supersedesProjectId;
+  }
+  if (supersedesProjectId !== null) {
+    check(workspaceGeneration >= 2,
+      'PROJECT_RECORD_INVALID', 'Corrupt project.json: supersedesProjectId requires workspaceGeneration >= 2');
+  } else {
+    check(workspaceGeneration === 1,
+      'PROJECT_RECORD_INVALID', 'Corrupt project.json: workspaceGeneration >= 2 requires supersedesProjectId');
+  }
+
+  let supersededByProjectId = null;
+  if (Object.hasOwn(raw, 'supersededByProjectId') && raw.supersededByProjectId !== undefined && raw.supersededByProjectId !== null) {
+    check(typeof raw.supersededByProjectId === 'string' && PROJECT_ID_RE.test(raw.supersededByProjectId)
+      && raw.supersededByProjectId !== raw.projectId
+      && raw.supersededByProjectId !== supersedesProjectId,
+    'PROJECT_RECORD_INVALID', 'Corrupt project.json: invalid supersededByProjectId');
+    supersededByProjectId = raw.supersededByProjectId;
+  }
+
+  const derivedFrom = normalizeDerivedFrom(raw.derivedFrom, raw.projectId);
+  if (derivedFrom !== null) {
+    if (derivedFrom.mode === 'supersede_goal') {
+      check(supersedesProjectId === derivedFrom.sourceProjectId && workspaceGeneration >= 2,
+        'PROJECT_RECORD_INVALID', 'Corrupt project.json: supersede_goal derivedFrom must match supersedesProjectId');
+    } else if (derivedFrom.mode === 'derive_new_goal') {
+      check(supersedesProjectId === null && workspaceGeneration === 1,
+        'PROJECT_RECORD_INVALID', 'Corrupt project.json: derive_new_goal must be workspaceGeneration 1 without supersedesProjectId');
+    }
+  }
+
+  let lifecycle;
+  if (Object.hasOwn(raw, 'lifecycle') && raw.lifecycle !== undefined && raw.lifecycle !== null) {
+    check(typeof raw.lifecycle === 'string' && VALID_PRIMARY_LIFECYCLES.has(raw.lifecycle),
+      'PROJECT_RECORD_INVALID', `Corrupt project.json: invalid lifecycle ${String(raw.lifecycle)}`);
+    if (supersededByProjectId !== null) {
+      check(raw.lifecycle === 'superseded',
+        'PROJECT_RECORD_INVALID', 'Corrupt project.json: supersededByProjectId requires lifecycle "superseded"');
+    } else {
+      check(raw.lifecycle !== 'superseded',
+        'PROJECT_RECORD_INVALID', 'Corrupt project.json: lifecycle "superseded" requires supersededByProjectId');
+    }
+    lifecycle = raw.lifecycle;
+  } else if (supersededByProjectId !== null) {
+    lifecycle = 'superseded';
+  } else {
+    lifecycle = raw.archived === true ? 'archived' : mapGoalStateToLifecycle(goalState);
+  }
+
+  return {
+    projectKind: 'primary',
+    goalLineageId,
+    workspaceGeneration,
+    supersedesProjectId,
+    supersededByProjectId,
+    lifecycle,
+    derivedFrom,
+  };
+}
+
+/** Normalize a Project metadata record (project.json) into a read-only domain view without mutating the input. */
+export function loadProjectMeta(raw, { projectId = null, goalState = null } = {}) {
+  const lineage = normalizeProjectLineage(raw, { projectId, goalState });
+  return {
+    ...structuredClone(raw),
+    schemaVersion: 1,
+    ...lineage,
   };
 }
