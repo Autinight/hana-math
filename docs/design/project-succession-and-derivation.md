@@ -1,6 +1,6 @@
 # Hana Math — Project Succession & Derivation（项目换代、成果派生与项目分类）设计方案（v1.1 Frozen）
 
-- **版本与状态**：v1.1 Frozen（已吸收架构评审意见定稿，准备进入施工规划）
+- **版本与状态**：v1.1 Frozen（**Phase 1–4 全部独立终验 PASS 并正式收官冻结**：Phase 1 `f79e50c` · Phase 2 `533c217` · Phase 3 `46d5cc5` · Phase 4 `93d7832`）
 - **定位**：在坚持**「一个项目 = 一个 Goal」**产品心智的前提下，允许从已验证的 `Proof Artifact` 干净闭包开启后续开放研究，并建立清晰的项目分类、单提交点原子代际替换与成果血缘机制
 - **关联系统**：`Math Project`、`Proof Artifact & Refinement (v2.2)`、`Subproject Seeds (Phase 3)`、`Paper Studio`、`Research Horizons（远期）`
 

@@ -1,5 +1,7 @@
 # Project Succession & Derivation（v1.1 Frozen）施工清单
 
+> **完成状态**：**Phase 1–4 全部独立终验 PASS，正式收官冻结**（独立验收签字：青依）
+> **正式冻结基线**：Phase 1 `f79e50c` · Phase 2 `533c217` · Phase 3 `46d5cc5` · Phase 4 `93d7832`
 > 对应定稿基线：[Project Succession & Derivation 设计方案（v1.1 Frozen）](design/project-succession-and-derivation.md)
 > 原则：守住「一个项目 = 一个 Goal」心智；统一收口 `Proof Artifact -> New Project` 单一派生通道；保留完整内部 DAG 只读基座；以单文件权威谱系指针杜绝崩溃双现役；不建设全局数学生涯数据库；分阶段独立验收。
 

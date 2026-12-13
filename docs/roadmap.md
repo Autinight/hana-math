@@ -1,18 +1,18 @@
 # 路线图
 
-当前基线：`hana-math v1.0.26`（Agent 接口工程重构 v1.1 Wave 1 `0ef64e7`、Wave 2 `f720878`、Wave 3A `9ff31a8` 全部收口冻结；Proof Management & Refinement v2.2 Frozen Phase 1–4、原生化零上游绑定、全角色契约精简、零报错工具归一化与 GPT 严格 Schema 兼容、`math_project_main` 最小权限隔离、`math_worker_handoff` 主动交卷秒停 + Main 三级事件唤醒、`configure_workers` 在线扩槽与自定义 `workerLabels`、Explorer 30 分钟默认超时与全视野只读参谋、9 角色 HanaAgent 专属头像、`subgoal` 动态演进与隔离下钻、Paper Studio 2.0 均已落地）。
+当前基线：`hana-math v1.0.26` + **Project Succession & Derivation v1.1 Frozen 全部收官**（Phase 1 `f79e50c`、Phase 2 `533c217`、Phase 3 `46d5cc5`、Phase 4 `93d7832` 全部独立终验冻结；Agent 接口工程重构 v1.1 Wave 1 `0ef64e7`、Wave 2 `f720878`、Wave 3A `9ff31a8` 全部收口冻结；Proof Management & Refinement v2.2 Frozen Phase 1–4、原生化零上游绑定、全角色契约精简、零报错工具归一化与 GPT 严格 Schema 兼容、`math_project_main` 最小权限隔离、`math_worker_handoff` 主动交卷秒停 + Main 三级事件唤醒、`configure_workers` 在线扩槽与自定义 `workerLabels`、Explorer 30 分钟默认超时与全视野只读参谋、9 角色 HanaAgent 专属头像、`subgoal` 动态演进与隔离下钻、Paper Studio 2.0 均已落地）。
 
-## 下一主线（规划与待施工）
+## 远期规划（待排期）
 
 | 方向 | 状态 | 核心范围 | 详细文档 |
 | --- | --- | --- | --- |
-| **Project Succession & Derivation（v1.1 Frozen）** | **Phase 1–3 已冻结（`f79e50c` / `533c217` / `46d5cc5`），待启动 Phase 4** | 坚持「一项目一 Goal」与「复杂编排归 Agent、看板清爽观测」：统一 `Proof Artifact -> New Project` 派生通道、Python Core 完整 DAG 只读基座、单文件权威谱系指针原子换代、`superseded` 只读边界、双向基座纠错告警、`fork_project_from_proof` 窄面工具与清爽看板代际收纳 | [设计方案](design/project-succession-and-derivation.md) · [施工清单](project-succession-and-derivation-checklist.md) |
 | **数学生涯系统（含全局发现沉淀）** | **远期规划** | 跨项目长期研究脉络、独立发现沉淀与候选新课题孵化；其中 Research Horizons 已有 V1.0 Draft，未实施、未排期，与证明精炼 `Discovery Review` 及项目谱系元数据保持松耦合 | [Research Horizons 设计草案](design/research-horizons.md) |
 
 ## 已落地里程碑
 
 | 阶段 | 状态 | 核心交付 | 详细文档 |
 | --- | --- | --- | --- |
+| **Project Succession & Derivation（v1.1 Frozen）** | **已完成（Phase 1–4 全部签字冻结：`f79e50c` / `533c217` / `46d5cc5` / `93d7832`）** | 坚持「一项目一 Goal」与「复杂编排归 Agent、看板清爽观测」：Phase 1（`f79e50c`）完成项目分类/谱系只读兼容层与 Python Core 完整 DAG 只读基座挂载；Phase 2（`533c217`）完成单文件权威谱系指针、崩溃自愈对账、统一 `Proof Artifact -> New Project` 派生通道与 0 新 Fact 原子回退；Phase 3（`46d5cc5`）完成 `superseded` 旧代际精确只读权限矩阵、App 运行时基座三操作准入与双向基座纠错告警；Phase 4（`93d7832`）完成 `fork_project_from_proof` 窄面递归 Strict 工具、官方 Skill 契约、未启动 Goal 现役项目即时导航、同项目告警动态同步、完整 16 位只读 Fact ID 与清爽零表单看板代际收纳 | [设计方案](design/project-succession-and-derivation.md) · [施工清单](project-succession-and-derivation-checklist.md) |
 | **Agent 接口工程重构（v1.1 Frozen）** | **已完成（Wave 1–3 全部收口）** | Wave 1（P0 `0ef64e7` 冻结）完成统一历史兼容、合并预检同源、崩溃级写幂等、五分类可恢复错误与 `ActionRegistry`；Wave 2（P1 `f720878` 冻结，`v1.0.26` 已打包验证）完成 3 个窄面高层工具、短 ID/HMAC 范围绑定分页/紧凑摘要与 4 套官方专属 Skill；Wave 3A（P2 `9ff31a8` 收口）完成 8 字段白名单脱敏工具调用质量指标、单批超限即时轮转、有效事件重启回放与双只读诊断接口 | [设计方案](design/agent-interface-refactor.md) |
 | **Proof Management & Refinement（v2.2 Frozen）** | **已完成（`v1.0.19–v1.0.25`）** | Phase 1–4 全部独立验收放行：`Proof Artifact` 不可变闭包与三属性解耦、双形态导出、基于闭包的精炼分支与 Core 硬作用域隔离、联合图防环/Proof Diff/原子切版/审核快照强绑定、Paper Studio 固定 Artifact 绑定与精炼提案闭环、跨版本撤销广播、离线 `Discovery Review`、Paper 9 工具递归 Strict Schema 及历史 `goal_proof` 兼容修复 | [设计方案](design/proof-refinement.md) |
 | **看板重塑 · 9 角色头像 · Explorer 长程** | **已完成（`v1.0.15–v1.0.18`）** | 市场卡片元数据与实机预览图；事实图 Subgoal 升级为无字迷你方钻 + 中等透明度弧形虚线与聚光灯；9 位研究/论文角色统一接入 HanaAgent 风格头像（面板 + `roles/*/avatar.png` 角色卡）；Explorer 默认单轮超时延至 30 分钟 | [开发说明](development.md) |
