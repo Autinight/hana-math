@@ -19,7 +19,8 @@ test('formatSubgoalReviewSummary handles empty, active-healthy, new-facts, zero-
     totalVerifiedFacts: 0,
   });
   assert.match(empty, /Subgoals: 0 active \| Unbound: worker-1/);
-  assert.match(empty, /milestone-sized flat subgoals/);
+  assert.match(empty, /math_subgoal\(create\).*math_assign\(subgoalId\)/);
+  assert.doesNotMatch(empty, /facts each/i);
 
   // 2. Active subgoals with unlinked verified facts -> prompts evolution
   const withNewFacts = formatSubgoalReviewSummary({
@@ -49,6 +50,7 @@ test('formatSubgoalReviewSummary handles empty, active-healthy, new-facts, zero-
   });
   assert.match(backlog, /0 solved/);
   assert.match(backlog, /Subgoal action:/);
+  assert.doesNotMatch(backlog, /split|oversized/i, 'Fact count alone is not a reason to split a subgoal');
 
   // 4. Stale binding to abandoned subgoal + unbound worker
   const stale = formatSubgoalReviewSummary({
@@ -84,7 +86,7 @@ test('formatSubgoalReviewSummary handles empty, active-healthy, new-facts, zero-
 
 test('formatAssignSubgoalAdvisory handles empty, small, and large active subgoal lists', () => {
   const none = formatAssignSubgoalAdvisory({ activeSubgoalIds: [] });
-  assert.match(none, /create milestone-sized active subgoals/);
+  assert.match(none, /math_subgoal\(create\).*subgoalId/);
 
   const few = formatAssignSubgoalAdvisory({ activeSubgoalIds: ['sg-01', 'sg-02'] });
   assert.match(few, /active subgoals: sg-01, sg-02\./);

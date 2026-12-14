@@ -1614,7 +1614,11 @@ test('review beats append advisory getSubgoalSummary telemetry without failing i
   await f.start();
   const sent = f.calls.filter(c => c.name === 'send');
   assert.equal(sent.length, 1);
-  assert.ok(sent[0].input.text.includes(summaryLine), 'review beat prompt should include Subgoal health telemetry');
+  const beat = sent[0].input.text;
+  assert.ok(beat.includes(summaryLine), 'review beat prompt should include Subgoal health telemetry');
+  assert.match(beat, /focus .*most promising/i);
+  assert.match(beat, /abandon .*subgoals.*fold .*memories/i);
+  assert.match(beat, /fact_prune_preview.*\bfact_prune\b.*acknowledge exact due points/i);
 
   const failing = await fixture(t, {}, { options: { getSubgoalSummary: () => { throw new Error('advisory read error'); } } });
   await failing.start();

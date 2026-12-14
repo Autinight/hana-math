@@ -2,6 +2,12 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { fixture, origin } from './helpers/project-service-fixture.mjs';
 
+function checkKickoff(text) {
+  assert.ok(text.includes('Read ./PROBLEM.md, ./OPERATOR.md, and ./PATHS.json.'));
+  assert.match(text, /math_subgoal.*dependsOnSubgoalIds.*math_assign\(subgoalId\)/);
+  assert.doesNotMatch(text, /\d+\s*[-–]\s*\d+ (?:verified )?facts each/i);
+}
+
 test('math_project create activates Goal by default and sends one combined kickoff message to main', async t => {
   const f = await fixture(t);
   const p = await f.create({ problem: 'opaque default goal problem' });
@@ -19,8 +25,8 @@ test('math_project create activates Goal by default and sends one combined kicko
   // Exactly one kickoff message was sent to main (no duplicate kick from Goal).
   assert.equal(f.calls.sends.length, 1);
   assert.equal(f.calls.sends[0].sessionId, p.status.main.sessionId);
-  assert.match(f.calls.sends[0].text, /Read PROBLEM\.md, OPERATOR\.md/);
-  assert.match(f.calls.sends[0].text, new RegExp(`Active Goal ${goal.goalId}, generation 1\\.`));
+  checkKickoff(f.calls.sends[0].text);
+  assert.ok(f.calls.sends[0].text.includes(`Active Goal ${goal.goalId} (gen 1)`));
   assert.match(f.calls.sends[0].text, new RegExp(`control=${goal.due.control.at}, audit=${goal.due.audit.at}`));
 
   // Main can immediately acknowledge due points using math_goal_main.
@@ -64,8 +70,8 @@ test('math_project create with startGoal:false leaves main idle (0 messages) and
   // Allow async kick send to settle.
   for (let i = 0; i < 40 && f.calls.sends.length === 0; i++) await new Promise(r => setTimeout(r, 10));
   assert.equal(f.calls.sends.length, 1);
-  assert.match(f.calls.sends[0].text, /Read PROBLEM\.md, OPERATOR\.md/);
-  assert.match(f.calls.sends[0].text, new RegExp(`Goal ${started.goalId}, generation 1\\.`));
+  checkKickoff(f.calls.sends[0].text);
+  assert.ok(f.calls.sends[0].text.includes(`Goal ${started.goalId} (gen 1)`));
   const after = await f.service.status(p.projectId, origin);
   assert.equal(after.startup.state, 'accepted');
 });

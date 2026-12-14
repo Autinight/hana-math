@@ -60,6 +60,7 @@ const KNOWN_BUILTIN_PROMPT_SHAS = Object.freeze({
       'e00aad8f35953bb83df27110648a57d993174138d19a5d32e43cdbf88cc6614d',
       '106c4d4acec862eb117ca66b40824a6556e577dfab1a7d845ae325363d908669',
       '9d25e667799ba164edb2eb7e0452e7f64690484c82aa1959649ba2a006cf76f2',
+      'd41747e858c1bd9ffe9df6a9628ea9dc3b47e50faf6a2d4f19a3ddb3d71dcdc6',
     ]),
   }),
   refiner: Object.freeze({

@@ -109,7 +109,7 @@ export function formatSubgoalReviewSummary({ subgoals = [], workers = [], totalV
 
   if (list.length === 0) {
     const extras = unboundWorkers.length ? ` | Unbound: ${unboundWorkers.join(', ')}` : '';
-    return `Subgoals: 0 active${extras} — create milestone-sized flat subgoals (1-4 facts each, layered via dependsOnSubgoalIds) and bind workers via math_assign(subgoalId).`;
+    return `Subgoals: 0 active${extras}. Set a mathematical objective via math_subgoal(create). Bind workers via math_assign(subgoalId).`;
   }
 
   const counts = [`${active.length} active`];
@@ -167,7 +167,7 @@ export function formatSubgoalReviewSummary({ subgoals = [], workers = [], totalV
 
   if (!needsAction) return `${line}.`;
 
-  return `${line}.\nSubgoal action: solve completed milestones (auto-folds memory), split oversized subgoals into intermediate milestones (keep original as downstream via dependsOnSubgoalIds), wire dependsOnFactIds, or abandon unpromising/superseded routes (reversible via reopen).`;
+  return `${line}.\nSubgoal action: solve completed milestones, update dependsOnFactIds/dependsOnSubgoalIds, or abandon superseded routes.`;
 }
 
 /**
@@ -177,7 +177,7 @@ export function formatSubgoalReviewSummary({ subgoals = [], workers = [], totalV
 export function formatAssignSubgoalAdvisory({ activeSubgoalIds = [] } = {}) {
   const ids = Array.isArray(activeSubgoalIds) ? activeSubgoalIds.filter(id => typeof id === 'string' && id) : [];
   if (ids.length === 0) {
-    return 'No subgoalId bound; create milestone-sized active subgoals via math_subgoal(create) and pass subgoalId so memories auto-tag and fold on solve.';
+    return 'No subgoalId bound. Set the objective via math_subgoal(create) and pass subgoalId to link worker memories.';
   }
   const shown = ids.slice(0, MAX_ADVISORY_SUBGOALS).join(', ');
   const tail = ids.length > MAX_ADVISORY_SUBGOALS ? `, +${ids.length - MAX_ADVISORY_SUBGOALS} more` : '';

@@ -894,7 +894,7 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
     const workerDescriptors = workersOf(meta).map(formatWorkerDisplay);
     return [
       `Hana Math project ${meta.projectId} | workers: ${workerDescriptors.join(', ')}. Read ./PROBLEM.md, ./OPERATOR.md, and ./PATHS.json.`,
-      'Decompose into milestone-sized flat math_subgoal DAG (1-4 verified facts each, layered via dependsOnSubgoalIds) before assigning workers via math_assign(subgoalId).',
+      'Use math_subgoal for key mathematical objectives. Link them via dependsOnSubgoalIds, then assign workers via math_assign(subgoalId).',
       workerPolicyPrompt(meta),
       ...(Array.isArray(meta.referenceProjects) && meta.referenceProjects.length ? [formatReferenceProjectsPrompt(meta.referenceProjects, { role: 'main' })] : []),
       managedExplorationGuidance(binding.explorer).trim(),

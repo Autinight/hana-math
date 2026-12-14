@@ -372,9 +372,9 @@ export async function createMainControlService(sdk, { authorize, getMainBinding,
     const isEvent = sending.kind === 'event';
     const base = `Project ${p.meta.projectId} | Goal ${p.meta.goalId} (gen ${sending.generation}). `
       + (points
-        ? `Review due: ${points}. Inspect frontier/facts (fact_frontier/fact_closure), subgoals, global memory, and workers, compare/prune dead branches via fact_diff + fact_prune_preview + fact_prune when helpful, then acknowledge exact due points via math_goal_main before waiting. `
+        ? `Review due: ${points}. Check workers, subgoals and global memory. Compare routes (fact_frontier/fact_closure/fact_diff) and focus workers on the most promising one. Abandon dead-end subgoals to fold linked memories. Prune obsolete facts via fact_prune_preview then fact_prune. Acknowledge exact due points via math_goal_main before waiting. `
         : isEvent
-          ? 'Event update (no beat due; no acknowledge needed; call math_goal_main wait when done). Inspect handoffs/verified facts (fact_frontier/fact_diff), evolve subgoals (solve/split/abandon), preview/fold superseded branches via fact_prune_preview + fact_prune when helpful, and reassign idle workers via math_assign + math_project_main(start). '
+          ? 'Event update (no beat due; no acknowledge needed; call math_goal_main wait when done). Check handoffs and verified facts (fact_frontier/fact_diff). Update subgoals, prune obsolete branches (fact_prune_preview then fact_prune), and reassign idle workers via math_assign + math_project_main(start). '
           : 'Continue active work or call math_goal_main wait when idle. ')
       + (p.recoveryReview ? 'Restart review: first read math_project_main status before starting new runs. Old runs are not replayed. ' : '')
       + managedExplorationGuidance(p.meta.main.explorer).trim();

@@ -135,6 +135,12 @@ test('registered research + paper tool descriptions meet strict byte budgets, En
   const reg = await registerMathResearch(sdk, researchService, projects);
   await reg.dispose();
 
+  const main = JSON.parse(fs.readFileSync(path.join(pkgRoot, 'roles/main/card.json'), 'utf8'));
+  const subgoal = registered.find(tool => tool.name === 'math_subgoal');
+  for (const prompt of [main.prompts.agents, subgoal.description]) {
+    assert.doesNotMatch(prompt, /\d+\s*[-–]\s*\d+ (?:verified )?facts each/i, 'Subgoals have no Fact quota');
+  }
+
   const paperDefs = buildPaperToolDefinitions({ handlers: {}, paperService: {} });
   const workflowDefs = buildWorkflowToolDefinitions({ projects: {}, papers: {} });
   const allTools = [...registered, ...paperDefs, ...workflowDefs];
