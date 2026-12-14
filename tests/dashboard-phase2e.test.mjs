@@ -379,8 +379,8 @@ test('Phase 2E dashboard UI (app.js): Overview subgoals + worker bindings, Fact 
   ws.render({
     scope, tab: 'overview', changes: { data: true, channel: false, entries: false },
     data: {
-      project: 'project-ui', facts: 2, facts_with_predecessors: 1, facts_by_author: { 'worker-1': 2 },
-      channel_counts: { conclusion: 2, plan: 1 }, verdicts: { correct: 2 }, updated_at: 1760000000,
+      project: 'project-ui', facts: 2, facts_with_predecessors: 1, pruned_facts: 3, facts_by_author: { 'worker-1': 2 },
+      channel_counts: { conclusion: 2, plan: 1 }, verdicts: { correct: 2, wrong: 1 }, updated_at: 1760000000,
       subgoal_counts: { active: 1, solved: 1, abandoned: 1, delegated: 0, total: 3 },
       workers: [
         { workerId: 'worker-1', state: 'active', subgoalId: 'sg-step-2' },
@@ -391,6 +391,7 @@ test('Phase 2E dashboard UI (app.js): Overview subgoals + worker bindings, Fact 
   const cards = byId.get('#ov-cards').children;
   assert.equal(cards.length, 4);
   assert.equal(cards[0].textContent.startsWith('Verified facts'), true);
+  assert.match(cards[0].textContent, /Verified facts22 correct · 1 wrong · 3 pruned/);
   assert.match(cards[3].textContent, /Subgoals31 active · 1 solved · 1 abandoned/);
   assert.equal(byId.get('#ov-workers-panel').hidden, false);
   const workerChips = byId.get('#ov-workers').children;

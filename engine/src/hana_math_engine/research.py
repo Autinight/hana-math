@@ -82,6 +82,7 @@ SUBGOAL_MUTATIONS = frozenset((
 ))
 SUBGOAL_READS = frozenset(('subgoal_list', 'subgoal_get'))
 GRAPH_NAV_READS = frozenset(('fact_graph_map', 'graph_neighbors'))
+MAIN_GRAPH_READS = frozenset(('fact_closure', 'fact_diff', 'fact_prune_preview', 'fact_frontier', 'fact_pruned_search'))
 SUBPROJECT_MUTATIONS = frozenset(('subproject_mount_seeds', 'subproject_import_bundle'))
 SUBPROJECT_READS = frozenset(('subproject_prepare_seeds', 'subproject_export_bundle', 'subproject_provenance'))
 SEED_MUTATIONS = frozenset(('seed_mount_closure', 'seed_invalidate'))
@@ -89,7 +90,7 @@ SEED_READS = frozenset(('seed_status',))
 PROOF_ARTIFACT_READS = frozenset(('proof_artifact_extract', 'proof_artifact_check_validity'))
 REFINEMENT_GM_OPS = frozenset(('gm_add', 'gm_recent', 'gm_search', 'gm_get'))
 REFINEMENT_SUBGOAL_OPS = SUBGOAL_MUTATIONS | SUBGOAL_READS
-MUTATIONS = {'gm_add', 'fact_submit', 'fact_revoke', 'local_memory_append', *SUBGOAL_MUTATIONS, *SUBPROJECT_MUTATIONS, *SEED_MUTATIONS}
+MUTATIONS = {'gm_add', 'fact_submit', 'fact_revoke', 'fact_prune', 'fact_unprune', 'local_memory_append', *SUBGOAL_MUTATIONS, *SUBPROJECT_MUTATIONS, *SEED_MUTATIONS}
 CANDIDATE_FIELDS = {'statement', 'proof', 'predecessors', 'glossary_introduces',
                     'intuition', 'source_id', 'external_refs'}
 
@@ -662,6 +663,10 @@ def _dashboard_factgraph(root, project_id, shared_files, args=None):
         _subproject.load_seeds(root, inventory=shared_files),
         _subproject.load_imports(root, inventory=shared_files),
     )
+    pruned_count = sum(
+        1 for p in shared_files
+        if p.parent == Path('fact_graph/_pruned') and p.suffix == '.md' and matches(FID, p.stem)
+    )
 
     if mode == 'index':
         all_records = list(records())
@@ -676,6 +681,7 @@ def _dashboard_factgraph(root, project_id, shared_files, args=None):
                 limit=args.get('limit', 512),
                 subgoals=subgoals,
                 provenance=provenance,
+                pruned_count=pruned_count,
             )
         except FactgraphSizeLimit as error:
             raise Rejected('size_limit', str(error)) from None
@@ -684,7 +690,7 @@ def _dashboard_factgraph(root, project_id, shared_files, args=None):
         return {'projectId': project_id, 'asOf': current_as_of, 'page': page}
 
     try:
-        graph = build_factgraph(records(), subgoals=subgoals, provenance=provenance)
+        graph = build_factgraph(records(), subgoals=subgoals, provenance=provenance, pruned_count=pruned_count)
     except FactgraphSizeLimit as error:
         raise Rejected('size_limit', str(error)) from None
     except ValueError:
@@ -758,7 +764,7 @@ def validate_operation(op, args, role):
         return
     if op in ('prepare_submission', 'fact_submit', 'local_memory_append', 'local_memory_read', 'local_memory_search'):
         require(role == 'worker', 'forbidden', 'worker-only operation')
-    elif op in SUBGOAL_MUTATIONS or op in SUBPROJECT_MUTATIONS or op in SUBPROJECT_READS or op in SEED_MUTATIONS or op in PROOF_ARTIFACT_READS:
+    elif op in SUBGOAL_MUTATIONS or op in SUBPROJECT_MUTATIONS or op in SUBPROJECT_READS or op in SEED_MUTATIONS or op in PROOF_ARTIFACT_READS or op in MAIN_GRAPH_READS:
         require(role == 'main', 'forbidden', 'project-main-only operation')
     elif op in ('gm_recent', 'gm_get', *SUBGOAL_READS, *GRAPH_NAV_READS, *SEED_READS):
         require(role in ('main', 'worker'), 'forbidden', 'operation not allowed for role')
@@ -823,6 +829,22 @@ def validate_operation(op, args, role):
         require(matches(FID, args['fact_id']))
         if op == 'fact_revoke':
             text(args['reason'], MAX_SMALL_TEXT, True)
+    elif op == 'fact_prune':
+        fields(args, {'fact_ids', 'reason', 'replaced_by'}, {'fact_ids', 'reason'})
+        require(isinstance(args['fact_ids'], list) and 1 <= len(args['fact_ids']) <= 64
+                and all(matches(FID, fid) for fid in args['fact_ids']),
+                message='fact_ids must be a list of 1..64 valid 16-hex fact IDs')
+        text(args['reason'], MAX_SMALL_TEXT, True)
+        if 'replaced_by' in args and args['replaced_by'] is not None:
+            require(isinstance(args['replaced_by'], list) and len(args['replaced_by']) <= 32
+                    and all(matches(FID, fid) for fid in args['replaced_by']),
+                    message='replaced_by must be a list of <= 32 valid 16-hex fact IDs')
+    elif op == 'fact_unprune':
+        fields(args, {'fact_ids', 'reason'}, {'fact_ids', 'reason'})
+        require(isinstance(args['fact_ids'], list) and 1 <= len(args['fact_ids']) <= 64
+                and all(matches(FID, fid) for fid in args['fact_ids']),
+                message='fact_ids must be a list of 1..64 valid 16-hex fact IDs')
+        text(args['reason'], MAX_SMALL_TEXT, True)
     elif op == 'fact_list_page':
         fact_page_options(args)
     elif op == 'fact_list':
@@ -1000,6 +1022,31 @@ def validate_operation(op, args, role):
             require(type(args['include_folded']) is bool)
         if 'include_verified' in args and args['include_verified'] is not None:
             require(type(args['include_verified']) is bool)
+    elif op == 'fact_closure' or op == 'fact_prune_preview':
+        fields(args, {'fact_ids'}, {'fact_ids'})
+        fids = args['fact_ids']
+        require(isinstance(fids, list) and 1 <= len(fids) <= 64
+                and all(matches(FID, f) for f in fids) and len(fids) == len(set(fids)),
+                message='fact_ids must be 1..64 unique 16hex IDs')
+    elif op == 'fact_diff':
+        fields(args, {'left', 'right'}, {'left', 'right'})
+        for side in ('left', 'right'):
+            fids = args[side]
+            require(isinstance(fids, list) and 1 <= len(fids) <= 64
+                    and all(matches(FID, f) for f in fids) and len(fids) == len(set(fids)),
+                    message=f'{side} must be 1..64 unique 16hex IDs')
+    elif op == 'fact_frontier':
+        fields(args, {'limit'})
+        if 'limit' in args and args['limit'] is not None:
+            require(type(args['limit']) is int and 1 <= args['limit'] <= 128,
+                    message='limit must be integer 1..128')
+    elif op == 'fact_pruned_search':
+        fields(args, {'query', 'limit'})
+        if 'query' in args and args['query'] is not None:
+            text(args['query'], MAX_SMALL_TEXT)
+        if 'limit' in args and args['limit'] is not None:
+            require(type(args['limit']) is int and 1 <= args['limit'] <= 50,
+                    message='limit must be integer 1..50')
     else:
         raise Rejected('unsupported_operation', 'network retrieval belongs to Node')
 
@@ -1402,6 +1449,61 @@ def execute(root, private, request, *, _inventory=None):
             )
         except (_graph_nav.GraphNavError, _subgoal.SubgoalError) as error:
             raise Rejected(error.code, str(error)) from None
+    if op == 'fact_closure':
+        try:
+            return _graph_nav.fact_closure(
+                root,
+                args['fact_ids'],
+                inventory=_inventory,
+                read_file_bytes=read_bytes,
+            )
+        except _graph_nav.GraphNavError as error:
+            raise Rejected(error.code, str(error)) from None
+    if op == 'fact_diff':
+        try:
+            return _graph_nav.fact_diff(
+                root,
+                args['left'],
+                args['right'],
+                inventory=_inventory,
+                read_file_bytes=read_bytes,
+            )
+        except _graph_nav.GraphNavError as error:
+            raise Rejected(error.code, str(error)) from None
+    if op == 'fact_prune_preview':
+        try:
+            return _graph_nav.fact_prune_preview(
+                root,
+                args['fact_ids'],
+                inventory=_inventory,
+                read_file_bytes=read_bytes,
+            )
+        except (_graph_nav.GraphNavError, _subgoal.SubgoalError) as error:
+            raise Rejected(error.code, str(error)) from None
+    if op == 'fact_frontier':
+        try:
+            limit = args['limit'] if args.get('limit') is not None else 64
+            return _graph_nav.fact_frontier(
+                root,
+                limit=limit,
+                inventory=_inventory,
+                read_file_bytes=read_bytes,
+            )
+        except (_graph_nav.GraphNavError, _subgoal.SubgoalError) as error:
+            raise Rejected(error.code, str(error)) from None
+    if op == 'fact_pruned_search':
+        try:
+            query = args['query'] if args.get('query') is not None else ''
+            limit = args['limit'] if args.get('limit') is not None else 10
+            return _graph_nav.fact_pruned_search(
+                root,
+                query,
+                limit=limit,
+                inventory=_inventory,
+                read_file_bytes=read_bytes,
+            )
+        except _graph_nav.GraphNavError as error:
+            raise Rejected(error.code, str(error)) from None
     if op == 'subproject_prepare_seeds':
         try:
             return _subproject.prepare_seeds(
@@ -1525,7 +1627,14 @@ def execute(root, private, request, *, _inventory=None):
                 raise Rejected('seed_readonly', 'cannot revoke read-only mounted seed fact')
         except _subproject.SubprojectError as error:
             raise Rejected(error.code, str(error)) from None
-    if op == 'fact_revoke' and (root / _subgoal.SUBGOALS_RELPATH).exists():
+    if op == 'fact_prune':
+        try:
+            for fid in args['fact_ids']:
+                if _subproject.is_seed_fact(root, fid, read_file_bytes=read_bytes):
+                    raise Rejected('seed_readonly', f'cannot prune read-only mounted seed fact: {fid}')
+        except _subproject.SubprojectError as error:
+            raise Rejected(error.code, str(error)) from None
+    if op in ('fact_revoke', 'fact_prune') and (root / _subgoal.SUBGOALS_RELPATH).exists():
         try:
             _subgoal.load_store(root, read_file_bytes=read_bytes)
         except _subgoal.SubgoalError as error:
@@ -1534,7 +1643,19 @@ def execute(root, private, request, *, _inventory=None):
     service = CoreService(root, author=ctx['author'], role=ctx['role'],
                           problem_id=ctx['projectId'], verifier=provider,
                           verification_audit_dir=audit_dir)
-    result = service.call(op, args)
+    if op in ('fact_prune', 'fact_unprune'):
+        try:
+            result = service.call(op, args)
+        except ValueError as error:
+            msg = str(error)
+            prefix = msg.split(':', 1)[0].strip() if ':' in msg else 'invalid_request'
+            code = prefix if prefix in (
+                'empty_fact_ids', 'unknown_fact', 'invalid_replaced_by',
+                'has_active_dependents', 'not_pruned', 'predecessor_revoked', 'missing_predecessor',
+            ) else 'invalid_request'
+            raise Rejected(code, msg) from None
+    else:
+        result = service.call(op, args)
     if op == 'fact_revoke':
         try:
             reopened = _subgoal.reopen_for_revoked_facts(
@@ -1548,6 +1669,21 @@ def execute(root, private, request, *, _inventory=None):
             raise Rejected(error.code, str(error)) from None
         result = dict(result)
         result['reopenedSubgoals'] = reopened
+    if op == 'fact_prune':
+        try:
+            sg_res = _subgoal.reconcile_for_pruned_facts(
+                root,
+                result.get('pruned') or (),
+                replaced_by=result.get('replaced_by') or (),
+                reason=args['reason'],
+                author=ctx['author'],
+                read_file_bytes=read_bytes,
+            )
+        except _subgoal.SubgoalError as error:
+            raise Rejected(error.code, str(error)) from None
+        result = dict(result)
+        result['migratedSubgoals'] = sg_res['migratedSubgoals']
+        result['foldedSubgoals'] = sg_res['foldedSubgoals']
     if (scope is None and op == 'fact_submit' and result.get('accepted') is True
             and isinstance(result.get('fact_id'), str) and not result.get('write_error')):
         source_id = args.get('source_id')

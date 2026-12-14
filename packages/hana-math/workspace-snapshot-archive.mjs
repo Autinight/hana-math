@@ -88,10 +88,12 @@ function validGraph(g) {
   const hasOverlay = record(g) && (Object.hasOwn(g, 'subgoals') || Object.hasOwn(g, 'subgoal_edges'));
   const hasProvenance = record(g) && Object.hasOwn(g, 'provenance');
   const hasCompletion = record(g) && Object.hasOwn(g, 'completion_fact_ids');
-  const expectedKeys = ['nodes', 'edges', 'max_depth', ...(isIndex ? ['detailOnDemand'] : []), ...(hasOverlay ? ['subgoals', 'subgoal_edges'] : []), ...(hasProvenance ? ['provenance'] : []), ...(hasCompletion ? ['completion_fact_ids'] : [])];
+  const hasPrunedCount = record(g) && Object.hasOwn(g, 'pruned_count');
+  const expectedKeys = ['nodes', 'edges', 'max_depth', ...(isIndex ? ['detailOnDemand'] : []), ...(hasOverlay ? ['subgoals', 'subgoal_edges'] : []), ...(hasProvenance ? ['provenance'] : []), ...(hasCompletion ? ['completion_fact_ids'] : []), ...(hasPrunedCount ? ['pruned_count'] : [])];
   need(fields(g, expectedKeys)
     && Array.isArray(g.nodes) && g.nodes.length <= 4096
-    && Array.isArray(g.edges) && count(g.max_depth));
+    && Array.isArray(g.edges) && count(g.max_depth)
+    && (!hasPrunedCount || count(g.pruned_count)));
   if (hasProvenance) {
     const prov = g.provenance;
     need(record(prov) && fields(prov, ['parentProjectId', 'seedFactIds', 'imports'])
@@ -219,10 +221,13 @@ function validatePanels(panels, meta) {
   const graph = validGraph(g);
   const overviewKeys = ['project', 'facts', 'facts_with_predecessors', 'facts_by_author', 'channel_counts', 'verdicts', 'updated_at'];
   const hasSubgoalCounts = record(o) && Object.hasOwn(o, 'subgoal_counts');
+  const hasPrunedFacts = record(o) && Object.hasOwn(o, 'pruned_facts');
   const hasWorkers = record(o) && Object.hasOwn(o, 'workers');
   if (hasSubgoalCounts) overviewKeys.push('subgoal_counts');
+  if (hasPrunedFacts) overviewKeys.push('pruned_facts');
   if (hasWorkers) overviewKeys.push('workers');
   need(fields(o, overviewKeys)
+    && (!hasPrunedFacts || count(o.pruned_facts))
     && o.project === meta.projectId && o.updated_at === meta.endedAt / 1000 && o.facts === g.nodes.length
     && o.facts_with_predecessors === graph.withPredecessors && counts(o.facts_by_author, graph.authors)
     && fields(o.channel_counts, liveChannels));

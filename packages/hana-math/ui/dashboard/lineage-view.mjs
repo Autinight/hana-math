@@ -171,9 +171,9 @@ export function createProjectLineageController({
       alertTextEl.appendChild(makeEl(doc, 'span', '', `待复核基座告警（${pendingAlerts.length}）：来自 ${reporter} · Fact `));
       const fidCode = makeEl(doc, 'code', 'lineage-fact-id', fullFid);
       fidCode.dataset.factId = fullFid;
-      fidCode.title = '完整 Fact ID，可复制后在对话中交由 Agent 复核';
+      fidCode.title = '完整 Fact ID';
       alertTextEl.appendChild(fidCode);
-      alertTextEl.appendChild(makeEl(doc, 'span', '', ` — ${truncateText(first.reason, 72)} · 请复制 Fact ID 并在对话中交由 Agent 复核处理`));
+      alertTextEl.appendChild(makeEl(doc, 'span', '', ` — ${truncateText(first.reason, 72)}`));
       banner.appendChild(alertTextEl);
 
       if (pendingAlerts.length > 1) {
@@ -199,7 +199,7 @@ export function createProjectLineageController({
           itemEl.appendChild(makeEl(doc, 'span', '', `• ${rep} → Fact `));
           const itemFid = makeEl(doc, 'code', 'lineage-fact-id', fid);
           itemFid.dataset.factId = fid;
-          itemFid.title = '完整 Fact ID，可复制后在对话中交由 Agent 复核';
+          itemFid.title = '完整 Fact ID';
           itemEl.appendChild(itemFid);
           itemEl.appendChild(makeEl(doc, 'span', '', `：${truncateText(alert.reason, 110)}`));
           details.appendChild(itemEl);

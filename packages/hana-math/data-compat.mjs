@@ -252,6 +252,8 @@ export function loadRefinementBranch(raw, { projectId = null, branchId = null } 
   return {
     ...structuredClone(raw),
     schemaVersion: 1,
+    orchestratorRole: raw.orchestratorRole === 'main' ? 'main' : 'refiner',
+    leadSession: optionalNullablePlainObject(raw.leadSession, 'REFINEMENT_INVALID_RECORD', 'leadSession'),
     baseClosureFactIds: optionalStringArray(raw, 'baseClosureFactIds', 'REFINEMENT_INVALID_RECORD', 'baseClosureFactIds'),
     baseRootFactIds: optionalStringArray(raw, 'baseRootFactIds', 'REFINEMENT_INVALID_RECORD', 'baseRootFactIds'),
     importedFactIds: optionalStringArray(raw, 'importedFactIds', 'REFINEMENT_INVALID_RECORD', 'importedFactIds'),

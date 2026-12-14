@@ -28,6 +28,7 @@ import {
   validateExploreInput,
 } from './explorer-service.mjs';
 import { normalizeToolInput, exampleForTool } from './tool-normalizer.mjs';
+import { REFINER_READ_TOOLS } from './refiner-session.mjs';
 import { classifyToolError } from './error-catalog.mjs';
 import { defineActionTool } from './action-registry.mjs';
 
@@ -685,6 +686,43 @@ function validate(name, input, projects = false) {
     fields(input, ['fact_id'], ['fact_id'], getHint); fid(input.fact_id, getHint);
   } else if (name === 'fact_revoke') {
     fields(input, ['fact_id', 'reason']); fid(input.fact_id); string(input.reason, SMALL, true);
+  } else if (name === 'fact_prune') {
+    fields(input, ['fact_ids', 'reason', 'replaced_by'], ['fact_ids', 'reason']);
+    check(Array.isArray(input.fact_ids) && input.fact_ids.length >= 1 && input.fact_ids.length <= 64, 'RESEARCH_TOOL_INVALID_INPUT');
+    input.fact_ids.forEach((id) => fid(id));
+    string(input.reason, SMALL, true);
+    if (input.replaced_by === null) delete input.replaced_by;
+    else if (input.replaced_by !== undefined) {
+      check(Array.isArray(input.replaced_by) && input.replaced_by.length <= 32, 'RESEARCH_TOOL_INVALID_INPUT');
+      input.replaced_by.forEach((id) => fid(id));
+    }
+  } else if (name === 'fact_unprune') {
+    fields(input, ['fact_ids', 'reason'], ['fact_ids', 'reason']);
+    check(Array.isArray(input.fact_ids) && input.fact_ids.length >= 1 && input.fact_ids.length <= 64, 'RESEARCH_TOOL_INVALID_INPUT');
+    input.fact_ids.forEach((id) => fid(id));
+    string(input.reason, SMALL, true);
+  } else if (name === 'fact_closure' || name === 'fact_prune_preview') {
+    fields(input, ['fact_ids'], ['fact_ids']);
+    check(Array.isArray(input.fact_ids) && input.fact_ids.length >= 1 && input.fact_ids.length <= 64, 'RESEARCH_TOOL_INVALID_INPUT');
+    input.fact_ids.forEach((id) => fid(id));
+    check(new Set(input.fact_ids).size === input.fact_ids.length, 'RESEARCH_TOOL_INVALID_INPUT');
+  } else if (name === 'fact_diff') {
+    fields(input, ['left', 'right'], ['left', 'right']);
+    for (const side of ['left', 'right']) {
+      check(Array.isArray(input[side]) && input[side].length >= 1 && input[side].length <= 64, 'RESEARCH_TOOL_INVALID_INPUT');
+      input[side].forEach((id) => fid(id));
+      check(new Set(input[side]).size === input[side].length, 'RESEARCH_TOOL_INVALID_INPUT');
+    }
+  } else if (name === 'fact_frontier') {
+    fields(input, ['limit'], []);
+    if (input.limit === null) delete input.limit;
+    optional(input, 'limit', (v) => integer(v, 1, 128));
+  } else if (name === 'fact_pruned_search') {
+    fields(input, ['query', 'limit'], []);
+    if (input.query === null) delete input.query;
+    if (input.limit === null) delete input.limit;
+    optional(input, 'query', (v) => string(v, SMALL, false));
+    optional(input, 'limit', (v) => integer(v, 1, 50));
   } else if (name === 'search_arxiv_theorems') {
     const arxivHint = 'Invalid search_arxiv_theorems input: allowed fields are query (required non-empty string <=16384 bytes) and optional num_results (integer 1..100 or null).';
     fields(input, ['query', 'num_results'], ['query'], arxivHint); string(input.query, 16384, true, arxivHint);
@@ -830,6 +868,13 @@ const schemas = {
   fact_search: obj({ query: str(SMALL), limit: nil(int(1, ITEMS)) }, ['query']),
   fact_get: obj({ fact_id: { ...fidSchema, minLength: 16, maxLength: 16 } }),
   fact_revoke: obj({ fact_id: fidSchema, reason: str(SMALL, true) }),
+  fact_prune: obj({ fact_ids: { type: 'array', minItems: 1, maxItems: 64, items: fidSchema }, reason: str(SMALL, true), replaced_by: nil({ type: 'array', maxItems: 32, items: fidSchema }) }, ['fact_ids', 'reason']),
+  fact_unprune: obj({ fact_ids: { type: 'array', minItems: 1, maxItems: 64, items: fidSchema }, reason: str(SMALL, true) }, ['fact_ids', 'reason']),
+  fact_closure: obj({ fact_ids: { type: 'array', minItems: 1, maxItems: 64, items: fidSchema } }, ['fact_ids']),
+  fact_diff: obj({ left: { type: 'array', minItems: 1, maxItems: 64, items: fidSchema }, right: { type: 'array', minItems: 1, maxItems: 64, items: fidSchema } }, ['left', 'right']),
+  fact_prune_preview: obj({ fact_ids: { type: 'array', minItems: 1, maxItems: 64, items: fidSchema } }, ['fact_ids']),
+  fact_frontier: obj({ limit: nil(int(1, 128)) }, []),
+  fact_pruned_search: obj({ query: nil(str(SMALL)), limit: nil(int(1, 50)) }, []),
   search_arxiv_theorems: obj({ query: str(16384, true), num_results: nil(int(1, 100)) }, ['query']),
   math_assign: obj({ task: str(128 * 1024, true) }),
   math_local_memory: obj({ action: { type: 'string', enum: ['read', 'append', 'search'], description: 'Use only the fields for the selected action.' },
@@ -1005,7 +1050,7 @@ const refinementBudgetSchema = obj({
 });
 const PROOF_REFINEMENT_REGISTRY = defineActionTool({
   name: 'math_proof_refinement',
-  description: 'Manage isolated Proof Refinement branches, tasks, closure imports, L0-L4 context, and scoped workers on non-active projects.',
+  description: 'Proof Refinement on non-active projects: branch writes, imports, and worker dispatch are refiner-only (use start_refinement); creator has read-only queries, stop_worker, and resolve_error.',
   sharedRequired: ['projectId'],
   properties: {
     projectId: idSchema,
@@ -1085,19 +1130,19 @@ const mainGoalSchema = obj({ action: { type: 'string', enum: MAIN_GOAL_ACTIONS, 
 const MAIN_GOAL_PERMISSION = { auto: 'allow',
   description: 'Bound project main only: inspect, resume, and update an already authorized Goal, including requesting its workers to stop. Does not start new Goals or replenish continuation allowances. Ask mode may still require human confirmation.',
   sideEffect: { updatesGoalState: true, mayStopProjectWorkers: true, startsNewGoal: false, replenishesContinuationAllowance: false } };
-const PROJECT_MAIN_TOOLS = new Set(['math_assign', 'gm_add', 'gm_search', 'gm_recent', 'gm_get', 'fact_search', 'fact_get', 'fact_revoke', 'fact_graph_map', 'graph_neighbors', 'math_subgoal', 'math_subgoal_read', REFERENCE_READ_TOOL, EXPLORE_TOOL, 'search_arxiv_theorems']);
+const PROJECT_MAIN_TOOLS = new Set(['math_assign', 'gm_add', 'gm_search', 'gm_recent', 'gm_get', 'fact_search', 'fact_get', 'fact_revoke', 'fact_prune', 'fact_unprune', 'fact_graph_map', 'graph_neighbors', 'fact_closure', 'fact_diff', 'fact_prune_preview', 'fact_frontier', 'fact_pruned_search', 'math_subgoal', 'math_subgoal_read', REFERENCE_READ_TOOL, EXPLORE_TOOL, 'search_arxiv_theorems']);
 const descriptions = {
   math_goal_main: 'Bound project main only. Control an already authorized Goal: status, resume, acknowledge, wait, continue_work, pause, stop, complete. Supply projectId (plus exact goalId/generation for acknowledge/wait/continue_work/complete). Resume reactivates a paused/stopped/blocked/parked Goal without refilling a capped budget; if blocked by PROJECT_WORKER_UNSETTLED, run math_project_main reconcile_runs or recheck first. Acknowledge only completed substantive reviews; wait requires no pending reviews (event wakeups need no acknowledge). Pause halts main beats while workers continue; stop/complete stop workers (stop.force terminates immediately). Complete checks fact existence only.',
-  math_proof_refinement: 'Manage isolated Proof Refinement branches, tasks, closure imports, L0-L4 context, and scoped workers on non-active projects.',
+  math_proof_refinement: 'Proof Refinement on non-active projects: branch writes, imports, and worker dispatch are refiner-only (use start_refinement); creator has read-only queries, stop_worker, and resolve_error.',
   math_project_main: 'Bound project main only. Manage workers and runtime for your project (projectId auto-fills when omitted): status (project/worker state & latest handoffs), worker_models (available models), start (launch assigned worker; multi-worker requires workerId), stop (round-boundary stop; force:true immediate), doctor (troubleshooting only, run alone), recheck / reconcile_runs (settle terminal/deferred runs), result (paginated fact list or single factId).',
   math_goal: 'Manage project Goal (start: creator-only with authorized:true; resume/status/pause/stop: creator or bound main; newMain:true binds fresh Main). math_project create auto-starts Goal unless startGoal:false; start requires setup state="ready". maxAutomaticContinues (0=unlimited) counts reservations; deadline reviews do not. Acknowledge due reviews with exact goalId/generation/controlAt/auditAt; wait only with no pending review. Pause keeps workers running; stop/complete stop workers. complete checks fact existence only, not creator-only finalize.',
   math_research: 'Run bounded research with saved roles (user authorization, <=900s, <=3 worker turns). status/result inspect without restarting; pending/finished does not prove the problem. stop terminates; setup_status/set_tool_mode read or save role mode.',
   math_project: 'Manage Hana Math projects (creator chat; bound Main uses math_project_main + math_goal_main). Creator workflow: (1) check math_context role_status & operator_read; (2) create({problem, title?, workers?, workerLabels?, workerPolicy?, operatorProfile?, referenceProjects?, startGoal?}) — write roster in operatorProfile; starts Goal unless startGoal:false; do NOT call math_assign/worker_models/start from creator chat; (3) wait for state="ready". Runs have no timeout unless timeoutSeconds is set; multi-worker start requires workerId; stop waits for round boundary unless force:true. Creator-only: set_max_rounds, configure_workers (expand 1..7 & workerLabels), summary/summary_status/summary_result/summary_stop, attach/detach_reference, dashboard_follow/unfollow, dashboard_snapshot/overview/ipc_usage/verification_reads, finalize. result returns preview pages (same asOf; factId returns one fact), graph. Creator, bound main, or parent main: recheck, reconcile_runs (inspect|apply). doctor reads diagnostics. Use math_paper for Paper Studio.',
   gm_add: 'Bound main and worker only. Publish a finding to shared global memory (claim + evidence). Verifiable kinds require non-empty evidence; define new symbols in glossary.',
   [WORKER_CONTEXT_TOOL]: 'Bound worker only. Read {section:"assignment"}, {section:"guidance"}, or {section:"glossary", symbol:"..."}.',
-  gm_search: 'Bound main and worker only. BM25 search over shared global memory (compact summaries without evidence; call gm_get({id}) for full text). Excludes verification logs; hides verified/folded entries unless include_verified/include_folded is true.',
-  gm_recent: 'Bound main and worker only. List recent global-memory summaries newest-first (limit default 20 max 50; filters: kinds, author, subgoal, before_id, include_verified, include_folded). Call gm_get({id}) for full text.',
-  gm_get: 'Bound main and worker only. Read one full global-memory entry (<=32 KiB) by 16-hex id. Never exposes verification logs.',
+  gm_search: 'Bound main, refiner (read-only), and research worker only. BM25 search over shared global memory (compact summaries without evidence; call gm_get({id}) for full text). Excludes verification logs; hides verified/folded entries unless include_verified/include_folded is true.',
+  gm_recent: 'Bound main, refiner (read-only), and research worker only. List recent global-memory summaries newest-first (limit default 20 max 50; filters: kinds, author, subgoal, before_id, include_verified, include_folded). Call gm_get({id}) for full text.',
+  gm_get: 'Bound main, refiner (read-only), and research worker only. Read one full global-memory entry (<=32 KiB) by 16-hex id. Never exposes verification logs.',
   fact_graph_map: 'Read-only DAG minimap: verified facts (fact_id, predecessors, depth, preview), active subgoals, and abandoned tombstones (<=32 KiB).',
   graph_neighbors: 'Read-only 1-2 hop active neighborhood around anchorId (sg-* or 16-hex fact_id) across Fact predecessors, Subgoal deps, and global-memory links (<=32 KiB).',
   math_subgoal_read: 'Read-only subgoal inspection: list ({action:"list", status?}) or get ({action:"get", subgoalId:"sg-..."}).',
@@ -1108,10 +1153,17 @@ const descriptions = {
   fact_search: 'BM25 search over verified facts in this project. Returns ranked {fact_id, score, statement}.',
   fact_get: 'Read one verified fact in your current project by 16-hex fact_id, including the proof (<=32 KiB).',
   fact_revoke: 'Bound main only. Cascade-revoke a wrong fact and all dependents. Destructive.',
+  fact_prune: 'Bound main only. Fold dead-leaf facts (zero active dependents) into _pruned/; optional replaced_by migrates subgoals.',
+  fact_unprune: 'Bound main only. Restore pruned facts from _pruned/ when all predecessors are active.',
+  fact_closure: 'Bound main only. Read-only transitive predecessor closure of fact_ids in topological order (size, depth, proof_chars).',
+  fact_diff: 'Bound main only. Read-only closure comparison between left and right routes (shared, unique, depth, proof_chars).',
+  fact_prune_preview: 'Bound main only. Read-only dry-run computing maximal prunable suffix, shared_boundary, and affected_subgoals for fact_prune.',
+  fact_frontier: 'Bound main only. Read-only list of active DAG tips (out-degree 0) with closure_size, depth, and linked subgoals.',
+  fact_pruned_search: 'Bound main only. Read-only search over _pruned/ archive (statement, reason, replaced_by, restore_requires).',
   search_arxiv_theorems: 'Semantic search over arXiv theorem statements (Matlas). Returns verbatim statements with arxiv_id and theorem_id. Literature leads only, not full-source verification.',
   math_assign: 'Bound main only. Assign a task to a worker (multi-worker projects require workerId, else PROJECT_WORKER_REQUIRED). Optional subgoalId binds/unbinds worker; optional model/thinkingLevel/displayTitle configure pending dispatch. Does not start research.',
   math_local_memory: 'Bound worker only. Private notes (project worker memory persists across runs and records rejected fact_submit feedback; legacy research memory is private to one run): read ({limit?, offset?}), search ({query, limit?}), append ({text}).',
-  math_worker_handoff: 'Bound worker only. Cleanly finish this worker run and notify Main immediately once your assigned subgoal is proved (status:"completed", required verified fact_ids), blocked (status:"blocked"), or oversized (status:"needs_split"). End your turn right after; do not call while fact_submit is pending.',
+  math_worker_handoff: 'Bound worker only. Cleanly finish this worker run and notify coordinator (Main or Refiner) immediately once your assigned target is proved (status:"completed", required verified fact_ids), blocked (status:"blocked"), or oversized (status:"needs_split"). End your turn right after; do not call while fact_submit is pending.',
   math_verification_report: 'Bound verifier only. Submit verdict ("correct"|"wrong"), verification_report ({summary, critical_errors, gaps}), and repair_hints (empty iff correct; non-empty iff wrong). Do not pass path or id.',
 };
 const resumeSetupMessages = Object.freeze({
@@ -1568,11 +1620,19 @@ export async function registerMathResearch(sdk, researchService, projects, { pap
             check(EXPLORE_APP_READ_TOOLS.includes(name) && typeof projects.invokeExplorer === 'function', 'EXPLORER_TOOL_DENIED');
             value = await projects.invokeExplorer(name, input, context);
           } else {
-            const handled = projects && PROJECT_MAIN_TOOLS.has(name) && !researchService.handlesSession?.(context.sessionPath)
-              ? await projects.handles(context) : false;
-            check(typeof handled === 'boolean', 'PROJECT_ROUTE_INVALID');
-            if (handled) value = name === 'math_assign' ? await projects.assign(input, context) : await projects.invoke(name, input, context);
-            else { if (name === 'math_assign') validate(name, input); value = await researchService.invoke(name, input, context); }
+            const refinerSession = projects && typeof projects.handlesRefiner === 'function'
+              ? await projects.handlesRefiner(context) : false;
+            check(typeof refinerSession === 'boolean', 'REFINER_ROUTE_INVALID');
+            if (refinerSession) {
+              check(REFINER_READ_TOOLS.includes(name) && typeof projects.invokeRefiner === 'function', 'REFINER_TOOL_DENIED');
+              value = await projects.invokeRefiner(name, input, context);
+            } else {
+              const handled = projects && PROJECT_MAIN_TOOLS.has(name) && !researchService.handlesSession?.(context.sessionPath)
+                ? await projects.handles(context) : false;
+              check(typeof handled === 'boolean', 'PROJECT_ROUTE_INVALID');
+              if (handled) value = name === 'math_assign' ? await projects.assign(input, context) : await projects.invoke(name, input, context);
+              else { if (name === 'math_assign') validate(name, input); value = await researchService.invoke(name, input, context); }
+            }
           }
         }
       }
@@ -1615,6 +1675,7 @@ export async function registerMathResearch(sdk, researchService, projects, { pap
       const response = reply(value);
       if (name === 'fact_get' || name === 'gm_get' || name === WORKER_CONTEXT_TOOL
         || name === 'fact_graph_map' || name === 'graph_neighbors'
+        || name === 'fact_closure' || name === 'fact_diff' || name === 'fact_prune_preview' || name === 'fact_frontier' || name === 'fact_pruned_search'
         || name === 'math_subgoal_read'
         || (name === 'math_subgoal' && (input.action === 'get' || input.action === 'list'))) {
         check(Buffer.byteLength(response.content[0].text) <= MODEL_TOOL_TEXT_BYTES,
@@ -1675,7 +1736,7 @@ export async function registerMathResearch(sdk, researchService, projects, { pap
       }
       const registration = await sdk.tools.register({ name, description, parameters: published,
         ...(name === 'math_goal_main' ? { sessionPermission: structuredClone(MAIN_GOAL_PERMISSION) }
-          : name === 'fact_get' || name === 'gm_recent' || name === 'gm_get' || name === 'fact_graph_map' || name === 'graph_neighbors' || name === 'math_subgoal_read' || name === WORKER_CONTEXT_TOOL || name === REFERENCE_READ_TOOL ? { sessionPermission: { readOnly: true } } : {}),
+          : name === 'fact_get' || name === 'gm_recent' || name === 'gm_get' || name === 'fact_graph_map' || name === 'graph_neighbors' || name === 'fact_closure' || name === 'fact_diff' || name === 'fact_prune_preview' || name === 'fact_frontier' || name === 'fact_pruned_search' || name === 'math_subgoal_read' || name === WORKER_CONTEXT_TOOL || name === REFERENCE_READ_TOOL ? { sessionPermission: { readOnly: true } } : {}),
         async execute(args) { return execute(name, args); } });
       check(typeof registration === 'function', 'TOOL_REGISTRATION_INVALID'); registrations.push(registration);
     }

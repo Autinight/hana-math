@@ -13,14 +13,17 @@ Provides two model-facing read views (Main + Worker only; Verifier isolated):
 from __future__ import annotations
 
 from collections import Counter, defaultdict, deque
+import json
 from pathlib import Path
 import re
-from typing import Any, Callable, Dict, List, Optional, Set, Tuple
+from typing import Any, Callable, Dict, List, Optional, Sequence, Set, Tuple
 
+from hana_math_engine.core.bm25 import bm25_scores, tokenize
 from hana_math_engine.core.factgraph import parse_frontmatter, statement_of
 
 from . import memory as _memory
 from . import subgoal as _subgoal
+from . import subproject as _subproject
 
 MAP_STATEMENT_PREVIEW_BYTES = 180
 NEIGHBOR_STATEMENT_PREVIEW_BYTES = 300
@@ -50,6 +53,34 @@ def _is_fact_revoked(
     if inventory is not None:
         return rel in inventory
     return (root / rel).exists()
+
+
+def _proof_text_of(raw: str) -> str:
+    """Extract raw ``## proof`` body from a serialized fact markdown file."""
+    out: List[str] = []
+    in_proof = False
+    for line in raw.splitlines():
+        if line.strip().startswith('## '):
+            if in_proof:
+                break
+            in_proof = line.strip().lower() == '## proof'
+            continue
+        if in_proof:
+            out.append(line)
+    return '\n'.join(out).strip()
+
+
+def _author_of(raw: str) -> str:
+    """Extract frontmatter ``author`` line from a serialized fact file."""
+    lines = raw.splitlines()
+    if not lines or lines[0].strip() != '---':
+        return ''
+    for line in lines[1:]:
+        if line.strip() == '---':
+            break
+        if line.startswith('author:'):
+            return line.split(':', 1)[1].strip()
+    return ''
 
 
 def _load_active_facts(
@@ -102,8 +133,10 @@ def _load_active_facts(
         preds = list(dict.fromkeys(preds))
         parsed[fid] = {
             'fact_id': fid,
+            'author': _author_of(raw),
             'predecessors': preds,
             'statement': statement_of(raw).strip(),
+            'proof_chars': len(_proof_text_of(raw)),
         }
 
     # Compute cycle-safe topological depth over active predecessors
@@ -606,3 +639,620 @@ def graph_neighbors(
             result = build()
 
     return result
+
+
+# ---------------------------------------------------------------------------
+# Main deterministic Fact Graph read tools (closure, diff, prune_preview,
+# frontier, pruned_search) — strictly read-only and capped at 32 KiB.
+# ---------------------------------------------------------------------------
+
+
+def _compute_closure_order(
+    active: Dict[str, Dict[str, Any]],
+    root_ids: Sequence[str],
+) -> Tuple[List[str], Dict[str, int], int]:
+    """Return ``(topological_closure_ids, induced_depths, total_proof_chars)``."""
+    ordered_roots = list(dict.fromkeys(root_ids))
+    missing = [fid for fid in ordered_roots if fid not in active]
+    if missing:
+        raise GraphNavError('not_found', f'active fact(s) not found: {", ".join(missing[:8])}')
+
+    # Backward BFS for transitive predecessor closure
+    closure_set: Set[str] = set()
+    stack: List[str] = list(ordered_roots)
+    while stack:
+        fid = stack.pop()
+        if fid in closure_set or fid not in active:
+            continue
+        closure_set.add(fid)
+        for pred in active[fid]['predecessors']:
+            if pred in active and pred not in closure_set:
+                stack.append(pred)
+
+    # Induced subgraph depth & deterministic Kahn topological order
+    indeg: Dict[str, int] = {}
+    children: Dict[str, List[str]] = defaultdict(list)
+    for fid in closure_set:
+        preds = [p for p in active[fid]['predecessors'] if p in closure_set]
+        indeg[fid] = len(preds)
+        for p in preds:
+            children[p].append(fid)
+
+    sub_depth: Dict[str, int] = {}
+    ready = sorted(
+        [fid for fid, d in indeg.items() if d == 0],
+        key=lambda f: (active[f]['depth'], f),
+    )
+    topo: List[str] = []
+    while ready:
+        # Pop smallest (depth, fact_id) for deterministic order
+        fid = ready.pop(0)
+        topo.append(fid)
+        preds = [p for p in active[fid]['predecessors'] if p in sub_depth]
+        sub_depth[fid] = 0 if not preds else 1 + max(sub_depth[p] for p in preds)
+        for ch in children.get(fid, ()):
+            indeg[ch] -= 1
+            if indeg[ch] == 0:
+                ready.append(ch)
+                ready.sort(key=lambda f: (active[f]['depth'], f))
+
+    # Defensive fallback if an unexpected cycle ever exists
+    if len(topo) < len(closure_set):
+        for fid in sorted(closure_set - set(topo)):
+            topo.append(fid)
+            sub_depth.setdefault(fid, active[fid]['depth'])
+
+    total_proof_chars = sum(active[fid]['proof_chars'] for fid in topo)
+    return topo, sub_depth, total_proof_chars
+
+
+def fact_closure(
+    root: Path,
+    fact_ids: Sequence[str],
+    *,
+    inventory: Optional[Dict[Path, bytes]] = None,
+    read_file_bytes: Optional[Callable[[Path], bytes]] = None,
+    max_bytes: int = _memory.MODEL_TOOL_TEXT_BYTES,
+) -> Dict[str, Any]:
+    """Return transitive predecessor closure of ``fact_ids`` in topological order."""
+    ordered_roots = list(dict.fromkeys(fact_ids))
+    if not ordered_roots:
+        raise GraphNavError('invalid_request', 'fact_ids must contain at least one fact_id')
+    active = _load_active_facts(root, inventory=inventory, read_file_bytes=read_file_bytes)
+    topo, sub_depth, total_proof_chars = _compute_closure_order(active, ordered_roots)
+    max_depth = max(sub_depth.values(), default=0)
+
+    nodes = [
+        {
+            'fact_id': fid,
+            'depth': sub_depth[fid],
+            'predecessors': [p for p in active[fid]['predecessors'] if p in sub_depth],
+            'statement': _one_line(active[fid]['statement'], MAP_STATEMENT_PREVIEW_BYTES),
+        }
+        for fid in topo
+    ]
+    truncated = False
+
+    def build(include_nodes: bool) -> Dict[str, Any]:
+        out: Dict[str, Any] = {
+            'roots': ordered_roots,
+            'closure': topo,
+            'size': len(topo),
+            'depth': max_depth,
+            'proof_chars': total_proof_chars,
+            'truncated': truncated,
+        }
+        if include_nodes:
+            out['nodes'] = nodes
+        return out
+
+    result = build(True)
+    if _memory._canonical_bytes(result) > max_bytes:
+        truncated = True
+        while nodes and _memory._canonical_bytes(build(True)) > max_bytes:
+            nodes.pop()
+        result = build(bool(nodes))
+    return result
+
+
+def fact_diff(
+    root: Path,
+    left: Sequence[str],
+    right: Sequence[str],
+    *,
+    inventory: Optional[Dict[Path, bytes]] = None,
+    read_file_bytes: Optional[Callable[[Path], bytes]] = None,
+    max_bytes: int = _memory.MODEL_TOOL_TEXT_BYTES,
+) -> Dict[str, Any]:
+    """Compare two proof routes by computing exact closure set differences and metrics."""
+    left_roots = list(dict.fromkeys(left))
+    right_roots = list(dict.fromkeys(right))
+    if not left_roots or not right_roots:
+        raise GraphNavError('invalid_request', 'both left and right must contain at least one fact_id')
+
+    active = _load_active_facts(root, inventory=inventory, read_file_bytes=read_file_bytes)
+    left_topo, left_depths, left_chars = _compute_closure_order(active, left_roots)
+    right_topo, right_depths, right_chars = _compute_closure_order(active, right_roots)
+
+    left_set = set(left_topo)
+    right_set = set(right_topo)
+    shared = [fid for fid in left_topo if fid in right_set]
+    left_only = [fid for fid in left_topo if fid not in right_set]
+    right_only = [fid for fid in right_topo if fid not in left_set]
+
+    left_depth = max(left_depths.values(), default=0)
+    right_depth = max(right_depths.values(), default=0)
+    union_size = len(left_set | right_set)
+    overlap = round(len(shared) / union_size, 4) if union_size > 0 else 1.0
+
+    truncated = False
+    shared_out = list(shared)
+    left_only_out = list(left_only)
+    right_only_out = list(right_only)
+
+    def build() -> Dict[str, Any]:
+        return {
+            'left_roots': left_roots,
+            'right_roots': right_roots,
+            'metrics': {
+                'left': {
+                    'total_facts': len(left_topo),
+                    'shared_facts': len(shared),
+                    'unique_facts': len(left_only),
+                    'depth': left_depth,
+                    'proof_chars': left_chars,
+                },
+                'right': {
+                    'total_facts': len(right_topo),
+                    'shared_facts': len(shared),
+                    'unique_facts': len(right_only),
+                    'depth': right_depth,
+                    'proof_chars': right_chars,
+                },
+            },
+            'delta': {
+                'total_facts': len(right_topo) - len(left_topo),
+                'depth': right_depth - left_depth,
+                'proof_chars': right_chars - left_chars,
+            },
+            'jaccard_overlap': overlap,
+            'shared_count': len(shared),
+            'left_only_count': len(left_only),
+            'right_only_count': len(right_only),
+            'shared': shared_out,
+            'left_only': left_only_out,
+            'right_only': right_only_out,
+            'truncated': truncated,
+        }
+
+    result = build()
+    if _memory._canonical_bytes(result) > max_bytes:
+        truncated = True
+        for bucket in (shared_out, left_only_out, right_only_out):
+            while bucket and _memory._canonical_bytes(build()) > max_bytes:
+                bucket.pop()
+        result = build()
+    return result
+
+
+def fact_prune_preview(
+    root: Path,
+    fact_ids: Sequence[str],
+    *,
+    inventory: Optional[Dict[Path, bytes]] = None,
+    read_file_bytes: Optional[Callable[[Path], bytes]] = None,
+    max_bytes: int = _memory.MODEL_TOOL_TEXT_BYTES,
+) -> Dict[str, Any]:
+    """Compute the maximal closed suffix prunable by abandoning ``fact_ids``.
+
+    Starts from ``fact_ids`` and peels upward through predecessors whose active
+    dependents all lie inside the prunable region, stopping at any node still
+    used by an outside active fact or protected as a mounted seed.
+    """
+    ordered_targets = list(dict.fromkeys(fact_ids))
+    if not ordered_targets:
+        raise GraphNavError('invalid_request', 'fact_ids must contain at least one fact_id')
+
+    active = _load_active_facts(root, inventory=inventory, read_file_bytes=read_file_bytes)
+    missing = [fid for fid in ordered_targets if fid not in active]
+    if missing:
+        raise GraphNavError('not_found', f'active fact(s) not found: {", ".join(missing[:8])}')
+
+    seeds_doc = _subproject.load_seeds(root, inventory=inventory, read_file_bytes=read_file_bytes)
+    seed_ids: Set[str] = set()
+    if isinstance(seeds_doc, dict):
+        for sid in seeds_doc.get('seedFactIds') or ():
+            if isinstance(sid, str):
+                seed_ids.add(sid)
+
+    children: Dict[str, Set[str]] = defaultdict(set)
+    for fid, info in active.items():
+        for pred in info['predecessors']:
+            if pred in active:
+                children[pred].add(fid)
+
+    # Peel requested targets first so callers can pass either leaves or a chain suffix.
+    blocked_seeds = [fid for fid in ordered_targets if fid in seed_ids]
+    non_seed_targets = [fid for fid in ordered_targets if fid not in seed_ids]
+    prunable_set: Set[str] = set()
+    changed = True
+    while changed:
+        changed = False
+        for fid in non_seed_targets:
+            if fid in prunable_set:
+                continue
+            if all(ch in prunable_set for ch in children.get(fid, ())):
+                prunable_set.add(fid)
+                changed = True
+
+    blocked_by_dependents: List[Dict[str, Any]] = []
+    for fid in non_seed_targets:
+        if fid not in prunable_set:
+            outside = sorted(ch for ch in children.get(fid, ()) if ch not in prunable_set)
+            blocked_by_dependents.append({
+                'fact_id': fid,
+                'active_dependents': outside[:16],
+            })
+
+    # Fixed-point backward peel from prunable_set into exclusive ancestors.
+    shared_boundary_set: Set[str] = set()
+    queue: deque[str] = deque(prunable_set)
+    while queue:
+        cur = queue.popleft()
+        for pred in active[cur]['predecessors']:
+            if pred not in active or pred in prunable_set:
+                continue
+            if pred in seed_ids:
+                shared_boundary_set.add(pred)
+                continue
+            if all(ch in prunable_set for ch in children.get(pred, ())):
+                prunable_set.add(pred)
+                shared_boundary_set.discard(pred)
+                queue.append(pred)
+            else:
+                shared_boundary_set.add(pred)
+
+    # Order prunable in deterministic topological order (predecessors before dependents).
+    prunable_sorted = sorted(prunable_set, key=lambda f: (active[f]['depth'], f))
+    boundary_sorted = sorted(shared_boundary_set, key=lambda f: (active[f]['depth'], f))
+
+    # Inspect subgoal impact (mirrors subgoal.reconcile_for_pruned_facts).
+    store = _subgoal.load_store(root, inventory=inventory, read_file_bytes=read_file_bytes)
+    affected_subgoals: List[Dict[str, Any]] = []
+    for sg in store.get('subgoals', []):
+        deps = [fid for fid in (sg.get('dependsOnFactIds') or ()) if fid in prunable_set]
+        solved = [fid for fid in (sg.get('solvedFactIds') or ()) if fid in prunable_set]
+        if not deps and not solved:
+            continue
+        all_solved = sg.get('solvedFactIds') or []
+        would_auto_fold = (
+            sg.get('status') == 'solved'
+            and bool(all_solved)
+            and all(fid in prunable_set for fid in all_solved)
+        )
+        affected_subgoals.append({
+            'subgoalId': sg['subgoalId'],
+            'title': _one_line(str(sg.get('title', '')), 120),
+            'status': sg.get('status', 'active'),
+            'matched_depends_on': deps,
+            'matched_solved_facts': solved,
+            'would_auto_fold': would_auto_fold,
+        })
+
+    proof_chars = sum(active[fid]['proof_chars'] for fid in prunable_sorted)
+    result: Dict[str, Any] = {
+        'targets': ordered_targets,
+        'prunable': prunable_sorted,
+        'shared_boundary': boundary_sorted,
+        'blocked_by_dependents': blocked_by_dependents,
+        'blocked_seeds': blocked_seeds,
+        'affected_subgoals': affected_subgoals,
+        'count': len(prunable_sorted),
+        'proof_chars': proof_chars,
+    }
+    if _memory._canonical_bytes(result) > max_bytes:
+        # Trim advisory fields while keeping prunable exact if possible
+        while affected_subgoals and _memory._canonical_bytes(result) > max_bytes:
+            affected_subgoals.pop()
+            result['truncated'] = True
+        while boundary_sorted and _memory._canonical_bytes(result) > max_bytes:
+            boundary_sorted.pop()
+            result['truncated'] = True
+    return result
+
+
+def fact_frontier(
+    root: Path,
+    *,
+    limit: int = 64,
+    inventory: Optional[Dict[Path, bytes]] = None,
+    read_file_bytes: Optional[Callable[[Path], bytes]] = None,
+    max_bytes: int = _memory.MODEL_TOOL_TEXT_BYTES,
+) -> Dict[str, Any]:
+    """Return maximal elements of the active Fact Graph (``out_degree == 0``)."""
+    active = _load_active_facts(root, inventory=inventory, read_file_bytes=read_file_bytes)
+    has_child: Set[str] = set()
+    for info in active.values():
+        for pred in info['predecessors']:
+            if pred in active:
+                has_child.add(pred)
+
+    seeds_doc = _subproject.load_seeds(root, inventory=inventory, read_file_bytes=read_file_bytes)
+    seed_ids: Set[str] = set()
+    if isinstance(seeds_doc, dict):
+        for sid in seeds_doc.get('seedFactIds') or ():
+            if isinstance(sid, str):
+                seed_ids.add(sid)
+
+    store = _subgoal.load_store(root, inventory=inventory, read_file_bytes=read_file_bytes)
+    subgoals_by_fact: Dict[str, List[str]] = defaultdict(list)
+    for sg in store.get('subgoals', []):
+        sgid = sg['subgoalId']
+        linked = set(sg.get('solvedFactIds') or ()) | set(sg.get('dependsOnFactIds') or ())
+        for fid in linked:
+            subgoals_by_fact[fid].append(sgid)
+
+    # Precompute closure size per frontier node (memoized ancestor sets)
+    ancestors_cache: Dict[str, Set[str]] = {}
+
+    def closure_set_of(fid: str) -> Set[str]:
+        if fid in ancestors_cache:
+            return ancestors_cache[fid]
+        seen: Set[str] = {fid}
+        stack = [p for p in active[fid]['predecessors'] if p in active]
+        while stack:
+            cur = stack.pop()
+            if cur in seen:
+                continue
+            seen.add(cur)
+            if cur in ancestors_cache:
+                seen.update(ancestors_cache[cur])
+                continue
+            for p in active[cur]['predecessors']:
+                if p in active and p not in seen:
+                    stack.append(p)
+        ancestors_cache[fid] = seen
+        return seen
+
+    frontier_ids = [fid for fid in active if fid not in has_child]
+    entries: List[Dict[str, Any]] = []
+    for fid in frontier_ids:
+        cset = closure_set_of(fid)
+        entries.append({
+            'fact_id': fid,
+            'depth': active[fid]['depth'],
+            'closure_size': len(cset),
+            'author': active[fid]['author'],
+            'is_seed': fid in seed_ids,
+            'subgoals': sorted(set(subgoals_by_fact.get(fid, ()))),
+            'statement': _one_line(active[fid]['statement'], MAP_STATEMENT_PREVIEW_BYTES),
+        })
+
+    entries.sort(key=lambda e: (-e['closure_size'], -e['depth'], e['fact_id']))
+    total_frontier = len(entries)
+    truncated = total_frontier > limit
+    entries = entries[:limit]
+
+    def build() -> Dict[str, Any]:
+        return {
+            'total_active_facts': len(active),
+            'frontier_count': total_frontier,
+            'returned': len(entries),
+            'frontier': entries,
+            'truncated': truncated,
+        }
+
+    result = build()
+    if _memory._canonical_bytes(result) > max_bytes:
+        truncated = True
+        while entries and _memory._canonical_bytes(build()) > max_bytes:
+            entries.pop()
+        result = build()
+    return result
+
+
+def _load_pruned_facts(
+    root: Path,
+    *,
+    inventory: Optional[Dict[Path, bytes]] = None,
+    read_file_bytes: Optional[Callable[[Path], bytes]] = None,
+) -> Dict[str, Dict[str, Any]]:
+    raw_by_id: Dict[str, str] = {}
+    if inventory is not None:
+        pruned_dir = Path('fact_graph/_pruned')
+        facts_dir = Path('fact_graph/facts')
+        for rel in sorted(inventory.keys(), key=lambda p: p.as_posix()):
+            if rel.parent != pruned_dir or rel.suffix != '.md':
+                continue
+            fid = rel.stem
+            if not _FID_RE.fullmatch(fid):
+                continue
+            if (facts_dir / rel.name) in inventory:
+                continue
+            raw_by_id[fid] = inventory[rel].decode('utf-8')
+    else:
+        pruned_dir = root / 'fact_graph' / '_pruned'
+        facts_dir = root / 'fact_graph' / 'facts'
+        if pruned_dir.exists():
+            for path in sorted(pruned_dir.glob('*.md'), key=lambda p: p.name):
+                fid = path.stem
+                if not _FID_RE.fullmatch(fid) or (facts_dir / path.name).exists():
+                    continue
+                data = read_file_bytes(path) if read_file_bytes is not None else path.read_bytes()
+                raw_by_id[fid] = data.decode('utf-8')
+
+    parsed: Dict[str, Dict[str, Any]] = {}
+    for fid, raw in raw_by_id.items():
+        meta = parse_frontmatter(raw)
+        raw_preds = meta.get('predecessors')
+        preds = list(dict.fromkeys(
+            p for p in (raw_preds if isinstance(raw_preds, list) else [])
+            if isinstance(p, str) and _FID_RE.fullmatch(p)
+        ))
+        parsed[fid] = {
+            'fact_id': fid,
+            'author': _author_of(raw),
+            'predecessors': preds,
+            'statement': statement_of(raw).strip(),
+        }
+    return parsed
+
+
+def _load_prune_log_latest(
+    root: Path,
+    *,
+    inventory: Optional[Dict[Path, bytes]] = None,
+    read_file_bytes: Optional[Callable[[Path], bytes]] = None,
+) -> Dict[str, Dict[str, Any]]:
+    rel = Path('fact_graph/prune_log.jsonl')
+    raw_bytes: Optional[bytes] = None
+    if inventory is not None:
+        raw_bytes = inventory.get(rel)
+    else:
+        path = root / rel
+        if path.exists():
+            raw_bytes = read_file_bytes(path) if read_file_bytes is not None else path.read_bytes()
+    if not raw_bytes:
+        return {}
+    latest: Dict[str, Dict[str, Any]] = {}
+    for line in raw_bytes.decode('utf-8', errors='replace').splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            row = json.loads(line)
+        except Exception:
+            continue
+        if not isinstance(row, dict) or row.get('action') != 'prune':
+            continue
+        fid = row.get('fact_id')
+        if isinstance(fid, str) and _FID_RE.fullmatch(fid):
+            latest[fid] = row
+    return latest
+
+
+def fact_pruned_search(
+    root: Path,
+    query: str = '',
+    *,
+    limit: int = 10,
+    inventory: Optional[Dict[Path, bytes]] = None,
+    read_file_bytes: Optional[Callable[[Path], bytes]] = None,
+    max_bytes: int = _memory.MODEL_TOOL_TEXT_BYTES,
+) -> Dict[str, Any]:
+    """Search archived pruned facts in ``_pruned/`` with provenance & restore needs."""
+    pruned = _load_pruned_facts(root, inventory=inventory, read_file_bytes=read_file_bytes)
+    active = _load_active_facts(root, inventory=inventory, read_file_bytes=read_file_bytes)
+    log_meta = _load_prune_log_latest(root, inventory=inventory, read_file_bytes=read_file_bytes)
+
+    def restore_plan(fid: str) -> Tuple[List[str], List[str]]:
+        """Return ``(extra_pruned_needed_in_topo_order, blocked_predecessors)``."""
+        needed: Set[str] = set()
+        blocked: Set[str] = set()
+        visited: Set[str] = {fid}
+        stack = list(pruned[fid]['predecessors'])
+        while stack:
+            pred = stack.pop()
+            if pred in visited:
+                continue
+            visited.add(pred)
+            if pred in active:
+                continue
+            if pred in pruned:
+                needed.add(pred)
+                stack.extend(pruned[pred]['predecessors'])
+            else:
+                blocked.add(pred)
+        # Order needed pruned predecessors bottom-up (dependencies before dependents)
+        ordered_needed: List[str] = []
+        vis: Set[str] = set()
+
+        def dfs(node: str) -> None:
+            if node in vis:
+                return
+            vis.add(node)
+            for p in pruned[node]['predecessors']:
+                if p in needed:
+                    dfs(p)
+            ordered_needed.append(node)
+
+        for n in sorted(needed):
+            dfs(n)
+        return ordered_needed, sorted(blocked)
+
+    q = (query or '').strip()
+    scored_ids: List[Tuple[str, Optional[float]]] = []
+    if not pruned:
+        scored_ids = []
+    elif q:
+        ordered_ids = sorted(pruned.keys())
+        tokenized_docs: List[List[str]] = []
+        raw_texts: List[str] = []
+        for fid in ordered_ids:
+            info = pruned[fid]
+            meta = log_meta.get(fid, {})
+            reason = str(meta.get('reason') or '')
+            replaced_str = ' '.join(meta.get('replaced_by') or ())
+            doc_text = f"{fid} {info['statement']} {reason} {replaced_str}"
+            raw_texts.append(doc_text.lower())
+            tokenized_docs.append(tokenize(doc_text))
+        scores = bm25_scores(q, tokenized_docs)
+        q_lower = q.lower()
+        ranked_hits: List[Tuple[float, str]] = []
+        for fid, score, raw_low in zip(ordered_ids, scores, raw_texts):
+            if score > 0.0:
+                ranked_hits.append((score, fid))
+            elif q_lower in raw_low:
+                # Fallback substring hit for CJK or non-ASCII queries
+                ranked_hits.append((1.0, fid))
+        ranked_hits.sort(key=lambda pair: (-pair[0], pair[1]))
+        scored_ids = [(fid, round(score, 4)) for score, fid in ranked_hits[:limit]]
+    else:
+        ranked = sorted(
+            pruned.keys(),
+            key=lambda fid: (str(log_meta.get(fid, {}).get('timestamp_utc') or ''), fid),
+            reverse=True,
+        )
+        scored_ids = [(fid, None) for fid in ranked[:limit]]
+
+    results: List[Dict[str, Any]] = []
+    for fid, score in scored_ids:
+        info = pruned[fid]
+        meta = log_meta.get(fid, {})
+        restore_requires, blocked_preds = restore_plan(fid)
+        entry: Dict[str, Any] = {
+            'fact_id': fid,
+            'statement': _one_line(info['statement'], NEIGHBOR_STATEMENT_PREVIEW_BYTES),
+            'reason': _one_line(str(meta.get('reason') or ''), 240),
+            'predecessors': info['predecessors'],
+            'replaced_by': [
+                r for r in (meta.get('replaced_by') or ())
+                if isinstance(r, str) and _FID_RE.fullmatch(r)
+            ],
+            'pruned_at': meta.get('timestamp_utc') or None,
+            'restorable': len(blocked_preds) == 0,
+            'restore_requires': restore_requires,
+            'blocked_predecessors': blocked_preds,
+        }
+        if score is not None:
+            entry['score'] = score
+        results.append(entry)
+
+    truncated = False
+
+    def build() -> Dict[str, Any]:
+        return {
+            'query': q,
+            'total_pruned': len(pruned),
+            'returned': len(results),
+            'results': results,
+            'truncated': truncated,
+        }
+
+    out = build()
+    if _memory._canonical_bytes(out) > max_bytes:
+        truncated = True
+        while results and _memory._canonical_bytes(build()) > max_bytes:
+            results.pop()
+        out = build()
+    return out

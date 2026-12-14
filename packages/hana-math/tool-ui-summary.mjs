@@ -146,6 +146,48 @@ export function formatToolUiSummary(name, rawInput, details, isError = false) {
       if (reason) parts.push(reason);
       break;
     }
+    case 'fact_prune': {
+      const n = !isError ? countArray(d, 'pruned') : countArray(input, 'fact_ids');
+      const reason = cleanText(own(input, 'reason'), 36);
+      parts.push(n !== null ? `剪枝折叠 ${n} 条定理` : '剪枝折叠定理');
+      if (reason) parts.push(reason);
+      break;
+    }
+    case 'fact_unprune': {
+      const n = !isError ? countArray(d, 'unpruned') : countArray(input, 'fact_ids');
+      parts.push(n !== null ? `恢复已剪枝定理 ${n} 条` : '恢复已剪枝定理');
+      break;
+    }
+    case 'fact_closure': {
+      const size = !isError ? own(d, 'size') : null;
+      const depth = !isError ? own(d, 'depth') : null;
+      parts.push(Number.isInteger(size) ? `查证明闭包 (${size} 定理 · 深度 ${depth ?? '?'})` : '查证明闭包');
+      break;
+    }
+    case 'fact_diff': {
+      const sh = !isError ? own(d, 'shared_count') : null;
+      const lo = !isError ? own(d, 'left_only_count') : null;
+      const ro = !isError ? own(d, 'right_only_count') : null;
+      parts.push(Number.isInteger(sh) ? `比对路线 (共享 ${sh} · 左独有 ${lo ?? 0} · 右独有 ${ro ?? 0})` : '比对证明路线');
+      break;
+    }
+    case 'fact_prune_preview': {
+      const n = !isError ? own(d, 'count') : null;
+      parts.push(Number.isInteger(n) ? `预览可剪枝区 (${n} 条可折叠)` : '预览可剪枝区');
+      break;
+    }
+    case 'fact_frontier': {
+      const fc = !isError ? own(d, 'frontier_count') : null;
+      parts.push(Number.isInteger(fc) ? `查研究前沿 (${fc} 条极大定理)` : '查研究前沿');
+      break;
+    }
+    case 'fact_pruned_search': {
+      const q = cleanText(own(input, 'query'), 32);
+      const count = !isError ? countArray(d, 'results') : null;
+      parts.push(q ? `搜已剪枝库 "${q}"` : '搜已剪枝库');
+      if (count !== null) parts.push(`${count} 条`);
+      break;
+    }
     case 'gm_add': {
       const kind = cleanText(own(input, 'kind'), 20);
       const claim = cleanText(own(input, 'claim'), 54);

@@ -202,6 +202,23 @@ class CoreService:
         self._require_tool("fact_revoke")
         return {"revoked": FactGraph(self.project_dir).revoke(fact_id, reason=reason)}
 
+    def fact_prune(self, fact_ids: list[str], reason: str, replaced_by: list[str] | None = None) -> dict[str, Any]:
+        self._require_tool("fact_prune")
+        return FactGraph(self.project_dir).prune(
+            fact_ids,
+            reason=reason,
+            replaced_by=replaced_by or (),
+            author=self.author,
+        )
+
+    def fact_unprune(self, fact_ids: list[str], reason: str) -> dict[str, Any]:
+        self._require_tool("fact_unprune")
+        return FactGraph(self.project_dir).unprune(
+            fact_ids,
+            reason=reason,
+            author=self.author,
+        )
+
     def search_arxiv_theorems(self, query: str, num_results: int = 10) -> dict[str, Any]:
         self._require_tool("search_arxiv_theorems")
         if self.literature_search is None:

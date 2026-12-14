@@ -372,9 +372,9 @@ export async function createMainControlService(sdk, { authorize, getMainBinding,
     const isEvent = sending.kind === 'event';
     const base = `Project ${p.meta.projectId} | Goal ${p.meta.goalId} (gen ${sending.generation}). `
       + (points
-        ? `Review due: ${points}. Inspect facts, subgoals, global memory, and workers, then acknowledge exact due points via math_goal_main before waiting. `
+        ? `Review due: ${points}. Inspect frontier/facts (fact_frontier/fact_closure), subgoals, global memory, and workers, compare/prune dead branches via fact_diff + fact_prune_preview + fact_prune when helpful, then acknowledge exact due points via math_goal_main before waiting. `
         : isEvent
-          ? 'Event update (no beat due; no acknowledge needed; call math_goal_main wait when done). Inspect handoffs/verified facts, evolve subgoals (solve/split/abandon), and reassign idle workers via math_assign + math_project_main(start). '
+          ? 'Event update (no beat due; no acknowledge needed; call math_goal_main wait when done). Inspect handoffs/verified facts (fact_frontier/fact_diff), evolve subgoals (solve/split/abandon), preview/fold superseded branches via fact_prune_preview + fact_prune when helpful, and reassign idle workers via math_assign + math_project_main(start). '
           : 'Continue active work or call math_goal_main wait when idle. ')
       + (p.recoveryReview ? 'Restart review: first read math_project_main status before starting new runs. Old runs are not replayed. ' : '')
       + managedExplorationGuidance(p.meta.main.explorer).trim();

@@ -307,20 +307,19 @@ export function createProofRefinementController({
       wrap.appendChild(cBox);
     }
 
-    // 5. Read-only review status notice (ZERO mutation buttons — decisions happen via Agent in chat)
+    // 5. Read-only review status notice (ZERO mutation buttons)
     if (task.status === 'review_ready') {
       const frozen = branch?.errorFreeze?.frozen === true;
       const notice = el('div', 'pa-perm-banner is-unfinished');
       notice.dataset.role = 'refinement-review-readonly-hint';
       notice.appendChild(el('span', '', frozen
-        ? '分支因原证明疑错冻结 · 请在对话中交由 Agent 先完成疑错复核。'
+        ? '分支因原证明疑错冻结'
         : '候选证明待审核 · reviewId '));
       if (!frozen && review.reviewId) {
         const ridCode = el('code', 'lineage-fact-id', review.reviewId);
         ridCode.dataset.reviewId = review.reviewId;
-        ridCode.title = '完整 reviewId，可复制后在对话中交由 Agent 确认合并或另存';
+        ridCode.title = '完整 reviewId';
         notice.appendChild(ridCode);
-        notice.appendChild(el('span', '', ' · 请在对话中告知 Agent 确认 Merge & Promote / Save Alternative / 放弃。'));
       }
       wrap.appendChild(notice);
     }
@@ -340,20 +339,18 @@ export function createProofRefinementController({
     head.appendChild(refreshBtn);
     hostEl.appendChild(head);
 
-    const statusBanner = el('div', `pa-perm-banner ${state.isSuperseded ? 'is-superseded' : (state.canRefine ? 'is-completed' : 'is-unfinished')}`);
-    statusBanner.textContent = state.isSuperseded
-      ? '已换代旧代际（只读封存）· 仅允许只读查阅历史精炼分支与任务；禁止新建或继续精炼，请切换到现役代际继续研究。'
-      : (state.canRefine
-        ? `只读观测面板（${state.projectState}）· 创建精炼、审核合并与疑错处置请在对话中交由 Agent 完成。自然精简（Prune）仅让旧 Fact 退出新版闭包，绝不等于错误撤销（Revoke）。`
-        : `只读观测面板 · 原 Goal 正在运行（${state.projectState}），启动精炼前请在对话中让 Agent 暂停原 Goal。`);
-    hostEl.appendChild(statusBanner);
+    if (state.isSuperseded) {
+      const statusBanner = el('div', 'pa-perm-banner is-superseded');
+      statusBanner.textContent = '已换代旧代际（只读封存）';
+      hostEl.appendChild(statusBanner);
+    }
 
     if (state.error) hostEl.appendChild(el('div', 'pa-alert pa-alert-error', state.error));
     if (state.statusMessage) hostEl.appendChild(el('div', 'pa-alert pa-alert-ok', state.statusMessage));
 
     hostEl.appendChild(el('div', 'pa-sec-h', `精炼分支与对比 (${state.branches.length} 分支 · ${state.tasks.length} 任务)`));
     if (state.branches.length === 0) {
-      hostEl.appendChild(el('div', 'muted pa-empty', '尚无证明精炼分支。如需对某份 Proof Artifact 启动证明精炼，请在对话中交由 Agent 编排。'));
+      hostEl.appendChild(el('div', 'muted pa-empty', '尚无证明精炼分支'));
       return;
     }
 
@@ -409,7 +406,7 @@ export function createProofRefinementController({
           noteEl.appendChild(fidCode);
         });
         noteEl.appendChild(el('span', '', isPendingReviewFreeze
-          ? `）：${branch.errorFreeze.reason || '待独立复核'}。请在对话中交由 Agent 复核并决定解除冻结或执行 Revoke。`
+          ? `）：${branch.errorFreeze.reason || '待独立复核'}`
           : `）：${branch.errorFreeze?.resolution?.reason || branch.errorFreeze?.reason || '已撤销'}。该分支已终态锁定，不可再合并。`));
         freezeBox.appendChild(noteEl);
         card.appendChild(freezeBox);

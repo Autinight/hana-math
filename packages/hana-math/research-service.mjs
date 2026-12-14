@@ -951,7 +951,7 @@ export async function createResearchService(sdk, { contexts, profiles, createCor
       : formatWorkerSessionTitle({ projectId: r.meta.projectId, workerId: r.meta.workerId, workerLabel: r.meta.workerLabel, subgoalId: r.meta.subgoalId,
         displayTitle: r.meta.displayTitle, task: r.meta.taskPreview, role, phase: r.meta.phase }));
     // Fresh mathematical rounds share this worker-only guidance; same-session feedback uses resume().
-    const handle = sessions.start({ role, selection: copy(selection), cwd: workspace.cwd, toolNames: researchToolNames(role, { assign: r.meta.phase === 'planning' }),
+    const handle = sessions.start({ role, selection: copy(selection), cwd: workspace.cwd, toolNames: researchToolNames(role, { assign: r.meta.phase === 'planning', refinement: Boolean(r.meta.refinementScope) }),
       prompt: role === 'worker' ? `${prompt}\n${WORKER_SKILL_READ_GUIDANCE}` : prompt,
       deadlineAt: deadline(r), kind: entry.kind, ...(resolvedTitle ? { title: resolvedTitle } : {}), ...(controlled ? { turnMode: 'controlled' } : {}),
       onBound: async (actual) => {

@@ -23,7 +23,7 @@ function fixture() {
   const calls = []; const store = new Map(); const agents = new Map(); const configs = new Map(); const files = new Map(); const profiles = new Map();
   const hooks = {}; let clock = 0;
   const models = [{ provider: 'p', id: 'm', name: 'Model', apiKey: 'DO_NOT_LEAK' }, { provider: 'q', id: 'n', name: 'Other' }];
-  const roles = new Map(['main', 'worker', 'verifier'].map((id) => [id, { roleId: id, appId: 'hana-math', agent: { name: id }, prompts: { identity: `${id} identity`, agents: `${id} agents`, publicAgents: 'not editable' } }]));
+  const roles = new Map(['main', 'refiner', 'worker', 'verifier'].map((id) => [id, { roleId: id, appId: 'hana-math', agent: { name: id }, prompts: { identity: `${id} identity`, agents: `${id} agents`, publicAgents: 'not editable' } }]));
   roles.set('explorer', { roleId: 'explorer', appId: 'hana-math', agent: explorerCard.agent,
     prompts: { ...explorerCard.prompts, agents: explorerCard.prompts.agents.trim(), identity: explorerCard.prompts.identity.trim() } });
   const fileKey = (ref) => `${ref.name}/${ref.path}`;
@@ -224,7 +224,7 @@ for (const markerState of ['creating', 'unknown']) test(`panel retains healthy t
   const before = clone({ store: f.store, configs: f.configs, profiles: f.profiles });
   const bindings = await f.service.roleBindings();
   assert.deepEqual(bindings.explorer, { agent: null, state: 'unavailable', errorCode: 'EXPLORER_CREATION_UNCONFIRMED' });
-  const panel = await loadPanel(f.sdk); assert.equal(panel.roles.state, 'ready'); assert.equal(panel.roles.items.length, 4);
+  const panel = await loadPanel(f.sdk); assert.equal(panel.roles.state, 'ready'); assert.equal(panel.roles.items.length, 5);
   for (const role of ['main', 'worker', 'verifier']) {
     const item = panel.roles.items.find(i => i.id === role); assert.equal(item.agentId, `hana-math-${role}`);
     assert.equal((await f.service.get('role', role)).agentId, item.agentId);
@@ -244,15 +244,16 @@ test('panel remains available during in-flight explorer initialization without r
   try {
     await started; const count = writes(f).length;
     const panel = await loadPanel(f.sdk); assert.equal(panel.roles.state, 'ready');
-    assert.deepEqual(panel.roles.items.slice(0, 3).map(i => i.agentId), ['hana-math-main', 'hana-math-worker', 'hana-math-verifier']);
-    assert.equal(panel.roles.items[3].state, 'unavailable'); assert.equal(panel.roles.items[3].agentId, null);
+    assert.deepEqual(['main', 'worker', 'verifier'].map(r => panel.roles.items.find(i => i.id === r).agentId), ['hana-math-main', 'hana-math-worker', 'hana-math-verifier']);
+    const explorerItem = panel.roles.items.find(i => i.id === 'explorer');
+    assert.equal(explorerItem.state, 'unavailable'); assert.equal(explorerItem.agentId, null);
     await assert.rejects(createProfileService(f.sdk).getExplorerSelection(), { code: 'EXPLORER_CREATION_UNCONFIRMED' });
     await assert.rejects(f.service.get('role', 'explorer'), { code: 'EXPLORER_CREATION_UNCONFIRMED' });
     assert.equal(writes(f).length, count);
   } finally { release(); }
   const selected = await selecting; assert.equal(selected.state, 'available');
   assert.equal(f.calls.filter(c => c[0] === 'agent:create-from-role').length, 1);
-  const panel = await loadPanel(f.sdk); assert.equal(panel.roles.items[3].agentId, selected.agentId); assert.notEqual(panel.roles.items[3].state, 'unavailable');
+  const panel = await loadPanel(f.sdk); const explorerAfter = panel.roles.items.find(i => i.id === 'explorer'); assert.equal(explorerAfter.agentId, selected.agentId); assert.notEqual(explorerAfter.state, 'unavailable');
 });
 const invalidExplorerProfiles = [
   ['missing', () => null],

@@ -137,14 +137,18 @@ async function inspectSourceFactRecursive({
     };
   }
   const factsDir = path.join(fgRoot, 'facts');
+  const prunedDir = path.join(fgRoot, '_pruned');
   const revokedDir = path.join(fgRoot, '_revoked');
   const factPath = path.join(factsDir, `${sourceFactId}.md`);
+  const prunedPath = path.join(prunedDir, `${sourceFactId}.md`);
   const revokedPath = path.join(revokedDir, `${sourceFactId}.md`);
 
   const factExists = await isRealFile(factPath);
+  const prunedExists = !factExists && await isRealFile(prunedPath);
+  const livePath = factExists ? factPath : (prunedExists ? prunedPath : null);
   const revokedExists = await isRealFile(revokedPath);
 
-  if (revokedExists && !factExists) {
+  if (revokedExists && !livePath) {
     let reasons = reasonsCache.get(sourceProjectId);
     if (!reasons) {
       reasons = await readRevocationReasonsMap(dataDir, sourceProjectId);
@@ -158,7 +162,7 @@ async function inspectSourceFactRecursive({
     };
   }
 
-  if (!factExists) {
+  if (!livePath) {
     if (!(await isRealDirectory(factsDir))) {
       return {
         status: 'source_unavailable',
@@ -177,7 +181,7 @@ async function inspectSourceFactRecursive({
 
   if (typeof expectedSha256 === 'string' && SHA256_RE.test(expectedSha256)) {
     try {
-      const rawBytes = await fs.readFile(factPath);
+      const rawBytes = await fs.readFile(livePath);
       const actualSha = sha256Hex(rawBytes);
       if (actualSha !== expectedSha256) {
         return {

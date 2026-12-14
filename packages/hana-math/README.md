@@ -1,10 +1,10 @@
 # Hana Math 使用说明
 
-Hana Math 是原生构建在 Hana App v2 上的自主数学研究与论文写作系统（思想受 Danus 启发，代码与架构已完全独立演进）：main 统筹里程碑级 `subgoal` DAG 并派工，异构 worker 写证明并在完成/受阻时主动交卷秒停唤醒 main，独立冷启动 verifier 严守唯一入图门，全视野只读 explorer 辅助路线规划。只有通过核验并入图的事实可作证明前驱；探索建议和共享记忆只供参考。模型核验不等于形式化证明。
+Hana Math 是原生构建在 Hana App v2 上的自主数学研究与论文写作系统（思想受 Danus 启发，代码与架构已完全独立演进）：`main` 统筹里程碑级 `subgoal` DAG、派工并通过 `fact_frontier` / `fact_closure` / `fact_diff` / `fact_prune_preview` / `fact_prune` / `fact_pruned_search` / `fact_unprune` 自主演进和修剪活跃事实树，`refiner` 专司定向证明精炼，异构 `worker` 写证明并在完成/受阻时主动交卷秒停唤醒协调者，独立冷启动 `verifier` 严守唯一入图门，全视野只读 `explorer` 辅助路线规划。只有通过核验并入图的事实可作证明前驱；探索建议和共享记忆只供参考。模型核验不等于形式化证明。
 
 ## 开始研究
 
-1. 在 Math 设置保存 main、worker、verifier、explorer 四个角色的模型；如需编译论文 PDF，可在同一页的「LaTeX 编译」填本机 `pdflatex` / `pdftex` 路径（留空则自动探测常见 TeX Live / MacTeX 路径）并点「测试编译」确认。
+1. 在 Math 设置保存 `main`、`refiner`（未单独配置时自动继承 `main` 模型）、`worker`、`verifier`、`explorer` 五个研究角色的模型与头像；如需编译论文 PDF，可在同一页的「LaTeX 编译」填本机 `pdflatex` / `pdftex` 路径（留空则自动探测常见 TeX Live / MacTeX 路径）并点「测试编译」确认。
 2. 在普通聊天里请助手按流程建项目并启动：`math_project create` 提供原题 `problem`，按需指定 `workers`（1–7 个逻辑 worker，默认 1，后续可由创建者经 `configure_workers` 在线只增不减扩容）、`workerLabels`（可选，为各槽位起易懂名称如 `{"worker-1":"主攻-GPT5.4","worker-2":"反例-Gemini"}` 或数组形式，自动透传到 Main 视野、会话标题与研究看板）、`workerPolicy`（省略或 `{}` 使用默认轮次 `0/14400/5/5`，`maxRounds: 0` 为不限），以及 `operatorProfile`（写明用户指定的各 worker 模型/思考强度偏好、名册与研究约束；省略则自动快照 `operator_save` 的共享偏好）。**创建者对话不能直接调用 `math_assign`、`worker_models` 或 `start`**（均为绑定 main 专用，Main 通过最小权限隔离工具 `math_project_main` + `math_goal_main` 操作），而是由 main 读取 `OPERATOR.md` 后自行配置并派工。创建者后续可用 `math_project set_max_rounds` 修改后续启动 worker 的最大轮次，或用 `math_project configure_workers` 追加槽位与改名（均不影响正在运行的老 worker 与历史 run）。
 3. `math_project create` 默认自动启动 Goal（除非显式传 `startGoal: false`），异步返回 `{ state: "queued", projectId, taskId }`；初始化完成达到 `state === "ready"` 后即可持续推进。main 用 `math_assign` 派工、经 `math_project_main start` 启动 worker；worker 证出目标、受阻或需拆分时调用 `math_worker_handoff` 主动交卷秒停并触发 main 三级事件驱动唤醒（无须干等 30 分钟 Beat；30 分钟控制节拍与 4 小时审计仍作为兜底）。多 worker 项目派工和启动须指定 `workerId`。停止默认等当前数学轮结束，`force: true` 才请求立即停止。`workerStop` 是当次回执，最新结清情况看 `workerStopReconciliation`。
 

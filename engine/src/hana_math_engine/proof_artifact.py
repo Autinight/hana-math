@@ -519,6 +519,7 @@ def check_validity(
                      'invalid_request', 'invalid factDigests entry')
 
     facts_dir = shared_root / 'fact_graph' / 'facts'
+    pruned_dir = shared_root / 'fact_graph' / '_pruned'
     revoked_dir = shared_root / 'fact_graph' / '_revoked'
     invalidated_seeds = _load_invalidated_seeds(shared_root, reader)
     revoked_ids: List[str] = []
@@ -529,18 +530,20 @@ def check_validity(
 
     for fid in ids:
         fact_path = facts_dir / f'{fid}.md'
+        pruned_path = pruned_dir / f'{fid}.md'
         revoked_path = revoked_dir / f'{fid}.md'
-        if revoked_path.exists() and not fact_path.exists():
+        live_path = fact_path if fact_path.exists() else (pruned_path if pruned_path.exists() else None)
+        if revoked_path.exists() and live_path is None:
             revoked_ids.append(fid)
             continue
-        if not fact_path.exists():
+        if live_path is None:
             missing_ids.append(fid)
             continue
         if fid in invalidated_seeds:
             invalidated_seed_ids.append(fid)
             invalidation_reasons[fid] = invalidated_seeds[fid]
         if fid in digests:
-            live_sha = _sha256_bytes(reader(fact_path))
+            live_sha = _sha256_bytes(reader(live_path))
             if live_sha != digests[fid]:
                 tampered_ids.append(fid)
 

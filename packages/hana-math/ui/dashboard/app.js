@@ -249,11 +249,12 @@ async function loadOverview(binding) {
 function renderOverview(d, project, binding, copyId = project) {
     setProjectBadge(project, copyId);
     $('#refresh-note').textContent = 'updated ' + new Date(d.updated_at * 1000).toLocaleTimeString();
-    const overviewSig = JSON.stringify([d.facts, d.facts_with_predecessors, d.channel_counts, d.facts_by_author, d.verdicts, d.subgoal_counts ?? null, d.workers ?? null]);
+    const overviewSig = JSON.stringify([d.facts, d.facts_with_predecessors, d.pruned_facts ?? 0, d.channel_counts, d.facts_by_author, d.verdicts, d.subgoal_counts ?? null, d.workers ?? null]);
     if (binding && binding.lastOverviewSig === overviewSig) return;
     if (binding) binding.lastOverviewSig = overviewSig;
+    const prunedCount = Number.isSafeInteger(d.pruned_facts) && d.pruned_facts > 0 ? d.pruned_facts : 0;
     const cards = [
-      ['Verified facts', d.facts, `${d.facts_with_predecessors} with predecessors`],
+      ['Verified facts', d.facts, `${d.verdicts?.correct || 0} correct · ${d.verdicts?.wrong || 0} wrong · ${prunedCount} pruned`],
       ['Global-memory entries', Object.values(d.channel_counts).reduce((a, b) => a + b, 0), `${Object.keys(d.channel_counts).length} channels`],
       ['Verifier verdicts', (d.verdicts.correct || 0) + (d.verdicts.wrong || 0), `${d.verdicts.correct || 0} correct · ${d.verdicts.wrong || 0} wrong`],
     ];
@@ -1017,6 +1018,7 @@ function renderGraph(binding, d) {
       attachWorkspaceGraphClick(binding);
     }
     const activeCount = allSubgoals.filter(s => s.status === 'active').length;
+    const prunedGraphSuffix = Number.isSafeInteger(d.pruned_count) && d.pruned_count > 0 ? ` · ${d.pruned_count} pruned` : '';
     $('#graph-stat').textContent = refinementOverlay
       ? `Refinement Graph (${refinementOverlay.branchName}) · 绿=新增(${refinementOverlay.metrics?.addedCount ?? 0}) · 琥珀虚线=自然退出闭包 Prune(${refinementOverlay.pruneCount ?? 0}, 非撤销) · 灰=保留`
       : canonicalClosureSet
@@ -1024,8 +1026,8 @@ function renderGraph(binding, d) {
         : isolatedHl
           ? `仅看闭包 (${isolatedHl.title || isolatedHl.artifactId}) · ${displayFactNodes.length}/${d.nodes.length} facts · ${displayFactEdges.length} edges${isolatedHl.maxDepth != null ? ` · depth ${isolatedHl.maxDepth}` : ''}`
           : (allSubgoals.length
-            ? `${d.nodes.length} facts · ${d.edges.length} edges · max depth ${d.max_depth} · ${activeCount} active / ${allSubgoals.length} subgoals`
-            : `${d.nodes.length} facts · ${d.edges.length} edges · max depth ${d.max_depth}`);
+            ? `${d.nodes.length} facts${prunedGraphSuffix} · ${d.edges.length} edges · max depth ${d.max_depth} · ${activeCount} active / ${allSubgoals.length} subgoals`
+            : `${d.nodes.length} facts${prunedGraphSuffix} · ${d.edges.length} edges · max depth ${d.max_depth}`);
     resizeGraphChart(binding);
 }
 function canPickWorkspaceFact(binding) {

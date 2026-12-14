@@ -237,11 +237,11 @@ export function createProofArtifactsController({
     head.appendChild(refreshBtn);
     hostEl.appendChild(head);
 
-    const permBanner = el('div', `pa-perm-banner ${perms.isSuperseded ? 'is-superseded' : (perms.isCompleted ? 'is-completed' : 'is-unfinished')}`);
-    permBanner.textContent = perms.isSuperseded
-      ? '已换代旧代际（只读封存）· 看板仅提供只读浏览、闭包高亮与离线导出；基于有效成果派生新课题或起草论文请在对话中交由 Agent 完成。'
-      : '只读观测面板 · 看板仅提供闭包浏览、高亮/隔离与离线导出；提取新证明成果、切换规范版、精炼或换代派生请在对话中交由 Agent 完成。';
-    hostEl.appendChild(permBanner);
+    if (perms.isSuperseded) {
+      const permBanner = el('div', 'pa-perm-banner is-superseded');
+      permBanner.textContent = '已换代旧代际（只读封存）';
+      hostEl.appendChild(permBanner);
+    }
 
     if (state.error) hostEl.appendChild(el('div', 'pa-alert pa-alert-error', state.error));
     if (state.statusMessage) hostEl.appendChild(el('div', 'pa-alert pa-alert-ok', state.statusMessage));
@@ -250,7 +250,7 @@ export function createProofArtifactsController({
     hostEl.appendChild(listTitle);
 
     if (state.artifacts.length === 0) {
-      hostEl.appendChild(el('div', 'muted pa-empty', '尚无 Proof Artifact。如需从已验证 Fact 提取独立成果或规范证明，请在对话中交由 Agent 执行。'));
+      hostEl.appendChild(el('div', 'muted pa-empty', '尚无证明成果'));
       return;
     }
 
@@ -286,7 +286,7 @@ export function createProofArtifactsController({
       const meta = el('div', 'pa-card-meta');
       const idCode = el('code', 'lineage-fact-id', a.artifactId);
       idCode.dataset.artifactId = a.artifactId;
-      idCode.title = '完整 Artifact ID，可复制后在对话中交由 Agent 操作';
+      idCode.title = '完整 Artifact ID';
       meta.appendChild(idCode);
       meta.appendChild(el('span', '', ` · ${a.factCount} facts · depth ${a.maxDepth} · ${a.externalRefCount} refs · hash ${shortHash(a.contentHash)} · 创建快照: ${a.validationSnapshot?.status || 'verified'}`));
       card.appendChild(meta);

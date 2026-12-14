@@ -957,3 +957,72 @@ def reopen_for_revoked_facts(
     if reopened:
         save_store(root, store)
     return reopened
+
+
+def reconcile_for_pruned_facts(
+    root: Path,
+    pruned_fact_ids: Iterable[str],
+    *,
+    replaced_by: Iterable[str] = (),
+    reason: str = '',
+    author: str = 'main',
+    read_file_bytes: Optional[Callable[[Path], bytes]] = None,
+) -> Dict[str, List[str]]:
+    """Reconcile subgoals after atomic ``fact_prune``:
+    - If ``replaced_by`` is provided (subsumption / superior replacement), migrate
+      ``dependsOnFactIds`` and ``solvedFactIds`` referencing pruned facts over to
+      ``replaced_by`` (deduplicated).
+    - Otherwise (pure dead-branch folding), strip pruned fact references and fold
+      (abandon) any ``solved`` subgoal whose ``solvedFactIds`` becomes empty.
+    """
+    pruned_set = {fid for fid in pruned_fact_ids if _is_valid_fid(fid)}
+    replacements = list(dict.fromkeys(fid for fid in (replaced_by or ()) if _is_valid_fid(fid)))
+    if not pruned_set or not (root / SUBGOALS_RELPATH).exists():
+        return {'migratedSubgoals': [], 'foldedSubgoals': []}
+
+    store = load_store(root, read_file_bytes=read_file_bytes)
+    migrated: List[str] = []
+    folded: List[str] = []
+    changed = False
+    now = utc_now()
+    fold_reason = _memory.truncate_utf8(
+        f'fact_prune: {reason.strip() or "pruned dead branch"}',
+        MAX_ABANDONED_REASON_BYTES,
+    )
+
+    def _rewrite(ids: List[str]) -> tuple[List[str], bool]:
+        if not any(fid in pruned_set for fid in ids):
+            return ids, False
+        out: List[str] = []
+        seen: set[str] = set()
+        for fid in ids:
+            if fid in pruned_set:
+                for rid in replacements:
+                    if rid not in seen:
+                        seen.add(rid)
+                        out.append(rid)
+            else:
+                if fid not in seen:
+                    seen.add(fid)
+                    out.append(fid)
+        return out, True
+
+    for sg in store['subgoals']:
+        new_deps, deps_hit = _rewrite(list(sg['dependsOnFactIds']))
+        new_solved, solved_hit = _rewrite(list(sg['solvedFactIds']))
+        if not deps_hit and not solved_hit:
+            continue
+        changed = True
+        sg['dependsOnFactIds'] = new_deps
+        sg['solvedFactIds'] = new_solved
+        sg['updatedAt'] = now
+        if replacements:
+            migrated.append(sg['subgoalId'])
+        elif sg['status'] == 'solved' and solved_hit and not new_solved:
+            sg['status'] = 'abandoned'
+            sg['abandonedReason'] = fold_reason
+            folded.append(sg['subgoalId'])
+
+    if changed:
+        save_store(root, store)
+    return {'migratedSubgoals': migrated, 'foldedSubgoals': folded}

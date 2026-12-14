@@ -100,6 +100,7 @@ export default defineApp(async sdk => {
         literature,
         proofArtifacts: projects.proofArtifacts,
         proofRefinement: projects.proofRefinement,
+        startRefinementFromProposal: (payload) => projects.startRefinementFromProposal(payload),
       });
       projects.setPaperRevocationNotifier?.((payload) => papers?.scanRevocationImpact?.(payload));
       paperSessionOwner.transfer();

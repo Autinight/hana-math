@@ -26,12 +26,14 @@ ALL_TOOLS: Tuple[str, ...] = (
     "fact_submit",
     "fact_search",
     "fact_revoke",
+    "fact_prune",
+    "fact_unprune",
     "search_arxiv_theorems",
 )
 
 ROLE_TOOLS: Dict[str, Tuple[str, ...]] = {
     "worker": ("gm_add", "gm_search", "fact_submit", "fact_search", "search_arxiv_theorems"),
-    "main": ("gm_add", "gm_search", "fact_search", "fact_revoke", "search_arxiv_theorems"),
+    "main": ("gm_add", "gm_search", "fact_search", "fact_revoke", "fact_prune", "fact_unprune", "search_arxiv_theorems"),
     "verifier": ("search_arxiv_theorems",),
     "all": ALL_TOOLS,
 }

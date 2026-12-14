@@ -9,7 +9,7 @@ import { loadPanel, projectRoles, registerPanel } from '../packages/hana-math/pa
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const app = path.join(root, 'packages', 'hana-math');
 const read = (file) => fs.readFileSync(path.join(app, file), 'utf8');
-const cards = ['main', 'worker', 'verifier', 'explorer'].map((id) => ({ id, card: JSON.parse(read(`roles/${id}/card.json`)) }));
+const cards = ['main', 'refiner', 'worker', 'verifier', 'explorer'].map((id) => ({ id, card: JSON.parse(read(`roles/${id}/card.json`)) }));
 const roleRows = () => cards.map(({ id, card }) => ({ roleId: id, appId: 'hana-math', agent: card.agent, prompts: card.prompts }));
 function fakeSdk(agents = []) {
   const calls = [];
@@ -27,7 +27,7 @@ function fakeSdk(agents = []) {
 
 test('role projection preserves order without exposing identity, config, models, prompts or untrusted avatars', () => {
   const roles = projectRoles({ roles: roleRows().map((row) => ({ ...row, agent: { ...row.agent, identity: 'PRIVATE_IDENTITY', models: { secret: 'PRIVATE_MODEL' }, config: { token: 'PRIVATE_CONFIG' }, avatar: '/untrusted' } })) });
-  assert.deepEqual(roles.map(({ id, name }) => [id, name]), [['main', 'main'], ['worker', 'worker'], ['verifier', 'verifier'], ['explorer', 'math explorer']]);
+  assert.deepEqual(roles.map(({ id, name }) => [id, name]), [['main', 'main'], ['refiner', 'refiner'], ['worker', 'worker'], ['verifier', 'verifier'], ['explorer', 'math explorer']]);
   assert.doesNotMatch(JSON.stringify(roles), /PRIVATE_|prompts|identity|models|config|untrusted/);
 });
 
@@ -37,9 +37,9 @@ test('panel needs no public assistant list and returns roles with their App avat
   assert.deepEqual(sdk.calls, [['roles.list'], ['agents.list', { lifecycle: 'all' }]]);
   assert.deepEqual(Object.keys(data), ['roles']);
   assert.equal(data.roles.state, 'ready');
-  assert.deepEqual(data.roles.items.map((item) => [item.id, item.agentId]), [['main', null], ['worker', null], ['verifier', null], ['explorer', null]]);
+  assert.deepEqual(data.roles.items.map((item) => [item.id, item.agentId]), [['main', null], ['refiner', null], ['worker', null], ['verifier', null], ['explorer', null]]);
   assert.ok(data.roles.items.every((item) => item.avatarUrl === `./assets/avatars/role-${item.id}.png`));
-  for (const id of ['main', 'worker', 'verifier', 'explorer', 'paper-editor', 'paper-writer', 'paper-referee', 'paper-citation', 'paper-reader']) {
+  for (const id of ['main', 'refiner', 'worker', 'verifier', 'explorer', 'paper-editor', 'paper-writer', 'paper-referee', 'paper-citation', 'paper-reader']) {
     assert.ok(fs.existsSync(path.join(app, 'ui', 'assets', 'avatars', `role-${id}.png`)), `missing role-${id}.png`);
   }
 });
@@ -54,7 +54,7 @@ test('role settings and optional TeX settings report read failures independently
     assert.deepEqual(result, { roles: { state: 'error', items: [] }, tex });
   }
   const result = await loadPanel(fakeSdk(), { async getSettingsPanel() { throw new Error('PRIVATE_TEX_ERROR'); } });
-  assert.equal(result.roles.items.length, 4);
+  assert.equal(result.roles.items.length, 5);
   assert.equal(result.tex.error.code, 'TEX_SETTINGS_READ_FAILED');
   assert.doesNotMatch(JSON.stringify(result), /PRIVATE_TEX_ERROR/);
 });
@@ -71,7 +71,8 @@ test('invalid/foreign/duplicate role templates and forged private bindings fail 
   assert.equal(panel.roles.state, 'ready');
   assert.equal(panel.roles.items[0].state, 'unavailable');
   assert.equal(panel.roles.items[0].agentId, null);
-  assert.equal(panel.roles.items[1].id, 'worker');
+  assert.equal(panel.roles.items[1].id, 'refiner');
+  assert.equal(panel.roles.items[2].id, 'worker');
 });
 
 test('persisted active role instance supplies the edited name without leaking private config', async () => {
@@ -86,7 +87,7 @@ test('native CharacterCards enforce structural invariants, text-only boundary, a
   assert.deepEqual(fs.readdirSync(path.join(app, 'roles')).sort(), [
     'explorer', 'main',
     'paper-citation', 'paper-editor', 'paper-reader', 'paper-referee', 'paper-writer',
-    'verifier', 'worker',
+    'refiner', 'verifier', 'worker',
   ]);
   for (const { id, card } of cards) {
     assert.equal(card.kind, 'CharacterCard'); assert.equal(card.schemaVersion, 1);
@@ -119,7 +120,7 @@ test('registration is awaited; only role editors and optional TeX settings accom
     ]);
     const result = await routes[0].handler({ json: (body) => body });
     assert.deepEqual(Object.keys(result), texService ? ['roles', 'tex'] : ['roles']);
-    assert.equal(result.roles.items.length, 4);
+    assert.equal(result.roles.items.length, 5);
     assert.equal(result.tex, texService ? tex : undefined);
     assert.deepEqual(sdk.calls, [['roles.list'], ['agents.list', { lifecycle: 'all' }]]);
   }

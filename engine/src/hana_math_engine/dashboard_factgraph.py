@@ -291,6 +291,7 @@ def build_factgraph(
     *,
     subgoals: Optional[Iterable[dict]] = None,
     provenance: Optional[dict] = None,
+    pruned_count: int = 0,
 ) -> dict:
     """Build from one complete, authorized canonical observation (no filesystem IO).
 
@@ -330,6 +331,8 @@ def build_factgraph(
         result['subgoal_edges'] = sg_edges
     if provenance:
         result['provenance'] = provenance
+    if isinstance(pruned_count, int) and pruned_count > 0:
+        result['pruned_count'] = pruned_count
     if len(encoded(result)) > MAX_JSON:
         raise FactgraphSizeLimit('factgraph exceeds result byte budget')
     return result
@@ -370,6 +373,7 @@ def build_factgraph_index_page(
     max_bytes: int = INDEX_PAGE_MAX_BYTES,
     subgoals: Optional[Iterable[dict]] = None,
     provenance: Optional[dict] = None,
+    pruned_count: int = 0,
 ) -> dict:
     """Build one bounded, lightweight topology/hover page for large graphs (up to MAX_TREE_FILES).
 
@@ -398,6 +402,8 @@ def build_factgraph_index_page(
             empty['subgoal_edges'] = sg_edges
         if prov_overlay:
             empty['provenance'] = prov_overlay
+        if offset == 0 and isinstance(pruned_count, int) and pruned_count > 0:
+            empty['pruned_count'] = pruned_count
         if len(encoded(empty)) > max_bytes:
             raise FactgraphSizeLimit('factgraph index overlay exceeds response byte budget')
         return empty
@@ -425,6 +431,8 @@ def build_factgraph_index_page(
             page['subgoal_edges'] = sg_edges
         if prov_overlay:
             page['provenance'] = prov_overlay
+        if offset == 0 and isinstance(pruned_count, int) and pruned_count > 0:
+            page['pruned_count'] = pruned_count
         if len(encoded(page)) <= max_bytes:
             return page
         if len(rows) <= 1:

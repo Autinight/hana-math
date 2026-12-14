@@ -901,22 +901,22 @@ test('3A/3B Adversarial Edge Cases: pre-existing refinement branch frozen after 
   try {
     const gen1 = await setupSeededProject(f, svc, { title: 'Pre-Existing Branch Source' });
 
-    // Create a refinement branch + ready task BEFORE superseding
-    const br = await svc.refinement({
-      action: 'branch_create',
+    // Create a refinement branch + ready task BEFORE superseding via startRefinement
+    const startedPre = await svc.startRefinement({
       projectId: gen1.projectId,
       baseArtifactId: gen1.artifactId,
-      name: 'Pre-Supersede Branch',
+      branchName: 'Pre-Supersede Branch',
       objective: 'Simplify Lemma B before succession',
-    }, origin);
-    const task = await svc.refinement({
-      action: 'task_create',
-      projectId: gen1.projectId,
-      branchId: br.branch.branchId,
-      type: 'replace',
-      objective: 'Replace Lemma B',
+      taskType: 'replace',
       constraints: { targetFactIds: [gen1.fidB] },
     }, origin);
+    const br = { branch: startedPre.branch };
+    const task = { task: startedPre.task };
+    const refinerCtxPre = {
+      callToken: 'refiner-p3-pre',
+      sessionId: startedPre.refinerSessionId,
+      sessionPath: startedPre.refinerSessionPath,
+    };
 
     // Supersede Gen 1 -> Gen 2 (branch & ready task are stationary so succession succeeds)
     const gen2 = await svc.forkFromProof({
@@ -929,13 +929,13 @@ test('3A/3B Adversarial Edge Cases: pre-existing refinement branch frozen after 
       idempotencyKey: 'p3-edge-supersede',
     }, origin);
 
-    // Continuing pre-existing refinement branch/task on superseded Gen 1 MUST fail with PROJECT_SUPERSEDED_READONLY
+    // Continuing pre-existing refinement branch/task on superseded Gen 1 MUST fail with PROJECT_SUPERSEDED_READONLY (even for bound refiner!)
     for (const [label, fn] of [
-      ['refinement(task_create)', () => svc.refinement({ action: 'task_create', projectId: gen1.projectId, branchId: br.branch.branchId, type: 'replace', objective: 'More work', constraints: { targetFactIds: [gen1.fidB] } }, origin)],
-      ['refinement(task_transition)', () => svc.refinement({ action: 'task_transition', projectId: gen1.projectId, taskId: task.task.taskId, toStatus: 'paused', reason: 'pause' }, origin)],
-      ['refinement(branch_memory_add)', () => svc.refinement({ action: 'branch_memory_add', projectId: gen1.projectId, branchId: br.branch.branchId, kind: 'note', claim: 'blocked' }, origin)],
-      ['refinement(import_facts)', () => svc.refinement({ action: 'import_facts', projectId: gen1.projectId, branchId: br.branch.branchId, factIds: [gen1.fidA] }, origin)],
-      ['refinement(report_error)', () => svc.refinement({ action: 'report_error', projectId: gen1.projectId, branchId: br.branch.branchId, factIds: [gen1.fidB], reason: 'blocked' }, origin)],
+      ['refinement(task_create)', () => svc.refinement({ action: 'task_create', projectId: gen1.projectId, branchId: br.branch.branchId, type: 'replace', objective: 'More work', constraints: { targetFactIds: [gen1.fidB] } }, refinerCtxPre)],
+      ['refinement(task_transition)', () => svc.refinement({ action: 'task_transition', projectId: gen1.projectId, taskId: task.task.taskId, toStatus: 'paused', reason: 'pause' }, refinerCtxPre)],
+      ['refinement(branch_memory_add)', () => svc.refinement({ action: 'branch_memory_add', projectId: gen1.projectId, branchId: br.branch.branchId, kind: 'note', claim: 'blocked' }, refinerCtxPre)],
+      ['refinement(import_facts)', () => svc.refinement({ action: 'import_facts', projectId: gen1.projectId, branchId: br.branch.branchId, factIds: [gen1.fidA] }, refinerCtxPre)],
+      ['refinement(report_error)', () => svc.refinement({ action: 'report_error', projectId: gen1.projectId, branchId: br.branch.branchId, factIds: [gen1.fidB], reason: 'blocked' }, refinerCtxPre)],
       ['forkFromProof(sourceBranchId on superseded)', () => svc.forkFromProof({ sourceProjectId: gen1.projectId, sourceBranchId: br.branch.branchId, seedRootFactIds: [gen1.fidC], mode: 'derive_new_goal', newProblem: 'Should reject branch snapshot on superseded' }, origin)],
     ]) {
       await assert.rejects(fn, (err) => {

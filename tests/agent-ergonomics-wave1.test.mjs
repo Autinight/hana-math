@@ -589,20 +589,20 @@ test('Wave 1C: crash-safe idempotency for branch/task/paper/proposal AND SIGKILL
     title: 'Crash Test Artifact',
     setCanonical: true,
   });
-  const { branch: crashBranch } = await f.service.refinement({
-    action: 'branch_create',
+  const startedCrash = await f.service.startRefinement({
     projectId: pid,
     baseArtifactId: crashArt.artifactId,
-    name: 'Crash Branch',
+    branchName: 'Crash Branch',
     objective: 'Verify crash-window worker reconciliation',
+    taskType: 'replace',
   }, origin);
-  const { task: crashTask } = await f.service.refinement({
-    action: 'task_create',
-    projectId: pid,
-    branchId: crashBranch.branchId,
-    type: 'replace',
-    objective: 'Replace Root proof',
-  }, origin);
+  const crashBranch = startedCrash.branch;
+  const crashTask = startedCrash.task;
+  const crashRefinerCtx = {
+    callToken: 'refiner-crash-tok',
+    sessionId: startedCrash.refinerSessionId,
+    sessionPath: startedCrash.refinerSessionPath,
+  };
 
   const workerCallArgs = {
     action: 'run_worker',
@@ -615,7 +615,7 @@ test('Wave 1C: crash-safe idempotency for branch/task/paper/proposal AND SIGKILL
 
   // Attempt 1: launches Worker #1, persists worker.lastRun, then "SIGKILL" crashes BEFORE attachWorkerRun!
   await assert.rejects(
-    () => f.service.refinement(workerCallArgs, origin),
+    () => f.service.refinement(workerCallArgs, crashRefinerCtx),
     (err) => err.code === 'SIMULATED_PROCESS_CRASH',
   );
   assert.equal(f.calls.starts.length, 1, 'Worker must have launched exactly once before crash');
@@ -638,7 +638,7 @@ test('Wave 1C: crash-safe idempotency for branch/task/paper/proposal AND SIGKILL
   // Attempt 2 (post-restart retry with SAME idempotencyKey):
   // MUST reconcile the already-running Worker run, heal attachWorkerRun, return recoveredFromCrash: true,
   // and NEVER launch a second Worker!
-  const recovered = await f.service.refinement(workerCallArgs, origin);
+  const recovered = await f.service.refinement(workerCallArgs, crashRefinerCtx);
   assert.equal(f.calls.starts.length, 1, 'Post-crash retry MUST NOT launch a duplicate Worker!');
   assert.equal(recovered.run.runId, launchedRunId);
   assert.equal(recovered.recoveredFromCrash, true);
@@ -653,14 +653,14 @@ test('Wave 1C: crash-safe idempotency for branch/task/paper/proposal AND SIGKILL
   assert.equal(taskAfterHeal.task.activeWorkerRun?.runId, launchedRunId);
 
   // Attempt 3: subsequent retry returns idempotentReplay: true, still 1 Worker total
-  const replay = await f.service.refinement(workerCallArgs, origin);
+  const replay = await f.service.refinement(workerCallArgs, crashRefinerCtx);
   assert.equal(f.calls.starts.length, 1);
   assert.equal(replay.run.runId, launchedRunId);
   assert.equal(replay.idempotentReplay, true);
 
   // Same idempotencyKey with different workerTask -> IDEMPOTENCY_KEY_CONFLICT
   await assert.rejects(
-    () => f.service.refinement({ ...workerCallArgs, workerTask: 'Different instructions' }, origin),
+    () => f.service.refinement({ ...workerCallArgs, workerTask: 'Different instructions' }, crashRefinerCtx),
     (err) => err.code === 'IDEMPOTENCY_KEY_CONFLICT',
   );
   assert.equal(f.calls.starts.length, 1);
@@ -971,20 +971,20 @@ test('QA Retest B2: run ownership never mis-binds an unrelated normal run-2, and
     title: 'B2 Art',
     setCanonical: true,
   });
-  const { branch } = await f.service.refinement({
-    action: 'branch_create',
+  const startedB2 = await f.service.startRefinement({
     projectId: pid,
     baseArtifactId: art.artifactId,
-    name: 'B2 Branch',
+    branchName: 'B2 Branch',
     objective: 'Test run ownership across interleaved runs',
+    taskType: 'replace',
   }, origin);
-  const { task } = await f.service.refinement({
-    action: 'task_create',
-    projectId: pid,
-    branchId: branch.branchId,
-    type: 'replace',
-    objective: 'Replace Root',
-  }, origin);
+  const branch = startedB2.branch;
+  const task = startedB2.task;
+  const b2RefinerCtx = {
+    callToken: 'refiner-b2-tok',
+    sessionId: startedB2.refinerSessionId,
+    sessionPath: startedB2.refinerSessionPath,
+  };
 
   const refArgs = {
     action: 'run_worker',
@@ -996,7 +996,7 @@ test('QA Retest B2: run ownership never mis-binds an unrelated normal run-2, and
   };
 
   // Launch run-1 and simulate SIGKILL before attachWorkerRun
-  await assert.rejects(() => f.service.refinement(refArgs, origin), (e) => e.code === 'SIMULATED_PROCESS_CRASH');
+  await assert.rejects(() => f.service.refinement(refArgs, b2RefinerCtx), (e) => e.code === 'SIMULATED_PROCESS_CRASH');
   assert.equal(f.calls.starts.length, 1);
   const run1Id = [...f.jobs.keys()][0];
 
@@ -1019,7 +1019,7 @@ test('QA Retest B2: run ownership never mis-binds an unrelated normal run-2, and
 
   // Now retry the original refinement run_worker (key 'idem-b2-ownership'):
   // MUST bind run-1 (NOT run-2!) and NOT start a 3rd run!
-  const recovered = await f.service.refinement(refArgs, origin);
+  const recovered = await f.service.refinement(refArgs, b2RefinerCtx);
   assert.equal(recovered.run.runId, run1Id, `Must recover original ${run1Id}, NEVER mis-bind unrelated ${normalRun2.runId}`);
   assert.equal(recovered.recoveredFromCrash, true);
   assert.equal(f.calls.starts.length, 2, 'Total worker launches must remain 2 (run-1 + normal run-2)');

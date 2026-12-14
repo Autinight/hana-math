@@ -18,6 +18,12 @@ const SPOOF_KEYS = new Set([
 const TOOL_ALIASES = Object.freeze({
   fact_get: Object.freeze({ factId: 'fact_id', id: 'fact_id' }),
   fact_revoke: Object.freeze({ factId: 'fact_id', id: 'fact_id' }),
+  fact_prune: Object.freeze({ factIds: 'fact_ids', replacedBy: 'replaced_by' }),
+  fact_unprune: Object.freeze({ factIds: 'fact_ids' }),
+  fact_closure: Object.freeze({ factIds: 'fact_ids', fact_id: 'fact_ids', factId: 'fact_ids' }),
+  fact_diff: Object.freeze({ leftIds: 'left', left_ids: 'left', rightIds: 'right', right_ids: 'right' }),
+  fact_prune_preview: Object.freeze({ factIds: 'fact_ids', fact_id: 'fact_ids', factId: 'fact_ids' }),
+  fact_pruned_search: Object.freeze({ q: 'query' }),
   fact_submit: Object.freeze({
     sourceId: 'source_id',
     externalRefs: 'external_refs',
@@ -289,7 +295,7 @@ const READ_LIMIT_CLAMPS = Object.freeze({
 });
 
 const STRING_ARRAY_FIELDS = new Set([
-  'predecessors', 'factIds', 'fact_ids', 'dependsOnFactIds', 'dependsOnSubgoalIds',
+  'predecessors', 'factIds', 'fact_ids', 'left', 'right', 'dependsOnFactIds', 'dependsOnSubgoalIds',
   'extraSeedFactIds', 'kinds', 'runIds', 'referenceProjectIds',
 ]);
 
@@ -425,6 +431,13 @@ const TOOL_EXAMPLES = Object.freeze({
   fact_search: { query: 'compactness lemma', limit: 10 },
   fact_submit: { statement: '...', proof: '...', predecessors: ['0123456789abcdef'] },
   fact_revoke: { fact_id: '0123456789abcdef', reason: 'Counterexample found' },
+  fact_prune: { fact_ids: ['0123456789abcdef'], reason: 'Superseded by shorter direct proof', replaced_by: null },
+  fact_unprune: { fact_ids: ['0123456789abcdef'], reason: 'Reusing pruned lemma on new branch' },
+  fact_closure: { fact_ids: ['0123456789abcdef'] },
+  fact_diff: { left: ['0123456789abcdef'], right: ['fedcba9876543210'] },
+  fact_prune_preview: { fact_ids: ['0123456789abcdef'] },
+  fact_frontier: {},
+  fact_pruned_search: { query: 'curvature estimate', limit: 10 },
   gm_add: { kind: 'direction', claim: '...', links: { subgoal: 'sg-01' } },
   gm_recent: { limit: 10, kinds: ['direction', 'obstacle'] },
   gm_search: { query: 'curvature bound', limit_per_kind: 5 },

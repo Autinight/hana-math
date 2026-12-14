@@ -252,13 +252,14 @@ export function summarizeWorkflowResult(kind, payload, detail = 'summary') {
       baseArtifactId: payload.baseArtifactId,
       branchId: payload.branchId,
       taskId: payload.taskId,
-      workerId: payload.workerId,
-      runId: payload.runId,
-      runState: payload.runState,
+      orchestratorRole: payload.orchestratorRole ?? 'refiner',
+      refinerSessionId: payload.refinerSessionId ?? null,
+      refinerTitle: payload.refinerTitle ?? null,
+      status: payload.status ?? 'started',
       ...(payload.reconciledHistory ? { reconciledHistory: true } : {}),
       ...(payload.idempotentReplay ? { idempotentReplay: true } : {}),
       ...(payload.recoveredFromCrash ? { recoveredFromCrash: true } : {}),
-      nextStep: 'Wait for the refinement worker to finish and submit verified candidate facts, then call submit_refinement_review.',
+      nextStep: 'The dedicated refiner session is running asynchronously and will dispatch closure-isolated workers and submit a review when ready. Inspect progress with math_proof_refinement(task_get) and confirm final merge via decide_refinement_review.',
     };
   }
   if (kind === 'submit_refinement_review') {

@@ -356,8 +356,8 @@ test('Phase 1D UI controller: strictly read-only observation (zero forms/POSTs),
     controller.mount(dom.root);
     await controller.refresh('project-unfinished');
 
-    // Strictly read-only: ZERO forms/inputs/textareas/selects and ZERO mutation buttons!
-    assert.match(dom.root.allText(), /只读观测面板/);
+    // Strictly read-only: ZERO verbose notice banner on active/paused projects, ZERO forms/inputs/textareas/selects and ZERO mutation buttons!
+    assert.equal(dom.root.findAll((n) => n.className?.includes('pa-perm-banner')).length, 0);
     assert.equal(dom.root.findAll((n) => ['FORM', 'INPUT', 'TEXTAREA', 'SELECT'].includes(n.tagName)).length, 0);
     assert.equal(dom.root.findAll((n) => ['extract', 'promote-canonical', 'start-refinement', 'switch-version', 'switch-family-version'].includes(n.dataset?.action)).length, 0);
 

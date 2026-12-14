@@ -176,6 +176,13 @@ export function formatPaperEditorTitle({ paperId, title, sourceProjectId } = {})
   return formatTagged(['Paper', tag], body, '论文写作');
 }
 
+/** Proof Refiner session: [Refine · #8f3c] <精炼分支名或目标> */
+export function formatRefinerSessionTitle({ projectId, branchName, objective } = {}) {
+  const tag = shortProjectTag(projectId);
+  const body = truncateChars(branchName, 40) || extractSnippet(objective, 40) || '证明精炼';
+  return formatTagged(['Refine', tag], body, '证明精炼');
+}
+
 /** Paper Studio subagent session: [Paper:referee · #8f3c] Sec 3 · r2 */
 export function formatPaperSubagentTitle({ shortRole, roleId, paperId, section, round, sourceProjectId } = {}) {
   const roleLabel = collapseLine(shortRole) || collapseLine(roleId).replace(/^paper-/i, '') || 'agent';

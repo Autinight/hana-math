@@ -204,9 +204,10 @@ test('Phase 2D preserves recovery readiness for both pre-Phase-1 (7 tools) and P
     },
   ];
   const currentApp = [
-    'gm_add', 'gm_search', 'gm_recent', 'gm_get', 'fact_search', 'fact_get', 'fact_revoke',
+    'gm_add', 'gm_search', 'gm_recent', 'gm_get', 'fact_search', 'fact_get', 'fact_revoke', 'fact_prune', 'fact_unprune',
+    'fact_closure', 'fact_diff', 'fact_prune_preview', 'fact_frontier', 'fact_pruned_search',
     'fact_graph_map', 'graph_neighbors', 'math_subgoal', 'math_reference_read', 'math_explore', 'search_arxiv_theorems',
-    'math_assign', 'math_project', 'math_project_main', 'math_proof_refinement', 'math_goal_main',
+    'math_assign', 'math_project', 'math_project_main', 'math_proof_refinement', 'submit_refinement_review', 'math_goal_main',
   ];
 
   for (const { label, savedApp } of historicalSets) {
@@ -331,7 +332,8 @@ test('Phase 2D end-to-end: Project Main + Worker + Verifier + real Python Core (
     tools: {
       async register(def) { available.set(def.name, def); return () => available.delete(def.name); },
       async list({ scope } = {}) {
-        const own = [...available.keys()].map(name => ({ name, source: { kind: 'app', appId: APP }, availability: { registered: true } }));
+        const names = new Set([...available.keys(), 'submit_refinement_review']);
+        const own = [...names].map(name => ({ name, source: { kind: 'app', appId: APP }, availability: { registered: true } }));
         if (scope === 'own') return own;
         const custom = nativeTools.map(name => ({ name, source: { kind: 'custom' }, availability: { registered: true } }));
         return [...custom, ...own];

@@ -24,7 +24,7 @@ function makeSdk(dataDir, { hostTasks, hostSessions, hostSchedules, agents, main
     },
     tools: {
       async list({ scope } = {}) {
-        const own = ['math_project', 'math_project_main', 'math_proof_refinement', 'math_assign', 'math_goal_main', 'gm_add', 'gm_search', 'gm_recent', 'gm_get', 'fact_search', 'fact_get', 'fact_revoke', 'fact_graph_map', 'graph_neighbors', 'math_subgoal', 'math_reference_read', 'math_explore', 'search_arxiv_theorems']
+        const own = ['math_project', 'math_project_main', 'math_proof_refinement', 'submit_refinement_review', 'math_assign', 'math_goal_main', 'gm_add', 'gm_search', 'gm_recent', 'gm_get', 'fact_search', 'fact_get', 'fact_revoke', 'fact_prune', 'fact_unprune', 'fact_graph_map', 'graph_neighbors', 'fact_closure', 'fact_diff', 'fact_prune_preview', 'fact_frontier', 'fact_pruned_search', 'math_subgoal', 'math_reference_read', 'math_explore', 'search_arxiv_theorems']
           .map(name => ({ name, source: { kind: 'app', appId: 'hana-math' }, availability: { registered: true } }));
         const web = ['read', 'web_search', 'web_fetch', 'subagent', 'subagent_reply', 'subagent_message', 'subagent_close']
           .map(name => ({ name, source: { kind: 'custom' }, availability: { registered: true } }));

@@ -17,11 +17,31 @@ export async function fixture(t, behavior = {}) {
   const tasks = new Map(), schedules = new Map(), handlers = new Map(), host = new Map(), selections = new Map(), completions = new Map(), configuredModels = new Map();
   const calls = { tasks: [], schedules: [], unschedules: [], sessions: [], sends: [], starts: [], stops: [], core: [], factories: [], literature: [], gets: [], lists: [], contexts: [] };
   const diskProjection = row => { const projected = structuredClone(row); projected.modelId = null; delete projected.modelProvider; return projected; };
-  const agents = [{ id: 'saved-main', state: 'active', deletedAt: null, ownerPluginId: APP, visibility: 'plugin_private',
-    plugin: { ownerPluginId: APP, visibility: 'plugin_private', kind: 'role', roleId: 'main' } }];
+  const agents = [
+    { id: 'saved-main', state: 'active', deletedAt: null, ownerPluginId: APP, visibility: 'plugin_private',
+      plugin: { ownerPluginId: APP, visibility: 'plugin_private', kind: 'role', roleId: 'main' } },
+    { id: 'saved-refiner', state: 'active', deletedAt: null, ownerPluginId: APP, visibility: 'plugin_private',
+      plugin: { ownerPluginId: APP, visibility: 'plugin_private', kind: 'role', roleId: 'refiner' } },
+  ];
   host.set(origin.sessionPath, { sessionId: 'creator-stable', path: origin.sessionPath, agentId: 'ordinary-user-agent', namespace: behavior.creatorNamespace ?? 'home', visibility: 'public', ownerPluginId: null, lifecycle: 'active' });
-  const profiles = { getRoleModel: async role => { assert.equal(role, 'main'); return { role, source: 'saved-role', instanceState: 'active', agentId: 'saved-main', model: { provider: 'fixture-provider', id: 'fixture-model' } }; },
-    getRoleToolStatus: async (role, options) => { assert.equal(role, 'main'); assert.deepEqual(options, { additionalAppTools: ['math_project_main', 'math_proof_refinement', 'math_goal_main'] }); return { role, agentId: 'saved-main', resolvedMode: 'full', appEnabled: true, disabledTools: [] }; } };
+  const profiles = {
+    getRoleModel: async role => {
+      assert.ok(role === 'main' || role === 'refiner', `unexpected role ${role}`);
+      const agentId = role === 'refiner' ? 'saved-refiner' : 'saved-main';
+      return { role, source: 'saved-role', instanceState: 'active', agentId, model: { provider: 'fixture-provider', id: 'fixture-model' } };
+    },
+    ensureRefinerProfile: async () => ({
+      role: 'refiner', source: 'saved-role', instanceState: 'active', agentId: 'saved-refiner', model: { provider: 'fixture-provider', id: 'fixture-model' },
+    }),
+    getRoleToolStatus: async (role, options) => {
+      assert.ok(role === 'main' || role === 'refiner', `unexpected role ${role}`);
+      if (role === 'main') {
+        assert.deepEqual(options, { additionalAppTools: ['math_project_main', 'math_goal_main'] });
+        return { role, agentId: 'saved-main', resolvedMode: 'full', appEnabled: true, disabledTools: [] };
+      }
+      return { role, agentId: 'saved-refiner', resolvedMode: 'full', appEnabled: true, disabledTools: [] };
+    },
+  };
   const sdk = { dataDir,
     bus: { async subscribe(listener, options) {
       assert.ok(host.has(options.sessionPath)); assert.deepEqual(options.types, ['agent_start', 'agent_end', 'turn_end', 'error']);
@@ -30,7 +50,7 @@ export async function fixture(t, behavior = {}) {
     agents: { list: async () => ({ agents: structuredClone(agents) }) },
     models: { listAvailable: async () => ({ models: [{ provider: 'fixture-provider', id: 'fixture-model' }] }) },
     tools: { list: async ({ scope }) => {
-      assert.equal(scope, 'own'); return ['gm_add', 'gm_search', 'gm_recent', 'gm_get', 'fact_search', 'fact_get', 'fact_revoke', 'fact_graph_map', 'graph_neighbors', 'math_subgoal', 'math_reference_read', 'math_explore', 'search_arxiv_theorems', 'math_assign', 'math_project', 'math_project_main', 'math_proof_refinement', 'math_goal', 'math_goal_main'].map(name => ({ name, source: { kind: 'app', appId: APP }, availability: { registered: true } }));
+      assert.equal(scope, 'own'); return ['gm_add', 'gm_search', 'gm_recent', 'gm_get', 'fact_search', 'fact_get', 'fact_revoke', 'fact_prune', 'fact_unprune', 'fact_graph_map', 'graph_neighbors', 'fact_closure', 'fact_diff', 'fact_prune_preview', 'fact_frontier', 'fact_pruned_search', 'math_subgoal', 'math_reference_read', 'math_explore', 'search_arxiv_theorems', 'math_assign', 'math_project', 'math_project_main', 'math_proof_refinement', 'submit_refinement_review', 'math_goal', 'math_goal_main'].map(name => ({ name, source: { kind: 'app', appId: APP }, availability: { registered: true } }));
     } },
     sessions: {
       async get({ sessionId, sessionPath }) {
@@ -54,9 +74,10 @@ export async function fixture(t, behavior = {}) {
         return { sessions: [...host.values()].filter(s => s.ownerPluginId === APP && (!input.agentId || s.agentId === input.agentId)).map(diskProjection) };
       },
       async create(input) {
-        calls.sessions.push(input); assert.equal(input.agentId, 'saved-main'); assert.equal(input.namespace, 'home'); assert.equal(input.memoryEnabled, false);
+        calls.sessions.push(input); assert.ok(input.agentId === 'saved-main' || input.agentId === 'saved-refiner'); assert.equal(input.namespace, 'home'); assert.equal(input.memoryEnabled, false);
         if (behavior.createError) throw Object.assign(new Error('opaque create uncertainty'), { code: 'HOST_CREATE_UNKNOWN' });
-        const sessionId = `main-${calls.sessions.length}`, sessionPath = `/fixture/${sessionId}.jsonl`;
+        const prefix = input.agentId === 'saved-refiner' ? 'refiner' : 'main';
+        const sessionId = `${prefix}-${calls.sessions.length}`, sessionPath = `/fixture/${sessionId}.jsonl`;
         const row = { sessionId, path: sessionPath, agentId: input.agentId, cwd: input.cwd, namespace: 'home', visibility: 'public', ownerPluginId: APP,
           kind: input.kind, lifecycle: 'active', modelId: null };
         host.set(sessionPath, row); configuredModels.set(sessionId, structuredClone(input.model));
@@ -64,7 +85,7 @@ export async function fixture(t, behavior = {}) {
       },
       async setActiveTools({ sessionId, toolNames }) {
         assert.ok([...host.values()].some(s => s.sessionId === sessionId && s.ownerPluginId === APP));
-        const available = new Set(['read', 'web_search', 'web_fetch', 'subagent', 'subagent_reply', 'subagent_message', 'subagent_close', 'wait_for_tasks', 'current_status', 'loop_control', 'gm_add', 'gm_search', 'gm_recent', 'gm_get', 'fact_search', 'fact_get', 'fact_revoke', 'fact_graph_map', 'graph_neighbors', 'math_subgoal', 'math_reference_read', 'math_explore', 'search_arxiv_theorems', 'math_assign', 'math_project', 'math_project_main', 'math_proof_refinement', 'math_goal_main']);
+        const available = new Set(['read', 'web_search', 'web_fetch', 'subagent', 'subagent_reply', 'subagent_message', 'subagent_close', 'wait_for_tasks', 'current_status', 'loop_control', 'gm_add', 'gm_search', 'gm_recent', 'gm_get', 'fact_search', 'fact_get', 'fact_revoke', 'fact_prune', 'fact_unprune', 'fact_graph_map', 'graph_neighbors', 'fact_closure', 'fact_diff', 'fact_prune_preview', 'fact_frontier', 'fact_pruned_search', 'math_subgoal', 'math_reference_read', 'math_explore', 'search_arxiv_theorems', 'math_assign', 'math_project', 'math_project_main', 'math_proof_refinement', 'submit_refinement_review', 'math_goal_main']);
         if (behavior.missingNative) available.delete(behavior.missingNative);
         if (new Set(toolNames).size !== toolNames.length || toolNames.some(name => !available.has(name))) {
           const missing = toolNames.filter(name => !available.has(name));

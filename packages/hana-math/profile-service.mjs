@@ -3,10 +3,11 @@ import { researchAppToolNames } from './research-bindings.mjs';
 import { EXPLORER_CREATION_KEY, readExplorerContract, createExplorerInstance, explorerPersonaBinding, readExplorerMemoryProfile } from './explorer-profile.mjs';
 import { EXPLORE_APP_READ_TOOLS } from './explorer-service.mjs';
 import { PAPER_ROLE_IDS, ALL_PAPER_INTERNAL_TOOLS, paperRoleAppToolNames, isPaperRole } from './paper-studio/paper-roles.mjs';
+import { REFINER_APP_TOOLS } from './refiner-session.mjs';
 
 export const ROLE_TOOL_MODES = Object.freeze(['minimal', 'light', 'standard', 'full']);
 
-export const ROLE_IDS = ['main', 'worker', 'verifier', 'explorer'];
+export const ROLE_IDS = ['main', 'refiner', 'worker', 'verifier', 'explorer'];
 export { PAPER_ROLE_IDS };
 export const ALL_ROLE_IDS = Object.freeze([...ROLE_IDS, ...PAPER_ROLE_IDS]);
 export function roleDefaultAvatarUrl(id) {
@@ -16,6 +17,7 @@ export function roleDefaultAvatarUrl(id) {
 }
 const ROLE_STATUS_APP_TOOLS = new Set([
   ...['main', 'worker', 'verifier'].flatMap((role) => researchAppToolNames(role)),
+  ...REFINER_APP_TOOLS,
   'math_project', 'math_project_main', 'math_goal', 'math_goal_main', 'math_proof_refinement',
   'math_paper', ...ALL_PAPER_INTERNAL_TOOLS,
 ]);
@@ -56,6 +58,17 @@ const KNOWN_BUILTIN_PROMPT_SHAS = Object.freeze({
       'c13241b5ea0b617f49d6d473be9808b274337743590f850d2543f7ce7dd672d4',
       '9fcb0d63d131592bff4a338befd6aac2308275a77b58dd36e1b3fc62784a4fbd',
       'e00aad8f35953bb83df27110648a57d993174138d19a5d32e43cdbf88cc6614d',
+      '106c4d4acec862eb117ca66b40824a6556e577dfab1a7d845ae325363d908669',
+      '9d25e667799ba164edb2eb7e0452e7f64690484c82aa1959649ba2a006cf76f2',
+    ]),
+  }),
+  refiner: Object.freeze({
+    identity: new Set([
+      'bbff1b9b92e6381ca865a211a10ba56a9d6d943a577492bf907460a57ce24cd8',
+    ]),
+    agentsMd: new Set([
+      '756c4a45b6641a5a80fd550f083bd908e961b2f0eb8dd660c11ec8a60a971453',
+      '047735de96460cfd1e40009b47a9a6623a81e88ecb83ec3b750f8727dab2211b',
     ]),
   }),
   worker: Object.freeze({
@@ -76,6 +89,7 @@ const KNOWN_BUILTIN_PROMPT_SHAS = Object.freeze({
       '6b59819aaff009c1b83604d4162c84c801577fc0d42a53253499f8414e95eb4d',
       '727c5454d28e01a16a9a4a1dc951d788fced1f944c6d6fbc6ac080ad45efea3c',
       'd717980ba1dc4d30c5cd847eb41e56efb5c5fe55c9ed3f9765b8cea8fd4372ab',
+      'aa26fc3aa2900e16cc7cde90036c7d9c7ca0c059b7a9ec0ce153a7b156cbbcc5',
     ]),
   }),
   verifier: Object.freeze({
@@ -113,6 +127,7 @@ const KNOWN_BUILTIN_PROMPT_SHAS = Object.freeze({
       '1a706506624f575b01c1d2bdee0ffc758331388356fb7724b434849a20dfda31',
       '8170a264213de6bd6e2a93ef4374197ea494a072cda6c437bb988eb597b1b28c',
       '3e0026c07db345bc453b6b80b87a66b410613f3c7f2cb4bc0493cb88026e1bb4',
+      '4db6ca034e8e68d42786ccfd5607ae1747d28a0cc152e6344f185165b30a1ab0',
     ]),
   }),
   'paper-writer': Object.freeze({
@@ -425,9 +440,16 @@ export function createProfileService(sdk, { now = Date.now, maxRevisions = 128, 
         fail('INVALID_INPUT', 'Additional tools must be a bounded, unique list of this App\'s tool names.', 400);
       }
       if (role === 'explorer' && additionalAppTools.length) fail('INVALID_INPUT', 'Explorer only uses its fixed read-only research tools.', 400);
-      const toolNames = role === 'explorer'
+      const baseRoleTools = role === 'explorer'
         ? [...EXPLORE_APP_READ_TOOLS]
-        : [...new Set([...(isPaperRole(role) ? paperRoleAppToolNames(role) : researchAppToolNames(role)), ...additionalAppTools])];
+        : role === 'refiner'
+          ? [...REFINER_APP_TOOLS]
+          : isPaperRole(role)
+            ? paperRoleAppToolNames(role)
+            : researchAppToolNames(role);
+      const toolNames = role === 'explorer'
+        ? baseRoleTools
+        : [...new Set([...baseRoleTools, ...additionalAppTools])];
       const binding = await resolveRole(role);
       if (!binding.agent) fail('ROLE_NOT_CONFIGURED', '角色没有活跃的已保存实例。', 409);
       const agentId = binding.agent.id;
@@ -635,11 +657,11 @@ export function createProfileService(sdk, { now = Date.now, maxRevisions = 128, 
       if (result.agent?.id !== agentId) throw new Error('Unexpected created agent ID');
       const verify = rows(await sdk.agents.list({ lifecycle: 'all' }), 'agents').find((agent) => agent?.id === agentId);
       if (!ownRole(verify, id) || !active(verify)) throw new Error('Created agent ownership not verified');
-      if (isPaperRole(id) && typeof sdk.agents.updateConfig === 'function') {
+      if ((isPaperRole(id) || id === 'refiner') && typeof sdk.agents.updateConfig === 'function') {
         try {
           await sdk.agents.updateConfig({ agentId, scope: 'own', partial: { tool_call_mode: 'full' } });
         } catch {
-          // Best-effort at role creation; paper-editor-session and paper-dispatch re-verify before session start.
+          // Best-effort at role creation; session managers re-verify before session start.
         }
       }
       binding = { agent: verify, mapped: false };
@@ -780,6 +802,32 @@ export function createProfileService(sdk, { now = Date.now, maxRevisions = 128, 
       }
     });
   }
+  async function ensureRefinerProfile() {
+    return serial('role:refiner', async () => {
+      try {
+        const before = await resolveRole('refiner');
+        if (before.agent) {
+          return await getRoleModel('refiner');
+        }
+        if (before.state !== 'preset') {
+          return await getRoleModel('refiner');
+        }
+        const main = await getRoleModel('main');
+        const created = await ensureInstance('refiner', [], main.model);
+        if (typeof sdk.agents.updateConfig === 'function') {
+          const partial = {
+            tool_call_mode: 'full',
+            models: {
+              chat: main.model,
+              ...(main.thinkingLevel ? { chat_thinking_level: main.thinkingLevel } : {}),
+            },
+          };
+          checked(await sdk.agents.updateConfig({ agentId: created.id, scope: 'own', partial }));
+        }
+        return await getRoleModel('refiner');
+      } catch (error) { throw hostError(error); }
+    });
+  }
   async function getExplorerSelection() {
     return serial('role:explorer', async () => {
       try {
@@ -875,7 +923,7 @@ export function createProfileService(sdk, { now = Date.now, maxRevisions = 128, 
     }
     return { results, skipped: false };
   }
-  return { get, save, avatar, roleBindings, getRoleModel, getRoleToolStatus, setRoleToolMode, getExplorerSelection, syncRolePrompts };
+  return { get, save, avatar, roleBindings, getRoleModel, ensureRefinerProfile, getRoleToolStatus, setRoleToolMode, getExplorerSelection, syncRolePrompts };
 }
 
 const services = new WeakMap();

@@ -17,7 +17,7 @@ import json
 import re
 import shutil
 from pathlib import Path
-from typing import Dict, List, Optional
+from typing import Any, Dict, List, Optional, Sequence
 
 from . import bm25
 from . import glossary as _glossary
@@ -114,8 +114,10 @@ class FactGraph:
         self.dir = Path(root) / "fact_graph"
         self.facts_dir = self.dir / "facts"
         self.revoked_dir = self.dir / "_revoked"
+        self.pruned_dir = self.dir / "_pruned"
         self.glossary_path = self.dir / "glossary.json"
         self.revocation_log = self.dir / "revocation_log.jsonl"
+        self.prune_log = self.dir / "prune_log.jsonl"
 
     def _path(self, fact_id: str) -> Path:
         return self.facts_dir / f"{fact_id}.md"
@@ -314,3 +316,125 @@ class FactGraph:
                 },
             )
         return to_revoke
+
+    # --------------------------------------------------------- prune / unprune
+    def is_pruned(self, fact_id: str) -> bool:
+        return (self.pruned_dir / f"{fact_id}.md").exists() and not self.exists(fact_id)
+
+    def list_pruned(self) -> List[str]:
+        if not self.pruned_dir.exists():
+            return []
+        return sorted(p.stem for p in self.pruned_dir.glob("*.md"))
+
+    def prune(
+        self,
+        fact_ids: Sequence[str],
+        reason: str,
+        *,
+        replaced_by: Sequence[str] = (),
+        author: str = "",
+    ) -> Dict[str, Any]:
+        """Atomically fold leaf fact(s) or a closed dead-branch suffix out of the
+        active Fact Graph into ``_pruned/``.
+
+        Mathematically true facts are preserved in ``_pruned/`` (never treated as
+        revoked errors). Refuses if any active fact outside ``fact_ids`` depends on
+        any fact in ``fact_ids``.
+        """
+        ordered = list(dict.fromkeys(fact_ids))
+        if not ordered:
+            raise ValueError("empty_fact_ids: at least one fact_id is required")
+        prune_set = set(ordered)
+        for fid in ordered:
+            if not self.exists(fid):
+                raise ValueError(f"unknown_fact: {fid}")
+
+        replacements = list(dict.fromkeys(replaced_by or ()))
+        for rid in replacements:
+            if rid in prune_set or not self.exists(rid):
+                raise ValueError(f"invalid_replaced_by: {rid}")
+
+        # Strict leaf / closed-suffix guard: no active fact outside prune_set may depend on prune_set.
+        blocking: List[str] = []
+        for other_id in self.list():
+            if other_id in prune_set:
+                continue
+            raw = self.get_raw(other_id)
+            if raw is None:
+                continue
+            meta = parse_frontmatter(raw)
+            preds = meta.get("predecessors") or []
+            if any(p in prune_set for p in preds):
+                blocking.append(other_id)
+        if blocking:
+            raise ValueError(f"has_active_dependents: {', '.join(blocking[:16])}")
+
+        self.pruned_dir.mkdir(parents=True, exist_ok=True)
+        for fid in ordered:
+            src = self._path(fid)
+            dst = self.pruned_dir / f"{fid}.md"
+            if src.exists():
+                shutil.move(str(src), str(dst))
+            append_jsonl(
+                self.prune_log,
+                {
+                    "timestamp_utc": utc_now(),
+                    "action": "prune",
+                    "fact_id": fid,
+                    "reason": reason,
+                    "replaced_by": replacements,
+                    "author": author,
+                },
+            )
+        return {"pruned": ordered, "replaced_by": replacements}
+
+    def unprune(
+        self,
+        fact_ids: Sequence[str],
+        reason: str,
+        *,
+        author: str = "",
+    ) -> Dict[str, Any]:
+        """Atomically restore previously pruned fact(s) from ``_pruned/`` back
+        into active ``facts/``. Refuses if any predecessor is revoked or missing
+        from ``active ∪ fact_ids``."""
+        ordered = list(dict.fromkeys(fact_ids))
+        if not ordered:
+            raise ValueError("empty_fact_ids: at least one fact_id is required")
+        restore_set = set(ordered)
+        parsed_meta: Dict[str, Dict[str, Any]] = {}
+        for fid in ordered:
+            p = self.pruned_dir / f"{fid}.md"
+            if self.exists(fid) or not p.exists():
+                raise ValueError(f"not_pruned: {fid}")
+            raw = p.read_text(encoding="utf-8")
+            parsed_meta[fid] = parse_frontmatter(raw)
+
+        for fid in ordered:
+            preds = parsed_meta[fid].get("predecessors") or []
+            for pid in preds:
+                if (self.revoked_dir / f"{pid}.md").exists() and not self.exists(pid):
+                    raise ValueError(f"predecessor_revoked: {pid}")
+                if not self.exists(pid) and pid not in restore_set:
+                    raise ValueError(f"missing_predecessor: {pid}")
+
+        self.facts_dir.mkdir(parents=True, exist_ok=True)
+        for fid in ordered:
+            src = self.pruned_dir / f"{fid}.md"
+            dst = self._path(fid)
+            if src.exists():
+                shutil.move(str(src), str(dst))
+            gloss = parsed_meta[fid].get("glossary_introduces")
+            if isinstance(gloss, dict) and gloss:
+                self._merge_glossary(gloss)
+            append_jsonl(
+                self.prune_log,
+                {
+                    "timestamp_utc": utc_now(),
+                    "action": "unprune",
+                    "fact_id": fid,
+                    "reason": reason,
+                    "author": author,
+                },
+            )
+        return {"unpruned": ordered}

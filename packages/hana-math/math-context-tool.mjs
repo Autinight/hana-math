@@ -99,7 +99,7 @@ export async function registerMathContext(sdk, services = {}) {
         problem: { type: 'string', description: 'Complete problem statement for this project; use a non-research fixture description for software diagnostics.' },
         operatorProfile: { type: 'string', description: 'Configuration notes explicitly supplied by the current operator.' },
         workerTask: { type: 'string', description: 'Verbatim task for the current worker.' },
-        role: { type: 'string', enum: ROLE_IDS, description: 'role_status reads any of the four configurable roles: main, worker, verifier or explorer. The model-starting probe action accepts only main, worker or verifier; explorer is not a probe/business role.' },
+        role: { type: 'string', enum: ROLE_IDS, description: 'role_status reads any of the five configurable roles: main, refiner, worker, verifier or explorer. The model-starting probe action accepts only main, worker or verifier; explorer and refiner are not diagnostic probe roles.' },
         probeId: { type: 'string', description: 'Diagnostic ID returned by probe.' },
         tool: { type: 'string', description: 'tool_metrics only: optional tool name filter.' },
         actionFilter: { type: 'string', description: 'tool_metrics only: optional action name filter.' },

@@ -398,6 +398,52 @@ async function createWave2ServiceEnv(t, {
       }
       return { projectId: pid, mode, projectUpdated: false, allSettled: true, runs: [] };
     },
+    startRefinement: async (args) => {
+      if (currentProjectState === 'active') {
+        throw Object.assign(new Error('Original project Goal is active'), { code: 'REFINEMENT_PROJECT_GOAL_ACTIVE' });
+      }
+      if (!historyConfirmed) {
+        throw Object.assign(new Error('Historical runs must be confirmed after restart'), { code: 'PROJECT_HISTORY_UNCONFIRMED' });
+      }
+      if (args.idempotencyKey && workerRunByKey.has(args.idempotencyKey)) {
+        return { ...workerRunByKey.get(args.idempotencyKey), idempotentReplay: true };
+      }
+      workerLaunchCount += 1;
+      const br = await proofRefinement.createBranch({
+        projectId: args.projectId,
+        baseArtifactId: args.baseArtifactId,
+        name: args.branchName,
+        objective: args.objective,
+        orchestratorRole: 'refiner',
+        idempotencyKey: args.idempotencyKey ? `${args.idempotencyKey}:branch` : null,
+        createdBy: 'creator',
+      });
+      const tk = await proofRefinement.createTask({
+        projectId: args.projectId,
+        branchId: br.branch.branchId,
+        type: args.taskType || 'bypass',
+        objective: args.objective,
+        idempotencyKey: args.idempotencyKey ? `${args.idempotencyKey}:task` : null,
+        createdBy: 'creator',
+      });
+      const refinerSessionId = `refiner-wave2-${workerLaunchCount}`;
+      const result = {
+        projectId: args.projectId,
+        baseArtifactId: args.baseArtifactId,
+        branchId: br.branch.branchId,
+        taskId: tk.task.taskId,
+        orchestratorRole: 'refiner',
+        refinerSessionId,
+        refinerSessionPath: `/tmp/${refinerSessionId}.jsonl`,
+        refinerTitle: `[Refine] ${args.branchName}`,
+        status: 'started',
+        branch: br.branch,
+        task: tk.task,
+        originalGoalUntouched: true,
+      };
+      if (args.idempotencyKey) workerRunByKey.set(args.idempotencyKey, result);
+      return result;
+    },
     refinement: async (args) => {
       if (args.action === 'branch_create') {
         return proofRefinement.createBranch({
@@ -551,10 +597,12 @@ test('Wave 2A+2B: start_refinement & submit_refinement_review with short IDs, id
   assert.equal(res1.details.baseArtifactId, env.baseArtifactId);
   assert.ok(/^rb-[a-f0-9]{12}$/.test(res1.details.branchId));
   assert.ok(/^rt-[a-f0-9]{12}$/.test(res1.details.taskId));
+  assert.equal(res1.details.orchestratorRole, 'refiner');
+  assert.ok(res1.details.refinerSessionId);
   assert.equal(env.getWorkerLaunchCount(), 1);
   assert.equal('branch' in res1.details, false, 'summary mode omits bulky full branch object');
 
-  // 2. Replay with same idempotencyKey and detail: 'full' -> 0 duplicate branches/tasks/workers, full > summary
+  // 2. Replay with same idempotencyKey and detail: 'full' -> 0 duplicate branches/tasks/refiner sessions, full > summary
   const resFull = await startRef.execute({
     projectId: 'a01d',
     baseArtifactId: null,
@@ -568,8 +616,9 @@ test('Wave 2A+2B: start_refinement & submit_refinement_review with short IDs, id
   assert.equal(resFull.isError ?? false, false);
   assert.equal(resFull.details.branchId, res1.details.branchId);
   assert.equal(resFull.details.taskId, res1.details.taskId);
+  assert.equal(resFull.details.refinerSessionId, res1.details.refinerSessionId);
   assert.equal(resFull.details.idempotentReplay, true);
-  assert.equal(env.getWorkerLaunchCount(), 1, 'Idempotent replay must NOT launch a second worker');
+  assert.equal(env.getWorkerLaunchCount(), 1, 'Idempotent replay must NOT spawn a second refiner session');
   assert.ok(
     Buffer.byteLength(res1.content[0].text, 'utf8') < Buffer.byteLength(resFull.content[0].text, 'utf8'),
     'Summary payload must be strictly smaller than full payload',
@@ -1236,7 +1285,7 @@ test('Wave 2 QA Closure A2 (REAL ProjectService): blocked historical admission n
   const startRef = wfTools.get('start_refinement');
   const shortPid = projectId.slice(8, 14);
 
-  // 1. Blocked by unsettled historical run with idempotencyKey: null
+  // 1. Blocked by unsettled historical run with idempotencyKey: null -> rejects BEFORE creating orphan branch/task!
   const blocked = await startRef.execute({
     projectId: shortPid,
     baseArtifactId: null,
@@ -1251,15 +1300,11 @@ test('Wave 2 QA Closure A2 (REAL ProjectService): blocked historical admission n
   assert.equal(blocked.details.error.code, 'WORKFLOW_USER_DECISION_REQUIRED');
   assert.equal(startCount, 0);
 
-  // Verify on-disk task is NOT 'running' (ZERO phantom running task!)
+  // Verify ZERO phantom running tasks (and zero orphan tasks created before history reconcile passed!)
   const tasksAfterBlock = await fx.service.proofRefinement.listTasks({ projectId });
-  assert.equal(tasksAfterBlock.tasks.length, 1);
-  assert.equal(tasksAfterBlock.tasks[0].status, 'ready', 'Blocked launch MUST NOT leave task in running state');
-  const fullBlockedTask = await fx.service.proofRefinement.getTask({ projectId, taskId: tasksAfterBlock.tasks[0].taskId });
-  assert.equal(fullBlockedTask.task.status, 'ready');
-  assert.equal(fullBlockedTask.task.activeWorkerRun ?? null, null);
+  assert.equal(tasksAfterBlock.tasks.length, 0, 'Blocked pre-check MUST NOT leave orphan or running tasks');
 
-  // 2. Old run settles -> starting a BRAND NEW independent refinement with idempotencyKey: null MUST SUCCEED (no REFINEMENT_CONCURRENCY_LIMIT!)
+  // 2. Old run settles -> start_refinement creates branch+task and summons refiner; refiner launches worker!
   blockHistory = false;
   const fresh = await startRef.execute({
     projectId: shortPid,
@@ -1268,26 +1313,57 @@ test('Wave 2 QA Closure A2 (REAL ProjectService): blocked historical admission n
     workerTask: 'Try direct proof B',
     type: 'bypass',
     idempotencyKey: null,
-    detail: 'summary',
+    detail: 'full',
     context: creatorOrigin,
   });
   assert.equal(fresh.isError ?? false, false, `Expected fresh refinement to succeed after settle, got: ${JSON.stringify(fresh.details)}`);
+  assert.ok(fresh.details.refinerSessionId);
+  const refinerCtx = {
+    callToken: 'refiner-tok-a2',
+    sessionId: fresh.details.refinerSessionId,
+    sessionPath: fresh.details.refinerSessionPath,
+  };
+  // External assistant calling run_worker directly MUST be blocked!
+  await assert.rejects(
+    () => fx.service.refinement({
+      action: 'run_worker',
+      projectId,
+      branchId: fresh.details.branchId,
+      taskId: fresh.details.taskId,
+      workerTask: 'External assistant trying direct run_worker',
+    }, creatorOrigin),
+    { code: 'REFINEMENT_ORCHESTRATOR_ONLY' },
+  );
+  // Bound refiner launches worker cleanly
+  await fx.service.refinement({
+    action: 'run_worker',
+    projectId,
+    branchId: fresh.details.branchId,
+    taskId: fresh.details.taskId,
+    workerTask: 'Try direct proof B',
+  }, refinerCtx);
   assert.equal(startCount, 1);
 
-  // 3. Also test pre-launch WORKER_BUSY rollback on a third task after pausing task B
-  await fx.service.proofRefinement.transitionTask({ projectId, taskId: fresh.details.taskId, toStatus: 'paused', actor: 'creator' });
+  // 3. Also test pre-launch WORKER_BUSY rollback when refiner launches a paused task and worker rejects
+  for (const job of fx.jobs.values()) {
+    Object.assign(job, {
+      state: 'finished', coordinatorActive: false, cleanupPending: false,
+      runtimeCleanupPending: false, indeterminate: false, finalizing: false,
+      coreTaskCreatePending: false, coreTaskSettlementPending: false, recoveryUnsettled: false,
+    });
+  }
+  await fx.service.proofRefinement.transitionTask({ projectId, taskId: fresh.details.taskId, toStatus: 'paused', actor: 'refiner' });
   forceStartReject = true;
-  const busyRes = await startRef.execute({
-    projectId: shortPid,
-    baseArtifactId: null,
-    objective: 'Busy rejection C',
-    workerTask: 'Try direct proof C',
-    type: 'bypass',
-    idempotencyKey: null,
-    detail: 'summary',
-    context: creatorOrigin,
-  });
-  assert.equal(busyRes.isError, true);
+  await assert.rejects(
+    () => fx.service.refinement({
+      action: 'run_worker',
+      projectId,
+      branchId: fresh.details.branchId,
+      taskId: fresh.details.taskId,
+      workerTask: 'Busy rejection C',
+    }, refinerCtx),
+    { code: 'WORKER_BUSY' },
+  );
   const allTasks = await fx.service.proofRefinement.listTasks({ projectId });
   const runningTasks = allTasks.tasks.filter((task) => task.status === 'running');
   assert.equal(runningTasks.length, 0, 'Clean WORKER_BUSY admission rejection must roll back task out of running');

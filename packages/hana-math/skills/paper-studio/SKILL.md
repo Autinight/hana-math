@@ -168,5 +168,5 @@ Paper Studio 是独立于源研究项目的论文出版工作区。**任何 Hana
    - **用户拍板的受指导重构/精修（Stage 5 → `v2, v3... READY`）**：调用 `math_paper` 的 `polish` 动作（传 `paperId`、`theme: "structure" | "prose" | "custom"`、可选 `revisionScope: "math" | "citation_only" | "prose_only"`、`instructions`）。修订在全新 `vN` 分支上进行，绝不破坏已冻结的 `currentVersion`，并按改动范围分级回检。
    - **交付附件**：调用 `math_paper` 的 `deliver` 动作（传 `paperId` 与可选 `version`）校验门禁并交付 `main.pdf`、`arxiv-source.zip` 与 `DELIVERY_MANIFEST.md`。
    - **归档**：调用 `math_paper` 的 `archive` 动作（传 `paperId` 与 `archived: true | false`）。
-   - **审批证明精炼提案**：调用 `math_paper` 的 `list_proposals` / `authorize_proposal`（须用户显式授权 `authorized: true`） / `reject_proposal`。
+   - **审批证明精炼提案**：调用 `math_paper` 的 `list_proposals` / `authorize_proposal`（须用户显式授权 `authorized: true`） / `reject_proposal`。授权 `authorize_proposal` 后后端会**自动创建隔离精炼分支与任务并在首页召唤 `refiner` 会话**执行该提案，外部助手不必再手动调用 `start_refinement` 或直接派工 Worker；待 `refiner` 提交审核后再经 `decide_refinement_review` 拍板。
    - **`[GAP]` 熔断恢复**：若主编在起草中发现源 Fact Graph 存在真实数学缺口而产出 `DRAFT-v1`，引导用户在原研究项目补证后，直接回到首页的 `paper-editor` 会话继续恢复起草。

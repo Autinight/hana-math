@@ -18,6 +18,7 @@ const LEGACY_BANNED_RE = /\b(danus|codex|create_goal)\b|ARCHITECTURE\.md|clock\.
 
 const ROLE_CARD_BUDGETS = Object.freeze({
   main: 2400,
+  refiner: 2400,
   worker: 2400,
   verifier: 2200,
   explorer: 1100,
@@ -39,7 +40,7 @@ function walkFiles(dir) {
   return out;
 }
 
-test('all 9 role cards meet strict byte budgets, preserve core invariants, and have zero legacy residue', () => {
+test('all 10 role cards meet strict byte budgets, preserve core invariants, and have zero legacy residue', () => {
   let totalAgentsBytes = 0;
   const profileSrc = fs.readFileSync(path.join(pkgRoot, 'profile-service.mjs'), 'utf8');
   const sha256Trim = (s) => createHash('sha256').update(String(s ?? '').replace(/\r\n/g, '\n').trim()).digest('hex');
@@ -56,7 +57,7 @@ test('all 9 role cards meet strict byte budgets, preserve core invariants, and h
     assert.equal(card.assets?.avatar, 'avatar.png', `role ${role} card.json must declare assets.avatar = "avatar.png"`);
     assert.ok(fs.existsSync(path.join(pkgRoot, 'roles', role, 'avatar.png')), `role ${role} missing roles/${role}/avatar.png`);
   }
-  assert.ok(totalAgentsBytes <= 17500, `total role prompts.agents ${totalAgentsBytes}B exceeds 17.5KB budget`);
+  assert.ok(totalAgentsBytes <= 19800, `total role prompts.agents ${totalAgentsBytes}B exceeds 19.8KB budget`);
 
   // Verifier skills are inlined into verifier/card.json (no verifier/skills/ directory)
   assert.equal(fs.existsSync(path.join(pkgRoot, 'roles/verifier/skills')), false, 'verifier/skills must be inlined and removed');
@@ -101,7 +102,7 @@ test('no Danus artifacts or legacy code remain in engine or package', () => {
 
 test('Explorer tool surface is strictly read-only and isolated from write subgoal tool', () => {
   assert.ok(EXPLORE_APP_READ_TOOLS.includes('math_subgoal_read'));
-  for (const forbidden of ['math_subgoal', 'gm_add', 'fact_submit', 'fact_revoke', 'math_assign', 'math_explore', 'math_project', 'math_goal', 'math_goal_main']) {
+  for (const forbidden of ['math_subgoal', 'gm_add', 'fact_submit', 'fact_revoke', 'fact_prune', 'fact_unprune', 'fact_closure', 'fact_diff', 'fact_prune_preview', 'fact_frontier', 'fact_pruned_search', 'math_assign', 'math_explore', 'math_project', 'math_goal', 'math_goal_main']) {
     assert.equal(EXPLORE_APP_READ_TOOLS.includes(forbidden), false, `explorer must never receive ${forbidden}`);
   }
   const guidance = managedExplorationGuidance({
@@ -146,7 +147,7 @@ test('registered research + paper tool descriptions meet strict byte budgets, En
     assert.doesNotMatch(serialized, /\p{Script=Han}/u, `tool ${tool.name} contains non-English Han characters`);
     assert.doesNotMatch(serialized, LEGACY_BANNED_RE, `tool ${tool.name} contains legacy residue`);
   }
-  assert.ok(totalDescBytes <= 10500, `total descriptions across ${allTools.length} tools (${totalDescBytes}B) exceeds 10.5KB budget`);
+  assert.ok(totalDescBytes <= 11200, `total descriptions across ${allTools.length} tools (${totalDescBytes}B) exceeds 11.2KB budget`);
 });
 
 test('tool-normalizer absorbs 30+ common LLM quirks while preserving security spoof rejection', () => {
@@ -156,6 +157,11 @@ test('tool-normalizer absorbs 30+ common LLM quirks while preserving security sp
     ['fact_get', { factId: fid }, { fact_id: fid }],
     ['fact_get', { id: fid }, { fact_id: fid }],
     ['fact_revoke', { factId: fid, reason: 'bad' }, { fact_id: fid, reason: 'bad' }],
+    ['fact_closure', { factId: fid }, { fact_ids: [fid] }],
+    ['fact_diff', { leftIds: fid, rightIds: 'fedcba9876543210' }, { left: [fid], right: ['fedcba9876543210'] }],
+    ['fact_prune_preview', { factIds: fid }, { fact_ids: [fid] }],
+    ['fact_frontier', { limit: '20' }, { limit: 20 }],
+    ['fact_pruned_search', { q: 'curvature', limit: '5' }, { query: 'curvature', limit: 5 }],
     ['fact_graph_map', { includeSolvedSubgoals: true }, { include_solved_subgoals: true }],
     ['graph_neighbors', { anchor_id: 'sg-1', includeFolded: true, includeVerified: false, depth: '2' }, { anchorId: 'sg-1', include_folded: true, include_verified: false, depth: 2 }],
     ['gm_recent', { beforeId: fid, includeVerified: true, includeFolded: false, limit: '999' }, { before_id: fid, include_verified: true, include_folded: false, limit: 50 }],

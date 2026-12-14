@@ -684,6 +684,9 @@ export function createProofRefinementService({
       baseArtifactId: b.baseArtifactId,
       artifactFamilyId: b.artifactFamilyId,
       artifactKind: b.artifactKind,
+      orchestratorRole: b.orchestratorRole === 'main' ? 'main' : 'refiner',
+      refinerSessionId: b.leadSession?.sessionId ?? null,
+      refinerSessionPath: b.leadSession?.sessionPath ?? null,
       name: b.name,
       objective: b.objective,
       status: b.status,
@@ -775,6 +778,11 @@ export function createProofRefinementService({
     const name = cleanText(input.name, 160, 'REFINEMENT_INVALID_INPUT', { required: true, singleLine: true });
     const objective = cleanText(input.objective, 4096, 'REFINEMENT_INVALID_INPUT', { required: true });
     const createdBy = cleanText(input.createdBy, 128, 'REFINEMENT_INVALID_INPUT', { singleLine: true }) || 'user';
+    const orchestratorRole = input.orchestratorRole === 'main'
+      ? 'main'
+      : input.orchestratorRole === 'refiner'
+        ? 'refiner'
+        : (createdBy === 'main' ? 'main' : 'refiner');
     const idempotencyKey = normalizeIdempotencyKey(input.idempotencyKey);
 
     return idempotency.execute({
@@ -831,6 +839,8 @@ export function createProofRefinementService({
           baseArtifactId,
           artifactFamilyId: artifact.artifactFamilyId,
           artifactKind: artifact.artifactKind,
+          orchestratorRole,
+          leadSession: null,
           name,
           objective,
           baseClosureFactIds: [...artifact.proofManifest.closureFactIds],
@@ -896,6 +906,27 @@ export function createProofRefinementService({
       branch: structuredClone(branch),
       allowedFactIds: computeBranchAllowedFactIds(branch),
     };
+  }
+
+  /** Bind a Home-visible Refiner lead session descriptor to an open refinement branch. */
+  async function bindLeadSession({ projectId: rawProjectId, branchId, leadSession } = {}) {
+    assertOpen();
+    const projectId = contextId(rawProjectId);
+    await assertProjectNotSuperseded(projectId);
+    check(isPlainObject(leadSession) && typeof leadSession.sessionId === 'string' && leadSession.sessionId.length > 0
+      && typeof leadSession.sessionPath === 'string' && leadSession.sessionPath.length > 0,
+      'REFINEMENT_INVALID_INPUT', 'Valid leadSession with sessionId and sessionPath is required');
+    return withProjectLock(projectId, async () => {
+      assertOpen();
+      const idx = await readIndex(projectId);
+      const branch = await readBranch(projectId, branchId);
+      check(branch.status === 'open', 'REFINEMENT_BRANCH_CLOSED', `Branch ${branchId} is ${branch.status}`);
+      branch.leadSession = structuredClone(leadSession);
+      await saveBranch(projectId, branch);
+      idx.branches[branchId] = summarizeBranch(branch);
+      await saveIndex(projectId, idx);
+      return { branch: structuredClone(branch) };
+    });
   }
 
   /**
@@ -2688,6 +2719,7 @@ export function createProofRefinementService({
 
   return Object.freeze({
     createBranch,
+    bindLeadSession,
     rollbackEmptyBranch,
     listBranches,
     getBranch,

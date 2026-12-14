@@ -52,7 +52,7 @@ Hana Math 明确区分三类生命周期与存储边界各不相同的资产：
 | **确定性提取 vs 智能精炼** | 设已验事实图为 $G=(\mathcal{F},E)$，证明版本为 $V$，其版本化证明闭包为 $\operatorname{Cl}_V(R_V)=\bigcap\{S\subseteq\mathcal{F}: R_V\subseteq S,\; \forall f\in S,\; \operatorname{Pred}_V(f)\subseteq S\}$。V1 未引入接口替代证书前，$\operatorname{Pred}_V(f)$ 必须直接使用该 Fact 已验证的真实前置依赖，禁止版本层任意改写；保持不变的是 Goal 的数学含义而非终端 `fact_id`。 |
 | **底层证据不可变** | 已过 Verifier 的 `Fact` 不得静默覆写；新证明产生新 `fact_id`，通过版本化闭包体现演化。 |
 | **自然精简（`Prune ≠ Revoke`）** | 新证明路径过验后**重算版本闭包 $\operatorname{Cl}_{V_1}(R_{V_1})$**，退出集 $\mathcal{P}=\operatorname{Cl}_{V_0}(R_{V_0})\setminus\operatorname{Cl}_{V_1}(R_{V_1})$ 中的旧节点自然退出新版 Artifact（原 Fact 仍有效可查、历史版本可恢复）；`Revoke` 仅用于数学错误失效。 |
-| **默认隔离，按需回查** | 精炼工作区默认只检索当前闭包 + 分支新增 Fact；Main 可按需只读搜索原项目完整 `Fact Graph` / 记忆，正式引入已验 Fact 时连同其前置依赖一并入包（未验记忆严禁作前提）。 |
+| **默认隔离，按需回查** | 精炼工作区默认只检索当前闭包 + 分支新增 Fact；专用精炼主编 `refiner` 可按需只读搜索原项目完整 `Fact Graph` / 记忆，正式引入已验 Fact 时连同其前置依赖一并入包（未验记忆严禁作前提）。研究过程中 `Main` 则通过原子 `fact_prune` / `fact_unprune` 自主修剪无依赖末端死枝。 |
 | **生命周期隔离 + 原子切版** | 精炼独立于原 Goal，不改原完成时间与记忆；规范版本指针切换须通过全量门禁并由用户确认，落盘原子（故障保留原完整版本）。 |
 | **发现原证明错误** | 精炼中若发现原规范证明存在实质错误，立即冻结合入，转入独立复核与事实撤销流程；若原 Goal 失去有效证明，须如实撤下当前有效完成态。 |
 

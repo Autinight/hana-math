@@ -117,6 +117,7 @@ export function createPaperService(sdk, {
   sourceReader = null,
   proofArtifacts = null,
   proofRefinement = null,
+  startRefinementFromProposal = null,
   createEditorSession = createPaperEditorSession,
   sendEditorMessage = sendToPaperEditor,
   resolveRoleSelection = null,
@@ -1060,7 +1061,8 @@ export function createPaperService(sdk, {
       check(typeof args.branchName === 'string' && !args.branchName.includes('\0') && args.branchName.trim().length > 0 && args.branchName.trim().length <= 160,
         'PAPER_INVALID_INPUT', 'branchName must be a non-empty string (<= 160 chars)');
     }
-    check(proofRefinement && typeof proofRefinement.createBranch === 'function' && typeof proofRefinement.createTask === 'function',
+    check((typeof startRefinementFromProposal === 'function')
+      || (proofRefinement && typeof proofRefinement.createBranch === 'function' && typeof proofRefinement.createTask === 'function'),
       'PAPER_REFINEMENT_UNAVAILABLE', 'ProofRefinementService is not attached to PaperService');
 
     return withPaperProposalLock(pid, async () => {
@@ -1088,38 +1090,65 @@ export function createPaperService(sdk, {
       const branchName = (typeof args.branchName === 'string' && args.branchName.trim())
         ? args.branchName.trim().slice(0, 160)
         : `Paper ${pid} (${proposal.sourcePaperVersion}): ${proposal.proposalId}`;
-      const branchRes = await proofRefinement.createBranch({
-        projectId: proposal.sourceProjectId,
-        baseArtifactId,
-        name: branchName,
-        objective: proposal.motivation,
-        createdBy: 'paper-proposal-authorized',
-      });
       const scope = proposal.suggestedScope || {};
-      let taskRes;
-      try {
-        taskRes = await proofRefinement.createTask({
+      const taskObjective = `${scope.objective || proposal.motivation}\n\n[From Paper Proposal ${proposal.proposalId} (${pid} ${proposal.sourcePaperVersion})]\nCandidate argument: ${proposal.candidateArgument}`.slice(0, 4096);
+      const taskScope = {
+        targetFactIds: scope.targetFactIds || proposal.targetFactIds,
+        forbidFactIds: scope.forbidFactIds || [],
+        preserveFactIds: scope.preserveFactIds || [],
+        preferredMethods: scope.preferredMethods || [],
+        excludedMethods: scope.excludedMethods || [],
+      };
+      let branch;
+      let task;
+      let refinerSessionId = null;
+      let refinerSessionPath = null;
+      let refinerTitle = null;
+      if (typeof startRefinementFromProposal === 'function') {
+        const started = await startRefinementFromProposal({
           projectId: proposal.sourceProjectId,
-          branchId: branchRes.branch.branchId,
-          type: scope.taskType || 'replace',
-          objective: `${scope.objective || proposal.motivation}\n\n[From Paper Proposal ${proposal.proposalId} (${pid} ${proposal.sourcePaperVersion})]\nCandidate argument: ${proposal.candidateArgument}`.slice(0, 4096),
-          scope: {
-            targetFactIds: scope.targetFactIds || proposal.targetFactIds,
-            forbidFactIds: scope.forbidFactIds || [],
-            preserveFactIds: scope.preserveFactIds || [],
-            preferredMethods: scope.preferredMethods || [],
-            excludedMethods: scope.excludedMethods || [],
-          },
+          baseArtifactId,
+          branchName,
+          objective: taskObjective,
+          taskType: scope.taskType || 'replace',
+          workerTask: proposal.candidateArgument,
+          constraints: taskScope,
           createdBy: 'paper-proposal-authorized',
         });
-      } catch (err) {
-        if (typeof proofRefinement.rollbackEmptyBranch === 'function') {
-          await proofRefinement.rollbackEmptyBranch({
+        branch = started.branch;
+        task = started.task;
+        refinerSessionId = started.refinerSessionId ?? null;
+        refinerSessionPath = started.refinerSessionPath ?? null;
+        refinerTitle = started.refinerTitle ?? null;
+      } else {
+        const branchRes = await proofRefinement.createBranch({
+          projectId: proposal.sourceProjectId,
+          baseArtifactId,
+          name: branchName,
+          objective: proposal.motivation,
+          createdBy: 'paper-proposal-authorized',
+        });
+        let taskRes;
+        try {
+          taskRes = await proofRefinement.createTask({
             projectId: proposal.sourceProjectId,
             branchId: branchRes.branch.branchId,
-          }).catch(() => {});
+            type: scope.taskType || 'replace',
+            objective: taskObjective,
+            scope: taskScope,
+            createdBy: 'paper-proposal-authorized',
+          });
+        } catch (err) {
+          if (typeof proofRefinement.rollbackEmptyBranch === 'function') {
+            await proofRefinement.rollbackEmptyBranch({
+              projectId: proposal.sourceProjectId,
+              branchId: branchRes.branch.branchId,
+            }).catch(() => {});
+          }
+          throw err;
         }
-        throw err;
+        branch = branchRes.branch;
+        task = taskRes.task;
       }
 
       const now = new Date().toISOString();
@@ -1129,8 +1158,9 @@ export function createPaperService(sdk, {
         refinementLink: {
           projectId: proposal.sourceProjectId,
           baseArtifactId,
-          branchId: branchRes.branch.branchId,
-          taskId: taskRes.task.taskId,
+          branchId: branch.branchId,
+          taskId: task.taskId,
+          ...(refinerSessionId ? { refinerSessionId, refinerSessionPath, refinerTitle } : {}),
           authorizedAt: now,
           authorizedBy: 'user',
         },
@@ -1143,8 +1173,9 @@ export function createPaperService(sdk, {
         ok: true,
         paperId: pid,
         proposal: updated,
-        branch: branchRes.branch,
-        task: taskRes.task,
+        branch,
+        task,
+        ...(refinerSessionId ? { refinerSessionId, refinerSessionPath, refinerTitle } : {}),
       };
     });
   }

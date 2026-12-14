@@ -106,6 +106,10 @@ async function createFullStackFixture(t, { onWorkerSend, onVerifierSend } = {}) 
     id: 'saved-main', state: 'active', deletedAt: null, ownerPluginId: APP, visibility: 'plugin_private',
     plugin: { ownerPluginId: APP, visibility: 'plugin_private', kind: 'role', roleId: 'main' },
   };
+  const refinerAgent = {
+    id: 'saved-refiner', state: 'active', deletedAt: null, ownerPluginId: APP, visibility: 'plugin_private',
+    plugin: { ownerPluginId: APP, visibility: 'plugin_private', kind: 'role', roleId: 'refiner' },
+  };
   const workerAgent = {
     id: 'math-worker', state: 'active', deletedAt: null, ownerPluginId: APP, visibility: 'plugin_private',
     plugin: { ownerPluginId: APP, visibility: 'plugin_private', kind: 'role', roleId: 'worker' },
@@ -114,7 +118,7 @@ async function createFullStackFixture(t, { onWorkerSend, onVerifierSend } = {}) 
     id: 'math-verifier', state: 'active', deletedAt: null, ownerPluginId: APP, visibility: 'plugin_private',
     plugin: { ownerPluginId: APP, visibility: 'plugin_private', kind: 'role', roleId: 'verifier' },
   };
-  const allAgents = [mainAgent, workerAgent, verifierAgent];
+  const allAgents = [mainAgent, refinerAgent, workerAgent, verifierAgent];
 
   const creatorOrigin = { callToken: 'creator-call-token', sessionPath: path.join(dataDir, 'creator.jsonl') };
   const sessionMap = new Map();
@@ -133,6 +137,7 @@ async function createFullStackFixture(t, { onWorkerSend, onVerifierSend } = {}) 
   const toolSelections = new Map();
   const runtimeStates = new Map();
   const mainSessionSends = [];
+  const refinerSessionSends = [];
   let seq = 0;
   let rtSeq = 0;
 
@@ -166,10 +171,11 @@ async function createFullStackFixture(t, { onWorkerSend, onVerifierSend } = {}) 
       async list() {
         return [
           'gm_add', 'gm_search', 'gm_recent', 'gm_get',
-          'fact_submit', 'fact_search', 'fact_get', 'fact_revoke', 'fact_graph_map', 'graph_neighbors',
+          'fact_submit', 'fact_search', 'fact_get', 'fact_revoke', 'fact_prune', 'fact_unprune', 'fact_graph_map', 'graph_neighbors',
+          'fact_closure', 'fact_diff', 'fact_prune_preview', 'fact_frontier', 'fact_pruned_search',
           'math_subgoal', 'math_subgoal_read', 'math_reference_read', 'math_explore', 'search_arxiv_theorems',
           'math_assign', 'math_local_memory', 'math_worker_context', 'math_worker_handoff', 'math_verification_report',
-          'math_project', 'math_project_main', 'math_goal', 'math_goal_main', 'math_proof_refinement',
+          'math_project', 'math_project_main', 'math_goal', 'math_goal_main', 'math_proof_refinement', 'submit_refinement_review',
         ].map((name) => ({ name, source: { kind: 'app', appId: APP }, availability: { registered: true } }));
       },
     },
@@ -200,7 +206,7 @@ async function createFullStackFixture(t, { onWorkerSend, onVerifierSend } = {}) 
           kind: opts.kind || 'math',
           namespace: opts.namespace || 'home',
           ownerPluginId: APP,
-          visibility: opts.visibility || (opts.agentId === mainAgent.id ? 'public' : 'plugin_private'),
+          visibility: opts.visibility || (opts.agentId === mainAgent.id || opts.agentId === refinerAgent.id ? 'public' : 'plugin_private'),
           modelId: model.id,
           modelProvider: model.provider,
           sessionRef: { sessionId: id, sessionPath: p },
@@ -238,6 +244,10 @@ async function createFullStackFixture(t, { onWorkerSend, onVerifierSend } = {}) 
         const row = sessionMap.get(req.sessionId);
         if (row.agentId === mainAgent.id) {
           mainSessionSends.push(req);
+          return { accepted: true, ok: true, sessionId: row.sessionId, sessionPath: row.path, sessionRef: row.sessionRef };
+        }
+        if (row.agentId === refinerAgent.id) {
+          refinerSessionSends.push(req);
           return { accepted: true, ok: true, sessionId: row.sessionId, sessionPath: row.path, sessionRef: row.sessionRef };
         }
         setImmediate(async () => {
@@ -292,7 +302,14 @@ async function createFullStackFixture(t, { onWorkerSend, onVerifierSend } = {}) 
         const id = `task-${++seq}`;
         const isApp = spec.scope === 'app';
         const isCreator = spec.callToken === creatorOrigin.callToken;
-        const parentRow = isApp ? null : (isCreator ? creatorRow : [...sessionMap.values()].find((r) => r.agentId === mainAgent.id) || creatorRow);
+        const isRefinerToken = typeof spec.callToken === 'string' && spec.callToken.startsWith('refiner-e2e-token');
+        const parentRow = isApp
+          ? null
+          : isCreator
+            ? creatorRow
+            : isRefinerToken
+              ? [...sessionMap.values()].findLast((r) => r.agentId === refinerAgent.id) || creatorRow
+              : [...sessionMap.values()].find((r) => r.agentId === mainAgent.id) || creatorRow;
         const rec = {
           ...spec,
           taskId: id,
@@ -357,11 +374,14 @@ async function createFullStackFixture(t, { onWorkerSend, onVerifierSend } = {}) 
   const contexts = createContextService(sdk);
   const profiles = {
     async getRoleModel(role) {
-      const a = role === 'main' ? mainAgent : role === 'worker' ? workerAgent : verifierAgent;
+      const a = role === 'main' ? mainAgent : role === 'refiner' ? refinerAgent : role === 'worker' ? workerAgent : verifierAgent;
       return { role, source: 'saved-role', instanceState: 'active', agentId: a.id, model };
     },
+    async ensureRefinerProfile() {
+      return { role: 'refiner', source: 'saved-role', instanceState: 'active', agentId: refinerAgent.id, model };
+    },
     async getRoleToolStatus(role) {
-      const a = role === 'main' ? mainAgent : role === 'worker' ? workerAgent : verifierAgent;
+      const a = role === 'main' ? mainAgent : role === 'refiner' ? refinerAgent : role === 'worker' ? workerAgent : verifierAgent;
       return { role, agentId: a.id, resolvedMode: 'full', appEnabled: true, disabledTools: [] };
     },
     async setRoleToolMode() { return { saved: true }; },
@@ -452,7 +472,7 @@ async function createFullStackFixture(t, { onWorkerSend, onVerifierSend } = {}) 
 
   return {
     dataDir, sdk, handlers, schedStore, researchSvc, projectSvc, creatorOrigin,
-    mainSessionSends, createReadyProject, launchScheduledWorkerRun, createCore,
+    mainSessionSends, refinerSessionSends, toolSelections, createReadyProject, launchScheduledWorkerRun, createCore,
   };
 }
 
@@ -460,16 +480,19 @@ test('Phase 2 E2E (Blocker 1 + Blocker 2 + Major 1): real ProjectService + Resea
   let workerRound = 0;
   let capturedProjectId = null;
   let capturedBranchId = null;
+  let capturedRefinerCtx = null;
   let capturedIds = null;
   let submittedFactId = null;
   let round1OutOfScopeError = null;
   let round2ImportedFactId = null;
   let liveImportDone = false;
+  let capturedWorkerTools = null;
 
   const f = await createFullStackFixture(t, {
-    async onWorkerSend({ ctx, researchSvc, projectSvc }) {
+    async onWorkerSend({ row, ctx, researchSvc, projectSvc }) {
       workerRound += 1;
       if (workerRound === 1) {
+        capturedWorkerTools = f.toolSelections.get(row.sessionId)?.toolNames || [];
         // Round 1: Verify ext1 is blocked BEFORE import, then trigger LIVE import while Worker is still running!
         try {
           await researchSvc.invoke('fact_get', { fact_id: capturedIds.ext1 }, ctx);
@@ -477,14 +500,14 @@ test('Phase 2 E2E (Blocker 1 + Blocker 2 + Major 1): real ProjectService + Resea
         } catch (err) {
           round1OutOfScopeError = err?.coreError?.code || err?.code;
         }
-        // Trigger live importProjectFacts into the branch WITHOUT restarting the Worker!
+        // Trigger live importProjectFacts as bound Refiner WITHOUT restarting the Worker!
         const imp = await projectSvc.refinement({
           action: 'import_facts',
           projectId: capturedProjectId,
           branchId: capturedBranchId,
           factIds: [capturedIds.ext1],
           reason: 'Live mid-run import of external geometric lemma',
-        }, f.creatorOrigin);
+        }, capturedRefinerCtx);
         assert.ok(imp.importedClosureFactIds.includes(capturedIds.ext0));
         assert.ok(imp.importedClosureFactIds.includes(capturedIds.ext1));
         liveImportDone = true;
@@ -563,11 +586,13 @@ test('Phase 2 E2E (Blocker 1 + Blocker 2 + Major 1): real ProjectService + Resea
   capturedProjectId = projectId;
   capturedIds = ids;
 
-  // Verify bound Main's active tool selection includes math_proof_refinement!
+  // Verify bound Main's active tool selection includes fact_prune/fact_unprune and does NOT include math_proof_refinement!
   assert.ok(
     Array.isArray(readyStatus.main?.toolSelection?.resolved)
-    && readyStatus.main.toolSelection.resolved.includes('math_proof_refinement'),
-    'Bound Main active tool selection must include math_proof_refinement',
+    && readyStatus.main.toolSelection.resolved.includes('fact_prune')
+    && readyStatus.main.toolSelection.resolved.includes('fact_unprune')
+    && !readyStatus.main.toolSelection.resolved.includes('math_proof_refinement'),
+    'Bound Main active tool selection must include fact_prune/fact_unprune and exclude math_proof_refinement',
   );
 
   const gmDir = path.join(f.dataDir, 'context', 'projects', projectId, 'shared', 'global_memory');
@@ -587,33 +612,23 @@ test('Phase 2 E2E (Blocker 1 + Blocker 2 + Major 1): real ProjectService + Resea
   const canonicalHashBefore = extracted.artifact.contentHash;
   const canonicalClosureBefore = [...extracted.artifact.proofManifest.closureFactIds];
 
-  // 2. Create Refinement Branch & Task via real ProjectService.refinement
-  const { branch } = await f.projectSvc.refinement({
-    action: 'branch_create',
+  // 2. Creator summons dedicated Refiner via startRefinement (external assistant direct branch_create/run_worker is blocked!)
+  await assert.rejects(
+    () => f.projectSvc.refinement({
+      action: 'branch_create',
+      projectId,
+      baseArtifactId: extracted.artifact.artifactId,
+      name: 'Blocked External Branch',
+      objective: 'Should fail for external assistant',
+    }, f.creatorOrigin),
+    { code: 'REFINEMENT_ORCHESTRATOR_ONLY' },
+  );
+  const started = await f.projectSvc.startRefinement({
     projectId,
     baseArtifactId: extracted.artifact.artifactId,
-    name: 'Direct Geometry',
+    branchName: 'Direct Geometry',
     objective: 'Bypass Heavy Spectral Lemma.',
-  }, f.creatorOrigin);
-  capturedBranchId = branch.branchId;
-
-  // Verify L4 original-project search works through real ProjectService sdk+createCore (Blocker 1!)
-  const l4 = await f.projectSvc.refinement({
-    action: 'context_layer',
-    projectId,
-    branchId: branch.branchId,
-    layer: 'L4',
-    query: 'External Geometric Helper',
-    searchKind: 'facts',
-  }, f.creatorOrigin);
-  assert.ok(l4.results.some((r) => (r.fact_id || r.factId) === ids.ext1 && r.inBranchScope === false));
-
-  const { task } = await f.projectSvc.refinement({
-    action: 'task_create',
-    projectId,
-    branchId: branch.branchId,
-    type: 'bypass',
-    objective: 'Prove Target Theorem directly without Heavy Spectral Lemma.',
+    taskType: 'bypass',
     constraints: {
       startFactIds: [ids.base],
       targetFactIds: [ids.root],
@@ -623,13 +638,33 @@ test('Phase 2 E2E (Blocker 1 + Blocker 2 + Major 1): real ProjectService + Resea
     },
     taskBudget: { maxRounds: 4, maxWorkers: 2, maxFacts: 7, timeoutSeconds: 180 },
   }, f.creatorOrigin);
+  const { branch, task } = started;
+  capturedBranchId = branch.branchId;
+  const refinerCtx = {
+    callToken: 'refiner-e2e-token',
+    sessionId: started.refinerSessionId,
+    sessionPath: started.refinerSessionPath,
+  };
+  capturedRefinerCtx = refinerCtx;
+  assert.equal(f.refinerSessionSends.length, 1, 'Refiner must receive kickoff turn');
+
+  // Verify L4 original-project search works through real ProjectService sdk+createCore (Blocker 1!)
+  const l4 = await f.projectSvc.refinement({
+    action: 'context_layer',
+    projectId,
+    branchId: branch.branchId,
+    layer: 'L4',
+    query: 'External Geometric Helper',
+    searchKind: 'facts',
+  }, refinerCtx);
+  assert.ok(l4.results.some((r) => (r.fact_id || r.factId) === ids.ext1 && r.inBranchScope === false));
 
   // Verify non-null constraints & taskBudget round-trip faithfully!
   assert.deepEqual(task.scope.preferredMethods, ['pure-geometry']);
   assert.deepEqual(task.scope.excludedMethods, ['spectral-theory']);
   assert.deepEqual(task.budget, { maxRounds: 4, maxWorkers: 2, maxFacts: 7, timeoutSeconds: 180 });
 
-  // Verify Prefer ∩ Avoid conflict is rejected cleanly
+  // Verify Prefer ∩ Avoid conflict is rejected cleanly (called by Refiner)
   await assert.rejects(
     () => f.projectSvc.refinement({
       action: 'task_create',
@@ -638,27 +673,27 @@ test('Phase 2 E2E (Blocker 1 + Blocker 2 + Major 1): real ProjectService + Resea
       type: 'bypass',
       objective: 'Conflicting methods',
       constraints: { preferMethods: ['pure-geometry'], avoidMethods: ['pure-geometry'] },
-    }, f.creatorOrigin),
+    }, refinerCtx),
     { code: 'REFINEMENT_SCOPE_METHOD_CONFLICT' },
   );
 
-  // Add branch-private memory (must NEVER enter original GM)
+  // Add branch-private memory as Refiner (must NEVER enter original GM)
   await f.projectSvc.refinement({
     action: 'branch_memory_add',
     projectId,
     branchId: branch.branchId,
     kind: 'insight',
     claim: 'PRIVATE_BRANCH_NOTE_E2E',
-  }, f.creatorOrigin);
+  }, refinerCtx);
 
-  // 3. Launch REAL scoped Worker via ProjectService.refinement({ action: 'run_worker' })
+  // 3. Launch REAL scoped Worker via ProjectService.refinement({ action: 'run_worker' }) as bound Refiner
   const launched = await f.projectSvc.refinement({
     action: 'run_worker',
     projectId,
     branchId: branch.branchId,
     taskId: task.taskId,
     workerTask: 'Prove Target Theorem without Heavy Spectral Lemma.',
-  }, f.creatorOrigin);
+  }, refinerCtx);
   const capturedRunId = launched.run.runId;
   assert.equal(launched.originalGoalUntouched, true);
 
@@ -686,6 +721,16 @@ test('Phase 2 E2E (Blocker 1 + Blocker 2 + Major 1): real ProjectService + Resea
   }
 
   // === ASSERT ALL FIXES ===
+  // Narrowed refinement Worker tools: zero GM and zero subgoal tools exposed to Worker!
+  assert.ok(Array.isArray(capturedWorkerTools) && capturedWorkerTools.includes('fact_submit'));
+  for (const stripped of ['gm_add', 'gm_search', 'gm_recent', 'gm_get', 'math_subgoal_read']) {
+    assert.equal(capturedWorkerTools.includes(stripped), false, `Refinement worker must not receive ${stripped}`);
+  }
+  // Refiner received automatic wakeup after worker handoff/exit (while Main received ZERO wakeups)
+  assert.ok(
+    f.refinerSessionSends.some((s) => String(s.text || '').includes('[Refinement Worker Handoff]')),
+    'Refiner session must be woken automatically on worker handoff',
+  );
   // Major 1: Round 1 blocked ext1 -> live import synced -> Round 2 read & cited ext1 on SAME Worker!
   assert.equal(round1OutOfScopeError, 'fact_out_of_refinement_scope');
   assert.equal(liveImportDone, true);
@@ -778,21 +823,19 @@ test('Phase 2 E2E: completed project refinement stop_worker & abandon leave orig
   assert.equal(extracted.artifact.isCanonical, true);
   assert.equal(extracted.permissions.canRefineGoalProof, true);
 
-  const { branch } = await f.projectSvc.refinement({
-    action: 'branch_create',
+  const started2 = await f.projectSvc.startRefinement({
     projectId,
     baseArtifactId: extracted.artifact.artifactId,
-    name: 'Abandonable Attempt',
+    branchName: 'Abandonable Attempt',
     objective: 'Try alternate proof and stop/abandon cleanly.',
+    taskType: 'rebuild',
   }, f.creatorOrigin);
-
-  const { task } = await f.projectSvc.refinement({
-    action: 'task_create',
-    projectId,
-    branchId: branch.branchId,
-    type: 'rebuild',
-    objective: 'Alternate derivation.',
-  }, f.creatorOrigin);
+  const { branch, task } = started2;
+  const refinerCtx2 = {
+    callToken: 'refiner-e2e-token-2',
+    sessionId: started2.refinerSessionId,
+    sessionPath: started2.refinerSessionPath,
+  };
 
   const launched = await f.projectSvc.refinement({
     action: 'run_worker',
@@ -800,12 +843,12 @@ test('Phase 2 E2E: completed project refinement stop_worker & abandon leave orig
     branchId: branch.branchId,
     taskId: task.taskId,
     workerTask: 'Explore alternate derivation.',
-  }, f.creatorOrigin);
+  }, refinerCtx2);
 
   const runPromise = f.launchScheduledWorkerRun(launched.run.runId);
   await enteredPromise;
 
-  // Stop refinement worker mid-run with force:true, then abandon task
+  // Stop refinement worker mid-run with force:true (Creator allowed as emergency brake), then Refiner abandons task
   const stopRes = await f.projectSvc.refinement({
     action: 'stop_worker',
     projectId,
@@ -822,7 +865,7 @@ test('Phase 2 E2E: completed project refinement stop_worker & abandon leave orig
     taskId: task.taskId,
     toStatus: 'abandoned',
     reason: 'Alternate route not shorter',
-  }, f.creatorOrigin);
+  }, refinerCtx2);
   assert.equal(abandoned.task.status, 'abandoned');
   assert.equal(abandoned.branchStatus, 'abandoned');
 

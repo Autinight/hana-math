@@ -10,9 +10,10 @@ Research Studio 用于管理自主数学研究项目（Fact Graph、Subgoal DAG�
 ## 核心规则（务必遵守）
 
 1. **创建前检查角色与偏好**：首次创建研究项目前，调用 `math_context` 检查角色模型配置，并可调用 `math_project` 的 `operator_read` 读取默认研究偏好。
-2. **不要在创建者会话中调用底层 Worker 启动**：`math_project` 的 `create` 默认自动启动 Goal（`startGoal: true`）并由项目绑定的 Main 自主调度 Worker；创建者会话**不要**手动调用 `math_assign`、`worker_models` 或 `start`。
-3. **写论文请走 Paper Studio**：完成研究或提取 Proof Artifact 后，使用 `create_paper_from_artifact` 或 `math_paper`（见 `proof-artifacts` 与 `paper-studio` Skill），不要使用已退役的旧版论文流程。
-4. **善用列表过滤与字段裁剪**：查看大量项目时，优先使用 `query`、`fields`、`limit`、`cursor` 控制返回体积，避免刷爆上下文窗口。
+2. **不要在创建者会话中调用底层 Worker 启动**：`math_project` 的 `create` 默认自动启动 Goal（`startGoal: true`）并由项目绑定的 Main 自主调度 Worker；研究过程中 `Main` 拥有只读图运算与剪枝闭环（`fact_frontier` / `fact_closure` / `fact_diff` / `fact_prune_preview` / `fact_prune` / `fact_pruned_search` / `fact_unprune`），自主比较并折叠无依赖死枝，创建者会话**不要**手动调用 `math_assign`、`worker_models` 或 `start`。
+3. **定向证明精炼交给 `refiner`**：对暂停/已完成项目的已验证 Proof Artifact 开展定向精炼时，通过 `start_refinement` 或 Paper Studio `authorize_proposal` 召唤专用精炼主编 `refiner` 执行（见 `proof-refinement` Skill），外部助手不直接派工精炼 Worker。
+4. **写论文请走 Paper Studio**：完成研究或提取 Proof Artifact 后，使用 `create_paper_from_artifact` 或 `math_paper`（见 `proof-artifacts` 与 `paper-studio` Skill），不要使用已退役的旧版论文流程。
+5. **善用列表过滤与字段裁剪**：查看大量项目时，优先使用 `query`、`fields`、`limit`、`cursor` 控制返回体积，避免刷爆上下文窗口。
 
 ## 常用操作与标准调用示例
 

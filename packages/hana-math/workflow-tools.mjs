@@ -45,7 +45,7 @@ const SAFE_WORKFLOW_EXACT_CODES = new Set([
   'PROJECT_SUPERSEDED_READONLY',
   'PROJECT_COMPLETION_BLOCKED_SEED_INVALIDATED',
 ]);
-const SAFE_WORKFLOW_PREFIXES = ['PROOF_', 'REFINEMENT_', 'PROJECT_SUCCESSION_', 'PROJECT_LINEAGE_', 'PROJECT_ROLLBACK_', 'FORK_', 'SEED_'];
+const SAFE_WORKFLOW_PREFIXES = ['PROOF_', 'REFINEMENT_', 'REFINER_', 'PROJECT_SUCCESSION_', 'PROJECT_LINEAGE_', 'PROJECT_ROLLBACK_', 'FORK_', 'SEED_'];
 
 function fail(code, message, details = null) {
   const err = new Error(message || code);
@@ -312,7 +312,13 @@ async function resolveArtifactFromProject(proofArtifacts, projectId, rawArtifact
  */
 async function trySafeHistoryReconcile(projects, projectId, ctx) {
   if (typeof projects?.reconcileRuns !== 'function') return false;
-  const inspected = await projects.reconcileRuns({ projectId, mode: 'inspect' }, ctx);
+  let inspected;
+  try {
+    inspected = await projects.reconcileRuns({ projectId, mode: 'inspect' }, ctx);
+  } catch (err) {
+    if (err?.code === 'PROJECT_RECONCILE_UNAVAILABLE') return false;
+    throw err;
+  }
   const runs = Array.isArray(inspected?.runs) ? inspected.runs : [];
   if (runs.length === 0) return false;
   const allSafeToApply = inspected?.allSettled === true
@@ -340,7 +346,7 @@ export function buildWorkflowToolDefinitions({ projects, proofArtifacts = projec
   const defs = [
     {
       name: 'start_refinement',
-      description: 'Prepare project, create/reuse refinement branch+task, and start worker.',
+      description: 'Create refinement branch+task and summon dedicated refiner session.',
       rawSchema: START_REFINEMENT_RAW_SCHEMA,
       parameters: strictifyJsonSchema(START_REFINEMENT_RAW_SCHEMA),
       execute: async (rawArgs, explicitCtx) => {
@@ -354,7 +360,7 @@ export function buildWorkflowToolDefinitions({ projects, proofArtifacts = projec
             errorCode: 'WORKFLOW_INVALID_INPUT',
           });
           resolvedArgs = { ...cleaned };
-          check(projects && typeof projects.refinement === 'function', 'WORKFLOW_UNAVAILABLE', 'Project refinement service unavailable');
+          check(projects && typeof projects.startRefinement === 'function', 'WORKFLOW_UNAVAILABLE', 'Project refinement service unavailable');
 
           const projectId = await resolveProjectIdFromService(projects, cleaned.projectId, ctx);
           resolvedArgs.projectId = projectId;
@@ -369,63 +375,38 @@ export function buildWorkflowToolDefinitions({ projects, proofArtifacts = projec
           const taskType = cleaned.type || 'bypass';
           const workerTask = cleaned.workerTask || cleaned.objective;
 
-          let reconciledHistory = false;
-          const runStepWithSafeReconcile = async (fn) => {
-            try {
-              return await fn();
-            } catch (err) {
-              if ((err?.code === 'PROJECT_HISTORY_UNCONFIRMED' || err?.code === 'PROJECT_WORKER_UNSETTLED') && !reconciledHistory) {
-                reconciledHistory = await trySafeHistoryReconcile(projects, projectId, ctx);
-                if (reconciledHistory) return await fn();
-              }
-              throw err;
-            }
-          };
+          // Proactively settle cleanly terminal historical runs before summoning refiner,
+          // since refiner does not have access to math_project(reconcile_runs).
+          const reconciledHistory = await trySafeHistoryReconcile(projects, projectId, ctx);
 
-          const branchRes = await runStepWithSafeReconcile(() => projects.refinement({
-            action: 'branch_create',
+          const started = await projects.startRefinement({
             projectId,
             baseArtifactId: baseArtifact.artifactId,
-            name: branchName,
+            branchName,
             objective: cleaned.objective,
-            ...(idemBase ? { idempotencyKey: `${idemBase}:branch` } : {}),
-          }, ctx));
-          resolvedArgs.branchId = branchRes.branch.branchId;
-
-          const taskRes = await runStepWithSafeReconcile(() => projects.refinement({
-            action: 'task_create',
-            projectId,
-            branchId: branchRes.branch.branchId,
-            type: taskType,
-            objective: cleaned.objective,
-            ...(idemBase ? { idempotencyKey: `${idemBase}:task` } : {}),
-          }, ctx));
-          resolvedArgs.taskId = taskRes.task.taskId;
-
-          const workerRes = await runStepWithSafeReconcile(() => projects.refinement({
-            action: 'run_worker',
-            projectId,
-            branchId: branchRes.branch.branchId,
-            taskId: taskRes.task.taskId,
+            taskType,
             workerTask,
-            ...(idemBase ? { idempotencyKey: `${idemBase}:worker` } : {}),
-          }, ctx));
+            ...(idemBase ? { idempotencyKey: idemBase } : {}),
+          }, ctx);
+          resolvedArgs.branchId = started.branchId;
+          resolvedArgs.taskId = started.taskId;
 
           const fullResult = {
             ok: true,
             projectId,
             baseArtifactId: baseArtifact.artifactId,
-            branchId: branchRes.branch.branchId,
-            taskId: taskRes.task.taskId,
-            workerId: workerRes.workerId,
-            runId: workerRes.run?.runId ?? null,
-            runState: workerRes.run?.state ?? null,
+            branchId: started.branchId,
+            taskId: started.taskId,
+            orchestratorRole: started.orchestratorRole || 'refiner',
+            refinerSessionId: started.refinerSessionId ?? null,
+            refinerSessionPath: started.refinerSessionPath ?? null,
+            refinerTitle: started.refinerTitle ?? null,
+            status: started.status || 'started',
             reconciledHistory,
-            idempotentReplay: Boolean(branchRes.idempotentReplay || taskRes.idempotentReplay || workerRes.idempotentReplay),
-            recoveredFromCrash: Boolean(branchRes.recoveredFromCrash || taskRes.recoveredFromCrash || workerRes.recoveredFromCrash),
-            branch: branchRes.branch,
-            task: taskRes.task,
-            run: workerRes.run,
+            idempotentReplay: Boolean(started.idempotentReplay),
+            recoveredFromCrash: Boolean(started.recoveredFromCrash),
+            branch: started.branch,
+            task: started.task,
           };
           return reply(summarizeWorkflowResult('start_refinement', fullResult, cleaned.detail || 'summary'));
         } catch (err) {
@@ -435,7 +416,7 @@ export function buildWorkflowToolDefinitions({ projects, proofArtifacts = projec
     },
     {
       name: 'submit_refinement_review',
-      description: 'Preflight candidate proof closure and prepare review for creator approval.',
+      description: 'Preflight candidate closure and submit review (refiner only).',
       rawSchema: SUBMIT_REFINEMENT_REVIEW_RAW_SCHEMA,
       parameters: strictifyJsonSchema(SUBMIT_REFINEMENT_REVIEW_RAW_SCHEMA),
       execute: async (rawArgs, explicitCtx) => {
@@ -690,10 +671,6 @@ export function buildWorkflowToolDefinitions({ projects, proofArtifacts = projec
             check(typeof cleaned.targetStatement === 'string' && cleaned.targetStatement.trim().length > 0,
               'WORKFLOW_INVALID_INPUT', 'targetStatement is required for action "extract".');
           }
-          if (cleaned.action === 'restore') {
-            check(cleaned.confirm === true, 'PROOF_RESTORE_CONFIRMATION_REQUIRED',
-              'Switching Proof Artifact pointers requires explicit user confirmation (confirm: true).');
-          }
 
           const res = await projects.manageProofArtifact({
             action: cleaned.action,
@@ -756,11 +733,6 @@ export function buildWorkflowToolDefinitions({ projects, proofArtifacts = projec
             ).id;
           }
           resolvedArgs.taskId = resolvedTaskId;
-
-          if (['merge_promote', 'save_alternative', 'abandon'].includes(cleaned.decision)) {
-            check(cleaned.confirm === true, 'REFINEMENT_DECISION_CONFIRMATION_REQUIRED',
-              `decision="${cleaned.decision}" requires explicit user confirmation (confirm: true).`);
-          }
 
           const res = await projects.decideRefinementReview({
             projectId,

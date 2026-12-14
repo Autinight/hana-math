@@ -31,7 +31,7 @@ WRONG = {"verdict": "wrong", "verification_report": {
 }, "repair_hints": "replace the opaque payload"}
 ROLE_EXPECTATIONS = {
     "worker": ("gm_add", "gm_search", "fact_submit", "fact_search", "search_arxiv_theorems"),
-    "main": ("gm_add", "gm_search", "fact_search", "fact_revoke", "search_arxiv_theorems"),
+    "main": ("gm_add", "gm_search", "fact_search", "fact_revoke", "fact_prune", "fact_unprune", "search_arxiv_theorems"),
     "verifier": ("search_arxiv_theorems",),
     "all": tuple(ALL_TOOLS),
     "unknown-role": ("search_arxiv_theorems",),
@@ -72,6 +72,15 @@ class CoreServiceTests(unittest.TestCase):
             seed = CoreService(root, author="seed", role="worker", verifier=correct)
             fid = seed.fact_submit(STATEMENT, PROOF)["fact_id"]
             return {"fact_id": fid, "reason": "opaque retirement fixture"}
+        if tool == "fact_prune":
+            seed = CoreService(root, author="seed", role="worker", verifier=correct)
+            fid = seed.fact_submit(STATEMENT, PROOF)["fact_id"]
+            return {"fact_ids": [fid], "reason": "opaque prune fixture"}
+        if tool == "fact_unprune":
+            seed = CoreService(root, author="seed", role="worker", verifier=correct)
+            fid = seed.fact_submit(STATEMENT, PROOF)["fact_id"]
+            CoreService(root, author="seed", role="main", verifier=correct).fact_prune([fid], reason="setup")
+            return {"fact_ids": [fid], "reason": "opaque unprune fixture"}
         self.fail(f"no fixture for tool {tool}")
 
     def test_role_table_and_every_direct_and_dispatched_entry(self) -> None:
@@ -88,7 +97,12 @@ class CoreServiceTests(unittest.TestCase):
                         self.assertEqual(service.available_tools, allowed)
                         if tool not in allowed:
                             # Complete arguments, without seeding anything for denied calls.
-                            args = {"fact_id": "0123456789abcdef", "reason": "fixture"} if tool == "fact_revoke" else self.arguments(tool, root)
+                            if tool == "fact_revoke":
+                                args = {"fact_id": "0123456789abcdef", "reason": "fixture"}
+                            elif tool in {"fact_prune", "fact_unprune"}:
+                                args = {"fact_ids": ["0123456789abcdef"], "reason": "fixture"}
+                            else:
+                                args = self.arguments(tool, root)
                             with self.assertRaises(PermissionError):
                                 service.call(tool, args) if dispatched else getattr(service, tool)(**args)
                             self.assertFalse(root.exists())
@@ -120,7 +134,12 @@ class CoreServiceTests(unittest.TestCase):
     def test_tool_arguments_cannot_override_trusted_context(self) -> None:
         service = self.service("all")
         for tool in ALL_TOOLS:
-            args = {"fact_id": "0123456789abcdef", "reason": "fixture"} if tool == "fact_revoke" else self.arguments(tool, self.project)
+            if tool == "fact_revoke":
+                args = {"fact_id": "0123456789abcdef", "reason": "fixture"}
+            elif tool in {"fact_prune", "fact_unprune"}:
+                args = {"fact_ids": ["0123456789abcdef"], "reason": "fixture"}
+            else:
+                args = self.arguments(tool, self.project)
             for field in ("project", "project_dir", "role", "author", "problem_id", "verifier", "literature_search"):
                 for dispatched in (False, True):
                     with self.subTest(tool=tool, field=field, dispatched=dispatched), self.assertRaises(TypeError):

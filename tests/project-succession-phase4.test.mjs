@@ -475,14 +475,14 @@ test('4A: fork_project_from_proof satisfies recursive Strict Schema, enforces co
       setCanonical: true,
       createdBy: 'creator',
     });
-    const br = await svc.refinement({
-      action: 'branch_create',
+    const startedGen2 = await svc.startRefinement({
       projectId: gen2Id,
       baseArtifactId: gen2Art.artifact.artifactId,
-      name: 'Simplify C on Gen 2',
+      branchName: 'Simplify C on Gen 2',
       objective: 'Produce clean snapshot for follow-up',
+      taskType: 'consolidate',
     }, origin);
-    const shortBranch = br.branch.branchId.slice(3, 9);
+    const shortBranch = startedGen2.branchId.slice(3, 9);
     const branchForkRes = await forkTool.execute({
       sourceProjectId: gen2Id,
       mode: 'derive_new_goal',
@@ -699,7 +699,7 @@ test('4B: Dashboard classification excludes superseded from main list, preserves
     assert.ok(fidCode, 'Alert banner must render copyable <code class="lineage-fact-id">');
     assert.equal(fidCode.textContent, gen1.fidB);
     assert.equal(fidCode.dataset.factId, gen1.fidB);
-    assert.match(alertText, /Agent/);
+    assert.match(alertText, /Boundary mode breaks strict convexity in Lemma B/);
 
     // Attempting to POST a refinement branch while viewing superseded Gen 1 MUST return HTTP 403 PROJECT_SUPERSEDED_READONLY
     const postBlocked = await app.request('POST', '/workspace-monitor/api/proof-refinement/branches', {
@@ -1205,6 +1205,17 @@ test('Agent-First Workflow Tools: manage_proof_artifact & decide_refinement_revi
     const art2Id = creatorExtract.details.artifactId;
     assert.ok(art2Id && art2Id !== gen1.artifactId);
 
+    // Main MUST be denied on restore even when confirm is false (auth precedes confirm gate)
+    const mainRestoreNoConfirm = await manageTool.execute({
+      ...nullManageBase,
+      action: 'restore',
+      artifactId: art2Id.slice(0, 8),
+      target: 'canonical',
+      confirm: false,
+    }, mainCtx);
+    assert.equal(mainRestoreNoConfirm.isError, true);
+    assert.equal(mainRestoreNoConfirm.details?.error?.code, 'PROJECT_OWNER_DENIED');
+
     // restore without confirm: true MUST be rejected with PROOF_RESTORE_CONFIRMATION_REQUIRED
     const restoreNoConfirm = await manageTool.execute({
       ...nullManageBase,
@@ -1235,21 +1246,30 @@ test('Agent-First Workflow Tools: manage_proof_artifact & decide_refinement_revi
       confirm: true,
     }, origin);
 
-    // 2. decide_refinement_review: create branch + task + submit refined fact -> prepare_review -> decide_refinement_review!
-    const br = await svc.refinement({
-      action: 'branch_create',
+    // 2. decide_refinement_review: startRefinement summons refiner -> submit refined fact -> refiner prepares review -> Creator decides!
+    // External assistant calling branch_create directly MUST be rejected with REFINEMENT_ORCHESTRATOR_ONLY.
+    await assert.rejects(
+      () => svc.refinement({
+        action: 'branch_create',
+        projectId: gen1.projectId,
+        baseArtifactId: gen1.artifactId,
+        name: 'Direct External Branch',
+        objective: 'Should be rejected for creator',
+      }, origin),
+      { code: 'REFINEMENT_ORCHESTRATOR_ONLY' },
+    );
+    const started = await svc.startRefinement({
       projectId: gen1.projectId,
       baseArtifactId: gen1.artifactId,
-      name: 'Direct Proof Branch',
+      branchName: 'Direct Proof Branch',
       objective: 'Bypass Lemma B directly from Lemma A',
+      taskType: 'bypass',
     }, origin);
-    const tk = await svc.refinement({
-      action: 'task_create',
-      projectId: gen1.projectId,
-      branchId: br.branch.branchId,
-      type: 'bypass',
-      objective: 'Direct proof of Main Theorem C from Base Lemma A',
-    }, origin);
+    const refinerCtx = {
+      callToken: 'refiner-p4-tok',
+      sessionId: started.refinerSessionId,
+      sessionPath: started.refinerSessionPath,
+    };
     const directFact = await submitVerifiedFact(f.dataDir, gen1.projectId, {
       statement: 'Main Theorem C: Strict convexity from Lemma B implies uniqueness of minimizers.',
       proof: 'Direct variational proof straight from Base Lemma A without needing intermediate Lemma B.',
@@ -1257,23 +1277,23 @@ test('Agent-First Workflow Tools: manage_proof_artifact & decide_refinement_revi
     });
     await svc.proofRefinement.recordBranchFact({
       projectId: gen1.projectId,
-      branchId: br.branch.branchId,
-      taskId: tk.task.taskId,
+      branchId: started.branchId,
+      taskId: started.taskId,
       factId: directFact,
     });
     const prep = await svc.refinement({
       action: 'prepare_review',
       projectId: gen1.projectId,
-      branchId: br.branch.branchId,
-      taskId: tk.task.taskId,
+      branchId: started.branchId,
+      taskId: started.taskId,
       factIds: [directFact],
       replacementMap: [{ oldFactId: gen1.fidC, newFactId: directFact, relation: 'exact' }],
-    }, origin);
+    }, refinerCtx);
     assert.equal(prep.task.status, 'review_ready');
 
     const decideBase = {
       projectId: gen1.projectId.slice(0, 12),
-      taskId: tk.task.taskId.slice(0, 8),
+      taskId: started.taskId.slice(0, 8),
       decision: 'merge_promote',
       reviewId: prep.reviewId,
       reviewDigest: prep.reviewDigest,
@@ -1283,10 +1303,13 @@ test('Agent-First Workflow Tools: manage_proof_artifact & decide_refinement_revi
       detail: 'summary',
     };
 
-    // Main MUST be blocked from decide_refinement_review (PROJECT_OWNER_DENIED)
+    // Main MUST be blocked from decide_refinement_review (PROJECT_OWNER_DENIED) even when confirm is false
     const mainDecide = await decideTool.execute(decideBase, mainCtx);
     assert.equal(mainDecide.isError, true);
     assert.equal(mainDecide.details?.error?.code, 'PROJECT_OWNER_DENIED');
+    const mainDecideNoConfirm = await decideTool.execute({ ...decideBase, confirm: false }, mainCtx);
+    assert.equal(mainDecideNoConfirm.isError, true);
+    assert.equal(mainDecideNoConfirm.details?.error?.code, 'PROJECT_OWNER_DENIED');
 
     // Missing confirm: true MUST be rejected (REFINEMENT_DECISION_CONFIRMATION_REQUIRED)
     const noConfirmDecide = await decideTool.execute({ ...decideBase, confirm: false }, origin);

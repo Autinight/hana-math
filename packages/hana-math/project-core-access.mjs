@@ -64,7 +64,7 @@ export const PROJECT_CORE_STATE_PERSISTED = Symbol('persisted Project Core opera
 // Canonical shape: nine JSON values per fact, four per dependency (reference
 // and edge), plus fixed envelope/audit metadata. Byte budgets stay unchanged.
 const DASHBOARD_JSON_NODES = 9 * GRAPH_FACT_LIMIT + 4 * GRAPH_EDGE_LIMIT + 256;
-const OPS = new Set(['gm_add', 'gm_search', 'gm_recent', 'gm_get', 'fact_search', 'fact_revoke', 'fact_list', 'fact_list_page', 'fact_get', 'subgoal_list', 'subgoal_get', 'subgoal_create', 'subgoal_update', 'subgoal_solve', 'subgoal_abandon', 'subgoal_reopen', 'subgoal_delegate', 'subgoal_undelegate', 'subproject_prepare_seeds', 'subproject_mount_seeds', 'subproject_export_bundle', 'subproject_import_bundle', 'subproject_provenance', 'seed_mount_closure', 'seed_invalidate', 'seed_status', 'fact_graph_map', 'graph_neighbors', 'proof_artifact_extract', 'proof_artifact_check_validity']);
+const OPS = new Set(['gm_add', 'gm_search', 'gm_recent', 'gm_get', 'fact_search', 'fact_revoke', 'fact_prune', 'fact_unprune', 'fact_list', 'fact_list_page', 'fact_get', 'subgoal_list', 'subgoal_get', 'subgoal_create', 'subgoal_update', 'subgoal_solve', 'subgoal_abandon', 'subgoal_reopen', 'subgoal_delegate', 'subgoal_undelegate', 'subproject_prepare_seeds', 'subproject_mount_seeds', 'subproject_export_bundle', 'subproject_import_bundle', 'subproject_provenance', 'seed_mount_closure', 'seed_invalidate', 'seed_status', 'fact_graph_map', 'graph_neighbors', 'fact_closure', 'fact_diff', 'fact_prune_preview', 'fact_frontier', 'fact_pruned_search', 'proof_artifact_extract', 'proof_artifact_check_validity']);
 const ACTIVE_TASKS = new Set(['pending', 'running']);
 const TERMINAL_TASKS = new Set(['completed', 'failed', 'canceled', 'aborted']);
 const TASK_STATES = new Set([...ACTIVE_TASKS, ...TERMINAL_TASKS, 'paused', 'blocked', 'recovering']);
@@ -115,7 +115,7 @@ function argumentsOf(operation, args) {
     gm_recent: [['limit', 'kinds', 'author', 'subgoal', 'before_id', 'include_verified', 'include_folded'], []],
     gm_get: [['id'], ['id']],
     fact_search: [['query', 'limit'], ['query']],
-    fact_revoke: [['fact_id', 'reason'], ['fact_id', 'reason']], fact_get: [['fact_id'], ['fact_id']], fact_list: [[], []], fact_list_page: [['cursor', 'limit'], []],
+    fact_revoke: [['fact_id', 'reason'], ['fact_id', 'reason']], fact_prune: [['fact_ids', 'reason', 'replaced_by'], ['fact_ids', 'reason']], fact_unprune: [['fact_ids', 'reason'], ['fact_ids', 'reason']], fact_get: [['fact_id'], ['fact_id']], fact_list: [[], []], fact_list_page: [['cursor', 'limit'], []],
     subgoal_list: [['status'], []], subgoal_get: [['subgoalId'], ['subgoalId']],
     subgoal_create: [['subgoalId', 'title', 'description', 'dependsOnFactIds', 'dependsOnSubgoalIds'], ['title']],
     subgoal_update: [['subgoalId', 'title', 'description', 'dependsOnFactIds', 'dependsOnSubgoalIds'], ['subgoalId']],
@@ -134,6 +134,11 @@ function argumentsOf(operation, args) {
     seed_status: [[], []],
     fact_graph_map: [['include_solved_subgoals'], []],
     graph_neighbors: [['anchorId', 'depth', 'include_folded', 'include_verified'], ['anchorId']],
+    fact_closure: [['fact_ids'], ['fact_ids']],
+    fact_diff: [['left', 'right'], ['left', 'right']],
+    fact_prune_preview: [['fact_ids'], ['fact_ids']],
+    fact_frontier: [['limit'], []],
+    fact_pruned_search: [['query', 'limit'], []],
     proof_artifact_extract: [['rootFactIds', 'artifactKind', 'targetStatement'], ['rootFactIds', 'artifactKind', 'targetStatement']],
     proof_artifact_check_validity: [['closureFactIds', 'factDigests'], ['closureFactIds']],
   }[operation];
@@ -233,9 +238,10 @@ function dashboardResult(value, projectId, terminal, input = {}) {
     const extraPageKeys = rawPageKeys.filter(k => !allowedPageKeys.has(k));
     const hasCorePageKeys = allowedPageKeys.size === rawPageKeys.length - extraPageKeys.length;
     const validExtra = extraPageKeys.length === 0
-      || (page?.offset === 0 && extraPageKeys.every(k => ['subgoals', 'subgoal_edges', 'provenance'].includes(k)));
+      || (page?.offset === 0 && extraPageKeys.every(k => ['subgoals', 'subgoal_edges', 'provenance', 'pruned_count'].includes(k)));
     check(typeof result.asOf === 'string' && /^[a-f0-9]{64}$/.test(result.asOf)
       && object(page) && hasCorePageKeys && validExtra && validSubgoalOverlay(page) && validProvenanceOverlay(page)
+      && (!Object.hasOwn(page, 'pruned_count') || (Number.isSafeInteger(page.pruned_count) && page.pruned_count >= 0))
       && Array.isArray(page.nodes) && page.nodes.length === page.returned
       && Number.isSafeInteger(page.total_nodes) && page.total_nodes >= 0 && page.total_nodes <= GRAPH_FACT_LIMIT
       && Number.isSafeInteger(page.total_edges) && page.total_edges >= 0 && page.total_edges <= GRAPH_EDGE_LIMIT
@@ -264,8 +270,9 @@ function dashboardResult(value, projectId, terminal, input = {}) {
   const hasCoreGraphKeys = allowedGraphKeys.size === rawGraphKeys.length - extraGraphKeys.length;
   check(typeof result.asOf === 'string' && /^[a-f0-9]{64}$/.test(result.asOf)
     && object(graph) && hasCoreGraphKeys
-    && extraGraphKeys.every(k => ['subgoals', 'subgoal_edges', 'provenance'].includes(k))
+    && extraGraphKeys.every(k => ['subgoals', 'subgoal_edges', 'provenance', 'pruned_count'].includes(k))
     && validSubgoalOverlay(graph) && validProvenanceOverlay(graph)
+    && (!Object.hasOwn(graph, 'pruned_count') || (Number.isSafeInteger(graph.pruned_count) && graph.pruned_count >= 0))
     && Array.isArray(graph.nodes) && graph.nodes.length <= GRAPH_FACT_LIMIT
     && Array.isArray(graph.edges) && graph.edges.length <= GRAPH_EDGE_LIMIT
     && Number.isSafeInteger(graph.max_depth) && graph.max_depth >= 0, 'PROJECT_CORE_INVALID_RESULT');
@@ -278,10 +285,15 @@ function dashboardMemoryResult(value, projectId, selection) {
   dashboardEnvelope(result, projectId, Object.hasOwn(selection, 'terminal'), ['data', 'projectId']);
   if (selection.view === 'overview') {
     const hasSubgoals = object(data) && Object.hasOwn(data, 'subgoal_counts');
-    check(keys(data, hasSubgoals
-      ? 'channel_counts,facts,facts_by_author,facts_with_predecessors,project,subgoal_counts,updated_at,verdicts'
-      : 'channel_counts,facts,facts_by_author,facts_with_predecessors,project,updated_at,verdicts')
+    const hasPruned = object(data) && Object.hasOwn(data, 'pruned_facts');
+    const expectedOverviewKeys = [
+      'channel_counts', 'facts', 'facts_by_author', 'facts_with_predecessors', 'project', 'updated_at', 'verdicts',
+      ...(hasSubgoals ? ['subgoal_counts'] : []),
+      ...(hasPruned ? ['pruned_facts'] : []),
+    ].sort().join(',');
+    check(keys(data, expectedOverviewKeys)
       && (!hasSubgoals || validSubgoalCounts(data.subgoal_counts))
+      && (!hasPruned || count(data.pruned_facts))
       && data.project === projectId && count(data.facts) && count(data.facts_with_predecessors)
       && data.facts_with_predecessors <= data.facts && Number.isFinite(data.updated_at)
       && [data.channel_counts, data.facts_by_author, data.verdicts].every(v => object(v) && Object.values(v).every(count))

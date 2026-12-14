@@ -5,7 +5,7 @@ import { NATIVE_RESEARCH_TOOLS } from './native-literature.mjs';
 import { WORKER_CONTEXT_TOOL } from './worker-context.mjs';
 
 export const RESEARCH_ROLE_TOOLS = Object.freeze({
-  main: Object.freeze(['gm_add', 'gm_search', 'gm_recent', 'gm_get', 'fact_search', 'fact_get', 'fact_revoke', 'fact_graph_map', 'graph_neighbors', 'math_subgoal', 'math_reference_read', 'math_explore', 'search_arxiv_theorems']),
+  main: Object.freeze(['gm_add', 'gm_search', 'gm_recent', 'gm_get', 'fact_search', 'fact_get', 'fact_revoke', 'fact_prune', 'fact_unprune', 'fact_graph_map', 'graph_neighbors', 'fact_closure', 'fact_diff', 'fact_prune_preview', 'fact_frontier', 'fact_pruned_search', 'math_subgoal', 'math_reference_read', 'math_explore', 'search_arxiv_theorems']),
   worker: Object.freeze(['gm_add', 'gm_search', 'gm_recent', 'gm_get', 'fact_submit', 'fact_search', 'fact_graph_map', 'graph_neighbors', 'math_subgoal_read', 'math_reference_read', 'search_arxiv_theorems']),
   verifier: Object.freeze(['search_arxiv_theorems']),
 });
@@ -14,6 +14,9 @@ export const RESEARCH_IO_TOOLS = Object.freeze({
   worker: Object.freeze(['math_local_memory', 'fact_get', WORKER_CONTEXT_TOOL, 'math_worker_handoff']),
   verifier: Object.freeze(['math_verification_report']),
 });
+export const REFINEMENT_STRIPPED_WORKER_TOOLS = Object.freeze([
+  'gm_add', 'gm_search', 'gm_recent', 'gm_get', 'math_subgoal_read',
+]);
 const APP_ID = 'hana-math';
 const SAFE_ID = /^[a-z0-9][a-z0-9-]{0,63}$/;
 const SUBGOAL_ID = /^sg-[a-z0-9][a-z0-9-]{0,60}$/;
@@ -35,9 +38,13 @@ export class ResearchBindingError extends Error {
   constructor(code, message) { super(message); this.code = code; }
 }
 function fail(code, message) { throw new ResearchBindingError(code, message); }
-export function researchAppToolNames(role, { assign = true } = {}) {
+export function researchAppToolNames(role, { assign = true, refinement = false } = {}) {
   if (typeof role !== 'string' || !Object.hasOwn(RESEARCH_ROLE_TOOLS, role)) fail('ROLE_INVALID', 'Unknown research role.');
-  return [...RESEARCH_ROLE_TOOLS[role], ...RESEARCH_IO_TOOLS[role].filter((name) => assign || name !== 'math_assign')];
+  const stripped = refinement && role === 'worker' ? new Set(REFINEMENT_STRIPPED_WORKER_TOOLS) : null;
+  const roleTools = stripped
+    ? RESEARCH_ROLE_TOOLS[role].filter((name) => !stripped.has(name))
+    : RESEARCH_ROLE_TOOLS[role];
+  return [...roleTools, ...RESEARCH_IO_TOOLS[role].filter((name) => assign || name !== 'math_assign')];
 }
 export function researchToolNames(role, options) {
   return [...NATIVE_RESEARCH_TOOLS, ...researchAppToolNames(role, options)];

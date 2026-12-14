@@ -181,6 +181,38 @@ export function classifyToolError(code, { cause = null, args = null } = {}) {
         message: 'Cannot roll back this workspace generation because it already contains newly verified non-seed facts.',
         ...(details ? { details } : {}),
       };
+    case 'REFINEMENT_ORCHESTRATOR_ONLY':
+      return {
+        category: 'permission_denied',
+        retryable: false,
+        message: 'Only the bound refiner session can execute Proof Refinement tasks or dispatch refinement workers. Call start_refinement (or authorize a Paper Studio proposal) to summon refiner; Main trims dead-leaf facts directly via fact_prune/fact_unprune.',
+        recovery: {
+          tool: 'start_refinement',
+          action: 'start',
+          arguments: { ...(projectId ? { projectId } : {}) },
+          requiresUserApproval: false,
+        },
+      };
+    case 'REFINEMENT_BRANCH_SCOPE_DENIED':
+      return {
+        category: 'permission_denied',
+        retryable: false,
+        message: 'This refiner session is strictly scoped to its bound refinement branch and cannot inspect or modify other branches or tasks.',
+      };
+    case 'REFINER_TOOL_DENIED':
+    case 'REFINER_SESSION_DENIED':
+    case 'REFINER_SESSION_INACTIVE':
+      return {
+        category: 'permission_denied',
+        retryable: false,
+        message: 'Refiner session is not authorized for this tool or is no longer active.',
+      };
+    case 'REFINER_MODEL_REQUIRED':
+      return {
+        category: 'user_decision_required',
+        retryable: false,
+        message: 'The refiner role (or main role fallback) does not have a saved model in Math Settings. Configure a model in Math Settings before starting refinement.',
+      };
     case 'REFINEMENT_PROJECT_GOAL_ACTIVE':
       return {
         category: 'recoverable_state',

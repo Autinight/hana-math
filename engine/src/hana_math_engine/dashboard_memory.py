@@ -200,6 +200,12 @@ def build_dashboard_memory(project_id, inventory, args, *, updated_at):
         with_predecessors += bool(fact['predecessors'])
     overview = {'project': project_id, 'facts': len(paths), 'facts_with_predecessors': with_predecessors,
                 'facts_by_author': dict(by_author), 'channel_counts': counts, 'verdicts': dict(verdicts), 'updated_at': updated_at}
+    pruned_count = sum(
+        1 for p in inventory
+        if p.parent == Path('fact_graph/_pruned') and p.suffix == '.md' and matches(FID, p.stem)
+    )
+    if pruned_count > 0:
+        overview['pruned_facts'] = pruned_count
     if _SUBGOALS_FILE in inventory:
         from . import subgoal as _subgoal
         store = _subgoal.load_store(Path('.'), inventory=inventory)

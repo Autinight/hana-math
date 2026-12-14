@@ -448,6 +448,39 @@ async function setupRealContractEnv(t) {
       reason: args.reason ?? null,
       actor: 'creator',
     }),
+    startRefinement: async (args) => {
+      const br = await proofRefinement.createBranch({
+        projectId: args.projectId,
+        baseArtifactId: args.baseArtifactId,
+        name: args.branchName,
+        objective: args.objective,
+        orchestratorRole: 'refiner',
+        idempotencyKey: args.idempotencyKey ? `${args.idempotencyKey}:branch` : null,
+        createdBy: 'creator',
+      });
+      const tk = await proofRefinement.createTask({
+        projectId: args.projectId,
+        branchId: br.branch.branchId,
+        type: args.taskType || 'bypass',
+        objective: args.objective,
+        idempotencyKey: args.idempotencyKey ? `${args.idempotencyKey}:task` : null,
+        createdBy: 'creator',
+      });
+      return {
+        projectId: args.projectId,
+        baseArtifactId: args.baseArtifactId,
+        branchId: br.branch.branchId,
+        taskId: tk.task.taskId,
+        orchestratorRole: 'refiner',
+        refinerSessionId: 'refiner-skill-001',
+        refinerSessionPath: '/tmp/refiner-skill-001.jsonl',
+        refinerTitle: `[Refine] ${args.branchName}`,
+        status: 'started',
+        branch: br.branch,
+        task: tk.task,
+        originalGoalUntouched: true,
+      };
+    },
     refinement: async (args) => {
       if (args.action === 'branch_list') {
         return proofRefinement.listBranches({
