@@ -620,7 +620,7 @@ export async function createResearchService(sdk, { contexts, profiles, createCor
         code: diagnosticCode(r.meta.resourceBlocked.code, 'RESEARCH_RESOURCE_BLOCKED'),
         coreCode: r.meta.resourceBlocked.coreCode === 'capacity_exceeded' ? 'capacity_exceeded' : null,
       } } : {}),
-      submissions: r.meta.submissions.map(({ submissionId, state, factId, operationalFailure: issue }) => ({ submissionId, state, ...(factId ? { factId } : {}),
+      submissions: workerSubmissions(r).map(({ submissionId, state, factId, operationalFailure: issue }) => ({ submissionId, state, ...(factId ? { factId } : {}),
         ...(state === 'not-recorded' && issue?.kind === 'operational_failure' && issue.code === 'CANDIDATE_CORE_BUSY' && ['correct', 'wrong'].includes(issue.verification_verdict)
           ? { operationalFailure: { kind: issue.kind, code: issue.code, verification_verdict: issue.verification_verdict } } : {}) })),
       delivery: r.meta.delivery && { ...r.meta.delivery, ...(object(r.meta.delivery.error) ? { error: errorInfo(r.meta.delivery.error) } : {}) },
@@ -779,10 +779,16 @@ export async function createResearchService(sdk, { contexts, profiles, createCor
           await delivery(r);
           // The final write owns this receipt, not the earlier terminal intent.
           // The coordinator remains busy until both terminate and pipeline unwind.
-          if (!r.recovered && settledHere && coreSettledHere && r.coreDisposed && !workerResourcesPending(r)
-            && workerTerminalEvidence(r.meta)) r.meta.workerSettledAt = Date.now();
+          const original = r.meta.submissions;
+          if (!r.recovered && settledHere && coreSettledHere && r.coreDisposed && !workerResourcesPending(r)) {
+            const terminal = terminalWorkerMeta(r);
+            if (workerTerminalEvidence(terminal)) {
+              r.meta.submissions = terminal.submissions;
+              r.meta.workerSettledAt = Date.now();
+            }
+          }
           try { await persist(r); }
-          catch (error) { delete r.meta.workerSettledAt; throw error; }
+          catch (error) { r.meta.submissions = original; delete r.meta.workerSettledAt; throw error; }
           if (settledHere === 'completed' && r.monitorStartedAt !== undefined) r.monitorEndedAt = r.meta.endedAt;
           const rootStopSettled = r.meta.taskTerminalExpected === 'canceled' ? ['canceled', 'aborted'].includes(settledHere) : settledHere === 'failed';
           const coreStopSettled = r.meta.coreTaskTerminalExpected === 'canceled' ? ['canceled', 'aborted'].includes(coreSettledHere) : coreSettledHere === 'failed';
@@ -2118,9 +2124,36 @@ export async function createResearchService(sdk, { contexts, profiles, createCor
   function submissionSettled(sub) {
     return ['accepted', 'rejected', 'not-recorded', 'interrupted'].includes(sub?.state);
   }
+  // Project a single registered tail only. verifySubmission persists its fence
+  // before fact_submit; closeCandidate clears it atomically with a terminal state.
+  function terminalWorkerMeta(r) {
+    const m = r.meta, sub = m.submissions.at(-1);
+    if (m.mode !== 'project-worker' || m.state !== 'stopped' || m.error?.code !== 'EXPLICIT_STOP'
+      || m.error.indeterminate !== false || m.error.cleanup?.confirmed === false || !cleanWorkerTerminal(m)
+      || !['pending', 'verifying'].includes(sub?.state) || r.candidateOwner || r.unsettledMutation) return m;
+    const id = sub.submissionId;
+    if (typeof id !== 'string' || !/^[a-z0-9][a-z0-9-]{0,63}$/.test(id)
+      || !r.deferredHistory && r.roundSubmission !== id
+      || sub.candidateFile !== pathOf(r, `submissions/${id}/candidate.json`)
+      || m.sessions.findLast(s => s.role === 'worker')?.sessionId !== sub.workerSessionId
+      || m.submissions.some(s => s !== sub && s?.submissionId === id)
+      || ['resultFile', 'factId', 'operationalFailure'].some(key => Object.hasOwn(sub, key))) return m;
+    const verifier = m.sessions.at(-1);
+    if (sub.reportWriting && sub.reportWritten !== true
+      || sub.state === 'verifying' && (sub.reportFile !== verifierReportPath(r, id)
+        || r.deferredHistory && (verifier?.role !== 'verifier' || verifier.submissionId !== id))) return m;
+    const legacyPreSubmit = !sub.reportWritten && !sub.reportWriting
+      && (sub.state === 'pending' || verifier?.state === 'stopped');
+    if (!Object.hasOwn(m, 'candidateSettlement') && !legacyPreSubmit) return m;
+    return { ...m, submissions: m.submissions.with(-1, { ...sub, state: 'interrupted' }) };
+  }
+  function workerSubmissions(r) {
+    // Never replace the raw deferred journal used by admission and run-ref checks.
+    return r.terminalHostConfirmed ? terminalWorkerMeta(r).submissions : r.meta.submissions;
+  }
   function workerSettlementPending(r) {
     return r.recoveryUnsettled === true || deferredAdmissionUnreconciled(r) || !coordinatorBusy(r)
-      && (workerResourcesPending(r) || !r.meta.submissions.every(submissionSettled));
+      && (workerResourcesPending(r) || !workerSubmissions(r).every(submissionSettled));
   }
   function workerTerminalEvidence(m) {
     if (m.mode !== 'project-worker' || !priorJournalReadSettled(m) || !m.submissions.every(submissionSettled)
@@ -2276,7 +2309,7 @@ export async function createResearchService(sdk, { contexts, profiles, createCor
       if (verifyTerminal) {
         const deferred = [...rows.values()].filter(r => r.deferredHistory);
         const eligible = r => deferredAdmissionUnreconciled(r) && !Object.hasOwn(r.meta, 'workerSettledAt')
-          && !coordinatorBusy(r) && !workerResourcesPending(r) && workerTerminalEvidence(r.meta);
+          && !coordinatorBusy(r) && !workerResourcesPending(r) && workerTerminalEvidence(terminalWorkerMeta(r));
         const candidates = deferred.filter(eligible);
         let confirmed = [];
         if (candidates.length) {
@@ -2296,7 +2329,7 @@ export async function createResearchService(sdk, { contexts, profiles, createCor
         }
         recheck();
         check(deferred.every(r => runs.get(r.meta.runId) === r) && confirmed.every(eligible), 'PROJECT_HISTORY_UNCONFIRMED');
-        for (const r of confirmed) { r.recoveryUnsettled = false; r.deferredHistoryReconciled = true; }
+        for (const r of confirmed) { r.recoveryUnsettled = false; r.deferredHistoryReconciled = true; r.terminalHostConfirmed = true; }
         if (projectPreparations.get(projectId) === permit) preparedProjects.add(projectId);
         return deferred.every(deferredWorkerReady);
       }
@@ -2688,7 +2721,7 @@ export async function createResearchService(sdk, { contexts, profiles, createCor
       }
     }
     if (Array.isArray(m.submissions)) {
-      for (const sub of m.submissions) {
+      for (const sub of workerSubmissions(r)) {
         if (!submissionSettled(sub)) {
           push('submission', 'SUBMISSION_UNSETTLED', { submissionId: sub.submissionId ?? null, state: sub.state });
         }

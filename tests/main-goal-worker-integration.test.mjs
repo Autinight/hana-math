@@ -136,6 +136,11 @@ async function fixture(t, behavior = {}) {
         assert.equal(receipt.pending, true); assert.equal(receipt.accepted, false);
       }
     } else if (session.agentId === 'saved-verifier') {
+      if (behavior.holdVerifier) {
+        event('verifier-send').resolve(session);
+        await behavior.holdVerifier.promise;
+        if (session.aborted) return;
+      }
       const report = behavior.report ?? REPORT;
       good(await tool('math_verification_report', report, session.context)); text = JSON.stringify(report);
     }
@@ -617,6 +622,27 @@ for (const force of [false, true]) test(`joint Goal issued helper work survives 
   const final = good(await f.tool('math_project', { action: 'status', projectId: p.projectId }, p.ctx)).worker.status;
   assert.equal(final.state, 'stopped'); assert.equal(final.cleanupPending, false); assert.equal(final.indeterminate, false);
   assert.equal(f.calls.create.filter(row => row.agentId === 'saved-worker').length, 1);
+});
+
+for (const restart of [false, true]) test(`Main can resume after stopping a Worker during verification without operator repair, restart=${restart}`, options, async t => {
+  const f = await fixture(t, { facts: true, deferHistoricalWork: true });
+  const p = await f.create({ maxRounds: 1, roundDelaySeconds: 0 }), { projectId } = p;
+  await f.goal(p);
+  const turn = f.behavior.holdVerifier = f.gate(), settled = deferred();
+  f.research.subscribeProjectWorkerSettlement(settled.resolve);
+  const job = good(await f.tool('math_project_main', { action: 'start', projectId }, p.ctx));
+  await f.dispatch(row => row.payload?.runId === job.runId);
+  const verifier = await f.wait('verifier-send');
+  const stopped = good(await f.tool('math_goal_main', { action: 'stop', projectId, force: true }, p.ctx));
+  turn.resolve();
+  assert.equal(stopped.state, 'stopped');
+  assert.ok(f.calls.abort.includes(verifier.sessionId));
+  assert.equal(await deadline(settled.promise, 'Worker settlement'), projectId);
+  if (restart) await f.restart();
+  const resumed = good(await f.tool('math_goal_main', { action: 'resume', projectId }, p.ctx));
+  assert.equal(resumed.state, 'active');
+  assert.equal(resumed.workerStopReconciliation.state, 'settled');
+  assert.equal(f.calls.core.some(c => c.request.operation === 'fact_submit'), false);
 });
 
 test('joint Goal force stop never clears real-runtime unknown mutation evidence', options, async t => {

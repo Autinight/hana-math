@@ -19,7 +19,17 @@ description: Diagnose Hana Math project health and persistent worker blockers, p
 
 ## 安全诊断与恢复步骤
 
-### 1. 查看 Worker 状态
+### 1. 定位停止后未结清的 Worker
+
+外部助手在 Hana 工具目录用 `tools(query: "math_project")` 搜索，按返回的完整工具名调用。不要把下文的逻辑名当作 `tools(tool: ...)` 的精确名称。读取随 App 提供的其他 Skill 时，使用当前会话列出的文件路径。
+
+1. 只有项目短 ID 时，先用 `math_project` 查询 `{"action":"list","query":"短 ID","fields":["projectId","title","state"],"limit":5}`。核对标题和完整 ID，结果有歧义时不要写入。
+2. 用 `math_goal`（Main 用 `math_goal_main`）查询 `status`，查看 `workerStopReconciliation.targets`。核对代次和 `runId`，不要用后续新任务替代被叫停的任务。若已 `settled`，不再修复该次停止。
+3. 对持续阻塞的运行，外部助手用 `math_project` 单独调用 `{"action":"reconcile_runs","mode":"inspect","projectId":"完整项目 ID","runIds":["被叫停的运行 ID"]}`。检查 `blockers` 和 `missingEvidence`。这是只读检查，不会中止任务。
+
+大项目不要在 `codemode` 中读取完整列表或全量项目状态再裁剪。返回值可能在裁剪前就触发 `CODEMODE_RESOURCE_LIMIT`。若 `doctor` 返回 `PROJECT_RECORD_TOO_LARGE`，也可按上述步骤定位。
+
+### 2. 查看一般运行状态
 
 Worker 结束且证据充分后，系统自动结清。重启恢复时，系统按需只读核对历史记录。若遇到 `PROJECT_HISTORY_UNCONFIRMED`、`PROJECT_RUN_HISTORY_UNCONFIRMED` 或 `PROJECT_WORKER_UNSETTLED`，Main 用 `math_project_main` 的 `status`，外部操作员用 `math_project`：
 ```json
@@ -29,7 +39,7 @@ Worker 结束且证据充分后，系统自动结清。重启恢复时，系统�
 }
 ```
 
-### 2. 排查持续阻塞
+### 3. 排查持续阻塞
 
 若阻塞持续，单独运行只读的 `doctor`。Main 用 `math_project_main`，外部操作员用 `math_project`：
 ```json
@@ -39,9 +49,9 @@ Worker 结束且证据充分后，系统自动结清。重启恢复时，系统�
 }
 ```
 
-报告具体阻塞项和缺失的证据。仅当异常持续且外部操作员明确要修复时，才使用 `math_project` 的 `recheck` 或 `reconcile_runs`。`recheck` 与 `reconcile_runs apply` 都可能终止会话或使任务失败；后者还可能把未完成核验的提交标为未收录。不要把它们当作恢复前的例行步骤。
+报告具体阻塞项和缺失的证据。仅当异常持续且外部操作员明确要修复时，才使用 `math_project` 的 `recheck` 或 `reconcile_runs apply`。`recheck` 与 `reconcile_runs apply` 都可能终止会话或使任务失败；后者还可能把未完成核验的提交标为未收录。不要把它们当作恢复前的例行步骤。
 
-### 3. 精炼前安全暂停活跃 Goal
+### 4. 精炼前安全暂停活跃 Goal
 
 当发起证明精炼返回 `REFINEMENT_PROJECT_GOAL_ACTIVE` 时，在获得用户同意的前提下暂停原 Goal，调用 `math_goal`：
 ```json

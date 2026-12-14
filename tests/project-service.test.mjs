@@ -57,12 +57,14 @@ async function doctorFixture(t, { goal = false, exhausted = false, corePending =
   await f.open(); return { f, p, files };
 }
 
-test('M04 healthy doctor is main-only, memory-based and byte-identical with no Goal readiness', async t => {
+test('M04 healthy doctor admits external operators and bound Main, denies owned workers and leaves files unchanged', async t => {
   const f = await fixture(t), p = await f.create({ problem: 'opaque healthy doctor', startGoal: false }), file = path.join(f.dataDir, 'research/projects', p.projectId, 'project.json');
   await f.service.dispose(); await f.open(); // Settled loaded fixture, not setup's still-draining completion receipt.
   const before = await fs.readFile(file), calls = Object.fromEntries(Object.entries(f.calls).map(([key, value]) => [key, value.length]));
   const creatorView = await f.service.doctor({ projectId: p.projectId }, origin);
-  await assert.rejects(f.service.doctor({ projectId: p.projectId }, { callToken: 'opaque-worker', sessionPath: '/fixture/worker.jsonl' }), { code: 'PROJECT_OWNER_DENIED' });
+  const workerPath = '/fixture/worker.jsonl';
+  f.host.set(workerPath, { ...f.host.get(p.context.sessionPath), sessionId: 'owned-worker', path: workerPath, agentId: 'saved-worker', namespace: 'app', visibility: 'plugin_private' });
+  await assert.rejects(f.service.doctor({ projectId: p.projectId }, { callToken: 'opaque-worker', sessionPath: workerPath }), { code: 'PROJECT_OWNER_DENIED' });
   const result = await f.service.doctor({ projectId: p.projectId }, p.context);
   assert.deepEqual(creatorView, result, 'creator and bound main read the same diagnostic');
   assert.equal(result.ready, true, JSON.stringify(result)); assert.equal(result.persistenceFailed, false); assert.deepEqual(result.readiness, []); assert.deepEqual(result.runs, []);
@@ -70,6 +72,30 @@ test('M04 healthy doctor is main-only, memory-based and byte-identical with no G
   assert.deepEqual(await fs.readFile(file), before);
   for (const key of ['tasks', 'schedules', 'unschedules', 'sessions', 'sends', 'starts', 'stops', 'core', 'factories']) assert.equal(f.calls[key].length, calls[key]);
   assert.doesNotMatch(JSON.stringify(result), /sessionPath|provider|agentId|TASK|token|opaque|model/);
+});
+
+test('M04 doctor handles settled Core records totaling over 2 MiB without rewriting them', async t => {
+  const f = await fixture(t), p = await f.create({ problem: 'opaque doctor history', startGoal: false });
+  await f.service.dispose();
+  const dir = path.join(f.dataDir, 'research/projects', p.projectId, 'core'), limit = 2 * 1024 * 1024;
+  await fs.mkdir(dir, { recursive: true });
+  let total = 0;
+  for (let i = 0; i < 3; i++) {
+    const operationId = `operation-history-${i}`;
+    const record = JSON.stringify({ operationId, projectId: p.projectId, author: 'saved-main', role: 'main', revision: 1,
+      pending: false, phase: 'finished', operation: 'fact_get', cleanup: { confirmed: true }, settlement: { confirmed: true },
+      outcome: { state: 'succeeded', result: { markdown: 'x'.repeat(768 * 1024) } } });
+    assert.ok(Buffer.byteLength(record) < limit);
+    total += Buffer.byteLength(record);
+    await fs.writeFile(path.join(dir, `${operationId}.json`), record);
+  }
+  assert.ok(total > limit);
+  await f.open();
+  const before = await fileSnapshot(f.dataDir);
+  const result = await f.service.doctor({ projectId: p.projectId }, p.context);
+  assert.equal(result.ready, true);
+  assert.deepEqual(result.core, { unsettled: false, operationCount: 3, unsettledOperationCount: 0 });
+  assert.deepEqual(await fileSnapshot(f.dataDir), before);
 });
 
 test('M04 doctor isolates missing, unknown and malformed runs and reads the full reference union without writes', async t => {

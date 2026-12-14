@@ -2241,7 +2241,7 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
     const p = get(projectId), main = p.meta.main, core = p.core;
     const keys = ['sessionId', 'sessionPath', 'agentId', 'cwd', 'kind', 'namespace', 'visibility', 'ownerPluginId', 'state', 'identityConfirmed'];
     const identity = Object.fromEntries(keys.map(key => [key, main?.[key]]));
-    const memory = () => json({ meta: p.meta, records: [...p.records], persistenceFailed: p.persistenceFailed,
+    const memory = () => JSON.stringify({ meta: p.meta, records: [...p.records], persistenceFailed: p.persistenceFailed,
       coreBlocked: p.coreBlocked, control: p.control, coreBusy: p.coreBusy, jobs: p.jobs.size,
       coreWaiting: p.coreWaiting.size, coreQueue: p.coreQueue.length, coreDraining: p.coreDraining });
     const before = memory(), writes = [p.writes, p.coreWrites, p.targetWrites];

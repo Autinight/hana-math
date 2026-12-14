@@ -4572,6 +4572,40 @@ for (const state of ['finished', 'failed', 'stopped']) test(`auto-settlement per
   assert.equal(inspected.runs[0].view.recoveryUnsettled, false);
 });
 
+for (const stage of ['pending', 'verifying', 'cleanup-unconfirmed']) test(`explicit stop settles only clean pre-submit Worker: ${stage}`, async t => {
+  const projectId = 'stop-before-submit', workerId = 'worker-1', entered = deferred(), release = deferred();
+  const dirty = stage === 'cleanup-unconfirmed';
+  const f = await fixture(t, { realContexts: true, sessionCleanupPending: dirty,
+    onSessionStop(s) { s.phase = 'stopped'; },
+    turn: async ({ input, invoke }) => {
+      if (input.role === 'worker') {
+        await invoke('fact_submit', candidate);
+        if (stage !== 'pending') return 'await feedback';
+      }
+      entered.resolve(); await release.promise; return 'late completion';
+    } });
+  t.after(() => release.resolve());
+  await f.prepareWorker(projectId, workerId);
+  const { runId } = await f.service.startWorkerRun({ projectId, workerId, workerPolicy: { maxRounds: 1, roundDelaySeconds: 0 } }, origin);
+  await f.dispatch(); await entered.promise;
+  const before = (await f.service.projectWorkerStatus(projectId, runId)).submissions[0];
+  assert.equal(before.state, stage === 'pending' ? 'pending' : 'verifying');
+  await f.service.stopProjectWorker(projectId, runId, { force: true }); release.resolve();
+  const status = await f.waitIdle(runId), file = `research/runs/${runId}/run.json`, m = await f.store.readJson(file);
+  assert.equal(status.state, 'stopped'); assert.equal(status.error.code, 'EXPLICIT_STOP');
+  assert.deepEqual(status.submissions, [{ ...before, state: dirty ? 'verifying' : 'interrupted' }]);
+  assert.equal(m.submissions[0].state, status.submissions[0].state);
+  assert.equal(status.recoveryUnsettled, dirty); assert.equal(status.cleanupPending, dirty);
+  assert.equal(Number.isSafeInteger(m.workerSettledAt), !dirty);
+  assert.deepEqual(m.verifiedFactIds, []); assert.equal(m.candidateSettlement, null);
+  assert.equal(f.calls.core.some(c => c.operation === 'fact_submit'), false); assert.equal(f.calls.resumes.length, 0);
+  if (dirty) return;
+  await f.service.dispose();
+  const g = await fixture(t, { createService: (sdk, options) => createResearchService(sdk, { ...options, deferHistoricalWork: true }) }, f.dataDir);
+  const inspected = await g.service.projectWorkerReconcile({ projectId, targets: [{ workerId, runId }], mode: 'inspect' }, recheckOptions);
+  assert.equal(inspected.runs[0].settled, true); assert.deepEqual(inspected.runs[0].blockers, []);
+});
+
 async function deferredStoppedWorkers(t, { count, patch } = {}) {
   const behavior = {
     createService: (sdk, options) => createResearchService(sdk, { ...options, deferHistoricalWork: true }),
@@ -4665,6 +4699,77 @@ async function deferredStoppedWorkers(t, { count, patch } = {}) {
   const verify = (guard = () => true) => service.prepareProjectHistory(projectId, refs, guard, { verifyTerminal: true });
   return { f, store, service, projectId, behavior, refs, runSpecs, journalBytes, verify };
 }
+
+function stoppedDuringVerification(m) {
+  const worker = m.sessions[0], submissionId = 'submission-1';
+  m.error = { code: 'EXPLICIT_STOP', indeterminate: false }; m.candidateSettlement = null;
+  m.submissions.push({ submissionId, workerSessionId: worker.sessionId, state: 'verifying',
+    candidateFile: `research/runs/${m.runId}/submissions/${submissionId}/candidate.json`,
+    reportFile: `context/projects/${m.projectId}/research/${m.runId}/verifiers/${submissionId}/results/${submissionId}/verification.json` });
+  const { modelTurn, turnEnded, ...session } = worker;
+  Object.assign(worker, { state: 'stopped', phase: 'stopped', abortOutcome: 'aborted', error: 'EXPLICIT_STOP' });
+  m.sessions.push({ ...session, role: 'verifier', agentId: 'saved-verifier', kind: `math-research:${m.runId}:1`, submissionId,
+    sessionId: 'verifier-1', sessionPath: '/host/verifier-1.jsonl', cwd: path.join(worker.cwd, '../../research', m.runId, 'verifiers', submissionId),
+    state: 'stopped', phase: 'stopped', abortOutcome: 'aborted', error: 'EXPLICIT_STOP', modelStopReason: null });
+}
+
+test('explicit stop deferred verification needs idle Host evidence and keeps the raw journal for admission', async t => {
+  const { f, service, projectId, behavior, store, refs, verify, journalBytes } = await deferredStoppedWorkers(t, { count: 1, patch: stoppedDuringVerification });
+  const [ref] = refs, [[file, bytes]] = journalBytes, guard = () => true;
+  const status = () => service.projectWorkerStatus(projectId, ref.runId);
+  behavior.sessionContext = { isStreaming: true };
+  assert.equal(await verify(), false); assert.equal((await status()).submissions[0].state, 'verifying');
+  assert.equal((await status()).recoveryUnsettled, true);
+  behavior.sessionContext = {};
+  const contexts = t.mock.method(f.sdk.sessions, 'context');
+  assert.equal(await verify(), true); assert.equal(contexts.mock.callCount(), 2);
+  assert.equal((await status()).submissions[0].state, 'interrupted'); assert.equal((await status()).recoveryUnsettled, false);
+  const inspected = await service.projectWorkerReconcile({ projectId, targets: refs, mode: 'inspect' }, recheckOptions);
+  assert.equal(inspected.runs[0].settled, true); assert.deepEqual(inspected.runs[0].blockers, []);
+  await service.confirmProjectAdmission(projectId, refs, guard);
+  assert.equal(contexts.mock.callCount(), 2); assert.equal((await store.read(file)).toString(), bytes);
+  assert.deepEqual(recheckCounts(f), { scheduleRemove: 0, sessionAbort: 0, taskFail: 0 }); assert.deepEqual(f.calls.core, []);
+  const edited = JSON.parse(bytes); edited.submissions[0].state = 'interrupted';
+  await store.write(file, JSON.stringify(edited), true);
+  await assert.rejects(service.confirmProjectAdmission(projectId, refs, guard), { code: 'PROJECT_HISTORY_UNCONFIRMED' });
+});
+
+test('explicit stop deferred verification without a marker requires a stopped verifier and admits the next run', async t => {
+  const { service, projectId, store, refs, journalBytes } = await deferredStoppedWorkers(t, { count: 1, patch(m) {
+    stoppedDuringVerification(m); delete m.candidateSettlement;
+    m.verifiedFactIds.push(fid); m.submissions.unshift({ submissionId: 'previous', state: 'accepted', factId: fid });
+  } });
+  const [{ workerId, runId }] = refs;
+  await service.confirmProjectAdmission(projectId, refs, () => true);
+  const status = await service.projectWorkerStatus(projectId, runId);
+  assert.deepEqual(status.verifiedFactIds, [fid]); assert.deepEqual(status.submissions.map(s => s.state), ['accepted', 'interrupted']);
+  const next = await service.startWorkerRun({ projectId, workerId }, origin);
+  assert.equal(next.state, 'queued'); await service.stopProjectWorker(projectId, next.runId);
+  for (const [file, bytes] of journalBytes) assert.equal((await store.read(file)).toString(), bytes);
+});
+
+for (const [label, patch] of [
+  ['different stop', m => { m.error.code = 'ROOT_TASK_CANCELLED'; }],
+  ['candidate', m => { m.candidateSettlement = { stage: 'submitting' }; }],
+  ['pending mutation', m => { m.pendingMutations.push({ operation: 'fact_submit' }); }],
+  ['unknown write', m => { m.indeterminate = true; }],
+  ['result file', m => { m.submissions[0].resultFile = 'result.json'; }],
+  ['fact ID', m => { m.submissions[0].factId = fid; }],
+  ['missing fence protocol with a report', m => { delete m.candidateSettlement; m.submissions[0].reportWritten = true; }],
+  ['missing fence protocol and verifier', m => { delete m.candidateSettlement; m.sessions.pop(); }],
+  ['mismatched verifier', m => { m.sessions[1].submissionId = 'foreign'; m.sessions[1].cwd = path.join(m.sessions[1].cwd, '../foreign'); }],
+  ['unconfirmed report write', m => { m.submissions[0].reportWriting = true; }],
+  ['cleanup', m => { m.sessions[1].cleanupPending = true; }],
+  ['duplicate submission', m => { m.submissions.push({ ...m.submissions[0] }); }],
+]) test(`explicit stop deferred verification stays blocked: ${label}`, async t => {
+  const { f, service, projectId, store, refs, verify, journalBytes } = await deferredStoppedWorkers(t, { count: 1, patch(m) { stoppedDuringVerification(m); patch(m); } });
+  assert.equal(await verify(), false);
+  await assert.rejects(service.confirmProjectAdmission(projectId, refs, () => true), { code: 'PROJECT_HISTORY_UNCONFIRMED' });
+  const status = await service.projectWorkerStatus(projectId, refs[0].runId);
+  assert.equal(status.recoveryUnsettled, true); assert.equal(status.submissions[0].state, 'verifying');
+  for (const [file, bytes] of journalBytes) assert.equal((await store.read(file)).toString(), bytes);
+  assert.deepEqual(recheckCounts(f), { scheduleRemove: 0, sessionAbort: 0, taskFail: 0 });
+});
 
 test('deferred auto-settlement checks all 65 runs once, shares only read lists and preserves journals', async t => {
   const { f, store, service, projectId, refs, journalBytes, verify } = await deferredStoppedWorkers(t, { count: 65 });
