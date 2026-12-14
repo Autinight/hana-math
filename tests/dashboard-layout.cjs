@@ -66,9 +66,10 @@ async function mountDashboard(projectId) {
   const proof = String.raw`由**稳定性不等式**，取紧支撑试验函数 $\varphi=\eta u$，展开梯度得到
 
 $$\int_{\Sigma}|A|^2\varphi^2\,d\mu = ${estimate}.$$`;
+  const longProof = proof + '\n\n取一列截断函数，逐项使用上述估计，再令截断半径趋于无穷。'.repeat(28);
   const nodes = Array.from({ length: 32 }, (_, i) => ({ id: factId(i), author: workers[i % 4].label, problem_id: projectId,
     depth: Math.floor(Math.log2(i + 1)), predecessors: i ? [factId(Math.floor((i - 1) / 2))] : [],
-    statement: `局部估计 ${i + 1}：设 $\\Sigma$ 为欧氏空间中的双侧稳定极小曲面。`, proof }));
+    statement: `局部估计 ${i + 1}：设 $\\Sigma$ 为欧氏空间中的双侧稳定极小曲面。`, proof: longProof }));
   const graph = { nodes, subgoals, max_depth: 5, pruned_count: 3,
     edges: nodes.slice(1).map(n => ({ source: n.predecessors[0], target: n.id })),
     subgoal_edges: subgoals.map(s => ({ source: s.dependsOnFactIds[0], target: s.id, kind: 'depends_on_fact' })) };
@@ -141,16 +142,16 @@ async function mountPapers(projectId) {
 }
 
 // Resolve a visible point on a real force-layout node, not a synthetic chart event.
-function factPoint() {
+function nodePoint(kind = 'fact') {
   const host = document.querySelector('#graph'), bounds = host.getBoundingClientRect();
   const data = echarts.getInstanceByDom(host).getModel().getSeriesByIndex(0).getData();
   for (let i = data.count() - 1; i >= 0; i--) {
-    if (data.getRawDataItem(i).nodeKind !== 'fact') continue;
+    if (data.getRawDataItem(i).nodeKind !== kind) continue;
     const item = data.getItemGraphicEl(i), r = item.getBoundingRect();
     const [x, y] = item.transformCoordToGlobal(r.x + r.width / 2, r.y + r.height / 2);
     if (document.elementFromPoint(bounds.x + x, bounds.y + y)?.closest('#graph')) return { x: bounds.x + x, y: bounds.y + y };
   }
-  throw new Error('No visible fact node');
+  throw new Error(`No visible ${kind} node`);
 }
 
 async function check(isolated, width, height, theme) {
@@ -171,14 +172,14 @@ async function check(isolated, width, height, theme) {
     await run(mount, 'project-63ef0045-6e66-4018-b0ba-6ac229820efd');
     await frames();
   }
-  async function click(selector) {
-    const point = selector ? await run(sel => {
+  async function click(target) {
+    const point = typeof target === 'string' ? await run(sel => {
       const el = document.querySelector(sel);
       el.scrollIntoView({ block: 'nearest', inline: 'nearest' });
       const r = el.getBoundingClientRect(), x = r.x + r.width / 2, y = r.y + r.height / 2;
       if (!el.contains(document.elementFromPoint(x, y))) throw new Error(`Not clickable: ${sel}`);
       return { x, y };
-    }, selector) : await run(factPoint);
+    }, target) : target;
     for (const type of ['mousePressed', 'mouseReleased']) await wc.debugger.sendCommand('Input.dispatchMouseEvent', { type, ...point, button: 'left', clickCount: 1 });
     await frames();
   }
@@ -257,10 +258,32 @@ async function check(isolated, width, height, theme) {
   });
   assert.deepEqual(themeColors.graph, themeColors.page, 'ECharts tooltip must follow the current page theme');
   await capture('graph', 'graph', '#graph canvas');
-  await click();
+  const graphBounds = () => run(() => {
+    const r = document.querySelector('#graph').getBoundingClientRect();
+    return { top: r.top, height: r.height, pageHeight: document.scrollingElement.scrollHeight, scroll: window.scrollY };
+  });
+  const initial = await graphBounds();
+  await click(await run(nodePoint));
   await moveOffNode();
+  const detail = await run(() => {
+    const el = document.querySelector('#fact-detail'), r = el.getBoundingClientRect();
+    return { height: el.clientHeight, content: el.scrollHeight, x: r.left + r.width / 2, y: r.top + r.height / 2 };
+  });
+  const opened = await graphBounds();
+  console.log(`Graph height: ${initial.height} -> ${opened.height}; proof: ${detail.content}px in ${detail.height}px`);
+  assert.deepEqual(opened, initial, 'Opening a long proof must not resize or move the graph or page');
+  assert.ok(detail.content > detail.height && detail.height > 0, 'Long proof must overflow inside the inspector');
   assert.match(await capture('detail', 'graph', '#fact-detail .katex-display'), /稳定性不等式/);
   await checkEquation('#fact-detail');
+  await wc.debugger.sendCommand('Input.dispatchMouseEvent', { type: 'mouseWheel', x: detail.x, y: detail.y, deltaX: 0, deltaY: 280 });
+  const offset = await run(async () => {
+    const el = document.querySelector('#fact-detail'), until = performance.now() + 1000;
+    while (!el.scrollTop && performance.now() < until) await new Promise(requestAnimationFrame);
+    return el.scrollTop;
+  });
+  assert.ok(offset > 0, 'Wheel must scroll the proof');
+  await frames();
+  assert.deepEqual(await graphBounds(), initial, 'Wheel in the inspector must not move the graph or page');
   if (width === 390) {
     const inspector = async open => {
       const actual = await run(() => {
@@ -273,12 +296,16 @@ async function check(isolated, width, height, theme) {
     await inspector(true);
     await click('#inspect-close');
     await inspector(false);
-    await run(factPoint);
+    await run(nodePoint);
     await click('#inspect-open');
     await inspector(true);
     await click('#inspect-close');
     await inspector(false);
   }
+  await click(await run(nodePoint, 'subgoal'));
+  assert.match(await run(() => document.querySelector('#fact-detail .fid').textContent), /^sg-/);
+  assert.deepEqual(await graphBounds(), initial, 'Short subgoal and long fact must share a stable graph viewport');
+  if (width === 390) await click('#inspect-close');
   await click('[data-action="toggle-proof-artifacts"]');
   assert.match(await capture('artifacts', 'graph', '#proof-artifacts-panel .is-canonical .katex-display'), /当前有效/);
   await checkEquation('#proof-artifacts-panel');

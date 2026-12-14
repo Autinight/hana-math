@@ -82,7 +82,7 @@ body:has(#landing-state[data-monitor-state="idle"]) .main > .tab.active { displa
 /* A changing toolbar or lineage notice consumes its natural height. Never guess the remaining pixels. */
 body:has(#tab-graph.active) { height: 100dvh; }
 body:has(#tab-graph.active) > :not(.main) { flex-shrink: 0; }
-.main:has(#tab-graph.active) { display: grid; grid-template-rows: minmax(0, 1fr); flex: 1 0 auto; padding: 0; }
+.main:has(#tab-graph.active) { display: grid; grid-template-rows: minmax(0, 1fr); flex: 1 1 0; min-height: 0; padding: 0; }
 #tab-graph.active { display: grid; grid-template-rows: minmax(0, 1fr); }
 .graph-wrap {
   display: grid; min-width: 0; grid-template-columns: minmax(0, 1fr) clamp(320px, 34%, 610px);
@@ -110,7 +110,7 @@ body:has(#tab-graph.active) > :not(.main) { flex-shrink: 0; }
 .graph-footer:has(.graph-stat:empty) { display: none; }
 .graph-stat { color: var(--text-muted); font-size: 12px; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
 .graph-inspector { display: flex; flex-direction: column; border-left: 1px solid var(--border); background: var(--bg-secondary); }
-.graph-inspector > section { min-height: 0; flex: 1; padding: clamp(16px, 1.8vw, 26px); overflow: auto; overflow-wrap: anywhere; scrollbar-width: thin; }
+.graph-inspector > section { min-height: 0; flex: 1; padding: clamp(16px, 1.8vw, 26px); overflow: auto; overscroll-behavior-y: contain; overflow-wrap: anywhere; scrollbar-width: thin; }
 #inspect-open, #inspect-close { display: none; }
 .fact-detail > .muted:only-child { margin: 16% auto; max-width: 21em; text-align: center; color: var(--text-muted); font-size: 13px; }
 .detail-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 8px; }
