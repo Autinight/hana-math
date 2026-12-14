@@ -1,0 +1,61 @@
+/* Read theme values at the root before defining local, contrast-adjusted aliases. */
+:root {
+  --math-paper: var(--bg-card, light-dark(#fffefa, #222525));
+  --math-ground: var(--bg, light-dark(#f6f5f1, #1b1d1d));
+  --math-ink: var(--text, light-dark(#282d31, #ecefe9));
+  --math-line: var(--border, color-mix(in srgb, var(--math-ink) 15%, var(--math-paper)));
+  --math-muted: var(--text-muted, color-mix(in srgb, var(--math-ink) 62%, var(--math-paper)));
+  --math-accent: var(--accent, light-dark(#537d96, #99c5d5));
+  --math-good: var(--green, var(--success, light-dark(#387456, #82c89d)));
+  --math-warn: var(--gold, var(--coral, light-dark(#a06a25, #e0af63)));
+  --math-bad: var(--danger, light-dark(#ae4044, #ed9096));
+  --math-ui: var(--font-ui, -apple-system, BlinkMacSystemFont, 'PingFang SC', system-ui, sans-serif);
+  --math-mono: var(--font-mono, ui-monospace, SFMono-Regular, monospace);
+  --math-serif: var(--font-serif, 'Songti SC', Georgia, serif);
+}
+body {
+  --bg-primary: var(--math-paper);
+  --bg-secondary: var(--math-ground);
+  --bg-tertiary: color-mix(in srgb, var(--sidebar-bg, var(--math-ground)) 75%, var(--math-paper));
+  --text-primary: var(--math-ink);
+  --text-secondary: var(--text-light, color-mix(in srgb, var(--math-ink) 80%, var(--math-paper)));
+  --text-muted: color-mix(in srgb, var(--math-muted) 78%, var(--math-ink));
+  --border: var(--math-line);
+  --border-strong: color-mix(in srgb, var(--math-line) 70%, var(--math-ink));
+  --accent: var(--math-accent);
+  --accent-strong: color-mix(in srgb, var(--accent-hover, var(--accent)) 72%, var(--math-ink));
+  --accent-bg: color-mix(in srgb, var(--accent) 13%, var(--math-paper));
+  --accent-bg-soft: color-mix(in srgb, var(--accent) 6%, var(--math-paper));
+  --blue: color-mix(in srgb, var(--link, var(--accent)) 78%, var(--math-ink));
+  --green: color-mix(in srgb, var(--math-good) 78%, var(--math-ink));
+  --orange: color-mix(in srgb, var(--math-warn) 76%, var(--math-ink));
+  --red: color-mix(in srgb, var(--math-bad) 85%, var(--math-ink));
+  --rewired: color-mix(in srgb, var(--math-accent) 60%, var(--math-bad));
+  --font-ui: var(--math-ui);
+  --font-mono: var(--math-mono);
+  --gutter: clamp(14px, 2.3vw, 36px);
+  margin: 0;
+  font: 14px/1.55 var(--font-ui);
+  color: var(--text-primary);
+  background: var(--bg-secondary);
+  accent-color: var(--accent);
+  -webkit-font-smoothing: antialiased;
+}
+*, *::before, *::after { box-sizing: border-box; }
+[hidden] { display: none !important; }
+button, input, select, textarea { font: inherit; color: inherit; }
+button { padding: 0; border: 0; background: none; cursor: pointer; }
+button:disabled { cursor: not-allowed; opacity: .55; }
+:focus-visible, label:has(input[type="file"]:focus-visible) { outline: 2px solid var(--accent-strong); outline-offset: 2px; }
+::selection { background: color-mix(in srgb, var(--accent) 24%, transparent); }
+code { font: .92em var(--font-mono); color: var(--text-secondary); overflow-wrap: anywhere; }
+.muted { color: var(--text-muted); }
+.panel { min-width: 0; background: var(--bg-primary); border: 1px solid var(--border); border-radius: 12px; padding: 18px; }
+.panel-h { margin: 0; font-size: 14px; font-weight: 600; color: var(--text-primary); }
+.landing-action {
+  position: relative; display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+  padding: 5px 10px; border: 1px solid var(--border); border-radius: 7px;
+  color: var(--text-secondary); background: var(--bg-primary); font-size: 12px; font-weight: 500; cursor: pointer;
+}
+.landing-action:hover:not(:disabled) { background: var(--accent-bg-soft); border-color: var(--border-strong); color: var(--accent-strong); }
+.landing-action input[type="file"] { position: absolute; width: 1px; height: 1px; opacity: 0; }

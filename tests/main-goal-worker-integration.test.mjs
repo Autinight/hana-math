@@ -185,7 +185,8 @@ async function fixture(t, behavior = {}) {
       async getToolSelection({ sessionId }) { return { sessionId, toolNames: [...hosts.get(sessionId).toolNames], effective: 'current', pendingToolNames: null }; },
       async send(input) {
         const row = hosts.get(input.sessionId); assert.equal(row.ownerPluginId, APP); calls.send.push(clone(input)); row.turn++;
-        if (row.agentId !== 'saved-main') {
+        if (row.agentId === 'saved-main') event(`main-send:${row.turn}`).resolve(input);
+        else {
           row.streaming = true;
           const job = new Promise(resolve => setImmediate(resolve)).then(() => scriptedTurn(row)).catch(async error => {
             errors.push(error); row.streaming = false; await emit(row, { type: 'agent_end', messages: [{ role: 'assistant', content: 'opaque fixture error', stopReason: 'error' }] });
@@ -247,9 +248,13 @@ async function fixture(t, behavior = {}) {
   const contexts = createContextService(sdk, { packageRoot }), profiles = createProfileService(sdk);
   const createCore = (options = {}) => createResearchRuntime(sdk, { packageRoot, platform: 'darwin', arch: 'arm64', timeoutMs: 20000, ...(options.taskId ? { taskId: options.taskId } : {}) });
   const literature = { async search() { assert.fail('no literature/network'); } };
-  research = await createResearchService(sdk, { contexts, profiles, createCore, sessions: createResearchSessions(sdk), literature });
-  project = await createProjectService(sdk, { contexts, profiles, research, createCore, literature });
-  registration = await registerMathResearch(sdk, research, project);
+  async function boot() {
+    const deferHistoricalWork = behavior.deferHistoricalWork === true;
+    research = await createResearchService(sdk, { contexts, profiles, createCore, sessions: createResearchSessions(sdk), literature, deferHistoricalWork });
+    project = await createProjectService(sdk, { contexts, profiles, research, createCore, literature, deferHistoricalWork });
+    registration = await registerMathResearch(sdk, research, project);
+  }
+  await boot();
   async function dispatch(predicate) {
     const row = [...schedules.values()].find(predicate); assert.ok(row, 'expected scheduled action');
     return scope.run({ kind: 'app' }, () => handlers.get(row.handlerKey).run({ kind: 'schedule', scheduleId: row.scheduleId, input: clone(row.payload) }));
@@ -268,7 +273,8 @@ async function fixture(t, behavior = {}) {
     const started = current.managed ? current : good(await tool('math_goal', { action: 'start', projectId: p.projectId, authorized: true }));
     return { projectId: p.projectId, goalId: started.goalId, generation: started.generation, started };
   }
-  return { dataDir, sdk, research, project, calls, hosts, origin, tool, create, goal, dispatch, wait, event, gate, close, behavior };
+  return { dataDir, sdk, get research() { return research; }, get project() { return project; }, calls, hosts, origin, tool, create, goal, dispatch, wait, event, gate, close, behavior,
+    async restart() { await close(); await boot(); } };
 }
 
 function pauseBarrier(t, f, p, point) {
@@ -670,6 +676,76 @@ test('prepared tool-selection recovery does not poison Round 1 settlement or blo
   const factSubmitCalls = f.calls.core.filter(c => c.request.operation === 'fact_submit');
   assert.equal(factSubmitCalls.length, 2);
   assert.ok(factSubmitCalls.every(c => c.request.context.author === 'worker-1' && c.request.context.workerId === 'worker-1'));
+});
+
+for (const actor of ['creator', 'main']) test(`Worker and Verifier settle on completion; a paused Goal resumes after restart without manual cleanup (${actor})`, options, async t => {
+  const f = await fixture(t, { facts: true, deferHistoricalWork: true });
+  const p = await f.create({ maxRounds: 1, roundDelaySeconds: 0 });
+  const { projectId } = p;
+  await f.goal(p);
+  const turn = f.behavior.holdWorker = f.gate();
+  const settled = deferred();
+  f.research.subscribeProjectWorkerSettlement(settled.resolve);
+  const job = good(await f.tool('math_project_main', { action: 'start', projectId }, p.ctx));
+  await f.dispatch(row => row.payload?.runId === job.runId);
+  await f.wait('worker-send');
+  assert.equal(good(await f.tool('math_goal', { action: 'pause', projectId })).state, 'paused');
+  const inspect = () => f.project.reconcileRuns({ projectId, mode: 'inspect' }, f.origin);
+  assert.equal((await inspect()).allSettled, false);
+  turn.resolve();
+  assert.equal(await deadline(settled.promise, 'Worker settlement'), projectId);
+  assert.equal(good(await f.tool('math_goal', { action: 'status', projectId })).state, 'paused');
+  const file = path.join(f.dataDir, 'research/runs', job.runId, 'run.json');
+  const run = await f.research.projectWorkerStatus(projectId, job.runId);
+  assert.equal(run.state, 'finished');
+  assert.equal(run.verifiedFactIds.length, 1);
+  const before = await inspect();
+  const bytes = await fs.readFile(file, 'utf8');
+  const journal = JSON.parse(bytes);
+  assert.deepEqual(journal.sessions.map(s => [s.role, s.abortOutcome]), [['worker', 'not-requested'], ['verifier', 'not-requested']]);
+  await f.restart();
+  const cold = good(await f.tool('math_project_main', { action: 'status', projectId }, p.ctx));
+  assert.equal(cold.worker.statusError, undefined);
+  assert.equal(cold.worker.start.state, 'settled');
+  assert.deepEqual(cold.worker.status.verifiedFactIds, run.verifiedFactIds);
+  const nextTurn = p.main.turn + 1;
+  const resumed = actor === 'main'
+    ? good(await f.tool('math_goal_main', { action: 'resume', projectId }, p.ctx))
+    : good(await f.tool('math_goal', { action: 'resume', projectId }));
+  assert.equal(resumed.state, 'active');
+  if (actor === 'creator') await f.wait(`main-send:${nextTurn}`);
+  assert.equal(before.allSettled, true, JSON.stringify(before.runs));
+  assert.equal((await inspect()).allSettled, true);
+  assert.equal(await fs.readFile(file, 'utf8'), bytes);
+  assert.deepEqual(f.calls.abort, []);
+  const next = good(await f.tool('math_project_main', { action: 'start', projectId }, p.ctx));
+  assert.notEqual(next.runId, job.runId);
+});
+
+test('a round-boundary stop can resume after restart even when the original stop receipt was pending', options, async t => {
+  const f = await fixture(t, { deferHistoricalWork: true });
+  const p = await f.create({ maxRounds: 2, roundDelaySeconds: 0 });
+  const { projectId } = p;
+  await f.goal(p);
+  const turn = f.behavior.holdWorker = f.gate();
+  const settled = deferred();
+  f.research.subscribeProjectWorkerSettlement(settled.resolve);
+  const job = good(await f.tool('math_project_main', { action: 'start', projectId }, p.ctx));
+  await f.dispatch(row => row.payload?.runId === job.runId);
+  await f.wait('worker-send');
+  const stopped = good(await f.tool('math_goal', { action: 'stop', projectId }));
+  assert.equal(stopped.workerStop.cleanupPending, true);
+  turn.resolve();
+  assert.equal(await deadline(settled.promise, 'Worker settlement'), projectId);
+  assert.equal((await f.research.projectWorkerStatus(projectId, job.runId)).state, 'stopped');
+  await f.restart();
+  const nextTurn = p.main.turn + 1;
+  const resumed = good(await f.tool('math_goal', { action: 'resume', projectId }));
+  await f.wait(`main-send:${nextTurn}`);
+  assert.equal(resumed.state, 'active');
+  assert.deepEqual(resumed.workerStop, stopped.workerStop);
+  assert.equal(resumed.workerStopReconciliation.state, 'settled');
+  assert.deepEqual(f.calls.abort, []);
 });
 
 test('math_goal resume succeeds and syncs Main binding after user switches Main session model in Host', options, async t => {

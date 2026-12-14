@@ -70,7 +70,7 @@ function safeDetails(cause) {
  * Look up structured error metadata (`category`, `retryable`, actionable `message`,
  * optional machine-readable `recovery`, and safe allowlisted `details`).
  */
-export function classifyToolError(code, { cause = null, args = null } = {}) {
+export function classifyToolError(code, { cause = null, args = null, toolName = null } = {}) {
   const projectId = safeId(args?.projectId) || safeId(args?.sourceProjectId);
   const branchId = safeId(args?.branchId) || safeId(args?.sourceBranchId);
   const artifactId = safeId(args?.artifactId) || safeId(args?.sourceArtifactId);
@@ -83,17 +83,20 @@ export function classifyToolError(code, { cause = null, args = null } = {}) {
     // --- Recoverable State Errors (machine-readable recovery path) ---
     case 'PROJECT_HISTORY_UNCONFIRMED':
     case 'PROJECT_RUN_HISTORY_UNCONFIRMED':
+    case 'PROJECT_WORKER_UNSETTLED':
       return {
         category: 'recoverable_state',
         retryable: false,
-        message: 'Project has unconfirmed historical run records from a prior session/restart. Inspect and reconcile them before starting new runs.',
+        message: code === 'PROJECT_WORKER_UNSETTLED'
+          ? 'A worker run is still pending. Finished runs settle automatically with sufficient evidence. Check status or doctor if the blocker persists.'
+          : 'Historical run evidence is incomplete. Recovery checks records as needed without changing them. Check status or doctor for the remaining blocker.',
         recovery: {
-          tool: 'math_project',
-          action: 'reconcile_runs',
-          arguments: { ...(projectId ? { projectId } : {}), mode: 'inspect' },
+          tool: ['math_project_main', 'math_goal_main', 'math_assign', 'math_subgoal'].includes(toolName) ? 'math_project_main' : 'math_project',
+          action: 'status',
+          arguments: { ...(projectId ? { projectId } : {}) },
           requiresUserApproval: false,
         },
-        ...(details ? { details } : {}),
+        ...(details && code !== 'PROJECT_WORKER_UNSETTLED' ? { details } : {}),
       };
     case 'MAIN_CONTROL_INACTIVE':
     case 'MAIN_CONTROL_WORK_DENIED':
@@ -138,7 +141,7 @@ export function classifyToolError(code, { cause = null, args = null } = {}) {
       return {
         category: 'recoverable_state',
         retryable: true,
-        message: 'Source project has running or unsettled Worker/Refinement tasks. Wait for them to settle or stop them before proceeding.',
+        message: 'Source project has running or unsettled Worker/Refinement tasks. Wait for them to finish. Check project status if the blocker persists.',
         recovery: {
           tool: 'math_project',
           action: 'status',
@@ -217,7 +220,7 @@ export function classifyToolError(code, { cause = null, args = null } = {}) {
       return {
         category: 'recoverable_state',
         retryable: false,
-        message: 'Cannot start or run Proof Refinement while the original project Goal is actively running. Pause the original Goal first.',
+        message: 'Cannot start or run Proof Refinement while the original project Goal is actively running. Pause the original Goal first. Pausing does not stop running workers.',
         recovery: {
           tool: 'math_goal',
           action: 'pause',
@@ -297,18 +300,6 @@ export function classifyToolError(code, { cause = null, args = null } = {}) {
         retryable: true,
         message: null,
       };
-    case 'PROJECT_WORKER_UNSETTLED':
-      return {
-        category: 'recoverable_state',
-        retryable: false,
-        message: 'Worker still has an unsettled run. Check project status or run reconcile_runs/recheck before starting another run.',
-        recovery: {
-          tool: 'math_project',
-          action: 'status',
-          arguments: { ...(projectId ? { projectId } : {}) },
-          requiresUserApproval: false,
-        },
-      };
     case 'PROJECT_TASK_UNASSIGNED':
       return {
         category: 'recoverable_state',
@@ -346,7 +337,7 @@ export function classifyToolError(code, { cause = null, args = null } = {}) {
       return {
         category: 'user_decision_required',
         retryable: false,
-        message: 'Explicit user decision is required before continuing this workflow (e.g. select or extract a Proof Artifact, or settle active/ambiguous runs).',
+        message: 'Explicit user decision is required before continuing this workflow (e.g. select or extract a Proof Artifact).',
         ...(details ? { details } : {}),
       };
     case 'ID_AMBIGUOUS':
@@ -367,6 +358,12 @@ export function classifyToolError(code, { cause = null, args = null } = {}) {
         retryable: false,
         message: null,
         ...(details ? { details } : {}),
+      };
+    case 'RESEARCH_RUNTIME_UNREGISTERED_OPERATION':
+      return {
+        category: 'internal_error',
+        retryable: false,
+        message: 'The App and runtime operation registries disagree. Report this mismatch to the App maintainer. Changing model arguments or retrying will not help.',
       };
     case 'PAPER_EDITOR_CREATE_FAILED':
     case 'PAPER_EDITOR_TOOLS_FAILED':

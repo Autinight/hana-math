@@ -2,7 +2,7 @@
 // Task completion is resource accounting, never a mathematical verdict.
 import { randomUUID, createHash } from 'node:crypto';
 import { isProxy } from 'node:util/types';
-import { PROJECT_FACT_DIGEST_BATCH, isProjectFactDigestBatchArguments } from './runtime/research-runtime.mjs';
+import { PROJECT_CORE_OPERATIONS, PROJECT_FACT_DIGEST_BATCH, isProjectFactDigestBatchArguments } from './runtime/research-runtime.mjs';
 import { runtimeFailureInfo, runtimeManagedIpcRefusal, takeProjectReadScratch, takeDashboardBusyFrame, takeDashboardGraphFallbackFrame, projectReadScratchOptions, projectDashboardFactgraphOptions,
   projectDashboardMemoryOptions, projectDashboardViewOptions, validProjectDashboardMemorySelection,
   validProjectDashboardReadArguments, projectExchangeOptions, takeSettledCoreExchange } from './runtime/research-runtime.mjs';
@@ -64,7 +64,7 @@ export const PROJECT_CORE_STATE_PERSISTED = Symbol('persisted Project Core opera
 // Canonical shape: nine JSON values per fact, four per dependency (reference
 // and edge), plus fixed envelope/audit metadata. Byte budgets stay unchanged.
 const DASHBOARD_JSON_NODES = 9 * GRAPH_FACT_LIMIT + 4 * GRAPH_EDGE_LIMIT + 256;
-const OPS = new Set(['gm_add', 'gm_search', 'gm_recent', 'gm_get', 'fact_search', 'fact_revoke', 'fact_prune', 'fact_unprune', 'fact_list', 'fact_list_page', 'fact_get', 'subgoal_list', 'subgoal_get', 'subgoal_create', 'subgoal_update', 'subgoal_solve', 'subgoal_abandon', 'subgoal_reopen', 'subgoal_delegate', 'subgoal_undelegate', 'subproject_prepare_seeds', 'subproject_mount_seeds', 'subproject_export_bundle', 'subproject_import_bundle', 'subproject_provenance', 'seed_mount_closure', 'seed_invalidate', 'seed_status', 'fact_graph_map', 'graph_neighbors', 'fact_closure', 'fact_diff', 'fact_prune_preview', 'fact_frontier', 'fact_pruned_search', 'proof_artifact_extract', 'proof_artifact_check_validity']);
+const OPS = new Set(PROJECT_CORE_OPERATIONS);
 const ACTIVE_TASKS = new Set(['pending', 'running']);
 const TERMINAL_TASKS = new Set(['completed', 'failed', 'canceled', 'aborted']);
 const TASK_STATES = new Set([...ACTIVE_TASKS, ...TERMINAL_TASKS, 'paused', 'blocked', 'recovering']);

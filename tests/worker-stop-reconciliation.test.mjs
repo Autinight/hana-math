@@ -22,7 +22,7 @@ async function startGoal(f, p) {
   for (let i = 0; i < 6; i++) await turn(); return result;
 }
 async function assigned(t, behavior = {}) {
-  const f = await fixture(t, { roundBoundaryStop: true, ...behavior }), p = await f.create();
+  const f = await fixture(t, { roundBoundaryStop: true, ...behavior }), p = await f.create({ problem: 'opaque worker stop', startGoal: false });
   await f.service.assign({ task: 'opaque stop scope fixture' }, p.context); await startGoal(f, p);
   return { f, p };
 }
@@ -58,7 +58,7 @@ test('workerStop resourceBlocked normalizes only existing metadata semantics and
 });
 
 test('workerStop captures all stop targets including explicit no-run, and status/doctor observe without writes or side effects', async t => {
-  const f = await fixture(t, { multiWorker: true, roundBoundaryStop: true }), p = await f.create({ problem: 'opaque all-worker stop', workers: 7 });
+  const f = await fixture(t, { multiWorker: true, roundBoundaryStop: true }), p = await f.create({ problem: 'opaque all-worker stop', workers: 7, startGoal: false });
   await f.service.assign({ task: 'opaque target', workerId: 'worker-7' }, p.context); await startGoal(f, p);
   const run = await f.service.start({ projectId: p.projectId, workerId: 'worker-7' }, p.context);
   const stopped = await f.service.goal('stop', { projectId: p.projectId }, origin);
@@ -218,7 +218,7 @@ test('workerStop a loaded scope rejects an unconfirmed same-run start and guards
 });
 
 test('workerStop Goal status keeps a legacy locator unchanged; the ordinary write route still migrates it', async t => {
-  const f = await fixture(t), p = await f.create(); await startGoal(f, p);
+  const f = await fixture(t), p = await f.create({ problem: 'opaque worker stop', startGoal: false }); await startGoal(f, p);
   await f.service.goal('pause', { projectId: p.projectId }, origin);
   const row = f.host.get(p.context.sessionPath), moved = '/fixture/stop-status-moved.jsonl';
   f.host.delete(p.context.sessionPath); f.host.set(moved, { ...row, path: moved }); const ctx = { ...p.context, sessionPath: moved };

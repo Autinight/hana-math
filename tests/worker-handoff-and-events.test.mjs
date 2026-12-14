@@ -65,7 +65,7 @@ function fakeClock(start = 1_700_000_000_000) {
   };
 }
 
-test('math_project_main exposes only the 8 Main-legal actions and blocks creator-only actions at validation', async () => {
+test('math_project_main exposes only six worker controls and queries and blocks creator-only actions at validation', async () => {
   const tools = new Map();
   const calls = [];
   const sdk = {
@@ -87,8 +87,12 @@ test('math_project_main exposes only the 8 Main-legal actions and blocks creator
     const mainTool = tools.get('math_project_main');
     assert.ok(mainTool, 'math_project_main must be registered');
     assert.deepEqual(mainTool.parameters.properties.action.enum, [
-      'status', 'start', 'stop', 'worker_models', 'doctor', 'recheck', 'reconcile_runs', 'result',
+      'status', 'start', 'stop', 'worker_models', 'doctor', 'result',
     ]);
+    for (const field of ['runId', 'runIds', 'mode']) assert.equal(Object.hasOwn(mainTool.parameters.properties, field), false, field);
+    for (const tool of [mainTool, tools.get('math_goal_main')]) {
+      assert.doesNotMatch(tool.description, /recheck|reconcile_runs/i);
+    }
 
     // Auto-fills bound projectId when omitted
     const okStatus = await mainTool.execute({ action: 'status', context: mainCtx });
@@ -111,9 +115,6 @@ test('math_project_main exposes only the 8 Main-legal actions and blocks creator
       thinkingLevel: '',
       timeoutSeconds: 60,
       force: false,
-      runId: '',
-      runIds: [],
-      mode: 'inspect',
       factId: '',
       cursor: '',
       limit: 20,
@@ -130,9 +131,6 @@ test('math_project_main exposes only the 8 Main-legal actions and blocks creator
       thinkingLevel: null,
       timeoutSeconds: null,
       force: null,
-      runId: null,
-      runIds: null,
-      mode: null,
       factId: null,
       cursor: null,
       limit: null,

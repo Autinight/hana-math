@@ -1088,11 +1088,29 @@ test('project worker root labels: math_assign advertises an optional project-onl
   assert.deepEqual(legacyFixture.calls, []);
 });
 
+test('Main run blockers point to read-only project diagnostics, not manual recovery', async t => {
+  const f = await fixture(t, { nativeProjects: true });
+  for (const code of ['PROJECT_HISTORY_UNCONFIRMED', 'PROJECT_RUN_HISTORY_UNCONFIRMED', 'PROJECT_WORKER_UNSETTLED', 'PROJECT_CORE_UNSETTLED']) {
+    f.projects.mainGoal = f.projects.start = async () => { throw Object.assign(new Error(code), { code }); };
+    for (const [tool, action] of [['math_project_main', 'start'], ['math_goal_main', 'resume']]) {
+      const reply = await f.execute(tool, { action, projectId: PROJECT });
+      const { error } = reply.details;
+      assert.equal(error.code, code);
+      assert.match(error.message, /status|doctor/i);
+      assert.doesNotMatch(JSON.stringify(error), /recheck|reconcil|apply/i);
+      if (code !== 'PROJECT_CORE_UNSETTLED') assert.deepEqual(error.recovery, {
+        tool: 'math_project_main', action: 'status', arguments: { projectId: PROJECT }, requiresUserApproval: false,
+      });
+    }
+  }
+});
+
 test('recheck strictly requires three explicit IDs, declares Host mutations and forwards the genuine context', async t => {
   const f = await fixture(t, { nativeProjects: true }), args = { projectId: PROJECT, workerId: 'worker-1', runId: RUN };
   const tool = f.tools.get('math_project');
   for (const key of Object.keys(args)) assert.equal(tool.parameters.properties[key].type, 'string');
-  assert.match(tool.description, /Creator or bound main \(or parent main for a delegated subproject\): recheck/); assert.match(tool.description, /may remove schedules, abort sessions, fail tasks/);
+  assert.match(tool.description, /external operators.*explicit repair.*recheck/i);
+  assert.match(tool.description, /may remove schedules, abort sessions, fail tasks/);
   assert.equal(tool.autoAllow, undefined);
   for (const key of Object.keys(args)) {
     const input = { action: 'recheck', ...args }; delete input[key];
@@ -1397,7 +1415,8 @@ test('reconcile_runs validates projectId, mode, and optional unique runIds befor
   const { properties } = tool.parameters;
   assert.equal(properties.projectId.type, 'string'); assert.equal(properties.runIds.type, 'array');
   assert.deepEqual(properties.mode, { type: 'string', enum: ['inspect', 'apply'] });
-  assert.match(tool.description, /Creator or bound main \(or parent main for a delegated subproject\): reconcile_runs/);
+  assert.match(tool.description, /external operators.*explicit repair.*reconcile_runs/i);
+  assert.match(tool.description, /do not abort.*unresolved/i);
   f.projects.reconcileRuns = async (args, ctx) => {
     f.calls.push({ method: 'project.reconcileRuns', args, context: ctx });
     return { projectId: args.projectId, mode: args.mode, projectUpdated: false, allSettled: true, runs: [] };

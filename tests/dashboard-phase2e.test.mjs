@@ -390,14 +390,15 @@ test('Phase 2E dashboard UI (app.js): Overview subgoals + worker bindings, Fact 
   });
   const cards = byId.get('#ov-cards').children;
   assert.equal(cards.length, 4);
-  assert.equal(cards[0].textContent.startsWith('Verified facts'), true);
-  assert.match(cards[0].textContent, /Verified facts22 correct · 1 wrong · 3 pruned/);
-  assert.match(cards[3].textContent, /Subgoals31 active · 1 solved · 1 abandoned/);
+  assert.equal(cards[0].textContent.startsWith('已核验事实'), true);
+  assert.match(cards[0].textContent, /已核验事实2有前驱 1 · 剪枝 3/);
+  assert.match(cards[2].textContent, /核验结果3正确 2 · 错误 1/);
+  assert.match(cards[3].textContent, /子目标3进行中 1 · 已解决 1 · 已放弃 1 · 已委派 0/);
   assert.equal(byId.get('#ov-workers-panel').hidden, false);
   const workerChips = byId.get('#ov-workers').children;
   assert.equal(workerChips.length, 2);
-  assert.match(workerChips[0].textContent, /worker-1.*sg-step-2/);
-  assert.match(workerChips[1].textContent, /worker-2.*unassigned/);
+  assert.match(workerChips[0].textContent, /worker-1运行中sg-step-2/);
+  assert.match(workerChips[1].textContent, /worker-2空闲未分配/);
 
   // 1b. Clicking #project-badge copies the canonical projectId without mutating textContent
   const copiedTexts = [];
@@ -443,7 +444,7 @@ test('Phase 2E dashboard UI (app.js): Overview subgoals + worker bindings, Fact 
   // Default: only 1 fact + 1 active subgoal (solved & abandoned hidden by default)
   assert.deepEqual(lastChartOption.series[0].data.map(n => n.id), [f1, 'sg-step-2']);
   assert.equal(lastChartOption.series[0].links.length, 1); // only f1 -> sg-step-2
-  assert.match(byId.get('#graph-stat').textContent, /1 facts · 0 edges · max depth 0 · 1 active \/ 3 subgoals/);
+  assert.match(byId.get('#graph-stat').textContent, /1 条事实 · 0 条边 · 最大深度 0 · 子目标进行中 1 \/ 3/);
 
   // Toggle "solved (1)" ON -> reveals sg-step-1 + subgoal_to_subgoal + subgoal_solved_by edges
   const toggles = byId.get('#graph-subgoal-controls').querySelectorAll('input');
@@ -476,8 +477,8 @@ test('Phase 2E dashboard UI (app.js): Overview subgoals + worker bindings, Fact 
   assert.match(detailText, /sg-step-2/);
   assert.match(detailText, /Active target/);
   assert.match(detailText, /Prove next/);
-  assert.match(detailText, /Depends on facts/);
-  assert.match(detailText, /Depends on subgoals/);
+  assert.match(detailText, /依赖的事实/);
+  assert.match(detailText, /依赖的子目标/);
 
   // 3. Global Memory renders merged verified status badge, subgoal tags, and interactive subgoal filtering
   navLinks[2].onclick(); // switch to memory tab
@@ -493,7 +494,7 @@ test('Phase 2E dashboard UI (app.js): Overview subgoals + worker bindings, Fact 
   });
   assert.equal(byId.get('#mem-filters').hidden, false);
   const pills = byId.get('#mem-filters').querySelectorAll('.filter-pill');
-  assert.deepEqual(pills.map(p => p.textContent), ['All (2)', 'sg-step-1 (1)', 'sg-step-2 (1)']);
+  assert.deepEqual(pills.map(p => p.textContent), ['全部 (2)', 'sg-step-1 (1)', 'sg-step-2 (1)']);
   assert.equal(byId.get('#mem-list').children.length, 2);
   assert.equal(byId.get('#mem-list').querySelectorAll('.tag.verified').length, 1);
   assert.equal(byId.get('#mem-list').querySelectorAll('.tag.subgoal').length, 2);
@@ -514,7 +515,7 @@ test('Phase 2E dashboard UI (app.js): Overview subgoals + worker bindings, Fact 
     },
   });
   assert.equal(byId.get('#graph-subgoal-controls').hidden, true);
-  assert.equal(byId.get('#graph-stat').textContent, '1 facts · 0 edges · max depth 0');
+  assert.equal(byId.get('#graph-stat').textContent, '1 条事实 · 0 条边 · 最大深度 0');
   unmountSnap();
   ws.dispose();
 });

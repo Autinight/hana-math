@@ -844,14 +844,26 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
     check(status?.mode === 'project-worker' && status.projectId === p.meta.projectId && status.workerId === worker.workerId && status.runId === runId,
       'PROJECT_WORKER_MISMATCH'); return copy(status);
   }
-  async function refreshWorker(p, worker, stop = false, { force = worker.stopForce === true, guard } = {}) {
+  async function refreshWorker(p, worker, stop = false, { force = worker.stopForce === true, guard, history = false } = {}) {
     if (['pending', 'unknown'].includes(worker.start.state) && !worker.start.runId) return null;
-    if (!worker.lastRun) return null;
-    const runId = worker.lastRun;
-    const status = jobStatus(p, worker, await bounded(stop ? research.stopProjectWorker(p.meta.projectId, runId, { force }) : research.projectWorkerStatus(p.meta.projectId, runId)), runId);
-    guard?.(); worker.status = status;
-    if (!jobUnsettled(status)) worker.start.state = 'settled';
-    await save(p); return status;
+    const runId = worker.lastRun, projectId = p.meta.projectId;
+    if (!runId) return null;
+    if (history) {
+      const current = () => {
+        live(p);
+        check(worker.lastRun === runId && worker.start.runId === runId && worker.runs.includes(runId), 'PROJECT_WORKER_MISMATCH');
+      };
+      await bounded(research.prepareProjectWorkerHistory({ projectId, workerId: worker.workerId, runId }, current));
+      current();
+    }
+    const status = jobStatus(p, worker, await bounded(stop ? research.stopProjectWorker(projectId, runId, { force }) : research.projectWorkerStatus(projectId, runId)), runId);
+    guard?.();
+    check(worker.lastRun === runId, 'PROJECT_WORKER_MISMATCH');
+    worker.status = status;
+    delete worker.statusError;
+    if ((!history || worker.start.state === 'started') && !jobUnsettled(status)) worker.start.state = 'settled';
+    if (!history) await save(p);
+    return status;
   }
   function taskReceipt(p, task) {
     check(task?.pluginId === APP && task.scope === 'session' && task.delivery === 'next-step' && task.metadata?.projectId === p.meta.projectId
@@ -1853,8 +1865,10 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
     }
     await authorize(p, ctx); openForBusiness();
     for (const worker of workersOf(p.meta)) {
-      try { await refreshWorker(p, worker, false, { guard: openForBusiness }); }
-      catch (error) { openForBusiness(); worker.statusError = code(error); }
+      const runId = worker.lastRun;
+      const history = deferHistoricalWork && workerRunsStartedHere.get(worker) !== runId;
+      try { await refreshWorker(p, worker, false, { guard: openForBusiness, history }); }
+      catch (error) { openForBusiness(); if (worker.lastRun === runId) worker.statusError = code(error); }
       openForBusiness();
     }
     return view(p);
@@ -3610,6 +3624,12 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
         throw mapSubprojectCoreError(error, 'fact_revoke') || error;
       }
     }
+    if (name === 'fact_prune' || name === 'fact_unprune') {
+      return withFactMutationLock(p.meta.projectId, () => {
+        assertNotSuperseded(p);
+        return queueCore(p, name, args, ctx, true);
+      });
+    }
     if (name === 'gm_add') {
       assertNotSuperseded(p);
     }
@@ -3955,10 +3975,24 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
       && ['private', 'plugin_private'].includes(agents[0].visibility) && agents[0].plugin?.ownerPluginId === APP
       && ['private', 'plugin_private'].includes(agents[0].plugin?.visibility) && agents[0].plugin?.kind === 'role'
       && agents[0].plugin?.roleId === 'main', 'PROJECT_MAIN_DENIED');
+    await requireIdleWorkers(p, unchanged); unchanged();
+    for (const worker of workersOf(p.meta)) {
+      if (Object.hasOwn(worker.assignment, 'dispatch')) {
+        check(typeof research.validateWorkerDispatch === 'function', 'PROJECT_DISPATCH_UNAVAILABLE');
+        await bounded(research.validateWorkerDispatch(copy(worker.assignment.dispatch))); unchanged();
+      }
+    }
+    await bounded(projectMainSession.readProjectMainRecoveryReadiness(sdk, { profiles, binding: captured, allowBusyMain })); unchanged();
+    return { ready: true };
+  }
+  async function requireIdleWorkers(p, unchanged) {
+    const { projectId } = p.meta;
     if (deferHistoricalWork && typeof research.prepareProjectHistory === 'function') {
       const checkScope = () => { unchanged(); return true; };
-      await bounded(research.prepareProjectHistory(projectId, historicalRunRefs(p), checkScope, { fresh: freshProjects.has(p) }));
+      const settled = await bounded(research.prepareProjectHistory(projectId, historicalRunRefs(p), checkScope,
+        { fresh: freshProjects.has(p), verifyTerminal: true }));
       unchanged();
+      check(settled === true, 'PROJECT_WORKER_UNSETTLED');
     }
     for (const worker of workersOf(p.meta)) {
       check(['idle', 'started', 'settled'].includes(worker.start.state) && ['unassigned', 'assigned'].includes(worker.assignment.state)
@@ -3971,13 +4005,7 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
         check(!jobUnsettled(status) && !status.resourceBlocked
           && !status.submissions?.some(sub => ['pending', 'verifying', 'submitting'].includes(sub.state)), 'PROJECT_WORKER_UNSETTLED');
       }
-      if (Object.hasOwn(worker.assignment, 'dispatch')) {
-        check(typeof research.validateWorkerDispatch === 'function', 'PROJECT_DISPATCH_UNAVAILABLE');
-        await bounded(research.validateWorkerDispatch(copy(worker.assignment.dispatch))); unchanged();
-      }
     }
-    await bounded(projectMainSession.readProjectMainRecoveryReadiness(sdk, { profiles, binding: captured, allowBusyMain })); unchanged();
-    return { ready: true };
   }
   goals = await createMainControlService(sdk, {
     deferHistoricalWork, nextMonitorActivation, recoveryReadiness, onDashboardTerminal: id => publisher?.notify(id),
@@ -5531,6 +5559,7 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
     live(p); ready(p);
     check(await authorize(p, ctx) === 'creator', 'PROJECT_OWNER_DENIED');
     assertNotSuperseded(p);
+    const sameProject = paperCreatorGuard(p, ctx, 'PROJECT_RECOVERY_CHANGED');
 
     const liveState = await resolveProofProjectState(projectId);
     check(liveState.state !== 'active', 'REFINEMENT_PROJECT_GOAL_ACTIVE');
@@ -5594,6 +5623,12 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
         };
       },
       run: async () => {
+        const unchanged = () => {
+          sameProject(); assertNotSuperseded(p);
+          check(goals.peekState(projectId)?.state !== 'active', 'REFINEMENT_PROJECT_GOAL_ACTIVE');
+          check(!p.control, 'PROJECT_WORKER_UNSETTLED');
+        };
+        unchanged(); await requireIdleWorkers(p, unchanged); unchanged();
         const branchRes = await proofRefinement.createBranch({
           projectId,
           baseArtifactId,
@@ -6779,7 +6814,6 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
           check(liveRecheck?.artifact?.currentValidity?.status === 'valid', 'FORK_ARTIFACT_INVALID');
 
           if (mode === 'supersede_goal') {
-            // SINGLE ATOMIC COMMIT POINT serialized with fact_revoke on sourceProjectId.
             await withFactMutationLock(sourceProjectId, async () => {
               await assertSourceStationaryForSuccession(source);
               await assertSourceArtifactClosureLiveOnDisk(sourceProjectId, artifact);
@@ -6792,6 +6826,12 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
                 sourceContentHash: artifact.contentHash,
               });
               committedSuccession = true;
+              // Enforce read-only access before queued fact mutations can resume, even if persistence stalls.
+              source.meta.projectKind = 'primary';
+              source.meta.goalLineageId = resolvedLineageId;
+              source.meta.workspaceGeneration = sourceLineage.workspaceGeneration;
+              source.meta.supersededByProjectId = newProjectId;
+              source.meta.lifecycle = 'superseded';
             });
 
             if (typeof onSuccessionPhase === 'function') {
@@ -6804,7 +6844,7 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
               });
             }
 
-            // Materialize new project -> active, then old project -> superseded.
+            // Persist the successor before the superseded project.
             child.meta.lifecycle = 'active';
             await save(child);
 
@@ -6818,11 +6858,6 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
               });
             }
 
-            source.meta.projectKind = 'primary';
-            source.meta.goalLineageId = resolvedLineageId;
-            source.meta.workspaceGeneration = sourceLineage.workspaceGeneration;
-            source.meta.supersededByProjectId = newProjectId;
-            source.meta.lifecycle = 'superseded';
             await save(source);
           } else {
             // Only promote derive_new_goal from staging -> active AFTER re-verifying live closure under lock.

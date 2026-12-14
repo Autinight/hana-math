@@ -24,7 +24,6 @@ const ABSOLUTE_PATH_RE = /(?:(?:\/[A-Za-z0-9._-]+){2,}|[A-Za-z]:\\[^\s"'`<>]+)/g
 
 const SAFE_WORKFLOW_EXACT_CODES = new Set([
   'WORKFLOW_INVALID_INPUT',
-  'WORKFLOW_USER_DECISION_REQUIRED',
   'REFINEMENT_NO_CANONICAL_ARTIFACT',
   'PAPER_ROLES_NOT_READY',
   'PAPER_ARTIFACT_INVALID',
@@ -39,8 +38,6 @@ const SAFE_WORKFLOW_EXACT_CODES = new Set([
   'IDEMPOTENCY_IN_PROGRESS',
   'PROJECT_OWNER_DENIED',
   'PROJECT_MAIN_DENIED',
-  'PROJECT_HISTORY_UNCONFIRMED',
-  'PROJECT_WORKER_UNSETTLED',
   'PROJECT_ALREADY_SUPERSEDED',
   'PROJECT_SUPERSEDED_READONLY',
   'PROJECT_COMPLETION_BLOCKED_SEED_INVALIDATED',
@@ -305,35 +302,6 @@ async function resolveArtifactFromProject(proofArtifacts, projectId, rawArtifact
   return full.artifact;
 }
 
-/**
- * Safely settle purely terminal historical runs after an App restart on a non-active project.
- * Runs read-only `reconcile_runs(mode:"inspect")` FIRST and ONLY calls `apply` when inspect
- * confirms every historical run is already cleanly settled (zero active/ambiguous runs).
- */
-async function trySafeHistoryReconcile(projects, projectId, ctx) {
-  if (typeof projects?.reconcileRuns !== 'function') return false;
-  let inspected;
-  try {
-    inspected = await projects.reconcileRuns({ projectId, mode: 'inspect' }, ctx);
-  } catch (err) {
-    if (err?.code === 'PROJECT_RECONCILE_UNAVAILABLE') return false;
-    throw err;
-  }
-  const runs = Array.isArray(inspected?.runs) ? inspected.runs : [];
-  if (runs.length === 0) return false;
-  const allSafeToApply = inspected?.allSettled === true
-    && runs.every((r) => r?.settled === true);
-  if (!allSafeToApply) {
-    throw fail(
-      'WORKFLOW_USER_DECISION_REQUIRED',
-      'Project has active or unsettled historical runs that require explicit user inspection via math_project(reconcile_runs, mode:"inspect") before starting refinement.',
-      { reason: 'unsettled_historical_runs' },
-    );
-  }
-  await projects.reconcileRuns({ projectId, mode: 'apply' }, ctx);
-  return true;
-}
-
 function assertNoSpoofKeys(input) {
   if (!isPlainObject(input)) return;
   for (const key of Object.keys(input)) {
@@ -375,10 +343,6 @@ export function buildWorkflowToolDefinitions({ projects, proofArtifacts = projec
           const taskType = cleaned.type || 'bypass';
           const workerTask = cleaned.workerTask || cleaned.objective;
 
-          // Proactively settle cleanly terminal historical runs before summoning refiner,
-          // since refiner does not have access to math_project(reconcile_runs).
-          const reconciledHistory = await trySafeHistoryReconcile(projects, projectId, ctx);
-
           const started = await projects.startRefinement({
             projectId,
             baseArtifactId: baseArtifact.artifactId,
@@ -402,7 +366,6 @@ export function buildWorkflowToolDefinitions({ projects, proofArtifacts = projec
             refinerSessionPath: started.refinerSessionPath ?? null,
             refinerTitle: started.refinerTitle ?? null,
             status: started.status || 'started',
-            reconciledHistory,
             idempotentReplay: Boolean(started.idempotentReplay),
             recoveredFromCrash: Boolean(started.recoveredFromCrash),
             branch: started.branch,

@@ -1,4 +1,4 @@
-// Research Dashboard Papers view (Phase 3A).
+// Paper Studio workspace.
 // Displays Paper Studio papers, currentVersion, source project mappings,
 // sections, Auditor/Referee/Citation status, inline PDF preview, and arXiv zip download.
 'use strict';
@@ -31,19 +31,16 @@ function fmtTime(ts) {
   try { return new Date(ts).toLocaleString(); } catch { return '—'; }
 }
 
-export function mountPapersView(root, { fetchApi, saveFile = null }) {
+export function mountPapersView(root, { fetchApi, saveFile = null, selection = {} }) {
   if (!root || typeof fetchApi !== 'function') {
     return Object.freeze({ refresh: async () => {}, dispose: () => {} });
   }
 
   let disposed = false;
-  let loading = false;
-  let includeArchived = false;
+  let listRequest = 0, detailRequest = 0;
+  let { includeArchived = false, selectedPaperId = null, selectedVersion = null } = selection;
   let papers = [];
-  let selectedPaperId = null;
-  let selectedVersion = null;
   let detailCache = null;
-  let pdfPreviewOpen = false;
   let activeObjectUrls = [];
 
   function revokeObjectUrls() {
@@ -77,11 +74,13 @@ export function mountPapersView(root, { fetchApi, saveFile = null }) {
     return btoa(chunks.join(''));
   }
 
-  async function triggerDownload(paperId, version, kind, filename) {
+  async function triggerDownload(paperId, version, kind, filename, isCurrent) {
     const blob = await fetchArtifactBlob(paperId, version, kind);
+    if (!isCurrent()) return;
     const mimeType = kind === 'zip' ? 'application/zip' : 'application/pdf';
     if (typeof saveFile === 'function') {
       const bytes = new Uint8Array(await blob.arrayBuffer());
+      if (!isCurrent()) return;
       const result = await saveFile({
         suggestedName: filename,
         mimeType,
@@ -154,12 +153,13 @@ export function mountPapersView(root, { fetchApi, saveFile = null }) {
       for (const v of versions) {
         const btn = el('button', `paper-ver-pill${v.version === selectedVersion ? ' active' : ''}`);
         btn.type = 'button';
+        btn.setAttribute('role', 'tab');
+        btn.setAttribute('aria-selected', String(v.version === selectedVersion));
         const badge = statusBadge(v.status, v.frozen);
         btn.append(el('span', '', `${v.version} · ${v.pipeline === 'polish' ? '精修' : '起草'}`));
         btn.append(el('span', badge.cls, badge.text));
         btn.addEventListener('click', () => {
           selectedVersion = v.version;
-          pdfPreviewOpen = false;
           renderDetail(detailPane);
         });
         verBar.appendChild(btn);
@@ -249,12 +249,13 @@ export function mountPapersView(root, { fetchApi, saveFile = null }) {
 
     // Actions bar: PDF preview, PDF download, arXiv zip download
     const actionPanel = el('div', 'panel paper-actions-panel');
+    const isCurrent = () => !disposed && root.contains(actionPanel);
     const actionRow = el('div', 'paper-actions-row');
     const actionStatus = el('span', 'muted paper-action-status', '');
     const previewContainer = el('div', 'paper-pdf-preview-wrap');
     previewContainer.hidden = true;
 
-    const previewBtn = el('button', 'landing-action paper-btn-primary', pdfPreviewOpen ? '收起 PDF 预览' : '预览 PDF');
+    const previewBtn = el('button', 'landing-action paper-btn-primary', '预览 PDF');
     previewBtn.type = 'button';
     previewBtn.disabled = !activeVerObj.artifacts?.hasPdf;
 
@@ -267,17 +268,18 @@ export function mountPapersView(root, { fetchApi, saveFile = null }) {
     zipDlBtn.disabled = !activeVerObj.artifacts?.hasZip;
 
     previewBtn.addEventListener('click', async () => {
-      if (pdfPreviewOpen) {
-        pdfPreviewOpen = false;
+      if (!previewContainer.hidden) {
         previewContainer.hidden = true;
         previewContainer.replaceChildren();
+        revokeObjectUrls();
         previewBtn.textContent = '预览 PDF';
         return;
       }
+      previewBtn.disabled = true;
       actionStatus.textContent = '正在加载 PDF…';
       try {
         const blob = await fetchArtifactBlob(d.paperId, activeVerObj.version, 'pdf');
-        if (disposed) return;
+        if (!isCurrent()) return;
         const url = URL.createObjectURL(blob);
         activeObjectUrls.push(url);
         const frame = el('iframe', 'paper-pdf-frame');
@@ -285,39 +287,40 @@ export function mountPapersView(root, { fetchApi, saveFile = null }) {
         frame.src = url;
         previewContainer.replaceChildren(frame);
         previewContainer.hidden = false;
-        pdfPreviewOpen = true;
         previewBtn.textContent = '收起 PDF 预览';
         actionStatus.textContent = '';
       } catch {
-        if (!disposed) actionStatus.textContent = '无法加载 PDF 预览，请确认当前版本已完成编译。';
+        if (isCurrent()) actionStatus.textContent = '无法加载 PDF 预览，请确认当前版本已完成编译。';
+      } finally {
+        previewBtn.disabled = false;
       }
     });
 
     pdfDlBtn.addEventListener('click', async () => {
       actionStatus.textContent = '正在准备 PDF…';
       try {
-        const out = await triggerDownload(d.paperId, activeVerObj.version, 'pdf', `${d.paperId}-${activeVerObj.version}.pdf`);
-        if (!disposed) {
+        const out = await triggerDownload(d.paperId, activeVerObj.version, 'pdf', `${d.paperId}-${activeVerObj.version}.pdf`, isCurrent);
+        if (isCurrent()) {
           actionStatus.textContent = out?.status === 'canceled'
             ? '已取消保存'
             : out?.path ? `已保存：${out.path}` : '已保存 PDF';
         }
       } catch {
-        if (!disposed) actionStatus.textContent = 'PDF 保存失败（请检查 Math 的文件写入权限）。';
+        if (isCurrent()) actionStatus.textContent = 'PDF 保存失败（请检查 Math 的文件写入权限）。';
       }
     });
 
     zipDlBtn.addEventListener('click', async () => {
       actionStatus.textContent = '正在打包 arXiv 源码…';
       try {
-        const out = await triggerDownload(d.paperId, activeVerObj.version, 'zip', `${d.paperId}-${activeVerObj.version}-arxiv-source.zip`);
-        if (!disposed) {
+        const out = await triggerDownload(d.paperId, activeVerObj.version, 'zip', `${d.paperId}-${activeVerObj.version}-arxiv-source.zip`, isCurrent);
+        if (isCurrent()) {
           if (out?.status === 'canceled') actionStatus.textContent = '已取消保存';
           else if (out?.path) actionStatus.textContent = activeVerObj.artifacts?.hasBbl ? `已保存（含 .bbl）：${out.path}` : `已保存：${out.path}`;
           else actionStatus.textContent = activeVerObj.artifacts?.hasBbl ? '已保存（含 .bbl）' : '已保存';
         }
       } catch {
-        if (!disposed) actionStatus.textContent = '源码包保存失败（请检查 Math 的文件写入权限）。';
+        if (isCurrent()) actionStatus.textContent = '源码包保存失败（请检查 Math 的文件写入权限）。';
       }
     });
 
@@ -402,7 +405,8 @@ export function mountPapersView(root, { fetchApi, saveFile = null }) {
     detailPane.appendChild(lower);
   }
 
-  function renderShell() {
+  function renderShell(state) {
+    const scrollTop = root.querySelector('.papers-list')?.scrollTop || 0;
     root.replaceChildren();
     const layout = el('div', 'papers-layout');
 
@@ -428,7 +432,9 @@ export function mountPapersView(root, { fetchApi, saveFile = null }) {
     sidebar.appendChild(sideHead);
 
     const listEl = el('div', 'papers-list');
-    if (papers.length === 0) {
+    if (state === 'list-error') {
+      listEl.appendChild(el('div', 'papers-list-empty muted', '无法读取论文列表'));
+    } else if (papers.length === 0) {
       listEl.appendChild(el('div', 'papers-list-empty muted', '暂无 Paper Studio 论文。可在对话中调用 math_paper({ action: "create", sources: [...] }) 创建。'));
     } else {
       for (const item of papers) {
@@ -444,10 +450,9 @@ export function mountPapersView(root, { fetchApi, saveFile = null }) {
           `${(item.sources || []).length} 个源项目 · ${item.pdfPages ? `${item.pdfPages} 页` : '未编译'} · ${fmtTime(item.updatedAt)}`);
         card.append(top, sub);
         card.addEventListener('click', () => {
-          if (selectedPaperId === item.paperId) return;
+          if (selectedPaperId === item.paperId && state !== 'detail-error') return;
           selectedPaperId = item.paperId;
           selectedVersion = item.currentVersion || item.latestVersion || 'v1';
-          pdfPreviewOpen = false;
           void loadDetail();
         });
         listEl.appendChild(card);
@@ -457,37 +462,40 @@ export function mountPapersView(root, { fetchApi, saveFile = null }) {
 
     // Right detail pane
     const detailPane = el('div', 'papers-detail');
-    renderDetail(detailPane);
+    if (state === 'loading') renderEmpty(detailPane, '正在读取论文…', '');
+    else if (state === 'list-error' || state === 'detail-error') {
+      renderEmpty(detailPane, state === 'list-error' ? '无法读取论文列表' : '无法读取论文详情', 'Paper Studio 服务暂不可用，请点击刷新重试。');
+    } else renderDetail(detailPane);
 
     layout.append(sidebar, detailPane);
     root.appendChild(layout);
+    listEl.scrollTop = scrollTop;
   }
 
   async function loadDetail() {
-    if (!selectedPaperId) {
-      detailCache = null;
-      renderShell();
-      return;
-    }
+    const request = ++detailRequest;
+    detailCache = null;
+    if (!selectedPaperId) return renderShell();
+    revokeObjectUrls();
+    renderShell('loading');
     try {
       const data = await fetchJson(`/status/${encodeURIComponent(selectedPaperId)}`);
-      if (disposed) return;
+      if (disposed || request !== detailRequest) return;
+      if (data?.paperId !== selectedPaperId) return renderShell('detail-error');
       detailCache = data;
       renderShell();
     } catch {
-      if (!disposed) {
-        detailCache = null;
-        renderShell();
-      }
+      if (!disposed && request === detailRequest) renderShell('detail-error');
     }
   }
 
   async function refresh() {
-    if (disposed || loading) return;
-    loading = true;
+    if (disposed) return;
+    const request = ++listRequest;
+    ++detailRequest;
     try {
       const data = await fetchJson(`/list${includeArchived ? '?includeArchived=1' : ''}`);
-      if (disposed) return;
+      if (disposed || request !== listRequest) return;
       papers = Array.isArray(data?.papers) ? data.papers : [];
       if (selectedPaperId && !papers.some(p => p.paperId === selectedPaperId)) {
         selectedPaperId = null;
@@ -498,21 +506,18 @@ export function mountPapersView(root, { fetchApi, saveFile = null }) {
         selectedPaperId = papers[0].paperId;
         selectedVersion = papers[0].currentVersion || papers[0].latestVersion || 'v1';
       }
-      if (selectedPaperId) await loadDetail();
-      else renderShell();
+      await loadDetail();
     } catch {
-      if (!disposed) {
-        root.replaceChildren();
-        renderEmpty(root, '无法读取论文列表', 'Paper Studio 服务暂不可用，请稍后重试。');
-      }
-    } finally {
-      loading = false;
+      if (disposed || request !== listRequest) return;
+      ++detailRequest;
+      revokeObjectUrls();
+      renderShell('list-error');
     }
   }
 
-  renderShell();
   return Object.freeze({
     refresh,
+    get selection() { return { includeArchived, selectedPaperId, selectedVersion }; },
     dispose() {
       disposed = true;
       revokeObjectUrls();

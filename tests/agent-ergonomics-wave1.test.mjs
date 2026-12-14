@@ -667,16 +667,19 @@ test('Wave 1C: crash-safe idempotency for branch/task/paper/proposal AND SIGKILL
 });
 
 test('Wave 1D: five-category structured recoverable errors & redaction across research + paper tools', async (t) => {
-  const hist = classifyToolError('PROJECT_HISTORY_UNCONFIRMED', { args: { projectId: 'project-abc' } });
-  assert.ok(ERROR_CATEGORIES.includes(hist.category));
-  assert.equal(hist.category, 'recoverable_state');
-  assert.equal(hist.retryable, false);
-  assert.deepEqual(hist.recovery, {
-    tool: 'math_project',
-    action: 'reconcile_runs',
-    arguments: { projectId: 'project-abc', mode: 'inspect' },
-    requiresUserApproval: false,
-  });
+  for (const code of ['PROJECT_HISTORY_UNCONFIRMED', 'PROJECT_RUN_HISTORY_UNCONFIRMED', 'PROJECT_WORKER_UNSETTLED']) {
+    const hist = classifyToolError(code, { args: { projectId: 'project-abc' } });
+    assert.ok(ERROR_CATEGORIES.includes(hist.category));
+    assert.equal(hist.category, 'recoverable_state');
+    assert.equal(hist.retryable, false);
+    assert.deepEqual(hist.recovery, {
+      tool: 'math_project',
+      action: 'status',
+      arguments: { projectId: 'project-abc' },
+      requiresUserApproval: false,
+    });
+    assert.doesNotMatch(hist.message, /recheck|reconcil|apply/i);
+  }
 
   const activeGoal = classifyToolError('REFINEMENT_PROJECT_GOAL_ACTIVE', { args: { projectId: 'project-abc' } });
   assert.equal(activeGoal.category, 'recoverable_state');
@@ -733,7 +736,7 @@ test('Wave 1D: five-category structured recoverable errors & redaction across re
   assert.equal(reply.details.error.code, 'PROJECT_HISTORY_UNCONFIRMED');
   assert.equal(reply.details.error.category, 'recoverable_state');
   assert.equal(reply.details.error.recovery.tool, 'math_project');
-  assert.equal(reply.details.error.recovery.action, 'reconcile_runs');
+  assert.equal(reply.details.error.recovery.action, 'status');
   assert.doesNotMatch(JSON.stringify(reply.details), /PRIVATE_HOST_SECRET|\/Users\/secret\/path/);
 });
 

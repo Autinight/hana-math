@@ -11,7 +11,7 @@ Hana Math 是原生构建在 Hana App v2 上的自主数学研究与论文写作
 - **Main 初始化停在工具配置时。** 在建项目的原聊天用 `math_project status` 加 `projectId` 查看 `main.failurePhase`、`main.toolSelectionFailure`（新版失败可提供）和 `startup.state`。`APP_HOST_ERROR` 本身不能说明哪个工具不可用。Hana 1.6.7 存在工具集合正确但顺序回执不一致的情形；App 只针对这个确切错误重新配置，并在独立读回工具前不发送启动消息。其他错误保留原状。
 - **续接同一个项目。** 若原建项任务已确认失败，Main 停在工具配置，且 `startup.state` 为 `not-sent`，创建者可在原聊天明确要求 `math_project resume_setup`，只传 `projectId`。App 会核对原 Main、模型、空闲状态和无工作记录；核对通过后沿用原项目和原稿，向同一个 Main 发送一次原启动消息。启动消息待确认、送达不明、已经发送或已有工作记录时不可续接。原建项任务保留失败记录；若续接曾开始配置，不要重试，用 `status` 查看结果。
 - **探索。** main 通过 `math_explore` 调度已保存的只读 App explorer（拥有图谱、`math_subgoal_read`、共享记忆、挂载参考项目与文献的只读视野，零写权限）。explorer 不可用时，worker 和 verifier 仍可工作。探索意见须经证明和核验才能成为事实。
-- **历史 Worker 结清。** 创建者或已绑定 Main 可用 `math_project reconcile_runs`（`projectId`、`mode: "inspect" | "apply"`、可选 `runIds`）查看或结清已到终态但残留未结清标记、以及 App 更新/重启前停留在 `running`/`queued` 的历史 worker run。`inspect` 逐条列出阻塞结清的具体会话、后台任务、Core 任务、定时调度、待核验提交或待写入标记；`apply` 核对归属与宿主状态后按真实终态（含 `failed` / `stopped` / `interrupted`，重启前中断的活跃记录在宿主确认已停后记为 `interrupted`，当前进程活跃运行仍以 `RUN_ACTIVE` 拒绝）持久化结清，不重放任务、不把未核验提交写成事实，证据不足时返回缺失项，重复调用幂等。
+- **Worker 自动结清。** 暂停 Goal 不会停止正在运行的 Worker。Worker 结束且证据充分后，系统自动结清。重启恢复时，系统按需只读核对历史记录。若仍有异常阻塞，Main 用 `math_project_main status` 查看状态，或单独运行 `math_project_main doctor` 排查原因。证据不足时保留未决结果。
 - **调配 worker。** Main 通过 `math_project_main worker_models` 查可用模型和思考强度，在 `math_assign` 或 `math_project_main start` 中临时覆盖单个 worker 的 `model`、`thinkingLevel` 和 `displayTitle`（不改全局预设）；创建者可通过 `math_project configure_workers` 在线追加槽位（上限 7）或命名/改名（`workerLabels`）。
 - **共享偏好。** 在普通聊天用 `math_project operator_read` 查看，`operator_save` 更新本人愿意跨聊天共享的称呼、语言、时区、通知、USD 告警线和默认 worker 名册；传 `null` 清除一项。不要填密码、联系方式或其他敏感信息。显式 `operatorProfile` 优先，否则新项目复制当时的答案；旧项目不回填。告警线与名册不改变实际预算和 worker 配置。
 
@@ -23,10 +23,10 @@ App 在 worker 的研究会话中注册并选用只读工具。`math_worker_cont
 
 ## 看进展和结果
 
-- **实时看板。** 在主窗口打开与 Code 同级的 Σ「研究看板」。有获准展示的活动项目时，自动跟踪其总览、事实图和共享记忆；不必打开文件或手动绑定。页面隐藏时暂停刷新，重开时重新选项目。事实图可点开证明和前驱；核验记录有对应事实时也可点到证明。
+- **实时看板。** 在主窗口打开与 Code 同级的 Σ「研究看板」。有获准展示的活动项目时，自动跟踪其总览、事实图和共享记忆；不必打开文件或手动绑定。页面隐藏时暂停刷新，重开时重新选项目。在总览中点击研究员的子目标可定位到事实图；在图中选择节点可查看证明和前驱，窄窗口用「返回事实图」回到原图。核验记录有对应事实时也可点到证明。
 - **结束后。** 无活动项目时，Σ 显示最近一次可信的终态快照，标明项目和结束时间；正常重启后可读回。没有活动项目或可用快照时显示空态；无法确认状态或授权时显示不可用，不扫描旧项目补位。
-- **旧项目与跨会话管理。** 任意普通 Hana 助手会话（非 App 内部的 main/worker/verifier/paper 会话）均可直接通过 `math_project` 与 `math_goal` 查阅和管理已有项目（如 `list`、`status`、`result`、`stop`、`set_max_rounds`、`reconcile_runs`、`summary`、`dashboard_follow` / `dashboard_unfollow`、`math_goal resume/pause/stop` 等），不必回到最初建项的会话；`math_assign`、`math_project start`、`worker_models`、`doctor`、`math_goal_main` 仍限定给项目绑定的 Main 会话。明确授权或撤回后，用 `math_project dashboard_follow` 或 `dashboard_unfollow` 管理 Σ 的跨重启跟踪，均只传 `projectId`。若通过 `resume_setup` 确认续接了原 Main，仍须在助手会话显式授权 Σ；原建项任务保留失败记录，不必再次续接。「当前已保存结果」只在无活动项目、也无优先的可信终态快照时显示，以读取基准时间为准。授权不启动、停止或恢复研究。
-- **文档预览。** `.hanamathboard` 仍须在原创建聊天授权绑定当前 Preview，最多 15 分钟。`dashboard_snapshot` 导出的 `.hanamathgraph` 是不刷新的事实图；`graph` 导出的交互 HTML 只含索引和依赖，超出图上限（4096 条事实、32768 条边）时拒绝，不返回残图；Σ 实时看板面对大型事实图（如 3157 条事实、8616 条边）会自动分页拉取索引并在点击节点时按需读取证明，不提高 IPC 额度。`dashboard_overview` 可在聊天中读一次总览。
+- **旧项目与跨会话管理。** 任意普通 Hana 助手会话（非 App 内部的 main/worker/verifier/paper 会话）均可直接通过 `math_project` 与 `math_goal` 查阅和管理已有项目（如 `list`、`status`、`result`、`stop`、`set_max_rounds`、`summary`、`dashboard_follow` / `dashboard_unfollow`、`math_goal resume/pause/stop` 等），不必回到最初建项的会话；`math_assign`、`math_project start`、`worker_models`、`math_goal_main` 仍限定给项目绑定的 Main 会话。明确授权或撤回后，用 `math_project dashboard_follow` 或 `dashboard_unfollow` 管理 Σ 的跨重启跟踪，均只传 `projectId`。若通过 `resume_setup` 确认续接了原 Main，仍须在助手会话显式授权 Σ；原建项任务保留失败记录，不必再次续接。「当前已保存结果」只在无活动项目、也无优先的可信终态快照时显示，以读取基准时间为准。授权不启动、停止或恢复研究。
+- **文档预览。** `.hanamathboard` 仍须在原创建聊天授权绑定当前 Preview，最多 15 分钟。`dashboard_snapshot` 导出的 `.hanamathgraph` 是不刷新的事实图；在 Σ 选择「导入快照」即可查看，选择「返回实时看板」恢复跟踪。`graph` 导出的交互 HTML 只含索引和依赖，超出图上限（4096 条事实、32768 条边）时拒绝，不返回残图；Σ 实时看板面对大型事实图（如 3157 条事实、8616 条边）会自动分页拉取索引并在点击节点时按需读取证明，不提高 IPC 额度。`dashboard_overview` 可在聊天中读一次总览。
 - **查证明。** 绑定的 Main 和研究 worker 均可用 `fact_search` 找事实，再用 `fact_get` 加 `fact_id` 直接读完整证明（上限 32 KiB）。项目创建者（或需分页/附件导出的 Main）用 `math_project result` 加 `factId` 读完整证明；无 ID 时返回一页摘要，沿 `nextCursor` 续读，图变化后从头读。
 
 ## 进展报告
@@ -44,7 +44,7 @@ Paper Studio 是独立于源研究项目的论文出版板块，**开放给任�
    - `role_status`：检查 5 个论文角色配置是否就绪；
    - `list_sources` / `inspect_source`：跨会话只读浏览源研究项目、主定理 `completionFactIds` 与终端候选事实（不触发 `PROJECT_OWNER_DENIED`）；
    - `create`：挂载 1..N 个源项目（`title` 与 `brief` 均可选，已完成项目自动继承 `completionFactIds`），自动在首页打开可见的 `paper-editor` 主编会话并按 6 阶段工作流自主推进（Stage 0 Matlas/联网文献建池 → Stage 1 原地纯陈述骨架 → Stage 2 主体证明 → Stage 3 后置引言与摘要 → Stage 4 盲审与引文终审 → `v1 READY` 交付 + 非阻塞 `Reader` 冷读体检单）；
-   - `status` / `list` / `resume`：查看各版本编译、盲审、冷读体检与引文状态、恢复或续推主编会话，或在 **Σ「研究看板」→「论文（Papers）」** 视图在线预览 PDF 与保存 `main.pdf` / `arxiv-source.zip`；
+   - `status` / `list` / `resume`：查看各版本编译、盲审、冷读体检与引文状态、恢复或续推主编会话，或在独立的**「论文工作室」**页面切换版本、预览 PDF 与保存 `main.pdf` / `arxiv-source.zip`。从 Hana 导航或 Σ「研究看板」的同名按钮均可进入；
    - `polish`（或在主编会话内由 `paper-editor` 调用 `paper_dispatch start_polish`）：用户看完 `vN` 与 Reader 体检单后自主决定是否基于已冻结的 `READY` 版本分叉 `v2, v3...` 做受指导重构或精修（`theme: "structure" | "prose" | "custom"`，可选 `revisionScope: "math" | "citation_only" | "prose_only"` 按改动范围分级回检），通过门禁后晋升 `currentVersion` 并附新版 Reader 反馈；
    - `deliver` / `archive`：单动作交付 `main.pdf` + `arxiv-source.zip` + `DELIVERY_MANIFEST.md`，或归档论文工作区。
 
@@ -54,6 +54,6 @@ Paper Studio 是独立于源研究项目的论文出版板块，**开放给任�
 
 - **宿主任务记录。** 0.38.10 保留每次项目读取的独立运行授权。事实详情、事实分页和看板读取成功后，若宿主已确认结算、资源已释放且本地操作审计已保存，Math 才用宿主接口回收本次无交付的临时任务。旧记录、写操作、失败或归属不明的任务不动。宿主不支持回收时保留记录；若回执超时，Math 不把它记作已回收，也不重试。创建者定稿时显式选定 2 至 64 条不同事实，只创建一个有审计记录的任务，在同一把项目锁内核对这些事实的正文摘要；其中一条失效，就不更新定稿目标。此机制不能修复旧宿主在重载时重复扫描现有历史的卡顿。
 - **运行目录配额。** macOS arm64 上，App 对满足结算条件的新一次性 Core 交换自动释放临时目录。旧目录、复用槽、失败或状态未明的调用不按名称或时间清理。`math_project ipc_usage` 只在项目创建会话传 `projectId`，查看整个 App 的交换目录余量；不回收目录，也不读取或清理原稿、事实图和报告。达到上限时，换项目或重试不能腾出空间。
-- `math_project doctor` 仅绑定的 main 可调用，只读；`unknown` 不作为可恢复的证明。
-- `math_project recheck` 仅创建者可对带恢复标记的指定终态 run 调用，需 `projectId`、`workerId`、`runId`。它可能清理任务或会话，但不重跑研究；尝试次数不等于成功次数。没有恢复标记时返回 `RECHECK_NOT_NEEDED`。
+- 只读诊断 `doctor` 由 Main 通过 `math_project_main` 调用，外部操作员通过 `math_project` 调用。`unknown` 不能证明任务已经结束。
+- **异常修复。** 仅当异常持续且外部操作员明确要修复时，才使用 `math_project` 的恢复动作。`recheck` 针对有恢复标记的终态运行，需 `projectId`、`workerId`、`runId`，可能撤销调度、终止会话或将任务标为失败。`reconcile_runs` 以 `projectId` 和可选的 `runIds` 指定范围。`inspect` 只读；`apply` 也可能执行上述清理，并把未完成核验的提交标为未收录。不要用它代替正常结清。
 - 真实研究数据只走授权接口。模型凭据由 Hana 管理；App 不自动发布论文或推送 Git。

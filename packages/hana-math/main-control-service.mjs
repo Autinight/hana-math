@@ -789,7 +789,11 @@ export async function createMainControlService(sdk, { authorize, getMainBinding,
     };
     if (historical) {
       check(Number.isSafeInteger(generation + 1), 'MAIN_CONTROL_NOT_RESUMABLE');
-      check(workerStopSettled(p), 'MAIN_CONTROL_WORKER_STOP_UNCONFIRMED');
+      // A pending stop can only be resolved against its original targets. The
+      // corresponding run records are not loaded until recoveryReadiness.
+      const stop = p.meta.workerStop;
+      check(workerStopSettled(p) || stop.state === 'requested' && stopScope(p.meta.workerStopScope, stop.generation),
+        'MAIN_CONTROL_WORKER_STOP_UNCONFIRMED');
       if (p.alarm?.meta.cleanup.removed) {
         const { id, creation, cleanup } = p.alarm.meta;
         check(id === null && creation === 'confirmed' && cleanup.state === 'confirmed', 'MAIN_CONTROL_CLEANUP_UNCONFIRMED');
@@ -808,6 +812,7 @@ export async function createMainControlService(sdk, { authorize, getMainBinding,
       const readiness = await bounded(Promise.resolve().then(() => recoveryReadiness({ projectId: args.projectId, main: copy(main), ...(selfResume ? { allowBusyMain: true } : {}) })), 60000);
       guard();
       check(readiness?.ready === true, 'MAIN_CONTROL_RECOVERY_NOT_READY');
+      check(workerStopSettled(p), 'MAIN_CONTROL_WORKER_STOP_UNCONFIRMED');
     }
     if (p.alarm && !p.alarm.creating && !p.alarm.meta.id && p.alarm.meta.creation === 'unknown') {
       // Unconfirmed schedule creation with no ID: advancing generation invalidates any late firing.

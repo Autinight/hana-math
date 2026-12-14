@@ -1,7 +1,7 @@
 // Wave 2 (v1.1 P1) Comprehensive Agent Ergonomics E2E Regression Suite
 // Covers:
 //   2A: Narrow-parameter high-level workflow tools (start_refinement, submit_refinement_review,
-//       create_paper_from_artifact), safe post-restart reconcile_runs(inspect -> conditional apply),
+//       create_paper_from_artifact), post-restart admission without public reconciliation,
 //       idempotency, spoof rejection, R4 error redaction, recursive Strict Schema, and index.js proxy wiring.
 //   2B: Unified short ID resolver (exact, unique prefix with/without entity prefix, too-short <4,
 //       ambiguous -> ID_AMBIGUOUS with candidates, write-before-persist expansion), list query/fields/
@@ -184,7 +184,6 @@ async function createWave2ServiceEnv(t, {
   projectState = 'completed',
   canonical = true,
   rolesReady = true,
-  historyMode = 'ok', // 'ok' | 'unconfirmed_settled' | 'unconfirmed_unsettled'
   throwHostErrorOnCreatePaper = false,
 } = {}) {
   const base = await fsp.realpath(await fsp.mkdtemp(path.join(os.tmpdir(), 'hana-wave2-e2e-')));
@@ -361,9 +360,6 @@ async function createWave2ServiceEnv(t, {
     sendEditorMessage: async () => ({ accepted: true }),
   });
 
-  // History reconciliation & worker launch tracking
-  let historyConfirmed = historyMode === 'ok';
-  const reconcileCalls = [];
   let workerLaunchCount = 0;
   const workerRunByKey = new Map();
 
@@ -375,35 +371,9 @@ async function createWave2ServiceEnv(t, {
       const paged = queryListItems(projectList, { ...options, searchKeys: ['projectId', 'title', 'state'] });
       return { projects: paged.items, total: paged.total, hasMore: paged.hasMore, nextCursor: paged.nextCursor };
     },
-    reconcileRuns: async ({ projectId: pid, mode }) => {
-      reconcileCalls.push({ projectId: pid, mode });
-      if (historyMode === 'unconfirmed_settled') {
-        if (mode === 'apply') historyConfirmed = true;
-        return {
-          projectId: pid,
-          mode,
-          projectUpdated: mode === 'apply',
-          allSettled: true,
-          runs: [{ runId: 'run-old-1', workerId: 'worker-1', settled: true, state: 'finished' }],
-        };
-      }
-      if (historyMode === 'unconfirmed_unsettled') {
-        return {
-          projectId: pid,
-          mode,
-          projectUpdated: false,
-          allSettled: false,
-          runs: [{ runId: 'run-live-1', workerId: 'worker-1', settled: false, state: 'running' }],
-        };
-      }
-      return { projectId: pid, mode, projectUpdated: false, allSettled: true, runs: [] };
-    },
     startRefinement: async (args) => {
       if (currentProjectState === 'active') {
         throw Object.assign(new Error('Original project Goal is active'), { code: 'REFINEMENT_PROJECT_GOAL_ACTIVE' });
-      }
-      if (!historyConfirmed) {
-        throw Object.assign(new Error('Historical runs must be confirmed after restart'), { code: 'PROJECT_HISTORY_UNCONFIRMED' });
       }
       if (args.idempotencyKey && workerRunByKey.has(args.idempotencyKey)) {
         return { ...workerRunByKey.get(args.idempotencyKey), idempotentReplay: true };
@@ -486,9 +456,6 @@ async function createWave2ServiceEnv(t, {
         });
       }
       if (args.action === 'run_worker') {
-        if (!historyConfirmed) {
-          throw Object.assign(new Error('Historical runs must be confirmed after restart'), { code: 'PROJECT_HISTORY_UNCONFIRMED' });
-        }
         if (args.idempotencyKey && workerRunByKey.has(args.idempotencyKey)) {
           return { ...workerRunByKey.get(args.idempotencyKey), idempotentReplay: true };
         }
@@ -565,7 +532,6 @@ async function createWave2ServiceEnv(t, {
     proofRefinement,
     paperService,
     revoked,
-    reconcileCalls,
     getWorkerLaunchCount: () => workerLaunchCount,
     setProjectState: (s) => { currentProjectState = s; },
   };
@@ -664,43 +630,30 @@ test('Wave 2A+2B: start_refinement & submit_refinement_review with short IDs, id
 });
 
 // ============================================================================
-// 2A-2: Post-restart PROJECT_HISTORY_UNCONFIRMED auto-reconcile (safe vs unsafe)
+// 2A-2: ProjectService owns post-restart admission
 // ============================================================================
-test('Wave 2A: start_refinement safely auto-reconciles settled post-restart history, and blocks unsettled runs with user_decision_required', async (t) => {
-  const ctx = { sessionId: 'sess-rec', sessionPath: '/tmp/rec.jsonl', agentId: 'operator', callToken: 'tok-rec', ownerPluginId: null };
+test('Wave 2A: start_refinement never calls reconcile_runs and preserves recoverable Worker errors', async t => {
+  const env = await createWave2ServiceEnv(t);
+  const start = env.tools.get('start_refinement');
+  const input = {
+    projectId: 'a01d', baseArtifactId: null, objective: 'Post-restart refinement',
+    workerTask: null, type: 'bypass', idempotencyKey: null, detail: 'summary',
+    context: { sessionId: 'sess-rec', sessionPath: '/tmp/rec.jsonl', agentId: 'operator', callToken: 'tok-rec', ownerPluginId: null },
+  };
+  env.projects.reconcileRuns = t.mock.fn();
+  const started = await start.execute(input);
+  assert.equal(started.details.ok, true, JSON.stringify(started.details));
+  assert.equal('reconciledHistory' in started.details, false);
 
-  // Case A: All historical runs are cleanly settled -> inspect -> apply -> retry succeeds!
-  const envSettled = await createWave2ServiceEnv(t, { historyMode: 'unconfirmed_settled' });
-  const resA = await envSettled.tools.get('start_refinement').execute({
-    projectId: 'a01d',
-    baseArtifactId: null,
-    objective: 'Post-restart safe refinement',
-    workerTask: null,
-    type: 'bypass',
-    idempotencyKey: 'wf-rec-settled',
-    detail: 'summary',
-    context: ctx,
-  });
-  assert.equal(resA.isError ?? false, false, JSON.stringify(resA.details));
-  assert.equal(resA.details.reconciledHistory, true);
-  assert.deepEqual(envSettled.reconcileCalls.map((c) => c.mode), ['inspect', 'apply']);
-
-  // Case B: Unsettled/running historical run -> inspect ONLY (NEVER apply!) -> user_decision_required!
-  const envUnsettled = await createWave2ServiceEnv(t, { historyMode: 'unconfirmed_unsettled' });
-  const resB = await envUnsettled.tools.get('start_refinement').execute({
-    projectId: 'a01d',
-    baseArtifactId: null,
-    objective: 'Post-restart unsafe refinement',
-    workerTask: null,
-    type: 'bypass',
-    idempotencyKey: 'wf-rec-unsettled',
-    detail: 'summary',
-    context: ctx,
-  });
-  assert.equal(resB.isError, true);
-  assert.equal(resB.details.error.code, 'WORKFLOW_USER_DECISION_REQUIRED');
-  assert.equal(resB.details.error.category, 'user_decision_required');
-  assert.deepEqual(envUnsettled.reconcileCalls.map((c) => c.mode), ['inspect'], 'MUST NEVER call apply when runs are unsettled!');
+  env.projects.startRefinement = async () => {
+    throw Object.assign(new Error('Worker unsettled'), { code: 'PROJECT_WORKER_UNSETTLED' });
+  };
+  const blocked = await start.execute(input);
+  assert.equal(blocked.isError, true);
+  assert.equal(blocked.details.error.code, 'PROJECT_WORKER_UNSETTLED');
+  assert.equal(blocked.details.error.category, 'recoverable_state');
+  assert.equal(blocked.details.error.recovery.requiresUserApproval, false);
+  assert.equal(env.projects.reconcileRuns.mock.callCount(), 0);
 });
 
 // ============================================================================
@@ -1137,7 +1090,6 @@ test('Wave 2 QA Closure A1: REFINEMENT_PROJECT_GOAL_ACTIVE recovery carries cano
 // QA Closure A2 (Blocker): Blocked historical admission leaves ZERO phantom running tasks
 // ============================================================================
 test('Wave 2 QA Closure A2 (REAL ProjectService): blocked historical admission never transitions task to running or leaks concurrency slot', async (t) => {
-  let blockHistory = true;
   let forceStartReject = false;
   let startCount = 0;
 
@@ -1224,7 +1176,7 @@ test('Wave 2 QA Closure A2 (REAL ProjectService): blocked historical admission n
   await fsp.mkdir(path.join(fx.dataDir, 'context', 'projects', projectId, 'shared', 'fact_graph'), { recursive: true });
   fx.behavior.coreReply = { status: 'valid', valid: true, missingFactIds: [], revokedFactIds: [], tamperedFactIds: [] };
 
-  // Seed one historical run on worker-1 so reconcileRuns(inspect) actually inspects it
+  // Seed one historical run on worker-1 before restarting the project service.
   const metaPath = path.join(fx.dataDir, 'research', 'projects', projectId, 'project.json');
   const meta = JSON.parse(await fsp.readFile(metaPath, 'utf8'));
   meta.worker.runs = ['run-live-99'];
@@ -1248,26 +1200,14 @@ test('Wave 2 QA Closure A2 (REAL ProjectService): blocked historical admission n
     taskCreatePending: false,
     taskSettlementPending: false,
     schedulePending: false,
-    recoveryUnsettled: false,
+    recoveryUnsettled: true,
     theoremEstablished: false,
   });
   // Reopen ProjectService to load the persisted historical run on restart (deferHistoricalWork: true)
   await fx.service.dispose();
   await fx.open();
 
-  // Intercept research.confirmProjectAdmission & startWorkerRun on real ProjectService fixture
-  const origConfirm = fx.research.confirmProjectAdmission;
-  fx.research.confirmProjectAdmission = async (...args) => {
-    if (blockHistory) throw Object.assign(new Error('Unconfirmed historical runs'), { code: 'PROJECT_HISTORY_UNCONFIRMED' });
-    return origConfirm ? origConfirm(...args) : true;
-  };
-  const origReconcile = fx.research.projectWorkerReconcile;
-  fx.research.projectWorkerReconcile = async (req, opts) => {
-    if (blockHistory) {
-      return { runs: [{ runId: 'run-live-99', workerId: 'worker-1', settled: false, state: 'running' }] };
-    }
-    return origReconcile ? origReconcile(req, opts) : { runs: [] };
-  };
+  fx.research.confirmProjectAdmission = async () => true;
   const origStart = fx.research.startWorkerRun;
   fx.research.startWorkerRun = async (...args) => {
     if (forceStartReject) throw Object.assign(new Error('Worker busy'), { code: 'WORKER_BUSY' });
@@ -1297,15 +1237,18 @@ test('Wave 2 QA Closure A2 (REAL ProjectService): blocked historical admission n
     context: creatorOrigin,
   });
   assert.equal(blocked.isError, true);
-  assert.equal(blocked.details.error.code, 'WORKFLOW_USER_DECISION_REQUIRED');
+  assert.equal(blocked.details.error.code, 'PROJECT_WORKER_UNSETTLED');
+  assert.equal(blocked.details.error.category, 'recoverable_state');
+  assert.match(blocked.details.error.message, /status or doctor/);
   assert.equal(startCount, 0);
 
-  // Verify ZERO phantom running tasks (and zero orphan tasks created before history reconcile passed!)
+  const branchesAfterBlock = await fx.service.proofRefinement.listBranches({ projectId });
+  assert.equal(branchesAfterBlock.branches.length, 0, 'Blocked admission must not create a branch');
   const tasksAfterBlock = await fx.service.proofRefinement.listTasks({ projectId });
   assert.equal(tasksAfterBlock.tasks.length, 0, 'Blocked pre-check MUST NOT leave orphan or running tasks');
 
   // 2. Old run settles -> start_refinement creates branch+task and summons refiner; refiner launches worker!
-  blockHistory = false;
+  fx.jobs.get('run-live-99').recoveryUnsettled = false;
   const fresh = await startRef.execute({
     projectId: shortPid,
     baseArtifactId: null,
@@ -1317,6 +1260,7 @@ test('Wave 2 QA Closure A2 (REAL ProjectService): blocked historical admission n
     context: creatorOrigin,
   });
   assert.equal(fresh.isError ?? false, false, `Expected fresh refinement to succeed after settle, got: ${JSON.stringify(fresh.details)}`);
+  assert.equal('reconciledHistory' in fresh.details, false);
   assert.ok(fresh.details.refinerSessionId);
   const refinerCtx = {
     callToken: 'refiner-tok-a2',

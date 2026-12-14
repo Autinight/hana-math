@@ -21,7 +21,7 @@ async function sent(f, p) {
   assert.fail('Software Goal fixture did not finish its send');
 }
 async function restartFixture(t, behavior = {}, authorized = true) {
-  const f = await fixture(t, { roundBoundaryStop: true, recoveryIdle: true, ...behavior }), p = await f.create();
+  const f = await fixture(t, { roundBoundaryStop: true, recoveryIdle: true, ...behavior }), p = await f.create({ problem: 'opaque restart gate', startGoal: false });
   await f.service.assign({ task: 'opaque restart gate fixture' }, p.context);
   await f.service.goal('start', { projectId: p.projectId, authorized: true, maxAutomaticContinues: 3,
     ...(authorized ? { restartAuthorization: { resume: 'preserve-budget' } } : {}) }, origin); await sent(f, p);

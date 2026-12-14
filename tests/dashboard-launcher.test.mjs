@@ -136,20 +136,43 @@ test('existing Host selectors still distinguish live marker and snapshot, and ne
   assert.deepEqual(contributes.settings.ui,{route:'/panel.html'});
 });
 
-test('catalog has one uniquely titled whole-page primary (Host click-only contract), not a legacy card choice', () => {
+test('research and papers have independent Host pages; the legacy card is not a catalog choice', () => {
   const file = name => readFileSync(new URL(`../packages/hana-math/${name}`, import.meta.url), 'utf8');
   const {contributes:{cards}} = JSON.parse(file('manifest.json'));
   // APPS_EN.md:1388–1393: a page primary activates its own Host page; no drag-out or detach.
   // This tests the declaration, not an actual Host click or placement.
-  assert.deepEqual(cards,[{id:'research-dashboard-page',title:'研究看板',face:{image:'assets/cover.svg'},
-    route:'/dashboard/workspace.html',realization:'page',siteNavEntry:true,pageIcon:'assets/dashboard-nav.svg',
-    cardForm:'edge-to-edge',titleMode:'hide'}]);
-  assert.match(file(`ui/${cards[0].pageIcon}`), /<svg\b/);
+  assert.deepEqual(cards.map(({id, route}) => [id, route]), [
+    ['research-dashboard-page', '/dashboard/workspace.html'],
+    ['paper-studio-page', '/paper-studio/workspace.html'],
+  ]);
+  for (const card of cards) {
+    assert.equal(card.realization, 'page');
+    assert.equal(card.siteNavEntry, true);
+    assert.equal(card.pageOf, undefined);
+    assert.match(file(`ui/${card.pageIcon}`), /<svg\b/);
+    assert.match(file(`ui${card.route}`), /<title>[^<]+<\/title>/);
+  }
   assert.match(file('ui/dashboard/workspace.html'), /data-dashboard-entry="page"/);
   assert.match(file('ui/dashboard-launcher.html'), /data-dashboard-entry="card"/);
-  const landing = file('ui/dashboard/landing.js');
-  assert.match(landing, /ordinary = entry === 'card', workspaceMonitor = entry === 'page'/);
-  assert.match(landing, /startDashboard\(hana, \{ workspaceMonitor \}\)/);
-  assert.match(landing, /\$\{ordinary \? '<label[^\n]*id="snapshot-file"[^\n]*id="new-dashboard"[^\n]*\.hanamathboard[^\n]*绑定/);
-  assert.doesNotMatch(landing, /从工作区打开 \.hanamathboard|或普通卡/);
+});
+
+test('every research entry exposes the same three views but only its own tools', async () => {
+  const { dashboardMarkup } = await import('../packages/hana-math/ui/dashboard/shell.mjs');
+  const onlyHere = {
+    page: ['workspace-snapshot-file', 'workspace-snapshot-exit', 'project-lineage-bar', 'project-switcher', 'proof-artifacts-panel', 'proof-refinement-panel', 'open-papers'],
+    card: ['snapshot-file', 'new-dashboard'],
+    preview: [],
+  };
+  for (const [entry, tools] of Object.entries(onlyHere)) {
+    const html = dashboardMarkup(entry);
+    const ids = [...html.matchAll(/\bid="([^"]+)"/g)].map(match => match[1]);
+    assert.equal(new Set(ids).size, ids.length, `${entry}: duplicate id`);
+    assert.deepEqual([...html.matchAll(/<button\b[^>]* data-tab="([^"]+)"/g)].map(match => match[1]), ['overview', 'graph', 'memory']);
+    for (const id of ['ov-cards', 'ov-workers', 'graph', 'graph-subgoal-controls', 'fact-detail', 'mem-subtabs', 'mem-filters', 'mem-list']) {
+      assert.ok(ids.includes(id), `${entry}: missing ${id}`);
+    }
+    for (const id of Object.values(onlyHere).flat()) assert.equal(ids.includes(id), tools.includes(id), `${entry}: ${id}`);
+    assert.doesNotMatch(html, /tab-papers|papers-root|Danus/);
+  }
+  assert.match(dashboardMarkup('card'), /\.hanamathboard[^<]*绑定/);
 });

@@ -493,7 +493,8 @@ test('Phase 2D end-to-end: Project Main + Worker + Verifier + real Python Core (
   assert.equal(status.state, 'ready', JSON.stringify(status));
   const mainContext = { sessionPath: status.main.sessionPath, callToken: 'synthetic-main-token' };
   const mainSelection = selections.get(status.main.sessionId);
-  for (const name of ['fact_graph_map', 'graph_neighbors', 'math_subgoal']) {
+  const mainGraphTools = ['fact_frontier', 'fact_closure', 'fact_diff', 'fact_prune_preview', 'fact_prune', 'fact_pruned_search', 'fact_unprune'];
+  for (const name of ['fact_graph_map', 'graph_neighbors', 'math_subgoal', ...mainGraphTools]) {
     assert.ok(mainSelection.toolNames.includes(name), `Main tool selection missing ${name}`);
   }
 
@@ -556,6 +557,7 @@ test('Phase 2D end-to-end: Project Main + Worker + Verifier + real Python Core (
   assert.ok(workerSelection.toolNames.includes('graph_neighbors'));
   assert.ok(workerSelection.toolNames.includes('math_subgoal_read'), 'Worker must receive read-only math_subgoal_read');
   assert.equal(workerSelection.toolNames.includes('math_subgoal'), false, 'Worker must NOT receive math_subgoal');
+  for (const name of mainGraphTools) assert.equal(workerSelection.toolNames.includes(name), false, `Worker must NOT receive ${name}`);
   const workerKickoffText = sent.get(workerSession.sessionId)?.text ?? '';
   assert.match(workerKickoffText, /\| subgoal: sg-step-1 \|/);
   assert.match(workerKickoffText, /math_subgoal_read\(\{action:"get", subgoalId:"sg-step-1"\}\)/);
@@ -617,6 +619,7 @@ test('Phase 2D end-to-end: Project Main + Worker + Verifier + real Python Core (
   assert.equal(verifierSelection.toolNames.includes('math_subgoal'), false, 'Verifier must stay isolated');
   assert.equal(verifierSelection.toolNames.includes('fact_get'), false, 'Verifier must stay isolated');
   assert.equal(verifierSelection.toolNames.includes('fact_search'), false, 'Verifier must stay isolated');
+  for (const name of mainGraphTools) assert.equal(verifierSelection.toolNames.includes(name), false, `Verifier must NOT receive ${name}`);
   assert.match(sent.get(verifierSession.sessionId).text, /^Project glossary path: .*\/shared\/fact_graph\/glossary\.json\nCanonical predecessor paths:/m);
 
   // Verifier calling graph_neighbors, fact_graph_map, or fact_get is denied
@@ -649,6 +652,36 @@ test('Phase 2D end-to-end: Project Main + Worker + Verifier + real Python Core (
   const mainFactMissing = await available.get('fact_get').execute({ fact_id: '0'.repeat(16), context: mainContext });
   assert.equal(mainFactMissing.isError, true);
   assert.equal(mainFactMissing.details.error.code, 'FACT_NOT_FOUND');
+
+  // Exercise Main's reversible graph operations before F1 becomes a solved subgoal's witness.
+  const frontier = good(await available.get('fact_frontier').execute({ context: mainContext }));
+  assert.deepEqual(frontier.frontier.map(f => f.fact_id), [factId]);
+  assert.equal(frontier.frontier[0].closure_size, 1);
+  const closure = good(await available.get('fact_closure').execute({ fact_ids: [factId], context: mainContext }));
+  assert.deepEqual(closure.closure, [factId]);
+  const diff = good(await available.get('fact_diff').execute({ left: [factId], right: [factId], context: mainContext }));
+  assert.deepEqual(diff.shared, [factId]);
+  assert.deepEqual(diff.left_only, []);
+  assert.deepEqual(diff.right_only, []);
+
+  const preview = good(await available.get('fact_prune_preview').execute({ fact_ids: [factId], context: mainContext }));
+  assert.deepEqual(preview.prunable, [factId]);
+  const pruned = good(await available.get('fact_prune').execute({
+    fact_ids: preview.prunable, reason: 'Set aside the base estimate', context: mainContext,
+  }));
+  assert.deepEqual(pruned.pruned, [factId]);
+  const prunedMap = good(await available.get('fact_graph_map').execute({ context: mainContext }));
+  assert.deepEqual(prunedMap.facts, []);
+  const archive = good(await available.get('fact_pruned_search').execute({ query: 'base estimate', context: mainContext }));
+  assert.deepEqual(archive.results.map(f => f.fact_id), [factId]);
+  assert.equal(archive.results[0].restorable, true);
+  assert.deepEqual(archive.results[0].restore_requires, []);
+  const restored = good(await available.get('fact_unprune').execute({
+    fact_ids: [factId], reason: 'Use the base estimate for sg-step-1', context: mainContext,
+  }));
+  assert.deepEqual(restored.unpruned, [factId]);
+  const restoredMap = good(await available.get('fact_graph_map').execute({ context: mainContext }));
+  assert.deepEqual(restoredMap.facts.map(f => f.fact_id), [factId]);
 
   const solved = good(await available.get('math_subgoal').execute({
     action: 'solve', subgoalId: 'sg-step-1', factIds: [factId], context: mainContext,

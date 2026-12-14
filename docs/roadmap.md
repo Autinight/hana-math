@@ -1,6 +1,10 @@
 # 路线图
 
-当前基线：`hana-math v1.0.29`（**第 10 角色精炼主编 `refiner` + `Main` 自主图运算与剪枝闭环（`fact_frontier`/`fact_closure`/`fact_diff`/`fact_prune_preview`/`fact_prune`/`fact_pruned_search`/`fact_unprune`）+ Paper Studio `authorize_proposal` 自动召唤 `refiner` + 研究看板 100% 纯只读与 `correct/wrong/pruned` 概览统计 + 全量 Agent 编排**，修复事实图 `[hidden]` 抽屉样式泄漏，补齐 `manage_proof_artifact` 与 `decide_refinement_review` 创建者专属工具；**Project Succession & Derivation v1.1 Frozen 全部收官**：Phase 1 `f79e50c`、Phase 2 `533c217`、Phase 3 `46d5cc5`、Phase 4 `93d7832` 全部独立终验冻结；Agent 接口工程重构 v1.1 Wave 1 `0ef64e7`、Wave 2 `f720878`、Wave 3A `9ff31a8` 全部收口冻结；Proof Management & Refinement v2.2 Frozen Phase 1–4、原生化零上游绑定、全角色契约精简、零报错工具归一化与 GPT 严格 Schema 兼容、`math_project_main` 最小权限隔离、`math_worker_handoff` 主动交卷秒停 + Main 三级事件唤醒、`configure_workers` 在线扩槽与自定义 `workerLabels`、Explorer 30 分钟默认超时与全视野只读参谋、10 角色 HanaAgent 专属头像、`subgoal` 动态演进与隔离下钻、Paper Studio 2.0 均已落地）。
+当前基线：`hana-math v1.0.32`。暂停 Goal 后，已在运行的 Worker 继续工作，结束且核验、写入和资源清理均已确认时自动结清。重启恢复时按需只读核对旧记录，证据不足时仍阻止恢复。Main 不再提供 `recheck` 和 `reconcile_runs`，异常修复保留在 `math_project`。
+
+沿用 v1.0.31 的研究看板布局、Hana 主题与独立论文工作室，以及 v1.0.30 对 Main 七项事实图工具运行时注册的修复。换代提交后，旧代际仍可查询事实图、预览剪枝和正式纠错，但不能执行剪枝或恢复已剪枝的事实。
+
+已落地能力（**第 10 角色精炼主编 `refiner` + `Main` 自主图运算与剪枝闭环（`fact_frontier`/`fact_closure`/`fact_diff`/`fact_prune_preview`/`fact_prune`/`fact_pruned_search`/`fact_unprune`）+ Paper Studio `authorize_proposal` 自动召唤 `refiner` + 研究看板 100% 纯只读与 `correct/wrong/pruned` 概览统计 + 全量 Agent 编排**，修复事实图 `[hidden]` 抽屉样式泄漏，补齐 `manage_proof_artifact` 与 `decide_refinement_review` 创建者专属工具；**Project Succession & Derivation v1.1 Frozen 全部收官**：Phase 1 `f79e50c`、Phase 2 `533c217`、Phase 3 `46d5cc5`、Phase 4 `93d7832` 全部独立终验冻结；Agent 接口工程重构 v1.1 Wave 1 `0ef64e7`、Wave 2 `f720878`、Wave 3A `9ff31a8` 全部收口冻结；Proof Management & Refinement v2.2 Frozen Phase 1–4、原生化零上游绑定、全角色契约精简、零报错工具归一化与 GPT 严格 Schema 兼容、`math_project_main` 最小权限隔离、`math_worker_handoff` 主动交卷秒停 + Main 三级事件唤醒、`configure_workers` 在线扩槽与自定义 `workerLabels`、Explorer 30 分钟默认超时与全视野只读参谋、10 角色 HanaAgent 专属头像、`subgoal` 动态演进与隔离下钻、Paper Studio 2.0 均已落地）。
 
 ## 远期规划（待排期）
 

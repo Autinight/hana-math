@@ -18,17 +18,17 @@ const el = (tag, cls, txt) => {
 };
 
 const TASK_STATUS_META = Object.freeze({
-  draft: { cls: 'pr-status-muted', label: '草稿 (draft)' },
-  ready: { cls: 'pr-status-info', label: '就绪 (ready)' },
-  running: { cls: 'pr-status-run', label: '精炼中 (running)' },
-  paused: { cls: 'pr-status-warn', label: '已暂停 (paused)' },
-  validating: { cls: 'pr-status-run', label: '验证中 (validating)' },
-  review_ready: { cls: 'pr-status-review', label: '待审核 (review_ready)' },
-  merged: { cls: 'pr-status-ok', label: '已合并 (merged)' },
+  draft: { cls: 'pr-status-muted', label: '草稿' },
+  ready: { cls: 'pr-status-info', label: '就绪' },
+  running: { cls: 'pr-status-run', label: '精炼中' },
+  paused: { cls: 'pr-status-warn', label: '已暂停' },
+  validating: { cls: 'pr-status-run', label: '验证中' },
+  review_ready: { cls: 'pr-status-review', label: '待审核' },
+  merged: { cls: 'pr-status-ok', label: '已合并' },
   saved_alternative: { cls: 'pr-status-alt', label: '已保存替代证明' },
-  abandoned: { cls: 'pr-status-muted', label: '已放弃 (abandoned)' },
-  blocked: { cls: 'pr-status-warn', label: '已阻塞 (blocked)' },
-  failed: { cls: 'pr-status-revoke', label: '失败 (failed)' },
+  abandoned: { cls: 'pr-status-muted', label: '已放弃' },
+  blocked: { cls: 'pr-status-warn', label: '已阻塞' },
+  failed: { cls: 'pr-status-revoke', label: '失败' },
 });
 
 const BRANCH_STATUS_META = Object.freeze({
@@ -198,7 +198,7 @@ export function createProofRefinementController({
 
     const isOverlayActive = state.activeOverlayTaskId === task.taskId;
     const overlayBtn = el('button', `pa-btn${isOverlayActive ? ' is-active' : ''}`,
-      isOverlayActive ? '✓ 已在 Refinement Graph 叠加' : '在 Refinement Graph 查看差异');
+      isOverlayActive ? '取消差异叠加' : '在事实图上叠加差异');
     overlayBtn.type = 'button';
     overlayBtn.dataset.action = 'toggle-refinement-overlay';
     overlayBtn.onclick = () => {
@@ -219,9 +219,9 @@ export function createProofRefinementController({
       ['闭包事实数', `${m.baseFactCount ?? 0} → ${m.candidateFactCount ?? 0} (${signedDelta(m.factDelta)})`],
       ['最大依赖深度', `${m.baseMaxDepth ?? 0} → ${m.candidateMaxDepth ?? 0} (${signedDelta(m.depthDelta)})`],
       ['外部定理/引用', `${m.baseExternalRefCount ?? 0} → ${m.candidateExternalRefCount ?? 0} (${signedDelta(m.externalRefDelta)})`],
-      ['新增事实 (Added)', String(m.addedCount ?? diff.structural?.added?.length ?? 0)],
-      ['自然退出新版闭包 (Pruned)', String(m.prunedCount ?? diff.prunePreview?.prunedCount ?? 0)],
-      ['替代 / 重连 (Replaced / Rewired)', `${m.replacedCount ?? 0} / ${m.rewiredCount ?? 0}`],
+      ['新增事实', String(m.addedCount ?? diff.structural?.added?.length ?? 0)],
+      ['自然退出新版闭包', String(m.prunedCount ?? diff.prunePreview?.prunedCount ?? 0)],
+      ['替代 / 重连', `${m.replacedCount ?? 0} / ${m.rewiredCount ?? 0}`],
     ];
     for (const [label, value] of metricRows) {
       const tr = document.createElement('tr');
@@ -263,14 +263,14 @@ export function createProofRefinementController({
       ]
       : [];
     const catList = [
-      ['新增事实 (Added)', cats.added, 'pr-chip-added'],
-      ['保留事实 (Retained)', cats.retained, 'pr-chip-retained'],
-      ['自然退出闭包 (Pruned)', cats.pruned, 'pr-chip-pruned'],
-      ['显式引入 (Imported)', cats.imported, 'pr-chip-imported'],
-      ['替代映射 (Replaced)', cats.replaced, 'pr-chip-replaced'],
-      ['依赖重连 (Rewired)', cats.rewired, 'pr-chip-rewired'],
-      ['新增边 (Added Edges)', cats.addedEdges, 'pr-chip-added'],
-      ['移除边 (Removed Edges)', cats.removedEdges, 'pr-chip-pruned'],
+      ['新增事实', cats.added, 'pr-chip-added'],
+      ['保留事实', cats.retained, 'pr-chip-retained'],
+      ['自然退出闭包', cats.pruned, 'pr-chip-pruned'],
+      ['显式引入', cats.imported, 'pr-chip-imported'],
+      ['替代映射', cats.replaced, 'pr-chip-replaced'],
+      ['依赖重连', cats.rewired, 'pr-chip-rewired'],
+      ['新增边', cats.addedEdges, 'pr-chip-added'],
+      ['移除边', cats.removedEdges, 'pr-chip-pruned'],
       ['外部依赖变化', extDeps, 'pr-chip-muted'],
     ];
     const catWrap = el('div', 'pr-diff-cats');
@@ -331,7 +331,7 @@ export function createProofRefinementController({
     hostEl.replaceChildren();
 
     const head = el('div', 'pa-head');
-    head.appendChild(el('div', 'pa-title', 'Proof Refinement · 证明精炼'));
+    head.appendChild(el('div', 'pa-title', '证明精炼'));
     const refreshBtn = el('button', 'pa-btn pa-btn-ghost', state.loading ? '刷新中…' : '刷新');
     refreshBtn.type = 'button';
     refreshBtn.disabled = state.loading;
@@ -422,7 +422,9 @@ export function createProofRefinementController({
         tidCode.dataset.taskId = task.taskId;
         tHead.appendChild(tidCode);
         tHead.appendChild(el('span', 'pa-badge pa-badge-muted', task.type));
-        tHead.appendChild(el('span', `pa-badge ${tMeta.cls}`, tMeta.label));
+        const statusBadge = el('span', `pa-badge ${tMeta.cls}`, tMeta.label);
+        statusBadge.title = task.status;
+        tHead.appendChild(statusBadge);
         tBox.appendChild(tHead);
         if (task.objective) {
           const tObjEl = el('div', 'pr-task-obj');

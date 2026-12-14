@@ -12,7 +12,7 @@ async function fixture(t) {
   const method = (name, result = {}) => async (...args) => { calls.push([name, ...args]); return result; };
   const research = Object.fromEntries(['run', 'status', 'setupStatus', 'setToolMode', 'result', 'stop', 'invoke', 'recordSubmissionInputRejection']
     .map(name => [name, method(`research.${name}`)]));
-  const projects = Object.fromEntries(['create', 'list', 'status', 'assign', 'start', 'stop', 'result', 'invoke', 'goal', 'mainGoal', 'operatorSave', 'reconcileRuns', 'resumeSetup']
+  const projects = Object.fromEntries(['create', 'list', 'status', 'assign', 'start', 'stop', 'result', 'invoke', 'goal', 'mainGoal', 'operatorSave', 'recheck', 'reconcileRuns', 'resumeSetup']
     .map(name => [name, method(`project.${name}`)]));
   projects.handles = method('project.handles', true);
   const registration = await registerMathResearch({ dataDir: normalize(tmpdir()), tools: { async register(tool) {
@@ -63,11 +63,32 @@ test('writes discard only neutral extras and preserve fields used by the action'
   }
 });
 
+test('Main rejects complete recovery requests without suggesting them; math_project retains the external route', async t => {
+  const { tools, calls, execute } = await fixture(t);
+  for (const [action, method, args] of [
+    ['recheck', 'project.recheck', { projectId: PROJECT, workerId: 'worker-1', runId: RUN }],
+    ['reconcile_runs', 'project.reconcileRuns', { projectId: PROJECT, mode: 'inspect' }],
+    ['reconcile_runs', 'project.reconcileRuns', { projectId: PROJECT, mode: 'apply', runIds: [RUN] }],
+  ]) {
+    const before = calls.length;
+    const denied = await execute('math_project_main', { action, ...args });
+    assert.equal(denied.isError, true);
+    assert.equal(denied.details.error.code, 'RESEARCH_TOOL_INVALID_INPUT');
+    assert.equal(denied.details.error.example.action, 'status');
+    assert.doesNotMatch(JSON.stringify(denied.details.error), /recheck|reconcile_runs|runIds?|"mode"/);
+    assert.equal(calls.length, before);
+    assert.ok(tools.get('math_project').parameters.properties.action.enum.includes(action));
+    assert.equal((await execute('math_project', { action, ...args })).isError, false);
+    assert.deepEqual(calls.at(-1), [method, args, context]);
+  }
+});
+
 test('unknown keys, missing requirements, and explicit scope or write conflicts fail before dispatch', async t => {
   const { calls, execute } = await fixture(t);
   for (const [name, input] of [
     ['math_research', { action: 'status', runId: RUN, workerId: null }],
     ['math_project', { action: 'status', projectId: PROJECT, callToken: '' }],
+    ...['runId', 'runIds', 'mode', 'run_id', 'run_ids'].map(field => ['math_project_main', { action: 'status', projectId: PROJECT, [field]: null }]),
     ['math_subgoal', { action: 'list', parentSubgoalId: null }],
     ['math_goal', { action: 'status', projectId: PROJECT, workerId: null }],
     ['math_research', { action: 'status', problem: 'Not a runId' }],

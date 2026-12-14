@@ -18,7 +18,7 @@ Proof Refinement 用于在**不修改原 Goal、不污染原 Global Memory、不
 
 1. **确认项目处于非活跃态**：定向精炼（`start_refinement` / Paper Studio `authorize_proposal`）要求目标项目的原 Goal 处于 `paused` / `completed` / `stopped` 状态；若仍为 `active`，先按 `research-diagnostics` Skill 暂停原 Goal（`math_goal` 的 `pause` 动作）。
 2. **确定基线 Proof Artifact**：默认使用项目 Canonical Proof Artifact，或显式指定有效基线 `baseArtifactId`（支持 $\ge 4$ 字符唯一短 ID）。若项目尚无 Canonical Artifact，向用户展示有效候选并确认。
-3. **重启后安全历史核对**：若应用重启后存在未确认历史运行，高层工具 `start_refinement` 会在召唤 `refiner` 前先只读执行 `reconcile_runs(mode: "inspect")`，仅当所有历史运行均已安全终结（`allSettled: true`）时自动 `apply`；若仍有未终结运行，立即返回 `WORKFLOW_USER_DECISION_REQUIRED` 交由用户拍板，绝不静默中止活跃任务。
+3. **等待正在运行的 Worker 结束**：暂停 Goal 不会主动停止 Worker。运行结束且证据充分后，系统自动结清。重启恢复时，系统按需只读核对历史记录。若仍有阻塞，按 `research-diagnostics` 查看状态并报告缺失的证据，不要盲目中止任务或改写未决结果。
 4. **召唤精炼主编（`refiner`）并创建隔离精炼分支**：在创建者对话中调用 `start_refinement`（建议始终传入 `idempotencyKey`）或授权 Paper Studio 精炼提案 `math_paper(authorize_proposal, authorized: true)`，后端会原子创建分支与任务、写入 `REFINEMENT_BRIEF.md` 并启动首页可见的 `refiner` 会话。
 5. **精炼任务与数学约束**：选定精炼类型 `replace` / `bypass` / `consolidate` / `rebuild`；`refiner` 可按需通过 `math_proof_refinement`（`task_create`）补充 `forbidFactIds` / `preserveFactIds` / `preferredMethods` / `excludedMethods` 或轮次预算。
 6. **分层上下文阅读（L0–L4）**：精炼分支默认只暴露基线闭包内的事实，`refiner` 可通过 `math_proof_refinement` 的 `context_layer` 按需读取 `L0`–`L4`，避免将原项目上百条无关事实灌入上下文。

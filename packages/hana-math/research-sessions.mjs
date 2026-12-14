@@ -73,6 +73,30 @@ async function bounded(promise) {
   try { return await Promise.race([promise, new Promise((_, reject) => { timer = setTimeout(() => reject(failure('CONTROL_TIMEOUT')), CONTROL_MS); })]); }
   finally { clearTimeout(timer); }
 }
+function checkSessionIdentity(session, record, allowArchived = false) {
+  check((session.lifecycle === 'active' || allowArchived && session.lifecycle === 'archived')
+    && session.agentId === record.agentId && session.cwd === record.cwd
+    && (record.kind === undefined || session.kind === record.kind), 'STOP_SESSION_MISMATCH');
+}
+async function checkSessionIdle(sdk, sessionId) {
+  const context = ok(await bounded(Promise.resolve().then(() => sdk.sessions.context({ sessionId }))));
+  check(context.sessionId === sessionId && context.isStreaming === false && context.isCompacting === false
+    && (context.pendingMessageCount === 0 || context.pendingMessageCount === null && context.systemPrompt === null && context.model === null), 'SESSION_NOT_IDLE');
+}
+// Observe only. An idle context is not an abort receipt or a substitute for a send receipt.
+export async function verifyResearchSessionIdle(sdk, record, { unlisted }) {
+  let session;
+  try { session = await readResearchSessionInfo(sdk, { sessionId: record.sessionId }); }
+  catch (error) {
+    // Retired sessions can disappear after a round. A null/malformed response
+    // or a list/get disagreement is not a positive deletion observation.
+    if (unlisted && ['SESSION_NOT_FOUND', 'NOT_FOUND'].includes(error?.code)) return;
+    throw error;
+  }
+  checkSessionIdentity(session, record, true);
+  check(session.path === record.sessionPath, 'STOP_SESSION_MISMATCH');
+  if (session.lifecycle !== 'archived') await checkSessionIdle(sdk, record.sessionId);
+}
 /** Shared stop gate for live handles and crash recovery. Identity is re-read from
  * the host; an idle observation is never a receipt for an unknown/pending send. */
 export async function confirmResearchSessionStop(sdk, record, { allowUnconfirmedSend = false, allowMissingSession = false } = {}) {
@@ -91,8 +115,7 @@ export async function confirmResearchSessionStop(sdk, record, { allowUnconfirmed
     && session.agentId === record.agentId && (record.kind === undefined || session.kind === record.kind)) {
     return { abortOutcome: 'idle-confirmed', sessionPath: session.path ?? record.sessionPath ?? null };
   }
-  check(session.lifecycle === 'active' && session.agentId === record.agentId && session.cwd === record.cwd
-    && (record.kind === undefined || session.kind === record.kind), 'STOP_SESSION_MISMATCH');
+  checkSessionIdentity(session, record);
   const receipt = ok(await bounded(Promise.resolve().then(() => sdk.sessions.abort({ sessionId, reason: 'Hana Math research round ended' }))));
   check(typeof receipt.aborted === 'boolean' && (!receipt.sessionId || receipt.sessionId === sessionId)
     && (!receipt.sessionRef || (receipt.sessionRef.sessionId === sessionId && receipt.sessionRef.sessionPath === session.path)), 'ABORT_UNCONFIRMED');
@@ -100,9 +123,7 @@ export async function confirmResearchSessionStop(sdk, record, { allowUnconfirmed
   if (receipt.aborted) return { abortOutcome: 'aborted', sessionPath: session.path };
   const sendState = record.sendState ?? (record.state === 'completed' && record.modelStopReason === 'stop' ? 'accepted' : 'unconfirmed');
   if (!allowUnconfirmedSend) check(['not-sent', 'rejected', 'accepted'].includes(sendState), 'SEND_UNCONFIRMED');
-  const context = ok(await bounded(Promise.resolve().then(() => sdk.sessions.context({ sessionId }))));
-  check(context.sessionId === sessionId && context.isStreaming === false && context.isCompacting === false
-    && (context.pendingMessageCount === 0 || context.pendingMessageCount === null && context.systemPrompt === null && context.model === null), 'SESSION_NOT_IDLE');
+  await checkSessionIdle(sdk, sessionId);
   if (!allowUnconfirmedSend) check(!record.sendPending && record.sendState !== 'unconfirmed', 'SEND_UNCONFIRMED');
   return { abortOutcome: 'idle-confirmed', sessionPath: session.path };
 }

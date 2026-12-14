@@ -23,7 +23,12 @@ protocol.registerSchemesAsPrivileged([{ scheme, privileges: { standard: true, se
 const appRoute = '/api/apps/hana-math';
 const fakeSession = 'synthetic-isolated-page-session';
 const report = { ok: false, scope: 'Isolated Electron running the actual workspace entry and bundled SDK; only same-origin route replies are simulated. Not Host acceptance.',
-  runtime: { electron: process.versions.electron, chromium: process.versions.chrome }, assertions: [], evidence: {}, requests: [], routeErrors: [], outsideRequests: [], consoleErrors: [] };
+  runtime: { electron: process.versions.electron, chromium: process.versions.chrome }, assertions: [], evidence: {}, requests: [], sideReads: [], routeErrors: [], outsideRequests: [], consoleErrors: [] };
+const sidePayloads = new Map([
+  ['/api/project-lineage', { historicalGenerations: [], isSuperseded: false, derivedFrom: null, seedReviewAlerts: { pendingCount: 0, alerts: [] } }],
+  ['/api/proof-artifacts', { canonicalArtifactId: null, families: {}, artifacts: [] }],
+  ['/api/proof-refinement', { canRefine: false, branches: [], tasks: [] }],
+]);
 const data = { project: 'fixture-A', revision: 1, channelGrowth: false, unavailable: false };
 let discoveryStatus, overviewStatus, rotateAfterOverview, holdOverview;
 const proofIds = ['0123456789000001', '0123456789000002'];
@@ -60,14 +65,25 @@ async function clickSelector(selector) {
     return {x: x + width/2, y: y + height/2};
   }, selector));
 }
+async function assertActiveChannel(kind, label) {
+  assert.deepEqual(await evaluate(() => {
+    const active = document.querySelector('#mem-subtabs .active');
+    return [active.title, active.firstChild.textContent];
+  }), [kind, label]);
+}
 async function clickFact() {
-  const point = await until(() => {
+  // Wait for the force layout and initial resize to settle before the real pointer click.
+  const point = await until(async () => {
     const host = document.querySelector('#graph'), chart = echarts.getInstanceByDom(host);
     const item = chart?.getModel().getSeriesByIndex(0).getData().getItemGraphicEl(0);
     if (!item) return false;
-    const r = item.getBoundingRect(), bounds = host.getBoundingClientRect();
-    const [x, y] = item.transformCoordToGlobal(r.x + r.width/2, r.y + r.height/2);
-    if (!Number.isFinite(x) || !Number.isFinite(y)) return false;
+    const r = item.getBoundingRect();
+    const center = () => item.transformCoordToGlobal(r.x + r.width/2, r.y + r.height/2);
+    const [x0, y0] = center();
+    await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+    const [x, y] = center(), bounds = host.getBoundingClientRect();
+    if (!Number.isFinite(x) || !Number.isFinite(y) || Math.hypot(x - x0, y - y0) > 1) return false;
+    if (!chart.getZr().handler.findHover(x, y).target) return false;
     return { x: x + bounds.x, y: y + bounds.y };
   }, 'graph contains a real interactive node');
   await click(point);
@@ -98,13 +114,23 @@ async function openWindow(route = '/dashboard/workspace.html') {
 function monitorResponse(request, url) {
   const sub = url.pathname.slice(`${appRoute}/routes/workspace-monitor`.length);
   const generation = request.headers.get('x-hana-math-monitor-generation');
-  report.requests.push({ sub, generation, method: request.method, at: performance.now() });
+  // Panel reads use the surface session only; they must never stand in for a scoped poll.
+  const side = sidePayloads.get(sub);
+  const log = side ? report.sideReads : report.requests;
+  log.push({ sub, generation, method: request.method, at: performance.now() });
   try {
     assert.equal(request.method, 'GET');
     assert.equal(request.body, null);
     assert.equal(url.search, '');
     assert.equal(request.headers.get('x-hana-app-surface-session'), fakeSession);
     assert.equal(request.headers.get('x-hana-document-binding'), null);
+    if (side) {
+      assert.equal(generation, null);
+      const headers = [...request.headers.keys()].filter(key => key.startsWith('x-') || ['authorization', 'cookie'].includes(key));
+      assert.deepEqual(headers, ['x-hana-app-surface-session']);
+      assert.ok(data.project && !data.unavailable, `Unexpected panel read without a project: ${sub}`);
+      return Response.json({ projectId: data.project, ...side });
+    }
     if (proofFixture) {
       const appHeaders = [...request.headers.keys()].filter(key => key.startsWith('x-hana-') || ['authorization', 'cookie'].includes(key)).sort();
       assert.deepEqual(appHeaders, ['x-hana-app-surface-session', ...(sub === '/current' ? [] : ['x-hana-math-monitor-generation'])]);
@@ -197,6 +223,7 @@ async function verificationProof() {
   async function memory() {
     await tab('memory');
     await until(() => document.querySelector('#tab-memory.active #mem-list .entry')?.textContent.includes('Checked second fact'), 'verification entries loaded');
+    await assertActiveChannel('verification', '核验记录');
   }
   async function openProof() {
     const point = await evaluate(prefix => {
@@ -215,9 +242,9 @@ async function verificationProof() {
     const arrival = new Promise(resolve => { started = resolve; });
     const waitForRelease = new Promise(resolve => { release = resolve; });
     proofReply = { label, ...options, started, wait:waitForRelease };
-    return { release, async arrived() {
+    return { release, async arrived(timeout = 3000) {
       const timer = new AbortController();
-      try { return await Promise.race([arrival, wait(3000, null, { signal:timer.signal }).then(() => null)]); }
+      try { return await Promise.race([arrival, wait(timeout, null, { signal:timer.signal }).then(() => null)]); }
       finally { timer.abort(); }
     } };
   }
@@ -245,7 +272,7 @@ async function verificationProof() {
   await openWindow();
   await until(() => document.querySelector('#ov-cards .v')?.textContent === '1', 'workspace startup');
   await tab('graph');
-  await until(() => document.querySelector('#graph-stat').textContent.startsWith('1 facts'), 'initial node cached');
+  await until(() => document.querySelector('#graph-stat').textContent.startsWith('1 条事实'), 'initial node cached');
   // Prime the unrelated selection through the existing chart click event. The
   // moving force-layout symbol isn't pixel-stable in the hidden window. The
   // verification action below always uses an actual Electron pointer click.
@@ -266,8 +293,8 @@ async function verificationProof() {
   proofInitialSingle = false;
   await tab('overview');
   await tab('graph');
-  await until(() => document.querySelector('#graph-stat').textContent.startsWith('2 facts'), 'cache both nodes with colliding short IDs');
-  assert.deepEqual((await detail()).sections, [['Statement', 'cached statement 1'], ['Proof', 'cached proof 1']]);
+  await until(() => document.querySelector('#graph-stat').textContent.startsWith('2 条事实'), 'cache both nodes with colliding short IDs');
+  assert.deepEqual((await detail()).sections, [['陈述', 'cached statement 1'], ['证明', 'cached proof 1']]);
   await memory();
   const beforeNoId = report.requests.length;
   const noId = await evaluate(() => {
@@ -295,7 +322,7 @@ async function verificationProof() {
   } finally { success.release(); }
   await until(id => document.querySelector('#tab-graph.active #fact-detail .fid')?.textContent === id, 'fresh graph opens the exact second ID', 4000, proofIds[1]);
   const fresh = await detail();
-  assert.deepEqual(fresh, { tab:'graph', id:proofIds[1], sections:[['Statement', 'fresh statement 2'], ['Proof', 'fresh proof 2']] });
+  assert.deepEqual(fresh, { tab:'graph', id:proofIds[1], sections:[['陈述', 'fresh statement 2'], ['证明', 'fresh proof 2']] });
   assert.ok(await evaluate(() => {
     const proof = document.querySelector('#fact-detail .math:last-of-type');
     return proof.getClientRects().length > 0 && getComputedStyle(proof).visibility === 'visible';
@@ -333,10 +360,25 @@ async function verificationProof() {
     }
     assert.fail(`no independently read and rechecked graph for ${generation}`);
   }
-  const graphCount = count => until(count => document.querySelector('#tab-graph.active #graph-stat')?.textContent.startsWith(`${count} facts`), `graph with ${count} facts`, 5000, count);
+  const graphCount = count => until(count => document.querySelector('#tab-graph.active #graph-stat')?.textContent.startsWith(`${count} 条事实`), `graph with ${count} facts`, 5000, count);
   await negative('Revoked ID is missing even when the same prefix remains', { missing:true }, null, () => graphCount(1));
-  await negative('Unreadable graph (HTTP 409) never opens cached data', { status:409 }, null,
-    () => until(() => document.querySelector('#landing-state').dataset.monitorState === 'unavailable', 'unreadable graph signaled'));
+  // An ordinary conflict retries twice before withdrawing a previously confirmed view.
+  const beforeConflict = report.requests.length;
+  await negative('Unreadable graph (HTTP 409) never opens cached data', { status:409 }, null, async () => {
+    for (let i = 1; i <= 2; i++) {
+      const retry = holdGraph(`conflict retry ${i}`, { status:409 });
+      try {
+        const issued = await retry.arrived(11500);
+        assert.equal(issued?.generation, activeGeneration());
+        assert.equal(issued.status, 409);
+        assert.match(await evaluate(() => document.querySelector('#landing-state').textContent), /刷新暂未完成，稍后重试/);
+        await noProof(`conflict retry ${i} cannot publish a proof`);
+      } finally { retry.release(); }
+    }
+    await until(() => document.querySelector('#landing-state').dataset.monitorState === 'unavailable', 'unreadable graph signaled');
+    assert.deepEqual(report.requests.slice(beforeConflict).filter(r => r.sub === '/api/factgraph').map(r => r.status), [409, 409, 409]);
+    assert.equal(await evaluate(() => document.querySelector('#project-badge').textContent), '');
+  });
 
   for (const change of ['different-project', 'same-project-new-generation']) {
     let start;
@@ -380,7 +422,7 @@ async function verificationProof() {
     assert.deepEqual(await observedProofIds(), []);
   } finally { unchanged.release(); }
   await until(id => document.querySelector('#tab-graph.active #fact-detail .fid')?.textContent === id, 'fresh byte-identical graph still opens the selected proof', 4000, proofIds[1]);
-  assert.deepEqual(await detail(), { tab:'graph', id:proofIds[1], sections:[['Statement', 'ordinary-return statement 2'], ['Proof', 'ordinary-return proof 2']] });
+  assert.deepEqual(await detail(), { tab:'graph', id:proofIds[1], sections:[['陈述', 'ordinary-return statement 2'], ['证明', 'ordinary-return proof 2']] });
   passed('A freshly rechecked byte-identical graph still opens the requested proof');
   assert.deepEqual(report.outsideRequests, []);
   assert.deepEqual(report.routeErrors, []);
@@ -429,6 +471,7 @@ async function terminalSnapshotFlow() {
   passed('Reopened page reads terminal one independently');
   await openTab('memory');
   await until(() => !!document.querySelector('#mem-list .entry .fid'), 'terminal verification log');
+  await assertActiveChannel('verification', '核验记录');
   await clickSelector('#mem-list .entry .fid');
   await until(id => document.querySelector('#tab-graph.active #fact-detail .fid')?.textContent === id, 'terminal full-ID proof jump', 4000, proofIds[1]);
   const detail = await capture('terminal-proof');
@@ -441,10 +484,22 @@ async function terminalSnapshotFlow() {
   await until(() => document.querySelector('#landing-state').dataset.monitorState === 'active'
     && document.querySelector('#project-badge').textContent === 'fixture-B', 'active choice replaces terminal', 11500);
   const active = await capture('active-replacement');
-  assert.equal(active.tab, 'graph'); assert.match(active.graph, /^2 facts/); assert.doesNotMatch(active.proof, /terminal|0123456789000002/);
+  assert.equal(active.tab, 'graph'); assert.match(active.graph, /^2 条事实/); assert.doesNotMatch(active.proof, /terminal|0123456789000002/);
   assert.equal((await header()).note, '');
   assert.ok(report.requests.slice(replacement).some(row => row.sub === '/api/factgraph' && row.generation === activeGeneration()));
-  data.unavailable = true; await state('unavailable');
+  const beforeLoss = report.requests.length;
+  data.unavailable = true;
+  for (let attempt = 1; attempt <= 2; attempt++) {
+    const deadline = performance.now() + 11500;
+    while (report.requests.length < beforeLoss + attempt && performance.now() < deadline) await wait(40);
+    assert.equal(report.requests.length, beforeLoss + attempt);
+    await until(() => document.querySelector('#landing-state').textContent.includes('正在重试同步'), `retry ${attempt}`);
+    const shown = await header();
+    assert.equal(shown.badge, 'fixture-B');
+    assert.equal(shown.note, '');
+  }
+  await state('unavailable');
+  assert.deepEqual(report.requests.slice(beforeLoss).map(r => r.sub), ['/current', '/current', '/current']);
   const revoked = await capture('unavailable');
   assert.deepEqual([revoked.tab, revoked.badge, revoked.overview, revoked.graph, revoked.channels, revoked.memory], ['graph', '', '', '', '', '']);
   assert.doesNotMatch(revoked.proof, /terminal|active replacement|0123456789000002/);
@@ -495,18 +550,20 @@ async function run() {
     while (report.requests.length < 2 && performance.now() < limit) await wait(40);
     assert.deepEqual(report.requests.map(row => row.sub), ['/current', '/current']);
     await frames();
-    await refused('发现 GET：HTTP 403（请求被拒绝）');
-    passed('下一轮 200 unavailable 未覆盖首错');
+    await refused('发现 GET：HTTP 200：服务返回不可用');
+    passed('新的发现结果替换上一轮拒绝原因，项目数据仍为空');
     data.unavailable = false; data.project = null;
     const idle = await observed('idle', '当前没有正在推进的研究');
     assert.equal(idle.badge, ''); assert.equal(idle.count, 0);
-    passed('空闲恢复原文案并清除首错', idle);
+    assert.ok(await evaluate(() => document.querySelector('.workspace-empty').checkVisibility()));
+    passed('空闲恢复原文案并清除错误，显示等待项目提示', idle);
     data.project = 'fixture-A'; overviewStatus = 409;
     await refused('业务读取：HTTP 409（读取未获确认）');
     assert.deepEqual(report.requests.map(row => row.sub), ['/current', '/current', '/current', '/current', '/api/overview']);
     overviewStatus = null;
     const result = await observed('active', '正在跟踪研究');
     assert.equal(result.badge, 'fixture-A'); assert.ok(result.count > 0);
+    assert.equal(await evaluate(() => document.querySelector('.workspace-empty').checkVisibility()), false);
     passed('正常响应自动恢复原文案和面板', result);
     const start = report.requests.length;
     rotateAfterOverview = 'fixture-B';
@@ -536,7 +593,7 @@ async function run() {
     await openWindow();
     await until(() => document.querySelector('#ov-cards .v')?.textContent === '1', 'subproject workspace overview populated');
     await clickSelector('[data-tab="graph"]');
-    await until(() => document.querySelector('#graph-stat').textContent.startsWith('2 facts'), 'subproject mounted seeds graph renders');
+    await until(() => document.querySelector('#graph-stat').textContent.startsWith('2 条事实'), 'subproject mounted seeds graph renders');
     const subGraph = await evaluate(async () => {
       const { repaintDashboardTheme } = await import('./app.js');
       const chart = echarts.getInstanceByDom(document.querySelector('#graph'));
@@ -559,7 +616,7 @@ async function run() {
       };
     });
     assert.equal(subGraph.state, '正在跟踪研究');
-    assert.match(subGraph.tag, /Subproject of project-parent-001 · 1 mounted seed/);
+    assert.equal(subGraph.tag, '父项目 project-parent-001 · 挂载种子事实 1 条');
     assert.match(subGraph.completionPill, /★ 主定理 · 2222222/);
     assert.equal(subGraph.detailCompletionTag, '★ 主定理结果');
     assert.equal(subGraph.detailFid, '2'.repeat(16));
@@ -591,19 +648,20 @@ async function run() {
   passed('Overview refreshes on the normal production cadence without user action', { elapsedMs: performance.now() - overviewUpdatedAt });
   data.revision = 1;
   await clickSelector('[data-tab="graph"]');
-  await until(() => document.querySelector('#graph-stat').textContent.startsWith('1 facts'), 'graph populated');
+  await until(() => document.querySelector('#graph-stat').textContent.startsWith('1 条事实'), 'graph populated');
   await clickFact();
   await until(() => document.querySelector('#fact-detail').textContent.includes('fixture-A proof to keep'), 'graph pointer click displays proof');
   assert.ok(await evaluate(() => getComputedStyle(document.querySelector('#fact-detail .fid')).visibility === 'visible'));
   await capture('A-proof');
   await evaluate(() => { window.firstProof = document.querySelector('#fact-detail .math:last-of-type'); window.firstCanvas = document.querySelector('#graph canvas'); });
   data.revision = 2;
-  await until(() => document.querySelector('#graph-stat').textContent.startsWith('2 facts'), 'same-project graph topology updates', 11500);
+  await until(() => document.querySelector('#graph-stat').textContent.startsWith('2 条事实'), 'same-project graph topology updates', 11500);
   assert.deepEqual(await evaluate(() => ({ proof: firstProof !== null && firstProof.isConnected, canvas: firstCanvas === document.querySelector('#graph canvas'),
     id: document.querySelector('#fact-detail .fid').textContent })), { proof:true, canvas:true, id:'fixture-A-fact' });
   passed('Graph topology refresh preserves the selected existing proof node and canvas');
   await clickSelector('[data-tab="memory"]');
   await until(() => document.querySelector('#mem-list').textContent.includes('fixture-A direction'), 'memory default channel populated');
+  await assertActiveChannel('direction', '研究方向');
   await clickSelector('#mem-subtabs .subtab:nth-child(2)');
   await until(() => document.querySelector('#mem-list .entry-claim')?.textContent.includes('fixture-A obstacle'), 'selection loads the obstacle channel');
   await clickSelector('.entry .more');
@@ -612,12 +670,14 @@ async function run() {
   await evaluate(() => { window.firstBody = document.querySelector('.entry-evidence.open'); });
   data.channelGrowth = true;
   await until(() => document.querySelector('#mem-list').textContent.includes('fixture-A new obstacle'), 'same channel receives appended data', 11500);
+  await assertActiveChannel('obstacle', '障碍');
   assert.deepEqual(await evaluate(() => ({ same: firstBody === document.querySelector('.entry-evidence.open'),
-    active: document.querySelector('#mem-subtabs .active').firstChild.textContent, math: !!firstBody.parentNode.querySelector('.katex') })), { same:true, active:'obstacle', math:true });
+    math: !!firstBody.parentNode.querySelector('.katex') })), { same:true, math:true });
   passed('Channel refresh preserves selected subtab and expanded KaTeX entry DOM');
 
   Object.assign(data, { project:'fixture-B', revision:1, channelGrowth:false });
   await until(() => document.querySelector('#mem-list').textContent.includes('fixture-B direction'), 'B renders after clearing A', 11500);
+  await assertActiveChannel('direction', '研究方向');
   const b = await capture('B-memory');
   assert.equal(b.badge, 'fixture-B'); assert.equal(b.overview, ''); assert.equal(b.graph, ''); assert.doesNotMatch(JSON.stringify(b), /fixture-A/);
   assert.equal(await evaluate(() => echarts.getInstanceByDom(document.querySelector('#graph')) ?? null), null);
@@ -630,10 +690,11 @@ async function run() {
   assert.doesNotMatch(idle.proof, /fixture-[AB]/); assert.equal(idle.state, '当前没有正在推进的研究');
   passed('Rotation and idle clear DOM data from all three panels');
   win.destroy(); win = null;
-  const beforeIdleOpen = report.requests.length;
+  const beforeIdleOpen = report.requests.length, beforeIdleSides = report.sideReads.length;
   await openWindow();
   await until(() => document.querySelector('#landing-state').dataset.monitorState === 'idle', 'opening without a project immediately reports idle');
   assert.deepEqual(report.requests.slice(beforeIdleOpen).map(row => row.sub), ['/current']);
+  assert.equal(report.sideReads.length, beforeIdleSides);
   data.project = 'fixture-B';
   await until(() => document.querySelector('#project-badge').textContent === 'fixture-B', 'idle-open page automatically sees B', 11500);
   await evaluate(() => window.dispatchEvent(new PageTransitionEvent('pagehide', { persisted:true })));
@@ -646,7 +707,7 @@ async function run() {
   passed('Actual close/reopen and persisted-page return do not duplicate monitor startup', resumed);
   win.destroy(); win = null;
 
-  const count = report.requests.length, snapshotId = 'a'.repeat(16);
+  const count = report.requests.length, sideCount = report.sideReads.length, snapshotId = 'a'.repeat(16);
   await openWindow('/dashboard-launcher.html');
   assert.equal(await evaluate(() => !!document.querySelector('#snapshot-file, #new-dashboard')), true);
   const filename = path.join(out, 'isolated.hanamathgraph');
@@ -655,7 +716,7 @@ async function run() {
   const { root } = await win.webContents.debugger.sendCommand('DOM.getDocument');
   const { nodeId } = await win.webContents.debugger.sendCommand('DOM.querySelector', { nodeId:root.nodeId, selector:'#snapshot-file' });
   await win.webContents.debugger.sendCommand('DOM.setFileInputFiles', { nodeId, files:[filename] });
-  await until(() => document.querySelector('#graph-stat').textContent.startsWith('1 facts'), 'legacy snapshot import chart');
+  await until(() => document.querySelector('#graph-stat').textContent.startsWith('1 条事实'), 'legacy snapshot import chart');
   await clickFact();
   await until(() => document.querySelector('#fact-detail .fid')?.textContent === 'aaaaaaaaaaaaaaaa', 'legacy graph still accepts real pointer click');
   const theme = await evaluate(async () => {
@@ -667,6 +728,7 @@ async function run() {
   });
   assert.equal(theme.after, 'rgb(30,80,110)'); assert.notEqual(theme.before, theme.after); assert.equal(theme.proof, snapshotId);
   assert.equal(report.requests.length, count);
+  assert.equal(report.sideReads.length, sideCount);
   passed('Legacy card keeps offline import, graph click and theme repaint without monitor requests', theme);
   assert.deepEqual(report.outsideRequests, []);
   assert.deepEqual(report.routeErrors, []);
@@ -684,4 +746,8 @@ function finish(error) {
   app.exit(error ? 1 : 0);
 }
 const deadline = setTimeout(() => finish(new Error('isolated runtime deadline')), 100000);
-app.whenReady().then(run).then(() => { clearTimeout(deadline); finish(); }, error => { clearTimeout(deadline); finish(error); });
+app.whenReady().then(run).then(() => {
+  const expected = mode === 'diagnostics' ? ['/api/project-lineage'] : [...sidePayloads.keys()];
+  assert.deepEqual(new Set(report.sideReads.map(row => row.sub)), new Set(expected));
+  passed('Observed only the expected read-only panel GETs, separate from scoped monitor polls');
+}).then(() => { clearTimeout(deadline); finish(); }, error => { clearTimeout(deadline); finish(error); });

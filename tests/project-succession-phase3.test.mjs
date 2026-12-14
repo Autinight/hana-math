@@ -170,9 +170,10 @@ async function createPaperServiceForFixture(f, svc) {
   });
 }
 
-async function createFixtureWithRealCore(t) {
+async function createFixtureWithRealCore(t, onSuccessionPhase) {
   let activeDataDir = null;
   const f = await fixture(t, {
+    onSuccessionPhase,
     createCore: () => ({
       async call(binding, operation, args) {
         return dispatchRealCore(activeDataDir, {
@@ -235,12 +236,24 @@ async function setupSeededProject(f, svc, { title = 'Phase 3 Gen 1', problem = '
   };
 }
 
+async function expectPruningReadOnly(svc, gen) {
+  for (const op of ['fact_prune', 'fact_unprune']) {
+    await assert.rejects(svc.invoke(op, { fact_ids: [gen.fidC], reason: 'Archived generation' }, gen.mainCtx),
+      { code: 'PROJECT_SUPERSEDED_READONLY' }, `invoke(${op}) should reject`);
+  }
+}
+
 test('3A: superseded project enforces exact read-only permission matrix with zero disk drift on forbidden writes and full execution on allowed paths', async (t) => {
-  const f = await createFixtureWithRealCore(t);
+  let gen1, checkedAtCommit = false;
+  const f = await createFixtureWithRealCore(t, async phase => {
+    if (phase !== 'after_lineage_commit') return;
+    await expectPruningReadOnly(svc, gen1);
+    checkedAtCommit = true;
+  });
   const svc = f.service;
   const paperSvc = await createPaperServiceForFixture(f, svc);
   try {
-    const gen1 = await setupSeededProject(f, svc, { title: 'Index-4 Rigidity Gen 1' });
+    gen1 = await setupSeededProject(f, svc, { title: 'Index-4 Rigidity Gen 1' });
 
     // Create a Paper bound to Gen 1 BEFORE superseding, plus a pending Refinement Proposal targeting Gen 1
     const existingPaper = await paperSvc.create({
@@ -280,6 +293,7 @@ test('3A: superseded project enforces exact read-only permission matrix with zer
     }, origin);
     assert.equal(forked.mode, 'supersede_goal');
     assert.equal(forked.workspaceGeneration, 2);
+    assert.equal(checkedAtCommit, true);
 
     // Permissions on superseded Gen 1 must report isSuperseded=true and canRefine=false
     const artRead = await svc.proofArtifacts.get({ projectId: gen1.projectId, artifactId: gen1.artifactId });
@@ -324,7 +338,7 @@ test('3A: superseded project enforces exact read-only permission matrix with zer
     await expectSuperseded('detachReference', () => svc.detachReference({ projectId: gen1.projectId, referenceProjectIds: [forked.projectId] }, origin));
     await expectSuperseded('finalize(write)', () => svc.finalize({ projectId: gen1.projectId, factIds: [gen1.fidC] }, origin));
 
-    // Main Core write tools: GM, Explorer, Subgoal writes
+    await expectPruningReadOnly(svc, gen1);
     await expectSuperseded('invoke(gm_add)', () => svc.invoke('gm_add', { kind: 'note', claim: 'Illegal write to superseded GM' }, gen1.mainCtx));
     await expectSuperseded('invoke(math_explore)', () => svc.invoke('math_explore', { action: 'spawn', task: 'Try exploring' }, gen1.mainCtx));
     await expectSuperseded('invoke(math_subgoal create)', () => svc.invoke('math_subgoal', { action: 'create', title: 'Illegal subgoal', description: 'Must fail' }, gen1.mainCtx));

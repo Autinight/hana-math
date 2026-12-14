@@ -126,7 +126,7 @@ test('registration is awaited; only role editors and optional TeX settings accom
   }
 });
 
-test('manifest contributes Math settings and exactly one primary dashboard page for Card Center and site navigation', () => {
+test('manifest contributes Math settings and separate research and Paper Studio pages for Card Center and site navigation', () => {
   const manifest = JSON.parse(read('manifest.json'));
   assert.equal(manifest.version, JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8')).version); assert.equal(manifest.id, 'hana-math'); assert.equal(manifest.manifestVersion, 2);
   assert.deepEqual(manifest.network, { allowedHosts: ['leansearch.net'], methods: ['POST'], allowLocalhost: false, defaultTimeoutMs: 20000, maxResponseBytes: 1048576 });
@@ -136,7 +136,15 @@ test('manifest contributes Math settings and exactly one primary dashboard page 
     id: 'research-dashboard-page', title: '研究看板', face: { image: 'assets/cover.svg' },
     route: '/dashboard/workspace.html', realization: 'page', siteNavEntry: true, pageIcon: 'assets/dashboard-nav.svg',
     cardForm: 'edge-to-edge', titleMode: 'hide',
+  }, {
+    id: 'paper-studio-page', title: '论文工作室', face: { image: 'assets/cover.svg' },
+    route: '/paper-studio/workspace.html', realization: 'page', siteNavEntry: true, pageIcon: 'assets/paper-nav.svg',
+    cardForm: 'edge-to-edge', titleMode: 'hide',
   }]);
+  for (const card of manifest.contributes.cards) {
+    assert.match(read(`ui${card.route}`), /<!doctype html>/i);
+    assert.match(read(`ui/${card.pageIcon}`), /<svg\b/);
+  }
   assert.deepEqual(manifest.contributes.previewers, [{
     id: 'factgraph-snapshot', title: 'Hana Math Fact Graph',
     selectors: [{ extensions: ['hanamathgraph'] }], route: '/dashboard/index.html', mode: 'read',

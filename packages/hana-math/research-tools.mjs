@@ -1004,7 +1004,7 @@ const completionNarrativeSchema = { ...str(64 * 1024, true), description: 'Optio
 const goalSchema = obj({ action: { type: 'string', enum: ['start', 'resume', 'status', 'pause', 'stop', 'acknowledge', 'wait', 'continue_work', 'complete'] },
   ...goalIdentity, authorized: { const: true }, maxAutomaticContinues: int(0, Number.MAX_SAFE_INTEGER), newMain: { type: 'boolean' }, restartAuthorization: restartAuthorizationSchema, force: { type: 'boolean' }, controlAt: int(0, Number.MAX_SAFE_INTEGER), auditAt: int(0, Number.MAX_SAFE_INTEGER),
   factIds: { type: 'array', minItems: 1, maxItems: 64, items: fidSchema }, narrative: completionNarrativeSchema }, ['action', 'projectId']);
-const MAIN_PROJECT_ACTIONS = ['status', 'start', 'stop', 'worker_models', 'doctor', 'recheck', 'reconcile_runs', 'result'];
+const MAIN_PROJECT_ACTIONS = ['status', 'start', 'stop', 'worker_models', 'doctor', 'result'];
 const mainProjectSchema = obj({
   action: { type: 'string', enum: MAIN_PROJECT_ACTIONS },
   projectId: nil(idSchema),
@@ -1013,9 +1013,6 @@ const mainProjectSchema = obj({
   thinkingLevel: { ...nil(dispatchProperties.thinkingLevel), description: 'start only; null for other actions.' },
   timeoutSeconds: { ...nil(int(60, 900)), description: 'start only; null for other actions.' },
   force: { type: ['boolean', 'null'], description: 'stop only; null for other actions.' },
-  runId: { ...nil(idSchema), description: 'recheck only; null for other actions.' },
-  runIds: { ...nil({ type: 'array', minItems: 1, maxItems: 64, items: { ...idSchema, pattern: '^run-[a-z0-9][a-z0-9-]{0,59}$' } }), description: 'reconcile_runs only; null for other actions.' },
-  mode: { ...nil({ type: 'string', enum: ['inspect', 'apply'] }), description: 'reconcile_runs only; null for other actions.' },
   factId: { ...nil(fidSchema), description: 'result only (returns one complete fact); null for other actions.' },
   cursor: { ...nil(pagingProperties.cursor), description: 'result only; null for other actions.' },
   limit: { ...nil(pagingProperties.limit), description: 'result and worker_models only (1..64); null for other actions.' },
@@ -1132,12 +1129,12 @@ const MAIN_GOAL_PERMISSION = { auto: 'allow',
   sideEffect: { updatesGoalState: true, mayStopProjectWorkers: true, startsNewGoal: false, replenishesContinuationAllowance: false } };
 const PROJECT_MAIN_TOOLS = new Set(['math_assign', 'gm_add', 'gm_search', 'gm_recent', 'gm_get', 'fact_search', 'fact_get', 'fact_revoke', 'fact_prune', 'fact_unprune', 'fact_graph_map', 'graph_neighbors', 'fact_closure', 'fact_diff', 'fact_prune_preview', 'fact_frontier', 'fact_pruned_search', 'math_subgoal', 'math_subgoal_read', REFERENCE_READ_TOOL, EXPLORE_TOOL, 'search_arxiv_theorems']);
 const descriptions = {
-  math_goal_main: 'Bound project main only. Control an already authorized Goal: status, resume, acknowledge, wait, continue_work, pause, stop, complete. Supply projectId (plus exact goalId/generation for acknowledge/wait/continue_work/complete). Resume reactivates a paused/stopped/blocked/parked Goal without refilling a capped budget; if blocked by PROJECT_WORKER_UNSETTLED, run math_project_main reconcile_runs or recheck first. Acknowledge only completed substantive reviews; wait requires no pending reviews (event wakeups need no acknowledge). Pause halts main beats while workers continue; stop/complete stop workers (stop.force terminates immediately). Complete checks fact existence only.',
+  math_goal_main: 'Bound project main only. Control an already authorized Goal: status, resume, acknowledge, wait, continue_work, pause, stop, complete. Supply projectId (plus exact goalId/generation for acknowledge/wait/continue_work/complete). Resume reactivates a paused/stopped/blocked/parked Goal without refilling a capped budget. For persistent worker blockers, use math_project_main status or doctor. Acknowledge only completed substantive reviews; wait requires no pending reviews (event wakeups need no acknowledge). Pause halts main beats while workers continue; stop/complete stop workers (stop.force terminates immediately). Complete checks fact existence only.',
   math_proof_refinement: 'Proof Refinement on non-active projects: branch writes, imports, and worker dispatch are refiner-only (use start_refinement); creator has read-only queries, stop_worker, and resolve_error.',
-  math_project_main: 'Bound project main only. Manage workers and runtime for your project (projectId auto-fills when omitted): status (project/worker state & latest handoffs), worker_models (available models), start (launch assigned worker; multi-worker requires workerId), stop (round-boundary stop; force:true immediate), doctor (troubleshooting only, run alone), recheck / reconcile_runs (settle terminal/deferred runs), result (paginated fact list or single factId).',
+  math_project_main: 'Bound project main only. Manage workers and runtime for your project (projectId auto-fills when omitted): status (project/worker state & latest handoffs), worker_models (available models), start (launch assigned worker; multi-worker requires workerId), stop (round-boundary stop; force:true immediate), doctor (troubleshooting only, run alone), result (paginated fact list or single factId). Finished runs settle automatically when evidence is sufficient.',
   math_goal: 'Manage project Goal (start: creator-only with authorized:true; resume/status/pause/stop: creator or bound main; newMain:true binds fresh Main). math_project create auto-starts Goal unless startGoal:false; start requires setup state="ready". maxAutomaticContinues (0=unlimited) counts reservations; deadline reviews do not. Acknowledge due reviews with exact goalId/generation/controlAt/auditAt; wait only with no pending review. Pause keeps workers running; stop/complete stop workers. complete checks fact existence only, not creator-only finalize.',
   math_research: 'Run bounded research with saved roles (user authorization, <=900s, <=3 worker turns). status/result inspect without restarting; pending/finished does not prove the problem. stop terminates; setup_status/set_tool_mode read or save role mode.',
-  math_project: 'Manage Hana Math projects (creator chat; bound Main uses math_project_main + math_goal_main). Creator workflow: (1) check math_context role_status & operator_read; (2) create({problem, title?, workers?, workerLabels?, workerPolicy?, operatorProfile?, referenceProjects?, startGoal?}) — write roster in operatorProfile; starts Goal unless startGoal:false; do NOT call math_assign/worker_models/start from creator chat; (3) wait for state="ready". Runs have no timeout unless timeoutSeconds is set; multi-worker start requires workerId; stop waits for round boundary unless force:true. Creator-only: set_max_rounds, configure_workers (expand 1..7 & workerLabels), summary/summary_status/summary_result/summary_stop, attach/detach_reference, dashboard_follow/unfollow, dashboard_snapshot/overview/ipc_usage/verification_reads, finalize. result returns preview pages (same asOf; factId returns one fact), graph. Creator, bound main, or parent main: recheck, reconcile_runs (inspect|apply). doctor reads diagnostics. Use math_paper for Paper Studio.',
+  math_project: 'Manage Hana Math projects (creator chat; bound Main uses math_project_main + math_goal_main). Creator workflow: (1) check math_context role_status & operator_read; (2) create({problem, title?, workers?, workerLabels?, workerPolicy?, operatorProfile?, referenceProjects?, startGoal?}) — write roster in operatorProfile; starts Goal unless startGoal:false; do NOT call math_assign/worker_models/start from creator chat; (3) wait for state="ready". Runs have no timeout unless timeoutSeconds is set; multi-worker start requires workerId; stop waits for round boundary unless force:true. Creator-only: set_max_rounds, configure_workers (expand 1..7 & workerLabels), summary/summary_status/summary_result/summary_stop, attach/detach_reference, dashboard_follow/unfollow, dashboard_snapshot/overview/ipc_usage/verification_reads, finalize. result returns preview pages (same asOf; factId returns one fact), graph. Finished runs settle automatically with sufficient evidence. Use status or doctor for diagnostics. External operators should reserve these actions for explicit repair of persistent blockers: recheck may remove schedules, abort sessions, fail tasks or clear a recovery fence. reconcile_runs supports read-only inspect or targeted apply. Do not abort active work or overwrite unresolved outcomes. Use math_paper for Paper Studio.',
   gm_add: 'Bound main and worker only. Publish a finding to shared global memory (claim + evidence). Verifiable kinds require non-empty evidence; define new symbols in glossary.',
   [WORKER_CONTEXT_TOOL]: 'Bound worker only. Read {section:"assignment"}, {section:"guidance"}, or {section:"glossary", symbol:"..."}.',
   gm_search: 'Bound main, refiner (read-only), and research worker only. BM25 search over shared global memory (compact summaries without evidence; call gm_get({id}) for full text). Excludes verification logs; hides verified/folded entries unless include_verified/include_folded is true.',
@@ -1238,9 +1235,9 @@ const factGetMessages = Object.freeze({
   PROJECT_WORKER_REQUIRED: 'This project has multiple workers; specify workerId explicitly (e.g. "worker-1").',
   PROJECT_WORKER_DENIED: 'That workerId does not exist in this project.',
   PROJECT_CONTROL_BUSY: 'Another project control operation is currently in progress for this project/worker; retry after it completes.',
-  PROJECT_CORE_UNSETTLED: 'A prior Core operation on this project is still unsettled; check math_project({action:"status", projectId}) or reconcile_runs.',
-  PROJECT_DOCTOR_CHANGED: 'Project state changed concurrently while doctor was reading; retry math_project({action:"doctor"}) alone after in-flight calls settle.',
-  RECHECK_NOT_NEEDED: 'No active recovery fence exists for this worker run; recheck is not needed.',
+  PROJECT_CORE_UNSETTLED: 'A prior Core operation is still pending. Check project status or run doctor if the blocker persists.',
+  PROJECT_DOCTOR_CHANGED: 'Project state changed concurrently while doctor was reading; retry doctor alone after in-flight calls settle.',
+  RECHECK_NOT_NEEDED: 'No active recovery fence exists for this worker run. No action is needed.',
 });
 const HOST_ERROR_KINDS = new Set(['permission', 'context', 'unavailable', 'unsupported', 'timeout', 'aborted', 'invalid', 'conflict', 'host']);
 const HOST_ERROR_OP_RE = /^(?:session|sessions|agent|agents|role|roles|model|models|tool|tools|task|tasks|bus|runtime|resources|storage|documents)[:.][A-Za-z][A-Za-z0-9_.-]{0,48}$/;
@@ -1260,7 +1257,7 @@ function toolError(cause, toolName = null, action = null, rawArgs = null) {
   const example = code === 'RESEARCH_TOOL_INVALID_INPUT' && toolName
     ? (RESEARCH_ACTION_REGISTRIES[toolName]?.exampleFor(action) || exampleForTool(toolName, action))
     : null;
-  const classified = classifyToolError(code, { cause, args: rawArgs });
+  const classified = classifyToolError(code, { cause, args: rawArgs, toolName });
   const error = {
     code,
     category: classified.category,
@@ -1640,7 +1637,8 @@ export async function registerMathResearch(sdk, researchService, projects, { pap
       check(plain(value), 'RESEARCH_RESULT_INVALID');
       // A failed historical run or explicit stop acknowledgement is still a successful query/control reply, not an RPC failure.
       if (['math_research', 'math_project', 'math_project_main', 'math_goal', 'math_goal_main'].includes(name) && ['status', 'stop'].includes(input.action)
-        || (name === 'math_project' || name === 'math_project_main') && ['doctor', 'recheck', 'reconcile_runs'].includes(input.action)
+        || (name === 'math_project' || name === 'math_project_main') && input.action === 'doctor'
+        || name === 'math_project' && ['recheck', 'reconcile_runs'].includes(input.action)
         || name === EXPLORE_TOOL && ['status', 'stop', 'list', 'result'].includes(input.action)) return reply(value);
       if (name === 'math_research' && input.action === 'set_tool_mode' && value.saved === false) return reply(value, true);
       if (name === 'math_project') {

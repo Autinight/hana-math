@@ -12,7 +12,7 @@ import { submissionProjection } from './submission-diagnostics.mjs';
 export { submissionProjection } from './submission-diagnostics.mjs';
 import { runtimeDiagnostics, runtimeFailureInfo, workerExchangeOptions, scopedCallOptions, projectWorkerResultOptions, takeSettledCoreExchange } from './runtime/research-runtime.mjs';
 import { offerReadDelivery } from './runtime/settled-read-delivery.mjs';
-import { confirmResearchSessionStop, researchSessionDiagnostics, researchSdkErrorInfo } from './research-sessions.mjs';
+import { confirmResearchSessionStop, verifyResearchSessionIdle, researchSessionDiagnostics, researchSdkErrorInfo } from './research-sessions.mjs';
 import { AppSdkError } from './sdk/app-contract/sdk-error.js';
 import { createContextStore, contextId } from './context-service.mjs';
 import { createResearchBindings, assertResearchOwner, researchToolNames } from './research-bindings.mjs';
@@ -366,7 +366,7 @@ export async function createResearchService(sdk, { contexts, profiles, createCor
   const runs = new Map(), nonces = new Map(), recoveryErrors = [], unconfirmedWorkers = new Set();
   const projectDashboardWrites = new Map();
   // Project supplies its own current scope after authorization.
-  const preparedProjects = new Set(), admittedProjects = new Set(), projectPreparations = new Map();
+  const preparedProjects = new Set(), admittedProjects = new Map(), projectPreparations = new Map();
   let dashboardHistoryLoaded = false, dashboardHistoryUnattributed = false;
   function projectDashboardHistorySeal(projectId, expectedRunIds) {
     // Negative witness only. Empty history is valid only after recovery has
@@ -544,6 +544,8 @@ export async function createResearchService(sdk, { contexts, profiles, createCor
   function persist(r, { preserveRunError = false } = {}) {
     if (r.recoveryReadOnly) return Promise.resolve(); // Cleanup of historical terminal runs must not rewrite their evidence.
     const job = r.writes.catch(() => {}).then(() => store.write(pathOf(r), encoded(r.meta), true));
+    r.writePending = job;
+    job.finally(() => { if (r.writePending === job) r.writePending = null; }).catch(() => {});
     r.writes = job; job.catch((e) => { r.persistenceFailed = true; r.meta.cleanupPending = true; if (r.meta.submissionDiagnostics) r.meta.submissionDiagnostics.recordingComplete = false; if (!preserveRunError) r.meta.error ||= errorInfo(e); }); return job;
   }
   const bindings = suppliedBindings || createResearchBindings(sdk, {
@@ -602,7 +604,7 @@ export async function createResearchService(sdk, { contexts, profiles, createCor
     const diagnostics = submissionProjection(r.meta.submissionDiagnostics, r.meta.executionPolicy);
     if (r.persistenceFailed) diagnostics.recordingComplete = false;
     return copy({ runId: r.meta.runId, projectId: r.meta.projectId, taskId: r.meta.taskId,
-      ...(r.meta.mode === 'project-worker' ? { mode: r.meta.mode, workerId: r.meta.workerId, executionBridge: r.meta.executionPolicy ? 'configured-mathematical-rounds-same-session-feedback' : r.meta.workerFeedbackMode === 'same-session' ? 'bounded-three-mathematical-rounds-same-session-feedback' : 'bounded-three-turns-one-pending-per-turn', recoveryUnsettled: !!r.recoveryUnsettled } : {}),
+      ...(r.meta.mode === 'project-worker' ? { mode: r.meta.mode, workerId: r.meta.workerId, executionBridge: r.meta.executionPolicy ? 'configured-mathematical-rounds-same-session-feedback' : r.meta.workerFeedbackMode === 'same-session' ? 'bounded-three-mathematical-rounds-same-session-feedback' : 'bounded-three-turns-one-pending-per-turn', recoveryUnsettled: workerSettlementPending(r) } : {}),
       ...(r.meta.executionPolicy ? { executionPolicy: r.meta.executionPolicy, roundDeadlineAt: r.meta.roundDeadlineAt,
         consecutiveFailures: r.meta.consecutiveFailures, lastRoundOutcome: r.meta.lastRoundOutcome,
         stopRequested: r.meta.stopRequested === true, stopping: r.meta.stopRequested === true && ACTIVE.has(r.meta.state) } : {}),
@@ -774,7 +776,13 @@ export async function createResearchService(sdk, { contexts, profiles, createCor
           }
           if (r.meta.taskTerminalExpected && !['canceled', 'aborted'].includes(task.status) && ['completed', 'failed'].includes(task.status)) check(task.status === r.meta.taskTerminalExpected, 'TASK_RECEIPT_MISMATCH');
           r.meta.taskSettlementPending = false;
-          await delivery(r); await persist(r);
+          await delivery(r);
+          // The final write owns this receipt, not the earlier terminal intent.
+          // The coordinator remains busy until both terminate and pipeline unwind.
+          if (!r.recovered && settledHere && coreSettledHere && r.coreDisposed && !workerResourcesPending(r)
+            && workerTerminalEvidence(r.meta)) r.meta.workerSettledAt = Date.now();
+          try { await persist(r); }
+          catch (error) { delete r.meta.workerSettledAt; throw error; }
           if (settledHere === 'completed' && r.monitorStartedAt !== undefined) r.monitorEndedAt = r.meta.endedAt;
           const rootStopSettled = r.meta.taskTerminalExpected === 'canceled' ? ['canceled', 'aborted'].includes(settledHere) : settledHere === 'failed';
           const coreStopSettled = r.meta.coreTaskTerminalExpected === 'canceled' ? ['canceled', 'aborted'].includes(coreSettledHere) : coreSettledHere === 'failed';
@@ -1793,6 +1801,7 @@ export async function createResearchService(sdk, { contexts, profiles, createCor
       contextId(id); const meta = await store.readJson(`${BASE}/${id}/run.json`);
       if (meta?.mode === 'project-worker') recoveringWorker = workerKey(meta.projectId, meta.workerId);
       validateRecoveryRecord(meta, id);
+      const recorded = workerSettlementRecorded(meta);
       const r = runtime(meta); runs.set(id, r);
       validateRecoveryRuntime(meta);
       if (meta.pendingMutations.length) meta.indeterminate = true;
@@ -1804,6 +1813,7 @@ export async function createResearchService(sdk, { contexts, profiles, createCor
         // was historical. Recovery converting active work to interrupted is
         // not this witness, and persisted write/cleanup uncertainty stays fenced.
         r.dashboardRecoveredTerminal = meta.mode === 'project-worker' && validTerminalEnd(meta.endedAt) && cleanWorkerTerminal(meta);
+        if (recorded) continue;
         // Run host cleanup through the existing identity checks, but retain the
         // terminal project's exact persisted uncertainty and business state.
         const cleanup = runtime(copy(meta)); cleanup.recoveryReadOnly = true;
@@ -1995,7 +2005,7 @@ export async function createResearchService(sdk, { contexts, profiles, createCor
     check(meta?.schemaVersion === 1 && meta.runId === ref.runId && meta.mode === 'project-worker'
       && meta.projectId === projectId && meta.workerId === workerId && previous
       && canonical(meta) === canonical(previous.meta), 'WORKER_RUN_REF_INVALID');
-    check(cleanWorkerTerminal(meta) && !workerBusy(previous), 'WORKER_BUSY');
+    check(cleanWorkerTerminal(meta) && !workerBusy(previous) && !workerSettlementPending(previous), 'WORKER_BUSY');
   }
   async function admit(input, context, projectWorker = false, assertAdmission, workerSelection, displayTitle, subgoalId, taskPreview, workerLabel, refinementScope) {
     const configured = projectWorker && Object.hasOwn(input, 'workerPolicy');
@@ -2010,12 +2020,13 @@ export async function createResearchService(sdk, { contexts, profiles, createCor
     check(!configuring, 'CONFIGURATION_BUSY');
     if (active) releaseCoordinator(active);
     if (projectWorker) {
-      check(!deferHistoricalWork || admittedProjects.delete(input.projectId), 'PROJECT_HISTORY_UNCONFIRMED');
+      check(!deferHistoricalWork || admittedProjects.get(input.projectId)?.granted && admittedProjects.delete(input.projectId)
+        && [...runs.values()].every(r => r.meta.projectId !== input.projectId || deferredWorkerReady(r)), 'PROJECT_HISTORY_UNCONFIRMED');
       check(!unconfirmedWorkers.has(workerKey(input.projectId, input.workerId)), 'WORKER_BUSY');
       check(![...runs.values()].some(r => r.meta.mode !== 'project-worker' && r.meta.projectId === input.projectId), 'LEGACY_PROJECT_FORBIDDEN');
       check(![...runs.values()].some(r => r.meta.mode !== 'project-worker' && coordinatorBusy(r)), 'RUN_BUSY');
       check(![...runs.values()].some(r => r.meta.mode === 'project-worker' && r.meta.projectId === input.projectId
-        && r.meta.workerId === input.workerId && workerBusy(r)), 'WORKER_BUSY');
+        && r.meta.workerId === input.workerId && (workerBusy(r) || workerSettlementPending(r))), 'WORKER_BUSY');
     } else check(!active && ![...runs.values()].some(coordinatorBusy), 'RUN_BUSY');
     const runId = `run-${randomUUID()}`;
     const resolvedTaskPreview = taskPreview || (!projectWorker ? (extractSnippet(input.workerTask || input.problem, 36) || undefined) : undefined);
@@ -2099,6 +2110,50 @@ export async function createResearchService(sdk, { contexts, profiles, createCor
   function priorJournalReadSettled(m) {
     return priorJournalTerminal(m, s => confirmedSessionStop(s) || m.mode === 'project-worker' && naturallyCompletedSession(s));
   }
+  function workerResourcesPending(r) {
+    return !!(r.persistenceFailed || r.writePending || r.unsettledMutation || r.recoveryCheck || r.reconciling
+      || r.pending.size || r.operations.size || r.readCores.size || r.runtimeDisposals.size || r.runtimeCleanupOwners.size
+      || r.runtimeCleanupInherited || r.runtimeCleanupUnowned || r.scheduleIds.size || r.core && !r.coreDisposed);
+  }
+  function submissionSettled(sub) {
+    return ['accepted', 'rejected', 'not-recorded', 'interrupted'].includes(sub?.state);
+  }
+  function workerSettlementPending(r) {
+    return r.recoveryUnsettled === true || deferredAdmissionUnreconciled(r) || !coordinatorBusy(r)
+      && (workerResourcesPending(r) || !r.meta.submissions.every(submissionSettled));
+  }
+  function workerTerminalEvidence(m) {
+    if (m.mode !== 'project-worker' || !priorJournalReadSettled(m) || !m.submissions.every(submissionSettled)
+      || m.error?.indeterminate || m.lastResultError?.cleanup?.confirmed === false
+      || resourceBlockedFlag(m.resourceBlocked) !== false || m.recovery || m.reconciledAt !== undefined
+      || !taskIdValid(m.taskId) || !taskIdValid(m.coreTaskId) || m.taskId === m.coreTaskId
+      || typeof m.owner?.sessionId !== 'string' || !m.owner.sessionId || typeof m.owner.sessionPath !== 'string' || !m.owner.sessionPath) return false;
+    // The admission guard can revoke the ticket after Core creation but before
+    // sessions.start. Neither a completed run nor any submission fits that case.
+    if (m.sessions.length ? !m.sessions.some(s => s.role === 'worker')
+      : !['stopped', 'failed'].includes(m.state) || m.submissions.length || m.verifiedFactIds.length) return false;
+    // researchRound also records a pre-handoff guard rejection in cleanupErrors.
+    if (m.cleanupErrors.length && !(m.state === 'failed' && !m.sessions.length && m.cleanupErrors.length === 1
+      && ['GOAL_TICKET_INVALID', 'MAIN_CONTROL_WORK_DENIED', 'MAIN_CONTROL_DISPOSED', 'WORKER_ADMISSION_DENIED'].includes(m.error?.code)
+      && m.error.indeterminate === false && canonical(m.cleanupErrors[0]) === canonical(m.error))) return false;
+    const expected = m.state === 'finished' ? ['completed'] : m.state === 'stopped' ? ['canceled', 'failed'] : m.state === 'failed' ? ['failed'] : [];
+    const prefix = `math-research:${m.runId}:`;
+    return expected.includes(m.taskTerminalExpected) && expected.includes(m.coreTaskTerminalExpected)
+      && new Set(m.sessions.map(s => s.sessionId)).size === m.sessions.length
+      && new Set(m.sessions.map(s => s.sessionPath)).size === m.sessions.length
+      && new Set(m.sessions.map(s => s.kind)).size === m.sessions.length
+      && m.sessions.every(s => typeof s.agentId === 'string' && s.agentId && typeof s.kind === 'string'
+        && s.kind.startsWith(prefix) && /^\d+$/.test(s.kind.slice(prefix.length))
+        && (!m.selections || m.selections[s.role]?.agentId === s.agentId)
+        && (!s.binding || s.binding.runId === m.runId && s.binding.projectId === m.projectId
+          && ['role', 'agentId', 'cwd', 'sessionId', 'sessionPath', 'submissionId'].every(key => s.binding[key] === s[key]))
+        && s.setupPending === false && s.finalizing === false && s.phase === s.state
+        && ['completed', 'stopped', 'failed', 'timed-out'].includes(s.state));
+  }
+  function workerSettlementRecorded(m) {
+    return validTerminalEnd(m.workerSettledAt) && m.workerSettledAt >= m.endedAt && m.workerSettledAt <= Date.now()
+      && workerTerminalEvidence(m);
+  }
   function dashboardRecoveryUnsettled(r) {
     // The persisted completion witness is for reads only. Preserve the actual
     // recovery fence for diagnostic status and every admission path.
@@ -2116,40 +2171,135 @@ export async function createResearchService(sdk, { contexts, profiles, createCor
     authorize(m); check(!disposed, 'RESEARCH_DISPOSED');
     validateRecoveryRecord(m, runId);
     // No nonce, binding, controller admission or Host mutation is restored.
+    const recorded = workerSettlementRecorded(m);
     const prior = runtime(m); validateRecoveryRuntime(m);
     prior.deferredHistory = true;
     prior.recovered = true;
     prior.unsettledMutation = candidatePending(m);
-    prior.recoveryUnsettled = !priorJournalSettled(m);
-    if (!prior.recoveryUnsettled && Number.isSafeInteger(m.reconciledAt) && m.reconciledAt > 0
+    prior.recoveryUnsettled = !recorded && (!priorJournalSettled(m) || Object.hasOwn(m, 'workerSettledAt'));
+    if (recorded || !prior.recoveryUnsettled && Number.isSafeInteger(m.reconciledAt) && m.reconciledAt > 0
       && ['schedules', 'tasks', 'coreTasks', 'sessions'].every(key => m.recovery?.[key] === true)) {
       prior.deferredHistoryReconciled = true;
     }
     return prior;
   }
-  async function prepareProjectHistory(projectId, expected, guard, { fresh = false } = {}) {
-    if (!deferHistoricalWork) return;
+  // Admission has no cleanup capabilities. Discovery belongs to this attempt only;
+  // exact get receipts and live contexts are still required for each resource.
+  async function verifyTerminalWorkers(candidates, guard) {
+    const read = async fn => {
+      guard();
+      try { return await fn(); } finally { guard(); }
+    };
+    const schedules = await read(() => sdk.tasks.listSchedules());
+    const tasks = await read(() => sdk.tasks.list());
+    const sessions = ok(await read(() => sdk.sessions.list({ scope: 'own', lifecycle: 'all', ownerPluginId: 'hana-math' }))).sessions;
+    check(Array.isArray(schedules) && Array.isArray(tasks) && Array.isArray(sessions), 'PROJECT_HISTORY_UNCONFIRMED');
+    const scheduled = new Set(schedules.filter(s => s.pluginId === 'hana-math').map(s => s.payload?.runId));
+    const taskRows = Map.groupBy(tasks, t => t.taskId);
+    const runTasks = Map.groupBy(tasks.filter(t => t.pluginId === 'hana-math'), t => t.metadata?.researchRunId);
+    const sessionRows = Map.groupBy(sessions, s => s.sessionId);
+    const runSessions = Map.groupBy(sessions, s => /^math-research:([^:]+):/.exec(s.kind)?.[1]);
+    const confirmed = [];
+    for (const r of candidates) {
+      guard();
+      const m = r.meta;
+      const ids = new Set(m.sessions.map(s => s.sessionId));
+      if (scheduled.has(m.runId) || runTasks.get(m.runId)?.some(t => t.taskId !== m.taskId && t.taskId !== m.coreTaskId)
+        || runSessions.get(m.runId)?.some(s => !ids.has(s.sessionId))) continue;
+      try {
+        for (const id of [m.taskId, m.coreTaskId]) {
+          const rows = taskRows.get(id) ?? [];
+          check(rows.length <= 1, 'TASK_RECONCILIATION_CONFLICT');
+          const expected = id === m.taskId ? m.taskTerminalExpected : m.coreTaskTerminalExpected;
+          const validate = task => {
+            if (id === m.taskId) rootTaskReceipt(task, m); else coreTaskReceipt(task, m.runId, id);
+            check(task.status === expected || expected === 'canceled' && task.status === 'aborted', 'TASK_RECEIPT_MISMATCH');
+          };
+          if (rows.length) validate(rows[0]);
+          validate(await read(() => sdk.tasks.get(id)));
+        }
+        for (const entry of m.sessions) {
+          const rows = sessionRows.get(entry.sessionId) ?? [];
+          check(rows.length <= 1 && rows[0]?.active !== true, 'SESSION_RECONCILIATION_FAILED');
+          await verifyResearchSessionIdle({ sessions: {
+            get: async ref => {
+              const result = await read(() => sdk.sessions.get(ref));
+              check(result?.session?.active !== true, 'SESSION_NOT_IDLE');
+              return result;
+            },
+            list: () => ({ sessions: rows }),
+            context: ref => read(() => sdk.sessions.context(ref)),
+          } }, entry, { unlisted: rows.length === 0 });
+        }
+        confirmed.push(r);
+      } catch { guard(); } // Unproven resources stay fenced; never attempt cleanup.
+    }
+    return confirmed;
+  }
+  function deferredWorkerReady(r) {
+    return !r.deferredHistory || !workerBusy(r) && !workerSettlementPending(r);
+  }
+  async function prepareProjectHistory(projectId, expected, guard, { fresh = false, verifyTerminal = false } = {}) {
+    if (!deferHistoricalWork) return verifyTerminal ? true : undefined;
     contextId(projectId);
-    check(typeof guard === 'function' && typeof fresh === 'boolean', 'INVALID_INPUT');
-    const permit = {};
-    const recheck = () => { check(!disposed, 'RESEARCH_DISPOSED'); assertWorkerAdmission(guard); };
-    recheck(); projectPreparations.set(projectId, permit);
+    check(typeof guard === 'function' && typeof fresh === 'boolean' && typeof verifyTerminal === 'boolean', 'INVALID_INPUT');
+    const permit = { observingHost: false, invalid: false };
+    const recheck = () => {
+      check(!disposed && !permit.invalid, 'PROJECT_HISTORY_UNCONFIRMED');
+      try { assertWorkerAdmission(guard); }
+      catch (error) { permit.invalid = true; throw error; }
+      // Restart readiness and the next worker can read the same settled scope
+      // concurrently. Only a new Host observation needs exclusive publication.
+      check(!permit.observingHost || projectPreparations.get(projectId) === permit, 'PROJECT_HISTORY_UNCONFIRMED');
+    };
+    projectPreparations.set(projectId, permit);
     try {
+      recheck();
       const refs = await readPriorProjectScope(store, projectId, expected, recheck);
-      const rows = new Map();
+      const rows = new Map(), cached = new Set();
       for (const [runId, workerId] of refs) {
+        recheck();
+        if (runs.get(runId)?.deferredHistory) cached.add(runId);
         const r = await readPriorRun(runId, m => check(m?.mode === 'project-worker' && m.projectId === projectId
           && m.workerId === workerId && m.runId === runId, 'PROJECT_WORKER_MISMATCH'));
         recheck();
         check(!fresh || !r.recovered, 'PROJECT_HISTORY_UNCONFIRMED');
         rows.set(runId, r);
       }
+      recheck();
       // Validate the exact scope before publishing any partial lookup result.
       for (const r of runs.values()) if (r.meta.projectId === projectId) {
         check(rows.get(r.meta.runId) === r, 'PROJECT_HISTORY_UNCONFIRMED');
       }
       for (const [id, r] of rows) { check(!runs.has(id) || runs.get(id) === r, 'PROJECT_HISTORY_UNCONFIRMED'); }
       for (const [id, r] of rows) runs.set(id, r);
+      if (verifyTerminal) {
+        const deferred = [...rows.values()].filter(r => r.deferredHistory);
+        const eligible = r => deferredAdmissionUnreconciled(r) && !Object.hasOwn(r.meta, 'workerSettledAt')
+          && !coordinatorBusy(r) && !workerResourcesPending(r) && workerTerminalEvidence(r.meta);
+        const candidates = deferred.filter(eligible);
+        let confirmed = [];
+        if (candidates.length) {
+          permit.observingHost = true;
+          try { confirmed = await bounded(verifyTerminalWorkers(candidates, recheck)); }
+          catch { recheck(); return false; }
+          recheck();
+          await readPriorProjectScope(store, projectId, expected, recheck);
+        }
+        // A cached Host observation is valid only for the same journal. Publish
+        // nothing until the scope, authority and all local resource fences hold.
+        for (const r of deferred) if (candidates.length || cached.has(r.meta.runId)) {
+          recheck();
+          const disk = await store.readJson(pathOf(r));
+          recheck();
+          check(canonical(disk) === canonical(r.meta), 'PROJECT_HISTORY_UNCONFIRMED');
+        }
+        recheck();
+        check(deferred.every(r => runs.get(r.meta.runId) === r) && confirmed.every(eligible), 'PROJECT_HISTORY_UNCONFIRMED');
+        for (const r of confirmed) { r.recoveryUnsettled = false; r.deferredHistoryReconciled = true; }
+        if (projectPreparations.get(projectId) === permit) preparedProjects.add(projectId);
+        return deferred.every(deferredWorkerReady);
+      }
       if (projectPreparations.get(projectId) === permit) preparedProjects.add(projectId);
     } catch {
       if (projectPreparations.get(projectId) === permit) preparedProjects.delete(projectId);
@@ -2159,18 +2309,26 @@ export async function createResearchService(sdk, { contexts, profiles, createCor
     }
   }
   function deferredAdmissionUnreconciled(r) {
-    return r.deferredHistory === true && r.deferredHistoryReconciled !== true
-      && (r.recoveryUnsettled === true || r.meta.sessions.length > 0);
+    if (!r.deferredHistory || r.deferredHistoryReconciled === true) return false;
+    // A queued stop can predate Core/session creation. A completed Worker
+    // cannot use an empty session list as proof that it never ran.
+    return r.recoveryUnsettled === true || r.meta.sessions.length > 0 || r.meta.coreTaskId !== null
+      || !['stopped', 'failed'].includes(r.meta.state) || r.meta.submissions.length > 0 || r.meta.verifiedFactIds.length > 0
+      || !taskIdValid(r.meta.taskId) || !['failed', 'canceled'].includes(r.meta.taskTerminalExpected);
   }
   async function confirmProjectAdmission(projectId, expected, guard, options) {
     if (!deferHistoricalWork) return;
-    admittedProjects.delete(projectId);
-    await prepareProjectHistory(projectId, expected, guard, options);
-    assertWorkerAdmission(guard);
-    check(preparedProjects.has(projectId) && !disposed && [...runs.values()].every(r => r.meta.projectId !== projectId
-      || !r.deferredHistory || !r.recoveryUnsettled && !workerBusy(r) && !deferredAdmissionUnreconciled(r)),
-    'PROJECT_HISTORY_UNCONFIRMED');
-    admittedProjects.add(projectId);
+    const permit = { granted: false };
+    admittedProjects.set(projectId, permit);
+    try {
+      const ready = await prepareProjectHistory(projectId, expected, guard, { ...options, verifyTerminal: true });
+      assertWorkerAdmission(guard);
+      check(ready && admittedProjects.get(projectId) === permit && !disposed
+        && [...runs.values()].every(r => r.meta.projectId !== projectId || deferredWorkerReady(r)), 'PROJECT_HISTORY_UNCONFIRMED');
+      permit.granted = true;
+    } finally {
+      if (!permit.granted && admittedProjects.get(projectId) === permit) admittedProjects.delete(projectId);
+    }
   }
   // Explicit standalone research uses the shared coordinator. Inspect prior
   // intent only on that explicit call, without recovery or loading it as live.
@@ -2311,7 +2469,7 @@ export async function createResearchService(sdk, { contexts, profiles, createCor
       // Existing cleanWorkerTerminal legacy contract permits only this absence.
       taskSettlementPending: own(m, 'taskSettlementPending') === undefined ? false : flag(own(m, 'taskSettlementPending')),
       coreTaskCreatePending: flag(m.coreTaskCreatePending), coreTaskSettlementPending: flag(m.coreTaskSettlementPending),
-      coordinatorActive: coordinatorBusy(r), finalizing: flag(m.finalizing), recoveryUnsettled: r.recoveryUnsettled === true,
+      coordinatorActive: coordinatorBusy(r), finalizing: flag(m.finalizing), recoveryUnsettled: workerSettlementPending(r),
       pendingMutationCount, unsettledMutation: r.unsettledMutation === true || candidatePending(m) || typeof pendingMutationCount === 'number' && pendingMutationCount > 0
         ? true : pendingMutationCount === 'unknown' ? 'unknown' : false,
       recoveryWarnings: recoveryErrors.filter(warning => warning.runId === runId).slice(-64)
@@ -2426,6 +2584,7 @@ export async function createResearchService(sdk, { contexts, profiles, createCor
         job.done = true;
       }
     });
+    if (r.deferredHistory) projectPreparations.delete(meta.projectId);
     checking.recheck = job; r.recoveryCheck = checking;
     checking.finally(() => { if (r.recoveryCheck === checking) r.recoveryCheck = null; }).catch(() => {});
     return { checking, initiated: true };
@@ -2487,7 +2646,7 @@ export async function createResearchService(sdk, { contexts, profiles, createCor
     const push = (kind, code, detail = {}) => blockers.push({ kind, code, ...detail });
     if (ACTIVE.has(m.state)) push('run', 'RUN_ACTIVE', { state: m.state, phase: m.phase, ...(r.deferredHistory ? { deferredHistory: true } : {}) });
     else if (!['finished', 'failed', 'stopped', 'interrupted'].includes(m.state)) push('run', 'RUN_NOT_TERMINAL', { state: m.state });
-    if (coordinatorBusy(r)) push('runtime', 'COORDINATOR_ACTIVE');
+    if (coordinatorBusy(r) || workerResourcesPending(r)) push('runtime', 'COORDINATOR_ACTIVE');
     if (r.persistenceFailed) push('runtime', 'PERSISTENCE_FAILED');
     if (m.finalizing === true) push('run', 'FINALIZING_PENDING', { phase: m.phase });
     if (!ACTIVE.has(m.state) && m.phase !== m.state) push('run', 'PHASE_MISMATCH', { state: m.state, phase: m.phase });
@@ -2530,7 +2689,7 @@ export async function createResearchService(sdk, { contexts, profiles, createCor
     }
     if (Array.isArray(m.submissions)) {
       for (const sub of m.submissions) {
-        if (['pending', 'verifying', 'submitting'].includes(sub.state)) {
+        if (!submissionSettled(sub)) {
           push('submission', 'SUBMISSION_UNSETTLED', { submissionId: sub.submissionId ?? null, state: sub.state });
         }
       }
@@ -2546,12 +2705,13 @@ export async function createResearchService(sdk, { contexts, profiles, createCor
     if (r.recoveryUnsettled === true || deferredAdmissionUnreconciled(r)) {
       push('recovery', 'RECOVERY_UNSETTLED', { deferredHistory: r.deferredHistory === true });
     }
+    if (!blockers.length && !isRunFullySettled(r)) push('run', 'WORKER_SETTLEMENT_UNCONFIRMED');
     return blockers;
   }
   function isRunFullySettled(r) {
     const m = r.meta;
-    return priorJournalSettled(m) && !r.persistenceFailed && !workerBusy(r) && !deferredAdmissionUnreconciled(r)
-      && (!Array.isArray(m.submissions) || !m.submissions.some(sub => ['pending', 'verifying', 'submitting'].includes(sub.state)));
+    return !workerBusy(r) && !workerSettlementPending(r)
+      && (workerSettlementRecorded(m) || priorJournalSettled(m) || r.deferredHistoryReconciled === true && priorJournalReadSettled(m));
   }
   async function projectWorkerReconcile({ projectId, targets, mode }, options) {
     contextId(projectId);
@@ -2651,7 +2811,10 @@ export async function createResearchService(sdk, { contexts, profiles, createCor
       host.sessions.abort = forward('sessions', 'abort', 'sessionAbort');
       const cleanup = runtime(copy(r.meta));
       cleanup.recoveryReadOnly = true;
-      await reconcile(cleanup, host, { allowUnlistedKnownTasks: true });
+      if (r.deferredHistory) projectPreparations.delete(projectId);
+      r.reconciling = true;
+      try { await reconcile(cleanup, host, { allowUnlistedKnownTasks: true }); }
+      finally { r.reconciling = false; }
       callerGuard();
       const missingEvidence = [];
       if (cleanup.meta.recovery?.schedules !== true || cleanup.scheduleIds.size > 0) missingEvidence.push('HOST_SCHEDULES_UNCONFIRMED');
@@ -2710,6 +2873,7 @@ export async function createResearchService(sdk, { contexts, profiles, createCor
       if (cleanup.meta.taskTerminalExpected && !m.taskTerminalExpected) m.taskTerminalExpected = cleanup.meta.taskTerminalExpected;
       if (cleanup.meta.coreTaskTerminalExpected && !m.coreTaskTerminalExpected) m.coreTaskTerminalExpected = cleanup.meta.coreTaskTerminalExpected;
       m.resourceBlocked = false;
+      delete m.workerSettledAt;
       m.recovery = copy(cleanup.meta.recovery);
       m.reconciledAt = Date.now();
       if (cleanup.meta.delivery && (!m.delivery
@@ -2943,9 +3107,9 @@ export async function createResearchService(sdk, { contexts, profiles, createCor
       }
     }
     clearRuntimeCleanup(r);
-    // A successful read under the natural completion witness leaves the old
-    // journal and its diagnostics intact. New uncertainty uses the existing fence.
-    if (naturalHistoryRead && !primary && !cleanupError) { offer(result, value); return result; }
+    // A successful historical Worker read leaves its journal and diagnostics
+    // intact. New uncertainty still uses the existing fence.
+    if (r.deferredHistory && meta.mode === 'project-worker' && !primary && !cleanupError) { offer(result, value); return result; }
     const cleanup = { confirmed: !cleanupError, error: cleanupError ? errorInfo(cleanupError) : null };
     r.meta.lastResultError = primary || cleanupError ? { primary: primaryInfo, cleanup } : null;
     try { await persist(r, { preserveRunError: true }); }

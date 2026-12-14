@@ -1,0 +1,40 @@
+/* The two read-only inspectors share the same document and status vocabulary. */
+.proof-artifacts-panel, .proof-refinement-panel { font-size: 13px; }
+.pa-head, .pa-card-head, .pa-card-actions, .pr-diff-head, .pr-id-chips, .pr-prune-head {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 6px;
+}
+.pa-head, .pr-diff-head { justify-content: space-between; }
+.pa-title, .pa-card-title, .pr-diff-title { font-size: 14px; font-weight: 600; }
+.pa-sec-h, .pa-empty, .pa-alert, .pa-perm-banner { margin-block: 14px; }
+.pa-sec-h, .pa-card-meta, .pr-task-id, .pr-cat-label, .pr-sec-sub { font-size: 12px; color: var(--text-muted); }
+.pa-list, .pa-card, .pr-task-box, .pr-diff-card, .pr-diff-cats, .pr-cat-row, .pr-commentary-box { display: grid; grid-template-columns: minmax(0, 1fr); gap: 10px; }
+.pa-card { padding: 14px; border: 1px solid var(--border); border-radius: 10px; background: var(--bg-primary); }
+.pa-card.is-canonical { border-inline-start: 3px solid var(--accent); }
+.pa-card.is-highlighted { outline: 2px solid var(--orange); outline-offset: -2px; }
+.pr-branch-card.is-frozen { border-inline-start: 3px solid var(--red); }
+.pa-card-stmt, .pr-task-obj, .pr-prune-note { color: var(--text-secondary); }
+.pa-btn { padding: 5px 9px; font-size: 12px; border-radius: 6px; border: 1px solid var(--border); }
+.pa-btn:hover:not(:disabled), .pa-btn.is-active { background: var(--accent-bg-soft); color: var(--accent-strong); border-color: var(--accent); }
+.pa-btn-ghost { color: var(--accent-strong); background: var(--bg-primary); }
+.pr-task-box { border-top: 1px solid var(--border); padding-top: 12px; }
+.pr-task-id, .pa-ver, .pr-chip { font-family: var(--font-mono); }
+.pr-metrics-table { width: 100%; border-collapse: collapse; font-size: 12px; }
+.pr-metrics-table th, .pr-metrics-table td { border-bottom: 1px solid var(--border); padding: 5px; text-align: start; }
+.pr-metrics-table th { color: var(--text-secondary); font-weight: 500; }
+.pr-metrics-table td { font-variant-numeric: tabular-nums; text-align: end; }
+.pa-badge, .pa-badge-canon, .pa-badge-fam, .pa-kind, .pr-badge, .pr-chip {
+  max-width: 100%; border-radius: 4px; font-size: 11.5px; padding: 2px 6px;
+  color: var(--tone, var(--text-secondary)); background: color-mix(in srgb, var(--tone, var(--text-muted)) 10%, var(--bg-primary));
+}
+.pa-badge-valid, .pa-alert-ok, .pr-status-ok, .pr-chip-added { --tone: var(--green); }
+.pa-kind.is-goal, .pa-badge-fam, .pr-status-info, .pr-status-run, .pr-chip-replaced { --tone: var(--accent-strong); }
+.pr-status-alt, .pr-chip-rewired { --tone: var(--rewired); }
+.pa-badge-warn, .pa-badge-canon, .pr-status-warn, .pr-status-review, .pr-chip-warn, .pr-chip-pruned, .pr-badge-prune, .pr-prune-box, .pa-perm-banner { --tone: var(--orange); }
+.pa-alert-error, .pa-badge-invalid, .pr-status-revoke, .pr-badge-revoke, .pr-revoke-box { --tone: var(--red); }
+.pa-alert, .pa-perm-banner, .pr-prune-box, .pr-revoke-box {
+  padding: 10px 12px; line-height: 1.6; border-radius: 7px;
+  background: color-mix(in srgb, var(--tone) 8%, var(--bg-primary));
+  border: 1px solid color-mix(in srgb, var(--tone) 52%, var(--bg-primary));
+}
+.pr-prune-box, .pr-chip-pruned, .pr-badge-prune { border: 1px dashed var(--orange); }
+.pr-revoke-note, .pa-alert-error { color: var(--red); }

@@ -122,8 +122,6 @@ const TOOL_ALIASES = Object.freeze({
   math_project_main: Object.freeze({
     project_id: 'projectId',
     worker_id: 'workerId',
-    run_id: 'runId',
-    run_ids: 'runIds',
     fact_id: 'factId',
     thinking_level: 'thinkingLevel',
     timeout_seconds: 'timeoutSeconds',
@@ -474,8 +472,6 @@ const ACTION_EXAMPLES = Object.freeze({
     status: { action: 'status', projectId: 'project-...' },
     doctor: { action: 'doctor', projectId: 'project-...' },
     result: { action: 'result', projectId: 'project-...', limit: 20 },
-    recheck: { action: 'recheck', projectId: 'project-...', workerId: 'worker-1', runId: 'run-...' },
-    reconcile_runs: { action: 'reconcile_runs', projectId: 'project-...', mode: 'inspect' },
   }),
   math_project: Object.freeze({
     create: {

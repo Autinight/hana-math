@@ -203,7 +203,7 @@ test('replacement disposes failed workspace startup; ordinary card and preview u
   await f.start(); expect(f.measure('workspace failed'), [1, 0], notReady);
   await f.start({}); f.vis(true); f.vis(false); await f.advance(interval);
   expect(f.measure('ordinary card did not adopt workspace retry'), [2, 0]);
-  assert.equal(f.document.querySelector('#conn-banner').textContent, 'Dashboard is not bound to a project.');
+  assert.equal(f.document.querySelector('#conn-banner').textContent, '看板尚未连接项目。');
   await f.start({ workspaceMonitor: true, documentPreview: true });
   f.vis(true); f.vis(false); await flush();
   const preview = f.measure('snapshot Preview remains unbound with no monitor');

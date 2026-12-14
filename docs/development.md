@@ -38,7 +38,9 @@ node scripts/check-docs.mjs
 python3 scripts/check-package.py dist/release-<version>/app-hana-math-<version>.zip
 ```
 
-打包发版前需使用隔离 Hana Host（`app-validation-smoke.mjs` 搭配 `HANA_APP_ELECTRON=./node_modules/.bin/electron`）验证后端加载与 4 个 UI 页面渲染。
+打包发版前需使用隔离 Hana Host（`app-validation-smoke.mjs` 搭配 `HANA_APP_ELECTRON=./node_modules/.bin/electron`）验证后端加载以及研究看板、论文工作室、快照预览、实时预览和设置 5 个页面的渲染与 SDK 握手。
+
+在 macOS 上运行 `./node_modules/.bin/electron tests/dashboard-layout.cjs packages/hana-math/ui dist/dashboard-layout-01`，用合成数据检查宽窄窗口与明暗主题。输出目录须为新路径。该测试不连接宿主，不能替代上述验收。
 
 ## macOS：离线归档 Core IPC
 

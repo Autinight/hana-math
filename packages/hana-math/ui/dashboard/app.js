@@ -1,4 +1,4 @@
-/* Danus dashboard client. Overview / Fact Graph (echarts DAG) / Global Memory
+/* Hana Math dashboard client. Overview / Fact Graph (echarts DAG) / Global Memory
    (per-channel). Read-only; data must be supplied to this view by its embedding. */
 'use strict';
 const $ = (s) => document.querySelector(s);
@@ -14,7 +14,7 @@ async function api(binding, path) {
 function connError(on) {
   const b = $('#conn-banner');
   b.hidden = !on;
-  if (on) b.textContent = current ? 'Dashboard data is unavailable.' : 'Dashboard is not bound to a project.';
+  if (on) b.textContent = current ? '暂时无法加载看板数据。' : '看板尚未连接项目。';
 }
 
 // ---- markdown + math ----------------------------------------------------- //
@@ -128,9 +128,13 @@ export function renderMarkdownMath(node, value) {
 
 // ---- tabs ---------------------------------------------------------------- //
 function switchTab(name, proofJump) {
-  document.querySelectorAll('.nav-link').forEach((a) => a.classList.toggle('active', a.dataset.tab === name));
+  if (!workspaceTabs.has(name)) return;
+  document.querySelectorAll('.nav-link').forEach(a => {
+    const active = a.dataset.tab === name;
+    a.classList.toggle('active', active);
+    a.setAttribute?.('aria-pressed', String(active));
+  });
   document.querySelectorAll('.tab').forEach((t) => t.classList.toggle('active', t.id === 'tab-' + name));
-  if (name === 'papers') return;
   const binding = current;
   if (!binding) return;
   if (binding.snapshot || binding.workspace) {
@@ -149,17 +153,26 @@ function switchTab(name, proofJump) {
 }
 
 // ---- overview ------------------------------------------------------------ //
-function bars(container, obj, colorFn) {
+const verdictLabels = { correct: '正确', wrong: '错误', error: '核验异常' };
+const subgoalLabels = { active: '进行中', solved: '已解决', abandoned: '已放弃', delegated: '已委派' };
+const channelLabels = new Map(Object.entries({
+  conclusion: '结论', example: '例子', counterexample: '反例', proof_attempt: '证明尝试',
+  direction: '研究方向', obstacle: '障碍', dead_end: '未走通的思路', verification: '核验记录',
+  elaboration: '详细论证', master_guidance: '研究指导',
+}));
+function bars(container, obj, emptyText, labels) {
   container.replaceChildren();
   const entries = Object.entries(obj).sort((a, b) => b[1] - a[1]);
+  if (!entries.length) container.appendChild(el('div', 'empty', emptyText));
   const max = Math.max(1, ...entries.map((e) => e[1]));
   for (const [k, v] of entries) {
     const row = el('div', 'bar-row');
-    row.appendChild(el('div', 'bar-label', k));
+    const label = el('div', 'bar-label', labels?.get(k) ?? k);
+    if (labels) label.title = k;
+    row.appendChild(label);
     const track = el('div', 'bar-track');
     const fill = el('div', 'bar-fill');
     fill.style.width = (v / max * 100).toFixed(1) + '%';
-    if (colorFn) fill.style.background = colorFn(k);
     track.appendChild(fill);
     row.appendChild(track);
     row.appendChild(el('div', 'bar-val', String(v)));
@@ -219,9 +232,12 @@ function setProjectBadge(displayText, copyId = displayText) {
     const target = badge.dataset?.copyValue || value;
     if (!target) return;
     void copyTextToClipboard(target).then(ok => {
-      if (!ok || (badge.dataset && badge.dataset.copyValue !== target)) return;
-      if (badge.dataset) badge.dataset.copied = 'true';
-      badge.title = `已复制 ${target}`;
+      if (badge.dataset && badge.dataset.copyValue !== target) return;
+      if (badge.dataset) {
+        if (ok) badge.dataset.copied = 'true';
+        else delete badge.dataset.copied;
+      }
+      badge.title = ok ? `已复制 ${target}` : `复制失败，请手动复制 ${target}`;
       clearTimeout(projectBadgeCopyTimer);
       projectBadgeCopyTimer = setTimeout(() => {
         projectBadgeCopyTimer = null;
@@ -248,21 +264,22 @@ async function loadOverview(binding) {
 }
 function renderOverview(d, project, binding, copyId = project) {
     setProjectBadge(project, copyId);
-    $('#refresh-note').textContent = 'updated ' + new Date(d.updated_at * 1000).toLocaleTimeString();
+    $('#refresh-note').textContent = '更新于 ' + new Date(d.updated_at * 1000).toLocaleTimeString();
     const overviewSig = JSON.stringify([d.facts, d.facts_with_predecessors, d.pruned_facts ?? 0, d.channel_counts, d.facts_by_author, d.verdicts, d.subgoal_counts ?? null, d.workers ?? null]);
     if (binding && binding.lastOverviewSig === overviewSig) return;
     if (binding) binding.lastOverviewSig = overviewSig;
     const prunedCount = Number.isSafeInteger(d.pruned_facts) && d.pruned_facts > 0 ? d.pruned_facts : 0;
+    const { correct = 0, wrong = 0 } = d.verdicts;
+    const summary = `正确 ${correct} · 错误 ${wrong}`;
     const cards = [
-      ['Verified facts', d.facts, `${d.verdicts?.correct || 0} correct · ${d.verdicts?.wrong || 0} wrong · ${prunedCount} pruned`],
-      ['Global-memory entries', Object.values(d.channel_counts).reduce((a, b) => a + b, 0), `${Object.keys(d.channel_counts).length} channels`],
-      ['Verifier verdicts', (d.verdicts.correct || 0) + (d.verdicts.wrong || 0), `${d.verdicts.correct || 0} correct · ${d.verdicts.wrong || 0} wrong`],
+      ['已核验事实', d.facts, `有前驱 ${d.facts_with_predecessors ?? '—'} · 剪枝 ${prunedCount}`],
+      ['共享记忆', Object.values(d.channel_counts).reduce((a, b) => a + b, 0), `${Object.keys(d.channel_counts).length} 个频道`],
+      ['核验结果', correct + wrong, summary],
     ];
     if (d.subgoal_counts && typeof d.subgoal_counts === 'object') {
       const sc = d.subgoal_counts;
-      const parts = [`${sc.active || 0} active`, `${sc.solved || 0} solved`, `${sc.abandoned || 0} abandoned`];
-      if (sc.delegated) parts.push(`${sc.delegated} delegated`);
-      cards.push(['Subgoals', sc.total || 0, parts.join(' · ')]);
+      const parts = Object.entries(subgoalLabels).map(([key, label]) => `${label} ${sc[key] || 0}`);
+      cards.push(['子目标', sc.total || 0, parts.join(' · ')]);
     }
     const c = $('#ov-cards'); c.replaceChildren();
     for (const [k, v, sub] of cards) {
@@ -277,14 +294,16 @@ function renderOverview(d, project, binding, copyId = project) {
       if (Array.isArray(d.workers) && d.workers.length > 0) {
         wp.hidden = false;
         wl.replaceChildren();
-        const wmap = { active: 'var(--green)', idle: 'var(--text-muted)', unknown: 'var(--orange)' };
+        const workerStates = { active: ['运行中', 'var(--green)'], idle: ['空闲', 'var(--text-muted)'], unknown: ['状态未知', 'var(--orange)'] };
         for (const w of d.workers) {
           const chip = el('div', 'chip worker-chip');
           const dot = el('span', 'dot');
-          dot.style.background = wmap[w.state] || 'var(--text-muted)';
+          const [state, color] = workerStates[w.state] || workerStates.unknown;
+          dot.style.background = color;
           chip.appendChild(dot);
           const wTitle = typeof w.label === 'string' && w.label.trim() ? `${textOf(w.workerId)} · ${w.label.trim()}` : textOf(w.workerId);
-          chip.appendChild(el('span', null, wTitle));
+          chip.appendChild(el('span', 'worker-name', wTitle));
+          chip.appendChild(el('span', 'worker-state', state));
           if (typeof w.subgoalId === 'string' && w.subgoalId) {
             const btn = el('button', 'tag subgoal', w.subgoalId);
             btn.type = 'button';
@@ -298,7 +317,7 @@ function renderOverview(d, project, binding, copyId = project) {
             };
             chip.appendChild(btn);
           } else {
-            chip.appendChild(el('span', 'muted', 'unassigned'));
+            chip.appendChild(el('span', 'muted', '未分配'));
           }
           wl.appendChild(chip);
         }
@@ -307,15 +326,19 @@ function renderOverview(d, project, binding, copyId = project) {
         wl.replaceChildren();
       }
     }
-    bars($('#ov-channels'), d.channel_counts);
-    bars($('#ov-authors'), d.facts_by_author);
+    bars($('#ov-channels'), d.channel_counts, '暂无记忆频道', channelLabels);
+    bars($('#ov-authors'), d.facts_by_author, '暂无作者记录');
     const vd = $('#ov-verdicts'); vd.replaceChildren();
+    if (!Object.keys(d.verdicts).length) {
+      vd.appendChild(el('div', 'empty', '暂无核验结果'));
+      return;
+    }
     const chips = el('div', 'chips');
     const vmap = { correct: 'var(--green)', wrong: 'var(--red)', error: 'var(--orange)' };
     for (const [k, v] of Object.entries(d.verdicts)) {
       const chip = el('div', 'chip');
       const dot = el('span', 'dot'); dot.style.background = vmap[k] || 'var(--text-muted)';
-      chip.appendChild(dot); chip.appendChild(document.createTextNode(`${k}: ${v}`));
+      chip.appendChild(dot); chip.appendChild(document.createTextNode(`${verdictLabels[k] || k} ${v}`));
       chips.appendChild(chip);
     }
     vd.appendChild(chips);
@@ -325,24 +348,37 @@ function renderOverview(d, project, binding, copyId = project) {
 // importance = dependency depth (longest path from an axiom/leaf up to a fact).
 // Use the same endpoints as the legend. Normalize resolved CSS colors for
 // ECharts' canvas (its palette does not resolve CSS variables itself).
-const PALETTE_KEYS = ['--dash-depth-shallow', '--dash-depth-deep', '--border-strong', '--text-secondary', '--orange', '--green', '--text-muted', '--accent', '--accent-strong', '--text-primary', '--bg-primary', '--border'];
+const PALETTE_KEYS = ['--dash-depth-shallow', '--dash-depth-deep', '--border-strong', '--text-secondary', '--orange', '--green', '--text-muted', '--accent', '--accent-strong', '--text-primary', '--bg-primary', '--border', '--red', '--rewired', '--blue'];
 let palettePixel = null, cachedPaletteSig = '', cachedPalette = null;
 function graphPalette(forceRefresh = false) {
   const css = getComputedStyle(document.body);
-  const raw = PALETTE_KEYS.map(key => css.getPropertyValue(key).trim());
-  const sig = raw.join('|');
+  const raw = Object.fromEntries(PALETTE_KEYS.map(key => [key, css.getPropertyValue(key)?.trim() || '']));
+  const sig = [css.colorScheme, ...Object.values(raw)].join('|');
   if (!forceRefresh && cachedPalette && cachedPaletteSig === sig) return cachedPalette;
   if (!palettePixel) {
     const canvas = document.createElement('canvas');
     canvas.width = 1; canvas.height = 1;
     palettePixel = canvas.getContext('2d', { willReadFrequently: true }) || canvas.getContext('2d');
   }
+  // Detached canvases can choose the wrong branch of light-dark(). Resolve the
+  // theme in the page first; only pay for these style reads on a palette change.
+  const probe = palettePixel.canvas;
+  if (probe) {
+    probe.hidden = true;
+    document.body.appendChild(probe);
+    try {
+      for (const key of PALETTE_KEYS) {
+        probe.style.color = `var(${key})`;
+        raw[key] = getComputedStyle(probe).color;
+      }
+    } finally { probe.remove(); }
+  }
   const rgbMap = new Map();
   const rgb = key => {
     let val = rgbMap.get(key);
     if (val) return val;
     palettePixel.clearRect(0, 0, 1, 1);
-    palettePixel.fillStyle = css.getPropertyValue(key).trim();
+    palettePixel.fillStyle = raw[key] || raw['--text-muted'] || 'gray';
     palettePixel.fillRect(0, 0, 1, 1);
     val = [...palettePixel.getImageData(0, 0, 1, 1).data].slice(0, 3);
     rgbMap.set(key, val);
@@ -354,6 +390,11 @@ function graphPalette(forceRefresh = false) {
   cachedPalette = {
     shallow: rgb('--dash-depth-shallow'), deep: rgb('--dash-depth-deep'),
     edge: cssRgb('--border-strong'),
+    refinement: {
+      added: cssRgb('--green'), replaced: cssRgb('--blue'), rewired: cssRgb('--rewired'),
+      pruned: cssRgb('--orange'), revoke: cssRgb('--red'), retained: cssRgb('--text-muted'),
+      prunedFill: mix('--orange', 0.2), revokeFill: mix('--red', 0.2),
+    },
     label: cssRgb('--text-secondary'),
     subgoal: {
       active: {
@@ -422,7 +463,15 @@ function depthColor(depth, maxDepth, { shallow, deep }) {
   const t = maxDepth > 0 ? Math.min(1, depth / maxDepth) : 0;
   return `rgb(${shallow.map((x, i) => Math.round(x + t * (deep[i] - x))).join(',')})`;
 }
-function factItemStyle(depth, maxDepth, palette, { isSeed = false, isImported = false, isCompletion = false } = {}) {
+function factItemStyle(depth, maxDepth, palette, flags) {
+  const { diffRole, highlight } = flags;
+  if (diffRole) return refinementRoleStyle(diffRole, palette);
+  const style = factBaseStyle(depth, maxDepth, palette, flags);
+  if (highlight === 'dim') return { ...style, opacity: 0.18 };
+  if (highlight) return { ...style, borderColor: palette.completionLabel, borderWidth: highlight === 'root' ? 2.5 : 1.5, opacity: 1 };
+  return style;
+}
+function factBaseStyle(depth, maxDepth, palette, { isSeed, isImported, isCompletion }) {
   if (isCompletion) {
     return {
       color: palette.completionFill,
@@ -475,28 +524,32 @@ export function repaintDashboardTheme() {
   const nodes = seriesOpt.data || [];
   const links = seriesOpt.links || [];
   const factNodes = nodes.filter(n => n.nodeKind !== 'subgoal');
-  const maxDepth = Math.max(1, ...factNodes.map(n => n.depth || 0));
+  const maxDepth = current.graphData?.max_depth || 1;
   const large = factNodes.length > LARGE_GRAPH_THRESHOLD;
   graphChart.setOption({ tooltip: palette.tooltip, series: [{ lineStyle: { color: palette.edge },
     data: nodes.map(n => n.nodeKind === 'subgoal'
-      ? { ...n, itemStyle: subgoalItemStyle(n.status, palette) }
+      ? { ...n, itemStyle: { ...n.itemStyle, ...subgoalItemStyle(n.status, palette) } }
       : { ...n, itemStyle: factItemStyle(n.depth, maxDepth, palette, n),
           ...(n.isCompletion ? { label: { ...(n.label || {}), color: palette.completionLabel } } : {}) }),
-    links: links.map(l => l.edgeKind
-      ? { ...l, lineStyle: subgoalEdgeStyle(l.edgeKind, l.targetStatus, palette, large) }
-      : l) }] });
+    links: links.map(l => {
+      if (l.edgeKind) return { ...l, lineStyle: subgoalEdgeStyle(l.edgeKind, l.targetStatus, palette, large) };
+      if (l.diffRole) return { ...l, lineStyle: refinementEdgeStyle(l.diffRole, palette) };
+      if (l.inClosure) return { ...l, lineStyle: { ...l.lineStyle, color: palette.completionLabel } };
+      return l;
+    }) }] });
 }
 export function factTooltip(data, statement) {
   const tip = el('div');
   if (data.isCompletion) tip.append(el('b', null, '★ 主定理结果'), ' · ');
-  tip.append(el('b', null, textOf(data.id).slice(0, 10)), ` · by ${textOf(data.author)}`, el('br'),
-    `dependency depth: ${textOf(data.depth)} layer(s)`, el('br'), `${textOf(statement).slice(0, 100)}…`);
+  const text = textOf(statement);
+  tip.append(el('b', null, textOf(data.id)), ` · 作者 ${textOf(data.author)}`, el('br'),
+    `依赖深度 ${textOf(data.depth)} 层`, el('br'), text.length > 100 ? `${text.slice(0, 100)}…` : text);
   return tip;
 }
 export function subgoalTooltip(data, sg) {
   const tip = el('div');
   const status = sg?.status || data?.status || 'active';
-  tip.append(el('b', null, textOf(data?.id)), ` · [${status}]`, el('br'), textOf(sg?.title || '').slice(0, 120));
+  tip.append(el('b', null, textOf(data?.id)), ` · ${subgoalLabels[status] || status}`, el('br'), textOf(sg?.title || '').slice(0, 120));
   const detail = status === 'abandoned' ? sg?.abandonedReason : sg?.description;
   if (detail) tip.append(el('br'), textOf(detail).slice(0, 120));
   return tip;
@@ -524,28 +577,30 @@ function mergeGraphFacts(prevFacts, nodes) {
     return [n.id, n];
   }));
 }
-function refinementRoleStyle(role) {
-  switch (role) {
-    case 'added':
-      return { color: '#10b981', borderColor: '#047857', borderWidth: 2, opacity: 1 };
-    case 'replaced':
-      return { color: '#3b82f6', borderColor: '#1d4ed8', borderWidth: 2, opacity: 1 };
-    case 'pruned':
-      // Warm amber dashed — strictly distinct from red mathematical revocation (Revoke)
-      return { color: '#fef3c7', borderColor: '#d97706', borderWidth: 2, borderType: 'dashed', opacity: 0.85 };
-    case 'rewired':
-      return { color: '#8b5cf6', borderColor: '#6d28d9', borderWidth: 2, opacity: 1 };
-    case 'forbidden':
-      return { color: '#fee2e2', borderColor: '#dc2626', borderWidth: 2.5, opacity: 0.9 };
-    case 'retained':
-    default:
-      return { color: '#64748b', borderColor: '#475569', borderWidth: 1.2, opacity: 0.92 };
-  }
+function refinementColor(role, { refinement }) {
+  if (role === 'replacement') return refinement.replaced;
+  if (role === 'forbidden' || role === 'revoked') return refinement.revoke;
+  return refinement[role] || refinement.retained;
 }
-function refinementEdgeStyle(role) {
-  if (role === 'added') return { color: '#059669', width: 2, opacity: 0.92 };
-  if (role === 'pruned') return { color: '#d97706', width: 1.4, type: 'dashed', opacity: 0.72 };
-  return { color: '#64748b', width: 1.3, opacity: 0.72 };
+function refinementRoleStyle(role, palette) {
+  const color = refinementColor(role, palette);
+  if (role === 'pruned') return { color: palette.refinement.prunedFill, borderColor: color, borderWidth: 2, borderType: 'dashed', opacity: 0.85 };
+  if (role === 'forbidden' || role === 'revoke' || role === 'revoked') {
+    return { color: palette.refinement.revokeFill, borderColor: color, borderWidth: 2.5, borderType: 'solid', opacity: 0.9 };
+  }
+  return { color, borderColor: color, borderWidth: role === 'retained' ? 1.2 : 2, opacity: role === 'retained' ? 0.92 : 1 };
+}
+function refinementEdgeStyle(role, palette) {
+  const color = refinementColor(role, palette);
+  if (role === 'added') return { color, width: 2, opacity: 0.92 };
+  if (role === 'pruned') return { color, width: 1.4, type: 'dashed', opacity: 0.72 };
+  return { color, width: 1.3, type: 'solid', opacity: 0.72 };
+}
+function setInspect(open) {
+  const tab = $('#tab-graph');
+  if (!tab?.dataset) return;
+  if (open) tab.dataset.inspect = 'open';
+  else delete tab.dataset.inspect;
 }
 function syncSidePanels(binding) {
   const paPanel = $('#proof-artifacts-panel');
@@ -553,7 +608,15 @@ function syncSidePanels(binding) {
   const detail = $('#fact-detail');
   if (paPanel) paPanel.hidden = !binding.proofPanelOpen;
   if (prPanel) prPanel.hidden = !binding.refinementPanelOpen;
-  if (detail) detail.hidden = Boolean(binding.proofPanelOpen || binding.refinementPanelOpen);
+  const drawerOpen = binding.proofPanelOpen || binding.refinementPanelOpen;
+  if (detail) detail.hidden = Boolean(drawerOpen);
+  setInspect(drawerOpen || binding.selectedFact || binding.selectedSubgoal);
+}
+function openNodeDetail(binding) {
+  if (!binding.proofPanelOpen && !binding.refinementPanelOpen) return setInspect(true);
+  binding.proofPanelOpen = binding.refinementPanelOpen = false;
+  syncSidePanels(binding);
+  renderGraphViewModeControls(binding);
 }
 function renderGraphViewModeControls(binding) {
   const host = $('#graph-view-mode');
@@ -579,10 +642,10 @@ function renderGraphViewModeControls(binding) {
       : 'research';
 
   const group = el('span', 'graph-mode-group');
-  const btnResearch = el('button', `graph-mode-btn${mode === 'research' ? ' active' : ''}`, 'Research Graph');
+  const btnResearch = el('button', `graph-mode-btn${mode === 'research' ? ' active' : ''}`, '研究全图');
   btnResearch.type = 'button';
   btnResearch.dataset.graphMode = 'research';
-  btnResearch.setAttribute('aria-pressed', mode === 'research' ? 'true' : 'false');
+  btnResearch.setAttribute?.('aria-pressed', mode === 'research' ? 'true' : 'false');
   btnResearch.onclick = () => {
     if (current !== binding) return;
     binding.graphViewMode = 'research';
@@ -594,14 +657,14 @@ function renderGraphViewModeControls(binding) {
     if (binding.graphData) renderGraph(binding, binding.graphData);
   };
 
-  const btnCanon = el('button', `graph-mode-btn${mode === 'canonical' ? ' active' : ''}`, 'Canonical Proof Graph');
+  const btnCanon = el('button', `graph-mode-btn${mode === 'canonical' ? ' active' : ''}`, '规范证明');
   btnCanon.type = 'button';
   btnCanon.dataset.graphMode = 'canonical';
   btnCanon.disabled = !hasCanonical;
-  btnCanon.setAttribute('aria-pressed', mode === 'canonical' ? 'true' : 'false');
+  btnCanon.setAttribute?.('aria-pressed', mode === 'canonical' ? 'true' : 'false');
   btnCanon.title = hasCanonical
-    ? `仅显示当前规范版闭包（${paState.canonicalArtifact.displayVersion} · ${paState.canonicalArtifact.factCount} facts${paState.canonicalArtifact.coversOriginalGoal ? ' · 覆盖原 Goal' : ' · 独立成果'}）`
-    : '暂无项目规范版（可点击任一有效证明成果的“设为规范版”）';
+    ? `仅显示当前规范版闭包（${paState.canonicalArtifact.displayVersion} · ${paState.canonicalArtifact.factCount} 条事实${paState.canonicalArtifact.coversOriginalGoal ? ' · 覆盖原目标' : ' · 独立成果'}）`
+    : '当前项目暂无规范证明';
   btnCanon.onclick = () => {
     if (current !== binding || !hasCanonical) return;
     binding.graphViewMode = 'canonical';
@@ -609,14 +672,14 @@ function renderGraphViewModeControls(binding) {
     if (binding.graphData) renderGraph(binding, binding.graphData);
   };
 
-  const btnRefine = el('button', `graph-mode-btn${mode === 'refinement' ? ' active' : ''}`, 'Refinement Graph');
+  const btnRefine = el('button', `graph-mode-btn${mode === 'refinement' ? ' active' : ''}`, '精炼对比');
   btnRefine.type = 'button';
   btnRefine.dataset.graphMode = 'refinement';
   btnRefine.disabled = !hasRefinementOverlay;
-  btnRefine.setAttribute('aria-pressed', mode === 'refinement' ? 'true' : 'false');
+  btnRefine.setAttribute?.('aria-pressed', mode === 'refinement' ? 'true' : 'false');
   btnRefine.title = hasRefinementOverlay
-    ? `精炼结构对比视图（绿=新增，蓝=替代，琥珀虚线=自然退出新版闭包 Prune/非撤销，灰=保留）`
-    : '暂无待审核的 Proof Diff 对比（在“证明精炼”面板选择任一待审核任务即可叠加）';
+    ? '绿色为新增，蓝色为替代，紫色为依赖变化，灰色为保留。橙色虚线表示剪枝，红色实线表示撤销。'
+    : '暂无对比数据。可在证明精炼面板查看待审任务的差异。';
   btnRefine.onclick = () => {
     if (current !== binding || !hasRefinementOverlay) return;
     binding.graphViewMode = 'refinement';
@@ -632,11 +695,12 @@ function renderGraphViewModeControls(binding) {
     const toggleBtn = el('button', `graph-mode-btn pa-drawer-toggle${panelOpen ? ' active' : ''}`, `证明成果 (${count})`);
     toggleBtn.type = 'button';
     toggleBtn.dataset.action = 'toggle-proof-artifacts';
-    toggleBtn.setAttribute('aria-pressed', panelOpen ? 'true' : 'false');
-    toggleBtn.title = '打开 Proof Artifacts 面板（未完成项目可直接提取独立成果，已完成项目支持规范证明与恢复）';
+    toggleBtn.setAttribute?.('aria-pressed', panelOpen ? 'true' : 'false');
+    toggleBtn.title = panelOpen ? '收起证明成果' : '查看证明成果及其依赖闭包';
     toggleBtn.onclick = () => {
       if (current !== binding) return;
-      binding.proofPanelOpen = !binding.proofPanelOpen;
+      // On a narrow page, returning to the graph hides (but retains) the current panel.
+      binding.proofPanelOpen = !binding.proofPanelOpen || $('#graph-inspector')?.checkVisibility?.() === false;
       if (binding.proofPanelOpen) binding.refinementPanelOpen = false;
       syncSidePanels(binding);
       renderGraphViewModeControls(binding);
@@ -653,11 +717,11 @@ function renderGraphViewModeControls(binding) {
     const prBtn = el('button', `graph-mode-btn pr-drawer-toggle${prOpen ? ' active' : ''}`, label);
     prBtn.type = 'button';
     prBtn.dataset.action = 'toggle-proof-refinement';
-    prBtn.setAttribute('aria-pressed', prOpen ? 'true' : 'false');
-    prBtn.title = '打开 Proof Refinement 面板（创建精炼分支/任务、查看 Proof Diff 与 Prune 预览、用户显式确认合并）';
+    prBtn.setAttribute?.('aria-pressed', prOpen ? 'true' : 'false');
+    prBtn.title = prOpen ? '收起证明精炼' : '查看精炼分支、任务和证明差异';
     prBtn.onclick = () => {
       if (current !== binding) return;
-      binding.refinementPanelOpen = !binding.refinementPanelOpen;
+      binding.refinementPanelOpen = !binding.refinementPanelOpen || $('#graph-inspector')?.checkVisibility?.() === false;
       if (binding.refinementPanelOpen) binding.proofPanelOpen = false;
       syncSidePanels(binding);
       renderGraphViewModeControls(binding);
@@ -721,14 +785,14 @@ function renderGraphSubgoalControls(binding, allSubgoals) {
   }
   if (parentId) {
     const seedCount = binding.seedFactSet?.size || 0;
-    host.appendChild(el('span', 'tag seed-tag', `Subproject of ${parentId}${seedCount ? ` · ${seedCount} mounted seed${seedCount === 1 ? '' : 's'}` : ''}`));
+    host.appendChild(el('span', 'tag seed-tag', `父项目 ${parentId}${seedCount ? ` · 挂载种子事实 ${seedCount} 条` : ''}`));
   }
   if (!allSubgoals.length) return;
   const solvedCount = allSubgoals.filter(s => s.status === 'solved').length;
   const abandonedCount = allSubgoals.filter(s => s.status === 'abandoned').length;
   const swatchWrap = el('span', 'legend');
   swatchWrap.appendChild(el('span', 'sg-swatch'));
-  swatchWrap.appendChild(document.createTextNode('active subgoal'));
+  swatchWrap.appendChild(document.createTextNode('进行中的子目标'));
   host.appendChild(swatchWrap);
   const addToggle = (label, checked, onChange) => {
     const wrap = el('label', 'graph-toggle');
@@ -740,12 +804,12 @@ function renderGraphSubgoalControls(binding, allSubgoals) {
     wrap.appendChild(document.createTextNode(label));
     host.appendChild(wrap);
   };
-  addToggle(`solved (${solvedCount})`, binding.showSolvedSubgoals, checked => {
+  addToggle(`已解决 (${solvedCount})`, binding.showSolvedSubgoals, checked => {
     if (current !== binding) return;
     binding.showSolvedSubgoals = checked;
     if (binding.graphData) renderGraph(binding, binding.graphData);
   });
-  addToggle(`abandoned (${abandonedCount})`, binding.showAbandonedSubgoals, checked => {
+  addToggle(`已放弃 (${abandonedCount})`, binding.showAbandonedSubgoals, checked => {
     if (current !== binding) return;
     binding.showAbandonedSubgoals = checked;
     if (binding.graphData) renderGraph(binding, binding.graphData);
@@ -889,15 +953,8 @@ function renderGraph(binding, d) {
       const isHighlightRoot = Boolean(highlightRootSet?.has(n.id));
       const isCompletion = isCanonicalRoot || isIsolatedRoot || isHighlightRoot || binding.completionFactSet.has(n.id);
       const diffRole = refinementNodeRoles?.get(n.id) || null;
-      const baseStyle = diffRole
-        ? refinementRoleStyle(diffRole)
-        : factItemStyle(dp, maxD, palette, { isSeed, isImported, isCompletion });
-      const dimmed = !diffRole && highlightClosureSet && !highlightClosureSet.has(n.id);
-      const itemStyle = dimmed
-        ? { ...baseStyle, opacity: 0.18 }
-        : (!diffRole && highlightClosureSet && highlightClosureSet.has(n.id)
-          ? { ...baseStyle, borderColor: palette.completionLabel || '#b45309', borderWidth: isHighlightRoot ? 2.5 : 1.5, opacity: 1 }
-          : baseStyle);
+      const highlight = !highlightClosureSet ? null : !highlightClosureSet.has(n.id) ? 'dim' : isHighlightRoot ? 'root' : 'member';
+      const flags = { isSeed, isImported, isCompletion, diffRole, highlight };
       const completionIdx = isCompletion ? completionIds.indexOf(n.id) : -1;
       const completionTag = isCanonicalRoot
         ? `★ 规范根结论`
@@ -915,10 +972,10 @@ function renderGraph(binding, d) {
           label: { show: true, position: 'top', fontSize: 11, fontWeight: 700, color: palette.completionLabel, formatter: () => completionTag },
           emphasis: { label: { show: true } },
         } : {
-          symbolSize: 6 + Math.min(16, dp * 2.5),        // bigger = deeper, but capped small so circles don't overlap when zoomed out
+          symbolSize: Math.min(22, (large ? 6 : 10) + dp * 2.5),
         }),
-        itemStyle,
-        depth: dp, author: n.author, isSeed, isImported, isCompletion, // no per-node label for ordinary facts (would clutter)
+        itemStyle: factItemStyle(dp, maxD, palette, flags),
+        depth: dp, author: n.author, ...flags,
         ...coords,
       };
     });
@@ -939,14 +996,14 @@ function renderGraph(binding, d) {
     const links = displayFactEdges.map((e) => {
       if (refinementEdgeRoles) {
         const er = refinementEdgeRoles.get(`${e.source}->${e.target}`) || 'retained';
-        return { source: e.source, target: e.target, lineStyle: refinementEdgeStyle(er) };
+        return { source: e.source, target: e.target, diffRole: er, lineStyle: refinementEdgeStyle(er, palette) };
       }
       if (!highlightClosureSet) return { source: e.source, target: e.target };
       const inClosure = highlightClosureSet.has(e.source) && highlightClosureSet.has(e.target);
       return {
-        source: e.source, target: e.target,
+        source: e.source, target: e.target, inClosure,
         lineStyle: inClosure
-          ? { color: palette.completionLabel || '#b45309', width: 1.8, opacity: 0.9 }
+          ? { color: palette.completionLabel, width: 1.8, opacity: 0.9 }
           : { opacity: 0.08 },
       };
     });
@@ -988,7 +1045,7 @@ function renderGraph(binding, d) {
         : { repulsion: 160, edgeLength: 80, gravity: 0.06 });
     graphChart.setOption({
       tooltip: {
-        ...palette.tooltip, renderMode: 'html',
+        ...palette.tooltip, renderMode: 'html', className: 'graph-tooltip', confine: true,
         // ECharts accepts an HTMLElement here. Research text is never HTML.
         formatter: (p) => {
           if (current !== binding || p.dataType !== 'node') return '';
@@ -998,6 +1055,9 @@ function renderGraph(binding, d) {
       },
       series: [{
         type: 'graph', layout: 'force', roam: true, draggable: true,
+        // Frame the initial force layout without resetting a user's zoom on refresh.
+        ...((!hadChart || subsetChanged) && !large && nodes.length >= 16 && graphHost.clientWidth > 0
+          ? { zoom: Math.min(1, Math.max(0.6, graphHost.clientWidth / 560)) } : {}),
         force: focusedForce,
         label: { show: false },
         emphasis: { focus: 'adjacency', label: { show: false }, lineStyle: { width: 1.8, opacity: 0.9 } },
@@ -1018,20 +1078,30 @@ function renderGraph(binding, d) {
       attachWorkspaceGraphClick(binding);
     }
     const activeCount = allSubgoals.filter(s => s.status === 'active').length;
-    const prunedGraphSuffix = Number.isSafeInteger(d.pruned_count) && d.pruned_count > 0 ? ` · ${d.pruned_count} pruned` : '';
+    const prunedGraphSuffix = Number.isSafeInteger(d.pruned_count) && d.pruned_count > 0 ? ` · 剪枝 ${d.pruned_count}` : '';
     $('#graph-stat').textContent = refinementOverlay
-      ? `Refinement Graph (${refinementOverlay.branchName}) · 绿=新增(${refinementOverlay.metrics?.addedCount ?? 0}) · 琥珀虚线=自然退出闭包 Prune(${refinementOverlay.pruneCount ?? 0}, 非撤销) · 灰=保留`
+      ? `精炼对比 (${refinementOverlay.branchName}) · 绿色新增 ${refinementOverlay.metrics?.addedCount ?? 0} · 橙色虚线剪枝 ${refinementOverlay.pruneCount ?? 0}（退出闭包，非撤销） · 灰色保留`
       : canonicalClosureSet
-        ? `Canonical Proof (${canonicalArt.displayVersion}) · ${displayFactNodes.length}/${d.nodes.length} facts · ${displayFactEdges.length} edges · depth ${canonicalArt.maxDepth ?? d.max_depth}`
+        ? `规范证明 (${canonicalArt.displayVersion}) · ${displayFactNodes.length}/${d.nodes.length} 条事实 · ${displayFactEdges.length} 条边 · 最大深度 ${canonicalArt.maxDepth ?? d.max_depth}`
         : isolatedHl
-          ? `仅看闭包 (${isolatedHl.title || isolatedHl.artifactId}) · ${displayFactNodes.length}/${d.nodes.length} facts · ${displayFactEdges.length} edges${isolatedHl.maxDepth != null ? ` · depth ${isolatedHl.maxDepth}` : ''}`
-          : (allSubgoals.length
-            ? `${d.nodes.length} facts${prunedGraphSuffix} · ${d.edges.length} edges · max depth ${d.max_depth} · ${activeCount} active / ${allSubgoals.length} subgoals`
-            : `${d.nodes.length} facts${prunedGraphSuffix} · ${d.edges.length} edges · max depth ${d.max_depth}`);
+          ? `仅看闭包 (${isolatedHl.title || isolatedHl.artifactId}) · ${displayFactNodes.length}/${d.nodes.length} 条事实 · ${displayFactEdges.length} 条边${isolatedHl.maxDepth != null ? ` · 最大深度 ${isolatedHl.maxDepth}` : ''}`
+          : `${d.nodes.length} 条事实${prunedGraphSuffix} · ${d.edges.length} 条边 · 最大深度 ${d.max_depth}`
+            + (allSubgoals.length ? ` · 子目标进行中 ${activeCount} / ${allSubgoals.length}` : '');
     resizeGraphChart(binding);
 }
 function canPickWorkspaceFact(binding) {
   return current === binding && binding.tab === 'graph' && !document.hidden && binding.graphClick && !binding.proofJump;
+}
+const importLabels = { encapsulated: '封装导入', closure: '闭包导入' };
+function detailLink(binding, host, id, open, label = id.slice(0, 10)) {
+  const button = el('button', 'pred-link', label);
+  button.type = 'button';
+  button.title = id;
+  button.setAttribute?.('aria-label', open === showFact ? `查看事实 ${id}` : `查看子目标 ${label}`);
+  button.onclick = () => {
+    if (!binding.workspace || (canPickWorkspaceFact(binding) && host.contains(button))) open(binding, id);
+  };
+  return button;
 }
 function renderFactDetail(binding, f, { loading = false, error = false } = {}) {
   const d = $('#fact-detail'); d.replaceChildren();
@@ -1041,36 +1111,37 @@ function renderFactDetail(binding, f, { loading = false, error = false } = {}) {
   const head = el('div', 'detail-head');
   head.appendChild(el('div', 'fid', f.id));
   if (isCompletion) head.appendChild(el('span', 'tag completion-tag', '★ 主定理结果'));
-  if (isSeed) head.appendChild(el('span', 'tag seed-tag', 'mounted seed'));
-  if (imp) head.appendChild(el('span', 'tag import-tag', `${imp.mode} import`));
+  if (isSeed) head.appendChild(el('span', 'tag seed-tag', '挂载种子事实'));
+  if (imp) head.appendChild(el('span', 'tag import-tag', importLabels[imp.mode] || imp.mode));
   d.appendChild(head);
   if (f.author || f.problem_id) d.appendChild(el('div', 'muted', `${f.author || '?'} · ${f.problem_id || ''}`));
   if (isSeed && binding.provenance?.parentProjectId) {
-    d.appendChild(el('div', 'muted', `Read-only parent seed from ${binding.provenance.parentProjectId}`));
+    d.appendChild(el('div', 'muted', `只读种子事实，来自父项目 ${binding.provenance.parentProjectId}`));
   }
   const addSec = (h, txt) => { if (!txt) return; d.appendChild(el('div', 'sec-h', h)); const m = el('div', 'math'); renderMarkdownMath(m, txt); d.appendChild(m); };
-  addSec('Statement', f.statement);
-  if (loading) d.appendChild(el('div', 'muted', 'Loading full statement and proof…'));
-  else if (error) d.appendChild(el('div', 'muted', 'Unable to load full proof.'));
+  addSec('陈述', f.statement);
+  if (loading) d.appendChild(el('div', 'muted', '正在加载完整陈述和证明…'));
+  else if (error) d.appendChild(el('div', 'muted', '无法加载完整证明。'));
   else {
-    addSec('Proof', f.proof);
-    addSec('Intuition', f.intuition);
+    addSec('证明', f.proof);
+    addSec('直观思路', f.intuition);
   }
   if (imp) {
-    d.appendChild(el('div', 'sec-h', 'Subproject provenance'));
+    d.appendChild(el('div', 'sec-h', '子项目来源'));
     const box = el('div', 'prov-box');
-    box.appendChild(el('div', 'muted', `Source: ${imp.childProjectId} · Subgoal ${imp.subgoalId} · ${imp.mode} (${imp.closureCount} internal facts)`));
+    box.appendChild(el('div', 'muted', `来源 ${imp.childProjectId} · 子目标 ${imp.subgoalId} · ${importLabels[imp.mode] || imp.mode}（${imp.closureCount} 条内部事实）`));
     if (Array.isArray(imp.closure) && imp.closure.length) {
       const details = document.createElement('details');
       details.className = 'prov-details';
       const summary = document.createElement('summary');
-      summary.textContent = `Inspect verified subproject closure (${imp.closure.length})`;
+      summary.textContent = `查看子项目已核验闭包 (${imp.closure.length})`;
       details.appendChild(summary);
       for (const item of imp.closure) {
         const row = el('div', 'prov-row');
         const idSpan = el('span', 'fid', item.childFactId.slice(0, 10));
+        idSpan.title = item.childFactId;
         row.appendChild(idSpan);
-        row.appendChild(el('span', 'muted', ` ${item.author}${item.selected ? ' [interface]' : ''}: ${item.statementPreview || ''}`));
+        row.appendChild(el('span', 'muted', ` ${item.author}${item.selected ? ' [接口]' : ''}：${item.statementPreview || ''}`));
         details.appendChild(row);
       }
       box.appendChild(details);
@@ -1078,28 +1149,18 @@ function renderFactDetail(binding, f, { loading = false, error = false } = {}) {
     d.appendChild(box);
   }
   if (f.predecessors.length) {
-    d.appendChild(el('div', 'sec-h', `Predecessors (${f.predecessors.length})`));
+    d.appendChild(el('div', 'sec-h', `前驱事实 (${f.predecessors.length})`));
     const wrap = el('div');
-    f.predecessors.forEach((p) => {
-      const a = el('span', 'pred-link', p.slice(0, 10));
-      a.onclick = () => {
-        if (!binding.workspace || (canPickWorkspaceFact(binding) && d.contains(a))) showFact(binding, p);
-      };
-      wrap.appendChild(a);
-    });
+    for (const id of f.predecessors) wrap.appendChild(detailLink(binding, d, id, showFact));
     d.appendChild(wrap);
   }
   if (binding.subgoals?.size) {
     const related = [...binding.subgoals.values()].filter(s => s.dependsOnFactIds.includes(f.id) || s.solvedFactIds.includes(f.id));
     if (related.length) {
-      d.appendChild(el('div', 'sec-h', `Related subgoals (${related.length})`));
+      d.appendChild(el('div', 'sec-h', `相关子目标 (${related.length})`));
       const wrap = el('div');
       for (const sg of related) {
-        const a = el('span', 'pred-link', `${sg.id} [${sg.status}]`);
-        a.onclick = () => {
-          if (!binding.workspace || (canPickWorkspaceFact(binding) && d.contains(a))) showSubgoal(binding, sg.id);
-        };
-        wrap.appendChild(a);
+        wrap.appendChild(detailLink(binding, d, sg.id, showSubgoal, `${sg.id} [${subgoalLabels[sg.status] || sg.status}]`));
       }
       d.appendChild(wrap);
     }
@@ -1109,15 +1170,15 @@ function renderSubgoalDetail(binding, sg) {
   const d = $('#fact-detail'); d.replaceChildren();
   const head = el('div', 'detail-head');
   head.appendChild(el('div', 'fid', sg.id));
-  head.appendChild(el('span', `tag status-${sg.status}`, sg.status));
-  if (sg.reopenCount > 0) head.appendChild(el('span', 'tag', `reopened ${sg.reopenCount}x`));
+  head.appendChild(el('span', `tag status-${sg.status}`, subgoalLabels[sg.status] || sg.status));
+  if (sg.reopenCount > 0) head.appendChild(el('span', 'tag', `重新开启 ${sg.reopenCount} 次`));
   d.appendChild(head);
   const addSec = (h, txt) => { if (!txt) return; d.appendChild(el('div', 'sec-h', h)); const m = el('div', 'math'); renderMarkdownMath(m, txt); d.appendChild(m); };
-  addSec('Title', sg.title);
-  addSec('Description', sg.description);
-  if (sg.abandonedReason) addSec('Abandoned reason', sg.abandonedReason);
+  addSec('标题', sg.title);
+  addSec('描述', sg.description);
+  if (sg.abandonedReason) addSec('放弃原因', sg.abandonedReason);
   if (sg.delegatedProjectId) {
-    d.appendChild(el('div', 'sec-h', 'Delegated subproject'));
+    d.appendChild(el('div', 'sec-h', '受委派的子项目'));
     d.appendChild(el('div', 'fid', sg.delegatedProjectId));
     if (binding.workspace && typeof binding.selectProject === 'function') {
       const jumpBtn = el('button', 'subproject-jump-btn', '切换到子项目看板 →');
@@ -1128,41 +1189,29 @@ function renderSubgoalDetail(binding, sg) {
   }
   const sgImports = (binding.provenance?.imports || []).filter(imp => imp.subgoalId === sg.id);
   if (sgImports.length) {
-    d.appendChild(el('div', 'sec-h', 'Merged subproject provenance'));
+    d.appendChild(el('div', 'sec-h', '已合并的子项目'));
     for (const imp of sgImports) {
       const box = el('div', 'prov-box');
-      box.appendChild(el('div', 'muted', `${imp.childProjectId} · ${imp.mode} · ${imp.closureCount} internal facts`));
+      box.appendChild(el('div', 'muted', `${imp.childProjectId} · ${importLabels[imp.mode] || imp.mode} · ${imp.closureCount} 条内部事实`));
       d.appendChild(box);
     }
   }
   if (sg.dependsOnFactIds?.length) {
-    d.appendChild(el('div', 'sec-h', `Depends on facts (${sg.dependsOnFactIds.length})`));
+    d.appendChild(el('div', 'sec-h', `依赖的事实 (${sg.dependsOnFactIds.length})`));
     const wrap = el('div');
-    for (const fid of sg.dependsOnFactIds) {
-      const a = el('span', 'pred-link', fid.slice(0, 10));
-      a.onclick = () => { if (!binding.workspace || (canPickWorkspaceFact(binding) && d.contains(a))) showFact(binding, fid); };
-      wrap.appendChild(a);
-    }
+    for (const id of sg.dependsOnFactIds) wrap.appendChild(detailLink(binding, d, id, showFact));
     d.appendChild(wrap);
   }
   if (sg.dependsOnSubgoalIds?.length) {
-    d.appendChild(el('div', 'sec-h', `Depends on subgoals (${sg.dependsOnSubgoalIds.length})`));
+    d.appendChild(el('div', 'sec-h', `依赖的子目标 (${sg.dependsOnSubgoalIds.length})`));
     const wrap = el('div');
-    for (const sid of sg.dependsOnSubgoalIds) {
-      const a = el('span', 'pred-link', sid);
-      a.onclick = () => { if (!binding.workspace || (canPickWorkspaceFact(binding) && d.contains(a))) showSubgoal(binding, sid); };
-      wrap.appendChild(a);
-    }
+    for (const id of sg.dependsOnSubgoalIds) wrap.appendChild(detailLink(binding, d, id, showSubgoal, id));
     d.appendChild(wrap);
   }
   if (sg.solvedFactIds?.length) {
-    d.appendChild(el('div', 'sec-h', `Solved by facts (${sg.solvedFactIds.length})`));
+    d.appendChild(el('div', 'sec-h', `解决该子目标的事实 (${sg.solvedFactIds.length})`));
     const wrap = el('div');
-    for (const fid of sg.solvedFactIds) {
-      const a = el('span', 'pred-link', fid.slice(0, 10));
-      a.onclick = () => { if (!binding.workspace || (canPickWorkspaceFact(binding) && d.contains(a))) showFact(binding, fid); };
-      wrap.appendChild(a);
-    }
+    for (const id of sg.solvedFactIds) wrap.appendChild(detailLink(binding, d, id, showFact));
     d.appendChild(wrap);
   }
 }
@@ -1171,6 +1220,7 @@ function showSubgoal(binding, id) {
   const sg = binding.subgoals?.get(id); if (!sg) return;
   binding.selectedFact = null;
   binding.selectedSubgoal = id;
+  openNodeDetail(binding);
   renderSubgoalDetail(binding, sg);
 }
 function showFact(binding, id) {
@@ -1178,6 +1228,11 @@ function showFact(binding, id) {
   const f = binding.facts?.get(id); if (!f) return;
   binding.selectedSubgoal = null;
   binding.selectedFact = id;
+  openNodeDetail(binding);
+  loadFactDetail(binding, f);
+}
+function loadFactDetail(binding, f) {
+  const id = f.id;
   if (f.detailLoaded !== false) { renderFactDetail(binding, f); return; }
   const load = binding.fetchFact ?? (binding.request ? fid => api(binding, `/api/fact/${fid}`) : null);
   if (!load) { renderFactDetail(binding, f, { error: true }); return; }
@@ -1197,6 +1252,13 @@ function showFact(binding, id) {
 // ---- global memory ------------------------------------------------------- //
 // channels whose entries are long markdown (summary/strategy) — render full, no clamp.
 const LONGFORM = new Set(['elaboration', 'master_guidance', 'verification']);
+const entryStatusLabels = {
+  unverified: '未核验', verifying: '核验中', verified: '已核验', refuted: '已驳回',
+  open: '待定', supported: '有支持', challenged: '有争议', revoked: '已撤销', abandoned: '已放弃',
+};
+function emptyChannel(subgoal) {
+  return el('div', 'empty', subgoal ? `子目标 ${subgoal} 暂无记录` : '此频道暂无记录');
+}
 async function loadMemory(binding) {
   if (binding.memInit) return;
   binding.memInit = true;
@@ -1206,13 +1268,19 @@ async function loadMemory(binding) {
     connError(false);
     const st = $('#mem-subtabs'); st.replaceChildren();
     d.channels.forEach((ch, i) => {
-      const b = el('div', 'subtab' + (i === 0 ? ' active' : ''));
-      b.appendChild(document.createTextNode(ch.kind));
+      const b = el('button', 'subtab' + (i === 0 ? ' active' : ''));
+      b.type = 'button';
+      b.setAttribute?.('aria-pressed', String(i === 0));
+      b.title = ch.kind;
+      b.appendChild(document.createTextNode(channelLabels.get(ch.kind) ?? ch.kind));
       b.appendChild(el('span', 'cnt', String(ch.count)));
       b.onclick = () => {
         if (current !== binding) return;
-        st.querySelectorAll('.subtab').forEach((x) => x.classList.remove('active'));
-        b.classList.add('active'); void loadChannel(binding, ch.kind);
+        st.querySelectorAll('.subtab').forEach(x => {
+          x.classList.toggle('active', x === b);
+          x.setAttribute?.('aria-pressed', String(x === b));
+        });
+        void loadChannel(binding, ch.kind);
       };
       st.appendChild(b);
     });
@@ -1242,6 +1310,7 @@ function renderMemoryFilters(binding, rawEntries, onSelect) {
   const makePill = (label, value) => {
     const btn = el('button', 'filter-pill' + (binding.subgoalFilter === value ? ' active' : ''), label);
     btn.type = 'button';
+    btn.setAttribute?.('aria-pressed', String(binding.subgoalFilter === value));
     btn.onclick = () => {
       if (current !== binding) return;
       binding.subgoalFilter = binding.subgoalFilter === value ? null : value;
@@ -1249,8 +1318,9 @@ function renderMemoryFilters(binding, rawEntries, onSelect) {
     };
     return btn;
   };
-  const allBtn = el('button', 'filter-pill' + (binding.subgoalFilter === null ? ' active' : ''), `All (${rawEntries.length})`);
+  const allBtn = el('button', 'filter-pill' + (binding.subgoalFilter === null ? ' active' : ''), `全部 (${rawEntries.length})`);
   allBtn.type = 'button';
+  allBtn.setAttribute?.('aria-pressed', String(binding.subgoalFilter === null));
   allBtn.onclick = () => {
     if (current !== binding || binding.subgoalFilter === null) return;
     binding.subgoalFilter = null;
@@ -1266,7 +1336,7 @@ function renderChannelEntriesList(binding, entries, longform, rerender) {
   const filtered = binding.subgoalFilter ? entries.filter(e => entrySubgoal(e) === binding.subgoalFilter) : entries;
   list.replaceChildren();
   if (!filtered.length) {
-    list.appendChild(el('div', 'empty', binding.subgoalFilter ? `no entries for ${binding.subgoalFilter}` : 'no entries in this channel'));
+    list.appendChild(emptyChannel(binding.subgoalFilter));
     return;
   }
   const toggleSubgoal = sg => {
@@ -1279,7 +1349,7 @@ function renderChannelEntriesList(binding, entries, longform, rerender) {
 async function loadChannel(binding, kind) {
   const selection = binding.selection = {};
   const selected = () => current === binding && binding.selection === selection;
-  const list = $('#mem-list'); list.replaceChildren(el('div', 'empty', 'loading…'));
+  const list = $('#mem-list'); list.replaceChildren(el('div', 'empty', '正在加载…'));
   const longform = LONGFORM.has(kind);
   try {
     const d = await api(binding, '/api/channel/' + encodeURIComponent(kind));
@@ -1290,7 +1360,7 @@ async function loadChannel(binding, kind) {
       renderChannelEntriesList(binding, d.entries, longform, rerender);
     };
     rerender();
-  } catch { if (selected()) list.replaceChildren(el('div', 'empty', 'failed to load')); }
+  } catch { if (selected()) list.replaceChildren(el('div', 'empty', '无法加载此频道。')); }
 }
 const EVIDENCE_LAZY_THRESHOLD = 1600;
 const SYNC_ENTRY_BATCH = 24;
@@ -1314,12 +1384,13 @@ function renderEntry(e, longform, expanded = false, openProof, onSubgoalClick) {
       const card = el('div', 'entry' + (longform ? ' longform' : ''));
       const head = el('div', 'entry-head');
       head.appendChild(el('span', 'entry-author', e.author || '?'));
-      if (e.verdict) head.appendChild(el('span', 'tag ' + (e.verdict === 'correct' ? 'correct' : e.verdict === 'wrong' ? 'wrong' : ''), e.verdict));
+      if (e.verdict) head.appendChild(el('span', 'tag ' + (e.verdict === 'correct' ? 'correct' : e.verdict === 'wrong' ? 'wrong' : ''), verdictLabels[e.verdict] || e.verdict));
       if (e.fact_id) {
         const label = String(e.fact_id).slice(0, 10), tag = el(openProof ? 'button' : 'span', 'tag fid', label);
+        tag.title = String(e.fact_id);
         if (openProof) {
           tag.type = 'button';
-          tag.setAttribute('aria-label', `查看证明 ${label}`);
+          tag.setAttribute?.('aria-label', `查看证明 ${e.fact_id}`);
           tag.onclick = () => openProof(card);
         }
         head.appendChild(tag);
@@ -1329,7 +1400,7 @@ function renderEntry(e, longform, expanded = false, openProof, onSubgoalClick) {
         const sgTag = el(onSubgoalClick ? 'button' : 'span', 'tag subgoal', sg);
         if (onSubgoalClick) {
           sgTag.type = 'button';
-          sgTag.setAttribute('aria-label', `按子目标筛选 ${sg}`);
+          sgTag.setAttribute?.('aria-label', `按子目标筛选 ${sg}`);
           sgTag.onclick = () => onSubgoalClick(sg);
         }
         head.appendChild(sgTag);
@@ -1338,7 +1409,7 @@ function renderEntry(e, longform, expanded = false, openProof, onSubgoalClick) {
       if (e.status) {
         const cls = e.status === 'verified' ? 'tag verified'
           : (e.status === 'revoked' || e.status === 'abandoned') ? 'tag wrong' : 'tag';
-        head.appendChild(el('span', cls, e.status));
+        head.appendChild(el('span', cls, entryStatusLabels[e.status] || e.status));
       }
       head.appendChild(el('span', 'entry-ts', (e.timestamp_utc || '').slice(0, 19).replace('T', ' ')));
       card.appendChild(head);
@@ -1352,14 +1423,20 @@ function renderEntry(e, longform, expanded = false, openProof, onSubgoalClick) {
         renderMarkdownMath(ev, lazyPreview || fullEvidence);
         card.appendChild(ev);
         if (!longform) {
-          const more = el('div', 'more', expanded ? 'show less ▴' : 'show more ▾');
+          const more = el('button', 'more');
+          more.type = 'button';
+          const setExpanded = open => {
+            more.textContent = open ? '收起 ▴' : '展开 ▾';
+            more.setAttribute?.('aria-expanded', String(open));
+          };
+          setExpanded(expanded);
           more.onclick = () => {
             const open = ev.classList.toggle('open');
             if (open && !fullRendered) {
               fullRendered = true;
               renderMarkdownMath(ev, fullEvidence);
             }
-            more.textContent = open ? 'show less ▴' : 'show more ▾';
+            setExpanded(open);
           };
           card.appendChild(more);
         }
@@ -1392,11 +1469,11 @@ function unmountDashboard(binding) {
   const detailNode = $('#fact-detail');
   if (detailNode) detailNode.hidden = false;
   clearFactDetail();
-  if (binding.workspace) delete document.body.dataset.hasSnapshot;
   connError(true);
 }
 function clearFactDetail() {
-  $('#fact-detail').replaceChildren(el('div', 'muted', 'Click a node to inspect its statement, proof, and predecessors.'));
+  if (!current?.proofPanelOpen && !current?.refinementPanelOpen) setInspect(false);
+  $('#fact-detail').replaceChildren(el('div', 'muted', '选择节点查看陈述、证明与前驱。'));
 }
 const workspaceTabs = new Set(['overview', 'graph', 'memory']);
 const canonicalFactId = value => typeof value === 'string' && value.length === 16 && /^[0-9a-f]{16}$/.test(value);
@@ -1447,15 +1524,12 @@ function workspaceGraph(binding, data) {
     binding.facts = mergeGraphFacts(binding.facts, data.nodes);
     binding.subgoals = new Map((Array.isArray(data.subgoals) ? data.subgoals : []).map(s => [s.id, s]));
   }
-  // The existing stylesheet uses this flag to reveal populated graph detail.
-  // In this opt-in adapter it says nothing about the origin of the data.
-  document.body.dataset.hasSnapshot = '';
   if (selectedSg) {
     const updatedSg = binding.subgoals?.get(selectedSg);
     if (!updatedSg) { binding.selectedSubgoal = null; clearFactDetail(); }
     else if (!oldSg || subgoalDetailKey(oldSg) !== subgoalDetailKey(updatedSg)) {
       const detail = $('#fact-detail'), scroll = detail.scrollTop;
-      showSubgoal(binding, selectedSg);
+      renderSubgoalDetail(binding, updatedSg);
       detail.scrollTop = scroll;
     }
     return;
@@ -1465,7 +1539,7 @@ function workspaceGraph(binding, data) {
   if (!updated) { binding.selectedFact = null; clearFactDetail(); }
   else if (!old || factDetail(old) !== factDetail(updated)) {
     const detail = $('#fact-detail'), scroll = detail.scrollTop;
-    showFact(binding, selected);
+    loadFactDetail(binding, updated);
     detail.scrollTop = scroll;
   }
 }
@@ -1478,7 +1552,7 @@ function applyWorkspaceMemoryFilter(binding, list, channel) {
   for (const row of visible) if (row.node) readyNodes.push(row.node);
   arrange(list, readyNodes.length ? readyNodes
     : visible.length ? []
-    : channel ? [el('div', 'empty', binding.subgoalFilter ? `no entries for ${binding.subgoalFilter}` : 'no entries in this channel')] : []);
+    : channel ? [emptyChannel(binding.subgoalFilter)] : []);
 }
 
 function workspaceMemory(binding, data, channel, entries, changes) {
@@ -1488,12 +1562,15 @@ function workspaceMemory(binding, data, channel, entries, changes) {
     for (const item of data.channels) {
       let row = binding.channels.get(item.kind);
       if (!row) {
-        const button = el('div', 'subtab'), count = el('span', 'cnt');
-        button.append(document.createTextNode(item.kind), count);
+        const button = el('button', 'subtab'), count = el('span', 'cnt');
+        button.type = 'button';
+        button.title = item.kind;
+        button.append(document.createTextNode(channelLabels.get(item.kind) ?? item.kind), count);
         button.onclick = () => { if (current === binding) binding.workspace('memory', item.kind); };
         row = { button, count };
       }
       row.button.classList.toggle('active', item.kind === channel);
+      row.button.setAttribute?.('aria-pressed', String(item.kind === channel));
       const count = String(item.count);
       if (row.count.textContent !== count) row.count.textContent = count;
       next.set(item.kind, row);
@@ -1626,14 +1703,13 @@ export function mountWorkspaceDashboard(onSelect, { fetchFact, selectProject, pr
     }
     bar.hidden = false;
     bar.replaceChildren();
-    bar.appendChild(el('span', 'project-switcher-label', '面板视图'));
+    bar.appendChild(el('span', 'project-switcher-label', '切换项目'));
     for (const item of projectList) {
       const active = item.projectId === currentProjectId;
       const btn = el('button', `project-switch-btn${active ? ' active' : ''}`);
       btn.type = 'button';
       btn.dataset.projectId = item.projectId;
-      btn.setAttribute('aria-pressed', active ? 'true' : 'false');
-      btn.title = `${item.projectId} (${item.state})${item.subgoalId ? ` · ${item.subgoalId}` : ''}`;
+      btn.setAttribute?.('aria-pressed', active ? 'true' : 'false');
       btn.appendChild(el('span', `project-switch-dot state-${item.state}`));
       const shortId = item.label.replace(/^project-/, '').slice(0, 8);
       const statePrefix = item.state === 'active' ? '进行中'
@@ -1641,7 +1717,8 @@ export function mountWorkspaceDashboard(onSelect, { fetchFact, selectProject, pr
         : item.state === 'stopped' ? '已停止'
         : item.state === 'blocked' ? '已阻塞'
         : item.state === 'completed' ? '已完成'
-        : '主项目';
+        : item.state || '主项目';
+      btn.title = `${item.projectId} (${statePrefix})${item.subgoalId ? ` · ${item.subgoalId}` : ''}`;
       const parentText = item.label === '主项目'
         ? (item.state === 'completed' ? '主项目 · 已完成'
           : item.state === 'paused' ? '主项目 · 已暂停'
@@ -1653,10 +1730,10 @@ export function mountWorkspaceDashboard(onSelect, { fetchFact, selectProject, pr
       btn.onclick = () => {
         if (active || current !== binding || btn.disabled) return;
         btn.disabled = true;
-        btn.setAttribute('aria-busy', 'true');
+        btn.setAttribute?.('aria-busy', 'true');
         Promise.resolve(selectProject?.(item.projectId)).finally(() => {
           btn.disabled = false;
-          btn.removeAttribute('aria-busy');
+          btn.removeAttribute?.('aria-busy');
         });
       };
       bar.appendChild(btn);
@@ -1788,8 +1865,8 @@ export function mountDashboard({ request, snapshot, notice } = {}) {
       connError(false);
       setProjectBadge(snapshot.projectId, snapshot.projectId);
       $('#refresh-note').textContent = `快照 · 取样时间 ${new Date(snapshot.capturedAt).toISOString()}`;
-      $('#ov-cards').append(el('div', 'empty', '此快照未包含 Overview 数据。'));
-      $('#mem-list').append(el('div', 'empty', '此快照未包含 Global Memory 数据。'));
+      $('#ov-cards').append(el('div', 'empty', '此快照没有总览数据。'));
+      $('#mem-list').append(el('div', 'empty', '此快照没有共享记忆。'));
       switchTab('graph');
       renderGraph(binding, snapshot.graph);
       return () => unmountDashboard(binding);

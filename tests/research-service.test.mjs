@@ -602,6 +602,13 @@ for (const rejectAt of [3, 4, 6]) test(`admission guard rejection at checkpoint 
   const meta = await f.store.readJson(`research/runs/${result.runId}/run.json`);
   assert.equal(meta.taskCreatePending, false); assert.equal(meta.schedulePending, false);
   assert.equal(meta.coreTaskCreatePending, false); assert.deepEqual(meta.sessions, []);
+  if (rejectAt === 6) {
+    assert.ok(Number.isSafeInteger(meta.workerSettledAt) && meta.workerSettledAt >= meta.endedAt);
+    const g = await fixture(t, { createService: (sdk, options) => createResearchService(sdk, { ...options, deferHistoricalWork: true }) }, f.dataDir);
+    const inspected = await g.service.projectWorkerReconcile({ projectId: meta.projectId, mode: 'inspect',
+      targets: [{ workerId: meta.workerId, runId: meta.runId }] }, recheckOptions);
+    assert.equal(inspected.runs[0].settled, true);
+  }
 });
 
 test('admission invalidated in real pipeline workspace setup cannot create Core task or hand off a worker', async t => {
@@ -2041,7 +2048,7 @@ for (const boundary of ['session-get', 'core-task-get']) test(`recheck checks th
 });
 
 test('recheck through real Project/Research improves doctor and scoped workerStop projection without changing Goal/gen/budget/restart markers', async t => {
-  const pf = await projectFixture(t), p = await pf.create();
+  const pf = await projectFixture(t), p = await pf.create({ problem: 'opaque stop receipt', startGoal: false });
   const { g, ids, loc, bytes } = await recheckFixture(t, { projectId: p.projectId, workerId: 'worker-1' });
   // Bind a historical run in the software Project fixture. No Host resources or
   // mathematical evidence are fabricated; the cleanup/diagnostic service is real.
@@ -4439,7 +4446,7 @@ test('deferred natural completion witnesses authorize historical reads only', as
       Object.assign(m.sessions[0], { state: 'stopped', phase: 'stopped', abortOutcome: 'aborted',
         error: 'EXPLICIT_STOP', failurePhase: 'awaiting-agent-end', turnEnded: false, modelStopReason: null });
     }],
-    ['existing aborted and idle receipts', true, false, m => {
+    ['existing aborted and idle receipts still lack the admission proof', true, true, m => {
       m.sessions[0].abortOutcome = 'aborted'; m.sessions[1].abortOutcome = 'idle-confirmed';
       delete m.sessions[0].setupPending; delete m.sessions[1].finalizing;
     }],
@@ -4531,7 +4538,41 @@ test('deferred natural completion witnesses authorize historical reads only', as
   });
 });
 
-test('deferred historical stopped runs settle via creator recheck and unblock Project admission without rewriting journals or replaying', async t => {
+for (const state of ['finished', 'failed', 'stopped']) test(`auto-settlement persists a clean ${state} Worker, not a recovery or abort`, async t => {
+  const projectId = 'auto-settle', workerId = 'worker-1';
+  const reading = deferred(), release = deferred(); t.after(() => release.resolve());
+  const f = await fixture(t, { realContexts: true, modelFailureRounds: state === 'failed' ? [1] : [],
+    beforeCore: async ({ operation }) => { if (operation === 'fact_get') { reading.resolve(); await release.promise; } },
+    modelFailureCode: 'MODEL_TURN_FAILED', modelFailureStopReason: 'error', onSessionStop(s) {
+    if (s.state === 'completed') Object.assign(s, { phase: 'completed', error: null, failurePhase: null, sdkError: null });
+    else s.phase = 'stopped';
+  }, turn: async ({ service, input }) => {
+    if (state === 'stopped') await service.stopProjectWorker(projectId, input.kind.split(':')[1]);
+    return 'fixture';
+  } });
+  await f.prepareWorker(projectId, workerId);
+  const { runId } = await f.service.startWorkerRun({ projectId, workerId, workerPolicy: { maxRounds: 1, roundDelaySeconds: 0, maxConsecutiveFailures: 1 } }, origin);
+  await f.dispatch(); assert.equal((await f.waitIdle(runId)).state, state);
+  const file = `research/runs/${runId}/run.json`, m = await f.store.readJson(file);
+  assert.ok(Number.isSafeInteger(m.workerSettledAt) && m.workerSettledAt >= m.endedAt);
+  assert.equal(m.recovery, undefined); assert.equal(m.reconciledAt, undefined);
+  if (state !== 'failed') assert.equal(m.sessions[0].abortOutcome, 'not-requested');
+  if (state === 'finished') {
+    const result = f.service.result(runId, fid, origin); await reading.promise;
+    const inspect = () => f.service.projectWorkerReconcile({ projectId, targets: [{ workerId, runId }], mode: 'inspect' }, recheckOptions);
+    assert.equal((await inspect()).runs[0].settled, false);
+    assert.equal((await f.service.projectWorkerStatus(projectId, runId)).recoveryUnsettled, true);
+    release.resolve(); await result;
+    assert.equal((await inspect()).runs[0].settled, true);
+  }
+  await f.service.dispose();
+  const g = await fixture(t, { createService: (sdk, options) => createResearchService(sdk, { ...options, deferHistoricalWork: true }) }, f.dataDir);
+  const inspected = await g.service.projectWorkerReconcile({ projectId, targets: [{ workerId, runId }], mode: 'inspect' }, recheckOptions);
+  assert.equal(inspected.runs[0].settled, true); assert.deepEqual(inspected.runs[0].blockers, []);
+  assert.equal(inspected.runs[0].view.recoveryUnsettled, false);
+});
+
+async function deferredStoppedWorkers(t, { count, patch } = {}) {
   const behavior = {
     createService: (sdk, options) => createResearchService(sdk, { ...options, deferHistoricalWork: true }),
     realContexts: true,
@@ -4565,6 +4606,15 @@ test('deferred historical stopped runs settle via creator recheck and unblock Pr
       sessions: [{ ...natural, role: 'worker', agentId: 'saved-worker', kind: 'math-research:run-stop-4:1', sessionId: 'sess-w2-4', sessionPath: '/host/w2-4.jsonl', cwd: store.absolute(`context/projects/${projectId}/workers/worker-2`), modelTurn: 2, turnEnded: true }],
       expectedBefore: true },
   ];
+  if (count) {
+    const template = runSpecs[0].sessions[0];
+    runSpecs.length = 0;
+    for (let i = 0; i < count; i++) {
+      const runId = `run-old-${i}`;
+      runSpecs.push({ workerId: 'worker-1', runId, taskId: `root-${i}`, coreTaskId: `core-${i}`,
+        sessions: [{ ...template, sessionId: `child-${i}`, sessionPath: `/host/child-${i}.jsonl`, kind: `math-research:${runId}:0` }] });
+    }
+  }
   await f.prepareWorker(projectId, 'worker-1');
   await f.prepareWorker(projectId, 'worker-2');
   const journalBytes = new Map();
@@ -4580,6 +4630,7 @@ test('deferred historical stopped runs settle via creator recheck and unblock Pr
       coreTaskId: spec.coreTaskId, coreTaskCreatePending: false, coreTaskSettlementPending: false, coreTaskTerminalExpected: 'failed',
       runtimeCleanupPending: false, runtimeCleanupError: null, sessions: spec.sessions,
     };
+    patch?.(meta);
     const bytes = JSON.stringify(meta);
     await store.write(loc, bytes);
     journalBytes.set(loc, bytes);
@@ -4597,21 +4648,160 @@ test('deferred historical stopped runs settle via creator recheck and unblock Pr
         ownerPluginId: 'hana-math', namespace: 'app', visibility: 'plugin_private', lifecycle: 'active', active: false, cwd: s.cwd });
     }
   }
-  await store.write(`context/projects/${projectId}/workers/worker-1/run-ref.json`,
-    JSON.stringify({ schemaVersion: 1, projectId, workerId: 'worker-1', runId: 'run-stop-2' }), true);
-  await store.write(`context/projects/${projectId}/workers/worker-2/run-ref.json`,
-    JSON.stringify({ schemaVersion: 1, projectId, workerId: 'worker-2', runId: 'run-stop-4' }), true);
+  const workers = [];
+  for (const workerId of new Set(runSpecs.map(s => s.workerId))) {
+    const runs = runSpecs.filter(s => s.workerId === workerId).map(s => s.runId), lastRun = runs.at(-1);
+    await store.write(`context/projects/${projectId}/workers/${workerId}/run-ref.json`,
+      JSON.stringify({ schemaVersion: 1, projectId, workerId, runId: lastRun }), true);
+    workers.push({ workerId, runs, lastRun, start: { state: 'started', runId: lastRun }, assignment: { state: 'unassigned' } });
+  }
   await store.mkdir(`research/projects/${projectId}`, true);
   await store.write(`research/projects/${projectId}/project.json`, JSON.stringify({
     schemaVersion: 1, projectId, state: 'ready', creator: owner, creatorRejected: false,
     main: { state: 'ready', identityConfirmed: true, ...mainSession, cwd: store.absolute(`context/projects/${projectId}/main`), kind: `math-project:${projectId}:main` },
-    worker: { workerId: 'worker-1', runs: ['run-stop-1', 'run-stop-2'], lastRun: 'run-stop-2', start: { state: 'started', runId: 'run-stop-2' }, assignment: { state: 'unassigned' } },
-    extraWorkers: [{ workerId: 'worker-2', runs: ['run-stop-3', 'run-stop-4'], lastRun: 'run-stop-4', start: { state: 'started', runId: 'run-stop-4' }, assignment: { state: 'unassigned' } }],
+    worker: workers[0], extraWorkers: workers.slice(1),
   }));
-
-  // Direct recheck before prepareProjectHistory works on an unloaded deferred run (run-stop-4),
-  // while the remaining 3 runs still block confirmProjectAdmission.
   const refs = runSpecs.map(({ workerId, runId }) => ({ workerId, runId }));
+  const verify = (guard = () => true) => service.prepareProjectHistory(projectId, refs, guard, { verifyTerminal: true });
+  return { f, store, service, projectId, behavior, refs, runSpecs, journalBytes, verify };
+}
+
+test('deferred auto-settlement checks all 65 runs once, shares only read lists and preserves journals', async t => {
+  const { f, store, service, projectId, refs, journalBytes, verify } = await deferredStoppedWorkers(t, { count: 65 });
+  const guard = () => true;
+  const lists = [t.mock.method(f.sdk.tasks, 'list'), t.mock.method(f.sdk.tasks, 'listSchedules'), t.mock.method(f.sdk.sessions, 'list')];
+  const contexts = t.mock.method(f.sdk.sessions, 'context');
+  assert.equal(await service.prepareProjectHistory(projectId, refs, guard), undefined);
+  assert.deepEqual(lists.map(x => x.mock.callCount()), [0, 0, 0]);
+  assert.equal(await verify(), true);
+  assert.equal((await service.projectWorkerStatus(projectId, refs.at(-1).runId)).recoveryUnsettled, false);
+  const inspected = await service.projectWorkerReconcile({ projectId, mode: 'inspect', targets: refs.slice(-1) }, { guard });
+  assert.equal(inspected.runs[0].settled, true);
+  await service.confirmProjectAdmission(projectId, refs, guard);
+  assert.deepEqual(lists.map(x => x.mock.callCount()), [1, 1, 1]);
+  assert.equal(contexts.mock.callCount(), 65);
+  assert.deepEqual(recheckCounts(f), { scheduleRemove: 0, sessionAbort: 0, taskFail: 0 });
+  for (const [loc, bytes] of journalBytes) assert.equal((await store.read(loc)).toString(), bytes);
+  const [loc, bytes] = [...journalBytes][0];
+  await store.write(loc, JSON.stringify({ ...JSON.parse(bytes), pendingMutations: [{ operation: 'gm_add' }] }), true);
+  await assert.rejects(service.confirmProjectAdmission(projectId, refs, guard), { code: 'PROJECT_HISTORY_UNCONFIRMED' });
+});
+
+for (const [label, patch] of [
+  ['active', m => { m.state = 'running'; }], ['pending submission', m => { m.submissions.push({ state: 'verifying' }); }],
+  ['candidate', m => { m.candidateSettlement = {}; }], ['missing task', m => { delete m.coreTaskId; }],
+  ['resource', m => { m.resourceBlocked = { code: 'RESEARCH_RESOURCE_BLOCKED' }; }], ['missing end', m => { delete m.endedAt; }],
+  ['missing turn', m => { delete m.sessions[0].turnEnded; }], ['bad marker', m => { m.workerSettledAt = 1; }],
+  ['finished without a session', m => { m.sessions = []; m.state = m.phase = 'finished'; m.taskTerminalExpected = m.coreTaskTerminalExpected = 'completed'; }],
+  ['facts without a session', m => { m.sessions = []; m.verifiedFactIds = [fid]; }],
+]) test(`deferred auto-settlement blocks ${label} even with a marker`, async t => {
+  const { f, service, projectId, refs, verify } = await deferredStoppedWorkers(t, { count: 1, patch(m) { m.workerSettledAt = 100; patch(m); } });
+  assert.equal(await verify(), false);
+  await assert.rejects(service.confirmProjectAdmission(projectId, refs, () => true), { code: 'PROJECT_HISTORY_UNCONFIRMED' });
+  assert.equal((await service.projectWorkerReconcile({ projectId, targets: refs, mode: 'inspect' }, recheckOptions)).runs[0].settled, false);
+  assert.deepEqual(recheckCounts(f), { scheduleRemove: 0, sessionAbort: 0, taskFail: 0 });
+});
+
+test('deferred auto-settlement rejects live, mismatched and missing Host evidence without doing cleanup', async t => {
+  const { f, behavior, verify, service, projectId, refs } = await deferredStoppedWorkers(t, { count: 1 });
+  for (const sessionContext of [{ isStreaming: true }, { isCompacting: true }, { pendingMessageCount: 1 }, { pendingMessageCount: null }]) {
+    behavior.sessionContext = sessionContext; assert.equal(await verify(), false);
+  }
+  behavior.sessionContext = {}; behavior.duplicateSessionRows = true; assert.equal(await verify(), false);
+  behavior.duplicateSessionRows = false; behavior.getProjectionPatch = { path: '/other' }; assert.equal(await verify(), false);
+  behavior.getProjectionPatch = {}; const child = f.hostSessions.get('child-0');
+  f.hostSessions.delete('child-0'); assert.equal(await verify(), false); f.hostSessions.set('child-0', child);
+  for (const task of f.tasks.values()) {
+    task.status = 'running'; assert.equal(await verify(), false);
+    task.status = 'completed'; assert.equal(await verify(), false); task.status = 'failed';
+  }
+  const root = f.tasks.get('root-0'); f.tasks.delete('root-0'); assert.equal(await verify(), false); f.tasks.set('root-0', root);
+  f.schedules.set('old', { scheduleId: 'old', pluginId: 'hana-math', scope: 'app', handlerKey: 'math-research-once', payload: refs[0] });
+  await assert.rejects(service.confirmProjectAdmission(projectId, refs, () => true), { code: 'PROJECT_HISTORY_UNCONFIRMED' });
+  f.schedules.clear(); await service.confirmProjectAdmission(projectId, refs, () => true);
+  assert.deepEqual(recheckCounts(f), { scheduleRemove: 0, sessionAbort: 0, taskFail: 0 });
+});
+
+test('deferred auto-settlement verifies failed pre-handoff workers with no sessions or submissions', async t => {
+  const { f, verify, service, projectId, refs } = await deferredStoppedWorkers(t, { count: 1, patch(m) {
+    m.state = m.phase = 'failed'; m.sessions = [];
+  } });
+  assert.equal(await verify(), false, 'Host reports a session missing from the journal');
+  f.hostSessions.clear();
+  assert.equal(await verify(), true);
+  assert.equal((await service.projectWorkerReconcile({ projectId, mode: 'inspect', targets: refs }, recheckOptions)).runs[0].settled, true);
+  assert.deepEqual(recheckCounts(f), { scheduleRemove: 0, sessionAbort: 0, taskFail: 0 });
+});
+
+test('deferred auto-settlement requires positive evidence of retirement and gets unlisted tasks', async t => {
+  const { f, behavior, verify, store, journalBytes, projectId } = await deferredStoppedWorkers(t, { count: 3 });
+  const pending = index => f.service.projectWorkerDiagnostic(projectId, `run-old-${index}`).recoveryUnsettled;
+  const { tasks, sessions } = f.sdk;
+  const get = sessions.get, context = t.mock.method(sessions, 'context'), taskGet = t.mock.method(tasks, 'get');
+  const child = f.hostSessions.get('child-0'), archived = f.hostSessions.get('child-2');
+  archived.lifecycle = 'archived';
+  let code = 'SESSION_NOT_FOUND';
+  sessions.get = async ref => {
+    if (ref.sessionId === 'child-2') return get(ref);
+    throw Object.assign(new Error('fixture'), { code: ref.sessionId === 'child-0' ? code : 'NOT_FOUND' });
+  };
+  behavior.taskRows = () => [];
+  behavior.coreTaskGetReceipt = { status: 'running' }; assert.equal(await verify(), false);
+  behavior.coreTaskGetReceipt = {}; archived.path = '/host/other.jsonl';
+  assert.equal(await verify(), false);
+  assert.equal(pending(0), true, 'listed sessions cannot disappear on get');
+  assert.equal(pending(2), true, 'archived session path changed');
+  f.hostSessions.delete('child-0'); f.hostSessions.delete('child-1');
+  code = 'APP_HOST_ERROR'; assert.equal(await verify(), false);
+  assert.equal(pending(0), true); assert.equal(pending(1), false);
+  code = 'SESSION_NOT_FOUND';
+  f.tasks.set('orphan', { ...f.tasks.get('root-0'), taskId: 'orphan' });
+  behavior.taskRows = rows => rows; archived.path = '/host/child-2.jsonl';
+  assert.equal(await verify(), false); assert.equal(pending(2), false);
+  f.hostSessions.set('orphan', { ...child, sessionId: 'orphan' });
+  f.tasks.delete('orphan'); assert.equal(await verify(), false, 'extra session still present');
+  f.hostSessions.delete('orphan'); assert.equal(await verify(), true);
+  assert.ok(taskGet.mock.calls.some(c => c.arguments[0] === 'core-0'));
+  assert.equal(context.mock.callCount(), 0);
+  assert.deepEqual(recheckCounts(f), { scheduleRemove: 0, sessionAbort: 0, taskFail: 0 });
+  for (const [loc, bytes] of journalBytes) assert.equal((await store.read(loc)).toString(), bytes);
+});
+
+test('deferred auto-settlement never grants on a timed-out lookup or its late reply', async t => {
+  const { f, service, projectId, refs, verify } = await deferredStoppedWorkers(t, { count: 1 });
+  const entered = deferred(), release = deferred(), get = f.sdk.tasks.get;
+  t.after(() => release.resolve());
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  f.sdk.tasks.get = async id => { entered.resolve(); await release.promise; return get(id); };
+  const pending = verify(); await entered.promise;
+  t.mock.timers.tick(10001); assert.equal(await pending, false);
+  release.resolve(); await tick();
+  assert.equal((await service.projectWorkerStatus(projectId, refs[0].runId)).recoveryUnsettled, true);
+  assert.deepEqual(recheckCounts(f), { scheduleRemove: 0, sessionAbort: 0, taskFail: 0 });
+  assert.equal(await verify(), true);
+});
+
+test('deferred auto-settlement cannot grant a superseded or revoked admission', async t => {
+  const { f, service, projectId, refs, verify } = await deferredStoppedWorkers(t, { count: 1 });
+  const entered = deferred(), release = deferred(), context = f.sdk.sessions.context;
+  t.after(() => release.resolve());
+  f.sdk.sessions.context = async args => { entered.resolve(); await release.promise; return context(args); };
+  const pending = service.confirmProjectAdmission(projectId, refs, () => true);
+  await entered.promise;
+  await service.prepareProjectHistory(projectId, refs, () => true);
+  release.resolve(); await assert.rejects(pending, { code: 'PROJECT_HISTORY_UNCONFIRMED' });
+  let valid = true;
+  f.sdk.sessions.context = async args => { valid = false; return context(args); };
+  await assert.rejects(verify(() => valid), { code: 'PROJECT_HISTORY_UNCONFIRMED' });
+  assert.equal((await service.projectWorkerStatus(projectId, refs[0].runId)).recoveryUnsettled, true);
+  await assert.rejects(service.startWorkerRun({ projectId, workerId: 'worker-1' }, origin), { code: 'PROJECT_HISTORY_UNCONFIRMED' });
+  f.sdk.sessions.context = context; assert.equal(await verify(), true);
+});
+
+test('deferred historical stopped runs settle via creator recheck and unblock Project admission without rewriting journals or replaying', async t => {
+  const { f, store, service, projectId, behavior, refs, runSpecs, journalBytes } = await deferredStoppedWorkers(t);
+  // Direct recheck before prepareProjectHistory works on an unloaded deferred run (run-stop-4).
+  behavior.sessionContext = { isStreaming: true };
   const r4 = await service.projectWorkerRecheck({ projectId, workerId: 'worker-2', runId: 'run-stop-4' }, recheckOptions);
   assert.equal(r4.state, 'settled'); assert.equal(r4.code, 'RECHECK_SETTLED');
   assert.equal(r4.recoveryUnsettledBefore, true); assert.equal(r4.recoveryUnsettledAfter, false);
@@ -4740,14 +4930,16 @@ test('deferred recheck enforces exact identity, terminal/clean state, guard vali
   });
   t.after(() => restarted.dispose());
 
-  // Main cannot assign before recheck, foreign callers cannot invoke recheck, and wrong worker is rejected.
+  // An App-owned Worker is not an external operator. Missing turn evidence
+  // still blocks admission until the operator explicitly repairs this run.
   await restarted.goal('start', { projectId: p.projectId, authorized: true }, projectOrigin);
   await assert.rejects(restarted.assign({ workerId: 'worker-1', task: 'blocked task' }, p.context), { code: 'PROJECT_HISTORY_UNCONFIRMED' });
-  await assert.rejects(restarted.recheck({ projectId: p.projectId, workerId: 'worker-1', runId: rrun }, { callToken: 'foreign-token', sessionPath: '/fixture/foreign-recheck.jsonl' }), { code: 'PROJECT_OWNER_DENIED' });
+  const workerSession = g.hostSessions.get('sess-e2e');
+  pf.host.set(workerSession.path, workerSession);
+  await assert.rejects(restarted.recheck({ projectId: p.projectId, workerId: 'worker-1', runId: rrun }, { callToken: 'worker-token', sessionPath: workerSession.path }), { code: 'PROJECT_OWNER_DENIED' });
   await assert.rejects(restarted.recheck({ projectId: p.projectId, workerId: 'worker-2', runId: rrun }, p.context), { code: 'PROJECT_WORKER_MISMATCH' });
 
-  // Bound Main calls recheck -> settles, and Main assign now succeeds!
-  const settled = await restarted.recheck({ projectId: p.projectId, workerId: 'worker-1', runId: rrun }, p.context);
+  const settled = await restarted.recheck({ projectId: p.projectId, workerId: 'worker-1', runId: rrun }, projectOrigin);
   assert.equal(settled.state, 'settled'); assert.equal(settled.code, 'RECHECK_SETTLED');
   const assigned = await restarted.assign({ workerId: 'worker-1', task: 'unblocked task' }, p.context);
   assert.equal(assigned.assigned, true);

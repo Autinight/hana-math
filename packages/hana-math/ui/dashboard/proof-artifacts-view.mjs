@@ -229,7 +229,7 @@ export function createProofArtifactsController({
     const perms = state.permissions;
 
     const head = el('div', 'pa-head');
-    head.appendChild(el('div', 'pa-title', 'Proof Artifacts · 证明成果'));
+    head.appendChild(el('div', 'pa-title', '证明成果'));
     const refreshBtn = el('button', 'pa-btn pa-btn-ghost', state.loading ? '刷新中…' : '刷新');
     refreshBtn.type = 'button';
     refreshBtn.disabled = state.loading;
@@ -261,7 +261,7 @@ export function createProofArtifactsController({
       const cardHead = el('div', 'pa-card-head');
       cardHead.appendChild(el('span', 'pa-ver', a.displayVersion || 'v1.0'));
       cardHead.appendChild(el('span', `pa-kind ${coversGoal ? 'is-goal' : 'is-ind'}`,
-        coversGoal ? '覆盖原 Goal' : '独立成果'));
+        coversGoal ? '覆盖原目标' : '独立成果'));
       if (a.isCanonical) cardHead.appendChild(el('span', 'pa-badge-canon', '★ Canonical'));
       else if (a.isFamilyCurrent && a.artifactKind === 'independent_result') {
         cardHead.appendChild(el('span', 'pa-badge-fam', '当前谱系版'));
@@ -288,7 +288,7 @@ export function createProofArtifactsController({
       idCode.dataset.artifactId = a.artifactId;
       idCode.title = '完整 Artifact ID';
       meta.appendChild(idCode);
-      meta.appendChild(el('span', '', ` · ${a.factCount} facts · depth ${a.maxDepth} · ${a.externalRefCount} refs · hash ${shortHash(a.contentHash)} · 创建快照: ${a.validationSnapshot?.status || 'verified'}`));
+      meta.appendChild(el('span', '', ` · ${a.factCount} 条事实 · 深度 ${a.maxDepth} · ${a.externalRefCount} 条引用 · 哈希 ${shortHash(a.contentHash)} · 创建快照：${a.validationSnapshot?.status || 'verified'}`));
       card.appendChild(meta);
 
       // Strictly read-only visualization & local export actions (ZERO project mutations)

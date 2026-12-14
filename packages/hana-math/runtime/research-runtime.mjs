@@ -102,7 +102,20 @@ function acquireRuntimeSlot(gate, interrupted) {
   });
 }
 export const PROJECT_FACT_DIGEST_BATCH = 'fact_digest_batch';
-const OPS = new Set(['gm_add', 'gm_search', 'gm_recent', 'gm_get', 'fact_search', 'fact_revoke', 'prepare_submission', 'fact_submit', 'fact_get', 'fact_list', 'fact_list_page', 'subgoal_list', 'subgoal_get', 'subgoal_create', 'subgoal_update', 'subgoal_solve', 'subgoal_abandon', 'subgoal_reopen', 'subgoal_delegate', 'subgoal_undelegate', 'subproject_prepare_seeds', 'subproject_mount_seeds', 'subproject_export_bundle', 'subproject_import_bundle', 'subproject_provenance', 'seed_mount_closure', 'seed_invalidate', 'seed_status', 'fact_graph_map', 'graph_neighbors', 'proof_artifact_extract', 'proof_artifact_check_validity', PROJECT_FACT_DIGEST_BATCH, 'dashboard_factgraph', 'dashboard_memory', 'local_memory_append', 'local_memory_read', 'local_memory_search', WORKER_CONTEXT_CORE]);
+export const PROJECT_CORE_OPERATIONS = Object.freeze([
+  'gm_add', 'gm_search', 'gm_recent', 'gm_get',
+  'fact_search', 'fact_revoke', 'fact_prune', 'fact_unprune', 'fact_list', 'fact_list_page', 'fact_get',
+  'subgoal_list', 'subgoal_get', 'subgoal_create', 'subgoal_update', 'subgoal_solve', 'subgoal_abandon',
+  'subgoal_reopen', 'subgoal_delegate', 'subgoal_undelegate',
+  'subproject_prepare_seeds', 'subproject_mount_seeds', 'subproject_export_bundle', 'subproject_import_bundle', 'subproject_provenance',
+  'seed_mount_closure', 'seed_invalidate', 'seed_status',
+  'fact_graph_map', 'graph_neighbors', 'fact_closure', 'fact_diff', 'fact_prune_preview', 'fact_frontier', 'fact_pruned_search',
+  'proof_artifact_extract', 'proof_artifact_check_validity',
+]);
+const OPS = new Set([
+  ...PROJECT_CORE_OPERATIONS, 'prepare_submission', 'fact_submit', PROJECT_FACT_DIGEST_BATCH,
+  'dashboard_factgraph', 'dashboard_memory', 'local_memory_append', 'local_memory_read', 'local_memory_search', WORKER_CONTEXT_CORE,
+]);
 
 // Only Creator finalize mints these inputs; copying/JSON cannot recreate the brand.
 const factDigestBatchInputs = new WeakMap();
@@ -726,7 +739,7 @@ const SDK_CODES = new Set(['APP_TASK_SCOPE_INVALID', 'APP_CALL_TOKEN_INVALID', '
   'APP_RUNTIME_FETCH_TIMEOUT', 'APP_RUNTIME_FETCH_RESPONSE_TOO_LARGE', 'APP_RUNTIME_SERVICE_STOPPED', 'APP_RUNTIME_SERVICE_UNAVAILABLE',
   'APP_RUNTIME_SERVICE_ID_CONFLICT', 'APP_RUNTIME_SERVICE_OBSERVER_LIMIT']);
 const FAILURE_CODES = new Set([...SDK_CODES, 'EACCES', 'EPERM', 'ENOENT', 'EIO', 'EEXIST', 'ENOTDIR', 'ERR_ACCESS_DENIED',
-  ...['INVALID_REQUEST', 'PATH_INVALID', 'INVALID_RESULT', 'CAPACITY', 'CLEANUP_FAILED', 'CLEANUP_PENDING', 'UNKNOWN_START', 'UNSUPPORTED', 'MISSING', 'DISPOSED', 'CANCELLED', 'TIMEOUT', 'FAILED', 'DENIED', 'REJECTED', 'READ_SLOT_FENCED'].map((code) => `RESEARCH_RUNTIME_${code}`)]);
+  ...['INVALID_REQUEST', 'UNREGISTERED_OPERATION', 'PATH_INVALID', 'INVALID_RESULT', 'CAPACITY', 'CLEANUP_FAILED', 'CLEANUP_PENDING', 'UNKNOWN_START', 'UNSUPPORTED', 'MISSING', 'DISPOSED', 'CANCELLED', 'TIMEOUT', 'FAILED', 'DENIED', 'REJECTED', 'READ_SLOT_FENCED'].map((code) => `RESEARCH_RUNTIME_${code}`)]);
 const member = (value, key) => {
   if (!value || !['object', 'function'].includes(typeof value)) return undefined;
   try { return Object.getOwnPropertyDescriptor(value, key)?.value; } catch { return undefined; }
@@ -1311,11 +1324,14 @@ function buildResearchRuntime(sdk, { packageRoot = ROOT, platform = process.plat
   async function callInternal(invocation, binding, operation, args, verification, options) {
     const requestId = randomUUID();
     let request, view, projectRead;
+    let validationCode = 'INVALID_REQUEST';
     try {
       plain(binding); plain(args);
       const hasWorkerId = object(binding) && Object.hasOwn(binding, 'workerId');
       const bindingKeys = hasWorkerId ? 'author,projectId,role,runId,workerId' : 'author,projectId,role,runId';
-      if (!object(binding) || Object.keys(binding).sort().join(',') !== bindingKeys || !['projectId', 'runId'].every((k) => typeof binding[k] === 'string' && /^[a-z0-9][a-z0-9-]{0,63}$/.test(binding[k])) || typeof binding.author !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$/.test(binding.author) || !['main', 'worker', 'verifier'].includes(binding.role) || !OPS.has(operation) || !object(args)) throw fault('INVALID_REQUEST', 'Invalid binding, operation or arguments');
+      if (!object(binding) || Object.keys(binding).sort().join(',') !== bindingKeys || !['projectId', 'runId'].every((k) => typeof binding[k] === 'string' && /^[a-z0-9][a-z0-9-]{0,63}$/.test(binding[k])) || typeof binding.author !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$/.test(binding.author) || !['main', 'worker', 'verifier'].includes(binding.role)
+        || typeof operation !== 'string' || operation.length > 64 || !/^[a-z][a-z0-9]*(?:_[a-z0-9]+)+$/.test(operation)
+        || !object(args)) throw fault('INVALID_REQUEST', 'Invalid binding, operation or arguments');
       if (hasWorkerId && (binding.role !== 'worker' || typeof binding.workerId !== 'string' || !/^[a-z0-9][a-z0-9-]{0,63}$/.test(binding.workerId))) throw fault('INVALID_REQUEST', 'Invalid workerId or non-worker binding');
       if (!object(options) || Object.keys(options).some((k) => k !== 'signal') || (options.signal !== undefined && !(options.signal instanceof AbortSignal))) throw fault('INVALID_REQUEST', 'Invalid host options');
       view = dashboardViewOptions.get(options);
@@ -1354,7 +1370,16 @@ function buildResearchRuntime(sdk, { packageRoot = ROOT, platform = process.plat
         ...(refinementScope === null ? {} : { refinementScope }),
       });
       if (Buffer.byteLength(request) > LIMIT) throw fault('INVALID_REQUEST', 'Request exceeds 1 MiB');
-    } catch (cause) { const e = fault('INVALID_REQUEST', cause.message, cause); Object.assign(e, { requestId, operation: OPS.has(operation) ? operation : null, phase: 'validation', startOutcome: 'not-attempted', processTerminalConfirmed: false, runtimeId: null, indeterminate: false, cleanup: { confirmed: true, errors: [] } }); throw e; }
+      if (!OPS.has(operation)) {
+        validationCode = 'UNREGISTERED_OPERATION';
+        throw fault(validationCode, 'Unregistered research runtime operation');
+      }
+    } catch (cause) {
+      const e = fault(validationCode, cause.message, cause);
+      Object.assign(e, { requestId, operation: OPS.has(operation) ? operation : null, phase: 'validation', startOutcome: 'not-attempted',
+        processTerminalConfirmed: false, runtimeId: null, indeterminate: false, cleanup: { confirmed: true, errors: [] } });
+      throw e;
+    }
     let reject, preparedResolve;
     const prepared = new Promise((resolve) => { preparedResolve = resolve; });
     const s = { invocation, requestId, operation, projectRead, phase: 'validation', startOutcome: 'not-attempted', terminal: false, markerHandle: null,

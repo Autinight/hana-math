@@ -120,7 +120,7 @@ function makeSdk(dataDir, { hostTasks, hostSessions, hostSchedules, agents, main
   };
 }
 
-test('reconcile_runs inspects blockers, settles dirty stopped runs and failed APP_HOST_ERROR run, persists across restart, unblocks doctor and math_goal resume', async t => {
+async function workerHistoryFixture(t, [run1, run2, run3]) {
   const dataDir = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'hana-reconcile-')));
   t.after(() => fs.rm(dataDir, { recursive: true, force: true }));
 
@@ -150,10 +150,6 @@ test('reconcile_runs inspects blockers, settles dirty stopped runs and failed AP
       plugin: { ownerPluginId: 'hana-math', visibility: 'plugin_private', kind: 'role', roleId: 'verifier' } },
   ];
 
-  const run1 = 'run-dirty-stopped-1';
-  const run2 = 'run-failed-host-2';
-  const run3 = 'run-insufficient-3';
-
   const hostTasks = new Map([
     ['app:hana-math:t1', { taskId: 'app:hana-math:t1', pluginId: 'hana-math', scope: 'session', delivery: 'next-step', handlerKey: 'math-research-once', status: 'canceled', parentSessionId: mainSession.sessionId, parentSessionPath: mainSession.path, metadata: { researchRunId: run1 } }],
     ['app:hana-math:ct1', { taskId: 'app:hana-math:ct1', pluginId: 'hana-math', scope: 'app', delivery: 'none', handlerKey: null, parentSessionId: null, parentSessionPath: null, status: 'running', metadata: { researchRunId: run1, researchTaskKind: 'core-execution' } }],
@@ -170,7 +166,7 @@ test('reconcile_runs inspects blockers, settles dirty stopped runs and failed AP
     ['sess-w3', { sessionId: 'sess-w3', path: '/fixture/w3.jsonl', agentId: 'hana-math-worker', cwd: path.join(dataDir, 'context/projects', projectId, 'workers/worker-3'), kind: `math-research:${run3}:worker`, namespace: 'app', visibility: 'plugin_private', ownerPluginId: 'hana-math', lifecycle: 'active', isStreaming: false }],
   ]);
 
-  // Write persisted project.json, run.json files, and a parked Goal
+  // Persist the project and worker run references.
   const projDir = path.join(dataDir, 'research/projects', projectId);
   await fs.mkdir(projDir, { recursive: true });
   const workerEntry = (workerId, runId, startState) => ({
@@ -196,6 +192,165 @@ test('reconcile_runs inspects blockers, settles dirty stopped runs and failed AP
       schemaVersion: 1, projectId, workerId: meta.workerId, runId,
     }));
   };
+
+  const boot = async ({ onSend = null } = {}) => {
+    const sdk = makeSdk(dataDir, { hostTasks, hostSessions, hostSchedules, agents, mainSession, onSend });
+    const contexts = createContextService(sdk);
+    const profiles = {
+      async getRoleModel(role) {
+        if (role === 'explorer') throw Object.assign(new Error('ROLE_NOT_CONFIGURED'), { code: 'ROLE_NOT_CONFIGURED' });
+        return { role, source: 'saved-role', agentId: `hana-math-${role}`, instanceState: 'active', model: { provider: 'fixture', id: 'model-1' } };
+      },
+      async getRoleToolStatus(role) { return { role, agentId: `hana-math-${role}`, appEnabled: true, resolvedMode: 'full', disabledTools: [] }; },
+    };
+    const sessions = { start() { throw new Error('unexpected session start'); }, async dispose() {} };
+    const research = await createResearchService(sdk, {
+      contexts, profiles, createCore: () => ({ call: async () => ({}), dispose: async () => ({ confirmed: true }) }),
+      sessions, literature: { search: async () => ({ results: [] }) }, deferHistoricalWork: true,
+    });
+    const projects = await createProjectService(sdk, {
+      contexts, profiles, research,
+      createCore: () => ({ call: async () => ({}), dispose: async () => ({ confirmed: true }) }),
+      literature: { search: async () => ({ results: [] }) },
+      createMainSession: () => ({
+        async ensureProjectMainGoalTools() { return { state: 'ready', selection: {}, explorer: null }; },
+        async readProjectMainRecoveryReadiness() { return { ready: true }; },
+      }),
+      deferHistoricalWork: true,
+    });
+    return { sdk, research, projects };
+  };
+
+  return { dataDir, projectId, mainSession, hostTasks, hostSessions, writeRun, boot };
+}
+
+async function legacyWorkerHistory(t) {
+  const outcomes = [['finished', 'completed'], ['stopped', 'canceled'], ['failed', 'failed']];
+  const runIds = outcomes.map(([state]) => `run-legacy-${state}`);
+  const { dataDir, projectId, mainSession, hostTasks, hostSessions, writeRun, boot } = await workerHistoryFixture(t, runIds);
+  const factId = 'a'.repeat(16);
+  const facts = path.join(dataDir, 'context/projects', projectId, 'shared/fact_graph/facts');
+  await fs.mkdir(facts, { recursive: true });
+  const factFile = path.join(facts, `${factId}.md`);
+  await fs.writeFile(factFile, 'Verified synthetic fact.\n');
+
+  const completed = ({ sessionId, path: sessionPath, agentId, cwd, kind }) => ({
+    sessionId, sessionPath, agentId, cwd, kind, active: false, cleanupPending: false, sendPending: false,
+    setupPending: false, finalizing: false, sendState: 'accepted', abortOutcome: 'not-requested',
+    state: 'completed', phase: 'completed', modelStopReason: 'stop', error: null, failurePhase: null, sdkError: null,
+  });
+  for (const [i, runId] of runIds.entries()) {
+    const [state, status] = outcomes[i];
+    const taskId = `app:hana-math:t${i + 1}`, coreTaskId = `app:hana-math:ct${i + 1}`;
+    hostTasks.get(taskId).status = status;
+    hostTasks.set(coreTaskId, { ...hostTasks.get('app:hana-math:ct1'), taskId: coreTaskId, status,
+      metadata: { researchRunId: runId, researchTaskKind: 'core-execution' } });
+    const worker = hostSessions.get(`sess-w${i + 1}`);
+    worker.kind = `math-research:${runId}:0`;
+    worker.isStreaming = false;
+    const sessions = [{ ...completed(worker), role: 'worker', modelTurn: 1, turnEnded: true }];
+    const submissions = [];
+    if (state === 'finished') {
+      const verifier = { ...worker, sessionId: 'sess-v1', path: '/fixture/v1.jsonl', agentId: 'hana-math-verifier',
+        kind: `math-research:${runId}:1`, cwd: path.join(dataDir, 'context/projects', projectId, 'research', runId, 'verifiers/sub-1') };
+      hostSessions.set(verifier.sessionId, verifier);
+      sessions.push({ ...completed(verifier), role: 'verifier', submissionId: 'sub-1' });
+      submissions.push({ submissionId: 'sub-1', state: 'accepted', factId });
+    }
+    await writeRun(runId, {
+      schemaVersion: 1, runId, mode: 'project-worker', projectId, workerId: `worker-${i + 1}`, workerFeedbackMode: 'same-session',
+      owner: { sessionId: mainSession.sessionId, sessionPath: mainSession.path },
+      taskId, taskCreatePending: false, taskSettlementPending: false, taskTerminalExpected: status,
+      coreTaskId, coreTaskCreatePending: false, coreTaskSettlementPending: false, coreTaskTerminalExpected: status,
+      state, phase: state, round: 1, createdAt: 1000, endedAt: 2000, deadlineAt: null,
+      finalizing: false, cleanupPending: false, runtimeCleanupPending: false, runtimeCleanupError: null, indeterminate: false,
+      abortOutcome: 'confirmed', cleanupErrors: [], error: state === 'failed' ? { code: 'APP_HOST_ERROR', indeterminate: false } : null,
+      schedulePending: false, scheduleIds: [], sessions, submissions, candidateSettlement: null, pendingMutations: [],
+      verifiedFactIds: state === 'finished' ? [factId] : [], delivery: { state: 'published', delivered: false },
+    });
+  }
+  const files = [...runIds.map(id => path.join(dataDir, 'research/runs', id, 'run.json')), factFile];
+  const readHistory = () => Promise.all(files.map(file => fs.readFile(file)));
+  const before = await readHistory();
+  const initial = await boot();
+  await initial.projects.goal('start', { projectId, authorized: true }, origin);
+  await initial.projects.dispose();
+  await initial.research.dispose();
+  return { projectId, mainSession, hostSessions, runIds, factId, boot, readHistory, before };
+}
+
+test('after restart, legacy finished, stopped and failed Workers allow Goal resume and a new run without reconciliation', async t => {
+  const { projectId, mainSession, runIds, factId, boot, readHistory, before } = await legacyWorkerHistory(t);
+  const sent = Promise.withResolvers();
+  const { sdk, projects, research } = await boot({ onSend: sent.resolve });
+  const abort = t.mock.method(sdk.sessions, 'abort');
+  const fail = t.mock.method(sdk.tasks, 'fail');
+  try {
+    const resumed = await projects.goal('resume', { projectId }, origin);
+    assert.equal(resumed.state, 'active');
+    await sent.promise;
+    const mainCtx = { callToken: 'main-token', sessionPath: mainSession.path };
+    const next = await projects.start({ projectId, workerId: 'worker-1' }, mainCtx);
+    assert.ok(next.runId && !runIds.includes(next.runId));
+    const prior = await research.projectWorkerStatus(projectId, runIds[0]);
+    assert.deepEqual(prior.verifiedFactIds, [factId]);
+    assert.deepEqual(prior.submissions, [{ submissionId: 'sub-1', state: 'accepted', factId }]);
+    assert.equal(abort.mock.callCount(), 0);
+    assert.equal(fail.mock.callCount(), 0);
+  } finally {
+    await projects.dispose();
+    await research.dispose();
+  }
+  assert.deepEqual(await readHistory(), before);
+});
+
+test('legacy Worker sessions retired by the App do not require a manual repair to resume', async t => {
+  const { projectId, hostSessions, mainSession, boot, readHistory, before } = await legacyWorkerHistory(t);
+  for (const id of ['sess-w1', 'sess-w2', 'sess-w3']) hostSessions.delete(id);
+  hostSessions.get('sess-v1').lifecycle = 'archived';
+  const { sdk, projects, research } = await boot();
+  const abort = t.mock.method(sdk.sessions, 'abort');
+  const fail = t.mock.method(sdk.tasks, 'fail');
+  try {
+    const ctx = { callToken: 'main-token', sessionPath: mainSession.path };
+    assert.equal((await projects.mainGoal('resume', { projectId }, ctx)).state, 'active');
+    assert.equal(abort.mock.callCount(), 0);
+    assert.equal(fail.mock.callCount(), 0);
+    assert.deepEqual(await readHistory(), before);
+  } finally {
+    await projects.dispose();
+    await research.dispose();
+  }
+});
+
+test('a streaming Verifier contradicts legacy completion and blocks resume without changing the Host or journal', async t => {
+  const { projectId, hostSessions, boot, readHistory, before } = await legacyWorkerHistory(t);
+  hostSessions.get('sess-v1').isStreaming = true;
+  const { sdk, projects, research } = await boot();
+  try {
+    await assertReadOnlyRejection(t, sdk, projects, projectId);
+    assert.deepEqual(await readHistory(), before);
+  } finally {
+    await projects.dispose();
+    await research.dispose();
+  }
+});
+
+async function assertReadOnlyRejection(t, sdk, projects, projectId) {
+  const abort = t.mock.method(sdk.sessions, 'abort');
+  const fail = t.mock.method(sdk.tasks, 'fail');
+  const unschedule = t.mock.method(sdk.tasks, 'unschedule');
+  await assert.rejects(projects.goal('resume', { projectId }, origin), { code: 'PROJECT_WORKER_UNSETTLED' });
+  assert.equal(abort.mock.callCount(), 0);
+  assert.equal(fail.mock.callCount(), 0);
+  assert.equal(unschedule.mock.callCount(), 0);
+}
+
+test('reconcile_runs inspects blockers, settles dirty stopped runs and failed APP_HOST_ERROR run, persists across restart, unblocks doctor and math_goal resume', async t => {
+  const run1 = 'run-dirty-stopped-1';
+  const run2 = 'run-failed-host-2';
+  const run3 = 'run-insufficient-3';
+  const { dataDir, projectId, mainSession, hostTasks, hostSessions, writeRun, boot } = await workerHistoryFixture(t, [run1, run2, run3]);
 
   // Run 1: mirrors real stopped/finalizing run with pending coreTask, active session, pending submission
   await writeRun(run1, {
@@ -238,34 +393,6 @@ test('reconcile_runs inspects blockers, settles dirty stopped runs and failed AP
     sessions: [{ role: 'worker', sessionId: 'sess-w3', sessionPath: '/fixture/w3.jsonl', agentId: 'hana-math-worker', cwd: path.join(dataDir, 'context/projects', projectId, 'workers/worker-3'), kind: `math-research:${run3}:worker`, active: false, cleanupPending: false, sendPending: false, setupPending: false, finalizing: false, sendState: 'accepted', abortOutcome: 'not-requested', state: 'running', phase: 'awaiting-agent-end' }],
     submissions: [], candidateSettlement: null, pendingMutations: [], verifiedFactIds: [], delivery: { state: 'pending', delivered: false },
   });
-
-  const boot = async ({ onSend = null } = {}) => {
-    const sdk = makeSdk(dataDir, { hostTasks, hostSessions, hostSchedules, agents, mainSession, onSend });
-    const contexts = createContextService(sdk);
-    const profiles = {
-      async getRoleModel(role) {
-        if (role === 'explorer') throw Object.assign(new Error('ROLE_NOT_CONFIGURED'), { code: 'ROLE_NOT_CONFIGURED' });
-        return { role, source: 'saved-role', agentId: `hana-math-${role}`, instanceState: 'active', model: { provider: 'fixture', id: 'model-1' } };
-      },
-      async getRoleToolStatus(role) { return { role, agentId: `hana-math-${role}`, appEnabled: true, resolvedMode: 'full', disabledTools: [] }; },
-    };
-    const sessions = { start() { throw new Error('unexpected session start'); }, async dispose() {} };
-    const research = await createResearchService(sdk, {
-      contexts, profiles, createCore: () => ({ call: async () => ({}), dispose: async () => ({ confirmed: true }) }),
-      sessions, literature: { search: async () => ({ results: [] }) }, deferHistoricalWork: true,
-    });
-    const projects = await createProjectService(sdk, {
-      contexts, profiles, research,
-      createCore: () => ({ call: async () => ({}), dispose: async () => ({ confirmed: true }) }),
-      literature: { search: async () => ({ results: [] }) },
-      createMainSession: () => ({
-        async ensureProjectMainGoalTools() { return { state: 'ready', selection: {}, explorer: null }; },
-        async readProjectMainRecoveryReadiness() { return { ready: true }; },
-      }),
-      deferHistoricalWork: true,
-    });
-    return { sdk, research, projects };
-  };
 
   let app = await boot();
   const mainCtx = { callToken: 'main-token', sessionPath: mainSession.path };
@@ -791,7 +918,10 @@ test('reconcile_runs settles pre-restart deferred running/verifying runs after H
 
   // Reproduce the exact pre-fix user actions: stop marks stopRequested + statusError, Goal resume fails with PROJECT_WORKER_UNSETTLED
   await app.projects.stop({ projectId, force: true }, origin);
-  await assert.rejects(app.projects.goal('resume', { projectId }, origin), { code: 'PROJECT_WORKER_UNSETTLED' });
+  const readHistory = () => Promise.all([run1, run2, run3, run4, run5].map(id => fs.readFile(path.join(dataDir, 'research/runs', id, 'run.json'))));
+  const before = await readHistory();
+  await assertReadOnlyRejection(t, app.sdk, app.projects, projectId);
+  assert.deepEqual(await readHistory(), before);
 
   // Inspect identifies pre-restart active runs with deferredHistory: true
   const inspected = await app.projects.reconcileRuns({ projectId, mode: 'inspect' }, origin);

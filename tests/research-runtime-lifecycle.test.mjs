@@ -4,7 +4,11 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import os from 'node:os';
+import { classifyToolError } from '../packages/hana-math/error-catalog.mjs';
+import { normalizeProjectCoreArguments } from '../packages/hana-math/project-core-access.mjs';
+import { RESEARCH_ROLE_TOOLS } from '../packages/hana-math/research-bindings.mjs';
 import { createResearchRuntime, runtimeFailureInfo } from '../packages/hana-math/runtime/research-runtime.mjs';
+import { exampleForTool } from '../packages/hana-math/tool-normalizer.mjs';
 const binding = { projectId: 'fixture', runId: 'fixture-run', role: 'main', author: 'fixture' };
 const runtimeKeys = ['runtimeState', 'exitCode', 'signal', 'enforcement', 'backend'];
 const runtimePart = (value) => Object.fromEntries(runtimeKeys.map((key) => [key, value[key]]));
@@ -172,6 +176,52 @@ test('trusted task ID is constructor-only, strictly bounded, with no per-call or
   await assert.rejects(f.bridge.call({ ...binding, taskId: 'foreign' }, 'fact_list'), { code: 'RESEARCH_RUNTIME_INVALID_REQUEST' });
   await assert.rejects(f.bridge.call(binding, 'fact_list', {}, undefined, { taskId: 'foreign' }), { code: 'RESEARCH_RUNTIME_INVALID_REQUEST' });
   assert.equal(f.calls.length, 0); await f.bridge.dispose();
+});
+
+for (const operation of RESEARCH_ROLE_TOOLS.main.filter(name => name.startsWith('fact_'))) {
+  test(`Main fact runtime registration: ${operation}`, async (t) => {
+    const example = exampleForTool(operation);
+    assert.ok(example, `Missing tool example for ${operation}`);
+    const args = normalizeProjectCoreArguments(operation, example);
+    const f = await fixture(t);
+    t.after(() => f.bridge.dispose());
+    await f.bridge.call(binding, operation, args);
+    assert.equal(f.calls[0]?.method, 'start');
+  });
+}
+
+test('runtime validation keeps malformed operation names and arguments as invalid input', async (t) => {
+  const f = await fixture(t);
+  t.after(() => f.bridge.dispose());
+  for (const [op, args] of [['fact_list', []], ['fact_unknown', []], ['fact_', {}], ['fact__get', {}], [null, {}]]) {
+    await assert.rejects(f.bridge.call(binding, op, args), (error) => {
+      assert.equal(error.code, 'RESEARCH_RUNTIME_INVALID_REQUEST');
+      assert.equal(classifyToolError(error.code).category, 'invalid_input');
+      return true;
+    });
+  }
+  assert.equal(f.calls.length, 0);
+});
+
+test('runtime validation rejects an unregistered operation as a non-retryable internal error', async (t) => {
+  const f = await fixture(t);
+  t.after(() => f.bridge.dispose());
+  const operation = 'fact_fixture_unregistered';
+  await assert.rejects(f.bridge.call(binding, operation, {}), (error) => {
+    assert.equal(error.code, 'RESEARCH_RUNTIME_UNREGISTERED_OPERATION');
+    assert.equal(error.phase, 'validation');
+    assert.equal(error.startOutcome, 'not-attempted');
+    assert.equal(error.operation, null);
+    const dto = runtimeFailureInfo(error);
+    assert.equal(dto.code, error.code);
+    assert.equal(dto.operation, null);
+    assert.ok(!JSON.stringify(dto).includes(operation));
+    const classification = classifyToolError(dto.code);
+    assert.equal(classification.category, 'internal_error');
+    assert.equal(classification.retryable, false);
+    return true;
+  });
+  assert.equal(f.calls.length, 0);
 });
 
 test('only the exact start denial triple proves no spawn; no retry or fallback and dispose confirms', async (t) => {
