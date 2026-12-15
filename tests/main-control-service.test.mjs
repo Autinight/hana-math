@@ -737,7 +737,8 @@ for (const window of ['binding', 'reconcile']) test(`resume rechecks send uncert
   await entered.promise; f.emit({ type: 'error', source: 'session:send' });
   assert.equal((await f.status()).generation, before.generation);
   releaseCleanup.resolve(); await pause; release.resolve(); await resume; await flush();
-  const after = await f.status(); assert.equal(after.state, 'paused'); assert.equal(after.send.state, 'unknown');
+  const after = await f.status(); assert.equal(after.state, 'paused'); assert.deepEqual(after.send, before.send);
+  assert.equal(after.mainDelivery.state, 'interrupted'); assert.equal(after.mainDelivery.recovery, 'blocked');
   assert.equal(after.generation, before.generation); assert.equal(f.count('send'), 1); assert.equal(f.count('schedule'), 1);
 });
 
@@ -1435,17 +1436,160 @@ for (const pending of [false, true]) test(`formal asynchronous send error ${pend
   f.emit(event); assert.throws(() => f.service.admit(PROJECT), { code: 'MAIN_CONTROL_WORK_DENIED' });
   await until(async () => (await f.status()).state === 'blocked'); gate.resolve();
   await until(async () => !(await f.status()).sendInFlight); await flush();
-  const result = await f.status(); assert.equal(result.send.state, 'unknown'); assert.equal(result.send.acceptance, 'accepted');
-  assert.equal(result.send.completionError, 'MAIN_CONTROL_SEND_COMPLETION_FAILED'); assert.equal(f.count('send'), 1);
+  const result = await f.status(); assert.equal(result.send.state, 'accepted'); assert.equal(result.send.acceptance, 'accepted');
+  assert.equal(result.send.completionError, undefined); assert.equal(result.error, 'MAIN_CONTROL_SEND_COMPLETION_FAILED');
+  assert.equal(result.mainDelivery.state, 'interrupted'); assert.equal(result.mainDelivery.acceptance, 'accepted');
+  assert.equal(result.mainDelivery.recovery, 'blocked'); assert.equal(f.count('send'), 1);
   const resumed = await f.service.resume({ projectId: PROJECT }, f.creator);
   assert.equal(resumed.state, 'active');
 });
 
-test('asynchronous send error after pause preserves a late unknown instead of claiming withdrawal', async t => {
-  const f = await fixture(t); await f.start(); await f.service.pause({ projectId: PROJECT }, f.creator);
-  f.emit({ type: 'error', source: 'session:send' }); await flush(); const result = await f.status();
-  assert.equal(result.state, 'paused'); assert.equal(result.send.state, 'unknown'); assert.equal(result.lateDelivery.state, 'unknown');
-  assert.equal(result.goalCleanupPending, true); assert.equal(f.count('send'), 1);
+test('an uncorrelated error after pause fences recovery without rewriting a later send in the same session', async t => {
+  const f = await fixture(t); const initial = await f.start(); await f.ack();
+  f.clock.jump(initial.nextControlAt); f.fire(initial.alarm.id); await until(() => f.count('send') === 2); await f.settled();
+  const paused = await f.service.pause({ projectId: PROJECT }, f.creator);
+  assert.notEqual(paused.send.id, initial.send.id);
+  f.emit({ type: 'error', source: 'session:send', sendId: initial.send.id }); await flush(); const result = await f.status();
+  assert.equal(result.state, 'paused'); assert.deepEqual(result.send, paused.send); assert.equal(result.lateDelivery, null);
+  assert.equal(result.mainDelivery.state, 'interrupted'); assert.equal(result.goalCleanupPending, true); assert.equal(f.count('send'), 2);
+  await assert.rejects(f.service.prepareMainHandoff(PROJECT), { code: 'MAIN_CONTROL_SEND_UNSETTLED' });
+});
+
+async function interruptedReview(t) {
+  const f = await fixture(t, { stopWorkers: async () => ({ requested: true, cleanupPending: true }) });
+  const first = await f.start({ maxAutomaticContinues: 3 }); await f.ack();
+  f.end(); await until(() => f.count('send') === 2); await f.settled();
+  f.clock.jump(first.nextControlAt); f.fire(first.alarm.id); await until(() => f.count('send') === 3); await f.settled();
+  await f.service.stop({ projectId: PROJECT }, f.creator);
+  const key = `${BASE}/${PROJECT}.json`, m = JSON.parse(f.files.get(key));
+  m.main.sessionId = 'prior-main'; m.main.sessionPath = '/fixture/prior.jsonl';
+  m.handoffWake = { generation: first.generation, sendId: first.send.id, state: 'accepted' };
+  Object.assign(m.send, { state: 'unknown', completionError: 'MAIN_CONTROL_SEND_COMPLETION_FAILED', late: true });
+  m.lateDelivery = { id: m.send.id, generation: m.send.generation, state: 'unknown', at: f.clock.now() };
+  const retiredReview = { generation: m.generation, sendId: m.send.id, sendGeneration: m.send.generation, wakeSendId: first.send.id };
+  const aligned = { state: 'aligned', previousSessionId: 'first-main', sessionId: m.main.sessionId };
+  const committed = { state: 'committed', previousSessionId: m.main.sessionId, sessionId: BINDING.sessionId, retiredReview };
+  const load = (transfer, options = {}, behavior = {}) => fixture(t, behavior, { files: [[key, JSON.stringify(m)]], now: f.clock.now(),
+    options: { deferHistoricalWork: true, inspectMainHandoff: ({ main }) => main.sessionId === BINDING.sessionId
+      ? { state: 'aligned', sessionId: main.sessionId, previousSessionId: 'prior-main' } : { ...transfer },
+    acceptMainRebind: () => 'Replacement Main kickoff', ...options } });
+  return { m, aligned, committed, load };
+}
+
+test('legacy accepted/unknown review offers a read-only handoff, rechecking the original stop even with a clean receipt', async t => {
+  const { m, aligned, committed, load } = await interruptedReview(t);
+  const behavior = {}, f = await load(aligned, {}, behavior), status = await f.status();
+  assert.deepEqual(status.send, m.send); assert.equal(status.goalCleanupPending, true);
+  assert.equal(status.mainDelivery.state, 'interrupted'); assert.equal(status.mainDelivery.recovery, 'new-main');
+  assert.deepEqual(f.service.diagnostic(PROJECT).mainDelivery, status.mainDelivery);
+  assert.deepEqual(f.service.peekState(PROJECT).mainDelivery, status.mainDelivery);
+  await assert.rejects(f.service.resume({ projectId: PROJECT }, f.creator), { code: 'MAIN_CONTROL_SEND_UNSETTLED' });
+  const plan = await f.service.prepareMainHandoff(PROJECT);
+  assert.deepEqual(plan.retiredReview, committed.retiredReview); plan.guard();
+  aligned.state = 'unconfirmed'; plan.guard(); // Project is saving its creating attempt.
+  behavior.observe = () => null; plan.guard(false);
+  assert.throws(() => plan.guard(), { code: 'MAIN_CONTROL_WORKER_STOP_UNCONFIRMED' });
+  assert.equal(f.writes.length, 0); assert.equal(f.count('send'), 0);
+  m.workerStop.cleanupPending = false; aligned.state = 'aligned';
+  const g = await load(aligned, {}, behavior); await g.status();
+  const clean = await g.service.prepareMainHandoff(PROJECT);
+  assert.throws(() => clean.guard(), { code: 'MAIN_CONTROL_WORKER_STOP_UNCONFIRMED' });
+  await g.service.pause({ projectId: PROJECT }, g.creator);
+  assert.throws(() => clean.guard(false));
+});
+
+test('retired review requires the pinned creator handoff and fresh checks, never refilling spent budget or acknowledging old work', async t => {
+  const { m, committed, load } = await interruptedReview(t);
+  let checked = 0;
+  const f = await load(committed, { async checkRetiredMain({ projectId, main, guard }) {
+    assert.equal(projectId, PROJECT); assert.deepEqual(main, m.main); guard(false); guard(); checked++;
+  } });
+  const before = await f.status(); assert.equal(before.mainDelivery.recovery, 'resume');
+  await assert.rejects(f.service.resume({ projectId: PROJECT }, f.main), { code: 'MAIN_CONTROL_SEND_UNSETTLED' });
+  await assert.rejects(f.service.resumeByParent(PROJECT), { code: 'MAIN_CONTROL_SEND_UNSETTLED' });
+  assert.equal(checked, 0); assert.equal(f.writes.length, 0);
+  await f.service.resume({ projectId: PROJECT, maxAutomaticContinues: 9 }, f.creator);
+  const resumed = await f.settled(); assert.equal(checked, 1); assert.equal(resumed.main.sessionId, committed.sessionId);
+  assert.equal(resumed.goalId, m.goalId); assert.deepEqual(resumed.continuationBudget, { limit: 3, reserved: 1 });
+  assert.deepEqual(resumed.ack, m.ack); assert.equal(resumed.due.control.at, m.due.control.at);
+  assert.notEqual(resumed.send.id, m.send.id); assert.equal(resumed.mainHandoff.wakeSendId, resumed.send.id);
+  assert.equal(f.count('send'), 1); assert.match(lastPrompt(f), new RegExp(`control=${m.due.control.at}`));
+});
+
+test('an interrupted review never overrides conflicting delivery, scope or candidate evidence', async t => {
+  const { m, aligned, committed, load } = await interruptedReview(t);
+  for (const change of [r => { r.send.state = 'pending'; }, r => { r.send.acceptance = 'unknown'; }, r => { r.send.invoked = false; },
+    r => { r.send.kind = 'continue'; }, r => { r.send.generation = r.generation; }, r => { r.send.completionError = 'OTHER'; },
+    r => { r.lateDelivery.id = 'other'; }, r => { r.lateDelivery.generation++; }, r => { r.handoffWake.sendId = r.send.id; },
+    r => { r.handoffWake.state = 'unknown'; }, r => { r.state = 'paused'; }]) {
+    const f = await load(aligned, {}, { read: change }); await f.status();
+    await assert.rejects(f.service.prepareMainHandoff(PROJECT), { code: 'MAIN_CONTROL_SEND_UNSETTLED' });
+    assert.equal(f.count('send'), 0); assert.equal(f.writes.length, 0);
+  }
+  for (const change of [r => { r.workerStopScope = null; r.workerStop.cleanupPending = false; }, r => { r.workerStopScope.generation++; },
+    r => { r.alarm.cleanup.removed = false; }, r => { r.alarm.creation = 'unknown'; }]) {
+    const f = await load(aligned, {}, { read: change }); await f.status();
+    await assert.rejects(f.service.prepareMainHandoff(PROJECT)); assert.equal(f.writes.length, 0);
+  }
+  for (const change of [r => { r.generation++; }, r => { r.send.id = r.lateDelivery.id = 'different'; },
+    r => { r.handoffWake.sendId = 'different'; }, r => { r.send.state = 'accepted'; delete r.send.completionError; }]) {
+    const f = await load(committed, { checkRetiredMain: async () => {} }, { read: change });
+    await assert.rejects(f.service.resume({ projectId: PROJECT }, f.creator), { code: 'MAIN_CONTROL_SEND_UNSETTLED' });
+    assert.equal(f.count('send'), 0); assert.equal(f.writes.length, 0);
+  }
+  m.workerStop.cleanupPending = false;
+  const behavior = {}, g = await load(committed, { checkRetiredMain: async () => { behavior.observe = () => null; } }, behavior);
+  await assert.rejects(g.service.resume({ projectId: PROJECT }, g.creator), { code: 'MAIN_CONTROL_WORKER_STOP_UNCONFIRMED' });
+  delete behavior.observe;
+  const h = await load(committed, { checkRetiredMain: async () => { committed.sessionId = 'another'; } });
+  await assert.rejects(h.service.resume({ projectId: PROJECT }, h.creator));
+  assert.equal(h.count('send'), 0); assert.equal(h.writes.length, 0);
+});
+
+for (const early of [true, false]) test(`session error ${early ? 'before receipt' : 'after stop'} permits only explicit retirement after the receipt and final write`, async t => {
+  const { load, committed } = await interruptedReview(t);
+  delete committed.retiredReview;
+  const behavior = { read(m) { m.send.state = 'accepted'; delete m.send.completionError; m.lateDelivery = null; } };
+  const f = await load(committed, {}, behavior); await f.service.resume({ projectId: PROJECT, maxAutomaticContinues: 9 }, f.creator);
+  const wake = await f.settled(); await f.ack(); assert.equal(await f.service.prepareMainHandoff(PROJECT), null);
+  assert.deepEqual(wake.continuationBudget, { limit: 3, reserved: 1 });
+  const receipt = f.gate(), writing = f.gate(), release = f.gate();
+  if (early) behavior.send = async () => { await receipt.promise; return { accepted: true, sessionPath: BINDING.sessionPath }; };
+  f.clock.jump(wake.nextControlAt); f.fire(wake.alarm.id); await until(() => f.count('send') === 2);
+  if (early) {
+    f.emit({ type: 'error', source: 'session:send' }); assert.equal(f.service.isActive(PROJECT), false);
+    await f.service.stop({ projectId: PROJECT }, f.creator);
+    assert.equal((await f.status()).mainDelivery.state, 'unsettled');
+    await assert.rejects(f.service.prepareMainHandoff(PROJECT), { code: 'MAIN_CONTROL_SEND_UNSETTLED' });
+  } else {
+    await f.settled(); await f.service.stop({ projectId: PROJECT }, f.creator);
+  }
+  behavior.write = async () => { writing.resolve(); await release.promise; };
+  if (early) receipt.resolve(); else f.emit({ type: 'error', source: 'session:send' });
+  await writing.promise;
+  if (early) {
+    await assert.rejects(f.service.prepareMainHandoff(PROJECT), { code: 'MAIN_CONTROL_SEND_UNSETTLED' });
+    release.resolve();
+  } else {
+    let settled = false;
+    const preparing = f.service.prepareMainHandoff(PROJECT).finally(() => { settled = true; });
+    preparing.catch(() => {});
+    await flush(); assert.equal(settled, false);
+    release.resolve(); (await preparing).guard();
+  }
+  await flush();
+  const stopped = await f.status(); assert.equal(stopped.send.state, 'accepted'); assert.equal(stopped.mainDelivery.recovery, 'new-main');
+  assert.equal(stopped.state, 'stopped'); assert.equal(f.service.dashboardCompletionSeal(PROJECT), null);
+  assert.equal(f.service.monitorLifecycle(PROJECT).terminal, undefined);
+  const plan = await f.service.prepareMainHandoff(PROJECT); plan.guard();
+  assert.equal(plan.retiredReview.wakeSendId, wake.send.id); assert.equal(plan.retiredReview.sendId, stopped.send.id);
+  const options = { deferHistoricalWork: true, inspectMainHandoff: () => ({ state: 'aligned', sessionId: wake.main.sessionId }) };
+  const reloaded = await fixture(t, {}, { files: f.files, options });
+  assert.deepEqual((await reloaded.status()).mainDelivery, stopped.mainDelivery);
+  assert.deepEqual((await reloaded.service.prepareMainHandoff(PROJECT)).retiredReview, plan.retiredReview);
+  assert.equal(reloaded.writes.length, 0);
+  await assert.rejects(f.service.resume({ projectId: PROJECT }, f.creator), { code: 'MAIN_CONTROL_SEND_UNSETTLED' });
+  assert.equal(f.count('send'), 2);
 });
 
 test('pause before schedule acknowledgement cleans its late receipt once and sends nothing', async t => {

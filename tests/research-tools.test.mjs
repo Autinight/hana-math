@@ -1180,6 +1180,23 @@ test('Goal resume reports the blocked Worker and run without leaking Host contex
   assert.deepEqual(error.recovery.arguments, { projectId: PROJECT });
 });
 
+test('Main delivery recovery explains receipt, interrupted execution and missing idle evidence separately', async t => {
+  const f = await fixture(t, { nativeProjects: true });
+  for (const [code, hint] of [
+    ['MAIN_CONTROL_SEND_UNSETTLED', /mainDelivery/],
+    ['MAIN_CONTROL_SEND_COMPLETION_FAILED', /execution/i],
+    ['MAIN_CONTROL_MAIN_IDLE_UNCONFIRMED', /queue/i],
+    ['MAIN_CONTROL_MAIN_NOT_IDLE', /busy/i],
+  ]) {
+    f.controls.serviceError = Object.assign(new Error('PRIVATE'), { code });
+    const { error } = (await f.execute('math_goal', { action: 'resume', projectId: PROJECT, newMain: true })).details;
+    assert.equal(error.code, code);
+    assert.match(error.message, hint);
+    assert.equal(error.recovery.action, 'status');
+    assert.doesNotMatch(JSON.stringify(error), /PRIVATE|reconcile_runs/);
+  }
+});
+
 test('Main run blockers point to read-only project diagnostics, not manual recovery', async t => {
   const f = await fixture(t, { nativeProjects: true });
   for (const code of ['PROJECT_HISTORY_UNCONFIRMED', 'PROJECT_RUN_HISTORY_UNCONFIRMED', 'PROJECT_WORKER_UNSETTLED', 'PROJECT_CORE_UNSETTLED']) {

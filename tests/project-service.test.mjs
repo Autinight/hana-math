@@ -3,7 +3,7 @@ import test from 'node:test';
 import { fixtureFactPage } from './fact-page-fixture.mjs';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
-import { constants as fsConstants } from 'node:fs';
+import fsSync, { constants as fsConstants } from 'node:fs';
 import path from 'node:path';
 import { syncBuiltinESMExports } from 'node:module';
 import { execFile } from 'node:child_process';
@@ -1164,6 +1164,323 @@ test('Main handoff keeps in-flight work, spent budget and one scheduler; retired
   const later = await settledGoal(goal, awake.send.id);
   assert.notEqual(later.send.id, awake.send.id); assert.deepEqual(later.mainHandoff, awake.mainHandoff);
   assert.deepEqual(later.continuationBudget, { limit: 3, reserved: 2 });
+});
+
+// Real first handoff and next scheduled review. Only the Host, Workers and clock are synthetic.
+async function reviewBeat(t, receipt) {
+  const f = await fixture(t, { multiWorker: true, recoveryIdle: true, roundBoundaryStop: true });
+  const subscriptions = new Map();
+  f.sdk.bus.subscribe = async (listener, { sessionPath }) => {
+    subscriptions.set(listener, sessionPath);
+    return Object.assign(() => subscriptions.delete(listener), { ready: Promise.resolve() });
+  };
+  t.mock.timers.enable({ apis: ['Date'], now: 1797333543305 });
+  const { projectId, context } = await f.create({ problem: 'Synthetic review continuity', researchMode: 'focused', workers: 3, startGoal: false });
+  const goal = (action, args) => f.service.goal(action, { projectId, ...args }, origin);
+  const acknowledge = (status, ctx) => f.service.mainGoal('acknowledge', { projectId, goalId: status.goalId,
+    generation: status.generation, controlAt: status.due.control.at, ...(status.due.audit ? { auditAt: status.due.audit.at } : {}) }, ctx);
+  await goal('start', { authorized: true, maxAutomaticContinues: 4 });
+  const first = await settledGoal(goal);
+  // Spend a slot before handoff so resetting the budget would be observable.
+  subscriptions.keys().next().value({ type: 'agent_end', messages: [{ role: 'assistant', stopReason: 'stop' }] }, context.sessionPath);
+  await settledGoal(goal, first.send.id);
+  await goal('resume', { newMain: true });
+  const wake = await settledGoal(goal);
+  assert.equal(wake.goalId, first.goalId); assert.equal(wake.mainHandoff.wakeState, 'accepted');
+  assert.equal(wake.mainHandoff.wakeSendId, wake.send.id);
+  assert.deepEqual(wake.continuationBudget, { limit: 4, reserved: 1 });
+  const who = { ...context, sessionPath: wake.main.sessionPath };
+  const done = await acknowledge(wake, who);
+  const listener = subscriptions.keys().next().value;
+  const interrupt = (sessionId = wake.main.sessionId, source = wake.main.sessionPath) =>
+    listener({ type: 'error', source: 'session:send', sessionId }, source);
+  if (receipt) {
+    const send = f.sdk.sessions.send;
+    f.sdk.sessions.send = async input => {
+      const result = await send(input);
+      receipt.entered.resolve(); await receipt.release.promise;
+      return result;
+    };
+  } else {
+    for (const workerId of ['worker-1', 'worker-2', 'worker-3']) {
+      await f.service.assign({ workerId, task: 'Synthetic independent task' }, who);
+      await f.service.start({ projectId, workerId }, who);
+    }
+  }
+  const beat = f.schedules.get(done.alarm.id);
+  t.mock.timers.setTime(beat.runAt);
+  const run = await f.handlers.get(beat.handlerKey).run({ kind: 'schedule', scheduleId: beat.scheduleId, input: beat.payload });
+  assert.equal(run.status, 'accepted');
+  return { f, projectId, goal, wake, who, acknowledge, interrupt, subscriptions };
+}
+
+async function stoppedReview(t) {
+  const setup = await reviewBeat(t);
+  const { f, goal, wake, interrupt } = setup, review = await settledGoal(goal, wake.send.id);
+  assert.equal(review.send.kind, 'review'); assert.equal(review.send.acceptance, 'accepted');
+  assert.notEqual(review.send.id, review.mainHandoff.wakeSendId);
+  assert.equal(review.due.control.notified, true); assert.ok(review.ack.control.at < review.due.control.at);
+  interrupt('foreign'); interrupt(wake.main.sessionId, '/fixture/foreign.jsonl');
+  const clean = await goal('status');
+  assert.equal(clean.state, 'active'); assert.deepEqual(clean.send, review.send);
+  const stopped = await goal('stop');
+  assert.equal(stopped.state, 'stopped'); assert.equal(stopped.workerStop.cleanupPending, true);
+  for (const row of f.jobs.values()) Object.assign(row, { state: 'stopped', pendingMutationCount: 0,
+    unsettledMutation: false, ...Object.fromEntries(RUN_RESOURCE_FLAGS.map(key => [key, false])) });
+  assert.equal((await goal('status')).workerStopReconciliation.state, 'settled');
+  return { ...setup, review, stopped, sends: f.calls.sends.length };
+}
+
+// Do not manufacture a legacy record by dispatching an event to the new handler.
+async function reloadLegacyReview({ f, projectId }, change) {
+  await f.service.dispose(); f.behavior.deferHistoricalWork = true;
+  const file = path.join(f.dataDir, 'research/main-controls', `${projectId}.json`);
+  const record = JSON.parse(await fs.readFile(file));
+  const error = 'MAIN_CONTROL_SEND_COMPLETION_FAILED';
+  Object.assign(record.send, { state: 'unknown', invoked: true, acceptance: 'accepted', completionError: error, late: true });
+  record.error = error;
+  record.lateDelivery = { id: record.send.id, generation: record.send.generation, state: 'unknown', at: Date.now() };
+  change?.(record);
+  await fs.writeFile(file, JSON.stringify(record)); await f.open();
+}
+
+function checkDelivery(status, state, recovery) {
+  assert.equal(status.mainDelivery?.state, state);
+  assert.equal(status.mainDelivery.recovery, recovery);
+}
+
+async function checkReviewRecovery({ f, goal, who, interrupt, subscriptions, projectId, review, stopped, sends, acknowledge }) {
+  const next = await settledGoal(goal, review.send.id);
+  assert.equal(next.state, 'active'); assert.equal(next.goalId, review.goalId);
+  assert.notEqual(next.main.sessionId, review.main.sessionId);
+  assert.equal(next.mainHandoff.wakeState, 'accepted'); assert.equal(next.mainHandoff.wakeSendId, next.send.id);
+  assert.equal(next.send.generation, next.generation); assert.equal(next.send.state, 'accepted');
+  assert.deepEqual(next.continuationBudget, review.continuationBudget);
+  assert.deepEqual(next.workerStopScope, stopped.workerStopScope);
+  assert.deepEqual(next.ack, review.ack); assert.equal(next.due.control.at, review.due.control.at);
+  assert.equal(next.due.control.generation, next.generation); assert.equal(next.due.control.notified, true);
+  const project = await f.service.status(projectId, origin);
+  assert.equal(project.main.sessionId, next.main.sessionId); assert.equal(project.assignmentHistory.total, 3);
+  assert.deepEqual(project.workers.map(w => [w.workerId, w.runs]), stopped.workerStopScope.targets.map(row => [row.workerId, [row.runId]]));
+  await assert.rejects(f.service.assign({ workerId: 'worker-1', task: 'retired' }, who), { code: 'PROJECT_MAIN_DENIED' });
+  await assert.rejects(acknowledge(next, who), { code: 'PROJECT_MAIN_DENIED' });
+  interrupt(); await admissionsTurn();
+  const clean = await goal('status');
+  assert.deepEqual(clean.send, next.send); assert.equal(clean.state, 'active');
+  assert.equal(clean.mainDelivery, undefined); assert.equal(clean.sessionError, undefined);
+  const done = await acknowledge(next, { ...who, sessionPath: next.main.sessionPath });
+  assert.equal(done.ack.control.at, review.due.control.at); assert.equal(done.due.control, null);
+  assert.deepEqual([...subscriptions.values()], [next.main.sessionPath]); assert.deepEqual([...f.schedules.keys()], [done.alarm.id]);
+  assert.equal(f.calls.sessions.length, 3); assert.equal(f.calls.starts.length, 3);
+  assert.deepEqual(f.calls.sends.slice(sends).map(row => row.sessionId), [next.main.sessionId]);
+}
+
+test('Main review recovery: late session error after stop permits one explicit replacement without replay', async t => {
+  const setup = await stoppedReview(t), { goal, interrupt, review } = setup;
+  interrupt();
+  const before = await goal('status');
+  assert.equal(before.state, 'stopped'); assert.equal(before.send.id, review.send.id);
+  assert.equal(before.mainHandoff.state, 'aligned'); assert.equal(before.mainHandoff.wakeState, 'accepted');
+  await goal('resume', { newMain: true });
+  assert.deepEqual(before.send, review.send); checkDelivery(before, 'interrupted', 'new-main');
+  await checkReviewRecovery(setup);
+});
+
+test('Main review recovery: a session error while preparing a normal candidate cannot strand a committed binding', async t => {
+  const setup = await stoppedReview(t), { f, interrupt, goal, projectId, review } = setup;
+  const getModel = f.profiles.getRoleModel;
+  f.profiles.getRoleModel = async role => { f.profiles.getRoleModel = getModel; interrupt(); return getModel(role); };
+  await assert.rejects(goal('resume', { newMain: true }), { code: 'MAIN_CONTROL_SEND_UNSETTLED' });
+  assert.equal((await f.service.status(projectId, origin)).main.sessionId, review.main.sessionId);
+  assert.equal(f.calls.sessions.length, 2);
+  checkDelivery(await goal('status'), 'interrupted', 'new-main');
+  await goal('resume', { newMain: true });
+  await checkReviewRecovery(setup);
+});
+
+for (const action of ['start', 'assign']) test(`Main review recovery: retire a delayed ${action} before it uses the new Goal`, async t => {
+  const { f, projectId, goal, who, interrupt } = await stoppedReview(t);
+  const entered = defer(), release = defer(), rename = fs.rename;
+  const hook = t.mock.method(fs, 'rename', async (from, to) => {
+    await rename(from, to);
+    if (!to.startsWith(path.join(f.dataDir, 'idempotency') + path.sep)) return;
+    const row = JSON.parse(await fs.readFile(to));
+    if (row.key === 'retiring' && row.status === 'in_progress') { entered.resolve(); await release.promise; }
+  });
+  syncBuiltinESMExports();
+  const late = f.service[action]({ workerId: 'worker-1', idempotencyKey: 'retiring',
+    ...(action === 'assign' ? { task: 'superseded instructions' } : { projectId }) }, who);
+  try {
+    await Promise.race([entered.promise, late.then(() => assert.fail('Missing pending intent'))]);
+    interrupt(); await goal('resume', { newMain: true }); await settledGoal(goal);
+  } finally { hook.mock.restore(); syncBuiltinESMExports(); release.resolve(); }
+  await assert.rejects(late, { code: 'PROJECT_MAIN_DENIED' });
+  assert.equal(f.calls.starts.length, 3);
+  assert.equal((await f.service.status(projectId, origin)).assignmentHistory.total, 3);
+});
+
+// Use the real dispatcher with one synthetic verification receipt and one immutable proof version.
+async function seedReviewArchive({ f, projectId }) {
+  const engine = fileURLToPath(new URL('../engine/src', import.meta.url));
+  const dispatch = async (context, operation, args, verification) => {
+    const request = { schemaVersion: 1, requestId: randomUUID(), context, operation, arguments: args, verification };
+    const script = 'import sys,json; sys.path.insert(0,sys.argv[1]); from hana_math_engine.research import dispatch; print(json.dumps(dispatch(sys.argv[2],json.loads(sys.argv[3]))))';
+    const { stdout } = await promisify(execFile)('python3.12', ['-B', '-c', script, engine, f.dataDir, JSON.stringify(request)], { timeout: 15000 });
+    const response = JSON.parse(stdout); assert.equal(response.ok, true, JSON.stringify(response.error)); return response.result;
+  };
+  const worker = { projectId, role: 'worker', author: 'worker-1', workerId: 'worker-1', runId: 'run-1' };
+  const args = { statement: 'Every real square is nonnegative.', proof: 'Consider both signs of the factor.',
+    predecessors: [], glossary_introduces: {}, intuition: 'Synthetic fact', external_refs: [] };
+  const { candidateDigest, predecessorDigests } = await dispatch(worker, 'prepare_submission', args);
+  const fact = await dispatch(worker, 'fact_submit', args, { candidateDigest, predecessorDigests, verifierSessionId: 'verifier-review',
+    report: { verdict: 'correct', verification_report: { summary: 'Synthetic.', critical_errors: [], gaps: [] }, repair_hints: '' } });
+  assert.equal(fact.accepted, true);
+  f.behavior.createCore = () => ({ call: dispatch, async dispose() { return { confirmed: true }; } });
+  const { artifact } = await f.service.manageProofArtifact({ projectId, action: 'extract', artifactKind: 'independent_result',
+    rootFactIds: [fact.fact_id], targetStatement: args.statement }, origin);
+  assert.deepEqual(artifact.rootFactIds, [fact.fact_id]);
+  return () => Promise.all([fileSnapshot(path.join(f.dataDir, 'context/projects', projectId, 'shared/fact_graph')),
+    fileSnapshot(path.join(f.dataDir, 'proof-artifacts', projectId))]);
+}
+
+test('Main review recovery: legacy interruption survives reload; diagnostics are read-only and concurrent replacements commit once', async t => {
+  const setup = await stoppedReview(t), { f, projectId, goal, review } = setup;
+  const archive = await seedReviewArchive(setup), original = await archive();
+  await reloadLegacyReview(setup);
+  const snapshot = await fileSnapshot(f.dataDir), before = await goal('status');
+  const doctor = await f.service.doctor({ projectId }, origin);
+  assert.deepEqual(doctor.goal.mainDelivery, before.mainDelivery);
+  assert.deepEqual(await fileSnapshot(f.dataDir), snapshot);
+  assert.equal(before.send.state, 'unknown'); assert.equal(before.send.acceptance, 'accepted');
+  assert.equal(before.send.id, review.send.id); assert.equal(before.workerStopReconciliation.state, 'settled');
+  await assert.rejects(goal('resume'), { code: 'MAIN_CONTROL_SEND_UNSETTLED' });
+  const attempts = await Promise.allSettled([goal('resume', { newMain: true }), goal('resume', { newMain: true })]);
+  assert.equal(attempts.filter(a => a.status === 'fulfilled').length, 1, attempts.map(a => a.reason?.code).join(', '));
+  checkDelivery(before, 'interrupted', 'new-main');
+  await checkReviewRecovery(setup);
+  assert.deepEqual(await archive(), original);
+});
+
+test('Main review recovery: active error before receipt blocks work and replacement until acceptance and stop', { timeout: 10000 }, async t => {
+  const receipt = { entered: defer(), release: defer() };
+  const { f, goal, interrupt, who, wake } = await reviewBeat(t, receipt);
+  let pending;
+  try {
+    await receipt.entered.promise; interrupt();
+    pending = await goal('status'); assert.equal(pending.state, 'blocked'); assert.equal(pending.sendInFlight, true);
+    await assert.rejects(f.service.assign({ workerId: 'worker-1', task: 'blocked' }, who), { code: 'MAIN_CONTROL_WORK_DENIED' });
+    await assert.rejects(goal('resume', { newMain: true }), { code: 'MAIN_CONTROL_SEND_UNSETTLED' });
+    assert.equal(f.calls.sessions.length, 2);
+  } finally { receipt.release.resolve(); }
+  const blocked = await settledGoal(goal, wake.send.id);
+  assert.equal(blocked.state, 'blocked'); assert.equal(blocked.send.acceptance, 'accepted');
+  assert.equal(blocked.send.id, pending.send.id); assert.equal(blocked.send.state, 'accepted');
+  assert.equal(pending.send.state, 'pending'); checkDelivery(pending, 'unsettled', 'blocked');
+  const sends = f.calls.sends.length;
+  await goal('stop'); checkDelivery(await goal('status'), 'interrupted', 'new-main');
+  await goal('resume', { newMain: true });
+  const active = await settledGoal(goal, blocked.send.id);
+  assert.equal(active.state, 'active'); assert.equal(active.mainHandoff.wakeState, 'accepted');
+  assert.equal(f.calls.sessions.length, 3); assert.equal(f.calls.sends.length, sends + 1);
+});
+
+async function refuseReviewReplacement({ f, goal, sends, review }, expected) {
+  await assert.rejects(goal('resume', { newMain: true }), expected);
+  assert.equal(f.calls.sessions.length, 2); assert.equal(f.calls.sends.length, sends);
+  assert.equal((await goal('status')).main.sessionId, review.main.sessionId);
+}
+
+function unreceiptedReview(record, state) {
+  delete record.send.acceptance; delete record.send.completionError; delete record.lateDelivery;
+  Object.assign(record.send, { state, invoked: state !== 'pending', settledAt: null, late: false });
+  record.error = state === 'pending' ? null : 'MAIN_CONTROL_TIMEOUT';
+  if (record.error) record.send.error = record.error;
+  record.due.control.notified = false;
+}
+
+for (const [reason, change, diagnosis = 'unsettled'] of [
+  ['pending', m => unreceiptedReview(m, 'pending')],
+  ['timeout without receipt', m => unreceiptedReview(m, 'unknown')],
+  ['missing acceptance', m => { delete m.send.acceptance; }],
+  ['missing completion evidence', m => { delete m.send.completionError; }],
+  ['not invoked', m => { m.send.invoked = false; }],
+  ['continue instead of review', m => { m.send.kind = 'continue'; }, 'interrupted'],
+  ['unknown first wake', m => { m.handoffWake.state = 'unknown'; }],
+  ['first wake reused', m => { m.handoffWake.sendId = m.send.id; }, 'interrupted'],
+  ['current generation', m => { m.send.generation = m.lateDelivery.generation = m.generation; }],
+  ['conflicting late id', m => { m.lateDelivery.id = m.handoffWake.sendId; }],
+  ['conflicting late generation', m => { m.lateDelivery.generation++; }],
+]) test(`Main review recovery: no replacement or replay for ${reason}`, async t => {
+  const setup = await stoppedReview(t), { goal } = setup;
+  await reloadLegacyReview(setup, change);
+  const before = await goal('status');
+  await assert.rejects(goal('resume'), { code: 'MAIN_CONTROL_SEND_UNSETTLED' });
+  await refuseReviewReplacement(setup, { code: 'MAIN_CONTROL_SEND_UNSETTLED' });
+  assert.deepEqual((await goal('status')).send, before.send);
+  checkDelivery(before, diagnosis, 'blocked');
+});
+
+for (const [activity, code] of [
+  [{ isStreaming: true }, 'MAIN_CONTROL_MAIN_NOT_IDLE'], [{ isCompacting: true }, 'MAIN_CONTROL_MAIN_NOT_IDLE'],
+  [{ pendingMessageCount: 1 }, 'MAIN_CONTROL_MAIN_NOT_IDLE'], [{ pendingMessageCount: null }, 'MAIN_CONTROL_MAIN_IDLE_UNCONFIRMED'],
+  [{ sessionId: 'not-the-reviewed-session' }, 'MAIN_CONTROL_BINDING_MISMATCH'],
+]) {
+  test(`Main review recovery: require Host idle evidence ${JSON.stringify(activity)}`, async t => {
+    const setup = await stoppedReview(t), { f, review } = setup;
+    await reloadLegacyReview(setup);
+    const context = f.sdk.sessions.context;
+    f.sdk.sessions.context = async input => ({ ...await context(input), ...(input.sessionId === review.main.sessionId ? activity : {}) });
+    await refuseReviewReplacement(setup, { code });
+  });
+}
+
+for (const duringCheck of [false, true]) test(`Main review recovery: refuse Worker writes pending ${duringCheck ? 'during Host observation' : 'at entry'}`, async t => {
+  const setup = await stoppedReview(t), { f, review } = setup;
+  await reloadLegacyReview(setup);
+  const row = f.jobs.get('run-2'), context = f.sdk.sessions.context;
+  if (duringCheck) f.sdk.sessions.context = async input => {
+    const result = await context(input);
+    if (input.sessionId === review.main.sessionId) row.pendingMutationCount = 1;
+    return result;
+  };
+  else row.pendingMutationCount = 1;
+  await refuseReviewReplacement(setup, error => ['MAIN_CONTROL_WORKER_STOP_UNCONFIRMED', 'PROJECT_WORKER_UNSETTLED'].includes(error.code));
+  assert.equal(row.pendingMutationCount, 1);
+});
+
+for (const phase of ['before', 'after']) test(`Main review recovery: restart ${phase} Project commit preserves the old receipt and never creates another candidate`, async t => {
+  const setup = await stoppedReview(t), { f, projectId, goal, review, sends } = setup;
+  await reloadLegacyReview(setup);
+  const prior = await goal('status'), file = path.join(f.dataDir, 'research/projects', projectId, 'project.json');
+  const rename = fsSync.renameSync;
+  const mock = t.mock.method(fsSync, 'renameSync', (from, to) => {
+    if (to !== file || JSON.parse(fsSync.readFileSync(from)).main.sessionId === review.main.sessionId) return rename(from, to);
+    if (phase === 'before') throw Object.assign(new Error('Project save interrupted'), { code: 'EIO' });
+    rename(from, to);
+    f.behavior.toolSelectionError = true; // First Goal binding check after the atomic Project save.
+  });
+  syncBuiltinESMExports();
+  try { await assert.rejects(goal('resume', { newMain: true }), { code: phase === 'before' ? 'EIO' : 'HOST_TOOL_SELECTION_FAILED' }); }
+  finally { mock.mock.restore(); syncBuiltinESMExports(); f.behavior.toolSelectionError = false; }
+  await f.service.dispose(); await f.open();
+  const current = await goal('status'), project = await f.service.status(projectId, origin);
+  assert.deepEqual(current.send, prior.send); assert.deepEqual(current.main, prior.main);
+  assert.deepEqual(current.continuationBudget, prior.continuationBudget);
+  assert.equal(f.calls.sessions.length, 3); assert.equal(f.calls.sends.length, sends);
+  if (phase === 'before') {
+    assert.equal(project.main.sessionId, review.main.sessionId);
+    for (const newMain of [false, true]) await assert.rejects(goal('resume', { newMain }), { code: 'PROJECT_MAIN_REBIND_UNCONFIRMED' });
+    assert.equal(f.calls.sessions.length, 3); assert.equal(f.calls.sends.length, sends);
+    return;
+  }
+  assert.equal(current.mainHandoff.state, 'committed'); assert.equal(current.mainHandoff.wakeState, 'not-sent');
+  assert.equal(current.mainHandoff.previousSessionId, review.main.sessionId);
+  assert.equal(current.mainHandoff.sessionId, project.main.sessionId); checkDelivery(current, 'interrupted', 'resume');
+  await assert.rejects(goal('resume', { newMain: true }), { code: 'PROJECT_MAIN_HANDOFF_PENDING' });
+  await assert.rejects(goal('pause'), { code: 'PROJECT_MAIN_HANDOFF_PENDING' });
+  assert.equal((await goal('status')).generation, prior.generation);
+  assert.equal((await goal('resume')).main.sessionId, project.main.sessionId);
+  await checkReviewRecovery(setup);
 });
 
 test('operator resumes an active project in a new Main without waiting for the old Main', async t => {
