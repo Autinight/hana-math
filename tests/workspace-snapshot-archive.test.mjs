@@ -7,7 +7,7 @@ import * as archiveModule from '../packages/hana-math/workspace-snapshot-archive
 import { createContextStore } from '../packages/hana-math/context-service.mjs';
 import { liveChannels, livePaths } from '../packages/hana-math/ui/dashboard/live-protocol.mjs';
 
-const role = ['result', 'result', 'result', 'result', 'judgment', 'judgment', 'deadend', 'deadend', 'verify', 'strategy', 'strategy'];
+const role = ['result', 'result', 'result', 'result', 'judgment', 'deadend', 'deadend', 'verify', 'strategy', 'strategy'];
 const projectId = 'fixture-project', endedAt = 1760000000123, scopeSeal = 'c'.repeat(64);
 const inventoryRevision = 'b'.repeat(64), a = '0123456789000001', b = '0123456789000002';
 const overview = { view: 'overview' }, graph = { view: 'factgraph' }, verification = { view: 'channel', kind: 'verification' };
@@ -68,6 +68,26 @@ test('restores one immutable ticket and deep copies all fourteen canonical fixed
   }
   assert.equal(readBack.read(loaded, verification).entries[0].fact_id, null);
   assert.equal((await fs.stat(f.store.absolute([...f.paths.reads][0]))).mode & 0o777, 0o600);
+});
+
+test('historical ten-channel role sequence still loads without classifying old reports', async t => {
+  const f = await fixture(t), packet = publishable();
+  const legacy = ['result', 'result', 'result', 'result', 'judgment', 'judgment', 'deadend', 'deadend', 'verify', 'strategy'];
+  packet.panels['/api/channels'].channels.forEach((row, i) => { row.role = legacy[i]; });
+  await f.archive.publish(packet, allow);
+  const archive = f.newArchive();
+  assert.deepEqual(archive.read(await archive.load(), verification), packet.panels['/api/channel/verification']);
+});
+
+test('verification snapshot round-trips mixed reasons alongside unclassified issues', async t => {
+  const f = await fixture(t), packet = publishable();
+  const report = packet.panels['/api/channel/verification'].entries[0].verification_report;
+  report.critical_errors.push({ location: 'a', issue: 'Sign', reason: 'incorrect' });
+  report.gaps.push({ location: 'b', issue: 'Details', reason: 'incomplete' },
+    { location: 'c', issue: '  Original text\n§3  ', reason: 'unresolved' });
+  await f.archive.publish(packet, allow);
+  const archive = f.newArchive();
+  assert.deepEqual(archive.read(await archive.load(), verification).entries[0].verification_report, report);
 });
 
 test('pending high-water survives reopen; stale and tied identities cannot publish', async t => {
@@ -146,7 +166,8 @@ test('rejects mixed-reader DTOs, fabricated time, incomplete IDs, edges and priv
     p => { p['/api/overview'].updated_at = 0; },
     p => { p['/api/overview'].endedAt = false; },
     p => { p['/api/overview'].channel_counts.verification = 0; },
-    p => { p['/api/channels'].channels[8].count = 0; },
+    p => { p['/api/channels'].channels.find(row => row.kind === 'verification').count = 0; },
+    p => { p['/api/channels'].channels.find(row => row.kind === 'verification').role = 'deadend'; },
     p => { p['/api/channel/verification'].count = 0; },
     p => { p['/api/overview'].facts = 1; },
     p => { p['/api/overview'].verdicts = { correct: 1 }; },
@@ -158,6 +179,13 @@ test('rejects mixed-reader DTOs, fabricated time, incomplete IDs, edges and priv
     p => { p['/api/channel/verification'].entries[0].sessionPath = '/private/fixture'; },
     p => { p['/api/channel/verification'].entries[0].links.fact_ids = [false]; },
     p => { p['/api/channel/verification'].entries[0].verification_report.gaps[0].extra = true; },
+    p => { p['/api/channel/verification'].entries[0].verification_report.gaps[0].reason = 'timeout'; },
+    p => { p['/api/channel/verification'].entries[0].verification_report.gaps[0] = { reason: 'unresolved' }; },
+    p => {
+      p['/api/overview'].verdicts = { correct: 1 };
+      const entry = p['/api/channel/verification'].entries[0];
+      entry.verdict = 'correct'; entry.verification_report.gaps[0].reason = 'unresolved';
+    },
   ];
   for (const change of cases) {
     const packet = publishable(); change(packet.panels);

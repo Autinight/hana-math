@@ -4,6 +4,7 @@ import { lstatSync, realpathSync, renameSync } from 'node:fs';
 import path from 'node:path';
 import { types } from 'node:util';
 import { dashboardSelection } from './dashboard-request.mjs';
+import { VERIFICATION_REASONS } from './verification-report.mjs';
 import { validTerminalEnd } from './terminal-dashboard-read.mjs';
 import { exact, liveChannels, livePaths } from './ui/dashboard/live-protocol.mjs';
 
@@ -16,7 +17,10 @@ const SUBGOAL = /^sg-[a-z0-9][a-z0-9-]{0,60}$/, WORKER_ID = /^worker-[1-7]$/;
 const SUBGOAL_STATUSES = ['active', 'solved', 'abandoned', 'delegated'];
 const SUBGOAL_EDGE_KINDS = new Set(['fact_to_subgoal', 'subgoal_to_subgoal', 'subgoal_solved_by']);
 const META = ['projectId', 'endedAt', 'scopeSeal'];
-const roles = ['result', 'result', 'result', 'result', 'judgment', 'judgment', 'deadend', 'deadend', 'verify', 'strategy', 'strategy'];
+// Core's ten channels put verification at index 7. Older archives used the
+// pre-retirement role order; accept that complete sequence, never a mixture.
+const roles = ['result', 'result', 'result', 'result', 'judgment', 'deadend', 'deadend', 'verify', 'strategy', 'strategy'];
+const legacyRoles = ['result', 'result', 'result', 'result', 'judgment', 'judgment', 'deadend', 'deadend', 'verify', 'strategy'];
 const sha = bytes => createHash('sha256').update(bytes).digest('hex');
 const text = v => typeof v === 'string';
 const match = (pattern, value) => text(value) && pattern.test(value);
@@ -212,7 +216,9 @@ function validEntry(row, kind) {
     if (Object.hasOwn(report, 'summary')) need(text(report.summary));
     for (const key of ['critical_errors', 'gaps']) if (Object.hasOwn(report, key)) {
       need(Array.isArray(report[key]) && report[key].every(item => record(item)
-        && Object.entries(item).every(([field, value]) => ['location', 'issue'].includes(field) && text(value))));
+        && Object.entries(item).every(([field, value]) => field === 'reason'
+          ? row.verdict === 'wrong' && text(item.location) && text(item.issue) && VERIFICATION_REASONS.includes(value)
+          : ['location', 'issue'].includes(field) && text(value))));
     }
   }
 }
@@ -253,10 +259,11 @@ function validatePanels(panels, meta) {
     }
   }
   need(fields(c, ['channels']) && Array.isArray(c.channels) && c.channels.length === liveChannels.length);
+  need([roles, legacyRoles].some(sequence => c.channels.every((row, i) => row?.role === sequence[i])));
   const verdicts = new Map();
   for (const [i, kind] of liveChannels.entries()) {
     const row = c.channels[i], panel = panels[`/api/channel/${kind}`];
-    need(fields(row, ['kind', 'role', 'count']) && row.kind === kind && row.role === roles[i] && count(row.count)
+    need(fields(row, ['kind', 'role', 'count']) && row.kind === kind && count(row.count)
       && row.count === o.channel_counts[kind] && fields(panel, ['kind', 'count', 'entries'])
       && panel.kind === kind && panel.count === row.count && Array.isArray(panel.entries) && panel.entries.length === row.count);
     for (const entry of panel.entries) {

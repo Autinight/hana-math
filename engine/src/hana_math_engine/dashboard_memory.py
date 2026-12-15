@@ -9,7 +9,7 @@ import math
 from pathlib import Path
 
 from .dashboard_factgraph import _parse_fact_frontmatter
-from .research import FID, matches, require
+from .research import FID, VERIFICATION_REASONS, matches, require
 
 CHANNELS = (
     ('conclusion', 'result'), ('example', 'result'), ('counterexample', 'result'),
@@ -112,8 +112,10 @@ def _entry(kind, row):
         for key in ('critical_errors', 'gaps'):
             if key in report:
                 valid(type(report[key]) is list and all(type(i) is dict for i in report[key]))
-                items = [{k: i[k] for k in ('location', 'issue') if k in i} for i in report[key]]
+                items = [{k: i[k] for k in ('location', 'issue', 'reason') if k in i} for i in report[key]]
                 valid(all(type(v) is str for item in items for v in item.values()))
+                valid(all(public.get('verdict') == 'wrong' and 'location' in item and 'issue' in item
+                          and item['reason'] in VERIFICATION_REASONS for item in items if 'reason' in item))
                 public['verification_report'][key] = items
     return public
 

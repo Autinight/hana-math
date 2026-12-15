@@ -702,6 +702,9 @@ def snapshot(root, args, observed=None):
     return {p: fact(root, p, _inventory=observed)[1] for p in (args.get('predecessors') or [])}
 
 
+VERIFICATION_REASONS = ('incorrect', 'incomplete', 'unresolved')
+
+
 def report(value):
     fields(value, {'verification_report', 'verdict', 'repair_hints'},
            {'verification_report', 'verdict', 'repair_hints'})
@@ -711,9 +714,11 @@ def report(value):
     for key in ('critical_errors', 'gaps'):
         require(isinstance(body[key], list), message='report issues must be lists')
         for issue in body[key]:
-            fields(issue, {'location', 'issue'}, {'location', 'issue'})
+            fields(issue, {'location', 'issue', 'reason'}, {'location', 'issue'})
             text(issue['location'], MAX_SMALL_TEXT, True)
             text(issue['issue'], nonempty=True)
+            require('reason' not in issue or issue['reason'] in VERIFICATION_REASONS,
+                    'invalid_report', 'invalid verification issue reason')
     text(value['repair_hints'])
     issues = bool(body['critical_errors'] or body['gaps'])
     require((value['verdict'] == 'correct' and not issues and not value['repair_hints'].strip())

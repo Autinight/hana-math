@@ -153,7 +153,8 @@ function switchTab(name, proofJump) {
 }
 
 // ---- overview ------------------------------------------------------------ //
-const verdictLabels = { correct: '正确', wrong: '错误', error: '核验异常' };
+const verdictLabels = { correct: '正确', wrong: '未通过', error: '核验异常' };
+const issueLabels = { incorrect: '数学错误', incomplete: '待补证', unresolved: '审查未决' };
 const subgoalLabels = { active: '进行中', solved: '已解决', abandoned: '已放弃', delegated: '已委派' };
 const channelLabels = new Map(Object.entries({
   conclusion: '结论', example: '例子', counterexample: '反例', proof_attempt: '证明尝试',
@@ -270,7 +271,7 @@ function renderOverview(d, project, binding, copyId = project) {
     if (binding) binding.lastOverviewSig = overviewSig;
     const prunedCount = Number.isSafeInteger(d.pruned_facts) && d.pruned_facts > 0 ? d.pruned_facts : 0;
     const { correct = 0, wrong = 0 } = d.verdicts;
-    const summary = `正确 ${correct} · 错误 ${wrong}`;
+    const summary = `${verdictLabels.correct} ${correct} · ${verdictLabels.wrong} ${wrong}`;
     const cards = [
       ['已核验事实', d.facts, `有前驱 ${d.facts_with_predecessors ?? '—'} · 剪枝 ${prunedCount}`],
       ['共享记忆', Object.values(d.channel_counts).reduce((a, b) => a + b, 0), `${Object.keys(d.channel_counts).length} 个频道`],
@@ -1418,6 +1419,13 @@ function renderEntry(e, longform, expanded = false, openProof, onSubgoalClick) {
       head.appendChild(el('span', 'entry-ts', (e.timestamp_utc || '').slice(0, 19).replace('T', ' ')));
       card.appendChild(head);
       const claim = el('div', 'entry-claim'); renderMarkdownMath(claim, e.claim); card.appendChild(claim);
+      if (e.verdict === 'wrong' && e.verification_report) {
+        const issues = ['critical_errors', 'gaps'].flatMap(key => e.verification_report[key] ?? []);
+        if (issues.some(item => item?.reason)) for (const item of issues) {
+          const label = issueLabels[item.reason] ?? '未分类';
+          card.appendChild(el('div', 'entry-evidence', `【${label}】${item.location}: ${item.issue}`));
+        }
+      }
       if (e.evidence) {
         const ev = el('div', 'entry-evidence' + (longform ? '' : expanded ? ' clamp open' : ' clamp'));
         const fullEvidence = textOf(e.evidence);
@@ -1496,7 +1504,7 @@ const graphLayout = d => JSON.stringify([
 ]);
 const factDetail = f => JSON.stringify([f.author, f.problem_id, f.statement, f.proof, f.intuition, f.predecessors]);
 const subgoalDetailKey = s => JSON.stringify([s.id, s.status, s.title, s.description, s.abandonedReason, s.delegatedProjectId, s.reopenCount, s.dependsOnFactIds, s.dependsOnSubgoalIds, s.solvedFactIds]);
-const entryContent = e => JSON.stringify([e.author, e.verdict, e.fact_id, e.cost_usd, e.status, entrySubgoal(e), e.timestamp_utc, e.claim, e.evidence]);
+const entryContent = e => JSON.stringify([e.author, e.verdict, e.fact_id, e.cost_usd, e.status, entrySubgoal(e), e.timestamp_utc, e.claim, e.evidence, e.verification_report]);
 
 function arrange(container, nodes) {
   const keep = new Set(nodes);

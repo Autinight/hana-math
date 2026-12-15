@@ -651,6 +651,9 @@ def build_wrong_verification_note(
     ctx = request['context']
     report = result.get('verification_report') if isinstance(result.get('verification_report'), dict) else {}
     lines: List[str] = ['[fact_submit rejected: wrong]']
+    if any(item.get('reason') == 'unresolved' for key in ('critical_errors', 'gaps')
+           for item in report.get(key, []) if isinstance(item, dict)):
+        lines.append('An unresolved issue means insufficient review evidence, not a refutation. Check sources or seek review.')
     stmt = args.get('statement', '')
     if isinstance(stmt, str) and stmt.strip():
         lines.append('Statement: ' + truncate_utf8(stmt.strip(), 600))
@@ -668,7 +671,8 @@ def build_wrong_verification_note(
                 if isinstance(item, dict):
                     loc = truncate_utf8(str(item.get('location', '')).strip(), 200)
                     msg = truncate_utf8(str(item.get('issue', '')).strip(), 800)
-                    issue_lines.append(f'- [{kind_label}] {loc}: {msg}')
+                    reason = f" [{item['reason']}]" if 'reason' in item else ''
+                    issue_lines.append(f'- [{kind_label}]{reason} {loc}: {msg}')
     if issue_lines:
         lines.append('Issues:\n' + '\n'.join(issue_lines))
     hints = result.get('repair_hints')

@@ -396,6 +396,18 @@ export function normalizeToolInput(toolName, raw, { allowNativeProjectFields = t
     if (out.verdict === 'correct' && (out.repair_hints === undefined || out.repair_hints === null)) {
       out.repair_hints = '';
     }
+    // Strict providers fill optional fields with null. Keep the stored issue shape canonical.
+    if (plain(out.verification_report)) {
+      const report = { ...out.verification_report };
+      out.verification_report = report;
+      for (const key of ['critical_errors', 'gaps']) if (Array.isArray(report[key])) {
+        report[key] = report[key].map(item => {
+          if (!plain(item) || item.reason !== null) return item;
+          const { reason, ...issue } = item;
+          return issue;
+        });
+      }
+    }
     if (Object.hasOwn(out, 'reportPath') && typeof out.reportPath === 'string') delete out.reportPath;
     if (Object.hasOwn(out, 'filePath') && typeof out.filePath === 'string') delete out.filePath;
   }

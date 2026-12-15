@@ -28,6 +28,7 @@ import {
   validateExploreInput,
 } from './explorer-service.mjs';
 import { normalizeToolInput, exampleForTool } from './tool-normalizer.mjs';
+import { VERIFICATION_REASONS } from './verification-report.mjs';
 import { REFINER_READ_TOOLS } from './refiner-session.mjs';
 import { classifyToolError } from './error-catalog.mjs';
 import { defineActionTool } from './action-registry.mjs';
@@ -796,7 +797,7 @@ function validate(name, input, projects = false) {
         'Invalid math_worker_handoff input: status="completed" requires non-empty fact_ids citing verified project facts; submit proofs via fact_submit first or use status="blocked"/"needs_split".');
     }
   } else if (name === 'math_verification_report') {
-    const reportHint = 'Invalid math_verification_report input: provide {verification_report:{summary, critical_errors?, gaps?}, verdict:"correct"|"wrong", repair_hints?}.';
+    const reportHint = 'Invalid math_verification_report input: provide {verification_report:{summary, critical_errors?, gaps?}, verdict:"correct"|"wrong", repair_hints?}. Each issue: {location, issue, reason?:"incorrect"|"incomplete"|"unresolved"|null}.';
     fields(input, ['verification_report', 'verdict', 'repair_hints'], ['verification_report', 'verdict'], reportHint);
     if (input.repair_hints === undefined || input.repair_hints === null) input.repair_hints = '';
     const report = input.verification_report;
@@ -806,7 +807,11 @@ function validate(name, input, projects = false) {
     string(report.summary, TEXT, false, reportHint); string(input.repair_hints, TEXT, false, reportHint);
     for (const key of ['critical_errors', 'gaps']) {
       check(Array.isArray(report[key]), 'RESEARCH_TOOL_INVALID_INPUT', reportHint);
-      for (const issue of report[key]) { fields(issue, ['location', 'issue'], ['location', 'issue'], reportHint); string(issue.location, SMALL, true, reportHint); string(issue.issue, TEXT, true, reportHint); }
+      for (const issue of report[key]) {
+        fields(issue, ['location', 'issue', 'reason'], ['location', 'issue'], reportHint);
+        string(issue.location, SMALL, true, reportHint); string(issue.issue, TEXT, true, reportHint);
+        optional(issue, 'reason', reason => check(VERIFICATION_REASONS.includes(reason), 'RESEARCH_TOOL_INVALID_INPUT', reportHint));
+      }
     }
     const issues = report.critical_errors.length + report.gaps.length;
     if (input.verdict === 'correct' && issues === 0 && input.repair_hints.trim() === '') input.repair_hints = '';
@@ -830,7 +835,11 @@ const glossarySchema = {
 };
 const runProperties = { action: { const: 'run' }, problem: str(128 * 1024, true), operatorProfile: str(128 * 1024, true), workerTask: str(128 * 1024, true), timeoutSeconds: int(60, 900) };
 const pagingProperties = { cursor: { type: 'string', minLength: 1, maxLength: 1024, pattern: '^[A-Za-z0-9_-]+$', description: 'Opaque continuation from the same project/asOf observation; not an authority token.' }, limit: int(1, 64) };
-const reportIssue = obj({ location: str(SMALL, true), issue: str(TEXT, true) });
+// A single nullable enum avoids the Host validator coercing '', 0 or false to null in anyOf.
+const reportIssue = obj({ location: str(SMALL, true), issue: str(TEXT, true),
+  reason: { type: ['string', 'null'], enum: [...VERIFICATION_REASONS, null],
+    description: 'incorrect: identified error; incomplete: missing step or premise; unresolved: insufficient review evidence, not a refutation. Null if unclassified.' },
+}, ['location', 'issue']);
 const contextSymbol = { type: ['string', 'null'], maxLength: WORKER_CONTEXT_SYMBOL_LIMIT, description: 'Only for glossary. Omit for assignment and guidance.' };
 const sgIdSchema = { type: 'string', pattern: SUBGOAL_ID.source };
 const anchorIdSchema = { type: 'string', pattern: ANCHOR_ID.source, description: 'Target subgoalId (sg-*) or 16-character lowercase hex fact_id.' };
@@ -1199,7 +1208,7 @@ const descriptions = {
   math_assign: 'Bound main only. Assign a task to a worker (multi-worker projects require workerId, else PROJECT_WORKER_REQUIRED). Optional subgoalId binds/unbinds worker; optional model/thinkingLevel/displayTitle configure pending dispatch. Does not start research.',
   math_local_memory: 'Bound worker only. Private notes (project worker memory persists across runs and records rejected fact_submit feedback; legacy research memory is private to one run): read ({limit?, offset?}), search ({query, limit?}), append ({text}).',
   math_worker_handoff: 'Bound worker only. Cleanly finish this worker run and notify coordinator (Main or Refiner) immediately once your assigned target is proved (status:"completed", required verified fact_ids), blocked (status:"blocked"), or oversized (status:"needs_split"). End your turn right after; do not call while fact_submit is pending.',
-  math_verification_report: 'Bound verifier only. Submit verdict ("correct"|"wrong"), verification_report ({summary, critical_errors, gaps}), and repair_hints (empty iff correct; non-empty iff wrong). Do not pass path or id.',
+  math_verification_report: 'Bound verifier only. correct: empty issues and repair_hints; wrong: both nonempty. Per-issue reason: incorrect, incomplete, unresolved (not refuted) or null. No path or id.',
 };
 const resumeSetupMessages = Object.freeze({
   PROJECT_RESUME_SETUP_ALREADY_ATTEMPTED: 'Setup recovery or kickoff was already attempted. No kickoff will be sent again.',

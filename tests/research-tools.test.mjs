@@ -551,6 +551,24 @@ test('verifier report shape and bidirectional consistency are checked without ma
   assert.equal(f.calls.length, 1);
 });
 
+test('verification dispatch normalizes only nullable issue reasons and rejects non-issue classifications', async t => {
+  const f = await fixture(t), name = 'math_verification_report';
+  const item = { location: 'S', issue: '  Check §3\n', reason: 'unresolved' };
+  const body = { summary: '', critical_errors: [{ ...item, reason: null }], gaps: [item] };
+  const report = { verdict: 'wrong', repair_hints: 'Check the source', verification_report: body };
+  assert.equal((await f.execute(name, report)).isError, false);
+  assert.deepEqual(f.calls[0].args.verification_report, { ...body, critical_errors: [{ location: 'S', issue: item.issue }] });
+  assert.equal(body.critical_errors[0].reason, null);
+  for (const invalid of [{ ...report, reason: 'incorrect' }, { ...report, verdict: 'unresolved' },
+    { ...report, verification_report: { ...body, reason: 'incomplete' } },
+    { ...report, verdict: 'correct', repair_hints: '' },
+    ...['', 'error', 'timeout', 'Incorrect', false, {}, []].map(reason => ({ ...report,
+      verification_report: { ...body, gaps: [{ ...item, reason }] } }))]) {
+    assert.equal((await f.execute(name, invalid)).isError, true);
+  }
+  assert.equal(f.calls.length, 1);
+});
+
 test('UTF-8, small text, per-tool limits, item counts, depth and total JSON bytes are enforced without truncation', async (t) => {
   const f = await fixture(t);
   const claim = '界'.repeat(Math.floor(TEXT / 3));
@@ -846,7 +864,7 @@ test('proof export works with Node filesystem grants limited to the module files
     console.log(JSON.stringify(await control.execute({...${JSON.stringify(request)},context:${JSON.stringify(context)}})));
     await registration.dispose();`;
   const { stdout } = await promisify(execFile)(process.execPath, ['--permission', `--allow-fs-read=${fileURLToPath(moduleUrl)}`, `--allow-fs-read=${fileURLToPath(storeUrl)}`, `--allow-fs-read=${fileURLToPath(runtimeUrl)}`, `--allow-fs-read=${fileURLToPath(pythonLaunchUrl)}`, `--allow-fs-read=${fileURLToPath(ownerUrl)}`, `--allow-fs-read=${fileURLToPath(exchangeUrl)}`, `--allow-fs-read=${fileURLToPath(deliveryProofUrl)}`, `--allow-fs-read=${fileURLToPath(policyUrl)}`, `--allow-fs-read=${fileURLToPath(workersUrl)}`, `--allow-fs-read=${fileURLToPath(pageUrl)}`, `--allow-fs-read=${fileURLToPath(selectionUrl)}`, `--allow-fs-read=${fileURLToPath(operatorUrl)}`, `--allow-fs-read=${fileURLToPath(errorCatalogUrl)}`, `--allow-fs-read=${fileURLToPath(actionRegistryUrl)}`,
-    ...['worker-context.mjs', 'project-references.mjs', 'explorer-service.mjs', 'session-naming.mjs', 'tool-normalizer.mjs', 'native-literature.mjs', 'project-core-access.mjs', 'project-graph.mjs', 'paper-studio/project-read-query.mjs',
+    ...['worker-context.mjs', 'project-references.mjs', 'explorer-service.mjs', 'session-naming.mjs', 'tool-normalizer.mjs', 'verification-report.mjs', 'native-literature.mjs', 'project-core-access.mjs', 'project-graph.mjs', 'paper-studio/project-read-query.mjs',
       'data-compat.mjs', 'refiner-session.mjs', 'research-session-info.mjs', 'prepared-tool-selection.mjs'].map(name => `--allow-fs-read=${fileURLToPath(new URL(name, moduleUrl))}`),
     `--allow-fs-read=${f.dataDir}`, `--allow-fs-write=${f.dataDir}`, '--input-type=module', '-e', source], { timeout: 20000 });
   const reply = JSON.parse(stdout); assert.equal(reply.isError, false); assert.equal(reply.details.fileId, 'permission-fixture');

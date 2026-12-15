@@ -409,7 +409,8 @@ test('Phase 2E dashboard UI (app.js): Overview subgoals + worker bindings, Fact 
   assert.equal(cards.length, 4);
   assert.equal(cards[0].textContent.startsWith('已核验事实'), true);
   assert.match(cards[0].textContent, /已核验事实2有前驱 1 · 剪枝 3/);
-  assert.match(cards[2].textContent, /核验结果3正确 2 · 错误 1/);
+  assert.match(cards[2].textContent, /核验结果3正确 2 · 未通过 1/);
+  assert.match(byId.get('#ov-verdicts').textContent, /未通过 1/);
   assert.match(cards[3].textContent, /子目标3进行中 1 · 已解决 1 · 已放弃 1 · 已委派 0/);
   assert.equal(byId.get('#ov-workers-panel').hidden, false);
   const workerChips = byId.get('#ov-workers').children;
@@ -523,6 +524,14 @@ test('Phase 2E dashboard UI (app.js): Overview subgoals + worker bindings, Fact 
   const refreshedPills = byId.get('#mem-filters').querySelectorAll('.filter-pill');
   refreshedPills[0].onclick();
   assert.equal(byId.get('#mem-list').children.length, 2);
+
+  ws.render({ scope, tab: 'memory', channel: 'verification',
+    data: { channels: [{ kind: 'verification', role: 'verify', count: 1 }] },
+    entries: [{ ...memEntries[0], status: 'open', fact_id: null, kind: 'verification', verdict: 'wrong',
+      verification_report: { gaps: [{ location: '§3', issue: 'Source unavailable', reason: 'unresolved' }] } }],
+    changes: { data: true, channel: true, entries: true } });
+  assert.match(byId.get('#mem-list').textContent, /未通过.*审查未决.*§3.*Source unavailable/);
+  assert.doesNotMatch(byId.get('#mem-list').textContent, /错误|反例|证伪/);
 
   // 4. Legacy snapshot without subgoals renders cleanly with overlay controls hidden
   const unmountSnap = mountDashboard({

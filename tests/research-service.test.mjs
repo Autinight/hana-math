@@ -3217,6 +3217,28 @@ for (const verdict of [GOOD, BAD]) test(`normal configured ${verdict.verdict} fe
   assert.equal(prompt.slice(prompt.indexOf('\nOn fact_submit pending')), `\nOn fact_submit pending, end this turn to await verifier feedback in this session. Once your subgoal is proved (with verified fact_ids), blocked, or needs splitting, call math_worker_handoff to finish cleanly and wake Main.\n${SKILL_GUIDANCE}`);
 });
 
+test('unresolved reports retain each reason without overflowing worker prompts or changing the audit', async t => {
+  const report = structuredClone(BAD);
+  report.verification_report.critical_errors = [];
+  report.verification_report.gaps = ['A', 'B'].map(location => ({ location, issue: location.repeat(256 * 1024), reason: 'unresolved' }));
+  const f = await fixture(t, { realContexts: true, report, finalReport: 'Report submitted.' });
+  await f.prepareWorker('large-feedback', 'worker-1');
+  const run = await f.service.startWorkerRun({ projectId: 'large-feedback', workerId: 'worker-1' }, origin);
+  await f.dispatch();
+  const status = await f.wait(run.runId);
+  assert.equal(status.state, 'finished', JSON.stringify(status.error));
+  assert.deepEqual(status.verifiedFactIds, []);
+  const { prompt } = f.calls.resumes[0];
+  assert.ok(Buffer.byteLength(prompt) <= 512 * 1024);
+  const feedback = JSON.parse(prompt.split('\n').find(line => line.includes('"submissionId"')));
+  assert.equal(feedback.verdict, 'wrong');
+  assert.deepEqual(feedback.issue_reasons.gaps, ['unresolved', 'unresolved']);
+  assert.equal(feedback.verification_report_omitted, true);
+  assert.match(prompt, /not a refutation/i);
+  const meta = await f.store.readJson(`research/runs/${run.runId}/run.json`);
+  assert.deepEqual(await f.store.readJson(meta.submissions[0].reportFile), report);
+});
+
 test('confirmed prepare busy permits only explicit same-SID same-round retry', async t => {
   let f, checked = false;
   const behavior = { coreError: { operation: 'prepare_submission', error: prepareBusy() }, turn: async ({ input, invoke, workerIndex, service, host }) => {
@@ -5271,6 +5293,9 @@ test('math_verification_report is sole verdict authority across rewritten/contra
         else if (input.role === 'verifier') {
           await assert.rejects(invoke('math_verification_report', { ...GOOD, repair_hints: 'must be empty when correct' }), { code: 'REPORT_CONTRADICTION' });
           await assert.rejects(invoke('math_verification_report', { ...GOOD, verification_report: { ...GOOD.verification_report, gaps: 'not-an-array' } }), { code: 'INVALID_REPORT' });
+          const invalid = structuredClone(BAD);
+          invalid.verification_report.critical_errors[0].reason = 'timeout';
+          await assert.rejects(invoke('math_verification_report', invalid), { code: 'INVALID_REPORT' });
           invalidRejected = true;
           assert.deepEqual(await invoke('math_verification_report', GOOD), { written: true });
           assert.deepEqual(await invoke('math_verification_report', GOOD), { written: true });

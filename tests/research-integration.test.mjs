@@ -30,7 +30,10 @@ const CANDIDATE = { statement: 'opaque software fixture statement',
 const FIXTURE_REPORT = { verification_report: { summary: 'software fixture verifier only', critical_errors: [], gaps: [] },
   verdict: 'correct', repair_hints: '' };
 const WRONG_REPORT = { verification_report: { summary: 'software fixture rejection only',
-  critical_errors: [], gaps: [{ location: 'opaque fixture payload', issue: 'missing corrected opaque fixture token' }] },
+  critical_errors: [{ location: 'A', issue: 'Opaque mismatch', reason: 'incorrect' }], gaps: [
+    { location: 'opaque fixture payload', issue: 'missing corrected opaque fixture token' },
+    { location: 'B', issue: 'Missing fixture step', reason: 'incomplete' },
+    { location: 'C', issue: '  Unavailable source\n§3  ', reason: 'unresolved' }] },
   verdict: 'wrong', repair_hints: 'Append the exact opaque software fixture repair token: corrected-fixture-token.' };
 const CORRECTED_CANDIDATE = { ...CANDIDATE, proof: `${CANDIDATE.proof} corrected-fixture-token` };
 const roles = ['main', 'worker', 'verifier'];
@@ -401,6 +404,9 @@ async function integration(t, scenario) {
           assert.equal(workers[0].cwd, session.cwd);
           assert.match(prompt, /"accepted":false/); assert.match(prompt, /"verdict":"wrong"/);
           assert.ok(prompt.includes(WRONG_REPORT.repair_hints), 'second worker must receive the precise verifier repair hints');
+          const feedback = JSON.parse(prompt.split('\n').find(line => line.startsWith('{') && line.includes('"submissionId"')));
+          assert.deepEqual(feedback.verification_report, WRONG_REPORT.verification_report);
+          assert.match(note.entries[1].text, /unresolved.*C:.*Unavailable source/);
           const submits = calls.python.filter((call) => call.request.operation === 'fact_submit');
           assert.equal(submits.length, 1);
           assert.equal(submits[0].envelope.ok, true);

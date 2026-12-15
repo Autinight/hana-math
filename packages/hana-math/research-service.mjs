@@ -19,6 +19,7 @@ import { createResearchBindings, assertResearchOwner, researchToolNames } from '
 import { NATIVE_LITERATURE_GUIDANCE } from './native-literature.mjs';
 import { resourceBlockedFlag } from './worker-stop-reconciliation.mjs';
 import { auditVerificationReads } from './verification-read-audit.mjs';
+import { VERIFICATION_REASONS, workerVerificationFeedback } from './verification-report.mjs';
 import { validTerminalEnd } from './terminal-dashboard-read.mjs';
 import { readPriorProjectScope } from './research-prior-scope.mjs';
 import { factPageOptions, validateFactPage, FACT_PAGE_GUIDANCE, isCanonicalFact, MODEL_TOOL_TEXT_BYTES, factGetRequest, factGetResult } from './fact-page.mjs';
@@ -224,7 +225,11 @@ function report(value) {
   text(body.summary, 256 * 1024, false); text(value.repair_hints, 256 * 1024, false);
   for (const key of ['critical_errors', 'gaps']) {
     check(Array.isArray(body[key]) && body[key].length <= 128, 'INVALID_REPORT');
-    for (const issue of body[key]) { fields(issue, ['location', 'issue']); text(issue.location, 4096); text(issue.issue, 256 * 1024); }
+    for (const issue of body[key]) {
+      fields(issue, ['location', 'issue', 'reason'], ['location', 'issue']);
+      text(issue.location, 4096); text(issue.issue, 256 * 1024);
+      check(!Object.hasOwn(issue, 'reason') || VERIFICATION_REASONS.includes(issue.reason), 'INVALID_REPORT');
+    }
   }
   const issues = body.critical_errors.length + body.gaps.length;
   check(value.verdict === 'correct' && !issues && value.repair_hints.trim() === '' || value.verdict === 'wrong' && issues > 0 && value.repair_hints.trim(), 'REPORT_CONTRADICTION');
@@ -1510,8 +1515,8 @@ export async function createResearchService(sdk, { contexts, profiles, createCor
       if (await workerToolStillEnabled(r, 'fact_submit').catch(() => false)) await retireLookup(accepted);
     }
     if (retireExchange) await retireExchange(accepted);
-    const feedback = { submissionId: sub.submissionId, accepted: outcome.accepted, verdict: actualReport.verdict,
-      fact_id: sub.factId || null, repair_hints: actualReport.repair_hints };
+    const feedback = workerVerificationFeedback({ submissionId: sub.submissionId, accepted: outcome.accepted,
+      verdict: actualReport.verdict, fact_id: sub.factId || null, repair_hints: actualReport.repair_hints }, actualReport.verification_report, r.refinementTask);
     if (outcome.accepted && r.meta.mode === 'project-worker' && sub.factId) {
       notifyWorkerEvent({
         kind: 'fact_accepted',
