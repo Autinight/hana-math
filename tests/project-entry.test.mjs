@@ -61,33 +61,34 @@ test('production index and project dependencies import and register through the 
   await assert.rejects(entry.default.apply({ ...context }), { code:'HANA_MATH_DUPLICATE_SETUP' });
   assert.equal(calls.length, registered);
   await assert.rejects(fs.lstat(path.join(dataDir,'research/core-calls')), {code:'ENOENT'});
-  assert.deepEqual([...tools.keys()], ['math_context', 'math_dashboard_view', 'math_research', 'gm_add', 'math_worker_context', 'gm_search', 'gm_recent', 'gm_get', 'fact_graph_map', 'graph_neighbors', 'math_subgoal', 'math_reference_read', 'math_explore', 'fact_submit', 'fact_search',
-    'fact_get', 'fact_revoke', 'search_arxiv_theorems', 'math_assign', 'math_local_memory', 'math_verification_report', 'math_project', 'math_goal', 'math_goal_main',
-    'math_paper', 'paper_source_graph', 'paper_source_memory', 'paper_file', 'paper_compile', 'paper_review_submit', 'paper_ledger_update', 'paper_dispatch', 'paper_deliver']);
+  assert.deepEqual([...tools.keys()], ['math_context', 'math_dashboard_view', 'math_research', 'gm_add', 'math_worker_context', 'gm_search', 'gm_recent', 'gm_get', 'fact_graph_map', 'graph_neighbors', 'math_subgoal_read', 'math_subgoal', 'math_reference_read', 'math_explore', 'fact_submit', 'fact_search',
+    'fact_get', 'fact_revoke', 'fact_prune', 'fact_unprune', 'fact_closure', 'fact_diff', 'fact_prune_preview', 'fact_frontier', 'fact_pruned_search',
+    'search_arxiv_theorems', 'math_assign', 'math_local_memory', 'math_worker_handoff', 'math_verification_report', 'math_project', 'math_project_main', 'math_goal', 'math_goal_main', 'math_proof_refinement',
+    'math_paper', 'paper_source_graph', 'paper_source_memory', 'paper_file', 'paper_compile', 'paper_review_submit', 'paper_ledger_update', 'paper_dispatch', 'paper_deliver',
+    'start_refinement', 'submit_refinement_review', 'create_paper_from_artifact', 'fork_project_from_proof', 'manage_proof_artifact', 'decide_refinement_review',
+    'math_horizons', 'math_horizons_write', 'math_horizons_curate', 'math_horizons_sources', 'math_horizons_dialogue', 'math_horizons_handoff']);
   assert.deepEqual(tools.get('math_dashboard_view').view, { providerId: 'app:hana-math/live-dashboard' });
   const { LIVE_ACTIVATE, LIVE_ROUTE, livePaths } = await import(new URL('ui/dashboard/live-protocol.mjs', appRoot));
   assert.deepEqual(routes, [['GET', '/panel'], ['GET', '/editor/role/:id'], ['POST', '/editor/role/:id'],
     ['GET', '/settings/tex'], ['POST', '/settings/tex'], ['POST', '/settings/tex/test'],
     ...[LIVE_ACTIVATE, ...livePaths.map(p => LIVE_ROUTE + p), `${LIVE_ROUTE}/api/fact/:factId`].map(p => ['GET', p]),
-    ['GET', '/workspace-monitor/current'],
-    ['GET', '/workspace-monitor/api/overview'],
-    ['GET', '/workspace-monitor/api/factgraph'],
-    ['GET', '/workspace-monitor/api/channels'],
-    ['GET', '/workspace-monitor/api/channel/conclusion'],
-    ['GET', '/workspace-monitor/api/channel/example'],
-    ['GET', '/workspace-monitor/api/channel/counterexample'],
-    ['GET', '/workspace-monitor/api/channel/proof_attempt'],
-    ['GET', '/workspace-monitor/api/channel/direction'],
-    ['GET', '/workspace-monitor/api/channel/direction'],
-    ['GET', '/workspace-monitor/api/channel/obstacle'],
-    ['GET', '/workspace-monitor/api/channel/dead_end'],
-    ['GET', '/workspace-monitor/api/channel/verification'],
-    ['GET', '/workspace-monitor/api/channel/elaboration'],
-    ['GET', '/workspace-monitor/api/channel/master_guidance'],
-    ['GET', '/workspace-monitor/api/fact/:factId']]);
+    ['GET', '/workspace-monitor/current'], ...livePaths.map(p => ['GET', `/workspace-monitor${p}`]),
+    ['GET', '/workspace-monitor/api/fact/:factId'], ['POST', '/workspace-monitor/select'],
+    ['GET', '/workspace-monitor/api/proof-artifacts'], ['GET', '/workspace-monitor/api/proof-artifacts/:artifactId'],
+    ['GET', '/workspace-monitor/api/proof-artifacts/:artifactId/export'], ['POST', '/workspace-monitor/api/proof-artifacts/extract'],
+    ['POST', '/workspace-monitor/api/proof-artifacts/:artifactId/restore'], ['GET', '/workspace-monitor/api/proof-refinement'],
+    ['POST', '/workspace-monitor/api/proof-refinement/branches'], ['POST', '/workspace-monitor/api/proof-refinement/tasks'],
+    ['POST', '/workspace-monitor/api/proof-refinement/tasks/:taskId/decision'], ['POST', '/workspace-monitor/api/proof-refinement/branches/:branchId/resolve-error'],
+    ['GET', '/workspace-monitor/api/project-lineage'], ['GET', '/papers/api/list'], ['GET', '/papers/api/status/:paperId'], ['GET', '/papers/api/artifact/:paperId/:version/:kind'],
+    ['GET', '/settings/horizons'], ['POST', '/settings/horizons'], ['GET', '/horizons/api/search'], ['GET', '/horizons/api/get'],
+    ['GET', '/horizons/api/alerts'], ['GET', '/horizons/api/export'], ['GET', '/settings/horizons/handoffs'], ['POST', '/settings/horizons/handoffs'],
+    ['GET', '/settings/horizons/backup'], ['POST', '/settings/horizons/restore'], ['GET', '/api/tool-metrics']]);
   assert.ok(calls.some(([name]) => name === 'tasks.registerHandler'));
   assert.equal(calls.some(([name]) => name === 'bus.request'), false, 'Setup must not query a session');
   await awaitBusinessReady(tools.get('math_context'));
+  const denied = await tools.get('math_horizons_write').execute({ action: 'create', kind: 'inspiration', body: 'Unbound author', idempotencyKey: 'do-not-store' });
+  assert.equal(denied.isError, true);
+  assert.doesNotMatch(JSON.stringify(denied), /Unbound author/);
   const result = await tools.get('math_project').execute({ action: 'create', problem: 'Opaque software fixture', role: 'main', context: origin });
   assert.equal(result.isError, true); assert.equal(result.details.error.code, 'RESEARCH_TOOL_INVALID_INPUT');
   const rejected = await tools.get('fact_submit').execute({ statement: 'PRIVATE opaque fixture', proof: '', context: origin });
@@ -143,13 +144,20 @@ test('actual ProjectService result projects canonical Core facts into project id
   const directory = path.join(dataDir, 'research/projects', projectId);
   await fs.mkdir(directory, { recursive: true });
   // Persisted, purely opaque fixture state. No real App state or session is read.
+  const main = { state: 'ready', identityConfirmed: true, namespace: 'home', visibility: 'public', ownerPluginId: 'hana-math',
+    cwd: path.join(dataDir, 'context/projects', projectId, 'main'), kind: `math-project:${projectId}:main`,
+    sessionId: 'main-fixture', sessionPath: '/fixture/main.jsonl', agentId: 'saved-main-fixture' };
   await fs.writeFile(path.join(directory, 'project.json'), JSON.stringify({ schemaVersion: 1, projectId, revision: 0, state: 'ready',
-    taskId: null, taskSettlement: 'confirmed', creator: { sessionId: 'owner-fixture', sessionPath: ctx.sessionPath },
-    main: { state: 'ready', identityConfirmed: true, namespace: 'home', visibility: 'public', ownerPluginId: 'hana-math',
-      cwd: path.join(dataDir, 'context/projects', projectId, 'main'), kind: `math-project:${projectId}:main`, sessionId: 'main-fixture', agentId: 'saved-main-fixture' },
+    taskId: null, taskSettlement: 'confirmed', creator: { sessionId: 'owner-fixture', sessionPath: ctx.sessionPath }, main,
     worker: { workerId: 'worker-1', assignment: { state: 'unassigned' }, start: { state: 'idle' }, runs: [], lastRun: null } }), { mode: 0o600 });
   const tasks = new Map(), disposed = new Set(); let sequence = 0, service;
   const sessions = new Map([[ctx.sessionPath, { sessionId: 'owner-fixture', path: ctx.sessionPath, namespace: 'home', ownerPluginId: null }]]);
+  // Another project's public Main shares the role agent, not the bound session.
+  const mainRow = { path: main.sessionPath, sessionId: main.sessionId, agentId: main.agentId, cwd: main.cwd, kind: main.kind,
+    namespace: 'home', visibility: 'public', ownerPluginId: 'hana-math', lifecycle: 'active' };
+  sessions.set(mainRow.path, mainRow);
+  sessions.set('/fixture/foreign-main.jsonl', { ...mainRow, path: '/fixture/foreign-main.jsonl',
+    sessionId: 'foreign-main-fixture', cwd: '/fixture/foreign-main', kind: 'math-project:project-foreign:main' });
   for (const role of ['foreign', 'worker', 'verifier']) sessions.set(`/fixture/${role}.jsonl`, {
     sessionId: `${role}-fixture`, path: `/fixture/${role}.jsonl`, namespace: role === 'foreign' ? 'home' : 'app', ownerPluginId: role === 'foreign' ? null : 'hana-math',
     agentId: `saved-${role}`, cwd: `/fixture/${role}`, lifecycle: 'active', visibility: role === 'foreign' ? 'public' : 'plugin_private',
@@ -157,8 +165,12 @@ test('actual ProjectService result projects canonical Core facts into project id
   const sdk = { dataDir,
     sessions: {
       async get(ref) { const row = sessions.get(ref.sessionPath); assert.equal(row?.ownerPluginId, 'hana-math', 'default own get must not read the external creator'); return { session: structuredClone(row) }; },
-      async list(input) { assert.deepEqual(input, { scope: 'own', lifecycle: 'all', ownerPluginId: 'hana-math' });
-        return { sessions: [...sessions.values()].filter(row => row.ownerPluginId === 'hana-math').map(row => structuredClone(row)) }; },
+      async list(input) {
+        const own = { scope: 'own', lifecycle: 'all', ownerPluginId: 'hana-math' };
+        assert.deepEqual(input, input.agentId === undefined ? own : { ...own, agentId: main.agentId });
+        return { sessions: [...sessions.values()].filter(row => row.ownerPluginId === 'hana-math'
+          && (input.agentId === undefined || row.agentId === input.agentId)).map(row => structuredClone(row)) };
+      },
     },
     tasks: {
       async registerHandler() { const remove = () => {}; remove.ready = Promise.resolve(); remove.disposeAsync = async () => {}; return remove; },
@@ -187,13 +199,19 @@ test('actual ProjectService result projects canonical Core facts into project id
       async dispose() { disposed.add(taskId); return { cleanupPending: false }; },
     }; },
   });
-  await t.test('actual authorization rejects foreign/worker/verifier control before any Core work', async () => {
-    for (const role of ['foreign', 'worker', 'verifier']) {
+  await t.test('actual authorization rejects foreign Main/worker/verifier control before any Core work', async () => {
+    for (const role of ['foreign-main', 'worker', 'verifier', 'foreign']) {
       const caller = { sessionPath: `/fixture/${role}.jsonl`, callToken: `opaque-${role}-token` };
-      for (const request of [() => service.status(projectId, caller), () => service.start({ projectId }, caller),
-        () => service.stop({ projectId }, caller), () => service.result({ projectId, factId }, caller)]) {
-        await assert.rejects(request(), { code: 'PROJECT_OWNER_DENIED' });
+      if (role === 'foreign') {
+        // A different external chat is an operator, but not the project's Main.
+        assert.equal((await service.status(projectId, caller)).projectId, projectId);
+      } else {
+        for (const request of [() => service.status(projectId, caller), () => service.stop({ projectId }, caller),
+          () => service.result({ projectId, factId }, caller)]) {
+          await assert.rejects(request(), { code: 'PROJECT_OWNER_DENIED' });
+        }
       }
+      await assert.rejects(service.start({ projectId }, caller), { code: 'PROJECT_OWNER_DENIED' });
       await assert.rejects(service.assign({ task: 'Opaque task fixture' }, caller), { code: 'PROJECT_MAIN_DENIED' });
       await assert.rejects(service.invoke('fact_search', { query: '' }, caller), { code: 'PROJECT_MAIN_DENIED' });
     }

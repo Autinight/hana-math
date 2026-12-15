@@ -1,0 +1,267 @@
+import { defineActionTool } from '../action-registry.mjs';
+import { MAX_PROJECT_WORKERS } from '../project-workers.mjs';
+import { checkEvidence, evidencePolicy } from './evidence.mjs';
+
+const text = maxLength => ({ type: 'string', minLength: 1, maxLength });
+const oneOf = (...values) => ({ type: 'string', enum: values });
+const id = text(96), body = text(65536), reason = text(2048), version = { type: 'integer', minimum: 1 };
+const ids = { type: 'array', items: id, maxItems: 64 };
+const objectIds = { inspirationId: id, aspirationId: id };
+const lookup = { ...objectIds, nominationId: id, candidateGoalId: id };
+const projectId = { ...id, pattern: '^project-[a-z0-9][a-z0-9-]{0,59}$' };
+const reviewId = { ...id, pattern: '^dr-[a-f0-9]{12}$' };
+const artifactId = { ...id, pattern: '^pa-[a-f0-9]{12}$' };
+const contentHash = { type: 'string', pattern: '^[0-9a-f]{64}$' };
+const factId = { type: 'string', pattern: '^[0-9a-f]{16}$' };
+const proof = { type: 'object', additionalProperties: false, required: ['projectId', 'factId'],
+  description: 'Independent Fact, or pin both artifactId and contentHash. Only exact statements, explicit (P) ∧ (Q) components and ¬(P) refutations count.',
+  properties: { projectId, artifactId, contentHash, factId } };
+const claims = { type: 'array', maxItems: 8, description: 'Exact statements quoted in this version, not broader conjectures. Re-submit pins on revision.',
+  items: { type: 'object', additionalProperties: false, required: ['statement', 'proofs'],
+    properties: { statement: body, proofs: { type: 'array', maxItems: 4, items: proof } } } };
+const page = { offset: { type: 'integer', minimum: 0, maximum: 1000000 }, limit: { type: 'integer', minimum: 1, maximum: 100 } };
+const idempotencyKey = { ...text(96), description: 'Unique per change. Reuse exactly the same key and arguments only for a retry.' };
+const readonly = (required, optional = []) => ({ required, optional, sideEffects: false });
+const change = (required, optional = []) => ({ required: [...required, 'idempotencyKey'], optional });
+const invalid = () => Object.assign(new Error('Invalid research archive request'), { code: 'HORIZONS_INVALID_INPUT' });
+
+export const horizonReader = defineActionTool({
+  name: 'math_horizons',
+  description: 'Director only. Search research notes by kind or get one by exactly one full ID. Review sources are leads, not verified results. No project is required to read independent notes.',
+  properties: { ...lookup, kind: oneOf('inspiration', 'aspiration', 'nomination', 'candidate'), query: { type: 'string', maxLength: 512 }, ...page,
+    relatedTo: id, originProjectId: projectId, nominationStatus: oneOf('Pending', 'Accepted', 'Merged', 'Deferred', 'Declined') },
+  actions: { search: readonly([], ['kind', 'query', 'offset', 'limit', 'relatedTo', 'originProjectId', 'nominationStatus']),
+    get: readonly([], Object.keys(lookup)), alerts: readonly([], ['offset', 'limit']) },
+});
+
+const editor = defineActionTool({
+  name: 'math_horizons_write',
+  description: 'Director only. Create with kind and body. Revise by one ID, expectedVersion and reason. Link/unlink by both IDs. Share the current summary only with approval. Cite project sources via originProjectId; reviewId is optional. Annotate one ID without editing its text; investigations require scope and source. Claim indexes start at 0.',
+  properties: { ...objectIds, kind: oneOf('inspiration', 'aspiration'), body, source: text(4096), shared: { type: 'boolean' }, claims,
+    originProjectId: projectId, reviewId, expectedVersion: version, reason, note: text(4096), idempotencyKey,
+    candidateGoalId: id, type: oneOf('reasoning', 'assessment', 'investigation'), scope: text(2048),
+    claimIndexes: { type: 'array', maxItems: 8, items: { type: 'integer', minimum: 0, maximum: 7 } } },
+  actions: {
+    create: change(['kind', 'body'], ['source', 'shared', 'originProjectId', 'reviewId', 'claims']),
+    revise: change(['body', 'expectedVersion', 'reason'], ['inspirationId', 'aspirationId', 'source', 'shared', 'claims']),
+    annotate: change(['type', 'body', 'expectedVersion'], ['inspirationId', 'aspirationId', 'candidateGoalId', 'scope', 'source', 'claimIndexes']),
+    link: change(['inspirationId', 'aspirationId'], ['note']), unlink: change(['inspirationId', 'aspirationId']),
+  },
+});
+
+const curation = defineActionTool({
+  name: 'math_horizons_curate',
+  description: 'Director only. Review a nomination using its version. Merged also requires inspirationId and expectedInspirationVersion. A candidate requires a question (body) and motivation (reason); neither action creates or starts a project.',
+  properties: { nominationId: id, inspirationId: id, candidateGoalId: id, status: oneOf('open', 'deferred', 'withdrawn'),
+    decision: oneOf('Accepted', 'Merged', 'Deferred', 'Declined'),
+    expectedVersion: version, expectedInspirationVersion: version, reason, body, sourceInspirationIds: ids, sourceAspirationIds: ids, idempotencyKey },
+  actions: {
+    review: change(['nominationId', 'expectedVersion', 'decision', 'reason'], ['inspirationId', 'expectedInspirationVersion', 'body']),
+    candidate: change(['body', 'reason'], ['sourceInspirationIds', 'sourceAspirationIds']),
+    revise_candidate: change(['candidateGoalId', 'expectedVersion', 'body', 'reason', 'status']),
+  },
+});
+
+const sources = defineActionTool({
+  name: 'math_horizons_sources',
+  description: 'Director only. On explicitly granted projects, list refinement reviews, read a dr-* review, check_fact by full factId or check_artifact with full contentHash. Never infer verification of a new claim from a review or an artifact ID.',
+  properties: { projectId, reviewId, ...page, artifactId, contentHash, factId, inspirationId: id, idempotencyKey,
+    contributionId: { ...id, pattern: '^hc-[0-9a-f]{64}$' }, decision: oneOf('recorded', 'skipped'), reason,
+    projectIds: { type: 'array', minItems: 1, maxItems: 8, items: projectId }, query: text(256) },
+  actions: { list_reviews: readonly(['projectId'], ['offset', 'limit']), read_review: readonly(['projectId', 'reviewId']),
+    search_sources: readonly(['query'], ['projectIds', 'offset', 'limit']), locate: readonly(['projectId']),
+    decide_contribution: change(['projectId', 'reviewId', 'contributionId', 'decision', 'reason'], ['inspirationId']),
+    check_fact: readonly(['projectId', 'factId']), check_artifact: readonly(['projectId', 'artifactId', 'contentHash']) },
+});
+
+const conversation = defineActionTool({
+  name: 'math_horizons_dialogue',
+  description: 'Director only. Ask the current Main of a granted project a question or issue an explicit instruction. Check by requestId. Acceptance is not a reply or proof of execution. Use math_goal for authorized goal control.',
+  properties: { projectId, mode: oneOf('discussion', 'instruction'), body: text(8192), requestId: id, idempotencyKey },
+  actions: { ask: change(['projectId', 'mode', 'body']), check: readonly(['requestId']) },
+});
+
+const handoff = defineActionTool({
+  name: 'math_horizons_handoff',
+  description: 'Director only. Prepare an open candidate for single-use user approval in settings. Execute only after approval. Check and reconcile without recreating. Starting needs request_start and separate approval. Never use for succession.',
+  properties: { candidateGoalId: id, expectedVersion: version, handoffId: id, projectId, sourceProjectId: projectId,
+    mode: oneOf('create', 'derive_new_goal'), sourceArtifactId: artifactId, contentHash, idempotencyKey,
+    workers: { type: 'integer', minimum: 1, maximum: MAX_PROJECT_WORKERS },
+    referenceProjectIds: { type: 'array', minItems: 1, maxItems: 8, items: projectId } },
+  actions: {
+    prepare: change(['candidateGoalId', 'expectedVersion', 'mode', 'workers'], ['referenceProjectIds', 'sourceProjectId', 'sourceArtifactId', 'contentHash']),
+    execute: { required: ['handoffId'], optional: [], sideEffects: true }, check: readonly(['handoffId']),
+    request_start: { required: ['handoffId'], optional: [], sideEffects: true }, start: { required: ['handoffId'], optional: [], sideEffects: true },
+    links: readonly([], ['candidateGoalId', 'projectId']),
+  },
+});
+
+export function validateHorizonRequest(spec, raw) {
+  const input = spec.validateAndStrip(raw, { checkActionRequired: true, errorCode: 'HORIZONS_INVALID_INPUT' });
+  if (input.action === 'links' && !!input.candidateGoalId === !!input.projectId) throw invalid();
+  if (input.action === 'get' || input.action === 'revise' || input.action === 'annotate') {
+    if (Object.keys(lookup).filter(key => Object.hasOwn(input, key)).length !== 1) throw invalid();
+  }
+  if (input.action === 'create' && input.reviewId && !input.originProjectId) throw invalid();
+  if (input.action === 'review') {
+    const merged = input.decision === 'Merged';
+    if (merged !== !!input.inspirationId || merged !== !!input.expectedInspirationVersion) throw invalid();
+    if (!merged && input.decision !== 'Accepted' && input.body !== undefined) throw invalid();
+  }
+  return input;
+}
+
+// Authorize the entire record (including historical sources) before opening any proof.
+export async function readHorizon(services, actor, input, guard = () => true) {
+  const { archive, proofArtifacts, alerts, sources, handoffs } = services;
+  if (input.action === 'alerts') {
+    // Derive notices from the live decision state. A regular Pending nomination
+    // stays silent, and no digest or approval control reaches the reader.
+    const notices = await archive.pendingCorrections(actor);
+    if (actor.role === 'user' && handoffs) {
+      try {
+        const pending = await services.access.withBound(bound => handoffs.pending(bound));
+        for (const { candidateGoalId, stage, version } of pending.items) {
+          notices.push({ kind: 'candidate', id: candidateGoalId, version, cause: `pending_${stage}` });
+        }
+      } catch (error) {
+        if (error.code !== 'HORIZONS_ACCESS_DENIED') throw error;
+      }
+    }
+    return alerts.list(actor, input, guard, notices);
+  }
+  const entry = await archive.read(actor, input);
+  if (input.action !== 'get') return entry;
+  const dependencies = [];
+  const row = await checkEvidence(proofArtifacts, entry, actor, (index, proof, closureFactIds) => {
+    dependencies.push({ index, proof, closureFactIds });
+  });
+  await guard();
+  if (alerts && row.claims?.length) {
+    try { await alerts.observe(actor, row, dependencies, guard); }
+    catch { row.remindersUnavailable = true; }
+  }
+  if (sources && row.projectIds?.length) {
+    row.sourceLocations = [];
+    for (const projectId of row.projectIds) {
+      try { row.sourceLocations.push(await sources.locate(actor, projectId) ?? { projectId, lifecycle: 'unavailable' }); }
+      catch { row.sourceLocations.push({ projectId, lifecycle: 'unavailable' }); }
+    }
+  }
+  if (handoffs && row.kind !== 'nomination') {
+    const candidates = row.kind === 'candidate' ? [row] : row.related.filter(item => item.kind === 'candidate');
+    if (candidates.length) {
+      try {
+        row.handoffs = [];
+        for (const { candidateGoalId } of candidates) {
+          row.handoffs.push(...(await handoffs.links(actor, { candidateGoalId })).items);
+        }
+      } catch { row.handoffsUnavailable = true; }
+    }
+  }
+  await guard();
+  return row;
+}
+
+export async function checkedSources({ archive, proofArtifacts }, actor, candidate, guard) {
+  const result = [];
+  for (const [kind, list] of [['inspiration', candidate.sourceInspirationIds], ['aspiration', candidate.sourceAspirationIds]]) {
+    for (const id of list) {
+      await guard();
+      const source = await archive.read(actor, { action: 'get', [kind + 'Id']: id });
+      const row = await checkEvidence(proofArtifacts, source, actor);
+      result.push({ kind, id, version: row.version, claims: (row.claims ?? []).map(({ status }, index) => ({ index, status })) });
+    }
+  }
+  return result;
+}
+
+function requireSource(actor, project) {
+  if (!actor.projectIds.includes(project)) throw Object.assign(new Error('Source unavailable'), { code: 'HORIZONS_SOURCE_DENIED' });
+}
+
+async function readSource(services, actor, input, guard) {
+  const { projectId, reviewId, artifactId, contentHash } = input;
+  if (input.action === 'search_sources') return services.sources.search(actor, input, guard);
+  requireSource(actor, projectId);
+  if (input.action === 'locate') return services.sources.locate(actor, projectId);
+  if (input.action === 'decide_contribution') {
+    if (input.decision === 'recorded') {
+      if (!input.inspirationId) throw invalid();
+      const idea = await services.archive.read(actor, { action: 'get', inspirationId: input.inspirationId });
+      if (idea.originProjectId !== projectId || idea.reviewId !== reviewId) throw invalid();
+    }
+    return services.reviews.decide(actor, input, guard);
+  }
+  if (input.action === 'check_fact') {
+    const fact = await services.proofArtifacts.factEvidence({ projectId, factId: input.factId }, evidencePolicy(actor));
+    if (fact.projectId !== projectId || fact.factId !== input.factId) throw invalid();
+    const { factId, statement, predecessors, sha256, pruned, currentValidity } = fact;
+    return { projectId, factId, statement, predecessors, sha256, pruned, validity: currentValidity?.status ?? 'source_unavailable' };
+  }
+  if (input.action === 'check_artifact') {
+    const { artifact } = await services.proofArtifacts.get({ projectId, artifactId, refreshValidity: true }, evidencePolicy(actor));
+    if (artifact?.projectId !== projectId || artifact.artifactId !== artifactId || artifact.contentHash !== contentHash) {
+      throw Object.assign(new Error('Pinned source mismatch'), { code: 'HORIZONS_EVIDENCE_MISMATCH' });
+    }
+    return { projectId, artifactId, contentHash, targetStatement: artifact.targetStatement,
+      validity: artifact.currentValidity?.status ?? 'unavailable', isCanonical: artifact.isCanonical,
+      coversOriginalGoal: artifact.coversOriginalGoal };
+  }
+  if (!reviewId) return services.reviews.list(actor, input, guard);
+  const review = await services.reviews.read(actor, input, guard);
+  for (const part of review.contributions) {
+    if (!part.inspirationId) continue;
+    try { await services.archive.read(actor, { action: 'get', inspirationId: part.inspirationId }); }
+    catch {
+      const { category, contributionId, index } = part;
+      review.contributions[review.contributions.indexOf(part)] = { category, contributionId, index, decision: 'recorded' };
+    }
+  }
+  return review;
+}
+
+const reply = (details, isError = false) => ({ content: [{ type: 'text', text: JSON.stringify(details) }], details, ...(isError ? { isError } : {}) });
+
+export async function registerHorizonTools(sdk, services) {
+  const { access, archive, dialogue } = services;
+  for (const spec of [horizonReader, editor, curation, sources, conversation, handoff]) {
+    await sdk.tools.register({ name: spec.name, description: spec.description, parameters: spec.strictSchema,
+      async execute(args) {
+        try {
+          const { context, ...raw } = args;
+          const input = validateHorizonRequest(spec, raw);
+          const result = await access.withDirector(context, async (actor, guard) => {
+            if (spec === conversation) return dialogue[input.action](actor, input, context, guard);
+            if (spec === handoff) {
+              const data = input.action === 'links' ? await services.handoffs.links(actor, input.projectId ? { projectId: input.projectId } : { candidateGoalId: input.candidateGoalId })
+                : await services.handoffs.run(actor, input, context, guard);
+              await guard();
+              return data;
+            }
+            if (spec === sources || spec === horizonReader) {
+              const data = spec === sources ? await readSource(services, actor, input, guard) : await readHorizon(services, actor, input, guard);
+              await guard();
+              return data;
+            }
+            if (input.originProjectId) {
+              requireSource(actor, input.originProjectId);
+              if (input.reviewId) await services.reviews.read(actor, { projectId: input.originProjectId, reviewId: input.reviewId }, guard);
+            }
+            return archive.write(actor, input, guard);
+          });
+          return reply(result);
+        } catch (error) {
+          // Never forward the Host exception, filesystem paths or another actor's source text.
+          const code = /^HORIZONS_[A-Z0-9_]{1,72}$/.test(error?.code) ? error.code : 'HORIZONS_UNAVAILABLE';
+          const conflict = code === 'HORIZONS_VERSION_CONFLICT' ? error.details : null;
+          const details = conflict && Number.isSafeInteger(conflict.currentVersion) ? {
+            currentVersion: conflict.currentVersion,
+            changedFields: ['body', 'source', 'shared', 'status', 'nominationId', 'claims'].filter(key => conflict.changedFields?.includes(key)),
+          } : null;
+          return reply({ error: { code, ...(details && { details }) } }, true);
+        }
+      },
+    });
+  }
+}

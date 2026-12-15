@@ -85,10 +85,12 @@ export function formatToolUiSummary(name, rawInput, details, isError = false) {
 
   switch (toolName) {
     case 'fact_submit': {
-      const stmt = cleanText(own(input, 'statement'), 48);
       if (isError) {
         parts.push(`提交失败 (${formatErrorTag(d)})`);
-      } else if (own(d, 'pending') === true) {
+        break;
+      }
+      const stmt = cleanText(own(input, 'statement'), 48);
+      if (own(d, 'pending') === true) {
         const subId = cleanText(own(d, 'submissionId') ?? own(d, 'submission_id'), 20);
         parts.push(subId ? `提交证明 → 待验证 (${subId})` : '提交证明 → 待验证');
       } else if (own(d, 'accepted') === true) {
@@ -302,6 +304,15 @@ export function formatToolUiSummary(name, rawInput, details, isError = false) {
       if (summary) parts.push(summary);
       break;
     }
+    case 'math_horizons':
+    case 'math_horizons_write':
+    case 'math_horizons_curate':
+    case 'math_horizons_sources':
+    case 'math_horizons_handoff':
+    case 'math_horizons_dialogue':
+      // Search text and mathematical content stay out of activity summaries.
+      if (action) parts.push(action);
+      break;
     case 'math_project':
     case 'math_project_main': {
       const worker = cleanText(own(input, 'workerId'), 16);

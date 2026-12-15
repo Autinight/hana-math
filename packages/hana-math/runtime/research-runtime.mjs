@@ -110,7 +110,7 @@ export const PROJECT_CORE_OPERATIONS = Object.freeze([
   'subproject_prepare_seeds', 'subproject_mount_seeds', 'subproject_export_bundle', 'subproject_import_bundle', 'subproject_provenance',
   'seed_mount_closure', 'seed_invalidate', 'seed_status',
   'fact_graph_map', 'graph_neighbors', 'fact_closure', 'fact_diff', 'fact_prune_preview', 'fact_frontier', 'fact_pruned_search',
-  'proof_artifact_extract', 'proof_artifact_check_validity',
+  'proof_artifact_extract', 'proof_artifact_check_validity', 'proof_fact_evidence',
 ]);
 const OPS = new Set([
   ...PROJECT_CORE_OPERATIONS, 'prepare_submission', 'fact_submit', PROJECT_FACT_DIGEST_BATCH,
@@ -1344,6 +1344,10 @@ function buildResearchRuntime(sdk, { packageRoot = ROOT, platform = process.plat
       if (finalizeDigests && (!isProjectFactDigestBatchArguments(binding.projectId, args) || !projectExchangeCalls.has(options)
         || taskId === undefined || binding.role !== 'main' || !CONTROL_ID.test(binding.runId)))
         throw fault('INVALID_REQUEST', 'Invalid internal finalize digest read');
+      if (operation === 'proof_fact_evidence' && (!projectExchangeCalls.has(options) || refinementScopeOptions.has(options)
+        || taskId === undefined || binding.role !== 'main' || !CONTROL_ID.test(binding.runId)
+        || Object.keys(args).length !== 1 || !Object.hasOwn(args, 'factId') || typeof args.factId !== 'string' || !/^[a-f0-9]{16}$/.test(args.factId)))
+        throw fault('INVALID_REQUEST', 'Invalid internal fact evidence read');
       projectRead = dashboard || finalizeDigests || (['fact_get', 'fact_list_page'].includes(operation) && taskId !== undefined && binding.role === 'main'
         && (projectScratchOptions.has(options) || CONTROL_ID.test(binding.runId)));
       if (dashboard) {

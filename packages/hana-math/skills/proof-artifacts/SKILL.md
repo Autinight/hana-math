@@ -9,7 +9,7 @@ Proof Artifact（证明成果）是 Hana Math 中独立于研究历史的第一�
 
 ## 核心概念与四元分离
 
-1. **`targetStatement`**：该 Artifact 实际证明的精确数学结论陈述。
+1. **`targetStatement`**：成果实际证明的精确结论。提取只有一个根 Fact 的 `goal_proof` 时传 `null`，系统直接读取该 Fact 的 `statement`，不要手抄或改写。多根证明和 `independent_result` 仍须填写陈述。
 2. **`rootFactIds`**：证明成果的终端根事实集合 $R_V$。
 3. **`concludingFactId`**：多根 `goal_proof` 场景下，直接给出原 Goal 主定理陈述的结题事实 ID。
 4. **`closureFactIds`**：由确定性闭包提取引擎计算的完整传递前置依赖闭包 $\operatorname{Cl}_V(R_V)$。

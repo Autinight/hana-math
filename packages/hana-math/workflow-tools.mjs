@@ -8,7 +8,7 @@
 
 import { strictifyJsonSchema, validateAgainstRawSchema, validateStrictJsonSchemaValue } from './action-registry.mjs';
 import { classifyToolError } from './error-catalog.mjs';
-import { resolveShortId, summarizeWorkflowResult } from './id-resolver.mjs';
+import { resolveShortId, summarizeWorkflowResult, REFINEMENT_REVIEW_DELIVERY } from './id-resolver.mjs';
 
 const isPlainObject = (v) => v !== null && typeof v === 'object' && !Array.isArray(v)
   && [Object.prototype, null].includes(Object.getPrototypeOf(v));
@@ -278,7 +278,7 @@ async function resolveProjectIdFromService(projects, rawProjectId, ctx) {
   return resolveShortId(rawProjectId, ids, { entityType: 'project' }).id;
 }
 
-async function resolveArtifactFromProject(proofArtifacts, projectId, rawArtifactId) {
+async function resolveArtifactFromProject(proofArtifacts, projectId, rawArtifactId, { allowAutoBaseline = false } = {}) {
   check(proofArtifacts && typeof proofArtifacts.list === 'function',
     'PROOF_ARTIFACT_UNAVAILABLE', 'ProofArtifactService is not available');
   const listed = await proofArtifacts.list({ projectId, refreshValidity: true });
@@ -289,6 +289,8 @@ async function resolveArtifactFromProject(proofArtifacts, projectId, rawArtifact
     return full.artifact;
   }
   if (!listed?.canonicalArtifactId) {
+    if (allowAutoBaseline && listed?.permissions?.isCompleted && listed.permissions.completionFactIds?.length === 1
+      && (listed.total === 0 || (listed.total === 1 && artifacts[0]?.createdBy === 'refinement-auto'))) return null;
     const validIds = artifacts
       .filter((a) => a.currentValidity?.status === 'valid')
       .map((a) => a.artifactId);
@@ -314,7 +316,7 @@ export function buildWorkflowToolDefinitions({ projects, proofArtifacts = projec
   const defs = [
     {
       name: 'start_refinement',
-      description: 'Create refinement branch+task and summon dedicated refiner session.',
+      description: 'Start refiner. baseArtifactId:null uses Canonical or builds the first baseline from a sole completion Fact.',
       rawSchema: START_REFINEMENT_RAW_SCHEMA,
       parameters: strictifyJsonSchema(START_REFINEMENT_RAW_SCHEMA),
       execute: async (rawArgs, explicitCtx) => {
@@ -332,9 +334,10 @@ export function buildWorkflowToolDefinitions({ projects, proofArtifacts = projec
 
           const projectId = await resolveProjectIdFromService(projects, cleaned.projectId, ctx);
           resolvedArgs.projectId = projectId;
-          const baseArtifact = await resolveArtifactFromProject(proofArtifacts, projectId, cleaned.baseArtifactId ?? null);
-          resolvedArgs.baseArtifactId = baseArtifact.artifactId;
-          check(baseArtifact?.currentValidity?.status === 'valid',
+          const baseArtifact = await resolveArtifactFromProject(proofArtifacts, projectId, cleaned.baseArtifactId ?? null,
+            { allowAutoBaseline: input.baseArtifactId === null });
+          resolvedArgs.baseArtifactId = baseArtifact?.artifactId ?? null;
+          check((input.baseArtifactId === null && baseArtifact === null) || baseArtifact?.currentValidity?.status === 'valid',
             'REFINEMENT_BASELINE_INVALID',
             `Selected baseline artifact ${baseArtifact?.artifactId || ''} is not currently valid.`);
 
@@ -345,20 +348,21 @@ export function buildWorkflowToolDefinitions({ projects, proofArtifacts = projec
 
           const started = await projects.startRefinement({
             projectId,
-            baseArtifactId: baseArtifact.artifactId,
+            baseArtifactId: resolvedArgs.baseArtifactId,
             branchName,
             objective: cleaned.objective,
             taskType,
             workerTask,
             ...(idemBase ? { idempotencyKey: idemBase } : {}),
           }, ctx);
+          resolvedArgs.baseArtifactId = started.baseArtifactId;
           resolvedArgs.branchId = started.branchId;
           resolvedArgs.taskId = started.taskId;
 
           const fullResult = {
             ok: true,
             projectId,
-            baseArtifactId: baseArtifact.artifactId,
+            baseArtifactId: started.baseArtifactId,
             branchId: started.branchId,
             taskId: started.taskId,
             orchestratorRole: started.orchestratorRole || 'refiner',
@@ -422,6 +426,7 @@ export function buildWorkflowToolDefinitions({ projects, proofArtifacts = projec
             ...(cleaned.replacementMap ? { replacementMap: cleaned.replacementMap } : {}),
           }, ctx);
 
+          if (prep.pending) return reply(prep);
           const fullResult = {
             ok: true,
             projectId,
@@ -433,7 +438,7 @@ export function buildWorkflowToolDefinitions({ projects, proofArtifacts = projec
             concludingFactId: prep.candidateReview?.concludingFactId ?? null,
             metrics: prep.diff?.metrics ?? null,
             prunedCount: prep.diff?.prunePreview?.prunedFactIds?.length ?? 0,
-            requiresUserApproval: true,
+            ...REFINEMENT_REVIEW_DELIVERY,
             diff: prep.diff,
             candidateReview: prep.candidateReview,
           };
@@ -592,7 +597,7 @@ export function buildWorkflowToolDefinitions({ projects, proofArtifacts = projec
     },
     {
       name: 'manage_proof_artifact',
-      description: 'List, get, extract, or switch Canonical/family Proof Artifacts.',
+      description: 'Manage Proof Artifacts. Single-root goal_proof: targetStatement:null copies the verified statement.',
       rawSchema: MANAGE_PROOF_ARTIFACT_RAW_SCHEMA,
       parameters: MANAGE_PROOF_ARTIFACT_STRICT_SCHEMA,
       execute: async (rawArgs, explicitCtx) => {
@@ -631,8 +636,9 @@ export function buildWorkflowToolDefinitions({ projects, proofArtifacts = projec
               'WORKFLOW_INVALID_INPUT', 'rootFactIds is required for action "extract".');
             check(typeof cleaned.artifactKind === 'string' && cleaned.artifactKind.length > 0,
               'WORKFLOW_INVALID_INPUT', 'artifactKind is required for action "extract".');
-            check(typeof cleaned.targetStatement === 'string' && cleaned.targetStatement.trim().length > 0,
-              'WORKFLOW_INVALID_INPUT', 'targetStatement is required for action "extract".');
+            const deriveTarget = input.targetStatement === null && cleaned.artifactKind === 'goal_proof' && cleaned.rootFactIds.length === 1;
+            check(deriveTarget || cleaned.targetStatement?.trim(),
+              'WORKFLOW_INVALID_INPUT', 'targetStatement is required except for single-root goal_proof extraction.');
           }
 
           const res = await projects.manageProofArtifact({
@@ -641,7 +647,7 @@ export function buildWorkflowToolDefinitions({ projects, proofArtifacts = projec
             ...(resolvedArtifactId ? { artifactId: resolvedArtifactId } : {}),
             ...(cleaned.rootFactIds ? { rootFactIds: cleaned.rootFactIds } : {}),
             ...(cleaned.artifactKind ? { artifactKind: cleaned.artifactKind } : {}),
-            ...(cleaned.targetStatement ? { targetStatement: cleaned.targetStatement } : {}),
+            ...(cleaned.action === 'extract' ? { targetStatement: cleaned.targetStatement ?? null } : {}),
             ...(cleaned.title ? { title: cleaned.title } : {}),
             ...(cleaned.concludingFactId ? { concludingFactId: cleaned.concludingFactId } : {}),
             ...(cleaned.artifactFamilyId ? { artifactFamilyId: cleaned.artifactFamilyId } : {}),
@@ -664,7 +670,7 @@ export function buildWorkflowToolDefinitions({ projects, proofArtifacts = projec
     },
     {
       name: 'decide_refinement_review',
-      description: 'Creator-only decision on a refinement review (merge_promote, save_alternative, continue, pause, abandon).',
+      description: 'Decide a refinement review (creator only).',
       rawSchema: DECIDE_REFINEMENT_REVIEW_RAW_SCHEMA,
       parameters: DECIDE_REFINEMENT_REVIEW_STRICT_SCHEMA,
       execute: async (rawArgs, explicitCtx) => {

@@ -19,6 +19,7 @@ import { promisify } from 'node:util';
 import { fileURLToPath } from 'node:url';
 import { createContextService } from '../packages/hana-math/context-service.mjs';
 import { createResearchSessions } from '../packages/hana-math/research-sessions.mjs';
+import { registerMathResearch } from '../packages/hana-math/research-tools.mjs';
 import { createResearchService } from '../packages/hana-math/research-service.mjs';
 import { createProjectService } from '../packages/hana-math/project-service.mjs';
 import { createResearchRuntime } from '../packages/hana-math/runtime/research-runtime.mjs';
@@ -475,6 +476,60 @@ async function createFullStackFixture(t, { onWorkerSend, onVerifierSend } = {}) 
     mainSessionSends, refinerSessionSends, toolSelections, createReadyProject, launchScheduledWorkerRun, createCore,
   };
 }
+
+test('coverage: registered verifier report delivers a review without confirmation, reintroducing old dependencies or switching proofs', { timeout: 30000 }, async t => {
+  const tools = new Map();
+  const delivered = Promise.withResolvers();
+  const target = 'For every real x, S(x) is nonnegative.';
+  const stronger = 'For real x, x² is nonnegative and vanishes exactly at zero.';
+  const f = await createFullStackFixture(t, {
+    async onVerifierSend({ ctx, row }) {
+      try {
+        const read = name => fs.readFile(path.join(row.cwd, name), 'utf8');
+        assert.equal(await read('STATEMENT.md'), target);
+        assert.equal(await read('PROOF.md'), stronger);
+        const index = JSON.parse(await read('DEFINITIONS.json'));
+        assert.ok(index.base.facts.some(item => item.factId === ids.definition && item.statement.includes('S(x) = x²')));
+        assert.deepEqual(index.candidate.facts.map(item => item.factId), [ids.newRoot]);
+        const report = await tools.get('math_verification_report').execute({ context: ctx, verdict: 'correct', repair_hints: '',
+          verification_report: { summary: 'Substitute S(x) = x² and retain the bound for every real x.', critical_errors: [], gaps: [] } });
+        assert.equal(report.details.written, true, JSON.stringify(report.details.error));
+      } catch (error) { delivered.reject(error); }
+    },
+  });
+  f.sdk.tools.register = async spec => { tools.set(spec.name, spec); return () => tools.delete(spec.name); };
+  const registration = await registerMathResearch(f.sdk, f.researchSvc, f.projectSvc);
+  t.after(() => registration.dispose());
+  const { projectId, ids } = await f.createReadyProject({
+    problem: 'Prove the bound for S.', state: 'completed', completionFactsFn: facts => [facts.root],
+    specs: [{ key: 'definition', statement: 'Define S(x) = x² for real x.' },
+      { key: 'root', statement: target, preds: ['definition'] }, { key: 'newRoot', statement: stronger }],
+  });
+  const { artifact } = await f.projectSvc.proofArtifacts.extract({ projectId, rootFactIds: [ids.root],
+    artifactKind: 'goal_proof', targetStatement: target, setCanonical: true });
+  const start = await f.projectSvc.startRefinement({ projectId, baseArtifactId: artifact.artifactId,
+    branchName: 'Self-contained bound', objective: 'Eliminate the auxiliary notation.', taskType: 'bypass',
+    constraints: { targetFactIds: [ids.root], forbidFactIds: [ids.definition] } }, f.creatorOrigin);
+  const scope = { projectId, branchId: start.branch.branchId, taskId: start.task.taskId };
+  await f.projectSvc.proofRefinement.recordBranchFact({ ...scope, factId: ids.newRoot });
+  for (const method of ['complete', 'fail']) {
+    const settle = f.sdk.tasks[method];
+    f.sdk.tasks[method] = async (...args) => {
+      const receipt = await settle(...args);
+      if (receipt.metadata?.role === 'goal-coverage') delivered.resolve(receipt);
+      return receipt;
+    };
+  }
+  const result = await f.projectSvc.refinement({ ...scope, action: 'prepare_review', factIds: [ids.newRoot] },
+    { callToken: 'refiner-e2e-token', sessionId: start.refinerSessionId, sessionPath: start.refinerSessionPath });
+  assert.equal(result.status, 'verifying_coverage');
+  const receipt = await delivered.promise;
+  assert.equal(receipt.taskId, result.coverageTaskId);
+  assert.equal(receipt.status, 'completed', receipt.error);
+  assert.equal(receipt.result.status, 'review_ready');
+  assert.equal(receipt.result.requiresUserApproval, false);
+  assert.equal((await f.projectSvc.proofArtifacts.list({ projectId })).canonicalArtifactId, artifact.artifactId);
+});
 
 test('Phase 2 E2E (Blocker 1 + Blocker 2 + Major 1): real ProjectService + ResearchService + Python Core full refinement flow & live scope sync', async (t) => {
   let workerRound = 0;

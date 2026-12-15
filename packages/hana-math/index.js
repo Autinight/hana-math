@@ -17,6 +17,14 @@ import { createPaperService } from './paper-studio/paper-service.mjs';
 import { registerPaperStudioTools } from './paper-studio/paper-tools.mjs';
 import { registerWorkflowTools } from './workflow-tools.mjs';
 import { createToolMetrics } from './tool-metrics.mjs';
+import { createHorizonArchive } from './horizons/archive.mjs';
+import { createHorizonAccess } from './horizons/access.mjs';
+import { createHorizonDialogue } from './horizons/dialogue.mjs';
+import { checkedSources, registerHorizonTools } from './horizons/tools.mjs';
+import { createHorizonAlerts } from './horizons/alerts.mjs';
+import { createHorizonReviews } from './horizons/reviews.mjs';
+import { createHorizonSources } from './horizons/sources.mjs';
+import { createHorizonHandoffs } from './horizons/handoffs.mjs';
 
 export const name = 'hana-math';
 const startedRoots = new Set();
@@ -35,6 +43,15 @@ export default defineApp(async sdk => {
   const delegate = target => new Proxy(Object.create(null), { get: (_object, method) => (...args) => {
     boot.assertReady(); return target()[method](...args);
   } });
+  const archive = createHorizonArchive({ dataDir: root });
+  const access = createHorizonAccess(boot.guardedSdk);
+  const sources = createHorizonSources({ dataDir: root });
+  const alerts = createHorizonAlerts({ dataDir: root, archive });
+  const reviews = createHorizonReviews({ dataDir: root, proofRefinement: delegate(() => projects.proofRefinement) });
+  const bridge = { projects: delegate(() => projects), archive, access, reviews, proofArtifacts: delegate(() => projects.proofArtifacts) };
+  const dialogue = createHorizonDialogue({ sdk: boot.guardedSdk, ...bridge });
+  const handoffs = createHorizonHandoffs({ dataDir: root, ...bridge, checkSources: (...args) => checkedSources(bridge, ...args) });
+  const horizons = { ...bridge, dialogue, sources, alerts, handoffs };
   const view = createDashboardView(boot.guardedSdk, delegate(() => projects));
   const texCompiler = createPaperCompileService(boot.guardedSdk);
   try {
@@ -44,11 +61,11 @@ export default defineApp(async sdk => {
     await boot.own(() => view.dispose());
     const services = await registerMathContext(boot.guardedSdk, { probes: delegate(() => probes), readReadiness: boot.readReadiness, toolMetrics });
     await boot.registerHandlers();
-    await registerPanel(boot.guardedSdk, view, delegate(() => projects.workspaceDashboard), texCompiler, delegate(() => papers), toolMetrics);
+    await registerPanel(boot.guardedSdk, view, delegate(() => projects.workspaceDashboard), texCompiler, delegate(() => papers), toolMetrics, horizons);
     if (!view.supported) await sdk.logger.warn('Math live dashboard disabled: Host documents API unavailable.');
     await view.registerTool();
     await registerMathResearch(instrumentedSdk, delegate(() => research), delegate(() => projects), {
-      papers: delegate(() => papers),
+      papers: delegate(() => papers), horizons: dialogue,
     });
     await registerPaperStudioTools(instrumentedSdk, {
       handlers: delegate(() => papers.toolHandlers),
@@ -59,6 +76,7 @@ export default defineApp(async sdk => {
       proofArtifacts: delegate(() => projects.proofArtifacts),
       papers: delegate(() => papers),
     });
+    await registerHorizonTools(instrumentedSdk, horizons);
     // An explicitly requested build diagnostic still fails apply honestly.
     if (await sdk.launchArgs.get('core-self-test') === true) {
       assertCoreCheck(await services.core.check());
@@ -103,9 +121,12 @@ export default defineApp(async sdk => {
         startRefinementFromProposal: (payload) => projects.startRefinementFromProposal(payload),
       });
       projects.setPaperRevocationNotifier?.((payload) => papers?.scanRevocationImpact?.(payload));
+      projects.setHorizonRevocationNotifier(alerts.revoked);
       paperSessionOwner.transfer();
       await boot.own(async () => { await papers.dispose(); await paperSessions.dispose(); });
       enableGoalAlarms();
+      // One recovery pass after readiness; neither a scheduler nor a project startup dependency.
+      setImmediate(() => void access.reconcileReviews(reviews, () => boot.readReadiness().ready).catch(() => {}));
       // Do not automatically resume a previous research Goal on App load.
       // This instance can accept newly authorized work once its handlers exist.
     });

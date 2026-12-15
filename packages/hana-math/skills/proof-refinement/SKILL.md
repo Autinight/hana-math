@@ -17,7 +17,7 @@ Proof Refinement 用于在**不修改原 Goal、不污染原 Global Memory、不
 ## 11 步标准证明精炼工作流
 
 1. **确认项目处于非活跃态**：定向精炼（`start_refinement` / Paper Studio `authorize_proposal`）要求目标项目的原 Goal 处于 `paused` / `completed` / `stopped` 状态；若仍为 `active`，先按 `research-diagnostics` Skill 暂停原 Goal（`math_goal` 的 `pause` 动作）。
-2. **确定基线 Proof Artifact**：默认使用项目 Canonical Proof Artifact，或显式指定有效基线 `baseArtifactId`（支持 $\ge 4$ 字符唯一短 ID）。若项目尚无 Canonical Artifact，向用户展示有效候选并确认。
+2. **确定精炼基线**：用户指定版本时传 `baseArtifactId`（支持至少 4 个字符的唯一短 ID）。否则传 `null`，优先使用规范版。项目已结项、只有一个结项 Fact 且没有任何证明版本时，直接调用 `start_refinement`。系统从该 Fact 提取完整证明作为基线，不设置规范版。若返回 `REFINEMENT_NO_CANONICAL_ARTIFACT`，向用户展示有效候选并确认。
 3. **等待正在运行的 Worker 结束**：暂停 Goal 不会主动停止 Worker。运行结束且证据充分后，系统自动结清。重启恢复时，系统按需只读核对历史记录。若仍有阻塞，按 `research-diagnostics` 查看状态并报告缺失的证据，不要盲目中止任务或改写未决结果。
 4. **召唤精炼主编（`refiner`）并创建隔离精炼分支**：在创建者对话中调用 `start_refinement`（建议始终传入 `idempotencyKey`）或授权 Paper Studio 精炼提案 `math_paper(authorize_proposal, authorized: true)`，后端会原子创建分支与任务、写入 `REFINEMENT_BRIEF.md` 并启动首页可见的 `refiner` 会话。
 5. **精炼任务与数学约束**：选定精炼类型 `replace` / `bypass` / `consolidate` / `rebuild`；`refiner` 可按需通过 `math_proof_refinement`（`task_create`）补充 `forbidFactIds` / `preserveFactIds` / `preferredMethods` / `excludedMethods` 或轮次预算。
@@ -29,7 +29,8 @@ Proof Refinement 用于在**不修改原 Goal、不污染原 Global Memory、不
 11. **创建者显式确认边界（看板纯只读、全部变更归 Agent）**：
     - **项目内部自主角色（`refiner` / `Worker`）与 `math_proof_refinement` 工具严禁自动合并、自动切版或修改 Canonical Pointer**（调用 `task_transition` 传入 `merged` / `saved_alternative` 会被后端硬拒绝 `REFINEMENT_MERGE_REQUIRES_USER_APPROVAL`）。
     - 左侧 **Σ「研究看板」→「Proof Refinement」** 仅提供只读观测（Proof Diff、自然精简列表与 Refinement Graph 叠加），不放写表单或操作按钮。
-    - 提交审核成功后，向用户简洁汇报 `reviewId`、精简指标（`metrics`、`prunedCount`）与核心数学变化；**获得用户明确授权后**，在创建者会话中调用 `decide_refinement_review`（携带 `confirm: true` 与精确 `reviewId`）执行 `merge_promote`（合并并提升规范版）、`save_alternative`（另存备选版本）、`continue`（自动唤醒 `refiner` 继续精炼）、`pause` 或 `abandon`。
+    - 核验与提交不需要用户确认。审核成功后，向用户简洁汇报 `reviewId`、精简指标（`metrics`、`prunedCount`）与核心数学变化，然后结束。不要询问是否同意，不合并、不切版。
+    - 仅当用户另行明确要求后续决议时，由创建者会话调用 `decide_refinement_review`（携带 `confirm: true` 与精确 `reviewId`）执行 `merge_promote`（合并并提升规范版）、`save_alternative`（另存备选版本）、`continue`（自动唤醒 `refiner` 继续精炼）、`pause` 或 `abandon`。
     - 最终合并时后端会在锁内重新校验 `reviewDigest`、实时 Core 闭包、撤销状态与谱系基线，确保用户确认的版本与实际发布的版本逐比特一致。
 
 ## 高层标准调用示例
@@ -48,7 +49,7 @@ Proof Refinement 用于在**不修改原 Goal、不污染原 Global Memory、不
   "detail": "summary"
 }
 ```
-- `baseArtifactId` 可传 `null` 以默认采用当前 Canonical Proof Artifact。
+- 首次自动提取后重试时，保持原参数和幂等键不变。若该自动基线仍是唯一版本且与结项记录一致，系统会复用它。
 - `detail` 默认 `"summary"` 返回紧凑回执；需要完整分支/任务/运行对象时传 `"full"`。
 
 ### 2. 预检并提交候选证明进入看板审核
@@ -65,8 +66,10 @@ Worker 产出已验证候选事实后（示例中的 `d0fb9ec26403982b` 为 Pyth
   "detail": "summary"
 }
 ```
-- 成功返回 `status: "review_ready"`、`reviewId`、`reviewDigest` 与 `requiresUserApproval: true`。
-- 向用户汇报 `reviewId` 与 Proof Diff 指标并获得显式授权后，在创建者对话中调用 `decide_refinement_review` 执行最终决议（`merge_promote` / `save_alternative` / `abandon` 必须传 `confirm: true`，其中前两者须绑定精确 `reviewId`）：
+- 原文一致或基线为独立成果时，预检通过直接返回 `status: "review_ready"`、`reviewId`、`reviewDigest`、`requiresUserApproval: false` 与 `mergeRequiresUserApproval: true`。
+- 若目标证明的候选结论与目标异文，先返回 `pending: true`、`status: "verifying_coverage"`、`requiresUserApproval: false`。`coverageTaskId` 是本轮核验的宿主任务 ID，不是精炼 `taskId`。等待结果送回当前会话，不要重复派工或请用户批准。独立 Verifier 只检查新结论能否单独推出原目标，允许更强结论，不得改写目标。核验成功并重检通过后，才返回 `review_ready`、审核 ID、摘要和精简指标。
+- 核验未通过时，核对量词、假设与定义，修正结论并重新提交。人工同意不能替代核验。若重启等导致凭证失效，只需由 Refiner 重新提交同一候选，不必重跑精炼；报告结果后结束。
+- 以下是独立的后续操作，不是交付审核结果的一部分。仅在用户另行明确授权后，由创建者对话调用 `decide_refinement_review` 执行最终决议（`merge_promote` / `save_alternative` / `abandon` 必须传 `confirm: true`，其中前两者须绑定精确 `reviewId`）：
 ```json
 {
   "projectId": "project-example-001",

@@ -6,6 +6,7 @@ import path from 'node:path';
 import { createResearchService } from '../packages/hana-math/research-service.mjs';
 import { createProjectService } from '../packages/hana-math/project-service.mjs';
 import { createContextService } from '../packages/hana-math/context-service.mjs';
+import { createHorizonArchive } from '../packages/hana-math/horizons/archive.mjs';
 
 const origin = Object.freeze({ callToken: 'creator-token', sessionPath: '/fixture/creator.jsonl' });
 
@@ -316,6 +317,24 @@ test('legacy Worker sessions retired by the App do not require a manual repair t
     assert.equal((await projects.mainGoal('resume', { projectId }, ctx)).state, 'active');
     assert.equal(abort.mock.callCount(), 0);
     assert.equal(fail.mock.callCount(), 0);
+    assert.deepEqual(await readHistory(), before);
+  } finally {
+    await projects.dispose();
+    await research.dispose();
+  }
+});
+
+test('Horizons: a Pending nomination cannot substitute for Verifier settlement during historical recovery', async t => {
+  const { projectId, hostSessions, boot, readHistory, before } = await legacyWorkerHistory(t);
+  hostSessions.get('sess-v1').isStreaming = true;
+  const { sdk, projects, research } = await boot();
+  try {
+    const archive = createHorizonArchive({ dataDir: sdk.dataDir });
+    const { nominationId } = await archive.write({ role: 'main', projectId, agentId: 'main' }, {
+      action: 'nominate', body: 'A lead from an unfinished round', idempotencyKey: 'unfinished',
+    });
+    await assertReadOnlyRejection(t, sdk, projects, projectId);
+    assert.equal((await archive.read({ role: 'user' }, { action: 'get', nominationId })).status, 'Pending');
     assert.deepEqual(await readHistory(), before);
   } finally {
     await projects.dispose();

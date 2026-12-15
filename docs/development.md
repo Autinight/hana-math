@@ -38,9 +38,20 @@ node scripts/check-docs.mjs
 python3 scripts/check-package.py dist/release-<version>/app-hana-math-<version>.zip
 ```
 
-打包发版前需使用隔离 Hana Host（`app-validation-smoke.mjs` 搭配 `HANA_APP_ELECTRON=./node_modules/.bin/electron`）验证后端加载以及研究看板、论文工作室、快照预览、实时预览和设置 5 个页面的渲染与 SDK 握手。
+打包发版前需使用隔离 Hana Host（`app-validation-smoke.mjs` 搭配 `HANA_APP_ELECTRON=./node_modules/.bin/electron`）验证后端加载以及研究看板、论文工作室、研究视野、快照预览、实时预览和设置 6 个页面的渲染与 SDK 握手。
 
 在 macOS 上运行 `./node_modules/.bin/electron tests/dashboard-layout.cjs packages/hana-math/ui dist/dashboard-layout-01`，用合成数据检查宽窄窗口与明暗主题。输出目录须为新路径。该测试不连接宿主，不能替代上述验收。
+
+## 研究视野
+
+参见[设计书 V1.0](design/research-horizons.md)与[分场景验收表](research-horizons-checklist.md)，两者都不是发布记录。执行 `node --test tests/horizons-*.test.mjs` 验证合成档案、授权、协作和页面状态。执行 `./node_modules/.bin/electron tests/horizons-ui-layout.cjs packages/hana-math/ui dist/horizons-layout-01` 在新输出目录检查阅读界面。
+
+- `horizons/archive.json` 位于 App 数据目录，独立于项目。每次更改在同一快照中保存正文版本和幂等回执，沿用单进程写入约束。损坏时拒绝覆盖。`horizons/access.json` 单独保存授权代次和凭证摘要；助手专属存储负责核对调用身份。备份数学内容时不要复制授权凭证。
+- Director 使用 `math_horizons`、`math_horizons_write`、`math_horizons_curate`、`math_horizons_sources`、`math_horizons_dialogue` 和 `math_horizons_handoff`。Main 只使用 `math_project_main` 的定向检索、提名或更正、阅读本项目回顾及回信动作。发送获受理不是回复，任务完成也不证明目标操作已执行。
+- 主张引用由 `projectId + factId` 构成，固定证明另附成对的 `artifactId + contentHash`。内部 Core 的 `proof_fact_evidence` 校验闭包，不建立证明或恢复剪枝。严格读取逐跳核对基座授权。只有原文一致、明确合取 `(P) ∧ (Q)` 的逐项覆盖或精确否定 `¬(P)` 才能作出对应判断，其他数学改写不从字符串猜测。历史引用不声称当前有效。
+- 回顾进度、变更提醒和选题交接分别保存。启动时只补读获准回顾，列表、详情和交接不依赖撤销广播。项目只在本地设置页记录单次批准、原对话执行且创建者校验通过后建立。两条路径固定 `startGoal: false`。启动另批。收到不明回执先 `check`，无可信回执时禁止自动重建或补启动。
+- JSON 备份只含数学档案、历史版本、相关来源和幂等回执，不含授权、审批、运行状态或派工。恢复要求未绑定、空档案并实时重查证据。校验和不能验证备份的作者，勿恢复不可信的文件。
+- 开发交付保留软件回归和隔离 Host 加载检查。真实助手身份、自主活动、双向投递、换任与撤权、跨页阅读等六项由用户在日常使用中验收，不要求另装测试 App，不阻塞开发交付。未实测的项目不计为通过。详见验收表。
 
 ## macOS：离线归档 Core IPC
 

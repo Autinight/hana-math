@@ -87,7 +87,7 @@ SUBPROJECT_MUTATIONS = frozenset(('subproject_mount_seeds', 'subproject_import_b
 SUBPROJECT_READS = frozenset(('subproject_prepare_seeds', 'subproject_export_bundle', 'subproject_provenance'))
 SEED_MUTATIONS = frozenset(('seed_mount_closure', 'seed_invalidate'))
 SEED_READS = frozenset(('seed_status',))
-PROOF_ARTIFACT_READS = frozenset(('proof_artifact_extract', 'proof_artifact_check_validity'))
+PROOF_ARTIFACT_READS = frozenset(('proof_artifact_extract', 'proof_artifact_check_validity', 'proof_fact_evidence'))
 REFINEMENT_GM_OPS = frozenset(('gm_add', 'gm_recent', 'gm_search', 'gm_get'))
 REFINEMENT_SUBGOAL_OPS = SUBGOAL_MUTATIONS | SUBGOAL_READS
 MUTATIONS = {'gm_add', 'fact_submit', 'fact_revoke', 'fact_prune', 'fact_unprune', 'local_memory_append', *SUBGOAL_MUTATIONS, *SUBPROJECT_MUTATIONS, *SEED_MUTATIONS}
@@ -989,6 +989,9 @@ def validate_operation(op, args, role):
             text(args['evidenceSummary'], _subproject.MAX_INVALIDATION_REASON_BYTES)
     elif op == 'seed_status':
         fields(args, set())
+    elif op == 'proof_fact_evidence':
+        fields(args, {'factId'}, {'factId'})
+        require(matches(FID, args['factId']), message='invalid factId')
     elif op == 'proof_artifact_extract':
         fields(args, {'rootFactIds', 'artifactKind', 'targetStatement'}, {'rootFactIds', 'artifactKind', 'targetStatement'})
         fids = args['rootFactIds']
@@ -997,7 +1000,8 @@ def validate_operation(op, args, role):
                 message='rootFactIds must be 1..64 unique 16hex IDs')
         require(args['artifactKind'] in _proof_artifact.ARTIFACT_KINDS,
                 message='artifactKind must be goal_proof or independent_result')
-        text(args['targetStatement'], _proof_artifact.MAX_TARGET_STATEMENT_BYTES, nonempty=True)
+        if not (args['targetStatement'] is None and args['artifactKind'] == 'goal_proof' and len(fids) == 1):
+            text(args['targetStatement'], _proof_artifact.MAX_TARGET_STATEMENT_BYTES, nonempty=True)
     elif op == 'proof_artifact_check_validity':
         fields(args, {'closureFactIds', 'factDigests'}, {'closureFactIds'})
         fids = args['closureFactIds']
@@ -1599,6 +1603,13 @@ def execute(root, private, request, *, _inventory=None):
             )
         except _subproject.SubprojectError as error:
             raise Rejected(error.code, str(error)) from None
+    if op == 'proof_fact_evidence':
+        try:
+            return _proof_artifact.proof_fact_evidence(
+                root, project_id=ctx['projectId'], fact_id=args['factId'], read_file_bytes=read_bytes,
+            )
+        except _proof_artifact.ProofArtifactError as error:
+            raise Rejected(error.code, str(error)) from None
     if op == 'proof_artifact_extract':
         try:
             return _proof_artifact.extract_closure(
@@ -1756,7 +1767,10 @@ def dispatch(data_dir, request):
             require(re.fullmatch(r'control-[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}', ctx['runId']),
                     'forbidden', 'project control binding required')
         data_dir = safe_path(Path(data_dir), directory=True)
-        project = safe_path(data_dir / 'context' / 'projects' / ctx['projectId'], directory=True, create=not (dashboard or worker_context))
+        create_project = not (dashboard or worker_context or op == 'proof_fact_evidence')
+        project = safe_path(data_dir / 'context' / 'projects' / ctx['projectId'], directory=True, create=create_project)
+        if op == 'proof_fact_evidence':
+            safe_path(project / 'shared', directory=True)
         control = safe_path(project / 'research' / 'control', directory=True, create=True)
         if _win:
             pins.enter_context(_win.pinned_directory(control))
@@ -1776,7 +1790,7 @@ def dispatch(data_dir, request):
                 time.sleep(min(0.05, remaining))
                 if time.monotonic() >= deadline:
                     raise Rejected('busy', 'project is busy') from error
-        root = safe_path(project / 'shared', directory=True, create=not (dashboard or worker_context))
+        root = safe_path(project / 'shared', directory=True, create=create_project)
         if _win:
             pins.enter_context(_win.pinned_directory(root))
         private = project / 'research' / ctx['runId'] / 'worker' / 'local_memory'
@@ -1945,6 +1959,8 @@ def dispatch(data_dir, request):
         if not isinstance(error, Rejected):
             if context_read:
                 message = 'worker context read failed'
+            elif isinstance(request, dict) and request.get('operation') == 'proof_fact_evidence':
+                message = 'fact evidence read failed'
             elif isinstance(request, dict) and request.get('operation') == 'dashboard_memory':
                 message = 'shared dashboard observation failed'
         response = {**base, 'ok': False, 'error': {'code': code, 'message': message}}

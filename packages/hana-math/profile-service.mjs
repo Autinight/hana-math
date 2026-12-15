@@ -70,6 +70,7 @@ const KNOWN_BUILTIN_PROMPT_SHAS = Object.freeze({
     agentsMd: new Set([
       '756c4a45b6641a5a80fd550f083bd908e961b2f0eb8dd660c11ec8a60a971453',
       '047735de96460cfd1e40009b47a9a6623a81e88ecb83ec3b750f8727dab2211b',
+      '3d2bfb165bff933723c826fe7f268ea2faa5f386519bcaddb3f032c6e202a8f6',
     ]),
   }),
   worker: Object.freeze({
@@ -104,6 +105,7 @@ const KNOWN_BUILTIN_PROMPT_SHAS = Object.freeze({
       'f862f2ad8bdc71b81bf03d362dfcddd23d89e4a8f2c2ebcfe0a1ff23778310fb',
       '784e80ac5625f4bacbada85a20ef7d2be6dbeaa89f08ca4842abbef93d10c67c',
       '5ae8d3ef1519c05db3ddbcfe7817a2b50bafc2361743aa4cd42586571f250b62',
+      '9ff4a5b352a0ef7bf17214ab482bf96d02861d15a87d17e77ba0d09fb3c9bfe7',
     ]),
   }),
   explorer: Object.freeze({

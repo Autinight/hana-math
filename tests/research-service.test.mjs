@@ -352,6 +352,28 @@ async function fixture(t, behavior = {}, existing) {
   return { service, sdk, prepareWorker, waitIdle, calls, tasks, schedules, hostSessions, handlers, dispatch, wait, taskCreated, coreTaskCreated, sessionStarted, preparing, sessionCreating, dataDir, store, scope };
 }
 
+test('coverage verifier fails closed for missing, duplicate, foreign or interrupted reports and never opens a research run', async t => {
+  const fact = { factId: 'a'.repeat(16), statement: 'P and Q', sha256: 'b'.repeat(64) };
+  const request = { projectId: 'fixture-project', baseArtifact: { targetStatement: 'P', facts: [] },
+    candidateExtracted: { facts: [fact] }, concludingFactId: fact.factId, concludingFactSha256: fact.sha256 };
+  for (const behavior of [
+    { noReport: true }, { verifierStopReason: 'length' }, { report: { ...GOOD, verification_report: { ...GOOD.verification_report, summary: '' } } },
+    { turn: async ({ invoke }) => {
+      await invoke('math_verification_report', GOOD);
+      await assert.rejects(invoke('math_verification_report', GOOD), { code: 'REPORT_CONFLICT' });
+    } },
+    { turn: async ({ invoke, host }) => { host.agentId = 'foreign'; await invoke('math_verification_report', GOOD); } },
+    { turn: async ({ invoke }) => { await invoke('fact_submit', candidate); } },
+  ]) {
+    const f = await fixture(t, behavior);
+    await assert.rejects(f.scope.run('app', () => f.service.verifyGoalCoverage(request)),
+      err => ['VERIFIER_NOT_NORMALLY_COMPLETED', 'COVERAGE_REPORT_INVALID'].includes(err.code));
+    assert.equal(f.calls.starts.length, 1);
+    assert.equal(f.calls.core.length, 0); assert.equal(f.tasks.size, 0);
+    assert.equal(f.service.handlesSession([...f.hostSessions.values()][0].path), false);
+  }
+});
+
 for (const action of ['hook', 'invoke']) test(`a deterministic stop between authorization and ${action} cannot record or execute`, async t => {
   const checked = deferred(); let stop, reads = 0;
   const f = await fixture(t, { wrapAuthorizedBinding(binding, name, service) {
@@ -3209,7 +3231,7 @@ for (const kind of ['busy', 'precheck']) for (const secondWriteFails of [false, 
   const behavior = { ...(kind === 'busy' ? { coreError: { operation: 'prepare_submission', error: prepareBusy() } } : { precheckReject: true }), turn: async ({ input, invoke, workerIndex }) => {
     if (input.role === 'main' && input.toolNames.includes('math_assign')) await invoke('math_assign', { task: 'opaque concurrent diagnostics' });
     if (input.role === 'worker' && workerIndex === 1) {
-      const destination = f.store.absolute(`research/runs/${input.kind.split(':')[1]}/run.json`), rename = fs.rename;
+      const runId = input.kind.split(':')[1], destination = f.store.absolute(`research/runs/${runId}/run.json`), rename = fs.rename;
       let firstHeld = false, secondHeld = false, settled = false;
       const mocked = t.mock.method(fs, 'rename', async (from, to) => {
         if (to === destination) {
@@ -3225,7 +3247,17 @@ for (const kind of ['busy', 'precheck']) for (const secondWriteFails of [false, 
       try {
         first = invoke('fact_submit', candidate).then(value => { settled = true; return { value }; }, error => { settled = true; return { error }; });
         await firstEntered.promise;
-        second = assert.rejects(invoke('fact_submit', candidate), { code: 'SUBMISSION_ALREADY_PENDING' }); await tick(); firstRelease.resolve();
+        second = assert.rejects(invoke('fact_submit', candidate), { code: 'SUBMISSION_ALREADY_PENDING' });
+        // The second call checks project state on disk before testing the slot. Its diagnostic
+        // is visible in memory once queued, but its rename cannot start until the first write finishes.
+        const timeout = AbortSignal.timeout(5000);
+        let attempt;
+        do {
+          timeout.throwIfAborted(); await tick();
+          attempt = (await f.service.status(runId, origin)).submissionDiagnostics.attempts[1];
+        } while (!attempt || attempt.outcome === 'processing');
+        assert.equal(attempt.outcome, 'slot-rejected'); assert.equal(attempt.code, 'SUBMISSION_ALREADY_PENDING');
+        firstRelease.resolve();
         await secondEntered.promise; await tick(); assert.equal(settled, false);
         assert.equal(f.calls.core.filter(c => c.operation === 'prepare_submission').length, 1);
         secondRelease.resolve(); const outcome = await first; await second;

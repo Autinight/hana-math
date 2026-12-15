@@ -618,7 +618,9 @@ test('Wave 2A+2B: start_refinement & submit_refinement_review with short IDs, id
   });
   assert.equal(revRes.isError ?? false, false, JSON.stringify(revRes.details));
   assert.equal(revRes.details.status, 'review_ready');
-  assert.equal(revRes.details.requiresUserApproval, true);
+  assert.equal(revRes.details.requiresUserApproval, false);
+  assert.equal(revRes.details.mergeRequiresUserApproval, true);
+  assert.doesNotMatch(revRes.details.nextStep, /decide_refinement_review/);
   assert.ok(revRes.details.reviewId);
   assert.ok(revRes.details.reviewDigest);
   assert.equal(revRes.details.prunedCount, 2, 'Should preview pruning FACT_B and FACT_C');

@@ -3,6 +3,8 @@ import { registerWorkspaceDashboardRoutes } from './workspace-dashboard-routes.m
 import { registerTexSettings } from './paper-compile-service.mjs';
 import { registerPaperDashboardRoutes } from './paper-studio/paper-dashboard-routes.mjs';
 import { dashboardHeaders } from './dashboard-request.mjs';
+import { registerHorizonRoutes } from './horizons/routes.mjs';
+import { registerHorizonSettings } from './horizons/access.mjs';
 import { LIVE_APP } from './ui/dashboard/live-protocol.mjs';
 
 function isLocalAppSurface(stamp) {
@@ -10,7 +12,7 @@ function isLocalAppSurface(stamp) {
   return stamp?.appId === LIVE_APP && stamp.agentId === null && stamp.document === null
     && principal?.kind === 'app' && principal.appId === LIVE_APP
     && principal.credentialKind === 'app_surface_session' && principal.connectionKind === 'local'
-    && typeof principal.credentialId === 'string' && principal.credentialId.length > 0;
+    && typeof principal.credentialId === 'string' && principal.credentialId.trim().length > 0;
 }
 
 function projectRoleSubset(result, ids) {
@@ -91,7 +93,7 @@ export async function loadPanel(sdk, texService) {
   };
 }
 
-export async function registerPanel(sdk, dashboardView, workspaceDashboard, texService, paperService, toolMetrics = null) {
+export async function registerPanel(sdk, dashboardView, workspaceDashboard, texService, paperService, toolMetrics = null, horizons = null) {
   await sdk.routes.register((app) => {
     app.get('/panel', async (context) => context.json(await loadPanel(sdk, texService)));
     registerEditors(app, profileService(sdk));
@@ -99,6 +101,10 @@ export async function registerPanel(sdk, dashboardView, workspaceDashboard, texS
     dashboardView?.registerRoutes(app);
     if (workspaceDashboard) registerWorkspaceDashboardRoutes(app, workspaceDashboard);
     if (paperService) registerPaperDashboardRoutes(app, paperService, { texCompiler: texService });
+    if (horizons) {
+      registerHorizonSettings(app, horizons.access);
+      registerHorizonRoutes(app, horizons, isLocalAppSurface);
+    }
     if (toolMetrics && typeof toolMetrics.query === 'function') {
       app.get('/api/tool-metrics', async (c) => {
         const stamp = typeof c.get === 'function' ? c.get('appRequestContext') : null;

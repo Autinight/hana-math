@@ -170,6 +170,30 @@ class TestProofArtifactCore(unittest.TestCase):
             )
             self.assertTrue(set(art_b['proofManifest']['closureFactIds']).isdisjoint(seeded['unrelated']))
 
+    def test_null_target_only_derives_a_single_goal_root_before_hashing(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            data_dir = Path(tmp).resolve()
+            project_id = 'project-synth-derived'
+            shared = data_dir / 'context' / 'projects' / project_id / 'shared'
+            shared.mkdir(parents=True)
+            seeded = _seed_isomorphic_graph(shared, project_id)
+            roots = [seeded['root_theta']]
+
+            def extract(target, kind='goal_proof', ids=None):
+                return _dispatch(data_dir, project_id, 'proof_artifact_extract', {
+                    'rootFactIds': roots if ids is None else ids, 'artifactKind': kind, 'targetStatement': target,
+                })
+
+            derived = extract(None)
+            self.assertTrue(derived['ok'], derived)
+            statement = 'Synthetic theta-graph rigidity and positive-height end-pair merging.'
+            self.assertEqual(derived['result']['targetStatement'], statement)
+            self.assertEqual(derived['result']['contentHash'], extract(statement)['result']['contentHash'])
+            long_id = seeded['fg'].add(problem_id=project_id, author='worker-3', statement='长' * 11000, proof='Direct.')
+            for rejected in (extract(''), extract(None, 'independent_result'),
+                             extract(None, ids=roots + [seeded['root_variation']]), extract(None, ids=[long_id])):
+                self.assertEqual(rejected['error']['code'], 'invalid_request')
+
     def test_dynamic_validity_and_content_hash_stability_on_revoke(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             data_dir = Path(tmp).resolve()

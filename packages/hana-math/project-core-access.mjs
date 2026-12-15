@@ -141,8 +141,10 @@ function argumentsOf(operation, args) {
     fact_pruned_search: [['query', 'limit'], []],
     proof_artifact_extract: [['rootFactIds', 'artifactKind', 'targetStatement'], ['rootFactIds', 'artifactKind', 'targetStatement']],
     proof_artifact_check_validity: [['closureFactIds', 'factDigests'], ['closureFactIds']],
+    proof_fact_evidence: [['factId'], ['factId']],
   }[operation];
   check(Object.keys(value).every((key) => spec[0].includes(key)) && spec[1].every((key) => Object.hasOwn(value, key)), 'PROJECT_CORE_INVALID_INPUT');
+  if (operation === 'proof_fact_evidence') check(typeof value.factId === 'string' && FACT_ID_RE.test(value.factId), 'PROJECT_CORE_INVALID_INPUT');
   // Python remains the authority for the original business schemas. This boundary
   // rejects identity/path selectors without reimplementing Core's mathematical data.
   return value;

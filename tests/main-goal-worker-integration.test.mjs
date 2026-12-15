@@ -18,6 +18,8 @@ import { createContextService } from '../packages/hana-math/context-service.mjs'
 import { createProfileService } from '../packages/hana-math/profile-service.mjs';
 import { createResearchRuntime } from '../packages/hana-math/runtime/research-runtime.mjs';
 import { registerMathResearch } from '../packages/hana-math/research-tools.mjs';
+import { createHorizonArchive } from '../packages/hana-math/horizons/archive.mjs';
+import { createHorizonDialogue } from '../packages/hana-math/horizons/dialogue.mjs';
 import { AppSdkError } from '../packages/hana-math/sdk/app-contract/sdk-error.js';
 
 const APP = 'hana-math', repo = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
@@ -257,7 +259,8 @@ async function fixture(t, behavior = {}) {
     const deferHistoricalWork = behavior.deferHistoricalWork === true;
     research = await createResearchService(sdk, { contexts, profiles, createCore, sessions: createResearchSessions(sdk), literature, deferHistoricalWork });
     project = await createProjectService(sdk, { contexts, profiles, research, createCore, literature, deferHistoricalWork });
-    registration = await registerMathResearch(sdk, research, project);
+    const horizons = behavior.horizons && createHorizonDialogue({ sdk, projects: project, archive: createHorizonArchive({ dataDir }) });
+    registration = await registerMathResearch(sdk, research, project, { horizons });
   }
   await boot();
   async function dispatch(predicate) {
@@ -702,6 +705,101 @@ test('prepared tool-selection recovery does not poison Round 1 settlement or blo
   const factSubmitCalls = f.calls.core.filter(c => c.request.operation === 'fact_submit');
   assert.equal(factSubmitCalls.length, 2);
   assert.ok(factSubmitCalls.every(c => c.request.context.author === 'worker-1' && c.request.context.workerId === 'worker-1'));
+});
+
+async function pausedHorizon(t, outcome) {
+  const f = await fixture(t, { facts: true, deferHistoricalWork: true, horizons: true });
+  const p = await f.create({ maxRounds: 2, roundDelaySeconds: 0 }), { projectId, goalId } = await f.goal(p);
+  const worker = f.behavior.holdWorker = f.gate(), verifier = f.behavior.holdVerifier = f.gate();
+  const settled = deferred();
+  f.research.subscribeProjectWorkerSettlement(settled.resolve);
+  const job = good(await f.tool('math_project_main', { action: 'start', projectId }, p.ctx));
+  await f.dispatch(row => row.payload?.runId === job.runId);
+  await f.wait('worker-send');
+  assert.equal(good(await f.tool('math_goal', { action: 'pause', projectId })).state, 'paused');
+  assert.equal(f.calls.tools.some(c => c.name === 'fact_submit'), false);
+  worker.resolve();
+  await f.wait('verifier-send');
+  const status = () => f.research.projectWorkerStatus(projectId, job.runId);
+  assert.deepEqual((await status()).submissions.map(s => s.state), ['verifying']);
+
+  const archive = createHorizonArchive({ dataDir: f.dataDir });
+  const nominate = () => f.tool('math_project_main', { action: 'horizons_nominate', projectId,
+    body: 'A follow-up question from the paused round', idempotencyKey: 'paused-round' }, p.ctx);
+  let nominationId;
+  if (outcome === 'Pending') {
+    ({ nominationId } = good(await nominate()));
+    const record = await archive.read({ role: 'user' }, { action: 'get', nominationId });
+    assert.equal(record.status, 'Pending');
+    assert.equal(record.originProjectId, projectId);
+    assert.equal(record.originGoalId, goalId);
+  } else {
+    const open = fs.open, dir = path.join(f.dataDir, 'horizons');
+    let failures = 0;
+    t.mock.method(fs, 'open', async (file, flags, ...args) => {
+      if (flags === 'wx' && path.dirname(file) === dir) {
+        failures++;
+        throw Object.assign(new Error('fixture archive write failed'), { code: 'ENOSPC' });
+      }
+      return open(file, flags, ...args);
+    });
+    syncBuiltinESMExports();
+    t.after(() => { t.mock.restoreAll(); syncBuiltinESMExports(); });
+    const failed = await nominate();
+    assert.equal(failures, 1);
+    assert.equal(failed.isError, true);
+    assert.equal(failed.details.error.code, 'HORIZONS_NOMINATION_UNCONFIRMED');
+  }
+
+  const inspect = () => f.project.reconcileRuns({ projectId, mode: 'inspect' }, f.origin);
+  assert.equal((await inspect()).allSettled, false);
+  assert.equal(good(await f.tool('math_goal', { action: 'status', projectId })).state, 'paused');
+  // Release verification and let the real handoff settle before unbinding the
+  // synthetic sessions. Disposal is not a substitute for Worker completion.
+  async function finish() {
+    f.behavior.workerTurn = async (session, invoke) => {
+      assert.equal(session.turn, 2);
+      const { verifiedFactIds } = await status();
+      assert.equal(verifiedFactIds.length, 1);
+      const receipt = good(await invoke('math_worker_handoff', { status: 'completed', summary: 'Verified fixture result', fact_ids: verifiedFactIds }, session.context));
+      assert.equal(receipt.handoffRecorded, true);
+    };
+    verifier.resolve();
+    assert.equal(await deadline(settled.promise, 'Worker settlement'), projectId);
+  }
+  return { f, projectId, finish, inspect, status, archive, nominationId };
+}
+
+test('Horizons: resuming the live Main clock does not settle a verifying Worker or promote a Pending nomination', options, async t => {
+  const { f, projectId, status, inspect, archive, nominationId, finish } = await pausedHorizon(t, 'Pending');
+  assert.equal(good(await f.tool('math_goal', { action: 'resume', projectId })).state, 'active');
+  const run = await status();
+  assert.equal(run.phase, 'verifying');
+  assert.equal(run.submissions[0].state, 'verifying');
+  assert.deepEqual(run.verifiedFactIds, []);
+  assert.equal((await inspect()).allSettled, false);
+  assert.equal((await archive.read({ role: 'user' }, { action: 'get', nominationId })).status, 'Pending');
+  await finish();
+  assert.equal((await inspect()).allSettled, true);
+});
+
+for (const outcome of ['Pending', 'write failure']) test(`Horizons: paused Worker settlement and Goal recovery do not wait on nomination (${outcome})`, options, async t => {
+  const { f, projectId, finish, inspect, status, archive, nominationId } = await pausedHorizon(t, outcome);
+  await finish();
+  const run = await status();
+  assert.equal(run.state, 'finished');
+  assert.equal(run.verifiedFactIds.length, 1);
+  assert.equal(run.submissions[0].state, 'accepted');
+  assert.equal(run.submissions[0].factId, run.verifiedFactIds[0]);
+  assert.equal(run.handoff.status, 'completed');
+  assert.deepEqual(run.handoff.factIds, run.verifiedFactIds);
+  assert.equal((await inspect()).allSettled, true);
+  assert.equal(good(await f.tool('math_goal', { action: 'status', projectId })).state, 'paused');
+  await f.restart();
+  assert.equal(good(await f.tool('math_goal', { action: 'resume', projectId })).state, 'active');
+  assert.deepEqual(f.calls.abort, []);
+  const { items } = await archive.read({ role: 'user' }, { action: 'search', kind: 'nomination' });
+  assert.deepEqual(items.map(row => [row.nominationId, row.status]), outcome === 'Pending' ? [[nominationId, 'Pending']] : []);
 });
 
 for (const actor of ['creator', 'main']) test(`Worker and Verifier settle on completion; a paused Goal resumes after restart without manual cleanup (${actor})`, options, async t => {

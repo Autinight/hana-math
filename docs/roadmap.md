@@ -1,6 +1,12 @@
 # 路线图
 
-当前基线：`hana-math v1.0.34`。Main 主动停止 Worker 后，若候选尚未进入事实写入且清理已确认，系统将该候选标为中断并自动结清。重启后按需只读核对旧记录。写入结果不明或清理未确认时仍阻止结清。`doctor` 不再对整个诊断快照套用单条记录大小限制。外部助手可按停止代次和运行 ID 定向排查。
+当前开发基线：`hana-math v1.0.37`。研究视野成为第三个一级页面，可独立保存灵感和野望，查证获准的项目依据，整理候选问题。建项和启动分别授权。`fact_submit` 失败时，活动摘要不再回显原陈述。
+
+v1.0.36：精炼后的结论与原目标表述不同时，系统自动派独立 Verifier 核验新结论能否完整推出原目标。核验通过后，Refiner 自动提交审核并报告结果，无需用户确认，不自动合并或切换规范版。
+
+v1.0.35：项目已完成、只有一个结项 Fact 且尚无证明版本时，`start_refinement` 可直接提取第一份精炼基线，不设置规范版。提取单根 `goal_proof` 可传 `targetStatement: null`，由系统读取已验证的结论原文。覆盖校验与合并审批不变。
+
+v1.0.34：Main 主动停止 Worker 后，若候选尚未进入事实写入且清理已确认，系统将该候选标为中断并自动结清。重启后按需只读核对旧记录。写入结果不明或清理未确认时仍阻止结清。`doctor` 不再对整个诊断快照套用单条记录大小限制。外部助手可按停止代次和运行 ID 定向排查。
 
 v1.0.33：事实图的详情栏独立滚动，长证明不再撑高图谱。Main 按关键数学目标组织 Subgoal，不再建议每个子目标产出固定数量的 Fact。Beat 提醒 Main 集中攻坚最有希望的路线，放弃走不通的子目标以折叠关联记忆，并在剪枝前预览受影响的事实。
 
@@ -10,16 +16,11 @@ v1.0.32 起，暂停 Goal 后，已在运行的 Worker 继续工作，结束且�
 
 已落地能力（**第 10 角色精炼主编 `refiner` + `Main` 自主图运算与剪枝闭环（`fact_frontier`/`fact_closure`/`fact_diff`/`fact_prune_preview`/`fact_prune`/`fact_pruned_search`/`fact_unprune`）+ Paper Studio `authorize_proposal` 自动召唤 `refiner` + 研究看板 100% 纯只读与 `correct/wrong/pruned` 概览统计 + 全量 Agent 编排**，修复事实图 `[hidden]` 抽屉样式泄漏，补齐 `manage_proof_artifact` 与 `decide_refinement_review` 创建者专属工具；**Project Succession & Derivation v1.1 Frozen 全部收官**：Phase 1 `f79e50c`、Phase 2 `533c217`、Phase 3 `46d5cc5`、Phase 4 `93d7832` 全部独立终验冻结；Agent 接口工程重构 v1.1 Wave 1 `0ef64e7`、Wave 2 `f720878`、Wave 3A `9ff31a8` 全部收口冻结；Proof Management & Refinement v2.2 Frozen Phase 1–4、原生化零上游绑定、全角色契约精简、零报错工具归一化与 GPT 严格 Schema 兼容、`math_project_main` 最小权限隔离、`math_worker_handoff` 主动交卷秒停 + Main 三级事件唤醒、`configure_workers` 在线扩槽与自定义 `workerLabels`、Explorer 30 分钟默认超时与全视野只读参谋、10 角色 HanaAgent 专属头像、`subgoal` 动态演进与隔离下钻、Paper Studio 2.0 均已落地）。
 
-## 远期规划（待排期）
-
-| 方向 | 状态 | 核心范围 | 详细文档 |
-| --- | --- | --- | --- |
-| **数学生涯系统（含全局发现沉淀）** | **远期规划** | 跨项目长期研究脉络、独立发现沉淀与候选新课题孵化；其中 Research Horizons 已有 V1.0 Draft，未实施、未排期，与证明精炼 `Discovery Review` 及项目谱系元数据保持松耦合 | [Research Horizons 设计草案](design/research-horizons.md) |
-
 ## 已落地里程碑
 
 | 阶段 | 状态 | 核心交付 | 详细文档 |
 | --- | --- | --- | --- |
+| **研究视野（Research Horizons）** | **P0 / P1 已实现** | 独立档案、提名和更正、逐条查证、选题交接、调查、导出和备份。原生助手协作和跨页阅读等六项留待实际使用验收，不阻塞开发交付 | [设计书 V1.0](design/research-horizons.md) · [验收表](research-horizons-checklist.md) |
 | **Project Succession & Derivation（v1.1 Frozen）** | **已完成（Phase 1–4 全部签字冻结：`f79e50c` / `533c217` / `46d5cc5` / `93d7832`）** | 坚持「一项目一 Goal」与「复杂编排归 Agent、看板清爽观测」：Phase 1（`f79e50c`）完成项目分类/谱系只读兼容层与 Python Core 完整 DAG 只读基座挂载；Phase 2（`533c217`）完成单文件权威谱系指针、崩溃自愈对账、统一 `Proof Artifact -> New Project` 派生通道与 0 新 Fact 原子回退；Phase 3（`46d5cc5`）完成 `superseded` 旧代际精确只读权限矩阵、App 运行时基座三操作准入与双向基座纠错告警；Phase 4（`93d7832`）完成 `fork_project_from_proof` 窄面递归 Strict 工具、官方 Skill 契约、未启动 Goal 现役项目即时导航、同项目告警动态同步、完整 16 位只读 Fact ID 与清爽零表单看板代际收纳 | [设计方案](design/project-succession-and-derivation.md) · [施工清单](project-succession-and-derivation-checklist.md) |
 | **Agent 接口工程重构（v1.1 Frozen）** | **已完成（Wave 1–3 全部收口）** | Wave 1（P0 `0ef64e7` 冻结）完成统一历史兼容、合并预检同源、崩溃级写幂等、五分类可恢复错误与 `ActionRegistry`；Wave 2（P1 `f720878` 冻结，`v1.0.26` 已打包验证）完成 3 个窄面高层工具、短 ID/HMAC 范围绑定分页/紧凑摘要与 4 套官方专属 Skill；Wave 3A（P2 `9ff31a8` 收口）完成 8 字段白名单脱敏工具调用质量指标、单批超限即时轮转、有效事件重启回放与双只读诊断接口 | [设计方案](design/agent-interface-refactor.md) |
 | **Proof Management & Refinement（v2.2 Frozen）** | **已完成（`v1.0.19–v1.0.25`）** | Phase 1–4 全部独立验收放行：`Proof Artifact` 不可变闭包与三属性解耦、双形态导出、基于闭包的精炼分支与 Core 硬作用域隔离、联合图防环/Proof Diff/原子切版/审核快照强绑定、Paper Studio 固定 Artifact 绑定与精炼提案闭环、跨版本撤销广播、离线 `Discovery Review`、Paper 9 工具递归 Strict Schema 及历史 `goal_proof` 兼容修复 | [设计方案](design/proof-refinement.md) |

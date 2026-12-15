@@ -23,6 +23,7 @@ const LIVE = [
   'docs/design/paper-studio-2.0-methodology.md',
   'docs/design/proof-refinement.md',
   'docs/design/research-horizons.md',
+  'docs/research-horizons-checklist.md',
   'packages/hana-math/README.md',
   'engine/README.md',
   'engine/CONTRACTS.md',

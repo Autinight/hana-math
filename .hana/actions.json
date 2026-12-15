@@ -1,0 +1,25 @@
+{
+  "version": 1,
+  "actions": [
+    {
+      "id": "hana-math-isolated-core-tests",
+      "title": "在临时副本运行 Python Core 回归",
+      "run": "set -eu; d=$(mktemp -d /tmp/hana-core.XXXXXXXX); echo \"隔离目录：$d\"; mkdir \"$d/tmp\"; git archive HEAD engine | tar -x -C \"$d\"; cd \"$d\"; TMPDIR=\"$d/tmp\" PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=engine/src python3.12 -B -m unittest discover -s engine/tests",
+      "draft": false,
+      "cwd": ".",
+      "dependsOn": [],
+      "concurrent": false,
+      "timeoutSec": 180
+    },
+    {
+      "id": "hana-math-pack-mac-arm64",
+      "title": "打包并验证 macOS Apple Silicon 离线版",
+      "prompt": "将 Hana Math 当前工作树打包为下一个补丁版本的 macOS Apple Silicon 离线安装包。沿用最近验证通过的 Python 3.12.14 离线运行时和发布者 Autinight，不覆盖已有产物。按项目开发说明核对版本、执行受影响的定向回归，用官方打包器生成 ZIP；比对源码、哈希和构建清单，用隔离 Hana Host 验证成品及预览器，解压后运行 Core 自检。交付 ZIP，报告任何未通过或未验证事项。不安装、不发布、不推送、不接触真实研究数据。",
+      "draft": false,
+      "cwd": ".",
+      "dependsOn": [],
+      "concurrent": false,
+      "timeoutSec": 600
+    }
+  ]
+}

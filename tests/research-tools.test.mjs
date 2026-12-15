@@ -18,7 +18,9 @@ const TEXT = 256 * 1024, TOTAL = 1024 * 1024;
 const sha = (bytes) => createHash('sha256').update(bytes).digest('hex');
 const context = { sessionPath: '/fixture/origin-a.jsonl', messageId: null, messageText: null, callToken: 'host-token-fixture-a' };
 const other = { ...context, sessionPath: '/fixture/origin-b.jsonl', callToken: 'host-token-fixture-b' };
-const names = ['math_research', 'gm_add', 'math_worker_context', 'gm_search', 'gm_recent', 'gm_get', 'fact_graph_map', 'graph_neighbors', 'math_subgoal_read', 'math_subgoal', 'math_reference_read', 'math_explore', 'fact_submit', 'fact_search', 'fact_get', 'fact_revoke', 'search_arxiv_theorems', 'math_assign', 'math_local_memory', 'math_worker_handoff', 'math_verification_report'];
+const graphWrites = ['fact_prune', 'fact_unprune'];
+const graphReads = ['fact_closure', 'fact_diff', 'fact_prune_preview', 'fact_frontier', 'fact_pruned_search'];
+const names = ['math_research', 'gm_add', 'math_worker_context', 'gm_search', 'gm_recent', 'gm_get', 'fact_graph_map', 'graph_neighbors', 'math_subgoal_read', 'math_subgoal', 'math_reference_read', 'math_explore', 'fact_submit', 'fact_search', 'fact_get', 'fact_revoke', ...graphWrites, ...graphReads, 'search_arxiv_theorems', 'math_assign', 'math_local_memory', 'math_worker_handoff', 'math_verification_report'];
 const correct = { verification_report: { summary: 'Software fixture report', critical_errors: [], gaps: [] }, verdict: 'correct', repair_hints: '' };
 const valid = {
   math_research: { action: 'run', problem: 'Software fixture only; no mathematics.' },
@@ -26,6 +28,9 @@ const valid = {
   fact_graph_map: {}, graph_neighbors: { anchorId: FID }, math_subgoal_read: { action: 'list' }, math_subgoal: { action: 'list' }, math_reference_read: { action: 'list' }, math_explore: { action: 'list' },
   fact_submit: { statement: 'Fixture statement', proof: 'Fixture proof only' },
   fact_search: { query: '' }, fact_get: { fact_id: FID }, fact_revoke: { fact_id: FID, reason: 'Fixture reason' }, search_arxiv_theorems: { query: 'Software fixture only' },
+  fact_prune: { fact_ids: [FID], reason: 'Fixture prune', replaced_by: [PRED] }, fact_unprune: { fact_ids: [FID], reason: 'Fixture restore' },
+  fact_closure: { fact_ids: [FID] }, fact_diff: { left: [FID], right: [PRED] }, fact_prune_preview: { fact_ids: [FID] },
+  fact_frontier: { limit: 128 }, fact_pruned_search: { query: 'Fixture', limit: 50 },
   math_assign: { task: 'Fixture assignment' }, math_local_memory: { action: 'read' }, math_worker_context: { section: 'assignment' }, math_worker_handoff: { status: 'blocked', summary: 'Fixture handoff' }, math_verification_report: correct,
 };
 const request = { action: 'result', runId: RUN, factId: FID };
@@ -157,6 +162,11 @@ test('registers the exact formal tool surface with strict schemas and one-argume
   assert.deepEqual(f.tools.get('gm_get').sessionPermission, { readOnly: true });
   assert.deepEqual(f.tools.get('fact_graph_map').sessionPermission, { readOnly: true });
   assert.deepEqual(f.tools.get('graph_neighbors').sessionPermission, { readOnly: true });
+  for (const name of graphReads) assert.deepEqual(f.tools.get(name).sessionPermission, { readOnly: true }, name);
+  for (const name of graphWrites) {
+    assert.equal(Object.hasOwn(f.tools.get(name), 'sessionPermission'), false, name);
+    assert.deepEqual(f.tools.get(name).parameters.required, ['fact_ids', 'reason'], name);
+  }
   assert.equal(Object.hasOwn(f.tools.get('math_subgoal'), 'sessionPermission'), false);
   const lookup = f.tools.get('fact_get');
   assert.deepEqual(lookup.parameters, { type: 'object', additionalProperties: false, properties: {
@@ -815,7 +825,8 @@ test('proof export works with Node filesystem grants limited to the module files
     console.log(JSON.stringify(await control.execute({...${JSON.stringify(request)},context:${JSON.stringify(context)}})));
     await registration.dispose();`;
   const { stdout } = await promisify(execFile)(process.execPath, ['--permission', `--allow-fs-read=${fileURLToPath(moduleUrl)}`, `--allow-fs-read=${fileURLToPath(storeUrl)}`, `--allow-fs-read=${fileURLToPath(runtimeUrl)}`, `--allow-fs-read=${fileURLToPath(pythonLaunchUrl)}`, `--allow-fs-read=${fileURLToPath(ownerUrl)}`, `--allow-fs-read=${fileURLToPath(exchangeUrl)}`, `--allow-fs-read=${fileURLToPath(deliveryProofUrl)}`, `--allow-fs-read=${fileURLToPath(policyUrl)}`, `--allow-fs-read=${fileURLToPath(workersUrl)}`, `--allow-fs-read=${fileURLToPath(pageUrl)}`, `--allow-fs-read=${fileURLToPath(selectionUrl)}`, `--allow-fs-read=${fileURLToPath(operatorUrl)}`, `--allow-fs-read=${fileURLToPath(errorCatalogUrl)}`, `--allow-fs-read=${fileURLToPath(actionRegistryUrl)}`,
-    ...['worker-context.mjs', 'project-references.mjs', 'explorer-service.mjs', 'session-naming.mjs', 'tool-normalizer.mjs', 'native-literature.mjs', 'project-core-access.mjs', 'project-graph.mjs', 'paper-studio/project-read-query.mjs'].map(name => `--allow-fs-read=${fileURLToPath(new URL(name, moduleUrl))}`),
+    ...['worker-context.mjs', 'project-references.mjs', 'explorer-service.mjs', 'session-naming.mjs', 'tool-normalizer.mjs', 'native-literature.mjs', 'project-core-access.mjs', 'project-graph.mjs', 'paper-studio/project-read-query.mjs',
+      'data-compat.mjs', 'refiner-session.mjs', 'research-session-info.mjs', 'prepared-tool-selection.mjs'].map(name => `--allow-fs-read=${fileURLToPath(new URL(name, moduleUrl))}`),
     `--allow-fs-read=${f.dataDir}`, `--allow-fs-write=${f.dataDir}`, '--input-type=module', '-e', source], { timeout: 20000 });
   const reply = JSON.parse(stdout); assert.equal(reply.isError, false); assert.equal(reply.details.fileId, 'permission-fixture');
   assert.equal(reply.details.sha256, sha(Buffer.from(f.value.fact.markdown)));
@@ -904,12 +915,12 @@ test('math_goal registers strict action shapes and forwards the genuine context 
   assert.equal(f.calls.length, before);
   const goal = f.tools.get('math_goal'); assert.equal(goal.parameters.additionalProperties, false);
   assert.deepEqual(goal.parameters.properties.action.enum, ['start', 'resume', 'status', 'pause', 'stop', 'acknowledge', 'wait', 'continue_work', 'complete']);
-  assert.match(goal.description, /existing workers continue/); assert.match(goal.description, /operator authorization/);
+  assert.match(goal.description, /Pause keeps workers running; stop\/complete stop workers/);
+  assert.match(goal.description, /start: creator-only with authorized:true; resume\/status\/pause\/stop: creator or bound main/);
   assert.deepEqual(goal.parameters.properties.maxAutomaticContinues, { type: 'integer', minimum: 0, maximum: Number.MAX_SAFE_INTEGER });
   assert.equal(goal.parameters.required.includes('maxAutomaticContinues'), false);
-  assert.match(goal.description, /reservations, not model calls/); assert.match(goal.description, /Deadline reviews do not consume/);
-  assert.match(goal.description, /complete checks fact existence, not target coverage/);
-  assert.match(goal.description, /does not perform creator-only math_project finalize/);
+  assert.match(goal.description, /maxAutomaticContinues \(0=unlimited\) counts reservations; deadline reviews do not/);
+  assert.match(goal.description, /complete checks fact existence only, not creator-only finalize/);
   assert.equal((await fixture(t)).tools.has('math_goal'), false);
 });
 
@@ -949,7 +960,8 @@ test('only math_goal wait projects a validated same-epoch pending review and fix
   assert.equal(Object.hasOwn((await f.execute('gm_add', valid.gm_add)).details.error, 'pendingReview'), false);
   const before = f.calls.length;
   assert.equal(Object.hasOwn((await f.execute('math_goal', { action: 'wait', ...identity, generation: 0 })).details.error, 'pendingReview'), false);
-  assert.equal(f.calls.length, before); assert.match(f.tools.get('math_goal').description, /wait only when no review is pending/);
+  assert.equal(f.calls.length, before);
+  assert.match(f.tools.get('math_goal').description, /Acknowledge due reviews with exact goalId\/generation\/controlAt\/auditAt; wait only with no pending review/);
 });
 
 test('pending-review projection rejects malformed values, identity mismatch, accessors and proxies without touching private data', async t => {
@@ -996,7 +1008,7 @@ test('project policy and force schemas opt in explicitly without changing legacy
   assert.match(f.tools.get('math_project').description, /Do NOT call math_assign, math_project worker_models, or math_project start from the creator chat/);
   assert.match(f.tools.get('math_project').description, /startGoal:false/);
   assert.match(f.tools.get('math_project').parameters.properties.operatorProfile.description, /per-worker model\/thinkingLevel preferences/);
-  assert.match(f.tools.get('math_goal').description, /Prerequisite for start:.*state="ready"/);
+  assert.match(f.tools.get('math_goal').description, /math_project create auto-starts Goal unless startGoal:false; start requires setup state="ready"/);
   assert.equal((await f.execute('math_project', { action: 'create', problem: 'opaque idle', startGoal: false })).isError, false);
   assert.deepEqual(f.calls.at(-1).args, { problem: 'opaque idle', startGoal: false });
   assert.equal((await f.execute('math_project', { action: 'create', problem: 'opaque bad', startGoal: 'false' })).isError, true);
@@ -1065,6 +1077,7 @@ test('optional projects register English strict tools without changing the legac
   assert.equal(project.execute.length, 1); assert.equal(project.parameters.additionalProperties, false);
   assert.deepEqual(project.parameters.properties.action.enum, ['operator_read', 'operator_save', 'ipc_usage', 'set_max_rounds', 'configure_workers', 'attach_reference', 'detach_reference', 'create', 'resume_setup', 'list', 'status', 'start', 'stop', 'result', 'graph', 'dashboard_snapshot', 'dashboard_overview', 'dashboard_follow', 'dashboard_unfollow', 'worker_models', 'doctor', 'recheck', 'reconcile_runs', 'verification_reads', 'finalize', 'summary', 'summary_status', 'summary_result', 'summary_stop']);
   assert.deepEqual(project.parameters.required, ['action']);
+  assert.deepEqual(f.tools.get('math_project_main').parameters.properties.action.enum, ['status', 'start', 'stop', 'worker_models', 'doctor', 'result', 'horizons_search', 'horizons_nominate', 'horizons_reviews', 'horizons_reply']);
   assert.equal(project.parameters.properties.problem.type, 'string'); assert.equal(project.parameters.properties.projectId.type, 'string');
   for (const [name, tool] of f.tools) assert.equal(Object.hasOwn(tool.parameters, 'oneOf'), false, name);
   assert.deepEqual(f.tools.get('math_assign').parameters.required, ['task']);
@@ -1232,7 +1245,7 @@ test('project controls reject unknown, identity and cross-action fields before r
   assert.equal((await f.execute('math_project', { action: 'start', projectId: PROJECT, timeoutSeconds: 900 })).isError, false);
 });
 
-test('async handles routes only assignment and the original five main tools; every business call is forwarded', async (t) => {
+test('async handles routes assignment and Main tools, including graph reads and writes; every business call is forwarded', async (t) => {
   const f = await fixture(t, { nativeProjects: true }), gate = deferred(); t.after(() => gate.resolve());
   f.controls.routeGate = gate.promise;
   const assignment = { task: '  Original assignment\r\n', workerId: 'worker-7' };
@@ -1240,7 +1253,7 @@ test('async handles routes only assignment and the original five main tools; eve
   await until(() => f.calls.length === 1); assert.equal(f.calls[0].method, 'project.handles');
   gate.resolve(); assert.equal((await pending).isError, false);
   assert.equal(f.calls[1].method, 'project.assign'); assert.deepEqual(f.calls[1].args, assignment); assert.equal(f.calls[1].context, context);
-  for (const name of ['gm_add', 'gm_search', 'gm_recent', 'gm_get', 'fact_graph_map', 'graph_neighbors', 'math_subgoal', 'fact_search', 'fact_get', 'fact_revoke', 'search_arxiv_theorems']) {
+  for (const name of ['gm_add', 'gm_search', 'gm_recent', 'gm_get', 'fact_graph_map', 'graph_neighbors', 'math_subgoal', 'fact_search', 'fact_get', 'fact_revoke', ...graphWrites, ...graphReads, 'search_arxiv_theorems']) {
     const before = f.calls.length; assert.equal((await f.execute(name, valid[name])).isError, false);
     assert.deepEqual(f.calls.slice(before).map((call) => call.method), ['project.handles', `project.${name}`]);
     assert.deepEqual(f.calls.at(-1).args, valid[name]); assert.equal(f.calls.at(-1).context, context);

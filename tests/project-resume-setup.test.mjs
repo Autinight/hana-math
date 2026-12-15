@@ -97,8 +97,8 @@ async function allFiles(base, relative = '') {
   return files;
 }
 
-test('registered resume_setup restores only the original seven-worker project/Main and preserves the exact normal kickoff and failed task', async t => {
-  const projectInput = { ...input, workers: 7 };
+test('registered resume_setup restores only the original seven-worker project/Main and preserves the exact normal kickoff and failed task without approving a Horizons handoff', async t => {
+  const projectInput = { ...input, workers: 7, startGoal: true };
   const normal = await fixture(t); const healthy = await normal.create(projectInput);
   const h = await failedSetup(t, { failReadback: true, deferredOpen: true, projectInput });
   const { f, projectId, taskId, original } = h;
@@ -126,7 +126,7 @@ test('registered resume_setup restores only the original seven-worker project/Ma
   assert.equal(f.calls.sends.length, 1);
   assert.equal(f.calls.sends[0].sessionId, original.main.sessionId);
   assert.equal(stripGoal(f.calls.sends[0].text), stripGoal(normal.calls.sends[0].text.replaceAll(healthy.projectId, projectId)));
-  assert.match(f.calls.sends[0].text, /\nActive Goal goal-[a-f0-9-]+, generation 1\./);
+  assert.match(f.calls.sends[0].text, /\nActive Goal goal-[a-f0-9-]+ \(gen 1\) \| due: control=\d+, audit=\d+\. Create subgoals, assign\/start workers, and acknowledge exact due points via math_goal_main\.$/);
   assert.equal(h.sets.length, 1); assert.equal(h.sets[0].sessionId, original.main.sessionId);
   assert.equal(f.calls.sessions.length, 1); assert.equal(f.calls.tasks.length, 1); assert.equal(f.calls.schedules.length, 2);
   assert.deepEqual(f.calls.starts, []); assert.deepEqual(f.calls.core, []);
@@ -138,6 +138,7 @@ test('registered resume_setup restores only the original seven-worker project/Ma
   assert.deepEqual(saved.main.model, original.main.model); assert.equal(saved.main.sessionPath, original.main.sessionPath);
   const current = await f.service.status(projectId, origin);
   assert.equal(current.setupRecovery.originalTaskStatus, 'failed'); assert.equal(current.state, 'ready');
+  await assert.rejects(f.service.horizonReceipt(projectId, origin), { code: 'PROJECT_TASK_UNCONFIRMED' });
   assert.deepEqual(current.workers.map(w => w.workerId), Array.from({ length: 7 }, (_, i) => `worker-${i + 1}`));
   assert.equal(Object.hasOwn(saved, 'workspaceFollow'), false);
   assert.deepEqual(JSON.parse(await fs.readFile(h.fence)), { projectId, taskId, sessionId: original.main.sessionId });
@@ -211,9 +212,22 @@ function dashboardRoute(service) {
   };
 }
 
-test('creator Goal start follows a recovered project on the dashboard', async t => {
-  const h = await failedSetup(t, { projectInput: { ...input, startGoal: false } }), { f, projectId } = h;
+test('creator Goal start follows a recovered project on the dashboard after a ready Horizons receipt', async t => {
+  const h = await failedSetup(t, { projectInput: { ...input, startGoal: false } }), { f, projectId, taskId } = h;
+  const originalTask = structuredClone(f.tasks.get(taskId));
+  const failed = await f.service.horizonReceipt(projectId, origin);
+  assert.partialDeepStrictEqual(failed, { projectId, taskId, state: 'unconfirmed', startGoal: false, startup: { state: 'not-sent' } });
   await h.resume(); await h.reopen();
+  const recovered = await h.disk();
+  assert.partialDeepStrictEqual(recovered, { state: 'ready', startup: { state: 'skipped' },
+    setupRecovery: { state: 'accepted', original: { taskStatus: 'failed' } } });
+  assert.equal(f.tasks.get(taskId).status, 'failed');
+  assert.deepEqual(await f.service.horizonReceipt(projectId, origin), {
+    ...failed, state: 'ready', startup: { state: 'skipped' }, goalState: 'unmanaged',
+  });
+  assert.deepEqual(await h.disk(), recovered);
+  assert.deepEqual(f.tasks.get(taskId), originalTask);
+  assert.equal(f.calls.sends.length, 0);
   assert.equal((await f.service.goal('start', { projectId, authorized: true }, origin)).state, 'active');
   const api = dashboardRoute(f.service);
   const current = await api();
@@ -223,12 +237,16 @@ test('creator Goal start follows a recovered project on the dashboard', async t 
   assert.deepEqual(f.calls.factories, []);
 });
 
-test('a recovered worker is tracked on the dashboard; archive, generation and revocation survive reopen', {
+test('a recovered worker is tracked on the dashboard after startGoal:false; archive, generation and revocation survive reopen', {
   skip: process.platform !== 'darwin' || process.arch !== 'arm64', timeout: 20000,
 }, async t => {
   const h = await failedSetup(t, { projectInput: { ...input, startGoal: false } }), { f, projectId, taskId } = h;
   const originalTask = structuredClone(f.tasks.get(taskId)), main = { callToken: 'fixture-Main', sessionPath: h.original.main.sessionPath };
-  await h.resume(); await f.service.dispose();
+  await h.resume();
+  assert.partialDeepStrictEqual(await f.service.horizonReceipt(projectId, origin), {
+    projectId, taskId, state: 'ready', startGoal: false, startup: { state: 'skipped' }, goalState: 'unmanaged',
+  });
+  await f.service.dispose();
   const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'math-recovered-dashboard-package-')));
   t.after(() => fs.rm(root, { recursive: true, force: true }));
   for (const [name, content] of Object.entries({

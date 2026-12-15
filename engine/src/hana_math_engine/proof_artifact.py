@@ -267,46 +267,27 @@ def _dedupe_external_refs(facts: Sequence[Dict[str, Any]]) -> List[Dict[str, Any
     return [item for _, item in ordered]
 
 
-def extract_closure(
+def _read_verified_closure(
     shared_root: Path,
+    roots: Sequence[str],
+    reader: Callable[[Path], bytes],
     *,
-    project_id: str,
-    root_fact_ids: Sequence[str],
-    artifact_kind: str,
-    target_statement: str,
-    read_file_bytes: Optional[Callable[[Path], bytes]] = None,
-) -> Dict[str, Any]:
-    """Deterministically extract ``Cl_V(R_V)`` over real verified predecessors.
-
-    Faithfully includes every declared predecessor of every reached fact without
-    semantic pruning. Rejects missing facts, revoked facts, tampered fact IDs,
-    and cyclic dependencies.
-    """
-    reader = read_file_bytes or _default_read_bytes
-    _require(artifact_kind in ARTIFACT_KINDS, 'invalid_request',
-             'artifactKind must be goal_proof or independent_result')
-    _require(isinstance(target_statement, str) and bool(target_statement.strip())
-             and len(target_statement.encode('utf-8')) <= MAX_TARGET_STATEMENT_BYTES
-             and '\x00' not in target_statement,
-             'invalid_request', 'targetStatement must be non-empty UTF-8 within 32 KiB')
-    _require(isinstance(root_fact_ids, (list, tuple)) and 1 <= len(root_fact_ids) <= MAX_ROOT_FACTS,
-             'invalid_request', f'rootFactIds must contain 1..{MAX_ROOT_FACTS} unique 16hex IDs')
-
-    roots: List[str] = []
-    seen_roots: Set[str] = set()
-    for fid in root_fact_ids:
-        _require(isinstance(fid, str) and _FID_RE.fullmatch(fid) is not None,
-                 'invalid_request', f'invalid root factId: {fid}')
-        _require(fid not in seen_roots, 'invalid_request', f'duplicate root factId: {fid}')
-        seen_roots.add(fid)
-        roots.append(fid)
-
-    facts_dir = shared_root / 'fact_graph' / 'facts'
-    revoked_dir = shared_root / 'fact_graph' / '_revoked'
-    seed_hashes = _load_seed_hashes(shared_root, reader)
-    invalidated_seeds = _load_invalidated_seeds(shared_root, reader)
+    for_evidence: bool,
+) -> Dict[str, Dict[str, Any]]:
+    """Verify every reachable fact; only evidence reads can follow archived facts."""
+    graph = shared_root / 'fact_graph'
+    if for_evidence:
+        # Evidence must fail closed on malformed seed metadata, not treat it as absent.
+        try:
+            store = _subproject.load_seeds(shared_root, read_file_bytes=reader)
+        except _subproject.SubprojectError as error:
+            raise ProofArtifactError(error.code, 'invalid seed metadata') from None
+        seed_hashes = {fid: rec['mountedSha256'] for fid, rec in store['seeds'].items()}
+        invalidated_seeds = store.get('invalidated', {})
+    else:
+        seed_hashes = _load_seed_hashes(shared_root, reader)
+        invalidated_seeds = _load_invalidated_seeds(shared_root, reader)
     parsed_by_id: Dict[str, Dict[str, Any]] = {}
-    digest_by_id: Dict[str, str] = {}
 
     # 3-color DFS (0=unvisited, 1=visiting, 2=done) detects cycles & visits closure faithfully.
     color: Dict[str, int] = {}
@@ -320,14 +301,16 @@ def extract_closure(
         color[fid] = 1
 
         if fid in invalidated_seeds:
-            raise ProofArtifactError('seed_invalidated',
-                                     f'seed fact {fid} is locally invalidated: {invalidated_seeds[fid]}')
-        revoked_path = revoked_dir / f'{fid}.md'
-        fact_path = facts_dir / f'{fid}.md'
-        if revoked_path.exists() and not fact_path.exists():
+            reason = '' if for_evidence else f': {invalidated_seeds[fid]}'
+            raise ProofArtifactError('seed_invalidated', f'seed fact {fid} is locally invalidated{reason}')
+        fact_path = graph / 'facts' / f'{fid}.md'
+        active = fact_path.exists()
+        if (for_evidence or not active) and (graph / '_revoked' / f'{fid}.md').exists():
             raise ProofArtifactError('fact_revoked', f'fact {fid} has been revoked')
-        if not fact_path.exists():
-            raise ProofArtifactError('fact_missing', f'fact {fid} not found in fact_graph')
+        if not active:
+            fact_path = graph / '_pruned' / f'{fid}.md'
+            if not for_evidence or not fact_path.exists():
+                raise ProofArtifactError('fact_missing', f'fact {fid} not found in fact_graph')
 
         raw_bytes = reader(fact_path)
         sha = _sha256_bytes(raw_bytes)
@@ -352,8 +335,9 @@ def extract_closure(
             _require(expected_id == fid, 'fact_tampered',
                      f'fact {fid} content hash mismatch (expected {expected_id})')
 
+        parsed['sha256'] = sha
+        parsed['pruned'] = not active
         parsed_by_id[fid] = parsed
-        digest_by_id[fid] = sha
         _require(len(parsed_by_id) <= MAX_CLOSURE_FACTS, 'closure_too_large',
                  f'proof closure exceeds maximum of {MAX_CLOSURE_FACTS} facts')
 
@@ -363,7 +347,12 @@ def extract_closure(
 
     for root_id in roots:
         visit(root_id)
+    return parsed_by_id
 
+
+def _order_closure(
+    parsed_by_id: Dict[str, Dict[str, Any]],
+) -> Tuple[List[str], List[Dict[str, str]], Dict[str, int]]:
     # Canonical topological order (Kahn's algorithm with min-heap by fact_id: axioms first, roots last).
     in_degree: Dict[str, int] = {fid: 0 for fid in parsed_by_id}
     dependents: Dict[str, List[str]] = {fid: [] for fid in parsed_by_id}
@@ -394,7 +383,76 @@ def extract_closure(
                 heapq.heappush(heap, dep)
 
     _require(len(topo_order) == len(parsed_by_id), 'dependency_cycle', 'cyclic dependency detected in closure')
+    return topo_order, edges, depth_by_id
 
+
+def proof_fact_evidence(
+    shared_root: Path,
+    *,
+    project_id: str,
+    fact_id: str,
+    read_file_bytes: Optional[Callable[[Path], bytes]] = None,
+) -> Dict[str, Any]:
+    """Read a single claim and its verified dependency digests without building an artifact."""
+    _require(isinstance(fact_id, str) and _FID_RE.fullmatch(fact_id) is not None,
+             'invalid_request', 'invalid factId')
+    facts = _read_verified_closure(shared_root, [fact_id], read_file_bytes or _default_read_bytes,
+                                   for_evidence=True)
+    order, _, _ = _order_closure(facts)
+    root = facts[fact_id]
+    return {
+        'projectId': project_id,
+        'factId': fact_id,
+        'statement': root['statement'],
+        'predecessors': root['predecessors'],
+        'sha256': root['sha256'],
+        'pruned': root['pruned'],
+        'proofManifest': {
+            'closureFactIds': order,
+            'factDigests': {fid: facts[fid]['sha256'] for fid in order},
+        },
+    }
+
+
+def extract_closure(
+    shared_root: Path,
+    *,
+    project_id: str,
+    root_fact_ids: Sequence[str],
+    artifact_kind: str,
+    target_statement: Optional[str],
+    read_file_bytes: Optional[Callable[[Path], bytes]] = None,
+) -> Dict[str, Any]:
+    """Deterministically extract ``Cl_V(R_V)`` over real verified predecessors.
+
+    Faithfully includes every declared predecessor of every reached fact without
+    semantic pruning. Rejects missing facts, revoked facts, tampered fact IDs,
+    and cyclic dependencies.
+    """
+    reader = read_file_bytes or _default_read_bytes
+    _require(artifact_kind in ARTIFACT_KINDS, 'invalid_request',
+             'artifactKind must be goal_proof or independent_result')
+    _require(isinstance(root_fact_ids, (list, tuple)) and 1 <= len(root_fact_ids) <= MAX_ROOT_FACTS,
+             'invalid_request', f'rootFactIds must contain 1..{MAX_ROOT_FACTS} unique 16hex IDs')
+
+    roots: List[str] = []
+    seen_roots: Set[str] = set()
+    for fid in root_fact_ids:
+        _require(isinstance(fid, str) and _FID_RE.fullmatch(fid) is not None,
+                 'invalid_request', f'invalid root factId: {fid}')
+        _require(fid not in seen_roots, 'invalid_request', f'duplicate root factId: {fid}')
+        seen_roots.add(fid)
+        roots.append(fid)
+
+    parsed_by_id = _read_verified_closure(shared_root, roots, reader, for_evidence=False)
+    if target_statement is None and artifact_kind == 'goal_proof' and len(roots) == 1:
+        target_statement = parsed_by_id[roots[0]]['statement']
+    _require(isinstance(target_statement, str) and bool(target_statement.strip())
+             and len(target_statement.encode('utf-8')) <= MAX_TARGET_STATEMENT_BYTES
+             and '\x00' not in target_statement,
+             'invalid_request', 'targetStatement must be non-empty UTF-8 within 32 KiB')
+
+    topo_order, edges, depth_by_id = _order_closure(parsed_by_id)
     # Collect definitions introduced by facts in the closure (preferring closure fact declarations,
     # supplemented by project glossary for matching keys).
     project_glossary = _load_project_glossary(shared_root, reader)
@@ -420,7 +478,7 @@ def extract_closure(
             'intuition': p['intuition'],
             'glossaryIntroduces': dict(sorted(p['glossary_introduces'].items())),
             'externalRefs': list(p['external_refs']),
-            'sha256': digest_by_id[fid],
+            'sha256': p['sha256'],
             'depth': depth_by_id[fid],
         })
 
@@ -444,7 +502,7 @@ def extract_closure(
         'proofManifest': {
             'rootFactIds': roots,
             'closureFactIds': topo_order,
-            'factDigests': {fid: digest_by_id[fid] for fid in topo_order},
+            'factDigests': {fid: parsed_by_id[fid]['sha256'] for fid in topo_order},
             'factCount': len(topo_order),
             'edgeCount': len(edges),
             'maxDepth': max_depth,

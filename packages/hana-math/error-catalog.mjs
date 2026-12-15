@@ -241,6 +241,12 @@ export function classifyToolError(code, { cause = null, args = null, toolName = 
         },
         ...(details ? { details } : {}),
       };
+    case 'REFINEMENT_COVERAGE_EXPIRED':
+      return {
+        category: 'recoverable_state',
+        retryable: false,
+        message: 'Coverage credential expired. Have the Refiner resubmit the same candidate with submit_refinement_review; no need to rerun refinement. Report the new review without merging.',
+      };
     case 'REFINEMENT_REVIEW_STALE':
       return {
         category: 'recoverable_state',
@@ -433,7 +439,7 @@ export function classifyToolError(code, { cause = null, args = null, toolName = 
       };
     case 'PROOF_TARGET_COVERAGE_INCOMPLETE':
       return {
-        category: 'user_decision_required',
+        category: branchId && taskId ? 'recoverable_state' : 'user_decision_required',
         retryable: false,
         message: 'Multiple candidate root facts exist without a unique strict match to targetStatement (or concludingFactId is missing). Pass concludingFactId explicitly from the candidate roots.',
         recovery: {
@@ -446,9 +452,9 @@ export function classifyToolError(code, { cause = null, args = null, toolName = 
       };
     case 'PROOF_TARGET_COVERAGE_UNVERIFIED':
       return {
-        category: 'user_decision_required',
+        category: branchId && taskId ? 'recoverable_state' : 'user_decision_required',
         retryable: false,
-        message: 'Candidate concluding fact does not strictly match the original Goal statement and lacks a Verifier coverage attestation. Verify a concluding fact matching the Goal or extract as independent_result.',
+        message: 'Keep the original Goal unchanged. Submit a verified concluding fact that implies the entire Goal, or extract an independent_result. Human approval cannot establish coverage.',
         ...(details ? { details } : {}),
       };
     case 'PROOF_RESTORE_CONFIRMATION_REQUIRED':

@@ -14,6 +14,7 @@ import { randomUUID } from 'node:crypto';
 import { promisify } from 'node:util';
 import { fileURLToPath } from 'node:url';
 import { createProfileService } from '../packages/hana-math/profile-service.mjs';
+import { createResearchService } from '../packages/hana-math/research-service.mjs';
 import { REFINER_APP_TOOLS } from '../packages/hana-math/refiner-session.mjs';
 import { researchToolNames, REFINEMENT_STRIPPED_WORKER_TOOLS } from '../packages/hana-math/research-bindings.mjs';
 import { registerMathResearch } from '../packages/hana-math/research-tools.mjs';
@@ -141,9 +142,10 @@ test('profiles.ensureRefinerProfile auto-provisions from main when preset and pr
   assert.deepEqual(custom.model, { provider: 'openai', id: 'gpt-5' });
 });
 
-test('Main atomic fact_prune/unprune, Refiner exclusive refinement tasks, and Paper Studio authorize_proposal -> Refiner', async (t) => {
+async function realCoreFixture(t, options = {}) {
   let activeDataDir = null;
   const f = await fixture(t, {
+    ...options,
     createCore: () => ({
       async call(binding, operation, args) {
         return dispatchRealCore(activeDataDir, {
@@ -159,7 +161,286 @@ test('Main atomic fact_prune/unprune, Refiner exclusive refinement tasks, and Pa
     }),
   });
   activeDataDir = f.dataDir;
+  return f;
+}
 
+async function completedWorkflow(t, multiple = false) {
+  const f = await realCoreFixture(t, { deferHistoricalWork: true });
+  const { projectId, context } = await f.create({ problem: 'Prove the synthetic bound.' });
+  const statement = '定理 T. For every x,\n  $x^2 \\ge 0$.';
+  const root = await seedVerifiedFact(f.dataDir, projectId, { statement, proof: 'The product of two real numbers of the same sign is nonnegative.' });
+  const factIds = [root];
+  if (multiple) factIds.push(await seedVerifiedFact(f.dataDir, projectId, { statement: 'The bound is sharp at zero.', proof: 'Substituting zero makes both sides equal to zero.' }));
+  const { goalId, generation } = await f.service.goal('status', { projectId }, origin);
+  const completed = await f.service.mainGoal('complete', { projectId, goalId, generation, factIds }, context);
+  assert.equal(completed.state, 'completed');
+  const tools = new Map();
+  t.after(await registerWorkflowTools({ dataDir: f.dataDir, tools: {
+    async register(def) { tools.set(def.name, def); return () => tools.delete(def.name); },
+  } }, { projects: f.service, papers: { create: () => assert.fail('A non-canonical baseline cannot implicitly start a paper') } }));
+  const start = (overrides = {}) => tools.get('start_refinement').execute({
+    projectId, baseArtifactId: null, objective: 'Shorten the proof', workerTask: null,
+    type: null, idempotencyKey: 'start-once', detail: 'summary', context: origin, ...overrides,
+  });
+  return { f, projectId, context, root, statement, start, tools };
+}
+
+async function coverageWorkflow(t, turn) {
+  const base = await completedWorkflow(t);
+  const { f, start, projectId, tools } = base;
+  const { branchId, taskId, refinerSessionPath, refinerSessionId } = (await start({ detail: 'full' })).details;
+  const context = { sessionId: refinerSessionId, sessionPath: refinerSessionPath, callToken: 'coverage-refiner-call' };
+  const candidate = await seedVerifiedFact(f.dataDir, projectId, {
+    statement: 'Every real square is nonnegative, with equality only at zero.', proof: 'Split into the positive, negative and zero cases.',
+  });
+  await f.service.proofRefinement.recordBranchFact({ projectId, branchId, taskId, factId: candidate });
+  const selection = { role: 'verifier', source: 'saved-role', agentId: 'saved-verifier', model: { provider: 'fixture-provider', id: 'fixture-model' } };
+  f.agents.push({ ...f.agents[0], id: selection.agentId, plugin: { ...f.agents[0].plugin, roleId: 'verifier' } });
+  const starts = [], receipts = new Map();
+  const create = f.sdk.tasks.create;
+  f.sdk.tasks.create = async input => {
+    if (input.metadata?.role !== 'goal-coverage') return create(input);
+    assert.equal(input.scope, 'session'); assert.equal(input.delivery, 'next-step'); assert.equal(input.callToken, context.callToken);
+    const id = 'coverage-task-' + receipts.size;
+    const row = { taskId: id, scope: input.scope, delivery: input.delivery, metadata: input.metadata, pluginId: 'hana-math',
+      parentSessionId: refinerSessionId, parentSessionPath: refinerSessionPath, status: 'pending' };
+    f.tasks.set(id, row); receipts.set(id, Promise.withResolvers()); return structuredClone(row);
+  };
+  for (const name of ['complete', 'fail']) {
+    const finish = f.sdk.tasks[name];
+    f.sdk.tasks[name] = async (id, result) => {
+      const row = await finish(id, result); receipts.get(id)?.resolve(row); return row;
+    };
+  }
+  const research = await createResearchService({ ...f.sdk, tasks: { ...f.sdk.tasks, list: async () => [], listSchedules: async () => [], getDelivery: async () => ({}) } }, {
+    contexts: f.contexts, profiles: { getRoleModel: async role => { assert.equal(role, 'verifier'); return selection; } },
+    createCore: () => assert.fail('coverage must not submit facts'), literature: { search: () => assert.fail() }, deferHistoricalWork: true,
+    sessions: { start(input) {
+      starts.push(input);
+      const sessionId = 'coverage-verifier-' + starts.length, sessionPath = '/fixture/' + sessionId + '.jsonl';
+      f.host.set(sessionPath, { sessionId, path: sessionPath, agentId: selection.agentId, namespace: 'app', ownerPluginId: 'hana-math',
+        visibility: 'plugin_private', lifecycle: 'active', cwd: input.cwd, kind: input.kind });
+      const caller = { sessionPath, callToken: 'coverage-report-call' };
+      const done = Promise.resolve().then(async () => {
+        await input.onBound({ ...selection, sessionId, sessionPath, cwd: input.cwd });
+        const submit = () => research.invoke('math_verification_report', { verdict: 'correct', repair_hints: '',
+          verification_report: { summary: 'Drop the equality characterization to obtain the bound.', critical_errors: [], gaps: [] } }, caller);
+        if (turn) await turn({ submit, input, research, caller }); else await submit();
+        return { sessionId, state: 'completed', modelStopReason: 'stop', roundEnded: true, finalText: 'Report submitted.' };
+      });
+      return { done, snapshot: () => ({ sessionId }), stop: async () => ({ sessionId, state: 'stopped' }) };
+    } },
+  });
+  t.after(() => research.dispose());
+  f.research.verifyGoalCoverage = research.verifyGoalCoverage;
+  const submit = (factId = candidate) => tools.get('submit_refinement_review').execute({
+    projectId, branchId, taskId, candidateRootFactIds: [factId], concludingFactId: factId, replacementMap: null, detail: 'full', context,
+  }).then(r => r.details);
+  const merge = ({ reviewId, reviewDigest }, confirm = true) => tools.get('decide_refinement_review').execute({
+    projectId, taskId, decision: 'merge_promote', reviewId, reviewDigest, promoteCanonical: true, confirm, reason: null, detail: 'full', context: origin,
+  }).then(r => r.details);
+  return { ...base, candidate, branchId, taskId, submit, merge, starts, receipts, research };
+}
+
+test('coverage: public submission waits for bound verifier before creator promotion', { timeout: 30000 }, async t => {
+  const gate = Promise.withResolvers();
+  const { submit, merge, projectId, taskId, root, statement, candidate, starts, receipts, f, research } = await coverageWorkflow(t,
+    async ({ submit }) => { await gate.promise; await submit(); });
+  const pending = await submit();
+  assert.equal(pending.status, 'verifying_coverage', JSON.stringify(pending.error));
+  assert.equal(pending.pending, true); assert.equal(pending.requiresUserApproval, false);
+  assert.equal(pending.taskId, taskId); assert.notEqual(pending.coverageTaskId, taskId); assert.equal(pending.reviewId, undefined);
+  assert.equal((await submit()).coverageTaskId, pending.coverageTaskId);
+  assert.equal(receipts.size, 1);
+  gate.resolve();
+  const row = await receipts.get(pending.coverageTaskId).promise;
+  assert.equal(row.status, 'completed', row.error);
+  assert.equal(row.result.status, 'review_ready'); assert.equal(row.result.requiresUserApproval, false);
+  assert.equal(row.result.mergeRequiresUserApproval, true);
+  assert.ok(row.result.metrics); assert.equal(typeof row.result.prunedCount, 'number');
+  assert.equal(starts.length, 1); assert.deepEqual(starts[0].toolNames, ['read', 'math_verification_report']);
+  const read = file => fs.readFile(path.join(starts[0].cwd, file), 'utf8');
+  assert.equal(await read('STATEMENT.md'), statement); assert.match(await read('PROOF.md'), /Every real square/);
+  const index = JSON.parse(await read('DEFINITIONS.json'));
+  assert.deepEqual(index.base.facts, [{ factId: root, statement }]); assert.ok(index.base.definitions && index.candidate.definitions);
+  assert.equal(index.candidate.facts[0].factId, candidate);
+  assert.doesNotMatch(JSON.stringify([starts[0].prompt, index, await read('PROOF.md')]), /product of two real numbers|Prove the synthetic bound/);
+  await assert.rejects(read('PROBLEM.md'), { code: 'ENOENT' });
+  assert.equal(research.handlesSession('/fixture/coverage-verifier-1.jsonl'), false);
+  assert.ok((await merge(row.result, false)).error);
+  const result = await merge(row.result);
+  assert.equal(result.ok, true, JSON.stringify(result.error));
+  const { canonicalArtifactId } = await f.service.proofArtifacts.list({ projectId });
+  const { artifact } = await f.service.proofArtifacts.get({ projectId, artifactId: canonicalArtifactId });
+  assert.equal(artifact.targetStatement, statement);
+  assert.equal(artifact.validationSnapshot.coverageEvidence.verifierSessionId, 'coverage-verifier-1');
+  assert.equal(artifact.validationSnapshot.coverageEvidence.statementExactMatch, false);
+});
+
+test('coverage: a newer exact review wins while the verifier is outside the lock', { timeout: 30000 }, async t => {
+  const gate = Promise.withResolvers();
+  const { submit, receipts, f, root, projectId, taskId, starts } = await coverageWorkflow(t, async ({ submit }) => {
+    await gate.promise; await submit();
+  });
+  const pending = await submit();
+  const exact = await submit(root);
+  assert.equal(exact.status, 'review_ready', JSON.stringify(exact.error));
+  assert.equal(exact.requiresUserApproval, false); assert.equal(exact.mergeRequiresUserApproval, true);
+  gate.resolve();
+  const row = await receipts.get(pending.coverageTaskId).promise;
+  assert.equal(row.status, 'failed'); assert.match(row.error, /REFINEMENT_REVIEW_STALE/);
+  assert.equal(starts.length, 1);
+  const { task } = await f.service.proofRefinement.getTask({ projectId, taskId });
+  assert.equal(task.candidateReview.reviewId, exact.reviewId);
+});
+
+test('coverage: wrong verdict and revoked candidate never change the task', { timeout: 30000 }, async t => {
+  let wrong = true;
+  const { submit, receipts, f, candidate, projectId, taskId } = await coverageWorkflow(t, async ({ submit, caller, research }) => {
+    if (wrong) return research.invoke('math_verification_report', { verdict: 'wrong', repair_hints: 'Check x = 0.',
+      verification_report: { summary: 'Scope gap', critical_errors: [], gaps: [{ location: 'domain', issue: 'Zero missing' }] } }, caller);
+    await dispatchRealCore(f.dataDir, { projectId, operation: 'fact_revoke', args: { fact_id: candidate, reason: 'Synthetic error' } });
+    await submit();
+  });
+  const read = () => f.service.proofRefinement.getTask({ projectId, taskId });
+  const before = await read();
+  const first = await receipts.get((await submit()).coverageTaskId).promise;
+  assert.equal(first.status, 'failed'); assert.match(first.error, /COVERAGE_NOT_ESTABLISHED.*not instructions.*Check x = 0/);
+  assert.deepEqual(await read(), before);
+  wrong = false;
+  const second = await receipts.get((await submit()).coverageTaskId).promise;
+  assert.equal(second.status, 'failed'); assert.match(second.error, /REVOKED|INVALID/);
+  assert.deepEqual(await read(), before);
+});
+
+test('coverage: digest covers the audit summary and restart cannot reconstruct the branded credential', { timeout: 30000 }, async t => {
+  const { submit, receipts, f, projectId, taskId, merge, branchId, candidate } = await coverageWorkflow(t);
+  const row = await receipts.get((await submit()).coverageTaskId).promise;
+  assert.equal(row.status, 'completed');
+  const file = path.join(f.dataDir, 'proof-refinement', projectId, 'tasks', taskId + '.json');
+  const persisted = await fs.readFile(file, 'utf8');
+  const modified = JSON.parse(persisted);
+  const evidence = modified.candidateReview.coverageVerification;
+  assert.match(evidence.summary, /Drop the equality/);
+  evidence.summary = 'different derivation';
+  await fs.writeFile(file, JSON.stringify(modified));
+  assert.equal((await merge(row.result)).error.code, 'REFINEMENT_REVIEW_STALE');
+  await fs.writeFile(file, persisted);
+  await f.service.dispose(); await f.open();
+  const review = { projectId, taskId, decision: 'merge_promote', confirmed: true, expectedReviewId: row.result.reviewId,
+    expectedReviewDigest: row.result.reviewDigest, verifierCoverageAttestation: JSON.parse(persisted).candidateReview.coverageVerification };
+  await assert.rejects(f.service.proofRefinement.applyUserDecision(review), { code: 'REFINEMENT_COVERAGE_EXPIRED' });
+  const again = await f.service.proofRefinement.prepareCandidateReview({ projectId, branchId, taskId, candidateRootFactIds: [candidate] });
+  assert.notEqual(again.reviewId, row.result.reviewId);
+  assert.equal(again.task.status, 'review_ready');
+});
+
+test('coverage: canceling the Host task during verification blocks publication', { timeout: 30000 }, async t => {
+  const rechecked = Promise.withResolvers();
+  const { f, submit, taskId, projectId, receipts } = await coverageWorkflow(t, async ({ submit }) => {
+    await submit();
+    const [id] = receipts.keys();
+    await f.sdk.tasks.cancel(id, 'Canceled by host');
+    const get = f.sdk.tasks.get;
+    f.sdk.tasks.get = async requested => {
+      const task = await get(requested);
+      if (requested === id) rechecked.resolve(task);
+      return task;
+    };
+  });
+  const { coverageTaskId } = await submit();
+  assert.equal((await rechecked.promise).taskId, coverageTaskId);
+  await f.service.dispose();
+  const task = JSON.parse(await fs.readFile(path.join(f.dataDir, 'proof-refinement', projectId, 'tasks', taskId + '.json')));
+  assert.notEqual(task.status, 'review_ready');
+  assert.equal(f.tasks.get(coverageTaskId).status, 'canceled');
+});
+
+test('coverage: wrong Host task owner cannot receive a pending or ready review', async t => {
+  const { f, submit, starts } = await coverageWorkflow(t);
+  const create = f.sdk.tasks.create;
+  f.sdk.tasks.create = async input => {
+    const task = await create(input);
+    return input.scope === 'session' ? { ...task, parentSessionId: 'foreign' } : task;
+  };
+  assert.equal((await submit()).error.code, 'OWNER_UNCONFIRMED');
+  assert.equal(starts.length, 0);
+});
+
+test('manage_proof_artifact derives only a null single-root goal_proof and never promotes it implicitly', async t => {
+  const { tools, projectId, root, statement, start } = await completedWorkflow(t);
+  const extract = (overrides = {}) => tools.get('manage_proof_artifact').execute({
+    action: 'extract', projectId, artifactId: null, rootFactIds: [root], artifactKind: 'goal_proof',
+    targetStatement: null, title: null, concludingFactId: null, artifactFamilyId: null,
+    setCanonical: false, target: null, confirm: null, detail: 'full', context: origin, ...overrides,
+  });
+  for (const args of [{ targetStatement: '' }, { targetStatement: '  ' }, { artifactKind: 'independent_result' },
+    { rootFactIds: [root, 'abcdef1234567890'] }]) {
+    assert.equal((await extract(args)).details.error.code, 'WORKFLOW_INVALID_INPUT');
+  }
+  assert.equal((await extract({ targetStatement: 'Different theorem.' })).details.error.code, 'PROOF_TARGET_COVERAGE_UNVERIFIED');
+  const derived = await extract();
+  assert.equal(derived.details.ok, true, JSON.stringify(derived.details.error));
+  const { artifact } = derived.details;
+  assert.equal(artifact.targetStatement, statement);
+  assert.equal(artifact.validationSnapshot.coverageEvidence.basis, 'goal_completion_exact_statement');
+  assert.equal(derived.details.canonicalArtifactId, null);
+  const blocked = await start();
+  assert.equal(blocked.details.error.code, 'REFINEMENT_NO_CANONICAL_ARTIFACT');
+  assert.deepEqual(blocked.details.error.details.candidates, [artifact.artifactId]);
+  assert.equal((await extract({ targetStatement: statement })).details.artifact.contentHash, artifact.contentHash);
+});
+
+test('start_refinement checks authority, model and workers before writing any baseline', async t => {
+  const { f, projectId, context, start } = await completedWorkflow(t);
+  assert.equal((await start({ baseArtifactId: 'pa-0123456789ab' })).details.error.code, 'ID_NOT_FOUND');
+  assert.equal((await start({ context })).details.error.code, 'PROJECT_OWNER_DENIED');
+  const ensure = f.profiles.ensureRefinerProfile;
+  f.profiles.ensureRefinerProfile = async () => null;
+  assert.equal((await start()).details.error.code, 'REFINER_MODEL_REQUIRED');
+  f.profiles.ensureRefinerProfile = ensure;
+  f.research.prepareProjectHistory = async () => false;
+  assert.equal((await start()).details.error.code, 'PROJECT_WORKER_UNSETTLED');
+  assert.equal((await f.service.proofArtifacts.list({ projectId })).total, 0);
+});
+
+test('start_refinement creates one non-canonical baseline across concurrent retries', async t => {
+  const { f, projectId, root, statement, start, tools } = await completedWorkflow(t);
+  const results = await Promise.all([start(), start()]);
+  results.push(await start());
+  const listed = await f.service.proofArtifacts.list({ projectId });
+  assert.equal(listed.total, 1, JSON.stringify(results.map(r => r.details.error)));
+  assert.equal(listed.canonicalArtifactId, null);
+  const [baseline] = listed.artifacts;
+  assert.equal(baseline.artifactKind, 'goal_proof');
+  assert.deepEqual(baseline.rootFactIds, [root]);
+  assert.equal(baseline.targetStatement, statement);
+  assert.equal(baseline.currentValidity.status, 'valid');
+  assert.equal(baseline.isFamilyCurrent, false);
+  const { branches } = await f.service.proofRefinement.listBranches({ projectId });
+  assert.equal(branches.length, 1);
+  for (const { details } of results) {
+    assert.equal(details.ok, true, JSON.stringify(details.error));
+    assert.equal(details.baseArtifactId, baseline.artifactId);
+    assert.equal(details.branchId, branches[0].branchId);
+    assert.equal(details.refinerSessionId, branches[0].refinerSessionId);
+  }
+  assert.equal(results[2].details.idempotentReplay, true);
+  const paper = await tools.get('create_paper_from_artifact').execute({ projectId, artifactId: null, context: origin });
+  assert.equal(paper.details.error.code, 'REFINEMENT_NO_CANONICAL_ARTIFACT');
+  await dispatchRealCore(f.dataDir, { projectId, operation: 'fact_revoke', args: { fact_id: root, reason: 'Synthetic counterexample' } });
+  assert.equal((await start()).details.error.code, 'REFINEMENT_BASELINE_INVALID');
+  assert.equal((await f.service.proofArtifacts.list({ projectId })).total, 1);
+});
+
+test('start_refinement cannot infer a baseline from multiple completion facts', async t => {
+  const { f, projectId, start } = await completedWorkflow(t, true);
+  assert.equal((await start()).details.error.code, 'REFINEMENT_NO_CANONICAL_ARTIFACT');
+  assert.equal((await f.service.proofArtifacts.list({ projectId })).total, 0);
+});
+
+test('Main atomic fact_prune/unprune, Refiner exclusive refinement tasks, and Paper Studio authorize_proposal -> Refiner', async (t) => {
+  const f = await realCoreFixture(t);
   const created = await f.create({ problem: 'Prove Main Theorem T cleanly.', title: 'Refiner Arch Test' });
   const projectId = created.projectId;
   const mainCtx = created.context;

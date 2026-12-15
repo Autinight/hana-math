@@ -386,7 +386,8 @@ function validate(name, input, projects = false) {
     }
   } else if (name === 'math_project' || name === 'math_project_main') {
     check(projects, 'PROJECT_SERVICE_REQUIRED');
-    const spec = PROJECT_ACTION_REGISTRY.actionSpecs[input.action];
+    const horizon = name === 'math_project_main' && Object.hasOwn(MAIN_HORIZONS, input.action);
+    const spec = horizon ? MAIN_HORIZONS[input.action] : PROJECT_ACTION_REGISTRY.actionSpecs[input.action];
     check(typeof input.action === 'string' && Boolean(spec) && (name !== 'math_project_main' || MAIN_PROJECT_ACTIONS.includes(input.action)),
       'RESEARCH_TOOL_INVALID_INPUT',
       name === 'math_project_main' ? `Invalid math_project_main input: action must be one of ${MAIN_PROJECT_ACTIONS.join(', ')}.` : null);
@@ -433,6 +434,19 @@ function validate(name, input, projects = false) {
       }
     } else {
       optional(input, 'projectId', id); optional(input, 'workerId', v => check(isProjectWorkerId(v))); optional(input, 'factId', fid);
+      if (horizon) {
+        optional(input, 'kind', v => check(['inspiration', 'aspiration'].includes(v)));
+        optional(input, 'query', v => string(v, 512, true));
+        optional(input, 'body', v => string(v, 65536, true));
+        optional(input, 'source', v => string(v, 4096, true));
+        optional(input, 'reviewId', v => check(typeof v === 'string' && /^dr-[a-f0-9]{12}$/.test(v)));
+        optional(input, 'correctsNominationId', v => check(typeof v === 'string' && /^nomination-[a-f0-9]{32}$/.test(v)));
+        optional(input, 'factIds', v => { check(Array.isArray(v) && v.length <= 32); Array.from(v).forEach(fid); });
+        optional(input, 'offset', v => integer(v, 0, 1000000));
+        optional(input, 'limit', v => integer(v, 1, 64));
+        optional(input, 'idempotencyKey', v => check(typeof v === 'string' && v.length <= 96 && !Object.hasOwn(Object.prototype, v)));
+        optional(input, 'requestId', v => check(typeof v === 'string' && /^hd-[a-f0-9]{64}$/.test(v)));
+      }
       if (input.action === 'set_max_rounds') integer(input.maxRounds, 0, Number.MAX_SAFE_INTEGER);
       if (input.action === 'attach_reference') normalizeReferenceProjects(input.referenceProjects, { selfProjectId: input.projectId, errorCode: 'RESEARCH_TOOL_INVALID_INPUT' });
       if (input.action === 'detach_reference') detachReferenceProjects([], input.referenceProjectIds, { errorCode: 'RESEARCH_TOOL_INVALID_INPUT' });
@@ -1004,10 +1018,24 @@ const completionNarrativeSchema = { ...str(64 * 1024, true), description: 'Optio
 const goalSchema = obj({ action: { type: 'string', enum: ['start', 'resume', 'status', 'pause', 'stop', 'acknowledge', 'wait', 'continue_work', 'complete'] },
   ...goalIdentity, authorized: { const: true }, maxAutomaticContinues: int(0, Number.MAX_SAFE_INTEGER), newMain: { type: 'boolean' }, restartAuthorization: restartAuthorizationSchema, force: { type: 'boolean' }, controlAt: int(0, Number.MAX_SAFE_INTEGER), auditAt: int(0, Number.MAX_SAFE_INTEGER),
   factIds: { type: 'array', minItems: 1, maxItems: 64, items: fidSchema }, narrative: completionNarrativeSchema }, ['action', 'projectId']);
-const MAIN_PROJECT_ACTIONS = ['status', 'start', 'stop', 'worker_models', 'doctor', 'result'];
+const MAIN_HORIZONS = {
+  horizons_search: { action: 'search', required: ['query'], fields: ['projectId', 'query', 'kind'] },
+  horizons_nominate: { action: 'nominate', required: ['body', 'idempotencyKey'], fields: ['projectId', 'body', 'source', 'idempotencyKey', 'correctsNominationId', 'reviewId', 'factIds'], sideEffects: true },
+  horizons_reviews: { action: 'reviews', required: [], fields: ['projectId', 'reviewId', 'offset', 'limit'] },
+  horizons_reply: { action: 'reply', required: ['requestId', 'body'], fields: ['projectId', 'requestId', 'body', 'idempotencyKey'], sideEffects: true },
+};
+const MAIN_PROJECT_ACTIONS = ['status', 'start', 'stop', 'worker_models', 'doctor', 'result', ...Object.keys(MAIN_HORIZONS)];
 const mainProjectSchema = obj({
   action: { type: 'string', enum: MAIN_PROJECT_ACTIONS },
   projectId: nil(idSchema),
+  query: nil(str(512, true)),
+  kind: nil({ type: 'string', enum: ['inspiration', 'aspiration'] }),
+  body: nil(str(65536, true)),
+  source: nil(str(4096, true)),
+  requestId: nil({ type: 'string', pattern: '^hd-[a-f0-9]{64}$' }),
+  correctsNominationId: nil({ type: 'string', pattern: '^nomination-[a-f0-9]{32}$' }),
+  reviewId: nil({ type: 'string', pattern: '^dr-[a-f0-9]{12}$' }),
+  factIds: nil({ type: 'array', maxItems: 32, items: fidSchema }),
   workerId: nil(workerIdSchema),
   model: { ...nil(dispatchProperties.model), description: 'start only; null for other actions.' },
   thinkingLevel: { ...nil(dispatchProperties.thinkingLevel), description: 'start only; null for other actions.' },
@@ -1131,10 +1159,10 @@ const PROJECT_MAIN_TOOLS = new Set(['math_assign', 'gm_add', 'gm_search', 'gm_re
 const descriptions = {
   math_goal_main: 'Bound project main only. Control an already authorized Goal: status, resume, acknowledge, wait, continue_work, pause, stop, complete. Supply projectId (plus exact goalId/generation for acknowledge/wait/continue_work/complete). Resume reactivates a paused/stopped/blocked/parked Goal without refilling a capped budget. For persistent worker blockers, use math_project_main status or doctor. Acknowledge only completed substantive reviews; wait requires no pending reviews (event wakeups need no acknowledge). Pause halts main beats while workers continue; stop/complete stop workers (stop.force terminates immediately). Complete checks fact existence only.',
   math_proof_refinement: 'Proof Refinement on non-active projects: branch writes, imports, and worker dispatch are refiner-only (use start_refinement); creator has read-only queries, stop_worker, and resolve_error.',
-  math_project_main: 'Bound project main only. Manage workers and runtime for your project (projectId auto-fills when omitted): status (project/worker state & latest handoffs), worker_models (available models), start (launch assigned worker; multi-worker requires workerId), stop (round-boundary stop; force:true immediate), doctor (troubleshooting only, run alone), result (paginated fact list or single factId). Finished runs settle automatically when evidence is sufficient.',
+  math_project_main: 'Bound Main: status, worker_models, start(workerId), stop, doctor, result. Optional: horizons_search(query,kind?) shared summaries; horizons_reviews(reviewId?) snapshots; horizons_nominate(body,idempotencyKey,source?,reviewId?,factIds?,correctsNominationId?); horizons_reply(requestId,body) to Director.',
   math_goal: 'Manage project Goal (start: creator-only with authorized:true; resume/status/pause/stop: creator or bound main; newMain:true binds fresh Main). math_project create auto-starts Goal unless startGoal:false; start requires setup state="ready". maxAutomaticContinues (0=unlimited) counts reservations; deadline reviews do not. Acknowledge due reviews with exact goalId/generation/controlAt/auditAt; wait only with no pending review. Pause keeps workers running; stop/complete stop workers. complete checks fact existence only, not creator-only finalize.',
   math_research: 'Run bounded research with saved roles (user authorization, <=900s, <=3 worker turns). status/result inspect without restarting; pending/finished does not prove the problem. stop terminates; setup_status/set_tool_mode read or save role mode.',
-  math_project: 'Manage Hana Math projects (creator chat; bound Main uses math_project_main + math_goal_main). Creator workflow: (1) check math_context role_status & operator_read; (2) create({problem, title?, workers?, workerLabels?, workerPolicy?, operatorProfile?, referenceProjects?, startGoal?}) — write roster in operatorProfile; starts Goal unless startGoal:false; do NOT call math_assign/worker_models/start from creator chat; (3) wait for state="ready". Runs have no timeout unless timeoutSeconds is set; multi-worker start requires workerId; stop waits for round boundary unless force:true. Creator-only: set_max_rounds, configure_workers (expand 1..7 & workerLabels), summary/summary_status/summary_result/summary_stop, attach/detach_reference, dashboard_follow/unfollow, dashboard_snapshot/overview/ipc_usage/verification_reads, finalize. result returns preview pages (same asOf; factId returns one fact), graph. Finished runs settle automatically with sufficient evidence. Resolve short IDs via list(query, fields:["projectId","title","state"], limit:5). For stopped workers check math_goal status workerStopReconciliation.targets before fetching full project status. doctor reads loaded project/Goal/run/Core diagnostics. External operators should reserve these actions for explicit repair of persistent blockers: recheck may remove schedules, abort sessions, fail tasks or clear a recovery fence. reconcile_runs supports read-only inspect or targeted apply. Pass runIds from the stopped generation to limit output. Do not abort active work or overwrite unresolved outcomes. Use math_paper for Paper Studio.',
+  math_project: 'Manage projects. Main uses math_project_main + math_goal_main. Creator startup workflow: check math_context role_status & operator_read; create with roster in operatorProfile (auto-start unless startGoal:false); wait for state="ready". Do NOT call math_assign, math_project worker_models, or math_project start from the creator chat. Runs have no total timeout unless timeoutSeconds set; multi-worker start requires workerId. Stop at round boundary unless force:true. set_max_rounds is creator-only, as are configure_workers (expand 1..7, workerLabels), attach/detach_reference, dashboard_follow/dashboard_unfollow, dashboard_snapshot/overview, ipc_usage, verification_reads and finalize. summary is creator-only, as are summary_status, summary_result, and summary_stop. result: preview pages (same asOf; never mix observations) or factId for full proof. Runs auto-settle with evidence. Short IDs: list(query, fields:["projectId","title","state"], limit:5). Stopped workers: check math_goal status workerStopReconciliation.targets first. doctor reads loaded project/Goal/run/Core diagnostics. External operators: explicit repair only. recheck may remove schedules, abort sessions, fail tasks or clear recovery fences. reconcile_runs: read-only inspect or targeted apply with stopped-generation runIds. Do not abort active work or overwrite unresolved outcomes. Papers: math_paper.',
   gm_add: 'Bound main and worker only. Publish a finding to shared global memory (claim + evidence). Verifiable kinds require non-empty evidence; define new symbols in glossary.',
   [WORKER_CONTEXT_TOOL]: 'Bound worker only. Read {section:"assignment"}, {section:"guidance"}, or {section:"glossary", symbol:"..."}.',
   gm_search: 'Bound main, refiner (read-only), and research worker only. BM25 search over shared global memory (compact summaries without evidence; call gm_get({id}) for full text). Excludes verification logs; hides verified/folded entries unless include_verified/include_folded is true.',
@@ -1232,6 +1260,8 @@ const factGetMessages = Object.freeze({
   HANDOFF_UNVERIFIED_FACTS: 'Handoff rejected: one or more cited fact_ids do not exist as active verified facts in this project. Submit proofs via fact_submit and wait for verifier acceptance first, or use status="blocked"/"needs_split".',
   HANDOFF_SUBMISSION_PENDING: 'Handoff rejected: a fact_submit candidate is still pending verification in this round. End your turn to receive verifier feedback before handing off.',
   PROJECT_MAIN_DENIED: 'This action requires the project’s bound Main session and its own matching projectId (omit projectId or pass the exact bound projectId).',
+  HORIZONS_NOMINATION_UNCONFIRMED: 'Nomination not confirmed. Continue research without waiting for review. Retry only with the same key and content.',
+  HORIZONS_DIALOGUE_DENIED: 'Request unavailable to this Main. Do not forward the reply to another project or session.',
   PROJECT_WORKER_REQUIRED: 'This project has multiple workers; specify workerId explicitly (e.g. "worker-1").',
   PROJECT_WORKER_DENIED: 'That workerId does not exist in this project.',
   PROJECT_CONTROL_BUSY: 'Another project control operation is currently in progress for this project/worker; retry after it completes.',
@@ -1392,7 +1422,7 @@ function inFlight(map, key, fn) {
 }
 
 /** Register only: the parent owns service creation, grants, registry and lifetime. */
-export async function registerMathResearch(sdk, researchService, projects, { papers } = {}) {
+export async function registerMathResearch(sdk, researchService, projects, { papers, horizons } = {}) {
   check(['run', 'status', 'setupStatus', 'setToolMode', 'result', 'stop', 'invoke', 'recordSubmissionInputRejection'].every((name) => typeof researchService?.[name] === 'function'), 'RESEARCH_SERVICE_REQUIRED');
   check(projects === undefined || ['create', 'list', 'status', 'assign', 'start', 'stop', 'result', 'invoke', 'handles', 'goal', 'mainGoal'].every((name) => typeof projects?.[name] === 'function'), 'PROJECT_SERVICE_REQUIRED');
   const store = createContextStore(sdk.dataDir);
@@ -1548,7 +1578,11 @@ export async function registerMathResearch(sdk, researchService, projects, { pap
         value = await projects.refinement(input, context);
       } else if (name === 'math_project' || name === 'math_project_main') {
         const { action, ...args } = input;
-        if (action === 'create') value = await projects.create(args, context);
+        if (name === 'math_project_main' && Object.hasOwn(MAIN_HORIZONS, action)) {
+          check(typeof horizons?.main === 'function', 'HORIZONS_UNAVAILABLE');
+          value = await horizons.main({ action: MAIN_HORIZONS[action].action, ...args }, context);
+          check(!disposed, 'RESEARCH_TOOLS_DISPOSED');
+        } else if (action === 'create') value = await projects.create(args, context);
         else if (action === 'resume_setup') { check(typeof projects.resumeSetup === 'function', 'PROJECT_RESUME_SETUP_UNAVAILABLE'); value = await projects.resumeSetup(args, context); }
         else if (action === 'operator_read') value = await projects.operatorRead(context);
         else if (action === 'operator_save') value = await projects.operatorSave(args, context);
@@ -1724,7 +1758,7 @@ export async function registerMathResearch(sdk, researchService, projects, { pap
       const description = projects && name === 'math_assign'
         ? descriptions.math_assign + ' ' + WORKER_DISPLAY_TITLE_GUIDANCE
         : descriptions[name] + (name === 'math_research' ? ' Without factId, result returns preview-only pages (never mix different asOf); use factId for a complete proof.'
-          : name === 'math_project' ? ' resume_setup recovers an isolated pre-kickoff setup failure once in the original creation chat. operator_read/operator_save manage shared local operator preferences (never save secrets).' : '');
+          : name === 'math_project' ? ' resume_setup: retry failed pre-kickoff setup once in original chat. operator_read/operator_save: shared local preferences, no secrets.' : '');
       const published = structuredClone(parameters);
       if (Object.hasOwn(actionSchemas, name)) {
         published.properties.action.description = ACTION_ARGUMENTS;

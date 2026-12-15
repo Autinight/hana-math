@@ -180,7 +180,7 @@ export async function writeRefinerBrief(cwd, brief = {}) {
     '1. Inspect `math_proof_refinement({action:"context_layer", projectId, branchId, layer:"L0"|"L1"})` and baseline facts (`fact_get` / `fact_graph_map`).',
     '2. Dispatch closure-isolated worker passes via `math_proof_refinement({action:"run_worker", projectId, branchId, taskId, workerTask})` and end your turn to wait for automatic worker wakeup.',
     '3. If a mathematical error is found in the baseline proof, call `math_proof_refinement({action:"report_error", ...})` immediately and stop.',
-    '4. When verified candidate roots satisfy the plan, call `submit_refinement_review` with exact `candidateRootFactIds` and `replacementMap` (plus `concludingFactId` for multi-root `goal_proof`), or `math_proof_refinement({action:"prepare_review", ...})` if attaching qualitative `commentary`, then wait for user approval.',
+    '4. When verified candidate roots satisfy the plan, call `submit_refinement_review` with exact `candidateRootFactIds` and `replacementMap` (plus `concludingFactId` for multi-root `goal_proof`), or `math_proof_refinement({action:"prepare_review", ...})` if attaching qualitative `commentary`. If verifying_coverage, end the turn for automatic result delivery. Report the result and stop. Do not ask for confirmation, merge or switch versions.',
     '',
   );
   await writeFile(tmpPath, lines.join('\n'), 'utf8');

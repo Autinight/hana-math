@@ -73,7 +73,7 @@ async function applyFixture(t, { breakProbe=false, failRegistration=false, callb
     return {agents:[agent('fixture-worker','Saved worker','worker'),agent('hana-math-verifier','Recovered verifier','verifier'),
       {...agent('foreign','Not public','worker'),ownerPluginId:'other-app'}]};
   };
-  const readRoles = () => { panelReads.push(['roles.list']); return {roles:['main','worker','verifier','explorer']
+  const readRoles = () => { panelReads.push(['roles.list']); return {roles:['main','refiner','worker','verifier','explorer']
     .map(roleId=>({appId:'hana-math',roleId,agent:{name:`Preset ${roleId}`}}))}; };
   const ctx = { dataDir, models:{}, media:{}, providers:{}, hooks:{}, resources:{write:mutation('resources.write')}, runtime:{start:forbidden},
     storage:{global:{async get(key,fallback) { panelReads.push(['storage.get',key]); return key==='profile.role.worker' ? {agentId:'fixture-worker'} : fallback; },
@@ -153,7 +153,7 @@ test('real apply rejects rather than queues through assembly and reaches READY w
   const {roles} = payload;
   assert.equal(roles.state,'ready');
   assert.deepEqual(roles.items.map(row=>[row.id,row.name,row.agentId]),[
-    ['main','Preset main',null], ['worker','Saved worker','fixture-worker'],
+    ['main','Preset main',null], ['refiner','Preset refiner',null], ['worker','Saved worker','fixture-worker'],
     ['verifier','Recovered verifier','hana-math-verifier'], ['explorer','Preset explorer',null],
   ]);
   assert.deepEqual(f.panelReads.filter(([operation])=>operation==='agents.list'),[['agents.list',{lifecycle:'all'}]]);

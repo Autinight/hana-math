@@ -11,7 +11,7 @@ import { constants } from 'node:fs';
 import path from 'node:path';
 import { contextId } from './context-service.mjs';
 import { createProjectCoreAccess, PROJECT_CORE_STATE_PERSISTED } from './project-core-access.mjs';
-import { ARTIFACT_ID_RE } from './proof-artifact-service.mjs';
+import { ARTIFACT_ID_RE, mintVerifierCoverageAttestation } from './proof-artifact-service.mjs';
 import { createIdempotencyStore, normalizeIdempotencyKey } from './idempotency-store.mjs';
 import { queryListItems } from './id-resolver.mjs';
 import {
@@ -384,6 +384,7 @@ export function createProofRefinementService({
   callCore = null,
   withFactMutationLock = null,
   resolveProjectState = null,
+  verifyGoalCoverage = null,
   onBranchScopeUpdated = null,
   onFactsRevoked = null,
   onDiscoveryReviewCreated = null,
@@ -398,6 +399,8 @@ export function createProofRefinementService({
   const rootDir = path.resolve(dataDir);
   const idempotency = createIdempotencyStore({ dataDir: rootDir });
   const projectLocks = new Map();
+  const coverageTickets = new Map();
+  const ticketKey = (projectId, branchId, taskId) => JSON.stringify([projectId, branchId, taskId]);
   const corePool = new Map();
   const coreQueues = new Map();
   let disposed = false;
@@ -675,6 +678,7 @@ export function createProofRefinementService({
   async function saveTask(projectId, task) {
     task.updatedAt = new Date().toISOString();
     await atomicWriteJson(taskPath(projectId, task.taskId), rootDir, task);
+    if (task.status !== 'review_ready') coverageTickets.delete(ticketKey(projectId, task.branchId, task.taskId));
   }
 
   function summarizeBranch(b) {
@@ -2001,7 +2005,7 @@ export function createProofRefinementService({
     title = null,
     description = null,
     concludingFactId = null,
-    verifierCoverageAttestation = null,
+    scheduleCoverage = null,
     actor = 'main',
   } = {}) {
     assertOpen();
@@ -2015,7 +2019,8 @@ export function createProofRefinementService({
     const cleanActor = cleanText(actor, 128, 'REFINEMENT_INVALID_INPUT', { singleLine: true }) || 'main';
     check(hasCoreAdapter(), 'REFINEMENT_CORE_UNAVAILABLE', 'Python Core adapter is required to validate candidate closure');
 
-    return withProjectLock(projectId, async () => {
+    const key = ticketKey(projectId, branchId, taskId);
+    async function prepareLocked(verified = null) {
       assertOpen();
       const idx = await readIndex(projectId);
       const branch = await readBranch(projectId, branchId);
@@ -2032,7 +2037,7 @@ export function createProofRefinementService({
       const { artifact: baseArtifact } = await assertRefinementEntryGate(projectId, branch.baseArtifactId);
 
       // 2. Lineage-aware baseline conflict check (goal_proof vs independent_result families)
-      await checkLineageBaseline(projectId, baseArtifact);
+      const lineage = await checkLineageBaseline(projectId, baseArtifact);
 
       // 3. Deterministic Core closure extraction for Cl_{V1}(R_{V1})
       const effectiveTargetStatement = cleanText(targetStatement, 32768, 'REFINEMENT_INVALID_INPUT')
@@ -2070,8 +2075,20 @@ export function createProofRefinementService({
           facts: candidateExtracted.facts || [],
           targetStatement: effectiveTargetStatement,
           concludingFactId,
-          verifierCoverageAttestation,
+          verifierCoverageAttestation: verified?.attestation,
+          allowVerification: !verified && typeof verifyGoalCoverage === 'function',
         });
+      }
+      const needsVerification = mergePreflight?.needsVerification;
+      let coverageVerification;
+      if (needsVerification || verified) {
+        const stamp = computeReviewDigest({ task, branch, lineage, baseContentHash: baseArtifact.contentHash,
+          candidateContentHash: candidateExtracted.contentHash, effectiveTargetStatement, rootFactIds,
+          concludingFactId: mergePreflight.concludingFactId, normalizedReplacements, cleanTitle, cleanDesc, cleanCommentary });
+        if (needsVerification) return { stamp, baseArtifact, candidateExtracted, needsVerification };
+        check(verified.stamp === stamp && mergePreflight.coverageEvidence?.basis === 'verifier_coverage_attestation',
+          'REFINEMENT_REVIEW_STALE', 'Task, branch, review or proof changed during coverage verification. Refresh and resubmit.');
+        coverageVerification = { ...verified.attestation, summary: verified.summary };
       }
 
       // 5. Phase 3B deterministic Proof Diff & Natural Prune Preview
@@ -2104,6 +2121,7 @@ export function createProofRefinementService({
         replacementMap: validation.replacementMap,
         prunedFactIds: diff.prunePreview?.prunedFactIds || [],
         commentary: diff.commentary ?? null,
+        coverageVerification,
       });
       const reviewSnapshot = {
         reviewId,
@@ -2118,7 +2136,8 @@ export function createProofRefinementService({
         title: resolvedTitle,
         description: resolvedDesc,
         concludingFactId: resolvedConcluding,
-        hasVerifierCoverageAttestation: Boolean(verifierCoverageAttestation),
+        hasVerifierCoverageAttestation: Boolean(verified),
+        ...(verified ? { coverageVerification } : {}),
         replacementMap: validation.replacementMap,
         warnings: validation.warnings,
         candidateContentHash: candidateExtracted.contentHash,
@@ -2153,7 +2172,14 @@ export function createProofRefinementService({
 
       if (idx.activeTaskId === taskId) idx.activeTaskId = null;
 
+      if (verified) await verified.assertActive?.();
+      assertOpen();
       await saveTask(projectId, task);
+      coverageTickets.delete(key);
+      if (verified) {
+        if (coverageTickets.size >= 256) coverageTickets.delete(coverageTickets.keys().next().value);
+        coverageTickets.set(key, { reviewId, reviewDigest, attestation: verified.attestation });
+      }
       idx.tasks[taskId] = summarizeTask(task);
       await saveIndex(projectId, idx);
 
@@ -2167,7 +2193,19 @@ export function createProofRefinementService({
         prunePreview: structuredClone(diff.prunePreview),
         candidateReview: structuredClone(reviewSnapshot),
       };
-    });
+    }
+
+    const first = await withProjectLock(projectId, prepareLocked);
+    if (!first.needsVerification) return first;
+    const run = async ({ assertActive, signal } = {}) => {
+      const result = await verifyGoalCoverage({ projectId, baseArtifact: first.baseArtifact,
+        candidateExtracted: first.candidateExtracted, ...first.needsVerification, signal });
+      check(result?.verdict === 'correct' && typeof result.summary === 'string' && result.summary.trim(),
+        'PROOF_TARGET_COVERAGE_UNVERIFIED', 'Verifier did not establish coverage. Check the concluding fact and resubmit.');
+      const attestation = mintVerifierCoverageAttestation({ ...first.needsVerification, verifierSessionId: result.verifierSessionId });
+      return withProjectLock(projectId, () => prepareLocked({ stamp: first.stamp, attestation, summary: result.summary, assertActive }));
+    };
+    return scheduleCoverage ? scheduleCoverage(run, first.stamp) : run();
   }
 
   /**
@@ -2191,7 +2229,6 @@ export function createProofRefinementService({
     expectedReviewDigest = null,
     promoteCanonical = null,
     reason = null,
-    verifierCoverageAttestation = null,
     actor = 'user',
   } = {}) {
     assertOpen();
@@ -2310,6 +2347,7 @@ export function createProofRefinementService({
         replacementMap: liveValidation.replacementMap,
         prunedFactIds: liveDiff.prunePreview?.prunedFactIds || [],
         commentary: liveDiff.commentary ?? null,
+        coverageVerification: review.coverageVerification,
       });
       check(liveReviewDigest === review.reviewDigest,
         'REFINEMENT_REVIEW_STALE',
@@ -2421,6 +2459,13 @@ export function createProofRefinementService({
       // Determine merged artifactKind: if base was goal_proof and we have coverage evidence / verifier attestation,
       // keep goal_proof; otherwise fall back cleanly to independent_result when base was independent_result.
       const mergedKind = baseArtifact.artifactKind;
+      let verifierCoverageAttestation = null;
+      if (review.coverageVerification || review.hasVerifierCoverageAttestation) {
+        const ticket = coverageTickets.get(ticketKey(projectId, branch.branchId, taskId));
+        check(ticket?.reviewId === review.reviewId && ticket.reviewDigest === liveReviewDigest,
+          'REFINEMENT_COVERAGE_EXPIRED', 'Coverage credential expired. Resubmit this candidate with submit_refinement_review; no need to rerun refinement.');
+        verifierCoverageAttestation = ticket.attestation;
+      }
       const published = await proofArtifacts.extract({
         projectId,
         rootFactIds: review.candidateRootFactIds,
@@ -2432,6 +2477,7 @@ export function createProofRefinementService({
         parentArtifactIds: [branch.baseArtifactId],
         concludingFactId: review.concludingFactId,
         verifierCoverageAttestation,
+        ...(verifierCoverageAttestation ? { expectedContentHash: review.candidateContentHash } : {}),
         replacementMap: liveValidation.replacementMap,
         refinementMetadata: {
           branchId: branch.branchId,
@@ -2711,6 +2757,7 @@ export function createProofRefinementService({
 
   async function dispose() {
     disposed = true;
+    coverageTickets.clear();
     const accesses = [...corePool.values()];
     corePool.clear();
     coreQueues.clear();

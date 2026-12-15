@@ -703,6 +703,10 @@ test('Wave 1D: five-category structured recoverable errors & redaction across re
     cause: { details: { candidates: [{ factId: '0123456789abcdef' }], secretPath: '/Users/private/secret' } },
   });
   assert.equal(cov.category, 'user_decision_required');
+  for (const code of ['PROOF_TARGET_COVERAGE_INCOMPLETE', 'PROOF_TARGET_COVERAGE_UNVERIFIED']) {
+    const result = classifyToolError(code, { args: { branchId: 'rb-example', taskId: 'rt-example' } });
+    assert.equal(result.category, 'recoverable_state');
+  }
   assert.equal(Object.hasOwn(cov.details || {}, 'secretPath'), false, 'Non-allowlisted details must be stripped');
 
   // Verify live tool error envelope on registered math_proof_refinement & math_paper

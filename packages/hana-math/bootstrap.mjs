@@ -147,7 +147,7 @@ export function createMathBootstrap(sdk) {
         // Panel, role editor, and TeX settings depend only on Host roles/storage/process,
         // not on historical research/project recovery, so keep them accessible while preparing.
         const earlySettingsRoute = (path === '/panel' ? method === 'get' && c.req?.raw?.method === 'GET'
-          : path.startsWith('/editor/role/') || path.startsWith('/settings/tex'));
+          : path.startsWith('/editor/role/') || path.startsWith('/settings/tex') || path === '/settings/horizons');
         const available = () => phase === 'ready' || (earlySettingsRoute && !closed());
         if (available()) {
           try {

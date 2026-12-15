@@ -239,6 +239,12 @@ export function queryListItems(items = [], {
   };
 }
 
+export const REFINEMENT_REVIEW_DELIVERY = Object.freeze({
+  requiresUserApproval: false,
+  mergeRequiresUserApproval: true,
+  nextStep: 'Report the reviewId, Proof Diff metrics and pruned count, then stop. Do not request confirmation, merge or switch versions.',
+});
+
 /**
  * Format compact default business summaries for high-level write operations (`detail: "summary"`),
  * or return the full diagnostic payload when `detail: "full"`.
@@ -259,7 +265,8 @@ export function summarizeWorkflowResult(kind, payload, detail = 'summary') {
       ...(payload.reconciledHistory ? { reconciledHistory: true } : {}),
       ...(payload.idempotentReplay ? { idempotentReplay: true } : {}),
       ...(payload.recoveredFromCrash ? { recoveredFromCrash: true } : {}),
-      nextStep: 'The dedicated refiner session is running asynchronously and will dispatch closure-isolated workers and submit a review when ready. Inspect progress with math_proof_refinement(task_get) and confirm final merge via decide_refinement_review.',
+      ...REFINEMENT_REVIEW_DELIVERY,
+      nextStep: 'The Refiner will submit the candidate automatically and report the result. No confirmation, merge or version switch is part of this task.',
     };
   }
   if (kind === 'submit_refinement_review') {
@@ -274,8 +281,7 @@ export function summarizeWorkflowResult(kind, payload, detail = 'summary') {
       concludingFactId: payload.concludingFactId ?? null,
       metrics: payload.metrics ?? null,
       prunedCount: payload.prunedCount ?? 0,
-      requiresUserApproval: true,
-      nextStep: 'Present the Proof Diff metrics and reviewId to the user; once confirmed, call decide_refinement_review with confirm: true and the exact reviewId.',
+      ...REFINEMENT_REVIEW_DELIVERY,
     };
   }
   if (kind === 'manage_proof_artifact') {

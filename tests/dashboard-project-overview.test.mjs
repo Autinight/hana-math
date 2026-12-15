@@ -20,8 +20,8 @@ const fail = () => assert.fail('unexpected model, resource staging or research o
 const seed = String.raw`import json, sys
 from pathlib import Path
 sys.path.insert(0, sys.argv[1])
-from danus.core.factgraph import FactGraph
-from danus.core.global_memory import GlobalMemory
+from hana_math_engine.core.factgraph import FactGraph
+from hana_math_engine.core.global_memory import GlobalMemory
 base = Path(sys.argv[3]) / 'context/projects'
 a, b = sys.argv[4:6]
 root_a, root_b = (base / p / 'shared' for p in (a, b))

@@ -742,6 +742,11 @@ test('Blocker 01 regression: unrelated fact ("2+1=3" vs "infinitely many primes"
       }),
       (err) => err.code === 'PROOF_TARGET_COVERAGE_UNVERIFIED',
     );
+    await assert.rejects(svc.extract({
+      projectId: pid, artifactKind: 'goal_proof', rootFactIds: [fAdd2], targetStatement: targetStmt,
+      parentArtifactIds: [validGoal.artifact.artifactId], refinementMetadata: { baseArtifactId: validGoal.artifact.artifactId },
+      verifierCoverageAttestation: mintVerifierCoverageAttestation(forgedPayload),
+    }), { code: 'PROOF_TARGET_COVERAGE_UNVERIFIED' });
     const attested = await svc.extract({
       projectId: pid,
       artifactKind: 'goal_proof',

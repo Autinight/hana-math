@@ -18,6 +18,7 @@ import {
   loadProofArtifactIndex,
 } from './data-compat.mjs';
 import { queryListItems } from './id-resolver.mjs';
+import { intactArtifact } from './horizons/integrity.mjs';
 import {
   evaluateUpstreamSeedProvenance,
   readSeedsStore,
@@ -31,6 +32,7 @@ export const FAMILY_ID_RE = /^(?:goal-proof|fam-[a-f0-9]{12})$/;
 const FACT_ID_RE = /^[a-f0-9]{16}$/;
 const DISPLAY_VERSION_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,31}$/;
 const MAX_ROOT_FACTS = 64;
+const MAX_CLOSURE_FACTS = 512;
 const MAX_TARGET_STATEMENT_BYTES = 32 * 1024;
 const MAX_TITLE_BYTES = 200;
 const MAX_DESCRIPTION_BYTES = 8 * 1024;
@@ -307,6 +309,27 @@ function permissionsForProjectState(projectState, completionFactIds = [], { isSu
   });
 }
 
+function hasExactFields(value, keys) {
+  return isPlainObject(value) && Reflect.ownKeys(value).length === keys.length && keys.every(key => Object.hasOwn(value, key));
+}
+
+function validateFactEvidence(dto, projectId, factId) {
+  const validIds = ids => Array.isArray(ids) && ids.length <= MAX_CLOSURE_FACTS && new Set(ids).size === ids.length
+    && [...ids].every(id => typeof id === 'string' && FACT_ID_RE.test(id));
+  const manifest = dto?.proofManifest;
+  const ids = manifest?.closureFactIds, digests = manifest?.factDigests;
+  check(hasExactFields(dto, ['projectId', 'factId', 'statement', 'predecessors', 'sha256', 'pruned', 'proofManifest'])
+    && dto.projectId === projectId && dto.factId === factId && typeof dto.pruned === 'boolean'
+    && typeof dto.statement === 'string' && dto.statement.trim() && !dto.statement.includes('\0')
+    && hasExactFields(manifest, ['closureFactIds', 'factDigests'])
+    && validIds(ids) && ids.includes(factId) && hasExactFields(digests, ids)
+    && ids.every(id => typeof digests[id] === 'string' && /^[a-f0-9]{64}$/.test(digests[id]))
+    && dto.sha256 === digests[factId] && validIds(dto.predecessors)
+    && (ids.length === 1 || dto.predecessors.length > 0)
+    && dto.predecessors.every(id => id !== factId && Object.hasOwn(digests, id)),
+  'PROOF_ARTIFACT_CORE_INVALID', 'Unexpected response from proof_fact_evidence');
+}
+
 function mapCoreError(err, fallbackCode = 'PROOF_ARTIFACT_CORE_FAILED') {
   const coreCode = err?.coreError?.code
     || err?.coreCode
@@ -325,6 +348,8 @@ function mapCoreError(err, fallbackCode = 'PROOF_ARTIFACT_CORE_FAILED') {
     case 'revoked':
       return fail('PROOF_FACT_REVOKED', msg);
     case 'fact_tampered': return fail('PROOF_FACT_TAMPERED', msg);
+    case 'seed_invalidated': return fail('PROOF_SEED_INVALIDATED', msg);
+    case 'invalid_fact': return fail('PROOF_FACT_INVALID', msg);
     case 'dependency_cycle': return fail('PROOF_DEPENDENCY_CYCLE', msg);
     case 'closure_too_large': return fail('PROOF_CLOSURE_TOO_LARGE', msg);
     case 'invalid_request': return fail('PROOF_ARTIFACT_INVALID_INPUT', msg);
@@ -584,6 +609,17 @@ export function createProofArtifactService({
     return defaultResolveProjectState(projectId);
   }
 
+  async function evidenceProjectInfo(projectId, policy) {
+    if (policy != null) {
+      check(policy.requireProvenance === true && (policy.allowedProjectIds === null
+        || Array.isArray(policy.allowedProjectIds) && policy.allowedProjectIds.includes(projectId)),
+      'PROJECT_NOT_FOUND', 'Evidence project unavailable');
+    }
+    const info = await getProjectInfo(projectId);
+    check(info.exists === true && info.lifecycle !== 'staging', 'PROJECT_NOT_FOUND', 'Evidence project unavailable');
+    return info;
+  }
+
   async function sourceFactGraphPresent(projectId) {
     if (typeof callCore === 'function') return true;
     try {
@@ -595,7 +631,7 @@ export function createProofArtifactService({
   }
 
   /** Dynamically check current mathematical validity against live fact_graph without mutating immutable snapshots. */
-  async function evaluateCurrentValidity(projectId, artifact) {
+  async function evaluateCurrentValidity(projectId, artifact, policy) {
     const checkedAt = new Date().toISOString();
     const present = await sourceFactGraphPresent(projectId);
     if (!present) {
@@ -618,7 +654,7 @@ export function createProofArtifactService({
       const localStatus = res.status === 'valid' ? 'valid' : 'invalid';
       const invalidatedSeedFactIds = Array.isArray(res.invalidatedSeedFactIds) ? res.invalidatedSeedFactIds : [];
       const invalidationReasons = isPlainObject(res.invalidationReasons) ? res.invalidationReasons : {};
-      const upstream = await evaluateUpstreamSeedProvenance(rootDir, projectId, artifact.proofManifest.closureFactIds);
+      const upstream = await evaluateUpstreamSeedProvenance(rootDir, projectId, artifact.proofManifest.closureFactIds, policy);
 
       const upstreamUnavailable = upstream.upstreamUnavailableFactIds.length > 0;
       const sourceAvailable = !upstreamUnavailable;
@@ -678,6 +714,25 @@ export function createProofArtifactService({
     }
   }
 
+  // Internal evidence read only: policy is supplied by the caller, never via Core arguments.
+  async function factEvidence(input, policy) {
+    assertOpen();
+    check(hasExactFields(input, ['projectId', 'factId']) && typeof input.factId === 'string' && FACT_ID_RE.test(input.factId),
+      'PROOF_ARTIFACT_INVALID_INPUT', 'Expected projectId and a full factId');
+    const projectId = contextId(input.projectId);
+    const { factId } = input;
+    await evidenceProjectInfo(projectId, policy);
+    let dto;
+    try {
+      dto = await invokeCore(projectId, 'proof_fact_evidence', { factId });
+    } catch (err) {
+      // The mapped code is useful to callers; the underlying exception may contain a disk path.
+      throw fail(err.code, 'Unable to read fact evidence');
+    }
+    validateFactEvidence(dto, projectId, factId);
+    return { ...dto, currentValidity: await evaluateCurrentValidity(projectId, dto, policy) };
+  }
+
   /** Hydrate omitted proof bodies when Core returned bodiesOmitted=true for very large closures. */
   async function hydrateOmittedBodies(projectId, extracted) {
     if (!extracted.bodiesOmitted) return extracted.facts;
@@ -714,6 +769,7 @@ export function createProofArtifactService({
     allowAutoSelectUniqueMatch = false,
     verifierCoverageAttestation = null,
     parentRec = null,
+    allowVerification = false,
     projectInfo = {},
   }) {
     check(projectInfo.state === 'completed', 'PROOF_GOAL_REQUIRES_COMPLETED_PROJECT',
@@ -770,14 +826,24 @@ export function createProofArtifactService({
     const authoritativeCompletionIds = normalizeCompletionFactIds(projectInfo.completionFactIds);
     const inGoalCompletion = authoritativeCompletionIds.includes(resolvedConcludingFactId);
 
-    const validatedAttestation = validateVerifierCoverageAttestation(verifierCoverageAttestation, {
+    if (parentRec) {
+      const parentNormTarget = normalizeStatement(parentRec.targetStatement || '');
+      check(parentRec.artifactKind === 'goal_proof' && parentRec.coversOriginalGoal === true
+        && parentNormTarget.length > 0 && parentNormTarget === normTarget,
+      'PROOF_TARGET_COVERAGE_UNVERIFIED',
+      'Refinement merge cannot alter original Goal statement or promote a non-goal_proof parent (or one with unknown coverage) to goal_proof.');
+    }
+    const binding = {
       goalId: projectInfo.goalId ?? null,
       concludingFactId: resolvedConcludingFactId,
       concludingFactSha256: concludingFact.sha256,
       targetStatementSha256,
-    });
+    };
+    const validatedAttestation = validateVerifierCoverageAttestation(verifierCoverageAttestation, binding);
 
     if (validatedAttestation) {
+      if (parentRec) check(verifierCoverageAttestation.goalId === binding.goalId, 'PROOF_TARGET_COVERAGE_UNVERIFIED',
+        'The Goal changed after coverage verification. Refresh the baseline and resubmit the candidate.');
       return {
         concludingFactId: resolvedConcludingFactId,
         autoSelectedConcludingFact,
@@ -795,11 +861,13 @@ export function createProofArtifactService({
     }
 
     if (parentRec) {
-      const parentNormTarget = normalizeStatement(parentRec.targetStatement || '');
-      check(parentRec.artifactKind === 'goal_proof' && parentRec.coversOriginalGoal === true
-        && parentNormTarget.length > 0 && parentNormTarget === normTarget,
-      'PROOF_TARGET_COVERAGE_UNVERIFIED',
-      'Refinement merge cannot alter original Goal statement or promote a non-goal_proof parent (or one with unknown coverage) to goal_proof.');
+      if (!statementExactMatch && allowVerification === true) {
+        check(normConcluding.length && /^[a-f0-9]{64}$/.test(concludingFact.sha256)
+          && closureFactIds?.includes(resolvedConcludingFactId), 'PROOF_TARGET_COVERAGE_UNVERIFIED',
+        'Select a verified concluding fact with a complete statement and digest in the candidate closure.');
+        return { concludingFactId: resolvedConcludingFactId, autoSelectedConcludingFact,
+          targetCoverageVerified: false, coverageEvidence: null, needsVerification: binding };
+      }
       check(statementExactMatch, 'PROOF_TARGET_COVERAGE_UNVERIFIED',
         'Refined concluding fact statement does not match original Goal targetStatement and has no Verifier coverage attestation.',
         { candidates: [...rootFactIds], exactMatches, concludingFactId: resolvedConcludingFactId });
@@ -857,6 +925,7 @@ export function createProofArtifactService({
     targetStatement,
     concludingFactId = null,
     verifierCoverageAttestation = null,
+    allowVerification = false,
   } = {}) {
     assertOpen();
     const projectId = contextId(rawProjectId);
@@ -880,6 +949,7 @@ export function createProofArtifactService({
       facts,
       concludingFactId,
       allowAutoSelectUniqueMatch: true,
+      allowVerification,
       verifierCoverageAttestation,
       parentRec,
       projectInfo,
@@ -900,7 +970,7 @@ export function createProofArtifactService({
    * - Strict target-coverage gate for goal_proof:
    *   NEVER infers coverage from legacy completed flag or human-only confirmation.
    */
-  async function extract(input = {}) {
+  async function extract(input = {}, guard = null) {
     assertOpen();
     check(isPlainObject(input), 'PROOF_ARTIFACT_INVALID_INPUT', 'Input must be a plain object');
     const projectId = contextId(input.projectId);
@@ -908,8 +978,8 @@ export function createProofArtifactService({
     check(PROOF_ARTIFACT_KINDS.includes(artifactKind),
       'PROOF_ARTIFACT_INVALID_INPUT', 'artifactKind must be goal_proof or independent_result');
     const rootFactIds = normalizeRootFactIds(input.rootFactIds);
-    const targetStatement = cleanText(input.targetStatement, MAX_TARGET_STATEMENT_BYTES,
-      'PROOF_ARTIFACT_INVALID_INPUT', { required: true });
+    const requestedTarget = input.targetStatement === null && artifactKind === 'goal_proof' && rootFactIds.length === 1
+      ? null : cleanText(input.targetStatement, MAX_TARGET_STATEMENT_BYTES, 'PROOF_ARTIFACT_INVALID_INPUT', { required: true });
     const title = cleanText(input.title, MAX_TITLE_BYTES, 'PROOF_ARTIFACT_INVALID_INPUT', { singleLine: true });
     const description = cleanText(input.description, MAX_DESCRIPTION_BYTES, 'PROOF_ARTIFACT_INVALID_INPUT');
     const createdBy = cleanText(input.createdBy, 128, 'PROOF_ARTIFACT_INVALID_INPUT', { singleLine: true }) || 'user';
@@ -954,6 +1024,24 @@ export function createProofArtifactService({
       const projectInfo = await getProjectInfo(projectId);
       const isCompleted = projectInfo.state === 'completed';
 
+      if (createdBy === 'refinement-auto') {
+        guard?.();
+        check(!projectInfo.isSuperseded, 'PROJECT_SUPERSEDED_READONLY', 'Cannot refine a superseded project.');
+        check(isCompleted && projectInfo.completionFactIds?.length === 1 && projectInfo.completionFactIds[0] === rootFactIds[0],
+          'REFINEMENT_NO_CANONICAL_ARTIFACT', 'A unique Goal completion fact is required for automatic refinement.');
+        const idx = await readIndex(projectId);
+        const ids = Object.keys(idx.artifacts);
+        if (ids.length || idx.canonicalArtifactId) {
+          const existing = ids.length === 1 ? await get({ projectId, artifactId: ids[0] }) : null;
+          const art = existing?.artifact;
+          check(!idx.canonicalArtifactId && art?.createdBy === 'refinement-auto' && art.artifactKind === 'goal_proof'
+            && art.projectId === projectId && art.goalId === projectInfo.goalId && art.coversOriginalGoal === true
+            && art.rootFactIds.length === 1 && art.rootFactIds[0] === rootFactIds[0],
+          'REFINEMENT_NO_CANONICAL_ARTIFACT', 'Select a baseline explicitly or retry after the artifact list changed.');
+          return existing;
+        }
+      }
+
       // --- v2.2 Permission Matrix (verified / isCanonical / coversOriginalGoal decoupled) ---
       if (artifactKind === 'goal_proof') {
         check(isCompleted, 'PROOF_GOAL_REQUIRES_COMPLETED_PROJECT',
@@ -982,12 +1070,16 @@ export function createProofArtifactService({
       const extracted = await invokeCore(projectId, 'proof_artifact_extract', {
         rootFactIds,
         artifactKind,
-        targetStatement,
+        targetStatement: requestedTarget,
       });
       check(isPlainObject(extracted) && isPlainObject(extracted.proofManifest)
         && Array.isArray(extracted.facts) && typeof extracted.contentHash === 'string',
       'PROOF_ARTIFACT_CORE_INVALID', 'Unexpected response from proof_artifact_extract');
 
+      check(input.expectedContentHash === undefined || extracted.contentHash === input.expectedContentHash,
+        'REFINEMENT_REVIEW_STALE', 'Candidate closure changed during publication. Resubmit the candidate for review.');
+      const targetStatement = requestedTarget ?? cleanText(extracted.targetStatement, MAX_TARGET_STATEMENT_BYTES,
+        'PROOF_ARTIFACT_CORE_INVALID', { required: true });
       const facts = await hydrateOmittedBodies(projectId, extracted);
 
       // --- Substantive Goal-Coverage Evidence Verification (shared with prepareCandidateReview; NEVER weakened!) ---
@@ -1098,7 +1190,7 @@ export function createProofArtifactService({
             ? (projectInfo.title ? `${projectInfo.title} — Canonical Proof` : 'Canonical Goal Proof')
             : targetStatement.slice(0, 80)),
           description,
-          targetStatement: extracted.targetStatement || targetStatement,
+          targetStatement,
           parentArtifactIds: effectiveParents,
           rootFactIds: [...extracted.rootFactIds],
           proofManifest: structuredClone(extracted.proofManifest),
@@ -1123,6 +1215,7 @@ export function createProofArtifactService({
         // Write immutable artifact record FIRST, then atomically commit index.json.
         // If index.json write fails, clean up the uncommitted artifact file (M4 fix) so no orphan remains!
         const artFile = artifactPath(projectId, artifactId);
+        guard?.();
         await atomicWriteJson(artFile, rootDir, artifact);
 
         // Major 01 + v2.2: strictly respect explicit setCanonical (never silently promote when false/omitted);
@@ -1167,6 +1260,7 @@ export function createProofArtifactService({
         });
 
         try {
+          guard?.();
           await saveIndex(projectId, idx);
         } catch (saveErr) {
           await fs.unlink(artFile).catch(() => {});
@@ -1267,18 +1361,21 @@ export function createProofArtifactService({
   }
 
   /** Read a single committed Proof Artifact with embedded immutable evidence + live dynamic currentValidity. */
-  async function get({ projectId: rawProjectId, artifactId, refreshValidity = true } = {}) {
+  async function get({ projectId: rawProjectId, artifactId, refreshValidity = true } = {}, policy) {
     assertOpen();
     const projectId = contextId(rawProjectId);
     // M4 fix: index.json is the commit point — uncommitted/orphan artifact files MUST NOT be readable via get().
-    const [idx, projectInfo] = await Promise.all([
-      readIndex(projectId),
-      getProjectInfo(projectId),
-    ]);
+    const [projectInfo, idx] = policy == null
+      ? await Promise.all([getProjectInfo(projectId), readIndex(projectId)])
+      : [await evidenceProjectInfo(projectId, policy), await readIndex(projectId)];
     check(Object.hasOwn(idx.artifacts, artifactId), 'PROOF_ARTIFACT_NOT_FOUND', `Proof artifact ${artifactId} not found`);
     const record = await readArtifactRecord(projectId, artifactId);
+    if (policy?.requireProvenance) {
+      check(intactArtifact(record) && record.contentHash === idx.artifacts[artifactId].contentHash,
+        'PROOF_ARTIFACT_INTEGRITY', 'Proof artifact integrity check failed');
+    }
     const currentValidity = refreshValidity
-      ? await evaluateCurrentValidity(projectId, record)
+      ? await evaluateCurrentValidity(projectId, record, policy)
       : null;
     const family = idx.families[record.artifactFamilyId];
     return {
@@ -1562,6 +1659,7 @@ export function createProofArtifactService({
     preflightMergeCoverage,
     list,
     get,
+    factEvidence,
     restore,
     compare,
     diagnose,

@@ -13,7 +13,7 @@ test('formatToolUiSummary covers worker, main, verifier, and generic tools conci
   );
   assert.equal(
     formatToolUiSummary('fact_submit', { statement: 'Lemma A' }, { error: { code: 'RESEARCH_TOOL_INVALID_INPUT' } }, true),
-    'fact_submit · 提交失败 (RESEARCH_TOOL_INVALID_INPUT) · Lemma A',
+    'fact_submit · 提交失败 (RESEARCH_TOOL_INVALID_INPUT)',
   );
   assert.equal(
     formatToolUiSummary('fact_graph_map', {}, { counts: { facts: 12, activeSubgoals: 3 } }, false),
@@ -51,6 +51,15 @@ test('formatToolUiSummary covers worker, main, verifier, and generic tools conci
     formatToolUiSummary('math_verification_report', { verdict: 'correct', verification_report: { summary: 'All steps verified.' } }, {}, false),
     'math_verification_report · 审查结论 correct · All steps verified.',
   );
+});
+
+test('rejected fact submissions do not echo the rejected statement in either host display field', () => {
+  const input = { statement: 'PRIVATE rejected statement', proof: 'PRIVATE evidence' };
+  const details = { error: { code: 'RESEARCH_TOOL_INVALID_INPUT' } };
+  const result = attachToolUiSummary('fact_submit', input, { isError: true, details });
+  assert.equal(result.details.summary, 'fact_submit · 提交失败 (RESEARCH_TOOL_INVALID_INPUT)');
+  assert.deepEqual(result.details.locations, [{ path: result.details.summary }]);
+  assert.doesNotMatch(JSON.stringify(result), /PRIVATE/);
 });
 
 test('attachToolUiSummary never modifies content, never mutates input details, and sets non-openable locations', () => {

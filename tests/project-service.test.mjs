@@ -439,11 +439,17 @@ for (const [key, value] of [['sessionId', 'other-main-sid'], ['agentId', 'other-
   });
 }
 
-for (const caller of ['worker', 'verifier', 'foreign']) test(`verification_reads denies ${caller} before Research disclosure`, async t => {
-  const f = await fixture(t), p = await createReadyProject(f), sessionPath = '/fixture/audit-' + caller;
-  f.host.set(sessionPath, { sessionId: 'audit-' + caller, path: sessionPath, ownerPluginId: caller === 'foreign' ? 'other-app' : APP,
-    namespace: 'app', visibility: 'plugin_private', lifecycle: 'active', agentId: 'saved-' + caller, cwd: '/fixture/private', kind: 'opaque' });
-  await assert.rejects(f.service.verificationReads({ projectId: p.projectId, runId: 'run-foreign', submissionId: 'submission-fixture' }, { callToken: 'host-fixture', sessionPath }), { code: 'PROJECT_OWNER_DENIED' });
+// An unlisted path is an external operator, not evidence of an App-owned role.
+function ownedRole(f, role) {
+  const sessionPath = `/fixture/owned-${role}.jsonl`;
+  f.host.set(sessionPath, { sessionId: `owned-${role}`, path: sessionPath, ownerPluginId: APP,
+    namespace: 'app', visibility: 'plugin_private', lifecycle: 'active', agentId: `saved-${role}`, cwd: '/fixture/private', kind: 'opaque' });
+  return { callToken: 'host-fixture', sessionPath };
+}
+for (const caller of ['worker', 'verifier', 'foreign Main']) test(`verification_reads denies ${caller} before Research disclosure`, async t => {
+  const f = await fixture(t), p = await createReadyProject(f);
+  const context = caller === 'foreign Main' ? (await createReadyProject(f)).context : ownedRole(f, caller);
+  await assert.rejects(f.service.verificationReads({ projectId: p.projectId, runId: 'run-foreign', submissionId: 'submission-fixture' }, context), { code: 'PROJECT_OWNER_DENIED' });
   assert.equal(f.calls.readAudits, undefined);
 });
 // A project persisted before 0.18.0 has no workerPolicy and keeps the legacy bridge.
@@ -552,13 +558,13 @@ test('Goal complete uses the same main Core admission queue for canonical fact_g
   } finally { release.resolve(); await Promise.allSettled([first, complete]); }
 });
 
-test('main Core admission rejects forbidden selectors, oversized arguments and foreign actors without work', async t => {
+test('main Core admission rejects forbidden selectors, oversized arguments and unauthorized roles without work', async t => {
   const f = await fixture(t), p = await f.create();
   for (const args of [{ query: 'opaque', actor: 'main' }, { query: 'opaque', sessionId: 'main' }, { query: 'opaque', context: origin }, { query: 'x'.repeat((1 << 20) + 1) }]) {
     await assert.rejects(f.service.invoke('gm_search', args, p.context), { code: 'PROJECT_CORE_INVALID_INPUT' });
   }
   await assert.rejects(f.service.invoke('gm_search', { query: 'opaque' }, origin), { code: 'PROJECT_MAIN_DENIED' });
-  await assert.rejects(f.service.result({ projectId: p.projectId }, { callToken: 'opaque-foreign', sessionPath: '/fixture/foreign.jsonl' }), { code: 'PROJECT_OWNER_DENIED' });
+  await assert.rejects(f.service.result({ projectId: p.projectId }, ownedRole(f, 'worker')), { code: 'PROJECT_OWNER_DENIED' });
   assert.equal(f.calls.factories.length, 0);
 });
 
@@ -643,9 +649,11 @@ test('registered math_goal_main enforces bound-main identity and drives the actu
   const registration = await registerMathResearch(f.sdk, legacy, f.service); t.after(() => registration.dispose());
   const p = await f.create({ problem: 'opaque goal main', startGoal: false }), other = await f.create(), mainTool = tools.get('math_goal_main'), creatorTool = tools.get('math_goal');
   assert.equal(Object.hasOwn(creatorTool, 'sessionPermission'), false);
+  const readOnly = ['fact_closure', 'fact_diff', 'fact_frontier', 'fact_get', 'fact_graph_map', 'fact_prune_preview', 'fact_pruned_search',
+    'gm_get', 'gm_recent', 'graph_neighbors', 'math_reference_read', 'math_subgoal_read', 'math_worker_context'];
   assert.deepEqual([...tools].filter(([, tool]) => Object.hasOwn(tool, 'sessionPermission')).map(([name]) => name).sort(),
-    ['fact_get', 'fact_graph_map', 'gm_get', 'gm_recent', 'graph_neighbors', 'math_goal_main', 'math_reference_read', 'math_worker_context']);
-  for (const name of ['fact_get', 'fact_graph_map', 'gm_get', 'gm_recent', 'graph_neighbors', 'math_reference_read', 'math_worker_context']) assert.deepEqual(tools.get(name).sessionPermission, { readOnly: true }, name);
+    [...readOnly, 'math_goal_main'].sort());
+  for (const name of readOnly) assert.deepEqual(tools.get(name).sessionPermission, { readOnly: true }, name);
   const permission = mainTool.sessionPermission;
   assert.deepEqual(structuredClone(permission), JSON.parse(JSON.stringify(permission)));
   assert.equal(permission.auto, 'allow'); assert.equal(Object.hasOwn(permission, 'readOnly'), false);
@@ -869,7 +877,9 @@ test('operator resumes an active project in a new Main without waiting for the o
     assert.equal(JSON.parse(own.content[0].text).projectId, p.projectId);
     assert.equal((await query(p.context)).isError, true);
     assert.equal((await query(origin)).isError, true);
-    assert.equal((await statusTool.execute({ action: 'stop', context: newContext })).isError, true);
+    const denied = await statusTool.execute({ action: 'stop', projectId: p.projectId, context: p.context });
+    assert.equal(denied.isError, true);
+    assert.equal(denied.details.error.code, name === 'math_goal_main' ? 'PROJECT_MAIN_DENIED' : 'PROJECT_OWNER_DENIED');
   }
   const paddedStatus = { action: 'status', projectId: p.projectId, goalId: resumed.goalId, generation: resumed.generation,
     auditAt: 0, controlAt: 0, force: false, factIds: ['a'.repeat(16)], narrative: 'status check' };
@@ -887,6 +897,13 @@ test('operator resumes an active project in a new Main without waiting for the o
   assert.equal(paused.isError, false, JSON.stringify(paused));
   assert.equal(paused.details.state, 'paused');
   assert.equal(f.calls.stops.length, 0);
+  // Only the replacement Main can infer the project for scoped stop actions.
+  const workerStop = await tools.get('math_project').execute({ action: 'stop', context: newContext });
+  assert.equal(workerStop.isError, false); assert.equal(workerStop.details.projectId, p.projectId);
+  assert.equal(workerStop.details.worker.stopRequested, true);
+  const goalStop = await goalTool.execute({ action: 'stop', context: newContext });
+  assert.equal(goalStop.isError, false); assert.equal(goalStop.details.goalId, resumed.goalId);
+  assert.equal(goalStop.details.state, 'stopped'); assert.equal(f.calls.stops.length, 0);
 });
 
 test('worker policy is explicit, persisted completely, and forwarded with the genuine main context', async t => {
@@ -907,7 +924,7 @@ test('worker policy is explicit, persisted completely, and forwarded with the ge
   const cwd = path.join(f.dataDir, 'context/projects', p.projectId, 'main');
   assert.equal(await fs.readFile(path.join(cwd, 'PROBLEM.md'), 'utf8'), input.problem); assert.equal(await fs.readFile(path.join(cwd, 'OPERATOR.md'), 'utf8'), input.operatorProfile);
   const prompt = f.calls.sends[0].text;
-  for (const text of ['maxRounds=0 (unlimited mathematical rounds)', 'roundTimeoutSeconds=14400 per mathematical round', 'roundDelaySeconds=5', 'maxConsecutiveFailures=5', 'no total run time cap', 'whole run, not each round', 'round boundary', 'force=true', 'danus assign -> math_assign']) assert.ok(prompt.includes(text), text);
+  for (const text of ['maxRounds=0 (unlimited mathematical rounds)', 'roundTimeoutSeconds=14400 per mathematical round', 'roundDelaySeconds=5', 'maxConsecutiveFailures=5', 'no total run time cap', 'whole run, not each round', 'math_project_main stop requests a stop at the mathematical round boundary', 'force=true requests immediate termination', 'assign workers via math_assign(subgoalId)']) assert.ok(prompt.includes(text), text);
   assert.doesNotMatch(prompt, /at most three mathematical rounds/);
   await assert.rejects(f.service.start({ projectId: p.projectId }, origin), { code: 'PROJECT_OWNER_DENIED' });
   await f.service.assign({ task: 'opaque task' }, p.context);
@@ -1450,16 +1467,24 @@ test('startup adapter names actual tools and bounded capabilities without adding
   const f = await fixture(t), p = await f.create();
   assert.equal(f.calls.sends.length, 1);
   const message = f.calls.sends[0].text;
-  for (const fragment of ['Matlas theorem index', 'web_search', 'web_fetch', 'startChar/maxLength', 'isError=false', 'precise theorem, hypotheses', 'No executable mathematics', 'separate Host authorization']) assert.ok(message.includes(fragment), fragment);
-  for (const fragment of ['Read PROBLEM.md, OPERATOR.md, PATHS.json and CONTEXT.md', 'not CLI execution',
-    'danus assign -> math_assign', 'danus start/status/stop -> math_project with the corresponding action',
-    'single full fact reads -> fact_get({fact_id}) (or math_project result', 'gm_add, gm_search, gm_recent, gm_get, fact_search, fact_get, fact_revoke, fact_graph_map, graph_neighbors, math_subgoal, math_explore and search_arxiv_theorems',
-    'clock.curr_time -> current_status with key="time"', 'create_goal and clock.sleep have no direct entry',
-    'Only the operator starts /loop', 'loop_control only manages an already active loop', 'Do not assume automatic timed control beats',
-    'math_explore', 'only one logical worker, worker-1', 'maxRounds=0 (unlimited mathematical rounds)', 'roundTimeoutSeconds=14400 per mathematical round',
-    'same worker session receives verifier feedback', 'only one candidate may be pending at a time', 'may repeatedly assign and start jobs without per-job approval']) assert.ok(message.includes(fragment), fragment);
+  const goal = await f.service.goal('status', { projectId: p.projectId }, origin);
+  assert.equal(goal.state, 'active'); assert.equal(f.calls.sends[0].sessionId, p.status.main.sessionId);
+  for (const fragment of [`Hana Math project ${p.projectId} | workers: worker-1. Read ./PROBLEM.md, ./OPERATOR.md, and ./PATHS.json.`,
+    'math_subgoal for key mathematical objectives', 'dependsOnSubgoalIds', 'assign workers via math_assign(subgoalId)',
+    'maxRounds=0 (unlimited mathematical rounds)', 'roundTimeoutSeconds=14400 per mathematical round', 'math_project_main stop',
+    'math_explore', 'continue via worker then verifier', 'never fall back',
+    `Active Goal ${goal.goalId} (gen ${goal.generation}) | due: control=${goal.due.control.at}, audit=${goal.due.audit.at}.`,
+    'assign/start workers, and acknowledge exact due points via math_goal_main']) assert.ok(message.includes(fragment), fragment);
   assert.match(message, /^[\x20-\x7e\n]+$/);
-  assert.doesNotMatch(message, /at most three turns|one pending candidate per turn|at most three mathematical rounds/);
+  assert.doesNotMatch(message, /danus|per-job approval|at most three turns|one pending candidate per turn|at most three mathematical rounds/i);
+  // The native kickoff is compact; check actual Host selection rather than a CLI tool catalogue in the prompt.
+  const selection = await f.sdk.sessions.getToolSelection({ sessionId: p.status.main.sessionId });
+  assert.equal(selection.effective, 'current');
+  for (const name of ['read', 'web_search', 'web_fetch', 'current_status', 'loop_control', 'search_arxiv_theorems', 'math_explore',
+    'gm_add', 'gm_search', 'gm_recent', 'gm_get', 'fact_search', 'fact_get', 'fact_revoke', 'fact_graph_map', 'graph_neighbors',
+    'math_subgoal', 'math_assign', 'math_project_main', 'math_goal_main']) assert.ok(selection.toolNames.includes(name), name);
+  for (const name of ['math_project', 'math_goal', 'fact_submit', 'exec_command']) assert.equal(selection.toolNames.includes(name), false, name);
+  assert.equal(f.calls.starts.length, 0); assert.equal(f.calls.core.length, 0);
   const task = f.tasks.get(p.queued.taskId);
   assert.equal(task.status, 'completed'); assert.equal(typeof task.result, 'object'); assert.equal(task.result.projectId, p.projectId);
 });
@@ -1563,7 +1588,9 @@ for (const namespace of ['code', 'bridge', 'phone']) test(`${namespace} creator 
   assert.equal(f.calls.gets.length, before);
   assert.ok(f.calls.gets.every(ref => ref.sessionPath !== origin.sessionPath && ref.sessionId !== 'creator-stable'));
   const shifted = { ...origin, sessionPath: '/fixture/moved-creator.jsonl' };
-  await assert.rejects(f.service.status(p.projectId, shifted), { code: 'PROJECT_OWNER_DENIED' });
+  assert.deepEqual(await f.service.status(p.projectId, shifted), await f.service.status(p.projectId, origin));
+  await assert.rejects(f.service.status(p.projectId, { ...shifted, principal: { kind: 'app' } }), { code: 'PROJECT_OWNER_DENIED' });
+  await assert.rejects(f.service.status(p.projectId, ownedRole(f, 'worker')), { code: 'PROJECT_OWNER_DENIED' });
   await assert.rejects(f.service.status(p.projectId, { sessionPath: origin.sessionPath }), { code: 'CALLER_UNBOUND' });
   assert.equal(await f.service.handles(origin), false); assert.equal(f.calls.gets.length, before);
 });
@@ -1583,8 +1610,8 @@ test('App-owned roles cannot create a creator entry, including receipt ID collis
   await assert.rejects(f.service.status(p.projectId, origin), { code: 'PROJECT_OWNER_DENIED' });
 });
 
-for (const ownListResponse of [{ ok: false, sessions: [] }, {}, { sessions: [null] }, { sessions: [{ sessionId: 'incomplete', path: '/fixture' }] }])
-  test('invalid own identity inventory fails closed before creator task creation', async t => {
+for (const [reason, ownListResponse] of [['failed', { ok: false, sessions: [] }], ['missing sessions', {}]])
+  test(`invalid own identity inventory (${reason}) fails closed before creator task creation`, async t => {
     const f = await fixture(t, { ownListResponse });
     await assert.rejects(f.service.create({ problem: 'opaque' }, origin), { code: 'PROJECT_SESSION_LIST_INVALID' });
     assert.equal(f.calls.tasks.length, 0); assert.equal(f.calls.sessions.length, 0); assert.equal(f.calls.gets.length, 0);
@@ -1608,12 +1635,25 @@ test('valid historical own rows need no agent/cwd and null IDs cannot become rou
   await f.service.assign({ task: 'opaque assignment' }, ready.context);
 });
 
-for (const invalid of ['duplicate-id', 'duplicate-path', 'foreign-owner']) test(`own inventory still rejects ${invalid}`, async t => {
+for (const [reason, unrelated] of [['null', null], ['incomplete', { sessionId: 'incomplete', path: '/fixture' }],
+  ['foreign-owner', { sessionId: 'foreign', path: '/fixture/foreign', ownerPluginId: 'foreign-app', visibility: 'public', lifecycle: 'active' }]]) {
+  test(`own inventory ignores an unrelated ${reason} row without losing valid role exclusions`, async t => {
+    const row = { sessionId: 'own-one', path: '/fixture/one', ownerPluginId: APP, visibility: 'plugin_private', lifecycle: 'active' };
+    const f = await fixture(t, { ownListResponse: { sessions: [unrelated, row] } });
+    await assert.rejects(f.service.create({ problem: 'opaque' }, { ...origin, sessionPath: row.path }), { code: 'PROJECT_CREATOR_DENIED' });
+    assert.equal(f.calls.tasks.length, 0); assert.equal(f.calls.sessions.length, 0); assert.equal(f.calls.gets.length, 0);
+    const queued = await queueSetup(f);
+    assert.equal(queued.state, 'queued'); assert.equal(f.calls.tasks.length, 1);
+    assert.equal(f.tasks.get(queued.taskId).parentSessionPath, origin.sessionPath);
+    assert.equal(f.calls.sessions.length, 0); assert.equal(f.calls.gets.length, 0);
+  });
+}
+
+for (const invalid of ['duplicate-id', 'duplicate-path']) test(`own inventory still rejects ${invalid}`, async t => {
   const row = { sessionId: 'own-one', path: '/fixture/one', ownerPluginId: APP, visibility: 'public', lifecycle: 'active' };
   const other = { ...row, sessionId: 'own-two', path: '/fixture/two' };
   if (invalid === 'duplicate-id') other.sessionId = row.sessionId;
   if (invalid === 'duplicate-path') other.path = row.path;
-  if (invalid === 'foreign-owner') other.ownerPluginId = 'foreign-app';
   const f = await fixture(t, { ownListResponse: { sessions: [row, other] } });
   await assert.rejects(f.service.create({ problem: 'opaque' }, origin), { code: 'PROJECT_SESSION_LIST_INVALID' });
   assert.equal(f.calls.tasks.length, 0);
@@ -1884,7 +1924,7 @@ test('native public pages traverse a >1MiB opaque graph and coexist with full ex
   assert.equal(exported.details.fullTextInFile, true); assert.deepEqual(staged[0], await fs.readFile(path.join(directory, `${ids[0]}.md`)));
   const before = f.calls.core.length;
   for (const invalid of [{ factId: ids[0], limit: 1 }, { cursor: first.page.nextCursor, limit: 2 }, { limit: 65 }]) assert.equal((await call(invalid)).isError, true);
-  await assert.rejects(f.service.result({ projectId: p.projectId, cursor: first.page.nextCursor }, { sessionPath: '/fixture/foreign', callToken: 'fixture' }), { code: 'PROJECT_OWNER_DENIED' });
+  await assert.rejects(f.service.result({ projectId: p.projectId, cursor: first.page.nextCursor }, ownedRole(f, 'worker')), { code: 'PROJECT_OWNER_DENIED' });
   assert.equal(f.calls.core.length, before);
   await fs.appendFile(path.join(directory, `${ids[0]}.md`), '\n## intuition\nopaque byte change');
   const stale = await call({ cursor: first.page.nextCursor }); assert.equal(stale.isError, true); assert.equal(stale.details.facts, undefined);
@@ -1901,7 +1941,7 @@ test('graph uses authorized index reads only and preserves existing project/Goal
   }
   assert.ok(f.calls.core.every(c => c.operation === 'fact_list_page'));
   assert.equal(f.calls.core.length, 4); const before = f.calls.core.length;
-  await assert.rejects(f.service.graph({ projectId: p.projectId }, { sessionPath: '/fixture/foreign', callToken: 'opaque' }), { code: 'PROJECT_OWNER_DENIED' });
+  await assert.rejects(f.service.graph({ projectId: p.projectId }, ownedRole(f, 'worker')), { code: 'PROJECT_OWNER_DENIED' });
   for (const extra of [{ factId: 'a'.repeat(16) }, { cursor: 'opaque' }, { limit: 1 }, { context: origin }]) {
     await assert.rejects(f.service.graph({ projectId: p.projectId, ...extra }, origin), { code: 'PROJECT_INVALID_INPUT' });
   }
@@ -2023,15 +2063,15 @@ test('create/input and tool selectors cannot override identity; literature uses 
   assert.deepEqual(f.calls.literature, [['opaque literature', 10]]);
 });
 
-test('setMaxRounds updates only configured project maxRounds for subsequent starts, persists across reopen, and enforces creator-only/legacy boundaries', async t => {
+test('setMaxRounds updates only configured project maxRounds for subsequent starts, persists across reopen, and enforces external operator/legacy boundaries', async t => {
   const f = await fixture(t), p = await f.create({
     problem: 'opaque maxRounds update',
     workerPolicy: { maxRounds: 4, roundTimeoutSeconds: 180, roundDelaySeconds: 0.5, maxConsecutiveFailures: 2 },
   });
   const other = await f.create({ problem: 'opaque other project', workerPolicy: { maxRounds: 9 } });
 
-  // Non-creator callers (bound main, another creator, foreign/worker sessions) are denied without mutating policy.
-  for (const denied of [p.context, { callToken: 'opaque-foreign', sessionPath: '/fixture/foreign.jsonl' }, { callToken: 'opaque-worker', sessionPath: '/fixture/worker.jsonl' }]) {
+  // Neither Main nor an App-owned worker can change the operator's policy.
+  for (const denied of [p.context, other.context, ownedRole(f, 'worker')]) {
     await assert.rejects(f.service.setMaxRounds({ projectId: p.projectId, maxRounds: 10 }, denied), { code: 'PROJECT_OWNER_DENIED' });
   }
   for (const bad of [{ projectId: p.projectId, maxRounds: -1 }, { projectId: p.projectId, maxRounds: 2.5 }, { projectId: p.projectId, maxRounds: '3' },
@@ -2063,7 +2103,8 @@ test('setMaxRounds updates only configured project maxRounds for subsequent star
   assert.deepEqual(run2.workerPolicy, { maxRounds: 10, roundTimeoutSeconds: 180, roundDelaySeconds: 0.5, maxConsecutiveFailures: 2 });
   await f.service.stop({ projectId: p.projectId, force: true }, origin);
 
-  const unlimited = await f.service.setMaxRounds({ projectId: p.projectId, maxRounds: 0 }, origin);
+  const external = { ...origin, sessionPath: '/fixture/other-operator.jsonl' };
+  const unlimited = await f.service.setMaxRounds({ projectId: p.projectId, maxRounds: 0 }, external);
   assert.equal(unlimited.previousMaxRounds, 10);
   assert.equal(unlimited.workerPolicy.maxRounds, 0);
   assert.equal(unlimited.workerPolicy.roundTimeoutSeconds, 180);

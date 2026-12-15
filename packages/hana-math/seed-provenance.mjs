@@ -1,7 +1,11 @@
 import { createHash, randomBytes } from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
+import { createContextStore } from './context-service.mjs';
+import { normalizeProjectLineage } from './data-compat.mjs';
 
+const PROJECT_ID_RE = /^project-[a-z0-9][a-z0-9-]{0,59}$/;
+const ARTIFACT_ID_RE = /^pa-[a-z0-9][a-z0-9-]{0,63}$/;
 const FACT_ID_RE = /^[0-9a-f]{16}$/;
 const SHA256_RE = /^[0-9a-f]{64}$/;
 const PRED_LINE_RE = /^predecessors:\s*\[(.*)\]\s*$/;
@@ -238,14 +242,138 @@ async function inspectSourceFactRecursive({
   return { status: 'valid', sourceProjectId, sourceFactId, reason: null };
 }
 
+// Horizons cannot use the legacy best-effort reader: only ENOENT can mean
+// “not mounted”. ContextStore checks every path component and opens no-follow.
+async function optionalFile(read) {
+  try { return await read(); }
+  catch (err) {
+    if (err?.code === 'ENOENT') return undefined;
+    throw err;
+  }
+}
+
+function requireEvidence(ok) {
+  if (!ok) throw new Error('Seed provenance unavailable');
+}
+
+function matches(value, pattern) {
+  return typeof value === 'string' && pattern.test(value);
+}
+
+function validateSeedStore(store, meta, projectId) {
+  const lineage = normalizeProjectLineage(meta, { projectId });
+  requireEvidence(lineage.lifecycle !== 'staging');
+  const derived = lineage.derivedFrom;
+  const expectsClosure = derived || lineage.workspaceGeneration > 1;
+  const childSeeds = meta.subprojectMeta?.seedFactIds;
+  if (lineage.projectKind === 'subproject' || childSeeds !== undefined) {
+    requireEvidence(Array.isArray(childSeeds) && childSeeds.every(id => matches(id, FACT_ID_RE)));
+    requireEvidence(store?.version === 1 || (store === undefined && childSeeds.length === 0));
+  }
+  if (store === undefined) {
+    requireEvidence(!expectsClosure);
+    return;
+  }
+  requireEvidence(isPlainObject(store) && isPlainObject(store.seeds));
+  const ids = Object.keys(store.seeds);
+  requireEvidence(ids.every(id => FACT_ID_RE.test(id)));
+  if (store.version === 1) {
+    // Child seeds are flattened and carry no V2 provenance. Keep their IDs
+    // so a targeted check cannot mistake a mounted Fact for a local one.
+    requireEvidence(!expectsClosure && (store.parentProjectId === null || matches(store.parentProjectId, PROJECT_ID_RE))
+      && (!meta.parentProjectId || store.parentProjectId === meta.parentProjectId)
+      && (!childSeeds || childSeeds.every(id => Object.hasOwn(store.seeds, id))));
+    return;
+  }
+  const { source, rootFactIds, invalidated } = store;
+  requireEvidence(store.version === 2 && store.mode === 'closure_dag' && isPlainObject(source)
+    && typeof store.mountedAt === 'string' && store.mountedAt.length > 0 && ids.length <= 512
+    && matches(source.sourceProjectId, PROJECT_ID_RE) && matches(source.sourceArtifactId, ARTIFACT_ID_RE)
+    && matches(source.sourceContentHash, SHA256_RE) && isPlainObject(invalidated)
+    && Object.keys(invalidated).every(id => Object.hasOwn(store.seeds, id))
+    && Array.isArray(rootFactIds) && rootFactIds.length > 0 && rootFactIds.length <= 64
+    && new Set(rootFactIds).size === rootFactIds.length
+    && rootFactIds.every(id => matches(id, FACT_ID_RE) && Object.hasOwn(store.seeds, id)));
+  if (derived) {
+    requireEvidence(derived.sourceProjectId === source.sourceProjectId
+      && derived.sourceArtifactId === source.sourceArtifactId && derived.sourceContentHash === source.sourceContentHash);
+  }
+  for (const [id, entry] of Object.entries(store.seeds)) {
+    const prov = entry?.seedProvenance;
+    requireEvidence(entry?.factId === id && entry.origin === 'seeded' && entry.readonly === true
+      && typeof entry.sourceAuthor === 'string' && entry.sourceAuthor.length > 0 && typeof entry.statementPreview === 'string'
+      && matches(entry.mountedSha256, SHA256_RE) && Array.isArray(entry.predecessors)
+      && entry.predecessors.every(pred => matches(pred, FACT_ID_RE) && Object.hasOwn(store.seeds, pred))
+      && isPlainObject(prov) && Object.keys(prov).length === 4 && prov.sourceProjectId === source.sourceProjectId
+      && prov.sourceArtifactId === source.sourceArtifactId && prov.sourceFactId === id
+      && matches(prov.sourceContentSha256, SHA256_RE));
+  }
+}
+
+function strictReader(dataDir, allowedProjectIds) {
+  const files = createContextStore(dataDir);
+  const cache = new Map();
+  async function project(id) {
+    requireEvidence(matches(id, PROJECT_ID_RE)
+      && (allowedProjectIds === null || (Array.isArray(allowedProjectIds) && allowedProjectIds.includes(id))));
+    if (!cache.has(id)) {
+      const root = `context/projects/${id}/shared/fact_graph`;
+      const meta = await files.readJson(`research/projects/${id}/project.json`);
+      const store = await optionalFile(() => files.readJson(`${root}/seeds.json`));
+      validateSeedStore(store, meta, id);
+      cache.set(id, { root, store });
+    }
+    return cache.get(id);
+  }
+
+  async function inspect(projectId, fid) {
+    const visited = new Set();
+    let expectedSha256 = null;
+    for (let depth = 0; depth <= MAX_UPSTREAM_HOPS; depth += 1) {
+      requireEvidence(!visited.has(projectId));
+      visited.add(projectId);
+      const { root, store } = await project(projectId);
+      const mounted = store && Object.hasOwn(store.seeds, fid);
+      if (mounted) {
+        requireEvidence(store.version === 2);
+        if (Object.hasOwn(store.invalidated, fid)) return { status: 'invalidated', reason: 'Seed invalidated' };
+      }
+      if (await optionalFile(() => files.fileIdentity(`${root}/_revoked/${fid}.md`))) {
+        return { status: 'revoked', reason: 'Source fact revoked' };
+      }
+      const fact = await optionalFile(() => files.readWitness(`${root}/facts/${fid}.md`))
+        ?? await files.readWitness(`${root}/_pruned/${fid}.md`);
+      const digest = sha256Hex(fact.bytes);
+      // The Core reserializes mounted markdown. Its mounted hash need not
+      // equal the hash of the next project's original bytes.
+      if ((expectedSha256 && digest !== expectedSha256) || (mounted && digest !== store.seeds[fid].mountedSha256)) {
+        return { status: 'tampered', reason: 'Source fact digest changed' };
+      }
+      if (!mounted) {
+        // A missing seed record must not turn a foreign Fact into a local leaf.
+        const owner = /^---\r?\nfact_id: [0-9a-f]{16}\r?\nproblem_id: ([^\r\n]+)/.exec(fact.bytes.toString('utf8'));
+        requireEvidence(!owner || owner[1] === projectId);
+        return { status: 'valid' };
+      }
+      const prov = store.seeds[fid].seedProvenance;
+      projectId = prov.sourceProjectId;
+      expectedSha256 = prov.sourceContentSha256;
+    }
+    throw new Error('Upstream provenance depth exceeded');
+  }
+  return { project, inspect };
+}
+
 /**
  * Forward validity check: inspect `seedProvenance` for mounted closure seeds of `projectId`
  * (optionally narrowed to `targetFactIds`) against their upstream source projects' live `fact_graph/`.
  *
- * Read-only and side-effect free: never modifies either the derived project or any upstream source project.
+ * With requireProvenance, allowedProjectIds must include the project and every
+ * visited source, or be explicitly null for the local user. Otherwise retain
+ * legacy best-effort behavior. Never modifies local or upstream storage.
  */
-export async function evaluateUpstreamSeedProvenance(dataDir, projectId, targetFactIds = null) {
-  const empty = {
+export async function evaluateUpstreamSeedProvenance(dataDir, projectId, targetFactIds = null, policy = null) {
+  const result = {
     checked: false,
     status: 'valid',
     sourceAvailable: true,
@@ -260,66 +388,72 @@ export async function evaluateUpstreamSeedProvenance(dataDir, projectId, targetF
     upstreamUnavailableReasons: {},
     provenanceByFactId: {},
   };
-  if (typeof dataDir !== 'string' || !dataDir || typeof projectId !== 'string' || !projectId) {
-    return empty;
-  }
-
-  const seedsStore = await readSeedsStore(dataDir, projectId);
-  if (!seedsStore || seedsStore.version !== 2 || !isPlainObject(seedsStore.seeds)) {
-    return empty;
-  }
-
   const filterSet = Array.isArray(targetFactIds) ? new Set(targetFactIds) : null;
+  let strict, seedsStore;
+  if (policy?.requireProvenance === true) {
+    try {
+      requireEvidence(targetFactIds === null || (filterSet && [...filterSet].every(id => matches(id, FACT_ID_RE))));
+      strict = strictReader(dataDir, policy.allowedProjectIds);
+      seedsStore = (await strict.project(projectId)).store;
+      if (!seedsStore) return result;
+    } catch {
+      result.checked = true;
+      result.status = 'source_unavailable';
+      result.sourceAvailable = false;
+      for (const id of filterSet ?? []) {
+        if (!matches(id, FACT_ID_RE)) continue;
+        result.upstreamUnavailableFactIds.push(id);
+        result.upstreamUnavailableReasons[id] = 'Seed provenance unavailable';
+      }
+      return result;
+    }
+  } else {
+    if (typeof dataDir !== 'string' || !dataDir || typeof projectId !== 'string' || !projectId) return result;
+    seedsStore = await readSeedsStore(dataDir, projectId);
+    if (!seedsStore || seedsStore.version !== 2 || !isPlainObject(seedsStore.seeds)) return result;
+  }
+
   const seedEntries = Object.entries(seedsStore.seeds)
     .filter(([fid]) => FACT_ID_RE.test(fid) && (!filterSet || filterSet.has(fid)))
     .sort(([a], [b]) => a.localeCompare(b));
 
-  if (seedEntries.length === 0) {
-    return empty;
-  }
-
-  const result = {
-    ...empty,
-    checked: true,
-    checkedSeedFactIds: [],
-    upstreamRevokedFactIds: [],
-    upstreamRevocationReasons: {},
-    upstreamInvalidatedFactIds: [],
-    upstreamInvalidationReasons: {},
-    upstreamTamperedFactIds: [],
-    upstreamTamperedReasons: {},
-    upstreamUnavailableFactIds: [],
-    upstreamUnavailableReasons: {},
-    provenanceByFactId: {},
-  };
+  if (seedEntries.length === 0) return result;
+  result.checked = true;
 
   const seedsCache = new Map();
   const reasonsCache = new Map();
 
   for (const [fid, entry] of seedEntries) {
     const prov = isPlainObject(entry?.seedProvenance) ? entry.seedProvenance : null;
-    if (!prov || typeof prov.sourceProjectId !== 'string' || !prov.sourceProjectId
-      || typeof prov.sourceFactId !== 'string' || !FACT_ID_RE.test(prov.sourceFactId)) {
-      continue;
+    let inspected;
+    if (strict) {
+      try { inspected = await strict.inspect(projectId, fid); }
+      catch { inspected = { status: 'source_unavailable', reason: 'Seed provenance unavailable' }; }
+    } else {
+      if (!prov || typeof prov.sourceProjectId !== 'string' || !prov.sourceProjectId
+        || typeof prov.sourceFactId !== 'string' || !FACT_ID_RE.test(prov.sourceFactId)) {
+        continue;
+      }
+      inspected = await inspectSourceFactRecursive({
+        dataDir,
+        sourceProjectId: prov.sourceProjectId,
+        sourceFactId: prov.sourceFactId,
+        expectedSha256: prov.sourceContentSha256 ?? null,
+        visited: new Set([`${projectId}:${fid}`]),
+        depth: 1,
+        seedsCache,
+        reasonsCache,
+      });
     }
     result.checkedSeedFactIds.push(fid);
-    result.provenanceByFactId[fid] = {
-      sourceProjectId: prov.sourceProjectId,
-      sourceArtifactId: prov.sourceArtifactId ?? null,
-      sourceFactId: prov.sourceFactId,
-      sourceContentSha256: prov.sourceContentSha256 ?? null,
-    };
-
-    const inspected = await inspectSourceFactRecursive({
-      dataDir,
-      sourceProjectId: prov.sourceProjectId,
-      sourceFactId: prov.sourceFactId,
-      expectedSha256: prov.sourceContentSha256 ?? null,
-      visited: new Set([`${projectId}:${fid}`]),
-      depth: 1,
-      seedsCache,
-      reasonsCache,
-    });
+    if (!strict || inspected.status === 'valid') {
+      result.provenanceByFactId[fid] = {
+        sourceProjectId: prov.sourceProjectId,
+        sourceArtifactId: prov.sourceArtifactId ?? null,
+        sourceFactId: prov.sourceFactId,
+        sourceContentSha256: prov.sourceContentSha256 ?? null,
+      };
+    }
 
     if (inspected.status === 'revoked') {
       result.upstreamRevokedFactIds.push(fid);

@@ -136,7 +136,7 @@ test('existing Host selectors still distinguish live marker and snapshot, and ne
   assert.deepEqual(contributes.settings.ui,{route:'/panel.html'});
 });
 
-test('research and papers have independent Host pages; the legacy card is not a catalog choice', () => {
+test('research, papers and horizons have independent Host pages; the legacy card is not a catalog choice', () => {
   const file = name => readFileSync(new URL(`../packages/hana-math/${name}`, import.meta.url), 'utf8');
   const {contributes:{cards}} = JSON.parse(file('manifest.json'));
   // APPS_EN.md:1388–1393: a page primary activates its own Host page; no drag-out or detach.
@@ -144,6 +144,7 @@ test('research and papers have independent Host pages; the legacy card is not a 
   assert.deepEqual(cards.map(({id, route}) => [id, route]), [
     ['research-dashboard-page', '/dashboard/workspace.html'],
     ['paper-studio-page', '/paper-studio/workspace.html'],
+    ['research-horizons-page', '/research-horizons/workspace.html'],
   ]);
   for (const card of cards) {
     assert.equal(card.realization, 'page');
