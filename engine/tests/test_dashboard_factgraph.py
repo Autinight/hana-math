@@ -294,6 +294,44 @@ class DashboardFactgraphTests(unittest.TestCase):
         self.assertTrue(ov_reply['ok'], ov_reply)
         self.assertEqual(ov_reply['result']['data']['facts'], n_facts)
 
+    def test_detail_hashes_the_locked_inventory_but_parses_only_target(self):
+        a, b, c = _IDS[:3]
+        self.put(a)
+        self.put(b, [a])
+        self.put(c)
+        page = self.request(args={'mode': 'index', 'offset': 0, 'limit': 1})
+        version = research.dispatch(self.data, page)['result']['asOf']
+        args = {'mode': 'fact', 'factId': b, 'asOf': version}
+        with patch.object(research, 'parse_frontmatter', wraps=research.parse_frontmatter) as parse:
+            reply = research.dispatch(self.data, self.request(args=args))
+            self.assertTrue(reply['ok'], reply)
+            self.assertEqual(reply['result']['asOf'], version)
+            self.assertEqual(reply['result']['fact']['predecessors'], [a])
+            self.assertEqual(parse.call_count, 1)
+        self.put(c, proof='Other')  # Same-length proof-only edit outside the page.
+        self.assertEqual(research.dispatch(self.data, self.request(args=args))['error']['code'], 'fact_page_changed')
+        refreshed = research.dispatch(self.data, self.request(args={'mode': 'fact', 'factId': b}))
+        self.assertNotEqual(refreshed['result']['asOf'], version)
+        pruned = self.facts.parent / '_pruned'
+        pruned.mkdir()
+        (self.facts / (c + '.md')).rename(pruned / (c + '.md'))
+        args['asOf'] = refreshed['result']['asOf']
+        self.assertEqual(research.dispatch(self.data, self.request(args=args))['error']['code'], 'fact_page_changed')
+        index = research.dispatch(self.data, page)['result']
+        self.assertEqual(index['page']['pruned_count'], 1)
+        path = self.facts / (a + '.md')
+        canonical = path.read_bytes()
+        path.write_bytes(canonical.replace(a.encode(), c.encode()))
+        self.assertEqual(research.dispatch(self.data, self.request(args=args))['error']['code'], 'invalid_fact')
+        path.write_bytes(canonical + b'\xff')
+        self.assertEqual(research.dispatch(self.data, self.request(args=args))['error']['code'], 'invalid_request')
+        path.write_bytes(canonical)
+        revoked = self.facts.parent / '_revoked'
+        revoked.mkdir()
+        (revoked / (a + '.md')).write_bytes(b'revoked')
+        args['asOf'] = index['asOf']
+        self.assertEqual(research.dispatch(self.data, self.request(args=args))['error']['code'], 'revoked')
+
     def test_core_rejects_edge_count_before_producing_graph(self):
         parents = [f'{i:016x}' for i in range(128)]
         for id_ in parents:

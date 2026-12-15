@@ -619,27 +619,32 @@ def _dashboard_factgraph(root, project_id, shared_files, args=None):
         require(len(ids) <= 2048, 'size_limit', 'dashboard fact index exceeds 2048 facts')
     else:
         require(len(ids) <= MAX_TREE_FILES, 'size_limit', f'dashboard fact index exceeds {MAX_TREE_FILES} facts')
-    visible = sorted(p.stem for p in shared_files
-                     if p.parent == Path('fact_graph/facts') and p.suffix == '.md')
-    require(ids == visible, 'invalid_fact', 'fact index differs from project observation')
+    facts_dir = Path('fact_graph/facts')
+    visible = {p.stem: p for p in shared_files if p.parent == facts_dir and p.suffix == '.md'}
+    require(ids == sorted(visible), 'invalid_fact', 'fact index differs from project observation')
     hashes = []
 
     if mode == 'fact':
         fid = args['factId']
-        expected_as_of = args.get('asOf')
-        if expected_as_of is not None:
-            for item_id in ids:
-                _, digest = fact(root, item_id, _inventory=shared_files)
-                hashes.append([item_id, digest])
-            current_as_of = fact_index_as_of(project_id, hashes)
-            require(current_as_of == expected_as_of, 'fact_page_changed', 'factgraph observation changed')
-        else:
-            for item_id in ids:
-                _, digest = fact(root, item_id, _inventory=shared_files)
-                hashes.append([item_id, digest])
-            current_as_of = fact_index_as_of(project_id, hashes)
-        require(fid in ids, 'not_found', 'fact not found in current graph observation')
-        value, _ = fact(root, fid, _inventory=shared_files)
+        revoked = Path('fact_graph/_revoked')
+        value = None
+        # The locked inventory already contains the exact budgeted bytes. Only the
+        # selected DTO needs predecessors; every active file still binds the version.
+        for item_id in ids:
+            if item_id == fid:
+                value, digest = fact(root, fid, _inventory=shared_files)
+            else:
+                path = visible[item_id]
+                require(matches(FID, item_id), message='invalid fact ID')
+                require(revoked / path.name not in shared_files, 'revoked', 'fact is revoked')
+                data = shared_files[path]
+                require(data.decode('utf-8').startswith(f'---\nfact_id: {item_id}\n'), 'invalid_fact', 'noncanonical fact')
+                digest = hashlib.sha256(data).hexdigest()
+            hashes.append([item_id, digest])
+        current_as_of = fact_index_as_of(project_id, hashes)
+        if 'asOf' in args:
+            require(current_as_of == args['asOf'], 'fact_page_changed', 'factgraph observation changed')
+        require(value is not None, 'not_found', 'fact not found in current graph observation')
         try:
             detail = build_factgraph_fact(value)
         except FactgraphSizeLimit as error:
@@ -663,9 +668,10 @@ def _dashboard_factgraph(root, project_id, shared_files, args=None):
         _subproject.load_seeds(root, inventory=shared_files),
         _subproject.load_imports(root, inventory=shared_files),
     )
+    pruned_dir = Path('fact_graph/_pruned')
     pruned_count = sum(
         1 for p in shared_files
-        if p.parent == Path('fact_graph/_pruned') and p.suffix == '.md' and matches(FID, p.stem)
+        if p.parent == pruned_dir and p.suffix == '.md' and matches(FID, p.stem)
     )
 
     if mode == 'index':

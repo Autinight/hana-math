@@ -160,10 +160,22 @@ export function withPublishedWorkspaceDashboard({live,archive,allowed,authorize,
       await authorize(bound.ticket,check); check();
       if (isFactSelection(selection)) {
         requireTrue(typeof readFact === 'function');
-        try { const value = await readFact(bound.ticket.projectId, selection, check); check(); return value; }
-        catch (error) { check(); return error === workspaceProjectBusy ? workspaceProjectBusy : unavailable; }
+        // Legacy index panels without a witness remain readable as previews,
+        // but cannot authorize attaching the live proof to that old observation.
+        const revision = bound.ticket.inventoryRevision;
+        if (!revision && archive.read(bound.ticket, dashboardSelection('/api/factgraph'))?.detailOnDemand) return unavailable;
+        try {
+          const value = await readFact(bound.ticket.projectId, selection, check, revision);
+          check(); return value;
+        } catch (error) { check(); return error === workspaceProjectBusy ? workspaceProjectBusy : unavailable; }
       }
-      const value=archive.read(bound.ticket,selection); check(); return value;
+      const value=archive.read(bound.ticket,selection); check();
+      // Existing archives bind the entire inventory, not just the active facts.
+      // Expose that same witness to the view without changing the stored panel.
+      if (selection.view === 'factgraph' && value?.detailOnDemand && bound.ticket.inventoryRevision) {
+        return { ...value, asOf: bound.ticket.inventoryRevision };
+      }
+      return value;
     } catch { return unavailable; }
   }
   return Object.freeze({current,read});

@@ -62,7 +62,7 @@ test('M-07 runtime argument validation allows index/fact modes while rejecting i
 test('M-07 ProjectService dashboard view streams 3157 facts and 8616 edges via paginated index on size_limit and loads proof on demand', managed, async t => {
   const scale = buildScaleGraph(3157, 8616);
   let asOf = 'b'.repeat(64);
-  let driftedOnce = false;
+  let driftedOnce = false, rowBudget = 512, wrongId = false, incomplete = false;
   const fullCalls = [], indexCalls = [], factCalls = [], frameSizes = [];
   const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'hana-math-m07-pkg-')));
   await fs.mkdir(path.join(root, 'dependencies/python/bin'), { recursive: true });
@@ -103,7 +103,8 @@ test('M-07 ProjectService dashboard view streams 3157 facts and 8616 edges via p
           envelope = { schemaVersion: 1, requestId: request.requestId, ok: false, error: { code: 'fact_page_changed', message: 'factgraph observation changed' } };
         } else {
           const offset = args.offset ?? 0, limit = args.limit ?? 512;
-          const slice = scale.nodes.slice(offset, offset + limit);
+          // A byte-limited page can return fewer rows than the requested maximum.
+          const slice = scale.nodes.slice(offset, offset + Math.min(limit, rowBudget));
           const next = offset + slice.length;
           const hasMore = next < scale.nodes.length;
           envelope = {
@@ -112,7 +113,7 @@ test('M-07 ProjectService dashboard view streams 3157 facts and 8616 edges via p
               projectId: request.context.projectId, asOf,
               page: {
                 nodes: slice, max_depth: scale.maxDepth, total_nodes: scale.nodes.length,
-                total_edges: scale.edgesCount, offset, returned: slice.length,
+                total_edges: scale.edgesCount + Number(incomplete), offset, returned: slice.length,
                 has_more: hasMore, next_offset: hasMore ? next : null,
               },
             },
@@ -126,7 +127,7 @@ test('M-07 ProjectService dashboard view streams 3157 facts and 8616 edges via p
           result: {
             projectId: request.context.projectId, asOf,
             fact: {
-              id: n.id, author: n.author, problem_id: request.context.projectId,
+              id: wrongId ? scale.ids[0] : n.id, author: n.author, problem_id: request.context.projectId,
               statement: `Full statement for ${n.id}`, proof: `Complete proof for ${n.id}`,
               intuition: `Intuition for ${n.id}`, predecessors: n.predecessors, depth: n.depth,
             },
@@ -160,6 +161,7 @@ test('M-07 ProjectService dashboard view streams 3157 facts and 8616 edges via p
   assert.equal(graph.edges.length, 8616);
   assert.equal(graph.max_depth, scale.maxDepth);
   assert.equal(graph.detailOnDemand, true);
+  assert.equal(graph.asOf, asOf);
   assert.equal(graph.nodes[0].detailLoaded, false);
   // 2 pages before drift + 7 pages on retry = 9 index calls.
   assert.equal(indexCalls.length, 2 + Math.ceil(3157 / 512));
@@ -171,12 +173,62 @@ test('M-07 ProjectService dashboard view streams 3157 facts and 8616 edges via p
   assert.equal(detail.proof, `Complete proof for ${targetId}`);
   assert.deepEqual(detail.predecessors, scale.nodes[1234].predecessors);
   assert.equal(factCalls.length, 1);
+  assert.equal(factCalls[0].asOf, graph.asOf);
+  assert.equal(detail.asOf, graph.asOf);
+  rowBudget = 1024;
 
   // Subsequent factgraph poll skips the failing full-graph call and goes directly to index mode.
   const second = await reader({ view: 'factgraph' }, () => true);
   assert.equal(second.nodes.length, 3157);
   assert.equal(second.detailOnDemand, true);
   assert.equal(fullCalls.length, 1, 'large project does not repeat failing full-graph read on every poll');
+  assert.equal(indexCalls.length, 9 + Math.ceil(3157 / 1024));
+  assert.deepEqual(indexCalls.slice(-4).map(c => c.offset), [0, 1024, 2048, 3072]);
+  assert.ok(indexCalls.slice(-3).every(c => c.asOf === second.asOf));
+
+  // A different view sees the update. Even a successful but wrong-version Core reply
+  // must not supply a detail to the original reader, or change that reader's pin.
+  asOf = 'd'.repeat(64);
+  const other = await f.service.authorizeDashboardView({ projectId: p.projectId }, origin);
+  const next = await other({ view: 'factgraph' }, () => true);
+  assert.notEqual(next.asOf, second.asOf);
+  const click = read => read({ view: 'fact', factId: targetId }, () => true);
+  await assert.rejects(click(reader));
+  assert.equal(factCalls.at(-1).asOf, second.asOf);
+  assert.equal((await click(other)).asOf, next.asOf);
+  assert.equal(factCalls.at(-1).asOf, next.asOf);
+  wrongId = true;
+  await assert.rejects(click(other));
+  wrongId = false;
+  incomplete = true;
+  await assert.rejects(other({ view: 'factgraph' }, () => true));
+  incomplete = false;
+
+  // The active grant caches the complete payload including its version. A same-size
+  // edit in place does not change the directory stamp and must still miss the cache.
+  f.research.projectWorkerMonitor = () => ({ state: 'active' });
+  await f.service.assign({ task: 'Synthetic fixture', workerId: 'worker-1' }, p.context);
+  await f.service.start({ projectId: p.projectId, workerId: 'worker-1' }, p.context);
+  const dashboard = f.service.workspaceDashboard, scope = await dashboard.current(() => true);
+  assert.equal(scope.state, 'active');
+  const read = route => dashboard.read(dashboardSelection(route), scope.generation, () => true);
+  const dir = path.join(f.dataDir, 'context/projects', p.projectId, 'shared/fact_graph/facts');
+  const file = path.join(dir, targetId + '.md');
+  await fs.mkdir(dir, { recursive: true });
+  await fs.writeFile(file, 'before');
+  const active = await read('/api/factgraph');
+  assert.equal(active.asOf, next.asOf);
+  const calls = indexCalls.length;
+  assert.equal((await read('/api/factgraph')).asOf, active.asOf);
+  assert.equal(indexCalls.length, calls);
+  assert.equal((await read('/api/fact/' + targetId)).asOf, active.asOf);
+  assert.equal(factCalls.at(-1).asOf, active.asOf);
+  await fs.writeFile(file, 'after!');
+  asOf = 'e'.repeat(64);
+  assert.equal((await read('/api/factgraph')).asOf, asOf);
+  assert.equal(indexCalls.length, calls + 4);
+  assert.equal((await read('/api/fact/' + targetId)).asOf, asOf);
+  assert.equal(factCalls.at(-1).asOf, asOf);
 });
 
 test('M-07 workspace routes and monitor enforce strict factId validation and generation checks on /api/fact/:factId', async () => {
@@ -305,6 +357,27 @@ test('workspace dashboard transport, saved and archived snapshot paths all serve
   const archCur = await archivedDashboard.current(() => true);
   assert.equal(archCur.state, 'snapshot');
   assert.deepEqual(await archivedDashboard.read(Object.freeze({ view: 'fact', factId: fid }), archCur.generation, () => true), factPayload);
+
+  // A published large-graph panel has an inventory witness separate from the
+  // fact-index version. Its detail reader must receive the archived witness.
+  const ticketWithRevision = { ...archivedTicket, inventoryRevision: 'a'.repeat(64) };
+  const panel = { nodes: [], edges: [], max_depth: 0, detailOnDemand: true };
+  let currentTicket = ticketWithRevision;
+  const pinnedArchive = withPublishedWorkspaceDashboard({
+    live: { current: () => ({ state: 'idle' }) },
+    archive: { latest: () => currentTicket, read: () => panel },
+    allowed: () => true, authorize: async () => {}, epoch: () => 1,
+    readFact: async (projectId, sel, guard, revision) => ({ ...factPayload, asOf: revision }),
+  });
+  const pinned = await pinnedArchive.current(() => true);
+  const pinnedRead = route => pinnedArchive.read(dashboardSelection(route), pinned.generation, () => true);
+  assert.equal((await pinnedRead('/api/factgraph')).asOf, ticketWithRevision.inventoryRevision);
+  assert.equal((await pinnedRead(`/api/fact/${fid}`)).asOf, ticketWithRevision.inventoryRevision);
+  assert.equal(panel.asOf, undefined);
+  currentTicket = archivedTicket;
+  const legacy = await pinnedArchive.current(() => true);
+  assert.deepEqual(await pinnedArchive.read(dashboardSelection('/api/factgraph'), legacy.generation, () => true), panel);
+  assert.deepEqual(await pinnedArchive.read(dashboardSelection('/api/fact/' + fid), legacy.generation, () => true), { state: 'unavailable' });
 
   // Monitor readFact retries transient project_busy and generation rotation cleanly
   let currentGen = 'gen-1', factCalls = 0;

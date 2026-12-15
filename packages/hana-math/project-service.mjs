@@ -435,7 +435,7 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
   let savedFollowChoice = null, savedFollowReader = null; // nomination is not a live grant or a terminal archive
   const ownerVerificationCache = new WeakMap(), dashboardHistoryPreparations = new WeakMap();
   const dashboardReadCache = new WeakMap();
-  async function sharedDiskFingerprint(projectId) {
+  async function sharedDiskFingerprint(projectId, graph = false) {
     const sharedRoot = store.absolute(`context/projects/${projectId}/shared`);
     const statSig = async (rel) => {
       try {
@@ -470,11 +470,27 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
       } catch { return null; }
     }));
     if (gmStats.some(v => v === null)) return null;
-    const factCount = factsNames.filter(n => n.endsWith('.md')).length;
+    const factFiles = factsNames.filter(n => n.endsWith('.md'));
+    const factCount = factFiles.length;
+    // Directory stamps miss in-place proof edits. Never reuse a graph if even
+    // one member cannot be observed. Memory-only views keep their existing cost.
+    let factStamp = '';
+    if (graph) {
+      if (factCount > GRAPH_FACT_LIMIT) return null;
+      const hash = createHash('sha256');
+      factFiles.sort();
+      for (let i = 0; i < factCount; i += 128) {
+        const batch = factFiles.slice(i, i + 128);
+        const stats = await Promise.all(batch.map(name => statSig(`fact_graph/facts/${name}`)));
+        if (stats.some(s => !s || s === '-')) return null;
+        hash.update(JSON.stringify([batch, stats]));
+      }
+      factStamp = hash.digest('hex');
+    }
     const prunedCount = prunedNames.filter(n => n.endsWith('.md')).length;
     const gmBytes = gmStats.reduce((acc, item) => acc + item.size, 0n);
     const nonEmpty = factCount > 0 || prunedCount > 0 || gmBytes > 0n;
-    const key = [subgoals, seeds, imports, revLog, pruneLog, factsDir, `fc:${factCount}`, revokedDir, prunedDir, `pc:${prunedCount}`, gmDir, ...gmStats.map(s => s.sig)].join('|');
+    const key = [subgoals, seeds, imports, revLog, pruneLog, factsDir, `fc:${factCount}`, factStamp, revokedDir, prunedDir, `pc:${prunedCount}`, gmDir, ...gmStats.map(s => s.sig)].join('|');
     return { key, nonEmpty };
   }
   const archive = createWorkspaceSnapshotArchive(store);
@@ -2866,12 +2882,14 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
   }
   // Separate lexical scope: no invocation, token, document binding or Host
   // access supplied at mint time can be retained or replayed by this reader.
-  function makeDashboardViewReader(p, mode = 'document', recordRevision, followStamp = null) {
+  function makeDashboardViewReader(p, mode = 'document', recordRevision, followStamp = null, archiveRevision) {
     const fence = mode === 'snapshot' && createTerminalReadFence(() => terminalWriteState(workspaceCoreWrites.get(p) ?? null,
       research.projectDashboardWriteState(p.meta.projectId)));
     const meta = p.meta, projectId = meta.projectId, creator = meta.creator, main = meta.main;
     const { sessionId: creatorId, sessionPath: creatorPath } = creator;
     const identity = Object.freeze(Object.fromEntries(DASHBOARD_MAIN_IDENTITY.map(k => [k, main[k]])));
+    // Per reader, not per project: two open documents may display different graphs.
+    let displayedAsOf;
     return Object.freeze(async (selection, viewGuard, endedAt) => {
       const publication = mode === 'snapshot' && publicationGuards.has(viewGuard);
       live(p, publication);
@@ -2896,6 +2914,7 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
       const graph = input?.view === 'factgraph' && Reflect.ownKeys(input).length === 1;
       const factDetail = input?.view === 'fact' && Reflect.ownKeys(input).length === 2 && typeof input.factId === 'string' && FACT_ID.test(input.factId);
       check(graph || factDetail || object(input) && validProjectDashboardMemorySelection(input), 'PROJECT_INVALID_INPUT');
+      const detailAsOf = factDetail ? displayedAsOf : undefined;
       const recheck = async (active = guard) => {
         active();
         if (followStamp !== null) {
@@ -2931,7 +2950,7 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
       const cacheViewKey = cacheableView ? (graph ? 'factgraph' : input.view === 'channel' ? `channel:${input.kind}` : input.view) : null;
       let cacheFpKey = null;
       if (cacheableView) {
-        const fp = await sharedDiskFingerprint(projectId);
+        const fp = await sharedDiskFingerprint(projectId, graph);
         guard();
         if (fp?.nonEmpty && !p.coreBlocked && !p.persistenceFailed && !p.coreBusy) {
           const coreWriteAt = workspaceCoreWrites.get(p)?.endedAt ?? 0;
@@ -2940,7 +2959,10 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
           const projectCache = dashboardReadCache.get(p);
           const hit = projectCache?.get(cacheViewKey);
           if (hit && hit.fpKey === cacheFpKey) {
-            if (graph) return attachCompletionFacts(hit.payload);
+            if (graph) {
+              displayedAsOf = hit.payload.asOf;
+              return attachCompletionFacts(hit.payload);
+            }
             if (input.view === 'overview') return { ...attachWorkers(hit.payload), updated_at: Math.floor(Date.now() / 1000) };
             return hit.payload;
           }
@@ -2949,7 +2971,8 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
       const operation = graph || factDetail ? 'dashboard_factgraph' : 'dashboard_memory';
       const admission = Object.freeze({});
       dashboardViewAdmissions.set(admission, Object.freeze({ project: p, operation, guard, recheck, assertProjectOwned, publication, workspace: mode !== 'document' }));
-      const args = graph ? {} : factDetail ? { mode: 'fact', factId: input.factId } : input;
+      const args = graph ? {} : factDetail ? { mode: 'fact', factId: input.factId,
+        ...(detailAsOf ? { asOf: detailAsOf } : {}), ...(archiveRevision ? { terminal: true } : {}) } : input;
       const isGraphSizeLimit = err => err?.coreError?.code === 'size_limit'
         || err?.runtime?.coreError?.code === 'size_limit'
         || err?.cause?.coreError?.code === 'size_limit'
@@ -2961,19 +2984,24 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
       async function readFactgraphIndex() {
         for (let attempt = 0; attempt < 2; attempt++) {
           try {
-            let offset = 0, asOf, maxDepth = 0, totalNodes = null, lastRevision, subgoalsOverlay = null, subgoalEdgesOverlay = null, provenanceOverlay = null, prunedCountOverlay = 0;
+            let offset = 0, asOf, maxDepth, totalNodes, totalEdges, revision, subgoalsOverlay = null, subgoalEdgesOverlay = null, provenanceOverlay = null, prunedCountOverlay = 0;
             const nodes = [], edges = [];
             for (let pageNo = 0; pageNo < 64; pageNo++) {
               guard();
-              const pageArgs = { mode: 'index', offset, limit: 512, ...(asOf ? { asOf } : {}), ...(terminal ? { terminal: true } : {}) };
+              // Each page starts a fresh Core and inventories the entire project.
+              // Ask for its supported maximum; Core still shrinks to 512 KiB.
+              const pageArgs = { mode: 'index', offset, limit: 1024, ...(asOf ? { asOf } : {}), ...(terminal ? { terminal: true } : {}) };
               const res = await queueCore(p, 'dashboard_factgraph', pageArgs, null, false, null, admission);
               guard();
               const page = res.page;
               asOf ??= res.asOf;
               totalNodes ??= page.total_nodes;
-              check(res.asOf === asOf && page.total_nodes === totalNodes && page.offset === nodes.length, 'PROJECT_DASHBOARD_VIEW_CHANGED');
-              maxDepth = page.max_depth;
-              if (terminal) lastRevision = res.inventoryRevision;
+              totalEdges ??= page.total_edges;
+              maxDepth ??= page.max_depth;
+              revision ??= res.inventoryRevision;
+              check(res.asOf === asOf && res.inventoryRevision === revision && page.total_nodes === totalNodes
+                && page.total_edges === totalEdges && page.max_depth === maxDepth && page.offset === nodes.length
+                && page.offset === offset && (!page.has_more || page.next_offset === offset + page.returned), 'PROJECT_DASHBOARD_VIEW_CHANGED');
               if (page.offset === 0 && Array.isArray(page.subgoals) && Array.isArray(page.subgoal_edges)) {
                 subgoalsOverlay = page.subgoals;
                 subgoalEdgesOverlay = page.subgoal_edges;
@@ -2988,16 +3016,18 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
               if (!page.has_more) break;
               offset = page.next_offset;
             }
-            check(nodes.length === totalNodes && nodes.length <= GRAPH_FACT_LIMIT && edges.length <= GRAPH_EDGE_LIMIT, 'PROJECT_DASHBOARD_VIEW_CHANGED');
+            const ids = new Set(nodes.map(n => n.id));
+            check(nodes.length === totalNodes && ids.size === totalNodes && nodes.length <= GRAPH_FACT_LIMIT
+              && edges.length === totalEdges && edges.length <= GRAPH_EDGE_LIMIT && edges.every(e => ids.has(e.source)), 'PROJECT_DASHBOARD_VIEW_CHANGED');
             return {
               graph: {
-                nodes, edges, max_depth: maxDepth, detailOnDemand: true,
+                nodes, edges, max_depth: maxDepth, detailOnDemand: true, ...(!publication ? { asOf } : {}),
                 ...(subgoalsOverlay ? { subgoals: subgoalsOverlay, subgoal_edges: subgoalEdgesOverlay } : {}),
                 ...(provenanceOverlay ? { provenance: provenanceOverlay } : {}),
                 ...(prunedCountOverlay > 0 ? { pruned_count: prunedCountOverlay } : {}),
               },
               asOf,
-              ...(terminal ? { inventoryRevision: lastRevision } : {}),
+              ...(terminal ? { inventoryRevision: revision } : {}),
             };
           } catch (pageErr) {
             if (isPageDrift(pageErr) && attempt === 0) continue;
@@ -3013,6 +3043,9 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
         try {
           result = await queueCore(p, operation, terminal ? { ...args, terminal: true } : args, null, false, null, admission);
         } catch (error) {
+          if (factDetail && isPageDrift(error) && dashboardReadCache.get(p)?.get('factgraph')?.payload.asOf === detailAsOf) {
+            dashboardReadCache.get(p)?.delete('factgraph');
+          }
           if (!graph || !isGraphSizeLimit(error)) throw error;
           // Large fact graph (M-07): stream lightweight index pages within existing 1 MiB Core IPC cap.
           largeFactgraphProjects.add(p);
@@ -3020,15 +3053,22 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
         }
       }
       guard();
+      if (factDetail) {
+        check(result.fact.id === input.factId && detailAsOf === displayedAsOf && (!detailAsOf || result.asOf === detailAsOf)
+          && (!archiveRevision || result.inventoryRevision === archiveRevision), 'PROJECT_DASHBOARD_VIEW_CHANGED');
+        result = { ...result, fact: { ...result.fact, asOf: archiveRevision ?? result.asOf } };
+      }
       if (terminal) {
         const projected = fence.project(terminal, input, result);
+        if (graph && !publication) displayedAsOf = projected.asOf;
         const data = graph ? attachCompletionFacts(projected) : attachWorkers(projected);
         recordRevision?.(endedAt, result.inventoryRevision);
         return data;
       }
       const rawPayload = graph ? result.graph : factDetail ? result.fact : result.data;
       if (cacheableView && cacheFpKey && rawPayload && !p.coreBlocked && !p.persistenceFailed && !p.coreBusy) {
-        const postFp = await sharedDiskFingerprint(projectId);
+        const postFp = await sharedDiskFingerprint(projectId, graph);
+        guard();
         const postWriteAt = workspaceCoreWrites.get(p)?.endedAt ?? 0;
         const postResearch = research.projectDashboardWriteState?.(projectId);
         const postFpKey = postFp?.nonEmpty
@@ -3041,6 +3081,7 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
           if (projectCache.size > 16) projectCache.delete(projectCache.keys().next().value);
         }
       }
+      if (graph) displayedAsOf = result.graph.asOf;
       return graph ? attachCompletionFacts(result.graph) : factDetail ? result.fact : attachWorkers(result.data);
     });
   }
@@ -4898,11 +4939,11 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
   savedFollowChoice = restoreSavedFollowChoice(); // No live grant or Core read on restore.
   const publishedDashboard=withPublishedWorkspaceDashboard({live:liveDashboard,archive,allowed:publishedAllowed,authorize:authorizePublished,epoch:()=>monitorActivation,
     getSaved, getHistoricalSaved, getHistoricalPublication,
-    readFact(projectId, selection, guard) {
+    readFact(projectId, selection, guard, archiveRevision) {
       const p = projects.get(projectId);
       if (!p || !dashboardFollowPermits(p)) throw failure('PROJECT_DASHBOARD_VIEW_DENIED');
       const stamp = getFollowState(p) === 'enabled' ? getFollowStamp(p) : null;
-      return makeDashboardViewReader(p, 'active', undefined, stamp)(selection, guard);
+      return makeDashboardViewReader(p, 'active', undefined, stamp, archiveRevision)(selection, guard);
     },
     liveOwnerCheck(cur) {
       if (cur?.state !== 'active' && cur?.state !== 'snapshot') return null;

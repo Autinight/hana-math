@@ -564,6 +564,10 @@ async function loadGraph(binding) {
     const d = await api(binding, '/api/factgraph');
     if (current !== binding) return;
     connError(false);
+    if (binding.graphData?.asOf !== d.asOf && binding.selectedFact) {
+      binding.selectedFact = null;
+      clearFactDetail();
+    }
     renderGraph(binding, d);
     if (binding.pendingSubgoalJump) {
       const jumpId = binding.pendingSubgoalJump;
@@ -573,10 +577,10 @@ async function loadGraph(binding) {
   } catch { if (current === binding) connError(true); }
 }
 const LARGE_GRAPH_THRESHOLD = 500;
-function mergeGraphFacts(prevFacts, nodes) {
+function mergeGraphFacts(prevFacts, nodes, asOf) {
   return new Map(nodes.map(n => {
     const prior = prevFacts?.get(n.id);
-    if (n.detailLoaded === false && prior?.detailLoaded === true && prior.statement && prior.proof) {
+    if (n.detailLoaded === false && asOf && prior?.asOf === asOf && prior.detailLoaded === true && prior.statement && prior.proof) {
       return [n.id, { ...n, ...prior, depth: n.depth, predecessors: n.predecessors, detailLoaded: true }];
     }
     return [n.id, n];
@@ -832,7 +836,7 @@ function attachWorkspaceGraphClick(binding) {
 }
 function renderGraph(binding, d) {
     binding.graphData = d;
-    binding.facts = mergeGraphFacts(binding.facts, d.nodes);
+    binding.facts = mergeGraphFacts(binding.facts, d.nodes, d.asOf);
     const provenance = d.provenance || null;
     binding.provenance = provenance;
     binding.seedFactSet = new Set(Array.isArray(provenance?.seedFactIds) ? provenance.seedFactIds : []);
@@ -1240,17 +1244,27 @@ function loadFactDetail(binding, f) {
   const id = f.id;
   if (f.detailLoaded !== false) { renderFactDetail(binding, f); return; }
   const load = binding.fetchFact ?? (binding.request ? fid => api(binding, `/api/fact/${fid}`) : null);
-  if (!load) { renderFactDetail(binding, f, { error: true }); return; }
+  const asOf = binding.graphData?.asOf;
+  if (!load || !asOf) { renderFactDetail(binding, f, { error: true }); return; }
   renderFactDetail(binding, f, { loading: true });
   Promise.resolve(load(id)).then(detail => {
-    if (current !== binding) return;
+    // Shared workspace readers can serve multiple surfaces. Never merge a
+    // different surface's observation, or a late response after a graph refresh.
+    if (current !== binding || binding.graphData?.asOf !== asOf) return;
     const latest = binding.facts?.get(id);
-    if (!latest) return;
+    if (!latest || latest.detailLoaded !== false) return;
+    if (detail?.id !== id || detail.asOf !== asOf) {
+      if (binding.selectedFact === id) renderFactDetail(binding, latest, { error: true });
+      return;
+    }
     const merged = { ...latest, ...detail, depth: latest.depth, detailLoaded: true };
     binding.facts.set(id, merged);
     if (binding.selectedFact === id) renderFactDetail(binding, merged);
   }, () => {
-    if (current === binding && binding.selectedFact === id) renderFactDetail(binding, binding.facts?.get(id) || f, { error: true });
+    const latest = binding.facts?.get(id);
+    if (current === binding && binding.graphData?.asOf === asOf && binding.selectedFact === id && latest?.detailLoaded === false) {
+      renderFactDetail(binding, latest, { error: true });
+    }
   });
 }
 
@@ -1519,6 +1533,7 @@ function workspaceGraph(binding, data) {
   const selected = binding.selectedFact;
   const selectedSg = binding.selectedSubgoal;
   const old = selected && binding.facts?.get(selected);
+  const versionChanged = binding.graphData?.asOf !== data.asOf;
   const oldSg = selectedSg && binding.subgoals?.get(selectedSg);
   const layout = graphLayout(data);
   if (layout !== binding.layout) {
@@ -1533,7 +1548,7 @@ function workspaceGraph(binding, data) {
     }
   } else {
     binding.graphData = data;
-    binding.facts = mergeGraphFacts(binding.facts, data.nodes);
+    binding.facts = mergeGraphFacts(binding.facts, data.nodes, data.asOf);
     binding.subgoals = new Map((Array.isArray(data.subgoals) ? data.subgoals : []).map(s => [s.id, s]));
   }
   if (selectedSg) {
@@ -1549,7 +1564,7 @@ function workspaceGraph(binding, data) {
   if (!selected) return;
   const updated = binding.facts.get(selected);
   if (!updated) { binding.selectedFact = null; clearFactDetail(); }
-  else if (!old || factDetail(old) !== factDetail(updated)) {
+  else if (versionChanged || !old || factDetail(old) !== factDetail(updated)) {
     const detail = $('#fact-detail'), scroll = detail.scrollTop;
     loadFactDetail(binding, updated);
     detail.scrollTop = scroll;
