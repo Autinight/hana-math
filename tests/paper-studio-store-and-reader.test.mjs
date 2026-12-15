@@ -24,6 +24,28 @@ function makeFact(id, statement, predecessors = [], { glossary = {}, externalRef
   };
 }
 
+test('citation evidence covers nocite, spaced citations and literal bibliography sources', async t => {
+  const dataDir = await fs.mkdtemp(path.join(os.tmpdir(), 'hana-paper-citation-evidence-'));
+  t.after(() => fs.rm(dataDir, { recursive: true, force: true }));
+  const store = createPaperStore({ dataDir });
+  const paperId = 'paper-citation-evidence';
+  await store.createPaper({ paperId, sources: [{ projectId: 'project-3d', label: '3D Study', headlineFactIds: [F2] }] });
+  for (const [file, text] of [
+    ['main.tex', '\\nocite{X}'],
+    ['main.tex', 'See \\cite \n {X}'],
+    ['main.tex', '\\bibitem{Key} Title X'],
+    ['more.bbl', '\\bibitem{Key} Title X'],
+  ]) {
+    const path = `versions/v1/manuscript/${file}`;
+    await store.writeText(paperId, path, text);
+    const before = await store.computeManuscriptDigest(paperId, 'v1');
+    await store.patchText(paperId, path, 'X', 'Y');
+    const after = await store.computeManuscriptDigest(paperId, 'v1');
+    assert.notEqual(before.citationDigest, after.citationDigest, text);
+    assert.notEqual(before.texDigest, after.texDigest, 'preserve existing manuscript review evidence');
+  }
+});
+
 test('paper-store enforces path sandbox, exact patchText, immutable READY freeze, and monotonic promotion', async () => {
   const dataDir = await fs.mkdtemp(path.join(os.tmpdir(), 'hana-paper-store-'));
   try {

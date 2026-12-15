@@ -8,6 +8,7 @@ import path from 'node:path';
 import { createHash, randomBytes } from 'node:crypto';
 import { createContextStore, contextId } from '../context-service.mjs';
 import { loadPaperMeta, loadPaperProposals } from '../data-compat.mjs';
+import { isCitationSource, citationTexContext } from './paper-citation-context.mjs';
 
 export const PAPER_ROOT = 'papers';
 export const PAPER_ID_RE = /^paper-[a-z0-9][a-z0-9-]{0,57}$/;
@@ -598,7 +599,7 @@ export function createPaperStore({ sdk = null, dataDir = sdk?.dataDir, store = n
   /** Compute deterministic SHA-256 digests over versions/<version>/manuscript/:
    *  - digest: all manuscript files (full release & compilation anchor)
    *  - texDigest: non-.bib files (mathematical source anchor for Blind Referee)
-   *  - citationDigest: all .bib files + every .tex paragraph containing \cite (Stage 4 citation audit anchor)
+   *  - citationDigest: bibliography and ordered TeX context (Stage 4 citation audit anchor)
    */
   async function computeManuscriptDigest(paperId, version) {
     const pid = validatePaperId(paperId);
@@ -607,7 +608,8 @@ export function createPaperStore({ sdk = null, dataDir = sdk?.dataDir, store = n
     const files = await listFiles(pid, dirRel);
     const hasher = createHash('sha256');
     const texHasher = createHash('sha256');
-    const citationHasher = createHash('sha256');
+    // Domain separation forces re-audit of old paragraph-index receipts, even for unchanged files.
+    const citationHasher = createHash('sha256').update('hana-math:paper-citation:v2\0');
     const manifest = [];
     for (const file of files) {
       const buf = await readFileRaw(pid, file);
@@ -620,35 +622,17 @@ export function createPaperStore({ sdk = null, dataDir = sdk?.dataDir, store = n
       hasher.update('\0');
 
       const lower = localPath.toLowerCase();
-      if (lower.endsWith('.bib')) {
-        citationHasher.update(localPath);
-        citationHasher.update('\0');
-        citationHasher.update(String(buf.length));
-        citationHasher.update('\0');
-        citationHasher.update(buf);
-        citationHasher.update('\0');
-      } else {
+      if (isCitationSource(localPath)) {
+        const context = lower.endsWith('.tex') ? citationTexContext(localPath, buf.toString('utf8')) : buf;
+        citationHasher.update(localPath).update('\0').update(String(context.length)).update('\0').update(context).update('\0');
+      }
+      if (!lower.endsWith('.bib')) {
         texHasher.update(localPath);
         texHasher.update('\0');
         texHasher.update(String(buf.length));
         texHasher.update('\0');
         texHasher.update(buf);
         texHasher.update('\0');
-
-        if (lower.endsWith('.tex')) {
-          const text = buf.toString('utf8');
-          const paragraphs = text.split(/\r?\n[ \t]*\r?\n/);
-          for (let idx = 0; idx < paragraphs.length; idx += 1) {
-            const para = paragraphs[idx];
-            const uncommented = para.replace(/(^|[^\\])%.*$/gm, '$1');
-            if (/\\cite[a-zA-Z]*\*?(?:\[[^\]]*\])*\{/.test(uncommented)) {
-              citationHasher.update(`${localPath}#p${idx}`);
-              citationHasher.update('\0');
-              citationHasher.update(uncommented.trim());
-              citationHasher.update('\0');
-            }
-          }
-        }
       }
 
       manifest.push({

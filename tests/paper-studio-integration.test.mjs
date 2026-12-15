@@ -220,7 +220,7 @@ test('full dual-pipeline lifecycle: Pipeline A (v1 READY) -> Pipeline B (v2 DRAF
           } else {
             await h.paper_ledger_update({
               stage: 'audit',
-              round: 1,
+              round: input.prompt.includes('Review Round: 2') ? 2 : 1,
               auditVerdict: 'pass',
               auditSummary: 'All in-text citations match verified sources.',
               entries: [],
@@ -372,7 +372,9 @@ test('full dual-pipeline lifecycle: Pipeline A (v1 READY) -> Pipeline B (v2 DRAF
     assert.equal(qc1.results[1].citationAuditSummary.recorded, true);
     assert.equal(qc1.results[1].citationAuditSummary.verdict, 'pass');
 
-    // Fix REF-1 (non-citing Section 2) & Blind Referee Round 2 (citationDigest stays unchanged so Citation R1 stays fresh!)
+    const audited = await paperService.store.computeManuscriptDigest(created.paperId, 'v1');
+    // The theorem's hypothesis changes in a second input file. A file break alone
+    // cannot establish that the source cited in the intro still supports the claim.
     await h.paper_dispatch({ role: 'writer', section: '02-main', task: 'Fix AUD-1' }, editorCtx);
     const ref2 = await h.paper_dispatch({
       role: 'referee',
@@ -381,6 +383,13 @@ test('full dual-pipeline lifecycle: Pipeline A (v1 READY) -> Pipeline B (v2 DRAF
       authorResponse: 'Restored smoothness hypothesis in Section 2.',
     }, editorCtx);
     assert.equal(ref2.reviewSummary.openMustFixCount, 0);
+    const corrected = await paperService.store.computeManuscriptDigest(created.paperId, 'v1');
+    assert.notEqual(corrected.citationDigest, audited.citationDigest);
+    const audit2 = await h.paper_dispatch({
+      role: 'citation', stage: 'audit', round: 2, task: 'Recheck the restored smoothness hypothesis',
+    }, editorCtx);
+    assert.equal(audit2.citationAuditSummary.recorded, true);
+    assert.equal(audit2.citationAuditSummary.verdict, 'pass');
 
     // Deliver V1 -> stamps READY, freezes v1, advances currentVersion = v1, stages 3 attachments, still prompts for delivery-checkup
     const deliveredV1 = await h.paper_deliver({}, editorCtx);
