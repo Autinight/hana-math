@@ -3,7 +3,7 @@ import { readResearchSessionInfo } from './research-session-info.mjs';
 import { researchAppToolNames } from './research-bindings.mjs';
 import { NATIVE_RESEARCH_TOOLS } from './native-literature.mjs';
 import { NATIVE_EXPLORATION_TOOLS, MODERN_EXPLORATION_TOOLS, hasNativeExplorationTools, resolveNativeExplorer } from './native-exploration.mjs';
-import { isPreparedToolSelectionError, recoverFreshToolSelection } from './prepared-tool-selection.mjs';
+import { isPreparedToolSelectionError, recoverFreshToolSelection, UNSAFE_TOOLS } from './prepared-tool-selection.mjs';
 import { enqueueSessionTitleUpdate } from './session-naming.mjs';
 
 const APP = 'hana-math';
@@ -77,7 +77,6 @@ const LEGACY_GOAL_TOOL_SETS = Object.freeze([
 // the returned selection on binding.toolSelection also preserves this evidence
 // across helper/process recreation. This cache grants no authority or readiness.
 const goalSelections = new WeakMap();
-const UNSAFE_TOOLS = new Set(['write', 'edit', 'exec', 'exec_command', 'bash', 'shell', 'python', 'codemode', 'terminal', 'run_command', 'tool_call']);
 const object = (value) => value !== null && typeof value === 'object' && !Array.isArray(value);
 const text = (value, max = 4096) => typeof value === 'string' && value.length > 0 && value.length <= max && !/[\x00-\x1f]/.test(value);
 const copy = (value) => structuredClone(value);

@@ -27,7 +27,7 @@ import {
   MAX_EXPLORE_TIMEOUT_SECONDS,
   validateExploreInput,
 } from './explorer-service.mjs';
-import { normalizeToolInput, exampleForTool } from './tool-normalizer.mjs';
+import { normalizeToolInput, exampleForTool, MAIN_TOOLS } from './tool-normalizer.mjs';
 import { VERIFICATION_REASONS } from './verification-report.mjs';
 import { REFINER_READ_TOOLS } from './refiner-session.mjs';
 import { classifyToolError } from './error-catalog.mjs';
@@ -1187,7 +1187,7 @@ const mainGoalSchema = obj({ action: { type: 'string', enum: MAIN_GOAL_ACTIONS, 
 const MAIN_GOAL_PERMISSION = { auto: 'allow',
   description: 'Bound project main only: inspect, resume, and update an already authorized Goal, including requesting its workers to stop. Does not start new Goals or replenish continuation allowances. Ask mode may still require human confirmation.',
   sideEffect: { updatesGoalState: true, mayStopProjectWorkers: true, startsNewGoal: false, replenishesContinuationAllowance: false } };
-const PROJECT_MAIN_TOOLS = new Set(['math_assign', 'gm_add', 'gm_search', 'gm_recent', 'gm_get', 'fact_search', 'fact_get', 'fact_revoke', 'fact_prune', 'fact_unprune', 'fact_graph_map', 'graph_neighbors', 'fact_closure', 'fact_diff', 'fact_prune_preview', 'fact_frontier', 'fact_pruned_search', 'math_subgoal', 'math_subgoal_read', REFERENCE_READ_TOOL, EXPLORE_TOOL, 'search_arxiv_theorems']);
+const PROJECT_MAIN_TOOLS = new Set(['math_assign', ...MAIN_TOOLS]);
 const descriptions = {
   math_goal_main: 'Bound project main only. Control an already authorized Goal: status, resume, acknowledge, wait, continue_work, pause, stop, complete. Supply projectId (plus exact goalId/generation for acknowledge/wait/continue_work/complete). Resume reactivates a paused/stopped/blocked/parked Goal without refilling a capped budget. For persistent worker blockers, use math_project_main status or doctor. Acknowledge only completed substantive reviews; wait requires no pending reviews (event wakeups need no acknowledge). Pause halts main beats while workers continue; stop/complete stop workers (stop.force terminates immediately). Complete checks fact existence only.',
   math_proof_refinement: PROOF_REFINEMENT_REGISTRY.description,

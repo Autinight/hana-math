@@ -9,9 +9,17 @@ import { isProxy } from 'node:util/types';
 const plain = (v) => v !== null && typeof v === 'object' && !isProxy(v) && !Array.isArray(v)
   && [null, Object.prototype].includes(Object.getPrototypeOf(v));
 
-const SPOOF_KEYS = new Set([
+export const SPOOF_KEYS = new Set([
   'sessionId', 'sessionPath', 'agentId', 'callToken', 'ownerPluginId',
   'scope', 'role', 'cwd', 'readOnly', 'budget',
+]);
+
+export const MAIN_TOOLS = new Set([
+  'gm_add', 'gm_search', 'gm_recent', 'gm_get',
+  'fact_search', 'fact_get', 'fact_revoke', 'fact_prune', 'fact_unprune',
+  'fact_graph_map', 'graph_neighbors', 'fact_closure', 'fact_diff', 'fact_prune_preview',
+  'fact_frontier', 'fact_pruned_search', 'math_subgoal', 'math_subgoal_read',
+  'math_reference_read', 'math_explore', 'search_arxiv_theorems',
 ]);
 
 // Canonical key aliases per tool (only applied when the target canonical key is valid for that tool).

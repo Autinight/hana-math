@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { formatWorkerSessionTitle, formatVerifierSessionTitle } from '../session-naming.mjs';
 import { workerExchangeOptions, scopedCallOptions, takeSettledCoreExchange } from '../runtime/research-runtime.mjs';
 import { researchToolNames } from '../research-bindings.mjs';
+import { isProjectSuperseded } from '../project/primitives.mjs';
 import {
   CORE_TASK_KIND,
   TASK_TERMINAL,
@@ -556,8 +557,7 @@ export function createResearchRuntime({
     } catch {
       return;
     }
-    if (object(meta) && (meta.lifecycle === 'superseded'
-      || (typeof meta.supersededByProjectId === 'string' && meta.supersededByProjectId.length > 0))) {
+    if (object(meta) && isProjectSuperseded(meta)) {
       throw failure('PROJECT_SUPERSEDED_READONLY');
     }
   }

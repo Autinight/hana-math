@@ -19,6 +19,7 @@ import {
 } from './data-compat.mjs';
 import { queryListItems } from './id-resolver.mjs';
 import { intactArtifact } from './horizons/integrity.mjs';
+import { isProjectSuperseded } from './project/primitives.mjs';
 import {
   evaluateUpstreamSeedProvenance,
   readSeedsStore,
@@ -595,8 +596,7 @@ export function createProofArtifactService({
       completionAt,
       title: typeof meta?.title === 'string' ? meta.title : null,
       lifecycle: typeof meta?.lifecycle === 'string' ? meta.lifecycle : null,
-      isSuperseded: Boolean(meta && (meta.lifecycle === 'superseded'
-        || (typeof meta.supersededByProjectId === 'string' && meta.supersededByProjectId.length > 0))),
+      isSuperseded: isProjectSuperseded(meta),
       problemText,
     };
   }

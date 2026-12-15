@@ -1,3 +1,7 @@
+export const UNSAFE_TOOLS = new Set([
+  'write', 'edit', 'exec', 'exec_command', 'bash', 'shell', 'python', 'codemode', 'terminal', 'run_command', 'tool_call',
+]);
+
 export function isPreparedToolSelectionError(error) {
   return error?.code === 'APP_HOST_ERROR' && error.operation === 'session:set-active-tools'
     && error.message === 'Pi did not apply the complete prepared session tool selection'

@@ -3,7 +3,7 @@
 import { mkdir, rename, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { readResearchSessionInfo } from './research-session-info.mjs';
-import { recoverFreshToolSelection, isPreparedToolSelectionError } from './prepared-tool-selection.mjs';
+import { recoverFreshToolSelection, isPreparedToolSelectionError, UNSAFE_TOOLS } from './prepared-tool-selection.mjs';
 import { enqueueSessionTitleUpdate, formatRefinerSessionTitle } from './session-naming.mjs';
 
 const APP = 'hana-math';
@@ -29,10 +29,6 @@ export const REFINER_APP_TOOLS = Object.freeze([
 const MODERN_REFINER_BUILTINS = Object.freeze(['read', 'current_status', 'task']);
 const LEGACY_REFINER_BUILTINS = Object.freeze(['read', 'current_status', 'wait_for_tasks']);
 const MINIMAL_REFINER_BUILTINS = Object.freeze(['read', 'current_status']);
-
-const UNSAFE_TOOLS = new Set([
-  'write', 'edit', 'exec', 'exec_command', 'bash', 'shell', 'python', 'codemode', 'terminal', 'run_command', 'tool_call',
-]);
 
 const FORBIDDEN_EXPANSION_TOOLS = new Set([
   'math_subgoal', 'math_subgoal_read', 'gm_add', 'fact_submit', 'fact_revoke',

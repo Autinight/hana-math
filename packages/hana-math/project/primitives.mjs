@@ -6,6 +6,8 @@ import { EXPLORE_TOOL } from '../explorer-service.mjs';
 import { runtimeRejectionInfo } from '../runtime/research-runtime.mjs';
 import { PROJECT_WORKER_IDS, isProjectWorkerId, workerRoster, formatWorkerDisplay, normalizeWorkerLabel } from '../project-workers.mjs';
 import { REFERENCE_READ_TOOL, formatReferenceProjectsPrompt } from '../project-references.mjs';
+import { MAIN_TOOLS } from '../tool-normalizer.mjs';
+export { MAIN_TOOLS };
 
 export const APP = 'hana-math';
 export const BASE = 'research/projects';
@@ -32,13 +34,6 @@ export const DASHBOARD_MAIN_IDENTITY = [
   'sessionId', 'sessionPath', 'agentId', 'cwd', 'kind', 'namespace',
   'visibility', 'ownerPluginId', 'state', 'identityConfirmed', 'role', 'phase',
 ];
-export const MAIN_TOOLS = new Set([
-  'gm_add', 'gm_search', 'gm_recent', 'gm_get',
-  'fact_search', 'fact_get', 'fact_revoke', 'fact_prune', 'fact_unprune',
-  'fact_graph_map', 'graph_neighbors', 'fact_closure', 'fact_diff', 'fact_prune_preview',
-  'fact_frontier', 'fact_pruned_search', 'math_subgoal', 'math_subgoal_read',
-  REFERENCE_READ_TOOL, EXPLORE_TOOL, 'search_arxiv_theorems',
-]);
 export const PAPER_ID = /^[a-z0-9][a-z0-9-]{0,63}$/;
 export const SHA256 = /^[a-f0-9]{64}$/;
 export const MAX_TARGET_FACTS = 64;
