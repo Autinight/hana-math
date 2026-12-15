@@ -92,7 +92,7 @@ const explicitActionFields = new Set([
   'projectId', 'runId', 'runIds', 'workerId', 'goalId', 'generation', 'subgoalId', 'factId', 'factIds',
   'submissionId', 'paperId', 'reportId', 'referenceProjects', 'referenceProjectIds', 'dependsOnFactIds',
   'dependsOnSubgoalIds', 'extraSeedFactIds', 'cursor', 'offset', 'limit', 'query', 'fields', 'status', 'role', 'model',
-  'force', 'authorized', 'newMain', 'startGoal', 'restartAuthorization', 'mode', 'toolMode', 'timeoutSeconds',
+  'force', 'authorized', 'newMain', 'startGoal', 'researchMode', 'restartAuthorization', 'mode', 'toolMode', 'timeoutSeconds',
   'maxAutomaticContinues', 'controlAt', 'auditAt', 'operatorProfile', 'answers', 'workerPolicy', 'workerLabels',
 ]);
 function neutralActionField(key, value, schema) {
@@ -406,6 +406,7 @@ function validate(name, input, projects = false) {
     }
     const required = spec.required;
     actionFields(name, input, allowedSpec, required);
+    optional(input, 'researchMode', v => check(v === 'default' || v === 'focused'));
     if (input.action === 'resume_setup') check(typeof input.projectId === 'string' && /^project-[a-z0-9][a-z0-9-]{0,59}$/.test(input.projectId));
     if (input.action === 'operator_save') {
       try { updateOperatorAnswers({}, input.answers); } catch { throw error('RESEARCH_TOOL_INVALID_INPUT'); }
@@ -953,6 +954,7 @@ const PROJECT_ACTION_REGISTRY = defineActionTool({
     maxRounds: int(0, Number.MAX_SAFE_INTEGER),
     workers: workersSchema,
     workerLabels: workerLabelsSchema,
+    researchMode: { type: 'string', enum: ['default', 'focused'], description: 'Optional on create; required for set_research_mode in the original creator chat. default: explore routes; focused: concentrate on the best route.' },
     startGoal: { type: 'boolean', description: 'create only (default true).' },
     referenceProjects: referenceProjectsSchema,
     referenceProjectIds: { ...referenceProjectIdsSchema, description: 'detach_reference only.' },
@@ -983,10 +985,11 @@ const PROJECT_ACTION_REGISTRY = defineActionTool({
     operator_save: { required: ['answers'], sideEffects: true, example: { action: 'operator_save', answers: { language: 'English' } } },
     ipc_usage: { required: ['projectId'], sideEffects: false, example: { action: 'ipc_usage', projectId: 'project-1' } },
     set_max_rounds: { required: ['projectId', 'maxRounds'], sideEffects: true, example: { action: 'set_max_rounds', projectId: 'project-1', maxRounds: 8 } },
+    set_research_mode: { required: ['projectId', 'researchMode'], sideEffects: true, example: { action: 'set_research_mode', projectId: 'project-1', researchMode: 'focused' } },
     configure_workers: { required: ['projectId'], optional: ['workers', 'workerLabels'], sideEffects: true, example: { action: 'configure_workers', projectId: 'project-1', workers: 2 } },
     attach_reference: { required: ['projectId', 'referenceProjects'], sideEffects: true, example: { action: 'attach_reference', projectId: 'project-1', referenceProjects: [{ projectId: 'project-ref' }] } },
     detach_reference: { required: ['projectId', 'referenceProjectIds'], sideEffects: true, example: { action: 'detach_reference', projectId: 'project-1', referenceProjectIds: ['project-ref'] } },
-    create: { required: ['problem'], optional: ['title', 'operatorProfile', 'workerPolicy', 'workers', 'workerLabels', 'startGoal', 'referenceProjects'], sideEffects: true, example: { action: 'create', problem: 'Prove theorem statement.' } },
+    create: { required: ['problem'], optional: ['title', 'operatorProfile', 'workerPolicy', 'workers', 'workerLabels', 'researchMode', 'startGoal', 'referenceProjects'], sideEffects: true, example: { action: 'create', problem: 'Prove theorem statement.' } },
     resume_setup: { required: ['projectId'], sideEffects: true, example: { action: 'resume_setup', projectId: 'project-1' } },
     list: { optional: ['query', 'fields', 'limit', 'cursor'], sideEffects: false, example: { action: 'list' } },
     status: { optional: ['projectId'], sideEffects: false, example: { action: 'status', projectId: 'project-1' } },
@@ -1162,7 +1165,7 @@ const descriptions = {
   math_project_main: 'Bound Main: status, worker_models, start(workerId), stop, doctor, result. Optional: horizons_search(query,kind?) shared summaries; horizons_reviews(reviewId?) snapshots; horizons_nominate(body,idempotencyKey,source?,reviewId?,factIds?,correctsNominationId?); horizons_reply(requestId,body) to Director.',
   math_goal: 'Manage project Goal (start: creator-only with authorized:true; resume/status/pause/stop: creator or bound main; newMain:true binds fresh Main). math_project create auto-starts Goal unless startGoal:false; start requires setup state="ready". maxAutomaticContinues (0=unlimited) counts reservations; deadline reviews do not. Acknowledge due reviews with exact goalId/generation/controlAt/auditAt; wait only with no pending review. Pause keeps workers running; stop/complete stop workers. complete checks fact existence only, not creator-only finalize.',
   math_research: 'Run bounded research with saved roles (user authorization, <=900s, <=3 worker turns). status/result inspect without restarting; pending/finished does not prove the problem. stop terminates; setup_status/set_tool_mode read or save role mode.',
-  math_project: 'Manage projects. Main uses math_project_main + math_goal_main. Creator startup workflow: check math_context role_status & operator_read; create with roster in operatorProfile (auto-start unless startGoal:false); wait for state="ready". Do NOT call math_assign, math_project worker_models, or math_project start from the creator chat. Runs have no total timeout unless timeoutSeconds set; multi-worker start requires workerId. Stop at round boundary unless force:true. set_max_rounds is creator-only, as are configure_workers (expand 1..7, workerLabels), attach/detach_reference, dashboard_follow/dashboard_unfollow, dashboard_snapshot/overview, ipc_usage, verification_reads and finalize. summary is creator-only, as are summary_status, summary_result, and summary_stop. result: preview pages (same asOf; never mix observations) or factId for full proof. Runs auto-settle with evidence. Short IDs: list(query, fields:["projectId","title","state"], limit:5). Stopped workers: check math_goal status workerStopReconciliation.targets first. doctor reads loaded project/Goal/run/Core diagnostics. External operators: explicit repair only. recheck may remove schedules, abort sessions, fail tasks or clear recovery fences. reconcile_runs: read-only inspect or targeted apply with stopped-generation runIds. Do not abort active work or overwrite unresolved outcomes. Papers: math_paper.',
+  math_project: 'Manage projects. Main uses math_project_main + math_goal_main. Creator startup workflow: check math_context role_status & operator_read; create with roster in operatorProfile (auto-start unless startGoal:false); wait for state="ready". Do NOT call math_assign, math_project worker_models, or math_project start from the creator chat. Runs have no total timeout unless timeoutSeconds set; multi-worker start requires workerId. Stop at round boundary unless force:true. set_max_rounds is creator-only, as are set_research_mode(projectId,researchMode), configure_workers (expand 1..7, workerLabels), attach/detach_reference, dashboard_follow/dashboard_unfollow, dashboard_snapshot/overview, ipc_usage, verification_reads and finalize. summary is creator-only, as are summary_status, summary_result, and summary_stop. result: preview pages (same asOf; never mix observations) or factId for full proof. Runs auto-settle with evidence. Short IDs: list(query, fields:["projectId","title","state"], limit:5). Stopped workers: check math_goal status workerStopReconciliation.targets first. doctor reads loaded project/Goal/run/Core diagnostics. External operators: explicit repair only. recheck may remove schedules, abort sessions, fail tasks or clear recovery fences. reconcile_runs: read-only inspect or targeted apply with stopped-generation runIds. Do not abort active work or overwrite unresolved outcomes. Papers: math_paper.',
   gm_add: 'Bound main and worker only. Publish a finding to shared global memory (claim + evidence). Verifiable kinds require non-empty evidence; define new symbols in glossary.',
   [WORKER_CONTEXT_TOOL]: 'Bound worker only. Read {section:"assignment"}, {section:"guidance"}, or {section:"glossary", symbol:"..."}.',
   gm_search: 'Bound main, refiner (read-only), and research worker only. BM25 search over shared global memory (compact summaries without evidence; call gm_get({id}) for full text). Excludes verification logs; hides verified/folded entries unless include_verified/include_folded is true.',
@@ -1178,12 +1181,12 @@ const descriptions = {
   fact_search: 'BM25 search over verified facts in this project. Returns ranked {fact_id, score, statement}.',
   fact_get: 'Read one verified fact in your current project by 16-hex fact_id, including the proof (<=32 KiB).',
   fact_revoke: 'Bound main only. Cascade-revoke a wrong fact and all dependents. Destructive.',
-  fact_prune: 'Bound main only. Fold dead-leaf facts (zero active dependents) into _pruned/; optional replaced_by migrates subgoals.',
-  fact_unprune: 'Bound main only. Restore pruned facts from _pruned/ when all predecessors are active.',
+  fact_prune: 'Main only. Prune explicit fact_ids only; no active dependents outside batch. Use <=64 per batch, downstream first. replaced_by migrates subgoals.',
+  fact_unprune: 'Main only. Check restore_requires via fact_pruned_search. Restore explicit IDs (<=64), predecessors first.',
   fact_closure: 'Bound main only. Read-only transitive predecessor closure of fact_ids in topological order (size, depth, proof_chars).',
   fact_diff: 'Bound main only. Read-only closure comparison between left and right routes (shared, unique, depth, proof_chars).',
-  fact_prune_preview: 'Bound main only. Read-only dry-run computing maximal prunable suffix, shared_boundary, and affected_subgoals for fact_prune.',
-  fact_frontier: 'Bound main only. Read-only list of active DAG tips (out-degree 0) with closure_size, depth, and linked subgoals.',
+  fact_prune_preview: 'Main only. Preview one or more non-seed tips. Review prunable for fact_prune; keep shared_boundary. affected_subgoals are warnings, not blockers. If blocked, review_tips are downstream candidates, not approved cuts.',
+  fact_frontier: 'Main only. List active DAG tips, depth, closure_size and subgoals. Send obsolete tips to fact_prune_preview.',
   fact_pruned_search: 'Bound main only. Read-only search over _pruned/ archive (statement, reason, replaced_by, restore_requires).',
   search_arxiv_theorems: 'Semantic search over arXiv theorem statements (Matlas). Returns verbatim statements with arxiv_id and theorem_id. Literature leads only, not full-source verification.',
   math_assign: 'Bound main only. Assign a task to a worker (multi-worker projects require workerId, else PROJECT_WORKER_REQUIRED). Optional subgoalId binds/unbinds worker; optional model/thinkingLevel/displayTitle configure pending dispatch. Does not start research.',
@@ -1593,6 +1596,7 @@ export async function registerMathResearch(sdk, researchService, projects, { pap
         else if (action === 'status') value = await projects.status(args.projectId, context);
         else if (action === 'ipc_usage') { check(typeof projects.ipcUsage === 'function', 'PROJECT_IPC_USAGE_UNAVAILABLE'); value = await projects.ipcUsage(args, context); }
         else if (action === 'set_max_rounds') { check(typeof projects.setMaxRounds === 'function', 'PROJECT_SET_MAX_ROUNDS_UNAVAILABLE'); value = await projects.setMaxRounds(args, context); }
+        else if (action === 'set_research_mode') { check(typeof projects.setResearchMode === 'function', 'PROJECT_SET_RESEARCH_MODE_UNAVAILABLE'); value = await projects.setResearchMode(args, context); }
         else if (action === 'configure_workers') { check(typeof projects.configureWorkers === 'function', 'PROJECT_CONFIGURE_WORKERS_UNAVAILABLE'); value = await projects.configureWorkers(args, context); }
         else if (action === 'attach_reference') { check(typeof projects.attachReference === 'function', 'PROJECT_REFERENCE_UNAVAILABLE'); value = await projects.attachReference(args, context); }
         else if (action === 'detach_reference') { check(typeof projects.detachReference === 'function', 'PROJECT_REFERENCE_UNAVAILABLE'); value = await projects.detachReference(args, context); }

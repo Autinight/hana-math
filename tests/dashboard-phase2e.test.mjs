@@ -25,8 +25,8 @@ const managed = process.platform === 'darwin' && process.arch === 'arm64';
 const SEED_SCRIPT = String.raw`import json, sys, uuid
 from pathlib import Path
 sys.path.insert(0, sys.argv[1])
-from danus.core.factgraph import FactGraph
-from danus.core.global_memory import GlobalMemory
+from hana_math_engine.core.factgraph import FactGraph
+from hana_math_engine.core.global_memory import GlobalMemory
 from hana_math_engine import research
 
 data_dir = Path(sys.argv[2])
@@ -114,6 +114,11 @@ test('Phase 2E end-to-end: live dashboard views (overview + worker bindings, fac
     { workerId: 'worker-1', state: 'idle', subgoalId: 'sg-step-2' },
     { workerId: 'worker-2', state: 'idle', subgoalId: null },
   ]);
+  assert.equal(ov1.researchMode, 'default');
+  await f.service.setResearchMode({ projectId: p.projectId, researchMode: 'focused' }, origin);
+  const switched = await reader({ view: 'overview' }, () => true);
+  assert.equal(switched.researchMode, 'focused');
+  assert.deepEqual(switched.workers, ov1.workers);
   assert.equal(ov1.verdicts.correct, 1);
   assert.equal(ov1.channel_counts.conclusion, 2);
 
@@ -188,7 +193,7 @@ test('Phase 2E WorkspaceSnapshotArchive validates archived subgoal_counts, worke
   const roles = ['result', 'result', 'result', 'result', 'judgment', 'judgment', 'deadend', 'deadend', 'verify', 'strategy', 'strategy'];
   const panels = {
     '/api/overview': {
-      project: meta.projectId, facts: 1, facts_with_predecessors: 0, facts_by_author: { 'worker-1': 1 },
+      project: meta.projectId, researchMode: 'focused', facts: 1, facts_with_predecessors: 0, facts_by_author: { 'worker-1': 1 },
       channel_counts: channelCounts, verdicts: {}, updated_at: endedAt / 1000,
       subgoal_counts: { active: 1, solved: 1, abandoned: 0, delegated: 0, total: 2 },
       workers: [{ workerId: 'worker-1', state: 'idle', subgoalId: 'sg-2' }],
@@ -206,6 +211,7 @@ test('Phase 2E WorkspaceSnapshotArchive validates archived subgoal_counts, worke
   const ticket = await reloaded.load();
   assert.equal(ticket.projectId, meta.projectId);
   const ov = reloaded.read(ticket, { view: 'overview' }, () => true);
+  assert.equal(ov.researchMode, 'focused');
   assert.deepEqual(ov.subgoal_counts, { active: 1, solved: 1, abandoned: 0, delegated: 0, total: 2 });
   assert.deepEqual(ov.workers, [{ workerId: 'worker-1', state: 'idle', subgoalId: 'sg-2' }]);
   const fg = reloaded.read(ticket, { view: 'factgraph' }, () => true);
@@ -218,6 +224,9 @@ test('Phase 2E WorkspaceSnapshotArchive validates archived subgoal_counts, worke
   const badDir = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'synthetic-2e-bad-')));
   t.after(() => fs.rm(badDir, { recursive: true, force: true }));
   const badArchive = createWorkspaceSnapshotArchive(createContextStore(badDir));
+  const badMode = structuredClone(panels);
+  badMode['/api/overview'].researchMode = 'custom';
+  await assert.rejects(badArchive.publish({ ...meta, panels: badMode }, () => true), { code: 'WORKSPACE_SNAPSHOT_INVALID' });
   await assert.rejects(
     badArchive.publish({ ...meta, panels: badPanels }, () => true),
     { code: 'WORKSPACE_SNAPSHOT_INVALID' },
@@ -312,7 +321,7 @@ test('Phase 2E dashboard UI (app.js): Overview subgoals + worker bindings, Fact 
   }
 
   const byId = new Map();
-  const ids = ['#conn-banner', '#project-badge', '#refresh-note', '#landing-state', '#ov-cards', '#ov-workers-panel', '#ov-workers',
+  const ids = ['#conn-banner', '#project-badge', '#refresh-note', '#landing-state', '#ov-cards', '#ov-workers-panel', '#ov-research-mode', '#ov-workers',
     '#ov-channels', '#ov-authors', '#ov-verdicts', '#graph', '#graph-subgoal-controls', '#graph-stat', '#fact-detail',
     '#mem-subtabs', '#mem-filters', '#mem-list', '#tab-overview', '#tab-graph', '#tab-memory'];
   for (const id of ids) byId.set(id, new FakeNode());
@@ -376,7 +385,7 @@ test('Phase 2E dashboard UI (app.js): Overview subgoals + worker bindings, Fact 
   const scope = { state: 'active', projectId: 'project-ui', generation: 'gen-1' };
 
   // 1. Overview renders 4th Subgoals card + Worker subgoal bindings panel
-  ws.render({
+  const overview = {
     scope, tab: 'overview', changes: { data: true, channel: false, entries: false },
     data: {
       project: 'project-ui', facts: 2, facts_with_predecessors: 1, pruned_facts: 3, facts_by_author: { 'worker-1': 2 },
@@ -387,7 +396,15 @@ test('Phase 2E dashboard UI (app.js): Overview subgoals + worker bindings, Fact 
         { workerId: 'worker-2', state: 'idle', subgoalId: null },
       ],
     },
-  });
+  };
+  const mode = byId.get('#ov-research-mode');
+  ws.render(overview);
+  assert.equal(mode.hidden, true);
+  for (const [researchMode, name] of [['focused', '钻研攻坚'], ['default', '默认模式']]) {
+    ws.render({ ...overview, data: { ...overview.data, researchMode } });
+    assert.equal(mode.hidden, false);
+    assert.equal(mode.textContent, name);
+  }
   const cards = byId.get('#ov-cards').children;
   assert.equal(cards.length, 4);
   assert.equal(cards[0].textContent.startsWith('已核验事实'), true);

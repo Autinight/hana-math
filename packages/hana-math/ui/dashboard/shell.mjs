@@ -55,7 +55,7 @@ export function dashboardMarkup(entry) {
         <div class="ov-grid">
           <div class="ov-column">
             <section id="ov-workers-panel" class="panel" hidden>
-              <h2 class="panel-h">${icon('workers')}研究员与子目标</h2>
+              <h2 class="panel-h">${icon('workers')}研究员与子目标<span id="ov-research-mode" class="tag" hidden></span></h2>
               <div id="ov-workers"></div>
             </section>
             <section class="panel"><h2 class="panel-h">${icon('bars')}事实贡献</h2><div id="ov-authors" class="bars"></div></section>

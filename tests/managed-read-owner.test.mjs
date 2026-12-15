@@ -143,8 +143,8 @@ async function seedDashboard(g, projectId, label) {
   const seed=`import sys
 from pathlib import Path
 sys.path.insert(0, sys.argv[1])
-from danus.core.factgraph import FactGraph
-from danus.core.global_memory import GlobalMemory
+from hana_math_engine.core.factgraph import FactGraph
+from hana_math_engine.core.global_memory import GlobalMemory
 p=Path(sys.argv[2]); fact=FactGraph(p).add(problem_id=sys.argv[3],author='作者',statement=sys.argv[4],proof='PRIVATE-LIVE-PROOF:'+sys.argv[4]);print(fact)
 GlobalMemory(p).append('direction',sys.argv[4],'PRIVATE-LIVE-EVIDENCE','合作者')`;
   return (await run(g.packagedPython,['-I','-S','-B','-c',seed,path.join(g.pkg,'engine/src'),shared,projectId,label],childOptions(shared))).stdout.trim();
@@ -163,9 +163,10 @@ test('live dashboard uses one slot per bound project across all selections; snap
   await assert.rejects(read({view:'overview'}),{code:'PROJECT_DASHBOARD_VIEW_GUARD_REQUIRED'});
   await assert.rejects(read({view:'overview'},async()=>true),{code:'PROJECT_DASHBOARD_VIEW_GUARD_REQUIRED'});
   assert.equal(g.f.calls.tasks.length,start);
-  const av=await read({view:'overview'},yes);assert.equal(av.project,g.p.projectId);assert.equal(av.channel_counts.plan,1);
+  const av=await read({view:'overview'},yes);assert.equal(av.project,g.p.projectId);assert.equal(av.channel_counts.direction,1);
+  assert.equal(av.researchMode,'default');
   const provision=await g.usage();assert.equal(provision.directories-base.directories,1);
-  assert.equal((await read({view:'channels'},yes)).channels.length,11);
+  assert.equal((await read({view:'channels'},yes)).channels.length,10);
   assert.deepEqual((await read({view:'channel',kind:'direction'},yes)).entries.map(e=>e.claim),['项目甲']);
   const graph=await read({view:'factgraph'},yes);assert.deepEqual(graph.nodes.map(n=>n.id),[a]);
   assert.equal(graph.nodes[0].proof,'PRIVATE-LIVE-PROOF:项目甲');
@@ -283,7 +284,7 @@ test('terminal graph and memory carry one canonical witness through confirmed ma
   assert.equal(acceptDashboardViewRead(access, graph), false, 'receipt is one-shot');
   const memory = await access.dashboardViewRead(memoryOp, memoryArgs, guard);
   assert.equal(memory.inventoryRevision, graph.inventoryRevision);
-  assert.equal(memory.data.channels.length, 11);
+  assert.equal(memory.data.channels.length, 10);
   assert.equal(acceptDashboardViewRead(access, memory), true);
   assert.deepEqual(g.reads.map(read => read.request.arguments), [graphArgs, memoryArgs]);
   assert.deepEqual(g.reads.map(read => read.generation), [1, 2]);
@@ -370,7 +371,7 @@ for (const settlement of ['confirmed', 'unconfirmed']) test(`dashboard project l
     });
     if (settlement === 'confirmed') {
       const recovered = await read({ view: 'channels' }, guard);
-      assert.equal(recovered.channels.length, 11);
+      assert.equal(recovered.channels.length, 10);
       assert.equal(g.reads.length, 3);
       const next = g.reads[2];
       assert.equal(next.input.cwd, initial.input.cwd);
@@ -547,7 +548,7 @@ test('live tool, document handshake and original Overview route reach settled Pr
   const response=await request('/api/overview');assert.equal(response.ok,true);
   const {updated_at,...overview}=await response.json();
   assert.ok(updated_at>=earliest&&updated_at<=Date.now()/1000);
-  assert.deepEqual(overview,{project:g.p.projectId,facts:1,facts_with_predecessors:0,facts_by_author:{作者:1},
+  assert.deepEqual(overview,{project:g.p.projectId,researchMode:'default',facts:1,facts_with_predecessors:0,facts_by_author:{作者:1},
     channel_counts:Object.fromEntries(liveChannels.map(kind=>[kind,kind==='direction'?1:0])),verdicts:{}});
   assert.deepEqual(fetches.at(-1),{pathname:`${LIVE_ROUTE}/api/overview`,headers});
   assert.equal(g.starts.length,1);assert.equal(g.reads.length,1);
@@ -575,7 +576,7 @@ test('live tool, document handshake and original Overview route reach settled Pr
   assert.equal(hostReads,count);assert.equal(g.starts.length,1);assert.equal(g.f.calls.tasks.length,initialTasks+1);
   assert.deepEqual(await g.beforeHistory(),g.beforeOld);
   t.diagnostic(JSON.stringify({registered:tool.name,source:'/api/overview',bindSequence:sequence,unbindSequence:handshakes.at(-1).payload.seq,
-    factCount:overview.facts,planCount:overview.channel_counts.plan,fixedFrameStarts:g.reads.length,postUnbindStarts:0,denials:[refused.status,stale.status]}));
+    factCount:overview.facts,directionCount:overview.channel_counts.direction,fixedFrameStarts:g.reads.length,postUnbindStarts:0,denials:[refused.status,stale.status]}));
 });
 
 // One separate provisioning read, then N=8 through the genuine Project API.
@@ -607,7 +608,7 @@ test('managed owner: eight validated reads retain one budgeted slot, normal writ
   await assert.rejects(fs.lstat(write.input.cwd), { code:'ENOENT' });
   assert.deepEqual((await g.record(write)).outcome.result,entry);
   const search = await g.f.service.invoke('gm_search',{query:claim},g.p.context);
-  assert.ok(search.results_by_kind.plan.results.some(({entry:e})=>e.id===entry.id&&e.claim_preview===claim&&!Object.hasOwn(e,'evidence')));
+  assert.ok(search.results_by_kind.direction.results.some(({entry:e})=>e.id===entry.id&&e.claim_preview===claim&&!Object.hasOwn(e,'evidence')));
   assert.deepEqual(await fingerprint(s),slotSnapshot);
   const count = g.starts.length;
   const oldInstance = await g.reopenOverlapping(), beforeFresh = await g.usage();
@@ -796,7 +797,7 @@ test('dashboard view-guard WORKSPACE_MONITOR_UNAVAILABLE rotation retires slot w
   // 1. Provision and confirm initial dashboard read slot (generation 1).
   const first = await read({ view: 'overview' }, yes);
   assert.equal(first.project, projectId);
-  assert.equal(first.channel_counts.plan, 1);
+  assert.equal(first.channel_counts.direction, 1);
   assert.equal(g.reads.length, 1);
   const firstSlot = g.reads[0].input.cwd;
 
@@ -828,7 +829,7 @@ test('dashboard view-guard WORKSPACE_MONITOR_UNAVAILABLE rotation retires slot w
   // 3. The very next dashboard read must recover with a fresh slot instead of permanent HTTP 409 / READ_SLOT_FENCED.
   const recovered = await read({ view: 'overview' }, yes);
   assert.equal(recovered.project, projectId);
-  assert.equal(recovered.channel_counts.plan, 1);
+  assert.equal(recovered.channel_counts.direction, 1);
   assert.equal(g.reads.length, 2);
   assert.notEqual(g.reads[1].input.cwd, firstSlot, 'retired slot is replaced by a fresh O_EXCL slot');
   assert.equal(g.reads[1].generation, 1);
@@ -861,7 +862,7 @@ test('dashboard view-guard WORKSPACE_MONITOR_UNAVAILABLE rotation retires slot w
 
   // 5. Next dashboard read still succeeds cleanly on a new slot.
   const recoveredAfterPreStart = await read({ view: 'channels' }, yes);
-  assert.equal(recoveredAfterPreStart.channels.length, 11);
+  assert.equal(recoveredAfterPreStart.channels.length, 10);
   assert.equal(g.reads.length, 3);
   assert.notEqual(g.reads[2].input.cwd, secondSlot);
   assert.equal(g.reads[2].generation, 1);

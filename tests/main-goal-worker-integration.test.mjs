@@ -554,6 +554,37 @@ test('joint actual Core prepare lock busy allows one explicit same-worker retry 
   assert.equal(f.calls.core.filter(call => call.request.operation === 'fact_submit').length, 1);
 });
 
+test('research mode: creator switches a waiting Main without replacing it or interrupting a worker', options, async t => {
+  const f = await fixture(t);
+  const p = await f.create(), g = await f.goal(p);
+  const { projectId, ctx } = p;
+  const identity = { projectId, goalId: g.goalId, generation: g.generation };
+  const setMode = researchMode => ({ action: 'set_research_mode', projectId, researchMode });
+  assert.equal(good(await f.tool('math_project_main', { action: 'status', projectId }, ctx)).researchMode, 'default');
+  assert.equal((await f.tool('math_project_main', setMode('focused'), ctx)).isError, true);
+  assert.equal((await f.tool('math_project', setMode('focused'), ctx)).isError, true);
+  assert.equal(good(await f.tool('math_project', { action: 'status', projectId })).researchMode, 'default');
+  good(await f.tool('math_goal_main', { action: 'acknowledge', ...identity,
+    controlAt: g.started.due.control.at, auditAt: g.started.due.audit.at }, ctx));
+  f.behavior.holdWorker = f.gate();
+  const job = good(await f.tool('math_project_main', { action: 'start', projectId }, ctx));
+  await f.dispatch(row => row.payload?.runId === job.runId);
+  const worker = await f.wait('worker-send');
+  good(await f.tool('math_goal_main', { action: 'wait', ...identity }, ctx));
+  const next = p.main.turn + 1;
+  good(await f.tool('math_project', setMode('focused')));
+  const wake = await f.wait(`main-send:${next}`);
+  assert.equal(wake.sessionId, p.main.sessionId);
+  assert.match(wake.text, /focused/i);
+  assert.match(wake.text, /fact_frontier/);
+  assert.equal(worker.streaming, true);
+  assert.deepEqual(f.calls.abort, []);
+  assert.equal(good(await f.tool('math_project_main', { action: 'status', projectId }, ctx)).researchMode, 'focused');
+  assert.equal(good(await f.tool('math_goal', { action: 'status', projectId })).generation, identity.generation);
+  f.behavior.holdWorker.resolve();
+  await f.wait(`task:${job.taskId}`);
+});
+
 test('joint Goal registered start/ack/wait/continue -> four real worker rounds -> canonical completion', options, async t => {
   const f = await fixture(t, { facts: true }), p = await f.create(), g = await f.goal(p);
   const identity = { projectId: p.projectId, goalId: g.goalId, generation: g.generation };

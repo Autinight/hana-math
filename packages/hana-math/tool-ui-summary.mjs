@@ -175,7 +175,14 @@ export function formatToolUiSummary(name, rawInput, details, isError = false) {
     }
     case 'fact_prune_preview': {
       const n = !isError ? own(d, 'count') : null;
-      parts.push(Number.isInteger(n) ? `预览可剪枝区 (${n} 条可折叠)` : '预览可剪枝区');
+      parts.push(Number.isInteger(n) ? `剪枝预览 (${n} 条可折叠)` : '剪枝预览');
+      if (!isError) {
+        const blocked = countArray(d, 'blocked_by_dependents'), seeds = countArray(d, 'blocked_seeds');
+        if (blocked) parts.push(`${blocked} 条仍被引用`);
+        if (seeds) parts.push(`${seeds} 条只读基座`);
+        if (own(d, 'requires_batching') === true) parts.push('需分批');
+        if (own(d, 'truncated') === true) parts.push('部分提示已省略');
+      }
       break;
     }
     case 'fact_frontier': {
@@ -318,6 +325,12 @@ export function formatToolUiSummary(name, rawInput, details, isError = false) {
       const worker = cleanText(own(input, 'workerId'), 16);
       const title = cleanText(own(input, 'title'), 36);
       const proj = shortProject(own(input, 'projectId'));
+      if (action === 'set_research_mode') {
+        const mode = own(d, 'researchMode') ?? own(input, 'researchMode');
+        parts.push(mode === 'focused' ? '设置研究模式：钻研攻坚' : mode === 'default' ? '设置研究模式：默认模式' : '设置研究模式');
+        if (proj) parts.push(proj);
+        break;
+      }
       if (action === 'configure_workers') {
         const count = own(d, 'workerCount') ?? own(input, 'workers');
         parts.push(Number.isInteger(count) ? `配置 Worker (${count} 槽位)` : '配置 Worker');

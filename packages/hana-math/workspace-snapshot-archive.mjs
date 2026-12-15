@@ -226,6 +226,10 @@ function validatePanels(panels, meta) {
   if (hasSubgoalCounts) overviewKeys.push('subgoal_counts');
   if (hasPrunedFacts) overviewKeys.push('pruned_facts');
   if (hasWorkers) overviewKeys.push('workers');
+  if (record(o) && Object.hasOwn(o, 'researchMode')) {
+    need(o.researchMode === 'default' || o.researchMode === 'focused');
+    overviewKeys.push('researchMode');
+  }
   need(fields(o, overviewKeys)
     && (!hasPrunedFacts || count(o.pruned_facts))
     && o.project === meta.projectId && o.updated_at === meta.endedAt / 1000 && o.facts === g.nodes.length

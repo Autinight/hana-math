@@ -13,6 +13,7 @@ import { createProjectMainSession } from './project-main-session.mjs';
 import * as projectMainSession from './project-main-session.mjs';
 import { acceptedSetupRecoveryMain, assertOriginalSetupFailure, verifyPristineSetupWorkspace, verifyResumeMain, restoreSetupTools, verifyRecoveredSetupTools } from './project-setup-recovery.mjs';
 import { createMainControlService } from './main-control-service.mjs';
+import { researchModeGuidance } from './research-mode.mjs';
 import { retireHorizonTasks } from './horizons/dialogue.mjs';
 import { readResearchSessionInfo, readFastSessionInfo } from './research-session-info.mjs';
 import { submissionProjection } from './submission-diagnostics.mjs';
@@ -164,6 +165,7 @@ function workerRecordValid(worker, workerId) {
   }
   return true;
 }
+function validResearchMode(mode) { return mode === 'default' || mode === 'focused'; }
 function projectWorkerPolicy(meta) {
   if (!Object.hasOwn(meta, 'workerPolicy')) return undefined;
   check(object(meta.workerPolicy) && Object.keys(RESEARCH_WORKER_POLICY_DEFAULTS).every(key => Object.hasOwn(meta.workerPolicy, key)), 'PROJECT_WORKER_POLICY_INVALID');
@@ -494,34 +496,32 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
     coreQueue: [], coreWaiting: new Set(), coreDraining: false, coreActiveJob: null, controlCoreGate: null,
     control: false, controlWorkers: new Set(), controlTail: Promise.resolve(), coreBusy: false, persistenceFailed: false, coreBlocked: false, jobs: new Set(), scheduleCleanups: new Map(), nonce: null, setup: null, setupPermit: false,
     targets: new Map(), targetWrites: Promise.resolve(), targetControl: Promise.resolve() });
-  function save(p, followUpdate, followGuard, followRecheck) {
+  function save(p, update, updateGuard, updateRecheck) {
     p.meta.revision++;
-    const { workspaceFollow: _consent, ...snapshot } = p.meta, packet = json(snapshot);
+    const { workspaceFollow: _consent, researchMode: _mode, ...snapshot } = p.meta, packet = json(snapshot);
     let admissionRefused = false;
     const guard = () => {
-      try { followGuard(); } catch (error) { admissionRefused = true; throw error; }
+      try { updateGuard(); } catch (error) { admissionRefused = true; throw error; }
     };
     const recheck = async () => {
-      try { await followRecheck(); } catch (error) { admissionRefused = true; throw error; }
+      try { await updateRecheck(); } catch (error) { admissionRefused = true; throw error; }
     };
     const writing = p.writes.catch(() => {}).then(async () => {
-      // Snapshot regular metadata on admission, but select the confirmed policy
-      // at the serialized write. Other saves neither copy a failed opt-in nor
-      // overwrite an opt-in/revocation that settled ahead of them.
-      if (followUpdate) guard();
-      const follow = followUpdate ?? p.meta.workspaceFollow;
-      const state = follow === undefined ? packet : `${packet.slice(0, -2)},"workspaceFollow":${JSON.stringify(follow)}}\n`;
+      if (update) guard();
+      const policies = JSON.stringify({ workspaceFollow: p.meta.workspaceFollow, researchMode: p.meta.researchMode, ...update });
+      const state = policies === '{}' ? packet : `${packet.slice(0, -2)},${policies.slice(1)}\n`;
       check(Buffer.byteLength(state) - 1 <= 2 * 1024 * 1024, 'PROJECT_RECORD_TOO_LARGE');
-      if (followUpdate) {
+      if (update) {
         await store.writeGuarded(location(p), state, { guard, recheck });
-        p.meta.workspaceFollow = followUpdate;
+        Object.assign(p.meta, update);
       } else await store.write(location(p), state, true);
       p.persistenceFailed = false;
     });
     p.writes = writing; writing.catch(() => { if (!admissionRefused) p.persistenceFailed = true; }); return writing;
   }
   const followConsent = createWorkspaceFollowConsent({
-    binding: (p, enabled) => workspaceFollowBinding(p.meta, enabled ? DASHBOARD_MAIN_IDENTITY : []), authorize: authorizeDashboardFollow, save,
+    binding: (p, enabled) => workspaceFollowBinding(p.meta, enabled ? DASHBOARD_MAIN_IDENTITY : []), authorize: authorizeDashboardFollow,
+    save: (p, workspaceFollow, guard, recheck) => save(p, { workspaceFollow }, guard, recheck),
     changed: (p, enabled) => followPolicyChanged(p, enabled),
   });
   const getFollowState = followConsent.getState, getFollowStamp = followConsent.getStamp, getFollowArchiveStamp = followConsent.getArchiveStamp;
@@ -604,6 +604,7 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
     const lineage = normalizeProjectLineage(p.meta, { projectId: p.meta.projectId, goalState });
     return copy({ projectId: p.meta.projectId, taskId: p.meta.taskId, state: p.meta.state, error: p.meta.error,
       ...lineage,
+      researchMode: p.meta.researchMode ?? 'default',
       main: p.meta.main, startup: p.meta.startup, worker, workers, persistenceFailed: p.persistenceFailed,
       ...(p.meta.setupRecovery ? { setupRecovery: { state: p.meta.setupRecovery.state, error: p.meta.setupRecovery.error,
         originalError: p.meta.setupRecovery.original?.error, originalFailurePhase: p.meta.setupRecovery.original?.main?.failurePhase,
@@ -967,11 +968,12 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
     return setupCompleted;
   }
   const startupSettled = state => state === 'accepted' || state === 'skipped';
-  function setupKickoff(meta, binding, goalInfo = null) {
+  function setupKickoff(meta, binding, goalInfo, { prefixOnly = false } = {}) {
     const workerDescriptors = workersOf(meta).map(formatWorkerDisplay);
     return [
       `Hana Math project ${meta.projectId} | workers: ${workerDescriptors.join(', ')}. Read ./PROBLEM.md, ./OPERATOR.md, and ./PATHS.json.`,
       'Use math_subgoal for key mathematical objectives. Link them via dependsOnSubgoalIds, then assign workers via math_assign(subgoalId).',
+      ...(prefixOnly ? [] : [researchModeGuidance(meta.researchMode ?? 'default', 'startup')]),
       workerPolicyPrompt(meta),
       ...(Array.isArray(meta.referenceProjects) && meta.referenceProjects.length ? [formatReferenceProjectsPrompt(meta.referenceProjects, { role: 'main' })] : []),
       managedExplorationGuidance(binding.explorer).trim(),
@@ -1054,7 +1056,9 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
     } finally { closeSetupAbort(p); p.setupPermit = false; dashboardSetupProofs.delete(p); }
   }
   async function create(input, ctx, onQueued) {
-    fields(input, ['problem', 'title', 'operatorProfile', 'workerPolicy', 'workers', 'workerLabels', 'startGoal', 'referenceProjects'], ['problem']); text(input.problem); if (input.operatorProfile !== undefined) text(input.operatorProfile);
+    fields(input, ['problem', 'title', 'operatorProfile', 'workerPolicy', 'workers', 'workerLabels', 'researchMode', 'startGoal', 'referenceProjects'], ['problem']); text(input.problem); if (input.operatorProfile !== undefined) text(input.operatorProfile);
+    const { researchMode = 'default', ...setupInput } = input;
+    check(validResearchMode(researchMode), 'PROJECT_INVALID_INPUT');
     if (Object.hasOwn(input, 'title')) text(input.title, 160);
     if (Object.hasOwn(input, 'startGoal')) check(typeof input.startGoal === 'boolean', 'PROJECT_INVALID_INPUT');
     const inferredWorkers = !Object.hasOwn(input, 'workers') && Array.isArray(input.workerLabels) && input.workerLabels.length > 0
@@ -1084,7 +1088,7 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
       assignment: { state: 'unassigned' }, start: { state: 'idle' }, lastRun: null, runs: [], status: null,
     });
     const p = wrap({ schemaVersion: 1, projectId, ...(projectTitle ? { title: projectTitle } : {}), revision: 0, state: 'queued', creator: null, taskId: null, taskCreation: 'not-attempted',
-      taskSettlement: 'pending', main: null, startup: { state: 'not-sent' }, error: null, workerPolicy,
+      taskSettlement: 'pending', main: null, startup: { state: 'not-sent' }, error: null, workerPolicy, researchMode,
       ...(referenceProjects.length ? { referenceProjects } : {}),
       assignmentHistory: { available: true, coverage: 'complete', total: 0, omitted: 0, assignments: [] },
       worker: blank(WORKER), ...(workers > 1 ? { extraWorkers: PROJECT_WORKER_IDS.slice(1, workers).map(blank) } : {}) });
@@ -1092,7 +1096,7 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
     try {
       await store.mkdir(`${BASE}/${projectId}`, true); // exclusive creation, not a lookup of an older project
       freshProjects.add(p);
-      await store.write(location(p, 'input.json'), json(input)); await save(p);
+      await store.write(location(p, 'input.json'), json(setupInput)); await save(p);
       p.meta.taskCreation = 'pending'; await save(p);
       const creating = track(p, Promise.resolve().then(() => {
         live(p); return sdk.tasks.create({ scope: 'session', callToken: ctx.callToken, delivery: 'next-step', handlerKey: HANDLER,
@@ -1123,7 +1127,7 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
         // profile in input.json before any setup handler can start.
         const profile = renderOperatorProfile(await readOperatorAnswers());
         live(p); check(p.meta.state === 'queued', 'PROJECT_SETUP_INTERRUPTED');
-        if (profile !== null) await store.write(location(p, 'input.json'), json({ ...input, operatorProfile: profile }), true);
+        if (profile !== null) await store.write(location(p, 'input.json'), json({ ...setupInput, operatorProfile: profile }), true);
       });
       live(p); check(p.meta.state === 'queued', 'PROJECT_SETUP_INTERRUPTED');
       p.nonce = randomBytes(24).toString('hex');
@@ -1534,6 +1538,37 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
     catch (error) { p.meta.workerPolicy = previous; throw error; }
     return { projectId: p.meta.projectId, previousMaxRounds: current.maxRounds, workerPolicy: updated,
       workerBridge: 'configured-research-rounds', appliesTo: 'subsequent-worker-starts' };
+  }
+  async function setResearchMode(args, ctx) {
+    fields(args, ['projectId', 'researchMode']);
+    const { projectId, researchMode } = args;
+    check(validResearchMode(researchMode), 'PROJECT_INVALID_INPUT');
+    const p = get(projectId);
+    const stable = paperCreatorGuard(p, ctx, 'PROJECT_CONTROL_BUSY');
+    const guard = () => {
+      stable();
+      check(ctx.sessionPath === p.meta.creator.sessionPath && (ctx.sessionId == null || ctx.sessionId === p.meta.creator.sessionId), 'PROJECT_OWNER_DENIED');
+      assertNotSuperseded(p); ready(p);
+      check(p.meta.lifecycle !== 'archived', 'PROJECT_SUPERSEDED_READONLY');
+      check(p.meta.lifecycle !== 'staging' && !p.recoveringSetup && !p.rebindingMain, 'PROJECT_CONTROL_BUSY');
+    };
+    const recheck = async () => {
+      check(await authorize(p, ctx, false, stable, { readOnly: true }) === 'creator', 'PROJECT_OWNER_DENIED');
+      guard();
+    };
+    return track(p, withFactMutationLock(projectId, async () => {
+      await recheck();
+      const previousResearchMode = p.meta.researchMode ?? 'default';
+      const changed = previousResearchMode !== researchMode;
+      let notificationQueued = false;
+      if (changed) {
+        await save(p, { researchMode }, guard, recheck);
+        try { notificationQueued = goals.notifyResearchModeChanged(projectId) === true; }
+        catch { /* The mode is committed even if Main cannot be notified. */ }
+        publisher?.notify(projectId);
+      }
+      return { projectId, previousResearchMode, researchMode, changed, notificationQueued };
+    }));
   }
   async function configureWorkers(args, ctx) {
     fields(args, ['projectId', 'workers', 'workerLabels'], ['projectId']);
@@ -2819,8 +2854,8 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
           state: monitorWorker(projectId, w, true).state,
           subgoalId: typeof w.assignment?.subgoalId === 'string' ? w.assignment.subgoalId : null,
         }));
-        return Object.hasOwn(overview, 'subgoal_counts') || workers.some(w => w.subgoalId !== null || w.label)
-          ? { ...overview, workers } : overview;
+        const includeWorkers = Object.hasOwn(overview, 'subgoal_counts') || workers.some(w => w.subgoalId !== null || w.label);
+        return { ...overview, researchMode: p.meta.researchMode ?? 'default', ...(includeWorkers ? { workers } : {}) };
       };
       const attachCompletionFacts = graphData => {
         if (!graph || !graphData || !Array.isArray(graphData.nodes)) return graphData;
@@ -3093,6 +3128,7 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
       startup: { state: 'not-sent' },
       error: null,
       workerPolicy: childPolicy,
+      researchMode: parent.meta.researchMode ?? 'default',
       assignmentHistory: { available: true, coverage: 'complete', total: 0, omitted: 0, assignments: [] },
       worker: blank(WORKER),
       ...(workers > 1 ? { extraWorkers: PROJECT_WORKER_IDS.slice(1, workers).map(blank) } : {}),
@@ -3810,6 +3846,7 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
       check(meta?.schemaVersion === 1 && meta.projectId === projectId && Number.isSafeInteger(meta.revision) && workerRecordValid(meta.worker, WORKER)
         && (!Object.hasOwn(meta, 'extraWorkers') || Array.isArray(meta.extraWorkers) && meta.extraWorkers.length >= 1 && isProjectWorkerCount(meta.extraWorkers.length + 1)
           && meta.extraWorkers.every((w, i) => workerRecordValid(w, PROJECT_WORKER_IDS[i + 1]))), 'PROJECT_RECORD_INVALID');
+      check(!Object.hasOwn(meta, 'researchMode') || validResearchMode(meta.researchMode), 'PROJECT_RECORD_INVALID');
       projectWorkerPolicy(meta); // Persisted opt-in policy must be complete; never default damaged history.
       for (const { assignment } of workersOf(meta)) {
         if (Object.hasOwn(assignment, 'dispatch')) normalizeWorkerDispatch(assignment.dispatch);
@@ -4092,6 +4129,7 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
   goals = await createMainControlService(sdk, {
     deferHistoricalWork, nextMonitorActivation, recoveryReadiness, onDashboardTerminal: id => publisher?.notify(id),
     captureWorkerStopScope, observeWorkerStopScope,
+    getResearchMode: projectId => get(projectId).meta.researchMode ?? 'default',
     onStateChange: async ({ projectId, state, force }) => {
       const children = subprojectsOf(projectId);
       if (!children.length) return;
@@ -4143,7 +4181,7 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
     getStartupKickoff: (projectId, mainBinding) => {
       const p = projects.get(projectId);
       if (!p || p.meta.startup?.state !== 'skipped') return null;
-      return setupKickoff(p.meta, mainBinding || p.meta.main);
+      return setupKickoff(p.meta, mainBinding || p.meta.main, null, { prefixOnly: true });
     },
     onStartupKickoffAccepted: async (projectId) => {
       const p = projects.get(projectId);
@@ -4161,7 +4199,7 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
       const p = get(projectId), record = p.meta.mainHandoff;
       if (!p.persistenceFailed && record?.goalId === goalId && record.previousSessionId === previous.sessionId
         && record.sessionId === next.sessionId && ['sessionId', 'agentId', 'cwd', 'kind'].every(k => p.meta.main[k] === next[k])) {
-        return `Continue the existing project in this replacement Main session. Read the present workspace, fact graph and global memory. Check existing Worker status before dispatching new work. Do not recreate the project or rerun setup.\n\n${setupKickoff(p.meta, p.meta.main)}`;
+        return `Continue the existing project in this replacement Main session. Read the present workspace, fact graph and global memory. Check existing Worker status before dispatching new work. Do not recreate the project or rerun setup.\n\n${setupKickoff(p.meta, p.meta.main, null, { prefixOnly: true })}`;
       }
       return null;
     },
@@ -6845,6 +6883,7 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
           startup: { state: 'not-sent' },
           error: null,
           workerPolicy,
+          researchMode: source.meta.researchMode ?? 'default',
           assignmentHistory: { available: true, coverage: 'complete', total: 0, omitted: 0, assignments: [] },
           worker: blank(WORKER),
           ...(workers > 1 ? { extraWorkers: PROJECT_WORKER_IDS.slice(1, workers).map(blank) } : {}),
@@ -7398,7 +7437,7 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
     return decisionResult;
   }
 
-  return Object.freeze({ create, resumeSetup, operatorRead, operatorSave, list, status, ipcUsage, setMaxRounds, configureWorkers, attachReference, detachReference, assign, start, stop, result: (args, ctx) => result(args, ctx, null, true), graph, dashboardSnapshot, workerModels, finalize, summary, summaryStatus, summaryResult, summaryStop,
+  return Object.freeze({ create, resumeSetup, operatorRead, operatorSave, list, status, ipcUsage, setMaxRounds, setResearchMode, configureWorkers, attachReference, detachReference, assign, start, stop, result: (args, ctx) => result(args, ctx, null, true), graph, dashboardSnapshot, workerModels, finalize, summary, summaryStatus, summaryResult, summaryStop,
     dashboardOverview, readDashboard: (args, ctx) => readDashboard(args, ctx), authorizeDashboardView, dashboardFollow, dashboardUnfollow,
     projectWorkerResultGuard,
     verificationReads, recheck, reconcileRuns, doctor, invoke, handles, boundProjectId, horizonMain, horizonTarget, horizonReceipt, setHorizonRevocationNotifier, handlesExplorer, invokeExplorer, handlesRefiner, invokeRefiner, goal, mainGoal, workspaceMonitor, workspaceDashboard, subprojectProvenance, proofArtifacts, proofRefinement, refinement, startRefinement, startRefinementFromProposal, manageProofArtifact, decideRefinementReview, setPaperRevocationNotifier, broadcastFactRevocation,

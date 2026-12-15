@@ -12,6 +12,7 @@ import { randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { registerMathResearch } from '../packages/hana-math/research-tools.mjs';
 import { createResearchService } from '../packages/hana-math/research-service.mjs';
+import { researchModeGuidance } from '../packages/hana-math/research-mode.mjs';
 import { RESEARCH_WORKER_POLICY_DEFAULTS, MAX_TIMER_SECONDS } from '../packages/hana-math/worker-policy.mjs';
 import { APP, defer, fixture, origin } from './helpers/project-service-fixture.mjs';
 const taskBody = '  opaque assigned B\r\n\t';
@@ -711,6 +712,7 @@ test('real ProjectService/MainControl honors tools readiness, authority, wait an
   assert.equal((await f.service.goal('status', { projectId: p.projectId }, origin)).managed, false);
   assert.equal((await f.service.status(p.projectId, origin)).state, 'ready'); assert.equal(f.calls.sessions.length, 2);
   f.behavior.goalToolsPending = false;
+  await f.service.setResearchMode({ projectId: p.projectId, researchMode: 'focused' }, origin);
   const goal = await f.service.goal('start', { projectId: p.projectId, authorized: true }, origin);
   const identity = { projectId: p.projectId, goalId: goal.goalId, generation: goal.generation };
   await assert.rejects(f.service.goal('wait', identity, other.context), { code: 'PROJECT_OWNER_DENIED' });
@@ -718,6 +720,8 @@ test('real ProjectService/MainControl honors tools readiness, authority, wait an
   const workerPath = '/fixture/goal-worker.jsonl'; f.host.set(workerPath, { ...f.host.get(p.context.sessionPath), sessionId: 'goal-worker', path: workerPath, namespace: 'app', visibility: 'plugin_private' });
   await assert.rejects(f.service.goal('status', { projectId: p.projectId }, { sessionPath: workerPath, callToken: 'opaque-worker' }), { code: 'PROJECT_OWNER_DENIED' });
   await f.service.goal('acknowledge', { ...identity, controlAt: goal.due.control.at, auditAt: goal.due.audit.at }, p.context);
+  const kickoff = f.calls.sends.find(send => send.sessionId === goal.main.sessionId);
+  assert.deepEqual(kickoff.text.match(/Research mode: \w+/g), ['Research mode: focused']);
   assert.equal((await f.service.goal('wait', identity, p.context)).waiting, true);
   assert.equal((await f.service.goal('continue_work', identity, p.context)).waiting, false);
   await f.service.assign({ task: 'opaque goal task' }, p.context);
@@ -845,7 +849,7 @@ test('Goal completion reads the real Python Core for canonical, revoked and miss
 
 test('operator resumes an active project in a new Main without waiting for the old Main', async t => {
   const f = await fixture(t);
-  const p = await f.create();
+  const p = await f.create({ problem: 'replacement Main', researchMode: 'focused' });
   const initial = await f.service.goal('status', { projectId: p.projectId }, origin);
   assert.equal(initial.state, 'active');
   const oldContext = f.sdk.sessions.context;
@@ -893,6 +897,7 @@ test('operator resumes an active project in a new Main without waiting for the o
   const handoffs = () => f.calls.sends.filter(send => send.sessionId === resumed.main.sessionId && /replacement Main session/.test(send.text));
   for (let i = 0; i < 50 && handoffs().length === 0; i++) await new Promise(resolve => setTimeout(resolve, 10));
   assert.equal(handoffs().length, 1);
+  assert.deepEqual(handoffs()[0].text.match(/Research mode: \w+/g), ['Research mode: focused']);
   const paused = await goalTool.execute({ ...paddedStatus, action: 'pause', force: true, context: newContext });
   assert.equal(paused.isError, false, JSON.stringify(paused));
   assert.equal(paused.details.state, 'paused');
@@ -2061,6 +2066,83 @@ test('create/input and tool selectors cannot override identity; literature uses 
   await assert.rejects(f.service.invoke('gm_search', { query: 'opaque', projectId: 'project-other' }, p.context));
   await f.service.invoke('search_arxiv_theorems', { query: 'opaque literature' }, p.context);
   assert.deepEqual(f.calls.literature, [['opaque literature', 10]]);
+});
+
+test('research mode is projected to creator and Main, included once in kickoff, and only changes notify active Main', async t => {
+  const f = await fixture(t);
+  await assert.rejects(f.service.create({ problem: 'invalid', researchMode: 'other' }, origin), { code: 'PROJECT_INVALID_INPUT' });
+  const { projectId, context, status } = await f.create({ problem: 'mode', researchMode: 'focused' });
+  assert.equal(status.researchMode, 'focused');
+  assert.equal(f.calls.sends[0].text.split(researchModeGuidance('focused', 'startup')).length, 2);
+  assert.equal((await f.service.status(undefined, context)).researchMode, 'focused');
+  assert.equal((await f.service.list(origin)).projects[0].researchMode, 'focused');
+  const dir = path.join(f.dataDir, 'research/projects', projectId);
+  const disk = () => fs.readFile(path.join(dir, 'project.json'), 'utf8');
+  assert.equal(Object.hasOwn(JSON.parse(await fs.readFile(path.join(dir, 'input.json'))), 'researchMode'), false);
+  const change = { projectId, researchMode: 'default' };
+  await assert.rejects(f.service.setResearchMode(change, context), { code: 'PROJECT_OWNER_DENIED' });
+  await assert.rejects(f.service.setResearchMode(change, { ...origin, sessionPath: '/fixture/other.jsonl' }), { code: 'PROJECT_OWNER_DENIED' });
+  await assert.rejects(f.service.setResearchMode(change, { ...origin, sessionId: 'other' }), { code: 'PROJECT_OWNER_DENIED' });
+  await assert.rejects(f.service.setResearchMode(change, { ...origin, principal: { kind: 'app' } }), { code: 'PROJECT_OWNER_DENIED' });
+  await assert.rejects(f.service.setResearchMode({ projectId, researchMode: 'other' }, origin), { code: 'PROJECT_INVALID_INPUT' });
+  assert.deepEqual(await f.service.setResearchMode({ projectId, researchMode: 'focused' }, origin),
+    { projectId, previousResearchMode: 'focused', researchMode: 'focused', changed: false, notificationQueued: false });
+  assert.deepEqual(await f.service.setResearchMode(change, origin),
+    { projectId, previousResearchMode: 'focused', researchMode: 'default', changed: true, notificationQueued: true });
+  assert.equal(JSON.parse(await disk()).researchMode, 'default');
+  assert.equal((await f.service.status(undefined, context)).researchMode, 'default');
+});
+
+test('legacy mode reads default without migration, concurrent updates serialize and reopen with the last saved mode', async t => {
+  const f = await fixture(t), { projectId } = await f.create({ problem: 'legacy', startGoal: false });
+  await f.service.dispose();
+  const file = path.join(f.dataDir, 'research/projects', projectId, 'project.json');
+  const meta = JSON.parse(await fs.readFile(file));
+  assert.equal(meta.researchMode, 'default');
+  delete meta.researchMode;
+  const legacy = JSON.stringify(meta);
+  await fs.writeFile(file, legacy); await f.open();
+  assert.equal((await f.service.status(projectId, origin)).researchMode, 'default');
+  const set = researchMode => f.service.setResearchMode({ projectId, researchMode }, origin);
+  assert.equal((await set('default')).changed, false);
+  assert.equal(await fs.readFile(file, 'utf8'), legacy);
+  const results = await Promise.all([set('focused'), set('focused'), set('default'), set('focused')]);
+  assert.deepEqual(results.map(r => r.changed), [true, false, true, true]);
+  assert.deepEqual(results.map(r => r.previousResearchMode), ['default', 'focused', 'focused', 'default']);
+  assert.ok(results.every(r => r.notificationQueued === false));
+  assert.equal(f.calls.sends.length, 0);
+  await f.service.dispose(); await f.open();
+  assert.equal((await f.service.status(projectId, origin)).researchMode, 'focused');
+  await f.service.dispose(); await fs.writeFile(file, JSON.stringify({ ...meta, researchMode: 'invalid' })); await f.open();
+  await assert.rejects(f.service.status(projectId, origin), { code: 'PROJECT_RECORD_INVALID' });
+});
+
+test('a failed research mode write never publishes a tentative mode to readers or a concurrent project save', async t => {
+  const f = await fixture(t), { projectId } = await f.create({ problem: 'write failure', startGoal: false });
+  await f.service.dispose(); await f.open();
+  const file = path.join(f.dataDir, 'research/projects', projectId, 'project.json');
+  const entered = defer(), release = defer(), open = fs.open;
+  let failOnce = true;
+  const gate = t.mock.method(fs, 'open', async (name, ...rest) => {
+    if (failOnce && typeof name === 'string' && name.startsWith(`${file}.`)) {
+      failOnce = false; entered.resolve(); await release.promise;
+      throw Object.assign(new Error('fixture'), { code: 'EIO' });
+    }
+    return open(name, ...rest);
+  });
+  syncBuiltinESMExports();
+  try {
+    const rejected = assert.rejects(f.service.setResearchMode({ projectId, researchMode: 'focused' }, origin), { code: 'EIO' });
+    await entered.promise;
+    assert.equal((await f.service.status(projectId, origin)).researchMode, 'default');
+    const otherSave = f.service.setMaxRounds({ projectId, maxRounds: 4 }, origin);
+    await admissionsTurn(); release.resolve();
+    await Promise.all([rejected, otherSave]);
+  } finally { release.resolve(); gate.mock.restore(); syncBuiltinESMExports(); }
+  const saved = JSON.parse(await fs.readFile(file));
+  assert.equal(saved.workerPolicy.maxRounds, 4);
+  assert.equal(saved.researchMode, 'default');
+  assert.equal((await f.service.status(projectId, origin)).researchMode, 'default');
 });
 
 test('setMaxRounds updates only configured project maxRounds for subsequent starts, persists across reopen, and enforces external operator/legacy boundaries', async t => {

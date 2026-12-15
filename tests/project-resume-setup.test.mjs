@@ -98,7 +98,7 @@ async function allFiles(base, relative = '') {
 }
 
 test('registered resume_setup restores only the original seven-worker project/Main and preserves the exact normal kickoff and failed task without approving a Horizons handoff', async t => {
-  const projectInput = { ...input, workers: 7, startGoal: true };
+  const projectInput = { ...input, workers: 7, startGoal: true, researchMode: 'focused' };
   const normal = await fixture(t); const healthy = await normal.create(projectInput);
   const h = await failedSetup(t, { failReadback: true, deferredOpen: true, projectInput });
   const { f, projectId, taskId, original } = h;
@@ -116,6 +116,7 @@ test('registered resume_setup restores only the original seven-worker project/Ma
   }
   const status = await tool.execute({ action: 'status', projectId, context: origin });
   assert.equal(status.details.state, 'unconfirmed');
+  await assert.rejects(f.service.setResearchMode({ projectId, researchMode: 'default' }, origin), { code: 'PROJECT_NOT_READY' });
   assert.deepEqual(await fs.readFile(h.file), originalBytes);
   assert.equal(f.calls.sends.length, 0); assert.equal(h.sets.length, 0); await assert.rejects(fs.stat(h.fence), { code: 'ENOENT' });
   assert.equal((await run({ projectId }, { ...origin, sessionPath: original.main.sessionPath })).details.error.code, 'PROJECT_OWNER_DENIED');
@@ -332,7 +333,7 @@ test('a recovered worker is tracked on the dashboard after startGoal:false; arch
     assert.equal(status, 200); assert.partialDeepStrictEqual(active, { state: 'active', projectId });
     const live = await api('/api/overview', active.generation);
     const diagnostic = live.status === 200 ? undefined : JSON.stringify({ reads, core: (await service.status(projectId, origin)).coreOperations });
-    assert.deepEqual(live, { status: 200, body: overview }, diagnostic);
+    assert.deepEqual(live, { status: 200, body: { ...overview, researchMode: 'default' } }, diagnostic);
     const fence = await fs.readFile(h.fence);
     await fs.unlink(h.fence);
     assert.deepEqual(await api(), { status: 200, body: unavailable });

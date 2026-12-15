@@ -265,7 +265,7 @@ async function loadOverview(binding) {
 function renderOverview(d, project, binding, copyId = project) {
     setProjectBadge(project, copyId);
     $('#refresh-note').textContent = '更新于 ' + new Date(d.updated_at * 1000).toLocaleTimeString();
-    const overviewSig = JSON.stringify([d.facts, d.facts_with_predecessors, d.pruned_facts ?? 0, d.channel_counts, d.facts_by_author, d.verdicts, d.subgoal_counts ?? null, d.workers ?? null]);
+    const overviewSig = JSON.stringify([d.researchMode, d.facts, d.facts_with_predecessors, d.pruned_facts ?? 0, d.channel_counts, d.facts_by_author, d.verdicts, d.subgoal_counts ?? null, d.workers ?? null]);
     if (binding && binding.lastOverviewSig === overviewSig) return;
     if (binding) binding.lastOverviewSig = overviewSig;
     const prunedCount = Number.isSafeInteger(d.pruned_facts) && d.pruned_facts > 0 ? d.pruned_facts : 0;
@@ -289,7 +289,11 @@ function renderOverview(d, project, binding, copyId = project) {
       card.appendChild(el('div', 'sub', sub));
       c.appendChild(card);
     }
-    const wp = $('#ov-workers-panel'), wl = $('#ov-workers');
+    const wp = $('#ov-workers-panel'), wl = $('#ov-workers'), mode = $('#ov-research-mode');
+    if (mode) {
+      mode.textContent = d.researchMode === 'focused' ? '钻研攻坚' : d.researchMode === 'default' ? '默认模式' : '';
+      mode.hidden = !mode.textContent;
+    }
     if (wp && wl) {
       if (Array.isArray(d.workers) && d.workers.length > 0) {
         wp.hidden = false;
@@ -322,7 +326,7 @@ function renderOverview(d, project, binding, copyId = project) {
           wl.appendChild(chip);
         }
       } else {
-        wp.hidden = true;
+        wp.hidden = !mode || mode.hidden;
         wl.replaceChildren();
       }
     }
@@ -1460,7 +1464,7 @@ function unmountDashboard(binding) {
   binding.facts?.clear();
   binding.subgoals?.clear();
   setProjectBadge('');
-  for (const selector of ['#project-badge', '#refresh-note', '#ov-cards', '#ov-workers', '#ov-channels', '#ov-authors',
+  for (const selector of ['#project-badge', '#refresh-note', '#ov-cards', '#ov-research-mode', '#ov-workers', '#ov-channels', '#ov-authors',
     '#ov-verdicts', '#graph', '#graph-view-mode', '#graph-subgoal-controls', '#graph-stat', '#mem-subtabs', '#mem-filters', '#mem-list']) $(selector)?.replaceChildren();
   for (const hiddenSel of ['#ov-workers-panel', '#graph-view-mode', '#graph-subgoal-controls', '#mem-filters', '#proof-artifacts-panel', '#proof-refinement-panel']) {
     const node = $(hiddenSel);

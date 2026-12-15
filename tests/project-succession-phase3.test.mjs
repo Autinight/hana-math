@@ -281,7 +281,7 @@ test('3A: superseded project enforces exact read-only permission matrix with zer
     assert.equal(submittedProp.ok, true);
     const proposalId = submittedProp.proposal.proposalId;
 
-    // Supersede Gen 1 -> Gen 2
+    await svc.setResearchMode({ projectId: gen1.projectId, researchMode: 'focused' }, origin);
     const forked = await svc.forkFromProof({
       sourceProjectId: gen1.projectId,
       sourceArtifactId: gen1.artifactId,
@@ -293,6 +293,7 @@ test('3A: superseded project enforces exact read-only permission matrix with zer
     }, origin);
     assert.equal(forked.mode, 'supersede_goal');
     assert.equal(forked.workspaceGeneration, 2);
+    assert.equal((await svc.status(forked.projectId, origin)).researchMode, 'focused');
     assert.equal(checkedAtCommit, true);
 
     // Permissions on superseded Gen 1 must report isSuperseded=true and canRefine=false
@@ -333,6 +334,7 @@ test('3A: superseded project enforces exact read-only permission matrix with zer
     await expectSuperseded('assign', () => svc.assign({ task: 'Try new proof on superseded project' }, gen1.mainCtx));
     await expectSuperseded('start(main)', () => svc.start({ projectId: gen1.projectId }, gen1.mainCtx));
     await expectSuperseded('setMaxRounds', () => svc.setMaxRounds({ projectId: gen1.projectId, maxRounds: 5 }, origin));
+    await expectSuperseded('setResearchMode', () => svc.setResearchMode({ projectId: gen1.projectId, researchMode: 'default' }, origin));
     await expectSuperseded('configureWorkers', () => svc.configureWorkers({ projectId: gen1.projectId, workers: 2 }, origin));
     await expectSuperseded('attachReference', () => svc.attachReference({ projectId: gen1.projectId, referenceProjects: [{ projectId: forked.projectId }] }, origin));
     await expectSuperseded('detachReference', () => svc.detachReference({ projectId: gen1.projectId, referenceProjectIds: [forked.projectId] }, origin));

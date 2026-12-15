@@ -10,6 +10,7 @@ import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { fileURLToPath } from 'node:url';
 import { registerMathResearch } from '../packages/hana-math/research-tools.mjs';
+import { formatToolUiSummary } from '../packages/hana-math/tool-ui-summary.mjs';
 import { AppSdkError } from '../packages/hana-math/sdk/app-contract/sdk-error.js';
 
 const FID = '0123456789abcdef', PRED = 'fedcba9876543210';
@@ -1075,7 +1076,7 @@ test('optional projects register English strict tools without changing the legac
   assert.deepEqual([...f.tools.keys()], [...names, 'math_project', 'math_project_main', 'math_goal', 'math_goal_main', 'math_proof_refinement']);
   const project = f.tools.get('math_project');
   assert.equal(project.execute.length, 1); assert.equal(project.parameters.additionalProperties, false);
-  assert.deepEqual(project.parameters.properties.action.enum, ['operator_read', 'operator_save', 'ipc_usage', 'set_max_rounds', 'configure_workers', 'attach_reference', 'detach_reference', 'create', 'resume_setup', 'list', 'status', 'start', 'stop', 'result', 'graph', 'dashboard_snapshot', 'dashboard_overview', 'dashboard_follow', 'dashboard_unfollow', 'worker_models', 'doctor', 'recheck', 'reconcile_runs', 'verification_reads', 'finalize', 'summary', 'summary_status', 'summary_result', 'summary_stop']);
+  assert.deepEqual(project.parameters.properties.action.enum, ['operator_read', 'operator_save', 'ipc_usage', 'set_max_rounds', 'set_research_mode', 'configure_workers', 'attach_reference', 'detach_reference', 'create', 'resume_setup', 'list', 'status', 'start', 'stop', 'result', 'graph', 'dashboard_snapshot', 'dashboard_overview', 'dashboard_follow', 'dashboard_unfollow', 'worker_models', 'doctor', 'recheck', 'reconcile_runs', 'verification_reads', 'finalize', 'summary', 'summary_status', 'summary_result', 'summary_stop']);
   assert.deepEqual(project.parameters.required, ['action']);
   assert.deepEqual(f.tools.get('math_project_main').parameters.properties.action.enum, ['status', 'start', 'stop', 'worker_models', 'doctor', 'result', 'horizons_search', 'horizons_nominate', 'horizons_reviews', 'horizons_reply']);
   assert.equal(project.parameters.properties.problem.type, 'string'); assert.equal(project.parameters.properties.projectId.type, 'string');
@@ -1390,6 +1391,48 @@ test('summary is an explicit creator dispatch with projectId and optional langua
     { action: 'summary', projectId: PROJECT, paperId: 'main' }, { action: 'summary', projectId: PROJECT, factIds: ['a'.repeat(16)] },
     { action: 'finalize', projectId: PROJECT, language: 'English' }]) assert.equal((await f.execute('math_project', input)).isError, true, JSON.stringify(input));
   assert.equal(f.calls.length, before);
+});
+
+test('research mode is optional at creation and only math_project can route an explicit change', async t => {
+  const f = await fixture(t, { nativeProjects: true });
+  const action = 'set_research_mode', projectId = PROJECT;
+  const project = f.tools.get('math_project'), main = f.tools.get('math_project_main');
+  assert.deepEqual(project.parameters.properties.researchMode.enum, ['default', 'focused']);
+  assert.equal(Object.hasOwn(main.parameters.properties, 'researchMode'), false);
+  assert.equal(main.parameters.properties.action.enum.includes(action), false);
+  f.projects.setResearchMode = async (args, ctx) => {
+    f.calls.push({ method: 'project.setResearchMode', args, context: ctx });
+    return { ...args, changed: true, notificationQueued: false };
+  };
+  for (const researchMode of ['default', 'focused']) {
+    const created = await f.execute('math_project', { action: 'create', problem: 'test', researchMode });
+    assert.equal(created.isError, false);
+    assert.deepEqual(f.calls.at(-1).args, { problem: 'test', researchMode });
+    const result = await f.execute('math_project', { action, project_id: projectId, research_mode: researchMode });
+    assert.equal(result.isError, false);
+    assert.equal(result.details.notificationQueued, false);
+    assert.deepEqual(f.calls.at(-1), { method: 'project.setResearchMode', args: { projectId, researchMode }, context });
+  }
+  const before = f.calls.length;
+  const validChange = { action, projectId, researchMode: 'focused' };
+  for (const input of [{ action, projectId }, { action, researchMode: 'focused' }, { ...validChange, projectId: '../bad' },
+    { ...validChange, researchMode: 'other' }, { ...validChange, researchMode: null }, { ...validChange, research_mode: 'default' },
+    { action: 'create', problem: 'test', researchMode: false }, { ...validChange, action: 'status' }]) {
+    assert.equal((await f.execute('math_project', input)).details.error.code, 'RESEARCH_TOOL_INVALID_INPUT');
+  }
+  assert.equal((await f.execute('math_project_main', validChange)).details.error.code, 'RESEARCH_TOOL_INVALID_INPUT');
+  assert.equal(f.calls.length, before);
+  assert.match(formatToolUiSummary('math_project', validChange, {}, false), /设置研究模式：钻研攻坚/);
+});
+
+test('Main can discover tip-first pruning and dependency-safe restoration from tool descriptions', async t => {
+  const { tools } = await fixture(t, { nativeProjects: true });
+  assert.match(tools.get('fact_frontier').description, /tips.*fact_prune_preview/);
+  assert.match(tools.get('fact_prune_preview').description, /tips.*prunable.*shared_boundary.*affected_subgoals.*not blockers.*review_tips/);
+  assert.match(formatToolUiSummary('fact_prune_preview', {}, { count: 65, blocked_by_dependents: [{}], blocked_seeds: [FID], requires_batching: true, truncated: true }),
+    /65 条可折叠.*1 条仍被引用.*1 条只读基座.*需分批.*部分提示已省略/);
+  assert.match(tools.get('fact_prune').description, /explicit fact_ids only.*<=64.*downstream first/);
+  assert.match(tools.get('fact_unprune').description, /fact_pruned_search.*predecessors first/);
 });
 
 test('set_max_rounds validates projectId and nonnegative integer maxRounds before forwarding creator context', async t => {

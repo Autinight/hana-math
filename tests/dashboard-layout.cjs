@@ -74,7 +74,7 @@ $$\int_{\Sigma}|A|^2\varphi^2\,d\mu = ${estimate}.$$`;
     edges: nodes.slice(1).map(n => ({ source: n.predecessors[0], target: n.id })),
     subgoal_edges: subgoals.map(s => ({ source: s.dependsOnFactIds[0], target: s.id, kind: 'depends_on_fact' })) };
   const channel_counts = { verification: 8, obstacle: 3, conclusion: 12, example: 5, proof_attempt: 17, direction: 4, master_guidance: 1 };
-  const overview = { workers, channel_counts, updated_at: 1770000000, facts: 32, facts_with_predecessors: 31, pruned_facts: 3,
+  const overview = { workers, researchMode: 'focused', channel_counts, updated_at: 1770000000, facts: 32, facts_with_predecessors: 31, pruned_facts: 3,
     facts_by_author: Object.fromEntries(workers.map(w => [w.label, 8])), verdicts: { correct: 35, wrong: 7, error: 1 },
     subgoal_counts: { total: 4, active: 3, delegated: 1 } };
   const memory = { channels: Object.entries(channel_counts).map(([kind, count]) => ({ kind, count })) };
@@ -247,7 +247,9 @@ async function check(isolated, width, height, theme) {
   await load('dashboard', mountDashboard);
   const background = () => run(() => getComputedStyle(document.body).backgroundColor);
   const dashboard = await background();
-  assert.match(await capture('overview', 'overview', '#ov-cards'), /边界正则性/);
+  const overviewText = await capture('overview', 'overview', '#ov-cards');
+  assert.match(overviewText, /边界正则性/);
+  assert.match(overviewText, /钻研攻坚/);
   await click('.header-nav > .nav-link[data-tab="graph"]');
   // A review-ready task initially selects the overlay; exercise the full graph first.
   await graphMode('research', 32);
