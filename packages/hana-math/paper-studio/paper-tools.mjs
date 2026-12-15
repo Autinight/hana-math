@@ -5,6 +5,7 @@
 // paper bindings; model arguments never select role, paperId (for internal tools), or paths outside sandbox.
 import path from 'node:path';
 import { isCitationSource } from './paper-citation-context.mjs';
+import { hashRequestPayload } from '../idempotency-store.mjs';
 import {
   PAPER_ROLE_APP_TOOLS,
   isPaperRole,
@@ -419,7 +420,7 @@ export function createPaperBindings({ lookupEditorSession = null } = {}) {
   const bySessionPath = new Map();
   const bySessionId = new Map();
 
-  function register({ sessionPath, sessionId = null, paperId, roleId, activeVersion = null, runId = null, round = null, pipeline = 'draft' }) {
+  function register({ sessionPath, sessionId = null, paperId, roleId, activeVersion = null, runId = null, round = null, pipeline = 'draft', recheckDigest = null }) {
     check(typeof sessionPath === 'string' && sessionPath.length > 0, 'PAPER_BINDING_INVALID', 'sessionPath required');
     check(isPaperRole(roleId), 'PAPER_BINDING_INVALID', `invalid paper role: ${roleId}`);
     const pid = validatePaperId(paperId);
@@ -433,6 +434,7 @@ export function createPaperBindings({ lookupEditorSession = null } = {}) {
       runId,
       round,
       pipeline,
+      ...(recheckDigest ? { recheckDigest } : {}),
       active: true,
     };
     bySessionPath.set(sessionPath, record);
@@ -584,7 +586,7 @@ export async function readDeliveryCitations(paperStore, paperId, version, digest
   const files = [];
   for (const { path: file } of digestInfo.files) {
     if (!isCitationSource(file)) continue;
-    const text = await paperStore.readText(paperId, `versions/${version}/manuscript/${file}`);
+    const text = digestInfo.citationSources?.[file] ?? await paperStore.readText(paperId, `versions/${version}/manuscript/${file}`);
     files.push({ path: file, text });
   }
   const { compileSummary, bblBytes } = await readBuildBibliography(paperStore, paperId, version, digestInfo.digest);
@@ -857,6 +859,14 @@ export function createPaperToolHandlers({
     const noExternalRefsNeeded = args.noExternalRefsNeeded === true;
     const allowEmpty = stage === 'audit' || (stage === 'pre_draft' && noExternalRefsNeeded);
 
+    const readSources = () => paperStore.computeManuscriptDigest(paperId, activeVersion, { includeCitationSources: true });
+    const reviewed = binding.recheckDigest ? await readSources() : null;
+    if (reviewed) {
+      check(stage === 'audit' && ['pass', 'issues-found'].includes(args.auditVerdict), 'PAPER_LEDGER_INVALID_INPUT',
+        'Submit an explicit audit verdict for the local citation recheck.');
+      check(reviewed.citationDigest === binding.recheckDigest, 'PAPER_DIGEST_MISMATCH',
+        'Citation context changed during local recheck; dispatch a fresh audit before submitting.');
+    }
     const currentLedger = await paperStore.readJson(paperId, 'REFERENCE_LEDGER.json').catch(() => ({ schemaVersion: 1, entries: [] }));
     const { ledger, countsByStatus } = applyLedgerUpdates(currentLedger, rawEntries, {
       roleId,
@@ -871,14 +881,22 @@ export function createPaperToolHandlers({
     if (!verStatus?.frozen && ledger.entries.length > 0) {
       const bibRelPath = `versions/${activeVersion}/manuscript/refs.bib`;
       const existingBib = await paperStore.readText(paperId, bibRelPath).catch(() => '');
+      if (reviewed) check(existingBib === (reviewed.citationSources['refs.bib'] ?? ''),
+        'PAPER_DIGEST_MISMATCH', 'Bibliography changed since local recheck; dispatch a fresh audit.');
       const syncRes = syncLedgerToRefsBib(existingBib, ledger.entries);
       if (syncRes.syncedKeys.length > 0) {
         await paperStore.writeText(paperId, bibRelPath, syncRes.bibText);
         syncedBibKeys = syncRes.syncedKeys;
+        if (reviewed) reviewed.citationSources['refs.bib'] = syncRes.bibText;
       }
     }
 
-    const digestInfo = await paperStore.computeManuscriptDigest(paperId, activeVersion);
+    // Bind the receipt to what was reviewed, plus only this submission's own BibTeX sync.
+    const digestInfo = reviewed && !syncedBibKeys.length ? reviewed : await readSources();
+    if (reviewed && syncedBibKeys.length) {
+      check(hashRequestPayload(reviewed.citationSources) === hashRequestPayload(digestInfo.citationSources),
+        'PAPER_DIGEST_MISMATCH', 'Citation sources changed during BibTeX sync; dispatch a fresh audit.');
+    }
     const { texScan: scan } = await readDeliveryCitations(paperStore, paperId, activeVersion, digestInfo);
     const { deliveryKeys, missingFromLedgerKeys, blockers, warnings } = checkDeliveryCitations(scan, ledger);
     const coverage = { deliveryKeys, missingFromLedgerKeys, citationBlockers: blockers, citationWarnings: warnings };
@@ -918,6 +936,17 @@ export function createPaperToolHandlers({
         : 'pass';
       const auditSummary = typeof args.auditSummary === 'string' ? args.auditSummary.trim().slice(0, 8192) : '';
 
+      // A single replaceable snapshot supports the next diff. Only the bound audit is evidence.
+      let snapshotHash = null;
+      if (auditVerdict === 'pass') {
+        try {
+          await paperStore.writeJson(paperId, `versions/${activeVersion}/reviews/snapshot-citation.json`,
+            digestInfo.citationSources, { allowReviewArchive: true });
+          snapshotHash = hashRequestPayload(digestInfo.citationSources);
+        } catch (error) {
+          if (error.code !== 'PAPER_FILE_TOO_LARGE') throw error;
+        }
+      }
       roundPath = `versions/${activeVersion}/reviews/citation-round-${effectiveRound}.json`;
       await paperStore.writeJson(paperId, roundPath, {
         schemaVersion: 1,
@@ -928,6 +957,7 @@ export function createPaperToolHandlers({
         manuscriptDigest: digestInfo.digest,
         texDigest: digestInfo.texDigest,
         citationDigest: digestInfo.citationDigest,
+        snapshotHash,
         verdict: auditVerdict,
         summary: auditSummary,
         issues: auditIssues,

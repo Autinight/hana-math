@@ -208,6 +208,8 @@ test('evaluateReadinessGate supports Stage 5 diff-driven revisionScope (prose_on
   // Stage 5 polish with prose_only passes without fresh referee when compile + citations are clean
   const v2Prose = evaluateReadinessGate({
     manuscriptDigest: digest,
+    citationDigest: 'd'.repeat(64),
+    baseCitationDigest: 'd'.repeat(64),
     compileSummary: cleanCompile,
     texScan: cleanScan,
     headlineCheck: cleanHeadlines,

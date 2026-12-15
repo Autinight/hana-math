@@ -49,6 +49,8 @@ function expectStale(current, audited) {
   assert.equal(result.stamp, 'DRAFT');
   assert.equal(result.stale.citation, true);
   assert.deepEqual(result.blockers.map(b => [b.gate, b.stale, b.waivable]), [['citation', true, false]]);
+  assert.notEqual(current.citationDigest, audited.citationDigest);
+  assert.equal(gate(current, current).stamp, 'READY');
 }
 
 test('standalone roadmap paragraphs do not age the audit, but compile and referee remain version-bound', async t => {
@@ -82,18 +84,50 @@ test('a separate closing section and ordinary TeX comments leave the cited claim
 });
 
 for (const [label, before, after] of [
-  ['fixing a typo in a separate final paragraph', `${original}\n\nFigures are in colur.`, `${original}\n\nFigures are in colour.`],
   ['adding a closing section', original, `${original}\n\n\\section*{Acknowledgments}\nWe thank the organizers.`],
+  ['editing only the final acknowledgments', `${original}\n\\section*{Acknowledgements}\nMany thanks.\n\\bibliography{refs}`,
+    `${original}\n\\section*{Acknowledgements}\nWe thank our hosts.\n\nWe also thank the referee.\n\\bibliography{refs}`],
+  ['adding Chinese acknowledgments', original, `${original}\n\\section{致谢}\n感谢同事的帮助。`],
+  ['rewrapping ordinary prose', `${original}\n\nTheir theorem applies to embedded surfaces.`,
+    `${original}\n\nTheir theorem  applies to\n\tembedded surfaces.`],
   ['adding a preface', original, `We begin with a brief overview.\n\n${original}`],
   ['adding a preface after a heading', `\\section{Bounds}\n${original}`, `\\section{Bounds}\nThis section is organized as follows.\n\n${original}`],
-  ['combining prose and thanks', `${original}\n\\bibliography{refs}`, `${original}\n\nFigures are in colour.\n\\section*{Acknowledgments}\nMany thanks.\n\\bibliography{refs}`],
-  ['editing prose before the bibliography', `${claim}\n\nSee the figuers.\n\\bibliography{refs}`, `${claim}\n\nSee the figures.\n\\bibliography{refs}`],
 ]) {
   test(`full document: reuse only the citation audit after ${label}`, async t => {
     const audited = await manuscript(t, article(before));
     const current = await manuscript(t, article(after));
     assert.equal(gate(current, audited).stamp, 'READY');
     assert.equal(current.citationDigest, audited.citationDigest);
+    assert.notEqual(current.texDigest, audited.texDigest);
+    assert.notEqual(current.digest, audited.digest);
+  });
+}
+
+for (const [label, before, after] of [
+  ['fixing a typo in a separate final paragraph', `${original}\n\nFigures are in colur.`, `${original}\n\nFigures are in colour.`],
+  ['combining prose and thanks', `${original}\n\\bibliography{refs}`, `${original}\n\nFigures are in colour.\n\\section*{Acknowledgments}\nMany thanks.\n\\bibliography{refs}`],
+  ['editing prose before the bibliography', `${claim}\n\nSee the figuers.\n\\bibliography{refs}`, `${claim}\n\nSee the figures.\n\\bibliography{refs}`],
+  ['broadening the last claim', `${claim}\n\nTheir theorem applies only to embedded surfaces.`,
+    `${claim}\n\nTheir theorem applies to all immersed surfaces.`],
+  ['adding an attribution', claim, `${claim}\n\nIn that paper the authors also establish the equality case.`],
+  ['removing a condition', `${claim}\n\nThe surfaces are embedded.`, claim],
+  ['changing one letter', `${claim}\n\nThe estimate does not hold.`, `${claim}\n\nThe estimate does now hold.`],
+  ['changing Chinese prose', `${claim}\n\n该结论适用于嵌入曲面。`, `${claim}\n\n该结论适用于浸入曲面。`],
+  ['reordering uncited paragraphs', `${claim}\n\nThe surfaces are embedded.\n\nThis is necessary.`,
+    `${claim}\n\nThis is necessary.\n\nThe surfaces are embedded.`],
+  ['editing text before acknowledgments', `${claim}\n\nOnly closed surfaces.\n\\section*{Acknowledgments}\nMany thanks.`,
+    `${claim}\n\nAll surfaces.\n\\section*{Acknowledgments}\nMany thanks.`],
+  ['editing a nonterminal section', `${claim}\n\\section{Acknowledgments}\nMany thanks.\n\\section{Appendix}\nDetails.`,
+    `${claim}\n\\section{Acknowledgments}\nOther thanks.\n\\section{Appendix}\nDetails.`],
+  ['editing citation arguments', 'See \\cite[Theorem 1]{X}.', 'See \\cite[Theorem  1]{X}.'],
+  ['editing an inline literal', `${claim}\n\n\\verb|a b|`, `${claim}\n\n\\verb|a  b|`],
+  ['editing verbatim code', `${claim}\n\\begin{verbatim}\na b\n\\end{verbatim}`, `${claim}\n\\begin{verbatim}\na  b\n\\end{verbatim}`],
+  ['editing math', `${claim}\n\n$x + y$`, `${claim}\n\n$x  + y$`],
+]) {
+  test(`full document: re-audit after ${label}`, async t => {
+    const audited = await manuscript(t, article(before));
+    const current = await manuscript(t, article(after));
+    expectStale(current, audited);
     assert.notEqual(current.texDigest, audited.texDigest);
     assert.notEqual(current.digest, audited.digest);
   });
@@ -137,7 +171,16 @@ test('verbatim examples are not delivery references and cannot hide the followin
   }
 });
 
-test('v2 whole-context audit receipts cannot stand in for a v3 audit of the same source', async t => {
+test('a v3 audit that omitted the final condition cannot pass after its removal', async t => {
+  // v3 produced this same receipt for both sources, including the one with no tail.
+  const v3 = '53055b5f572fcf0978decd4f2828c47dd63116461c0719e1e420299c55a31bbe';
+  const audited = await manuscript(t, `${original}\n\nThe surfaces are embedded.`);
+  const current = await manuscript(t, original);
+  expectStale(current, { ...audited, citationDigest: v3 });
+  expectStale(current, { ...current, citationDigest: v3 });
+});
+
+test('v2 whole-context audit receipts cannot stand in for a current audit of the same source', async t => {
   const current = await manuscript(t, original);
   const v2 = 'baf448366298ad2a92a77e54dc12c413b403babc929e75e905027aa9797a3b58';
   expectStale(current, { ...current, citationDigest: v2 });

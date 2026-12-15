@@ -96,7 +96,7 @@ function buildPolishKickoffPrompt({ meta, baseVersion, newVersion, theme, revisi
     '   - For targeted edits or single-section rewrites, issue a precise edit brief to `paper-writer` (`patch` for localized fixes, full-file `write` for rewrites) and run `paper_compile`.',
     '   - For major structural refactoring or incorporating newly proved source-project theorems, re-run Stage 1 (update statements-only skeleton) -> Stage 2 (fill proofs) -> Stage 3 (sync Introduction/Abstract/Remarks) on the affected sections.',
     '2. **Diff-Driven Re-Verification Gate** (max 1 repair round):',
-    '   - `prose_only` (no formulas, theorem statements, proof logic, or citations touched): `paper_compile` + semantic verification.',
+    '   - `prose_only`: recompile and verify semantics. If citation context changed, dispatch `paper-citation` (`stage: "audit"`) to check the affected claims.',
     '   - `citation_only` (citations/bibliography/literature context only): `paper_compile` + `paper-citation` audit.',
     '   - `math` (any formula, statement, lemma factoring, or proof edit): `paper_compile` + `paper-referee` blind review + your 2-item source check (headlines not weakened & source coefficients not miscopied) (+ `paper-citation` if citations changed).',
     `3. Call \`paper_deliver({ version: "${newVersion}", revisionScope })\` to promote \`currentVersion = ${newVersion}\` if gates pass (otherwise preserve \`DRAFT-${newVersion}\` while \`currentVersion\` stays safely at \`${baseVersion}\`).`,
@@ -233,7 +233,10 @@ export function createPaperService(sdk, {
         ? versionStatus.polishPlan.revisionScope
         : 'math');
 
+    const base = effectiveRevisionScope === 'prose_only' && versionStatus.baseVersion && !citationReviews.length
+      ? await store.readVersionStatus(pid, versionStatus.baseVersion) : null;
     const gate = evaluateReadinessGate({
+      baseCitationDigest: base?.frozen && base.status === 'READY' ? base.citationDigest : null,
       manuscriptDigest: digestInfo.digest,
       texDigest: digestInfo.texDigest,
       citationDigest: digestInfo.citationDigest,

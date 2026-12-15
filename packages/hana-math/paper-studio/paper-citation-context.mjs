@@ -54,7 +54,11 @@ function contextBlocks(text) {
   let start = 0, depth = 0, math = false;
   function flush(end) {
     const raw = source.slice(start, end).trim();
-    if (raw && !isSignpost(raw)) blocks.push({ text: raw, code: code.slice(start, end).trim() });
+    if (!raw || isSignpost(raw)) return;
+    // Fold line wrapping only in plain paragraphs. Keep TeX, including literal
+    // and math whitespace, exactly as it appeared before masking.
+    const prose = !/[\\%$#&{}^_~]/.test(raw);
+    blocks.push({ text: prose ? raw.replace(/[ \t\n]+/g, ' ') : raw, prose });
   }
   const tokens = /\n[ \t]*\n|\\(begin|end)\s*\{([\w*.-]+)\}|\\(bibliography(?:style)?|(?:chapter|section)\*?)\s*\{([^{}\\]*)\}|\\[a-zA-Z]+|\\.|\$\$?|[{}]/g;
   for (const match of code.matchAll(tokens)) {
@@ -79,30 +83,17 @@ function contextBlocks(text) {
   return blocks;
 }
 
-// Explicit conditions veto trimming even when written as freestanding prose.
-const PREMISE = /\b(?:assum(?:e[ds]?|ing|ptions?)|suppose|hypothes[ei]s|requires?|if|unless)\b|假设|前提|仅当/i;
-
-// Only main.tex has a known end. Keep every input fragment (a claim can span
-// files), all earlier premises, and anything after a citation in its own block.
+// Only main.tex has a known end. Exempt an explicitly titled, plain-text
+// acknowledgments section there, never the prose preceding its heading.
 export function citationTexContext(path, text) {
   const blocks = contextBlocks(text);
   if (path === 'main.tex') {
     let end = blocks.length;
     while (blocks[end - 1]?.footer) end--;
-    let cut = end;
-    for (let i = end - 1; i >= 0; i--) {
-      const block = blocks[i];
-      if (block.thanks) {
-        cut = i;
-        continue;
-      }
-      if (!/[\\%$#&{}^_~]/.test(block.text) && !PREMISE.test(block.text)) continue;
-      // No pruning past a heading, input, unfinished sentence or later citation.
-      if (block.code && /(?:[.?!。？！]|\\end\s*\{[\w*.-]+\})$/.test(block.code)
-        && citationCommands(block.code).some(item => item.isCite)) cut = i + 1;
-      break;
+    const thanks = blocks.findLastIndex(block => block.thanks);
+    if (thanks >= 0 && blocks.slice(thanks + 1, end).every(block => block.prose)) {
+      blocks.splice(thanks, end - thanks);
     }
-    blocks.splice(cut, end - cut);
   }
   return createHash('sha256').update(JSON.stringify(blocks.map(block => block.text))).digest('hex');
 }

@@ -3,6 +3,7 @@
 // multi-section parallel dispatch, cold-start review contracts with Round 2+
 // open issues + Author Response + unified diff, and round budget limits.
 import { randomUUID } from 'node:crypto';
+import { hashRequestPayload } from '../idempotency-store.mjs';
 import {
   PAPER_DISPATCH_ROLE_MAP,
   paperRoleToolNames,
@@ -49,7 +50,7 @@ function check(ok, code, message, extra) {
  * Compute a compact, deterministic line-level unified diff between two { [relPath]: text } maps.
  * Uses Myers-free LCS/context hunking bounded cleanly for prompt injection.
  */
-export function computeUnifiedDiff(beforeFiles = {}, afterFiles = {}, { maxChars = 48 * 1024 } = {}) {
+export function computeUnifiedDiff(beforeFiles = {}, afterFiles = {}, { maxChars = 48 * 1024, requireComplete = false } = {}) {
   const allPaths = [...new Set([...Object.keys(beforeFiles), ...Object.keys(afterFiles)])].sort();
   const hunks = [];
 
@@ -89,6 +90,7 @@ export function computeUnifiedDiff(beforeFiles = {}, afterFiles = {}, { maxChars
   }
 
   const joined = hunks.join('\n\n');
+  if (requireComplete && (!joined || joined.length > maxChars)) return null;
   if (!joined) return '(no textual diff in manuscript/)';
   if (joined.length <= maxChars) return joined;
   return `${joined.slice(0, maxChars)}\n... [diff truncated at ${maxChars} chars]`;
@@ -197,6 +199,7 @@ export function createPaperDispatch({
     files,
     round,
     authorResponse,
+    recheck,
   }) {
     const pipeline = versionStatus?.pipeline || 'draft';
     const blocks = [
@@ -241,12 +244,20 @@ export function createPaperDispatch({
       blocks.push(
         '',
         '## Literature & Citation Protocol (Paper Studio 2.0)',
-        `- Inspect \`REFERENCE_LEDGER.json\`, \`versions/${version}/manuscript/refs.bib\`, source \`external_refs\`, and (when auditing) all \`\\cite{...}\` in \`versions/${version}/manuscript/\`.`,
-        '- Independently verify each reference using `search_arxiv_theorems` (Matlas) first, then `web_search` / `web_fetch`.',
+        `- Consult \`REFERENCE_LEDGER.json\`, source \`external_refs\`, and \`versions/${version}/manuscript/\` including \`refs.bib\`.`,
+        '- Verify sources with `search_arxiv_theorems` (Matlas) first, then `web_search` / `web_fetch`.',
         effectiveStage === 'pre_draft'
           ? '- **Stage 0 Pre-Draft Pooling**: Record verified references via `paper_ledger_update({ stage: "pre_draft", entries: [...] })` with `role` (`origin`|`prior_result`|`method`|`dependency`), `motivation`, and `verifiedNote` (prefix with `abstract-only:` if only the abstract was read; never guess theorem numbers). If the paper genuinely needs zero external references, call `paper_ledger_update({ stage: "pre_draft", noExternalRefsNeeded: true, entries: [] })`. Verified entries sync automatically to active `refs.bib`.'
-          : `- **Stage 4 / Stage 5 Manuscript Citation Audit**: You MUST call \`paper_ledger_update({ stage: "audit"${round ? `, round: ${round}` : ''}, auditVerdict: "pass" | "issues-found", auditSummary: "...", auditIssues: [...], entries: [...] })\` before finishing so \`versions/${version}/reviews/citation-round-${round || 'N'}.json\` is recorded for the READY gate. Check EVERY in-text \`\\cite{...}\` claim against the source text (e.g., flag if prose turns a conjecture/possibility into an established theorem in \`auditIssues\`). You may pass \`entries: []\` when ledger metadata needs no change and you are recording the audit verdict/issues.`,
+          : `- **Stage 4 / Stage 5 Manuscript Citation Audit**: You MUST call \`paper_ledger_update({ stage: "audit"${round ? `, round: ${round}` : ''}, auditVerdict: "pass" | "issues-found", auditSummary: "...", auditIssues: [...], entries: [...] })\` before finishing so \`versions/${version}/reviews/citation-round-${round || 'N'}.json\` is recorded for the READY gate. Use \`entries: []\` if metadata needs no change.`,
       );
+      if (recheck) {
+        blocks.push('', '## Local citation recheck',
+          'Compare the changes below with the last passing audit. Read surrounding text and follow affected uses across files. Check additions, deletions, assumptions and attributions even without a repeated cite.',
+          'Verify affected claims against sources; reuse unaffected findings. Expand to a full audit if the impact is unclear. Report the scope and sources checked in auditSummary.',
+          '```diff', recheck.diff, '```');
+      } else if (effectiveStage !== 'pre_draft') {
+        blocks.push('Check EVERY in-text `\\cite{...}` claim against its source, including qualifications and follow-up claims without a repeated cite.');
+      }
       return blocks.join('\n');
     }
 
@@ -341,6 +352,28 @@ export function createPaperDispatch({
     return blocks.join('\n');
   }
 
+  async function citationRecheck(paperId, version, status, prior) {
+    let before, digest;
+    if (prior) {
+      if (prior.verdict !== 'pass' || !prior.snapshotHash) return null;
+      before = await paperStore.readJson(paperId, `versions/${version}/reviews/snapshot-citation.json`).catch(() => null);
+      if (!before || hashRequestPayload(before) !== prior.snapshotHash) return null;
+      digest = prior.citationDigest;
+    } else if (status.baseVersion) {
+      const base = await paperStore.readVersionStatus(paperId, status.baseVersion);
+      if (!base.frozen || base.status !== 'READY' || !base.citationDigest) return null;
+      const source = await paperStore.computeManuscriptDigest(paperId, base.version, { includeCitationSources: true });
+      if (source.citationDigest !== base.citationDigest) return null;
+      before = source.citationSources;
+      digest = base.citationDigest;
+    } else return null;
+
+    const current = await paperStore.computeManuscriptDigest(paperId, version, { includeCitationSources: true });
+    if (digest === current.citationDigest) return null;
+    const diff = computeUnifiedDiff(before, current.citationSources, { requireComplete: true });
+    return diff ? { diff, digest: current.citationDigest } : null;
+  }
+
   /** Dispatch one subagent with full guardrails and lifecycle cleanup. */
   async function dispatchOne(editorBinding, spec, ctx = null, { asyncMode = false } = {}) {
     check(isPlainObject(spec) && typeof spec.role === 'string' && Object.hasOwn(PAPER_DISPATCH_ROLE_MAP, spec.role),
@@ -391,6 +424,7 @@ export function createPaperDispatch({
 
     // Guard 3: Review round budget cap (Stage 0 citation pre_draft does NOT consume Stage 4 audit rounds)
     let effectiveRound = spec.round || null;
+    let recheck = null;
     const isCitationPreDraft = shortRole === 'citation' && (
       spec.stage === 'pre_draft'
       || (!spec.stage && !spec.round && /pre[_ -]?draft|stage\s*0|写前|建池|摸底/i.test(spec.task))
@@ -408,6 +442,7 @@ export function createPaperDispatch({
         `${roleId} round ${nextRound} exceeds ${pipeline} budget limit (${limits[shortRole]}). Deliver DRAFT-${version} with remaining blockers or seek user guidance.`,
         { role: roleId, round: nextRound, limit: limits[shortRole], version });
       effectiveRound = nextRound;
+      if (citationStage === 'audit') recheck = await citationRecheck(paperId, version, versionStatus, existing.at(-1));
     }
 
     const selection = await resolveSelection(roleId);
@@ -427,6 +462,7 @@ export function createPaperDispatch({
       files: spec.files,
       round: effectiveRound,
       authorResponse: spec.authorResponse,
+      recheck,
     });
 
     const runId = `prun-${randomUUID().slice(0, 12)}`;
@@ -491,6 +527,7 @@ export function createPaperDispatch({
           runId,
           round: effectiveRound,
           pipeline,
+          recheckDigest: recheck?.digest,
         });
         return { ok: true };
       },

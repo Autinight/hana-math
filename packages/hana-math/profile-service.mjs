@@ -180,6 +180,7 @@ const KNOWN_BUILTIN_PROMPT_SHAS = Object.freeze({
       'eb038e1a998ab11a9500252a2d1c8a34d8291e9e8f715b3b04709683ea4397c0',
       '9ba1bf6aa4aaf1c966565aa132c7099a67ce9c5ab6fc66005cb6a66758cd5a93',
       '026a581eac1f89c5f711a2068ec6d7a8d7c9849ddc4debc5cd70bb209d019ef4',
+      'cb0d87e4ebedab9d8c3c9a0ce53e44eae7383137a28aae42099f90f86c55ec63',
     ]),
   }),
   'paper-reader': Object.freeze({

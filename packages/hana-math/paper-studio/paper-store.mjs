@@ -472,6 +472,7 @@ export function createPaperStore({ sdk = null, dataDir = sdk?.dataDir, store = n
       status: 'READY',
       frozen: true,
       manuscriptDigest: finalDigest,
+      citationDigest: digestInfo.citationDigest,
       blockers: [],
       warnings: Array.isArray(warnings) ? [...warnings] : [],
       waivedIssues: Array.isArray(waivedIssues) ? [...waivedIssues] : (status.waivedIssues || []),
@@ -601,15 +602,16 @@ export function createPaperStore({ sdk = null, dataDir = sdk?.dataDir, store = n
    *  - texDigest: non-.bib files (mathematical source anchor for Blind Referee)
    *  - citationDigest: bibliography and ordered TeX context (Stage 4 citation audit anchor)
    */
-  async function computeManuscriptDigest(paperId, version) {
+  async function computeManuscriptDigest(paperId, version, { includeCitationSources = false } = {}) {
     const pid = validatePaperId(paperId);
     const ver = validateVersion(version);
     const dirRel = `versions/${ver}/manuscript`;
     const files = await listFiles(pid, dirRel);
     const hasher = createHash('sha256');
     const texHasher = createHash('sha256');
-    // v3 recognizes inline literals and separates uncited endings. Never reuse a v1/v2 audit.
-    const citationHasher = createHash('sha256').update('hana-math:paper-citation:v3\0');
+    // v4 binds uncited body paragraphs too. A v3 receipt may have omitted a changed ending.
+    const citationHasher = createHash('sha256').update('hana-math:paper-citation:v4\0');
+    const citationSources = includeCitationSources ? {} : null;
     const manifest = [];
     for (const file of files) {
       const buf = await readFileRaw(pid, file);
@@ -623,6 +625,7 @@ export function createPaperStore({ sdk = null, dataDir = sdk?.dataDir, store = n
 
       const lower = localPath.toLowerCase();
       if (isCitationSource(localPath)) {
+        if (citationSources) citationSources[localPath] = buf.toString('utf8');
         const context = lower.endsWith('.tex') ? citationTexContext(localPath, buf.toString('utf8')) : buf;
         citationHasher.update(localPath).update('\0').update(String(context.length)).update('\0').update(context).update('\0');
       }
@@ -646,6 +649,7 @@ export function createPaperStore({ sdk = null, dataDir = sdk?.dataDir, store = n
       digest: hasher.digest('hex'),
       texDigest: texHasher.digest('hex'),
       citationDigest: citationHasher.digest('hex'),
+      ...(citationSources ? { citationSources } : {}),
       fileCount: manifest.length,
       files: manifest,
     };

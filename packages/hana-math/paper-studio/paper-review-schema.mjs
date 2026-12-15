@@ -603,7 +603,7 @@ export function checkDeliveryCitations(texScan, ledger) {
  * plus diff-driven revisionScope gating on Stage 5 (v2+):
  *   - 'math' (default for v1 & any mathematical/structural revision): requires compile + headline + citation + referee
  *   - 'citation_only' (only citations/bibliography/literature context changed): requires compile + headline + citation
- *   - 'prose_only' (pure prose/formatting polish; no math or citation edits): requires compile + headline + citation ledger hygiene
+ *   - 'prose_only': may inherit citation evidence only from a matching READY base; no new referee required
  */
 export const REVISION_SCOPES = Object.freeze(['math', 'citation_only', 'prose_only']);
 
@@ -611,6 +611,7 @@ export function evaluateReadinessGate({
   manuscriptDigest,
   texDigest = null,
   citationDigest = null,
+  baseCitationDigest = null,
   compileSummary,
   texScan,
   headlineCheck,
@@ -681,16 +682,17 @@ export function evaluateReadinessGate({
   if (texScan?.citeKeys?.length) {
     const audits = (Array.isArray(citationReviews) ? citationReviews : [])
       .filter(r => r && (r.stage === 'audit' || (!r.stage && (r.citationDigest || r.manuscriptDigest || r.verdict))));
-    if (audits.length === 0 && effectiveScope !== 'prose_only') {
+    const inheritsBase = effectiveScope === 'prose_only' && baseCitationDigest;
+    if (!audits.length && !inheritsBase) {
       blockers.push({
         gate: 'citation',
         waivable: false,
         message: 'No Stage 4 manuscript citation audit recorded (dispatch paper-citation with stage:"audit" to verify every in-text \\cite claim against sources)',
       });
-    } else if (audits.length > 0) {
+    } else {
       const latestAudit = [...audits]
         .sort((a, b) => (a.round || 0) - (b.round || 0) || (a.updatedAt || 0) - (b.updatedAt || 0))
-        .at(-1);
+        .at(-1) ?? { citationDigest: baseCitationDigest };
       const openAuditMustFix = (Array.isArray(latestAudit.issues) ? latestAudit.issues : [])
         .filter(i => (i?.severity || 'must-fix') === 'must-fix');
       if (latestAudit.verdict === 'issues-found' || openAuditMustFix.length > 0) {
@@ -700,18 +702,15 @@ export function evaluateReadinessGate({
           message: `Stage 4 citation audit reported unresolved in-text citation discrepancy (${openAuditMustFix.length || 1} issue(s)); fix prose/citations and re-run paper-citation (stage:"audit")`,
         });
       }
-      if (effectiveScope !== 'prose_only') {
-        // A full-manuscript receipt alone cannot attest to the current citation scan.
-        citationAuditStale = citationDigest
-          ? latestAudit.citationDigest !== citationDigest
-          : latestAudit.manuscriptDigest !== manuscriptDigest;
-      }
+      citationAuditStale = citationDigest
+        ? latestAudit.citationDigest !== citationDigest
+        : latestAudit.manuscriptDigest !== manuscriptDigest;
       if (citationAuditStale) {
         blockers.push({
           gate: 'citation',
           waivable: false,
           stale: true,
-          message: 'Stage 4 citation audit is stale relative to current bibliography / citing paragraphs; re-run paper-citation (stage:"audit")',
+          message: 'Stage 4 citation audit is stale. Dispatch paper-citation (stage:"audit") to check changed claims and affected sources; a full audit is required if no reliable diff is available.',
         });
       }
     }

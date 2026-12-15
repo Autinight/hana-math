@@ -4,6 +4,7 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { createPaperService } from '../packages/hana-math/paper-studio/paper-service.mjs';
+import { createPaperStore } from '../packages/hana-math/paper-studio/paper-store.mjs';
 import { createPaperCompileService } from '../packages/hana-math/paper-compile-service.mjs';
 import { createPaperEditorSession } from '../packages/hana-math/paper-studio/paper-editor-session.mjs';
 import { computeUnifiedDiff } from '../packages/hana-math/paper-studio/paper-dispatch.mjs';
@@ -103,6 +104,74 @@ test('citation audit and delivery share source and generated bibliography eviden
   assert.ok(ready.artifacts.zipEntries.includes('appendix.bbl'));
   assert.ok(!ready.artifacts.zipEntries.includes('main.bbl'));
   assert.ok(!ready.artifacts.zipEntries.includes('.hidden/notes.bib'));
+});
+
+test('citation recheck uses its own verified source, not a referee snapshot or an intervening edit', async t => {
+  const dataDir = await fs.mkdtemp(path.join(os.tmpdir(), 'hana-local-citation-'));
+  const paperId = 'paper-recheck', editor = { sessionPath: '/ed' }, citation = { sessionPath: '/cit' };
+  const main = 'versions/v1/manuscript/main.tex';
+  const claim = 'The bound is due to X \\cite{X}.\n\n';
+  const prompts = [];
+  const files = createPaperStore({ dataDir });
+  let onAudit, changeBib = false;
+  const papers = createPaperService({ dataDir }, {
+    paperStore: { ...files, async readText(id, file) {
+      if (changeBib && file.endsWith('/refs.bib')) {
+        changeBib = false;
+        await files.writeText(id, file, '@misc{X,title={A different source}}');
+      }
+      return files.readText(id, file);
+    } },
+    resolveRoleSelection: async role => ({ agentId: role }),
+    sessions: { start(input) {
+      prompts.push(input.prompt);
+      const done = input.onBound(citation).then(async () => {
+        await onAudit?.();
+        return { state: 'completed' };
+      });
+      return { done, stop: async () => {} };
+    } },
+  });
+  t.after(async () => { await papers.dispose(); await fs.rm(dataDir, { recursive: true, force: true }); });
+  const { store, toolHandlers: h } = papers;
+  await store.createPaper({ paperId, sources: [{ projectId: 'p1', label: 'p1', headlineFactIds: [hexId(1)] }] });
+  papers.bindings.register({ ...editor, paperId, roleId: 'paper-editor', activeVersion: 'v1' });
+  const dispatch = () => h.paper_dispatch({ role: 'citation', task: 'Check attribution', stage: 'audit' }, editor);
+  const submit = (overrides = {}) => h.paper_ledger_update({ stage: 'audit', auditVerdict: 'pass', entries: [], ...overrides }, citation);
+  const write = suffix => store.writeText(paperId, main, claim + suffix);
+  await write('Their theorem applies only to embedded surfaces.');
+  onAudit = () => submit({ entries: [{ key: 'X', title: 'Bounds', status: 'verified' }] });
+  assert.equal((await dispatch()).citationAuditSummary.verdict, 'pass');
+  await write('Their theorem applies to all immersed surfaces.');
+  onAudit = async () => {
+    await assert.rejects(submit({ auditVerdict: null }), { code: 'PAPER_LEDGER_INVALID_INPUT' });
+    await write('In that paper the authors also establish the equality case.');
+    await assert.rejects(submit(), { code: 'PAPER_DIGEST_MISMATCH' });
+  };
+  const stale = await dispatch();
+  assert.equal(stale.ok, true, JSON.stringify(stale));
+  assert.equal(stale.citationAuditSummary.recorded, false);
+  assert.match(prompts.at(-1), /-Their theorem applies only to embedded surfaces\./);
+  assert.match(prompts.at(-1), /\+Their theorem applies to all immersed surfaces\./);
+  let syncError;
+  onAudit = async () => {
+    changeBib = true;
+    await submit({ entries: [{ key: 'Y', title: 'Added reference', status: 'verified' }] })
+      .catch(error => { syncError = error.code; });
+  };
+  const raced = await dispatch();
+  assert.equal(syncError, 'PAPER_DIGEST_MISMATCH');
+  assert.equal(raced.citationAuditSummary.recorded, false);
+  assert.equal(await store.readText(paperId, 'versions/v1/manuscript/refs.bib'), '@misc{X,title={A different source}}');
+  onAudit = null;
+  await write('Long change. '.repeat(5000));
+  await dispatch();
+  assert.match(prompts.at(-1), /EVERY in-text/);
+  await store.writeJson(paperId, 'versions/v1/reviews/snapshot-citation.json', { 'main.tex': 'Unrelated version' });
+  await write('Another claim.');
+  await dispatch();
+  assert.match(prompts.at(-1), /EVERY in-text/);
+  assert.doesNotMatch(prompts.at(-1), /Unrelated version/);
 });
 
 test('createPaperEditorSession creates home/public session and falls back cleanly from Hana 1.6.40+ task to 1.6.31 wait_for_tasks', async () => {
@@ -372,6 +441,7 @@ test('full dual-pipeline lifecycle: Pipeline A (v1 READY) -> Pipeline B (v2 DRAF
     assert.equal(qc1.results[1].citationAuditSummary.recorded, true);
     assert.equal(qc1.results[1].citationAuditSummary.verdict, 'pass');
 
+    assert.match(dispatchedInputs.find(i => i.prompt.includes('Audit in-text citations')).prompt, /EVERY in-text/);
     const audited = await paperService.store.computeManuscriptDigest(created.paperId, 'v1');
     // The theorem's hypothesis changes in a second input file. A file break alone
     // cannot establish that the source cited in the intro still supports the claim.
@@ -390,6 +460,12 @@ test('full dual-pipeline lifecycle: Pipeline A (v1 READY) -> Pipeline B (v2 DRAF
     }, editorCtx);
     assert.equal(audit2.citationAuditSummary.recorded, true);
     assert.equal(audit2.citationAuditSummary.verdict, 'pass');
+    const local = dispatchedInputs.at(-1).prompt;
+    assert.match(local, /Local citation recheck/);
+    assert.match(local, /\+\+\+ b\/sections\/02-main.tex/);
+    assert.match(local, /-Theorem: X holds \(hypothesis omitted\)/);
+    assert.match(local, /\+Theorem: X holds under smoothness hypothesis/);
+    assert.doesNotMatch(local, /EVERY in-text|\+\+\+ b\/sections\/01-intro.tex/);
 
     // Deliver V1 -> stamps READY, freezes v1, advances currentVersion = v1, stages 3 attachments, still prompts for delivery-checkup
     const deliveredV1 = await h.paper_deliver({}, editorCtx);
@@ -432,10 +508,16 @@ test('full dual-pipeline lifecycle: Pipeline A (v1 READY) -> Pipeline B (v2 DRAF
     assert.equal(draftV2.stamp, 'DRAFT-v2');
     assert.equal(draftV2.currentVersion, 'v1');
 
+    const mislabeled = await h.paper_deliver({ version: 'v2', revisionScope: 'prose_only' }, editorCtx);
+    assert.equal(mislabeled.ready, false);
+    assert.ok(mislabeled.blockers.some(b => b.gate === 'citation' && b.stale));
+
     // Gate v2: Blind Referee + Citation audit
     await h.paper_dispatch({ role: 'referee', round: 1, task: 'Cold-start blind referee v2' }, editorCtx);
     await h.paper_dispatch({ role: 'citation', stage: 'audit', round: 1, task: 'Audit v2 citations' }, editorCtx);
 
+    assert.match(dispatchedInputs.at(-1).prompt, /Local citation recheck/);
+    assert.match(dispatchedInputs.at(-1).prompt, /\+Clear roadmap and intro citing/);
     const readyV2 = await h.paper_deliver({ version: 'v2' }, editorCtx);
     assert.equal(readyV2.ready, true);
     assert.equal(readyV2.stamp, 'READY');
