@@ -64,7 +64,7 @@ import { createWorkspaceSnapshotArchive } from './workspace-snapshot-archive.mjs
 import { createWorkspaceFollowConsent, workspaceFollowBinding } from './workspace-follow-consent.mjs';
 import { createSnapshotPublisher, withPublishedWorkspaceDashboard } from './workspace-snapshot-publication.mjs';
 import {
-  MAX_SUBPROJECT_DEPTH, MAX_ACTIVE_SUBPROJECTS, MAX_TOTAL_SUBPROJECTS,
+  MAX_SUBPROJECT_DEPTH, MAX_ACTIVE_SUBPROJECTS, SUBPROJECT_HISTORY_THRESHOLD,
   DEFAULT_SUBPROJECT_WORKERS, MAX_SUBPROJECT_WORKERS,
   DEFAULT_SUBPROJECT_MAX_ROUNDS, MAX_SUBPROJECT_MAX_ROUNDS,
   DEFAULT_SUBPROJECT_MAX_CONTINUES, MAX_SUBPROJECT_MAX_CONTINUES, MAX_SUBPROJECT_ADD_CONTINUES,
@@ -3128,11 +3128,30 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
 
   function activeSubprojectsFor(parentId) {
     return subprojectsOf(parentId).filter(c => {
-      if (['queued', 'preparing'].includes(c.meta.state)) return true;
+      // A new child's Main is ready before seed mounting and Goal activation finish.
+      if (c.delegating || c.subprojectActivations || ['queued', 'preparing'].includes(c.meta.state)) return true;
       if (c.meta.state !== 'ready') return false;
       const st = goals ? goals.peekState(c.meta.projectId).state : 'unmanaged';
       return ['active', 'paused'].includes(st);
     });
+  }
+
+  async function prepareSubprojectSlots(parentId) {
+    // A deferred Goal looks blocked until its local record is read, even if paused.
+    if (!deferHistoricalWork) return;
+    for (const { meta } of subprojectsOf(parentId)) {
+      if (goals.peekState(meta.projectId).historicalDeferred) await goals.prepareProject(meta.projectId);
+    }
+  }
+
+  async function withSubprojectActivation(child, activate) {
+    const { parentProjectId } = child.meta;
+    await prepareSubprojectSlots(parentProjectId);
+    const others = activeSubprojectsFor(parentProjectId).filter(c => c !== child);
+    check(others.length < MAX_ACTIVE_SUBPROJECTS, 'SUBPROJECT_ACTIVE_LIMIT');
+    child.subprojectActivations = (child.subprojectActivations ?? 0) + 1;
+    try { return await activate(); }
+    finally { child.subprojectActivations--; }
   }
 
   async function resolveDelegatedChild(parent, subgoalId, ctx) {
@@ -3164,10 +3183,9 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
     const brief = Object.hasOwn(args, 'brief') && args.brief !== null ? args.brief : '';
     check(typeof brief === 'string' && !brief.includes('\0') && Buffer.byteLength(brief) <= MAX_SUBPROJECT_BRIEF_BYTES, 'PROJECT_INVALID_INPUT');
 
-    // Hard guardrails: depth <= 1, active parent Goal, active/total subproject quotas.
     check((parent.meta.depth ?? 0) < MAX_SUBPROJECT_DEPTH, 'SUBPROJECT_DEPTH_EXCEEDED');
     check(goals?.isActive(parent.meta.projectId), 'SUBPROJECT_PARENT_GOAL_INACTIVE');
-    check(subprojectsOf(parent.meta.projectId).length < MAX_TOTAL_SUBPROJECTS, 'SUBPROJECT_TOTAL_LIMIT');
+    await prepareSubprojectSlots(parent.meta.projectId);
     check(activeSubprojectsFor(parent.meta.projectId).length < MAX_ACTIVE_SUBPROJECTS, 'SUBPROJECT_ACTIVE_LIMIT');
 
     // Fetch target subgoal and confirm active status.
@@ -3177,10 +3195,6 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
     const subgoal = sgReply?.subgoal;
     check(object(subgoal) && subgoal.subgoalId === args.subgoalId, 'PROJECT_CORE_INVALID_RESULT');
     check(subgoal.status === 'active', 'SUBGOAL_NOT_ACTIVE');
-
-    // Re-check delegated subgoal count in parent's subgoals store too.
-    const delegList = await queueCore(parent, 'subgoal_list', { status: 'delegated' }, ctx, true);
-    check((delegList?.counts?.delegated ?? 0) < MAX_ACTIVE_SUBPROJECTS, 'SUBPROJECT_ACTIVE_LIMIT');
 
     // Prepare frozen parent seed facts + glossary + historical subgoal notes.
     const seedFactIds = [...new Set([...(subgoal.dependsOnFactIds ?? []), ...extraSeeds])];
@@ -3245,6 +3259,20 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
         maxAutomaticContinues,
       },
     });
+    let delegList;
+    try { delegList = await queueCore(parent, 'subgoal_list', { status: 'delegated' }, ctx, true); }
+    catch (error) { throw mapSubprojectCoreError(error, 'subgoal_list') || error; }
+    check(Array.isArray(delegList?.subgoals) && Number.isSafeInteger(delegList.counts?.delegated)
+      && delegList.counts.delegated >= delegList.subgoals.length, 'PROJECT_CORE_INVALID_RESULT');
+
+    // Recheck both limits and reserve without yielding. Core may not yet see a
+    // sibling that is preparing its workspace or mounting seeds.
+    check(goals.isActive(parent.meta.projectId), 'SUBPROJECT_PARENT_GOAL_INACTIVE');
+    const active = activeSubprojectsFor(parent.meta.projectId);
+    const pending = active.filter(c => c.delegating && !delegList.subgoals.some(sg => sg.delegatedProjectId === c.meta.projectId));
+    check(active.length < MAX_ACTIVE_SUBPROJECTS && delegList.counts.delegated + pending.length < MAX_ACTIVE_SUBPROJECTS,
+      'SUBPROJECT_ACTIVE_LIMIT');
+    child.delegating = true;
     projects.set(childProjectId, child);
     let goalInfo = null;
     try {
@@ -3304,6 +3332,7 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
       }
 
       // Transition parent subgoal -> delegated BEFORE dispatching child kickoff so parent state is consistent.
+      check(goals.isActive(parent.meta.projectId), 'SUBPROJECT_PARENT_GOAL_INACTIVE');
       try {
         await queueCore(parent, 'subgoal_delegate', { subgoalId: subgoal.subgoalId, delegatedProjectId: childProjectId }, ctx, true);
       } catch (error) {
@@ -3347,8 +3376,16 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
       if (parentDirty) await save(parent);
 
       const summary = await collectChildSummary(parent, { ...subgoal, delegatedProjectId: childProjectId });
+      // Count successful handoffs only. No await between observing the history
+      // and releasing this reservation, including when two delegates finish together.
+      const prior = subprojectsOf(parent.meta.projectId).filter(c => !c.delegating && c.meta.state === 'ready'
+        && c.meta.startup?.state === 'accepted').length;
       return {
         delegated: true,
+        ...(prior === SUBPROJECT_HISTORY_THRESHOLD ? { historyNotice: {
+          threshold: SUBPROJECT_HISTORY_THRESHOLD, total: prior + 1,
+          message: `This parent now has more than ${SUBPROJECT_HISTORY_THRESHOLD} subprojects. Review the cumulative budget; completed history does not use active slots.`,
+        } } : {}),
         subgoalId: subgoal.subgoalId,
         childProjectId,
         childMainSessionId: binding.sessionId,
@@ -3363,6 +3400,8 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
       child.meta.error = code(error);
       await save(child).catch(() => {});
       throw error;
+    } finally {
+      child.delegating = false;
     }
   }
 
@@ -3427,14 +3466,12 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
     }
     const { subgoal, child } = await resolveDelegatedChild(parent, args.subgoalId, ctx);
     ready(child);
-    const otherActive = activeSubprojectsFor(parent.meta.projectId).filter(c => c.meta.projectId !== child.meta.projectId);
-    check(otherActive.length < MAX_ACTIVE_SUBPROJECTS, 'SUBPROJECT_ACTIVE_LIMIT');
     // Collect child summary before activating Goal so Core reads never race with post-restart kick() readiness checks.
     const priorSummary = await collectChildSummary(parent, subgoal);
-    const goalView = await runGoalAction(() => goals.resumeByParent(
+    const goalView = await runGoalAction(() => withSubprojectActivation(child, () => goals.resumeByParent(
       child.meta.projectId,
       hasContinues ? { maxAutomaticContinues: args.maxAutomaticContinues } : {},
-    ));
+    )));
     const summary = {
       ...priorSummary,
       state: goalView.state,
@@ -5703,8 +5740,15 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
     if (!p || action === 'status') return runGoalAction(() => goals.invoke(action, args, ctx));
     check(!p.rebindingMain, 'PROJECT_CONTROL_BUSY');
     p.goalMutationCount = (p.goalMutationCount ?? 0) + 1;
-    try { return await runGoalAction(() => goals.invoke(action, args, ctx)); }
-    finally { p.goalMutationCount--; }
+    try {
+      const invoke = () => goals.invoke(action, args, ctx);
+      if (isSubproject(p.meta) && (action === 'resume' || action === 'start')) {
+        // Direct operator and child Main activations share the parent Main's slots.
+        await authorize(p, ctx);
+        return await runGoalAction(() => withSubprojectActivation(p, invoke));
+      }
+      return await runGoalAction(invoke);
+    } finally { p.goalMutationCount--; }
   }
   async function goal(action, args, ctx) {
     const result = action === 'resume' && args?.newMain === true

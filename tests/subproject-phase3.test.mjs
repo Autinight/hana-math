@@ -12,7 +12,7 @@ import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import test from 'node:test';
 import { registerMathResearch } from '../packages/hana-math/research-tools.mjs';
-import { fixture as projectFixture, origin as creatorOrigin } from './helpers/project-service-fixture.mjs';
+import { defer, fixture as projectFixture, origin as creatorOrigin } from './helpers/project-service-fixture.mjs';
 
 const repo = fileURLToPath(new URL('../', import.meta.url));
 const exec = promisify(execFile);
@@ -107,8 +107,7 @@ function good(reply) {
   return reply.details;
 }
 
-test('Phase 3 tool schema registers all subproject actions under math_subgoal without adding new tool names', async t => {
-  const f = await projectFixture(t, { multiWorker: true });
+async function registerSubprojectTools(t, f) {
   const tools = new Map();
   const researchStub = Object.fromEntries(
     ['run', 'status', 'setupStatus', 'setToolMode', 'result', 'stop', 'invoke', 'recordSubmissionInputRejection']
@@ -121,6 +120,12 @@ test('Phase 3 tool schema registers all subproject actions under math_subgoal wi
   );
   t.after(() => reg.dispose());
 
+  return tools;
+}
+
+test('Phase 3 tool schema registers all subproject actions under math_subgoal without adding new tool names', async t => {
+  const f = await projectFixture(t, { multiWorker: true });
+  const tools = await registerSubprojectTools(t, f);
   const schema = tools.get('math_subgoal').parameters;
   for (const action of ['delegate', 'subproject_status', 'subproject_message', 'subproject_extend', 'subproject_resume', 'subproject_merge', 'subproject_abort']) {
     assert.ok(schema.properties.action.enum.includes(action), `missing action ${action}`);
@@ -353,15 +358,12 @@ test('Phase 3 end-to-end: delegate, seed mounting, depth=1 guardrail, budget ext
   assert.equal(sgReopened.subgoal.status, 'active');
 });
 
-test('Phase 3 lifecycle cascade (pause/stop), active subproject cap (max 3), and abort (reclaim + abandon)', async t => {
-  const pythonBin = await resolvePython312();
-  if (!pythonBin) { t.skip('Python 3.12 not available'); return; }
-
-  let dataDirRef = null;
-  const f = await projectFixture(t, {
+function subprojectFixture(t, pythonBin, options = {}) {
+  return projectFixture(t, {
     multiWorker: true,
-    coreCall: async (binding, operation, args) => {
-      const res = await dispatchPythonCore(pythonBin, dataDirRef, {
+    ...options,
+    coreCall: async (binding, operation, args, dataDir) => {
+      const res = await dispatchPythonCore(pythonBin, dataDir, {
         schemaVersion: 1,
         requestId: crypto.randomUUID(),
         operation,
@@ -378,20 +380,13 @@ test('Phase 3 lifecycle cascade (pause/stop), active subproject cap (max 3), and
       return res.result;
     },
   });
-  dataDirRef = f.dataDir;
+}
 
-  const tools = new Map();
-  const researchStub = Object.fromEntries(
-    ['run', 'status', 'setupStatus', 'setToolMode', 'result', 'stop', 'invoke', 'recordSubmissionInputRejection']
-      .map(name => [name, async () => ({})]),
-  );
-  const reg = await registerMathResearch(
-    { dataDir: f.dataDir, tools: { register: async def => { tools.set(def.name, def); return () => tools.delete(def.name); } } },
-    researchStub,
-    f.service,
-  );
-  t.after(() => reg.dispose());
-
+test('Phase 3 lifecycle cascade (pause/stop), active subproject cap (max 3), and abort (reclaim + abandon)', async t => {
+  const pythonBin = await resolvePython312();
+  if (!pythonBin) { t.skip('Python 3.12 not available'); return; }
+  const f = await subprojectFixture(t, pythonBin);
+  const tools = await registerSubprojectTools(t, f);
   const { projectId: parentId, context: parentMainCtx } = await f.create({ problem: 'Multi subproject test', workers: 2 });
 
   // Create 4 subgoals and delegate 3 (cap = 3 active)
@@ -446,6 +441,122 @@ test('Phase 3 lifecycle cascade (pause/stop), active subproject cap (max 3), and
   // Parent Goal stop cascades stopped to paused child #3!
   await f.service.goal('stop', { projectId: parentId }, creatorOrigin);
   assert.equal((await f.service.goal('status', { projectId: childIds[2] }, creatorOrigin)).state, 'stopped');
+});
+
+test('24 completed and merged children retain their identities and provenance; only delegation 25 reports the history threshold', async t => {
+  const pythonBin = await resolvePython312();
+  assert.ok(pythonBin, 'Python 3.12 required for real subproject history');
+  const f = await subprojectFixture(t, pythonBin, { deferHistoricalWork: true, recoveryIdle: true });
+  const { projectId, context } = await f.create({ problem: 'Long-running parent', workers: 1 });
+  let tools = await registerSubprojectTools(t, f);
+  const call = (action, n, args = {}) => tools.get('math_subgoal').execute({
+    action, subgoalId: `sg-history-${n}`, context, ...args,
+  });
+  const seed = await submitFactDirect(pythonBin, f.dataDir, projectId, 'history-seed');
+  const create = async n => good(await call('create', n, { title: `Lemma ${n}`, dependsOnFactIds: [seed] }));
+  const history = [];
+  for (let n = 1; n <= 24; n++) {
+    await create(n);
+    const d = good(await call('delegate', n, { workers: 1 }));
+    assert.equal(d.historyNotice, undefined);
+    const child = await f.service.status(d.childProjectId, creatorOrigin);
+    const factId = await submitFactDirect(pythonBin, f.dataDir, d.childProjectId, `lemma-${n}`, { predecessors: [seed] });
+    const { goalId, generation } = await f.service.goal('status', { projectId: d.childProjectId }, creatorOrigin);
+    const done = await f.service.mainGoal('complete', {
+      projectId: d.childProjectId, goalId, generation, factIds: [factId],
+    }, { ...context, sessionPath: child.main.sessionPath });
+    assert.equal(done.state, 'completed');
+    const merged = good(await call('subproject_merge', n, { factIds: [factId] }));
+    assert.equal(merged.subgoal.status, 'solved');
+    history.push({ childProjectId: d.childProjectId, subgoalId: d.subgoalId, state: 'ready', goalState: 'completed' });
+  }
+  const provenance = await f.service.subprojectProvenance(projectId, creatorOrigin);
+  assert.equal(provenance.imports.length, 24);
+  assert.deepEqual((await f.service.status(projectId, context)).subprojects, history);
+  await create(25);
+  await assert.rejects(f.service.invoke('math_subgoal', { action: 'delegate', subgoalId: 'sg-history-25' }, creatorOrigin),
+    { code: 'PROJECT_MAIN_DENIED' });
+
+  // The real Core's per-file limit still applies at the crossing. A refusal is not a handoff.
+  const oversized = path.join(f.dataDir, 'context/projects', projectId, 'shared', 'oversized.txt');
+  await fs.writeFile(oversized, Buffer.alloc((1 << 20) + 1));
+  const refusal = await call('delegate', 25);
+  assert.equal(refusal.isError, true);
+  assert.equal(refusal.details.error.code, 'SUBPROJECT_SIZE_LIMIT');
+  assert.match(refusal.details.error.message, /storage/);
+  assert.deepEqual((await f.service.status(projectId, context)).subprojects, history);
+  await fs.writeFile(oversized, '');
+
+  const next = good(await call('delegate', 25));
+  assert.equal(next.delegated, true);
+  assert.equal(next.historyNotice.threshold, 24);
+  assert.equal(next.historyNotice.total, 25);
+  assert.match(next.historyNotice.message, /24/);
+  assert.deepEqual(next.seedFactIds, [seed]);
+  assert.deepEqual((await f.service.status(projectId, context)).subprojects.slice(0, 24), history);
+
+  await f.service.dispose();
+  await f.open();
+  tools = await registerSubprojectTools(t, f);
+  await f.service.mainGoal('resume', { projectId }, context);
+  assert.equal(good(await call('subproject_resume', 25)).childProjectId, next.childProjectId);
+  await create(26);
+  assert.equal(good(await call('delegate', 26)).historyNotice, undefined);
+  assert.deepEqual(await f.service.subprojectProvenance(projectId, creatorOrigin), provenance);
+  await create(27);
+  await create(28);
+  const race = await Promise.all([call('delegate', 27), call('delegate', 28)]);
+  assert.equal(race.filter(r => !r.isError && r.details.delegated).length, 1);
+  assert.equal(race.find(r => r.isError).details.error.code, 'SUBPROJECT_ACTIVE_LIMIT');
+  assert.equal((await f.service.status(projectId, context)).subprojects.length, 27);
+});
+
+test('delegation reserves slots through seed mounting, pause, competing resumes and deferred recovery', async t => {
+  const pythonBin = await resolvePython312();
+  assert.ok(pythonBin, 'Python 3.12 required for subproject admission');
+  const f = await subprojectFixture(t, pythonBin, { deferHistoricalWork: true, recoveryIdle: true });
+  const { projectId, context } = await f.create({ problem: 'Subproject admission' });
+  const tools = await registerSubprojectTools(t, f);
+  const call = (action, n, args = {}) => tools.get('math_subgoal').execute({ action, subgoalId: `sg-slot-${n}`, context, ...args });
+  for (let n = 1; n <= 5; n++) good(await call('create', n, { title: `Branch ${n}` }));
+
+  const a = good(await call('delegate', 1));
+  const b = good(await call('delegate', 2));
+  await f.service.goal('pause', { projectId: a.childProjectId }, creatorOrigin);
+  const mounting = defer(), release = defer(), core = f.behavior.coreCall;
+  f.behavior.coreCall = async (binding, op, ...rest) => {
+    if (op === 'subproject_mount_seeds') {
+      f.behavior.coreCall = core;
+      mounting.resolve();
+      await release.promise;
+    }
+    return core(binding, op, ...rest);
+  };
+  const third = call('delegate', 3);
+  await Promise.race([mounting.promise, third.then(good)]);
+  try {
+    const fourth = await call('delegate', 4);
+    assert.equal(fourth.isError, true);
+    assert.equal(fourth.details.error.code, 'SUBPROJECT_ACTIVE_LIMIT');
+  } finally {
+    release.resolve();
+    good(await third);
+  }
+  for (const n of [1, 2]) good(await call('subproject_abort', n, { outcome: 'abandon', reason: 'Park this route' }));
+  good(await call('delegate', 4));
+  const resumes = await Promise.allSettled([a, b].map(d => f.service.goal('resume', { projectId: d.childProjectId }, creatorOrigin)));
+  assert.equal(resumes.filter(r => r.value?.state === 'active').length, 1);
+  assert.equal(resumes.find(r => r.status === 'rejected').reason.code, 'SUBPROJECT_ACTIVE_LIMIT');
+
+  // Only two routes are still delegated in Core, but three paused Goals occupy slots.
+  await f.service.goal('pause', { projectId }, creatorOrigin);
+  await f.service.dispose();
+  await f.open();
+  await f.service.mainGoal('resume', { projectId }, context);
+  await assert.rejects(f.service.invoke('math_subgoal', { action: 'delegate', subgoalId: 'sg-slot-5' }, context),
+    { code: 'SUBPROJECT_ACTIVE_LIMIT' });
+  const resumed = await f.service.invoke('math_subgoal', { action: 'subproject_resume', subgoalId: 'sg-slot-3' }, context);
+  assert.equal(resumed.goal.state, 'active');
 });
 
 test('Phase 3 post-restart subproject recovery (new & legacy), parent subproject_resume, bound-main resume, and workspaceDashboard switcher', async t => {
@@ -621,7 +732,7 @@ test('Phase 3 post-restart subproject recovery (new & legacy), parent subproject
   assert.equal(childNewRecovered.state, 'active');
   streamingSessionIds.delete(delNew.childMainSessionId);
 
-  // Parent Main can inspect/reconcile delegated subproject runs too (while foreign callers cannot).
+  // Parent Main may inspect; a sibling project's bound Main is not an external operator.
   const parentReconcileChild = good(await restartedTools.get('math_project').execute({
     action: 'reconcile_runs', projectId: childLegacyId, mode: 'inspect', context: parentMainCtx,
   }));
@@ -629,7 +740,7 @@ test('Phase 3 post-restart subproject recovery (new & legacy), parent subproject
   assert.equal(parentReconcileChild.allSettled, true);
   const foreignReconcileChild = await restartedTools.get('math_project').execute({
     action: 'reconcile_runs', projectId: childLegacyId, mode: 'inspect',
-    context: { callToken: 'foreign-token', sessionPath: '/fixture/foreign-session.jsonl' },
+    context: childNewMainCtx,
   });
   assert.equal(foreignReconcileChild.isError, true);
   assert.equal(foreignReconcileChild.details.error.code, 'PROJECT_OWNER_DENIED');

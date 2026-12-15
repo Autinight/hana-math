@@ -23,11 +23,11 @@
 
 | 维度 | 决策 |
 | :--- | :--- |
-| 创建入口 | 只能由母项目的已绑定 Main（或人类创建者）从一颗 `active` 状态的 `subgoal` 下钻创建 |
+| 创建入口 | 只能由母项目的已绑定 Main 从一颗 `active` 状态的 `subgoal` 下钻创建 |
 | 自主决策权 | 当母项目 Goal 为 `active` 时，**母 Main 可在预算与配额护栏内自主决定下钻**，无需每次弹窗打断用户 |
 | 运行形态 | **独立自治子项目**（独立子 Main 会话 + `1..N` 个子 Worker + 隔离的 `FactGraph` / `GlobalMemory` / `Glossary` + 受限子 Goal），真正节省母 Main 注意力 |
 | 会话可见性 | 子项目 Main 会话在 Hana 会话列表可见（`namespace: "home"`，标题带 `[Sub]` 前缀） |
-| 硬护栏 | 最大嵌套深度 `MAX_SUBPROJECT_DEPTH = 1`（子项目的 `subgoal` 禁止再下钻孙子项目）；单母项目活跃子项目上限（默认 3 个、累计上限 24 个）；子项目默认有限预算（如 `workers = 2`、`maxRounds = 8`、`maxAutomaticContinues = 12`，可按需调整但不放大母项目总授权） |
+| 硬护栏 | 最大嵌套深度 `MAX_SUBPROJECT_DEPTH = 1`（子项目的 `subgoal` 禁止再下钻孙子项目）；每个母项目同时最多 3 个活跃子项目，累计数仅作提醒；子项目默认有限预算（如 `workers = 2`、`maxRounds = 8`、`maxAutomaticContinues = 12`，可按需调整但不放大母项目总授权） |
 | 生命周期联动 | 母 Goal 暂停/停止时，所有活跃子项目**级联暂停/停止**；App 重启后母子 Goal 统一安全停驻（parked），不静默自动续跑 |
 | 合回核验方式 | **不重复调用 Verifier 复审**（子项目 Fact 已通过独立冷启动 Verifier 签发），合回母图谱只做 100% 确定性的机械校验（哈希、闭包完整、种子未撤回/未漂移、符号无冲突） |
 | 合并粒度 | 默认**封装导入（`encapsulated`）**：仅把选定的 1~2 条接口级核心 Fact 写入母 `FactGraph`（不倒灌子项目内部几十条辅助 Fact），完整已验闭包记入独立溯源账本；保留可选 `closure` 模式按需展开 |
@@ -52,7 +52,10 @@ flowchart TB
 
 母 Main 调用下钻动作（如 `math_subgoal({ action: "delegate", subgoalId, extraSeedFactIds?, workers?, maxRounds?, brief? })`）：
 
-1. **前置校验**：目标 `subgoal` 必须为 `active`、母项目自身深度为 0、母 Goal 处于 `active` 且未超并发/总量配额。
+1. **前置校验**：目标 `subgoal` 必须为 `active`、母项目自身深度为 0、母 Goal 处于 `active` 且有并发名额。
+   - 排队、准备（含种子挂载）、运行和暂停均占名额。恢复时不重复计算自身；新下钻另核对母项目尚未收口的 `delegated` 数量，满 3 个返回 `SUBPROJECT_ACTIVE_LIMIT`。
+   - 同一母项目第 25 次成功下钻时，`delegate` 返回一次 `historyNotice`（`threshold: 24, total: 25, message`），不阻断下钻。依据已有子项目记录判断，重启不重置；已完成并合回的历史不占并发，不删除身份、依赖或溯源记录。
+   - 提醒不是容量承诺。Core 的项目存储、传输、子目标数量与合并账本容量限制仍独立生效；`SUBPROJECT_SIZE_LIMIT` 表示容量问题，不是并发已满。
 2. **自动构建子项目起点**：
    - `PROBLEM.md`：由该 `subgoal` 的标题与目标陈述 + 母 Main 给出的边界说明自动生成；
    - `seedFactIds`：默认继承 `subgoal.dependsOnFactIds`（叠加 `extraSeedFactIds`），将其规范全文与内容 SHA-256 冻结为子项目的只读前置事实，并继承母项目 `glossary.json`；
