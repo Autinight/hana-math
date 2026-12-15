@@ -71,7 +71,10 @@ function safeDetails(cause) {
 const goalRecovery = Object.freeze({
   MAIN_CONTROL_WORKER_STOP_UNCONFIRMED: 'Check math_goal status and the original workerStopReconciliation targets. External operators can use math_project reconcile_runs in inspect mode on those runIds. Do not create a replacement Main to retry recovery.',
   PROJECT_MAIN_HANDOFF_PENDING: 'Project already committed a new Main. Check math_goal status and use resume without newMain to finish that handoff.',
-  MAIN_CONTROL_SEND_UNSETTLED: 'Check math_goal status for the original wake request and Host receipt. Do not send another wake or replace Main while delivery is unresolved.',
+  MAIN_CONTROL_SEND_UNSETTLED: 'Check math_goal status and mainDelivery. If acceptance is unknown, do not replay or replace Main. Only an external operator may request newMain:true for a stopped, interrupted review marked new-main. Use plain resume for a committed handoff.',
+  MAIN_CONTROL_SEND_COMPLETION_FAILED: 'A Main session reported an execution error. Host acceptance is not review completion. Check math_goal status and pending reviews; do not replay the message.',
+  MAIN_CONTROL_MAIN_NOT_IDLE: 'Main is busy, compacting, or has queued messages. Wait for the session to settle and check math_goal status before resuming.',
+  MAIN_CONTROL_MAIN_IDLE_UNCONFIRMED: 'The Host did not confirm Main activity and queue depth. Check the old session and math_goal status; missing evidence cannot authorize a replacement.',
   MAIN_CONTROL_RECOVERY_NOT_READY: 'Inspect math_goal status and math_project doctor for the remaining recovery blockers before trying resume again.',
   MAIN_CONTROL_BINDING_MISMATCH: 'The saved Main handoff does not match this Goal. Inspect math_project status and math_goal status before making changes.',
   PROJECT_MAIN_REBIND_UNCONFIRMED: 'Main creation is unconfirmed. Check the current binding and candidate before requesting another replacement.',

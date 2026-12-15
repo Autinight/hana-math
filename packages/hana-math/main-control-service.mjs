@@ -19,6 +19,7 @@ const MODE_CHANGED = 'research_mode_changed';
 const REASSESS = 'Reassess all routes globally before dispatching; do not interrupt in-flight workers.';
 const APP = 'hana-math', BASE = 'research/main-controls', HANDLER = 'math-project-main-control', CONTROL_MS = 30000;
 const BUDGET_WAIT = 'continuation-budget';
+const SESSION_SEND_ERROR = 'MAIN_CONTROL_SEND_COMPLETION_FAILED';
 const STATES = new Set(['active', 'paused', 'stopping', 'stopped', 'completed', 'blocked']);
 const PROJECT = /^project-[a-z0-9][a-z0-9-]{0,59}$/, FACT = /^[a-f0-9]{16}$/;
 const object = v => v !== null && typeof v === 'object' && !Array.isArray(v) && [Object.prototype, null].includes(Object.getPrototypeOf(v));
@@ -71,6 +72,11 @@ function validateRecord(m, projectId) {
     && Number.isSafeInteger(m.due[kind].generation) && m.due[kind].generation > 0 && typeof m.due[kind].notified === 'boolean', 'MAIN_CONTROL_RECORD_INVALID');
   if (m.send !== null) check(object(m.send) && text(m.send.id) && Number.isSafeInteger(m.send.generation)
     && ['pending', 'accepted', 'rejected', 'unknown'].includes(m.send.state) && typeof m.send.late === 'boolean', 'MAIN_CONTROL_RECORD_INVALID');
+  if (Object.hasOwn(m, 'sessionError')) {
+    const event = m.sessionError;
+    check(object(event) && Object.keys(event).length === 4 && event.sessionId === m.main.sessionId && event.code === SESSION_SEND_ERROR
+      && time(event.generation) && event.generation > 0 && event.generation <= m.generation && time(event.at), 'MAIN_CONTROL_RECORD_INVALID');
+  }
   if (Object.hasOwn(m, 'handoffWake')) {
     const wake = m.handoffWake;
     check(object(wake) && time(wake.generation) && wake.generation > 0 && wake.generation <= m.generation
@@ -93,6 +99,7 @@ function validateRecord(m, projectId) {
  * captureWorkerStopScope({projectId}) -> {targets:[{workerId,runId,complete}]},
  * synchronous loaded-memory capture before the stop intent's first save.
  * inspectMainHandoff({projectId, goalId, main}) -> read-only Project handoff summary
+ * checkRetiredMain({projectId, main, guard}) checks the retired session and loads original Worker evidence or throws.
  * observeWorkerStopScope({projectId, goalId, main, scope}) -> scalar target states,
  * synchronous loaded-memory observation only; neither callback receives ctx.
  * recoveryReadiness({projectId, main}) -> {ready:true}, readonly and ctx-free
@@ -104,7 +111,7 @@ function validateRecord(m, projectId) {
  */
 export async function createMainControlService(sdk, { authorize, getMainBinding, verifyCompletion, stopWorkers, recoveryReadiness,
   captureWorkerStopScope, observeWorkerStopScope, nextMonitorActivation, onDashboardTerminal, onStateChange, onComplete, getSubprojectSummary, getSubgoalSummary, getStartupKickoff, onStartupKickoffAccepted, acceptMainRebind, deferHistoricalWork = false,
-  getResearchMode, inspectMainHandoff, eventTiming = {},
+  getResearchMode, inspectMainHandoff, checkRetiredMain, eventTiming = {},
   store = createContextStore(sdk.dataDir), clock = { now: () => Date.now(), setTimeout, clearTimeout } } = {}) {
   const urgentDebounceMs = Number.isInteger(eventTiming.urgentDebounceMs) && eventTiming.urgentDebounceMs >= 0 ? eventTiming.urgentDebounceMs : MAIN_EVENT_URGENT_DEBOUNCE_MS;
   const factDebounceMs = Number.isInteger(eventTiming.factDebounceMs) && eventTiming.factDebounceMs >= 0 ? eventTiming.factDebounceMs : MAIN_EVENT_FACT_DEBOUNCE_MS;
@@ -141,7 +148,7 @@ export async function createMainControlService(sdk, { authorize, getMainBinding,
       await store.write(location(p.meta.projectId), packet + '\n', true);
       p.failed = false;
     });
-    p.writes = job; job.catch(() => { p.failed = true; p.ready = false; });
+    p.writes = track(p, job); job.catch(() => { p.failed = true; p.ready = false; });
     return bounded(job).catch(error => { p.failed = true; p.ready = false; throw error; });
   }
   function track(p, job) { p.jobs.add(job); job.finally(() => p.jobs.delete(job)).catch(() => {}); return job; }
@@ -210,6 +217,69 @@ export async function createMainControlService(sdk, { authorize, getMainBinding,
     } catch { return unknown(current() ? 'WORKER_STOP_OBSERVATION_FAILED' : 'WORKER_STOP_OBSERVATION_CHANGED'); }
   }
   const visibleState = p => p.historical && ['active', 'stopping'].includes(p.meta.state) ? 'blocked' : p.meta.state;
+  // Recovery names the only possible route, not evidence of Host or Worker quiescence.
+  function mainDelivery(p, transfer = inspectMainHandoff?.(p.meta)) {
+    const { send, handoffWake: wake, sessionError, lateDelivery, main, state, generation } = p.meta;
+    const acceptance = ['accepted', 'rejected', 'unknown'].includes(send?.acceptance) ? send.acceptance : null;
+    const legacy = send?.state === 'unknown' && send.completionError === SESSION_SEND_ERROR;
+    const interrupted = acceptance === 'accepted' && send.invoked === true && !send.notSent
+      && (legacy || send.state === 'accepted' && sessionError && !send.completionError)
+      && (state !== 'stopped' || send.generation < generation)
+      && (!sessionError || sessionError.sessionId === main.sessionId && sessionError.generation >= send.generation)
+      && (lateDelivery == null || lateDelivery.id === send.id && lateDelivery.generation === send.generation);
+    const committed = transfer?.state === 'committed';
+    if (['pending', 'unknown'].includes(wake?.state) || wake?.state === 'not-sent' && p.sendJob || send?.state === 'pending'
+      || !interrupted && (send?.state === 'unknown' || sessionError || send?.completionError || committed && Object.hasOwn(transfer, 'retiredReview'))) {
+      return { state: 'unsettled', recovery: 'blocked', acceptance };
+    }
+    if (!interrupted) return { state: 'settled', recovery: committed ? 'resume' : 'none', acceptance };
+    let recovery = 'blocked';
+    if (state === 'stopped' && send.kind === 'review' && wake?.state === 'accepted'
+      && wake.sendId !== send.id && wake.generation <= send.generation) {
+      if (transfer?.state === 'aligned' && transfer.sessionId === main.sessionId) recovery = 'new-main';
+      const retired = transfer?.retiredReview;
+      if (committed && transfer.previousSessionId === main.sessionId && transfer.sessionId !== main.sessionId
+        && retired?.generation === generation && retired.sendId === send.id && retired.sendGeneration === send.generation
+        && retired.wakeSendId === wake.sendId) recovery = 'resume';
+    }
+    return { state: 'interrupted', recovery, acceptance };
+  }
+  function deliveryFields(p, transfer) {
+    const delivery = mainDelivery(p, transfer);
+    return delivery.recovery === 'none' ? {} : { mainDelivery: delivery };
+  }
+  function retirementGuard(p, transfer) {
+    const { projectId, generation, workerStop, workerStopScope } = p.meta;
+    const { state, sessionId } = transfer, stamp = JSON.stringify(p.meta);
+    const scope = stopScope(workerStopScope, generation);
+    check(workerStop.state === 'requested' && workerStop.generation === generation && scope?.targets.every(target => target.complete),
+      'MAIN_CONTROL_WORKER_STOP_UNCONFIRMED');
+    return (observe = true) => {
+      // While Project stages a candidate the original aligned transfer is no longer visible.
+      // A committed candidate, in contrast, must remain the exact same binding until activation.
+      if (state === 'committed') {
+        const current = inspectMainHandoff(p.meta);
+        check(current?.state === 'committed' && current.sessionId === sessionId && mainDelivery(p, current).recovery === 'resume',
+          'MAIN_CONTROL_SEND_UNSETTLED');
+      }
+      if (observe !== false) check(workerStopReconciliation(p)?.state === 'settled', 'MAIN_CONTROL_WORKER_STOP_UNCONFIRMED');
+      check(!disposed && goals.get(projectId) === p && !p.failed && !p.ready && JSON.stringify(p.meta) === stamp, 'MAIN_CONTROL_STALE');
+      check(!p.sendJob && !p.dashboardSendCommit && !p.jobs.size, 'MAIN_CONTROL_SEND_UNSETTLED');
+      const alarm = p.alarm;
+      check(!p.arming && !p.eventTimer && !p.eventWakeReady && (!alarm || !alarm.creating && !alarm.cleaning && !alarm.callbackPending
+        && alarm.meta.id === null && alarm.meta.creation === 'confirmed' && alarm.meta.cleanup.state === 'confirmed'
+        && alarm.meta.cleanup.removed), 'MAIN_CONTROL_CLEANUP_UNCONFIRMED');
+    };
+  }
+  async function prepareMainHandoff(projectId) {
+    const p = get(projectId), transfer = inspectMainHandoff?.(p.meta), delivery = mainDelivery(p, transfer);
+    if (delivery.state === 'settled') return null;
+    check(delivery.recovery === 'new-main', 'MAIN_CONTROL_SEND_UNSETTLED');
+    const { generation, send, handoffWake } = p.meta, guard = retirementGuard(p, transfer);
+    if (!p.sendJob && p.jobs.size === 1 && p.jobs.has(p.writes) && p.writes === p.sessionErrorWrite) await bounded(p.writes);
+    guard(false);
+    return { retiredReview: { generation, sendId: send.id, sendGeneration: send.generation, wakeSendId: handoffWake.sendId }, guard };
+  }
   function view(p) {
     const reconciliation = workerStopReconciliation(p), state = visibleState(p);
     const mainHandoff = inspectMainHandoff?.(p.meta);
@@ -220,9 +290,9 @@ export async function createMainControlService(sdk, { authorize, getMainBinding,
       mainHandoff.wakeGeneration = wake.generation;
       mainHandoff.wakeSendId = wake.sendId;
     }
-    return { managed: true, ...snapshot, ...(mainHandoff ? { mainHandoff } : {}), ...(p.historical ? { historicalDeferred: true, state } : {}),
+    return { managed: true, ...snapshot, ...(mainHandoff ? { mainHandoff } : {}), ...deliveryFields(p, mainHandoff), ...(p.historical ? { historicalDeferred: true, state } : {}),
       workerStopReconciliation: reconciliation, persistenceFailed: p.failed, sendInFlight: Boolean(p.sendJob),
-      goalCleanupPending: state !== 'active' && (Boolean(p.sendJob) || p.meta.send?.state === 'unknown'
+      goalCleanupPending: state !== 'active' && (Boolean(p.sendJob || p.meta.sessionError) || p.meta.send?.state === 'unknown'
         || p.historical && p.meta.send?.state === 'pending' || Boolean(p.arming)
         || Boolean(p.alarm && (!p.alarm.meta.cleanup.removed || p.alarm.creating))),
       workerCleanupKnown: typeof p.meta.workerStop.cleanupPending === 'boolean',
@@ -509,7 +579,6 @@ export async function createMainControlService(sdk, { authorize, getMainBinding,
         sending.state = identity && receipt.accepted === true && receipt.ok !== false && !receipt.error ? 'accepted'
           : identity && receipt.accepted === false ? 'rejected' : 'unknown';
         sending.acceptance = sending.state;
-        if (sending.completionError) sending.state = 'unknown';
         sending.settledAt = now(); sending.late = !active(p, generation);
         if (sending.late) p.meta.lateDelivery = { id: sending.id, generation, state: sending.state, at: sending.settledAt };
         if (sending.state === 'accepted' && p.meta.generation === generation) p.recoveryReview = false;
@@ -647,16 +716,19 @@ export async function createMainControlService(sdk, { authorize, getMainBinding,
     if (disposed || p.failed || !data || sourcePath !== p.meta.main.sessionPath
       || Object.hasOwn(data, 'sessionId') && data.sessionId !== p.meta.main.sessionId) return;
     if (data.type === 'error') {
-      const sending = p.meta.send;
-      if (data.source !== 'session:send' || !sending?.invoked) return;
+      if (data.source !== 'session:send') return;
       // Project can already have retired this subscription's Main while
       // the paused Goal is still checking the replacement's readiness.
       const transfer = inspectMainHandoff?.(p.meta);
       if (transfer && transfer.sessionId !== p.meta.main.sessionId) return;
-      sending.completionError = 'MAIN_CONTROL_SEND_COMPLETION_FAILED'; sending.state = 'unknown';
-      sending.late = !active(p, sending.generation);
-      if (sending.late) p.meta.lateDelivery = { id: sending.id, generation: sending.generation, state: 'unknown', at: now() };
-      track(p, block(p, failure('MAIN_CONTROL_SEND_COMPLETION_FAILED'))); return;
+      // Host identifies the session, not the request. Only a send receipt can change acceptance.
+      p.meta.sessionError = { sessionId: p.meta.main.sessionId, generation: p.meta.generation, at: now(), code: SESSION_SEND_ERROR };
+      if (p.meta.state === 'stopped') {
+        p.meta.error ||= SESSION_SEND_ERROR;
+        save(p).catch(() => {});
+        p.sessionErrorWrite = p.writes;
+      } else track(p, block(p, failure(SESSION_SEND_ERROR)));
+      return;
     }
     if (p.meta.state !== 'active') return;
     const generation = p.meta.generation;
@@ -672,14 +744,14 @@ export async function createMainControlService(sdk, { authorize, getMainBinding,
     if (!active(p)) return;
     if (data.type === 'agent_start') {
       const activity = ++p.activity; p.endConsumed = false;
-      p.events = p.events.then(async () => {
+      p.events = track(p, p.events.then(async () => {
         if (!active(p, generation) || p.activity !== activity) return;
         if (!budgetExhausted(p)) {
           p.meta.waiting = false;
           p.meta.waitReason = null;
         }
         await save(p);
-      }).catch(error => block(p, error));
+      }).catch(error => block(p, error)));
       return;
     }
     if (data.type !== 'agent_end' || data.willRetry === true) return;
@@ -709,16 +781,18 @@ export async function createMainControlService(sdk, { authorize, getMainBinding,
     }
     p.endConsumed = true;
     const activity = p.activity;
-    p.events = p.events.then(async () => {
+    p.events = track(p, p.events.then(async () => {
       if (!active(p, generation) || p.activity !== activity) return;
       if (!p.meta.waiting) p.meta.continueRequested = true;
       await save(p); kick(p);
-    }).catch(error => block(p, error));
+    }).catch(error => block(p, error)));
   }
   async function subscribe(p) {
     if (p.subscription) return;
-    if (!p.subscriptionJob) p.subscriptionJob = track(p, Promise.resolve().then(() => sdk.bus.subscribe((data, sourcePath) => activity(p, data, sourcePath),
-      { sessionPath: p.meta.main.sessionPath, types: ['agent_start', 'agent_end', 'turn_end', 'error'] })).then(async handle => {
+    const { sessionId, sessionPath } = p.meta.main;
+    if (!p.subscriptionJob) p.subscriptionJob = track(p, Promise.resolve().then(() => sdk.bus.subscribe((data, sourcePath) => {
+      if (p.meta.main.sessionId === sessionId) activity(p, data, sourcePath);
+    }, { sessionPath, types: ['agent_start', 'agent_end', 'turn_end', 'error'] })).then(async handle => {
       check(typeof handle === 'function', 'MAIN_CONTROL_SUBSCRIPTION_INVALID'); p.subscription = handle;
       if (handle.ready) await bounded(handle.ready);
       if (disposed) await bounded(Promise.resolve().then(() => handle.disposeAsync ? handle.disposeAsync() : handle()));
@@ -793,12 +867,12 @@ export async function createMainControlService(sdk, { authorize, getMainBinding,
     if (!p || !active(p)) return;
     await block(p, cause || failure('MAIN_CONTROL_SEND_UNKNOWN'));
   }
-  function assertResumable(p, { creatorOverride = false } = {}) {
+  function assertResumable(p, { creatorOverride = false, retired = false } = {}) {
     check(!disposed, 'MAIN_CONTROL_DISPOSED');
     check((['paused', 'stopped', 'blocked'].includes(p.meta.state) || p.historical && p.meta.state === 'active')
       && !p.failed, 'MAIN_CONTROL_NOT_RESUMABLE');
     check(!p.sendJob && !p.arming && (p.meta.send?.state !== 'pending')
-      && (creatorOverride || p.meta.send?.state !== 'unknown'), 'MAIN_CONTROL_SEND_UNSETTLED');
+      && (creatorOverride || retired || p.meta.send?.state !== 'unknown' && !p.meta.sessionError), 'MAIN_CONTROL_SEND_UNSETTLED');
     check(p.meta.workerStop.state !== 'pending' && (creatorOverride || p.meta.workerStop.state !== 'unknown'), 'MAIN_CONTROL_WORKER_STOP_UNCONFIRMED');
   }
   async function resume(args, ctx) {
@@ -837,15 +911,24 @@ export async function createMainControlService(sdk, { authorize, getMainBinding,
     check(transfer?.state !== 'mismatch', 'MAIN_CONTROL_BINDING_MISMATCH');
     check(!['pending', 'unknown'].includes(p.meta.handoffWake?.state), 'MAIN_CONTROL_SEND_UNSETTLED');
     const resumeWake = transfer?.state === 'aligned' && ['not-sent', 'rejected'].includes(p.meta.handoffWake?.state);
-    const creatorOverride = !transfer;
-    assertResumable(p, { creatorOverride });
+    const delivery = mainDelivery(p, transfer);
+    const retired = transfer?.state === 'committed' && Object.hasOwn(transfer, 'retiredReview');
+    if (retired) {
+      check(!selfResume && !parentAuthorized && delivery.state === 'interrupted' && delivery.recovery === 'resume', 'MAIN_CONTROL_SEND_UNSETTLED');
+      check(typeof checkRetiredMain === 'function', 'MAIN_CONTROL_RECOVERY_UNAVAILABLE');
+    } else if (transfer) check(delivery.state === 'settled', 'MAIN_CONTROL_SEND_UNSETTLED');
+    const resumePolicy = { creatorOverride: !transfer, retired };
+    const retiredGuard = retired ? retirementGuard(p, transfer) : null;
     const historical = p.historical || resumeWake && p.recoveryReview, generation = p.meta.generation;
-    const initialSendState = p.meta.send?.state;
-    const guard = () => {
+    const initialSendState = p.meta.send?.state, initialSessionError = p.meta.sessionError;
+    const guard = (observe = true) => {
       check(p.meta.generation === generation && !p.failed, 'MAIN_CONTROL_STALE');
-      check(!(p.meta.send?.state === 'unknown' && initialSendState !== 'unknown'), 'MAIN_CONTROL_SEND_UNSETTLED');
-      assertResumable(p, { creatorOverride });
+      check(p.meta.sessionError === initialSessionError && !(p.meta.send?.state === 'unknown' && initialSendState !== 'unknown'), 'MAIN_CONTROL_SEND_UNSETTLED');
+      assertResumable(p, resumePolicy);
+      retiredGuard?.(observe);
     };
+    assertResumable(p, resumePolicy);
+    retiredGuard?.(false);
     if (historical) {
       check(Number.isSafeInteger(generation + 1), 'MAIN_CONTROL_NOT_RESUMABLE');
       // A pending stop can only be resolved against its original targets. The
@@ -860,6 +943,7 @@ export async function createMainControlService(sdk, { authorize, getMainBinding,
       check(typeof recoveryReadiness === 'function', 'MAIN_CONTROL_RECOVERY_UNAVAILABLE');
     }
     const mainBinding = await bounded(Promise.resolve().then(() => getMainBinding(ctx, { projectId: args.projectId, ...(parentAuthorized ? { parentAuthorized: true } : {}) })));
+    if (retired) guard(false);
     const main = binding(mainBinding);
     // Only a committed ProjectService handoff may replace the stable session ID.
     const previous = p.meta.main;
@@ -867,6 +951,11 @@ export async function createMainControlService(sdk, { authorize, getMainBinding,
     const handoff = (replace || resumeWake) && acceptMainRebind?.({ projectId: args.projectId, goalId: p.meta.goalId, previous, next: main, resumeWake });
     check(['agentId', 'cwd', 'kind'].every(k => main[k] === previous[k])
       && (!(replace || resumeWake) || typeof handoff === 'string' && handoff.length > 0), 'MAIN_CONTROL_BINDING_MISMATCH');
+    if (retired) {
+      check(replace && main.sessionId === transfer.sessionId && main.sessionPath !== previous.sessionPath, 'MAIN_CONTROL_BINDING_MISMATCH');
+      await bounded(Promise.resolve().then(() => checkRetiredMain({ projectId: args.projectId, main: copy(previous), guard })), 60000);
+      guard();
+    }
     if (historical) {
       guard();
       const readiness = await bounded(Promise.resolve().then(() => recoveryReadiness({ projectId: args.projectId, main: copy(main), ...(selfResume ? { allowBusyMain: true } : {}) })), 60000);
@@ -900,6 +989,8 @@ export async function createMainControlService(sdk, { authorize, getMainBinding,
       p.meta.due.control ??= { at: now(), generation: generation + 1, notified: false };
     }
     p.meta.main = main;
+    delete p.meta.sessionError;
+    if (replace) p.meta.lateDelivery = null;
     p.consecutiveModelErrors = 0;
     if (replace || p.meta.send?.state === 'unknown' && !p.sendJob) p.meta.send = null;
     if (p.meta.workerStop?.state === 'unknown') p.meta.workerStop = { state: 'not-requested', cleanupPending: null };
@@ -911,7 +1002,8 @@ export async function createMainControlService(sdk, { authorize, getMainBinding,
     p.meta.waiting = false;
     p.meta.waitReason = null;
     p.meta.continueRequested = false;
-    if (!selfResume && (Object.hasOwn(args, 'maxAutomaticContinues') || (!handoff && !historical && Object.hasOwn(p.meta, 'continuationBudget')))) {
+    const preserveBudget = retired || handoff && p.meta.continuationBudget?.reserved > 0;
+    if (!selfResume && !preserveBudget && (Object.hasOwn(args, 'maxAutomaticContinues') || (!handoff && !historical && Object.hasOwn(p.meta, 'continuationBudget')))) {
       p.meta.continuationBudget = { limit: args.maxAutomaticContinues ?? p.meta.continuationBudget.limit, reserved: 0 };
     }
     const n = now();
@@ -1087,6 +1179,7 @@ export async function createMainControlService(sdk, { authorize, getMainBinding,
     return {
       managed: true,
       state: visibleState(p),
+      ...deliveryFields(p),
       waitReason: p.meta.waitReason ?? null,
       continuationBudget: p.meta.continuationBudget ? copy(p.meta.continuationBudget) : null,
       generation: p.meta.generation,
@@ -1125,7 +1218,12 @@ export async function createMainControlService(sdk, { authorize, getMainBinding,
     kick(p);
     return view(p);
   }
+  function protectCommittedReview(p) {
+    const handoff = inspectMainHandoff?.(p.meta);
+    check(!(handoff?.state === 'committed' && handoff.retiredReview), 'PROJECT_MAIN_HANDOFF_PENDING');
+  }
   function checkCanDeactivate(p) {
+    protectCommittedReview(p);
     check(p.meta.state !== 'completed', 'MAIN_CONTROL_COMPLETED');
     check(!p.historical, 'MAIN_CONTROL_HISTORY_DEFERRED');
   }
@@ -1134,6 +1232,7 @@ export async function createMainControlService(sdk, { authorize, getMainBinding,
     await auth('pause', args, ctx, ['creator', 'main']);
     if (deferHistoricalWork) await prepareProject(args.projectId);
     const p = get(args.projectId);
+    protectCommittedReview(p);
     check(p.meta.state !== 'completed', 'MAIN_CONTROL_COMPLETED');
     check(!p.resumingHistorical, 'MAIN_CONTROL_RESUME_IN_PROGRESS');
     if (p.historical) {
@@ -1290,7 +1389,7 @@ export async function createMainControlService(sdk, { authorize, getMainBinding,
         if (!current()) continue;
         try {
           check(restartAllowed(p), 'MAIN_CONTROL_RESTART_UNAUTHORIZED');
-          check(!p.sendJob && !['pending', 'unknown'].includes(p.meta.send?.state), 'MAIN_CONTROL_SEND_UNSETTLED');
+          check(!p.sendJob && mainDelivery(p).state === 'settled', 'MAIN_CONTROL_SEND_UNSETTLED');
           check(workerStopSettled(p), 'MAIN_CONTROL_WORKER_STOP_UNCONFIRMED');
           if (!current()) continue;
           check(!p.arming && (!p.alarm || p.alarm.meta.cleanup.removed && !p.alarm.creating), 'MAIN_CONTROL_CLEANUP_UNCONFIRMED');
@@ -1385,12 +1484,12 @@ export async function createMainControlService(sdk, { authorize, getMainBinding,
     const m = p.meta, candidate = restartCandidates.get(p), intent = m.restartIntent;
     const priorActive = candidate?.goalId === m.goalId && candidate.generation === m.generation
       || intent?.goalId === m.goalId && intent.generation === m.generation && intent.priorActive === true;
-    return { state, generation: m.generation, waitReason: m.waitReason ?? null, workerStopReconciliation: reconciliation,
+    return { state, generation: m.generation, waitReason: m.waitReason ?? null, workerStopReconciliation: reconciliation, ...deliveryFields(p),
       error: m.error ? { code: code({ code: m.error }) } : null, budgetExhausted: budgetExhausted(p),
       restartAuthorization: m.restartAuthorization?.resume ?? 'none', priorActive: priorActive ? true : 'unknown',
       sendState: m.send === null ? 'none' : ['pending', 'unknown', 'accepted', 'rejected'].includes(m.send?.state) ? m.send.state : 'unknown',
-      cleanupPending: p.failed || state !== 'active' && (Boolean(p.sendJob) || Boolean(p.arming)
-        || p.historical && ['pending', 'unknown'].includes(m.send?.state)
+      cleanupPending: p.failed || state !== 'active' && (Boolean(p.sendJob || m.sessionError) || Boolean(p.arming)
+        || m.send?.state === 'unknown' || p.historical && m.send?.state === 'pending'
         || Boolean(p.alarm && (!p.alarm.meta.cleanup.removed || p.alarm.creating))) };
   }
   function monitorLifecycle(projectId) {
@@ -1399,6 +1498,8 @@ export async function createMainControlService(sdk, { authorize, getMainBinding,
     if (!p) return historicalIds.has(projectId) ? { state: 'unknown' } : null;
     if (p.failed) return { state: 'unknown' };
     const { state, generation, error } = p.meta;
+    if (p.meta.sessionError || p.meta.send?.completionError) return ['paused', 'stopped', 'completed'].includes(state)
+      ? { state, snapshotUnconfirmed: true } : { state: 'unknown' };
     if (state === 'completed') {
       const stamp = p.monitorCompletion;
       const activation = stamp?.activation;
@@ -1437,7 +1538,7 @@ export async function createMainControlService(sdk, { authorize, getMainBinding,
   function dashboardCompletionSeal(projectId) {
     if (disposed || damaged.has(projectId)) return null;
     const p = goals.get(projectId), m = p?.meta, completion = m?.completion;
-    if (!p || p.failed || p.dashboardCompletionSaving || !['completed', 'stopped', 'paused'].includes(m?.state) || m.error
+    if (!p || p.failed || p.dashboardCompletionSaving || !['completed', 'stopped', 'paused'].includes(m?.state) || m.error || m.sessionError || m.send?.completionError
       || !/^goal-[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(m.goalId) || m.generation < 2
       || p.sendJob || p.dashboardSendCommit || (m.send !== null && m.send?.state !== 'accepted') || p.arming
       || p.alarm && (p.alarm.creating || p.alarm.dashboardCleanupSaving || p.alarm.meta.creation !== 'confirmed'
@@ -1457,6 +1558,6 @@ export async function createMainControlService(sdk, { authorize, getMainBinding,
   }
   // Project can also signal an external worker-stop settlement edge. This only
   // re-observes the existing in-process completion stamp; it cannot mint one.
-  return { ...api, startFromSetup, failSetup, prepareProject, resumeByParent, admit, assertAdmission, activateRestarts, diagnostic, monitorLifecycle, refreshDashboardTerminal, dashboardCompletionSeal, isActive, peekState, cascadePause, cascadeStop, extendBudget, notifyEvent, notifyResearchModeChanged, clearWorkerEvents, dispose,
+  return { ...api, startFromSetup, failSetup, prepareProject, prepareMainHandoff, resumeByParent, admit, assertAdmission, activateRestarts, diagnostic, monitorLifecycle, refreshDashboardTerminal, dashboardCompletionSeal, isActive, peekState, cascadePause, cascadeStop, extendBudget, notifyEvent, notifyResearchModeChanged, clearWorkerEvents, dispose,
     async invoke(action, args, ctx) { check(Object.hasOwn(api, action), 'MAIN_CONTROL_INVALID_ACTION'); return api[action](args, ctx); } };
 }

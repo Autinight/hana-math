@@ -1217,18 +1217,59 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
     if (typeof record.previousSessionId !== 'string' || !record.previousSessionId || record.previousSessionId === main.sessionId
       || changed && record.previousSessionId !== previous.sessionId) return mismatch('previousSessionId');
     if (changed && previous.sessionPath === main.sessionPath) return mismatch('sessionPath');
-    return { state: changed ? 'committed' : 'aligned', previousSessionId: record.previousSessionId, sessionId: main.sessionId };
+    const handoff = { state: changed ? 'committed' : 'aligned', previousSessionId: record.previousSessionId, sessionId: main.sessionId };
+    if (changed && Object.hasOwn(record, 'retiredReview')) {
+      const r = record.retiredReview;
+      if (!object(r) || !Number.isSafeInteger(r.generation) || !Number.isSafeInteger(r.sendGeneration)
+        || !(r.sendGeneration > 0 && r.sendGeneration < r.generation) || r.sendId === r.wakeSendId
+        || ![r.sendId, r.wakeSendId].every(id => typeof id === 'string' && id.length > 0)
+        || attempt?.state !== 'bound' || attempt.previousSessionId !== previous.sessionId
+        || attempt.candidate?.sessionId !== main.sessionId || attempt.candidate?.sessionPath !== main.sessionPath) return mismatch('retiredReview');
+      handoff.retiredReview = { generation: r.generation, sendGeneration: r.sendGeneration, sendId: r.sendId, wakeSendId: r.wakeSendId };
+    }
+    return handoff;
+  }
+  async function confirmRetiredMainIdle(main, guard) {
+    const { sessionId } = main;
+    const info = await bounded(readResearchSessionInfo(sdk, { sessionId }, { namespace: 'home' })); guard();
+    check(info.lifecycle === 'active' && info.path === main.sessionPath && info.agentId === main.agentId
+      && info.cwd === main.cwd && info.kind === main.kind, 'MAIN_CONTROL_BINDING_MISMATCH');
+    const context = await bounded(Promise.resolve().then(() => sdk.sessions.context({ sessionId })))
+      .catch(() => { throw failure('MAIN_CONTROL_MAIN_IDLE_UNCONFIRMED'); });
+    guard();
+    check(context?.sessionId === sessionId, 'MAIN_CONTROL_BINDING_MISMATCH');
+    check(typeof context.isStreaming === 'boolean' && typeof context.isCompacting === 'boolean'
+      && Number.isSafeInteger(context.pendingMessageCount), 'MAIN_CONTROL_MAIN_IDLE_UNCONFIRMED');
+    check(!context.isStreaming && !context.isCompacting && context.pendingMessageCount === 0, 'MAIN_CONTROL_MAIN_NOT_IDLE');
+  }
+  async function checkRetiredMain({ projectId, main, guard }, rebindJob) {
+    const p = get(projectId), binding = p.meta.main, handoff = p.meta.mainHandoff;
+    const { writes, coreWrites, targetWrites } = p;
+    const current = (observe = true) => {
+      guard(observe);
+      ready(p); assertNotSuperseded(p); coreGate(p);
+      check(get(projectId) === p && p.meta.main === binding && p.meta.mainHandoff === handoff
+        && p.coreWrites === coreWrites && p.targetWrites === targetWrites, 'PROJECT_RECOVERY_CHANGED');
+      check(!p.coreBusy && !p.coreDraining && !p.coreWaiting.size && !p.coreQueue.length && !p.mathematicalFences.size
+        && ![...p.jobs].some(job => job !== rebindJob) && (!p.control || p.jobs.has(rebindJob)), 'PROJECT_RECOVERY_UNSETTLED');
+    };
+    const loading = () => { current(false); check(p.writes === writes, 'PROJECT_RECOVERY_CHANGED'); };
+    loading(); await bounded(Promise.all([writes, coreWrites, targetWrites])); loading();
+    await requireIdleWorkers(p, loading, { reportRun: true });
+    current(); await confirmRetiredMainIdle(main, current);
+    return current;
   }
   async function resumeWithNewMain(args, ctx) {
     fields(args, ['projectId', 'maxAutomaticContinues'], ['projectId']);
     check(args.maxAutomaticContinues === undefined || Number.isSafeInteger(args.maxAutomaticContinues) && args.maxAutomaticContinues >= 0, 'PROJECT_INVALID_INPUT');
-    const p = get(args.projectId);
+    const p = get(args.projectId), requestedMain = p.meta.main, alreadySwitching = p.rebindingMain;
     check(await authorize(p, ctx) === 'creator', 'PROJECT_OWNER_DENIED');
+    check(!alreadySwitching && p.meta.main === requestedMain, 'PROJECT_CONTROL_BUSY');
     assertNotSuperseded(p);
     let owned = false;
     try {
-      await track(p, control(p, async () => {
-        const old = p.meta.main, projectId = p.meta.projectId;
+      const rebindJob = control(p, async () => {
+        const old = p.meta.main, projectId = p.meta.projectId, priorHandoff = p.meta.mainHandoff;
         check(!isSubproject(p.meta) && setupTaskSettled(p.meta), 'PROJECT_MAIN_REBIND_UNAVAILABLE');
         check(!p.rebindingMain && !p.goalMutationCount && !p.coreBusy, 'PROJECT_CONTROL_BUSY');
         p.rebindingMain = owned = true;
@@ -1236,39 +1277,58 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
         check(goal.mainHandoff?.state !== 'unconfirmed', 'PROJECT_MAIN_REBIND_UNCONFIRMED');
         check(goal.mainHandoff?.state !== 'mismatch', 'MAIN_CONTROL_BINDING_MISMATCH');
         check(goal.mainHandoff?.state !== 'committed' && !['not-sent', 'rejected'].includes(goal.mainHandoff?.wakeState), 'PROJECT_MAIN_HANDOFF_PENDING');
-        check(!['pending', 'unknown'].includes(goal.send?.state) && !['pending', 'unknown'].includes(goal.mainHandoff?.wakeState), 'MAIN_CONTROL_SEND_UNSETTLED');
         check(!['pending', 'unknown'].includes(goal.workerStop?.state), 'MAIN_CONTROL_WORKER_STOP_UNCONFIRMED');
+        const retirement = goal.managed ? await goals.prepareMainHandoff(projectId) : null;
+        let checkRetirement;
+        if (retirement) {
+          check(args.maxAutomaticContinues === undefined, 'MAIN_CONTROL_INVALID_INPUT');
+          check(goal.main.sessionId === old.sessionId && goal.main.sessionPath === old.sessionPath, 'MAIN_CONTROL_BINDING_MISMATCH');
+          checkRetirement = await checkRetiredMain({ projectId, main: goal.main, guard: retirement.guard }, rebindJob);
+          checkRetirement();
+        }
         // Pause scheduler input without waiting for the old model turn or stopping Workers.
         if (goal.state === 'active') goal = await goals.pause({ projectId }, ctx);
         check(goal.managed && ['paused', 'stopped', 'blocked'].includes(goal.state), 'PROJECT_MAIN_REBIND_GOAL_UNAVAILABLE');
         const attempt = { state: 'creating', previousSessionId: old.sessionId, candidate: null, error: null };
+        const guard = () => {
+          ready(p); assertNotSuperseded(p);
+          check(get(projectId) === p && p.meta.main === old && p.meta.mainRebind === attempt && p.rebindingMain
+            && p.meta.mainHandoff === priorHandoff, 'PROJECT_CONTROL_BUSY');
+          if (checkRetirement) checkRetirement();
+          else {
+            const current = goals.peekState(projectId);
+            check(current.goalId === goal.goalId && current.generation === goal.generation, 'MAIN_CONTROL_STALE');
+            check(!current.mainDelivery || current.mainDelivery.state === 'settled', 'MAIN_CONTROL_SEND_UNSETTLED');
+          }
+        };
         p.meta.mainRebind = attempt;
         await save(p);
         let next;
         try {
+          guard();
           const rebindTitle = formatMainSessionTitle({ projectId, title: p.meta.title });
           next = await createMainSession(sdk, { profiles, cwd: old.cwd, kind: old.kind, ...(rebindTitle ? { title: rebindTitle } : {}), includeGoalTools: true, onState: async state => {
             attempt.candidate = copy(state);
             await save(p);
-            live(p);
+            guard();
           } });
-          live(p);
+          guard();
           check(next?.state === 'ready' && next.identityConfirmed === true && next.sessionId !== old.sessionId && next.sessionPath !== old.sessionPath
             && next.agentId === old.agentId && next.cwd === old.cwd && next.kind === old.kind
             && next.namespace === old.namespace && next.visibility === old.visibility && next.ownerPluginId === APP,
           'PROJECT_MAIN_UNCONFIRMED');
         } catch (error) {
+          // The pre-create checkpoint may have lost admission after writing 'pending'.
+          if (error.state?.createState === 'not-attempted') attempt.candidate = copy(error.state);
           attempt.state = 'failed'; attempt.error = code(error);
-          await save(p);
+          await save(p); guard();
           throw error;
         }
-        const guard = () => {
-          ready(p); assertNotSuperseded(p);
-          check(get(projectId) === p && p.meta.main === old && p.meta.mainRebind === attempt && p.rebindingMain, 'PROJECT_CONTROL_BUSY');
-        };
         await followConsent.rebind(p, next, policy => save(p, { ...policy, main: copy(next), mainRebind: { ...attempt, state: 'bound' },
-          mainHandoff: { goalId: goal.goalId, previousSessionId: goal.main.sessionId, sessionId: next.sessionId } }, guard, async () => {
+          mainHandoff: { goalId: goal.goalId, previousSessionId: goal.main.sessionId, sessionId: next.sessionId,
+            ...(retirement ? { retiredReview: retirement.retiredReview } : {}) } }, guard, async () => {
           check(await authorize(p, ctx, false, guard, { readOnly: true }) === 'creator', 'PROJECT_OWNER_DENIED');
+          if (retirement) await confirmRetiredMainIdle(goal.main, guard);
         }));
         workspaceDashboardGrants.delete(p);
         for (const [key, scope] of dashboardSubprojectScopes) if (scope.projectId === projectId) dashboardSubprojectScopes.delete(key);
@@ -1277,7 +1337,8 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
         const retiring = retireHorizonTasks(sdk, r => r.projectId === projectId && r.mainSessionId === old.sessionId);
         replyRetirements.add(retiring);
         retiring.finally(() => replyRetirements.delete(retiring)).catch(() => {});
-      }));
+      });
+      await track(p, rebindJob);
       return await goals.resume(args, ctx);
     } finally { if (owned) p.rebindingMain = false; }
   }
@@ -1471,6 +1532,11 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
     await research.confirmProjectAdmission(p.meta.projectId, historicalRunRefs(p), checkScope, {fresh});
     checkScope();
   }
+  function admitMainWorker(p, binding) {
+    // An idempotency write can finish after the authorizing Main has been replaced.
+    check(p.meta.main === binding && !p.rebindingMain, 'PROJECT_MAIN_DENIED');
+    return goals.admit(p.meta.projectId);
+  }
   async function assign(args, ctx) {
     fields(args, ['task', 'workerId', 'model', 'thinkingLevel', 'displayTitle', 'subgoalId', 'idempotencyKey'], ['task']); text(args.task); workerOf(args);
     const idempotencyKey = normalizeIdempotencyKey(args.idempotencyKey);
@@ -1480,7 +1546,7 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
     const hasSubgoalId = Object.hasOwn(args, 'subgoalId');
     check(!hasSubgoalId || args.subgoalId === null || (typeof args.subgoalId === 'string' && SUBGOAL_ID.test(args.subgoalId)), 'PROJECT_INVALID_INPUT');
     const subgoalId = hasSubgoalId && typeof args.subgoalId === 'string' ? args.subgoalId : null;
-    const p = await boundMain(ctx); live(p); assertNotSuperseded(p); const worker = workerFor(p, args), workerId = worker.workerId, multi = workersOf(p.meta).length > 1;
+    const p = await boundMain(ctx), binding = p.meta.main; live(p); assertNotSuperseded(p); const worker = workerFor(p, args), workerId = worker.workerId, multi = workersOf(p.meta).length > 1;
     if (deferHistoricalWork) { await goals.prepareProject(p.meta.projectId); live(p); }
     const taskContent = args.task.endsWith('\n') ? args.task : args.task + '\n';
     const taskSha = createHash('sha256').update(taskContent).digest('hex');
@@ -1506,7 +1572,7 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
         return null;
       },
       run: async () => {
-        const ticket = goals.admit(p.meta.projectId);
+        const ticket = admitMainWorker(p, binding);
         const assertAdmission = () => {
           try { assertWorkerEnabled(p, worker); return goals.assertAdmission(ticket); }
           catch (error) { admissionError = error; throw error; }
@@ -1797,7 +1863,7 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
     fields(args, ['projectId', 'workerId', 'timeoutSeconds', 'model', 'thinkingLevel', 'idempotencyKey'], ['projectId']); workerOf(args);
     const idempotencyKey = normalizeIdempotencyKey(args.idempotencyKey);
     if (args.timeoutSeconds !== undefined) check(Number.isInteger(args.timeoutSeconds) && args.timeoutSeconds >= 60 && args.timeoutSeconds <= MAX_TIMER_SECONDS, 'INVALID_TIMEOUT');
-    const p = get(args.projectId); await authorize(p, ctx, true); live(p); assertNotSuperseded(p); const worker = workerFor(p, args);
+    const p = get(args.projectId), binding = p.meta.main; await authorize(p, ctx, true); live(p); assertNotSuperseded(p); const worker = workerFor(p, args);
     if (deferHistoricalWork) { await goals.prepareProject(p.meta.projectId); live(p); }
     return idempotency.execute({
       scope: `project:start:${p.meta.projectId}:${worker.workerId}`,
@@ -1828,7 +1894,7 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
         }
       },
       run: async () => {
-        const ticket = goals.admit(p.meta.projectId); let admissionError;
+        const ticket = admitMainWorker(p, binding); let admissionError;
         const assertAdmission = () => { try { return goals.assertAdmission(ticket); } catch (error) { admissionError = error; throw error; } };
         const assertDispatch = () => assertWorkerEnabled(p, worker);
         return control(p, async () => {
@@ -2547,6 +2613,7 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
     const goal = goalMemory === null ? null : { state: goalMemory.state, generation: goalMemory.generation ?? 'unknown',
       waitReason: goalMemory.waitReason ?? null, error: goalMemory.error ?? null, budgetExhausted: flag(goalMemory.budgetExhausted),
       restartAuthorization: ['none', 'preserve-budget'].includes(goalMemory.restartAuthorization) ? goalMemory.restartAuthorization : 'unknown',
+      ...(goalMemory.mainDelivery ? { mainDelivery: goalMemory.mainDelivery } : {}),
       workerStopReconciliation: goalMemory.workerStopReconciliation ?? null };
     const runSettled = row => { const state = runSettlementState(row); return state === 'settled' ? true : state === 'pending' ? false : 'unknown'; };
     const runsSettled = all([runReferenceState, ...runs.map(runSettled)]);
@@ -4392,7 +4459,7 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
       if (action !== 'status') assertNotSuperseded(p);
       return actor;
     },
-    inspectMainHandoff,
+    inspectMainHandoff, checkRetiredMain,
     acceptMainRebind: ({ projectId, goalId, previous, next, resumeWake }) => {
       const p = get(projectId), handoff = inspectMainHandoff({ projectId, goalId, main: previous });
       if (handoff?.state === (resumeWake ? 'aligned' : 'committed')
