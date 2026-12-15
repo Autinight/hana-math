@@ -19,7 +19,7 @@ import { createResearchService } from '../packages/hana-math/research-service.mj
 import { REFINER_APP_TOOLS } from '../packages/hana-math/refiner-session.mjs';
 import { researchToolNames, REFINEMENT_STRIPPED_WORKER_TOOLS } from '../packages/hana-math/research-bindings.mjs';
 import { registerMathResearch } from '../packages/hana-math/research-tools.mjs';
-import { registerWorkflowTools } from '../packages/hana-math/workflow-tools.mjs';
+import { buildWorkflowToolDefinitions, registerWorkflowTools } from '../packages/hana-math/workflow-tools.mjs';
 import { createPaperService } from '../packages/hana-math/paper-studio/paper-service.mjs';
 import { createHorizonAccess } from '../packages/hana-math/horizons/access.mjs';
 import { callerLabel, operatorKey } from '../packages/hana-math/operator-identity.mjs';
@@ -920,6 +920,105 @@ test('worker budget: task_get sees both live runs when the old task file recorde
   assert.equal(await fs.readFile(file, 'utf8'), legacy);
 });
 
+for (const force of [false, true]) {
+  test(`refinement project stop: pending receipt targets only this run (force=${force})`, { timeout: 15000 }, async t => {
+    const { f, projectId, launch, read } = await workerPlan(t, 1, { stopIgnores: new Set(['worker-1']) });
+    const old = (await launch('worker-1')).run;
+    Object.assign(f.jobs.get(old.runId), { state: 'finished', coordinatorActive: false });
+    const entered = Promise.withResolvers(), gate = Promise.withResolvers();
+    Object.assign(f.behavior, { startGate: gate, onAdmission: entered.resolve });
+    const starting = launch('worker-1', 'pending');
+    await entered.promise;
+    try {
+      await f.service.stop({ projectId, force }, origin);
+      assert.deepEqual(f.calls.stops, []);
+    } finally { gate.resolve(); }
+    const { run } = await starting;
+    assert.deepEqual(f.calls.stops, [{ projectId, runId: run.runId, options: { force } }]);
+    assert.equal(run.state, force ? 'stopped' : 'running');
+    if (!force) {
+      assert.equal((await read()).activeWorkerRun.runId, run.runId);
+      await assert.rejects(launch('worker-2'), budgetBusy);
+      await f.service.stop({ projectId, force: true }, origin);
+      assert.deepEqual(f.calls.stops[1], { projectId, runId: run.runId, options: { force: true } });
+    }
+    assert.deepEqual((await read()).activeWorkerRuns, []);
+    assert.equal((await launch('worker-1', 'pending')).run.runId, run.runId);
+    assert.equal((await launch('worker-1', 'next')).run.state, 'running');
+    assert.equal(f.calls.starts.length, 3);
+    assert.equal(f.calls.stops.length, force ? 1 : 2);
+  });
+}
+
+for (const knownRun of [false, true]) {
+  test(`refinement project stop: launch error ${knownRun ? 'with' : 'without'} a run ID`, { timeout: 15000 }, async t => {
+    const entered = Promise.withResolvers(), gate = Promise.withResolvers();
+    const { f, projectId, launch, read } = await workerPlan(t, 1, {
+      startGate: gate, onAdmission: entered.resolve, startError: true, knownRun,
+    });
+    const pending = assert.rejects(launch('worker-1', 'error'), { code: 'START_UNKNOWN' });
+    await entered.promise;
+    try { await f.service.stop({ projectId, force: true }, origin); } finally { gate.resolve(); }
+    await pending;
+    const [runId] = f.jobs.keys();
+    assert.deepEqual(f.calls.stops, knownRun ? [{ projectId, runId, options: { force: true } }] : []);
+    if (knownRun) {
+      assert.equal((await launch('worker-1', 'error')).run.runId, runId);
+      assert.deepEqual((await read()).activeWorkerRuns, []);
+    } else {
+      assert.deepEqual((await read()).pendingWorkerIds, ['worker-1']);
+      await assert.rejects(launch('worker-2'), budgetBusy);
+    }
+    assert.equal(f.calls.starts.length, 1);
+  });
+}
+
+test('refinement project stop: a late receipt honors force escalation after caller timeout', { timeout: 15000 }, async t => {
+  const entered = Promise.withResolvers(), gate = Promise.withResolvers(), launched = Promise.withResolvers();
+  const { f, projectId, launch, read } = await workerPlan(t, 1, {
+    startGate: gate, onAdmission: entered.resolve, onAfterRefinementWorkerLaunch: launched.resolve,
+  });
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const pending = assert.rejects(launch('worker-1', 'timeout-stop'), { code: 'PROJECT_CONTROL_TIMEOUT' });
+  await entered.promise;
+  t.mock.timers.tick(10001);
+  t.mock.timers.reset();
+  await pending;
+  try {
+    await f.service.stop({ projectId }, origin);
+    await f.service.stop({ projectId, force: true }, origin);
+  } finally { gate.resolve(); }
+  const { runId } = await launched.promise;
+  assert.deepEqual(f.calls.stops, [{ projectId, runId, options: { force: true } }]);
+  assert.deepEqual((await read()).activeWorkerRuns, []);
+  assert.equal((await launch('worker-1', 'timeout-stop')).run.runId, runId);
+  assert.equal(f.calls.starts.length, 1);
+});
+
+test('refinement project stop: a slow first stop cannot double-stop a late receipt or hit a later launch', { timeout: 15000 }, async t => {
+  const { f, projectId, launch, read } = await workerPlan(t, 3);
+  const first = (await launch('worker-1')).run;
+  const entered = Promise.withResolvers(), gate = Promise.withResolvers();
+  Object.assign(f.behavior, { startGate: gate, onAdmission: entered.resolve });
+  const starting = launch('worker-2');
+  await entered.promise;
+  const blocked = Promise.withResolvers(), resume = Promise.withResolvers(), stop = f.research.stopProjectWorker;
+  f.research.stopProjectWorker = async (id, runId, options) => {
+    if (runId === first.runId) { blocked.resolve(); await resume.promise; }
+    return stop(id, runId, options);
+  };
+  const stopping = f.service.stop({ projectId }, origin);
+  await blocked.promise;
+  gate.resolve();
+  let second, third;
+  try {
+    second = (await starting).run;
+    third = (await launch('worker-3')).run;
+  } finally { resume.resolve(); await stopping; }
+  assert.deepEqual(f.calls.stops.map(s => s.runId).sort(), [first.runId, second.runId].sort());
+  assert.equal((await read()).activeWorkerRun.runId, third.runId);
+});
+
 test('worker budget: a late receipt after timeout stays reserved and can be replayed without redispatch', { timeout: 15000 }, async t => {
   const gate = Promise.withResolvers(), entered = Promise.withResolvers();
   const { f, launch, read } = await workerPlan(t, 1, { admissionGate: gate, onAdmission: entered.resolve });
@@ -1121,6 +1220,82 @@ test('refinement plans: goal proofs are not independent results', async t => {
   const call = await planTool(t, f, projectId);
   const result = await call({ action: 'plan_save', baseArtifactId: artifact.artifactId, name: 'Short proof', objective: 'Simplify', type: 'bypass' });
   assert.equal(result.error.code, 'REFINEMENT_PLAN_REQUIRES_INDEPENDENT_RESULT');
+});
+
+for (const idempotencyKey of ['retry-start', null]) {
+  test(`start_refinement: branch retry after Goal resume ${idempotencyKey ? 'keeps the keyed branch and request' : 'cleans up an unkeyed branch'}`, async t => {
+    const { f, projectId, save } = await planFixture(t, { deferHistoricalWork: true });
+    const { baseArtifactId, objective, type, workerTask } = save;
+    const goal = action => f.service.goal(action, { projectId }, origin);
+    const start = async (overrides = {}) => {
+      const tool = buildWorkflowToolDefinitions({ projects: f.service }).find(d => d.name === 'start_refinement');
+      return (await tool.execute({ projectId, baseArtifactId, objective, type, workerTask, idempotencyKey,
+        detail: 'summary', context: origin, ...overrides })).details;
+    };
+    await goal('pause');
+    let branchId;
+    const rename = fs.rename;
+    const hook = t.mock.method(fs, 'rename', async (from, to) => {
+      await rename(from, to);
+      if (branchId) return;
+      if (idempotencyKey) {
+        if (!to.startsWith(path.join(f.dataDir, 'idempotency') + path.sep)) return;
+        const receipt = JSON.parse(await fs.readFile(to, 'utf8'));
+        if (receipt.key !== `${idempotencyKey}:branch` || receipt.status !== 'completed') return;
+        branchId = receipt.result.branch.branchId;
+      } else {
+        if (!to.startsWith(path.join(f.dataDir, 'proof-refinement', projectId, 'branches') + path.sep)) return;
+        branchId = path.basename(to, '.json');
+      }
+      await goal('resume');
+    });
+    syncBuiltinESMExports();
+    try { assert.equal((await start()).error.code, 'REFINEMENT_PROJECT_GOAL_ACTIVE'); }
+    finally { hook.mock.restore(); syncBuiltinESMExports(); }
+    assert.ok(branchId);
+    assert.equal((await start()).error.code, 'REFINEMENT_PROJECT_GOAL_ACTIVE');
+    assert.equal((await f.service.proofRefinement.listTasks({ projectId })).total, 0);
+    assert.equal(f.calls.sessions.filter(s => s.agentId === 'saved-refiner').length, 0);
+    await goal('pause');
+    if (!idempotencyKey) {
+      assert.equal((await f.service.proofRefinement.listBranches({ projectId })).total, 0);
+      return;
+    }
+
+    await f.service.dispose();
+    await f.open();
+    f.research.prepareProjectHistory = async () => false;
+    assert.equal((await start()).error.code, 'PROJECT_WORKER_UNSETTLED');
+    f.research.prepareProjectHistory = async () => true;
+    assert.equal((await start({ workerTask: 'Changed route' })).error.code, 'IDEMPOTENCY_KEY_CONFLICT');
+    const resumed = await start({ context: external });
+    assert.equal(resumed.status, 'started', JSON.stringify(resumed.error));
+    assert.equal(resumed.branchId, branchId);
+    const { branch } = await f.service.proofRefinement.getBranch({ projectId, branchId });
+    const { task } = await f.service.proofRefinement.getTask({ projectId, taskId: resumed.taskId });
+    assert.equal(branch.createdBy, operator(origin));
+    assert.equal(task.createdBy, operator(external));
+    assert.equal((await start()).idempotentReplay, true);
+    assert.equal(await singleKickoff(f, projectId, 1), resumed.taskId);
+  });
+}
+
+test('start_refinement: branch retry validates the first task before committing a legacy-compatible branch receipt', async t => {
+  const { f, projectId, root } = await completedWorkflow(t);
+  const input = { projectId, baseArtifactId: null, branchName: 'Short proof', objective: 'Simplify', idempotencyKey: 'preflight' };
+  const start = overrides => f.service.startRefinement({ ...input, ...overrides }, origin);
+  await assert.rejects(start({ taskBudget: { maxWorkers: 0 } }), { code: 'REFINEMENT_INVALID_INPUT' });
+  await assert.rejects(start({ constraints: { preserveFactIds: [root], forbidFactIds: [root] } }), { code: 'REFINEMENT_SCOPE_CONFLICT' });
+  assert.equal((await f.service.proofRefinement.listBranches({ projectId })).total, 0);
+  const started = await start({ taskBudget: { maxWorkers: 1 } });
+  assert.equal(started.task.budget.maxWorkers, 1);
+  const replay = await f.service.proofRefinement.createBranch({
+    projectId, baseArtifactId: started.baseArtifactId, name: input.branchName, objective: input.objective,
+    idempotencyKey: `${input.idempotencyKey}:branch`,
+  });
+  assert.equal(replay.idempotentReplay, true);
+  assert.equal(replay.branch.branchId, started.branchId);
+  assert.equal(await singleKickoff(f, projectId, 1), started.taskId);
 });
 
 test('start_refinement checks authority, model and workers before writing any baseline', async t => {

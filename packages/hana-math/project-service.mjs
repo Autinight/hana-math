@@ -2141,6 +2141,33 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
     });
     guard(); return { projectId, targets };
   }
+  async function deliverWorkerStop(p, worker, runId, version) {
+    const current = () => worker.start.runId === runId && worker.lastRun === runId && workerStopVersion.get(worker) === version;
+    if (!runId || !current() || (!closing && !worker.stopRequested)) return;
+    try {
+      return await refreshWorker(p, worker, true, {
+        force: closing || worker.stopForce === true,
+        guard: () => check(current(), 'PROJECT_WORKER_MISMATCH'),
+      });
+    } catch (error) {
+      if (current()) worker.statusError = code(error);
+      // A failed stop is not a failed launch; a newer force request may already have settled it.
+      if (worker.status?.runId === runId) return worker.status;
+    }
+  }
+  async function requestWorkerStops(p, targets, force) {
+    // Split delivery at publication of the run ID, before either side awaits persistence.
+    // A pending start owns its late receipt; lastRun may still be its predecessor.
+    const version = {}, known = [];
+    for (const worker of targets) {
+      workerStopVersion.set(worker, version);
+      worker.stopRequested = true;
+      worker.stopForce = worker.stopForce === true || force === true;
+      if (worker.start.runId) known.push([worker, worker.start.runId]);
+    }
+    try { await save(p); } catch (error) { for (const worker of targets) worker.statusError = code(error); }
+    for (const [worker, runId] of known) await deliverWorkerStop(p, worker, runId, version);
+  }
   async function stop(args, ctx) {
     fields(args, ['projectId', 'workerId', 'force'], ['projectId']); workerOf(args);
     check(!Object.hasOwn(args, 'force') || typeof args.force === 'boolean', 'PROJECT_INVALID_INPUT');
@@ -2148,26 +2175,13 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
     check(!p.recoveringSetup, 'PROJECT_CONTROL_BUSY');
     // Omitted workerId stops every worker (Danus `stop <project>`); Goal stop/complete rely on this.
     const targets = args.workerId === undefined ? workersOf(p.meta) : [workerFor(p, args)];
-    for (const worker of targets) {
-      workerStopVersion.set(worker, {});
-      worker.stopRequested = true;
-      worker.stopForce = worker.stopForce === true || args.force === true;
-    }
-    try { await save(p); } catch (error) { for (const worker of targets) worker.statusError = code(error); }
-    for (const worker of targets) { try { await refreshWorker(p, worker, true); } catch (error) { worker.statusError = code(error); } }
+    await requestWorkerStops(p, targets, args.force);
     return view(p);
   }
   async function stopWorkersInternal(projectId, force = false) {
     const p = projects.get(projectId);
     if (!p || closing || p.persistenceFailed) return { requested: true, cleanupPending: false };
-    const targets = workersOf(p.meta);
-    for (const worker of targets) {
-      workerStopVersion.set(worker, {});
-      worker.stopRequested = true;
-      worker.stopForce = worker.stopForce === true || force === true;
-    }
-    try { await save(p); } catch (error) { for (const worker of targets) worker.statusError = code(error); }
-    for (const worker of targets) { try { await refreshWorker(p, worker, true); } catch (error) { worker.statusError = code(error); } }
+    await requestWorkerStops(p, workersOf(p.meta), force);
     const state = view(p), workers = state.workers;
     return {
       requested: workers.every(worker => worker.stopRequested === true),
@@ -5964,7 +5978,8 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
     }
     const baseArtifactId = baseline.artifact.artifactId;
     const kickoffScope = `refinement:kickoff:${projectId}`;
-    let taskCommitted = false;
+    const branchScope = `refinement:branch:${projectId}`;
+    let attempted = false;
     const started = await idempotency.execute({
       scope: `refinement:start:${projectId}`,
       key: idempotencyKey,
@@ -5979,15 +5994,16 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
         taskBudget,
       },
       reconcile: async () => {
-        // Keep this request pinned on failure. A later invocation replays the keyed
-        // steps below; only the kickoff receipt can settle an interrupted start.
-        check(!taskCommitted, 'IDEMPOTENCY_IN_PROGRESS');
+        // Replay on entry. On failure keep the full request pinned while a branch intent
+        // exists, even if this retry failed an admission check before reaching createBranch.
+        if (attempted) check(!await idempotency.readIntent(branchScope, branchKey), 'IDEMPOTENCY_IN_PROGRESS');
         return null;
       },
       run: async () => {
+        attempted = true;
         const createdBy = await callerLabel(sdk, ctx);
-        // The branch digest includes its original creator. A later task belongs to the operator retrying the plan.
-        const receipt = plan && branchKey ? await idempotency.readIntent(`refinement:branch:${projectId}`, branchKey) : null;
+        // The plan branch digest includes its original creator. A later task belongs to the operator retrying the plan.
+        const receipt = plan && branchKey ? await idempotency.readIntent(branchScope, branchKey) : null;
         unchanged(); await requireIdleWorkers(p, unchanged); unchanged();
         const initialTask = {
           projectId, type: taskType, objective, scope: constraints, budget: taskBudget,
@@ -6001,10 +6017,10 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
           orchestratorRole: 'refiner',
           createdBy: receipt?.result?.branch?.createdBy ?? createdBy,
           idempotencyKey: branchKey,
-        }, plan ? { plan, initialTask, beforeCreate: unchanged } : undefined);
-        if (plan && branchRes.idempotentReplay) {
+        }, branchKey ? { plan, initialTask, beforeCreate: unchanged, bindTaskInDigest: Boolean(plan) } : undefined);
+        if (branchRes.idempotentReplay) {
           // A replay skips the branch creation gate and its beforeCreate check.
-          await proofRefinement.getPlanBaseline(projectId, baseArtifactId, plan);
+          if (plan) await proofRefinement.getPlanBaseline(projectId, baseArtifactId, plan);
           unchanged();
         }
         const branchId = branchRes.branch.branchId;
@@ -6012,11 +6028,10 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
         try {
           taskRes = await proofRefinement.createTask({ ...initialTask, branchId, createdBy });
         } catch (err) {
-          // A plan always replays the same branch receipt, so keep its branch for retry.
-          if (!plan) await proofRefinement.rollbackEmptyBranch({ projectId, branchId }).catch(() => {});
+          // A keyed retry must find the branch named by its durable creation receipt.
+          if (!branchKey) await proofRefinement.rollbackEmptyBranch({ projectId, branchId }).catch(() => {});
           throw err;
         }
-        taskCommitted = true;
         const { taskId } = taskRes.task;
         // Creation receipts are snapshots from before the session was bound.
         const { branch } = branchRes.idempotentReplay ? await proofRefinement.getBranch({ projectId, branchId }) : branchRes;
@@ -6567,8 +6582,9 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
             rememberRun(status.runId);
             worker.start = { state: jobUnsettled(status) ? 'started' : 'settled', runId: status.runId };
             worker.status = status;
+            const stopVersion = workerStopVersion.get(worker);
             await save(p);
-            return status;
+            return await deliverWorkerStop(p, worker, status.runId, stopVersion) ?? status;
           };
           const onStartError = async launchErr => {
             const runId = launchErr?.runId || worker.start.runId;
@@ -6580,7 +6596,9 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
               if (runId) rememberRun(runId);
               worker.start = { state: 'unknown', runId, ownership, error: code(launchErr) };
             }
+            const stopVersion = workerStopVersion.get(worker);
             await save(p).catch(() => {});
+            if (runId) await deliverWorkerStop(p, worker, runId, stopVersion);
             // Only a definite refusal can release a failed continue's slot.
             if (refused && (failedWake || transitionedToRunning)) {
               await proofRefinement.transitionTask({

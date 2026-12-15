@@ -846,7 +846,7 @@ export function createProofRefinementService({
   }
 
   /** Create a new isolated Refinement Branch anchored on an immutable valid Proof Artifact. */
-  async function createBranch(input = {}, { initialTask = null, beforeCreate = null, plan = null } = {}) {
+  async function createBranch(input = {}, { initialTask = null, beforeCreate = null, plan = null, bindTaskInDigest = true } = {}) {
     assertOpen();
     check(isPlainObject(input), 'REFINEMENT_INVALID_INPUT', 'Input must be a plain object');
     const projectId = contextId(input.projectId);
@@ -869,7 +869,8 @@ export function createProofRefinementService({
     return idempotency.execute({
       scope: `refinement:branch:${projectId}`,
       key: idempotencyKey,
-      payload: { projectId, baseArtifactId, name, objective, ...(initialTask ? { initialTask, createdBy } : {}) },
+      // Ordinary start_refinement pins the task in its outer request; preserve its existing branch digest.
+      payload: { projectId, baseArtifactId, name, objective, ...(initialTask && bindTaskInDigest ? { initialTask, createdBy } : {}) },
       reconcile: async () => withProjectLock(projectId, async () => {
         const idx = await readIndex(projectId);
         // Scan BOTH index.json AND actual branches/*.json directory on disk so a SIGKILL
