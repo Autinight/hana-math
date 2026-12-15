@@ -1770,6 +1770,21 @@ test('a pending switch joins the next beat even at the cap, without converting t
   await f.ack();
 });
 
+test('self-resume consumes a queued strategy review without spending another wake', async t => {
+  let mode = 'default';
+  const f = await fixture(t, {}, { options: { getResearchMode: () => mode } });
+  const started = await f.start({ maxAutomaticContinues: 2 });
+  await f.ack(); await f.service.wait(f.args(started), f.main);
+  mode = 'focused'; assert.equal(f.service.notifyResearchModeChanged(PROJECT), true);
+  await f.service.pause({ projectId: PROJECT }, f.creator);
+  const resumed = await f.service.resume({ projectId: PROJECT }, f.main);
+  assert.match(resumed.researchModeGuidance, /Research mode: focused/);
+  await f.ack(); await f.service.wait(f.args(resumed), f.main);
+  f.end(); await flush(); f.clock.tick(45000); await flush();
+  assert.equal(f.count('send'), 1);
+  assert.deepEqual((await f.settled()).continuationBudget, { limit: 2, reserved: 0 });
+});
+
 test('inactive goals ignore signals; self-resume and recovery with a replacement Main read the project again', async t => {
   let mode = 'default';
   const options = { getResearchMode: () => mode };

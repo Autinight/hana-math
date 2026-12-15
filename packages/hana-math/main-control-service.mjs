@@ -276,7 +276,6 @@ export async function createMainControlService(sdk, { authorize, getMainBinding,
   }
   function notifyResearchModeChanged(projectId) {
     const p = eventTarget(projectId);
-    // Queue only a signal. The project owns the mode, including across restarts.
     return p ? enqueueEvent(p, { seq: ++p.eventSeq, kind: MODE_CHANGED }) : false;
   }
   function notifyEvent(projectId, event) {
@@ -310,7 +309,6 @@ export async function createMainControlService(sdk, { authorize, getMainBinding,
       p.pendingEvents.splice(existingIdx, 1);
     }
     p.pendingEvents.push(entry);
-    // Worker churn must not evict the single outstanding strategy review.
     if (p.pendingEvents.length > MAX_PENDING_EVENTS) p.pendingEvents.splice(p.pendingEvents[0].kind === MODE_CHANGED ? 1 : 0, 1);
     scheduleEventWake(p, entry.kind === 'fact_accepted' ? factDebounceMs : urgentDebounceMs);
     return true;
@@ -480,7 +478,6 @@ export async function createMainControlService(sdk, { authorize, getMainBinding,
       }
       const raw = track(p, Promise.resolve().then(() => {
         if (!active(p, generation) || sending.kind === 'continue' && p.meta.waiting) { sending.notSent = true; return { accepted: false, sessionId: p.meta.main.sessionId, sessionPath: p.meta.main.sessionPath }; }
-        // Sample the signal and current policy together after the durable reservation.
         eventMaxSeq = p.pendingEvents.at(-1)?.seq ?? 0;
         const text = prompt(p, sending, p.pendingEvents);
         if (p.firstSend) { p.firstSend = false; p.endConsumed = false; }
@@ -902,6 +899,7 @@ export async function createMainControlService(sdk, { authorize, getMainBinding,
         const points = { control: out.due.control?.at ?? null, audit: out.due.audit?.at ?? null };
         out.researchMode = currentMode(out.projectId);
         out.researchModeGuidance = `${REASSESS} ${instructions(out.researchMode, points, 'continue')}`;
+        p.pendingEvents = p.pendingEvents.filter(item => item.kind !== MODE_CHANGED);
       }
       return out;
     } catch (error) { await block(p, error); throw error; }
