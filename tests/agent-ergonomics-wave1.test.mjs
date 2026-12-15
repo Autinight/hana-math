@@ -622,16 +622,22 @@ test('Wave 1C: crash-safe idempotency for branch/task/paper/proposal AND SIGKILL
   const launchedRunId = [...f.jobs.keys()][0];
   assert.ok(launchedRunId, 'Live worker run must exist in Host runtime');
 
-  // Confirm task.activeWorkerRun is STILL null (crash happened BEFORE attachWorkerRun!)
+  // The public view uses the project receipt even before the task file is repaired.
   const taskBeforeRestart = await f.service.refinement({
     action: 'task_get',
     projectId: pid,
     taskId: crashTask.taskId,
   }, origin);
-  assert.equal(taskBeforeRestart.task.activeWorkerRun ?? null, null, 'activeWorkerRun must still be absent right after crash window');
+  const stored = await f.service.proofRefinement.getTask({ projectId: pid, taskId: crashTask.taskId });
+  assert.equal(stored.task.activeWorkerRun ?? null, null, 'the crash preceded persistent attachment');
+  assert.deepEqual(taskBeforeRestart.task.activeWorkerRuns.map(r => r.runId), [launchedRunId]);
 
-  // Simulate FULL process restart: dispose old ProjectService and open a brand new instance against the same dataDir!
+  // SIGKILL cannot send dispose's graceful stop to the surviving Host worker.
+  const stopWorker = f.research.stopProjectWorker;
+  f.research.stopProjectWorker = f.research.projectWorkerStatus;
   await f.service.dispose();
+  f.research.stopProjectWorker = stopWorker;
+  assert.equal(f.jobs.get(launchedRunId).state, 'running');
   delete f.behavior.onAfterRefinementWorkerLaunch;
   await f.open();
 
@@ -1032,6 +1038,8 @@ test('QA Retest B2: run ownership never mis-binds an unrelated normal run-2, and
   const recovered = await f.service.refinement(refArgs, b2RefinerCtx);
   assert.equal(recovered.run.runId, run1Id, `Must recover original ${run1Id}, NEVER mis-bind unrelated ${normalRun2.runId}`);
   assert.equal(recovered.recoveredFromCrash, true);
+  const replayedTask = await f.service.proofRefinement.getTask({ projectId: pid, taskId: task.taskId });
+  assert.deepEqual(replayedTask.task.activeWorkerRuns, [], 'A settled historical run must not be reattached');
   assert.equal(f.calls.starts.length, 2, 'Total worker launches must remain 2 (run-1 + normal run-2)');
 
   // B2b: Earlier SIGKILL windows for branch / task / paper -> 0 duplicates!

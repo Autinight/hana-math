@@ -40,6 +40,12 @@ Hana Math 明确区分三类生命周期与存储边界各不相同的资产：
 
   > **硬约束**：① 任何合法有效 Artifact 均须经用户显式确认（绝不因首次提取而静默覆盖 `setCanonical: false`）才可指向 `Canonical Pointer`；② `independent_result` 无论是否设为 `Canonical`，均**严禁**修改原 Goal 状态，且必须如实标记 `coversOriginalGoal: false`；③ `goal_proof` 仍须具备可追溯的目标覆盖证据才可标记 `coversOriginalGoal: true`；④ 原 Goal 处于 `active` 时可保存计划，创建执行分支与实际运行仍须等主线暂停或结束且 Worker 已结清。
 
+### 精炼启动与 Worker 配额
+
+`started` 表示宿主确认接收了对应 Refiner 会话的启动消息。创建分支、任务和会话是准备步骤。普通启动、计划启动和论文提案使用相同的投递判定：明确拒收可凭原操作标识向原会话重试；回执未知时保留已有任务，先核对投递结果，重放请求不会自动再发。受理不代表数学任务已完成。旧版的普通启动记录即使写着 `started`，在缺少投递回执时也只能确认任务已创建，按投递未知处理。
+
+`taskBudget.maxWorkers` 是单个精炼任务的同时运行上限，范围 1 至 4，默认 2。它和项目的可派工名单、项目内同时活跃的精炼任务数分别计量。`task_get` 的 `task.activeWorkerRuns` 列出运行身份；启动结果尚未确认且没有 `runId` 的槽位列入 `task.pendingWorkerIds`，也占用名额。多名 Worker 并行时，`stop_worker` 用 `runId` 选定要停止的运行。原运行结清后，其他可用 Worker 可以接替。
+
 ### 提前准备独立成果的精炼计划
 
 外部助手通过 `math_proof_refinement` 操作。`plan_save` 指定 `projectId`、`baseArtifactId`、`name`、`objective`、`type`，可同时指定 `contentHash`、任务说明、约束和预算。服务将有效的 `independent_result` 与项目代际、成果族当前版本和原文哈希绑定，返回稳定的 `planId`。同一输入重复保存得到同一计划。`plan_get` 查看计划，不改变原 Goal。

@@ -202,6 +202,7 @@ export async function createRefinerSession(sdk, {
   baseArtifactId = null,
   cwd,
   selection = null,
+  create = options => sdk.sessions.create(options),
 } = {}) {
   check(cleanText(projectId, 128), 'REFINER_INVALID_INPUT', 'projectId is required');
   check(cleanText(branchId, 128), 'REFINER_INVALID_INPUT', 'branchId is required');
@@ -230,7 +231,7 @@ export async function createRefinerSession(sdk, {
     ? roleSelection.thinkingLevel.trim()
     : null;
 
-  const created = await sdk.sessions.create({
+  const created = await create({
     agentId: roleSelection.agentId,
     cwd,
     namespace: 'home',
@@ -287,6 +288,52 @@ export async function createRefinerSession(sdk, {
     toolSelection,
     createdAt: Date.now(),
   };
+}
+
+export function refinementDelivery(sent, session) {
+  if (sent?.sessionPath !== session.sessionPath || (sent.sessionId !== undefined && sent.sessionId !== session.sessionId)
+    || (sent.sessionRef !== undefined && (sent.sessionRef?.sessionId !== session.sessionId || sent.sessionRef.sessionPath !== session.sessionPath))) return 'unconfirmed';
+  if (sent.accepted === false) return 'rejected';
+  return sent.accepted === true && sent.ok !== false && !sent.error ? 'accepted' : 'unconfirmed';
+}
+
+export function kickoffError({ projectId, taskId }, { rejected = false, retry = null } = {}) {
+  const code = rejected ? 'REFINEMENT_KICKOFF_REJECTED' : 'REFINEMENT_KICKOFF_UNCONFIRMED';
+  const reason = rejected ? 'Refiner rejected the kickoff.' : 'Refiner kickoff was not confirmed.';
+  const next = retry || 'Check task_get and the bound Refiner session. Do not resend or create another task.';
+  return Object.assign(fail(code, `Task ${taskId}: ${reason} ${next}`), { details: { projectId, taskId } });
+}
+
+/** Only a refusal for this exact send permits the store to clear its pre-send intent. */
+export async function deliverRefinerKickoff(sdk, session, message, { idempotency, scope, key, bounded, checkpoint }) {
+  const { branchId, taskId, sessionId, sessionPath } = session;
+  let delivery;
+  try {
+    const receipt = await idempotency.execute({
+      scope, key, payload: { branchId, taskId, sessionId, sessionPath },
+      reconcile: async () => {
+        check(delivery === 'rejected', 'IDEMPOTENCY_IN_PROGRESS');
+        return null;
+      },
+      run: async () => {
+        delivery = 'unconfirmed';
+        delivery = refinementDelivery(await bounded(sendToRefiner(sdk, session, message)), session);
+        check(delivery === 'accepted', 'REFINEMENT_KICKOFF_UNCONFIRMED');
+        return { accepted: true };
+      },
+    });
+    if (receipt.accepted === true) return receipt;
+  } catch (err) {
+    if (delivery === 'rejected') {
+      const retry = checkpoint ? 'Retry authorize_proposal with the same IDs to resume the existing task.'
+        : key ? 'Retry with the same request and idempotency key to resume the existing task.' : null;
+      throw kickoffError(session, { rejected: true, retry });
+    }
+    // A different stored delivery target cannot confirm this kickoff either.
+    if (!delivery && !['IDEMPOTENCY_IN_PROGRESS', 'IDEMPOTENCY_KEY_CONFLICT'].includes(err?.code)) throw err;
+  }
+  await checkpoint?.('kickoff_unconfirmed');
+  throw kickoffError(session);
 }
 
 /** Deliver a kickoff, worker-wakeup, or continue turn to an existing refiner session. */

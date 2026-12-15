@@ -127,6 +127,12 @@ function normalizeMethodList(raw, fieldName) {
   return out;
 }
 
+export function setRefinementWorkerRuns(task, runs) {
+  task.activeWorkerRuns = runs;
+  // Legacy readers can only represent exactly one active run.
+  task.activeWorkerRun = runs.length === 1 ? runs[0] : null;
+}
+
 function normalizeBudget(raw) {
   if (raw === undefined || raw === null) {
     return { maxRounds: 6, maxWorkers: 2, maxFacts: null, timeoutSeconds: 900 };
@@ -663,12 +669,22 @@ export function createProofRefinementService({
     await atomicWriteJson(branchPath(projectId, branch.branchId), rootDir, branch);
   }
 
+  function releaseWorkerRun(task, runId, workerId) {
+    if (!runId) return;
+    setRefinementWorkerRuns(task, task.activeWorkerRuns.filter(run => run.runId !== runId || (workerId && run.workerId !== workerId)));
+  }
+
   async function readTask(projectId, taskId) {
     check(typeof taskId === 'string' && TASK_ID_RE.test(taskId),
       'REFINEMENT_INVALID_INPUT', 'Invalid taskId');
     try {
       const rec = await safeReadJson(taskPath(projectId, taskId), rootDir);
-      return loadRefinementTask(rec, { projectId, taskId });
+      const task = loadRefinementTask(rec, { projectId, taskId });
+      const runs = task.activeWorkerRuns ?? (task.activeWorkerRun ? [task.activeWorkerRun] : []);
+      check(Array.isArray(runs) && runs.every(r => typeof r?.runId === 'string' && typeof r.workerId === 'string'),
+        'REFINEMENT_INVALID_RECORD', 'Invalid task worker runs');
+      setRefinementWorkerRuns(task, runs);
+      return task;
     } catch (err) {
       if (err?.code === 'ENOENT') throw fail('REFINEMENT_TASK_NOT_FOUND', `Task ${taskId} not found`);
       throw err;
@@ -1304,6 +1320,8 @@ export function createProofRefinementService({
           },
           result: null,
           handoff: null,
+          activeWorkerRuns: [],
+          activeWorkerRun: null,
           createdAt: now,
           updatedAt: now,
           createdBy,
@@ -1730,7 +1748,11 @@ export function createProofRefinementService({
     return withProjectLock(projectId, async () => {
       assertOpen();
       const task = await readTask(projectId, taskId);
-      task.activeWorkerRun = { workerId: workerId.trim(), runId: runId.trim(), startedAt: new Date().toISOString() };
+      const ref = { workerId: workerId.trim(), runId: runId.trim() };
+      const existing = task.activeWorkerRuns.find(run => run.runId === ref.runId);
+      check(!existing || existing.workerId === ref.workerId, 'REFINEMENT_WORKER_MISMATCH');
+      if (existing || task.lastWorkerExit?.runId === ref.runId) return { task: structuredClone(task) };
+      setRefinementWorkerRuns(task, [...task.activeWorkerRuns, { ...ref, startedAt: new Date().toISOString() }]);
       task.metrics.workerRuns = (task.metrics.workerRuns || 0) + 1;
       await saveTask(projectId, task);
       return { task: structuredClone(task) };
@@ -1738,7 +1760,7 @@ export function createProofRefinementService({
   }
 
   /** Record a Worker handoff on a Refinement Task without touching the original Goal. */
-  async function recordTaskHandoff({ projectId: rawProjectId, taskId, handoff } = {}) {
+  async function recordTaskHandoff({ projectId: rawProjectId, taskId, handoff, settled = false } = {}) {
     assertOpen();
     const projectId = contextId(rawProjectId);
     await assertProjectNotSuperseded(projectId);
@@ -1758,9 +1780,7 @@ export function createProofRefinementService({
         at: new Date().toISOString(),
       };
       if (summary) task.handoff = summary;
-      if (task.activeWorkerRun && handoff.runId && task.activeWorkerRun.runId === handoff.runId) {
-        task.activeWorkerRun = null;
-      }
+      if (settled) releaseWorkerRun(task, handoff.runId, handoff.workerId);
       await saveTask(projectId, task);
       return { task: structuredClone(task) };
     });
@@ -1780,9 +1800,7 @@ export function createProofRefinementService({
         workerId: typeof workerId === 'string' ? workerId : null,
         at: new Date().toISOString(),
       };
-      if (task.activeWorkerRun && (!runId || task.activeWorkerRun.runId === runId)) {
-        task.activeWorkerRun = null;
-      }
+      releaseWorkerRun(task, runId, workerId);
       await saveTask(projectId, task);
       return { task: structuredClone(task) };
     });

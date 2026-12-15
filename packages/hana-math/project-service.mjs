@@ -6,7 +6,7 @@ import * as fsPromises from 'node:fs/promises';
 import path from 'node:path';
 import { isDeepStrictEqual, types } from 'node:util';
 import { createContextStore, contextId } from './context-service.mjs';
-import { createProjectCoreAccess, normalizeProjectCoreArguments, projectCoreManagedIpcRefusal, releaseValidatedProjectRead, acceptDashboardViewRead, acceptDashboardViewBusy, acceptDashboardViewGraphFallback, takeDeliveredDashboardExchange, recycleSettledProjectRead, PROJECT_CORE_STATE_PERSISTED } from './project-core-access.mjs';
+import { createProjectCoreAccess, normalizeProjectCoreArguments, projectFinalizeFactArguments, projectCoreManagedIpcRefusal, releaseValidatedProjectRead, acceptDashboardViewRead, acceptDashboardViewBusy, acceptDashboardViewGraphFallback, takeDeliveredDashboardExchange, recycleSettledProjectRead, PROJECT_CORE_STATE_PERSISTED } from './project-core-access.mjs';
 import { offerReadDelivery } from './runtime/settled-read-delivery.mjs';
 import { decodeSnapshot } from './ui/dashboard/snapshot.mjs';
 import { liveStamp, sameLiveStamp } from './ui/dashboard/live-protocol.mjs';
@@ -22,7 +22,8 @@ import { MAX_TIMER_SECONDS, normalizeResearchWorkerPolicy, RESEARCH_WORKER_POLIC
 import { NATIVE_LITERATURE_GUIDANCE } from './native-literature.mjs';
 import { managedExplorationGuidance } from './native-exploration.mjs';
 import { EXPLORE_TOOL, EXPLORE_APP_READ_TOOLS, EXPLORE_CORE_READ_OPS, EXPLORE_SUBGOAL_READ_ACTIONS, createExplorerService } from './explorer-service.mjs';
-import { REFINER_ROLE, REFINER_READ_TOOLS, createRefinerSession, writeRefinerBrief, sendToRefiner } from './refiner-session.mjs';
+import { REFINER_ROLE, REFINER_READ_TOOLS, createRefinerSession, writeRefinerBrief, sendToRefiner,
+  refinementDelivery, deliverRefinerKickoff, kickoffError } from './refiner-session.mjs';
 import { createResearchSessions } from './research-sessions.mjs';
 import { verificationReadBudget } from './verification-read-audit.mjs';
 import { factPageOptions, validateFactPage, FACT_PAGE_GUIDANCE, isCanonicalFact, factGetRequest, factGetResult } from './fact-page.mjs';
@@ -81,7 +82,7 @@ import {
   formatSubgoalReviewSummary, formatAssignSubgoalAdvisory,
 } from './subgoal-telemetry.mjs';
 import { createProofArtifactService } from './proof-artifact-service.mjs';
-import { createProofRefinementService } from './proof-refinement-service.mjs';
+import { createProofRefinementService, setRefinementWorkerRuns } from './proof-refinement-service.mjs';
 
 // One queue per App data directory, shared by profile updates and creation snapshots.
 const operatorQueues = new Map();
@@ -2633,8 +2634,7 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
       factIds = [...new Set(args.factIds)];
     }
     const p = get(projectId);
-    const creator = async () => { check(get(projectId) === p, 'PROJECT_NOT_FOUND'); check(await authorize(p, ctx) === 'creator', 'PROJECT_FINALIZE_DENIED'); };
-    await creator();
+    check(await authorize(p, ctx) === 'creator', 'PROJECT_FINALIZE_DENIED');
     if (!factIds) {
       // Suggestion only: no record is written. One restart on observation drift.
       let suggested;
@@ -2644,25 +2644,21 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
     }
     const finalizedBy = await callerLabel(sdk, ctx);
     assertNotSuperseded(p);
-    let factDigests, batchGuard;
-    if (factIds.length === 1) {
-      const [factId] = factIds;
-      const { fact } = await result({ projectId, factId }, ctx);
-      factDigests = { [factId]: createHash('sha256').update(Buffer.from(fact.markdown, 'utf8')).digest('hex') };
-      await creator(); live(p);
-    } else {
-      batchGuard = paperCreatorGuard(p, ctx, 'PROJECT_FINALIZE_CHANGED');
-      const admission = Object.freeze({ requiredActor: 'creator', guard: batchGuard });
-      const value = await queueCore(p, PROJECT_FACT_DIGEST_BATCH, projectFactDigestBatchArguments(projectId, factIds), ctx, false, null, admission);
-      factDigests = value.factDigests;
-    }
+    const guard = paperCreatorGuard(p, ctx, 'PROJECT_FINALIZE_CHANGED');
+    const admission = Object.freeze({ requiredActor: 'creator', guard });
+    const single = factIds.length === 1;
+    const input = single ? projectFinalizeFactArguments(factIds[0]) : projectFactDigestBatchArguments(projectId, factIds);
+    const value = await queueCore(p, single ? 'fact_get' : PROJECT_FACT_DIGEST_BATCH, input, ctx, false, null, admission);
+    let factDigests;
+    if (single) {
+      const { fact } = validatedRead(p, value, factIds[0], input, false);
+      factDigests = { [fact.fact_id]: createHash('sha256').update(fact.markdown, 'utf8').digest('hex') };
+    } else factDigests = value.factDigests;
     const record = { schemaVersion: 1, projectId, paperId, factIds, factDigests, finalizedBy, at: Date.now() };
     const packet = json(record);
     const writing = targetExclusive(p, async () => {
-      if (batchGuard) {
-        check(await authorize(p, ctx, false, batchGuard, { readOnly: true }) === 'creator', 'PROJECT_FINALIZE_DENIED');
-        batchGuard();
-      } else live(p);
+      check(await authorize(p, ctx, false, guard, { readOnly: true }) === 'creator', 'PROJECT_FINALIZE_DENIED');
+      guard();
       await store.write(location(p, `targets/${paperId}.json`), packet, true);
       p.targets.set(paperId, { ...copy(record), valid: true });
     });
@@ -4906,12 +4902,6 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
         return candidate.read(selection, internal, endedAt);
       } };
   }});
-  function refinementDelivery(sent, session) {
-    if (sent?.sessionPath !== session.sessionPath || (sent.sessionId !== undefined && sent.sessionId !== session.sessionId)
-      || (sent.sessionRef !== undefined && (sent.sessionRef?.sessionId !== session.sessionId || sent.sessionRef.sessionPath !== session.sessionPath))) return 'unknown';
-    if (sent.accepted === false) return 'rejected';
-    return sent.accepted === true && sent.ok !== false && !sent.error ? 'accepted' : 'unknown';
-  }
 
   async function wakeRefinementOrchestrator(projectId, branchId, message) {
     try {
@@ -4928,6 +4918,52 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
     }
   }
 
+  function ownsRefinement(owner, task) {
+    return owner?.kind === 'refinement' && owner.taskId === task.taskId && owner.branchId === task.branchId;
+  }
+
+  function pendingRefinement(start, task) {
+    return !start.runId && ['pending', 'unknown'].includes(start.state) && ownsRefinement(start.ownership, task);
+  }
+
+  async function refinementRunStatus(p, worker, runId, { readOnly = false } = {}) {
+    const projectId = p.meta.projectId;
+    try {
+      if (!readOnly && deferHistoricalWork && workerRunsStartedHere.get(worker) !== runId && research.prepareProjectWorkerHistory) {
+        await bounded(research.prepareProjectWorkerHistory({ projectId, workerId: worker.workerId, runId }, () => {
+          live(p); check(worker.runs.includes(runId), 'PROJECT_WORKER_MISMATCH');
+        }));
+      }
+      return jobStatus(p, worker, await bounded(research.projectWorkerStatus(projectId, runId)), runId);
+    } catch { return null; } // Unavailable or mismatched receipts cannot release capacity.
+  }
+
+  async function refinementWorkerActivity(p, task, { readOnly = false } = {}) {
+    const workers = workersOf(p.meta);
+    const refs = new Map(task.activeWorkerRuns.map(run => [run.runId, run]));
+    const pending = [];
+    // The latest ownership receipt also covers a crash before task attachment
+    // or an older task file that recorded only the last worker.
+    for (const worker of workers) {
+      if (pendingRefinement(worker.start, task)) {
+        pending.push(worker.workerId);
+        continue; // lastRun refers to the already-settled predecessor, not this start.
+      }
+      const runId = worker.start.runId ?? worker.lastRun;
+      if (runId && worker.start.state !== 'settled' && ownsRefinement(worker.runOwnership?.[runId], task) && !refs.has(runId)) {
+        refs.set(runId, { workerId: worker.workerId, runId });
+      }
+    }
+    const active = [], settled = [];
+    for (const run of refs.values()) {
+      const worker = workers.find(w => w.workerId === run.workerId);
+      const status = worker?.runs.includes(run.runId) && await refinementRunStatus(p, worker, run.runId, { readOnly });
+      if (!status || jobUnsettled(status)) active.push(run);
+      else if (task.activeWorkerRuns.includes(run)) settled.push({ ...run, state: status.state });
+    }
+    return { active, pending, settled };
+  }
+
   async function handleRefinementWorkerEvent(event) {
     if (!event?.projectId || !event?.refinementBranchId) return;
     if (event.kind === 'fact_accepted' && event.factId) {
@@ -4938,7 +4974,10 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
         factId: event.factId,
       });
     } else if (event.kind === 'worker_handoff' && event.refinementTaskId) {
+      const p = get(event.projectId);
+      const status = await refinementRunStatus(p, workerFor(p, event), event.runId);
       await proofRefinement.recordTaskHandoff({
+        settled: status !== null && !jobUnsettled(status),
         projectId: event.projectId,
         taskId: event.refinementTaskId,
         handoff: {
@@ -5864,6 +5903,16 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
     }
     return result;
   }
+  async function refinerSelection() {
+    const selection = typeof profiles?.ensureRefinerProfile === 'function'
+      ? await profiles.ensureRefinerProfile()
+      : await profiles.getRoleModel(REFINER_ROLE);
+    check(object(selection) && typeof selection.agentId === 'string' && selection.agentId.length > 0
+      && object(selection.model) && typeof selection.model.provider === 'string' && typeof selection.model.id === 'string',
+    'REFINER_MODEL_REQUIRED');
+    return selection;
+  }
+
   async function startRefinement(input, ctx, plan = null) {
     openForBusiness();
     check(object(input), 'PROJECT_INVALID_INPUT');
@@ -5903,12 +5952,7 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
       baseline = await proofArtifacts.get({ projectId, artifactId: input.baseArtifactId, refreshValidity: true });
       check(baseline?.artifact?.currentValidity?.status === 'valid', 'REFINEMENT_BASELINE_INVALID');
     }
-    const selection = typeof profiles?.ensureRefinerProfile === 'function'
-      ? await profiles.ensureRefinerProfile()
-      : await profiles.getRoleModel(REFINER_ROLE);
-    check(object(selection) && typeof selection.agentId === 'string' && selection.agentId.length > 0
-      && object(selection.model) && typeof selection.model.provider === 'string' && typeof selection.model.id === 'string',
-    'REFINER_MODEL_REQUIRED');
+    const selection = await refinerSelection();
 
     if (input.baseArtifactId === null) {
       unchanged(); await requireIdleWorkers(p, unchanged); unchanged();
@@ -5919,7 +5963,9 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
       check(baseline?.artifact?.currentValidity?.status === 'valid', 'REFINEMENT_BASELINE_INVALID');
     }
     const baseArtifactId = baseline.artifact.artifactId;
-    return await idempotency.execute({
+    const kickoffScope = `refinement:kickoff:${projectId}`;
+    let taskCommitted = false;
+    const started = await idempotency.execute({
       scope: `refinement:start:${projectId}`,
       key: idempotencyKey,
       payload: {
@@ -5933,29 +5979,10 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
         taskBudget,
       },
       reconcile: async () => {
-        if (!idempotencyKey) return null;
-        const listed = await proofRefinement.listBranches({ projectId });
-        const match = (listed?.branches || []).find((b) => b.baseArtifactId === baseArtifactId && b.name === branchName && b.refinerSessionId);
-        if (!match) return null;
-        const fullBranch = await proofRefinement.getBranch({ projectId, branchId: match.branchId });
-        if (fullBranch?.branch?.idempotencyKey !== branchKey || !fullBranch.branch.leadSession?.sessionId) return null;
-        const taskId = fullBranch.branch.taskIds?.[0] ?? null;
-        const fullTask = taskId ? await proofRefinement.getTask({ projectId, taskId }).catch(() => null) : null;
-        registerRefinerSession(projectId, match.branchId, fullBranch.branch.leadSession);
-        return {
-          projectId,
-          baseArtifactId,
-          branchId: match.branchId,
-          taskId,
-          orchestratorRole: 'refiner',
-          refinerSessionId: fullBranch.branch.leadSession.sessionId,
-          refinerSessionPath: fullBranch.branch.leadSession.sessionPath,
-          refinerTitle: fullBranch.branch.leadSession.title || null,
-          status: 'started',
-          branch: fullBranch.branch,
-          task: fullTask?.task || null,
-          originalGoalUntouched: true,
-        };
+        // Keep this request pinned on failure. A later invocation replays the keyed
+        // steps below; only the kickoff receipt can settle an interrupted start.
+        check(!taskCommitted, 'IDEMPOTENCY_IN_PROGRESS');
+        return null;
       },
       run: async () => {
         const createdBy = await callerLabel(sdk, ctx);
@@ -5989,60 +6016,21 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
           if (!plan) await proofRefinement.rollbackEmptyBranch({ projectId, branchId }).catch(() => {});
           throw err;
         }
-        const taskId = taskRes.task.taskId;
-        const cwd = path.join(dataDir, 'proof-refinement', projectId, 'workspaces', branchId);
-        await writeRefinerBrief(cwd, {
-          projectId,
-          branchId,
-          taskId,
-          baseArtifactId,
-          artifactKind: baseline.artifact.artifactKind,
-          baseVersion: baseline.artifact.displayVersion,
-          baseRootFactIds: baseline.artifact.rootFactIds,
-          branchName,
-          objective,
-          workerTask,
-          targetFactIds: taskRes.task.scope?.targetFactIds,
-          forbiddenFactIds: taskRes.task.scope?.forbidFactIds,
-        });
-        if (plan) unchanged();
-        const leadSession = await createRefinerSession(sdk, {
-          profiles,
-          projectId,
-          branchId,
-          taskId,
-          branchName,
-          objective,
-          baseArtifactId,
-          cwd,
-          selection,
-        });
-        const boundBranch = await proofRefinement.bindLeadSession({ projectId, branchId, leadSession });
-        registerRefinerSession(projectId, branchId, leadSession);
-        const kickoff = [
-          `Start proof refinement for project \`${projectId}\`, branch \`${branchId}\`, task \`${taskId}\`.`,
-          `Baseline artifact: \`${baseArtifactId}\` (${baseline.artifact.artifactKind}, ${baseline.artifact.displayVersion}).`,
-          `Objective: ${objective}`,
-          ...(workerTask ? [`Confirmed plan: ${workerTask}`] : []),
-          'Read `./REFINEMENT_BRIEF.md` and `math_proof_refinement({action:"context_layer", projectId, branchId, layer:"L0"})`, then dispatch closure-isolated proof workers via `math_proof_refinement({action:"run_worker", ...})` and end your turn to await automatic worker wakeup.',
-        ].join('\n');
-        await sendToRefiner(sdk, leadSession, kickoff);
-        return {
-          projectId,
-          baseArtifactId,
-          branchId,
-          taskId,
-          orchestratorRole: 'refiner',
-          refinerSessionId: leadSession.sessionId,
-          refinerSessionPath: leadSession.sessionPath,
-          refinerTitle: leadSession.title || null,
-          status: 'started',
-          branch: boundBranch.branch,
-          task: taskRes.task,
-          originalGoalUntouched: true,
-        };
+        taskCommitted = true;
+        const { taskId } = taskRes.task;
+        // Creation receipts are snapshots from before the session was bound.
+        const { branch } = branchRes.idempotentReplay ? await proofRefinement.getBranch({ projectId, branchId }) : branchRes;
+        const { task } = taskRes.idempotentReplay ? await proofRefinement.getTask({ projectId, taskId }) : taskRes;
+        return launchRefiner({ projectId, baseline, branch, task, branchName, objective, workerTask, selection,
+          key: idempotencyKey, kickoffScope, beforeCreate: unchanged });
       },
     });
+    // Older versions cached 'started' for both accepted and rejected sends.
+    if (started.idempotentReplay) {
+      const delivery = await idempotency.readIntent(kickoffScope, idempotencyKey);
+      if (delivery?.status !== 'completed' || delivery.result?.accepted !== true) throw kickoffError(started);
+    }
+    return started;
   }
 
   /** Trusted internal entry for Paper Studio `authorize_proposal`: creates branch+task and summons Refiner immediately. */
@@ -6066,25 +6054,36 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
 
     const baseline = await proofArtifacts.get({ projectId, artifactId: baseArtifactId, refreshValidity: true });
     check(baseline?.artifact?.currentValidity?.status === 'valid', 'REFINEMENT_BASELINE_INVALID');
-    const selection = typeof profiles?.ensureRefinerProfile === 'function'
-      ? await profiles.ensureRefinerProfile()
-      : await profiles.getRoleModel(REFINER_ROLE);
-    check(object(selection) && typeof selection.agentId === 'string' && selection.agentId.length > 0
-      && object(selection.model) && typeof selection.model.provider === 'string' && typeof selection.model.id === 'string',
-    'REFINER_MODEL_REQUIRED');
-
+    const selection = await refinerSelection();
     const { branch, task } = await input.ensureTask(proofRefinement);
+    return launchRefiner({ projectId, baseline, branch, task, branchName, objective, workerTask, selection,
+      key, kickoffScope: `refinement:paper-kickoff:${projectId}`, checkpoint: input.checkpoint });
+  }
+
+  async function launchRefiner({ projectId, baseline, branch, task, branchName, objective, workerTask, selection,
+    key, kickoffScope, checkpoint, beforeCreate }) {
+    const { artifactId: baseArtifactId } = baseline.artifact;
     const { branchId } = branch;
     const { taskId } = task;
     const cwd = path.join(dataDir, 'proof-refinement', projectId, 'workspaces', branchId);
-    const kickoffScope = `refinement:paper-kickoff:${projectId}`;
-    let boundBranch = branch;
+    const sessionScope = checkpoint ? `refinement:paper-session:${projectId}` : `refinement:session:${projectId}`;
+    const kickoffIntent = key && await idempotency.readIntent(kickoffScope, key);
     let { leadSession } = branch;
-    if (!leadSession || !await idempotency.readIntent(kickoffScope, key)) {
+    check(branch.baseArtifactId === baseArtifactId && task.branchId === branchId && task.baseArtifactId === baseArtifactId
+      && (!key || (branch.idempotencyKey === `${key}:branch` && task.idempotencyKey === `${key}:task`)),
+    'IDEMPOTENCY_KEY_CONFLICT');
+    if (!kickoffIntent) {
+      if (leadSession) {
+        // A pre-upgrade binding with no journal cannot prove the message was never sent.
+        const saved = await idempotency.readIntent(sessionScope, key);
+        if (saved?.status !== 'completed' || !saved.result?.sessionId || saved.result.sessionId !== leadSession.sessionId
+          || (saved.result.sessionPath && saved.result.sessionPath !== leadSession.sessionPath)) throw kickoffError(task);
+      }
       check(branch.status === 'open' && task.status === 'ready', 'REFINEMENT_INVALID_TRANSITION');
       check(!branch.errorFreeze?.frozen, 'REFINEMENT_FROZEN_ORIGINAL_ERROR');
     }
     if (!leadSession) {
+      if (kickoffIntent) throw kickoffError(task);
       await writeRefinerBrief(cwd, {
         projectId, branchId, taskId, baseArtifactId, branchName, objective, workerTask,
         artifactKind: baseline.artifact.artifactKind,
@@ -6093,8 +6092,9 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
         targetFactIds: task.scope?.targetFactIds,
         forbiddenFactIds: task.scope?.forbidFactIds,
       });
+      beforeCreate?.();
       const create = options => idempotency.execute({
-        scope: `refinement:paper-session:${projectId}`, key, payload: options,
+        scope: sessionScope, key, payload: options,
         reconcile: async () => {
           const matches = (await ownSessions()).filter(s => s.kind === options.kind || s.cwd === cwd);
           if (!matches.length) return null;
@@ -6111,53 +6111,33 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
           return { sessionId, sessionPath: created.sessionPath || created.path || created.sessionRef?.sessionPath };
         },
       });
-      leadSession = await createRefinerSession({ ...sdk, sessions: { ...sdk.sessions, create } }, {
-        profiles, projectId, branchId, taskId, branchName, objective, baseArtifactId, cwd, selection,
+      leadSession = await createRefinerSession(sdk, {
+        profiles, projectId, branchId, taskId, branchName, objective, baseArtifactId, cwd, selection, create,
       });
-      boundBranch = (await proofRefinement.bindLeadSession({ projectId, branchId, leadSession })).branch;
     }
-    check(leadSession.projectId === projectId && leadSession.branchId === branchId && leadSession.taskId === taskId
+    check(leadSession.sessionId && leadSession.sessionPath && leadSession.projectId === projectId
+      && leadSession.branchId === branchId && leadSession.taskId === taskId
       && leadSession.baseArtifactId === baseArtifactId && leadSession.cwd === cwd && leadSession.role === REFINER_ROLE,
     'REFINEMENT_SESSION_UNCONFIRMED');
+    if (!kickoffIntent) {
+      beforeCreate?.();
+      // Also repair an interruption between the branch write and its index update.
+      branch = (await proofRefinement.bindLeadSession({ projectId, branchId, leadSession })).branch;
+    }
     registerRefinerSession(projectId, branchId, leadSession);
-    await input.checkpoint('session_bound', {
+    await checkpoint?.('session_bound', {
       refinerSessionId: leadSession.sessionId, refinerSessionPath: leadSession.sessionPath, refinerTitle: leadSession.title || null,
     });
     const kickoff = [
-      `Start proof refinement from an authorized Paper Studio proposal for project \`${projectId}\`, branch \`${branchId}\`, task \`${taskId}\`.`,
+      `Start proof refinement${checkpoint ? ' from an authorized Paper Studio proposal' : ''} for project \`${projectId}\`, branch \`${branchId}\`, task \`${taskId}\`.`,
       `Baseline artifact: \`${baseArtifactId}\` (${baseline.artifact.artifactKind}, ${baseline.artifact.displayVersion}).`,
       `Objective: ${objective}`,
-      ...(workerTask ? [`Confirmed route: ${workerTask}`] : []),
+      ...(workerTask ? [`Confirmed ${checkpoint ? 'route' : 'plan'}: ${workerTask}`] : []),
       'Read `./REFINEMENT_BRIEF.md` and `math_proof_refinement({action:"context_layer", projectId, branchId, layer:"L0"})`, then dispatch closure-isolated proof workers via `math_proof_refinement({action:"run_worker", ...})` and end your turn to await automatic worker wakeup.',
     ].join('\n');
-    let delivery = 'not-attempted';
-    try {
-      await idempotency.execute({
-        scope: kickoffScope, key,
-        payload: { branchId, taskId, sessionId: leadSession.sessionId, sessionPath: leadSession.sessionPath },
-        reconcile: async () => {
-          // Only an explicit refusal for this attempt proves that no message was delivered.
-          check(delivery === 'rejected', 'IDEMPOTENCY_IN_PROGRESS');
-          return null;
-        },
-        run: async () => {
-          delivery = 'unknown';
-          const sent = await bounded(sendToRefiner(sdk, leadSession, kickoff));
-          delivery = refinementDelivery(sent, leadSession);
-          if (delivery === 'rejected') throw Object.assign(failure('REFINEMENT_KICKOFF_REJECTED'), {
-            message: 'Refiner rejected the message. Retry authorize_proposal with the same IDs to resume the existing task.',
-          });
-          check(delivery === 'accepted', 'REFINEMENT_KICKOFF_UNCONFIRMED');
-          return { accepted: true };
-        },
-      });
-    } catch (err) {
-      if (delivery === 'rejected' || (delivery === 'not-attempted' && err?.code !== 'IDEMPOTENCY_IN_PROGRESS')) throw err;
-      await input.checkpoint('kickoff_unconfirmed');
-      throw Object.assign(failure('REFINEMENT_KICKOFF_UNCONFIRMED'), {
-        message: `Task ${taskId} is authorized. Check the bound Refiner before explicitly continuing the existing task. Do not create another task.`,
-      });
-    }
+    const receipt = await deliverRefinerKickoff(sdk, leadSession, kickoff, {
+      idempotency, scope: kickoffScope, key, bounded, checkpoint,
+    });
     return {
       projectId,
       baseArtifactId,
@@ -6168,7 +6148,8 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
       refinerSessionPath: leadSession.sessionPath,
       refinerTitle: leadSession.title || null,
       status: 'started',
-      branch: boundBranch,
+      ...(!checkpoint && receipt.idempotentReplay ? { idempotentReplay: true, recoveredFromCrash: true } : {}),
+      branch,
       task,
       originalGoalUntouched: true,
     };
@@ -6362,6 +6343,10 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
       if (actorRole === 'refiner') {
         check(taskRes.task.branchId === boundBranchId, 'REFINEMENT_BRANCH_SCOPE_DENIED');
       }
+      // Project the same occupancy used for admission, without writing task state.
+      const { active, pending } = await refinementWorkerActivity(p, taskRes.task, { readOnly: true });
+      setRefinementWorkerRuns(taskRes.task, active);
+      if (pending.length) taskRes.task.pendingWorkerIds = pending;
       return taskRes;
     }
     if (action === 'task_transition') {
@@ -6409,7 +6394,7 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
       check(liveState.state !== 'active', 'REFINEMENT_PROJECT_GOAL_ACTIVE');
       // A2 fix: DO NOT transition task to 'running' before historical/worker admission checks pass!
       // Otherwise a rejected launch (e.g. PROJECT_HISTORY_UNCONFIRMED / PROJECT_WORKER_UNSETTLED)
-      // leaves a phantom running task with activeWorkerRun: null occupying the concurrency slot.
+      // leaves a phantom running task without any worker occupying the concurrency slot.
       // Allow launching from 'review_ready' too so Refiner can seamlessly iterate on user feedback.
       check(['ready', 'paused', 'running', 'review_ready'].includes(taskInfo.task.status), 'REFINEMENT_INVALID_TRANSITION');
       const worker = workerFor(p, { workerId: args.workerId });
@@ -6477,34 +6462,21 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
           priorRunIds: Array.isArray(worker.runs) ? [...worker.runs] : [],
         },
         reconcile: async (intent) => {
-          // activeWorkerRun has no idempotency key. Only the selected slot's runOwnership proves a replay.
-          const ownership = object(worker.runOwnership) ? worker.runOwnership : {};
-          const ownedRunId = (Array.isArray(worker.runs) ? worker.runs : []).findLast((rid) => {
-            const meta = ownership[rid];
-            return meta
-              && meta.kind === 'refinement'
-              && meta.taskId === taskInfo.task.taskId
-              && meta.idempotencyKey === intent.key;
-          }) ?? null;
-          if (!ownedRunId) return null;
-
-          const latestTask = await proofRefinement.getTask({ projectId, taskId: taskInfo.task.taskId });
-          const attached = latestTask.task.activeWorkerRun;
-          if (attached?.runId !== ownedRunId || attached.workerId !== worker.workerId) {
-            await proofRefinement.attachWorkerRun({
-              projectId,
-              taskId: taskInfo.task.taskId,
-              workerId: worker.workerId,
-              runId: ownedRunId,
-            });
+          // Only this slot's journal proves a replay, not the task's active list.
+          const ownedRunId = worker.runs.findLast(rid => {
+            const owner = worker.runOwnership?.[rid];
+            return ownsRefinement(owner, taskInfo.task) && owner.idempotencyKey === intent.key;
+          });
+          if (!ownedRunId) {
+            check(!pendingRefinement(worker.start, taskInfo.task) || worker.start.ownership.idempotencyKey !== intent.key,
+              'PROJECT_WORKER_UNSETTLED');
+            return null;
           }
-          let runSummary = { runId: ownedRunId, workerId: worker.workerId, state: 'attached' };
-          try {
-            const statusObj = jobStatus(p, worker, await bounded(research.projectWorkerStatus(projectId, ownedRunId)), ownedRunId);
-            runSummary = copy(statusObj);
-          } catch {
-            // Fall back to persisted summary if live status is unavailable
+          const status = await refinementRunStatus(p, worker, ownedRunId);
+          if (worker.lastRun === ownedRunId && (status ? jobUnsettled(status) : worker.start.state !== 'settled')) {
+            await proofRefinement.attachWorkerRun({ projectId, taskId: args.taskId, workerId: worker.workerId, runId: ownedRunId });
           }
+          const runSummary = status ?? { runId: ownedRunId, workerId: worker.workerId, state: 'unknown' };
           return {
             projectId,
             branchId: taskInfo.branch.branchId,
@@ -6530,9 +6502,17 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
           }
           // A refinement run owns its brief. TASK.md and the subgoal receipt belong to Main.
           let transitionedToRunning = false;
-          const preLaunchTask = await proofRefinement.getTask({ projectId, taskId: args.taskId });
+          const { task } = await proofRefinement.getTask({ projectId, taskId: args.taskId });
+          const { active, pending, settled } = await refinementWorkerActivity(p, task);
+          check(active.length + pending.length < task.budget.maxWorkers, 'REFINEMENT_WORKER_BUDGET_BUSY');
+          for (const { workerId, runId, state } of settled) {
+            await proofRefinement.recordWorkerExit({ projectId, taskId: task.taskId, workerId, runId, state });
+          }
+          for (const run of active) {
+            if (!task.activeWorkerRuns.includes(run)) await proofRefinement.attachWorkerRun({ projectId, taskId: task.taskId, ...run });
+          }
           assertRefinementAdmission(); assertDispatch();
-          if (['ready', 'paused', 'review_ready'].includes(preLaunchTask.task.status)) {
+          if (['ready', 'paused', 'review_ready'].includes(task.status)) {
             await proofRefinement.transitionTask({
               projectId,
               taskId: args.taskId,
@@ -6542,10 +6522,10 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
             });
             transitionedToRunning = true;
           } else {
-            check(preLaunchTask.task.status === 'running', 'REFINEMENT_INVALID_TRANSITION');
+            check(task.status === 'running', 'REFINEMENT_INVALID_TRANSITION');
           }
           const basePolicy = projectWorkerPolicy(p.meta);
-          const taskMaxRounds = taskInfo.task.budget?.maxRounds;
+          const taskMaxRounds = task.budget.maxRounds;
           const workerPolicy = basePolicy
             ? { ...basePolicy, ...(Number.isInteger(taskMaxRounds) && taskMaxRounds > 0 ? { maxRounds: taskMaxRounds } : {}) }
             : undefined;
@@ -6553,11 +6533,20 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
           const priorStart = copy(worker.start);
           worker.stopRequested = false;
           worker.stopForce = false;
-          worker.start = { state: 'pending', runId: null };
+          const ownership = { kind: 'refinement', branchId: task.branchId, taskId: task.taskId, idempotencyKey: idempotencyKey || null };
+          worker.start = { state: 'pending', runId: null, ownership };
           await save(p);
-          let runResult;
-          try {
-            runResult = await bounded(track(p, research.startWorkerRun(
+          function rememberRun(runId) {
+            contextId(runId);
+            workerRunsStartedHere.set(worker, runId);
+            worker.lastRun = runId;
+            if (!worker.runs.includes(runId)) worker.runs.push(runId);
+            worker.runOwnership = object(worker.runOwnership) ? worker.runOwnership : {};
+            worker.runOwnership[runId] = ownership;
+          }
+          // Keep processing a late Host receipt even if the caller times out.
+          const startRun = async () => {
+            const result = await research.startWorkerRun(
               {
                 projectId,
                 workerId: worker.workerId,
@@ -6573,40 +6562,27 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
                 ...(typeof worker.label === 'string' && worker.label ? { workerLabel: worker.label } : {}),
                 refinementScope, refinementTask: scopedTaskBody,
               },
-            )));
-            if (typeof runResult?.runId === 'string' && runResult.runId) {
-              workerRunsStartedHere.set(worker, runResult.runId);
-              worker.lastRun = runResult.runId;
-              if (!worker.runs.includes(runResult.runId)) worker.runs.push(runResult.runId);
-              worker.runOwnership = object(worker.runOwnership) ? worker.runOwnership : {};
-              worker.runOwnership[runResult.runId] = {
-                kind: 'refinement',
-                branchId: taskInfo.branch.branchId,
-                taskId: taskInfo.task.taskId,
-                idempotencyKey: idempotencyKey || null,
-              };
-              worker.start = { state: jobUnsettled(runResult) ? 'started' : 'settled', runId: runResult.runId };
-              worker.status = copy(runResult);
-              await save(p);
-            }
-          } catch (launchErr) {
-            const hasRunId = Boolean(launchErr && typeof launchErr === 'object' && typeof launchErr.runId === 'string');
-            let failedWake;
-            if (hasRunId) {
-              worker.lastRun = launchErr.runId;
-              if (!worker.runs.includes(launchErr.runId)) worker.runs.push(launchErr.runId);
-              worker.start = { state: 'unknown', runId: launchErr.runId, error: code(launchErr) };
-            } else if (launchErr && typeof launchErr === 'object' && (START_REJECTIONS.has(launchErr.code) || research.isWorkerAdmissionRejection?.(launchErr) === true)) {
-              const deferred = failedWakeByStart.get(worker.start);
-              if (deferred?.task.taskId === args.taskId) failedWake = deferred;
+            );
+            const status = jobStatus(p, worker, result, result?.runId);
+            rememberRun(status.runId);
+            worker.start = { state: jobUnsettled(status) ? 'started' : 'settled', runId: status.runId };
+            worker.status = status;
+            await save(p);
+            return status;
+          };
+          const onStartError = async launchErr => {
+            const runId = launchErr?.runId || worker.start.runId;
+            const refused = !runId && (START_REJECTIONS.has(launchErr?.code) || research.isWorkerAdmissionRejection?.(launchErr) === true);
+            const failedWake = failedWakeByStart.get(worker.start);
+            if (refused) {
               worker.start = { ...priorStart, error: code(launchErr) };
             } else {
-              worker.start = { state: 'unknown', runId: null, error: code(launchErr) };
+              if (runId) rememberRun(runId);
+              worker.start = { state: 'unknown', runId, ownership, error: code(launchErr) };
             }
             await save(p).catch(() => {});
-            // A definite refusal can also unblock a failed continue. Recheck its
-            // original snapshot under the task lock before releasing the slot.
-            if (failedWake || (transitionedToRunning && !hasRunId)) {
+            // Only a definite refusal can release a failed continue's slot.
+            if (refused && (failedWake || transitionedToRunning)) {
               await proofRefinement.transitionTask({
                 projectId,
                 taskId: args.taskId,
@@ -6616,16 +6592,15 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
               }, failedWake).catch(() => {});
             }
             throw launchErr;
-          }
-          if (typeof onAfterRefinementWorkerLaunch === 'function') {
-            await onAfterRefinementWorkerLaunch({ projectId, branchId: taskInfo.branch.branchId, taskId: taskInfo.task.taskId, workerId: worker.workerId, runId: runResult.runId });
-          }
-          await proofRefinement.attachWorkerRun({
-            projectId,
-            taskId: taskInfo.task.taskId,
-            workerId: worker.workerId,
-            runId: runResult.runId,
-          });
+          };
+          const runResult = await bounded(track(p, startRun().catch(onStartError).then(async result => {
+            const ref = { projectId, taskId: task.taskId, workerId: worker.workerId, runId: result.runId };
+            if (typeof onAfterRefinementWorkerLaunch === 'function') {
+              await onAfterRefinementWorkerLaunch({ ...ref, branchId: task.branchId });
+            }
+            if (jobUnsettled(result)) await proofRefinement.attachWorkerRun(ref);
+            return result;
+          })));
           return {
             projectId,
             branchId: taskInfo.branch.branchId,
@@ -6685,17 +6660,19 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
       if (actorRole === 'refiner') {
         check(taskInfo.task.branchId === boundBranchId, 'REFINEMENT_BRANCH_SCOPE_DENIED');
       }
-      const activeRun = taskInfo.task.activeWorkerRun;
-      const targetRunId = args.runId || activeRun?.runId || null;
-      check(typeof targetRunId === 'string' && targetRunId.length > 0, 'REFINEMENT_NO_ACTIVE_WORKER');
-      const stopRes = await bounded(research.stopProjectWorker(projectId, targetRunId, { force: args.force === true }));
-      await proofRefinement.recordWorkerExit({
-        projectId,
-        taskId: args.taskId,
-        state: stopRes?.state || 'stopped',
-        runId: targetRunId,
-        workerId: activeRun?.workerId ?? args.workerId ?? null,
-      });
+      const { active, pending } = await refinementWorkerActivity(p, taskInfo.task);
+      check(args.runId != null || active.length + pending.length <= 1, 'REFINEMENT_WORKER_RUN_ID_REQUIRED');
+      const targetRunId = args.runId ?? active[0]?.runId;
+      check(targetRunId, 'REFINEMENT_NO_ACTIVE_WORKER');
+      const target = active.find(run => run.runId === targetRunId);
+      check(target && (args.workerId == null || target.workerId === args.workerId), 'REFINEMENT_WORKER_MISMATCH');
+      const worker = workerFor(p, target);
+      check(worker.lastRun === targetRunId && worker.start.runId === targetRunId && worker.runs.includes(targetRunId)
+        && ownsRefinement(worker.runOwnership?.[targetRunId], taskInfo.task), 'REFINEMENT_WORKER_MISMATCH');
+      const stopRes = await refreshWorker(p, worker, true, { force: args.force === true });
+      if (!jobUnsettled(stopRes)) {
+        await proofRefinement.recordWorkerExit({ projectId, taskId: args.taskId, state: stopRes.state, runId: targetRunId, workerId: worker.workerId });
+      }
       return {
         projectId,
         taskId: args.taskId,
@@ -7667,36 +7644,22 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
         ...(input.reason ? [`User instruction: ${input.reason}`] : []),
         'Resume refinement on this branch and submit an updated review via `submit_refinement_review` once ready.',
       ].join('\n');
-      const priorStarts = new Map(workersOf(p.meta).map(w => [w.workerId, { ...w.start }]));
+      const priorStarts = new Map(workersOf(p.meta).map(w => [w.workerId, w.start.runId]));
       const orchestratorWoken = await wakeRefinementOrchestrator(projectId, decisionResult.task.branchId, wakeText);
       if (orchestratorWoken) return { ...decisionResult, orchestratorWoken };
       const { task } = decisionResult;
-      const attached = task.activeWorkerRun;
-      let attachedBusy = Boolean(attached);
-      if (attached) {
-        try {
-          const worker = workerFor(p, attached);
-          const owner = worker.runOwnership?.[attached.runId];
-          if (owner?.kind === 'refinement' && owner.taskId === task.taskId && owner.branchId === task.branchId) {
-            const status = await bounded(research.projectWorkerStatus(projectId, attached.runId));
-            attachedBusy = jobUnsettled(jobStatus(p, worker, status, attached.runId));
-          }
-        } catch { /* Unknown worker state is not evidence of settlement. */ }
-      }
+      const { active } = await refinementWorkerActivity(p, task);
       const failedWake = {
         task,
         // Admission alone is not a launch. Check the gap before attachWorkerRun
         // without waiting for the worker, which may itself be awaiting this turn.
-        workerBusy: () => attachedBusy || workersOf(p.meta).some(worker => {
+        workerBusy: () => active.length > 0 || workersOf(p.meta).some(worker => {
           const { state, runId } = worker.start;
-          const prior = priorStarts.get(worker.workerId);
-          if (state === 'pending') {
-            failedWakeByStart.set(worker.start, failedWake);
+          if (pendingRefinement(worker.start, task)) {
+            if (state === 'pending') failedWakeByStart.set(worker.start, failedWake);
             return true;
           }
-          if (state === 'unknown') return prior?.state !== state || prior.runId !== runId;
-          const owner = worker.runOwnership?.[runId];
-          return runId !== prior?.runId && owner?.kind === 'refinement' && owner.taskId === task.taskId;
+          return state !== 'settled' && runId !== priorStarts.get(worker.workerId) && ownsRefinement(worker.runOwnership?.[runId], task);
         }),
       };
       const current = await proofRefinement.transitionTask({

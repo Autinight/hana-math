@@ -1096,7 +1096,7 @@ const refinementConstraintsSchema = obj({
 });
 const refinementBudgetSchema = obj({
   maxRounds: nil(int(1, 64)),
-  maxWorkers: nil(int(1, 4)),
+  maxWorkers: { ...nil(int(1, 4)), description: 'Concurrent workers per refinement task. Default: 2.' },
   maxFacts: nil(int(1, 512)),
   timeoutSeconds: nil(int(60, 7200)),
 });
@@ -1132,7 +1132,7 @@ const PROOF_REFINEMENT_REGISTRY = defineActionTool({
     detail: str(16384, false),
     workerId: workerIdSchema,
     workerTask: str(64 * 1024, true),
-    runId: idSchema,
+    runId: { ...idSchema, description: 'stop_worker: use a runId from task_get (task.activeWorkerRuns).' },
     timeoutSeconds: int(60, MAX_TIMER_SECONDS),
     model: dispatchProperties.model,
     thinkingLevel: dispatchProperties.thinkingLevel,

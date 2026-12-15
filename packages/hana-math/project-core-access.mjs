@@ -149,6 +149,13 @@ function argumentsOf(operation, args) {
   // rejects identity/path selectors without reimplementing Core's mathematical data.
   return value;
 }
+// Keep the completion requirement local to finalize, not every fact_get consumer.
+const finalizeDetails = new WeakSet();
+export function projectFinalizeFactArguments(factId) {
+  const args = Object.freeze(argumentsOf('fact_get', { fact_id: factId }));
+  finalizeDetails.add(args);
+  return args;
+}
 function finalizeDigestResult(value, factIds) {
   const result = jsonCopy(value), digests = result?.factDigests;
   check(object(result) && Object.keys(result).length === 1 && object(digests) && Object.keys(digests).length === factIds.length
@@ -487,9 +494,11 @@ export function createProjectCoreAccess(sdk, { projectId, author, createCore, on
                 coreOutcome: s.meta.outcome.state, resourcesDisposed: true, ...(s.meta.outcome.failure ? { failure: s.meta.outcome.failure } : {}) };
               if (!s.settling) {
                 const promise = track(s, Promise.resolve().then(() => sdk.tasks[expected === 'completed' ? 'complete' : 'fail'](s.meta.taskId, s.settlementPayload)).then((value) => {
-                  const receipt = task(s, value); check(receipt.status === expected, 'PROJECT_CORE_SETTLEMENT_FAILED');
+                  const receipt = task(s, value);
+                  // The Host can cancel a finalize read between get and complete.
+                  check(receipt.status === expected || (s.finalizeRead && TERMINAL_TASKS.has(receipt.status)), 'PROJECT_CORE_SETTLEMENT_FAILED');
                   const result = receipt.result;
-                  s.temporaryCompletion = s.temporaryTask && expected === 'completed' && result?.controlId === s.meta.operationId
+                  s.temporaryCompletion = s.temporaryTask && expected === 'completed' && receipt.status === expected && result?.controlId === s.meta.operationId
                     && result.projectId === projectId && result.operation === s.meta.operation && result.coreOutcome === 'succeeded' && result.resourcesDisposed === true;
                   s.meta.taskStatus = receipt.status; s.meta.settlement.state = 'confirmed'; s.meta.settlement.confirmed = true; touch(s); return receipt;
                 }));
@@ -562,6 +571,7 @@ export function createProjectCoreAccess(sdk, { projectId, author, createCore, on
       argumentsDigest: createHash('sha256').update(JSON.stringify(input)).digest('hex'), createdAt: Date.now(), updatedAt: Date.now(), phase: 'preparing', pending: true, taskId: null,
       taskCreation: 'not-attempted', taskStatus: null, outcome: { state: 'not-started' }, cleanup: { confirmed: true, failure: null },
       settlement: { state: 'not-required', confirmed: true, expected: null, failure: null }, error: null },
+      finalizeRead: operation === PROJECT_FACT_DIGEST_BATCH || (operation === 'fact_get' && finalizeDetails.has(args)),
       pending: new Set(), persisted: -1, writing: null, controller: new AbortController(), interrupted: new Promise((resolve) => { halt = resolve; }),
       deadlineAt: Date.now() + CALL_MS, halt: () => halt(), cancelled: false, executing: true, core: null };
     active = last = s;
@@ -636,8 +646,11 @@ export function createProjectCoreAccess(sdk, { projectId, author, createCore, on
     catch (cause) { primary ||= cause; s.meta.error ||= diagnostic(cause, 'PROJECT_CORE_CLEANUP_FAILED'); update(s, 'unsettled'); }
     finally { s.executing = false; release(s); }
     if (!primary && !disposed && !s.cancelled && !unresolved(s) && s.meta.outcome.state === 'succeeded') {
+      const completed = !s.meta.error && s.meta.settlement.confirmed && s.meta.settlement.expected === 'completed'
+        && s.meta.taskStatus === 'completed' && s.meta.cleanup.confirmed;
+      // A terminal or pruned task releases resources, but only completion authorizes a target.
+      if (s.finalizeRead && !completed) throw reported(s, fail('PROJECT_CORE_SETTLEMENT_FAILED'));
       const value = copyOperation(operation, memory || viewGuard ? transientValue : s.meta.outcome.result);
-      const completed = !s.meta.error && s.meta.settlement.confirmed && s.meta.taskStatus === 'completed' && s.meta.cleanup.confirmed;
       const recyclable = s.temporaryCompletion && s.durableRevision === s.meta.revision;
       const valid = completed && !s.persistenceFailedOnce && (!captureScratch || recyclable) && validExchangeResult(operation, projectId, input, value);
       if (captureScratch && completed && object(value)) {

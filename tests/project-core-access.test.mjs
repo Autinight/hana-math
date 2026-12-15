@@ -460,6 +460,21 @@ test('settlement rejection does not erase result; dispose reconciles only owned 
   f.hooks.completeError = null; const state = await f.access.dispose(); assert.equal(state.pending, false); assert.equal(f.calls.length, 1);
 });
 
+for (const status of ['canceled', 'pruned']) test(`a ${status} Host task does not roll back or replay a successful Core mutation`, async t => {
+  const f = await fixture(t, { coreResult() {
+    f.hooks.getReceipt = row => {
+      if (status === 'pruned') throw failure('TASK_NOT_FOUND');
+      return { ...row, status };
+    };
+    return { saved: true };
+  } });
+  assert.deepEqual(await f.access.call('gm_add', { kind: 'master_guidance', claim: 'opaque' }), { saved: true });
+  const state = await f.access.dispose();
+  assert.partialDeepStrictEqual(state, { pending: false, current: { taskStatus: status, phase: 'finished',
+    outcome: { state: 'succeeded', result: { saved: true } }, settlement: { confirmed: true, expected: 'completed' } } });
+  assert.equal(f.calls.length, 1); assert.equal(f.events.includes('complete'), false); assert.equal(f.events.includes('fail'), false);
+});
+
 test('wrong terminal acknowledgement is not success; authoritative get can confirm already completed task without replay', async (t) => {
   const f = await fixture(t, { completeReceipt: (record) => ({ ...record, status: 'running' }) });
   const error = await rejected(f.access.call('fact_list', {}), 'PROJECT_CORE_SETTLEMENT_FAILED');

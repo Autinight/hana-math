@@ -103,6 +103,50 @@ for (const cancel of ['creator-lost', 'host-cancelled']) test(`${cancel} while b
   assert.deepEqual(f.calls.core.map(call => call.operation), [op]);
 });
 
+for (const [factIds, status] of [[ids, 'canceled'], [[ids[0]], 'canceled'], [ids, 'failed'], [[ids[0]], 'pruned']]) {
+  test(`${factIds.length}-fact finalize: ${status} releases the task but preserves the previous target until a fresh read`, async t => {
+    const { f, input, target, audit } = await setup(t, { async coreCall(binding, operation, args) {
+      if (f.calls.core.length === 2) {
+        const { taskId } = await audit(binding.runId);
+        if (status === 'pruned') {
+          const get = f.sdk.tasks.get;
+          f.sdk.tasks.get = id => id === taskId ? null : get(id);
+        } else if (status === 'canceled') await f.sdk.tasks.cancel(taskId);
+        else await f.sdk.tasks.fail(taskId, 'Host refusal');
+      }
+      return operation === op ? proof(args) : { fact_id: args.fact_id, predecessors: [], markdown: markdown(args.fact_id) };
+    } });
+    const first = await f.service.finalize({ ...input, factIds: [ids[1]] }, origin);
+    const before = await fs.readFile(target), request = { ...input, factIds };
+    await assert.rejects(f.service.finalize(request, origin), { code: 'PROJECT_CORE_SETTLEMENT_FAILED' });
+    assert.deepEqual(await fs.readFile(target), before);
+    const view = await f.service.status(input.projectId, origin);
+    assert.deepEqual(view.targets, [{ ...first, valid: true }]); assert.equal(view.coreUnsettled, false);
+    const operation = factIds.length === 1 ? 'fact_get' : op;
+    const record = await audit(f.calls.core[1].binding.runId);
+    assert.partialDeepStrictEqual(record, { operation, phase: 'finished', pending: false, taskStatus: status,
+      outcome: { state: 'succeeded' }, cleanup: { confirmed: true }, settlement: { expected: 'completed', confirmed: true }, mathematicalUnsettled: false });
+    const next = await f.service.finalize(request, origin);
+    assert.deepEqual(next.factIds, factIds); assert.deepEqual(await readJson(target), next);
+    assert.deepEqual(f.calls.core.map(call => call.operation), ['fact_get', operation, operation]);
+  });
+}
+
+test('a terminal abort returned by complete settles the batch without authorizing publication', async t => {
+  const { f, input, audit, target } = await setup(t, { coreCall: (_binding, _operation, args) => proof(args) });
+  const complete = f.sdk.tasks.complete;
+  f.sdk.tasks.complete = async id => {
+    f.sdk.tasks.complete = complete;
+    f.tasks.get(id).status = 'aborted';
+    return f.sdk.tasks.get(id);
+  };
+  await assert.rejects(f.service.finalize(input, origin), { code: 'PROJECT_CORE_SETTLEMENT_FAILED' });
+  await absent(target);
+  assert.partialDeepStrictEqual(await audit(f.calls.core[0].binding.runId), { taskStatus: 'aborted', phase: 'finished', pending: false,
+    outcome: { state: 'succeeded' }, settlement: { expected: 'completed', confirmed: true } });
+  assert.deepEqual((await f.service.finalize(input, origin)).factIds, ids);
+});
+
 test('the digest batch shares the existing Project FIFO with ordinary detail reads', async t => {
   const entered = defer(), proceed = defer();
   const { f, input, audit } = await setup(t, { async coreCall(_binding, operation, args) {

@@ -27,11 +27,11 @@ Proof Refinement 用于在**不修改原 Goal、不污染原 Global Memory、不
 1. **执行前确认项目处于非活跃态**：定向精炼（`start_refinement` / Paper Studio `authorize_proposal`）要求目标项目的原 Goal 处于 `paused` / `completed` / `stopped` 状态；若仍为 `active`，先按 `research-diagnostics` Skill 暂停原 Goal（`math_goal` 的 `pause` 动作）。
 2. **确定精炼基线**：用户指定版本时传 `baseArtifactId`（支持至少 4 个字符的唯一短 ID）。否则传 `null`，优先使用规范版。项目已结项、只有一个结项 Fact 且没有任何证明版本时，直接调用 `start_refinement`。系统从该 Fact 提取完整证明作为基线，不设置规范版。若返回 `REFINEMENT_NO_CANONICAL_ARTIFACT`，向用户展示有效候选并确认。
 3. **等待正在运行的 Worker 结束**：暂停 Goal 不会主动停止 Worker。运行结束且证据充分后，系统自动结清。重启恢复时，系统按需只读核对历史记录。若仍有阻塞，按 `research-diagnostics` 查看状态并报告缺失的证据，不要盲目中止任务或改写未决结果。
-4. **召唤精炼主编（`refiner`）并创建隔离精炼分支**：在任一外部助手会话中调用 `start_refinement`（建议始终传入 `idempotencyKey`）或授权 Paper Studio 精炼提案 `math_paper(authorize_proposal, authorized: true)`，后端会原子创建分支与任务、写入 `REFINEMENT_BRIEF.md` 并启动首页可见的 `refiner` 会话。
+4. **启动精炼**：用 `start_refinement` 并指定 `idempotencyKey`，或通过 `math_paper(authorize_proposal, authorized: true)` 授权论文提案。`started` 表示宿主已接收指定会话的消息。明确拒收时，沿用原键、计划 ID 或提案 ID 重试。投递未知时，查已有任务及 Refiner 会话；确认没有投递后可对原任务执行 `continue`。
 5. **精炼任务与数学约束**：选定精炼类型 `replace` / `bypass` / `consolidate` / `rebuild`；`refiner` 可按需通过 `math_proof_refinement`（`task_create`）补充 `forbidFactIds` / `preserveFactIds` / `preferredMethods` / `excludedMethods` 或轮次预算。
 6. **分层上下文阅读（L0–L4）**：精炼分支默认只暴露基线闭包内的事实，`refiner` 可通过 `math_proof_refinement` 的 `context_layer` 按需读取 `L0`–`L4`，避免将原项目上百条无关事实灌入上下文。
 7. **按需显式引入域外事实**：精炼 Worker 严禁直接引用闭包外的 Fact ID；确需借用原项目其他已验证事实时，由 `refiner` 先通过 `math_proof_refinement`（`import_facts`）显式引入并自动补全其传递前置闭包。
-8. **由 `refiner` 调度隔离精炼 Worker**：`refiner` 调用 `math_proof_refinement`（`run_worker`）启动隔离 Worker 后结束本轮等待自动事件唤醒。新证明必须经独立 Verifier 严格验证后才可入图；验证审计独立落盘于分支目录，原项目 Global Memory 保持零写入。
+8. **调度精炼 Worker**：`refiner` 用 `run_worker` 派工，按 `taskBudget.maxWorkers` 控制当前任务的并发数（1–4，默认 2）。用 `task_get` 查看 `task.activeWorkerRuns`，用 `stop_worker` 加 `runId` 停止指定运行。名额满时等待 Worker 退出唤醒。新证明由独立 Verifier 核验后入图，审计保存在分支目录。
 9. **检查候选事实与无环性**：`refiner` 收到 Worker 交卷或退出唤醒后，核对全部新事实已通过 Verifier 验证且未引入循环依赖或未确认的新假设。
 10. **预检并提交候选审核（`review_ready`）**：由 `refiner` 调用 `submit_refinement_review`（或 `math_proof_refinement` 的 `prepare_review`），传入候选根事实 `candidateRootFactIds`（多根 `goal_proof` 须准确指定 `concludingFactId`，存在节点替换时传入 `replacementMap`）。后端在进入 `review_ready` 前会完整执行同源 `evaluateGoalCoveragePreflight`、全联合图防环、`forbid`/`preserve` 传递检查与 Diff 计算，并生成不可篡改的 `reviewId` 与 `reviewDigest`。
 11. **审核与最终决议分开执行**：

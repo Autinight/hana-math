@@ -72,10 +72,16 @@ try {
       fact_unprune: { fact_ids: [id], reason: 'fixture' }, fact_pruned_search: {},
     });
     const planId = `rp-${'a'.repeat(64)}`;
+    const save = { action: 'plan_save', projectId, baseArtifactId: 'pa-0123456789ab', name: 'Direct proof', objective: 'Replace a lemma', type: 'bypass' };
+    const taskId = 'rt-0123456789ab';
     for (const args of [
-      { action: 'plan_save', projectId, baseArtifactId: 'pa-0123456789ab', name: 'Direct proof', objective: 'Replace a lemma', type: 'bypass' },
-      { action: 'plan_get', projectId, planId }, { action: 'plan_start', projectId, planId },
+      save, { action: 'plan_get', projectId, planId }, { action: 'plan_start', projectId, planId },
+      { action: 'run_worker', projectId, branchId: 'rb-0123456789ab', taskId, workerId: 'worker-1', workerTask: 'Replace a lemma' },
+      { action: 'stop_worker', projectId, taskId, runId: 'run-fixture' },
     ]) cases.push(['math_proof_refinement', { ...empty, ...args }, args]);
+    cases.push(['math_proof_refinement', { ...empty, ...save, taskBudget: {
+      maxWorkers: 1, maxRounds: null, maxFacts: null, timeoutSeconds: null,
+    } }, { ...save, taskBudget: { maxWorkers: 1 } }]);
     for (const enabledWorkerIds of [[], ['worker-1']]) {
       cases.push(['math_project', { action: 'configure_workers', projectId, enabledWorkerIds }, { projectId, enabledWorkerIds }]);
     }

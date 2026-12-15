@@ -285,6 +285,32 @@ export function classifyToolError(code, { cause = null, args = null, toolName = 
           requiresUserApproval: false,
         },
       };
+    case 'REFINEMENT_KICKOFF_REJECTED':
+    case 'REFINEMENT_KICKOFF_UNCONFIRMED': {
+      const rejected = code === 'REFINEMENT_KICKOFF_REJECTED';
+      const retryable = rejected && Boolean(args?.idempotencyKey || args?.planId || proposalId);
+      const project = safeId(cause?.details?.projectId) || projectId;
+      const task = safeId(cause?.details?.taskId);
+      const reason = rejected ? 'Refiner rejected the kickoff.' : 'Refiner kickoff was not confirmed.';
+      const next = retryable ? 'Retry the same request with the original IDs.' : 'Check the bound Refiner session; do not resend or create another task.';
+      return {
+        category: 'recoverable_state', retryable,
+        message: `${task ? `Task ${task}: ` : ''}${reason} ${next}`,
+        ...(task ? { details: { taskId: task } } : {}),
+        ...(project && task ? { recovery: {
+          tool: 'math_proof_refinement', action: 'task_get', arguments: { projectId: project, taskId: task }, requiresUserApproval: false,
+        } } : {}),
+      };
+    }
+    case 'REFINEMENT_WORKER_BUDGET_BUSY':
+      return {
+        category: 'recoverable_state', retryable: false,
+        message: 'This task has reached budget.maxWorkers. Inspect activeWorkerRuns and pendingWorkerIds with task_get. Wait for a slot to clear.',
+      };
+    case 'REFINEMENT_WORKER_RUN_ID_REQUIRED':
+      return { category: 'invalid_input', retryable: false, message: 'Select a runId from task_get (task.activeWorkerRuns) to stop one worker.' };
+    case 'REFINEMENT_WORKER_MISMATCH':
+      return { category: 'invalid_input', retryable: false, message: 'The worker and runId must identify an active run owned by this refinement task.' };
     case 'REFINEMENT_CONCURRENCY_LIMIT':
       return {
         category: 'recoverable_state',
