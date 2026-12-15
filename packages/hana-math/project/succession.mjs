@@ -83,6 +83,14 @@ export function createProjectSuccession({
       const factFile = path.join(factsDir, `${fid}.md`);
       const prunedFile = path.join(prunedDir, `${fid}.md`);
       const revFile = path.join(revokedDir, `${fid}.md`);
+      let isRevoked = false;
+      try {
+        const revStat = await fsPromises.lstat(revFile);
+        isRevoked = !revStat.isSymbolicLink() && revStat.isFile();
+      } catch (err) {
+        if (err?.code !== 'ENOENT') throw err;
+      }
+      if (isRevoked) throw failure('FORK_ARTIFACT_INVALID');
       let rawBytes;
       try {
         rawBytes = await fsPromises.readFile(factFile);
@@ -92,7 +100,6 @@ export function createProjectSuccession({
             rawBytes = await fsPromises.readFile(prunedFile);
           } catch (pruneErr) {
             if (pruneErr?.code === 'ENOENT') {
-              try { await fsPromises.access(revFile); } catch { /* missing either way -> invalid */ }
               throw failure('FORK_ARTIFACT_INVALID');
             }
             throw pruneErr;

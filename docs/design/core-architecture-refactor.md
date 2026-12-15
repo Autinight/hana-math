@@ -1,6 +1,6 @@
 # Hana Math 核心架构重构工程计划
 
-**状态：Phase 1 已完成，Phase 0 与 Phase 2–5 尚未施工。** 审查基线：`v1.0.46`（`4301883`）。本文是独立工程的工作清单，不是[过度防御性设计复审](defensive-design-results.md)的续篇，也不是发布记录。复选框只在对应改动及验证完成后勾选。
+**状态：Phase 0 与 Phase 1 已完成，Phase 2–5 尚未施工。** 审查基线：`v1.0.46`（`4301883`）。本文是独立工程的工作清单，不是[过度防御性设计复审](defensive-design-results.md)的续篇，也不是发布记录。复选框只在对应改动及验证完成后勾选。
 
 ## 模型做研究判断，程序保证执行可信
 
@@ -61,9 +61,9 @@
 
 在 `4301883` 的合成项目中，使用真实 Python Core 和模拟核验建立证明并派生项目，剪枝源 Fact，以相同内容重提，再正式撤销。此时 `proof_fact_evidence` 返回 `fact_revoked`，源证明和已派生项目的普通上游检查仍为 `valid`，严格来源检查为 `invalid`。再次派生成功，单独测试恢复剪枝也成功。
 
-- [ ] **固定冲突场景。** 分别覆盖仅剪枝、仅撤销、撤销与剪枝副本共存、撤销与活动副本共存。核对 [Core 事实图](../../engine/src/hana_math_engine/core/factgraph.py)（`FactGraph.add`、`is_pruned`、`unprune`）、[Core 证明判断](../../engine/src/hana_math_engine/proof_artifact.py)（`_read_verified_closure`、`check_validity`）、[基座追溯](../../packages/hana-math/seed-provenance.mjs)、[证明版本提交锁复核](../../packages/hana-math/proof-artifact-service.mjs)（`assertClosureLiveOnDisk`）和[派生与换代磁盘复核](../../packages/hana-math/project/succession.mjs)（`assertSourceArtifactClosureLiveOnDisk`）。
-- [ ] **验证间接依赖。** 在同一项目中让 B 依赖 A，同时剪枝 A、B，再以相同内容重提 A 并撤销。此时 [`fact_pruned_search`](../../engine/src/hana_math_engine/graph_nav.py) 不得把 A 或 B 标为可恢复。批量恢复与先恢复 A 再恢复 B 都不能绕过撤销。另用已有活动副本的夹具验证，不能通过残留的 B 提交依赖它的新 Fact C。
-- [ ] **最小修复。** 同一项目同一 Fact ID 有正式撤销记录时，撤销记录优先于活动副本和剪枝副本，统一读取、恢复、证明判断和派生提交时的撤销语义。拒绝恢复该 Fact、以它新建或切换证明、换代或派生。验证一跳和两跳下游均识别撤销，并在预检后、提交前撤销的场景中阻止提交。保留现有历史数据、历史证明及原始哈希，不主动清理残留副本；单纯剪枝仍可维持历史证明有效。
+- [x] **固定冲突场景。** 分别覆盖仅剪枝、仅撤销、撤销与剪枝副本共存、撤销与活动副本共存。核对 [Core 事实图](../../engine/src/hana_math_engine/core/factgraph.py)（`FactGraph.add`、`is_pruned`、`unprune`）、[Core 证明判断](../../engine/src/hana_math_engine/proof_artifact.py)（`_read_verified_closure`、`check_validity`）、[基座追溯](../../packages/hana-math/seed-provenance.mjs)、[证明版本提交锁复核](../../packages/hana-math/proof-artifact-service.mjs)（`assertClosureLiveOnDisk`）和[派生与换代磁盘复核](../../packages/hana-math/project/succession.mjs)（`assertSourceArtifactClosureLiveOnDisk`）。
+- [x] **验证间接依赖。** 在同一项目中让 B 依赖 A，同时剪枝 A、B，再以相同内容重提 A 并撤销。此时 [`fact_pruned_search`](../../engine/src/hana_math_engine/graph_nav.py) 不得把 A 或 B 标为可恢复。批量恢复与先恢复 A 再恢复 B 都不能绕过撤销。另用已有活动副本的夹具验证，不能通过残留的 B 提交依赖它的新 Fact C。
+- [x] **最小修复。** 同一项目同一 Fact ID 有正式撤销记录时，撤销记录优先于活动副本和剪枝副本，统一读取、恢复、证明判断和派生提交时的撤销语义。拒绝恢复该 Fact、以它新建或切换证明、换代或派生。验证一跳和两跳下游均识别撤销，并在预检后、提交前撤销的场景中阻止提交。保留现有历史数据、历史证明及原始哈希，不主动清理残留副本；单纯剪枝仍可维持历史证明有效。
 
 撤销决定已经作出，程序只需让各入口忠实执行。直接撤销仅存在于 `_pruned/` 的 Fact，以及未撤销 Fact 的剪枝、重提与切版策略，一并留到 Phase 4 评审。精炼审核与重试用例随 Phase 2 的相关批次建立。
 
@@ -101,7 +101,7 @@
 - [ ] **2.1 研究运行。** 在 [research-service.mjs](../../packages/hana-math/research-service.mjs) 中分离运行创建与轮次、Host 任务结算、历史准入与恢复。Project 管槽位和归属，Research 管具体 `runId` 的运行事实。区分本地等待超时与后台任务真正结束。
 - [ ] **2.2 数学核验。** 分离候选提交、独立 Verifier 核验、入图结果确认及诊断。保持独立冷启动、`fact_submit` 唯一入图门和未确认写入的处理。工具参数合法不等于证明成立。
 - [ ] **2.3 精炼工作流。** 在 [proof-refinement-service.mjs](../../packages/hana-math/proof-refinement-service.mjs) 中分开分支与任务存储、可用事实范围、候选比较与审核、决策执行和成果回顾。由独立的发布协调函数调用[证明版本服务](../../packages/hana-math/proof-artifact-service.mjs)提交版本，再依次保存发现回顾、任务和精炼索引。仅 `merge_promote` 在任务与索引之间保存分支，`save_alternative` 不写分支。保持各路径的失败行为，为 A2b 幂等恢复留出入口，届时再评估是否由版本服务持久化决定标识。
-- [ ] **2.4 对照审核与提交。** 拆分相关代码前，用 A2a 对比审核快照与实际发布内容，用 A2b 在版本索引提交前后及回顾写入时注入失败。拆分后核对版本、指针、任务、分支及重启重试结果。本阶段保留现有审核和提交协议。
+- [ ] **2.4 对照审核与提交。** 拆分相关代码前，用 A2a 对比审核快照与实际发布内容，用 A2b 在版本索引提交前后及回顾写入时注入失败。拆分后核对版本、指针、任务、分支及重启重试结果。本阶段保留现有审核和提交协议。
 
 **验收：** 对照普通研究、项目 Worker、精炼 Worker 的启动和清理。核对候选未通过时不入图，既有审核绑定检查未削弱，旧版本仍可读。A2a、A2b 的已知差异单列，交由 Phase 4 决策。
 

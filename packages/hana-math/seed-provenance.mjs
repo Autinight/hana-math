@@ -147,12 +147,8 @@ async function inspectSourceFactRecursive({
   const prunedPath = path.join(prunedDir, `${sourceFactId}.md`);
   const revokedPath = path.join(revokedDir, `${sourceFactId}.md`);
 
-  const factExists = await isRealFile(factPath);
-  const prunedExists = !factExists && await isRealFile(prunedPath);
-  const livePath = factExists ? factPath : (prunedExists ? prunedPath : null);
   const revokedExists = await isRealFile(revokedPath);
-
-  if (revokedExists && !livePath) {
+  if (revokedExists) {
     let reasons = reasonsCache.get(sourceProjectId);
     if (!reasons) {
       reasons = await readRevocationReasonsMap(dataDir, sourceProjectId);
@@ -165,6 +161,10 @@ async function inspectSourceFactRecursive({
       reason: reasons[sourceFactId] || `Revoked in upstream source project ${sourceProjectId}`,
     };
   }
+
+  const factExists = await isRealFile(factPath);
+  const prunedExists = !factExists && await isRealFile(prunedPath);
+  const livePath = factExists ? factPath : (prunedExists ? prunedPath : null);
 
   if (!livePath) {
     if (!(await isRealDirectory(factsDir))) {
@@ -670,8 +670,8 @@ async function resolveLiveSourceFactStatus(dataDir, sourceProjectId, sourceFactI
   if (!(await isRealDirectory(fgRoot))) return 'source_unavailable';
   const factPath = path.join(fgRoot, 'facts', `${sourceFactId}.md`);
   const revokedPath = path.join(fgRoot, '_revoked', `${sourceFactId}.md`);
-  if (await isRealFile(factPath)) return 'active';
   if (await isRealFile(revokedPath)) return 'revoked';
+  if (await isRealFile(factPath)) return 'active';
   return 'missing';
 }
 

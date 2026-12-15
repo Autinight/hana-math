@@ -491,18 +491,18 @@ def fact(root, fid, *, _inventory=None, _strict_missing=False):
     relative = Path('fact_graph') / 'facts' / (fid + '.md')
     revoked = Path('fact_graph') / '_revoked' / (fid + '.md')
     if _inventory is None:
+        require(not (root / revoked).exists(), 'revoked', 'fact is revoked')
         path = root / relative
         require(path.exists(), 'not_found', 'fact not found')
-        require(not (root / revoked).exists(), 'revoked', 'fact is revoked')
         data = read_bytes(path, _reason='shared-fact-bytes')
     else:
+        require(revoked not in _inventory, 'revoked', 'fact is revoked')
         if _strict_missing and not _win:
             # Internal only: bytes already safety-checked and charged by the
             # inventory of this shared root while the same project lock is held.
             require(relative in _inventory, 'invalid_fact', 'fact absent from project observation')
         else:
             require(relative in _inventory, 'not_found', 'fact not found')
-        require(revoked not in _inventory, 'revoked', 'fact is revoked')
         data = _inventory[relative]
     raw = data.decode('utf-8')
     require(raw.startswith('---\nfact_id: ' + fid + '\n'), 'invalid_fact', 'noncanonical fact')
@@ -620,7 +620,10 @@ def _dashboard_factgraph(root, project_id, shared_files, args=None):
     else:
         require(len(ids) <= MAX_TREE_FILES, 'size_limit', f'dashboard fact index exceeds {MAX_TREE_FILES} facts')
     facts_dir = Path('fact_graph/facts')
+    revoked_dir = Path('fact_graph/_revoked')
     visible = {p.stem: p for p in shared_files if p.parent == facts_dir and p.suffix == '.md'}
+    for path in visible.values():
+        require(revoked_dir / path.name not in shared_files, 'revoked', 'fact is revoked')
     require(ids == sorted(visible), 'invalid_fact', 'fact index differs from project observation')
     hashes = []
 
@@ -704,8 +707,40 @@ def _dashboard_factgraph(root, project_id, shared_files, args=None):
     return {'projectId': project_id, 'asOf': fact_index_as_of(project_id, hashes), 'graph': graph}
 
 
+def _assert_no_revoked_ancestor(root, direct_preds, observed=None):
+    visited = set()
+    stack = [p for p in direct_preds if isinstance(p, str) and matches(FID, p)]
+    while stack:
+        fid = stack.pop()
+        if fid in visited:
+            continue
+        visited.add(fid)
+        revoked = Path('fact_graph') / '_revoked' / (fid + '.md')
+        is_revoked = (revoked in observed) if observed is not None else (root / revoked).exists()
+        require(not is_revoked, 'revoked', f'predecessor {fid} is revoked')
+        raw = None
+        for folder in ('facts', '_pruned'):
+            rel = Path('fact_graph') / folder / (fid + '.md')
+            if observed is not None:
+                if rel in observed:
+                    raw = observed[rel].decode('utf-8')
+                    break
+            else:
+                path = root / rel
+                if path.exists():
+                    raw = read_bytes(path, _reason='shared-fact-bytes').decode('utf-8')
+                    break
+        if raw is not None:
+            for pred in parse_frontmatter(raw)['predecessors']:
+                if isinstance(pred, str) and matches(FID, pred) and pred not in visited:
+                    stack.append(pred)
+
+
 def snapshot(root, args, observed=None):
-    return {p: fact(root, p, _inventory=observed)[1] for p in (args.get('predecessors') or [])}
+    direct = args.get('predecessors') or []
+    result = {p: fact(root, p, _inventory=observed)[1] for p in direct}
+    _assert_no_revoked_ancestor(root, direct, observed)
+    return result
 
 
 VERIFICATION_REASONS = ('incorrect', 'incomplete', 'unresolved')
@@ -1674,7 +1709,7 @@ def execute(root, private, request, *, _inventory=None):
             prefix = msg.split(':', 1)[0].strip() if ':' in msg else 'invalid_request'
             code = prefix if prefix in (
                 'empty_fact_ids', 'unknown_fact', 'invalid_replaced_by',
-                'has_active_dependents', 'not_pruned', 'predecessor_revoked', 'missing_predecessor',
+                'has_active_dependents', 'not_pruned', 'fact_revoked', 'predecessor_revoked', 'missing_predecessor',
             ) else 'invalid_request'
             raise Rejected(code, msg) from None
     else:

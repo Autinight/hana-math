@@ -122,6 +122,30 @@ class FactGraph:
     def _path(self, fact_id: str) -> Path:
         return self.facts_dir / f"{fact_id}.md"
 
+    def is_revoked(self, fact_id: str) -> bool:
+        return (self.revoked_dir / f"{fact_id}.md").exists()
+
+    def _revoked_ancestor(self, fact_ids: Sequence[str]) -> Optional[str]:
+        """Return the first revoked fact ID reachable from ``fact_ids`` (inclusive)."""
+        visited: set[str] = set()
+        stack: List[str] = [fid for fid in fact_ids if isinstance(fid, str) and fid]
+        while stack:
+            fid = stack.pop()
+            if fid in visited:
+                continue
+            visited.add(fid)
+            if self.is_revoked(fid):
+                return fid
+            path = self._path(fid)
+            if not path.exists():
+                path = self.pruned_dir / f"{fid}.md"
+            if path.exists():
+                preds = parse_frontmatter(path.read_text(encoding="utf-8")).get("predecessors") or []
+                for pred in preds:
+                    if isinstance(pred, str) and pred and pred not in visited:
+                        stack.append(pred)
+        return None
+
     # ------------------------------------------------------------------ write
     def add(
         self,
@@ -146,9 +170,9 @@ class FactGraph:
         predecessors = [p for p in (predecessors or []) if p]
         glossary_introduces = glossary_introduces or {}
         external_refs = clean_external_refs(external_refs)
-        for pid in predecessors:
-            if (self.revoked_dir / f"{pid}.md").exists():
-                raise ValueError(f"predecessor_revoked: {pid}")
+        revoked_pred = self._revoked_ancestor(predecessors)
+        if revoked_pred is not None:
+            raise ValueError(f"predecessor_revoked: {revoked_pred}")
         fact_id = compute_fact_id(
             problem_id=problem_id,
             predecessors=predecessors,
@@ -156,6 +180,8 @@ class FactGraph:
             statement=statement,
             proof=proof,
         )
+        if self.is_revoked(fact_id):
+            raise ValueError(f"fact_revoked: {fact_id}")
         fact = Fact(
             fact_id=fact_id, problem_id=problem_id, author=author,
             predecessors=predecessors, statement=statement, proof=proof,
@@ -177,15 +203,17 @@ class FactGraph:
 
     # ------------------------------------------------------------------- read
     def exists(self, fact_id: str) -> bool:
-        return self._path(fact_id).exists()
+        return self._path(fact_id).exists() and not self.is_revoked(fact_id)
 
     def list(self) -> List[str]:
         if not self.facts_dir.exists():
             return []
-        return sorted(p.stem for p in self.facts_dir.glob("*.md"))
+        return sorted(p.stem for p in self.facts_dir.glob("*.md") if not self.is_revoked(p.stem))
 
     def get_raw(self, fact_id: str) -> Optional[str]:
         """The fact's markdown (agents read markdown directly)."""
+        if self.is_revoked(fact_id):
+            return None
         p = self._path(fact_id)
         return p.read_text(encoding="utf-8") if p.exists() else None
 
@@ -236,7 +264,7 @@ class FactGraph:
         content-addressed ``fact_id`` are unchanged (refs are not hashed). Returns
         the normalized refs written. Raises if the fact does not exist."""
         p = self._path(fact_id)
-        if not p.exists():
+        if not self.exists(fact_id):
             raise ValueError(f"unknown fact_id: {fact_id}")
         refs = clean_external_refs(external_refs)
         new_line = "external_refs: " + json.dumps(refs, ensure_ascii=False)
@@ -319,12 +347,15 @@ class FactGraph:
 
     # --------------------------------------------------------- prune / unprune
     def is_pruned(self, fact_id: str) -> bool:
-        return (self.pruned_dir / f"{fact_id}.md").exists() and not self.exists(fact_id)
+        return (self.pruned_dir / f"{fact_id}.md").exists() and not self.is_revoked(fact_id) and not self.exists(fact_id)
 
     def list_pruned(self) -> List[str]:
         if not self.pruned_dir.exists():
             return []
-        return sorted(p.stem for p in self.pruned_dir.glob("*.md"))
+        return sorted(
+            p.stem for p in self.pruned_dir.glob("*.md")
+            if not self.is_revoked(p.stem) and not self._path(p.stem).exists()
+        )
 
     def prune(
         self,
@@ -404,6 +435,8 @@ class FactGraph:
         restore_set = set(ordered)
         parsed_meta: Dict[str, Dict[str, Any]] = {}
         for fid in ordered:
+            if self.is_revoked(fid):
+                raise ValueError(f"fact_revoked: {fid}")
             p = self.pruned_dir / f"{fid}.md"
             if self.exists(fid) or not p.exists():
                 raise ValueError(f"not_pruned: {fid}")
@@ -413,10 +446,13 @@ class FactGraph:
         for fid in ordered:
             preds = parsed_meta[fid].get("predecessors") or []
             for pid in preds:
-                if (self.revoked_dir / f"{pid}.md").exists() and not self.exists(pid):
+                if self.is_revoked(pid):
                     raise ValueError(f"predecessor_revoked: {pid}")
                 if not self.exists(pid) and pid not in restore_set:
                     raise ValueError(f"missing_predecessor: {pid}")
+            revoked_anc = self._revoked_ancestor(preds)
+            if revoked_anc is not None:
+                raise ValueError(f"predecessor_revoked: {revoked_anc}")
 
         self.facts_dir.mkdir(parents=True, exist_ok=True)
         for fid in ordered:

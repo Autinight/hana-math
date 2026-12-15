@@ -1057,22 +1057,24 @@ def _load_pruned_facts(
     if inventory is not None:
         pruned_dir = Path('fact_graph/_pruned')
         facts_dir = Path('fact_graph/facts')
+        revoked_dir = Path('fact_graph/_revoked')
         for rel in sorted(inventory.keys(), key=lambda p: p.as_posix()):
             if rel.parent != pruned_dir or rel.suffix != '.md':
                 continue
             fid = rel.stem
             if not _FID_RE.fullmatch(fid):
                 continue
-            if (facts_dir / rel.name) in inventory:
+            if (revoked_dir / rel.name) in inventory or (facts_dir / rel.name) in inventory:
                 continue
             raw_by_id[fid] = inventory[rel].decode('utf-8')
     else:
         pruned_dir = root / 'fact_graph' / '_pruned'
         facts_dir = root / 'fact_graph' / 'facts'
+        revoked_dir = root / 'fact_graph' / '_revoked'
         if pruned_dir.exists():
             for path in sorted(pruned_dir.glob('*.md'), key=lambda p: p.name):
                 fid = path.stem
-                if not _FID_RE.fullmatch(fid) or (facts_dir / path.name).exists():
+                if not _FID_RE.fullmatch(fid) or (revoked_dir / path.name).exists() or (facts_dir / path.name).exists():
                     continue
                 data = read_file_bytes(path) if read_file_bytes is not None else path.read_bytes()
                 raw_by_id[fid] = data.decode('utf-8')
@@ -1152,7 +1154,11 @@ def fact_pruned_search(
             if pred in visited:
                 continue
             visited.add(pred)
+            if _is_fact_revoked(root, pred, inventory=inventory):
+                blocked.add(pred)
+                continue
             if pred in active:
+                stack.extend(active[pred]['predecessors'])
                 continue
             if pred in pruned:
                 needed.add(pred)

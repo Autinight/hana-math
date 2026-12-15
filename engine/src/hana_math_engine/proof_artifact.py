@@ -303,10 +303,10 @@ def _read_verified_closure(
         if fid in invalidated_seeds:
             reason = '' if for_evidence else f': {invalidated_seeds[fid]}'
             raise ProofArtifactError('seed_invalidated', f'seed fact {fid} is locally invalidated{reason}')
+        if (graph / '_revoked' / f'{fid}.md').exists():
+            raise ProofArtifactError('fact_revoked', f'fact {fid} has been revoked')
         fact_path = graph / 'facts' / f'{fid}.md'
         active = fact_path.exists()
-        if (for_evidence or not active) and (graph / '_revoked' / f'{fid}.md').exists():
-            raise ProofArtifactError('fact_revoked', f'fact {fid} has been revoked')
         if not active:
             fact_path = graph / '_pruned' / f'{fid}.md'
             if not for_evidence or not fact_path.exists():
@@ -590,10 +590,10 @@ def check_validity(
         fact_path = facts_dir / f'{fid}.md'
         pruned_path = pruned_dir / f'{fid}.md'
         revoked_path = revoked_dir / f'{fid}.md'
-        live_path = fact_path if fact_path.exists() else (pruned_path if pruned_path.exists() else None)
-        if revoked_path.exists() and live_path is None:
+        if revoked_path.exists():
             revoked_ids.append(fid)
             continue
+        live_path = fact_path if fact_path.exists() else (pruned_path if pruned_path.exists() else None)
         if live_path is None:
             missing_ids.append(fid)
             continue
