@@ -2790,25 +2790,41 @@ test('rejected verifier feedback reaches new worker sessions, bounded at three',
 async function observeSettlement(t, observe, { omitJobIdentity = false } = {}) {
   const key = `opaque-settlement-${randomUUID()}`, symbol = Symbol.for(key);
   globalThis[symbol] = observe; t.after(() => { delete globalThis[symbol]; });
-  const url = new URL('../packages/hana-math/research-service.mjs', import.meta.url);
-  let source = await fs.readFile(url, 'utf8');
+  const toDataUrl = (code, label) => `data:text/javascript;base64,${Buffer.from(`${code}\n//# sourceURL=${label}\n`).toString('base64')}`;
+  const rewriteImports = (code, baseUrl) => code.replace(/from '(\.\.?\/[^']+)'/g, (_, file) => `from '${new URL(file, baseUrl).href}'`);
+
+  const facadeUrl = new URL('../packages/hana-math/research-service.mjs', import.meta.url);
+  const execUrl = new URL('../packages/hana-math/research/run-execution.mjs', import.meta.url);
+  const verifyUrl = new URL('../packages/hana-math/research/verification.mjs', import.meta.url);
+
+  let execSource = await fs.readFile(execUrl, 'utf8');
   if (omitJobIdentity) {
     // Isolated negative control only: never edit the production file or weaken assertions.
-    const guarded = 'jobs[index] === job && operationalFailure(r, scope, job, outcome.reason)';
-    assert.equal(source.split(guarded).length, 2);
-    source = source.replace(guarded, 'operationalFailure(r, scope, job, outcome.reason)');
-    t.diagnostic(`negative-control pre-observer source SHA256: ${createHash('sha256').update(source).digest('hex')}`);
+    const guarded = 'jobs[index] === job && (modelFailureProof(r, scope, job, outcome.reason)?.cleaned\n            || operationalFailure(r, scope, job, outcome.reason))';
+    assert.equal(execSource.split(guarded).length, 2);
+    execSource = execSource.replace(guarded, '(modelFailureProof(r, scope, job, outcome.reason)?.cleaned\n            || operationalFailure(r, scope, job, outcome.reason))');
+    t.diagnostic(`negative-control pre-observer source SHA256: ${createHash('sha256').update(execSource).digest('hex')}`);
   }
-  for (const [needle, injection] of [
-    ['r.assertAdmission = assertAdmission;', `globalThis[Symbol.for(${JSON.stringify(key)})]('run', r); `],
-    ['operationalFailures.set(rejected, owner);', `globalThis[Symbol.for(${JSON.stringify(key)})]('failure', { rejected, owner }); `],
-  ]) { assert.equal(source.split(needle).length, 2); source = source.replace(needle, injection + needle); }
-  const returning = 'return feedback;\n  }\n  async function pipeline';
-  assert.equal(source.split(returning).length, 2);
-  source = source.replace(returning, `globalThis[Symbol.for(${JSON.stringify(key)})]('feedback', owner); ${returning}`);
-  source = source.replace(/from '\.\/([^']+)'/g, (_, file) => `from '${new URL(file, url).href}'`);
-  source += '\n//# sourceURL=opaque-settlement-observer.mjs\n';
-  return (await import(`data:text/javascript;base64,${Buffer.from(source).toString('base64')}`)).createResearchService;
+  const runNeedle = 'r.assertAdmission = assertAdmission;';
+  assert.equal(execSource.split(runNeedle).length, 2);
+  execSource = execSource.replace(runNeedle, `globalThis[Symbol.for(${JSON.stringify(key)})]('run', r); ${runNeedle}`);
+  const execDataUrl = toDataUrl(rewriteImports(execSource, execUrl), 'opaque-settlement-exec-observer.mjs');
+
+  let verifySource = await fs.readFile(verifyUrl, 'utf8');
+  const failNeedle = 'operationalFailures.set(rejected, owner);';
+  assert.equal(verifySource.split(failNeedle).length, 2);
+  verifySource = verifySource.replace(failNeedle, `globalThis[Symbol.for(${JSON.stringify(key)})]('failure', { rejected, owner }); ${failNeedle}`);
+  const returning = 'return feedback;\n  }\n\n  async function projectVerificationReads';
+  assert.equal(verifySource.split(returning).length, 2);
+  verifySource = verifySource.replace(returning, `globalThis[Symbol.for(${JSON.stringify(key)})]('feedback', owner); ${returning}`);
+  const verifyDataUrl = toDataUrl(rewriteImports(verifySource, verifyUrl), 'opaque-settlement-verify-observer.mjs');
+
+  let facadeSource = await fs.readFile(facadeUrl, 'utf8');
+  facadeSource = facadeSource
+    .replace("from './research/verification.mjs'", `from '${verifyDataUrl}'`)
+    .replace("from './research/run-execution.mjs'", `from '${execDataUrl}'`);
+  facadeSource = rewriteImports(facadeSource, facadeUrl);
+  return (await import(toDataUrl(facadeSource, 'opaque-settlement-observer.mjs'))).createResearchService;
 }
 
 for (const replacement of [false, true]) test(`captured canonical scope cannot be detached or replaced, replacement=${replacement}`, async t => {

@@ -1,6 +1,6 @@
 # Hana Math 核心架构重构工程计划
 
-**状态：Phase 0 与 Phase 1 已完成，Phase 2–5 尚未施工。** 审查基线：`v1.0.46`（`4301883`）。本文是独立工程的工作清单，不是[过度防御性设计复审](defensive-design-results.md)的续篇，也不是发布记录。复选框只在对应改动及验证完成后勾选。
+**状态：Phase 0–2 已完成，Phase 3–5 尚未施工。** 审查基线：`v1.0.46`（`4301883`）。本文是独立工程的工作清单，不是[过度防御性设计复审](defensive-design-results.md)的续篇，也不是发布记录。复选框只在对应改动及验证完成后勾选。
 
 ## 模型做研究判断，程序保证执行可信
 
@@ -98,10 +98,10 @@
 
 ## Phase 2 · 拆分研究执行与证明精炼
 
-- [ ] **2.1 研究运行。** 在 [research-service.mjs](../../packages/hana-math/research-service.mjs) 中分离运行创建与轮次、Host 任务结算、历史准入与恢复。Project 管槽位和归属，Research 管具体 `runId` 的运行事实。区分本地等待超时与后台任务真正结束。
-- [ ] **2.2 数学核验。** 分离候选提交、独立 Verifier 核验、入图结果确认及诊断。保持独立冷启动、`fact_submit` 唯一入图门和未确认写入的处理。工具参数合法不等于证明成立。
-- [ ] **2.3 精炼工作流。** 在 [proof-refinement-service.mjs](../../packages/hana-math/proof-refinement-service.mjs) 中分开分支与任务存储、可用事实范围、候选比较与审核、决策执行和成果回顾。由独立的发布协调函数调用[证明版本服务](../../packages/hana-math/proof-artifact-service.mjs)提交版本，再依次保存发现回顾、任务和精炼索引。仅 `merge_promote` 在任务与索引之间保存分支，`save_alternative` 不写分支。保持各路径的失败行为，为 A2b 幂等恢复留出入口，届时再评估是否由版本服务持久化决定标识。
-- [ ] **2.4 对照审核与提交。** 拆分相关代码前，用 A2a 对比审核快照与实际发布内容，用 A2b 在版本索引提交前后及回顾写入时注入失败。拆分后核对版本、指针、任务、分支及重启重试结果。本阶段保留现有审核和提交协议。
+- [x] **2.1 研究运行。** 在 [research-service.mjs](../../packages/hana-math/research-service.mjs) 中分离运行创建与轮次、Host 任务结算、历史准入与恢复。Project 管槽位和归属，Research 管具体 `runId` 的运行事实。区分本地等待超时与后台任务真正结束。
+- [x] **2.2 数学核验。** 分离候选提交、独立 Verifier 核验、入图结果确认及诊断。保持独立冷启动、`fact_submit` 唯一入图门和未确认写入的处理。工具参数合法不等于证明成立。
+- [x] **2.3 精炼工作流。** 在 [proof-refinement-service.mjs](../../packages/hana-math/proof-refinement-service.mjs) 中分开分支与任务存储、可用事实范围、候选比较与审核、决策执行和成果回顾。由独立的发布协调函数调用[证明版本服务](../../packages/hana-math/proof-artifact-service.mjs)提交版本，再依次保存发现回顾、任务和精炼索引。仅 `merge_promote` 在任务与索引之间保存分支，`save_alternative` 不写分支。保持各路径的失败行为，为 A2b 幂等恢复留出入口，届时再评估是否由版本服务持久化决定标识。
+- [x] **2.4 对照审核与提交。** 拆分相关代码前，用 A2a 对比审核快照与实际发布内容，用 A2b 在版本索引提交前后及回顾写入时注入失败。拆分后核对版本、指针、任务、分支及重启重试结果。本阶段保留现有审核和提交协议。
 
 **验收：** 对照普通研究、项目 Worker、精炼 Worker 的启动和清理。核对候选未通过时不入图，既有审核绑定检查未削弱，旧版本仍可读。A2a、A2b 的已知差异单列，交由 Phase 4 决策。
 

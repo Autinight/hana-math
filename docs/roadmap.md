@@ -1,6 +1,6 @@
 # 路线图
 
-当前优先：[核心架构重构工程计划](design/core-architecture-refactor.md)（Phase 0 与 Phase 1 已完成，Phase 2–5 待施工）。Phase 0 已修复正式撤销被残留活动或剪枝 Fact 副本绕过的问题。Phase 1 已将 `project-service.mjs` 拆分为 `packages/hana-math/project/` 下的职责模块并保持原门面行为。明确状态归属后，再评审哪些限制可改为向模型提供证据和恢复操作，精炼审核范围一并评审。相关草案：[双主体平权与 Main 交接](design/dual-principal-and-main-handoff.md)。
+当前优先：[核心架构重构工程计划](design/core-architecture-refactor.md)（Phase 0–2 已完成，Phase 3–5 待施工）。Phase 0 已修复正式撤销被残留活动或剪枝 Fact 副本绕过的问题；Phase 1 与 Phase 2 已将 `project-service.mjs`、`research-service.mjs` 与 `proof-refinement-service.mjs` 分别拆分为 `project/`、`research/`、`refinement/` 职责模块并保持原门面行为，同时补齐 A2a/A2b 实测基线。明确状态归属后，再评审哪些限制可改为向模型提供证据和恢复操作，精炼审核范围一并评审。相关草案：[双主体平权与 Main 交接](design/dual-principal-and-main-handoff.md)。
 
 当前开发基线：`hana-math v1.0.46`。宿主已受理换任后的审查消息、但 Main 执行中断时，已停止的项目可在核实旧会话空闲、无排队消息且原范围 Worker 已结清后显式换任。交接已提交时，普通恢复只续接同一候选；未确认的审查和已用预算保留。受理不明的发送仍不能借换任重放。详见[恢复与换任](../packages/hana-math/README.md)。
 
