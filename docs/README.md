@@ -4,6 +4,8 @@
 
 | 主题 | 文档 | 说明 |
 | --- | --- | --- |
+| 核心架构重构（Phase 1 已完成） | [Hana Math 核心架构重构工程计划](design/core-architecture-refactor.md) | 模型负责研究判断，程序保证执行可信。单独修复 Fact 撤销问题，先拆职责再评审策略 |
+| CLI 全角色接入（待评审） | [Codex CLI 与 AGY ACP 全角色接入计划](design/cli-role-backends.md) | 以 Hana 供应商接口验证工具调用，覆盖 10 个内置角色、混合派工和全 CLI 项目 |
 | 过度防御性设计重构 | [审查任务书](design/defensive-design-refactor.md) · [逐项验收记录](design/defensive-design-results.md) | 14 项处理结论、基线对照、性能代价及回退边界 |
 | 双主体平权与 Main 交接（待评审） | [更新方案](design/dual-principal-and-main-handoff.md) | Austin 与 Director 管理权限对等，Project 统一管理当前 Main；以 4010 恢复故障为首个验收场景。 |
 | **项目换代与成果派生（已落地）** | [Project Succession & Derivation 设计方案](design/project-succession-and-derivation.md) · [施工清单](project-succession-and-derivation-checklist.md) | **v1.1 Frozen Phase 1–4 全部签字冻结**（`f79e50c` / `533c217` / `46d5cc5` / `93d7832`）：坚持「一项目一 Goal」，完整 DAG 只读基座、单提交点原子换代、`superseded` 只读边界、双向基座纠错告警、`fork_project_from_proof` 窄面工具与清爽看板代际收纳 |

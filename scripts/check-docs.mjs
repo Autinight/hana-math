@@ -14,6 +14,8 @@ const LIVE = [
   'docs/project-succession-and-derivation-checklist.md',
   'docs/design/project-succession-and-derivation.md',
   'docs/design/agent-interface-refactor.md',
+  'docs/design/core-architecture-refactor.md',
+  'docs/design/cli-role-backends.md',
   'docs/design/defensive-design-refactor.md',
   'docs/design/defensive-design-results.md',
   'docs/design/native-contracts-and-zero-error-tools.md',
