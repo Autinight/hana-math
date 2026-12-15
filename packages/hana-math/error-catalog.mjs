@@ -89,6 +89,21 @@ export function classifyToolError(code, { cause = null, args = null, toolName = 
   const paperId = safeId(args?.paperId);
   const proposalId = safeId(args?.proposalId);
   const details = safeDetails(cause);
+  if (toolName === 'math_proof_refinement' && ['plan_save', 'plan_get', 'plan_start'].includes(args?.action)) {
+    switch (code) {
+      case 'REFINEMENT_PLAN_NOT_FOUND':
+        return { category: 'invalid_input', retryable: false, message: 'No such plan in this project. Check the full projectId and planId from plan_save.' };
+      case 'REFINEMENT_PLAN_CORRUPT':
+        return { category: 'internal_error', retryable: false, message: 'Stored plan integrity check failed. Do not start this plan.' };
+      case 'REFINEMENT_PLAN_REQUIRES_INDEPENDENT_RESULT':
+        return { category: 'invalid_input', retryable: false, message: 'Only an independent_result can be planned. For a goal_proof, use start_refinement when idle.' };
+      case 'REFINEMENT_PLAN_STALE':
+      case 'PROOF_ARTIFACT_NOT_FOUND':
+      case 'PROOF_ARTIFACT_INTEGRITY':
+      case 'REFINEMENT_BASELINE_INVALID':
+        return { category: 'recoverable_state', retryable: false, message: 'The baseline is invalid, unavailable or no longer matches this generation, family head or content hash. Check the current independent_result and save a new plan; no version was substituted.' };
+    }
+  }
   if (Object.hasOwn(goalRecovery, code)) {
     return {
       category: 'recoverable_state', retryable: false, message: goalRecovery[code],

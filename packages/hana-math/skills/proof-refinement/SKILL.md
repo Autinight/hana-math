@@ -1,6 +1,6 @@
 ---
 name: proof-refinement
-description: Run isolated, reversible Proof Refinement workflows on non-active Hana Math projects using start_refinement, submit_refinement_review, decide_refinement_review, and math_proof_refinement. Use whenever the user asks to simplify a proof, bypass an intermediate lemma, consolidate lemmas, rebuild a proof chain, inspect refinement branches/tasks, submit a candidate refined proof for review, or finalize a operator-confirmed merge/alternative decision.
+description: Plan refinement of current independent results even on active Hana Math projects; run isolated refinement only when idle using start_refinement, submit_refinement_review, decide_refinement_review, and math_proof_refinement. Use whenever the user asks to simplify a proof, bypass an intermediate lemma, consolidate lemmas, rebuild a proof chain, inspect refinement branches/tasks, submit a candidate refined proof for review, or finalize a operator-confirmed merge/alternative decision.
 ---
 
 # Hana Math Proof Refinement 证明精炼操作指南
@@ -14,9 +14,17 @@ Proof Refinement 用于在**不修改原 Goal、不污染原 Global Memory、不
 - **研究主控（`main` 会话）**：不创建精炼任务。用 `fact_frontier` 找末端，按需用 `fact_closure`、`fact_diff` 比较路线。从单个或多个非基座末端调用 `fact_prune_preview`。受阻时，`review_tips` 只供复评，不是可剪清单。核对 `prunable`、共享前件、受影响子目标和在途工作，再用 `fact_prune` 归档选定的封闭分支。一次最多 64 条，超限先剪末端再预览。`replaced_by` 迁移子目标引用。`fact_pruned_search` 和 `fact_unprune` 可查找并恢复 Fact，不回退子目标。研究剪枝无须人工审批。
 - **精炼 Worker（复用 `worker` 角色与冷启动 `verifier`）**：执行精炼任务时自动隐藏 `gm_*` 与 `math_subgoal_read` 工具，仅面向当前分支闭包内事实与 `fact_submit` 工作。
 
+## 仅准备独立成果的计划
+
+外部助手（含 Director）可调用 `math_proof_refinement`。Main 与 Refiner 不能保存、读取或启动计划。
+
+- `plan_save`：传完整 `projectId`、`baseArtifactId`、`name`、`objective`、`type`，可附 `contentHash`（已知时应传）、`workerTask`（默认同目标）、`constraints`、`taskBudget`。仅接受当前成果族中有效的 `independent_result`。系统固定项目代际、版本与内容哈希，返回 `planId`。相同内容重复保存返回同一 ID；修改内容另存。原 Goal 即使 `active` 也无需暂停，不创建分支、占槽或唤醒任何角色。只要求规划时到此为止。
+- `plan_get`：用完整 `projectId` 与 `planId` 读回原计划。可重发相同的 `plan_save` 找回仍有效的计划。读回历史内容不代表仍可执行。
+- `plan_start`：明确需要执行时，先确认原 Goal 非活跃、在途 Worker 已结清，再传 `projectId` 与 `planId`。同一计划重试只启动一次，无需另传幂等键。若已换代、版本变更或基线失效，核对新版本后另存计划，不自动改用规范版。成功后从下方第 5 步继续，审核与切版要求不变。
+
 ## 11 步标准证明精炼工作流
 
-1. **确认项目处于非活跃态**：定向精炼（`start_refinement` / Paper Studio `authorize_proposal`）要求目标项目的原 Goal 处于 `paused` / `completed` / `stopped` 状态；若仍为 `active`，先按 `research-diagnostics` Skill 暂停原 Goal（`math_goal` 的 `pause` 动作）。
+1. **执行前确认项目处于非活跃态**：定向精炼（`start_refinement` / Paper Studio `authorize_proposal`）要求目标项目的原 Goal 处于 `paused` / `completed` / `stopped` 状态；若仍为 `active`，先按 `research-diagnostics` Skill 暂停原 Goal（`math_goal` 的 `pause` 动作）。
 2. **确定精炼基线**：用户指定版本时传 `baseArtifactId`（支持至少 4 个字符的唯一短 ID）。否则传 `null`，优先使用规范版。项目已结项、只有一个结项 Fact 且没有任何证明版本时，直接调用 `start_refinement`。系统从该 Fact 提取完整证明作为基线，不设置规范版。若返回 `REFINEMENT_NO_CANONICAL_ARTIFACT`，向用户展示有效候选并确认。
 3. **等待正在运行的 Worker 结束**：暂停 Goal 不会主动停止 Worker。运行结束且证据充分后，系统自动结清。重启恢复时，系统按需只读核对历史记录。若仍有阻塞，按 `research-diagnostics` 查看状态并报告缺失的证据，不要盲目中止任务或改写未决结果。
 4. **召唤精炼主编（`refiner`）并创建隔离精炼分支**：在任一外部助手会话中调用 `start_refinement`（建议始终传入 `idempotencyKey`）或授权 Paper Studio 精炼提案 `math_paper(authorize_proposal, authorized: true)`，后端会原子创建分支与任务、写入 `REFINEMENT_BRIEF.md` 并启动首页可见的 `refiner` 会话。
@@ -92,6 +100,8 @@ Worker 产出已验证候选事实后（示例中的 `d0fb9ec26403982b` 为 Pyth
   "action": "branch_list",
   "projectId": "project-example-001",
   "baseArtifactId": null,
+  "contentHash": null,
+  "planId": null,
   "branchId": null,
   "taskId": null,
   "name": null,

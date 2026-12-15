@@ -8,6 +8,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
+import { syncBuiltinESMExports } from 'node:module';
 import path from 'node:path';
 import { execFile } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
@@ -692,6 +693,178 @@ test('continue: preserve an in-flight launch, but a settled old run must not str
   assert.equal(retry.details.orchestratorWoken, false);
   assert.equal(retry.details.task.status, 'paused');
   assert.equal((await list()).activeTaskId, null);
+});
+
+async function planTool(t, f, projectId) {
+  const tools = new Map();
+  const noop = async () => ({});
+  const reg = await registerMathResearch({ dataDir: f.dataDir, tools: {
+    async register(def) { tools.set(def.name, def); return () => tools.delete(def.name); },
+  } }, { run: noop, status: noop, setupStatus: noop, setToolMode: noop, result: noop, stop: noop, invoke: noop, recordSubmissionInputRejection: noop }, f.service);
+  t.after(() => reg.dispose());
+  const tool = tools.get('math_proof_refinement');
+  const empty = Object.fromEntries(tool.parameters.required.map(key => [key, null]));
+  return async (args, context = origin) => (await tool.execute({ ...empty, projectId, ...args, context })).details;
+}
+
+async function planFixture(t) {
+  const f = await realCoreFixture(t);
+  const { projectId, context } = await f.create({ problem: 'Prove the synthetic bound.' });
+  const targetStatement = 'Every real square is nonnegative.';
+  const root = await seedVerifiedFact(f.dataDir, projectId, { statement: targetStatement, proof: 'Consider the two possible signs of the factor.' });
+  const extract = { projectId, artifactKind: 'independent_result', rootFactIds: [root], targetStatement };
+  const { artifact } = await f.service.proofArtifacts.extract(extract);
+  const save = { action: 'plan_save', baseArtifactId: artifact.artifactId, contentHash: artifact.contentHash,
+    name: 'Short proof', objective: 'Use a direct argument', type: 'bypass', workerTask: 'Avoid case splitting' };
+  return { f, projectId, context, root, extract, artifact, save, call: await planTool(t, f, projectId) };
+}
+
+test('refinement plans: active Goal and Worker stay untouched; only the creator can start once after settlement', async t => {
+  const { f, projectId, context, root, artifact, save, call } = await planFixture(t);
+  await f.service.assign({ task: 'Continue the original research' }, context);
+  const run = await f.service.start({ projectId }, context);
+  const dir = path.join(f.dataDir, 'proof-refinement', projectId);
+  const memory = path.join(f.dataDir, 'context', 'projects', projectId, 'shared', 'global_memory');
+  const snapshot = async () => Promise.all([
+    ...['sessions', 'sends', 'starts', 'stops', 'schedules', 'unschedules'].map(k => f.calls[k].length),
+    fs.readFile(path.join(f.dataDir, 'research', 'main-controls', `${projectId}.json`)),
+    fs.readFile(path.join(f.dataDir, 'research', 'projects', projectId, 'project.json')),
+    fs.readFile(path.join(f.dataDir, 'proof-artifacts', projectId, 'index.json')),
+    ...(await fs.readdir(memory)).sort().map(async file => [file, await fs.readFile(path.join(memory, file))]),
+  ]);
+  const before = await snapshot();
+  const ensure = f.profiles.ensureRefinerProfile;
+  f.profiles.ensureRefinerProfile = async () => assert.fail('planning must not provision a Refiner');
+  const input = { ...save, taskBudget: { maxWorkers: 1 }, constraints: { targetFactIds: [root] } };
+  const [draft, duplicate] = await Promise.all([call(input), call(input, external)]);
+  assert.match(draft.planId, /^rp-[a-f0-9]{64}$/, JSON.stringify(draft.error));
+  assert.deepEqual(duplicate, draft);
+  assert.equal(draft.contentHash, artifact.contentHash);
+  assert.equal(draft.workspaceGeneration, 1);
+  const get = { action: 'plan_get', planId: draft.planId }, start = { ...get, action: 'plan_start' };
+  assert.deepEqual(await call(get), draft);
+  for (const args of [input, get, start]) {
+    assert.equal((await call(args, context)).error.code, 'PROJECT_OWNER_DENIED');
+    assert.equal((await call(args, { ...origin, principal: { kind: 'app' } })).error.code, 'PROJECT_OWNER_DENIED');
+  }
+  assert.equal((await call({ ...start, objective: 'Override' })).error.code, 'RESEARCH_TOOL_INVALID_INPUT');
+  assert.equal((await call(start)).error.code, 'REFINEMENT_PROJECT_GOAL_ACTIVE');
+  assert.deepEqual(await snapshot(), before);
+  assert.deepEqual(await fs.readdir(dir), ['plans']);
+  assert.equal((await f.service.goal('status', { projectId }, origin)).state, 'active');
+  assert.equal(f.jobs.get(run.runId).state, 'running');
+  f.profiles.ensureRefinerProfile = ensure;
+  await f.service.goal('pause', { projectId }, origin);
+  assert.equal((await call(start)).error.code, 'PROJECT_WORKER_UNSETTLED');
+  assert.deepEqual(await fs.readdir(dir), ['plans']);
+  Object.assign(f.jobs.get(run.runId), { state: 'finished', coordinatorActive: false });
+  const [first, second] = await Promise.all([call(start), call(start)]);
+  assert.equal(first.status, 'started', JSON.stringify(first.error));
+  assert.ok(first.refinerSessionId);
+  assert.equal(first.refinerSessionId, second.refinerSessionId);
+  assert.equal((await call(start)).idempotentReplay, true);
+  assert.equal(f.calls.sessions.length, before[0] + 1);
+  assert.equal(f.calls.sends.length, before[1] + 1);
+  assert.equal(f.calls.starts.length, before[2]);
+  assert.equal((await f.service.proofRefinement.listBranches({ projectId })).total, 1);
+  const tasks = await f.service.proofRefinement.listTasks({ projectId });
+  assert.equal(tasks.total, 1);
+  assert.equal(tasks.activeTaskId, null);
+  const { task } = await f.service.proofRefinement.getTask({ projectId, taskId: first.taskId });
+  assert.equal(task.type, save.type);
+  assert.equal(task.budget.maxWorkers, 1);
+  assert.equal(task.objective, save.objective);
+  assert.equal(task.baseArtifactId, artifact.artifactId);
+  const refiner = { ...origin, sessionId: first.refinerSessionId, sessionPath: first.refinerSessionPath };
+  for (const args of [input, get, start]) assert.equal((await call(args, refiner)).error.code, 'REFINER_TOOL_DENIED');
+  assert.deepEqual(await call(get), draft);
+});
+
+test('refinement plans: retry reuses the committed branch when the Goal resumes before task creation', async t => {
+  const { f, projectId, save, call } = await planFixture(t);
+  const { planId } = await call(save);
+  const start = { action: 'plan_start', planId };
+  const goal = action => f.service.goal(action, { projectId }, origin);
+  await goal('pause');
+  const sessions = f.calls.sessions.length;
+  const rename = fs.rename;
+  let branchId;
+  // Resume after the branch receipt is durable, before createTask checks the live Goal.
+  const hook = t.mock.method(fs, 'rename', async (from, to) => {
+    await rename(from, to);
+    if (!to.startsWith(path.join(f.dataDir, 'idempotency') + path.sep)) return;
+    const receipt = JSON.parse(await fs.readFile(to, 'utf8'));
+    if (receipt.key === `${planId}:branch` && receipt.status === 'completed') {
+      branchId = receipt.result.branch.branchId;
+      await goal('resume');
+    }
+  });
+  syncBuiltinESMExports();
+  try { assert.equal((await call(start)).error.code, 'REFINEMENT_PROJECT_GOAL_ACTIVE'); }
+  finally { hook.mock.restore(); syncBuiltinESMExports(); }
+  assert.ok(branchId);
+  assert.equal((await call(start)).error.code, 'REFINEMENT_PROJECT_GOAL_ACTIVE');
+  assert.equal((await f.service.proofRefinement.listTasks({ projectId })).total, 0);
+  assert.equal(f.calls.sessions.length, sessions);
+
+  await goal('pause');
+  const resumed = await call(start, external);
+  assert.equal(resumed.status, 'started', JSON.stringify(resumed.error));
+  assert.equal(resumed.branchId, branchId);
+  const { branch } = await f.service.proofRefinement.getBranch({ projectId, branchId });
+  const { task } = await f.service.proofRefinement.getTask({ projectId, taskId: resumed.taskId });
+  assert.equal(branch.createdBy, operator(origin));
+  assert.equal(task.createdBy, operator(external));
+  const replay = await call(start);
+  assert.equal(replay.idempotentReplay, true);
+  assert.equal(replay.taskId, resumed.taskId);
+  assert.equal(replay.refinerSessionId, resumed.refinerSessionId);
+  assert.equal(f.calls.sessions.length, sessions + 1);
+  assert.equal(f.calls.sends.filter(send => send.sessionId === resumed.refinerSessionId).length, 1);
+  assert.equal((await f.service.proofRefinement.listBranches({ projectId })).total, 1);
+  const { tasks } = await f.service.proofRefinement.listTasks({ projectId });
+  assert.deepEqual(tasks.map(t => [t.branchId, t.taskId]), [[branchId, resumed.taskId]]);
+});
+
+test('refinement plans: current independent version only, never silently follow a moved family or revoke', async t => {
+  const { f, projectId, root, artifact, extract, save, call } = await planFixture(t);
+  assert.equal((await call({ ...save, contentHash: '0'.repeat(64) })).error.code, 'REFINEMENT_PLAN_STALE');
+  assert.equal((await call({ ...save, taskBudget: { maxRounds: 65 } })).error.code, 'RESEARCH_TOOL_INVALID_INPUT');
+  const draft = await call(save);
+  const edited = await call({ ...save, workerTask: 'Try a different argument' });
+  assert.notEqual(edited.planId, draft.planId);
+  await f.service.goal('pause', { projectId }, origin);
+  // Change only the family head between the initial check and creation under the branch lock.
+  const ensure = f.profiles.ensureRefinerProfile;
+  let newer;
+  f.profiles.ensureRefinerProfile = async () => {
+    newer = (await f.service.proofArtifacts.extract({ ...extract, artifactFamilyId: artifact.artifactFamilyId })).artifact;
+    return ensure();
+  };
+  const stale = await call({ action: 'plan_start', planId: draft.planId });
+  f.profiles.ensureRefinerProfile = ensure;
+  assert.equal(newer.contentHash, draft.contentHash);
+  assert.notEqual(newer.artifactId, draft.baseArtifactId);
+  assert.equal(stale.error.code, 'REFINEMENT_PLAN_STALE');
+  assert.match(stale.error.message, /current independent_result/);
+  assert.equal((await call(save)).error.code, 'REFINEMENT_PLAN_STALE');
+  const updated = { ...save, baseArtifactId: newer.artifactId };
+  const { planId } = await call(updated);
+  await dispatchRealCore(f.dataDir, { projectId, operation: 'fact_revoke', args: { fact_id: root, reason: 'Synthetic counterexample' } });
+  assert.equal((await call(updated)).error.code, 'REFINEMENT_BASELINE_INVALID');
+  const revoked = await call({ action: 'plan_start', planId });
+  assert.equal(revoked.error.code, 'REFINEMENT_BASELINE_INVALID');
+  assert.match(revoked.error.message, /valid/);
+  assert.deepEqual(await call({ action: 'plan_get', planId: draft.planId }), draft);
+  assert.deepEqual(await fs.readdir(path.join(f.dataDir, 'proof-refinement', projectId)), ['plans']);
+});
+
+test('refinement plans: goal proofs are not independent results', async t => {
+  const { f, projectId, root, statement } = await completedWorkflow(t);
+  const { artifact } = await f.service.proofArtifacts.extract({ projectId, artifactKind: 'goal_proof', rootFactIds: [root], targetStatement: statement, setCanonical: true });
+  const call = await planTool(t, f, projectId);
+  const result = await call({ action: 'plan_save', baseArtifactId: artifact.artifactId, name: 'Short proof', objective: 'Simplify', type: 'bypass' });
+  assert.equal(result.error.code, 'REFINEMENT_PLAN_REQUIRES_INDEPENDENT_RESULT');
 });
 
 test('start_refinement checks authority, model and workers before writing any baseline', async t => {

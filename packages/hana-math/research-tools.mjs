@@ -269,6 +269,8 @@ function validate(name, input, projects = false) {
     fields(input, ['action', ...allowedKeys], spec.required);
     id(input.projectId);
     optional(input, 'baseArtifactId', id);
+    optional(input, 'contentHash', v => check(typeof v === 'string' && /^[a-f0-9]{64}$/.test(v)));
+    optional(input, 'planId', v => check(typeof v === 'string' && /^rp-[a-f0-9]{64}$/.test(v)));
     optional(input, 'branchId', id);
     optional(input, 'taskId', id);
     optional(input, 'workerId', v => check(isProjectWorkerId(v)));
@@ -293,7 +295,7 @@ function validate(name, input, projects = false) {
       check(Array.isArray(v) && v.length > 0 && v.length <= 64 && new Set(v).size === v.length);
       v.forEach(fid);
     });
-    if (input.action === 'task_create') {
+    if (input.action === 'task_create' || input.action === 'plan_save') {
       check(['replace', 'bypass', 'consolidate', 'rebuild'].includes(input.type), 'RESEARCH_TOOL_INVALID_INPUT');
       optional(input, 'constraints', v => {
         check(plain(v), 'RESEARCH_TOOL_INVALID_INPUT');
@@ -1094,11 +1096,13 @@ const refinementBudgetSchema = obj({
 });
 const PROOF_REFINEMENT_REGISTRY = defineActionTool({
   name: 'math_proof_refinement',
-  description: 'Proof Refinement on non-active projects: branch writes, imports, and worker dispatch are refiner-only (use start_refinement); external assistants have read-only queries, stop_worker, and resolve_error.',
+  description: 'External: plan_save for a current independent_result even while active, plan_get, plan_start by planId when idle, queries, stop_worker, resolve_error. Branch writes and dispatch: Refiner only.',
   sharedRequired: ['projectId'],
   properties: {
     projectId: idSchema,
     baseArtifactId: idSchema,
+    contentHash: { type: 'string', pattern: '^[a-f0-9]{64}$' },
+    planId: { type: 'string', pattern: '^rp-[a-f0-9]{64}$' },
     branchId: idSchema,
     taskId: idSchema,
     name: str(160, true),
@@ -1137,6 +1141,9 @@ const PROOF_REFINEMENT_REGISTRY = defineActionTool({
   },
   actions: {
     branch_create: { required: ['baseArtifactId', 'name', 'objective'], optional: ['idempotencyKey'], sideEffects: true, example: { action: 'branch_create', projectId: 'project-1', baseArtifactId: 'pa-1', name: 'Direct proof', objective: 'Eliminate intermediate lemma' } },
+    plan_save: { required: ['baseArtifactId', 'name', 'objective', 'type'], optional: ['contentHash', 'workerTask', 'constraints', 'taskBudget'], sideEffects: true, example: { action: 'plan_save', projectId: 'project-1', baseArtifactId: 'pa-0123456789ab', name: 'Direct proof', objective: 'Eliminate intermediate lemma', type: 'bypass' } },
+    plan_get: { required: ['planId'], sideEffects: false, example: { action: 'plan_get', projectId: 'project-1', planId: `rp-${'a'.repeat(64)}` } },
+    plan_start: { required: ['planId'], sideEffects: true, example: { action: 'plan_start', projectId: 'project-1', planId: `rp-${'a'.repeat(64)}` } },
     branch_list: { optional: ['query', 'fields', 'limit', 'cursor'], sideEffects: false, example: { action: 'branch_list', projectId: 'project-1' } },
     branch_get: { required: ['branchId'], sideEffects: false, example: { action: 'branch_get', projectId: 'project-1', branchId: 'rb-1' } },
     import_facts: { required: ['branchId', 'factIds'], optional: ['taskId', 'reason'], sideEffects: true, example: { action: 'import_facts', projectId: 'project-1', branchId: 'rb-1', factIds: ['0123456789abcdef'] } },
@@ -1177,7 +1184,7 @@ const MAIN_GOAL_PERMISSION = { auto: 'allow',
 const PROJECT_MAIN_TOOLS = new Set(['math_assign', 'gm_add', 'gm_search', 'gm_recent', 'gm_get', 'fact_search', 'fact_get', 'fact_revoke', 'fact_prune', 'fact_unprune', 'fact_graph_map', 'graph_neighbors', 'fact_closure', 'fact_diff', 'fact_prune_preview', 'fact_frontier', 'fact_pruned_search', 'math_subgoal', 'math_subgoal_read', REFERENCE_READ_TOOL, EXPLORE_TOOL, 'search_arxiv_theorems']);
 const descriptions = {
   math_goal_main: 'Bound project main only. Control an already authorized Goal: status, resume, acknowledge, wait, continue_work, pause, stop, complete. Supply projectId (plus exact goalId/generation for acknowledge/wait/continue_work/complete). Resume reactivates a paused/stopped/blocked/parked Goal without refilling a capped budget. For persistent worker blockers, use math_project_main status or doctor. Acknowledge only completed substantive reviews; wait requires no pending reviews (event wakeups need no acknowledge). Pause halts main beats while workers continue; stop/complete stop workers (stop.force terminates immediately). Complete checks fact existence only.',
-  math_proof_refinement: 'Proof Refinement on non-active projects: branch writes, imports, and worker dispatch are refiner-only (use start_refinement); external assistants have read-only queries, stop_worker, and resolve_error.',
+  math_proof_refinement: PROOF_REFINEMENT_REGISTRY.description,
   math_project_main: 'Bound Main: status, worker_models, start(workerId), stop, doctor, result. Horizons: horizons_search(query,kind?) shared summaries; horizons_reviews(offset?,limit? or reviewId); horizons_nominate(body,idempotencyKey,source?,reviewId?,factIds?,correctsNominationId?); horizons_reply(requestId,body).',
   math_goal: 'Goal start: external assistant with authorized:true; resume/status/pause/stop: external assistant or bound main. newMain:true replaces Main. To finish a committed handoff use plain resume. math_project create auto-starts Goal unless startGoal:false; start requires setup state="ready". maxAutomaticContinues (0=unlimited) counts reservations; deadline reviews do not. Acknowledge due reviews with exact goalId/generation/controlAt/auditAt; wait only with no pending review. Pause keeps workers running; stop/complete stop workers. complete checks fact existence only, not operator finalize.',
   math_research: 'Run bounded research with saved roles (user authorization, <=900s, <=3 worker turns). status/result inspect without restarting; pending/finished does not prove the problem. stop terminates; setup_status/set_tool_mode read or save role mode.',

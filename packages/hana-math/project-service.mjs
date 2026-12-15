@@ -5790,7 +5790,7 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
     }
     return result;
   }
-  async function startRefinement(input, ctx) {
+  async function startRefinement(input, ctx, plan = null) {
     openForBusiness();
     check(object(input), 'PROJECT_INVALID_INPUT');
     const projectId = contextId(input.projectId);
@@ -5810,14 +5810,20 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
     const constraints = object(input.constraints) ? input.constraints : {};
     const taskBudget = object(input.taskBudget) ? input.taskBudget : {};
     const idempotencyKey = normalizeIdempotencyKey(input.idempotencyKey);
+    const branchKey = idempotencyKey ? `${idempotencyKey}:branch` : null;
 
     const unchanged = () => {
       sameProject(); assertNotSuperseded(p);
+      if (plan) check(normalizeProjectLineage(p.meta, { projectId }).workspaceGeneration === plan.workspaceGeneration, 'REFINEMENT_PLAN_STALE');
       check(goals.peekState(projectId)?.state !== 'active', 'REFINEMENT_PROJECT_GOAL_ACTIVE');
       check(!p.control, 'PROJECT_WORKER_UNSETTLED');
     };
     let baseline;
-    if (input.baseArtifactId === null) {
+    if (plan) {
+      unchanged();
+      baseline = await proofRefinement.getPlanBaseline(projectId, input.baseArtifactId, plan);
+      unchanged();
+    } else if (input.baseArtifactId === null) {
       check(liveState.state === 'completed' && liveState.completionFactIds.length === 1, 'REFINEMENT_NO_CANONICAL_ARTIFACT');
     } else {
       baseline = await proofArtifacts.get({ projectId, artifactId: input.baseArtifactId, refreshValidity: true });
@@ -5855,7 +5861,6 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
       reconcile: async () => {
         if (!idempotencyKey) return null;
         const listed = await proofRefinement.listBranches({ projectId });
-        const branchKey = `${idempotencyKey}:branch`;
         const match = (listed?.branches || []).find((b) => b.baseArtifactId === baseArtifactId && b.name === branchName && b.refinerSessionId);
         if (!match) return null;
         const fullBranch = await proofRefinement.getBranch({ projectId, branchId: match.branchId });
@@ -5880,31 +5885,34 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
       },
       run: async () => {
         const createdBy = await callerLabel(sdk, ctx);
+        // The branch digest includes its original creator. A later task belongs to the operator retrying the plan.
+        const receipt = plan && branchKey ? await idempotency.readIntent(`refinement:branch:${projectId}`, branchKey) : null;
         unchanged(); await requireIdleWorkers(p, unchanged); unchanged();
+        const initialTask = {
+          projectId, type: taskType, objective, scope: constraints, budget: taskBudget,
+          idempotencyKey: idempotencyKey ? `${idempotencyKey}:task` : null,
+        };
         const branchRes = await proofRefinement.createBranch({
           projectId,
           baseArtifactId,
           name: branchName,
           objective,
           orchestratorRole: 'refiner',
-          createdBy,
-          idempotencyKey: idempotencyKey ? `${idempotencyKey}:branch` : null,
-        });
+          createdBy: receipt?.result?.branch?.createdBy ?? createdBy,
+          idempotencyKey: branchKey,
+        }, plan ? { plan, initialTask, beforeCreate: unchanged } : undefined);
+        if (plan && branchRes.idempotentReplay) {
+          // A replay skips the branch creation gate and its beforeCreate check.
+          await proofRefinement.getPlanBaseline(projectId, baseArtifactId, plan);
+          unchanged();
+        }
         const branchId = branchRes.branch.branchId;
         let taskRes;
         try {
-          taskRes = await proofRefinement.createTask({
-            projectId,
-            branchId,
-            type: taskType,
-            objective,
-            scope: constraints,
-            budget: taskBudget,
-            createdBy,
-            idempotencyKey: idempotencyKey ? `${idempotencyKey}:task` : null,
-          });
+          taskRes = await proofRefinement.createTask({ ...initialTask, branchId, createdBy });
         } catch (err) {
-          await proofRefinement.rollbackEmptyBranch({ projectId, branchId }).catch(() => {});
+          // A plan always replays the same branch receipt, so keep its branch for retry.
+          if (!plan) await proofRefinement.rollbackEmptyBranch({ projectId, branchId }).catch(() => {});
           throw err;
         }
         const taskId = taskRes.task.taskId;
@@ -5923,6 +5931,7 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
           targetFactIds: taskRes.task.scope?.targetFactIds,
           forbiddenFactIds: taskRes.task.scope?.forbidFactIds,
         });
+        if (plan) unchanged();
         const leadSession = await createRefinerSession(sdk, {
           profiles,
           projectId,
@@ -6157,6 +6166,7 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
     const { action } = args;
     const p = get(args.projectId);
     const projectId = p.meta.projectId;
+    const planAction = ['plan_save', 'plan_get', 'plan_start'].includes(action);
     let actorRole;
     let boundBranchId = null;
     const refinerCandidate = await findRefinerBinding(ctx, projectId);
@@ -6165,9 +6175,28 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
       actorRole = 'refiner';
       boundBranchId = bound.branchId;
     } else {
-      actorRole = await authorize(p, ctx, false);
+      actorRole = await authorize(p, ctx, false, undefined, { readOnly: planAction });
     }
     live(p);
+
+    if (planAction) {
+      check(actorRole === 'creator', actorRole === 'refiner' ? 'REFINER_TOOL_DENIED' : 'PROJECT_OWNER_DENIED');
+      if (action === 'plan_get') return proofRefinement.getPlan({ projectId, planId: args.planId });
+      ready(p); assertNotSuperseded(p);
+      const sameProject = paperCreatorGuard(p, ctx, 'PROJECT_RECOVERY_CHANGED');
+      if (action === 'plan_save') {
+        const { workspaceGeneration } = normalizeProjectLineage(p.meta, { projectId });
+        return proofRefinement.savePlan({ ...args, projectId, workspaceGeneration }, sameProject);
+      }
+      const plan = await proofRefinement.getPlan({ projectId, planId: args.planId });
+      sameProject();
+      const { branch, task, ...receipt } = await startRefinement({
+        projectId, baseArtifactId: plan.baseArtifactId, branchName: plan.name, objective: plan.objective,
+        taskType: plan.type, workerTask: plan.workerTask, constraints: plan.constraints, taskBudget: plan.taskBudget,
+        idempotencyKey: plan.planId,
+      }, ctx, plan);
+      return { ...receipt, planId: plan.planId, contentHash: plan.contentHash };
+    }
 
     const READ_ACTIONS = ['branch_list', 'branch_get', 'task_list', 'task_get', 'context_layer'];
     const REFINER_ONLY_ACTIONS = [

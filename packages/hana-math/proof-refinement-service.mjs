@@ -12,7 +12,7 @@ import path from 'node:path';
 import { contextId } from './context-service.mjs';
 import { createProjectCoreAccess, PROJECT_CORE_STATE_PERSISTED } from './project-core-access.mjs';
 import { ARTIFACT_ID_RE, mintVerifierCoverageAttestation } from './proof-artifact-service.mjs';
-import { createIdempotencyStore, normalizeIdempotencyKey } from './idempotency-store.mjs';
+import { createIdempotencyStore, hashRequestPayload, normalizeIdempotencyKey } from './idempotency-store.mjs';
 import { queryListItems } from './id-resolver.mjs';
 import {
   loadRefinementIndex,
@@ -727,10 +727,69 @@ export function createProofRefinementService({
     return projectInfo;
   }
 
+  // Plans are content-addressed records, never entries in the branch/task index.
+  async function getPlan({ projectId: rawProjectId, planId }) {
+    assertOpen();
+    const projectId = contextId(rawProjectId);
+    check(typeof planId === 'string' && /^rp-[a-f0-9]{64}$/.test(planId), 'REFINEMENT_INVALID_INPUT', 'Invalid planId');
+    let plan;
+    try {
+      plan = await safeReadJson(path.join(projectDir(projectId), 'plans', `${planId}.json`), rootDir);
+    } catch (err) {
+      if (err?.code === 'ENOENT') throw fail('REFINEMENT_PLAN_NOT_FOUND');
+      if (err instanceof SyntaxError) throw fail('REFINEMENT_PLAN_CORRUPT');
+      throw err;
+    }
+    check(isPlainObject(plan) && plan.schemaVersion === 1 && plan.projectId === projectId
+      && `rp-${hashRequestPayload(plan)}` === planId, 'REFINEMENT_PLAN_CORRUPT');
+    return { ...plan, planId };
+  }
+
+  async function getPlanBaseline(projectId, baseArtifactId, plan = null) {
+    if (plan) check(plan.projectId === projectId && plan.baseArtifactId === baseArtifactId, 'REFINEMENT_PLAN_STALE');
+    const baseline = await proofArtifacts.get({ projectId, artifactId: baseArtifactId, refreshValidity: true }, { requireProvenance: true });
+    const { artifact } = baseline;
+    check(artifact.artifactKind === 'independent_result', 'REFINEMENT_PLAN_REQUIRES_INDEPENDENT_RESULT');
+    check(artifact.isFamilyCurrent && artifact.artifactId === baseArtifactId && artifact.projectId === projectId
+      && (!plan || (artifact.contentHash === plan.contentHash && artifact.artifactFamilyId === plan.artifactFamilyId)), 'REFINEMENT_PLAN_STALE');
+    check(artifact.currentValidity?.status === 'valid', 'REFINEMENT_BASELINE_INVALID');
+    return baseline;
+  }
+
+  async function savePlan(input, beforeSave) {
+    assertOpen();
+    const projectId = contextId(input.projectId);
+    const { baseArtifactId, workspaceGeneration, contentHash } = input;
+    check(typeof baseArtifactId === 'string' && ARTIFACT_ID_RE.test(baseArtifactId), 'REFINEMENT_INVALID_INPUT');
+    check(workspaceGeneration === null || (Number.isSafeInteger(workspaceGeneration) && workspaceGeneration > 0), 'REFINEMENT_INVALID_INPUT');
+    const name = cleanText(input.name, 160, 'REFINEMENT_INVALID_INPUT', { required: true, singleLine: true });
+    const objective = cleanText(input.objective, 4096, 'REFINEMENT_INVALID_INPUT', { required: true });
+    const workerTask = cleanText(input.workerTask ?? objective, 64 * 1024, 'REFINEMENT_INVALID_INPUT', { required: true });
+    const task = normalizeTask({ type: input.type, objective, scope: input.constraints, budget: input.taskBudget });
+    return runWithFactLock(projectId, async () => {
+      await assertProjectNotSuperseded(projectId);
+      const { artifact } = await getPlanBaseline(projectId, baseArtifactId);
+      check(contentHash == null || contentHash === artifact.contentHash, 'REFINEMENT_PLAN_STALE');
+      validateTaskScope(task.scope, artifact, { baseRootFactIds: artifact.rootFactIds, baseClosureFactIds: artifact.proofManifest.closureFactIds });
+      const plan = {
+        schemaVersion: 1, projectId, workspaceGeneration, baseArtifactId,
+        artifactFamilyId: artifact.artifactFamilyId, contentHash: artifact.contentHash,
+        name, objective, type: task.type, workerTask, constraints: task.scope, taskBudget: task.budget,
+      };
+      const planId = `rp-${hashRequestPayload(plan)}`;
+      try { return await getPlan({ projectId, planId }); }
+      catch (err) { if (err?.code !== 'REFINEMENT_PLAN_NOT_FOUND') throw err; }
+      assertOpen();
+      beforeSave?.();
+      await atomicWriteJson(path.join(projectDir(projectId), 'plans', `${planId}.json`), rootDir, plan);
+      return { ...plan, planId };
+    });
+  }
+
   /** Assert project Goal is NOT actively running ('active') and baseline Artifact is currently valid. */
-  async function assertRefinementEntryGate(projectId, baseArtifactId) {
+  async function assertRefinementEntryGate(projectId, baseArtifactId, plan = null) {
     const projectInfo = await assertProjectNotSuperseded(projectId);
-    const { artifact, permissions } = await proofArtifacts.get({
+    const { artifact, permissions } = plan ? await getPlanBaseline(projectId, baseArtifactId, plan) : await proofArtifacts.get({
       projectId,
       artifactId: baseArtifactId,
       refreshValidity: true,
@@ -771,7 +830,7 @@ export function createProofRefinementService({
   }
 
   /** Create a new isolated Refinement Branch anchored on an immutable valid Proof Artifact. */
-  async function createBranch(input = {}, { initialTask = null, beforeCreate = null } = {}) {
+  async function createBranch(input = {}, { initialTask = null, beforeCreate = null, plan = null } = {}) {
     assertOpen();
     check(isPlainObject(input), 'REFINEMENT_INVALID_INPUT', 'Input must be a plain object');
     const projectId = contextId(input.projectId);
@@ -788,6 +847,8 @@ export function createProofRefinementService({
         ? 'refiner'
         : (createdBy === 'main' ? 'main' : 'refiner');
     const idempotencyKey = normalizeIdempotencyKey(input.idempotencyKey);
+    // Serialize the final plan check and the first branch write with revocation, version changes and succession.
+    const createLocked = fn => withProjectLock(projectId, plan ? () => runWithFactLock(projectId, fn) : fn);
 
     return idempotency.execute({
       scope: `refinement:branch:${projectId}`,
@@ -830,9 +891,9 @@ export function createProofRefinementService({
         }
         return null;
       }),
-      run: async () => withProjectLock(projectId, async () => {
+      run: async () => createLocked(async () => {
         assertOpen();
-        const { artifact, projectState } = await assertRefinementEntryGate(projectId, baseArtifactId);
+        const { artifact, projectState } = await assertRefinementEntryGate(projectId, baseArtifactId, plan);
         const idx = await readIndex(projectId);
         const branchId = makeBranchId();
         const now = new Date().toISOString();
@@ -2787,6 +2848,9 @@ export function createProofRefinementService({
   }
 
   return Object.freeze({
+    savePlan,
+    getPlan,
+    getPlanBaseline,
     createBranch,
     bindLeadSession,
     rollbackEmptyBranch,

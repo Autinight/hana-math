@@ -152,8 +152,31 @@ test('Phase 2A: entry gates (v2.2 active blocked / paused allowed / invalid base
       (err) => err.code === 'REFINEMENT_PROJECT_GOAL_ACTIVE',
     );
 
+    // Planning on the active Goal persists separately, even across service restarts.
+    const input = { projectId: pid, baseArtifactId: baseArt.artifactId, workspaceGeneration: 1,
+      name: 'Strip spectral theory', type: 'bypass', objective: 'Bypass specBase with pure geometry' };
+    // A synthetic live Goal alone cannot establish the source project's provenance.
+    await assert.rejects(() => ref.savePlan(input), { code: 'REFINEMENT_BASELINE_INVALID' });
+    const source = path.join(env.dataDir, 'research', 'projects', pid);
+    await fs.mkdir(source, { recursive: true });
+    await fs.writeFile(path.join(source, 'project.json'), JSON.stringify({ schemaVersion: 1, projectId: pid }));
+    const draft = await ref.savePlan(input);
+    assert.equal(draft.contentHash, baseArt.contentHash);
+    const reopened = env.makeRefinement();
+    try {
+      assert.deepEqual(await reopened.getPlan({ projectId: pid, planId: draft.planId }), draft);
+      const file = path.join(env.dataDir, 'proof-refinement', pid, 'plans', `${draft.planId}.json`);
+      const corrupted = JSON.parse(await fs.readFile(file, 'utf8'));
+      corrupted.objective = 'Tampered';
+      await fs.writeFile(file, JSON.stringify(corrupted));
+      await assert.rejects(() => reopened.getPlan({ projectId: pid, planId: draft.planId }), { code: 'REFINEMENT_PLAN_CORRUPT' });
+      await assert.rejects(() => reopened.savePlan(input), { code: 'REFINEMENT_PLAN_CORRUPT' });
+    } finally { await reopened.dispose(); }
+
     // 2) Paused original Goal permits creating branch on independent_result (v2.2!)
     env.setState('paused');
+    await assert.rejects(() => ref.createBranch({ ...input, baseArtifactId: 'pa-000000000000' }, { plan: draft }),
+      { code: 'REFINEMENT_PLAN_STALE' });
     const { branch } = await ref.createBranch({
       projectId: pid,
       baseArtifactId: baseArt.artifactId,

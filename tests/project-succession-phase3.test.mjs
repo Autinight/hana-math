@@ -281,6 +281,9 @@ test('3A: superseded project enforces exact read-only permission matrix with zer
     assert.equal(submittedProp.ok, true);
     const proposalId = submittedProp.proposal.proposalId;
 
+    const savePlan = { action: 'plan_save', projectId: gen1.projectId, baseArtifactId: gen1.artifactId,
+      name: 'Direct proof', type: 'bypass', objective: 'Avoid the intermediate lemma' };
+    const plan = await svc.refinement(savePlan, origin);
     await svc.setResearchMode({ projectId: gen1.projectId, researchMode: 'focused' }, origin);
     const forked = await svc.forkFromProof({
       sourceProjectId: gen1.projectId,
@@ -349,6 +352,13 @@ test('3A: superseded project enforces exact read-only permission matrix with zer
     await expectSuperseded('invoke(math_subgoal abandon)', () => svc.invoke('math_subgoal', { action: 'abandon', subgoalId: 'sg-1', reason: 'no' }, gen1.mainCtx));
     await expectSuperseded('invoke(math_subgoal reopen)', () => svc.invoke('math_subgoal', { action: 'reopen', subgoalId: 'sg-1' }, gen1.mainCtx));
     await expectSuperseded('invoke(math_subgoal delegate)', () => svc.invoke('math_subgoal', { action: 'delegate', subgoalId: 'sg-1', brief: 'no' }, gen1.mainCtx));
+
+    // A draft does not block succession or move to the new generation.
+    const getPlan = { action: 'plan_get', projectId: gen1.projectId, planId: plan.planId };
+    assert.deepEqual(await svc.refinement(getPlan, origin), plan);
+    await expectSuperseded('plan_save', () => svc.refinement(savePlan, origin));
+    await expectSuperseded('plan_start', () => svc.refinement({ ...getPlan, action: 'plan_start' }, origin));
+    await assert.rejects(() => svc.refinement({ ...getPlan, projectId: forked.projectId }, origin), { code: 'REFINEMENT_PLAN_NOT_FOUND' });
 
     // Refinement mutations (via service & via ProjectService.refinement)
     await expectSuperseded('refinement(branch_create)', () => svc.refinement({

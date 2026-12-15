@@ -153,6 +153,8 @@ const TOOL_ALIASES = Object.freeze({
   }),
   math_proof_refinement: Object.freeze({
     project_id: 'projectId',
+    plan_id: 'planId',
+    content_hash: 'contentHash',
     base_artifact_id: 'baseArtifactId',
     artifact_id: 'baseArtifactId',
     branch_id: 'branchId',

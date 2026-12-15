@@ -38,7 +38,13 @@ Hana Math 明确区分三类生命周期与存储边界各不相同的资产：
 | 已完成（`completed`） | `independent_result` | ✓ | ✓ | ✓（不改原 Goal） | `false` |
 | 已完成（`completed`） | `goal_proof` | ✓（需覆盖证据） | ✓ | ✓ | `true` |
 
-  > **硬约束**：① 任何合法有效 Artifact 均须经用户显式确认（绝不因首次提取而静默覆盖 `setCanonical: false`）才可指向 `Canonical Pointer`；② `independent_result` 无论是否设为 `Canonical`，均**严禁**修改原 Goal 状态，且必须如实标记 `coversOriginalGoal: false`；③ `goal_proof` 仍须具备可追溯的目标覆盖证据才可标记 `coversOriginalGoal: true`；④ 原 Goal 处于 `active` 自动研究时暂停开启精炼，避免与正式研究并发冲突。
+  > **硬约束**：① 任何合法有效 Artifact 均须经用户显式确认（绝不因首次提取而静默覆盖 `setCanonical: false`）才可指向 `Canonical Pointer`；② `independent_result` 无论是否设为 `Canonical`，均**严禁**修改原 Goal 状态，且必须如实标记 `coversOriginalGoal: false`；③ `goal_proof` 仍须具备可追溯的目标覆盖证据才可标记 `coversOriginalGoal: true`；④ 原 Goal 处于 `active` 时可保存计划，创建执行分支与实际运行仍须等主线暂停或结束且 Worker 已结清。
+
+### 提前准备独立成果的精炼计划
+
+外部助手通过 `math_proof_refinement` 操作。`plan_save` 指定 `projectId`、`baseArtifactId`、`name`、`objective`、`type`，可同时指定 `contentHash`、任务说明、约束和预算。服务将有效的 `independent_result` 与项目代际、成果族当前版本和原文哈希绑定，返回稳定的 `planId`。同一输入重复保存得到同一计划。`plan_get` 查看计划，不改变原 Goal。
+
+`plan_start` 按 `planId` 重新核对权限、代际、基线、任务和资源，沿用现有精炼启动流程。换版或撤销后由操作者选择新的基线。精炼 Worker 的指令随本次运行交付，原项目的 TASK.md 和子目标回执保留。合并、规范版选择及用户确认仍走下文的独立流程。
 
 **V1 明确非目标**：不自动寻找全局最短证明；不以长度/节点数自动切版；不由 LLM 非正式判定等价或绕过 Verifier；不修改原 Goal 数学含义；不支持永久删除数学证据、复杂多分支自动合并或未经用户确认自动切换规范证明。
 
