@@ -7,7 +7,7 @@ import { runtimeDiagnostics, runtimeRejectionInfo } from './runtime/research-run
 import { retireDeliveredRead } from './runtime/settled-read-delivery.mjs';
 import { normalizeResearchWorkerPolicy, MAX_TIMER_SECONDS } from './worker-policy.mjs';
 import { DEFAULT_PROJECT_WORKERS, MIN_PROJECT_WORKERS, MAX_PROJECT_WORKERS, MAX_WORKER_LABEL_CHARS, PROJECT_WORKER_IDS, isProjectWorkerCount, isProjectWorkerId, normalizeWorkerLabelsInput } from './project-workers.mjs';
-import { factPageOptions, validateFactPage, MODEL_TOOL_TEXT_BYTES } from './fact-page.mjs';
+import { factPageOptions, validateFactPage, MODEL_TOOL_TEXT_BYTES, FACT_GET_CURSOR } from './fact-page.mjs';
 import { normalizeWorkerDispatch, WORKER_DISPLAY_TITLE_GUIDANCE } from './worker-selection.mjs';
 import { operatorFields, updateOperatorAnswers } from './operator-interview.mjs';
 import { WORKER_CONTEXT_TOOL, WORKER_CONTEXT_SECTIONS, WORKER_CONTEXT_SYMBOL_LIMIT, validWorkerContextInput } from './worker-context.mjs';
@@ -698,8 +698,10 @@ function validate(name, input, projects = false) {
     optional(input, 'source_id', nullable((v) => string(v, SMALL, false, 'Invalid fact_submit input: source_id must be null or a string (<=4096 bytes) referencing a global-memory finding ID.')));
     optional(input, 'external_refs', nullable((v) => check(Array.isArray(v) && v.every(plain), 'RESEARCH_TOOL_INVALID_INPUT', 'Invalid fact_submit input: external_refs must be null or an array of plain JSON objects (not bare strings).')));
   } else if (name === 'fact_get') {
-    const getHint = 'Invalid fact_get input: provide only {fact_id} as a 16-character lowercase hex fact ID.';
-    fields(input, ['fact_id'], ['fact_id'], getHint); fid(input.fact_id, getHint);
+    const getHint = 'Invalid fact_get input: use a 16-character lowercase hex fact_id and optional cursor (null, "start" or nextCursor).';
+    fields(input, ['fact_id', 'cursor'], ['fact_id'], getHint); fid(input.fact_id, getHint);
+    if (input.cursor === null) delete input.cursor;
+    optional(input, 'cursor', v => check(typeof v === 'string' && FACT_GET_CURSOR.test(v), 'RESEARCH_TOOL_INVALID_INPUT', getHint));
   } else if (name === 'fact_revoke') {
     fields(input, ['fact_id', 'reason']); fid(input.fact_id); string(input.reason, SMALL, true);
   } else if (name === 'fact_prune') {
@@ -882,7 +884,11 @@ const schemas = {
     source_id: { ...nil(str(SMALL)), description: 'Optional global memory finding ID being promoted (not an arXiv ID).' },
     external_refs: { ...nil(list(dictionary)), description: 'Optional mutable bibliography metadata (excluded from fact_id). Illustrative entry only: {"key":"HL26","authors":["Han","Liu"],"title":"...","arxiv":"2603.03817","year":2026,"cited_for":"Theorem 1.2"}. Also cite in proof text; metadata is not supplied to the verifier.' } }, ['statement', 'proof']),
   fact_search: obj({ query: str(SMALL), limit: nil(int(1, ITEMS)) }, ['query']),
-  fact_get: obj({ fact_id: { ...fidSchema, minLength: 16, maxLength: 16 } }),
+  fact_get: obj({
+    fact_id: { ...fidSchema, minLength: 16, maxLength: 16 },
+    cursor: { ...nil({ type: 'string', pattern: FACT_GET_CURSOR.source }),
+      description: 'Null/omit for full fact. Use "start" to join markdownFragment in byte order, following nextCursor to null. Never mix versions (Markdown SHA-256). complete means this page alone is the whole fact.' },
+  }, ['fact_id']),
   fact_revoke: obj({ fact_id: fidSchema, reason: str(SMALL, true) }),
   fact_prune: obj({ fact_ids: { type: 'array', minItems: 1, maxItems: 64, items: fidSchema }, reason: str(SMALL, true), replaced_by: nil({ type: 'array', maxItems: 32, items: fidSchema }) }, ['fact_ids', 'reason']),
   fact_unprune: obj({ fact_ids: { type: 'array', minItems: 1, maxItems: 64, items: fidSchema }, reason: str(SMALL, true) }, ['fact_ids', 'reason']),
@@ -1180,7 +1186,7 @@ const descriptions = {
   [EXPLORE_TOOL]: 'Bound main only. Background dispatcher for the full-vision read-only explorer role (zero write authority). Actions: spawn ({task, label?, subgoalId?, model?, thinkingLevel?, timeoutSeconds?}), reply ({exploreId, task}), status, result, stop, list. Delivers asynchronously on next turn; speculative advice only.',
   fact_submit: 'Bound worker only. The only way to write a fact: runs verifier and inserts IFF accepted. Metadata (glossary_introduces, external_refs) is NOT sent to verifier—define new symbols and citations inside statement/proof. Cite the returned fact_id downstream; on reject, feedback saves to math_local_memory (not global memory). After `pending`, end this turn and wait for verifier feedback.',
   fact_search: 'BM25 search over verified facts in this project. Returns ranked {fact_id, score, statement}.',
-  fact_get: 'Read one verified fact in your current project by 16-hex fact_id, including the proof (<=32 KiB).',
+  fact_get: 'Read a verified current project fact including the proof. Use cursor for >32 KiB.',
   fact_revoke: 'Bound main only. Cascade-revoke a wrong fact and all dependents. Destructive.',
   fact_prune: 'Main only. Archive explicit fact_ids. Include all active dependents. Use <=64 per batch, downstream first. replaced_by migrates subgoals.',
   fact_unprune: 'Main only. Check restore_requires via fact_pruned_search. Restore explicit IDs (<=64), predecessors first.',
@@ -1217,7 +1223,8 @@ const refusalMessages = {
 const factGetMessages = Object.freeze({
   FACT_NOT_FOUND: 'No active fact with that ID was found in this project. It may have been revoked.',
   FACT_REVOKED: 'This fact is revoked; its proof was not delivered.',
-  FACT_GET_TEXT_LIMIT: 'The complete fact exceeds the 32 KiB model tool text limit. No part of the proof was delivered.',
+  FACT_GET_TEXT_LIMIT: 'The fact exceeds 32 KiB. No proof was delivered. Retry fact_get with the same fact_id and cursor:"start", then follow nextCursor until null and concatenate markdownFragment in order.',
+  FACT_GET_CURSOR_INVALID: 'Invalid cursor or changed fact. Discard all fragments and restart fact_get with cursor:"start". Never mix versions.',
   GM_NOT_FOUND: 'No global-memory entry with that ID was found in this project.',
   GM_GET_TEXT_LIMIT: 'The complete global-memory entry exceeds the 32 KiB model tool text limit. No part of the entry was delivered.',
   SUBGOAL_NOT_FOUND: 'No subgoal with that subgoalId was found in this project.',

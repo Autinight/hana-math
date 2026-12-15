@@ -112,7 +112,7 @@ export function createResearchBindings(sdk, { isRunActive, onLocatorChanged = as
   function close(sessionId) { const binding = sessions.get(sessionId); if (binding) binding.active = false; }
   function closeRun(runId) { for (const binding of sessions.values()) if (binding.runId === runId) binding.active = false; }
   function snapshot(runId) { return [...sessions.values()].filter((binding) => runId === undefined || binding.runId === runId).map(copy); }
-  async function authorize(toolName, context) {
+  async function authorize(toolName, context, { confirmLifecycle = false } = {}) {
     const sessionPath = invocation(context);
     const activeBindings = [...sessions.values()].filter((binding) => binding.active && isRunActive(binding.runId) === true);
     if (activeBindings.length === 0) {
@@ -121,10 +121,13 @@ export function createResearchBindings(sdk, { isRunActive, onLocatorChanged = as
     const matchedLocator = activeBindings.some((binding) => binding.sessionPath === sessionPath);
     let session;
     try {
-      session = matchedLocator
+      // session:get may omit lifecycle. Fact delivery must also check session:list
+      // even if the locator did not change while Core was reading.
+      const fast = matchedLocator && !confirmLifecycle;
+      session = fast
         ? await readFastSessionInfo(sdk, { sessionPath })
         : await readResearchSessionInfo(sdk, { sessionPath });
-      if (matchedLocator && session.path !== sessionPath) {
+      if (fast && session.path !== sessionPath) {
         session = await readResearchSessionInfo(sdk, { sessionPath });
       }
     }

@@ -1,4 +1,5 @@
 // Pure fact projections and output limits. No authority, state, Core or diagnostics.
+import { createHash } from 'node:crypto';
 import { isProxy } from 'node:util/types';
 const ID = /^[a-z0-9][a-z0-9-]{0,63}$/, FID = /^[0-9a-f]{16}$/, SHA = /^[0-9a-f]{64}$/;
 export const FACT_PAGE_BYTES = 16 * 1024, FACT_PAGE_ROWS = 64, FACT_PREVIEW_BYTES = 512;
@@ -30,6 +31,47 @@ function array(value, maximum, code) {
 }
 const matches = (re, v) => typeof v === 'string' && re.exec(v)?.[0] === v;
 const integer = (v, min, max = Number.MAX_SAFE_INTEGER) => Number.isSafeInteger(v) && v >= min && v <= max;
+// Single-fact cursors are App-only. Core must still authorize and return the
+// complete current fact on every request, including continuations.
+export const FACT_GET_CURSOR = /^(?:start|[1-9][0-9]{0,6}_[a-f0-9]{64})$/;
+export function factGetRequest(input, code = 'INVALID_INPUT') {
+  const { fact_id, cursor } = fields(input, ['fact_id', 'cursor'], ['fact_id'], code);
+  require(matches(FID, fact_id), 'INVALID_FACT_ID');
+  require(cursor == null || matches(FACT_GET_CURSOR, cursor), 'FACT_GET_CURSOR_INVALID');
+  return { args: { fact_id }, cursor };
+}
+
+const sha256 = bytes => createHash('sha256').update(bytes).digest('hex');
+export function factGetResult(value, projectId, { args, cursor }) {
+  if (cursor == null) return value;
+  const keys = ['fact_id', 'markdown', 'predecessors'];
+  const { fact_id, markdown, predecessors } = fields(value, keys, keys, 'CORE_RESULT_INVALID');
+  require(matches(ID, projectId) && fact_id === args.fact_id && isCanonicalFact(value)
+    && typeof markdown === 'string' && markdown.length && markdown.isWellFormed() && !markdown.includes('\0'), 'CORE_RESULT_INVALID');
+  const bytes = Buffer.from(markdown), totalBytes = bytes.length, version = sha256(bytes);
+  // A consistency check, not a credential. Include the offset to catch a damaged cursor.
+  const token = offset => `${offset}_${sha256(JSON.stringify([projectId, fact_id, version, offset]))}`;
+  const offsetBytes = cursor === 'start' ? 0 : parseInt(cursor, 10);
+  require(cursor === 'start' || (cursor === token(offsetBytes) && offsetBytes < totalBytes
+    && (bytes[offsetBytes] & 0xc0) !== 0x80), 'FACT_GET_CURSOR_INVALID');
+
+  let endBytes = Math.min(totalBytes, offsetBytes + MODEL_TOOL_TEXT_BYTES);
+  while (endBytes > offsetBytes) {
+    // Never decode a partial UTF-8 code point. All offsets are half-open.
+    while (endBytes < totalBytes && (bytes[endBytes] & 0xc0) === 0x80) endBytes--;
+    if (endBytes === offsetBytes) break;
+    const hasMore = endBytes < totalBytes;
+    const page = { projectId, fact_id, predecessors, version, offsetBytes, endBytes, totalBytes,
+      markdownFragment: bytes.toString('utf8', offsetBytes, endBytes), complete: offsetBytes === 0 && !hasMore,
+      hasMore, nextCursor: hasMore ? token(endBytes) : null };
+    const excess = Buffer.byteLength(JSON.stringify(page)) - MODEL_TOOL_TEXT_BYTES;
+    if (excess <= 0) return page;
+    // Escapes can cost more than one byte each; shrink by at most half per pass.
+    endBytes -= Math.min(excess, Math.ceil((endBytes - offsetBytes) / 2));
+  }
+  fail('FACT_GET_TEXT_LIMIT');
+}
+
 function cursor(token, projectId, code) {
   require(typeof token === 'string' && token.length >= 1 && token.length <= 1024 && /^[A-Za-z0-9_-]+$/.test(token), code);
   const bytes = Buffer.from(token, 'base64url'); require(bytes.toString('base64url') === token, code);

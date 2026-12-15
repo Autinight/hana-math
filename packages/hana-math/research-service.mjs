@@ -21,7 +21,7 @@ import { resourceBlockedFlag } from './worker-stop-reconciliation.mjs';
 import { auditVerificationReads } from './verification-read-audit.mjs';
 import { validTerminalEnd } from './terminal-dashboard-read.mjs';
 import { readPriorProjectScope } from './research-prior-scope.mjs';
-import { factPageOptions, validateFactPage, FACT_PAGE_GUIDANCE, isCanonicalFact, MODEL_TOOL_TEXT_BYTES } from './fact-page.mjs';
+import { factPageOptions, validateFactPage, FACT_PAGE_GUIDANCE, isCanonicalFact, MODEL_TOOL_TEXT_BYTES, factGetRequest, factGetResult } from './fact-page.mjs';
 import { WORKER_CONTEXT_TOOL, WORKER_CONTEXT_CORE, validWorkerContextInput, workerContextToolEnabled, readWorkerAssignment, checkedWorkerContextResult } from './worker-context.mjs';
 import { REFERENCE_READ_TOOL, formatReferenceProjectsPrompt, createProjectReferenceReader } from './project-references.mjs';
 import { createSessionCleanup } from './session-cleanup.mjs';
@@ -198,8 +198,8 @@ function canonicalLookupMatches(value, factId) {
   return exactKeys(value, ['fact_id', 'markdown', 'predecessors']) && isCanonicalFact(value) && value.fact_id === factId
     && typeof value.markdown === 'string' && value.markdown.startsWith(`---\nfact_id: ${factId}\n`) && value.markdown.includes('\n---\n');
 }
-function checkedWorkerLookup(value, factId) {
-  check(canonicalLookupMatches(value, factId), 'CORE_RESULT_INVALID');
+function checkedWorkerLookup(value, projectId, request) {
+  check(canonicalLookupMatches(value, request.args.fact_id), 'CORE_RESULT_INVALID');
   const { markdown, predecessors } = value;
   const headerEnd = markdown.indexOf('\n---\n');
   const header = markdown.slice(4, headerEnd).split('\n');
@@ -214,8 +214,9 @@ function checkedWorkerLookup(value, factId) {
     && header.includes(`predecessors: [${predecessors.join(', ')}]`)
     && body.startsWith(statementHeader) && proofAt > statementHeader.length && body.slice(statementHeader.length, proofAt).trim()
     && proof && !/^## intuition(?:\r?\n|$)/.test(proof), 'CORE_RESULT_INVALID');
-  check(Buffer.byteLength(encoded(value)) <= MODEL_TOOL_TEXT_BYTES, 'FACT_GET_TEXT_LIMIT');
-  return value;
+  const json = encoded(value);
+  if (request.cursor == null) check(Buffer.byteLength(json) <= MODEL_TOOL_TEXT_BYTES, 'FACT_GET_TEXT_LIMIT');
+  return factGetResult(value, projectId, request);
 }
 function report(value) {
   encoded(value); fields(value, ['verification_report', 'verdict', 'repair_hints']);
@@ -3378,10 +3379,10 @@ export async function createResearchService(sdk, { contexts, profiles, createCor
       }
       if (name === 'fact_get') {
         check(binding.role === 'worker' || binding.role === 'main', 'ROLE_DENIED');
-        fields(args, ['fact_id']); check(matchesId(FID, args.fact_id), 'INVALID_FACT_ID');
+        const request = factGetRequest(args);
         if (binding.role === 'main') {
           let value;
-          try { value = await coreCall(r, binding, name, args); }
+          try { value = await coreCall(r, binding, name, request.args); }
           catch (error) {
             if (error?.code === 'RESEARCH_RUNTIME_REJECTED' && error.operation === name) {
               const code = error.coreError?.code;
@@ -3389,8 +3390,8 @@ export async function createResearchService(sdk, { contexts, profiles, createCor
             }
             throw error;
           }
-          checkedWorkerLookup(value, args.fact_id);
-          return value;
+          assertInvocation(r, await bindings.authorize(name, hostContext, { confirmLifecycle: true }), entry);
+          return checkedWorkerLookup(value, binding.projectId, request);
         }
         const taskId = r.meta.coreTaskId, core = r.core;
         const lookupLive = () => {
@@ -3410,13 +3411,13 @@ export async function createResearchService(sdk, { contexts, profiles, createCor
           const bound = r.handles.find(item => item.entry === entry)?.handle.snapshot();
           check(enabled && workerContextToolEnabled(name, binding.sessionId, capabilities, selected, bound), 'ROLE_DENIED');
           coreTaskReceipt(task, binding.runId, taskId, true);
-          assertInvocation(r, await bindings.authorize(name, hostContext), entry);
+          assertInvocation(r, await bindings.authorize(name, hostContext, { confirmLifecycle: true }), entry);
           lookupLive();
         };
         await reauthorize();
         let value, retire;
         try {
-          value = await coreCall(r, binding, name, args, undefined, { guard: lookupLive, offerRetirement: release => { retire = release; } });
+          value = await coreCall(r, binding, name, request.args, undefined, { guard: lookupLive, offerRetirement: release => { retire = release; } });
         } catch (error) {
           if (error?.code === 'RESEARCH_RUNTIME_REJECTED' && error.operation === name) {
             const code = error.coreError?.code;
@@ -3427,7 +3428,7 @@ export async function createResearchService(sdk, { contexts, profiles, createCor
         // Delivery authority and validation are required even when the bridge has
         // no owned exchange to retire (legacy runs, other platforms, or no proof).
         await reauthorize();
-        checkedWorkerLookup(value, args.fact_id);
+        const result = checkedWorkerLookup(value, binding.projectId, request);
         if (retire) {
           // Refresh again AFTER waiting for the IPC lane, before any unlink.
           // A denial discovered there must both suppress delivery and retain IPC.
@@ -3440,7 +3441,7 @@ export async function createResearchService(sdk, { contexts, profiles, createCor
           if (!refreshed) await reauthorize(); // No lane evidence (e.g. timeout); no cleanup.
         }
         lookupLive();
-        return value;
+        return result;
       }
       if (name === 'math_local_memory') {
         check(binding.role === 'worker', 'ROLE_DENIED');

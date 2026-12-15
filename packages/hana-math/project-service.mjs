@@ -25,7 +25,7 @@ import { EXPLORE_TOOL, EXPLORE_APP_READ_TOOLS, EXPLORE_CORE_READ_OPS, EXPLORE_SU
 import { REFINER_ROLE, REFINER_READ_TOOLS, createRefinerSession, writeRefinerBrief, sendToRefiner } from './refiner-session.mjs';
 import { createResearchSessions } from './research-sessions.mjs';
 import { verificationReadBudget } from './verification-read-audit.mjs';
-import { factPageOptions, validateFactPage, FACT_PAGE_GUIDANCE, isCanonicalFact } from './fact-page.mjs';
+import { factPageOptions, validateFactPage, FACT_PAGE_GUIDANCE, isCanonicalFact, factGetRequest, factGetResult } from './fact-page.mjs';
 import { readManagedIpcUsage, resetManagedDashboardSlot, runtimeFailureInfo, runtimeRejectionInfo, supportsManagedDashboardReads, validProjectDashboardMemorySelection } from './runtime/research-runtime.mjs';
 import { PROJECT_FACT_DIGEST_BATCH, projectFactDigestBatchArguments, isProjectFactDigestBatchArguments } from './runtime/research-runtime.mjs';
 import { DEFAULT_LANGUAGE, LANGUAGE } from './human-summary.mjs';
@@ -734,7 +734,7 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
       && matches[0].plugin?.ownerPluginId === APP && ['private', 'plugin_private'].includes(matches[0].plugin?.visibility)
       && matches[0].plugin?.kind === 'role' && matches[0].plugin?.roleId === 'main', 'PROJECT_MAIN_DENIED');
   }
-  async function authorize(p, ctx, mainOnly = false, admission = () => {}, { readOnly = false, finalStatus = false, prefetchedOwn = null, dashboardDocument = null } = {}) {
+  async function authorize(p, ctx, mainOnly = false, admission = () => {}, { readOnly = false, finalStatus = false, prefetchedOwn = null, dashboardDocument = null, confirmLifecycle = false } = {}) {
     invocation(ctx);
     const assertAdmission = () => { admission(); if (!(readOnly && finalStatus && disposeComplete)) openForBusiness(); };
     assertAdmission();
@@ -754,7 +754,7 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
       const identitySdk = readOnly ? { sessions: Object.fromEntries(['get', 'list'].map(name => [name, async ref => {
         assertAdmission(); const value = await sdk.sessions[name](ref); assertAdmission(); return value;
       }])) } : sdk;
-      const directPath = binding.sessionPath === ctx.sessionPath;
+      const directPath = !confirmLifecycle && binding.sessionPath === ctx.sessionPath;
       let info = directPath
         ? await readFastSessionInfo(identitySdk, { sessionPath: ctx.sessionPath }, { namespace: 'home' })
         : await readResearchSessionInfo(identitySdk, { sessionPath: ctx.sessionPath }, { namespace: 'home' });
@@ -2145,6 +2145,7 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
       live(p); ready(p);
       const current = explorerService?.resolveSession(binding.sessionPath);
       check(current && current.projectId === p.meta.projectId && current.exploreId === binding.exploreId, 'EXPLORER_SESSION_INACTIVE');
+      if (operation === 'fact_get') assertNotSuperseded(p);
     };
     const auth = {
       project: p,
@@ -2153,7 +2154,8 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
       guard: async () => { assertBound(); },
     };
     explorerReadAuthorities.set(auth, true);
-    return queueCore(p, operation, normalizeProjectCoreArguments(operation, args), null, false, auth);
+    const read = queueCore(p, operation, normalizeProjectCoreArguments(operation, args), null, false, auth);
+    return operation === 'fact_get' ? read.then(value => { assertBound(); return value; }) : read;
   }
   function queueRefinerReadCore(p, operation, args, bound) {
     check(REFINER_CORE_READ_OP_SET.has(operation), 'REFINER_TOOL_DENIED');
@@ -3561,7 +3563,7 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
     return null;
   }
 
-  async function authorizeRefinerBinding(bound, ctx) {
+  async function authorizeRefinerBinding(bound, ctx, { confirmLifecycle = false } = {}) {
     invocation(ctx);
     openForBusiness();
     check(bound && typeof bound.projectId === 'string' && typeof bound.branchId === 'string'
@@ -3571,7 +3573,7 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
     check(p !== undefined, 'PROJECT_NOT_FOUND');
     live(p); ready(p);
     const { leadSession } = bound;
-    const directPath = leadSession.sessionPath === ctx.sessionPath;
+    const directPath = !confirmLifecycle && leadSession.sessionPath === ctx.sessionPath;
     let info = directPath
       ? await readFastSessionInfo(sdk, { sessionPath: ctx.sessionPath }, { namespace: 'home' })
       : await readResearchSessionInfo(sdk, { sessionPath: ctx.sessionPath }, { namespace: 'home' });
@@ -3613,7 +3615,14 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
       return literature.search(args.query, args.num_results ?? 10);
     }
     try {
-      return await queueRefinerReadCore(bound.p, name, args, bound);
+      const lookup = name === 'fact_get' ? factGetRequest(args, 'PROJECT_CORE_INVALID_INPUT') : null;
+      const value = await queueRefinerReadCore(bound.p, name, lookup?.args ?? args, bound);
+      if (!lookup) return value;
+      const current = await authorizeRefinerBinding(await findRefinerBinding(ctx), ctx, { confirmLifecycle: true });
+      check(current.p === bound.p && current.branchId === bound.branchId
+        && current.leadSession.sessionId === bound.leadSession.sessionId, 'REFINER_SESSION_DENIED');
+      assertNotSuperseded(current.p);
+      return factGetResult(value, bound.projectId, lookup);
     } catch (error) {
       const core = error?.cause?.code === 'RESEARCH_RUNTIME_REJECTED' && error.cause.operation === name ? error.cause : error;
       if (core?.code === 'RESEARCH_RUNTIME_REJECTED' && core.operation === name) {
@@ -3666,8 +3675,11 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
         throw error;
       }
     }
-    try { return await queueExplorerReadCore(p, name, args, binding); }
-    catch (error) {
+    try {
+      const lookup = name === 'fact_get' ? factGetRequest(args, 'PROJECT_CORE_INVALID_INPUT') : null;
+      const value = await queueExplorerReadCore(p, name, lookup?.args ?? args, binding);
+      return lookup ? factGetResult(value, p.meta.projectId, lookup) : value;
+    } catch (error) {
       const core = error?.cause?.code === 'RESEARCH_RUNTIME_REJECTED' && error.cause.operation === name ? error.cause : error;
       if (core?.code === 'RESEARCH_RUNTIME_REJECTED' && core.operation === name) {
         const coreCode = core.coreError?.code;
@@ -3688,7 +3700,8 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
 
   async function invoke(name, args, ctx) {
     check(MAIN_TOOLS.has(name), 'PROJECT_TOOL_DENIED');
-    if (name !== 'search_arxiv_theorems' && name !== 'math_subgoal' && name !== 'math_subgoal_read' && name !== REFERENCE_READ_TOOL && name !== EXPLORE_TOOL) args = normalizeProjectCoreArguments(name, args);
+    const lookup = name === 'fact_get' ? factGetRequest(args, 'PROJECT_CORE_INVALID_INPUT') : null;
+    if (name !== 'search_arxiv_theorems' && name !== 'math_subgoal' && name !== 'math_subgoal_read' && name !== REFERENCE_READ_TOOL && name !== EXPLORE_TOOL) args = normalizeProjectCoreArguments(name, lookup?.args ?? args);
     const p = await boundMain(ctx); ready(p);
     if (name === REFERENCE_READ_TOOL) {
       return referenceReader.read(p.meta.projectId, args);
@@ -3756,8 +3769,11 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
       }
     }
     if (name === 'fact_get') {
-      try { return await queueCore(p, name, args, ctx, true); }
-      catch (error) {
+      try {
+        const value = await queueCore(p, name, args, ctx, true);
+        await authorize(p, ctx, true, undefined, { readOnly: true, confirmLifecycle: true });
+        return factGetResult(value, p.meta.projectId, lookup);
+      } catch (error) {
         const core = error?.cause?.code === 'RESEARCH_RUNTIME_REJECTED' && error.cause.operation === 'fact_get' ? error.cause : error;
         if (core?.code === 'RESEARCH_RUNTIME_REJECTED' && core.operation === 'fact_get') {
           const coreCode = core.coreError?.code;

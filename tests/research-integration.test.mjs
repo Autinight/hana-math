@@ -58,6 +58,8 @@ async function integration(t, scenario) {
   const sendFailure = scenario === 'controlled-resume-failure' || reopenAfterFailure;
   const unknownWrite = scenario === 'controlled-unknown-write' || scenario === 'controlled-configured-unknown-write';
   const resumeEntered = deferred(), releaseSend = deferred(), abortObserved = deferred();
+  const longLookup = scenario === 'fact-get-long';
+  let longPages = 0;
   let chainCandidate;
   const base = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'research-integration-')));
   const dataDir = path.join(base, 'data'), packageRoot = path.join(base, 'package');
@@ -162,8 +164,13 @@ async function integration(t, scenario) {
     await fs.writeFile(path.join(facts, `${id}.md`), expected.markdown);
     if (lookupStop) {
       lookupGate = lookupStopGate;
-      stoppedLookup = await fail(read(args));
-      assert.ok(['RESEARCH_RUNTIME_CANCELLED', 'RUN_INACTIVE'].includes(stoppedLookup.code), JSON.stringify(stoppedLookup));
+      if (gracefulLookupStop) {
+        stoppedLookup = good(await read(args));
+        assert.deepEqual(stoppedLookup, expected);
+      } else {
+        stoppedLookup = await fail(read(args));
+        assert.ok(['RESEARCH_RUNTIME_CANCELLED', 'RUN_INACTIVE'].includes(stoppedLookup.code), JSON.stringify(stoppedLookup));
+      }
       return;
     }
     const other = 'project-other-fact-lookup';
@@ -182,6 +189,57 @@ async function integration(t, scenario) {
     const revokedMd = md(revoked, [], 'revoked fixture', 'revoked proof sentinel');
     await fs.writeFile(path.join(facts, `${revoked}.md`), revokedMd);
     await fs.writeFile(path.join(graph, '_revoked', `${revoked}.md`), revokedMd);
+    if (longLookup) {
+      assert.deepEqual(good(await read({ ...args, cursor: null })), expected);
+      const markdown = md(large, [parent], '中文长命题', '曲面𝛂\\\\\\frac{a}{b} "原文"\r\n'.repeat(3500));
+      const coreRefusal = await fail(read({ fact_id: coreLarge, cursor: 'start' }), 'RESEARCH_RUNTIME_REJECTED');
+      assert.equal(coreRefusal.rejection.reason, 'response-bytes');
+      await fs.writeFile(largeFile, markdown);
+      const limit = await fail(read({ fact_id: large }), 'FACT_GET_TEXT_LIMIT');
+      assert.match(limit.message, /cursor.*start.*nextCursor/);
+      await fs.access(path.join(calls.python.at(-1).cwd, 'result.json'));
+      let cursor = 'start', joined = '', continuation;
+      do {
+        const response = await read({ fact_id: large, cursor });
+        const page = good(response);
+        assert.ok(Buffer.byteLength(response.content[0].text) <= 32 * 1024);
+        assert.equal(page.projectId, workspace.projectId);
+        assert.equal(page.fact_id, large);
+        assert.deepEqual(page.predecessors, [parent]);
+        assert.equal(page.version, sha(markdown));
+        assert.equal(page.totalBytes, Buffer.byteLength(markdown));
+        assert.equal(page.offsetBytes, Buffer.byteLength(joined));
+        assert.equal(page.complete, false);
+        assert.equal(Object.hasOwn(page, 'markdown'), false);
+        assert.ok(page.markdownFragment.length && page.markdownFragment.isWellFormed());
+        joined += page.markdownFragment;
+        assert.equal(page.endBytes, Buffer.byteLength(joined));
+        assert.ok(page.endBytes <= page.totalBytes);
+        assert.equal(page.hasMore, page.endBytes < page.totalBytes);
+        assert.equal(page.nextCursor !== null, page.hasMore);
+        assert.deepEqual(calls.python.at(-1).request.arguments, { fact_id: large });
+        if (ownsLookupExchange) await assert.rejects(fs.lstat(calls.python.at(-1).cwd), { code: 'ENOENT' });
+        cursor = page.nextCursor;
+        continuation ??= cursor;
+        longPages++;
+      } while (cursor !== null);
+      assert.ok(longPages >= 3);
+      assert.equal(joined, markdown);
+      const next = { fact_id: large, cursor: continuation };
+      workerToolSwitch = false;
+      await fail(read(next), 'ROLE_DENIED');
+      workerToolSwitch = undefined;
+      await fail(read({ ...next, fact_id: id }), 'FACT_GET_CURSOR_INVALID');
+      await fs.writeFile(path.join(facts, `${foreign}.md`), md(foreign, [], 'outside', 'outside scope'));
+      await fail(read({ ...next, fact_id: foreign }), 'RESEARCH_RUNTIME_REJECTED');
+      assert.equal(calls.python.at(-1).envelope.error.code, 'fact_out_of_refinement_scope');
+      await fs.writeFile(largeFile, markdown.replace('长命题', '新命题'));
+      assert.match((await fail(read(next), 'FACT_GET_CURSOR_INVALID')).message, /discard.*start/i);
+      await fs.access(path.join(calls.python.at(-1).cwd, 'result.json'));
+      await fs.writeFile(path.join(graph, '_revoked', `${large}.md`), markdown);
+      await fail(read(next), 'FACT_REVOKED');
+      return;
+    }
     const before = { tasks: calls.tasks.length, sessions: calls.create.length, stage: calls.stage.length };
     const preflightCalls = calls.python.length;
     for (const spoof of [{}, { fact_id: id.toUpperCase() }, { fact_id: `${id}\n` }, { ...args, projectId: other }, { ...args, runId: 'some-run' }, { ...args, role: 'main' }, { ...args, path: `/fake/${id}.md` }]) {
@@ -283,8 +341,8 @@ async function integration(t, scenario) {
       if (session.toolNames.includes('math_assign')) {
         const forbidden = await tool('fact_submit', CANDIDATE, ctx);
         assert.equal(forbidden.isError, true); assert.equal(forbidden.details.error.code, 'ROLE_DENIED');
-        const denied = await tool('fact_get', { fact_id: 'a1'.repeat(8) }, ctx);
-        assert.equal(denied.details.error.code, 'ROLE_DENIED'); assert.equal(denied.isError, true);
+        const missing = await tool('fact_get', { fact_id: 'a1'.repeat(8) }, ctx);
+        assert.equal(missing.details.error.code, 'FACT_NOT_FOUND'); assert.equal(missing.isError, true);
         good(await tool('math_assign', { task: 'opaque software fixture task; no mathematics or model inference' }, ctx));
         finalText = JSON.stringify({ assigned: true });
       } else if (lookup) {
@@ -378,7 +436,7 @@ async function integration(t, scenario) {
       for (const file of ['PROBLEM.md', 'OPERATOR.md', 'TASK.md']) await assert.rejects(fs.lstat(path.join(session.cwd, file)), { code: 'ENOENT' });
       const verifierPaths = JSON.parse(await fs.readFile(path.join(session.cwd, 'PATHS.json'), 'utf8'));
       assert.deepEqual(Object.keys(verifierPaths.shared), ['factGraph']); assert.equal(verifierPaths.localMemory, null);
-      assert.ok(Object.keys(verifierPaths.aliases).every(key => key.endsWith('fact_graph/')));
+      assert.equal(Object.hasOwn(verifierPaths, 'aliases'), false);
       assert.ok(verifierPaths.shared.factGraph.endsWith('/shared/fact_graph'));
       const index = await fs.readFile(path.join(session.cwd, 'research-workspace.json'), 'utf8');
       const references = JSON.parse(index).files.filter(file => file.kind !== 'dynamic');
@@ -599,7 +657,8 @@ async function integration(t, scenario) {
     await contexts.assignWorkerTask({ projectId, workerId, task: 'opaque software fixture task; no mathematics or model inference' });
     queued = await scope.run({ kind: 'model-tool', context: origin }, () => service.startWorkerRun({ projectId, workerId, timeoutSeconds: 60,
       ...(lookup ? { workerPolicy: { maxRounds: 2, roundDelaySeconds: 0 } }
-        : configured ? { workerPolicy: { maxRounds: 4, roundDelaySeconds: 0, ...((confirmedFailures || confirmedModelErrors) ? { maxConsecutiveFailures: 2 } : {}) } } : {}) }, origin));
+        : configured ? { workerPolicy: { maxRounds: 4, roundDelaySeconds: 0, ...((confirmedFailures || confirmedModelErrors) ? { maxConsecutiveFailures: 2 } : {}) } } : {}) }, origin,
+      longLookup ? { refinementScope: { branchId: 'branch-long', allowedFactIds: ['a1', 'b2', 'c3', 'd4'].map(s => s.repeat(8)) } } : {}));
   } else queued = good(await tool('math_research', { action: 'run', ...RESEARCH_INPUT, timeoutSeconds: 60 }));
   assert.equal(queued.state, 'queued'); assert.equal(calls.create.length, 0);
   const schedule = [...schedules.values()][0];
@@ -625,14 +684,16 @@ async function integration(t, scenario) {
     const status = good(statusReply);
     assert.deepEqual(calls.tasks.map(task => task.scope), ['session', 'app']);
     assert.equal(calls.stage.length, 0); assert.deepEqual(calls.writes, []);
-    assert.equal(calls.tools.filter(call => call.name === 'fact_get' && !call.response.isError).length, lookupStop ? 0 : projectWorker ? 3 : 4);
+    const deliveredReads = lookupStop ? Number(gracefulLookupStop) : longLookup ? longPages + 2 : projectWorker ? 3 : 4;
+    assert.equal(calls.tools.filter(call => call.name === 'fact_get' && !call.response.isError).length, deliveredReads);
     assert.equal(calls.python.filter(call => call.request.operation === 'fact_get').every(call => call.request.context.runId === queued.runId && call.taskId === 'fixture-core-task'), true);
     assert.equal(status.state, lookupStop ? 'stopped' : 'finished', JSON.stringify(status.error));
     assert.equal(completion.status, lookupStop ? 'failed' : 'completed');
     if (lookupStop) {
       assert.ok(stoppedLookup); assert.equal(calls.python.length, 1);
-      if (gracefulLookupStop) assert.equal(stoppedLookup.code, 'RUN_INACTIVE');
-      await fs.access(path.join(calls.python[0].cwd, 'result.json'));
+      assert.equal(workerRounds, 1);
+      if (gracefulLookupStop && ownsLookupExchange) await assert.rejects(fs.lstat(calls.python[0].cwd), { code: 'ENOENT' });
+      else await fs.access(path.join(calls.python[0].cwd, 'result.json'));
     }
     return;
   }
@@ -846,10 +907,11 @@ async function integration(t, scenario) {
 }
 
 for (const [scenario, label] of [
+  ['fact-get-long', 'long fact_get: scoped Worker rechecks real Core, authority, version and revocation on every page'],
   ['fact-get-project', 'registered worker fact_get -> real Core and active project task; exact body, failures retain IPC'],
   ['fact-get-legacy', 'registered worker fact_get keeps permission and validation gates without retirement evidence'],
   ['fact-get-stop', 'force stop during real Core fact_get returns no proof and retains the exchange'],
-  ['fact-get-graceful-stop', 'after-round stop request during real Core fact_get returns no proof and retains the exchange'],
+  ['fact-get-graceful-stop', 'after-round stop during real Core fact_get completes the current read and stops before the next round'],
   ['positive', 'registered tools -> real service/session/context/Python -> canonical fact and complete staged Markdown'],
   ['project-worker', 'project worker bridge -> real context/session/Core with logical memory and no private main'],
   ['repair', 'wrong fixture report writes only a trace; new worker repairs opaque proof with retained notes and exact hints'],

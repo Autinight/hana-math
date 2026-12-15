@@ -352,6 +352,47 @@ async function fixture(t, behavior = {}, existing) {
   return { service, sdk, prepareWorker, waitIdle, calls, tasks, schedules, hostSessions, handlers, dispatch, wait, taskCreated, coreTaskCreated, sessionStarted, preparing, sessionCreating, dataDir, store, scope };
 }
 
+test('legacy Main fact_get preserves the 32 KiB boundary and pages escaped JSON without bypassing full validation', async t => {
+  const gate = deferred();
+  const head = `---\nfact_id: ${fid}\npredecessors: []\n---\n\n## statement\nS\n\n## proof\n`;
+  const readReply = { fact_id: fid, markdown: head + '\\'.repeat(16000) + '\n', predecessors: [] };
+  const max = 32 * 1024;
+  readReply.markdown = head + 'x'.repeat(max - Buffer.byteLength(JSON.stringify(readReply))) + '\\'.repeat(16000) + '\n';
+  const f = await fixture(t, { readReply, turn: () => gate.promise });
+  const { runId } = await f.service.run({ problem: 'Read a long fact' }, origin);
+  await f.dispatch();
+  const { input, invoke } = await f.sessionStarted.promise;
+  const read = cursor => invoke('fact_get', { fact_id: fid, cursor });
+  try {
+    assert.equal(input.role, 'main');
+    assert.equal(Buffer.byteLength(JSON.stringify(readReply)), max);
+    assert.deepEqual(await read(null), readReply);
+    readReply.markdown += 'x\n';
+    assert.ok(Buffer.byteLength(readReply.markdown) < max);
+    await assert.rejects(invoke('fact_get', { fact_id: fid }), { code: 'FACT_GET_TEXT_LIMIT' });
+    const first = await read('start');
+    assert.ok(first.nextCursor);
+    let joined = first.markdownFragment;
+    for (let cursor = first.nextCursor; cursor !== null;) {
+      const page = await read(cursor);
+      assert.ok(page.endBytes > page.offsetBytes && Buffer.byteLength(JSON.stringify(page)) <= max);
+      joined += page.markdownFragment;
+      cursor = page.nextCursor;
+    }
+    assert.equal(joined, readReply.markdown);
+    const tampered = first.nextCursor.slice(0, -1) + (first.nextCursor.endsWith('a') ? 'b' : 'a');
+    await assert.rejects(read(tampered), { code: 'FACT_GET_CURSOR_INVALID' });
+    readReply.markdown = head + 'short\n';
+    const only = await read('start');
+    assert.equal(only.complete, true);
+    assert.equal(only.nextCursor, null);
+    assert.equal(only.markdownFragment, readReply.markdown);
+    readReply.markdown += '\ud800\n';
+    await assert.rejects(read('start'), { code: 'CORE_RESULT_INVALID' });
+    for (const call of f.calls.core) assert.deepEqual(call.args, { fact_id: fid });
+  } finally { gate.resolve(); await f.waitIdle(runId); }
+});
+
 test('coverage verifier fails closed for missing, duplicate, foreign or interrupted reports and never opens a research run', async t => {
   const fact = { factId: 'a'.repeat(16), statement: 'P and Q', sha256: 'b'.repeat(64) };
   const request = { projectId: 'fixture-project', baseArtifact: { targetStatement: 'P', facts: [] },

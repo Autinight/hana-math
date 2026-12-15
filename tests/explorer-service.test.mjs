@@ -646,9 +646,16 @@ test('project-service + registerMathResearch: full-vision read-only explorer rea
   const contract = await readExplorerContract();
   const explorerSessionPath = '/fixture/app/explorer-read-only-1.jsonl';
   const coreOps = [];
+  let beforeFactReturn;
+  const fact_id = '0123456789abcdef';
+  const markdown = `---\nfact_id: ${fact_id}\npredecessors: []\n---\n\n## statement\nS\n\n## proof\n${'长'.repeat(12000)}\n`;
   const f = await createProjectServiceFixture(t, {
     coreCall: async (_binding, operation, args) => {
       coreOps.push({ operation, args });
+      if (operation === 'fact_get') {
+        await beforeFactReturn?.();
+        return { fact_id, predecessors: [], markdown };
+      }
       if (operation === 'fact_graph_map') return { facts: [], activeSubgoals: [{ subgoalId: 'sg-alpha', title: 'Subgoal Alpha' }], abandonedSubgoals: [] };
       if (operation === 'subgoal_list') return { subgoals: [{ subgoalId: 'sg-alpha', status: 'active', title: 'Subgoal Alpha' }] };
       if (operation === 'subgoal_get') return { subgoal: { subgoalId: args.subgoalId, status: 'active', title: 'Subgoal Alpha', description: 'Prove alpha bound' } };
@@ -736,6 +743,16 @@ test('project-service + registerMathResearch: full-vision read-only explorer rea
   const explorerCtx = { sessionPath: explorerSessionPath, callToken: 'explorer-token-1', messageId: null, messageText: null };
   assert.equal(f.service.handlesExplorer(explorerCtx), true);
 
+  const read = (context, cursor) => registeredTools.get('fact_get').execute({ context, fact_id, cursor });
+  assert.equal((await read(explorerCtx, null)).details.error.code, 'FACT_GET_TEXT_LIMIT');
+  const first = (await read(explorerCtx, 'start')).details;
+  assert.ok(first.nextCursor);
+  const second = (await read(explorerCtx, first.nextCursor)).details;
+  assert.equal(second.offsetBytes, first.endBytes);
+  assert.deepEqual(coreOps.at(-1), { operation: 'fact_get', args: { fact_id } });
+  const other = await f.create({ problem: 'Another project with identical Markdown' });
+  assert.equal((await read(other.context, first.nextCursor)).details.error.code, 'FACT_GET_CURSOR_INVALID');
+
   // Read-only tools succeed for the active bound explorer
   const mapRes = await registeredTools.get('fact_graph_map').execute({ context: explorerCtx });
   assert.equal(mapRes.isError, false);
@@ -776,7 +793,11 @@ test('project-service + registerMathResearch: full-vision read-only explorer rea
   }
   assert.equal(coreOps.length, readCoreCountBeforeWrites, 'denied explorer writes must never touch Core');
 
-  // Stopping explorer immediately revokes read-only session binding
-  await f.service.invoke(EXPLORE_TOOL, { action: 'stop', exploreId: spawned.exploreId }, p.context);
+  // Stopping the explorer also revokes a continuation while Core is reading.
+  beforeFactReturn = () => f.service.invoke(EXPLORE_TOOL, { action: 'stop', exploreId: spawned.exploreId }, p.context);
+  const stopped = await read(explorerCtx, first.nextCursor);
   assert.equal(f.service.handlesExplorer(explorerCtx), false);
+  assert.equal(stopped.details.error?.code, 'EXPLORER_SESSION_INACTIVE');
+  assert.equal((await read(explorerCtx, first.nextCursor)).isError, true);
+  assert.equal(coreOps.length, readCoreCountBeforeWrites + 1);
 });

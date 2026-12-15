@@ -750,7 +750,8 @@ test('Main atomic fact_prune/unprune, Refiner exclusive refinement tasks, and Pa
 
   // Seed facts: A -> B -> C (old route), A -> CNew (shorter route), A -> D (dead-end leaf)
   const fidA = await seedVerifiedFact(f.dataDir, projectId, { statement: 'Foundational Axiom A on synthetic domain.', proof: 'Given baseline assumption on domain.' });
-  const fidB = await seedVerifiedFact(f.dataDir, projectId, { statement: 'Heavy Intermediate Lemma B via spectral bound.', proof: 'Derived from Foundational Axiom A.', predecessors: [fidA] });
+  const longProof = 'Derived from Foundational Axiom A.\n' + '曲率 $\\alpha$ 趋于零。\n'.repeat(1500).trim();
+  const fidB = await seedVerifiedFact(f.dataDir, projectId, { statement: 'Heavy Intermediate Lemma B via spectral bound.', proof: longProof, predecessors: [fidA] });
   const fidC = await seedVerifiedFact(f.dataDir, projectId, { statement: 'Prove Main Theorem T cleanly.', proof: 'Derived from Heavy Intermediate Lemma B.', predecessors: [fidB] });
   const fidCNew = await seedVerifiedFact(f.dataDir, projectId, { statement: 'Prove Main Theorem T cleanly.', proof: 'Direct variational proof from Foundational Axiom A.', predecessors: [fidA] });
   const fidDead = await seedVerifiedFact(f.dataDir, projectId, { statement: 'Unneeded Exploratory Lemma D on side branch.', proof: 'Derived from Foundational Axiom A.', predecessors: [fidA] });
@@ -904,6 +905,39 @@ test('Main atomic fact_prune/unprune, Refiner exclusive refinement tasks, and Pa
   assert.equal(await f.service.handlesRefiner(refinerCtx), true);
   const factGetRes = await tools.get('fact_get').execute({ fact_id: fidA, context: refinerCtx });
   assert.equal(factGetRes.isError ?? false, false);
+  const canonical = await dispatchRealCore(f.dataDir, { projectId, operation: 'fact_get', args: { fact_id: fidB } });
+  assert.ok(canonical.markdown.includes(longProof));
+  for (const context of [mainCtx, refinerCtx]) {
+    const read = cursor => tools.get('fact_get').execute({ fact_id: fidB, context, cursor });
+    assert.equal((await read(null)).details.error.code, 'FACT_GET_TEXT_LIMIT');
+    let joined = '', cursor = 'start';
+    do {
+      const reply = await read(cursor);
+      assert.equal(reply.isError, false, JSON.stringify(reply.details.error));
+      assert.ok(Buffer.byteLength(reply.content[0].text) <= 32 * 1024);
+      assert.equal(reply.details.complete, false);
+      assert.equal(reply.details.offsetBytes, Buffer.byteLength(joined));
+      joined += reply.details.markdownFragment;
+      if (cursor === 'start') {
+        // Some Host projections expose the archived lifecycle only on session:list.
+        const session = f.host.get(context.sessionPath), get = f.sdk.sessions.get;
+        session.lifecycle = 'archived';
+        f.sdk.sessions.get = async input => {
+          const row = await get(input);
+          delete row.session.lifecycle;
+          return row;
+        };
+        try {
+          const denied = await read(reply.details.nextCursor);
+          assert.equal(denied.isError, true);
+          assert.deepEqual(Object.keys(denied.details), ['error']);
+          assert.equal(denied.details.error.code, context === mainCtx ? 'PROJECT_MAIN_DENIED' : 'REFINER_SESSION_DENIED');
+        } finally { session.lifecycle = 'active'; f.sdk.sessions.get = get; }
+      }
+      cursor = reply.details.nextCursor;
+    } while (cursor !== null);
+    assert.equal(joined, canonical.markdown);
+  }
   for (const forbidden of ['gm_add', 'math_subgoal', 'fact_revoke', 'fact_prune', 'fact_unprune', 'math_assign']) {
     await assert.rejects(() => f.service.invokeRefiner(forbidden, {}, refinerCtx), { code: 'REFINER_TOOL_DENIED' });
   }

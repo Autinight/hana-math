@@ -170,9 +170,12 @@ test('registers the exact formal tool surface with strict schemas and one-argume
   }
   assert.equal(Object.hasOwn(f.tools.get('math_subgoal'), 'sessionPermission'), false);
   const lookup = f.tools.get('fact_get');
+  const cursor = lookup.parameters.properties.cursor;
   assert.deepEqual(lookup.parameters, { type: 'object', additionalProperties: false, properties: {
-    fact_id: { type: 'string', pattern: '^[a-f0-9]{16}$', minLength: 16, maxLength: 16 },
+    fact_id: { type: 'string', pattern: '^[a-f0-9]{16}$', minLength: 16, maxLength: 16 }, cursor,
   }, required: ['fact_id'] });
+  assert.deepEqual(cursor.anyOf.map(s => s.type), ['string', 'null']);
+  assert.match(cursor.description, /start.*markdownFragment.*nextCursor/);
   assert.deepEqual(lookup.sessionPermission, { readOnly: true });
   assert.match(lookup.description, /current project/);
   assert.match(lookup.description, /including the proof/);
@@ -194,6 +197,23 @@ test('registers the exact formal tool surface with strict schemas and one-argume
   assert.match(f.tools.get('search_arxiv_theorems').description, /Semantic search over arXiv/);
   await f.registration.dispose(); await f.registration.dispose(); assert.deepEqual(f.removed, names);
   assert.equal((await f.execute('fact_search', valid.fact_search)).isError, true);
+});
+
+test('fact_get accepts null and explicit start only alongside a fact ID, never an offset or identity', async t => {
+  const f = await fixture(t);
+  for (const cursor of ['', ' start', 'start\n', '0', 'wrong', false, 1, {}, [], 'x'.repeat(1025)]) {
+    const res = await f.execute('fact_get', { fact_id: FID, cursor });
+    assert.equal(res.details.error?.code, 'RESEARCH_TOOL_INVALID_INPUT');
+    assert.match(res.details.error.message, /cursor/);
+  }
+  for (const extra of [{ offset: 2 }, { projectId: PROJECT }]) {
+    assert.equal((await f.execute('fact_get', { fact_id: FID, cursor: 'start', ...extra })).isError, true);
+  }
+  assert.equal(f.calls.length, 0);
+  for (const cursor of [null, 'start']) {
+    assert.equal((await f.execute('fact_get', { fact_id: FID, cursor })).isError, false);
+    assert.deepEqual(f.calls.at(-1).args, cursor === null ? { fact_id: FID } : { fact_id: FID, cursor });
+  }
 });
 
 for (const name of ['math_research', 'math_project']) test(`${name} pagination schema, forwarding, DTO checks and full-get separation`, async t => {
