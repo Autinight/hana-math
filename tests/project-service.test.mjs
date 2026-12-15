@@ -875,7 +875,7 @@ async function pausedAfterWorkerStop(t, { pending = true, historical = true } = 
   return { f, p, goal, initial, stopped };
 }
 
-for (const [historical, pending, newMain] of [[true, true, true], [true, false, true], [true, true, false], [false, true, true]]) {
+for (const historical of [true, false]) for (const pending of [true, false]) for (const newMain of [true, false]) {
   test(`Main handoff stop scope: historical=${historical} pending=${pending} newMain=${newMain}`, async t => {
     const { f, p, goal, initial, stopped } = await pausedAfterWorkerStop(t, { pending, historical });
     const before = await goal('status');
