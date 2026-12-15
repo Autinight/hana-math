@@ -4743,9 +4743,9 @@ for (const stage of ['pending', 'verifying', 'cleanup-unconfirmed']) test(`expli
   assert.equal(inspected.runs[0].settled, true); assert.deepEqual(inspected.runs[0].blockers, []);
 });
 
-async function deferredStoppedWorkers(t, { count, patch } = {}) {
+export async function deferredStoppedWorkers(t, { count, patch, create = createResearchService } = {}) {
   const behavior = {
-    createService: (sdk, options) => createResearchService(sdk, { ...options, deferHistoricalWork: true }),
+    createService: (sdk, options) => create(sdk, { ...options, deferHistoricalWork: true }),
     realContexts: true,
   };
   const f = await fixture(t, behavior);
@@ -4777,7 +4777,7 @@ async function deferredStoppedWorkers(t, { count, patch } = {}) {
       sessions: [{ ...natural, role: 'worker', agentId: 'saved-worker', kind: 'math-research:run-stop-4:1', sessionId: 'sess-w2-4', sessionPath: '/host/w2-4.jsonl', cwd: store.absolute(`context/projects/${projectId}/workers/worker-2`), modelTurn: 2, turnEnded: true }],
       expectedBefore: true },
   ];
-  if (count) {
+  if (count !== undefined) {
     const template = runSpecs[0].sessions[0];
     runSpecs.length = 0;
     for (let i = 0; i < count; i++) {
@@ -4830,11 +4830,11 @@ async function deferredStoppedWorkers(t, { count, patch } = {}) {
   await store.write(`research/projects/${projectId}/project.json`, JSON.stringify({
     schemaVersion: 1, projectId, state: 'ready', creator: owner, creatorRejected: false,
     main: { state: 'ready', identityConfirmed: true, ...mainSession, cwd: store.absolute(`context/projects/${projectId}/main`), kind: `math-project:${projectId}:main` },
-    worker: workers[0], extraWorkers: workers.slice(1),
+    worker: workers[0] ?? { workerId: 'worker-1', runs: [], lastRun: null, start: { state: 'idle' } }, extraWorkers: workers.slice(1),
   }));
   const refs = runSpecs.map(({ workerId, runId }) => ({ workerId, runId }));
   const verify = (guard = () => true) => service.prepareProjectHistory(projectId, refs, guard, { verifyTerminal: true });
-  return { f, store, service, projectId, behavior, refs, runSpecs, journalBytes, verify };
+  return { f, store, service, projectId, behavior, refs, runSpecs, journalBytes, verify, origin };
 }
 
 function stoppedDuringVerification(m) {
@@ -4906,6 +4906,32 @@ for (const [label, patch] of [
   assert.equal(status.recoveryUnsettled, true); assert.equal(status.submissions[0].state, 'verifying');
   for (const [file, bytes] of journalBytes) assert.equal((await store.read(file)).toString(), bytes);
   assert.deepEqual(recheckCounts(f), { scheduleRemove: 0, sessionAbort: 0, taskFail: 0 });
+});
+
+test('deferred admission checks exact journal bytes and still accepts equivalent legacy formatting', async t => {
+  const { store, service, projectId, refs, journalBytes, verify } = await deferredStoppedWorkers(t, { count: 2 });
+  const [[file, bytes]] = journalBytes, guard = () => true;
+  const admit = () => service.confirmProjectAdmission(projectId, refs, guard);
+  const parse = JSON.parse, meta = parse(bytes);
+  assert.equal(await verify(), true);
+  let parsed = 0;
+  t.mock.method(JSON, 'parse', (...args) => {
+    const value = parse(...args);
+    if (value?.mode === 'project-worker') parsed++;
+    return value;
+  });
+  await admit(); assert.equal(parsed, 0);
+  const reordered = Object.fromEntries(Object.entries(meta).reverse());
+  await store.write(file, JSON.stringify(reordered, null, 2), true);
+  await admit(); assert.equal(parsed, 1);
+  for (const changed of [bytes.replace('owner-stable-id', 'other-stable-id'), bytes.slice(1),
+    JSON.stringify({ ...meta, pendingMutations: [{ operation: 'gm_add' }] })]) {
+    await store.write(file, changed, true);
+    await assert.rejects(admit(), { code: 'PROJECT_HISTORY_UNCONFIRMED' });
+  }
+  await store.write(file, bytes, true);
+  await assert.rejects(service.confirmProjectAdmission(projectId, refs.slice(1), guard), { code: 'PROJECT_HISTORY_UNCONFIRMED' });
+  await admit();
 });
 
 test('deferred auto-settlement checks all 65 runs once, shares only read lists and preserves journals', async t => {
@@ -5007,6 +5033,121 @@ test('deferred auto-settlement requires positive evidence of retirement and gets
   assert.equal(context.mock.callCount(), 0);
   assert.deepEqual(recheckCounts(f), { scheduleRemove: 0, sessionAbort: 0, taskFail: 0 });
   for (const [loc, bytes] of journalBytes) assert.equal((await store.read(loc)).toString(), bytes);
+});
+
+async function timedHistory(t, count = 4) {
+  const fixture = await deferredStoppedWorkers(t, { count });
+  const { f, service, projectId, refs } = fixture;
+  const entered = deferred(), release = deferred(), get = f.sdk.tasks.get, queries = [];
+  t.after(() => release.resolve());
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  f.sdk.tasks.get = async id => {
+    queries.push(id);
+    if (id === `core-${count - 1}`) { entered.resolve(); await release.promise; }
+    return get(id);
+  };
+  const contexts = t.mock.method(f.sdk.sessions, 'context');
+  const diagnostic = i => service.projectWorkerDiagnostic(projectId, refs[i].runId);
+  return { ...fixture, entered, release, queries, contexts, diagnostic };
+}
+
+test('deferred timeout reuses only complete terminal task evidence; late replies cannot settle or dispatch', async t => {
+  const { f, service, projectId, refs, store, journalBytes, verify, entered, release, queries, contexts, diagnostic } = await timedHistory(t);
+  const pending = service.confirmProjectAdmission(projectId, refs, () => true);
+  await entered.promise; t.mock.timers.tick(10001);
+  await assert.rejects(pending, { code: 'PROJECT_HISTORY_UNCONFIRMED' });
+  assert.deepEqual(queries.splice(0), ['root-0', 'core-0', 'root-1', 'core-1', 'root-2', 'core-2', 'root-3', 'core-3']);
+  const before = refs.map((_, i) => diagnostic(i));
+  assert.equal(before[3].recoveryUnsettled, true);
+  assert.deepEqual(before[3].recoveryWarnings, [{ runId: refs[3].runId, error: { code: 'CONTROL_TIMEOUT' } }]);
+  release.resolve(); await tick();
+  assert.deepEqual(refs.map((_, i) => diagnostic(i)), before);
+  assert.equal(contexts.mock.callCount(), 3); assert.deepEqual(queries, []);
+  await assert.rejects(service.startWorkerRun({ projectId, workerId: 'worker-1' }, origin), { code: 'PROJECT_HISTORY_UNCONFIRMED' });
+  assert.equal(await verify(), true);
+  assert.deepEqual(queries, ['root-3', 'core-3']);
+  assert.equal(contexts.mock.callCount(), 7, 'live contexts are not durable receipts');
+  assert.deepEqual(diagnostic(3).recoveryWarnings, []);
+  await service.confirmProjectAdmission(projectId, refs, () => true);
+  assert.equal(contexts.mock.callCount(), 7); assert.equal(f.calls.taskCreate.length + f.calls.schedule.length, 0);
+  assert.deepEqual(recheckCounts(f), { scheduleRemove: 0, sessionAbort: 0, taskFail: 0 });
+  for (const [file, bytes] of journalBytes) assert.equal((await store.read(file)).toString(), bytes);
+});
+
+for (const [label, change] of [
+  ['task owner', ({ f }) => { f.tasks.get('root-0').parentSessionId = 'other'; }],
+  ['new schedule', ({ f }) => f.schedules.set('late', { pluginId: 'hana-math', payload: { runId: 'run-old-0' } })],
+  ['extra task', ({ f }) => f.tasks.set('extra', { ...f.tasks.get('root-0'), taskId: 'extra' })],
+  ['extra session', ({ f }) => f.hostSessions.set('extra', { ...f.hostSessions.get('child-0'), sessionId: 'extra' })],
+  ['live session', ({ behavior }) => { behavior.sessionContext = { isStreaming: true }; }],
+  ['unlisted missing task', ({ f }) => f.tasks.delete('core-0')],
+  ['changed revision', ({ f, behavior }) => { f.tasks.get('core-0').updatedAt = 200; behavior.coreTaskGetReceipt = { status: 'running' }; }],
+]) test(`deferred timeout prefix rechecks conflicts: ${label}`, async t => {
+  const history = await timedHistory(t, 2);
+  const { f, service, projectId, refs, verify, entered, release, queries, diagnostic } = history;
+  const pending = verify(); await entered.promise;
+  t.mock.timers.tick(10001); assert.equal(await pending, false);
+  release.resolve(); await tick(); queries.length = 0;
+  change(history);
+  await assert.rejects(service.confirmProjectAdmission(projectId, refs, () => true), { code: 'PROJECT_HISTORY_UNCONFIRMED' });
+  if (label === 'unlisted missing task' || label === 'changed revision') assert.ok(queries.includes('core-0'));
+  assert.equal(diagnostic(0).recoveryUnsettled, true);
+  assert.deepEqual(recheckCounts(f), { scheduleRemove: 0, sessionAbort: 0, taskFail: 0 });
+  assert.equal(f.calls.taskCreate.length + f.calls.schedule.length, 0);
+});
+
+for (const label of ['revoked guard', 'superseded permit', 'changed creator', 'changed scope', 'altered journal', 'active read']) {
+  test(`deferred timeout publishes no progress after ${label}`, async t => {
+    const { service, store, projectId, refs, journalBytes, verify, entered, release, queries, behavior } = await timedHistory(t, 2);
+    let valid = true;
+    const pending = verify(() => valid); await entered.promise;
+    const project = `research/projects/${projectId}/project.json`, original = await store.readJson(project);
+    const [[file, bytes]] = journalBytes, read = deferred(), finish = deferred();
+    let reading, removed;
+    t.after(() => finish.resolve());
+    if (label === 'revoked guard') valid = false;
+    if (label === 'superseded permit') await service.prepareProjectHistory(projectId, refs, () => true);
+    if (label === 'changed creator') await store.write(project, JSON.stringify({ ...original, creator: { ...original.creator, sessionId: 'replacement' } }), true);
+    if (label === 'changed scope') {
+      // Even if the supplied refs are changed to agree with disk, this is no longer the observed batch.
+      removed = refs.shift();
+      await store.write(project, JSON.stringify({ ...original, worker: { ...original.worker, runs: original.worker.runs.slice(1) } }), true);
+    }
+    if (label === 'altered journal') await store.write(file, bytes.replace('"pendingMutations":[]', '"pendingMutations":[{}]'), true);
+    if (label === 'active read') {
+      behavior.beforeCore = async () => { read.resolve(); await finish.promise; };
+      reading = service.result(refs[0].runId, fid, origin); await read.promise;
+    }
+    t.mock.timers.tick(10001);
+    await assert.rejects(pending, { code: 'PROJECT_HISTORY_UNCONFIRMED' });
+    release.resolve(); await tick(); queries.length = 0;
+    if (removed) refs.unshift(removed);
+    finish.resolve(); await reading;
+    await store.write(project, JSON.stringify(original), true); await store.write(file, bytes, true);
+    assert.equal(await verify(), true);
+    assert.deepEqual(queries, ['root-0', 'core-0', 'root-1', 'core-1']);
+  });
+}
+
+test('deferred timeout evidence does not transfer to a different Project creator', async t => {
+  const { projectId, store, verify, entered, release, queries } = await timedHistory(t, 2);
+  const pending = verify(); await entered.promise; t.mock.timers.tick(10001);
+  assert.equal(await pending, false); release.resolve(); await tick(); queries.length = 0;
+  const file = `research/projects/${projectId}/project.json`, project = await store.readJson(file);
+  project.creator.sessionId = 'other-creator'; await store.write(file, JSON.stringify(project), true);
+  assert.equal(await verify(), true, 'a newly authorized caller may verify the original tasks afresh');
+  assert.deepEqual(queries, ['root-0', 'core-0', 'root-1', 'core-1']);
+});
+
+test('deferred timeout preserves only positive evidence and ignores replies during publication', async t => {
+  const { f, verify, entered, release, queries, contexts } = await timedHistory(t, 3);
+  f.tasks.get('root-1').status = 'running';
+  const pending = verify(); await entered.promise; t.mock.timers.tick(10001);
+  await tick(); release.resolve(); assert.equal(await pending, false); await tick();
+  assert.equal(contexts.mock.callCount(), 1); queries.length = 0;
+  f.tasks.get('root-1').status = 'failed';
+  assert.equal(await verify(), true);
+  assert.deepEqual(queries, ['root-1', 'core-1', 'root-2', 'core-2']);
 });
 
 test('deferred auto-settlement never grants on a timed-out lookup or its late reply', async t => {

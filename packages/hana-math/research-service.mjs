@@ -21,7 +21,7 @@ import { resourceBlockedFlag } from './worker-stop-reconciliation.mjs';
 import { auditVerificationReads } from './verification-read-audit.mjs';
 import { VERIFICATION_REASONS, workerVerificationFeedback } from './verification-report.mjs';
 import { validTerminalEnd } from './terminal-dashboard-read.mjs';
-import { readPriorProjectScope } from './research-prior-scope.mjs';
+import { readPriorAdmissionScope } from './research-prior-scope.mjs';
 import { factPageOptions, validateFactPage, FACT_PAGE_GUIDANCE, isCanonicalFact, MODEL_TOOL_TEXT_BYTES, factGetRequest, factGetResult } from './fact-page.mjs';
 import { WORKER_CONTEXT_TOOL, WORKER_CONTEXT_CORE, validWorkerContextInput, workerContextToolEnabled, readWorkerAssignment, checkedWorkerContextResult } from './worker-context.mjs';
 import { REFERENCE_READ_TOOL, formatReferenceProjectsPrompt, createProjectReferenceReader } from './project-references.mjs';
@@ -2222,9 +2222,9 @@ export async function createResearchService(sdk, { contexts, profiles, createCor
     }
     return prior;
   }
-  // Admission has no cleanup capabilities. Discovery belongs to this attempt only;
-  // exact get receipts and live contexts are still required for each resource.
-  async function verifyTerminalWorkers(candidates, guard) {
+  // Discovery and live session checks belong to this attempt only. A complete
+  // earlier observation can save task gets only with fresh matching Host rows.
+  async function verifyTerminalWorkers(candidates, guard, batch) {
     const read = async fn => {
       guard();
       try { return await fn(); } finally { guard(); }
@@ -2238,14 +2238,17 @@ export async function createResearchService(sdk, { contexts, profiles, createCor
     const runTasks = Map.groupBy(tasks.filter(t => t.pluginId === 'hana-math'), t => t.metadata?.researchRunId);
     const sessionRows = Map.groupBy(sessions, s => s.sessionId);
     const runSessions = Map.groupBy(sessions, s => /^math-research:([^:]+):/.exec(s.kind)?.[1]);
-    const confirmed = [];
+    const revision = t => JSON.stringify([t.taskId, t.status, t.delivery, t.createdAt, t.updatedAt, t.completedAt]);
     for (const r of candidates) {
       guard();
+      batch.current = r;
       const m = r.meta;
       const ids = new Set(m.sessions.map(s => s.sessionId));
       if (scheduled.has(m.runId) || runTasks.get(m.runId)?.some(t => t.taskId !== m.taskId && t.taskId !== m.coreTaskId)
         || runSessions.get(m.runId)?.some(s => !ids.has(s.sessionId))) continue;
       try {
+        const prior = batch.reuse && r.terminalTaskProof?.scope === batch.reuse ? r.terminalTaskProof.receipts : null;
+        const receipts = new Map();
         for (const id of [m.taskId, m.coreTaskId]) {
           const rows = taskRows.get(id) ?? [];
           check(rows.length <= 1, 'TASK_RECONCILIATION_CONFLICT');
@@ -2255,7 +2258,11 @@ export async function createResearchService(sdk, { contexts, profiles, createCor
             check(task.status === expected || expected === 'canceled' && task.status === 'aborted', 'TASK_RECEIPT_MISMATCH');
           };
           if (rows.length) validate(rows[0]);
-          validate(await read(() => sdk.tasks.get(id)));
+          if (prior && rows.length && prior.get(id) === revision(rows[0])) receipts.set(id, prior.get(id));
+          else {
+            const task = await read(() => sdk.tasks.get(id));
+            validate(task); receipts.set(id, revision(task));
+          }
         }
         for (const entry of m.sessions) {
           const rows = sessionRows.get(entry.sessionId) ?? [];
@@ -2270,10 +2277,9 @@ export async function createResearchService(sdk, { contexts, profiles, createCor
             context: ref => read(() => sdk.sessions.context(ref)),
           } }, entry, { unlisted: rows.length === 0 });
         }
-        confirmed.push(r);
+        guard(); batch.confirmed.set(r, receipts);
       } catch { guard(); } // Unproven resources stay fenced; never attempt cleanup.
     }
-    return confirmed;
   }
   function deferredWorkerReady(r) {
     return !r.deferredHistory || !workerBusy(r) && !workerSettlementPending(r);
@@ -2294,8 +2300,8 @@ export async function createResearchService(sdk, { contexts, profiles, createCor
     projectPreparations.set(projectId, permit);
     try {
       recheck();
-      const refs = await readPriorProjectScope(store, projectId, expected, recheck);
-      const rows = new Map(), cached = new Set();
+      const scope = await readPriorAdmissionScope(store, projectId, expected, recheck);
+      const rows = new Map(), cached = new Set(), { refs } = scope;
       for (const [runId, workerId] of refs) {
         recheck();
         if (runs.get(runId)?.deferredHistory) cached.add(runId);
@@ -2317,25 +2323,46 @@ export async function createResearchService(sdk, { contexts, profiles, createCor
         const eligible = r => deferredAdmissionUnreconciled(r) && !Object.hasOwn(r.meta, 'workerSettledAt')
           && !coordinatorBusy(r) && !workerResourcesPending(r) && workerTerminalEvidence(terminalWorkerMeta(r));
         const candidates = deferred.filter(eligible);
-        let confirmed = [];
+        const batch = { confirmed: new Map(), current: null };
+        let timedOut = false;
         if (candidates.length) {
           permit.observingHost = true;
-          try { confirmed = await bounded(verifyTerminalWorkers(candidates, recheck)); }
-          catch { recheck(); return false; }
+          const sameScope = other => canonical(scope.owner) === canonical(other.owner) && other.refs.size === refs.size
+            && [...refs].every(([id, worker]) => other.refs.get(id) === worker);
+          const previous = candidates.find(r => r.terminalTaskProof)?.terminalTaskProof.scope;
+          if (previous && sameScope(previous)) batch.reuse = previous;
+          // bounded does not cancel a Host call. Seal its collector before the
+          // first disk await so a late response cannot add evidence or issue I/O.
+          let observing = true;
+          const observe = () => { check(observing, 'PROJECT_HISTORY_UNCONFIRMED'); recheck(); };
+          try { await bounded(verifyTerminalWorkers(candidates, observe, batch)); }
+          catch (error) {
+            recheck();
+            if (error?.code !== 'CONTROL_TIMEOUT') return false;
+            timedOut = true;
+          } finally { observing = false; }
           recheck();
-          await readPriorProjectScope(store, projectId, expected, recheck);
+          check(sameScope(await readPriorAdmissionScope(store, projectId, expected, recheck)), 'PROJECT_HISTORY_UNCONFIRMED');
         }
         // A cached Host observation is valid only for the same journal. Publish
         // nothing until the scope, authority and all local resource fences hold.
         for (const r of deferred) if (candidates.length || cached.has(r.meta.runId)) {
           recheck();
-          const disk = await store.readJson(pathOf(r));
+          const disk = await store.read(pathOf(r));
           recheck();
-          check(canonical(disk) === canonical(r.meta), 'PROJECT_HISTORY_UNCONFIRMED');
+          // persist writes compact JSON. Preserve the structural check for legacy
+          // formatting, reordered keys and any difference from the live metadata.
+          check(disk.equals(Buffer.from(JSON.stringify(r.meta))) || canonical(JSON.parse(disk.toString('utf8'))) === canonical(r.meta),
+            'PROJECT_HISTORY_UNCONFIRMED');
         }
         recheck();
-        check(deferred.every(r => runs.get(r.meta.runId) === r) && confirmed.every(eligible), 'PROJECT_HISTORY_UNCONFIRMED');
-        for (const r of confirmed) { r.recoveryUnsettled = false; r.deferredHistoryReconciled = true; r.terminalHostConfirmed = true; }
+        check(deferred.every(r => runs.get(r.meta.runId) === r) && [...batch.confirmed.keys()].every(eligible), 'PROJECT_HISTORY_UNCONFIRMED');
+        for (const r of candidates) {
+          r.terminalTaskProof = timedOut && batch.confirmed.has(r) ? { scope, receipts: batch.confirmed.get(r) } : null;
+          r.terminalTimedOut = timedOut && (!batch.current || batch.current === r);
+        }
+        if (timedOut) return false; // Progress is not settlement or a dispatch permit.
+        for (const r of batch.confirmed.keys()) { r.recoveryUnsettled = false; r.deferredHistoryReconciled = true; r.terminalHostConfirmed = true; }
         if (projectPreparations.get(projectId) === permit) preparedProjects.add(projectId);
         return deferred.every(deferredWorkerReady);
       }
@@ -2498,6 +2525,8 @@ export async function createResearchService(sdk, { contexts, profiles, createCor
     };
     const flag = value => typeof value === 'boolean' ? value : 'unknown';
     const pendingMutationCount = Array.isArray(m.pendingMutations) ? m.pendingMutations.length : 'unknown';
+    const warnings = recoveryErrors.filter(warning => warning.runId === runId);
+    if (r.terminalTimedOut && deferredAdmissionUnreconciled(r)) warnings.push({ runId, error: { code: 'CONTROL_TIMEOUT' } });
     return { projectId, runId, workerId: m.workerId, mode: m.mode, state: m.state,
       error: m.error ? { code: safeReason(m.error) } : null,
       cleanupPending: m.cleanupPending === true || m.runtimeCleanupPending === true ? true
@@ -2511,8 +2540,7 @@ export async function createResearchService(sdk, { contexts, profiles, createCor
       coordinatorActive: coordinatorBusy(r), finalizing: flag(m.finalizing), recoveryUnsettled: workerSettlementPending(r),
       pendingMutationCount, unsettledMutation: r.unsettledMutation === true || candidatePending(m) || typeof pendingMutationCount === 'number' && pendingMutationCount > 0
         ? true : pendingMutationCount === 'unknown' ? 'unknown' : false,
-      recoveryWarnings: recoveryErrors.filter(warning => warning.runId === runId).slice(-64)
-        .map(warning => ({ runId, error: { code: safeReason(warning.error) } })) };
+      recoveryWarnings: warnings.slice(-64).map(warning => ({ runId, error: { code: safeReason(warning.error) } })) };
   }
   function projectWorkerDiagnostic(projectId, runId) {
     return projectWorkerDiagnosticFromRun(projectId, runId, projectWorker(projectId, runId));

@@ -9,6 +9,10 @@ function requireProof(value) { if (!value) throw unconfirmed(); }
 // Corroborate the authorized Project reference set with its persisted start
 // records and the independent worker locator. No global history enumeration.
 export async function readPriorProjectScope(store, projectId, expected, guard) {
+  return (await readPriorAdmissionScope(store, projectId, expected, guard)).refs;
+}
+
+export async function readPriorAdmissionScope(store, projectId, expected, guard) {
   requireProof(Array.isArray(expected) && expected.length <= MAX_HISTORY);
   const supplied = new Map();
   for (const ref of expected) {
@@ -42,5 +46,6 @@ export async function readPriorProjectScope(store, projectId, expected, guard) {
       && locator.schemaVersion === 1 && locator.projectId === projectId && locator.workerId === workerId && locator.runId === worker.lastRun);
   }
   requireProof(supplied.size === refs.size && [...refs].every(([runId, workerId]) => supplied.get(runId) === workerId));
-  return refs;
+  // The current creator and run references come from one project snapshot.
+  return { refs, owner: [project.creator, project.creatorRejected] };
 }
