@@ -670,7 +670,7 @@ export function buildWorkflowToolDefinitions({ projects, proofArtifacts = projec
     },
     {
       name: 'decide_refinement_review',
-      description: 'Decide a refinement review (creator only).',
+      description: 'Decide a refinement review from an external assistant session.',
       rawSchema: DECIDE_REFINEMENT_REVIEW_RAW_SCHEMA,
       parameters: DECIDE_REFINEMENT_REVIEW_STRICT_SCHEMA,
       execute: async (rawArgs, explicitCtx) => {

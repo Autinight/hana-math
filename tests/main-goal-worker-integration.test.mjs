@@ -111,7 +111,7 @@ async function fixture(t, behavior = {}) {
     if (caller?.agentId === 'saved-main' && ['math_goal', 'math_goal_main'].includes(name)) {
       assert.ok(caller.toolNames.includes(name), 'main Goal tool must be selected by the Host fixture');
     }
-    return scope.run({ kind: 'model-tool', context: ctx }, async () => {
+    return scope.run({ kind: 'model-tool', context: ctx, name, action: args.action, newMain: args.newMain }, async () => {
       const result = await tools.get(name).execute({ ...clone(args), context: ctx });
       assert.deepEqual(JSON.parse(result.content[0].text), result.details);
       calls.tools.push({ name, args: clone(args), sessionPath: ctx.sessionPath, result: clone(result) }); return result;
@@ -168,7 +168,12 @@ async function fixture(t, behavior = {}) {
     storage: { global: { async get(key, fallback) { const role = roles.find(role => key === `profile.role.${role}`); return role ? { agentId: `saved-${role}` } : fallback; }, async set() { assert.fail('no saved-role writes'); } } },
     sessions: {
       async create(input) {
-        assert.equal(scope.getStore()?.kind, 'app'); assert.equal(input.memoryEnabled, false);
+        const caller = scope.getStore();
+        if (caller?.kind === 'model-tool') {
+          assert.equal(caller.context, origin); assert.equal(input.agentId, 'saved-main');
+          assert.deepEqual([caller.name, caller.action, caller.newMain], ['math_goal', 'resume', true]);
+        } else assert.equal(caller?.kind, 'app');
+        assert.equal(input.memoryEnabled, false);
         const isMain = input.agentId === 'saved-main'; assert.equal(input.namespace, isMain ? 'home' : 'app'); assert.deepEqual(input.model, model(input.agentId));
         const sessionId = `joint-session-${hosts.size}`;
         const session = { sessionId, path: `/opaque-host/${sessionId}.jsonl`, agentId: input.agentId, cwd: input.cwd, kind: input.kind,
@@ -192,7 +197,10 @@ async function fixture(t, behavior = {}) {
       async getToolSelection({ sessionId }) { return { sessionId, toolNames: [...hosts.get(sessionId).toolNames], effective: 'current', pendingToolNames: null }; },
       async send(input) {
         const row = hosts.get(input.sessionId); assert.equal(row.ownerPluginId, APP); calls.send.push(clone(input)); row.turn++;
-        if (row.agentId === 'saved-main') event(`main-send:${row.turn}`).resolve(input);
+        if (row.agentId === 'saved-main') {
+          event(`main-send:${row.turn}`).resolve(input);
+          event(`main-send:${row.sessionId}:${row.turn}`).resolve(input);
+        }
         else {
           row.streaming = true;
           const job = new Promise(resolve => setImmediate(resolve)).then(() => scriptedTurn(row)).catch(async error => {
@@ -877,7 +885,7 @@ for (const actor of ['creator', 'main']) test(`Worker and Verifier settle on com
   assert.notEqual(next.runId, job.runId);
 });
 
-test('a round-boundary stop can resume after restart even when the original stop receipt was pending', options, async t => {
+for (const newMain of [false, true]) test(`a round-boundary stop can resume after restart even when the original stop receipt was pending (newMain=${newMain})`, options, async t => {
   const f = await fixture(t, { deferHistoricalWork: true });
   const p = await f.create({ maxRounds: 2, roundDelaySeconds: 0 });
   const { projectId } = p;
@@ -894,12 +902,16 @@ test('a round-boundary stop can resume after restart even when the original stop
   assert.equal(await deadline(settled.promise, 'Worker settlement'), projectId);
   assert.equal((await f.research.projectWorkerStatus(projectId, job.runId)).state, 'stopped');
   await f.restart();
-  const nextTurn = p.main.turn + 1;
-  const resumed = good(await f.tool('math_goal', { action: 'resume', projectId }));
-  await f.wait(`main-send:${nextTurn}`);
+  const nextTurn = newMain ? 1 : p.main.turn + 1;
+  const resumed = good(await f.tool('math_goal', { action: 'resume', projectId, ...(newMain ? { newMain } : {}) }));
+  assert.equal(resumed.main.sessionId !== p.main.sessionId, newMain);
+  const wake = await f.wait(`main-send:${resumed.main.sessionId}:${nextTurn}`);
+  assert.equal(wake.sessionId, resumed.main.sessionId);
   assert.equal(resumed.state, 'active');
   assert.deepEqual(resumed.workerStop, stopped.workerStop);
+  assert.deepEqual(resumed.workerStopScope, stopped.workerStopScope);
   assert.equal(resumed.workerStopReconciliation.state, 'settled');
+  assert.equal(resumed.workerStopReconciliation.targets[0].runId, job.runId);
   assert.deepEqual(f.calls.abort, []);
 });
 

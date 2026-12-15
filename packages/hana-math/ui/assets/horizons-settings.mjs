@@ -17,7 +17,7 @@ export function mountHorizonSettings(root, request) {
   directorLabel.append(director);
   actions.append(save, reload);
   section.append(node('h2', '研究视野', 'group-heading'),
-    node('p', '选定 Director 后，她可以跨项目查阅研究成果、与各项目的 Main 对话。项目分工和自主活动在 Hana 中安排。', 'tex-desc'),
+    node('p', '无需绑定 Director，普通助手也能整理档案、联系 Main 和立项。选定的原生助手可独立以 Director 署名。项目分工和自主活动在 Hana 中安排。', 'tex-desc'),
     directorLabel, actions, status);
   root.append(section);
 

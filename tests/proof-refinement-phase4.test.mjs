@@ -4,6 +4,7 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { createProofArtifactService } from '../packages/hana-math/proof-artifact-service.mjs';
 import { createProofRefinementService } from '../packages/hana-math/proof-refinement-service.mjs';
@@ -357,6 +358,9 @@ test('Phase 4A & 4B: Pinned Proof Artifact binding (immutable pin + optional upg
     });
     assert.equal(authRes.ok, true);
     assert.equal(authRes.proposal.status, 'authorized');
+    assert.equal(authRes.proposal.refinementLink.authorizedBy, 'operator:unknown');
+    assert.equal(authRes.branch.createdBy, 'operator:unknown');
+    assert.equal(authRes.task.createdBy, 'operator:unknown');
     assert.equal(authRes.proposal.refinementLink.branchId, authRes.branch.branchId);
     assert.equal(authRes.proposal.refinementLink.taskId, authRes.task.taskId);
 
@@ -829,12 +833,17 @@ test('Phase 4 Audit B3 & M1: Proposal concurrency serialization (no lost writes 
     };
     const disposeTools = await paperService.registerTools(mockSdk);
 
+    const creator = { callToken: 'create-token', sessionPath: '/fixture/create.jsonl' };
+    const other = { callToken: 'other-token', sessionPath: '/fixture/other.jsonl' };
+    const label = ctx => 'operator:session-' + createHash('sha256').update(ctx.sessionPath).digest('hex').slice(0, 24);
     const createdPaper = await paperService.create({
       title: 'Concurrency Test Paper',
       sources: [{ projectId, artifactId: v1.artifactId }],
       autoDraft: false,
-    });
+    }, creator);
     const paperId = createdPaper.paperId;
+    const meta = await paperService.store.readPaperMeta(paperId);
+    assert.deepEqual(meta.creator, { label: label(creator) });
     const editorCtx = { sessionPath: '/tmp/b3-editor.jsonl', sessionId: 'sess-b3-ed' };
     paperService.bindings.register({ sessionPath: editorCtx.sessionPath, paperId, roleId: 'paper-editor', activeVersion: 'v1' });
 
@@ -862,14 +871,18 @@ test('Phase 4 Audit B3 & M1: Proposal concurrency serialization (no lost writes 
 
     // 2) B3: Same proposal authorized twice concurrently -> exactly 1 succeeds (1 branch + 1 task), 1 rejected PAPER_PROPOSAL_NOT_PENDING
     const [auth1, auth2] = await Promise.all([
-      mathPaperTool.execute({ action: 'authorize_proposal', paperId, proposalId: p1.proposalId, authorized: true }),
-      mathPaperTool.execute({ action: 'authorize_proposal', paperId, proposalId: p1.proposalId, authorized: true }),
+      mathPaperTool.execute({ action: 'authorize_proposal', paperId, proposalId: p1.proposalId, authorized: true, context: creator }, other),
+      mathPaperTool.execute({ action: 'authorize_proposal', paperId, proposalId: p1.proposalId, authorized: true, context: other }),
     ]);
     const authSuccesses = [auth1, auth2].filter((r) => !r.isError);
     const authFailures = [auth1, auth2].filter((r) => r.isError);
     assert.equal(authSuccesses.length, 1);
     assert.equal(authFailures.length, 1);
     assert.equal(authFailures[0].details.error.code, 'PAPER_PROPOSAL_NOT_PENDING');
+    const { proposal, branch, task } = authSuccesses[0].details;
+    assert.equal(proposal.refinementLink.authorizedBy, label(other));
+    assert.equal(branch.createdBy, label(other));
+    assert.equal(task.createdBy, label(other));
     assert.equal((await proofRefinement.listBranches({ projectId })).branches.length, 1);
     assert.equal((await proofRefinement.listTasks({ projectId })).tasks.length, 1);
 
@@ -917,6 +930,12 @@ test('Phase 4 Audit B3 & M1: Proposal concurrency serialization (no lost writes 
     // Unused p3 still pending
     const p3Check = (await paperService.listProposals({ paperId })).proposals.find((x) => x.proposalId === p3.proposalId);
     assert.equal(p3Check.status, 'pending_authorization');
+    const rejected = await mathPaperTool.execute({ action: 'reject_proposal', paperId, proposalId: p3.proposalId, context: other });
+    assert.equal(rejected.details.proposal.rejectedBy, label(other));
+    assert.doesNotMatch(rejected.details.proposal.rejectionReason, /user/i);
+    const saved = await paperService.store.readProposals(paperId);
+    assert.equal(saved.find(p => p.proposalId === p1.proposalId).refinementLink.authorizedBy, label(other));
+    assert.doesNotMatch(JSON.stringify(saved), /other-token|other\.jsonl/);
 
     await disposeTools();
   } finally {

@@ -688,13 +688,16 @@ test('Wave 1D: five-category structured recoverable errors & redaction across re
 
   const mergeApproval = classifyToolError('REFINEMENT_MERGE_REQUIRES_USER_APPROVAL', { args: { projectId: 'project-abc' } });
   assert.equal(mergeApproval.category, 'user_decision_required');
-  assert.equal(mergeApproval.recovery.requiresUserApproval, true);
+  assert.equal(mergeApproval.recovery.requiresExplicitDecision, true);
+  assert.equal(mergeApproval.recovery.tool, 'decide_refinement_review');
+  assert.match(mergeApproval.message, /user or Director/);
+  assert.doesNotMatch(mergeApproval.message, /Dashboard/);
 
   const propAuth = classifyToolError('PAPER_PROPOSAL_AUTHORIZATION_REQUIRED', { args: { paperId: 'paper-1', proposalId: 'prp-1' } });
   assert.equal(propAuth.category, 'user_decision_required');
   assert.equal(propAuth.recovery.tool, 'math_paper');
   assert.equal(propAuth.recovery.action, 'authorize_proposal');
-  assert.equal(propAuth.recovery.requiresUserApproval, true);
+  assert.equal(propAuth.recovery.requiresExplicitDecision, true);
 
   const conflict = classifyToolError('IDEMPOTENCY_KEY_CONFLICT', { args: { idempotencyKey: 'k-1' } });
   assert.equal(conflict.category, 'invalid_input');

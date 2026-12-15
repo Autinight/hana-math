@@ -19,14 +19,14 @@ Proof Artifact（证明成果）是 Hana Math 中独立于研究历史的第一�
 每份 Proof Artifact 的三项属性相互解耦：
 
 - **数学可靠性（Verified）**：由不可变 `validationSnapshot` 与实时动态计算的 `currentValidity` 共同表达。所有依赖事实必须已通过 Verifier 验证；若源项目某前置事实后续被撤销，`currentValidity.status` 会实时变为 `invalid`（原快照与 `contentHash` 永久保留不篡改）。
-- **规范维护指针（`isCanonical`）**：研究者当前选定的主要维护版本（可指向 `goal_proof` 或暂停/运行中项目提取的 `independent_result`）。切换规范指针由用户在对话中明确确认后，经创建者专属工具 `manage_proof_artifact`（`action: "restore"`, `confirm: true`）执行。
+- **规范维护指针（`isCanonical`）**：研究者当前选定的主要维护版本（可指向 `goal_proof` 或暂停/运行中项目提取的 `independent_result`）。用户或 Director 确认要切换的证明版本后，由外部助手调用 `manage_proof_artifact`（`action: "restore"`, `confirm: true`）执行。
 - **原目标覆盖（`coversOriginalGoal`）**：是否完整覆盖项目最初提出的 Goal（`independent_result` 恒为 `false`，且绝不修改原 Goal 状态）。
 
 ## 看板只读观测与 Agent 专属工具（`manage_proof_artifact`）
 
 - 左侧 **Σ「研究看板」→「Proof Artifacts」** 面板严格保持**纯只读观测**：仅提供成果列表浏览、闭包高亮 /「仅看闭包」隔离布局与离线 `.zip` 证明包导出，不放置写表单或修改按钮。
 - 导出包内含 `MANIFEST.json`、`PROVENANCE.json`、完整 Markdown/TeX 证明文件与全部 SHA-256 摘要，脱离源研究项目仍可独立核验。
-- 提取新证明闭包（`extract`）、查看列表/详情（`list` / `get`）以及切换 Canonical / 谱系版本（`restore`，须经用户确认后传 `confirm: true`）统一在对话中通过 `manage_proof_artifact` 完成：
+- 提取新证明闭包（`extract`）、查看列表/详情（`list` / `get`）以及切换 Canonical / 谱系版本（`restore`，由用户或 Director 确认后传 `confirm: true`）统一在对话中通过 `manage_proof_artifact` 完成：
 
 ```json
 {
@@ -92,7 +92,7 @@ Proof Artifact（证明成果）是 Hana Math 中独立于研究历史的第一�
 
 ### 关键约束
 
-- **`supersede_goal`（同 Goal 换代）**：会冻结旧代际为 `superseded`（只读归档）并原子切换现役工作区；**必须先经用户显式确认后传 `confirmSupersede: true`**，且源项目须处于非运行态（原 Goal 非 `active`、无未结算任务）。
+- **`supersede_goal`（同 Goal 换代）**：会冻结旧代际为 `superseded`（只读归档）并原子切换现役工作区；**由用户或 Director 明确决定换代后传 `confirmSupersede: true`**，且源项目须处于非运行态（原 Goal 非 `active`、无未结算任务）。
 - **`derive_new_goal`（异 Goal 派生）**：`newProblem` 必填；源项目状态零修改（也允许直接从 `superseded` 项目的有效 Artifact 派生新课题）。
 - **分支快照统一收口**：若从精炼分支派生，传 `sourceBranchId` 与显式已验 `seedRootFactIds`（此时 `sourceArtifactId` 传 `null`），系统会先落盘不可变快照 Artifact（不触碰 `Canonical Pointer`）再挂载完整 DAG 基座。
 - **动态有效性门禁**：始终实时校验 `currentValidity.status === "valid"`；若源 Artifact 已失效或源图不可达，拒绝派生并返回结构化恢复引导。

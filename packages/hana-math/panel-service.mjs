@@ -54,10 +54,9 @@ async function enrichRoleItems(items, profiles, bindings) {
   }));
 }
 
-export async function loadPanel(sdk, texService) {
+export async function loadPanel(sdk, texService, profiles = profileService(sdk)) {
   // This roster is available during bootstrap: isolate per-role binding/avatar errors
   // so one broken role never hides all other Math roles.
-  const profiles = profileService(sdk);
   const [rolePayload, tex] = await Promise.all([
     (async () => {
       try {

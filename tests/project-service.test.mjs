@@ -15,6 +15,7 @@ import { createResearchService } from '../packages/hana-math/research-service.mj
 import { researchModeGuidance } from '../packages/hana-math/research-mode.mjs';
 import { RESEARCH_WORKER_POLICY_DEFAULTS, MAX_TIMER_SECONDS } from '../packages/hana-math/worker-policy.mjs';
 import { APP, defer, fixture, origin } from './helpers/project-service-fixture.mjs';
+import { RUN_RESOURCE_FLAGS } from '../packages/hana-math/worker-stop-reconciliation.mjs';
 const taskBody = '  opaque assigned B\r\n\t';
 
 async function fileSnapshot(root) {
@@ -845,6 +846,318 @@ test('Goal completion reads the real Python Core for canonical, revoked and miss
   assert.equal(complete.state, 'completed'); assert.deepEqual(complete.completion.factIds, [accepted]);
   assert.deepEqual(complete.completionSemantics, { decisionBy: 'bound-main', appCheck: 'canonical-fact-existence',
     targetCoverage: 'not-checked-by-app', operatorFinalize: { performedByThisAction: false, observedState: 'unknown' } });
+});
+
+async function pausedAfterWorkerStop(t, { pending = true, historical = true } = {}) {
+  const f = await fixture(t, { multiWorker: true, roundBoundaryStop: pending, recoveryIdle: true });
+  const p = await f.create({ problem: 'opaque handoff', researchMode: 'focused', workers: 3, startGoal: false });
+  const { projectId } = p;
+  const goal = (action, args) => f.service.goal(action, { projectId, ...args }, origin);
+  const initial = await goal('start', { authorized: true, maxAutomaticContinues: 4 });
+  const targets = [];
+  for (const workerId of ['worker-1', 'worker-2', 'worker-3']) {
+    await f.service.assign({ workerId, task: 'opaque independent task' }, p.context);
+    const { runId } = await f.service.start({ projectId, workerId }, p.context);
+    targets.push({ workerId, runId, complete: true });
+  }
+  const stopped = await goal('stop');
+  assert.deepEqual(stopped.workerStop, { state: 'requested', generation: 2, cleanupPending: pending });
+  assert.deepEqual(stopped.workerStopScope, { generation: 2, targets });
+  for (const row of f.jobs.values()) Object.assign(row, { state: 'stopped', pendingMutationCount: 0,
+    unsettledMutation: false, ...Object.fromEntries(RUN_RESOURCE_FLAGS.map(key => [key, false])) });
+  await goal('resume'); await settledGoal(goal);
+  const paused = await goal('pause');
+  assert.equal(paused.generation, 4);
+  assert.equal(paused.workerStopReconciliation.state, 'settled');
+  if (historical) {
+    await f.service.dispose(); f.behavior.deferHistoricalWork = true; await f.open();
+  }
+  return { f, p, goal, initial, stopped };
+}
+
+for (const [historical, pending, newMain] of [[true, true, true], [true, false, true], [true, true, false], [false, true, true]]) {
+  test(`Main handoff stop scope: historical=${historical} pending=${pending} newMain=${newMain}`, async t => {
+    const { f, p, goal, initial, stopped } = await pausedAfterWorkerStop(t, { pending, historical });
+    const before = await goal('status');
+    assert.equal(Boolean(before.historicalDeferred), historical);
+    assert.equal(before.state, 'paused');
+    assert.equal(before.workerStopReconciliation.state, 'settled');
+    const resumed = await goal('resume', { newMain });
+    assert.equal(resumed.state, 'active');
+    assert.equal(resumed.generation, 5);
+    assert.equal(resumed.goalId, initial.goalId);
+    assert.equal(resumed.main.sessionId !== initial.main.sessionId, newMain);
+    assert.equal(f.calls.sessions.length, newMain ? 2 : 1);
+    assert.deepEqual(resumed.workerStop, stopped.workerStop);
+    assert.deepEqual(resumed.workerStopScope, stopped.workerStopScope);
+    assert.deepEqual(resumed.workerStopReconciliation.targets.map(row => row.state), ['settled', 'settled', 'settled']);
+    assert.equal((await f.service.status(p.projectId, origin)).researchMode, 'focused');
+  });
+}
+
+test('Main handoff can resume a historical Goal while old Horizons replies are retiring', { timeout: 10000 }, async t => {
+  const { f, goal, initial } = await pausedAfterWorkerStop(t);
+  const release = defer();
+  let requested = false;
+  f.sdk.tasks.list = async () => { requested = true; await release.promise; return []; };
+  try {
+    const resumed = await goal('resume', { newMain: true });
+    assert.equal(requested, true);
+    assert.equal(resumed.state, 'active');
+    assert.notEqual(resumed.main.sessionId, initial.main.sessionId);
+    assert.equal((await settledGoal(goal)).mainHandoff.wakeState, 'accepted');
+  } finally { release.resolve(); }
+});
+
+async function settledGoal(goal, afterSendId) {
+  for (let i = 0; i < 200; i++) {
+    const status = await goal('status');
+    if (!status.sendInFlight && status.send?.id !== afterSendId) return status;
+    await new Promise(resolve => setTimeout(resolve, 5));
+  }
+  assert.fail('Main send did not settle');
+}
+
+async function interruptedHandoff(t) {
+  const setup = await pausedAfterWorkerStop(t);
+  const { f, p, goal, initial } = setup;
+  const row = f.jobs.get('run-2');
+  row.pendingMutationCount = 1;
+  await assert.rejects(goal('resume', { newMain: true }), { code: 'MAIN_CONTROL_WORKER_STOP_UNCONFIRMED' });
+  const current = await goal('status');
+  assert.equal(current.generation, 4); assert.equal(current.state, 'paused');
+  assert.deepEqual(current.main, initial.main);
+  assert.equal(current.mainHandoff.state, 'committed');
+  assert.equal(current.mainHandoff.previousSessionId, initial.main.sessionId);
+  assert.equal(current.mainHandoff.sessionId, (await f.service.status(p.projectId, origin)).main.sessionId);
+  assert.equal(current.mainHandoff.wakeState, 'not-sent');
+  assert.deepEqual(current.workerStopReconciliation.targets[1], { workerId: 'worker-2', runId: 'run-2', complete: true,
+    state: 'pending', reasons: ['WORKER_STOP_RUN_PENDING'] });
+  assert.equal(f.calls.sends.filter(input => input.sessionId === current.mainHandoff.sessionId).length, 0);
+  return { ...setup, row, current };
+}
+
+test('Main handoff committed before recovery resumes once on the saved binding, without replacing the receipt or budget', async t => {
+  const { f, p, goal, initial, stopped, row, current } = await interruptedHandoff(t);
+  await assert.rejects(goal('resume', { newMain: true }), { code: 'PROJECT_MAIN_HANDOFF_PENDING' });
+  await f.service.dispose();
+  const file = path.join(f.dataDir, 'research/projects', p.projectId, 'project.json');
+  const saved = JSON.parse(await fs.readFile(file));
+  saved.mainRebind.previousSessionId = 'other-project-snapshot'; // Not the previous Goal binding.
+  await fs.writeFile(file, JSON.stringify(saved));
+  const control = path.join(f.dataDir, 'research/main-controls', `${p.projectId}.json`);
+  const prior = JSON.parse(await fs.readFile(control)); prior.continuationBudget.reserved = 2;
+  await fs.writeFile(control, JSON.stringify(prior));
+  row.pendingMutationCount = 0; await f.open();
+  const before = await fileSnapshot(f.dataDir), contexts = f.calls.contexts.length;
+  const status = await goal('status');
+  assert.deepEqual(status.mainHandoff, current.mainHandoff);
+  assert.equal(status.workerStopReconciliation.state, 'settled');
+  assert.equal(f.calls.contexts.length, contexts); assert.deepEqual(await fileSnapshot(f.dataDir), before);
+  await assert.rejects(goal('resume', { newMain: true }), { code: 'PROJECT_MAIN_HANDOFF_PENDING' });
+  const resumed = await goal('resume');
+  assert.equal(resumed.goalId, initial.goalId); assert.equal(resumed.generation, 5);
+  assert.equal(resumed.main.sessionId, current.mainHandoff.sessionId);
+  assert.equal(resumed.mainHandoff.state, 'aligned'); assert.equal(resumed.mainHandoff.wakeState, 'pending');
+  const active = await settledGoal(goal);
+  assert.equal(active.state, 'active'); assert.equal(active.mainHandoff.wakeState, 'accepted');
+  assert.equal(active.mainHandoff.wakeSendId, active.send.id);
+  assert.deepEqual(active.continuationBudget, { limit: 4, reserved: 2 });
+  assert.deepEqual(active.workerStop, stopped.workerStop); assert.deepEqual(active.workerStopScope, stopped.workerStopScope);
+  assert.equal(f.calls.sessions.length, 2);
+  assert.equal(f.calls.sends.filter(input => input.sessionId === resumed.main.sessionId).length, 1);
+  const project = await f.service.status(p.projectId, origin);
+  assert.equal(project.researchMode, 'focused');
+  assert.deepEqual(project.workers.map(worker => worker.workerId), ['worker-1', 'worker-2', 'worker-3']);
+});
+
+test('Main handoff refuses missing or conflicting links before any tool sync, substitution or creation', async t => {
+  const { f, p, goal, row } = await interruptedHandoff(t);
+  await f.service.dispose(); row.pendingMutationCount = 0;
+  const file = path.join(f.dataDir, 'research/projects', p.projectId, 'project.json');
+  const control = path.join(f.dataDir, 'research/main-controls', `${p.projectId}.json`);
+  const project = JSON.parse(await fs.readFile(file)), prior = JSON.parse(await fs.readFile(control));
+  for (const reason of ['mainHandoff', 'goalId', 'previousSessionId', 'sessionId', 'agentId', 'cwd', 'kind']) {
+    const bad = structuredClone(project), old = structuredClone(prior);
+    if (reason === 'mainHandoff') delete bad.mainHandoff;
+    else if (Object.hasOwn(bad.mainHandoff, reason)) bad.mainHandoff[reason] = 'wrong';
+    else old.main[reason] = 'wrong';
+    await fs.writeFile(file, JSON.stringify(bad)); await fs.writeFile(control, JSON.stringify(old)); await f.open();
+    const before = await fileSnapshot(f.dataDir), status = await goal('status');
+    assert.equal(status.mainHandoff.state, 'mismatch'); assert.equal(status.mainHandoff.reason, reason);
+    assert.equal(status.workerStopReconciliation.state, 'unknown');
+    for (const newMain of [false, true]) await assert.rejects(goal('resume', { newMain }), { code: 'MAIN_CONTROL_BINDING_MISMATCH' });
+    assert.equal(f.calls.sessions.length, 2); assert.deepEqual(await fileSnapshot(f.dataDir), before);
+    await f.service.dispose();
+  }
+});
+
+test('Main handoff cannot repair an incomplete or wrongly attributed historical stop target', async t => {
+  const { f, p, goal, row } = await interruptedHandoff(t);
+  await f.service.dispose(); row.pendingMutationCount = 0;
+  const file = path.join(f.dataDir, 'research/main-controls', `${p.projectId}.json`);
+  const prior = JSON.parse(await fs.readFile(file));
+  for (const reason of ['WORKER_STOP_UNBOUND_SCOPE', 'WORKER_STOP_SCOPE_INCOMPLETE', 'WORKER_STOP_OWNER_MISMATCH']) {
+    const bad = structuredClone(prior), scope = bad.workerStopScope;
+    if (reason === 'WORKER_STOP_UNBOUND_SCOPE') scope.generation = bad.generation;
+    if (reason === 'WORKER_STOP_SCOPE_INCOMPLETE') scope.targets[1].complete = false;
+    if (reason === 'WORKER_STOP_OWNER_MISMATCH') [scope.targets[0].runId, scope.targets[1].runId] = [scope.targets[1].runId, scope.targets[0].runId];
+    const bytes = JSON.stringify(bad); await fs.writeFile(file, bytes); await f.open();
+    await assert.rejects(goal('resume'), { code: 'MAIN_CONTROL_WORKER_STOP_UNCONFIRMED' });
+    const status = await goal('status');
+    assert.equal(status.mainHandoff.state, 'committed'); assert.deepEqual(status.workerStopReconciliation.reasons, [reason]);
+    assert.equal(await fs.readFile(file, 'utf8'), bytes); await f.service.dispose();
+  }
+});
+
+test('Main handoff never exposes a staged candidate if the Project commit fails', async t => {
+  const { f, p, goal, initial } = await pausedAfterWorkerStop(t);
+  const file = path.join(f.dataDir, 'research/projects', p.projectId, 'project.json');
+  const open = fs.open, entered = defer(), release = defer();
+  const mock = t.mock.method(fs, 'open', async (...args) => {
+    const handle = await open(...args);
+    if (String(args[0]).startsWith(file + '.') && String(args[0]).endsWith('.tmp')) {
+      const write = handle.writeFile.bind(handle);
+      handle.writeFile = async bytes => {
+        if (JSON.parse(bytes).mainRebind?.state !== 'bound') return write(bytes);
+        entered.resolve(); await release.promise; throw Object.assign(new Error('commit interrupted'), { code: 'EIO' });
+      };
+    }
+    return handle;
+  });
+  syncBuiltinESMExports();
+  const switching = goal('resume', { newMain: true });
+  try {
+    await Promise.race([entered.promise, switching.then(() => assert.fail('missing staged commit'))]);
+    assert.equal((await f.service.status(p.projectId, origin)).main.sessionId, initial.main.sessionId);
+    const status = await goal('status');
+    assert.equal(status.mainHandoff.state, 'unconfirmed'); assert.equal(status.mainHandoff.candidateSessionId, 'main-2');
+    await assert.rejects(goal('resume'), { code: 'PROJECT_CONTROL_BUSY' });
+    await assert.rejects(goal('resume', { newMain: true }), { code: 'PROJECT_CONTROL_BUSY' });
+  } finally {
+    release.resolve(); await assert.rejects(switching, { code: 'EIO' }); mock.mock.restore(); syncBuiltinESMExports();
+  }
+  await f.service.dispose(); await f.open();
+  assert.equal((await f.service.status(p.projectId, origin)).main.sessionId, initial.main.sessionId);
+  await assert.rejects(goal('resume', { newMain: true }), { code: 'PROJECT_MAIN_REBIND_UNCONFIRMED' });
+  assert.equal(f.calls.sessions.length, 2);
+});
+
+test('Main handoff does not substitute a later run for an old target or skip historical readiness for the later run', async t => {
+  const { f, p, goal, stopped } = await pausedAfterWorkerStop(t, { historical: false });
+  const next = await f.service.start({ projectId: p.projectId, workerId: 'worker-1' }, p.context);
+  assert.notEqual(next.runId, stopped.workerStopScope.targets[0].runId);
+  await f.service.dispose(); f.behavior.deferHistoricalWork = true;
+  const later = f.jobs.get(next.runId);
+  Object.assign(later, { state: 'running', coordinatorActive: true });
+  await f.open();
+  await assert.rejects(goal('resume', { newMain: true }), { code: 'PROJECT_WORKER_UNSETTLED', workerId: 'worker-1', runId: next.runId });
+  const blocked = await goal('status');
+  assert.equal(blocked.mainHandoff.state, 'committed'); assert.equal(blocked.workerStopReconciliation.state, 'settled');
+  assert.equal(blocked.workerStopReconciliation.targets[0].runId, stopped.workerStopScope.targets[0].runId);
+  Object.assign(later, { state: 'stopped', coordinatorActive: false });
+  const first = f.jobs.get(stopped.workerStopScope.targets[0].runId);
+  first.unsettledMutation = true;
+  await assert.rejects(goal('resume'), { code: 'MAIN_CONTROL_WORKER_STOP_UNCONFIRMED' });
+  assert.equal((await goal('status')).workerStopReconciliation.targets[0].state, 'pending');
+  first.unsettledMutation = false;
+  assert.deepEqual((await goal('resume')).workerStopScope, stopped.workerStopScope);
+  assert.equal(f.calls.sessions.length, 2);
+});
+
+test('Main handoff failed creation of unknown outcome cannot publish a candidate or repeat after restart', async t => {
+  const { f, goal, p, initial } = await pausedAfterWorkerStop(t);
+  f.behavior.createError = true;
+  await assert.rejects(goal('resume', { newMain: true }), { code: 'HOST_CREATE_UNKNOWN' });
+  f.behavior.createError = false; await f.service.dispose(); await f.open();
+  assert.equal((await f.service.status(p.projectId, origin)).main.sessionId, initial.main.sessionId);
+  const status = await goal('status'); assert.equal(status.mainHandoff.state, 'unconfirmed');
+  assert.equal(status.mainHandoff.candidateSessionId, null);
+  for (const newMain of [false, true]) await assert.rejects(goal('resume', { newMain }), { code: 'PROJECT_MAIN_REBIND_UNCONFIRMED' });
+  assert.equal(f.calls.sessions.length, 2);
+});
+
+test('Main handoff interrupted after Goal save but before wake continues on the same Main', async t => {
+  const { f, goal } = await pausedAfterWorkerStop(t);
+  const subscribe = f.sdk.bus.subscribe;
+  f.sdk.bus.subscribe = async () => { throw Object.assign(new Error('subscription rejected'), { code: 'HOST_SUBSCRIBE_FAILED' }); };
+  await assert.rejects(goal('resume', { newMain: true }), { code: 'HOST_SUBSCRIBE_FAILED' });
+  const blocked = await goal('status');
+  assert.equal(blocked.state, 'blocked'); assert.equal(blocked.mainHandoff.state, 'aligned');
+  assert.equal(blocked.mainHandoff.wakeState, 'not-sent');
+  assert.equal(f.calls.sends.filter(row => row.sessionId === blocked.main.sessionId).length, 0);
+  f.sdk.bus.subscribe = subscribe;
+  await assert.rejects(goal('resume', { newMain: true }), { code: 'PROJECT_MAIN_HANDOFF_PENDING' });
+  const resumed = await goal('resume');
+  assert.equal(resumed.main.sessionId, blocked.main.sessionId); assert.deepEqual(resumed.continuationBudget, blocked.continuationBudget);
+  assert.equal((await settledGoal(goal)).mainHandoff.wakeState, 'accepted');
+  const sends = f.calls.sends.filter(row => row.sessionId === blocked.main.sessionId);
+  assert.equal(sends.length, 1); assert.match(sends[0].text, /replacement Main session/);
+  assert.equal(f.calls.sessions.length, 2);
+});
+
+test('Main handoff unknown wake keeps its original request across restart and refuses replay', async t => {
+  const { f, goal } = await pausedAfterWorkerStop(t);
+  f.behavior.sendError = true;
+  const resumed = await goal('resume', { newMain: true });
+  assert.equal(resumed.state, 'active');
+  const blocked = await settledGoal(goal);
+  assert.equal(blocked.state, 'blocked'); assert.equal(blocked.send.state, 'unknown');
+  assert.equal(blocked.mainHandoff.state, 'aligned'); assert.equal(blocked.mainHandoff.wakeState, 'unknown');
+  assert.equal(blocked.mainHandoff.wakeSendId, blocked.send.id);
+  f.behavior.sendError = false; await f.service.dispose(); await f.open();
+  for (const newMain of [false, true]) await assert.rejects(goal('resume', { newMain }), { code: 'MAIN_CONTROL_SEND_UNSETTLED' });
+  assert.deepEqual((await goal('status')).mainHandoff, blocked.mainHandoff);
+  assert.equal(f.calls.sessions.length, 2);
+  assert.equal(f.calls.sends.filter(input => input.sessionId === resumed.main.sessionId).length, 1);
+});
+
+test('Main handoff keeps in-flight work, spent budget and one scheduler; retired callbacks and Beat cannot wake it', async t => {
+  const f = await fixture(t), subscriptions = new Map();
+  f.sdk.bus.subscribe = async (listener, { sessionPath }) => {
+    subscriptions.set(sessionPath, listener);
+    return Object.assign(() => subscriptions.delete(sessionPath), { ready: Promise.resolve() });
+  };
+  const p = await f.create({ problem: 'opaque live Goal', startGoal: false });
+  const { projectId } = p, goal = (action, args) => f.service.goal(action, { projectId, ...args }, origin);
+  const first = await goal('start', { authorized: true, maxAutomaticContinues: 3 });
+  const firstWake = await settledGoal(goal);
+  const beat = f.schedules.get(first.alarm.id), old = subscriptions.get(first.main.sessionPath);
+  const end = { type: 'agent_end', messages: [{ role: 'assistant', stopReason: 'stop' }] };
+  old(end, first.main.sessionPath);
+  assert.deepEqual((await settledGoal(goal, firstWake.send.id)).continuationBudget, { limit: 3, reserved: 1 });
+  await f.service.assign({ task: 'opaque in flight' }, p.context);
+  const run = await f.service.start({ projectId }, p.context);
+  // A late error from the retired subscription after the Project commit but
+  // before the Goal subscribes to its replacement must not poison that wake.
+  const getTools = f.sdk.sessions.getToolSelection;
+  let retiredError = false;
+  f.sdk.sessions.getToolSelection = async input => {
+    const saved = JSON.parse(await fs.readFile(path.join(f.dataDir, 'research/projects', projectId, 'project.json')));
+    if (!retiredError && saved.main.sessionId !== first.main.sessionId) {
+      retiredError = true; old({ type: 'error', source: 'session:send' }, first.main.sessionPath);
+    }
+    return getTools(input);
+  };
+  const next = await goal('resume', { newMain: true });
+  assert.equal(retiredError, true);
+  const awake = await settledGoal(goal);
+  assert.equal(awake.mainHandoff.wakeState, 'accepted');
+  assert.deepEqual(awake.continuationBudget, { limit: 3, reserved: 1 });
+  assert.deepEqual([...subscriptions.keys()], [next.main.sessionPath]);
+  assert.equal(f.jobs.get(run.runId).state, 'running'); assert.equal(f.calls.stops.length, 0);
+  assert.equal(f.calls.starts.length, 1); assert.equal(f.calls.starts[0].context, p.context);
+  await assert.rejects(f.service.assign({ task: 'retired' }, p.context), { code: 'PROJECT_MAIN_DENIED' });
+  for (const event of [end, { type: 'turn_end', aborted: true }, { type: 'error', source: 'session:send' }]) old(event, first.main.sessionPath);
+  const stale = await f.handlers.get(beat.handlerKey).run({ kind: 'schedule', scheduleId: beat.scheduleId, input: beat.payload });
+  assert.equal(stale.status, 'ignored'); await admissionsTurn();
+  assert.equal((await settledGoal(goal)).generation, next.generation);
+  assert.equal(f.calls.sends.filter(input => input.sessionId === next.main.sessionId).length, 1);
+  assert.deepEqual([...f.schedules.keys()], [next.alarm.id]);
+  subscriptions.get(next.main.sessionPath)(end, next.main.sessionPath);
+  const later = await settledGoal(goal, awake.send.id);
+  assert.notEqual(later.send.id, awake.send.id); assert.deepEqual(later.mainHandoff, awake.mainHandoff);
+  assert.deepEqual(later.continuationBudget, { limit: 3, reserved: 2 });
 });
 
 test('operator resumes an active project in a new Main without waiting for the old Main', async t => {
@@ -2068,7 +2381,7 @@ test('create/input and tool selectors cannot override identity; literature uses 
   assert.deepEqual(f.calls.literature, [['opaque literature', 10]]);
 });
 
-test('research mode is projected to creator and Main, included once in kickoff, and only changes notify active Main', async t => {
+test('research mode switches across external sessions without interrupting Workers; only changes notify active Main', async t => {
   const f = await fixture(t);
   await assert.rejects(f.service.create({ problem: 'invalid', researchMode: 'other' }, origin), { code: 'PROJECT_INVALID_INPUT' });
   const { projectId, context, status } = await f.create({ problem: 'mode', researchMode: 'focused' });
@@ -2080,17 +2393,28 @@ test('research mode is projected to creator and Main, included once in kickoff, 
   const disk = () => fs.readFile(path.join(dir, 'project.json'), 'utf8');
   assert.equal(Object.hasOwn(JSON.parse(await fs.readFile(path.join(dir, 'input.json'))), 'researchMode'), false);
   const change = { projectId, researchMode: 'default' };
-  await assert.rejects(f.service.setResearchMode(change, context), { code: 'PROJECT_OWNER_DENIED' });
-  await assert.rejects(f.service.setResearchMode(change, { ...origin, sessionPath: '/fixture/other.jsonl' }), { code: 'PROJECT_OWNER_DENIED' });
-  await assert.rejects(f.service.setResearchMode(change, { ...origin, sessionId: 'other' }), { code: 'PROJECT_OWNER_DENIED' });
-  await assert.rejects(f.service.setResearchMode(change, { ...origin, principal: { kind: 'app' } }), { code: 'PROJECT_OWNER_DENIED' });
+  const other = { callToken: 'other-token', sessionPath: '/fixture/other.jsonl', sessionId: 'other' };
+  const worker = { callToken: 'worker-token', sessionPath: '/fixture/worker.jsonl', sessionId: 'worker' };
+  f.host.set(worker.sessionPath, { ...f.host.get(context.sessionPath), path: worker.sessionPath, sessionId: worker.sessionId,
+    agentId: 'worker-agent', namespace: 'app', visibility: 'plugin_private' });
+  for (const denied of [context, worker, { ...other, sessionId: worker.sessionId }, { ...origin, document: {} }, { ...origin, principal: { kind: 'app' } }]) {
+    await assert.rejects(f.service.setResearchMode(change, denied), { code: 'PROJECT_OWNER_DENIED' });
+  }
   await assert.rejects(f.service.setResearchMode({ projectId, researchMode: 'other' }, origin), { code: 'PROJECT_INVALID_INPUT' });
   assert.deepEqual(await f.service.setResearchMode({ projectId, researchMode: 'focused' }, origin),
     { projectId, previousResearchMode: 'focused', researchMode: 'focused', changed: false, notificationQueued: false });
-  assert.deepEqual(await f.service.setResearchMode(change, origin),
+  await f.service.assign({ task: 'keep running across mode changes' }, context);
+  const { runId } = await f.service.start({ projectId }, context);
+  assert.deepEqual(await f.service.setResearchMode(change, other),
     { projectId, previousResearchMode: 'focused', researchMode: 'default', changed: true, notificationQueued: true });
   assert.equal(JSON.parse(await disk()).researchMode, 'default');
   assert.equal((await f.service.status(undefined, context)).researchMode, 'default');
+  assert.equal((await f.service.setResearchMode({ projectId, researchMode: 'focused' }, origin)).changed, true);
+  assert.equal((await f.service.status(projectId, other)).researchMode, 'focused');
+  assert.equal(f.jobs.get(runId).state, 'running');
+  assert.equal(f.calls.starts.length, 1);
+  assert.equal(f.calls.stops.length, 0);
+  await assert.rejects(f.service.start({ projectId }, other), { code: 'PROJECT_OWNER_DENIED' });
 });
 
 test('legacy mode reads default without migration, concurrent updates serialize and reopen with the last saved mode', async t => {

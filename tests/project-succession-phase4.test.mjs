@@ -369,7 +369,7 @@ test('4A: fork_project_from_proof satisfies recursive Strict Schema, enforces co
     assert.equal(unconfirmed.isError, true);
     assert.equal(unconfirmed.details.error.code, 'PROJECT_SUCCESSION_CONFIRMATION_REQUIRED');
     assert.equal(unconfirmed.details.error.category, 'user_decision_required');
-    assert.equal(unconfirmed.details.error.recovery.requiresUserApproval, true);
+    assert.equal(unconfirmed.details.error.recovery.requiresExplicitDecision, true);
     assert.equal(unconfirmed.details.error.recovery.arguments.sourceProjectId, gen1.projectId);
     assert.equal(unconfirmed.details.error.recovery.arguments.sourceArtifactId, gen1.artifactId);
     assert.equal(unconfirmed.details.error.recovery.arguments.confirmSupersede, true);

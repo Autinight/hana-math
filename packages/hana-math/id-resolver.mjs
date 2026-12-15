@@ -241,7 +241,7 @@ export function queryListItems(items = [], {
 
 export const REFINEMENT_REVIEW_DELIVERY = Object.freeze({
   requiresUserApproval: false,
-  mergeRequiresUserApproval: true,
+  mergeRequiresExplicitDecision: true,
   nextStep: 'Report the reviewId, Proof Diff metrics and pruned count, then stop. Do not request confirmation, merge or switch versions.',
 });
 

@@ -10,7 +10,7 @@ Research Studio 用于管理自主数学研究项目（Fact Graph、Subgoal DAG�
 ## 核心规则（务必遵守）
 
 1. **创建前检查角色与偏好**：首次创建研究项目前，调用 `math_context` 检查角色模型配置，并可调用 `math_project` 的 `operator_read` 读取默认研究偏好。
-2. **不要在创建者会话中调用底层 Worker 启动**：`math_project` 的 `create` 默认自动启动 Goal（`startGoal: true`）并由项目绑定的 Main 自主调度 Worker；研究过程中 `Main` 拥有只读图运算与剪枝闭环（`fact_frontier` / `fact_closure` / `fact_diff` / `fact_prune_preview` / `fact_prune` / `fact_pruned_search` / `fact_unprune`），从末端按单条或成组预览，保留共享前件，按研究模式归档支线，创建者会话**不要**手动调用 `math_assign`、`worker_models` 或 `start`。
+2. **外部助手不直接启动 Worker**：`math_project` 的 `create` 默认自动启动 Goal（`startGoal: true`）并由项目绑定的 Main 自主调度 Worker；研究过程中 `Main` 拥有只读图运算与剪枝闭环（`fact_frontier` / `fact_closure` / `fact_diff` / `fact_prune_preview` / `fact_prune` / `fact_pruned_search` / `fact_unprune`），从末端按单条或成组预览，保留共享前件，按研究模式归档支线，普通助手和 Director **不要**手动调用 `math_assign`、`worker_models` 或 `start`。
 3. **定向证明精炼交给 `refiner`**：对暂停/已完成项目的已验证 Proof Artifact 开展定向精炼时，通过 `start_refinement` 或 Paper Studio `authorize_proposal` 召唤专用精炼主编 `refiner` 执行（见 `proof-refinement` Skill），外部助手不直接派工精炼 Worker。
 4. **写论文请走 Paper Studio**：完成研究或提取 Proof Artifact 后，使用 `create_paper_from_artifact` 或 `math_paper`（见 `proof-artifacts` 与 `paper-studio` Skill），不要使用已退役的旧版论文流程。
 5. **善用列表过滤与字段裁剪**：查看大量项目时，优先使用 `query`、`fields`、`limit`、`cursor` 控制返回体积，避免刷爆上下文窗口。
@@ -44,7 +44,7 @@ Research Studio 用于管理自主数学研究项目（Fact Graph、Subgoal DAG�
 
 ### 3. 在项目中途切换研究模式
 
-仅在创建项目的原对话中按用户要求调用 `math_project`。建项用 `create` 的 `researchMode`。默认 `default` 允许多路探索，`focused` 集中攻坚并主动归档相对低价值的支线。
+在任一普通助手会话或 Director 会话中使用 `math_project`，不必返回原聊天。建项用 `create` 的 `researchMode`。默认 `default` 允许多路探索，`focused` 集中攻坚并主动归档相对低价值的支线。
 
 ```json
 {"action":"set_research_mode","projectId":"project-example-001","researchMode":"focused"}
@@ -61,6 +61,7 @@ Research Studio 用于管理自主数学研究项目（Fact Graph、Subgoal DAG�
   "projectId": "project-example-001"
 }
 ```
+- `math_goal` 的 `resume` 沿用现任 Main。仅明确换任时传 `newMain: true`。若已换任但 Goal 未恢复，先查 `status` 中的交接与停止记录，再用普通 `resume` 续接。不要重复换任或重建项目。`active` 不等于已送达。
 - 需要对已完成或暂停的项目开展证明精炼时，必须确保 Goal 不处于 `active` 状态；若仍在运行，先调用 `math_goal` 暂停（`action: "pause"`）。
 - `math_goal` 的 `complete` 仅验证事实存在性，不等于 Proof Artifact 提取或 Paper Studio 建稿。
 

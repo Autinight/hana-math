@@ -30,7 +30,11 @@ test('production index and project dependencies import and register through the 
   const dataDir = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'math-project-entry-')));
   const tools = new Map(), routes = [], disposers = [], calls = [];
   const origin = Object.freeze({ callToken: 'opaque-fixture-token', sessionPath: '/fixture/owner.jsonl' });
-  t.after(async () => { for (const dispose of disposers) await dispose(); await fs.rm(dataDir, { recursive: true, force: true }); });
+  t.after(async () => {
+    for (const dispose of disposers) await dispose();
+    // The SDK does not expose App shutdown. A queued tool-metrics flush may still create telemetry/.
+    await fs.rm(dataDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 25 });
+  });
   const unused = (name) => async () => { assert.fail(`Unexpected Host operation during setup: ${name}`); };
   function registration() {
     const dispose = () => {};
@@ -46,10 +50,17 @@ test('production index and project dependencies import and register through the 
   const context = { dataDir, tasks,
     models: {}, media: {}, providers: {}, hooks: {}, runtime: {}, resources: {}, network: { fetch: unused('network.fetch') },
     bus: { async request(verb, input) {
+      if (verb === 'session:list') {
+        assert.equal(input.scope, 'own');
+        return { sessions: [{ sessionId: 'internal-main', path: '/fixture/internal.jsonl',
+          lifecycle: 'active', visibility: 'public', ownerPluginId: 'hana-math' }] };
+      }
+      if (verb === 'agent:list') return { agents: [] };
+      if (verb === 'role:list') return { roles: [] };
       assert.equal(verb, 'session:get'); assert.deepEqual(input, { sessionPath: origin.sessionPath });
       calls.push(['bus.request', verb]); return { session: null }; // No authorized worker in this fixture.
     }, subscribe: unused('bus.subscribe') },
-    storage: { global: { get: unused('storage.get'), set: unused('storage.set') }, agent: () => assert.fail('No Agent storage is read during setup') },
+    storage: { global: { async get(key, fallback) { return fallback; }, set: unused('storage.set') }, agent: () => assert.fail('No Agent storage is read without a binding') },
     tools: { async register(tool) { assert.equal(tools.has(tool.name), false); tools.set(tool.name, tool); return registration(); } },
     routes: { async register(register) { assert.equal(routes.length, 0, 'one registrar'); register({ get(route) { routes.push(['GET', route]); }, post(route) { routes.push(['POST', route]); } }); return registration(); } },
     documents: { read: unused('documents.read'), requestView: unused('documents.requestView') },
@@ -66,7 +77,7 @@ test('production index and project dependencies import and register through the 
     'search_arxiv_theorems', 'math_assign', 'math_local_memory', 'math_worker_handoff', 'math_verification_report', 'math_project', 'math_project_main', 'math_goal', 'math_goal_main', 'math_proof_refinement',
     'math_paper', 'paper_source_graph', 'paper_source_memory', 'paper_file', 'paper_compile', 'paper_review_submit', 'paper_ledger_update', 'paper_dispatch', 'paper_deliver',
     'start_refinement', 'submit_refinement_review', 'create_paper_from_artifact', 'fork_project_from_proof', 'manage_proof_artifact', 'decide_refinement_review',
-    'math_horizons', 'math_horizons_write', 'math_horizons_curate', 'math_horizons_sources', 'math_horizons_dialogue', 'math_horizons_handoff']);
+    'math_horizons', 'math_horizons_write', 'math_horizons_curate', 'math_horizons_sources', 'math_horizons_dialogue', 'math_horizons_handoff', 'math_settings']);
   assert.deepEqual(tools.get('math_dashboard_view').view, { providerId: 'app:hana-math/live-dashboard' });
   const { LIVE_ACTIVATE, LIVE_ROUTE, livePaths } = await import(new URL('ui/dashboard/live-protocol.mjs', appRoot));
   assert.deepEqual(routes, [['GET', '/panel'], ['GET', '/editor/role/:id'], ['POST', '/editor/role/:id'],
@@ -89,6 +100,36 @@ test('production index and project dependencies import and register through the 
   const denied = await tools.get('math_horizons_write').execute({ action: 'create', kind: 'inspiration', body: 'Unbound author', idempotencyKey: 'do-not-store' });
   assert.equal(denied.isError, true);
   assert.doesNotMatch(JSON.stringify(denied), /Unbound author/);
+  const request = { action: 'create', kind: 'inspiration', body: 'Bounded curvature', idempotencyKey: 'same-key' };
+  const write = context => tools.get('math_horizons_write').execute({ ...request, context });
+  const read = (inspirationId, context) => tools.get('math_horizons').execute({ action: 'get', inspirationId, context });
+  const second = { sessionPath: '/fixture/other.jsonl', callToken: 'second-token' };
+  const settings = context => tools.get('math_settings').execute({ action: 'get', context });
+  const papers = context => tools.get('math_paper').execute({ action: 'list', context });
+  for (const ctx of [origin, second]) {
+    const paperList = await papers(ctx);
+    assert.ok(!paperList.isError, JSON.stringify(paperList.details));
+    const out = await settings(ctx);
+    assert.ok(!out.isError, JSON.stringify(out.details));
+    assert.deepEqual(out.details.director, { agentId: null, agents: [], revision: 0 });
+  }
+  const first = await write(origin);
+  assert.ok(!first.isError && first.details.inspirationId, JSON.stringify(first.details));
+  const { inspirationId } = first.details;
+  assert.equal((await write(origin)).details.inspirationId, inspirationId);
+  const other = await write(second);
+  assert.ok(other.details.inspirationId && other.details.inspirationId !== inspirationId);
+  const entryA = (await read(inspirationId, second)).details;
+  const entryB = (await read(other.details.inspirationId, origin)).details;
+  assert.equal(entryA.actor.role, 'operator');
+  assert.notDeepEqual(entryA.actor, entryB.actor);
+  assert.doesNotMatch(JSON.stringify([entryA, entryB]), /fixture\/|opaque-fixture-token|second-token/);
+  for (const ctx of [{ ...origin, sessionPath: '/fixture/internal.jsonl' }, { ...origin, sessionId: 'internal-main' },
+    { ...origin, document: {} }, { ...origin, principal: { kind: 'app' } }, { ...origin, callToken: '' }]) {
+    assert.equal((await write(ctx)).isError, true);
+    assert.equal((await settings(ctx)).isError, true);
+    assert.equal((await papers(ctx)).isError, true);
+  }
   const result = await tools.get('math_project').execute({ action: 'create', problem: 'Opaque software fixture', role: 'main', context: origin });
   assert.equal(result.isError, true); assert.equal(result.details.error.code, 'RESEARCH_TOOL_INVALID_INPUT');
   const rejected = await tools.get('fact_submit').execute({ statement: 'PRIVATE opaque fixture', proof: '', context: origin });

@@ -21,6 +21,7 @@ import { createHorizonArchive } from './horizons/archive.mjs';
 import { createHorizonAccess } from './horizons/access.mjs';
 import { createHorizonDialogue } from './horizons/dialogue.mjs';
 import { checkedSources, registerHorizonTools } from './horizons/tools.mjs';
+import { registerSettingsTool } from './settings-tools.mjs';
 import { createHorizonAlerts } from './horizons/alerts.mjs';
 import { createHorizonReviews } from './horizons/reviews.mjs';
 import { createHorizonSources } from './horizons/sources.mjs';
@@ -67,16 +68,21 @@ export default defineApp(async sdk => {
     await registerMathResearch(instrumentedSdk, delegate(() => research), delegate(() => projects), {
       papers: delegate(() => papers), horizons: dialogue,
     });
+    const externalPaper = method => async (args, context) => {
+      await bridge.projects.authorizeOperator(context);
+      return papers[method](args, context);
+    };
     await registerPaperStudioTools(instrumentedSdk, {
       handlers: delegate(() => papers.toolHandlers),
-      paperService: delegate(() => papers),
+      paperService: { invoke: externalPaper('invoke') },
     });
     await registerWorkflowTools(instrumentedSdk, {
       projects: delegate(() => projects),
       proofArtifacts: delegate(() => projects.proofArtifacts),
-      papers: delegate(() => papers),
+      papers: { create: externalPaper('create'), roleStatus: delegate(() => papers).roleStatus },
     });
     await registerHorizonTools(instrumentedSdk, horizons);
+    await registerSettingsTool(instrumentedSdk, { projects: bridge.projects, horizons, texCompiler, profiles: services.profiles });
     // An explicitly requested build diagnostic still fails apply honestly.
     if (await sdk.launchArgs.get('core-self-test') === true) {
       assertCoreCheck(await services.core.check());

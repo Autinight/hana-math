@@ -55,6 +55,7 @@ import {
   createProjectReferenceReader,
 } from './project-references.mjs';
 import { operatorFields, updateOperatorAnswers, renderOperatorProfile } from './operator-interview.mjs';
+import { callerLabel, operatorKey } from './operator-identity.mjs';
 import { observeProjectLifecycle, observeProjectSnapshot, createWorkspaceMonitorSelection, createWorkspaceDashboardSelection } from './dashboard-monitor-selection.mjs';
 import { createWorkspaceDashboard, workspaceIpcCapacityRefusal, workspaceProjectBusy } from './dashboard-monitor-transport.mjs';
 import { createTerminalReadFence, terminalWriteState } from './terminal-dashboard-read.mjs';
@@ -121,7 +122,8 @@ function factPageChanged(error) {
 function targetRecordValid(record, projectId, paperId) {
   if (!object(record) || Object.keys(record).length !== TARGET_KEYS.length || !TARGET_KEYS.every(key => Object.hasOwn(record, key))) return false;
   const ids = record.factIds;
-  return record.schemaVersion === 1 && record.projectId === projectId && record.paperId === paperId && record.finalizedBy === 'creator'
+  return record.schemaVersion === 1 && record.projectId === projectId && record.paperId === paperId
+    && typeof record.finalizedBy === 'string' && /^(?:creator|operator:(?:session-[a-f0-9]{24}|unknown)|director:[A-Za-z0-9][A-Za-z0-9_-]{0,63})$/.test(record.finalizedBy)
     && Number.isSafeInteger(record.at) && record.at >= 0
     && Array.isArray(ids) && ids.length >= 1 && ids.length <= MAX_TARGET_FACTS && ids.every(id => typeof id === 'string' && FACT_ID.test(id)) && new Set(ids).size === ids.length
     && object(record.factDigests) && Object.keys(record.factDigests).length === ids.length
@@ -224,6 +226,7 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
   const bounded = (promise, ms = CONTROL_MS) => boundedFor(promise, ms);
   const { dataDir } = sdk;
   const store = createContextStore(dataDir), projects = new Map(), damaged = new Set();
+  const replyRetirements = new Set();
   const idempotency = createIdempotencyStore({ dataDir });
   const lineages = createProjectLineageService({ dataDir });
   const ownedExplorerSessions = explorerSessions ? null : createResearchSessions(sdk);
@@ -498,7 +501,12 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
     targets: new Map(), targetWrites: Promise.resolve(), targetControl: Promise.resolve() });
   function save(p, update, updateGuard, updateRecheck) {
     p.meta.revision++;
-    const { workspaceFollow: _consent, researchMode: _mode, ...snapshot } = p.meta, packet = json(snapshot);
+    const { workspaceFollow: _consent, researchMode: _mode, ...snapshot } = p.meta;
+    // Writes queued behind a Main commit must inherit the committed binding,
+    // not serialize the old Main again after the guarded rename.
+    const rebinding = p.rebindingMain;
+    if (rebinding) { delete snapshot.main; delete snapshot.mainRebind; delete snapshot.mainHandoff; }
+    const packet = json(snapshot);
     let admissionRefused = false;
     const guard = () => {
       try { updateGuard(); } catch (error) { admissionRefused = true; throw error; }
@@ -508,7 +516,8 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
     };
     const writing = p.writes.catch(() => {}).then(async () => {
       if (update) guard();
-      const policies = JSON.stringify({ workspaceFollow: p.meta.workspaceFollow, researchMode: p.meta.researchMode, ...update });
+      const policies = JSON.stringify({ workspaceFollow: p.meta.workspaceFollow, researchMode: p.meta.researchMode,
+        ...(rebinding ? { main: p.meta.main, mainRebind: p.meta.mainRebind, mainHandoff: p.meta.mainHandoff } : {}), ...update });
       const state = policies === '{}' ? packet : `${packet.slice(0, -2)},${policies.slice(1)}\n`;
       check(Buffer.byteLength(state) - 1 <= 2 * 1024 * 1024, 'PROJECT_RECORD_TOO_LARGE');
       if (update) {
@@ -680,29 +689,26 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
   function operatorView(answers) {
     return { scope: 'app', answers, fields: [...operatorFields], operatorProfile: renderOperatorProfile(answers), sharing: OPERATOR_SHARE };
   }
-  function operatorSessionPath(ctx) {
+  async function authorizeOperator(ctx) {
     invocation(ctx);
-    const { sessionPath } = ctx;
-    check(sessionPath.length <= 4096 && !/[\x00-\x1f]/.test(sessionPath), 'CALLER_UNBOUND');
-    return sessionPath;
-  }
-  async function assertExternalOperator(sessionPath) {
-    // Use the Host-injected invocation and its exact path only to exclude
-    // App-owned roles. Invalid or unavailable ownership listings deny access.
+    const { sessionPath, sessionId, callToken } = ctx;
+    check(sessionPath.length <= 4096 && !/[\x00-\x1f]/.test(sessionPath) && sessionPath.trim() && callToken.trim(), 'CALLER_UNBOUND');
+    check(ctx.document == null && ctx.principal?.kind !== 'app' && ctx.appId == null, 'PROJECT_OPERATOR_DENIED');
     const own = await ownSessions();
-    check(!closing && !own.some(row => row.path === sessionPath), 'PROJECT_OPERATOR_DENIED');
+    openForBusiness();
+    check(ctx.callToken === callToken && ctx.sessionPath === sessionPath && ctx.sessionId === sessionId
+      && !own.some(row => row.path === sessionPath || (sessionId && row.sessionId === sessionId)), 'PROJECT_OPERATOR_DENIED');
+    return Object.freeze({ role: 'operator', agentId: operatorKey(ctx) });
   }
   async function operatorRead(ctx) {
-    const sessionPath = operatorSessionPath(ctx);
     return orderedOperator(async () => {
-      await assertExternalOperator(sessionPath);
+      await authorizeOperator(ctx);
       const answers = await readOperatorAnswers();
       openForBusiness();
       return operatorView(answers);
     });
   }
   async function operatorSave(args, ctx) {
-    const sessionPath = operatorSessionPath(ctx);
     fields(args, ['answers']);
     const descriptor = Object.getOwnPropertyDescriptor(args, 'answers');
     check(Reflect.ownKeys(args).length === 1 && descriptor?.enumerable && Object.hasOwn(descriptor, 'value'), 'PROJECT_INVALID_INPUT');
@@ -712,7 +718,7 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
     const updates = Object.fromEntries(Reflect.ownKeys(patch).map(key => [key, Object.hasOwn(answers, key) ? answers[key] : null]));
     check(Object.keys(updates).length > 0, 'PROJECT_OPERATOR_PROFILE_INVALID');
     return orderedOperator(async () => {
-      await assertExternalOperator(sessionPath);
+      await authorizeOperator(ctx);
       const next = updateOperatorAnswers(await readOperatorAnswers(), updates);
       openForBusiness();
       try { await store.write(OPERATOR_PATH, json({ schemaVersion: 1, answers: next }), true); }
@@ -1153,6 +1159,31 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
       throw Object.assign(error, { projectId, taskId: p.meta.taskId });
     }
   }
+  // Read-only. mainRebind identifies a candidate, not the Goal's prior scheduler.
+  function inspectMainHandoff({ projectId, goalId, main: previous }) {
+    const p = projects.get(projectId);
+    if (!p) return null;
+    const { main, mainRebind: attempt, mainHandoff: record } = p.meta;
+    const changed = previous.sessionId !== main?.sessionId;
+    const ids = { previousSessionId: previous.sessionId, sessionId: main?.sessionId ?? null };
+    const mismatch = reason => ({ state: 'mismatch', ...ids, reason });
+    if (attempt && attempt.state !== 'bound' && !(attempt.state === 'failed' && attempt.candidate?.createState === 'not-attempted')) {
+      const candidate = attempt.candidate?.sessionId;
+      return { state: 'unconfirmed', ...ids, candidateSessionId: typeof candidate === 'string' ? candidate : null };
+    }
+    for (const key of ['agentId', 'cwd', 'kind']) if (previous[key] !== main?.[key]) return mismatch(key);
+    if (!changed && !record && !attempt) return null;
+    if (!changed && !record && attempt?.state === 'failed') return { state: 'failed', ...ids };
+    if (p.persistenceFailed || p.meta.projectId !== projectId || p.meta.state !== 'ready' || main?.state !== 'ready'
+      || main.identityConfirmed !== true || previous.identityConfirmed !== true) return mismatch('binding');
+    if (!record) return mismatch('mainHandoff');
+    if (record.goalId !== goalId) return mismatch('goalId');
+    if (record.sessionId !== main.sessionId) return mismatch('sessionId');
+    if (typeof record.previousSessionId !== 'string' || !record.previousSessionId || record.previousSessionId === main.sessionId
+      || changed && record.previousSessionId !== previous.sessionId) return mismatch('previousSessionId');
+    if (changed && previous.sessionPath === main.sessionPath) return mismatch('sessionPath');
+    return { state: changed ? 'committed' : 'aligned', previousSessionId: record.previousSessionId, sessionId: main.sessionId };
+  }
   async function resumeWithNewMain(args, ctx) {
     fields(args, ['projectId', 'maxAutomaticContinues'], ['projectId']);
     check(args.maxAutomaticContinues === undefined || Number.isSafeInteger(args.maxAutomaticContinues) && args.maxAutomaticContinues >= 0, 'PROJECT_INVALID_INPUT');
@@ -1162,13 +1193,17 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
     let owned = false;
     try {
       await track(p, control(p, async () => {
-      const old = p.meta.main, projectId = p.meta.projectId;
-      check(!isSubproject(p.meta) && setupTaskSettled(p.meta), 'PROJECT_MAIN_REBIND_UNAVAILABLE');
-      check(!p.rebindingMain && !p.goalMutationCount && !p.coreBusy, 'PROJECT_CONTROL_BUSY');
-      check(p.meta.mainRebind?.state !== 'creating', 'PROJECT_MAIN_REBIND_UNCONFIRMED');
-      p.rebindingMain = owned = true;
-        // Pause scheduler input without waiting for the old model turn or stopping Workers.
+        const old = p.meta.main, projectId = p.meta.projectId;
+        check(!isSubproject(p.meta) && setupTaskSettled(p.meta), 'PROJECT_MAIN_REBIND_UNAVAILABLE');
+        check(!p.rebindingMain && !p.goalMutationCount && !p.coreBusy, 'PROJECT_CONTROL_BUSY');
+        p.rebindingMain = owned = true;
         let goal = await goals.status({ projectId }, ctx);
+        check(goal.mainHandoff?.state !== 'unconfirmed', 'PROJECT_MAIN_REBIND_UNCONFIRMED');
+        check(goal.mainHandoff?.state !== 'mismatch', 'MAIN_CONTROL_BINDING_MISMATCH');
+        check(goal.mainHandoff?.state !== 'committed' && !['not-sent', 'rejected'].includes(goal.mainHandoff?.wakeState), 'PROJECT_MAIN_HANDOFF_PENDING');
+        check(!['pending', 'unknown'].includes(goal.send?.state) && !['pending', 'unknown'].includes(goal.mainHandoff?.wakeState), 'MAIN_CONTROL_SEND_UNSETTLED');
+        check(!['pending', 'unknown'].includes(goal.workerStop?.state), 'MAIN_CONTROL_WORKER_STOP_UNCONFIRMED');
+        // Pause scheduler input without waiting for the old model turn or stopping Workers.
         if (goal.state === 'active') goal = await goals.pause({ projectId }, ctx);
         check(goal.managed && ['paused', 'stopped', 'blocked'].includes(goal.state), 'PROJECT_MAIN_REBIND_GOAL_UNAVAILABLE');
         const attempt = { state: 'creating', previousSessionId: old.sessionId, candidate: null, error: null };
@@ -1183,7 +1218,7 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
             live(p);
           } });
           live(p);
-          check(next?.state === 'ready' && next.identityConfirmed === true && next.sessionId !== old.sessionId
+          check(next?.state === 'ready' && next.identityConfirmed === true && next.sessionId !== old.sessionId && next.sessionPath !== old.sessionPath
             && next.agentId === old.agentId && next.cwd === old.cwd && next.kind === old.kind
             && next.namespace === old.namespace && next.visibility === old.visibility && next.ownerPluginId === APP,
           'PROJECT_MAIN_UNCONFIRMED');
@@ -1192,22 +1227,20 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
           await save(p);
           throw error;
         }
-        attempt.state = 'bound';
-        const prior = p.meta.mainHandoff;
-        p.meta.mainHandoff = { goalId: goal.goalId, previousSessionId: goal.main.sessionId, sessionId: next.sessionId };
-        p.meta.main = copy(next);
-        try { await save(p); }
-        catch (error) {
-          p.meta.main = old;
-          if (prior) p.meta.mainHandoff = prior;
-          else delete p.meta.mainHandoff;
-          attempt.state = 'failed';
-          throw error;
-        }
+        const guard = () => {
+          ready(p); assertNotSuperseded(p);
+          check(get(projectId) === p && p.meta.main === old && p.meta.mainRebind === attempt && p.rebindingMain, 'PROJECT_CONTROL_BUSY');
+        };
+        await save(p, { main: copy(next), mainRebind: { ...attempt, state: 'bound' },
+          mainHandoff: { goalId: goal.goalId, previousSessionId: goal.main.sessionId, sessionId: next.sessionId } }, guard, async () => {
+          check(await authorize(p, ctx, false, guard, { readOnly: true }) === 'creator', 'PROJECT_OWNER_DENIED');
+        });
         workspaceDashboardGrants.delete(p);
         invalidateDashboardProjectAvailability(projectId);
-        // Retire the previous session's requests without delaying Goal or Worker recovery.
-        void track(p, retireHorizonTasks(sdk, r => r.projectId === projectId && r.mainSessionId === old.sessionId)).catch(() => {});
+        // Drain reply cleanup at shutdown, not in the recovery fence for mathematical work.
+        const retiring = retireHorizonTasks(sdk, r => r.projectId === projectId && r.mainSessionId === old.sessionId);
+        replyRetirements.add(retiring);
+        retiring.finally(() => replyRetirements.delete(retiring)).catch(() => {});
       }));
       return await goals.resume(args, ctx);
     } finally { if (owned) p.rebindingMain = false; }
@@ -1547,7 +1580,6 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
     const stable = paperCreatorGuard(p, ctx, 'PROJECT_CONTROL_BUSY');
     const guard = () => {
       stable();
-      check(ctx.sessionPath === p.meta.creator.sessionPath && (ctx.sessionId == null || ctx.sessionId === p.meta.creator.sessionId), 'PROJECT_OWNER_DENIED');
       assertNotSuperseded(p); ready(p);
       check(p.meta.lifecycle !== 'archived', 'PROJECT_SUPERSEDED_READONLY');
       check(p.meta.lifecycle !== 'staging' && !p.recoveringSetup && !p.rebindingMain, 'PROJECT_CONTROL_BUSY');
@@ -2012,8 +2044,14 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
     check(get(projectId) === p && meta === p.meta && before === stamp(), 'PROJECT_STOP_SCOPE_CHANGED');
     return { targets };
   }
-  function observeWorkerStopScope({ projectId, main, scope, disposeCheck = false }) {
+  function observeWorkerStopScope({ projectId, goalId, main, scope, disposeCheck = false }) {
     const p = get(projectId), meta = p.meta, binding = meta.main;
+    // The receipt owns the run IDs. Only a committed handoff can change the
+    // session used to guard this synchronous observation of those same IDs.
+    if (main.sessionId !== binding?.sessionId) {
+      check(inspectMainHandoff({ projectId, goalId, main })?.state === 'committed', 'WORKER_STOP_PROJECT_CHANGED');
+      main = { ...binding };
+    }
     const stamp = () => json({ meta: p.meta, control: p.control, jobs: p.jobs.size, failed: p.persistenceFailed });
     const before = stamp();
     const guard = () => check((!closing || disposeScopeObservation && disposeCheck === true) && !p.persistenceFailed && get(projectId) === p && p.meta === meta && meta.projectId === projectId
@@ -2518,7 +2556,7 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
     const projectId = contextId(args.projectId);
     return collectProjectGraph({ projectId, readPage: options => result({ projectId, ...options }, ctx), changed: factPageChanged });
   }
-  // Operator finalize (design finalize-001). Creator only; never stops workers or touches Goal state.
+  // External operators can finalize without stopping workers or changing the Goal.
   async function terminalFacts(projectId, ctx) {
     const facts = []; let options = {};
     for (;;) {
@@ -2550,6 +2588,7 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
       catch (error) { if (!factPageChanged(error)) throw error; suggested = await terminalFacts(projectId, ctx); }
       return { projectId, paperId, suggested };
     }
+    const finalizedBy = await callerLabel(sdk, ctx);
     assertNotSuperseded(p);
     let factDigests, batchGuard;
     if (factIds.length === 1) {
@@ -2563,7 +2602,7 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
       const value = await queueCore(p, PROJECT_FACT_DIGEST_BATCH, projectFactDigestBatchArguments(projectId, factIds), ctx, false, null, admission);
       factDigests = value.factDigests;
     }
-    const record = { schemaVersion: 1, projectId, paperId, factIds, factDigests, finalizedBy: 'creator', at: Date.now() };
+    const record = { schemaVersion: 1, projectId, paperId, factIds, factDigests, finalizedBy, at: Date.now() };
     const packet = json(record);
     const writing = targetExclusive(p, async () => {
       if (batchGuard) {
@@ -4052,6 +4091,7 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
         if (ownsSetup && p.meta.taskSettlement !== 'confirmed') await settle(p, false);
       } catch (e) { errors.push({ projectId: p.meta.projectId, code: code(e) }); }
     }
+    try { await bounded(Promise.allSettled([...replyRetirements])); } catch (e) { errors.push({ code: code(e) }); }
     if (registration?.disposeAsync) await registration.disposeAsync(); else if (typeof registration === 'function') registration();
     await referenceReader.dispose().catch(() => {});
     await proofRefinement.dispose().catch(() => {});
@@ -4094,7 +4134,7 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
       && ['private', 'plugin_private'].includes(agents[0].visibility) && agents[0].plugin?.ownerPluginId === APP
       && ['private', 'plugin_private'].includes(agents[0].plugin?.visibility) && agents[0].plugin?.kind === 'role'
       && agents[0].plugin?.roleId === 'main', 'PROJECT_MAIN_DENIED');
-    await requireIdleWorkers(p, unchanged); unchanged();
+    await requireIdleWorkers(p, unchanged, { reportRun: Boolean(p.meta.mainHandoff) }); unchanged();
     for (const worker of workersOf(p.meta)) {
       if (Object.hasOwn(worker.assignment, 'dispatch')) {
         check(typeof research.validateWorkerDispatch === 'function', 'PROJECT_DISPATCH_UNAVAILABLE');
@@ -4104,7 +4144,7 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
     await bounded(projectMainSession.readProjectMainRecoveryReadiness(sdk, { profiles, binding: captured, allowBusyMain })); unchanged();
     return { ready: true };
   }
-  async function requireIdleWorkers(p, unchanged) {
+  async function requireIdleWorkers(p, unchanged, { reportRun = false } = {}) {
     const { projectId } = p.meta;
     if (deferHistoricalWork && typeof research.prepareProjectHistory === 'function') {
       const checkScope = () => { unchanged(); return true; };
@@ -4119,9 +4159,12 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
       const ids = new Set([...worker.runs, ...(worker.lastRun ? [worker.lastRun] : []), ...(worker.start.runId ? [worker.start.runId] : [])]);
       for (const runId of ids) {
         const status = await bounded(research.projectWorkerStatus(projectId, runId)); unchanged();
-        check(status && status.state !== 'missing' && status.state !== 'unknown', 'PROJECT_RECOVERY_RUN_UNKNOWN');
+        const checkRun = reportRun ? (ok, code) => {
+          if (!ok) throw Object.assign(failure(code), { workerId: worker.workerId, runId });
+        } : check;
+        checkRun(status && status.state !== 'missing' && status.state !== 'unknown', 'PROJECT_RECOVERY_RUN_UNKNOWN');
         jobStatus(p, worker, status, runId);
-        check(!jobUnsettled(status) && !status.resourceBlocked
+        checkRun(!jobUnsettled(status) && !status.resourceBlocked
           && !status.submissions?.some(sub => ['pending', 'verifying', 'submitting'].includes(sub.state)), 'PROJECT_WORKER_UNSETTLED');
       }
     }
@@ -4195,10 +4238,11 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
       if (action !== 'status') assertNotSuperseded(p);
       return actor;
     },
-    acceptMainRebind: ({ projectId, goalId, previous, next }) => {
-      const p = get(projectId), record = p.meta.mainHandoff;
-      if (!p.persistenceFailed && record?.goalId === goalId && record.previousSessionId === previous.sessionId
-        && record.sessionId === next.sessionId && ['sessionId', 'agentId', 'cwd', 'kind'].every(k => p.meta.main[k] === next[k])) {
+    inspectMainHandoff,
+    acceptMainRebind: ({ projectId, goalId, previous, next, resumeWake }) => {
+      const p = get(projectId), handoff = inspectMainHandoff({ projectId, goalId, main: previous });
+      if (handoff?.state === (resumeWake ? 'aligned' : 'committed')
+        && ['sessionId', 'sessionPath', 'agentId', 'cwd', 'kind'].every(k => p.meta.main[k] === next[k])) {
         return `Continue the existing project in this replacement Main session. Read the present workspace, fact graph and global memory. Check existing Worker status before dispatching new work. Do not recreate the project or rerun setup.\n\n${setupKickoff(p.meta, p.meta.main, null, { prefixOnly: true })}`;
       }
       return null;
@@ -5760,6 +5804,7 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
         };
       },
       run: async () => {
+        const createdBy = await callerLabel(sdk, ctx);
         unchanged(); await requireIdleWorkers(p, unchanged); unchanged();
         const branchRes = await proofRefinement.createBranch({
           projectId,
@@ -5767,7 +5812,7 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
           name: branchName,
           objective,
           orchestratorRole: 'refiner',
-          createdBy: 'creator',
+          createdBy,
           idempotencyKey: idempotencyKey ? `${idempotencyKey}:branch` : null,
         });
         const branchId = branchRes.branch.branchId;
@@ -5780,7 +5825,7 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
             objective,
             scope: constraints,
             budget: taskBudget,
-            createdBy: 'creator',
+            createdBy,
             idempotencyKey: idempotencyKey ? `${idempotencyKey}:task` : null,
           });
         } catch (err) {
@@ -6122,7 +6167,7 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
       return taskRes;
     }
     if (action === 'task_transition') {
-      // Main and model tools can NEVER flip Canonical Pointer, self-merge, or save_alternative without explicit user confirmation.
+      // The refiner cannot publish a proof via a task transition.
       check(args.toStatus !== 'merged' && args.toStatus !== 'saved_alternative', 'REFINEMENT_MERGE_REQUIRES_USER_APPROVAL');
       if (actorRole === 'refiner') {
         const taskRes = await proofRefinement.getTask({ projectId, taskId: args.taskId });
@@ -6433,7 +6478,7 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
       });
     }
     if (action === 'resolve_error') {
-      // Only Creator may authorize revoking confirmed erroneous facts via tool
+      // Revocation via this tool requires an external decision.
       if (args.outcome === 'confirmed_error') {
         check(actorRole === 'creator', 'PROJECT_OWNER_DENIED');
       }
@@ -6443,7 +6488,7 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
         outcome: args.outcome,
         reason: args.reason ?? null,
         confirmRevoke: args.confirmRevoke === true,
-        actor: actorRole,
+        actor: actorRole === 'creator' ? await callerLabel(sdk, ctx) : actorRole,
       });
     }
     if (action === 'stop_worker') {
@@ -7216,6 +7261,7 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
     const p = get(projectId);
     live(p); ready(p);
     const actorRole = await authorize(p, ctx, false);
+    const actor = actorRole === 'creator' ? await callerLabel(sdk, ctx) : actorRole;
     live(p);
     assertNotSuperseded(p);
 
@@ -7260,7 +7306,7 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
         projectId,
         revokedFactIds: [...affectedSet],
         reason: coreRes.reason,
-        actor: actorRole,
+        actor,
       }).catch(() => {});
     }
 
@@ -7273,7 +7319,7 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
         sourceContentSha256: prov.sourceContentSha256 ?? null,
         reporterProjectId: projectId,
         reporterProjectTitle: typeof p.meta.title === 'string' ? p.meta.title : null,
-        reporterActor: actorRole,
+        reporterActor: actor,
         reason: coreRes.reason,
         evidenceSummary: coreRes.evidenceSummary ?? null,
         reporterAffectedSeedFactIds: coreRes.affectedSeedFactIds || [],
@@ -7369,7 +7415,7 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
       check(typeof input.artifactId === 'string' && input.artifactId.length > 0, 'PROJECT_INVALID_INPUT');
       return await proofArtifacts.get({ projectId, artifactId: input.artifactId, refreshValidity: true });
     }
-    // Mutating Proof Artifact actions are strictly creator-only and forbidden on superseded generations.
+    // Only external operators may change Proof Artifacts on the current generation.
     check(actorRole === 'creator', 'PROJECT_OWNER_DENIED');
     assertNotSuperseded(p);
     if (action === 'extract') {
@@ -7383,7 +7429,7 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
         concludingFactId: input.concludingFactId ?? null,
         artifactFamilyId: input.artifactFamilyId ?? null,
         setCanonical: input.setCanonical === true,
-        createdBy: 'creator',
+        createdBy: await callerLabel(sdk, ctx),
       });
     }
     // action === 'restore'
@@ -7395,7 +7441,7 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
       projectId,
       artifactId: input.artifactId,
       target,
-      actor: 'creator',
+      actor: await callerLabel(sdk, ctx),
     });
   }
 
@@ -7406,7 +7452,7 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
     const projectId = contextId(input.projectId);
     const p = get(projectId);
     live(p); ready(p);
-    // Final refinement decisions (especially merge_promote / save_alternative / abandon) are strictly creator-only.
+    // Final refinement decisions are separate from a refiner's review submission.
     check(await authorize(p, ctx) === 'creator', 'PROJECT_OWNER_DENIED');
     assertNotSuperseded(p);
     const decision = input.decision;
@@ -7423,7 +7469,7 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
       expectedReviewDigest: input.reviewDigest ?? null,
       promoteCanonical: typeof input.promoteCanonical === 'boolean' ? input.promoteCanonical : null,
       reason: input.reason ?? null,
-      actor: 'creator',
+      actor: await callerLabel(sdk, ctx),
     });
     if (decision === 'continue' && decisionResult?.task?.branchId) {
       const wakeText = [
@@ -7437,7 +7483,7 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
     return decisionResult;
   }
 
-  return Object.freeze({ create, resumeSetup, operatorRead, operatorSave, list, status, ipcUsage, setMaxRounds, setResearchMode, configureWorkers, attachReference, detachReference, assign, start, stop, result: (args, ctx) => result(args, ctx, null, true), graph, dashboardSnapshot, workerModels, finalize, summary, summaryStatus, summaryResult, summaryStop,
+  return Object.freeze({ create, resumeSetup, authorizeOperator, operatorRead, operatorSave, list, status, ipcUsage, setMaxRounds, setResearchMode, configureWorkers, attachReference, detachReference, assign, start, stop, result: (args, ctx) => result(args, ctx, null, true), graph, dashboardSnapshot, workerModels, finalize, summary, summaryStatus, summaryResult, summaryStop,
     dashboardOverview, readDashboard: (args, ctx) => readDashboard(args, ctx), authorizeDashboardView, dashboardFollow, dashboardUnfollow,
     projectWorkerResultGuard,
     verificationReads, recheck, reconcileRuns, doctor, invoke, handles, boundProjectId, horizonMain, horizonTarget, horizonReceipt, setHorizonRevocationNotifier, handlesExplorer, invokeExplorer, handlesRefiner, invokeRefiner, goal, mainGoal, workspaceMonitor, workspaceDashboard, subprojectProvenance, proofArtifacts, proofRefinement, refinement, startRefinement, startRefinementFromProposal, manageProofArtifact, decideRefinementReview, setPaperRevocationNotifier, broadcastFactRevocation,

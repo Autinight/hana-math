@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { readFile } from 'node:fs/promises';
+import { readFile, writeFile } from 'node:fs/promises';
+import { createHash } from 'node:crypto';
 import path from 'node:path';
 import { fixture, origin, defer } from './helpers/project-service-fixture.mjs';
 import { createHorizonAccess } from '../packages/hana-math/horizons/access.mjs';
@@ -8,6 +9,7 @@ import { createHorizonArchive } from '../packages/hana-math/horizons/archive.mjs
 import { createHorizonReviews } from '../packages/hana-math/horizons/reviews.mjs';
 import { createHorizonDialogue } from '../packages/hana-math/horizons/dialogue.mjs';
 import { registerMathResearch } from '../packages/hana-math/research-tools.mjs';
+import { registerHorizonTools } from '../packages/hana-math/horizons/tools.mjs';
 
 const question = { action: 'ask', mode: 'discussion', body: 'Where is the boundary count used?', idempotencyKey: 'which-step' };
 const director = 'ordinary-user-agent';
@@ -153,6 +155,82 @@ test('session task and delivery stay with the original caller; retry and restart
   await assert.rejects(check(requestId, { ...origin, sessionPath: '/fixture/other' }), denied);
   const data = await readFile(path.join(f.dataDir, 'horizons/dialogue', `${requestId}.json`), 'utf8');
   assert.doesNotMatch(data, /callToken|opaque-origin-token|opaque-main-token/);
+});
+
+test('legacy Director requests keep the original binding, session and retry key on upgrade', async t => {
+  const { f, p, ask, check, reply, reopen, access } = await setup(t);
+  const digest = value => createHash('sha256').update(JSON.stringify(value)).digest('hex');
+  const { requestId, taskId } = await ask();
+  assert.equal(requestId, 'hd-' + digest([director, question.idempotencyKey]));
+  const task = f.tasks.get(taskId);
+  const legacy = { schemaVersion: 1, requestId, taskId, status: 'accepted', projectId: p.projectId, mode: question.mode,
+    fingerprint: digest([p.projectId, question.mode, question.body]), mainSessionId: p.status.main.sessionId,
+    mainAgentId: p.status.main.agentId, directorAgentId: director, directorSessionId: task.parentSessionId,
+    caller: digest(origin.sessionPath), revision: 1 };
+  await writeFile(path.join(f.dataDir, 'horizons/dialogue', `${requestId}.json`), JSON.stringify(legacy));
+  const before = f.calls.sends.length;
+  assert.equal((await ask({}, reopen())).taskId, taskId);
+  assert.equal(f.calls.sends.length, before);
+  assert.equal((await reply(requestId, 'old session')).delivery, 'completed');
+  assert.equal((await check(requestId)).reply, 'old session');
+  await access.bind({ agentId: director, expectedRevision: 1 });
+  await assert.rejects(check(requestId), denied);
+});
+
+test('operator replies follow the original session through binding, rotation and restart; Director tasks cannot be reclaimed', async t => {
+  const { f, p, sdk, access, archive, reply } = await setup(t, { bind: false });
+  const operator = Object.freeze({ role: 'operator', agentId: 'session-' + 'a'.repeat(24) });
+  f.agents.push({ id: operator.agentId, state: 'active', deletedAt: null, visibility: 'public', ownerPluginId: null });
+  const projects = { ...f.service, async authorizeOperator(context) {
+    if (context.sessionPath === origin.sessionPath) return operator;
+    if (context.sessionPath === '/fixture/other') return Object.freeze({ role: 'operator', agentId: 'session-' + 'b'.repeat(24) });
+    throw new Error('internal');
+  } };
+  const tools = new Map();
+  sdk.tools.register = async spec => tools.set(spec.name, spec);
+  const register = () => registerHorizonTools(sdk, { projects, access, archive,
+    dialogue: createHorizonDialogue({ sdk, projects, access, archive }) });
+  await register();
+  const call = async (input, context = origin, error) => {
+    const result = await tools.get('math_horizons_dialogue').execute({ ...input, context });
+    assert.equal(result.details?.error?.code, error, JSON.stringify(result.details));
+    return result.details;
+  };
+  const ask = { ...question, projectId: p.projectId };
+  const before = f.calls.sends.length;
+  const [first, retry] = await Promise.all([call(ask), call(ask)]);
+  assert.deepEqual(first, retry);
+  assert.equal(first.status, 'accepted');
+  assert.equal(first.operatorAgentId, operator.agentId);
+  assert.equal(first.directorAgentId, undefined);
+  assert.equal(f.calls.sends.length, before + 1);
+  assert.match(f.calls.sends.at(-1).text, /Operator session-/);
+  assert.doesNotMatch(f.calls.sends.at(-1).text, /Director|\/fixture\//);
+  const check = { action: 'check', requestId: first.requestId };
+  await call(check, { ...origin, sessionPath: '/fixture/other' }, denied.code);
+  await call(check, { ...origin, sessionId: 'other' }, denied.code);
+  await call(check, p.context, 'HORIZONS_ACCESS_DENIED');
+  await access.bind({ agentId: operator.agentId, expectedRevision: 0 });
+  const bound = await call(ask);
+  assert.notEqual(bound.requestId, first.requestId);
+  assert.equal(bound.directorAgentId, operator.agentId);
+  assert.equal((await call(check)).status, 'accepted');
+  const changed = await access.bind({ agentId: null, expectedRevision: 1 });
+  assert.equal(changed.cleanupPending, undefined);
+  assert.equal(f.tasks.get(bound.taskId).status, 'canceled');
+  assert.equal(f.tasks.get(first.taskId).parentSessionPath, origin.sessionPath);
+  await assert.rejects(reply(bound.requestId, 'stale'), denied);
+  await call({ action: 'check', requestId: bound.requestId }, origin, denied.code);
+  await register();
+  const bodies = ['Only in the final comparison.', 'A different answer.'];
+  const replies = await Promise.allSettled(bodies.map(body => reply(first.requestId, body)));
+  const winner = replies.findIndex(r => r.value?.delivery === 'completed');
+  assert.notEqual(winner, -1);
+  assert.equal(replies[1 - winner].reason?.code, 'HORIZONS_IDEMPOTENCY_CONFLICT');
+  assert.doesNotMatch(JSON.stringify(f.tasks.get(first.taskId).result), /final comparison|different answer/);
+  assert.equal((await call(check)).reply, bodies[winner]);
+  assert.equal((await call(ask)).reply, bodies[winner]);
+  assert.equal(f.calls.sends.length, before + 2);
 });
 
 test('discussion, a follow-up and an instruction keep distinct replies and the same Main through a pause', async t => {

@@ -619,7 +619,7 @@ test('Wave 2A+2B: start_refinement & submit_refinement_review with short IDs, id
   assert.equal(revRes.isError ?? false, false, JSON.stringify(revRes.details));
   assert.equal(revRes.details.status, 'review_ready');
   assert.equal(revRes.details.requiresUserApproval, false);
-  assert.equal(revRes.details.mergeRequiresUserApproval, true);
+  assert.equal(revRes.details.mergeRequiresExplicitDecision, true);
   assert.doesNotMatch(revRes.details.nextStep, /decide_refinement_review/);
   assert.ok(revRes.details.reviewId);
   assert.ok(revRes.details.reviewDigest);
@@ -1003,9 +1003,9 @@ test('Wave 2A+2C: workflow tools satisfy narrow recursive Strict Schema, work th
   assert.equal(proxyRes.isError ?? false, false, `index.js delegate Proxy failed: ${JSON.stringify(proxyRes.details)}`);
   assert.equal(proxyRes.details.artifactId, env.baseArtifactId);
 
-  // Verify 2C: proof-refinement Skill covers the 11-step workflow & explicit creator confirmation boundary
   const refSkill = fs.readFileSync(path.join(PKG_ROOT, 'skills', 'proof-refinement', 'SKILL.md'), 'utf8');
-  assert.match(refSkill, /11\.\s*\*\*创建者显式确认边界/);
+  assert.match(refSkill, /11\.\s*\*\*审核与最终决议分开执行/);
+  assert.match(refSkill, /用户或 Director 另行作出决定后/);
   assert.match(refSkill, /REFINEMENT_MERGE_REQUIRES_USER_APPROVAL/);
   assert.match(refSkill, /start_refinement/);
   assert.match(refSkill, /submit_refinement_review/);

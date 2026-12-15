@@ -43,7 +43,7 @@ function metadata(row, full = false) {
   const time = new Date(row.updatedAt);
   const stamp = Number.isFinite(time.getTime()) ? (full ? time.toLocaleString('zh-CN') : date.format(time)) : '';
   const actor = row.actor;
-  const role = { director: '研究主管', main: '项目 Main', user: '用户' }[actor?.role];
+  const role = { director: '研究主管', operator: '普通助手', main: '项目 Main', user: '用户' }[actor?.role];
   const by = typeof actor === 'string' ? actor : [role ?? actor?.role, actor?.agentId].filter(Boolean).join(' · ');
   return el('div', 'meta', [decisions[row.status], `v${row.version}`, stamp, full && by].filter(Boolean).join('  ·  '));
 }

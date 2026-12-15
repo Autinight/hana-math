@@ -99,7 +99,8 @@ export function createHorizonAccess(sdk) {
       }
       await saveBinding(file, next);
       const result = snapshot(agents, next);
-      if (current.revision > 0 && sdk.tasks && !(await retireHorizonTasks(sdk, record => record.revision < next.revision).catch(() => false))) {
+      const retired = ({ actor }) => actor.role === 'director' && actor.revision < next.revision;
+      if (current.revision > 0 && sdk.tasks && !(await retireHorizonTasks(sdk, retired).catch(() => false))) {
         result.cleanupPending = true;
       }
       return result;

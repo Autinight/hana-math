@@ -606,6 +606,7 @@ test('3B Reverse: local seed_invalidate refreshes local artifact validity, block
     assert.equal(alerts.pendingCount, 1);
     assert.equal(alerts.alerts[0].sourceFactId, gen1.fidB);
     assert.equal(alerts.alerts[0].reporterProjectId, gen2Id);
+    assert.equal(alerts.alerts[0].reporterActor, 'operator:session-' + createHash('sha256').update(origin.sessionPath).digest('hex').slice(0, 24));
     assert.equal(alerts.alerts[0].sourceFactStatus, 'active');
     assert.equal(alerts.alerts[0].reviewStatus, 'pending_review');
     assert.match(alerts.alerts[0].reason, /Counterexample at n=4/);

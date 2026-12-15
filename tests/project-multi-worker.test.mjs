@@ -245,8 +245,9 @@ test('creator finalize writes a deduplicated record with sha256 digests; main is
   await assert.rejects(f.service.finalize({ projectId: p.projectId, factIds: [FB] }, p.context), { code: 'PROJECT_FINALIZE_DENIED' });
   await assert.rejects(fs.stat(targetFile(f, p.projectId)), { code: 'ENOENT' });
   const record = await f.service.finalize({ projectId: p.projectId, factIds: [FB, FC, FB] }, origin);
-  assert.deepEqual(record.factIds, [FB, FC]); assert.equal(record.finalizedBy, 'creator'); assert.equal(record.paperId, 'main');
+  assert.deepEqual(record.factIds, [FB, FC]); assert.equal(record.paperId, 'main');
   const { createHash } = await import('node:crypto');
+  assert.equal(record.finalizedBy, 'operator:session-' + createHash('sha256').update(origin.sessionPath).digest('hex').slice(0, 24));
   for (const id of [FB, FC]) assert.equal(record.factDigests[id], createHash('sha256').update(`opaque canonical ${id}`).digest('hex'));
   assert.deepEqual(JSON.parse(await fs.readFile(targetFile(f, p.projectId))), record);
   const view = await f.service.status(p.projectId, origin);
@@ -268,8 +269,13 @@ test('finalize validates paperId and factIds, overwrites per paper, and survives
   await f.service.finalize({ projectId: p.projectId, factIds: [FB] }, origin);
   await f.service.finalize({ projectId: p.projectId, factIds: [FC] }, origin);
   await f.service.finalize({ projectId: p.projectId, paperId: 'note-1', factIds: [FA] }, origin);
-  assert.deepEqual(JSON.parse(await fs.readFile(targetFile(f, p.projectId))).factIds, [FC]);
+  const file = targetFile(f, p.projectId);
+  const record = JSON.parse(await fs.readFile(file));
+  assert.deepEqual(record.factIds, [FC]);
+  const legacy = JSON.stringify({ ...record, finalizedBy: 'creator' });
+  await fs.writeFile(file, legacy);
   await f.service.dispose(); await f.open();
+  assert.equal(await fs.readFile(file, 'utf8'), legacy);
   const targets = (await f.service.status(p.projectId, origin)).targets;
   assert.deepEqual(targets.map(r => [r.paperId, r.factIds, r.valid]), [['main', [FC], true], ['note-1', [FA], true]]);
 });

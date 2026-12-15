@@ -311,6 +311,7 @@ export function formatToolUiSummary(name, rawInput, details, isError = false) {
       if (summary) parts.push(summary);
       break;
     }
+    case 'math_settings':
     case 'math_horizons':
     case 'math_horizons_write':
     case 'math_horizons_curate':

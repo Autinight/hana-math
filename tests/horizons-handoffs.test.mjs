@@ -134,6 +134,19 @@ test('the current Director can continue a handoff from another native session', 
   assert.equal(f.calls.goal[0].ctx, f.context);
 });
 
+test('a handoff retains distinct authors for the draft, creation and launch across roles', async t => {
+  const { prepare, service, context, file } = await setup(t);
+  const { handoffId } = await prepare();
+  const operator = Object.freeze({ role: 'operator', agentId: 'session-' + 'a'.repeat(24) });
+  const replacement = { role: 'director', agentId: operator.agentId, revision: 5 };
+  assert.equal((await service.run(operator, { action: 'execute', handoffId }, context, allow)).state, 'ready');
+  assert.equal((await service.run(replacement, { action: 'start', handoffId }, context, allow)).state, 'started');
+  const [saved] = JSON.parse(await fs.readFile(file, 'utf8')).rows;
+  assert.deepEqual(saved.actor, actor);
+  assert.deepEqual(saved.executedBy, operator);
+  assert.deepEqual(saved.startedBy, replacement);
+});
+
 test('legacy ledger keeps historical data, permits explicit handoffs and never retries rejections', async t => {
   const dataDir = await fs.mkdtemp(path.join(os.tmpdir(), 'horizons-legacy-'));
   t.after(() => fs.rm(dataDir, { recursive: true, force: true }));

@@ -1,6 +1,9 @@
 import { createHash } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import { createContextStore } from '../context-service.mjs';
+import { authorIdentity, authorKey, isOperator } from './actors.mjs';
+
+const pending = new Map();
 
 const digest = value => createHash('sha256').update(JSON.stringify(value)).digest('hex');
 const text = value => typeof value === 'string' && value.trim().length > 0;
@@ -12,17 +15,19 @@ function file(requestId) {
   requireThat(typeof requestId === 'string' && /^hd-[a-f0-9]{64}$/.test(requestId));
   return `horizons/dialogue/${requestId}.json`;
 }
-function requireDirector(actor) {
-  requireThat(actor?.role === 'director' && text(actor.agentId) && Number.isSafeInteger(actor.revision) && actor.revision > 0);
+function parseRequest(record, requestId) {
+  requireThat(record?.requestId === requestId);
+  if (record.schemaVersion === 1) {
+    const { directorAgentId, directorSessionId, revision, ...rest } = record;
+    record = { ...rest, schemaVersion: 2, callerSessionId: directorSessionId,
+      actor: { role: 'director', agentId: directorAgentId, revision } };
+  }
+  const actor = authorIdentity(record.actor);
+  requireThat(record.schemaVersion === 2 && actor);
+  return { ...record, actor };
 }
-function sameDirector(record, actor) {
-  requireDirector(actor);
-  requireThat(record.directorAgentId === actor.agentId && record.revision === actor.revision);
-}
-function sameCaller(record, actor, context) {
-  sameDirector(record, actor);
-  requireThat(text(context?.sessionPath) && record.caller === digest(context.sessionPath)
-    && (context.sessionId == null || record.directorSessionId === context.sessionId));
+function sameAuthor(record, actor) {
+  requireThat(isDeepStrictEqual(record.actor, authorIdentity(actor)));
 }
 function sameMain(record, target) {
   target.assertCurrent();
@@ -34,7 +39,7 @@ function ownTask(task, record, allowed = ['pending', 'running']) {
   requireThat(task?.scope === 'session' && task.delivery === 'next-step' && task.pluginId === 'hana-math'
     && task.metadata?.requestId === record.requestId && task.metadata.projectId === record.projectId
     && text(task.taskId) && task.taskId === record.taskId && text(task.parentSessionId)
-    && task.parentSessionId === record.directorSessionId && text(task.parentSessionPath) && digest(task.parentSessionPath) === record.caller
+    && task.parentSessionId === record.callerSessionId && text(task.parentSessionPath) && digest(task.parentSessionPath) === record.caller
     && allowed.includes(task.status));
 }
 async function cancelRequest(sdk, record) {
@@ -54,8 +59,7 @@ export async function retireHorizonTasks(sdk, retired) {
     if (task?.metadata?.kind !== 'horizons-reply' || !unfinished.includes(task.status)) continue;
     try {
       const { requestId } = task.metadata;
-      const record = await store.readJson(file(requestId));
-      requireThat(record?.requestId === requestId && record.schemaVersion === 1 && Number.isSafeInteger(record.revision));
+      const record = parseRequest(await store.readJson(file(requestId)), requestId);
       if (!retired(record)) continue;
       ownTask(task, record, unfinished);
       await cancelRequest(sdk, record);
@@ -65,15 +69,16 @@ export async function retireHorizonTasks(sdk, retired) {
 }
 
 function view(record) {
-  const { requestId, projectId, mode, status, taskId, directorAgentId, mainAgentId, mainSessionId } = record;
-  return { requestId, projectId, mode, status, taskId, directorAgentId, mainAgentId, mainSessionId,
+  const { requestId, projectId, mode, status, taskId, actor, mainAgentId, mainSessionId } = record;
+  return { requestId, projectId, mode, status, taskId, [`${actor.role}AgentId`]: actor.agentId, mainAgentId, mainSessionId,
     ...(record.cleanupPending && { cleanupPending: true }),
     ...(status === 'replied' && { reply: record.reply, delivery: record.delivery }) };
 }
 function message(record, body) {
-  const { directorAgentId, projectId, mode, requestId } = record;
+  const { actor, projectId, mode, requestId } = record;
+  const role = actor.role === 'director' ? 'Director' : 'Operator';
   return [
-    `Research Horizons | Director ${directorAgentId} (not the user) | ${projectId} | ${mode} | requestId=${requestId}`,
+    `Research Horizons | ${role} ${actor.agentId} (not the user) | ${projectId} | ${mode} | requestId=${requestId}`,
     mode === 'discussion' ? 'Discuss only. Do not change the research plan.'
       : 'Treat this instruction as you would the same instruction from the user.',
     `Reply once via math_project_main({"action":"horizons_reply","requestId":"${requestId}","body":"..."}). Report actual results, not just acceptance.`,
@@ -86,9 +91,7 @@ export function createHorizonDialogue({ sdk, projects, archive, access, reviews 
   const store = createContextStore(sdk.dataDir);
   async function load(requestId) {
     try {
-      const record = await store.readJson(file(requestId));
-      requireThat(record?.requestId === requestId && record.schemaVersion === 1);
-      return record;
+      return parseRequest(await store.readJson(file(requestId)), requestId);
     } catch (error) {
       if (error.code === 'ENOENT') return null;
       throw error;
@@ -96,11 +99,24 @@ export function createHorizonDialogue({ sdk, projects, archive, access, reviews 
   }
   const save = record => store.write(file(record.requestId), JSON.stringify(record), true);
 
-  // ask/check already hold the Director binding lock. Reacquiring it here would deadlock.
-  async function check(actor, { requestId }, context, guard) {
-    const record = await load(requestId);
-    requireThat(record);
-    sameCaller(record, actor, context);
+  // Operator requests have no binding lock. Serialize retries and replies only for this request.
+  async function locked(requestId, run) {
+    const key = `${sdk.dataDir}/${file(requestId)}`;
+    const result = (pending.get(key) ?? Promise.resolve()).then(run);
+    const tail = result.then(release, release);
+    function release() { if (pending.get(key) === tail) pending.delete(key); }
+    pending.set(key, tail);
+    return result;
+  }
+
+  async function inspect(record, actor, context, guard, fingerprint) {
+    requireThat(record && text(context?.sessionPath) && record.caller === digest(context.sessionPath)
+      && (context.sessionId == null || record.callerSessionId === context.sessionId));
+    if (isOperator(record.actor) && actor?.role === 'director') {
+      actor = await projects.authorizeOperator(context);
+    }
+    sameAuthor(record, actor);
+    if (fingerprint) requireThat(record.fingerprint === fingerprint, 'HORIZONS_IDEMPOTENCY_CONFLICT');
     if (['accepted', 'unconfirmed'].includes(record.status) && record.taskId) {
       const current = await projects.horizonTarget(record.projectId);
       if (current.sessionId !== record.mainSessionId || current.agentId !== record.mainAgentId) {
@@ -113,26 +129,29 @@ export function createHorizonDialogue({ sdk, projects, archive, access, reviews 
     return view(record);
   }
 
-  async function ask(actor, input, context, guard) {
-    const { projectId, mode, body, idempotencyKey } = input;
-    requireDirector(actor);
-    requireThat(text(context?.callToken) && text(context.sessionPath) && text(body) && text(idempotencyKey)
-      && ['discussion', 'instruction'].includes(mode) && typeof access?.withBinding === 'function');
+  async function check(actor, { requestId }, context, guard) {
+    return locked(requestId, async () => inspect(await load(requestId), actor, context, guard));
+  }
+
+  async function ask(rawActor, input, context, guard) {
+    const actor = authorIdentity(rawActor);
+    requireThat(actor && text(context?.callToken) && text(context.sessionPath) && text(input.body) && text(input.idempotencyKey)
+      && ['discussion', 'instruction'].includes(input.mode) && (isOperator(actor) || typeof access?.withBinding === 'function'));
+    const requestId = `hd-${digest(authorKey(actor, input.idempotencyKey))}`;
+    return locked(requestId, () => send(requestId, actor, input, context, guard));
+  }
+
+  async function send(requestId, actor, { projectId, mode, body }, context, guard) {
     requireThat(await guard() !== false);
-    const requestId = `hd-${digest([actor.agentId, idempotencyKey])}`;
     const fingerprint = digest([projectId, mode, body]);
     const existing = await load(requestId);
-    if (existing) {
-      sameCaller(existing, actor, context);
-      requireThat(existing.fingerprint === fingerprint, 'HORIZONS_IDEMPOTENCY_CONFLICT');
-      return check(actor, existing, context, guard);
-    }
+    if (existing) return inspect(existing, actor, context, guard, fingerprint);
     requireThat(typeof sdk.sessions?.send === 'function' && ['create', 'get', 'complete', 'fail'].every(key => typeof sdk.tasks?.[key] === 'function'),
       'HORIZONS_UNAVAILABLE');
     const target = await projects.horizonTarget(projectId);
-    const record = { schemaVersion: 1, requestId, fingerprint, projectId, mode,
-      mainSessionId: target.sessionId, mainAgentId: target.agentId, directorAgentId: actor.agentId,
-      directorSessionId: context.sessionId ?? null, caller: digest(context.sessionPath), revision: actor.revision,
+    const record = { schemaVersion: 2, requestId, fingerprint, projectId, mode, actor,
+      mainSessionId: target.sessionId, mainAgentId: target.agentId,
+      callerSessionId: context.sessionId ?? null, caller: digest(context.sessionPath),
       taskId: null, status: 'unconfirmed' };
     // Reserve before either Host effect. A crash or ambiguous send never authorizes a replay.
     await store.write(file(requestId), JSON.stringify(record));
@@ -142,7 +161,7 @@ export function createHorizonDialogue({ sdk, projects, archive, access, reviews 
       sameMain(record, target);
       const task = await sdk.tasks.create({ scope: 'session', callToken: context.callToken, delivery: 'next-step',
         label: 'Research Horizons: Main reply', metadata: { kind: 'horizons-reply', requestId, projectId } });
-      const bound = { ...record, taskId: task?.taskId, directorSessionId: context.sessionId ?? task?.parentSessionId };
+      const bound = { ...record, taskId: task?.taskId, callerSessionId: context.sessionId ?? task?.parentSessionId };
       ownTask(task, bound);
       Object.assign(record, bound);
       await save(record);
@@ -167,16 +186,19 @@ export function createHorizonDialogue({ sdk, projects, archive, access, reviews 
 
   async function reply(target, { requestId, body }, context) {
     const initial = await load(requestId);
-    requireThat(initial && text(body) && typeof access?.withBinding === 'function');
+    requireThat(initial && text(body));
     sameMain(initial, target);
-    return access.withBinding(initial.revision, async (director, guard) => {
+    if (isOperator(initial.actor)) return locked(requestId, () => deliver(initial.actor));
+    return access.withBinding(initial.actor.revision, deliver);
+
+    async function deliver(author, guard) {
       const record = await load(requestId);
       requireThat(record && record.taskId && ['accepted', 'unconfirmed', 'replied'].includes(record.status));
-      sameDirector(record, director);
+      sameAuthor(record, author);
       sameMain(record, target);
       async function recheck() {
         sameMain(record, await projects.horizonMain(record.projectId, context));
-        requireThat(await guard() !== false);
+        if (author.role === 'director') requireThat(await guard() !== false);
         target.assertCurrent();
       }
       // Only a content-free notice may be queued. The original caller rechecks access on retrieval.
@@ -199,11 +221,11 @@ export function createHorizonDialogue({ sdk, projects, archive, access, reviews 
           // The SDK permits retrying the identical next-step result on the same task, never the question.
           const done = await sdk.tasks.complete(record.taskId, notice);
           if (done?.taskId === record.taskId && done.status === 'completed') record.delivery = 'completed';
-        } catch { /* The original Director can recover the saved reply via check. */ }
+        } catch { /* The original caller can recover the saved reply via check. */ }
         if (record.delivery === 'completed') await save(record);
       }
       return { requestId, status: 'replied', delivery: record.delivery };
-    });
+    }
   }
 
   async function main(input, context) {

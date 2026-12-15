@@ -1,6 +1,7 @@
 import { defineActionTool } from '../action-registry.mjs';
 import { MAX_PROJECT_WORKERS } from '../project-workers.mjs';
 import { checkEvidence, evidencePolicy } from './evidence.mjs';
+import { isOperator } from './actors.mjs';
 
 const text = maxLength => ({ type: 'string', minLength: 1, maxLength });
 const oneOf = (...values) => ({ type: 'string', enum: values });
@@ -27,7 +28,7 @@ const invalid = () => Object.assign(new Error('Invalid research archive request'
 
 export const horizonReader = defineActionTool({
   name: 'math_horizons',
-  description: 'Director only. Search research notes by kind or get one by exactly one full ID. Review sources are leads, not verified results. No project is required to read independent notes.',
+  description: 'Search research notes by kind or get one by exactly one full ID. Review sources are leads, not verified results. No project is required to read independent notes.',
   properties: { ...lookup, kind: oneOf('inspiration', 'aspiration', 'nomination', 'candidate'), query: { type: 'string', maxLength: 512 }, ...page,
     relatedTo: id, originProjectId: projectId, nominationStatus: oneOf('Pending', 'Accepted', 'Merged', 'Deferred', 'Declined') },
   actions: { search: readonly([], ['kind', 'query', 'offset', 'limit', 'relatedTo', 'originProjectId', 'nominationStatus']),
@@ -36,7 +37,7 @@ export const horizonReader = defineActionTool({
 
 const editor = defineActionTool({
   name: 'math_horizons_write',
-  description: 'Director only. Create with kind and body. Revise by one ID, expectedVersion and reason. Link/unlink by both IDs. Use shared to make the current summary searchable by Main. Cite project sources via originProjectId; reviewId is optional. Annotate one ID without editing its text; investigations require scope and source. Claim indexes start at 0.',
+  description: 'Create with kind and body. Revise by one ID, expectedVersion and reason. Link/unlink by both IDs. Use shared to make the current summary searchable by Main. Cite project sources via originProjectId; reviewId is optional. Annotate one ID without editing its text; investigations require scope and source. Claim indexes start at 0.',
   properties: { ...objectIds, kind: oneOf('inspiration', 'aspiration'), body, source: text(4096), shared: { type: 'boolean' }, claims,
     originProjectId: projectId, reviewId, expectedVersion: version, reason, note: text(4096), idempotencyKey,
     candidateGoalId: id, type: oneOf('reasoning', 'assessment', 'investigation'), scope: text(2048),
@@ -51,7 +52,7 @@ const editor = defineActionTool({
 
 const curation = defineActionTool({
   name: 'math_horizons_curate',
-  description: 'Director only. Review a nomination using its version. Merged also requires inspirationId and expectedInspirationVersion. A candidate requires a question (body) and motivation (reason); neither action creates or starts a project.',
+  description: 'Review a nomination using its version. Merged also requires inspirationId and expectedInspirationVersion. A candidate requires a question (body) and motivation (reason); neither action creates or starts a project.',
   properties: { nominationId: id, inspirationId: id, candidateGoalId: id, status: oneOf('open', 'deferred', 'withdrawn'),
     decision: oneOf('Accepted', 'Merged', 'Deferred', 'Declined'),
     expectedVersion: version, expectedInspirationVersion: version, reason, body, sourceInspirationIds: ids, sourceAspirationIds: ids, idempotencyKey },
@@ -64,7 +65,7 @@ const curation = defineActionTool({
 
 const sources = defineActionTool({
   name: 'math_horizons_sources',
-  description: 'Director only. Search across projects (projectIds is an optional filter), list refinement reviews, read a dr-* review, check_fact by full factId or check_artifact with full contentHash. Never infer verification of a new claim from a review or an artifact ID.',
+  description: 'Search across projects (projectIds is an optional filter), list refinement reviews, read a dr-* review, check_fact by full factId or check_artifact with full contentHash. Never infer verification of a new claim from a review or an artifact ID.',
   properties: { projectId, reviewId, ...page, artifactId, contentHash, factId, inspirationId: id, idempotencyKey,
     contributionId: { ...id, pattern: '^hc-[0-9a-f]{64}$' }, decision: oneOf('recorded', 'skipped'), reason,
     projectIds: { type: 'array', minItems: 1, items: projectId }, query: text(256) },
@@ -76,14 +77,14 @@ const sources = defineActionTool({
 
 const conversation = defineActionTool({
   name: 'math_horizons_dialogue',
-  description: 'Director only. Ask any project\'s current Main a question or give an instruction. Check by requestId. Acceptance is not a reply or proof of execution. Use math_goal for Goal control.',
+  description: 'Ask any project\'s current Main a question or give an instruction. Check by requestId in the original session. Acceptance is not a reply or proof of execution. Use math_goal for Goal control.',
   properties: { projectId, mode: oneOf('discussion', 'instruction'), body: text(8192), requestId: id, idempotencyKey },
   actions: { ask: change(['projectId', 'mode', 'body']), check: readonly(['requestId']) },
 });
 
 const handoff = defineActionTool({
   name: 'math_horizons_handoff',
-  description: 'Director only. Use prepare to save an open candidate, then execute to create a project without starting it. Use check for receipts, start to launch a ready project, links for references. Never use for succession.',
+  description: 'Use prepare to save an open candidate, then execute to create a project without starting it. Use check for receipts, start to launch a ready project, links for references. Never use for succession.',
   properties: { candidateGoalId: id, expectedVersion: version, handoffId: id, projectId, sourceProjectId: projectId,
     mode: oneOf('create', 'derive_new_goal'), sourceArtifactId: artifactId, contentHash, idempotencyKey,
     workers: { type: 'integer', minimum: 1, maximum: MAX_PROJECT_WORKERS },
@@ -205,15 +206,38 @@ async function readSource(services, actor, input, guard) {
 
 const reply = (details, isError = false) => ({ content: [{ type: 'text', text: JSON.stringify(details) }], details, ...(isError ? { isError } : {}) });
 
+async function withAuthor({ access, projects }, context, run) {
+  let admitted = false;
+  try {
+    return await access.withDirector(context, (actor, guard) => {
+      admitted = true;
+      return run(actor, guard);
+    });
+  } catch (error) {
+    if (admitted || !['HORIZONS_ACCESS_DENIED', 'HORIZONS_UNAVAILABLE'].includes(error?.code)) throw error;
+  }
+  async function authorize(expected) {
+    let actor;
+    try { actor = await projects.authorizeOperator(context); }
+    catch { /* Do not disclose project or session details. */ }
+    if (!isOperator(actor) || (expected && expected.agentId !== actor.agentId)) {
+      throw Object.assign(new Error('External session required'), { code: 'HORIZONS_ACCESS_DENIED' });
+    }
+    return actor;
+  }
+  const actor = await authorize();
+  return run(actor, async () => { await authorize(actor); return true; });
+}
+
 export async function registerHorizonTools(sdk, services) {
-  const { access, archive, dialogue } = services;
+  const { archive, dialogue } = services;
   for (const spec of [horizonReader, editor, curation, sources, conversation, handoff]) {
     await sdk.tools.register({ name: spec.name, description: spec.description, parameters: spec.strictSchema,
       async execute(args) {
         try {
           const { context, ...raw } = args;
           const input = validateHorizonRequest(spec, raw);
-          const result = await access.withDirector(context, async (actor, guard) => {
+          const result = await withAuthor(services, context, async (actor, guard) => {
             if (spec === conversation) return dialogue[input.action](actor, input, context, guard);
             if (spec === handoff) {
               const data = input.action === 'links' ? await services.handoffs.links(actor, input.projectId ? { projectId: input.projectId } : { candidateGoalId: input.candidateGoalId })

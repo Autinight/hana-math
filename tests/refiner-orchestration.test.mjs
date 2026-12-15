@@ -10,7 +10,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { execFile } from 'node:child_process';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { promisify } from 'node:util';
 import { fileURLToPath } from 'node:url';
 import { createProfileService } from '../packages/hana-math/profile-service.mjs';
@@ -20,7 +20,21 @@ import { researchToolNames, REFINEMENT_STRIPPED_WORKER_TOOLS } from '../packages
 import { registerMathResearch } from '../packages/hana-math/research-tools.mjs';
 import { registerWorkflowTools } from '../packages/hana-math/workflow-tools.mjs';
 import { createPaperService } from '../packages/hana-math/paper-studio/paper-service.mjs';
+import { createHorizonAccess } from '../packages/hana-math/horizons/access.mjs';
+import { callerLabel, operatorKey } from '../packages/hana-math/operator-identity.mjs';
 import { fixture, origin } from './helpers/project-service-fixture.mjs';
+
+const external = { callToken: 'external-token', sessionPath: '/fixture/external.jsonl', sessionId: 'external' };
+const operator = ctx => `operator:session-${createHash('sha256').update(ctx.sessionPath).digest('hex').slice(0, 24)}`;
+
+async function bindDirector(f) {
+  const bucket = new Map();
+  f.agents.push({ id: 'alpha', state: 'active', visibility: 'public', ownerPluginId: null, deletedAt: null });
+  f.sdk.storage = { agent: (id = 'alpha') => id === 'alpha' ? bucket : new Map() };
+  const access = createHorizonAccess(f.sdk);
+  await access.bind({ agentId: 'alpha', expectedRevision: 0 });
+  return access;
+}
 
 const execFileAsync = promisify(execFile);
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -256,7 +270,7 @@ test('coverage: public submission waits for bound verifier before creator promot
   const row = await receipts.get(pending.coverageTaskId).promise;
   assert.equal(row.status, 'completed', row.error);
   assert.equal(row.result.status, 'review_ready'); assert.equal(row.result.requiresUserApproval, false);
-  assert.equal(row.result.mergeRequiresUserApproval, true);
+  assert.equal(row.result.mergeRequiresExplicitDecision, true);
   assert.ok(row.result.metrics); assert.equal(typeof row.result.prunedCount, 'number');
   assert.equal(starts.length, 1); assert.deepEqual(starts[0].toolNames, ['read', 'math_verification_report']);
   const read = file => fs.readFile(path.join(starts[0].cwd, file), 'utf8');
@@ -273,6 +287,10 @@ test('coverage: public submission waits for bound verifier before creator promot
   const { canonicalArtifactId } = await f.service.proofArtifacts.list({ projectId });
   const { artifact } = await f.service.proofArtifacts.get({ projectId, artifactId: canonicalArtifactId });
   assert.equal(artifact.targetStatement, statement);
+  assert.equal(artifact.createdBy, operator(origin));
+  const { task } = await f.service.proofRefinement.getTask({ projectId, taskId });
+  assert.equal(task.statusHistory.at(-1).actor, operator(origin));
+  assert.equal(task.result.contentHash, artifact.contentHash);
   assert.equal(artifact.validationSnapshot.coverageEvidence.verifierSessionId, 'coverage-verifier-1');
   assert.equal(artifact.validationSnapshot.coverageEvidence.statementExactMatch, false);
 });
@@ -285,7 +303,7 @@ test('coverage: a newer exact review wins while the verifier is outside the lock
   const pending = await submit();
   const exact = await submit(root);
   assert.equal(exact.status, 'review_ready', JSON.stringify(exact.error));
-  assert.equal(exact.requiresUserApproval, false); assert.equal(exact.mergeRequiresUserApproval, true);
+  assert.equal(exact.requiresUserApproval, false); assert.equal(exact.mergeRequiresExplicitDecision, true);
   gate.resolve();
   const row = await receipts.get(pending.coverageTaskId).promise;
   assert.equal(row.status, 'failed'); assert.match(row.error, /REFINEMENT_REVIEW_STALE/);
@@ -389,6 +407,66 @@ test('manage_proof_artifact derives only a null single-root goal_proof and never
   assert.equal(blocked.details.error.code, 'REFINEMENT_NO_CANONICAL_ARTIFACT');
   assert.deepEqual(blocked.details.error.details.candidates, [artifact.artifactId]);
   assert.equal((await extract({ targetStatement: statement })).details.artifact.contentHash, artifact.contentHash);
+});
+
+test('operator identity requires Host evidence for Director and falls back without revealing a locator', async t => {
+  const f = await fixture(t);
+  for (const ctx of [null, {}, { sessionPath: '  ' }, { sessionPath: 123 }]) {
+    assert.equal(operatorKey(ctx), null);
+    assert.equal(await callerLabel(f.sdk, ctx), 'operator:unknown');
+  }
+  assert.equal('operator:' + operatorKey(external), operator(external));
+  assert.equal(await callerLabel(f.sdk, { ...external, agentId: 'alpha' }), operator(external));
+  await bindDirector(f);
+  assert.equal(await callerLabel(f.sdk, external), 'director:alpha');
+  assert.equal(await callerLabel(f.sdk, { sessionPath: external.sessionPath }), operator(external));
+  f.sdk.storage.agent = () => new Map();
+  assert.equal(await callerLabel(f.sdk, { ...external, agentId: 'alpha' }), operator(external));
+});
+
+test('external and bound Director sign proof changes without transferring earlier signatures or Refiner authority', async t => {
+  const { f, projectId, root, tools, start, context } = await completedWorkflow(t);
+  const manage = (args, ctx) => tools.get('manage_proof_artifact').execute({
+    projectId, artifactId: null, rootFactIds: null, artifactKind: null, targetStatement: null, title: null,
+    concludingFactId: null, artifactFamilyId: null, setCanonical: null, target: null, confirm: null, detail: 'full', ...args, context: ctx,
+  }).then(r => r.details);
+  const extract = { action: 'extract', rootFactIds: [root], artifactKind: 'goal_proof', setCanonical: false };
+  const first = await manage(extract, external);
+  assert.equal(first.ok, true, JSON.stringify(first.error));
+  assert.equal(first.artifact.createdBy, operator(external));
+  const access = await bindDirector(f);
+  const second = await manage(extract, external);
+  assert.equal(second.artifact.createdBy, 'director:alpha');
+  assert.equal(second.artifact.contentHash, first.artifact.contentHash);
+  const restore = { action: 'restore', artifactId: first.artifact.artifactId, target: 'canonical' };
+  assert.equal((await manage(restore, external)).error.code, 'PROOF_RESTORE_CONFIRMATION_REQUIRED');
+  assert.equal((await manage({ ...restore, confirm: true }, external)).ok, true);
+  const started = (await start({ context: external, detail: 'full' })).details;
+  assert.equal(started.ok, true, JSON.stringify(started.error));
+  const { branchId, taskId } = started;
+  const readTask = async () => (await f.service.refinement({ action: 'task_get', projectId, taskId }, external)).task;
+  assert.equal((await f.service.refinement({ action: 'branch_get', projectId, branchId }, external)).branch.createdBy, 'director:alpha');
+  assert.equal((await readTask()).createdBy, 'director:alpha');
+  const report = { action: 'report_error', projectId, branchId, factIds: [root], reason: 'Check the argument' };
+  await assert.rejects(f.service.refinement(report, external), { code: 'REFINEMENT_ORCHESTRATOR_ONLY' });
+  await f.service.refinement(report, { callToken: 'refiner-token', sessionPath: started.refinerSessionPath });
+  const resolved = await f.service.refinement({ action: 'resolve_error', projectId, branchId, outcome: 'no_error' }, external);
+  assert.equal(resolved.errorFreeze.resolution.actor, 'director:alpha');
+  const abandon = { projectId, taskId, decision: 'abandon', confirm: true };
+  await assert.rejects(f.service.decideRefinementReview(abandon, context), { code: 'PROJECT_OWNER_DENIED' });
+  await f.service.decideRefinementReview({ projectId, taskId, decision: 'continue' }, external);
+  await access.bind({ agentId: null, expectedRevision: 1 });
+  const replay = (await start({ context: external, detail: 'full' })).details;
+  assert.equal(replay.taskId, taskId);
+  assert.equal(replay.task.createdBy, 'director:alpha');
+  await f.service.decideRefinementReview(abandon, external);
+  const task = await readTask();
+  assert.equal(task.statusHistory[0].actor, 'director:alpha');
+  assert.equal(task.statusHistory.at(-2).actor, 'director:alpha');
+  assert.equal(task.statusHistory.at(-1).actor, operator(external));
+  const { history } = await f.service.manageProofArtifact({ action: 'list', projectId }, external);
+  assert.deepEqual(history.map(e => e.actor), [operator(external), 'director:alpha', 'director:alpha']);
+  assert.doesNotMatch(JSON.stringify([history, task]), /external-token|external\.jsonl/);
 });
 
 test('start_refinement checks authority, model and workers before writing any baseline', async t => {
@@ -707,8 +785,19 @@ test('Main atomic fact_prune/unprune, Refiner exclusive refinement tasks, and Pa
     }],
   }, null, 2));
 
-  const authRes = await paperSvc.authorizeProposal({ paperId, proposalId: propId, authorized: true });
-  assert.equal(authRes.ok, true);
+  await bindDirector(f);
+  assert.equal((await f.service.setResearchMode({ projectId, researchMode: 'focused' }, external)).changed, true);
+  t.after(await paperSvc.registerTools({ tools: { async register(def) { tools.set(def.name, def); return () => tools.delete(def.name); } } }));
+  const authorize = args => tools.get('math_paper').execute({ action: 'authorize_proposal', paperId, proposalId: propId,
+    authorized: true, context: external, ...args });
+  assert.equal((await authorize({ authorizedBy: 'user' })).details.error.code, 'PAPER_INVALID_INPUT');
+  const { details: authRes } = await authorize({});
+  assert.equal(authRes.ok, true, JSON.stringify(authRes.error));
+  const [saved] = await paperSvc.store.readProposals(paperId);
+  assert.equal(saved.refinementLink.authorizedBy, 'director:alpha');
+  assert.doesNotMatch(JSON.stringify(saved), /external-token|external\.jsonl/);
+  assert.equal(authRes.branch.createdBy, 'director:alpha');
+  assert.equal(authRes.task.createdBy, 'director:alpha');
   assert.ok(authRes.refinerSessionId, 'Authorizing a Paper Studio proposal must summon a dedicated Refiner session');
   assert.equal(authRes.proposal.refinementLink.refinerSessionId, authRes.refinerSessionId);
   assert.equal(authRes.branch.orchestratorRole, 'refiner');

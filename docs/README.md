@@ -4,6 +4,7 @@
 
 | 主题 | 文档 | 说明 |
 | --- | --- | --- |
+| 双主体平权与 Main 交接（待评审） | [更新方案](design/dual-principal-and-main-handoff.md) | Austin 与 Director 管理权限对等，Project 统一管理当前 Main；以 4010 恢复故障为首个验收场景。 |
 | **项目换代与成果派生（已落地）** | [Project Succession & Derivation 设计方案](design/project-succession-and-derivation.md) · [施工清单](project-succession-and-derivation-checklist.md) | **v1.1 Frozen Phase 1–4 全部签字冻结**（`f79e50c` / `533c217` / `46d5cc5` / `93d7832`）：坚持「一项目一 Goal」，完整 DAG 只读基座、单提交点原子换代、`superseded` 只读边界、双向基座纠错告警、`fork_project_from_proof` 窄面工具与清爽看板代际收纳 |
 | **Agent 接口工程重构（已落地）** | [Agent 接口工程重构设计方案](design/agent-interface-refactor.md) | **v1.1 Frozen Wave 1–3 全部收口**：统一数据兼容、合并预检同源、崩溃级写幂等、五分类可恢复错误、ActionRegistry、3 个窄面高层工具、4 套官方 Skill 与脱敏工具质量可观测 |
 | **证明管理与精炼（已落地）** | [Proof Management & Refinement 设计方案](design/proof-refinement.md) | **v2.2 Frozen Phase 1–4 全部签字放行**：`Proof Artifact`、闭包精炼、安全替代合并与 Paper 固定绑定 |

@@ -101,7 +101,8 @@ test('no extra data, prototype tricks, author spoofing, cached verdicts, malform
     (_, s) => { s.access = {}; }, (_, s) => { s.handoffs = []; }, (_, s) => { s.links[0].session = 'secret'; },
     r => { r.__proto__ = { access: true }; }, r => { r.constructor = {}; }, r => { r[id].privateNotes = []; },
     r => { r[id].versions.extra = 'secret'; }, r => { row(r).actor.callToken = 'secret'; }, r => { row(r).actor.role = 'user'; },
-    r => { row(r).actor.agentId = '__proto__'; }, r => { row(r).updatedAt = 'yesterday'; }, r => { row(r).reason = ' '; },
+    r => { row(r).actor.role = 'operator'; }, r => { row(r).actor.agentId = '__proto__'; },
+    r => { row(r).updatedAt = 'yesterday'; }, r => { row(r).reason = ' '; },
     r => { row(r).version = 4; }, r => { row(r).shared = 1; }, r => { row(r).body = '旧主张' + 'a'.repeat(65534); },
     r => { row(r).source = 'a'.repeat(4097); }, r => { row(r).status = 'verified'; }, r => { claim(r).status = 'verified'; },
     r => { claim(r).statement = '未写入正文'; }, r => { row(r).claims.push(claim(r)); }, r => { claim(r).proofs = Array(5).fill(fact); },
@@ -122,6 +123,11 @@ test('re-signed splices cannot weaken scope or detach a review, correction, link
     r => { r[id].versions[2].shared = true; }, r => { r[n].versions[0].shared = true; }, r => { r[goal].versions[0].shared = true; },
     r => { r[id].versions[2].nominationId = n; }, r => { delete r[id].versions[3].nominationId; },
     r => { r[n].versions[1].body = '改写'; }, r => { r[n].versions[2].inspirationVersion = 2; }, r => { r[n].factIds = ['x']; },
+    r => {
+      const agentId = 'session-' + 'a'.repeat(24);
+      r[n].versions[2].actor = { role: 'operator', agentId };
+      r[id].versions[0].actor = { role: 'director', agentId };
+    },
     r => { r[correction].correctsNominationId = merged; }, r => { r[n].correctsNominationId = correction; },
     r => { r[correction].correctsNominationId = null; }, r => { delete r[merged]; }, r => { r[id].inspirationId = other; },
     r => { r[goal].sourceInspirationIds = [other]; }, r => { r[goal].sourceAspirationIds = ['aspiration-' + '0'.repeat(32)]; },

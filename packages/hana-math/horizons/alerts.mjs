@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import path from 'node:path';
+import { isOperator } from './actors.mjs';
 import { readSnapshot, writeSnapshot } from './storage.mjs';
 
 const queues = new Map();
@@ -15,6 +16,7 @@ function fail(code) {
 
 function scope(actor) {
   if (actor?.role === 'user') return 'user';
+  if (isOperator(actor)) return `operator-${digest(actor.agentId)}`;
   if (actor?.role !== 'director' || !actor.agentId) fail('DENIED');
   return digest([actor.agentId, actor.revision]);
 }
@@ -91,6 +93,7 @@ function observeEntry(records, actor, grant, entry, dependencies) {
   if (!claims.some(c => c.proofs.length)) return !!previous;
   const prior = previous?.version === version ? previous : undefined;
   const directorScope = actor.role === 'director' ? grant : prior?.directorScope;
+  const reader = actor.role === 'operator' ? grant : actor.role;
   const checks = claims.map((claim, index) => {
     const parts = claim.proofs.some(p => p.scope) ? [...new Set(claim.statement.slice(1, -1).split(') ∧ ('))] : [];
     const proofs = claim.proofs.map((proof, n) => {
@@ -98,7 +101,7 @@ function observeEntry(records, actor, grant, entry, dependencies) {
       if (old && directorScope !== prior.directorScope) delete old.director;
       const dependency = dependencies.find(d => d.index === index && sameProof(d.proof, proof)
         && d.proof.contentHash === proof.contentHash);
-      return observeProof(proof, old, actor.role, dependency, parts);
+      return observeProof(proof, old, reader, dependency, parts);
     });
     // Retain the previous decomposition if this lookup was incomplete.
     return { partCount: parts.length || prior?.checks[index]?.partCount || 0, proofs };
@@ -132,7 +135,7 @@ function changes({ partCount, proofs }, role) {
 
 async function visibleItems(archive, actor, grant, record) {
   const { kind, id, version, checks, directorScope } = record;
-  const role = grant === 'user' || directorScope === grant ? actor.role : null;
+  const role = actor.role === 'director' ? (directorScope === grant ? 'director' : null) : grant;
   const pending = checks.flatMap((claim, claimIndex) => changes(claim, role).map(change => ({ claimIndex, ...change })));
   if (!pending.length) return [];
   let entry;

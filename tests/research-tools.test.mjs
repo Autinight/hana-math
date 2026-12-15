@@ -917,11 +917,11 @@ test('math_goal registers strict action shapes and forwards the genuine context 
   const goal = f.tools.get('math_goal'); assert.equal(goal.parameters.additionalProperties, false);
   assert.deepEqual(goal.parameters.properties.action.enum, ['start', 'resume', 'status', 'pause', 'stop', 'acknowledge', 'wait', 'continue_work', 'complete']);
   assert.match(goal.description, /Pause keeps workers running; stop\/complete stop workers/);
-  assert.match(goal.description, /start: creator-only with authorized:true; resume\/status\/pause\/stop: creator or bound main/);
+  assert.match(goal.description, /start: external assistant with authorized:true; resume\/status\/pause\/stop: external assistant or bound main/);
   assert.deepEqual(goal.parameters.properties.maxAutomaticContinues, { type: 'integer', minimum: 0, maximum: Number.MAX_SAFE_INTEGER });
   assert.equal(goal.parameters.required.includes('maxAutomaticContinues'), false);
   assert.match(goal.description, /maxAutomaticContinues \(0=unlimited\) counts reservations; deadline reviews do not/);
-  assert.match(goal.description, /complete checks fact existence only, not creator-only finalize/);
+  assert.match(goal.description, /complete checks fact existence only, not operator finalize/);
   assert.equal((await fixture(t)).tools.has('math_goal'), false);
 });
 
@@ -1005,8 +1005,8 @@ test('project policy and force schemas opt in explicitly without changing legacy
     assert.equal((await f.execute('math_project', { action: 'stop', projectId: PROJECT, force })).isError, false);
     assert.deepEqual(f.calls.at(-1).args, { projectId: PROJECT, force }); assert.equal(f.calls.at(-1).context, context);
   }
-  assert.match(f.tools.get('math_project').description, /Creator startup workflow/);
-  assert.match(f.tools.get('math_project').description, /Do NOT call math_assign, math_project worker_models, or math_project start from the creator chat/);
+  assert.match(f.tools.get('math_project').description, /any external Hana assistant session/i);
+  assert.match(f.tools.get('math_project').description, /Only Main may call math_assign, math_project worker_models, or math_project start/);
   assert.match(f.tools.get('math_project').description, /startGoal:false/);
   assert.match(f.tools.get('math_project').parameters.properties.operatorProfile.description, /per-worker model\/thinkingLevel preferences/);
   assert.match(f.tools.get('math_goal').description, /math_project create auto-starts Goal unless startGoal:false; start requires setup state="ready"/);
@@ -1100,6 +1100,25 @@ test('project worker root labels: math_assign advertises an optional project-onl
   assert.deepEqual(legacy.required, ['task']); assert.equal(Object.hasOwn(legacy.properties, 'displayTitle'), false);
   assert.equal((await legacyFixture.execute('math_assign', { task: 'Opaque instruction', displayTitle: 'Public title' })).isError, true);
   assert.deepEqual(legacyFixture.calls, []);
+});
+
+test('Goal resume reports the blocked Worker and run without leaking Host context or requesting a new Main', async t => {
+  const f = await fixture(t, { nativeProjects: true });
+  const resume = () => f.execute('math_goal', { action: 'resume', projectId: PROJECT });
+  for (const code of ['PROJECT_WORKER_UNSETTLED', 'PROJECT_RECOVERY_RUN_UNKNOWN']) {
+    f.controls.serviceError = Object.assign(new Error('PRIVATE'), { code, workerId: 'worker-2', runId: RUN, callToken: 'PRIVATE' });
+    const { error } = (await resume()).details;
+    assert.deepEqual(error.details, { workerId: 'worker-2', runId: RUN });
+    assert.equal(error.recovery.action, 'status');
+    assert.doesNotMatch(JSON.stringify(error), /PRIVATE/);
+    f.controls.serviceError.runId = '/PRIVATE';
+    assert.equal((await resume()).details.error.details, undefined);
+  }
+  f.controls.serviceError = Object.assign(new Error('PRIVATE'), { code: 'PROJECT_MAIN_HANDOFF_PENDING' });
+  const { error } = (await resume()).details;
+  assert.match(error.message, /without newMain/);
+  assert.equal(error.recovery.tool, 'math_goal');
+  assert.deepEqual(error.recovery.arguments, { projectId: PROJECT });
 });
 
 test('Main run blockers point to read-only project diagnostics, not manual recovery', async t => {
@@ -1378,7 +1397,7 @@ test('summary is an explicit creator dispatch with projectId and optional langua
   const f = await fixture(t, { nativeProjects: true });
   const { properties } = f.tools.get('math_project').parameters;
   assert.equal(properties.projectId.type, 'string'); assert.equal(properties.language.type, 'string');
-  assert.match(f.tools.get('math_project').description, /summary is creator-only/);
+  assert.match(f.tools.get('math_project').description, /summary is for external assistants/);
   assert.match(f.tools.get('math_project').description, /summary_status, summary_result, and summary_stop/);
   assert.match(f.tools.get('math_project').description, /same asOf/);
   for (const input of [{ action: 'summary', projectId: PROJECT }, { action: 'summary', projectId: PROJECT, language: 'Simplified Chinese' }, { action: 'summary', projectId: PROJECT, language: '中文' }]) {
@@ -1398,6 +1417,8 @@ test('research mode is optional at creation and only math_project can route an e
   const action = 'set_research_mode', projectId = PROJECT;
   const project = f.tools.get('math_project'), main = f.tools.get('math_project_main');
   assert.deepEqual(project.parameters.properties.researchMode.enum, ['default', 'focused']);
+  assert.doesNotMatch(project.description + project.parameters.properties.researchMode.description, /original (?:creator )?chat|creator-only/i);
+  assert.match(project.description, /resume_setup.*original setup task/);
   assert.equal(Object.hasOwn(main.parameters.properties, 'researchMode'), false);
   assert.equal(main.parameters.properties.action.enum.includes(action), false);
   f.projects.setResearchMode = async (args, ctx) => {
@@ -1439,7 +1460,7 @@ test('set_max_rounds validates projectId and nonnegative integer maxRounds befor
   const f = await fixture(t, { nativeProjects: true }), tool = f.tools.get('math_project');
   assert.equal(tool.parameters.properties.projectId.type, 'string');
   assert.deepEqual(tool.parameters.properties.maxRounds, { type: 'integer', minimum: 0, maximum: Number.MAX_SAFE_INTEGER });
-  assert.match(tool.description, /set_max_rounds is creator-only/);
+  assert.match(tool.description, /External assistants: set_max_rounds/);
   f.projects.setMaxRounds = async (args, ctx) => {
     f.calls.push({ method: 'project.setMaxRounds', args, context: ctx });
     return { projectId: args.projectId, previousMaxRounds: 0, workerPolicy: { maxRounds: args.maxRounds, roundTimeoutSeconds: 14400, roundDelaySeconds: 5, maxConsecutiveFailures: 5 }, workerBridge: 'configured-research-rounds', appliesTo: 'subsequent-worker-starts' };

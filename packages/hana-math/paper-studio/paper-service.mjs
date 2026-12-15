@@ -32,6 +32,7 @@ import {
 } from './refinement-proposals.mjs';
 import { createIdempotencyStore, normalizeIdempotencyKey } from '../idempotency-store.mjs';
 import { queryListItems } from '../id-resolver.mjs';
+import { callerLabel } from '../operator-identity.mjs';
 
 const isPlainObject = value => value !== null && typeof value === 'object' && !Array.isArray(value);
 
@@ -490,7 +491,7 @@ export function createPaperService(sdk, {
           autoDraft,
           closureSize: init.closure.totalFacts,
           idempotencyKey: idempotencyKey || null,
-          creator: ctx?.sessionPath ? { sessionPath: ctx.sessionPath } : null,
+          creator: ctx?.sessionPath ? { label: await callerLabel(sdk, ctx) } : null,
         });
 
         let editorSession = null;
@@ -1047,12 +1048,12 @@ export function createPaperService(sdk, {
    * Proof Refinement Branch & Task on the source project without altering the paper.
    * Serialized per paper via withPaperProposalLock and rolls back empty branch on task creation failure.
    */
-  async function authorizeProposal(args = {}) {
+  async function authorizeProposal(args = {}, ctx) {
     check(isPlainObject(args), 'PAPER_INVALID_INPUT', 'authorize_proposal arguments must be an object');
     const pid = validatePaperId(args.paperId);
     const proposalId = validateProposalId(args.proposalId);
     check(args.authorized === true, 'PAPER_PROPOSAL_AUTHORIZATION_REQUIRED',
-      'Explicit user authorization (authorized: true) is required to convert a Refinement Proposal into a source-project Refinement Task');
+      'Starting a source-project Refinement Task requires a decision by the user or Director (authorized: true)');
     if (args.baseArtifactId !== undefined && args.baseArtifactId !== null) {
       check(typeof args.baseArtifactId === 'string' && /^pa-[a-f0-9]{12}$/.test(args.baseArtifactId.trim()),
         'PAPER_INVALID_INPUT', 'baseArtifactId must be a valid artifact ID matching /^pa-[a-f0-9]{12}$/');
@@ -1099,6 +1100,7 @@ export function createPaperService(sdk, {
         preferredMethods: scope.preferredMethods || [],
         excludedMethods: scope.excludedMethods || [],
       };
+      const authorizedBy = await callerLabel(sdk, ctx);
       let branch;
       let task;
       let refinerSessionId = null;
@@ -1113,7 +1115,7 @@ export function createPaperService(sdk, {
           taskType: scope.taskType || 'replace',
           workerTask: proposal.candidateArgument,
           constraints: taskScope,
-          createdBy: 'paper-proposal-authorized',
+          createdBy: authorizedBy,
         });
         branch = started.branch;
         task = started.task;
@@ -1126,7 +1128,7 @@ export function createPaperService(sdk, {
           baseArtifactId,
           name: branchName,
           objective: proposal.motivation,
-          createdBy: 'paper-proposal-authorized',
+          createdBy: authorizedBy,
         });
         let taskRes;
         try {
@@ -1136,7 +1138,7 @@ export function createPaperService(sdk, {
             type: scope.taskType || 'replace',
             objective: taskObjective,
             scope: taskScope,
-            createdBy: 'paper-proposal-authorized',
+            createdBy: authorizedBy,
           });
         } catch (err) {
           if (typeof proofRefinement.rollbackEmptyBranch === 'function') {
@@ -1162,7 +1164,7 @@ export function createPaperService(sdk, {
           taskId: task.taskId,
           ...(refinerSessionId ? { refinerSessionId, refinerSessionPath, refinerTitle } : {}),
           authorizedAt: now,
-          authorizedBy: 'user',
+          authorizedBy,
         },
         updatedAt: now,
       };
@@ -1181,7 +1183,7 @@ export function createPaperService(sdk, {
   }
 
   /** Phase 4B: Reject an Editor Refinement Proposal without touching the source project. */
-  async function rejectProposal(args = {}) {
+  async function rejectProposal(args = {}, ctx) {
     check(isPlainObject(args), 'PAPER_INVALID_INPUT', 'reject_proposal arguments must be an object');
     const pid = validatePaperId(args.paperId);
     const proposalId = validateProposalId(args.proposalId);
@@ -1203,7 +1205,8 @@ export function createPaperService(sdk, {
       const updated = {
         ...proposal,
         status: 'rejected',
-        rejectionReason: reason || 'Rejected by user',
+        rejectedBy: await callerLabel(sdk, ctx),
+        rejectionReason: reason || 'Rejected',
         updatedAt: now,
       };
       proposals[idx] = updated;
@@ -1309,8 +1312,8 @@ export function createPaperService(sdk, {
     if (args.action === 'deliver') return deliver(args);
     if (args.action === 'archive') return archive(args);
     if (args.action === 'list_proposals') return listProposals(args);
-    if (args.action === 'authorize_proposal') return authorizeProposal(args);
-    if (args.action === 'reject_proposal') return rejectProposal(args);
+    if (args.action === 'authorize_proposal') return authorizeProposal(args, ctx);
+    if (args.action === 'reject_proposal') return rejectProposal(args, ctx);
     throw fail('PAPER_INVALID_INPUT', `Unsupported math_paper action: ${args.action}`);
   }
 

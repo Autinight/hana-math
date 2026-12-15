@@ -13,7 +13,7 @@ description: Diagnose Hana Math project health and persistent worker blockers, p
 | --- | --- | --- |
 | `invalid_input` | 参数缺失、格式不符、短 ID 歧义（`ID_AMBIGUOUS`）或非法游标 | 根据 `error.message` / `error.details.candidates` 修正参数后重试，不要重复原错参 |
 | `recoverable_state` | 当前状态阻止操作（如历史证据不足、Goal 仍活跃、审核过期） | 参考 `error.recovery` 排查原因。只读查询不会解除阻塞，待阻塞消失后再用同一 `idempotencyKey` 重试原业务 |
-| `permission_denied` | 角色权限或会话绑定不匹配（如非创建者调用受限动作） | 向用户说明权限边界，切换到对应授权会话或引导用户在界面操作 |
+| `permission_denied` | 角色或任务归属不匹配（如普通助手直接调用 Main 的派工工具） | 按工具职责选择会话。普通项目管理不要求原建项会话 |
 | `user_decision_required` | 涉及数学决策或破坏性影响，必须由人拍板（如缺少规范证明、看板合并确认） | 停止自动写入，向用户展示 `error.details` 中的候选项或影响范围，等待明确指令 |
 | `internal_error` | Host、存储或 Core 异常（已脱敏，不含宿主私有路径） | 仅在 `retryable: true` 时有界重试；持续失败时运行只读 `doctor` 并汇报错误码 |
 

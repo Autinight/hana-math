@@ -1,4 +1,5 @@
 import path from 'node:path';
+import { authorKey, isAuthor } from './actors.mjs';
 import { hashRequestPayload, IDEMPOTENCY_KEY_RE } from '../idempotency-store.mjs';
 import { readSnapshot, writeSnapshot } from './storage.mjs';
 
@@ -13,9 +14,8 @@ function fail(code) {
 function requireInput(ok) { if (!ok) fail('INVALID_INPUT'); }
 function authorize(actor, projectId, write = false) {
   requireInput(project(projectId));
-  if (typeof actor?.agentId !== 'string' || !actor.agentId.trim()) fail('DENIED');
-  if (actor.role === 'director') return true;
-  if (actor.role !== 'main' || write) fail('DENIED');
+  if (isAuthor(actor)) return true;
+  if (actor?.role !== 'main' || write || typeof actor.agentId !== 'string' || !actor.agentId.trim()) fail('DENIED');
   if (actor.projectId !== projectId) fail('SOURCE_DENIED');
   return false;
 }
@@ -173,7 +173,7 @@ export function createHorizonReviews({ dataDir, proofRefinement }) {
   }
 
   async function list(actor, { projectId, offset = 0, limit = 20 }, guard) {
-    const director = authorize(actor, projectId);
+    const author = authorize(actor, projectId);
     requireInput(Number.isSafeInteger(offset) && offset >= 0 && offset <= 1000000
       && Number.isSafeInteger(limit) && limit >= 1 && limit <= 100);
     async function page(state) {
@@ -188,14 +188,14 @@ export function createHorizonReviews({ dataDir, proofRefinement }) {
       });
       return { projectId, items, total: rows.length, evidence: 'readable_snapshots_only', ...(state && { retained, unavailable }) };
     }
-    if (director) return transact(file, guard, page);
+    if (author) return transact(file, guard, page);
     const result = await page();
     await check(guard);
     return result;
   }
 
   async function read(actor, { projectId, reviewId }, guard) {
-    const director = authorize(actor, projectId);
+    const author = authorize(actor, projectId);
     requireInput(discovery(reviewId));
     async function detail(state) {
       const row = await get(projectId, reviewId, guard);
@@ -206,7 +206,7 @@ export function createHorizonReviews({ dataDir, proofRefinement }) {
       }
       return row;
     }
-    const result = director ? await transact(file, guard, detail) : await detail();
+    const result = author ? await transact(file, guard, detail) : await detail();
     if (!result) fail('UNAVAILABLE');
     return result;
   }
@@ -219,8 +219,8 @@ export function createHorizonReviews({ dataDir, proofRefinement }) {
     requireInput(typeof reason === 'string' && reason.trim() && reason.length <= 2048);
     requireInput(typeof idempotencyKey === 'string' && idempotencyKey.length <= 96 && IDEMPOTENCY_KEY_RE.test(idempotencyKey)
       && !Object.hasOwn(Object.prototype, idempotencyKey));
-    const { agentId } = actor;
-    const key = hashRequestPayload([agentId, idempotencyKey]);
+    const { role, agentId } = actor;
+    const key = hashRequestPayload(authorKey(actor, idempotencyKey));
     const request = { projectId, reviewId, contributionId, decision, reason, ...(inspirationId && { inspirationId }) };
     const hash = hashRequestPayload(request);
     const result = await transact(file, guard, async state => {
@@ -236,7 +236,7 @@ export function createHorizonReviews({ dataDir, proofRefinement }) {
         fail('CONTRIBUTION_CONFLICT');
       }
       state.receipts[key] = hash;
-      return progress.decisions[contributionId] ??= { ...request, agentId, decidedAt: new Date().toISOString() };
+      return progress.decisions[contributionId] ??= { ...request, role, agentId, decidedAt: new Date().toISOString() };
     });
     if (!result) fail('UNAVAILABLE');
     return result;

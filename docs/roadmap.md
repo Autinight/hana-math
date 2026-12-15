@@ -1,5 +1,7 @@
 # 路线图
 
+待评审：[双主体平权与 Main 交接](design/dual-principal-and-main-handoff.md)。拟先修复更换 Main 后无法恢复 Goal 的问题，再统一 Austin 与 Director 在 Hana Math 内的管理权限。
+
 当前开发基线：`hana-math v1.0.38`。Main 支持默认模式和钻研攻坚。创建者可在[项目中途切换研究模式](../packages/hana-math/README.md#切换研究模式)。30 分钟调度与 4 小时审计分别按当前策略执行。剪枝预览从单个或成组末端回溯，识别只读基座和共享前件，受阻时提供下游末端供复评。
 
 工作树修正：选定 Director 后直接跨项目查证并联系 Main。项目分工留在 Hana，设置页不收集项目名单，也不审批交接。建项和启动在原生对话中分别执行。

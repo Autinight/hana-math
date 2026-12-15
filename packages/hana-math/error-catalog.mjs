@@ -66,6 +66,17 @@ function safeDetails(cause) {
   return Object.keys(out).length > 0 ? out : null;
 }
 
+const goalRecovery = Object.freeze({
+  MAIN_CONTROL_WORKER_STOP_UNCONFIRMED: 'Check math_goal status and the original workerStopReconciliation targets. External operators can use math_project reconcile_runs in inspect mode on those runIds. Do not create a replacement Main to retry recovery.',
+  PROJECT_MAIN_HANDOFF_PENDING: 'Project already committed a new Main. Check math_goal status and use resume without newMain to finish that handoff.',
+  MAIN_CONTROL_SEND_UNSETTLED: 'Check math_goal status for the original wake request and Host receipt. Do not send another wake or replace Main while delivery is unresolved.',
+  MAIN_CONTROL_RECOVERY_NOT_READY: 'Inspect math_goal status and math_project doctor for the remaining recovery blockers before trying resume again.',
+  MAIN_CONTROL_BINDING_MISMATCH: 'The saved Main handoff does not match this Goal. Inspect math_project status and math_goal status before making changes.',
+  PROJECT_MAIN_REBIND_UNCONFIRMED: 'Main creation is unconfirmed. Check the current binding and candidate before requesting another replacement.',
+  PROJECT_RECOVERY_UNSETTLED: 'Project work or cleanup remains unsettled. Check status and doctor before resuming.',
+  PROJECT_RECOVERY_CHANGED: 'Project state changed during recovery. Read the current Goal and Main binding before continuing.',
+});
+
 /**
  * Look up structured error metadata (`category`, `retryable`, actionable `message`,
  * optional machine-readable `recovery`, and safe allowlisted `details`).
@@ -78,12 +89,27 @@ export function classifyToolError(code, { cause = null, args = null, toolName = 
   const paperId = safeId(args?.paperId);
   const proposalId = safeId(args?.proposalId);
   const details = safeDetails(cause);
+  if (Object.hasOwn(goalRecovery, code)) {
+    return {
+      category: 'recoverable_state', retryable: false, message: goalRecovery[code],
+      recovery: {
+        tool: toolName === 'math_goal_main' ? 'math_goal_main' : 'math_goal', action: 'status',
+        arguments: projectId ? { projectId } : {}, requiresUserApproval: false,
+      },
+    };
+  }
 
   switch (code) {
     // --- Recoverable State Errors (machine-readable recovery path) ---
     case 'PROJECT_HISTORY_UNCONFIRMED':
     case 'PROJECT_RUN_HISTORY_UNCONFIRMED':
-    case 'PROJECT_WORKER_UNSETTLED':
+    case 'PROJECT_RECOVERY_RUN_UNKNOWN':
+    case 'PROJECT_WORKER_UNSETTLED': {
+      const showRun = ['PROJECT_WORKER_UNSETTLED', 'PROJECT_RECOVERY_RUN_UNKNOWN'].includes(code);
+      const workerId = safeId(cause?.workerId), runId = safeId(cause?.runId);
+      const blocker = showRun
+        ? (/^worker-[1-7]$/.test(workerId) && /^run-[a-zA-Z0-9]/.test(runId) ? { workerId, runId } : null)
+        : details;
       return {
         category: 'recoverable_state',
         retryable: false,
@@ -96,8 +122,9 @@ export function classifyToolError(code, { cause = null, args = null, toolName = 
           arguments: { ...(projectId ? { projectId } : {}) },
           requiresUserApproval: false,
         },
-        ...(details && code !== 'PROJECT_WORKER_UNSETTLED' ? { details } : {}),
+        ...(blocker ? { details: blocker } : {}),
       };
+    }
     case 'MAIN_CONTROL_INACTIVE':
     case 'MAIN_CONTROL_WORK_DENIED':
       return {
@@ -334,7 +361,7 @@ export function classifyToolError(code, { cause = null, args = null, toolName = 
           tool: 'math_paper',
           action: 'role_status',
           arguments: {},
-          requiresUserApproval: true,
+          requiresUserApproval: false,
         },
         ...(details ? { details } : {}),
       };
@@ -343,7 +370,7 @@ export function classifyToolError(code, { cause = null, args = null, toolName = 
       return {
         category: 'user_decision_required',
         retryable: false,
-        message: 'Explicit user decision is required before continuing this workflow (e.g. select or extract a Proof Artifact).',
+        message: 'The user or Director must select the next step before continuing this workflow (e.g. select or extract a Proof Artifact).',
         ...(details ? { details } : {}),
       };
     case 'ID_AMBIGUOUS':
@@ -399,7 +426,7 @@ export function classifyToolError(code, { cause = null, args = null, toolName = 
       return {
         category: 'user_decision_required',
         retryable: false,
-        message: 'mode="supersede_goal" freezes the source project as read-only superseded and switches the active generation. Obtain explicit user confirmation and retry with confirmSupersede: true.',
+        message: 'mode="supersede_goal" freezes the source project as read-only superseded and switches the active generation. Retry with confirmSupersede: true only after an explicit decision by the user or Director.',
         recovery: {
           tool: 'fork_project_from_proof',
           action: 'supersede_goal',
@@ -409,7 +436,7 @@ export function classifyToolError(code, { cause = null, args = null, toolName = 
             mode: 'supersede_goal',
             confirmSupersede: true,
           },
-          requiresUserApproval: true,
+          requiresExplicitDecision: true,
         },
       };
     case 'REFINEMENT_MERGE_REQUIRES_USER_APPROVAL':
@@ -417,24 +444,24 @@ export function classifyToolError(code, { cause = null, args = null, toolName = 
       return {
         category: 'user_decision_required',
         retryable: false,
-        message: 'Publishing or promoting a refined Proof Artifact (merge_promote or save_alternative) requires explicit user confirmation in the Dashboard Review panel.',
+        message: 'After the user or Director decides, call decide_refinement_review with the exact reviewId, decision and confirm:true. Review submission alone does not publish a proof.',
         recovery: {
-          tool: 'dashboard_ui',
-          action: 'confirm_refinement_decision',
-          arguments: { ...(projectId ? { projectId } : {}), ...(taskId ? { taskId } : {}) },
-          requiresUserApproval: true,
+          tool: 'decide_refinement_review',
+          arguments: { ...(projectId ? { projectId } : {}), ...(taskId ? { taskId } : {}),
+            ...(safeId(args?.reviewId) ? { reviewId: args.reviewId } : {}) },
+          requiresExplicitDecision: true,
         },
       };
     case 'PAPER_PROPOSAL_AUTHORIZATION_REQUIRED':
       return {
         category: 'user_decision_required',
         retryable: false,
-        message: 'Authorizing a Paper Studio Refinement Proposal into a source-project refinement task requires explicit user authorization (authorized: true).',
+        message: 'Use authorized: true only after the user or Director decides to start a refinement task for this proposal.',
         recovery: {
           tool: 'math_paper',
           action: 'authorize_proposal',
           arguments: { ...(paperId ? { paperId } : {}), ...(proposalId ? { proposalId } : {}), authorized: true },
-          requiresUserApproval: true,
+          requiresExplicitDecision: true,
         },
       };
     case 'PROOF_TARGET_COVERAGE_INCOMPLETE':
@@ -461,14 +488,14 @@ export function classifyToolError(code, { cause = null, args = null, toolName = 
       return {
         category: 'user_decision_required',
         retryable: false,
-        message: 'Switching the Canonical or family Proof Artifact pointer requires explicit user confirmation. Retry with confirm: true once confirmed.',
+        message: 'Switching the Canonical or family Proof Artifact pointer requires an explicit decision by the user or Director. Retry with confirm: true once confirmed.',
         ...(details ? { details } : {}),
       };
     case 'REFINEMENT_DECISION_CONFIRMATION_REQUIRED':
       return {
         category: 'user_decision_required',
         retryable: false,
-        message: 'Finalizing a refinement review (merge_promote, save_alternative, or abandon) requires explicit user confirmation. Retry with confirm: true and the exact reviewId once confirmed.',
+        message: 'Finalizing a refinement review (merge_promote, save_alternative, or abandon) requires an explicit decision by the user or Director. Retry with confirm: true and the exact reviewId once confirmed.',
         ...(details ? { details } : {}),
       };
 

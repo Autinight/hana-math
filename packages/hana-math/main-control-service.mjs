@@ -71,6 +71,12 @@ function validateRecord(m, projectId) {
     && Number.isSafeInteger(m.due[kind].generation) && m.due[kind].generation > 0 && typeof m.due[kind].notified === 'boolean', 'MAIN_CONTROL_RECORD_INVALID');
   if (m.send !== null) check(object(m.send) && text(m.send.id) && Number.isSafeInteger(m.send.generation)
     && ['pending', 'accepted', 'rejected', 'unknown'].includes(m.send.state) && typeof m.send.late === 'boolean', 'MAIN_CONTROL_RECORD_INVALID');
+  if (Object.hasOwn(m, 'handoffWake')) {
+    const wake = m.handoffWake;
+    check(object(wake) && time(wake.generation) && wake.generation > 0 && wake.generation <= m.generation
+      && (['not-sent', 'not-required'].includes(wake.state) ? wake.sendId === null
+        : ['pending', 'accepted', 'rejected', 'unknown'].includes(wake.state) && text(wake.sendId)), 'MAIN_CONTROL_RECORD_INVALID');
+  }
   if (m.alarm !== null) check(object(m.alarm) && text(m.alarm.token) && (m.alarm.id === null || text(m.alarm.id)) && time(m.alarm.runAt)
     && Number.isSafeInteger(m.alarm.generation) && ['pending', 'confirmed', 'unknown'].includes(m.alarm.creation)
     && object(m.alarm.cleanup) && ['none', 'pending', 'confirmed', 'failed'].includes(m.alarm.cleanup.state)
@@ -86,7 +92,8 @@ function validateRecord(m, projectId) {
  * stopWorkers(ctx, {projectId, force}) -> {requested:true, cleanupPending:boolean}
  * captureWorkerStopScope({projectId}) -> {targets:[{workerId,runId,complete}]},
  * synchronous loaded-memory capture before the stop intent's first save.
- * observeWorkerStopScope({projectId, main, scope}) -> scalar target states,
+ * inspectMainHandoff({projectId, goalId, main}) -> read-only Project handoff summary
+ * observeWorkerStopScope({projectId, goalId, main, scope}) -> scalar target states,
  * synchronous loaded-memory observation only; neither callback receives ctx.
  * recoveryReadiness({projectId, main}) -> {ready:true}, readonly and ctx-free
  * deferHistoricalWork: index journal names at startup, load one project on demand,
@@ -97,7 +104,7 @@ function validateRecord(m, projectId) {
  */
 export async function createMainControlService(sdk, { authorize, getMainBinding, verifyCompletion, stopWorkers, recoveryReadiness,
   captureWorkerStopScope, observeWorkerStopScope, nextMonitorActivation, onDashboardTerminal, onStateChange, onComplete, getSubprojectSummary, getSubgoalSummary, getStartupKickoff, onStartupKickoffAccepted, acceptMainRebind, deferHistoricalWork = false,
-  getResearchMode, eventTiming = {},
+  getResearchMode, inspectMainHandoff, eventTiming = {},
   store = createContextStore(sdk.dataDir), clock = { now: () => Date.now(), setTimeout, clearTimeout } } = {}) {
   const urgentDebounceMs = Number.isInteger(eventTiming.urgentDebounceMs) && eventTiming.urgentDebounceMs >= 0 ? eventTiming.urgentDebounceMs : MAIN_EVENT_URGENT_DEBOUNCE_MS;
   const factDebounceMs = Number.isInteger(eventTiming.factDebounceMs) && eventTiming.factDebounceMs >= 0 ? eventTiming.factDebounceMs : MAIN_EVENT_FACT_DEBOUNCE_MS;
@@ -123,6 +130,11 @@ export async function createMainControlService(sdk, { authorize, getMainBinding,
     firstSend: true, consecutiveModelErrors: 0, alarm: meta.alarm ? { meta: meta.alarm, creating: false, cleaning: null, fired: false } : null,
     pendingEvents: [], eventSeq: 0, eventTimer: null, eventDueAt: null, lastEventSentAt: 0, eventWakeReady: false });
   function save(p) {
+    // Keep the first wake receipt when a later Beat replaces the latest send.
+    const { handoffWake: wake, send } = p.meta;
+    if (wake && send?.generation === wake.generation && (wake.state === 'not-sent' || wake.sendId === send.id)) {
+      wake.sendId = send.id; wake.state = send.acceptance === 'accepted' ? 'accepted' : send.state;
+    }
     p.meta.revision++; const packet = JSON.stringify(p.meta);
     check(Buffer.byteLength(packet) <= 64 * 1024, 'MAIN_CONTROL_RECORD_TOO_LARGE');
     const job = p.writes.catch(() => {}).then(async () => {
@@ -184,7 +196,7 @@ export async function createMainControlService(sdk, { authorize, getMainBinding,
     if (!current()) return unknown('WORKER_STOP_OBSERVATION_CHANGED');
     if (typeof observeWorkerStopScope !== 'function') return unknown('WORKER_STOP_OBSERVER_UNAVAILABLE');
     try {
-      const observation = observeWorkerStopScope({ projectId: p.meta.projectId, main: copy(main), scope,
+      const observation = observeWorkerStopScope({ projectId, goalId, main: copy(main), scope,
         ...(disposeCheck === true ? { disposeCheck: true } : {}) });
       if (observation && typeof observation.then === 'function') {
         Promise.resolve(observation).catch(() => {}); return unknown('WORKER_STOP_OBSERVER_ASYNC');
@@ -200,7 +212,15 @@ export async function createMainControlService(sdk, { authorize, getMainBinding,
   const visibleState = p => p.historical && ['active', 'stopping'].includes(p.meta.state) ? 'blocked' : p.meta.state;
   function view(p) {
     const reconciliation = workerStopReconciliation(p), state = visibleState(p);
-    return { managed: true, ...copy(p.meta), ...(p.historical ? { historicalDeferred: true, state } : {}),
+    const mainHandoff = inspectMainHandoff?.(p.meta);
+    const { handoffWake: wake, ...snapshot } = copy(p.meta);
+    if (mainHandoff?.state === 'committed') mainHandoff.wakeState = 'not-sent';
+    if (mainHandoff?.state === 'aligned' && wake) {
+      mainHandoff.wakeState = wake.state === 'not-sent' && p.sendJob ? 'pending' : wake.state;
+      mainHandoff.wakeGeneration = wake.generation;
+      mainHandoff.wakeSendId = wake.sendId;
+    }
+    return { managed: true, ...snapshot, ...(mainHandoff ? { mainHandoff } : {}), ...(p.historical ? { historicalDeferred: true, state } : {}),
       workerStopReconciliation: reconciliation, persistenceFailed: p.failed, sendInFlight: Boolean(p.sendJob),
       goalCleanupPending: state !== 'active' && (Boolean(p.sendJob) || p.meta.send?.state === 'unknown'
         || p.historical && p.meta.send?.state === 'pending' || Boolean(p.arming)
@@ -629,6 +649,10 @@ export async function createMainControlService(sdk, { authorize, getMainBinding,
     if (data.type === 'error') {
       const sending = p.meta.send;
       if (data.source !== 'session:send' || !sending?.invoked) return;
+      // Project can already have retired this subscription's Main while
+      // the paused Goal is still checking the replacement's readiness.
+      const transfer = inspectMainHandoff?.(p.meta);
+      if (transfer && transfer.sessionId !== p.meta.main.sessionId) return;
       sending.completionError = 'MAIN_CONTROL_SEND_COMPLETION_FAILED'; sending.state = 'unknown';
       sending.late = !active(p, sending.generation);
       if (sending.late) p.meta.lateDelivery = { id: sending.id, generation: sending.generation, state: 'unknown', at: now() };
@@ -698,6 +722,11 @@ export async function createMainControlService(sdk, { authorize, getMainBinding,
       check(typeof handle === 'function', 'MAIN_CONTROL_SUBSCRIPTION_INVALID'); p.subscription = handle;
       if (handle.ready) await bounded(handle.ready);
       if (disposed) await bounded(Promise.resolve().then(() => handle.disposeAsync ? handle.disposeAsync() : handle()));
+    }, error => {
+      // No handle was returned. A subsequent explicit resume can subscribe;
+      // a timeout of the outer wait alone does not release a pending request.
+      if (p.meta.handoffWake?.state === 'not-sent') p.subscriptionJob = null;
+      throw error;
     }));
     await bounded(p.subscriptionJob);
   }
@@ -803,13 +832,19 @@ export async function createMainControlService(sdk, { authorize, getMainBinding,
     finally { p.resumingHistorical = false; }
   }
   async function resumeGoal(p, args, ctx, { selfResume = false, parentAuthorized = false } = {}) {
-    assertResumable(p, { creatorOverride: true });
-    const historical = p.historical, generation = p.meta.generation;
+    const transfer = inspectMainHandoff?.(p.meta);
+    check(transfer?.state !== 'unconfirmed', 'PROJECT_MAIN_REBIND_UNCONFIRMED');
+    check(transfer?.state !== 'mismatch', 'MAIN_CONTROL_BINDING_MISMATCH');
+    check(!['pending', 'unknown'].includes(p.meta.handoffWake?.state), 'MAIN_CONTROL_SEND_UNSETTLED');
+    const resumeWake = transfer?.state === 'aligned' && ['not-sent', 'rejected'].includes(p.meta.handoffWake?.state);
+    const creatorOverride = !transfer;
+    assertResumable(p, { creatorOverride });
+    const historical = p.historical || resumeWake && p.recoveryReview, generation = p.meta.generation;
     const initialSendState = p.meta.send?.state;
     const guard = () => {
       check(p.meta.generation === generation && !p.failed, 'MAIN_CONTROL_STALE');
       check(!(p.meta.send?.state === 'unknown' && initialSendState !== 'unknown'), 'MAIN_CONTROL_SEND_UNSETTLED');
-      assertResumable(p, { creatorOverride: true });
+      assertResumable(p, { creatorOverride });
     };
     if (historical) {
       check(Number.isSafeInteger(generation + 1), 'MAIN_CONTROL_NOT_RESUMABLE');
@@ -828,9 +863,10 @@ export async function createMainControlService(sdk, { authorize, getMainBinding,
     const main = binding(mainBinding);
     // Only a committed ProjectService handoff may replace the stable session ID.
     const previous = p.meta.main;
-    const handoff = main.sessionId !== previous.sessionId && acceptMainRebind?.({ projectId: args.projectId, goalId: p.meta.goalId, previous, next: main });
+    const replace = main.sessionId !== previous.sessionId;
+    const handoff = (replace || resumeWake) && acceptMainRebind?.({ projectId: args.projectId, goalId: p.meta.goalId, previous, next: main, resumeWake });
     check(['agentId', 'cwd', 'kind'].every(k => main[k] === previous[k])
-      && (main.sessionId === previous.sessionId || typeof handoff === 'string' && handoff.length > 0), 'MAIN_CONTROL_BINDING_MISMATCH');
+      && (!(replace || resumeWake) || typeof handoff === 'string' && handoff.length > 0), 'MAIN_CONTROL_BINDING_MISMATCH');
     if (historical) {
       guard();
       const readiness = await bounded(Promise.resolve().then(() => recoveryReadiness({ projectId: args.projectId, main: copy(main), ...(selfResume ? { allowBusyMain: true } : {}) })), 60000);
@@ -859,12 +895,13 @@ export async function createMainControlService(sdk, { authorize, getMainBinding,
       p.historical = false;
     }
     if (handoff) {
-      p.startupPrefix = handoff;
+      p.startupPrefix = selfResume ? null : handoff;
+      p.meta.handoffWake = { generation: generation + 1, sendId: null, state: selfResume ? 'not-required' : 'not-sent' };
       p.meta.due.control ??= { at: now(), generation: generation + 1, notified: false };
     }
     p.meta.main = main;
     p.consecutiveModelErrors = 0;
-    if (p.meta.send?.state === 'unknown' && !p.sendJob) p.meta.send = null;
+    if (replace || p.meta.send?.state === 'unknown' && !p.sendJob) p.meta.send = null;
     if (p.meta.workerStop?.state === 'unknown') p.meta.workerStop = { state: 'not-requested', cleanupPending: null };
     delete p.meta.restartIntent; restartCandidates.delete(p); p.recoveryReview = Boolean(historical);
     p.restartGuard = historical && !selfResume ? generation + 1 : null;

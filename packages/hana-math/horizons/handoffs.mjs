@@ -4,6 +4,7 @@ import { hashRequestPayload as hash, IDEMPOTENCY_KEY_RE } from '../idempotency-s
 import { MAX_PROJECT_REFERENCES } from '../project-references.mjs';
 import { isProjectWorkerCount } from '../project-workers.mjs';
 import { evidencePolicy } from './evidence.mjs';
+import { authorIdentity, authorKey } from './actors.mjs';
 import { readSnapshot, writeSnapshot } from './storage.mjs';
 
 const writers = new Map();
@@ -25,12 +26,6 @@ function requireInput(ok) { if (!ok) fail('INVALID_INPUT'); }
 function fields(input, allowed) {
   requireInput(input && typeof input === 'object' && !Array.isArray(input)
     && Object.keys(input).every(k => allowed.includes(k)));
-}
-function director(actor) {
-  if (actor?.role !== 'director' || typeof actor.agentId !== 'string' || !actor.agentId.trim()
-      || !positive(actor.revision)) fail('DENIED');
-  const { role, agentId, revision } = actor;
-  return { role, agentId, revision };
 }
 async function check(guard) {
   try { if (await guard() !== false) return; }
@@ -216,8 +211,8 @@ export function createHorizonHandoffs({ dataDir, archive, projects, proofArtifac
   }
 
   async function run(rawActor, input, context, guard) {
-    const actor = director(rawActor);
-    if (typeof context?.sessionPath !== 'string' || !context.sessionPath.trim()) fail('DENIED');
+    const actor = authorIdentity(rawActor);
+    if (!actor || typeof context?.sessionPath !== 'string' || !context.sessionPath.trim()) fail('DENIED');
     const { action, handoffId } = input ?? {};
     requireInput(['prepare', 'execute', 'check', 'start'].includes(action));
     const proposal = action === 'prepare' ? parseDraft(input) : null;
@@ -225,7 +220,7 @@ export function createHorizonHandoffs({ dataDir, archive, projects, proofArtifac
       fields(input, ['action', 'handoffId']);
       requireInput(typeof handoffId === 'string' && /^handoff-[a-f0-9]{32}$/.test(handoffId));
     }
-    const key = proposal && hash([actor.agentId, input.idempotencyKey]);
+    const key = proposal && hash(authorKey(actor, input.idempotencyKey));
     const flight = ['execute', 'start'].includes(action) && `${file}:${handoffId}`;
     if (flight && flights.has(flight)) fail('IN_PROGRESS');
     if (flight) flights.add(flight);
@@ -257,6 +252,7 @@ export function createHorizonHandoffs({ dataDir, archive, projects, proofArtifac
           if (!prepared.has(row.state) && !(row.state === 'create_unconfirmed' && row.draft.mode === 'derive_new_goal')) {
             fail('CREATE_UNCONFIRMED');
           }
+          row.executedBy ??= actor;
           await dispatch(row, context, guard, save);
         }
         const actual = row.projectId && await reconcile(actor, row, context, guard, save);
@@ -265,6 +261,7 @@ export function createHorizonHandoffs({ dataDir, archive, projects, proofArtifac
           if (actual?.goalState !== 'unmanaged' || actual.startup?.state !== 'skipped') fail('PROJECT_NOT_IDLE');
           if (row.state === 'start_unconfirmed') fail('START_UNCONFIRMED');
           if (!startable.has(row.state)) fail('PROJECT_NOT_IDLE');
+          row.startedBy = actor;
           row.state = 'start_unconfirmed';
           await save();
           await check(guard);
@@ -281,7 +278,8 @@ export function createHorizonHandoffs({ dataDir, archive, projects, proofArtifac
   }
 
   async function links(rawActor, input) {
-    const actor = rawActor?.role === 'user' ? { role: 'user' } : director(rawActor);
+    const actor = rawActor?.role === 'user' ? { role: 'user' } : authorIdentity(rawActor);
+    if (!actor) fail('DENIED');
     fields(input, ['projectId', 'candidateGoalId']);
     const { projectId, candidateGoalId } = input;
     requireInput(Object.keys(input).length === 1 && (project(projectId) || candidate(candidateGoalId)));

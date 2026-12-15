@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import { types } from 'node:util';
+import { isAuthor } from './actors.mjs';
 
 const format = 'hana-math-horizons';
 const ids = { inspiration: 'inspirationId', aspiration: 'aspirationId', nomination: 'nominationId', candidate: 'candidateGoalId' };
@@ -46,9 +47,9 @@ function unique(value, test, max) {
   check(list(value, max).every(test) && new Set(value).size === value.length);
 }
 
-function attribution(row, role) {
+function attribution(row, nomination = false) {
   fields(row.actor, ['role', 'agentId']);
-  check(row.actor.role === role && token(row.actor.agentId));
+  check(token(row.actor.agentId) && (nomination ? row.actor.role === 'main' : isAuthor(row.actor)));
   check(typeof row.updatedAt === 'string' && Number.isFinite(Date.parse(row.updatedAt)) && new Date(row.updatedAt).toISOString() === row.updatedAt);
   check(text(row.body, 65536) && (row.source === undefined || text(row.source, 4096)));
 }
@@ -79,7 +80,7 @@ function annotations(record, expected) {
   let last = 0;
   for (const note of list(record.annotations)) {
     fields(note, ['annotationId', 'version', 'type', 'body', 'updatedAt', 'actor'], ['source', 'scope', 'claimIndexes']);
-    attribution(note, 'director');
+    attribution(note);
     const { annotationId, type, scope, claimIndexes } = note;
     check(recordId('annotation', annotationId) && !expected.has(annotationId));
     check(version(note.version) && note.version >= last && note.version <= record.versions.length);
@@ -173,7 +174,7 @@ function checkVersions(record, expected) {
       if (!index && !row.nominationId) check(row.reason === 'create');
       if (index && versions[index - 1].source) check(row.source);
     }
-    attribution(row, kind === 'nomination' && !index ? 'main' : 'director');
+    attribution(row, kind === 'nomination' && !index);
     check(row.version === index + 1 && text(row.reason, 2048) && typeof row.shared === 'boolean');
     check(assets.includes(kind) || !row.shared);
     expected.set(`${record[key]}:${row.version}`, receipt);
@@ -195,7 +196,8 @@ function checkSources(records, expected) {
         const decision = nomination.versions.at(-1);
         check(decision.status === (previous ? 'Merged' : 'Accepted'));
         check(decision.inspirationId === record.inspirationId && decision.inspirationVersion === row.version);
-        check(row.actor.agentId === decision.actor.agentId && row.reason === decision.reason && !row.shared && row.claims === undefined);
+        check(row.actor.role === decision.actor.role && row.actor.agentId === decision.actor.agentId);
+        check(row.reason === decision.reason && !row.shared && row.claims === undefined);
         check(row.source === (decision.source ?? previous?.source));
         if (!previous) check(record.originProjectId === nomination.originProjectId && record.reviewId === nomination.reviewId);
         projects.add(nomination.originProjectId);
@@ -288,8 +290,8 @@ function requireEntry(ok) {
 
 function byline(row) {
   requireEntry(version(row.version) && text(row.body, 65536) && (row.source === undefined || text(row.source, 4096)));
-  requireEntry(row.actor?.role === 'director' && token(row.actor.agentId) && typeof row.updatedAt === 'string' && Number.isFinite(Date.parse(row.updatedAt)));
-  return `${row.updatedAt} · Director ${row.actor.agentId}`;
+  requireEntry(isAuthor(row.actor) && token(row.actor.agentId) && typeof row.updatedAt === 'string' && Number.isFinite(Date.parse(row.updatedAt)));
+  return `${row.updatedAt} · ${row.actor.role === 'operator' ? 'Operator' : 'Director'} ${row.actor.agentId}`;
 }
 
 function proofLine(ref, historical) {

@@ -72,6 +72,7 @@ const KNOWN_BUILTIN_PROMPT_SHAS = Object.freeze({
       '756c4a45b6641a5a80fd550f083bd908e961b2f0eb8dd660c11ec8a60a971453',
       '047735de96460cfd1e40009b47a9a6623a81e88ecb83ec3b750f8727dab2211b',
       '3d2bfb165bff933723c826fe7f268ea2faa5f386519bcaddb3f032c6e202a8f6',
+      '3d58acd1c2309c6d4f65f5a839e3d5762b39f5b9687f1292a5db64641c229dce',
     ]),
   }),
   worker: Object.freeze({
@@ -275,7 +276,7 @@ function versionOf(value) {
   for (const key of ['mtimeMs', 'size', 'sha256', 'etag', 'sequence']) if (Object.hasOwn(value, key)) result[key] = value[key];
   return Object.keys(result).length ? result : null;
 }
-function decodeText(content) {
+export function resourceBytes(content) {
   let bytes;
   if (typeof content === 'string') bytes = Buffer.from(content, 'utf8');
   else if (content instanceof Uint8Array) bytes = Buffer.from(content);
@@ -283,6 +284,10 @@ function decodeText(content) {
   else if (content?.type === 'Buffer' && Array.isArray(content.data) && content.data.every((n) => Number.isInteger(n) && n >= 0 && n <= 255)) bytes = Buffer.from(content.data);
   else if (record(content) && Object.keys(content).every((key, i) => key === String(i)) && Object.values(content).every((n) => Number.isInteger(n) && n >= 0 && n <= 255)) bytes = Buffer.from(Object.values(content));
   else throw new Error('Unsupported ResourceIO content');
+  return bytes;
+}
+function decodeText(content) {
+  const bytes = resourceBytes(content);
   if (bytes.length > TEXT_LIMIT) fail('RESOURCE_TOO_LARGE', '人格文件超过 128 KiB，不能在此编辑。', 413);
   return new TextDecoder('utf-8', { fatal: true }).decode(bytes);
 }
@@ -599,15 +604,16 @@ export function createProfileService(sdk, { now = Date.now, maxRevisions = 128, 
     if (doc.exists ? !doc.version : doc.source !== 'template') fail('VERSION_UNAVAILABLE', '人格文件缺少版本或未确认来自宿主模板。', 409);
   }
   function preflight(base, latest, fields, imageChanged) {
-    if (base.agentId !== latest.agentId || base.instanceState !== latest.instanceState) conflict();
-    for (const field of fields) {
-      if (!equal(base[field], latest[field])) conflict();
-      if (FILES[field] && base.agentId !== null) {
-        if (!equal(base.docs[field], latest.docs[field])) conflict();
-        checkPersonaWrite(latest.docs[field]);
-      }
+    const changedFields = fields.filter(field => !equal(base[field], latest[field])
+      || (FILES[field] && base.agentId !== null && !equal(base.docs[field], latest.docs[field])));
+    if (base.agentId !== latest.agentId || base.instanceState !== latest.instanceState) changedFields.push('binding');
+    if (imageChanged && !equal([base.avatarUrl, base.avatarSource], [latest.avatarUrl, latest.avatarSource])) changedFields.push('avatar');
+    if (changedFields.length) {
+      const error = new ProfileError('CONFLICT', '要保存的字段或成员绑定已变更，请重新读取后比较。', 409);
+      error.details = { changedFields, currentRevision: issue(latest).revision };
+      throw error;
     }
-    if (imageChanged && !equal([base.avatarUrl, base.avatarSource], [latest.avatarUrl, latest.avatarSource])) conflict();
+    for (const field of fields) if (FILES[field] && base.agentId !== null) checkPersonaWrite(latest.docs[field]);
   }
   async function mutate(applied, operation, observe) {
     try { return await operation(); }
@@ -678,8 +684,14 @@ export function createProfileService(sdk, { now = Date.now, maxRevisions = 128, 
     }
     return binding.agent;
   }
-  async function save(kind, id, raw) {
+  async function save(kind, id, raw, { partial = false } = {}) {
     const key = target(kind, id);
+    if (partial) {
+      // Fill untouched fields from the opened revision, never from a newer concurrent edit.
+      const entry = revisions.get(raw?.revision);
+      if (kind !== 'role' || entry?.key !== key) conflict();
+      raw = { ...Object.fromEntries(FIELDS.map(field => [field, entry.data[field]])), ...raw };
+    }
     const input = validateInput(raw);
     return serial(key, async () => {
       const applied = [];

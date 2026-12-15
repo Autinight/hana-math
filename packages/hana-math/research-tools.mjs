@@ -344,7 +344,7 @@ function validate(name, input, projects = false) {
     }
     if (input.action === 'task_transition') {
       check(input.toStatus !== 'merged' && input.toStatus !== 'saved_alternative', 'REFINEMENT_MERGE_REQUIRES_USER_APPROVAL',
-        'Merging or saving an alternative Proof Artifact requires explicit user approval via the Review panel.');
+        'Use decide_refinement_review with the exact reviewId and confirm:true after a separate decision by the user or Director.');
       check(['draft', 'ready', 'running', 'paused', 'validating', 'review_ready', 'abandoned', 'blocked', 'failed'].includes(input.toStatus),
         'RESEARCH_TOOL_INVALID_INPUT');
     }
@@ -954,7 +954,7 @@ const PROJECT_ACTION_REGISTRY = defineActionTool({
     maxRounds: int(0, Number.MAX_SAFE_INTEGER),
     workers: workersSchema,
     workerLabels: workerLabelsSchema,
-    researchMode: { type: 'string', enum: ['default', 'focused'], description: 'Optional on create; required for set_research_mode in the original creator chat. default: explore routes; focused: concentrate on the best route.' },
+    researchMode: { type: 'string', enum: ['default', 'focused'], description: 'Optional on create; required for set_research_mode from any external assistant session. default: explore routes; focused: concentrate on the best route.' },
     startGoal: { type: 'boolean', description: 'create only (default true).' },
     referenceProjects: referenceProjectsSchema,
     referenceProjectIds: { ...referenceProjectIdsSchema, description: 'detach_reference only.' },
@@ -1078,7 +1078,7 @@ const refinementBudgetSchema = obj({
 });
 const PROOF_REFINEMENT_REGISTRY = defineActionTool({
   name: 'math_proof_refinement',
-  description: 'Proof Refinement on non-active projects: branch writes, imports, and worker dispatch are refiner-only (use start_refinement); creator has read-only queries, stop_worker, and resolve_error.',
+  description: 'Proof Refinement on non-active projects: branch writes, imports, and worker dispatch are refiner-only (use start_refinement); external assistants have read-only queries, stop_worker, and resolve_error.',
   sharedRequired: ['projectId'],
   properties: {
     projectId: idSchema,
@@ -1161,11 +1161,11 @@ const MAIN_GOAL_PERMISSION = { auto: 'allow',
 const PROJECT_MAIN_TOOLS = new Set(['math_assign', 'gm_add', 'gm_search', 'gm_recent', 'gm_get', 'fact_search', 'fact_get', 'fact_revoke', 'fact_prune', 'fact_unprune', 'fact_graph_map', 'graph_neighbors', 'fact_closure', 'fact_diff', 'fact_prune_preview', 'fact_frontier', 'fact_pruned_search', 'math_subgoal', 'math_subgoal_read', REFERENCE_READ_TOOL, EXPLORE_TOOL, 'search_arxiv_theorems']);
 const descriptions = {
   math_goal_main: 'Bound project main only. Control an already authorized Goal: status, resume, acknowledge, wait, continue_work, pause, stop, complete. Supply projectId (plus exact goalId/generation for acknowledge/wait/continue_work/complete). Resume reactivates a paused/stopped/blocked/parked Goal without refilling a capped budget. For persistent worker blockers, use math_project_main status or doctor. Acknowledge only completed substantive reviews; wait requires no pending reviews (event wakeups need no acknowledge). Pause halts main beats while workers continue; stop/complete stop workers (stop.force terminates immediately). Complete checks fact existence only.',
-  math_proof_refinement: 'Proof Refinement on non-active projects: branch writes, imports, and worker dispatch are refiner-only (use start_refinement); creator has read-only queries, stop_worker, and resolve_error.',
-  math_project_main: 'Bound Main: status, worker_models, start(workerId), stop, doctor, result. Optional: horizons_search(query,kind?) shared summaries; horizons_reviews(reviewId?) snapshots; horizons_nominate(body,idempotencyKey,source?,reviewId?,factIds?,correctsNominationId?); horizons_reply(requestId,body) to Director.',
-  math_goal: 'Manage project Goal (start: creator-only with authorized:true; resume/status/pause/stop: creator or bound main; newMain:true binds fresh Main). math_project create auto-starts Goal unless startGoal:false; start requires setup state="ready". maxAutomaticContinues (0=unlimited) counts reservations; deadline reviews do not. Acknowledge due reviews with exact goalId/generation/controlAt/auditAt; wait only with no pending review. Pause keeps workers running; stop/complete stop workers. complete checks fact existence only, not creator-only finalize.',
+  math_proof_refinement: 'Proof Refinement on non-active projects: branch writes, imports, and worker dispatch are refiner-only (use start_refinement); external assistants have read-only queries, stop_worker, and resolve_error.',
+  math_project_main: 'Bound Main: status, worker_models, start(workerId), stop, doctor, result. Optional: horizons_search(query,kind?) shared summaries; horizons_reviews(reviewId?) snapshots; horizons_nominate(body,idempotencyKey,source?,reviewId?,factIds?,correctsNominationId?); horizons_reply(requestId,body) to the requester.',
+  math_goal: 'Goal start: external assistant with authorized:true; resume/status/pause/stop: external assistant or bound main. newMain:true replaces Main. To finish a committed handoff use plain resume. math_project create auto-starts Goal unless startGoal:false; start requires setup state="ready". maxAutomaticContinues (0=unlimited) counts reservations; deadline reviews do not. Acknowledge due reviews with exact goalId/generation/controlAt/auditAt; wait only with no pending review. Pause keeps workers running; stop/complete stop workers. complete checks fact existence only, not operator finalize.',
   math_research: 'Run bounded research with saved roles (user authorization, <=900s, <=3 worker turns). status/result inspect without restarting; pending/finished does not prove the problem. stop terminates; setup_status/set_tool_mode read or save role mode.',
-  math_project: 'Manage projects. Main uses math_project_main + math_goal_main. Creator startup workflow: check math_context role_status & operator_read; create with roster in operatorProfile (auto-start unless startGoal:false); wait for state="ready". Do NOT call math_assign, math_project worker_models, or math_project start from the creator chat. Runs have no total timeout unless timeoutSeconds set; multi-worker start requires workerId. Stop at round boundary unless force:true. set_max_rounds is creator-only, as are set_research_mode(projectId,researchMode), configure_workers (expand 1..7, workerLabels), attach/detach_reference, dashboard_follow/dashboard_unfollow, dashboard_snapshot/overview, ipc_usage, verification_reads and finalize. summary is creator-only, as are summary_status, summary_result, and summary_stop. result: preview pages (same asOf; never mix observations) or factId for full proof. Runs auto-settle with evidence. Short IDs: list(query, fields:["projectId","title","state"], limit:5). Stopped workers: check math_goal status workerStopReconciliation.targets first. doctor reads loaded project/Goal/run/Core diagnostics. External operators: explicit repair only. recheck may remove schedules, abort sessions, fail tasks or clear recovery fences. reconcile_runs: read-only inspect or targeted apply with stopped-generation runIds. Do not abort active work or overwrite unresolved outcomes. Papers: math_paper.',
+  math_project: 'Manage projects from any external Hana assistant session. Main uses math_project_main + math_goal_main. Check math_context role_status & operator_read; create with operatorProfile (auto-start unless startGoal:false). Only Main may call math_assign, math_project worker_models, or math_project start. Runs have no total timeout unless timeoutSeconds set; multi-worker start requires workerId. Stop at round boundary unless force:true. External assistants: set_max_rounds, set_research_mode(projectId,researchMode), configure_workers (expand 1..7, workerLabels), attach/detach_reference, dashboard_follow/dashboard_unfollow, dashboard_snapshot/overview, ipc_usage, verification_reads and finalize. summary is for external assistants, as are summary_status, summary_result, and summary_stop. result: preview pages (same asOf; never mix observations) or factId for full proof. Short IDs: list(query, fields:["projectId","title","state"], limit:5). Stopped workers: check math_goal status workerStopReconciliation.targets first. doctor reads loaded project/Goal/run/Core diagnostics. External operators: explicit repair only. recheck may remove schedules, abort sessions, fail tasks or clear recovery fences. reconcile_runs: read-only inspect or targeted apply with stopped-generation runIds. Do not abort active work or overwrite unresolved outcomes. Papers: math_paper.',
   gm_add: 'Bound main and worker only. Publish a finding to shared global memory (claim + evidence). Verifiable kinds require non-empty evidence; define new symbols in glossary.',
   [WORKER_CONTEXT_TOOL]: 'Bound worker only. Read {section:"assignment"}, {section:"guidance"}, or {section:"glossary", symbol:"..."}.',
   gm_search: 'Bound main, refiner (read-only), and research worker only. BM25 search over shared global memory (compact summaries without evidence; call gm_get({id}) for full text). Excludes verification logs; hides verified/folded entries unless include_verified/include_folded is true.',
@@ -1197,7 +1197,7 @@ const descriptions = {
 const resumeSetupMessages = Object.freeze({
   PROJECT_RESUME_SETUP_ALREADY_ATTEMPTED: 'Setup recovery or kickoff was already attempted. No kickoff will be sent again.',
   PROJECT_RESUME_SETUP_NOT_ELIGIBLE: 'The recorded setup failure is not an isolated, pre-kickoff Main tool-selection failure.',
-  PROJECT_RESUME_SETUP_TASK_UNCONFIRMED: 'The original setup task and its cleanup could not be confirmed as failed and settled for this creator and project.',
+  PROJECT_RESUME_SETUP_TASK_UNCONFIRMED: 'Could not verify that the original setup task failed and its cleanup settled for this project.',
   PROJECT_RESUME_SETUP_MAIN_MISMATCH: 'The original Main session, workspace, saved role or model could not be verified.',
   PROJECT_RESUME_SETUP_MAIN_HISTORY_UNCONFIRMED: 'The Host did not confirm that the original Main has no prior messages.',
   PROJECT_RESUME_SETUP_MAIN_NOT_IDLE: 'The Host did not confirm that the original Main is idle.',
@@ -1259,7 +1259,7 @@ const factGetMessages = Object.freeze({
   MAIN_CONTROL_WORK_DENIED: 'Worker assignment/start is blocked because this project Goal is not in a workable state (e.g. blocked after an interruption/restart, stopping, or completed). Call math_goal_main({action:"status", projectId}) to inspect the Goal state; if blocked or parked after restart, call math_goal_main({action:"resume", projectId}) first (do not call continue_work on an inactive Goal).',
   MAIN_CONTROL_INACTIVE: 'This project Goal is not currently active (it may be blocked, paused, stopped, or parked after restart). Call math_goal_main({action:"status", projectId}) to inspect its state, and use math_goal_main({action:"resume", projectId}) to reactivate it (continue_work only applies to an already active Goal).',
   PROJECT_NOT_READY: 'The project or its workspace material is not ready (setup may still be running, or this is a pre-v1.0 legacy workspace incompatible with native v1.0+ execution — create a new project and optionally mount the old project read-only via referenceProjects).',
-  PROJECT_OWNER_DENIED: 'This action is creator-only (external operator chat). Bound project Main should use math_project_main, math_goal_main, math_subgoal, fact_graph_map, and gm_recent instead.',
+  PROJECT_OWNER_DENIED: 'This action requires an external Hana assistant session, not the original chat. Bound project Main should use math_project_main, math_goal_main, math_subgoal, fact_graph_map, and gm_recent instead.',
   HANDOFF_UNVERIFIED_FACTS: 'Handoff rejected: one or more cited fact_ids do not exist as active verified facts in this project. Submit proofs via fact_submit and wait for verifier acceptance first, or use status="blocked"/"needs_split".',
   HANDOFF_SUBMISSION_PENDING: 'Handoff rejected: a fact_submit candidate is still pending verification in this round. End your turn to receive verifier feedback before handing off.',
   PROJECT_MAIN_DENIED: 'This action requires the project’s bound Main session and its own matching projectId (omit projectId or pass the exact bound projectId).',
@@ -1762,7 +1762,7 @@ export async function registerMathResearch(sdk, researchService, projects, { pap
       const description = projects && name === 'math_assign'
         ? descriptions.math_assign + ' ' + WORKER_DISPLAY_TITLE_GUIDANCE
         : descriptions[name] + (name === 'math_research' ? ' Without factId, result returns preview-only pages (never mix different asOf); use factId for a complete proof.'
-          : name === 'math_project' ? ' resume_setup: retry failed pre-kickoff setup once in original chat. operator_read/operator_save: shared local preferences, no secrets.' : '');
+          : name === 'math_project' ? ' resume_setup: retry pre-kickoff setup once against the original setup task. operator_read/operator_save: shared local preferences, no secrets.' : '');
       const published = structuredClone(parameters);
       if (Object.hasOwn(actionSchemas, name)) {
         published.properties.action.description = ACTION_ARGUMENTS;

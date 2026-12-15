@@ -2,6 +2,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { readSnapshot, writeSnapshot } from './storage.mjs';
 import path from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
+import { isAuthor } from './actors.mjs';
 import { hashRequestPayload, IDEMPOTENCY_KEY_RE } from '../idempotency-store.mjs';
 
 const ids = {
@@ -33,7 +34,7 @@ function parseActor(actor) {
     if (actor.role === 'user') return { role: 'user' };
     const { role, agentId, projectId } = actor;
     if (token(agentId) && role === 'main' && token(projectId)) return { role, agentId, projectId };
-    if (token(agentId) && role === 'director') return { role, agentId };
+    if (token(agentId) && isAuthor(actor)) return { role, agentId };
   }
   fail('DENIED', 'Invalid archive actor.');
 }
@@ -109,8 +110,7 @@ function parseInput(actor, input, actions) {
   const { action } = input;
   requireInput(Object.hasOwn(input, 'action') && typeof action === 'string' && Object.hasOwn(actions, action), 'action');
   if (actions === writes) {
-    const role = action === 'nominate' ? 'main' : 'director';
-    if (actor.role !== role) fail('DENIED', 'Action not permitted.');
+    if (action === 'nominate' ? actor.role !== 'main' : !isAuthor(actor)) fail('DENIED', 'Action not permitted.');
   } else if (actor.role === 'main' && action !== 'search') fail('DENIED', 'Only search is permitted.');
   const fields = actions === writes ? [...actions[action], 'idempotencyKey'] : actions[action];
   const data = { action };

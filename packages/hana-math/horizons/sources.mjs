@@ -5,6 +5,7 @@ import { loadProofArtifactIndex, loadRefinementIndex, normalizeProjectLineage } 
 import { validateLineageRecord } from '../project-lineage-service.mjs';
 import { MAX_SUBPROJECT_DEPTH } from '../subproject-helpers.mjs';
 import { liveChannels } from '../ui/dashboard/live-protocol.mjs';
+import { isAuthor } from './actors.mjs';
 
 const MAX_FACTS = 128, MAX_REVIEWS = 32;
 const MiB = 1024 * 1024;
@@ -13,9 +14,6 @@ const project = id => typeof id === 'string' && /^project-[a-z0-9][a-z0-9-]{0,59
 const fact = id => typeof id === 'string' && /^[a-f0-9]{16}$/.test(id);
 function fail(code) { throw Object.assign(new Error(`HORIZONS_${code}`), { code: `HORIZONS_${code}` }); }
 function requireInput(ok) { if (!ok) fail('INVALID_INPUT'); }
-function requireDirector(actor) {
-  if (actor?.role !== 'director' || typeof actor.agentId !== 'string' || !actor.agentId.trim()) fail('DENIED');
-}
 async function check(guard) {
   try { if (await guard() !== false) return; } catch { /* Never forward a Host error. */ }
   fail('ACCESS_DENIED');
@@ -222,13 +220,13 @@ export function createHorizonSources({ dataDir }) {
   requireInput(typeof dataDir === 'string' && path.isAbsolute(dataDir));
   async function locate(actor, projectId) {
     requireInput(project(projectId));
-    if (actor?.role !== 'user') requireDirector(actor);
+    if (actor?.role !== 'user' && !isAuthor(actor)) fail('DENIED');
     try { return await location(reader(dataDir), projectId); }
     catch { return null; }
   }
 
   async function search(actor, input, guard) {
-    requireDirector(actor);
+    if (!isAuthor(actor)) fail('DENIED');
     const { query, projectIds, offset = 0, limit = 20 } = input ?? {};
     requireInput(typeof query === 'string' && query.trim() && query.length <= 256
       && Number.isSafeInteger(limit) && limit >= 1 && limit <= 100

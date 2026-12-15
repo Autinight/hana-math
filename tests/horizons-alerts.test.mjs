@@ -154,12 +154,18 @@ test('unavailability stays with the observing reader and binding, independent of
   set(direct, 'private-P');
   await observe(id);
   await observe(id, director);
+  const operator = { role: 'operator', agentId: 'session-' + 'a'.repeat(24) };
+  const other = { role: 'operator', agentId: 'session-' + 'b'.repeat(24) };
+  await observe(id, operator);
   set(direct, 'private-P', { status: 'source_unavailable', upstreamUnavailableFactIds: [dependency] });
   await observe(id, director);
+  await observe(id, operator);
   set(direct, 'private-P');
   await observe(id);
+  await observe(id, other);
   assert.equal((await alerts.list(director)).items[0].cause, 'upstream_unavailable');
-  for (const actor of [user, { ...director, revision: 5 }, { ...director, agentId: 'next' }]) {
+  assert.equal((await alerts.list(operator)).items[0].cause, 'upstream_unavailable');
+  for (const actor of [user, other, { ...director, revision: 5 }, { ...director, agentId: 'next' }]) {
     assert.deepEqual(await alerts.list(actor), empty);
   }
   set(direct, 'private-P', { status: 'source_unavailable' });

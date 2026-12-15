@@ -18,7 +18,14 @@ import { padStrictNullableFields, validateStrictJsonSchemaValue } from '../packa
 const projectId = 'project-fixture', reviewId = 'dr-000000000001', artifactId = 'pa-000000000001';
 const contentHash = 'd'.repeat(64);
 const assistant = id => ({ id, name: id, state: 'active', visibility: 'public', ownerPluginId: null, deletedAt: null });
-const agents = [assistant('math-a'), assistant('math-b')];
+const operator = Object.freeze({ role: 'operator', agentId: 'session-' + 'a'.repeat(24) });
+const other = Object.freeze({ role: 'operator', agentId: 'session-' + 'b'.repeat(24) });
+const agents = [assistant('math-a'), assistant('math-b'), assistant(operator.agentId)];
+async function authorizeOperator(context) {
+  if (context.sessionPath === '/fixture/math-a') return operator;
+  if (context.sessionPath === '/fixture/math-b') return other;
+  throw Object.assign(new Error('private session'), { code: 'PROJECT_OWNER_DENIED' });
+}
 const local = { appId: 'hana-math', agentId: null, document: null, principal: {
   kind: 'app', appId: 'hana-math', connectionKind: 'local', credentialKind: 'app_surface_session', credentialId: 'test-only' } };
 
@@ -33,7 +40,8 @@ async function setup(t, extra = {}) {
     routes: { register: async register => register({ get: (p, f) => endpoints.set(`GET ${p}`, f), post: (p, f) => endpoints.set(`POST ${p}`, f) }) } };
   const access = createHorizonAccess(sdk), archive = createHorizonArchive(sdk);
   const reviews = createHorizonReviews({ dataDir, proofRefinement: extra.proofRefinement });
-  const services = { ...extra, access, archive, reviews, sources: createHorizonSources({ dataDir }), alerts: createHorizonAlerts({ dataDir, archive }) };
+  const services = { ...extra, projects: { authorizeOperator, ...extra.projects }, access, archive, reviews,
+    sources: createHorizonSources({ dataDir }), alerts: createHorizonAlerts({ dataDir, archive }) };
   services.handoffs = createHorizonHandoffs({ ...services, dataDir, checkSources: (...args) => checkedSources(services, ...args) });
   await registerPanel(sdk, null, null, null, null, null, services);
   await registerHorizonTools(sdk, services);
@@ -56,13 +64,16 @@ async function setup(t, extra = {}) {
     assert.equal(out.details?.error?.code, expectCode, JSON.stringify(out.details));
     return out.details;
   };
-  return { route, endpoints, bind, call, tools, archive, switchAgent: id => { acting = id; } };
+  return { route, endpoints, bind, call, tools, archive, sdk, switchAgent: id => { acting = id; } };
 }
 
-test('unbound local reader, strict authoring, both link directions, version conflicts, rebind and revoke', async t => {
+test('ordinary assistants manage the same notes before and after Director rotation without impersonating the binding', async t => {
   const { call, tools, route, bind, switchAgent } = await setup(t);
   assert.deepEqual(await (await route('/horizons/api/search?kind=inspiration')).json(), { items: [], total: 0 });
+  assert.deepEqual(await call('', { action: 'search' }), { items: [], total: 0 });
+  switchAgent('internal');
   await call('', { action: 'search' }, 'HORIZONS_ACCESS_DENIED');
+  switchAgent('math-a');
   await bind(0, 'math-a');
   const body = '每坏一次，$\\Theta$ 要下降多少？';
   const first = { action: 'create', kind: 'inspiration', body, idempotencyKey: 'idea-1' };
@@ -90,11 +101,74 @@ test('unbound local reader, strict authoring, both link directions, version conf
   assert.equal(spoof.details.error.code, 'HORIZONS_INVALID_INPUT');
   await call('', { action: 'get', inspirationId, aspirationId }, 'HORIZONS_INVALID_INPUT');
   await bind(1, 'math-b');
-  await call('', { action: 'get', inspirationId }, 'HORIZONS_ACCESS_DENIED');
-  switchAgent('math-b'); assert.equal((await call('', { action: 'get', inspirationId })).history[0].body, body);
+  assert.deepEqual((await call('', { action: 'get', inspirationId })).actor, { role: 'director', agentId: 'math-a' });
+  const next = { ...edit, body: `${body}\n复查`, expectedVersion: 2 };
+  await call('_write', next);
+  switchAgent('math-b');
+  const current = await call('', { action: 'get', inspirationId });
+  assert.deepEqual(current.actor, operator);
+  assert.equal(current.history[0].body, body);
+  const stale = await call('_write', next, 'HORIZONS_VERSION_CONFLICT');
+  assert.deepEqual(stale.error.details, { currentVersion: 3, changedFields: ['body'] });
   await bind(2, null);
-  await call('_write', first, 'HORIZONS_ACCESS_DENIED');
+  await call('_write', { action: 'annotate', type: 'assessment', inspirationId, body: '继续追踪', expectedVersion: 3, idempotencyKey: 'note' });
+  assert.deepEqual((await call('', { action: 'get', inspirationId })).annotations[0].actor, other);
   assert.equal((await (await route('/horizons/api/search?kind=inspiration&offset=0&limit=30&query=坏')).json()).total, 1);
+});
+
+test('offline binding never blocks operator edits, mixed-author backup, restoration or Markdown', async t => {
+  const { call, bind, sdk, route, switchAgent } = await setup(t);
+  const first = { action: 'create', kind: 'inspiration', body: '选题', idempotencyKey: 'create' };
+  await bind(0, operator.agentId);
+  switchAgent(operator.agentId);
+  const original = await call('_write', first);
+  switchAgent('math-a');
+  sdk.storage.agent = () => { throw new Error('offline'); };
+  const next = await call('_write', first);
+  assert.notEqual(next.inspirationId, original.inspirationId);
+  assert.deepEqual(await call('_write', first), next);
+  const { inspirationId } = original;
+  await call('_write', { action: 'revise', inspirationId, expectedVersion: 1, body: '整理选题', reason: '补充', idempotencyKey: 'edit' });
+  await call('_write', { action: 'annotate', type: 'reasoning', body: '论证', inspirationId, expectedVersion: 2, idempotencyKey: 'note' });
+  const { markdown } = await (await route('/horizons/api/export?inspirationId=' + inspirationId)).json();
+  assert.ok(markdown.includes(`Director ${operator.agentId}`));
+  assert.equal(markdown.split(`Operator ${operator.agentId}`).length, 3);
+  const body = await (await route('/settings/horizons/backup')).json();
+  assert.doesNotMatch(JSON.stringify(body), /sessionPath|callToken|\/fixture\//);
+  const restored = await setup(t);
+  assert.equal((await restored.route('/settings/horizons/restore', { body })).status, 200);
+  assert.deepEqual(await restored.call('_write', first), next);
+  const row = await restored.call('', { action: 'get', inspirationId });
+  assert.deepEqual(row.actor, operator);
+  assert.deepEqual(row.annotations[0].actor, operator);
+  assert.deepEqual(row.history[0].actor, { role: 'director', agentId: operator.agentId });
+});
+
+test('an unavailable Director directory cannot grant a signature; operator changes before commit fail closed', async t => {
+  let drift = false;
+  const { sdk, call, bind, archive } = await setup(t, { projects: { async authorizeOperator() {
+    if (drift) return other;
+    drift = true;
+    return operator;
+  } } });
+  await bind(0, 'math-a');
+  sdk.agents.list = async () => { throw new Error('offline'); };
+  const input = { action: 'create', kind: 'aspiration', body: '猜想', idempotencyKey: 'test' };
+  await call('_write', input, 'HORIZONS_ACCESS_DENIED');
+  assert.equal((await archive.read({ role: 'user' }, { action: 'search' })).total, 0);
+  const { aspirationId } = await call('_write', input);
+  assert.deepEqual((await call('', { action: 'get', aspirationId })).actor, other);
+});
+
+test('a Director business failure is not retried under an operator identity', async t => {
+  let attempts = 0;
+  const { bind, call } = await setup(t, { proofArtifacts: { async factEvidence() {
+    attempts++;
+    throw Object.assign(new Error('private failure'), { code: 'HORIZONS_ACCESS_DENIED' });
+  } } });
+  await bind(0, 'math-a');
+  await call('_sources', { action: 'check_fact', projectId, factId: '0'.repeat(16) }, 'HORIZONS_ACCESS_DENIED');
+  assert.equal(attempts, 1);
 });
 
 test('binding alone lets the Director cite and recheck project evidence without a project list', async t => {
@@ -127,16 +201,18 @@ test('binding alone lets the Director cite and recheck project evidence without 
 
 test('strict schema allows independent and unsupported claims but never accepts half a pin', async t => {
   const factId = '0'.repeat(16), sha256 = '1'.repeat(64), statement = '三孔时成立。';
-  const { bind, call } = await setup(t, { proofArtifacts: { async factEvidence() {
+  const { call } = await setup(t, { proofArtifacts: { async factEvidence() {
     return { projectId, factId, sha256, statement, predecessors: [], pruned: false, currentValidity: { status: 'valid' },
       proofManifest: { closureFactIds: [factId], factDigests: { [factId]: sha256 } } };
   } } });
-  await bind(0, 'math-a');
   const input = { action: 'create', kind: 'inspiration', body: statement + '四孔时呢？', idempotencyKey: 'independent' };
   const claims = [{ statement, proofs: [{ projectId, factId }] }, { statement: '四孔时呢？', proofs: [] }];
   await call('_write', { ...input, claims: [{ statement, proofs: [{ projectId, factId, artifactId }] }] }, 'HORIZONS_INVALID_INPUT');
   const { inspirationId } = await call('_write', { ...input, claims });
   const row = await call('', { action: 'get', inspirationId });
+  assert.equal(row.remindersUnavailable, undefined);
+  assert.deepEqual(await call('', { action: 'alerts' }), { items: [], total: 0 });
+  assert.equal((await call('_sources', { action: 'search_sources', query: '三孔' })).evidence, 'lead_only_not_proof');
   assert.deepEqual(row.claims.map(c => c.status), ['verified', 'unverified']);
   const source = await call('_sources', { action: 'check_fact', projectId, factId });
   assert.equal(source.statement, statement);
@@ -144,7 +220,7 @@ test('strict schema allows independent and unsupported claims but never accepts 
   assert.equal(source.validity, 'valid');
 });
 
-test('Director can create and separately start in native conversation without a settings approval', async t => {
+for (const role of ['operator', 'director']) test(`${role} can create and start from a checked candidate without settings approval`, async t => {
   const destination = 'project-destination', taskId = 'fixture-setup', problem = '对一般边界分量数，合并树是否存在？';
   let created = 0, started = 0;
   const { bind, call, route, endpoints, switchAgent } = await setup(t, { projects: {
@@ -165,7 +241,7 @@ test('Director can create and separately start in native conversation without a 
       started++; return { projectId: destination, state: 'active' };
     },
   } });
-  await bind(0, 'math-a');
+  if (role === 'director') await bind(0, 'math-a');
   const { inspirationId } = await call('_write', { action: 'create', kind: 'inspiration', body: '分割高度', idempotencyKey: 'i' });
   const { candidateGoalId } = await call('_curate', { action: 'candidate', body: problem, reason: '研究一般情形',
     sourceInspirationIds: [inspirationId], idempotencyKey: 'q' });
@@ -179,11 +255,17 @@ test('Director can create and separately start in native conversation without a 
   assert.equal((await call('', { action: 'get', inspirationId })).handoffs[0].projectId, destination);
   assert.equal((await call('_handoff', { action: 'links', projectId: destination })).items[0].candidateGoalId, candidateGoalId);
   assert.equal(started, 0);
-  await bind(1, 'math-b');
+  await bind(role === 'director' ? 1 : 0, operator.agentId);
+  switchAgent(operator.agentId);
+  assert.notEqual((await call('_handoff', prepare)).handoffId, handoffId);
+  assert.equal((await call('_handoff', { action: 'check', handoffId })).projectId, destination);
+  switchAgent('internal');
   await call('_handoff', { action: 'start', handoffId }, 'HORIZONS_ACCESS_DENIED');
   assert.equal(started, 0);
-  switchAgent('math-b');
-  assert.equal((await call('_handoff', { action: 'check', handoffId })).projectId, destination);
+  if (role === 'operator') {
+    switchAgent('math-a');
+    assert.equal((await call('_handoff', prepare)).handoffId, handoffId);
+  } else switchAgent(operator.agentId);
   assert.equal((await call('_handoff', { action: 'start', handoffId })).state, 'started');
   assert.deepEqual([created, started], [1, 1]);
 });
@@ -261,10 +343,12 @@ test('restore into an empty archive keeps its current Director and never imports
   await destination.bind(0, 'math-b');
   assert.deepEqual(await (await destination.route(restore, { body })).json(), { ok: true, restored: 1, needsReview: 0 });
   assert.equal((await destination.route(restore, { body })).status, 409);
-  await destination.call('', { action: 'get', inspirationId }, 'HORIZONS_ACCESS_DENIED');
+  assert.deepEqual((await destination.call('', { action: 'get', inspirationId })).actor, { role: 'director', agentId: 'math-a' });
+  await destination.call('_write', { action: 'annotate', type: 'assessment', inspirationId, body: '核对', expectedVersion: 2, idempotencyKey: 'assessment' });
   destination.switchAgent('math-b');
   const restored = await destination.call('', { action: 'get', inspirationId });
   assert.equal(restored.body, '补正'); assert.equal(restored.history[0].body, '原文');
+  assert.deepEqual(restored.annotations[0].actor, operator);
 });
 
 test('restore rechecks the target workspace and never treats old verification as authority', async t => {
@@ -320,7 +404,7 @@ test('review snapshots cannot confer verification; pinned source validity is ref
       return { artifact: { projectId, artifactId, contentHash, currentValidity: { status: validity }, targetStatement: 'T', isCanonical: false, coversOriginalGoal: false } };
     } },
   });
-  await bind(0, 'math-a');
+  await bind(0, operator.agentId);
   assert.equal((await call('_sources', { action: 'list_reviews', projectId })).items[0].reviewId, reviewId);
   assert.equal((await call('_sources', { action: 'read_review', projectId, reviewId })).evidence, 'historical_snapshot_only');
   const { inspirationId } = await call('_write', { action: 'create', kind: 'inspiration', body: '观察', originProjectId: projectId, reviewId, idempotencyKey: 'review-origin' });
@@ -329,7 +413,11 @@ test('review snapshots cannot confer verification; pinned source validity is ref
     decision: 'recorded', inspirationId, reason: '保留这一步的方法', idempotencyKey: 'review-contribution' };
   const outcome = await call('_sources', decision);
   assert.equal(outcome.inspirationId, inspirationId);
+  assert.deepEqual([outcome.role, outcome.agentId], ['operator', operator.agentId]);
   assert.deepEqual(await call('_sources', decision), outcome);
+  switchAgent(operator.agentId);
+  await call('_sources', { ...decision, reason: '修改理由' }, 'HORIZONS_CONTRIBUTION_CONFLICT');
+  switchAgent('math-a');
   const proof = { action: 'check_artifact', projectId, artifactId, contentHash };
   assert.equal((await call('_sources', proof)).validity, 'valid');
   validity = 'source_unavailable'; assert.equal((await call('_sources', proof)).validity, 'source_unavailable');
@@ -337,9 +425,12 @@ test('review snapshots cannot confer verification; pinned source validity is ref
   const origin = await archive.write({ role: 'main', agentId: 'fixture', projectId }, { action: 'nominate', body: '用另一种方式取迹', idempotencyKey: 'nomination-1' });
   const incorporated = await call('_curate', { action: 'review', decision: 'Accepted', nominationId: origin.nominationId, expectedVersion: 1, reason: '换个角度', idempotencyKey: 'decision-1' });
   assert.notEqual(incorporated.inspirationId, inspirationId);
+  assert.deepEqual((await call('', { action: 'get', nominationId: origin.nominationId })).actor, operator);
+  assert.deepEqual((await call('', { action: 'get', inspirationId: incorporated.inspirationId })).actor, operator);
+  assert.equal((await archive.backup()).format, 'hana-math-horizons');
   await bind(1, 'math-b');
-  await call('_sources', proof, 'HORIZONS_ACCESS_DENIED');
-  assert.equal(reads, 3);
+  assert.equal((await call('_sources', proof)).validity, 'source_unavailable');
+  assert.equal(reads, 4);
   switchAgent('math-b');
   assert.equal((await call('', { action: 'search', kind: 'inspiration' })).total, 2);
   assert.equal((await call('', { action: 'get', inspirationId })).originProjectId, projectId);
