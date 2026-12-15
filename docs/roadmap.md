@@ -2,7 +2,9 @@
 
 待评审：[双主体平权与 Main 交接](design/dual-principal-and-main-handoff.md)。拟先修复更换 Main 后无法恢复 Goal 的问题，再统一 Austin 与 Director 在 Hana Math 内的管理权限。
 
-当前开发基线：`hana-math v1.0.44`。精炼按任务限制 Worker 并发，宿主确认接收启动消息后才报告 Refiner 已启动。定稿被取消时保留原目标。引文扫描区分 TeX 字面量和注释，独立尾段的拼写修正和纯文字致谢可复用引文审计。详见[复审记录](design/defensive-design-results.md)。
+当前开发基线：`hana-math v1.0.45`。精炼 Worker 启动回执迟到时仍执行停止。普通精炼用原幂等键重试时复用已创建的分支。明确的文末致谢及纯文字折行可复用引文审计；含义未确定的正文变化由 Citation 局部复核。详见[复审记录](design/defensive-design-results.md)。
+
+v1.0.44：精炼按任务限制 Worker 并发。宿主确认接收启动消息后才报告 Refiner 已启动。定稿被取消时保留原目标。引文扫描区分 TeX 字面量和注释。
 
 v1.0.43：短证明和公式可直接送审，长事实支持同版分段回读，核验报告区分错误、缺证与未决。论文按交付材料核查引文。主线运行时可准备精炼计划；Worker 可暂停接单，子项目累计上限改为提醒。历史恢复与大图读取的实测结果见[逐项验收记录](design/defensive-design-results.md)。
 
