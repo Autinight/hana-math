@@ -1,0 +1,866 @@
+import { createHash } from 'node:crypto';
+import { contextId } from '../context-service.mjs';
+import { MAX_TIMER_SECONDS, normalizeResearchWorkerPolicy } from '../worker-policy.mjs';
+import { verificationReadBudget } from '../verification-read-audit.mjs';
+import { resetManagedDashboardSlot, runtimeFailureInfo } from '../runtime/research-runtime.mjs';
+import { workerDisplayTitle } from '../worker-selection.mjs';
+import { projectWorkerModels, workerModelPage } from '../worker-model-options.mjs';
+import { runSettlementState } from '../worker-stop-reconciliation.mjs';
+import { MAX_PROJECT_WORKERS, PROJECT_WORKER_IDS, isProjectWorkerCount, isProjectWorkerId, isWorkerRoster, workerRoster, normalizeWorkerLabelsInput } from '../project-workers.mjs';
+import { normalizeIdempotencyKey } from '../idempotency-store.mjs';
+import { extractSnippet } from '../session-naming.mjs';
+import { readLocalSubgoalsSync, formatAssignSubgoalAdvisory } from '../subgoal-telemetry.mjs';
+import {
+  START_REJECTIONS, SUBGOAL_ID,
+  object, copy, failure, check, fields, text, json, code,
+  workersOf, assertNotSuperseded, workerRecordValid,
+  projectWorkerPolicy, coreUnsettled, jobUnsettled,
+  workerOf, workerFor, assertWorkerEnabled, hasRecord,
+} from './primitives.mjs';
+
+export function createProjectWorkerSlots({
+  sdk,
+  store,
+  contexts,
+  profiles,
+  research,
+  createCore,
+  idempotency,
+  bounded,
+  deferHistoricalWork,
+  projects,
+  freshProjects,
+  dashboardViewAdmissions,
+  get,
+  openForBusiness,
+  live,
+  ready,
+  coreGate,
+  save,
+  track,
+  view,
+  assignmentProjection,
+  authorize,
+  boundMain,
+  authorizeRecoveryActor,
+  queueCore,
+  nextMonitorActivation,
+  isClosing,
+  isDisposeComplete,
+  isDisposeScopeObservation,
+  getGoals,
+  publisher,
+  inspectMainHandoff,
+  admissionCanFollow,
+  dashboardFollowPermits,
+  lookupWorkspaceGrant,
+  renewFollowAfterStart,
+}) {
+  // Process-specific ownership. Restoring a Project journal never makes this
+  // instance the owner of its previous worker's run or stop version.
+  const workerRunsStartedHere = new WeakMap();
+  const workerStopVersion = new WeakMap();
+  const waitingForPublication = new WeakSet();
+  const monitorWorkerStarts = new WeakMap();
+
+  async function control(p, action, workerId = null) {
+    ready(p);
+    check(!p.recoveringSetup, 'PROJECT_CONTROL_BUSY');
+    if (workerId === null) {
+      check(!p.control, 'PROJECT_CONTROL_BUSY');
+      p.control = true;
+      try { return await action(); } finally { p.control = false; }
+    }
+    check(!p.controlWorkers.has(workerId), 'PROJECT_CONTROL_BUSY');
+    check(!p.control || p.controlWorkers.size > 0, 'PROJECT_CONTROL_BUSY');
+    p.controlWorkers.add(workerId);
+    p.control = true;
+    const previous = p.controlTail;
+    let release;
+    p.controlTail = new Promise(resolve => { release = resolve; });
+    try {
+      await previous;
+      ready(p);
+      return await action();
+    } finally {
+      p.controlWorkers.delete(workerId);
+      if (p.controlWorkers.size === 0 && !p.recoveringSetup) p.control = false;
+      release();
+    }
+  }
+
+  function jobStatus(p, worker, status, runId) {
+    check(status?.mode === 'project-worker' && status.projectId === p.meta.projectId && status.workerId === worker.workerId && status.runId === runId,
+      'PROJECT_WORKER_MISMATCH');
+    return copy(status);
+  }
+
+  async function refreshWorker(p, worker, stop = false, { force = worker.stopForce === true, guard, history = false } = {}) {
+    if (['pending', 'unknown'].includes(worker.start.state) && !worker.start.runId) return null;
+    const runId = worker.lastRun, projectId = p.meta.projectId;
+    if (!runId) return null;
+    if (history) {
+      const current = () => {
+        live(p);
+        check(worker.lastRun === runId && worker.start.runId === runId && worker.runs.includes(runId), 'PROJECT_WORKER_MISMATCH');
+      };
+      await bounded(research.prepareProjectWorkerHistory({ projectId, workerId: worker.workerId, runId }, current));
+      current();
+    }
+    const status = jobStatus(p, worker, await bounded(stop ? research.stopProjectWorker(projectId, runId, { force }) : research.projectWorkerStatus(projectId, runId)), runId);
+    guard?.();
+    check(worker.lastRun === runId, 'PROJECT_WORKER_MISMATCH');
+    worker.status = status;
+    delete worker.statusError;
+    if ((!history || worker.start.state === 'started') && !jobUnsettled(status)) worker.start.state = 'settled';
+    if (!history) await save(p);
+    return status;
+  }
+
+  function priorPublication(p, worker, ctx, assertAdmission) {
+    const prior = publisher?.waitForProject(p.meta.projectId);
+    if (!prior) return null;
+    // Wait only for this Project's existing background read. Never wait out an
+    // unrelated Core operation, blocked persistence, or historic unsettled record.
+    const active = p.coreBusy && dashboardViewAdmissions.get(p.coreSlot?.creatorAdmission)?.publication === true
+      ? p.core?.snapshot().current : null;
+    if (!active || p.coreBlocked || hasRecord(p.records, record => record.operationId !== active.operationId && coreUnsettled(record))) coreGate(p);
+    const stopVersion = workerStopVersion.get(worker);
+    let waiting = true;
+    const recheck = () => {
+      check(waiting, 'PROJECT_CONTROL_TIMEOUT');
+      assertAdmission(); ready(p);
+      check(workerStopVersion.get(worker) === stopVersion, 'PROJECT_WORKER_UNSETTLED');
+    };
+    waitingForPublication.add(p); // Existing captures can finish, new ones cannot join this wait.
+    return bounded(prior.then(async () => {
+      recheck(); await authorize(p, ctx, true, recheck, { readOnly: true }); recheck();
+    })).finally(() => { waiting = false; waitingForPublication.delete(p); });
+  }
+
+  async function withCoreControlGate(p, assertAdmission, action) {
+    let release;
+    const gate = new Promise(resolve => { release = resolve; });
+    const prev = p.controlCoreGate;
+    p.controlCoreGate = prev ? prev.then(() => gate) : gate;
+    try {
+      let spins = 0;
+      while (p.coreBusy && p.coreActiveJob && !p.coreBlocked && !p.detailsDeferred && spins < 8) {
+        spins++;
+        await bounded(p.coreActiveJob);
+        assertAdmission();
+        ready(p);
+      }
+      return await action();
+    } finally {
+      if (p.controlCoreGate === gate) p.controlCoreGate = null;
+      release();
+    }
+  }
+
+  function historicalRunRefs(p) {
+    return workersOf(p.meta).flatMap(w => w.runs.map(runId => ({ workerId: w.workerId, runId })));
+  }
+
+  async function prepareWorkerAdmission(p, guard) {
+    if (!deferHistoricalWork) return;
+    const fresh = freshProjects.has(p);
+    const checkScope = () => { live(p); guard(); check(projects.get(p.meta.projectId) === p, 'PROJECT_HISTORY_UNCONFIRMED'); return true; };
+    checkScope();
+    await research.confirmProjectAdmission(p.meta.projectId, historicalRunRefs(p), checkScope, { fresh });
+    checkScope();
+  }
+
+  function admitMainWorker(p, binding) {
+    const goals = getGoals();
+    // An idempotency write can finish after the authorizing Main has been replaced.
+    check(p.meta.main === binding && !p.rebindingMain, 'PROJECT_MAIN_DENIED');
+    return goals.admit(p.meta.projectId);
+  }
+
+  async function assign(args, ctx) {
+    const goals = getGoals();
+    fields(args, ['task', 'workerId', 'model', 'thinkingLevel', 'displayTitle', 'subgoalId', 'idempotencyKey'], ['task']); text(args.task); workerOf(args);
+    const idempotencyKey = normalizeIdempotencyKey(args.idempotencyKey);
+    const hasDisplayTitle = Object.hasOwn(args, 'displayTitle');
+    check(!hasDisplayTitle || typeof args.displayTitle === 'string', 'PROJECT_INVALID_INPUT');
+    const displayTitle = hasDisplayTitle ? workerDisplayTitle(args.displayTitle) : undefined;
+    const hasSubgoalId = Object.hasOwn(args, 'subgoalId');
+    check(!hasSubgoalId || args.subgoalId === null || (typeof args.subgoalId === 'string' && SUBGOAL_ID.test(args.subgoalId)), 'PROJECT_INVALID_INPUT');
+    const subgoalId = hasSubgoalId && typeof args.subgoalId === 'string' ? args.subgoalId : null;
+    const p = await boundMain(ctx), binding = p.meta.main; live(p); assertNotSuperseded(p); const worker = workerFor(p, args), workerId = worker.workerId, multi = workersOf(p.meta).length > 1;
+    if (deferHistoricalWork) { await goals.prepareProject(p.meta.projectId); live(p); }
+    const taskContent = args.task.endsWith('\n') ? args.task : args.task + '\n';
+    const taskSha = createHash('sha256').update(taskContent).digest('hex');
+    let admissionError;
+    return idempotency.execute({
+      scope: `project:assign:${p.meta.projectId}:${workerId}`,
+      key: idempotencyKey,
+      payload: { projectId: p.meta.projectId, workerId, taskSha, displayTitle: displayTitle ?? null, subgoalId, model: args.model ?? null, thinkingLevel: args.thinkingLevel ?? null },
+      reconcile: async () => {
+        // A refused TASK write cannot have committed, even if the old assignment has the same hash.
+        if (admissionError) return null;
+        if (worker.assignment?.state === 'assigned' && worker.assignment?.sha256 === taskSha) {
+          return {
+            assigned: true,
+            projectId: p.meta.projectId,
+            workerId,
+            sha256: taskSha,
+            dispatch: null,
+            subgoalId,
+            lastKnownRun: worker.lastRun ? { runId: worker.lastRun, observed: 'project-status-cache', selection: copy(worker.status?.selections?.worker ?? null) } : null,
+          };
+        }
+        return null;
+      },
+      run: async () => {
+        const ticket = admitMainWorker(p, binding);
+        const assertAdmission = () => {
+          try { assertWorkerEnabled(p, worker); return goals.assertAdmission(ticket); }
+          catch (error) { admissionError = error; throw error; }
+        };
+        return control(p, async () => {
+          assertAdmission();
+          const publication = priorPublication(p, worker, ctx, assertAdmission);
+          if (publication) await publication;
+          await withCoreControlGate(p, assertAdmission, async () => {
+            assertAdmission(); coreGate(p);
+            await prepareWorkerAdmission(p, assertAdmission); assertAdmission(); coreGate(p);
+          });
+          const requested = Object.fromEntries(['model', 'thinkingLevel'].filter(key => Object.hasOwn(args, key)).map(key => [key, args[key]]));
+          const explicit = Object.keys(requested).length > 0;
+          let dispatch;
+          if (explicit) {
+            check(typeof research.validateWorkerDispatch === 'function', 'DEPENDENCY_MISSING');
+            dispatch = await research.validateWorkerDispatch(requested); assertAdmission();
+          }
+          let subgoalTitle = null;
+          if (subgoalId !== null) {
+            let subgoalReply;
+            try {
+              subgoalReply = await queueCore(p, 'subgoal_get', { subgoalId }, ctx, true);
+            } catch (error) {
+              const core = error?.cause?.code === 'RESEARCH_RUNTIME_REJECTED' && error.cause.operation === 'subgoal_get' ? error.cause : error;
+              if (core?.code === 'RESEARCH_RUNTIME_REJECTED' && core.operation === 'subgoal_get' && core.coreError?.code === 'not_found') {
+                throw Object.assign(failure('SUBGOAL_NOT_FOUND'), { cause: error, runtime: error?.runtime || runtimeFailureInfo(core) });
+              }
+              throw error;
+            }
+            assertAdmission();
+            check(object(subgoalReply?.subgoal) && subgoalReply.subgoal.subgoalId === subgoalId && typeof subgoalReply.subgoal.status === 'string', 'PROJECT_CORE_INVALID_RESULT');
+            check(subgoalReply.subgoal.status === 'active', 'SUBGOAL_NOT_ACTIVE');
+            if (typeof subgoalReply.subgoal.title === 'string' && subgoalReply.subgoal.title.trim()) {
+              subgoalTitle = subgoalReply.subgoal.title.trim();
+            }
+          }
+          const content = args.task.endsWith('\n') ? args.task : args.task + '\n';
+          const sha256 = createHash('sha256').update(content).digest('hex');
+          const projectedHistory = assignmentProjection(p.meta.assignmentHistory);
+          check(p.meta.assignmentHistory === undefined || projectedHistory.available && projectedHistory.total < Number.MAX_SAFE_INTEGER, 'PROJECT_ASSIGNMENT_HISTORY_INVALID');
+          const priorAssignment = copy(worker.assignment);
+          worker.assignment = { state: 'pending', sha256 }; await save(p);
+          const priorHistory = p.meta.assignmentHistory;
+          try {
+            live(p); assertAdmission();
+            const receipt = await bounded(track(p, contexts.assignWorkerTask(
+              { projectId: p.meta.projectId, workerId, task: args.task, ...(subgoalId ? { subgoalId } : {}) },
+              { assertAdmission },
+            )));
+            check(receipt?.state === 'ready' && receipt.projectId === p.meta.projectId && receipt.workerId === workerId && receipt.sha256 === sha256
+              && receipt.taskFile === `context/projects/${p.meta.projectId}/workers/${workerId}/TASK.md`
+              && (!subgoalId || receipt.subgoalId === subgoalId), 'PROJECT_ASSIGNMENT_UNCONFIRMED');
+            const taskPreview = extractSnippet(args.task, 36) || undefined;
+            worker.assignment = {
+              state: 'assigned', sha256, taskFile: receipt.taskFile, ...(explicit ? { dispatch: copy(dispatch) } : {}),
+              ...(displayTitle !== undefined ? { displayTitle } : {}),
+              ...(taskPreview !== undefined ? { taskPreview } : {}),
+              ...(subgoalId ? { subgoalId } : {}),
+            };
+            const history = copy(priorHistory ? projectedHistory : { available: true, coverage: 'since-instrumentation', total: 0, omitted: 0, assignments: [] });
+            history.total++; history.assignments.push({ sha256, at: Date.now(), lastRun: worker.lastRun, ...(multi ? { workerId } : {}), ...(explicit ? { dispatch: copy(dispatch) } : {}), ...(subgoalId ? { subgoalId } : {}) });
+            if (history.assignments.length > 128) history.assignments.splice(0, history.assignments.length - 128);
+            history.omitted = history.total - history.assignments.length; p.meta.assignmentHistory = history;
+            await save(p);
+            let advisory;
+            if (!hasSubgoalId) {
+              const sharedDir = store.absolute(`context/projects/${p.meta.projectId}/shared`);
+              const activeSubgoalIds = readLocalSubgoalsSync(sharedDir)
+                .filter(sg => sg?.status === 'active' && typeof sg.subgoalId === 'string')
+                .map(sg => sg.subgoalId);
+              advisory = formatAssignSubgoalAdvisory({ activeSubgoalIds });
+            }
+            return {
+              assigned: true, projectId: p.meta.projectId, workerId, sha256, dispatch: explicit ? copy(dispatch) : null, subgoalId,
+              ...(subgoalTitle ? { subgoalTitle } : {}),
+              ...(advisory ? { advisory } : {}),
+              lastKnownRun: worker.lastRun ? { runId: worker.lastRun, observed: 'project-status-cache', selection: copy(worker.status?.selections?.worker ?? null) } : null,
+            };
+          } catch (error) {
+            if (priorHistory) {
+              p.meta.assignmentHistory = copy(priorHistory);
+              if (error !== admissionError) p.meta.assignmentHistory.recordingComplete = false;
+            } else delete p.meta.assignmentHistory;
+            if (error === admissionError) worker.assignment = priorAssignment;
+            else { worker.assignment.state = 'unknown'; worker.assignment.error = code(error); delete worker.assignment.displayTitle; delete worker.assignment.taskPreview; delete worker.assignment.subgoalId; }
+            await save(p).catch(() => {}); throw error;
+          }
+        }, workerId);
+      },
+    });
+  }
+
+  async function setMaxRounds(args, ctx) {
+    fields(args, ['projectId', 'maxRounds']);
+    check(Number.isSafeInteger(args.maxRounds) && args.maxRounds >= 0, 'PROJECT_INVALID_INPUT');
+    const p = get(args.projectId);
+    const guard = () => { live(p); check(get(args.projectId) === p, 'PROJECT_NOT_FOUND'); };
+    guard(); check(await authorize(p, ctx, false, guard, { readOnly: true }) === 'creator', 'PROJECT_OWNER_DENIED'); guard();
+    assertNotSuperseded(p);
+    const current = projectWorkerPolicy(p.meta);
+    check(current !== undefined, 'PROJECT_LEGACY_POLICY_IMMUTABLE');
+    const updated = normalizeResearchWorkerPolicy({ ...current, maxRounds: args.maxRounds });
+    const previous = p.meta.workerPolicy;
+    p.meta.workerPolicy = updated;
+    try { await save(p); }
+    catch (error) { p.meta.workerPolicy = previous; throw error; }
+    return {
+      projectId: p.meta.projectId, previousMaxRounds: current.maxRounds, workerPolicy: updated,
+      workerBridge: 'configured-research-rounds', appliesTo: 'subsequent-worker-starts',
+    };
+  }
+
+  async function configureWorkers(args, ctx) {
+    fields(args, ['projectId', 'workers', 'workerLabels', 'enabledWorkerIds'], ['projectId']);
+    const hasWorkers = Object.hasOwn(args, 'workers') && args.workers !== undefined && args.workers !== null;
+    const hasLabels = Object.hasOwn(args, 'workerLabels') && args.workerLabels !== undefined && args.workerLabels !== null;
+    const hasRoster = Object.hasOwn(args, 'enabledWorkerIds') && args.enabledWorkerIds != null;
+    check(hasWorkers || hasLabels || hasRoster, 'PROJECT_INVALID_INPUT');
+    if (hasWorkers) check(isProjectWorkerCount(args.workers), 'PROJECT_INVALID_INPUT');
+    const p = get(args.projectId);
+    const guard = () => { live(p); check(get(args.projectId) === p, 'PROJECT_NOT_FOUND'); };
+    guard(); check(await authorize(p, ctx, false, guard, { readOnly: true }) === 'creator', 'PROJECT_OWNER_DENIED'); guard();
+    assertNotSuperseded(p);
+    ready(p);
+    check(!p.recoveringSetup, 'PROJECT_CONTROL_BUSY');
+    const currentWorkers = workersOf(p.meta);
+    const previousCount = currentWorkers.length;
+    const targetCount = hasWorkers ? args.workers : previousCount;
+    check(targetCount >= previousCount && targetCount <= MAX_PROJECT_WORKERS, 'PROJECT_INVALID_INPUT');
+    if (hasRoster) check(isWorkerRoster(args.enabledWorkerIds, targetCount), 'PROJECT_INVALID_INPUT');
+    const enabled = hasRoster ? new Set(args.enabledWorkerIds) : null;
+    let labelMap = {};
+    if (hasLabels) {
+      try { labelMap = normalizeWorkerLabelsInput(args.workerLabels, targetCount); }
+      catch { throw failure('PROJECT_INVALID_INPUT'); }
+    }
+    const addedIds = targetCount > previousCount ? PROJECT_WORKER_IDS.slice(previousCount, targetCount) : [];
+    for (const workerId of addedIds) {
+      await bounded(contexts.prepareProjectWorkspace({ projectId: p.meta.projectId, role: 'worker', workerId }));
+      guard();
+    }
+    // Re-check current worker count after awaits in case another concurrent call mutated slots.
+    const latestWorkers = workersOf(p.meta);
+    check(latestWorkers.length === previousCount && !p.configuringWorkers, 'PROJECT_CONTROL_BUSY');
+    // Never replace a live worker object on rollback: a concurrent admission may still hold it.
+    const prevExtra = p.meta.extraWorkers;
+    const previous = latestWorkers.map(({ label, dispatchEnabled }) => ({ label, dispatchEnabled }));
+    const blank = workerId => ({ workerId, assignment: { state: 'unassigned' }, start: { state: 'idle' }, lastRun: null, runs: [], status: null });
+    if (addedIds.length > 0) {
+      const nextExtra = Array.isArray(p.meta.extraWorkers) ? [...p.meta.extraWorkers] : [];
+      for (const workerId of addedIds) nextExtra.push(blank(workerId));
+      p.meta.extraWorkers = nextExtra;
+    }
+    for (const w of workersOf(p.meta)) {
+      if (enabled) {
+        if (enabled.has(w.workerId)) delete w.dispatchEnabled;
+        else w.dispatchEnabled = false;
+      }
+      if (Object.hasOwn(labelMap, w.workerId)) {
+        if (labelMap[w.workerId] === null) delete w.label;
+        else w.label = labelMap[w.workerId];
+      }
+    }
+    p.configuringWorkers = true;
+    try { await save(p); }
+    catch (error) {
+      if (prevExtra === undefined) delete p.meta.extraWorkers;
+      else p.meta.extraWorkers = prevExtra;
+      latestWorkers.forEach((w, idx) => {
+        for (const [key, value] of Object.entries(previous[idx])) {
+          if (value === undefined) delete w[key];
+          else w[key] = value;
+        }
+      });
+      throw error;
+    } finally { p.configuringWorkers = false; }
+    live(p);
+    publisher?.notify(p.meta.projectId);
+    const finalWorkers = workersOf(p.meta);
+    return {
+      projectId: p.meta.projectId,
+      previousWorkerCount: previousCount,
+      workerCount: finalWorkers.length,
+      addedWorkers: addedIds,
+      ...workerRoster(finalWorkers),
+      workers: finalWorkers.map(w => ({ workerId: w.workerId, ...(w.label ? { label: w.label } : {}) })),
+    };
+  }
+
+  // Ordinary Goal worker launch. Preserves distinct timeout/late-receipt error semantics
+  // vs refinement run_worker (A3 reconciliation deferred to Phase 4-5).
+  async function start(args, ctx) {
+    const goals = getGoals();
+    fields(args, ['projectId', 'workerId', 'timeoutSeconds', 'model', 'thinkingLevel', 'idempotencyKey'], ['projectId']); workerOf(args);
+    const idempotencyKey = normalizeIdempotencyKey(args.idempotencyKey);
+    if (args.timeoutSeconds !== undefined) check(Number.isInteger(args.timeoutSeconds) && args.timeoutSeconds >= 60 && args.timeoutSeconds <= MAX_TIMER_SECONDS, 'INVALID_TIMEOUT');
+    const p = get(args.projectId), binding = p.meta.main; await authorize(p, ctx, true); live(p); assertNotSuperseded(p); const worker = workerFor(p, args);
+    if (deferHistoricalWork) { await goals.prepareProject(p.meta.projectId); live(p); }
+    return idempotency.execute({
+      scope: `project:start:${p.meta.projectId}:${worker.workerId}`,
+      key: idempotencyKey,
+      payload: {
+        projectId: p.meta.projectId,
+        workerId: worker.workerId,
+        assignmentSha: worker.assignment?.sha256 ?? null,
+        timeoutSeconds: args.timeoutSeconds ?? null,
+        model: args.model ?? null,
+        thinkingLevel: args.thinkingLevel ?? null,
+      },
+      metadata: {
+        priorRunIds: Array.isArray(worker.runs) ? [...worker.runs] : [],
+      },
+      reconcile: async (intent) => {
+        const ownership = object(worker.runOwnership) ? worker.runOwnership : {};
+        const ownedRunId = (Array.isArray(worker.runs) ? worker.runs : []).findLast((rid) => {
+          const meta = ownership[rid];
+          return meta && meta.kind === 'goal' && meta.idempotencyKey === intent.key;
+        }) ?? null;
+        if (!ownedRunId) return null;
+        try {
+          const runStatus = jobStatus(p, worker, await bounded(research.projectWorkerStatus(p.meta.projectId, ownedRunId)), ownedRunId);
+          return copy(runStatus);
+        } catch {
+          return { runId: ownedRunId, projectId: p.meta.projectId, workerId: worker.workerId, state: worker.status?.state || 'settled' };
+        }
+      },
+      run: async () => {
+        const ticket = admitMainWorker(p, binding); let admissionError;
+        const assertAdmission = () => { try { return goals.assertAdmission(ticket); } catch (error) { admissionError = error; throw error; } };
+        const assertDispatch = () => assertWorkerEnabled(p, worker);
+        return control(p, async () => {
+          assertAdmission(); assertDispatch();
+          const publication = priorPublication(p, worker, ctx, assertAdmission);
+          if (publication) await publication;
+          await withCoreControlGate(p, assertAdmission, async () => {
+            assertAdmission(); coreGate(p); check(worker.assignment.state === 'assigned', 'PROJECT_TASK_UNASSIGNED');
+            await prepareWorkerAdmission(p, assertAdmission); assertAdmission(); coreGate(p);
+          });
+          const displayTitle = workerDisplayTitle(worker.assignment.displayTitle);
+          const taskPreview = typeof worker.assignment.taskPreview === 'string' && worker.assignment.taskPreview.trim() ? worker.assignment.taskPreview.trim() : undefined;
+          const subgoalId = typeof worker.assignment.subgoalId === 'string' && SUBGOAL_ID.test(worker.assignment.subgoalId) ? worker.assignment.subgoalId : undefined;
+          const previous = await refreshWorker(p, worker); assertAdmission();
+          check(!['pending', 'unknown'].includes(worker.start.state) && (!previous || !jobUnsettled(previous)), 'PROJECT_WORKER_UNSETTLED');
+          const requested = { ...(worker.assignment.dispatch ?? {}), ...Object.fromEntries(['model', 'thinkingLevel'].filter(key => Object.hasOwn(args, key)).map(key => [key, args[key]])) };
+          let dispatch = {};
+          if (Object.keys(requested).length) {
+            check(typeof research.validateWorkerDispatch === 'function', 'DEPENDENCY_MISSING');
+            dispatch = await research.validateWorkerDispatch(requested); assertAdmission();
+          }
+          assertDispatch();
+          const priorStart = copy(worker.start), priorStopRequested = worker.stopRequested, priorStopForce = worker.stopForce;
+          const workerPolicy = projectWorkerPolicy(p.meta);
+          let backendRejection;
+          worker.stopRequested = false; worker.stopForce = false; worker.start = { state: 'pending', runId: null }; await save(p);
+          try {
+            live(p);
+            const job = track(p, Promise.resolve().then(async () => {
+              live(p);
+              try {
+                assertAdmission();
+                return await research.startWorkerRun(
+                  { projectId: p.meta.projectId, workerId: worker.workerId, ...dispatch, ...(workerPolicy ? { workerPolicy } : {}), ...(args.timeoutSeconds === undefined ? {} : { timeoutSeconds: args.timeoutSeconds }) },
+                  ctx,
+                  { assertAdmission, assertDispatch, ...(displayTitle !== undefined ? { displayTitle } : {}), ...(taskPreview !== undefined ? { taskPreview } : {}), ...(subgoalId !== undefined ? { subgoalId } : {}), ...(typeof worker.label === 'string' && worker.label ? { workerLabel: worker.label } : {}) },
+                );
+              }
+              catch (error) { backendRejection = error; throw error; }
+            }).then(async result => {
+              contextId(result?.runId); jobStatus(p, worker, result, result.runId);
+              workerRunsStartedHere.set(worker, result.runId);
+              worker.lastRun = result.runId; if (!worker.runs.includes(result.runId)) worker.runs.push(result.runId);
+              worker.runOwnership = object(worker.runOwnership) ? worker.runOwnership : {};
+              worker.runOwnership[result.runId] = { kind: 'goal', idempotencyKey: idempotencyKey || null };
+              worker.start.runId = result.runId; worker.status = copy(result); await save(p);
+              if (isClosing() || worker.stopRequested) return await refreshWorker(p, worker, true, isClosing() ? { force: true } : undefined);
+              return result;
+            }));
+            const result = await bounded(job); worker.start = { state: jobUnsettled(result) ? 'started' : 'settled', runId: result.runId }; await save(p);
+            if (!isClosing() && worker.start.runId === result.runId && admissionCanFollow(p, worker, result.runId)) {
+              const goal = goals.monitorLifecycle(p.meta.projectId);
+              if (goal === null) monitorWorkerStarts.set(worker, { runId: result.runId, order: nextMonitorActivation() });
+              // A main/worker admission can renew tracking on any project that was not explicitly unfollowed.
+              if ((goal === null || ['active', 'paused', 'stopped', 'completed'].includes(goal?.state)) && dashboardFollowPermits(p) && !lookupWorkspaceGrant(p)) {
+                await renewFollowAfterStart(p, worker, result.runId, goal?.state === 'active' ? goal.activation?.order ?? null : null);
+              }
+              if (goal === null) publisher?.notify(p.meta.projectId); // A very short run can settle before admission returns.
+            }
+            goals.clearWorkerEvents?.(p.meta.projectId, worker.workerId);
+            return copy(result);
+          } catch (error) {
+            if (error && typeof error === 'object' && !('runId' in error)
+              && (error === admissionError || error === backendRejection && (START_REJECTIONS.has(error.code) || research.isWorkerAdmissionRejection?.(error) === true))) {
+              worker.start = { ...priorStart, error: code(error) };
+              worker.stopRequested = worker.stopRequested || priorStopRequested || false;
+              worker.stopForce = worker.stopForce || priorStopForce || false;
+              await save(p);
+              if (worker.lastRun && (isClosing() || worker.stopRequested)) await refreshWorker(p, worker, true, isClosing() ? { force: true } : undefined).catch(() => {});
+              throw error;
+            }
+            if (typeof error.runId === 'string') { contextId(error.runId); worker.lastRun = error.runId; worker.start.runId = error.runId; if (!worker.runs.includes(error.runId)) worker.runs.push(error.runId); }
+            worker.start.state = 'unknown'; worker.start.error = code(error); await save(p).catch(() => {});
+            if (worker.start.runId && (isClosing() || worker.stopRequested)) await refreshWorker(p, worker, true, isClosing() ? { force: true } : undefined).catch(() => {});
+            throw error;
+          }
+        }, worker.workerId);
+      },
+    });
+  }
+
+  async function verificationReads(args, ctx) {
+    fields(args, ['projectId', 'runId', 'submissionId']);
+    const ids = Object.fromEntries(['projectId', 'runId', 'submissionId'].map(key => [key, contextId(args[key])]));
+    const p = get(ids.projectId), budget = verificationReadBudget();
+    const guard = () => { budget.guard(); openForBusiness(); check(get(ids.projectId) === p, 'PROJECT_NOT_FOUND'); };
+    await budget.step(() => authorize(p, ctx, false, guard, { readOnly: true }));
+    let workerId;
+    const membership = () => {
+      guard(); const all = workersOf(p.meta);
+      const owners = all.filter(w => w && Array.isArray(w.runs)).flatMap(w => w.runs.filter(id => id === ids.runId).map(() => w.workerId));
+      check(all.every(w => object(w) && isProjectWorkerId(w.workerId)) && owners.length === 1 && (workerId === undefined || workerId === owners[0]), 'PROJECT_WORKER_MISMATCH');
+      workerId = owners[0];
+    };
+    membership();
+    check(typeof research.projectVerificationReads === 'function', 'PROJECT_READ_AUDIT_UNAVAILABLE');
+    const recheck = async () => {
+      membership(); await authorize(p, ctx, false, membership, { readOnly: true }); membership();
+    };
+    // No status/refresh/result/Core/Goal or locator migration on this read-only route.
+    return research.projectVerificationReads({ ...ids, workerId }, { recheck, budget });
+  }
+
+  async function recheck(args, ctx) {
+    fields(args, ['projectId', 'workerId', 'runId']);
+    check([Object.prototype, null].includes(Object.getPrototypeOf(args)) && Reflect.ownKeys(args).length === 3
+      && ['projectId', 'workerId', 'runId'].every(key => Object.getOwnPropertyDescriptor(args, key)?.enumerable === true
+        && Object.hasOwn(Object.getOwnPropertyDescriptor(args, key), 'value')), 'PROJECT_INVALID_INPUT');
+    const ids = Object.fromEntries(['projectId', 'workerId', 'runId'].map(key => [key, contextId(args[key])]));
+    const p = get(ids.projectId), meta = p.meta, creator = meta.creator, main = meta.main;
+    const creatorId = creator?.sessionId, creatorPath = creator?.sessionPath, rejected = meta.creatorRejected, callerPath = ctx?.sessionPath;
+    const mainId = main?.sessionId, mainAgent = main?.agentId;
+    let worker, members;
+    const guard = () => {
+      openForBusiness();
+      check(projects.get(ids.projectId) === p && p.meta === meta && meta.projectId === ids.projectId
+        && meta.creator === creator && creator?.sessionId === creatorId && creator?.sessionPath === creatorPath
+        && meta.creatorRejected === rejected && meta.main === main && main?.sessionId === mainId && main?.agentId === mainAgent
+        && ctx?.sessionPath === callerPath, 'PROJECT_RECHECK_CHANGED');
+      if (!worker) return;
+      const all = workersOf(meta), owners = all.flatMap(w => Array.isArray(w?.runs) ? w.runs.filter(id => id === ids.runId).map(() => w) : []);
+      check((!Object.hasOwn(meta, 'extraWorkers') || Array.isArray(meta.extraWorkers)) && all.length === members.length && all.every((w, i) => w === members[i])
+        && all.every(w => workerRecordValid(w, w?.workerId) && isProjectWorkerId(w.workerId)
+          && w.runs.every(id => typeof id === 'string' && /^run-[a-z0-9][a-z0-9-]{0,59}$/.test(id)))
+        && new Set(all.map(w => w.workerId)).size === all.length && all.filter(w => w === worker).length === 1
+        && worker.workerId === ids.workerId && owners.length === 1 && owners[0] === worker, 'PROJECT_WORKER_MISMATCH');
+    };
+    // Authorization precedes any run/membership lookup. readOnly prevents locator
+    // migration only: creator, bound main, or parent main (for subprojects) may settle cleanup fences.
+    await authorizeRecoveryActor(p, ctx, guard); guard();
+    members = workersOf(meta); worker = members.find(w => w?.workerId === ids.workerId);
+    check(worker, 'PROJECT_WORKER_MISMATCH'); guard();
+    check(typeof research.projectWorkerRecheck === 'function', 'PROJECT_RECHECK_UNAVAILABLE');
+    return research.projectWorkerRecheck(ids, { guard });
+  }
+
+  async function reconcileRuns(args, ctx) {
+    fields(args, ['projectId', 'runIds', 'mode'], ['projectId', 'mode']);
+    const projectId = contextId(args.projectId);
+    check(args.mode === 'inspect' || args.mode === 'apply', 'PROJECT_INVALID_INPUT');
+    if (args.runIds !== undefined) {
+      check(Array.isArray(args.runIds) && args.runIds.length > 0 && args.runIds.length <= 64, 'PROJECT_INVALID_INPUT');
+      args.runIds.forEach(id => check(typeof id === 'string' && /^run-[a-z0-9][a-z0-9-]{0,59}$/.test(id), 'PROJECT_INVALID_INPUT'));
+      check(new Set(args.runIds).size === args.runIds.length, 'PROJECT_INVALID_INPUT');
+    }
+    const p = get(projectId), meta = p.meta, creator = meta.creator, main = meta.main;
+    const creatorId = creator?.sessionId, creatorPath = creator?.sessionPath, rejected = meta.creatorRejected, callerPath = ctx?.sessionPath;
+    const mainId = main?.sessionId, mainAgent = main?.agentId;
+    const guard = () => {
+      openForBusiness();
+      check(projects.get(projectId) === p && p.meta === meta && meta.projectId === projectId
+        && meta.creator === creator && creator?.sessionId === creatorId && creator?.sessionPath === creatorPath
+        && meta.creatorRejected === rejected && meta.main === main && main?.sessionId === mainId && main?.agentId === mainAgent
+        && ctx?.sessionPath === callerPath, 'PROJECT_RECONCILE_CHANGED');
+    };
+    await authorizeRecoveryActor(p, ctx, guard); guard();
+    const workers = workersOf(meta);
+    const ownerByRun = new Map();
+    for (const w of workers) {
+      const ids = new Set([...(Array.isArray(w.runs) ? w.runs : []), ...(w.lastRun ? [w.lastRun] : []), ...(w.start?.runId ? [w.start.runId] : [])]);
+      for (const runId of ids) {
+        check(!ownerByRun.has(runId) || ownerByRun.get(runId) === w, 'PROJECT_WORKER_MISMATCH');
+        ownerByRun.set(runId, w);
+      }
+    }
+    const targetRunIds = args.runIds !== undefined ? args.runIds : [...ownerByRun.keys()].sort();
+    const targets = targetRunIds.map(runId => {
+      const owner = ownerByRun.get(runId);
+      check(owner, 'PROJECT_WORKER_MISMATCH');
+      return { workerId: owner.workerId, runId };
+    });
+    if (targets.length === 0) return { projectId, mode: args.mode, projectUpdated: false, allSettled: true, runs: [] };
+    check(typeof research.projectWorkerReconcile === 'function', 'PROJECT_RECONCILE_UNAVAILABLE');
+    const outcome = await research.projectWorkerReconcile({ projectId, targets, mode: args.mode }, { guard });
+    guard();
+    let projectUpdated = false;
+    if (args.mode === 'apply') {
+      for (const row of outcome.runs) {
+        if (!row.settled || !row.view) continue;
+        const w = ownerByRun.get(row.runId);
+        if (!w) continue;
+        if (w.lastRun === row.runId || w.start?.runId === row.runId) {
+          const nextStatus = copy(row.view);
+          const statusChanged = json(w.status ?? null) !== json(nextStatus);
+          const startChanged = w.start?.runId === row.runId && w.start.state !== 'settled';
+          const statusErrorChanged = Object.hasOwn(w, 'statusError');
+          if (startChanged) w.start = { ...w.start, state: 'settled' };
+          if (statusChanged) w.status = nextStatus;
+          if (statusErrorChanged) delete w.statusError;
+          if (startChanged || statusChanged || statusErrorChanged) projectUpdated = true;
+        }
+      }
+      if (projectUpdated) {
+        await save(p);
+        resetManagedDashboardSlot(createCore, projectId);
+      }
+    }
+    return {
+      projectId, mode: args.mode, projectUpdated,
+      allSettled: outcome.runs.every(r => r.settled === true),
+      runs: outcome.runs.map(({ view: _view, ...rest }) => rest),
+    };
+  }
+
+  async function status(projectId, ctx) {
+    const p = projectId === undefined ? await boundMain(ctx, { readOnly: true }) : get(projectId);
+    if (isDisposeComplete()) {
+      // Preserve the closed service's authorized cleanup observation without
+      // admitting live work, refreshing runs, or changing ownership records.
+      await authorize(p, ctx, false, undefined, { readOnly: true, finalStatus: true });
+      return view(p);
+    }
+    await authorize(p, ctx); openForBusiness();
+    for (const worker of workersOf(p.meta)) {
+      const runId = worker.lastRun;
+      const history = deferHistoricalWork && workerRunsStartedHere.get(worker) !== runId;
+      try { await refreshWorker(p, worker, false, { guard: openForBusiness, history }); }
+      catch (error) { openForBusiness(); if (worker.lastRun === runId) worker.statusError = code(error); }
+      openForBusiness();
+    }
+    return view(p);
+  }
+
+  // Same all-worker set used by stop/complete; no Host reads or record writes.
+  function captureWorkerStopScope({ projectId }) {
+    const p = get(projectId), meta = p.meta, workers = workersOf(meta);
+    const stamp = () => json({ meta: p.meta, control: p.control, jobs: p.jobs.size, failed: p.persistenceFailed });
+    const before = stamp();
+    check(!isClosing() && p.meta.projectId === projectId && isProjectWorkerCount(workers.length)
+      && (!Object.hasOwn(p.meta, 'extraWorkers') || Array.isArray(p.meta.extraWorkers))
+      && workers.every((worker, i) => workerRecordValid(worker, PROJECT_WORKER_IDS[i])), 'PROJECT_STOP_SCOPE_INVALID');
+    const runId = value => typeof value === 'string' && /^run-[a-z0-9][a-z0-9-]{0,59}$/.test(value);
+    const allRuns = workers.flatMap(worker => worker.runs);
+    const refsKnown = allRuns.every(runId) && new Set(allRuns).size === allRuns.length;
+    const projectKnown = meta.state === 'ready' && meta.main?.state === 'ready' && meta.main.identityConfirmed === true;
+    const targets = workers.map(worker => {
+      const lastRun = runId(worker.lastRun) ? worker.lastRun : null, start = worker.start;
+      const references = worker.lastRun === null ? worker.runs.length === 0 && start.state === 'idle' && (start.runId === null || !Object.hasOwn(start, 'runId'))
+        : lastRun !== null && worker.runs.includes(lastRun) && start.runId === lastRun && ['started', 'settled'].includes(start.state);
+      return {
+        workerId: worker.workerId, runId: lastRun,
+        // Shared jobs also include unrelated Core reads, not just worker starts.
+        complete: projectKnown && refsKnown && references && !p.persistenceFailed && !p.control
+          && ['unassigned', 'assigned'].includes(worker.assignment.state),
+      };
+    });
+    check(get(projectId) === p && meta === p.meta && before === stamp(), 'PROJECT_STOP_SCOPE_CHANGED');
+    return { targets };
+  }
+
+  function observeWorkerStopScope({ projectId, goalId, main, scope, disposeCheck = false }) {
+    const p = get(projectId), meta = p.meta, binding = meta.main;
+    // The receipt owns the run IDs. Only a committed handoff can change the
+    // session used to guard this synchronous observation of those same IDs.
+    if (main.sessionId !== binding?.sessionId) {
+      check(inspectMainHandoff({ projectId, goalId, main })?.state === 'committed', 'WORKER_STOP_PROJECT_CHANGED');
+      main = { ...binding };
+    }
+    const stamp = () => json({ meta: p.meta, control: p.control, jobs: p.jobs.size, failed: p.persistenceFailed });
+    const before = stamp();
+    const guard = () => check((!isClosing() || isDisposeScopeObservation() && disposeCheck === true) && !p.persistenceFailed && get(projectId) === p && p.meta === meta && meta.projectId === projectId
+      && meta.main === binding && ['sessionId', 'sessionPath', 'agentId', 'cwd', 'kind'].every(key => binding?.[key] === main?.[key])
+      && before === stamp(), 'WORKER_STOP_PROJECT_CHANGED');
+    guard();
+    const workers = workersOf(meta), runId = value => typeof value === 'string' && /^run-[a-z0-9][a-z0-9-]{0,59}$/.test(value);
+    const allRuns = workers.flatMap(worker => Array.isArray(worker?.runs) ? worker.runs : []);
+    const refsValid = new Set(allRuns).size === allRuns.length && isProjectWorkerCount(workers.length) && meta.state === 'ready' && binding?.state === 'ready' && binding.identityConfirmed === true
+      && (!Object.hasOwn(meta, 'extraWorkers') || Array.isArray(meta.extraWorkers))
+      && workers.every((worker, i) => workerRecordValid(worker, PROJECT_WORKER_IDS[i]) && worker.runs.every(runId)
+        && new Set(worker.runs).size === worker.runs.length && (worker.lastRun === null || runId(worker.lastRun) && worker.runs.includes(worker.lastRun))
+        && ['idle', 'pending', 'unknown', 'started', 'settled'].includes(worker.start.state)
+        && (worker.start.runId === null || worker.start.state === 'idle' && !Object.hasOwn(worker.start, 'runId')
+          || runId(worker.start.runId) && worker.runs.includes(worker.start.runId))
+        && (!['started', 'settled'].includes(worker.start.state) || worker.start.runId !== null && worker.start.runId === worker.lastRun));
+    const targets = scope.targets.map(target => {
+      const row = (state, reason) => ({ workerId: target.workerId, runId: target.runId, state, reasons: reason ? [reason] : [] });
+      if (!refsValid) return row('unknown', 'WORKER_STOP_PROJECT_INVALID');
+      if (!target.complete) return row('unknown', 'WORKER_STOP_SCOPE_INCOMPLETE');
+      const worker = workers.find(w => w.workerId === target.workerId);
+      if (!worker) return row('unknown', 'WORKER_STOP_OWNER_MISMATCH');
+      if (target.runId === null) return row('settled'); // No run existed at capture; never substitute a later start.
+      if (workers.filter(w => w.runs.includes(target.runId)).length !== 1 || !worker.runs.includes(target.runId)) return row('unknown', 'WORKER_STOP_OWNER_MISMATCH');
+      try {
+        const status = research.projectWorkerDiagnostic(projectId, target.runId);
+        if (status && typeof status.then === 'function') { Promise.resolve(status).catch(() => {}); return row('unknown', 'WORKER_STOP_DIAGNOSTIC_ASYNC'); }
+        guard();
+        if (status?.projectId !== projectId || status?.runId !== target.runId || status?.workerId !== target.workerId || status?.mode !== 'project-worker') return row('unknown', 'WORKER_STOP_RUN_INVALID');
+        if (worker.start.runId === target.runId && ['pending', 'unknown'].includes(worker.start.state)) return row('unknown', 'WORKER_STOP_START_UNCONFIRMED');
+        const state = runSettlementState(status);
+        return row(state, state === 'unknown' ? 'WORKER_STOP_RUN_UNKNOWN' : state === 'pending' ? 'WORKER_STOP_RUN_PENDING' : null);
+      } catch { return row('unknown', 'WORKER_STOP_DIAGNOSTIC_FAILED'); }
+    });
+    guard(); return { projectId, targets };
+  }
+
+  async function deliverWorkerStop(p, worker, runId, version) {
+    const current = () => worker.start.runId === runId && worker.lastRun === runId && workerStopVersion.get(worker) === version;
+    if (!runId || !current() || (!isClosing() && !worker.stopRequested)) return;
+    try {
+      return await refreshWorker(p, worker, true, {
+        force: isClosing() || worker.stopForce === true,
+        guard: () => check(current(), 'PROJECT_WORKER_MISMATCH'),
+      });
+    } catch (error) {
+      if (current()) worker.statusError = code(error);
+      // A failed stop is not a failed launch; a newer force request may already have settled it.
+      if (worker.status?.runId === runId) return worker.status;
+    }
+  }
+
+  async function requestWorkerStops(p, targets, force) {
+    // Split delivery at publication of the run ID, before either side awaits persistence.
+    // A pending start owns its late receipt; lastRun may still be its predecessor.
+    const version = {}, known = [];
+    for (const worker of targets) {
+      workerStopVersion.set(worker, version);
+      worker.stopRequested = true;
+      worker.stopForce = worker.stopForce === true || force === true;
+      if (worker.start.runId) known.push([worker, worker.start.runId]);
+    }
+    try { await save(p); } catch (error) { for (const worker of targets) worker.statusError = code(error); }
+    for (const [worker, runId] of known) await deliverWorkerStop(p, worker, runId, version);
+  }
+
+  async function stop(args, ctx) {
+    fields(args, ['projectId', 'workerId', 'force'], ['projectId']); workerOf(args);
+    check(!Object.hasOwn(args, 'force') || typeof args.force === 'boolean', 'PROJECT_INVALID_INPUT');
+    const p = get(args.projectId); await authorize(p, ctx); openForBusiness();
+    check(!p.recoveringSetup, 'PROJECT_CONTROL_BUSY');
+    // Omitted workerId stops every worker (Danus `stop <project>`); Goal stop/complete rely on this.
+    const targets = args.workerId === undefined ? workersOf(p.meta) : [workerFor(p, args)];
+    await requestWorkerStops(p, targets, args.force);
+    return view(p);
+  }
+
+  async function stopWorkersInternal(projectId, force = false) {
+    const p = projects.get(projectId);
+    if (!p || isClosing() || p.persistenceFailed) return { requested: true, cleanupPending: false };
+    await requestWorkerStops(p, workersOf(p.meta), force);
+    const state = view(p), workers = state.workers;
+    return {
+      requested: workers.every(worker => worker.stopRequested === true),
+      cleanupPending: Boolean(state.persistenceFailed || state.coreUnsettled
+        || workers.some(worker => worker.statusError || ['pending', 'unknown'].includes(worker.start.state) || worker.lastRun && (!worker.status || jobUnsettled(worker.status)))),
+    };
+  }
+
+  async function workerModels(args, ctx) {
+    fields(args, ['projectId', 'offset', 'limit'], ['projectId']);
+    const projectId = contextId(args.projectId);
+    if (Object.hasOwn(args, 'offset')) check(Number.isSafeInteger(args.offset) && args.offset >= 0, 'PROJECT_INVALID_INPUT');
+    if (Object.hasOwn(args, 'limit')) check(Number.isInteger(args.limit) && args.limit >= 1 && args.limit <= 64, 'PROJECT_INVALID_INPUT');
+    const p = get(projectId), main = p.meta.main;
+    const keys = ['sessionId', 'sessionPath', 'agentId', 'cwd', 'kind', 'namespace', 'visibility', 'ownerPluginId', 'state', 'identityConfirmed'];
+    const captured = Object.fromEntries(keys.map(key => [key, main?.[key]]));
+    const guard = () => {
+      live(p); check(get(projectId) === p && p.meta.projectId === projectId, 'PROJECT_NOT_FOUND'); ready(p);
+      check(p.meta.main === main && keys.every(key => main?.[key] === captured[key]), 'PROJECT_MAIN_DENIED');
+    };
+    guard(); await bounded(authorize(p, ctx, true, guard, { readOnly: true })); guard();
+    const catalog = await bounded(sdk.models.listAvailable()); guard();
+    const saved = await bounded(profiles.getRoleModel('worker')); guard();
+    let capabilities = null;
+    if (typeof sdk.capabilities?.get === 'function') {
+      try { capabilities = await bounded(sdk.capabilities.get({})); } catch { capabilities = null; }
+    }
+    guard();
+    const options = projectWorkerModels(catalog, saved, capabilities);
+    await bounded(authorize(p, ctx, true, guard, { readOnly: true })); guard();
+    return { projectId, ...workerModelPage(options, args.offset, args.limit) };
+  }
+
+  async function isAnyWorkerBusy(p) {
+    if (p.coreBusy || hasRecord(p.records, coreUnsettled)) return true;
+    for (const w of workersOf(p.meta)) {
+      if (['pending', 'unknown'].includes(w.start?.state)) return true;
+      if (w.lastRun) {
+        let st = w.status;
+        if (!st || jobUnsettled(st) || w.start?.state === 'started') {
+          try {
+            st = await refreshWorker(p, w);
+          } catch {
+            return true;
+          }
+        }
+        if (!st || jobUnsettled(st)) return true;
+      }
+      if (!['idle', 'settled'].includes(w.start?.state)) return true;
+    }
+    return false;
+  }
+
+  return Object.freeze({
+    workerRunsStartedHere,
+    workerStopVersion,
+    waitingForPublication,
+    monitorWorkerStarts,
+    control,
+    jobStatus,
+    refreshWorker,
+    historicalRunRefs,
+    prepareWorkerAdmission,
+    assign,
+    setMaxRounds,
+    configureWorkers,
+    start,
+    verificationReads,
+    recheck,
+    reconcileRuns,
+    status,
+    captureWorkerStopScope,
+    observeWorkerStopScope,
+    deliverWorkerStop,
+    stop,
+    stopWorkersInternal,
+    workerModels,
+    isAnyWorkerBusy,
+  });
+}
