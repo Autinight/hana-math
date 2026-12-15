@@ -16,6 +16,19 @@ export function isProjectWorkerId(value) {
   return typeof value === 'string' && PROJECT_WORKER_IDS.includes(value);
 }
 
+export function isWorkerRoster(ids, count = MAX_PROJECT_WORKERS) {
+  const slots = PROJECT_WORKER_IDS.slice(0, count);
+  return Array.isArray(ids) && ids.length <= count && new Set(ids).size === ids.length
+    && Array.from(ids).every(id => slots.includes(id));
+}
+
+export const DISPATCH_PAUSED = 'New dispatch paused. Ask an external operator to re-enable workers via math_project configure_workers (enabledWorkerIds). Existing runs continue.';
+
+export function workerRoster(workers) {
+  const enabledWorkerIds = workers.filter(w => w.dispatchEnabled !== false).map(w => w.workerId);
+  return { enabledWorkerIds, ...(!enabledWorkerIds.length ? { dispatchHint: DISPATCH_PAUSED } : {}) };
+}
+
 /**
  * Normalize one human-readable worker label.
  * - null or empty/whitespace-only string => null (clears label)

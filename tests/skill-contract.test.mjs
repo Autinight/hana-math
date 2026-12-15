@@ -380,6 +380,12 @@ async function setupRealContractEnv(t) {
       return { projects: paged.items, total: paged.total, hasMore: paged.hasMore, nextCursor: paged.nextCursor };
     },
     status: async (pid) => ({ projectId: pid || projectId, title: 'Synthetic Skill Project', state: 'ready', researchMode: projectSummary.researchMode ?? 'default', goal: { state: 'completed' } }),
+    configureWorkers: async ({ projectId: pid, workers, enabledWorkerIds }) => {
+      assert.equal(pid, projectId);
+      assert.equal(workers, 7);
+      assert.deepEqual(enabledWorkerIds, ['worker-1', 'worker-4', 'worker-7']);
+      return { projectId, workerCount: workers, enabledWorkerIds };
+    },
     setResearchMode: async ({ projectId: pid, researchMode }) => {
       assert.equal(pid, projectId);
       assert.ok(['default', 'focused'].includes(researchMode));

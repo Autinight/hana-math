@@ -741,6 +741,8 @@ test('Phase 2 E2E (Blocker 1 + Blocker 2 + Major 1): real ProjectService + Resea
     claim: 'PRIVATE_BRANCH_NOTE_E2E',
   }, refinerCtx);
 
+  const mainTaskPath = path.join(f.dataDir, 'context', 'projects', projectId, 'workers', 'worker-1', 'TASK.md');
+  const mainTask = await fs.readFile(mainTaskPath, 'utf8');
   // 3. Launch REAL scoped Worker via ProjectService.refinement({ action: 'run_worker' }) as bound Refiner
   const launched = await f.projectSvc.refinement({
     action: 'run_worker',
@@ -752,11 +754,10 @@ test('Phase 2 E2E (Blocker 1 + Blocker 2 + Major 1): real ProjectService + Resea
   const capturedRunId = launched.run.runId;
   assert.equal(launched.originalGoalUntouched, true);
 
-  // Inspect actual generated Worker TASK.md on disk — must have ZERO undefined & exact L0/L1 fields!
-  const workerTaskMd = await fs.readFile(
-    path.join(f.dataDir, 'context', 'projects', projectId, 'workers', 'worker-1', 'TASK.md'),
-    'utf8',
-  );
+  // The run owns its L0/L1 brief. The reusable Main slot still owns its original assignment.
+  assert.equal(await fs.readFile(mainTaskPath, 'utf8'), mainTask);
+  const { workerTask: workerTaskMd } = JSON.parse(await fs.readFile(
+    path.join(f.dataDir, 'research', 'runs', capturedRunId, 'input.json'), 'utf8'));
   assert.doesNotMatch(workerTaskMd, /undefined/);
   assert.match(workerTaskMd, /Branch: Direct Geometry — Bypass Heavy Spectral Lemma\./);
   assert.match(workerTaskMd, /Preferred methods: pure-geometry\./);

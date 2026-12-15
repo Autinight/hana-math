@@ -361,6 +361,11 @@ async function integration(t, scenario) {
       const workspaceReceipt = JSON.parse(await fs.readFile(path.join(session.cwd, projectWorker ? 'project-workspace.json' : 'research-workspace.json'), 'utf8'));
       assert.equal(workspaceReceipt.state, 'ready');
       assert.equal(workspaceReceipt.files.find(file => file.path === 'TASK.md').sha256, sha(await fs.readFile(path.join(session.cwd, 'TASK.md'))));
+      if (longLookup) {
+        assert.match(prompt, /Scoped review of long facts/);
+        assert.deepEqual(good(await tool('math_worker_context', { section: 'assignment' }, ctx)),
+          { section: 'assignment', task: 'Scoped review of long facts' });
+      }
       if (lookup) {
         await workerLookupTurn(session, ctx); finalText = 'Completed lookup fixture observations';
       } else if (workerRounds === 1) {
@@ -664,7 +669,7 @@ async function integration(t, scenario) {
     queued = await scope.run({ kind: 'model-tool', context: origin }, () => service.startWorkerRun({ projectId, workerId, timeoutSeconds: 60,
       ...(lookup ? { workerPolicy: { maxRounds: 2, roundDelaySeconds: 0 } }
         : configured ? { workerPolicy: { maxRounds: 4, roundDelaySeconds: 0, ...((confirmedFailures || confirmedModelErrors) ? { maxConsecutiveFailures: 2 } : {}) } } : {}) }, origin,
-      longLookup ? { refinementScope: { branchId: 'branch-long', allowedFactIds: ['a1', 'b2', 'c3', 'd4'].map(s => s.repeat(8)) } } : {}));
+      longLookup ? { refinementTask: 'Scoped review of long facts', refinementScope: { branchId: 'branch-long', allowedFactIds: ['a1', 'b2', 'c3', 'd4'].map(s => s.repeat(8)) } } : {}));
   } else queued = good(await tool('math_research', { action: 'run', ...RESEARCH_INPUT, timeoutSeconds: 60 }));
   assert.equal(queued.state, 'queued'); assert.equal(calls.create.length, 0);
   const schedule = [...schedules.values()][0];

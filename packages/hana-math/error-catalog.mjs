@@ -5,6 +5,8 @@
 // - NEVER forwards raw Error.message from unknown/Host exceptions, stack traces, local paths, or credentials.
 // - Recovery arguments and diagnostic details are strictly allowlisted and regex-validated IDs/counts only.
 
+import { DISPATCH_PAUSED, isWorkerRoster } from './project-workers.mjs';
+
 export const ERROR_CATEGORIES = Object.freeze([
   'invalid_input',
   'recoverable_state',
@@ -116,6 +118,19 @@ export function classifyToolError(code, { cause = null, args = null, toolName = 
 
   switch (code) {
     // --- Recoverable State Errors (machine-readable recovery path) ---
+    case 'PROJECT_WORKER_REQUIRED':
+    case 'PROJECT_WORKER_DISABLED': {
+      const required = code === 'PROJECT_WORKER_REQUIRED';
+      const ids = cause?.enabledWorkerIds;
+      const enabledWorkerIds = isWorkerRoster(ids) ? [...ids] : null;
+      const hint = enabledWorkerIds === null ? 'Check enabledWorkerIds in project status.'
+        : enabledWorkerIds.length ? `Choose from enabledWorkerIds: ${enabledWorkerIds.join(', ')}.` : DISPATCH_PAUSED;
+      return {
+        category: required ? 'invalid_input' : 'recoverable_state', retryable: false,
+        message: (required ? 'Multiple slots require an explicit workerId. ' : 'This worker is disabled for new dispatch. ') + hint,
+        ...(enabledWorkerIds ? { details: { enabledWorkerIds } } : {}),
+      };
+    }
     case 'PROJECT_HISTORY_UNCONFIRMED':
     case 'PROJECT_RUN_HISTORY_UNCONFIRMED':
     case 'PROJECT_RECOVERY_RUN_UNKNOWN':

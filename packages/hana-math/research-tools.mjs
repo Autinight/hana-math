@@ -6,7 +6,7 @@ import { createContextStore } from './context-service.mjs';
 import { runtimeDiagnostics, runtimeRejectionInfo } from './runtime/research-runtime.mjs';
 import { retireDeliveredRead } from './runtime/settled-read-delivery.mjs';
 import { normalizeResearchWorkerPolicy, MAX_TIMER_SECONDS } from './worker-policy.mjs';
-import { DEFAULT_PROJECT_WORKERS, MIN_PROJECT_WORKERS, MAX_PROJECT_WORKERS, MAX_WORKER_LABEL_CHARS, PROJECT_WORKER_IDS, isProjectWorkerCount, isProjectWorkerId, normalizeWorkerLabelsInput } from './project-workers.mjs';
+import { DEFAULT_PROJECT_WORKERS, MIN_PROJECT_WORKERS, MAX_PROJECT_WORKERS, MAX_WORKER_LABEL_CHARS, PROJECT_WORKER_IDS, isProjectWorkerCount, isProjectWorkerId, isWorkerRoster, normalizeWorkerLabelsInput } from './project-workers.mjs';
 import { factPageOptions, validateFactPage, MODEL_TOOL_TEXT_BYTES, FACT_GET_CURSOR } from './fact-page.mjs';
 import { normalizeWorkerDispatch, WORKER_DISPLAY_TITLE_GUIDANCE } from './worker-selection.mjs';
 import { operatorFields, updateOperatorAnswers } from './operator-interview.mjs';
@@ -95,7 +95,7 @@ const explicitActionFields = new Set([
   'submissionId', 'paperId', 'reportId', 'referenceProjects', 'referenceProjectIds', 'dependsOnFactIds',
   'dependsOnSubgoalIds', 'extraSeedFactIds', 'cursor', 'offset', 'limit', 'query', 'fields', 'status', 'role', 'model',
   'force', 'authorized', 'newMain', 'startGoal', 'researchMode', 'restartAuthorization', 'mode', 'toolMode', 'timeoutSeconds',
-  'maxAutomaticContinues', 'controlAt', 'auditAt', 'operatorProfile', 'answers', 'workerPolicy', 'workerLabels',
+  'maxAutomaticContinues', 'controlAt', 'auditAt', 'operatorProfile', 'answers', 'workerPolicy', 'workerLabels', 'enabledWorkerIds',
 ]);
 function neutralActionField(key, value, schema) {
   if (value === null) return true;
@@ -104,7 +104,8 @@ function neutralActionField(key, value, schema) {
     || (Array.isArray(schema.type) && schema.type.includes(type))
     || schema.anyOf?.some(option => option.type === type || (Array.isArray(option.type) && option.type.includes(type)));
   if (value === '') return hasType('string');
-  if (Array.isArray(value)) return value.length === 0 && hasType('array');
+  // An empty dispatch roster explicitly pauses all slots; never ignore it on another action.
+  if (Array.isArray(value)) return key !== 'enabledWorkerIds' && value.length === 0 && hasType('array');
   // Empty authorization/policy objects are still explicit configuration attempts.
   return key !== 'restartAuthorization' && key !== 'workerPolicy' && plain(value)
     && Object.keys(value).length === 0 && hasType('object');
@@ -430,9 +431,12 @@ function validate(name, input, projects = false) {
       id(input.projectId);
       if (input.workers === null) delete input.workers;
       if (input.workerLabels === null) delete input.workerLabels;
-      check(Object.hasOwn(input, 'workers') || Object.hasOwn(input, 'workerLabels'),
-        'RESEARCH_TOOL_INVALID_INPUT', 'configure_workers requires workers (1..7, append-only) and/or workerLabels.');
+      if (input.enabledWorkerIds === null) delete input.enabledWorkerIds;
+      check(Object.hasOwn(input, 'workers') || Object.hasOwn(input, 'workerLabels') || Object.hasOwn(input, 'enabledWorkerIds'),
+        'RESEARCH_TOOL_INVALID_INPUT', 'configure_workers requires workers (1..7, append-only), workerLabels or enabledWorkerIds.');
       optional(input, 'workers', v => check(isProjectWorkerCount(v)));
+      optional(input, 'enabledWorkerIds', ids => check(isWorkerRoster(ids, input.workers),
+        'RESEARCH_TOOL_INVALID_INPUT', 'enabledWorkerIds must list distinct slot IDs (worker-1..N); [] pauses new dispatch.'));
       if (Object.hasOwn(input, 'workerLabels')) {
         try { normalizeWorkerLabelsInput(input.workerLabels, input.workers ?? MAX_PROJECT_WORKERS); }
         catch (cause) { failInput(cause?.message || 'Invalid workerLabels.'); }
@@ -972,6 +976,8 @@ const PROJECT_ACTION_REGISTRY = defineActionTool({
     maxRounds: int(0, Number.MAX_SAFE_INTEGER),
     workers: workersSchema,
     workerLabels: workerLabelsSchema,
+    enabledWorkerIds: { type: ['array', 'null'], maxItems: MAX_PROJECT_WORKERS, items: workerIdSchema,
+      description: 'configure_workers only. Replace the list for new assignments and starts with distinct slot IDs. [] pauses dispatch without stopping runs. Omit to preserve choices and enable added slots.' },
     researchMode: { type: 'string', enum: ['default', 'focused'], description: 'Optional on create; required for set_research_mode from any external assistant session. default: explore routes; focused: concentrate on the best route.' },
     startGoal: { type: 'boolean', description: 'create only (default true).' },
     referenceProjects: referenceProjectsSchema,
@@ -1004,7 +1010,7 @@ const PROJECT_ACTION_REGISTRY = defineActionTool({
     ipc_usage: { required: ['projectId'], sideEffects: false, example: { action: 'ipc_usage', projectId: 'project-1' } },
     set_max_rounds: { required: ['projectId', 'maxRounds'], sideEffects: true, example: { action: 'set_max_rounds', projectId: 'project-1', maxRounds: 8 } },
     set_research_mode: { required: ['projectId', 'researchMode'], sideEffects: true, example: { action: 'set_research_mode', projectId: 'project-1', researchMode: 'focused' } },
-    configure_workers: { required: ['projectId'], optional: ['workers', 'workerLabels'], sideEffects: true, example: { action: 'configure_workers', projectId: 'project-1', workers: 2 } },
+    configure_workers: { required: ['projectId'], optional: ['workers', 'workerLabels', 'enabledWorkerIds'], sideEffects: true, example: { action: 'configure_workers', projectId: 'project-1', workers: 2, enabledWorkerIds: ['worker-1'] } },
     attach_reference: { required: ['projectId', 'referenceProjects'], sideEffects: true, example: { action: 'attach_reference', projectId: 'project-1', referenceProjects: [{ projectId: 'project-ref' }] } },
     detach_reference: { required: ['projectId', 'referenceProjectIds'], sideEffects: true, example: { action: 'detach_reference', projectId: 'project-1', referenceProjectIds: ['project-ref'] } },
     create: { required: ['problem'], optional: ['title', 'operatorProfile', 'workerPolicy', 'workers', 'workerLabels', 'researchMode', 'startGoal', 'referenceProjects'], sideEffects: true, example: { action: 'create', problem: 'Prove theorem statement.' } },
@@ -1185,10 +1191,10 @@ const PROJECT_MAIN_TOOLS = new Set(['math_assign', 'gm_add', 'gm_search', 'gm_re
 const descriptions = {
   math_goal_main: 'Bound project main only. Control an already authorized Goal: status, resume, acknowledge, wait, continue_work, pause, stop, complete. Supply projectId (plus exact goalId/generation for acknowledge/wait/continue_work/complete). Resume reactivates a paused/stopped/blocked/parked Goal without refilling a capped budget. For persistent worker blockers, use math_project_main status or doctor. Acknowledge only completed substantive reviews; wait requires no pending reviews (event wakeups need no acknowledge). Pause halts main beats while workers continue; stop/complete stop workers (stop.force terminates immediately). Complete checks fact existence only.',
   math_proof_refinement: PROOF_REFINEMENT_REGISTRY.description,
-  math_project_main: 'Bound Main: status, worker_models, start(workerId), stop, doctor, result. Horizons: horizons_search(query,kind?) shared summaries; horizons_reviews(offset?,limit? or reviewId); horizons_nominate(body,idempotencyKey,source?,reviewId?,factIds?,correctsNominationId?); horizons_reply(requestId,body).',
+  math_project_main: 'Bound Main: status (see enabledWorkerIds), worker_models, start(workerId), stop, doctor, result. Horizons: horizons_search(query,kind?) shared summaries; horizons_reviews(offset?,limit? or reviewId); horizons_nominate(body,idempotencyKey,source?,reviewId?,factIds?,correctsNominationId?); horizons_reply(requestId,body).',
   math_goal: 'Goal start: external assistant with authorized:true; resume/status/pause/stop: external assistant or bound main. newMain:true replaces Main. To finish a committed handoff use plain resume. math_project create auto-starts Goal unless startGoal:false; start requires setup state="ready". maxAutomaticContinues (0=unlimited) counts reservations; deadline reviews do not. Acknowledge due reviews with exact goalId/generation/controlAt/auditAt; wait only with no pending review. Pause keeps workers running; stop/complete stop workers. complete checks fact existence only, not operator finalize.',
   math_research: 'Run bounded research with saved roles (user authorization, <=900s, <=3 worker turns). status/result inspect without restarting; pending/finished does not prove the problem. stop terminates; setup_status/set_tool_mode read or save role mode.',
-  math_project: 'Manage projects from any external Hana assistant session. Main: math_project_main + math_goal_main. Check role_status & operator_read. create(operatorProfile) starts unless startGoal:false. Only Main may call math_assign, math_project worker_models, or math_project start. No timeoutSeconds: no total timeout; multi-worker start requires workerId. Stop at round boundary unless force:true. External assistants: set_max_rounds, set_research_mode(projectId,researchMode), configure_workers (expand 1..7, workerLabels), attach/detach_reference, dashboard_follow/dashboard_unfollow (local Σ across restarts, not Preview), dashboard_snapshot/overview, ipc_usage, verification_reads and finalize. summary is for external assistants, as are summary_status, summary_result, and summary_stop. result: preview pages (same asOf; never mix observations) or factId for full proof. Short IDs: list(query,limit:5). Stopped workers: check math_goal status workerStopReconciliation.targets first. doctor reads loaded project/Goal/run/Core diagnostics. External operators: explicit repair only. recheck may remove schedules, abort sessions, fail tasks or clear recovery fences. reconcile_runs: inspect or apply to stopped-generation runIds only. Do not abort active work or overwrite unresolved outcomes.',
+  math_project: 'Manage projects from any external Hana assistant session. Main: math_project_main + math_goal_main. Check role_status & operator_read. create(operatorProfile) starts unless startGoal:false. Only Main may call math_assign, math_project worker_models, or math_project start. No timeoutSeconds: no total timeout; multi-worker start requires workerId. Stop at round boundary unless force:true. External assistants: set_max_rounds, set_research_mode(projectId,researchMode), configure_workers (expand 1..7, workerLabels, enabledWorkerIds), attach/detach_reference, dashboard_follow/dashboard_unfollow (local Σ across restarts, not Preview), dashboard_snapshot/overview, ipc_usage, verification_reads and finalize. summary is for external assistants, as are summary_status, summary_result, and summary_stop. result: preview pages (same asOf; never mix observations) or factId for full proof. Short IDs: list(query,limit:5). Stopped workers: check math_goal status workerStopReconciliation.targets first. doctor reads loaded project/Goal/run/Core diagnostics. External operators: explicit repair only. recheck may remove schedules, abort sessions, fail tasks or clear recovery fences. reconcile_runs: inspect or apply to stopped-generation runIds only. Do not abort active work or overwrite unresolved outcomes.',
   gm_add: 'Bound main and worker only. Publish a finding to shared global memory (claim + evidence). Verifiable kinds require non-empty evidence; define new symbols in glossary.',
   [WORKER_CONTEXT_TOOL]: 'Bound worker only. Read {section:"assignment"}, {section:"guidance"}, or {section:"glossary", symbol:"..."}.',
   gm_search: 'Bound main, refiner (read-only), and research worker only. BM25 search over shared global memory (compact summaries without evidence; call gm_get({id}) for full text). Excludes verification logs; hides verified/folded entries unless include_verified/include_folded is true.',
@@ -1288,8 +1294,7 @@ const factGetMessages = Object.freeze({
   PROJECT_MAIN_DENIED: 'This action requires the project’s bound Main session and its own matching projectId (omit projectId or pass the exact bound projectId).',
   HORIZONS_NOMINATION_UNCONFIRMED: 'Nomination not confirmed. Continue research without waiting for review. Retry only with the same key and content.',
   HORIZONS_DIALOGUE_DENIED: 'Request unavailable to this Main. Do not forward the reply to another project or session.',
-  PROJECT_WORKER_REQUIRED: 'This project has multiple workers; specify workerId explicitly (e.g. "worker-1").',
-  PROJECT_WORKER_DENIED: 'That workerId does not exist in this project.',
+  PROJECT_WORKER_DENIED: 'That workerId does not exist in this project. See status for slots and enabledWorkerIds.',
   PROJECT_CONTROL_BUSY: 'Another project control operation is currently in progress for this project/worker; retry after it completes.',
   PROJECT_CORE_UNSETTLED: 'A prior Core operation is still pending. Check project status or run doctor if the blocker persists.',
   PROJECT_DOCTOR_CHANGED: 'Project state changed concurrently while doctor was reading; retry doctor alone after in-flight calls settle.',

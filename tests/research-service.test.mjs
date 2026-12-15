@@ -1776,8 +1776,14 @@ test('logical worker executes fresh jobs on one assigned workspace without priva
   };
   const completed = [];
   for (let n = 0; n < 2; n++) {
-    const job = await f.service.startWorkerRun({ projectId, workerId, timeoutSeconds: 60 }, origin); await f.dispatch();
+    let enabled = true, checks = 0;
+    const job = await f.service.startWorkerRun({ projectId, workerId, timeoutSeconds: 60 }, origin, {
+      assertDispatch() { checks++; assert.equal(enabled, true); },
+    });
+    enabled = false; // A queued run may still submit, verify and settle after its slot leaves the roster.
+    await f.dispatch();
     const status = await f.waitIdle(job.runId); assert.equal(status.state, 'finished', JSON.stringify(status.error));
+    assert.equal(checks, 1);
     assert.equal(status.mode, 'project-worker'); assert.equal(status.theoremEstablished, false); assert.equal(status.summaryFile, null);
     assert.deepEqual(Object.keys(status.selections).sort(), ['verifier', 'worker']); assert.deepEqual(status.verifiedFactIds, [fid]);
     const meta = await f.store.readJson(`research/runs/${job.runId}/run.json`);

@@ -162,6 +162,7 @@ export async function fixture(t, behavior = {}) {
       assert.equal(worker.start.state, 'pending');
       behavior.onAdmission?.();
       if (behavior.admissionGate) await behavior.admissionGate.promise;
+      options.assertDispatch?.();
       if (behavior.checkLateAdmission) options.assertAdmission();
       if (behavior.admissionError) throw Object.assign(new Error('opaque pre-admission refusal'), { code: behavior.admissionError });
       const runId = `run-${calls.starts.length}`, row = { ...input, runId, mode: 'project-worker', state: 'running', coordinatorActive: true,

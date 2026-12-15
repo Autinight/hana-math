@@ -512,7 +512,7 @@ async function continueWorkflow(t) {
     confirm: null, reason: 'Check step two', detail, context: origin,
   });
   const list = () => f.service.refinement({ action: 'task_list', projectId }, origin);
-  const launch = () => f.service.refinement({ action: 'run_worker', projectId, taskId, branchId, workerTask: 'Check step two' },
+  const launch = (options = {}) => f.service.refinement({ action: 'run_worker', projectId, taskId, branchId, workerTask: 'Check step two', ...options },
     { callToken: 'refiner-token', sessionPath: started.refinerSessionPath });
   return { f, projectId, taskId, resume, list, started, launch };
 }
@@ -606,6 +606,60 @@ test('continue: failed wake cannot undo a newer running transition or a worker a
   assert.equal(concurrent.details.task.status, 'running');
   assert.equal((await list()).activeTaskId, taskId);
   assert.equal(f.calls.stops.length, 0);
+});
+
+test('disabled refinement slot cannot consume a task or prevent replay of an admitted run_worker', { timeout: 15000 }, async t => {
+  const { f, projectId, list, launch } = await continueWorkflow(t);
+  const options = { idempotencyKey: 'roster-launch' };
+  const configure = enabledWorkerIds => f.service.configureWorkers({ projectId, enabledWorkerIds }, origin);
+  f.research.confirmProjectAdmission = async (_id, _refs, guard) => guard();
+  await configure([]);
+  const before = await list();
+  await assert.rejects(launch(options), { code: 'PROJECT_WORKER_DISABLED' });
+  assert.deepEqual(await list(), before);
+  assert.equal(f.calls.starts.length, 0);
+  await configure(['worker-1']);
+  const first = await launch(options);
+  await configure([]);
+  const replay = await launch(options);
+  assert.equal(replay.idempotentReplay, true);
+  assert.equal(replay.run.runId, first.run.runId);
+  assert.equal(f.calls.starts.length, 1);
+  assert.equal(f.calls.stops.length, 0);
+});
+
+for (const [workerId, priorKey] of [['worker-2', 'first-launch'], ['worker-1', 'first-launch'], ['worker-1', null]]) {
+  test(`run_worker: a new key on disabled ${workerId} cannot replay worker-1's ${priorKey ? 'keyed' : 'unkeyed'} run`, { timeout: 15000 }, async t => {
+    const { f, projectId, taskId, launch } = await continueWorkflow(t);
+    f.research.confirmProjectAdmission = async (_id, _refs, guard) => guard();
+    const first = await launch({ workerId: 'worker-1', idempotencyKey: priorKey });
+    await f.service.configureWorkers({ projectId, workers: 2, enabledWorkerIds: workerId === 'worker-2' ? ['worker-1'] : [] }, origin);
+    const options = { workerId, idempotencyKey: 'new-launch' };
+    await assert.rejects(launch(options), { code: 'PROJECT_WORKER_DISABLED' });
+    await assert.rejects(launch(options), { code: 'PROJECT_WORKER_DISABLED' });
+    const { task } = await f.service.refinement({ action: 'task_get', projectId, taskId }, origin);
+    assert.equal(task.activeWorkerRun.workerId, 'worker-1');
+    assert.equal(task.activeWorkerRun.runId, first.run.runId);
+    assert.equal(f.calls.starts.length, 1);
+    assert.equal(f.calls.stops.length, 0);
+  });
+}
+
+test('a refinement launch rejected by a roster change preserves the Main assignment and receipt', async t => {
+  const { f, projectId, launch } = await continueWorkflow(t);
+  const workerId = 'worker-1';
+  await f.contexts.assignWorkerTask({ projectId, workerId, task: 'Pending main assignment' });
+  const dir = path.join(f.dataDir, 'context/projects', projectId, 'workers', workerId);
+  const read = () => Promise.all(['TASK.md', 'project-workspace.json'].map(file => fs.readFile(path.join(dir, file), 'utf8')));
+  const before = await read();
+  f.research.confirmProjectAdmission = async (_id, _refs, guard) => guard();
+  f.research.startWorkerRun = async (input, ctx, options) => {
+    await f.service.configureWorkers({ projectId, enabledWorkerIds: [] }, origin);
+    options.assertDispatch();
+  };
+  await assert.rejects(launch(), { code: 'PROJECT_WORKER_DISABLED' });
+  await f.service.configureWorkers({ projectId, enabledWorkerIds: [workerId] }, origin);
+  assert.deepEqual(await read(), before);
 });
 
 test('continue: a parallel admission check is not evidence of a worker launch', { timeout: 15000 }, async t => {

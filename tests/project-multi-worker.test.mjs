@@ -112,7 +112,8 @@ test('create workers:7 prepares every workspace and worker-7 remains assignable 
     const receipt = JSON.parse(await fs.readFile(path.join(dir, id, 'project-workspace.json')));
     assert.equal(receipt.workerId, id);
   }
-  assert.match(f.calls.sends[0].text, /This session has 7 logical workers: worker-1, worker-2, worker-3, worker-4, worker-5, worker-6, worker-7\./);
+  assert.ok(f.calls.sends[0].text.includes(`| workers: ${ids.join(', ')}. Read ./PROBLEM.md`));
+  assert.ok(f.calls.sends[0].text.includes(`enabledWorkerIds: ${ids.join(', ')}.`));
   assert.deepEqual((await readMeta(f, p.projectId)).extraWorkers.map(w => w.workerId), ids.slice(1));
   await f.service.dispose(); await f.open();
   await f.service.goal('resume', { projectId: p.projectId }, origin);
@@ -153,7 +154,7 @@ test('invalid extraWorkers records are PROJECT_RECORD_INVALID without touching s
   const base = await readMeta(f, p.projectId), w2 = base.extraWorkers[0];
   const eight = Array.from({ length: 7 }, (_, i) => ({ ...w2, workerId: `worker-${i + 2}` }));
   const variants = [[], [{ ...w2, workerId: 'worker-3' }], [w2, { ...w2, workerId: 'worker-4' }], eight,
-    [{ ...w2, runs: undefined }], [{ ...w2, assignment: null }], [{ ...w2, start: 'idle' }], 'worker-2', null];
+    [{ ...w2, runs: undefined }], [{ ...w2, assignment: null }], [{ ...w2, start: 'idle' }], [{ ...w2, dispatchEnabled: 'false' }], 'worker-2', null];
   for (const extraWorkers of variants) {
     await fs.writeFile(projectFile(f, p.projectId), JSON.stringify({ ...base, extraWorkers }));
     await f.open(); await assert.rejects(f.service.status(p.projectId, origin), { code: 'PROJECT_RECORD_INVALID' }, JSON.stringify(extraWorkers));
@@ -175,17 +176,17 @@ test('verification_reads for a worker-2 run passes workerId worker-2; unknown ru
   assert.equal(f.calls.readAudits.length, 1);
 });
 
-test('startup message lists both workers for N=2 and keeps the single-worker sentence for N=1', async t => {
+test('startup names physical slots separately from enabled dispatch and uses the bound Main tools', async t => {
   const f = await multiWorkerFixture(t); await f.create(); await createTwo(f);
   const [one, two] = f.calls.sends.map(s => s.text);
-  assert.ok(one.includes('This session has only one logical worker, worker-1.'));
+  assert.ok(one.includes('enabledWorkerIds: worker-1.'));
   assert.ok(one.includes('math_explore'));
-  assert.ok(one.includes('; logical worker worker-1. Read PROBLEM.md'));
-  assert.ok(!two.includes('only one logical worker'));
-  for (const fragment of ['logical workers worker-1, worker-2. Read PROBLEM.md',
-    'This session has 2 logical workers: worker-1, worker-2.', 'math_explore', 'Each has its own TASK and local memory',
-    'all share global memory and the fact graph', 'math_assign and math_project start require workerId',
-    'math_project stop without workerId stops all workers', 'share one project lock']) assert.ok(two.includes(fragment), fragment);
+  assert.ok(one.includes('| workers: worker-1. Read ./PROBLEM.md'));
+  assert.ok(!two.includes('enabledWorkerIds: worker-1.'));
+  for (const fragment of ['| workers: worker-1, worker-2. Read ./PROBLEM.md',
+    'enabledWorkerIds: worker-1, worker-2.', 'math_explore', 'Each has its own TASK and local memory',
+    'all share global memory and the fact graph', 'math_assign and math_project_main start require workerId',
+    'math_project_main stop without workerId stops all workers', 'share one project lock']) assert.ok(two.includes(fragment), fragment);
   assert.match(two, /^[\x20-\x7e\n]+$/);
 });
 

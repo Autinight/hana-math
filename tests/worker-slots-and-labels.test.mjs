@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import { fixture, origin } from './helpers/project-service-fixture.mjs';
+import { defer, fixture, origin } from './helpers/project-service-fixture.mjs';
 import { normalizeWorkerLabel, normalizeWorkerLabelsInput, formatWorkerDisplay } from '../packages/hana-math/project-workers.mjs';
 import { formatWorkerSessionTitle } from '../packages/hana-math/session-naming.mjs';
 import { formatSubgoalReviewSummary } from '../packages/hana-math/subgoal-telemetry.mjs';
@@ -160,6 +160,115 @@ test('create accepts workerLabels (array auto-sizing + map), kickoff shows label
   assert.equal(Object.hasOwn(reloaded.workers[3], 'label'), false);
 });
 
+test('seven slots keep identity, pending TASK, private memory and run ownership across a three-worker roster and restart', async t => {
+  const f = await fixture(t, { multiWorker: true });
+  const { projectId, context, status } = await f.create({ problem: 'Synthetic roster', workers: 7, startGoal: false });
+  const ids = status.workers.map(w => w.workerId);
+  assert.deepEqual(status.enabledWorkerIds, ids);
+  const workerId = 'worker-6', enabledWorkerIds = ['worker-2', 'worker-4', 'worker-7'];
+  const workspace = path.join(f.dataDir, 'context/projects', projectId, 'workers', workerId);
+  const note = path.join(workspace, 'local_memory', 'note.txt');
+  await fs.writeFile(note, 'private progress');
+  await f.service.assign({ workerId, task: 'First' }, context);
+  const prior = await f.service.start({ projectId, workerId }, context);
+  await f.service.configureWorkers({ projectId, enabledWorkerIds }, origin);
+  assert.equal((await f.service.status(projectId, context)).workers[5].status.state, 'running');
+  assert.equal(f.calls.stops.length, 0);
+  Object.assign(f.jobs.get(prior.runId), { state: 'finished', coordinatorActive: false });
+  assert.equal((await f.service.status(projectId, context)).workers[5].start.state, 'settled');
+  await f.service.configureWorkers({ projectId, enabledWorkerIds: ids }, origin);
+  const assign = { workerId, task: 'Pending', idempotencyKey: 'pending' };
+  const pending = await f.service.assign(assign, context);
+  const configured = await f.service.configureWorkers({ projectId, enabledWorkerIds, workerLabels: { [workerId]: 'Six' } }, origin);
+  assert.equal(configured.workerCount, 7);
+  assert.deepEqual(configured.enabledWorkerIds, enabledWorkerIds);
+  assert.deepEqual(configured.workers.map(w => w.workerId), ids);
+  await f.service.dispose(); await f.open();
+  const view = await f.service.status(projectId, context);
+  assert.deepEqual(view.enabledWorkerIds, enabledWorkerIds);
+  assert.deepEqual(view.workers.map(w => w.workerId), ids);
+  assert.equal(view.workers[5].label, 'Six');
+  assert.deepEqual(view.workers[5].runs, [prior.runId]);
+  assert.equal(view.workers[5].runOwnership[prior.runId].kind, 'goal');
+  assert.equal(view.workers[5].assignment.sha256, pending.sha256);
+  assert.equal((await f.service.assign(assign, context)).idempotentReplay, true);
+  // A rejected new key with identical task bytes must not adopt the old assignment on retry.
+  for (let i = 0; i < 2; i++) {
+    await assert.rejects(f.service.assign({ ...assign, idempotencyKey: 'another' }, context), { code: 'PROJECT_WORKER_DISABLED' });
+  }
+  await assert.rejects(f.service.assign({ workerId, task: 'Replace' }, context), { code: 'PROJECT_WORKER_DISABLED', enabledWorkerIds });
+  await assert.rejects(f.service.start({ projectId, workerId }, context), { code: 'PROJECT_WORKER_DISABLED' });
+  await assert.rejects(f.service.assign({ workerId: 'worker-1', task: 'Idle' }, context), { code: 'PROJECT_WORKER_DISABLED' });
+  await f.service.goal('start', { projectId, authorized: true }, origin);
+  await t.waitFor(() => assert.equal(f.calls.sends.length, 1));
+  assert.match(f.calls.sends[0].text, /enabledWorkerIds: worker-2, worker-4, worker-7\./);
+  await f.service.assign({ workerId: 'worker-7', task: 'Allowed' }, context);
+  await f.service.configureWorkers({ projectId, enabledWorkerIds: [workerId] }, origin);
+  await assert.rejects(f.service.start({ projectId }, context), { code: 'PROJECT_WORKER_REQUIRED' });
+  const run = await f.service.start({ projectId, workerId }, context);
+  assert.deepEqual((await f.service.status(projectId, context)).workers[5].runs, [prior.runId, run.runId]);
+  assert.equal(await fs.readFile(path.join(workspace, 'TASK.md'), 'utf8'), 'Pending\n');
+  assert.equal(await fs.readFile(note, 'utf8'), 'private progress');
+});
+
+test('empty roster pauses dispatch only; omitted roster preserves choices and enables new slots unless explicitly excluded', async t => {
+  const f = await fixture(t, { multiWorker: true });
+  const { projectId, context } = await f.create({ problem: 'Pause dispatch', startGoal: false });
+  const configure = args => f.service.configureWorkers({ projectId, ...args }, origin);
+  await assert.rejects(f.service.configureWorkers({ projectId, enabledWorkerIds: [] }, context), { code: 'PROJECT_OWNER_DENIED' });
+  for (const enabledWorkerIds of [['worker-2'], ['worker-1', 'worker-1'], ['bad'], 'worker-1', [null]]) {
+    await assert.rejects(configure({ enabledWorkerIds }), { code: 'PROJECT_INVALID_INPUT' });
+  }
+  assert.match((await configure({ enabledWorkerIds: [] })).dispatchHint, /configure_workers/);
+  await f.service.dispose(); await f.open();
+  const view = await f.service.status(projectId, context);
+  assert.deepEqual(view.enabledWorkerIds, []);
+  assert.match(view.dispatchHint, /re-enable/i);
+  await f.service.goal('start', { projectId, authorized: true }, origin);
+  await t.waitFor(() => assert.equal(f.calls.sends.length, 1));
+  assert.match(f.calls.sends[0].text, /dispatch paused.*configure_workers/i);
+  await assert.rejects(f.service.assign({ task: 'New' }, context), { code: 'PROJECT_WORKER_DISABLED', enabledWorkerIds: [] });
+  await assert.rejects(f.service.start({ projectId }, context), { code: 'PROJECT_WORKER_DISABLED' });
+  assert.deepEqual((await configure({ workerLabels: ['Renamed'] })).enabledWorkerIds, []);
+  assert.deepEqual((await configure({ workers: 3 })).enabledWorkerIds, ['worker-2', 'worker-3']);
+  assert.deepEqual((await configure({ workers: 5, enabledWorkerIds: ['worker-4', 'worker-1'] })).enabledWorkerIds, ['worker-1', 'worker-4']);
+  await assert.rejects(configure({ workers: 4, enabledWorkerIds: [] }), { code: 'PROJECT_INVALID_INPUT' });
+  assert.equal(f.calls.starts.length, 0);
+});
+
+for (const accepted of [false, true]) test(`disable during start ${accepted ? 'after' : 'before'} admission does not stop or lose the assignment`, async t => {
+  const entered = defer(), release = defer();
+  const f = await fixture(t, { onAdmission: entered.resolve, ...(accepted ? { startGate: release } : { admissionGate: release }) });
+  const { projectId, context } = await f.create();
+  const assigned = await f.service.assign({ task: 'Queued work' }, context);
+  const start = () => f.service.start({ projectId, idempotencyKey: 'launch' }, context);
+  const launching = start();
+  await entered.promise;
+  try { await f.service.configureWorkers({ projectId, enabledWorkerIds: [] }, origin); }
+  finally { release.resolve(); }
+  if (!accepted) {
+    await assert.rejects(launching, { code: 'PROJECT_WORKER_DISABLED' });
+    assert.equal(f.jobs.size, 0);
+    const view = await f.service.status(projectId, context);
+    assert.equal(view.worker.start.state, 'idle');
+    assert.equal(view.worker.assignment.sha256, assigned.sha256);
+    await f.service.configureWorkers({ projectId, enabledWorkerIds: ['worker-1'] }, origin);
+    assert.equal((await start()).state, 'running');
+    return;
+  }
+  const run = await launching;
+  assert.equal(run.state, 'running');
+  assert.equal((await start()).idempotentReplay, true);
+  assert.equal(f.calls.starts.length, 1);
+  assert.equal(f.calls.stops.length, 0);
+  const { runId, workerId } = run;
+  assert.equal((await f.service.verificationReads({ projectId, runId, submissionId: 'submission-fixture' }, origin)).workerId, workerId);
+  assert.equal((await f.service.recheck({ projectId, workerId, runId }, origin)).workerId, workerId);
+  const stopped = await f.service.stop({ projectId, workerId }, context);
+  assert.equal(stopped.worker.start.state, 'settled');
+  assert.deepEqual(f.calls.stops.map(s => s.runId), [runId]);
+});
+
 test('math_project tool routes configure_workers and math_project_main rejects configure_workers', async () => {
   const tools = new Map();
   const calls = [];
@@ -184,6 +293,31 @@ test('math_project tool routes configure_workers and math_project_main rejects c
     });
     assert.equal(res.isError, false);
     assert.deepEqual(calls, [{ projectId: 'project-01', workers: 3, workerLabels: ['主攻', '反例', '补漏'] }]);
+
+    const project = tools.get('math_project'), main = tools.get('math_project_main');
+    assert.equal(project.parameters.properties.enabledWorkerIds.maxItems, 7);
+    assert.equal(main.parameters.properties.enabledWorkerIds, undefined);
+    const configure = args => project.execute({ action: 'configure_workers', projectId: 'project-01', context: origin, ...args });
+    assert.equal((await configure({ enabledWorkerIds: [] })).isError, false);
+    assert.deepEqual(calls.at(-1), { projectId: 'project-01', enabledWorkerIds: [] });
+    assert.equal((await configure({ workers: 3, enabled_worker_ids: ['W2'] })).isError, false);
+    assert.deepEqual(calls.at(-1), { projectId: 'project-01', workers: 3, enabledWorkerIds: ['worker-2'] });
+    for (const enabledWorkerIds of [['worker-3'], ['worker-1', 'worker-1'], 1, ['unknown']]) {
+      assert.equal((await configure({ workers: 2, enabledWorkerIds })).details.error.code, 'RESEARCH_TOOL_INVALID_INPUT');
+    }
+    for (const enabledWorkerIds of [[], ['worker-1']]) {
+      const wronglyScoped = await project.execute({ action: 'create', problem: 'No roster on create', enabledWorkerIds, context: origin });
+      assert.equal(wronglyScoped.details.error?.code, 'RESEARCH_TOOL_INVALID_INPUT');
+    }
+    assert.equal(calls.length, 3);
+    for (const enabledWorkerIds of [[], ['worker-2']]) {
+      projects.start = async () => { throw Object.assign(new Error('private failure'), { code: 'PROJECT_WORKER_DISABLED', enabledWorkerIds }); };
+      const denied = await main.execute({ action: 'start', projectId: 'project-01', workerId: 'worker-1', context: origin });
+      assert.equal(denied.details.error.category, 'recoverable_state');
+      assert.deepEqual(denied.details.error.details.enabledWorkerIds, enabledWorkerIds);
+      assert.match(denied.details.error.message, enabledWorkerIds.length ? /worker-2/ : /configure_workers/);
+      assert.doesNotMatch(denied.content[0].text, /private failure/);
+    }
 
     const mainDenied = await tools.get('math_project_main').execute({
       action: 'configure_workers',

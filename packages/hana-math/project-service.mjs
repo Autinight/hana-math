@@ -34,7 +34,7 @@ import { collectProjectGraph, GRAPH_FACT_LIMIT, GRAPH_EDGE_LIMIT } from './proje
 import { normalizeWorkerDispatch, workerDisplayTitle, WORKER_DISPLAY_TITLE_GUIDANCE } from './worker-selection.mjs';
 import { projectWorkerModels, workerModelPage } from './worker-model-options.mjs';
 import { RUN_RESOURCE_FLAGS, runSettlementState } from './worker-stop-reconciliation.mjs';
-import { DEFAULT_PROJECT_WORKERS, MAX_PROJECT_WORKERS, PROJECT_WORKER_IDS, isProjectWorkerCount, isProjectWorkerId, normalizeWorkerLabel, normalizeWorkerLabelsInput, formatWorkerDisplay } from './project-workers.mjs';
+import { DEFAULT_PROJECT_WORKERS, MAX_PROJECT_WORKERS, PROJECT_WORKER_IDS, isProjectWorkerCount, isProjectWorkerId, isWorkerRoster, workerRoster, normalizeWorkerLabel, normalizeWorkerLabelsInput, formatWorkerDisplay } from './project-workers.mjs';
 import { extractCanonicalStatement } from './paper-studio/paper-source-reader.mjs';
 import { formatResearchNarrative, RESEARCH_NARRATIVE_FILENAME } from './paper-studio/project-read-query.mjs';
 import { createIdempotencyStore, normalizeIdempotencyKey } from './idempotency-store.mjs';
@@ -92,7 +92,7 @@ const TASK_ID = /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,255}$/;
 const CORE_QUEUE_LIMIT = 16, PROJECT_CORE_QUEUE_WAIT_MS = 60000, PROJECT_CONTROL_MS = 30000;
 const CORE_MUTATIONS = new Set(['gm_add', 'fact_revoke', 'fact_prune', 'fact_unprune', 'subgoal_create', 'subgoal_update', 'subgoal_solve', 'subgoal_abandon', 'subgoal_reopen', 'subgoal_delegate', 'subgoal_undelegate', 'subproject_mount_seeds', 'subproject_import_bundle', 'seed_mount_closure', 'seed_invalidate']);
 // These bridge errors occur before run allocation; post-admission failures carry runId.
-const START_REJECTIONS = new Set(['WORKER_BUSY', 'RUN_BUSY', 'CONFIGURATION_BUSY', 'RECOVERY_BLOCKED', 'LEGACY_PROJECT_FORBIDDEN', 'DEPENDENCY_MISSING']);
+const START_REJECTIONS = new Set(['WORKER_BUSY', 'RUN_BUSY', 'CONFIGURATION_BUSY', 'RECOVERY_BLOCKED', 'LEGACY_PROJECT_FORBIDDEN', 'DEPENDENCY_MISSING', 'PROJECT_WORKER_DISABLED']);
 const FACT_ID = /^[a-f0-9]{16}$/;
 const SUBGOAL_ID = /^sg-[a-z0-9][a-z0-9-]{0,60}$/;
 const DASHBOARD_MAIN_IDENTITY = ['sessionId','sessionPath','agentId','cwd','kind','namespace',
@@ -163,6 +163,7 @@ function setupTaskSettled(meta) {
 }
 function workerRecordValid(worker, workerId) {
   if (!(object(worker) && worker.workerId === workerId && object(worker.assignment) && object(worker.start) && Array.isArray(worker.runs))) return false;
+  if (Object.hasOwn(worker, 'dispatchEnabled') && typeof worker.dispatchEnabled !== 'boolean') return false;
   if (Object.hasOwn(worker, 'label')) {
     try { if (normalizeWorkerLabel(worker.label) !== worker.label) return false; } catch { return false; }
   }
@@ -631,7 +632,7 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
     return copy({ projectId: p.meta.projectId, taskId: p.meta.taskId, state: p.meta.state, error: p.meta.error,
       ...lineage,
       researchMode: p.meta.researchMode ?? 'default',
-      main: p.meta.main, startup: p.meta.startup, worker, workers, persistenceFailed: p.persistenceFailed,
+      main: p.meta.main, startup: p.meta.startup, worker, workers, ...workerRoster(workers), persistenceFailed: p.persistenceFailed,
       ...(p.meta.setupRecovery ? { setupRecovery: { state: p.meta.setupRecovery.state, error: p.meta.setupRecovery.error,
         originalError: p.meta.setupRecovery.original?.error, originalFailurePhase: p.meta.setupRecovery.original?.main?.failurePhase,
         originalTaskStatus: p.meta.setupRecovery.original?.taskStatus } } : {}),
@@ -917,8 +918,15 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
   // Omission selects worker-1 only for single-worker projects; never guessed for N>1.
   function workerFor(p, args) {
     const all = workersOf(p.meta);
-    if (args.workerId === undefined) { check(all.length === 1, 'PROJECT_WORKER_REQUIRED'); return all[0]; }
+    if (args.workerId === undefined) {
+      if (all.length !== 1) throw Object.assign(failure('PROJECT_WORKER_REQUIRED'), workerRoster(all));
+      return all[0];
+    }
     const worker = all.find(w => w.workerId === args.workerId); check(worker, 'PROJECT_WORKER_DENIED'); return worker;
+  }
+  // Resolve physical identity even for inactive slots. Gate only a new dispatch, never replay, recovery or stop.
+  function assertWorkerEnabled(p, worker) {
+    if (worker.dispatchEnabled === false) throw Object.assign(failure('PROJECT_WORKER_DISABLED'), workerRoster(workersOf(p.meta)));
   }
   async function control(p, action, workerId = null) {
     ready(p);
@@ -996,9 +1004,14 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
   }
   const startupSettled = state => state === 'accepted' || state === 'skipped';
   function setupKickoff(meta, binding, goalInfo, { prefixOnly = false } = {}) {
-    const workerDescriptors = workersOf(meta).map(formatWorkerDisplay);
+    const workers = workersOf(meta), { enabledWorkerIds, dispatchHint } = workerRoster(workers);
     return [
-      `Hana Math project ${meta.projectId} | workers: ${workerDescriptors.join(', ')}. Read ./PROBLEM.md, ./OPERATOR.md, and ./PATHS.json.`,
+      `Hana Math project ${meta.projectId} | workers: ${workers.map(formatWorkerDisplay).join(', ')}. Read ./PROBLEM.md, ./OPERATOR.md, and ./PATHS.json.`,
+      dispatchHint ?? `enabledWorkerIds: ${enabledWorkerIds.join(', ')}.`,
+      ...(workers.length > 1 ? [
+        'Each has its own TASK and local memory; all share global memory and the fact graph. Writes share one project lock.',
+        'math_assign and math_project_main start require workerId. math_project_main stop without workerId stops all workers, including disabled slots.',
+      ] : []),
       'Use math_subgoal for key mathematical objectives. Link them via dependsOnSubgoalIds, then assign workers via math_assign(subgoalId).',
       ...(prefixOnly ? [] : [researchModeGuidance(meta.researchMode ?? 'default', 'startup')]),
       workerPolicyPrompt(meta),
@@ -1470,11 +1483,14 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
     if (deferHistoricalWork) { await goals.prepareProject(p.meta.projectId); live(p); }
     const taskContent = args.task.endsWith('\n') ? args.task : args.task + '\n';
     const taskSha = createHash('sha256').update(taskContent).digest('hex');
+    let admissionError;
     return idempotency.execute({
       scope: `project:assign:${p.meta.projectId}:${workerId}`,
       key: idempotencyKey,
       payload: { projectId: p.meta.projectId, workerId, taskSha, displayTitle: displayTitle ?? null, subgoalId, model: args.model ?? null, thinkingLevel: args.thinkingLevel ?? null },
       reconcile: async () => {
+        // A refused TASK write cannot have committed, even if the old assignment has the same hash.
+        if (admissionError) return null;
         if (worker.assignment?.state === 'assigned' && worker.assignment?.sha256 === taskSha) {
           return {
             assigned: true,
@@ -1490,8 +1506,10 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
       },
       run: async () => {
         const ticket = goals.admit(p.meta.projectId);
-        let admissionError;
-        const assertAdmission = () => { try { return goals.assertAdmission(ticket); } catch (error) { admissionError = error; throw error; } };
+        const assertAdmission = () => {
+          try { assertWorkerEnabled(p, worker); return goals.assertAdmission(ticket); }
+          catch (error) { admissionError = error; throw error; }
+        };
         return control(p, async () => {
       assertAdmission();
       const publication = priorPublication(p, worker, ctx, assertAdmission);
@@ -1625,10 +1643,11 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
     }));
   }
   async function configureWorkers(args, ctx) {
-    fields(args, ['projectId', 'workers', 'workerLabels'], ['projectId']);
+    fields(args, ['projectId', 'workers', 'workerLabels', 'enabledWorkerIds'], ['projectId']);
     const hasWorkers = Object.hasOwn(args, 'workers') && args.workers !== undefined && args.workers !== null;
     const hasLabels = Object.hasOwn(args, 'workerLabels') && args.workerLabels !== undefined && args.workerLabels !== null;
-    check(hasWorkers || hasLabels, 'PROJECT_INVALID_INPUT');
+    const hasRoster = Object.hasOwn(args, 'enabledWorkerIds') && args.enabledWorkerIds != null;
+    check(hasWorkers || hasLabels || hasRoster, 'PROJECT_INVALID_INPUT');
     if (hasWorkers) check(isProjectWorkerCount(args.workers), 'PROJECT_INVALID_INPUT');
     const p = get(args.projectId);
     const guard = () => { live(p); check(get(args.projectId) === p, 'PROJECT_NOT_FOUND'); };
@@ -1640,6 +1659,8 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
     const previousCount = currentWorkers.length;
     const targetCount = hasWorkers ? args.workers : previousCount;
     check(targetCount >= previousCount && targetCount <= MAX_PROJECT_WORKERS, 'PROJECT_INVALID_INPUT');
+    if (hasRoster) check(isWorkerRoster(args.enabledWorkerIds, targetCount), 'PROJECT_INVALID_INPUT');
+    const enabled = hasRoster ? new Set(args.enabledWorkerIds) : null;
     let labelMap = {};
     if (hasLabels) {
       try { labelMap = normalizeWorkerLabelsInput(args.workerLabels, targetCount); }
@@ -1652,9 +1673,10 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
     }
     // Re-check current worker count after awaits in case another concurrent call mutated slots.
     const latestWorkers = workersOf(p.meta);
-    check(latestWorkers.length === previousCount, 'PROJECT_CONTROL_BUSY');
-    const prevExtra = Object.hasOwn(p.meta, 'extraWorkers') ? copy(p.meta.extraWorkers) : undefined;
-    const prevLabels = latestWorkers.map(w => (Object.hasOwn(w, 'label') ? w.label : undefined));
+    check(latestWorkers.length === previousCount && !p.configuringWorkers, 'PROJECT_CONTROL_BUSY');
+    // Never replace a live worker object on rollback: a concurrent admission may still hold it.
+    const prevExtra = p.meta.extraWorkers;
+    const previous = latestWorkers.map(({ label, dispatchEnabled }) => ({ label, dispatchEnabled }));
     const blank = workerId => ({ workerId, assignment: { state: 'unassigned' }, start: { state: 'idle' }, lastRun: null, runs: [], status: null });
     if (addedIds.length > 0) {
       const nextExtra = Array.isArray(p.meta.extraWorkers) ? [...p.meta.extraWorkers] : [];
@@ -1662,23 +1684,28 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
       p.meta.extraWorkers = nextExtra;
     }
     for (const w of workersOf(p.meta)) {
+      if (enabled) {
+        if (enabled.has(w.workerId)) delete w.dispatchEnabled;
+        else w.dispatchEnabled = false;
+      }
       if (Object.hasOwn(labelMap, w.workerId)) {
         if (labelMap[w.workerId] === null) delete w.label;
         else w.label = labelMap[w.workerId];
       }
     }
+    p.configuringWorkers = true;
     try { await save(p); }
     catch (error) {
       if (prevExtra === undefined) delete p.meta.extraWorkers;
       else p.meta.extraWorkers = prevExtra;
-      workersOf(p.meta).forEach((w, idx) => {
-        if (idx < prevLabels.length) {
-          if (prevLabels[idx] === undefined) delete w.label;
-          else w.label = prevLabels[idx];
+      latestWorkers.forEach((w, idx) => {
+        for (const [key, value] of Object.entries(previous[idx])) {
+          if (value === undefined) delete w[key];
+          else w[key] = value;
         }
       });
       throw error;
-    }
+    } finally { p.configuringWorkers = false; }
     live(p);
     publisher?.notify(p.meta.projectId);
     const finalWorkers = workersOf(p.meta);
@@ -1687,6 +1714,7 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
       previousWorkerCount: previousCount,
       workerCount: finalWorkers.length,
       addedWorkers: addedIds,
+      ...workerRoster(finalWorkers),
       workers: finalWorkers.map(w => ({ workerId: w.workerId, ...(w.label ? { label: w.label } : {}) })),
     };
   }
@@ -1801,8 +1829,9 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
       run: async () => {
         const ticket = goals.admit(p.meta.projectId); let admissionError;
         const assertAdmission = () => { try { return goals.assertAdmission(ticket); } catch (error) { admissionError = error; throw error; } };
+        const assertDispatch = () => assertWorkerEnabled(p, worker);
         return control(p, async () => {
-      assertAdmission();
+      assertAdmission(); assertDispatch();
       const publication = priorPublication(p, worker, ctx, assertAdmission);
       if (publication) await publication;
       await withCoreControlGate(p, assertAdmission, async () => {
@@ -1820,6 +1849,7 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
         check(typeof research.validateWorkerDispatch === 'function', 'DEPENDENCY_MISSING');
         dispatch = await research.validateWorkerDispatch(requested); assertAdmission();
       }
+      assertDispatch();
       const priorStart = copy(worker.start), priorStopRequested = worker.stopRequested, priorStopForce = worker.stopForce;
       const workerPolicy = projectWorkerPolicy(p.meta);
       let backendRejection;
@@ -1829,7 +1859,7 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
         const job = track(p, Promise.resolve().then(async () => {
           live(p);
           try { assertAdmission(); return await research.startWorkerRun({ projectId: p.meta.projectId, workerId: worker.workerId, ...dispatch, ...(workerPolicy ? { workerPolicy } : {}), ...(args.timeoutSeconds === undefined ? {} : { timeoutSeconds: args.timeoutSeconds }) }, ctx,
-            { assertAdmission, ...(displayTitle !== undefined ? { displayTitle } : {}), ...(taskPreview !== undefined ? { taskPreview } : {}), ...(subgoalId !== undefined ? { subgoalId } : {}), ...(typeof worker.label === 'string' && worker.label ? { workerLabel: worker.label } : {}) }); }
+            { assertAdmission, assertDispatch, ...(displayTitle !== undefined ? { displayTitle } : {}), ...(taskPreview !== undefined ? { taskPreview } : {}), ...(subgoalId !== undefined ? { subgoalId } : {}), ...(typeof worker.label === 'string' && worker.label ? { workerLabel: worker.label } : {}) }); }
           catch (error) { backendRejection = error; throw error; }
         }).then(async result => {
           contextId(result?.runId); jobStatus(p, worker, result, result.runId);
@@ -6420,6 +6450,7 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
         '## Specific Worker Instructions',
         args.workerTask,
       ].join('\n');
+      text(scopedTaskBody);
 
       const refinementScopeBase = {
         branchId: taskInfo.branch.branchId,
@@ -6446,11 +6477,7 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
           priorRunIds: Array.isArray(worker.runs) ? [...worker.runs] : [],
         },
         reconcile: async (intent) => {
-          // Crash-window reconciliation (project-service launch -> attachWorkerRun):
-          // Strict runOwnership match (kind='refinement' + taskId + idempotencyKey) guarantees
-          // we NEVER mis-bind an unrelated normal worker run (e.g. run-2) or another task's run!
-          const latestTask = await proofRefinement.getTask({ projectId, taskId: taskInfo.task.taskId });
-          const attachedRunId = latestTask.task?.activeWorkerRun?.runId ?? null;
+          // activeWorkerRun has no idempotency key. Only the selected slot's runOwnership proves a replay.
           const ownership = object(worker.runOwnership) ? worker.runOwnership : {};
           const ownedRunId = (Array.isArray(worker.runs) ? worker.runs : []).findLast((rid) => {
             const meta = ownership[rid];
@@ -6459,25 +6486,21 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
               && meta.taskId === taskInfo.task.taskId
               && meta.idempotencyKey === intent.key;
           }) ?? null;
-          const attachedValid = attachedRunId
-            && (!ownership[attachedRunId]
-              || (ownership[attachedRunId].kind === 'refinement'
-                && ownership[attachedRunId].taskId === taskInfo.task.taskId
-                && (!ownership[attachedRunId].idempotencyKey || ownership[attachedRunId].idempotencyKey === intent.key)));
-          const effectiveRunId = ownedRunId ?? (attachedValid ? attachedRunId : null);
-          if (!effectiveRunId) return null;
+          if (!ownedRunId) return null;
 
-          if (attachedRunId !== effectiveRunId) {
+          const latestTask = await proofRefinement.getTask({ projectId, taskId: taskInfo.task.taskId });
+          const attached = latestTask.task.activeWorkerRun;
+          if (attached?.runId !== ownedRunId || attached.workerId !== worker.workerId) {
             await proofRefinement.attachWorkerRun({
               projectId,
               taskId: taskInfo.task.taskId,
               workerId: worker.workerId,
-              runId: effectiveRunId,
+              runId: ownedRunId,
             });
           }
-          let runSummary = { runId: effectiveRunId, workerId: worker.workerId, state: 'attached' };
+          let runSummary = { runId: ownedRunId, workerId: worker.workerId, state: 'attached' };
           try {
-            const statusObj = jobStatus(p, worker, await bounded(research.projectWorkerStatus(projectId, effectiveRunId)), effectiveRunId);
+            const statusObj = jobStatus(p, worker, await bounded(research.projectWorkerStatus(projectId, ownedRunId)), ownedRunId);
             runSummary = copy(statusObj);
           } catch {
             // Fall back to persisted summary if live status is unavailable
@@ -6493,7 +6516,8 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
           };
         },
         run: async () => control(p, async () => {
-          assertRefinementAdmission();
+          const assertDispatch = () => assertWorkerEnabled(p, worker);
+          assertRefinementAdmission(); assertDispatch();
           await prepareWorkerAdmission(p, assertRefinementAdmission);
           assertRefinementAdmission();
           const previous = await refreshWorker(p, worker);
@@ -6504,16 +6528,10 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
             check(typeof research.validateWorkerDispatch === 'function', 'DEPENDENCY_MISSING');
             dispatch = await research.validateWorkerDispatch(requested);
           }
-          assertRefinementAdmission();
-          const receipt = await bounded(track(p, contexts.assignWorkerTask(
-            { projectId, workerId: worker.workerId, task: scopedTaskBody },
-            { assertAdmission: assertRefinementAdmission },
-          )));
-          check(receipt?.state === 'ready' && receipt.projectId === projectId && receipt.workerId === worker.workerId, 'PROJECT_ASSIGNMENT_UNCONFIRMED');
-          // Transition task to 'running' ONLY AFTER all historical/worker/dispatch/assignment
-          // admission checks have succeeded. Enforces concurrency cap, freeze, and entry gate.
+          // A refinement run owns its brief. TASK.md and the subgoal receipt belong to Main.
           let transitionedToRunning = false;
           const preLaunchTask = await proofRefinement.getTask({ projectId, taskId: args.taskId });
+          assertRefinementAdmission(); assertDispatch();
           if (['ready', 'paused', 'review_ready'].includes(preLaunchTask.task.status)) {
             await proofRefinement.transitionTask({
               projectId,
@@ -6549,11 +6567,11 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
               },
               ctx,
               {
-                assertAdmission: assertRefinementAdmission,
+                assertAdmission: assertRefinementAdmission, assertDispatch,
                 displayTitle: `Refinement · ${taskInfo.branch.name}`,
                 taskPreview: taskInfo.task.objective,
                 ...(typeof worker.label === 'string' && worker.label ? { workerLabel: worker.label } : {}),
-                refinementScope,
+                refinementScope, refinementTask: scopedTaskBody,
               },
             )));
             if (typeof runResult?.runId === 'string' && runResult.runId) {

@@ -112,6 +112,7 @@ const TOOL_ALIASES = Object.freeze({
     operator_profile: 'operatorProfile',
     worker_policy: 'workerPolicy',
     worker_labels: 'workerLabels',
+    enabled_worker_ids: 'enabledWorkerIds',
     workerNames: 'workerLabels',
     worker_names: 'workerLabels',
     thinking_level: 'thinkingLevel',
@@ -371,6 +372,9 @@ export function normalizeToolInput(toolName, raw, { allowNativeProjectFields = t
   // Normalize workerId aliases ("W1" -> "worker-1", "worker_2" -> "worker-2")
   if (Object.hasOwn(out, 'workerId') && (toolName !== 'math_assign' || allowNativeProjectFields)) {
     out.workerId = normalizeWorkerIdValue(out.workerId);
+  }
+  if (toolName === 'math_project' && Array.isArray(out.enabledWorkerIds)) {
+    out.enabledWorkerIds = out.enabledWorkerIds.map(normalizeWorkerIdValue);
   }
 
   // Normalize thinkingLevel harmless defaults ("auto" | "default" | "" | null -> omit)

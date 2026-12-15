@@ -65,6 +65,16 @@ Research Studio 用于管理自主数学研究项目（Fact Graph、Subgoal DAG�
 - 需要对已完成或暂停的项目开展证明精炼时，必须确保 Goal 不处于 `active` 状态；若仍在运行，先调用 `math_goal` 暂停（`action: "pause"`）。
 - `math_goal` 的 `complete` 仅验证事实存在性，不等于 Proof Artifact 提取或 Paper Studio 建稿。
 
+### 5. 调整 Worker 派工名单
+
+先用 `math_project` 的 `status` 查看全部槽位 `workers` 和可派工名单 `enabledWorkerIds`。普通助手或 Director 可用 `configure_workers` 替换整份名单，例如保留七个槽位、只让三位接新任务：
+
+```json
+{"action":"configure_workers","projectId":"project-example-001","workers":7,"enabledWorkerIds":["worker-1","worker-4","worker-7"]}
+```
+
+`workers` 是槽位总数（1–7），只能扩容。省略名单时保留原选择，新增槽位默认可用；显式名单也适用于新增槽位。`[]` 暂停全部新派工，恢复时传完整的非空名单。停用不暂停 Goal、不删除历史和私人记忆；已派未启动的任务保留到重新启用，已受理的任务照常交卷、核验和结算。
+
 ## 下游衔接
 
 - 提取并管理独立或规范证明成果：参见 `proof-artifacts` Skill。

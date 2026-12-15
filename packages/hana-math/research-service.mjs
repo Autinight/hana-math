@@ -726,6 +726,7 @@ export async function createResearchService(sdk, { contexts, profiles, createCor
     const graceful = state === 'stopped' && !cause && r.meta.stopRequested === true && !r.controller.signal.aborted
       && r.gracefulRound?.normalBoundary === true ? r.gracefulRound : null;
     r.meta.state = state; r.meta.phase = 'finalizing'; r.meta.finalizing = true;
+    delete r.refinementTask;
     if (cause) r.meta.error ||= errorInfo(cause);
     r.controller.abort(); r.roundScope?.controller.abort(); r.wakeDelay?.(); clearTimeout(r.timer); nonces.delete(r.meta.runId); bindings.closeRun(r.meta.runId);
     r.finishing = (async () => {
@@ -1277,6 +1278,11 @@ export async function createResearchService(sdk, { contexts, profiles, createCor
     });
     ensure(r);
   }
+  async function workerAssignment(r, worker) {
+    if (r.meta.refinementScope) return r.refinementTask;
+    const task = await step(r, () => store.read(`${worker.relative}/TASK.md`));
+    check(task.toString('utf8').trim().length > 0, 'MAIN_ASSIGNMENT_MISSING');
+  }
   async function researchTurns(r, worker) {
     const policy = r.meta.executionPolicy.workerPolicy;
     let feedback = null;
@@ -1286,8 +1292,7 @@ export async function createResearchService(sdk, { contexts, profiles, createCor
       r.meta.round = n; r.roundSubmission = null; r.roundFeedback = null;
       const result = await researchRound(r, async () => {
         await phase(r, 'working');
-        const task = await step(r, () => store.read(`${worker.relative}/TASK.md`));
-        check(task.toString('utf8').trim().length > 0, 'MAIN_ASSIGNMENT_MISSING');
+        const brief = await workerAssignment(r, worker);
         let operationalExplanation = '';
         if (feedback?.kind === 'operational_failure' && feedback.code === 'CANDIDATE_CORE_BUSY') {
           if (feedback.verification_verdict === 'correct') operationalExplanation = '\nNo canonical fact was registered. The independent verifier passed this candidate, but this is not a mathematical rejection or a reusable fact. Only if you legitimately retain or can reconstruct the candidate text, recheck current predecessor facts and make an explicit normal submission through the original precheck and verifier gates. This new round does not provide or recover candidate text.';
@@ -1300,7 +1305,7 @@ export async function createResearchService(sdk, { contexts, profiles, createCor
         const refTag = r.meta.refinementScope ? ` | refinement-branch: ${r.meta.refinementScope.branchId}` : '';
         return controlledWorkerRound(r, worker, r.meta.refinementScope ? [
           `Project ${r.meta.projectId} | ${r.meta.workerId ?? 'worker-1'}${refTag} | round ${n}/${policy.maxRounds || 'unlimited'} (timeout ${policy.roundTimeoutSeconds}s). Proof Refinement Mode (closure-isolated, text-only).`,
-          'Read ./TASK.md (your scoped refinement assignment), then inspect ONLY the active branch closure via fact_graph_map, fact_search({query}), fact_get({fact_id}), and graph_neighbors. Original project global memory and out-of-closure facts are isolated.',
+          brief,
           ...(feedback ? [`Latest feedback:\n${JSON.stringify(feedback)}${operationalExplanation}`] : []),
           'On fact_submit pending, end this turn to await verifier feedback. Once your refinement target is proved (with verified fact_ids) or blocked, call math_worker_handoff to finish cleanly.',
         ].join('\n') : [
@@ -1324,13 +1329,12 @@ export async function createResearchService(sdk, { contexts, profiles, createCor
     for (let n = 1; n <= 3; n++) {
       r.meta.round = n; r.roundSubmission = null; r.roundFeedback = null;
       await phase(r, 'working');
-      const task = await step(r, () => store.read(`${worker.relative}/TASK.md`));
-      check(task.toString('utf8').trim().length > 0, 'MAIN_ASSIGNMENT_MISSING');
+      const brief = await workerAssignment(r, worker);
       const mountedRefs = await referenceReader.getMounted(r.meta.projectId).catch(() => []);
       const refBlock = formatReferenceProjectsPrompt(mountedRefs, { role: 'worker' });
       const prompt = r.meta.refinementScope ? [
         `Worker ${r.meta.mode === 'project-worker' ? 'round' : 'turn'} ${n}/3 | Proof Refinement Mode (closure-isolated, text-only).`,
-        'Read ./TASK.md (your scoped refinement assignment), then inspect ONLY the active branch closure via fact_graph_map, fact_search({query}), fact_get({fact_id}), and graph_neighbors. Original project global memory and out-of-closure facts are isolated.',
+        brief,
         ...(feedback ? [`Latest feedback:\n${JSON.stringify(feedback)}`] : []),
         'On fact_submit pending, end this turn to await verification feedback; end without a submission only when done with this turn.',
       ].join('\n') : [
@@ -1939,8 +1943,9 @@ export async function createResearchService(sdk, { contexts, profiles, createCor
     }
   }
   async function startWorkerRun(input, context, options = {}) {
-    fields(options, ['assertAdmission', 'displayTitle', 'subgoalId', 'taskPreview', 'workerLabel', 'refinementScope'], []);
+    fields(options, ['assertAdmission', 'assertDispatch', 'displayTitle', 'subgoalId', 'taskPreview', 'workerLabel', 'refinementScope', 'refinementTask'], []);
     check(options.assertAdmission === undefined || typeof options.assertAdmission === 'function', 'INVALID_ADMISSION_GUARD');
+    check(options.assertDispatch === undefined || typeof options.assertDispatch === 'function', 'INVALID_ADMISSION_GUARD');
     const hasDisplayTitle = Object.hasOwn(options, 'displayTitle');
     check(!hasDisplayTitle || typeof options.displayTitle === 'string', 'INVALID_INPUT');
     const displayTitle = hasDisplayTitle ? workerDisplayTitle(options.displayTitle) : undefined;
@@ -1981,7 +1986,12 @@ export async function createResearchService(sdk, { contexts, profiles, createCor
       try { selected = await workerDispatchSelection(Object.fromEntries(['model', 'thinkingLevel'].filter(key => Object.hasOwn(input, key)).map(key => [key, input[key]]))); }
       catch (error) { if (error && typeof error === 'object') workerAdmissionRejections.add(error); throw error; }
     }
-    return admit(copy(input), context, true, options.assertAdmission, selected?.selection, displayTitle, subgoalId, taskPreview, workerLabel, refinementScope);
+    // Check the roster after async selection, immediately before synchronous run allocation.
+    // Only the Goal admission guard follows a run through task creation, scheduling and startup.
+    assertWorkerAdmission(options.assertDispatch);
+    const runInput = copy(input);
+    if (refinementScope) runInput.workerTask = text(options.refinementTask);
+    return admit(runInput, context, true, options.assertAdmission, selected?.selection, displayTitle, subgoalId, taskPreview, workerLabel, refinementScope);
   }
   function assertWorkerAdmission(guard) {
     if (!guard) return;
@@ -2047,6 +2057,7 @@ export async function createResearchService(sdk, { contexts, profiles, createCor
       finalizing: false, cleanupPending: false, indeterminate: false, abortOutcome: 'not-requested', cleanupErrors: [], error: null, taskCreatePending: false, schedulePending: false,
       ...(workerSelection ? { selections: { worker: copy(workerSelection) } } : {}),
       scheduleIds: [], sessions: [], submissions: [], candidateSettlement: null, submissionDiagnostics: submissionHistory(), verifiedFactIds: [], delivery: { state: 'pending', delivered: false } });
+    if (refinementScope) r.refinementTask = input.workerTask;
     r.assertAdmission = assertAdmission; // Process-local trusted callback; never part of input/meta or recovery.
     r.admissionPending = true; if (!projectWorker) active = r; runs.set(runId, r);
     if (timeout !== null) r.timer = setTimeout(() => { void terminate(r, 'failed', failure('DEADLINE_EXCEEDED')); }, timeout * 1000);
@@ -3378,10 +3389,14 @@ export async function createResearchService(sdk, { contexts, profiles, createCor
           live();
         };
         await authorizeRead();
-        let retire;
-        const value = args.section === 'assignment'
-          ? await step(r, () => readWorkerAssignment(store, binding, live))
-          : await coreCall(r, binding, WORKER_CONTEXT_CORE, args, undefined, { guard: live, offerRetirement: release => { retire = release; } });
+        let retire, value;
+        if (args.section === 'assignment') {
+          value = r.meta.refinementScope
+            ? { section: 'assignment', task: r.refinementTask }
+            : await step(r, () => readWorkerAssignment(store, binding, live));
+        } else {
+          value = await coreCall(r, binding, WORKER_CONTEXT_CORE, args, undefined, { guard: live, offerRetirement: release => { retire = release; } });
+        }
         checkedWorkerContextResult(args, value);
         await authorizeRead();
         if (retire) {
