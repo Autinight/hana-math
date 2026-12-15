@@ -1609,6 +1609,12 @@ for (const receiptState of ['pending', 'unknown']) test(`workerStop restart cann
   await g.service.activateRestarts(); assert.equal((await g.status()).error, 'MAIN_CONTROL_WORKER_STOP_UNCONFIRMED'); assert.equal(g.count('send'), 0);
 });
 
+function assertFocusedPruning(prompt) {
+  assert.match(prompt, /Actively prune Facts of relatively low value to the current Goal, individually or in groups/);
+  assert.match(prompt, /fact_prune_preview.*Call fact_prune with selected IDs from prunable/);
+  assert.doesNotMatch(prompt, /when safe and warranted|only when/i);
+}
+
 test('review beats append advisory getSubgoalSummary telemetry without failing if the callback throws', async t => {
   const summaryLine = 'Subgoals: 2 active (sg-01[worker-1, +2 verified], sg-02[idle]), 0 solved.\nSubgoal action: solve completed milestones.';
   const f = await fixture(t, {}, { options: { getResearchMode: () => 'focused', getSubgoalSummary: (projectId) => (projectId === PROJECT ? summaryLine : null) } });
@@ -1618,6 +1624,7 @@ test('review beats append advisory getSubgoalSummary telemetry without failing i
   const beat = sent[0].input.text;
   assert.ok(beat.includes(summaryLine), 'review beat prompt should include Subgoal health telemetry');
   assert.match(beat, /focus .*most promising/i);
+  assertFocusedPruning(beat);
   assert.match(beat, /abandon .*subgoals.*fold .*memories/i);
   assert.match(beat, /fact_prune_preview.*\bfact_prune\b.*acknowledge exact due points/i);
 
@@ -1637,14 +1644,21 @@ test('research strategy separates scheduling and global audit while keeping prun
     assert.match(researchModeGuidance(mode, 'control'), mode === 'focused' ? /bottleneck/ : /independent tasks/);
     assert.match(researchModeGuidance(mode, 'audit'), mode === 'focused' ? /Challenge the current route/ : /distinct approaches/);
     assert.match(researchModeGuidance(mode, 'event'), mode === 'focused' ? /closes a gap/ : /affected routes/);
-    for (const phase of ['startup', 'control', 'audit', 'event', 'continue']) {
+    for (const phase of ['startup', 'control+audit', 'control', 'audit', 'event', 'continue']) {
       const guidance = researchModeGuidance(mode, phase);
       assert.match(guidance, /Abandon .*subgoals.*review their Facts/);
       assert.match(guidance, /fact_prune_preview on one or more fact_frontier tips.*prunable, shared_boundary, affected_subgoals and in-flight work/);
-      assert.match(guidance, /blocked_by_dependents.*downstream tips.*review_tips are candidates only.*fact_prune only explicitly selected IDs.*64.*tips first.*preview again/);
-      assert.match(guidance, /fact_unprune restores Facts, not subgoal changes.*No quotas/);
-      if (mode === 'focused') assert.match(guidance, /most promising.*same key obstacle.*single Facts or groups.*Switch routes/);
-      else assert.match(guidance, /parallel.*drop obsolete side branches/);
+      assert.match(guidance, /blocked_by_dependents.*downstream candidates in review_tips.*Keep shared premises and seeds/);
+      assert.match(guidance, /\bfact_prune\b.*64 per batch, tips first.*preview again/);
+      assert.match(guidance, /fact_unprune restores Facts; subgoal changes persist/);
+      if (mode === 'focused') {
+        assert.match(guidance, /most promising.*same key obstacle.*Switch routes/);
+        assertFocusedPruning(guidance);
+        if (phase === 'control' || phase === 'audit') assert.match(guidance, /prune low-value branches/i);
+      } else {
+        assert.match(guidance, /parallel.*drop obsolete side branches/);
+        assert.doesNotMatch(guidance, /relatively low value|prune low-value branches/i);
+      }
     }
   }
 });
@@ -1653,7 +1667,7 @@ test('default review and both recurring beats preserve exact points and use the 
   const f = await fixture(t);
   const first = await f.start();
   assert.match(lastPrompt(f), /Research mode: default.*parallel.*30m control.*4h strategic audit.*Acknowledge exact due points/);
-  assert.doesNotMatch(lastPrompt(f), /focus .*most promising/i);
+  assert.doesNotMatch(lastPrompt(f), /focus .*most promising|Actively prune/i);
   await f.ack();
   f.clock.jump(first.nextControlAt);
   f.fire(first.alarm.id);
@@ -1689,6 +1703,7 @@ test('waiting mode changes coalesce at delivery, with no fake worker, hidden act
   assert.equal(awake.send.kind, 'event');
   assert.deepEqual(awake.continuationBudget, { limit: 2, reserved: 1 });
   assert.match(lastPrompt(f), /Research mode changed.*Reassess all routes globally before dispatching.*do not interrupt in-flight workers.*no acknowledge needed.*Research mode: focused/);
+  assertFocusedPruning(lastPrompt(f));
   assert.doesNotMatch(lastPrompt(f), /Worker events:|worker-1|fact_accepted|Research mode: default/);
   assert.equal((await f.service.wait(f.args(s), f.main)).pendingEventsCount, undefined);
   f.end(); f.clock.tick(45000); await flush();
@@ -1738,6 +1753,7 @@ test('a switch during receipt survives acceptance, then respects cooldown and th
   await until(() => f.count('send') === 4);
   assert.equal((await f.settled()).continuationBudget.reserved, 3);
   assert.match(lastPrompt(f), /Research mode changed.*Continue active work.*Research mode: focused/);
+  assertFocusedPruning(lastPrompt(f));
 });
 
 test('unknown mode-wake receipt blocks without refund or duplicate delivery', async t => {

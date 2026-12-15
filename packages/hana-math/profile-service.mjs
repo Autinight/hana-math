@@ -43,6 +43,7 @@ const KNOWN_BUILTIN_PROMPT_SHAS = Object.freeze({
       '6efab6b274df0ae4df0f4ca591f71be0508f16f0cc444992796ddf1d2b230219',
       '39e198710e121c80f5ff1cf912d0f13f6c1c398ffa3661477864e21b5b0ddb82',
       'dd893d447b9340d6b7c9cc849be0f320168b462411d1a864794faa1a82ddccaa',
+      'b5a92488346d16c7191b2044922de7d89d4d79bc8ad709e71b0d0f5f3e81afa0',
     ]),
     agentsMd: new Set([
       'fb0e2e7aafac89aa3bcbe3b51cf18dc592818819b5387e6e4968bbf324f3642a',
@@ -72,6 +73,7 @@ const KNOWN_BUILTIN_PROMPT_SHAS = Object.freeze({
   refiner: Object.freeze({
     identity: new Set([
       'bbff1b9b92e6381ca865a211a10ba56a9d6d943a577492bf907460a57ce24cd8',
+      'db3c5a2b95c05208f966cfe0c3f6db71fa322b9dd0791c2e1b01f96a3747cf17',
     ]),
     agentsMd: new Set([
       '756c4a45b6641a5a80fd550f083bd908e961b2f0eb8dd660c11ec8a60a971453',
@@ -85,6 +87,7 @@ const KNOWN_BUILTIN_PROMPT_SHAS = Object.freeze({
       'e5f9e4a2db3aee729037d9412288e4b977d879fedf48ed6488a6a7c97fafcf71',
       '82a5cb409ef68f4774a7a69f5495137656085762ea31b6ce982bbccaeb3e8e72',
       '467c210610b4cebebea7168256d1049b59478b2c97e0ecc85b1fefe448ed93e6',
+      'daf59bf7b14a46ad535fc6962784717dcde68ebf9d564e1772f6f15c2eab8451',
     ]),
     agentsMd: new Set([
       '024525e1e52a3b02c9081a62bad94046d9e7c1954bf99b267d75b2f82f6ed39b',
@@ -105,6 +108,7 @@ const KNOWN_BUILTIN_PROMPT_SHAS = Object.freeze({
     identity: new Set([
       '794084e002af305bb6e10868a6a144add0f986dcffdf501656a42f077d937b49',
       '6abf50bd591cb4993dc84175d9a92148f8b17305f749084049880eba2574b9b2',
+      '7c747c729763f1107043eac7342858188a12bb75b9647e8f41afe7f1b05414ee',
     ]),
     agentsMd: new Set([
       '0276b34a5370ca5ab609ba1ae9de880a2f0232794733fc4e2e2cd01aee84f6e7',
@@ -119,6 +123,7 @@ const KNOWN_BUILTIN_PROMPT_SHAS = Object.freeze({
     identity: new Set([
       'd9e90365ccddf5e59fde2099f17c47f63bc74c3a53548c1552a19dc64d012624',
       'bcac655308ea50116b6eff8c6c4ff5b3a0531aa462222639d1de43b5150dee22',
+      'c8a1cd0fc295a7343da492888c78cf5304c98da5466254cf48f139107d0d5a45',
     ]),
     agentsMd: new Set([
       'eacd5fdccffec3c7eff9cfe1fe7a45aafd12ed1fb9e771cedc35763aa39cb288',

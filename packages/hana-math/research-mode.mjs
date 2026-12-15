@@ -6,18 +6,18 @@ const strategies = {
     event: 'Use each handoff or new Fact to update the prospects of the affected routes.',
   },
   focused: {
-    policy: 'Assess routes independently; focus idle workers on the most promising one, attacking the same key obstacle from different angles. Proactively fold lower-value single Facts or groups of correct Facts. Switch routes as evidence changes.',
-    control: 'Name the bottleneck. Check which new Facts narrowed it. Redirect peripheral tasks when workers finish and review their tips.',
-    audit: 'Challenge the current route against alternatives. If only peripheral lemmas accumulated, change the plan. Sweep the frontier for low-value branches.',
+    policy: 'Assess routes independently; focus idle workers on the most promising one, attacking the same key obstacle from different angles. Actively prune Facts of relatively low value to the current Goal, individually or in groups. Switch routes as evidence changes.',
+    control: 'Name the bottleneck. Check which new Facts narrowed it. Prune low-value branches and redirect workers as they finish.',
+    audit: 'Challenge the current route against alternatives. Reassess the frontier against the chosen route and prune low-value branches.',
     event: 'Check whether the result closes a gap, replaces a branch, or changes the best route.',
   },
 };
 
 const pruning = 'Abandon dead-end subgoals to fold linked memories; review their Facts too. '
   + 'Run fact_prune_preview on one or more fact_frontier tips. Check prunable, shared_boundary, affected_subgoals and in-flight work. '
-  + 'If blocked_by_dependents, assess downstream tips instead; review_tips are candidates only. Keep shared premises and seeds. '
-  + 'When safe and warranted, pass to fact_prune only explicitly selected IDs (max 64 per batch, tips first; preview again after each batch). '
-  + 'fact_unprune restores Facts, not subgoal changes. No quotas.';
+  + 'For blocked_by_dependents, assess downstream candidates in review_tips. Keep shared premises and seeds. '
+  + 'Call fact_prune with selected IDs from prunable (max 64 per batch, tips first; preview again after each batch). '
+  + 'fact_unprune restores Facts; subgoal changes persist.';
 
 export function researchModeGuidance(mode, phase) {
   const strategy = strategies[mode];

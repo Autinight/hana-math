@@ -52,6 +52,9 @@ test('all 10 role cards meet strict byte budgets, preserve core invariants, and 
     totalAgentsBytes += agentsBytes;
     assert.ok(agentsBytes <= maxBytes, `role ${role} prompts.agents ${agentsBytes}B exceeds budget ${maxBytes}B`);
     assert.doesNotMatch(JSON.stringify(card.prompts), /\p{Script=Han}/u, `Built-in ${role} instructions must be in English`);
+    if (['main', 'refiner', 'explorer'].includes(role)) assert.match(card.prompts.identity, /Internal research: English\b/i);
+    if (role === 'worker') assert.match(card.prompts.identity, /Write statements and proofs in English\b/i);
+    if (role === 'verifier') assert.match(card.prompts.identity, /Write reviews in English\b/i);
     assert.doesNotMatch(raw, LEGACY_BANNED_RE, `role ${role} card contains legacy residue`);
     assert.ok(profileSrc.includes(sha256Trim(card.prompts.agents)), `role ${role} current agents SHA missing from KNOWN_BUILTIN_PROMPT_SHAS`);
     assert.ok(profileSrc.includes(sha256Trim(card.prompts.identity)), `role ${role} current identity SHA missing from KNOWN_BUILTIN_PROMPT_SHAS`);

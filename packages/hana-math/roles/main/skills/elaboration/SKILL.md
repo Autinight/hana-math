@@ -1,11 +1,11 @@
 ---
 name: elaboration
-description: Synthesize current verified facts, active subgoals, and open mathematical obstructions into a concise global-memory elaboration when the research picture materially changes.
+description: Synthesize current verified facts, active subgoals, and open mathematical obstructions into a concise global-memory elaboration.
 ---
 
 # Elaboration Synthesis
 
-Publish an `elaboration` via `gm_add({kind: "elaboration", claim})` **only when the mathematical picture materially changes** (new verified breakthrough, dead end forcing a route change, or major decomposition update). Skip duplicate elaborations when nothing changed.
+Use `gm_add({kind: "elaboration", claim})` to summarize verified breakthroughs, dead ends, route changes, and updates to the proof plan.
 
 ## Required Structure (Pure Mathematics — No Scheduling Directives)
 1. **Current Target & Verified Frontier**: State the exact target theorem and list verified `fact_id`s that anchor the proof chain (never claim unverified findings as proved).

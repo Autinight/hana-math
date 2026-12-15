@@ -1469,11 +1469,12 @@ test('research mode is optional at creation and only math_project can route an e
 
 test('Main can discover tip-first pruning and dependency-safe restoration from tool descriptions', async t => {
   const { tools } = await fixture(t, { nativeProjects: true });
-  assert.match(tools.get('fact_frontier').description, /tips.*fact_prune_preview/);
-  assert.match(tools.get('fact_prune_preview').description, /tips.*prunable.*shared_boundary.*affected_subgoals.*not blockers.*review_tips/);
+  assert.match(tools.get('fact_frontier').description, /tips.*Send pruning candidates to fact_prune_preview\./);
+  assert.doesNotMatch(tools.get('fact_frontier').description, /obsolete/i);
+  assert.match(tools.get('fact_prune_preview').description, /tips.*prunable.*shared_boundary.*affected_subgoals.*advisory.*downstream candidates in review_tips/);
   assert.match(formatToolUiSummary('fact_prune_preview', {}, { count: 65, blocked_by_dependents: [{}], blocked_seeds: [FID], requires_batching: true, truncated: true }),
     /65 条可折叠.*1 条仍被引用.*1 条只读基座.*需分批.*部分提示已省略/);
-  assert.match(tools.get('fact_prune').description, /explicit fact_ids only.*<=64.*downstream first/);
+  assert.match(tools.get('fact_prune').description, /explicit fact_ids.*Include all active dependents.*<=64.*downstream first/);
   assert.match(tools.get('fact_unprune').description, /fact_pruned_search.*predecessors first/);
 });
 
