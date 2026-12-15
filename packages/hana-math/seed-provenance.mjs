@@ -656,7 +656,7 @@ export async function appendSeedReviewAlert(dataDir, sourceProjectId, payload) {
     const fh = await fs.open(alertPath, 'a', 0o600);
     try {
       await fh.writeFile(`${JSON.stringify(alert)}\n`, 'utf8');
-      await fh.sync();
+      if (!process.permission) await fh.sync();
     } finally {
       await fh.close();
     }

@@ -1,7 +1,7 @@
 import { LIVE_TTL, LIVE_CHECK, LIVE_PREPARE, LIVE_COMMIT, LIVE_ROUTE, LIVE_ACTIVATE, EPOCH_HEADER, SEQUENCE_HEADER,
   livePaths, liveStamp, sameLiveStamp, exact, epochId, id, uint } from './live-protocol.mjs';
 
-const CONNECT = '请回到创建项目的对话，让助手把该项目连到当前看板。';
+const CONNECT = '在任一助手对话中指定项目，请助手绑定当前看板。';
 const UNBOUND = `未绑定项目。${CONNECT}`;
 const EXPIRED = `项目绑定已失效或到期。${CONNECT}`;
 const UNAVAILABLE = 'Hana 未提供此只读看板所需的文档接口。';

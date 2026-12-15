@@ -84,7 +84,7 @@
 
 幂等键（`idempotencyKey`）只保证重试去重，**不足以保证同时修改新旧两份 `project.json` 的原子性**。为确保任意进程崩溃（含 `SIGKILL`）后均**绝不出现双现役项目**，同 Goal 换代引入**单文件权威谱系指针（Lineage Commit Point）**：
 
-- **权威指针文件**：`research/lineages/<goalLineageId>.json`，记录 `{ schemaVersion, goalLineageId, activeProjectId, activeWorkspaceGeneration, generations: [...], updatedAt }`，通过临时文件 + `fsync` + 原子 `rename` 落盘，作为同一 `goalLineageId` 现役代际的**唯一事实来源（Single Source of Truth）**。
+- **权威指针文件**：`research/lineages/<goalLineageId>.json`，记录 `{ schemaVersion, goalLineageId, activeProjectId, activeWorkspaceGeneration, generations: [...], updatedAt }`，作为同一 `goalLineageId` 现役代际的唯一依据。写入临时文件并关闭后，用原子 `rename` 提交。允许 `fsync` 的环境在关闭前同步；Node 权限模型禁用该接口，不能据此承诺断电持久性。
 - **源项目静止门禁**：换代前源项目必须处于非运行态（原 Goal 非 `active`，且无运行中或未结算的 Worker / Verifier / Explorer / Refinement 任务）；否则返回可恢复错误提示先暂停。
 - **四步崩溃安全换代协议**：
   1. **准备新代际（`staging`）**：在 `lifecycle: "staging"`（非现役，不暴露到主列表）下创建新项目，挂载完整基座 DAG，校验节点/边哈希、Core 读写与新 Main 就绪；

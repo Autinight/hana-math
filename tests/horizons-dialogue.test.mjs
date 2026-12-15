@@ -51,13 +51,16 @@ test('Main reads only its own historical review, corrects a nomination without c
   const factId = '5f5ff9ffd6d86c9e', reviewId = 'dr-0123456789ab';
   const review = { projectId, reviewId, decision: 'saved_alternative', createdAt: '2026-01-01', baseArtifactId: 'pa-000000000001',
     exitedResults: [], newlyCreatedResults: [{ factId }], importedExistingResults: [], strengthenedResults: [], alternativeMethods: {} };
+  let available = true, reads = 0;
   const reviews = createHorizonReviews({ dataDir: f.dataDir, proofRefinement: {
-    listDiscoveryReviews: async () => ({ reviews: [review] }), getDiscoveryReview: async () => ({ review }),
+    listDiscoveryReviews: async () => ({ reviews: [review] }),
+    getDiscoveryReview: async () => { reads++; return { review: available ? review : null }; },
   } });
   const dialogue = createHorizonDialogue({ sdk: f.sdk, projects: f.service, archive, access, reviews });
   const main = (await register(t, f, dialogue)).get('math_project_main');
   const list = await main.execute({ action: 'horizons_reviews', context });
   assert.equal(list.details.items[0].reviewId, reviewId);
+  assert.deepEqual((await main.execute({ action: 'horizons_reviews', context, offset: 1, limit: 1 })).details.items, []);
   const get = { action: 'horizons_reviews', context, reviewId };
   const read = await main.execute(get);
   assert.equal(read.details.evidence, 'historical_snapshot_only');
@@ -66,9 +69,20 @@ test('Main reads only its own historical review, corrects a nomination without c
   const submission = { action: 'horizons_nominate', context, body: 'Gauss 双覆盖六域定理', reviewId, factIds: [factId], idempotencyKey: 'six-domains' };
   const first = await main.execute(submission);
   assert.equal(first.isError, false, JSON.stringify(first.details));
-  assert.deepEqual((await main.execute(submission)).details, first.details);
   const { nominationId } = first.details;
+  const beforeRetry = reads;
+  available = false;
+  assert.deepEqual((await main.execute(submission)).details, first.details);
+  for (const change of [{ body: 'different' }, { source: 'other' }, { reviewId: 'dr-000000000000' },
+    { factIds: ['abcdef0123456789'] }, { correctsNominationId: nominationId }]) {
+    assert.equal((await main.execute({ ...submission, ...change })).details.error.code, 'HORIZONS_IDEMPOTENCY_CONFLICT', JSON.stringify(change));
+  }
+  assert.equal(reads, beforeRetry);
   const amendment = { ...submission, body: '须为嵌入三孔情形。', correctsNominationId: nominationId, idempotencyKey: 'conditions' };
+  assert.equal((await main.execute(amendment)).details.error.code, 'HORIZONS_NOMINATION_UNCONFIRMED');
+  assert.equal(reads, beforeRetry + 1);
+  assert.equal((await archive.read({ role: 'user' }, { action: 'search', kind: 'nomination' })).total, 1);
+  available = true;
   const second = await main.execute(amendment);
   assert.equal(second.isError, false, JSON.stringify(second.details));
   const user = { role: 'user' };
@@ -79,6 +93,32 @@ test('Main reads only its own historical review, corrects a nomination without c
   assert.equal((await archive.read(user, { action: 'search', nominationStatus: 'Pending' })).total, 2);
   await assert.rejects(archive.write({ role: 'main', projectId: 'project-other', agentId: 'other' }, {
     action: 'nominate', correctsNominationId: nominationId, body: 'No', idempotencyKey: 'wrong-origin' }), { code: 'HORIZONS_NOT_FOUND' });
+});
+
+test('starting a Goal after a nomination replays the first receipt only for the current project Main', async t => {
+  const { f, p, dialogue, archive } = await setup(t, { bind: false });
+  const { projectId, context } = await f.create({ problem: 'Before a Goal', startGoal: false });
+  const main = (await register(t, f, dialogue)).get('math_project_main');
+  const request = { action: 'horizons_nominate', body: 'Try a trace estimate', idempotencyKey: 'n'.repeat(128), context };
+  const first = await main.execute(request);
+  assert.equal(first.isError, false, JSON.stringify(first.details));
+  const get = nominationId => archive.read({ role: 'user' }, { action: 'get', nominationId });
+  const original = await get(first.details.nominationId);
+  assert.equal(original.originProjectId, projectId);
+  assert.equal(original.originGoalId, undefined);
+  const goal = await f.service.goal('start', { projectId, authorized: true }, origin);
+  assert.ok(goal.goalId);
+  assert.deepEqual((await main.execute(request)).details, first.details);
+  assert.deepEqual(await get(first.details.nominationId), original);
+  const next = await main.execute({ ...request, idempotencyKey: 'next' });
+  assert.equal((await get(next.details.nominationId)).originGoalId, goal.goalId);
+  const other = await main.execute({ ...request, context: p.context });
+  assert.equal((await get(other.details.nominationId)).originProjectId, p.projectId);
+  assert.equal((await archive.read({ role: 'user' }, { action: 'search', kind: 'nomination' })).total, 3);
+  await f.service.goal('resume', { projectId, newMain: true }, origin);
+  assert.equal((await main.execute(request)).details.error.code, 'PROJECT_MAIN_DENIED');
+  const { sessionPath } = (await f.service.status(projectId, origin)).main;
+  assert.deepEqual((await main.execute({ ...request, context: { ...context, sessionPath } })).details, first.details);
 });
 
 test('only Main can nominate without Director or search explicitly shared summaries', async t => {
@@ -108,10 +148,12 @@ test('only Main can nominate without Director or search explicitly shared summar
   }
   const search = { action: 'horizons_search', query: 'density', context: p.context };
   const found = await main.execute(search);
-  assert.deepEqual(found.details.items.map(row => row.body), ['density public']);
-  assert.doesNotMatch(JSON.stringify(found), /hidden source|private|foreign/);
+  assert.deepEqual(found.details.items.map(row => row.body).sort(), ['density foreign', 'density public']);
+  assert.doesNotMatch(JSON.stringify(found), /hidden source|private|project-other|originProjectId/);
+  assert.deepEqual((await main.execute({ ...search, query: 'hidden source' })).details.items, []);
   assert.deepEqual((await main.execute({ ...search, kind: 'aspiration' })).details.items, []);
   for (const args of [{ ...nominate, body: ' ' }, { ...nominate, idempotencyKey: null }, { ...search, query: null },
+    { ...nominate, idempotencyKey: 'n'.repeat(129) }, { ...nominate, originGoalId: 'goal-spoof' },
     { ...search, kind: 'nomination' }, { ...search, agentId: director }, { ...nominate, action: 'horizons_reply', requestId: '../outside' }]) {
     assert.equal((await main.execute(args)).details.error.code, 'RESEARCH_TOOL_INVALID_INPUT');
   }
@@ -173,8 +215,10 @@ test('legacy Director requests keep the original binding, session and retry key 
   assert.equal(f.calls.sends.length, before);
   assert.equal((await reply(requestId, 'old session')).delivery, 'completed');
   assert.equal((await check(requestId)).reply, 'old session');
-  await access.bind({ agentId: director, expectedRevision: 1 });
-  await assert.rejects(check(requestId), denied);
+  assert.equal((await access.bind({ agentId: director, expectedRevision: 1 })).revision, 1);
+  assert.equal((await check(requestId)).reply, 'old session');
+  await access.bind({ agentId: null, expectedRevision: 1 });
+  await assert.rejects(check(requestId), { code: 'HORIZONS_ACCESS_DENIED' });
 });
 
 test('operator replies follow the original session through binding, rotation and restart; Director tasks cannot be reclaimed', async t => {
@@ -284,6 +328,10 @@ test('one binding reaches a new project and each request stays with its own Main
   await assert.rejects(reply(requestId, 'wrong session'), denied);
   task.parentSessionId = 'creator-stable';
   await access.bind({ agentId: director, expectedRevision: 1 });
+  assert.equal((await check(requestId)).status, 'accepted');
+  const next = 'new-director';
+  f.agents.push({ id: next, state: 'active', deletedAt: null, visibility: 'public', ownerPluginId: null });
+  await access.bind({ agentId: next, expectedRevision: 1 });
   await assert.rejects(reply(requestId, 'after change'), denied);
   await assert.rejects(check(requestId), denied);
   assert.equal(task.result, undefined);

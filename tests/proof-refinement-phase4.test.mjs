@@ -9,6 +9,8 @@ import { fileURLToPath } from 'node:url';
 import { createProofArtifactService } from '../packages/hana-math/proof-artifact-service.mjs';
 import { createProofRefinementService } from '../packages/hana-math/proof-refinement-service.mjs';
 import { createPaperService } from '../packages/hana-math/paper-studio/paper-service.mjs';
+import { createPaperStore } from '../packages/hana-math/paper-studio/paper-store.mjs';
+import { fixture, origin } from './helpers/project-service-fixture.mjs';
 import { registerPaperDashboardRoutes, PAPERS_ROUTE_PREFIX } from '../packages/hana-math/paper-studio/paper-dashboard-routes.mjs';
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -941,6 +943,213 @@ test('Phase 4 Audit B3 & M1: Proposal concurrency serialization (no lost writes 
   } finally {
     await env.cleanup();
   }
+});
+
+async function proposalLaunch(t, { localOnly = false } = {}) {
+  const f = await fixture(t, {
+    deferHistoricalWork: true,
+    createCore: () => ({
+      async call({ projectId }, operation, args) { return runPythonCore(f.dataDir, { projectId, operation, args }); },
+      async dispose() { return { confirmed: true }; },
+    }),
+  });
+  const { projectId } = await f.create({ problem: 'A synthetic proof', startGoal: false });
+  const statement = 'Synthetic inequality.';
+  const { root } = seedFacts(path.join(f.dataDir, 'context', 'projects', projectId, 'shared'), projectId, [{ key: 'root', statement }]);
+  const { artifact } = await f.service.proofArtifacts.extract({
+    projectId, rootFactIds: [root], artifactKind: 'independent_result', targetStatement: statement, title: 'Synthetic baseline',
+  });
+  const paperId = 'paper-retry';
+  const store = { ...createPaperStore({ sdk: f.sdk }) };
+  await store.writePaperMeta(paperId, {
+    schemaVersion: 1, paperId, title: 'Synthetic paper', status: 'ready', currentVersion: 'v1',
+    sources: [{ projectId, artifactId: artifact.artifactId, headlineFactIds: [root], label: 'main' }],
+  });
+  function open() {
+    const papers = createPaperService(f.sdk, {
+      paperStore: store, createCore: f.behavior.createCore, proofArtifacts: f.service.proofArtifacts, proofRefinement: f.service.proofRefinement,
+      startRefinementFromProposal: localOnly ? null : input => f.service.startRefinementFromProposal(input),
+    });
+    t.after(() => papers.dispose());
+    return papers;
+  }
+  let papers = open();
+  const { proposal } = await papers.proposeRefinement(paperId, {
+    sourceProjectId: projectId, targetFactIds: [root], motivation: 'Shorten proof.', candidateArgument: 'Apply convexity.',
+  });
+  const args = { paperId, proposalId: proposal.proposalId };
+  return {
+    f, store, projectId, root,
+    first: () => papers.authorizeProposal({ ...args, authorized: true, branchName: 'Pinned name' }, origin),
+    async retryTool() {
+      const tools = new Map();
+      t.after(await papers.registerTools({ tools: { async register(def) { tools.set(def.name, def); return () => tools.delete(def.name); } } }));
+      return tools.get('math_paper').execute({ action: 'authorize_proposal', ...args });
+    },
+    retry: overrides => papers.authorizeProposal({ ...args, ...overrides }),
+    saved: async () => (await store.readProposals(paperId))[0],
+    async restart() { await f.service.dispose(); await f.open(); papers = open(); },
+    async single(link) {
+      const { branches } = await f.service.proofRefinement.listBranches({ projectId });
+      const { tasks } = await f.service.proofRefinement.listTasks({ projectId });
+      assert.deepEqual(branches.map(b => b.branchId), [link.branchId]);
+      assert.deepEqual(tasks.map(t => t.taskId), [link.taskId]);
+    },
+  };
+}
+
+test('Proposal launch: lost branch checkpoint pins the decision, not a second branch or an invalid baseline', async t => {
+  const x = await proposalLaunch(t);
+  const { saveProposals } = x.store;
+  x.store.saveProposals = async (id, proposals) => {
+    if (proposals[0].refinementLink?.branchId) throw new Error('lost branch checkpoint');
+    return saveProposals(id, proposals);
+  };
+  await assert.rejects(x.first(), /lost branch checkpoint/);
+  x.store.saveProposals = saveProposals;
+  const { branches } = await x.f.service.proofRefinement.listBranches({ projectId: x.projectId });
+  assert.equal(branches.length, 1);
+  assert.equal((await x.saved()).status, 'authorized');
+  await x.restart();
+  x.f.behavior.createError = true;
+  await assert.rejects(x.retry(), { code: 'HOST_CREATE_UNKNOWN' });
+  const { refinementLink } = await x.saved();
+  assert.equal(refinementLink.branchId, branches[0].branchId);
+  x.f.behavior.createError = false;
+  runPythonCore(x.f.dataDir, { projectId: x.projectId, operation: 'fact_revoke', args: { fact_id: x.root, reason: 'Synthetic flaw' } });
+  await assert.rejects(x.retry(), { code: 'REFINEMENT_BASELINE_INVALID' });
+  await x.single(refinementLink);
+  assert.equal(x.f.calls.sends.length, 0);
+});
+
+test('Proposal launch: lost task checkpoint replays the original local branch and task, not a second pair', async t => {
+  const x = await proposalLaunch(t, { localOnly: true });
+  const { saveProposals } = x.store;
+  let lost;
+  x.store.saveProposals = async (id, proposals) => {
+    if (proposals[0].refinementLink?.taskId) {
+      lost = proposals[0].refinementLink;
+      throw new Error('lost task checkpoint');
+    }
+    return saveProposals(id, proposals);
+  };
+  await assert.rejects(x.first(), /lost task checkpoint/);
+  x.store.saveProposals = saveProposals;
+  await x.restart();
+  const result = await x.first();
+  await x.single(lost);
+  assert.equal(result.task.taskId, lost.taskId);
+  assert.equal(result.proposal.refinementLink.launchStatus, 'task_created');
+});
+
+test('Proposal launch: failed Refiner creation leaves an authorized task; restart reuses it without reauthorization', async t => {
+  const x = await proposalLaunch(t);
+  await assert.rejects(x.retry(), { code: 'PAPER_PROPOSAL_AUTHORIZATION_REQUIRED' });
+  x.f.behavior.createError = true;
+  await assert.rejects(x.first(), { code: 'HOST_CREATE_UNKNOWN' });
+  const saved = await x.saved();
+  assert.equal(saved.status, 'authorized');
+  const link = saved.refinementLink;
+  assert.equal(link.launchStatus, 'task_created');
+  await x.single(link);
+  x.f.behavior.createError = false;
+  await x.restart();
+  await assert.rejects(x.retry({ branchName: 'Other name' }), { code: 'IDEMPOTENCY_KEY_CONFLICT' });
+  await assert.rejects(x.retry({ baseArtifactId: 'pa-0123456789ab' }), { code: 'IDEMPOTENCY_KEY_CONFLICT' });
+  const { details: result } = await x.retryTool();
+  assert.equal(result.ok, true, JSON.stringify(result.error));
+  assert.equal(result.proposal.refinementLink.launchStatus, 'started');
+  assert.equal(result.proposal.refinementLink.authorizedAt, link.authorizedAt);
+  assert.equal(result.proposal.refinementLink.authorizedBy, link.authorizedBy);
+  assert.match(link.authorizedBy, /^operator:session-/);
+  assert.equal(result.branch.createdBy, link.authorizedBy);
+  assert.equal(result.task.createdBy, link.authorizedBy);
+  assert.equal(result.branch.name, 'Pinned name');
+  assert.equal(x.f.calls.sends.length, 1);
+  await x.single(link);
+});
+
+test('Proposal launch: lost session receipt and lost final paper checkpoint never create or wake twice', async t => {
+  const x = await proposalLaunch(t);
+  const { sessions } = x.f.sdk;
+  const create = sessions.create;
+  sessions.create = async input => { await create(input); throw new Error('lost create receipt'); };
+  await assert.rejects(x.first(), /lost create receipt/);
+  sessions.create = create;
+  const { saveProposals } = x.store;
+  x.store.saveProposals = async (id, proposals) => {
+    if (proposals[0].refinementLink?.launchStatus === 'started') throw new Error('paper checkpoint unavailable');
+    return saveProposals(id, proposals);
+  };
+  await assert.rejects(x.retry(), /paper checkpoint unavailable/);
+  const link = (await x.saved()).refinementLink;
+  assert.equal(link.launchStatus, 'session_bound');
+  assert.ok(link.refinerSessionId);
+  x.store.saveProposals = saveProposals;
+  await x.restart();
+  const result = await x.retry({ authorized: true });
+  assert.equal(result.proposal.refinementLink.launchStatus, 'started');
+  assert.equal(result.refinerSessionId, link.refinerSessionId);
+  assert.equal(x.f.calls.sessions.filter(s => s.agentId === 'saved-refiner').length, 1);
+  assert.equal(x.f.calls.sends.length, 1);
+  await x.single(link);
+});
+
+test('Proposal launch: an explicit rejection allows a retry on the same bound task without a second decision', async t => {
+  const x = await proposalLaunch(t);
+  const send = x.f.sdk.sessions.send;
+  x.f.sdk.sessions.send = async input => ({ ...await send(input), accepted: false });
+  await assert.rejects(x.first(), { code: 'REFINEMENT_KICKOFF_REJECTED' });
+  const { refinementLink: link } = await x.saved();
+  assert.equal(link.launchStatus, 'session_bound');
+  x.f.sdk.sessions.send = send;
+  await x.restart();
+  const result = await x.retryTool();
+  assert.equal(result.details.proposal.refinementLink.launchStatus, 'started');
+  assert.deepEqual(x.f.calls.sends.map(s => s.sessionId), [link.refinerSessionId, link.refinerSessionId]);
+  await x.single(link);
+});
+
+test('Proposal launch: an unconfirmed kickoff is neither success nor permission to resend after restart', async t => {
+  const x = await proposalLaunch(t);
+  x.f.behavior.sendError = true;
+  await assert.rejects(x.first(), { code: 'REFINEMENT_KICKOFF_UNCONFIRMED' });
+  const saved = await x.saved();
+  assert.equal(saved.status, 'authorized');
+  assert.equal(saved.refinementLink.launchStatus, 'kickoff_unconfirmed');
+  assert.equal(saved.refinementLink.refinerSessionId, x.f.calls.sends[0].sessionId);
+  x.f.behavior.sendError = false;
+  await x.restart();
+  await assert.rejects(x.retry(), { code: 'REFINEMENT_KICKOFF_UNCONFIRMED' });
+  assert.equal(x.f.calls.sessions.filter(s => s.agentId === 'saved-refiner').length, 1);
+  assert.equal(x.f.calls.sends.length, 1);
+  await x.single(saved.refinementLink);
+});
+
+test('Proposal launch: losing even the unconfirmed checkpoint does not permit a second send', async t => {
+  const x = await proposalLaunch(t);
+  const { saveProposals } = x.store;
+  x.store.saveProposals = async (id, proposals) => {
+    if (proposals[0].refinementLink?.launchStatus === 'kickoff_unconfirmed') throw new Error('lost warning');
+    return saveProposals(id, proposals);
+  };
+  x.f.behavior.sendError = true;
+  await assert.rejects(x.first(), /lost warning/);
+  x.store.saveProposals = saveProposals;
+  x.f.behavior.sendError = false;
+  await x.restart();
+  const { details } = await x.retryTool();
+  assert.equal(details.error.code, 'REFINEMENT_KICKOFF_UNCONFIRMED');
+  assert.equal(details.error.category, 'recoverable_state');
+  assert.equal(x.f.calls.sends.length, 1);
+  assert.equal((await x.saved()).refinementLink.launchStatus, 'kickoff_unconfirmed');
+});
+
+test('Proposal launch: an accepted receipt for another session cannot confirm kickoff', async t => {
+  const x = await proposalLaunch(t);
+  x.f.sdk.sessions.send = async () => ({ accepted: true, sessionPath: '/fixture/unrelated.jsonl' });
+  await assert.rejects(x.first(), { code: 'REFINEMENT_KICKOFF_UNCONFIRMED' });
+  assert.equal((await x.saved()).refinementLink.launchStatus, 'kickoff_unconfirmed');
 });
 
 test('Phase 4 Audit M2, M3, M4, M5: No terminal bypass, Discovery Review separates imported vs newly created, 9/9 Paper Strict Schemas & strict runtime validation', async () => {

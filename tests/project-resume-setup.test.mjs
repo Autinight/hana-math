@@ -238,6 +238,65 @@ test('creator Goal start follows a recovered project on the dashboard after a re
   assert.deepEqual(f.calls.factories, []);
 });
 
+test('dashboard_follow after resume_setup and Main handoff verifies the original failure and the current binding separately', async t => {
+  const h = await failedSetup(t, { projectInput: { ...input, startGoal: false } }), { f, projectId, taskId } = h;
+  const id = { projectId };
+  const settle = async () => {
+    for (let i = 0; i < 200; i++) {
+      const status = await f.service.goal('status', id, origin);
+      if (!status.sendInFlight && status.send?.state === 'accepted') return;
+      await delay(5);
+    }
+    assert.fail('Main send did not settle');
+  };
+  await h.resume();
+  const historical = (await h.disk()).setupRecovery, fence = await fs.readFile(h.fence, 'utf8');
+  await f.service.goal('start', { ...id, authorized: true }, origin); await settle();
+  await f.service.dashboardUnfollow(id, origin);
+  await f.service.goal('resume', { ...id, newMain: true }, origin); await settle();
+  const switched = await h.disk();
+  assert.equal(switched.workspaceFollow.enabled, false);
+  assert.notEqual(switched.main.sessionId, historical.original.main.sessionId);
+  assert.deepEqual(switched.setupRecovery, historical); assert.equal(await fs.readFile(h.fence, 'utf8'), fence);
+  h.main.lifecycle = 'archived';
+  const follow = await (await publicTool(t, f)).execute({ action: 'dashboard_follow', projectId, context: origin });
+  assert.deepEqual(follow.details, { projectId, enabled: true });
+  assert.partialDeepStrictEqual((await dashboardRoute(f.service)()).body, { state: 'active', projectId });
+  await f.service.goal('resume', { ...id, newMain: true }, origin); await settle();
+  assert.partialDeepStrictEqual((await dashboardRoute(f.service)()).body, { state: 'active', projectId });
+  await f.service.goal('pause', id, origin);
+  await f.service.dashboardUnfollow(id, origin);
+  const current = await h.disk(), hostMain = f.host.get(current.main.sessionPath);
+  const getModel = f.profiles.getRoleModel;
+  f.profiles.getRoleModel = async () => { throw Object.assign(new Error('no model'), { code: 'NO_MODEL' }); };
+  await assert.rejects(f.service.goal('resume', { ...id, newMain: true }, origin));
+  f.profiles.getRoleModel = getModel;
+  const unchanged = await h.disk();
+  assert.equal(unchanged.main.sessionId, current.main.sessionId);
+  assert.equal(unchanged.mainRebind.candidate.createState, 'not-attempted');
+  await h.reopen();
+  assert.deepEqual(await f.service.dashboardFollow(id, origin), { projectId, enabled: true });
+  await f.service.dashboardUnfollow(id, origin);
+  await h.reopen(m => Object.assign(m, current));
+  const denied = async code => {
+    await assert.rejects(f.service.dashboardFollow(id, origin), { code });
+    assert.deepEqual((await h.disk()).workspaceFollow, current.workspaceFollow);
+  };
+  hostMain.lifecycle = 'archived'; await denied('PROJECT_MAIN_DENIED'); hostMain.lifecycle = 'active';
+  f.tasks.get(taskId).status = 'completed'; await denied('PROJECT_OWNER_DENIED'); f.tasks.get(taskId).status = 'failed';
+  await fs.writeFile(h.fence, JSON.stringify({ projectId, taskId, sessionId: current.main.sessionId }));
+  await denied('PROJECT_DASHBOARD_FOLLOW_UNAVAILABLE'); await fs.writeFile(h.fence, fence);
+  for (const alter of [m => { delete m.mainHandoff; }, m => { m.mainHandoff.goalId = 'other'; },
+    m => { m.mainRebind.state = 'creating'; }, m => { m.mainRebind.candidate.sessionId = 'other'; },
+    m => { m.setupRecovery.original.taskStatus = 'completed'; }]) {
+    await h.reopen(m => { Object.assign(m, structuredClone(current)); alter(m); });
+    await denied('PROJECT_DASHBOARD_FOLLOW_UNAVAILABLE');
+  }
+  f.behavior.deferHistoricalWork = true;
+  await h.reopen(m => Object.assign(m, current));
+  assert.deepEqual(await f.service.dashboardFollow(id, origin), { projectId, enabled: true });
+});
+
 test('a recovered worker is tracked on the dashboard after startGoal:false; archive, generation and revocation survive reopen', {
   skip: process.platform !== 'darwin' || process.arch !== 'arm64', timeout: 20000,
 }, async t => {

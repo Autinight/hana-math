@@ -270,6 +270,29 @@ for (const role of ['operator', 'director']) test(`${role} can create and start 
   assert.deepEqual([created, started], [1, 1]);
 });
 
+test('links recover prepared and queued handoffs across sessions without disclosing the pinned draft', async t => {
+  const destination = 'project-destination', taskId = 'setup-1';
+  const { call, switchAgent } = await setup(t, { projects: {
+    async create() { return { projectId: destination, taskId }; },
+    async horizonReceipt() { return { projectId: destination, taskId, state: 'preparing' }; },
+  } });
+  const { candidateGoalId } = await call('_curate', { action: 'candidate', body: 'Private question', reason: 'Private motivation', idempotencyKey: 'q' });
+  const prepared = await call('_handoff', { action: 'prepare', candidateGoalId, expectedVersion: 1, mode: 'create', workers: 2, idempotencyKey: 'h' });
+  switchAgent('math-b');
+  const links = await call('_handoff', { action: 'links', candidateGoalId });
+  assert.deepEqual(links.items, [{ handoffId: prepared.handoffId, candidateGoalId, version: 1, mode: 'create', state: 'prepared' }]);
+  const { handoffId } = links.items[0];
+  assert.equal((await call('_handoff', { action: 'execute', handoffId })).state, 'queued');
+  switchAgent('math-a');
+  const queued = [{ ...prepared, state: 'queued', projectId: destination }];
+  assert.deepEqual((await call('_handoff', { action: 'links', projectId: destination })).items, queued);
+  assert.deepEqual((await call('', { action: 'get', candidateGoalId })).handoffs, queued);
+  assert.equal((await call('_handoff', { action: 'check', handoffId: queued[0].handoffId })).state, 'queued');
+  await call('_handoff', { action: 'links', candidateGoalId, projectId: destination }, 'HORIZONS_INVALID_INPUT');
+  switchAgent('internal');
+  await call('_handoff', { action: 'links', candidateGoalId }, 'HORIZONS_ACCESS_DENIED');
+});
+
 test('ordinary nominations stay silent; a correction is listed only until reviewed', async t => {
   const { bind, call, route, archive } = await setup(t);
   const projectId = 'project-ab', main = { role: 'main', agentId: 'main', projectId };
@@ -391,6 +414,45 @@ test('surface refuses indirect and ambiguous reads; bad query cannot turn a page
     assert.equal(denied.status, 400); assert.equal(denied.headers.get('cache-control'), 'no-store');
   }
   assert.equal((await route('/horizons/api/get')).status, 400);
+});
+
+test('recording a merged contribution requires the exact project, review and reciprocal inspiration version', async t => {
+  const review = { projectId, reviewId, decision: 'saved_alternative', createdAt: '2026-01-01', baseArtifactId: artifactId,
+    newlyCreatedResults: [], exitedResults: [{ factId: 'a'.repeat(16) }, { factId: 'b'.repeat(16) }],
+    importedExistingResults: [], strengthenedResults: [], alternativeMethods: {} };
+  const { call, archive } = await setup(t, { proofRefinement: { getDiscoveryReview: async () => ({ review }) } });
+  const { contributions } = await call('_sources', { action: 'read_review', projectId, reviewId });
+  const { inspirationId } = await call('_write', { action: 'create', kind: 'inspiration', body: 'Another origin', idempotencyKey: 'start' });
+  const decision = { action: 'decide_contribution', projectId, reviewId, contributionId: contributions[0].contributionId,
+    decision: 'recorded', inspirationId, reason: 'Merged', idempotencyKey: 'contribution' };
+  const merge = async (expectedInspirationVersion, origin = projectId, source = reviewId) => {
+    const { nominationId } = await archive.write({ role: 'main', agentId: 'fixture', projectId: origin }, {
+      action: 'nominate', reviewId: source, body: 'Result', idempotencyKey: `nominate-${expectedInspirationVersion}` });
+    await call('_curate', { action: 'review', nominationId, decision: 'Merged', expectedVersion: 1, inspirationId,
+      expectedInspirationVersion, reason: 'Combine', idempotencyKey: `merge-${expectedInspirationVersion}` });
+    return nominationId;
+  };
+  await merge(1, 'project-other');
+  await merge(2, projectId, 'dr-000000000002');
+  await call('_sources', decision, 'HORIZONS_INVALID_INPUT');
+  const nominationId = await merge(3);
+  const read = archive.read;
+  for (const wrong of [{ nominationId: 'nomination-' + '0'.repeat(32) }, { inspirationId: 'inspiration-' + '0'.repeat(32) },
+    { inspirationVersion: 3 }, { status: 'Deferred' }]) {
+    archive.read = async (actor, input) => {
+      const row = await read(actor, input);
+      return input.nominationId === nominationId ? { ...row, ...wrong } : row;
+    };
+    await call('_sources', decision, 'HORIZONS_INVALID_INPUT');
+  }
+  archive.read = read;
+  const recorded = await call('_sources', decision);
+  assert.equal(recorded.inspirationId, inspirationId);
+  await call('_write', { action: 'revise', inspirationId, expectedVersion: 4, body: 'New wording', reason: 'Edit', idempotencyKey: 'revise' });
+  await merge(5, 'project-other');
+  assert.deepEqual(await call('_sources', decision), recorded);
+  const historical = await call('_sources', { ...decision, contributionId: contributions[1].contributionId, idempotencyKey: 'historical' });
+  assert.equal(historical.inspirationId, inspirationId);
 });
 
 test('review snapshots cannot confer verification; pinned source validity is refreshed and access checked at read time', async t => {

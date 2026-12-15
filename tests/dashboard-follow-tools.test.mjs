@@ -30,7 +30,7 @@ async function fixture(t) {
   return { tool: definitions.get('math_project'), projects, calls };
 }
 
-test('math_project publishes follow actions and advertises explicit local consent', async t => {
+test('math_project publishes local project follow actions for external sessions without requiring the original chat', async t => {
   const { tool } = await fixture(t);
   const { parameters, description } = tool;
   assert.equal(parameters.type, 'object');
@@ -41,10 +41,9 @@ test('math_project publishes follow actions and advertises explicit local consen
     assert.ok(parameters.properties.action.enum.includes(action));
     assert.ok(description.includes(action));
   }
-  assert.match(description, /explicit request in the original project-creation conversation/);
-  assert.match(description, /local Σ.*across restarts/);
-  assert.match(description, /Never infer consent or migrate an older project without it/);
-  assert.match(description, /do not select an arbitrary dashboard target, start, stop or resume a Goal or worker, or change \.hanamathboard document permissions/);
+  assert.match(description, /any external Hana assistant session/);
+  assert.doesNotMatch(description, /original project-creation conversation/);
+  assert.match(description, /local Σ.*across restarts, not Preview/);
   const readme = await readFile(new URL('../packages/hana-math/README.md', import.meta.url), 'utf8');
   for (const text of ['math_project dashboard_follow', 'dashboard_unfollow', '只传 `projectId`', '授权不启动、停止或恢复研究']) assert.ok(readme.includes(text));
 });

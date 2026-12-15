@@ -721,7 +721,8 @@ export function buildWorkflowToolDefinitions({ projects, proofArtifacts = projec
             decision: cleaned.decision,
             ...res,
           };
-          return reply(summarizeWorkflowResult('decide_refinement_review', fullResult, cleaned.detail || 'summary'));
+          const result = summarizeWorkflowResult('decide_refinement_review', fullResult, cleaned.detail || 'summary');
+          return reply(result, result.ok === false);
         } catch (err) {
           return workflowErrorReply(err, resolvedArgs || cleaned || input);
         }

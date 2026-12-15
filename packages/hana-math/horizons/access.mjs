@@ -12,7 +12,8 @@ const validAgent = id => typeof id === 'string' && /^[A-Za-z0-9][A-Za-z0-9_-]{0,
   && !/^default$/i.test(id);
 const hexDigest = value => typeof value === 'string' && /^[0-9a-f]{64}$/.test(value);
 const digest = value => createHash('sha256').update(value).digest('hex');
-// Stage a new credential without overwriting the current one if the atomic rename fails.
+const matchesCredential = (value, state) => hexDigest(value) && digest(value) === state.credentialHash;
+// Stage a change of Director in the other slot until the atomic rename succeeds.
 const key = revision => `horizons.director.${revision % 2}`;
 
 class AccessError extends Error {
@@ -82,23 +83,33 @@ export function createHorizonAccess(sdk) {
     const { agentId, expectedRevision } = input;
     if ((agentId !== null && !validAgent(agentId))
       || !Number.isSafeInteger(expectedRevision) || expectedRevision < 0 || expectedRevision >= Number.MAX_SAFE_INTEGER) invalid();
-    const next = { agentId, revision: expectedRevision + 1, credentialHash: null };
     return locked(async () => {
       const current = await readBinding(file);
       if (current.revision !== expectedRevision) throw new AccessError('HORIZONS_REVISION_CONFLICT', 409);
       const agents = agentId ? await assistants(sdk) : await availableAgents();
+      if (agentId === null && current.agentId === null) return snapshot(agents, current);
+      const sameDirector = agentId === current.agentId;
+      const next = { agentId, revision: sameDirector ? current.revision : current.revision + 1, credentialHash: null };
       if (agentId) {
         if (!agents.some(agent => agent.id === agentId)) deny();
-        const credential = randomBytes(32).toString('hex');
         try {
           const bucket = sdk.storage.agent(agentId);
-          await bucket.set(key(next.revision), credential);
-          if (await bucket.get(key(next.revision)) !== credential) unavailable();
+          const slot = key(next.revision);
+          if (sameDirector) {
+            // Repair a lost credential in place. Replies belong to the binding, not its secret.
+            const stored = await bucket.get(slot);
+            if (matchesCredential(stored, current)) return snapshot(agents, current);
+            if (stored != null && typeof stored !== 'string') unavailable();
+          }
+          const credential = randomBytes(32).toString('hex');
+          await bucket.set(slot, credential);
+          if (await bucket.get(slot) !== credential) unavailable();
+          next.credentialHash = digest(credential);
         } catch { unavailable(); }
-        next.credentialHash = digest(credential);
       }
       await saveBinding(file, next);
       const result = snapshot(agents, next);
+      if (sameDirector) return result;
       const retired = ({ actor }) => actor.role === 'director' && actor.revision < next.revision;
       if (current.revision > 0 && sdk.tasks && !(await retireHorizonTasks(sdk, retired).catch(() => false))) {
         result.cleanupPending = true;
@@ -133,7 +144,7 @@ export function createHorizonAccess(sdk) {
       let credential;
       try { credential = await sdk.storage.agent().get(key(state.revision)); }
       catch { deny(); }
-      if (!hexDigest(credential) || digest(credential) !== state.credentialHash) deny();
+      if (!matchesCredential(credential, state)) deny();
     });
   }
 

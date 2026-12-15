@@ -1092,6 +1092,25 @@ test('optional projects register English strict tools without changing the legac
   await f.registration.dispose(); assert.deepEqual(f.removed, [...names, 'math_project', 'math_project_main', 'math_goal', 'math_goal_main', 'math_proof_refinement']);
 });
 
+test('Main declares the Horizons key limit and review list paging', async t => {
+  const { tools } = await fixture(t, { nativeProjects: true });
+  const main = tools.get('math_project_main');
+  const { idempotencyKey, offset, limit } = main.parameters.properties;
+  const key = idempotencyKey.anyOf.find(field => field.type === 'string');
+  assert.match('a'.repeat(128), new RegExp(key.pattern));
+  assert.doesNotMatch('a'.repeat(129), new RegExp(key.pattern));
+  for (const field of [offset, limit]) assert.match(field.description, /horizons_reviews/);
+  assert.match(main.description, /horizons_reviews\([^)]*offset[^)]*limit/);
+});
+
+test('Main can proactively nominate reusable ideas without waiting for review', async () => {
+  const card = JSON.parse(await fs.readFile(new URL('../packages/hana-math/roles/main/card.json', import.meta.url), 'utf8'));
+  const guidance = card.prompts.agents.split('\n').find(line => line.includes('horizons_nominate'));
+  assert.match(guidance, /math_project_main.*horizons_nominate.*idempotencyKey/);
+  assert.match(guidance, /optional/i);
+  assert.match(guidance, /never wait|do not wait|without waiting/i);
+});
+
 test('project worker root labels: math_assign advertises an optional project-only displayTitle', async t => {
   const project = (await fixture(t, { nativeProjects: true })).tools.get('math_assign').parameters;
   const legacyFixture = await fixture(t), legacy = legacyFixture.tools.get('math_assign').parameters;

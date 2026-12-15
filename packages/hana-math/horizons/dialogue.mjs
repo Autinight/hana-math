@@ -252,10 +252,10 @@ export function createHorizonDialogue({ sdk, projects, archive, access, reviews 
     }
     if (action === 'nominate') {
       try {
-        if (reviewId) await reviews.read(actor, { projectId, reviewId }, guard);
+        const verifySource = reviewId ? () => reviews.read(actor, { projectId, reviewId }, guard) : undefined;
         return await archive.write(actor, { action, body, ...(source !== undefined && { source }), idempotencyKey,
           ...(target.goalId && { originGoalId: target.goalId }), ...(reviewId && { reviewId }),
-          ...(correctsNominationId && { correctsNominationId }), ...(factIds && { factIds }) }, guard);
+          ...(correctsNominationId && { correctsNominationId }), ...(factIds && { factIds }) }, guard, verifySource);
       } catch (error) {
         if (error.code === 'HORIZONS_IDEMPOTENCY_CONFLICT') throw error;
         throw failure('HORIZONS_NOMINATION_UNCONFIRMED');

@@ -45,6 +45,7 @@ const KNOWN_BUILTIN_PROMPT_SHAS = Object.freeze({
       'dd893d447b9340d6b7c9cc849be0f320168b462411d1a864794faa1a82ddccaa',
     ]),
     agentsMd: new Set([
+      '19a591a04954bd4c56e0b03739011c91934b42f939ec657206174ada48eccdfd',
       'a549670fd01a1af1803a54025d68e5cbafee6575b3b84e9b31c3b2c5d3842def',
       'c7f5f38551fc2ebb65ebd8e4673a88d466126564642e1ac2cffc64cb3c672dbc',
       '5c25ea40e06049762e69b0b99818a119ee85541a8fbc4a5a3b5b3230fa0b4e93',

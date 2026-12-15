@@ -21,7 +21,7 @@ const claims = { type: 'array', maxItems: 8, description: 'Exact statements quot
   items: { type: 'object', additionalProperties: false, required: ['statement', 'proofs'],
     properties: { statement: body, proofs: { type: 'array', maxItems: 4, items: proof } } } };
 const page = { offset: { type: 'integer', minimum: 0, maximum: 1000000 }, limit: { type: 'integer', minimum: 1, maximum: 100 } };
-const idempotencyKey = { ...text(96), description: 'Unique per change. Reuse exactly the same key and arguments only for a retry.' };
+const idempotencyKey = { ...text(128), description: 'Unique per change. Reuse exactly the same key and arguments only for a retry.' };
 const readonly = (required, optional = []) => ({ required, optional, sideEffects: false });
 const change = (required, optional = []) => ({ required: [...required, 'idempotencyKey'], optional });
 const invalid = () => Object.assign(new Error('Invalid research archive request'), { code: 'HORIZONS_INVALID_INPUT' });
@@ -37,7 +37,7 @@ export const horizonReader = defineActionTool({
 
 const editor = defineActionTool({
   name: 'math_horizons_write',
-  description: 'Create with kind and body. Revise by one ID, expectedVersion and reason. Link/unlink by both IDs. Use shared to make the current summary searchable by Main. Cite project sources via originProjectId; reviewId is optional. Annotate one ID without editing its text; investigations require scope and source. Claim indexes start at 0.',
+  description: 'Create with kind and body. Revise by one ID, expectedVersion and reason. Link/unlink by both IDs. shared:true lets Main search the current summary across projects, not the underlying source materials. Cite project sources via originProjectId; reviewId is optional. Annotate one ID without editing its text; investigations require scope and source. Claim indexes start at 0.',
   properties: { ...objectIds, kind: oneOf('inspiration', 'aspiration'), body, source: text(4096), shared: { type: 'boolean' }, claims,
     originProjectId: projectId, reviewId, expectedVersion: version, reason, note: text(4096), idempotencyKey,
     candidateGoalId: id, type: oneOf('reasoning', 'assessment', 'investigation'), scope: text(2048),
@@ -65,7 +65,7 @@ const curation = defineActionTool({
 
 const sources = defineActionTool({
   name: 'math_horizons_sources',
-  description: 'Search across projects (projectIds is an optional filter), list refinement reviews, read a dr-* review, check_fact by full factId or check_artifact with full contentHash. Never infer verification of a new claim from a review or an artifact ID.',
+  description: 'Search across projects (projectIds is an optional filter), list refinement reviews, read a dr-* review, check_fact by full factId or check_artifact with full contentHash. Use decide_contribution with recorded and the inspirationId sourced from this review directly or via a merged nomination. Reviews and artifact IDs do not verify new claims.',
   properties: { projectId, reviewId, ...page, artifactId, contentHash, factId, inspirationId: id, idempotencyKey,
     contributionId: { ...id, pattern: '^hc-[0-9a-f]{64}$' }, decision: oneOf('recorded', 'skipped'), reason,
     projectIds: { type: 'array', minItems: 1, items: projectId }, query: text(256) },
@@ -84,7 +84,7 @@ const conversation = defineActionTool({
 
 const handoff = defineActionTool({
   name: 'math_horizons_handoff',
-  description: 'Use prepare to save an open candidate, then execute to create a project without starting it. Use check for receipts, start to launch a ready project, links for references. Never use for succession.',
+  description: 'Use prepare to save an open candidate, then execute to create a project without starting it. Use links with either candidateGoalId or projectId to recover handoffId across sessions, including unfinished work. For missing receipts, search by candidateGoalId. Use check for receipts and start to launch a ready project. Never use for succession.',
   properties: { candidateGoalId: id, expectedVersion: version, handoffId: id, projectId, sourceProjectId: projectId,
     mode: oneOf('create', 'derive_new_goal'), sourceArtifactId: artifactId, contentHash, idempotencyKey,
     workers: { type: 'integer', minimum: 1, maximum: MAX_PROJECT_WORKERS },
@@ -164,16 +164,31 @@ export async function checkedSources({ archive, proofArtifacts }, actor, candida
   return result;
 }
 
+async function fromReview(archive, actor, { inspirationId, projectId, reviewId }, guard) {
+  if (!inspirationId) return false;
+  const idea = await archive.read(actor, { action: 'get', inspirationId });
+  if (idea.kind !== 'inspiration' || idea.inspirationId !== inspirationId) return false;
+  if (idea.originProjectId === projectId && idea.reviewId === reviewId) return true;
+  // Revisions retain the last nomination ID. Only the version that first
+  // incorporated it can match the reciprocal merge receipt.
+  const versions = [...idea.history, idea];
+  for (const [index, { nominationId, version }] of versions.entries()) {
+    if (!index || !nominationId || nominationId === versions[index - 1].nominationId) continue;
+    await guard();
+    const nomination = await archive.read(actor, { action: 'get', nominationId });
+    if (nomination.kind === 'nomination' && nomination.nominationId === nominationId && nomination.status === 'Merged'
+        && nomination.inspirationId === inspirationId && nomination.inspirationVersion === version
+        && nomination.originProjectId === projectId && nomination.reviewId === reviewId) return true;
+  }
+  return false;
+}
+
 async function readSource(services, actor, input, guard) {
   const { projectId, reviewId, artifactId, contentHash } = input;
   if (input.action === 'search_sources') return services.sources.search(actor, input, guard);
   if (input.action === 'locate') return services.sources.locate(actor, projectId);
   if (input.action === 'decide_contribution') {
-    if (input.decision === 'recorded') {
-      if (!input.inspirationId) throw invalid();
-      const idea = await services.archive.read(actor, { action: 'get', inspirationId: input.inspirationId });
-      if (idea.originProjectId !== projectId || idea.reviewId !== reviewId) throw invalid();
-    }
+    if (input.decision === 'recorded' && !await fromReview(services.archive, actor, input, guard)) throw invalid();
     return services.reviews.decide(actor, input, guard);
   }
   if (input.action === 'check_fact') {

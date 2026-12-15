@@ -1013,14 +1013,17 @@ test('Main handoff cannot repair an incomplete or wrongly attributed historical 
 test('Main handoff never exposes a staged candidate if the Project commit fails', async t => {
   const { f, p, goal, initial } = await pausedAfterWorkerStop(t);
   const file = path.join(f.dataDir, 'research/projects', p.projectId, 'project.json');
+  const consent = async () => JSON.parse(await fs.readFile(file)).workspaceFollow, prior = await consent();
+  assert.equal(prior.enabled, true);
   const open = fs.open, entered = defer(), release = defer();
   const mock = t.mock.method(fs, 'open', async (...args) => {
     const handle = await open(...args);
     if (String(args[0]).startsWith(file + '.') && String(args[0]).endsWith('.tmp')) {
       const write = handle.writeFile.bind(handle);
       handle.writeFile = async bytes => {
-        if (JSON.parse(bytes).mainRebind?.state !== 'bound') return write(bytes);
-        entered.resolve(); await release.promise; throw Object.assign(new Error('commit interrupted'), { code: 'EIO' });
+        const staged = JSON.parse(bytes);
+        if (staged.mainRebind?.state !== 'bound') return write(bytes);
+        entered.resolve(staged.workspaceFollow); await release.promise; throw Object.assign(new Error('commit interrupted'), { code: 'EIO' });
       };
     }
     return handle;
@@ -1028,7 +1031,9 @@ test('Main handoff never exposes a staged candidate if the Project commit fails'
   syncBuiltinESMExports();
   const switching = goal('resume', { newMain: true });
   try {
-    await Promise.race([entered.promise, switching.then(() => assert.fail('missing staged commit'))]);
+    const staged = await Promise.race([entered.promise, switching.then(() => assert.fail('missing staged commit'))]);
+    assert.notEqual(staged.binding, prior.binding);
+    assert.deepEqual(await consent(), prior);
     assert.equal((await f.service.status(p.projectId, origin)).main.sessionId, initial.main.sessionId);
     const status = await goal('status');
     assert.equal(status.mainHandoff.state, 'unconfirmed'); assert.equal(status.mainHandoff.candidateSessionId, 'main-2');
@@ -1037,6 +1042,7 @@ test('Main handoff never exposes a staged candidate if the Project commit fails'
   } finally {
     release.resolve(); await assert.rejects(switching, { code: 'EIO' }); mock.mock.restore(); syncBuiltinESMExports();
   }
+  assert.deepEqual(await consent(), prior);
   await f.service.dispose(); await f.open();
   assert.equal((await f.service.status(p.projectId, origin)).main.sessionId, initial.main.sessionId);
   await assert.rejects(goal('resume', { newMain: true }), { code: 'PROJECT_MAIN_REBIND_UNCONFIRMED' });

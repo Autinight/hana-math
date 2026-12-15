@@ -22,7 +22,7 @@ const workspaceTools = `
 const cardTools = `
   <label class="landing-action">${icon('upload')}导入只读快照<input id="snapshot-file" type="file" accept=".hanamathgraph"></label>
   <button class="landing-action" id="new-dashboard" type="button" disabled>新建空白看板文件…</button>
-  <span class="muted">也可拖入 .hanamathboard，然后在创建项目的对话中绑定。</span>`;
+  <span class="muted">也可拖入 .hanamathboard，在任一助手对话中指定要绑定的项目。</span>`;
 
 export function dashboardMarkup(entry) {
   const workspace = entry === 'page';

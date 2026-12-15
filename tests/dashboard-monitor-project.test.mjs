@@ -10,6 +10,9 @@ const stamp = order => ({ order });
 const goal = (state, order) => ({ state, activation: order === undefined ? null : stamp(order) });
 const observed = (input = {}) => observeProjectLifecycle({ reliable: true, goal: null, workers: [], ...input });
 
+// These scenarios drive workers or explicitly start the Goal after setup.
+const idleProject = { problem: 'Synthetic dashboard fixture', startGoal: false };
+
 test('project observation prioritizes active Goal or running workers and distinguishes idle, paused, completed, stopped and uncertainty when quiet', () => {
   assert.equal(observed().lifecycle, 'idle');
   for (const [state, expected] of [['paused','paused'], ['completed','completed'], ['stopped','idle'], ['unknown','unknown']]) {
@@ -147,8 +150,8 @@ test('ProjectService observes only formally started fixture workers and never ca
   const f = await fixture(t);
   const monitor = f.service.workspaceMonitor;
   assert.deepEqual(monitor.current(), { status:'idle' });
-  const a = await f.create();
-  const b = await f.create();
+  const a = await f.create(idleProject);
+  const b = await f.create(idleProject);
   assert.deepEqual(monitor.current(), { status:'idle' });
   f.research.projectWorkerMonitor = (projectId, workerId, runId) => {
     const row = f.jobs.get(runId);
@@ -183,7 +186,7 @@ test('ProjectService observes only formally started fixture workers and never ca
 });
 
 test('Σ observes all seven workers and selects worker-7 activity and its terminal snapshot', async t => {
-  const f = await fixture(t, { multiWorker: true }), p = await f.create({ problem: 'Seven-slot dashboard fixture', workers: 7 });
+  const f = await fixture(t, { multiWorker: true }), p = await f.create({ problem: 'Seven-slot dashboard fixture', startGoal: false, workers: 7 });
   const ids = Array.from({ length: 7 }, (_, i) => `worker-${i + 1}`), seen = new Set();
   const guard = () => true, dashboard = f.service.workspaceDashboard;
   for (const workerId of ids) {
@@ -208,7 +211,7 @@ test('Σ observes all seven workers and selects worker-7 activity and its termin
 });
 
 test('Σ joins a round-boundary stop only with matching Research evidence; force never qualifies', async t => {
-  const f = await fixture(t), p = await f.create(), guard = () => true;
+  const f = await fixture(t), p = await f.create(idleProject), guard = () => true;
   let observation = { state:'active' };
   f.research.projectWorkerMonitor = () => observation;
   f.research.stopProjectWorker = (id,runId) => f.research.projectWorkerStatus(id,runId); // keep the run held through the request
@@ -234,7 +237,7 @@ test('Σ joins a round-boundary stop only with matching Research evidence; force
 
 test('a graceful boundary at admission return keeps the verified run activation; mere stop intent does not', async t => {
   for (const witnessed of [false,true]) {
-    const f = await fixture(t), p = await f.create(), gate = f.behavior.startGate = defer(), entered = defer();
+    const f = await fixture(t), p = await f.create(idleProject), gate = f.behavior.startGate = defer(), entered = defer();
     f.behavior.onAdmission = () => entered.resolve();
     let observation = {state:'idle',snapshotUnconfirmed:true};
     f.research.projectWorkerMonitor = () => observation;
@@ -264,7 +267,7 @@ test('ProjectService selects a worker that ended without a viewer, invalidates o
     return mapSet.call(this,key,value);
   });
   let project;
-  try { project = await f.create(); } finally { capture.mock.restore(); }
+  try { project = await f.create(idleProject); } finally { capture.mock.restore(); }
   assert.equal(record?.meta.projectId,project.projectId);
   const dashboard = f.service.workspaceDashboard;
   f.research.projectWorkerMonitor = (projectId, workerId, runId) => {
@@ -308,7 +311,7 @@ test('ProjectService selects a worker that ended without a viewer, invalidates o
 });
 
 test('ProjectService carries a creator Goal grant across only its confirmed matching terminal generation', async t => {
-  const f = await fixture(t), project = await f.create(), guard = () => true;
+  const f = await fixture(t), project = await f.create(idleProject), guard = () => true;
   const dashboard = f.service.workspaceDashboard;
   const id = project.projectId;
   const goal = await f.service.goal('start',{ projectId:id, authorized:true },origin);
@@ -328,7 +331,7 @@ test('ProjectService carries a creator Goal grant across only its confirmed matc
 });
 
 test('Goal lifecycle auto-follows on active, keeps snapshot on pause/stop, persists across restart, and respects explicit unfollow', async t => {
-  const f = await fixture(t), project = await f.create(), guard = () => true;
+  const f = await fixture(t), project = await f.create(idleProject), guard = () => true;
   const id = project.projectId;
   const settle = async () => {
     for (let i = 0; i < 100; i++) {
@@ -384,7 +387,7 @@ test('Goal lifecycle auto-follows on active, keeps snapshot on pause/stop, persi
 });
 
 test('dashboard tracking survives pruned Host setup tasks, moved main session paths, and unrelated damaged project records', async t => {
-  const f = await fixture(t), project = await f.create(), guard = () => true;
+  const f = await fixture(t), project = await f.create(idleProject), guard = () => true;
   await f.service.assign({ task:'Resilience regression fixture' }, project.context);
   const run = await f.service.start({ projectId:project.projectId }, project.context);
   await f.service.stop({ projectId:project.projectId, force:true }, project.context);

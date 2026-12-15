@@ -169,9 +169,13 @@ function renderEntry(row, target, { follow, reader, openDashboard }) {
     });
   }
   if (row.handoffs?.length) disclosure('handoffs', '项目交接', section => {
-    const states = { ready: '已建项', start_unconfirmed: '启动结果未确认', started: '已启动' };
+    const states = { prepared: '已准备，尚未建项', queued: '建项排队中，待核对', ready: '已建项',
+      create_unconfirmed: '建项结果未确认', setup_unconfirmed: '初始化待核对',
+      start_unconfirmed: '启动结果未确认', started: '已启动' };
     for (const handoff of row.handoffs) {
-      section.append(el('code', 'source-id', `候选问题 v${handoff.version} · ${states[handoff.state] ?? handoff.state} · ${handoff.projectId}`));
+      const fields = [`候选问题 v${handoff.version}`, states[handoff.state] ?? handoff.state, handoff.projectId,
+        row.kind !== 'candidate' && handoff.candidateGoalId, handoff.handoffId];
+      section.append(el('code', 'source-id', fields.filter(Boolean).join(' · ')));
     }
   });
   if (row.history?.length) {

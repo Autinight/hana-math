@@ -75,6 +75,8 @@ test('ordinary creation and explicit start have independent single flights and d
   await rejects(f.prepare({ workers: 3, referenceProjectIds }), 'IDEMPOTENCY_CONFLICT');
   assert.deepEqual(duplicate, { handoffId, candidateGoalId, version: 1, mode: 'create', state: 'prepared' });
   assert.deepEqual(await run('check', handoffId), duplicate);
+  assert.deepEqual(await service.links(actor, { candidateGoalId }), { items: [duplicate] });
+  assert.deepEqual(await service.links(user, { projectId }), { items: [] });
   await rejects(run('start', handoffId), 'PROJECT_NOT_IDLE');
   assert.equal(calls.create.length, 0);
   actual.state = 'queued';
@@ -84,13 +86,16 @@ test('ordinary creation and explicit start have independent single flights and d
   assert.equal(first.value.taskId, taskId);
   assert.equal(second.reason.code, 'HORIZONS_IN_PROGRESS');
   assert.deepEqual(calls.create, [{ input: { problem, workers: 2, referenceProjects: [{ projectId: sourceProjectId }], startGoal: false }, ctx: context }]);
-  assert.deepEqual(await service.links(user, { candidateGoalId }), { items: [] });
+  const queued = { items: [{ ...duplicate, state: 'queued', projectId }] };
+  assert.deepEqual(await service.links(user, { candidateGoalId }), queued);
+  assert.deepEqual(await service.links(actor, { projectId }), queued);
+  assert.deepEqual(await service.links(actor, { projectId: sourceProjectId }), { items: [] });
   await rejects(run('start', handoffId), 'PROJECT_NOT_IDLE');
   actual.state = 'ready';
   assert.equal((await run('check', handoffId)).state, 'ready');
   assert.equal((await run('execute', handoffId)).state, 'ready');
   assert.equal(calls.create.length, 1);
-  const links = { items: [{ projectId, candidateGoalId, state: 'ready', mode: 'create', version: 1 }] };
+  const links = { items: [{ handoffId, projectId, candidateGoalId, state: 'ready', mode: 'create', version: 1 }] };
   assert.deepEqual(await service.links(user, { projectId }), links);
   assert.deepEqual(await service.links(actor, { candidateGoalId }), links);
   assert.equal(calls.goal.length, 0);
@@ -263,10 +268,33 @@ test('a delayed receipt links the historical version, never authorizes an outdat
   f.archive.read = read;
   for (const action of ['check', 'execute']) assert.equal((await f.run(action, id)).state, 'ready');
   assert.deepEqual((await f.service.links(actor, { projectId })).items,
-    [{ projectId, candidateGoalId: f.candidateGoalId, state: 'ready', mode: 'create', version: 1 }]);
+    [{ handoffId: id, projectId, candidateGoalId: f.candidateGoalId, state: 'ready', mode: 'create', version: 1 }]);
   await rejects(f.run('start', id), 'VERSION_CONFLICT');
   assert.equal(f.calls.create.length, 1);
   assert.equal(f.calls.goal.length, 0);
+});
+
+test('confirmed handoffs retain their original configuration but still check live tasks, provenance and start conditions', async t => {
+  const f = await setup(t), { handoffId } = await f.prepare();
+  await f.run('execute', handoffId);
+  for (const change of [{ workers: 3 }, { referenceProjectIds: [sourceProjectId] }]) {
+    const original = structuredClone(f.actual);
+    Object.assign(f.actual, change);
+    for (const action of ['check', 'start']) await rejects(f.run(action, handoffId), 'RECEIPT_MISMATCH');
+    Object.assign(f.actual, original);
+  }
+  assert.deepEqual([f.calls.create.length, f.calls.goal.length], [1, 0]);
+  await f.run('start', handoffId);
+  assert.equal((await f.run('check', handoffId)).state, 'started');
+  const original = structuredClone(f.actual);
+  for (const change of [{ taskId: 'task-other' }, { projectId: 'project-other' }, { derivedFrom }, { problem: 'Other' }, { startGoal: true }]) {
+    Object.assign(f.actual, change);
+    await rejects(f.run('check', handoffId), 'RECEIPT_MISMATCH');
+    Object.assign(f.actual, original, { derivedFrom: null });
+  }
+  f.actual.state = 'unconfirmed';
+  await rejects(f.run('check', handoffId), 'PROJECT_NOT_READY');
+  assert.deepEqual([f.calls.create.length, f.calls.goal.length], [1, 1]);
 });
 
 test('failed or cancelled setup is not still queued; manual recovery can only repair the original link', async t => {
@@ -364,6 +392,7 @@ test('derive refreshes the pinned artifact under provenance policy and only repl
   await f.run('execute', handoffId);
   f.actual.derivedFrom = { ...derivedFrom, sourceContentHash: '0'.repeat(64) };
   await rejects(f.run('start', handoffId), 'RECEIPT_MISMATCH');
+  await rejects(f.run('check', handoffId), 'RECEIPT_MISMATCH');
   f.actual.derivedFrom = derivedFrom;
   f.artifact.currentValidity.sourceAvailable = false;
   await rejects(f.run('start', handoffId), 'EVIDENCE_MISMATCH');
@@ -386,6 +415,7 @@ test('wrong fork receipt pins the created ID but cannot link, replay or start ev
   assert.equal(f.calls.fork.length, 1);
   assert.equal(f.calls.goal.length, 0);
   assert.deepEqual(await f.service.links(user, { projectId }), { items: [] });
+  assert.deepEqual(await f.service.links(actor, { candidateGoalId: f.candidateGoalId }), { items: [] });
   assert.match(await fs.readFile(f.file, 'utf8'), /project-created/);
 });
 

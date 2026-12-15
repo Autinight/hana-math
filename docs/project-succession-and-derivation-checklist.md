@@ -28,7 +28,7 @@
 ## Phase 2：单提交点原子谱系切换与统一 `Artifact -> Project` 派生编排
 
 - [x] **2A. 单文件权威谱系指针与崩溃自愈对账**
-  - 在 `packages/hana-math/` 新建轻量 `project-lineage-service.mjs`，维护 `research/lineages/<goalLineageId>.json`（临时文件 + `fsync` + 原子 `rename`），作为同一 `goalLineageId` 现役 `activeProjectId` 与 `activeWorkspaceGeneration` 的唯一事实来源。
+  - 在 `packages/hana-math/` 新建轻量 `project-lineage-service.mjs`，维护 `research/lineages/<goalLineageId>.json`（关闭临时文件后原子 `rename`，仅在宿主支持时执行 `fsync`），作为同一 `goalLineageId` 现役 `activeProjectId` 与 `activeWorkspaceGeneration` 的唯一事实来源。
   - 实现启动/加载自动对账（reconcile）：以权威谱系指针为准，自动收敛 `activeProjectId` 为 `active`、其余历史代际为 `superseded`，并标记/清理未提交的 `staging` 半成品；支持新代际 0 新 Fact 时的原子回退恢复旧代际。
   - **验收**：真实崩溃窗口故障注入测试（`staging` 阶段崩溃、单文件 `rename` 提交点后立即崩溃、双边 `project.json` 写入间隙崩溃），100% 验证任意时刻同一 `goalLineageId` 现役数严格为 1。
 

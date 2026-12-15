@@ -98,6 +98,10 @@ function summary(row) {
   const state = prepared.has(row.state) ? 'prepared' : startable.has(row.state) ? 'ready' : row.state;
   return { handoffId, candidateGoalId, version, mode, state, ...(projectId && { projectId }), ...(taskId && { taskId }) };
 }
+function matchesConfiguration(config, draft) {
+  return config?.workers === draft.workers && Array.isArray(config.referenceProjectIds)
+    && same(config.referenceProjectIds, draft.referenceProjectIds ?? []);
+}
 function pinned(source, draft) {
   return source?.mode === draft.mode && source.sourceProjectId === draft.sourceProjectId
     && source.sourceArtifactId === draft.sourceArtifactId && source.sourceContentHash === draft.contentHash;
@@ -147,10 +151,12 @@ export function createHorizonHandoffs({ dataDir, archive, projects, proofArtifac
       const matches = project(id) && (!row.projectId || row.projectId === id)
         && (mode === 'create' ? task(receipt.taskId) && (!row.taskId || row.taskId === receipt.taskId)
           : pinned(receipt, row.draft) && id !== sourceProjectId && receipt.snapshotCreatedFromBranch !== true);
-      if (matches && row.state === 'queued') return;
+      if (matches && row.state === 'setup_unconfirmed') return;
       if (!row.projectId && project(id)) row.projectId = id;
       if (mode === 'create' && !row.taskId && task(receipt?.taskId)) row.taskId = receipt.taskId;
-      row.state = matches ? 'queued' : 'receipt_mismatch';
+      // Pin the receipt now, but publish a queue link only after an authorized
+      // reconciliation has checked the project's task and state.
+      row.state = matches ? 'setup_unconfirmed' : 'receipt_mismatch';
       await save(() => true);
       if (!matches) fail('RECEIPT_MISMATCH');
     }
@@ -187,7 +193,12 @@ export function createHorizonHandoffs({ dataDir, archive, projects, proofArtifac
     await check(guard);
     const actual = await projects.horizonReceipt(projectId, context);
     const ordinary = draft.mode === 'create';
-    if (actual?.projectId !== projectId || (ordinary && actual.taskId !== taskId)) fail('RECEIPT_MISMATCH');
+    async function mismatch() {
+      // Keep the IDs for a later check, but do not advertise a disputed queue entry.
+      if (row.state === 'queued') { row.state = 'setup_unconfirmed'; await save(); }
+      fail('RECEIPT_MISMATCH');
+    }
+    if (actual?.projectId !== projectId || (ordinary && actual.taskId !== taskId)) return mismatch();
     if (actual.state !== 'ready') {
       if (linked.has(row.state)) fail('PROJECT_NOT_READY');
       const state = ['queued', 'preparing'].includes(actual.state) ? 'queued' : 'setup_unconfirmed';
@@ -198,10 +209,8 @@ export function createHorizonHandoffs({ dataDir, archive, projects, proofArtifac
     // explains an accepted kickoff, but cannot confirm a lost handoff start.
     const managed = actual.goalState && actual.goalState !== 'unmanaged';
     if ((actual.startup?.state !== 'skipped' && !(managed && actual.startup?.state === 'accepted'))
-        || actual.startGoal !== false || actual.workers !== draft.workers
-        || actual.problem !== (ordinary ? draft.problem : draft.problem.trim())
-        || !Array.isArray(actual.referenceProjectIds) || !same(actual.referenceProjectIds, draft.referenceProjectIds ?? [])
-        || (ordinary ? actual.derivedFrom != null : !pinned(actual.derivedFrom, draft))) fail('RECEIPT_MISMATCH');
+        || actual.startGoal !== false || !matchesConfiguration(actual, draft) || actual.problem !== (ordinary ? draft.problem : draft.problem.trim())
+        || (ordinary ? actual.derivedFrom != null : !pinned(actual.derivedFrom, draft))) return mismatch();
     if (row.state === 'queued' || row.state === 'setup_unconfirmed') {
       await inspectHistory(actor, draft);
       row.state = 'ready';
@@ -285,16 +294,18 @@ export function createHorizonHandoffs({ dataDir, archive, projects, proofArtifac
     requireInput(Object.keys(input).length === 1 && (project(projectId) || candidate(candidateGoalId)));
     const items = [];
     for (const row of await load(file)) {
-      if (!linked.has(row.state) || (projectId && row.projectId !== projectId)
-          || (candidateGoalId && row.draft.candidateGoalId !== candidateGoalId)) continue;
-      const { candidateGoalId: id, version, mode } = row.draft;
+      const confirmed = linked.has(row.state) || row.state === 'queued';
+      if (projectId && (!confirmed || row.projectId !== projectId)) continue;
+      if (candidateGoalId && row.draft.candidateGoalId !== candidateGoalId) continue;
+      if (!confirmed && !prepared.has(row.state) && !['create_unconfirmed', 'setup_unconfirmed'].includes(row.state)) continue;
+      const { handoffId, candidateGoalId: id, version, mode, state } = summary(row);
       try { await inspectHistory(actor, row.draft); }
       catch (error) {
         if (['HORIZONS_NOT_FOUND', 'HORIZONS_VERSION_CONFLICT'].includes(error?.code)) continue;
         throw error;
       }
-      const state = startable.has(row.state) || row.state === 'start_rejected' ? 'ready' : row.state;
-      items.push({ candidateGoalId: id, version, projectId: row.projectId, state, mode });
+      items.push({ handoffId, candidateGoalId: id, version, mode, state: state === 'start_rejected' ? 'ready' : state,
+        ...(confirmed && row.projectId && { projectId: row.projectId }) });
     }
     return { items };
   }

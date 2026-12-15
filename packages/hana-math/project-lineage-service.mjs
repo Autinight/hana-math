@@ -1,7 +1,7 @@
 // Single-file authoritative project lineage commit point & crash reconciliation (Phase 2A).
 //
 // Invariants:
-// - `research/lineages/<goalLineageId>.json` (written via temp file + fsync + atomic rename)
+// - `research/lineages/<goalLineageId>.json` (temp file + atomic rename, fsync outside Node's permission model)
 //   is the Single Source of Truth for which workspaceGeneration is active within a goalLineageId.
 // - At EVERY instant—including across mid-flight SIGKILL crashes before/after commit or between
 //   materializing new/old project.json files—at most ONE generation is active per goalLineageId.
@@ -37,15 +37,18 @@ async function atomicWriteJsonDurable(filePath, obj) {
   await fs.mkdir(dir, { recursive: true });
   const tmp = `${filePath}.${randomUUID()}.tmp`;
   const payload = `${JSON.stringify(obj, null, 2)}\n`;
-  let handle = null;
+  const handle = await fs.open(tmp, 'wx', 0o600);
   try {
-    handle = await fs.open(tmp, 'w', 0o600);
-    await handle.writeFile(payload, 'utf8');
-    await handle.sync();
-  } finally {
-    if (handle) await handle.close();
+    try {
+      await handle.writeFile(payload, 'utf8');
+      if (!process.permission) await handle.sync();
+    } finally { await handle.close(); }
+    await fs.rename(tmp, filePath);
+  } catch (error) {
+    await fs.unlink(tmp).catch(() => {});
+    throw error;
   }
-  await fs.rename(tmp, filePath);
+  if (process.permission) return;
   // Best-effort parent directory fsync for rename durability on POSIX filesystems.
   let dirHandle = null;
   try {
@@ -298,7 +301,7 @@ export function createProjectLineageService({ dataDir } = {}) {
 
   /**
    * SINGLE ATOMIC COMMIT POINT for same-Goal succession.
-   * Transitions activeProjectId from previousProjectId -> newProjectId in one fsync+rename.
+   * Transitions activeProjectId from previousProjectId -> newProjectId in one atomic rename.
    */
   async function commitSuccession({
     goalLineageId,

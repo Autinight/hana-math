@@ -47,10 +47,11 @@ python3 scripts/check-package.py dist/release-<version>/app-hana-math-<version>.
 参见[设计书 V1.0](design/research-horizons.md)与[分场景验收表](research-horizons-checklist.md)，两者都不是发布记录。执行 `node --test tests/horizons-*.test.mjs` 验证合成档案、助手绑定、协作和页面状态。执行 `./node_modules/.bin/electron tests/horizons-ui-layout.cjs packages/hana-math/ui dist/horizons-layout-01` 在新输出目录检查阅读界面。
 
 - `horizons/archive.json` 位于 App 数据目录，独立于项目。每次更改在同一快照中保存正文版本和幂等回执，沿用单进程写入约束。损坏时拒绝覆盖。`horizons/access.json` 只保存助手标识、绑定代次和凭证摘要；助手专属存储负责核对调用身份。读取旧绑定时忽略项目名单，无须迁移。
-- Director 使用 `math_horizons`、`math_horizons_write`、`math_horizons_curate`、`math_horizons_sources`、`math_horizons_dialogue` 和 `math_horizons_handoff`。`search_sources` 不传 `projectIds` 时在查询时发现项目，传入时只筛选本次查询。Main 只使用 `math_project_main` 的定向检索、提名或更正、阅读本项目回顾及回信动作。发送获受理不是回复，任务完成也不证明目标操作已执行。
+- 普通外部助手和 Director 均可使用 `math_horizons`、`math_horizons_write`、`math_horizons_curate`、`math_horizons_sources`、`math_horizons_dialogue` 和 `math_horizons_handoff`。`search_sources` 不传 `projectIds` 时在查询时发现项目，传入时只筛选本次查询。Main 只使用 `math_project_main` 的定向检索、提名或更正、阅读本项目回顾及回信动作。发送获受理不是回复，任务完成也不证明目标操作已执行。
 - 主张引用由 `projectId + factId` 构成，固定证明另附成对的 `artifactId + contentHash`。内部 Core 的 `proof_fact_evidence` 校验闭包，不建立证明或恢复剪枝。严格读取逐跳核对基座的身份和内容哈希。只有原文一致、明确合取 `(P) ∧ (Q)` 的逐项覆盖或精确否定 `¬(P)` 才能作出对应判断，其他数学改写不从字符串猜测。历史引用不声称当前有效。
-- 启动只补读已有进度的项目回顾，新项目按需读取。Director 在原生对话中用 `prepare` 固定候选版本和来源，用 `execute` 建项。两条建项路径都传 `startGoal: false`。就绪后用 `start` 单独启动，不经设置页审批。回执不明时先 `check`，不自动重建或补启动。
+- 启动只补读已有进度的项目回顾，新项目按需读取。普通助手或 Director 在原生对话中用 `prepare` 固定候选版本和来源，用 `execute` 建项。两条建项路径都传 `startGoal: false`。就绪后用 `start` 单独启动，不经设置页审批。回执不明时先 `check`，不自动重建或补启动。
 - JSON 备份只含数学档案、历史版本、相关来源和幂等回执，不含助手绑定、运行状态或派工。只恢复到空档案，保持当前绑定并实时重查证据。校验和不能验证备份的作者，勿恢复不可信的文件。
+- 写入验收必须覆盖与 Host 匹配的 Node `--permission` 环境。此环境允许写入 App 数据目录，但禁止 `fsync`。快照关闭临时文件后再原子替换，不能保证断电后持久。只检查页面握手不能证明绑定、提名或交接能保存。
 - 开发交付保留软件回归和隔离 Host 加载检查。真实助手身份、自主活动、双向投递、换任与解绑、跨页阅读等六项由用户在日常使用中验收，不要求另装测试 App，不阻塞开发交付。未实测的项目不计为通过。详见验收表。
 
 ## macOS：离线归档 Core IPC

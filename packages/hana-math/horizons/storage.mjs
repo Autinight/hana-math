@@ -26,7 +26,11 @@ export async function writeSnapshot(file, data, guard) {
   const tmp = `${file}.${randomUUID()}.tmp`;
   const handle = await fs.open(tmp, 'wx', 0o600);
   try {
-    try { await handle.writeFile(data); await handle.sync(); } finally { await handle.close(); }
+    try {
+      await handle.writeFile(data);
+      // Node's permission model disables fsync even for writable App data.
+      if (!process.permission) await handle.sync();
+    } finally { await handle.close(); }
     await guard?.();
     const current = lstatSync(dir, { bigint: true });
     if (!current.isDirectory() || current.dev !== before.dev || current.ino !== before.ino) throw new Error('Archive directory changed');

@@ -78,7 +78,7 @@ const validators = {
   query: v => typeof v === 'string' && v.length <= 512,
   offset: v => Number.isSafeInteger(v) && v >= 0 && v <= 1000000,
   limit: v => version(v) && v <= 100,
-  idempotencyKey: v => typeof v === 'string' && v.length <= 96 && IDEMPOTENCY_KEY_RE.test(v) && !Object.hasOwn(Object.prototype, v),
+  idempotencyKey: v => typeof v === 'string' && IDEMPOTENCY_KEY_RE.test(v) && !Object.hasOwn(Object.prototype, v),
   body: text(65536), reason: text(2048), source: text(4096), note: text(4096), shared: v => typeof v === 'boolean',
   originProjectId: token, reviewId: v => typeof v === 'string' && /^dr-[a-f0-9]{12}$/.test(v),
   expectedVersion: version, expectedInspirationVersion: version, decision: v => decisions.includes(v),
@@ -149,9 +149,9 @@ function projects(state, record) {
   return record.projectIds;
 }
 
-function visible(state, actor, record) {
+function visible(actor, record) {
   if (actor.role !== 'main') return true;
-  return assets.includes(record.kind) && current(record).shared && projects(state, record).every(id => id === actor.projectId);
+  return assets.includes(record.kind) && current(record).shared === true;
 }
 
 function lookup(state, id) {
@@ -177,7 +177,7 @@ function search(state, actor, { kind, query = '', offset = 0, limit = 30, relate
   const needle = query.trim().toLowerCase();
   const items = [];
   for (const record of Object.values(state.records)) {
-    if ((kind && record.kind !== kind) || !visible(state, actor, record)) continue;
+    if ((kind && record.kind !== kind) || !visible(actor, record)) continue;
     if (related && !related.has(idOf(record))) continue;
     if (nominationStatus && (record.kind !== 'nomination' || current(record).status !== nominationStatus)) continue;
     if (originProjectId && !projects(state, record).includes(originProjectId)) continue;
@@ -371,16 +371,25 @@ async function commit(file, state, guard) {
   }
 }
 
-async function transact(file, actor, input, guard) {
+async function transact(file, actor, input, guard, verifySource) {
   const state = await load(file);
   const key = hashRequestPayload([actor.role, actor.agentId, actor.projectId ?? null, input.idempotencyKey]);
-  const hash = hashRequestPayload(input);
+  // Main's Goal is captured on first write, not supplied by the caller.
+  const { originGoalId, ...request } = input;
+  const hash = hashRequestPayload(request);
   const prior = state.receipts[key];
   if (prior) {
-    if (prior.hash !== hash) fail('IDEMPOTENCY_CONFLICT', 'Key already used for another request.');
+    if (prior.hash !== hash) {
+      // Older nomination receipts hashed the Goal stored on the original record.
+      const firstGoal = input.action === 'nominate' && state.records[prior.receipt.nominationId]?.originGoalId;
+      if (!firstGoal || prior.hash !== hashRequestPayload({ ...request, originGoalId: firstGoal })) {
+        fail('IDEMPOTENCY_CONFLICT', 'Key already used for another request.');
+      }
+    }
     await checkGuard(guard);
     return prior.receipt;
   }
+  if (verifySource) await checkGuard(verifySource);
   const receipt = apply(state, actor, input);
   state.receipts[key] = { hash, receipt };
   await commit(file, state, guard);
@@ -412,11 +421,12 @@ export function createHorizonArchive({ dataDir } = {}) {
         && current(r).status === 'Pending')
         .map(r => ({ kind: r.kind, id: r.nominationId, version: current(r).version, cause: 'nomination_corrected' }));
     },
-    async write(rawActor, rawInput, guard = () => {}) {
+    async write(rawActor, rawInput, guard = () => {}, verifySource) {
       const actor = parseActor(rawActor);
       const input = parseInput(actor, rawInput, writes);
       requireInput(typeof guard === 'function', 'guard');
-      return locked(() => transact(file, actor, input, guard));
+      requireInput(verifySource === undefined || typeof verifySource === 'function', 'verifySource');
+      return locked(() => transact(file, actor, input, guard, verifySource));
     },
     async backup() {
       const { makeBackup } = await import('./transfer.mjs');

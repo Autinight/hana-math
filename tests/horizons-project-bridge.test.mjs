@@ -65,10 +65,11 @@ async function setup(t) {
     return result;
   }
   const run = (action, handoffId, service) => open(service).run(actor, { action, handoffId }, origin, allow);
-  async function links(projectId, state, mode = 'create') {
-    const items = state ? [{ projectId, candidateGoalId, version: 1, mode, state }] : [];
+  async function links(projectId, state, handoffId, mode = 'create') {
+    const unconfirmed = ['create_unconfirmed', 'setup_unconfirmed'].includes(state);
+    const items = state ? [{ handoffId, candidateGoalId, version: 1, mode, state, ...(!unconfirmed && { projectId }) }] : [];
     assert.deepEqual(await open().links(actor, { candidateGoalId }), { items });
-    assert.deepEqual(await open().links(actor, { projectId }), { items });
+    assert.deepEqual(await open().links(actor, { projectId }), { items: unconfirmed ? [] : items });
   }
   async function idle(projectId) {
     const receipt = await projects.horizonReceipt(projectId, origin);
@@ -155,11 +156,11 @@ test('25: ordinary references are not predecessors; queued setup and a separate 
   const { projectId, taskId } = queued;
   assert.equal(queued.state, 'queued');
   assert.equal((await projects.horizonReceipt(projectId, origin)).taskId, taskId);
-  await links(projectId, null);
+  await links(projectId, 'queued', handoffId);
   await assert.rejects(run('start', handoffId), { code: 'HORIZONS_PROJECT_NOT_IDLE' });
   await finishSetup(f, queued);
   assert.equal((await run('check', handoffId)).state, 'ready');
-  await links(projectId, 'ready');
+  await links(projectId, 'ready', handoffId);
   const receipt = await idle(projectId);
   assert.equal(receipt.problem, problem);
   assert.deepEqual(receipt.referenceProjectIds, [sourceProjectId]);
@@ -171,11 +172,40 @@ test('25: ordinary references are not predecessors; queued setup and a separate 
   assert.equal((await projects.goal('status', { projectId }, origin)).state, 'active');
   for (let i = 0; i < 100 && (await projects.status(projectId, origin)).startup.state !== 'accepted'; i++) await wait(10);
   assert.deepEqual(await projects.horizonReceipt(projectId, origin), { ...receipt, goalState: 'active', startup: { state: 'accepted' } });
-  await links(projectId, 'started');
+  await links(projectId, 'started', handoffId);
   assert.equal(f.calls.sends.length, 1);
   assert.equal((await run('check', handoffId)).state, 'started');
   await assert.rejects(run('start', handoffId), { code: 'HORIZONS_PROJECT_NOT_IDLE' });
   assert.equal(f.calls.sends.length, 1);
+});
+
+test('authorized changes to references and slots preserve the original receipt and allow one explicit start', async t => {
+  const { f, projects, sourceProjectId, prepare, run } = await setup(t);
+  const { handoffId } = await prepare();
+  const queued = await run('execute', handoffId);
+  const { projectId, taskId } = queued;
+  await finishSetup(f, queued);
+  assert.equal((await run('check', handoffId)).state, 'ready');
+  await projects.attachReference({ projectId, referenceProjects: [{ projectId: sourceProjectId }] }, origin);
+  assert.equal((await run('check', handoffId)).state, 'ready');
+  await projects.configureWorkers({ projectId, workers: 3 }, origin);
+  assert.equal((await run('execute', handoffId)).state, 'ready');
+  assert.equal(f.calls.sends.length, 0);
+  assert.equal((await run('start', handoffId)).state, 'started');
+  assert.equal((await run('check', handoffId)).state, 'started');
+  assert.equal(f.calls.sends.length, 1);
+  const file = path.join(f.dataDir, 'research/projects', projectId, 'input.json');
+  const input = JSON.parse(await fs.readFile(file, 'utf8'));
+  assert.equal(input.workers, 2);
+  assert.equal(input.referenceProjects, undefined);
+  for (const change of [{ workers: 3 }, { referenceProjects: [{ projectId: sourceProjectId }] }]) {
+    await fs.writeFile(file, JSON.stringify({ ...input, ...change }));
+    await assert.rejects(run('check', handoffId), { code: 'HORIZONS_RECEIPT_MISMATCH' });
+  }
+  await fs.writeFile(file, JSON.stringify(input));
+  f.tasks.get(taskId).metadata.projectId = sourceProjectId;
+  await assert.rejects(run('check', handoffId), { code: 'PROJECT_TASK_UNCONFIRMED' });
+  assert.equal((await projects.list(origin)).projects.length, 2);
 });
 
 test('an ordinary Goal start before the first check keeps the verified link and never sends a second start', async t => {
@@ -184,7 +214,7 @@ test('an ordinary Goal start before the first check keeps the verified link and 
   const queued = await run('execute', handoffId);
   const { projectId } = queued;
   await finishSetup(f, queued);
-  await links(projectId, null);
+  await links(projectId, 'queued', handoffId);
   assert.equal((await projects.goal('start', { projectId, authorized: true }, origin)).state, 'active');
   for (let i = 0; i < 100 && (await projects.status(projectId, origin)).startup.state !== 'accepted'; i++) await wait(10);
   const receipt = await projects.horizonReceipt(projectId, origin);
@@ -192,7 +222,7 @@ test('an ordinary Goal start before the first check keeps the verified link and 
   assert.equal(receipt.startup.state, 'accepted');
   assert.equal(receipt.goalState, 'active');
   assert.equal((await run('check', handoffId)).state, 'ready');
-  await links(projectId, 'ready');
+  await links(projectId, 'ready', handoffId);
   await assert.rejects(run('start', handoffId), { code: 'HORIZONS_PROJECT_NOT_IDLE' });
   assert.equal(f.calls.sends.length, 1);
 });
@@ -210,7 +240,7 @@ test('27: cancelling a queued setup keeps its identity for checking, never recre
     assert.equal(result.state, 'setup_unconfirmed');
   }
   await assert.rejects(run('start', handoffId), { code: 'HORIZONS_PROJECT_NOT_IDLE' });
-  await links(projectId, null);
+  await links(projectId, 'setup_unconfirmed', handoffId);
   assert.equal((await projects.list(origin)).projects.length, 2);
   assert.equal(f.calls.sends.length, 0);
 });
@@ -241,7 +271,7 @@ test('25–27: evolving branch and lost fork response still mount exactly the pi
   assert.equal(committed.snapshotCreatedFromBranch, false);
   const { projectId } = committed;
   assert.equal((await run('check', handoffId)).state, 'create_unconfirmed');
-  await links(projectId, null);
+  await links(projectId, 'create_unconfirmed', handoffId, 'derive_new_goal');
   const replay = await run('execute', handoffId);
   assert.equal(replay.projectId, projectId);
   assert.equal(replay.state, 'ready');
@@ -257,9 +287,11 @@ test('25–27: evolving branch and lost fork response still mount exactly the pi
   assert.deepEqual(seeds.rootFactIds, [root]);
   assert.deepEqual(seeds.seedFactIds, [base, root].sort());
   assert.deepEqual(seeds.seeds[root].predecessors, [base]);
-  await links(projectId, 'ready', 'derive_new_goal');
+  await links(projectId, 'ready', handoffId, 'derive_new_goal');
   assert.equal((await run('start', handoffId)).state, 'started');
   assert.equal((await projects.goal('status', { projectId }, origin)).state, 'active');
+  await projects.configureWorkers({ projectId, workers: 3 }, origin);
+  assert.equal((await run('check', handoffId)).state, 'started');
 });
 
 test('26: a real fork from a different artifact retains its ID but is never linked, retried or started', async t => {
@@ -297,11 +329,11 @@ test('27: queued callback survives lost create response; missing startup evidenc
   assert.equal(startGoal, false);
   await fs.writeFile(file, JSON.stringify(incomplete));
   for (const action of ['check', 'execute', 'start']) await assert.rejects(run(action, handoffId), { code: 'HORIZONS_RECEIPT_MISMATCH' });
-  await links(projectId, null);
+  await links(projectId, 'setup_unconfirmed', handoffId);
   await fs.writeFile(file, raw);
   assert.equal((await run('check', handoffId)).state, 'ready');
   assert.equal((await run('execute', handoffId)).projectId, projectId);
-  await links(projectId, 'ready');
+  await links(projectId, 'ready', handoffId);
   assert.equal((await projects.list(origin)).projects.length, 2);
   assert.equal(f.calls.schedules.filter(s => s.handlerKey === 'math-project-setup').length, 2);
   await idle(projectId);

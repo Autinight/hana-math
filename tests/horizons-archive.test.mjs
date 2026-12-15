@@ -4,6 +4,8 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { createHorizonArchive } from '../packages/hana-math/horizons/archive.mjs';
+import { makeBackup } from '../packages/hana-math/horizons/transfer.mjs';
+import { hashRequestPayload } from '../packages/hana-math/idempotency-store.mjs';
 
 const user = { role: 'user' };
 const director = { role: 'director', agentId: 'director' };
@@ -111,8 +113,10 @@ test('claim references are pinned per version; revisions accumulate source IDs f
   assert.deepEqual(saved.claims, claims);
   assert.deepEqual(saved.projectIds, [a]);
   assert.ok(!Object.hasOwn(saved, 'verification'));
-  assert.ok(!Object.hasOwn((await search(main(a))).items[0], 'claims'));
-  assert.equal((await search(main(b))).total, 0);
+  const shared = await search(main(a));
+  assert.ok(!Object.hasOwn(shared.items[0], 'claims'));
+  assert.deepEqual(await search(main(b)), shared);
+  for (const query of Object.values(proof(a))) assert.equal((await search(main(b), { query })).total, 0);
   const { candidateGoalId } = await write(director, { action: 'candidate', body: 'Try?', reason: 'why', sourceAspirationIds: [aspirationId], idempotencyKey: 'try' });
   const revise = { action: 'revise', aspirationId, expectedVersion: 1, body, shared: true, reason: 'pin', idempotencyKey: 'pin' };
   const updated = [{ statement, proofs: [proof(a), proof(b)] }];
@@ -142,7 +146,10 @@ test('claim references are pinned per version; revisions accumulate source IDs f
   assert.deepEqual(await get({ aspirationId }, director), latest);
   assert.deepEqual((await get({ candidateGoalId }, director)).projectIds, [a, b]);
   assert.equal((await write(director, first)).aspirationId, aspirationId);
-  for (const project of [a, b]) assert.equal((await search(main(project))).total, 0);
+  for (const project of [a, b, 'project-c']) {
+    const result = await search(main(project));
+    assert.deepEqual(result.items.map(item => [item.aspirationId, item.version]), [[aspirationId, 5]]);
+  }
 });
 
 test('oversized default merges keep the nomination pending and the entire archive restorable', async t => {
@@ -202,7 +209,7 @@ test('a single many-to-many link is visible from either end, spans projects and 
   assert.deepEqual(saved.related.map(row => row.aspirationId), [other.aspirationId]);
 });
 
-test('only explicit current summaries are searchable by Main, including source-project checks', async t => {
+test('Main in any project can search only the explicitly shared current excerpt, never the source or history', async t => {
   const { write, get, search } = await fixture(t);
   const reviewId = 'dr-0123456789ab';
   const { inspirationId } = await write(director, create('from-review', 'old private', { originProjectId: a, reviewId, source: 'private-citation' }));
@@ -219,14 +226,44 @@ test('only explicit current summaries are searchable by Main, including source-p
   assert.equal(items[0].inspirationId, inspirationId);
   assert.deepEqual(Object.keys(items[0]).sort(), ['body', 'inspirationId', 'kind', 'shared', 'updatedAt', 'version']);
   assert.doesNotMatch(items[0].body, /hidden-tail/);
-  for (const query of ['hidden-tail', 'old private', 'private-citation', reviewId]) assert.equal((await search(main(a), { query })).total, 0);
   assert.equal((await search(director, { query: 'hidden-tail' })).total, 1);
-  assert.equal((await search(main(b))).total, 0);
-  await rejects(get({ inspirationId }, main(a)), 'DENIED');
+  for (const project of [a, b]) {
+    assert.deepEqual(await search(main(project), { query: 'summary' }), { items, total });
+    for (const query of ['hidden-tail', 'old private', 'private-citation', a, reviewId]) {
+      assert.equal((await search(main(project), { query })).total, 0);
+    }
+    await rejects(get({ inspirationId }, main(project)), 'DENIED');
+    await rejects(search(main(project), { originProjectId: a }), 'DENIED');
+    await rejects(search(main(project), { relatedTo: inspirationId }), 'DENIED');
+  }
   await write(director, { ...revise, expectedVersion: 2, body: 'new private', idempotencyKey: 'next' });
   assert.equal((await search(main(a))).total, 0);
+  assert.equal((await search(main(b))).total, 0);
   await write(director, create('open', 'open to all', { kind: 'aspiration', shared: true }));
   assert.equal((await search(main(b))).items[0].body, 'open to all');
+});
+
+test('nomination retries keep the original Goal and replay legacy receipts without relaxing guards or input checks', async t => {
+  const { write, reopen } = await fixture(t);
+  const request = { ...nominate('original', 'reference'), originGoalId: 'goal-first', factIds: [proof(a).factId] };
+  const receipt = await write(main(a), request);
+  const { state } = await reopen().backup();
+  // Previous archives included the automatically attached Goal in the request hash.
+  const key = hashRequestPayload(['main', main(a).agentId, a, request.idempotencyKey]);
+  const { originGoalId, ...retry } = request;
+  assert.equal(state.receipts[key].hash, hashRequestPayload(retry));
+  state.receipts[key].hash = hashRequestPayload(request);
+  const restored = (await fixture(t)).reopen();
+  await restored.restore(makeBackup(state), () => true);
+  for (const archive of [reopen(), restored]) {
+    assert.deepEqual(await archive.write(main(a), retry), receipt);
+    assert.deepEqual(await archive.write(main(a), { ...retry, originGoalId: 'goal-next' }), receipt);
+    await rejects(archive.write(main(a), retry, () => false), 'DENIED');
+    await rejects(archive.write(main(a), { ...retry, body: 'different' }), 'IDEMPOTENCY_CONFLICT');
+    const saved = await archive.read(user, { action: 'get', nominationId: receipt.nominationId });
+    assert.equal(saved.originGoalId, originGoalId);
+    assert.equal(saved.version, 1);
+  }
 });
 
 test('pending nominations survive restart, allow reconsideration and incorporate the original only once', async t => {
@@ -259,7 +296,7 @@ test('pending nominations survive restart, allow reconsideration and incorporate
   assert.equal((await search(user, { kind: 'inspiration' })).total, 1);
 });
 
-test('merge rechecks both versions and preserves cross-project links and receipts without sharing with Main', async t => {
+test('merge rechecks both versions and keeps cross-project sources private even when a later summary is shared', async t => {
   const { get, search, write, dataDir } = await fixture(t);
   const { nominationId: original } = await write(main(a), nominate('secret A', 'ref A'));
   const { inspirationId } = await write(director, { action: 'review', nominationId: original, expectedVersion: 1,
@@ -289,6 +326,7 @@ test('merge rechecks both versions and preserves cross-project links and receipt
   assert.equal(saved.history[0].nominationId, original);
   assert.equal(saved.nominationId, nominationId);
   assert.equal(saved.shared, false);
+  for (const project of [a, b]) assert.equal((await search(main(project))).total, 0);
   assert.deepEqual((await get({ candidateGoalId })).projectIds, [a, b]);
   assert.deepEqual((await get({ aspirationId }, director)).related.map(item => item.note), ['secret note']);
   assert.equal((await get({ nominationId }, director)).inspirationId, inspirationId);
@@ -296,7 +334,12 @@ test('merge rechecks both versions and preserves cross-project links and receipt
   assert.equal((await write(director, candidate)).candidateGoalId, candidateGoalId);
   await write(director, { action: 'revise', inspirationId, expectedVersion: 3, body: 'two sources', reason: 'revise', shared: true, idempotencyKey: 'revise' });
   assert.equal((await get({ inspirationId })).nominationId, nominationId);
-  for (const project of [a, b]) assert.equal((await search(main(project))).total, 0);
+  const result = await search(main('project-c'));
+  assert.deepEqual(result.items.map(item => item.body), ['two sources']);
+  assert.deepEqual(Object.keys(result.items[0]).sort(), ['body', 'inspirationId', 'kind', 'shared', 'updatedAt', 'version']);
+  for (const query of ['secret', 'A excerpt', 'ref B', original, nominationId]) {
+    assert.equal((await search(main('project-c'), { query })).total, 0);
+  }
   await write(director, { action: 'candidate', body: 'Independent?', reason: 'why', idempotencyKey: 'solo' });
   assert.equal((await search(director, { kind: 'candidate' })).total, 2);
   assert.deepEqual(await fs.readdir(dataDir), ['horizons']);

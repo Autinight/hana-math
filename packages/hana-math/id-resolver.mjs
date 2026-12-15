@@ -250,6 +250,20 @@ export const REFINEMENT_REVIEW_DELIVERY = Object.freeze({
  * or return the full diagnostic payload when `detail: "full"`.
  */
 export function summarizeWorkflowResult(kind, payload, detail = 'summary') {
+  if (kind === 'decide_refinement_review' && payload.decision === 'continue' && payload.orchestratorWoken !== true) {
+    payload = {
+      ...payload,
+      ok: false,
+      error: payload.error ?? {
+        code: 'REFINEMENT_WAKE_UNCONFIRMED', category: 'recoverable_state', retryable: false,
+        message: 'Orchestrator wake was not confirmed. Check task_get and the orchestrator session for progress. Only retry decide_refinement_review(decision:"continue") explicitly if the task is paused and delivery did not occur.',
+        recovery: {
+          tool: 'math_proof_refinement', action: 'task_get', requiresUserApproval: false,
+          arguments: { projectId: payload.projectId, taskId: payload.taskId ?? payload.task?.taskId },
+        },
+      },
+    };
+  }
   if (detail === 'full') return payload;
   if (kind === 'start_refinement') {
     return {
@@ -305,6 +319,26 @@ export function summarizeWorkflowResult(kind, payload, detail = 'summary') {
         })),
       };
     }
+    if (payload.action === 'restore') {
+      const artifactId = payload.restoredArtifactId ?? payload.artifactId;
+      return {
+        ok: payload.ok !== false,
+        action: 'restore',
+        projectId: payload.projectId,
+        target: payload.target,
+        artifactId,
+        restoredArtifactId: payload.restoredArtifactId,
+        artifactKind: payload.artifactKind,
+        artifactFamilyId: payload.artifactFamilyId,
+        coversOriginalGoal: payload.coversOriginalGoal,
+        validity: payload.currentValidity?.status,
+        previousCanonicalId: payload.previousCanonicalId,
+        canonicalArtifactId: payload.canonicalArtifactId,
+        previousFamilyCurrentId: payload.previousFamilyCurrentId,
+        familyCurrentArtifactId: payload.familyCurrentArtifactId,
+        ...(artifactId && payload.canonicalArtifactId !== undefined ? { isCanonical: payload.canonicalArtifactId === artifactId } : {}),
+      };
+    }
     const art = payload.artifact || {};
     return {
       ok: true,
@@ -325,7 +359,9 @@ export function summarizeWorkflowResult(kind, payload, detail = 'summary') {
   if (kind === 'decide_refinement_review') {
     const pub = payload.artifact || payload.publishedArtifact || null;
     return {
-      ok: true,
+      ok: payload.ok !== false,
+      ...(payload.error ? { error: payload.error } : {}),
+      ...(typeof payload.orchestratorWoken === 'boolean' ? { orchestratorWoken: payload.orchestratorWoken } : {}),
       projectId: payload.projectId,
       branchId: payload.branch?.branchId ?? payload.branchId ?? payload.task?.branchId ?? null,
       taskId: payload.taskId ?? payload.task?.taskId ?? null,

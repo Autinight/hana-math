@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
+import { fixture, origin } from './helpers/project-service-fixture.mjs';
 import { registerPanel } from '../packages/hana-math/panel-service.mjs';
 import { createDashboardView } from '../packages/hana-math/dashboard-view.mjs';
 import { createLivePage } from '../packages/hana-math/ui/dashboard/live-page.mjs';
@@ -13,7 +14,7 @@ const input = (page, action = 'bind', projectId = 'project-demo') => ({ action, 
 const unauthorized = x => assert.equal(x.isError, true, JSON.stringify(x.details));
 const ok = x => assert.equal(x.isError, false, JSON.stringify(x.details));
 
-async function harness(t) {
+async function harness(t, projects) {
   let now = 0, tool, registrations = 0, ordinal = 0;
   const routes = new Map(), pages = new Map(), access = new WeakMap(), grants = [], reads = [];
   const checks = [], hooks = {};
@@ -45,6 +46,7 @@ async function harness(t) {
     const owner = [...pages.values()].find(p => p.originalCtx === originalCtx);
     assert.ok(owner, 'Project receives the original context, not a copy or reconstructed token');
     if (hooks.authorize) await hooks.authorize(projectId, owner);
+    if (projects) return projects.authorizeDashboardView({ projectId }, originalCtx);
     return async (selection, guard) => {
       if (hooks.beforeRead) await hooks.beforeRead(selection, owner);
       guard();
@@ -72,13 +74,13 @@ async function harness(t) {
       return context ?? p?.routeContext;
     } });
   }
-  async function page(label, stamp = {}) {
+  async function page(label, stamp = {}, caller = origin) {
     const n = ++ordinal;
     const p = { label, stamp:{ appId:'hana-math', providerId:LIVE_PROVIDER, documentId:'doc-demo', viewId:`view-${n}`,
       generation:1, capabilities:['read'], ...stamp }, clientId:`client-${n}`, epoch:n.toString(16).padStart(32,'0'), visible:true, bound:true,
       calls:[], viewCalls:[], shown:[], timers:[], latest:null };
     const toolAccess = {}, routeAccess = {};
-    p.originalCtx = Object.freeze({ sessionPath:'/fixture/creator.jsonl', callToken:'fixture-only', document:{ context:p.stamp, access:toolAccess } });
+    p.originalCtx = Object.freeze({ ...caller, document:{ context:p.stamp, access:toolAccess } });
     p.routeContext = Object.freeze({ appId:'hana-math', agentId:null, document:{ context:p.stamp, access:routeAccess } });
     access.set(toolAccess,p); access.set(routeAccess,p);
     p.ui = createLivePage({ document:{ async getContext() { return p.bound ? { ...p.stamp } : null; },
@@ -120,6 +122,34 @@ test('Host refusal, missing or wrong stamp and tampered input fail before Projec
   a.visible=false; unauthorized(await f.invoke(a));
   assert.equal((await f.route(null,graph,{epoch:a.epoch})).status,403);
   assert.deepEqual(f.grants,[]); assert.deepEqual(f.reads,[]); assert.deepEqual(f.checks,[]);
+});
+
+test('live Preview binds through ProjectService only for a stamped external assistant, not ordinary project calls', async t => {
+  const f = await fixture(t), { projectId, context: main } = await f.create();
+  const h = await harness(t, f.service), args = { projectId };
+  const other = { ...origin, sessionPath: '/fixture/other.jsonl', sessionId: 'other' };
+  const worker = { ...other, sessionPath: '/fixture/worker.jsonl', sessionId: 'worker' };
+  f.host.set(worker.sessionPath, { path: worker.sessionPath, sessionId: worker.sessionId, ownerPluginId: 'hana-math',
+    namespace: 'app', visibility: 'plugin_private', lifecycle: 'active' });
+  for (const caller of [main, worker, { ...other, sessionId: worker.sessionId }, { ...other, principal: { kind: 'app' } }, { ...other, appId: 'hana-math' }]) {
+    const page = await h.page(`denied-${h.grants.length}`, {}, caller);
+    unauthorized(await h.invoke(page, input(page, 'bind', projectId)));
+    assert.deepEqual(page.viewCalls, []);
+  }
+  for (const caller of [origin, other]) {
+    const page = await h.page(caller.sessionPath, {}, caller), ctx = page.originalCtx;
+    for (const document of [{ context: page.stamp }, { ...ctx.document, context: { ...page.stamp, providerId: 'other' } },
+      { ...ctx.document, context: { ...page.stamp, capabilities: ['write'] } }]) {
+      await assert.rejects(f.service.authorizeDashboardView(args, { ...caller, document }), { code: 'PROJECT_OWNER_DENIED' });
+    }
+    await assert.rejects(f.service.status(projectId, ctx), { code: 'PROJECT_OWNER_DENIED' });
+    await assert.rejects(f.service.dashboardFollow(args, ctx), { code: 'PROJECT_OWNER_DENIED' });
+    ok(await h.invoke(page, input(page, 'bind', projectId))); await tick();
+    assert.equal(page.viewCalls[0], LIVE_CHECK); assert.equal(page.viewCalls.at(-1), LIVE_COMMIT);
+    assert.ok(h.checks.includes(page.label), 'the bound page activated with its own Host access');
+    ok(await h.invoke(page, input(page, 'unbind', projectId)));
+    assert.equal((await h.route(page, graph)).status, 403);
+  }
 });
 
 test('same project A and B cannot share a lease or route data; only explicit selectors are admitted', async t => {
@@ -200,7 +230,8 @@ test('same page requires old-project unbind; old generation cannot dispatch afte
   assert.deepEqual(a.viewCalls.slice(probes),[LIVE_CHECK,LIVE_CHECK]);
   assert.deepEqual([a.latest,a.shown.length,a.timers.length,a.seq],[old,shown,timers,seq]);
   ok(await f.invoke(a,input(a,'unbind','project-alpha')));
-  assert.match(a.latest.notice,/回到创建项目的对话/);
+  assert.match(a.latest.notice,/任一助手对话/);
+  assert.doesNotMatch(a.latest.notice,/创建项目的对话/);
   assert.equal((await f.route(a,graph,{epoch,seq})).status,403);
   ok(await f.invoke(a,input(a,'bind','project-beta'))); await tick();
   assert.equal(a.epoch,epoch); assert.notEqual(a.seq,seq);

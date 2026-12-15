@@ -409,6 +409,38 @@ test('manage_proof_artifact derives only a null single-root goal_proof and never
   assert.equal((await extract({ targetStatement: statement })).details.artifact.contentHash, artifact.contentHash);
 });
 
+test('restore summaries identify the restored proof and distinguish family from canonical pointers', async t => {
+  const { tools, projectId, root } = await completedWorkflow(t);
+  const manage = (args) => tools.get('manage_proof_artifact').execute({
+    projectId, artifactId: null, rootFactIds: null, artifactKind: null, targetStatement: null, title: null,
+    concludingFactId: null, artifactFamilyId: null, setCanonical: null, target: null, confirm: null,
+    detail: 'summary', context: origin, ...args,
+  }).then(r => r.details);
+  const extract = { action: 'extract', rootFactIds: [root], artifactKind: 'goal_proof', setCanonical: false, detail: 'full' };
+  const first = (await manage(extract)).artifact;
+  const second = (await manage(extract)).artifact;
+  const canonical = await manage({ action: 'restore', target: 'canonical', artifactId: first.artifactId, confirm: true });
+  const family = await manage({ action: 'restore', target: 'family', artifactId: second.artifactId, confirm: true });
+  for (const [receipt, restored, target] of [[canonical, first, 'canonical'], [family, second, 'family']]) {
+    assert.equal(receipt.ok, true, JSON.stringify(receipt.error));
+    assert.equal(receipt.artifactId, restored.artifactId);
+    assert.equal(receipt.restoredArtifactId, restored.artifactId);
+    assert.equal(receipt.target, target);
+    assert.equal(receipt.artifactKind, 'goal_proof');
+    assert.equal(receipt.artifactFamilyId, restored.artifactFamilyId);
+    assert.equal(receipt.familyCurrentArtifactId, restored.artifactId);
+    assert.equal(receipt.canonicalArtifactId, first.artifactId);
+    assert.equal(receipt.isCanonical, restored.artifactId === first.artifactId);
+    assert.equal(receipt.coversOriginalGoal, true);
+    assert.equal(receipt.validity, 'valid');
+  }
+  assert.equal(canonical.previousCanonicalId, null);
+  assert.equal(family.previousCanonicalId, first.artifactId);
+  assert.equal(family.previousFamilyCurrentId, first.artifactId);
+  const same = await manage({ action: 'restore', target: 'family', artifactId: first.artifactId, confirm: true });
+  assert.equal(same.isCanonical, true, 'canonical status follows the pointer, not the requested target');
+});
+
 test('operator identity requires Host evidence for Director and falls back without revealing a locator', async t => {
   const f = await fixture(t);
   for (const ctx of [null, {}, { sessionPath: '  ' }, { sessionPath: 123 }]) {
@@ -467,6 +499,199 @@ test('external and bound Director sign proof changes without transferring earlie
   const { history } = await f.service.manageProofArtifact({ action: 'list', projectId }, external);
   assert.deepEqual(history.map(e => e.actor), [operator(external), 'director:alpha', 'director:alpha']);
   assert.doesNotMatch(JSON.stringify([history, task]), /external-token|external\.jsonl/);
+});
+
+async function continueWorkflow(t) {
+  const { f, projectId, start, tools } = await completedWorkflow(t);
+  const started = (await start({ detail: 'full' })).details;
+  assert.equal(started.ok, true, JSON.stringify(started.error));
+  const { taskId, branchId } = started;
+  const resume = detail => tools.get('decide_refinement_review').execute({
+    projectId, taskId, decision: 'continue', reviewId: null, reviewDigest: null, promoteCanonical: null,
+    confirm: null, reason: 'Check step two', detail, context: origin,
+  });
+  const list = () => f.service.refinement({ action: 'task_list', projectId }, origin);
+  const launch = () => f.service.refinement({ action: 'run_worker', projectId, taskId, branchId, workerTask: 'Check step two' },
+    { callToken: 'refiner-token', sessionPath: started.refinerSessionPath });
+  return { f, projectId, taskId, resume, list, started, launch };
+}
+
+test('continue: uncertain send releases the slot, reports failure in both formats and only retries explicitly', async t => {
+  const { f, projectId, taskId, resume, list } = await continueWorkflow(t);
+  const before = f.calls.sends.length;
+  f.behavior.sendError = true;
+  for (const [i, detail] of ['summary', 'full'].entries()) {
+    const failed = await resume(detail);
+    assert.equal(f.calls.sends.length, before + i + 1);
+    assert.equal((await list()).activeTaskId, null);
+    assert.equal(failed.isError, true);
+    assert.equal(failed.details.ok, false);
+    assert.equal(failed.details.orchestratorWoken, false);
+    assert.equal(failed.details.task?.status ?? failed.details.taskStatus, 'paused');
+    assert.equal(failed.details.error.category, 'recoverable_state');
+    assert.equal(failed.details.error.retryable, false);
+    assert.equal(failed.details.error.recovery.tool, 'math_proof_refinement');
+    assert.equal(failed.details.error.recovery.action, 'task_get');
+    assert.deepEqual(failed.details.error.recovery.arguments, { projectId, taskId });
+    assert.match(failed.details.error.message, /continue/);
+    assert.doesNotMatch(JSON.stringify(failed), /opaque send uncertainty|HOST_SEND_UNKNOWN/);
+  }
+  f.behavior.sendError = false;
+  const retried = await resume('summary');
+  assert.equal(retried.details.ok, true, JSON.stringify(retried.details.error));
+  assert.equal(retried.details.orchestratorWoken, true);
+  assert.equal(retried.details.taskStatus, 'running');
+  assert.equal((await list()).activeTaskId, taskId);
+  assert.equal(f.calls.sends.length, before + 3);
+});
+
+test('continue: a timed-out send cannot block the queue or restart the task on a late receipt', { timeout: 15000 }, async t => {
+  const { f, resume, list } = await continueWorkflow(t);
+  const send = f.sdk.sessions.send, sending = Promise.withResolvers(), receipt = Promise.withResolvers();
+  f.sdk.sessions.send = input => { sending.resolve(input); return receipt.promise; };
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const pending = resume('summary');
+  const input = await sending.promise;
+  t.mock.timers.tick(10001);
+  t.mock.timers.reset();
+  const failed = await pending;
+  assert.equal(failed.details.orchestratorWoken, false);
+  assert.equal(failed.details.taskStatus, 'paused');
+  receipt.resolve(await send(input));
+  assert.equal((await list()).activeTaskId, null);
+  f.sdk.sessions.send = send;
+  assert.equal((await resume('full')).details.orchestratorWoken, true);
+});
+
+test('continue: a negative or mismatched send receipt is not a wake', async t => {
+  const { f, resume, list, started } = await continueWorkflow(t);
+  const sent = { accepted: true, sessionId: started.refinerSessionId, sessionPath: started.refinerSessionPath };
+  for (const receipt of [
+    { ...sent, accepted: false }, { ...sent, sessionId: 'other' }, { ...sent, sessionPath: '/fixture/other.jsonl' },
+    { ...sent, sessionRef: { sessionId: 'other', sessionPath: sent.sessionPath } }, { ...sent, error: 'not sent' },
+  ]) {
+    f.sdk.sessions.send = async () => receipt;
+    const result = await resume('full');
+    assert.equal(result.isError, true);
+    assert.equal(result.details.orchestratorWoken, false);
+    assert.equal(result.details.task.status, 'paused');
+    assert.equal((await list()).activeTaskId, null);
+  }
+});
+
+test('continue: failed wake cannot undo a newer running transition or a worker attachment', { timeout: 15000 }, async t => {
+  const { f, projectId, taskId, resume, list } = await continueWorkflow(t);
+  const proof = f.service.proofRefinement;
+  const transition = toStatus => proof.transitionTask({ projectId, taskId, toStatus, actor: 'refiner' });
+  f.sdk.sessions.send = async () => {
+    await transition('paused');
+    await transition('running');
+    throw new Error('unconfirmed');
+  };
+  const newer = await resume('full');
+  assert.equal(newer.details.task.statusHistory.at(-1).actor, 'refiner');
+  assert.equal(newer.details.task.status, 'running');
+  assert.equal(newer.details.ok, false);
+  assert.equal((await list()).activeTaskId, taskId);
+  await transition('paused');
+  f.sdk.sessions.send = async () => {
+    await proof.attachWorkerRun({ projectId, taskId, workerId: 'worker-1', runId: 'run-in-flight' });
+    throw new Error('unconfirmed');
+  };
+  const concurrent = await resume('full');
+  assert.equal(concurrent.details.ok, false);
+  assert.equal(concurrent.details.orchestratorWoken, false);
+  assert.equal(concurrent.details.task.activeWorkerRun.runId, 'run-in-flight');
+  assert.equal(concurrent.details.task.status, 'running');
+  assert.equal((await list()).activeTaskId, taskId);
+  assert.equal(f.calls.stops.length, 0);
+});
+
+test('continue: a parallel admission check is not evidence of a worker launch', { timeout: 15000 }, async t => {
+  const { f, resume, launch, list } = await continueWorkflow(t);
+  const checking = Promise.withResolvers(), release = Promise.withResolvers();
+  f.research.confirmProjectAdmission = async () => {
+    checking.resolve();
+    await release.promise;
+    throw Object.assign(new Error(), { code: 'PROJECT_HISTORY_UNCONFIRMED' });
+  };
+  let admission;
+  f.sdk.sessions.send = async () => {
+    admission = assert.rejects(launch(), { code: 'PROJECT_HISTORY_UNCONFIRMED' });
+    await checking.promise;
+    return { accepted: false };
+  };
+  const failed = await resume('summary');
+  release.resolve();
+  await admission;
+  assert.equal(failed.details.taskStatus, 'paused');
+  assert.equal((await list()).activeTaskId, null);
+});
+
+async function launchDuringFailedContinue({ f, projectId, taskId, resume, list, launch }, beforeRelease) {
+  const sending = Promise.withResolvers(), receipt = Promise.withResolvers(), release = Promise.withResolvers();
+  f.sdk.sessions.send = () => { sending.resolve(); return receipt.promise; };
+  const pending = resume('full');
+  await sending.promise;
+  f.research.confirmProjectAdmission = async (id, _refs, guard) => { assert.equal(id, projectId); guard(); };
+  f.behavior.onAdmission = () => receipt.resolve({ accepted: false });
+  f.behavior.admissionGate = release;
+  const launching = launch();
+  try {
+    const failed = await pending;
+    assert.equal(failed.details.orchestratorWoken, false);
+    assert.equal(failed.details.task.status, 'running');
+    assert.equal((await list()).activeTaskId, taskId);
+    await beforeRelease?.();
+  } finally { release.resolve(); }
+  return launching;
+}
+
+test('continue: a definitive rejection of the pending worker releases the failed wake slot', { timeout: 15000 }, async t => {
+  const workflow = await continueWorkflow(t);
+  workflow.f.behavior.admissionError = 'WORKER_BUSY';
+  await assert.rejects(launchDuringFailedContinue(workflow), { code: 'WORKER_BUSY' });
+  const { activeTaskId, tasks } = await workflow.list();
+  assert.equal(activeTaskId, null);
+  assert.equal(tasks[0].status, 'paused');
+});
+
+test('continue: a late worker rejection cannot pause a newer successful continue', { timeout: 15000 }, async t => {
+  const workflow = await continueWorkflow(t);
+  const { f, projectId, taskId, resume, list } = workflow;
+  const send = f.sdk.sessions.send;
+  f.behavior.admissionError = 'WORKER_BUSY';
+  await assert.rejects(launchDuringFailedContinue(workflow, async () => {
+    await f.service.proofRefinement.transitionTask({ projectId, taskId, toStatus: 'paused' });
+    f.sdk.sessions.send = send;
+    assert.equal((await resume('full')).details.orchestratorWoken, true);
+  }), { code: 'WORKER_BUSY' });
+  assert.equal((await list()).activeTaskId, taskId);
+});
+
+test('continue: an unknown launch without a run ID is not a rejection', { timeout: 15000 }, async t => {
+  const workflow = await continueWorkflow(t);
+  workflow.f.behavior.startError = true;
+  await assert.rejects(launchDuringFailedContinue(workflow), { code: 'START_UNKNOWN' });
+  assert.equal((await workflow.list()).activeTaskId, workflow.taskId);
+});
+
+test('continue: preserve an in-flight launch, but a settled old run must not strand a retry', { timeout: 15000 }, async t => {
+  const workflow = await continueWorkflow(t);
+  const { f, projectId, taskId, resume, list } = workflow;
+  const { run } = await launchDuringFailedContinue(workflow);
+  await f.service.proofRefinement.transitionTask({ projectId, taskId, toStatus: 'paused' });
+  const live = await resume('full');
+  assert.equal(live.details.orchestratorWoken, false);
+  assert.equal(live.details.task.status, 'running');
+  assert.equal(live.details.task.activeWorkerRun.runId, run.runId);
+  assert.equal(f.calls.stops.length, 0);
+  Object.assign(f.jobs.get(run.runId), { state: 'finished', coordinatorActive: false });
+  await f.service.proofRefinement.transitionTask({ projectId, taskId, toStatus: 'paused' });
+  const retry = await resume('full');
+  assert.equal(retry.details.orchestratorWoken, false);
+  assert.equal(retry.details.task.status, 'paused');
+  assert.equal((await list()).activeTaskId, null);
 });
 
 test('start_refinement checks authority, model and workers before writing any baseline', async t => {

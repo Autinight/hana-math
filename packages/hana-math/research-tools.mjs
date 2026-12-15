@@ -34,6 +34,7 @@ import { defineActionTool } from './action-registry.mjs';
 
 const TEXT = 256 * 1024, SMALL = 4096, TOTAL = 1024 * 1024, ITEMS = 128;
 const ID = /^[a-z0-9][a-z0-9-]{0,63}$/, FID = /^[a-f0-9]{16}$/;
+const IDEMPOTENCY_KEY_RE = /^[A-Za-z0-9][A-Za-z0-9._:@/-]{0,127}$/;
 const SUBGOAL_ID = /^sg-[a-z0-9][a-z0-9-]{0,60}$/, ANCHOR_ID = /^(?:sg-[a-z0-9][a-z0-9-]{0,60}|[a-f0-9]{16})$/;
 const SUBGOAL_STATUSES = ['active', 'solved', 'abandoned', 'delegated'];
 const HANDOFF_STATUSES = ['completed', 'blocked', 'needs_split'];
@@ -445,7 +446,7 @@ function validate(name, input, projects = false) {
         optional(input, 'factIds', v => { check(Array.isArray(v) && v.length <= 32); Array.from(v).forEach(fid); });
         optional(input, 'offset', v => integer(v, 0, 1000000));
         optional(input, 'limit', v => integer(v, 1, 64));
-        optional(input, 'idempotencyKey', v => check(typeof v === 'string' && v.length <= 96 && !Object.hasOwn(Object.prototype, v)));
+        optional(input, 'idempotencyKey', v => check(typeof v === 'string' && !Object.hasOwn(Object.prototype, v)));
         optional(input, 'requestId', v => check(typeof v === 'string' && /^hd-[a-f0-9]{64}$/.test(v)));
       }
       if (input.action === 'set_max_rounds') integer(input.maxRounds, 0, Number.MAX_SAFE_INTEGER);
@@ -473,7 +474,7 @@ function validate(name, input, projects = false) {
       }
       if (input.action === 'result') factPageOptions(pageOptions(input), { factId: input.factId, projectId: input.projectId, code: 'RESEARCH_TOOL_INVALID_INPUT' });
       optional(input, 'runId', id);
-    optional(input, 'idempotencyKey', v => check(typeof v === 'string' && /^[A-Za-z0-9][A-Za-z0-9._:@/-]{0,127}$/.test(v), 'RESEARCH_TOOL_INVALID_INPUT')); optional(input, 'submissionId', id);
+    optional(input, 'idempotencyKey', v => check(typeof v === 'string' && IDEMPOTENCY_KEY_RE.test(v), 'RESEARCH_TOOL_INVALID_INPUT')); optional(input, 'submissionId', id);
       optional(input, 'reportId', v => check(typeof v === 'string' && /^report-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(v)));
       optional(input, 'timeoutSeconds', (v) => integer(v, 60, MAX_TIMER_SECONDS)); optional(input, 'force', v => check(typeof v === 'boolean'));
       optional(input, 'paperId', id);
@@ -1035,9 +1036,9 @@ const mainProjectSchema = obj({
   kind: nil({ type: 'string', enum: ['inspiration', 'aspiration'] }),
   body: nil(str(65536, true)),
   source: nil(str(4096, true)),
-  requestId: nil({ type: 'string', pattern: '^hd-[a-f0-9]{64}$' }),
+  requestId: { ...nil({ type: 'string', pattern: '^hd-[a-f0-9]{64}$' }), description: 'horizons_reply to the original requester only.' },
   correctsNominationId: nil({ type: 'string', pattern: '^nomination-[a-f0-9]{32}$' }),
-  reviewId: nil({ type: 'string', pattern: '^dr-[a-f0-9]{12}$' }),
+  reviewId: { ...nil({ type: 'string', pattern: '^dr-[a-f0-9]{12}$' }), description: 'Read one project snapshot instead of a list, or cite it in a nomination.' },
   factIds: nil({ type: 'array', maxItems: 32, items: fidSchema }),
   workerId: nil(workerIdSchema),
   model: { ...nil(dispatchProperties.model), description: 'start only; null for other actions.' },
@@ -1046,9 +1047,9 @@ const mainProjectSchema = obj({
   force: { type: ['boolean', 'null'], description: 'stop only; null for other actions.' },
   factId: { ...nil(fidSchema), description: 'result only (returns one complete fact); null for other actions.' },
   cursor: { ...nil(pagingProperties.cursor), description: 'result only; null for other actions.' },
-  limit: { ...nil(pagingProperties.limit), description: 'result and worker_models only (1..64); null for other actions.' },
-  offset: { ...nil(int(0, Number.MAX_SAFE_INTEGER)), description: 'worker_models only; null for other actions.' },
-  idempotencyKey: nil({ type: 'string', pattern: '^[A-Za-z0-9][A-Za-z0-9._:@/-]{0,127}$' }),
+  limit: { ...nil(pagingProperties.limit), description: 'result, worker_models and horizons_reviews lists (1..64); null otherwise.' },
+  offset: { ...nil(int(0, Number.MAX_SAFE_INTEGER)), description: 'worker_models and horizons_reviews lists (0..1000000 for reviews); null otherwise.' },
+  idempotencyKey: nil({ type: 'string', pattern: IDEMPOTENCY_KEY_RE.source }),
 }, ['action']);
 const refinementFidList = { type: 'array', maxItems: 128, items: fidSchema };
 const refinementMethodList = { type: 'array', maxItems: 16, items: str(128, true) };
@@ -1162,10 +1163,10 @@ const PROJECT_MAIN_TOOLS = new Set(['math_assign', 'gm_add', 'gm_search', 'gm_re
 const descriptions = {
   math_goal_main: 'Bound project main only. Control an already authorized Goal: status, resume, acknowledge, wait, continue_work, pause, stop, complete. Supply projectId (plus exact goalId/generation for acknowledge/wait/continue_work/complete). Resume reactivates a paused/stopped/blocked/parked Goal without refilling a capped budget. For persistent worker blockers, use math_project_main status or doctor. Acknowledge only completed substantive reviews; wait requires no pending reviews (event wakeups need no acknowledge). Pause halts main beats while workers continue; stop/complete stop workers (stop.force terminates immediately). Complete checks fact existence only.',
   math_proof_refinement: 'Proof Refinement on non-active projects: branch writes, imports, and worker dispatch are refiner-only (use start_refinement); external assistants have read-only queries, stop_worker, and resolve_error.',
-  math_project_main: 'Bound Main: status, worker_models, start(workerId), stop, doctor, result. Optional: horizons_search(query,kind?) shared summaries; horizons_reviews(reviewId?) snapshots; horizons_nominate(body,idempotencyKey,source?,reviewId?,factIds?,correctsNominationId?); horizons_reply(requestId,body) to the requester.',
+  math_project_main: 'Bound Main: status, worker_models, start(workerId), stop, doctor, result. Optional: horizons_search(query,kind?) shared summaries; horizons_reviews(offset?,limit? or reviewId); horizons_nominate(body,idempotencyKey,source?,reviewId?,factIds?,correctsNominationId?); horizons_reply(requestId,body).',
   math_goal: 'Goal start: external assistant with authorized:true; resume/status/pause/stop: external assistant or bound main. newMain:true replaces Main. To finish a committed handoff use plain resume. math_project create auto-starts Goal unless startGoal:false; start requires setup state="ready". maxAutomaticContinues (0=unlimited) counts reservations; deadline reviews do not. Acknowledge due reviews with exact goalId/generation/controlAt/auditAt; wait only with no pending review. Pause keeps workers running; stop/complete stop workers. complete checks fact existence only, not operator finalize.',
   math_research: 'Run bounded research with saved roles (user authorization, <=900s, <=3 worker turns). status/result inspect without restarting; pending/finished does not prove the problem. stop terminates; setup_status/set_tool_mode read or save role mode.',
-  math_project: 'Manage projects from any external Hana assistant session. Main uses math_project_main + math_goal_main. Check math_context role_status & operator_read; create with operatorProfile (auto-start unless startGoal:false). Only Main may call math_assign, math_project worker_models, or math_project start. Runs have no total timeout unless timeoutSeconds set; multi-worker start requires workerId. Stop at round boundary unless force:true. External assistants: set_max_rounds, set_research_mode(projectId,researchMode), configure_workers (expand 1..7, workerLabels), attach/detach_reference, dashboard_follow/dashboard_unfollow, dashboard_snapshot/overview, ipc_usage, verification_reads and finalize. summary is for external assistants, as are summary_status, summary_result, and summary_stop. result: preview pages (same asOf; never mix observations) or factId for full proof. Short IDs: list(query, fields:["projectId","title","state"], limit:5). Stopped workers: check math_goal status workerStopReconciliation.targets first. doctor reads loaded project/Goal/run/Core diagnostics. External operators: explicit repair only. recheck may remove schedules, abort sessions, fail tasks or clear recovery fences. reconcile_runs: read-only inspect or targeted apply with stopped-generation runIds. Do not abort active work or overwrite unresolved outcomes. Papers: math_paper.',
+  math_project: 'Manage projects from any external Hana assistant session. Main: math_project_main + math_goal_main. Check role_status & operator_read. create(operatorProfile) starts unless startGoal:false. Only Main may call math_assign, math_project worker_models, or math_project start. No timeoutSeconds: no total timeout; multi-worker start requires workerId. Stop at round boundary unless force:true. External assistants: set_max_rounds, set_research_mode(projectId,researchMode), configure_workers (expand 1..7, workerLabels), attach/detach_reference, dashboard_follow/dashboard_unfollow (local Σ across restarts, not Preview), dashboard_snapshot/overview, ipc_usage, verification_reads and finalize. summary is for external assistants, as are summary_status, summary_result, and summary_stop. result: preview pages (same asOf; never mix observations) or factId for full proof. Short IDs: list(query,limit:5). Stopped workers: check math_goal status workerStopReconciliation.targets first. doctor reads loaded project/Goal/run/Core diagnostics. External operators: explicit repair only. recheck may remove schedules, abort sessions, fail tasks or clear recovery fences. reconcile_runs: inspect or apply to stopped-generation runIds only. Do not abort active work or overwrite unresolved outcomes.',
   gm_add: 'Bound main and worker only. Publish a finding to shared global memory (claim + evidence). Verifiable kinds require non-empty evidence; define new symbols in glossary.',
   [WORKER_CONTEXT_TOOL]: 'Bound worker only. Read {section:"assignment"}, {section:"guidance"}, or {section:"glossary", symbol:"..."}.',
   gm_search: 'Bound main, refiner (read-only), and research worker only. BM25 search over shared global memory (compact summaries without evidence; call gm_get({id}) for full text). Excludes verification logs; hides verified/folded entries unless include_verified/include_folded is true.',
@@ -1259,7 +1260,7 @@ const factGetMessages = Object.freeze({
   MAIN_CONTROL_WORK_DENIED: 'Worker assignment/start is blocked because this project Goal is not in a workable state (e.g. blocked after an interruption/restart, stopping, or completed). Call math_goal_main({action:"status", projectId}) to inspect the Goal state; if blocked or parked after restart, call math_goal_main({action:"resume", projectId}) first (do not call continue_work on an inactive Goal).',
   MAIN_CONTROL_INACTIVE: 'This project Goal is not currently active (it may be blocked, paused, stopped, or parked after restart). Call math_goal_main({action:"status", projectId}) to inspect its state, and use math_goal_main({action:"resume", projectId}) to reactivate it (continue_work only applies to an already active Goal).',
   PROJECT_NOT_READY: 'The project or its workspace material is not ready (setup may still be running, or this is a pre-v1.0 legacy workspace incompatible with native v1.0+ execution — create a new project and optionally mount the old project read-only via referenceProjects).',
-  PROJECT_OWNER_DENIED: 'This action requires an external Hana assistant session, not the original chat. Bound project Main should use math_project_main, math_goal_main, math_subgoal, fact_graph_map, and gm_recent instead.',
+  PROJECT_OWNER_DENIED: 'Any external Hana assistant session can use this action. The original chat is not required. Bound project Main should use math_project_main, math_goal_main, math_subgoal, fact_graph_map, and gm_recent instead.',
   HANDOFF_UNVERIFIED_FACTS: 'Handoff rejected: one or more cited fact_ids do not exist as active verified facts in this project. Submit proofs via fact_submit and wait for verifier acceptance first, or use status="blocked"/"needs_split".',
   HANDOFF_SUBMISSION_PENDING: 'Handoff rejected: a fact_submit candidate is still pending verification in this round. End your turn to receive verifier feedback before handing off.',
   PROJECT_MAIN_DENIED: 'This action requires the project’s bound Main session and its own matching projectId (omit projectId or pass the exact bound projectId).',

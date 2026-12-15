@@ -15,6 +15,8 @@ import { fixture, origin, defer } from './helpers/project-service-fixture.mjs';
 import { registerWorkspaceDashboardRoutes } from '../packages/hana-math/workspace-dashboard-routes.mjs';
 
 const unavailable = { state: 'unavailable' };
+// Only worker activity should determine whether the saved view is quiescent.
+const idleProject = { problem: 'Synthetic saved dashboard', startGoal: false };
 const stamp = { appId: 'hana-math', agentId: null, document: null, principal: {
   kind: 'app', appId: 'hana-math', credentialKind: 'app_surface_session', connectionKind: 'local', credentialId: 'fixture' } };
 const projectFile = (f, id) => path.join(f.dataDir, 'research/projects', id, 'project.json');
@@ -76,7 +78,7 @@ function isSaved(value, projectId) {
 
 test('a follow during graceful stop restores saved results when quiet and after reopening without another tool call', async t => {
   const s = await setup(t), { f } = s;
-  const p = await f.create({ problem: 'opaque saved result', workerPolicy: {} });
+  const p = await f.create({ ...idleProject, workerPolicy: {} });
   const run = await s.start(p);
   await f.service.stop({ projectId: p.projectId }, p.context); // Synthetic backend is still running at round boundary.
   assert.equal(f.jobs.get(run.runId).state, 'running');
@@ -105,7 +107,7 @@ test('a follow during graceful stop restores saved results when quiet and after 
 
 test('explicit choice is local, multiple follows restore deterministically, invalid and absent records cannot nominate', async t => {
   const s = await setup(t), { f } = s;
-  const a = await f.create(), b = await f.create();
+  const a = await f.create(idleProject), b = await f.create(idleProject);
   for (const p of [a, b]) { await s.start(p); await s.force(p); }
   assert.deepEqual(await s.current(), { state: 'idle' });
   await s.follow(a); isSaved(await s.current(), a.projectId);
@@ -126,7 +128,7 @@ test('explicit choice is local, multiple follows restore deterministically, inva
 
 test('saved rechecks the owner before discovery and yields to active or unsettled evidence', async t => {
   const s = await setup(t), { f } = s;
-  const p = await f.create(), other = await f.create();
+  const p = await f.create(idleProject), other = await f.create(idleProject);
   await s.start(p); await s.force(p); await s.follow(p); await s.reopen();
   const before = isSaved(await s.current(), p.projectId);
   const orig = f.sdk.tasks.get;
@@ -165,7 +167,7 @@ test('saved rechecks the owner before discovery and yields to active or unsettle
 
 test('only attributable historical cleanup can be isolated from an exact saved follow', async t => {
   const s = await setup(t), { f } = s;
-  const a = await f.create(), b = await f.create(), c = await f.create();
+  const a = await f.create(idleProject), b = await f.create(idleProject), c = await f.create(idleProject);
   const aRun = await s.start(a), bRun = await s.start(b);
   await s.force(a); await s.force(b); await s.reopen();
   const bJob = f.jobs.get(bRun.runId);
@@ -216,7 +218,7 @@ test('only attributable historical cleanup can be isolated from an exact saved f
 
 test('historical cleanup selection does not cross a pending or corrupt publication', async t => {
   const s = await setup(t), { f } = s;
-  const a = await f.create(), b = await f.create();
+  const a = await f.create(idleProject), b = await f.create(idleProject);
   await s.start(a); const bRun = await s.start(b);
   await s.force(a); await s.force(b); await s.follow(a);
   f.jobs.get(bRun.runId).cleanupPending = true;
@@ -306,7 +308,7 @@ for (const mode of ['idle saved', 'historical saved', 'historical snapshot']) te
       const receipt = { runtimeId: request.requestId, state: 'exited', exitCode: 0, runtime: 'command', profile: 'scoped', network: 'none' };
       receipts.set(receipt.runtimeId, receipt); return receipt;
     }, async get(id) { return receipts.get(id); }, watch() { assert.fail('no watch for exited fixture'); }, stop() { assert.fail('no stop for exited fixture'); } };
-    const p = await f.create(), b = historical ? await f.create() : null, c = snapshot ? await f.create() : null;
+    const p = await f.create(idleProject), b = historical ? await f.create(idleProject) : null, c = snapshot ? await f.create(idleProject) : null;
     if (snapshot) {
       options.managedFactory = () => core.createCore;
       f.research.subscribeProjectDashboardTerminal = fn => { publish = fn; return () => { publish = null; }; };

@@ -9,6 +9,7 @@ import { createContextStore, contextId } from './context-service.mjs';
 import { createProjectCoreAccess, normalizeProjectCoreArguments, projectCoreManagedIpcRefusal, releaseValidatedProjectRead, acceptDashboardViewRead, acceptDashboardViewBusy, acceptDashboardViewGraphFallback, takeDeliveredDashboardExchange, recycleSettledProjectRead, PROJECT_CORE_STATE_PERSISTED } from './project-core-access.mjs';
 import { offerReadDelivery } from './runtime/settled-read-delivery.mjs';
 import { decodeSnapshot } from './ui/dashboard/snapshot.mjs';
+import { liveStamp, sameLiveStamp } from './ui/dashboard/live-protocol.mjs';
 import { createProjectMainSession } from './project-main-session.mjs';
 import * as projectMainSession from './project-main-session.mjs';
 import { acceptedSetupRecoveryMain, assertOriginalSetupFailure, verifyPristineSetupWorkspace, verifyResumeMain, restoreSetupTools, verifyRecoveredSetupTools } from './project-setup-recovery.mjs';
@@ -529,7 +530,7 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
     p.writes = writing; writing.catch(() => { if (!admissionRefused) p.persistenceFailed = true; }); return writing;
   }
   const followConsent = createWorkspaceFollowConsent({
-    binding: (p, enabled) => workspaceFollowBinding(p.meta, enabled ? DASHBOARD_MAIN_IDENTITY : []), authorize: authorizeDashboardFollow,
+    binding: (p, enabled, main) => workspaceFollowBinding(p.meta, enabled ? DASHBOARD_MAIN_IDENTITY : [], main), authorize: authorizeDashboardFollow,
     save: (p, workspaceFollow, guard, recheck) => save(p, { workspaceFollow }, guard, recheck),
     changed: (p, enabled) => followPolicyChanged(p, enabled),
   });
@@ -733,7 +734,7 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
       && matches[0].plugin?.ownerPluginId === APP && ['private', 'plugin_private'].includes(matches[0].plugin?.visibility)
       && matches[0].plugin?.kind === 'role' && matches[0].plugin?.roleId === 'main', 'PROJECT_MAIN_DENIED');
   }
-  async function authorize(p, ctx, mainOnly = false, admission = () => {}, { readOnly = false, finalStatus = false, prefetchedOwn = null } = {}) {
+  async function authorize(p, ctx, mainOnly = false, admission = () => {}, { readOnly = false, finalStatus = false, prefetchedOwn = null, dashboardDocument = null } = {}) {
     invocation(ctx);
     const assertAdmission = () => { admission(); if (!(readOnly && finalStatus && disposeComplete)) openForBusiness(); };
     assertAdmission();
@@ -795,7 +796,7 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
     // Any external (non-App-owned) Hana assistant session may inspect and manage
     // projects as operator; App-owned internal roles and UI/app principals are denied.
     check(!mainOnly && !p.meta.creatorRejected && typeof p.meta.creator?.sessionId === 'string' && p.meta.creator.sessionId
-      && ctx.document == null && ctx.principal?.kind !== 'app', 'PROJECT_OWNER_DENIED');
+      && (ctx.document == null || readOnly && ctx.document === dashboardDocument) && ctx.principal?.kind !== 'app', 'PROJECT_OWNER_DENIED');
     const own = prefetchedOwn ?? await ownSessions(); assertAdmission();
     check(!own.some(row => row.path === ctx.sessionPath
       || (typeof ctx.sessionId === 'string' && ctx.sessionId && row.sessionId === ctx.sessionId)
@@ -857,6 +858,9 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
       // Project metadata is saved before setup finishes settling the Host task.
       state = ['pending', 'running'].includes(task.status) && !p.meta.taskError ? 'preparing' : 'unconfirmed';
     }
+    // The setup input is pinned; worker slots and mounted references can change later.
+    const { referenceProjects = [] } = input;
+    check(isDeepStrictEqual(input.derivedFrom ?? null, derivedFrom ?? null), 'PROJECT_INVALID_INPUT');
     let problem = input.problem;
     if (derivedFrom) {
       const suffix = '\n\n---\n<!-- Derived Research Goal (seeded from ' + derivedFrom.sourceProjectId + ' / ' + derivedFrom.sourceArtifactId + ') -->\n';
@@ -866,8 +870,9 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
     }
     live(p);
     return { projectId, state, taskId, startup: { state: startup?.state }, derivedFrom: derivedFrom ? copy(derivedFrom) : null,
-      goalState: goals.peekState(projectId)?.state ?? 'unmanaged', problem, workers: workersOf(p.meta).length,
-      referenceProjectIds: (p.meta.referenceProjects ?? []).map(ref => ref.projectId), startGoal: input.startGoal };
+      goalState: goals.peekState(projectId)?.state ?? 'unmanaged', problem, workers: input.workers,
+      referenceProjectIds: Array.isArray(referenceProjects) ? referenceProjects.map(ref => ref?.projectId) : null,
+      startGoal: input.startGoal };
   }
   async function horizonTarget(projectId) {
     const p = get(projectId), target = horizonBinding(p);
@@ -1231,11 +1236,12 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
           ready(p); assertNotSuperseded(p);
           check(get(projectId) === p && p.meta.main === old && p.meta.mainRebind === attempt && p.rebindingMain, 'PROJECT_CONTROL_BUSY');
         };
-        await save(p, { main: copy(next), mainRebind: { ...attempt, state: 'bound' },
+        await followConsent.rebind(p, next, policy => save(p, { ...policy, main: copy(next), mainRebind: { ...attempt, state: 'bound' },
           mainHandoff: { goalId: goal.goalId, previousSessionId: goal.main.sessionId, sessionId: next.sessionId } }, guard, async () => {
           check(await authorize(p, ctx, false, guard, { readOnly: true }) === 'creator', 'PROJECT_OWNER_DENIED');
-        });
+        }));
         workspaceDashboardGrants.delete(p);
+        for (const [key, scope] of dashboardSubprojectScopes) if (scope.projectId === projectId) dashboardSubprojectScopes.delete(key);
         invalidateDashboardProjectAvailability(projectId);
         // Drain reply cleanup at shutdown, not in the recovery fence for mathematical work.
         const retiring = retireHorizonTasks(sdk, r => r.projectId === projectId && r.mainSessionId === old.sessionId);
@@ -2707,7 +2713,13 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
     };
     const recheck = async () => {
       check(await authorize(p, ctx, false, guard, { readOnly: true }) === 'creator', 'PROJECT_OWNER_DENIED');
-      if (enabled) await verifyPublicationOwner(p, guard);
+      if (enabled) {
+        if (meta.setupRecovery && meta.mainHandoff) {
+          const goal = await goals.status({ projectId }, ctx); guard();
+          check(['committed', 'aligned'].includes(goal.mainHandoff?.state), 'PROJECT_DASHBOARD_FOLLOW_UNAVAILABLE');
+        }
+        await verifyPublicationOwner(p, guard);
+      }
       // Revocation needs the original creator/setup witness, not a still-
       // readable main session or role. It never grants display authority.
       else await verifyDashboardSetupTask(p, guard);
@@ -2837,8 +2849,16 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
   async function authorizeDashboardView(args, ctx) {
     const input = snapshotPlanData(args, 'PROJECT_INVALID_INPUT'); fields(input, ['projectId']);
     invocation(ctx);
-    const p = get(contextId(input.projectId)), validate = paperCreatorGuard(p, ctx, 'PROJECT_DASHBOARD_VIEW_CHANGED');
-    validate(); check(await authorize(p, ctx, false, validate, { readOnly: true }) === 'creator', 'PROJECT_OWNER_DENIED');
+    const p = get(contextId(input.projectId)), stable = paperCreatorGuard(p, ctx, 'PROJECT_DASHBOARD_VIEW_CHANGED');
+    // Only this read-only mint accepts a live Preview. Keep the Host context
+    // intact: a document never substitutes for an external assistant session.
+    const { document, sessionId } = ctx, access = document?.access, stamp = liveStamp(document?.context);
+    const validate = () => {
+      stable();
+      check(ctx.sessionId === sessionId && ctx.appId == null && ctx.principal?.kind !== 'app' && ctx.document === document
+        && (document == null || access && access === document.access && sameLiveStamp(stamp, liveStamp(document.context))), 'PROJECT_OWNER_DENIED');
+    };
+    validate(); check(await authorize(p, ctx, false, validate, { readOnly: true, dashboardDocument: document }) === 'creator', 'PROJECT_OWNER_DENIED');
     validate(); ready(p);
     return makeDashboardViewReader(p);
   }
@@ -4363,10 +4383,17 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
       || m.state !== 'ready' || m.error || m.creatorRejected || m.main?.state !== 'ready' || m.main.identityConfirmed !== true
       || !startupSettled(m.startup?.state) || !setupTaskSettled(m)) return false;
     if (!Object.hasOwn(m, 'setupRecovery')) return true;
-    const original = originalDashboardRecoveryMain(p);
-    // A current locator may move; the Host still has to confirm it for the same Main ID.
-    return !!original && m.main.phase === 'ready' && m.main.error === null && m.main.failurePhase === null
-      && ['sessionId', 'agentId', 'cwd', 'kind', 'namespace', 'visibility', 'ownerPluginId', 'role'].every(key => m.main[key] === original[key]);
+    const original = originalDashboardRecoveryMain(p), { main, mainRebind: attempt, mainHandoff: handoff } = m;
+    if (!original || main.phase !== 'ready' || main.error !== null || main.failurePhase !== null
+      || !['agentId', 'cwd', 'kind', 'namespace', 'visibility', 'ownerPluginId', 'role'].every(key => main[key] === original[key])) return false;
+    if (main.sessionId === original.sessionId) return !handoff && attempt?.state !== 'bound';
+    const goal = goals?.peekState(m.projectId);
+    if (handoff?.sessionId !== main.sessionId || typeof handoff.previousSessionId !== 'string' || !handoff.previousSessionId
+      || handoff.previousSessionId === main.sessionId || typeof handoff.goalId !== 'string' || !handoff.goalId
+      || (!goal?.historicalDeferred && goal?.goalId !== handoff.goalId)) return false;
+    if (attempt?.state === 'failed' && attempt.candidate?.createState === 'not-attempted') return attempt.previousSessionId === main.sessionId;
+    return attempt?.state === 'bound' && attempt.error === null
+      && DASHBOARD_MAIN_IDENTITY.every(key => key === 'sessionPath' || attempt.candidate?.[key] === main[key]);
   }
   function dashboardFollowPermits(p, policy = getFollowState(p)) {
     return policy === 'enabled' && !!getFollowStamp(p) || policy === 'absent';
@@ -4755,35 +4782,26 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
         return candidate.read(selection, internal, endedAt);
       } };
   }});
+  function refinementDelivery(sent, session) {
+    if (sent?.sessionPath !== session.sessionPath || (sent.sessionId !== undefined && sent.sessionId !== session.sessionId)
+      || (sent.sessionRef !== undefined && (sent.sessionRef?.sessionId !== session.sessionId || sent.sessionRef.sessionPath !== session.sessionPath))) return 'unknown';
+    if (sent.accepted === false) return 'rejected';
+    return sent.accepted === true && sent.ok !== false && !sent.error ? 'accepted' : 'unknown';
+  }
+
   async function wakeRefinementOrchestrator(projectId, branchId, message) {
-    let branchInfo = null;
     try {
-      branchInfo = await proofRefinement.getBranch({ projectId, branchId });
+      const { branch } = await proofRefinement.getBranch({ projectId, branchId });
+      const refiner = branch.orchestratorRole === 'refiner';
+      const session = refiner ? branch.leadSession : branch.orchestratorRole === 'main' ? projects.get(projectId)?.meta.main : null;
+      if (!session?.sessionId || !session.sessionPath) return false;
+      const sent = refiner
+        ? await enqueueRefinerWake(branchId, () => bounded(sendToRefiner(sdk, session, message)))
+        : await bounded(sdk.sessions.send({ sessionId: session.sessionId, text: message }));
+      return refinementDelivery(sent, session) === 'accepted';
     } catch {
       return false;
     }
-    const branch = branchInfo?.branch;
-    if (!branch) return false;
-    if (branch.orchestratorRole === 'refiner' && branch.leadSession?.sessionId) {
-      try {
-        await enqueueRefinerWake(branchId, () => sendToRefiner(sdk, branch.leadSession, message));
-        return true;
-      } catch {
-        return false;
-      }
-    }
-    if (branch.orchestratorRole === 'main') {
-      const p = projects.get(projectId);
-      if (p?.meta?.main?.sessionId) {
-        try {
-          await sdk.sessions.send({ sessionId: p.meta.main.sessionId, text: message });
-          return true;
-        } catch {
-          return false;
-        }
-      }
-    }
-    return false;
   }
 
   async function handleRefinementWorkerEvent(event) {
@@ -5902,13 +5920,9 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
     const baseArtifactId = input.baseArtifactId;
     const branchName = input.branchName;
     const objective = input.objective;
-    const taskType = input.taskType ?? 'replace';
     const workerTask = typeof input.workerTask === 'string' && input.workerTask.trim() ? input.workerTask.trim() : null;
-    const constraints = object(input.constraints) ? input.constraints : {};
-    const taskBudget = object(input.taskBudget) ? input.taskBudget : {};
-    const createdBy = typeof input.createdBy === 'string' && input.createdBy.trim()
-      ? input.createdBy.trim()
-      : 'paper-proposal-authorized';
+    const key = normalizeIdempotencyKey(input.operationId);
+    check(key && typeof input.ensureTask === 'function' && typeof input.checkpoint === 'function', 'PROJECT_INVALID_INPUT');
 
     const baseline = await proofArtifacts.get({ projectId, artifactId: baseArtifactId, refreshValidity: true });
     check(baseline?.artifact?.currentValidity?.status === 'valid', 'REFINEMENT_BASELINE_INVALID');
@@ -5919,59 +5933,56 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
       && object(selection.model) && typeof selection.model.provider === 'string' && typeof selection.model.id === 'string',
     'REFINER_MODEL_REQUIRED');
 
-    const branchRes = await proofRefinement.createBranch({
-      projectId,
-      baseArtifactId,
-      name: branchName,
-      objective,
-      orchestratorRole: 'refiner',
-      createdBy,
-    });
-    const branchId = branchRes.branch.branchId;
-    let taskRes;
-    try {
-      taskRes = await proofRefinement.createTask({
-        projectId,
-        branchId,
-        type: taskType,
-        objective,
-        scope: constraints,
-        budget: taskBudget,
-        createdBy,
-      });
-    } catch (err) {
-      await proofRefinement.rollbackEmptyBranch({ projectId, branchId }).catch(() => {});
-      throw err;
-    }
-    const taskId = taskRes.task.taskId;
+    const { branch, task } = await input.ensureTask(proofRefinement);
+    const { branchId } = branch;
+    const { taskId } = task;
     const cwd = path.join(dataDir, 'proof-refinement', projectId, 'workspaces', branchId);
-    await writeRefinerBrief(cwd, {
-      projectId,
-      branchId,
-      taskId,
-      baseArtifactId,
-      artifactKind: baseline.artifact.artifactKind,
-      baseVersion: baseline.artifact.displayVersion,
-      baseRootFactIds: baseline.artifact.rootFactIds,
-      branchName,
-      objective,
-      workerTask,
-      targetFactIds: taskRes.task.scope?.targetFactIds,
-      forbiddenFactIds: taskRes.task.scope?.forbidFactIds,
-    });
-    const leadSession = await createRefinerSession(sdk, {
-      profiles,
-      projectId,
-      branchId,
-      taskId,
-      branchName,
-      objective,
-      baseArtifactId,
-      cwd,
-      selection,
-    });
-    const boundBranch = await proofRefinement.bindLeadSession({ projectId, branchId, leadSession });
+    const kickoffScope = `refinement:paper-kickoff:${projectId}`;
+    let boundBranch = branch;
+    let { leadSession } = branch;
+    if (!leadSession || !await idempotency.readIntent(kickoffScope, key)) {
+      check(branch.status === 'open' && task.status === 'ready', 'REFINEMENT_INVALID_TRANSITION');
+      check(!branch.errorFreeze?.frozen, 'REFINEMENT_FROZEN_ORIGINAL_ERROR');
+    }
+    if (!leadSession) {
+      await writeRefinerBrief(cwd, {
+        projectId, branchId, taskId, baseArtifactId, branchName, objective, workerTask,
+        artifactKind: baseline.artifact.artifactKind,
+        baseVersion: baseline.artifact.displayVersion,
+        baseRootFactIds: baseline.artifact.rootFactIds,
+        targetFactIds: task.scope?.targetFactIds,
+        forbiddenFactIds: task.scope?.forbidFactIds,
+      });
+      const create = options => idempotency.execute({
+        scope: `refinement:paper-session:${projectId}`, key, payload: options,
+        reconcile: async () => {
+          const matches = (await ownSessions()).filter(s => s.kind === options.kind || s.cwd === cwd);
+          if (!matches.length) return null;
+          const [s] = matches;
+          check(matches.length === 1 && s.kind === options.kind && s.cwd === cwd && s.agentId === options.agentId
+            && s.sessionId && s.namespace === 'home' && s.visibility === 'public' && s.lifecycle === 'active',
+          'REFINEMENT_SESSION_UNCONFIRMED');
+          return { sessionId: s.sessionId, sessionPath: s.path };
+        },
+        run: async () => {
+          const created = await sdk.sessions.create(options);
+          const sessionId = created?.sessionId || created?.sessionRef?.sessionId;
+          check(sessionId, 'REFINER_CREATE_FAILED');
+          return { sessionId, sessionPath: created.sessionPath || created.path || created.sessionRef?.sessionPath };
+        },
+      });
+      leadSession = await createRefinerSession({ ...sdk, sessions: { ...sdk.sessions, create } }, {
+        profiles, projectId, branchId, taskId, branchName, objective, baseArtifactId, cwd, selection,
+      });
+      boundBranch = (await proofRefinement.bindLeadSession({ projectId, branchId, leadSession })).branch;
+    }
+    check(leadSession.projectId === projectId && leadSession.branchId === branchId && leadSession.taskId === taskId
+      && leadSession.baseArtifactId === baseArtifactId && leadSession.cwd === cwd && leadSession.role === REFINER_ROLE,
+    'REFINEMENT_SESSION_UNCONFIRMED');
     registerRefinerSession(projectId, branchId, leadSession);
+    await input.checkpoint('session_bound', {
+      refinerSessionId: leadSession.sessionId, refinerSessionPath: leadSession.sessionPath, refinerTitle: leadSession.title || null,
+    });
     const kickoff = [
       `Start proof refinement from an authorized Paper Studio proposal for project \`${projectId}\`, branch \`${branchId}\`, task \`${taskId}\`.`,
       `Baseline artifact: \`${baseArtifactId}\` (${baseline.artifact.artifactKind}, ${baseline.artifact.displayVersion}).`,
@@ -5979,7 +5990,34 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
       ...(workerTask ? [`Confirmed route: ${workerTask}`] : []),
       'Read `./REFINEMENT_BRIEF.md` and `math_proof_refinement({action:"context_layer", projectId, branchId, layer:"L0"})`, then dispatch closure-isolated proof workers via `math_proof_refinement({action:"run_worker", ...})` and end your turn to await automatic worker wakeup.',
     ].join('\n');
-    await sendToRefiner(sdk, leadSession, kickoff);
+    let delivery = 'not-attempted';
+    try {
+      await idempotency.execute({
+        scope: kickoffScope, key,
+        payload: { branchId, taskId, sessionId: leadSession.sessionId, sessionPath: leadSession.sessionPath },
+        reconcile: async () => {
+          // Only an explicit refusal for this attempt proves that no message was delivered.
+          check(delivery === 'rejected', 'IDEMPOTENCY_IN_PROGRESS');
+          return null;
+        },
+        run: async () => {
+          delivery = 'unknown';
+          const sent = await bounded(sendToRefiner(sdk, leadSession, kickoff));
+          delivery = refinementDelivery(sent, leadSession);
+          if (delivery === 'rejected') throw Object.assign(failure('REFINEMENT_KICKOFF_REJECTED'), {
+            message: 'Refiner rejected the message. Retry authorize_proposal with the same IDs to resume the existing task.',
+          });
+          check(delivery === 'accepted', 'REFINEMENT_KICKOFF_UNCONFIRMED');
+          return { accepted: true };
+        },
+      });
+    } catch (err) {
+      if (delivery === 'rejected' || (delivery === 'not-attempted' && err?.code !== 'IDEMPOTENCY_IN_PROGRESS')) throw err;
+      await input.checkpoint('kickoff_unconfirmed');
+      throw Object.assign(failure('REFINEMENT_KICKOFF_UNCONFIRMED'), {
+        message: `Task ${taskId} is authorized. Check the bound Refiner before explicitly continuing the existing task. Do not create another task.`,
+      });
+    }
     return {
       projectId,
       baseArtifactId,
@@ -5990,8 +6028,8 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
       refinerSessionPath: leadSession.sessionPath,
       refinerTitle: leadSession.title || null,
       status: 'started',
-      branch: boundBranch.branch,
-      task: taskRes.task,
+      branch: boundBranch,
+      task,
       originalGoalUntouched: true,
     };
   }
@@ -6405,26 +6443,29 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
             }
           } catch (launchErr) {
             const hasRunId = Boolean(launchErr && typeof launchErr === 'object' && typeof launchErr.runId === 'string');
+            let failedWake;
             if (hasRunId) {
               worker.lastRun = launchErr.runId;
               if (!worker.runs.includes(launchErr.runId)) worker.runs.push(launchErr.runId);
               worker.start = { state: 'unknown', runId: launchErr.runId, error: code(launchErr) };
             } else if (launchErr && typeof launchErr === 'object' && (START_REJECTIONS.has(launchErr.code) || research.isWorkerAdmissionRejection?.(launchErr) === true)) {
+              const deferred = failedWakeByStart.get(worker.start);
+              if (deferred?.task.taskId === args.taskId) failedWake = deferred;
               worker.start = { ...priorStart, error: code(launchErr) };
             } else {
               worker.start = { state: 'unknown', runId: null, error: code(launchErr) };
             }
             await save(p).catch(() => {});
-            // If no worker run was created and we just moved the task to 'running', roll back
-            // to 'paused' so no phantom running task holds the active refinement concurrency slot.
-            if (transitionedToRunning && !hasRunId) {
+            // A definite refusal can also unblock a failed continue. Recheck its
+            // original snapshot under the task lock before releasing the slot.
+            if (failedWake || (transitionedToRunning && !hasRunId)) {
               await proofRefinement.transitionTask({
                 projectId,
                 taskId: args.taskId,
                 toStatus: 'paused',
                 reason: `Worker launch aborted (${code(launchErr)}) before run started`,
                 actor: actorRole,
-              }).catch(() => {});
+              }, failedWake).catch(() => {});
             }
             throw launchErr;
           }
@@ -7445,6 +7486,7 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
     });
   }
 
+  const failedWakeByStart = new WeakMap();
   async function decideRefinementReview(input, ctx) {
     openForBusiness();
     check(object(input), 'PROJECT_INVALID_INPUT');
@@ -7477,8 +7519,43 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
         ...(input.reason ? [`User instruction: ${input.reason}`] : []),
         'Resume refinement on this branch and submit an updated review via `submit_refinement_review` once ready.',
       ].join('\n');
+      const priorStarts = new Map(workersOf(p.meta).map(w => [w.workerId, { ...w.start }]));
       const orchestratorWoken = await wakeRefinementOrchestrator(projectId, decisionResult.task.branchId, wakeText);
-      return { ...decisionResult, orchestratorWoken };
+      if (orchestratorWoken) return { ...decisionResult, orchestratorWoken };
+      const { task } = decisionResult;
+      const attached = task.activeWorkerRun;
+      let attachedBusy = Boolean(attached);
+      if (attached) {
+        try {
+          const worker = workerFor(p, attached);
+          const owner = worker.runOwnership?.[attached.runId];
+          if (owner?.kind === 'refinement' && owner.taskId === task.taskId && owner.branchId === task.branchId) {
+            const status = await bounded(research.projectWorkerStatus(projectId, attached.runId));
+            attachedBusy = jobUnsettled(jobStatus(p, worker, status, attached.runId));
+          }
+        } catch { /* Unknown worker state is not evidence of settlement. */ }
+      }
+      const failedWake = {
+        task,
+        // Admission alone is not a launch. Check the gap before attachWorkerRun
+        // without waiting for the worker, which may itself be awaiting this turn.
+        workerBusy: () => attachedBusy || workersOf(p.meta).some(worker => {
+          const { state, runId } = worker.start;
+          const prior = priorStarts.get(worker.workerId);
+          if (state === 'pending') {
+            failedWakeByStart.set(worker.start, failedWake);
+            return true;
+          }
+          if (state === 'unknown') return prior?.state !== state || prior.runId !== runId;
+          const owner = worker.runOwnership?.[runId];
+          return runId !== prior?.runId && owner?.kind === 'refinement' && owner.taskId === task.taskId;
+        }),
+      };
+      const current = await proofRefinement.transitionTask({
+        projectId, taskId: task.taskId, toStatus: 'paused',
+        reason: 'Orchestrator wake unconfirmed; check delivery before explicitly continuing', actor: 'system',
+      }, failedWake).catch(() => ({ branchId: task.branchId, taskId: task.taskId, task: null }));
+      return { ...current, ok: false, orchestratorWoken };
     }
     return decisionResult;
   }

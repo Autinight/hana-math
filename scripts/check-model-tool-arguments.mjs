@@ -43,7 +43,8 @@ const cases = [
 ];
 let registration;
 try {
-  registration = await registerMathResearch(sdk, legacy, projects);
+  const horizons = { main: ({ action, ...args }, ctx) => record('math_project_main', `horizons_${action}`, args, ctx) };
+  registration = await registerMathResearch(sdk, legacy, projects, { horizons });
   const id = 'a'.repeat(16);
   // Cover every research-tool definition, including tools that did not fail on site.
   // This sweep checks Host schemas only and never initiates a write or a model call.
@@ -51,11 +52,26 @@ try {
     math_goal: { action: 'status', projectId }, math_goal_main: { action: 'status', projectId }, math_project: { action: 'status', projectId },
     math_research: { action: 'status', runId: 'run-fixture' }, math_worker_context: { section: 'assignment' }, math_local_memory: { action: 'read' },
     math_explore: { action: 'list' }, math_reference_read: { action: 'list' }, math_subgoal: { action: 'list' }, math_assign: { task: 'fixture' },
-    gm_add: { kind: 'plan', claim: 'fixture' }, gm_get: { id }, gm_recent: {}, gm_search: { query: 'fixture' },
+    gm_add: { kind: expected ? 'plan' : 'direction', claim: 'fixture' }, gm_get: { id }, gm_recent: {}, gm_search: { query: 'fixture' },
     fact_get: { fact_id: id }, fact_graph_map: {}, fact_revoke: { fact_id: id, reason: 'fixture' }, fact_search: { query: 'fixture' },
     fact_submit: { statement: 'fixture', proof: 'fixture' }, graph_neighbors: { anchorId: id }, search_arxiv_theorems: { query: 'fixture' },
     math_verification_report: { verification_report: { summary: 'fixture', critical_errors: [], gaps: [] }, verdict: 'correct', repair_hints: '' },
   };
+  if (!expected) {
+    const refinement = tools.get('math_proof_refinement').parameters;
+    const empty = Object.fromEntries(refinement.required.map(key => [key, null]));
+    const nomination = { body: 'A question', idempotencyKey: 'n'.repeat(128) };
+    Object.assign(samples, {
+      math_project_main: { action: 'horizons_nominate', ...nomination },
+      math_proof_refinement: { ...empty, action: 'branch_list', projectId },
+      math_subgoal_read: { action: 'list' }, math_worker_handoff: { status: 'blocked', summary: 'fixture' },
+      fact_closure: { fact_ids: [id] }, fact_diff: { left: [id], right: ['b'.repeat(16)] }, fact_frontier: {},
+      fact_prune: { fact_ids: [id], reason: 'fixture' }, fact_prune_preview: { fact_ids: [id] },
+      fact_unprune: { fact_ids: [id], reason: 'fixture' }, fact_pruned_search: {},
+    });
+    cases.push(['math_project_main', samples.math_project_main, nomination],
+      ['math_project_main', { action: 'horizons_reviews', limit: 3, offset: 1 }, { limit: 3, offset: 1 }]);
+  }
   assert.deepEqual([...tools.keys()].sort(), Object.keys(samples).sort());
   for (const [name, args] of Object.entries(samples)) assert.deepEqual(validateToolArguments(tools.get(name), { name, arguments: args }), args, name);
   console.log(`${tools.size} research tool registrations passed the Host canonical-argument check`);

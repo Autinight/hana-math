@@ -65,26 +65,27 @@ export function mountHorizonSettings(root, request) {
       const init = saving ? {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ agentId: director.value || null, expectedRevision: settings.revision }),
-      } : { method: 'GET' };
+      } : { method: 'GET', cache: 'no-store' };
       const response = await request('/settings/horizons', { ...init, signal });
+      if (!response.ok) throw Object.assign(new Error(), { status: response.status });
       const data = await response.json();
       if (signal.aborted) return;
-      if (!response.ok || !data.ok) {
-        if (response.status === 409) {
-          settings = null;
-          status.textContent = '绑定已更改，请重新读取后再编辑。';
-          return;
-        }
-        throw new Error();
-      }
+      if (data?.ok !== true || !Number.isSafeInteger(data.revision) || !Array.isArray(data.agents)) throw new Error();
       display(data);
       status.textContent = data.cleanupPending ? '绑定变更已保存。部分旧任务未确认结清，旧助手不能再读取回信。'
         : saving ? (data.agentId ? '绑定已保存。' : '已解除绑定。')
         : data.agents.length ? '' : '助手列表暂不可用或没有公开助手。';
-    } catch {
+    } catch (error) {
       if (signal.aborted) return;
       settings = null;
-      status.textContent = saving ? '无法确认保存结果，请重新读取。' : '暂时无法读取研究视野设置。';
+      if (error?.status === 409) status.textContent = '绑定已更改，请重新读取后再编辑。';
+      else if ([401, 403].includes(error?.status)) status.textContent = saving && director.value
+        ? '保存请求被拒绝。请确认所选原生助手仍公开且已启用，再从本机 Hana 设置页重新读取。'
+        : '访问被拒绝。请在本机 Hana 中重新打开设置页，再重新读取。';
+      else if (error?.status === 503) status.textContent = '研究视野设置暂不可用。请检查助手列表和应用存储，稍后重新读取再试。';
+      else if (error?.status === 400) status.textContent = '绑定信息无效，请重新读取后再选择助手。';
+      else status.textContent = saving ? '无法确认保存结果，请先重新读取并核对绑定，不要重复提交。'
+        : '无法读取研究视野设置，请检查连接后重新读取。';
     } finally {
       if (!signal.aborted) controls(false);
     }
@@ -127,7 +128,7 @@ function backupSettings(node, send, signal) {
   const checksum = node('p', '', 'tex-status');
   confirm.append(checksum, label, button);
   confirm.hidden = true;
-  details.append(node('summary', '备份与隔离恢复 · 仅用户'),
+  details.append(node('summary', '备份与隔离恢复'),
     node('p', '备份含研究内容，请妥善保管。仅可恢复到空档案，不会覆盖已有内容。恢复不更改 Director 绑定或自主活动设置。', 'tex-desc'),
     download, fileLabel, status, confirm);
 
@@ -190,6 +191,9 @@ function backupSettings(node, send, signal) {
     } catch (error) {
       if (signal.aborted) return;
       if (action === 'select') status.textContent = '无法读取，请选择有效的研究视野 JSON 备份。';
+      else if ([401, 403].includes(error?.status)) status.textContent = '请求被拒绝，请在本机 Hana 中重新打开设置页。';
+      else if (error?.status === 503) status.textContent = action === 'restore'
+        ? '恢复服务暂不可用，请先核对档案，不要重复提交。' : '备份服务暂不可用，请检查应用存储后重试。';
       else if (action === 'backup') status.textContent = error.status === 413 ? '备份超过 16 MiB，无法下载。' : '暂时无法下载备份，请稍后重试。';
       else status.textContent = error.status === 409 ? '恢复冲突：请确认档案为空。'
         : [400, 413, 422].includes(error.status) ? '备份未通过校验，请检查文件及大小。' : '无法确认恢复结果，请先核对档案，不要重复提交。';

@@ -217,7 +217,7 @@ export function createHorizonReviews({ dataDir, proofRefinement }) {
     requireInput(decision === 'recorded' ? typeof inspirationId === 'string' && /^inspiration-[a-f0-9]{32}$/.test(inspirationId)
       : decision === 'skipped' && inspirationId === undefined);
     requireInput(typeof reason === 'string' && reason.trim() && reason.length <= 2048);
-    requireInput(typeof idempotencyKey === 'string' && idempotencyKey.length <= 96 && IDEMPOTENCY_KEY_RE.test(idempotencyKey)
+    requireInput(typeof idempotencyKey === 'string' && IDEMPOTENCY_KEY_RE.test(idempotencyKey)
       && !Object.hasOwn(Object.prototype, idempotencyKey));
     const { role, agentId } = actor;
     const key = hashRequestPayload(authorKey(actor, idempotencyKey));

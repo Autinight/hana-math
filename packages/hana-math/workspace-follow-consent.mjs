@@ -6,9 +6,9 @@ const hex = (value, length) => typeof value === 'string' && value.length === len
 
 // Hash the original setup/creator and (for opt-in) the project-main binding.
 // Neither the caller's Host token nor paths or model text enter the record.
-export function workspaceFollowBinding(meta, mainIdentity) {
+export function workspaceFollowBinding(meta, mainIdentity, main = meta.main) {
   return createHash('sha256').update(JSON.stringify(['hana-math:workspace-follow:v1', meta.projectId,
-    meta.creator.sessionId, meta.creator.sessionPath, meta.taskId, ...mainIdentity.map(key => meta.main[key])])).digest('hex');
+    meta.creator.sessionId, meta.creator.sessionPath, meta.taskId, ...mainIdentity.map(key => main[key])])).digest('hex');
 }
 
 export function createWorkspaceFollowConsent({ binding, authorize, save, changed }) {
@@ -29,8 +29,24 @@ export function createWorkspaceFollowConsent({ binding, authorize, save, changed
     }
     return { state: 'invalid', stamp: 'invalid', archiveEpoch: 'invalid' };
   }
+  function ordered(p, one) {
+    const job = (queues.get(p) ?? Promise.resolve()).then(one, one);
+    queues.set(p, job);
+    job.finally(() => { if (queues.get(p) === job) queues.delete(p); }).catch(() => {});
+    return job;
+  }
+  // Serialize with opt-in/revocation. Only a policy verified against the old
+  // Main can move, in the same guarded write that publishes its successor.
+  function rebind(p, main, commit) {
+    return ordered(p, () => {
+      const { state } = observe(p);
+      if (state !== 'enabled' && state !== 'disabled') return commit({});
+      const record = p.meta[FIELD];
+      return commit({ [FIELD]: Object.freeze({ ...record, binding: binding(p, record.enabled, main) }) });
+    });
+  }
   function set(p, enabled, ctx) {
-    const one = async () => {
+    return ordered(p, async () => {
       const { guard, recheck } = await authorize(p, ctx, enabled);
       guard();
       const result = Object.freeze({ projectId: p.meta.projectId, enabled });
@@ -52,11 +68,7 @@ export function createWorkspaceFollowConsent({ binding, authorize, save, changed
       unavailable.delete(p);
       changed(p, enabled);
       return result;
-    };
-    const job = (queues.get(p) ?? Promise.resolve()).then(one, one);
-    queues.set(p, job);
-    job.finally(() => { if (queues.get(p) === job) queues.delete(p); }).catch(() => {});
-    return job;
+    });
   }
-  return Object.freeze({ set, getState: p => observe(p).state, getStamp: p => observe(p).stamp, getArchiveStamp: p => observe(p).archiveEpoch });
+  return Object.freeze({ set, rebind, getState: p => observe(p).state, getStamp: p => observe(p).stamp, getArchiveStamp: p => observe(p).archiveEpoch });
 }

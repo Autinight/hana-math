@@ -354,7 +354,7 @@ export const PAPER_ACTION_REGISTRIES = Object.freeze({
         },
       },
       proposalId: { type: 'string' },
-      authorized: { type: 'boolean' },
+      authorized: { type: 'boolean', description: 'True only for the initial user or Director decision. If launch fails, check list_proposals → refinementLink.launchStatus. Retry authorize_proposal with the same IDs and no new decision to resume; never resend an unconfirmed kickoff.' },
       baseArtifactId: { type: 'string' },
       branchName: { type: 'string' },
       reason: { type: 'string' },

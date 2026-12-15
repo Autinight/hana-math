@@ -13,6 +13,8 @@ import { liveChannels } from '../packages/hana-math/ui/dashboard/live-protocol.m
 const options = { skip: process.platform !== 'darwin' || process.arch !== 'arm64', timeout: 20_000 };
 const prefix = '/workspace-monitor', generationHeader = 'x-hana-math-monitor-generation';
 const unavailable = { state:'unavailable' };
+// These scenarios drive workers or explicitly start the Goal after setup.
+const idleProject = { problem: 'Synthetic dashboard fixture', startGoal: false };
 const sha = bytes => createHash('sha256').update(bytes).digest();
 const stamp = Object.freeze({ appId:'hana-math', agentId:null, document:null,
   principal:Object.freeze({ kind:'app', appId:'hana-math', credentialKind:'app_surface_session', connectionKind:'local', credentialId:'synthetic-surface' }) });
@@ -93,7 +95,7 @@ const discover = route => route('/current').then(r=>r.json());
 test('fresh confirmed creator setup enables only the active project; canceled settlement does not', options, async t => {
   const g = await setup(t), route = g.mount();
   assert.deepEqual(await discover(route),{state:'idle'});
-  const fresh = await g.f.create();
+  const fresh = await g.f.create(idleProject);
   await until(async () => (await discover(route)).state === 'idle');
   assert.equal(g.starts.length,0);
   await g.start(fresh);
@@ -110,14 +112,14 @@ test('fresh confirmed creator setup enables only the active project; canceled se
     if (result.scope !== 'session' || result.handlerKey !== 'math-project-setup') return result;
     g.f.tasks.get(id).status = 'canceled'; return { ...result,status:'canceled' };
   };
-  const canceled = await g.f.create(); await g.start(canceled);
+  const canceled = await g.f.create(idleProject); await g.start(canceled);
   assert.equal((await discover(route)).projectId,fresh.projectId,'a canceled but cleaned setup must not create a grant');
   assert.deepEqual(g.starts.map(row=>row.projectId),[fresh.projectId]);
 });
 
 test('reopened idle records do not backfill; new workers and creator Goal start/resume track live, and a switched route cannot deliver late data', options, async t => {
   const g = await setup(t);
-  const historical = await g.f.create();
+  const historical = await g.f.create(idleProject);
   await g.f.service.dispose(); await g.f.open(); // Same synthetic data root, new process-local grant registry.
   const route = g.mount();
   assert.deepEqual(await discover(route),{state:'idle'});
@@ -125,7 +127,7 @@ test('reopened idle records do not backfill; new workers and creator Goal start/
   const resumedWorker = await discover(route);
   assert.equal(resumedWorker.state,'active'); assert.equal(resumedWorker.projectId,historical.projectId);
   assert.equal(g.starts.length,0);
-  const fresh = await g.f.create(); await g.start(fresh);
+  const fresh = await g.f.create(idleProject); await g.start(fresh);
   await g.f.service.stop({projectId:historical.projectId},origin);
   await g.start(historical);
   // Stop historical worker before verifying fresh is tracked when historical is quiet.
@@ -159,9 +161,45 @@ test('reopened idle records do not backfill; new workers and creator Goal start/
   assert.deepEqual(await discover(route),unavailable);
 });
 
+test('Main handoff carries valid Σ consent into a fresh reader, never a revoked or corrupt binding', options, async t => {
+  const g = await setup(t), { f } = g, route = g.mount();
+  const p = await f.create(idleProject), id = { projectId: p.projectId };
+  const file = path.join(f.dataDir, 'research/projects', p.projectId, 'project.json');
+  const disk = async () => JSON.parse(await fs.readFile(file));
+  const replace = async () => {
+    await f.service.goal('resume', { ...id, newMain: true }, origin);
+    assert.equal((await g.settleGoal(p)).mainHandoff.state, 'aligned');
+  };
+  await f.service.goal('start', { ...id, authorized: true }, origin); await g.settleGoal(p);
+  const before = await discover(route), policy = (await disk()).workspaceFollow;
+  assert.partialDeepStrictEqual(before, { ...id, state: 'active' });
+  const oldReader = await f.service.authorizeDashboardView(id, origin);
+  await replace();
+  const next = await discover(route), migrated = (await disk()).workspaceFollow;
+  assert.partialDeepStrictEqual(next, { ...id, state: 'active' });
+  assert.notEqual(next.generation, before.generation);
+  assert.notEqual(migrated.binding, policy.binding);
+  assert.deepEqual(migrated, { ...policy, binding: migrated.binding });
+  await assert.rejects(oldReader({ view: 'overview' }, () => true), { code: 'PROJECT_DASHBOARD_VIEW_CHANGED' });
+  assert.equal((await route('/api/overview', before.generation)).status, 409);
+  assert.equal((await (await route('/api/overview', next.generation)).json()).project, id.projectId);
+  await f.service.dashboardUnfollow(id, origin);
+  const revoked = (await disk()).workspaceFollow;
+  await replace();
+  assert.deepEqual((await disk()).workspaceFollow, revoked);
+  assert.equal((await discover(route)).projectId, undefined);
+  await f.service.dashboardFollow(id, origin);
+  await f.service.goal('pause', id, origin); await f.service.dispose();
+  const corrupt = await disk(); corrupt.workspaceFollow.binding = '0'.repeat(64);
+  await fs.writeFile(file, JSON.stringify(corrupt)); await f.open();
+  await replace();
+  assert.deepEqual((await disk()).workspaceFollow, corrupt.workspaceFollow);
+  assert.equal((await discover(g.mount())).projectId, undefined);
+});
+
 test('reopened active worker auto-tracks unless explicitly unfollowed; unfollow survives another reopen', options, async t => {
   const g = await setup(t), { f } = g;
-  const p = await f.create(), unfollowed = await f.create();
+  const p = await f.create(idleProject), unfollowed = await f.create(idleProject);
   for (const project of [p, unfollowed]) await f.service.assign({ task:'Opaque fixture assignment' }, project.context);
   await f.service.dashboardUnfollow({ projectId:unfollowed.projectId }, origin);
   await f.service.dispose(); await f.open();
@@ -173,8 +211,10 @@ test('reopened active worker auto-tracks unless explicitly unfollowed; unfollow 
   assert.partialDeepStrictEqual(await discover(route),{state:'active',projectId:p.projectId});
   assert.equal(g.starts.length,0);
   await assert.rejects(f.service.dashboardFollow(id,p.context));
-  await assert.rejects(f.service.dashboardFollow(id,{...origin,sessionPath:'/fixture/different-creator.jsonl'}));
+  await assert.rejects(f.service.dashboardFollow(id,unfollowed.context), { code:'PROJECT_OWNER_DENIED' });
   const before = { runs:f.calls.starts.length, sends:f.calls.sends.length, schedules:f.calls.schedules.length, tasks:f.calls.tasks.length };
+  const assistant = { ...origin, sessionPath:'/fixture/different-creator.jsonl' };
+  assert.deepEqual(await f.service.dashboardFollow(id,assistant), { ...id, enabled:true });
   await f.service.dashboardFollow(id,origin);
   assert.deepEqual({ runs:f.calls.starts.length, sends:f.calls.sends.length, schedules:f.calls.schedules.length, tasks:f.calls.tasks.length },before);
   const first = await discover(route);

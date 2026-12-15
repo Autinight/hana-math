@@ -30,7 +30,7 @@ import {
   createRefinementProposalRecord,
   validateProposalId,
 } from './refinement-proposals.mjs';
-import { createIdempotencyStore, normalizeIdempotencyKey } from '../idempotency-store.mjs';
+import { createIdempotencyStore, hashRequestPayload, normalizeIdempotencyKey } from '../idempotency-store.mjs';
 import { queryListItems } from '../id-resolver.mjs';
 import { callerLabel } from '../operator-identity.mjs';
 
@@ -1046,14 +1046,12 @@ export function createPaperService(sdk, {
   /**
    * Phase 4B: User authorizes a pending Editor Refinement Proposal, spawning a formal
    * Proof Refinement Branch & Task on the source project without altering the paper.
-   * Serialized per paper via withPaperProposalLock and rolls back empty branch on task creation failure.
+   * Serialize the decision and persist its checkpoints before proceeding to the next side effect.
    */
   async function authorizeProposal(args = {}, ctx) {
     check(isPlainObject(args), 'PAPER_INVALID_INPUT', 'authorize_proposal arguments must be an object');
     const pid = validatePaperId(args.paperId);
     const proposalId = validateProposalId(args.proposalId);
-    check(args.authorized === true, 'PAPER_PROPOSAL_AUTHORIZATION_REQUIRED',
-      'Starting a source-project Refinement Task requires a decision by the user or Director (authorized: true)');
     if (args.baseArtifactId !== undefined && args.baseArtifactId !== null) {
       check(typeof args.baseArtifactId === 'string' && /^pa-[a-f0-9]{12}$/.test(args.baseArtifactId.trim()),
         'PAPER_INVALID_INPUT', 'baseArtifactId must be a valid artifact ID matching /^pa-[a-f0-9]{12}$/');
@@ -1072,13 +1070,29 @@ export function createPaperService(sdk, {
       const idx = proposals.findIndex((p) => p.proposalId === proposalId);
       check(idx >= 0, 'PAPER_PROPOSAL_NOT_FOUND', `Refinement proposal ${proposalId} not found in ${pid}`);
       const proposal = proposals[idx];
-      check(proposal.status === 'pending_authorization', 'PAPER_PROPOSAL_NOT_PENDING',
+      const operationId = `paper:${pid}:${proposalId}`;
+      const projectId = proposal.sourceProjectId;
+      const withRefiner = typeof startRefinementFromProposal === 'function';
+      const previous = proposal.refinementLink;
+      const resuming = proposal.status === 'authorized' && previous?.operationId === operationId
+        && previous.projectId === projectId && previous.withRefiner === withRefiner
+        && (['creating_branch', 'branch_created'].includes(previous.launchStatus)
+          || (withRefiner && ['task_created', 'session_bound', 'kickoff_unconfirmed'].includes(previous.launchStatus)));
+      check(resuming || (proposal.status === 'pending_authorization' && !previous), 'PAPER_PROPOSAL_NOT_PENDING',
         `Proposal ${proposalId} is already "${proposal.status}" and cannot be authorized again`);
+      check(args.authorized === true || (resuming && args.authorized == null), 'PAPER_PROPOSAL_AUTHORIZATION_REQUIRED',
+        'Starting a source-project Refinement Task requires a decision by the user or Director (authorized: true)');
+      if (resuming) {
+        check(previous.authorizedBy && previous.authorizedAt && previous.baseArtifactId && previous.branchName
+          && (!args.baseArtifactId || args.baseArtifactId.trim() === previous.baseArtifactId)
+          && (!args.branchName || args.branchName.trim() === previous.branchName),
+        'IDEMPOTENCY_KEY_CONFLICT', 'An authorized proposal cannot change its baseline or branch name');
+        check(previous.launchStatus !== 'kickoff_unconfirmed', 'REFINEMENT_KICKOFF_UNCONFIRMED',
+          `Task ${previous.taskId} is already authorized. Check the bound Refiner session; kickoff was not confirmed and will not be resent.`);
+      }
 
-      // Resolve baseArtifactId: explicit override > proposal.sourceArtifactId > project Canonical Artifact
-      let baseArtifactId = typeof args.baseArtifactId === 'string' && args.baseArtifactId.trim()
-        ? args.baseArtifactId.trim()
-        : proposal.sourceArtifactId;
+      // Do not follow a changed canonical pointer on retry.
+      let baseArtifactId = previous?.baseArtifactId || args.baseArtifactId?.trim() || proposal.sourceArtifactId;
       if (!baseArtifactId && proofArtifacts && typeof proofArtifacts.list === 'function') {
         const listed = await proofArtifacts.list({ projectId: proposal.sourceProjectId, refreshValidity: true });
         baseArtifactId = listed.canonicalArtifactId
@@ -1088,9 +1102,8 @@ export function createPaperService(sdk, {
       check(baseArtifactId, 'PAPER_PROPOSAL_BASE_ARTIFACT_REQUIRED',
         `No valid baseArtifactId available on ${proposal.sourceProjectId}; extract a Proof Artifact first or pass baseArtifactId explicitly`);
 
-      const branchName = (typeof args.branchName === 'string' && args.branchName.trim())
-        ? args.branchName.trim().slice(0, 160)
-        : `Paper ${pid} (${proposal.sourcePaperVersion}): ${proposal.proposalId}`;
+      const branchName = previous?.branchName || args.branchName?.trim()
+        || `Paper ${pid} (${proposal.sourcePaperVersion}): ${proposal.proposalId}`;
       const scope = proposal.suggestedScope || {};
       const taskObjective = `${scope.objective || proposal.motivation}\n\n[From Paper Proposal ${proposal.proposalId} (${pid} ${proposal.sourcePaperVersion})]\nCandidate argument: ${proposal.candidateArgument}`.slice(0, 4096);
       const taskScope = {
@@ -1100,83 +1113,65 @@ export function createPaperService(sdk, {
         preferredMethods: scope.preferredMethods || [],
         excludedMethods: scope.excludedMethods || [],
       };
-      const authorizedBy = await callerLabel(sdk, ctx);
-      let branch;
-      let task;
-      let refinerSessionId = null;
-      let refinerSessionPath = null;
-      let refinerTitle = null;
-      if (typeof startRefinementFromProposal === 'function') {
-        const started = await startRefinementFromProposal({
-          projectId: proposal.sourceProjectId,
-          baseArtifactId,
-          branchName,
-          objective: taskObjective,
-          taskType: scope.taskType || 'replace',
-          workerTask: proposal.candidateArgument,
-          constraints: taskScope,
-          createdBy: authorizedBy,
-        });
-        branch = started.branch;
-        task = started.task;
-        refinerSessionId = started.refinerSessionId ?? null;
-        refinerSessionPath = started.refinerSessionPath ?? null;
-        refinerTitle = started.refinerTitle ?? null;
-      } else {
-        const branchRes = await proofRefinement.createBranch({
-          projectId: proposal.sourceProjectId,
-          baseArtifactId,
-          name: branchName,
-          objective: proposal.motivation,
-          createdBy: authorizedBy,
-        });
-        let taskRes;
-        try {
-          taskRes = await proofRefinement.createTask({
-            projectId: proposal.sourceProjectId,
-            branchId: branchRes.branch.branchId,
-            type: scope.taskType || 'replace',
-            objective: taskObjective,
-            scope: taskScope,
-            createdBy: authorizedBy,
-          });
-        } catch (err) {
-          if (typeof proofRefinement.rollbackEmptyBranch === 'function') {
-            await proofRefinement.rollbackEmptyBranch({
-              projectId: proposal.sourceProjectId,
-              branchId: branchRes.branch.branchId,
-            }).catch(() => {});
-          }
-          throw err;
-        }
-        branch = branchRes.branch;
-        task = taskRes.task;
+      const authorizedBy = previous?.authorizedBy || await callerLabel(sdk, ctx);
+      const taskType = scope.taskType || 'replace';
+      const requestDigest = hashRequestPayload({
+        operationId, projectId, baseArtifactId, branchName, withRefiner, authorizedBy,
+        taskType, taskScope, taskObjective, candidateArgument: proposal.candidateArgument,
+      });
+      check(!resuming || previous.requestDigest === requestDigest, 'IDEMPOTENCY_KEY_CONFLICT',
+        'The proposal changed after authorization');
+      let link = previous || {
+        operationId, projectId, baseArtifactId, branchName, withRefiner, requestDigest,
+        authorizedBy, authorizedAt: new Date().toISOString(),
+      };
+      async function checkpoint(launchStatus, fields = {}) {
+        link = { ...link, ...fields, launchStatus };
+        proposals[idx] = { ...proposal, status: 'authorized', refinementLink: link, updatedAt: new Date().toISOString() };
+        await store.saveProposals(pid, proposals);
       }
 
-      const now = new Date().toISOString();
-      const updated = {
-        ...proposal,
-        status: 'authorized',
-        refinementLink: {
-          projectId: proposal.sourceProjectId,
-          baseArtifactId,
-          branchId: branch.branchId,
-          taskId: task.taskId,
-          ...(refinerSessionId ? { refinerSessionId, refinerSessionPath, refinerTitle } : {}),
-          authorizedAt: now,
-          authorizedBy,
-        },
-        updatedAt: now,
-      };
-      proposals[idx] = updated;
-      await store.saveProposals(pid, proposals);
+      async function ensureTask(service) {
+        const initialTask = {
+          projectId, type: taskType, objective: taskObjective, scope: taskScope,
+          createdBy: authorizedBy, idempotencyKey: `${operationId}:task`,
+        };
+        if (!link.branchId) {
+          const { branch } = await service.createBranch({
+            projectId, baseArtifactId, name: branchName, objective: withRefiner ? taskObjective : proposal.motivation,
+            createdBy: authorizedBy, idempotencyKey: `${operationId}:branch`,
+          }, { initialTask, beforeCreate: () => checkpoint('creating_branch') });
+          await checkpoint('branch_created', { branchId: branch.branchId });
+        }
+        const { branchId } = link;
+        const { branch } = await service.getBranch({ projectId, branchId });
+        check(branch.createdBy === authorizedBy && branch.baseArtifactId === baseArtifactId
+          && branch.idempotencyKey === `${operationId}:branch`, 'IDEMPOTENCY_KEY_CONFLICT', 'Proposal branch changed');
+        if (!link.taskId) {
+          const { task } = await service.createTask({ ...initialTask, branchId });
+          await checkpoint('task_created', { taskId: task.taskId });
+        }
+        const { task } = await service.getTask({ projectId, taskId: link.taskId });
+        check(task.createdBy === authorizedBy && task.branchId === branchId && task.idempotencyKey === initialTask.idempotencyKey
+          && (!link.refinerSessionId || (branch.leadSession?.sessionId === link.refinerSessionId
+            && branch.leadSession.sessionPath === link.refinerSessionPath)),
+        'IDEMPOTENCY_KEY_CONFLICT', 'The saved refinement does not match the authorization');
+        return { branch, task };
+      }
 
+      const result = withRefiner ? await startRefinementFromProposal({
+        operationId, projectId, baseArtifactId, branchName, objective: taskObjective,
+        taskType, constraints: taskScope, workerTask: proposal.candidateArgument, createdBy: authorizedBy, ensureTask, checkpoint,
+      }) : await ensureTask(proofRefinement);
+      const { branch, task, refinerSessionId, refinerSessionPath, refinerTitle } = result;
+      if (withRefiner) {
+        check(result.status === 'started' && link.launchStatus === 'session_bound'
+          && refinerSessionId && refinerSessionId === link.refinerSessionId && refinerSessionPath === link.refinerSessionPath,
+        'REFINEMENT_KICKOFF_UNCONFIRMED', 'The Refiner launch did not return a matching kickoff receipt.');
+        await checkpoint('started');
+      }
       return {
-        ok: true,
-        paperId: pid,
-        proposal: updated,
-        branch,
-        task,
+        ok: true, paperId: pid, proposal: proposals[idx], branch, task,
         ...(refinerSessionId ? { refinerSessionId, refinerSessionPath, refinerTitle } : {}),
       };
     });

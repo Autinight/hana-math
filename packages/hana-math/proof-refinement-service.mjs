@@ -771,7 +771,7 @@ export function createProofRefinementService({
   }
 
   /** Create a new isolated Refinement Branch anchored on an immutable valid Proof Artifact. */
-  async function createBranch(input = {}) {
+  async function createBranch(input = {}, { initialTask = null, beforeCreate = null } = {}) {
     assertOpen();
     check(isPlainObject(input), 'REFINEMENT_INVALID_INPUT', 'Input must be a plain object');
     const projectId = contextId(input.projectId);
@@ -792,7 +792,7 @@ export function createProofRefinementService({
     return idempotency.execute({
       scope: `refinement:branch:${projectId}`,
       key: idempotencyKey,
-      payload: { projectId, baseArtifactId, name, objective },
+      payload: { projectId, baseArtifactId, name, objective, ...(initialTask ? { initialTask, createdBy } : {}) },
       reconcile: async () => withProjectLock(projectId, async () => {
         const idx = await readIndex(projectId);
         // Scan BOTH index.json AND actual branches/*.json directory on disk so a SIGKILL
@@ -804,13 +804,14 @@ export function createProofRefinementService({
           for (const entry of entries) {
             if (entry.endsWith('.json')) candidateIds.add(entry.slice(0, -5));
           }
-        } catch { /* directory may not exist yet */ }
+        } catch (err) { if (err?.code !== 'ENOENT') throw err; }
         for (const bid of candidateIds) {
           if (!BRANCH_ID_RE.test(bid)) continue;
           let b = null;
           try {
             b = await readBranch(projectId, bid);
-          } catch {
+          } catch (err) {
+            if (err?.code !== 'REFINEMENT_BRANCH_NOT_FOUND') throw err;
             continue;
           }
           if (b.idempotencyKey === idempotencyKey) {
@@ -864,6 +865,10 @@ export function createProofRefinementService({
           createdBy,
         };
 
+        // A keyed branch receipt cannot be rolled back independently of its task.
+        // Validate the proposed task before committing either the authorization or the branch.
+        if (initialTask) validateTaskScope(normalizeTask(initialTask).scope, artifact, branch);
+        if (beforeCreate) await beforeCreate();
         await saveBranch(projectId, branch);
         idx.branches[branchId] = summarizeBranch(branch);
         await saveIndex(projectId, idx);
@@ -1108,13 +1113,7 @@ export function createProofRefinementService({
     });
   }
 
-  /** Create a Refinement Task on a Branch with full pre-start scope conflict detection. */
-  async function createTask(input = {}) {
-    assertOpen();
-    check(isPlainObject(input), 'REFINEMENT_INVALID_INPUT', 'Input must be a plain object');
-    const projectId = contextId(input.projectId);
-    await assertProjectNotSuperseded(projectId);
-    const branchId = input.branchId;
+  function normalizeTask(input) {
     const type = input.type;
     check(REFINEMENT_TASK_TYPES.includes(type),
       'REFINEMENT_INVALID_INPUT', `type must be one of ${REFINEMENT_TASK_TYPES.join(', ')}`);
@@ -1135,14 +1134,32 @@ export function createProofRefinementService({
       excludedMethods: normalizeMethodList(rawScope.excludedMethods ?? rawScope.avoidMethods, 'excludedMethods'),
     };
 
+    return { type, objective, createdBy, budget, autoReady, idempotencyKey, scope };
+  }
+
+  function validateTaskScope(scope, artifact, branch) {
+    if (scope.targetFactIds.length === 0) scope.targetFactIds = [...branch.baseRootFactIds];
+    validateScopeConstraints(scope, {
+      allowedFactIds: computeBranchAllowedFactIds(branch),
+      predsByFactId: buildBranchPredsMap(artifact, branch),
+    });
+  }
+
+  /** Create a Refinement Task on a Branch with full pre-start scope conflict detection. */
+  async function createTask(input = {}) {
+    assertOpen();
+    check(isPlainObject(input), 'REFINEMENT_INVALID_INPUT', 'Input must be a plain object');
+    const projectId = contextId(input.projectId);
+    await assertProjectNotSuperseded(projectId);
+    const branchId = input.branchId;
+    const { type, objective, createdBy, budget, autoReady, idempotencyKey, scope } = normalizeTask(input);
     return idempotency.execute({
       scope: `refinement:task:${projectId}:${branchId}`,
       key: idempotencyKey,
       payload: { projectId, branchId, type, objective, scope, budget, autoReady },
       reconcile: async () => withProjectLock(projectId, async () => {
         const idx = await readIndex(projectId);
-        let branch = null;
-        try { branch = await readBranch(projectId, branchId); } catch { return null; }
+        const branch = await readBranch(projectId, branchId);
         // Scan BOTH index.json AND actual tasks/*.json directory on disk so a SIGKILL
         // between saveTask() and saveBranch()/saveIndex() adopts the task & heals branch/index!
         const candidateIds = new Set(Object.keys(idx.tasks));
@@ -1152,13 +1169,14 @@ export function createProofRefinementService({
           for (const entry of entries) {
             if (entry.endsWith('.json')) candidateIds.add(entry.slice(0, -5));
           }
-        } catch { /* directory may not exist yet */ }
+        } catch (err) { if (err?.code !== 'ENOENT') throw err; }
         for (const tid of candidateIds) {
           if (!TASK_ID_RE.test(tid)) continue;
           let t = null;
           try {
             t = await readTask(projectId, tid);
-          } catch {
+          } catch (err) {
+            if (err?.code !== 'REFINEMENT_TASK_NOT_FOUND') throw err;
             continue;
           }
           if (t.branchId === branchId && t.idempotencyKey === idempotencyKey) {
@@ -1193,14 +1211,7 @@ export function createProofRefinementService({
           { errorFreeze: branch.errorFreeze });
         const { artifact } = await assertRefinementEntryGate(projectId, branch.baseArtifactId);
 
-        // Default targetFactIds to baseline artifact's rootFactIds if omitted
-        if (scope.targetFactIds.length === 0) {
-          scope.targetFactIds = [...branch.baseRootFactIds];
-        }
-
-        const allowedFactIds = computeBranchAllowedFactIds(branch);
-        const predsByFactId = buildBranchPredsMap(artifact, branch);
-        validateScopeConstraints(scope, { allowedFactIds, predsByFactId });
+        validateTaskScope(scope, artifact, branch);
 
         const taskId = makeTaskId();
         const now = new Date().toISOString();
@@ -1270,7 +1281,7 @@ export function createProofRefinementService({
   }
 
   /** Transition a Refinement Task cleanly through the validated state machine. */
-  async function transitionTask({ projectId: rawProjectId, taskId, toStatus, reason = null, actor = 'user', result = undefined, handoff = undefined } = {}) {
+  async function transitionTask({ projectId: rawProjectId, taskId, toStatus, reason = null, actor = 'user', result = undefined, handoff = undefined } = {}, failedWake = null) {
     assertOpen();
     const projectId = contextId(rawProjectId);
     await assertProjectNotSuperseded(projectId);
@@ -1285,6 +1296,20 @@ export function createProofRefinementService({
       const task = await readTask(projectId, taskId);
       const branch = await readBranch(projectId, task.branchId);
       const fromStatus = task.status;
+      const snapshot = () => ({
+        task: structuredClone(task),
+        branchStatus: branch.status,
+        activeTaskId: idx.activeTaskId,
+        effectiveScope: buildEffectiveCoreScope(branch, task),
+      });
+
+      if (failedWake) {
+        // L1 reads update telemetry even when worker admission is later denied.
+        const progress = t => canonicalJson({ ...t, updatedAt: undefined, metrics: { ...t.metrics, factsRead: undefined } });
+        // Only a current wake may register a deferred pause on a pending worker start.
+        if (fromStatus !== 'running' || idx.activeTaskId !== taskId
+          || progress(task) !== progress(failedWake.task) || failedWake.workerBusy()) return snapshot();
+      }
 
       const allowedNext = ALLOWED_TRANSITIONS[fromStatus];
       check(allowedNext && allowedNext.has(toStatus), 'REFINEMENT_INVALID_TRANSITION',
@@ -1374,10 +1399,7 @@ export function createProofRefinementService({
       await saveIndex(projectId, idx);
 
       return {
-        task: structuredClone(task),
-        branchStatus: branch.status,
-        activeTaskId: idx.activeTaskId,
-        effectiveScope: buildEffectiveCoreScope(branch, task),
+        ...snapshot(),
         ...(discoveryReview ? { discoveryReview: structuredClone(discoveryReview) } : {}),
       };
     });

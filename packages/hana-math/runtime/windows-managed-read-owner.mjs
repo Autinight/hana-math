@@ -48,7 +48,7 @@ async function read(fd, length) {
 }
 async function write(fd, bytes) {
   need((await fd.write(bytes, 0, bytes.length, 0)).bytesWritten === bytes.length);
-  await fd.sync();
+  if (!process.permission) await fd.sync();
   need((await read(fd, bytes.length)).equals(bytes));
 }
 const lstat = p => fs.lstat(p, { bigint: true });

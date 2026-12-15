@@ -35,13 +35,13 @@ class Element extends EventTarget {
 }
 
 function setup(t, ...answers) {
-  const calls = [];
+  const calls = [], bindingResponses = [];
   const doc = { downloads: [], createElement: tag => new Element(tag, doc) };
   const root = doc.createElement('main');
   const view = mountHorizonSettings(root, async (path, init) => {
     calls.push({ path, ...init });
-    if (path === base) return Response.json({ ok: true, agents: [{ id: 'alpha', name: 'Alpha' }], agentId: 'alpha', revision: 1 });
-    const data = await answers.shift();
+    if (path === base && !bindingResponses.length) return Response.json({ ok: true, agents: [{ id: 'alpha', name: 'Alpha' }], agentId: 'alpha', revision: 1 });
+    const data = await (path === base ? bindingResponses : answers).shift();
     if (data instanceof Error) throw data;
     return data instanceof Response ? data : Response.json(data);
   });
@@ -49,7 +49,7 @@ function setup(t, ...answers) {
   const transfer = root.all('details').at(-1);
   const [file, check] = transfer.all('input');
   const select = async (input = new File([raw], 'backup.json')) => { file.files = [input]; file.change(); await turn(); };
-  return { root, view, calls, transfer, downloads: doc.downloads, select, check, file,
+  return { root, view, calls, bindingResponses, transfer, downloads: doc.downloads, select, check, file,
     download: transfer.button('下载 JSON 备份'), restore: transfer.button('确认恢复') };
 }
 
@@ -69,6 +69,48 @@ test('settings only load Director selection and keep backup collapsed without pr
   assert.doesNotMatch(root.text, /项目 ID|交接|待授权|批准/);
   assert.equal(root.all('details').length, 1);
   assert.ok(!transfer.open);
+  assert.doesNotMatch(transfer.text, /仅用户/);
+});
+
+test('binding errors distinguish refusal, outage, conflict and unknown receipt; rereading enables same-ID repair', async t => {
+  const { root, calls, bindingResponses } = setup(t);
+  const save = root.button('保存绑定'), reload = root.button('重新读取');
+  await turn();
+  for (const [answer, message] of [
+    [Response.json({ error: { code: 'HORIZONS_ACCESS_DENIED', message: 'private' } }, { status: 403 }), /拒绝.*公开.*重新读取/],
+    [new Response('private', { status: 503 }), /暂不可用.*存储.*重新读取/],
+    [new Response(null, { status: 409 }), /绑定已更改.*重新读取/],
+    [new Error('private'), /无法确认保存结果.*重新读取/],
+  ]) {
+    assert.equal(save.disabled, false);
+    bindingResponses.push(answer);
+    const count = calls.length;
+    save.click(); await turn();
+    assert.match(root.text, message);
+    assert.doesNotMatch(root.text, /private|绑定已保存/);
+    assert.ok(save.disabled && !reload.disabled);
+    assert.equal(calls.length, count + 1);
+    reload.click(); await turn();
+    assert.equal(calls.at(-1).method, 'GET');
+    assert.equal(root.all('select')[0].value, 'alpha');
+  }
+  save.click(); await turn();
+  assert.deepEqual(JSON.parse(calls.at(-1).body), { agentId: 'alpha', expectedRevision: 1 });
+  assert.match(root.text, /绑定已保存/);
+});
+
+test('a denied settings read can be retried without preventing a separate backup restore', async t => {
+  const { root, bindingResponses, select, check, restore, transfer } = setup(t, { ok: true, restored: 1, needsReview: 0 });
+  await turn();
+  const reload = root.button('重新读取');
+  bindingResponses.push(new Response(null, { status: 403 }));
+  reload.click(); await turn();
+  assert.match(root.text, /拒绝.*本机.*重新读取/);
+  assert.equal(reload.disabled, false);
+  await select(); check.tick(); restore.click(); await turn();
+  assert.match(transfer.text, /已恢复 1/);
+  reload.click(); await turn();
+  assert.equal(root.button('保存绑定').disabled, false);
 });
 
 test('backup downloads only a validated envelope via a temporary local JSON URL', async t => {
@@ -122,6 +164,17 @@ test('file limits precede reading; replacing a file invalidates consent; restore
   assert.equal(root.all('select')[0].value, 'alpha');
   assert.match(transfer.text, /已恢复 3.*需复核 2/);
   assert.ok(!file.disabled && restore.disabled && !check.checked);
+});
+
+test('backup and restore explain refusal and outage without claiming a restore or replaying it', async t => {
+  const { calls, download, select, transfer, check, restore } = setup(t,
+    new Response('private', { status: 403 }), new Response('private', { status: 503 }));
+  download.click(); await turn();
+  assert.match(transfer.text, /拒绝.*本机/);
+  await select(); check.tick(); restore.click(); await turn();
+  assert.match(transfer.text, /暂不可用.*核对档案/);
+  assert.doesNotMatch(transfer.text, /private|已恢复/);
+  assert.equal(calls.length, 3);
 });
 
 test('restore conflict and lost receipt never auto-retry or report success', async t => {
