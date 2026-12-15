@@ -11,7 +11,7 @@ Proof Refinement 用于在**不修改原 Goal、不污染原 Global Memory、不
 
 - **外部助手（Creator 会话）**：负责发起精炼（`start_refinement`）、授权 Paper Studio 精炼提案（`math_paper(authorize_proposal)`，授权后自动召唤 `refiner`）、只读观测（`branch_list` / `branch_get` / `task_list` / `task_get` / `context_layer`）、在获得用户明确确认后拍板（`decide_refinement_review`），以及必要时应急停止（`stop_worker`）或裁决原证明疑错（`resolve_error`）。外部助手严禁直接派工 Worker 或绕过 `refiner` 执行分支写操作（会被后端硬拒绝 `REFINEMENT_ORCHESTRATOR_ONLY`）。
 - **精炼主编（`refiner` 会话）**：唯一创建并执行定向精炼任务的专用角色（由 `start_refinement` 或 Paper Studio `authorize_proposal` 召唤，首页可见，可在 Math 设置中独立配置模型与头像，未单独配置时自动继承 `main` 模型）。拥有只读项目视野（`fact_*` / `gm_search` / `gm_recent` / `gm_get`）与绑定分支内的精炼执行权限，但**无扩张权限**（不可建子目标、不可写 Global Memory、不可自行合并），收敛后通过 `submit_refinement_review` 提交审核；若用户在 `refiner` 对话中继续给反馈，`refiner` 可直接再派 Worker 并重新提交审核。
-- **研究主控（`main` 会话）**：不创建精炼任务。研究过程中 `main` 通过 `fact_frontier` / `fact_closure` / `fact_diff` 研判路线，用 `math_assign` 让 Worker 产出更短新事实，再通过 `fact_prune_preview` + 原子的 `fact_prune`（支持 `replaced_by` 迁移子目标依赖，可由 `fact_pruned_search` + `fact_unprune` 检索恢复）直接修剪活跃事实树的无依赖末端死枝，全程完全自主、零人工审批。
+- **研究主控（`main` 会话）**：不创建精炼任务。用 `fact_frontier` 找末端，按需用 `fact_closure`、`fact_diff` 比较路线。从单个或多个非基座末端调用 `fact_prune_preview`。受阻时，`review_tips` 只供复评，不是可剪清单。核对 `prunable`、共享前件、受影响子目标和在途工作，再用 `fact_prune` 归档选定的封闭分支。一次最多 64 条，超限先剪末端再预览。`replaced_by` 迁移子目标引用。`fact_pruned_search` 和 `fact_unprune` 可查找并恢复 Fact，不回退子目标。研究剪枝无须人工审批。
 - **精炼 Worker（复用 `worker` 角色与冷启动 `verifier`）**：执行精炼任务时自动隐藏 `gm_*` 与 `math_subgoal_read` 工具，仅面向当前分支闭包内事实与 `fact_submit` 工作。
 
 ## 11 步标准证明精炼工作流

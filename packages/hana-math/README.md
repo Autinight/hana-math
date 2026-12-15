@@ -15,6 +15,21 @@ Hana Math 是原生构建在 Hana App v2 上的自主数学研究与论文写作
 - **调配 worker。** Main 通过 `math_project_main worker_models` 查可用模型和思考强度，在 `math_assign` 或 `math_project_main start` 中临时覆盖单个 worker 的 `model`、`thinkingLevel` 和 `displayTitle`（不改全局预设）；创建者可通过 `math_project configure_workers` 在线追加槽位（上限 7）或命名/改名（`workerLabels`）。
 - **共享偏好。** 在普通聊天用 `math_project operator_read` 查看，`operator_save` 更新本人愿意跨聊天共享的称呼、语言、时区、通知、USD 告警线和默认 worker 名册；传 `null` 清除一项。不要填密码、联系方式或其他敏感信息。显式 `operatorProfile` 优先，否则新项目复制当时的答案；旧项目不回填。告警线与名册不改变实际预算和 worker 配置。
 
+## 切换研究模式
+
+在创建项目的原对话中说“把这个项目切换到钻研攻坚模式”或“恢复默认模式”。助手用 `math_project` 修改指定项目。建项时也可在 `create` 中指定 `researchMode`。未指定的项目和旧项目使用 `default`。
+
+```json
+{"action":"set_research_mode","projectId":"project-example-001","researchMode":"focused"}
+```
+
+- **默认模式** `default`：允许多条有希望的路线并行，收起已经过时或被替代的分支。
+- **钻研攻坚** `focused`：Main 选择最可能推进主目标的方向，让研究员从不同角度攻克同一障碍。即使结论正确，对当前攻坚帮助较小的单条或成组事实也可归档。新证据不支持原路线时，Main 重新选路。
+
+用 `math_project status` 或看板总览查看已保存的模式。切换不重建 Main，不打断正在进行的证明。等待中的 Main 在唤醒预算允许时复评路线，忙碌时在后续调度中处理。暂停的项目不会因此启动。直接在 Main 会话中给出的研究建议不修改项目设置。
+
+每 30 分钟检查派工和近期进展，每 4 小时重新比较路线。两种模式都从事实图末端预览剪枝，保护其他证明仍在引用的前件。归档不是撤销，切回默认模式不会自动恢复已归档的事实。
+
 ## Worker 如何取材料（0.38.14）
 
 App 在 worker 的研究会话中注册并选用只读工具。`math_worker_context` 用 `section: "assignment"` 取本 worker 的当前派工，用 `section: "guidance"` 取项目最近写入的 Main 指导，用 `section: "glossary"` 加 `symbol` 查询一个符号的项目定义和通用定义。`fact_search` 按主题找事实编号；`fact_get` 接受 `fact_id`，返回该项目的完整事实正文与直接前驱。读写私有笔记用 `math_local_memory`，查共享发现用 `gm_search`。以上读取不用模型构造项目路径。两个新工具的模型可见 JSON 文本上限为 32 KiB，包含转义和字段名；超过时返回明确错误，不把截断片段当成完整证明或派工。

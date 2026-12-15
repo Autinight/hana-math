@@ -1,6 +1,6 @@
 ---
 name: research-studio
-description: Create, list, filter, inspect, pause, and monitor Hana Math mathematical research projects and Goals using math_project and math_goal. Use whenever the user asks to start a new math research project, check project progress, list or search projects, pause/resume a Goal, or manage project workers and references.
+description: Create, list, filter, inspect, pause, and monitor Hana Math mathematical research projects and Goals using math_project and math_goal. Use whenever the user asks to start a new math research project, check project progress, list or search projects, pause/resume a Goal, switch research modes, or manage project workers and references.
 ---
 
 # Hana Math Research Studio 助手操作指南
@@ -10,7 +10,7 @@ Research Studio 用于管理自主数学研究项目（Fact Graph、Subgoal DAG�
 ## 核心规则（务必遵守）
 
 1. **创建前检查角色与偏好**：首次创建研究项目前，调用 `math_context` 检查角色模型配置，并可调用 `math_project` 的 `operator_read` 读取默认研究偏好。
-2. **不要在创建者会话中调用底层 Worker 启动**：`math_project` 的 `create` 默认自动启动 Goal（`startGoal: true`）并由项目绑定的 Main 自主调度 Worker；研究过程中 `Main` 拥有只读图运算与剪枝闭环（`fact_frontier` / `fact_closure` / `fact_diff` / `fact_prune_preview` / `fact_prune` / `fact_pruned_search` / `fact_unprune`），自主比较并折叠无依赖死枝，创建者会话**不要**手动调用 `math_assign`、`worker_models` 或 `start`。
+2. **不要在创建者会话中调用底层 Worker 启动**：`math_project` 的 `create` 默认自动启动 Goal（`startGoal: true`）并由项目绑定的 Main 自主调度 Worker；研究过程中 `Main` 拥有只读图运算与剪枝闭环（`fact_frontier` / `fact_closure` / `fact_diff` / `fact_prune_preview` / `fact_prune` / `fact_pruned_search` / `fact_unprune`），从末端按单条或成组预览，保留共享前件，按研究模式归档支线，创建者会话**不要**手动调用 `math_assign`、`worker_models` 或 `start`。
 3. **定向证明精炼交给 `refiner`**：对暂停/已完成项目的已验证 Proof Artifact 开展定向精炼时，通过 `start_refinement` 或 Paper Studio `authorize_proposal` 召唤专用精炼主编 `refiner` 执行（见 `proof-refinement` Skill），外部助手不直接派工精炼 Worker。
 4. **写论文请走 Paper Studio**：完成研究或提取 Proof Artifact 后，使用 `create_paper_from_artifact` 或 `math_paper`（见 `proof-artifacts` 与 `paper-studio` Skill），不要使用已退役的旧版论文流程。
 5. **善用列表过滤与字段裁剪**：查看大量项目时，优先使用 `query`、`fields`、`limit`、`cursor` 控制返回体积，避免刷爆上下文窗口。
@@ -42,7 +42,17 @@ Research Studio 用于管理自主数学研究项目（Fact Graph、Subgoal DAG�
 ```
 - 重点关注 `state`（`preparing` / `ready` / `unconfirmed`）、Goal 状态（`active` / `paused` / `completed`）、已验证事实数与各 Worker 最近交接状态。
 
-### 3. 查询或控制项目 Goal 生命周期
+### 3. 在项目中途切换研究模式
+
+仅在创建项目的原对话中按用户要求调用 `math_project`。建项用 `create` 的 `researchMode`。默认 `default` 允许多路探索，`focused` 集中攻坚并主动归档相对低价值的支线。
+
+```json
+{"action":"set_research_mode","projectId":"project-example-001","researchMode":"focused"}
+```
+
+恢复默认模式传 `default`。用 `status` 核对 `researchMode`。设置已保存不代表 Main 已经调整派工。不要停 Worker、重启 Goal 或自动恢复已剪枝的事实。Main 只能提供策略建议，不能自行切换。
+
+### 4. 查询或控制项目 Goal 生命周期
 
 查询 Goal 状态，使用 `math_goal`：
 ```json

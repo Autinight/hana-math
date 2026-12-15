@@ -379,7 +379,13 @@ async function setupRealContractEnv(t) {
       const paged = queryListItems([projectSummary], { ...options, searchKeys: ['projectId', 'title', 'state'] });
       return { projects: paged.items, total: paged.total, hasMore: paged.hasMore, nextCursor: paged.nextCursor };
     },
-    status: async (pid) => ({ projectId: pid || projectId, title: 'Synthetic Skill Project', state: 'ready', goal: { state: 'completed' } }),
+    status: async (pid) => ({ projectId: pid || projectId, title: 'Synthetic Skill Project', state: 'ready', researchMode: projectSummary.researchMode ?? 'default', goal: { state: 'completed' } }),
+    setResearchMode: async ({ projectId: pid, researchMode }) => {
+      assert.equal(pid, projectId);
+      assert.ok(['default', 'focused'].includes(researchMode));
+      projectSummary.researchMode = researchMode;
+      return { projectId, researchMode };
+    },
     doctor: async ({ projectId: pid }) => ({ projectId: pid, healthy: true, state: 'ready', issues: [] }),
     reconcileRuns: async ({ projectId: pid, mode }) => ({ projectId: pid, mode, projectUpdated: false, allSettled: true, runs: [] }),
     goal: async (action, args) => ({ projectId: args?.projectId || projectId, action, state: action === 'pause' ? 'paused' : 'completed' }),
