@@ -7,8 +7,8 @@ Response: {schemaVersion:1,requestId,ok:true,result} or ok:false,error:{code,mes
 The Node backend owns context AND verification; this is NOT an authentication
 boundary against arbitrary local Python callers. No model/network provider lives
 here. A receipt is a context/candidate binding, not a cryptographic attestation.
-Prechecks inherit process VERIFY_* environment at import (upstream defaults);
-Node must sanitize its inherited environment. Requests cannot change it.
+Preparation and submission share the same input-only prechecks. Passing them
+never substitutes for a trusted verification receipt.
 
 All calls take an exclusive project lock with bounded nonblocking acquisition. Mutations journal start/end; duplicate
 completed requests return the saved envelope, unsettled requests are indeterminate.

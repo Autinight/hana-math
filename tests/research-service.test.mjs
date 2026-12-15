@@ -1587,6 +1587,48 @@ for (const scenario of ['reject-repair', 'accepted-predecessor']) test(`controll
   if (scenario === 'accepted-predecessor') assert.deepEqual(prepared[1].args.predecessors, [meta.submissions[0].factId]);
 });
 
+test('worker precheck leaves proof sufficiency to cold verifiers and only the repair enters the graph', { skip: !supportsWorkerExchange, timeout: 15000 }, async t => {
+  const projectId = 'proof-precheck', workerId = 'worker-1';
+  const facts = `context/projects/${projectId}/shared/fact_graph/facts`;
+  const claim = { ...candidate, statement: 'The first n positive odd numbers sum to n².' };
+  const incomplete = 'It is well known that the sum telescopes.';
+  const repair = `${incomplete} Indeed, 2k-1 = k²-(k-1)²; summing from k = 1 to n gives n²-0² = n².`;
+  const f = await workerExchangeFixture(t, { async turn({ input, invoke, verifierIndex, modelTurn }) {
+    if (input.role === 'verifier') {
+      const report = verifierIndex === 1 ? BAD : GOOD;
+      await invoke('math_verification_report', report);
+      return JSON.stringify(report);
+    }
+    if (modelTurn === 1) {
+      const placeholder = await invoke('fact_submit', { ...claim, proof: 'TODO' });
+      assert.equal(placeholder.precheck.passed, false);
+      assert.equal((await invoke('fact_submit', { ...claim, proof: incomplete })).pending, true);
+    } else if (modelTurn === 2) {
+      assert.ok(input.prompt.includes(BAD.repair_hints));
+      assert.deepEqual(await f.store.list(facts), []);
+      assert.equal((await invoke('fact_submit', { ...claim, proof: repair })).pending, true);
+    }
+    return 'fixture turn complete';
+  } });
+  await f.prepareWorker(projectId, workerId);
+  const job = await f.service.startWorkerRun({ projectId, workerId, workerPolicy: { maxRounds: 1, roundDelaySeconds: 0 } }, origin);
+  await f.dispatch(); await f.wait(job.runId);
+  const status = await f.waitIdle(job.runId);
+  const preparations = f.exchanges.filter(e => e.request.operation === 'prepare_submission');
+  assert.deepEqual(preparations.map(e => e.response.result.precheck.passed), [false, true, true]);
+  assert.equal(status.state, 'finished', JSON.stringify(status.error));
+  assert.deepEqual(status.submissionDiagnostics.attempts.map(a => a.outcome), ['precheck-rejected', 'registered', 'registered']);
+  const writes = f.exchanges.filter(e => e.request.operation === 'fact_submit');
+  assert.deepEqual(writes.map(e => e.request.arguments.proof), [incomplete, repair]);
+  assert.deepEqual(writes.map(e => e.request.verification.report.verdict), ['wrong', 'correct']);
+  assert.equal(new Set(writes.map(e => e.request.verification.verifierSessionId)).size, 2);
+  assert.deepEqual(writes.map(e => e.response.result.accepted), [false, true]);
+  const factId = writes[1].response.result.fact_id;
+  assert.deepEqual(status.verifiedFactIds, [factId]);
+  assert.deepEqual(await f.store.list(facts), [`${factId}.md`]);
+  assert.ok((await f.store.read(`${facts}/${factId}.md`)).includes(repair));
+});
+
 test('controlled precheck rejection retries in the same turn while concurrent pending submission stays single-slot', async t => {
   const preparing = deferred(), release = deferred(); let prepareCalls = 0;
   const behavior = { realContexts: true, precheckReject: true,

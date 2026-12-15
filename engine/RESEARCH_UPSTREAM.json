@@ -6,11 +6,11 @@
     {
       "source": "danus/verify/prechecks.py",
       "destination": "src/hana_math_engine/vendor/verify_prechecks.py",
-      "sha256": "bbfd44ba734c7f81abeaeba6438793b935c805f2de51a897d773ce9fa1e160eb",
-      "modifications": "none; byte-identical independent stdlib module"
+      "sha256": "1561e23b3da15f4d32fffaf5086fc95e9b06abf713d012144847f2f9399444d3",
+      "modifications": "Hana Math keeps the run_prechecks interface but replaces length, word-count and phrase rules with empty-input and standalone-placeholder checks."
     }
   ],
-  "environmentBoundary": "VERIFY_* are inherited from the managed host process at module import; the public command runtime has no per-call env option. Host/deployment configuration is trusted, while Node owns context and the verification envelope. Tool arguments cannot override these. Defaults are unchanged upstream prechecks; their domain-specific textual rejection rules are not a universal correctness test.",
+  "environmentBoundary": "Prechecks no longer read VERIFY_* environment variables. Node owns context and the verification envelope. Tool arguments cannot override these.",
   "limits": {
     "requestAndOutputBytes": 1048576,
     "fileBytes": 1048576,

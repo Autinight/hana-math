@@ -78,10 +78,52 @@ class ResearchTests(unittest.TestCase):
 
     def test_missing_verification_and_precheck(self):
         self.assertEqual(self.call('fact_submit', CANDIDATE)['error']['code'], 'verification_required')
-        prep = self.call('prepare_submission', {**CANDIDATE, 'proof': 'opaque'})
-        self.assertFalse(prep['result']['precheck']['passed'])
-        req = self.submission({**CANDIDATE, 'proof': 'opaque'})
-        self.assertEqual(r.dispatch(self.data, req)['error']['code'], 'precheck_rejected')
+        for field in ('statement', 'proof'):
+            for value in ('', ' \t\n', '\u3000'):
+                with self.subTest(field=field, value=value):
+                    args = {**CANDIDATE, field: value}
+                    self.assertEqual(r.run_prechecks(**args)[0], 400)
+                    for op in ('prepare_submission', 'fact_submit'):
+                        self.assertEqual(self.call(op, args)['error']['code'], 'invalid_request')
+            for value in ('TODO', ' **ToDo.** ', '`FIXME`', 'TBD', 'to be done', '…', '\u200b', '# \n> ---\n```\n```'):
+                with self.subTest(field=field, value=value):
+                    args = {**CANDIDATE, field: value}
+                    check = self.call('prepare_submission', args)['result']['precheck']
+                    self.assertFalse(check['passed'])
+                    self.assertEqual(check['status'], 400)
+                    self.assertTrue(check['detail'].startswith(f'vacuous {field}:'))
+                    result = r.dispatch(self.data, self.submission(args))
+                    self.assertEqual(result['error']['code'], 'precheck_rejected')
+        self.assertEqual(self.call('fact_list')['result']['facts'], [])
+
+    def test_prechecks_leave_mathematical_sufficiency_to_verifier(self):
+        sum_claim = 'The first n positive odd numbers sum to n².'
+        derivation = ' Indeed, 2k-1 = k²-(k-1)²; summing from k = 1 to n gives n²-0² = n².'
+        cases = [
+            ('对任意实数 x，都有 x² + 1 ≥ 1。', '因为 x² ≥ 0，两边加 1 即得。'),
+            ('证明不存在最大的自然数。', '若存在最大的自然数，则它的后继仍然是自然数并且比它大，这与最大性的假设矛盾。'),
+            ('There is no largest natural number.', 'If n were the largest natural number, then n+1 would be a larger natural number, a contradiction.'),
+            ('x²≥0', 'x²=|x|²≥0'),
+            ('⊤', '⊤'),
+            ('∅ ⊆ ∅', '`∅ ⊆ ∅`'),
+            ('1=1', '```\n1=1\n```'),
+            ('A=A', 'By definition.'),
+            ('TODO ∪ ∅ = TODO', 'TODO ∪ ∅ = TODO'),
+            (CANDIDATE['statement'], 'opaque'),
+            (sum_claim, 'The sum telescopes.' + derivation),
+            (sum_claim, 'It is well known that the sum telescopes.' + derivation),
+            ('An n-element set has 2^n subsets.', 'By a standard counting argument, each of the n elements is either included or excluded, independently. This gives exactly 2^n distinct subsets.'),
+        ]
+        for phrase in ('As stated in problem.md, let n be a natural number.',
+                       'Assume the verified post-W_q reductions have narrowed the case.',
+                       'It is well known that the sum telescopes.'):
+            cases.extend([(phrase, CANDIDATE['proof']), (CANDIDATE['statement'], phrase)])
+        for statement, proof in cases:
+            with self.subTest(statement=statement, proof=proof):
+                args = {'statement': statement, 'proof': proof}
+                check = self.call('prepare_submission', args)['result']['precheck']
+                self.assertEqual(check, {'passed': True, 'status': None, 'detail': None})
+                self.add(args)  # Synthetic correct report: the formal write runs the same checks.
 
     def test_wrong_report_is_not_accepted(self):
         req = self.submission()
@@ -139,8 +181,10 @@ class ResearchTests(unittest.TestCase):
         self.assertEqual(r.dispatch(self.data, req)['error']['code'], 'stale_verification')
 
     def test_receipt_snapshot_and_child(self):
-        fid = self.add()
-        req = self.submission({**CANDIDATE, 'predecessors': [fid]})
+        fid = self.add({'statement': 'x²≥0', 'proof': 'x²=|x|²≥0'})
+        args = {'statement': 'x²+1≥1', 'proof': f'由 {fid} 两边加一。', 'predecessors': [fid]}
+        self.assertTrue(self.call('prepare_submission', args)['result']['precheck']['passed'])
+        req = self.submission(args)
         expected = hashlib.sha256((self.shared / f'fact_graph/facts/{fid}.md').read_bytes()).hexdigest()
         self.assertEqual(req['verification']['predecessorDigests'], {fid: expected})
         result = r.dispatch(self.data, req)
