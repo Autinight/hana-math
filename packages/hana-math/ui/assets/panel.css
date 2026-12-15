@@ -47,18 +47,14 @@ html, body { margin: 0; min-height: 100%; background: var(--math-bg); color: var
 .tex-status.is-error { color: var(--danger, var(--coral, #b45042)); }
 .tex-status:empty { display: none; }
 .horizons-settings label { display: block; margin-top: 10px; font-size: 13px; }
-.horizons-settings :is(select, textarea, button) { border: 1px solid var(--math-border); border-radius: 8px; padding: 7px 10px; background: var(--math-bg); color: inherit; font: inherit; }
-.horizons-settings :is(select, textarea) { display: block; width: 100%; margin-top: 5px; }
-.horizons-settings textarea { resize: vertical; font: 12px/1.5 ui-monospace, monospace; }
+.horizons-settings :is(select, button) { border: 1px solid var(--math-border); border-radius: 8px; padding: 7px 10px; background: var(--math-bg); color: inherit; font: inherit; }
+.horizons-settings select { display: block; width: 100%; margin-top: 5px; }
 .horizons-settings button { font-size: 13px; cursor: pointer; }
 .horizons-settings button:first-child { color: var(--math-accent); border-color: currentColor; }
 .horizons-settings :disabled { opacity: .6; cursor: default; }
 .horizons-settings :focus-visible { outline: 2px solid var(--math-accent); outline-offset: 2px; }
 .horizons-settings details { margin-top: 12px; border-top: 1px solid var(--math-border); font-size: 13px; line-height: 1.6; overflow-wrap: anywhere; }
 .horizons-settings summary { padding-top: 10px; font-weight: 600; cursor: pointer; }
-.horizons-settings fieldset { margin: 0; padding: 0; min-width: 0; border: 0; }
-.horizons-settings article { margin-top: 12px; padding: 12px; background: var(--math-bg); border-radius: 8px; }
-.horizons-settings .handoff-problem { margin: 8px 0; padding-inline-start: 10px; border-inline-start: 2px solid var(--math-accent); white-space: pre-wrap; }
 .horizons-settings details label { margin-bottom: 8px; }
 .horizons-settings input[type="checkbox"] { margin: 0 6px 0 0; accent-color: var(--math-accent); }
 .horizons-settings input[type="file"] { display: block; max-width: 100%; margin-top: 5px; color: inherit; font: inherit; }

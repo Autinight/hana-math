@@ -11,7 +11,7 @@ const unavailable = { code: 'HORIZONS_UNAVAILABLE' };
 const invalid = { code: 'HORIZONS_INVALID_INPUT' };
 const never = () => assert.fail('unauthorized callback ran');
 const context = { callToken: 'synthetic-only', sessionPath: 'fixture-only' };
-const binding = { agentId: 'alpha', projectIds: ['project-a', 'project-b'], expectedRevision: 0 };
+const binding = { agentId: 'alpha', expectedRevision: 0 };
 const publicAgent = id => ({ id, name: id.toUpperCase(), state: 'active', visibility: 'public', ownerPluginId: null,
   identity: 'private-profile', deletedAt: null });
 
@@ -43,7 +43,7 @@ test('only unambiguous public native assistants are selectable; settings are pro
     { ...publicAgent('role'), plugin: { visibility: 'private', ownerPluginId: 'hana-math' } },
     publicAgent('duplicate'), { ...publicAgent('duplicate'), visibility: 'private' });
   const agents = [{ id: 'alpha', name: 'ALPHA' }, { id: 'beta', name: 'BETA' }];
-  assert.deepEqual(await access.settings(), { agents, agentId: null, revision: 0, projectIds: [] });
+  assert.deepEqual(await access.settings(), { agents, agentId: null, revision: 0 });
   await assert.rejects(access.withDirector(context, never), denied);
   await assert.rejects(fs.stat(file), { code: 'ENOENT' });
   for (const agentId of ['default', '__default__', '', undefined]) await assert.rejects(access.bind({ ...binding, agentId }), invalid);
@@ -51,12 +51,12 @@ test('only unambiguous public native assistants are selectable; settings are pro
     await assert.rejects(access.bind({ ...binding, agentId }), denied);
   }
   for (const fields of [{ expectedRevision: undefined }, { expectedRevision: '0' }, { principal: {} },
-    { projectIds: null }, { projectIds: ['*'] }, { projectIds: ['project-../x'] }, { projectIds: Array(201).fill('project-a') }]) {
+    { projectIds: [] }, { projectIds: ['project-a'] }]) {
     await assert.rejects(access.bind({ ...binding, ...fields }), invalid);
   }
   assert.equal(buckets.size, 0);
-  const saved = await access.bind({ agentId: 'alpha', expectedRevision: 0 });
-  assert.deepEqual(saved, { agents, agentId: 'alpha', revision: 1, projectIds: [] });
+  const saved = await access.bind(binding);
+  assert.deepEqual(saved, { agents, agentId: 'alpha', revision: 1 });
   assert.deepEqual(await access.settings(), saved);
   await assert.rejects(access.bind(binding), { code: 'HORIZONS_REVISION_CONFLICT' });
   assert.deepEqual(host.scopes, [['alpha']]);
@@ -64,9 +64,21 @@ test('only unambiguous public native assistants are selectable; settings are pro
   const [credential] = buckets.get('alpha').values();
   const stored = await fs.readFile(file, 'utf8');
   assert.ok(credential && !stored.includes(credential));
-  assert.doesNotMatch(stored, /private-profile|synthetic-only|fixture-only/);
-  assert.deepEqual(await access.withDirector(context, (actor) => actor), { role: 'director', agentId: 'alpha', revision: 1, projectIds: [] });
-  await assert.rejects(access.withGrant('project-a', 1, never), denied);
+  assert.doesNotMatch(stored, /private-profile|synthetic-only|fixture-only|projectIds/);
+  assert.deepEqual(await access.withDirector(context, actor => actor), { role: 'director', agentId: 'alpha', revision: 1 });
+});
+
+test('a legacy project list is ignored without rewriting the binding or replacing the credential', async t => {
+  const { access, file, sdk } = await fixture(t);
+  const saved = await access.bind(binding);
+  const legacy = JSON.stringify({ ...JSON.parse(await fs.readFile(file, 'utf8')), projectIds: ['project-a'] });
+  await fs.writeFile(file, legacy);
+  const restarted = createHorizonAccess(sdk);
+  assert.deepEqual(await restarted.settings(), saved);
+  const director = { role: 'director', agentId: 'alpha', revision: 1 };
+  assert.deepEqual(await restarted.withDirector(context, actor => actor), director);
+  assert.deepEqual(await restarted.withBinding(1, actor => actor), director);
+  assert.equal(await fs.readFile(file, 'utf8'), legacy);
 });
 
 test('Director requires a tool call, live public identity and implicit Host bucket, never a supplied identity', async t => {
@@ -84,7 +96,7 @@ test('Director requires a tool call, live public identity and implicit Host buck
   host.current = 'alpha';
   const restarted = createHorizonAccess(sdk);
   assert.equal(await restarted.withDirector(context, async (actor, guard) => {
-    assert.deepEqual(actor, { role: 'director', agentId: 'alpha', revision: 1, projectIds: binding.projectIds });
+    assert.deepEqual(actor, { role: 'director', agentId: 'alpha', revision: 1 });
     await guard();
     return 'ok';
   }), 'ok');
@@ -94,34 +106,33 @@ test('Director requires a tool call, live public identity and implicit Host buck
     await guard();
   }), denied);
   await assert.rejects(access.withDirector(context, never), denied);
-  await assert.rejects(access.withGrant('project-a', 1, never), denied);
+  await assert.rejects(access.withBinding(1, never), denied);
   host.agents[0].state = 'active';
   sdk.storage.agent = () => ({ get: async () => { throw new Error('private-profile synthetic-only fixture-only'); } });
   await assert.rejects(access.withDirector(context, never), { ...denied, message: denied.code });
 });
 
-test('Main reply checks project and exact revision without using Main as Director; rotation invalidates old evidence', async t => {
+test('Main reply checks the exact revision without using Main as Director; rotation invalidates old evidence', async t => {
   const { access, host, buckets } = await fixture(t);
   await access.bind(binding);
   const old = new Map(buckets.get('alpha'));
   host.current = 'main';
-  assert.equal(await access.withGrant('project-b', 1, async (actor, guard) => {
+  assert.equal(await access.withBinding(1, async (actor, guard) => {
     await guard();
     return actor.agentId;
   }), 'alpha');
-  await assert.rejects(access.withGrant('project-other', 1, never), denied);
-  await assert.rejects(access.withGrant('project-a', '1', never), denied);
-  await access.bind({ agentId: 'beta', projectIds: ['project-a'], expectedRevision: 1 });
+  await assert.rejects(access.withBinding('1', never), denied);
+  await access.bind({ agentId: 'beta', expectedRevision: 1 });
   host.current = 'alpha';
   await assert.rejects(access.withDirector(context, never), denied);
-  await assert.rejects(access.withGrant('project-a', 1, never), denied);
-  await assert.rejects(access.withGrant('project-b', 2, never), denied);
+  await assert.rejects(access.withBinding(1, never), denied);
+  assert.equal(await access.withBinding(2, actor => actor.agentId), 'beta');
   await access.bind({ ...binding, expectedRevision: 2 });
   assert.equal(await access.withDirector(context, actor => actor.revision), 3);
   buckets.set('alpha', old);
   await assert.rejects(access.withDirector(context, never), denied);
   await access.bind({ agentId: null, expectedRevision: 3 });
-  await assert.rejects(access.withGrant('project-a', 3, never), denied);
+  await assert.rejects(access.withBinding(3, never), denied);
   await assert.rejects(access.withDirector(context, never), denied);
 });
 
@@ -140,7 +151,7 @@ test('revocation waits for in-flight calls, and a queued call sees the new bindi
   });
   await entered.promise;
   const revoke = other.bind({ agentId: null, expectedRevision: 1 }).then(() => order.push('revoked'));
-  const reply = assert.rejects(access.withGrant('project-a', 1, never), denied);
+  const reply = assert.rejects(access.withBinding(1, never), denied);
   finish.resolve();
   await Promise.all([call, revoke, reply]);
   assert.deepEqual(order, ['committed', 'revoked']);
@@ -156,8 +167,8 @@ test('guard rechecks persisted grants and caller evidence; corrupt state or stor
   sdk.storage.agent = () => ({ set: async () => { throw new Error(file); } });
   await assert.rejects(access.bind({ ...binding, expectedRevision: 1 }), { ...unavailable, message: unavailable.code });
   assert.equal((await access.settings()).revision, 1);
-  await assert.rejects(access.withGrant('project-a', 1, async (_, guard) => {
-    await fs.writeFile(file, JSON.stringify({ agentId: null, revision: 2, projectIds: [], credentialHash: null }));
+  await assert.rejects(access.withBinding(1, async (_, guard) => {
+    await fs.writeFile(file, JSON.stringify({ agentId: null, revision: 2, credentialHash: null }));
     await guard();
   }), denied);
   await fs.writeFile(file, '{');
@@ -214,33 +225,36 @@ function panel(request) {
   } };
   const view = mountHorizonSettings(document.createElement('main'), request);
   const get = tag => elements.find(element => element.tag === tag);
-  return { director: get('select'), projects: get('textarea'), save: get('button'), view };
+  return { director: get('select'), save: get('button'), view };
 }
 
-test('settings only save on click, split project IDs, and never inherit grants on replacement', async t => {
+test('settings only save the selected Director and current revision on click', async t => {
   const { access } = await fixture(t);
   const calls = [];
-  const { director, projects, save, view } = panel(async (path, init) => {
-    calls.push(init.method);
-    return routes(access)(path, init);
+  let response;
+  const { director, save, view } = panel((path, init) => {
+    calls.push(init.method === 'POST' ? JSON.parse(init.body) : init.method);
+    response = routes(access)(path, init);
+    return response;
   });
   t.after(() => view.destroy());
-  await access.settings();
+  await response;
   await turn();
   assert.equal(director.value, '');
   director.value = 'alpha';
   director.dispatchEvent(new Event('change'));
-  projects.value = 'project-a，project-b\nproject-c';
-  projects.dispatchEvent(new Event('input'));
   assert.deepEqual(calls, ['GET']);
   save.dispatchEvent(new Event('click'));
-  assert.deepEqual(calls, ['GET', 'POST']);
+  assert.deepEqual(calls, ['GET', binding]);
+  await response;
   await turn();
-  assert.deepEqual((await access.settings()).projectIds, ['project-a', 'project-b', 'project-c']);
   director.value = 'beta';
   director.dispatchEvent(new Event('change'));
-  assert.equal(projects.value, '');
   assert.equal((await access.settings()).agentId, 'alpha');
+  save.dispatchEvent(new Event('click'));
+  assert.deepEqual(calls.at(-1), { agentId: 'beta', expectedRevision: 1 });
+  await response;
+  assert.equal((await access.settings()).agentId, 'beta');
 });
 
 test('an offline assistant directory still displays the binding and permits explicit, revision-checked revocation', async t => {
@@ -248,20 +262,20 @@ test('an offline assistant directory still displays the binding and permits expl
   await access.bind(binding);
   sdk.agents.list = async () => { throw new Error('private-profile'); };
   sdk.storage = null;
-  assert.deepEqual(await access.settings(), { agentId: 'alpha', revision: 1, projectIds: binding.projectIds, agents: [] });
+  assert.deepEqual(await access.settings(), { agentId: 'alpha', revision: 1, agents: [] });
   await assert.rejects(access.bind({ ...binding, expectedRevision: 1 }), unavailable);
   await assert.rejects(access.bind({ agentId: null, expectedRevision: 0 }), { code: 'HORIZONS_REVISION_CONFLICT' });
-  const { director, projects, save, view } = panel(routes(access));
+  const { director, save, view } = panel(routes(access));
   t.after(() => view.destroy());
   await access.settings();
   await turn();
   assert.equal(director.value, 'alpha');
   assert.ok(director.options.some(item => item.textContent.includes('alpha')));
-  assert.ok(projects.disabled && save.disabled);
+  assert.equal(save.disabled, true);
   director.value = '';
   director.dispatchEvent(new Event('change'));
   assert.equal(save.disabled, false);
   save.dispatchEvent(new Event('click'));
   await turn();
-  assert.deepEqual(await access.settings(), { agentId: null, revision: 2, projectIds: [], agents: [] });
+  assert.deepEqual(await access.settings(), { agentId: null, revision: 2, agents: [] });
 });

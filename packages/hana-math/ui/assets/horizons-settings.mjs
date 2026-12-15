@@ -7,25 +7,18 @@ export function mountHorizonSettings(root, request) {
   };
   const section = node('section', '', 'member-group tex-group horizons-settings');
   const director = node('select');
-  const projects = node('textarea');
-  const save = node('button', '保存授权');
+  const save = node('button', '保存绑定');
   const reload = node('button', '重新读取');
   const status = node('p', '', 'tex-status');
   const directorLabel = node('label', 'Director · 原生助手');
-  const projectLabel = node('label', '授权来源项目 ID');
   const actions = node('div', '', 'tex-actions');
   save.type = reload.type = 'button';
-  projects.rows = 3;
-  projects.placeholder = 'project-example';
-  projects.spellcheck = false;
   status.setAttribute('role', 'status');
   directorLabel.append(director);
-  projectLabel.append(projects);
   actions.append(save, reload);
   section.append(node('h2', '研究视野', 'group-heading'),
-    node('p', '换任或解绑后，原助手的专属权限随保存失效。不会更改 Hana 的自主活动设置。', 'tex-desc'),
-    directorLabel, projectLabel,
-    node('p', '每行一个项目 ID，也可用逗号分隔。留空不授权任何项目。', 'tex-desc'), actions, status);
+    node('p', '选定 Director 后，她可以跨项目查阅研究成果、与各项目的 Main 对话。项目分工和自主活动在 Hana 中安排。', 'tex-desc'),
+    directorLabel, actions, status);
   root.append(section);
 
   const controller = new AbortController();
@@ -41,13 +34,12 @@ export function mountHorizonSettings(root, request) {
     if (body !== undefined && result.ok !== true) throw new Error();
     return result;
   }
-  section.append(handoffSettings(node, send, signal), backupSettings(node, send, signal));
+  section.append(backupSettings(node, send, signal));
   let settings = null;
   const selectable = () => settings?.agents.some(agent => agent.id === director.value);
   function controls(busy) {
     reload.disabled = busy;
     director.disabled = busy || !settings;
-    projects.disabled = director.disabled || !selectable();
     save.disabled = director.disabled || (director.value ? !selectable() : !settings.agentId);
   }
   function option(id, name) {
@@ -64,7 +56,6 @@ export function mountHorizonSettings(root, request) {
     }
     director.replaceChildren(option('', data.agentId ? '解除绑定' : '未绑定'), ...options);
     director.value = data.agentId ?? '';
-    projects.value = data.projectIds.join('\n');
     settings = data;
   }
   async function update(saving) {
@@ -73,8 +64,7 @@ export function mountHorizonSettings(root, request) {
     try {
       const init = saving ? {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ agentId: director.value || null, expectedRevision: settings.revision,
-          projectIds: director.value ? projects.value.split(/[\s,，]+/).filter(Boolean) : [] }),
+        body: JSON.stringify({ agentId: director.value || null, expectedRevision: settings.revision }),
       } : { method: 'GET' };
       const response = await request('/settings/horizons', { ...init, signal });
       const data = await response.json();
@@ -82,18 +72,14 @@ export function mountHorizonSettings(root, request) {
       if (!response.ok || !data.ok) {
         if (response.status === 409) {
           settings = null;
-          status.textContent = '授权已更改，请重新读取后再编辑。';
-          return;
-        }
-        if (response.status === 400 || response.status === 413) {
-          status.textContent = '请检查项目 ID 的格式与数量，最多可填 200 项。';
+          status.textContent = '绑定已更改，请重新读取后再编辑。';
           return;
         }
         throw new Error();
       }
       display(data);
-      status.textContent = data.cleanupPending ? '授权变更已保存。部分旧任务未确认结清，旧助手不能再读取回信。'
-        : saving ? (data.agentId ? '授权已保存。' : '已解除绑定。')
+      status.textContent = data.cleanupPending ? '绑定变更已保存。部分旧任务未确认结清，旧助手不能再读取回信。'
+        : saving ? (data.agentId ? '绑定已保存。' : '已解除绑定。')
         : data.agents.length ? '' : '助手列表暂不可用或没有公开助手。';
     } catch {
       if (signal.aborted) return;
@@ -104,11 +90,9 @@ export function mountHorizonSettings(root, request) {
     }
   }
   director.addEventListener('change', () => {
-    projects.value = director.value === settings.agentId ? settings.projectIds.join('\n') : '';
     status.textContent = '尚未保存。';
     controls(false);
   });
-  projects.addEventListener('input', () => { status.textContent = '尚未保存。'; });
   save.addEventListener('click', () => void update(true));
   reload.addEventListener('click', () => void update(false));
   void update(false);
@@ -125,85 +109,6 @@ function confirmation(node, message, action) {
   button.disabled = true;
   check.addEventListener('change', () => { button.disabled = !check.checked; });
   return { label, check, button };
-}
-
-function handoffSettings(node, send, signal) {
-  const details = node('details');
-  const read = node('button', '读取待授权项');
-  read.type = 'button';
-  const status = node('p', '', 'tex-status');
-  status.setAttribute('role', 'status');
-  const list = node('fieldset');
-  details.append(node('summary', '项目交接 · 单次授权'),
-    node('p', '这里只记录决定，不会建项或启动。请在原生助手对话中执行；批准建项后，启动仍须另行授权。', 'tex-desc'),
-    read, status, list);
-
-  function item(row) {
-    const { handoffId, stage, digest, agentId, candidateGoalId, version, problem, mode, workers } = row;
-    const derived = mode === 'derive_new_goal';
-    if (!['create', 'start'].includes(stage) || (!derived && mode !== 'create')
-        || ![handoffId, digest, agentId, candidateGoalId, problem].every(value => typeof value === 'string' && value.trim())
-        || !Number.isInteger(version) || !Number.isInteger(workers) || (stage === 'start' && !row.projectId)
-        || (derived && !(row.sourceProjectId && row.sourceArtifactId && row.contentHash))) throw new Error();
-    const stageName = stage === 'create' ? '建项' : '启动';
-    const card = node('article');
-    const sources = (row.sources ?? []).map(source => {
-      const claims = source.claims.map(claim => `#${claim.index} ${claim.status}`).join('、');
-      return `${source.kind} · ${source.id} · v${source.version}${claims ? ` · 主张 ${claims}` : ''}`;
-    });
-    const scope = [
-      `交接：${handoffId}`,
-      `助手：${agentId}`,
-      `建项方式：${derived ? '证明派生' : '普通建项'}（${mode}） · Worker 数：${workers}`,
-      `参考项目（只读）：${row.referenceProjectIds?.join('、') || '无'}`,
-      `问题来源：${sources.join('\n') || '无'}`,
-    ];
-    if (row.projectId) scope.push(`目标项目：${row.projectId}`);
-    if (derived) scope.push(`基座项目：${row.sourceProjectId}`, `固定证明：${row.sourceArtifactId}`, `内容哈希：${row.contentHash}`);
-    scope.push(`授权指纹：${digest}`);
-    const { label, check, button } = confirmation(node, `我已核对问题版本、来源与资源，仅授权本次${stageName}`, `批准${stageName}`);
-    const reject = node('button', '拒绝');
-    reject.type = 'button';
-    const actions = node('div', '', 'tex-actions');
-    actions.append(button, reject);
-    card.append(node('strong', `待授权：${stageName} · ${candidateGoalId} · v${version}`),
-      node('p', problem, 'handoff-problem'), node('p', scope.join('\n'), 'tex-status'), label, actions);
-    function decide(decision) {
-      if (!list.contains(card) || (decision === 'approve' && !check.checked)) return;
-      void update({ handoffId, stage, digest, decision }, card);
-    }
-    button.addEventListener('click', () => decide('approve'));
-    reject.addEventListener('click', () => decide('reject'));
-    return card;
-  }
-
-  async function update(decision, card) {
-    if (signal.aborted || read.disabled) return;
-    read.disabled = list.disabled = true;
-    if (!decision) list.replaceChildren();
-    status.textContent = decision ? '正在记录决定…' : '正在读取…';
-    try {
-      const data = decision ? await send('handoffs', JSON.stringify(decision)) : await send('handoffs');
-      if (signal.aborted) return;
-      if (decision) {
-        card.remove();
-        status.textContent = decision.decision === 'approve' ? '已记录单次授权，请回到原生助手对话中执行。' : '已拒绝本次请求。';
-      } else {
-        list.replaceChildren(...data.items.map(item));
-        status.textContent = data.items.length ? '' : '没有待授权的交接。';
-      }
-    } catch (error) {
-      if (signal.aborted) return;
-      list.replaceChildren();
-      status.textContent = error.status === 409 ? '交接或来源已更改，请重新读取后核对。'
-        : error.status === 403 ? '无法访问交接，请核对 Director 绑定和来源授权后重新读取。'
-        : decision ? '无法确认决定是否已记录，请重新读取后核对。' : '暂时无法读取交接，请稍后重试。';
-    } finally {
-      if (!signal.aborted) read.disabled = list.disabled = false;
-    }
-  }
-  read.addEventListener('click', () => void update());
-  return details;
 }
 
 function backupSettings(node, send, signal) {
@@ -223,7 +128,7 @@ function backupSettings(node, send, signal) {
   confirm.append(checksum, label, button);
   confirm.hidden = true;
   details.append(node('summary', '备份与隔离恢复 · 仅用户'),
-    node('p', '备份含研究内容，请妥善保管。仅可恢复到空档案，且须先解除 Director 绑定。不会覆盖已有内容，不恢复授权或自主活动。', 'tex-desc'),
+    node('p', '备份含研究内容，请妥善保管。仅可恢复到空档案，不会覆盖已有内容。恢复不更改 Director 绑定或自主活动设置。', 'tex-desc'),
     download, fileLabel, status, confirm);
 
   function validate(data) {
@@ -286,7 +191,7 @@ function backupSettings(node, send, signal) {
       if (signal.aborted) return;
       if (action === 'select') status.textContent = '无法读取，请选择有效的研究视野 JSON 备份。';
       else if (action === 'backup') status.textContent = error.status === 413 ? '备份超过 16 MiB，无法下载。' : '暂时无法下载备份，请稍后重试。';
-      else status.textContent = error.status === 409 ? '恢复冲突：请确认档案为空且已解除 Director 绑定。'
+      else status.textContent = error.status === 409 ? '恢复冲突：请确认档案为空。'
         : [400, 413, 422].includes(error.status) ? '备份未通过校验，请检查文件及大小。' : '无法确认恢复结果，请先核对档案，不要重复提交。';
     } finally {
       if (!signal.aborted) {

@@ -6,18 +6,15 @@ import { validateLineageRecord } from '../project-lineage-service.mjs';
 import { MAX_SUBPROJECT_DEPTH } from '../subproject-helpers.mjs';
 import { liveChannels } from '../ui/dashboard/live-protocol.mjs';
 
-const MAX_PROJECTS = 8, MAX_FACTS = 128, MAX_REVIEWS = 32;
+const MAX_FACTS = 128, MAX_REVIEWS = 32;
 const MiB = 1024 * 1024;
 const evidence = 'lead_only_not_proof';
 const project = id => typeof id === 'string' && /^project-[a-z0-9][a-z0-9-]{0,59}$/.test(id);
 const fact = id => typeof id === 'string' && /^[a-f0-9]{16}$/.test(id);
-const projects = (ids, max) => Array.isArray(ids) && ids.length <= max && Array.from(ids).every(project);
 function fail(code) { throw Object.assign(new Error(`HORIZONS_${code}`), { code: `HORIZONS_${code}` }); }
 function requireInput(ok) { if (!ok) fail('INVALID_INPUT'); }
-function grants(actor) {
-  if (actor?.role !== 'director' || typeof actor.agentId !== 'string' || !actor.agentId.trim()
-      || !projects(actor.projectIds, 200)) fail('DENIED');
-  return new Set(actor.projectIds);
+function requireDirector(actor) {
+  if (actor?.role !== 'director' || typeof actor.agentId !== 'string' || !actor.agentId.trim()) fail('DENIED');
 }
 async function check(guard) {
   try { if (await guard() !== false) return; } catch { /* Never forward a Host error. */ }
@@ -74,16 +71,31 @@ function reader(root) {
   return { directory, read, json };
 }
 
-async function location(store, allowed, projectId, depth = 0) {
+async function discover(store, scan, guard) {
+  await check(guard);
+  const ids = [];
+  try {
+    const dir = await fs.opendir(await store.directory(['research', 'projects']));
+    for await (const entry of dir) {
+      if (!project(entry.name)) continue;
+      if (entry.isDirectory()) ids.push(entry.name);
+      else scan.unreadable = true;
+    }
+  } catch (error) {
+    if (error.code !== 'ENOENT') scan.unreadable = true;
+  }
+  return ids.sort();
+}
+
+async function location(store, projectId, depth = 0) {
   const raw = await store.json(['research', 'projects', projectId, 'project.json']);
   const meta = normalizeProjectLineage(raw, { projectId });
   if (meta.lifecycle === 'staging') return null;
   const result = { projectId, workspaceGeneration: meta.workspaceGeneration, lifecycle: meta.lifecycle };
   if (meta.projectKind === 'subproject') {
     const parent = raw.parentProjectId;
-    if (!parent || !allowed(parent)) return result; // Never infer the parent's generation across a grant boundary.
-    if (depth >= MAX_SUBPROJECT_DEPTH) return null;
-    const lineage = await location(store, allowed, parent, depth + 1);
+    if (!project(parent) || depth >= MAX_SUBPROJECT_DEPTH) return null;
+    const lineage = await location(store, parent, depth + 1);
     if (!lineage) return null;
     result.parentProjectId = parent;
     result.workspaceGeneration = lineage.workspaceGeneration;
@@ -104,7 +116,7 @@ async function location(store, allowed, projectId, depth = 0) {
   if (generation.status === 'rolled_back') result.lifecycle = 'archived';
   else if (generation.status === 'superseded') result.lifecycle = 'superseded';
   else if (meta.lifecycle === 'superseded') result.lifecycle = 'active';
-  if (allowed(record.activeProjectId)) result.activeProjectId = record.activeProjectId;
+  result.activeProjectId = record.activeProjectId;
   return result;
 }
 
@@ -210,34 +222,29 @@ export function createHorizonSources({ dataDir }) {
   requireInput(typeof dataDir === 'string' && path.isAbsolute(dataDir));
   async function locate(actor, projectId) {
     requireInput(project(projectId));
-    const scope = actor?.role === 'user' ? null : grants(actor);
-    const allowed = id => !scope || scope.has(id);
-    if (!allowed(projectId)) fail('SOURCE_DENIED');
-    try { return await location(reader(dataDir), allowed, projectId); }
+    if (actor?.role !== 'user') requireDirector(actor);
+    try { return await location(reader(dataDir), projectId); }
     catch { return null; }
   }
 
   async function search(actor, input, guard) {
-    const scope = grants(actor);
+    requireDirector(actor);
     const { query, projectIds, offset = 0, limit = 20 } = input ?? {};
     requireInput(typeof query === 'string' && query.trim() && query.length <= 256
       && Number.isSafeInteger(limit) && limit >= 1 && limit <= 100
       && Number.isSafeInteger(offset) && offset >= 0 && offset <= 1000000
-      && (projectIds === undefined || projects(projectIds, MAX_PROJECTS)));
-    const ids = [...new Set(projectIds ?? scope)];
-    if (!ids.every(id => scope.has(id))) fail('SOURCE_DENIED');
+      && (projectIds === undefined || (Array.isArray(projectIds) && Array.from(projectIds).every(project))));
     const store = reader(dataDir), items = [];
-    const scan = { query: query.trim().replace(/\s+/g, ' ').toLowerCase(), partial: ids.length > MAX_PROJECTS, unreadable: false };
+    const scan = { query: query.trim().replace(/\s+/g, ' ').toLowerCase(), partial: false, unreadable: false };
+    const ids = projectIds === undefined ? await discover(store, scan, guard) : new Set(projectIds);
     let matched = 0;
-    for (const projectId of ids.slice(0, MAX_PROJECTS)) {
+    for (const projectId of ids) {
       await check(guard);
-      const source = await location(store, id => scope.has(id), projectId).catch(() => null);
+      const source = await location(store, projectId).catch(() => null);
       if (!source) { scan.unreadable = true; continue; }
       scan.add = (ref, text) => {
         const body = text.trim().replace(/\s+/g, ' ');
         if (!body) { scan.unreadable = true; return; }
-        // Shared prose can itself mention a parent or successor outside this grant.
-        for (const [id] of body.matchAll(/project-[a-z0-9][a-z0-9-]{0,59}/g)) if (!scope.has(id)) return;
         const match = body.toLowerCase().indexOf(scan.query);
         if (match < 0 && ![ref.factId, ref.reviewId, ref.artifactId, ref.contentHash, ref.memoryId].includes(scan.query)) return;
         if (matched++ < offset || items.length >= limit) return;

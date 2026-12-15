@@ -3,6 +3,7 @@ import * as fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
+import { hashRequestPayload as hash } from '../packages/hana-math/idempotency-store.mjs';
 import { createHorizonArchive } from '../packages/hana-math/horizons/archive.mjs';
 import { createHorizonHandoffs } from '../packages/hana-math/horizons/handoffs.mjs';
 
@@ -10,7 +11,7 @@ const sourceProjectId = 'project-source', sourceArtifactId = 'pa-123456abcdef', 
 const derivedFrom = { mode: 'derive_new_goal', sourceProjectId, sourceArtifactId, sourceContentHash: contentHash };
 const proof = { mode: 'derive_new_goal', sourceProjectId, sourceArtifactId, contentHash };
 const projectId = 'project-created', taskId = 'task-1';
-const actor = { role: 'director', agentId: 'director', revision: 4, projectIds: [sourceProjectId] };
+const actor = { role: 'director', agentId: 'director', revision: 4 };
 const user = { role: 'user' };
 const problem = '  What changes for four boundaries?\n';
 const allow = () => true;
@@ -61,38 +62,20 @@ async function setup(t) {
   const service = reopen();
   const prepare = (extra = {}) => service.run(actor, { ...proposal, ...extra }, context, allow);
   const run = (action, handoffId, guard = allow) => reopen().run(actor, { action, handoffId }, context, guard);
-  const decision = async (decision = 'approve') => {
-    const { items } = await reopen().pending();
-    assert.equal(items.length, 1);
-    const [{ handoffId, digest, stage }] = items;
-    return { handoffId, digest, stage, decision };
-  };
-  const decide = async value => service.decide(await decision(value), allow);
-  const approved = async extra => {
-    const { handoffId } = await prepare(extra);
-    await decide();
-    return handoffId;
-  };
   return { actual, archive, artifact, calls, candidateGoalId, context, file, projects, proposal, sources,
-    reopen, service, prepare, run, decision, decide, approved };
+    service, prepare, run };
 }
 
-test('ordinary creation and start have independent local approvals, single flights and durable links', async t => {
+test('ordinary creation and explicit start have independent single flights and durable links', async t => {
   const f = await setup(t);
-  const { service, calls, actual, context, candidateGoalId, sources, run, decision, decide } = f;
+  const { service, calls, actual, context, candidateGoalId, run } = f;
   const referenceProjectIds = [sourceProjectId];
   const [{ handoffId }, duplicate] = await Promise.all([f.prepare({ referenceProjectIds }), f.prepare({ referenceProjectIds })]);
   assert.equal(duplicate.handoffId, handoffId);
   await rejects(f.prepare({ workers: 3, referenceProjectIds }), 'IDEMPOTENCY_CONFLICT');
-  await rejects(run('execute', handoffId), 'APPROVAL_REQUIRED');
-  const consent = await decision();
-  assert.deepEqual(await service.pending(), { items: [{ handoffId, stage: 'create', digest: consent.digest,
-    agentId: actor.agentId, candidateGoalId, version: 1, problem, workers: 2, mode: 'create', referenceProjectIds, sources }] });
-  await rejects(service.decide({ ...consent, stage: 'start' }, allow), 'APPROVAL_CONFLICT');
-  await rejects(service.decide({ ...consent, digest: 'a'.repeat(64) }, allow), 'APPROVAL_CONFLICT');
-  await rejects(service.decide(consent, () => false), 'DENIED');
-  await decide();
-  await rejects(service.decide(consent, allow), 'APPROVAL_CONFLICT');
+  assert.deepEqual(duplicate, { handoffId, candidateGoalId, version: 1, mode: 'create', state: 'prepared' });
+  assert.deepEqual(await run('check', handoffId), duplicate);
+  await rejects(run('start', handoffId), 'PROJECT_NOT_IDLE');
   assert.equal(calls.create.length, 0);
   actual.state = 'queued';
   actual.referenceProjectIds = referenceProjectIds;
@@ -102,7 +85,7 @@ test('ordinary creation and start have independent local approvals, single fligh
   assert.equal(second.reason.code, 'HORIZONS_IN_PROGRESS');
   assert.deepEqual(calls.create, [{ input: { problem, workers: 2, referenceProjects: [{ projectId: sourceProjectId }], startGoal: false }, ctx: context }]);
   assert.deepEqual(await service.links(user, { candidateGoalId }), { items: [] });
-  await rejects(run('request_start', handoffId), 'PROJECT_NOT_IDLE');
+  await rejects(run('start', handoffId), 'PROJECT_NOT_IDLE');
   actual.state = 'ready';
   assert.equal((await run('check', handoffId)).state, 'ready');
   assert.equal((await run('execute', handoffId)).state, 'ready');
@@ -110,16 +93,6 @@ test('ordinary creation and start have independent local approvals, single fligh
   const links = { items: [{ projectId, candidateGoalId, state: 'ready', mode: 'create', version: 1 }] };
   assert.deepEqual(await service.links(user, { projectId }), links);
   assert.deepEqual(await service.links(actor, { candidateGoalId }), links);
-  assert.deepEqual(await service.links({ ...actor, projectIds: [projectId] }, { projectId }), { items: [] });
-  await rejects(run('start', handoffId), 'APPROVAL_REQUIRED');
-  await run('request_start', handoffId);
-  const start = await decision();
-  assert.equal(start.stage, 'start');
-  assert.notEqual(start.digest, consent.digest);
-  assert.equal((await service.pending()).items[0].projectId, projectId);
-  await rejects(service.decide({ ...start, digest: consent.digest }, allow), 'APPROVAL_CONFLICT');
-  await rejects(run('start', handoffId), 'APPROVAL_REQUIRED');
-  await decide();
   assert.equal(calls.goal.length, 0);
   const starts = await Promise.allSettled([run('start', handoffId), run('start', handoffId)]);
   assert.equal(starts[0].value.state, 'started');
@@ -127,54 +100,111 @@ test('ordinary creation and start have independent local approvals, single fligh
   await rejects(run('start', handoffId), 'PROJECT_NOT_IDLE');
   assert.deepEqual(calls.goal, [{ action: 'start', input: { projectId, authorized: true }, ctx: context }]);
   assert.equal((await service.links(user, { projectId })).items[0].state, 'started');
-  assert.doesNotMatch(await fs.readFile(f.file, 'utf8'), /original-conversation|sessionPath|callToken/);
+  assert.doesNotMatch(await fs.readFile(f.file, 'utf8'), /original-conversation|sessionPath|sessionHash|callToken|projectIds|digest/);
 });
 
-test('strict action boundary, scoped references, session and revision; rejection grants nothing', async t => {
+test('the current Director can continue a handoff from another native session', async t => {
   const f = await setup(t);
   for (const extra of [{ workers: 0 }, { workers: 1.5 }, { workers: 8 }, { mode: 'supersede_goal' }, { startGoal: true },
     { referenceProjectIds: [sourceProjectId, sourceProjectId] }, { sourceProjectId }, { ...proof, referenceProjectIds: [] },
     { ...proof, sourceBranchId: 'rb-x' }, { ...proof, seedRootFactIds: [] }, { ...proof, contentHash: 'bad' },
     { action: 'approve' }, { action: 'resume_setup' }, { decision: 'approve' }]) await rejects(f.prepare(extra), 'INVALID_INPUT');
-  await rejects(f.prepare({ referenceProjectIds: ['project-other'] }), 'SOURCE_DENIED');
-  await rejects(f.prepare({ ...proof, sourceProjectId: 'project-other' }), 'SOURCE_DENIED');
+  await rejects(f.prepare({ referenceProjectIds: ['invalid'] }), 'INVALID_INPUT');
   await rejects(f.prepare({ expectedVersion: 2 }), 'VERSION_CONFLICT');
   await rejects(f.service.run(user, f.proposal, f.context, allow), 'DENIED');
   await rejects(f.service.run(actor, f.proposal, f.context), 'DENIED');
   await rejects(f.service.links({ role: 'main' }, { projectId }), 'DENIED');
   assert.equal(f.calls.get.length, 0);
+  await rejects(f.prepare({ ...proof, sourceProjectId: 'project-other' }), 'EVIDENCE_MISMATCH');
   const { handoffId } = await f.prepare();
   const execute = { action: 'execute', handoffId };
-  assert.deepEqual(await f.service.pending(actor), await f.service.pending());
-  const consent = await f.decision();
-  for (const changed of [{ revision: 5 }, { agentId: 'other' }, { projectIds: [] }]) {
-    const other = { ...actor, ...changed };
-    assert.deepEqual(await f.service.pending(other), { items: [] });
-    await rejects(f.service.decide(consent, allow, other), 'DENIED');
-    await rejects(f.service.run(other, execute, f.context, allow), 'DENIED');
-  }
-  await rejects(f.service.run(actor, execute, { sessionPath: 'different' }, allow), 'DENIED');
+  await rejects(f.service.run({ ...actor, role: 'main' }, execute, f.context, allow), 'DENIED');
+  await rejects(f.service.run(actor, execute, {}, allow), 'DENIED');
   await rejects(f.service.run(actor, { ...execute, authorized: true }, f.context, allow), 'INVALID_INPUT');
-  await f.service.decide(await f.decision('reject'), allow, actor);
-  await rejects(f.run('execute', handoffId), 'APPROVAL_REQUIRED');
-  assert.deepEqual(await f.service.pending(), { items: [] });
+  await rejects(f.run('request_start', handoffId), 'INVALID_INPUT');
   assert.equal(f.calls.create.length, 0);
+  const next = { sessionPath: '/synthetic/next' };
+  assert.equal((await f.service.run(actor, f.proposal, next, allow)).handoffId, handoffId);
+  assert.equal((await f.service.run(actor, execute, next, allow)).state, 'ready');
+  assert.equal(f.calls.create[0].ctx, next);
+  assert.equal(f.calls.receipt[0].ctx, next);
+  const replacement = { role: 'director', agentId: 'next', revision: 5 };
+  const started = await f.service.run(replacement, { action: 'start', handoffId }, f.context, allow);
+  assert.equal(started.state, 'started');
+  assert.equal(f.calls.goal[0].ctx, f.context);
+});
+
+test('legacy ledger keeps historical data, permits explicit handoffs and never retries rejections', async t => {
+  const dataDir = await fs.mkdtemp(path.join(os.tmpdir(), 'horizons-legacy-'));
+  t.after(() => fs.rm(dataDir, { recursive: true, force: true }));
+  const file = path.join(dataDir, 'horizons', 'handoffs.json');
+  await fs.mkdir(path.dirname(file));
+  const candidateGoalId = 'candidate-' + 'a'.repeat(32), handoffId = 'handoff-' + 'b'.repeat(32);
+  const draft = { candidateGoalId, version: 1, mode: 'create', workers: 2, problem, referenceProjectIds: [], sources: [] };
+  const legacy = { handoffId, key: hash([actor.agentId, 'old']), actor: { ...actor, projectIds: [sourceProjectId] },
+    sessionHash: hash([handoffId, '/synthetic/old']), draft };
+  const archive = { async read(reader) {
+    assert.deepEqual(reader, actor);
+    return { candidateGoalId, version: 1, status: 'open', body: problem };
+  } };
+  const context = { sessionPath: '/synthetic/new' };
+  const calls = [];
+  const projects = {
+    async create(input, ctx) {
+      calls.push('create');
+      assert.equal(input.startGoal, false);
+      assert.equal(ctx, context);
+      return { projectId, taskId };
+    },
+    async horizonReceipt() {
+      return { projectId, taskId, state: 'ready', startup: { state: 'skipped' }, problem, workers: 2,
+        referenceProjectIds: [], startGoal: false, goalState: 'unmanaged' };
+    },
+    async goal(action, input, ctx) {
+      calls.push(action);
+      assert.deepEqual(input, { projectId, authorized: true });
+      assert.equal(ctx, context);
+      return { projectId, state: 'active' };
+    },
+  };
+  const service = createHorizonHandoffs({ dataDir, archive, projects, checkSources: async () => [] });
+  const run = action => service.run(actor, { action, handoffId }, context, allow);
+  for (const state of ['pending_create', 'create_approved', 'create_rejected', 'pending_start', 'start_approved', 'start_rejected']) {
+    calls.length = 0;
+    const starting = state.includes('start');
+    const rows = [{ ...legacy, state, ...(starting && { projectId, taskId }) }];
+    await fs.writeFile(file, JSON.stringify({ schemaVersion: 1, rows, checksum: hash(rows) }));
+    await run('check');
+    const { items } = await service.links(actor, { projectId });
+    assert.deepEqual(items.map(item => item.state), starting ? ['ready'] : []);
+    assert.deepEqual(calls, []);
+    const action = starting ? 'start' : 'execute';
+    if (state.endsWith('_rejected')) {
+      await rejects(run(action), 'DENIED');
+      assert.deepEqual(calls, []);
+    } else {
+      assert.equal((await run(action)).state, starting ? 'started' : 'ready');
+      await run('execute');
+      if (starting) await rejects(run('start'), 'PROJECT_NOT_IDLE');
+      assert.deepEqual(calls, [starting ? 'start' : 'create']);
+    }
+    const [saved] = JSON.parse(await fs.readFile(file, 'utf8')).rows;
+    assert.deepEqual(saved.actor, legacy.actor);
+    assert.equal(saved.sessionHash, legacy.sessionHash);
+  }
 });
 
 test('candidate and evidence changes block execution but do not erase historical version links', async t => {
   const f = await setup(t);
   const { handoffId } = await f.prepare();
   f.sources[0].version++;
-  await rejects(f.decide(), 'SOURCE_CHANGED');
+  await rejects(f.run('execute', handoffId), 'SOURCE_CHANGED');
   f.sources[0].version--;
-  await f.decide();
   f.sources[0].claims[0].status = 'needs_review';
   await rejects(f.run('execute', handoffId), 'SOURCE_CHANGED');
   assert.equal(f.calls.create.length, 0);
   f.sources[0].claims[0].status = 'verified';
   await f.run('execute', handoffId);
-  await f.run('request_start', handoffId);
-  await f.decide();
   f.actual.goalState = 'paused';
   await rejects(f.run('start', handoffId), 'PROJECT_NOT_IDLE');
   f.actual.goalState = 'unmanaged';
@@ -189,9 +219,7 @@ test('candidate and evidence changes block execution but do not erase historical
   await rejects(f.prepare({ expectedVersion: 2, idempotencyKey: 'next' }), 'VERSION_CONFLICT');
   assert.deepEqual(await f.service.links(actor, { projectId }), links);
   const next = { ...actor, agentId: 'replacement', revision: 5 };
-  assert.deepEqual(await f.service.links(next, { projectId }), { items: [] });
-  assert.deepEqual(await f.service.links({ ...next, projectIds: [sourceProjectId, projectId] }, { projectId }), links);
-  assert.deepEqual(await f.service.links({ ...next, projectIds: [projectId] }, { projectId }), { items: [] });
+  assert.deepEqual(await f.service.links(next, { projectId }), links);
   const read = f.archive.read;
   f.archive.read = async (...args) => {
     const entry = await read(...args);
@@ -202,20 +230,20 @@ test('candidate and evidence changes block execution but do not erase historical
   assert.equal(f.calls.goal.length, 0);
 });
 
-test('a delayed receipt links the approved historical version, never reauthorizes an outdated start', async t => {
-  const f = await setup(t), id = await f.approved();
+test('a delayed receipt links the historical version, never authorizes an outdated start', async t => {
+  const f = await setup(t), { handoffId: id } = await f.prepare();
   f.actual.state = 'preparing';
   assert.equal((await f.run('execute', id)).state, 'queued');
   f.sources[0].claims[0].status = 'needs_review';
   f.actual.state = 'ready';
-  await rejects(f.run('request_start', id), 'SOURCE_CHANGED');
+  await rejects(f.run('start', id), 'SOURCE_CHANGED');
   await f.archive.write(actor, { action: 'revise_candidate', candidateGoalId: f.candidateGoalId, expectedVersion: 1,
     status: 'withdrawn', body: 'Withdrawn', reason: 'evidence changed', idempotencyKey: 'withdraw' });
   await rejects(f.run('check', id, () => false), 'DENIED');
   const read = f.archive.read;
   f.archive.read = async (...args) => {
     const entry = await read(...args);
-    entry.history[0].body = 'Not the approved question';
+    entry.history[0].body = 'Not the original question';
     return entry;
   };
   await rejects(f.run('check', id), 'VERSION_CONFLICT');
@@ -223,13 +251,13 @@ test('a delayed receipt links the approved historical version, never reauthorize
   for (const action of ['check', 'execute']) assert.equal((await f.run(action, id)).state, 'ready');
   assert.deepEqual((await f.service.links(actor, { projectId })).items,
     [{ projectId, candidateGoalId: f.candidateGoalId, state: 'ready', mode: 'create', version: 1 }]);
-  await rejects(f.run('request_start', id), 'VERSION_CONFLICT');
+  await rejects(f.run('start', id), 'VERSION_CONFLICT');
   assert.equal(f.calls.create.length, 1);
   assert.equal(f.calls.goal.length, 0);
 });
 
 test('failed or cancelled setup is not still queued; manual recovery can only repair the original link', async t => {
-  const f = await setup(t), id = await f.approved();
+  const f = await setup(t), { handoffId: id } = await f.prepare();
   f.actual.state = 'queued';
   await f.run('execute', id);
   f.actual.state = 'unconfirmed';
@@ -239,7 +267,7 @@ test('failed or cancelled setup is not still queued; manual recovery can only re
     assert.equal(result.projectId, projectId);
     assert.equal(result.taskId, taskId);
   }
-  await rejects(f.run('request_start', id), 'PROJECT_NOT_IDLE');
+  await rejects(f.run('start', id), 'PROJECT_NOT_IDLE');
   assert.deepEqual(await f.service.links(actor, { projectId }), { items: [] });
   f.actual.state = 'ready';
   f.actual.startGoal = true;
@@ -250,19 +278,19 @@ test('failed or cancelled setup is not still queued; manual recovery can only re
   assert.equal(f.calls.goal.length, 0);
 });
 
-test('receipt lost before or after trusted callback: no ordinary retry, repair only against actual task and approved inputs', async t => {
+test('receipt lost before or after trusted callback: no ordinary retry, repair only against actual task and prepared inputs', async t => {
   const f = await setup(t);
   let count = 0;
   f.projects.create = async (_input, _ctx, hook) => {
     if (++count === 2) await hook({ projectId, taskId });
     throw new Error('lost response');
   };
-  const unknown = await f.approved();
+  const { handoffId: unknown } = await f.prepare();
   await rejects(f.run('execute', unknown), 'CREATE_UNCONFIRMED');
   await rejects(f.run('execute', unknown), 'CREATE_UNCONFIRMED');
   assert.equal((await f.run('check', unknown)).state, 'create_unconfirmed');
   assert.equal(count, 1);
-  const known = await f.approved({ idempotencyKey: 'new-approval' });
+  const { handoffId: known } = await f.prepare({ idempotencyKey: 'new-handoff' });
   await rejects(f.run('execute', known), 'CREATE_UNCONFIRMED');
   const original = structuredClone(f.actual);
   for (const change of [{ projectId: 'project-foreign' }, { taskId: 'task-other' }, { startGoal: true }, { startGoal: null },
@@ -279,7 +307,7 @@ test('receipt lost before or after trusted callback: no ordinary retry, repair o
 
 test('lost link commit leaves only a receipt; creator denial and later reconciliation never reissue creation', async t => {
   const f = await setup(t);
-  const id = await f.approved();
+  const { handoffId: id } = await f.prepare();
   let revoked = false;
   const original = f.projects.horizonReceipt;
   f.projects.horizonReceipt = async (...args) => { revoked = true; return original(...args); };
@@ -297,11 +325,10 @@ test('derive refreshes the pinned artifact under provenance policy and only repl
   const f = await setup(t);
   const { handoffId } = await f.prepare(proof);
   assert.deepEqual(f.calls.get[0], { input: { projectId: sourceProjectId, artifactId: sourceArtifactId, refreshValidity: true },
-    policy: { requireProvenance: true, allowedProjectIds: actor.projectIds } });
+    policy: { requireProvenance: true } });
   f.artifact.contentHash = 'a'.repeat(64);
-  await rejects(f.decide(), 'EVIDENCE_MISMATCH');
+  await rejects(f.run('execute', handoffId), 'EVIDENCE_MISMATCH');
   f.artifact.contentHash = contentHash;
-  await f.decide();
   f.artifact.currentValidity.status = 'invalid';
   await rejects(f.run('execute', handoffId), 'EVIDENCE_MISMATCH');
   assert.equal(f.calls.fork.length, 0);
@@ -322,8 +349,6 @@ test('derive refreshes the pinned artifact under provenance policy and only repl
   assert.deepEqual(f.calls.fork[0].input, { mode: 'derive_new_goal', sourceProjectId, sourceArtifactId,
     newProblem: problem, workers: 2, startGoal: false, idempotencyKey });
   await f.run('execute', handoffId);
-  await f.run('request_start', handoffId);
-  await f.decide();
   f.actual.derivedFrom = { ...derivedFrom, sourceContentHash: '0'.repeat(64) };
   await rejects(f.run('start', handoffId), 'RECEIPT_MISMATCH');
   f.actual.derivedFrom = derivedFrom;
@@ -340,8 +365,8 @@ test('wrong fork receipt pins the created ID but cannot link, replay or start ev
   const f = await setup(t);
   const fork = f.projects.forkFromProof;
   f.projects.forkFromProof = async (...args) => ({ ...await fork(...args), sourceArtifactId: 'pa-000000000000' });
-  const id = await f.approved(proof);
-  for (const action of ['execute', 'execute', 'request_start', 'start']) await rejects(f.run(action, id), 'RECEIPT_MISMATCH');
+  const { handoffId: id } = await f.prepare(proof);
+  for (const action of ['execute', 'execute', 'start']) await rejects(f.run(action, id), 'RECEIPT_MISMATCH');
   const result = await f.run('check', id);
   assert.equal(result.state, 'receipt_mismatch');
   assert.equal(result.projectId, projectId);
@@ -353,7 +378,7 @@ test('wrong fork receipt pins the created ID but cannot link, replay or start ev
 
 test('an explicit fork denial is not a lost receipt and cannot be replayed', async t => {
   const f = await setup(t);
-  const id = await f.approved(proof);
+  const { handoffId: id } = await f.prepare(proof);
   let attempts = 0;
   f.projects.forkFromProof = async () => {
     attempts++;
@@ -365,38 +390,34 @@ test('an explicit fork denial is not a lost receipt and cannot be replayed', asy
   assert.equal(attempts, 1);
 });
 
-test('changing grants at the dispatch boundary stops creation; a rejected start is never sent', async t => {
+test('changing grants at the dispatch boundary stops creation and start', async t => {
   const f = await setup(t);
-  const id = await f.approved();
+  const { handoffId: id } = await f.prepare();
   await rejects(f.run('execute', id, async () => !(await fs.readFile(f.file, 'utf8')).includes('create_unconfirmed')), 'DENIED');
   assert.equal(f.calls.create.length, 0);
   await rejects(f.run('execute', id), 'CREATE_UNCONFIRMED');
-  const next = await f.approved({ idempotencyKey: 'separate-approval' });
+  const { handoffId: next } = await f.prepare({ idempotencyKey: 'separate-handoff' });
   await f.run('execute', next);
-  await f.run('request_start', next);
-  await f.decide('reject');
-  await rejects(f.run('start', next), 'APPROVAL_REQUIRED');
+  await rejects(f.run('start', next, async () => !(await fs.readFile(f.file, 'utf8')).includes('start_unconfirmed')), 'DENIED');
+  await rejects(f.run('start', next), 'START_UNCONFIRMED');
   assert.equal(f.calls.goal.length, 0);
 });
 
 test('unconfirmed start is never retried even after restart and corrupt ledger never resets', async t => {
   const f = await setup(t);
-  const id = await f.approved();
+  const { handoffId: id } = await f.prepare();
   await f.run('execute', id);
-  await f.run('request_start', id);
-  await f.decide();
   let count = 0;
   f.projects.goal = async () => { count++; throw new Error('lost response'); };
   await rejects(f.run('start', id), 'START_UNCONFIRMED');
   assert.equal((await f.run('check', id)).state, 'start_unconfirmed');
-  await rejects(f.run('start', id), 'APPROVAL_REQUIRED');
-  await rejects(f.run('request_start', id), 'APPROVAL_CONFLICT');
+  await rejects(f.run('start', id), 'START_UNCONFIRMED');
   f.actual.startup.state = 'accepted';
   f.actual.goalState = 'active';
   assert.equal((await f.run('check', id)).state, 'start_unconfirmed');
   await rejects(f.run('start', id), 'PROJECT_NOT_IDLE');
   assert.equal(count, 1);
-  const data = (await fs.readFile(f.file, 'utf8')).replace('start_unconfirmed', 'start_approved');
+  const data = (await fs.readFile(f.file, 'utf8')).replace('start_unconfirmed', 'ready');
   await fs.writeFile(f.file, data);
   await rejects(f.run('start', id), 'CORRUPT');
   await rejects(f.prepare(), 'CORRUPT');

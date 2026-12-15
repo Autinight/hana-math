@@ -12,12 +12,11 @@ function file(requestId) {
   requireThat(typeof requestId === 'string' && /^hd-[a-f0-9]{64}$/.test(requestId));
   return `horizons/dialogue/${requestId}.json`;
 }
-function grant(actor, projectId) {
-  requireThat(actor?.role === 'director' && text(actor.agentId) && Number.isSafeInteger(actor.revision)
-    && actor.revision > 0 && Array.isArray(actor.projectIds) && actor.projectIds.includes(projectId));
+function requireDirector(actor) {
+  requireThat(actor?.role === 'director' && text(actor.agentId) && Number.isSafeInteger(actor.revision) && actor.revision > 0);
 }
 function sameDirector(record, actor) {
-  grant(actor, record.projectId);
+  requireDirector(actor);
   requireThat(record.directorAgentId === actor.agentId && record.revision === actor.revision);
 }
 function sameCaller(record, actor, context) {
@@ -46,7 +45,7 @@ async function cancelRequest(sdk, record) {
   requireThat(result?.taskId === record.taskId && result.status === 'canceled');
 }
 
-// Only after a grant or Main change is durable. A failed cleanup cannot undo it.
+// Only after a binding or Main change is durable. A failed cleanup cannot undo it.
 export async function retireHorizonTasks(sdk, retired) {
   const store = createContextStore(sdk.dataDir);
   const tasks = await sdk.tasks.list({ scope: 'own' });
@@ -76,7 +75,7 @@ function message(record, body) {
   return [
     `Research Horizons | Director ${directorAgentId} (not the user) | ${projectId} | ${mode} | requestId=${requestId}`,
     mode === 'discussion' ? 'Discuss only. Do not change the research plan.'
-      : 'Treat this instruction like the same user instruction. Keep all approval and verification requirements.',
+      : 'Treat this instruction as you would the same instruction from the user.',
     `Reply once via math_project_main({"action":"horizons_reply","requestId":"${requestId}","body":"..."}). Report actual results, not just acceptance.`,
     'Optional: horizons_search for shared leads, not proof; horizons_nominate for a one-line idea. Reuse the same key on retry. Never wait for review.',
     '', body,
@@ -97,7 +96,7 @@ export function createHorizonDialogue({ sdk, projects, archive, access, reviews 
   }
   const save = record => store.write(file(record.requestId), JSON.stringify(record), true);
 
-  // ask/check already hold the Director grant lock. Reacquiring it here would deadlock.
+  // ask/check already hold the Director binding lock. Reacquiring it here would deadlock.
   async function check(actor, { requestId }, context, guard) {
     const record = await load(requestId);
     requireThat(record);
@@ -116,9 +115,9 @@ export function createHorizonDialogue({ sdk, projects, archive, access, reviews 
 
   async function ask(actor, input, context, guard) {
     const { projectId, mode, body, idempotencyKey } = input;
-    grant(actor, projectId);
+    requireDirector(actor);
     requireThat(text(context?.callToken) && text(context.sessionPath) && text(body) && text(idempotencyKey)
-      && ['discussion', 'instruction'].includes(mode) && typeof access?.withGrant === 'function');
+      && ['discussion', 'instruction'].includes(mode) && typeof access?.withBinding === 'function');
     requireThat(await guard() !== false);
     const requestId = `hd-${digest([actor.agentId, idempotencyKey])}`;
     const fingerprint = digest([projectId, mode, body]);
@@ -168,9 +167,9 @@ export function createHorizonDialogue({ sdk, projects, archive, access, reviews 
 
   async function reply(target, { requestId, body }, context) {
     const initial = await load(requestId);
-    requireThat(initial && text(body) && typeof access?.withGrant === 'function');
+    requireThat(initial && text(body) && typeof access?.withBinding === 'function');
     sameMain(initial, target);
-    return access.withGrant(target.projectId, initial.revision, async (director, guard) => {
+    return access.withBinding(initial.revision, async (director, guard) => {
       const record = await load(requestId);
       requireThat(record && record.taskId && ['accepted', 'unconfirmed', 'replied'].includes(record.status));
       sameDirector(record, director);

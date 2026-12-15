@@ -36,7 +36,7 @@ export const horizonReader = defineActionTool({
 
 const editor = defineActionTool({
   name: 'math_horizons_write',
-  description: 'Director only. Create with kind and body. Revise by one ID, expectedVersion and reason. Link/unlink by both IDs. Share the current summary only with approval. Cite project sources via originProjectId; reviewId is optional. Annotate one ID without editing its text; investigations require scope and source. Claim indexes start at 0.',
+  description: 'Director only. Create with kind and body. Revise by one ID, expectedVersion and reason. Link/unlink by both IDs. Use shared to make the current summary searchable by Main. Cite project sources via originProjectId; reviewId is optional. Annotate one ID without editing its text; investigations require scope and source. Claim indexes start at 0.',
   properties: { ...objectIds, kind: oneOf('inspiration', 'aspiration'), body, source: text(4096), shared: { type: 'boolean' }, claims,
     originProjectId: projectId, reviewId, expectedVersion: version, reason, note: text(4096), idempotencyKey,
     candidateGoalId: id, type: oneOf('reasoning', 'assessment', 'investigation'), scope: text(2048),
@@ -64,10 +64,10 @@ const curation = defineActionTool({
 
 const sources = defineActionTool({
   name: 'math_horizons_sources',
-  description: 'Director only. On explicitly granted projects, list refinement reviews, read a dr-* review, check_fact by full factId or check_artifact with full contentHash. Never infer verification of a new claim from a review or an artifact ID.',
+  description: 'Director only. Search across projects (projectIds is an optional filter), list refinement reviews, read a dr-* review, check_fact by full factId or check_artifact with full contentHash. Never infer verification of a new claim from a review or an artifact ID.',
   properties: { projectId, reviewId, ...page, artifactId, contentHash, factId, inspirationId: id, idempotencyKey,
     contributionId: { ...id, pattern: '^hc-[0-9a-f]{64}$' }, decision: oneOf('recorded', 'skipped'), reason,
-    projectIds: { type: 'array', minItems: 1, maxItems: 8, items: projectId }, query: text(256) },
+    projectIds: { type: 'array', minItems: 1, items: projectId }, query: text(256) },
   actions: { list_reviews: readonly(['projectId'], ['offset', 'limit']), read_review: readonly(['projectId', 'reviewId']),
     search_sources: readonly(['query'], ['projectIds', 'offset', 'limit']), locate: readonly(['projectId']),
     decide_contribution: change(['projectId', 'reviewId', 'contributionId', 'decision', 'reason'], ['inspirationId']),
@@ -76,14 +76,14 @@ const sources = defineActionTool({
 
 const conversation = defineActionTool({
   name: 'math_horizons_dialogue',
-  description: 'Director only. Ask the current Main of a granted project a question or issue an explicit instruction. Check by requestId. Acceptance is not a reply or proof of execution. Use math_goal for authorized goal control.',
+  description: 'Director only. Ask any project\'s current Main a question or give an instruction. Check by requestId. Acceptance is not a reply or proof of execution. Use math_goal for Goal control.',
   properties: { projectId, mode: oneOf('discussion', 'instruction'), body: text(8192), requestId: id, idempotencyKey },
   actions: { ask: change(['projectId', 'mode', 'body']), check: readonly(['requestId']) },
 });
 
 const handoff = defineActionTool({
   name: 'math_horizons_handoff',
-  description: 'Director only. Prepare an open candidate for single-use user approval in settings. Execute only after approval. Check and reconcile without recreating. Starting needs request_start and separate approval. Never use for succession.',
+  description: 'Director only. Use prepare to save an open candidate, then execute to create a project without starting it. Use check for receipts, start to launch a ready project, links for references. Never use for succession.',
   properties: { candidateGoalId: id, expectedVersion: version, handoffId: id, projectId, sourceProjectId: projectId,
     mode: oneOf('create', 'derive_new_goal'), sourceArtifactId: artifactId, contentHash, idempotencyKey,
     workers: { type: 'integer', minimum: 1, maximum: MAX_PROJECT_WORKERS },
@@ -91,7 +91,7 @@ const handoff = defineActionTool({
   actions: {
     prepare: change(['candidateGoalId', 'expectedVersion', 'mode', 'workers'], ['referenceProjectIds', 'sourceProjectId', 'sourceArtifactId', 'contentHash']),
     execute: { required: ['handoffId'], optional: [], sideEffects: true }, check: readonly(['handoffId']),
-    request_start: { required: ['handoffId'], optional: [], sideEffects: true }, start: { required: ['handoffId'], optional: [], sideEffects: true },
+    start: { required: ['handoffId'], optional: [], sideEffects: true },
     links: readonly([], ['candidateGoalId', 'projectId']),
   },
 });
@@ -111,29 +111,16 @@ export function validateHorizonRequest(spec, raw) {
   return input;
 }
 
-// Authorize the entire record (including historical sources) before opening any proof.
 export async function readHorizon(services, actor, input, guard = () => true) {
   const { archive, proofArtifacts, alerts, sources, handoffs } = services;
   if (input.action === 'alerts') {
-    // Derive notices from the live decision state. A regular Pending nomination
-    // stays silent, and no digest or approval control reaches the reader.
     const notices = await archive.pendingCorrections(actor);
-    if (actor.role === 'user' && handoffs) {
-      try {
-        const pending = await services.access.withBound(bound => handoffs.pending(bound));
-        for (const { candidateGoalId, stage, version } of pending.items) {
-          notices.push({ kind: 'candidate', id: candidateGoalId, version, cause: `pending_${stage}` });
-        }
-      } catch (error) {
-        if (error.code !== 'HORIZONS_ACCESS_DENIED') throw error;
-      }
-    }
     return alerts.list(actor, input, guard, notices);
   }
   const entry = await archive.read(actor, input);
   if (input.action !== 'get') return entry;
   const dependencies = [];
-  const row = await checkEvidence(proofArtifacts, entry, actor, (index, proof, closureFactIds) => {
+  const row = await checkEvidence(proofArtifacts, entry, (index, proof, closureFactIds) => {
     dependencies.push({ index, proof, closureFactIds });
   });
   await guard();
@@ -169,21 +156,16 @@ export async function checkedSources({ archive, proofArtifacts }, actor, candida
     for (const id of list) {
       await guard();
       const source = await archive.read(actor, { action: 'get', [kind + 'Id']: id });
-      const row = await checkEvidence(proofArtifacts, source, actor);
+      const row = await checkEvidence(proofArtifacts, source);
       result.push({ kind, id, version: row.version, claims: (row.claims ?? []).map(({ status }, index) => ({ index, status })) });
     }
   }
   return result;
 }
 
-function requireSource(actor, project) {
-  if (!actor.projectIds.includes(project)) throw Object.assign(new Error('Source unavailable'), { code: 'HORIZONS_SOURCE_DENIED' });
-}
-
 async function readSource(services, actor, input, guard) {
   const { projectId, reviewId, artifactId, contentHash } = input;
   if (input.action === 'search_sources') return services.sources.search(actor, input, guard);
-  requireSource(actor, projectId);
   if (input.action === 'locate') return services.sources.locate(actor, projectId);
   if (input.action === 'decide_contribution') {
     if (input.decision === 'recorded') {
@@ -194,13 +176,13 @@ async function readSource(services, actor, input, guard) {
     return services.reviews.decide(actor, input, guard);
   }
   if (input.action === 'check_fact') {
-    const fact = await services.proofArtifacts.factEvidence({ projectId, factId: input.factId }, evidencePolicy(actor));
+    const fact = await services.proofArtifacts.factEvidence({ projectId, factId: input.factId }, evidencePolicy);
     if (fact.projectId !== projectId || fact.factId !== input.factId) throw invalid();
     const { factId, statement, predecessors, sha256, pruned, currentValidity } = fact;
     return { projectId, factId, statement, predecessors, sha256, pruned, validity: currentValidity?.status ?? 'source_unavailable' };
   }
   if (input.action === 'check_artifact') {
-    const { artifact } = await services.proofArtifacts.get({ projectId, artifactId, refreshValidity: true }, evidencePolicy(actor));
+    const { artifact } = await services.proofArtifacts.get({ projectId, artifactId, refreshValidity: true }, evidencePolicy);
     if (artifact?.projectId !== projectId || artifact.artifactId !== artifactId || artifact.contentHash !== contentHash) {
       throw Object.assign(new Error('Pinned source mismatch'), { code: 'HORIZONS_EVIDENCE_MISMATCH' });
     }
@@ -244,10 +226,7 @@ export async function registerHorizonTools(sdk, services) {
               await guard();
               return data;
             }
-            if (input.originProjectId) {
-              requireSource(actor, input.originProjectId);
-              if (input.reviewId) await services.reviews.read(actor, { projectId: input.originProjectId, reviewId: input.reviewId }, guard);
-            }
+            if (input.reviewId) await services.reviews.read(actor, { projectId: input.originProjectId, reviewId: input.reviewId }, guard);
             return archive.write(actor, input, guard);
           });
           return reply(result);

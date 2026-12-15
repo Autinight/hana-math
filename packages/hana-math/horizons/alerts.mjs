@@ -15,8 +15,8 @@ function fail(code) {
 
 function scope(actor) {
   if (actor?.role === 'user') return 'user';
-  if (actor?.role !== 'director' || !actor.agentId || !Array.isArray(actor.projectIds)) fail('DENIED');
-  return digest([actor.agentId, actor.revision, [...actor.projectIds].sort()]);
+  if (actor?.role !== 'director' || !actor.agentId) fail('DENIED');
+  return digest([actor.agentId, actor.revision]);
 }
 
 async function check(guard) {
@@ -70,8 +70,7 @@ function observeProof(proof, prior, role, dependency, parts) {
     pin.result = 'valid';
     delete pin.pending;
   } else if (validity === 'source_unavailable' || cause?.startsWith('upstream_')) {
-    // An upstream lookup can depend on grants not named in this entry. Neither
-    // its failure nor a later successful lookup by another reader settles it.
+    // A transient failure belongs to the reader who observed it.
     pin[role] = { validBefore: !!pin[role]?.validBefore, cause: cause ?? 'source_unavailable' };
   } else {
     pin.result = ['mismatch', 'not_covered'].includes(validity) ? validity : cause ?? 'invalid';
@@ -95,15 +94,13 @@ function observeEntry(records, actor, grant, entry, dependencies) {
   const checks = claims.map((claim, index) => {
     const parts = claim.proofs.some(p => p.scope) ? [...new Set(claim.statement.slice(1, -1).split(') ∧ ('))] : [];
     const proofs = claim.proofs.map((proof, n) => {
-      if (actor.role === 'director' && !actor.projectIds.includes(proof.projectId)) fail('DENIED');
       const old = prior?.checks[index]?.proofs[n];
       if (old && directorScope !== prior.directorScope) delete old.director;
       const dependency = dependencies.find(d => d.index === index && sameProof(d.proof, proof)
         && d.proof.contentHash === proof.contentHash);
       return observeProof(proof, old, actor.role, dependency, parts);
     });
-    // A restricted lookup may have produced no scope at all. The decomposition
-    // of this immutable statement still applies to the other reader's checks.
+    // Retain the previous decomposition if this lookup was incomplete.
     return { partCount: parts.length || prior?.checks[index]?.partCount || 0, proofs };
   });
   records.unshift({ kind, id, version, directorScope, checks, checkedAt: Date.now() });
@@ -145,12 +142,10 @@ async function visibleItems(archive, actor, grant, record) {
     throw error;
   }
   if (entry?.kind !== kind || entry[ids[kind]] !== id || entry.version !== version) return [];
-  // detail() already filters candidates by *all* of their current sources.
   const candidateGoalIds = (entry.related ?? []).filter(r => r.kind === 'candidate').map(r => r.candidateGoalId);
   const items = [];
   for (const change of pending) {
     const { projectId, factId, claimIndex } = change;
-    if (actor.role === 'director' && !actor.projectIds.includes(projectId)) continue;
     if (!entry.claims?.[claimIndex]?.proofs.some(p => p.projectId === projectId && p.factId === factId)) continue;
     const annotationIds = (entry.annotations ?? []).filter(a => a.version === version && a.claimIndexes?.includes(claimIndex))
       .map(a => a.annotationId);

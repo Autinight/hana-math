@@ -310,12 +310,11 @@ function validateSeedStore(store, meta, projectId) {
   }
 }
 
-function strictReader(dataDir, allowedProjectIds) {
+function strictReader(dataDir) {
   const files = createContextStore(dataDir);
   const cache = new Map();
   async function project(id) {
-    requireEvidence(matches(id, PROJECT_ID_RE)
-      && (allowedProjectIds === null || (Array.isArray(allowedProjectIds) && allowedProjectIds.includes(id))));
+    requireEvidence(matches(id, PROJECT_ID_RE));
     if (!cache.has(id)) {
       const root = `context/projects/${id}/shared/fact_graph`;
       const meta = await files.readJson(`research/projects/${id}/project.json`);
@@ -368,9 +367,8 @@ function strictReader(dataDir, allowedProjectIds) {
  * Forward validity check: inspect `seedProvenance` for mounted closure seeds of `projectId`
  * (optionally narrowed to `targetFactIds`) against their upstream source projects' live `fact_graph/`.
  *
- * With requireProvenance, allowedProjectIds must include the project and every
- * visited source, or be explicitly null for the local user. Otherwise retain
- * legacy best-effort behavior. Never modifies local or upstream storage.
+ * With requireProvenance, follow and verify every mounted source in the chain.
+ * Otherwise retain legacy best-effort behavior. Never modify either project.
  */
 export async function evaluateUpstreamSeedProvenance(dataDir, projectId, targetFactIds = null, policy = null) {
   const result = {
@@ -393,7 +391,7 @@ export async function evaluateUpstreamSeedProvenance(dataDir, projectId, targetF
   if (policy?.requireProvenance === true) {
     try {
       requireEvidence(targetFactIds === null || (filterSet && [...filterSet].every(id => matches(id, FACT_ID_RE))));
-      strict = strictReader(dataDir, policy.allowedProjectIds);
+      strict = strictReader(dataDir);
       seedsStore = (await strict.project(projectId)).store;
       if (!seedsStore) return result;
     } catch {

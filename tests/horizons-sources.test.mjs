@@ -8,7 +8,7 @@ import { createHorizonSources } from '../packages/hana-math/horizons/sources.mjs
 const original = 'project-old', active = 'project-current', child = 'project-child', pending = 'project-staged';
 const factId = '1234567890abcdef', artifactId = 'pa-0123456789ab', reviewId = 'dr-abcdef012345';
 const contentHash = 'd'.repeat(64), memoryId = 'abcde12345678901';
-const director = (...projectIds) => ({ role: 'director', agentId: 'fixture', revision: 1, projectIds });
+const actor = { role: 'director', agentId: 'fixture', revision: 1 };
 const guard = async () => true;
 const shared = id => `context/projects/${id}/shared`;
 const facts = id => `${shared(id)}/fact_graph/facts`;
@@ -40,47 +40,44 @@ function pointer() {
     staging: [{ projectId: pending, workspaceGeneration: 3 }] };
 }
 
-test('locate preserves legacy and child identities across succession and rollback, scopes navigation and skips staging', async t => {
+test('locate preserves legacy and child identities across succession and rollback, keeps cross-project navigation and skips staging', async t => {
   const { project, write, locate, file, search } = await fixture(t);
-  const all = director(original, child, active, pending);
   await project(original);
   const before = await fs.readFile(file(meta(original)));
-  assert.deepEqual(await locate(all, original), { projectId: original, workspaceGeneration: 1, lifecycle: 'active', activeProjectId: original });
+  assert.deepEqual(await locate(actor, original), { projectId: original, workspaceGeneration: 1, lifecycle: 'active', activeProjectId: original });
   await project(child, { parentProjectId: original, depth: 1, archived: true });
   await project(active, { goalLineageId: original, workspaceGeneration: 2, supersedesProjectId: original });
   await project(pending, { goalLineageId: original });
   await write(`research/lineages/${original}.json`, pointer());
   const old = { projectId: original, workspaceGeneration: 1, lifecycle: 'superseded' };
-  assert.deepEqual(await locate(director(original), original), old);
-  assert.deepEqual(await locate(all, original), { ...old, activeProjectId: active });
+  assert.deepEqual(await locate(actor, original), { ...old, activeProjectId: active });
   assert.deepEqual(await locate({ role: 'user' }, active), { projectId: active, lifecycle: 'active', workspaceGeneration: 2, activeProjectId: active });
-  assert.deepEqual(await locate(director(child), child), { projectId: child, lifecycle: 'archived', workspaceGeneration: null });
   await write(`${facts(child)}/${factId}.md`, markdown(`Trace in ${original}`));
-  assert.deepEqual((await search(director(child), { query: 'Trace' }, guard)).items, []);
-  assert.equal((await search(all, { projectIds: [child], query: 'Trace' }, guard)).items[0].projectId, child);
-  assert.deepEqual(await locate(director(child, original), child), { projectId: child, lifecycle: 'archived', workspaceGeneration: 1, parentProjectId: original });
-  assert.deepEqual(await locate(all, child), { projectId: child, lifecycle: 'archived', workspaceGeneration: 1, parentProjectId: original, activeProjectId: active });
-  assert.equal(await locate(all, pending), null);
+  const filtered = await search(actor, { projectIds: [child], query: 'Trace' }, guard);
+  assert.equal(filtered.items[0].projectId, child);
+  assert.equal(filtered.items[0].summary, `Trace in ${original}`);
+  assert.deepEqual(await locate(actor, child), { projectId: child, lifecycle: 'archived', workspaceGeneration: 1, parentProjectId: original, activeProjectId: active });
+  assert.equal(await locate(actor, pending), null);
   await write(`${facts(pending)}/${factId}.md`, markdown('Hidden'));
-  assert.deepEqual((await search(all, { projectIds: [pending], query: 'Hidden' }, guard)).items, []);
+  assert.deepEqual((await search(actor, { projectIds: [pending], query: 'Hidden' }, guard)).items, []);
   await project(pending, { lifecycle: 'staging' });
-  assert.equal(await locate(all, pending), null);
+  assert.equal(await locate(actor, pending), null);
   await write(`research/lineages/${original}.json`, { ...pointer(), activeProjectId: original, activeWorkspaceGeneration: 1,
     generations: [{ projectId: original, workspaceGeneration: 1, status: 'active' }, { projectId: active, workspaceGeneration: 2, status: 'rolled_back' }] });
-  assert.deepEqual(await locate(all, active), { projectId: active, lifecycle: 'archived', workspaceGeneration: 2, activeProjectId: original });
-  assert.equal((await locate(all, child)).activeProjectId, original);
+  assert.deepEqual(await locate(actor, active), { projectId: active, lifecycle: 'archived', workspaceGeneration: 2, activeProjectId: original });
+  assert.equal((await locate(actor, child)).activeProjectId, original);
   assert.deepEqual(await fs.readFile(file(meta(original))), before);
 });
 
-test('search returns scoped, paginated statement leads, pinned versions, reviews and shared claims only', async t => {
+test('search returns filtered, paginated statement leads, pinned versions, reviews and shared claims only', async t => {
   const { project, write, file, search } = await fixture(t);
-  const actor = director(original, active);
+  const projectIds = [original, active];
   await project(original);
   await project(active);
   await project(child);
   await write(`${facts(original)}/${factId}.md`, markdown('Trace\nEstimate'));
   await write(`${facts(active)}/${factId}.md`, markdown('Trace in a different project'));
-  await write(`${facts(child)}/${factId}.md`, markdown('Trace SECRET outside grant'));
+  await write(`${facts(child)}/${factId}.md`, markdown('Trace outside filter'));
   const pruned = `${shared(original)}/fact_graph/_pruned/${memoryId}.md`;
   await write(pruned, markdown('Trace old method', memoryId));
   await write(`${shared(original)}/fact_graph/_revoked/${factId}.md`, markdown('Trace SECRET'));
@@ -95,12 +92,12 @@ test('search returns scoped, paginated statement leads, pinned versions, reviews
   await write(`${shared(original)}/global_memory/private.jsonl`, { ...memory, claim: 'Trace SECRET' });
   await write(`context/projects/${original}/main/local_memory/notes.jsonl`, { ...memory, claim: 'Trace SECRET' });
   const before = await fs.readdir(file(''), { recursive: true });
-  const page = await search(actor, { query: ' TRace ', limit: 3 }, guard);
+  const page = await search(actor, { query: ' TRace ', limit: 3, projectIds }, guard);
   assert.equal(page.partial, false);
   assert.equal(page.total, 6);
   assert.equal(page.hasMore, true);
   assert.equal(page.nextOffset, 3);
-  const rest = await search(actor, { query: 'trace', offset: page.nextOffset }, guard);
+  const rest = await search(actor, { query: 'trace', offset: page.nextOffset, projectIds }, guard);
   assert.equal(rest.hasMore, false);
   assert.equal(rest.nextOffset, null);
   const items = [...page.items, ...rest.items];
@@ -122,32 +119,31 @@ test('search returns scoped, paginated statement leads, pinned versions, reviews
   assert.equal(await fs.readFile(file(pruned), 'utf8'), markdown('Trace old method', memoryId));
 });
 
-test('scope is validated before I/O, user/Main cannot search, final guard failures suppress all results', async t => {
+test('project IDs are validated before I/O, user/Main cannot search, final guard failures suppress all results', async t => {
   const { project, write, search, locate } = await fixture(t);
-  const actor = director(original);
   await project(original);
   await write(`${facts(original)}/${factId}.md`, markdown('Trace'));
   const query = 'Trace';
   for (const role of ['user', 'main', 'worker']) {
     await assert.rejects(search({ ...actor, role }, { query }, guard), { code: 'HORIZONS_DENIED' });
   }
-  await assert.rejects(locate(actor, child), { code: 'HORIZONS_SOURCE_DENIED' });
+  assert.equal(await locate(actor, child), null);
+  await assert.rejects(locate({ ...actor, role: 'main' }, original), { code: 'HORIZONS_DENIED' });
+  await assert.rejects(locate(actor, '../other'), { code: 'HORIZONS_INVALID_INPUT' });
   await assert.rejects(locate({ role: 'user' }, '../other'), { code: 'HORIZONS_INVALID_INPUT' });
   let calls = 0;
-  await assert.rejects(search(actor, { query, projectIds: [original, child] }, () => ++calls), { code: 'HORIZONS_SOURCE_DENIED' });
-  assert.equal(calls, 0);
   for (const bad of [{ query: ' ' }, { query: 'x'.repeat(257) }, { query, projectIds: ['../other'] },
-    { query, projectIds: Array(9).fill(original) }, { query, offset: -1 }, { query, limit: 101 }, { query, limit: 1.5 }]) {
-    await assert.rejects(search(actor, bad, guard), { code: 'HORIZONS_INVALID_INPUT' });
+    { query, projectIds: [null] }, { query, offset: -1 }, { query, limit: 101 }, { query, limit: 1.5 }]) {
+    await assert.rejects(search(actor, bad, () => ++calls), { code: 'HORIZONS_INVALID_INPUT' });
   }
-  await assert.rejects(search(actor, { query }, async () => ++calls === 1), { code: 'HORIZONS_ACCESS_DENIED' });
+  assert.equal(calls, 0);
+  await assert.rejects(search(actor, { query, projectIds: [original] }, async () => ++calls === 1), { code: 'HORIZONS_ACCESS_DENIED' });
   assert.equal(calls, 2);
   await assert.rejects(search(actor, { query }, () => { throw new Error('SECRET'); }), { code: 'HORIZONS_ACCESS_DENIED' });
 });
 
 test('unsafe paths, malformed records and vanished reviews produce no leaking or false total', async t => {
   const { project, file, root, write, search, locate } = await fixture(t);
-  const actor = director(original, child, active);
   await project(original);
   await project(child);
   await project(active);
@@ -176,23 +172,58 @@ test('unsafe paths, malformed records and vanished reviews produce no leaking or
   assert.equal(await createHorizonSources({ dataDir: linked }).locate(actor, original), null);
 });
 
-test('project and directory caps report partial coverage; oversized inputs do not swallow healthy leads', async t => {
-  const { project, write, search } = await fixture(t);
+test('unfiltered searches discover the ninth and newly created projects, without a saved list', async t => {
+  const { project, write, search, file } = await fixture(t);
   const ids = Array.from({ length: 9 }, (_, i) => `project-fixture-${i}`);
+  const find = (offset = 0) => search(actor, { query: 'trace', offset, limit: 1 }, guard);
+  assert.equal((await find()).total, 0);
   for (const id of ids) await project(id);
-  const actor = director(...ids);
-  await write(`${facts(ids[8])}/${factId}.md`, markdown('Trace narrow'));
-  const scoped = await search(actor, { query: 'trace' }, guard);
-  assert.equal(scoped.partial, true);
-  assert.equal(scoped.unreadable, false);
-  assert.deepEqual(scoped.items, []);
-  for (let i = 0; i < 129; i++) await write(`${facts(ids[8])}/ignored-${i}`, '');
-  const selected = await search(actor, { query: factId, projectIds: [ids[8]] }, guard);
+  await write(`${facts(ids[8])}/${factId}.md`, markdown('Trace ninth'));
+  const first = await find();
+  assert.equal(first.partial, false);
+  assert.equal(first.total, 1);
+  assert.equal(first.items[0].projectId, ids[8]);
+  assert.deepEqual((await search(actor, { query: 'Trace', projectIds: ids }, guard)).items, first.items);
+  await project(original);
+  await write(`${facts(original)}/${factId}.md`, markdown('Trace new'));
+  const page = await find();
+  assert.equal(page.total, 2);
+  assert.equal(page.nextOffset, 1);
+  assert.equal((await find(page.nextOffset)).items[0].projectId, original);
+  assert.deepEqual((await fs.readdir(file(''))).sort(), ['context', 'research']);
+});
+
+test('discovery rejects unsafe project paths, mismatched projects and invalid parents', async t => {
+  const { project, write, file, locate, search } = await fixture(t);
+  await project(original, { projectId: active });
+  await project(child, { parentProjectId: '../other', depth: 1 });
+  await project(pending, { depth: 1 });
+  await project('not-a-project', { projectId: active });
+  await fs.symlink(file('research/projects/not-a-project'), file(`research/projects/${active}`), 'dir');
+  for (const id of [original, child, pending, active, 'not-a-project']) {
+    await write(`${facts(id)}/${factId}.md`, markdown('Trace SECRET'));
+  }
+  assert.equal(await locate(actor, child), null);
+  assert.equal(await locate(actor, pending), null);
+  const page = await search(actor, { query: 'trace' }, guard);
+  assert.deepEqual(page.items, []);
+  assert.equal(page.unreadable, true);
+  assert.equal(page.partial, true);
+  assert.equal(Object.hasOwn(page, 'total'), false);
+});
+
+test('directory caps report partial coverage; oversized inputs do not swallow healthy leads', async t => {
+  const { project, write, search } = await fixture(t);
+  await project(original);
+  await project(child);
+  await write(`${facts(child)}/${factId}.md`, markdown('Trace narrow'));
+  for (let i = 0; i < 129; i++) await write(`${facts(child)}/ignored-${i}`, '');
+  const selected = await search(actor, { query: factId, projectIds: [child] }, guard);
   assert.equal(selected.partial, true);
   assert.equal(selected.items[0].factId, factId);
-  await write(`${facts(ids[0])}/${memoryId}.md`, 'x'.repeat(2 * 1024 * 1024 + 1));
-  await write(`${facts(ids[0])}/${factId}.md`, markdown('x'.repeat(500) + 'Trace estimate'));
-  const result = await search(actor, { query: 'trace', projectIds: [ids[0]] }, guard);
+  await write(`${facts(original)}/${memoryId}.md`, 'x'.repeat(2 * 1024 * 1024 + 1));
+  await write(`${facts(original)}/${factId}.md`, markdown('x'.repeat(500) + 'Trace estimate'));
+  const result = await search(actor, { query: 'trace', projectIds: [original] }, guard);
   assert.equal(result.unreadable, true);
   assert.match(result.items[0].summary, /Trace estimate/);
   assert.ok(result.items[0].summary.length <= 240);

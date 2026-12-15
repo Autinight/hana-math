@@ -8,7 +8,7 @@ import { createHorizonReviews } from '../packages/hana-math/horizons/reviews.mjs
 const projectId = 'project-old', other = 'project-other';
 const reviewId = 'dr-0123456789ab', second = 'dr-0123456789ac';
 const ref = { projectId, reviewId };
-const director = { role: 'director', agentId: 'director', projectIds: [projectId] };
+const director = { role: 'director', agentId: 'director', revision: 1 };
 const main = { role: 'main', agentId: 'main', projectId };
 const guard = async () => true;
 const rejects = (promise, code) => assert.rejects(promise, { code: `HORIZONS_${code}` });
@@ -116,17 +116,16 @@ test('Main reads only its raw project snapshots, independent of Director decisio
   assert.equal(await fs.readFile(file, 'utf8'), '{broken');
 });
 
-test('roles, scoped grants, dr-* IDs and decision payloads are checked before source access', async t => {
+test('roles, project and dr-* IDs and decision payloads are checked before source access', async t => {
   const { list, read, decide, reconcile, calls, dataDir } = await fixture(t);
   const input = skip(`hc-${'0'.repeat(64)}`);
   await rejects(list({ role: 'user', agentId: 'user' }, ref, guard), 'DENIED');
-  await rejects(read({ ...director, projectIds: projectId }, ref, guard), 'DENIED');
+  await rejects(read({ ...director, agentId: '  ' }, ref, guard), 'DENIED');
   await rejects(read({ ...main, projectIds: [other] }, { ...ref, projectId: other }, guard), 'SOURCE_DENIED');
-  await rejects(list(director, { projectId: other }, guard), 'SOURCE_DENIED');
+  await rejects(list(director, { projectId: '../other' }, guard), 'INVALID_INPUT');
   await rejects(decide(main, input, guard), 'DENIED');
-  await rejects(decide({ ...director, projectIds: [] }, input, guard), 'SOURCE_DENIED');
+  await rejects(decide(director, { ...input, projectId: '' }, guard), 'INVALID_INPUT');
   await rejects(read(director, { ...ref, reviewId: 'rev-0123456789ab' }, guard), 'INVALID_INPUT');
-  await rejects(reconcile([projectId, '../other'], guard), 'INVALID_INPUT');
   for (const page of [{ offset: -1 }, { limit: 101 }, { limit: 0 }, { offset: 1.5 }]) {
     await rejects(list(main, { projectId, ...page }, guard), 'INVALID_INPUT');
   }
@@ -134,7 +133,7 @@ test('roles, scoped grants, dr-* IDs and decision payloads are checked before so
     { contributionId: '__proto__' }, { reason: '  ' }, { decision: 'recorded', inspirationId: 'not-an-id' }]) {
     await rejects(decide(director, { ...input, ...patch }, guard), 'INVALID_INPUT');
   }
-  await rejects(reconcile([projectId], () => false), 'DENIED');
+  await rejects(reconcile(() => false), 'DENIED');
   await rejects(read(main, ref, () => false), 'DENIED');
   assert.deepEqual(calls, []);
   await rejects(decide(director, input, guard), 'INVALID_INPUT');
@@ -147,7 +146,7 @@ test('concurrent instances serialize independent decisions with list and reconci
   const first = record(contributions[1].contributionId), next = skip(contributions[2].contributionId);
   const [receipt, retry, another, same] = await Promise.all([
     decide(director, first, guard), reopen().decide(director, first, guard), reopen().decide(director, next, guard),
-    decide(director, { ...first, idempotencyKey: 'alias' }, guard), list(director, { projectId }, guard), reconcile([projectId], guard),
+    decide(director, { ...first, idempotencyKey: 'alias' }, guard), list(director, { projectId }, guard), reconcile(guard),
   ]);
   assert.deepEqual(receipt, retry);
   assert.deepEqual(same, receipt);
@@ -155,7 +154,7 @@ test('concurrent instances serialize independent decisions with list and reconci
   assert.equal(another.decision, 'skipped');
   await rejects(decide(director, { ...next, idempotencyKey: first.idempotencyKey }, guard), 'IDEMPOTENCY_CONFLICT');
   await rejects(decide(director, { ...skip(first.contributionId), idempotencyKey: 'overwrite' }, guard), 'CONTRIBUTION_CONFLICT');
-  await rejects(reopen().decide({ ...director, projectIds: [] }, first, guard), 'SOURCE_DENIED');
+  await rejects(reopen().decide(main, first, guard), 'DENIED');
   await rejects(reopen().decide(director, first, () => false), 'DENIED');
   rows[0].broken = true;
   assert.deepEqual(await reopen().decide(director, first, guard), receipt);
@@ -164,11 +163,30 @@ test('concurrent instances serialize independent decisions with list and reconci
   assert.deepEqual(current.contributions.map(p => p.decision), ['pending', 'recorded', 'skipped', 'pending', 'pending']);
 });
 
-test('restarts recover exported and omitted reviews, retain unreadable known IDs and never probe revoked projects', async t => {
-  const { calls, rows, reconcile, reopen, file, service } = await fixture(t);
+test('startup only checks ledger projects; new projects enter on demand and old missing reviews recover once', async t => {
+  const { calls, rows, reconcile, reopen, file } = await fixture(t);
+  const empty = { readable: 0, retained: [], unavailableProjectIds: [] };
+  assert.deepEqual(await reconcile(guard), empty);
+  assert.deepEqual(calls, []);
+  await assert.rejects(fs.stat(file), { code: 'ENOENT' });
+  await reopen().read(director, ref, guard);
+  rows[0].omitted = rows[0].broken = true;
   rows.push(source({ projectId: other }));
-  assert.deepEqual(await reconcile([other, projectId, projectId], guard), { readable: 2, retained: [], unavailableProjectIds: [] });
-  assert.deepEqual(calls, [{ list: { projectId: other } }, { list: { projectId } }]);
+  calls.length = 0;
+  const retained = [{ ...ref, status: 'needs_review' }];
+  assert.deepEqual(await reopen().reconcile(guard), { ...empty, retained });
+  assert.deepEqual(calls, [{ list: { projectId } }, { get: ref }]);
+  assert.deepEqual((await reopen().list(director, { projectId: other }, guard)).items.map(r => r.reviewId), [reviewId]);
+  assert.deepEqual(await reopen().reconcile(guard), { ...empty, retained, readable: 1 });
+  rows[0].broken = false;
+  rows.push(source({ projectId: other }));
+  assert.deepEqual(await reopen().reconcile(guard), { ...empty, readable: 2 });
+  assert.deepEqual((await reopen().list(director, { projectId }, guard)).retained, []);
+});
+
+test('restarts recover exported and omitted reviews and retain unreadable known IDs with decisions', async t => {
+  const { calls, rows, reopen, file, service } = await fixture(t);
+  assert.equal((await reopen().list(director, { projectId }, guard)).total, 1);
   rows[0].omitted = true;
   rows.push(source({ reviewId: second, createdAt: '2026-11-11T14:00:00.000Z' }));
   calls.length = 0;
@@ -182,7 +200,7 @@ test('restarts recover exported and omitted reviews, retain unreadable known IDs
   rows[0].broken = true;
   calls.length = 0;
   const retained = [{ ...ref, status: 'needs_review' }];
-  assert.deepEqual(await reopen().reconcile([projectId], guard), { readable: 1, retained, unavailableProjectIds: [] });
+  assert.deepEqual(await reopen().reconcile(guard), { readable: 1, retained, unavailableProjectIds: [] });
   assert.deepEqual(calls, [{ list: { projectId } }, { get: ref }]);
   assert.match(await fs.readFile(file, 'utf8'), /needs_review/);
   const partial = await reopen().list(director, { projectId }, guard);
@@ -191,34 +209,33 @@ test('restarts recover exported and omitted reviews, retain unreadable known IDs
   assert.equal(partial.items[0].reviewId, second);
   await rejects(reopen().read(director, ref, guard), 'UNAVAILABLE');
   service.listDiscoveryReviews = async () => { throw new Error('private'); };
-  assert.deepEqual(await reopen().reconcile([projectId], guard), { readable: 1, retained, unavailableProjectIds: [projectId] });
+  assert.deepEqual(await reopen().reconcile(guard), { readable: 1, retained, unavailableProjectIds: [projectId] });
   rows[0].broken = false;
   const recovered = await reopen().list(director, { projectId }, guard);
   assert.deepEqual(recovered.retained, []);
   assert.equal(recovered.unavailable, true);
   assert.equal(recovered.items[1].contributions[0].decision, 'skipped');
-  calls.length = 0;
-  await reopen().reconcile([], guard);
-  assert.deepEqual(calls, []);
 });
 
-test('only observed IDs are retained; bad rows and project outages do not stop the next granted source', async t => {
+test('only observed IDs are retained; bad rows and project outages do not stop the next known source', async t => {
   const { file, dataDir, read, reconcile, rows, service, reopen } = await fixture(t);
   await rejects(read(director, { ...ref, reviewId: second }, guard), 'UNAVAILABLE');
   assert.deepEqual(await fs.readdir(dataDir), []);
   rows[0].strengthenedResults = [{ oldFactId: old }];
   rows.push(source({ projectId: other }));
   const retained = [{ ...ref, status: 'needs_review' }];
-  assert.deepEqual(await reconcile([projectId, other], guard), { readable: 1, retained, unavailableProjectIds: [] });
+  assert.deepEqual((await reopen().list(director, { projectId }, guard)).retained, retained);
+  await read(director, { ...ref, projectId: other }, guard);
+  assert.deepEqual(await reconcile(guard), { readable: 1, retained, unavailableProjectIds: [] });
   const list = service.listDiscoveryReviews;
   service.listDiscoveryReviews = input => {
     if (input.projectId === projectId) throw new Error('offline');
     return list(input);
   };
-  assert.deepEqual(await reopen().reconcile([projectId, other], guard), { readable: 1, retained, unavailableProjectIds: [projectId] });
+  assert.deepEqual(await reopen().reconcile(guard), { readable: 1, retained, unavailableProjectIds: [projectId] });
   const tampered = (await fs.readFile(file, 'utf8')).replace('needs_review', 'readable');
   await fs.writeFile(file, tampered);
-  await rejects(reopen().reconcile([projectId], guard), 'CORRUPT');
+  await rejects(reopen().reconcile(guard), 'CORRUPT');
   assert.equal(await fs.readFile(file, 'utf8'), tampered);
 });
 

@@ -6,7 +6,6 @@ const locks = new Map();
 const project = id => typeof id === 'string' && /^project-[a-z0-9][a-z0-9-]{0,59}$/.test(id);
 const discovery = id => typeof id === 'string' && /^dr-[a-f0-9]{12}$/.test(id);
 const fact = id => typeof id === 'string' && /^[a-f0-9]{16}$/.test(id);
-const projects = ids => Array.isArray(ids) && Array.from(ids).every(project);
 const object = value => value !== null && typeof value === 'object' && !Array.isArray(value);
 function fail(code) {
   throw Object.assign(new Error(`HORIZONS_${code}`), { code: `HORIZONS_${code}` });
@@ -15,10 +14,7 @@ function requireInput(ok) { if (!ok) fail('INVALID_INPUT'); }
 function authorize(actor, projectId, write = false) {
   requireInput(project(projectId));
   if (typeof actor?.agentId !== 'string' || !actor.agentId.trim()) fail('DENIED');
-  if (actor.role === 'director' && projects(actor.projectIds)) {
-    if (!actor.projectIds.includes(projectId)) fail('SOURCE_DENIED');
-    return true;
-  }
+  if (actor.role === 'director') return true;
   if (actor.role !== 'main' || write) fail('DENIED');
   if (actor.projectId !== projectId) fail('SOURCE_DENIED');
   return false;
@@ -163,12 +159,10 @@ export function createHorizonReviews({ dataDir, proofRefinement }) {
     return { rows: [...rows.values()], retained, unavailable };
   }
 
-  async function reconcile(projectIds, guard) {
-    requireInput(projects(projectIds));
-    const granted = new Set(projectIds);
+  async function reconcile(guard) {
     return transact(file, guard, async state => {
       const summary = { readable: 0, retained: [], unavailableProjectIds: [] };
-      for (const projectId of granted) {
+      for (const projectId of Object.keys(state.projects).filter(project)) {
         const { rows, retained, unavailable } = await scan(projectId, guard, state);
         summary.readable += rows.length;
         summary.retained.push(...retained);

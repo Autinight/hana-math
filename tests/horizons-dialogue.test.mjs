@@ -21,7 +21,7 @@ async function setup(t, { bind = true } = {}) {
   sdk.storage = { agent: () => bucket };
   sdk.tasks.list = async options => { assert.deepEqual(options, { scope: 'own' }); return structuredClone([...f.tasks.values()]); };
   const access = createHorizonAccess(sdk), archive = createHorizonArchive({ dataDir });
-  if (bind) await access.bind({ agentId: director, projectIds: [p.projectId], expectedRevision: 0 });
+  if (bind) await access.bind({ agentId: director, expectedRevision: 0 });
   const reopen = () => createHorizonDialogue({ sdk, projects: f.service, archive: createHorizonArchive({ dataDir }), access });
   const dialogue = reopen();
   function execute(input, context = origin, service = dialogue) {
@@ -100,7 +100,7 @@ test('only Main can nominate without Director or search explicitly shared summar
   assert.equal((await ordinary.execute(nominate)).isError, true);
   assert.equal((await main.execute({ ...nominate, context: origin })).isError, true);
   assert.equal((await main.execute({ ...nominate, projectId: 'project-other' })).isError, true);
-  const author = { role: 'director', agentId: director, projectIds: [p.projectId, 'project-other'] };
+  const author = { role: 'director', agentId: director, revision: 1 };
   for (const [key, shared, originProjectId] of [['public', true, p.projectId], ['private', false, p.projectId], ['foreign', true, 'project-other']]) {
     await archive.write(author, { action: 'create', kind: 'inspiration', originProjectId, body: `density ${key}`, shared, source: 'hidden source', idempotencyKey: key });
   }
@@ -171,7 +171,7 @@ test('discussion, a follow-up and an instruction keep distinct replies and the s
     const message = f.calls.sends.at(-1);
     assert.equal(message.sessionId, mainSessionId);
     assert.ok(message.text.includes(`${director} (not the user)`));
-    assert.ok(message.text.includes(mode === 'discussion' ? 'Discuss only' : 'Keep all approval and verification requirements'));
+    assert.ok(message.text.includes(mode === 'discussion' ? 'Discuss only' : 'Treat this instruction as you would the same instruction from the user.'));
     assert.ok(message.text.endsWith(body));
     await reply(requestId, answer);
     sent.push(requestId);
@@ -186,20 +186,26 @@ test('discussion, a follow-up and an instruction keep distinct replies and the s
   assert.equal((await f.service.goal('status', { projectId: p.projectId }, origin)).state, 'paused');
 });
 
-test('wrong Main, task swap, project outside grant and revoked generation cannot send or receive', async t => {
+test('one binding reaches a new project and each request stays with its own Main', async t => {
   const { f, p, access, ask, check, reply } = await setup(t);
   const other = await f.create({ problem: 'Other' });
   const sent = f.calls.sends.length;
-  await assert.rejects(ask({ projectId: other.projectId }), denied);
-  assert.equal(f.calls.sends.length, sent);
+  const second = await ask({ projectId: other.projectId, idempotencyKey: 'other-project' });
+  assert.equal(second.status, 'accepted');
+  assert.equal(f.calls.sends.length, sent + 1);
+  assert.equal(f.calls.sends.at(-1).sessionId, other.status.main.sessionId);
+  await assert.rejects(reply(second.requestId, 'wrong Main', p.context), denied);
+  await reply(second.requestId, 'other answer', other.context);
+  assert.equal((await check(second.requestId)).reply, 'other answer');
   const { requestId, taskId } = await ask({ mode: 'instruction' });
+  assert.equal(f.calls.sends.at(-1).sessionId, p.status.main.sessionId);
   assert.match(f.calls.sends.at(-1).text, /instruction/);
   await assert.rejects(reply(requestId, 'cross-project', other.context), denied);
   const task = f.tasks.get(taskId);
   task.parentSessionId = 'wrong-chat';
   await assert.rejects(reply(requestId, 'wrong session'), denied);
   task.parentSessionId = 'creator-stable';
-  await access.bind({ agentId: director, projectIds: [p.projectId], expectedRevision: 1 });
+  await access.bind({ agentId: director, expectedRevision: 1 });
   await assert.rejects(reply(requestId, 'after change'), denied);
   await assert.rejects(check(requestId), denied);
   assert.equal(task.result, undefined);

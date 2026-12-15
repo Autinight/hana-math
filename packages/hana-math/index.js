@@ -126,7 +126,7 @@ export default defineApp(async sdk => {
       await boot.own(async () => { await papers.dispose(); await paperSessions.dispose(); });
       enableGoalAlarms();
       // One recovery pass after readiness; neither a scheduler nor a project startup dependency.
-      setImmediate(() => void access.reconcileReviews(reviews, () => boot.readReadiness().ready).catch(() => {}));
+      setImmediate(() => void reviews.reconcile(() => boot.readReadiness().ready).catch(() => {}));
       // Do not automatically resume a previous research Goal on App load.
       // This instance can accept newly authorized work once its handlers exist.
     });

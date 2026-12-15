@@ -223,7 +223,7 @@ test('important changes page independently and reread the same page and position
   assert.equal(state.alertTotal, 0);
 });
 
-test('alert controls reflect page boundaries; correction and pending notices only navigate to records', t => {
+test('alert controls reflect page boundaries; correction and evidence changes only navigate to records', t => {
   const previous = globalThis.document;
   t.after(() => { globalThis.document = previous; });
   globalThis.document = { createElement(tag) {
@@ -231,8 +231,8 @@ test('alert controls reflect page boundaries; correction and pending notices onl
   } };
   const rows = [
     { kind: 'nomination', id: 'n1', version: 1, cause: 'nomination_corrected' },
-    { kind: 'candidate', id: 'c1', version: 2, cause: 'pending_create' },
-    { kind: 'candidate', id: 'c2', version: 3, cause: 'pending_start' },
+    { kind: 'inspiration', id: 'i1', version: 2, cause: 'revoked' },
+    { kind: 'aspiration', id: 'a1', version: 3, cause: 'missing' },
   ];
   const turns = [], opened = [];
   const draw = (items, offset, total) => renderAlerts(items, offset, total, row => opened.push(row), delta => turns.push(delta)).children;
@@ -248,10 +248,10 @@ test('alert controls reflect page boundaries; correction and pending notices onl
   last.children[1].onclick();
   assert.deepEqual(turns, [1, -1]);
   assert.deepEqual(buttons.map(button => button.children[1].textContent),
-    ['提名有更正', '建项待确认 · 请在设置中核对', '启动待确认 · 请在设置中核对']);
+    ['提名有更正', '已撤销', '依赖缺失']);
   for (const button of buttons) button.onclick();
   assert.deepEqual(opened, [{ kind: 'nomination', nominationId: 'n1' },
-    { kind: 'candidate', candidateGoalId: 'c1' }, { kind: 'candidate', candidateGoalId: 'c2' }]);
+    { kind: 'inspiration', inspirationId: 'i1' }, { kind: 'aspiration', aspirationId: 'a1' }]);
   const [, empty, notice] = draw([], 30, 29);
   assert.equal(empty.children[1].disabled, false);
   assert.equal(empty.children[2].disabled, true);

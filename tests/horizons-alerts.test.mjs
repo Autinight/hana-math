@@ -9,7 +9,7 @@ import { checkEvidence } from '../packages/hana-math/horizons/evidence.mjs';
 
 const user = { role: 'user' };
 const projectId = 'project-one', other = 'project-two';
-const director = { role: 'director', agentId: 'private-director', revision: 4, projectIds: [projectId, other] };
+const director = { role: 'director', agentId: 'private-director', revision: 4 };
 const direct = { projectId, factId: '1'.repeat(16) }, dependency = 'e'.repeat(16);
 const pinned = { projectId, factId: '2'.repeat(16), artifactId: 'pa-0123456789ab', contentHash: 'c'.repeat(64) };
 const alt = { projectId: other, factId: direct.factId };
@@ -47,7 +47,7 @@ async function fixture(t) {
   const service = { factEvidence: lookup, get: ref => ({ artifact: lookup(ref) }) };
   async function inspect(id, actor = user) {
     const raw = await archive.read(actor, { action: 'get', ...id }), dependencies = [];
-    const entry = await checkEvidence(service, raw, actor, (index, proof, closureFactIds) => {
+    const entry = await checkEvidence(service, raw, (index, proof, closureFactIds) => {
       dependencies.push({ index, proof, closureFactIds });
     });
     return { entry, dependencies };
@@ -132,7 +132,7 @@ test('alternative full proofs and a complete conjunction prevent false alarms un
   await observe(id);
   await alerts.revoked({ projectId, revokedFactIds: [extra.factId] });
   assert.deepEqual(await alerts.list(user), empty);
-  const offline = await checkEvidence({}, await archive.read(director, { action: 'get', ...id }), director);
+  const offline = await checkEvidence({}, await archive.read(director, { action: 'get', ...id }));
   assert.ok(offline.claims.every(c => c.proofs.every(p => p.validity === 'source_unavailable')));
   await alerts.observe(director, offline, []);
   assert.deepEqual(await alerts.list(user), empty);
@@ -148,7 +148,7 @@ test('alternative full proofs and a complete conjunction prevent false alarms un
   ]);
 });
 
-test('unavailability stays with the observing principal and grant, independent of the other reader’s recheck', async t => {
+test('unavailability stays with the observing reader and binding, independent of the other reader’s recheck', async t => {
   const { create, observe, set, alerts, snapshot } = await fixture(t);
   const id = await create([claim('private-P', direct)]);
   set(direct, 'private-P');
@@ -159,7 +159,7 @@ test('unavailability stays with the observing principal and grant, independent o
   set(direct, 'private-P');
   await observe(id);
   assert.equal((await alerts.list(director)).items[0].cause, 'upstream_unavailable');
-  for (const actor of [user, { ...director, revision: 5 }, { ...director, agentId: 'next' }, { ...director, projectIds: [projectId] }]) {
+  for (const actor of [user, { ...director, revision: 5 }, { ...director, agentId: 'next' }]) {
     assert.deepEqual(await alerts.list(actor), empty);
   }
   set(direct, 'private-P', { status: 'source_unavailable' });
@@ -171,7 +171,7 @@ test('unavailability stays with the observing principal and grant, independent o
   assert.doesNotMatch(await snapshot(), /private|project-two/);
 });
 
-test('list reauthorizes versions and live relationships before pagination; stale details cannot roll back the index', async t => {
+test('list checks versions and live relationships before pagination; stale details cannot roll back the index', async t => {
   const { create, write, observe, inspect, set, alerts } = await fixture(t);
   const claims = [claim('P', direct), claim('Q')];
   const id = await create(claims), hidden = await create([claim('P', alt)]);
@@ -189,21 +189,22 @@ test('list reauthorizes versions and live relationships before pagination; stale
   const note = await annotate([0]);
   await annotate([1]);
   await annotate([]);
-  const limited = { ...director, projectIds: [projectId] };
-  const { items, total } = await alerts.list(limited, { limit: 1 });
-  assert.equal(total, 1);
-  assert.deepEqual(items[0].candidateGoalIds, [visible.candidateGoalId]);
-  assert.deepEqual(items[0].annotationIds, [note.annotationId]);
-  assert.doesNotMatch(JSON.stringify(items), /private|project-two/);
-  const second = await alerts.list(user, { offset: 1, limit: 1 });
+  const first = await alerts.list(director, { limit: 1 });
+  assert.equal(first.total, 2);
+  assert.equal(first.items[0].projectId, other);
+  assert.deepEqual(first.items[0].candidateGoalIds, [restricted.candidateGoalId]);
+  const second = await alerts.list(director, { offset: 1, limit: 1 });
+  assert.deepEqual(second, await alerts.list(user, { offset: 1, limit: 1 }));
+  assert.deepEqual(second.items[0].annotationIds, [note.annotationId]);
+  assert.doesNotMatch(JSON.stringify(second.items), /private|project-two/);
   assert.equal(second.total, 2);
   assert.deepEqual(second.items[0].candidateGoalIds, [visible.candidateGoalId, restricted.candidateGoalId]);
   await write({ action: 'revise', ...id, expectedVersion: 1, body: 'P Q', reason: 'revision', claims });
-  assert.deepEqual(await alerts.list(limited), empty);
+  assert.deepEqual((await alerts.list(director)).items, first.items);
   await observe(id);
   await alerts.revoked({ projectId, revokedFactIds: [direct.factId] });
   await alerts.observe(user, stale.entry, stale.dependencies);
-  const latest = await alerts.list(limited);
+  const latest = await alerts.list(director);
   assert.equal(latest.items[0].version, 2);
   assert.equal(latest.items[0].annotationIds, undefined);
 });

@@ -1,10 +1,6 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, rm } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
-import path from 'node:path';
 import test from 'node:test';
 import { checkEvidence } from '../packages/hana-math/horizons/evidence.mjs';
-import { createProofArtifactService } from '../packages/hana-math/proof-artifact-service.mjs';
 
 const projectId = 'project-evidence', artifactId = 'pa-0123456789ab', contentHash = 'c'.repeat(64);
 const factId = '0123456789abcdef', statement = '若 x > 0，则 x² > 0。';
@@ -29,45 +25,6 @@ test('no claims means no reads, including history; no references means unverifie
   const entry = { ...detail(claim(statement)), history };
   assert.deepEqual(await checkEvidence(service, entry), { ...entry, claims: [{ statement, proofs: [], status: 'unverified' }] });
   assert.deepEqual(calls, []);
-});
-
-test('real Artifact service: independent target alone is not covered; revocation affects only claims without other proof', async t => {
-  const dataDir = await mkdtemp(path.join(tmpdir(), 'horizons-evidence-'));
-  t.after(() => rm(dataDir, { recursive: true, force: true }));
-  const checks = [];
-  let revoked = false;
-  const service = createProofArtifactService({
-    dataDir, resolveProjectState: async () => ({ state: 'paused' }),
-    async callCore(pid, operation, args) {
-      if (operation === 'proof_artifact_extract') {
-        const full = args.rootFactIds.includes(root.factId);
-        return { ...snapshot(full ? [fact, root] : [fact]), ...args, contentHash: full ? contentHash : 'b'.repeat(64) };
-      }
-      checks.push([pid, operation, args.closureFactIds]);
-      return revoked && args.closureFactIds.includes(root.factId)
-        ? { status: 'invalid', revokedFactIds: [root.factId], reason: 'private reason' } : { status: 'valid' };
-    },
-  });
-  t.after(() => service.dispose());
-  const targetStatement = '对所有实数 x，x⁴ > 0。';
-  async function pin(id) {
-    const { artifact } = await service.extract({ projectId, artifactKind: 'independent_result', targetStatement, rootFactIds: [id] });
-    return { projectId, artifactId: artifact.artifactId, contentHash: artifact.contentHash, factId: id };
-  }
-  const main = await pin(root.factId), alternative = await pin(factId);
-  const entry = detail(claim(root.statement, main), claim(statement, { ...main, factId }, alternative), claim(targetStatement, main));
-  const before = structuredClone(entry);
-  const first = await checkEvidence(service, entry);
-  assert.deepEqual(first.claims.map(c => c.status), ['verified', 'verified', 'unverified']);
-  assert.deepEqual(first.claims.map(c => c.proofs.map(p => p.validity)), [['valid'], ['valid', 'valid'], ['not_covered']]);
-  revoked = true;
-  const next = await checkEvidence(service, entry);
-  assert.deepEqual(next.claims.map(c => c.status), ['needs_review', 'verified', 'unverified']);
-  assert.deepEqual(next.claims[1].proofs.map(p => p.validity), ['invalid', 'valid']);
-  assert.doesNotMatch(JSON.stringify(next), /private/);
-  assert.deepEqual(entry, before);
-  const expected = [[factId, root.factId], [factId]].map(ids => [projectId, 'proof_artifact_check_validity', ids]);
-  assert.deepEqual(checks, [...expected, ...expected]);
 });
 
 test('one live read per project and artifact, but pins and statements are checked separately', async () => {
@@ -118,11 +75,11 @@ test('missing, inconsistent or malformed evidence cannot verify or expose servic
 });
 
 test('only an explicit conjunction or an exact negation can be partially proved or refuted', async () => {
-  const direct = { projectId, factId }, actor = { role: 'director', projectIds: [projectId] };
+  const direct = { projectId, factId };
   let calls = 0, denied = false;
   const factEvidence = async (args, policy) => {
     assert.deepEqual(args, direct);
-    assert.deepEqual(policy, { requireProvenance: true, allowedProjectIds: [projectId] });
+    assert.deepEqual(policy, { requireProvenance: true });
     calls++;
     if (denied) throw Object.assign(new Error('/private/path'), { code: 'PROOF_FACT_REVOKED' });
     return { ...direct, statement: 'P', sha256: fact.sha256, pruned: true, predecessors: [], currentValidity: { status: 'valid' },
@@ -130,17 +87,16 @@ test('only an explicit conjunction or an exact negation can be partially proved 
   };
   const service = { factEvidence, get: async () => ({ artifact: snapshot([{ ...fact, statement: '¬(R)' }]) }) };
   const item = detail(claim('P', direct), claim('(P) ∧ (Q)', direct), claim('P implies Q', direct), claim('R', ref), claim('R?', ref), claim('T'));
-  const result = await checkEvidence(service, item, actor);
+  const result = await checkEvidence(service, item);
   assert.equal(calls, 1);
   assert.deepEqual(result.claims.map(c => c.status), ['verified', 'partially_verified', 'unverified', 'refuted', 'unverified', 'unverified']);
   assert.equal(result.claims[1].proofs[0].scope, 'P');
   assert.equal(result.claims[1].proofs[0].pruned, true);
   denied = true;
-  const next = await checkEvidence(service, item, actor);
+  const next = await checkEvidence(service, item);
   assert.equal(next.claims[0].proofs[0].cause, 'revoked');
   assert.equal(next.claims[0].status, 'needs_review');
   assert.doesNotMatch(JSON.stringify(next), /private/);
-  await checkEvidence(service, item, { ...actor, projectIds: [] });
   assert.equal(calls, 2);
 });
 

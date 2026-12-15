@@ -81,7 +81,7 @@ test('production index and project dependencies import and register through the 
     ['POST', '/workspace-monitor/api/proof-refinement/tasks/:taskId/decision'], ['POST', '/workspace-monitor/api/proof-refinement/branches/:branchId/resolve-error'],
     ['GET', '/workspace-monitor/api/project-lineage'], ['GET', '/papers/api/list'], ['GET', '/papers/api/status/:paperId'], ['GET', '/papers/api/artifact/:paperId/:version/:kind'],
     ['GET', '/settings/horizons'], ['POST', '/settings/horizons'], ['GET', '/horizons/api/search'], ['GET', '/horizons/api/get'],
-    ['GET', '/horizons/api/alerts'], ['GET', '/horizons/api/export'], ['GET', '/settings/horizons/handoffs'], ['POST', '/settings/horizons/handoffs'],
+    ['GET', '/horizons/api/alerts'], ['GET', '/horizons/api/export'],
     ['GET', '/settings/horizons/backup'], ['POST', '/settings/horizons/restore'], ['GET', '/api/tool-metrics']]);
   assert.ok(calls.some(([name]) => name === 'tasks.registerHandler'));
   assert.equal(calls.some(([name]) => name === 'bus.request'), false, 'Setup must not query a session');

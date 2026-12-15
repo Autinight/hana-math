@@ -42,7 +42,7 @@ async function setup(t) {
   const { dataDir, service: projects } = f;
   const { projectId: sourceProjectId, status } = await f.create({ problem: 'Establish elementary bounds.', startGoal: false });
   assert.equal(status.state, 'ready');
-  const actor = { role: 'director', agentId: 'ordinary-user-agent', revision: 1, projectIds: [sourceProjectId] };
+  const actor = { role: 'director', agentId: 'ordinary-user-agent', revision: 1 };
   const archive = createHorizonArchive({ dataDir });
   const { inspirationId } = await archive.write(actor, { action: 'create', kind: 'inspiration', body: 'Try a uniform bound.',
     originProjectId: sourceProjectId, idempotencyKey: 'observation' });
@@ -51,21 +51,20 @@ async function setup(t) {
   const bridge = { archive, projects, proofArtifacts: projects.proofArtifacts };
   const open = (service = projects) => createHorizonHandoffs({ dataDir, ...bridge, projects: service,
     checkSources: (...args) => checkedSources(bridge, ...args) });
-  const prepare = draft => open().run(actor, { action: 'prepare', candidateGoalId, expectedVersion: 1,
-    mode: 'create', workers: 2, idempotencyKey: 'handoff', ...draft }, origin, allow);
-  const run = (action, handoffId, service) => open(service).run(actor, { action, handoffId }, origin, allow);
-  async function approve(handoffId, stage) {
-    const { items } = await open().pending(actor);
-    assert.equal(items.length, 1);
-    const [item] = items;
-    assert.equal(item.handoffId, handoffId);
-    assert.equal(item.stage, stage);
-    assert.equal(item.problem, problem);
-    assert.equal(item.sources[0].id, inspirationId);
-    const result = await open().decide({ handoffId, stage, digest: item.digest, decision: 'approve' }, allow, actor);
-    assert.equal(result.state, `${stage}_approved`);
-    return item;
+  async function prepare(draft) {
+    const result = await open().run(actor, { action: 'prepare', candidateGoalId, expectedVersion: 1,
+      mode: 'create', workers: 2, idempotencyKey: 'handoff', ...draft }, origin, allow);
+    assert.equal(result.state, 'prepared');
+    assert.equal(result.candidateGoalId, candidateGoalId);
+    assert.equal(result.version, 1);
+    const { rows } = JSON.parse(await fs.readFile(path.join(dataDir, 'horizons', 'handoffs.json'), 'utf8'));
+    const { draft: saved } = rows.find(row => row.handoffId === result.handoffId);
+    assert.equal(saved.problem, problem);
+    assert.equal(saved.sources[0].id, inspirationId);
+    if (draft?.mode === 'derive_new_goal') assert.equal(saved.contentHash, draft.contentHash);
+    return result;
   }
+  const run = (action, handoffId, service) => open(service).run(actor, { action, handoffId }, origin, allow);
   async function links(projectId, state, mode = 'create') {
     const items = state ? [{ projectId, candidateGoalId, version: 1, mode, state }] : [];
     assert.deepEqual(await open().links(actor, { candidateGoalId }), { items });
@@ -99,7 +98,7 @@ async function setup(t) {
   const extract = async (root, targetStatement) => (await projects.manageProofArtifact({ action: 'extract', projectId: sourceProjectId,
     rootFactIds: [root], artifactKind: 'independent_result', targetStatement, setCanonical: false }, origin)).artifact;
   const base = await submit(square, 'The product of two real numbers of the same sign is nonnegative.');
-  return { f, projects, sourceProjectId, base, worker, submit, extract, prepare, run, approve, idle, links };
+  return { f, projects, sourceProjectId, base, worker, submit, extract, prepare, run, idle, links };
 }
 
 async function finishSetup(f, { projectId, taskId }) {
@@ -118,7 +117,7 @@ test('17: empty abandonment produces no review; a new result leaves a readable, 
   const { f, projects, sourceProjectId: projectId, base, submit, extract } = await setup(t);
   const proofRefinement = projects.proofRefinement;
   const open = () => createHorizonReviews({ dataDir: f.dataDir, proofRefinement });
-  const actor = { role: 'director', agentId: 'ordinary-user-agent', projectIds: [projectId] };
+  const actor = { role: 'director', agentId: 'ordinary-user-agent', revision: 1 };
   const { artifactId } = await extract(base, square);
   async function start(name) {
     const { branch } = await proofRefinement.createBranch({ projectId, baseArtifactId: artifactId, name, objective: 'Test the bound.' });
@@ -135,7 +134,7 @@ test('17: empty abandonment produces no review; a new result leaves a readable, 
   await proofRefinement.recordBranchFact({ projectId, branchId: attempt.branchId, taskId: attempt.taskId, factId });
   const { discoveryReview: review } = await attempt.abandon();
   const ref = { projectId, reviewId: review.reviewId };
-  await open().reconcile([projectId], allow);
+  await open().reconcile(allow);
   const { items } = await open().list(actor, { projectId }, allow);
   assert.deepEqual(items.map(r => [r.reviewId, r.newCount, r.importedCount]), [[review.reviewId, 1, 0]]);
   const detail = await open().read(actor, ref, allow);
@@ -148,18 +147,16 @@ test('17: empty abandonment produces no review; a new result leaves a readable, 
   assert.deepEqual((await proofRefinement.getDiscoveryReview(ref)).review, review);
 });
 
-test('25: ordinary references are not predecessors; queued setup and a separate start approval use the creator service', async t => {
-  const { f, projects, sourceProjectId, base, worker, prepare, run, approve, idle, links } = await setup(t);
+test('25: ordinary references are not predecessors; queued setup and a separate explicit start use the creator service', async t => {
+  const { f, projects, sourceProjectId, base, worker, prepare, run, idle, links } = await setup(t);
   const { handoffId } = await prepare({ referenceProjectIds: [sourceProjectId] });
-  await assert.rejects(run('execute', handoffId), { code: 'HORIZONS_APPROVAL_REQUIRED' });
-  const create = await approve(handoffId, 'create');
   assert.equal((await projects.list(origin)).projects.length, 1);
   const queued = await run('execute', handoffId);
   const { projectId, taskId } = queued;
   assert.equal(queued.state, 'queued');
   assert.equal((await projects.horizonReceipt(projectId, origin)).taskId, taskId);
   await links(projectId, null);
-  await assert.rejects(run('request_start', handoffId), { code: 'HORIZONS_PROJECT_NOT_IDLE' });
+  await assert.rejects(run('start', handoffId), { code: 'HORIZONS_PROJECT_NOT_IDLE' });
   await finishSetup(f, queued);
   assert.equal((await run('check', handoffId)).state, 'ready');
   await links(projectId, 'ready');
@@ -170,29 +167,39 @@ test('25: ordinary references are not predecessors; queued setup and a separate 
   assert.equal((await projects.seedStatus(projectId, origin)).mode, 'none');
   await assert.rejects(worker(projectId, 'prepare_submission', { statement: positive, proof: 'Add one to a nonnegative real.',
     predecessors: [base], glossary_introduces: {}, intuition: 'Synthetic bound.', external_refs: [] }), err => err.coreError?.code === 'not_found');
-  assert.equal((await run('request_start', handoffId)).state, 'pending_start');
-  await assert.rejects(run('start', handoffId), { code: 'HORIZONS_APPROVAL_REQUIRED' });
-  const start = await approve(handoffId, 'start');
-  assert.equal(start.projectId, projectId);
-  assert.notEqual(start.digest, create.digest);
-  await idle(projectId);
   assert.equal((await run('start', handoffId)).state, 'started');
   assert.equal((await projects.goal('status', { projectId }, origin)).state, 'active');
   for (let i = 0; i < 100 && (await projects.status(projectId, origin)).startup.state !== 'accepted'; i++) await wait(10);
   assert.deepEqual(await projects.horizonReceipt(projectId, origin), { ...receipt, goalState: 'active', startup: { state: 'accepted' } });
   await links(projectId, 'started');
   assert.equal(f.calls.sends.length, 1);
-  await assert.doesNotReject(async () => {
-    assert.equal((await run('check', handoffId)).state, 'started');
-  }, 'check must still recognize a separately approved Goal after Main accepts the kickoff');
+  assert.equal((await run('check', handoffId)).state, 'started');
+  await assert.rejects(run('start', handoffId), { code: 'HORIZONS_PROJECT_NOT_IDLE' });
+  assert.equal(f.calls.sends.length, 1);
+});
+
+test('an ordinary Goal start before the first check keeps the verified link and never sends a second start', async t => {
+  const { f, projects, prepare, run, links } = await setup(t);
+  const { handoffId } = await prepare();
+  const queued = await run('execute', handoffId);
+  const { projectId } = queued;
+  await finishSetup(f, queued);
+  await links(projectId, null);
+  assert.equal((await projects.goal('start', { projectId, authorized: true }, origin)).state, 'active');
+  for (let i = 0; i < 100 && (await projects.status(projectId, origin)).startup.state !== 'accepted'; i++) await wait(10);
+  const receipt = await projects.horizonReceipt(projectId, origin);
+  assert.equal(receipt.startGoal, false);
+  assert.equal(receipt.startup.state, 'accepted');
+  assert.equal(receipt.goalState, 'active');
+  assert.equal((await run('check', handoffId)).state, 'ready');
+  await links(projectId, 'ready');
   await assert.rejects(run('start', handoffId), { code: 'HORIZONS_PROJECT_NOT_IDLE' });
   assert.equal(f.calls.sends.length, 1);
 });
 
 test('27: cancelling a queued setup keeps its identity for checking, never recreates or starts it', async t => {
-  const { f, projects, prepare, approve, run, links } = await setup(t);
+  const { f, projects, prepare, run, links } = await setup(t);
   const { handoffId } = await prepare();
-  await approve(handoffId, 'create');
   const { projectId, taskId } = await run('execute', handoffId);
   await f.sdk.tasks.cancel(taskId, 'Cancelled by fixture');
   assert.equal((await f.handlers.get('math-project-setup').abort(taskId)).status, 'stopping-setup-only');
@@ -202,14 +209,14 @@ test('27: cancelling a queued setup keeps its identity for checking, never recre
     assert.equal(result.taskId, taskId);
     assert.equal(result.state, 'setup_unconfirmed');
   }
-  await assert.rejects(run('request_start', handoffId), { code: 'HORIZONS_PROJECT_NOT_IDLE' });
+  await assert.rejects(run('start', handoffId), { code: 'HORIZONS_PROJECT_NOT_IDLE' });
   await links(projectId, null);
   assert.equal((await projects.list(origin)).projects.length, 2);
   assert.equal(f.calls.sends.length, 0);
 });
 
-test('25–27: evolving branch and lost fork response still mount exactly the approved immutable closure once', async t => {
-  const { projects, sourceProjectId, base, submit, extract, prepare, run, approve, idle, links } = await setup(t);
+test('25–27: evolving branch and lost fork response still mount exactly the pinned immutable closure once', async t => {
+  const { projects, sourceProjectId, base, submit, extract, prepare, run, idle, links } = await setup(t);
   const baseline = await extract(base, square);
   const refinement = projects.proofRefinement;
   const { branch } = await refinement.createBranch({ projectId: sourceProjectId, baseArtifactId: baseline.artifactId,
@@ -222,8 +229,6 @@ test('25–27: evolving branch and lost fork response still mount exactly the ap
   await assert.rejects(prepare({ ...draft, mode: 'supersede_goal' }), { code: 'HORIZONS_INVALID_INPUT' });
   await assert.rejects(prepare({ ...draft, contentHash: baseline.contentHash }), { code: 'HORIZONS_EVIDENCE_MISMATCH' });
   const { handoffId } = await prepare(draft);
-  const approved = await approve(handoffId, 'create');
-  assert.equal(approved.contentHash, contentHash);
   const later = await submit('Every real square plus two exceeds one.', 'Add one to the positive quantity in the preceding bound.', [root]);
   assert.deepEqual((await importFact(later)).newlyAddedFactIds, [later]);
 
@@ -253,32 +258,31 @@ test('25–27: evolving branch and lost fork response still mount exactly the ap
   assert.deepEqual(seeds.seedFactIds, [base, root].sort());
   assert.deepEqual(seeds.seeds[root].predecessors, [base]);
   await links(projectId, 'ready', 'derive_new_goal');
-  await assert.rejects(run('start', handoffId), { code: 'HORIZONS_APPROVAL_REQUIRED' });
+  assert.equal((await run('start', handoffId)).state, 'started');
+  assert.equal((await projects.goal('status', { projectId }, origin)).state, 'active');
 });
 
 test('26: a real fork from a different artifact retains its ID but is never linked, retried or started', async t => {
-  const { projects, sourceProjectId, base, submit, extract, prepare, run, approve, idle, links } = await setup(t);
-  const approved = await extract(base, square);
+  const { projects, sourceProjectId, base, submit, extract, prepare, run, idle, links } = await setup(t);
+  const pinned = await extract(base, square);
   const root = await submit(positive, 'Adding one to a nonnegative real number gives a positive number.', [base]);
   const other = await extract(root, positive);
-  const { handoffId } = await prepare({ mode: 'derive_new_goal', sourceProjectId, sourceArtifactId: approved.artifactId, contentHash: approved.contentHash });
-  await approve(handoffId, 'create');
+  const { handoffId } = await prepare({ mode: 'derive_new_goal', sourceProjectId, sourceArtifactId: pinned.artifactId, contentHash: pinned.contentHash });
   // Inject a routing error, not a fabricated receipt: the actual project and DAG use the other proof.
   await assert.rejects(run('execute', handoffId, { ...projects, forkFromProof: (input, ctx) =>
     projects.forkFromProof({ ...input, sourceArtifactId: other.artifactId }, ctx) }), { code: 'HORIZONS_RECEIPT_MISMATCH' });
   const { projectId, state } = await run('check', handoffId);
   assert.equal(state, 'receipt_mismatch');
   assert.equal((await projects.seedStatus(projectId, origin)).source.sourceContentHash, other.contentHash);
-  for (const action of ['execute', 'request_start', 'start']) await assert.rejects(run(action, handoffId), { code: 'HORIZONS_RECEIPT_MISMATCH' });
+  for (const action of ['execute', 'start']) await assert.rejects(run(action, handoffId), { code: 'HORIZONS_RECEIPT_MISMATCH' });
   assert.equal((await projects.list(origin)).projects.length, 2);
   await links(projectId, null);
   await idle(projectId);
 });
 
-test('27: queued callback survives lost create response; missing startup authorization blocks links until reconciled', async t => {
-  const { f, projects, prepare, run, approve, idle, links } = await setup(t);
+test('27: queued callback survives lost create response; missing startup evidence delays links until reconciled', async t => {
+  const { f, projects, prepare, run, idle, links } = await setup(t);
   const { handoffId } = await prepare();
-  await approve(handoffId, 'create');
   await assert.rejects(run('execute', handoffId, { ...projects, async create(...args) {
     await projects.create(...args);
     throw new Error('Lost queued response');
@@ -292,7 +296,7 @@ test('27: queued callback survives lost create response; missing startup authori
   const { startGoal, ...incomplete } = JSON.parse(raw);
   assert.equal(startGoal, false);
   await fs.writeFile(file, JSON.stringify(incomplete));
-  for (const action of ['check', 'execute', 'request_start']) await assert.rejects(run(action, handoffId), { code: 'HORIZONS_RECEIPT_MISMATCH' });
+  for (const action of ['check', 'execute', 'start']) await assert.rejects(run(action, handoffId), { code: 'HORIZONS_RECEIPT_MISMATCH' });
   await links(projectId, null);
   await fs.writeFile(file, raw);
   assert.equal((await run('check', handoffId)).state, 'ready');

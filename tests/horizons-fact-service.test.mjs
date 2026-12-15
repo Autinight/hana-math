@@ -8,13 +8,14 @@ import { promisify } from 'node:util';
 import { createProofArtifactService } from '../packages/hana-math/proof-artifact-service.mjs';
 import { normalizeProjectCoreArguments } from '../packages/hana-math/project-core-access.mjs';
 import { createHorizonArchive } from '../packages/hana-math/horizons/archive.mjs';
+import { checkEvidence } from '../packages/hana-math/horizons/evidence.mjs';
 import { readHorizon } from '../packages/hana-math/horizons/tools.mjs';
 import { PROJECT_CORE_OPERATIONS, createResearchRuntime } from '../packages/hana-math/runtime/research-runtime.mjs';
 import { fixture } from './helpers/project-service-fixture.mjs';
 
 const exec = promisify(execFile);
 const operation = 'proof_fact_evidence';
-const policy = { requireProvenance: true, allowedProjectIds: null };
+const policy = { requireProvenance: true };
 const factId = '0123456789abcdef', projectId = 'project-source';
 
 test('only trusted project Core accepts a full factId, without path, policy or role selectors', async t => {
@@ -113,7 +114,34 @@ async function realCore(t) {
   return { svc, main, submit, project, extract, dataDir: f.dataDir, worker, calls: f.calls };
 }
 
-test('real Core: scoped reads check both artifact contents and committed hash before live validity', async t => {
+test('real Core: a target alone is not covered and an alternative proof survives revocation', async t => {
+  const { project, svc, submit, extract, main } = await realCore(t);
+  await project(projectId);
+  const statement = 'Every real square is nonnegative.';
+  const next = 'Every real square plus one is positive.';
+  const base = await submit(projectId, statement), root = await submit(projectId, next, [base]);
+  const full = await extract(projectId, root), alternative = await extract(projectId, base);
+  const pin = ({ artifactId, contentHash }, factId) => ({ projectId, artifactId, contentHash, factId });
+  const entry = { claims: [
+    { statement: next, proofs: [pin(full, root)] },
+    { statement, proofs: [pin(full, base), pin(alternative, base)] },
+    { statement: full.targetStatement, proofs: [pin(full, root)] },
+  ] };
+  const before = structuredClone(entry), reads = [];
+  const read = () => checkEvidence({ get(input, policy) { reads.push(input.artifactId); return svc.get(input, policy); } }, entry);
+  const first = await read();
+  assert.deepEqual(first.claims.map(c => c.status), ['verified', 'verified', 'unverified']);
+  assert.deepEqual(first.claims.map(c => c.proofs.map(p => p.validity)), [['valid'], ['valid', 'valid'], ['not_covered']]);
+  await main(projectId, 'fact_revoke', { fact_id: root, reason: 'private reason' });
+  const updated = await read();
+  assert.deepEqual(updated.claims.map(c => c.status), ['needs_review', 'verified', 'unverified']);
+  assert.deepEqual(updated.claims[1].proofs.map(p => p.validity), ['invalid', 'valid']);
+  assert.doesNotMatch(JSON.stringify(updated), /private/);
+  assert.deepEqual(entry, before);
+  assert.deepEqual(reads, [full.artifactId, alternative.artifactId, full.artifactId, alternative.artifactId]);
+});
+
+test('real Core: strict reads check both artifact contents and committed hash before live validity', async t => {
   const { svc, submit, project, extract, dataDir, calls } = await realCore(t);
   await project(projectId);
   const root = await submit(projectId, 'Every real square is nonnegative.');
@@ -181,7 +209,7 @@ test('20–21: a second closure cannot move a pin; a missed revocation affects o
   const root = await submit(second, next, [b]);
   const { artifactId, contentHash } = await extract(second, root);
   const archive = createHorizonArchive({ dataDir });
-  const actor = { role: 'director', agentId: 'director', projectIds: [projectId, second] };
+  const actor = { role: 'director', agentId: 'director' };
   const { aspirationId } = await archive.write(actor, { action: 'create', kind: 'aspiration', idempotencyKey: 'two-sources',
     body: `${first}\n${next}`, claims: [
       { statement: first, proofs: [{ projectId, factId: a }, { projectId: second, factId: b }] },
@@ -201,7 +229,7 @@ test('20–21: a second closure cannot move a pin; a missed revocation affects o
   assert.equal(result.version, 1);
 });
 
-test('real Core: scoped Fact and Artifact reads follow seed provenance and reject local invalidation', async t => {
+test('real Core: Fact and Artifact reads follow seed provenance across projects and reject local invalidation', async t => {
   const { svc, main, submit, project, extract } = await realCore(t);
   const child = 'project-derived';
   await project(projectId);
@@ -219,23 +247,15 @@ test('real Core: scoped Fact and Artifact reads follow seed provenance and rejec
   });
   const root = await submit(child, 'Every real square plus one is positive.', [seed]);
   const { artifactId } = await extract(child, root);
-  const fact = scope => svc.factEvidence({ projectId: child, factId: root }, scope);
-  const artifact = async scope => (await svc.get({ projectId: child, artifactId }, scope)).artifact.currentValidity;
-  const allowed = { ...policy, allowedProjectIds: [projectId, child] };
-  const restricted = { ...policy, allowedProjectIds: [child] };
-  const denied = { ...policy, allowedProjectIds: [projectId] };
-  await assert.rejects(fact(denied), { code: 'PROJECT_NOT_FOUND' });
-  await assert.rejects(artifact(denied), { code: 'PROJECT_NOT_FOUND' });
-  assert.equal((await fact(allowed)).currentValidity.status, 'valid');
-  assert.equal((await artifact(allowed)).status, 'valid');
-  assert.equal((await fact(restricted)).currentValidity.status, 'source_unavailable');
-  assert.equal((await artifact(restricted)).status, 'source_unavailable');
+  const fact = () => svc.factEvidence({ projectId: child, factId: root }, policy);
+  const artifact = async () => (await svc.get({ projectId: child, artifactId }, policy)).artifact.currentValidity;
+  assert.equal((await fact()).currentValidity.status, 'valid');
   assert.equal((await artifact()).status, 'valid');
   await main(projectId, 'fact_revoke', { fact_id: seed, reason: 'Source correction.' });
-  const validity = (await fact(allowed)).currentValidity;
+  const validity = (await fact()).currentValidity;
   assert.equal(validity.status, 'invalid');
   assert.deepEqual(validity.upstreamRevokedFactIds, [seed]);
-  assert.equal((await artifact(allowed)).status, 'invalid');
+  assert.equal((await artifact()).status, 'invalid');
   await main(child, 'seed_invalidate', { factId: seed, reason: 'Local correction.' });
-  await assert.rejects(fact(allowed), { code: 'PROOF_SEED_INVALIDATED' });
+  await assert.rejects(fact(), { code: 'PROOF_SEED_INVALIDATED' });
 });

@@ -609,12 +609,7 @@ export function createProofArtifactService({
     return defaultResolveProjectState(projectId);
   }
 
-  async function evidenceProjectInfo(projectId, policy) {
-    if (policy != null) {
-      check(policy.requireProvenance === true && (policy.allowedProjectIds === null
-        || Array.isArray(policy.allowedProjectIds) && policy.allowedProjectIds.includes(projectId)),
-      'PROJECT_NOT_FOUND', 'Evidence project unavailable');
-    }
+  async function evidenceProjectInfo(projectId) {
     const info = await getProjectInfo(projectId);
     check(info.exists === true && info.lifecycle !== 'staging', 'PROJECT_NOT_FOUND', 'Evidence project unavailable');
     return info;
@@ -721,7 +716,7 @@ export function createProofArtifactService({
       'PROOF_ARTIFACT_INVALID_INPUT', 'Expected projectId and a full factId');
     const projectId = contextId(input.projectId);
     const { factId } = input;
-    await evidenceProjectInfo(projectId, policy);
+    await evidenceProjectInfo(projectId);
     let dto;
     try {
       dto = await invokeCore(projectId, 'proof_fact_evidence', { factId });
@@ -1367,7 +1362,7 @@ export function createProofArtifactService({
     // M4 fix: index.json is the commit point — uncommitted/orphan artifact files MUST NOT be readable via get().
     const [projectInfo, idx] = policy == null
       ? await Promise.all([getProjectInfo(projectId), readIndex(projectId)])
-      : [await evidenceProjectInfo(projectId, policy), await readIndex(projectId)];
+      : [await evidenceProjectInfo(projectId), await readIndex(projectId)];
     check(Object.hasOwn(idx.artifacts, artifactId), 'PROOF_ARTIFACT_NOT_FOUND', `Proof artifact ${artifactId} not found`);
     const record = await readArtifactRecord(projectId, artifactId);
     if (policy?.requireProvenance) {

@@ -9,8 +9,7 @@ import { exportMarkdown } from '../packages/hana-math/horizons/transfer.mjs';
 
 const projectId = 'project-synthetic-index-four';
 const main = { role: 'main', agentId: 'main', projectId };
-const director = { role: 'director', agentId: 'editor', projectIds: [projectId] };
-const independent = { ...director, projectIds: [] };
+const director = { role: 'director', agentId: 'editor' };
 const user = { role: 'user' };
 const question = '与其逐个排除坏尺度，不如问：每坏一次，面积比要下降多少？';
 
@@ -24,7 +23,6 @@ async function fixture(t) {
   const get = id => archive.read(user, { action: 'get', ...id });
   const search = input => archive.read(user, { action: 'search', ...input });
   async function noHandoff(candidateIds = []) {
-    assert.deepEqual(await handoffs.pending(), { items: [] });
     for (const candidateGoalId of candidateIds) {
       assert.deepEqual(await handoffs.links(user, { candidateGoalId }), { items: [] });
     }
@@ -71,7 +69,7 @@ test('a Director can excerpt a classical construction with attribution, without 
   const { write, get, search } = await fixture(t);
   const note = { experience: '今天第一次学会作图', construction: '以线段两端为圆心、线段长为半径作两圆，取交点连到两端，得到等边三角形。' };
   const source = '欧几里得《几何原本》卷一命题 1';
-  const { inspirationId } = await write({ action: 'create', kind: 'inspiration', body: note.construction, source }, independent);
+  const { inspirationId } = await write({ action: 'create', kind: 'inspiration', body: note.construction, source });
   const entry = await get({ inspirationId });
   assert.equal(entry.body, note.construction);
   assert.equal(entry.source, source);
@@ -113,8 +111,8 @@ test('a literature correction changes credit, not the mathematical statement or 
 });
 
 async function directions(write) {
-  const { aspirationId: a } = await write({ action: 'create', kind: 'aspiration', body: '定量指标下界适用于哪些曲面？' }, independent);
-  const { aspirationId: b } = await write({ action: 'create', kind: 'aspiration', body: '自由边界极小曲面的 Gauss 映射多层几何结构' }, independent);
+  const { aspirationId: a } = await write({ action: 'create', kind: 'aspiration', body: '定量指标下界适用于哪些曲面？' });
+  const { aspirationId: b } = await write({ action: 'create', kind: 'aspiration', body: '自由边界极小曲面的 Gauss 映射多层几何结构' });
   return { a, b };
 }
 
@@ -200,8 +198,8 @@ test('index-four nominations precede their A/B links; revising and merging θ pr
 test('compare two B questions and one unlinked idea, defer or withdraw without transitive sources or handoff', async t => {
   const { write, get, search, noHandoff } = await fixture(t);
   const { a, b } = await directions(write);
-  const { inspirationId: trace } = await write({ action: 'create', kind: 'inspiration', body: method }, independent);
-  const { inspirationId: scales } = await write({ action: 'create', kind: 'inspiration', body: question }, independent);
+  const { inspirationId: trace } = await write({ action: 'create', kind: 'inspiration', body: method });
+  const { inspirationId: scales } = await write({ action: 'create', kind: 'inspiration', body: question });
   await linkMethod(write, trace, a, b);
   const options = [
     { body: '边界分量增至四个时，原来的端点配对论证是否仍然成立？', reason: '先检验最小推广。', sourceAspirationIds: [b] },
@@ -230,8 +228,8 @@ test('compare two B questions and one unlinked idea, defer or withdraw without t
   assert.deepEqual(entries.map(e => [e.sourceInspirationIds, e.sourceAspirationIds]), [[[], [b]], [[trace], [b]], [[scales], []]]);
   assert.deepEqual(entries[1].annotations.map(a => [a.type, a.version, a.body]), [['assessment', 1, comparison]]);
   for (const entry of entries) assert.equal(entry.claims, undefined);
-  await write({ action: 'revise', inspirationId: scales, expectedVersion: 1, body: `${question} 能否改用能量？`, reason: '保留开放方向' }, independent);
-  await write({ action: 'revise', aspirationId: b, expectedVersion: 1, body: '比较三孔和四孔的合并图', reason: '先比较例子' }, independent);
+  await write({ action: 'revise', inspirationId: scales, expectedVersion: 1, body: `${question} 能否改用能量？`, reason: '保留开放方向' });
+  await write({ action: 'revise', aspirationId: b, expectedVersion: 1, body: '比较三孔和四孔的合并图', reason: '先比较例子' });
   assert.deepEqual(await Promise.all(ids.map(candidateGoalId => get({ candidateGoalId }))), entries);
   await noHandoff(ids);
 });

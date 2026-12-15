@@ -10,7 +10,7 @@ import { exportMarkdown, makeBackup, parseBackup } from '../packages/hana-math/h
 
 const a = 'project-a', b = 'project-b', c = 'project-c';
 const user = { role: 'user' };
-const director = { role: 'director', agentId: 'editor', projectIds: [a, b, c] };
+const director = { role: 'director', agentId: 'editor' };
 const main = projectId => ({ role: 'main', agentId: 'owner', projectId });
 const factId = '0123456789abcdef', artifactId = 'pa-0123456789ab', contentHash = 'b'.repeat(64);
 const fact = { projectId: b, factId }, artifact = { projectId: a, factId, artifactId, contentHash };
@@ -139,7 +139,7 @@ test('Markdown preserves versions and approved citations, never checked history,
   const service = { get: async () => ({ artifact: { ...artifact, isCanonical: false, coversOriginalGoal: true,
     facts: [{ statement, factId, sha256 }], proofManifest: { closureFactIds: [factId], factDigests: { [factId]: sha256 } },
     currentValidity: { status: 'valid' } } }) };
-  const entry = await checkEvidence(service, await get({ inspirationId }), user);
+  const entry = await checkEvidence(service, await get({ inspirationId }));
   assert.equal(entry.claims[0].status, 'verified');
   entry.history[1].claims[0].status = 'verified';
   Object.assign(entry.history[1].claims[0].proofs[0], { validity: 'valid', scope: 'SECRET', sha256 });
@@ -156,7 +156,7 @@ test('Markdown preserves versions and approved citations, never checked history,
     '调查记录', '调查结果', '文献 3', '1990–2020', '对应主张：1']) assert.ok(markdown.includes(text), text);
   assert.equal(markdown.match(/\(verified\)/g)?.length, 1);
   assert.doesNotMatch(markdown, /SECRET|野望原文|问题二版|关联说明|cccccccccccccccc/);
-  const unavailable = await checkEvidence({}, await get({ inspirationId }), user);
+  const unavailable = await checkEvidence({}, await get({ inspirationId }));
   assert.match(exportMarkdown(unavailable).markdown, /needs_review[\s\S]*source_unavailable/);
   const direction = exportMarkdown(await get({ aspirationId }));
   assert.ok(direction.markdown.includes(inspirationId));

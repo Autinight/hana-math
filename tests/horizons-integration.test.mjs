@@ -41,8 +41,8 @@ async function setup(t, extra = {}) {
     const req = new Request(`https://example.invalid${relative}`, body ? { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) } : {});
     return endpoints.get(`${req.method} ${new URL(req.url).pathname}`)({ req: { raw: req }, get: k => k === 'appRequestContext' ? stamp : null });
   };
-  const bind = async (expectedRevision, agentId, projectIds = []) => {
-    const res = await route('/settings/horizons', { body: { agentId, expectedRevision, projectIds } });
+  const bind = async (expectedRevision, agentId) => {
+    const res = await route('/settings/horizons', { body: { agentId, expectedRevision } });
     assert.equal(res.status, 200); assert.doesNotMatch(JSON.stringify(await res.json()), /credential|callToken|sessionPath/);
   };
   const call = async (suffix, input, expectCode) => {
@@ -56,7 +56,7 @@ async function setup(t, extra = {}) {
     assert.equal(out.details?.error?.code, expectCode, JSON.stringify(out.details));
     return out.details;
   };
-  return { route, bind, call, tools, archive, switchAgent: id => { acting = id; } };
+  return { route, endpoints, bind, call, tools, archive, switchAgent: id => { acting = id; } };
 }
 
 test('unbound local reader, strict authoring, both link directions, version conflicts, rebind and revoke', async t => {
@@ -97,7 +97,7 @@ test('unbound local reader, strict authoring, both link directions, version conf
   assert.equal((await (await route('/horizons/api/search?kind=inspiration&offset=0&limit=30&query=坏')).json()).total, 1);
 });
 
-test('only the cited statement is verified; the page and Director refresh the same pins after authorization', async t => {
+test('binding alone lets the Director cite and recheck project evidence without a project list', async t => {
   const factId = '0'.repeat(16), sha256 = '1'.repeat(64), statement = '三孔时成立。';
   let status = 'valid', reads = 0;
   const { call, bind, route } = await setup(t, { proofArtifacts: { async get(args) {
@@ -111,8 +111,6 @@ test('only the cited statement is verified; the page and Director refresh the sa
   const create = { action: 'create', kind: 'aspiration', body: statement + question,
     claims: [{ statement, proofs }, { statement: question, proofs }], idempotencyKey: 'one-fact' };
   await bind(0, 'math-a');
-  await call('_write', create, 'HORIZONS_SOURCE_DENIED');
-  await bind(1, 'math-a', [projectId]);
   const { aspirationId } = await call('_write', create);
   await call('', { action: 'search', kind: 'aspiration' });
   assert.equal(reads, 0);
@@ -123,9 +121,8 @@ test('only the cited statement is verified; the page and Director refresh the sa
   const page = await (await route('/horizons/api/get?aspirationId=' + aspirationId)).json();
   assert.deepEqual(page.claims.map(c => c.status), ['needs_review', 'unverified']);
   assert.equal(page.status, undefined);
-  await bind(2, 'math-a', []);
-  await call('', { action: 'get', aspirationId }, 'HORIZONS_NOT_FOUND');
-  assert.equal(reads, 2);
+  assert.deepEqual((await call('', { action: 'get', aspirationId })).claims, page.claims);
+  assert.equal(reads, 3);
 });
 
 test('strict schema allows independent and unsupported claims but never accepts half a pin', async t => {
@@ -134,7 +131,7 @@ test('strict schema allows independent and unsupported claims but never accepts 
     return { projectId, factId, sha256, statement, predecessors: [], pruned: false, currentValidity: { status: 'valid' },
       proofManifest: { closureFactIds: [factId], factDigests: { [factId]: sha256 } } };
   } } });
-  await bind(0, 'math-a', [projectId]);
+  await bind(0, 'math-a');
   const input = { action: 'create', kind: 'inspiration', body: statement + '四孔时呢？', idempotencyKey: 'independent' };
   const claims = [{ statement, proofs: [{ projectId, factId }] }, { statement: '四孔时呢？', proofs: [] }];
   await call('_write', { ...input, claims: [{ statement, proofs: [{ projectId, factId, artifactId }] }] }, 'HORIZONS_INVALID_INPUT');
@@ -147,10 +144,10 @@ test('strict schema allows independent and unsupported claims but never accepts 
   assert.equal(source.validity, 'valid');
 });
 
-test('local one-time approvals never dispatch; only the original authorized conversation can create and later start', async t => {
+test('Director can create and separately start in native conversation without a settings approval', async t => {
   const destination = 'project-destination', taskId = 'fixture-setup', problem = '对一般边界分量数，合并树是否存在？';
   let created = 0, started = 0;
-  const { bind, call, route, tools } = await setup(t, { projects: {
+  const { bind, call, route, endpoints, switchAgent } = await setup(t, { projects: {
     async create(input, context, save) {
       created++;
       assert.deepEqual(input, { problem, workers: 2, startGoal: false });
@@ -172,39 +169,26 @@ test('local one-time approvals never dispatch; only the original authorized conv
   const { inspirationId } = await call('_write', { action: 'create', kind: 'inspiration', body: '分割高度', idempotencyKey: 'i' });
   const { candidateGoalId } = await call('_curate', { action: 'candidate', body: problem, reason: '研究一般情形',
     sourceInspirationIds: [inspirationId], idempotencyKey: 'q' });
-  const path = '/settings/horizons/handoffs';
+  for (const method of ['GET', 'POST']) assert.equal(endpoints.has(method + ' /settings/horizons/handoffs'), false);
   const prepare = { action: 'prepare', candidateGoalId, expectedVersion: 1, workers: 2, mode: 'create', idempotencyKey: 'h' };
-  assert.deepEqual((await (await route(path)).json()).items, []);
-  const { handoffId } = await call('_handoff', prepare);
-  const notices = async () => (await route('/horizons/api/alerts?offset=0&limit=1')).json();
-  const approval = async stage => {
-    assert.deepEqual(await notices(), { total: 1, items: [{ kind: 'candidate', id: candidateGoalId, version: 1, cause: `pending_${stage}` }] });
-    assert.deepEqual(await call('', { action: 'alerts' }), { total: 0, items: [] });
-    const { items: [item] } = await (await route(path)).json();
-    assert.equal(item.stage, stage); assert.equal(item.problem, problem);
-    assert.deepEqual(item.sources.map(s => s.id), [inspirationId]);
-    const body = { handoffId, digest: item.digest, stage, decision: 'approve' };
-    assert.equal((await route(path, { stamp: { ...local, agentId: 'math-a' }, body })).status, 403);
-    assert.equal((await route(path, { body: { ...body, digest: 'bad' } })).status, 409);
-    assert.equal((await route(path, { body })).status, 200);
-    assert.deepEqual(await notices(), { total: 0, items: [] });
-    assert.equal((await route(path, { body })).status, 409);
-  };
-  const spoof = await tools.get('math_horizons_handoff').execute({ action: 'execute', handoffId, authorized: true });
-  assert.equal(spoof.details.error.code, 'HORIZONS_INVALID_INPUT');
-  await call('_handoff', { action: 'execute', handoffId }, 'HORIZONS_APPROVAL_REQUIRED');
-  await approval('create'); assert.equal(created, 0);
+  const { handoffId, state } = await call('_handoff', prepare);
+  assert.equal(state, 'prepared');
+  assert.equal(created, 0);
+  assert.deepEqual(await (await route('/horizons/api/alerts')).json(), { total: 0, items: [] });
   assert.equal((await call('_handoff', { action: 'execute', handoffId })).state, 'ready');
   assert.equal((await call('', { action: 'get', inspirationId })).handoffs[0].projectId, destination);
   assert.equal((await call('_handoff', { action: 'links', projectId: destination })).items[0].candidateGoalId, candidateGoalId);
-  await call('_handoff', { action: 'start', handoffId }, 'HORIZONS_APPROVAL_REQUIRED');
-  await call('_handoff', { action: 'request_start', handoffId });
-  await approval('start'); assert.equal(started, 0);
+  assert.equal(started, 0);
+  await bind(1, 'math-b');
+  await call('_handoff', { action: 'start', handoffId }, 'HORIZONS_ACCESS_DENIED');
+  assert.equal(started, 0);
+  switchAgent('math-b');
+  assert.equal((await call('_handoff', { action: 'check', handoffId })).projectId, destination);
   assert.equal((await call('_handoff', { action: 'start', handoffId })).state, 'started');
   assert.deepEqual([created, started], [1, 1]);
 });
 
-test('ordinary nominations stay silent; a current, permitted correction is listed only until reviewed', async t => {
+test('ordinary nominations stay silent; a correction is listed only until reviewed', async t => {
   const { bind, call, route, archive } = await setup(t);
   const projectId = 'project-ab', main = { role: 'main', agentId: 'main', projectId };
   const notices = async () => (await route('/horizons/api/alerts')).json();
@@ -215,14 +199,12 @@ test('ordinary nominations stay silent; a current, permitted correction is liste
   const expected = { items: [{ kind: 'nomination', id: nominationId, version: 1, cause: 'nomination_corrected' }], total: 1 };
   assert.deepEqual(await notices(), expected);
   await bind(0, 'math-a');
-  assert.deepEqual(await call('', { action: 'alerts' }), { items: [], total: 0 });
-  await bind(1, 'math-a', [projectId]);
   assert.deepEqual(await call('', { action: 'alerts' }), expected);
   await call('_curate', { action: 'review', decision: 'Deferred', nominationId, reason: 'check scope', expectedVersion: 1, idempotencyKey: 'defer' });
   assert.deepEqual(await notices(), { items: [], total: 0 });
 });
 
-test('one source changes: independent assessments and investigations survive, authorization filters reminders and export', async t => {
+test('a revoked result keeps its assessments and prompts a recheck in both views', async t => {
   const statement = '边界恰有三个分量。', factId = 'b'.repeat(16), sha256 = '1'.repeat(64);
   let revoked = false;
   const { call, bind, route } = await setup(t, { proofArtifacts: { async factEvidence() {
@@ -230,7 +212,7 @@ test('one source changes: independent assessments and investigations survive, au
     return { projectId, factId, sha256, statement, predecessors: [], pruned: false, currentValidity: { status: 'valid' },
       proofManifest: { closureFactIds: [factId], factDigests: { [factId]: sha256 } } };
   } } });
-  await bind(0, 'math-a', [projectId]);
+  await bind(0, 'math-a');
   const { aspirationId } = await call('_write', { action: 'create', kind: 'aspiration', body: statement,
     claims: [{ statement, proofs: [{ projectId, factId }] }], idempotencyKey: 'a' });
   const detail = await call('', { action: 'get', aspirationId });
@@ -260,12 +242,11 @@ test('one source changes: independent assessments and investigations survive, au
   assert.equal(reminders.total, 1);
   assert.deepEqual(reminders.items[0].candidateGoalIds, [candidateGoalId]);
   assert.deepEqual(reminders.items[0].annotationIds, notes);
-  await bind(1, 'math-a', []);
-  assert.equal((await call('', { action: 'alerts' })).total, 0);
+  assert.deepEqual(await (await route('/horizons/api/alerts')).json(), reminders);
   assert.equal((await route('/horizons/api/export?aspirationId=' + aspirationId, { stamp: null })).status, 403);
 });
 
-test('backup restore requires a local user, no active binding and an empty destination; never restores authority', async t => {
+test('restore into an empty archive keeps its current Director and never imports the old binding', async t => {
   const source = await setup(t), destination = await setup(t);
   await source.bind(0, 'math-a');
   const { inspirationId } = await source.call('_write', { action: 'create', kind: 'inspiration', body: '原文', idempotencyKey: 'note' });
@@ -277,10 +258,11 @@ test('backup restore requires a local user, no active binding and an empty desti
   assert.equal((await source.route(restore, { body })).status, 409);
   assert.equal((await destination.route(restore, { body, stamp: null })).status, 403);
   assert.equal((await destination.route(restore, { body: { ...body, checksum: 'x' } })).status, 400);
+  await destination.bind(0, 'math-b');
   assert.deepEqual(await (await destination.route(restore, { body })).json(), { ok: true, restored: 1, needsReview: 0 });
   assert.equal((await destination.route(restore, { body })).status, 409);
   await destination.call('', { action: 'get', inspirationId }, 'HORIZONS_ACCESS_DENIED');
-  await destination.bind(0, 'math-b'); destination.switchAgent('math-b');
+  destination.switchAgent('math-b');
   const restored = await destination.call('', { action: 'get', inspirationId });
   assert.equal(restored.body, '补正'); assert.equal(restored.history[0].body, '原文');
 });
@@ -289,7 +271,7 @@ test('restore rechecks the target workspace and never treats old verification as
   const statement = 'Synthetic result', factId = '3'.repeat(16), sha256 = '5'.repeat(64);
   const source = await setup(t, { proofArtifacts: { factEvidence: () => ({ projectId, factId, statement, sha256,
     proofManifest: { closureFactIds: [factId], factDigests: { [factId]: sha256 } }, pruned: false, currentValidity: { status: 'valid' } }) } });
-  await source.bind(0, 'math-a', [projectId]);
+  await source.bind(0, 'math-a');
   const { inspirationId } = await source.call('_write', { action: 'create', kind: 'inspiration', body: statement,
     claims: [{ statement, proofs: [{ projectId, factId }] }], idempotencyKey: 'pin' });
   const read = { action: 'get', inspirationId };
@@ -301,9 +283,6 @@ test('restore rechecks the target workspace and never treats old verification as
   assert.deepEqual(await receipt.json(), { ok: true, restored: 1, needsReview: 1 });
   assert.equal(attempts, 1);
   await destination.bind(0, 'math-b'); destination.switchAgent('math-b');
-  await destination.call('', read, 'HORIZONS_NOT_FOUND');
-  assert.equal(attempts, 1);
-  await destination.bind(1, 'math-b', [projectId]);
   assert.equal((await destination.call('', read)).claims[0].status, 'needs_review');
   assert.equal(attempts, 2);
 });
@@ -334,14 +313,14 @@ test('review snapshots cannot confer verification; pinned source validity is ref
   const review = { projectId, reviewId, decision: 'saved_alternative', createdAt: '2026-01-01', baseArtifactId: artifactId,
     newlyCreatedResults: [], exitedResults: [{ factId: 'e'.repeat(16), isRevoked: false }], importedExistingResults: [], strengthenedResults: [], alternativeMethods: {} };
   let validity = 'valid', reads = 0;
-  const { bind, call, archive } = await setup(t, {
+  const { bind, call, archive, switchAgent } = await setup(t, {
     proofRefinement: { listDiscoveryReviews: async () => ({ reviews: [review] }), getDiscoveryReview: async () => ({ review }) },
     proofArtifacts: { async get(input) {
       assert.deepEqual(input, { projectId, artifactId, refreshValidity: true }); reads++;
       return { artifact: { projectId, artifactId, contentHash, currentValidity: { status: validity }, targetStatement: 'T', isCanonical: false, coversOriginalGoal: false } };
     } },
   });
-  await bind(0, 'math-a', [projectId]);
+  await bind(0, 'math-a');
   assert.equal((await call('_sources', { action: 'list_reviews', projectId })).items[0].reviewId, reviewId);
   assert.equal((await call('_sources', { action: 'read_review', projectId, reviewId })).evidence, 'historical_snapshot_only');
   const { inspirationId } = await call('_write', { action: 'create', kind: 'inspiration', body: '观察', originProjectId: projectId, reviewId, idempotencyKey: 'review-origin' });
@@ -358,8 +337,10 @@ test('review snapshots cannot confer verification; pinned source validity is ref
   const origin = await archive.write({ role: 'main', agentId: 'fixture', projectId }, { action: 'nominate', body: '用另一种方式取迹', idempotencyKey: 'nomination-1' });
   const incorporated = await call('_curate', { action: 'review', decision: 'Accepted', nominationId: origin.nominationId, expectedVersion: 1, reason: '换个角度', idempotencyKey: 'decision-1' });
   assert.notEqual(incorporated.inspirationId, inspirationId);
-  await bind(1, 'math-a', []);
-  await call('_sources', proof, 'HORIZONS_SOURCE_DENIED'); assert.equal(reads, 3);
-  assert.equal((await call('', { action: 'search', kind: 'inspiration' })).total, 0);
-  await call('', { action: 'get', inspirationId }, 'HORIZONS_NOT_FOUND');
+  await bind(1, 'math-b');
+  await call('_sources', proof, 'HORIZONS_ACCESS_DENIED');
+  assert.equal(reads, 3);
+  switchAgent('math-b');
+  assert.equal((await call('', { action: 'search', kind: 'inspiration' })).total, 2);
+  assert.equal((await call('', { action: 'get', inspirationId })).originProjectId, projectId);
 });

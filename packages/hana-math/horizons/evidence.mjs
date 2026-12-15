@@ -11,9 +11,7 @@ const causes = {
   upstreamTamperedFactIds: 'upstream_tampered', upstreamUnavailableFactIds: 'upstream_unavailable',
 };
 
-export function evidencePolicy(actor) {
-  return { requireProvenance: true, allowedProjectIds: actor.role === 'user' ? null : actor.projectIds ?? [] };
-}
+export const evidencePolicy = Object.freeze({ requireProvenance: true });
 
 function balanced(text) {
   let depth = 0;
@@ -78,15 +76,13 @@ function verdict(proofs, parts) {
 
 // Deduplicate reads within this lookup only. The next detail, export or
 // handoff must observe source changes even if a notification was missed.
-export async function checkEvidence(proofArtifacts, entry, actor, observe) {
+export async function checkEvidence(proofArtifacts, entry, observe) {
   if (!entry.claims?.length) return entry;
   const groups = new Map();
-  const policy = actor && evidencePolicy(actor);
   const claims = entry.claims.map(({ statement, proofs = [] }, index) => {
     const parts = conjuncts(statement);
     return { statement, parts, proofs: proofs.map(ref => {
       const proof = { ...ref, validity: 'source_unavailable' };
-      if (policy?.allowedProjectIds && !policy.allowedProjectIds.includes(ref.projectId)) return proof;
       const key = JSON.stringify([ref.projectId, ref.artifactId ?? ref.factId]);
       if (!groups.has(key)) groups.set(key, []);
       groups.get(key).push({ index, statement, parts, proof });
@@ -97,8 +93,8 @@ export async function checkEvidence(proofArtifacts, entry, actor, observe) {
     const { projectId, artifactId, factId } = group[0].proof;
     let source;
     try {
-      source = artifactId === undefined ? await proofArtifacts.factEvidence({ projectId, factId }, policy)
-        : (await proofArtifacts.get({ projectId, artifactId, refreshValidity: true }, policy))?.artifact;
+      source = artifactId === undefined ? await proofArtifacts.factEvidence({ projectId, factId }, evidencePolicy)
+        : (await proofArtifacts.get({ projectId, artifactId, refreshValidity: true }, evidencePolicy))?.artifact;
     } catch (error) {
       if (Object.hasOwn(failures, error?.code)) {
         for (const { proof } of group) {

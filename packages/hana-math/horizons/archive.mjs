@@ -31,9 +31,9 @@ const recordId = (kind, v) => typeof v === 'string' && v.startsWith(`${kind}-`) 
 function parseActor(actor) {
   if (plain(actor) && Object.hasOwn(actor, 'role')) {
     if (actor.role === 'user') return { role: 'user' };
-    const { role, agentId, projectId, projectIds } = actor;
+    const { role, agentId, projectId } = actor;
     if (token(agentId) && role === 'main' && token(projectId)) return { role, agentId, projectId };
-    if (token(agentId) && role === 'director' && list(projectIds, token)) return { role, agentId, projectIds: new Set(projectIds) };
+    if (token(agentId) && role === 'director') return { role, agentId };
   }
   fail('DENIED', 'Invalid archive actor.');
 }
@@ -142,8 +142,7 @@ const current = record => record.versions.at(-1);
 const idOf = data => data.inspirationId ?? data.aspirationId ?? data.nominationId ?? data.candidateGoalId;
 const sources = data => [...(data.sourceInspirationIds ?? []), ...(data.sourceAspirationIds ?? [])];
 
-// Only actual sources propagate scope. A later merge can restrict an existing
-// candidate or review, but an ordinary inspiration/aspiration link never does.
+// Follow mathematical sources, not ordinary inspiration/aspiration links.
 function projects(state, record) {
   if (record.kind === 'candidate') return [...new Set(sources(record).flatMap(id => state.records[id].projectIds))];
   if (record.kind === 'nomination' && current(record).inspirationId) return state.records[current(record).inspirationId].projectIds;
@@ -151,15 +150,13 @@ function projects(state, record) {
 }
 
 function visible(state, actor, record) {
-  if (actor.role === 'user') return true;
-  const required = projects(state, record);
-  if (actor.role === 'director') return required.every(id => actor.projectIds.has(id));
-  return assets.includes(record.kind) && current(record).shared && required.every(id => id === actor.projectId);
+  if (actor.role !== 'main') return true;
+  return assets.includes(record.kind) && current(record).shared && projects(state, record).every(id => id === actor.projectId);
 }
 
-function lookup(state, actor, id) {
+function lookup(state, id) {
   const record = state.records[id];
-  if (!record || !visible(state, actor, record)) fail('NOT_FOUND', 'Record unavailable.');
+  if (!record) fail('NOT_FOUND', 'Record unavailable.');
   return record;
 }
 
@@ -173,7 +170,7 @@ function summary(record) {
 function search(state, actor, { kind, query = '', offset = 0, limit = 30, relatedTo, nominationStatus, originProjectId }) {
   let related;
   if (relatedTo) {
-    const root = detail(state, actor, relatedTo);
+    const root = detail(state, relatedTo);
     related = new Set([...root.related.map(idOf), ...sources(root), root.nominationId, root.inspirationId, root.correctsNominationId,
       ...(root.corrections ?? []).map(idOf)].filter(id => id && id !== relatedTo));
   }
@@ -195,26 +192,25 @@ function search(state, actor, { kind, query = '', offset = 0, limit = 30, relate
   return { items: items.slice(offset, offset + limit), total: items.length };
 }
 
-function detail(state, actor, id) {
-  const record = lookup(state, actor, id);
+function detail(state, id) {
+  const record = lookup(state, id);
   const { versions, ...metadata } = record;
   const related = [];
   for (const link of state.links) {
     if (link.inspirationId !== id && link.aspirationId !== id) continue;
     const other = state.records[link.inspirationId === id ? link.aspirationId : link.inspirationId];
-    if (visible(state, actor, other)) related.push({ ...summary(other), ...(link.note && { note: link.note }) });
+    related.push({ ...summary(other), ...(link.note && { note: link.note }) });
   }
   if (assets.includes(record.kind)) {
     for (const candidate of Object.values(state.records)) {
-      if (candidate.kind === 'candidate' && sources(candidate).includes(id) && visible(state, actor, candidate)) {
+      if (candidate.kind === 'candidate' && sources(candidate).includes(id)) {
         related.push(summary(candidate));
       }
     }
   }
   if (record.kind === 'nomination') {
-    const corrections = Object.values(state.records).filter(r => r.correctsNominationId === id && visible(state, actor, r));
+    const corrections = Object.values(state.records).filter(r => r.correctsNominationId === id);
     if (corrections.length) metadata.corrections = corrections.map(summary);
-    if (record.correctsNominationId && !visible(state, actor, state.records[record.correctsNominationId])) delete metadata.correctsNominationId;
   }
   return { ...metadata, ...current(record), projectIds: projects(state, record), history: versions.slice(0, -1), related };
 }
@@ -238,10 +234,9 @@ function addRecord(state, kind, metadata = {}) {
 }
 
 function append(record, actor, { body, reason, shared = false, source, ...fields }) {
-  // Claims belong only to this version, but access also protects every earlier version.
+  // Keep the sources of prior versions searchable when claims change.
   for (const claim of fields.claims ?? []) {
     for (const { projectId } of claim.proofs) {
-      if (!actor.projectIds.has(projectId)) fail('SOURCE_DENIED', 'Source project not permitted.');
       if (!record.projectIds.includes(projectId)) record.projectIds.push(projectId);
     }
   }
@@ -256,14 +251,14 @@ function append(record, actor, { body, reason, shared = false, source, ...fields
 
 function review(state, actor, input) {
   const { nominationId, decision, reason } = input;
-  const nomination = lookup(state, actor, nominationId);
+  const nomination = lookup(state, nominationId);
   expectVersion(nomination, input.expectedVersion);
   const original = current(nomination);
   if (['Accepted', 'Merged'].includes(original.status)) fail('ALREADY_REVIEWED', 'Nomination already incorporated.');
   const result = { status: decision };
   if (decision === 'Accepted' || decision === 'Merged') {
     const { originProjectId } = nomination;
-    const target = decision === 'Merged' ? lookup(state, actor, input.inspirationId)
+    const target = decision === 'Merged' ? lookup(state, input.inspirationId)
       : addRecord(state, 'inspiration', { originProjectId, ...(nomination.reviewId && { reviewId: nomination.reviewId }) });
     if (decision === 'Merged') expectVersion(target, input.expectedInspirationVersion);
     const before = current(target);
@@ -281,14 +276,13 @@ function apply(state, actor, input) {
   const { body, source, shared, reason, originProjectId, reviewId, inspirationId, aspirationId, note, claims } = input;
   switch (input.action) {
     case 'create': {
-      if (originProjectId && !actor.projectIds.has(originProjectId)) fail('SOURCE_DENIED', 'Source project not permitted.');
       const record = addRecord(state, input.kind, {
         ...(originProjectId && { originProjectId, projectIds: [originProjectId] }), ...(reviewId && { reviewId }),
       });
       return append(record, actor, { body, source, shared, reason: 'create', ...(claims && { claims }) });
     }
     case 'revise': {
-      const record = lookup(state, actor, idOf(input));
+      const record = lookup(state, idOf(input));
       expectVersion(record, input.expectedVersion);
       const prior = current(record);
       return append(record, actor, { body, source: source ?? prior.source, shared, reason, ...(claims && { claims }),
@@ -296,8 +290,8 @@ function apply(state, actor, input) {
     }
     case 'link':
     case 'unlink': {
-      const inspiration = lookup(state, actor, inspirationId);
-      lookup(state, actor, aspirationId);
+      const inspiration = lookup(state, inspirationId);
+      lookup(state, aspirationId);
       state.links = state.links.filter(link => link.inspirationId !== inspirationId || link.aspirationId !== aspirationId);
       if (input.action === 'link') state.links.push({ inspirationId, aspirationId, ...(note && { note }) });
       return { inspirationId, aspirationId, version: current(inspiration).version };
@@ -313,7 +307,7 @@ function apply(state, actor, input) {
       return append(record, actor, { body, source, reason: 'nominate', status: 'Pending' });
     }
     case 'annotate': {
-      const record = lookup(state, actor, idOf(input));
+      const record = lookup(state, idOf(input));
       expectVersion(record, input.expectedVersion);
       const { version, claims = [] } = current(record);
       const { type, scope, claimIndexes = [] } = input;
@@ -326,7 +320,7 @@ function apply(state, actor, input) {
     }
     case 'review': return review(state, actor, input);
     case 'candidate': {
-      for (const id of sources(input)) lookup(state, actor, id);
+      for (const id of sources(input)) lookup(state, id);
       const record = addRecord(state, 'candidate', {
         motivation: reason,
         sourceInspirationIds: [...new Set(input.sourceInspirationIds)], sourceAspirationIds: [...new Set(input.sourceAspirationIds)],
@@ -334,7 +328,7 @@ function apply(state, actor, input) {
       return append(record, actor, { body, reason, status: 'open' });
     }
     case 'revise_candidate': {
-      const record = lookup(state, actor, input.candidateGoalId);
+      const record = lookup(state, input.candidateGoalId);
       expectVersion(record, input.expectedVersion);
       return append(record, actor, { body, reason, status: input.status });
     }
@@ -383,9 +377,6 @@ async function transact(file, actor, input, guard) {
   const hash = hashRequestPayload(input);
   const prior = state.receipts[key];
   if (prior) {
-    if (actor.role === 'director') {
-      for (const field of Object.values(ids)) if (prior.receipt[field]) lookup(state, actor, prior.receipt[field]);
-    }
     if (prior.hash !== hash) fail('IDEMPOTENCY_CONFLICT', 'Key already used for another request.');
     await checkGuard(guard);
     return prior.receipt;
@@ -411,14 +402,14 @@ export function createHorizonArchive({ dataDir } = {}) {
       const actor = parseActor(rawActor);
       const input = parseInput(actor, rawInput, reads);
       const state = await load(file);
-      return input.action === 'search' ? search(state, actor, input) : detail(state, actor, idOf(input));
+      return input.action === 'search' ? search(state, actor, input) : detail(state, idOf(input));
     },
     async pendingCorrections(rawActor) {
       const actor = parseActor(rawActor);
       if (actor.role === 'main') fail('DENIED', 'Only shared summaries are available.');
       const state = await load(file);
       return Object.values(state.records).filter(r => r.kind === 'nomination' && r.correctsNominationId
-        && current(r).status === 'Pending' && visible(state, actor, r) && visible(state, actor, state.records[r.correctsNominationId]))
+        && current(r).status === 'Pending')
         .map(r => ({ kind: r.kind, id: r.nominationId, version: current(r).version, cause: 'nomination_corrected' }));
     },
     async write(rawActor, rawInput, guard = () => {}) {

@@ -9,8 +9,8 @@ const error = (code, status) => response({ error: { code } }, status);
 const backupLimit = 16 * 1024 * 1024;
 const statuses = {
   HORIZONS_INVALID_INPUT: 400, HORIZONS_INVALID_BACKUP: 400, HORIZONS_NOT_FOUND: 404,
-  HORIZONS_DENIED: 403, HORIZONS_ACCESS_DENIED: 403, HORIZONS_SOURCE_DENIED: 403,
-  HORIZONS_UNBIND_REQUIRED: 409, HORIZONS_ARCHIVE_NOT_EMPTY: 409, HORIZONS_APPROVAL_CONFLICT: 409,
+  HORIZONS_DENIED: 403, HORIZONS_ACCESS_DENIED: 403,
+  HORIZONS_ARCHIVE_NOT_EMPTY: 409,
   HORIZONS_VERSION_CONFLICT: 409, HORIZONS_SOURCE_CHANGED: 409, HORIZONS_EVIDENCE_MISMATCH: 409,
   HORIZONS_JSON_REQUIRED: 415, HORIZONS_INPUT_TOO_LARGE: 413,
 };
@@ -28,7 +28,7 @@ function parameters(action, url) {
 }
 
 export function registerHorizonRoutes(app, services, isLocalAppSurface) {
-  const { access, archive, handoffs, proofArtifacts } = services;
+  const { archive, proofArtifacts } = services;
   function local(method, run) {
     return async c => {
       const request = c.req.raw;
@@ -62,15 +62,6 @@ export function registerHorizonRoutes(app, services, isLocalAppSurface) {
     }));
   }
 
-  // Only the local App UI can record a decision. No model tool accepts it,
-  // and no surface route has access to the project execution path.
-  app.get('/settings/horizons/handoffs', local('GET', () => access.withBound(actor => handoffs.pending(actor))));
-  app.post('/settings/horizons/handoffs', local('POST', async (request, guard) => {
-    const input = await requestBody(request);
-    guard();
-    await access.withBound((actor, check) => handoffs.decide(input, async () => guard() && await check(), actor));
-    return { ok: true };
-  }));
   app.get('/settings/horizons/backup', local('GET', async () => {
     const backup = await archive.backup();
     if (Buffer.byteLength(JSON.stringify(backup)) > backupLimit) throw Object.assign(new Error(), { code: 'HORIZONS_INPUT_TOO_LARGE' });
@@ -79,7 +70,7 @@ export function registerHorizonRoutes(app, services, isLocalAppSurface) {
   app.post('/settings/horizons/restore', local('POST', async (request, guard) => {
     const payload = await requestBody(request, backupLimit);
     guard();
-    const restored = await access.withUnbound(() => archive.restore(payload, guard, row => checkEvidence(proofArtifacts, row, user)));
+    const restored = await archive.restore(payload, guard, row => checkEvidence(proofArtifacts, row));
     return { ok: true, ...restored };
   }));
 }

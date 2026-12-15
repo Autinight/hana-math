@@ -22,7 +22,7 @@ const pinLabels = { valid: '有效', invalid: '依据失效', source_unavailable
 const causeLabels = { revocation_pending: '撤销待核对', revoked: '已撤销', missing: '依赖缺失', tampered: '哈希不符', seed_invalidated: '基座失效',
   upstream_revoked: '上游已撤销', upstream_tampered: '上游哈希不符', upstream_invalidated: '上游基座失效',
   upstream_unavailable: '上游不可用', malformed: '内容损坏', cycle: '依赖成环', too_large: '闭包超限',
-  nomination_corrected: '提名有更正', pending_create: '建项待确认 · 请在设置中核对', pending_start: '启动待确认 · 请在设置中核对' };
+  nomination_corrected: '提名有更正' };
 function proofDetails(section, claim, historical = false) {
   const item = el('section', 'revision');
   const label = historical ? '历史引用，未复查' : evidenceLabels[claim.status] ?? '待核对';
@@ -169,8 +169,7 @@ function renderEntry(row, target, { follow, reader, openDashboard }) {
     });
   }
   if (row.handoffs?.length) disclosure('handoffs', '项目交接', section => {
-    const states = { ready: '已建项', pending_start: '启动待确认', start_approved: '启动获批',
-      start_rejected: '未批准启动', start_unconfirmed: '启动结果未确认', started: '已启动' };
+    const states = { ready: '已建项', start_unconfirmed: '启动结果未确认', started: '已启动' };
     for (const handoff of row.handoffs) {
       section.append(el('code', 'source-id', `候选问题 v${handoff.version} · ${states[handoff.state] ?? handoff.state} · ${handoff.projectId}`));
     }

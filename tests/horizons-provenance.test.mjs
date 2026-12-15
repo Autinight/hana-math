@@ -12,8 +12,7 @@ const fid = 'abcd1234abcd1234', other = 'ab12'.repeat(4);
 const digest = text => createHash('sha256').update(text).digest('hex');
 const original = `---\nfact_id: ${fid}\nproblem_id: ${source}\nauthor: worker-1\npredecessors: []\n---\n\n## statement\nP\n\n## proof\nQ\n`;
 const mounted = original.replace('predecessors: []', 'predecessors: []\nexternal_refs: []');
-const local = { requireProvenance: true, allowedProjectIds: null };
-const scoped = (...allowedProjectIds) => ({ requireProvenance: true, allowedProjectIds });
+const local = { requireProvenance: true };
 const writeJson = (file, value) => fs.writeFile(file, JSON.stringify(value));
 
 async function fixture(t) {
@@ -48,7 +47,7 @@ async function fixture(t) {
   await project(source);
   const base = await project(middle, source);
   await project(leaf, middle);
-  const check = (id = leaf, policy = local) => evaluate(root, id, [fid], policy);
+  const check = (id = leaf) => evaluate(root, id, [fid], local);
   return { root, metadata, graph, seeds, fact, project, check, base };
 }
 
@@ -67,14 +66,13 @@ test('V2 verifies separate mounted and source bytes at each hop, including an ar
   assert.equal(direct.status, 'valid');
   assert.deepEqual(direct.checkedSeedFactIds, [fid]);
   assert.deepEqual(direct.provenanceByFactId[fid], base.seeds[fid].seedProvenance);
-  const policy = scoped(leaf, middle, source);
-  assert.equal((await check(leaf, policy)).status, 'valid');
+  assert.equal((await check(leaf)).status, 'valid');
   await fs.mkdir(path.join(graph(source), '_pruned'));
   await fs.rename(fact(source), fact(source, '_pruned'));
-  assert.equal((await check(leaf, policy)).status, 'valid');
+  assert.equal((await check(leaf)).status, 'valid');
   await fs.mkdir(path.join(graph(source), '_revoked'));
   await fs.rename(fact(source, '_pruned'), fact(source, '_revoked'));
-  const revoked = await check(leaf, policy);
+  const revoked = await check(leaf);
   assert.equal(revoked.status, 'invalid');
   assert.deepEqual(revoked.upstreamRevokedFactIds, [fid]);
   await fs.writeFile(fact(source), original);
@@ -102,22 +100,15 @@ test('nested tampering, intermediate invalidation, disappearance and recovery ar
   assert.equal((await check()).status, 'valid');
 });
 
-test('authorization is checked before any denied directory lookup, even on a nested hop', async t => {
+test('strict provenance reads every upstream project without a second project list', async t => {
   const { check } = await fixture(t);
   const paths = [];
   const lstat = fs.lstat;
   const spy = t.mock.method(fs, 'lstat', (file, ...args) => { paths.push(file); return lstat(file, ...args); });
   syncBuiltinESMExports();
   try {
-    for (const policy of [scoped(leaf, middle), scoped(middle), scoped(), { requireProvenance: true }]) {
-      unavailable(await check(middle, policy));
-    }
-    unavailable(await check(leaf, scoped(leaf, middle)));
-    assert.ok(paths.some(file => file.includes(middle)));
-    assert.ok(!paths.some(file => file.includes(source)));
-    paths.length = 0;
-    unavailable(await check(leaf, scoped(leaf, source)));
-    assert.ok(!paths.some(file => file.includes(middle) || file.includes(source)));
+    assert.equal((await check()).status, 'valid');
+    for (const projectId of [leaf, middle, source]) assert.ok(paths.some(file => file.includes(projectId)));
   } finally {
     spy.mock.restore();
     syncBuiltinESMExports();
@@ -126,7 +117,7 @@ test('authorization is checked before any denied directory lookup, even on a nes
 
 test('missing or malformed derivation stores and unknown versions fail closed, without changing legacy behavior', async t => {
   const { check, seeds, root, base, metadata } = await fixture(t);
-  const plain = await check(source, scoped(source));
+  const plain = await check(source);
   assert.equal(plain.status, 'valid');
   assert.equal(plain.checked, false);
   await fs.rename(seeds(middle), `${seeds(middle)}.away`);

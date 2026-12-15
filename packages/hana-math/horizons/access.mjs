@@ -10,8 +10,6 @@ const MAX_BODY = 16 * 1024;
 const queues = new Map();
 const validAgent = id => typeof id === 'string' && /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/.test(id)
   && !/^default$/i.test(id);
-const validProjects = ids => Array.isArray(ids) && ids.length <= 200
-  && Array.from(ids).every(id => typeof id === 'string' && /^project-[a-z0-9][a-z0-9-]{0,59}$/.test(id));
 const hexDigest = value => typeof value === 'string' && /^[0-9a-f]{64}$/.test(value);
 const digest = value => createHash('sha256').update(value).digest('hex');
 // Stage a new credential without overwriting the current one if the atomic rename fails.
@@ -42,14 +40,15 @@ async function readBinding(file) {
   let state;
   try { state = JSON.parse(await readSnapshot(file)); }
   catch (error) {
-    if (error.code === 'ENOENT') return { agentId: null, revision: 0, projectIds: [], credentialHash: null };
+    if (error.code === 'ENOENT') return { agentId: null, revision: 0, credentialHash: null };
     unavailable();
   }
-  if (!Number.isSafeInteger(state?.revision) || state.revision < 1 || !validProjects(state.projectIds)) unavailable();
-  if (state.agentId === null) {
-    if (state.credentialHash !== null || state.projectIds.length) unavailable();
-  } else if (!validAgent(state.agentId) || !hexDigest(state.credentialHash)) unavailable();
-  return state;
+  if (!Number.isSafeInteger(state?.revision) || state.revision < 1) unavailable();
+  const { agentId, revision, credentialHash } = state;
+  if (agentId === null) {
+    if (credentialHash !== null) unavailable();
+  } else if (!validAgent(agentId) || !hexDigest(credentialHash)) unavailable();
+  return { agentId, revision, credentialHash };
 }
 
 async function saveBinding(file, state) {
@@ -57,8 +56,8 @@ async function saveBinding(file, state) {
   catch { unavailable(); }
 }
 
-function snapshot(agents, { agentId, revision, projectIds }) {
-  return { agents, agentId, revision, projectIds };
+function snapshot(agents, { agentId, revision }) {
+  return { agents, agentId, revision };
 }
 
 export function createHorizonAccess(sdk) {
@@ -79,11 +78,11 @@ export function createHorizonAccess(sdk) {
 
   async function bind(input) {
     if (!input || typeof input !== 'object' || Array.isArray(input)
-      || Object.keys(input).some(k => !['agentId', 'projectIds', 'expectedRevision'].includes(k))) invalid();
-    const { agentId, projectIds = [], expectedRevision } = input;
-    if ((agentId !== null && !validAgent(agentId)) || !validProjects(projectIds)
+      || Object.keys(input).some(k => !['agentId', 'expectedRevision'].includes(k))) invalid();
+    const { agentId, expectedRevision } = input;
+    if ((agentId !== null && !validAgent(agentId))
       || !Number.isSafeInteger(expectedRevision) || expectedRevision < 0 || expectedRevision >= Number.MAX_SAFE_INTEGER) invalid();
-    const next = { agentId, revision: expectedRevision + 1, projectIds: agentId ? [...new Set(projectIds)] : [], credentialHash: null };
+    const next = { agentId, revision: expectedRevision + 1, credentialHash: null };
     return locked(async () => {
       const current = await readBinding(file);
       if (current.revision !== expectedRevision) throw new AccessError('HORIZONS_REVISION_CONFLICT', 409);
@@ -110,17 +109,16 @@ export function createHorizonAccess(sdk) {
   function authorized(run, verify) {
     return locked(async () => {
       const initial = await readBinding(file);
-      const { agentId, revision, projectIds } = initial;
+      const { agentId, revision } = initial;
       if (!agentId) deny();
       async function check(state) {
-        if (state.agentId !== agentId || state.revision !== revision || state.credentialHash !== initial.credentialHash
-          || JSON.stringify(state.projectIds) !== JSON.stringify(projectIds)) deny();
+        if (state.agentId !== agentId || state.revision !== revision || state.credentialHash !== initial.credentialHash) deny();
         await verify(initial);
         if (!(await assistants(sdk)).some(agent => agent.id === agentId)) deny();
         return true;
       }
       await check(initial);
-      const actor = Object.freeze({ role: 'director', agentId, revision, projectIds: Object.freeze(projectIds) });
+      const actor = Object.freeze({ role: 'director', agentId, revision });
       return run(actor, async () => check(await readBinding(file)));
     });
   }
@@ -138,31 +136,13 @@ export function createHorizonAccess(sdk) {
     });
   }
 
-  function withGrant(projectId, revision, run) {
+  function withBinding(revision, run) {
     return authorized(run, state => {
-      if (state.revision !== revision || !state.projectIds.includes(projectId)) deny();
+      if (state.revision !== revision) deny();
     });
   }
 
-  // These callbacks are internal to local settings and initial reconciliation.
-  // They do not authenticate a tool caller or dispatch any project operation.
-  async function reconcileReviews(reviews, ready) {
-    if (!file || !ready()) return;
-    const initial = await readBinding(file);
-    if (!initial.agentId || !initial.projectIds.length || !(await assistants(sdk)).some(a => a.id === initial.agentId)) return;
-    await reviews.reconcile(initial.projectIds, async () => {
-      const now = await readBinding(file);
-      return ready() && now.revision === initial.revision && now.credentialHash === initial.credentialHash;
-    });
-  }
-  function withUnbound(run) {
-    return locked(async () => {
-      if ((await readBinding(file)).agentId !== null) throw new AccessError('HORIZONS_UNBIND_REQUIRED', 409);
-      return run();
-    });
-  }
-  return { withDirector, withGrant, bind, reconcileReviews, withUnbound,
-    withBound: run => authorized(run, () => {}),
+  return { withDirector, withBinding, bind,
     settings: () => locked(async () => snapshot(await availableAgents(), await readBinding(file))),
   };
 }

@@ -8,7 +8,7 @@ Hana Math 是原生构建在 HanaAgent（App v2）上的自主数学研究与论
 - **Subgoal DAG 与事件驱动协同**：Main 统筹里程碑级扁平 `subgoal` DAG 及隔离 `subproject` 下钻；支持 1–7 个异构 Worker 在线扩容与自定义命名（`configure_workers`），Worker 完成后通过 `math_worker_handoff` 主动秒停并触发 Main 三级事件唤醒，全视野只读 Explorer（`math_explore`）辅助路线规划。
 - **最小权限与零报错工具面**：Main 仅暴露 `math_project_main` / `math_goal_main` 最小权限集合，配合统一归一化层与严格 Schema 兼容机制降低跨模型调用报错。
 - **实时看板与 Paper Studio 2.0**：内置 Σ 实时事实图谱看板、进展报告，以及独立 5 角色论文起草、引文核验、盲审与受管 TeX 编译管线。
-- **研究视野**：独立保存灵感与野望，按需核对项目依据。选定的原生助手担任 Director，可整理提名和候选问题。建项和启动分别授权。
+- **研究视野**：独立保存灵感与野望，按需核对项目依据。选定原生助手担任 Director 后，她可跨项目查证、与 Main 对话、整理提名和候选问题。建项与启动在原生对话中分别执行。
 
 ## 文档导航
 
