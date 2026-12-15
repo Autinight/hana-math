@@ -29,7 +29,7 @@ MAP_STATEMENT_PREVIEW_BYTES = 180
 NEIGHBOR_STATEMENT_PREVIEW_BYTES = 300
 ABANDONED_TOMBSTONE_BYTES = 200
 MAX_PRUNE_FACT_IDS = 64
-MAX_REVIEW_TIPS = 16
+MAX_PREVIEW_HINTS = 16
 _FID_RE = re.compile(r'[0-9a-f]{16}')
 
 
@@ -870,8 +870,6 @@ def fact_prune_preview(
             if pred in active:
                 remaining_children[pred].add(fid)
 
-    # Start only at requested leaves. An ancestor becomes eligible when its last
-    # dependent is peeled, even if intermediate nodes were not requested.
     queue = deque(fid for fid in non_seed_targets if not remaining_children.get(fid))
     prunable_set = set(queue)
     shared_boundary_set: Set[str] = set()
@@ -889,7 +887,7 @@ def fact_prune_preview(
                 queue.append(pred)
 
     blocked_by_dependents = [
-        {'fact_id': fid, 'active_dependents': sorted(remaining_children[fid])[:16]}
+        {'fact_id': fid, 'active_dependents': sorted(remaining_children[fid])[:MAX_PREVIEW_HINTS]}
         for fid in non_seed_targets if fid not in prunable_set
     ]
 
@@ -935,9 +933,9 @@ def fact_prune_preview(
         result['requires_batching'] = True
         result['fact_prune_limit'] = MAX_PRUNE_FACT_IDS
     if blocked_by_dependents:
-        # Follow the full residual graph, not the capped active_dependents lists.
-        # These tips are for review only, never additional prune targets.
         stack = [item['fact_id'] for item in blocked_by_dependents]
+        if any(len(remaining_children[fid]) > MAX_PREVIEW_HINTS for fid in stack):
+            result['truncated'] = True
         seen: Set[str] = set()
         tips: List[str] = []
         while stack:
@@ -949,11 +947,10 @@ def fact_prune_preview(
                 stack.extend(remaining_children[fid])
             elif fid not in seed_ids:
                 tips.append(fid)
-        result['review_tips'] = sorted(tips)[:MAX_REVIEW_TIPS]
-        if len(tips) > MAX_REVIEW_TIPS:
+        result['review_tips'] = sorted(tips)[:MAX_PREVIEW_HINTS]
+        if len(tips) > MAX_PREVIEW_HINTS:
             result['truncated'] = True
     if _memory._canonical_bytes(result) > max_bytes:
-        # Trim advisory fields only; never shorten the exact suffix.
         if 'review_tips' in result:
             result.pop('review_tips')
             result['truncated'] = True

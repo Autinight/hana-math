@@ -205,6 +205,15 @@ class FactPruneTests(unittest.TestCase):
         self.assertEqual(limited["blocked_by_dependents"], preview["blocked_by_dependents"])
         self.assertEqual(limited["prunable"], [])
 
+    def test_preview_marks_omitted_direct_dependents_even_with_one_tip(self) -> None:
+        base = self._add("Common premise.")
+        branches = [self._add(f"Case {i}.", [base]) for i in range(17)]
+        tip = self._add("Combined result.", branches)
+        preview = self._call("fact_prune_preview", {"fact_ids": [base]})["result"]
+        self.assertEqual(preview["review_tips"], [tip])
+        self.assertEqual(preview["blocked_by_dependents"][0]["active_dependents"], sorted(branches)[:16])
+        self.assertTrue(preview.get("truncated"))
+
     def test_preview_retains_exact_suffix_over_single_prune_limit(self) -> None:
         chain = []
         for i in range(65):
