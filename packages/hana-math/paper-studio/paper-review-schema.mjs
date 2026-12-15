@@ -1,6 +1,8 @@
 // Structured review protocol (AUD-* / REF-*), citation ledger validation,
 // manuscript marker/citation scanning, and mechanical READY/DRAFT gate evaluation.
 
+import { isCitationSource } from './paper-citation-context.mjs';
+
 export const REVIEW_VERDICTS = Object.freeze(['accept', 'minor-revision', 'major-revision', 'reject']);
 export const REVIEW_SEVERITIES = Object.freeze(['must-fix', 'should-fix', 'minor']);
 export const REVIEW_CATEGORIES = Object.freeze([
@@ -223,36 +225,90 @@ export function computeOpenMustFixIssues(reviews) {
   return [...openMap.values()];
 }
 
-/** Scan all .tex files in a manuscript for \cite{...} keys and forbidden draft markers ([GAP:, TODO:, FIXME:). */
-export function scanManuscriptTex(texFiles) {
+/** Literal keys only: no TeX expansion. The source archive ships even uncited .bib/.bbl entries. */
+export function scanManuscriptTex(files) {
   const citeKeys = new Set();
+  const deliveryKeys = new Set();
+  const unresolvedCitations = [];
   const forbiddenMarkers = [];
   const markerRe = /(\[GAP:[^\]]*\]|\bTODO:|\bFIXME:)/g;
-  const citeRe = /\\cite[a-zA-Z]*\*?(?:\[[^\]]*\])*\{([^}]+)\}/g;
+  const commandRe = /\\\\|\\(cite[a-z]*|nocite|bibitem|bibliography|[a-z]+cites?|csname\s*(?:cite[a-z]*|nocite|bibitem)\s*\\endcsname)(?![a-z])/gi;
+  const argsRe = /\*?\s*(?:\[[^\]]*\]\s*)*\{([^{}]*)\}/y;
+  const hasBib = files.some(f => /\.bib$/i.test(f.path));
 
-  for (const { path: filePath, text } of texFiles) {
-    if (!filePath.endsWith('.tex')) continue;
-    const lines = text.split(/\r?\n/);
-    for (let i = 0; i < lines.length; i += 1) {
-      const line = lines[i];
-      // Strip LaTeX line comments (unescaped %)
-      const codeOnly = line.replace(/(^|[^\\])%.*$/, '$1');
-      for (const m of codeOnly.matchAll(citeRe)) {
-        for (const rawKey of m[1].split(',')) {
-          const key = rawKey.trim();
-          if (key) citeKeys.add(key);
+  for (const { path: file, text } of files) {
+    const unresolved = (source, index, problem) => {
+      // Bound diagnostics in tool responses and review archives even for malformed files.
+      if (unresolvedCitations.length >= 20) return;
+      const line = source.slice(0, index).split('\n').length;
+      unresolvedCitations.push({ file, line, problem });
+    };
+    if (!isCitationSource(file)) continue;
+    if (/\.bib$/i.test(file)) {
+      for (const block of parseBibBlocks(text, index => unresolved(text, index, 'Incomplete BibTeX entry'))) {
+        if (!block.key || /[\s\\{}#]/.test(block.key)) unresolved(text, block.start, 'Expected a literal BibTeX key');
+        else deliveryKeys.add(block.key);
+      }
+      continue;
+    }
+    const code = text.replace(/\\.|%.*$/gm, token => token.startsWith('%') ? '' : token);
+    if (/\.tex$/i.test(file)) {
+      const lines = code.split(/\r?\n/);
+      for (let i = 0; i < lines.length; i += 1) {
+        for (const m of lines[i].matchAll(markerRe)) {
+          forbiddenMarkers.push({ file, line: i + 1, marker: m[1].slice(0, 120) });
         }
       }
-      for (const m of codeOnly.matchAll(markerRe)) {
-        forbiddenMarkers.push({ file: filePath, line: i + 1, marker: m[1].slice(0, 120) });
+    }
+
+    for (const m of code.matchAll(/\\\\|\\(?:input|include)\b\s*(?:\{([^{}]*)\}|([^\s{}]+))?/g)) {
+      if (m[0] === '\\\\') continue;
+      const target = (m[1] ?? m[2] ?? '').trim().replace(/^\.\//, '');
+      if (!target || /[\\#]/.test(target) || (/\.[^/]+$/.test(target) && !isCitationSource(target))) {
+        unresolved(code, m.index, 'Check dynamic or unsupported TeX input for citations');
       }
+    }
+    // Keep a command's location even if its arguments are dynamic or malformed.
+    for (const m of code.matchAll(commandRe)) {
+      const command = m[1];
+      if (!command || command === 'citestyle') continue;
+      argsRe.lastIndex = m.index + m[0].length;
+      const args = argsRe.exec(code);
+      if (command === 'bibliography') {
+        if (!args || /[\\#]/.test(args[1])) unresolved(code, m.index, 'Check dynamic bibliography source');
+        continue;
+      }
+      const isCite = command.startsWith('cite') && command !== 'cites';
+      if (!args || (!isCite && command !== 'nocite' && command !== 'bibitem')) {
+        unresolved(code, m.index, `Check unsupported or incomplete ${m[0]} reference`);
+        continue;
+      }
+      for (const raw of args[1].split(',')) {
+        const key = raw.trim();
+        if (command === 'nocite' && key === '*') {
+          // All distributed databases are already in the union, never the historical ledger.
+          if (!hasBib) unresolved(code, m.index, 'No distributed .bib for \\nocite{*}');
+        } else if (!key || /[\s\\#*]/.test(key)) {
+          unresolved(code, m.index, `Expected a literal key in ${m[0]}`);
+        } else {
+          if (isCite) citeKeys.add(key);
+          deliveryKeys.add(key);
+        }
+      }
+    }
+    const manualRe = /\\begin\s*\{thebibliography\}\s*(?:\{[^{}]*\})?([\s\S]*?)(?:\\end\s*\{thebibliography\}|$)/g;
+    for (const manual of code.matchAll(manualRe)) {
+      const body = manual[1].trim();
+      if (body && (!/\\bibitem\b/.test(body) || /\\item\b/.test(body))) {
+        unresolved(code, manual.index, 'Cannot identify manual bibliography; use literal \\bibitem keys');
+      }
+    }
+    if (/\.bbl$/i.test(file) && code.trim() && !/\\bibitem\b/.test(code) && !manualRe.test(code)) {
+      unresolved(code, code.search(/\S/), 'Cannot identify .bbl entries; check the generated bibliography');
     }
   }
 
-  return {
-    citeKeys: [...citeKeys].sort(),
-    forbiddenMarkers,
-  };
+  return { citeKeys: [...citeKeys].sort(), deliveryKeys: [...deliveryKeys].sort(), unresolvedCitations, forbiddenMarkers };
 }
 
 /** Validate optional in-text citation discrepancy items reported during Stage 4 / Stage 5 citation audit. */
@@ -412,40 +468,34 @@ function formatBibEntryFromLedger(entry) {
 }
 
 /** Parse top-level BibTeX entry blocks by citation key (preserves comments/header outside entries). */
-function parseBibBlocks(text) {
-  const src = String(text || '');
+function parseBibBlocks(text, onIncomplete) {
   const blocks = [];
-  let i = 0;
-  while (i < src.length) {
-    const at = src.indexOf('@', i);
-    if (at === -1) break;
-    const open = src.indexOf('{', at);
-    if (open === -1) break;
-    const typeName = src.slice(at + 1, open).trim();
-    if (!/^[A-Za-z][A-Za-z0-9_-]*$/.test(typeName)) {
-      i = at + 1;
-      continue;
-    }
+  const header = /@([A-Za-z][A-Za-z0-9_-]*)\s*([{(])/g;
+  let match;
+  while ((match = header.exec(text))) {
+    const start = match.index;
+    const body = header.lastIndex;
+    const close = match[2] === '{' ? '}' : ')';
     let depth = 0;
-    let end = -1;
-    for (let j = open; j < src.length; j += 1) {
-      const ch = src[j];
+    let quoted = false;
+    let end = body;
+    for (; end < text.length; end += 1) {
+      const ch = text[end];
+      if (depth === 0 && !quoted && ch === close) break;
+      if (depth === 0 && ch === '"') quoted = !quoted;
       if (ch === '{') depth += 1;
-      else if (ch === '}') {
-        depth -= 1;
-        if (depth === 0) {
-          end = j + 1;
-          break;
-        }
-      }
+      else if (ch === '}') depth -= 1;
     }
-    if (end === -1) break;
-    const raw = src.slice(at, end);
+    if (end === text.length) {
+      onIncomplete?.(start);
+      break;
+    }
+    header.lastIndex = end + 1;
+    if (/^(comment|string|preamble)$/i.test(match[1])) continue;
+    const raw = text.slice(start, end + 1);
     const comma = raw.indexOf(',');
-    const brace = raw.indexOf('{');
-    const key = comma > brace ? raw.slice(brace + 1, comma).trim() : '';
-    blocks.push({ key, start: at, end, raw });
-    i = end;
+    const key = comma < 0 ? '' : raw.slice(body - start, comma).trim();
+    blocks.push({ key, start, end: end + 1, raw });
   }
   return blocks;
 }
@@ -468,7 +518,7 @@ export function syncLedgerToRefsBib(existingBibText, ledgerEntries = []) {
 
   for (const entry of Array.isArray(ledgerEntries) ? ledgerEntries : []) {
     if (!entry || typeof entry.key !== 'string' || !entry.key.trim()) continue;
-    if (entry.status === 'hallucinated') continue;
+    if (entry.status !== 'verified' && entry.status !== 'user_accepted') continue;
     const key = entry.key.trim();
     const existing = blockByKey.get(key);
     const corrected = typeof entry.correctedBibtex === 'string' && entry.correctedBibtex.trim().startsWith('@')
@@ -488,7 +538,7 @@ export function syncLedgerToRefsBib(existingBibText, ledgerEntries = []) {
       continue;
     }
 
-    if (!existing && (entry.status === 'verified' || entry.status === 'user_accepted')) {
+    if (!existing) {
       const formatted = formatBibEntryFromLedger(entry);
       if (formatted) {
         additions.push(formatted);
@@ -517,6 +567,38 @@ export function syncLedgerToRefsBib(existingBibText, ledgerEntries = []) {
     updatedKeys,
     syncedKeys: [...updatedKeys, ...addedKeys],
   };
+}
+
+/** Shared by the citation audit and READY; ledger counts and evidence still cover the entire pool. */
+export function checkDeliveryCitations(texScan, ledger) {
+  const keys = new Set([...(texScan?.citeKeys || []), ...(texScan?.deliveryKeys || [])]);
+  const deliveryKeys = [...keys].sort();
+  const entries = Array.isArray(ledger?.entries) ? ledger.entries : [];
+  const active = entries.filter(entry => keys.has(entry.key));
+  const listed = new Set(active.map(entry => entry.key));
+  const missingFromLedgerKeys = deliveryKeys.filter(key => !listed.has(key));
+  const blockers = [];
+  const warnings = [];
+  const block = message => blockers.push({ gate: 'citation', waivable: false, message });
+  for (const { file, line, problem } of texScan?.unresolvedCitations || []) {
+    block(`${file}:${line} ${problem}`);
+  }
+  if (missingFromLedgerKeys.length) block(`Delivery keys missing from REFERENCE_LEDGER.json: ${missingFromLedgerKeys.join(', ')}`);
+  for (const [status, message] of [
+    ['hallucinated', 'Hallucinated citations detected (cannot be waived)'],
+    ['mismatch', 'Mismatched citations remain unresolved'],
+    ['unverified', 'Unverified citations in delivery'],
+  ]) {
+    const problems = active.filter(e => e.status === status).map(e => e.key);
+    if (problems.length) block(`${message}: ${problems.join(', ')}`);
+  }
+  const unknown = active.filter(e => !LEDGER_STATUSES.includes(e.status));
+  if (unknown.length) block(`Unknown ledger status: ${unknown.map(e => e.key).join(', ')}`);
+  const accepted = active.filter(e => e.status === 'user_accepted');
+  if (accepted.length) warnings.push(`Author-accepted offline references: ${accepted.map(e => e.key).join(', ')}`);
+  const history = entries.filter(e => !keys.has(e.key) && (e.status === 'hallucinated' || e.status === 'mismatch'));
+  if (history.length) warnings.push(`Ledger history outside delivery: ${history.map(e => `${e.key} (${e.status})`).join(', ')}`);
+  return { deliveryKeys, missingFromLedgerKeys, blockers, warnings };
 }
 
 /**
@@ -593,60 +675,23 @@ export function evaluateReadinessGate({
     });
   }
 
-  // 3. Citation Verification (hallucinated is NON-WAIVABLE)
-  const ledgerEntries = Array.isArray(ledger?.entries) ? ledger.entries : [];
-  const ledgerByKey = new Map(ledgerEntries.map(e => [e.key, e]));
-  const citedKeys = Array.isArray(texScan?.citeKeys) ? texScan.citeKeys : [];
-  const missingInLedger = citedKeys.filter(k => !ledgerByKey.has(k));
-  const hallucinated = ledgerEntries.filter(e => e.status === 'hallucinated');
-  const mismatched = ledgerEntries.filter(e => e.status === 'mismatch');
-  const unverifiedCited = citedKeys.filter(k => ledgerByKey.get(k)?.status === 'unverified');
-  const userAccepted = ledgerEntries.filter(e => e.status === 'user_accepted');
-
-  if (hallucinated.length > 0) {
-    blockers.push({
-      gate: 'citation',
-      waivable: false,
-      message: `Hallucinated citations detected (cannot be waived): ${hallucinated.map(e => e.key).join(', ')}`,
-    });
-  }
-  if (missingInLedger.length > 0) {
-    blockers.push({
-      gate: 'citation',
-      waivable: false,
-      message: `Cited keys missing from REFERENCE_LEDGER.json: ${missingInLedger.join(', ')}`,
-    });
-  }
-  if (mismatched.length > 0) {
-    blockers.push({
-      gate: 'citation',
-      waivable: false,
-      message: `Mismatched citations remain unresolved: ${mismatched.map(e => e.key).join(', ')}`,
-    });
-  }
-  if (unverifiedCited.length > 0) {
-    blockers.push({
-      gate: 'citation',
-      waivable: false,
-      message: `Unverified citations used in manuscript: ${unverifiedCited.join(', ')} (verify online or mark user_accepted for print-only monographs)`,
-    });
-  }
-  if (userAccepted.length > 0) {
-    warnings.push(`Author-accepted offline references: ${userAccepted.map(e => e.key).join(', ')}`);
-  }
+  // 3. Delivery citation verification is non-waivable, including prose-only revisions.
+  const citations = checkDeliveryCitations(texScan, ledger);
+  blockers.push(...citations.blockers);
+  warnings.push(...citations.warnings);
 
   // 3b. Stage 4 / Stage 5 In-Text Citation Fidelity Audit (separate from Stage 0 bibliographic existence)
   let citationAuditStale = false;
-  if (citedKeys.length > 0 && effectiveScope !== 'prose_only') {
+  if (texScan?.citeKeys?.length) {
     const audits = (Array.isArray(citationReviews) ? citationReviews : [])
       .filter(r => r && (r.stage === 'audit' || (!r.stage && (r.citationDigest || r.manuscriptDigest || r.verdict))));
-    if (audits.length === 0) {
+    if (audits.length === 0 && effectiveScope !== 'prose_only') {
       blockers.push({
         gate: 'citation',
         waivable: false,
         message: 'No Stage 4 manuscript citation audit recorded (dispatch paper-citation with stage:"audit" to verify every in-text \\cite claim against sources)',
       });
-    } else {
+    } else if (audits.length > 0) {
       const latestAudit = [...audits]
         .sort((a, b) => (a.round || 0) - (b.round || 0) || (a.updatedAt || 0) - (b.updatedAt || 0))
         .at(-1);
@@ -659,10 +704,10 @@ export function evaluateReadinessGate({
           message: `Stage 4 citation audit reported unresolved in-text citation discrepancy (${openAuditMustFix.length || 1} issue(s)); fix prose/citations and re-run paper-citation (stage:"audit")`,
         });
       }
-      if (latestAudit.citationDigest && citationDigest) {
-        citationAuditStale = latestAudit.citationDigest !== citationDigest;
-      } else if (latestAudit.manuscriptDigest && manuscriptDigest) {
-        citationAuditStale = latestAudit.manuscriptDigest !== manuscriptDigest;
+      if (effectiveScope !== 'prose_only') {
+        citationAuditStale = latestAudit.citationDigest && citationDigest
+          ? latestAudit.citationDigest !== citationDigest
+          : latestAudit.manuscriptDigest !== manuscriptDigest;
       }
       if (citationAuditStale) {
         blockers.push({

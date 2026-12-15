@@ -4,6 +4,7 @@
 // Authority comes strictly from Host-injected ctx.sessionPath matched against backend
 // paper bindings; model arguments never select role, paperId (for internal tools), or paths outside sandbox.
 import path from 'node:path';
+import { isCitationSource } from './paper-citation-context.mjs';
 import {
   PAPER_ROLE_APP_TOOLS,
   isPaperRole,
@@ -36,6 +37,7 @@ import {
   renderReviewMarkdown,
   computeOpenMustFixIssues,
   scanManuscriptTex,
+  checkDeliveryCitations,
   applyLedgerUpdates,
   syncLedgerToRefsBib,
 } from './paper-review-schema.mjs';
@@ -563,6 +565,38 @@ export async function readManuscriptTexFiles(paperStore, paperId, version) {
   return out;
 }
 
+/** compileDirectory can leave a previous main.bbl on disk. Never repackage it as a current output. */
+export async function readBuildBibliography(paperStore, paperId, version, digest) {
+  const build = `versions/${version}/builds/latest`;
+  const compileSummary = await paperStore.readJson(paperId, `${build}/summary.json`).catch(() => null);
+  if (compileSummary?.bblGenerated === false || (compileSummary?.manuscriptDigest && compileSummary.manuscriptDigest !== digest)) {
+    return { compileSummary, bblBytes: null };
+  }
+  const bblBytes = await paperStore.readFileRaw(paperId, `${build}/main.bbl`).catch(error => {
+    if (error.code === 'ENOENT') return null;
+    throw error;
+  });
+  return { compileSummary, bblBytes };
+}
+
+/** Scan the source manifest used by the digest plus the exact build bytes passed to packageArxivSource. */
+export async function readDeliveryCitations(paperStore, paperId, version, digestInfo) {
+  const files = [];
+  for (const { path: file } of digestInfo.files) {
+    if (!isCitationSource(file)) continue;
+    const text = await paperStore.readText(paperId, `versions/${version}/manuscript/${file}`);
+    files.push({ path: file, text });
+  }
+  const { compileSummary, bblBytes } = await readBuildBibliography(paperStore, paperId, version, digestInfo.digest);
+  const bblFile = 'builds/latest/main.bbl';
+  if (bblBytes?.length) files.push({ path: bblFile, text: bblBytes.toString('utf8') });
+  const texScan = scanManuscriptTex(files);
+  if (compileSummary?.bblGenerated && compileSummary.manuscriptDigest === digestInfo.digest && !bblBytes?.length) {
+    texScan.unresolvedCitations.push({ file: bblFile, line: 1, problem: 'Compiled bibliography is missing; recompile' });
+  }
+  return { texScan, compileSummary, bblBytes };
+}
+
 /**
  * Create executable handlers for all 8 Paper Studio internal tools.
  * Dependencies are injected cleanly so both the live service and unit tests share identical logic.
@@ -845,10 +879,9 @@ export function createPaperToolHandlers({
     }
 
     const digestInfo = await paperStore.computeManuscriptDigest(paperId, activeVersion);
-    const texFiles = await readManuscriptTexFiles(paperStore, paperId, activeVersion);
-    const scan = scanManuscriptTex(texFiles);
-    const ledgerByKey = new Map(ledger.entries.map(e => [e.key, e]));
-    const missingFromLedgerKeys = scan.citeKeys.filter(k => !ledgerByKey.has(k));
+    const { texScan: scan } = await readDeliveryCitations(paperStore, paperId, activeVersion, digestInfo);
+    const { deliveryKeys, missingFromLedgerKeys, blockers, warnings } = checkDeliveryCitations(scan, ledger);
+    const coverage = { deliveryKeys, missingFromLedgerKeys, citationBlockers: blockers, citationWarnings: warnings };
 
     let roundPath = null;
     let auditVerdict = null;
@@ -875,11 +908,7 @@ export function createPaperToolHandlers({
           : Math.min(20, existingAudits.length + 1));
       auditIssues = validateCitationAuditIssues(args.auditIssues);
       const openMustFixCount = auditIssues.filter(i => i.severity === 'must-fix').length;
-      const hasLedgerProblems = missingFromLedgerKeys.length > 0
-        || scan.citeKeys.some(k => {
-          const entry = ledgerByKey.get(k);
-          return !entry || ['hallucinated', 'mismatch', 'unverified'].includes(entry.status);
-        });
+      const hasLedgerProblems = blockers.length > 0;
       if (args.auditVerdict !== undefined && args.auditVerdict !== null) {
         check(['pass', 'issues-found'].includes(args.auditVerdict),
           'PAPER_LEDGER_INVALID_INPUT', 'auditVerdict must be "pass" or "issues-found"');
@@ -906,7 +935,7 @@ export function createPaperToolHandlers({
         updatedAt: ledger.updatedAt,
         countsByStatus,
         citedKeys: scan.citeKeys,
-        missingFromLedgerKeys,
+        ...coverage,
         entries: ledger.entries,
       }, { allowReviewArchive: true });
     }
@@ -919,7 +948,7 @@ export function createPaperToolHandlers({
       totalEntries: ledger.entries.length,
       countsByStatus,
       citedKeyCount: scan.citeKeys.length,
-      missingFromLedgerKeys,
+      ...coverage,
       refsBibSynced: syncedBibKeys.length > 0,
       syncedBibKeys,
       ...(auditVerdict ? { auditVerdict, auditIssueCount: auditIssues.length } : {}),

@@ -44,6 +44,67 @@ function makeMockCompiler(dataDir) {
   });
 }
 
+test('citation audit and delivery share source and generated bibliography evidence without reviving discarded history', async t => {
+  const dataDir = await fs.mkdtemp(path.join(os.tmpdir(), 'hana-paper-delivery-refs-'));
+  t.after(() => fs.rm(dataDir, { recursive: true, force: true }));
+  const papers = createPaperService({ dataDir }, {
+    sourceReader: { verifyHeadlineFacts: async () => ({ valid: true }) },
+    texCompiler: makeMockCompiler(dataDir),
+  });
+  const { store } = papers;
+  const paperId = 'paper-delivery-refs';
+  await store.createPaper({ paperId, sources: [{ projectId: 'p1', label: 'p1', headlineFactIds: [hexId(1)] }] });
+  const ctx = { sessionPath: '/sessions/citation.jsonl' };
+  papers.bindings.register({ ...ctx, paperId, roleId: 'paper-citation', activeVersion: 'v1' });
+  const audit = (round, entries = []) => papers.toolHandlers.paper_ledger_update({ stage: 'audit', round, auditVerdict: 'pass', entries }, ctx);
+  const manuscript = 'versions/v1/manuscript';
+  const build = 'versions/v1/builds/latest';
+  await store.writeText(paperId, `${manuscript}/main.tex`, 'See \\cite{X}.');
+  await store.writeText(paperId, `${manuscript}/extra.bib`, '@misc{Missing,title={Uncited}}');
+  await store.writeText(paperId, `${manuscript}/.hidden/notes.bib`, '@misc{Hidden,title={Not shipped}}');
+  await store.writeText(paperId, `${manuscript}/appendix.bbl`, '\\bibitem{Source} Source.');
+  const first = await audit(1, [
+    { key: 'X', status: 'verified', title: 'Good' },
+    { key: 'Source', status: 'verified' },
+    { key: 'Discarded', status: 'mismatch', verificationNote: 'Wrong title', correctedBibtex: '@book{Discarded,title={Wrong}}' },
+  ]);
+  assert.equal(first.auditVerdict, 'issues-found');
+  assert.deepEqual(first.missingFromLedgerKeys, ['Missing']);
+  assert.deepEqual(first.syncedBibKeys, ['X']);
+  await store.writeText(paperId, `${manuscript}/extra.bib`, '% removed from source');
+  const { digest } = await store.computeManuscriptDigest(paperId, 'v1');
+  await store.writeJson(paperId, 'versions/v1/reviews/referee-round-1.json', { round: 1, manuscriptDigest: digest, issues: [] });
+  await store.writeFileRaw(paperId, `${build}/main.pdf`, MINIMAL_PDF);
+  const summary = { ok: true, pdfBytes: MINIMAL_PDF.length, manuscriptDigest: digest, bblGenerated: true };
+  await store.writeJson(paperId, `${build}/summary.json`, summary);
+  await store.writeText(paperId, `${build}/main.bbl`, '\\bibitem{Discarded} Wrong.');
+  const second = await audit(2);
+  assert.equal(second.auditVerdict, 'issues-found');
+  assert.deepEqual(second.deliveryKeys, ['Discarded', 'Source', 'X']);
+  const blocked = await papers.deliver({ paperId });
+  assert.equal(blocked.ready, false);
+  assert.ok(blocked.artifacts.includesBbl);
+  assert.ok(blocked.blockers.some(b => !b.waivable && b.message.includes('Discarded')));
+
+  // compileDirectory does not delete main.bbl when the next compilation produces none.
+  await store.writeJson(paperId, `${build}/summary.json`, { ...summary, bblGenerated: false });
+  const final = await audit(3);
+  assert.equal(final.auditVerdict, 'pass');
+  const record = await store.readJson(paperId, final.roundPath);
+  assert.deepEqual(record.citedKeys, ['X']);
+  assert.deepEqual(record.deliveryKeys, ['Source', 'X']);
+  assert.ok(record.citationWarnings.some(w => w.includes('Discarded')));
+  const history = (await store.readJson(paperId, 'REFERENCE_LEDGER.json')).entries.find(e => e.key === 'Discarded');
+  assert.equal(history.status, 'mismatch');
+  assert.equal(history.verificationNote, 'Wrong title');
+  const ready = await papers.deliver({ paperId });
+  assert.equal(ready.stamp, 'READY');
+  assert.ok(ready.warnings.some(w => w.includes('Discarded')));
+  assert.ok(ready.artifacts.zipEntries.includes('appendix.bbl'));
+  assert.ok(!ready.artifacts.zipEntries.includes('main.bbl'));
+  assert.ok(!ready.artifacts.zipEntries.includes('.hidden/notes.bib'));
+});
+
 test('createPaperEditorSession creates home/public session and falls back cleanly from Hana 1.6.40+ task to 1.6.31 wait_for_tasks', async () => {
   const attempts = [];
   const sdk = {

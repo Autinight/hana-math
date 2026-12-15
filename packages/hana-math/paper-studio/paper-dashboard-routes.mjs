@@ -5,7 +5,7 @@ import path from 'node:path';
 import { dashboardHeaders } from '../dashboard-request.mjs';
 import { LIVE_APP } from '../ui/dashboard/live-protocol.mjs';
 import { PAPER_ID_RE, VERSION_RE } from './paper-store.mjs';
-import { loadVersionReviews, loadVersionDiagnoses, classifyVersionDiagnoses } from './paper-tools.mjs';
+import { loadVersionReviews, loadVersionDiagnoses, classifyVersionDiagnoses, readBuildBibliography } from './paper-tools.mjs';
 
 export const PAPERS_ROUTE_PREFIX = '/papers/api';
 
@@ -164,8 +164,9 @@ export function registerPaperDashboardRoutes(app, paperService, { texCompiler = 
         if (err?.code === 'ENOENT' && kind === 'zip' && texCompiler && typeof texCompiler.packageArxivSource === 'function') {
           // Package arXiv zip on demand from manuscript/ + main.bbl if not already built
           const manuscriptDir = store.absolutePath(paperId, `versions/${version}/manuscript`);
-          const bblPath = path.join(buildDir, 'main.bbl');
-          const pkg = await texCompiler.packageArxivSource({ manuscriptDir, bblPath });
+          const { digest } = await store.computeManuscriptDigest(paperId, version);
+          const { bblBytes } = await readBuildBibliography(store, paperId, version, digest);
+          const pkg = await texCompiler.packageArxivSource({ manuscriptDir, bblBytes });
           bytes = pkg.zipBytes;
         } else {
           throw err;

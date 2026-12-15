@@ -153,6 +153,11 @@ test('paper dashboard routes enforce App-surface auth and serve list, status, PD
     assert.equal(zipRes.headers.get('content-type'), 'application/zip');
     const zipBuf = Buffer.from(await zipRes.arrayBuffer());
     assert.equal(zipBuf.subarray(0, 2).toString('latin1'), 'PK');
+    assert.ok(zipBuf.includes('main.bbl'), 'legacy build with no bblGenerated flag');
+    await fs.writeFile(path.join(buildDir, 'summary.json'), JSON.stringify({ ok: true, bblGenerated: false }));
+    const rebuilt = await request('/papers/api/artifact/paper-dash-1/v1/zip');
+    assert.equal(rebuilt.status, 200);
+    assert.ok(!Buffer.from(await rebuilt.arrayBuffer()).includes('main.bbl'), 'do not republish a stale bibliography');
 
     // 6. Invalid ID / kind rejected with 400
     assert.equal((await request('/papers/api/status/BAD_ID')).status, 400);

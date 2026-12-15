@@ -6,10 +6,132 @@ import path from 'node:path';
 import { registerMathResearch } from '../packages/hana-math/research-tools.mjs';
 import { createPaperService } from '../packages/hana-math/paper-studio/paper-service.mjs';
 import { createPaperStore } from '../packages/hana-math/paper-studio/paper-store.mjs';
+import { readDeliveryCitations } from '../packages/hana-math/paper-studio/paper-tools.mjs';
 import {
   applyLedgerUpdates,
+  evaluateReadinessGate,
+  scanManuscriptTex,
   syncLedgerToRefsBib,
 } from '../packages/hana-math/paper-studio/paper-review-schema.mjs';
+
+function citationGate(files, entries, overrides = {}) {
+  return evaluateReadinessGate({
+    manuscriptDigest: 'current',
+    compileSummary: { ok: true, pdfBytes: 42, manuscriptDigest: 'current' },
+    headlineCheck: { valid: true },
+    citationReviews: [{ stage: 'audit', verdict: 'pass', manuscriptDigest: 'current' }],
+    refereeReviews: [{ round: 1, manuscriptDigest: 'current', issues: [] }],
+    texScan: scanManuscriptTex(files),
+    ledger: { entries },
+    waivedIssues: [{ issueId: 'Discarded', reason: 'cannot waive citation errors' }],
+    confirmMicroEdit: true,
+    ...overrides,
+  });
+}
+
+test('READY preserves failed investigations outside delivery; reuse or distributed entries are not waivable', () => {
+  const clean = [
+    { path: 'main.tex', text: 'See \\cite{X}. % \\cite{Discarded}\n\\nocite{*}' },
+    { path: 'macros.tex', text: '\\newcommand{\\R}{\\mathbb{R}}\\citestyle{plain}' },
+    { path: 'refs.bib', text: '@string{abc="Journal"}\n@article{X, title={{Test}}}' },
+    { path: 'main.bbl', text: '\\bibitem[Author(2026)]{X} Test.' },
+    { path: 'notes.log', text: '\\cite{Discarded}' },
+    { path: 'empty.bbl', text: '\\begin{thebibliography}{1}\n\\end{thebibliography}' },
+    { path: 'manual.tex', text: '\\begin{thebibliography}{1}\\bibitem{X} Text.\\end{thebibliography}' },
+  ];
+  const verified = { key: 'X', status: 'verified' };
+  for (const status of ['mismatch', 'hallucinated', 'unverified']) {
+    const entries = [verified, { key: 'Discarded', status }];
+    const archived = citationGate(clean, entries);
+    assert.equal(archived.stamp, 'READY', status);
+    if (status !== 'unverified') assert.ok(archived.warnings.some(w => w.includes('Discarded') && w.includes(status)));
+    for (const [path, text] of [
+      ['part.tex', '\\citep*[see][p. 3]{X, Discarded}'],
+      ['part.tex', '\\cite \n {Discarded}'],
+      ['part.tex', '\\nocite{Discarded}'],
+      ['local.sty', '\\newcommand{\\oldsource}{\\cite{Discarded}}'],
+      ['part.tex', '\\begin{thebibliography}{1}\\bibitem{Discarded} Text.\\end{thebibliography}'],
+      ['assets/other.BIB', '@book{Discarded,title={Old}}'],
+      ['assets/other.bib', '@book(Discarded,title={Old})'],
+      ['other.bbl', '\\bibitem[Label]{Discarded} Text.'],
+    ]) {
+      const result = citationGate([...clean, { path, text }], entries, { pipeline: 'polish', revisionScope: 'prose_only' });
+      assert.equal(result.stamp, 'DRAFT', `${status}: ${text}`);
+      assert.ok(result.blockers.some(b => b.gate === 'citation' && !b.waivable && b.message.includes('Discarded')));
+    }
+  }
+  for (const text of ['\\cite{Missing}', '\\nocite{Missing}']) {
+    const gate = citationGate([{ path: 'main.tex', text }], [verified]);
+    assert.ok(gate.blockers.some(b => !b.waivable && b.message.includes('Missing')));
+  }
+});
+
+test('delivery reads included fragments even when the file is not named .tex', async t => {
+  const dataDir = await fs.mkdtemp(path.join(os.tmpdir(), 'hana-citation-inc-'));
+  t.after(() => fs.rm(dataDir, { recursive: true, force: true }));
+  const store = createPaperStore({ dataDir }), pid = 'paper-fragment';
+  const write = (file, text) => store.writeText(pid, `versions/v1/manuscript/${file}`, text);
+  await write('main.tex', '\\input{refs.inc}');
+  await write('refs.inc', '\\cite{Bad}\n\\begin{thebibliography}{1}\\bibitem{Bad} Fiction.\\end{thebibliography}');
+  const { texScan } = await readDeliveryCitations(store, pid, 'v1', await store.computeManuscriptDigest(pid, 'v1'));
+  assert.deepEqual(texScan.citeKeys, ['Bad']);
+  const gate = citationGate([], [{ key: 'Bad', status: 'hallucinated' }], { texScan });
+  assert.equal(gate.stamp, 'DRAFT');
+  assert.ok(gate.blockers.some(b => !b.waivable && b.message.includes('Bad')));
+});
+
+test('unresolved delivery references identify the source line; no TeX expansion or silent audit bypass', () => {
+  for (const [path, text] of [
+    ['macros.tex', '\\newcommand{\\refpaper}[1]{\\cite{#1}}'],
+    ['main.tex', '\\nocite{\\keys}'],
+    ['main.tex', '\\nocite{*}'],
+    ['main.tex', '\\bibliography{\\database}'],
+    ['main.tex', '\\input{refs.custom}'],
+    ['main.tex', '\\input{\\refFile}'],
+    ['main.tex', '\\csname cite\\endcsname{X}'],
+    ['main.tex', '\\cite{X'],
+    ['main.tex', '\\parencite{X}'],
+    ['main.tex', '\\cites{X}{Unknown}'],
+    ['main.tex', '\\begin{thebibliography}{1}\\item Unknown\\end{thebibliography}'],
+    ['main.bbl', '\\bibitem[Label]{\\key}'],
+    ['other.bbl', '\\entry{X}{book}{}'],
+    ['other.bib', '@article{X,title={unfinished}'],
+  ]) {
+    const gate = citationGate([{ path, text: `% comment\n${text}` }], [{ key: 'X', status: 'verified' }]);
+    assert.ok(gate.blockers.some(b => b.gate === 'citation' && !b.waivable && b.message.includes(`${path}:2`)), text);
+  }
+  const discrepancy = citationGate([{ path: 'main.tex', text: '\\cite{X}' }], [{ key: 'X', status: 'verified' }], {
+    pipeline: 'polish', revisionScope: 'prose_only',
+    citationReviews: [{ stage: 'audit', verdict: 'issues-found', issues: [{ key: 'X', severity: 'must-fix', problem: 'Overclaim' }] }],
+  });
+  assert.ok(discrepancy.blockers.some(b => !b.waivable && /discrepancy/.test(b.message)));
+});
+
+test('bibliography coverage does not invent an in-text audit or change the prose-only exception', () => {
+  const entries = [{ key: 'X', status: 'verified' }, { key: 'Past', status: 'mismatch' }];
+  const files = [{ path: 'refs.bib', text: '@article{X,title={Good}}' }];
+  assert.equal(citationGate(files, entries, { citationReviews: [] }).stamp, 'READY');
+  const prose = { pipeline: 'polish', revisionScope: 'prose_only',
+    citationReviews: [{ stage: 'audit', verdict: 'pass', citationDigest: 'earlier' }], citationDigest: 'current' };
+  assert.equal(citationGate([...files, { path: 'main.tex', text: '\\cite{X}' }], entries, prose).stamp, 'READY');
+  assert.equal(citationGate([...files, { path: 'main.tex', text: '\\cite{Past}' }], entries, prose).stamp, 'DRAFT');
+});
+
+test('refs.bib sync never inserts failed or pending correctedBibtex, and does not erase existing evidence', () => {
+  const existing = '@book{Old,title={Manual}}\n';
+  const entries = ['mismatch', 'hallucinated', 'unverified'].map(status => ({
+    key: status, status, correctedBibtex: `@article{${status},title={Failed}}`,
+  }));
+  entries.push({ key: 'Old', status: 'mismatch', correctedBibtex: '@book{Old,title={Replacement}}' });
+  const sync = syncLedgerToRefsBib(existing, entries);
+  assert.deepEqual(sync.syncedKeys, []);
+  assert.equal(sync.bibText, existing);
+  assert.equal(citationGate([{ path: 'refs.bib', text: sync.bibText }], entries).ready, false);
+  const corrected = syncLedgerToRefsBib('@book(Old,title="Text (2026)")\n% footer\n', [
+    { key: 'Old', status: 'verified', correctedBibtex: '@book{Old,title={New}}' },
+  ]);
+  assert.equal(corrected.bibText, '@book{Old,title={New}}\n% footer\n');
+});
 
 function makeStubSdk(dataDir) {
   const registered = new Map();

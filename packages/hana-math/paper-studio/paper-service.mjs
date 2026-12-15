@@ -14,12 +14,11 @@ import {
   loadVersionReviews,
   loadVersionDiagnoses,
   classifyVersionDiagnoses,
-  readManuscriptTexFiles,
+  readDeliveryCitations,
 } from './paper-tools.mjs';
 import {
   REVISION_SCOPES,
   computeOpenMustFixIssues,
-  scanManuscriptTex,
   evaluateReadinessGate,
   renderDeliveryManifest,
 } from './paper-review-schema.mjs';
@@ -214,17 +213,14 @@ export function createPaperService(sdk, {
     const buildDir = store.absolutePath(pid, `versions/${ver}/builds/latest`);
     const manuscriptDir = store.absolutePath(pid, `versions/${ver}/manuscript`);
     const pdfPath = path.join(buildDir, 'main.pdf');
-    const bblPath = path.join(buildDir, 'main.bbl');
 
-    const compileSummary = await store.readJson(pid, `versions/${ver}/builds/latest/summary.json`).catch(() => null);
     let pdfStat = null;
     try { pdfStat = await fs.stat(pdfPath); } catch { pdfStat = null; }
     check(pdfStat && pdfStat.isFile() && pdfStat.size > 0, 'PAPER_DELIVER_NO_PDF',
       `Version ${ver} has no compiled non-empty main.pdf; run paper_compile first`);
 
     const digestInfo = await store.computeManuscriptDigest(pid, ver);
-    const texFiles = await readManuscriptTexFiles(store, pid, ver);
-    const texScan = scanManuscriptTex(texFiles);
+    const { texScan, compileSummary, bblBytes } = await readDeliveryCitations(store, pid, ver, digestInfo);
     const headlineCheck = await reader.verifyHeadlineFacts(meta.sources);
     const ledger = await store.readJson(pid, 'REFERENCE_LEDGER.json').catch(() => ({ schemaVersion: 1, entries: [] }));
     const citationReviews = await loadVersionReviews(store, pid, ver, 'citation');
@@ -275,7 +271,7 @@ export function createPaperService(sdk, {
       'PAPER_DELIVER_COMPILER_REQUIRED', 'TeX compiler service is required to package arxiv-source.zip');
     const archiveInfo = await texCompiler.packageArxivSource({
       manuscriptDir,
-      bblPath,
+      bblBytes,
       outputZipPath: zipPath,
     });
 
