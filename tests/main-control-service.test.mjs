@@ -1,5 +1,6 @@
 import test from 'node:test';
 import { readExplorerContract } from '../packages/hana-math/explorer-profile.mjs';
+import { researchModeGuidance } from '../packages/hana-math/research-mode.mjs';
 import assert from 'node:assert/strict';
 import { createMainControlService, MAIN_CONTROL_INTERVAL_MS as BEAT, MAIN_CONTROL_AUDIT_MS as AUDIT } from '../packages/hana-math/main-control-service.mjs';
 
@@ -1610,7 +1611,7 @@ for (const receiptState of ['pending', 'unknown']) test(`workerStop restart cann
 
 test('review beats append advisory getSubgoalSummary telemetry without failing if the callback throws', async t => {
   const summaryLine = 'Subgoals: 2 active (sg-01[worker-1, +2 verified], sg-02[idle]), 0 solved.\nSubgoal action: solve completed milestones.';
-  const f = await fixture(t, {}, { options: { getSubgoalSummary: (projectId) => (projectId === PROJECT ? summaryLine : null) } });
+  const f = await fixture(t, {}, { options: { getResearchMode: () => 'focused', getSubgoalSummary: (projectId) => (projectId === PROJECT ? summaryLine : null) } });
   await f.start();
   const sent = f.calls.filter(c => c.name === 'send');
   assert.equal(sent.length, 1);
@@ -1623,4 +1624,178 @@ test('review beats append advisory getSubgoalSummary telemetry without failing i
   const failing = await fixture(t, {}, { options: { getSubgoalSummary: () => { throw new Error('advisory read error'); } } });
   await failing.start();
   assert.equal(failing.calls.filter(c => c.name === 'send').length, 1, 'throwing getSubgoalSummary must not block beat delivery');
+});
+
+const lastPrompt = f => f.calls.findLast(c => c.name === 'send').input.text;
+
+test('research strategy separates scheduling and global audit while keeping pruning rules in both modes', () => {
+  for (const mode of ['default', 'focused']) {
+    const startup = researchModeGuidance(mode, 'startup');
+    assert.match(startup, /30m control:.*dispatch idle workers.*4h strategic audit:.*whole goal/);
+    assert.doesNotMatch(researchModeGuidance(mode, 'control'), /4h strategic audit/);
+    assert.doesNotMatch(researchModeGuidance(mode, 'audit'), /30m control/);
+    assert.match(researchModeGuidance(mode, 'control'), mode === 'focused' ? /bottleneck/ : /independent tasks/);
+    assert.match(researchModeGuidance(mode, 'audit'), mode === 'focused' ? /Challenge the current route/ : /distinct approaches/);
+    assert.match(researchModeGuidance(mode, 'event'), mode === 'focused' ? /closes a gap/ : /affected routes/);
+    for (const phase of ['startup', 'control', 'audit', 'event', 'continue']) {
+      const guidance = researchModeGuidance(mode, phase);
+      assert.match(guidance, /Abandon .*subgoals.*review their Facts/);
+      assert.match(guidance, /fact_prune_preview on one or more fact_frontier tips.*prunable, shared_boundary, affected_subgoals and in-flight work/);
+      assert.match(guidance, /blocked_by_dependents.*downstream tips.*review_tips are candidates only.*fact_prune only explicitly selected IDs.*64.*tips first.*preview again/);
+      assert.match(guidance, /fact_unprune restores Facts, not subgoal changes.*No quotas/);
+      if (mode === 'focused') assert.match(guidance, /most promising.*same key obstacle.*single Facts or groups.*Switch routes/);
+      else assert.match(guidance, /parallel.*drop obsolete side branches/);
+    }
+  }
+});
+
+test('default review and both recurring beats preserve exact points and use the current strategy', async t => {
+  const f = await fixture(t);
+  const first = await f.start();
+  assert.match(lastPrompt(f), /Research mode: default.*parallel.*30m control.*4h strategic audit.*Acknowledge exact due points/);
+  assert.doesNotMatch(lastPrompt(f), /focus .*most promising/i);
+  await f.ack();
+  f.clock.jump(first.nextControlAt);
+  f.fire(first.alarm.id);
+  await until(() => f.count('send') === 2);
+  const control = await f.settled();
+  assert.match(lastPrompt(f), /Review due: control=\d+\. .*30m control.*Acknowledge exact due points/);
+  assert.doesNotMatch(lastPrompt(f), /4h strategic audit/);
+  await f.ack();
+  f.clock.jump(control.nextAuditAt);
+  f.fire(control.alarm.id);
+  await until(() => f.count('send') === 3);
+  const both = await f.settled();
+  assert.ok(lastPrompt(f).includes(`control=${both.due.control.at}, audit=${both.due.audit.at}`));
+  assert.match(lastPrompt(f), /30m control.*4h strategic audit.*Acknowledge exact due points/);
+  await f.service.acknowledge({ ...f.args(both), controlAt: both.due.control.at }, f.main);
+  await assert.rejects(f.service.wait(f.args(both), f.main), { code: 'MAIN_CONTROL_DUE_UNACKNOWLEDGED' });
+  assert.deepEqual((await f.ack()).due, { control: null, audit: null });
+});
+
+test('waiting mode changes coalesce at delivery, with no fake worker, hidden action or extra reservation', async t => {
+  let mode = 'default';
+  const f = await fixture(t, {}, { options: { getResearchMode: id => { assert.equal(id, PROJECT); return mode; } } });
+  const s = await f.start({ maxAutomaticContinues: 2 });
+  await f.ack(); await f.service.wait(f.args(s), f.main);
+  assert.equal(f.service.notifyResearchModeChanged('project-other'), false);
+  assert.equal(f.service.notifyEvent(PROJECT, { kind: 'research_mode_changed' }), false);
+  await assert.rejects(f.service.invoke('notifyResearchModeChanged', { projectId: PROJECT }, f.main), { code: 'MAIN_CONTROL_INVALID_ACTION' });
+  for (mode of ['focused', 'default', 'focused']) assert.equal(f.service.notifyResearchModeChanged(PROJECT), true);
+  assert.equal(f.service.clearWorkerEvents(PROJECT, 'worker-1'), 0);
+  f.clock.tick(2999); await flush(); assert.equal(f.count('send'), 1);
+  f.clock.tick(1); await until(() => f.count('send') === 2);
+  const awake = await f.settled();
+  assert.equal(awake.send.kind, 'event');
+  assert.deepEqual(awake.continuationBudget, { limit: 2, reserved: 1 });
+  assert.match(lastPrompt(f), /Research mode changed.*Reassess all routes globally before dispatching.*do not interrupt in-flight workers.*no acknowledge needed.*Research mode: focused/);
+  assert.doesNotMatch(lastPrompt(f), /Worker events:|worker-1|fact_accepted|Research mode: default/);
+  assert.equal((await f.service.wait(f.args(s), f.main)).pendingEventsCount, undefined);
+  f.end(); f.clock.tick(45000); await flush();
+  assert.equal(f.count('send'), 2);
+  assert.equal(f.callbacks.some(c => c.name === 'stopWorkers'), false);
+  assert.doesNotMatch(JSON.stringify(f.writes), /researchMode|research_mode_changed|focused/);
+});
+
+test('busy changes survive worker churn and share the bounded post-wait wake', async t => {
+  const f = await fixture(t, {}, { options: { getResearchMode: () => 'focused' } });
+  const s = await f.start(); await f.ack();
+  f.emit({ type: 'agent_start' }); await flush();
+  assert.equal(f.service.notifyResearchModeChanged(PROJECT), true);
+  for (let i = 1; i <= 7; i++) for (const kind of ['worker_handoff', 'worker_exited', 'fact_accepted']) {
+    f.service.notifyEvent(PROJECT, { workerId: `worker-${i}`, kind });
+  }
+  f.clock.tick(45000); await flush(); assert.equal(f.count('send'), 1);
+  assert.equal((await f.service.wait(f.args(s), f.main)).pendingEventsCount, 16);
+  f.end(); f.clock.tick(0); await until(() => f.count('send') === 2); await f.settled();
+  assert.match(lastPrompt(f), /Research mode changed.*before dispatching/);
+  assert.match(lastPrompt(f), /\[worker_handoff\] worker-7/);
+  assert.equal((await f.service.wait(f.args(s), f.main)).pendingEventsCount, undefined);
+});
+
+test('a switch during receipt survives acceptance, then respects cooldown and the continuation cap', async t => {
+  let mode = 'default';
+  const receipt = deferred();
+  const f = await fixture(t, { async send(_, n) {
+    if (n === 2) await receipt.promise;
+    return { accepted: true, sessionId: BINDING.sessionId, sessionPath: BINDING.sessionPath };
+  } }, { options: { getResearchMode: () => mode } });
+  const s = await f.start({ maxAutomaticContinues: 2 });
+  await f.ack(); await f.service.wait(f.args(s), f.main);
+  mode = 'focused'; f.service.notifyResearchModeChanged(PROJECT);
+  f.clock.tick(3000); await until(() => f.count('send') === 2);
+  assert.match(lastPrompt(f), /Research mode: focused/);
+  mode = 'default'; f.service.notifyResearchModeChanged(PROJECT);
+  receipt.resolve(); await f.settled();
+  assert.equal((await f.service.wait(f.args(s), f.main)).pendingEventsCount, 1);
+  f.end(); f.clock.tick(19999); await flush(); assert.equal(f.count('send'), 2);
+  f.clock.tick(1); await until(() => f.count('send') === 3);
+  assert.equal((await f.settled()).waitReason, 'continuation-budget');
+  assert.match(lastPrompt(f), /Research mode changed.*Research mode: default/);
+  mode = 'focused'; assert.equal(f.service.notifyResearchModeChanged(PROJECT), true);
+  f.clock.tick(45000); await flush(); assert.equal(f.count('send'), 3);
+  await f.service.extendBudget(PROJECT, { addAutomaticContinues: 1 });
+  await until(() => f.count('send') === 4);
+  assert.equal((await f.settled()).continuationBudget.reserved, 3);
+  assert.match(lastPrompt(f), /Research mode changed.*Continue active work.*Research mode: focused/);
+});
+
+test('unknown mode-wake receipt blocks without refund or duplicate delivery', async t => {
+  const f = await fixture(t, { send: (_, n) => ({ accepted: true, sessionPath: n === 1 ? BINDING.sessionPath : '/fixture/other.jsonl' }) });
+  const s = await f.start({ maxAutomaticContinues: 2 });
+  await f.ack(); await f.service.wait(f.args(s), f.main);
+  f.service.notifyResearchModeChanged(PROJECT); f.clock.tick(3000);
+  await until(async () => (await f.status()).state === 'blocked');
+  const blocked = await f.status();
+  assert.equal(blocked.send.state, 'unknown');
+  assert.equal(blocked.continuationBudget.reserved, 1);
+  assert.equal(f.service.notifyResearchModeChanged(PROJECT), false);
+  await flush(); f.clock.tick(45000); await flush(); assert.equal(f.count('send'), 2);
+});
+
+test('a pending switch joins the next beat even at the cap, without converting the beat into an event', async t => {
+  let mode = 'default';
+  const f = await fixture(t, {}, { options: { getResearchMode: () => mode } });
+  const s = await f.start({ maxAutomaticContinues: 1 }); await f.ack();
+  f.end(); await until(() => f.count('send') === 2); await f.settled();
+  mode = 'focused'; f.service.notifyResearchModeChanged(PROJECT);
+  f.clock.jump(s.nextAuditAt); f.fire(s.alarm.id);
+  await until(() => f.count('send') === 3);
+  const beat = await f.settled();
+  assert.equal(beat.send.kind, 'review');
+  assert.equal(beat.waitReason, 'continuation-budget');
+  assert.deepEqual(beat.continuationBudget, { limit: 1, reserved: 1 });
+  assert.match(lastPrompt(f), /Research mode changed.*Research mode: focused.*30m control.*4h strategic audit.*Acknowledge exact due points/);
+  assert.doesNotMatch(lastPrompt(f), /no acknowledge needed/);
+  await f.ack();
+});
+
+test('inactive goals ignore signals; self-resume and recovery with a replacement Main read the project again', async t => {
+  let mode = 'default';
+  const options = { getResearchMode: () => mode };
+  const f = await fixture(t, {}, { options });
+  const s = await f.start(); await f.ack(); await f.service.wait(f.args(s), f.main);
+  await f.service.pause({ projectId: PROJECT }, f.creator);
+  mode = 'focused'; assert.equal(f.service.notifyResearchModeChanged(PROJECT), false);
+  f.clock.tick(45000); await flush(); assert.equal(f.count('send'), 1);
+  const resumed = await f.service.resume({ projectId: PROJECT }, f.main);
+  assert.equal(resumed.researchMode, 'focused');
+  assert.match(resumed.researchModeGuidance, /Reassess all routes.*Research mode: focused.*30m control.*Acknowledge/);
+  assert.ok(resumed.researchModeGuidance.includes(`control=${resumed.due.control.at}`));
+  assert.doesNotMatch(f.files.get(`${BASE}/${PROJECT}.json`), /researchMode|focused/);
+  assert.equal(f.count('send'), 1);
+  await f.ack(); f.end(); await until(() => f.count('send') === 2); await f.settled();
+  assert.match(lastPrompt(f), /Continue active work.*Research mode: focused/);
+  const key = `${BASE}/${PROJECT}.json`, meta = JSON.parse(f.files.get(key));
+  meta.main.sessionId = 'prior-main'; meta.main.sessionPath = '/fixture/prior.jsonl';
+  const seed = { files: [[key, JSON.stringify(meta)]], schedules: new Map(f.schedules), now: f.clock.now(),
+    options: { ...options, deferHistoricalWork: true, acceptMainRebind: () => 'Replacement Main kickoff' } };
+  await f.service.dispose(); assert.equal(f.service.notifyResearchModeChanged(PROJECT), false);
+  const g = await fixture(t, {}, seed);
+  assert.equal(g.service.notifyResearchModeChanged(PROJECT), false);
+  await g.service.resume({ projectId: PROJECT }, g.creator); await g.settled();
+  assert.match(lastPrompt(g), /^Replacement Main kickoff\n.*Restart review.*Reassess all routes.*Research mode: focused/);
+  await g.service.stop({ projectId: PROJECT }, g.creator);
+  assert.equal(g.service.notifyResearchModeChanged(PROJECT), false);
+  g.clock.tick(45000); await flush(); assert.equal(g.count('send'), 1);
 });

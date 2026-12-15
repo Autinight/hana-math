@@ -4,6 +4,7 @@
 import { randomUUID, createHash } from 'node:crypto';
 import { createContextStore } from './context-service.mjs';
 import { readResearchSessionInfo } from './research-session-info.mjs';
+import { researchModeGuidance } from './research-mode.mjs';
 import { managedExplorationGuidance, nativeExplorationState, explorerProjection } from './native-exploration.mjs';
 import { stopScope, stopObservation, combineSettlement } from './worker-stop-reconciliation.mjs';
 import { validateCompletionNarrative } from './paper-studio/project-read-query.mjs';
@@ -14,6 +15,8 @@ export const MAIN_EVENT_URGENT_DEBOUNCE_MS = 3000;
 export const MAIN_EVENT_FACT_DEBOUNCE_MS = 45000;
 export const MAIN_EVENT_COOLDOWN_MS = 20000;
 const MAX_PENDING_EVENTS = 16;
+const MODE_CHANGED = 'research_mode_changed';
+const REASSESS = 'Reassess all routes globally before dispatching; do not interrupt in-flight workers.';
 const APP = 'hana-math', BASE = 'research/main-controls', HANDLER = 'math-project-main-control', CONTROL_MS = 30000;
 const BUDGET_WAIT = 'continuation-budget';
 const STATES = new Set(['active', 'paused', 'stopping', 'stopped', 'completed', 'blocked']);
@@ -77,6 +80,7 @@ function validateRecord(m, projectId) {
 /** Dependencies are trusted backend adapters, not model-selected callbacks:
  * authorize(ctx, {projectId, action}) -> 'creator' | 'main'
  * getMainBinding(ctx, {projectId}) -> already verified saved main binding
+ * getResearchMode(projectId) -> current project mode (synchronous, optional)
  * verifyCompletion(ctx, {projectId, factIds}) -> {verified:true, projectId, factIds}
  * That adapter confirms canonical fact existence only, not coverage of the goal.
  * stopWorkers(ctx, {projectId, force}) -> {requested:true, cleanupPending:boolean}
@@ -93,7 +97,7 @@ function validateRecord(m, projectId) {
  */
 export async function createMainControlService(sdk, { authorize, getMainBinding, verifyCompletion, stopWorkers, recoveryReadiness,
   captureWorkerStopScope, observeWorkerStopScope, nextMonitorActivation, onDashboardTerminal, onStateChange, onComplete, getSubprojectSummary, getSubgoalSummary, getStartupKickoff, onStartupKickoffAccepted, acceptMainRebind, deferHistoricalWork = false,
-  eventTiming = {},
+  getResearchMode, eventTiming = {},
   store = createContextStore(sdk.dataDir), clock = { now: () => Date.now(), setTimeout, clearTimeout } } = {}) {
   const urgentDebounceMs = Number.isInteger(eventTiming.urgentDebounceMs) && eventTiming.urgentDebounceMs >= 0 ? eventTiming.urgentDebounceMs : MAIN_EVENT_URGENT_DEBOUNCE_MS;
   const factDebounceMs = Number.isInteger(eventTiming.factDebounceMs) && eventTiming.factDebounceMs >= 0 ? eventTiming.factDebounceMs : MAIN_EVENT_FACT_DEBOUNCE_MS;
@@ -266,11 +270,18 @@ export async function createMainControlService(sdk, { authorize, getMainBinding,
       kick(p);
     }, delay);
   }
-  function notifyEvent(projectId, event) {
-    if (disposed || damaged.has(projectId) || !event || typeof event !== 'object') return false;
+  function eventTarget(projectId) {
     const p = goals.get(projectId);
-    if (!p || p.historical || !active(p)) return false;
-    if (!['worker_handoff', 'worker_exited', 'fact_accepted'].includes(event.kind)) return false;
+    return p && !damaged.has(projectId) && !p.historical && active(p) ? p : null;
+  }
+  function notifyResearchModeChanged(projectId) {
+    const p = eventTarget(projectId);
+    // Queue only a signal. The project owns the mode, including across restarts.
+    return p ? enqueueEvent(p, { seq: ++p.eventSeq, kind: MODE_CHANGED }) : false;
+  }
+  function notifyEvent(projectId, event) {
+    const p = eventTarget(projectId);
+    if (!p || !event || typeof event !== 'object' || !['worker_handoff', 'worker_exited', 'fact_accepted'].includes(event.kind)) return false;
     const workerId = typeof event.workerId === 'string' && event.workerId.trim() ? event.workerId.trim() : 'worker-1';
     const seq = ++p.eventSeq;
     const entry = {
@@ -286,9 +297,12 @@ export async function createMainControlService(sdk, { authorize, getMainBinding,
       ...(typeof event.summary === 'string' && event.summary.trim() ? { summary: event.summary.trim().slice(0, 240) } : {}),
       at: Number.isSafeInteger(event.at) ? event.at : now(),
     };
-    const existingIdx = p.pendingEvents.findIndex(item => item.workerId === workerId && item.kind === event.kind);
+    return enqueueEvent(p, entry);
+  }
+  function enqueueEvent(p, entry) {
+    const existingIdx = p.pendingEvents.findIndex(item => item.workerId === entry.workerId && item.kind === entry.kind);
     if (existingIdx >= 0) {
-      if (event.kind === 'fact_accepted' && entry.factId) {
+      if (entry.kind === 'fact_accepted' && entry.factId) {
         const prev = p.pendingEvents[existingIdx];
         const mergedIds = [...new Set([...(prev.factIds || (prev.factId ? [prev.factId] : [])), entry.factId])].slice(-8);
         entry.factIds = mergedIds;
@@ -296,10 +310,9 @@ export async function createMainControlService(sdk, { authorize, getMainBinding,
       p.pendingEvents.splice(existingIdx, 1);
     }
     p.pendingEvents.push(entry);
-    if (p.pendingEvents.length > MAX_PENDING_EVENTS) p.pendingEvents.splice(0, p.pendingEvents.length - MAX_PENDING_EVENTS);
-    if (p.meta.waiting && !budgetExhausted(p)) {
-      scheduleEventWake(p, event.kind === 'fact_accepted' ? factDebounceMs : urgentDebounceMs);
-    }
+    // Worker churn must not evict the single outstanding strategy review.
+    if (p.pendingEvents.length > MAX_PENDING_EVENTS) p.pendingEvents.splice(p.pendingEvents[0].kind === MODE_CHANGED ? 1 : 0, 1);
+    scheduleEventWake(p, entry.kind === 'fact_accepted' ? factDebounceMs : urgentDebounceMs);
     return true;
   }
   function clearWorkerEvents(projectId, workerId) {
@@ -367,28 +380,40 @@ export async function createMainControlService(sdk, { authorize, getMainBinding,
       || p.meta.continueRequested && !p.meta.waiting
       || p.eventWakeReady && p.meta.waiting && p.pendingEvents.length > 0 && !budgetExhausted(p);
   }
-  function prompt(p, sending, promptEvents = []) {
-    const points = ['control', 'audit'].filter(k => sending.points[k] !== null).map(k => `${k}=${sending.points[k]}`).join(', ');
-    const isEvent = sending.kind === 'event';
+  function currentMode(projectId) {
+    return typeof getResearchMode === 'function' && getResearchMode(projectId) === 'focused' ? 'focused' : 'default';
+  }
+  function instructions(mode, points, kind) {
+    const due = ['control', 'audit'].filter(k => points[k] !== null);
+    const guidance = researchModeGuidance(mode, due.join('+') || kind);
+    if (due.length) {
+      const times = due.map(k => `${k}=${points[k]}`).join(', ');
+      return `Review due: ${times}. ${guidance} Acknowledge exact due points via math_goal_main before waiting.`;
+    }
+    return (kind === 'event'
+      ? 'Event update (no beat due; no acknowledge needed; call math_goal_main wait when done). Check handoffs and verified facts; update subgoals and reassign idle workers via math_assign + math_project_main(start). '
+      : 'Continue active work or call math_goal_main wait when idle. ') + guidance;
+  }
+  function prompt(p, sending, promptEvents) {
+    const changed = promptEvents.some(e => e.kind === MODE_CHANGED);
+    const workers = promptEvents.filter(e => e.kind !== MODE_CHANGED);
     const base = `Project ${p.meta.projectId} | Goal ${p.meta.goalId} (gen ${sending.generation}). `
-      + (points
-        ? `Review due: ${points}. Check workers, subgoals and global memory. Compare routes (fact_frontier/fact_closure/fact_diff) and focus workers on the most promising one. Abandon dead-end subgoals to fold linked memories. Prune obsolete facts via fact_prune_preview then fact_prune. Acknowledge exact due points via math_goal_main before waiting. `
-        : isEvent
-          ? 'Event update (no beat due; no acknowledge needed; call math_goal_main wait when done). Check handoffs and verified facts (fact_frontier/fact_diff). Update subgoals, prune obsolete branches (fact_prune_preview then fact_prune), and reassign idle workers via math_assign + math_project_main(start). '
-          : 'Continue active work or call math_goal_main wait when idle. ')
       + (p.recoveryReview ? 'Restart review: first read math_project_main status before starting new runs. Old runs are not replayed. ' : '')
+      + (changed ? 'Research mode changed. ' : '')
+      + (changed || p.firstSend && sending.generation > 1 ? `${REASSESS} ` : '')
+      + instructions(currentMode(p.meta.projectId), sending.points, sending.kind) + ' '
       + managedExplorationGuidance(p.meta.main.explorer).trim();
     const extras = [];
-    if (promptEvents.length > 0) {
-      extras.push(['Worker events:', ...formatEventLines(promptEvents)].join('\n'));
+    if (workers.length > 0) {
+      extras.push(['Worker events:', ...formatEventLines(workers)].join('\n'));
     }
-    if ((points || isEvent) && typeof getSubgoalSummary === 'function') {
+    if (sending.kind !== 'continue' && typeof getSubgoalSummary === 'function') {
       try {
         const sgSummary = getSubgoalSummary(p.meta.projectId);
         if (typeof sgSummary === 'string' && sgSummary.trim().length > 0) extras.push(sgSummary.trim());
       } catch { /* advisory */ }
     }
-    if (points && typeof getSubprojectSummary === 'function') {
+    if (sending.kind === 'review' && typeof getSubprojectSummary === 'function') {
       try {
         const summary = getSubprojectSummary(p.meta.projectId);
         if (typeof summary === 'string' && summary.trim().length > 0) extras.push(summary.trim());
@@ -422,8 +447,7 @@ export async function createMainControlService(sdk, { authorize, getMainBinding,
       const hasDue = Object.values(sending.points).some(v => v !== null);
       const isEventWake = !hasDue && p.eventWakeReady && p.meta.waiting && p.pendingEvents.length > 0;
       sending.kind = hasDue ? 'review' : isEventWake ? 'event' : 'continue';
-      const promptEvents = p.pendingEvents.length > 0 ? p.pendingEvents.map(copy) : [];
-      const eventMaxSeq = promptEvents.length > 0 ? promptEvents.at(-1).seq : 0;
+      let eventMaxSeq = 0;
       p.eventWakeReady = false;
       clearEventTimer(p);
       if (sending.kind === 'continue' || sending.kind === 'event') {
@@ -454,11 +478,14 @@ export async function createMainControlService(sdk, { authorize, getMainBinding,
         await save(p);
         return;
       }
-      if (p.firstSend) { p.firstSend = false; p.endConsumed = false; }
       const raw = track(p, Promise.resolve().then(() => {
         if (!active(p, generation) || sending.kind === 'continue' && p.meta.waiting) { sending.notSent = true; return { accepted: false, sessionId: p.meta.main.sessionId, sessionPath: p.meta.main.sessionPath }; }
+        // Sample the signal and current policy together after the durable reservation.
+        eventMaxSeq = p.pendingEvents.at(-1)?.seq ?? 0;
+        const text = prompt(p, sending, p.pendingEvents);
+        if (p.firstSend) { p.firstSend = false; p.endConsumed = false; }
         sending.invoked = true;
-        return sdk.sessions.send({ sessionId: p.meta.main.sessionId, deliverAs: 'steer', text: prompt(p, sending, promptEvents) });
+        return sdk.sessions.send({ sessionId: p.meta.main.sessionId, deliverAs: 'steer', text });
       }).then(async receipt => {
         const identity = receipt?.sessionPath === p.meta.main.sessionPath && (!receipt.sessionId || receipt.sessionId === p.meta.main.sessionId)
           && (!receipt.sessionRef || receipt.sessionRef.sessionId === p.meta.main.sessionId && receipt.sessionRef.sessionPath === p.meta.main.sessionPath);
@@ -866,8 +893,18 @@ export async function createMainControlService(sdk, { authorize, getMainBinding,
       p.endConsumed = true; p.firstSend = true;
     }
     const epoch = p.meta.generation;
-    try { await save(p); await subscribe(p); p.ready = true; await arm(p); if (!selfResume) kick(p); markMonitorActivation(p, epoch); return view(p); }
-    catch (error) { await block(p, error); throw error; }
+    try {
+      await save(p); await subscribe(p); p.ready = true; await arm(p);
+      if (!selfResume) kick(p);
+      markMonitorActivation(p, epoch);
+      const out = view(p);
+      if (selfResume) {
+        const points = { control: out.due.control?.at ?? null, audit: out.due.audit?.at ?? null };
+        out.researchMode = currentMode(out.projectId);
+        out.researchModeGuidance = `${REASSESS} ${instructions(out.researchMode, points, 'continue')}`;
+      }
+      return out;
+    } catch (error) { await block(p, error); throw error; }
   }
   function exactGoal(p, args) { check(args.goalId === p.meta.goalId && args.generation === p.meta.generation, 'MAIN_CONTROL_STALE'); }
   function currentGoal(p, args) {
@@ -1385,6 +1422,6 @@ export async function createMainControlService(sdk, { authorize, getMainBinding,
   }
   // Project can also signal an external worker-stop settlement edge. This only
   // re-observes the existing in-process completion stamp; it cannot mint one.
-  return { ...api, startFromSetup, failSetup, prepareProject, resumeByParent, admit, assertAdmission, activateRestarts, diagnostic, monitorLifecycle, refreshDashboardTerminal, dashboardCompletionSeal, isActive, peekState, cascadePause, cascadeStop, extendBudget, notifyEvent, clearWorkerEvents, dispose,
+  return { ...api, startFromSetup, failSetup, prepareProject, resumeByParent, admit, assertAdmission, activateRestarts, diagnostic, monitorLifecycle, refreshDashboardTerminal, dashboardCompletionSeal, isActive, peekState, cascadePause, cascadeStop, extendBudget, notifyEvent, notifyResearchModeChanged, clearWorkerEvents, dispose,
     async invoke(action, args, ctx) { check(Object.hasOwn(api, action), 'MAIN_CONTROL_INVALID_ACTION'); return api[action](args, ctx); } };
 }

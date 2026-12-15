@@ -10,7 +10,7 @@ import { createProjectMainSession, ensureProjectMainGoalTools, readProjectMainRe
 const model = { provider: 'fixture-provider', id: 'fixture-model' };
 const NATIVE_EXPLORATION_FIXTURES = ['subagent', 'subagent_reply', 'subagent_message', 'subagent_close'];
 const builtins = ['read', 'web_search', 'web_fetch', 'subagent', 'subagent_reply', 'subagent_message', 'subagent_close', 'wait_for_tasks', 'current_status', 'loop_control'];
-const appTools = ['gm_add', 'gm_search', 'gm_recent', 'gm_get', 'fact_search', 'fact_get', 'fact_revoke', 'fact_prune', 'fact_unprune', 'fact_graph_map', 'graph_neighbors', 'fact_closure', 'fact_diff', 'fact_prune_preview', 'fact_frontier', 'fact_pruned_search', 'math_subgoal', 'math_reference_read', 'math_explore', 'search_arxiv_theorems', 'math_assign', 'math_project_main'];
+const appTools = ['gm_add', 'gm_search', 'gm_recent', 'gm_get', 'fact_search', 'fact_get', 'fact_graph_map', 'graph_neighbors', 'fact_frontier', 'fact_closure', 'fact_diff', 'fact_prune_preview', 'fact_prune', 'fact_pruned_search', 'fact_unprune', 'fact_revoke', 'math_subgoal', 'math_reference_read', 'math_explore', 'search_arxiv_theorems', 'math_assign', 'math_project_main'];
 const requested = [...builtins, ...appTools];
 // Opaque names are supplied by the fixture host, never computed by the helper.
 const resolved = [...builtins, 'opaque-a', 'opaque-b', 'opaque-r', 'opaque-g2', 'opaque-c', 'opaque-fg', 'opaque-d', 'opaque-fp', 'opaque-fu', 'opaque-m', 'opaque-n', 'opaque-fc', 'opaque-fd', 'opaque-fpp', 'opaque-ff', 'opaque-fps', 'opaque-s', 'opaque-ref', 'opaque-exp', 'opaque-e', 'opaque-f', 'opaque-g'];
