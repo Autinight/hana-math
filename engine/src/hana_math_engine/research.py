@@ -831,9 +831,10 @@ def validate_operation(op, args, role):
             text(args['reason'], MAX_SMALL_TEXT, True)
     elif op == 'fact_prune':
         fields(args, {'fact_ids', 'reason', 'replaced_by'}, {'fact_ids', 'reason'})
-        require(isinstance(args['fact_ids'], list) and 1 <= len(args['fact_ids']) <= 64
+        limit = _graph_nav.MAX_PRUNE_FACT_IDS
+        require(isinstance(args['fact_ids'], list) and 1 <= len(args['fact_ids']) <= limit
                 and all(matches(FID, fid) for fid in args['fact_ids']),
-                message='fact_ids must be a list of 1..64 valid 16-hex fact IDs')
+                message=f'fact_ids must be a list of 1..{limit} valid 16-hex fact IDs')
         text(args['reason'], MAX_SMALL_TEXT, True)
         if 'replaced_by' in args and args['replaced_by'] is not None:
             require(isinstance(args['replaced_by'], list) and len(args['replaced_by']) <= 32

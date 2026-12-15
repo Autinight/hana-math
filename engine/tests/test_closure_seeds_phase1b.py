@@ -146,6 +146,31 @@ class TestClosureSeedsPhase1B(unittest.TestCase):
             'glossary': dict(self.artifact['definitions']),
         }
 
+    def test_prune_preview_stops_at_mounted_closure_and_matches_execution(self) -> None:
+        mounted = _call(self.data_dir, self.dst_id, 'seed_mount_closure', self._mount_args())
+        self.assertTrue(mounted['ok'], mounted)
+        local = _submit_verified(
+            self.data_dir, self.dst_id, 'Corollary D: the energy is bounded below.',
+            'By Lemma B the energy is nonnegative, hence bounded below by zero.',
+            predecessors=[self.fid_b],
+        )
+        frontier = _call(self.data_dir, self.dst_id, 'fact_frontier', {})['result']['frontier']
+        self.assertEqual({tip['fact_id']: tip['is_seed'] for tip in frontier}, {self.fid_c: True, local: False})
+        targets = [self.fid_b, self.fid_c, local]
+        preview = _call(self.data_dir, self.dst_id, 'fact_prune_preview', {'fact_ids': targets})['result']
+        self.assertEqual(preview['blocked_seeds'], [self.fid_b, self.fid_c])
+        self.assertEqual(preview['blocked_by_dependents'], [])
+        self.assertEqual(preview['prunable'], [local])
+        self.assertEqual(preview['count'], 1)
+        self.assertEqual(preview['shared_boundary'], [self.fid_b])
+        denied = _call(self.data_dir, self.dst_id, 'fact_prune', {'fact_ids': targets, 'reason': 'Includes seeds'})
+        self.assertEqual(denied['error']['code'], 'seed_readonly')
+        pruned = _call(self.data_dir, self.dst_id, 'fact_prune', {
+            'fact_ids': preview['prunable'], 'reason': 'Fold local corollary only',
+        })
+        self.assertTrue(pruned['ok'], pruned)
+        self.assertEqual(pruned['result']['pruned'], [local])
+
     def test_full_dag_mount_intermediate_citation_and_self_contained_artifact(self) -> None:
         mounted = _call(self.data_dir, self.dst_id, 'seed_mount_closure', self._mount_args())
         self.assertTrue(mounted['ok'], mounted)

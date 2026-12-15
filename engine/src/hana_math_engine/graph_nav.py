@@ -28,6 +28,8 @@ from . import subproject as _subproject
 MAP_STATEMENT_PREVIEW_BYTES = 180
 NEIGHBOR_STATEMENT_PREVIEW_BYTES = 300
 ABANDONED_TOMBSTONE_BYTES = 200
+MAX_PRUNE_FACT_IDS = 64
+MAX_REVIEW_TIPS = 16
 _FID_RE = re.compile(r'[0-9a-f]{16}')
 
 
@@ -858,59 +860,38 @@ def fact_prune_preview(
     if missing:
         raise GraphNavError('not_found', f'active fact(s) not found: {", ".join(missing[:8])}')
 
-    seeds_doc = _subproject.load_seeds(root, inventory=inventory, read_file_bytes=read_file_bytes)
-    seed_ids: Set[str] = set()
-    if isinstance(seeds_doc, dict):
-        for sid in seeds_doc.get('seedFactIds') or ():
-            if isinstance(sid, str):
-                seed_ids.add(sid)
+    seed_ids = _subproject.load_seed_fact_ids(root, inventory=inventory, read_file_bytes=read_file_bytes)
+    blocked_seeds = [fid for fid in ordered_targets if fid in seed_ids]
+    non_seed_targets = [fid for fid in ordered_targets if fid not in seed_ids]
 
-    children: Dict[str, Set[str]] = defaultdict(set)
+    remaining_children: Dict[str, Set[str]] = defaultdict(set)
     for fid, info in active.items():
         for pred in info['predecessors']:
             if pred in active:
-                children[pred].add(fid)
+                remaining_children[pred].add(fid)
 
-    # Peel requested targets first so callers can pass either leaves or a chain suffix.
-    blocked_seeds = [fid for fid in ordered_targets if fid in seed_ids]
-    non_seed_targets = [fid for fid in ordered_targets if fid not in seed_ids]
-    prunable_set: Set[str] = set()
-    changed = True
-    while changed:
-        changed = False
-        for fid in non_seed_targets:
-            if fid in prunable_set:
-                continue
-            if all(ch in prunable_set for ch in children.get(fid, ())):
-                prunable_set.add(fid)
-                changed = True
-
-    blocked_by_dependents: List[Dict[str, Any]] = []
-    for fid in non_seed_targets:
-        if fid not in prunable_set:
-            outside = sorted(ch for ch in children.get(fid, ()) if ch not in prunable_set)
-            blocked_by_dependents.append({
-                'fact_id': fid,
-                'active_dependents': outside[:16],
-            })
-
-    # Fixed-point backward peel from prunable_set into exclusive ancestors.
+    # Start only at requested leaves. An ancestor becomes eligible when its last
+    # dependent is peeled, even if intermediate nodes were not requested.
+    queue = deque(fid for fid in non_seed_targets if not remaining_children.get(fid))
+    prunable_set = set(queue)
     shared_boundary_set: Set[str] = set()
-    queue: deque[str] = deque(prunable_set)
     while queue:
         cur = queue.popleft()
         for pred in active[cur]['predecessors']:
-            if pred not in active or pred in prunable_set:
+            if pred not in active:
                 continue
-            if pred in seed_ids:
+            remaining_children[pred].remove(cur)
+            if pred in seed_ids or remaining_children[pred]:
                 shared_boundary_set.add(pred)
-                continue
-            if all(ch in prunable_set for ch in children.get(pred, ())):
+            else:
                 prunable_set.add(pred)
                 shared_boundary_set.discard(pred)
                 queue.append(pred)
-            else:
-                shared_boundary_set.add(pred)
+
+    blocked_by_dependents = [
+        {'fact_id': fid, 'active_dependents': sorted(remaining_children[fid])[:16]}
+        for fid in non_seed_targets if fid not in prunable_set
+    ]
 
     # Order prunable in deterministic topological order (predecessors before dependents).
     prunable_sorted = sorted(prunable_set, key=lambda f: (active[f]['depth'], f))
@@ -950,8 +931,32 @@ def fact_prune_preview(
         'count': len(prunable_sorted),
         'proof_chars': proof_chars,
     }
+    if len(prunable_sorted) > MAX_PRUNE_FACT_IDS:
+        result['requires_batching'] = True
+        result['fact_prune_limit'] = MAX_PRUNE_FACT_IDS
+    if blocked_by_dependents:
+        # Follow the full residual graph, not the capped active_dependents lists.
+        # These tips are for review only, never additional prune targets.
+        stack = [item['fact_id'] for item in blocked_by_dependents]
+        seen: Set[str] = set()
+        tips: List[str] = []
+        while stack:
+            fid = stack.pop()
+            if fid in seen:
+                continue
+            seen.add(fid)
+            if remaining_children.get(fid):
+                stack.extend(remaining_children[fid])
+            elif fid not in seed_ids:
+                tips.append(fid)
+        result['review_tips'] = sorted(tips)[:MAX_REVIEW_TIPS]
+        if len(tips) > MAX_REVIEW_TIPS:
+            result['truncated'] = True
     if _memory._canonical_bytes(result) > max_bytes:
-        # Trim advisory fields while keeping prunable exact if possible
+        # Trim advisory fields only; never shorten the exact suffix.
+        if 'review_tips' in result:
+            result.pop('review_tips')
+            result['truncated'] = True
         while affected_subgoals and _memory._canonical_bytes(result) > max_bytes:
             affected_subgoals.pop()
             result['truncated'] = True
@@ -977,13 +982,7 @@ def fact_frontier(
             if pred in active:
                 has_child.add(pred)
 
-    seeds_doc = _subproject.load_seeds(root, inventory=inventory, read_file_bytes=read_file_bytes)
-    seed_ids: Set[str] = set()
-    if isinstance(seeds_doc, dict):
-        for sid in seeds_doc.get('seedFactIds') or ():
-            if isinstance(sid, str):
-                seed_ids.add(sid)
-
+    seed_ids = _subproject.load_seed_fact_ids(root, inventory=inventory, read_file_bytes=read_file_bytes)
     store = _subgoal.load_store(root, inventory=inventory, read_file_bytes=read_file_bytes)
     subgoals_by_fact: Dict[str, List[str]] = defaultdict(list)
     for sg in store.get('subgoals', []):

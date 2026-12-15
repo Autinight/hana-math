@@ -8,7 +8,7 @@ import unittest
 import uuid
 from pathlib import Path
 
-from hana_math_engine import proof_artifact, research
+from hana_math_engine import graph_nav, proof_artifact, research
 from hana_math_engine.core import FactGraph
 
 
@@ -151,6 +151,73 @@ class FactPruneTests(unittest.TestCase):
         dead_after = self._call("subgoal_get", {"subgoalId": sg_dead})["result"]["subgoal"]
         self.assertEqual(dead_after["status"], "abandoned")
         self.assertEqual(dead_after["solvedFactIds"], [])
+
+    def test_group_preview_reports_only_remaining_blockers_and_subgoal_impact(self) -> None:
+        base = self._add("Shared base.")
+        branch = self._add("Branch to abandon.", [base])
+        left = self._add("Left tip.", [branch])
+        right = self._add("Right tip.", [branch])
+        keep = self._add("Independent live tip.", [base])
+        solved = self._call("subgoal_create", {"title": "Both tips", "dependsOnFactIds": [base, branch]})["result"]["subgoal"]["subgoalId"]
+        self.assertTrue(self._call("subgoal_solve", {"subgoalId": solved, "factIds": [left, right]})["ok"])
+
+        single = self._call("fact_prune_preview", {"fact_ids": [left]})["result"]
+        self.assertEqual(single["prunable"], [left])
+        self.assertEqual(single["shared_boundary"], [branch])
+        self.assertFalse(single["affected_subgoals"][0]["would_auto_fold"])
+        self.assertNotIn("review_tips", single)
+
+        mixed = self._call("fact_prune_preview", {"fact_ids": [base, branch, left]})["result"]
+        self.assertEqual(mixed["review_tips"], sorted([right, keep]))
+        self.assertEqual(mixed["prunable"], [left])
+        self.assertEqual(mixed["shared_boundary"], [branch])
+
+        group = self._call("fact_prune_preview", {"fact_ids": [base, left, right]})["result"]
+        self.assertEqual(group["prunable"], [branch, *sorted([left, right])])
+        self.assertEqual(group["shared_boundary"], [base])
+        self.assertEqual(group["blocked_by_dependents"], [{"fact_id": base, "active_dependents": [keep]}])
+        self.assertEqual(group["review_tips"], [keep])
+        self.assertEqual(group["blocked_seeds"], [])
+        self.assertEqual(group["affected_subgoals"], [{
+            "subgoalId": solved, "title": "Both tips", "status": "solved",
+            "matched_depends_on": [branch], "matched_solved_facts": [left, right], "would_auto_fold": True,
+        }])
+        self.assertEqual(self.fg.list_pruned(), [])
+        pruned = self._call("fact_prune", {"fact_ids": group["prunable"], "reason": "Abandon both tips"})
+        self.assertTrue(pruned["ok"], pruned)
+        self.assertEqual(pruned["result"]["foldedSubgoals"], [solved])
+        self.assertEqual(self.fg.list(), sorted([base, keep]))
+
+    def test_review_tips_are_reachable_only_and_bounded_by_count_and_bytes(self) -> None:
+        base = self._add("Blocked base.")
+        branch = self._add("Intermediate step.", [base])
+        tips = [self._add(f"Dependent {i}.", [branch]) for i in range(17)]
+        self._add("Unrelated tip.")
+        preview = self._call("fact_prune_preview", {"fact_ids": [base]})["result"]
+        self.assertEqual(preview["review_tips"], sorted(tips)[:16])
+        self.assertTrue(preview["truncated"])
+        self.assertEqual(preview["prunable"], [])
+        self.assertEqual(preview["blocked_by_dependents"], [{"fact_id": base, "active_dependents": [branch]}])
+
+        limited = graph_nav.fact_prune_preview(self.shared_root, [base], max_bytes=320)
+        self.assertTrue(limited["truncated"])
+        self.assertFalse(limited.get("review_tips"))
+        self.assertEqual(limited["blocked_by_dependents"], preview["blocked_by_dependents"])
+        self.assertEqual(limited["prunable"], [])
+
+    def test_preview_retains_exact_suffix_over_single_prune_limit(self) -> None:
+        chain = []
+        for i in range(65):
+            chain.append(self._add(f"Step {i}.", chain[-1:]))
+        preview = self._call("fact_prune_preview", {"fact_ids": [chain[0], chain[-1]]})["result"]
+        self.assertEqual(preview["prunable"], chain)
+        self.assertEqual(preview["count"], 65)
+        self.assertEqual(preview["blocked_by_dependents"], [])
+        self.assertTrue(preview["requires_batching"])
+        self.assertEqual(preview["fact_prune_limit"], 64)
+        denied = self._call("fact_prune", {"fact_ids": chain, "reason": "Too many"})
+        self.assertEqual(denied["error"]["code"], "invalid_request")
+        self.assertEqual(self.fg.list_pruned(), [])
 
     def test_mounted_seed_facts_cannot_be_pruned(self) -> None:
         a = self._add("Mounted Seed Fact A from parent project.")

@@ -155,12 +155,26 @@ class SubprojectPhase3ATests(unittest.TestCase):
         })
         self.assertEqual(again['error']['code'], 'already_mounted')
 
+        for pid, expected_seed in ((self.parent_id, False), (self.child_id, True)):
+            tip = self.call(pid, 'fact_frontier', {})['result']['frontier'][0]
+            self.assertEqual(tip['fact_id'], seed_fid)
+            self.assertIs(tip['is_seed'], expected_seed)
+        preview = self.call(self.child_id, 'fact_prune_preview', {'fact_ids': [seed_fid]})['result']
+        self.assertEqual(preview['blocked_seeds'], [seed_fid])
+        self.assertEqual(preview['prunable'], [])
+        self.assertEqual(preview['count'], 0)
+        self.assertEqual(preview['proof_chars'], 0)
+
         # Child worker can read and cite the mounted seed in a new verified fact
         got = self.call(self.child_id, 'fact_get', {'fact_id': seed_fid}, role='worker', author='worker-1')
         self.assertTrue(got['ok'], got)
         self.assertEqual(got['result']['predecessors'], [])
         child_fid = self.submit_fact(self.child_id, 'child-step', predecessors=[seed_fid])
         self.assertTrue(child_fid)
+        preview = self.call(self.child_id, 'fact_prune_preview', {'fact_ids': [child_fid]})['result']
+        self.assertEqual(preview['prunable'], [child_fid])
+        self.assertEqual(preview['shared_boundary'], [seed_fid])
+        self.assertEqual(preview['blocked_seeds'], [])
 
         # Child cannot revoke mounted parent seed
         rev = self.call(self.child_id, 'fact_revoke', {'fact_id': seed_fid, 'reason': 'try revoke seed'})

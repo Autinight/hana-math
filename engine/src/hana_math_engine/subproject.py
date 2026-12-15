@@ -20,7 +20,7 @@ import hashlib
 import json
 from pathlib import Path
 import re
-from typing import Any, Callable, Dict, Iterable, List, Optional, Set, Tuple
+from typing import Any, Callable, Dict, Iterable, KeysView, List, Optional, Set, Tuple
 
 from hana_math_engine.core._util import utc_now
 from hana_math_engine.core.factgraph import FactGraph, parse_frontmatter, serialize_fact
@@ -349,6 +349,17 @@ def load_seeds(
     return _validate_seeds_store(_decode_json_strict(raw, code='invalid_seeds', label='seeds.json'))
 
 
+def load_seed_fact_ids(
+    root: Path,
+    *,
+    inventory: Optional[Dict[Path, bytes]] = None,
+    read_file_bytes: Optional[Callable[[Path], bytes]] = None,
+) -> KeysView[str]:
+    """Read-only fact IDs for both subproject and closure DAG mounts."""
+    store = load_seeds(root, inventory=inventory, read_file_bytes=read_file_bytes)
+    return store['seeds'].keys()
+
+
 def is_seed_fact(
     root: Path,
     fact_id: str,
@@ -358,8 +369,7 @@ def is_seed_fact(
 ) -> bool:
     if not (isinstance(fact_id, str) and _FID_RE.fullmatch(fact_id)):
         return False
-    store = load_seeds(root, inventory=inventory, read_file_bytes=read_file_bytes)
-    return fact_id in store['seeds']
+    return fact_id in load_seed_fact_ids(root, inventory=inventory, read_file_bytes=read_file_bytes)
 
 
 def _save_seeds(root: Path, store: Dict[str, Any]) -> None:
