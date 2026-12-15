@@ -14,6 +14,8 @@ const LIVE = [
   'docs/project-succession-and-derivation-checklist.md',
   'docs/design/project-succession-and-derivation.md',
   'docs/design/agent-interface-refactor.md',
+  'docs/design/defensive-design-refactor.md',
+  'docs/design/defensive-design-results.md',
   'docs/design/native-contracts-and-zero-error-tools.md',
   'docs/design/plan-retirement-and-subgoal-unification.md',
   'docs/design/subgoal-dynamic-evolution.md',
@@ -51,7 +53,7 @@ for (const rel of LIVE) {
   }
   for (const [, code] of text.matchAll(/`([^`\n]+)`/g)) {
     if (/[*?]/.test(code)) continue;
-    const plain = code.replace(/:\d+(-\d+)?$/, '');
+    const plain = code.replace(/:(?:\d+(?:[-–]\d+)?(?:,\d+(?:[-–]\d+)?)*|:[\w.]+)$/, '');
     const local = path.posix.normalize(path.posix.join(path.posix.dirname(rel), plain));
     if (!CODE_ROOTS.some((root) => plain.startsWith(root))) continue;
     if (!exists(plain) && !exists(local)) errors.push(`${rel}: path not found ${code}`);

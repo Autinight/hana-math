@@ -22,6 +22,8 @@ const projects = Object.fromEntries(['create', 'list', 'status', 'assign', 'star
 projects.mainGoal = (action, args, ctx) => record('math_goal_main', action, args, ctx);
 projects.goal = (action, args, ctx) => record('math_goal', action, args, ctx);
 projects.status = (projectId, ctx) => record('math_project', 'status', { projectId }, ctx);
+projects.configureWorkers = (args, ctx) => record('math_project', 'configure_workers', args, ctx);
+projects.refinement = (args, ctx) => record('math_proof_refinement', args.action, args, ctx);
 legacy.status = (runId, ctx) => record('math_research', 'status', { runId }, ctx);
 projects.handles = () => true;
 projects.invoke = legacy.invoke;
@@ -69,7 +71,32 @@ try {
       fact_prune: { fact_ids: [id], reason: 'fixture' }, fact_prune_preview: { fact_ids: [id] },
       fact_unprune: { fact_ids: [id], reason: 'fixture' }, fact_pruned_search: {},
     });
-    cases.push(['math_project_main', samples.math_project_main, nomination],
+    const planId = `rp-${'a'.repeat(64)}`;
+    for (const args of [
+      { action: 'plan_save', projectId, baseArtifactId: 'pa-0123456789ab', name: 'Direct proof', objective: 'Replace a lemma', type: 'bypass' },
+      { action: 'plan_get', projectId, planId }, { action: 'plan_start', projectId, planId },
+    ]) cases.push(['math_proof_refinement', { ...empty, ...args }, args]);
+    for (const enabledWorkerIds of [[], ['worker-1']]) {
+      cases.push(['math_project', { action: 'configure_workers', projectId, enabledWorkerIds }, { projectId, enabledWorkerIds }]);
+    }
+    const legacyIssue = { location: 'old', issue: 'No classification' };
+    const classified = { verdict: 'wrong', repair_hints: 'Review the source.', verification_report: {
+      summary: 'Fixture', critical_errors: [{ location: 'A', issue: 'Sign', reason: 'incorrect' }],
+      gaps: [{ location: 'B', issue: 'Missing step', reason: 'incomplete' },
+        { location: 'C', issue: 'Source unavailable', reason: 'unresolved' }, legacyIssue],
+    } };
+    const strict = structuredClone(classified);
+    strict.verification_report.gaps.at(-1).reason = null;
+    const name = 'math_verification_report';
+    for (const reason of ['timeout', 'wrong', '', 0, false]) {
+      const invalid = structuredClone(strict);
+      invalid.verification_report.gaps[0].reason = reason;
+      assert.throws(() => validateToolArguments(tools.get(name), { name, arguments: invalid }));
+    }
+    cases.push([name, strict, classified], [name, classified, classified]);
+    cases.push(['fact_get', { fact_id: id, cursor: null }, { fact_id: id }],
+      ['fact_get', { fact_id: id, cursor: 'start' }, { fact_id: id, cursor: 'start' }],
+      ['math_project_main', samples.math_project_main, nomination],
       ['math_project_main', { action: 'horizons_reviews', limit: 3, offset: 1 }, { limit: 3, offset: 1 }]);
   }
   assert.deepEqual([...tools.keys()].sort(), Object.keys(samples).sort());
@@ -88,13 +115,14 @@ try {
     assert.equal(layer, expected ? old : 'pass', `${name} ${original.section ?? original.action}`);
     assert.equal(calls.length - before, layer === 'pass' ? 1 : 0);
     if (layer === 'pass') assert.deepEqual(calls.at(-1), { tool: name, action: original.section ?? original.action, args: canonical });
-    console.log(`${name} ${original.section ?? original.action}: ${layer}`);
+    console.log(`${name} ${original.section ?? original.action ?? original.verdict ?? original.cursor ?? 'default'}: ${layer}`);
   }
   if (!expected) {
     const denials = [
       ['math_goal_main', { action: 'complete', projectId, goalId, generation: 1, factIds: [] }],
       ['math_goal', { action: 'start', projectId, authorized: false }],
       ['math_project', { action: 'status', projectId, workerId: 'worker-1' }],
+      ['math_project', { action: 'status', projectId, enabledWorkerIds: [] }],
       ['math_research', { action: 'result', runId: 'run-fixture', factId: id, limit: 1 }],
       ['math_subgoal', { action: 'solve', subgoalId: 'sg-fixture', factIds: [] }],
       ['math_worker_context', { section: 'glossary', symbol: ' ' }],
