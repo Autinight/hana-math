@@ -295,6 +295,9 @@ test('discussion, a follow-up and an instruction keep distinct replies and the s
     assert.ok(message.text.includes(`${director} (not the user)`));
     assert.ok(message.text.includes(mode === 'discussion' ? 'Discuss only' : 'Treat this instruction as you would the same instruction from the user.'));
     assert.ok(message.text.endsWith(body));
+    const instructions = message.text.slice(0, -body.length);
+    assert.doesNotMatch(instructions, /\p{Script=Han}/u);
+    assert.doesNotMatch(instructions, /horizons_nominate/);
     await reply(requestId, answer);
     sent.push(requestId);
   }

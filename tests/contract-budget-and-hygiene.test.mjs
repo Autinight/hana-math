@@ -51,6 +51,7 @@ test('all 10 role cards meet strict byte budgets, preserve core invariants, and 
     const agentsBytes = Buffer.byteLength(card.prompts.agents, 'utf8');
     totalAgentsBytes += agentsBytes;
     assert.ok(agentsBytes <= maxBytes, `role ${role} prompts.agents ${agentsBytes}B exceeds budget ${maxBytes}B`);
+    assert.doesNotMatch(JSON.stringify(card.prompts), /\p{Script=Han}/u, `Built-in ${role} instructions must be in English`);
     assert.doesNotMatch(raw, LEGACY_BANNED_RE, `role ${role} card contains legacy residue`);
     assert.ok(profileSrc.includes(sha256Trim(card.prompts.agents)), `role ${role} current agents SHA missing from KNOWN_BUILTIN_PROMPT_SHAS`);
     assert.ok(profileSrc.includes(sha256Trim(card.prompts.identity)), `role ${role} current identity SHA missing from KNOWN_BUILTIN_PROMPT_SHAS`);
@@ -77,6 +78,7 @@ test('consolidated skills meet byte budgets, have zero legacy residue, and match
     const bytes = Buffer.byteLength(text, 'utf8');
     totalSkillBytes += bytes;
     assert.ok(bytes <= 1500, `${path.relative(pkgRoot, file)} (${bytes}B) exceeds 1.5KB per-skill budget`);
+    assert.doesNotMatch(text, /\p{Script=Han}/u, `Role skill ${path.relative(pkgRoot, file)} must be in English`);
     assert.doesNotMatch(text, LEGACY_BANNED_RE, `${path.relative(pkgRoot, file)} contains legacy residue`);
   }
   assert.ok(totalSkillBytes <= 7500, `total SKILL.md bytes (${totalSkillBytes}B) exceeds 7.5KB budget`);

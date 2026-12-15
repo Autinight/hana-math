@@ -1103,11 +1103,13 @@ test('Main declares the Horizons key limit and review list paging', async t => {
   assert.match(main.description, /horizons_reviews\([^)]*offset[^)]*limit/);
 });
 
-test('Main can proactively nominate reusable ideas without waiting for review', async () => {
+test('Main sees a standing nomination reminder outside the numbered research steps', async () => {
   const card = JSON.parse(await fs.readFile(new URL('../packages/hana-math/roles/main/card.json', import.meta.url), 'utf8'));
   const guidance = card.prompts.agents.split('\n').find(line => line.includes('horizons_nominate'));
   assert.match(guidance, /math_project_main.*horizons_nominate.*idempotencyKey/);
-  assert.match(guidance, /optional/i);
+  assert.doesNotMatch(guidance, /^\s*\d+[.)]/);
+  assert.match(guidance, /nominate.*discoveries.*may outweigh.*Goal/i);
+  assert.match(guidance, /may also.*results.*methods.*constructions.*questions/i);
   assert.match(guidance, /never wait|do not wait|without waiting/i);
 });
 

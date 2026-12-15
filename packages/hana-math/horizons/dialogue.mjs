@@ -82,7 +82,7 @@ function message(record, body) {
     mode === 'discussion' ? 'Discuss only. Do not change the research plan.'
       : 'Treat this instruction as you would the same instruction from the user.',
     `Reply once via math_project_main({"action":"horizons_reply","requestId":"${requestId}","body":"..."}). Report actual results, not just acceptance.`,
-    'Optional: horizons_search for shared leads, not proof; horizons_nominate for a one-line idea. Reuse the same key on retry. Never wait for review.',
+    'Optional: horizons_search for shared leads, not proof.',
     '', body,
   ].join('\n');
 }
