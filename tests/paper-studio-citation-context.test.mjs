@@ -10,6 +10,7 @@ import { evaluateReadinessGate, scanManuscriptTex } from '../packages/hana-math/
 const bib = '@article{X, title={Sharp bounds}}\n@article{Y, title={Examples}}\n';
 const claim = 'The bound is due to X \\cite{X}.';
 const original = `We fix notation.\n\n${claim}`;
+const article = body => `\\documentclass{article}\n\\begin{document}\n${body}\n\\end{document}\n`;
 
 async function manuscript(t, main, extra = {}) {
   const dataDir = await fs.mkdtemp(path.join(os.tmpdir(), 'hana-citation-context-'));
@@ -80,6 +81,69 @@ test('a separate closing section and ordinary TeX comments leave the cited claim
   ]) assert.equal(gate(await manuscript(t, text), audited).stamp, 'READY', text);
 });
 
+for (const [label, before, after] of [
+  ['fixing a typo in a separate final paragraph', `${original}\n\nFigures are in colur.`, `${original}\n\nFigures are in colour.`],
+  ['adding a closing section', original, `${original}\n\n\\section*{Acknowledgments}\nWe thank the organizers.`],
+  ['adding a preface', original, `We begin with a brief overview.\n\n${original}`],
+  ['adding a preface after a heading', `\\section{Bounds}\n${original}`, `\\section{Bounds}\nThis section is organized as follows.\n\n${original}`],
+  ['combining prose and thanks', `${original}\n\\bibliography{refs}`, `${original}\n\nFigures are in colour.\n\\section*{Acknowledgments}\nMany thanks.\n\\bibliography{refs}`],
+  ['editing prose before the bibliography', `${claim}\n\nSee the figuers.\n\\bibliography{refs}`, `${claim}\n\nSee the figures.\n\\bibliography{refs}`],
+]) {
+  test(`full document: reuse only the citation audit after ${label}`, async t => {
+    const audited = await manuscript(t, article(before));
+    const current = await manuscript(t, article(after));
+    assert.equal(gate(current, audited).stamp, 'READY');
+    assert.equal(current.citationDigest, audited.citationDigest);
+    assert.notEqual(current.texDigest, audited.texDigest);
+    assert.notEqual(current.digest, audited.digest);
+  });
+}
+
+test('a percent sign in verb cannot hide a real citation from the Stage 4 gate', async t => {
+  const text = String.raw`The format uses \verb|%| for comments; see \cite{X}.`;
+  const current = await manuscript(t, article(text));
+  const missing = gate(current, current, { citationReviews: [] });
+  assert.equal(missing.stamp, 'DRAFT');
+  assert.ok(missing.blockers.some(b => b.gate === 'citation' && !b.waivable && /No Stage 4/.test(b.message)));
+  assert.deepEqual(current.texScan.citeKeys, ['X']);
+  assert.equal(gate(current, current).stamp, 'READY');
+  expectStale(await manuscript(t, article(text.replace('|%|', '|#|'))), current);
+  expectStale(await manuscript(t, article(text.replace('comments', 'commands'))), current);
+});
+
+test('only commands outside inline literals and comments contribute delivery evidence', async t => {
+  const example = String.raw`\verb!\cite{Fake}! \verb*+%\nocite{Fake}+ \verb%\bibitem{Fake}% \verb@\input{fake.xyz}@`;
+  const literal = await manuscript(t, article(example));
+  assert.deepEqual(literal.texScan.citeKeys, []);
+  assert.equal(gate(literal, literal, { citationReviews: [] }).stamp, 'READY');
+  const text = String.raw`${example} \verb*#%# 50\% \citep[cf.]{X}. % \cite{Fake}
+    \\% \cite{Fake}
+    \verb+{+ \cite{Y}.`;
+  const current = await manuscript(t, article(text));
+  assert.deepEqual(current.texScan.citeKeys, ['X', 'Y']);
+  assert.equal(gate(current, current).stamp, 'READY');
+  const invalid = await manuscript(t, article(text.replace('{Y}', '{#1}')));
+  assert.deepEqual(invalid.texScan.unresolvedCitations.map(item => item.line), [5]);
+});
+
+test('verbatim examples are not delivery references and cannot hide the following citation', async t => {
+  for (const environment of ['verbatim', 'verbatim*']) {
+    const example = `\\begin{${environment}}\n\\cite{Fake}\n% } \\bibitem{Fake}\n\\end{${environment}}`;
+    const current = await manuscript(t, article(`${example}\n${claim}`));
+    assert.deepEqual(current.texScan.citeKeys, ['X']);
+    assert.equal(gate(current, current).stamp, 'READY');
+    assert.equal(gate(current, current, { citationReviews: [] }).stamp, 'DRAFT');
+    expectStale(await manuscript(t, article(`${example.replace('Fake', 'Other')}\n${claim}`)), current);
+  }
+});
+
+test('v2 whole-context audit receipts cannot stand in for a v3 audit of the same source', async t => {
+  const current = await manuscript(t, original);
+  const v2 = 'baf448366298ad2a92a77e54dc12c413b403babc929e75e905027aa9797a3b58';
+  expectStale(current, { ...current, citationDigest: v2 });
+  expectStale(current, { ...current, citationDigest: undefined });
+});
+
 test('the old #p-index SHA-256 receipt needs a new audit even for an identical manuscript', async t => {
   const current = await manuscript(t, original);
   const legacy = createHash('sha256').update(`main.tex#p1\0${claim}\0refs.bib\0${Buffer.byteLength(bib)}\0${bib}\0`).digest('hex');
@@ -88,6 +152,15 @@ test('the old #p-index SHA-256 receipt needs a new audit even for an identical m
 
 for (const [label, before, after] of [
   ['claim', claim, claim.replace('bound', 'sharp bound')],
+  ['continuation across a comment line', `${claim}\n% note\nOnly for compact maps.`, `${claim}\n% note\nFor all maps.`],
+  ['unfinished claim', 'By \\cite{X}, the estimate holds\n\nfor compact maps.', 'By \\cite{X}, the estimate holds\n\nfor all maps.'],
+  ['theorem tail', article(`\\begin{theorem}\n${claim}\n\nOnly for compact maps.\n\\end{theorem}`),
+    article(`\\begin{theorem}\n${claim}\n\nFor all maps.\n\\end{theorem}`)],
+  ['explicit premise in final prose', article(`${claim}\n\nAssume compactness.`), article(`${claim}\n\nAssume completeness.`)],
+  ['explicit qualification in final prose', `${claim}\n\nThis requires compactness.`, `${claim}\n\nThis requires completeness.`],
+  ['premise before a later citation', article(`${claim}\n\nAssume compactness.\n\nSee \\cite{Y}.`),
+    article(`${claim}\n\nAssume completeness.\n\nSee \\cite{Y}.`)],
+  ['citation in a closing section', article(original), article(`${original}\n\n\\section*{Acknowledgments}\nSee \\verb|%| and \\cite{X}.`)],
   ['key', claim, claim.replace('{X}', '{Y}')],
   ['repeated use of one key', claim, `${claim}\n\n${claim}`],
   ['occurrence order', `${claim}\n\nSee \\cite{Y}.`, `See \\cite{Y}.\n\n${claim}`],

@@ -608,8 +608,8 @@ export function createPaperStore({ sdk = null, dataDir = sdk?.dataDir, store = n
     const files = await listFiles(pid, dirRel);
     const hasher = createHash('sha256');
     const texHasher = createHash('sha256');
-    // Domain separation forces re-audit of old paragraph-index receipts, even for unchanged files.
-    const citationHasher = createHash('sha256').update('hana-math:paper-citation:v2\0');
+    // v3 recognizes inline literals and separates uncited endings. Never reuse a v1/v2 audit.
+    const citationHasher = createHash('sha256').update('hana-math:paper-citation:v3\0');
     const manifest = [];
     for (const file of files) {
       const buf = await readFileRaw(pid, file);

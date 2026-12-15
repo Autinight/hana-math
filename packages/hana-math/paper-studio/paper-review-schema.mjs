@@ -1,7 +1,7 @@
 // Structured review protocol (AUD-* / REF-*), citation ledger validation,
 // manuscript marker/citation scanning, and mechanical READY/DRAFT gate evaluation.
 
-import { isCitationSource } from './paper-citation-context.mjs';
+import { citationCommands, isCitationSource, lexCitationTex } from './paper-citation-context.mjs';
 
 export const REVIEW_VERDICTS = Object.freeze(['accept', 'minor-revision', 'major-revision', 'reject']);
 export const REVIEW_SEVERITIES = Object.freeze(['must-fix', 'should-fix', 'minor']);
@@ -232,7 +232,6 @@ export function scanManuscriptTex(files) {
   const unresolvedCitations = [];
   const forbiddenMarkers = [];
   const markerRe = /(\[GAP:[^\]]*\]|\bTODO:|\bFIXME:)/g;
-  const commandRe = /\\\\|\\(cite[a-z]*|nocite|bibitem|bibliography|[a-z]+cites?|csname\s*(?:cite[a-z]*|nocite|bibitem)\s*\\endcsname)(?![a-z])/gi;
   const argsRe = /\*?\s*(?:\[[^\]]*\]\s*)*\{([^{}]*)\}/y;
   const hasBib = files.some(f => /\.bib$/i.test(f.path));
 
@@ -251,11 +250,11 @@ export function scanManuscriptTex(files) {
       }
       continue;
     }
-    const code = text.replace(/\\.|%.*$/gm, token => token.startsWith('%') ? '' : token);
+    const lines = lexCitationTex(text);
+    const code = lines.map(line => line.code).join('\n');
     if (/\.tex$/i.test(file)) {
-      const lines = code.split(/\r?\n/);
       for (let i = 0; i < lines.length; i += 1) {
-        for (const m of lines[i].matchAll(markerRe)) {
+        for (const m of lines[i].text.matchAll(markerRe)) {
           forbiddenMarkers.push({ file, line: i + 1, marker: m[1].slice(0, 120) });
         }
       }
@@ -269,27 +268,24 @@ export function scanManuscriptTex(files) {
       }
     }
     // Keep a command's location even if its arguments are dynamic or malformed.
-    for (const m of code.matchAll(commandRe)) {
-      const command = m[1];
-      if (!command || command === 'citestyle') continue;
-      argsRe.lastIndex = m.index + m[0].length;
+    for (const { command, token, index, isCite } of citationCommands(code)) {
+      argsRe.lastIndex = index + token.length;
       const args = argsRe.exec(code);
       if (command === 'bibliography') {
-        if (!args || /[\\#]/.test(args[1])) unresolved(code, m.index, 'Check dynamic bibliography source');
+        if (!args || /[\\#]/.test(args[1])) unresolved(code, index, 'Check dynamic bibliography source');
         continue;
       }
-      const isCite = command.startsWith('cite') && command !== 'cites';
       if (!args || (!isCite && command !== 'nocite' && command !== 'bibitem')) {
-        unresolved(code, m.index, `Check unsupported or incomplete ${m[0]} reference`);
+        unresolved(code, index, `Check unsupported or incomplete ${token} reference`);
         continue;
       }
       for (const raw of args[1].split(',')) {
         const key = raw.trim();
         if (command === 'nocite' && key === '*') {
           // All distributed databases are already in the union, never the historical ledger.
-          if (!hasBib) unresolved(code, m.index, 'No distributed .bib for \\nocite{*}');
+          if (!hasBib) unresolved(code, index, 'No distributed .bib for \\nocite{*}');
         } else if (!key || /[\s\\#*]/.test(key)) {
-          unresolved(code, m.index, `Expected a literal key in ${m[0]}`);
+          unresolved(code, index, `Expected a literal key in ${token}`);
         } else {
           if (isCite) citeKeys.add(key);
           deliveryKeys.add(key);
@@ -705,7 +701,8 @@ export function evaluateReadinessGate({
         });
       }
       if (effectiveScope !== 'prose_only') {
-        citationAuditStale = latestAudit.citationDigest && citationDigest
+        // A full-manuscript receipt alone cannot attest to the current citation scan.
+        citationAuditStale = citationDigest
           ? latestAudit.citationDigest !== citationDigest
           : latestAudit.manuscriptDigest !== manuscriptDigest;
       }

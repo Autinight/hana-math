@@ -1,12 +1,12 @@
 import { createHash } from 'node:crypto';
 
-// Positive, closed vocabulary for editorial signposts. A navigation word alone
-// is not evidence: qualifications, math, commands and unfamiliar prose all stay.
-const NAVIGATION = new Set(`overview outline outlines roadmap preview previews introduction introductory
+// Only standalone editorial signposts can be omitted before a citation. Keep
+// qualifications, math, commands and unfamiliar prose as possible premises.
+const NAVIGATION = new Set(`overview outline outlines roadmap preview previews introduction
   organization organisation organized organised arranged structured divided proceeds structure`.split(/\s+/));
-const CONNECTIVES = new Set(`a an the this that these our its we here first next then now briefly brief short
-  following remainder rest of in as to for with and is are will be begin start give present provide describe
-  follows section sections subsection chapter paper article note paragraph argument proof discussion`.split(/\s+/));
+const CONNECTIVES = new Set(`a an the this our we here first next then now briefly brief short
+  following remainder rest of in as with and is are will be begin start give present provide
+  follows section sections subsection chapter paper article note paragraph argument proof`.split(/\s+/));
 
 function isSignpost(paragraph) {
   if (/^(?:本|下)(?:章|节|文)(?:的)?(?:组织|安排|结构)(?:如下|如后)[。：:]$/.test(paragraph)) return true;
@@ -20,30 +20,89 @@ function isSignpost(paragraph) {
 // other formats need a diagnostic rather than an invisible dependency.
 export const isCitationSource = path => !/(^|\/)\./.test(path) && /\.(tex|inc|bib|bbl|sty|cls|def|clo)$/i.test(path);
 
-// Preserve the ordered text itself (including every occurrence, title, theorem,
-// macro and earlier hypothesis), not paragraph positions or a deduplicated key set.
-export function citationTexContext(path, text) {
-  const paragraphs = [];
-  let depth = 0;
-  let lastSection = -1;
-  const source = text.replace(/^[ \t]*%[^\r\n]*(?:\r?\n|$)/gm, '');
-  for (const raw of source.split(/\r?\n[ \t]*\r?\n/)) {
-    const paragraph = raw.trim();
-    if (!paragraph || (depth === 0 && isSignpost(paragraph))) continue;
-    if (depth === 0 && /^\\(?:chapter|section)\*?\{/.test(paragraph)) lastSection = paragraphs.length;
-    paragraphs.push(paragraph);
-    // A paragraph inside an argument, definition or theorem is not free prose.
-    // Skip escaped delimiters and comments when tracking group boundaries.
-    for (const [token] of paragraph.matchAll(/%[^\r\n]*|\\(?:begin|end)\{(?!document\})[\w*.-]+\}|\\.|[{}]/g)) {
-      if (token === '{' || token.startsWith('\\begin{')) depth++;
-      if (token === '}' || token.startsWith('\\end{')) depth--;
+// Consume escapes and complete literals before recognizing %. Keep line numbers
+// and offsets aligned: scan masked code, but hash the actual literal content.
+export function lexCitationTex(text) {
+  const tokens = /\\verb(?![a-zA-Z])[ \t]*\*?(\S).*?\1|(\\begin\s*\{(verbatim\*?)\})([\s\S]*?)(\\end\{\3\})|\\.|%.*/gu;
+  const masked = text.replace(tokens, (token, delimiter, open, environment, body, close) => {
+    if (delimiter) return '#'.repeat(token.length);
+    if (environment) return open + body.replace(/[^\r\n]/g, '#') + close;
+    return token.startsWith('%') ? '' : token;
+  });
+  const raw = text.split(/\r?\n/);
+  return masked.split(/\r?\n/).map((code, i) => ({
+    code, text: raw[i].slice(0, code.length), commentOnly: code.length < raw[i].length && !code.trim(),
+  }));
+}
+
+export function* citationCommands(code) {
+  const commands = /\\\\|\\(cite[a-z]*|nocite|bibitem|bibliography|[a-z]+cites?|csname\s*(?:cite[a-z]*|nocite|bibitem)\s*\\endcsname)(?![a-z])/gi;
+  for (const match of code.matchAll(commands)) {
+    const command = match[1];
+    if (!command || command === 'citestyle') continue;
+    yield { command, token: match[0], index: match.index, isCite: command.startsWith('cite') && command !== 'cites' };
+  }
+}
+
+// A blank line inside a theorem, argument or macro does not end its context.
+// Document delimiters and bibliography commands are separate from body prose.
+function contextBlocks(text) {
+  const lines = lexCitationTex(text).filter(line => !line.commentOnly);
+  const source = lines.map(line => line.text).join('\n');
+  const code = lines.map(line => line.code).join('\n');
+  const blocks = [];
+  let start = 0, depth = 0, math = false;
+  function flush(end) {
+    const raw = source.slice(start, end).trim();
+    if (raw && !isSignpost(raw)) blocks.push({ text: raw, code: code.slice(start, end).trim() });
+  }
+  const tokens = /\n[ \t]*\n|\\(begin|end)\s*\{([\w*.-]+)\}|\\(bibliography(?:style)?|(?:chapter|section)\*?)\s*\{([^{}\\]*)\}|\\[a-zA-Z]+|\\.|\$\$?|[{}]/g;
+  for (const match of code.matchAll(tokens)) {
+    const [token, action, environment, command, argument] = match;
+    if (environment && environment !== 'document') depth += action === 'begin' ? 1 : -1;
+    else if (token === '{' || token === '\\[' || token === '\\(') depth++;
+    else if (token === '}' || token === '\\]' || token === '\\)') depth--;
+    else if (token.startsWith('$')) math = !math;
+    if (depth !== 0 || math) continue;
+
+    const separate = environment === 'document' || command;
+    if (!separate && token !== '\\par' && !token.startsWith('\n')) continue;
+    flush(match.index);
+    start = match.index + token.length;
+    if (separate) {
+      const footer = action === 'end' || command?.startsWith('bibliography');
+      const thanks = !footer && /^(?:acknowledg[e]?ments|致谢)$/i.test(argument);
+      blocks.push({ text: source.slice(match.index, start), footer, thanks });
     }
   }
-  // An input boundary can split a single claim. Bind every fragment, including
-  // plain prose; a closing acknowledgments section has its own explicit boundary.
-  if (lastSection > 0 && path === 'main.tex') {
-    const tail = paragraphs.slice(lastSection).join('\n');
-    if (/^\\(?:chapter|section)\*?\{(?:acknowledg[e]?ments|致谢)\}[^\\%$#&{}^_~]*$/i.test(tail)) paragraphs.length = lastSection;
+  flush(source.length);
+  return blocks;
+}
+
+// Explicit conditions veto trimming even when written as freestanding prose.
+const PREMISE = /\b(?:assum(?:e[ds]?|ing|ptions?)|suppose|hypothes[ei]s|requires?|if|unless)\b|假设|前提|仅当/i;
+
+// Only main.tex has a known end. Keep every input fragment (a claim can span
+// files), all earlier premises, and anything after a citation in its own block.
+export function citationTexContext(path, text) {
+  const blocks = contextBlocks(text);
+  if (path === 'main.tex') {
+    let end = blocks.length;
+    while (blocks[end - 1]?.footer) end--;
+    let cut = end;
+    for (let i = end - 1; i >= 0; i--) {
+      const block = blocks[i];
+      if (block.thanks) {
+        cut = i;
+        continue;
+      }
+      if (!/[\\%$#&{}^_~]/.test(block.text) && !PREMISE.test(block.text)) continue;
+      // No pruning past a heading, input, unfinished sentence or later citation.
+      if (block.code && /(?:[.?!。？！]|\\end\s*\{[\w*.-]+\})$/.test(block.code)
+        && citationCommands(block.code).some(item => item.isCite)) cut = i + 1;
+      break;
+    }
+    blocks.splice(cut, end - cut);
   }
-  return createHash('sha256').update(JSON.stringify(paragraphs)).digest('hex');
+  return createHash('sha256').update(JSON.stringify(blocks.map(block => block.text))).digest('hex');
 }
