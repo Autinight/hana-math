@@ -1,59 +1,47 @@
-# 路线图
+# 开发路线图
 
-[核心架构重构返工清单](design/core-architecture-rework.md)的 5 项待办已分两批完成：恢复论文精修默认 `math` 交付门禁并向 Editor 提供相对基准版的文件差异，移除不可执行的 `branch_create`，明确限时 Main 的 `math_subgoal` 动作，区分剪枝与真正缺失的提取提示并在按版本派生时返回 `prunedDependencyFactIds`，同时统一原样重提后的剪枝计数。
+[文档索引](README.md) · [开发与验证](development.md) · [当前实现](architecture/runtime.md)
 
-当前开发基线为 `hana-math v1.0.49`。[核心架构重构工程计划](design/core-architecture-refactor.md) Phase 0–5 及返工清单 5 项均已落地，涵盖项目、研究、证明精炼三个服务的拆分，撤销与剪枝反馈、审核快照与发布恢复、Worker 回执与 Main 换任、工具契约与论文交付，以及事实图遍历和研究视野提醒优化。详见[阶段评审与验收记录](design/core-architecture-phase3-4-review.md)。v1.0.46 的换任审查中断恢复见[恢复与换任](../packages/hana-math/README.md)，相关草案见[双主体平权与 Main 交接](design/dual-principal-and-main-handoff.md)。
+**开发基线：v1.0.50。** 这是本次整理时工作树的版本标记，不能据此推断安装版或发布状态。项目、研究、精炼三个服务的拆分和上一轮返工已完成。下面只列仍需行动或决定的事项。
 
-v1.0.44–1.0.45：精炼按任务限制 Worker 并发，启动回执迟到时仍执行停止。普通精炼用原幂等键重试时复用已创建的分支，宿主确认接收启动消息后才报告 Refiner 已启动。定稿取消时保留原目标。引文扫描区分 TeX 字面量和注释。明确的文末致谢及纯文字折行可复用审计；含义未确定的正文变化由 Citation 局部复核。详见[复审记录](design/defensive-design-results.md)。
+## 研究与论文交付的优先修复
 
-v1.0.43：短证明和公式可直接送审，长事实支持同版分段回读，核验报告区分错误、缺证与未决。论文按交付材料核查引文。主线运行时可准备精炼计划；Worker 可暂停接单，子项目累计上限改为提醒。历史恢复与大图读取的实测结果见[逐项验收记录](design/defensive-design-results.md)。
+| 问题 | 何时算修好 |
+|---|---|
+| [㉙ 正式数学文本完整性](design/research-tools.md#命题里的小标题不能切掉假设) | Core 与下游按同一规则保留命题、证明分段及末尾条件；[跨模块验收](design/worker-validation.md#正式数学文本的跨模块验收)通过。Main 查剪枝原文不必恢复事实。 |
+| [㉚ 限时研究交卷失效](design/research-tools.md#限时研究交卷失效) | 首轮交卷成功后不启动剩余 Worker 轮次；Main 总结一次，能看到完整交卷。未交卷和候选待审的对照路径仍正常。 |
+| [B31 论文记录归属](design/paper-studio-2.0-methodology.md#独立记录的写入权限) | 主编可编辑规划文件，不能代写台账或独立审查记录；各角色的合法写入仍能完成。 |
+| [B32 草稿标记](design/paper-studio-2.0-methodology.md#未完成标记的交付检查) | 骨架可编译，遗留的缺口或证明占位标记不能通过终审交付。 |
 
-v1.0.42：内置研究角色使用英文开展内部工作，Worker 用英文撰写命题和证明。钻研攻坚模式下，Main 按当前目标主动剪掉相对低价值的事实，可单条或成组归档。
+以上四项分别验收，不必等待工具重写或宿主升级。按[施工总清单](checklist.md)执行，不能用[历史结果](design/worker-validation.md#验证记录)代替新验收。
 
-v1.0.41：Main 优先向研究视野提名可能比原目标更重要的发现，也可随手记录可复用的成果和有前景的问题。
+## 本轮重构边界
 
-v1.0.39–1.0.40：选定 Director 后可直接跨项目查证并联系 Main。项目分工留在 Hana，建项和启动在原生对话中分别执行。修复了宿主权限环境下的写入、精炼重试和看板授权问题。
+**统一设计，分模块验收，联调后整体切换。** 先按目标行为划分职责，再选择可复用的实现。旧测试随模块一起[审查和重组](development.md#重构与测试取舍)。以下为施工方向，尚未实施。
 
-v1.0.38：Main 支持默认模式和钻研攻坚。创建者可在[项目中途切换研究模式](../packages/hana-math/README.md#切换研究模式)。30 分钟调度与 4 小时审计分别按当前策略执行。剪枝预览从单个或成组末端回溯，识别只读基座和共享前件，受阻时提供下游末端供复评。
+| 范围 | 取舍 |
+|---|---|
+| 研究协作 | 采用 [App 层逻辑私有池](design/context-delivery.md#原生子代理边界)，按[协作方案](design/private-worker-pool.md)重建人员管理、派工与改派、Main 调度和上下文交付。研究员身份、项目授权、委托版本与运行尝试分别表达。保留定期审查义务；具体时序见[工程约束](design/context-delivery.md)。 |
+| 角色与工具 | [提示词仓库](prompts/README.md)已有经审阅的角色、消息、Skill、工具与回执文案。按[共用规则](design/research-tools.md#工具重写的共同约定)重构调用、返回与错误处理，统一正式数学文本读取；[三处小修](design/research-tools.md#三处小修)随入口处理。文案与对应行为一起接入，按[收件人](prompts/checks.md#逐角色交接检查)验收。 |
+| 数学与运行基础 | 复用独立核验、事实依赖与撤销、固定证明版本、宿主 SDK、持久化、结算和恢复机制。仅调整与新职责冲突的接口或有证据的缺陷，保留原有安全保证。 |
+| 论文、研究视野与精炼 | 只处理[优先修复](#研究与论文交付的优先修复)和共享接口涉及的部分，不重做专属流程。[精炼与主线的交界](architecture/proofs.md#精炼独立调度共用-worker)仍须验证分支隔离、审核和发布。 |
 
-v1.0.37：研究视野成为第三个一级页面，可独立保存灵感和野望，查证项目依据，整理候选问题。`fact_submit` 失败时，活动摘要不再回显原陈述。
+## 施工前已确认的决定
 
-v1.0.36：精炼后的结论与原目标表述不同时，系统自动派独立 Verifier 核验新结论能否完整推出原目标。核验通过后，Refiner 自动提交审核并报告结果，无需用户确认，不自动合并或切换规范版。
+**只交付 App 执行路径。** 当前 HanaAgent 不支持私有原生子代理。复用真实私有会话、任务和 SDK，按 [H01–H06](checklist.md#h-宿主与隔离验收)验收。保留未来替换执行入口的边界；[上游原生线程](https://github.com/liliMozi/openhanako/issues/3038)与单独的展示关联都不在本轮。
 
-v1.0.35：项目已完成、只有一个结项 Fact 且尚无证明版本时，`start_refinement` 可直接提取第一份精炼基线，不设置规范版。提取单根 `goal_proof` 可传 `targetStatement: null`，由系统读取已验证的结论原文。覆盖校验与合并审批不变。
+[X01–X04](checklist.md#x-已定规则与实施边界) 已转入实施：限定名单增权人、父子共用额度且精炼同时受原限、长证明首调给正文、全图与闭包缺省 `structure`、退稿不因缺分类丢问题。㉘ 三组分别分页仍撤回。并发改派与停止的工程实现须验证，不能改动已定归属规则。
 
-v1.0.34：Main 主动停止 Worker 后，若候选尚未进入事实写入且清理已确认，系统将该候选标为中断并自动结清。重启后按需只读核对旧记录。写入结果不明或清理未确认时仍阻止结清。`doctor` 不再对整个诊断快照套用单条记录大小限制。外部助手可按停止代次和运行 ID 定向排查。
+## 保留的实机观察项
 
-v1.0.33：事实图的详情栏独立滚动，长证明不再撑高图谱。Main 按关键数学目标组织 Subgoal，不再建议每个子目标产出固定数量的 Fact。Beat 提醒 Main 集中攻坚最有希望的路线，放弃走不通的子目标以折叠关联记忆，并在剪枝前预览受影响的事实。
+| 范围 | 仍需什么证据 |
+|---|---|
+| 项目管理与研究视野 | [六项自然使用验收](architecture/horizons.md#仍待实际使用验证)，包括原生身份、投递与执行、换任和跨页阅读。换任恢复还须区分模拟回归、隔离安装切换和真实现场记录。不能为补验收去打断或重启已有项目。 |
+| Paper Studio | 对照真实长稿的起草与受指导修订，观察引文、记号负担和 Reader 意见的效果。编译成功不能代替这项观察。 |
+| 交付环境 | Windows x64 真机安装与运行；桌面端直接预览离线 HTML。离线打包、PDF 打印均不是对应的实机验证。 |
 
-v1.0.32 起，暂停 Goal 后，已在运行的 Worker 继续工作，结束且核验、写入和资源清理均已确认时自动结清。重启恢复时按需只读核对旧记录，证据不足时仍阻止恢复。Main 不再提供 `recheck` 和 `reconcile_runs`，异常修复保留在 `math_project`。
+## 查阅历史资料
 
-沿用 v1.0.31 的研究看板布局、Hana 主题与独立论文工作室，以及 v1.0.30 对 Main 七项事实图工具运行时注册的修复。换代提交后，旧代际仍可查询事实图、预览剪枝和正式纠错，但不能执行剪枝或恢复已剪枝的事实。
+旧的阶段计划、复审记录、施工清单和按版本排列的路线图已退出日常导航。整理前的原文保存在本机 `docs/archive/2026-12-16/docs/`，该目录沿用仓库的本地归档规则。需要核查完整背景时先读同批次的 `README.md`。
 
-已落地能力（**第 10 角色精炼主编 `refiner` + `Main` 自主图运算与剪枝闭环（`fact_frontier`/`fact_closure`/`fact_diff`/`fact_prune_preview`/`fact_prune`/`fact_pruned_search`/`fact_unprune`）+ Paper Studio `authorize_proposal` 自动召唤 `refiner` + 研究看板 100% 纯只读与 `correct/wrong/pruned` 概览统计 + 全量 Agent 编排**，修复事实图 `[hidden]` 抽屉样式泄漏，补齐 `manage_proof_artifact` 与 `decide_refinement_review` 创建者专属工具；**Project Succession & Derivation v1.1 Frozen 全部收官**：Phase 1 `f79e50c`、Phase 2 `533c217`、Phase 3 `46d5cc5`、Phase 4 `93d7832` 全部独立终验冻结；Agent 接口工程重构 v1.1 Wave 1 `0ef64e7`、Wave 2 `f720878`、Wave 3A `9ff31a8` 全部收口冻结；Proof Management & Refinement v2.2 Frozen Phase 1–4、原生化零上游绑定、全角色契约精简、零报错工具归一化与 GPT 严格 Schema 兼容、`math_project_main` 最小权限隔离、`math_worker_handoff` 主动交卷秒停 + Main 三级事件唤醒、`configure_workers` 在线扩槽与自定义 `workerLabels`、Explorer 30 分钟默认超时与全视野只读参谋、10 角色 HanaAgent 专属头像、`subgoal` 动态演进与隔离下钻、Paper Studio 2.0 均已落地）。
-
-## 已落地里程碑
-
-| 阶段 | 状态 | 核心交付 | 详细文档 |
-| --- | --- | --- | --- |
-| **研究视野（Research Horizons）** | **P0 / P1 已实现** | 独立档案、提名和更正、逐条查证、选题交接、调查、导出和备份。原生助手协作和跨页阅读等六项留待实际使用验收，不阻塞开发交付 | [设计书 V1.0](design/research-horizons.md) · [验收表](research-horizons-checklist.md) |
-| **Project Succession & Derivation（v1.1 Frozen）** | **已完成（Phase 1–4 全部签字冻结：`f79e50c` / `533c217` / `46d5cc5` / `93d7832`）** | 坚持「一项目一 Goal」与「复杂编排归 Agent、看板清爽观测」：Phase 1（`f79e50c`）完成项目分类/谱系只读兼容层与 Python Core 完整 DAG 只读基座挂载；Phase 2（`533c217`）完成单文件权威谱系指针、崩溃自愈对账、统一 `Proof Artifact -> New Project` 派生通道与 0 新 Fact 原子回退；Phase 3（`46d5cc5`）完成 `superseded` 旧代际精确只读权限矩阵、App 运行时基座三操作准入与双向基座纠错告警；Phase 4（`93d7832`）完成 `fork_project_from_proof` 窄面递归 Strict 工具、官方 Skill 契约、未启动 Goal 现役项目即时导航、同项目告警动态同步、完整 16 位只读 Fact ID 与清爽零表单看板代际收纳 | [设计方案](design/project-succession-and-derivation.md) · [施工清单](project-succession-and-derivation-checklist.md) |
-| **Agent 接口工程重构（v1.1 Frozen）** | **已完成（Wave 1–3 全部收口）** | Wave 1（P0 `0ef64e7` 冻结）完成统一历史兼容、合并预检同源、崩溃级写幂等、五分类可恢复错误与 `ActionRegistry`；Wave 2（P1 `f720878` 冻结，`v1.0.26` 已打包验证）完成 3 个窄面高层工具、短 ID/HMAC 范围绑定分页/紧凑摘要与 4 套官方专属 Skill；Wave 3A（P2 `9ff31a8` 收口）完成 8 字段白名单脱敏工具调用质量指标、单批超限即时轮转、有效事件重启回放与双只读诊断接口 | [设计方案](design/agent-interface-refactor.md) |
-| **Proof Management & Refinement（v2.2 Frozen）** | **已完成（`v1.0.19–v1.0.25`）** | Phase 1–4 全部独立验收放行：`Proof Artifact` 不可变闭包与三属性解耦、双形态导出、基于闭包的精炼分支与 Core 硬作用域隔离、联合图防环/Proof Diff/原子切版/审核快照强绑定、Paper Studio 固定 Artifact 绑定与精炼提案闭环、跨版本撤销广播、离线 `Discovery Review`、Paper 9 工具递归 Strict Schema 及历史 `goal_proof` 兼容修复 | [设计方案](design/proof-refinement.md) |
-| **看板重塑 · 9 角色头像 · Explorer 长程** | **已完成（`v1.0.15–v1.0.18`）** | 市场卡片元数据与实机预览图；事实图 Subgoal 升级为无字迷你方钻 + 中等透明度弧形虚线与聚光灯；9 位研究/论文角色统一接入 HanaAgent 风格头像（面板 + `roles/*/avatar.png` 角色卡）；Explorer 默认单轮超时延至 30 分钟 | [开发说明](development.md) |
-| **事件驱动协同 · 权限隔离 · 动态 Worker 槽位** | **已完成（`v1.0.11–v1.0.14`）** | 宿主边界零消耗工具 UI 摘要；`math_worker_handoff` 主动交卷防幻觉秒停 + Main 三级事件唤醒与忙碌缓冲；`math_project_main` 8 动作最小权限隔离与 GPT 严格 Schema 全面兼容；9 角色全历史 SHA 自动同步；创建者专属 `configure_workers` 在线扩槽（1–7）与自定义 `workerLabels` 全链路透传 | [事件唤醒与交卷设计](design/event-driven-worker-handoff.md) |
-| **Subgoal 动态演进闭环** | **已完成（`v1.0.10`）** | 里程碑级粒度规范、Beat 实时 Subgoal 态势诊断、可逆 `abandon` 换路自动折叠记忆与 Worker 只读 `math_subgoal_read` | [Subgoal 动态演进设计](design/subgoal-dynamic-evolution.md) |
-| **原生化（去 Danus）· 契约精简 · 零工具报错** | **已完成（`v1.0.0`）** | 内化 Python Core 移除原 Danus 源码命名空间；删除 `references/danus` 与 5 个上游锁链；新增 `tool-normalizer.mjs` 与自愈错误层；隔离 Explorer `math_subgoal_read` 与 `math_reference_read` label 反查；全角色原生契约/Skills/动态注入大幅精简与 CI 预算卫生门禁 | [架构方案](design/native-contracts-and-zero-error-tools.md) |
-| **全角色零消耗命名 & Explorer 只读参谋** | 已完成（`main`） | 全角色 0 Token 自动命名；Explorer 开放 10 个只读项目/文献工具、支持可选 `subgoalId` 与写操作硬拒绝 | [开发说明](development.md) |
-| **`plan` 移除与 `subgoal` 统一** | 已完成（`v0.44.19`） | 全栈移除 `plan` 频道与冗余 Skill；三层锁死 `links.subgoal` 仅接受 `sg-*`/`null`；统一 Main + Worker 单一规划闭环 | [重构方案](design/plan-retirement-and-subgoal-unification.md) |
-| **Phase 1–3：记忆、`subgoal` 与子项目下钻** | 已完成 | 全局记忆分层与两阶段读取、扁平 `subgoal` DAG 与结项自动折叠、`fact_graph_map`/`graph_neighbors` 导航、`subgoal` 隔离下钻与确定性封装合并 | [上下文管理设计](design/context-and-memory-management.md) · [`subgoal` 下钻设计](design/subgoal-drilldown-subprojects.md) |
-| **Paper Studio 2.0** | 已落地（待自然实机对比） | 5 角色 × 6 阶段高质量证明写作、Matlas 文献路由与选材动机账本、原地纯陈述骨架先行、交付附带非阻塞 Reader 体检单与分级回检 | [2.0 工作流设计](design/paper-studio-2.0-methodology.md) |
-| **IPC 与磁盘热路径性能优化** | 已完成（`v0.44.18`） | `ipcUsage` 并行化与增量 O(1) 缓存、临时 staging 去冗余 `fsync`、`os.scandir` 目录扫描与项目加载并行化 | [开发说明](development.md) |
-
-*(已完成的历史施工清单统一归档在 `docs/archive/`：`implementation-checklist-phase1-3.md`、`paper-studio-1.0-checklist.md`、`paper-studio-2.0-checklist.md`、`plan-subgoal-unification-checklist.md`、`native-v2-refactor-checklist.md`、`proof-refinement-checklist.md`、`agent-interface-refactor-checklist.md`。)*
-
-## 剩余实机观察项（随自然使用验收，不阻断主线）
-
-- **Paper Studio 2.0 真实长稿对比**：在自然完成的研究项目上跑通 2.0 端到端起草与受指导重构，实测对比引文、符号密度与 Reader 体检效果。
-- **Windows x64 实机运行**：离线打包链路已就绪，待 Windows 真机安装与运行验证。
-- **桌面 HTML Preview**：进展报告双附件与 PDF 打印已实机验证，桌面直接预览 HTML 待观察。
+干净检出不含本机归档。已提交的旧版可用 `git ls-tree -r --name-only f94e20c -- docs` 查路径，再用 `git show f94e20c:docs/roadmap.md` 查看旧路线图，或以同样方式读取旧职责评审和验收记录。该提交不包含当时尚未提交的设计草稿。

@@ -1,0 +1,381 @@
+# Hana Math 研究协作与全工具重写 · 施工总清单
+
+**交接版 · 2026-12-16。** 共 167 个勾选项，含 57 个逐工具条目、核对边界和验收任务。原讨论①至㉚可在文末反查。勾选代表已有可复核的结果；设计确认、旧版复现、离线原型通过都不能代勾。本清单本身不启动开发、不授权部署。
+
+**实施**　[开工](#a-开工基线) · [先修缺陷](#b-优先修复) · [人员与权限](#c-私有研究员和项目授权) · [派工与停止](#d-派工改题额度和停止) · [首条消息](#e-首条消息与数学核验) · [消息与审查](#f-事件投递与定期审查) · [读回与查图](#g-研究工具与完整读回)
+
+**核对**　[逐工具勾选](#t-全工具逐项核对表) · [宿主能力](#h-宿主与隔离验收) · [决策边界](#x-已定规则与实施边界) · [交付](#j-联调与交付) · [验证命令](#验证命令) · [编号反查](#原讨论编号反查)
+
+## 给执行者
+
+**按模块施工，按任务号验收。** 先读[本轮重构边界](roadmap.md#本轮重构边界)与[测试取舍](development.md#重构与测试取舍)。任务号用来追踪验收结果，无须逐项打补丁或各写一套测试。例如，D3 的改派、D4 的停止和 E 的核验反馈都要识别原委托。三处共用一套版本规则，再从各入口验证归属。
+
+在获得实施授权的工作树内，先核 A 和 X。X01–X04 已确认，随对应模块实施。B1、B2、B31、B32 分别验收，不必等待宿主升级。并行验证 H01–H02，按 App 的私有会话与真实任务接入。随后 C → D → E → F 处理协作，G 可并行；最后按 H、J 联调与交付。T 贯穿各阶段。涉及同一注册表、角色卡或运行状态的改动由一个负责人合并。
+
+- 只在做出约定行为、正反用例通过、证据可定位后勾选。证据写成 `任务号｜改动路径或提交｜测试名和结果｜未验边界`，可连续覆盖一组任务号。
+- 受阻的行保持空白，标明缺少的决定、接口或环境及受影响的最小范围。继续其余工作，最后一次汇总。**不要逐条向 Austin 询问已有答案的问题，也不要替 Austin 决定产品权限。**
+- **本轮只交付 App 层逻辑私有池。** H01–H06 全按 App 路径验收。当前 HanaAgent 不支持私有原生子代理，不等上游、不做展示模拟、不以缺原生线程判本轮失败。[实施边界](#x-已定规则与实施边界)中的撤回、后置、可选和独立事项不自动开工。
+
+**依据。** [协作方案与原编号](design/private-worker-pool.md#按原编号查找)定义可观察行为，[工程约束](design/context-delivery.md)约束权限和时序，[工具方案](design/research-tools.md)说明读写语义，[验收与复现](design/worker-validation.md)给出对照场景。现状看[模块索引](README.md#当前实现)，排期看[路线图](roadmap.md)。下文 App 路径相对 `packages/hana-math/`，Core 路径相对 `engine/src/hana_math_engine/`。字母和 ID 是示例，工具动作名表示语义，不强行规定未定的参数拼法。
+
+**取稿。** [提示词仓库](prompts/README.md#接入一项能力)随各模块接入。按[收件人与入口](prompts/inventory.md)找发信点，按[工具编号](prompts/catalog.md)取对应英文。写作契约用于审阅或补缺，样稿不覆盖仓库正文；未决行为不因已有示例而获准。
+
+## A 开工基线
+
+- [ ] **A01** 读 [AGENTS.md](../AGENTS.md)、[开发说明](development.md)和 [hana-app-dev](../.agents/skills/hana-app-dev/SKILL.md)。记录分支、提交、未提交和未跟踪文件、App / Host / SDK / Node / Python 版本。调查提交 `f94e20c`、工作树标记 `1.0.50`、本机安装版是不同口径；以接手时实际检出为准。保留并行改动和用户定制，不清工作树。
+- [ ] **A02** 对照同版官方 SDK、`APPS.md` 或 `APPS_EN.md` 与 manifest。用隔离目录、合成项目、受控时钟、模拟回执开发。禁止直接读取真实研究目录、凭据或原始会话；不伪造宿主身份，不持久化或重放 `callToken`，不放开 `UNSAFE_TOOLS`。
+- [ ] **A03** 修改前记录[回归基线](#验证命令)，包括失败名称、首因、取消和跳过项。按实际注册清点工具、动作、角色、读写权限和模型收到的 Schema，区分新旧入口、限时与精炼。对本次改动涉及的旧断言，先辨明它保护的行为及适用范围，见[取舍实例](design/worker-validation.md#旧测试的取舍实例)。修缺陷时先在旧实现上复现，再用同一输入验证修复。
+- [x] **A04** 校准当前实现的两处旧夹具。[Main 动作测试](../tests/worker-handoff-and-events.test.mjs)显式核对原六项和四项 `horizons_*`，保留创建者专用动作拒绝断言；[面板测试](../tests/paper-studio-roles.test.mjs)补入 Refiner，分别核对五个研究角色和五个论文角色的 ID。本机工作树中用 Node 26.13.1 验证，两个文件 7/7 通过。此结果仅限当时的夹具；若检出仍是旧断言，在 A03 记录差异并重新校准。新模式的动作集合仍由 T02 单独验收。
+- [ ] **A05** 修复 `tests/project-concurrent-delivery.test.mjs` 的 Main 工具可见性、模拟调度回执和准备失败后挂起。重现 `TOOL_NOT_AVAILABLE`、`MAIN_CONTROL_SCHEDULE_UNCONFIRMED`，核对 `enabled: true`、`intervalMs: null` 等实际字段。原来只在内存补过的 2/2 不计入。
+- [ ] **A06** 对每项独立约束验证合法操作完整可用、真正越界时无错误副作用。为特殊输入保留专门分支前，先检查通用规则能否处理，或能否[明确失败并只暂停受影响的操作](development.md#限制的设计与验收)。按[限制审查](design/research-tools.md#如何审查一项限制)核对风险依据和同类入口。
+- [ ] **A07** 固定数学底线：文字研究，按原题的假设、量词、例外和结论执行。Worker 新候选只走 `fact_submit`，冷启动独立 Verifier 核验，校验候选与前件快照，Core 正式写入并读回确认。笔记、文献线索、Explorer 建议和交卷不作为已验 Fact；模型核验不等于形式化证明。
+
+## B 优先修复
+
+### B1 正式数学文本与归档原文
+
+[㉙ 正文读取规则](design/research-tools.md#命题里的小标题不能切掉假设) · [跨模块验收](design/worker-validation.md#正式数学文本的跨模块验收)。入口：[正式记录](../engine/src/hana_math_engine/core/factgraph.py)、[搜索](../engine/src/hana_math_engine/memory.py)、[图查询](../engine/src/hana_math_engine/graph_nav.py)、[参考查询](../packages/hana-math/project-references.mjs)、[复现](design/worker-validation.md#旧服务与合成项目)。
+
+- [ ] **B11** 建立一条 82 字节样例：`The outward conormal is radial.`、空行、`## Hypotheses`、`Assume the free boundary condition.`，行间用 LF，末尾不加换行。用模拟核验回执和真实 Core 证明原 `fact_get` 有全文、三个查询仅余 31 字节。
+- [ ] **B12** Core 和 App 依同一份正式记录区分命题、证明与直觉。保留各段内部标题、换行、多行 TeX、量词及等号条件；不从单行预览反推原文。歧义明确报出，不改 Fact ID、历史哈希和固定快照。
+- [ ] **B13** 取消 `fact_frontier` 的 180 字节、`fact_pruned_search` 的 300 字节命题和 240 字节剪枝理由截断，同时清除 ㉑–㉓ 的逐条裁切。核对 `fact_search`、参考项目、活动/归档查询、通知、证明快照及下游解析。结构模式不带正文，明确标识的目录预览不得冒充完整 `statement`。
+- [ ] **B14** Main 可按完整编号只读核对已剪枝事实原文和理由，不必 `fact_unprune`；不改图、不恢复前件资格、不越过撤销或作用域。核验读取前后活跃图和归档内容均不变。
+- [ ] **B15** 用 369 字节无标题命题、307 字节剪枝理由、中文、多行 TeX 及超页正文逐字比对，不能只看列表 `truncated: false`。按[跨模块验收表](design/worker-validation.md#正式数学文本的跨模块验收)逐项附证：论文骨架与叙述种子、研究视野、自动结题叙述、精炼按编号登记的命题与证明、子项目种子预览。补撤销优先、剪枝恢复、派生基座、精炼过滤与固定证明回归。仅修 Core 不得勾选。
+
+### B2 限时研究交卷 ㉚
+
+入口：[轮次与总结](../packages/hana-math/research/run-execution.mjs) 的 `workerTurns`、`pipeline`、`math_worker_handoff`；[持久项目事件](../packages/hana-math/research/run-store.mjs)；[服务夹具](../tests/research-service.test.mjs)。
+
+- [ ] **B21** 在三轮限时 `math_research` 夹具中，第一轮交 `blocked`，记录原先成功回执、实际三轮、总结缺摘要。分别捕获交卷记录、Worker 启动次数和最后 Main 的真实输入，不只断言 `ok`。
+- [ ] **B22** 交卷成功登记后，待本轮工具和必要结算安全结束，跳过后续 Worker 轮次。正常流程仅执行一次 Main 总结，带交卷状态、完整摘要和有效 Fact ID；与已有的非撤销成果清单区分。修正回执，不承诺即时再派，不补发持久项目事件。
+- [ ] **B23** 第一轮分别测 `blocked`、`needs_split`、附有效 Fact 的 `completed`，预期均为 Worker 一轮、Main 总结一次；第二轮交卷只开两轮。无交卷仍按原计划。仅 `completed` 必须有已验编号；`blocked`、`needs_split` 可无编号，但须分别说明障碍或拆题理由。提交无效或已撤销的编号、完成时缺编号、候选尚在核验、保存失败都不能误报交卷成功或因此提前结束。
+- [ ] **B24** 测重复回执、停止、超时及清理失败；不以交卷覆盖异常，不重复结算。普通持久项目仍按既有归属唤醒 Main，精炼仍通知其协调者。单独给出 B2 结果。
+
+### B3 论文权限与交付标记
+
+- [ ] **B31** [独立记录的写入权限](design/paper-studio-2.0-methodology.md#独立记录的写入权限)：限制主编直接编辑的文件范围，分别验证 `write` 和 `patch`。台账、盲审、引文审计及读者诊断不得由主编代写；保留规划文档和各角色的合法交付路径。核对拒绝无副作用、冻结保护及独立记录归属。联查 T37、T39、T40、T42。
+- [ ] **B32** [未完成标记的交付检查](design/paper-studio-2.0-methodology.md#未完成标记的交付检查)：对照单行、裸标记、跨行、注释中的显式占位和无标记稿。骨架可编译，交付时有明确缺口或 `% PROOF_TODO` 须给出位置且不得 `READY`。同时测扫描器和内外两条交付路径，不把普通用语当作数学缺口。联查 T34、T41、T42。
+
+## C 私有研究员和项目授权
+
+入口：[身份约束](design/context-delivery.md#身份与可见范围)、`profile-service.mjs`、`settings-tools.mjs`、`ui/assets/math-view.mjs`、`project-workers.mjs`、`project/access.mjs`、`horizons/access.mjs`、`project-service.mjs`、`research/run-runtime.mjs`。
+
+- [ ] **C01 · ⑨** 新私有池初始为空，与全局编程子代理池隔离。保留内置 Worker 模板；支持按模板创建、复制配置、编辑。每人有独立头像、显示名、罗马名、英文简介、工作规范、模型、Provider、思考强度和 `Cost`。复制只复制配置，不复制稳定身份、笔记、会话、授权或任务。
+- [ ] **C02 · ⑨** 显示名只供 Austin 在设置、看板、后台和署名处查看，可中英混写、可重名。罗马名由 Austin 指定，全私有池唯一，不另取项目别名，不自动编号。新增、复制、改名在保存前核查，查重与保存不可被并发抢占；编辑排除自己，重名拒绝不伤原记录。
+- [ ] **C03 · ⑨** 后端用稳定身份及配置版本维护署名、任务、回执、私人笔记。同一人在多项目保持同一罗马名，但逐项目授权和隔离笔记。新成员复用旧名称不能接管旧身份。只改显示名不改调用名、不刷新团队名单。
+- [ ] **C04 · ⑨** 系统生成的 Agent 名单、工具参数、启动、状态、派工、指导、停止、交卷、退出、错误与恢复消息只按授权罗马名寻址，不输出显示名、槽位、模型、Provider、强度或内部人员 ID。后台把罗马名映射到获准身份。测试同名显示、同一人跨项目、罗马名与他人 Host ID 冲突、两人并发抢同名。
+- [ ] **C05** 取消新池对旧七个编号槽位的依赖，验证超过七人的名单可完整保存和使用；不要把注册总数当作并发额度。旧项目保留旧模式、原始作者键和已派未启任务，映射只在后台。遇到无法确认的旧身份应说明原因，不自动合并或截断名单。
+- [ ] **C06** Director 接收 Austin 的名单与 `Capacity`，按罗马名解析，先持久化项目授权者、名单版本、成员及配置版本、额度，再允许首次启动。覆盖默认自动启动、显式延后启动和恢复。授权本身不启动 Worker；明确空名单不等于缺字段，缺授权不开放全池。
+- [ ] **C07** 罗马名缺失或冲突、配置失效、模型不可用、未授权时阻止启动并说明原因，显示名相同不阻断。首次提示、工具可见范围和实际派工校验读取同一份授权。更新核对预期版本；提交前复核会话、Main、Goal 代次、成员及当前权限。撤权后不能靠旧名单、旧游标或旧消息重新取得权限。
+- [ ] **C08** Main 仅见职责、Cost、可用状态及 Capacity。仅在换任、授权、罗马名或人员状态实际变化时按需更新；只换模型不重发介绍。新模式不要求 Main 先查模型，不能用旧 `assign/start` 参数覆盖模型或思考强度。核查 Explorer 覆盖入口；Explorer 仍只读，Verifier 由引擎安排，不是可派 Worker。
+- [ ] **C09** 新模式只有 Austin 的可信管理入口和经核实的 Director 能扩大授权名单。Main 只能调度已授权人员。核对换绑、复制、改配置、改角色、旧入口与恢复不能绕过授权；改配置、停接新任务与停止在途工作各自处理。子项目和精炼按 X02 共用准入检查。
+- [ ] **C10 · ⑪** 从[角色卡](prompts/roles.md)和[当次消息](prompts/README.md#取稿路线)取稿，按[角色契约](design/role-writing-contract.md)逐阶段核对本人实际收到的身份、工作规范、工具和消息。读题指引归开工消息，审查范围与时点归 Beat，不把派工、停止和工具教程重复写进角色或每份委托。另验同事看到的授权名单，不照抄宿主可能夹带模型信息的 `description.md`。保留用户定制。
+- [ ] **C11 · ⑪** 内部研究、角色指令和工具说明用英文。按[共用书写规范](design/role-writing-contract.md#三每句话只承担一种工作)，每个角色的 `AGENTS.md` 只写一次 TeX 要求。抽查委托、笔记、命题、证明、核验意见与交卷摘要，确认新写的单个符号、行内及独立公式均用 TeX。保留原题、直接引文和历史原文；面向 Austin 的文字按其语言。分开测试新建、复制、模板同步和旧实例升级。
+
+## D 派工改题额度和停止
+
+入口：[派工与开工](design/context-delivery.md#派工与开工)、`project/worker-slots.mjs`、`idempotency-store.mjs`、`project-main-session.mjs`、`research-sessions.mjs`、`research/run-execution.mjs`、`research/run-store.mjs`。
+
+### D1 一次派工只启动一次
+
+- [ ] **D11 · ⑤** 普通持久项目新模式的 Main 用 `spawn` 启动空闲成员，用 `steer` 指导或明确改派。取消这一模式公开的 `math_assign` 加 `math_project_main(start)` 两步流程及绕行入口，不增加 Worker `reply` 或 `close`。保留状态、停止、Goal 启动与生命周期；不误删限时派工、Explorer 追问、旧项目或精炼专属操作。
+- [ ] **D12** 核对当前 Main、Goal 代次、名单版本、成员、子目标、空闲状态和额度。检查与预占不可被并发派工插入，保护范围须覆盖共用额度的父子项目。相同请求先认领已有结果。通过后才记录意图和预占。模拟两个并发请求，证明不能在写题与开工之间换题或抢占。
+- [ ] **D13** 固定请求身份、操作者、项目、配置版本、委托版本、完整任务摘要、预占和实际运行尝试的对应关系。核实宿主是否提供稳定操作标识；不足时验证持久票据方案。相同文字可以合法派两次，不能只按正文哈希去重；同键异参不得执行第二次。
+- [ ] **D14** 绑定运行、会话、工作区、工具权限和任务快照后才发首个模型请求。区分已受理 `accepted`、已启动 `started`、等待核验、终止、清理结算和消息送达。启动超时先对账，不盲发；迟到的运行编号归原请求。测双击、进程中断、重启、换任、清理未完和拒收后恢复。
+
+### D2 并发按点数结算
+
+- [ ] **D21 · ⑬** `可用点数 = Capacity − 同一额度下所有未结清 Worker 的 Cost 之和`。父子共用一份额度，精炼同时受自身并发限制。`Cost`、`Capacity` 只取正整数，余额可为零。Cost 取启动快照；一次预占转运行只计一次。Main、冷启动 Verifier、只读 Explorer 不算池中 Worker。与模型费用、Goal 事件预算分开。容量是上限，不是填满目标。
+- [ ] **D22 · ⑬** 预占、明确未开工后撤销预占、正常交卷或异常退出且实际结清时，随对应回执报告“剩余 / 总额”。不另发余额提醒。授权、普通指导、同运行改题、送审、Fact 通过不改变余额；普通 Fact 不带余额。
+- [ ] **D23** 启动结果不明、核验中、仅已请求停止、清理未确认时继续占点。按已存预占、启动快照和结算回执重建占用；迟到、重复、双路回执均只扣还一次。父子并发争最后一点最多一方成功，重启后合并对账。旧消息上的余额不是新的授权。
+- [ ] **D24 · ⑭** 不足时在占点、改写 `TASK.md`、创建运行之前立即拒绝，说明所需点数与当前可用量。不排队、不重试、不换人、不替 Main 停别人。额度恢复后重放旧失败请求仍不得启动；Main 重新判断并新派工。
+
+### D3 指导、改派与答卷归属
+
+- [ ] **D31 · ④⑤** 普通 `steer` 只送建议，不改题、不改版本、不覆盖 `TASK.md`、不重启或重扣点。明确改派须给完整新任务，确认当前运行可以切换才产生新版本。不能只凭文件已更新认定 Worker 已换题。
+- [ ] **D32 · ④** 当前工具批次先完成。候选已送核验则按原版本保存核验结果再判断能否切换。作答版本随笔记默认挂接、候选、核验和交卷流转；保留研究员明确指定的跨子目标链接和显式不挂接。不可事后把未知版本补为最新版本。
+- [ ] **D33 · ④** 版本比较和写交卷不可被改派插入。测 A→B 与 A→B→A：三次委托版本各异；新笔记与新答卷归实际作答对象，旧答卷不能结束新题。与停止、交卷、核验、重启、换人交错测试。投递不明报待确认，终止或换人报未送达，绝不把建议递给下一次运行。
+
+### D4 停止的对象与时效
+
+- [ ] **D41 · ⑮** 只收紧普通项目 Main 的 Worker 停止入口。明指一人只停此人，明指全体才逐一停本项目全部 Worker。漏填、空值、无效名、相互冲突的范围均在任何副作用前拒绝；测试严格 Schema 填 `null` 及归一化后的真实参数。`force` 不代表全选。
+- [ ] **D42 · ⑯** 将 Main 作决定时所指项目、代次、成员稳定身份、派工与委托版本关联到停止请求，后端在同一保护范围内核对并登记意图，不让 Main 手抄内部编号。原题结束、换题或无法确认时不触碰新任务、不释放点数、不自动再试。
+- [ ] **D43 · ⑯** 测同一人新运行、同运行改派、A→B→A、换任、迟到回执。对照：只收到普通指导仍可停；原委托已受理但运行编号迟到，取得编号后仍要执行有效停止，不漏清理。
+- [ ] **D44** 界面区分请求停止、已送达、清理已结清。处理停止中的候选、Verifier 和 Core 写入。Worker 全停不改变 Goal；Goal 暂停不全停，Goal 停止、结项、内部级联保留原清理范围。
+
+## E 首条消息与数学核验
+
+入口：`roles/main/card.json`、`roles/worker/card.json`、`roles/worker/skills/direct-proving/SKILL.md`、`worker-context.mjs`、`research/verification.mjs`、`verification-report.mjs`、`research-mode.mjs`。
+
+- [ ] **E01 · ①②** 普通 Worker 启动行仅移除重复的本项目 UUID 前缀，用罗马名替换槽位；保留子目标、轮次、超时和纯文字要求。首条消息附完整委托，仍保存 `TASK.md` 与回执。不得删原题、操作者要求、参考项目完整编号、核验及交卷约束。
+- [ ] **E02 · ②** 发出前核对路径、所有者、文件稳定性、SHA-256 与运行固定摘要；不能从可变文件反推原摘要。启动消息和工具回复的通道限制分别实测，给后续核验反馈留出空间。测换文件、同长篡改、旧回执、中文、公式、量词、例外和末句。超出真实通道能力时只允许可校验的同版续读或明确失败，禁止静默节选；实验用 16 KiB 不是产品上限。
+- [ ] **E03** 在首个实际模型请求副本核对完整任务，不只看提示构造函数。用合成 557 字符任务对照旧流程，记录正文首次可见请求序号。保留 `math_worker_context(assignment)` 作改派、压缩和恢复查询；同会话不重发整题，新会话补正确题版、状态和反馈。
+- [ ] **E04 · ⑱** 同步移除启动提示、角色 Orient 规则与证明 Skill 中的固定检索次序。仍读 `PROBLEM.md`、`OPERATOR.md`，核对当前指导和已绑定子目标。题目已经收到就不强制再领，检索取决于数学需要。
+- [ ] **E05 · ⑱** 同题测试已知编号直取、关键词搜候选、从定义自证三条路径。遇陌生符号查术语；查询为空不推出不存在。实际依赖必须核对条件与证明，不满足时补证、换引理或自证。外部定理核实假设和原始定位，外项目 Fact 不作本项目前件。
+- [ ] **E06** `fact_submit` 写清证明、实际使用的本地前件和外部引文，不靠未送给 Verifier 的元数据。`pending` 后结束当前模型发言，待核验再继续，不重复提交、不提前交卷。测预检拒绝、前件漂移、未决、驳回、撤销、正式写入及回读失败；只有已验并登记结果可生成成功通知。
+- [ ] **E07** 退稿时向原作答 Worker 交付核验摘要、每一处问题的位置和原文、实际修订建议。`reason` 只作附加分类；不填、`null`、`incomplete` 三组用同一式 (3) 缺口逐字段核对存档、同会话反馈及换轮恢复。均不得丢问题、编造原因或入图。`unresolved` 不作证伪，运行故障不作退稿。
+
+## F 事件投递与定期审查
+
+入口：[消息交付](design/context-delivery.md#消息交付)、`main-control-service.mjs`、`project-service.mjs`、`project/primitives.mjs`、`research/run-runtime.mjs`、`research/run-store.mjs`、`project-main-session.mjs`。
+
+- [ ] **F01 · ⑪⑫** Main 启动与首拍合并一次：项目目标、获准名单、当前模式与策略、首次审查和必要查询入口。模式切换、恢复、真正到期的 Beat 仍有完整对应指引。普通报告与审查同送时，分别构造正文。
+- [ ] **F02 · ③⑥⑩⑫** 普通 Fact 消息只含 `Verified Fact`、完整 16 位小写十六进制编号及登记命题原文。去掉重复剪枝教程、项目抬头、人员、余额、证明、强制全局检查和派工命令。通知和交卷两处都不得截成 8 位；测同前缀编号可直接查回，不补零、不猜测。回读异常时说明原文未附并保留完整编号，不能用摘要或候选冒充。
+- [ ] **F03 · ⑥⑫** 调整 Main 操作规范中 “On beats or wakeups” 和 “Then dispatch idle workers.” 等旧指令。普通进展由 Main 按需查证明、图或笔记，不强制扫全图或填满空位。保留原有剪枝权限、两种研究模式和战略审查职责。
+- [ ] **F04 · ⑰** 三种交卷都原样传递已保存摘要，取消 240、140 个 UTF-16 码元的两次截断和合并空白。保留换行、缩进、公式、末句、状态和所有有效编号。无交卷的退出不编造摘要。测 139/140/141、240/241、原 4,096 UTF-8 字节边界及多字节串；非空要求保留，输入上限按 A06 重审。另测宿主无法完整接收：保留可核对原文并标明未完整送达，不能把登记成功说成完整送达；连登记都未完成时不得报交卷成功。
+- [ ] **F05 · ⑦** 先为审查保留建立反例测试，再移除普通 Main 的 `wait`、`continue_work`、强制 `waiting` 和无新输入的自动续跑。同步工具、模板、提示、错误、恢复及测试。结束回复不暂停 Goal、不停 Worker、不重置预算；用户、Director、模式切换、事实、交卷、异常退出及 Beat 可再次唤醒。
+- [ ] **F06 · ⑧** 去掉 Fact 45 秒、交卷/退出 3 秒和事件冷却 20 秒。登记或结清后核对权限、项目状态、收件人、去重、事件预算，立即向绑定会话提交。不要求 Main 空闲或先等候；保留暂停、停机和预算限制。优先沿用 `sessions.send` 自动路由，不中断当前工具、不重建 Main，不混同于 Main 向 Worker 发的 `steer`。
+- [ ] **F07 · ⑧** 去掉按 `workerId + kind` 合并、`slice(-8)` 和旧队列容量淘汰，不另建等待空闲或凑批的队列。分别测 Main 空闲、忙碌、收尾、同运行连续 9 个不同 Fact 再重复第一条、超过原队列总长。无须推进旧定时器；正常受理下 9 份各提交一次，不要求模型启动 9 轮。
+- [ ] **F08** 项目内分别关联每次运行终态和每个新 Fact；保留原文与投递证据。区分待发送、发送中、受理、投递、业务处理、审查确认。按实际收件人、代次、尝试核销。发送 A 时到 B，A 的回执不能清 B；串行调用返回即发 B，不拼回 A。拒收与不明分开处理，不明先对账，换任后不盲重放。
+- [ ] **F09** 对照根任务 `next-step` 与 Goal 事件两路。只有确认父会话、任务、原运行、同一尝试和终态正文完整送达，且 `getDelivery` 为 `delivered`，才能抑制尚未发出的同一提醒。`published`、受理或无可信尝试号不够。不压掉中途 Fact，不双还点、不重复派工；不承诺网络物理恰好一次。
+- [ ] **F10** 宿主已受理但模型出错，保留未处理结果；只用有证据的业务动作确认处理，否则留给后续审查。不为每个 Fact 新增确认工具。测在途崩溃、乱序、重复、换任与恢复；原文留在 run/Core，不能从状态猜测已读。精炼结果不唤醒原 Goal。
+- [ ] **F11 · ⑦⑫** 保留 30 分钟控制和 4 小时战略 Beat、首次审查、同类漏拍并到最近锚点和原有预算。控制检查研究员、子目标、公共记忆；战略复评总目标、证明依赖与替代路线。普通事件或全员空闲都不重置锚点；最后交卷后 Main 可不派工，下个控制点复查。
+- [ ] **F12** `Goal.due` 才是待办；`notified`、回复、压缩和换任不算完成。`acknowledge` 精确核对项目、`goalId`、`generation`、审查类型及实际 `controlAt` / `auditAt`。不能替旧确认补最新代次。12:00 启动、12:17 到 Fact、12:30 控制、16:00 双到期，单独确认其一不能清另一项。
+- [ ] **F13** 测正常结束 → 新 Fact → 重启，以及略过确认、压缩、换任、暂停与已停 Goal。再将普通事件预算耗尽，推进时钟到 Beat：到期义务仍在，自然结束不重置预算。按当前绑定重读欠审与在途结果，留待下次有效输入或定期审查，不能循环自唤醒、吞掉义务或自动复活已停项目。
+
+## G 研究工具与完整读回
+
+入口：[研究工具方案](design/research-tools.md)、`research-tools.mjs`、`tool-normalizer.mjs`、`research-bindings.mjs`、`research/primitives.mjs`、`fact-page.mjs`、`project-references.mjs`、`literature-service.mjs`；Core 的 `research.py`、`worker_context.py`、`memory.py`、`graph_nav.py`。
+
+### G1 所有工具使用同一套验收方法 ⑲
+
+- [ ] **G11** 从真实注册清单和角色实际可见表出发，逐个完成 [T 表](#t-全工具逐项核对表)。每个动作记录常见任务、调用者、最少输入、默认值、成功样例、部分成功、失败恢复及副作用。先审行为与权限，再按[工具写作契约](design/tool-writing-contract.md)接入[文案表](prompts/README.md#工具表怎么用)中的英文工具说明、参数和情境回执。不得只改说明、照搬样例或每次派工附整张表。重跑文案预算测试时对照[既有超限基线](design/worker-validation.md#原型与回归结果)，按 A06 审查限制依据。
+- [ ] **G12** 对照声明、严格和普通 Schema、可空/缺省/别名冲突、归一化、路由、服务权限、Core、结果校验和宿主最终文本。处理五类错误：输入、可恢复状态、权限、用户决定、内部错误。只提示缺什么和下一步；不泄露无权对象，不把局部失败伪装成空结果，不用模糊匹配消解矛盾指令。
+- [ ] **G13** 可信绑定已有的当前项目与身份不要求重复填写。跨项目须能唯一确定目标；项目显示短号不能作真实 ID。参考标签允许唯一匹配，同名消歧，复访原始完整 ID。Fact、笔记给可直接读取的完整键；授权、完成和审查的代次依据不得省略。
+- [ ] **G14** 校验整个序列化回复，计入转义、元数据、标点、游标与外层包装。当前宿主普通工具文本按 32 KiB 单次传输预算分页，不把它当正文上限。列表优先给完整条目；单条过长明确片段、未完和续读位置。保持 UTF-8、原换行和 TeX，逐页核对权限、内容版本、查询范围；撤权拒绝，换版提示重读，不混拼。
+- [ ] **G15** 对照 Core、App 和宿主处理后的内容。测恰好放下、序列化转义后超限、4,000 / 40,000 字节、正文中段和末尾有条件的案例。不能靠缩小写入限额、让研究员手拆、改读私人文件或扩大权限达标。保留经过论证的真实资源上限。
+- [ ] **G16** 核对 `math_worker_context` 长指导及任务恢复、`math_reference_read` 的挂载证明/记忆/材料和论文侧同类读取；参考项目续页重新核实挂载与权限。用合成的 10 条各约 3,300 字节命题和定理分别测 `fact_search`、`search_arxiv_theorems`，编号及正文可取全。文献线索仍需独立查证。
+- [ ] **G17 · ⑳** `fact_get` 不传游标：短文一次读全，长文首调直接交付非空 `markdownFragment`、未完标志和 `nextCursor`，不得先空回一次要求重试。保留显式 `cursor: start` 起页。按页拼至 `nextCursor` 为空，逐字核对原文；换版、错项目、错误偏移或撤权都不能接续旧页。
+
+### G2 图查询 ㉑至㉕
+
+- [ ] **G21 · ㉑** `graph_neighbors` 支持 Fact 或子目标起点，`dependencies` 仅沿前件、`dependents` 反查使用者、`notes` 查关联笔记、默认 `all` 双向。笔记不成前件。两个定向视角不得借笔记或共享前件绕入旁支；默认 `all` 允许沿双向邻域遍历。保留关系类型、方向和起点。
+- [ ] **G22 · ㉑** 默认一跳，任意正整数半径，按实际可达节点和边工作，不按给定深度预分配。起点 `hop=0`，邻居取当前视角最短跳数，区别于图深。每条 Fact 有完整 ID、命题、直接前件、图深及跳数。测稠密一跳、三跳、无邻居、受限可见范围和跨页换视角。
+- [ ] **G23 · ㉒** `fact_graph_map` 的 `structure` 只给完整编号、结构和统计，保留孤立节点、子目标和有向关系；`full` 同图另给完整命题，不附证明、研究笔记或核验记录。两种均能直接调用；不自动扩大已解决或折叠范围。省略 `mode` 等同显式 `structure`。
+- [ ] **G24 · ㉓** `fact_closure` 含指定根及递归前件，多根取并集，共享前件去重，稳定拓扑顺序，保留直接依赖边和规模、深度、证明字符数。排除无关后件、笔记和子目标。缺省 `structure`，可直接指定 `full`，两种模式含义与全图一致；列表也能续读，不重复整列，不以删末尾节点凑预算。与 `fact_prune_preview` 共用部分输入校验，需以旧合法和非法请求对照，不能连带改变剪枝预览参数或权限。
+- [ ] **G25** ㉑–㉓ 绑定项目、起点或根集、视角、深度、筛选、模式、图版本和授权。测试原 180/300 字节之后有假设、单节点超页、孤点和交叉依赖；拼回后结构与完整模式的节点和有向边一致。不能把预览或最后一页标成全量结果。
+- [ ] **G26 · ㉔㉕** 只向已绑定的普通持久项目 Worker 增开只读 `fact_closure`、`fact_diff`。同步角色表、工具发现、分发、Worker 只读响应校验和 Core 判断。不得开放整组 `MAIN_GRAPH_READS`，不授剪枝、恢复、撤销和其他 Main 权限。不改变限时、Verifier、精炼范围。不可见节点或统计不得泄露，残缺闭包不能冒充完整结果。
+- [ ] **G27 · ㉕** `fact_diff` 可直接给左右各一组末端编号，不用预查闭包；给共同、仅左、仅右集合与统计。不把集合差异当成逻辑等价或不可替代性，不按 Beat 或次数强制调用。`truncated` 时各组计数仍以完整集合为准，不得从未列出某 ID 推断未用到它；必要时查闭包。不做㉘三组分页。
+- [ ] **G28** 用 `A→C→D→E`、`B→C`，笔记 α 连 C。从 A 指定 `dependencies` 三跳查得 C、D、E，不含 B；从 C 用 `dependents` 一跳得 A、B，`notes` 得 α，默认 `all` 一跳得 A、B、D 和 α；A 闭包次序 E、D、C、A，双根只列一次 C/D/E；A 与 B 的共有项含间接前件 D。交换两侧独有项互换；相同输入独有项为空。与相同权限下的 Main 对照，确认无写入。
+
+### G3 研究笔记与三处小修
+
+- [ ] **G31 · ㉖** `gm_search`、`gm_recent` 只作目录；有 ID 可直读 `gm_get`。短文原样，长记录首次就给正文第一页，按同版读完。Worker 写入后由 Main 和另一授权 Worker 分别读取，比对正文、证据、公式及相关字段。审计频道、私人记忆和精炼隔离不变。替换只断言超限拒绝的旧用例。
+- [ ] **G32 · ㉗** `math_local_memory` 保留 `append/read/search`。`offset` 跨笔记，按本批实际条数推进；`cursor` 定位某篇内部。请求最近 10 条、只能容纳 6 条时下批从 6 开始；若最新一条独自超限，立即给首段，分开标明“这条还有下文”和“还有更早的笔记”。
+- [ ] **G33 · ㉗** 搜索短命中给全文，长命中给明确标注的匹配节选和从头读的凭据。用 `read` 从头读取，正文返回的下一凭据才是接续位置。不得把节选当作第一页。追加新笔记后仍读原篇；换身份、跨项目、换版、撤权、混用公私凭据均不能取得不应见的内容。
+- [ ] **G34** 公私笔记共用分段计算，各自授权。测试同一研究员跨轮恢复、另一研究员不可读、旧槽位/不同项目隔离，宿主处理后中段条件未丢；核查原生 `read` 不绕过边界。补 App 与 Python 两端的正反回归。
+- [ ] **G35 · 小修一** JSONL 只按记录换行解析，避免 `splitlines()` 把正文 U+2028、U+2029 当新记录。普通 LF 作对照；旧记录无需改写，`gm_recent`、`gm_search`、`gm_get` 均可取回，损坏记录不能伪装成正常记录。
+- [ ] **G36 · 小修二** 私人笔记 `limit` 按操作对齐声明与实际能力，现行 `read` 1–100、`search` 1–50。测缺省、`null`、0、50、51、100、101 和夹带无关参数。不得一层承诺可用、下一层无解释拒绝或暗改查询。
+- [ ] **G37 · 小修三** 参考项目 `docs` 分别测确无子目标、子目标读取失败、仅部分可读。保留可用文档和真实计数，部分标未完，失败标不可用；不能统统返回空数组或泄露未挂载项目。
+
+## T 全工具逐项核对表
+
+**基线是注册器的并集，不是给任何一个角色的白名单。** 在本次工作树中，以模拟 SDK 收集 [App 入口](../packages/hana-math/index.js)所用注册器的定义，不执行工具：研究 33、论文 9、工作流 6、视野 6、上下文 1、设置 1、可选预览 1，共 56 个常规入口，加预览为 57。按各工具的 `action` 枚举和 `paper_dispatch` 的 `actionNames`，共核对 200 组「工具、动作」组合。无 `action` 的工具仍逐一列出；`section`、`status`、`decision` 等选择项另查。下列动作是改造前的盘点，既不要求保留废弃动作，也不授权未定的新动作。Host 内置工具、别名、页面路由和 Core 内部操作不另计数。
+
+**逐动作核对。** 从[工具索引](prompts/catalog.md)进入对应的动作、参数、回执与合成样本，按 G11–G15 审阅行为与文案，核实各角色可见、可执行的范围及原样保留字段的理由。登记旧入口的去向或退役理由，新增工具或动作追加在表末。已明确后置的功能只核对契约和兼容性，不借重写改变权限。
+
+**共用测试，分别取证。** 每个保留或新增的动作都核对合法调用、真实拒绝和相应回执。共用规则可用一组参数化测试逐动作验证，不能以一个入口通过代替其余入口。检索另测空、部分、超长，写入另测重放和失败后状态。
+
+### 研究与项目 33 项
+
+来源：[研究注册器](../packages/hana-math/research-tools.mjs)、[角色工具表](../packages/hana-math/research-bindings.mjs)、[Main 会话](../packages/hana-math/project-main-session.mjs)。
+
+- [ ] **T01** `math_project`：逐项核对 operator_read、operator_save、ipc_usage、set_max_rounds、set_research_mode、configure_workers、attach_reference、detach_reference、create、resume_setup、list、status、start、stop、result、graph、dashboard_snapshot、dashboard_overview、dashboard_follow、dashboard_unfollow、worker_models、doctor、recheck、reconcile_runs、verification_reads、finalize、summary、summary_status、summary_result、summary_stop。分清管理者、Main、旧项目、启动前授权和诊断副作用。
+- [ ] **T02** `math_project_main`：status、start、stop、worker_models、doctor、result、horizons_search、horizons_nominate、horizons_reviews、horizons_reply。新模式派工与停止对照 D；按批准范围另验动作集合，去掉选模依赖，不删视野动作，不混入创建者权力。
+- [ ] **T03** `math_goal`：start、resume、status、pause、stop、acknowledge、wait、continue_work、complete。逐动作核对入口角色、绑定和兼容分发，不留新 Main 绕行旧等待流程的路径。
+- [ ] **T04** `math_goal_main`：status、resume、acknowledge、wait、continue_work、pause、stop、complete。按 F05 移除新 Main 的两项等待控制，仍须验证精确 Beat、换任和原预算。
+- [ ] **T05** `math_assign`：普通新模式退役独立派题，核对 `spawn` 与 `steer` 的替代路径；不破坏旧项目和限时规划轮。不是新增一份同名注册。
+- [ ] **T06** `math_research`：run、status、result、stop、setup_status、set_tool_mode。保留限时和归属语义，重点重测 B2、结果与终态。
+- [ ] **T07** `math_worker_context`：assignment、guidance、glossary 三个 section；题版、超长指导、精确符号和项目/全局定义来源。
+- [ ] **T08** `math_local_memory`：read、append、search。落实 G32–G34、G36，不开放给其他研究员。
+- [ ] **T09** `math_worker_handoff`：completed 须附有效已验编号；blocked、needs_split 可省编号，分别写明障碍、拆题理由。核对待审拒绝、委托版本、时效、完整摘要、分模式收件人和回执。
+- [ ] **T10** `math_verification_report`：独立身份、当前候选、唯一报告、correct/wrong 与三种可选问题分类；不把缺分类当成无问题。
+- [ ] **T11** `math_subgoal`：create、update、solve、abandon、reopen、list、get、delegate、subproject_status、subproject_message、subproject_extend、subproject_resume、subproject_merge、subproject_abort。区分普通与限时；折叠、重开和子项目入口不能越权。
+- [ ] **T12** `math_subgoal_read`：list、get；状态筛选、目标编号、目录是否完整和按号读取，保持只读。
+- [ ] **T13** `math_reference_read`：list、docs、fact_graph_map、fact_search、fact_get、graph_neighbors、gm_recent、gm_search、gm_get。验证单挂载省略、重名消歧、撤挂、长文与 G37。
+- [ ] **T14** `math_explore`：spawn、reply、status、result、stop、list。Explorer 只读、建议不可直接入图；其 reply 不等于新增 Worker reply。
+- [ ] **T15** `search_arxiv_theorems`：查询、数量、长结果、文献标识、网络失败与无结果分开；逐角色核实路由。搜索线索不代替核查原文。
+- [ ] **T16** `gm_add`：频道、证据、作者、当前委托、默认/显式/解除子目标链接；禁止模型伪写核验日志。
+- [ ] **T17** `gm_search`：检索正文，返回可定位的摘要；区分已验、折叠与无匹配。覆盖 G35。
+- [ ] **T18** `gm_recent`：作者、子目标、频道筛选和向前翻目录；目录游标不能当作单篇续读。
+- [ ] **T19** `gm_get`：完整 ID 直读，短文原样、长文首页与续读，跨角色、跨版本测试。
+- [ ] **T20** `fact_submit`：证明、前件、核验、回读和事件顺序；不以预检或 `pending` 冒充成功。
+- [ ] **T21** `fact_get`：已知完整 ID 直取，测短文、超限首调有正文、显式起页、同版续读、前件与失效提示。归档只读另验。
+- [ ] **T22** `fact_search`：关键词命中、完整命题和编号、结果排序与长结果；搜索不充当全量枚举。
+- [ ] **T23** `fact_graph_map`：按 G23、G25 取全图；相同可见范围两种模式逐边一致。
+- [ ] **T24** `graph_neighbors`：按 G21、G22、G25 选择视角、方向和正整数半径。
+- [ ] **T25** `fact_frontier`：末端判定、深度、闭包规模、种子、子目标与完整命题，列表上限和正文完整性分别报告。
+- [ ] **T26** `fact_closure`：按 G24–G26 查根及所有前件，普通 Worker 只读。
+- [ ] **T27** `fact_diff`：按 G26–G28 比较两组末端，保留统计与截断提示，不做三组分页。
+- [ ] **T28** `fact_prune_preview`：只读预览，区分可剪集合、共享边界、受影响子目标和应重新评估的下游。
+- [ ] **T29** `fact_prune`：核对活跃下游、只读种子、替代关系、原因与结项依赖，不把剪枝当撤销。
+- [ ] **T30** `fact_pruned_search`：返回完整命题、理由、替代与恢复条件，Main 只读查原文无需先恢复。
+- [ ] **T31** `fact_unprune`：仅有权角色能显式恢复；缺依赖、被撤销和旧代只读状态不能绕过。
+- [ ] **T32** `fact_revoke`：正式纠错与级联，撤销优先于活动副本和已剪枝副本；复验子目标、基座和版本有效性。
+- [ ] **T33** `math_proof_refinement`：核对 plan_save、plan_get、plan_start、branch_list、branch_get、import_facts、task_create、task_list、task_get、task_transition、context_layer、branch_memory_add、run_worker、stop_worker、prepare_review、report_error、resolve_error。不得恢复已退役动作或改批次预算、分支权限、审批流程。
+
+### 论文工作室 9 项
+
+来源：[论文工具](../packages/hana-math/paper-studio/paper-tools.mjs)、[角色权限](../packages/hana-math/paper-studio/paper-roles.mjs)。除 B1 的正文读取和 [B31、B32](#b3-论文权限与交付标记) 外，仅重写工具契约并回归现有边界，不重做论文工作流。
+
+- [ ] **T34** `math_paper`：list_sources、inspect_source、role_status、create、resume、polish、list、status、deliver、archive、list_proposals、authorize_proposal、reject_proposal；区分提案、作者授权、启动精炼和发布结果。
+- [ ] **T35** `paper_source_graph`：skeleton、map、get、batch_get、search、neighbors；项目/固定证明边界，长命题、缺失项和封装来源。
+- [ ] **T36** `paper_source_memory`：gm_recent、gm_search、gm_get、glossary、subgoals、project_docs；记忆非正式依据、来源限定和长文读回。
+- [ ] **T37** `paper_file`：list、read、write、patch；角色、目录、当前版本、冻结稿和书目写权限。
+- [ ] **T38** `paper_compile`：受管 TeX 隔离，区分编译回执、产物、摘要与数学审稿证据。
+- [ ] **T39** `paper_review_submit`：限定独立 Referee 与受审稿件，不能借工具查看源图或复用错版回执。
+- [ ] **T40** `paper_ledger_update`：引文员专用，区分初始文献记录与正文语境审计，不让已弃用记录误拦交付。
+- [ ] **T41** `paper_dispatch`：dispatch、status、result、stop、start_polish、propose_refinement、list_proposals；角色分发、并行与异步结果归属、提案不等于授权。
+- [ ] **T42** `paper_deliver`：核对默认 `math`、显式 `citation_only` / `prose_only`、基稿、编译、来源、引文、盲审和交付状态；不误报 `READY`。
+
+### 工作流 6 项
+
+来源：[工作流注册器](../packages/hana-math/workflow-tools.mjs)。保留现有业务边界，特别是 X05。
+
+- [ ] **T43** `start_refinement`：基线选择、空闲与结算、任务实际启动回执。
+- [ ] **T44** `submit_refinement_review`：Refiner 身份、候选闭包、原目标覆盖和审核摘要。
+- [ ] **T45** `create_paper_from_artifact`：固定版本 ID、内容哈希、来源有效性，不跟随后来切版。
+- [ ] **T46** `fork_project_from_proof`：继续原题和派生新题区分，确认、只读基座、剪枝反馈、谱系与迟到回执。
+- [ ] **T47** `manage_proof_artifact`：list、get、extract、restore；独立成果、当前有效性、目标覆盖与指针分别判断。
+- [ ] **T48** `decide_refinement_review`：merge_promote、save_alternative、continue、pause、abandon；按决定核对授权、版本、确认、重复提交与恢复。
+
+### 研究视野 6 项
+
+来源：[视野工具](../packages/hana-math/horizons/tools.mjs)。外部助手与 Director 的真实署名不得混淆；Main 的四个视野动作见 T02。
+
+- [ ] **T49** `math_horizons`：search、get、alerts；结果可见范围及过期依据。
+- [ ] **T50** `math_horizons_write`：create、revise、annotate、link、unlink；并发版本和幂等写入。
+- [ ] **T51** `math_horizons_curate`：review、candidate、revise_candidate；提名处置与候选版本。
+- [ ] **T52** `math_horizons_sources`：list_reviews、read_review、search_sources、locate、decide_contribution、check_fact、check_artifact；来源可查和数学支持分开。
+- [ ] **T53** `math_horizons_dialogue`：ask、check；原请求会话、换任、回信、指令是否执行分开确认。
+- [ ] **T54** `math_horizons_handoff`：prepare、execute、check、start、links；建项不自动启动，按同一授权名单启动，回执不明不重复建项。
+
+### 配置与界面 3 项
+
+- [ ] **T55** `math_context`：status、role_status、core_check、prepare、inspect、probe、probe_status、probe_stop、tool_metrics。诊断不代替研究；模型探针需授权，指标不记录正文或凭据。见[上下文入口](../packages/hana-math/math-context-tool.mjs)。
+- [ ] **T56** `math_settings`：get、bind_director、unbind_director、get_role、save_role、get_tex、save_tex、test_tex、backup、restore。核对身份、配置版本、私有池管理边界和保存/生效的区别。见[设置入口](../packages/hana-math/settings-tools.mjs)。
+- [ ] **T57** `math_dashboard_view`：bind、unbind。只有 Host 同时支持 `documents.requestView` 和 `documents.read` 才注册；验证页面、项目、修订、授权预览和失效。无能力时验证缺席，不能假装完成可用路径。见[预览入口](../packages/hana-math/dashboard-view.mjs)。
+
+- [ ] **T58** 补登所有新增或迁移的动作和工具，逐一说明新旧模式的替代、保留或退役结果。复查 `spawn`、`steer`、显式停止、池管理与授权、归档只读、分段读取等能力实际落在哪个入口，不能只按名称计数。核对普通/限时 Main、普通/精炼 Worker、Verifier 与覆盖核验、Explorer、Refiner、五个论文角色、外部助手及 Director。已禁用工具不在可见集，发现工具不等于获权。
+- [ ] **T59** 对照 Host 实际选择和下发名称；工具别名、原生 `read` / 网络工具、任务处理器、内部 Core 操作不重复计为 App 工具。逐动作保留成功、拒绝、继续方式和权限对照证据。复查[现行样本](prompts/calls.md)和[目标增量](prompts/examples.md#目标接口示意)，按实际同版声明更新示例。重跑技能与角色契约，严格结构化参数与宽松调用分别验收。
+
+## H 宿主与隔离验收
+
+**执行层选 A：App 私有池。** 宿主继续提供现有会话与任务能力，App 掌握授权、派工、核验和结算。H01–H02 先确认可用路径，H03–H06 验证真实业务。B 的宿主展示关联、C 的原生线程都在[后续边界](design/context-delivery.md#原生子代理边界)，不列为本轮阻塞或完成条件。
+
+- [ ] **H01** 以匹配的官方 SDK 和隔离 Host 证明 App 能选中正确的私有实例、建立会话、限制工具并交付任务。保留将来替换执行入口的边界，不调用未提供的私有 Subagent 接口，不为 [#3038](https://github.com/liliMozi/openhanako/issues/3038) 另起实现。
+- [ ] **H02** 在隔离环境核实 `id`、`name`、`latinName` 三者和实际寻址顺序。先抓取合成任务的现有根任务与 Goal 交付回执，确认谁收到了什么，再选去重方案。App 做罗马名唯一性与授权映射；不能依赖宿主按 `latinName` 查重。多实例歧义须报告，不能选错人。验证新旧工作区、私有文件与会话隔离，权限不足时只阻断相关路径。
+- [ ] **H03** 在首个模型请求前，将真实 App 任务、私有执行者、会话和尝试绑定到项目、委托版本、工作区与权限。缺失、歧义或超时不执行。按实际记录留证，不要求原生 `threadId`，不借全局编程池。
+- [ ] **H04** 同一派工只建一份实际执行任务，能区分同一人前后两次运行。在 App 核对获准状态、署名与定向停止。保留正常的宿主任务显示，不模拟原生头像、预览、父子关系，不伪造事件、写宿主任务库或另开空代理。
+- [ ] **H05** 待核验仍显示工作中；驳回后回正确研究员继续。换会话须新绑定，区分尝试。池中有甲乙两人，只授权甲，验证乙不可见且调用被拒、甲只对应本次真实任务。另测两人均获权并发、定向停一人、旧请求与迟到消息、崩溃和重启。停止后拒绝新的业务副作用，原有在途写入与清理完成对账。
+- [ ] **H06** 比对 App 根任务与 Goal 双路投递、受理不明、撤权和模式变化。按真实接收方核实完整交卷与中途 Fact；单次派工后台不重复、点数不重复、业务处理不重复。明确按 App 任务验收，不宣称原生执行。
+
+## X 已定规则与实施边界
+
+X01–X04 已由 Austin 确认，须按对应实现与验收证据勾选。X05–X08 核对范围，不擅自启动。工程实现由开发者根据公开接口与验证结果选择，不把权限决定留给代码推断。
+
+- [ ] **X01 · 已定** 按 C06–C09 验证名单增权限定 Austin 本人和经核实的 Director。普通助手、Main、旧 `creator` 身份或知道罗马名均不能扩大新名单。旧项目管理权不变。
+- [ ] **X02 · 已定** 子项目只继承明确指定且仍获父项目授权的子集，缺省不继承全员。父子共享 `Capacity`，精炼须同时满足点数和原并发上限。测正整数配置、余额为零、跨项目争用、撤权和恢复。余额共享不开放跨项目资料。见 [D2](#d2-并发按点数结算)。
+- [ ] **X03 · ⑳ 已定、㉘ 撤回** 按 G17 验长证明首调有正文；按 G23–G25 验全图与闭包缺省 `structure`、可直接 `full`。按 G27 确认未引入 `fact_diff` 三组独立分页。
+- [ ] **X04 · 已定** 按 E07 和 [V3](prompts/research.md#v3-反馈)验退稿意见不依赖分类。传输受限须明示未完并提供获准的同版读回，不以建议代替问题，不强求分类，不改变核验和登记条件。
+- [ ] **X05 · 后置** 精炼接入 X02 的资源检查；分支、专属审核、发布及指导继承不重设计。分支按编号登记时的命题与证明截断归 B15，不在后置范围。记录 `gm_get` 拒绝但 `worker_context(guidance)` 可读主线指导的 Core 差异。改共享 Worker、工具表、事实解析与 Core 时仍须跑分支可见性、传递前件约束、审核快照、发布恢复和论文固定来源回归。
+- [ ] **X06 · 可选实验** 首版不依赖 Hook。`status` 只读视图、`agent/pre-step` 和压缩观察另需授权。若获准，按项目、Goal、代次、会话 ID 与路径核对；写入开始即失效，提交后原子发布。换任、撤权、迁移、失败或恢复不全不得沿用旧快照。保留原诊断视图和无 Hook 退路。状态或历史消息不能授予写权限。核实 `app/hooks.agent-pre-step`、`app/hooks.observe` 的授权范围；压缩通知可能遗漏，只作失效信号。
+- [ ] **X07 · 可选实验** 只在有变化时向请求副本尾部附有界状态，保留历史前缀、工具配对及原生压缩行为。只读内存，不读盘、不调 SDK、不启动任务；只含已授权罗马名、状态、额度、模式、版本、未读数与精确到期点。1,536 字节仅为原型值。缺失、超时或超限就回退；不拼自由文本，不把回调当已读，不强制再唤醒。测跨会话、撤权、压缩、漏通知、长历史和回退；计量完整请求、序列化、耗时及前缀缓存。影响其他会话、破坏工具配对、额外唤醒或无法回退均否决启用。
+- [ ] **X08 · 独立事项** 研究视野六项自然使用、真实长稿、Windows 实机和桌面 HTML 预览留在[路线图](roadmap.md)，不并入本次实施或伪报通过。`Request blocked` 尚无因果结论；离线回放不能证明线上拦截率、成本或数学质量改善。真实模型、对外沟通、安装、部署、发布、推送均另行授权。
+
+## J 联调与交付
+
+- [ ] **J01** 跑一个连续合成项目。新池空；授权 Talent=3、Iris=1、Rowan=1、Sage=1，Capacity=4。Iris 开工余 3，Rowan 开工余 2。指导 Iris、改派 Rowan 后仍余 2。Talent 请求 3 点被拒，Iris 登记 Fact 不还点，结清后余 3，旧请求不复活。Main 给 Talent 新题后余 0，单停 Rowan 结清后余 1，再全部结清后余 4。逐步比对真实回执。
+- [ ] **J02** 用合成对照覆盖直接复用既有引理、额外假设不可用、无关检索可省、核验退回与修复、成功事实和失败交卷。串联指导、换题、停止、迟到回执、同刻双 Beat、压缩、Main 换任、断电式重启和撤权。每个故障点都核对任务、笔记、前件、作者、预算和义务，没有交叉归属。崩溃故障在隔离进程内注入，不对现用环境做中断试验。
+- [ ] **J03** 将[逐角色交接检查](prompts/checks.md#逐角色交接检查)与[验收矩阵](design/worker-validation.md#实施前的验收清单)对照，标明各项要求的测试名和实际结果；同一用例可覆盖多项。验证新旧模式并存、普通/限时/精炼/Verifier/Explorer/论文权限不串；校验公共、私人、归档、参考及证明版本读写。复核旧自定义角色、已保存模型和历史项目，不改既有事实文件、签名与快照。
+- [ ] **J04** 用配套 Node、SDK、Python 跑定向和全量回归。对照 A03，按文件、用例和首因区分新增失败、旧失败、取消、跳过和超时。测试范围有变化时，按[测试取舍](development.md#重构与测试取舍)指出替代用例或退役理由。新增失败和关键覆盖缺失须修复或明示阻塞。单列压力测试结果、未跑范围及缺少真实环境的未验项，不以局部通过冒充全量。
+- [ ] **J05** 用官方校验器及隔离 Host 验后端、研究看板、论文工作室、研究视野、快照预览、实时预览、设置六个页面的加载与 SDK 握手。另测角色权限、消息投递、预览和停止，不能以页面握手替代。包清单与源码一致性、真实模型、数学核验、引文、TeX 编译各自取证。
+- [ ] **J06** 在隔离副本演练迁移和回退：先停新准入、结清在途、保配置快照与原作者、线程、账目和回执。同一运行不换执行器；历史已派未启任务不得自动开工。旧项目沿受支持的路径运行，兼容转换集中在版本或入口边界。新路径验收并确认回退可行后，清除已无调用者和兼容义务的旧分支。不兼容版本拒绝读取新记录，不降级到未授权入口。遇错版、越权、异常重复投递或漏审即停止切换，保全已成功的写入，按依赖逆序回退。
+- [ ] **J07** 更新实际代码入口、角色模板、工具目录、英文说明、Skill 示例、可见权限、设置与看板、错误目录、测试、文档与路线图。用[文案入口清单](prompts/inventory.md#常驻可选与当次文本)反查旧注入点，核对仓库正文与实际投递。检查已装实例的迁移策略，不能用直接修改 Hana 管理文件实现。确认文档与运行结果一致后才改写“已实现”状态。
+- [ ] **J08** 汇总一份交付表：改动及工作树版本、每个任务号的证据、①–㉚状态、每个旧工具去向及新增工具、剩余决定和 Host 阻塞、未验项、风险和回退方法。分别写明已修改、已验证、已打包、已安装、已生效；未经授权停在本地交付。完成并保留证据后按仓库惯例归档施工单，不把新版本流水写回首页。
+
+## 验证命令
+
+以下为交给实施者的入口，不是已经执行的结果。仓库根目录执行，先按 [开发说明](development.md) 准备匹配 SDK、Node 26 和 Python 3.12。先导出 `HANA_SERVER_ROOT` 指向本次实际使用的 Hana Server 发行目录。定向调用不会自动选择 Node 26；若配套发行包不含 Node 26，另用经过核对的 Node 26 运行回归，并分开记录宿主验证环境。旧原型如未随检出提供，记录缺项，不能代替生产回归。
+
+```sh
+git status --short --branch
+git rev-parse HEAD
+: "${HANA_SERVER_ROOT:?请先指定匹配的 Hana Server 目录}"
+node --version
+"$HANA_SERVER_ROOT/node" --version
+python3.12 --version
+node scripts/check-docs.mjs
+
+# B：现有回归入口。实施时须新增 B11、B15、B21、B31、B32 的对照用例。
+node --test tests/research-service.test.mjs tests/worker-handoff-and-events.test.mjs tests/project-references.test.mjs
+node --test tests/paper-studio-*.test.mjs tests/horizons-sources.test.mjs tests/refiner-orchestration.test.mjs tests/subproject-phase3.test.mjs
+(cd engine && PYTHONPATH=src:tests python3.12 -B -m unittest test_research test_main_graph_tools test_fact_prune test_fact_page test_revocation_precedence)
+
+# C–F：权限、派工、事件、在途与恢复。
+node --test tests/worker-*.test.mjs tests/project-multi-worker.test.mjs tests/project-main-session.test.mjs tests/main-control-service.test.mjs tests/project-create-goal.test.mjs tests/main-goal-worker-integration.test.mjs tests/project-concurrent-delivery.test.mjs tests/phase5-wave5c-stability.test.mjs
+
+# G、T：工具、记忆、图、角色与精炼交界。
+node --test tests/research-tools.test.mjs tests/research-bindings.test.mjs tests/tool-normalizer.test.mjs tests/skill-contract.test.mjs tests/contract-budget-and-hygiene.test.mjs tests/memory-phase1.test.mjs tests/fact-page.test.mjs tests/phase3-ownership-and-tool-matrix.test.mjs tests/refiner-orchestration.test.mjs tests/proof-refinement-e2e-integration.test.mjs
+(cd engine && PYTHONPATH=src:tests python3.12 -B -m unittest test_worker_context test_memory_phase1 test_graph_nav_phase2c test_verification_reasons test_proof_refinement_scope test_proof_artifact test_closure_seeds_phase1b)
+
+# 配套宿主的参数检验只覆盖研究注册器，不能代替 T 表逐项验收。
+"$HANA_SERVER_ROOT/node" scripts/check-model-tool-arguments.mjs "$HANA_SERVER_ROOT" packages/hana-math
+
+# 可选的本机离线原型，独立于生产回归。
+if [ -f scripts/context-lab/projection.test.mjs ] && [ -f scripts/context-lab/pi-probe.mjs ]; then
+  "$HANA_SERVER_ROOT/node" --test scripts/context-lab/projection.test.mjs
+  "$HANA_SERVER_ROOT/node" scripts/context-lab/pi-probe.mjs
+else
+  echo '未提供本机离线原型，未复现。'
+fi
+
+# J：全量。挂起时单列取消项和首因，不能以强退冒充通过。
+npm test -- --test-timeout=120000
+(cd engine && PYTHONPATH=src python3.12 -B -m unittest discover -s tests)
+node scripts/check-docs.mjs
+git diff --check
+```
+
+另按 [App 开发 Skill](../.agents/skills/hana-app-dev/SKILL.md) 使用同版 `validate-app.mjs` 与隔离 Host 冒烟；若获准打包，再用 `python3 scripts/check-package.py "$RELEASE_ZIP"` 复核。只为真实需要的实验申请额外权限。
+
+## 原讨论编号反查
+
+原号仅用于追踪决定，**按 A 至 J 执行，不按原号排工**。表中的任务号指向上文复选框；⑳ 要实施；㉘ 只核对未误实施。可与[原方案](design/private-worker-pool.md#按原编号查找)逐行比对。
+
+| 原号 | 约定或处置 | 施工及验收任务 |
+|---|---|---|
+| ① | 只去当前项目冗余前缀 | E01、G13 |
+| ② | 完整委托首请求可见，保留任务文件 | D13、E01–E03 |
+| ③ | Fact 及交卷完整编号 | F02、F04、G13 |
+| ④ | 真实委托版本、笔记和交卷归属 | D31–D33、J02 |
+| ⑤ | 新模式一次派工与在途指导 | D11–D14、D31、T02、T05 |
+| ⑥ | 去掉普通提醒的剪枝教程 | F02–F03 |
+| ⑦ | 自然休息，不强制等待或续跑 | F05、F11–F13、T03–T04 |
+| ⑧ | 及时投递、不合并丢报、不重复处理 | F06–F10、H06 |
+| ⑨ | 两种姓名、身份隔离及后端选模 | C01–C09、H02 |
+| ⑩ | 只通知已登记的完整命题 | B12–B15、F02 |
+| ⑪ | 身份、操作规范和动态名单各司其职 | C10–C11、F01 |
+| ⑫ | 普通事件按需处理，保留双 Beat | F01–F03、F11–F13 |
+| ⑬ | 预占和实际结清报告余额 | D21–D23、J01 |
+| ⑭ | 不足立即拒绝，额度恢复不重放 | D24、J01 |
+| ⑮ | 点名停止或明确全停 | D41、D44 |
+| ⑯ | 迟到停止不影响替代委托 | D42–D44 |
+| ⑰ | 三态交卷摘要完整保留 | F04、T09 |
+| ⑱ | 研究员按需检索并核对依据 | E04–E06 |
+| ⑲ | 全工具逐项重写、英文说明和权限 | A06、C11、G11–G16、T01–T59 |
+| ⑳ | 长证明首调直接返回第一页，保留显式起页 | G17、T21、X03 |
+| ㉑ | 邻域方向、笔记、任意正深度 | G21–G22、G25、G28 |
+| ㉒ | 全图结构与完整命题 | G23、G25 |
+| ㉓ | 多根闭包、全部前件、拓扑顺序 | G24–G25、G28 |
+| ㉔ | 普通项目 Worker 只读查闭包 | G26、G28、T26 |
+| ㉕ | 普通项目 Worker 只读比较路线 | G26–G28、T27 |
+| ㉖ | 公共笔记短文直返、长文完整读回 | G14–G15、G31、G34–G35 |
+| ㉗ | 私人笔记跨条浏览与单篇续读 | G32–G34、G36 |
+| ㉘ | **撤回**：不实施三组差集独立分页 | G27、T27、X03 |
+| ㉙ | **先修**：标题后的假设、证明正文与固定字节截断 | B11–B15、T22–T25、T30、T33、T35、T52 |
+| ㉚ | **先修**：限时交卷即结束后续轮次并总结 | B21–B24、T06、T09 |
+
+**无独立编号也必须核对：** 论文独立记录与交付标记 B31–B32；私有池与项目授权 C01–C11；并发和恢复 D1–D4 各组；双路终态及 Beat F08–F13；三处小修 G35–G37；同类长内容 G14–G16；宿主能力 H01–H06；退稿、精炼和实验边界 X01–X08；连续用例、迁移和交付 J01–J08。
+
+[文档索引](README.md) · [路线图](roadmap.md) · [完整验收场景](design/worker-validation.md)

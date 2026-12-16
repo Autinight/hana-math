@@ -1,156 +1,84 @@
-# Paper Studio 2.0 工作流设计（5 角色 × 6 阶段）
+# Paper Studio：从研究成果到冻结稿
 
-本文定义 Paper Studio 2.0 的可执行多角色工作流：**角色权限边界、阶段流转、输入/输出、门禁打回机制与代码实施清单**。只面向工程落地，解决当前流水线的 4 个实证问题：
+[文档索引](../README.md) · [证明版本与精炼](../architecture/proofs.md) · [用户入口](../../packages/hana-math/README.md#论文paper-studio)
 
-1. **引文稀薄且脱节**：`paper-citation` 未打通 Matlas（`search_arxiv_theorems`）路由、仅在成稿后被动查错，且不记录选材动机，导致离线撰稿人无法写出有据可查的文献定位。
-2. **结构拼装与符号膨胀**：缺少写前骨架关卡，多节并行起草容易各自引入大量临时字母，且把概念推进与密集计算混排。
-3. **忠实度边界过死**：独立的 `paper-auditor` 逐行核对源项目 Fact 映射，既束缚证明重构，又与独立盲审 `paper-referee` 职责重叠。
-4. **精修流转生硬**：未区分“读者挑毛病”与“用户拍板改不改”，容易把所有修订塞进同一条固定流程。
+本文说明现行的写作分工和交付检查。改流程时先分清两个问题：**主编应怎样组织写作，以及程序凭什么把这一版标记为 `READY`。** 前者由主编和角色指令执行，后者取决于当前稿件、来源、编译和审阅证据。进展报告是另一条流程，不经过论文终审。
 
----
+## 先固定要写的数学结果
 
-## 一、核心原则
+外部助手用 `math_paper` 选一个或多个源项目，也可以从已固定的证明版本创建稿件。先确认主定理、核心推论和假设范围。通过证明版本建稿时，来源随稿件固定，规范指针后来改选另一版不会自动换稿。检查来源问题时，从[来源读取器](../../packages/hana-math/paper-studio/paper-source-reader.mjs)追溯绑定和事实有效性。
 
-1. **忠实度边界**
-   - **必须 100% 忠实**：主定理与核心推论的假设与结论不缩水、不夸大、不丢核心结果；严禁把源项目 `non-canonical-memory` 混充已证定理或证明步骤；存在真实数学缺口必须暴露 `[GAP]`。
-   - **允许自由重构**：证明顺序、引理拆合、记号体系与表述方式**不必**与源项目 Fact Graph 一一对应。源项目定位为**目标锚点 + 高可信积木库 + 防雷地图**。
-   - **终极数学裁判**：证明本身是否严谨成立，由严格盲审的 `paper-referee` 独立裁决。
-2. **源项目按需只读**
-   - 允许读源项目的角色通过 `paper_source_graph` 与 `paper_source_memory` 按需查询，不做静态全量倾倒；`paper-referee` 与 `paper-reader` 严格隔离源项目。
-3. **零硬性配额，用户握决策权**
-   - 不设强制引文数配额，不设强制精修改动配额。`paper-reader` 只记录带确切坐标的客观问题；是否发起 `v(N+1)` 重构以及采纳哪些意见，由用户拍板。
+作者可以重新组织证明、合并引理或改用更清楚的记号。不得弱化结论、增加未经说明的假设，也不能把研究笔记当作已验引理。发现真实缺口时，在正文中用单行 `[GAP: 具体缺口]` 标明缺失的推导并报告，例如 `[GAP: The boundary term lacks a sign estimate.]`。不要只写 `[GAP]` 或藏进 TeX 注释。需要改证时走[独立精炼流程](../architecture/proofs.md#交给论文)，论文写作本身没有改写源事实的权限。
 
----
+## 谁能读什么、写什么
 
-## 二、角色分工与权限边界（5 角色）
+| 角色 | 工作职责与约定边界（不等于程序已逐项强制执行） |
+|---|---|
+| Editor 主编 | 按需查源图、笔记和 Matlas，确定目标、派工和交付。直接编辑限于 `OUTLINE.md`、`BRIEF.md`、`NOTATION.md` 和 `STYLE_GUIDE.md`；正文、台账及独立审查记录由相应角色负责。 |
+| Citation 引文员 | 查源资料、Matlas 和网页，维护 `REFERENCE_LEDGER.json` 与 `refs.bib`。分别核查文献是否存在、正文是否准确使用了它。 |
+| Writer 作者 | 离线查源图与笔记，写当前版本的正文和 `NOTATION.md`，请求受管编译。不能自己改 `refs.bib`。 |
+| Referee 审稿人 | 不看源项目，不联网，只按稿件独立审查数学推导，通过 `paper_review_submit` 交卷。 |
+| Reader 读者 | 同样不看源项目，不联网。记录难读的位置、原因和建议保留的段落，不裁决证明，也不自行启动修订。 |
 
-退役独立的 `paper-auditor`：主定理不缩水与源项目硬数据抽检归并到 `paper-editor`，数学证明真伪完全归口 `paper-referee`（纯推理盲审）。
+### 独立记录的写入权限
 
-| 角色 | 源项目访问 | 外部检索（Matlas / Web） | 文件写权限 | 唯一职责 |
-| --- | --- | --- | --- | --- |
-| `paper-editor` | 只读（Graph + Memory） | **只读 Matlas（`search_arxiv_theorems`，用于摸底与审骨架核对经典定理/记号；正式入账仍归 `paper-citation`）** | 调度文档与修改单 | 定选题逻辑与定向检索清单、拆派任务、核对**目标不缩水 & 硬数据未抄错**、判门禁与交付 |
-| `paper-citation` | 只读 | **是（`search_arxiv_theorems` + `web_search` / `web_fetch`）** | `REFERENCE_LEDGER.json`、`refs.bib` | 写前定向建带动机的文献池；写后逐处核验正文 `\cite` 与原文一致 |
-| `paper-writer` | 只读（Graph 查真 + Memory 查动机/防雷） | **否（严格离线）** | `versions/vN/manuscript/*`、`NOTATION.md` + `paper_compile` | 写纯陈述骨架、填主体证明、后置写 Intro/Abstract/Remarks、按修改单改稿或整节重写 |
-| `paper-referee` | **严禁（盲审隔离）** | 否 | 审稿意见（`paper_review_submit`） | 独立逐行盲审数学推导自洽、无跳步、无矛盾与符号冲突 |
-| `paper-reader` | **严禁（盲读隔离）** | 否 | 诊断清单 | 盲读查结构、可跳读性、符号负载与表述硬伤；不碰数学真伪，不直接下令改稿 |
+**现状与缺口。** 主编没有引文台账和盲审的专用提交工具，但[文件权限](../../packages/hana-math/paper-studio/paper-roles.mjs)对主编写入只排除了稿件目录。通用 `paper_file` 的 `write` 和 `patch` 仍允许写根目录台账及未冻结版本的审查记录。[冻结保护](../../packages/hana-math/paper-studio/paper-store.mjs)只覆盖相应版本目录。[交付服务](../../packages/hana-math/paper-studio/paper-service.mjs)会读取这些证据；这说明记录归属未被充分保护，不能据此认定其他交付条件均可跳过。
 
----
+**待修与验收（B31）。** 从[工具处理器](../../packages/hana-math/paper-studio/paper-tools.mjs)分别用主编身份写入和补丁修改。允许上述规划文件；拒绝正文、书目、台账、引文审计、盲审及 Reader 诊断记录，核对拒绝前后内容不变。对照引文员经 `paper_ledger_update` 写台账、同步书目和提交审计，盲审经 `paper_review_submit` 交卷，Reader 仍可按[派工模式](../../packages/hana-math/paper-studio/paper-dispatch.mjs)写入对应诊断，包括已冻结版本允许的读后诊断。系统初始化和冻结保护不变。
 
-## 三、6 阶段端到端工作流
+## 首稿怎样推进
 
-```mermaid
-flowchart TD
-    S0["Stage 0: 定向建盘 (Editor + Citation)"] --> S1["Stage 1: 纯陈述骨架 (Writer)"]
-    S1 --> G1["骨架把关 (Editor 目标核对 + Reader 盲读)"]
-    G1 -- "结构/符号/目标问题 (最多 1 轮)" --> S1
-    G1 -- "确认真 GAP" --> STOP["停机回报用户回源项目补证"]
-    G1 -- "锁死接口" --> S2["Stage 2: 填充主体证明 (Writer + 编译)"]
-    S2 --> S3["Stage 3: 后置写 Intro / Abstract / Remarks (Writer)"]
-    S3 --> S4["Stage 4: 并行终审 (Referee + Citation + Editor 抽检)"]
-    S4 -- "must-fix 增量修复 (最多 2 轮)" --> S4
-    S4 -- "零 must-fix + 编译通过" --> V1["冻结交付 v1 READY + 附带 Reader 冷读体检单"]
-    V1 --> DEC{"用户查看 v1 与 Reader 不满意清单"}
-    DEC -- "满意" --> DONE["结束"]
-    DEC -- "下达重构/精修指导" --> S5["Stage 5: v(N+1) 受指导修订 + 分级回检"]
-    S5 --> VN["冻结交付 v(N+1) READY + 新版 Reader 反馈"]
-    VN --> DEC
+以下阶段编号与[主编启动指令](../../packages/hana-math/paper-studio/paper-service.mjs)一致。改动阶段提示时应同时检查各角色实际收到的输入和应交回的文件。
+
+**0　确定论证次序和文献。** 主编在 `OUTLINE.md` 写出推导主线，分别指出问题源头、已有结果、同类方法和直接依赖。引文员核实来源，记录选用理由、适用条件和可定位的原文。只见摘要时注明范围；检索命中不等于已经核实。无需凑引文数量。
+
+**1　先写陈述。** 作者直接在 `versions/v1/manuscript/sections/` 下写必要定义、主定理、引理及其衔接，证明位置用 `% PROOF_TODO` 标记。`NOTATION.md` 区分跨节记号和节内临时记号。主编对照原目标，读者跳过证明检验逻辑是否连贯。不要再维护另一套会与正文分叉的陈述副本。
+
+**2　补齐证明。** 先写关键引理，再写依赖它的章节；独立分支可并行。若上游陈述必须改变，作者以 `SKELETON_ADJUSTMENT` 报告给主编，由主编统一调整所有引用处。正文中的临时标记必须清掉。
+
+**3　回写总览。** 证明与标签稳定后，由同一作者统稿引言、摘要和有实质内容的评注。结论的适用范围须与正文相符。再编译全稿，排除未解析的文献引用和交叉引用。
+
+**4　终审和交付。** 审稿人独立核对数学，引文员逐处核对引文，主编对照目标和关键数值。修订后检查证据是否仍对应当前文件。`paper_deliver` 形成交付判定。定稿后的 Reader 阅读报告单独保存，不阻塞 `READY`，也不授权下一轮改稿。
+
+## 为什么编译成功仍是 DRAFT
+
+[交付服务](../../packages/hana-math/paper-studio/paper-service.mjs)读取当前文件、来源和回执，交给 [evaluateReadinessGate](../../packages/hana-math/paper-studio/paper-review-schema.mjs) 判断。按以下次序查 `blockers`，不要只查目录中是否有 PDF。
+
+1. **编译。** PDF 必须非空，编译摘要与当前稿件一致。悬空引用、未解析引文及扫描器识别的[未完成标记](#未完成标记的交付检查)会阻止 `READY`；排版溢出仅作警告。
+2. **来源。** 挂载的主结论仍须有效。源码完整、排版成功不能使被撤销的依据重新有效。
+3. **引文。** 检查正文实际使用和随包分发的材料。弃用的失败调查保留历史，不单独阻塞。稿件有引文时还要检查正文语境的审计；同一个引文键移到另一条定理下，旧审计可能失效。无法可靠确定差异时重新查全稿。
+4. **数学。** 首稿和 `math` 修订需要对应正文的独立审稿。仅改书目时，正文摘要可能不变，但编译仍须重做。已核实的非数学微改确认、逐条注明理由的审稿问题豁免留有警告，不能代替编译、来源或引文核验。
+
+判定通过才晋升当前版本。交付材料为 `main.pdf`、`arxiv-source.zip` 和 `DELIVERY_MANIFEST.md`。核对清单里的版本、状态、阻断项及例外；能导出材料不表示已达到 `READY`，更不表示已向外部投稿。
+
+### 未完成标记的交付检查
+
+**现状与缺口。** [扫描器](../../packages/hana-math/paper-studio/paper-review-schema.mjs)逐行检查[去除注释后的 TeX 正文](../../packages/hana-math/paper-studio/paper-citation-context.mjs)。合成测试固定其他条件为通过，结果如下；这是判定器的结果，不代表实际稿件已编译或交付。
+
+| 残留内容 | 当前判定 | 交付要求 |
+|---|---|---|
+| 单行 `[GAP: missing argument]`、`TODO:`、`FIXME:` | `DRAFT` | 继续阻止 `READY` |
+| 裸 `[GAP]`、跨行的 `[GAP: …]`、注释中的 `% [GAP: …]` | `READY` | 兼容识别遗留的显式缺口标记，指出文件与位置 |
+| `% PROOF_TODO` | `READY` | 阶段 1 允许占位和编译；交付时仍有占位则为 `DRAFT` |
+
+**待修与验收（B32）。** 对系统约定的缺口和占位标记，交付前检查原始稿件中对应的正文或注释，不依赖去注释后的引文文本。保留普通注释、转义百分号和无关数学用语的对照，不能按关键词推断证明是否完整。两条交付入口 `paper_deliver` 与 `math_paper(deliver)` 都要覆盖首稿与修订；移除标记、更新受影响的证据后，合格稿仍可通过。数学正确性由独立审稿判定。
+
+## 修订怎样继承证据
+
+**5　受指导修订。** 用户从冻结的 `vN` 发起 `polish`，主编在 `v(N+1)` 工作。新稿若未通过，原冻结稿不变。选择 `theme` 说明想怎么改；交付的 `revisionScope` 描述实际改动。交付时省略范围按 `math` 检查，不因起草计划写着“润色”就自动放宽。
+
+| 实际改动 | 检查重点 |
+|---|---|
+| `math`：陈述、公式、论证或结构 | 回到受影响的陈述和证明，复核目标、引文、编译和盲审。 |
+| `citation_only`：书目、引文或文献背景 | 核对受影响的文献与正文语境，不要求新的数学盲审。 |
+| `prose_only`：不改数学的文字或版式 | 重新编译；无新审计时，只有冻结 `READY` 基稿且引文语境摘要一致才可沿用旧证据。 |
+
+## 定向验证
+
+```sh
+node --test tests/paper-studio-roles.test.mjs tests/paper-studio-tools.test.mjs
+node --test tests/paper-studio-v2-citation.test.mjs tests/paper-studio-citation-context.test.mjs
+node --test tests/paper-studio-compile.test.mjs tests/paper-studio-integration.test.mjs
 ```
 
-### Stage 0 — 定向建盘
-- **执行者**：`paper-editor` → `paper-citation`
-- **输入**：源项目 `paper_source_graph(skeleton)`、按需查询的 `paper_source_memory` 与 `external_refs`。
-- **动作**：
-  1. `paper-editor` 确定主定理与刚性结论、按逻辑依赖梳理证明主线、标注真实障碍/边界点，并开出**定向检索清单**（覆盖 4 类角色：`origin` 问题源头、`prior_result` 前人边界/低维结果、`method` 同类方法谱系、`dependency` 外部依赖引理）。
-  2. `paper-citation` 拿到清单后调用 `search_arxiv_theorems`（Matlas）与 `web_search` / `web_fetch` 核实真实文献，写入 `REFERENCE_LEDGER.json` 与 `refs.bib`。
-- **产出**：Editor 逻辑提纲 + 带选材动机的初始 `REFERENCE_LEDGER.json` 与 `refs.bib`。
-- **过关条件**：逻辑主线明确，初始文献池已核实落盘。
-
-### Stage 1 — 纯陈述骨架（原地落在 `manuscript/sections/*.tex`）
-- **执行者**：`paper-writer` →（`paper-editor` + `paper-reader` 并行把关）
-- **输入**：Editor 逻辑提纲、`REFERENCE_LEDGER.json`、源项目只读访问。
-- **动作**：
-  1. `paper-writer` 在 `versions/v1/manuscript/sections/*.tex` 原地写出主体章节（Sections 2–N 及附录框架）的 **2–4 页纯陈述骨架**：仅包含节标题、最少必需定义、全部 `Theorem / Proposition / Lemma / Corollary` 精确陈述、陈述间 1–2 句衔接语与 `% PROOF_TODO` 占位（**暂不写 `\begin{proof}`**）；同步写好 `NOTATION.md`（区分全局核心符号与节内局部符号边界），跑 `paper_compile` 通过。
-  2. `paper-editor` 核对目标不缩水、假设无遗漏、核心链条无源项目缺口。
-  3. `paper-reader` 盲读这 2–4 页纯陈述，只检查 3 项可观测指标：① 跳过证明能否走通主定理逻辑；② 全局符号是否过载或未定义；③ 概念推进与纯计算验证是否已分层。
-- **门禁与打回**：
-  - 确认源项目存在真实数学缺口 → 立刻标 `[GAP]` 停机，提示用户回源项目补证；
-  - 发现目标偏差或可观测的结构/符号问题 → Editor 合并意见打回 Writer 修改骨架（**最多 1 轮**）；
-  - 通过 → **锁死骨架接口**，进入 Stage 2。
-
-### Stage 2 — 填充主体证明
-- **执行者**：`paper-editor` 拆派 → `paper-writer`
-- **输入**：锁死骨架的 `manuscript/sections/*.tex`、`NOTATION.md`、分配的目标 `\label` 与相关 `factIds`、源项目只读访问。
-- **动作**：
-  - 强耦合主线章节按依赖顺序派发；无耦合的独立附录或并列分支可并行派发。
-  - `paper-writer` 在原 `.tex` 文件中原地填入 `\begin{proof}`，遵守符号预算与引理粒度（>15–20 行且有清晰输出的独立技术块抽为带标题 Lemma，2–3 行平凡算术不拆），跑 `paper_compile` 过编译。
-  - **受控回溯**：若填证明时发现上游陈述需微调或某段长计算宜移入附录，Writer 不私自破坏其他节接口，而在回报里标明 `SKELETON_ADJUSTMENT`，由 Editor 统一协调并同步更新对应接口。
-- **过关条件**：主体及附录所有证明填完、无未解决 `[GAP]`、`paper_compile` 零报错。
-
-### Stage 3 — 后置写总览（Introduction、Abstract 与 Remarks）
-- **执行者**：`paper-writer`（单人贯通，不拆人）
-- **输入**：已完整定型的 Sections 2–N 正文与 `\label`、`REFERENCE_LEDGER.json`（含动机与核实笔记）、源项目记忆里的真实边界点。
-- **动作**：起草 `sections/introduction.tex`、`main.tex` 中的 `Abstract` 以及确有真实材料的简短 `Remark`（不写空洞的 `Conclusion` 节，无真实边界/推广材料则不硬写 `Remark`）；执行全稿 `paper_compile`。
-- **过关条件**：全稿（摘要 + 引言 + 正文 + 附录 + 参考文献）编译零报错，无 `??` 缺失引用。
-
-### Stage 4 — 终审交付与 Reader 体检（`v1 READY`）
-- **终审执行者（并行）**：
-  - `paper-referee`：纯推理逐行盲审全稿数学严谨性（独立投稿视角）。
-  - `paper-citation`：核对正文每一处 `\cite` 是否忠实于原文与 `verifiedNote`，检查有无幻觉引文、错引或明显漏引。
-  - `paper-editor`：抽检 2 项源头对齐——① 主定理与核心推论相对源项目未缩水/未跑偏；② 涉及源项目复杂系数/表格/数值界的数据未抄错。
-- **修复环（最多 2 轮）**：
-  - 仅针对三方明确的 `must-fix` 由 Editor 汇总去重成修改单（逐条指定 `patch` 或整节 `write`），派 `paper-writer` 修复并重新编译；
-  - **按改动范围增量复审**：仅动引文只复审 `paper-citation`；动数学内容必须复审 `paper-referee` + `paper-editor` 抽检。
-- **冻结与体检交付**：
-  - 三线零 `must-fix` 且完整编译链（`pdflatex -> bibtex -> pdflatex x2`）零报错 → 冻结 **`v1 READY`**，交付 `main.pdf`、`arxiv-source.zip` 与 `DELIVERY_MANIFEST.md`。
-  - **附带 Reader 冷读体检（不阻塞 `v1 READY`）**：对定稿 `v1` 执行一次 `paper-reader` 盲读，产出带确切文件/位置/证据的**不满意清单**（同时标明哪些章节已干净、建议不动），随 `v1 READY` 一并呈现给用户，由用户决定是否进入 Stage 5。
-
-### Stage 5 — 用户拍板的受指导重构/精修（`v2+ READY`，按需触发）
-- **触发条件**：用户看完 `vN` 与 Reader 不满意清单后明确发起（采纳全部/部分 Reader 意见，或给出新的定向修改/大改要求）。全程在新建的 `versions/v(N+1)/` 分支上操作，**绝不修改已冻结的 `vN READY`**。
-- **执行路径（由 Editor 按用户指导范围选择）**：
-  1. **需增补文献**：先派 `paper-citation` 做增量检索并入账 `REFERENCE_LEDGER.json` 与 `refs.bib`。
-  2. **局部修订或单节重写**：Editor 出精确修改单，派 `paper-writer` 用 `patch` 或整节 `write` 执行并编译。
-  3. **大幅结构重构或接入源项目新成果**：对受影响章节局部重走 **Stage 1（改纯陈述骨架）→ Stage 2（填新证明）→ Stage 3（同步更新 Intro / Abstract / Remarks）**。
-- **按实际改动范围分级回检（最多 1 轮修复）**：
-
-| 本次 `vN → v(N+1)` 实际改动范围 | 必须通过的回检门禁 |
-| --- | --- |
-| 仅文字润色 / 排版 / 删废话（未动公式、逻辑、引文） | `paper_compile` + `paper-reader`（或 `paper-editor`）复核语义未偏 |
-| 动了 `\cite` / `refs.bib` / 文献背景段落 | 必过 `paper-citation` |
-| 动了任何数学陈述、公式、引理拆合、证明步骤 | 必过 `paper-referee`（盲审数学无损）+ `paper-editor`（核主定理不缩水 & 硬数据未抄错） |
-
-- **冻结与反馈**：回检通过 → 冻结 **`v(N+1) READY`**，同样附带新版 `paper-reader` 冷读反馈（核对上轮不满意项是否消除 + 剩余问题），再次将决定权交还用户。
-
----
-
-## 四、关键数据约定（复用现有文件，零新增重型 Schema）
-
-1. **`REFERENCE_LEDGER.json`（扩展 3 个轻量字段）**：
-   - `role`: `"origin" | "prior_result" | "method" | "dependency"`
-   - `motivation`: 1–2 句话说明为何挑选该文献及建议放置位置。
-   - `verifiedNote`: `paper-citation` 亲眼核实到的客观结论（可带精确 Theorem/Section 号；仅读到摘要时显式标注 `abstract-only`，禁止脑补定理号）。
-2. **`NOTATION.md`（两段式符号预算）**：
-   - `## Global Core Notation`：全篇共享核心符号（克制数量，跨节不变）。
-   - `## Section-Local Scope`：明确各节内部临时符号仅限本节/本证明使用，不向后泄漏，不提前进入引言。
-3. **`manuscript/sections/*.tex` 原地骨架**：
-   - Stage 1 直接写入正式目录，证明体暂用 `% PROOF_TODO` 占位；Stage 2 原地替换，不再并行维护易漂移的独立大纲副本。
-4. **Reader 体检单（`versions/vN/reviews/diagnosis-*.json` 或精简可读报告）**：
-   - 每条不满意项必须带精确位置（文件 + 节/引理/段落）与可观测依据；允许空列表并显式列出“建议不动的章节”。
-
----
-
-## 五、分步代码实施清单
-
-按依赖顺序拆为 4 个独立可测阶段，逐阶段落地与验证：
-
-1. **Phase 1 — 打通文献底座与动机字段**
-   - 在 `packages/hana-math/index.js`、`packages/hana-math/research-tools.mjs`、`packages/hana-math/paper-studio/paper-service.mjs` 中为已绑定的 `paper-citation` 会话打通 `search_arxiv_theorems`（Matlas）路由，同时保持 `paper-writer` / `paper-referee` / `paper-reader` 与外部聊天会话拒绝访问。
-   - 扩展 `paper_ledger_update`（`packages/hana-math/paper-studio/paper-tools.mjs`、`packages/hana-math/paper-studio/paper-store.mjs`）支持写入与读取 `role`、`motivation`、`verifiedNote`。
-2. **Phase 2 — 5 角色精简与写作自由度解绑**
-   - 从 `packages/hana-math/paper-studio/paper-roles.mjs`、`packages/hana-math/paper-studio/paper-dispatch.mjs`、`packages/hana-math/paper-studio/paper-review-schema.mjs`、设置页角色列表与默认配置中退役 `paper-auditor`（兼容读取旧工作区历史 `audit-*` 文件）。
-   - 更新 `packages/hana-math/roles/paper-writer/card.json`（按任务分流 `patch` 与整节 `write`）及 `packages/hana-math/paper-studio/paper-store.mjs` 中的 `DEFAULT_STYLE_GUIDE`（修正单次技术块引理拆合规则，去掉空洞总结段）。
-3. **Phase 3 — Stage 0–4 起草流转与交付附带 Reader 体检**
-   - 更新 5 个角色卡（`paper-editor` / `paper-citation` / `paper-writer` / `paper-referee` / `paper-reader`）与 `packages/hana-math/paper-studio/paper-service.mjs`、`packages/hana-math/paper-studio/paper-dispatch.mjs` 的阶段提示词与交付门禁（`v1 READY` 门禁收敛为 `referee` + `citation` + `compile`，交付后支持附带非阻塞 `paper-reader` 冷读体检单）。
-   - 精简 `paper_review_submit` 对 `paper-referee` 的校验提示，消除无关字段引发的重复工具报错。
-4. **Phase 4 — Stage 5 受指导重构、分级回检与回归验收**
-   - 重构 `polish` 入口以承接用户指导与选定的 Reader 意见，支持 `paper-citation` 增量检索、局部重走 Stage 1→2→3，以及按改动范围分级回检。
-   - 同步 `prompt-sources.json`、补充单元测试、跑全量回归、打包与隔离 Host 冒烟验证。
+软件测试、真实 TeX 编译、真实模型对长稿的审阅分别留证。后两项不能从软件夹具的通过次数推断。

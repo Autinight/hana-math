@@ -1,25 +1,39 @@
-# 文档索引
+# Hana Math 开发文档
 
-仓库只保留当前有效的核心活文档；全部活文档均受 `node scripts/check-docs.mjs` 校验，已收口历史文档统一归档于 `docs/archive/`。
+**本轮目标：让研究员自行选择证明路线，让引擎保证每份委托、数学依据和交付结果都有可靠归属。** 按[重构边界](roadmap.md#本轮重构边界)统一设计，分模块验收，联调后整体切换。保留独立核验、事实依赖与撤销、证明版本、结算恢复和历史项目。使用应用见[使用说明](../packages/hana-math/README.md)。
 
-| 主题 | 文档 | 说明 |
-| --- | --- | --- |
-| **核心架构重构** | [返工清单](design/core-architecture-rework.md) · [工程计划](design/core-architecture-refactor.md) · [Phase 3–5 归属、策略与验收](design/core-architecture-phase3-4-review.md) | Phase 0–5 与返工清单 5 项待办均已完成，收口论文交付、工具契约与剪枝反馈 |
-| CLI 全角色接入（评审修订稿，P0 待验） | [Codex CLI 与 AGY ACP 全角色接入计划](design/cli-role-backends.md) | 分别验证 CLI 隔离、模型注册、工具往返、故障恢复和独立核验，对照独立供应商包与内置方案 |
-| 过度防御性设计重构 | [审查任务书](design/defensive-design-refactor.md) · [逐项验收记录](design/defensive-design-results.md) | 14 项处理结论、基线对照、性能代价及回退边界 |
-| 双主体平权与 Main 交接（待评审） | [更新方案](design/dual-principal-and-main-handoff.md) | Austin 与 Director 管理权限对等，Project 统一管理当前 Main；以 4010 恢复故障为首个验收场景。 |
-| **项目换代与成果派生（已落地）** | [Project Succession & Derivation 设计方案](design/project-succession-and-derivation.md) · [施工清单](project-succession-and-derivation-checklist.md) | **v1.1 Frozen Phase 1–4 全部签字冻结**（`f79e50c` / `533c217` / `46d5cc5` / `93d7832`）：坚持「一项目一 Goal」，完整 DAG 只读基座、单提交点原子换代、`superseded` 只读边界、双向基座纠错告警、`fork_project_from_proof` 窄面工具与清爽看板代际收纳 |
-| **Agent 接口工程重构（已落地）** | [Agent 接口工程重构设计方案](design/agent-interface-refactor.md) | **v1.1 Frozen Wave 1–3 全部收口**：统一数据兼容、合并预检同源、崩溃级写幂等、五分类可恢复错误、ActionRegistry、3 个窄面高层工具、4 套官方 Skill 与脱敏工具质量可观测 |
-| **证明管理与精炼（已落地）** | [Proof Management & Refinement 设计方案](design/proof-refinement.md) | **v2.2 Frozen Phase 1–4 全部签字放行**：`Proof Artifact`、闭包精炼、安全替代合并与 Paper 固定绑定 |
-| 研究视野 | [Research Horizons 设计书 V1.0](design/research-horizons.md) · [验收表](research-horizons-checklist.md) | 灵感、野望、项目提名与选题交接；[当前实现与验证范围](development.md#研究视野) |
-| 路线图 | [路线图](roadmap.md) | 当前开发基线（`v1.0.49` · 核心架构重构与返工收口）与已落地阶段总览 |
-| 开发与验证 | [开发说明](development.md) | 本地依赖、测试命令、离线 IPC 归档、打包核验与核心代码入口 |
-| 原生化与零报错（已落地） | [原生化、契约精简与零工具报错方案](design/native-contracts-and-zero-error-tools.md) | 彻底去 Danus、契约 10× 精简、按角色拆工具与统一归一化零报错层 |
-| `plan` 退场（已落地） | [`plan` 退场与 `subgoal` 统一重构方案](design/plan-retirement-and-subgoal-unification.md) | Clean-Slate 移除 `plan` 频道与冗余 Skill、三层强校验 `links.subgoal` |
-| `subgoal` 动态演进（已落地） | [Subgoal 动态演进与闭环治理设计方案](design/subgoal-dynamic-evolution.md) | 里程碑粒度规范、Beat 实时态势诊断、可逆 `abandon` 换路与 Worker 只读视野 |
-| 事件唤醒与交卷（已落地） | [事件驱动唤醒与 Worker 主动交卷停机设计方案](design/event-driven-worker-handoff.md) | Worker 主动交卷秒停、反幻觉护栏、Main 三级事件唤醒与忙碌缓冲队列 |
-| 记忆与 `subgoal`（已落地） | [上下文管理与图式记忆读取](design/context-and-memory-management.md) | 全局记忆分层、两阶段读取、`subgoal` 宿主与扁平 DAG 导航 |
-| 子项目下钻（已落地） | [`subgoal` 下钻子项目与 Fact 合并](design/subgoal-drilldown-subprojects.md) | Main 自主下钻、机械校验封装合并与生命周期联动 |
-| Paper Studio（已落地） | [Paper Studio 2.0 工作流设计](design/paper-studio-2.0-methodology.md) | 5 角色 × 6 阶段起草、盲审、非阻塞 Reader 体检与受指导重构 |
-| 用户与功能说明 | [Hana Math 使用说明](../packages/hana-math/README.md) | 研究、看板、报告与论文工具使用方式 |
-| Python Core | [引擎说明](../engine/README.md) / [引擎合同](../engine/CONTRACTS.md) | Python Core 架构、隔离运行与接口契约 |
+## 设计和验证计划
+
+收到整轮实施委托后，从这里开始，不需要聊天记录。**[施工清单](checklist.md#给执行者)是唯一进度表；[提示词仓库](prompts/README.md)是模型文案的统一来源。** 先读[仓库规范](../AGENTS.md)和[开发说明](development.md)，按[测试取舍](development.md#重构与测试取舍)审查旧断言。按模块施工，按任务号留证。
+
+| 次序 | 要交付的行为 | 实施依据与取稿入口 |
+|---|---|---|
+| 1　[基线 A](checklist.md#a-开工基线) 与 [边界 X](checklist.md#x-已定规则与实施边界) | 记录检出、环境、已有失败和角色权限。先区分已定、待定、后置、撤回及另需授权的事项 | [环境与验证](development.md#首次准备开发环境) · [App 开发 Skill](../.agents/skills/hana-app-dev/SKILL.md) · [收件人与代码入口](prompts/inventory.md) |
+| 2　[优先修复 B](checklist.md#b-优先修复) | 分别验收数学原文完整、限时交卷后跳过余轮并只总结一次、独立论文记录归属、未完成标记阻止交付 | [四项完成条件](roadmap.md#研究与论文交付的优先修复) · [跨模块对照](design/worker-validation.md#正式数学文本的跨模块验收) |
+| 并行　[宿主 H](checklist.md#h-宿主与隔离验收) | 首版只做 App 逻辑私有池。先验 H01–H02，再按真实 App 任务验 H03–H06，不等原生接口或模拟展示 | [原生子代理边界](design/context-delivery.md#原生子代理边界) |
+| 3　[人员 C](checklist.md#c-私有研究员和项目授权) → [派工 D](checklist.md#d-派工改题额度和停止) | 只允许 Austin 和经核实的 Director 扩名单。子项目只继承显式授权子集；父子共用点数，精炼同时受原并发限制 | [协作方案](design/private-worker-pool.md) · [工程约束](design/context-delivery.md) · [人员与迁移](prompts/roster.md) |
+| 4　[开工 E](checklist.md#e-首条消息与数学核验) → [事件 F](checklist.md#f-事件投递与定期审查) | 首次即得委托，按需检索，独立核验。退稿即使未分类也须交付具体问题。进展与定期审查分开 | [角色卡](prompts/roles.md) · [Main](prompts/main.md) · [研究消息](prompts/research.md) · [逐角色交接](prompts/checks.md#逐角色交接检查) |
+| 可并行　[工具 G](checklist.md#g-研究工具与完整读回) | 长证明首调给第一页。全图、闭包默认 `structure`，可直接 `full`。核对同版读回与纠错 | [研究工具](design/research-tools.md) · [三处小修](design/research-tools.md#三处小修) |
+| 全程　[逐工具 T](checklist.md#t-全工具逐项核对表) | 逐动作核对权限、参数、回执和失败后的状态。T58 登记新增与迁移，T59 核实角色实际收到的接口 | [逐工具文案](prompts/catalog.md) · [取稿规则](prompts/README.md#工具表怎么用) · [错误补救](prompts/recovery.md) |
+| 5　[联调与交付 J](checklist.md#j-联调与交付) | 跑完整合成项目、验隔离与迁移回退、按任务号交证据。区分本地实现、实际送达与生效 | [验收场景](design/worker-validation.md#实施前的验收清单) · [装配复查](prompts/checks.md#从工作树复查) · [验证命令](checklist.md#验证命令) |
+
+**受阻时**只停依赖缺失决定、授权或环境的工作，继续其余已确认项。X01–X04 需要实施和验收，X05–X08 只核对边界；未验项保持未勾。按 J08 一次交付变更、证据、未验范围、待决定事项与回退办法。真实模型、对外操作和部署发布须另获授权。
+
+## 当前实现
+
+| 要查的路径 | 入口 |
+|---|---|
+| 工具注册、角色权限、写入超时或 Core 通信 | [共享运行时](architecture/runtime.md) · [Python 接口合同](../engine/CONTRACTS.md) |
+| 项目启动、恢复、暂停、换 Main 或派生新项目 | [项目与 Goal](architecture/projects.md) |
+| Worker 接题、核验、交卷和 Beat，记忆、子目标与下钻 | [研究运行时](architecture/research.md) |
+| 事实剪枝与撤销、证明版本、精炼审核与发布 | [证明版本与精炼](architecture/proofs.md) · [分支文案](prompts/refinement.md) |
+| 进展报告、报告归档与恢复 | [报告服务](../packages/hana-math/project-report-service.mjs) · [归档与恢复测试](../tests/human-summary.test.mjs) · [读回契约](../tests/report-readout-contract.test.mjs) · [辅助文案](prompts/auxiliary.md) |
+| 研究看板、实时跟踪与快照归档 | [看板入口](../packages/hana-math/project/workspace-dashboard.mjs) · [快照归档](../packages/hana-math/workspace-snapshot-archive.mjs) · [快照测试](../tests/dashboard-snapshot.test.mjs) |
+| 论文角色、基稿、盲审、引文与交付 | [Paper Studio 工作流](design/paper-studio-2.0-methodology.md) · [论文文案](prompts/paper.md) |
+| Director、灵感与野望、选题交接和档案恢复 | [研究视野](architecture/horizons.md) · [外部助手 Skill](prompts/skills-app.md) |
+
+## 维护方式
+
+[路线图](roadmap.md)定范围，`design/` 定目标行为，`prompts/` 管文案，`architecture/` 记已生效行为。新增文案遵守[角色契约](design/role-writing-contract.md)和[工具契约](design/tool-writing-contract.md)。样例不授权、不冻结接口；有冲突先核对[原决定](checklist.md#原讨论编号反查)与 X。确认运行结果后再更新现状，保留验收依据。
+
+[历史材料](roadmap.md#查阅历史资料) · [文档检查](development.md#只改文档) · [仓库首页](../README.md)
