@@ -470,7 +470,7 @@ export function createProofArtifactService({
           if (prunedBytes !== null) {
             if (!allowPruned) {
               throw Object.assign(
-                fail('PROOF_FACT_PRUNED', `Fact ${fid} is pruned; run fact_unprune to restore it before extracting a new proof.`, {
+                fail('PROOF_FACT_PRUNED', `Fact ${fid} is pruned; have the project Main run fact_unprune with reason to restore it before extracting a new proof.`, {
                   prunedFactIds: [fid],
                   missingFactId: fid,
                   recoveryAction: 'fact_unprune',

@@ -579,11 +579,13 @@ export function classifyToolError(code, { cause = null, args = null, toolName = 
       return {
         category: 'recoverable_state',
         retryable: false,
-        message: 'One or more facts in the requested proof closure are pruned. Run fact_unprune to restore the listed prunedFactIds before extracting a new proof artifact.',
+        message: 'One or more facts in the requested proof closure are pruned. Have the bound project Main run fact_unprune with the listed fact_ids and reason before retrying proof extraction.',
         recovery: {
           tool: 'fact_unprune',
+          actor: 'project_main',
           arguments: {
             ...(details?.prunedFactIds ? { fact_ids: details.prunedFactIds } : {}),
+            reason: 'Restore pruned facts required for proof artifact extraction',
           },
           requiresUserApproval: false,
         },

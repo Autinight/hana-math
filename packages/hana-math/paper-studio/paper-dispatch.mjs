@@ -626,23 +626,25 @@ export function createPaperDispatch({
             };
         }
 
-        // Check for [GAP:] markers left by writer and compute diff relative to baseVersion on polish branches
+        // Check for [GAP:] markers left by writer
         let writerGapMarkers = [];
-        let baseVersionDiff = null;
         if (shortRole === 'writer') {
           const texFiles = await readManuscriptTexFiles(paperStore, paperId, version);
           for (const f of texFiles) {
             const matches = [...f.text.matchAll(/\[GAP:[^\]]*\]/g)];
             for (const m of matches) writerGapMarkers.push({ file: f.path, marker: m[0] });
           }
-          if (versionStatus?.baseVersion) {
-            baseVersionDiff = await computeVersionManuscriptDiff(
-              paperStore,
-              paperId,
-              versionStatus.baseVersion,
-              version,
-            ).catch(() => null);
-          }
+        }
+
+        // Compute diff relative to baseVersion on polish branches after writer or citation finishes
+        let baseVersionDiff = null;
+        if ((shortRole === 'writer' || shortRole === 'citation') && versionStatus?.baseVersion) {
+          baseVersionDiff = await computeVersionManuscriptDiff(
+            paperStore,
+            paperId,
+            versionStatus.baseVersion,
+            version,
+          ).catch(() => null);
         }
 
         const result = {

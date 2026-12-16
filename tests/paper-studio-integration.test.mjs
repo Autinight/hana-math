@@ -753,6 +753,174 @@ test('Stage 5 prose_only polish plan does not auto-waive referee when revisionSc
   }
 });
 
+test('Stage 5 citation_only polish returns baseVersionDiff after citation updates refs.bib before delivery', async () => {
+  const dataDir = await fs.mkdtemp(path.join(os.tmpdir(), 'hana-paper-citation-only-'));
+  await fs.mkdir(path.join(dataDir, 'context/projects/project-cite/main'), { recursive: true });
+  await fs.mkdir(path.join(dataDir, 'research/main-controls'), { recursive: true });
+  await fs.writeFile(path.join(dataDir, 'context/projects/project-cite/main/PROBLEM.md'), '# Citation Polish Test\n');
+  await fs.writeFile(path.join(dataDir, 'research/main-controls/project-cite.json'),
+    JSON.stringify({ state: 'completed', completion: { at: 1700000000000, factIds: [hexId(1)] } }));
+
+  const facts = {
+    [hexId(1)]: makeFact(hexId(1), 'Theorem Y holds.'),
+  };
+  const editorSessionPath = '/home/paper-editor-cite.jsonl';
+  const sdk = {
+    dataDir,
+    sessions: {
+      create: async () => ({ sessionId: 'ed-cite', sessionPath: editorSessionPath }),
+      setActiveTools: async ({ sessionId, toolNames }) => ({ sessionId, toolNames, effective: 'current' }),
+      send: async () => ({ accepted: true }),
+    },
+  };
+
+  let paperService;
+  let refereeDispatches = 0;
+  const mockSessions = {
+    start(input) {
+      const sessionPath = `/sub/${input.role}-${Math.random().toString(36).slice(2)}.jsonl`;
+      const done = (async () => {
+        await input.onBound({ sessionId: `sub-${Math.random().toString(36).slice(2)}`, sessionPath });
+        const ctx = { sessionPath };
+        const h = paperService.toolHandlers;
+        if (input.role === 'paper-citation') {
+          if (input.prompt.includes('Stage: revision')) {
+            await h.paper_ledger_update({
+              stage: 'revision',
+              entries: [{
+                key: 'FS2016',
+                status: 'verified',
+                role: 'origin',
+                motivation: 'Foundational 2D case.',
+                verifiedNote: 'Invent. Math. 2016, Theorem 3.3.',
+                title: 'Sharp eigenvalue bounds',
+                authors: ['A. Fraser', 'R. Schoen'],
+                year: '2016',
+                venue: 'Invent. Math.',
+                correctedBibtex: '@article{FS2016,\n  author = {Fraser, Ailana and Schoen, Richard},\n  title = {Sharp eigenvalue bounds},\n  journal = {Invent. Math.},\n  year = {2016}\n}',
+              }],
+            }, ctx);
+          } else {
+            await h.paper_ledger_update({
+              stage: 'audit',
+              round: 1,
+              auditVerdict: 'pass',
+              auditSummary: 'Updated refs.bib entry verified.',
+              entries: [],
+            }, ctx);
+          }
+        } else if (input.role === 'paper-referee') {
+          refereeDispatches += 1;
+        }
+        return { state: 'completed', finalText: `${input.role} done` };
+      })();
+      return { done, stop: async () => {} };
+    },
+    dispose: async () => {},
+  };
+
+  const mockCompiler = {
+    async compileDirectory({ buildDir, manuscriptDigest }) {
+      await fs.mkdir(buildDir, { recursive: true });
+      const pdfBytes = Buffer.from('%PDF-1.4\n%cite\n%%EOF\n');
+      await fs.writeFile(path.join(buildDir, 'main.pdf'), pdfBytes);
+      const summary = {
+        ok: true,
+        pdfPages: 2,
+        pdfBytes: pdfBytes.length,
+        manuscriptDigest,
+        errors: [],
+        warnings: { undefinedRefs: 0, undefinedCites: 0, overfullBoxes: 0 },
+      };
+      await fs.writeFile(path.join(buildDir, 'summary.json'), JSON.stringify(summary, null, 2));
+      return { ok: true, summary, logExcerpt: 'ok' };
+    },
+    async packageArxivSource({ outputZipPath }) {
+      const buf = Buffer.from('PK\x05\x06' + '\0'.repeat(18));
+      await fs.writeFile(outputZipPath, buf);
+      return { zipPath: outputZipPath, bytes: buf.length, entries: ['main.tex', 'refs.bib'], includesBbl: false };
+    },
+  };
+
+  paperService = createPaperService(sdk, {
+    sessions: mockSessions,
+    readCore: async (_pid, op, args) => {
+      if (op === 'fact_get') return facts[args.fact_id];
+      if (op === 'subproject_provenance') return { parentProjectId: null, seedFactIds: [], imports: [] };
+      if (op === 'gm_recent') return { entries: [] };
+      throw new Error(`unexpected op ${op}`);
+    },
+    texCompiler: mockCompiler,
+    resolveRoleSelection: async roleId => ({ agentId: `agent-${roleId}`, model: { provider: 'openai', id: `model-${roleId}` } }),
+  });
+
+  try {
+    await paperService.invoke({
+      action: 'create',
+      paperId: 'paper-cite-1',
+      title: 'Citation Only Polish Paper',
+      sources: [{ projectId: 'project-cite', headlineFactIds: [hexId(1)] }],
+    });
+    const h = paperService.toolHandlers;
+    const editorCtx = { sessionPath: editorSessionPath };
+
+    // Seed and freeze v1 READY
+    await paperService.store.writeText(
+      'paper-cite-1',
+      'versions/v1/manuscript/main.tex',
+      '\\documentclass{amsart}\n\\begin{document}\nSee \\cite{FS2016}.\n\\bibliography{refs}\n\\end{document}\n',
+    );
+    await paperService.store.writeText(
+      'paper-cite-1',
+      'versions/v1/manuscript/refs.bib',
+      '@article{FS2016,\n  author = {Fraser},\n  title = {Old title},\n  year = {2016}\n}\n',
+    );
+    await paperService.store.writeJson('paper-cite-1', 'REFERENCE_LEDGER.json', {
+      schemaVersion: 1,
+      entries: [{ key: 'FS2016', status: 'verified', role: 'origin', motivation: 'Context', verifiedNote: 'Initial' }],
+    });
+    const v1Digest = await paperService.store.computeManuscriptDigest('paper-cite-1', 'v1');
+    await paperService.store.promoteVersion('paper-cite-1', 'v1', { manuscriptDigest: v1Digest.digest });
+
+    // Start citation_only polish branch v2
+    const polished = await paperService.invoke({
+      action: 'polish',
+      paperId: 'paper-cite-1',
+      theme: 'custom',
+      revisionScope: 'citation_only',
+      instructions: 'Update FS2016 BibTeX metadata in refs.bib',
+    });
+    assert.equal(polished.version, 'v2');
+
+    // Citation revision updates refs.bib -> Editor sees baseVersionDiff BEFORE compiling or delivering!
+    const revRes = await h.paper_dispatch({ role: 'citation', stage: 'revision', task: 'Update FS2016 BibTeX' }, editorCtx);
+    assert.equal(revRes.ok, true);
+    assert.equal(revRes.baseVersionDiff?.baseVersion, 'v1');
+    assert.equal(revRes.baseVersionDiff?.version, 'v2');
+    assert.deepEqual(revRes.baseVersionDiff?.changedFiles, ['refs.bib']);
+    assert.match(revRes.baseVersionDiff?.diff || '', /-  title = \{Old title\},/);
+    assert.match(revRes.baseVersionDiff?.diff || '', /\+  title = \{Sharp eigenvalue bounds\},/);
+
+    // Compile + citation audit -> audit result also includes baseVersionDiff before delivery
+    await h.paper_compile({ version: 'v2' }, editorCtx);
+    const auditRes = await h.paper_dispatch({ role: 'citation', stage: 'audit', round: 1, task: 'Audit v2 refs.bib' }, editorCtx);
+    assert.equal(auditRes.ok, true);
+    assert.deepEqual(auditRes.baseVersionDiff?.changedFiles, ['refs.bib']);
+
+    // Editor delivers v2 with explicit citation_only -> READY without blind referee
+    const delivered = await h.paper_deliver({ version: 'v2', revisionScope: 'citation_only' }, editorCtx);
+    assert.equal(delivered.ready, true);
+    assert.equal(delivered.stamp, 'READY');
+    assert.equal(delivered.revisionScope, 'citation_only');
+    assert.equal(delivered.currentVersion, 'v2');
+    assert.equal(refereeDispatches, 0);
+    assert.equal((await paperService.store.readVersionStatus('paper-cite-1', 'v2')).frozen, true);
+  } finally {
+    await paperService.dispose();
+    await fs.rm(dataDir, { recursive: true, force: true });
+  }
+});
+
 test('pivot factIds guard (>=10 closure), review budget cap, and Phase 1 [GAP] circuit breaker + restart recovery', async () => {
   const dataDir = await fs.mkdtemp(path.join(os.tmpdir(), 'hana-paper-guards-'));
   await fs.mkdir(path.join(dataDir, 'context/projects/project-big/main'), { recursive: true });

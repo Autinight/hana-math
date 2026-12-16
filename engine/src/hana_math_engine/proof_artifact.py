@@ -357,7 +357,7 @@ def _read_verified_closure(
         ordered_pruned = [fid for fid in ordered_ids if fid in pruned_set]
         raise ProofArtifactError(
             'fact_pruned',
-            f'pruned fact(s) in closure ({", ".join(ordered_pruned)}); run fact_unprune to restore before extracting a new proof',
+            f'pruned fact(s) in closure ({", ".join(ordered_pruned)}); have the project Main run fact_unprune with reason to restore them before extracting a new proof',
             details={'prunedFactIds': ordered_pruned},
         )
     return parsed_by_id

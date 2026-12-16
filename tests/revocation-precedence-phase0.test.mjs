@@ -15,6 +15,8 @@ import {
   readSeedReviewAlerts,
 } from '../packages/hana-math/seed-provenance.mjs';
 import { classifyToolError } from '../packages/hana-math/error-catalog.mjs';
+import { registerMathResearch } from '../packages/hana-math/research-tools.mjs';
+import { registerWorkflowTools } from '../packages/hana-math/workflow-tools.mjs';
 import { fixture, origin } from './helpers/project-service-fixture.mjs';
 
 const execFileAsync = promisify(execFile);
@@ -713,6 +715,10 @@ test('Rework A1: pruned extract returns prunedFactIds + fact_unprune hint, truly
   assert.equal(prunedErr.recoveryAction, 'fact_unprune');
   const classifiedPruned = classifyToolError(prunedErr.code, { cause: prunedErr });
   assert.equal(classifiedPruned.recovery?.tool, 'fact_unprune');
+  assert.equal(classifiedPruned.recovery?.actor, 'project_main');
+  assert.deepEqual(classifiedPruned.recovery?.arguments?.fact_ids, [factA, factB]);
+  assert.equal(typeof classifiedPruned.recovery?.arguments?.reason, 'string');
+  assert.ok(classifiedPruned.recovery.arguments.reason.trim().length > 0);
   assert.deepEqual(classifiedPruned.details?.prunedFactIds, [factA, factB]);
 
   // 2. Truly missing fact returns PROOF_FACT_MISSING with NO fact_unprune hint
@@ -757,4 +763,78 @@ test('Rework A1: pruned extract returns prunedFactIds + fact_unprune hint, truly
   const fgDir = path.join(f.dataDir, 'context', 'projects', p0.projectId, 'shared', 'fact_graph');
   await assert.rejects(() => fs.access(path.join(fgDir, 'facts', `${factA}.md`)), { code: 'ENOENT' });
   await assert.rejects(() => fs.access(path.join(fgDir, 'facts', `${factB}.md`)), { code: 'ENOENT' });
+
+  // 5. Public-tool full recovery loop: manage_proof_artifact(extract) -> PROOF_FACT_PRUNED ->
+  //    Main executes fact_unprune verbatim with recovery.arguments -> manage_proof_artifact(extract) succeeds!
+  const tools = new Map();
+  const toolSdk = {
+    dataDir: f.dataDir,
+    tools: {
+      async register(def) {
+        tools.set(def.name, def);
+        return () => tools.delete(def.name);
+      },
+    },
+  };
+  const disposeResearch = await registerMathResearch(
+    toolSdk,
+    {
+      run: async () => assert.fail('unexpected legacy research run'),
+      status: async () => assert.fail('unexpected legacy research status'),
+      setupStatus: async () => assert.fail('unexpected legacy research setupStatus'),
+      setToolMode: async () => assert.fail('unexpected legacy research setToolMode'),
+      result: async () => assert.fail('unexpected legacy research result'),
+      stop: async () => assert.fail('unexpected legacy research stop'),
+      invoke: async () => assert.fail('unexpected legacy research invoke'),
+      recordSubmissionInputRejection: async () => false,
+    },
+    f.service,
+  );
+  const disposeWorkflow = await registerWorkflowTools(toolSdk, {
+    projects: f.service,
+    proofArtifacts: f.service.proofArtifacts,
+  });
+  t.after(async () => {
+    await disposeWorkflow();
+    await disposeResearch?.dispose?.();
+  });
+
+  const extractArgs = {
+    action: 'extract',
+    projectId: p0.projectId,
+    artifactId: null,
+    rootFactIds: [factB],
+    artifactKind: 'independent_result',
+    targetStatement: stmtB,
+    title: 'Re-extracted B after unprune',
+    concludingFactId: null,
+    artifactFamilyId: null,
+    setCanonical: null,
+    target: null,
+    confirm: null,
+    detail: 'full',
+    context: origin,
+  };
+  const failedExtract = await tools.get('manage_proof_artifact').execute(extractArgs);
+  assert.equal(failedExtract.isError, true);
+  assert.equal(failedExtract.details.error.code, 'PROOF_FACT_PRUNED');
+  assert.equal(failedExtract.details.error.recovery?.tool, 'fact_unprune');
+  assert.equal(failedExtract.details.error.recovery?.actor, 'project_main');
+  assert.match(failedExtract.details.error.message, /project Main/i);
+  assert.deepEqual(failedExtract.details.error.recovery?.arguments?.fact_ids, [factA, factB]);
+  assert.ok(failedExtract.details.error.recovery?.arguments?.reason?.trim());
+
+  // Main runs fact_unprune verbatim with recovery.arguments
+  const unpruneRes = await tools.get('fact_unprune').execute({
+    ...failedExtract.details.error.recovery.arguments,
+    context: p0.context,
+  });
+  assert.equal(unpruneRes.isError ?? false, false, JSON.stringify(unpruneRes.details));
+  assert.deepEqual(unpruneRes.details.unpruned, [factA, factB]);
+
+  // Retry manage_proof_artifact(extract) now succeeds
+  const recoveredExtract = await tools.get('manage_proof_artifact').execute(extractArgs);
+  assert.equal(recoveredExtract.isError ?? false, false, JSON.stringify(recoveredExtract.details));
+  assert.equal(recoveredExtract.details.ok, true);
+  assert.equal(recoveredExtract.details.artifact.currentValidity.status, 'valid');
 });
