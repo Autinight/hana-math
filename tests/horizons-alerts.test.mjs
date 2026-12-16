@@ -236,3 +236,34 @@ test('serialized writers, final guard, bounded pagination and damaged snapshot f
   await assert.rejects(alerts.revoked({ projectId, revokedFactIds: [dependency] }), { code: 'HORIZONS_CORRUPT' });
   assert.equal(await snapshot(), 'broken');
 });
+
+test('Wave 5D A8: alerts.list opens archive snapshot once per call while preserving pagination, version, and corrupt-archive checks', async t => {
+  const { create, set, observe, archive, dataDir } = await fixture(t);
+  set(direct, 'P');
+  const ids = [];
+  for (let i = 0; i < 6; i++) {
+    const id = await create([claim('P', direct)]);
+    ids.push(id);
+    await observe(id);
+  }
+  set(direct, 'P', { status: 'invalid', revokedFactIds: [direct.factId], reason: 'revoked' });
+  for (const id of ids) await observe(id);
+
+  let snapshotOpens = 0;
+  let singleReads = 0;
+  const countedArchive = {
+    read(actor, input) { singleReads += 1; return archive.read(actor, input); },
+    openSnapshot(actor) { snapshotOpens += 1; return archive.openSnapshot(actor); },
+  };
+  const pooledAlerts = createHorizonAlerts({ dataDir, archive: countedArchive });
+
+  const page = await pooledAlerts.list(user, { offset: 0, limit: 2 });
+  assert.equal(page.total, 6);
+  assert.equal(page.items.length, 2);
+  assert.equal(snapshotOpens, 1, 'alerts.list must load archive snapshot exactly once across all pending records');
+  assert.equal(singleReads, 0, 'alerts.list must not fall back to per-record archive.read when openSnapshot is available');
+
+  // Corrupt archive.json must still fail closed on the next alerts.list call (no cross-request cache!)
+  await writeFile(path.join(dataDir, 'horizons', 'archive.json'), '{corrupt');
+  await assert.rejects(pooledAlerts.list(user, { offset: 0, limit: 2 }), { code: 'HORIZONS_CORRUPT' });
+});

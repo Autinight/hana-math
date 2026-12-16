@@ -283,18 +283,21 @@ class FactGraph:
 
     def descendants(self, fact_id: str) -> List[str]:
         """All facts that (transitively) depend on ``fact_id``."""
+        children: Dict[str, List[str]] = {}
+        for fid in self.list():
+            for pred in self.predecessors(fid):
+                children.setdefault(pred, []).append(fid)
         out: List[str] = []
         seen = set()
         frontier = [fact_id]
         while frontier:
             cur = frontier.pop()
-            for fid in self.list():
+            for fid in children.get(cur, ()):
                 if fid in seen:
                     continue
-                if cur in self.predecessors(fid):
-                    out.append(fid)
-                    seen.add(fid)
-                    frontier.append(fid)
+                out.append(fid)
+                seen.add(fid)
+                frontier.append(fid)
         return out
 
     # --------------------------------------------------------- glossary check

@@ -392,6 +392,48 @@ class RevocationPrecedenceTests(unittest.TestCase):
         self.assertFalse(by_id[b]["restorable"])
         self.assertIn(a, by_id[b]["blocked_predecessors"])
 
+    def test_wave5d_descendants_single_pass_reverse_index_matches_naive_order(self) -> None:
+        # Build a branching DAG: root -> b1, b2; b1 -> c1; b1, b2 -> merge -> leaf
+        root = self._add("DAG root.")
+        b1 = self._add("Branch 1.", preds=[root])
+        b2 = self._add("Branch 2.", preds=[root])
+        c1 = self._add("Branch 1 child.", preds=[b1])
+        merge = self._add("Merge node.", preds=[b1, b2])
+        leaf = self._add("Leaf node.", preds=[merge])
+        unrelated = self._add("Unrelated node.")
+
+        # Reference O(N^2) order for exact parity check
+        expected = []
+        seen = set()
+        frontier = [root]
+        while frontier:
+            cur = frontier.pop()
+            for fid in self.fg.list():
+                if fid in seen:
+                    continue
+                if cur in self.fg.predecessors(fid):
+                    expected.append(fid)
+                    seen.add(fid)
+                    frontier.append(fid)
+
+        calls = 0
+        orig = self.fg.predecessors
+        def counted(fid: str):
+            nonlocal calls
+            calls += 1
+            return orig(fid)
+
+        self.fg.predecessors = counted
+        try:
+            actual = self.fg.descendants(root)
+        finally:
+            self.fg.predecessors = orig
+
+        self.assertEqual(actual, expected)
+        self.assertEqual(set(actual), {b1, b2, c1, merge, leaf})
+        self.assertNotIn(unrelated, actual)
+        self.assertEqual(calls, len(self.fg.list()), "descendants must scan each active fact's predecessors exactly once")
+
 
 if __name__ == "__main__":
     unittest.main()

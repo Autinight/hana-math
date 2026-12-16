@@ -133,13 +133,13 @@ function changes({ partCount, proofs }, role) {
   return [...changed.values()];
 }
 
-async function visibleItems(archive, actor, grant, record) {
+async function visibleItems(readEntry, actor, grant, record) {
   const { kind, id, version, checks, directorScope } = record;
   const role = actor.role === 'director' ? (directorScope === grant ? 'director' : null) : grant;
   const pending = checks.flatMap((claim, claimIndex) => changes(claim, role).map(change => ({ claimIndex, ...change })));
   if (!pending.length) return [];
   let entry;
-  try { entry = await archive.read(actor, { action: 'get', [ids[kind]]: id }); }
+  try { entry = await readEntry({ action: 'get', [ids[kind]]: id }); }
   catch (error) {
     if (error.code === 'HORIZONS_NOT_FOUND' || error.code === 'HORIZONS_DENIED') return [];
     throw error;
@@ -186,7 +186,15 @@ export function createHorizonAlerts({ dataDir, archive }) {
         || !Number.isSafeInteger(limit) || limit < 1 || limit > 100) fail('INVALID_INPUT');
       await queues.get(file);
       const items = [...notices];
-      for (const record of await load(file)) items.push(...await visibleItems(archive, actor, grant, record));
+      let snapshotPromise = null;
+      const readEntry = typeof archive.openSnapshot === 'function'
+        ? async (req) => {
+          snapshotPromise ??= archive.openSnapshot(actor);
+          const snapshot = await snapshotPromise;
+          return snapshot.get(req);
+        }
+        : (req) => archive.read(actor, req);
+      for (const record of await load(file)) items.push(...await visibleItems(readEntry, actor, grant, record));
       await check(guard);
       return { items: items.slice(offset, offset + limit), total: items.length };
     },

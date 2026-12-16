@@ -1,6 +1,6 @@
 # 核心架构重构：Phase 3 状态归属与 Phase 4 策略评审表
 
-**状态：Phase 3（3.1–3.3）与 Phase 4 逐项策略拍板已完成，按本表定稿进入 Phase 5（Wave 5A–5D）施工。** 关联主计划：[核心架构重构工程计划](core-architecture-refactor.md)。实测基线：`e53e8d4`（Phase 2 完成态）+ `45f4a69`（Phase 3 收拢与对照测试：`tests/phase3-ownership-and-tool-matrix.test.mjs`、`tests/proof-refinement-a2-baselines.test.mjs`）。
+**状态：Phase 3（3.1–3.3）、Phase 4 拍板与 Phase 5（Wave 5A–5D）已全部收口验证。** 关联主计划：[核心架构重构工程计划](core-architecture-refactor.md)。实测基线：`e53e8d4`（Phase 2）、`45f4a69`（Phase 3/4）、`76a7068`（Wave 5A）、`96f6103`（Wave 5B）、`d97938f`（Wave 5C）及本批 Wave 5D。
 
 ---
 
@@ -151,9 +151,11 @@
 
 ---
 
-## 四、Phase 5 实施顺序（已确认）
+## 四、Phase 5 实施与实测验收（已收口）
 
-1. **Wave 5A（P0 成果与一致性保护）**：A2b 精炼发布幂等恢复 + A1 四处残余撤销优先级补齐。
-2. **Wave 5B（P1 核心策略落地）**：A1 剩余剪枝策略（`restore` 放行纯剪枝、`FactGraph.revoke` 支持直接撤剪枝、明确错误指引）+ A2a 审核快照统一绑定与元数据漂移分级处理。
-3. **Wave 5C（P1 运行与接口稳定性）**：A3 普通/精炼启动回执统一 + A4 换任后按实时结清恢复 + A5 限时研究工具收敛与归一化 + A6 论文 `polish-plan.json` 统一读取。
-4. **Wave 5D（P2 实测驱动优化）**：A7 反向邻接表（前后读次数/耗时实测）+ A8 `alerts.list` 单次请求共享快照（前后读取次数实测）。
+1. **Wave 5A（`76a7068` · P0 成果与一致性保护）**：A2b 在 `proofArtifacts.extract` 持久化 5 字段 `decisionIdentity` 并于 `applyUserDecision` 锁内先查已提交版本幂等补全 Review/Task/Branch/Index（不重调 `extract`、不覆盖后续指针、不同决定或快照不复用）；补齐 4 处残余 `_revoked/` 优先判定（`refinement/decisions.mjs`、`research/run-execution.mjs`、`engine/src/hana_math_engine/dashboard_memory.py` + `research.py`、`horizons/sources.mjs`）并更新 2 处 Phase 0 过期测试断言。
+2. **Wave 5B（`96f6103` · P1 核心策略落地）**：A1 放开 `proofArtifacts.restore` 切回纯剪枝历史证明并返回 `prunedDependencyFactIds`，`FactGraph.revoke` 支持直接撤销纯 `_pruned/` 事实，`readSeedReviewAlerts` 将纯剪枝源事实标为 `pruned`；A2a 统一 `merge_promote` 与 `save_alternative` 的快照绑定并在漂移时返回 `changedFactIds`，同时对 `goal_proof -> independent_result` 类型转换按 `expectedFactDigests` 校验。
+3. **Wave 5C（`d97938f` · P1 运行与接口稳定性）**：A3 统一普通 Worker 启动超时后的迟到带 `runId` 失败回执登记、归属记录与补停；A4 `resumeGoal` 在 `transfer.state === 'aligned'` 且交付已结清、实时核验 Worker 结清时允许从 `workerStop: unknown` 恢复；A5 限时研究隐藏 8 项不可用工具、`math_assign` 接受 `subgoalId: null` 占位、补齐 3 项 `readOnly` 标记与精炼 Worker `authorize` 纵深拦截、清理 `math_worker`/`math_subproject` 过期别名及 `applyLedgerUpdates` 不可达 `paper-editor` 死分支；A6 新增 `readPolishPlan` 统一读取 `polish-plan.json` 并修正 `paper-service.mjs` 恢复绑定 `pipeline`。
+4. **Wave 5D（P2 实测驱动优化）**：
+   - **A7（`FactGraph.descendants` 单次建反向邻接表）**：10 核机（负载 1.49）、每组 7 轮实测输出与顺序完全一致——50 节点链 `predecessors()` 读取 1,275 -> 50 次、中位数 38.68 ms -> 1.30 ms（范围 1.28–1.50 ms）；100 节点链 5,050 -> 100 次、153.40 ms -> 2.55 ms（2.53–2.62 ms）；200 节点链 20,100 -> 200 次、622.58 ms -> 5.11 ms（5.05–5.24 ms）。瓶颈已降至单核线性读取每条活动 Fact 前驱一次。
+   - **A8（`horizons/alerts.mjs` 单次请求共享 `archive.openSnapshot`）**：40 条待显示变更记录、7 轮交替实测输出完全一致，单次 `alerts.list` 中位数由 8.49 ms（7.19–14.67 ms）降至 0.50 ms（0.40–0.73 ms）；`tests/horizons-alerts.test.mjs` 验证 `openSnapshot` 仅调用 1 次且损坏 `archive.json` 仍整次拒绝。

@@ -413,6 +413,16 @@ export function createHorizonArchive({ dataDir } = {}) {
       const state = await load(file);
       return input.action === 'search' ? search(state, actor, input) : detail(state, idOf(input));
     },
+    async openSnapshot(rawActor) {
+      const actor = parseActor(rawActor);
+      const state = await load(file);
+      return {
+        get(rawInput) {
+          const input = parseInput(actor, rawInput, reads);
+          return detail(state, idOf(input));
+        },
+      };
+    },
     async pendingCorrections(rawActor) {
       const actor = parseActor(rawActor);
       if (actor.role === 'main') fail('DENIED', 'Only shared summaries are available.');

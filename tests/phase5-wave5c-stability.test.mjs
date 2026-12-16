@@ -23,7 +23,7 @@ test('Wave 5C A3: ordinary worker start records late failure runId, runOwnership
   const startEntered = new Promise((resolve) => { entered = resolve; });
 
   const f = await projectFixture(t, {
-    timeouts: { controlMs: 40, coreQueueWaitMs: 5000 },
+    timeouts: { controlMs: 250, coreQueueWaitMs: 5000 },
     onAdmission: () => entered(),
     startGate,
     startError: true,

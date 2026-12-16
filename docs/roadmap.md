@@ -1,6 +1,6 @@
 # 路线图
 
-当前优先：[核心架构重构工程计划](design/core-architecture-refactor.md)（Phase 0–4 已完成，Phase 5 施工中，见[Phase 3–4 归属与策略评审](design/core-architecture-phase3-4-review.md)）。Phase 0 已修复正式撤销绕过；Phase 1–2 已将三大服务拆分为 `project/`、`research/`、`refinement/` 职责模块并补齐 A2a/A2b 基线；Phase 3 已完成 9 类状态归属清点、等价判断收拢与全角色工具矩阵；Phase 4 已定稿，正按 Wave 5A–5D 落地。相关草案：[双主体平权与 Main 交接](design/dual-principal-and-main-handoff.md)。
+当前优先：[核心架构重构工程计划](design/core-architecture-refactor.md)（Phase 0–5 已全部完成，见[Phase 3–5 归属、策略与验收](design/core-architecture-phase3-4-review.md)）。Phase 0–2 完成撤销优先级修复与三大服务职责拆分；Phase 3–4 完成状态归属清点、工具矩阵与策略定稿；Phase 5（Wave 5A–5D）已落地 A2b 幂等发布恢复、A1 剪枝/撤销策略与残余补漏、A2a 严格快照绑定、A3–A6 稳定性与工具/论文修复及 A7–A8 实测优化。相关草案：[双主体平权与 Main 交接](design/dual-principal-and-main-handoff.md)。
 
 当前开发基线：`hana-math v1.0.46`。宿主已受理换任后的审查消息、但 Main 执行中断时，已停止的项目可在核实旧会话空闲、无排队消息且原范围 Worker 已结清后显式换任。交接已提交时，普通恢复只续接同一候选；未确认的审查和已用预算保留。受理不明的发送仍不能借换任重放。详见[恢复与换任](../packages/hana-math/README.md)。
 
