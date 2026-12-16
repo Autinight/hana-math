@@ -280,7 +280,7 @@ async function integration(t, scenario) {
     assert.equal(calls.python.at(-1).envelope.error.code, 'not_found');
     await fail(read({ fact_id: revoked }), 'FACT_REVOKED');
     await fs.rename(path.join(facts, `${revoked}.md`), path.join(graph, '_revoked', `${revoked}.md`));
-    await fail(read({ fact_id: revoked }), 'FACT_NOT_FOUND'); // Core sees the moved fact as absent.
+    await fail(read({ fact_id: revoked }), 'FACT_REVOKED'); // Formal revocation shadows moved fact.
     for (const [deny, restore, code] of [
       [() => { workerToolSwitch = false; }, () => { workerToolSwitch = undefined; }, 'ROLE_DENIED'],
       [() => { exposureStatus = 'denied'; }, () => { exposureStatus = 'always'; }, 'ROLE_DENIED'],

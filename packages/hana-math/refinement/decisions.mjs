@@ -406,6 +406,39 @@ export function createRefinementDecisions({
       const idx = await store.readIndex(projectId);
       const task = await store.readTask(projectId, taskId);
       const branch = await store.readBranch(projectId, task.branchId);
+
+      // Wave 5A (A2b): If this exact decision + review snapshot already committed a Proof Artifact
+      // (FP2–FP5 interruption or idempotent replay), reconcile missing refinement records without
+      // re-running pre-checks, re-calling extract, or overwriting subsequent artifact pointers.
+      if (
+        isPlainObject(task.candidateReview)
+        && task.candidateReview.reviewId === expectedReviewId
+        && (expectedReviewDigest === null || expectedReviewDigest === undefined || task.candidateReview.reviewDigest === expectedReviewDigest)
+      ) {
+        const committed = await publishCoordinator.findCommittedDecisionArtifact({
+          projectId,
+          branchId: branch.branchId,
+          taskId: task.taskId,
+          reviewId: expectedReviewId,
+          reviewDigest: task.candidateReview.reviewDigest,
+          decision,
+        });
+        if (committed) {
+          return publishCoordinator.reconcileCommittedDecision({
+            projectId,
+            idx,
+            branch,
+            task,
+            committedArtifact: committed.artifact,
+            canonicalArtifactId: committed.canonicalArtifactId,
+            decision,
+            cleanActor,
+            cleanReason,
+            nowIso: new Date().toISOString(),
+          });
+        }
+      }
+
       check(task.status === 'review_ready' && isPlainObject(task.candidateReview),
         'REFINEMENT_REVIEW_REQUIRED', `Task ${taskId} must be in review_ready state with a prepared candidateReview before "${decision}"`);
       check(branch.status === 'open', 'REFINEMENT_BRANCH_CLOSED', `Branch ${branch.branchId} is ${branch.status}`);
@@ -500,14 +533,9 @@ export function createRefinementDecisions({
 
   async function isFactPhysicallyRevokedOnDisk(projectId, fid) {
     if (typeof fid !== 'string' || !FACT_ID_RE.test(fid)) return false;
-    const fgRoot = path.join(rootDir, 'context', 'projects', projectId, 'shared', 'fact_graph');
-    const factPath = path.join(fgRoot, 'facts', `${fid}.md`);
-    const revokedPath = path.join(fgRoot, '_revoked', `${fid}.md`);
+    const revokedPath = path.join(rootDir, 'context', 'projects', projectId, 'shared', 'fact_graph', '_revoked', `${fid}.md`);
     try {
-      const factExists = await fs.lstat(factPath).then((st) => !st.isSymbolicLink() && st.isFile(), () => false);
-      if (factExists) return false;
-      const revExists = await fs.lstat(revokedPath).then((st) => !st.isSymbolicLink() && st.isFile(), () => false);
-      return revExists;
+      return await fs.lstat(revokedPath).then((st) => !st.isSymbolicLink() && st.isFile(), () => false);
     } catch {
       return false;
     }

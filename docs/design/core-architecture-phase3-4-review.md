@@ -1,6 +1,6 @@
 # 核心架构重构：Phase 3 状态归属与 Phase 4 策略评审表
 
-**状态：Phase 3（3.1–3.3）已完成；Phase 4 逐项评审方案已就绪，待确认拍板后进入 Phase 5。** 关联主计划：[核心架构重构工程计划](core-architecture-refactor.md)。实测基线：`e53e8d4`（Phase 2 完成态）+ 本批 Phase 3 收拢与对照测试（`tests/phase3-ownership-and-tool-matrix.test.mjs`、`tests/proof-refinement-a2-baselines.test.mjs`）。
+**状态：Phase 3（3.1–3.3）与 Phase 4 逐项策略拍板已完成，按本表定稿进入 Phase 5（Wave 5A–5D）施工。** 关联主计划：[核心架构重构工程计划](core-architecture-refactor.md)。实测基线：`e53e8d4`（Phase 2 完成态）+ `45f4a69`（Phase 3 收拢与对照测试：`tests/phase3-ownership-and-tool-matrix.test.mjs`、`tests/proof-refinement-a2-baselines.test.mjs`）。
 
 ---
 
@@ -42,7 +42,7 @@
 
 ---
 
-## 三、Phase 4：业务策略逐项评审表（待确认拍板）
+## 三、Phase 4：业务策略逐项定稿结论（已拍板）
 
 按主计划开头三问逐项评估：**Q1 放行造成什么具体损害（实际场景）**、**Q2 给出哪些信息和操作后模型可自判/纠正/重试**、**Q3 误判是否越权、不可逆毁成果或产生无法确认/重复的副作用**。
 
@@ -79,11 +79,9 @@
   - Q1：放行“审核后悄然变化的 `contentHash`”且不留差异记录，会导致“已确认审核快照”与“实际发布版本”失真；若变化的是正文或新增不当引用，用户未见变化即签发。相反，仅因书目排版变化而强制重跑数学 Verifier 会浪费算力。
   - Q2：明确区分**数学核心哈希（闭包内各 Fact ID + 挂载基座 `mountedSha256`）**与**完整发布快照哈希（含 `external_refs`、定义、标题与版本类型）**；当数学核心未变仅元数据漂移时，向决策者展示字段级差异（新增/变更的 `external_refs` 等），允许按原快照发布或确认差异后发布，不自动重跑数学 Verifier。
   - Q3：若数学命题/证明/前驱发生变化而复用旧结论会损坏数学成果（必须拒绝并重验）；若仅元数据变更，风险在于“用户确认对象失实”，通过绑定确认快照与展示差异即可可控处理。
-- **建议策略（统一绑定快照，分类处理漂移）**：
-  - 统一 `merge_promote`（有/无覆盖凭证）与 `save_alternative` 的确认绑定语义：默认向 `proofArtifacts.extract` 传入 `expectedContentHash: review.candidateContentHash`，消除“静默发布漂移快照”。
-  - 发生 `contentHash` 漂移时，在错误详情中结构化区分 `driftKind: 'metadata_only' | 'math_content_changed'` 与具体差异字段：
-    - `math_content_changed`：硬拒绝，要求重新 `prepare_review`（及必要时数学核验）。
-    - `metadata_only`（`Fact ID` 集合与 `mountedSha256` 完全未变，仅 `external_refs`/排版变化）：提示刷新确认摘要，**复用原有数学与覆盖核验证据**（不重跑 Verifier），同时在发布记录中保留实际发布哈希与原审核记录的对应关系。
+- **定稿策略（统一严格绑定快照 + 展示具体差异，不造免复审豁免通道）**：
+  - 统一 `merge_promote`（有/无覆盖凭证）与 `save_alternative` 的确认绑定语义：默认向 `proofArtifacts.extract` 传入 `expectedContentHash: review.candidateContentHash`，彻底消除“审核快照与实际发布不一致”。
+  - 发生 `contentHash` 漂移时，统一拒绝并在错误详情中列出实际变化（哪些 Fact 的内容或 `external_refs` 发生了变化），由调用方重新执行 `prepare_review` 刷新确认摘要后再发布（只要数学 Fact ID 未变，刷新审核不会重跑数学 Verifier）。
   - `save_alternative` 将 `goal_proof` 存为 `independent_result` 时的预期版本类型差异，在提取前按目标类型校验内容，避免把类型转换误判为审核后漂移。
 
 ### 4. A3 · Worker 启动迟到回执与停止结算（P1）
@@ -118,7 +116,7 @@
 - **建议策略（收窄可见面 + 统一归一化，不扩大权限）**：
   1. **限时研究 Main 工具子集**：在 `researchToolNames('main', { assign, mode })` 中区分 `mode: 'timed'` 与 `'project'`——限时研究只暴露 `research/run-execution.mjs` 实际受理的核心工具（剔除 `fact_prune`/`fact_unprune`/`fact_frontier`/`fact_closure`/`fact_diff`/`fact_prune_preview`/`fact_pruned_search`/`math_explore`），不靠扩大限时研究写权限消错。
   2. **`math_assign` 参数归一化**：区分“省略 / `subgoalId: null`（无子目标占位）”与“非空 `subgoalId`（项目专属）”——在限时研究路径接受 `subgoalId: null` 并视同省略，但传入非空 `subgoalId` 或其他项目字段时仍明确拒绝。
-  3. **附带清理（Phase 3.3 实测发现）**：在 `research-bindings.mjs:authorize` 补上精炼 Worker 的 `REFINEMENT_STRIPPED_WORKER_TOOLS` 拒绝；为 `fact_search`/`gm_search`/`search_arxiv_theorems` 补标 `sessionPermission: { readOnly: true }`；移除注册表中不可达的 `branch_create` 动作与 `tool-normalizer.mjs` 中已废弃的 `math_worker`/`math_subproject` 别名；评审是否向 `paper-editor` 开放 `paper_ledger_update` 仅 `user_accepted` 动作或移除该未达分支。
+  3. **附带清理（Phase 3.3 实测发现）**：在 `research-bindings.mjs:authorize` 补上精炼 Worker 的 `REFINEMENT_STRIPPED_WORKER_TOOLS` 拒绝；为 `fact_search`/`gm_search`/`search_arxiv_theorems` 补标 `sessionPermission: { readOnly: true }`；移除注册表中不可达的 `branch_create` 动作与 `tool-normalizer.mjs` 中已废弃的 `math_worker`/`math_subproject` 别名；删除 `paper-review-schema.mjs` 中不可达的 `paper-editor` `user_accepted` 死分支，保持引文账本仅由 `paper-citation` 写入的分权边界。
 
 ### 7. A6 · 论文精修计划读取与修订范围证据复用（P1）
 
@@ -153,7 +151,7 @@
 
 ---
 
-## 四、建议的 Phase 5 实施顺序（待用户拍板）
+## 四、Phase 5 实施顺序（已确认）
 
 1. **Wave 5A（P0 成果与一致性保护）**：A2b 精炼发布幂等恢复 + A1 四处残余撤销优先级补齐。
 2. **Wave 5B（P1 核心策略落地）**：A1 剩余剪枝策略（`restore` 放行纯剪枝、`FactGraph.revoke` 支持直接撤剪枝、明确错误指引）+ A2a 审核快照统一绑定与元数据漂移分级处理。

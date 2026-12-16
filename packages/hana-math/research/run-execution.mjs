@@ -1054,9 +1054,16 @@ export function createResearchRunExecution({
         check(factIds.length <= 32 && new Set(factIds).size === factIds.length && factIds.every((id) => matchesId(FID, id)), 'INVALID_INPUT');
         if (args.status === 'completed') check(factIds.length > 0, 'HANDOFF_UNVERIFIED_FACTS');
         if (factIds.length > 0) {
-          const factsDir = store.absolute(`context/projects/${r.meta.projectId}/shared/fact_graph/facts`);
+          const fgRoot = store.absolute(`context/projects/${r.meta.projectId}/shared/fact_graph`);
+          const factsDir = path.join(fgRoot, 'facts');
+          const revokedDir = path.join(fgRoot, '_revoked');
           let hasDiskFactsDir = false;
           try { hasDiskFactsDir = (await fs.stat(factsDir)).isDirectory(); } catch { hasDiskFactsDir = false; }
+          for (const fid of factIds) {
+            let revoked = false;
+            try { revoked = (await fs.stat(path.join(revokedDir, `${fid}.md`))).isFile(); } catch { revoked = false; }
+            check(!revoked, 'HANDOFF_UNVERIFIED_FACTS');
+          }
           if (hasDiskFactsDir) {
             for (const fid of factIds) {
               let exists = false;

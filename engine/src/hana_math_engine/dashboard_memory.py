@@ -184,14 +184,17 @@ def build_dashboard_memory(project_id, inventory, args, *, updated_at):
     if args['view'] == 'channels':
         return {'channels': [{'kind': kind, 'role': role, 'count': counts[kind]} for kind, role in CHANNELS]}
 
-    paths = sorted(p for p in inventory if p.parent == Path('fact_graph/facts') and p.suffix == '.md')
+    revoked_dir = Path('fact_graph/_revoked')
+    paths = sorted(
+        p for p in inventory
+        if p.parent == Path('fact_graph/facts') and p.suffix == '.md' and revoked_dir / p.name not in inventory
+    )
     from .research import MAX_TREE_FILES
     require(len(paths) <= MAX_TREE_FILES, 'size_limit', f'dashboard fact index exceeds {MAX_TREE_FILES} facts')
     by_author = Counter()
     with_predecessors = 0
     for p in paths:
-        require(matches(FID, p.stem) and Path('fact_graph/_revoked') / p.name not in inventory,
-                'invalid_fact', 'invalid active fact in dashboard inventory')
+        require(matches(FID, p.stem), 'invalid_fact', 'invalid active fact in dashboard inventory')
         try:
             fact = _parse_fact_frontmatter(inventory[p].decode('utf-8'))
         except UnicodeError:
@@ -205,6 +208,7 @@ def build_dashboard_memory(project_id, inventory, args, *, updated_at):
     pruned_count = sum(
         1 for p in inventory
         if p.parent == Path('fact_graph/_pruned') and p.suffix == '.md' and matches(FID, p.stem)
+        and revoked_dir / p.name not in inventory
     )
     if pruned_count > 0:
         overview['pruned_facts'] = pruned_count

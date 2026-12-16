@@ -715,7 +715,7 @@ test('Phase 2D end-to-end: Project Main + Worker + Verifier + real Python Core (
   assert.deepEqual(revoked.reopenedSubgoals, ['sg-step-1']);
   const mainFactRevoked = await available.get('fact_get').execute({ fact_id: factId, context: mainContext });
   assert.equal(mainFactRevoked.isError, true);
-  assert.equal(mainFactRevoked.details.error.code, 'FACT_NOT_FOUND');
+  assert.equal(mainFactRevoked.details.error.code, 'FACT_REVOKED');
 
   const sg1After = good(await available.get('math_subgoal').execute({
     action: 'get', subgoalId: 'sg-step-1', context: mainContext,

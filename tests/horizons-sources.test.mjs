@@ -80,7 +80,8 @@ test('search returns filtered, paginated statement leads, pinned versions, revie
   await write(`${facts(child)}/${factId}.md`, markdown('Trace outside filter'));
   const pruned = `${shared(original)}/fact_graph/_pruned/${memoryId}.md`;
   await write(pruned, markdown('Trace old method', memoryId));
-  await write(`${shared(original)}/fact_graph/_revoked/${factId}.md`, markdown('Trace SECRET'));
+  const revokedOnlyId = 'fedcba9876543210';
+  await write(`${shared(original)}/fact_graph/_revoked/${revokedOnlyId}.md`, markdown('Trace SECRET', revokedOnlyId));
   const summary = { projectId: original, artifactId, contentHash, artifactKind: 'goal_proof', targetStatement: 'Trace identity',
     validationSnapshot: { status: 'valid', details: 'SECRET' } };
   await write(`proof-artifacts/${original}/index.json`, { projectId: original, artifacts: { [artifactId]: summary } });
@@ -227,4 +228,22 @@ test('directory caps report partial coverage; oversized inputs do not swallow he
   assert.equal(result.unreadable, true);
   assert.match(result.items[0].summary, /Trace estimate/);
   assert.ok(result.items[0].summary.length <= 240);
+});
+
+test('Wave 5A: _revoked shadows residual active and pruned copies in Horizons source search', async t => {
+  const { project, write, search } = await fixture(t);
+  await project(original);
+  const liveId = '1111111111111111';
+  const revActiveId = '2222222222222222';
+  const revPrunedId = '3333333333333333';
+  await write(`${facts(original)}/${liveId}.md`, markdown('Trace live lemma', liveId));
+  await write(`${facts(original)}/${revActiveId}.md`, markdown('Trace shadowed active', revActiveId));
+  await write(`${shared(original)}/fact_graph/_revoked/${revActiveId}.md`, markdown('Trace shadowed active', revActiveId));
+  await write(`${shared(original)}/fact_graph/_pruned/${revPrunedId}.md`, markdown('Trace shadowed pruned', revPrunedId));
+  await write(`${shared(original)}/fact_graph/_revoked/${revPrunedId}.md`, markdown('Trace shadowed pruned', revPrunedId));
+
+  const res = await search(actor, { query: 'Trace', projectIds: [original] }, guard);
+  assert.deepEqual(res.items.map(item => item.factId), [liveId]);
+  assert.equal((await search(actor, { query: revActiveId, projectIds: [original] }, guard)).items.length, 0);
+  assert.equal((await search(actor, { query: revPrunedId, projectIds: [original] }, guard)).items.length, 0);
 });

@@ -481,6 +481,11 @@ test('math_worker_handoff enforces verified fact_ids, rejects pending submission
             researchSvc.invoke('math_worker_handoff', { status: 'completed', summary: 'Fake claim', fact_ids: [FID_2] }, ctx),
             { code: 'HANDOFF_UNVERIFIED_FACTS' },
           );
+          // 1b. Formally revoked fact with residual active copy in facts/ must also be rejected!
+          await assert.rejects(
+            researchSvc.invoke('math_worker_handoff', { status: 'completed', summary: 'Revoked claim', fact_ids: ['3333333333333333'] }, ctx),
+            { code: 'HANDOFF_UNVERIFIED_FACTS' },
+          );
           // 2. Real verified fact_id on disk succeeds and sets handoffRequested!
           const receipt = await researchSvc.invoke('math_worker_handoff', {
             status: 'completed',
@@ -587,8 +592,12 @@ test('math_worker_handoff enforces verified fact_ids, rejects pending submission
   await contexts.prepareProjectWorkspace({ projectId: projId, role: 'worker', workerId: 'worker-1' });
   await contexts.assignWorkerTask({ projectId: projId, workerId: 'worker-1', task: 'Prove sg-bridge.', subgoalId: 'sg-bridge' });
   const factsDir = path.join(dataDir, 'context/projects', projId, 'shared/fact_graph/facts');
+  const revokedDir = path.join(dataDir, 'context/projects', projId, 'shared/fact_graph/_revoked');
   await fs.mkdir(factsDir, { recursive: true });
+  await fs.mkdir(revokedDir, { recursive: true });
   await fs.writeFile(path.join(factsDir, `${FID_1}.md`), `---\nfact_id: ${FID_1}\n---\n## statement\nVerified lemma.\n`, 'utf8');
+  await fs.writeFile(path.join(factsDir, '3333333333333333.md'), '---\nfact_id: 3333333333333333\n---\n## statement\nResidual copy.\n', 'utf8');
+  await fs.writeFile(path.join(revokedDir, '3333333333333333.md'), '---\nfact_id: 3333333333333333\n---\n## statement\nRevoked copy.\n', 'utf8');
   const sessions = createResearchSessions(sdk);
   researchSvc = await createResearchService(sdk, {
     contexts,

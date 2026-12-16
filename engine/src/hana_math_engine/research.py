@@ -675,6 +675,7 @@ def _dashboard_factgraph(root, project_id, shared_files, args=None):
     pruned_count = sum(
         1 for p in shared_files
         if p.parent == pruned_dir and p.suffix == '.md' and matches(FID, p.stem)
+        and revoked_dir / p.name not in shared_files
     )
 
     if mode == 'index':

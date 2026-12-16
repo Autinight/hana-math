@@ -318,6 +318,53 @@ class RevocationPrecedenceTests(unittest.TestCase):
         self.assertFalse(unprune_d["ok"])
         self.assertEqual(unprune_d["error"]["code"], "predecessor_revoked")
 
+    def test_wave5a_dashboard_memory_and_factgraph_respect_revoked_precedence(self) -> None:
+        a = self._add("Dashboard revoked precedence A.")
+        keep = self._add("Dashboard active fact K.")
+        p_only = self._add("Dashboard pruned-only fact P.")
+
+        # Prune A and P, then re-add A and formally revoke A (leaving _revoked/A + _pruned/A).
+        self.assertTrue(self._call("fact_prune", {"fact_ids": [a, p_only], "reason": "prune"})["ok"])
+        self.assertEqual(self._add("Dashboard revoked precedence A."), a)
+        self.assertTrue(self._call("fact_revoke", {"fact_id": a, "reason": "revoked A"})["ok"])
+
+        # dashboard_memory overview & dashboard_factgraph pruned_count must exclude _revoked/A from pruned_facts / pruned_count.
+        def call_control(op: str, arguments: dict) -> dict:
+            return research.dispatch(
+                self.data_dir,
+                {
+                    "schemaVersion": 1,
+                    "requestId": str(uuid.uuid4()),
+                    "operation": op,
+                    "arguments": arguments,
+                    "context": {
+                        "projectId": self.project_id,
+                        "runId": f"control-{uuid.uuid4()}",
+                        "author": "main",
+                        "role": "main",
+                    },
+                },
+            )
+
+        ov = call_control("dashboard_memory", {"view": "overview"})
+        self.assertTrue(ov["ok"], ov)
+        self.assertEqual(ov["result"]["data"]["facts"], 1)
+        self.assertEqual(ov["result"]["data"].get("pruned_facts"), 1)
+
+        fg_view = call_control("dashboard_factgraph", {})
+        self.assertTrue(fg_view["ok"], fg_view)
+        self.assertEqual(fg_view["result"]["graph"].get("pruned_count"), 1)
+
+        # Residual active copy alongside _revoked/A must be shadowed in dashboard_memory overview, not crash or count as active.
+        shutil.copyfile(
+            self.shared_root / "fact_graph" / "_revoked" / f"{a}.md",
+            self.shared_root / "fact_graph" / "facts" / f"{a}.md",
+        )
+        ov_coexist = call_control("dashboard_memory", {"view": "overview"})
+        self.assertTrue(ov_coexist["ok"], ov_coexist)
+        self.assertEqual(ov_coexist["result"]["data"]["facts"], 1)
+        self.assertEqual(ov_coexist["result"]["data"].get("pruned_facts"), 1)
+
 
 if __name__ == "__main__":
     unittest.main()

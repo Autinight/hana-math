@@ -4,7 +4,7 @@
 
 | 主题 | 文档 | 说明 |
 | --- | --- | --- |
-| 核心架构重构（Phase 0–3 已完成，Phase 4 待拍板） | [工程计划](design/core-architecture-refactor.md) · [Phase 3–4 归属与策略评审](design/core-architecture-phase3-4-review.md) | 模型负责研究判断，程序保证执行可信。Phase 0–3 已收口，Phase 4 逐项策略评审待拍板后进入 Phase 5 |
+| 核心架构重构（Phase 0–4 已完成，Phase 5 施工中） | [工程计划](design/core-architecture-refactor.md) · [Phase 3–4 归属与策略评审](design/core-architecture-phase3-4-review.md) | 模型负责研究判断，程序保证执行可信。Phase 0–4 已定稿收口，正按 Wave 5A–5D 落地 Phase 5 |
 | CLI 全角色接入（待评审） | [Codex CLI 与 AGY ACP 全角色接入计划](design/cli-role-backends.md) | 以 Hana 供应商接口验证工具调用，覆盖 10 个内置角色、混合派工和全 CLI 项目 |
 | 过度防御性设计重构 | [审查任务书](design/defensive-design-refactor.md) · [逐项验收记录](design/defensive-design-results.md) | 14 项处理结论、基线对照、性能代价及回退边界 |
 | 双主体平权与 Main 交接（待评审） | [更新方案](design/dual-principal-and-main-handoff.md) | Austin 与 Director 管理权限对等，Project 统一管理当前 Main；以 4010 恢复故障为首个验收场景。 |

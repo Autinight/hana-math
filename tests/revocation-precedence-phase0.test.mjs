@@ -503,3 +503,68 @@ test('Phase 0 (A1): revocation landing after preflight and before commit blocks 
   const listed = await racingArtifacts.list({ projectId: derived.projectId });
   assert.equal(listed.artifacts.length, 0);
 });
+
+test('Wave 5A (A1 residual gap): superseded refinement broadcast enforces _revoked precedence over residual facts copy', async t => {
+  const os = await import('node:os');
+  const { createProofArtifactService } = await import('../packages/hana-math/proof-artifact-service.mjs');
+  const { createProofRefinementService } = await import('../packages/hana-math/proof-refinement-service.mjs');
+
+  const rawDir = await fs.mkdtemp(path.join(os.tmpdir(), 'hana-wave5a-rev-'));
+  const dataDir = await fs.realpath(rawDir);
+  t.after(() => fs.rm(rawDir, { recursive: true, force: true }));
+
+  const projectId = 'project-wave5a-superseded';
+  const stmtA = 'Wave 5A superseded broadcast Fact A.';
+  const factA = await addFactViaRealCore(dataDir, projectId, { statement: stmtA });
+  let superseded = false;
+  const resolveProjectState = async () => ({
+    state: 'paused',
+    isSuperseded: superseded,
+    completionFactIds: [],
+    title: 'Wave 5A',
+    problem: 'Test superseded revocation broadcast.',
+  });
+  const callCore = (pid, op, args) => dispatchRealCore(dataDir, { projectId: pid, operation: op, args });
+  const proofArtifacts = createProofArtifactService({ dataDir, callCore, resolveProjectState });
+  const internalRevokeAuthority = Symbol('wave5a-revoke');
+  const proofRefinement = createProofRefinementService({
+    dataDir,
+    proofArtifacts,
+    callCore,
+    resolveProjectState,
+    internalRevokeAuthority,
+  });
+  t.after(async () => {
+    await proofRefinement.dispose();
+    await proofArtifacts.dispose();
+  });
+
+  const ext = await proofArtifacts.extract({
+    projectId,
+    rootFactIds: [factA],
+    artifactKind: 'independent_result',
+    targetStatement: stmtA,
+    actor: 'creator',
+  });
+  const { branch } = await proofRefinement.createBranch({
+    projectId,
+    baseArtifactId: ext.artifact.artifactId,
+    name: 'wave5a-branch',
+    objective: 'Check revoked broadcast with residual active file',
+  });
+
+  // Revoke factA, then place a residual active copy back in facts/ alongside _revoked/.
+  await dispatchRealCore(dataDir, { projectId, operation: 'fact_revoke', args: { fact_id: factA, reason: 'wave5a revoked' } });
+  const fgRoot = path.join(dataDir, 'context', 'projects', projectId, 'shared', 'fact_graph');
+  await fs.copyFile(path.join(fgRoot, '_revoked', `${factA}.md`), path.join(fgRoot, 'facts', `${factA}.md`));
+
+  superseded = true;
+  const broadcast = await proofRefinement.markRevokedFactsImpact(
+    { projectId, revokedFactIds: [factA], reason: 'wave5a revoked', actor: 'system' },
+    internalRevokeAuthority,
+  );
+  assert.equal(broadcast.affectedBranches.length, 1, 'superseded broadcast must recognize _revoked over residual facts copy');
+  assert.equal(broadcast.affectedBranches[0].branchId, branch.branchId);
+  const afterBranch = await proofRefinement.getBranch({ projectId, branchId: branch.branchId });
+  assert.equal(afterBranch.branch.errorFreeze?.status, 'revoked');
+});

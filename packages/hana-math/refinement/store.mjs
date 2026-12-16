@@ -146,6 +146,38 @@ export function createRefinementStore({
     return path.join(projectDir(projectId), 'discovery-reviews', `${reviewId}.json`);
   }
 
+  async function findDiscoveryReviewForPublishedDecision({ projectId, taskId, decision, publishedArtifactId }) {
+    const dir = path.join(projectDir(projectId), 'discovery-reviews');
+    let entries;
+    try {
+      entries = await fs.readdir(dir);
+    } catch (err) {
+      if (err?.code === 'ENOENT') return null;
+      throw err;
+    }
+    for (const file of entries.filter((f) => f.endsWith('.json')).sort()) {
+      const reviewId = file.slice(0, -5);
+      if (!DISCOVERY_REVIEW_ID_RE.test(reviewId)) continue;
+      let rec;
+      try {
+        rec = await safeReadJson(path.join(dir, file), rootDir);
+      } catch {
+        continue;
+      }
+      if (
+        isPlainObject(rec)
+        && rec.reviewId === reviewId
+        && rec.projectId === projectId
+        && rec.taskId === taskId
+        && rec.decision === decision
+        && rec.alternativeMethods?.publishedArtifactId === publishedArtifactId
+      ) {
+        return rec;
+      }
+    }
+    return null;
+  }
+
   async function saveDiscoveryReview(projectId, review) {
     await atomicWriteJson(discoveryReviewPath(projectId, review.reviewId), rootDir, review);
   }
@@ -978,6 +1010,7 @@ export function createRefinementStore({
     readTask,
     saveTask,
     persistDiscoveryReview,
+    findDiscoveryReviewForPublishedDecision,
     assertProjectNotSuperseded,
     assertRefinementEntryGate,
     getPlan,

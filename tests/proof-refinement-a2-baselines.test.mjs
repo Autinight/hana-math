@@ -548,7 +548,7 @@ for (const decision of ['merge_promote', 'save_alternative']) {
   });
 }
 
-test('Phase 2.4 A2b FP2 (save_alternative): failure during Discovery Review write after index commit causes restart retry to duplicate alternative artifact', async () => {
+test('Wave 5A A2b FP2 (save_alternative): failure during Discovery Review write after index commit recovers idempotently without duplicating artifact', async () => {
   const projectId = 'proj-a2b-fp2-alt';
   let extractCalls = 0;
   let blockerPath = null;
@@ -572,7 +572,7 @@ test('Phase 2.4 A2b FP2 (save_alternative): failure during Discovery Review writ
   blockerPath = path.join(ws.dataDir, 'proof-refinement', projectId, 'discovery-reviews');
 
   try {
-    const { task, prepared } = await prepareRefinedCandidate(ws, projectId);
+    const { baseArtifact, task, prepared } = await prepareRefinedCandidate(ws, projectId);
     await assert.rejects(
       () => ws.proofRefinement.applyUserDecision({
         projectId,
@@ -585,12 +585,11 @@ test('Phase 2.4 A2b FP2 (save_alternative): failure during Discovery Review writ
       (err) => err?.code === 'REFINEMENT_UNSAFE_PATH',
     );
 
-    // Artifact index already committed (2 artifacts), but task still review_ready and 0 discovery reviews
     const listedMid = await ws.proofArtifacts.list({ projectId, refreshValidity: false });
     assert.equal(listedMid.artifacts.length, 2);
+    const committedAlt = listedMid.artifacts.find((a) => a.artifactId !== baseArtifact.artifactId);
     assert.equal((await ws.proofRefinement.getTask({ projectId, taskId: task.taskId })).task.status, 'review_ready');
 
-    // Clear blocker, restart services, retry
     await fs.unlink(blockerPath);
     const restarted = ws.makeServices();
     const retried = await restarted.proofRefinement.applyUserDecision({
@@ -602,17 +601,18 @@ test('Phase 2.4 A2b FP2 (save_alternative): failure during Discovery Review writ
       expectedReviewDigest: prepared.reviewDigest,
     });
 
-    // Baseline A2b behavior: retry creates a SECOND duplicate alternative artifact (3 total)
     const listedAfter = await restarted.proofArtifacts.list({ projectId, refreshValidity: false });
-    assert.equal(listedAfter.artifacts.length, 3, 'current baseline duplicates alternative artifact on FP2 retry');
+    assert.equal(listedAfter.artifacts.length, 2, 'idempotent retry must NOT duplicate alternative artifact');
+    assert.equal(retried.artifact.artifactId, committedAlt.artifactId);
     assert.equal(retried.task.status, 'saved_alternative');
+    assert.equal(retried.branch.status, 'open');
     assert.equal((await restarted.proofRefinement.listDiscoveryReviews({ projectId })).reviews.length, 1);
   } finally {
     await ws.cleanup();
   }
 });
 
-test('Phase 2.4 A2b FP2 (merge_promote): failure during Discovery Review write leaves head switched while task stays review_ready and retry fails with REFINEMENT_BASELINE_CONFLICT', async () => {
+test('Wave 5A A2b FP2 (merge_promote): failure during Discovery Review write recovers idempotently without REFINEMENT_BASELINE_CONFLICT and preserves subsequent pointer changes', async () => {
   const projectId = 'proj-a2b-fp2-merge';
   let extractCalls = 0;
   let blockerPath = null;
@@ -652,33 +652,39 @@ test('Phase 2.4 A2b FP2 (merge_promote): failure during Discovery Review write l
     assert.equal(listedMid.artifacts.length, 2);
     const mergedArt = listedMid.artifacts.find((a) => a.artifactId !== baseArtifact.artifactId);
     assert.equal(mergedArt.isFamilyCurrent, true, 'family head already switched on disk');
-    assert.equal((await ws.proofRefinement.getTask({ projectId, taskId: task.taskId })).task.status, 'review_ready');
-    assert.equal((await ws.proofRefinement.getBranch({ projectId, branchId: branch.branchId })).branch.status, 'open');
 
-    // Clear blocker, restart services, retry -> baseline hits REFINEMENT_BASELINE_CONFLICT
+    // Simulate a subsequent family pointer restore back to baseArtifact before retry.
+    await ws.proofArtifacts.restore({ projectId, artifactId: baseArtifact.artifactId, target: 'family' });
+
     await fs.unlink(blockerPath);
     const restarted = ws.makeServices();
-    await assert.rejects(
-      () => restarted.proofRefinement.applyUserDecision({
-        projectId,
-        taskId: task.taskId,
-        decision: 'merge_promote',
-        confirmed: true,
-        expectedReviewId: prepared.reviewId,
-        expectedReviewDigest: prepared.reviewDigest,
-      }),
-      (err) => err?.code === 'REFINEMENT_BASELINE_CONFLICT',
-    );
+    const retried = await restarted.proofRefinement.applyUserDecision({
+      projectId,
+      taskId: task.taskId,
+      decision: 'merge_promote',
+      confirmed: true,
+      expectedReviewId: prepared.reviewId,
+      expectedReviewDigest: prepared.reviewDigest,
+    });
 
-    assert.equal((await restarted.proofRefinement.getTask({ projectId, taskId: task.taskId })).task.status, 'review_ready');
-    assert.equal((await restarted.proofRefinement.getBranch({ projectId, branchId: branch.branchId })).branch.status, 'open');
-    assert.equal((await restarted.proofRefinement.listDiscoveryReviews({ projectId })).reviews.length, 0);
+    assert.equal(retried.artifact.artifactId, mergedArt.artifactId);
+    assert.equal(retried.task.status, 'merged');
+    assert.equal(retried.branch.status, 'merged');
+    assert.equal((await restarted.proofRefinement.getTask({ projectId, taskId: task.taskId })).task.status, 'merged');
+    assert.equal((await restarted.proofRefinement.getBranch({ projectId, branchId: branch.branchId })).branch.status, 'merged');
+    assert.equal((await restarted.proofRefinement.listDiscoveryReviews({ projectId })).reviews.length, 1);
+
+    // Subsequent pointer change (restore back to baseArtifact) must NOT be overwritten by retry!
+    const listedAfter = await restarted.proofArtifacts.list({ projectId, refreshValidity: false });
+    assert.equal(listedAfter.artifacts.length, 2);
+    const baseAfter = listedAfter.artifacts.find((a) => a.artifactId === baseArtifact.artifactId);
+    assert.equal(baseAfter.isFamilyCurrent, true, 'retry must preserve subsequent family head pointer');
   } finally {
     await ws.cleanup();
   }
 });
 
-test('Phase 2.4 A2b FP3 (saveTask failure after Discovery Review write): merge_promote conflicts and save_alternative duplicates artifact and review on retry', async () => {
+test('Wave 5A A2b FP3 (saveTask failure after Discovery Review write): both merge_promote and save_alternative reuse existing discovery review and converge without duplicates', async () => {
   // 3a: merge_promote
   {
     const projectId = 'proj-a2b-fp3-merge';
@@ -708,24 +714,26 @@ test('Phase 2.4 A2b FP3 (saveTask failure after Discovery Review write): merge_p
       await fs.chmod(tasksDir, 0o700);
 
       const drDir = path.join(ws.dataDir, 'proof-refinement', projectId, 'discovery-reviews');
-      assert.equal((await ws.proofArtifacts.list({ projectId, refreshValidity: false })).artifacts.length, 2);
-      assert.equal((await listJsonFiles(drDir)).length, 1, 'discovery review JSON file already persisted on disk');
+      const drFilesBefore = await listJsonFiles(drDir);
+      assert.equal(drFilesBefore.length, 1, 'discovery review JSON file already persisted on disk');
       assert.equal((await ws.proofRefinement.listDiscoveryReviews({ projectId })).reviews.length, 0, 'index.json not updated yet');
-      assert.equal((await ws.proofRefinement.getTask({ projectId, taskId: task.taskId })).task.status, 'review_ready');
-      assert.equal((await ws.proofRefinement.getBranch({ projectId, branchId: branch.branchId })).branch.status, 'open');
 
       const restarted = ws.makeServices({ customOnDiscoveryReviewCreated: null });
-      await assert.rejects(
-        () => restarted.proofRefinement.applyUserDecision({
-          projectId,
-          taskId: task.taskId,
-          decision: 'merge_promote',
-          confirmed: true,
-          expectedReviewId: prepared.reviewId,
-          expectedReviewDigest: prepared.reviewDigest,
-        }),
-        (err) => err?.code === 'REFINEMENT_BASELINE_CONFLICT',
-      );
+      const retried = await restarted.proofRefinement.applyUserDecision({
+        projectId,
+        taskId: task.taskId,
+        decision: 'merge_promote',
+        confirmed: true,
+        expectedReviewId: prepared.reviewId,
+        expectedReviewDigest: prepared.reviewDigest,
+      });
+
+      assert.equal(retried.task.status, 'merged');
+      assert.equal(retried.branch.status, 'merged');
+      assert.equal((await restarted.proofArtifacts.list({ projectId, refreshValidity: false })).artifacts.length, 2);
+      assert.deepEqual(await listJsonFiles(drDir), drFilesBefore, 'retry must reuse the existing discovery review file on disk');
+      assert.equal((await restarted.proofRefinement.listDiscoveryReviews({ projectId })).reviews.length, 1);
+      assert.equal((await restarted.proofRefinement.getBranch({ projectId, branchId: branch.branchId })).branch.status, 'merged');
     } finally {
       await fs.chmod(tasksDir, 0o700).catch(() => {});
       await ws.cleanup();
@@ -761,9 +769,8 @@ test('Phase 2.4 A2b FP3 (saveTask failure after Discovery Review write): merge_p
       await fs.chmod(tasksDir, 0o700);
 
       const drDir = path.join(ws.dataDir, 'proof-refinement', projectId, 'discovery-reviews');
-      assert.equal((await ws.proofArtifacts.list({ projectId, refreshValidity: false })).artifacts.length, 2);
-      assert.equal((await listJsonFiles(drDir)).length, 1, 'discovery review JSON file already persisted on disk');
-      assert.equal((await ws.proofRefinement.listDiscoveryReviews({ projectId })).reviews.length, 0, 'index.json not updated yet');
+      const drFilesBefore = await listJsonFiles(drDir);
+      assert.equal(drFilesBefore.length, 1, 'discovery review JSON file already persisted on disk');
 
       const restarted = ws.makeServices({ customOnDiscoveryReviewCreated: null });
       const retried = await restarted.proofRefinement.applyUserDecision({
@@ -775,8 +782,9 @@ test('Phase 2.4 A2b FP3 (saveTask failure after Discovery Review write): merge_p
         expectedReviewDigest: prepared.reviewDigest,
       });
       assert.equal(retried.task.status, 'saved_alternative');
-      assert.equal((await restarted.proofArtifacts.list({ projectId, refreshValidity: false })).artifacts.length, 3);
-      assert.equal((await listJsonFiles(drDir)).length, 2, 'retry writes a second discovery review file while leaving first orphaned on disk');
+      assert.equal(retried.branch.status, 'open');
+      assert.equal((await restarted.proofArtifacts.list({ projectId, refreshValidity: false })).artifacts.length, 2);
+      assert.deepEqual(await listJsonFiles(drDir), drFilesBefore, 'retry must reuse the existing discovery review file on disk');
       assert.equal((await restarted.proofRefinement.listDiscoveryReviews({ projectId })).reviews.length, 1);
     } finally {
       await fs.chmod(tasksDir, 0o700).catch(() => {});
@@ -785,7 +793,7 @@ test('Phase 2.4 A2b FP3 (saveTask failure after Discovery Review write): merge_p
   }
 });
 
-test('Phase 2.4 A2b FP4 (merge_promote saveBranch failure) and FP5 (saveIndex failure): disk state and restart retry fail with REFINEMENT_REVIEW_REQUIRED', async () => {
+test('Wave 5A A2b FP4 (saveBranch failure), FP5 (saveIndex failure), replay idempotence, and non-reuse across different decisions/snapshots', async () => {
   // FP4: saveTask succeeds, saveBranch fails on merge_promote
   {
     const projectId = 'proj-a2b-fp4-merge';
@@ -814,14 +822,23 @@ test('Phase 2.4 A2b FP4 (merge_promote saveBranch failure) and FP5 (saveIndex fa
       );
       await fs.chmod(branchesDir, 0o700);
 
-      // Task file is already merged, branch file is still open, index still shows review_ready/open
       assert.equal((await ws.proofRefinement.getTask({ projectId, taskId: task.taskId })).task.status, 'merged');
       assert.equal((await ws.proofRefinement.getBranch({ projectId, branchId: branch.branchId })).branch.status, 'open');
-      const rawIdx = await readJson(path.join(ws.dataDir, 'proof-refinement', projectId, 'index.json'));
-      assert.equal(rawIdx.tasks[task.taskId].status, 'review_ready');
-      assert.equal(rawIdx.branches[branch.branchId].status, 'open');
 
       const restarted = ws.makeServices({ customOnDiscoveryReviewCreated: null });
+
+      // Different decision or different snapshot digest MUST NOT reuse the merge_promote receipt!
+      await assert.rejects(
+        () => restarted.proofRefinement.applyUserDecision({
+          projectId,
+          taskId: task.taskId,
+          decision: 'save_alternative',
+          confirmed: true,
+          expectedReviewId: prepared.reviewId,
+          expectedReviewDigest: prepared.reviewDigest,
+        }),
+        (err) => err?.code === 'REFINEMENT_REVIEW_REQUIRED',
+      );
       await assert.rejects(
         () => restarted.proofRefinement.applyUserDecision({
           projectId,
@@ -829,10 +846,41 @@ test('Phase 2.4 A2b FP4 (merge_promote saveBranch failure) and FP5 (saveIndex fa
           decision: 'merge_promote',
           confirmed: true,
           expectedReviewId: prepared.reviewId,
-          expectedReviewDigest: prepared.reviewDigest,
+          expectedReviewDigest: '0'.repeat(64),
         }),
         (err) => err?.code === 'REFINEMENT_REVIEW_REQUIRED',
       );
+
+      // Exact same decision & snapshot converges branch + index cleanly
+      const retried = await restarted.proofRefinement.applyUserDecision({
+        projectId,
+        taskId: task.taskId,
+        decision: 'merge_promote',
+        confirmed: true,
+        expectedReviewId: prepared.reviewId,
+        expectedReviewDigest: prepared.reviewDigest,
+      });
+      assert.equal(retried.task.status, 'merged');
+      assert.equal(retried.branch.status, 'merged');
+      assert.equal((await restarted.proofRefinement.getBranch({ projectId, branchId: branch.branchId })).branch.status, 'merged');
+      const rawIdx = await readJson(path.join(ws.dataDir, 'proof-refinement', projectId, 'index.json'));
+      assert.equal(rawIdx.tasks[task.taskId].status, 'merged');
+      assert.equal(rawIdx.branches[branch.branchId].status, 'merged');
+
+      // Replaying an already-settled identical decision is a pure idempotent no-op
+      const historyLenBefore = retried.task.statusHistory.length;
+      const replayed = await restarted.proofRefinement.applyUserDecision({
+        projectId,
+        taskId: task.taskId,
+        decision: 'merge_promote',
+        confirmed: true,
+        expectedReviewId: prepared.reviewId,
+        expectedReviewDigest: prepared.reviewDigest,
+      });
+      assert.equal(replayed.artifact.artifactId, retried.artifact.artifactId);
+      assert.equal(replayed.task.statusHistory.length, historyLenBefore);
+      assert.equal((await restarted.proofArtifacts.list({ projectId, refreshValidity: false })).artifacts.length, 2);
+      assert.equal((await restarted.proofRefinement.listDiscoveryReviews({ projectId })).reviews.length, 1);
     } finally {
       await fs.chmod(branchesDir, 0o700).catch(() => {});
       await ws.cleanup();
@@ -867,32 +915,28 @@ test('Phase 2.4 A2b FP4 (merge_promote saveBranch failure) and FP5 (saveIndex fa
       );
       await fs.chmod(projDir, 0o700);
 
-      assert.equal(
-        (await ws.proofRefinement.getTask({ projectId, taskId: task.taskId })).task.status,
-        decision === 'merge_promote' ? 'merged' : 'saved_alternative',
-      );
-      assert.equal(
-        (await ws.proofRefinement.getBranch({ projectId, branchId: branch.branchId })).branch.status,
-        decision === 'merge_promote' ? 'merged' : 'open',
-      );
-      const rawIdx = await readJson(path.join(projDir, 'index.json'));
-      assert.equal(rawIdx.tasks[task.taskId].status, 'review_ready', 'index.json still lags behind saved task file');
-      if (decision === 'merge_promote') {
-        assert.equal(rawIdx.branches[branch.branchId].status, 'open', 'index.json still lags behind saved branch file');
-      }
+      const rawIdxBefore = await readJson(path.join(projDir, 'index.json'));
+      assert.equal(rawIdxBefore.tasks[task.taskId].status, 'review_ready', 'index.json still lags behind saved task file');
 
       const restarted = ws.makeServices({ customOnDiscoveryReviewCreated: null });
-      await assert.rejects(
-        () => restarted.proofRefinement.applyUserDecision({
-          projectId,
-          taskId: task.taskId,
-          decision,
-          confirmed: true,
-          expectedReviewId: prepared.reviewId,
-          expectedReviewDigest: prepared.reviewDigest,
-        }),
-        (err) => err?.code === 'REFINEMENT_REVIEW_REQUIRED',
-      );
+      const retried = await restarted.proofRefinement.applyUserDecision({
+        projectId,
+        taskId: task.taskId,
+        decision,
+        confirmed: true,
+        expectedReviewId: prepared.reviewId,
+        expectedReviewDigest: prepared.reviewDigest,
+      });
+
+      const expectedTaskStatus = decision === 'merge_promote' ? 'merged' : 'saved_alternative';
+      const expectedBranchStatus = decision === 'merge_promote' ? 'merged' : 'open';
+      assert.equal(retried.task.status, expectedTaskStatus);
+      assert.equal(retried.branch.status, expectedBranchStatus);
+      const rawIdxAfter = await readJson(path.join(projDir, 'index.json'));
+      assert.equal(rawIdxAfter.tasks[task.taskId].status, expectedTaskStatus);
+      assert.equal(rawIdxAfter.branches[branch.branchId].status, expectedBranchStatus);
+      assert.equal((await restarted.proofArtifacts.list({ projectId, refreshValidity: false })).artifacts.length, 2);
+      assert.equal((await restarted.proofRefinement.listDiscoveryReviews({ projectId })).reviews.length, 1);
     } finally {
       await fs.chmod(projDir, 0o700).catch(() => {});
       await ws.cleanup();

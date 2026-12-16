@@ -129,6 +129,17 @@ function statement(markdown, factId) {
   return body.slice(1, next < 0 ? undefined : next).join(' ');
 }
 
+async function isRevoked(store, shared, factId) {
+  try {
+    const dir = await store.directory([...shared, 'fact_graph', '_revoked']);
+    const st = await fs.lstat(path.join(dir, `${factId}.md`));
+    return st.isFile();
+  } catch (error) {
+    if (error?.code === 'ENOENT') return false;
+    throw error;
+  }
+}
+
 async function facts(store, shared, folder, scan) {
   const base = [...shared, 'fact_graph', folder];
   const ids = [];
@@ -149,6 +160,7 @@ async function facts(store, shared, folder, scan) {
   if (probe) ids.push(scan.query);
   for (const factId of ids.sort()) {
     try {
+      if (await isRevoked(store, shared, factId)) continue;
       const text = await store.read([...base, `${factId}.md`], probe && factId === scan.query);
       if (text !== null) scan.add({ kind: folder === 'facts' ? 'fact' : 'pruned_fact', factId }, statement(text, factId));
     } catch { scan.unreadable = true; }

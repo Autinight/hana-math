@@ -285,6 +285,9 @@ function summarizeArtifact(artifact) {
     externalRefCount: Array.isArray(artifact.externalRefs) ? artifact.externalRefs.length : 0,
     contentHash: artifact.contentHash,
     validationSnapshot: structuredClone(artifact.validationSnapshot),
+    ...(isPlainObject(artifact.refinementMetadata?.decisionIdentity)
+      ? { refinementDecisionIdentity: structuredClone(artifact.refinementMetadata.decisionIdentity) }
+      : {}),
     createdAt: artifact.createdAt,
     createdBy: artifact.createdBy,
   };
