@@ -1,8 +1,8 @@
 # 路线图
 
-当前按[核心架构重构返工清单](design/core-architecture-rework.md)分两批处理 5 项待办。先修正论文精修交付和模型工具说明，再统一剪枝后的恢复提示与统计。禁止为真实流程中难以发生的情形新增防御逻辑。
+[核心架构重构返工清单](design/core-architecture-rework.md)的 5 项待办已分两批完成：恢复论文精修默认 `math` 交付门禁并向 Editor 提供相对基准版的文件差异，移除不可执行的 `branch_create`，明确限时 Main 的 `math_subgoal` 动作，区分剪枝与真正缺失的提取提示并在按版本派生时返回 `prunedDependencyFactIds`，同时统一原样重提后的剪枝计数。
 
-当前开发基线为 `hana-math v1.0.47`。[核心架构重构工程计划](design/core-architecture-refactor.md) Phase 0–5 已实施，涵盖项目、研究、证明精炼三个服务的拆分，撤销与剪枝、审核快照与发布恢复、Worker 回执与 Main 换任、工具与论文流程，以及事实图遍历和研究视野提醒优化。详见[阶段评审与验收记录](design/core-architecture-phase3-4-review.md)。v1.0.46 的换任审查中断恢复见[恢复与换任](../packages/hana-math/README.md)，相关草案见[双主体平权与 Main 交接](design/dual-principal-and-main-handoff.md)。
+当前开发基线为 `hana-math v1.0.48`。[核心架构重构工程计划](design/core-architecture-refactor.md) Phase 0–5 及返工清单 5 项均已落地，涵盖项目、研究、证明精炼三个服务的拆分，撤销与剪枝反馈、审核快照与发布恢复、Worker 回执与 Main 换任、工具契约与论文交付，以及事实图遍历和研究视野提醒优化。详见[阶段评审与验收记录](design/core-architecture-phase3-4-review.md)。v1.0.46 的换任审查中断恢复见[恢复与换任](../packages/hana-math/README.md)，相关草案见[双主体平权与 Main 交接](design/dual-principal-and-main-handoff.md)。
 
 v1.0.44–1.0.45：精炼按任务限制 Worker 并发，启动回执迟到时仍执行停止。普通精炼用原幂等键重试时复用已创建的分支，宿主确认接收启动消息后才报告 Refiner 已启动。定稿取消时保留原目标。引文扫描区分 TeX 字面量和注释。明确的文末致谢及纯文字折行可复用审计；含义未确定的正文变化由 Citation 局部复核。详见[复审记录](design/defensive-design-results.md)。
 

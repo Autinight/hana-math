@@ -4,7 +4,7 @@
 
 | 主题 | 文档 | 说明 |
 | --- | --- | --- |
-| **核心架构重构** | [返工清单](design/core-architecture-rework.md) · [工程计划](design/core-architecture-refactor.md) · [Phase 3–5 归属、策略与验收](design/core-architecture-phase3-4-review.md) | Phase 0–5 已实施。复核后列出 5 项待办，分两批修正论文交付、工具契约和剪枝反馈 |
+| **核心架构重构** | [返工清单](design/core-architecture-rework.md) · [工程计划](design/core-architecture-refactor.md) · [Phase 3–5 归属、策略与验收](design/core-architecture-phase3-4-review.md) | Phase 0–5 与返工清单 5 项待办均已完成，收口论文交付、工具契约与剪枝反馈 |
 | CLI 全角色接入（评审修订稿，P0 待验） | [Codex CLI 与 AGY ACP 全角色接入计划](design/cli-role-backends.md) | 分别验证 CLI 隔离、模型注册、工具往返、故障恢复和独立核验，对照独立供应商包与内置方案 |
 | 过度防御性设计重构 | [审查任务书](design/defensive-design-refactor.md) · [逐项验收记录](design/defensive-design-results.md) | 14 项处理结论、基线对照、性能代价及回退边界 |
 | 双主体平权与 Main 交接（待评审） | [更新方案](design/dual-principal-and-main-handoff.md) | Austin 与 Director 管理权限对等，Project 统一管理当前 Main；以 4010 恢复故障为首个验收场景。 |
@@ -12,7 +12,7 @@
 | **Agent 接口工程重构（已落地）** | [Agent 接口工程重构设计方案](design/agent-interface-refactor.md) | **v1.1 Frozen Wave 1–3 全部收口**：统一数据兼容、合并预检同源、崩溃级写幂等、五分类可恢复错误、ActionRegistry、3 个窄面高层工具、4 套官方 Skill 与脱敏工具质量可观测 |
 | **证明管理与精炼（已落地）** | [Proof Management & Refinement 设计方案](design/proof-refinement.md) | **v2.2 Frozen Phase 1–4 全部签字放行**：`Proof Artifact`、闭包精炼、安全替代合并与 Paper 固定绑定 |
 | 研究视野 | [Research Horizons 设计书 V1.0](design/research-horizons.md) · [验收表](research-horizons-checklist.md) | 灵感、野望、项目提名与选题交接；[当前实现与验证范围](development.md#研究视野) |
-| 路线图 | [路线图](roadmap.md) | 当前开发基线（`v1.0.47`）、返工安排与已落地阶段总览 |
+| 路线图 | [路线图](roadmap.md) | 当前开发基线（`v1.0.48` · 核心架构重构与返工收口）与已落地阶段总览 |
 | 开发与验证 | [开发说明](development.md) | 本地依赖、测试命令、离线 IPC 归档、打包核验与核心代码入口 |
 | 原生化与零报错（已落地） | [原生化、契约精简与零工具报错方案](design/native-contracts-and-zero-error-tools.md) | 彻底去 Danus、契约 10× 精简、按角色拆工具与统一归一化零报错层 |
 | `plan` 退场（已落地） | [`plan` 退场与 `subgoal` 统一重构方案](design/plan-retirement-and-subgoal-unification.md) | Clean-Slate 移除 `plan` 频道与冗余 Skill、三层强校验 `links.subgoal` |
