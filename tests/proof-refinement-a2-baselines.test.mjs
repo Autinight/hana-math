@@ -253,7 +253,7 @@ test('Phase 2.4 A2a (control): unchanged candidate publishes identical contentHa
   }
 });
 
-test('Phase 2.4 A2a (merge_promote without attestation): post-review external_refs mutation diverges contentHash yet succeeds', async () => {
+test('Wave 5B A2a (merge_promote without attestation): post-review external_refs mutation rejected with REFINEMENT_REVIEW_STALE + changedFactIds, then succeeds after prepareCandidateReview refresh', async () => {
   const projectId = 'proj-a2a-merge-diverge';
   let armed = false;
   let extractCountInDecision = 0;
@@ -284,91 +284,154 @@ test('Phase 2.4 A2a (merge_promote without attestation): post-review external_re
   });
 
   try {
-    const { task, newIds, prepared } = await prepareRefinedCandidate(ws, projectId);
+    const { branch, task, newIds, prepared } = await prepareRefinedCandidate(ws, projectId);
     mutateTarget = { sharedRoot: ws.sharedRoot };
     armed = true;
 
+    let caught = null;
+    await assert.rejects(
+      () => ws.proofRefinement.applyUserDecision({
+        projectId,
+        taskId: task.taskId,
+        decision: 'merge_promote',
+        confirmed: true,
+        expectedReviewId: prepared.reviewId,
+        expectedReviewDigest: prepared.reviewDigest,
+      }),
+      (err) => {
+        caught = err;
+        return err?.code === 'REFINEMENT_REVIEW_STALE';
+      },
+    );
+
+    assert.equal(extractCountInDecision, 2);
+    assert.equal(readdedId, newIds.dep, 're-adding identical math with new external_refs preserves Fact ID');
+    assert.deepEqual(caught.details?.changedFactIds, [newIds.dep], 'stale error must identify the exact changed fact');
+    assert.equal(caught.details?.expectedContentHash, prepared.candidateReview.candidateContentHash);
+    assert.notEqual(caught.details?.actualContentHash, prepared.candidateReview.candidateContentHash);
+    assert.equal((await ws.proofArtifacts.list({ projectId, refreshValidity: false })).artifacts.length, 1);
+    assert.equal((await ws.proofRefinement.getTask({ projectId, taskId: task.taskId })).task.status, 'review_ready');
+
+    // Refresh review snapshot (no Verifier re-run) and re-confirm -> publishes exact matched hash!
+    armed = false;
+    const refreshed = await ws.proofRefinement.prepareCandidateReview({
+      projectId,
+      branchId: branch.branchId,
+      taskId: task.taskId,
+      candidateRootFactIds: [newIds.candRoot],
+      targetStatement: 'Target theorem T holds for all synthetic n >= 1.',
+      concludingFactId: newIds.candRoot,
+      commentary: 'Refreshed after external_refs update.',
+    });
     const merged = await ws.proofRefinement.applyUserDecision({
       projectId,
       taskId: task.taskId,
       decision: 'merge_promote',
       confirmed: true,
-      expectedReviewId: prepared.reviewId,
-      expectedReviewDigest: prepared.reviewDigest,
+      expectedReviewId: refreshed.reviewId,
+      expectedReviewDigest: refreshed.reviewDigest,
     });
-
-    assert.equal(extractCountInDecision, 2, 'applyUserDecision should extract once for live check and once inside proofArtifacts.extract');
-    assert.equal(readdedId, newIds.dep, 're-adding identical math with new external_refs preserves Fact ID');
-    assert.notEqual(
-      merged.artifact.contentHash,
-      prepared.candidateReview.candidateContentHash,
-      'published artifact contentHash diverges from reviewed snapshot hash',
-    );
-    assert.equal(merged.task.candidateReview.candidateContentHash, prepared.candidateReview.candidateContentHash);
-    assert.equal(merged.task.result.contentHash, merged.artifact.contentHash);
+    assert.equal(merged.artifact.contentHash, refreshed.candidateReview.candidateContentHash);
     assert.equal(merged.task.status, 'merged');
   } finally {
     await ws.cleanup();
   }
 });
 
-test('Phase 2.4 A2a (save_alternative): post-review external_refs mutation diverges contentHash yet succeeds without moving base head', async () => {
-  const projectId = 'proj-a2a-alt-diverge';
-  let armed = false;
-  let extractCountInDecision = 0;
-  let mutateTarget = null;
-  let readdedId = null;
+test('Wave 5B A2a (save_alternative): rejects post-review external_refs mutation with changedFactIds while allowing unchanged goal_proof -> independent_result conversion', async () => {
+  // Part 1: independent_result base with post-review external_refs drift -> REFINEMENT_REVIEW_STALE
+  {
+    const projectId = 'proj-a2a-alt-diverge';
+    let armed = false;
+    let extractCountInDecision = 0;
+    let mutateTarget = null;
+    let readdedId = null;
 
-  const ws = await setupWorkspace(projectId, [
-    { key: 'baseRoot', statement: 'Target theorem T holds for all synthetic n >= 1.', proof: 'Original long proof of T.' },
-  ], {
-    wrapCallCore: (raw) => async (pid, op, args) => {
-      const res = await raw(pid, op, args);
-      if (armed && op === 'proof_artifact_extract') {
-        extractCountInDecision += 1;
-        if (extractCountInDecision === 1 && mutateTarget) {
-          const updated = seedFacts(mutateTarget.sharedRoot, pid, [
-            {
-              key: 'depMutated',
-              statement: 'Helper lemma H holds for all synthetic n >= 1.',
-              proof: 'Proof of helper lemma H.',
-              external_refs: [{ title: 'Post-review alternative reference' }],
-            },
-          ]);
-          readdedId = updated.depMutated;
+    const ws = await setupWorkspace(projectId, [
+      { key: 'baseRoot', statement: 'Target theorem T holds for all synthetic n >= 1.', proof: 'Original long proof of T.' },
+    ], {
+      wrapCallCore: (raw) => async (pid, op, args) => {
+        const res = await raw(pid, op, args);
+        if (armed && op === 'proof_artifact_extract') {
+          extractCountInDecision += 1;
+          if (extractCountInDecision === 1 && mutateTarget) {
+            const updated = seedFacts(mutateTarget.sharedRoot, pid, [
+              {
+                key: 'depMutated',
+                statement: 'Helper lemma H holds for all synthetic n >= 1.',
+                proof: 'Proof of helper lemma H.',
+                external_refs: [{ title: 'Post-review alternative reference' }],
+              },
+            ]);
+            readdedId = updated.depMutated;
+          }
         }
-      }
-      return res;
-    },
-  });
-
-  try {
-    const { baseArtifact, task, newIds, prepared } = await prepareRefinedCandidate(ws, projectId);
-    mutateTarget = { sharedRoot: ws.sharedRoot };
-    armed = true;
-
-    const saved = await ws.proofRefinement.applyUserDecision({
-      projectId,
-      taskId: task.taskId,
-      decision: 'save_alternative',
-      confirmed: true,
-      expectedReviewId: prepared.reviewId,
-      expectedReviewDigest: prepared.reviewDigest,
+        return res;
+      },
     });
 
-    assert.equal(extractCountInDecision, 2);
-    assert.equal(readdedId, newIds.dep);
-    assert.notEqual(saved.artifact.contentHash, prepared.candidateReview.candidateContentHash);
-    assert.equal(saved.task.status, 'saved_alternative');
-    assert.equal(saved.branch.status, 'open');
+    try {
+      const { baseArtifact, task, newIds, prepared } = await prepareRefinedCandidate(ws, projectId);
+      mutateTarget = { sharedRoot: ws.sharedRoot };
+      armed = true;
 
-    const listed = await ws.proofArtifacts.list({ projectId, refreshValidity: false });
-    assert.equal(listed.artifacts.length, 2);
-    const baseAfter = listed.artifacts.find((a) => a.artifactId === baseArtifact.artifactId);
-    assert.equal(baseAfter.isFamilyCurrent, true);
-    assert.notEqual(saved.artifact.artifactFamilyId, baseArtifact.artifactFamilyId);
-  } finally {
-    await ws.cleanup();
+      let caught = null;
+      await assert.rejects(
+        () => ws.proofRefinement.applyUserDecision({
+          projectId,
+          taskId: task.taskId,
+          decision: 'save_alternative',
+          confirmed: true,
+          expectedReviewId: prepared.reviewId,
+          expectedReviewDigest: prepared.reviewDigest,
+        }),
+        (err) => {
+          caught = err;
+          return err?.code === 'REFINEMENT_REVIEW_STALE';
+        },
+      );
+
+      assert.equal(extractCountInDecision, 2);
+      assert.equal(readdedId, newIds.dep);
+      assert.deepEqual(caught.details?.changedFactIds, [newIds.dep]);
+      const listed = await ws.proofArtifacts.list({ projectId, refreshValidity: false });
+      assert.equal(listed.artifacts.length, 1);
+      assert.equal(listed.artifacts[0].artifactId, baseArtifact.artifactId);
+      assert.equal((await ws.proofRefinement.getTask({ projectId, taskId: task.taskId })).task.status, 'review_ready');
+    } finally {
+      await ws.cleanup();
+    }
+  }
+
+  // Part 2: unchanged goal_proof saved as independent_result alternative succeeds cleanly
+  {
+    const projectId = 'proj-a2a-alt-kind-conv';
+    const ws = await setupWorkspace(projectId, [
+      { key: 'baseRoot', statement: 'Target theorem T holds for all synthetic n >= 1.', proof: 'Original goal proof of T.' },
+    ], {
+      state: 'completed',
+      completionFactKeys: ['baseRoot'],
+    });
+    try {
+      const { baseArtifact, task, prepared } = await prepareRefinedCandidate(ws, projectId, {
+        artifactKind: 'goal_proof',
+        targetStatement: 'Target theorem T holds for all synthetic n >= 1.',
+      });
+      const saved = await ws.proofRefinement.applyUserDecision({
+        projectId,
+        taskId: task.taskId,
+        decision: 'save_alternative',
+        confirmed: true,
+        expectedReviewId: prepared.reviewId,
+        expectedReviewDigest: prepared.reviewDigest,
+      });
+      assert.equal(saved.artifact.artifactKind, 'independent_result');
+      assert.equal(saved.task.status, 'saved_alternative');
+      assert.equal(saved.branch.status, 'open');
+      assert.equal(saved.canonicalArtifactId, baseArtifact.artifactId);
+    } finally {
+      await ws.cleanup();
+    }
   }
 });
 

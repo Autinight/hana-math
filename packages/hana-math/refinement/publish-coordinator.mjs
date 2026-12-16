@@ -204,6 +204,7 @@ export function createRefinementPublishCoordinator({
     liveValidation,
     livePrunedFactIds,
     liveDiffMetrics,
+    liveFactDigests = null,
     lineage = null,
     shouldPromoteCanonical = false,
     mergedKind = null,
@@ -220,6 +221,9 @@ export function createRefinementPublishCoordinator({
 
     if (decision === 'save_alternative') {
       // Save as non-canonical independent alternative in a fresh alternative lineage (zero change to Canonical or base family head!)
+      // Wave 5B (A2a): Bind to exact reviewed fact digests; when baseArtifact is already independent_result,
+      // also bind expectedContentHash. When baseArtifact is goal_proof, expected kind conversion changes
+      // artifactKind inside contentHash while expectedFactDigests still strictly guards every fact byte.
       const saved = await proofArtifacts.extract({
         projectId,
         rootFactIds: review.candidateRootFactIds,
@@ -228,6 +232,10 @@ export function createRefinementPublishCoordinator({
         title: `${review.title} (Alternative)`,
         description: cleanReason || review.description,
         parentArtifactIds: [branch.baseArtifactId],
+        ...(baseArtifact?.artifactKind === 'independent_result'
+          ? { expectedContentHash: review.candidateContentHash }
+          : {}),
+        ...(liveFactDigests ? { expectedFactDigests: liveFactDigests } : {}),
         replacementMap: liveValidation.replacementMap,
         refinementMetadata: {
           branchId: branch.branchId,
@@ -296,7 +304,8 @@ export function createRefinementPublishCoordinator({
       parentArtifactIds: [branch.baseArtifactId],
       concludingFactId: review.concludingFactId,
       verifierCoverageAttestation,
-      ...(verifierCoverageAttestation ? { expectedContentHash: review.candidateContentHash } : {}),
+      expectedContentHash: review.candidateContentHash,
+      ...(liveFactDigests ? { expectedFactDigests: liveFactDigests } : {}),
       replacementMap: liveValidation.replacementMap,
       refinementMetadata: {
         branchId: branch.branchId,

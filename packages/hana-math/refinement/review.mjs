@@ -244,6 +244,7 @@ export function createRefinementReview({
         replacementMap: validation.replacementMap,
         warnings: validation.warnings,
         candidateContentHash: candidateExtracted.contentHash,
+        candidateFactDigests: structuredClone(candidateExtracted.proofManifest?.factDigests || {}),
         diff,
       };
 
@@ -347,9 +348,32 @@ export function createRefinementReview({
     check(liveExtracted?.currentValidity?.status === 'valid',
       'REFINEMENT_MERGE_BLOCKED_REVOKED',
       'Candidate proof is no longer valid (a required fact was revoked or modified after review_ready); merge blocked.');
-    check(liveExtracted.contentHash === review.candidateContentHash,
-      'REFINEMENT_REVIEW_STALE',
-      'Candidate proof content hash changed after review_ready; refresh and re-review before confirming.');
+    if (liveExtracted.contentHash !== review.candidateContentHash) {
+      const expected = isPlainObject(review.candidateFactDigests) ? review.candidateFactDigests : null;
+      const actual = isPlainObject(liveExtracted.proofManifest?.factDigests) ? liveExtracted.proofManifest.factDigests : {};
+      const changedFactIds = [];
+      const addedFactIds = [];
+      const removedFactIds = [];
+      if (expected) {
+        for (const fid of Object.keys(expected).sort()) {
+          if (!Object.hasOwn(actual, fid)) removedFactIds.push(fid);
+          else if (actual[fid] !== expected[fid]) changedFactIds.push(fid);
+        }
+        for (const fid of Object.keys(actual).sort()) {
+          if (!Object.hasOwn(expected, fid)) addedFactIds.push(fid);
+        }
+      }
+      const driftNote = changedFactIds.length > 0 ? ` Changed facts: ${changedFactIds.join(', ')}.` : '';
+      throw fail(
+        'REFINEMENT_REVIEW_STALE',
+        `Candidate proof content changed after review_ready.${driftNote} Refresh with prepare_review and re-confirm before publishing.`,
+        {
+          expectedContentHash: review.candidateContentHash,
+          actualContentHash: liveExtracted.contentHash,
+          ...(expected ? { changedFactIds, addedFactIds, removedFactIds } : {}),
+        },
+      );
+    }
 
     const liveValidation = validateCandidateClosure({
       baseArtifact,
@@ -419,12 +443,14 @@ export function createRefinementReview({
 
     const livePrunedFactIds = [...(liveDiff.prunePreview?.prunedFactIds || [])];
     const liveDiffMetrics = liveDiff.metrics ? structuredClone(liveDiff.metrics) : null;
+    const liveFactDigests = structuredClone(liveExtracted.proofManifest?.factDigests || {});
     return {
       baseArtifact,
       liveValidation,
       liveReviewDigest,
       livePrunedFactIds,
       liveDiffMetrics,
+      liveFactDigests,
     };
   }
 

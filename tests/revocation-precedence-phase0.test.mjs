@@ -568,3 +568,96 @@ test('Wave 5A (A1 residual gap): superseded refinement broadcast enforces _revok
   const afterBranch = await proofRefinement.getBranch({ projectId, branchId: branch.branchId });
   assert.equal(afterBranch.branch.errorFreeze?.status, 'revoked');
 });
+
+test('Wave 5B (A1 pruning policies): restore allows pruned-only historical proof with prunedDependencyFactIds and readSeedReviewAlerts distinguishes pruned from missing', async t => {
+  const os = await import('node:os');
+  const { createProofArtifactService } = await import('../packages/hana-math/proof-artifact-service.mjs');
+
+  const rawDir = await fs.mkdtemp(path.join(os.tmpdir(), 'hana-wave5b-prune-'));
+  const dataDir = await fs.realpath(rawDir);
+  t.after(() => fs.rm(rawDir, { recursive: true, force: true }));
+
+  const projectId = 'project-wave5b-prune';
+  await fs.mkdir(path.join(dataDir, 'research', 'projects', projectId), { recursive: true });
+  const stmtA = 'Wave 5B pruned dependency A.';
+  const stmtB = 'Wave 5B alternate proof B.';
+  const factA = await addFactViaRealCore(dataDir, projectId, { statement: stmtA });
+  const factB = await addFactViaRealCore(dataDir, projectId, { statement: stmtB });
+
+  const callCore = (pid, op, args) => dispatchRealCore(dataDir, { projectId: pid, operation: op, args });
+  const proofArtifacts = createProofArtifactService({
+    dataDir,
+    callCore,
+    resolveProjectState: async () => ({
+      state: 'paused',
+      isSuperseded: false,
+      completionFactIds: [],
+      title: 'Wave 5B Prune',
+      problem: 'Test pruned-only restore and alert status.',
+    }),
+  });
+  t.after(() => proofArtifacts.dispose());
+
+  // Extract v1 on factA, then extract v2 on factB in the same family so v2 becomes family current.
+  const v1 = await proofArtifacts.extract({
+    projectId,
+    rootFactIds: [factA],
+    artifactKind: 'independent_result',
+    targetStatement: stmtA,
+    actor: 'creator',
+  });
+  const v2 = await proofArtifacts.extract({
+    projectId,
+    artifactFamilyId: v1.artifact.artifactFamilyId,
+    rootFactIds: [factB],
+    artifactKind: 'independent_result',
+    targetStatement: stmtB,
+    actor: 'creator',
+  });
+  assert.equal(v2.artifact.isFamilyCurrent, true);
+
+  // Prune factA (NOT revoked). Historical proof v1 remains valid and can be restored!
+  await dispatchRealCore(dataDir, {
+    projectId,
+    operation: 'fact_prune',
+    args: { fact_ids: [factA], reason: 'fold old branch' },
+  });
+
+  // 1. readSeedReviewAlerts distinguishes 'pruned' from 'missing'
+  await appendSeedReviewAlert(dataDir, projectId, {
+    sourceFactId: factA,
+    reporterProjectId: 'project-downstream',
+    reason: 'Reviewing pruned source fact',
+  });
+  const alertsPruned = await readSeedReviewAlerts(dataDir, projectId);
+  assert.equal(alertsPruned.alerts[0].sourceFactStatus, 'pruned');
+
+  // 2. proofArtifacts.restore succeeds on pruned-only historical proof and reports prunedDependencyFactIds
+  const restored = await proofArtifacts.restore({
+    projectId,
+    artifactId: v1.artifact.artifactId,
+    target: 'family',
+    actor: 'creator',
+  });
+  assert.equal(restored.restoredArtifactId, v1.artifact.artifactId);
+  assert.equal(restored.familyCurrentArtifactId, v1.artifact.artifactId);
+  assert.deepEqual(restored.prunedDependencyFactIds, [factA]);
+
+  // 3. Direct formal revocation of pruned-only factA now blocks restore and marks alert 'revoked'
+  await dispatchRealCore(dataDir, {
+    projectId,
+    operation: 'fact_revoke',
+    args: { fact_id: factA, reason: 'confirmed error in pruned fact' },
+  });
+  await assert.rejects(
+    proofArtifacts.restore({
+      projectId,
+      artifactId: v1.artifact.artifactId,
+      target: 'family',
+      actor: 'creator',
+    }),
+    { code: 'PROOF_ARTIFACT_RESTORE_BLOCKED_INVALID' },
+  );
+  const alertsRevoked = await readSeedReviewAlerts(dataDir, projectId);
+  assert.equal(alertsRevoked.alerts[0].sourceFactStatus, 'revoked');
+});

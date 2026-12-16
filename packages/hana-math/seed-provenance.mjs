@@ -670,8 +670,10 @@ async function resolveLiveSourceFactStatus(dataDir, sourceProjectId, sourceFactI
   if (!(await isRealDirectory(fgRoot))) return 'source_unavailable';
   const factPath = path.join(fgRoot, 'facts', `${sourceFactId}.md`);
   const revokedPath = path.join(fgRoot, '_revoked', `${sourceFactId}.md`);
+  const prunedPath = path.join(fgRoot, '_pruned', `${sourceFactId}.md`);
   if (await isRealFile(revokedPath)) return 'revoked';
   if (await isRealFile(factPath)) return 'active';
+  if (await isRealFile(prunedPath)) return 'pruned';
   return 'missing';
 }
 

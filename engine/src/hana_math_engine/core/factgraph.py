@@ -324,14 +324,18 @@ class FactGraph:
 
     # --------------------------------------------------------------- revoke
     def revoke(self, fact_id: str, reason: str) -> List[str]:
-        """Cascade-revoke ``fact_id`` and everything depending on it. Moves the
-        files into ``_revoked/`` and logs each. Returns the revoked ids."""
-        if not self.exists(fact_id):
+        """Cascade-revoke ``fact_id`` (active or pruned) and everything depending on it.
+        Moves the files into ``_revoked/`` and logs each. Returns the revoked ids."""
+        if not (self.exists(fact_id) or self.is_pruned(fact_id)):
             raise ValueError(f"unknown fact_id: {fact_id}")
         to_revoke = [fact_id] + self.descendants(fact_id)
         self.revoked_dir.mkdir(parents=True, exist_ok=True)
         for fid in to_revoke:
             src = self._path(fid)
+            if not src.exists():
+                pruned_src = self.pruned_dir / f"{fid}.md"
+                if pruned_src.exists():
+                    src = pruned_src
             if src.exists():
                 shutil.move(str(src), str(self.revoked_dir / f"{fid}.md"))
             append_jsonl(

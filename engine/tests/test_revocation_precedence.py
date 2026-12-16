@@ -365,6 +365,33 @@ class RevocationPrecedenceTests(unittest.TestCase):
         self.assertEqual(ov_coexist["result"]["data"]["facts"], 1)
         self.assertEqual(ov_coexist["result"]["data"].get("pruned_facts"), 1)
 
+    def test_wave5b_direct_revoke_of_pruned_only_fact(self) -> None:
+        a = self._add("Pruned-only revoke root A.")
+        b = self._add("Pruned-only revoke dependent B.", preds=[a])
+        self.assertTrue(self._call("fact_prune", {"fact_ids": [a, b], "reason": "fold dead branch"})["ok"])
+        self.assertTrue(self.fg.is_pruned(a))
+        self.assertTrue(self.fg.is_pruned(b))
+
+        # Directly revoking a pruned-only fact succeeds without requiring unprune first.
+        rev = self._call("fact_revoke", {"fact_id": a, "reason": "mathematical error found after pruning"})
+        self.assertTrue(rev["ok"], rev)
+        self.assertEqual(rev["result"]["revoked"], [a])
+        self.assertTrue(self.fg.is_revoked(a))
+        self.assertFalse(self.fg.is_pruned(a))
+        self.assertTrue((self.shared_root / "fact_graph" / "_revoked" / f"{a}.md").exists())
+        self.assertFalse((self.shared_root / "fact_graph" / "_pruned" / f"{a}.md").exists())
+
+        # Dependent pruned fact B is now blocked from unpruning and marked non-restorable.
+        unprune_b = self._call("fact_unprune", {"fact_ids": [b], "reason": "try restore B"})
+        self.assertFalse(unprune_b["ok"])
+        self.assertEqual(unprune_b["error"]["code"], "predecessor_revoked")
+        search = self._call("fact_pruned_search", {"query": "", "limit": 20})
+        self.assertTrue(search["ok"], search)
+        by_id = {row["fact_id"]: row for row in search["result"]["results"]}
+        self.assertNotIn(a, by_id)
+        self.assertFalse(by_id[b]["restorable"])
+        self.assertIn(a, by_id[b]["blocked_predecessors"])
+
 
 if __name__ == "__main__":
     unittest.main()

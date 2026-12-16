@@ -463,6 +463,7 @@ export function createRefinementDecisions({
         liveReviewDigest,
         livePrunedFactIds,
         liveDiffMetrics,
+        liveFactDigests,
       } = await review.reverifyCandidateSnapshot({
         projectId,
         branch,
@@ -480,6 +481,7 @@ export function createRefinementDecisions({
           idx,
           branch,
           task,
+          baseArtifact,
           review: candidateReview,
           decision: 'save_alternative',
           cleanActor,
@@ -488,6 +490,7 @@ export function createRefinementDecisions({
           liveValidation,
           livePrunedFactIds,
           liveDiffMetrics,
+          liveFactDigests,
         });
       }
 
@@ -523,6 +526,7 @@ export function createRefinementDecisions({
         liveValidation,
         livePrunedFactIds,
         liveDiffMetrics,
+        liveFactDigests,
         lineage,
         shouldPromoteCanonical,
         mergedKind,

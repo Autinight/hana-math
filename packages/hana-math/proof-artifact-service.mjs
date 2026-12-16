@@ -401,35 +401,38 @@ export function createProofArtifactService({
    * Eliminates the revoke-vs-publish race even when a concurrent fact_revoke completed
    * after the last Core RPC returned and before pointer flip!
    */
-  async function assertClosureLiveOnDisk(projectId, closureFactIds, factDigests = {}, { revokedCode = 'PROOF_FACT_REVOKED' } = {}) {
+  async function assertClosureLiveOnDisk(projectId, closureFactIds, factDigests = {}, { revokedCode = 'PROOF_FACT_REVOKED', allowPruned = false } = {}) {
     const fgRoot = path.join(rootDir, 'context', 'projects', projectId, 'shared', 'fact_graph');
     const factsDir = path.join(fgRoot, 'facts');
+    const prunedDir = path.join(fgRoot, '_pruned');
     const revokedDir = path.join(fgRoot, '_revoked');
     let hasFactGraphDir = false;
-    try {
-      const st = await fs.stat(factsDir);
-      hasFactGraphDir = st.isDirectory();
-    } catch {
+    for (const candidateDir of [factsDir, revokedDir, prunedDir]) {
       try {
-        const st = await fs.stat(revokedDir);
-        hasFactGraphDir = st.isDirectory();
+        const st = await fs.stat(candidateDir);
+        if (st.isDirectory()) {
+          hasFactGraphDir = true;
+          break;
+        }
       } catch {
-        hasFactGraphDir = false;
+        // continue
       }
     }
-    if (!hasFactGraphDir) return;
+    if (!hasFactGraphDir) return { prunedFactIds: [] };
 
     const seedsStore = await readSeedsStore(rootDir, projectId);
     const localInvalidatedSeeds = seedsStore && seedsStore.version === 2 && isPlainObject(seedsStore.invalidated)
       ? seedsStore.invalidated
       : null;
 
+    const prunedFactIds = [];
     for (const fid of closureFactIds || []) {
       if (localInvalidatedSeeds && Object.hasOwn(localInvalidatedSeeds, fid)) {
         throw fail(revokedCode, `Seed fact ${fid} is locally invalidated; atomic artifact commit blocked.`, { invalidatedSeedFactId: fid });
       }
       const revokedPath = path.join(revokedDir, `${fid}.md`);
       const factPath = path.join(factsDir, `${fid}.md`);
+      const prunedPath = path.join(prunedDir, `${fid}.md`);
       let isRevoked = false;
       try {
         await fs.access(revokedPath);
@@ -445,9 +448,28 @@ export function createProofArtifactService({
         rawBytes = await fs.readFile(factPath);
       } catch (err) {
         if (err?.code === 'ENOENT') {
-          throw fail(revokedCode, `Fact ${fid} is missing or revoked before atomic artifact commit; publish blocked.`, { missingFactId: fid });
+          let prunedBytes = null;
+          try {
+            prunedBytes = await fs.readFile(prunedPath);
+          } catch (pErr) {
+            if (pErr?.code !== 'ENOENT') throw pErr;
+          }
+          if (prunedBytes !== null) {
+            if (!allowPruned) {
+              throw fail(revokedCode, `Fact ${fid} is pruned; run fact_unprune to restore it before extracting a new proof.`, {
+                prunedFactIds: [fid],
+                missingFactId: fid,
+                recoveryAction: 'fact_unprune',
+              });
+            }
+            rawBytes = prunedBytes;
+            prunedFactIds.push(fid);
+          } else {
+            throw fail(revokedCode, `Fact ${fid} is missing or revoked before atomic artifact commit; publish blocked.`, { missingFactId: fid });
+          }
+        } else {
+          throw err;
         }
-        throw err;
       }
       const expectedSha = factDigests?.[fid];
       if (typeof expectedSha === 'string' && expectedSha.length === 64) {
@@ -470,6 +492,7 @@ export function createProofArtifactService({
         upstreamTamperedFactIds: upstream.upstreamTamperedFactIds,
       });
     }
+    return { prunedFactIds };
   }
 
   function assertOpen() {
@@ -1074,8 +1097,39 @@ export function createProofArtifactService({
         && Array.isArray(extracted.facts) && typeof extracted.contentHash === 'string',
       'PROOF_ARTIFACT_CORE_INVALID', 'Unexpected response from proof_artifact_extract');
 
-      check(input.expectedContentHash === undefined || extracted.contentHash === input.expectedContentHash,
-        'REFINEMENT_REVIEW_STALE', 'Candidate closure changed during publication. Resubmit the candidate for review.');
+      let digestDrift = null;
+      if (isPlainObject(input.expectedFactDigests)) {
+        const expected = input.expectedFactDigests;
+        const actual = isPlainObject(extracted.proofManifest?.factDigests) ? extracted.proofManifest.factDigests : {};
+        const changedFactIds = [];
+        const addedFactIds = [];
+        const removedFactIds = [];
+        for (const fid of Object.keys(expected).sort()) {
+          if (!Object.hasOwn(actual, fid)) removedFactIds.push(fid);
+          else if (actual[fid] !== expected[fid]) changedFactIds.push(fid);
+        }
+        for (const fid of Object.keys(actual).sort()) {
+          if (!Object.hasOwn(expected, fid)) addedFactIds.push(fid);
+        }
+        if (changedFactIds.length > 0 || addedFactIds.length > 0 || removedFactIds.length > 0) {
+          digestDrift = { changedFactIds, addedFactIds, removedFactIds };
+        }
+      }
+      const hashMismatch = input.expectedContentHash !== undefined && extracted.contentHash !== input.expectedContentHash;
+      if (hashMismatch || digestDrift) {
+        const driftNote = digestDrift?.changedFactIds?.length
+          ? ` Changed facts: ${digestDrift.changedFactIds.join(', ')}.`
+          : '';
+        throw fail(
+          'REFINEMENT_REVIEW_STALE',
+          `Candidate closure changed after review.${driftNote} Refresh review with prepare_review and re-confirm before publishing.`,
+          {
+            expectedContentHash: input.expectedContentHash ?? null,
+            actualContentHash: extracted.contentHash,
+            ...(digestDrift || {}),
+          },
+        );
+      }
       const targetStatement = requestedTarget ?? cleanText(extracted.targetStatement, MAX_TARGET_STATEMENT_BYTES,
         'PROOF_ARTIFACT_CORE_INVALID', { required: true });
       const facts = await hydrateOmittedBodies(projectId, extracted);
@@ -1467,11 +1521,11 @@ export function createProofArtifactService({
           }
         }
         return runWithFactLock(projectId, async () => {
-          await assertClosureLiveOnDisk(
+          const { prunedFactIds } = await assertClosureLiveOnDisk(
             projectId,
             record.proofManifest?.closureFactIds || [],
             record.proofManifest?.factDigests || {},
-            { revokedCode: 'PROOF_ARTIFACT_RESTORE_BLOCKED_INVALID' },
+            { revokedCode: 'PROOF_ARTIFACT_RESTORE_BLOCKED_INVALID', allowPruned: true },
           );
           idx.canonicalArtifactId = artifactId;
           if (idx.families[record.artifactFamilyId]) {
@@ -1500,6 +1554,7 @@ export function createProofArtifactService({
             previousFamilyCurrentId,
             familyCurrentArtifactId: idx.families[record.artifactFamilyId]?.currentArtifactId ?? null,
             currentValidity: liveValidity,
+            prunedDependencyFactIds: prunedFactIds,
           };
         });
       }
@@ -1508,11 +1563,11 @@ export function createProofArtifactService({
       check(Object.hasOwn(idx.families, record.artifactFamilyId),
         'PROOF_ARTIFACT_FAMILY_NOT_FOUND', `Family ${record.artifactFamilyId} missing in index`);
       return runWithFactLock(projectId, async () => {
-        await assertClosureLiveOnDisk(
+        const { prunedFactIds } = await assertClosureLiveOnDisk(
           projectId,
           record.proofManifest?.closureFactIds || [],
           record.proofManifest?.factDigests || {},
-          { revokedCode: 'PROOF_ARTIFACT_RESTORE_BLOCKED_INVALID' },
+          { revokedCode: 'PROOF_ARTIFACT_RESTORE_BLOCKED_INVALID', allowPruned: true },
         );
         idx.families[record.artifactFamilyId].currentArtifactId = artifactId;
         idx.families[record.artifactFamilyId].updatedAt = now;
@@ -1538,6 +1593,7 @@ export function createProofArtifactService({
           previousFamilyCurrentId,
           familyCurrentArtifactId: idx.families[record.artifactFamilyId]?.currentArtifactId ?? null,
           currentValidity: liveValidity,
+          prunedDependencyFactIds: prunedFactIds,
         };
       });
     });
