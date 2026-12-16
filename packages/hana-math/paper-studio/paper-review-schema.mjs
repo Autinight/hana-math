@@ -337,13 +337,13 @@ export function applyLedgerUpdates(currentLedger, updates, {
   stage = null,
   noExternalRefsNeeded = false,
 } = {}) {
-  check(roleId === 'paper-citation' || roleId === 'paper-editor', 'PAPER_LEDGER_FORBIDDEN',
-    'Only paper-citation or paper-editor may update REFERENCE_LEDGER.json');
+  check(roleId === 'paper-citation', 'PAPER_LEDGER_FORBIDDEN',
+    'Only paper-citation may update REFERENCE_LEDGER.json');
   const minItems = allowEmpty ? 0 : 1;
   check(Array.isArray(updates) && updates.length >= minItems && updates.length <= 200,
     'PAPER_LEDGER_INVALID_INPUT', `entries must be an array of ${minItems}..200 items`);
 
-  const allowedStatuses = roleId === 'paper-editor' ? LEDGER_STATUSES : CITATION_AGENT_STATUSES;
+  const allowedStatuses = CITATION_AGENT_STATUSES;
   const existing = Array.isArray(currentLedger?.entries) ? currentLedger.entries : [];
   const map = new Map(existing.map(e => [e.key, structuredClone(e)]));
   const now = Date.now();

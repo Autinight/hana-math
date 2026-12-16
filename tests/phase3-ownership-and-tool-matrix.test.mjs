@@ -264,21 +264,16 @@ async function registerResearchToolSurface({
   return registered;
 }
 
-test('Phase 3.3 catalog: readOnly sessionPermission markers vs mutating tools', async () => {
+test('Wave 5C catalog: readOnly sessionPermission markers vs mutating tools', async () => {
   const tools = await registerResearchToolSurface();
   const expectedReadOnlyMarked = [
-    'fact_get', 'fact_graph_map', 'graph_neighbors',
+    'fact_get', 'fact_search', 'fact_graph_map', 'graph_neighbors',
     'fact_frontier', 'fact_closure', 'fact_diff', 'fact_prune_preview', 'fact_pruned_search',
-    'gm_recent', 'gm_get', 'math_subgoal_read', 'math_worker_context', 'math_reference_read',
+    'gm_recent', 'gm_get', 'gm_search', 'search_arxiv_theorems',
+    'math_subgoal_read', 'math_worker_context', 'math_reference_read',
   ];
   for (const name of expectedReadOnlyMarked) {
     assert.equal(tools.get(name)?.sessionPermission?.readOnly, true, `${name} should declare sessionPermission.readOnly=true`);
-  }
-
-  // Documented Phase 3.3 baseline: these 3 strictly read-only tools currently omit sessionPermission.readOnly
-  for (const name of ['fact_search', 'gm_search', 'search_arxiv_theorems']) {
-    assert.ok(tools.has(name), `${name} must be registered`);
-    assert.equal(tools.get(name)?.sessionPermission?.readOnly, undefined, `${name} baseline omits sessionPermission.readOnly`);
   }
 
   const mustNotBeReadOnly = [
@@ -293,8 +288,9 @@ test('Phase 3.3 catalog: readOnly sessionPermission markers vs mutating tools', 
   }
 });
 
-test('Phase 3.3 A5a baseline: math_assign with subgoalId: null is accepted in persistent project but rejected in timed research', async () => {
+test('Wave 5C A5a: math_assign accepts subgoalId: null in both persistent project and timed research while rejecting project-only fields in timed research', async () => {
   let researchAssignCalls = 0;
+  let lastResearchAssignArgs = null;
   let projectAssignCalls = 0;
 
   const projectTools = await registerResearchToolSurface({
@@ -321,20 +317,38 @@ test('Phase 3.3 A5a baseline: math_assign with subgoalId: null is accepted in pe
     research: {
       invoke: async (name, args) => {
         researchAssignCalls += 1;
+        lastResearchAssignArgs = structuredClone(args);
         return { routedTo: 'research', name, args };
       },
     },
   });
 
-  // With subgoalId: null, timed-research fallback validation rejects with RESEARCH_TOOL_INVALID_INPUT
+  // subgoalId: null placeholder is accepted in timed research and stripped before dispatch
   const nullSubgoalRes = await timedTools.get('math_assign').execute({
     task: 'Prove synthetic lemma L',
     subgoalId: null,
     context: { sessionPath: '/tmp/timed-main.jsonl', callToken: 'tok-timed' },
   });
-  assert.equal(nullSubgoalRes.isError, true);
-  assert.equal(nullSubgoalRes.details.error.code, 'RESEARCH_TOOL_INVALID_INPUT');
-  assert.equal(researchAssignCalls, 0);
+  assert.equal(nullSubgoalRes.isError, false);
+  assert.equal(researchAssignCalls, 1);
+  assert.deepEqual(lastResearchAssignArgs, { task: 'Prove synthetic lemma L' });
+
+  // Non-null subgoalId and project-only fields are still rejected in timed research
+  const nonNullSubgoalRes = await timedTools.get('math_assign').execute({
+    task: 'Prove synthetic lemma L',
+    subgoalId: 'sg-1',
+    context: { sessionPath: '/tmp/timed-main.jsonl', callToken: 'tok-timed' },
+  });
+  assert.equal(nonNullSubgoalRes.isError, true);
+  assert.equal(nonNullSubgoalRes.details.error.code, 'RESEARCH_TOOL_INVALID_INPUT');
+
+  const workerFieldRes = await timedTools.get('math_assign').execute({
+    task: 'Prove synthetic lemma L',
+    workerId: 'worker-1',
+    context: { sessionPath: '/tmp/timed-main.jsonl', callToken: 'tok-timed' },
+  });
+  assert.equal(workerFieldRes.isError, true);
+  assert.equal(workerFieldRes.details.error.code, 'RESEARCH_TOOL_INVALID_INPUT');
 
   // Omitting subgoalId succeeds in timed research
   const omittedRes = await timedTools.get('math_assign').execute({
@@ -342,19 +356,22 @@ test('Phase 3.3 A5a baseline: math_assign with subgoalId: null is accepted in pe
     context: { sessionPath: '/tmp/timed-main.jsonl', callToken: 'tok-timed' },
   });
   assert.equal(omittedRes.isError, false);
-  assert.equal(researchAssignCalls, 1);
+  assert.equal(researchAssignCalls, 2);
 });
 
-test('Phase 3.3 A5b & A5c baseline: timed-research main visibility vs actual ResearchService dispatch', async () => {
-  const advertised = researchToolNames('main', { assign: true });
+test('Wave 5C A5b & A5c: timed-research main hides unsupported graph/explore tools while persistent project retains them', async () => {
+  const timedAdvertised = researchToolNames('main', { assign: true, timed: true });
+  const projectAdvertised = researchToolNames('main', { assign: true });
   const a5bTools = [
     'fact_frontier', 'fact_closure', 'fact_diff', 'fact_prune_preview',
     'fact_pruned_search', 'fact_prune', 'fact_unprune', 'math_explore',
   ];
   for (const name of a5bTools) {
-    assert.ok(advertised.includes(name), `${name} is advertised in timed-research main tool list`);
+    assert.ok(!timedAdvertised.includes(name), `${name} must NOT be advertised to timed-research main`);
+    assert.ok(projectAdvertised.includes(name), `${name} remains advertised to persistent-project main`);
     assert.ok(MAIN_TOOLS.has(name), `${name} is accepted by persistent-project MAIN_TOOLS`);
   }
+  const advertised = timedAdvertised;
 
   // Launch a real timed research run with fake Host/model and test live research.invoke during planning turn
   const rawTmp = await fs.mkdtemp(path.join(os.tmpdir(), 'hana-p3-timed-'));
@@ -470,6 +487,7 @@ test('Phase 3.3 A5b & A5c baseline: timed-research main visibility vs actual Res
     isRunActive: () => true,
   });
 
+  let startedToolNames = null;
   const service = await createResearchService(sdk, {
     bindings,
     contexts: {
@@ -490,7 +508,8 @@ test('Phase 3.3 A5b & A5c baseline: timed-research main visibility vs actual Res
     }),
     literature: { search: async () => ({ results: [] }) },
     sessions: {
-      start: ({ role, cwd, onBound }) => {
+      start: ({ role, cwd, toolNames, onBound }) => {
+        startedToolNames = [...toolNames];
         const done = (async () => {
           await onBound({
             role,
@@ -517,6 +536,11 @@ test('Phase 3.3 A5b & A5c baseline: timed-research main visibility vs actual Res
     await service.run({ problem: 'Synthetic timed research A5 test' }, { sessionPath: '/tmp/orig.jsonl', callToken: 'tok-orig' });
     await handler.run({ kind: 'schedule', scheduleId: 'sched-1', input: scheduledPayload });
     await planningStarted;
+
+    // Runtime timed-research session must not advertise any of the 8 unsupported tools.
+    for (const name of a5bTools) {
+      assert.ok(!startedToolNames.includes(name), `runtime timed-research main session must hide ${name}`);
+    }
 
     const mainCtx = { sessionId: mainSessionId, sessionPath: mainSessionPath, callToken: mainToken };
 

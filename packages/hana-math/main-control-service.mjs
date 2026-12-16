@@ -867,13 +867,14 @@ export async function createMainControlService(sdk, { authorize, getMainBinding,
     if (!p || !active(p)) return;
     await block(p, cause || failure('MAIN_CONTROL_SEND_UNKNOWN'));
   }
-  function assertResumable(p, { creatorOverride = false, retired = false } = {}) {
+  function assertResumable(p, { creatorOverride = false, retired = false, allowAlignedWorkerStopRecovery = false } = {}) {
     check(!disposed, 'MAIN_CONTROL_DISPOSED');
     check((['paused', 'stopped', 'blocked'].includes(p.meta.state) || p.historical && p.meta.state === 'active')
       && !p.failed, 'MAIN_CONTROL_NOT_RESUMABLE');
     check(!p.sendJob && !p.arming && (p.meta.send?.state !== 'pending')
       && (creatorOverride || retired || p.meta.send?.state !== 'unknown' && !p.meta.sessionError), 'MAIN_CONTROL_SEND_UNSETTLED');
-    check(p.meta.workerStop.state !== 'pending' && (creatorOverride || p.meta.workerStop.state !== 'unknown'), 'MAIN_CONTROL_WORKER_STOP_UNCONFIRMED');
+    check(p.meta.workerStop.state !== 'pending'
+      && (creatorOverride || allowAlignedWorkerStopRecovery || p.meta.workerStop.state !== 'unknown'), 'MAIN_CONTROL_WORKER_STOP_UNCONFIRMED');
   }
   async function resume(args, ctx) {
     fields(args, ['projectId', 'maxAutomaticContinues']);
@@ -917,7 +918,14 @@ export async function createMainControlService(sdk, { authorize, getMainBinding,
       check(!selfResume && !parentAuthorized && delivery.state === 'interrupted' && delivery.recovery === 'resume', 'MAIN_CONTROL_SEND_UNSETTLED');
       check(typeof checkRetiredMain === 'function', 'MAIN_CONTROL_RECOVERY_UNAVAILABLE');
     } else if (transfer) check(delivery.state === 'settled', 'MAIN_CONTROL_SEND_UNSETTLED');
-    const resumePolicy = { creatorOverride: !transfer, retired };
+    // Wave 5C (A4): A previously aligned Main handoff with settled delivery must not permanently
+    // forbid recovering from a transient workerStop unknown error once live worker settlement is verified.
+    const allowAlignedWorkerStopRecovery = transfer?.state === 'aligned'
+      && delivery.state === 'settled'
+      && !resumeWake
+      && !p.historical
+      && p.meta.workerStop.state === 'unknown';
+    const resumePolicy = { creatorOverride: !transfer, retired, allowAlignedWorkerStopRecovery };
     const retiredGuard = retired ? retirementGuard(p, transfer) : null;
     const historical = p.historical || resumeWake && p.recoveryReview, generation = p.meta.generation;
     const initialSendState = p.meta.send?.state, initialSessionError = p.meta.sessionError;
@@ -962,6 +970,18 @@ export async function createMainControlService(sdk, { authorize, getMainBinding,
       guard();
       check(readiness?.ready === true, 'MAIN_CONTROL_RECOVERY_NOT_READY');
       check(workerStopSettled(p), 'MAIN_CONTROL_WORKER_STOP_UNCONFIRMED');
+    } else if (allowAlignedWorkerStopRecovery) {
+      if (typeof recoveryReadiness === 'function') {
+        guard();
+        const readiness = await bounded(Promise.resolve().then(() => recoveryReadiness({ projectId: args.projectId, main: copy(main), ...(selfResume ? { allowBusyMain: true } : {}) })), 60000);
+        guard();
+        check(readiness?.ready === true, 'MAIN_CONTROL_WORKER_STOP_UNCONFIRMED');
+      } else if (p.meta.workerStopScope && typeof observeWorkerStopScope === 'function') {
+        const scope = stopScope(p.meta.workerStopScope, p.meta.workerStop.generation);
+        check(Boolean(scope), 'MAIN_CONTROL_WORKER_STOP_UNCONFIRMED');
+        const targets = stopObservation(observeWorkerStopScope({ projectId: args.projectId, goalId: p.meta.goalId, main: copy(main), scope }), args.projectId, scope);
+        check(Boolean(targets) && combineSettlement(targets.map(target => target.state)) === 'settled', 'MAIN_CONTROL_WORKER_STOP_UNCONFIRMED');
+      }
     }
     if (p.alarm && !p.alarm.creating && !p.alarm.meta.id && p.alarm.meta.creation === 'unknown') {
       // Unconfirmed schedule creation with no ID: advancing generation invalidates any late firing.

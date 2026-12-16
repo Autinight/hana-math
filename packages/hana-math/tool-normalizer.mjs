@@ -71,29 +71,11 @@ const TOOL_ALIASES = Object.freeze({
     display_title: 'displayTitle',
     idempotency_key: 'idempotencyKey',
   }),
-  math_worker: Object.freeze({
-    project_id: 'projectId',
-    worker_id: 'workerId',
-    subgoal_id: 'subgoalId',
-    subgoal: 'subgoalId',
-    thinking_level: 'thinkingLevel',
-    display_title: 'displayTitle',
-    timeout_seconds: 'timeoutSeconds',
-  }),
   math_subgoal: Object.freeze({
     subgoal_id: 'subgoalId',
     fact_ids: 'factIds',
     depends_on_fact_ids: 'dependsOnFactIds',
     depends_on_subgoal_ids: 'dependsOnSubgoalIds',
-    extra_seed_fact_ids: 'extraSeedFactIds',
-    max_rounds: 'maxRounds',
-    max_automatic_continues: 'maxAutomaticContinues',
-    add_continues: 'addContinues',
-    add_max_rounds: 'addMaxRounds',
-  }),
-  math_subproject: Object.freeze({
-    subgoal_id: 'subgoalId',
-    fact_ids: 'factIds',
     extra_seed_fact_ids: 'extraSeedFactIds',
     max_rounds: 'maxRounds',
     max_automatic_continues: 'maxAutomaticContinues',
@@ -386,7 +368,7 @@ export function normalizeToolInput(toolName, raw, { allowNativeProjectFields = t
   }
 
   // Normalize thinkingLevel harmless defaults ("auto" | "default" | "" | null -> omit)
-  if (Object.hasOwn(out, 'thinkingLevel') && ['math_assign', 'math_worker', 'math_project', 'math_explore'].includes(toolName)) {
+  if (Object.hasOwn(out, 'thinkingLevel') && ['math_assign', 'math_project', 'math_explore'].includes(toolName)) {
     if (out.thinkingLevel === null || (typeof out.thinkingLevel === 'string' && /^(?:|auto|default)$/i.test(out.thinkingLevel.trim()))) {
       delete out.thinkingLevel;
     }
@@ -470,9 +452,7 @@ const TOOL_EXAMPLES = Object.freeze({
   fact_graph_map: { include_solved_subgoals: false },
   graph_neighbors: { anchorId: 'sg-01', depth: 1 },
   math_assign: { task: 'Prove Lemma 2.1', workerId: 'worker-1', subgoalId: 'sg-01' },
-  math_worker: { action: 'start', workerId: 'worker-1' },
   math_subgoal: { action: 'create', title: 'Lemma 2.1', description: '...' },
-  math_subproject: { action: 'delegate', subgoalId: 'sg-01', brief: '...' },
   math_subgoal_read: { action: 'list' },
   math_explore: { action: 'spawn', task: 'Check counterexample for n=3', subgoalId: 'sg-01' },
   math_reference_read: { action: 'list' },

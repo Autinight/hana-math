@@ -426,7 +426,11 @@ export function createResearchRuntime({
     // Fresh mathematical rounds share this worker-only guidance; same-session feedback uses resume().
     const handle = sessions.start({
       role, selection: copy(selection), cwd: workspaceObj.cwd,
-      toolNames: researchToolNames(role, { assign: r.meta.phase === 'planning', refinement: Boolean(r.meta.refinementScope) }),
+      toolNames: researchToolNames(role, {
+        assign: r.meta.phase === 'planning',
+        refinement: Boolean(r.meta.refinementScope),
+        timed: r.meta.mode !== 'project-worker',
+      }),
       prompt: role === 'worker' ? `${prompt}\n${WORKER_SKILL_READ_GUIDANCE}` : prompt,
       deadlineAt: deadline(r), kind: entry.kind, ...(resolvedTitle ? { title: resolvedTitle } : {}), ...(controlled ? { turnMode: 'controlled' } : {}),
       onBound: async (actual) => {
@@ -442,6 +446,7 @@ export function createResearchRuntime({
         const binding = bindings.register({
           runId: r.meta.runId, projectId: r.meta.projectId, role,
           ...(isProjectWorker ? { workerId: r.meta.workerId, ...(typeof r.meta.subgoalId === 'string' && SUBGOAL_ID.test(r.meta.subgoalId) ? { subgoalId: r.meta.subgoalId } : {}) } : {}),
+          ...(r.meta.refinementScope && role === 'worker' ? { refinement: true } : {}),
           agentId: selection.agentId,
           author: isProjectWorker ? r.meta.workerId : selection.agentId,
           sessionId: actual.sessionId, sessionPath: actual.sessionPath, cwd: workspaceObj.cwd,

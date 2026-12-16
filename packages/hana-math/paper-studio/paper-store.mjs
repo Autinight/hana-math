@@ -430,6 +430,18 @@ export function createPaperStore({ sdk = null, dataDir = sdk?.dataDir, store = n
   }
 
   /** Update a non-frozen version's status.json. */
+  async function readPolishPlan(paperId, version) {
+    const pid = validatePaperId(paperId);
+    const ver = validateVersion(version);
+    try {
+      const plan = await ctxStore.readJson(paperRel(pid, `versions/${ver}/polish-plan.json`));
+      return isPlainObject(plan) ? plan : null;
+    } catch (err) {
+      if (err?.code === 'ENOENT') return null;
+      throw err;
+    }
+  }
+
   async function updateVersionStatus(paperId, version, patch = {}) {
     const pid = validatePaperId(paperId);
     const ver = validateVersion(version);
@@ -749,6 +761,7 @@ export function createPaperStore({ sdk = null, dataDir = sdk?.dataDir, store = n
     archivePaper,
     createVersion,
     readVersionStatus,
+    readPolishPlan,
     updateVersionStatus,
     promoteVersion,
     markVersionDraft,

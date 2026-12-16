@@ -227,10 +227,12 @@ export function createPaperService(sdk, {
     const refereeReviews = await loadVersionReviews(store, pid, ver, 'referee');
     const diagnoses = await loadVersionDiagnoses(store, pid, ver);
     const { latestDelivery, latestAny } = classifyVersionDiagnoses(diagnoses);
+    const polishPlan = await store.readPolishPlan(pid, ver).catch(() => null);
+    const savedScope = polishPlan?.revisionScope ?? versionStatus?.polishPlan?.revisionScope;
     const effectiveRevisionScope = REVISION_SCOPES.includes(revisionScope)
       ? revisionScope
-      : (REVISION_SCOPES.includes(versionStatus?.polishPlan?.revisionScope)
-        ? versionStatus.polishPlan.revisionScope
+      : (REVISION_SCOPES.includes(savedScope)
+        ? savedScope
         : 'math');
 
     const base = effectiveRevisionScope === 'prose_only' && versionStatus.baseVersion && !citationReviews.length
@@ -551,6 +553,8 @@ export function createPaperService(sdk, {
     const pid = validatePaperId(args.paperId);
     const meta = await store.readPaperMeta(pid);
     const activeVersion = meta.latestVersion || meta.currentVersion || 'v1';
+    const activeStatus = await store.readVersionStatus(pid, activeVersion).catch(() => null);
+    const activePipeline = activeStatus?.pipeline === 'polish' ? 'polish' : 'draft';
     const instructions = typeof args.instructions === 'string' ? args.instructions.trim() : '';
 
     if (!meta.editorSession?.sessionId || !meta.editorSession?.sessionPath) {
@@ -580,7 +584,7 @@ export function createPaperService(sdk, {
         paperId: pid,
         roleId: 'paper-editor',
         activeVersion,
-        pipeline: 'draft',
+        pipeline: activePipeline,
       });
       if (args.autoDraft !== false && typeof sendEditorMessage === 'function') {
         const totalFacts = Number.isSafeInteger(savedMeta.closureSize) ? savedMeta.closureSize : 0;
@@ -614,7 +618,7 @@ export function createPaperService(sdk, {
       paperId: pid,
       roleId: 'paper-editor',
       activeVersion,
-      pipeline: 'draft',
+      pipeline: activePipeline,
     });
     if (typeof sendEditorMessage === 'function') {
       const msg = instructions
@@ -750,6 +754,7 @@ export function createPaperService(sdk, {
     const versionSummaries = [];
     for (const ver of meta.versions || []) {
       const st = await store.readVersionStatus(pid, ver).catch(() => null);
+      const polishPlan = await store.readPolishPlan(pid, ver).catch(() => null);
       const compile = await store.readJson(pid, `versions/${ver}/builds/latest/summary.json`).catch(() => null);
       const auditReviews = await loadVersionReviews(store, pid, ver, 'audit');
       const citationReviews = await loadVersionReviews(store, pid, ver, 'citation');
@@ -766,7 +771,7 @@ export function createPaperService(sdk, {
         status: st?.status || 'UNKNOWN',
         frozen: Boolean(st?.frozen),
         baseVersion: st?.baseVersion ?? null,
-        revisionScope: st?.polishPlan?.revisionScope ?? null,
+        revisionScope: polishPlan?.revisionScope ?? st?.polishPlan?.revisionScope ?? null,
         sections,
         compile: compile ? {
           ok: compile.ok,

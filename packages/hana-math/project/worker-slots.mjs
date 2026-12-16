@@ -469,10 +469,22 @@ export function createProjectWorkerSlots({
           assertDispatch();
           const priorStart = copy(worker.start), priorStopRequested = worker.stopRequested, priorStopForce = worker.stopForce;
           const workerPolicy = projectWorkerPolicy(p.meta);
+          const ownership = { kind: 'goal', idempotencyKey: idempotencyKey || null };
           let backendRejection;
+          function rememberGoalRun(runId) {
+            contextId(runId);
+            workerRunsStartedHere.set(worker, runId);
+            worker.lastRun = runId;
+            if (!worker.runs.includes(runId)) worker.runs.push(runId);
+            worker.runOwnership = object(worker.runOwnership) ? worker.runOwnership : {};
+            worker.runOwnership[runId] = ownership;
+            worker.start.runId = runId;
+          }
           worker.stopRequested = false; worker.stopForce = false; worker.start = { state: 'pending', runId: null }; await save(p);
           try {
             live(p);
+            // Wave 5C (A3): Handle late receipts (both success and failure-with-runId) inside the tracked
+            // promise chain so a 30s bounded() timeout never drops a late runId, runOwnership, or stop delivery.
             const job = track(p, Promise.resolve().then(async () => {
               live(p);
               try {
@@ -486,13 +498,18 @@ export function createProjectWorkerSlots({
               catch (error) { backendRejection = error; throw error; }
             }).then(async result => {
               contextId(result?.runId); jobStatus(p, worker, result, result.runId);
-              workerRunsStartedHere.set(worker, result.runId);
-              worker.lastRun = result.runId; if (!worker.runs.includes(result.runId)) worker.runs.push(result.runId);
-              worker.runOwnership = object(worker.runOwnership) ? worker.runOwnership : {};
-              worker.runOwnership[result.runId] = { kind: 'goal', idempotencyKey: idempotencyKey || null };
-              worker.start.runId = result.runId; worker.status = copy(result); await save(p);
+              rememberGoalRun(result.runId);
+              worker.status = copy(result); await save(p);
               if (isClosing() || worker.stopRequested) return await refreshWorker(p, worker, true, isClosing() ? { force: true } : undefined);
               return result;
+            }, async error => {
+              if (error && typeof error === 'object' && typeof error.runId === 'string') {
+                rememberGoalRun(error.runId);
+                worker.start.state = 'unknown'; worker.start.error = code(error);
+                await save(p).catch(() => {});
+                if (isClosing() || worker.stopRequested) await refreshWorker(p, worker, true, isClosing() ? { force: true } : undefined).catch(() => {});
+              }
+              throw error;
             }));
             const result = await bounded(job); worker.start = { state: jobUnsettled(result) ? 'started' : 'settled', runId: result.runId }; await save(p);
             if (!isClosing() && worker.start.runId === result.runId && admissionCanFollow(p, worker, result.runId)) {
@@ -516,7 +533,7 @@ export function createProjectWorkerSlots({
               if (worker.lastRun && (isClosing() || worker.stopRequested)) await refreshWorker(p, worker, true, isClosing() ? { force: true } : undefined).catch(() => {});
               throw error;
             }
-            if (typeof error.runId === 'string') { contextId(error.runId); worker.lastRun = error.runId; worker.start.runId = error.runId; if (!worker.runs.includes(error.runId)) worker.runs.push(error.runId); }
+            if (error && typeof error === 'object' && typeof error.runId === 'string') { rememberGoalRun(error.runId); }
             worker.start.state = 'unknown'; worker.start.error = code(error); await save(p).catch(() => {});
             if (worker.start.runId && (isClosing() || worker.stopRequested)) await refreshWorker(p, worker, true, isClosing() ? { force: true } : undefined).catch(() => {});
             throw error;

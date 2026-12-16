@@ -754,7 +754,7 @@ function validate(name, input, projects = false) {
     if (input.num_results === null) delete input.num_results;
     optional(input, 'num_results', (v) => integer(v, 1, 100, arxivHint));
   } else if (name === 'math_assign') {
-    fields(input, projects ? ['task', 'workerId', 'model', 'thinkingLevel', 'displayTitle', 'subgoalId', 'idempotencyKey'] : ['task'], ['task']); string(input.task, 128 * 1024, true);
+    fields(input, projects ? ['task', 'workerId', 'model', 'thinkingLevel', 'displayTitle', 'subgoalId', 'idempotencyKey'] : ['task', 'subgoalId'], ['task']); string(input.task, 128 * 1024, true);
     if (projects) {
       for (const key of ['workerId', 'model', 'thinkingLevel', 'displayTitle', 'idempotencyKey']) {
         if (input[key] === null) delete input[key];
@@ -764,6 +764,9 @@ function validate(name, input, projects = false) {
       optional(input, 'subgoalId', value => check(value === null || (typeof value === 'string' && /^sg-[a-z0-9][a-z0-9-]{0,60}$/.test(value))));
       optional(input, 'idempotencyKey', v => check(typeof v === 'string' && /^[A-Za-z0-9][A-Za-z0-9._:@/-]{0,127}$/.test(v), 'RESEARCH_TOOL_INVALID_INPUT'));
       normalizeWorkerDispatch(Object.fromEntries(['model', 'thinkingLevel'].filter(key => Object.hasOwn(input, key)).map(key => [key, input[key]])));
+    } else if (Object.hasOwn(input, 'subgoalId')) {
+      check(input.subgoalId === null, 'RESEARCH_TOOL_INVALID_INPUT');
+      delete input.subgoalId;
     }
   } else if (name === 'math_local_memory') {
     const memHint = 'Invalid math_local_memory input: use {action:"read", limit?, offset?} with no text field, {action:"append", text:"..."} with non-empty string text, or {action:"search", query:"...", limit?}.';
@@ -1800,7 +1803,7 @@ export async function registerMathResearch(sdk, researchService, projects, { pap
       }
       const registration = await sdk.tools.register({ name, description, parameters: published,
         ...(name === 'math_goal_main' ? { sessionPermission: structuredClone(MAIN_GOAL_PERMISSION) }
-          : name === 'fact_get' || name === 'gm_recent' || name === 'gm_get' || name === 'fact_graph_map' || name === 'graph_neighbors' || name === 'fact_closure' || name === 'fact_diff' || name === 'fact_prune_preview' || name === 'fact_frontier' || name === 'fact_pruned_search' || name === 'math_subgoal_read' || name === WORKER_CONTEXT_TOOL || name === REFERENCE_READ_TOOL ? { sessionPermission: { readOnly: true } } : {}),
+          : name === 'fact_get' || name === 'fact_search' || name === 'gm_recent' || name === 'gm_get' || name === 'gm_search' || name === 'search_arxiv_theorems' || name === 'fact_graph_map' || name === 'graph_neighbors' || name === 'fact_closure' || name === 'fact_diff' || name === 'fact_prune_preview' || name === 'fact_frontier' || name === 'fact_pruned_search' || name === 'math_subgoal_read' || name === WORKER_CONTEXT_TOOL || name === REFERENCE_READ_TOOL ? { sessionPermission: { readOnly: true } } : {}),
         async execute(args) { return execute(name, args); } });
       check(typeof registration === 'function', 'TOOL_REGISTRATION_INVALID'); registrations.push(registration);
     }

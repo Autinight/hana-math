@@ -17,6 +17,10 @@ export const RESEARCH_IO_TOOLS = Object.freeze({
 export const REFINEMENT_STRIPPED_WORKER_TOOLS = Object.freeze([
   'gm_add', 'gm_search', 'gm_recent', 'gm_get', 'math_subgoal_read',
 ]);
+export const TIMED_MAIN_EXCLUDED_TOOLS = Object.freeze([
+  'fact_frontier', 'fact_closure', 'fact_diff', 'fact_prune_preview',
+  'fact_prune', 'fact_pruned_search', 'fact_unprune', 'math_explore',
+]);
 const APP_ID = 'hana-math';
 const SAFE_ID = /^[a-z0-9][a-z0-9-]{0,63}$/;
 const SUBGOAL_ID = /^sg-[a-z0-9][a-z0-9-]{0,60}$/;
@@ -38,9 +42,11 @@ export class ResearchBindingError extends Error {
   constructor(code, message) { super(message); this.code = code; }
 }
 function fail(code, message) { throw new ResearchBindingError(code, message); }
-export function researchAppToolNames(role, { assign = true, refinement = false } = {}) {
+export function researchAppToolNames(role, { assign = true, refinement = false, timed = false } = {}) {
   if (typeof role !== 'string' || !Object.hasOwn(RESEARCH_ROLE_TOOLS, role)) fail('ROLE_INVALID', 'Unknown research role.');
-  const stripped = refinement && role === 'worker' ? new Set(REFINEMENT_STRIPPED_WORKER_TOOLS) : null;
+  const stripped = refinement && role === 'worker'
+    ? new Set(REFINEMENT_STRIPPED_WORKER_TOOLS)
+    : (timed && role === 'main' ? new Set(TIMED_MAIN_EXCLUDED_TOOLS) : null);
   const roleTools = stripped
     ? RESEARCH_ROLE_TOOLS[role].filter((name) => !stripped.has(name))
     : RESEARCH_ROLE_TOOLS[role];
@@ -98,6 +104,7 @@ export function createResearchBindings(sdk, { isRunActive, onLocatorChanged = as
       || !(binding.author === binding.agentId || (binding.role === 'worker' && typeof binding.workerId === 'string' && binding.author === binding.workerId))
       || (Object.hasOwn(binding, 'workerId') && (binding.role !== 'worker' || typeof binding.workerId !== 'string' || !SAFE_ID.test(binding.workerId)))
       || (Object.hasOwn(binding, 'subgoalId') && (binding.role !== 'worker' || typeof binding.subgoalId !== 'string' || !SUBGOAL_ID.test(binding.subgoalId)))
+      || (Object.hasOwn(binding, 'refinement') && typeof binding.refinement !== 'boolean')
       || (binding.submissionId !== undefined && (typeof binding.submissionId !== 'string' || !SAFE_ID.test(binding.submissionId)))) fail('BINDING_INVALID', 'Invalid backend research binding.');
     if (sessions.has(binding.sessionId)) fail('BINDING_CONFLICT', 'Session is already bound.');
     const value = { runId: binding.runId, projectId: binding.projectId, role: binding.role,
@@ -105,7 +112,8 @@ export function createResearchBindings(sdk, { isRunActive, onLocatorChanged = as
       sessionPath: binding.sessionPath, cwd: binding.cwd, active: binding.active !== false,
       ...(binding.submissionId === undefined ? {} : { submissionId: binding.submissionId }),
       ...(Object.hasOwn(binding, 'workerId') ? { workerId: binding.workerId } : {}),
-      ...(Object.hasOwn(binding, 'subgoalId') ? { subgoalId: binding.subgoalId } : {}) };
+      ...(Object.hasOwn(binding, 'subgoalId') ? { subgoalId: binding.subgoalId } : {}),
+      ...(binding.refinement === true ? { refinement: true } : {}) };
     sessions.set(value.sessionId, value);
     return copy(value);
   }
@@ -144,7 +152,7 @@ export function createResearchBindings(sdk, { isRunActive, onLocatorChanged = as
     if (!binding || !binding.active || isRunActive(binding.runId) !== true || binding.agentId !== session.agentId || binding.cwd !== session.cwd) {
       fail('CALLER_UNBOUND', 'Caller does not match a live backend research binding.');
     }
-    const allowed = [...RESEARCH_ROLE_TOOLS[binding.role], ...RESEARCH_IO_TOOLS[binding.role]];
+    const allowed = researchAppToolNames(binding.role, { assign: true, refinement: binding.refinement === true });
     if (!allowed.includes(toolName)) fail('ROLE_DENIED', `The ${binding.role} role cannot call ${toolName}.`);
     const listed = await listAgents();
     if (listed?.ok === false || !Array.isArray(listed?.agents)) fail('AUTHORITY_UNAVAILABLE', 'Agent ownership could not be checked.');

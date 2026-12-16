@@ -796,14 +796,15 @@ export function createPaperDispatch({
         const latestStatus = await paperStore.readVersionStatus(pid, meta.latestVersion).catch(() => null);
         if (latestStatus && latestStatus.pipeline === 'polish' && latestStatus.baseVersion === baseVersion
           && latestStatus.status === 'IN_PROGRESS' && !latestStatus.frozen) {
+          const savedPlan = await paperStore.readPolishPlan(pid, meta.latestVersion).catch(() => null);
           bindings.updateVersion(editorBinding.sessionPath, meta.latestVersion, 'polish');
           return {
             ok: true,
             alreadyOpen: true,
             paperId: pid,
             pipeline: 'polish',
-            theme: latestStatus.polishPlan?.theme || theme,
-            revisionScope: latestStatus.polishPlan?.revisionScope || revisionScope,
+            theme: savedPlan?.theme || latestStatus.polishPlan?.theme || theme,
+            revisionScope: savedPlan?.revisionScope || latestStatus.polishPlan?.revisionScope || revisionScope,
             baseVersion,
             version: meta.latestVersion,
             currentVersion: baseVersion,
