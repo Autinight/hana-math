@@ -343,8 +343,21 @@ function mapCoreError(err, fallbackCode = 'PROOF_ARTIFACT_CORE_FAILED') {
     || err?.cause?.coreCode
     || err?.cause?.runtime?.coreCode
     || err?.code;
+  const coreDetails = err?.coreError?.details
+    || err?.cause?.coreError?.details
+    || err?.details
+    || null;
   const msg = err?.coreError?.message || err?.cause?.coreError?.message || err?.message || fallbackCode;
   switch (coreCode) {
+    case 'fact_pruned': {
+      const prunedFactIds = Array.isArray(coreDetails?.prunedFactIds)
+        ? coreDetails.prunedFactIds.filter(id => typeof id === 'string' && FACT_ID_RE.test(id))
+        : [];
+      return Object.assign(
+        fail('PROOF_FACT_PRUNED', msg, { prunedFactIds, recoveryAction: 'fact_unprune' }),
+        { prunedFactIds, recoveryAction: 'fact_unprune' },
+      );
+    }
     case 'fact_missing':
     case 'not_found':
       return fail('PROOF_FACT_MISSING', msg);
@@ -456,11 +469,14 @@ export function createProofArtifactService({
           }
           if (prunedBytes !== null) {
             if (!allowPruned) {
-              throw fail(revokedCode, `Fact ${fid} is pruned; run fact_unprune to restore it before extracting a new proof.`, {
-                prunedFactIds: [fid],
-                missingFactId: fid,
-                recoveryAction: 'fact_unprune',
-              });
+              throw Object.assign(
+                fail('PROOF_FACT_PRUNED', `Fact ${fid} is pruned; run fact_unprune to restore it before extracting a new proof.`, {
+                  prunedFactIds: [fid],
+                  missingFactId: fid,
+                  recoveryAction: 'fact_unprune',
+                }),
+                { prunedFactIds: [fid], recoveryAction: 'fact_unprune' },
+              );
             }
             rawBytes = prunedBytes;
             prunedFactIds.push(fid);

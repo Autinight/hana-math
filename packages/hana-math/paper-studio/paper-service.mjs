@@ -23,7 +23,7 @@ import {
   renderDeliveryManifest,
 } from './paper-review-schema.mjs';
 import { createPaperEditorSession, sendToPaperEditor, ensurePaperRoleFullToolMode } from './paper-editor-session.mjs';
-import { createPaperDispatch } from './paper-dispatch.mjs';
+import { createPaperDispatch, computeVersionManuscriptDiff } from './paper-dispatch.mjs';
 import { PAPER_ROLE_IDS } from './paper-roles.mjs';
 import {
   createRefinementProposalRecord,
@@ -86,7 +86,7 @@ function buildPolishKickoffPrompt({ meta, baseVersion, newVersion, theme, revisi
     `- **Frozen Baseline (\`currentVersion\`)**: \`${baseVersion}\` (immutable READY snapshot — never damaged even if \`${newVersion}\` ends as DRAFT)`,
     `- **Active Target Version**: \`${newVersion}\` (cloned from \`${baseVersion}/manuscript/\`)`,
     `- **Theme**: \`${theme}\``,
-    `- **Initial Revision Scope**: \`${revisionScope || 'math'}\` (update honestly at \`paper_deliver\` based on actual changes: \`prose_only\` | \`citation_only\` | \`math\`)`,
+    `- **Initial Revision Scope**: \`${revisionScope || 'math'}\` (planned scope only; inspect \`baseVersionDiff\` against \`${baseVersion}\` before delivery and set \`revisionScope\` honestly at \`paper_deliver\` — omitting it defaults to \`math\`)`,
     ...(priorDiagnosisFile ? [`- **Prior Reader Checkup**: \`${priorDiagnosisFile}\` (consult if user referenced Reader items)`] : []),
     ...(instructions ? [`- **User Guidance**: ${instructions}`] : []),
     '',
@@ -227,13 +227,12 @@ export function createPaperService(sdk, {
     const refereeReviews = await loadVersionReviews(store, pid, ver, 'referee');
     const diagnoses = await loadVersionDiagnoses(store, pid, ver);
     const { latestDelivery, latestAny } = classifyVersionDiagnoses(diagnoses);
-    const polishPlan = await store.readPolishPlan(pid, ver).catch(() => null);
-    const savedScope = polishPlan?.revisionScope ?? versionStatus?.polishPlan?.revisionScope;
     const effectiveRevisionScope = REVISION_SCOPES.includes(revisionScope)
       ? revisionScope
-      : (REVISION_SCOPES.includes(savedScope)
-        ? savedScope
-        : 'math');
+      : 'math';
+    const baseVersionDiff = versionStatus?.baseVersion
+      ? await computeVersionManuscriptDiff(store, pid, versionStatus.baseVersion, ver).catch(() => null)
+      : null;
 
     const base = effectiveRevisionScope === 'prose_only' && versionStatus.baseVersion && !citationReviews.length
       ? await store.readVersionStatus(pid, versionStatus.baseVersion) : null;
@@ -316,6 +315,7 @@ export function createPaperService(sdk, {
       revisionScope: gate.revisionScope,
       currentVersion: refreshedMeta.currentVersion,
       manuscriptDigest: digestInfo.digest,
+      ...(baseVersionDiff ? { baseVersionDiff } : {}),
       blockers: gate.blockers,
       warnings: gate.warnings,
       waivedApplied: gate.waivedApplied,

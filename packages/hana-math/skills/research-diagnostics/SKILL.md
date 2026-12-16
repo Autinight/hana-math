@@ -64,5 +64,5 @@ Worker 结束且证据充分后，系统自动结清。重启恢复时，系统�
 
 ## 幂等安全重试原则
 
-- 对高成本写操作（`start_refinement`、`create_paper_from_artifact`、`math_paper(create)`、`branch_create`、`task_create`、`run_worker`、`start`、`assign`、`propose_refinement`），重试时务必复用**完全相同的 `idempotencyKey` 与请求参数**。
+- 对高成本写操作（`start_refinement`、`create_paper_from_artifact`、`math_paper(create)`、`task_create`、`run_worker`、`start`、`assign`、`propose_refinement`），重试时务必复用**完全相同的 `idempotencyKey` 与请求参数**。
 - 若修改了请求参数却沿用旧键，后端会返回 `IDEMPOTENCY_KEY_CONFLICT` 以防止静默覆盖；此时若确认是全新意图，请生成新的 `idempotencyKey`。

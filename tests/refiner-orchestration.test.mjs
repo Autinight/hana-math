@@ -1586,10 +1586,14 @@ test('Main atomic fact_prune/unprune, Refiner exclusive refinement tasks, and Pa
   const sgDead = (await tools.get('math_subgoal').execute({ action: 'create', title: 'Dead Side Lemma', dependsOnFactIds: [fidA], context: mainCtx })).details.subgoal.subgoalId;
   await tools.get('math_subgoal').execute({ action: 'solve', subgoalId: sgDead, factIds: [fidDead], context: mainCtx });
 
-  // Main CANNOT create refinement tasks (only Refiner owns refinement tasks!)
+  // Main CANNOT create refinement tasks (only Refiner owns refinement tasks!), and removed branch_create is invalid
+  await assert.rejects(
+    () => f.service.refinement({ action: 'task_create', projectId, branchId: 'rb-missing', type: 'bypass', objective: 'No' }, mainCtx),
+    { code: 'REFINEMENT_ORCHESTRATOR_ONLY' },
+  );
   await assert.rejects(
     () => f.service.refinement({ action: 'branch_create', projectId, baseArtifactId: baseline.artifact.artifactId, name: 'No', objective: 'No' }, mainCtx),
-    { code: 'REFINEMENT_ORCHESTRATOR_ONLY' },
+    { code: 'INVALID_INPUT' },
   );
 
   // Main deterministic read-only graph loop: fact_frontier -> fact_closure -> fact_diff -> fact_prune_preview
@@ -1669,10 +1673,14 @@ test('Main atomic fact_prune/unprune, Refiner exclusive refinement tasks, and Pa
   // === 2. Pause Goal -> Refiner exclusive execution + direct iteration from review_ready ===
   await f.service.goal('pause', { projectId }, origin);
 
-  // External assistant calling refinement writes directly is rejected
+  // External assistant calling refinement writes directly is rejected, and removed branch_create is invalid
+  await assert.rejects(
+    () => f.service.refinement({ action: 'task_create', projectId, branchId: 'rb-missing', type: 'bypass', objective: 'No' }, origin),
+    { code: 'REFINEMENT_ORCHESTRATOR_ONLY' },
+  );
   await assert.rejects(
     () => f.service.refinement({ action: 'branch_create', projectId, baseArtifactId: baseline.artifact.artifactId, name: 'No', objective: 'No' }, origin),
-    { code: 'REFINEMENT_ORCHESTRATOR_ONLY' },
+    { code: 'INVALID_INPUT' },
   );
 
   const startsBefore = f.calls.starts.length;

@@ -1,8 +1,8 @@
 # 路线图
 
-当前优先：[核心架构重构工程计划](design/core-architecture-refactor.md)（Phase 0–5 已全部完成，见[Phase 3–5 归属、策略与验收](design/core-architecture-phase3-4-review.md)）。Phase 0–2 完成撤销优先级修复与三大服务职责拆分；Phase 3–4 完成状态归属清点、工具矩阵与策略定稿；Phase 5（Wave 5A–5D）已落地 A2b 幂等发布恢复、A1 剪枝/撤销策略与残余补漏、A2a 严格快照绑定、A3–A6 稳定性与工具/论文修复及 A7–A8 实测优化。相关草案：[双主体平权与 Main 交接](design/dual-principal-and-main-handoff.md)。
+当前按[核心架构重构返工清单](design/core-architecture-rework.md)分两批处理 5 项待办。先修正论文精修交付和模型工具说明，再统一剪枝后的恢复提示与统计。禁止为真实流程中难以发生的情形新增防御逻辑。
 
-当前开发基线：`hana-math v1.0.47`。完成核心架构重构 Phase 0–5：`project-service.mjs`、`research-service.mjs` 与 `proof-refinement-service.mjs` 拆分为职责模块，正式撤销优先级全路径收口，精炼发布中断支持幂等补齐且严格绑定审核快照，支持纯剪枝历史切版与直接撤销剪枝事实，统一普通 Worker 迟到失败回执、已对齐换任恢复、一次性研究工具收敛与论文 `polish-plan.json` 读取，并完成 `FactGraph.descendants` 与研究视野提醒快照优化。v1.0.46 的换任审查中断恢复详见[恢复与换任](../packages/hana-math/README.md)。
+当前开发基线为 `hana-math v1.0.47`。[核心架构重构工程计划](design/core-architecture-refactor.md) Phase 0–5 已实施，涵盖项目、研究、证明精炼三个服务的拆分，撤销与剪枝、审核快照与发布恢复、Worker 回执与 Main 换任、工具与论文流程，以及事实图遍历和研究视野提醒优化。详见[阶段评审与验收记录](design/core-architecture-phase3-4-review.md)。v1.0.46 的换任审查中断恢复见[恢复与换任](../packages/hana-math/README.md)，相关草案见[双主体平权与 Main 交接](design/dual-principal-and-main-handoff.md)。
 
 v1.0.44–1.0.45：精炼按任务限制 Worker 并发，启动回执迟到时仍执行停止。普通精炼用原幂等键重试时复用已创建的分支，宿主确认接收启动消息后才报告 Refiner 已启动。定稿取消时保留原目标。引文扫描区分 TeX 字面量和注释。明确的文末致谢及纯文字折行可复用审计；含义未确定的正文变化由 Citation 局部复核。详见[复审记录](design/defensive-design-results.md)。
 

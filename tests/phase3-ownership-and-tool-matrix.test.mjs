@@ -10,7 +10,7 @@ import {
   evaluateUpstreamSeedProvenance,
 } from '../packages/hana-math/seed-provenance.mjs';
 import { isProjectSuperseded, MAIN_TOOLS } from '../packages/hana-math/project/primitives.mjs';
-import { SPOOF_KEYS } from '../packages/hana-math/tool-normalizer.mjs';
+import { SPOOF_KEYS, exampleForTool } from '../packages/hana-math/tool-normalizer.mjs';
 import { UNSAFE_TOOLS } from '../packages/hana-math/prepared-tool-selection.mjs';
 import { registerMathResearch } from '../packages/hana-math/research-tools.mjs';
 import {
@@ -488,6 +488,7 @@ test('Wave 5C A5b & A5c: timed-research main hides unsupported graph/explore too
   });
 
   let startedToolNames = null;
+  let startedPrompt = '';
   const service = await createResearchService(sdk, {
     bindings,
     contexts: {
@@ -508,8 +509,9 @@ test('Wave 5C A5b & A5c: timed-research main hides unsupported graph/explore too
     }),
     literature: { search: async () => ({ results: [] }) },
     sessions: {
-      start: ({ role, cwd, toolNames, onBound }) => {
+      start: ({ role, cwd, toolNames, prompt, onBound }) => {
         startedToolNames = [...toolNames];
+        startedPrompt = String(prompt || '');
         const done = (async () => {
           await onBound({
             role,
@@ -553,13 +555,15 @@ test('Wave 5C A5b & A5c: timed-research main hides unsupported graph/explore too
       );
     }
 
-    // A5c: math_subgoal core action 'list' succeeds while subproject action 'delegate' fails with INVALID_INPUT
+    // A5c: timed Main guidance only recommends core subgoal actions; list succeeds while delegate fails with SUBPROJECT_REQUIRES_PERSISTENT_PROJECT
+    assert.match(startedPrompt, /create, update, solve, abandon, reopen, list, or get/);
+    assert.doesNotMatch(startedPrompt, /subproject_merge|subproject_status/);
     const sgList = await service.invoke('math_subgoal', { action: 'list' }, mainCtx);
     assert.equal(sgList.op, 'subgoal_list');
     await assert.rejects(
       () => service.invoke('math_subgoal', { action: 'delegate', subgoalId: 'sg-1' }, mainCtx),
-      (err) => err?.code === 'INVALID_INPUT',
-      'timed-research main math_subgoal(delegate) should fail with INVALID_INPUT',
+      (err) => err?.code === 'SUBPROJECT_REQUIRES_PERSISTENT_PROJECT',
+      'timed-research main math_subgoal(delegate) should fail with SUBPROJECT_REQUIRES_PERSISTENT_PROJECT',
     );
   } finally {
     finishPlanningTurn?.();
@@ -648,4 +652,63 @@ test('Phase 3.3 role capability matrix: research roles, refinement worker, explo
   assert.equal(checkPaperFileAccess('paper-writer', 'write', 'versions/v1/manuscript/refs.bib', 'v1').ok, false);
   assert.equal(PAPER_ROLE_APP_TOOLS['paper-editor'].includes('paper_deliver'), true);
   assert.equal(RESEARCH_ROLE_TOOLS.main.includes('fact_frontier'), true);
+});
+
+test('Rework A5: branch_create removed from model surfaces and timed Main math_subgoal clarifies persistent-only subproject actions', async () => {
+  const timedSubgoalCalls = [];
+  const tools = await registerResearchToolSurface({
+    research: {
+      handlesSession: (sessionPath) => sessionPath === '/tmp/timed-main.jsonl',
+      invoke: async (name, args) => {
+        if (name === 'math_subgoal') {
+          timedSubgoalCalls.push(args);
+          if (['delegate', 'subproject_status', 'subproject_message', 'subproject_extend', 'subproject_resume', 'subproject_merge', 'subproject_abort'].includes(args.action)) {
+            const err = new Error('SUBPROJECT_REQUIRES_PERSISTENT_PROJECT');
+            err.code = 'SUBPROJECT_REQUIRES_PERSISTENT_PROJECT';
+            throw err;
+          }
+          return { ok: true, subgoals: [] };
+        }
+        return { routedTo: 'research', name, args };
+      },
+    },
+  });
+
+  // 1. branch_create is absent from math_proof_refinement schema, examples, error replies, and diagnostics skill
+  const refTool = tools.get('math_proof_refinement');
+  assert.ok(!refTool.parameters.properties.action.enum.includes('branch_create'));
+  assert.doesNotMatch(refTool.description, /branch_create/);
+  assert.equal(exampleForTool('math_proof_refinement', 'branch_create')?.action === 'branch_create', false);
+  const badBranchCreate = await refTool.execute({
+    action: 'branch_create',
+    projectId: 'project-1',
+    baseArtifactId: 'pa-1',
+    name: 'Removed',
+    objective: 'Removed',
+    context: { sessionId: 'ext-1', sessionPath: '/tmp/ext-1.jsonl', callToken: 'tok-ext' },
+  });
+  assert.equal(badBranchCreate.isError, true);
+  assert.doesNotMatch(badBranchCreate.content[0].text, /branch_create/);
+
+  const diagSkill = await fs.readFile(path.join(REPO_ROOT, 'packages/hana-math/skills/research-diagnostics/SKILL.md'), 'utf8');
+  assert.doesNotMatch(diagSkill, /branch_create/);
+
+  // 2. math_subgoal shared description marks delegate + 6 subproject_* actions as persistent-project only
+  const subgoalTool = tools.get('math_subgoal');
+  assert.match(subgoalTool.description, /Persistent projects only/i);
+  for (const act of ['delegate', 'subproject_status', 'subproject_message', 'subproject_extend', 'subproject_resume', 'subproject_merge', 'subproject_abort']) {
+    assert.ok(subgoalTool.description.includes(act), `description should list ${act}`);
+  }
+
+  // 3. Timed Main can still manage subgoals (list) and receives a clear persistent-only error on delegate
+  const timedCtx = { sessionId: 'timed-main', sessionPath: '/tmp/timed-main.jsonl', callToken: 'tok-timed' };
+  const okList = await subgoalTool.execute({ action: 'list', context: timedCtx });
+  assert.equal(okList.isError ?? false, false);
+  assert.equal(timedSubgoalCalls.at(-1).action, 'list');
+
+  const deniedDelegate = await subgoalTool.execute({ action: 'delegate', subgoalId: 'sg-1', context: timedCtx });
+  assert.equal(deniedDelegate.isError, true);
+  assert.equal(deniedDelegate.details.error.code, 'SUBPROJECT_REQUIRES_PERSISTENT_PROJECT');
+  assert.match(deniedDelegate.details.error.message, /persistent projects/i);
+  assert.match(deniedDelegate.details.error.message, /create, update, solve, abandon, reopen, list, or get/);
 });

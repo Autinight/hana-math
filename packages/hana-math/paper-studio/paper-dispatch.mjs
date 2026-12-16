@@ -111,6 +111,23 @@ async function snapshotManuscriptMap(paperStore, paperId, version) {
   return map;
 }
 
+/** Compute file-level unified diff between baseVersion and targetVersion manuscripts. */
+export async function computeVersionManuscriptDiff(paperStore, paperId, baseVersion, targetVersion, options = {}) {
+  const [baseMap, targetMap] = await Promise.all([
+    snapshotManuscriptMap(paperStore, paperId, baseVersion),
+    snapshotManuscriptMap(paperStore, paperId, targetVersion),
+  ]);
+  const allPaths = [...new Set([...Object.keys(baseMap), ...Object.keys(targetMap)])].sort();
+  const changedFiles = allPaths.filter(filePath => (baseMap[filePath] ?? '') !== (targetMap[filePath] ?? ''));
+  const diff = computeUnifiedDiff(baseMap, targetMap, options);
+  return {
+    baseVersion,
+    version: targetVersion,
+    changedFiles,
+    diff,
+  };
+}
+
 /**
  * Create the managed Paper Studio subagent dispatcher.
  *
@@ -609,13 +626,22 @@ export function createPaperDispatch({
             };
         }
 
-        // Check for [GAP:] markers left by writer
+        // Check for [GAP:] markers left by writer and compute diff relative to baseVersion on polish branches
         let writerGapMarkers = [];
+        let baseVersionDiff = null;
         if (shortRole === 'writer') {
           const texFiles = await readManuscriptTexFiles(paperStore, paperId, version);
           for (const f of texFiles) {
             const matches = [...f.text.matchAll(/\[GAP:[^\]]*\]/g)];
             for (const m of matches) writerGapMarkers.push({ file: f.path, marker: m[0] });
+          }
+          if (versionStatus?.baseVersion) {
+            baseVersionDiff = await computeVersionManuscriptDiff(
+              paperStore,
+              paperId,
+              versionStatus.baseVersion,
+              version,
+            ).catch(() => null);
           }
         }
 
@@ -634,6 +660,7 @@ export function createPaperDispatch({
           finalText: typeof outcome?.finalText === 'string' ? outcome.finalText.slice(0, 16384) : '',
           ...(reviewSummary ? { reviewSummary } : {}),
           ...(citationAuditSummary ? { citationAuditSummary } : {}),
+          ...(baseVersionDiff ? { baseVersionDiff } : {}),
           ...(sourceGraphGapDetected ? {
             circuitBreaker: {
               triggered: true,

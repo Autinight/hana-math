@@ -63,7 +63,11 @@ test('Wave 5C A3: ordinary worker start records late failure runId, runOwnership
 
 test('Wave 5C A4: aligned handoff allows resume after unknown workerStop when live workers are settled, but blocks when unsettled or send is unknown', async (t) => {
   const dir = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'hana-wave5c-a4-')));
-  t.after(() => fs.rm(dir, { recursive: true, force: true }));
+  let serviceToDispose = null;
+  t.after(async () => {
+    await serviceToDispose?.dispose?.();
+    await fs.rm(dir, { recursive: true, force: true, maxRetries: 3 });
+  });
 
   const PROJECT = 'project-a4-aligned';
   const BINDING = {
@@ -121,7 +125,7 @@ test('Wave 5C A4: aligned handoff allows resume after unknown workerStop when li
     },
     deferHistoricalWork: false,
   });
-  t.after(() => service.dispose());
+  serviceToDispose = service;
 
   await service.start({ projectId: PROJECT, authorized: true }, creator);
   // Wait for initial send to settle cleanly
@@ -298,31 +302,78 @@ test('Wave 5C A6: start_polish reopen, status, deliver, and resume all read auth
   assert.equal(reopened.theme, 'prose', 'reopen must read saved theme from polish-plan.json');
   assert.equal(reopened.revisionScope, 'prose_only', 'reopen must read saved revisionScope from polish-plan.json');
 
-  // 3. PaperService.status must report revisionScope: 'prose_only' (no longer null!)
+  // 3. Rebuild a fresh PaperService instance (with its own empty bindings) to verify status, resume, and delivery
+  const texCompiler = {
+    async compileDirectory({ buildDir, manuscriptDigest }) {
+      await fs.mkdir(buildDir, { recursive: true });
+      const pdfBytes = Buffer.from('%PDF-1.4\n%wave5c\n%%EOF\n');
+      await fs.writeFile(path.join(buildDir, 'main.pdf'), pdfBytes);
+      const summary = {
+        ok: true,
+        pdfPages: 1,
+        pdfBytes: pdfBytes.length,
+        manuscriptDigest,
+        errors: [],
+        warnings: { undefinedRefs: 0, undefinedCites: 0, overfullBoxes: 0 },
+      };
+      await fs.writeFile(path.join(buildDir, 'summary.json'), JSON.stringify(summary, null, 2));
+      return { ok: true, summary, logExcerpt: 'ok' };
+    },
+    async packageArxivSource({ outputZipPath }) {
+      const buf = Buffer.from('PK\x05\x06' + '\0'.repeat(18));
+      await fs.writeFile(outputZipPath, buf);
+      return { zipPath: outputZipPath, bytes: buf.length, entries: ['main.tex'], includesBbl: false };
+    },
+  };
+
   const paperService = createPaperService(
     { dataDir: dir, sessions: {}, tasks: {} },
     {
-      store: paperStore,
-      bindings,
+      paperStore,
       sourceReader: {
         computeClosure: async () => ({ totalFacts: 1, facts: [] }),
         buildSkeleton: () => ({ totalFacts: 1, requiresExplicitPivotSelection: false }),
-        verifyHeadlineFacts: async () => ({ ok: true, missing: [], revoked: [] }),
+        verifyHeadlineFacts: async () => ({ valid: true, invalid: [] }),
       },
       readQuery: {},
-      texCompiler: {},
+      texCompiler,
       sendEditorMessage: async () => ({ accepted: true }),
     },
   );
+  t.after(() => paperService.dispose());
 
   const st = await paperService.status({ paperId });
   const v2Summary = st.versions.find((v) => v.version === 'v2');
   assert.equal(v2Summary.pipeline, 'polish');
   assert.equal(v2Summary.revisionScope, 'prose_only', 'status must read revisionScope from polish-plan.json');
 
-  // 4. PaperService.resume on an open polish branch must bind pipeline: 'polish' (not hardcoded 'draft')
+  // 4. Before resume, fresh PaperService's own bindings do not yet bind pipeline: 'polish'
+  const beforeResume = await paperService.bindings.resolve(editorCtx);
+  assert.notEqual(beforeResume.pipeline, 'polish', 'fresh service must require resume() to bind polish pipeline');
+
+  // PaperService.resume on an open polish branch must bind pipeline: 'polish' on its OWN bindings
   await paperService.resume({ paperId });
-  const resolved = await bindings.resolve(editorCtx);
+  const resolved = await paperService.bindings.resolve(editorCtx);
   assert.equal(resolved.activeVersion, 'v2');
-  assert.equal(resolved.pipeline, 'polish', 'resume must preserve active version pipeline');
+  assert.equal(resolved.pipeline, 'polish', 'resume must preserve active version pipeline on service bindings');
+
+  // 5. Actually invoke deliver: omitting revisionScope defaults to math (stays DRAFT-v2, currentVersion remains v1);
+  // explicit prose_only promotes v2 to frozen READY.
+  await paperService.toolHandlers.paper_compile({ version: 'v2' }, editorCtx);
+
+  const omittedScope = await paperService.deliver({ paperId, version: 'v2' });
+  assert.equal(omittedScope.ready, false);
+  assert.equal(omittedScope.stamp, 'DRAFT-v2');
+  assert.equal(omittedScope.revisionScope, 'math');
+  assert.equal(omittedScope.currentVersion, 'v1');
+  assert.equal((await paperStore.readPaperMeta(paperId)).currentVersion, 'v1');
+  assert.equal((await paperStore.readVersionStatus(paperId, 'v2')).frozen, false);
+
+  const explicitProse = await paperService.deliver({ paperId, version: 'v2', revisionScope: 'prose_only' });
+  assert.equal(explicitProse.ready, true);
+  assert.equal(explicitProse.stamp, 'READY');
+  assert.equal(explicitProse.revisionScope, 'prose_only');
+  assert.equal(explicitProse.currentVersion, 'v2');
+  assert.equal((await paperStore.readPaperMeta(paperId)).currentVersion, 'v2');
+  assert.equal((await paperStore.readVersionStatus(paperId, 'v2')).frozen, true);
 });

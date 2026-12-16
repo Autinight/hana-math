@@ -62,6 +62,8 @@ function safeDetails(cause) {
   if (currentHeadId) out.currentHeadId = currentHeadId;
   const outside = safeFidList(src.outsideHeadlineFactIds);
   if (outside) out.outsideHeadlineFactIds = outside;
+  const prunedFactIds = safeFidList(src.prunedFactIds);
+  if (prunedFactIds) out.prunedFactIds = prunedFactIds;
   if (typeof src.reason === 'string' && /^[a-z0-9_]{1,64}$/.test(src.reason)) {
     out.reasonCode = src.reason;
   }
@@ -573,6 +575,20 @@ export function classifyToolError(code, { cause = null, args = null, toolName = 
         message: 'Goal completion is blocked because one or more completion facts depend on a locally invalidated or upstream-revoked mounted seed fact. Inspect seed status and rebuild the proof without invalid seeds.',
         ...(details ? { details } : {}),
       };
+    case 'PROOF_FACT_PRUNED':
+      return {
+        category: 'recoverable_state',
+        retryable: false,
+        message: 'One or more facts in the requested proof closure are pruned. Run fact_unprune to restore the listed prunedFactIds before extracting a new proof artifact.',
+        recovery: {
+          tool: 'fact_unprune',
+          arguments: {
+            ...(details?.prunedFactIds ? { fact_ids: details.prunedFactIds } : {}),
+          },
+          requiresUserApproval: false,
+        },
+        ...(details ? { details } : {}),
+      };
     case 'PROJECT_OWNER_DENIED':
     case 'PROJECT_MAIN_DENIED':
     case 'PROJECT_WORKER_DENIED':
@@ -588,6 +604,7 @@ export function classifyToolError(code, { cause = null, args = null, toolName = 
       };
 
     // --- Invalid Input ---
+    case 'SUBPROJECT_REQUIRES_PERSISTENT_PROJECT':
     case 'PROJECT_SUCCESSION_SUBPROJECT_FORBIDDEN':
     case 'FORK_BRANCH_FACT_OUT_OF_SCOPE':
     case 'PROJECT_ROLLBACK_INVALID':

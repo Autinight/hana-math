@@ -1,6 +1,6 @@
 # Hana Math 核心架构重构工程计划
 
-**状态：Phase 0–5 全部完成（定稿与实测记录见[Phase 3–4 归属与策略评审](core-architecture-phase3-4-review.md)）。** 审查基线：`v1.0.46`（`4301883`）。本文是独立工程的工作清单，不是[过度防御性设计复审](defensive-design-results.md)的续篇，也不是发布记录。复选框只在对应改动及验证完成后勾选。
+**Phase 0–5 已实施，后续 5 项待办见[返工清单](core-architecture-rework.md)。** 本计划以 `v1.0.46`（`4301883`）为基线，保留原阶段的完成记录。定稿与实测见[归属与策略评审](core-architecture-phase3-4-review.md)。此前独立开展的[过度防御性设计复审](defensive-design-results.md)另有记录。
 
 ## 模型做研究判断，程序保证执行可信
 

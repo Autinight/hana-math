@@ -38,9 +38,10 @@ _REVOCATION_LOG_RELPATH = Path('fact_graph') / 'revocation_log.jsonl'
 class ProofArtifactError(Exception):
     """Domain error translated to ``research.Rejected`` by the dispatcher."""
 
-    def __init__(self, code: str, message: str):
+    def __init__(self, code: str, message: str, details: Optional[Dict[str, Any]] = None):
         super().__init__(message)
         self.code = code
+        self.details = details
 
 
 def _require(ok: bool, code: str, message: str) -> None:
@@ -288,6 +289,7 @@ def _read_verified_closure(
         seed_hashes = _load_seed_hashes(shared_root, reader)
         invalidated_seeds = _load_invalidated_seeds(shared_root, reader)
     parsed_by_id: Dict[str, Dict[str, Any]] = {}
+    pruned_ids: List[str] = []
 
     # 3-color DFS (0=unvisited, 1=visiting, 2=done) detects cycles & visits closure faithfully.
     color: Dict[str, int] = {}
@@ -309,8 +311,10 @@ def _read_verified_closure(
         active = fact_path.exists()
         if not active:
             fact_path = graph / '_pruned' / f'{fid}.md'
-            if not for_evidence or not fact_path.exists():
+            if not fact_path.exists():
                 raise ProofArtifactError('fact_missing', f'fact {fid} not found in fact_graph')
+            if not for_evidence:
+                pruned_ids.append(fid)
 
         raw_bytes = reader(fact_path)
         sha = _sha256_bytes(raw_bytes)
@@ -347,6 +351,15 @@ def _read_verified_closure(
 
     for root_id in roots:
         visit(root_id)
+    if not for_evidence and pruned_ids:
+        pruned_set = set(pruned_ids)
+        ordered_ids, _, _ = _order_closure(parsed_by_id)
+        ordered_pruned = [fid for fid in ordered_ids if fid in pruned_set]
+        raise ProofArtifactError(
+            'fact_pruned',
+            f'pruned fact(s) in closure ({", ".join(ordered_pruned)}); run fact_unprune to restore before extracting a new proof',
+            details={'prunedFactIds': ordered_pruned},
+        )
     return parsed_by_id
 
 

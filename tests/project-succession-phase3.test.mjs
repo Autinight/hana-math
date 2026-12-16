@@ -361,11 +361,11 @@ test('3A: superseded project enforces exact read-only permission matrix with zer
     await assert.rejects(() => svc.refinement({ ...getPlan, projectId: forked.projectId }, origin), { code: 'REFINEMENT_PLAN_NOT_FOUND' });
 
     // Refinement mutations (via service & via ProjectService.refinement)
-    await expectSuperseded('refinement(branch_create)', () => svc.refinement({
-      action: 'branch_create',
+    await expectSuperseded('refinement(task_create)', () => svc.refinement({
+      action: 'task_create',
       projectId: gen1.projectId,
-      baseArtifactId: gen1.artifactId,
-      name: 'Blocked branch',
+      branchId: 'rb-blocked',
+      type: 'bypass',
       objective: 'Must fail on superseded project',
     }, origin));
     await expectSuperseded('proofRefinement.createBranch', () => svc.proofRefinement.createBranch({

@@ -96,10 +96,11 @@ CANDIDATE_FIELDS = {'statement', 'proof', 'predecessors', 'glossary_introduces',
 
 
 class Rejected(Exception):
-    def __init__(self, code, message, diagnostic=None):
+    def __init__(self, code, message, diagnostic=None, details=None):
         super().__init__(message)
         self.code = code
         self.diagnostic = diagnostic
+        self.details = details
 
 
 def require(ok, code='invalid_request', message='invalid request', *, diagnostic=None):
@@ -676,6 +677,7 @@ def _dashboard_factgraph(root, project_id, shared_files, args=None):
         1 for p in shared_files
         if p.parent == pruned_dir and p.suffix == '.md' and matches(FID, p.stem)
         and revoked_dir / p.name not in shared_files
+        and facts_dir / p.name not in shared_files
     )
 
     if mode == 'index':
@@ -1657,7 +1659,7 @@ def execute(root, private, request, *, _inventory=None):
                 root, project_id=ctx['projectId'], fact_id=args['factId'], read_file_bytes=read_bytes,
             )
         except _proof_artifact.ProofArtifactError as error:
-            raise Rejected(error.code, str(error)) from None
+            raise Rejected(error.code, str(error), details=error.details) from None
     if op == 'proof_artifact_extract':
         try:
             return _proof_artifact.extract_closure(
@@ -1669,7 +1671,7 @@ def execute(root, private, request, *, _inventory=None):
                 read_file_bytes=read_bytes,
             )
         except _proof_artifact.ProofArtifactError as error:
-            raise Rejected(error.code, str(error)) from None
+            raise Rejected(error.code, str(error), details=error.details) from None
     if op == 'proof_artifact_check_validity':
         try:
             return _proof_artifact.check_validity(
@@ -1679,7 +1681,7 @@ def execute(root, private, request, *, _inventory=None):
                 read_file_bytes=read_bytes,
             )
         except _proof_artifact.ProofArtifactError as error:
-            raise Rejected(error.code, str(error)) from None
+            raise Rejected(error.code, str(error), details=error.details) from None
     if op == 'fact_revoke':
         try:
             if _subproject.is_seed_fact(root, args['fact_id'], read_file_bytes=read_bytes):
@@ -2011,7 +2013,10 @@ def dispatch(data_dir, request):
                 message = 'fact evidence read failed'
             elif isinstance(request, dict) and request.get('operation') == 'dashboard_memory':
                 message = 'shared dashboard observation failed'
-        response = {**base, 'ok': False, 'error': {'code': code, 'message': message}}
+        error_payload = {'code': code, 'message': message}
+        if isinstance(error, Rejected) and isinstance(error.details, dict):
+            error_payload['details'] = error.details
+        response = {**base, 'ok': False, 'error': error_payload}
         if started:
             response['error']['mutationState'] = 'indeterminate'
         elif code == 'capacity_exceeded':

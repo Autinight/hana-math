@@ -14,6 +14,7 @@ import {
   appendSeedReviewAlert,
   readSeedReviewAlerts,
 } from '../packages/hana-math/seed-provenance.mjs';
+import { classifyToolError } from '../packages/hana-math/error-catalog.mjs';
 import { fixture, origin } from './helpers/project-service-fixture.mjs';
 
 const execFileAsync = promisify(execFile);
@@ -660,4 +661,100 @@ test('Wave 5B (A1 pruning policies): restore allows pruned-only historical proof
   );
   const alertsRevoked = await readSeedReviewAlerts(dataDir, projectId);
   assert.equal(alertsRevoked.alerts[0].sourceFactStatus, 'revoked');
+});
+
+test('Rework A1: pruned extract returns prunedFactIds + fact_unprune hint, truly missing does not, and version-based fork reports prunedDependencyFactIds', async (t) => {
+  let dir = null;
+  const f = await fixture(t, {
+    multiWorker: true,
+    createCore: makeRealCoreFactory(() => dir),
+  });
+  dir = f.dataDir;
+
+  const p0 = await f.create({ title: 'Rework A1 Source', problem: 'Rework A1 pruned feedback', startGoal: false });
+  const stmtA = 'Axiom A for Rework A1.';
+  const stmtB = 'Theorem B depending on A for Rework A1.';
+  const factA = await addFactViaRealCore(f.dataDir, p0.projectId, { statement: stmtA });
+  const factB = await addFactViaRealCore(f.dataDir, p0.projectId, { statement: stmtB, predecessors: [factA] });
+
+  const ext0 = await f.service.proofArtifacts.extract({
+    projectId: p0.projectId,
+    rootFactIds: [factB],
+    artifactKind: 'independent_result',
+    targetStatement: stmtB,
+    title: 'Initial B',
+    actor: 'creator',
+  });
+  const art0Id = ext0.artifact.artifactId;
+
+  // Prune [factA, factB] without revoking
+  await dispatchRealCore(f.dataDir, {
+    projectId: p0.projectId,
+    operation: 'fact_prune',
+    args: { fact_ids: [factA, factB], reason: 'fold before testing extract/fork feedback' },
+  });
+
+  // 1. Fresh extract on pruned facts returns PROOF_FACT_PRUNED with prunedFactIds + fact_unprune recovery
+  let prunedErr = null;
+  try {
+    await f.service.proofArtifacts.extract({
+      projectId: p0.projectId,
+      rootFactIds: [factB],
+      artifactKind: 'independent_result',
+      targetStatement: stmtB,
+      actor: 'creator',
+    });
+  } catch (err) {
+    prunedErr = err;
+  }
+  assert.ok(prunedErr, 'extract on pruned fact must throw');
+  assert.equal(prunedErr.code, 'PROOF_FACT_PRUNED');
+  assert.deepEqual(prunedErr.prunedFactIds, [factA, factB]);
+  assert.equal(prunedErr.recoveryAction, 'fact_unprune');
+  const classifiedPruned = classifyToolError(prunedErr.code, { cause: prunedErr });
+  assert.equal(classifiedPruned.recovery?.tool, 'fact_unprune');
+  assert.deepEqual(classifiedPruned.details?.prunedFactIds, [factA, factB]);
+
+  // 2. Truly missing fact returns PROOF_FACT_MISSING with NO fact_unprune hint
+  let missingErr = null;
+  try {
+    await f.service.proofArtifacts.extract({
+      projectId: p0.projectId,
+      rootFactIds: ['deadbeefdeadbeef'],
+      artifactKind: 'independent_result',
+      targetStatement: 'Missing fact',
+      actor: 'creator',
+    });
+  } catch (err) {
+    missingErr = err;
+  }
+  assert.ok(missingErr, 'extract on truly missing fact must throw');
+  assert.equal(missingErr.code, 'PROOF_FACT_MISSING');
+  assert.equal(missingErr.prunedFactIds, undefined);
+  assert.equal(missingErr.recoveryAction, undefined);
+  const classifiedMissing = classifyToolError(missingErr.code, { cause: missingErr });
+  assert.notEqual(classifiedMissing.recovery?.tool, 'fact_unprune');
+  assert.doesNotMatch(classifiedMissing.message || '', /fact_unprune/);
+
+  // 3. Historical restore still works and reports prunedDependencyFactIds
+  const restored = await f.service.proofArtifacts.restore({
+    projectId: p0.projectId,
+    artifactId: art0Id,
+    target: 'family',
+    actor: 'creator',
+  });
+  assert.deepEqual(restored.prunedDependencyFactIds, [factA, factB]);
+
+  // 4. Version-based forkFromProof still works, reports prunedDependencyFactIds, and does NOT auto-unprune
+  const forked = await f.service.forkFromProof({
+    sourceProjectId: p0.projectId,
+    sourceArtifactId: art0Id,
+    mode: 'derive_new_goal',
+    newProblem: 'Derived from historical artifact with pruned dependencies',
+    startGoal: false,
+  }, origin);
+  assert.deepEqual(forked.prunedDependencyFactIds, [factA, factB]);
+  const fgDir = path.join(f.dataDir, 'context', 'projects', p0.projectId, 'shared', 'fact_graph');
+  await assert.rejects(() => fs.access(path.join(fgDir, 'facts', `${factA}.md`)), { code: 'ENOENT' });
+  await assert.rejects(() => fs.access(path.join(fgDir, 'facts', `${factB}.md`)), { code: 'ENOENT' });
 });

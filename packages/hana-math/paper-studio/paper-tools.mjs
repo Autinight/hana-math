@@ -1212,7 +1212,7 @@ export function buildPaperToolDefinitions({ handlers, paperService }) {
     },
     {
       name: 'paper_deliver',
-      description: 'Paper Editor only: evaluate release gates (compile, headline facts, citation audit, blind referee / revisionScope), stamp READY or DRAFT-vN, and stage main.pdf + arxiv-source.zip + DELIVERY_MANIFEST.md.',
+      description: 'Paper Editor only: evaluate release gates (compile, headline facts, citation audit, blind referee / revisionScope; omitting revisionScope defaults to math), stamp READY or DRAFT-vN, and stage main.pdf + arxiv-source.zip + DELIVERY_MANIFEST.md.',
       parameters: {
         type: 'object',
         additionalProperties: false,

@@ -1247,16 +1247,27 @@ test('Agent-First Workflow Tools: manage_proof_artifact & decide_refinement_revi
     }, origin);
 
     // 2. decide_refinement_review: startRefinement summons refiner -> submit refined fact -> refiner prepares review -> Creator decides!
-    // External assistant calling branch_create directly MUST be rejected with REFINEMENT_ORCHESTRATOR_ONLY.
+    // External assistant calling refiner-only write actions directly MUST be rejected with REFINEMENT_ORCHESTRATOR_ONLY,
+    // and removed branch_create MUST be rejected with INVALID_INPUT.
+    await assert.rejects(
+      () => svc.refinement({
+        action: 'task_create',
+        projectId: gen1.projectId,
+        branchId: 'rb-missing',
+        type: 'bypass',
+        objective: 'Should be rejected for creator',
+      }, origin),
+      { code: 'REFINEMENT_ORCHESTRATOR_ONLY' },
+    );
     await assert.rejects(
       () => svc.refinement({
         action: 'branch_create',
         projectId: gen1.projectId,
         baseArtifactId: gen1.artifactId,
         name: 'Direct External Branch',
-        objective: 'Should be rejected for creator',
+        objective: 'Removed action',
       }, origin),
-      { code: 'REFINEMENT_ORCHESTRATOR_ONLY' },
+      { code: 'INVALID_INPUT' },
     );
     const started = await svc.startRefinement({
       projectId: gen1.projectId,

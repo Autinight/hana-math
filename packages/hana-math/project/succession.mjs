@@ -76,6 +76,7 @@ export function createProjectSuccession({
       : (Array.isArray(artifact?.facts) ? artifact.facts.map((f) => f.factId) : []);
     check(closureIds.length > 0, 'FORK_ARTIFACT_INVALID');
     const digests = object(artifact?.proofManifest?.factDigests) ? artifact.proofManifest.factDigests : {};
+    const prunedDependencyFactIds = [];
     for (const fid of closureIds) {
       if (invalidatedSeeds && Object.hasOwn(invalidatedSeeds, fid)) {
         throw failure('FORK_ARTIFACT_INVALID');
@@ -98,6 +99,7 @@ export function createProjectSuccession({
         if (err?.code === 'ENOENT') {
           try {
             rawBytes = await fsPromises.readFile(prunedFile);
+            prunedDependencyFactIds.push(fid);
           } catch (pruneErr) {
             if (pruneErr?.code === 'ENOENT') {
               throw failure('FORK_ARTIFACT_INVALID');
@@ -116,6 +118,7 @@ export function createProjectSuccession({
     const upstream = await evaluateUpstreamSeedProvenance(dataDir, sourceProjectId, closureIds);
     if (upstream.status === 'invalid') throw failure('FORK_ARTIFACT_INVALID');
     if (upstream.status === 'source_unavailable') throw failure('FORK_ARTIFACT_SOURCE_UNAVAILABLE');
+    return { prunedDependencyFactIds };
   }
 
   async function assertSourceStationaryForSuccession(source) {
@@ -578,10 +581,11 @@ export function createProjectSuccession({
           }
           check(liveRecheck?.artifact?.currentValidity?.status === 'valid', 'FORK_ARTIFACT_INVALID');
 
+          let prunedDependencyFactIds = [];
           if (mode === 'supersede_goal') {
             await withFactMutationLock(sourceProjectId, async () => {
               await assertSourceStationaryForSuccession(source);
-              await assertSourceArtifactClosureLiveOnDisk(sourceProjectId, artifact);
+              ({ prunedDependencyFactIds } = await assertSourceArtifactClosureLiveOnDisk(sourceProjectId, artifact));
               await lineages.commitSuccession({
                 goalLineageId: resolvedLineageId,
                 previousProjectId: sourceProjectId,
@@ -627,7 +631,7 @@ export function createProjectSuccession({
           } else {
             // Only promote derive_new_goal from staging -> active AFTER re-verifying live closure under lock.
             await withFactMutationLock(sourceProjectId, async () => {
-              await assertSourceArtifactClosureLiveOnDisk(sourceProjectId, artifact);
+              ({ prunedDependencyFactIds } = await assertSourceArtifactClosureLiveOnDisk(sourceProjectId, artifact));
               child.meta.lifecycle = 'active';
               await save(child);
               committedSuccession = true;
@@ -663,6 +667,7 @@ export function createProjectSuccession({
             snapshotCreatedFromBranch,
             mountedSeedCount,
             mountedEdgeCount,
+            prunedDependencyFactIds,
           };
         } catch (err) {
           if (!committedSuccession && err?.simulateProcessCrash !== true) {

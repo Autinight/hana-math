@@ -500,7 +500,10 @@ test('full dual-pipeline lifecycle: Pipeline A (v1 READY) -> Pipeline B (v2 DRAF
     assert.equal(polished.priorDiagnosisFile, 'versions/v1/reviews/diagnosis-delivery-v1.json');
 
     // Writer guided refactor (edited citing paragraph in 01-intro.tex, so v2 needs fresh Referee + Citation audit)
-    await h.paper_dispatch({ role: 'writer', task: 'Polish refactor' }, editorCtx);
+    const writerPolishRes = await h.paper_dispatch({ role: 'writer', task: 'Polish refactor' }, editorCtx);
+    assert.equal(writerPolishRes.baseVersionDiff?.baseVersion, 'v1');
+    assert.deepEqual(writerPolishRes.baseVersionDiff?.changedFiles, ['sections/01-intro.tex']);
+    assert.match(writerPolishRes.baseVersionDiff?.diff || '', /\+Clear roadmap and intro citing/);
 
     // Delivering v2 (math scope) BEFORE referee stamps DRAFT-v2 and preserves currentVersion === 'v1'!
     const draftV2 = await h.paper_deliver({ version: 'v2' }, editorCtx);
@@ -538,6 +541,212 @@ test('full dual-pipeline lifecycle: Pipeline A (v1 READY) -> Pipeline B (v2 DRAF
     assert.equal(st.versions[0].reader.deliveryCheckup.file, 'versions/v1/reviews/diagnosis-delivery-v1.json');
     assert.equal(st.versions[0].reader.issueCount, 1);
     assert.equal(st.versions[1].reader.issueCount, 0);
+  } finally {
+    await paperService.dispose();
+    await fs.rm(dataDir, { recursive: true, force: true });
+  }
+});
+
+test('Stage 5 prose_only polish plan does not auto-waive referee when revisionScope is omitted; explicit prose_only still promotes pure prose edits', async () => {
+  const dataDir = await fs.mkdtemp(path.join(os.tmpdir(), 'hana-paper-scope-rework-'));
+  await fs.mkdir(path.join(dataDir, 'context/projects/project-scope/main'), { recursive: true });
+  await fs.mkdir(path.join(dataDir, 'research/main-controls'), { recursive: true });
+  await fs.writeFile(path.join(dataDir, 'context/projects/project-scope/main/PROBLEM.md'), '# Scope Test\n');
+  await fs.writeFile(path.join(dataDir, 'research/main-controls/project-scope.json'),
+    JSON.stringify({ state: 'completed', completion: { at: 1700000000000, factIds: [hexId(1)] } }));
+
+  const facts = {
+    [hexId(1)]: makeFact(hexId(1), 'Theorem X holds under smoothness hypothesis.'),
+  };
+  const editorSessionPath = '/home/paper-editor-scope.jsonl';
+  const sdk = {
+    dataDir,
+    sessions: {
+      create: async () => ({ sessionId: 'ed-scope', sessionPath: editorSessionPath }),
+      setActiveTools: async ({ sessionId, toolNames }) => ({ sessionId, toolNames, effective: 'current' }),
+      send: async () => ({ accepted: true }),
+    },
+  };
+
+  let paperService;
+  let refereeDispatchesV3 = 0;
+  const mockSessions = {
+    start(input) {
+      const sessionPath = `/sub/${input.role}-${Math.random().toString(36).slice(2)}.jsonl`;
+      const done = (async () => {
+        await input.onBound({ sessionId: `sub-${Math.random().toString(36).slice(2)}`, sessionPath });
+        const ctx = { sessionPath };
+        const h = paperService.toolHandlers;
+        if (input.role === 'paper-writer') {
+          if (input.prompt.includes('Edit theorem hypothesis')) {
+            await h.paper_file({
+              action: 'patch',
+              path: 'versions/v2/manuscript/sections/02-main.tex',
+              oldText: 'under smoothness hypothesis',
+              newText: 'under weaker continuity hypothesis',
+            }, ctx);
+            await h.paper_compile({}, ctx);
+          } else if (input.prompt.includes('Pure prose polish')) {
+            await h.paper_file({
+              action: 'patch',
+              path: 'versions/v3/manuscript/sections/02-main.tex',
+              oldText: 'Remark: direct.',
+              newText: 'Remark: direct and self-contained.',
+            }, ctx);
+            await h.paper_compile({}, ctx);
+          }
+        } else if (input.role === 'paper-citation') {
+          await h.paper_ledger_update({
+            stage: 'audit',
+            round: 1,
+            auditVerdict: 'pass',
+            auditSummary: 'All citations verified.',
+            entries: [],
+          }, ctx);
+        } else if (input.role === 'paper-referee') {
+          if (input.prompt.includes('Active Version: v3')) refereeDispatchesV3 += 1;
+          await h.paper_review_submit({
+            round: 1,
+            verdict: 'accept',
+            summary: 'Revised hypothesis verified.',
+            issues: [],
+          }, ctx);
+        }
+        return { state: 'completed', finalText: `${input.role} done` };
+      })();
+      return { done, stop: async () => {} };
+    },
+    dispose: async () => {},
+  };
+
+  const mockCompiler = {
+    async compileDirectory({ manuscriptDir, buildDir, manuscriptDigest }) {
+      await fs.mkdir(buildDir, { recursive: true });
+      const pdfBytes = Buffer.from('%PDF-1.4\n%fake\n%%EOF\n');
+      await fs.writeFile(path.join(buildDir, 'main.pdf'), pdfBytes);
+      const summary = {
+        ok: true,
+        pdfPages: 3,
+        pdfBytes: pdfBytes.length,
+        manuscriptDigest,
+        errors: [],
+        warnings: { undefinedRefs: 0, undefinedCites: 0, overfullBoxes: 0 },
+      };
+      await fs.writeFile(path.join(buildDir, 'summary.json'), JSON.stringify(summary, null, 2));
+      return { ok: true, summary, logExcerpt: 'ok' };
+    },
+    async packageArxivSource({ outputZipPath }) {
+      const buf = Buffer.from('PK\x05\x06' + '\0'.repeat(18));
+      await fs.writeFile(outputZipPath, buf);
+      return { zipPath: outputZipPath, bytes: buf.length, entries: ['main.tex'], includesBbl: false };
+    },
+  };
+
+  paperService = createPaperService(sdk, {
+    sessions: mockSessions,
+    readCore: async (_pid, op, args) => {
+      if (op === 'fact_get') return facts[args.fact_id];
+      if (op === 'subproject_provenance') return { parentProjectId: null, seedFactIds: [], imports: [] };
+      if (op === 'gm_recent') return { entries: [] };
+      throw new Error(`unexpected op ${op}`);
+    },
+    texCompiler: mockCompiler,
+    resolveRoleSelection: async roleId => ({ agentId: `agent-${roleId}`, model: { provider: 'openai', id: `model-${roleId}` } }),
+  });
+
+  try {
+    await paperService.invoke({
+      action: 'create',
+      paperId: 'paper-scope-1',
+      title: 'Scope Guard Paper',
+      sources: [{ projectId: 'project-scope', headlineFactIds: [hexId(1)] }],
+    });
+    const h = paperService.toolHandlers;
+    const editorCtx = { sessionPath: editorSessionPath };
+
+    // Seed and freeze v1 READY with verified citation
+    await paperService.store.writeText(
+      'paper-scope-1',
+      'versions/v1/manuscript/main.tex',
+      '\\documentclass{amsart}\n\\begin{document}\n\\input{sections/01-intro}\n\\input{sections/02-main}\n\\bibliography{refs}\n\\end{document}\n',
+    );
+    await paperService.store.writeText('paper-scope-1', 'versions/v1/manuscript/sections/01-intro.tex', 'Intro citing \\cite{FS2016}.\n');
+    await paperService.store.writeText('paper-scope-1', 'versions/v1/manuscript/sections/02-main.tex', 'Theorem: X holds under smoothness hypothesis.\nRemark: direct.\n');
+    await paperService.store.writeJson('paper-scope-1', 'REFERENCE_LEDGER.json', {
+      schemaVersion: 1,
+      entries: [{ key: 'FS2016', status: 'verified', role: 'origin', motivation: 'Context', verifiedNote: 'Checked' }],
+    });
+    const v1Digest = await paperService.store.computeManuscriptDigest('paper-scope-1', 'v1');
+    await paperService.store.promoteVersion('paper-scope-1', 'v1', { manuscriptDigest: v1Digest.digest });
+
+    // Start a prose_only polish branch v2, but Writer modifies a theorem hypothesis
+    const polishV2 = await paperService.invoke({
+      action: 'polish',
+      paperId: 'paper-scope-1',
+      theme: 'prose',
+      revisionScope: 'prose_only',
+      instructions: 'Tighten wording in Section 2',
+    });
+    assert.equal(polishV2.version, 'v2');
+    assert.equal(polishV2.revisionScope, 'prose_only');
+
+    const writerV2 = await h.paper_dispatch({ role: 'writer', task: 'Edit theorem hypothesis' }, editorCtx);
+    assert.equal(writerV2.baseVersionDiff?.baseVersion, 'v1');
+    assert.deepEqual(writerV2.baseVersionDiff?.changedFiles, ['sections/02-main.tex']);
+    assert.match(writerV2.baseVersionDiff?.diff || '', /-Theorem: X holds under smoothness hypothesis\./);
+    assert.match(writerV2.baseVersionDiff?.diff || '', /\+Theorem: X holds under weaker continuity hypothesis\./);
+
+    // Citation audit passes on v2, but NO blind referee yet
+    await h.paper_dispatch({ role: 'citation', stage: 'audit', round: 1, task: 'Audit v2 citations' }, editorCtx);
+
+    // Omitting revisionScope on BOTH paper_deliver and math_paper(deliver) MUST NOT auto-inherit prose_only!
+    const internalDeliverV2 = await h.paper_deliver({ version: 'v2' }, editorCtx);
+    assert.equal(internalDeliverV2.ready, false);
+    assert.equal(internalDeliverV2.stamp, 'DRAFT-v2');
+    assert.equal(internalDeliverV2.revisionScope, 'math');
+    assert.equal(internalDeliverV2.currentVersion, 'v1');
+    assert.ok(internalDeliverV2.blockers.some(b => b.gate === 'referee'));
+    assert.deepEqual(internalDeliverV2.baseVersionDiff?.changedFiles, ['sections/02-main.tex']);
+
+    const externalDeliverV2 = await paperService.invoke({ action: 'deliver', paperId: 'paper-scope-1', version: 'v2' });
+    assert.equal(externalDeliverV2.ready, false);
+    assert.equal(externalDeliverV2.stamp, 'DRAFT-v2');
+    assert.equal(externalDeliverV2.revisionScope, 'math');
+    assert.equal(externalDeliverV2.currentVersion, 'v1');
+    assert.ok(externalDeliverV2.blockers.some(b => b.gate === 'referee'));
+
+    const v2BeforeRef = await paperService.store.readVersionStatus('paper-scope-1', 'v2');
+    assert.equal(v2BeforeRef.frozen, false);
+
+    // After blind referee passes, v2 promotes to READY
+    await h.paper_dispatch({ role: 'referee', round: 1, task: 'Blind referee v2 hypothesis change' }, editorCtx);
+    const readyV2 = await h.paper_deliver({ version: 'v2' }, editorCtx);
+    assert.equal(readyV2.ready, true);
+    assert.equal(readyV2.stamp, 'READY');
+    assert.equal(readyV2.currentVersion, 'v2');
+    assert.equal((await paperService.store.readVersionStatus('paper-scope-1', 'v2')).frozen, true);
+
+    // Pure prose edit in v3 with explicit revisionScope: 'prose_only' promotes without a new blind referee
+    const polishV3 = await paperService.invoke({
+      action: 'polish',
+      paperId: 'paper-scope-1',
+      theme: 'prose',
+      revisionScope: 'prose_only',
+      instructions: 'Tighten remark prose',
+    });
+    assert.equal(polishV3.version, 'v3');
+    const writerV3 = await h.paper_dispatch({ role: 'writer', task: 'Pure prose polish' }, editorCtx);
+    assert.equal(writerV3.baseVersionDiff?.baseVersion, 'v2');
+    assert.deepEqual(writerV3.baseVersionDiff?.changedFiles, ['sections/02-main.tex']);
+    await h.paper_dispatch({ role: 'citation', stage: 'audit', round: 1, task: 'Audit v3 citations' }, editorCtx);
+
+    const readyV3 = await h.paper_deliver({ version: 'v3', revisionScope: 'prose_only' }, editorCtx);
+    assert.equal(readyV3.ready, true);
+    assert.equal(readyV3.stamp, 'READY');
+    assert.equal(readyV3.revisionScope, 'prose_only');
+    assert.equal(readyV3.currentVersion, 'v3');
+    assert.equal(refereeDispatchesV3, 0);
+    assert.equal((await paperService.store.readVersionStatus('paper-scope-1', 'v3')).frozen, true);
   } finally {
     await paperService.dispose();
     await fs.rm(dataDir, { recursive: true, force: true });

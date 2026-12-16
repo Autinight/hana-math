@@ -205,6 +205,7 @@ export function registerWorkspaceDashboardRoutes(app, dashboard) {
       case 'REFINEMENT_TASK_NOT_FOUND':
         return 404;
       case 'PROOF_ARTIFACT_RESTORE_BLOCKED_INVALID':
+      case 'PROOF_FACT_PRUNED':
       case 'PROOF_FACT_REVOKED':
       case 'PROOF_FACT_TAMPERED':
       case 'PROOF_DEPENDENCY_CYCLE':

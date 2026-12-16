@@ -154,13 +154,17 @@ test('Phase 2C: math_proof_refinement strict schema, normalizer, UI summary, and
     );
   }
 
+  // Removed branch_create action must not be advertised in schema enum
+  assert.ok(!tool.parameters.properties.action.enum.includes('branch_create'));
+
   // Normalizer absorbs snake_case aliases while preserving SPOOF_KEYS rejection
   const norm = normalizeToolInput('math_proof_refinement', {
-    action: 'branch_create',
+    action: 'plan_save',
     project_id: 'project-abc',
     base_artifact_id: 'pa-1234',
     name: 'Bypass route',
     objective: 'Remove heavy intermediate lemma',
+    type: 'bypass',
   });
   assert.equal(norm.projectId, 'project-abc');
   assert.equal(norm.baseArtifactId, 'pa-1234');

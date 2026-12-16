@@ -337,6 +337,9 @@ export function summarizeWorkflowResult(kind, payload, detail = 'summary') {
         previousFamilyCurrentId: payload.previousFamilyCurrentId,
         familyCurrentArtifactId: payload.familyCurrentArtifactId,
         ...(artifactId && payload.canonicalArtifactId !== undefined ? { isCanonical: payload.canonicalArtifactId === artifactId } : {}),
+        ...(Array.isArray(payload.prunedDependencyFactIds) && payload.prunedDependencyFactIds.length > 0
+          ? { prunedDependencyFactIds: payload.prunedDependencyFactIds }
+          : {}),
       };
     }
     const art = payload.artifact || {};
@@ -408,6 +411,9 @@ export function summarizeWorkflowResult(kind, payload, detail = 'summary') {
       ...(payload.snapshotCreatedFromBranch ? { snapshotCreatedFromBranch: true } : {}),
       mountedSeedCount: payload.mountedSeedCount ?? null,
       mountedEdgeCount: payload.mountedEdgeCount ?? null,
+      ...(Array.isArray(payload.prunedDependencyFactIds) && payload.prunedDependencyFactIds.length > 0
+        ? { prunedDependencyFactIds: payload.prunedDependencyFactIds }
+        : {}),
       ...(payload.idempotentReplay ? { idempotentReplay: true } : {}),
       ...(payload.recoveredFromCrash ? { recoveredFromCrash: true } : {}),
       nextStep: payload.mode === 'supersede_goal'

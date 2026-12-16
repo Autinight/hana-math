@@ -435,7 +435,7 @@ export function createResearchRunExecution({
       r.core = createCore({ taskId: r.meta.coreTaskId }); check(r.core?.call && r.core?.dispose, 'CORE_INVALID');
       const main = await workspace(r, 'main'), worker = await workspace(r, 'worker');
       await phase(r, 'planning');
-      await round(r, 'main', main, `${mapping}\nPlanning turn: read PROBLEM.md, OPERATOR.md, TASK.md, CONTEXT.md and PATHS.json. Call math_assign({task}) once, then end this turn.`);
+      await round(r, 'main', main, `${mapping}\nPlanning turn: read PROBLEM.md, OPERATOR.md, TASK.md, CONTEXT.md and PATHS.json. For math_subgoal in this bounded run, use only create, update, solve, abandon, reopen, list, or get (subproject actions require a persistent project). Call math_assign({task}) once, then end this turn.`);
       await r.assignmentPromise; ensure(r);
       check(r.meta.assignmentFile === `${worker.relative}/TASK.md`, 'MAIN_ASSIGNMENT_MISSING');
       await workerTurns(r, worker);
@@ -1124,6 +1124,9 @@ export function createResearchRunExecution({
       }
       if (name === 'math_subgoal') {
         check(binding.role === 'main', 'ROLE_DENIED');
+        if (typeof args.action === 'string' && ['delegate', 'subproject_status', 'subproject_message', 'subproject_extend', 'subproject_resume', 'subproject_merge', 'subproject_abort'].includes(args.action)) {
+          throw failure('SUBPROJECT_REQUIRES_PERSISTENT_PROJECT');
+        }
         check(typeof args.action === 'string' && ['create', 'update', 'solve', 'abandon', 'reopen', 'list', 'get'].includes(args.action), 'INVALID_INPUT');
         const { action, ...rest } = args;
         const op = `subgoal_${action}`;

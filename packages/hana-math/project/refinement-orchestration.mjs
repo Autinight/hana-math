@@ -673,7 +673,7 @@ export function createProjectRefinementOrchestration({
 
     const READ_ACTIONS = ['branch_list', 'branch_get', 'task_list', 'task_get', 'context_layer'];
     const REFINER_ONLY_ACTIONS = [
-      'branch_create', 'task_create', 'task_transition',
+      'task_create', 'task_transition',
       'import_facts', 'branch_memory_add', 'run_worker',
       'prepare_review', 'report_error',
     ];
@@ -684,21 +684,10 @@ export function createProjectRefinementOrchestration({
       throw failure('REFINEMENT_ORCHESTRATOR_ONLY');
     }
     if (actorRole === 'refiner') {
-      check(action !== 'branch_create' && action !== 'resolve_error', 'REFINER_TOOL_DENIED');
+      check(action !== 'resolve_error', 'REFINER_TOOL_DENIED');
       if (typeof args.branchId === 'string' && args.branchId.length > 0) {
         check(args.branchId === boundBranchId, 'REFINEMENT_BRANCH_SCOPE_DENIED');
       }
-    }
-    if (action === 'branch_create') {
-      return await proofRefinement.createBranch({
-        projectId,
-        baseArtifactId: args.baseArtifactId,
-        name: args.name,
-        objective: args.objective,
-        orchestratorRole: actorRole === 'main' ? 'main' : 'refiner',
-        idempotencyKey: args.idempotencyKey ?? null,
-        createdBy: actorRole,
-      });
     }
     if (action === 'branch_list') {
       if (actorRole === 'refiner') {

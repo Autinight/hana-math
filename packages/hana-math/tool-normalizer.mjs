@@ -568,7 +568,6 @@ const ACTION_EXAMPLES = Object.freeze({
     append: { action: 'append', text: 'Dead end: ...' },
   }),
   math_proof_refinement: Object.freeze({
-    branch_create: { action: 'branch_create', projectId: 'project-...', baseArtifactId: 'pa-...', name: 'Direct proof', objective: 'Eliminate heavy intermediate lemma' },
     branch_list: { action: 'branch_list', projectId: 'project-...' },
     branch_get: { action: 'branch_get', projectId: 'project-...', branchId: 'rb-...' },
     import_facts: { action: 'import_facts', projectId: 'project-...', branchId: 'rb-...', factIds: ['0123456789abcdef'] },

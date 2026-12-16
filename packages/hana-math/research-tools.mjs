@@ -600,7 +600,7 @@ function validate(name, input, projects = false) {
       subgoalIdCheck(input.subgoalId);
     }
   } else if (name === 'math_subgoal') {
-    const sgHint = 'Invalid math_subgoal input: flat subgoals only (no parentSubgoalId). Actions: create, update, solve, abandon, reopen, list, get, delegate, subproject_status, subproject_message, subproject_extend, subproject_resume, subproject_merge, subproject_abort.';
+    const sgHint = 'Invalid math_subgoal input: flat subgoals only (no parentSubgoalId). Actions: create, update, solve, abandon, reopen, list, get. Persistent projects only: delegate, subproject_status, subproject_message, subproject_extend, subproject_resume, subproject_merge, subproject_abort.';
     check(typeof input.action === 'string' && SUBGOAL_ACTIONS.includes(input.action), 'RESEARCH_TOOL_INVALID_INPUT', sgHint);
     const subgoalIdCheck = (v) => check(typeof v === 'string' && SUBGOAL_ID.test(v), 'RESEARCH_TOOL_INVALID_INPUT', sgHint);
     const uniqueSubgoalIds = (v) => check(Array.isArray(v) && v.length <= ITEMS && v.every(item => typeof item === 'string' && SUBGOAL_ID.test(item)) && new Set(v).size === v.length, 'RESEARCH_TOOL_INVALID_INPUT', sgHint);
@@ -1149,7 +1149,6 @@ const PROOF_REFINEMENT_REGISTRY = defineActionTool({
     idempotencyKey: { type: 'string', pattern: '^[A-Za-z0-9][A-Za-z0-9._:@/-]{0,127}$' },
   },
   actions: {
-    branch_create: { required: ['baseArtifactId', 'name', 'objective'], optional: ['idempotencyKey'], sideEffects: true, example: { action: 'branch_create', projectId: 'project-1', baseArtifactId: 'pa-1', name: 'Direct proof', objective: 'Eliminate intermediate lemma' } },
     plan_save: { required: ['baseArtifactId', 'name', 'objective', 'type'], optional: ['contentHash', 'workerTask', 'constraints', 'taskBudget'], sideEffects: true, example: { action: 'plan_save', projectId: 'project-1', baseArtifactId: 'pa-0123456789ab', name: 'Direct proof', objective: 'Eliminate intermediate lemma', type: 'bypass' } },
     plan_get: { required: ['planId'], sideEffects: false, example: { action: 'plan_get', projectId: 'project-1', planId: `rp-${'a'.repeat(64)}` } },
     plan_start: { required: ['planId'], sideEffects: true, example: { action: 'plan_start', projectId: 'project-1', planId: `rp-${'a'.repeat(64)}` } },
@@ -1206,7 +1205,7 @@ const descriptions = {
   fact_graph_map: 'Read-only DAG minimap: verified facts (fact_id, predecessors, depth, preview), active subgoals, and abandoned tombstones (<=32 KiB).',
   graph_neighbors: 'Read-only 1-2 hop active neighborhood around anchorId (sg-* or 16-hex fact_id) across Fact predecessors, Subgoal deps, and global-memory links (<=32 KiB).',
   math_subgoal_read: 'Read-only subgoal inspection: list ({action:"list", status?}) or get ({action:"get", subgoalId:"sg-..."}).',
-  math_subgoal: 'Bound main only. Track mathematical objectives in a flat DAG (dependsOnFactIds/dependsOnSubgoalIds; no parentSubgoalId): create, update, solve (1..64 verified factIds), abandon, reopen, list, get. Solve and abandon fold linked memories; reopen restores them. Subproject drilldown (depth 0 parent, max 3 active including preparing and paused; one-time notice above 24 total): delegate, subproject_status, subproject_message, subproject_extend, subproject_resume, subproject_merge (encapsulated|closure), subproject_abort (reclaim|abandon).',
+  math_subgoal: 'Bound main only. Track mathematical objectives in a flat DAG (dependsOnFactIds/dependsOnSubgoalIds; no parentSubgoalId): create, update, solve (1..64 verified factIds), abandon, reopen, list, get. Solve and abandon fold linked memories; reopen restores them. Persistent projects only (not available in bounded timed math_research runs; depth 0 parent, max 3 active including preparing and paused; one-time notice above 24 total): delegate, subproject_status, subproject_message, subproject_extend, subproject_resume, subproject_merge (encapsulated|closure), subproject_abort (reclaim|abandon).',
   [REFERENCE_READ_TOOL]: 'Read-only inspection of mounted reference Hana Math projects (invisible to verifier). Actions: list, docs, fact_graph_map, fact_search, fact_get, graph_neighbors, gm_recent, gm_search, gm_get. Accepts projectId or mounted label (omit when only 1 is mounted). Never cite reference fact_ids as predecessors in fact_submit.',
   [EXPLORE_TOOL]: 'Bound main only. Background dispatcher for the full-vision read-only explorer role (zero write authority). Actions: spawn ({task, label?, subgoalId?, model?, thinkingLevel?, timeoutSeconds?}), reply ({exploreId, task}), status, result, stop, list. Delivers asynchronously on next turn; speculative advice only.',
   fact_submit: 'Bound worker only. The only way to write a fact: runs verifier and inserts IFF accepted. Metadata (glossary_introduces, external_refs) is NOT sent to verifier—define new symbols and citations inside statement/proof. Cite the returned fact_id downstream; on reject, feedback saves to math_local_memory (not global memory). After `pending`, end this turn and wait for verifier feedback.',
@@ -1259,6 +1258,7 @@ const factGetMessages = Object.freeze({
   SUBGOAL_INVALID_STATE: 'That subgoal action is not permitted in the subgoal’s current status.',
   SUBGOAL_TEXT_LIMIT: 'The subgoal record exceeds the 32 KiB model tool text limit.',
   SUBGOAL_NOT_DELEGATED: 'This action requires a subgoal in delegated status bound to a subproject.',
+  SUBPROJECT_REQUIRES_PERSISTENT_PROJECT: 'Subproject actions (delegate, subproject_status, subproject_message, subproject_extend, subproject_resume, subproject_merge, subproject_abort) are only available in persistent projects. In bounded timed runs, use math_subgoal with create, update, solve, abandon, reopen, list, or get.',
   SUBPROJECT_DEPTH_EXCEEDED: 'Subprojects cannot delegate grandchild subprojects (MAX_SUBPROJECT_DEPTH = 1).',
   SUBPROJECT_PARENT_GOAL_INACTIVE: 'Delegating or extending a subproject requires the parent project Goal to be active.',
   SUBPROJECT_ACTIVE_LIMIT: 'This parent already has 3 active or delegated subprojects. Preparing and paused children count. Finish or reclaim a delegation before starting another.',

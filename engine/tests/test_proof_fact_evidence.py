@@ -71,7 +71,9 @@ class TestProofFactEvidence(unittest.TestCase):
         for pruned in (False, True):
             if pruned:
                 self.graph.prune([self.root, self.left], 'Archive suffix')
-                self.rejected(self.extract(), 'fact_missing')
+                ext_pruned = self.extract()
+                self.rejected(ext_pruned, 'fact_pruned')
+                self.assertEqual(ext_pruned['error'].get('details', {}).get('prunedFactIds'), [self.left, self.root])
             before = self.snapshot()
             expected['pruned'] = pruned
             for _ in range(2):
@@ -84,7 +86,9 @@ class TestProofFactEvidence(unittest.TestCase):
         # A mixed graph must not mark an active root as pruned, nor allow extraction.
         (self.graph.pruned_dir / f'{self.root}.md').rename(self.graph.facts_dir / f'{self.root}.md')
         self.assertIs(self.evidence(self.root)['result']['pruned'], False)
-        self.rejected(self.extract(), 'fact_missing')
+        ext_mixed = self.extract()
+        self.rejected(ext_mixed, 'fact_pruned')
+        self.assertEqual(ext_mixed['error'].get('details', {}).get('prunedFactIds'), [self.left])
 
     def test_evidence_is_not_an_artifact_target(self):
         statement = '长' * 11000

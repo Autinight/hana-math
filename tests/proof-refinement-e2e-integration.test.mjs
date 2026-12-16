@@ -667,16 +667,26 @@ test('Phase 2 E2E (Blocker 1 + Blocker 2 + Major 1): real ProjectService + Resea
   const canonicalHashBefore = extracted.artifact.contentHash;
   const canonicalClosureBefore = [...extracted.artifact.proofManifest.closureFactIds];
 
-  // 2. Creator summons dedicated Refiner via startRefinement (external assistant direct branch_create/run_worker is blocked!)
+  // 2. Creator summons dedicated Refiner via startRefinement (external assistant direct task_create/run_worker is blocked, branch_create is removed!)
+  await assert.rejects(
+    () => f.projectSvc.refinement({
+      action: 'task_create',
+      projectId,
+      branchId: 'rb-missing',
+      type: 'bypass',
+      objective: 'Should fail for external assistant',
+    }, f.creatorOrigin),
+    { code: 'REFINEMENT_ORCHESTRATOR_ONLY' },
+  );
   await assert.rejects(
     () => f.projectSvc.refinement({
       action: 'branch_create',
       projectId,
       baseArtifactId: extracted.artifact.artifactId,
-      name: 'Blocked External Branch',
-      objective: 'Should fail for external assistant',
+      name: 'Removed External Branch',
+      objective: 'Removed action',
     }, f.creatorOrigin),
-    { code: 'REFINEMENT_ORCHESTRATOR_ONLY' },
+    { code: 'INVALID_INPUT' },
   );
   const started = await f.projectSvc.startRefinement({
     projectId,

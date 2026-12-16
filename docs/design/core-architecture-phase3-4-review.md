@@ -1,6 +1,6 @@
 # 核心架构重构：Phase 3 状态归属与 Phase 4 策略评审表
 
-**状态：Phase 3（3.1–3.3）、Phase 4 拍板与 Phase 5（Wave 5A–5D）已全部收口验证。** 关联主计划：[核心架构重构工程计划](core-architecture-refactor.md)。实测基线：`e53e8d4`（Phase 2）、`45f4a69`（Phase 3/4）、`76a7068`（Wave 5A）、`96f6103`（Wave 5B）、`d97938f`（Wave 5C）及本批 Wave 5D。
+本文记录[核心架构重构工程计划](core-architecture-refactor.md)的阶段决策与当时的验证结果。**v1.0.47 复核后的实施范围和验收标准以[返工清单](core-architecture-rework.md)为准。** 实测基线为 `e53e8d4`（Phase 2）、`45f4a69`（Phase 3/4）、`76a7068`（Wave 5A）、`96f6103`（Wave 5B）、`d97938f`（Wave 5C）和 `13ecbf5`（Wave 5D）。
 
 ---
 

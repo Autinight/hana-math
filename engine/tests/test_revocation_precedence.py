@@ -32,6 +32,7 @@ class RevocationPrecedenceTests(unittest.TestCase):
         *,
         role: str = "main",
         author: str = "saved-main",
+        run_id: str = "run-phase0-1",
         verification: dict | None = None,
     ) -> dict:
         req = {
@@ -40,7 +41,7 @@ class RevocationPrecedenceTests(unittest.TestCase):
             "operation": operation,
             "context": {
                 "projectId": self.project_id,
-                "runId": "run-phase0-1",
+                "runId": run_id,
                 "role": role,
                 "author": author,
             },
@@ -433,6 +434,90 @@ class RevocationPrecedenceTests(unittest.TestCase):
         self.assertEqual(set(actual), {b1, b2, c1, merge, leaf})
         self.assertNotIn(unrelated, actual)
         self.assertEqual(calls, len(self.fg.list()), "descendants must scan each active fact's predecessors exactly once")
+
+    def test_rework_a1_extract_distinguishes_pruned_from_missing_and_revoked(self) -> None:
+        stmt_a = "Base Axiom A for pruned extract feedback."
+        stmt_b = "Derived Theorem B for pruned extract feedback."
+        a = self._add(stmt_a)
+        b = self._add(stmt_b, preds=[a])
+
+        self.assertTrue(self._call("fact_prune", {"fact_ids": [a, b], "reason": "fold branch"})["ok"])
+
+        # Pruned closure -> fact_pruned with ordered prunedFactIds and fact_unprune hint
+        ext_pruned = self._call("proof_artifact_extract", {
+            "rootFactIds": [b],
+            "artifactKind": "independent_result",
+            "targetStatement": stmt_b,
+        })
+        self.assertFalse(ext_pruned["ok"])
+        self.assertEqual(ext_pruned["error"]["code"], "fact_pruned")
+        self.assertEqual(ext_pruned["error"].get("details", {}).get("prunedFactIds"), [a, b])
+        self.assertIn("fact_unprune", ext_pruned["error"]["message"])
+
+        # Truly missing fact -> fact_missing, no prunedFactIds and no fact_unprune hint
+        ext_missing = self._call("proof_artifact_extract", {
+            "rootFactIds": ["deadbeefdeadbeef"],
+            "artifactKind": "independent_result",
+            "targetStatement": "Missing theorem.",
+        })
+        self.assertFalse(ext_missing["ok"])
+        self.assertEqual(ext_missing["error"]["code"], "fact_missing")
+        self.assertNotIn("details", ext_missing["error"])
+        self.assertNotIn("fact_unprune", ext_missing["error"]["message"])
+
+        # Revocation takes precedence over pruned
+        self.assertTrue(self._call("fact_revoke", {"fact_id": a, "reason": "A refuted"})["ok"])
+        ext_revoked = self._call("proof_artifact_extract", {
+            "rootFactIds": [b],
+            "artifactKind": "independent_result",
+            "targetStatement": stmt_b,
+        })
+        self.assertFalse(ext_revoked["ok"])
+        self.assertEqual(ext_revoked["error"]["code"], "fact_revoked")
+
+    def test_rework_a1_resubmit_identical_fact_unifies_pruned_count_across_all_three_views(self) -> None:
+        def read_counts() -> tuple[int, int, int, int, int]:
+            search = self._call("fact_pruned_search", {"query": "", "limit": 20})
+            self.assertTrue(search["ok"], search)
+            fg_idx = self._call("dashboard_factgraph", {"mode": "index"}, run_id=f"control-{uuid.uuid4()}")
+            self.assertTrue(fg_idx["ok"], fg_idx)
+            fg_full = self._call("dashboard_factgraph", {}, run_id=f"control-{uuid.uuid4()}")
+            self.assertTrue(fg_full["ok"], fg_full)
+            mem = self._call("dashboard_memory", {"view": "overview"}, run_id=f"control-{uuid.uuid4()}")
+            self.assertTrue(mem["ok"], mem)
+            overview = mem["result"]["data"]
+            return (
+                search["result"]["total_pruned"],
+                fg_idx["result"]["page"].get("pruned_count", 0),
+                fg_full["result"]["graph"].get("pruned_count", 0),
+                overview.get("pruned_facts", 0),
+                overview["facts"],
+            )
+
+        # 0. Empty project: 0, 0, 0, 0 (0 active facts)
+        self.assertEqual(read_counts(), (0, 0, 0, 0, 0))
+
+        # 1. Submit 1 fact via normal entry: 0, 0, 0, 0 (1 active fact)
+        stmt = "Unique Lemma for pruned count parity after identical resubmission."
+        sub1 = self._submit_via_dispatch(stmt)
+        self.assertTrue(sub1["ok"], sub1)
+        fid = sub1["result"]["fact_id"]
+        self.assertEqual(read_counts(), (0, 0, 0, 0, 1))
+
+        # 2. Prune the fact: 1, 1, 1, 1 (0 active facts)
+        pruned = self._call("fact_prune", {"fact_ids": [fid], "reason": "fold for test"})
+        self.assertTrue(pruned["ok"], pruned)
+        self.assertEqual(read_counts(), (1, 1, 1, 1, 0))
+
+        # 3. Re-submit identical content: historical _pruned file stays on disk, only 1 active fact,
+        #    and all views report 0 pruned (overview omits pruned_facts when 0).
+        sub2 = self._submit_via_dispatch(stmt)
+        self.assertTrue(sub2["ok"], sub2)
+        self.assertEqual(sub2["result"]["fact_id"], fid)
+        self.assertTrue((self.shared_root / "fact_graph" / "_pruned" / f"{fid}.md").exists())
+        self.assertEqual(read_counts(), (0, 0, 0, 0, 1))
+        mem_after = self._call("dashboard_memory", {"view": "overview"}, run_id=f"control-{uuid.uuid4()}")
+        self.assertNotIn("pruned_facts", mem_after["result"]["data"])
 
 
 if __name__ == "__main__":
