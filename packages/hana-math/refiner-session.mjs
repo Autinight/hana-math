@@ -2,6 +2,8 @@
 // Natively compatible with both Hana 1.6.31 (wait_for_tasks) and Hana 1.6.40+ (task).
 import { mkdir, rename, writeFile } from 'node:fs/promises';
 import path from 'node:path';
+import { substitute } from './messages.mjs';
+import templates from './messages.generated.mjs';
 import { readResearchSessionInfo } from './research-session-info.mjs';
 import { recoverFreshToolSelection, isPreparedToolSelectionError, UNSAFE_TOOLS } from './prepared-tool-selection.mjs';
 import { enqueueSessionTitleUpdate, formatRefinerSessionTitle } from './session-naming.mjs';
@@ -147,40 +149,17 @@ export async function writeRefinerBrief(cwd, brief = {}) {
   await mkdir(cwd, { recursive: true });
   const filePath = path.join(cwd, 'REFINEMENT_BRIEF.md');
   const tmpPath = `${filePath}.${process.pid}.${Date.now()}.tmp`;
-  const lines = [
-    '# Proof Refinement Brief',
-    '',
-    `- **Project ID**: \`${brief.projectId || ''}\``,
-    `- **Branch ID**: \`${brief.branchId || ''}\``,
-    `- **Task ID**: \`${brief.taskId || ''}\``,
-    `- **Base Artifact**: \`${brief.baseArtifactId || ''}\` (${brief.artifactKind || 'unknown'}, ${brief.baseVersion || 'v?'})`,
-    `- **Base Roots**: ${(Array.isArray(brief.baseRootFactIds) ? brief.baseRootFactIds : []).map((id) => `\`${id}\``).join(', ') || '(none)'}`,
-    `- **Branch Name**: ${brief.branchName || ''}`,
-    '',
-    '## Confirmed Plan & Objective',
-    '',
-    String(brief.objective || '').trim() || '(none)',
-    '',
-  ];
-  if (typeof brief.workerTask === 'string' && brief.workerTask.trim()) {
-    lines.push('## Requested Refinement Plan / Worker Guidance', '', brief.workerTask.trim(), '');
-  }
-  if (Array.isArray(brief.targetFactIds) && brief.targetFactIds.length) {
-    lines.push(`- **Target Fact IDs**: ${brief.targetFactIds.map((id) => `\`${id}\``).join(', ')}`);
-  }
-  if (Array.isArray(brief.forbiddenFactIds) && brief.forbiddenFactIds.length) {
-    lines.push(`- **Forbidden Fact IDs**: ${brief.forbiddenFactIds.map((id) => `\`${id}\``).join(', ')}`);
-  }
-  lines.push(
-    '',
-    '## Execution Contract',
-    '1. Inspect `math_proof_refinement({action:"context_layer", projectId, branchId, layer:"L0"|"L1"})` and baseline facts (`fact_get` / `fact_graph_map`).',
-    '2. Dispatch closure-isolated worker passes via `math_proof_refinement({action:"run_worker", projectId, branchId, taskId, workerTask})` and end your turn to wait for automatic worker wakeup.',
-    '3. If a mathematical error is found in the baseline proof, call `math_proof_refinement({action:"report_error", ...})` immediately and stop.',
-    '4. When verified candidate roots satisfy the plan, call `submit_refinement_review` with exact `candidateRootFactIds` and `replacementMap` (plus `concludingFactId` for multi-root `goal_proof`), or `math_proof_refinement({action:"prepare_review", ...})` if attaching qualitative `commentary`. If verifying_coverage, end the turn for automatic result delivery. Report the result and stop. Do not ask for confirmation, merge or switch versions.',
-    '',
-  );
-  await writeFile(tmpPath, lines.join('\n'), 'utf8');
+  const { scope, workerTask, objective } = brief;
+  const template = templates.Q2[0].replace(/## Requested approach\n{{workerTask}}\n\n/,
+    block => workerTask && workerTask !== objective ? block : '');
+  const list = values => values.join(', ') || 'none';
+  const body = substitute(template, {
+    ...brief, baseRootFactIds: list(brief.baseRootFactIds),
+    startFactIds: list(scope.startFactIds), targetFactIds: list(scope.targetFactIds),
+    preserveFactIds: list(scope.preserveFactIds), allowFactIds: list(scope.allowFactIds),
+    forbiddenFactIds: list(scope.forbidFactIds), preferredMethods: list(scope.preferredMethods), excludedMethods: list(scope.excludedMethods),
+  }, 'Q2');
+  await writeFile(tmpPath, body + '\n', 'utf8');
   await rename(tmpPath, filePath);
   return filePath;
 }

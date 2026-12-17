@@ -1367,7 +1367,7 @@ async function singleKickoff(f, projectId, attempts) {
   assert.equal(tasks.length, 1);
   assert.equal(tasks[0].branchId, branches[0].branchId);
   assert.equal(f.calls.sessions.filter(s => s.agentId === 'saved-refiner').length, 1);
-  const sends = f.calls.sends.filter(s => s.text?.startsWith('Start proof refinement'));
+  const sends = f.calls.sends.filter(s => s.text?.startsWith('Refinement task '));
   assert.equal(sends.length, attempts);
   assert.ok(sends.every(s => s.sessionId === branches[0].refinerSessionId && s.text.includes(tasks[0].taskId)));
   return tasks[0].taskId;
@@ -1889,7 +1889,7 @@ test('Main atomic fact_prune/unprune, Refiner exclusive refinement tasks, and Pa
   assert.equal(authRes.branch.orchestratorRole, 'refiner');
   const propSends = f.calls.sends.filter((s) => s.sessionId === authRes.refinerSessionId);
   assert.equal(propSends.length, 1, 'Paper Studio proposal must deliver kickoff turn to summoned Refiner');
-  assert.match(propSends[0].text, /authorized Paper Studio proposal/);
+  assert.match(propSends[0].text, /authorized manuscript proposal\. The paper still uses its original source\./);
 });
 
 test('X02 refinement uses its own worker limit and the shared point balance independently', async t => {

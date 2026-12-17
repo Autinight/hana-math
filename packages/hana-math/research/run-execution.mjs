@@ -7,7 +7,8 @@ import { randomUUID, randomBytes, createHash } from 'node:crypto';
 import { recordHandoff, boundedSummary } from './handoff.mjs';
 import { withReview } from '../verification-report.mjs';
 import { referenceText } from '../project/roster.mjs';
-import { line, message } from '../messages.mjs';
+import { line, message, substitute } from '../messages.mjs';
+import templates from '../messages.generated.mjs';
 import { normalizeWorkerDispatch, validateWorkerSelection, workerDisplayTitle, DEFAULT_WORKER_DISPLAY_TITLE } from '../worker-selection.mjs';
 import { normalizeWorkerLabel } from '../project-workers.mjs';
 import { extractSnippet } from '../session-naming.mjs';
@@ -412,7 +413,12 @@ export function createResearchRunExecution({
 
   function legacyWorkerOpening(r, brief, refs, limit, timeLimit) {
     const slot = r.meta.workerId;
-    if (r.meta.refinementScope) return [`Proof refinement · branch ${r.meta.refinementScope.branchId} · round ${r.meta.round} of ${limit} · ${timeLimit} · text-only mathematics`, brief].join('\n\n');
+    if (r.meta.refinementScope) {
+      const { branchId, taskId } = r.meta.refinementScope;
+      const head = substitute(templates.Q3[0].split('\n')[0], { branchId, taskId, round: r.meta.round,
+        roundLimit: limit, timeLimit }, 'Q3');
+      return head + '\n\n' + brief;
+    }
     const header = line('legacy', { slot, round: r.meta.round, roundLimit: limit, timeLimit });
     return [header, r.meta.subgoalId && `Bound subgoal ${r.meta.subgoalId}`, referenceText(refs)].filter(Boolean).join('\n');
   }

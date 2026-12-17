@@ -65,6 +65,17 @@ function select(source, choices) {
     lines[id] = matches[0];
   }
 }
+select('refinement', {
+  branchExit: 'Refinement run {{runId}}', branchPartial: 'The handoff for task', branchContinue: 'Continue task {{taskId}} on branch {{branchId}} of {{projectId}}.',
+  branchResume: 'Continue task {{taskId}} on branch {{branchId}} of {{projectId}} under',
+  branchCoverage: 'The conclusion did not establish', branchRepair: 'Available repair guidance follows.',
+  branchInterrupted: 'The coverage check ended',
+});
+select('tools/refinement', {
+  branchPoints: 'Shared points available:', branchTeam: 'Worker places in use on this task:',
+  branchFull: 'This task has no free Worker place. Check', branchCost: 'This run needs {{cost}}',
+  branchBoth: 'This task has no free Worker place and', branchSelection: 'The selected researcher is unavailable',
+});
 select('tools/review', { paperPivot: 'This draft has {{totalFacts}}',
   paperCheckup: 'Request one {{checkupMode}}' });
 select('paper', {

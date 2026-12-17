@@ -1,5 +1,8 @@
 import path from 'node:path';
 import { contextId } from '../context-service.mjs';
+import { message, line, substitute } from '../messages.mjs';
+import templates from '../messages.generated.mjs';
+import { SESSION_PROMPT_BYTES } from '../verification-report.mjs';
 import { MATERIAL_READ, readMaterial } from '../material-read.mjs';
 import { readResearchSessionInfo, readFastSessionInfo } from '../research-session-info.mjs';
 import {
@@ -19,6 +22,27 @@ import {
   workersOf, assertNotSuperseded, projectWorkerPolicy, invocation,
   jobUnsettled, workerFor, assertWorkerEnabled,
 } from './primitives.mjs';
+
+function refinementAssignment({ scope, taskType, targetStatement, objective }, layer, effective, task) {
+  const permitted = new Set(effective.permittedPremiseFactIds);
+  function rows(label, facts) {
+    return facts.map(({ factId, statement }) => {
+      const available = permitted.has(factId) && statement;
+      return `${label} · ${factId} · ${available ? 'available' : 'unavailable'}\n${available || 'Statement unavailable.'}`;
+    }).join('\n\n');
+  }
+  const list = values => values.join(', ');
+  const fields = {
+    targetStatement, taskType, taskObjective: objective, workerTask: task !== objective ? task : '',
+    startFactIds: list(scope.startFactIds), preserveFactIdsOrNone: list(scope.preserveFactIds) || 'none',
+    allowFactIds: list(scope.allowFactIds), forbiddenFactIdsOrNone: list(effective.forbiddenFactIds) || 'none',
+    preferredMethods: list(scope.preferredMethods), excludedMethods: list(scope.excludedMethods),
+    targetRows: rows('Target', layer.targetFacts), directPremiseRows: rows('Direct premise', layer.directPredecessors),
+  };
+  const body = templates.Q3[0].split('\n').slice(2).filter(line =>
+    !Object.keys(fields).some(key => fields[key] === '' && line.includes('{{' + key + '}}'))).join('\n');
+  return substitute(body, fields, 'Q3').trimEnd();
+}
 
 export function createProjectRefinementOrchestration({
   sdk, pool, dispatch,
@@ -205,12 +229,9 @@ export function createProjectRefinementOrchestration({
   async function wakeRefinementOrchestrator(projectId, branchId, message) {
     try {
       const { branch } = await proofRefinement.getBranch({ projectId, branchId });
-      const refiner = branch.orchestratorRole === 'refiner';
-      const session = refiner ? branch.leadSession : branch.orchestratorRole === 'main' ? projects.get(projectId)?.meta.main : null;
+      const session = branch.leadSession;
       if (!session?.sessionId || !session.sessionPath) return false;
-      const sent = refiner
-        ? await enqueueRefinerWake(branchId, () => bounded(sendToRefiner(sdk, session, message)))
-        : await bounded(sdk.sessions.send({ sessionId: session.sessionId, text: message }));
+      const sent = await enqueueRefinerWake(branchId, () => bounded(sendToRefiner(sdk, session, message)));
       return refinementDelivery(sent, session) === 'accepted';
     } catch {
       return false;
@@ -265,63 +286,35 @@ export function createProjectRefinementOrchestration({
   }
 
   async function handleRefinementWorkerEvent(event) {
-    const goals = getGoals();
-    if (!event?.projectId || !event?.refinementBranchId) return;
+    const { projectId, refinementBranchId: branchId, refinementTaskId: taskId, workerId, runId, state } = event;
+    if (!branchId || !projectId) return;
     if (event.kind === 'fact_accepted' && event.factId) {
-      await proofRefinement.recordBranchFact({
-        projectId: event.projectId,
-        branchId: event.refinementBranchId,
-        taskId: event.refinementTaskId ?? null,
-        factId: event.factId,
-      });
-    } else if (event.kind === 'worker_handoff' && event.refinementTaskId) {
-      const p = get(event.projectId);
-      const status = await refinementRunStatus(p, workerFor(p, event), event.runId);
-      await proofRefinement.recordTaskHandoff({
-        settled: status !== null && !jobUnsettled(status),
-        projectId: event.projectId,
-        taskId: event.refinementTaskId,
-        handoff: {
-          status: event.status,
-          factIds: event.factIds,
-          summary: event.summary,
-          runId: event.runId,
-          workerId: event.workerId,
-          at: event.at,
-        },
-      });
-      const factList = Array.isArray(event.factIds) && event.factIds.length ? event.factIds.join(', ') : '(none)';
-      const wakeup = [
-        `[Refinement Worker Handoff] branchId=${event.refinementBranchId} taskId=${event.refinementTaskId} worker=${event.workerId || 'worker'} runId=${event.runId || 'unknown'}`,
-        `status=${event.status || 'done'} acceptedFacts=[${factList}]`,
-        ...(event.summary ? [`summary: ${String(event.summary).slice(0, 1200)}`] : []),
-        'Inspect the accepted facts (`fact_get` / `task_get`). Either dispatch a follow-up refinement worker pass or call `submit_refinement_review` once candidate roots cover the target.',
-      ].join('\n');
-      const branchInfo = await proofRefinement.getBranch({ projectId: event.projectId, branchId: event.refinementBranchId }).catch(() => null);
-      if (branchInfo?.branch?.orchestratorRole === 'main' && goals?.peekState(event.projectId)?.state === 'active') {
-        goals.notifyEvent?.(event.projectId, { ...event, refinement: true });
-      } else {
-        await wakeRefinementOrchestrator(event.projectId, event.refinementBranchId, wakeup);
-      }
-    } else if (event.kind === 'worker_exited' && event.refinementTaskId) {
-      await proofRefinement.recordWorkerExit({
-        projectId: event.projectId,
-        taskId: event.refinementTaskId,
-        state: event.state,
-        runId: event.runId,
-        workerId: event.workerId,
-      });
-      const wakeup = [
-        `[Refinement Worker Exited] branchId=${event.refinementBranchId} taskId=${event.refinementTaskId} worker=${event.workerId || 'worker'} runId=${event.runId || 'unknown'} state=${event.state || 'finished'}`,
-        'Inspect `task_get` and branch facts to decide whether to run another worker pass, call `submit_refinement_review`, or report an original-proof error.',
-      ].join('\n');
-      const branchInfo = await proofRefinement.getBranch({ projectId: event.projectId, branchId: event.refinementBranchId }).catch(() => null);
-      if (branchInfo?.branch?.orchestratorRole === 'main' && goals?.peekState(event.projectId)?.state === 'active') {
-        goals.notifyEvent?.(event.projectId, { ...event, refinement: true });
-      } else {
-        await wakeRefinementOrchestrator(event.projectId, event.refinementBranchId, wakeup);
-      }
+      await proofRefinement.recordBranchFact({ projectId, branchId, taskId, factId: event.factId });
+      return;
     }
+    if (!taskId || !['worker_handoff', 'worker_exited'].includes(event.kind)) return;
+    const p = get(projectId);
+    const worker = workerFor(p, event);
+    const owner = worker.runOwnership?.[runId];
+    const receipt = await dispatch.refinementReceipt(projectId, runId, owner);
+    const points = receipt ? line('branchPoints', receipt) : '';
+    let text;
+    if (event.kind === 'worker_handoff') {
+      const status = receipt || await refinementRunStatus(p, worker, runId);
+      const { factIds, summary } = event;
+      await proofRefinement.recordTaskHandoff({
+        projectId, taskId, settled: !!receipt || status !== null && !jobUnsettled(status),
+        handoff: { status: event.status, factIds, summary, runId, workerId, at: event.at },
+      });
+      const header = { branchId, taskId, runId, status: event.status, factIdsOrNone: factIds.join(', ') || 'none' };
+      text = message('Q4', { ...header, summary: [points, summary].filter(Boolean).join('\n') });
+      if (Buffer.byteLength(text) > SESSION_PROMPT_BYTES) text = message('Q4', { ...header,
+        summary: [points, line('branchPartial', { taskId })].filter(Boolean).join('\n') });
+    } else {
+      await proofRefinement.recordWorkerExit({ projectId, taskId, state, runId, workerId });
+      text = [line('branchExit', { runId, taskId, branchId, state }), points].filter(Boolean).join('\n');
+    }
+    await wakeRefinementOrchestrator(projectId, branchId, text);
   }
 
   async function refinerSelection() {
@@ -512,8 +505,7 @@ export function createProjectRefinementOrchestration({
         artifactKind: baseline.artifact.artifactKind,
         baseVersion: baseline.artifact.displayVersion,
         baseRootFactIds: baseline.artifact.rootFactIds,
-        targetFactIds: task.scope?.targetFactIds,
-        forbiddenFactIds: task.scope?.forbidFactIds,
+        scope: task.scope,
       });
       beforeCreate?.();
       const create = options => idempotency.execute({
@@ -551,13 +543,8 @@ export function createProjectRefinementOrchestration({
     await checkpoint?.('session_bound', {
       refinerSessionId: leadSession.sessionId, refinerSessionPath: leadSession.sessionPath, refinerTitle: leadSession.title || null,
     });
-    const kickoff = [
-      `Start proof refinement${checkpoint ? ' from an authorized Paper Studio proposal' : ''} for project \`${projectId}\`, branch \`${branchId}\`, task \`${taskId}\`.`,
-      `Baseline artifact: \`${baseArtifactId}\` (${baseline.artifact.artifactKind}, ${baseline.artifact.displayVersion}).`,
-      `Objective: ${objective}`,
-      ...(workerTask ? [`Confirmed ${checkpoint ? 'route' : 'plan'}: ${workerTask}`] : []),
-      'Read `./REFINEMENT_BRIEF.md` and `math_proof_refinement({action:"context_layer", projectId, branchId, layer:"L0"})`, then dispatch closure-isolated proof workers via `math_proof_refinement({action:"run_worker", ...})` and end your turn to await automatic worker wakeup.',
-    ].join('\n');
+    const kickoff = [message('Q1', { projectId, branchId, taskId }), checkpoint && message('Q1', {}, 1)]
+      .filter(Boolean).join('\n\n');
     const receipt = await deliverRefinerKickoff(sdk, leadSession, kickoff, {
       idempotency, scope: kickoffScope, key, bounded, checkpoint,
     });
@@ -837,37 +824,9 @@ export function createProjectRefinementOrchestration({
         check(!peeked || peeked.state !== 'active', 'REFINEMENT_PROJECT_GOAL_ACTIVE');
         return true;
       };
-      const l0 = await proofRefinement.readContextLayer({ projectId, branchId: args.branchId, taskId: args.taskId, level: 'L0' });
-      const l1 = await proofRefinement.readContextLayer({ projectId, branchId: args.branchId, taskId: args.taskId, level: 'L1' });
-      const preferredMethods = Array.isArray(l0.scope?.preferredMethods) ? l0.scope.preferredMethods : [];
-      const excludedMethods = Array.isArray(l0.scope?.excludedMethods) ? l0.scope.excludedMethods : [];
-      const scopedTaskBody = [
-        `# Proof Refinement Assignment (${taskInfo.branch.branchId} / ${taskInfo.task.taskId})`,
-        '',
-        '## Isolation Contract (Hard-Enforced by Core)',
-        '- Mode: **Proof Refinement** (isolated from original Goal beats, original Global Memory, and out-of-closure facts).',
-        `- Allowed closure facts: ${taskInfo.effectiveScope.allowedFactIds.length} verified facts.`,
-        `- Forbidden facts (direct & transitive): ${taskInfo.effectiveScope.forbiddenFactIds.length ? taskInfo.effectiveScope.forbiddenFactIds.join(', ') : '(none)'}.`,
-        ...(preferredMethods.length ? [`- Preferred methods: ${preferredMethods.join(', ')}.`] : []),
-        ...(excludedMethods.length ? [`- Excluded methods: ${excludedMethods.join(', ')}.`] : []),
-        '- Text-only mathematics. Submit every new lemma/proof through `fact_submit` (independent Verifier gate).',
-        '',
-        '## L0 Objective & Target',
-        `- Branch: ${taskInfo.branch.name} — ${taskInfo.branch.objective}`,
-        `- Target Statement: ${l0.targetStatement}`,
-        `- Task (${taskInfo.task.type}): ${taskInfo.task.objective}`,
-        '',
-        '## L1 Local Interface (Statements Only)',
-        ...(Array.isArray(l1.targetFacts) && l1.targetFacts.length
-          ? l1.targetFacts.map(n => `- Target [${n.factId}]: ${n.statement}`)
-          : ['- (See allowed closure via fact_graph_map / fact_get)']),
-        ...(Array.isArray(l1.directPredecessors) && l1.directPredecessors.length
-          ? l1.directPredecessors.map(n => `- Predecessor [${n.factId}]${n.forbidden ? ' (FORBIDDEN)' : ''}: ${n.statement || '(missing)'}`)
-          : []),
-        '',
-        '## Specific Worker Instructions',
-        args.workerTask,
-      ].join('\n');
+      const [l0, l1] = await Promise.all(['L0', 'L1'].map(level =>
+        proofRefinement.readContextLayer({ projectId, branchId: args.branchId, taskId: args.taskId, level })));
+      const scopedTaskBody = refinementAssignment(l0, l1, taskInfo.effectiveScope, args.workerTask);
       text(scopedTaskBody);
 
       const refinementScopeBase = {
@@ -1185,11 +1144,8 @@ export function createProjectRefinementOrchestration({
       actor: await callerLabel(sdk, ctx),
     });
     if (decision === 'continue' && decisionResult?.task?.branchId) {
-      const wakeText = [
-        `[Refinement Continue] projectId=${projectId} branchId=${decisionResult.task.branchId} taskId=${decisionResult.task.taskId}`,
-        ...(input.reason ? [`User instruction: ${input.reason}`] : []),
-        'Resume refinement on this branch and submit an updated review via `submit_refinement_review` once ready.',
-      ].join('\n');
+      const wakeText = line(input.reason ? 'branchContinue' : 'branchResume', { projectId, branchId: decisionResult.task.branchId,
+        taskId: decisionResult.task.taskId, reason: input.reason ?? '' }).trimEnd();
       const priorStarts = new Map(workersOf(p.meta).map(w => [w.workerId, w.start.runId]));
       const orchestratorWoken = await wakeRefinementOrchestrator(projectId, decisionResult.task.branchId, wakeText);
       if (orchestratorWoken) return { ...decisionResult, orchestratorWoken };

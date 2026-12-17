@@ -838,7 +838,7 @@ export function createRefinementStore({
     return withProjectLock(projectId, async () => {
       assertOpen();
       const task = await readTask(projectId, taskId);
-      const summary = typeof handoff.summary === 'string' ? handoff.summary.trim() : '';
+      const summary = typeof handoff.summary === 'string' ? handoff.summary : '';
       const status = typeof handoff.status === 'string' ? handoff.status.trim() : 'completed';
       const factIds = Array.isArray(handoff.factIds) ? handoff.factIds.filter((f) => typeof f === 'string' && FACT_ID_RE.test(f)) : [];
       task.lastWorkerHandoff = {

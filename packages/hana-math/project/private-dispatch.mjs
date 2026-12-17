@@ -312,7 +312,7 @@ export function createPrivateDispatch({ onSettled, mainSessions, pool, store, sl
     const { lease, row, request } = claim;
     const { id, projectId, person: workerId, attempt } = lease;
     const branch = authority.refinement;
-    const ownership = branch ? { kind: lease.kind, taskId: lease.taskId, branchId: lease.branchId,
+    const ownership = branch ? { kind: lease.kind, decision: id, taskId: lease.taskId, branchId: lease.branchId,
       idempotencyKey: branch.input.idempotencyKey ?? null } : { kind: lease.kind, decision: id, version: lease.version };
     let worker, issued = false, priorStart, marked = false;
     const assertAdmission = () => {
@@ -626,5 +626,13 @@ export function createPrivateDispatch({ onSettled, mainSessions, pool, store, sl
     });
   }
 
-  return { status, command, reconcile, runRefinement, refinementActivity };
+  async function refinementReceipt(projectId, runId, owner) {
+    if (!owner?.decision || owner.kind !== 'refinement') return null;
+    await reconcile(projectId);
+    const request = await readRequest(projectId, owner.decision);
+    const result = request?.result;
+    return result?.runId === runId && result.state === 'settled' ? result : null;
+  }
+
+  return { status, command, reconcile, runRefinement, refinementActivity, refinementReceipt };
 }

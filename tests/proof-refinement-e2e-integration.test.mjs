@@ -542,6 +542,8 @@ test('Phase 2 E2E (Blocker 1 + Blocker 2 + Major 1): real ProjectService + Resea
   let capturedRefinerCtx = null;
   let capturedIds = null;
   let submittedFactId = null;
+  const report = 'Proved direct bypass theorem using base + live-imported ext1.\n' + 'x'.repeat(1300)
+    + '\n  Only under condition $H$. {{factId}}  ';
   let round1OutOfScopeError = null;
   let round2ImportedFactId = null;
   let liveImportDone = false;
@@ -616,7 +618,7 @@ test('Phase 2 E2E (Blocker 1 + Blocker 2 + Major 1): real ProjectService + Resea
         // Finish cleanly via math_worker_handoff
         const handoff = await researchSvc.invoke('math_worker_handoff', {
           status: 'completed',
-          summary: 'Proved direct bypass theorem using base + live-imported ext1.',
+          summary: report,
           fact_ids: [submittedFactId],
         }, ctx);
         assert.equal(handoff.ok, true);
@@ -780,9 +782,11 @@ test('Phase 2 E2E (Blocker 1 + Blocker 2 + Major 1): real ProjectService + Resea
   const { workerTask: workerTaskMd } = JSON.parse(await fs.readFile(
     path.join(f.dataDir, 'research', 'runs', capturedRunId, 'input.json'), 'utf8'));
   assert.doesNotMatch(workerTaskMd, /undefined/);
-  assert.match(workerTaskMd, /Branch: Direct Geometry — Bypass Heavy Spectral Lemma\./);
-  assert.match(workerTaskMd, /Preferred methods: pure-geometry\./);
-  assert.match(workerTaskMd, /Excluded methods: spectral-theory\./);
+  assert.match(workerTaskMd, /bypass · Bypass Heavy Spectral Lemma\./);
+  assert.doesNotMatch(workerTaskMd, /Heavy Spectral Lemma to bypass\./);
+  assert.ok(workerTaskMd.includes(ids.heavy));
+  assert.match(workerTaskMd, /Preferred methods: pure-geometry/);
+  assert.match(workerTaskMd, /Excluded methods: spectral-theory/);
   assert.match(workerTaskMd, /Target Theorem \(via Heavy Spectral Lemma\)\./);
 
   // Execute the scheduled Worker run to completion (Rounds 1 -> live import -> Round 2 verify/readback -> Round 3 handoff!)
@@ -805,7 +809,7 @@ test('Phase 2 E2E (Blocker 1 + Blocker 2 + Major 1): real ProjectService + Resea
   }
   // Refiner received automatic wakeup after worker handoff/exit (while Main received ZERO wakeups)
   assert.ok(
-    f.refinerSessionSends.some((s) => String(s.text || '').includes('[Refinement Worker Handoff]')),
+    f.refinerSessionSends.some((s) => s.text?.startsWith('Refinement handoff · branch ') && s.text.endsWith(report)),
     'Refiner session must be woken automatically on worker handoff',
   );
   // Major 1: Round 1 blocked ext1 -> live import synced -> Round 2 read & cited ext1 on SAME Worker!
