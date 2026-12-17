@@ -203,6 +203,60 @@ test('D22 D44 stop all includes pending targets without sending the same stop ag
   assert.equal((await h.status()).remaining, 3);
 });
 
+test('D43 operator stop targets the queued assignment without stopping its settled predecessor', async t => {
+  const h = await setup(t);
+  await h.command(await h.spawn('Iris'));
+  const [first] = h.f.jobs.values();
+  Object.assign(first, { state: 'finished', coordinatorActive: false });
+  const iris = await h.spawn('Iris'), rowan = await h.spawn('Rowan');
+  const entered = defer(), release = defer();
+  h.f.behavior.prepareResearcher = async ({ profile }) => {
+    if (profile.romanName === 'Rowan') { entered.resolve(); await release.promise; }
+  };
+  const other = h.command(rowan);
+  await entered.promise;
+  const queued = h.command(iris);
+  try {
+    await t.waitFor(async () => assert.ok((await h.ledger()).reservations[iris.decision]));
+    const stopped = await h.f.service.stop({ projectId: h.projectId, researcher: 'Iris' }, origin);
+    assert.equal(stopped.remaining, 2);
+    assert.equal(stopped.researchers.find(r => r.romanName === 'Iris').status, 'stopping');
+    assert.equal(h.f.calls.stops.length, 0);
+  } finally { release.resolve(); }
+  assert.equal((await other).state, 'started');
+  assert.equal((await queued).state, 'not-started');
+  assert.equal(h.f.calls.starts.length, 2);
+  assert.equal((await h.status()).remaining, 3);
+});
+
+test('D43 a revoked assignment receives the operator stop at late publication, despite a new namesake', async t => {
+  const gate = defer(), started = defer();
+  const h = await setup(t, { onStart: started.resolve, startGate: gate, roundBoundaryStop: true });
+  const { f, pool, projectId, profiles } = h;
+  const launch = h.command(await h.spawn('Iris'));
+  const runId = await started.promise;
+  try {
+    await pool.saveProfile({ profileId: profiles.Iris.profileId, expectedRevision: 1, changes: { romanName: 'June' } }, operator);
+    await pool.saveProfile({ expectedRevision: 0, changes: { displayName: '新成员', romanName: 'Iris', model } }, operator);
+    await f.service.privateProjectSettings('authorize', { projectId, researchers: ['Iris'], expectedRevision: 2, capacity: 4 }, () => {});
+    const stopped = await f.service.stop({ projectId, researcher: 'Iris' }, origin);
+    assert.equal(stopped.remaining, 3);
+    assert.equal(stopped.researchers[0].status, 'available');
+    assert.equal(f.calls.stops.length, 0);
+  } finally { gate.resolve(); }
+  assert.equal((await launch).state, 'stop-requested');
+  assert.deepEqual(f.calls.stops.map(x => x.runId), [runId]);
+  assert.equal((await h.command(await h.spawn('Iris'))).state, 'started');
+  assert.equal((await h.status()).remaining, 2);
+  Object.assign(f.jobs.get(runId), { state: 'stopped', coordinatorActive: false });
+  assert.equal((await h.status()).remaining, 3);
+  assert.equal((await h.member('Iris')).status, 'started');
+  assert.equal(f.calls.stops.length, 1);
+  assert.equal((await f.service.stop({ projectId, force: true }, origin)).remaining, 4);
+  assert.equal(f.calls.stops.length, 2);
+  assert.notEqual(f.calls.stops[1].runId, runId);
+});
+
 test('D44 completed Goal cleanup and automatic restart permission are independent', async t => {
   const { f, command, spawn, context, projectId } = await setup(t, { roundBoundaryStop: true });
   await command(await spawn('Iris'));

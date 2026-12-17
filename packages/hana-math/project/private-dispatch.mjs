@@ -73,7 +73,7 @@ function allChoice(scope, index) {
 
 export function createPrivateDispatch({ onSettled, recoverResults, mainSessions, pool, store, slots, roster, contexts, research, boundMain,
   getGoals, ready, track, save, bounded, authorize, queueCore, coreGate, isClosing }) {
-  const launching = new Set();
+  const launching = new Map();
 
   function scope(p) {
     const { sessionId, sessionPath, agentId, cwd, kind } = p.meta.main;
@@ -112,11 +112,16 @@ export function createPrivateDispatch({ onSettled, recoverResults, mainSessions,
     return null;
   }
 
+  async function launchRequest(lease) {
+    const request = await readRequest(lease.projectId, lease.id);
+    check(request?.attempt === lease.attempt && request.person === lease.person, 'POOL_LEDGER_INVALID');
+    return request;
+  }
+
   async function finish(tx, lease, state, evidence) {
     const { index, commit } = tx;
     check(sameTarget(index.reservations[lease.id], lease), 'POOL_DECISION_STALE');
-    const request = await readRequest(lease.projectId, lease.id);
-    check(request?.attempt === lease.attempt && request.person === lease.person, 'POOL_LEDGER_INVALID');
+    const request = await launchRequest(lease);
     delete index.reservations[lease.id];
     const result = { state, ...(lease.kind === 'refinement' && { runId: lease.attempt }), ...points(index, lease), ...(evidence && { outcome: evidence.state }) };
     // Persist the original receipt first. Reconciliation can safely finish an
@@ -256,9 +261,8 @@ export function createPrivateDispatch({ onSettled, recoverResults, mainSessions,
       if (op === 'stop') {
         const targets = args.all ? goalsOnly(index, projectId) : [active];
         check(targets.every(l => l?.kind === 'goal' && l.projectId === projectId && !l.switching), 'POOL_DECISION_STALE');
-        const send = targets.filter(l => !l.stopping || args.force && !l.force);
+        const send = markStops(targets, args.force);
         check(send.length > 0, 'POOL_DECISION_STALE');
-        for (const l of send) { l.stopping = true; l.force = args.force === true; l.stopStep = (l.stopStep ?? 0) + 1; }
         request.targets = targets.map(brief);
         return publish({ targets: copy(send), request });
       }
@@ -292,8 +296,8 @@ export function createPrivateDispatch({ onSettled, recoverResults, mainSessions,
         subgoalId: args.subgoalId ?? null, state: 'reserved' };
       Object.assign(request, { attempt: lease.attempt, snapshot: copy(lease), profile: index.people[row.profileId].sha256 });
       index.reservations[key] = lease;
-      launching.add(key);
-      try { return await publish({ lease: copy(lease), row, request }); }
+      launching.set(key, lease);
+      try { return await publish({ lease, row, request }); }
       catch (e) { launching.delete(key); throw e; }
     });
   }
@@ -319,7 +323,7 @@ export function createPrivateDispatch({ onSettled, recoverResults, mainSessions,
     let worker, issued = false, priorStart, marked = false;
     const assertAdmission = () => {
       authority.guard(); if (ticket) getGoals().assertAdmission(ticket);
-      check(!worker?.stopRequested && !isClosing(), 'POOL_STOP_REQUESTED');
+      check(!lease.stopping && !worker?.stopRequested && !isClosing(), 'POOL_STOP_REQUESTED');
       return true;
     };
     const mark = async (status, state) => {
@@ -469,15 +473,54 @@ export function createPrivateDispatch({ onSettled, recoverResults, mainSessions,
       ...(release && !release.handoffRecorded && { remaining: release.result.remaining, capacity: release.result.capacity }) };
   }
 
-  async function deliverStop(p, claim, force) {
+  function markStops(targets, force) {
+    const send = targets.filter(lease => !lease.stopping || force && !lease.force);
+    for (const lease of send) {
+      lease.stopping = true;
+      lease.force = force === true;
+      lease.stopStep = (lease.stopStep ?? 0) + 1;
+    }
+    return send;
+  }
+
+  async function requestStops(p, leases, force) {
     const targets = [];
-    // Pin the version before delivery. A not-yet-published run observes the
-    // stored stop intent in its launch guard or when attaching its receipt.
-    for (const lease of claim.targets) {
+    for (const lease of leases) {
+      const queued = launching.get(lease.id);
+      if (queued) queued.stopping = true;
       const worker = owned(p, lease.person);
       if (worker?.start?.decision === lease.id && (worker.start.runId === null || worker.start.runId === lease.attempt)) targets.push(worker);
     }
     if (targets.length) await slots.requestWorkerStops(p, targets, force);
+  }
+
+  async function operatorStop(p, args, guard) {
+    const targets = await pool.transaction(async ({ index, commit, readProfile }) => {
+      const named = Object.hasOwn(args, 'researcher');
+      const matches = [];
+      for (const lease of Object.values(index.reservations)) {
+        if (lease.projectId !== idOf(p)) continue;
+        if (named) {
+          let profile = index.people[lease.person];
+          if (profile.revision !== lease.profileRevision) {
+            const request = await launchRequest(lease);
+            profile = await readProfile(lease.person, request.profile);
+            check(profile.revision === lease.profileRevision, 'POOL_LEDGER_INVALID');
+          }
+          if (profile.romanName !== args.researcher) continue;
+        }
+        matches.push(lease);
+      }
+      check(!named || matches.length === 1, 'POOL_NAME_UNAVAILABLE');
+      const send = markStops(matches, args.force);
+      if (send.length) await commit({ guard });
+      return send;
+    });
+    await requestStops(p, targets, args.force === true);
+  }
+
+  async function deliverStop(p, claim, force) {
+    await requestStops(p, claim.targets, force);
     await reconcile(idOf(p));
     return pool.transaction(({ index }) => stopReceipt(p, index, claim.request));
   }
@@ -637,5 +680,5 @@ export function createPrivateDispatch({ onSettled, recoverResults, mainSessions,
     return result?.runId === runId && result.state === 'settled' ? result : null;
   }
 
-  return { status, command, reconcile, reconcileLease, runRefinement, refinementActivity, refinementReceipt };
+  return { status, command, operatorStop, reconcile, reconcileLease, runRefinement, refinementActivity, refinementReceipt };
 }

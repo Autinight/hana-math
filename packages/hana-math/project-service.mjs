@@ -458,14 +458,8 @@ export async function createProjectService(sdk, { pool = createPrivatePool(sdk),
     check(!Object.hasOwn(args, 'force') || typeof args.force === 'boolean', 'PROJECT_INVALID_INPUT');
     check(await authorize(p, ctx) === 'creator', 'POOL_LEGACY_DENIED');
     live(p);
-    if (Object.hasOwn(args, 'researcher')) {
-      const names = await pool.authorizedNames(p.meta.projectId);
-      live(p);
-      const target = workersOf(p.meta).find(w => names.has(w.workerId) && names.get(w.workerId) === args.researcher);
-      check(target, 'POOL_NAME_UNAVAILABLE');
-      await workerSlots.requestWorkerStops(p, [target], args.force === true);
-    } else await stopWorkersInternal(p.meta.projectId, args.force === true);
-    return dispatch.status(p, ctx);
+    await dispatch.operatorStop(p, args, () => live(p));
+    return p.meta.state === 'ready' ? dispatch.status(p, ctx) : roster.status(p);
   }
 
   function taskReceipt(p, task) {
