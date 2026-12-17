@@ -193,7 +193,7 @@ test('Phase 1A: search_arxiv_theorems routes bound paper-citation & paper-editor
     assert.ok(tool, 'search_arxiv_theorems tool should be registered');
 
     const paperId = 'paper-matlas-route-test';
-    papers.bindings.register({ sessionPath: '/sessions/citation-1.jsonl', paperId, roleId: 'paper-citation', activeVersion: 'v1', runId: 'cit-1', stage: 'pre_draft' });
+    papers.bindings.register({ sessionPath: '/sessions/citation-1.jsonl', paperId, roleId: 'paper-citation', activeVersion: 'v1' });
     papers.bindings.register({ sessionPath: '/sessions/writer-1.jsonl', paperId, roleId: 'paper-writer', activeVersion: 'v1' });
     papers.bindings.register({ sessionPath: '/sessions/editor-1.jsonl', paperId, roleId: 'paper-editor', activeVersion: 'v1' });
     papers.bindings.register({ sessionPath: '/sessions/referee-1.jsonl', paperId, roleId: 'paper-referee', activeVersion: 'v1' });

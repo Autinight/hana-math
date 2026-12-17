@@ -152,16 +152,19 @@ test('RESEARCH_NARRATIVE.md formatting and validation handle explicit and fallba
     factIds: [F1],
     narrative: 'Custom handoff narrative.',
   });
-  assert.match(explicit, /## Main Handoff Narrative/);
+  assert.match(explicit, /## Main’s account/);
   assert.match(explicit, /Custom handoff narrative/);
 
+  const problem = 'Y'.repeat(2401) + '\n## Additional condition\n{{factId}}';
   const fallback = formatResearchNarrative({
     projectId: 'project-x',
-    factIds: [F1],
-    problemSummary: 'Solve equation Y.',
+    factIds: [F1, F2],
+    problemSummary: problem,
     factStatements: { [F1]: 'Theorem Y holds.' },
   });
-  assert.match(fallback, /Auto-synthesized at Completion/);
+  assert.match(fallback, /Summary from the completion record/);
+  assert.ok(fallback.includes(problem));
+  assert.ok(fallback.includes(`${F2}\nThe registered statement was unavailable`));
   assert.match(fallback, /Theorem Y holds/);
 });
 

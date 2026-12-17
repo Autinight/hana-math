@@ -9,39 +9,38 @@ import { createHash, randomBytes } from 'node:crypto';
 import { createContextStore, contextId } from '../context-service.mjs';
 import { loadPaperMeta, loadPaperProposals } from '../data-compat.mjs';
 import { isCitationSource, citationTexContext } from './paper-citation-context.mjs';
+import templates from '../messages.generated.mjs';
+import { substitute } from '../messages.mjs';
+import { blindVisible } from './paper-messages.mjs';
 
+const [styleGuideText, briefTemplate, outlineText, narrativeTemplate, notationTemplate] = templates.P9;
 export const PAPER_ROOT = 'papers';
 export const PAPER_ID_RE = /^paper-[a-z0-9][a-z0-9-]{0,57}$/;
 export const VERSION_RE = /^v([1-9][0-9]*)$/;
-export const OUTLINE_PENDING_MARKER = '_Pending Editor planning._';
+export const OUTLINE_PENDING_MARKER = outlineText.split('\n').at(-1);
 const FACT_ID_RE = /^[a-f0-9]{16}$/;
 const ARTIFACT_ID_RE = /^pa-[a-f0-9]{12}$/;
 const SHA256_HEX_RE = /^[a-f0-9]{64}$/;
 const MAX_FILE_BYTES = 2 * 1024 * 1024;
 
-export const DEFAULT_STYLE_GUIDE = `# Paper Style Guide (amsart / arXiv — Paper Studio 2.0)
-
-## Structure & Document Class
-- Use \`\\documentclass[11pt,reqno]{amsart}\` with clean standard AMS packages (\`amsmath\`, \`amssymb\`, \`amsthm\`, \`hyperref\`).
-- Keep \`macros.tex\` as the single source of custom macros; never redefine macros inside individual \`sections/*.tex\` files.
-- Keep \`refs.bib\` synchronized with every \`\\cite{...}\` in the manuscript and \`REFERENCE_LEDGER.json\`.
-
-## Mathematical Exposition Standards
-- **Explicit hypotheses**: State hypotheses explicitly inside every theorem/proposition/lemma statement; never hide standing assumptions only in prose.
-- **Skimmable lemma granularity**: Do NOT split trivial 2–3 line algebra into micro-lemmas; DO factor any self-contained technical block longer than ~15–20 lines with a clear output (inequality, identity, reduction) into a named \`Lemma\` or \`Proposition\`, even if used once, so readers can follow the conceptual spine before checking calculations.
-- **Motivate non-trivial constructions**: Before presenting a non-obvious auxiliary function, stream, weight, or test matrix, state in 1–3 sentences the concrete boundary/symmetry/saturation constraints that force its shape; if a specific constant was chosen for verification feasibility, say so plainly.
-- **Working-memory hygiene**: Keep global notation compact in \`NOTATION.md\` (\`Global Core Notation\`); confine temporary calculation shorthands to \`Section-Local Scope\` so they do not leak across sections or into the Introduction. When reusing a non-obvious symbol or lemma across sections/pages, add a brief parenthetical reminder and cite the exact \`Lemma\`/\`\\eqref\`.
-- **Proof roadmaps & clean endings**: Begin proofs longer than half a page with a 1–2 sentence roadmap. Do NOT add a filler \`Conclusion\` section; include concise \`Remark\` blocks only when backed by genuine substance (sharpness examples, subtle failure of naive monotonicity, or concrete higher-dimensional obstructions).
-- **Direct academic prose**: Avoid mechanical filler transitions ("It is worth noting that", "Delving into", "Crucially, we observe that", repetitive "Furthermore/Moreover"). Write in the crisp, direct style of Annals / JAMS / Inventiones / Acta.
-- **Zero fabrication**: Never invent citations, external theorem numbers, or unverified proof bridges. Mark any genuine missing mathematical step explicitly with \`[GAP: <description>]\`.
-`;
-
-export const DEFAULT_MACROS_TEX = `% Shared paper macros — keep synchronized with NOTATION.md
+export const DEFAULT_STYLE_GUIDE = `${styleGuideText}\n`;
+const DEFAULT_REFERENCES = '% Bibliography for this manuscript.\n';
+export const DEFAULT_MACROS_TEX = `% Shared macros for the manuscript.
 \\newcommand{\\R}{\\mathbb{R}}
 \\newcommand{\\N}{\\mathbb{N}}
 \\newcommand{\\Z}{\\mathbb{Z}}
 \\newcommand{\\C}{\\mathbb{C}}
 `;
+
+export function renderNotation(definitions, conflicts) {
+  const body = conflicts.length ? notationTemplate : notationTemplate.split('\n\n## Conventions')[0];
+  return substitute(body, {
+    symbolDefinitionAndSourceRows: definitions.length || conflicts.length
+      ? definitions.join('\n') : 'No source definitions were supplied.',
+    sectionAndLocalNotation: '',
+    competingDefinitionsBySource: conflicts.join('\n'),
+  }, 'P9').trimEnd() + '\n';
+}
 
 const isPlainObject = value => value !== null && typeof value === 'object' && !Array.isArray(value)
   && [Object.prototype, null].includes(Object.getPrototypeOf(value));
@@ -260,7 +259,8 @@ export function createPaperStore({ sdk = null, dataDir = sdk?.dataDir, store = n
     idempotencyKey = null,
   } = {}) {
     const normalizedSources = normalizeSources(sources);
-    const pid = paperId ? validatePaperId(paperId) : generatePaperId(title);
+    const slug = typeof title === 'string' && blindVisible({ sources: normalizedSources }, title) ? title : '';
+    const pid = paperId ? validatePaperId(paperId) : generatePaperId(slug);
     check(!(await exists(paperRel(pid, 'paper.json'))), 'PAPER_ALREADY_EXISTS', `Paper ${pid} already exists`);
 
     const now = Date.now();
@@ -306,7 +306,6 @@ export function createPaperStore({ sdk = null, dataDir = sdk?.dataDir, store = n
    */
   async function ensurePaperScaffold(paperId, {
     title = null,
-    sources = null,
     brief = '',
     narrative = '',
     outline = '',
@@ -317,15 +316,17 @@ export function createPaperStore({ sdk = null, dataDir = sdk?.dataDir, store = n
     const pid = validatePaperId(paperId);
     const meta = await readPaperMeta(pid);
     const effectiveTitle = typeof title === 'string' && title.trim() ? title.trim().slice(0, 256) : meta.title;
-    const effectiveSources = Array.isArray(sources) && sources.length > 0 ? sources : (meta.sources || []);
     const now = Date.now();
 
     await ctxStore.mkdir(paperRel(pid));
     await ctxStore.mkdir(paperRel(pid, 'versions'));
 
-    const briefText = (typeof brief === 'string' && brief.trim())
-      ? `${brief.trim()}\n`
-      : `# Paper Brief\n\n- **Title**: ${effectiveTitle}\n- **Authors**: [Author Name(s) / Affiliation(s)]\n- **Target Venue**: arXiv (amsart)\n- **Sources**: ${effectiveSources.map(s => `${s.label || s.projectId} (\`${s.projectId}\`)`).join(', ')}\n`;
+    // Preserve a supplied brief privately. Blind readers receive only approved fields.
+    const briefText = typeof brief === 'string' && brief.trim()
+      ? brief
+      : substitute(briefTemplate.split('\nIntended audience')[0], {
+        title: effectiveTitle, suppliedAttributionOrUnspecified: 'unspecified',
+      }, 'P9') + '\n';
 
     const ledgerObj = isPlainObject(referenceLedger)
       ? referenceLedger
@@ -333,9 +334,9 @@ export function createPaperStore({ sdk = null, dataDir = sdk?.dataDir, store = n
 
     const initDocs = [
       ['BRIEF.md', briefText],
-      ['NARRATIVE.md', `${(narrative || '# Research Narrative\n').trimEnd()}\n`],
-      ['OUTLINE.md', `${(outline || '# Paper Outline\n\n_Pending Editor planning._\n').trimEnd()}\n`],
-      ['NOTATION.md', `${(notation || '# Global Notation & Macros\n').trimEnd()}\n`],
+      ['NARRATIVE.md', `${(narrative || narrativeTemplate.split('\n\n## ')[0]).trimEnd()}\n`],
+      ['OUTLINE.md', `${(outline || outlineText).trimEnd()}\n`],
+      ['NOTATION.md', `${(notation || renderNotation([], [])).trimEnd()}\n`],
       ['STYLE_GUIDE.md', `${(styleGuide || DEFAULT_STYLE_GUIDE).trimEnd()}\n`],
       ['REFERENCE_LEDGER.json', `${JSON.stringify(ledgerObj, null, 2)}\n`],
     ];
@@ -355,7 +356,7 @@ export function createPaperStore({ sdk = null, dataDir = sdk?.dataDir, store = n
         await ctxStore.write(paperRel(pid, 'versions/v1/manuscript/macros.tex'), DEFAULT_MACROS_TEX, true);
       }
       if (!(await exists(paperRel(pid, 'versions/v1/manuscript/refs.bib')))) {
-        await ctxStore.write(paperRel(pid, 'versions/v1/manuscript/refs.bib'), '% BibTeX entries maintained with REFERENCE_LEDGER.json\n', true);
+        await ctxStore.write(paperRel(pid, 'versions/v1/manuscript/refs.bib'), DEFAULT_REFERENCES, true);
       }
     }
     return readPaperMeta(pid);
@@ -395,7 +396,7 @@ export function createPaperStore({ sdk = null, dataDir = sdk?.dataDir, store = n
       }
     } else {
       await ctxStore.write(paperRel(pid, `${verBase}/manuscript/macros.tex`), DEFAULT_MACROS_TEX, true);
-      await ctxStore.write(paperRel(pid, `${verBase}/manuscript/refs.bib`), '% BibTeX entries maintained with REFERENCE_LEDGER.json\n', true);
+      await ctxStore.write(paperRel(pid, `${verBase}/manuscript/refs.bib`), DEFAULT_REFERENCES, true);
     }
 
     if (polishPlan !== null) {
@@ -460,7 +461,7 @@ export function createPaperStore({ sdk = null, dataDir = sdk?.dataDir, store = n
   }
 
   /** Promote a version to READY, freeze it immutably, and monotonically advance currentVersion. */
-  async function promoteVersion(paperId, version, { manuscriptDigest = null, warnings = [], waivedIssues = [] } = {}) {
+  async function promoteVersion(paperId, version, { manuscriptDigest = null, warnings = [], waivedIssues = [], deferReading = false } = {}) {
     const pid = validatePaperId(paperId);
     const ver = validateVersion(version);
     const meta = await readPaperMeta(pid);
@@ -492,7 +493,7 @@ export function createPaperStore({ sdk = null, dataDir = sdk?.dataDir, store = n
       updatedAt: now,
     };
     await ctxStore.write(paperRel(pid, `versions/${ver}/status.json`), `${JSON.stringify(promotedStatus, null, 2)}\n`, true);
-    await writePaperMeta(pid, { ...meta, currentVersion: ver });
+    await writePaperMeta(pid, { ...meta, currentVersion: ver, pendingReading: deferReading ? ver : undefined });
     return promotedStatus;
   }
 
@@ -614,7 +615,7 @@ export function createPaperStore({ sdk = null, dataDir = sdk?.dataDir, store = n
    *  - texDigest: non-.bib files (mathematical source anchor for Blind Referee)
    *  - citationDigest: bibliography and ordered TeX context (Stage 4 citation audit anchor)
    */
-  async function computeManuscriptDigest(paperId, version, { includeCitationSources = false } = {}) {
+  async function computeManuscriptDigest(paperId, version, { includeCitationSources = false, includeManuscript = false } = {}) {
     const pid = validatePaperId(paperId);
     const ver = validateVersion(version);
     const dirRel = `versions/${ver}/manuscript`;
@@ -624,6 +625,7 @@ export function createPaperStore({ sdk = null, dataDir = sdk?.dataDir, store = n
     // v4 binds uncited body paragraphs too. A v3 receipt may have omitted a changed ending.
     const citationHasher = createHash('sha256').update('hana-math:paper-citation:v4\0');
     const citationSources = includeCitationSources ? {} : null;
+    const manuscript = includeManuscript ? Object.create(null) : null;
     const manifest = [];
     for (const file of files) {
       const buf = await readFileRaw(pid, file);
@@ -635,6 +637,7 @@ export function createPaperStore({ sdk = null, dataDir = sdk?.dataDir, store = n
       hasher.update(buf);
       hasher.update('\0');
 
+      if (manuscript) manuscript[localPath] = buf.toString('utf8');
       const lower = localPath.toLowerCase();
       if (isCitationSource(localPath)) {
         if (citationSources) citationSources[localPath] = buf.toString('utf8');
@@ -662,6 +665,7 @@ export function createPaperStore({ sdk = null, dataDir = sdk?.dataDir, store = n
       texDigest: texHasher.digest('hex'),
       citationDigest: citationHasher.digest('hex'),
       ...(citationSources ? { citationSources } : {}),
+      ...(manuscript ? { manuscript } : {}),
       fileCount: manifest.length,
       files: manifest,
     };

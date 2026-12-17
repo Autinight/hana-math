@@ -53,6 +53,7 @@
 | A06 纠偏 | `fb2dabc` → `b84ec31`，`fb9af2d` → `main-delivery.mjs` | 派工只核目标，改派只认目标内容，显示名与授权分开。派工、停止与改派定向回归 445 项和 Core 联调 69 项通过。拒收审查后仍可送达独立 Fact，调度 187 项通过 | 继续审查子项目、精炼、读取及恢复的依赖 |
 | X02、D12、D21–D23、T11 | `project/subprojects.mjs`、`project-main-session.mjs`、`private-pool.mjs` | `main-goal-worker-integration` X02 D21 先复现显式子集拒绝，父子并发争最后一点仅一方获准。零余额显式空名单可启动，重读仍为零。撤权再增员不自动恢复子权限，跨题任务不可见。旧槽位、领取、重复提交和调度等合计 653/653 通过 | 精炼和运行中断的完整对账另验。合成 SDK，未在实际宿主发送 |
 | C03、D44、J07 看板 | `workspace-dashboard.mjs`、`workspace-snapshot-archive.mjs`、`ui/dashboard`、`ui/assets/researchers.mjs` | 旧授权表单不能把权限交给复用名字的新人，离线编辑不依赖模型目录，父级停接与本地停接分开。看板读取预占成本、核验、请求、送达和结清。`dashboard-*`、`ui`、`workspace-*` 和 `private-*` 回归 258/258，Electron 隔离夹具核对宽窄布局与明暗主题 | 未安装。官方校验、独立 Host 和在途核验交错另验 |
+| B31–32、T34–T42 | `paper-studio/`、`f13d8d8` | 盲读、并行作者、受审正文变化、补录与终审分离、复查冻结稿及已用轮次，角色派工和两条管线按 P1–P9 联调。`paper-studio-*`、`phase5-wave5c-stability`、`proof-refinement-phase4`、`agent-ergonomics-wave1`、`complete-read-pages` 117/117 | 继续裁剪注册声明。边界仅覆盖已知结构、路径及标识，不能辨认自然语言暗示。模型、真实引文和 TeX 未验 |
 
 ## A 开工基线
 

@@ -3,14 +3,11 @@
 import { readResearchSessionInfo } from '../research-session-info.mjs';
 import { recoverFreshToolSelection, isPreparedToolSelectionError } from '../prepared-tool-selection.mjs';
 import { enqueueSessionTitleUpdate, formatPaperEditorTitle } from '../session-naming.mjs';
-import { PAPER_ROLE_APP_TOOLS } from './paper-roles.mjs';
+import { paperRoleAppToolNames, paperRoleToolNames } from './paper-roles.mjs';
 
 const APP = 'hana-math';
 const EDITOR_ROLE = 'paper-editor';
-const MODERN_EDITOR_BUILTINS = Object.freeze(['read', 'current_status', 'task']);
-const LEGACY_EDITOR_BUILTINS = Object.freeze(['read', 'current_status', 'wait_for_tasks']);
-const MINIMAL_EDITOR_BUILTINS = Object.freeze(['read', 'current_status']);
-const UNSAFE_TOOLS = new Set(['write', 'edit', 'exec', 'exec_command', 'bash', 'shell', 'python', 'codemode', 'terminal', 'run_command', 'tool_call']);
+const UNSAFE_TOOLS = new Set(['read', 'write', 'edit', 'exec', 'exec_command', 'bash', 'shell', 'python', 'codemode', 'terminal', 'run_command', 'tool_call']);
 
 const isPlainObject = value => value !== null && typeof value === 'object' && !Array.isArray(value);
 const cleanText = (value, max = 4096) => typeof value === 'string' && value.length > 0 && value.length <= max && !/[\x00-\x1f]/.test(value);
@@ -69,11 +66,11 @@ export async function ensurePaperRoleFullToolMode(profiles, roleId, agentId = nu
 }
 
 async function applyEditorToolSelection(sdk, sessionId) {
-  const appTools = [...PAPER_ROLE_APP_TOOLS[EDITOR_ROLE]];
+  const appTools = paperRoleAppToolNames(EDITOR_ROLE);
   const candidates = [
-    [...MODERN_EDITOR_BUILTINS, ...appTools],
-    [...LEGACY_EDITOR_BUILTINS, ...appTools],
-    [...MINIMAL_EDITOR_BUILTINS, ...appTools],
+    paperRoleToolNames(EDITOR_ROLE),
+    ['current_status', 'wait_for_tasks', ...appTools],
+    ['current_status', ...appTools],
   ];
 
   const setActiveTools = input => sdk.sessions.setActiveTools(input);

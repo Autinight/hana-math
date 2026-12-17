@@ -48,23 +48,36 @@ function makeMockCompiler(dataDir) {
 test('citation audit and delivery share source and generated bibliography evidence without reviving discarded history', async t => {
   const dataDir = await fs.mkdtemp(path.join(os.tmpdir(), 'hana-paper-delivery-refs-'));
   t.after(() => fs.rm(dataDir, { recursive: true, force: true }));
+  const messages = [];
+  let valid = true;
   const papers = createPaperService({ dataDir }, {
-    sourceReader: { verifyHeadlineFacts: async () => ({ valid: true }) },
+    sourceReader: { verifyHeadlineFacts: async () => ({ valid }) },
+    createEditorSession: async () => ({ sessionId: 'new-editor', sessionPath: '/new-editor' }),
+    resolveRoleSelection: async role => ({ agentId: role }),
+    sendEditorMessage: async (_sdk, _editor, text) => { messages.push(text); return { accepted: true }; },
     texCompiler: makeMockCompiler(dataDir),
   });
   const { store } = papers;
   const paperId = 'paper-delivery-refs';
   await store.createPaper({ paperId, sources: [{ projectId: 'p1', label: 'p1', headlineFactIds: [hexId(1)] }] });
   const ctx = { sessionPath: '/sessions/citation.jsonl' };
-  papers.bindings.register({ ...ctx, paperId, roleId: 'paper-citation', activeVersion: 'v1' });
-  const audit = (round, entries = []) => papers.toolHandlers.paper_ledger_update({ stage: 'audit', round, auditVerdict: 'pass', entries }, ctx);
+  const audit = async (activeVersion, round, entries = []) => {
+    const { citationDigest } = await store.computeManuscriptDigest(paperId, activeVersion);
+    papers.bindings.register({
+      ...ctx, paperId, roleId: 'paper-citation', activeVersion, stage: 'audit', round,
+      runId: `audit-${activeVersion}-${round}`, recheckDigest: citationDigest,
+    });
+    return papers.toolHandlers.paper_ledger_update({
+      stage: 'audit', round, auditVerdict: 'pass', auditSummary: 'Checked every visible use and bibliography source.', entries,
+    }, ctx);
+  };
   const manuscript = 'versions/v1/manuscript';
   const build = 'versions/v1/builds/latest';
   await store.writeText(paperId, `${manuscript}/main.tex`, 'See \\cite{X}.');
   await store.writeText(paperId, `${manuscript}/extra.bib`, '@misc{Missing,title={Uncited}}');
   await store.writeText(paperId, `${manuscript}/.hidden/notes.bib`, '@misc{Hidden,title={Not shipped}}');
   await store.writeText(paperId, `${manuscript}/appendix.bbl`, '\\bibitem{Source} Source.');
-  const first = await audit(1, [
+  const first = await audit('v1', 1, [
     { key: 'X', status: 'verified', title: 'Good' },
     { key: 'Source', status: 'verified' },
     { key: 'Discarded', status: 'mismatch', verificationNote: 'Wrong title', correctedBibtex: '@book{Discarded,title={Wrong}}' },
@@ -79,7 +92,7 @@ test('citation audit and delivery share source and generated bibliography eviden
   const summary = { ok: true, pdfBytes: MINIMAL_PDF.length, manuscriptDigest: digest, bblGenerated: true };
   await store.writeJson(paperId, `${build}/summary.json`, summary);
   await store.writeText(paperId, `${build}/main.bbl`, '\\bibitem{Discarded} Wrong.');
-  const second = await audit(2);
+  const second = await audit('v1', 2);
   assert.equal(second.auditVerdict, 'issues-found');
   assert.deepEqual(second.deliveryKeys, ['Discarded', 'Source', 'X']);
   const blocked = await papers.deliver({ paperId });
@@ -88,8 +101,14 @@ test('citation audit and delivery share source and generated bibliography eviden
   assert.ok(blocked.blockers.some(b => !b.waivable && b.message.includes('Discarded')));
 
   // compileDirectory does not delete main.bbl when the next compilation produces none.
-  await store.writeJson(paperId, `${build}/summary.json`, { ...summary, bblGenerated: false });
-  const final = await audit(3);
+  // A fresh version has its own round budget. The old bibliography is still on disk.
+  await store.createVersion(paperId, { baseVersion: 'v1' });
+  const next = 'versions/v2/builds/latest';
+  await store.writeFileRaw(paperId, `${next}/main.pdf`, MINIMAL_PDF);
+  await store.writeText(paperId, `${next}/main.bbl`, '\\bibitem{Discarded} Wrong.');
+  await store.writeJson(paperId, `${next}/summary.json`, { ...summary, bblGenerated: false });
+  await store.writeJson(paperId, 'versions/v2/reviews/referee-round-1.json', { round: 1, manuscriptDigest: digest, issues: [] });
+  const final = await audit('v2', 1);
   assert.equal(final.auditVerdict, 'pass');
   const record = await store.readJson(paperId, final.roundPath);
   assert.deepEqual(record.citedKeys, ['X']);
@@ -104,6 +123,22 @@ test('citation audit and delivery share source and generated bibliography eviden
   assert.ok(ready.artifacts.zipEntries.includes('appendix.bbl'));
   assert.ok(!ready.artifacts.zipEntries.includes('main.bbl'));
   assert.ok(!ready.artifacts.zipEntries.includes('.hidden/notes.bib'));
+  assert.equal(ready.nextHint, undefined);
+  assert.equal(messages.length, 0);
+
+  // An external promotion without an Editor can hand over once at the next resume.
+  await papers.resume({ paperId });
+  assert.match(messages[0], /^Frozen version v2\.[\s\S]*Request one delivery-checkup reading for v2\./);
+  await papers.resume({ paperId });
+  assert.doesNotMatch(messages[1], /Request one|Stage 0/);
+  const manifest = await fs.readFile(ready.artifacts.manifestPath, 'utf8');
+  valid = false;
+  const recheck = await papers.deliver({ paperId });
+  assert.equal(recheck.ready, false);
+  assert.equal(recheck.frozen, true);
+  assert.equal(recheck.currentVersion, 'v2');
+  assert.equal(recheck.stamp, 'READY');
+  assert.equal(await fs.readFile(ready.artifacts.manifestPath, 'utf8'), manifest);
 });
 
 test('citation recheck uses its own verified source, not a referee snapshot or an intervening edit', async t => {
@@ -137,7 +172,7 @@ test('citation recheck uses its own verified source, not a referee snapshot or a
   await store.createPaper({ paperId, sources: [{ projectId: 'p1', label: 'p1', headlineFactIds: [hexId(1)] }] });
   papers.bindings.register({ ...editor, paperId, roleId: 'paper-editor', activeVersion: 'v1' });
   const dispatch = () => h.paper_dispatch({ role: 'citation', task: 'Check attribution', stage: 'audit' }, editor);
-  const submit = (overrides = {}) => h.paper_ledger_update({ stage: 'audit', auditVerdict: 'pass', entries: [], ...overrides }, citation);
+  const submit = (overrides = {}) => h.paper_ledger_update({ stage: 'audit', auditVerdict: 'pass', auditSummary: 'Checked attribution against the source.', entries: [], ...overrides }, citation);
   const write = suffix => store.writeText(paperId, main, claim + suffix);
   await write('Their theorem applies only to embedded surfaces.');
   onAudit = () => submit({ entries: [{ key: 'X', title: 'Bounds', status: 'verified' }] });
@@ -151,6 +186,7 @@ test('citation recheck uses its own verified source, not a referee snapshot or a
   const stale = await dispatch();
   assert.equal(stale.ok, true, JSON.stringify(stale));
   assert.equal(stale.citationAuditSummary.recorded, false);
+  assert.match(stale.finalText, /expected citation audit for v1 is unconfirmed/);
   assert.match(prompts.at(-1), /-Their theorem applies only to embedded surfaces\./);
   assert.match(prompts.at(-1), /\+Their theorem applies to all immersed surfaces\./);
   let syncError;
@@ -166,11 +202,11 @@ test('citation recheck uses its own verified source, not a referee snapshot or a
   onAudit = null;
   await write('Long change. '.repeat(5000));
   await dispatch();
-  assert.match(prompts.at(-1), /EVERY in-text/);
+  assert.match(prompts.at(-1), /Check every cited claim/);
   await store.writeJson(paperId, 'versions/v1/reviews/snapshot-citation.json', { 'main.tex': 'Unrelated version' });
   await write('Another claim.');
   await dispatch();
-  assert.match(prompts.at(-1), /EVERY in-text/);
+  assert.match(prompts.at(-1), /Check every cited claim/);
   assert.doesNotMatch(prompts.at(-1), /Unrelated version/);
 });
 
@@ -207,6 +243,7 @@ test('createPaperEditorSession creates home/public session and falls back cleanl
   assert.equal(session.toolSelection.compatibility, 'hana-1.6.31');
   assert.equal(attempts.length, 2);
   assert.ok(attempts[0].includes('task'));
+  assert.ok(attempts.every(names => !names.includes('read')));
   assert.ok(attempts[1].includes('wait_for_tasks'));
   assert.ok(!attempts[0].includes('web_search') && !attempts[0].includes('web_fetch'), 'paper-editor must use read-only Matlas, not general web search');
   assert.ok(attempts[0].includes('search_arxiv_theorems'));
@@ -270,7 +307,8 @@ test('full dual-pipeline lifecycle: Pipeline A (v1 READY) -> Pipeline B (v2 DRAF
             await h.paper_compile({}, ctx);
           }
         } else if (input.role === 'paper-citation') {
-          const isPreDraft = input.prompt.includes('Stage: pre_draft');
+          const { stage, round } = await paperService.bindings.resolve(ctx);
+          const isPreDraft = stage === 'pre_draft';
           if (isPreDraft) {
             await h.paper_ledger_update({
               stage: 'pre_draft',
@@ -289,7 +327,7 @@ test('full dual-pipeline lifecycle: Pipeline A (v1 READY) -> Pipeline B (v2 DRAF
           } else {
             await h.paper_ledger_update({
               stage: 'audit',
-              round: input.prompt.includes('Review Round: 2') ? 2 : 1,
+              round,
               auditVerdict: 'pass',
               auditSummary: 'All in-text citations match verified sources.',
               entries: [],
@@ -300,7 +338,9 @@ test('full dual-pipeline lifecycle: Pipeline A (v1 READY) -> Pipeline B (v2 DRAF
           assert.ok(!input.toolNames.includes('paper_source_graph'));
           assert.ok(!input.toolNames.includes('paper_source_memory'));
           assert.doesNotMatch(input.prompt, /NARRATIVE\.md/);
-          if (input.prompt.includes('Review Round: 1') && input.prompt.includes('pipeline: draft')) {
+          const { round, pipeline } = await paperService.bindings.resolve(ctx);
+          assert.match(input.prompt, new RegExp(`Blind mathematical review · round ${round}`));
+          if (round === 1 && pipeline === 'draft') {
             await h.paper_review_submit({
               round: 1,
               verdict: 'major-revision',
@@ -314,7 +354,7 @@ test('full dual-pipeline lifecycle: Pipeline A (v1 READY) -> Pipeline B (v2 DRAF
                 suggestion: 'Restore smoothness hypothesis.',
               }],
             }, ctx);
-          } else if (input.prompt.includes('Review Round: 2')) {
+          } else if (round === 2) {
             // Verify Round 2 cold-start contract injected open issues, Author Response, AND unified diff!
             assert.match(input.prompt, /REF-1/);
             assert.match(input.prompt, /Restored smoothness hypothesis in Section 2/);
@@ -332,14 +372,16 @@ test('full dual-pipeline lifecycle: Pipeline A (v1 READY) -> Pipeline B (v2 DRAF
           }
         } else if (input.role === 'paper-reader') {
           assert.ok(!input.toolNames.includes('paper_review_submit'));
-          const targetVer = input.prompt.includes('Active Version: v1') ? 'v1' : 'v2';
-          const isSkeleton = input.prompt.includes('Mode: skeleton-check');
-          const mode = isSkeleton ? 'skeleton-check' : (targetVer === 'v1' ? 'delivery-checkup' : 'post-revision-checkup');
+          const { activeVersion: targetVer, mode } = await paperService.bindings.resolve(ctx);
+          const isSkeleton = mode === 'skeleton-check';
           const diagPath = isSkeleton
             ? `versions/${targetVer}/reviews/diagnosis-skeleton-${targetVer}.json`
             : (targetVer === 'v1'
               ? `versions/${targetVer}/reviews/diagnosis-delivery-${targetVer}.json`
               : `versions/${targetVer}/reviews/diagnosis-revision-${targetVer}.json`);
+          assert.ok(input.prompt.includes(diagPath));
+          assert.ok(input.prompt.includes(`mode "${mode}"`));
+          if (mode === 'post-revision-checkup') assert.match(input.prompt, /Comparison base v1 · prior diagnosis versions\/v1\/reviews\/diagnosis-delivery-v1\.json/);
           await h.paper_file({
             action: 'write',
             path: diagPath,
@@ -380,12 +422,15 @@ test('full dual-pipeline lifecycle: Pipeline A (v1 READY) -> Pipeline B (v2 DRAF
       action: 'create',
       paperId: 'paper-geo-1',
       title: 'Sharp Geometric Bounds',
+      brief: '# Paper brief\nIntended audience — Geometers\n## Private\nPurpose — project-geo\nOther private material.',
       sources: [{ projectId: 'project-geo', label: 'Geo Study' }],
     }, { sessionPath: '/creator.jsonl' });
     assert.equal(created.paperId, 'paper-geo-1');
     assert.equal(created.closureSize, 2);
     assert.equal(created.currentVersion, null);
-    assert.equal(editorMessages.length, 1); // autoDraft kickoff sent
+    assert.equal(editorMessages.length, 1);
+    assert.match(editorMessages[0].text, /^Draft Sharp Geometric Bounds · paper-geo-1 · v1/);
+    assert.match(editorMessages[0].text, /Geo Study · project-geo · headline Facts/);
 
     const editorCtx = { sessionPath: created.editorSession.sessionPath };
     const h = paperService.toolHandlers;
@@ -413,16 +458,31 @@ test('full dual-pipeline lifecycle: Pipeline A (v1 READY) -> Pipeline B (v2 DRAF
       task: 'batch',
       parallelGroup: 'v1-sections',
       items: [
-        { role: 'writer', section: '01-intro', task: 'Draft Intro' },
-        { role: 'writer', section: '02-main', task: 'Draft Main' },
+        { role: 'writer', section: '01-intro', task: 'Draft Intro', files: ['main.tex', 'sections/01-intro.tex'] },
+        { role: 'writer', section: '02-main', task: 'Draft Main', files: ['sections/02-main.tex'] },
       ],
     }, editorCtx);
     assert.equal(writeBatch.ok, true);
     assert.equal(writeBatch.results.length, 2);
+    assert.match(writeBatch.results[0].finalText, /Changed files versions\/v1\/manuscript\/main.tex/);
+    const writers = dispatchedInputs.filter(i => i.role === 'paper-writer');
+    assert.ok(writers.every(i => i.prompt.includes('combined build') && !i.prompt.includes('Compile the edited manuscript')));
+    const collision = await h.paper_dispatch({ items: [
+      { role: 'writer', task: 'Check entry file', files: ['./main.tex'] },
+      { role: 'writer', task: 'Another edit', files: ['versions/v1/manuscript/main.tex'] },
+    ] }, editorCtx);
+    assert.equal(collision.results[0].ok, true);
+    assert.equal(collision.results[1].error.code, 'PAPER_DISPATCH_FILE_CONFLICT');
+    await assert.rejects(h.paper_dispatch({
+      role: 'reader', mode: 'skeleton-check', task: 'Follow OUTLINE.md and project-geo',
+    }, editorCtx), { code: 'PAPER_FILE_FORBIDDEN' });
 
     // Stage 1 Reader skeleton check writes diagnosis-skeleton-v1.json (must NOT be overwritten by delivery-checkup)
     const skelCheck = await h.paper_dispatch({ role: 'reader', mode: 'skeleton-check', version: 'v1', task: 'Stage 1 skeleton check' }, editorCtx);
     assert.equal(skelCheck.ok, true);
+    assert.match(skelCheck.finalText, /diagnosis-skeleton-v1\.json/);
+    assert.match(dispatchedInputs.at(-1).prompt, /Geometers/);
+    assert.doesNotMatch(dispatchedInputs.at(-1).prompt, /project-geo|private material/);
 
     const compiledV1 = await h.paper_compile({}, editorCtx);
     assert.equal(compiledV1.ok, true);
@@ -440,8 +500,19 @@ test('full dual-pipeline lifecycle: Pipeline A (v1 READY) -> Pipeline B (v2 DRAF
     assert.equal(qc1.results[0].reviewSummary.openMustFixCount, 1);
     assert.equal(qc1.results[1].citationAuditSummary.recorded, true);
     assert.equal(qc1.results[1].citationAuditSummary.verdict, 'pass');
+    const blind = dispatchedInputs.find(i => i.role === 'paper-referee');
+    assert.doesNotMatch(blind.prompt + blind.title, /project-geo|private material|NARRATIVE\.md/);
+    assert.ok(!blind.toolNames.includes('read'));
+    // A new session resumes only the remaining stages and rounds.
+    const meta = await paperService.store.readPaperMeta(created.paperId);
+    await paperService.store.writePaperMeta(created.paperId, { ...meta, editorSession: null });
+    const resumed = await paperService.resume({ paperId: created.paperId });
+    editorCtx.sessionPath = resumed.editorSession.sessionPath;
+    assert.match(editorMessages.at(-1).text, /Current stage — Stage 4/);
+    assert.match(editorMessages.at(-1).text, /citation 1, referee 1/);
+    assert.doesNotMatch(editorMessages.at(-1).text, /Stage 0|^Draft/);
 
-    assert.match(dispatchedInputs.find(i => i.prompt.includes('Audit in-text citations')).prompt, /EVERY in-text/);
+    assert.match(dispatchedInputs.find(i => i.prompt.includes('Audit in-text citations')).prompt, /Check every cited claim/);
     const audited = await paperService.store.computeManuscriptDigest(created.paperId, 'v1');
     // The theorem's hypothesis changes in a second input file. A file break alone
     // cannot establish that the source cited in the intro still supports the claim.
@@ -461,11 +532,11 @@ test('full dual-pipeline lifecycle: Pipeline A (v1 READY) -> Pipeline B (v2 DRAF
     assert.equal(audit2.citationAuditSummary.recorded, true);
     assert.equal(audit2.citationAuditSummary.verdict, 'pass');
     const local = dispatchedInputs.at(-1).prompt;
-    assert.match(local, /Local citation recheck/);
+    assert.match(local, /Changes relative to the checked text/);
     assert.match(local, /\+\+\+ b\/sections\/02-main.tex/);
     assert.match(local, /-Theorem: X holds \(hypothesis omitted\)/);
     assert.match(local, /\+Theorem: X holds under smoothness hypothesis/);
-    assert.doesNotMatch(local, /EVERY in-text|\+\+\+ b\/sections\/01-intro.tex/);
+    assert.doesNotMatch(local, /Check every cited claim|\+\+\+ b\/sections\/01-intro.tex/);
 
     // Both entry points must enforce the same marker gate, even after a successful compile.
     async function checkDraftMarkers(version) {
@@ -494,7 +565,10 @@ test('full dual-pipeline lifecycle: Pipeline A (v1 READY) -> Pipeline B (v2 DRAF
     assert.equal(deliveredV1.currentVersion, 'v1');
     assert.equal(deliveredV1.artifacts.includesBbl, true);
     assert.equal(deliveredV1.artifacts.staged.length, 3);
-    assert.match(deliveredV1.nextHint, /diagnosis-delivery-v1\.json/);
+    assert.match(deliveredV1.nextHint, /Request one delivery-checkup reading for v1/);
+    const recheckV1 = await h.paper_deliver({}, editorCtx);
+    assert.equal(recheckV1.promoted, false);
+    assert.equal(recheckV1.nextHint, undefined);
 
     // Non-blocking post-delivery Reader checkup writes diagnosis-delivery-v1.json onto frozen v1 (coexists with diagnosis-skeleton-v1.json)
     const readerCheckupV1 = await h.paper_dispatch({ role: 'reader', mode: 'delivery-checkup', version: 'v1', task: 'Post-delivery cold-read checkup on v1' }, editorCtx);
@@ -518,6 +592,8 @@ test('full dual-pipeline lifecycle: Pipeline A (v1 READY) -> Pipeline B (v2 DRAF
     assert.equal(polished.baseVersion, 'v1');
     assert.equal(polished.currentVersion, 'v1');
     assert.equal(polished.priorDiagnosisFile, 'versions/v1/reviews/diagnosis-delivery-v1.json');
+    assert.match(editorMessages.at(-1).text, /Frozen base v1 · working version v2/);
+    assert.doesNotMatch(editorMessages.at(-1).text, /Stage 0|diagnosis-skeleton/);
 
     // Writer guided refactor (edited citing paragraph in 01-intro.tex, so v2 needs fresh Referee + Citation audit)
     const writerPolishRes = await h.paper_dispatch({ role: 'writer', task: 'Polish refactor' }, editorCtx);
@@ -530,6 +606,18 @@ test('full dual-pipeline lifecycle: Pipeline A (v1 READY) -> Pipeline B (v2 DRAF
     assert.equal(draftV2.ready, false);
     assert.equal(draftV2.stamp, 'DRAFT-v2');
     assert.equal(draftV2.currentVersion, 'v1');
+    const reopened = await paperService.polish({ paperId: created.paperId, theme: 'prose' });
+    assert.equal(reopened.version, 'v2');
+    assert.equal(reopened.revisionScope, 'math');
+    const revisionMeta = await paperService.store.readPaperMeta(created.paperId);
+    await paperService.store.writePaperMeta(created.paperId, { ...revisionMeta, editorSession: null });
+    const resumedRevision = await paperService.resume({ paperId: created.paperId });
+    editorCtx.sessionPath = resumedRevision.editorSession.sessionPath;
+    const handoff = editorMessages.at(-1).text;
+    assert.match(handoff, /^Resume Sharp Geometric Bounds · paper-geo-1 · v2 · polish/);
+    assert.match(handoff, /Adopt RD-1: add clear intro roadmap/);
+    assert.match(handoff, /prior reading diagnosis versions\/v1\/reviews\/diagnosis-delivery-v1\.json/i);
+    assert.doesNotMatch(handoff, /Stage 0|Guided revision of|\{\{version\}\}/);
 
     const mislabeled = await h.paper_deliver({ version: 'v2', revisionScope: 'prose_only' }, editorCtx);
     assert.equal(mislabeled.ready, false);
@@ -539,7 +627,7 @@ test('full dual-pipeline lifecycle: Pipeline A (v1 READY) -> Pipeline B (v2 DRAF
     await h.paper_dispatch({ role: 'referee', round: 1, task: 'Cold-start blind referee v2' }, editorCtx);
     await h.paper_dispatch({ role: 'citation', stage: 'audit', round: 1, task: 'Audit v2 citations' }, editorCtx);
 
-    assert.match(dispatchedInputs.at(-1).prompt, /Local citation recheck/);
+    assert.match(dispatchedInputs.at(-1).prompt, /Changes relative to the checked text/);
     assert.match(dispatchedInputs.at(-1).prompt, /\+Clear roadmap and intro citing/);
     await checkDraftMarkers('v2');
     const readyV2 = await h.paper_deliver({ version: 'v2' }, editorCtx);
@@ -625,7 +713,7 @@ test('Stage 5 prose_only polish plan does not auto-waive referee when revisionSc
             entries: [],
           }, ctx);
         } else if (input.role === 'paper-referee') {
-          if (input.prompt.includes('Active Version: v3')) refereeDispatchesV3 += 1;
+          if ((await paperService.bindings.resolve(ctx)).activeVersion === 'v3') refereeDispatchesV3 += 1;
           await h.paper_review_submit({
             round: 1,
             verdict: 'accept',
@@ -805,7 +893,9 @@ test('Stage 5 citation_only polish returns baseVersionDiff after citation update
         const ctx = { sessionPath };
         const h = paperService.toolHandlers;
         if (input.role === 'paper-citation') {
-          if (input.prompt.includes('Stage: revision')) {
+          if ((await paperService.bindings.resolve(ctx)).stage === 'revision') {
+            assert.match(input.prompt, /Check the requested additional sources/);
+            assert.doesNotMatch(input.prompt, /Audit citation use in round/);
             await h.paper_ledger_update({
               stage: 'revision',
               entries: [{
@@ -914,8 +1004,14 @@ test('Stage 5 citation_only polish returns baseVersionDiff after citation update
     assert.equal(polished.version, 'v2');
 
     // Citation revision updates refs.bib -> Editor sees baseVersionDiff BEFORE compiling or delivering!
+    await assert.rejects(h.paper_dispatch({
+      role: 'citation', stage: 'revision', round: 1, task: 'Update FS2016 BibTeX',
+    }, editorCtx), { code: 'PAPER_DISPATCH_INVALID_INPUT' });
     const revRes = await h.paper_dispatch({ role: 'citation', stage: 'revision', task: 'Update FS2016 BibTeX' }, editorCtx);
     assert.equal(revRes.ok, true);
+    assert.match(revRes.finalText, /revision ledger update confirmed for v2/);
+    assert.equal(revRes.round, undefined);
+    assert.equal(revRes.citationAuditSummary, undefined);
     assert.equal(revRes.baseVersionDiff?.baseVersion, 'v1');
     assert.equal(revRes.baseVersionDiff?.version, 'v2');
     assert.deepEqual(revRes.baseVersionDiff?.changedFiles, ['refs.bib']);
@@ -942,7 +1038,7 @@ test('Stage 5 citation_only polish returns baseVersionDiff after citation update
   }
 });
 
-test('pivot factIds guard (>=10 closure), review budget cap, and Phase 1 [GAP] circuit breaker + restart recovery', async () => {
+test('pivot factIds guard (>=10 closure), review budget cap, source gap investigation and restart recovery', async () => {
   const dataDir = await fs.mkdtemp(path.join(os.tmpdir(), 'hana-paper-guards-'));
   await fs.mkdir(path.join(dataDir, 'context/projects/project-big/main'), { recursive: true });
   await fs.mkdir(path.join(dataDir, 'research/main-controls'), { recursive: true });
@@ -972,7 +1068,7 @@ test('pivot factIds guard (>=10 closure), review budget cap, and Phase 1 [GAP] c
         await input.onBound({ sessionId: 'sub-x', sessionPath });
         const ctx = { sessionPath };
         if (input.role === 'paper-referee') {
-          const round = input.prompt.includes('Review Round: 2') ? 2 : 1;
+          const { round } = await service.bindings.resolve(ctx);
           await service.toolHandlers.paper_review_submit({
             round,
             verdict: 'reject',
@@ -1043,10 +1139,11 @@ test('pivot factIds guard (>=10 closure), review budget cap, and Phase 1 [GAP] c
     }, editorCtx);
     assert.equal(okWrite.ok, true);
 
-    // 2. Confirmed source [GAP] triggers Phase 1 circuit breaker
+    // 2. A referee's suspicion calls for source inspection by the Editor.
     const ref1 = await service.toolHandlers.paper_dispatch({ role: 'referee', round: 1, task: 'Referee R1' }, editorCtx);
-    assert.equal(ref1.circuitBreaker.triggered, true);
-    assert.equal(ref1.circuitBreaker.reason, 'CONFIRMED_SOURCE_GRAPH_GAP');
+    assert.deepEqual(ref1.reviewSummary.sourceGraphGapIds, ['REF-1']);
+    assert.match(ref1.finalText, /Possible underlying proof gap at REF-1/);
+    assert.equal(ref1.circuitBreaker, undefined);
 
     // 3. Round budget cap: Round 2 allowed, Round 3 blocked with PAPER_REVIEW_BUDGET_EXHAUSTED
     await service.toolHandlers.paper_dispatch({ role: 'referee', round: 2, task: 'Referee R2' }, editorCtx);
@@ -1366,7 +1463,7 @@ test('real-host SDK contract: auto-upgrades standard role tool_call_mode to full
     assert.match(updatedTitles[0].title, /Real Host Test Paper/);
     assert.equal(updatedTitles[0].thinkingLevel, 'high');
     assert.equal(sentPayloads.length, 1);
-    assert.match(sentPayloads[0].text, /Stage 0 -> Stage 4/);
+    assert.match(sentPayloads[0].text, /Stage 0\. Read the brief[\s\S]*Stage 4\. Obtain an independent/);
 
     // 2. Invoke internal paper_source_graph and paper_file using Hana Host's single-argument shape ({ ...input, context })
     const edSessionPath = createRes.details.editorSession.sessionPath;
@@ -1581,7 +1678,7 @@ test('paper_dispatch runs non-blocking via Host sdk.tasks, settles on completion
     assert.equal(batch.status, 'running');
     assert.equal(batch.parallel, true);
     assert.equal(batch.taskIds.length, 2);
-    assert.match(batch.hint, /NEVER pass terminal parameters like "match"/);
+    assert.deepEqual(batch.taskIds, batch.runs.map(run => run.taskId));
     assert.equal(inFlight.size, 2);
 
     const run1 = batch.runs[0];
@@ -1601,12 +1698,12 @@ test('paper_dispatch runs non-blocking via Host sdk.tasks, settles on completion
       await new Promise(r => setTimeout(r, 10));
     }
     assert.equal(tasks.get(run1.taskId).status, 'completed');
-    assert.equal(tasks.get(run1.taskId).result.finalText, 'Section 1 written.');
+    assert.match(tasks.get(run1.taskId).result.finalText, /Writer returned work for v1.*Section 1 written\./);
 
     const res1 = await paperService.toolHandlers.paper_dispatch({ action: 'result', runId: run1.runId }, edCtx);
     assert.equal(res1.ok, true);
     assert.equal(res1.status, 'completed');
-    assert.equal(res1.finalText, 'Section 1 written.');
+    assert.equal(res1.finalText, tasks.get(run1.taskId).result.finalText);
 
     // 4. Stop run2 cleanly -> aborts handle and cancels Host task
     const stop2 = await paperService.toolHandlers.paper_dispatch({ action: 'stop', runId: run2.runId }, edCtx);

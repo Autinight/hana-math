@@ -219,7 +219,16 @@ test('paper internal tools enforce strict role isolation, non-canonical memory t
     const section = 'versions/v1/manuscript/section.tex';
     await handlers.paper_file({ action: 'write', path: section, content: 'Section' }, ctxWriter);
     assert.ok(receipt.files.has(section));
-    assert.deepEqual(ledRes.missingFromLedgerKeys, []);
+    assert.equal(ledRes.missingFromLedgerKeys, undefined);
+    const { citationDigest } = await paperStore.computeManuscriptDigest('paper-1e', 'v1', { includeCitationSources: true });
+    bindings.register({ ...ctxCitation, paperId: 'paper-1e', roleId: 'paper-citation', activeVersion: 'v1',
+      stage: 'audit', round: 1, runId: 'cite-2', recheckDigest: citationDigest, receipt });
+    const submit = () => handlers.paper_ledger_update({ stage: 'audit', auditVerdict: 'pass',
+      auditSummary: 'Checked RefA against the cited theorem.' }, ctxCitation);
+    const audit = await submit();
+    assert.deepEqual(audit.missingFromLedgerKeys, []);
+    assert.equal(receipt.ledger.audit.runId, 'cite-2');
+    await assert.rejects(submit(), { code: 'PAPER_LEDGER_INVALID_INPUT' });
     // Reader can write diagnosis-*.json even on a frozen READY version (post-delivery checkup)
     const { digest } = await paperStore.computeManuscriptDigest('paper-1e', 'v1');
     await paperStore.promoteVersion('paper-1e', 'v1', { manuscriptDigest: digest });

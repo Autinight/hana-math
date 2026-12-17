@@ -2,6 +2,8 @@
 // Strictly read-only: never mutates source projects, Fact Graph, Global Memory, or Goal records.
 // Truth tiering: Fact Graph is canonical math authority; Global Memory is explicitly tagged
 // authority: "non-canonical-memory" so no consumer mistakes findings/obstacles for proved theorems.
+import templates from '../messages.generated.mjs';
+import { message, substitute } from '../messages.mjs';
 import { createContextStore, contextId } from '../context-service.mjs';
 import { createProjectCoreAccess, PROJECT_CORE_STATE_PERSISTED } from '../project-core-access.mjs';
 import { normalizeProjectLineage } from '../data-compat.mjs';
@@ -42,41 +44,34 @@ function check(ok, code, message) {
 }
 
 /** Format a RESEARCH_NARRATIVE.md handoff document written at source project completion. */
-export function formatResearchNarrative({ projectId, goalId = null, completedAt = Date.now(), factIds = [], narrative = '', problemSummary = '', factStatements = {} } = {}) {
+export function formatResearchNarrative({ projectId, goalId = null, completedAt, factIds = [], narrative = '', problemSummary = '', factStatements = {} } = {}) {
   check(typeof projectId === 'string' && projectId.length > 0, 'PAPER_QUERY_INVALID_INPUT', 'projectId is required');
   const ids = Array.isArray(factIds) ? factIds.filter(id => typeof id === 'string' && FACT_ID_RE.test(id)) : [];
-  const iso = Number.isSafeInteger(completedAt) ? new Date(completedAt).toISOString() : new Date().toISOString();
-  const lines = [
-    `# Research Narrative: ${projectId}`,
-    '',
-    `- **Project**: \`${projectId}\``,
-    ...(goalId ? [`- **Goal**: \`${goalId}\``] : []),
-    `- **Completed At**: ${iso}`,
-    `- **Headline Facts**: ${ids.length ? ids.map(id => `\`${id}\``).join(', ') : '(none recorded)'}`,
-    '',
-  ];
-  const trimmed = typeof narrative === 'string' ? narrative.trim() : '';
-  if (trimmed) {
-    lines.push('## Main Handoff Narrative', '', narrative, '');
+  let head = templates.P9[5];
+  if (!goalId) head = head.replace(' · Goal {{goalId}}', '');
+  if (!Number.isSafeInteger(completedAt)) head = head.replace(' · completed {{completedAt}}', '');
+  if (!ids.length) head = head.split('\nHeadline Facts')[0];
+  const blocks = [substitute(head, {
+    projectId, goalId, factIds: ids.join(', '),
+    completedAt: Number.isSafeInteger(completedAt) ? new Date(completedAt).toISOString() : null,
+  }, 'P9')];
+  if (typeof narrative === 'string' && narrative.trim()) {
+    blocks.push(message('P9', { narrative }, 6));
   } else {
-    lines.push('## Overview (Auto-synthesized at Completion)', '');
-    if (typeof problemSummary === 'string' && problemSummary.trim()) {
-      const excerpt = problemSummary.trim().slice(0, 1600);
-      lines.push('### Problem Context', '', excerpt, '');
-    }
+    const [summary, question, conclusions] = templates.P9[7].split('\n\n');
+    blocks.push(summary);
+    if (problemSummary?.trim()) blocks.push(substitute(question, { problem: problemSummary }, 'P9'));
     if (ids.length) {
-      lines.push('### Completed Headline Results', '');
-      for (const id of ids) {
-        const stmt = typeof factStatements[id] === 'string' && factStatements[id].trim()
-          ? factStatements[id].trim()
-          : '(statement unavailable, see canonical fact in Fact Graph)';
-        lines.push(`- \`${id}\`: ${stmt}`);
-      }
-      lines.push('');
+      const [heading, ...row] = conclusions.split('\n');
+      const statements = ids.map(factId => substitute(row.join('\n'), {
+        factId,
+        completeStatement: factStatements[factId]?.trim()
+          ? factStatements[factId] : 'The registered statement was unavailable when this summary was prepared.',
+      }, 'P9'));
+      blocks.push(heading + '\n' + statements.join('\n\n'));
     }
-    lines.push('_No custom Main narrative was provided at `complete`; this handoff summary was generated automatically from completion metadata._', '');
   }
-  return `${lines.join('\n').trimEnd()}\n`;
+  return blocks.join('\n\n') + '\n';
 }
 
 /** Validate an optional narrative string passed to math_goal_main complete. */

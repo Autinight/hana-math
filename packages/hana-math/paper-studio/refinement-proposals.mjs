@@ -49,7 +49,7 @@ function check(ok, code, message, details = null) {
   if (!ok) throw fail(code, message, details);
 }
 
-function cleanText(value, maxBytes, { required = false } = {}) {
+function cleanText(value, maxBytes, { required = false, preserve = false } = {}) {
   if (value === undefined || value === null || value === '') {
     if (required) throw fail('PAPER_PROPOSAL_INVALID', 'Required text field is missing');
     return '';
@@ -60,8 +60,9 @@ function cleanText(value, maxBytes, { required = false } = {}) {
     if (required) throw fail('PAPER_PROPOSAL_INVALID', 'Required text field cannot be blank');
     return '';
   }
-  check(Buffer.byteLength(trimmed, 'utf8') <= maxBytes, 'PAPER_PROPOSAL_INVALID', `Text exceeds ${maxBytes} bytes`);
-  return trimmed;
+  const text = preserve ? value : trimmed;
+  check(Buffer.byteLength(text, 'utf8') <= maxBytes, 'PAPER_PROPOSAL_INVALID', `Text exceeds ${maxBytes} bytes`);
+  return text;
 }
 
 function cleanFactIdList(raw, fieldName, { required = false } = {}) {
@@ -134,7 +135,7 @@ export function createRefinementProposalRecord(raw, { paperMeta, activeVersion, 
 
   const targetFactIds = cleanFactIdList(raw.targetFactIds, 'targetFactIds', { required: true });
   const motivation = cleanText(raw.motivation, 8192, { required: true });
-  const candidateArgument = cleanText(raw.candidateArgument, 32768, { required: true });
+  const candidateArgument = cleanText(raw.candidateArgument, 32768, { required: true, preserve: true });
 
   const affectedSections = [];
   if (raw.affectedSections !== undefined && raw.affectedSections !== null) {

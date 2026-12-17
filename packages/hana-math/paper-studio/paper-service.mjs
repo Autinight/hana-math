@@ -1,7 +1,7 @@
 // Paper Studio core service: orchestrates external math_paper actions
 // (create / polish / list / status / deliver / archive), dual publishing pipelines
 // (Pipeline A Drafting -> v1 READY, Pipeline B Polishing -> v2+ READY),
-// single-action READY/DRAFT delivery, and Phase 1 [GAP] circuit-breaker recovery.
+// and shared delivery checks for Editor and external requests.
 import * as fs from 'node:fs/promises';
 import path from 'node:path';
 import { createProjectReadQuery } from './project-read-query.mjs';
@@ -15,6 +15,7 @@ import {
   loadVersionDiagnoses,
   classifyVersionDiagnoses,
   readDeliveryCitations,
+  readManuscriptTexFiles,
 } from './paper-tools.mjs';
 import {
   REVISION_SCOPES,
@@ -23,7 +24,11 @@ import {
   renderDeliveryManifest,
 } from './paper-review-schema.mjs';
 import { createPaperEditorSession, sendToPaperEditor, ensurePaperRoleFullToolMode } from './paper-editor-session.mjs';
-import { createPaperDispatch, computeVersionManuscriptDiff } from './paper-dispatch.mjs';
+import {
+  createPaperDispatch, computeVersionManuscriptDiff, draftSetup, openRevision, priorDiagnosis, readingDiagnosis, reviewLimits,
+} from './paper-dispatch.mjs';
+import { checkupMode, draftPrompt, frozenPrompt, resumePrompt, revisionPrompt } from './paper-messages.mjs';
+import { line } from '../messages.mjs';
 import { PAPER_ROLE_IDS } from './paper-roles.mjs';
 import {
   createRefinementProposalRecord,
@@ -44,65 +49,6 @@ function fail(code, message, extra = {}) {
 
 function check(ok, code, message, extra) {
   if (!ok) throw fail(code, message, extra);
-}
-
-function buildDraftKickoffPrompt({ meta, skeleton }) {
-  const lines = [
-    `# Paper Studio 2.0 — V1 Drafting Kickoff (Stage 0 -> Stage 4)`,
-    '',
-    `You have been assigned to draft **${meta.title}** (\`${meta.paperId}\`, version \`v1\`).`,
-    '',
-    '## Mounted Source Summary',
-    `- Sources: ${meta.sources.map(s => `${s.label} (\`${s.projectId}\`, headlines: ${s.headlineFactIds.join(', ')})`).join('; ')}`,
-    `- Total closure facts: ${skeleton.totalFacts}${skeleton.requiresExplicitPivotSelection ? ' (>= 10: you MUST pass explicit pivot `factIds` when dispatching `paper-writer`)' : ''}`,
-    '',
-    '## Seeded Workspace Files (already created)',
-    '- `BRIEF.md`, `NARRATIVE.md`, `NOTATION.md`, `STYLE_GUIDE.md`, `REFERENCE_LEDGER.json`, `versions/v1/manuscript/{macros.tex,refs.bib}`',
-    '',
-    '## Execute Stage 0 -> Stage 4 End-to-End',
-    '- **Note on `paper_dispatch` (CRITICAL)**: Dispatches run asynchronously in the background and return immediately with `runId` and Host `taskId`(s). Completion results are delivered automatically on the next turn—simply end your turn to receive them. **NEVER pass terminal parameters like `match` to the native `task` tool, and do NOT poll `task(wait)` in a loop.** Use `paper_dispatch({ action: "status" | "result", runId })` if you need to check progress on demand.',
-    '- **Role Write Boundaries**: You own planning/control docs (`OUTLINE.md`, `BRIEF.md`, `NOTATION.md`, `STYLE_GUIDE.md`); NEVER edit `versions/vN/manuscript/*.tex` or `refs.bib` directly (dispatch `paper-writer` for `.tex` edits and `paper-citation` via `paper_ledger_update` for bibliography/ledger updates).',
-    '- **Stage 0 (Directed Setup & Literature Pooling — REQUIRED BEFORE STAGE 1)**: Inspect `NARRATIVE.md`, `NOTATION.md`, `BRIEF.md`, `STYLE_GUIDE.md`, `paper_source_graph({ action: "skeleton" })`, and query `paper_source_memory` on demand (and read-only `search_arxiv_theorems` for classical statements/notation). First write the logical proof order and directed search list into `OUTLINE.md`. Then dispatch `paper-citation` (`stage: "pre_draft"`) to verify literature via Matlas + web and populate `REFERENCE_LEDGER.json` (with `role`, `motivation`, `verifiedNote`) and `refs.bib`. Wait for Stage 0 `paper-citation` to finish BEFORE dispatching `paper-writer` (enforced mechanically).',
-    '- **Stage 1 (Statements-Only Skeleton)**: Dispatch `paper-writer` to write the 2–4 page statements-only skeleton in place in `versions/v1/manuscript/sections/*.tex` (definitions, exact `Theorem`/`Proposition`/`Lemma`/`Corollary` statements, 1–2 sentence transitions, `% PROOF_TODO` placeholders, NO `\\begin{proof}` yet) plus the two-tier `NOTATION.md`, and verify `paper_compile`. Then run two checks in parallel: (a) your own source check (headline targets not weakened, no `[GAP]`); (b) `paper-reader` cold read (`mode: "skeleton-check"`, writes `versions/v1/reviews/diagnosis-skeleton-v1.json`) for skimmability, notation load, and separation of conceptual spine vs calculations. Halt on confirmed `[GAP]`; allow at most 1 skeleton revision round (via `paper-writer`), then lock interfaces.',
-    '- **Stage 2 (Fill Body Proofs)**: Dispatch `paper-writer` to replace `% PROOF_TODO` in place with complete `\\begin{proof}` blocks and compile cleanly (dispatch strongly coupled main-spine sections sequentially by dependency; decoupled appendices/branches may run in parallel). Coordinate any writer-reported `SKELETON_ADJUSTMENT` cleanly.',
-    '- **Stage 3 (Post-Body Overview)**: Only after Sections 2–N compile cleanly and labels stabilize, dispatch a single `paper-writer` to write `sections/introduction.tex`, the `Abstract` in `main.tex`, and substantive `Remark`s (skip filler Conclusions) using the finalized body + motivated `REFERENCE_LEDGER.json`, then compile the full manuscript with 0 errors and 0 undefined refs/cites.',
-    '- **Stage 4 (Final Gate + Delivery + Non-Blocking Reader Checkup)**:',
-    '  1. Dispatch `paper-referee` (blind mathematical review — sole mathematical arbiter) and `paper-citation` (`stage: "audit"`, `round: 1`, which verifies every in-text `\\cite` claim and records `citation-round-1.json`) in parallel, and perform your 2-item source check (headline theorems not weakened; source numerical/polynomial coefficients not miscopied). Fix concrete `must-fix` issues via `paper-writer` (`.tex`) and/or `paper-citation` (`refs.bib` / ledger), then re-verify incrementally by changed scope (max 2 rounds). Pure `refs.bib` edits never invalidate a passing Blind Referee; if only non-mathematical citation/background wording changed after Referee `accept` (and fresh `paper_compile` + `paper-citation` `stage: "audit"` passed), call `paper_deliver({ confirmMicroEdit: true, staleDiffSummary: "..." })` instead of rerunning Referee.',
-    '  2. Call `paper_deliver` to freeze `v1 READY` (or `DRAFT-v1` on hard blocker/budget cap) and deliver `main.pdf` + `arxiv-source.zip` + `DELIVERY_MANIFEST.md`.',
-    '  3. Immediately after `v1 READY` is stamped (non-blocking), dispatch `paper-reader` once (`mode: "delivery-checkup"`) to write `versions/v1/reviews/diagnosis-delivery-v1.json` (preserving `diagnosis-skeleton-v1.json`, reporting concrete dissatisfaction items + `untouchedSections`). Present the delivered `v1 READY` artifacts together with the Reader dissatisfaction list so the user can decide whether to launch a guided `v2`.',
-    '',
-    '**Hard Circuit Breakers (pause & deliver DRAFT-v1 only for these)**:',
-    '- Confirmed mathematical `[GAP]` that cannot be closed from the source project — never fabricate proofs; report clearly so the user can close the gap in the source project and resume here.',
-    '- Unresolved `must-fix` remaining after exhausting the 2-round budget.',
-  ];
-  return lines.join('\n');
-}
-
-function buildPolishKickoffPrompt({ meta, baseVersion, newVersion, theme, revisionScope, instructions, priorDiagnosisFile }) {
-  const lines = [
-    `# Paper Studio 2.0 — Stage 5 Guided Revision (${baseVersion} -> ${newVersion})`,
-    '',
-    `You are revising **${meta.title}** (\`${meta.paperId}\`) under user guidance.`,
-    `- **Frozen Baseline (\`currentVersion\`)**: \`${baseVersion}\` (immutable READY snapshot — never damaged even if \`${newVersion}\` ends as DRAFT)`,
-    `- **Active Target Version**: \`${newVersion}\` (cloned from \`${baseVersion}/manuscript/\`)`,
-    `- **Theme**: \`${theme}\``,
-    `- **Initial Revision Scope**: \`${revisionScope || 'math'}\` (planned scope only; inspect \`baseVersionDiff\` against \`${baseVersion}\` before delivery and set \`revisionScope\` honestly at \`paper_deliver\` — omitting it defaults to \`math\`)`,
-    ...(priorDiagnosisFile ? [`- **Prior Reader Checkup**: \`${priorDiagnosisFile}\` (consult if user referenced Reader items)`] : []),
-    ...(instructions ? [`- **User Guidance**: ${instructions}`] : []),
-    '',
-    '## Execute Stage 5 End-to-End',
-    '1. Select the lightest sufficient edit path based on the user guidance:',
-    '   - If new references are requested, dispatch `paper-citation` (`stage: "revision"`) first to verify via Matlas/web and update `REFERENCE_LEDGER.json` + `refs.bib`.',
-    '   - For targeted edits or single-section rewrites, issue a precise edit brief to `paper-writer` (`patch` for localized fixes, full-file `write` for rewrites) and run `paper_compile`.',
-    '   - For major structural refactoring or incorporating newly proved source-project theorems, re-run Stage 1 (update statements-only skeleton) -> Stage 2 (fill proofs) -> Stage 3 (sync Introduction/Abstract/Remarks) on the affected sections.',
-    '2. **Diff-Driven Re-Verification Gate** (max 1 repair round):',
-    '   - `prose_only`: recompile and verify semantics. If citation context changed, dispatch `paper-citation` (`stage: "audit"`) to check the affected claims.',
-    '   - `citation_only` (citations/bibliography/literature context only): `paper_compile` + `paper-citation` audit.',
-    '   - `math` (any formula, statement, lemma factoring, or proof edit): `paper_compile` + `paper-referee` blind review + your 2-item source check (headlines not weakened & source coefficients not miscopied) (+ `paper-citation` if citations changed).',
-    `3. Call \`paper_deliver({ version: "${newVersion}", revisionScope })\` to promote \`currentVersion = ${newVersion}\` if gates pass (otherwise preserve \`DRAFT-${newVersion}\` while \`currentVersion\` stays safely at \`${baseVersion}\`).`,
-    `4. Immediately after \`${newVersion} READY\` is stamped (non-blocking), dispatch \`paper-reader\` (\`mode: "post-revision-checkup"\`) to write \`versions/${newVersion}/reviews/diagnosis-revision-${newVersion}.json\` confirming resolved/remaining items and present the result to the user.`,
-  ];
-  return lines.join('\n');
 }
 
 export function createPaperService(sdk, {
@@ -173,13 +119,65 @@ export function createPaperService(sdk, {
       paperStore: store,
       bindings,
       resolveRoleSelection,
-      getClosureSize: async paperId => {
-        const meta = await store.readPaperMeta(paperId);
-        return Number.isSafeInteger(meta.closureSize) ? meta.closureSize : 0;
-      },
+      sourceReader: reader,
       ...(dispatchTimeoutMs ? { timeoutMs: dispatchTimeoutMs } : {}),
     })
     : null;
+
+  const outstanding = (paperId, version) => dispatchService?.outstanding(paperId, version) ?? [];
+
+  async function draftStage(paperId, status) {
+    const setup = await draftSetup(store, paperId);
+    if (!setup.outline || !setup.citation) return 0;
+    const files = await readManuscriptTexFiles(store, paperId, status.version);
+    if (!files.some(file => file.path === 'main.tex') || !files.some(file => file.path.startsWith('sections/'))) return 1;
+    if (files.some(file => /%\s*PROOF_TODO\b/.test(file.text))) {
+      return await readingDiagnosis(store, paperId, status, 'skeleton-check') ? 2 : 1;
+    }
+    return files.some(file => file.path === 'sections/introduction.tex') ? 4 : 3;
+  }
+
+  async function handoff(meta, status, instructions) {
+    const { paperId } = meta;
+    const { pipeline, version, baseVersion } = status;
+    const limits = reviewLimits(pipeline);
+    const [mounts, plan, previous, records] = await Promise.all([
+      reader.verifyHeadlineFacts(meta.sources),
+      baseVersion ? store.readPolishPlan(paperId, version) : null,
+      priorDiagnosis(store, paperId, baseVersion),
+      Promise.all(Object.keys(limits).map(role => loadVersionReviews(store, paperId, version, role))),
+    ]);
+    const pending = outstanding(paperId, version);
+    const remainingRounds = Object.entries(limits).map(([role, limit], index) => {
+      const assigned = pending.filter(r => r.shortRole === role).map(r => r.round || 0);
+      const used = Math.max(records[index].at(-1)?.round || 0, ...assigned);
+      return `${role} ${Math.max(0, limit - used)}`;
+    }).join(', ');
+    const reviewing = records.some(rows => rows.length) || pending.some(r => r.round);
+    const stage = baseVersion ? (reviewing ? 'revision checks' : 'guided revision')
+      : reviewing ? 4 : await draftStage(paperId, status);
+    return resumePrompt({
+      meta, status, instructions, mounts, remainingRounds, stage,
+      plan: plan && { ...plan, priorDiagnosisFile: previous?.file },
+      outstanding: pending.map(run =>
+        [run.runId, run.shortRole, run.section, run.mode, run.stage, run.round].filter(Boolean).join(' · ')),
+    });
+  }
+
+  function checkupRequest(paperId, status, diagnosis) {
+    const { version } = status;
+    const mode = checkupMode(status);
+    return diagnosis || outstanding(paperId, version).some(run => run.mode === mode)
+      ? null : line('paperCheckup', { version, checkupMode: mode });
+  }
+
+  async function clearPendingReading(paperId, version) {
+    const meta = await store.readPaperMeta(paperId);
+    if (meta.pendingReading === version) {
+      delete meta.pendingReading;
+      await store.writePaperMeta(paperId, meta);
+    }
+  }
 
   /** Stage a file via Host sdk.resources.stage when available (best-effort receipt). */
   async function stageOptionalAttachment(filePath, name, mime) {
@@ -204,7 +202,7 @@ export function createPaperService(sdk, {
     confirmMicroEdit = false,
     staleDiffSummary = null,
     revisionScope = undefined,
-  } = {}) {
+  } = {}, fromEditor = false) {
     const pid = validatePaperId(paperId);
     const meta = await store.readPaperMeta(pid);
     const ver = version ? validateVersion(version) : (meta.currentVersion || meta.latestVersion || 'v1');
@@ -221,20 +219,20 @@ export function createPaperService(sdk, {
 
     const digestInfo = await store.computeManuscriptDigest(pid, ver);
     const { texScan, compileSummary, bblBytes } = await readDeliveryCitations(store, pid, ver, digestInfo);
-    const headlineCheck = await reader.verifyHeadlineFacts(meta.sources);
-    const ledger = await store.readJson(pid, 'REFERENCE_LEDGER.json').catch(() => ({ schemaVersion: 1, entries: [] }));
-    const citationReviews = await loadVersionReviews(store, pid, ver, 'citation');
-    const refereeReviews = await loadVersionReviews(store, pid, ver, 'referee');
-    const diagnoses = await loadVersionDiagnoses(store, pid, ver);
-    const { latestDelivery, latestAny } = classifyVersionDiagnoses(diagnoses);
-    const effectiveRevisionScope = REVISION_SCOPES.includes(revisionScope)
-      ? revisionScope
-      : 'math';
-    const baseVersionDiff = versionStatus?.baseVersion
-      ? await computeVersionManuscriptDiff(store, pid, versionStatus.baseVersion, ver).catch(() => null)
+    const baseVersionDiff = versionStatus.baseVersion
+      ? await computeVersionManuscriptDiff(store, pid, versionStatus.baseVersion, ver)
+        .catch(() => ({ baseVersion: versionStatus.baseVersion, version: ver, complete: false }))
       : null;
-
-    const base = effectiveRevisionScope === 'prose_only' && versionStatus.baseVersion && !citationReviews.length
+    const effectiveRevisionScope = versionStatus.pipeline === 'polish'
+      && baseVersionDiff?.complete && REVISION_SCOPES.includes(revisionScope) ? revisionScope : 'math';
+    const [headlineCheck, ledger, citationReviews, refereeReviews, latestDiagnosis] = await Promise.all([
+      reader.verifyHeadlineFacts(meta.sources),
+      store.readJson(pid, 'REFERENCE_LEDGER.json'),
+      texScan.citeKeys.length ? loadVersionReviews(store, pid, ver, 'citation') : [],
+      effectiveRevisionScope === 'math' ? loadVersionReviews(store, pid, ver, 'referee') : [],
+      readingDiagnosis(store, pid, versionStatus),
+    ]);
+    const base = effectiveRevisionScope === 'prose_only' && texScan.citeKeys.length && !citationReviews.length
       ? await store.readVersionStatus(pid, versionStatus.baseVersion) : null;
     const gate = evaluateReadinessGate({
       baseCitationDigest: base?.frozen && base.status === 'READY' ? base.citationDigest : null,
@@ -254,15 +252,34 @@ export function createPaperService(sdk, {
       revisionScope: effectiveRevisionScope,
     });
 
-    if (gate.ready) {
-      if (!versionStatus.frozen && versionStatus.status !== 'READY') {
-        await store.promoteVersion(pid, ver, {
-          manuscriptDigest: digestInfo.digest,
-          warnings: gate.warnings,
-          waivedIssues: gate.waivedApplied,
-        });
-      }
-    } else if (!versionStatus.frozen && versionStatus.status !== 'READY') {
+    const promoted = gate.ready && !versionStatus.frozen;
+    const frozen = promoted || versionStatus.frozen;
+    const stamp = frozen ? 'READY' : `DRAFT-${ver}`;
+    const decision = {
+      ok: true, paperId: pid, version: ver, stamp, ready: gate.ready, promoted, frozen,
+      revisionScope: gate.revisionScope,
+      currentVersion: promoted ? ver : meta.currentVersion,
+      manuscriptDigest: digestInfo.digest,
+      ...(baseVersionDiff ? { baseVersionDiff } : {}),
+      blockers: gate.blockers,
+      warnings: gate.warnings,
+      waivedApplied: gate.waivedApplied,
+      readerDiagnosis: latestDiagnosis ? {
+        file: latestDiagnosis.file, mode: latestDiagnosis.data.mode,
+        summary: latestDiagnosis.data.summary, issueCount: latestDiagnosis.data.issues.length,
+      } : null,
+    };
+    // Keep the original delivery and its manifest intact after a failed recheck.
+    if (!gate.ready && versionStatus.frozen) return decision;
+    const nextHint = promoted && checkupRequest(pid, versionStatus, latestDiagnosis);
+    if (promoted) {
+      await store.promoteVersion(pid, ver, {
+        manuscriptDigest: digestInfo.digest,
+        warnings: gate.warnings,
+        waivedIssues: gate.waivedApplied,
+        deferReading: !fromEditor && Boolean(nextHint),
+      });
+    } else if (!versionStatus.frozen) {
       await store.markVersionDraft(pid, ver, {
         blockers: gate.blockers,
         warnings: gate.warnings,
@@ -289,7 +306,6 @@ export function createPaperService(sdk, {
     const manifestPath = path.join(buildDir, 'DELIVERY_MANIFEST.md');
     await fs.writeFile(manifestPath, manifestText, 'utf8');
 
-    const stamp = gate.ready ? 'READY' : `DRAFT-${ver}`;
     const staged = [];
     for (const item of [
       { filePath: pdfPath, name: `${pid}-${ver}-${stamp}.pdf`, mime: 'application/pdf' },
@@ -301,33 +317,18 @@ export function createPaperService(sdk, {
     }
 
     const refreshedMeta = await store.readPaperMeta(pid);
-    const latestDiagnosis = latestDelivery || latestAny;
-    const expectedCheckupMode = (versionStatus?.pipeline || 'draft') === 'polish' ? 'post-revision-checkup' : 'delivery-checkup';
-    const expectedCheckupFile = (versionStatus?.pipeline || 'draft') === 'polish'
-      ? `versions/${ver}/reviews/diagnosis-revision-${ver}.json`
-      : `versions/${ver}/reviews/diagnosis-delivery-${ver}.json`;
+    if (!fromEditor && nextHint && typeof sendEditorMessage === 'function') {
+      const trusted = bindings.snapshot().find(b => b.roleId === 'paper-editor' && b.paperId === pid
+        && b.activeVersion === ver && b.sessionId === refreshedMeta.editorSession?.sessionId);
+      if (trusted) {
+        const sent = await sendEditorMessage(sdk, refreshedMeta.editorSession, nextHint).catch(() => null);
+        if (sent?.accepted) await clearPendingReading(pid, ver);
+      }
+    }
     return {
-      ok: true,
-      paperId: pid,
-      version: ver,
-      stamp,
-      ready: gate.ready,
-      revisionScope: gate.revisionScope,
+      ...decision,
       currentVersion: refreshedMeta.currentVersion,
-      manuscriptDigest: digestInfo.digest,
-      ...(baseVersionDiff ? { baseVersionDiff } : {}),
-      blockers: gate.blockers,
-      warnings: gate.warnings,
-      waivedApplied: gate.waivedApplied,
-      readerDiagnosis: latestDiagnosis ? {
-        file: latestDiagnosis.file,
-        mode: latestDiagnosis.data?.mode ?? null,
-        summary: latestDiagnosis.data?.summary ?? null,
-        issueCount: Array.isArray(latestDiagnosis.data?.issues) ? latestDiagnosis.data.issues.length : 0,
-      } : null,
-      ...(gate.ready && !latestDelivery ? {
-        nextHint: `Version ${ver} is now READY and frozen. Dispatch paper-reader once (mode:"${expectedCheckupMode}", non-blocking) to leave a cold-read dissatisfaction list in ${expectedCheckupFile} so the user can decide whether to launch a guided revision.`,
-      } : {}),
+      ...(fromEditor && nextHint ? { nextHint, checkupMode: checkupMode(versionStatus) } : {}),
       artifacts: {
         pdfPath,
         pdfBytes: pdfStat.size,
@@ -443,7 +444,7 @@ export function createPaperService(sdk, {
           });
           if (needsKickoff) {
             if (!init) init = await reader.initializeFromSources(args.sources);
-            const kickoff = buildDraftKickoffPrompt({ meta: existing, skeleton: init.skeleton });
+            const kickoff = draftPrompt(existing, init.skeleton.totalFacts);
             await sendEditorMessage(sdk, editorSession, kickoff);
             existing = await store.writePaperMeta(existing.paperId, {
               ...existing,
@@ -518,7 +519,7 @@ export function createPaperService(sdk, {
             pipeline: 'draft',
           });
           if (autoDraft && typeof sendEditorMessage === 'function') {
-            const kickoff = buildDraftKickoffPrompt({ meta: updatedMeta, skeleton: init.skeleton });
+            const kickoff = draftPrompt(updatedMeta, init.skeleton.totalFacts);
             await sendEditorMessage(sdk, editorSession, kickoff);
             await store.writePaperMeta(updatedMeta.paperId, {
               ...updatedMeta,
@@ -553,159 +554,70 @@ export function createPaperService(sdk, {
     const pid = validatePaperId(args.paperId);
     const meta = await store.readPaperMeta(pid);
     const activeVersion = meta.latestVersion || meta.currentVersion || 'v1';
-    const activeStatus = await store.readVersionStatus(pid, activeVersion).catch(() => null);
+    const activeStatus = await store.readVersionStatus(pid, activeVersion);
     const activePipeline = activeStatus?.pipeline === 'polish' ? 'polish' : 'draft';
-    const instructions = typeof args.instructions === 'string' ? args.instructions.trim() : '';
-
-    if (!meta.editorSession?.sessionId || !meta.editorSession?.sessionPath) {
+    const instructions = typeof args.instructions === 'string' ? args.instructions : '';
+    let editorSession = meta.editorSession;
+    const attaching = !editorSession?.sessionId || !editorSession?.sessionPath;
+    if (attaching) {
       check(typeof createEditorSession === 'function' && Boolean(profiles || resolveRoleSelection),
         'PAPER_EDITOR_UNAVAILABLE', 'Paper editor session creator is unavailable');
-      const editorSelection = typeof resolveRoleSelection === 'function'
-        ? await resolveRoleSelection('paper-editor')
-        : await profiles.getRoleModel('paper-editor');
-      if (profiles && editorSelection?.agentId) {
-        await ensurePaperRoleFullToolMode(profiles, 'paper-editor', editorSelection.agentId);
-      }
-      const editorSession = await createEditorSession(sdk, {
-        profiles,
-        paperId: pid,
-        title: meta.title,
-        cwd: store.absolutePath(pid),
-        selection: editorSelection,
-        sourceProjectId: meta.sources?.[0]?.projectId ?? null,
+      const selection = typeof resolveRoleSelection === 'function'
+        ? await resolveRoleSelection('paper-editor') : await profiles.getRoleModel('paper-editor');
+      if (profiles && selection?.agentId) await ensurePaperRoleFullToolMode(profiles, 'paper-editor', selection.agentId);
+      editorSession = await createEditorSession(sdk, {
+        profiles, paperId: pid, title: meta.title, cwd: store.absolutePath(pid),
+        selection, sourceProjectId: meta.sources?.[0]?.projectId,
       });
-      const savedMeta = await store.writePaperMeta(pid, {
-        ...meta,
-        editorSession,
-      });
-      bindings.register({
-        sessionPath: editorSession.sessionPath,
-        sessionId: editorSession.sessionId,
-        paperId: pid,
-        roleId: 'paper-editor',
-        activeVersion,
-        pipeline: activePipeline,
-      });
-      if (args.autoDraft !== false && typeof sendEditorMessage === 'function') {
-        const totalFacts = Number.isSafeInteger(savedMeta.closureSize) ? savedMeta.closureSize : 0;
-        const baseKickoff = buildDraftKickoffPrompt({
-          meta: savedMeta,
-          skeleton: { totalFacts, requiresExplicitPivotSelection: totalFacts >= 10 },
-        });
-        const prompt = instructions
-          ? `${baseKickoff}\n\n## Additional User Instructions\n${instructions}`
-          : baseKickoff;
-        await sendEditorMessage(sdk, editorSession, prompt);
-      }
-      return {
-        ok: true,
-        paperId: pid,
-        resumed: 'editor-created',
-        version: activeVersion,
-        editorSession: {
-          sessionId: editorSession.sessionId,
-          sessionPath: editorSession.sessionPath,
-          title: editorSession.title,
-          namespace: editorSession.namespace,
-          visibility: editorSession.visibility,
-        },
-      };
+      await store.writePaperMeta(pid, { ...meta, editorSession });
     }
-
     bindings.register({
-      sessionPath: meta.editorSession.sessionPath,
-      sessionId: meta.editorSession.sessionId,
-      paperId: pid,
-      roleId: 'paper-editor',
-      activeVersion,
-      pipeline: activePipeline,
+      sessionPath: editorSession.sessionPath, sessionId: editorSession.sessionId,
+      paperId: pid, roleId: 'paper-editor', activeVersion, pipeline: activePipeline,
     });
-    if (typeof sendEditorMessage === 'function') {
-      const msg = instructions
-        || `Please resume working on **${meta.title}** (\`${pid}\`, version \`${activeVersion}\`). Inspect current workspace state via \`paper_file(list)\` and continue from where the pipeline left off until \`paper_deliver\` completes.`;
-      await sendEditorMessage(sdk, meta.editorSession, msg);
+    if ((!attaching || args.autoDraft !== false) && typeof sendEditorMessage === 'function') {
+      let text;
+      if (activeStatus.frozen) {
+        const pending = meta.pendingReading === activeVersion
+          && checkupRequest(pid, activeStatus, await readingDiagnosis(store, pid, activeStatus));
+        text = frozenPrompt(activeVersion, pending, instructions);
+      } else if (attaching) {
+        text = await handoff(meta, activeStatus, instructions);
+      } else {
+        text = instructions || `Resume ${meta.title} · ${pid} · ${activeVersion} · ${activePipeline}.`;
+      }
+      await sendEditorMessage(sdk, editorSession, text);
+      if (meta.pendingReading === activeVersion) await clearPendingReading(pid, activeVersion);
     }
     return {
-      ok: true,
-      paperId: pid,
-      resumed: 'message-sent',
-      version: activeVersion,
+      ok: true, paperId: pid, version: activeVersion,
+      resumed: attaching ? 'editor-created' : 'message-sent',
       editorSession: {
-        sessionId: meta.editorSession.sessionId,
-        sessionPath: meta.editorSession.sessionPath,
-        title: meta.editorSession.title ?? null,
+        sessionId: editorSession.sessionId, sessionPath: editorSession.sessionPath, title: editorSession.title,
+        namespace: editorSession.namespace, visibility: editorSession.visibility,
       },
     };
   }
 
-  /** Pipeline B: fork frozen currentVersion (READY) into next version vN and trigger polishing workflow. */
   async function polish(args = {}) {
     check(isPlainObject(args), 'PAPER_INVALID_INPUT', 'polish arguments must be an object');
-    const pid = validatePaperId(args.paperId);
-    const meta = await store.readPaperMeta(pid);
-    check(typeof meta.currentVersion === 'string' && meta.currentVersion, 'PAPER_POLISH_REQUIRES_READY',
-      `Paper ${pid} has no READY currentVersion yet; complete V1 drafting before polishing`);
-
-    const baseVersion = meta.currentVersion;
-    const baseStatus = await store.readVersionStatus(pid, baseVersion);
-    check(baseStatus.status === 'READY' && baseStatus.frozen === true, 'PAPER_POLISH_REQUIRES_READY',
-      `Base version ${baseVersion} must be READY and frozen`);
-
-    const theme = ['structure', 'prose', 'custom'].includes(args.theme) ? args.theme : 'structure';
-    const revisionScope = REVISION_SCOPES.includes(args.revisionScope)
-      ? args.revisionScope
-      : (theme === 'prose' ? 'prose_only' : 'math');
-    const instructions = typeof args.instructions === 'string' ? args.instructions.trim() : '';
-    const baseDiagnoses = await loadVersionDiagnoses(store, pid, baseVersion);
-    const { latestDelivery: baseDeliveryDiag, latestAny: baseAnyDiag } = classifyVersionDiagnoses(baseDiagnoses);
-    const priorDiagnosisFile = (baseDeliveryDiag || baseAnyDiag)?.file ?? null;
-
-    const polishPlan = {
-      schemaVersion: 2,
-      theme,
-      revisionScope,
-      baseVersion,
-      priorDiagnosisFile,
-      instructions,
-      createdAt: Date.now(),
-      goals: [],
-    };
-    const nextStatus = await store.createVersion(pid, {
-      pipeline: 'polish',
-      baseVersion,
-      polishPlan,
-    });
-    const newVersion = nextStatus.version;
-
-    if (meta.editorSession?.sessionPath) {
-      bindings.updateVersion(meta.editorSession.sessionPath, newVersion, 'polish');
+    const paperId = validatePaperId(args.paperId);
+    const meta = await store.readPaperMeta(paperId);
+    const { version, plan, alreadyOpen } = await openRevision(store, meta, args);
+    const { editorSession } = meta;
+    if (editorSession?.sessionPath) {
+      bindings.updateVersion(editorSession.sessionPath, version, 'polish');
       if (typeof sendEditorMessage === 'function') {
-        const msg = buildPolishKickoffPrompt({
-          meta,
-          baseVersion,
-          newVersion,
-          theme,
-          revisionScope,
-          instructions,
-          priorDiagnosisFile,
-        });
-        await sendEditorMessage(sdk, meta.editorSession, msg);
+        const text = alreadyOpen ? `Resume ${meta.title} · ${paperId} · ${version} · polish.`
+          : revisionPrompt(meta, version, plan);
+        await sendEditorMessage(sdk, editorSession, text);
       }
     }
-
     return {
-      ok: true,
-      paperId: pid,
-      pipeline: 'polish',
-      theme,
-      revisionScope,
-      baseVersion,
-      priorDiagnosisFile,
-      version: newVersion,
-      currentVersion: meta.currentVersion,
-      editorSession: meta.editorSession
-        ? { sessionId: meta.editorSession.sessionId, sessionPath: meta.editorSession.sessionPath }
-        : null,
+      ok: true, paperId, pipeline: 'polish', version, alreadyOpen,
+      theme: plan.theme, revisionScope: plan.revisionScope, baseVersion: plan.baseVersion,
+      priorDiagnosisFile: plan.priorDiagnosisFile, currentVersion: meta.currentVersion,
+      editorSession: editorSession ? { sessionId: editorSession.sessionId, sessionPath: editorSession.sessionPath } : null,
     };
   }
 
@@ -1109,7 +1021,7 @@ export function createPaperService(sdk, {
       const branchName = previous?.branchName || args.branchName?.trim()
         || `Paper ${pid} (${proposal.sourcePaperVersion}): ${proposal.proposalId}`;
       const scope = proposal.suggestedScope || {};
-      const taskObjective = `${scope.objective || proposal.motivation}\n\n[From Paper Proposal ${proposal.proposalId} (${pid} ${proposal.sourcePaperVersion})]\nCandidate argument: ${proposal.candidateArgument}`.slice(0, 4096);
+      const taskObjective = scope.objective || proposal.motivation;
       const taskScope = {
         targetFactIds: scope.targetFactIds || proposal.targetFactIds,
         forbidFactIds: scope.forbidFactIds || [],
@@ -1323,7 +1235,7 @@ export function createPaperService(sdk, {
     texCompiler,
     bindings,
     onDispatch: dispatchService ? (binding, args, ctx) => dispatchService.dispatch(binding, args, ctx) : null,
-    onDeliver: opts => deliver(opts),
+    onDeliver: opts => deliver(opts, true),
     onProposeRefinement: (binding, args) => proposeRefinement(binding.paperId, args, {
       activeVersion: binding.activeVersion,
       createdBy: binding.roleId || 'paper-editor',

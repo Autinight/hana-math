@@ -2,7 +2,9 @@ import { factSections } from '../fact-sections.mjs';
 // Cross-project closure computation, compact topological skeleton, auto-seeding
 // (NARRATIVE.md, NOTATION.md, REFERENCE_LEDGER.json), and headline fact validity check.
 // Built strictly on top of project-read-query.mjs (100% read-only on source projects).
-import { normalizeSources } from './paper-store.mjs';
+import templates from '../messages.generated.mjs';
+import { substitute } from '../messages.mjs';
+import { normalizeSources, renderNotation } from './paper-store.mjs';
 
 const FACT_ID_RE = /^[a-f0-9]{16}$/;
 const MAX_CLOSURE_FACTS = 2048;
@@ -243,8 +245,7 @@ export function createPaperSourceReader({ readQuery, proofArtifacts = null } = {
   async function computeClosure(rawSources, { allowInvalidPinned = false } = {}) {
     const { sources, docsByProject, pinnedArtifactsByKey } = await resolveSources(rawSources, { allowInvalidPinned });
     const nodes = [];
-    const seenRefs = new Set();
-    const glossariesByProject = new Map();
+    const glossariesBySource = new Map();
     const provenanceByProject = new Map();
     let totalCount = 0;
 
@@ -253,10 +254,10 @@ export function createPaperSourceReader({ readQuery, proofArtifacts = null } = {
       const headlineSet = new Set(src.headlineFactIds);
 
       if (src.artifactId) {
-        const artifact = pinnedArtifactsByKey.get(`${pid}:${src.artifactId}`);
+        const mount = `${pid}:${src.artifactId}`;
+        const artifact = pinnedArtifactsByKey.get(mount);
         check(artifact, 'PAPER_ARTIFACT_NOT_FOUND', `Pinned artifact ${src.artifactId} not loaded`);
-        const mergedGl = { ...(glossariesByProject.get(pid) || {}), ...(artifact.definitions || {}) };
-        glossariesByProject.set(pid, mergedGl);
+        glossariesBySource.set(src, artifact.definitions || {});
 
         const factMap = new Map();
         for (const af of artifact.facts || []) {
@@ -281,9 +282,7 @@ export function createPaperSourceReader({ readQuery, proofArtifacts = null } = {
         const ordered = topoOrderProject(factMap, headlineSet);
         for (const item of ordered) {
           const f = item.fact;
-          const ref = `${pid}:${f.fact_id}`;
-          if (seenRefs.has(ref)) continue;
-          seenRefs.add(ref);
+          const ref = `${mount}:${f.fact_id}`;
           nodes.push({
             ref,
             projectId: pid,
@@ -291,11 +290,11 @@ export function createPaperSourceReader({ readQuery, proofArtifacts = null } = {
             artifactId: src.artifactId,
             artifactContentHash: src.artifactContentHash,
             factId: f.fact_id,
-            statement: f.statement || `(Fact ${f.fact_id})`,
+            statement: f.statement || 'The registered statement was unavailable when this summary was prepared.',
             depth: item.depth,
             dependents: item.dependents,
             isHeadline: item.isHeadline,
-            predecessors: f.predecessors.map(p => `${pid}:${p}`),
+            predecessors: f.predecessors.map(p => `${mount}:${p}`),
             localPredecessors: f.predecessors,
             glossaryIntroduces: f.glossaryIntroduces || {},
             externalRefs: f.externalRefs || [],
@@ -309,7 +308,7 @@ export function createPaperSourceReader({ readQuery, proofArtifacts = null } = {
 
       // Load optional glossary & subproject provenance for legacy raw project source
       const gl = await readQuery.glossary({ projectId: pid }).catch(() => ({ glossary: {} }));
-      glossariesByProject.set(pid, { ...(glossariesByProject.get(pid) || {}), ...(gl?.glossary || {}) });
+      glossariesBySource.set(src, gl?.glossary || {});
 
       let prov = null;
       try {
@@ -353,8 +352,6 @@ export function createPaperSourceReader({ readQuery, proofArtifacts = null } = {
       for (const item of ordered) {
         const parsed = parseFactMetadata(item.fact);
         const ref = `${pid}:${parsed.factId}`;
-        if (seenRefs.has(ref)) continue;
-        seenRefs.add(ref);
         const enc = encapsulatedByFact.get(parsed.factId) || null;
         nodes.push({
           ref,
@@ -381,7 +378,7 @@ export function createPaperSourceReader({ readQuery, proofArtifacts = null } = {
       totalFacts: nodes.length,
       nodes,
       docsByProject,
-      glossariesByProject,
+      glossariesBySource,
       provenanceByProject,
     };
   }
@@ -396,6 +393,7 @@ export function createPaperSourceReader({ readQuery, proofArtifacts = null } = {
         ref: n.ref,
         projectId: n.projectId,
         sourceLabel: n.sourceLabel,
+        ...(n.artifactId ? { artifactId: n.artifactId, artifactContentHash: n.artifactContentHash } : {}),
         factId: n.factId,
         statement: n.statement,
         depth: n.depth,
@@ -411,40 +409,22 @@ export function createPaperSourceReader({ readQuery, proofArtifacts = null } = {
 
   /** Seed NARRATIVE.md from source project RESEARCH_NARRATIVE.md, PROBLEM.md, and headline skeleton. */
   function seedNarrative(closure) {
-    const lines = [
-      '# Research Narrative (Read-Only Source Synthesis)',
-      '',
-      '> Automatically seeded from mounted source projects. Canonical math authority remains the Fact Graph (`paper_source_graph`); this narrative is non-canonical orientation.',
-      '',
-    ];
+    const [title, note, source, handoffBlock, guidanceBlock] = templates.P9[3].split('\n\n');
+    const blocks = [title, note];
+    const heading = source.split('\n{{headlineFactId}}')[0];
     for (const src of closure.sources) {
       const docs = closure.docsByProject.get(src.projectId) || {};
-      const srcNodes = closure.nodes.filter(n => n.projectId === src.projectId);
-      const headlines = srcNodes.filter(n => n.isHeadline);
-      lines.push(`## Source: ${src.label} (\`${src.projectId}\`)`, '');
-      lines.push(`- **Closure Size**: ${srcNodes.length} verified facts`);
-      lines.push(`- **Headline Facts**: ${headlines.map(h => `\`${h.factId}\``).join(', ')}`);
-      if (docs.goalState) lines.push(`- **Goal State**: \`${docs.goalState}\``);
-      lines.push('');
-
-      if (headlines.length) {
-        lines.push('### Headline Statements', '');
-        for (const h of headlines) {
-          lines.push(`- \`${h.ref}\`: ${h.statement}`);
-        }
-        lines.push('');
-      }
-
-      if (docs.researchNarrative) {
-        lines.push('### Handoff Narrative (`RESEARCH_NARRATIVE.md`)', '', docs.researchNarrative.trim(), '');
-      } else if (docs.problem) {
-        lines.push('### Source Problem (`PROBLEM.md`)', '', docs.problem.trim().slice(0, 2400), '');
-      }
+      const headlines = closure.nodes.filter(n => n.projectId === src.projectId
+        && n.artifactId === src.artifactId && n.isHeadline);
+      blocks.push(substitute(heading, src, 'P9') + '\n'
+        + headlines.map(n => `${n.factId}\n${n.statement}`).join('\n\n'));
+      const handoffOrProblem = docs.researchNarrative || docs.problem;
+      if (handoffOrProblem) blocks.push(substitute(handoffBlock, { handoffOrProblem }, 'P9'));
       if (docs.latestMasterGuidance?.claim) {
-        lines.push('### Latest Master Guidance', '', docs.latestMasterGuidance.claim.trim(), '');
+        blocks.push(substitute(guidanceBlock, { guidance: docs.latestMasterGuidance.claim }, 'P9'));
       }
     }
-    return `${lines.join('\n').trimEnd()}\n`;
+    return blocks.join('\n\n') + '\n';
   }
 
   /** Seed NOTATION.md from source project glossaries + closure glossary_introduces, surfacing any collisions. */
@@ -462,9 +442,9 @@ export function createPaperSourceReader({ readQuery, proofArtifacts = null } = {
     };
 
     for (const src of closure.sources) {
-      const gl = closure.glossariesByProject.get(src.projectId) || {};
+      const gl = closure.glossariesBySource.get(src) || {};
       for (const [sym, def] of Object.entries(gl)) {
-        addSymbol(sym, def, `${src.label} (glossary)`);
+        addSymbol(sym, def, `${src.label} · ${src.artifactId || src.projectId}`);
       }
     }
     for (const node of closure.nodes) {
@@ -473,57 +453,16 @@ export function createPaperSourceReader({ readQuery, proofArtifacts = null } = {
       }
     }
 
-    const lines = [
-      '# Notation Budget & Macros',
-      '',
-      '> Two-tier notation budget synchronized with `macros.tex`: keep `Global Core Notation` compact (~10–12 symbols max where possible); keep calculation-only shorthands strictly inside `Section-Local Scope` so they never leak into later sections or the Introduction.',
-      '',
-      '## Global Core Notation',
-      '',
-    ];
-    const sortedSymbols = [...symbolMap.keys()].sort(byStr);
-    if (sortedSymbols.length === 0) {
-      lines.push(
-        '_No glossary symbols seeded from source projects yet. Populate core paper-wide symbols during Stage 1 skeleton drafting._',
-        '',
-        '## Section-Local Scope',
-        '',
-        '_Record temporary calculation shorthands by section/lemma here so they stay local and never pollute the global namespace._',
-        '',
-      );
-      return `${lines.join('\n')}`;
-    }
-
-    const collisions = [];
-    lines.push('| Symbol | Meaning / Convention | Source |', '| :--- | :--- | :--- |');
-    for (const sym of sortedSymbols) {
-      const defs = symbolMap.get(sym);
-      const uniqueDefs = [...new Set(defs.map(d => d.definition))];
-      if (uniqueDefs.length > 1) collisions.push({ sym, defs });
-      const primary = defs[0];
-      const safeSym = sym.replace(/\|/g, '\\|');
-      const safeDef = primary.definition.replace(/\|/g, '\\|').replace(/\r?\n/g, ' ');
-      const safeSrc = defs.map(d => d.source).slice(0, 3).join(', ');
-      lines.push(`| \`${safeSym}\` | ${safeDef} | ${safeSrc} |`);
-    }
-    lines.push(
-      '',
-      '## Section-Local Scope',
-      '',
-      '_List temporary variables scoped strictly to a single section or proof (must not leak into subsequent sections or Introduction)._',
-      '',
-    );
-
-    if (collisions.length > 0) {
-      lines.push('## Notation Collisions to Reconcile', '');
-      lines.push('> The following symbols carry different definitions across sources/facts; Editor must resolve them before parallel drafting:', '');
-      for (const { sym, defs } of collisions) {
-        lines.push(`- \`${sym}\`:`);
-        for (const d of defs) lines.push(`  - **${d.source}**: ${d.definition}`);
+    const definitions = [];
+    const conflicts = [];
+    for (const symbol of [...symbolMap.keys()].sort(byStr)) {
+      const entries = symbolMap.get(symbol);
+      const destination = new Set(entries.map(e => e.definition)).size > 1 ? conflicts : definitions;
+      for (const { definition, source } of entries) {
+        destination.push(`- \`${symbol}\` — ${definition} · ${source}`);
       }
-      lines.push('');
     }
-    return `${lines.join('\n').trimEnd()}\n`;
+    return renderNotation(definitions, conflicts);
   }
 
   /** Seed REFERENCE_LEDGER.json from canonical external_refs across the closure (all initialized unverified). */

@@ -201,7 +201,10 @@ test('paper-source-reader computes multi-project closure, seeds narrative/notati
     assert.equal(init.skeleton.requiresExplicitPivotSelection, false);
 
     // NOTATION.md detects symbol collision for \Sigma across 3D and 4D
-    assert.match(init.notation, /Notation Collisions to Reconcile/);
+    const [agreed, conflicts] = init.notation.split('## Conventions requiring a choice');
+    assert.doesNotMatch(agreed, /\\Sigma/);
+    assert.match(conflicts, /surface in B\^3 · 3D Study/);
+    assert.match(conflicts, /hypersurface in B\^4 · 4D Study/);
     assert.match(init.notation, /\\Sigma/);
     assert.match(init.notation, /\\sigma_1/);
 
@@ -212,6 +215,22 @@ test('paper-source-reader computes multi-project closure, seeds narrative/notati
     assert.equal(fsEntry.status, 'unverified');
     assert.deepEqual(fsEntry.citedFor, ['Theorem 5.4', 'Corollary 5.5']);
     assert.deepEqual(fsEntry.usedInFacts, [`project-3d:${F1}`, `project-3d:${F2}`]);
+
+    // Two pinned proofs can share a project and Fact ID but change a definition.
+    const pins = ['pa-000000000001', 'pa-000000000002'];
+    const pinned = createPaperSourceReader({ readQuery, proofArtifacts: {
+      get: async ({ artifactId }) => ({ artifact: {
+        artifactId, currentValidity: { status: 'valid' }, contentHash: artifactId.at(-1).repeat(64),
+        rootFactIds: [F1], definitions: { r: `radius ${artifactId.at(-1)}` },
+        facts: [{ factId: F1, statement: `Bound for ${artifactId}` }],
+      } }),
+    } });
+    const mounted = await pinned.initializeFromSources(pins.map(artifactId => ({ projectId: 'project-3d', artifactId })));
+    assert.deepEqual(mounted.skeleton.nodes.map(n => n.artifactId), pins);
+    for (const id of pins) {
+      assert.ok(mounted.narrative.includes(`Bound for ${id}`));
+      assert.ok(mounted.notation.includes(`radius ${id.at(-1)}`));
+    }
 
     // Headline validity check detects live vs revoked facts
     const validCheck = await reader.verifyHeadlineFacts(init.sources);

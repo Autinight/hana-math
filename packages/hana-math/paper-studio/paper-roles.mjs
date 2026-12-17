@@ -17,11 +17,11 @@ export const PAPER_DISPATCH_ROLE_MAP = Object.freeze({
 });
 
 export const PAPER_ROLE_BUILTIN_TOOLS = Object.freeze({
-  'paper-editor': Object.freeze(['read', 'current_status', 'task']),
-  'paper-writer': Object.freeze(['read']),
-  'paper-referee': Object.freeze(['read']),
-  'paper-citation': Object.freeze(['read', 'web_search', 'web_fetch']),
-  'paper-reader': Object.freeze(['read']),
+  'paper-editor': Object.freeze(['current_status', 'task']),
+  'paper-writer': Object.freeze([]),
+  'paper-referee': Object.freeze([]),
+  'paper-citation': Object.freeze(['web_search', 'web_fetch']),
+  'paper-reader': Object.freeze([]),
 });
 
 export const PAPER_ROLE_APP_TOOLS = Object.freeze({
@@ -93,7 +93,7 @@ export function paperRoleToolNames(roleId) {
  * Evaluate whether `roleId` is allowed to read or write `relPath` inside papers/<paperId>/
  * given the active editable `activeVersion` (e.g. "v1" or "v2").
  */
-export function checkPaperFileAccess(roleId, action, relPath, activeVersion) {
+export function checkPaperFileAccess(roleId, action, relPath, activeVersion, assignment = {}) {
   if (!isPaperRole(roleId)) return { ok: false, reason: 'unknown role' };
   const isRead = action === 'list' || action === 'read';
   const isWrite = action === 'write' || action === 'patch';
@@ -120,43 +120,16 @@ export function checkPaperFileAccess(roleId, action, relPath, activeVersion) {
     return { ok: false, reason: `paper-writer may only write NOTATION.md or versions/${activeVersion || 'vN'}/manuscript/* (excluding refs.bib)` };
   }
 
-  if (roleId === 'paper-referee') {
-    if (!isRead) return { ok: false, reason: 'paper-referee is strictly read-only on paper files; use paper_review_submit' };
-    // Blind referee isolation: forbid source-contaminated files (NARRATIVE.md, OUTLINE.md, legacy audit reports)
-    if (relPath === 'NARRATIVE.md' || relPath === 'OUTLINE.md' || relPath === 'paper.json') {
-      return { ok: false, reason: 'paper-referee cannot read source-derived NARRATIVE.md, OUTLINE.md, or paper.json' };
-    }
-    if (/^versions\/v\d+\/reviews\/audit-/.test(relPath)) {
-      return { ok: false, reason: 'paper-referee cannot read legacy audit reports (blind review isolation)' };
-    }
-    return { ok: true };
-  }
-
   if (roleId === 'paper-citation') {
     if (isRead) return { ok: true };
-    return { ok: false, reason: 'paper-citation cannot write paper files directly; use paper_ledger_update' };
+    return { ok: false, reason: 'Use paper_ledger_update to change references.' };
   }
 
+  if (isRead && activeVersion && relPath.startsWith(`versions/${activeVersion}/manuscript/`)) return { ok: true };
   if (roleId === 'paper-reader') {
-    if (isWrite) {
-      if (activeVersion && /^versions\/v\d+\/reviews\/diagnosis-[A-Za-z0-9._-]+\.json$/.test(relPath)
-        && relPath.startsWith(`versions/${activeVersion}/reviews/`)) {
-        return { ok: true };
-      }
-      return { ok: false, reason: `paper-reader may only write versions/${activeVersion || 'vN'}/reviews/diagnosis-*.json` };
-    }
-    // Cold reader isolation: may read BRIEF.md, STYLE_GUIDE.md, current version manuscript/*, and prior diagnosis-*.json
-    if (relPath === '' || relPath === 'BRIEF.md' || relPath === 'STYLE_GUIDE.md') return { ok: true };
-    if (activeVersion && (relPath === `versions/${activeVersion}`
-      || relPath === `versions/${activeVersion}/manuscript`
-      || relPath.startsWith(`versions/${activeVersion}/manuscript/`)
-      || relPath === `versions/${activeVersion}/reviews`
-      || /^versions\/v\d+\/reviews\/diagnosis-[A-Za-z0-9._-]+\.json$/.test(relPath))) {
-      return { ok: true };
-    }
-    if (/^versions\/v\d+\/reviews\/diagnosis-[A-Za-z0-9._-]+\.json$/.test(relPath)) return { ok: true };
-    return { ok: false, reason: 'paper-reader may only read BRIEF.md, STYLE_GUIDE.md, active manuscript/*, and diagnosis-*.json' };
+    if (isRead && (relPath === 'STYLE_GUIDE.md' || relPath === assignment.priorDiagnosisPath)) return { ok: true };
+    if (action === 'write' && relPath === assignment.diagnosisPath
+      && relPath.startsWith(`versions/${activeVersion}/reviews/diagnosis-`) && relPath.endsWith('.json')) return { ok: true };
   }
-
-  return { ok: false, reason: 'denied' };
+  return { ok: false, reason: 'Use only the files assigned for this reading.' };
 }
