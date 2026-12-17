@@ -14,6 +14,7 @@ import { execFile } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 import { promisify } from 'node:util';
 import { fileURLToPath } from 'node:url';
+import { createPrivatePool } from '../packages/hana-math/private-pool.mjs';
 import { createProfileService } from '../packages/hana-math/profile-service.mjs';
 import { createResearchService } from '../packages/hana-math/research-service.mjs';
 import { REFINER_APP_TOOLS } from '../packages/hana-math/refiner-session.mjs';
@@ -771,7 +772,15 @@ async function planTool(t, f, projectId) {
 
 async function planFixture(t, options) {
   const f = await realCoreFixture(t, options);
-  const { projectId, context } = await f.create({ problem: 'Prove the synthetic bound.' });
+  const costs = { Talent: 3, Iris: 1, Rowan: 1, Sage: 2 };
+  if (options?.privatePool) {
+    const pool = createPrivatePool(f.sdk);
+    for (const [romanName, cost] of Object.entries(costs)) await pool.saveProfile({ expectedRevision: 0, changes: {
+      displayName: '不公开', romanName, model: { provider: 'fixture-provider', id: 'fixture-model' }, cost,
+    } }, { actor: 'operator', guard() {} });
+  }
+  const { projectId, context } = await f.create({ problem: 'Prove the synthetic bound.',
+    ...(options?.privatePool && { researchers: Object.keys(costs), capacity: 4 }) });
   const targetStatement = 'Every real square is nonnegative.';
   const root = await seedVerifiedFact(f.dataDir, projectId, { statement: targetStatement, proof: 'Consider the two possible signs of the factor.' });
   const extract = { projectId, artifactKind: 'independent_result', rootFactIds: [root], targetStatement };
@@ -785,12 +794,13 @@ async function workerPlan(t, maxWorkers, behavior = {}) {
   const { f, projectId, save, call } = await planFixture(t, { multiWorker: true, ...behavior });
   const { planId } = await call({ ...save, ...(maxWorkers ? { taskBudget: { maxWorkers } } : {}) });
   await f.service.goal('pause', { projectId }, origin);
-  await f.service.configureWorkers({ projectId, workers: 3 }, origin);
+  if (!behavior.privatePool) await f.service.configureWorkers({ projectId, workers: 3 }, origin);
   const started = await call({ action: 'plan_start', planId });
   assert.equal(started.status, 'started', JSON.stringify(started.error));
   const { branchId, taskId } = started;
   const refiner = { ...origin, sessionId: started.refinerSessionId, sessionPath: started.refinerSessionPath };
-  const input = (workerId, idempotencyKey) => ({ action: 'run_worker', projectId, branchId, taskId, workerId,
+  const input = (workerId, idempotencyKey) => ({ action: 'run_worker', projectId, branchId, taskId,
+    ...(behavior.privatePool ? { researcher: workerId } : { workerId }),
     workerTask: save.workerTask, ...(idempotencyKey ? { idempotencyKey } : {}) });
   const launch = (...args) => f.service.refinement(input(...args), refiner);
   const stop = (options = {}) => f.service.refinement({ action: 'stop_worker', projectId, taskId, ...options }, origin);
@@ -1867,4 +1877,30 @@ test('Main atomic fact_prune/unprune, Refiner exclusive refinement tasks, and Pa
   const propSends = f.calls.sends.filter((s) => s.sessionId === authRes.refinerSessionId);
   assert.equal(propSends.length, 1, 'Paper Studio proposal must deliver kickoff turn to summoned Refiner');
   assert.match(propSends[0].text, /authorized Paper Studio proposal/);
+});
+
+test('X02 refinement uses its own worker limit and the shared point balance independently', async t => {
+  const directorAccess = { withStaffingDirector: (_ctx, run) => run({ agentId: 'director', revision: 1 }, async () => {}) };
+  const { f, projectId, read, launch, stop } = await workerPlan(t, 2, { privatePool: true, recoveryIdle: true, directorAccess });
+  const balance = async () => (await f.service.status(projectId, origin)).remaining;
+  const talent = await launch('Talent', 'talent');
+  assert.equal(talent.remaining, 1);
+  assert.equal((await launch('Talent', 'talent')).run.runId, talent.run.runId);
+  assert.equal((await launch('Sage', 'costly')).code, 'POOL_INSUFFICIENT_CAPACITY');
+  assert.equal(f.calls.starts.length, 1);
+  const iris = await launch('Iris', 'iris');
+  assert.equal(await balance(), 0);
+  const both = await launch('Sage', 'both');
+  assert.equal(both.remaining, 0);
+  assert.equal(both.freeWorkers, 0);
+  assert.equal(f.calls.starts.length, 2);
+  assert.doesNotMatch(JSON.stringify([talent, iris, await read()]), /person-|不公开|worker-1|fixture-provider/);
+  await stop({ runId: talent.run.runId });
+  assert.equal(await balance(), 3);
+  await launch('Rowan', 'rowan');
+  assert.equal(await balance(), 2);
+  assert.equal((await launch('Sage', 'no-slot')).code, 'REFINEMENT_WORKER_BUDGET_BUSY');
+  assert.equal((await launch('Sage', 'costly')).code, 'POOL_INSUFFICIENT_CAPACITY');
+  assert.equal(f.calls.starts.length, 3);
+  assert.equal((await f.service.goal('status', { projectId }, origin)).state, 'paused');
 });
