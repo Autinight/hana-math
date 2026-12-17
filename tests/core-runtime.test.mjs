@@ -24,7 +24,7 @@ async function fixture(t, behavior = {}, options = {}) {
     'dependencies/runtime.json': JSON.stringify(metadata),
     [metadata.executable]: 'isolated test fixture; never executed',
     'runtime/core_entry.py': '# fake SDK never executes this file\n',
-    'engine/src/danus/core/glossary_global.json': '{}',
+    'engine/src/hana_math_engine/core/glossary_global.json': '{}',
     'engine/src/hana_math_engine/service.py': '# fixture\n',
   })) {
     const file = path.join(packageRoot, name);

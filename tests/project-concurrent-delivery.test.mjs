@@ -5,6 +5,7 @@ import test from 'node:test';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import os from 'node:os';
+import { researchAppToolNames } from '../packages/hana-math/research-bindings.mjs';
 import { createContextService } from '../packages/hana-math/context-service.mjs';
 import { createResearchService } from '../packages/hana-math/research-service.mjs';
 import { createProjectService } from '../packages/hana-math/project-service.mjs';
@@ -54,8 +55,7 @@ async function concurrentDeliveryFixture(t, deliveryByWorker) {
     models: { listAvailable: async () => ({ models: [{ provider: 'fixture-provider', id: 'fixture-model' }] }) },
     tools: {
       async list() {
-        return ['gm_add', 'gm_search', 'gm_recent', 'gm_get', 'fact_submit', 'fact_search', 'fact_get', 'fact_revoke', 'fact_graph_map', 'graph_neighbors', 'math_subgoal', 'search_arxiv_theorems',
-          'math_assign', 'math_local_memory', 'math_worker_context', 'math_verification_report', 'math_project', 'math_goal', 'math_goal_main']
+        return [...researchAppToolNames('main'), 'math_project_main', 'math_goal_main']
           .map(name => ({ name, source: { kind: 'app', appId: APP }, availability: { registered: true } }));
       },
     },
@@ -118,7 +118,7 @@ async function concurrentDeliveryFixture(t, deliveryByWorker) {
       async listSchedules() { return [...schedules.values()].map(v => structuredClone(v)); },
       async schedule(input) {
         const scheduleId = `schedule-${schedules.size + 1}`;
-        const row = { ...input, scheduleId, pluginId: APP };
+        const row = { enabled: true, intervalMs: null, ...input, scheduleId, pluginId: APP };
         schedules.set(scheduleId, row);
         return structuredClone(row);
       },
@@ -140,6 +140,7 @@ async function concurrentDeliveryFixture(t, deliveryByWorker) {
         const row = tasks.get(id);
         row.status = 'failed';
         row.error = String(error);
+        if (row.metadata?.projectId) completions.get(row.metadata.projectId)?.resolve(row.error);
         if (row.scope === 'session' && row.metadata?.researchRunId) {
           unexpectedFailure = new Error(`Worker task ${id} failed unexpectedly: ${error}`);
           bothWorkersStarted.resolve();
@@ -228,7 +229,8 @@ async function concurrentDeliveryFixture(t, deliveryByWorker) {
   completions.set(created.projectId, setupDone);
   const setupSchedule = [...schedules.values()].find(s => s.handlerKey === 'math-project-setup');
   await handlers.get('math-project-setup').run({ kind: 'schedule', scheduleId: setupSchedule.scheduleId, input: setupSchedule.payload });
-  await setupDone.promise;
+  const setupError = await setupDone.promise;
+  assert.equal(setupError, undefined, setupError);
   const readyProject = await projects.status(created.projectId, origin);
   const mainContext = Object.freeze({ callToken: 'opaque-main-token', sessionPath: readyProject.main.sessionPath });
 
