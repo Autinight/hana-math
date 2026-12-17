@@ -264,6 +264,21 @@ class TestProofArtifactCore(unittest.TestCase):
             self.assertFalse(refused['ok'])
             self.assertEqual(refused['error']['code'], 'fact_revoked')
 
+    def test_revocation_reasons_keep_unicode_line_separators(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            shared = Path(tmp)
+            graph = FactGraph(shared)
+            reasons = {}
+            for i, reason in enumerate(['First', 'Second\u2028continued', 'Third']):
+                fid = graph.add(problem_id='project-log', author='worker-1',
+                                statement=f'Claim {i}', proof='Synthetic proof.')
+                graph.revoke(fid, reason)
+                reasons[fid] = reason
+
+            result = check_validity(shared, closure_fact_ids=list(reasons))
+            self.assertCountEqual(result['revokedFactIds'], reasons)
+            self.assertEqual(result['revocationReasons'], reasons)
+
     def test_rejects_missing_tampered_cycle_and_worker_role(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             data_dir = Path(tmp).resolve()
