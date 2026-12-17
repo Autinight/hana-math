@@ -12,7 +12,7 @@ function emit(name, text) {
 const messages = {};
 for (const source of ['research', 'main', 'refinement', 'paper']) {
   let key;
-  for (const match of read(source).matchAll(/^## ([A-Z]\d+) .*?$|^```text\n([\s\S]*?)\n```$/gm)) {
+  for (const match of read(source).matchAll(/^## ([A-Z]\d+) .*?$|^```(?:text|markdown)\n([\s\S]*?)\n```$/gm)) {
     if (match[1]) key = match[1];
     else if (key) (messages[key] ??= []).push(match[2]);
   }
@@ -65,7 +65,37 @@ function select(source, choices) {
     lines[id] = matches[0];
   }
 }
+select('tools/review', { paperPivot: 'This draft has {{totalFacts}}',
+  paperCheckup: 'Request one {{checkupMode}}' });
+select('paper', {
+  paperScope: 'Section {{section}}.',
+  paperSkeleton: 'Create or update main.tex',
+  paperProofs: 'Replace each assigned',
+  paperOverview: 'Use the settled statements',
+  paperRevision: 'Apply the requested change',
+  paperSolo: 'Compile the edited manuscript.',
+  paperParallel: 'Report changed files',
+  paperPreDraft: 'Check the requested literature',
+  paperAdditional: 'Check the requested additional',
+  paperAudit: 'Audit citation use',
+  paperFull: 'Check every cited claim',
+  paperLocal: 'Compare the changes below',
+  paperChanges: 'Changes relative to the checked',
+  paperSkeletonQuestion: 'Follow the chain',
+  paperDeliveryQuestion: 'Identify passages that lose',
+  paperRevisionQuestion: 'Compare with the designated',
+  paperWriterReturn: 'Writer returned work',
+  paperMarker: 'Unfinished text remains',
+  paperRefereeReturn: 'Review recorded for',
+  paperSuspectGap: 'Possible underlying proof gap',
+  paperEntriesReturn: '{{stage}} ledger update',
+  paperAuditReturn: 'Citation audit recorded',
+  paperMissing: 'The {{role}} run ended',
+  paperReaderReturn: 'Reading diagnosis for',
+  paperDiffIncomplete: 'The comparison with {{baseVersion}}',
+});
 select('main', {
+  childObjective: 'This is subgoal', childSeeds: 'Mounted seed Facts', noSeeds: 'No parent Facts', parentGuidance: 'Guidance from the parent', continues: 'This workspace continues', derived: 'This is a new question',
   empty: 'No researchers are authorized', child: 'This roster is limited',
   limits: 'Worker limits per run.', default: 'Mode default.', focused: 'Mode focused.',
   control: 'Control review due', audit: 'Strategic review due',

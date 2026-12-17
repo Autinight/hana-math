@@ -56,12 +56,18 @@ export default {
     "{{romanName}} · {{assignmentLabel}} · {{status}}\nSubgoal {{subgoalId}}\nVerified Fact IDs {{factIds}}\nAvailable capacity {{remaining}} / {{capacity}}\n\n{{summary}}",
     "{{romanName}} · {{assignmentLabel}} · {{terminalState}}\nThis run ended without a handoff. {{confirmedReason}}\nAvailable capacity {{remaining}} / {{capacity}}"
   ],
+  "S2": [
+    "# {{subgoalTitle}}\n\nParent project {{parentProjectId}} · subgoal {{subgoalId}}\n\n## Objective\n{{subgoalObjective}}\n\n## Scope requested by the parent\n{{brief}}\n\n## Mounted read-only seeds\n{{factId}} — statement preview — {{seedPreview}}\n\n## Earlier attempts\n{{kind}} — note excerpt — {{notePreview}}"
+  ],
   "D1": [
     "Research Horizons · {{senderRole}} · {{mode}} · request {{requestId}}\n{{modeLine}}\nReply once through math_project_main horizons_reply for this request. Distinguish actions taken from requests still pending.\n\n{{body}}"
   ],
   "Q1": [
     "Refinement task {{taskId}} on branch {{branchId}} of {{projectId}}.\nRead REFINEMENT_BRIEF.md and compare the proposed change with the baseline and the branch constraints. Identify the precise implication a replacement must preserve.",
     "This task arose from an authorized manuscript proposal. The paper still uses its original source."
+  ],
+  "Q2": [
+    "# Proof refinement brief\n\nProject {{projectId}} · branch {{branchName}} ({{branchId}}) · task {{taskId}}\nBaseline {{baseArtifactId}} · {{artifactKind}} · {{baseVersion}}\nBaseline roots {{baseRootFactIds}}\n\n## Approved objective\n{{objective}}\n\n## Requested approach\n{{workerTask}}\n\n## Scope\nStarting Facts {{startFactIds}}\nTarget Facts {{targetFactIds}}\nRequired in the final closure: {{preserveFactIds}}\nAllowed by this task, subject to branch access {{allowFactIds}}\nExcluded Facts {{forbiddenFactIds}}\nPreferred methods {{preferredMethods}}\nExcluded methods {{excludedMethods}}\n\nFor this task’s constraints and local statements, include taskId {{taskId}} when reading context_layer L0 or L1."
   ],
   "Q3": [
     "Proof refinement · branch {{branchId}} · task {{taskId}} · round {{round}} of {{roundLimit}} · {{timeLimit}} · text-only mathematics\n\nBaseline target\n{{targetStatement}}\n\nRequested change\n{{taskType}} · {{taskObjective}}\n{{workerTask}}\n\nUse only permitted branch Facts. Exclusions apply through every chain of dependencies.\nStarting Facts {{startFactIds}}\nRequired in the final closure: {{preserveFactIdsOrNone}}\nAllowed by this task, subject to branch access {{allowFactIds}}\nExcluded Fact IDs {{forbiddenFactIdsOrNone}}\nPreferred methods: {{preferredMethods}}\nExcluded methods: {{excludedMethods}}\n\nStatements relevant to the change\n{{targetRows}}\n{{directPremiseRows}}"
@@ -85,5 +91,15 @@ export default {
   ],
   "P7": [
     "Read STYLE_GUIDE.md and the LaTeX files in versions/{{version}}/manuscript/.\nApproved brief — {{briefSource}}\n{{comparisonBase}}\n{{readingQuestion}}\n\nWrite one JSON object to {{diagnosisPath}}. Include mode \"{{mode}}\", a summary, issues and untouchedSections. For each issue include id, severity (\"structural\" or \"exposition\"), location, problem and suggestion. Use an empty issues array if there are no concrete difficulties."
+  ],
+  "P9": [
+    "# Manuscript style\n\nUse \\documentclass[11pt,reqno]{amsart} and standard AMS packages. Define all custom macros in macros.tex. Keep notation consistent with NOTATION.md. Match citation keys to the checked references in refs.bib.\n\n## Reading the argument\n\nState the relevant hypotheses with each result. Explain why an auxiliary construction has the form it does. For example, say which boundary condition fixes a coefficient before using it. Open a long proof with its main idea and identify the point at which each earlier lemma enters.\n\nGive a substantial calculation a named conclusion when the reader can use it independently. Keep short algebra with the step it justifies. Remind the reader of a symbol’s meaning when it reappears after a long interval. Keep temporary notation in its own section.\n\n## Presentation\n\nUse precise cross-references and break long displays at meaningful steps. Make the introduction intelligible without the local shorthand of later proofs. Give a remark a mathematical purpose, such as sharpness or failure of a plausible alternative. End where the argument ends.",
+    "# Paper brief\n\nTitle — {{title}}\nAuthors and affiliations — {{suppliedAttributionOrUnspecified}}\nIntended format — amsart for arXiv\nIntended audience — {{publicAudience}}\nPurpose — {{publicAim}}",
+    "# Paper outline\n\n_Pending Editor planning._",
+    "# Source notes\n\nUse these notes for orientation. The mounted mathematical records contain the evidence.\n\n## {{label}} · {{projectId}}\nHeadline results\n{{headlineFactId}}\n{{completeStatement}}\n\n### Source handoff\n{{handoffOrProblem}}\n\n### Earlier research guidance\n{{guidance}}",
+    "# Notation\n\n## Global Core Notation\n{{symbolDefinitionAndSourceRows}}\n\n## Section-Local Scope\n{{sectionAndLocalNotation}}\n\n## Conventions requiring a choice\nReconcile mismatched definitions before assigning dependent sections in parallel.\n{{competingDefinitionsBySource}}",
+    "# Research handoff\n\nProject {{projectId}} · Goal {{goalId}} · completed {{completedAt}}\nHeadline Facts {{factIds}}",
+    "## Main’s account\n{{narrative}}",
+    "## Summary from the completion record\n\n### Original question\n{{problem}}\n\n### Registered conclusions\n{{factId}}\n{{completeStatement}}"
   ]
 };
