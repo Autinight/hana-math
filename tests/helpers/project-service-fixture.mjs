@@ -158,7 +158,9 @@ export async function fixture(t, behavior = {}) {
     };
   }
   const statusOf = (projectId, runId) => { const value = jobs.get(runId); assert.equal(value.projectId, projectId); return structuredClone(value); };
+  const declined = new WeakSet();
   const research = {
+    isWorkerAdmissionRejection: error => declined.has(error),
     async prepareResearcher({ profile, projectId, assertAdmission }) {
       assertAdmission();
       if (behavior.prepareResearcher) await behavior.prepareResearcher({ profile, projectId });
@@ -179,7 +181,11 @@ export async function fixture(t, behavior = {}) {
       if (behavior.admissionGate) await behavior.admissionGate.promise;
       options.assertDispatch?.();
       if (behavior.checkLateAdmission) options.assertAdmission();
-      if (behavior.admissionError) throw Object.assign(new Error('opaque pre-admission refusal'), { code: behavior.admissionError });
+      if (behavior.admissionError) {
+        const error = Object.assign(new Error('opaque pre-admission refusal'), { code: behavior.admissionError });
+        declined.add(error);
+        throw error;
+      }
       const runId = options.privateAssignment?.attempt ?? `run-${calls.starts.length}`, row = { ...input, runId, mode: 'project-worker', state: 'running', coordinatorActive: true,
         ...(options.privateAssignment && { researcher: options.privateAssignment.romanName }),
         cleanupPending: false, runtimeCleanupPending: false, indeterminate: false, finalizing: false, coreTaskCreatePending: false, coreTaskSettlementPending: false,

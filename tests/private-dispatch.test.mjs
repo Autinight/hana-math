@@ -158,6 +158,7 @@ test('D41–43 invalid scopes never stop work, one delayed command cannot affect
   await h.command(await h.spawn('Iris'));
   await h.command(await h.spawn('Rowan'));
   const stop = await h.stop('Rowan'), all = await h.stop();
+  const advice = { action: 'steer', researcher: 'Rowan', decision: (await h.member('Rowan')).decision, guidance: 'Earlier task.' };
   for (const extra of [{ researcher: null }, { researcher: '' }, { researcher: 'Ghost' }, { all: true }, { all: false },
     { researcher: undefined, force: true }, { researcher: null, all: null }, { researcher: 'Iris' }]) {
     await assert.rejects(h.command({ ...stop, ...extra }));
@@ -166,7 +167,8 @@ test('D41–43 invalid scopes never stop work, one delayed command cannot affect
   const prior = [...h.f.jobs.values()][1];
   Object.assign(prior, { state: 'finished', coordinatorActive: false });
   assert.equal((await h.command(await h.spawn('Rowan'))).version, 2);
-  for (const late of [stop, all]) await assert.rejects(h.command(late), { code: 'POOL_DECISION_STALE' });
+  for (const late of [stop, all, advice]) await assert.rejects(h.command(late), { code: 'POOL_DECISION_STALE' });
+  assert.equal(h.f.calls.guidance?.length ?? 0, 0);
   assert.equal(h.f.calls.stops.length, 0);
   const next = await h.stop('Iris');
   await h.command(next); await h.command(next);
@@ -179,7 +181,10 @@ test('D22 D44 stop all includes pending targets without sending the same stop ag
   await h.command(await h.spawn('Iris'));
   await h.command(await h.spawn('Rowan'));
   const stop = await h.stop('Iris');
+  const advice = { action: 'steer', researcher: 'Iris', decision: (await h.member('Iris')).decision, guidance: 'Earlier task.' };
   await h.command(stop);
+  await assert.rejects(h.command(advice), { code: 'POOL_STOP_REQUESTED' });
+  assert.equal(h.f.calls.guidance?.length ?? 0, 0);
   const all = await h.stop();
   assert.equal((await h.command(all)).pending.length, 2);
   assert.equal(h.f.calls.stops.length, 2);
@@ -203,6 +208,115 @@ test('D22 D44 stop all includes pending targets without sending the same stop ag
   assert.equal((await h.status()).remaining, 3);
 });
 
+test('H4 a failed steering admission cannot strand a pending switch or obscure an earlier confirmation', async t => {
+  const h = await setup(t);
+  await h.command(await h.spawn('Iris'));
+  const change = async task => ({ action: 'steer', researcher: 'Iris', decision: (await h.member('Iris')).decision, reassign: true, task });
+  const first = await change('Never confirmed.');
+  h.f.research.steerProjectWorker = async () => { throw new Error('Lost admission receipt'); };
+  assert.equal((await h.command(first)).state, 'unconfirmed');
+  assert.equal((await h.member('Iris')).reassignment, undefined);
+  assert.equal((await h.command(first)).replayed, true);
+  h.f.research.steerProjectWorker = async (_input, options) => {
+    await options.switchTask(() => true);
+    await options.confirm('delivered');
+    return { state: 'pending' };
+  };
+  const second = await change('New objective.');
+  const result = await h.command(second);
+  assert.deepEqual([result.state, result.version], ['delivered', 2]);
+  assert.deepEqual(await h.command(second), { ...result, replayed: true });
+  assert.equal((await h.member('Iris')).version, 2);
+  assert.equal((await h.command(first)).state, 'unconfirmed');
+
+  let receipt;
+  h.f.research.steerProjectWorker = async (_input, options) => {
+    await options.switchTask(() => true);
+    receipt = options.confirm;
+    throw new Error('Reply lost after installing the task');
+  };
+  const third = await change('Final objective.');
+  const late = await h.command(third);
+  assert.deepEqual([late.state, late.version], ['unconfirmed', 3]);
+  assert.equal((await h.member('Iris')).version, 3);
+  await receipt('delivered');
+  assert.deepEqual(await h.command(third), { ...late, state: 'delivered', replayed: true });
+});
+
+test('D43 operator stop targets the queued assignment without stopping its settled predecessor', async t => {
+  const h = await setup(t);
+  await h.command(await h.spawn('Iris'));
+  const [first] = h.f.jobs.values();
+  Object.assign(first, { state: 'finished', coordinatorActive: false });
+  const iris = await h.spawn('Iris'), rowan = await h.spawn('Rowan');
+  const entered = defer(), release = defer();
+  h.f.behavior.prepareResearcher = async ({ profile }) => {
+    if (profile.romanName === 'Rowan') { entered.resolve(); await release.promise; }
+  };
+  const other = h.command(rowan);
+  await entered.promise;
+  const queued = h.command(iris);
+  try {
+    await t.waitFor(async () => assert.ok((await h.ledger()).reservations[iris.decision]));
+    const stopped = await h.f.service.stop({ projectId: h.projectId, researcher: 'Iris' }, origin);
+    assert.equal(stopped.remaining, 2);
+    assert.equal(stopped.researchers.find(r => r.romanName === 'Iris').status, 'stopping');
+    assert.equal(h.f.calls.stops.length, 0);
+  } finally { release.resolve(); }
+  assert.equal((await other).state, 'started');
+  assert.equal((await queued).state, 'not-started');
+  assert.equal(h.f.calls.starts.length, 2);
+  assert.equal((await h.status()).remaining, 3);
+});
+
+test('D43 a revoked assignment receives the operator stop at late publication, despite a new namesake', async t => {
+  const gate = defer(), started = defer();
+  const h = await setup(t, { onStart: started.resolve, startGate: gate, roundBoundaryStop: true });
+  const { f, pool, projectId, profiles } = h;
+  const launch = h.command(await h.spawn('Iris'));
+  const runId = await started.promise;
+  try {
+    await pool.saveProfile({ profileId: profiles.Iris.profileId, expectedRevision: 1, changes: { romanName: 'June' } }, operator);
+    await pool.saveProfile({ expectedRevision: 0, changes: { displayName: '新成员', romanName: 'Iris', model } }, operator);
+    await f.service.privateProjectSettings('authorize', { projectId, researchers: ['Iris'], expectedRevision: 2, capacity: 4 }, () => {});
+    const stopped = await f.service.stop({ projectId, researcher: 'Iris' }, origin);
+    assert.equal(stopped.remaining, 3);
+    assert.equal(stopped.researchers[0].status, 'available');
+    assert.equal(f.calls.stops.length, 0);
+  } finally { gate.resolve(); }
+  assert.equal((await launch).state, 'stop-requested');
+  assert.deepEqual(f.calls.stops.map(x => x.runId), [runId]);
+  assert.equal((await h.command(await h.spawn('Iris'))).state, 'started');
+  assert.equal((await h.status()).remaining, 2);
+  Object.assign(f.jobs.get(runId), { state: 'stopped', coordinatorActive: false });
+  assert.equal((await h.status()).remaining, 3);
+  assert.equal((await h.member('Iris')).status, 'started');
+  assert.equal(f.calls.stops.length, 1);
+  assert.equal((await f.service.stop({ projectId, force: true }, origin)).remaining, 4);
+  assert.equal(f.calls.stops.length, 2);
+  assert.notEqual(f.calls.stops[1].runId, runId);
+});
+
+test('D44 completed Goal cleanup and automatic restart permission are independent', async t => {
+  const { f, command, spawn, context, projectId } = await setup(t, { roundBoundaryStop: true });
+  await command(await spawn('Iris'));
+  const { goalId, generation } = await f.service.mainGoal('status', {}, context);
+  const completed = await f.service.mainGoal('complete', { projectId, goalId, generation, factIds: ['a'.repeat(16)] }, context);
+  assert.equal(completed.state, 'completed');
+  const [run] = f.jobs.values();
+  Object.assign(run, { state: 'stopped', coordinatorActive: false });
+  delete run.cleanupPending;
+  const goal = () => f.service.goal('status', { projectId }, origin);
+  assert.equal((await goal()).workerStopReconciliation?.state, 'unknown');
+  run.cleanupPending = false;
+  assert.equal((await goal()).workerStopReconciliation.state, 'settled');
+  const doctor = await f.service.doctor({ projectId }, origin);
+  assert.ok(!doctor.issues.includes('PROJECT_DOCTOR_GOAL_UNSETTLED'));
+  assert.equal(doctor.goal.state, 'completed');
+  assert.equal(doctor.goal.cleanupPending, false);
+  assert.equal(doctor.goal.restartAuthorization, 'none');
+});
+
 test('D14 D43 late run receipt inherits exactly the requested stop after acceptance timeout', async t => {
   const gate = defer(), started = defer();
   const h = await setup(t, { timeouts: { controlMs: 500 }, onStart: id => started.resolve(id), startGate: gate });
@@ -220,8 +334,9 @@ test('D14 D43 late run receipt inherits exactly the requested stop after accepta
   assert.equal(h.f.calls.starts.length, 1);
 });
 
-for (const sent of [false, true]) {
-  test('D14 D23 restart at the Host dispatch boundary, call issued=' + sent, async t => {
+for (const checkpointKind of ['reserved', 'dispatching', 'retire before status']) {
+  test('D14 D23 restart at the Host dispatch boundary, ' + checkpointKind, async t => {
+    const sent = checkpointKind === 'dispatching';
     const entered = defer(), release = defer();
     const obstacle = sent
       ? { onAdmission: entered.resolve, admissionGate: release, admissionError: 'WORKER_BUSY' }
@@ -231,10 +346,12 @@ for (const sent of [false, true]) {
     const request = await h.spawn('Iris');
     const files = ['research/projects/' + projectId + '/project.json', POOL_ROOT + '/index.json',
       POOL_ROOT + '/requests/' + projectId + '/' + request.decision + '.json'].map(name => path.join(f.dataDir, name));
+    const retire = () => f.service.researcher('retire', { romanName: 'Iris', expectedRevision: 1 }, origin);
     const launch = h.command(request);
     let checkpoint;
     try {
       await entered.promise;
+      await assert.rejects(retire(), { code: 'POOL_PROFILE_BUSY' });
       checkpoint = await Promise.all(files.map(file => fs.readFile(file)));
     } finally { release.resolve(); }
     await launch;
@@ -242,6 +359,13 @@ for (const sent of [false, true]) {
     await Promise.all(files.map((file, i) => fs.writeFile(file, checkpoint[i])));
     for (const key of Object.keys(obstacle)) delete f.behavior[key];
     await f.open();
+    if (checkpointKind === 'retire before status') {
+      assert.equal((await retire()).retired, true);
+      assert.equal((await h.pool.roster(projectId)).remaining, 4);
+      assert.deepEqual((await h.ledger()).reservations, {});
+      return;
+    }
+    if (sent) await assert.rejects(retire(), { code: 'POOL_PROFILE_BUSY' });
     const state = await h.status();
     assert.equal(state.remaining, sent ? 3 : 4);
     assert.equal(state.researchers.find(row => row.romanName === 'Iris').status, sent ? 'unconfirmed' : 'available');
@@ -293,9 +417,10 @@ test('D12–24 pre-admission rejection releases, unknown startup keeps its reser
   assert.equal((await h.status()).remaining, 4);
   h.f.behavior.admissionError = null;
   h.f.behavior.startError = true;
+  h.f.behavior.startErrorCode = 'WORKER_BUSY';
   const b = await h.spawn('Iris');
   assert.notEqual(b.decision, a.decision);
-  await h.command(b);
+  assert.notEqual((await h.command(b)).state, 'not-started');
   assert.equal((await h.status()).remaining, 3);
   assert.equal((await h.command(b)).replayed, true);
   assert.equal(h.f.calls.starts.length, 2);

@@ -144,13 +144,19 @@ export function createPrivatePool(sdk) {
     requirePool(catalog?.ok !== false && !catalog?.error && Array.isArray(catalog?.models), 'MODEL_CATALOG_INVALID');
     return catalog.models;
   }
+  async function readProfile(id, sha) {
+    requirePool(isResearcherId(id) && /^[a-f0-9]{64}$/.test(sha), 'POOL_PROFILE_CHANGED');
+    const bytes = await store.read(profilePath(id, sha));
+    requirePool(digest(bytes) === sha, 'POOL_PROFILE_CHANGED');
+    const profile = JSON.parse(bytes.toString('utf8'));
+    requirePool(profile.profileId === id, 'POOL_PROFILE_CHANGED');
+    return profile;
+  }
   async function loadProfile(index, id, catalog) {
     const mark = index.people[id];
-    requirePool(isResearcherId(id) && mark, 'POOL_UNKNOWN_PROFILE');
-    const bytes = await store.read(profilePath(id, mark.sha256));
-    requirePool(digest(bytes) === mark.sha256, 'POOL_PROFILE_CHANGED');
-    const { profileId, revision, ...options } = JSON.parse(bytes.toString('utf8'));
-    requirePool(profileId === id && mark.revision === revision && mark.romanName === options.romanName, 'POOL_PROFILE_CHANGED');
+    requirePool(mark, 'POOL_UNKNOWN_PROFILE');
+    const { profileId, revision, ...options } = await readProfile(id, mark.sha256);
+    requirePool(mark.revision === revision && mark.romanName === options.romanName, 'POOL_PROFILE_CHANGED');
     return { profileId, revision, ...validateConfig(options, catalog) };
   }
 
@@ -177,7 +183,7 @@ export function createPrivatePool(sdk) {
         witness = await store.readWitness(INDEX);
         requirePool(witness.bytes.toString('utf8') === bytes, 'POOL_COMMIT_UNCONFIRMED');
       }
-      return run({ index, commit, store, load: (id, catalog) => loadProfile(index, id, catalog), models });
+      return run({ index, commit, store, readProfile, load: (id, catalog) => loadProfile(index, id, catalog), models });
     });
   }
 
@@ -221,7 +227,8 @@ export function createPrivatePool(sdk) {
         if (!Object.hasOwn(changes, 'displayName')) changes.displayName = roman(changes.romanName);
       } else requirePool(positive(expectedRevision) && !Object.hasOwn(changes, 'romanName'));
     } else requirePool(authority.actor === 'operator', 'POOL_ACCESS_DENIED');
-    return transaction(async ({ index, load, commit }) => {
+    return transaction(async tx => {
+      const { index, load, commit } = tx;
       authority.guard();
       const profileId = director && expectedRevision ? profileIdByName(index, roman(targetName)) : selected;
       if (director && expectedRevision) requirePool(profileId, 'POOL_UNKNOWN_PROFILE');
@@ -229,7 +236,11 @@ export function createPrivatePool(sdk) {
       requirePool(!index.people[from]?.retired, 'POOL_PROFILE_RETIRED');
       const current = from === undefined ? null : await load(from);
       requirePool((current?.revision ?? 0) === expectedRevision, 'POOL_CONFLICT');
-      if (retire) requirePool(!Object.values(index.reservations).some(lease => lease.person === profileId), 'POOL_PROFILE_BUSY');
+      if (retire) {
+        const held = Object.values(index.reservations).filter(lease => lease.person === profileId);
+        for (const lease of held) await authority.reconcileLease?.(tx, lease);
+        requirePool(held.every(lease => !index.reservations[lease.id]), 'POOL_PROFILE_BUSY');
+      }
       const id = profileId ?? 'person-' + randomUUID().replaceAll('-', '');
       const revision = profileId ? current.revision + 1 : 1;
       const { profileId: _, revision: __, ...base } = current ?? defaults;

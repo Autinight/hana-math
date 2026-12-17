@@ -1590,15 +1590,17 @@ test('D44 a Goal pause leaves issued work live, a graceful Goal stop bars new Wo
   const h = await privateIntegration(t, { holdWorker });
   await h.command('spawn', { task: 'Check the endpoint.' });
   const job = h.dispatch();
+  let stop;
   try {
     const worker = await h.wait('worker-send');
     const note = claim => h.tool('gm_add', { kind: 'direction', claim }, worker.context);
     const goal = action => h.strict({ action }, 'math_team_goal').then(good);
     assert.equal((await goal('pause')).state, 'paused');
     good(await note('Authorized during pause.'));
-    const stop = await goal('stop');
+    stop = await goal('stop');
     assert.equal(stop.state, 'stopped');
     assert.equal(stop.workerStop.cleanupPending, true);
+    assert.equal(stop.workerStopReconciliation?.state, 'pending');
     assert.equal((await note('Late note.')).isError, true);
     for (const [name, args] of [
       ['math_local_memory', { action: 'read' }],
@@ -1615,6 +1617,13 @@ test('D44 a Goal pause leaves issued work live, a graceful Goal stop bars new Wo
   assert.deepEqual(run.workerToolFailures.map(({ at, ...row }) => row), [
     { tool: 'gm_add' }, { tool: 'math_local_memory', action: 'read' }, { tool: 'math_worker_handoff' },
   ].map(op => ({ ...op, assignmentVersion: 1, code: 'POOL_STOP_REQUESTED' })));
+  const goal = good(await h.tool('math_goal', { action: 'status', projectId: h.pid }));
+  const now = goal.workerStopReconciliation;
+  assert.deepEqual(goal.workerStop, stop.workerStop);
+  assert.equal(now.state, 'settled');
+  assert.equal(now.generation, stop.workerStop.generation);
+  assert.equal(now.targets[0].runId, h.calls.tasks.find(row => row.metadata?.researchRunId).metadata.researchRunId);
+  assert.doesNotMatch(JSON.stringify([goal, stop]), /person-|workerId|sessionPath/);
 });
 
 test('D44 a requested stop waits for the original candidate to settle, without resuming its Worker', options, async t => {
@@ -1635,6 +1644,98 @@ test('D44 a requested stop waits for the original candidate to settle, without r
   const original = await h.wait('worker-send');
   assert.equal(original.turn, 1);
 });
+
+test('H3 refusal on the disk succession check returns capacity once before run registration', options, async t => {
+  const h = await privateIntegration(t, { capacity: 1 });
+  const file = path.join(h.dataDir, 'research/projects', h.pid, 'project.json');
+  const rename = fs.rename;
+  let injected = false;
+  const mark = t.mock.method(fs, 'rename', async (from, to) => {
+    if (to === file && !injected) {
+      const record = JSON.parse(await fs.readFile(from));
+      if (record.researchers[0]?.start.state === 'pending') {
+        injected = true;
+        await fs.writeFile(from, JSON.stringify({ ...record, lifecycle: 'superseded' }));
+      }
+    }
+    return rename(from, to);
+  });
+  syncBuiltinESMExports();
+  const input = { action: 'spawn', researcher: 'Iris', task: 'Canceled launch.', decision: (await h.status()).researchers[0].decision };
+  let reply;
+  try { reply = (await h.strict(input)).details; }
+  finally { mark.mock.restore(); syncBuiltinESMExports(); }
+  assert.equal(injected, true);
+  assert.equal(reply.state, 'not-started');
+  assert.equal(reply.remaining, 1);
+  assert.deepEqual((await h.strict(input)).details, { ...reply, replayed: true });
+  assert.equal(h.calls.tasks.filter(row => row.metadata?.researchRunId).length, 0);
+  await h.restart();
+  assert.equal((await h.status()).remaining, 1);
+  good(await h.tool('math_researcher', { action: 'retire', romanName: 'Iris', expectedRevision: 1 }));
+});
+
+for (const first of ['operator', 'Main', 'settled', 'apply']) {
+  test('D23 J06 recover an unreported handoff after restart, first observation by ' + first, options, async t => {
+    const summary = 'Recovered endpoint obstruction.';
+    const h = await privateIntegration(t, { deferHistoricalWork: true, workerTurn: async (session, tool) => {
+      good(await tool('math_worker_handoff', { status: 'blocked', summary }, session.context));
+    } });
+    const { pid: projectId, dataDir } = h;
+    const { decision } = (await h.status()).researchers[0];
+    await h.command('spawn', { decision, task: 'Test the endpoint.' });
+    const index = path.join(dataDir, POOL_ROOT, 'index.json');
+    const request = path.join(dataDir, POOL_ROOT, 'requests', projectId, decision + '.json');
+    const [reserved, started] = await Promise.all([fs.readFile(index), fs.readFile(request)]);
+    const { attempt } = JSON.parse(started);
+    await h.dispatch();
+    await h.wait('main-send:2');
+    good(await h.raw({ action: 'pause' }, 'math_team_goal'));
+    const sends = h.calls.send.length;
+    await h.close();
+    const events = path.join(dataDir, 'research/main-events', projectId);
+    await fs.rename(events, events + '.before');
+    if (first !== 'settled') await Promise.all([fs.writeFile(index, reserved), fs.writeFile(request, started)]);
+    if (first === 'apply') {
+      const journal = path.join(dataDir, 'research/runs', attempt, 'run.json');
+      const record = JSON.parse(await fs.readFile(journal));
+      delete record.workerSettledAt;
+      await fs.writeFile(journal, JSON.stringify(record));
+    }
+    await h.restart();
+    const remaining = async () => (await h.pool.roster(projectId)).remaining;
+    if (first === 'operator') assert.equal(good(await h.tool('math_project', { projectId, action: 'status' })).remaining, 2);
+    if (first === 'apply') {
+      const reconcile = mode => h.tool('math_project', { action: 'reconcile_runs', mode, projectId, runIds: [attempt] }).then(good);
+      assert.equal((await reconcile('inspect')).allSettled, false);
+      assert.equal(await remaining(), 1);
+      assert.equal((await reconcile('apply')).allSettled, true);
+      assert.equal(await remaining(), 2);
+      const receipt = await fs.readFile(request);
+      assert.equal((await reconcile('apply')).allSettled, true);
+      assert.deepEqual(await fs.readFile(request), receipt);
+    }
+    for (let i = 0; i < 3; i++) {
+      if (i === 2) await h.restart();
+      const state = await h.status();
+      assert.equal(state.remaining, 2);
+      assert.equal(state.outstanding?.length, 1);
+      assert.ok(state.outstanding[0].report.endsWith(summary));
+    }
+    assert.equal(h.calls.send.length, sends);
+    assert.equal((await fs.readdir(events)).length, 1);
+    if (first === 'apply') {
+      assert.equal(good(await h.tool('math_researcher', { action: 'retire', romanName: 'Iris', expectedRevision: 1 })).retired, true);
+    } else if (first === 'operator') {
+      const grant = (expectedRevision, researchers) => h.tool('math_staffing',
+        { action: 'authorize', projectId, expectedRevision, researchers, capacity: 2 }).then(good);
+      const revoked = await grant(1, []);
+      await grant(revoked.revision, ['Iris']);
+      await h.restart();
+      assert.equal((await h.status()).outstanding, undefined);
+    }
+  });
+}
 
 test('D14 D22 J06 an interrupted run releases once and leaves its exit report after restart', options, async t => {
   const h = await privateIntegration(t);
@@ -1717,6 +1818,144 @@ test('D23 D44 force stop keeps the reservation while the Core registration is un
   const run = JSON.parse(await fs.readFile(path.join(h.dataDir, 'research/runs', metadata.researchRunId, 'run.json')));
   assert.equal(run.pendingMutations.length, 1);
   assert.deepEqual(JSON.parse(await fs.readFile(path.join(h.dataDir, 'research/core-calls', request.requestId, 'request.json'))), request);
+});
+
+test('H4 an expired round carries the confirmed replacement into the next Worker turn', options, async t => {
+  const h = await privateIntegration(t, { workerTurn: async session => {
+    if (session.workerIndex === 1) return finishA.promise;
+    h.event('B starts').resolve(session);
+    await finishB.promise;
+  } }, { maxRounds: 2, roundDelaySeconds: 0, roundTimeoutSeconds: 5 });
+  const finishA = h.gate(), finishB = h.gate();
+  await h.command('spawn', { task: 'First task.' });
+  const rename = fs.rename;
+  let expired = false;
+  const hook = t.mock.method(fs, 'rename', async (from, to) => {
+    if (!expired && to.endsWith('/run.json') && JSON.parse(await fs.readFile(from)).assignmentVersion === 2) {
+      expired = true;
+      t.mock.timers.tick(5000);
+      t.mock.timers.reset();
+    }
+    return rename(from, to);
+  });
+  syncBuiltinESMExports();
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const job = h.dispatch();
+  try {
+    await h.wait('worker-send');
+    const before = await h.status();
+    const change = { action: 'steer', researcher: 'Iris', decision: before.researchers[0].decision, reassign: true, task: 'Second task.' };
+    assert.equal(good(await h.strict(change)).state, 'pending');
+    finishA.resolve();
+    const next = await h.wait('B starts');
+    assert.ok(expired);
+    assert.match(h.calls.send.find(s => s.sessionId === next.sessionId).text, /Second task\./);
+    const current = await h.status();
+    assert.equal(current.researchers[0].version, 2);
+    assert.equal(current.researchers[0].assignment, change.task);
+    const replay = good(await h.strict(change));
+    assert.deepEqual([replay.state, replay.version], ['delivered', 2]);
+    const stop = decision => h.strict({ action: 'stop', all: true, decision });
+    assert.equal((await stop(before.stopAllDecision)).details.error.code, 'POOL_DECISION_STALE');
+    assert.equal(good(await stop(current.stopAllDecision)).state, 'stop-requested');
+  } finally {
+    t.mock.timers.reset();
+    hook.mock.restore(); syncBuiltinESMExports();
+    finishA.resolve(); finishB.resolve();
+  }
+  await job;
+  await t.waitFor(async () => assert.equal((await h.status()).remaining, 2));
+});
+
+test('H4 a restart after the reassignment claim resolves the original unswitched request', options, async t => {
+  const h = await privateIntegration(t, { deferHistoricalWork: true });
+  h.behavior.holdWorker = h.gate();
+  await h.command('spawn', { task: 'First task.' });
+  const job = h.dispatch();
+  await h.wait('worker-send');
+  const { decision } = (await h.status()).researchers[0];
+  const change = { action: 'steer', researcher: 'Iris', decision, reassign: true, task: 'Never sent.' };
+  assert.equal(good(await h.strict(change)).state, 'pending');
+  const runId = h.calls.tasks.find(row => row.metadata?.researchRunId).metadata.researchRunId;
+  const files = ['research/runs/' + runId + '/run.json', 'research/projects/' + h.pid + '/project.json',
+    'research/main-controls/' + h.pid + '.json', POOL_ROOT + '/index.json',
+    POOL_ROOT + '/requests/' + h.pid + '/' + decision + '.json'].map(name => path.join(h.dataDir, name));
+  const checkpoint = await Promise.all(files.map(file => fs.readFile(file)));
+  await h.close();
+  await job;
+  await Promise.all(files.map((file, i) => fs.writeFile(file, checkpoint[i])));
+  await h.restart();
+  const replay = await h.strict(change);
+  assert.equal(replay.details.state, 'undelivered');
+  assert.equal(replay.details.replayed, true);
+  const current = await h.status();
+  assert.equal(current.remaining, 1);
+  assert.equal(current.researchers[0].version, 1);
+  assert.equal(current.researchers[0].reassignment, undefined);
+  assert.ok(!h.calls.send.some(row => row.text.includes(change.task)));
+});
+
+test('D22 a graceful stop during Fact validation wins before the handoff is recorded', options, async t => {
+  const holdWorker = deferred();
+  const h = await privateIntegration(t, { holdWorker });
+  const id = 'a'.repeat(16), fact = path.join(h.dataDir, 'context/projects', h.pid, 'shared/fact_graph/facts', id + '.md');
+  await fs.mkdir(path.dirname(fact), { recursive: true });
+  await fs.writeFile(fact, 'Synthetic fact.');
+  await h.command('spawn', { task: 'Check a known fact.' });
+  const job = h.dispatch();
+  const worker = await h.wait('worker-send');
+  const entered = deferred(), release = h.gate(), lstat = fs.lstat;
+  const hook = t.mock.method(fs, 'lstat', async (...args) => {
+    if (args[0] === fact) { entered.resolve(); await release.promise; }
+    return lstat(...args);
+  });
+  syncBuiltinESMExports();
+  try {
+    const attempt = h.tool('math_worker_handoff', { status: 'completed', summary: 'Must not appear.', fact_ids: [id] }, worker.context);
+    await deadline(entered.promise, 'handoff Fact check');
+    assert.equal((await h.command('stop')).state, 'stop-requested');
+    release.resolve();
+    assert.equal((await attempt).details.error?.code, 'POOL_STOP_REQUESTED');
+  } finally {
+    hook.mock.restore(); syncBuiltinESMExports();
+    release.resolve(); holdWorker.resolve();
+  }
+  const { metadata } = await job;
+  await t.waitFor(async () => assert.equal((await h.status()).remaining, 2));
+  const run = JSON.parse(await fs.readFile(path.join(h.dataDir, 'research/runs', metadata.researchRunId, 'run.json')));
+  assert.equal(run.handoff, undefined);
+  assert.equal((await h.status()).outstanding, undefined);
+});
+
+test('D22 a deadline after handoff publication preserves the committed receipt', options, async t => {
+  const holdWorker = deferred();
+  const h = await privateIntegration(t, { holdWorker });
+  await h.command('spawn', { task: 'Try the endpoint.' });
+  const job = h.dispatch();
+  const worker = await h.wait('worker-send');
+  const handoff = () => h.tool('math_worker_handoff', { status: 'blocked', summary: 'No uniform gap.' }, worker.context).then(good);
+  const now = Date.now, rename = fs.rename;
+  let clock;
+  const time = t.mock.method(Date, 'now', () => clock ?? now());
+  const hook = t.mock.method(fs, 'rename', async (from, to) => {
+    await rename(from, to);
+    if (to.endsWith('/run.json')) {
+      const record = JSON.parse(await fs.readFile(to));
+      if (record.handoff) clock = record.roundDeadlineAt + 1;
+    }
+  });
+  syncBuiltinESMExports();
+  try {
+    let receipt;
+    try { receipt = await handoff(); }
+    finally { hook.mock.restore(); syncBuiltinESMExports(); time.mock.restore(); }
+    assert.ok(clock);
+    assert.equal(receipt.handoffRecorded, true);
+    assert.deepEqual(await handoff(), receipt);
+    assert.equal((await h.command('stop')).state, 'stop-requested');
+  } finally { holdWorker.resolve(); }
+  await job;
+  await t.waitFor(async () => assert.equal((await h.status()).outstanding?.length, 1));
 });
 
 test('D22 D33 an accepted handoff beats a queued reassignment, survives stop and stays on the original task after restart', options, async t => {
@@ -1812,6 +2051,11 @@ test('D31 ordinary guidance resumes the same Worker without touching the assignm
     const before = await h.status();
     const guidance = 'Consider the case $x=1$.\n  Keep equality.';
     assert.equal((await h.command('steer', { guidance })).state, 'accepted');
+    for (const followup of ['Second.', 'Third.', 'Fourth.']) {
+      const { decision } = (await h.status()).researchers[0];
+      const reply = await h.project.teamCommand({ action: 'steer', researcher: 'Iris', decision, guidance: followup }, h.main.context);
+      assert.deepEqual([reply.state, reply.code], ['undelivered', 'POOL_GUIDANCE_PENDING']);
+    }
     const after = await h.status();
     assert.equal(after.researchers[0].version, 1);
     assert.equal(after.remaining, 1);

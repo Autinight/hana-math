@@ -35,9 +35,6 @@ export async function recordHandoff({ r, entry, args, store, persist, live }) {
   if (args.status === 'completed') check(factIds.length > 0, 'HANDOFF_UNVERIFIED_FACTS');
 
   const { meta } = r;
-  if (meta.privateAssignment) {
-    check(!meta.stopRequested && entry.assignmentVersion === meta.assignmentVersion, 'POOL_ASSIGNMENT_STALE');
-  }
   const same = h => h.status === args.status && h.summary === args.summary && JSON.stringify(h.factIds) === JSON.stringify(factIds);
   if (r.handoffPending) {
     check(same(r.handoffPending.handoff), 'HANDOFF_CONFLICT');
@@ -53,12 +50,15 @@ export async function recordHandoff({ r, entry, args, store, persist, live }) {
   // flag only after a durable record. All retries share this commit.
   const promise = Promise.resolve().then(async () => {
     for (const id of factIds) check(await activeFact(store, meta, id), 'HANDOFF_UNVERIFIED_FACTS');
-    live();
+    await live();
+    if (meta.privateAssignment) {
+      check(!meta.stopRequested, 'POOL_STOP_REQUESTED');
+      check(handoff.assignmentVersion === meta.assignmentVersion, 'POOL_ASSIGNMENT_STALE');
+    }
     meta.handoff = handoff;
     try { await persist(r); }
     catch (error) { delete meta.handoff; throw error; }
     r.handoffRequested = true;
-    live();
     return receipt(meta, handoff);
   });
   r.handoffPending = { promise, handoff };

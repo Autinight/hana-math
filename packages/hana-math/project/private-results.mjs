@@ -11,7 +11,7 @@ const decision = /^d[0-9a-f]{20}$/;
 const validTask = id => typeof id === 'string' && /^run-[0-9a-f-]{36}$/.test(id);
 const requestDir = pid => `${POOL_ROOT}/requests/${pid}`;
 
-export function createPrivateResults({ sdk, pool, store, research, get, getGoals, live, bounded }) {
+export function createPrivateResults({ sdk, pool, store, research, get, getGoals, live, bounded, freshProjects }) {
   async function terminal(request, { historical = false } = {}) {
     const { projectId, attempt: runId, version, person, result, snapshot, key } = request;
     if (result?.state !== 'settled' || snapshot.kind !== 'goal') return;
@@ -24,7 +24,7 @@ export function createPrivateResults({ sdk, pool, store, research, get, getGoals
     const a = run.privateAssignment, h = run.handoff;
     check(isPrivateWorkerRun(run) && run.projectId === projectId && run.runId === runId
       && run.workerId === person && !run.refinementScope
-      && a.id === key && a.membership === snapshot.membership && a.goalId === request.goalId
+      && a.id === key && a.membership === snapshot.membership && a.goalId === request.goalId && a.version === version
       && diagnostic?.projectId === projectId && diagnostic.workerId === person && diagnostic.runId === runId
       && runSettlementState(diagnostic) === 'settled' && run.state === diagnostic.state, 'POOL_LEDGER_INVALID');
     if (historical) {
@@ -52,6 +52,8 @@ export function createPrivateResults({ sdk, pool, store, research, get, getGoals
     getGoals().notifyEvent(projectId, event);
   }
   async function recover(projectId) {
+    const p = get(projectId);
+    if (freshProjects.has(p) || p.unconfirmedResults === false) return;
     const base = requestDir(projectId);
     const files = await store.list(base).catch(e => { if (e.code !== 'ENOENT') throw e; return []; });
     const reserved = await pool.transaction(({ index }) => new Set(Object.keys(index.reservations)));
@@ -66,7 +68,7 @@ export function createPrivateResults({ sdk, pool, store, research, get, getGoals
         await terminal(request, { historical: true });
       } catch { missing++; }
     }
-    return missing;
+    p.unconfirmedResults = missing > 0;
   }
   function currentName(index, projectId, { workerId, membership }) {
     const members = index.grants[projectId]?.members;
