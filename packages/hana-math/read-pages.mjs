@@ -13,17 +13,18 @@ const invalid = () => { throw Object.assign(new Error('Discard the earlier pages
 const tooLarge = () => { throw Object.assign(new Error('Cannot deliver a complete reading envelope.'), { code: 'READ_ENVELOPE_LIMIT' }); };
 const enc = parts => 'r1_' + Buffer.from(JSON.stringify(parts)).toString('base64url');
 const headers = ['ok', 'authority', 'projectId', 'referenceProjectId', 'readOnlyReference', 'warning', 'section',
-  'paperId', 'activeVersion', 'path', 'mode', 'view', 'exploreId', 'status', 'subgoalId', 'submissionId', 'partial', 'subgoalStatus', 'subgoalCounts'];
+  'paperId', 'activeVersion', 'path', 'mode', 'view', 'exploreId', 'status', 'planId', 'branchId', 'taskId', 'level', 'subgoalId', 'submissionId', 'partial', 'subgoalStatus', 'subgoalCounts'];
 
-function position(scope, args) {
+function position(scope, args, list) {
   const { cursor, ...selection } = args;
   const key = sha([scope, selection]);
   const token = (source, version, row, offset) => enc([source, version, row, offset, sha([key, source, version, row, offset])]);
   if (cursor == null) return { token, source: null, row: 0, offset: 0 };
+  if (list && !cursor.startsWith('r1_')) return { token, source: cursor, row: 0, offset: 0 };
   try {
     if (typeof cursor !== 'string' || cursor.length > readCursorSchema.maxLength) invalid();
     const [source, version, row, offset] = JSON.parse(Buffer.from(cursor.slice(3), 'base64url'));
-    if (!natural(row) || !natural(offset) || (source !== null && !/^p[0-9]{1,10}_[0-9]{1,10}_[0-9a-f]{64}$/.test(source))
+    if (!natural(row) || !natural(offset) || (source !== null && (typeof source !== 'string' || !/^[a-zA-Z0-9_-]{1,128}$/.test(source)))
       || (version !== null && !/^[a-f0-9]{64}$/.test(version)) || cursor !== token(source, version, row, offset)) invalid();
     return { token, source, version, row, offset };
   } catch { invalid(); }
@@ -61,20 +62,27 @@ function projection(item) {
   return { text: JSON.stringify(item), encoding: 'json' };
 }
 
+export function readActionPages(scope, args, load) {
+  const { cursor, ...request } = args;
+  const list = ['branch_list', 'task_list', 'list', 'list_proposals'].includes(request.action);
+  return readPages(scope, args, source => load(source ? { ...request, cursor: source } : request,
+    { continuation: !!cursor }), undefined, list);
+}
+
 /**
  * Page the final object including its wrapper. An inner Core page keeps its
  * native version and query. It advances only after the last outer fragment.
  * load must use the supplied source position only for the authorized read.
  */
-export async function readPages(scope, args, load, recheck = () => {}) {
-  const { token, source, version, row, offset } = position(scope, args);
+export async function readPages(scope, args, load, recheck = () => {}, list = false) {
+  const { token, source, version, row, offset } = position(scope, args, list);
   const raw = await load(source);
   await recheck();
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) invalid();
+  const nested = raw.complete === false && typeof raw.hasMore === 'boolean' && 'nextCursor' in raw;
+  if (!nested && !version && fits(raw)) return raw;
   const identity = sha(raw);
   if (version != null && version !== identity) invalid();
-  const nested = raw.complete === false && typeof raw.hasMore === 'boolean' && 'nextCursor' in raw;
-  if (!nested && !args.cursor && fits(raw)) return raw;
   const data = { ...raw };
   const nextSource = nested && raw.hasMore ? raw.nextCursor : null;
   if (nested) {
@@ -83,7 +91,7 @@ export async function readPages(scope, args, load, recheck = () => {}) {
     delete data.hasMore;
     delete data.nextCursor;
   }
-  const after = nextSource ? token(nextSource, null, 0, 0) : null;
+  const after = nextSource ? token(nextSource, null, 0, 0) : list ? raw.nextCursor ?? null : null;
   const part = (value, more = after) => ({
     ...value, readVersion: raw.version ?? identity, complete: false, hasMore: !!more, nextCursor: more,
   });

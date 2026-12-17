@@ -98,7 +98,7 @@ A 表默认给外部管理者，B 表共享字段默认按 Refiner 的任务写�
 | `math_proof_refinement` | `layer` | 字符串 | 是·可空 | Select the part of the branch context relevant to your question. |
 | `math_proof_refinement` | `query` | 字符串 | 是·可空 | Search visible lists by text. L4 requires a single line of mathematical terms. |
 | `math_proof_refinement` | `fields` | 字符串数组 | 是·可空 | Select supported fields for the branch or task list. Leave null for the standard view. |
-| `math_proof_refinement` | `cursor` | 字符串 | 是·可空 | Continue the same list using its returned nextCursor. |
+| `math_proof_refinement` | `cursor` | 字符串 | 是·可空 | Continue the same plan, branch, task, context or list read with its returned nextCursor. |
 | `math_proof_refinement` | `limit` | 整数 | 是·可空 | Cap a list page at 1–100 entries. For L4 use 1–50, default 10. Memory search returns at most 10 per kind. |
 | `math_proof_refinement` | `searchKind` | 字符串 | 是·可空 | In L4, choose verified Facts or working memory. Defaults to facts. |
 | `math_proof_refinement` | `kind` | 字符串 | 是·可空 | Classify a branch note by its value to later work. |

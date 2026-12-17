@@ -1,5 +1,6 @@
 import path from 'node:path';
 import { contextId } from '../context-service.mjs';
+import { isResearcherId } from '../project-workers.mjs';
 import { message, line, substitute } from '../messages.mjs';
 import templates from '../messages.generated.mjs';
 import { SESSION_PROMPT_BYTES } from '../verification-report.mjs';
@@ -631,23 +632,38 @@ export function createProjectRefinementOrchestration({
     if (coverageJobs.size) await bounded(Promise.allSettled([...coverageJobs.values()].map(job => job.done))).catch(() => {});
   }
 
-  async function taskView(projectId, result, { active, pending, includeRoster }) {
+  function branchView({ leadSession, refinerSessionId, refinerSessionPath, ...branch }) {
+    return branch;
+  }
+
+  async function taskView(p, result, { activity, includeRoster = false } = {}) {
     const { task } = result;
-    const roster = await pool.roster(projectId, { operator: true });
-    const names = new Map(roster.researchers.map(row => [row.profileId, row.romanName]));
-    const runView = ({ workerId, ...run }) => ({ ...run, researcher: names.get(workerId) ?? null });
-    setRefinementWorkerRuns(task, active.map(runView));
-    for (const key of ['lastWorkerHandoff', 'lastWorkerExit']) if (task[key]) task[key] = runView(task[key]);
-    if (pending.length) task.pendingResearchers = pending.map(id => names.get(id) ?? null);
-    if (includeRoster) {
-      const occupied = active.length + pending.length;
-      result.team = { occupied, maxWorkers: task.budget.maxWorkers, remaining: roster.remaining, capacity: roster.capacity,
+    if (result.branch) result.branch = branchView(result.branch);
+    const { active, pending } = activity ?? { active: task.activeWorkerRuns, pending: [] };
+    if (p.meta.schemaVersion !== 2) {
+      if (activity) setRefinementWorkerRuns(task, active);
+      if (pending.length) task.pendingWorkerIds = pending;
+      return result;
+    }
+    const projectId = p.meta.projectId;
+    const roster = includeRoster && await pool.roster(projectId, { operator: true });
+    if (active.length || pending.length || task.lastWorkerExit || task.lastWorkerHandoff) {
+      const names = roster ? new Map(roster.researchers.map(row => [row.profileId, row.romanName]))
+        : await pool.authorizedNames(projectId);
+      const runView = ({ workerId, ...run }) => ({ ...run, researcher: names.get(workerId) ?? null });
+      setRefinementWorkerRuns(task, active.map(runView));
+      for (const key of ['lastWorkerHandoff', 'lastWorkerExit']) if (task[key]) task[key] = runView(task[key]);
+      if (pending.length) task.pendingResearchers = pending.map(id => names.get(id) ?? null);
+    } else setRefinementWorkerRuns(task, []);
+    if (roster) {
+      result.team = { occupied: active.length + pending.length, maxWorkers: task.budget.maxWorkers,
+        remaining: roster.remaining, capacity: roster.capacity,
         researchers: roster.researchers.map(({ romanName, cost, status }) => ({ romanName, cost, status })) };
     }
     return result;
   }
 
-  async function refinement(args, ctx, tool) {
+  async function refinement(args, ctx, tool, { continuation = false } = {}) {
     const goals = getGoals();
     check(object(args) && typeof args.action === 'string', 'INVALID_INPUT');
     const { action } = args;
@@ -709,27 +725,21 @@ export function createProjectRefinementOrchestration({
       }
     }
     if (action === 'branch_list') {
-      if (actorRole === 'refiner') {
-        const single = await proofRefinement.getBranch({ projectId, branchId: boundBranchId });
-        return {
-          projectId,
-          activeTaskId: null,
-          branches: [single.branch],
-          total: 1,
-          hasMore: false,
-          nextCursor: null,
-        };
-      }
-      return await proofRefinement.listBranches({
-        projectId,
-        query: args.query ?? null,
-        fields: args.fields ?? null,
-        limit: args.limit ?? null,
-        cursor: args.cursor ?? null,
-      });
+      const page = await proofRefinement.listBranches({ projectId, branchId: boundBranchId,
+        query: args.query, fields: args.fields, limit: args.limit, cursor: args.cursor });
+      return { ...page, branches: page.branches.map(branchView) };
     }
     if (action === 'branch_get') {
-      return await proofRefinement.getBranch({ projectId, branchId: args.branchId });
+      const result = await proofRefinement.getBranch({ projectId, branchId: args.branchId });
+      const branch = branchView(result.branch);
+      if (p.meta.schemaVersion === 2) {
+        const records = [...branch.newFactRecords, ...branch.importedFactRecords];
+        if (records.some(fact => isResearcherId(fact.author))) {
+          const names = await pool.authorizedNames(projectId);
+          for (const fact of records) if (isResearcherId(fact.author)) fact.author = names.get(fact.author) ?? null;
+        }
+      }
+      return { ...result, branch };
     }
     if (action === 'import_facts') {
       return await proofRefinement.importProjectFacts({
@@ -742,7 +752,7 @@ export function createProjectRefinementOrchestration({
       });
     }
     if (action === 'task_create') {
-      return await proofRefinement.createTask({
+      const result = await proofRefinement.createTask({
         projectId,
         branchId: args.branchId,
         type: args.type,
@@ -752,6 +762,7 @@ export function createProjectRefinementOrchestration({
         idempotencyKey: args.idempotencyKey ?? null,
         createdBy: actorRole,
       });
+      return taskView(p, result);
     }
     if (action === 'task_list') {
       return await proofRefinement.listTasks({
@@ -765,16 +776,10 @@ export function createProjectRefinementOrchestration({
       });
     }
     if (action === 'task_get') {
-      const taskRes = await proofRefinement.getTask({ projectId, taskId: args.taskId });
-      if (actorRole === 'refiner') {
-        check(taskRes.task.branchId === boundBranchId, 'REFINEMENT_BRANCH_SCOPE_DENIED');
-      }
-      // Project the same occupancy used for admission, without writing task state.
-      const { active, pending } = await refinementWorkerActivity(p, taskRes.task, { readOnly: true });
-      if (p.meta.schemaVersion === 2) return taskView(projectId, taskRes, { active, pending, includeRoster: actorRole === 'refiner' });
-      setRefinementWorkerRuns(taskRes.task, active);
-      if (pending.length) taskRes.task.pendingWorkerIds = pending;
-      return taskRes;
+      const result = await proofRefinement.getTask({ projectId, taskId: args.taskId });
+      if (actorRole === 'refiner') check(result.task.branchId === boundBranchId, 'REFINEMENT_BRANCH_SCOPE_DENIED');
+      const activity = await refinementWorkerActivity(p, result.task, { readOnly: true });
+      return taskView(p, result, { activity, includeRoster: actorRole === 'refiner' });
     }
     if (action === 'task_transition') {
       // The refiner cannot publish a proof via a task transition.
@@ -783,7 +788,7 @@ export function createProjectRefinementOrchestration({
         const taskRes = await proofRefinement.getTask({ projectId, taskId: args.taskId });
         check(taskRes.task.branchId === boundBranchId, 'REFINEMENT_BRANCH_SCOPE_DENIED');
       }
-      return await proofRefinement.transitionTask({
+      const result = await proofRefinement.transitionTask({
         projectId,
         taskId: args.taskId,
         toStatus: args.toStatus,
@@ -791,6 +796,8 @@ export function createProjectRefinementOrchestration({
         actor: actorRole,
         handoff: args.handoff,
       });
+      if (result.activeTaskId !== args.taskId) result.activeTaskId = null;
+      return taskView(p, result);
     }
     if (action === 'context_layer') {
       return await proofRefinement.readContextLayer({
@@ -800,7 +807,7 @@ export function createProjectRefinementOrchestration({
         level: args.layer ?? 'L0',
         query: args.query ?? null,
         limit: args.limit ?? 10,
-        searchKind: args.searchKind ?? 'facts',
+        searchKind: args.searchKind ?? 'facts', cursor: args.cursor, continuation,
       });
     }
     if (action === 'branch_memory_add') {
@@ -1069,7 +1076,7 @@ export function createProjectRefinementOrchestration({
       return prepared.pending ? prepared : { ...prepared, ...REFINEMENT_REVIEW_DELIVERY };
     }
     if (action === 'report_error') {
-      return await proofRefinement.reportOriginalProofError({
+      const result = await proofRefinement.reportOriginalProofError({
         projectId,
         branchId: args.branchId,
         factIds: args.factIds,
@@ -1077,6 +1084,7 @@ export function createProjectRefinementOrchestration({
         evidence: args.detail ?? '',
         actor: actorRole,
       });
+      return { ...result, frozenBranchIds: result.frozenBranchIds.filter(id => id === boundBranchId) };
     }
     if (action === 'resolve_error') {
       // Revocation via this tool requires an external decision.
@@ -1104,8 +1112,8 @@ export function createProjectRefinementOrchestration({
       const target = active.find(run => run.runId === targetRunId);
       check(target && (args.workerId == null || target.workerId === args.workerId), 'REFINEMENT_WORKER_MISMATCH');
       if (args.researcher != null) {
-        const roster = await pool.roster(projectId, { operator: true });
-        check(roster.researchers.some(r => r.profileId === target.workerId && r.romanName === args.researcher), 'REFINEMENT_WORKER_MISMATCH');
+        const names = await pool.authorizedNames(projectId);
+        check(names.get(target.workerId) === args.researcher, 'REFINEMENT_WORKER_MISMATCH');
       }
       const worker = workerFor(p, target);
       check(worker.lastRun === targetRunId && worker.start.runId === targetRunId && worker.runs.includes(targetRunId)

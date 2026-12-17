@@ -218,6 +218,8 @@ export function createRefinementScope({
       const branch = await readBranch(projectId, branchId);
       check(branch.status === 'open', 'REFINEMENT_BRANCH_CLOSED', `Branch ${branchId} is ${branch.status}`);
 
+      if (input.taskId) check(branch.taskIds.includes(input.taskId), 'REFINEMENT_BRANCH_SCOPE_DENIED');
+      const targetTaskId = input.taskId ?? (branch.taskIds.includes(idx.activeTaskId) ? idx.activeTaskId : null);
       // Extract full verified transitive closure for requested facts via Python Core.
       // Any missing, revoked, tampered, or cyclic fact is rejected deterministically by Core.
       const extracted = await invokeCore(projectId, 'proof_artifact_extract', {
@@ -261,15 +263,10 @@ export function createRefinementScope({
 
       await saveBranch(projectId, branch);
       idx.branches[branchId] = summarizeBranch(branch);
-      if (newlyAddedFactIds.length > 0) {
-        const targetTaskId = (typeof input.taskId === 'string' && Object.hasOwn(idx.tasks, input.taskId))
-          ? input.taskId
-          : (idx.activeTaskId && idx.tasks[idx.activeTaskId]?.branchId === branchId ? idx.activeTaskId : null);
-        if (targetTaskId) {
-          const t = await readTask(projectId, targetTaskId);
-          t.metrics.importedFactsCount = (t.metrics.importedFactsCount || 0) + newlyAddedFactIds.length;
-          await saveTask(projectId, t);
-        }
+      if (targetTaskId && newlyAddedFactIds.length) {
+        const task = await readTask(projectId, targetTaskId);
+        task.metrics.importedFactsCount = (task.metrics.importedFactsCount || 0) + newlyAddedFactIds.length;
+        await saveTask(projectId, task);
       }
       await saveIndex(projectId, idx);
       const nextAllowed = computeBranchAllowedFactIds(branch);
@@ -309,6 +306,7 @@ export function createRefinementScope({
       const idx = await readIndex(projectId);
       const branch = await readBranch(projectId, branchId);
       check(branch.status === 'open', 'REFINEMENT_BRANCH_CLOSED', `Branch ${branchId} is ${branch.status}`);
+      if (taskId) check(branch.taskIds.includes(taskId), 'REFINEMENT_BRANCH_SCOPE_DENIED');
       if (!branch.newFactIds.includes(resolvedFact.factId)) {
         branch.newFactIds.push(resolvedFact.factId);
         branch.newFactRecords.push({
@@ -321,16 +319,16 @@ export function createRefinementScope({
           sha256: typeof resolvedFact.sha256 === 'string' ? resolvedFact.sha256 : null,
           recordedAt: new Date().toISOString(),
         });
+        await saveBranch(projectId, branch);
+        idx.branches[branchId] = summarizeBranch(branch);
+        if (taskId) {
+          const task = await readTask(projectId, taskId);
+          task.metrics.newFactsAdded = (task.metrics.newFactsAdded || 0) + 1;
+          task.metrics.verificationsRun = (task.metrics.verificationsRun || 0) + 1;
+          await saveTask(projectId, task);
+        }
+        await saveIndex(projectId, idx);
       }
-      await saveBranch(projectId, branch);
-      idx.branches[branchId] = summarizeBranch(branch);
-      if (taskId && Object.hasOwn(idx.tasks, taskId)) {
-        const task = await readTask(projectId, taskId);
-        task.metrics.newFactsAdded = (task.metrics.newFactsAdded || 0) + 1;
-        task.metrics.verificationsRun = (task.metrics.verificationsRun || 0) + 1;
-        await saveTask(projectId, task);
-      }
-      await saveIndex(projectId, idx);
       const nextAllowed = computeBranchAllowedFactIds(branch);
       emitScopeUpdate(projectId, branchId, nextAllowed);
       return {
@@ -350,7 +348,7 @@ export function createRefinementScope({
    * - L3: Extended closure facts + branch-local isolated memory + prior handoffs
    * - L4: On-demand read-only search in original Research Project (facts or non-canonical memory)
    */
-  async function readContextLayer({ projectId: rawProjectId, branchId, taskId = null, level = 'L0', query = null, limit = 10, searchKind = 'facts' } = {}) {
+  async function readContextLayer({ projectId: rawProjectId, branchId, taskId = null, level = 'L0', query = null, limit = 10, searchKind = 'facts', cursor, continuation = false } = {}) {
     assertOpen();
     const projectId = contextId(rawProjectId);
     const normLevel = String(level || 'L0').toUpperCase();
@@ -360,6 +358,29 @@ export function createRefinementScope({
     const branch = await readBranch(projectId, branchId);
     const task = taskId ? await readTask(projectId, taskId) : null;
     if (task) check(task.branchId === branchId, 'REFINEMENT_INVALID_INPUT', 'taskId does not belong to branchId');
+
+    if (normLevel === 'L4') {
+      const terms = cleanText(query, 512, 'REFINEMENT_INVALID_INPUT', { required: true, singleLine: true });
+      check(Number.isSafeInteger(limit) && limit >= 1 && limit <= 50 && ['facts', 'memory'].includes(searchKind),
+        'REFINEMENT_INVALID_INPUT', 'Search facts or memory with a limit of 1 to 50.');
+      check(hasCoreAdapter(), 'REFINEMENT_CORE_UNAVAILABLE', 'Python Core adapter is unavailable for L4 lookup');
+      const facts = searchKind === 'facts';
+      const request = { query: terms, ...(facts ? { limit } : { limit_per_kind: Math.min(limit, 10) }),
+        ...(cursor && { cursor }) };
+      const raw = await invokeCore(projectId, facts ? 'fact_search' : 'gm_search', request);
+      const { complete, version, hasMore, nextCursor, fragment, ...body } = raw;
+      const page = { level: 'L4', projectId, branchId, searchKind, query: terms,
+        ...(complete === false && { complete, version, hasMore, nextCursor, ...(fragment && { fragment }) }) };
+      if (!facts) return { ...page, authority: 'original-project-non-canonical-memory', results: body,
+        warning: 'Working notes from the original project are not verified premises.' };
+      const allowed = new Set(computeBranchAllowedFactIds(branch));
+      const results = Array.isArray(raw) ? raw : raw.results;
+      check(Array.isArray(results), 'REFINEMENT_CORE_INVALID', 'Missing Fact search results.');
+      if (fragment) page.fragment = { ...fragment, inBranchScope: allowed.has(fragment.id) };
+      return { ...page, authority: ORIGINAL_PROJECT_READONLY_AUTHORITY,
+        warning: 'Use import_facts before citing results outside this branch as predecessors.',
+        results: results.map(item => ({ ...item, inBranchScope: allowed.has(item.fact_id || item.factId) })) };
+    }
 
     const { artifact } = await proofArtifacts.get({
       projectId,
@@ -373,7 +394,7 @@ export function createRefinementScope({
     const forbidSet = new Set(task?.scope?.forbidFactIds || []);
 
     const recordReadCount = async (count) => {
-      if (!task || count <= 0) return;
+      if (!task || continuation || count <= 0) return;
       if (typeof resolveProjectState === 'function') {
         const info = await resolveProjectState(projectId).catch(() => null);
         if (info?.isSuperseded === true) return;
@@ -501,14 +522,14 @@ export function createRefinementScope({
             ? 'imported'
             : 'baseline-closure',
       }));
-      const priorHandoffs = [];
+      await recordReadCount(allClosureFacts.length);
+      const priorHandoffs = [], unavailableTaskIds = [];
       for (const tid of branch.taskIds) {
         try {
           const t = await readTask(projectId, tid);
           if (t.handoff) priorHandoffs.push({ taskId: t.taskId, status: t.status, handoff: t.handoff, updatedAt: t.updatedAt });
-        } catch { /* ignore unreadable task */ }
+        } catch { unavailableTaskIds.push(tid); }
       }
-      await recordReadCount(allClosureFacts.length);
       return {
         level: 'L3',
         projectId,
@@ -518,45 +539,9 @@ export function createRefinementScope({
         localMemory: structuredClone(branch.localMemory || []),
         importedClosures: structuredClone(branch.importedClosures || []),
         priorHandoffs,
+        ...(unavailableTaskIds.length && { unavailableTaskIds, partial: true }),
       };
     }
-
-    // L4: On-demand read-only lookup into the original Research Project (facts or non-canonical memory).
-    const cleanQuery = cleanText(query, 512, 'REFINEMENT_INVALID_INPUT', { required: true, singleLine: true });
-    const boundedLimit = Number.isSafeInteger(limit) && limit >= 1 && limit <= 50 ? limit : 10;
-    check(hasCoreAdapter(), 'REFINEMENT_CORE_UNAVAILABLE', 'Python Core adapter is unavailable for L4 lookup');
-    check(['facts', 'memory'].includes(searchKind), 'REFINEMENT_INVALID_INPUT', 'searchKind must be "facts" or "memory"');
-
-    if (searchKind === 'facts') {
-      const raw = await invokeCore(projectId, 'fact_search', { query: cleanQuery, limit: boundedLimit });
-      const allowedSet = new Set(computeBranchAllowedFactIds(branch));
-      const results = (Array.isArray(raw?.results) ? raw.results : Array.isArray(raw) ? raw : []).map((item) => ({
-        ...item,
-        inBranchScope: allowedSet.has(item.fact_id || item.factId),
-      }));
-      return {
-        level: 'L4',
-        authority: ORIGINAL_PROJECT_READONLY_AUTHORITY,
-        warning: 'Read-only original project search. Facts with inBranchScope=false MUST be explicitly imported via importProjectFacts before citing as predecessors.',
-        projectId,
-        branchId,
-        searchKind: 'facts',
-        query: cleanQuery,
-        results,
-      };
-    }
-
-    const rawMem = await invokeCore(projectId, 'gm_search', { query: cleanQuery, limit_per_kind: Math.min(boundedLimit, 10) });
-    return {
-      level: 'L4',
-      authority: 'original-project-non-canonical-memory',
-      warning: 'Non-canonical original project research memory. NEVER cite unverified memory entries as mathematical premises.',
-      projectId,
-      branchId,
-      searchKind: 'memory',
-      query: cleanQuery,
-      results: rawMem,
-    };
   }
 
   return Object.freeze({

@@ -1,7 +1,7 @@
 import { toolDeclaration } from './tool-text.mjs';
 import { teamTools, teamInput, teamBase, teamReceipt, teamError, names as privateNames, capacity } from './team-tools.mjs';
 import lines from './lines.generated.mjs';
-import { readPages, readCursorSchema } from './read-pages.mjs';
+import { readActionPages, readPages, readCursorSchema } from './read-pages.mjs';
 import { MATERIAL_READ } from './material-read.mjs';
 import * as fs from 'node:fs/promises';
 import { constants } from 'node:fs';
@@ -306,7 +306,7 @@ function validate(name, input, projects = false, declaration) {
     optional(input, 'fields', v => {
       check(Array.isArray(v) && v.length <= 32 && v.every(f => typeof f === 'string' && /^[A-Za-z0-9_]{1,64}$/.test(f)), 'RESEARCH_TOOL_INVALID_INPUT');
     });
-    optional(input, 'cursor', v => string(v, 128, false));
+    optional(input, 'cursor', v => string(v, readCursorSchema.maxLength, false));
     optional(input, 'limit', v => integer(v, 1, 100));
     optional(input, 'timeoutSeconds', v => integer(v, 60, MAX_TIMER_SECONDS));
     optional(input, 'force', v => check(typeof v === 'boolean'));
@@ -373,7 +373,11 @@ function validate(name, input, projects = false, declaration) {
     }
     if (input.action === 'context_layer') {
       check(['L0', 'L1', 'L2', 'L3', 'L4'].includes(String(input.layer).toUpperCase()), 'RESEARCH_TOOL_INVALID_INPUT');
-      optional(input, 'searchKind', v => check(['facts', 'memory'].includes(v), 'RESEARCH_TOOL_INVALID_INPUT'));
+      if (input.layer.toUpperCase() === 'L4') {
+        string(input.query, 512, true);
+        optional(input, 'limit', v => integer(v, 1, 50));
+        optional(input, 'searchKind', v => check(['facts', 'memory'].includes(v)));
+      }
     }
     if (input.action === 'branch_memory_add') {
       check(['insight', 'dead_end', 'obstacle', 'handoff', 'note'].includes(input.kind), 'RESEARCH_TOOL_INVALID_INPUT');
@@ -495,7 +499,7 @@ function validate(name, input, projects = false, declaration) {
           check(Array.isArray(v) && v.length <= 32 && v.every(f => typeof f === 'string' && /^[A-Za-z0-9_]{1,64}$/.test(f)), 'RESEARCH_TOOL_INVALID_INPUT');
         });
         optional(input, 'limit', v => integer(v, 1, 64));
-        optional(input, 'cursor', v => string(v, 128, false));
+        optional(input, 'cursor', v => string(v, readCursorSchema.maxLength, false));
       }
       if (input.action === 'result') factPageOptions(pageOptions(input), { factId: input.factId, projectId: input.projectId, code: 'RESEARCH_TOOL_INVALID_INPUT' });
       optional(input, 'runId', id);
@@ -1177,7 +1181,7 @@ const refinementDefinition = {
     layer: { type: 'string', enum: ['L0', 'L1', 'L2', 'L3', 'L4'] },
     query: str(SMALL, false),
     fields: { type: 'array', maxItems: 32, items: { type: 'string', pattern: '^[A-Za-z0-9_]{1,64}$' } },
-    cursor: str(128, false),
+    cursor: pagingProperties.cursor,
     limit: int(1, 100),
     searchKind: { type: 'string', enum: ['facts', 'memory'] },
     kind: { type: 'string', enum: ['insight', 'dead_end', 'obstacle', 'handoff', 'note'] },
@@ -1200,16 +1204,16 @@ const refinementDefinition = {
   },
   actions: {
     plan_save: { required: ['baseArtifactId', 'name', 'objective', 'type'], optional: ['contentHash', 'workerTask', 'constraints', 'taskBudget'], sideEffects: true, example: { action: 'plan_save', projectId: 'project-1', baseArtifactId: 'pa-0123456789ab', name: 'Direct proof', objective: 'Eliminate intermediate lemma', type: 'bypass' } },
-    plan_get: { required: ['planId'], sideEffects: false, example: { action: 'plan_get', projectId: 'project-1', planId: `rp-${'a'.repeat(64)}` } },
+    plan_get: { required: ['planId'], optional: ['cursor'], sideEffects: false, example: { action: 'plan_get', projectId: 'project-1', planId: `rp-${'a'.repeat(64)}` } },
     plan_start: { required: ['planId'], sideEffects: true, example: { action: 'plan_start', projectId: 'project-1', planId: `rp-${'a'.repeat(64)}` } },
     branch_list: { optional: ['query', 'fields', 'limit', 'cursor'], sideEffects: false, example: { action: 'branch_list', projectId: 'project-1' } },
-    branch_get: { required: ['branchId'], sideEffects: false, example: { action: 'branch_get', projectId: 'project-1', branchId: 'rb-1' } },
+    branch_get: { required: ['branchId'], optional: ['cursor'], sideEffects: false, example: { action: 'branch_get', projectId: 'project-1', branchId: 'rb-1' } },
     import_facts: { required: ['branchId', 'factIds'], optional: ['taskId', 'reason'], sideEffects: true, example: { action: 'import_facts', projectId: 'project-1', branchId: 'rb-1', factIds: ['0123456789abcdef'] } },
     task_create: { required: ['branchId', 'type', 'objective'], optional: ['constraints', 'taskBudget', 'idempotencyKey'], sideEffects: true, example: { action: 'task_create', projectId: 'project-1', branchId: 'rb-1', type: 'bypass', objective: 'Bypass lemma B' } },
     task_list: { optional: ['branchId', 'status', 'query', 'fields', 'limit', 'cursor'], sideEffects: false, example: { action: 'task_list', projectId: 'project-1' } },
-    task_get: { required: ['taskId'], sideEffects: false, example: { action: 'task_get', projectId: 'project-1', taskId: 'rt-1' } },
+    task_get: { required: ['taskId'], optional: ['cursor'], sideEffects: false, example: { action: 'task_get', projectId: 'project-1', taskId: 'rt-1' } },
     task_transition: { required: ['taskId', 'toStatus'], optional: ['reason', 'handoff'], sideEffects: true, example: { action: 'task_transition', projectId: 'project-1', taskId: 'rt-1', toStatus: 'paused' } },
-    context_layer: { required: ['branchId', 'layer'], optional: ['taskId', 'query', 'limit', 'searchKind'], sideEffects: false, example: { action: 'context_layer', projectId: 'project-1', branchId: 'rb-1', layer: 'L1' } },
+    context_layer: { required: ['branchId', 'layer'], optional: ['cursor', 'taskId', 'query', 'limit', 'searchKind'], sideEffects: false, example: { action: 'context_layer', projectId: 'project-1', branchId: 'rb-1', layer: 'L1' } },
     branch_memory_add: { required: ['branchId', 'kind', 'claim'], optional: ['taskId', 'detail'], sideEffects: true, example: { action: 'branch_memory_add', projectId: 'project-1', branchId: 'rb-1', kind: 'insight', claim: 'Direct bound avoids spectral lemma.' } },
     run_worker: { required: ['branchId', 'taskId', 'workerTask'], optional: ['workerId', 'timeoutSeconds', 'model', 'thinkingLevel', 'idempotencyKey'], sideEffects: true, example: { action: 'run_worker', projectId: 'project-1', branchId: 'rb-1', taskId: 'rt-1', workerTask: 'Prove direct lemma.' } },
     stop_worker: { required: ['taskId'], optional: ['workerId', 'runId', 'force'], sideEffects: true, example: { action: 'stop_worker', projectId: 'project-1', taskId: 'rt-1' } },
@@ -1407,6 +1411,20 @@ function toolError(cause, toolName = null, action = null, rawArgs = null) {
   }
   return error;
 }
+function refinementReceipt(input, value) {
+  if (Buffer.byteLength(JSON.stringify(value)) <= MODEL_TOOL_TEXT_BYTES) return value;
+  const { projectId, branchId, taskId } = input;
+  if (input.action === 'plan_save') {
+    const { planId, contentHash, baseArtifactId } = value;
+    return { projectId, planId, contentHash, baseArtifactId, read: { action: 'plan_get', projectId, planId } };
+  }
+  if (value.task?.taskId) {
+    const { taskId, branchId, status } = value.task;
+    return { projectId, branchId, taskId, status, read: { action: 'task_get', projectId, taskId } };
+  }
+  return { projectId, branchId, taskId, action: input.action, read: { action: 'branch_get', projectId, branchId } };
+}
+
 function pendingReviewError(cause, args) {
   if (cause === null || typeof cause !== 'object' || isProxy(cause)
     || Object.getOwnPropertyDescriptor(cause, 'code')?.value !== 'MAIN_CONTROL_DUE_UNACKNOWLEDGED') return null;
@@ -1688,8 +1706,13 @@ export async function registerMathResearch(sdk, researchService, projects, { pap
         }
       } else if (Object.hasOwn(refinementTools, name)) {
         check(typeof projects.refinement === 'function', 'PROJECT_REFINEMENT_UNAVAILABLE');
-        value = await projects.refinement(input, context, name);
+        const spec = refinementTools[name].actionSpecs[input.action];
+        value = spec.sideEffects
+          ? await projects.refinement(input, context, name)
+          : await readActionPages([name, context.sessionPath], input, (request, page) =>
+            projects.refinement(request, context, name, page));
         if (['refused', 'not-started'].includes(value.state)) return reply(value, true);
+        if (spec.sideEffects && !failed(value)) value = refinementReceipt(input, value);
       } else if (Object.hasOwn(projectTools, name)) {
         const { action, ...args } = input;
         if (name === 'math_project_main' && Object.hasOwn(MAIN_HORIZONS, action)) {
@@ -1701,8 +1724,8 @@ export async function registerMathResearch(sdk, researchService, projects, { pap
         else if (action === 'operator_read') value = await projects.operatorRead(context);
         else if (action === 'operator_save') value = await projects.operatorSave(args, context);
         else if (action === 'list') {
-          const listOpts = Object.fromEntries(['query', 'fields', 'limit', 'cursor'].filter(k => Object.hasOwn(args, k)).map(k => [k, args[k]]));
-          value = Object.keys(listOpts).length > 0 ? await projects.list(context, listOpts) : await projects.list(context);
+          value = await readActionPages([name, context.sessionPath], input, ({ action, ...options }) =>
+            Object.keys(options).length ? projects.list(context, options) : projects.list(context));
         }
         else if (action === 'status') value = await projects.status(args.projectId, context);
         else if (action === 'ipc_usage') { check(typeof projects.ipcUsage === 'function', 'PROJECT_IPC_USAGE_UNAVAILABLE'); value = await projects.ipcUsage(args, context); }

@@ -818,7 +818,7 @@ async function workerPlan(t, maxWorkers, behavior = {}) {
   const stop = (options = {}) => f.service.refinement({ action: 'stop_worker', projectId, taskId, ...options }, origin);
   const read = async () => (await f.service.refinement({ action: 'task_get', projectId, taskId }, origin)).task;
   const tool = behavior.privatePool ? 'math_team_refinement' : 'math_refiner';
-  return { f, projectId, taskId, branchId, read, launch, stop, dispatch: (...args) => call(input(...args), refiner, tool),
+  return { f, projectId, taskId, branchId, call, save, read, launch, stop, dispatch: (...args) => call(input(...args), refiner, tool),
     bound: (args, name = tool) => call(args, refiner, name) };
 }
 
@@ -1895,6 +1895,68 @@ test('Main atomic fact_prune/unprune, Refiner exclusive refinement tasks, and Pa
   const propSends = f.calls.sends.filter((s) => s.sessionId === authRes.refinerSessionId);
   assert.equal(propSends.length, 1, 'Paper Studio proposal must deliver kickoff turn to summoned Refiner');
   assert.match(propSends[0].text, /authorized manuscript proposal\. The paper still uses its original source\./);
+});
+
+test('T33 branch selection governs summaries, task accounting and complete context pages', async t => {
+  const directorAccess = { withStaffingDirector: (_ctx, run) => run({ agentId: 'director', revision: 1 }, async () => {}) };
+  const { f, projectId, taskId, branchId, call, save, dispatch, bound, stop } = await workerPlan(t, 2,
+    { privatePool: true, recoveryIdle: true, directorAccess });
+  const proof = f.service.proofRefinement;
+  const workerTask = 'Prove ' + '\\beta'.repeat(7200) + ' under the stated assumptions.';
+  const saved = await call({ ...save, workerTask });
+  assert.ok(Buffer.byteLength(JSON.stringify(saved)) <= 32768 && saved.planId);
+  const plan = { action: 'plan_get', planId: saved.planId };
+  let position = null, taskText = '';
+  do {
+    const page = await call({ ...plan, cursor: position });
+    if (page.fragment?.group === 'workerTask') taskText += page.fragment.text;
+    position = page.nextCursor;
+  } while (position);
+  assert.equal(taskText, workerTask);
+  const second = await call({ action: 'plan_start', planId: (await call({ ...save, name: 'Second branch' })).planId });
+  const other = { ...origin, sessionId: second.refinerSessionId, sessionPath: second.refinerSessionPath };
+  const run = await dispatch('Iris', 'original');
+  assert.deepEqual((await bound({ action: 'branch_list', query: 'No such branch' })).branches, []);
+  assert.deepEqual((await bound({ action: 'branch_list', fields: ['branchId'] })).branches, [{ branchId }]);
+  assert.equal((await call({ action: 'task_list' }, other, 'math_team_refinement')).activeTaskId, null);
+  const statement = 'Rectifiability ' + 'A'.repeat(40000) + ' if the measure is finite.';
+  const cross = await seedVerifiedFact(f.dataDir, projectId, { statement, proof: 'Synthetic argument.' });
+  const search = { action: 'context_layer', branchId, taskId, layer: 'L4', query: 'Rectifiability' };
+  let cursor = null, reconstructed = '';
+  do {
+    const page = await bound({ ...search, cursor });
+    assert.equal(page.fragment?.inBranchScope, false);
+    assert.ok(Buffer.byteLength(JSON.stringify(page)) <= 32768);
+    reconstructed += page.fragment.text;
+    cursor = page.nextCursor;
+  } while (cursor);
+  assert.equal(reconstructed, statement);
+  const task = async id => (await proof.getTask({ projectId, taskId: id })).task;
+  const before = await task(second.taskId);
+  const refusal = await bound({ action: 'import_facts', branchId, taskId: second.taskId, factIds: [cross] });
+  assert.equal(refusal.error.code, 'REFINEMENT_BRANCH_SCOPE_DENIED');
+  assert.deepEqual(await task(second.taskId), before);
+  assert.ok(!(await proof.getBranch({ projectId, branchId })).allowedFactIds.includes(cross));
+  const notes = ['A', 'B', 'C'].map(x => x + '曲\\alpha'.repeat(1200));
+  for (const detail of notes) await bound({ action: 'branch_memory_add', branchId, kind: 'note', claim: 'Test route', detail });
+  const read = { action: 'context_layer', branchId, taskId, layer: 'L3' };
+  const first = await bound(read);
+  assert.ok(first.nextCursor);
+  const count = (await task(taskId)).metrics.factsRead;
+  const last = await bound({ ...read, cursor: first.nextCursor });
+  assert.equal(last.hasMore, false);
+  assert.equal(last.readVersion, first.readVersion);
+  assert.deepEqual([...first.localMemory, ...last.localMemory].map(row => row.evidence), notes);
+  assert.equal((await task(taskId)).metrics.factsRead, count);
+  const outputs = [await bound({ action: 'branch_list' }), await bound({ action: 'branch_get', branchId }),
+    await bound({ action: 'task_get', taskId }), await bound({ action: 'task_transition', taskId, toStatus: 'paused' })];
+  for (const result of [first, last, ...outputs]) {
+    assert.ok(!result.error, JSON.stringify(result.error));
+    assert.ok(Buffer.byteLength(JSON.stringify(result)) <= 32768);
+    assert.doesNotMatch(JSON.stringify(result), /leadSession|refinerSession|fixture-provider|person-|workerId/);
+  }
+  assert.equal(outputs.at(-1).task.activeWorkerRun.researcher, 'Iris');
+  await stop({ runId: run.run.runId });
 });
 
 test('X02 refinement uses its own worker limit and the shared point balance independently', async t => {

@@ -1,6 +1,6 @@
 # Hana Math 研究协作与全工具重写 · 施工总清单
 
-**施工中 · 2026-12-17。** 已核对 **111 / 167**。见[验收记录](#验收记录)。 共 167 个勾选项，含 57 个逐工具条目、核对边界和验收任务。原讨论①至㉚可在文末反查。勾选代表已有可复核的结果；设计确认、旧版复现、离线原型通过都不能代勾。本清单本身不启动开发、不授权部署。
+**施工中 · 2026-12-17。** 已核对 **113 / 167**。见[验收记录](#验收记录)。 共 167 个勾选项，含 57 个逐工具条目、核对边界和验收任务。原讨论①至㉚可在文末反查。勾选代表已有可复核的结果；设计确认、旧版复现、离线原型通过都不能代勾。本清单本身不启动开发、不授权部署。
 
 **实施**　[开工](#a-开工基线) · [先修缺陷](#b-优先修复) · [人员与权限](#c-私有研究员和项目授权) · [派工与停止](#d-派工改题额度和停止) · [首条消息](#e-首条消息与数学核验) · [消息与审查](#f-事件投递与定期审查) · [读回与查图](#g-研究工具与完整读回)
 
@@ -74,6 +74,7 @@
 | T01–T02、A06 | `research-tools`、`worker-slots`、`project-service`、`project-entry` | 外部按名停止、复核，必填项目。旧槽位配置、单停、复核在 math_legacy_workers，旧 Main 六控制与四项视野、新 Main 用 spawn/steer/stop 保留四项视野。doctor 只查可见姓名。项目、偏好、引用、报告、修复、快照、交付、换任、旧槽位和注册组合 1,030/1,030。官方参数 43 项注册通过。建项 workers 的范围检查移至旧槽位配置，双人夹具改为实调配置后派工 | 仅 App 注册及合成 Host，不代表真实 Host 已授予能力 |
 | G33、T07–08 | `research/run-execution`、`test_memory_phase1`、`memory-phase1`、`main-goal-worker-integration` | `test_private_positions_offset_search_and_isolation` 验证短命中全文、长文节选从头读、追加仍读原篇、错域和换版拒绝。G33 同一条 40,000 字符笔记从原委托逐页拼回，读期间撤权原先仍返回末页，修复后拒绝交付。TASK、超长指导、审查原文、词表单符号及改题通过。联合组 991 项通过，另 1 项旧子目标夹具移至绑定 Main 启动后该文件 4/4 | 未读 Hana 管理的真实笔记。分支指导的历史差异另记 X05 |
 | C05、J06 | `project-workers`、`main-control-service`、`research/run-store`、`private-results`、`main-events` | `7432ac4` → 新 → 旧 → 再升级合成演练。旧版曾能读新运行、改写新 Goal，分记录写 v2 后均拒绝且哈希不变。先停准入、核验结清，核对历史待启动未自启、同键一次、Main 线程、作者、笔记、配置、点数账与回执。错版只影响原答卷。八人授权一额度，第八位 Iris 开工，Dawn 被拒。未知旧身份给原因且其他项目可用。主线重跑三组演练和 1,623 项回归均通过 | 隔离副本、匹配 SDK、合成 Host、真实 Core。未修改安装实例。回退保留 v2 项目、Goal、运行及账目，只在匹配版本恢复，禁止改成 v1 |
+| T33、X05 | `project/refinement-orchestration`、`refinement/{scope,store}`、`read-pages` | `T33 branch selection` 同项目双分支实证查询、空命中、选列、任务归属、跨分支导入无写入、变更后身份和超页 L3 只计一次。保存长计划后按号读回，L4 超 40,000 字符的命题逐字拼回。`X02 refinement`、`proof-refinement-*`、`refiner-orchestration`、`agent-ergonomics-wave2`、`paper-*` 721/721，含七路径目录游标、传递前件、审核快照、恢复、固定来源和资源结算 | 合成数据。同条主线指导在分支 Core gm_get 返回 refinement_memory_isolated，worker_context(guidance) 仍可见。按 X05 后置指导继承决策，不改变分支审核或发布权 |
 
 ## A 开工基线
 
@@ -269,7 +270,7 @@
 - [ ] **T30** `fact_pruned_search`：返回完整命题、理由、替代与恢复条件，Main 只读查原文无需先恢复。
 - [ ] **T31** `fact_unprune`：仅有权角色能显式恢复；缺依赖、被撤销和旧代只读状态不能绕过。
 - [ ] **T32** `fact_revoke`：正式纠错与级联，撤销优先于活动副本和已剪枝副本；复验子目标、基座和版本有效性。
-- [ ] **T33** `math_proof_refinement`：核对 plan_save、plan_get、plan_start、branch_list、branch_get、import_facts、task_create、task_list、task_get、task_transition、context_layer、branch_memory_add、run_worker、stop_worker、prepare_review、report_error、resolve_error。不得恢复已退役动作或改批次预算、分支权限、审批流程。
+- [x] **T33** `math_proof_refinement`：核对 plan_save、plan_get、plan_start、branch_list、branch_get、import_facts、task_create、task_list、task_get、task_transition、context_layer、branch_memory_add、run_worker、stop_worker、prepare_review、report_error、resolve_error。不得恢复已退役动作或改批次预算、分支权限、审批流程。
 
 ### 论文工作室 9 项
 
@@ -335,7 +336,7 @@ X01–X04 已由 Austin 确认，须按对应实现与验收证据勾选。X05�
 - [x] **X02 · 已定** 子项目只继承明确指定且仍获父项目授权的子集，缺省不继承全员。父子共享 `Capacity`，精炼须同时满足点数和原并发上限。测正整数配置、余额为零、跨项目争用、撤权和恢复。余额共享不开放跨项目资料。见 [D2](#d2-并发按点数结算)。
 - [x] **X03 · ⑳ 已定、㉘ 撤回** 按 G17 验长证明首调有正文；按 G23–G25 验全图与闭包缺省 `structure`、可直接 `full`。按 G27 确认未引入 `fact_diff` 三组独立分页。
 - [x] **X04 · 已定** 按 E07 和 [V3](prompts/research.md#v3-反馈)验退稿意见不依赖分类。传输受限须明示未完并提供获准的同版读回，不以建议代替问题，不强求分类，不改变核验和登记条件。
-- [ ] **X05 · 后置** 精炼接入 X02 的资源检查；分支、专属审核、发布及指导继承不重设计。分支按编号登记时的命题与证明截断归 B15，不在后置范围。记录 `gm_get` 拒绝但 `worker_context(guidance)` 可读主线指导的 Core 差异。改共享 Worker、工具表、事实解析与 Core 时仍须跑分支可见性、传递前件约束、审核快照、发布恢复和论文固定来源回归。
+- [x] **X05 · 后置** 精炼接入 X02 的资源检查；分支、专属审核、发布及指导继承不重设计。分支按编号登记时的命题与证明截断归 B15，不在后置范围。记录 `gm_get` 拒绝但 `worker_context(guidance)` 可读主线指导的 Core 差异。改共享 Worker、工具表、事实解析与 Core 时仍须跑分支可见性、传递前件约束、审核快照、发布恢复和论文固定来源回归。
 - [x] **X06 · 可选实验** 首版不依赖 Hook。`status` 只读视图、`agent/pre-step` 和压缩观察另需授权。若获准，按项目、Goal、代次、会话 ID 与路径核对；写入开始即失效，提交后原子发布。换任、撤权、迁移、失败或恢复不全不得沿用旧快照。保留原诊断视图和无 Hook 退路。状态或历史消息不能授予写权限。核实 `app/hooks.agent-pre-step`、`app/hooks.observe` 的授权范围；压缩通知可能遗漏，只作失效信号。
 - [x] **X07 · 可选实验** 只在有变化时向请求副本尾部附有界状态，保留历史前缀、工具配对及原生压缩行为。只读内存，不读盘、不调 SDK、不启动任务；只含已授权罗马名、状态、额度、模式、版本、未读数与精确到期点。1,536 字节仅为原型值。缺失、超时或超限就回退；不拼自由文本，不把回调当已读，不强制再唤醒。测跨会话、撤权、压缩、漏通知、长历史和回退；计量完整请求、序列化、耗时及前缀缓存。影响其他会话、破坏工具配对、额外唤醒或无法回退均否决启用。
 - [x] **X08 · 独立事项** 研究视野六项自然使用、真实长稿、Windows 实机和桌面 HTML 预览留在[路线图](roadmap.md)，不并入本次实施或伪报通过。`Request blocked` 尚无因果结论；离线回放不能证明线上拦截率、成本或数学质量改善。真实模型、对外沟通、安装、部署、发布、推送均另行授权。

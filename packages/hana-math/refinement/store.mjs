@@ -567,11 +567,16 @@ export function createRefinementStore({
     });
   }
 
-  async function listBranches({ projectId: rawProjectId, baseArtifactId = null, status = null, query = null, fields = null, limit = null, cursor = null } = {}) {
+  function visibleActiveTask(idx, branchId) {
+    return !branchId || idx.tasks[idx.activeTaskId]?.branchId === branchId ? idx.activeTaskId : null;
+  }
+
+  async function listBranches({ projectId: rawProjectId, branchId = null, baseArtifactId = null, status = null, query = null, fields = null, limit = null, cursor = null } = {}) {
     assertOpen();
     const projectId = contextId(rawProjectId);
     const idx = await readIndex(projectId);
     let items = Object.values(idx.branches);
+    if (branchId) items = items.filter(b => b.branchId === branchId);
     if (baseArtifactId) items = items.filter((b) => b.baseArtifactId === baseArtifactId);
     if (status) items = items.filter((b) => b.status === status);
     items.sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt)));
@@ -580,11 +585,11 @@ export function createRefinementStore({
       fields,
       limit,
       cursor,
-      scope: JSON.stringify(['refinement:branches', projectId, baseArtifactId || '', status || '']),
+      scope: JSON.stringify(['refinement:branches', projectId, branchId || '', baseArtifactId || '', status || '']),
     });
     return {
       projectId,
-      activeTaskId: idx.activeTaskId,
+      activeTaskId: visibleActiveTask(idx, branchId),
       branches: structuredClone(page.items),
       total: page.total,
       hasMore: page.hasMore,
@@ -624,7 +629,7 @@ export function createRefinementStore({
   }
 
   /** Append a note to branch-local isolated memory (never writes to original Goal Global Memory). */
-  async function appendBranchMemory({ projectId: rawProjectId, branchId, kind = 'note', author = 'main', claim, evidence = '', detail = '' } = {}) {
+  async function appendBranchMemory({ projectId: rawProjectId, branchId, taskId = null, kind = 'note', author = 'main', claim, evidence = '', detail = '' } = {}) {
     assertOpen();
     const projectId = contextId(rawProjectId);
     await assertProjectNotSuperseded(projectId);
@@ -636,8 +641,10 @@ export function createRefinementStore({
       assertOpen();
       const branch = await readBranch(projectId, branchId);
       check(branch.status === 'open', 'REFINEMENT_BRANCH_CLOSED', `Branch ${branchId} is ${branch.status}`);
+      if (taskId) check(branch.taskIds.includes(taskId), 'REFINEMENT_BRANCH_SCOPE_DENIED');
       const entry = {
         id: makeMemoryId(),
+        ...(taskId && { taskId }),
         authority: REFINEMENT_MEMORY_AUTHORITY,
         kind: cleanKind,
         author: cleanAuthor,
@@ -788,7 +795,7 @@ export function createRefinementStore({
     });
     return {
       projectId,
-      activeTaskId: idx.activeTaskId,
+      activeTaskId: visibleActiveTask(idx, branchId),
       tasks: structuredClone(page.items),
       total: page.total,
       hasMore: page.hasMore,

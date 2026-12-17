@@ -68,7 +68,7 @@
 | `math_paper` | `query` | 字符串 | 是·可空 | Filter the paper or proposal list by text. |
 | `math_paper` | `fields` | 字符串数组 | 是·可空 | Return selected list fields or leave null for the standard view. |
 | `math_paper` | `limit` | 整数 | 是·可空 | Limit a paper or proposal list page to 1–100 entries. |
-| `math_paper` | `cursor` | 字符串 | 是·可空 | Continue the same list, source inspection or status read with its returned nextCursor. |
+| `math_paper` | `cursor` | 字符串 | 是·可空 | Continue the same source, list, role or manuscript status read with its returned nextCursor. |
 | `math_paper` | `waiveIssues` | 对象数组 | 是·可空 | List only individually authorized exceptions to eligible Referee findings. Source, build and citation requirements cannot be waived. |
 | `math_paper` | `waiveIssues[].issueId` | 字符串 | 是 | Copy the exact open Referee issue ID covered by the decision. |
 | `math_paper` | `waiveIssues[].reason` | 字符串 | 是 | State the specific reason for accepting this exception. |

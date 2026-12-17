@@ -1,7 +1,7 @@
 import { toolDeclaration } from '../tool-text.mjs';
 import path from 'node:path';
 import { assertBlindText } from './paper-messages.mjs';
-import { readCursorSchema, readPages } from '../read-pages.mjs';
+import { readActionPages, readCursorSchema, readPages } from '../read-pages.mjs';
 import { isCitationSource } from './paper-citation-context.mjs';
 import { hashRequestPayload } from '../idempotency-store.mjs';
 import {
@@ -404,7 +404,7 @@ export const PAPER_ACTION_REGISTRIES = Object.freeze({
     actions: {
       list_sources: { optional: ['includeSubprojects', 'cursor'], sideEffects: false, example: { action: 'list_sources' } },
       inspect_source: { required: ['projectId'], optional: ['cursor'], sideEffects: false, example: { action: 'inspect_source', projectId: 'project-1' } },
-      role_status: { optional: [], sideEffects: false, example: { action: 'role_status' } },
+      role_status: { optional: ['cursor'], sideEffects: false, example: { action: 'role_status' } },
       create: { optional: ['sources', 'title', 'brief', 'paperId', 'autoDraft', 'idempotencyKey'], sideEffects: true, example: { action: 'create', sources: [{ projectId: 'project-1' }], title: 'Main Theorem' } },
       resume: { optional: ['paperId', 'instructions', 'autoDraft'], sideEffects: true, example: { action: 'resume', paperId: 'paper-1' } },
       polish: { optional: ['paperId', 'theme', 'revisionScope', 'instructions'], sideEffects: true, example: { action: 'polish', paperId: 'paper-1', theme: 'prose', instructions: 'Clarify notation' } },
@@ -1253,9 +1253,8 @@ export function buildPaperToolDefinitions({ handlers, paperService }) {
           const validated = validateAndStripPaperArgs(def.name, input, rawSchema);
           if (def.name === 'math_paper') {
             check(typeof paperService?.invoke === 'function', 'PAPER_SERVICE_UNAVAILABLE', 'Paper Studio service is not available');
-            if (['list_sources', 'inspect_source', 'status'].includes(validated.action)) {
-              const { cursor, ...request } = validated;
-              return reply(await readPages([def.name, ctx.sessionPath], validated, () => paperService.invoke(request, ctx)));
+            if (!PAPER_ACTION_REGISTRIES.math_paper.actionSpecs[validated.action].sideEffects) {
+              return reply(await readActionPages([def.name, ctx?.sessionPath], validated, request => paperService.invoke(request, ctx)));
             }
             return reply(await paperService.invoke(validated, ctx));
           }
