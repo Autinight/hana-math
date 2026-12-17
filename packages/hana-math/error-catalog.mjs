@@ -339,7 +339,7 @@ export function classifyToolError(code, { cause = null, args = null, toolName = 
       return {
         category: 'recoverable_state',
         retryable: false,
-        message: 'Closure seed mounting was rejected due to project state or storage limits; staging was rolled back without modifying the source project.',
+        message: 'Project state or storage limits blocked the closure seed. Check the target and available space before retrying.',
         ...(details ? { details } : {}),
       };
     case 'FORK_SEED_MOUNT_INVALID_REQUEST':
@@ -354,7 +354,7 @@ export function classifyToolError(code, { cause = null, args = null, toolName = 
       return {
         category: 'invalid_input',
         retryable: false,
-        message: 'Closure seed payload failed Core validation during forking; staging was rolled back without modifying the source project.',
+        message: 'The closure seed failed validation. Check the selected proof version and its dependencies.',
         ...(details ? { details } : {}),
       };
     case 'FORK_SEED_MOUNT_IO_ERROR':
@@ -364,7 +364,7 @@ export function classifyToolError(code, { cause = null, args = null, toolName = 
       return {
         category: 'internal_error',
         retryable: false,
-        message: 'Closure seed mounting failed inside Python Core; staging was rolled back without modifying the source project.',
+        message: 'Core could not mount the closure seed. Check project status and staging cleanup before retrying.',
         ...(details ? { details } : {}),
       };
     case 'PROJECT_ROLLBACK_HAS_NEW_FACTS':

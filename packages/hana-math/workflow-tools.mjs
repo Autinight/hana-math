@@ -95,7 +95,7 @@ function extractSafeCoreRejection(error) {
   const nested = error?.cause?.code === 'RESEARCH_RUNTIME_REJECTED' ? error.cause : null;
   const core = nested || (error.code === 'RESEARCH_RUNTIME_REJECTED' ? error : null);
   if (!core) return null;
-  const rawOp = core.operation ?? error.runtime?.operation ?? error.operation ?? null;
+  const rawOp = core.operation ?? core.runtime?.operation ?? error.runtime?.operation ?? error.operation ?? null;
   const coreOperation = typeof rawOp === 'string' && SAFE_CORE_IDENT_RE.test(rawOp) ? rawOp : null;
   const rawCode = core.coreError?.code ?? core.coreCode ?? error.coreError?.code ?? error.coreCode ?? null;
   const coreCode = typeof rawCode === 'string' && SAFE_CORE_IDENT_RE.test(rawCode) ? rawCode : null;
@@ -112,7 +112,9 @@ function workflowErrorReply(error, rawArgs = null) {
     ? error.code
     : 'WORKFLOW_FAILED';
   const classified = classifyToolError(code, { cause: error, args: rawArgs });
-  const coreRejection = code === 'RESEARCH_RUNTIME_REJECTED' ? extractSafeCoreRejection(error) : null;
+  const direct = code === 'RESEARCH_RUNTIME_REJECTED';
+  const mount = code.startsWith('FORK_SEED_MOUNT_');
+  const coreRejection = direct ? extractSafeCoreRejection(error) : mount ? extractSafeCoreRejection(error.cause) : null;
   const host = coreRejection ? null : extractSafeHostDiagnostics(error);
   const isHostOrFsError = !coreRejection && (
     Boolean(host)
@@ -121,7 +123,13 @@ function workflowErrorReply(error, rawArgs = null) {
     || Boolean(error && typeof error === 'object' && (Object.hasOwn(error, 'syscall') || Object.hasOwn(error, 'path') || Object.hasOwn(error, 'operation')))
   );
   let message;
-  if (coreRejection) {
+  if (mount) {
+    message = classified.message;
+    if (coreRejection?.coreCode) {
+      const reason = code === 'FORK_SEED_MOUNT_REJECTED' ? null : coreRejection.safeReason;
+      message += ` Core (${coreRejection.coreCode})${reason ? ' ' + reason : '.'}`;
+    }
+  } else if (coreRejection) {
     const opLabel = coreRejection.coreOperation ? `Core operation ${coreRejection.coreOperation}` : 'Core operation';
     const codeLabel = coreRejection.coreCode ? ` (${coreRejection.coreCode})` : '';
     message = coreRejection.safeReason
@@ -148,10 +156,10 @@ function workflowErrorReply(error, rawArgs = null) {
     ok: false,
     error: {
       code,
-      category: coreRejection?.coreCode === 'invalid_request'
+      category: direct && coreRejection?.coreCode === 'invalid_request'
         ? 'invalid_input'
-        : (coreRejection?.coreCode === 'busy' ? 'recoverable_state' : classified.category),
-      retryable: coreRejection?.coreCode === 'busy' ? true : classified.retryable,
+        : (direct && coreRejection?.coreCode === 'busy' ? 'recoverable_state' : classified.category),
+      retryable: direct && coreRejection?.coreCode === 'busy' || classified.retryable,
       message,
       ...(classified.recovery ? { recovery: classified.recovery } : {}),
       ...(Object.keys(mergedDetails).length > 0 ? { details: mergedDetails } : {}),
@@ -625,10 +633,6 @@ export function buildWorkflowToolDefinitions({ projects, proofArtifacts = projec
           }
           return reply(result);
         } catch (err) {
-          if (/^FORK_SEED_MOUNT_/.test(err?.code)) {
-            const { error } = workflowErrorReply(err.cause, resolvedArgs).details;
-            return reply({ ok: false, error: { ...error, code: err.code } }, true);
-          }
           return workflowErrorReply(err, resolvedArgs || cleaned || input);
         }
       },
