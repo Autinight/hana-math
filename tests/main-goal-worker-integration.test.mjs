@@ -1623,3 +1623,44 @@ test('C03 C08 F01 only public roster changes reach Main, mode changes preserve a
   assert.doesNotMatch(main()[4].text, /dispatch idle|wait\(|continue_work|worker-1|Roster update/);
   assert.deepEqual((await goal()).due, before.due);
 });
+
+test('X02 D21 explicit child grants share the last point but never share visits or tasks', options, async t => {
+  const h = await privateIntegration(t);
+  const plan = args => h.strict(args, 'math_team_subgoal');
+  const staff = (expectedRevision, researchers) => h.project.privateProjectSettings('authorize',
+    { projectId: h.pid, researchers, capacity: 1, expectedRevision }, () => {});
+  const subgoalId = 'sg-child', description = 'For x ≥ 0, characterize equality in the bound $x^2≥0$.';
+  good(await plan({ action: 'create', subgoalId, title: 'Equality', description }));
+  const delegate = { action: 'delegate', subgoalId, brief: 'Prove the converse too.' };
+  for (const choice of [{}, { researchers: ['Sage'] }]) assert.equal((await plan({ ...delegate, ...choice })).isError, true);
+  assert.equal([...h.hosts.values()].filter(s => s.agentId === 'saved-main').length, 1);
+  await staff(1, ['Iris', 'Sage']);
+  const child = good(await plan({ ...delegate, researchers: ['Sage'] }));
+  const main = [...h.hosts.values()].find(s => s.agentId === 'saved-main' && s !== h.main);
+  const call = (args, name = 'math_team_main') => h.tool(name, args, main.context);
+  const childState = async () => good(await call({ action: 'status' }));
+  const kickoff = h.calls.send.find(a => a.sessionId === main.sessionId).text;
+  assert.ok(kickoff.includes(description) && kickoff.includes(delegate.brief) && kickoff.includes(h.pid), kickoff);
+  assert.match(kickoff, /Sage/);
+  assert.doesNotMatch(kickoff, /Iris|worker-[0-9]|person-|机密/);
+  assert.ok(main.toolNames.includes('math_child_subgoal') && !main.toolNames.includes('math_team_subgoal'));
+  assert.deepEqual(h.tools.get('math_child_subgoal').parameters.properties.action.enum, ['create','update','solve','abandon','reopen','list','get']);
+  assert.equal((await call({ action: 'list' }, 'math_team_subgoal')).isError, true);
+  good(await call({ action: 'list' }, 'math_child_subgoal'));
+  assert.doesNotMatch(JSON.stringify(child), /SessionId|workerId|person-|saved-worker|Iris/);
+  const info = await childState();
+  assert.deepEqual(info.researchers.map(m => m.romanName), ['Sage']);
+  const [a, b] = await Promise.all([
+    h.raw({ action: 'spawn', researcher: 'Iris', decision: (await h.status()).researchers[0].decision, task: 'Only for parent.' }),
+    call({ action: 'spawn', researcher: 'Sage', decision: info.researchers[0].decision, task: 'Only for child.' }),
+  ]);
+  assert.deepEqual([a.details.state, b.details.state].sort(), ['accepted', 'refused'], JSON.stringify([a.details,b.details]));
+  assert.equal((await childState()).remaining, 0);
+  assert.equal((await h.status()).remaining, 0);
+  assert.doesNotMatch(JSON.stringify(await childState()), /Only for parent|Iris/);
+  assert.doesNotMatch(JSON.stringify(await h.status()), /Only for child/);
+  await staff(2, ['Iris']);
+  await staff(3, ['Iris', 'Sage']);
+  assert.deepEqual((await childState()).researchers, []);
+  assert.equal((await h.pool.roster(child.childProjectId)).remaining, 0);
+});
