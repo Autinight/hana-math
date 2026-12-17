@@ -393,6 +393,18 @@ class Phase1MemoryTests(unittest.TestCase):
                     else:
                         self.assertEqual(row['entry'], note['record'])
 
+    def test_search_preserves_unequal_terms_before_spending_space_on_context(self):
+        term = 'x' * 220
+        notes = [{'timestamp_utc': '2026-12-17T10:00:00Z', 'record': {
+            'requestId': str(uuid.UUID(int=i)), 'author': 'Iris',
+            'text': '中' * 500 + ('边界' if i else f' {term} ') + '文' * 500,
+        }} for i in range(50)]
+        page = mem.search_local_notes(notes, '边界 ' + term, limit=50)
+        self.assertLessEqual(len(r.encoded(page)), 32768)
+        self.assertEqual(len(page['results']), 50)
+        self.assertIn(term, page['results'][0]['matchExcerpt'])
+        self.assertTrue(all('边界' in row['matchExcerpt'] for row in page['results'][1:]))
+
     def test_private_positions_offset_search_and_isolation(self):
         for i in range(10):
             self.assertTrue(self.call('local_memory_append', {'text': f'{i} ' + 'a' * 5000})['ok'])

@@ -133,6 +133,14 @@ for (const [label, before, after] of [
   });
 }
 
+test('a TeX comment ending in a bare carriage return cannot hide a changed hypothesis', async t => {
+  const text = '% A long editorial note before the hypothesis.\rSuppose $x$ is positive.';
+  const reviewed = await manuscript(t, text);
+  const current = await manuscript(t, text.replace('positive', 'negative'));
+  assert.notEqual(current.bodyDigest, reviewed.bodyDigest);
+  assert.notEqual(current.citationDigest, reviewed.citationDigest);
+});
+
 test('confirming a micro-edit cannot change the value joined by a TeX line-end comment', async t => {
   const reviewed = await manuscript(t, 'The total is 1%\n2.');
   const current = await manuscript(t, 'The total is 1\n2.');

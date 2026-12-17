@@ -334,9 +334,10 @@ test('D14 D43 late run receipt inherits exactly the requested stop after accepta
   assert.equal(h.f.calls.starts.length, 1);
 });
 
-for (const checkpointKind of ['reserved', 'dispatching', 'retire before status']) {
+for (const checkpointKind of ['reserved', 'dispatching', 'declined before release', 'retire before status']) {
   test('D14 D23 restart at the Host dispatch boundary, ' + checkpointKind, async t => {
-    const sent = checkpointKind === 'dispatching';
+    const declined = checkpointKind === 'declined before release';
+    const sent = checkpointKind === 'dispatching' || declined;
     const entered = defer(), release = defer();
     const obstacle = sent
       ? { onAdmission: entered.resolve, admissionGate: release, admissionError: 'WORKER_BUSY' }
@@ -354,15 +355,20 @@ for (const checkpointKind of ['reserved', 'dispatching', 'retire before status']
       await assert.rejects(retire(), { code: 'POOL_PROFILE_BUSY' });
       checkpoint = await Promise.all(files.map(file => fs.readFile(file)));
     } finally { release.resolve(); }
-    await launch;
+    const receipt = await launch;
     await f.service.dispose();
+    if (declined) {
+      assert.equal(receipt.state, 'not-started');
+      checkpoint[2] = await fs.readFile(files[2]);
+    }
     await Promise.all(files.map((file, i) => fs.writeFile(file, checkpoint[i])));
     for (const key of Object.keys(obstacle)) delete f.behavior[key];
     await f.open();
-    if (checkpointKind === 'retire before status') {
+    if (declined || checkpointKind === 'retire before status') {
       assert.equal((await retire()).retired, true);
       assert.equal((await h.pool.roster(projectId)).remaining, 4);
       assert.deepEqual((await h.ledger()).reservations, {});
+      if (declined) assert.deepEqual(await fs.readFile(files[2]), checkpoint[2]);
       return;
     }
     if (sent) await assert.rejects(retire(), { code: 'POOL_PROFILE_BUSY' });
