@@ -1603,7 +1603,7 @@ for (const edit of ['A updated', 'B updated', 'B abandoned'])
   const prompt = h.calls.send.find(s => s.sessionId === later.sessionId).text;
   assert.match(prompt, /Assignment 2 replaces 1.\nBound subgoal sg-b\nObjective \$B\$/);
   assert.ok(prompt.includes(log.submissions[0].factId));
-  assert.equal((await h.status()).remaining, 2);
+  await t.waitFor(async () => assert.equal((await h.status()).remaining, 2));
 });
 
 for (const reason of [undefined, null, 'incomplete', 'mixed']) {
