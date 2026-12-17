@@ -240,8 +240,9 @@ test('D14 D43 late run receipt inherits exactly the requested stop after accepta
   assert.equal(h.f.calls.starts.length, 1);
 });
 
-for (const sent of [false, true]) {
-  test('D14 D23 restart at the Host dispatch boundary, call issued=' + sent, async t => {
+for (const checkpointKind of ['reserved', 'dispatching', 'retire before status']) {
+  test('D14 D23 restart at the Host dispatch boundary, ' + checkpointKind, async t => {
+    const sent = checkpointKind === 'dispatching';
     const entered = defer(), release = defer();
     const obstacle = sent
       ? { onAdmission: entered.resolve, admissionGate: release, admissionError: 'WORKER_BUSY' }
@@ -251,10 +252,12 @@ for (const sent of [false, true]) {
     const request = await h.spawn('Iris');
     const files = ['research/projects/' + projectId + '/project.json', POOL_ROOT + '/index.json',
       POOL_ROOT + '/requests/' + projectId + '/' + request.decision + '.json'].map(name => path.join(f.dataDir, name));
+    const retire = () => f.service.researcher('retire', { romanName: 'Iris', expectedRevision: 1 }, origin);
     const launch = h.command(request);
     let checkpoint;
     try {
       await entered.promise;
+      await assert.rejects(retire(), { code: 'POOL_PROFILE_BUSY' });
       checkpoint = await Promise.all(files.map(file => fs.readFile(file)));
     } finally { release.resolve(); }
     await launch;
@@ -262,6 +265,13 @@ for (const sent of [false, true]) {
     await Promise.all(files.map((file, i) => fs.writeFile(file, checkpoint[i])));
     for (const key of Object.keys(obstacle)) delete f.behavior[key];
     await f.open();
+    if (checkpointKind === 'retire before status') {
+      assert.equal((await retire()).retired, true);
+      assert.equal((await h.pool.roster(projectId)).remaining, 4);
+      assert.deepEqual((await h.ledger()).reservations, {});
+      return;
+    }
+    if (sent) await assert.rejects(retire(), { code: 'POOL_PROFILE_BUSY' });
     const state = await h.status();
     assert.equal(state.remaining, sent ? 3 : 4);
     assert.equal(state.researchers.find(row => row.romanName === 'Iris').status, sent ? 'unconfirmed' : 'available');

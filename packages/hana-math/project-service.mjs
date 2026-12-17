@@ -280,7 +280,8 @@ export async function createProjectService(sdk, { pool = createPrivatePool(sdk),
     authorize, boundMain, horizonMain, horizonReceipt, horizonTarget,
     boundProjectId, handles, authorizeRecoveryActor, paperCreatorGuard, projectWorkerResultGuard, list,
   } = access;
-  const roster = createProjectRoster({ sdk, pool, directorAccess, get, projects, store, location, getGoals: () => goals, live, openForBusiness, authorizeOperator });
+  const roster = createProjectRoster({ sdk, pool, directorAccess, get, projects, store, location, getGoals: () => goals,
+    live, openForBusiness, authorizeOperator, reconcileLease: (tx, lease) => dispatch.reconcileLease(tx, lease) });
   const coreQueue = createProjectCoreQueue({
     sdk,
     store,
@@ -427,18 +428,28 @@ export async function createProjectService(sdk, { pool = createPrivatePool(sdk),
     workerRunsStartedHere, workerStopVersion,
     control, jobStatus, refreshWorker, historicalRunRefs, prepareWorkerAdmission,
     assign, setMaxRounds, configureWorkers, start,
-    verificationReads, recheck, reconcileRuns, status: workerStatus,
+    verificationReads, recheck, status: workerStatus,
     captureWorkerStopScope, observeWorkerStopScope, deliverWorkerStop, stop: legacyStop, stopWorkersInternal,
     workerModels, isAnyWorkerBusy,
   } = workerSlots;
-  const results = createPrivateResults({ sdk, pool, store, research, get, getGoals: () => goals, live, bounded });
+  const results = createPrivateResults({ sdk, pool, store, research, get, getGoals: () => goals, live, bounded, freshProjects });
   const dispatch = createPrivateDispatch({
+    recoverResults: results.recover,
     onSettled: receipt => {
       const p = projects.get(receipt.projectId);
       if (p && !closing) track(p, results.terminal(receipt)).catch(() => { p.unconfirmedResults = true; });
     },
     mainSessions: sdk.sessions, pool, store, slots: workerSlots, roster, contexts, research, boundMain,
-    getGoals: () => goals, get, live, ready, track, save, bounded, authorize, queueCore, coreGate, isClosing: () => closing });
+    getGoals: () => goals, ready, track, save, bounded, authorize, queueCore, coreGate, isClosing: () => closing });
+
+  async function reconcileRuns(args, ctx) {
+    const result = await workerSlots.reconcileRuns(args, ctx);
+    if (result.mode === 'apply' && get(result.projectId).meta.schemaVersion === 2) {
+      const settled = new Set(result.runs.filter(run => run.settled).map(run => run.runId));
+      if (settled.size) await dispatch.reconcile(result.projectId, settled);
+    }
+    return result;
+  }
 
   async function stop(args, ctx) {
     const p = get(args.projectId);
@@ -1461,7 +1472,7 @@ export async function createProjectService(sdk, { pool = createPrivatePool(sdk),
       const readiness = await recoveryReadiness(input);
       if (readiness?.ready && input.main?.privatePool) {
         await dispatch.reconcile(input.projectId);
-        get(input.projectId).unconfirmedResults = await results.recover(input.projectId) > 0;
+        await results.recover(input.projectId);
       }
       return readiness;
     }, onDashboardTerminal: id => publisher?.notify(id),

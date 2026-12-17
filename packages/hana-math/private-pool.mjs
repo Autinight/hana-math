@@ -216,7 +216,8 @@ export function createPrivatePool(sdk) {
         if (!Object.hasOwn(changes, 'displayName')) changes.displayName = roman(changes.romanName);
       } else requirePool(positive(expectedRevision) && !Object.hasOwn(changes, 'romanName'));
     } else requirePool(authority.actor === 'operator', 'POOL_ACCESS_DENIED');
-    return transaction(async ({ index, load, commit }) => {
+    return transaction(async tx => {
+      const { index, load, commit } = tx;
       authority.guard();
       const profileId = director && expectedRevision ? profileIdByName(index, roman(targetName)) : selected;
       if (director && expectedRevision) requirePool(profileId, 'POOL_UNKNOWN_PROFILE');
@@ -224,7 +225,11 @@ export function createPrivatePool(sdk) {
       requirePool(!index.people[from]?.retired, 'POOL_PROFILE_RETIRED');
       const current = from === undefined ? null : await load(from);
       requirePool((current?.revision ?? 0) === expectedRevision, 'POOL_CONFLICT');
-      if (retire) requirePool(!Object.values(index.reservations).some(lease => lease.person === profileId), 'POOL_PROFILE_BUSY');
+      if (retire) {
+        const held = Object.values(index.reservations).filter(lease => lease.person === profileId);
+        for (const lease of held) await authority.reconcileLease?.(tx, lease);
+        requirePool(held.every(lease => !index.reservations[lease.id]), 'POOL_PROFILE_BUSY');
+      }
       const id = profileId ?? 'person-' + randomUUID().replaceAll('-', '');
       const revision = profileId ? current.revision + 1 : 1;
       const { profileId: _, revision: __, ...base } = current ?? defaults;

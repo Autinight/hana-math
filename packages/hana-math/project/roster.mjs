@@ -21,7 +21,7 @@ export function reviewText(projectId, mode, info, { combined = false } = {}) {
   return (combined ? text.slice(text.indexOf('Goal ')) : text).split('\n').slice(0, dueLines ? undefined : 2).join('\n');
 }
 
-export function createProjectRoster({ sdk, pool, directorAccess, get, projects, store, location, getGoals, live, openForBusiness, authorizeOperator }) {
+export function createProjectRoster({ sdk, pool, directorAccess, get, projects, store, location, getGoals, live, openForBusiness, authorizeOperator, reconcileLease }) {
   function privateProjectList() {
     return [...projects.values()].filter(p => p.meta.schemaVersion === 2 && !isProjectSuperseded(p.meta)
       && p.meta.state === 'ready').map(({ meta: m }) => ({ projectId: m.projectId, title: m.title }));
@@ -113,7 +113,7 @@ export function createProjectRoster({ sdk, pool, directorAccess, get, projects, 
         await authority.recheck();
       }
       const target = action === 'create' ? { expectedRevision: 0 } : { targetName: name, expectedRevision, retire: action === 'retire' };
-      const { romanName, revision, cost } = await pool.saveProfile({ ...target, changes }, { ...authority, guard: openForBusiness });
+      const { romanName, revision, cost } = await pool.saveProfile({ ...target, changes }, { ...authority, guard: openForBusiness, reconcileLease });
       const outcome = { create: 'created', update: 'updated', retire: 'retired' }[action];
       return { [outcome]: true, romanName, revision, cost };
     });

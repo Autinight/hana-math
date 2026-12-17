@@ -1519,6 +1519,68 @@ test('H3 refusal on the disk succession check returns capacity once before run r
   good(await h.tool('math_researcher', { action: 'retire', romanName: 'Iris', expectedRevision: 1 }));
 });
 
+for (const first of ['operator', 'Main', 'settled', 'apply']) {
+  test('D23 J06 recover an unreported handoff after restart, first observation by ' + first, options, async t => {
+    const summary = 'Recovered endpoint obstruction.';
+    const h = await privateIntegration(t, { deferHistoricalWork: true, workerTurn: async (session, tool) => {
+      good(await tool('math_worker_handoff', { status: 'blocked', summary }, session.context));
+    } });
+    const { pid: projectId, dataDir } = h;
+    const { decision } = (await h.status()).researchers[0];
+    await h.command('spawn', { decision, task: 'Test the endpoint.' });
+    const index = path.join(dataDir, POOL_ROOT, 'index.json');
+    const request = path.join(dataDir, POOL_ROOT, 'requests', projectId, decision + '.json');
+    const [reserved, started] = await Promise.all([fs.readFile(index), fs.readFile(request)]);
+    const { attempt } = JSON.parse(started);
+    await h.dispatch();
+    await h.wait('main-send:2');
+    good(await h.raw({ action: 'pause' }, 'math_team_goal'));
+    const sends = h.calls.send.length;
+    await h.close();
+    const events = path.join(dataDir, 'research/main-events', projectId);
+    await fs.rename(events, events + '.before');
+    if (first !== 'settled') await Promise.all([fs.writeFile(index, reserved), fs.writeFile(request, started)]);
+    if (first === 'apply') {
+      const journal = path.join(dataDir, 'research/runs', attempt, 'run.json');
+      const record = JSON.parse(await fs.readFile(journal));
+      delete record.workerSettledAt;
+      await fs.writeFile(journal, JSON.stringify(record));
+    }
+    await h.restart();
+    const remaining = async () => (await h.pool.roster(projectId)).remaining;
+    if (first === 'operator') assert.equal(good(await h.tool('math_project', { projectId, action: 'status' })).remaining, 2);
+    if (first === 'apply') {
+      const reconcile = mode => h.tool('math_project', { action: 'reconcile_runs', mode, projectId, runIds: [attempt] }).then(good);
+      assert.equal((await reconcile('inspect')).allSettled, false);
+      assert.equal(await remaining(), 1);
+      assert.equal((await reconcile('apply')).allSettled, true);
+      assert.equal(await remaining(), 2);
+      const receipt = await fs.readFile(request);
+      assert.equal((await reconcile('apply')).allSettled, true);
+      assert.deepEqual(await fs.readFile(request), receipt);
+    }
+    for (let i = 0; i < 3; i++) {
+      if (i === 2) await h.restart();
+      const state = await h.status();
+      assert.equal(state.remaining, 2);
+      assert.equal(state.outstanding?.length, 1);
+      assert.ok(state.outstanding[0].report.endsWith(summary));
+    }
+    assert.equal(h.calls.send.length, sends);
+    assert.equal((await fs.readdir(events)).length, 1);
+    if (first === 'apply') {
+      assert.equal(good(await h.tool('math_researcher', { action: 'retire', romanName: 'Iris', expectedRevision: 1 })).retired, true);
+    } else if (first === 'operator') {
+      const grant = (expectedRevision, researchers) => h.tool('math_staffing',
+        { action: 'authorize', projectId, expectedRevision, researchers, capacity: 2 }).then(good);
+      const revoked = await grant(1, []);
+      await grant(revoked.revision, ['Iris']);
+      await h.restart();
+      assert.equal((await h.status()).outstanding, undefined);
+    }
+  });
+}
+
 test('D14 D22 J06 an interrupted run releases once and leaves its exit report after restart', options, async t => {
   const h = await privateIntegration(t);
   h.behavior.holdWorker = h.gate();

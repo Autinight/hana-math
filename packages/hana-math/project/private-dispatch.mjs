@@ -7,7 +7,7 @@ import { runSettlementState, workerStopDelivery } from '../worker-stop-reconcili
 import { workerDisplayTitle } from '../worker-selection.mjs';
 import { extractSnippet } from '../session-naming.mjs';
 import { MAX_TIMER_SECONDS } from '../worker-policy.mjs';
-import { assertNotSuperseded, fields, check, code, copy, object, SUBGOAL_ID,
+import { assertNotSuperseded, fields, check, code, copy, SUBGOAL_ID,
   projectWorkerPolicy, workersOf } from './primitives.mjs';
 
 const hash = value => createHash('sha256').update(value).digest('hex');
@@ -71,8 +71,8 @@ function allChoice(scope, index) {
   return observation('all', scope, goalsOnly(index, scope.projectId).map(l => [brief(l), l.stopStep ?? 0]));
 }
 
-export function createPrivateDispatch({ onSettled, mainSessions, pool, store, slots, roster, contexts, research, boundMain,
-  getGoals, get, live, ready, track, save, bounded, authorize, queueCore, coreGate, isClosing }) {
+export function createPrivateDispatch({ onSettled, recoverResults, mainSessions, pool, store, slots, roster, contexts, research, boundMain,
+  getGoals, ready, track, save, bounded, authorize, queueCore, coreGate, isClosing }) {
   const launching = new Set();
 
   function scope(p) {
@@ -128,24 +128,25 @@ export function createPrivateDispatch({ onSettled, mainSessions, pool, store, sl
     if (state === 'settled' && lease.kind === 'goal') onSettled?.(receipt);
     return result;
   }
-  async function reconcile(projectId) {
+  async function reconcileLease(tx, lease) {
+    if (launching.has(lease.id)) return;
+    if (lease.state === 'reserved') return finish(tx, lease, 'not-started');
+    let current = observed(lease);
+    if (!current && research.readProjectWorkerDiagnostic) {
+      const prior = await bounded(research.readProjectWorkerDiagnostic(lease.projectId, lease.attempt)).catch(() => null);
+      if (prior?.runId === lease.attempt && prior?.workerId === lease.person && prior?.projectId === lease.projectId
+        && prior.mode === 'project-worker') current = prior;
+    }
+    if (runSettlementState(current) === 'settled') return finish(tx, lease, 'settled', current);
+  }
+  async function reconcile(projectId, runIds) {
     if (!pool) return;
     return pool.transaction(async tx => {
       const root = tx.index.grants[projectId]?.root;
       for (const lease of Object.values(tx.index.reservations)) {
-        if (lease.root !== root || launching.has(lease.id)) continue;
-        if (lease.state === 'reserved') {
-          // No startWorkerRun call precedes the durable dispatch marker.
-          await finish(tx, lease, 'not-started');
-          continue;
+        if (runIds ? lease.projectId === projectId && runIds.has(lease.attempt) : lease.root === root) {
+          await reconcileLease(tx, lease);
         }
-        let current = observed(lease);
-        if (!current && research.readProjectWorkerDiagnostic) {
-          const prior = await bounded(research.readProjectWorkerDiagnostic(lease.projectId, lease.attempt)).catch(() => null);
-          if (prior?.runId === lease.attempt && prior?.workerId === lease.person && prior?.projectId === lease.projectId
-            && prior.mode === 'project-worker') current = prior;
-        }
-        if (runSettlementState(current) === 'settled') await finish(tx, lease, 'settled', current);
       }
     });
   }
@@ -181,6 +182,7 @@ export function createPrivateDispatch({ onSettled, mainSessions, pool, store, sl
         }) };
     });
     if (actor === 'main') {
+      await recoverResults(idOf(p));
       const outstanding = await getGoals().outstanding(idOf(p));
       if (outstanding.length) result.outstanding = outstanding;
       if (p.unconfirmedResults || before.state === 'invalid') result.unconfirmedResults = 'Some earlier results could not be confirmed.';
@@ -635,5 +637,5 @@ export function createPrivateDispatch({ onSettled, mainSessions, pool, store, sl
     return result?.runId === runId && result.state === 'settled' ? result : null;
   }
 
-  return { status, command, reconcile, runRefinement, refinementActivity, refinementReceipt };
+  return { status, command, reconcile, reconcileLease, runRefinement, refinementActivity, refinementReceipt };
 }
