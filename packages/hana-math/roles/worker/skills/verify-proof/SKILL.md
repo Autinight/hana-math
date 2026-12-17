@@ -1,13 +1,12 @@
 ---
 name: verify-proof
-description: Self-audit a candidate statement and proof before calling fact_submit so the cold-start Verifier accepts it on the first try.
+description: Read a draft as a skeptical colleague and find gaps before independent review.
 ---
 
-# Self-Verify Before `fact_submit`
+# Audit the draft
 
-Run this adversarial audit on your draft before submitting:
-1. **Statement vs. Proof**: Do the hypotheses and quantifiers in `statement` match what `proof` actually uses and proves? Are any hidden assumptions left unstated?
-2. **Predecessor Fidelity**: Read each local `fact_id` via `fact_get`. For long proofs, use `cursor:"start"`, then follow `nextCursor` to null and join `markdownFragment` in order. Check hypotheses, conventions and conclusion. Cite local IDs in `predecessors`.
-3. **Line-by-Line Check**: Verify every inequality direction, sign, index shift, limit exchange, measurability/regularity condition, and boundary case ($0, 1$, empty set, equality). Replace every "clearly" / "routine" with the actual 1–2 line justification.
-4. **Glossary Coverage**: Ensure every non-universal symbol in `statement` is already in the project glossary or added to `glossary_introduces` (trimmed single-line definitions, no colons in keys).
-5. **External Citations**: Verify any external theorem via `$literature-check` and write its exact theorem number, hypotheses, and source locator in `proof` (plus `external_refs` metadata).
+Try reading just the claim and the proof, without your scratch work. At each “hence”, write down the implication you would have to defend. Check the domain of a substitution, the sign of a divisor, the uniformity of a bound and any equality case the statement promises.
+
+For example, from $a_n(x)\to0$ for every $x$ one cannot infer $\sup_x |a_n(x)|\to0$. Taking $a_n(x)=x^n$ on $[0,1)$ gives pointwise convergence while the supremum stays $1$. Identify the exact estimate that would allow a common index.
+
+Compare the last line with the first. A correct proof of a restricted case can be valuable even when the original claim remains open.

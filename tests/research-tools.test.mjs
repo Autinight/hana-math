@@ -1140,14 +1140,13 @@ test('Main declares the Horizons key limit and review list paging', async t => {
   assert.match(main.description, /horizons_reviews\([^)]*offset[^)]*limit/);
 });
 
-test('Main sees a standing nomination reminder outside the numbered research steps', async () => {
+test('Main distinguishes a transferable discovery from the project conclusion, with the action on its tool', async t => {
   const card = JSON.parse(await fs.readFile(new URL('../packages/hana-math/roles/main/card.json', import.meta.url), 'utf8'));
-  const guidance = card.prompts.agents.split('\n').find(line => line.includes('horizons_nominate'));
-  assert.match(guidance, /math_project_main.*horizons_nominate.*idempotencyKey/);
-  assert.doesNotMatch(guidance, /^\s*\d+[.)]/);
-  assert.match(guidance, /nominate.*discoveries.*may outweigh.*Goal/i);
-  assert.match(guidance, /may also.*results.*methods.*constructions.*questions/i);
-  assert.match(guidance, /never wait|do not wait|without waiting/i);
+  assert.match(card.prompts.agents, /discovery matters beyond the project.*under which assumptions/);
+  assert.doesNotMatch(card.prompts.agents, /idempotencyKey|horizons_nominate/);
+  const main = (await fixture(t, { nativeProjects: true })).tools.get('math_project_main');
+  assert.ok(main.parameters.properties.action.enum.includes('horizons_nominate'));
+  assert.ok(main.parameters.properties.idempotencyKey);
 });
 
 test('project worker root labels: math_assign advertises an optional project-only displayTitle', async t => {

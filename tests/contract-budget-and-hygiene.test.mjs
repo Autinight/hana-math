@@ -1,3 +1,4 @@
+import templates from '../packages/hana-math/messages.generated.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -52,9 +53,11 @@ test('all 10 role cards meet strict byte budgets, preserve core invariants, and 
     totalAgentsBytes += agentsBytes;
     assert.ok(agentsBytes <= maxBytes, `role ${role} prompts.agents ${agentsBytes}B exceeds budget ${maxBytes}B`);
     assert.doesNotMatch(JSON.stringify(card.prompts), /\p{Script=Han}/u, `Built-in ${role} instructions must be in English`);
-    if (['main', 'refiner', 'explorer'].includes(role)) assert.match(card.prompts.identity, /Internal research: English\b/i);
-    if (role === 'worker') assert.match(card.prompts.identity, /Write statements and proofs in English\b/i);
-    if (role === 'verifier') assert.match(card.prompts.identity, /Write reviews in English\b/i);
+    assert.match(card.prompts.agents, /(?:Work in English internally|Write internal communications in English)/);
+    assert.equal(card.prompts.agents.match(/Write mathematical notation in TeX/g)?.length, 1);
+    assert.match(card.prompts.agents, /including individual symbols.*\$\.\.\.\$.*\$\$\.\.\.\$\$/);
+    assert.match(card.prompts.agents, /Preserve original problem text, quotations and historical records verbatim/);
+    assert.equal(card.prompts.agents.includes(card.prompts.identity), false);
     assert.doesNotMatch(raw, LEGACY_BANNED_RE, `role ${role} card contains legacy residue`);
     assert.ok(profileSrc.includes(sha256Trim(card.prompts.agents)), `role ${role} current agents SHA missing from KNOWN_BUILTIN_PROMPT_SHAS`);
     assert.ok(profileSrc.includes(sha256Trim(card.prompts.identity)), `role ${role} current identity SHA missing from KNOWN_BUILTIN_PROMPT_SHAS`);
@@ -67,9 +70,11 @@ test('all 10 role cards meet strict byte budgets, preserve core invariants, and 
   assert.equal(fs.existsSync(path.join(pkgRoot, 'roles/verifier/skills')), false, 'verifier/skills must be inlined and removed');
   const verifierCard = JSON.parse(fs.readFileSync(path.join(pkgRoot, 'roles/verifier/card.json'), 'utf8'));
   assert.equal(verifierCard.skills, undefined);
-  for (const marker of ['P1', 'P2', 'P3', 'P4', 'P5', 'P6', 'math_verification_report']) {
-    assert.ok(verifierCard.prompts.agents.includes(marker), `verifier card must include ${marker}`);
-  }
+  assert.match(verifierCard.prompts.agents, /Check definitions, quantifiers, hypotheses, boundary cases/);
+  assert.match(verifierCard.prompts.agents, /Never supply an omitted argument/);
+  assert.match(verifierCard.prompts.agents, /false step, a missing justification and insufficient evidence/);
+  const prompts = templates;
+  assert.match(prompts.V0[0], /math_verification_report.*without a verdict/);
 });
 
 test('consolidated skills meet byte budgets, have zero legacy residue, and match card bundles', () => {
@@ -194,7 +199,7 @@ test('tool-normalizer absorbs 30+ common LLM quirks while preserving security sp
     ['math_reference_read', { action: 'fact_get', project_id: 'project-ref', fact_id: fid }, { action: 'fact_get', projectId: 'project-ref', factId: fid }],
     ['math_reference_read', { action: 'gm_search', query: 'q', limit_per_kind: '100', include_verified: true }, { action: 'gm_search', query: 'q', limitPerKind: 25, includeVerified: true }],
     ['search_arxiv_theorems', { query: 'riemann', numResults: '500' }, { query: 'riemann', num_results: 100 }],
-    ['math_local_memory', { action: 'read', limit: '500', offset: '0' }, { action: 'read', limit: 100, offset: 0 }],
+    ['math_local_memory', { action: 'read', limit: '500', offset: '0' }, { action: 'read', limit: 500, offset: 0 }],
     ['fact_submit', { statement: 'S', proof: 'P', predecessors: fid, intuition: null, sourceId: fid, externalRefs: [], glossaryIntroduces: { X: 'def' } }, { statement: 'S', proof: 'P', predecessors: [fid], source_id: fid, external_refs: [], glossary_introduces: { X: 'def' } }],
     ['math_verification_report', { reportPath: '/tmp/v.json', filePath: '/tmp/v.json', verdict: 'correct', verification_report: { summary: 'ok', critical_errors: [], gaps: [] } }, { verdict: 'correct', verification_report: { summary: 'ok', critical_errors: [], gaps: [] }, repair_hints: '' }],
     ['paper_file', { action: 'read', path: 'OUTLINE.md', start_line: '1', end_line: '20', line_numbers: true }, { action: 'read', path: 'OUTLINE.md', startLine: 1, endLine: 20, lineNumbers: true }],

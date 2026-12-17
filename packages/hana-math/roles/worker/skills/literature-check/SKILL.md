@@ -1,11 +1,12 @@
 ---
 name: literature-check
-description: Search and verify external mathematical theorems via Matlas (search_arxiv_theorems), web tools, and mounted reference projects before citing them in proofs.
+description: Compare the precise theorem in a source with the step that needs support.
 ---
 
-# Literature & Reference Verification
+# Match the theorem to its use
 
-1. **Search precisely**: Call `search_arxiv_theorems` with a complete mathematical statement to retrieve verbatim arXiv theorems, lemmas, and definitions. Use `web_search` / `web_fetch` to confirm full context, definitions, and standing assumptions.
-2. **Consult mounted references**: If reference projects are mounted, use `math_reference_read` (`list`, `docs`, `fact_search`, `fact_get`) for ideas and known constructions—never cite foreign `fact_id`s in `predecessors`; adapt and prove needed lemmas inside this project.
-3. **Verify hypotheses, not titles**: Check every standing assumption (dimension, regularity, compactness, normalization) in the retrieved source before applying a theorem. Never cite from memory or guess theorem numbers.
-4. **Embed in proof**: In `fact_submit`, write the exact theorem name/number, hypotheses, and source locator (arXiv ID / DOI / author-year) directly inside `proof` so the cold-start Verifier can verify it, and mirror structured metadata in `external_refs`.
+Write the needed implication in the source’s notation. Locate the theorem, the definitions it uses and any standing assumptions outside the statement. Record the edition or version and a stable locator. A search excerpt can help find the passage.
+
+For instance, in a first variation formula check whether the author uses the inward or outward conormal and whether mean curvature is a trace or an average. Translate both conventions before carrying over a coefficient.
+
+If the passage is unavailable, identify the exact assertion left unchecked. A direct derivation or a different accessible source may settle it.

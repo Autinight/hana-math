@@ -1,12 +1,12 @@
 ---
 name: counterexamples-and-toys
-description: Probe candidate conjectures with small, extreme, or degenerate hand-worked examples and counterexamples (text-only) to test truth and discover proof structure.
+description: Use hand-worked examples to test a conjecture, a constant or a proposed proof step.
 ---
 
-# Counterexamples & Toy Examples (Text-Only)
+# Change one condition
 
-Use small hand-worked cases to falsify wrong conjectures early or uncover the exact invariant needed for a proof:
-1. **Stress-test boundaries**: Check minimal dimensions/degrees ($n=1,2,3$), sparse/extremal objects, symmetry-breaking perturbations, equality cases of inequalities, and limit/degenerate regimes.
-2. **Attempt falsification first**: Try to construct an explicit counterexample to any unproved intermediate claim before investing turns in proving it.
-3. **Extract structure from toys**: When a conjecture survives small cases, inspect *why* the obstruction fails—often the witness for equality or tightness reveals the exact induction hypothesis, Lyapunov function, or duality formulation.
-4. **Publish cleanly**: Record decisive counterexamples (`gm_add(kind="counterexample", claim, evidence)`) or illuminating toy families (`kind="example"`) with explicit hand-verified arithmetic (zero code execution).
+Look for a family in which only one feature varies. Keep a list of the hypotheses each example satisfies. Test an endpoint, an equality case or a limit that loses compactness.
+
+Suppose an argument claims that every continuous positive function on $(0,1]$ has a positive minimum. The function $f(x)=x$ satisfies both hypotheses, but $f(1/n)=1/n$ approaches $0$. The same example cannot refute the claim on $[0,1]$ because its continuous extension vanishes at $0$.
+
+If an example breaks an auxiliary estimate, check whether it also violates the intended conclusion. That distinction tells you which part of the argument needs replacing.

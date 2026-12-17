@@ -100,8 +100,8 @@ test('native CharacterCards enforce structural invariants, text-only boundary, a
     assert.doesNotMatch(JSON.stringify(card), /\/Users\//);
   }
   const verifier = cards.find(({ id }) => id === 'verifier').card.prompts.agents;
-  assert.match(verifier, /"correct"/);
-  assert.match(verifier, /"wrong"/);
+  assert.match(verifier, /audit type and scope only from the trusted opening request/);
+  assert.match(verifier, /Locate each defect and explain its consequence/);
 });
 
 test('registration is awaited; only role editors and optional TeX settings accompany /panel', async () => {

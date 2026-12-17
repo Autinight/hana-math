@@ -501,8 +501,8 @@ test('managedExplorationGuidance and Main card prompt use selective route-planni
   assert.match(unavail, /never fall back to Shiraha/);
 
   const mainCard = JSON.parse(readFileSync(new URL('../packages/hana-math/roles/main/card.json', import.meta.url), 'utf8'));
-  assert.match(mainCard.prompts.agents, /## Exploratory Reasoning \(`math_explore`\)/);
-  assert.match(mainCard.prompts.agents, /otherwise keep idle/);
+  assert.match(mainCard.prompts.agents, /exploratory advice as leads, not proof/);
+  assert.match(mainCard.prompts.agents, /choose a task that advances the argument/);
   assert.doesNotMatch(mainCard.prompts.agents, /A freed slot is unused mathematical capacity/);
   assert.doesNotMatch(mainCard.prompts.agents, /Leave the lane idle only when the project is\s+complete/);
 });
