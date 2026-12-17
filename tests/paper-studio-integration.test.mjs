@@ -4,6 +4,7 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { fixtureFactPage } from './fact-page-fixture.mjs';
+import { createContextStore } from '../packages/hana-math/context-service.mjs';
 import { createPaperService } from '../packages/hana-math/paper-studio/paper-service.mjs';
 import { createPaperStore } from '../packages/hana-math/paper-studio/paper-store.mjs';
 import { createPaperCompileService } from '../packages/hana-math/paper-compile-service.mjs';
@@ -1927,6 +1928,37 @@ test('freezing a delivery rejects pending build and review writes and refuses ne
   assert.deepEqual(await snapshot(), before);
 });
 
+test('redelivery repairs a missing current version only after rechecking all frozen evidence', async t => {
+  const dataDir = await fs.mkdtemp(path.join(os.tmpdir(), 'hana-paper-promote-'));
+  t.after(() => fs.rm(dataDir, { recursive: true, force: true }));
+  const paperId = 'paper-promotion', version = 'v1', args = { action: 'deliver', paperId, version };
+  const sourceReader = { verifyHeadlineFacts: async () => ({ valid: true }) };
+  const files = createContextStore(dataDir);
+  const store = createPaperStore({ dataDir, store: files });
+  const service = createPaperService({ dataDir }, { paperStore: store, sourceReader, texCompiler: makeMockCompiler(dataDir) });
+  await compiledReview(store, paperId, { verdict: 'accept', issues: [] });
+  const write = files.write;
+  files.write = async (name, ...rest) => {
+    if (name.endsWith('/paper.json')) throw new Error('Interrupted metadata write');
+    return write(name, ...rest);
+  };
+  await assert.rejects(service.invoke(args), /Interrupted metadata write/);
+  await service.dispose();
+  const restored = createPaperService({ dataDir }, { sourceReader });
+  t.after(() => restored.dispose());
+  const original = await store.readVersionStatus(paperId, version);
+  assert.equal(original.frozen, true);
+  const file = store.absolutePath(paperId, 'versions/v1/builds/latest/main.pdf');
+  const pdf = await fs.readFile(file);
+  await fs.writeFile(file, 'Changed PDF');
+  assert.equal((await restored.invoke(args)).ready, false);
+  assert.equal((await store.readPaperMeta(paperId)).currentVersion, null);
+  await fs.writeFile(file, pdf);
+  assert.equal((await restored.invoke(args)).currentVersion, version);
+  assert.equal((await restored.invoke(args)).promoted, false);
+  assert.deepEqual(await store.readVersionStatus(paperId, version), original);
+});
+
 test('an exception and its files survive restart, package failure never promotes, and changed files never redeliver', async t => {
   const dataDir = await fs.mkdtemp(path.join(os.tmpdir(), 'hana-paper-redeliver-'));
   t.after(() => fs.rm(dataDir, { recursive: true, force: true }));
@@ -2092,6 +2124,16 @@ test('concurrent writers own their actual files across batches, including solo t
   if (sameFile) assert.equal(batch.results[1].error?.code, conflict.code);
   else assert.equal(batch.results[1].ok, true);
   assert.equal(runs.length, sameFile ? 2 : 3);
+  for (const [one, two] of [['Maß', 'Mass'], ['Σ', 'ς'], ['µ', 'μ'], ['ı', 'I']]) {
+    const a = 'sections/' + one + '.tex', b = 'sections/' + two + '.tex';
+    await store.writeText(paperId, dir + a, 'Original');
+    const [file, alias] = await Promise.all([a, b].map(name => fs.stat(store.absolutePath(paperId, dir + name))
+      .catch(e => { if (e.code !== 'ENOENT') throw e; return null; })));
+    const same = alias && file.dev === alias.dev && file.ino === alias.ino;
+    assert.ok((await dispatch(writer(a))).ok);
+    if (same) await assert.rejects(dispatch(writer(b)), conflict);
+    else assert.ok((await dispatch(writer(b))).ok);
+  }
   await assert.rejects(dispatch(writer('manuscript/' + upper)), conflict);
   await assert.rejects(dispatch(writer()), conflict);
   assert.equal((await dispatch(writer('sections/proof.tex'))).ok, true);
