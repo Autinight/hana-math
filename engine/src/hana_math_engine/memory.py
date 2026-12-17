@@ -654,15 +654,19 @@ def search_local_notes(
         }
         excerpts.append((texts[i], _match_span(texts[i], query), excerpt, _canonical_bytes(row)))
 
-    def window(width):
+    longest = max(end - start for _, (start, end), _, _ in excerpts)
+
+    def window(budget):
+        context = max(0, budget - longest)
         entries = []
         for row, (text, (start, end), excerpt, size) in zip(ranked, excerpts):
-            left = max(0, start - max(0, width - (end - start)) // 2)
+            width = min(budget, end - start) + context
+            left = max(0, min(start - context // 2, len(text) - width))
             part = {**excerpt, 'matchExcerpt': text[left:left + width]}
             entries.append(part if _canonical_bytes(part) < size else row)
         return {**result, 'results': entries}
 
-    lo, hi = 0, min(MODEL_TOOL_TEXT_BYTES, max(len(texts[i]) for i in hits))
+    lo, hi = 0, longest + min(MODEL_TOOL_TEXT_BYTES, max(len(texts[i]) for i in hits))
     while lo < hi:
         mid = (lo + hi + 1) // 2
         if _pages.fits(window(mid)):
