@@ -1170,7 +1170,7 @@ export function createResearchRunExecution({
       }
       if (name === 'math_worker_handoff') {
         check(binding.role === 'worker', 'ROLE_DENIED');
-        return recordHandoff({ r, entry, args, store, persist, live: invocationLive });
+        return recordHandoff({ r, entry, args, store, persist, live: currentAssignment });
       }
       if (name === 'fact_submit') {
         check(!r.handoffPending && !r.handoffRequested, 'HANDOFF_CONFLICT');

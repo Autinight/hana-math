@@ -1629,6 +1629,69 @@ test('D23 D44 force stop keeps the reservation while the Core registration is un
   assert.equal(run.pendingMutations.length, 1);
 });
 
+test('D22 a graceful stop during Fact validation wins before the handoff is recorded', options, async t => {
+  const holdWorker = deferred();
+  const h = await privateIntegration(t, { holdWorker });
+  const id = 'a'.repeat(16), fact = path.join(h.dataDir, 'context/projects', h.pid, 'shared/fact_graph/facts', id + '.md');
+  await fs.mkdir(path.dirname(fact), { recursive: true });
+  await fs.writeFile(fact, 'Synthetic fact.');
+  await h.command('spawn', { task: 'Check a known fact.' });
+  const job = h.dispatch();
+  const worker = await h.wait('worker-send');
+  const entered = deferred(), release = h.gate(), lstat = fs.lstat;
+  const hook = t.mock.method(fs, 'lstat', async (...args) => {
+    if (args[0] === fact) { entered.resolve(); await release.promise; }
+    return lstat(...args);
+  });
+  syncBuiltinESMExports();
+  try {
+    const attempt = h.tool('math_worker_handoff', { status: 'completed', summary: 'Must not appear.', fact_ids: [id] }, worker.context);
+    await deadline(entered.promise, 'handoff Fact check');
+    assert.equal((await h.command('stop')).state, 'stop-requested');
+    release.resolve();
+    assert.equal((await attempt).details.error?.code, 'POOL_STOP_REQUESTED');
+  } finally {
+    hook.mock.restore(); syncBuiltinESMExports();
+    release.resolve(); holdWorker.resolve();
+  }
+  const { metadata } = await job;
+  await t.waitFor(async () => assert.equal((await h.status()).remaining, 2));
+  const run = JSON.parse(await fs.readFile(path.join(h.dataDir, 'research/runs', metadata.researchRunId, 'run.json')));
+  assert.equal(run.handoff, undefined);
+  assert.equal((await h.status()).outstanding, undefined);
+});
+
+test('D22 a deadline after handoff publication preserves the committed receipt', options, async t => {
+  const holdWorker = deferred();
+  const h = await privateIntegration(t, { holdWorker });
+  await h.command('spawn', { task: 'Try the endpoint.' });
+  const job = h.dispatch();
+  const worker = await h.wait('worker-send');
+  const handoff = () => h.tool('math_worker_handoff', { status: 'blocked', summary: 'No uniform gap.' }, worker.context).then(good);
+  const now = Date.now, rename = fs.rename;
+  let clock;
+  const time = t.mock.method(Date, 'now', () => clock ?? now());
+  const hook = t.mock.method(fs, 'rename', async (from, to) => {
+    await rename(from, to);
+    if (to.endsWith('/run.json')) {
+      const record = JSON.parse(await fs.readFile(to));
+      if (record.handoff) clock = record.roundDeadlineAt + 1;
+    }
+  });
+  syncBuiltinESMExports();
+  try {
+    let receipt;
+    try { receipt = await handoff(); }
+    finally { hook.mock.restore(); syncBuiltinESMExports(); time.mock.restore(); }
+    assert.ok(clock);
+    assert.equal(receipt.handoffRecorded, true);
+    assert.deepEqual(await handoff(), receipt);
+    assert.equal((await h.command('stop')).state, 'stop-requested');
+  } finally { holdWorker.resolve(); }
+  await job;
+  await t.waitFor(async () => assert.equal((await h.status()).outstanding?.length, 1));
+});
+
 test('D22 D33 an accepted handoff beats a queued reassignment, survives stop and stays on the original task after restart', options, async t => {
   const summary = 'The bound is inconclusive.';
   const h = await privateIntegration(t, { deferHistoricalWork: true, workerTurn: async (session, tool) => {
