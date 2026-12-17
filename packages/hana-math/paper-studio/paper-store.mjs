@@ -514,7 +514,10 @@ export function createPaperStore({ sdk = null, dataDir = sdk?.dataDir, store = n
   }
 
   /** Promote a version to READY, freeze it immutably, and monotonically advance currentVersion. */
-  async function promoteVersion(paperId, version, { manuscriptDigest = null, warnings = [], waivedIssues = [], deferReading = false } = {}) {
+  async function promoteVersion(paperId, version, {
+    manuscriptDigest = null, warnings = [], waivedIssues = [], deferReading = false,
+    revisionScope, microEdit, artifacts,
+  } = {}) {
     const pid = validatePaperId(paperId);
     const ver = validateVersion(version);
     const meta = await readPaperMeta(pid);
@@ -541,6 +544,9 @@ export function createPaperStore({ sdk = null, dataDir = sdk?.dataDir, store = n
       texDigest: digestInfo.texDigest,
       bodyDigest: digestInfo.bodyDigest,
       citationDigest: digestInfo.citationDigest,
+      revisionScope,
+      microEdit,
+      artifacts,
       blockers: [],
       warnings: Array.isArray(warnings) ? [...warnings] : [],
       waivedIssues: Array.isArray(waivedIssues) ? [...waivedIssues] : (status.waivedIssues || []),

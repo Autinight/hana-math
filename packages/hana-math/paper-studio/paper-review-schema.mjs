@@ -776,8 +776,11 @@ export function evaluateReadinessGate({
         message: `${gateName} has ${openMustFix.length} open must-fix issue(s): ${openMustFix.map(i => i.id).join(', ')}`,
       });
     }
+    let microEdit;
     if (stale) {
-      if (confirmMicroEdit && bodyDigest && bodyDigest === latest.bodyDigest) {
+      const unchanged = bodyDigest && bodyDigest === latest.bodyDigest;
+      if (confirmMicroEdit && unchanged) {
+        microEdit = { round: latest.round, reviewedTexDigest: latest.texDigest, bodyDigest, summary: staleDiffSummary };
         const prevRef = (latest.texDigest || latest.manuscriptDigest || '').slice(0, 12);
         const currRef = (texDigest || manuscriptDigest || '').slice(0, 12);
         warnings.push(`${gateName} review is stale (digest ${prevRef} vs ${currRef}), accepted by micro-edit confirmation${staleDiffSummary ? `: ${staleDiffSummary}` : ''}`);
@@ -786,7 +789,7 @@ export function evaluateReadinessGate({
           gate: gateName,
           waivable: false,
           stale: true,
-          message: bodyDigest && bodyDigest === latest.bodyDigest
+          message: unchanged
             ? 'Confirm the editorial changes with confirmMicroEdit or obtain a fresh blind review.'
             : 'The reviewed content changed or cannot be verified. Obtain a fresh blind review.',
         });
@@ -795,7 +798,7 @@ export function evaluateReadinessGate({
     if (waivedApplied.length > 0) {
       warnings.push(`${gateName} human override waived: ${waivedApplied.map(w => `${w.issueId} (${w.reason})`).join('; ')}`);
     }
-    return { stale, openMustFix, waivedApplied };
+    return { stale, openMustFix, waivedApplied, microEdit };
   };
 
   let refereeGate = { stale: false, openMustFix: [], waivedApplied: [] };
@@ -816,6 +819,7 @@ export function evaluateReadinessGate({
     blockers,
     warnings,
     waivedApplied: [...refereeGate.waivedApplied],
+    ...(refereeGate.microEdit && { microEdit: refereeGate.microEdit }),
     stale: { referee: refereeGate.stale, citation: citationAuditStale },
   };
 }
@@ -835,6 +839,7 @@ export function renderDeliveryManifest({
     `- **Paper ID**: \`${paperMeta.paperId}\``,
     `- **Version**: \`${version}\``,
     `- **Release Stamp**: **\`${badge}\`**`,
+    `- **Revision scope**: \`${gate.revisionScope}\``,
     `- **Manuscript Digest**: \`${gate.manuscriptDigest}\``,
     `- **Delivered At**: ${new Date().toISOString()}`,
     `- **Sources**: ${paperMeta.sources.map(s => `${s.label} (\`${s.projectId}\`: ${s.headlineFactIds.join(', ')})`).join('; ')}`,
