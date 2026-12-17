@@ -1133,6 +1133,15 @@ test('D11 D41 C08 real registration separates team controls, strict null stop ne
   const state = await status();
   assert.doesNotMatch(JSON.stringify(state), /机密|Sage|saved-worker|person-|provider|worker-[1-7]/i);
   const decision = state.researchers[0].decision;
+  for (const [name, input, hint] of [
+    ['math_team_main', { action: 'spawn', researcher: 'Iris', task: 'Prove P.' }, /status/i],
+    ['math_team_main', { action: 'spawn', researcher: 'Iris', decision }, /task/i],
+    ['math_team_subgoal', { action: 'solve', subgoalId: 'sg-demo' }, /math_team_subgoal.*factIds/],
+  ]) {
+    const { error } = (await strict(input, name)).details;
+    assert.equal(error.category, 'invalid_input');
+    assert.match(error.message, hint);
+  }
   for (const extra of [{}, { researcher: 'Sage' }, { researcher: '', all: null }, { researcher: 'Iris', all: true }, { force: true }]) {
     const result = await strict({ action: 'stop', decision, ...extra });
     assert.equal(result.isError, true, JSON.stringify(result.details));
@@ -2129,6 +2138,7 @@ test('F10 F13 a failed Main turn, compaction and deferred restart preserve accep
   const broken = path.join(h.dataDir, POOL_ROOT, 'requests', h.pid, 'd00000000000000000000.json');
   await fs.writeFile(broken, 'unreadable request');
   await h.restart();
+  assert.ok((await h.status()).outstanding?.[0].report.endsWith(summary));
   assert.equal(h.main.turn, before);
   const resumed = good(await h.tool('math_goal', { action: 'resume', projectId: h.pid }));
   assert.equal(resumed.state, 'active');
