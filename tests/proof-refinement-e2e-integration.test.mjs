@@ -175,6 +175,7 @@ async function createFullStackFixture(t, { onWorkerSend, onVerifierSend } = {}) 
           'fact_submit', 'fact_search', 'fact_get', 'fact_revoke', 'fact_prune', 'fact_unprune', 'fact_graph_map', 'graph_neighbors',
           'fact_closure', 'fact_diff', 'fact_prune_preview', 'fact_frontier', 'fact_pruned_search',
           'math_subgoal', 'math_subgoal_read', 'math_reference_read', 'math_explore', 'search_arxiv_theorems',
+          'math_coverage_report', 'math_timed_assign', 'math_timed_subgoal', 'math_timed_memory', 'math_branch_context', 'math_branch_memory', 'branch_fact_submit', 'branch_fact_graph_map', 'branch_graph_neighbors',
           'math_assign', 'math_material_read', 'math_local_memory', 'math_worker_context', 'math_worker_handoff', 'math_verification_report',
           'math_project', 'math_project_main', 'math_goal', 'math_goal_main', 'math_proof_refinement', 'math_refiner', 'math_team_refinement', 'submit_refinement_review',
         ].map((name) => ({ name, source: { kind: 'app', appId: APP }, availability: { registered: true } }));
@@ -495,7 +496,7 @@ test('coverage: registered verifier report delivers a review without confirmatio
         const index = JSON.parse(await read('DEFINITIONS.json'));
         assert.ok(index.base.facts.some(item => item.factId === ids.definition && item.statement.includes('S(x) = x²')));
         assert.deepEqual(index.candidate.facts.map(item => item.factId), [ids.newRoot]);
-        const report = await tools.get('math_verification_report').execute({ context: ctx, verdict: 'correct', repair_hints: '',
+        const report = await tools.get('math_coverage_report').execute({ context: ctx, verdict: 'correct', repair_hints: '',
           verification_report: { summary: 'Substitute S(x) = x² and retain the bound for every real x.', critical_errors: [], gaps: [] } });
         assert.equal(report.details.written, true, JSON.stringify(report.details.error));
       } catch (error) { delivered.reject(error); }
@@ -590,7 +591,7 @@ test('Phase 2 E2E (Blocker 1 + Blocker 2 + Major 1): real ProjectService + Resea
 
         // Also confirm forbidden heavy lemma is STILL blocked
         await assert.rejects(
-          () => researchSvc.invoke('fact_submit', {
+          () => researchSvc.invoke('branch_fact_submit', {
             statement: 'Forbidden bypass attempt.',
             proof: 'Cites forbidden heavy lemma.',
             predecessors: [capturedIds.heavy],
@@ -599,7 +600,7 @@ test('Phase 2 E2E (Blocker 1 + Blocker 2 + Major 1): real ProjectService + Resea
         );
 
         // Submit clean bypass theorem citing [base, ext1] -> goes to Verifier -> Core write -> canonical readback!
-        const pending = await researchSvc.invoke('fact_submit', {
+        const pending = await researchSvc.invoke('branch_fact_submit', {
           statement, proof, intuition,
           predecessors: [capturedIds.base, capturedIds.ext1],
         }, ctx);
@@ -805,7 +806,7 @@ test('Phase 2 E2E (Blocker 1 + Blocker 2 + Major 1): real ProjectService + Resea
 
   // === ASSERT ALL FIXES ===
   // Narrowed refinement Worker tools: zero GM and zero subgoal tools exposed to Worker!
-  assert.ok(Array.isArray(capturedWorkerTools) && capturedWorkerTools.includes('fact_submit'));
+  assert.ok(Array.isArray(capturedWorkerTools) && capturedWorkerTools.includes('branch_fact_submit'));
   for (const stripped of ['gm_add', 'gm_search', 'gm_recent', 'gm_get', 'math_subgoal_read']) {
     assert.equal(capturedWorkerTools.includes(stripped), false, `Refinement worker must not receive ${stripped}`);
   }

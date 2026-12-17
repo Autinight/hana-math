@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { researchAppToolNames } from './research-bindings.mjs';
+import { researchAppToolNames, researchOperations } from './research-bindings.mjs';
 import { EXPLORER_CREATION_KEY, readExplorerContract, createExplorerInstance, explorerPersonaBinding, readExplorerMemoryProfile } from './explorer-profile.mjs';
 import { EXPLORE_APP_READ_TOOLS } from './explorer-service.mjs';
 import { PAPER_ROLE_IDS, ALL_PAPER_INTERNAL_TOOLS, paperRoleAppToolNames, isPaperRole } from './paper-studio/paper-roles.mjs';
@@ -17,12 +17,13 @@ export function roleDefaultAvatarUrl(id) {
 }
 const ROLE_STATUS_APP_TOOLS = new Set([
   ...['main', 'worker', 'verifier'].flatMap((role) => researchAppToolNames(role)),
-  ...REFINER_APP_TOOLS, 'math_team_refinement',
+  ...REFINER_APP_TOOLS, 'math_team_refinement', ...Object.keys(researchOperations),
   'math_project', 'math_project_main', 'math_goal', 'math_goal_main', 'math_proof_refinement',
   'math_team_main', 'math_team_goal', 'math_team_subgoal', 'math_child_subgoal', 'math_team_explore',
   'math_paper', ...ALL_PAPER_INTERNAL_TOOLS,
 ]);
 const previousToolName = {
+  ...researchOperations,
   paper_writer_file: 'paper_file', paper_review_file: 'paper_file', paper_citation_file: 'paper_file', paper_reader_file: 'paper_file',
   math_refiner: 'math_proof_refinement', math_team_refinement: 'math_proof_refinement',
   math_child_subgoal: 'math_subgoal', math_team_subgoal: 'math_subgoal', math_team_explore: 'math_explore',

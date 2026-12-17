@@ -330,16 +330,19 @@ async function integration(t, scenario) {
     if ((confirmedFailures || confirmedModelErrors) && session.agentId === 'saved-worker') {
       finalText = confirmedFailures ? '' : 'opaque worker error'; // Host event supplies the termination class.
     } else if (session.agentId === 'saved-main') {
-      if (session.toolNames.includes('math_assign')) {
+      if (session.toolNames.includes('math_timed_assign')) {
+        assert.deepEqual(Object.keys(tools.get('math_timed_assign').parameters.properties), ['task']);
+        assert.equal((await tool('math_timed_assign', { task: 'Unselected', workerId: 'worker-1' }, ctx)).isError, true);
         const forbidden = await tool('fact_submit', CANDIDATE, ctx);
         assert.equal(forbidden.isError, true); assert.equal(forbidden.details.error.code, 'ROLE_DENIED');
         const missing = await tool('fact_get', { fact_id: 'a1'.repeat(8) }, ctx);
         assert.equal(missing.details.error.code, 'FACT_NOT_FOUND'); assert.equal(missing.isError, true);
-        good(await tool('math_assign', { task: 'opaque software fixture task; no mathematics or model inference' }, ctx));
+        good(await tool('math_timed_assign', { task: 'opaque software fixture task; no mathematics or model inference' }, ctx));
         finalText = JSON.stringify({ assigned: true });
       } else if (lookup) {
         finalText = 'Only lookup fixture observations';
       } else {
+        assert.equal((await tool('math_timed_assign', { task: 'No additional assignment.' }, ctx)).details.error.code, 'PHASE_DENIED');
         const found = good(await tool('fact_search', { query: 'opaque' }, ctx));
         assert.equal(found.results.length, 1); finalText = JSON.stringify({ fixtureSummaryOnly: true });
       }
@@ -353,13 +356,13 @@ async function integration(t, scenario) {
       if (longLookup) {
         assert.match(prompt, /branch branch-long · task rt-0123456789ab/);
         assert.match(prompt, /Scoped review of long facts/);
-        assert.deepEqual(good(await tool('math_worker_context', { section: 'assignment' }, ctx)),
+        assert.deepEqual(good(await tool('math_branch_context', { section: 'assignment' }, ctx)),
           { section: 'assignment', task: 'Scoped review of long facts' });
       }
       if (lookup) {
         await workerLookupTurn(session, ctx); finalText = 'Completed lookup fixture observations';
       } else if (workerRounds === 1) {
-        const note = good(await tool('math_local_memory', { action: 'append', text: 'opaque private SOFTWARE fixture note' }, ctx));
+        const note = good(await tool(projectWorker ? 'math_local_memory' : 'math_timed_memory', { action: 'append', text: 'opaque private SOFTWARE fixture note' }, ctx));
         assert.equal(note.entries.length, 1);
         retainedNoteBytes = await fs.readFile(path.join(session.cwd, 'local_memory/notes.jsonl'));
         pendingReceipt = good(await tool('fact_submit', CANDIDATE, ctx));
@@ -370,7 +373,7 @@ async function integration(t, scenario) {
         assert.deepEqual(await fs.readdir(path.join(workspaceReceipt.shared.factGraph, 'facts')), []);
         finalText = JSON.stringify(pendingReceipt);
       } else {
-        const note = good(await tool('math_local_memory', { action: 'read' }, ctx));
+        const note = good(await tool(projectWorker ? 'math_local_memory' : 'math_timed_memory', { action: 'read' }, ctx));
         assert.equal(note.entries[0].text, 'opaque private SOFTWARE fixture note');
         if (repair || toolWrongContradictoryFinal) {
           assert.equal(note.entries.length, 2);

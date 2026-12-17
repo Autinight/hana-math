@@ -1,3 +1,6 @@
+import { researchOperations } from './research-bindings.mjs';
+import { teamBase } from './team-tools.mjs';
+
 // Zero-token UI summary decoration for Hana Host tool rows.
 // Only touches `result.details` (never `result.content`, never model schemas).
 // Populates both `details.summary` (forward-compatible native field) and
@@ -83,7 +86,8 @@ export function formatToolUiSummary(name, rawInput, details, isError = false) {
   const action = cleanText(own(input, 'action'), 24);
   const parts = [toolName];
 
-  switch (toolName) {
+  const operation = own(researchOperations, toolName) ?? own(teamBase, toolName) ?? toolName;
+  switch (operation) {
     case 'fact_submit': {
       if (isError) {
         parts.push(`提交失败 (${formatErrorTag(d)})`);
@@ -311,6 +315,7 @@ export function formatToolUiSummary(name, rawInput, details, isError = false) {
       if (summary) parts.push(summary);
       break;
     }
+    case 'math_staffing':
     case 'math_settings':
     case 'math_horizons':
     case 'math_horizons_write':
@@ -354,6 +359,8 @@ export function formatToolUiSummary(name, rawInput, details, isError = false) {
       if (Array.isArray(fids) && fids.length > 0) parts.push(`${fids.length} facts`);
       break;
     }
+    case 'math_refiner':
+    case 'math_team_refinement':
     case 'math_proof_refinement': {
       const proj = shortProject(own(input, 'projectId'));
       const branch = cleanText(own(input, 'branchId') ?? own(input, 'name'), 24);
@@ -376,7 +383,7 @@ export function formatToolUiSummary(name, rawInput, details, isError = false) {
     }
   }
 
-  if (isError && toolName !== 'fact_submit') {
+  if (isError && operation !== 'fact_submit') {
     parts.push(`✗ ${formatErrorTag(d)}`);
   }
 

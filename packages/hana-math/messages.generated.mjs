@@ -14,7 +14,7 @@ export default {
     "Last confirmed state for {{assignmentLabel}} — {{state}}.\nRegistered Fact IDs for this work — {{factIdsOrNone}}.\n{{feedback}}"
   ],
   "V0": [
-    "Submit one formal judgment through math_verification_report. If a system failure prevents the audit, report the failure without a verdict."
+    "Submit one formal judgment through {{reportTool}}. If a system failure prevents the audit, report the failure without a verdict."
   ],
   "V1": [
     "Independent proof review.\nDoes the submitted argument establish the statement as written? Read the statement and proof below, the project glossary and every listed canonical predecessor. Compare each use with its actual hypotheses and conclusion. Accept standard notation and unambiguous local definitions. Check external theorems against their sources, including standing assumptions and the specific passage relied on. The author’s other notes are outside this review.\n\nProject glossary\n{{glossaryLocation}}\nCanonical predecessors\n{{factIdAndLocationList}}\n\nCandidate statement · {{statementBytes}} UTF-8 bytes\n{{statement}}\n\nCandidate proof · {{proofBytes}} UTF-8 bytes\n{{proof}}"
@@ -23,7 +23,7 @@ export default {
     "Independent Goal coverage check.\nRead only STATEMENT.md, PROOF.md and DEFINITIONS.json. STATEMENT.md gives the original target. PROOF.md contains the already verified conclusion of Fact {{factId}}. Use both indexes in DEFINITIONS.json only to interpret terminology.\n\nDoes that conclusion alone imply the entire target? A stronger result suffices if the implication holds in every required case. No other indexed result is a premise."
   ],
   "B1": [
-    "Planning turn for a bounded run ending at {{deadline}}.\nRead PROBLEM.md and OPERATOR.md. Consider any initial suggestion in TASK.md. Choose one attainable objective and issue the complete assignment through math_assign."
+    "Planning turn for a bounded run ending at {{deadline}}.\nRead PROBLEM.md and OPERATOR.md. Consider any initial suggestion in TASK.md. Choose one attainable objective and issue the complete assignment through math_timed_assign."
   ],
   "B2": [
     "Bounded run · turn {{turn}} of 3 · deadline {{deadline}} · text-only mathematics\nRead PROBLEM.md and OPERATOR.md. Check the assignment and any guidance through math_worker_context. Work on the assigned objective within the remaining time."

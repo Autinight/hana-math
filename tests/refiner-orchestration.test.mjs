@@ -104,7 +104,7 @@ test('Refinement Worker tools drop gm_* and math_subgoal_read while normal resea
     assert.ok(normalTools.includes(name), `normal worker must retain ${name}`);
     assert.equal(refTools.includes(name), false, `refinement worker must drop ${name}`);
   }
-  for (const required of ['fact_submit', 'fact_get', 'fact_search', 'fact_graph_map', 'graph_neighbors', 'math_local_memory', 'math_worker_context', 'math_worker_handoff', 'search_arxiv_theorems']) {
+  for (const required of ['branch_fact_submit', 'fact_get', 'fact_search', 'branch_fact_graph_map', 'branch_graph_neighbors', 'math_branch_memory', 'math_branch_context', 'math_worker_handoff', 'search_arxiv_theorems']) {
     assert.ok(refTools.includes(required), `refinement worker must keep ${required}`);
   }
   for (const forbidden of ['math_subgoal', 'gm_add', 'fact_revoke', 'fact_prune', 'fact_unprune', 'math_assign', 'decide_refinement_review']) {
@@ -247,7 +247,7 @@ async function coverageWorkflow(t, turn) {
       const caller = { sessionPath, callToken: 'coverage-report-call' };
       const done = Promise.resolve().then(async () => {
         await input.onBound({ ...selection, sessionId, sessionPath, cwd: input.cwd });
-        const submit = () => research.invoke('math_verification_report', { verdict: 'correct', repair_hints: '',
+        const submit = () => research.invoke('math_coverage_report', { verdict: 'correct', repair_hints: '',
           verification_report: { summary: 'Drop the equality characterization to obtain the bound.', critical_errors: [], gaps: [] } }, caller);
         if (turn) await turn({ submit, input, research, caller }); else await submit();
         return { sessionId, state: 'completed', modelStopReason: 'stop', roundEnded: true, finalText: 'Report submitted.' };
@@ -292,7 +292,7 @@ test('coverage: public submission waits for bound verifier before creator promot
   assert.equal(row.result.status, 'review_ready'); assert.equal(row.result.requiresUserApproval, false);
   assert.equal(row.result.mergeRequiresExplicitDecision, true);
   assert.ok(row.result.metrics); assert.equal(typeof row.result.prunedCount, 'number');
-  assert.equal(starts.length, 1); assert.deepEqual(starts[0].toolNames, ['math_material_read', 'math_verification_report']);
+  assert.equal(starts.length, 1); assert.deepEqual(starts[0].toolNames, ['math_material_read', 'math_coverage_report']);
   const read = file => fs.readFile(path.join(starts[0].cwd, file), 'utf8');
   assert.equal(await read('STATEMENT.md'), statement); assert.match(await read('PROOF.md'), /Every real square/);
   const index = JSON.parse(await read('DEFINITIONS.json'));
@@ -335,7 +335,7 @@ test('coverage: a newer exact review wins while the verifier is outside the lock
 test('coverage: wrong verdict and revoked candidate never change the task', { timeout: 30000 }, async t => {
   let wrong = true;
   const { submit, receipts, f, candidate, projectId, taskId } = await coverageWorkflow(t, async ({ submit, caller, research }) => {
-    if (wrong) return research.invoke('math_verification_report', { verdict: 'wrong', repair_hints: 'Check x = 0.',
+    if (wrong) return research.invoke('math_coverage_report', { verdict: 'wrong', repair_hints: 'Check x = 0.',
       verification_report: { summary: 'Scope gap', critical_errors: [], gaps: [{ location: 'domain', issue: 'Zero missing' }] } }, caller);
     await dispatchRealCore(f.dataDir, { projectId, operation: 'fact_revoke', args: { fact_id: candidate, reason: 'Synthetic error' } });
     await submit();

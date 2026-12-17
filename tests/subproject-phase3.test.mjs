@@ -263,7 +263,11 @@ test('Phase 3 end-to-end: delegate, seed mounting, depth=1 guardrail, budget ext
   assert.equal(revokeSeed.isError, true);
   assert.equal(revokeSeed.details.error.code, 'SUBPROJECT_SEED_READONLY');
 
-  good(await tools.get('math_subgoal').execute({
+  assert.ok(childState.main.toolSelection.requested.includes('math_child_subgoal'));
+  assert.equal(childState.main.toolSelection.requested.includes('math_subgoal'), false);
+  const local = tools.get('math_child_subgoal');
+  assert.equal(local.parameters.properties.action.enum.includes('delegate'), false);
+  good(await local.execute({
     action: 'create', subgoalId: 'sg-grandchild', title: 'Grandchild attempt', context: childMainCtx,
   }));
   const grandAttempt = await tools.get('math_subgoal').execute({

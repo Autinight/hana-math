@@ -1,6 +1,6 @@
 # Hana Math 研究协作与全工具重写 · 施工总清单
 
-**施工中 · 2026-12-17。** 已核对 **139 / 167**。见[验收记录](#验收记录)。 共 167 个勾选项，含 57 个逐工具条目、核对边界和验收任务。原讨论①至㉚可在文末反查。勾选代表已有可复核的结果；设计确认、旧版复现、离线原型通过都不能代勾。本清单本身不启动开发、不授权部署。
+**施工中 · 2026-12-17。** 已核对 **145 / 167**。见[验收记录](#验收记录)。 共 167 个勾选项，含 57 个逐工具条目、核对边界和验收任务。原讨论①至㉚可在文末反查。勾选代表已有可复核的结果；设计确认、旧版复现、离线原型通过都不能代勾。本清单本身不启动开发、不授权部署。
 
 **实施**　[开工](#a-开工基线) · [先修缺陷](#b-优先修复) · [人员与权限](#c-私有研究员和项目授权) · [派工与停止](#d-派工改题额度和停止) · [首条消息](#e-首条消息与数学核验) · [消息与审查](#f-事件投递与定期审查) · [读回与查图](#g-研究工具与完整读回)
 
@@ -78,6 +78,8 @@
 | A07、T09、T20 | `research/verification.mjs`、`research/handoff.mjs`、`research-service`、`research-integration`、`worker-handoff-and-events` | `cold verifiers`、`sole verdict authority`、`B2 bounded handoff`、`F01 F02 F04 F09` 等通过。对照拒绝后重交、前件快照变化、判定和末句冲突、Core 拒写与写后读回。待审和无有效编号不能完成。阻塞与拆题保留摘要，限时交给总结、普通交给 Main、分支交给协调者 | 合成会话和真实 Core。未请求模型，未做形式化证明 |
 | T16–T19、T21–T24 | `test_memory_phase1`、`test_graph_nav_phase2c`、`test_fact_page`、`memory-phase1`、`test_subgoal_phase2a` | Core 九组 112/112。作者及目标关联、核验日志隔离、正文和索引分离、覆盖与折叠、检索排序、完整 ID、首调与继续、图边及方向半径见 B11–B15、G21–G26、G31–G37。按角色拒绝错域，换版不能拼接 | 参考挂载的读取另见 T13 |
 | T25–T32 | `test_main_graph_tools`、`test_fact_prune`、`test_revocation_precedence`、`test_subproject_phase3a`、`phase3-ownership-and-tool-matrix` | 同一组 112 项及 App 的 `Main fact runtime registration`、`revocation beats pruned` 通过。核对末端和闭包统计、双路线对照、可剪后缀及共享边界、基座只读、目标重开、替代和恢复顺序。按号取归档原文不恢复，撤销优先于副本 | 差异只比较两组。已撤回的三组分页未加回 |
+| T05–T06、T10–T12 | `research-bindings`、`project-main-session`、`research/run-execution`、`research/verification`、`subproject-phase3` | 旧 Main 保留派题与启动，普通新模式仅 spawn/steer，限时规划用 `math_timed_assign`，总结拒绝再派。B2 三种交卷、同源控制与结果附件通过。普通和覆盖核验用独立声明，报告的作者、候选和问题分类按 B3 验证。父题 14 动作，子题及限时 7 个本地动作，仅获权读者有 list/get。旧子题先复现委派可见，修复后本地创建与拒绝孙级均通过。跨组 1,618/1,618，官方参数层 52 个研究声明通过 | 原有项目按已保存的会话兼容，重新选择时收窄。宿主实际下发仍需 H |
+| T13、G37 | `project-references`、`reference-read`、`research-tools`、`main-goal-worker-integration` | 参考读取九动作按挂载范围路由。单一挂载、重名和完整 ID、撤挂、空目录、部分和失败、长文中段条件与跨项目续读均与 G37、T14–T15 交叉验证 | 合成来源，未接触用户研究工作区 |
 
 ## A 开工基线
 
@@ -245,15 +247,15 @@
 - [x] **T02** `math_project_main`：status、start、stop、worker_models、doctor、result、horizons_search、horizons_nominate、horizons_reviews、horizons_reply。新模式派工与停止对照 D；按批准范围另验动作集合，去掉选模依赖，不删视野动作，不混入创建者权力。
 - [x] **T03** `math_goal`：start、resume、status、pause、stop、acknowledge、wait、continue_work、complete。逐动作核对入口角色、绑定和兼容分发，不留新 Main 绕行旧等待流程的路径。
 - [x] **T04** `math_goal_main`：status、resume、acknowledge、wait、continue_work、pause、stop、complete。按 F05 移除新 Main 的两项等待控制，仍须验证精确 Beat、换任和原预算。
-- [ ] **T05** `math_assign`：普通新模式退役独立派题，核对 `spawn` 与 `steer` 的替代路径；不破坏旧项目和限时规划轮。不是新增一份同名注册。
-- [ ] **T06** `math_research`：run、status、result、stop、setup_status、set_tool_mode。保留限时和归属语义，重点重测 B2、结果与终态。
+- [x] **T05** `math_assign`：普通新模式退役独立派题，核对 `spawn` 与 `steer` 的替代路径；不破坏旧项目和限时规划轮。不是新增一份同名注册。
+- [x] **T06** `math_research`：run、status、result、stop、setup_status、set_tool_mode。保留限时和归属语义，重点重测 B2、结果与终态。
 - [x] **T07** `math_worker_context`：assignment、guidance、glossary 三个 section；题版、超长指导、精确符号和项目/全局定义来源。
 - [x] **T08** `math_local_memory`：read、append、search。落实 G32–G34、G36，不开放给其他研究员。
 - [x] **T09** `math_worker_handoff`：completed 须附有效已验编号；blocked、needs_split 可省编号，分别写明障碍、拆题理由。核对待审拒绝、委托版本、时效、完整摘要、分模式收件人和回执。
-- [ ] **T10** `math_verification_report`：独立身份、当前候选、唯一报告、correct/wrong 与三种可选问题分类；不把缺分类当成无问题。
-- [ ] **T11** `math_subgoal`：create、update、solve、abandon、reopen、list、get、delegate、subproject_status、subproject_message、subproject_extend、subproject_resume、subproject_merge、subproject_abort。区分普通与限时；折叠、重开和子项目入口不能越权。
-- [ ] **T12** `math_subgoal_read`：list、get；状态筛选、目标编号、目录是否完整和按号读取，保持只读。
-- [ ] **T13** `math_reference_read`：list、docs、fact_graph_map、fact_search、fact_get、graph_neighbors、gm_recent、gm_search、gm_get。验证单挂载省略、重名消歧、撤挂、长文与 G37。
+- [x] **T10** `math_verification_report`：独立身份、当前候选、唯一报告、correct/wrong 与三种可选问题分类；不把缺分类当成无问题。
+- [x] **T11** `math_subgoal`：create、update、solve、abandon、reopen、list、get、delegate、subproject_status、subproject_message、subproject_extend、subproject_resume、subproject_merge、subproject_abort。区分普通与限时；折叠、重开和子项目入口不能越权。
+- [x] **T12** `math_subgoal_read`：list、get；状态筛选、目标编号、目录是否完整和按号读取，保持只读。
+- [x] **T13** `math_reference_read`：list、docs、fact_graph_map、fact_search、fact_get、graph_neighbors、gm_recent、gm_search、gm_get。验证单挂载省略、重名消歧、撤挂、长文与 G37。
 - [x] **T14** `math_explore`：spawn、reply、status、result、stop、list。Explorer 只读、建议不可直接入图；其 reply 不等于新增 Worker reply。
 - [x] **T15** `search_arxiv_theorems`：查询、数量、长结果、文献标识、网络失败与无结果分开；逐角色核实路由。搜索线索不代替核查原文。
 - [x] **T16** `gm_add`：频道、证据、作者、当前委托、默认/显式/解除子目标链接；禁止模型伪写核验日志。

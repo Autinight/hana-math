@@ -1,5 +1,6 @@
 import { toolDeclaration } from './tool-text.mjs';
-import { teamTools, teamInput, teamBase, teamReceipt, teamError, names as privateNames, capacity } from './team-tools.mjs';
+import { researchOperations } from './research-bindings.mjs';
+import { localSubgoalSchema, teamTools, teamInput, teamBase, teamReceipt, teamError, names as privateNames, capacity } from './team-tools.mjs';
 import lines from './lines.generated.mjs';
 import { readActionPages, readPages, readCursorSchema } from './read-pages.mjs';
 import { MATERIAL_READ } from './material-read.mjs';
@@ -36,7 +37,7 @@ import { normalizeToolInput, exampleForTool, MAIN_TOOLS } from './tool-normalize
 import { VERIFICATION_REASONS } from './verification-report.mjs';
 import { REFINER_READ_TOOLS } from './refiner-session.mjs';
 import { classifyToolError } from './error-catalog.mjs';
-import { defineActionTool } from './action-registry.mjs';
+import { defineActionTool, validateAgainstRawSchema } from './action-registry.mjs';
 
 const TEXT = 256 * 1024, SMALL = 4096, TOTAL = 1024 * 1024, ITEMS = 128;
 const ID = /^[a-z0-9][a-z0-9-]{0,63}$/, FID = /^[a-f0-9]{16}$/;
@@ -971,6 +972,24 @@ const schemas = {
   math_verification_report: obj({ verification_report: obj({ summary: str(), critical_errors: list(reportIssue), gaps: list(reportIssue) }), verdict: { type: 'string', enum: ['correct', 'wrong'] }, repair_hints: str() }),
   [MATERIAL_READ]: obj({ path: str(128, true), cursor: readCursorSchema }, ['path']),
 };
+const branchContext = schemas[WORKER_CONTEXT_TOOL];
+const { source_id, ...branchSubmission } = schemas.fact_submit.properties;
+const scopedSchemas = {
+  math_coverage_report: schemas.math_verification_report,
+  math_timed_assign: schemas.math_assign,
+  math_timed_subgoal: localSubgoalSchema(schemas.math_subgoal),
+  math_timed_memory: schemas.math_local_memory,
+  math_branch_context: obj({ ...branchContext.properties,
+    section: { type: 'string', enum: WORKER_CONTEXT_SECTIONS.filter(section => section !== 'guidance') },
+  }, branchContext.required),
+  math_branch_memory: schemas.math_local_memory,
+  branch_fact_submit: obj(branchSubmission, schemas.fact_submit.required),
+  branch_fact_graph_map: obj({ cursor: coreCursor, mode: graphMode }, []),
+  branch_graph_neighbors: obj({ cursor: coreCursor, anchorId: fidSchema, depth: schemas.graph_neighbors.properties.depth,
+    view: { type: ['string', 'null'], enum: [...graphViews.filter(value => value !== 'notes'), null] },
+  }, ['anchorId']),
+};
+
 const workerPolicySchema = obj({ maxRounds: int(0, Number.MAX_SAFE_INTEGER), roundTimeoutSeconds: int(1, MAX_TIMER_SECONDS),
   roundDelaySeconds: { type: 'number', minimum: 0, maximum: MAX_TIMER_SECONDS }, maxConsecutiveFailures: int(0, Number.MAX_SAFE_INTEGER) }, []);
 const dispatchProperties = { model: obj({ provider: str(256, true), id: str(256, true) }), thinkingLevel: str(128, true) };
@@ -1618,6 +1637,8 @@ export async function registerMathResearch(sdk, researchService, projects, { pap
   const team = projects ? teamTools(mainProjectSchema, mainGoalSchema, schemas.math_subgoal, schemas[EXPLORE_TOOL]) : {};
   async function execute(name, raw) {
     const original = name;
+    const scoped = Object.hasOwn(scopedSchemas, name);
+    if (scoped) name = researchOperations[name];
     const privateTool = Object.hasOwn(team, name);
     let validatedAction = null;
     let safeValidatedArgs = null;
@@ -1662,7 +1683,8 @@ export async function registerMathResearch(sdk, researchService, projects, { pap
         }
       }
       try {
-        validate(name, input, projects !== undefined, team[original]);
+        if (scoped) validateAgainstRawSchema(input, scopedSchemas[original], { errorCode: 'RESEARCH_TOOL_INVALID_INPUT' });
+        validate(name, input, projects !== undefined && !scoped, team[original]);
         if (!privateTool && (name === 'math_project_main' || name === 'math_goal_main')
           && typeof projects?.checkMainMode === 'function') await projects.checkMainMode(context, false, input.projectId);
         safeValidatedArgs = input;
@@ -1704,6 +1726,8 @@ export async function registerMathResearch(sdk, researchService, projects, { pap
           if (pending) return reply({ error: pending }, true);
           throw cause;
         }
+      } else if (scoped) {
+        value = await researchService.invoke(original, input, context);
       } else if (Object.hasOwn(refinementTools, name)) {
         check(typeof projects.refinement === 'function', 'PROJECT_REFINEMENT_UNAVAILABLE');
         const spec = refinementTools[name].actionSpecs[input.action];
@@ -1902,7 +1926,7 @@ export async function registerMathResearch(sdk, researchService, projects, { pap
         async execute(args) { return execute(name, args); } });
       check(typeof registration === 'function', 'TOOL_REGISTRATION_INVALID'); registrations.push(registration);
     }
-    for (const [name, parameters] of Object.entries(registeredSchemas)) {
+    for (const [name, parameters] of Object.entries({ ...registeredSchemas, ...scopedSchemas })) {
       const declaration = toolDeclaration(name, parameters);
       const published = declaration.parameters;
       if (Object.hasOwn(actionSchemas, name)) {
@@ -1912,7 +1936,7 @@ export async function registerMathResearch(sdk, researchService, projects, { pap
       }
       const registration = await sdk.tools.register({ ...declaration,
         ...(name === 'math_goal_main' ? { sessionPermission: structuredClone(MAIN_GOAL_PERMISSION) }
-          : name === 'fact_get' || name === 'fact_search' || name === 'gm_recent' || name === 'gm_get' || name === 'gm_search' || name === 'search_arxiv_theorems' || name === 'fact_graph_map' || name === 'graph_neighbors' || name === 'fact_closure' || name === 'fact_diff' || name === 'fact_prune_preview' || name === 'fact_frontier' || name === 'fact_pruned_search' || name === 'math_subgoal_read' || name === WORKER_CONTEXT_TOOL || name === REFERENCE_READ_TOOL || name === MATERIAL_READ ? { sessionPermission: { readOnly: true } } : {}),
+          : ['math_branch_context', 'branch_fact_graph_map', 'branch_graph_neighbors'].includes(name) || name === 'fact_get' || name === 'fact_search' || name === 'gm_recent' || name === 'gm_get' || name === 'gm_search' || name === 'search_arxiv_theorems' || name === 'fact_graph_map' || name === 'graph_neighbors' || name === 'fact_closure' || name === 'fact_diff' || name === 'fact_prune_preview' || name === 'fact_frontier' || name === 'fact_pruned_search' || name === 'math_subgoal_read' || name === WORKER_CONTEXT_TOOL || name === REFERENCE_READ_TOOL || name === MATERIAL_READ ? { sessionPermission: { readOnly: true } } : {}),
         async execute(args) { return execute(name, args); } });
       check(typeof registration === 'function', 'TOOL_REGISTRATION_INVALID'); registrations.push(registration);
     }

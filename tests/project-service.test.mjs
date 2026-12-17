@@ -654,7 +654,7 @@ test('registered math_goal_main enforces bound-main identity and drives the actu
   const registration = await registerMathResearch(f.sdk, legacy, f.service); t.after(() => registration.dispose());
   const p = await f.create({ problem: 'opaque goal main', startGoal: false }), other = await f.create(), mainTool = tools.get('math_goal_main'), creatorTool = tools.get('math_goal');
   assert.equal(Object.hasOwn(creatorTool, 'sessionPermission'), false);
-  const readOnly = ['fact_closure', 'fact_diff', 'fact_frontier', 'fact_get', 'fact_graph_map', 'fact_prune_preview', 'fact_pruned_search',
+  const readOnly = ['math_branch_context', 'branch_fact_graph_map', 'branch_graph_neighbors', 'fact_closure', 'fact_diff', 'fact_frontier', 'fact_get', 'fact_graph_map', 'fact_prune_preview', 'fact_pruned_search',
     'fact_search', 'gm_get', 'gm_recent', 'gm_search', 'graph_neighbors', 'math_reference_read', 'math_material_read', 'math_subgoal_read', 'math_worker_context', 'search_arxiv_theorems'];
   assert.deepEqual([...tools].filter(([, tool]) => Object.hasOwn(tool, 'sessionPermission')).map(([name]) => name).sort(),
     [...readOnly, 'math_goal_main', 'math_team_goal'].sort());

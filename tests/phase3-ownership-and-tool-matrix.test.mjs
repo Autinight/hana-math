@@ -556,14 +556,14 @@ test('Wave 5C A5b & A5c: timed-research main hides unsupported graph/explore too
     }
 
     // A5c: timed Main guidance only recommends core subgoal actions; list succeeds while delegate fails with SUBPROJECT_REQUIRES_PERSISTENT_PROJECT
-    assert.match(startedPrompt, /one attainable objective.*math_assign/);
+    assert.match(startedPrompt, /one attainable objective.*math_timed_assign/);
     assert.doesNotMatch(startedPrompt, /subproject_merge|subproject_status/);
-    const sgList = await service.invoke('math_subgoal', { action: 'list' }, mainCtx);
+    const sgList = await service.invoke('math_timed_subgoal', { action: 'list' }, mainCtx);
     assert.equal(sgList.op, 'subgoal_list');
     await assert.rejects(
-      () => service.invoke('math_subgoal', { action: 'delegate', subgoalId: 'sg-1' }, mainCtx),
+      () => service.invoke('math_timed_subgoal', { action: 'delegate', subgoalId: 'sg-1' }, mainCtx),
       (err) => err?.code === 'SUBPROJECT_REQUIRES_PERSISTENT_PROJECT',
-      'timed-research main math_subgoal(delegate) should fail with SUBPROJECT_REQUIRES_PERSISTENT_PROJECT',
+      'timed-research main math_timed_subgoal(delegate) should fail with SUBPROJECT_REQUIRES_PERSISTENT_PROJECT',
     );
   } finally {
     finishPlanningTurn?.();

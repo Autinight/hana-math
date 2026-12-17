@@ -5,7 +5,7 @@ import { createContextStore, contextId } from './context-service.mjs';
 import { resourceBytes } from './profile-service.mjs';
 import { POOL_ROOT, requirePool as check, researcherPrompts } from './private-pool.mjs';
 import { isResearcherId } from './project-workers.mjs';
-import { researchAppToolNames } from './research-bindings.mjs';
+import { researchAppToolNames, researchOperations } from './research-bindings.mjs';
 import { validateWorkerSelection } from './worker-selection.mjs';
 
 const app = 'hana-math';
@@ -53,7 +53,7 @@ export async function researcherStatus(sdk, selection, { refinement = false } = 
   const enabled = config.extensions?.app?.[app];
   return { role: 'worker', agentId, appEnabled: enabled?.enabled !== false,
     resolvedMode: config.tool_call_mode, disabledTools: researchAppToolNames('worker', { refinement, privatePool: true })
-      .filter(name => enabled?.tools?.[name] === false) };
+      .filter(name => (enabled?.tools?.[name] ?? enabled?.tools?.[researchOperations[name]]) === false) };
 }
 
 // A changed prompt or model gets its own immutable instance. The same profile

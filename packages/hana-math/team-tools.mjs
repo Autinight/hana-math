@@ -16,10 +16,19 @@ export const teamBase = Object.freeze({
   math_team_main: 'math_project_main', math_team_goal: 'math_goal_main',
   math_team_subgoal: 'math_subgoal', math_child_subgoal: 'math_subgoal', math_team_explore: 'math_explore',
 });
+function tool(properties, required = ['action']) {
+  return { type: 'object', additionalProperties: false, required, properties };
+}
+export function localSubgoalSchema(subgoal) {
+  return tool({
+    ...omit(subgoal, ['extraSeedFactIds', 'workers', 'maxRounds', 'maxAutomaticContinues', 'brief', 'message',
+      'addAutomaticContinues', 'mode', 'outcome', 'force']),
+    status: { anyOf: [{ type: 'string', enum: subgoal.properties.status.anyOf[0].enum.filter(value => value !== 'delegated') }, { type: 'null' }] },
+    action: { type: 'string', enum: subgoal.properties.action.enum.filter(a => a !== 'delegate' && !a.startsWith('subproject_')) },
+  });
+}
+
 export function teamTools(main, goal, subgoal, explore) {
-  function tool(properties, required = ['action']) {
-    return { type: 'object', additionalProperties: false, required, properties };
-  }
   return {
     math_team_main: tool({
       ...omit(main, ['workerId', 'model', 'thinkingLevel']),
@@ -38,12 +47,7 @@ export function teamTools(main, goal, subgoal, explore) {
       goalId: { type: 'string', maxLength: 64 }, generation: positive,
     }),
     math_team_subgoal: tool({ ...omit(subgoal, ['workers']), researchers: names }),
-    math_child_subgoal: tool({
-      ...omit(subgoal, ['extraSeedFactIds', 'workers', 'maxRounds', 'maxAutomaticContinues', 'brief', 'message',
-        'addAutomaticContinues', 'mode', 'outcome', 'force']),
-      status: { anyOf: [{ type: 'string', enum: subgoal.properties.status.anyOf[0].enum.filter(value => value !== 'delegated') }, { type: 'null' }] },
-      action: { type: 'string', enum: subgoal.properties.action.enum.filter(a => a !== 'delegate' && !a.startsWith('subproject_')) },
-    }),
+    math_child_subgoal: localSubgoalSchema(subgoal),
     math_team_explore: tool(omit(explore, ['model', 'thinkingLevel'])),
     math_staffing: tool({
       action: { type: 'string', enum: ['read', 'authorize'] },

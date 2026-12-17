@@ -16,7 +16,7 @@ import { runtimeFailureInfo, projectWorkerResultOptions, takeSettledCoreExchange
 import { offerReadDelivery } from '../runtime/settled-read-delivery.mjs';
 import { researchSdkErrorInfo } from '../research-sessions.mjs';
 import { contextId } from '../context-service.mjs';
-import { assertResearchOwner } from '../research-bindings.mjs';
+import { assertResearchOwner, researchOperations, researchToolName } from '../research-bindings.mjs';
 import { validTerminalEnd } from '../terminal-dashboard-read.mjs';
 import { factPageOptions, validateFactPage, isCanonicalFact, factGetRequest } from '../fact-page.mjs';
 import { WORKER_CONTEXT_TOOL, WORKER_CONTEXT_CORE, validWorkerContextInput, workerContextToolEnabled, readWorkerAssignment, checkedWorkerContextResult } from '../worker-context.mjs';
@@ -466,9 +466,8 @@ export function createResearchRunExecution({
         selections[role] = selected;
       }
       const catalog = await step(r, () => sdk.models.listAvailable());
-      check(object(catalog) && catalog.ok !== false && !catalog.error && Array.isArray(catalog.models)
-        && catalog.models.every((m) => object(m) && typeof m.provider === 'string' && m.provider.length > 0 && typeof m.id === 'string' && m.id.length > 0), 'MODEL_CATALOG_INVALID');
-      check(roles.every((role) => catalog.models.some((m) => m.id === selections[role].model.id && m.provider === selections[role].model.provider)), 'MODEL_NOT_AVAILABLE');
+      check(object(catalog) && catalog.ok !== false && !catalog.error && Array.isArray(catalog.models), 'MODEL_CATALOG_INVALID');
+      check(roles.every((role) => catalog.models.some((m) => m?.id === selections[role].model.id && m.provider === selections[role].model.provider)), 'MODEL_NOT_AVAILABLE');
       r.meta.selections = selections; await persist(r);
       for (const role of roles) {
         const status = await step(r, () => roleToolStatus(r, role));
@@ -923,10 +922,12 @@ export function createResearchRunExecution({
     return output;
   }
 
-  async function invoke(name, args, hostContext) {
-    const coverageAttempt = tryHandleCoverageReport(name, args, hostContext);
+  async function invoke(tool, args, hostContext) {
+    const name = Object.hasOwn(researchOperations, tool) ? researchOperations[tool] : tool;
+    const coverageAttempt = tryHandleCoverageReport(tool, args, hostContext);
     if (coverageAttempt.handled) return coverageAttempt.promise;
     const { r, binding, entry } = await authorizedInvocation(name, hostContext);
+    check(tool === researchToolName(name, { timed: r.meta.mode !== 'project-worker', refinement: binding.refinement }), 'ROLE_DENIED');
     const invocationLive = () => assertInvocation(r, binding, entry);
     const privateWorker = binding.role === 'worker' && r.meta.privateAssignment;
     async function currentAssignment() {
@@ -989,7 +990,7 @@ export function createResearchRunExecution({
             bounded(sdk.tasks.get(taskId)),
           ]);
           const bound = r.handles.find((item) => item.entry === entry)?.handle.snapshot();
-          check(enabled && workerContextToolEnabled(name, binding.sessionId, capabilities, selected, bound), 'ROLE_DENIED');
+          check(enabled && workerContextToolEnabled(tool, binding.sessionId, capabilities, selected, bound), 'ROLE_DENIED');
           coreTaskReceipt(task, binding.runId, taskId, true);
           live();
         };
@@ -1081,7 +1082,7 @@ export function createResearchRunExecution({
             bounded(sdk.tasks.get(taskId)),
           ]);
           const bound = r.handles.find((item) => item.entry === entry)?.handle.snapshot();
-          check(enabled && workerContextToolEnabled(name, binding.sessionId, capabilities, selected, bound), 'ROLE_DENIED');
+          check(enabled && workerContextToolEnabled(tool, binding.sessionId, capabilities, selected, bound), 'ROLE_DENIED');
           coreTaskReceipt(task, binding.runId, taskId, true);
           assertInvocation(r, await bindings.authorize(name, hostContext, { confirmLifecycle: true }), entry);
           if (privateWorker) await currentAssignment();

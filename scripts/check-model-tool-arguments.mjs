@@ -66,6 +66,11 @@ try {
     const empty = blanks('math_proof_refinement');
     const nomination = { body: 'A question', idempotencyKey: 'n'.repeat(128) };
     Object.assign(samples, {
+      math_coverage_report: samples.math_verification_report,
+      math_timed_assign: { task: 'Test the endpoints.' }, math_timed_subgoal: { action: 'list' },
+      math_timed_memory: { action: 'read' }, math_branch_memory: { action: 'read' },
+      math_branch_context: { section: 'assignment' }, branch_fact_submit: { statement: 'Claim', proof: 'Proof.' },
+      branch_fact_graph_map: {}, branch_graph_neighbors: { anchorId: id },
       math_legacy_workers: { action: 'configure_workers', projectId, workers: 2 },
       math_team_main: { action: 'spawn', researcher: 'Iris', task: 'Test equality.', decision: 'd' + '1'.repeat(20) },
       math_child_subgoal: { action: 'list' }, math_material_read: { path: 'PROBLEM.md' },

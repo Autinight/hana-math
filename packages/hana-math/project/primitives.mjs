@@ -197,7 +197,7 @@ export function setupKickoff(meta, binding, goalInfo, { prefixOnly = false } = {
       'Each has its own TASK and local memory; all share global memory and the fact graph. Writes share one project lock.',
       'math_assign and math_project_main start require workerId. math_project_main stop without workerId stops all workers, including disabled slots.',
     ] : []),
-    'Use math_subgoal for key mathematical objectives. Link them via dependsOnSubgoalIds, then assign workers via math_assign(subgoalId).',
+    `Use ${meta.parentProjectId ? 'math_child_subgoal' : 'math_subgoal'} for key mathematical objectives. Link them via dependsOnSubgoalIds, then assign workers via math_assign(subgoalId).`,
     ...(prefixOnly ? [] : [researchModeGuidance(meta.researchMode ?? 'default', 'startup')]),
     workerPolicyPrompt(meta),
     ...(Array.isArray(meta.referenceProjects) && meta.referenceProjects.length ? [referenceText(meta.referenceProjects)] : []),

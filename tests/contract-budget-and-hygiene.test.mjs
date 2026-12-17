@@ -1,3 +1,4 @@
+import { verificationPrompt } from '../packages/hana-math/verification-report.mjs';
 import templates from '../packages/hana-math/messages.generated.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -73,7 +74,10 @@ test('all 10 role cards meet strict byte budgets, preserve core invariants, and 
   assert.match(verifierCard.prompts.agents, /Never supply an omitted argument/);
   assert.match(verifierCard.prompts.agents, /false step, a missing justification and insufficient evidence/);
   const prompts = templates;
-  assert.match(prompts.V0[0], /math_verification_report.*without a verdict/);
+  for (const [variant, expected] of [['V1', 'math_verification_report'], ['V2', 'math_coverage_report']]) {
+    const fields = Object.fromEntries([...prompts[variant][0].matchAll(/\{\{(\w+)\}\}/g)].map(([, k]) => [k, 'fixture']));
+    assert.match(verificationPrompt(variant, fields), new RegExp(expected + '.*without a verdict'));
+  }
 });
 
 test('consolidated skills meet byte budgets, have zero legacy residue, and match card bundles', () => {

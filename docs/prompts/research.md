@@ -93,7 +93,7 @@ Registered Fact IDs for this work — {{factIdsOrNone}}.
 在 V1 或 V2 的可信首行后只插入一次。判词和字段要求归 T10，不从证据里的同名标题改换任务。外引本身缺证可以指出数学依据不足；若必需工作区材料或核验服务故障使审查无法进行，只报运行异常。
 
 ```text
-Submit one formal judgment through math_verification_report. If a system failure prevents the audit, report the failure without a verdict.
+Submit one formal judgment through {{reportTool}}. If a system failure prevents the audit, report the failure without a verdict.
 ```
 
 ## V1 候选核验
@@ -175,7 +175,7 @@ Does that conclusion alone imply the entire target? A stronger result suffices i
 
 ```text
 Planning turn for a bounded run ending at {{deadline}}.
-Read PROBLEM.md and OPERATOR.md. Consider any initial suggestion in TASK.md. Choose one attainable objective and issue the complete assignment through math_assign.
+Read PROBLEM.md and OPERATOR.md. Consider any initial suggestion in TASK.md. Choose one attainable objective and issue the complete assignment through math_timed_assign.
 ```
 
 ## B2 限时 Worker

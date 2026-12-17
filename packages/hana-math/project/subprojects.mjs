@@ -306,7 +306,7 @@ export function createProjectSubprojects({
         subgoalTitle: subgoal.title,
       });
       const binding = await bounded(track(child, createMainSession(sdk, {
-        profiles, cwd, kind, ...(team && { privatePool: true, child: true }), ...(subTitle ? { title: subTitle } : {}), includeGoalTools: true,
+        profiles, cwd, kind, privatePool: team, child: true, ...(subTitle ? { title: subTitle } : {}), includeGoalTools: true,
         onState: async state => { child.meta.main = copy(state); await save(child); },
       })));
       check(binding?.state === 'ready' && binding.identityConfirmed === true && binding.cwd === cwd && binding.kind === kind

@@ -10,7 +10,8 @@ const failure = () => { throw Object.assign(new Error('VERIFIER_INPUT_TOO_LARGE'
 export function verificationPrompt(key, fields) {
   const body = message(key, fields);
   const end = body.indexOf('\n');
-  const prompt = body.slice(0, end + 1) + message('V0') + body.slice(end);
+  const reportTool = key === 'V2' ? 'math_coverage_report' : 'math_verification_report';
+  const prompt = body.slice(0, end + 1) + message('V0', { reportTool }) + body.slice(end);
   if (!fits(prompt)) failure();
   return prompt;
 }

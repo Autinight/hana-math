@@ -238,6 +238,26 @@ tools.math_child_subgoal = {
   subgoalId: phrase('The sg-… ID of the objective. Optional for create.'),
   factIds: phrase('For solve, identify'), reason: phrase('Explain why you are abandoning'),
 };
+tools.math_coverage_report = tools.math_verification_report;
+tools.math_verification_report = {
+  ...tools.math_verification_report,
+  'verification_report.summary': phrase('Explain whether the proof establishes'),
+};
+tools.math_timed_assign = { ...tools.math_assign, $: phrase('Issue the single Worker assignment') };
+tools.math_timed_subgoal = tools.math_child_subgoal;
+tools.math_timed_memory = { ...tools.math_local_memory, $: phrase('Keep or consult your private notes') };
+tools.math_branch_memory = { ...tools.math_local_memory, $: phrase('Save or consult private working notes') };
+tools.math_branch_context = {
+  ...tools.math_worker_context, $: phrase('Recover this run’s refinement assignment'),
+  section: phrase('Select this assignment, a review'), 'section=assignment': phrase('Read this run’s branch assignment'),
+};
+tools.branch_fact_submit = { ...tools.fact_submit, predecessors: phrase('List the full IDs of directly used branch Facts') };
+tools.branch_fact_graph_map = { ...tools.fact_graph_map, $: phrase('Map visible Facts and their directed dependencies'),
+  cursor: phrase('Continue this graph version in the same mode.') };
+tools.branch_graph_neighbors = {
+  ...tools.graph_neighbors, $: phrase('Trace visible dependencies or uses'), anchorId: phrase('The full ID of an accessible branch Fact'),
+  'view=all': phrase('Follow visible proof links in both directions'),
+};
 tools.math_team_explore = tools.math_explore;
 tools.math_refiner = {
   ...tools.math_proof_refinement, $: lines.refinementBranch, action: phrase('Choose a branch operation'),

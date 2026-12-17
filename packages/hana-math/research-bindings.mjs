@@ -45,16 +45,33 @@ export class ResearchBindingError extends Error {
   constructor(code, message) { super(message); this.code = code; }
 }
 function fail(code, message) { throw new ResearchBindingError(code, message); }
-export function researchAppToolNames(role, { assign = true, refinement = false, timed = false } = {}) {
+const timedTools = {
+  math_assign: 'math_timed_assign', math_subgoal: 'math_timed_subgoal', math_local_memory: 'math_timed_memory',
+};
+const branchTools = {
+  math_worker_context: 'math_branch_context', math_local_memory: 'math_branch_memory',
+  fact_submit: 'branch_fact_submit', fact_graph_map: 'branch_fact_graph_map', graph_neighbors: 'branch_graph_neighbors',
+};
+const coverageTools = { math_verification_report: 'math_coverage_report' };
+export const researchOperations = Object.freeze(Object.fromEntries(
+  [timedTools, branchTools, coverageTools].flatMap(names => Object.entries(names).map(([op, name]) => [name, op]))));
+
+export function researchToolName(operation, { refinement, timed, coverage }) {
+  const variants = coverage ? coverageTools : refinement ? branchTools : timed ? timedTools : null;
+  return variants && Object.hasOwn(variants, operation) ? variants[operation] : operation;
+}
+
+function researchOperationsForRole(role, { assign = true, refinement, timed }) {
   if (typeof role !== 'string' || !Object.hasOwn(RESEARCH_ROLE_TOOLS, role)) fail('ROLE_INVALID', 'Unknown research role.');
-  const stripped = refinement && role === 'worker'
-    ? new Set(REFINEMENT_STRIPPED_WORKER_TOOLS)
-    : timed && role === 'worker' ? new Set(PROJECT_WORKER_READS)
-      : (timed && role === 'main' ? new Set(TIMED_MAIN_EXCLUDED_TOOLS) : null);
-  const roleTools = stripped
-    ? RESEARCH_ROLE_TOOLS[role].filter((name) => !stripped.has(name))
-    : RESEARCH_ROLE_TOOLS[role];
-  return [...roleTools, ...RESEARCH_IO_TOOLS[role].filter((name) => assign || name !== 'math_assign')];
+  const excluded = refinement && role === 'worker' ? REFINEMENT_STRIPPED_WORKER_TOOLS
+    : timed && role === 'worker' ? PROJECT_WORKER_READS
+    : timed && role === 'main' ? TIMED_MAIN_EXCLUDED_TOOLS : [];
+  return [...RESEARCH_ROLE_TOOLS[role], ...RESEARCH_IO_TOOLS[role]]
+    .filter(name => !excluded.includes(name) && (assign || name !== 'math_assign'));
+}
+
+export function researchAppToolNames(role, options = {}) {
+  return researchOperationsForRole(role, options).map(name => researchToolName(name, options));
 }
 export function researchToolNames(role, options) {
   return [...NATIVE_WEB_TOOLS, ...researchAppToolNames(role, options)];
@@ -158,7 +175,7 @@ export function createResearchBindings(sdk, { isRunActive, onLocatorChanged = as
     if (!binding || !binding.active || isRunActive(binding.runId) !== true || binding.agentId !== session.agentId || binding.cwd !== session.cwd) {
       fail('CALLER_UNBOUND', 'Caller does not match a live backend research binding.');
     }
-    const allowed = researchAppToolNames(binding.role, { assign: true, refinement: binding.refinement === true,
+    const allowed = researchOperationsForRole(binding.role, { refinement: binding.refinement,
       timed: binding.role === 'worker' && !binding.workerId });
     if (!allowed.includes(toolName)) fail('ROLE_DENIED', `The ${binding.role} role cannot call ${toolName}.`);
     const listed = await listAgents();

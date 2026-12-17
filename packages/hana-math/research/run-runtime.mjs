@@ -3,7 +3,7 @@ import { researcherStatus } from '../researcher-host.mjs';
 import { randomUUID } from 'node:crypto';
 import { formatWorkerSessionTitle, formatVerifierSessionTitle } from '../session-naming.mjs';
 import { workerExchangeOptions, scopedCallOptions, takeSettledCoreExchange } from '../runtime/research-runtime.mjs';
-import { researchToolNames } from '../research-bindings.mjs';
+import { researchAppToolNames, researchToolName, researchToolNames, researchOperations } from '../research-bindings.mjs';
 import { MATERIAL_READ } from '../material-read.mjs';
 import { isProjectSuperseded } from '../project/primitives.mjs';
 import {
@@ -433,11 +433,7 @@ export function createResearchRuntime({
     // Fresh mathematical rounds share this worker-only guidance; same-session feedback uses resume().
     const handle = sessions.start({
       role, selection: copy(selection), cwd: workspaceObj.cwd,
-      toolNames: researchToolNames(role, {
-        assign: r.meta.phase === 'planning',
-        refinement: Boolean(r.meta.refinementScope),
-        timed: r.meta.mode !== 'project-worker',
-      }),
+      toolNames: researchToolNames(role, toolScope(r, r.meta.phase === 'planning')),
       prompt,
       ...(privateWorker && { onTurnStarted, beforeSend: async tools => {
         const guard = () => {
@@ -545,21 +541,29 @@ export function createResearchRuntime({
     return { ...result, relative: expected };
   }
 
+  function toolScope(r, assign = true) {
+    return { assign, timed: r.meta.mode !== 'project-worker', refinement: !!r.meta.refinementScope };
+  }
+
   async function roleToolStatus(r, role) {
     const expected = r.meta.selections?.[role]?.agentId;
     check(typeof expected === 'string' && expected, 'ROLE_SELECTION_MISSING');
     check(typeof profiles.getRoleToolStatus === 'function', 'ROLE_TOOL_STATUS_UNAVAILABLE');
+    const scope = toolScope(r);
+    const selected = researchAppToolNames(role, scope);
+    const additionalAppTools = selected.filter(name => Object.hasOwn(researchOperations, name));
     const status = role === 'worker' && r.meta.privateAssignment
-      ? await researcherStatus(sdk, r.meta.selections.worker, { refinement: !!r.meta.refinementScope })
-      : await profiles.getRoleToolStatus(role);
+      ? await researcherStatus(sdk, r.meta.selections.worker, scope)
+      : await profiles.getRoleToolStatus(role, { additionalAppTools });
     check(status?.role === role && status.agentId === expected, 'ROLE_SELECTION_CONFLICT');
-    return status;
+    check(Array.isArray(status.disabledTools), 'ROLE_TOOL_STATUS_UNAVAILABLE');
+    return { ...status, disabledTools: status.disabledTools.filter(name => selected.includes(name)) };
   }
 
   async function workerToolStillEnabled(r, name) {
     const status = await bounded(roleToolStatus(r, 'worker'));
     return status.appEnabled === true && status.resolvedMode === 'full' && Array.isArray(status.disabledTools)
-      && !status.disabledTools.includes(name);
+      && !status.disabledTools.includes(researchToolName(name, toolScope(r)));
   }
 
   function assertInvocation(r, binding, entry = r?.current) {

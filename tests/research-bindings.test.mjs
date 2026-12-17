@@ -361,3 +361,17 @@ test('only a bound ordinary project Worker gains closure and route comparison', 
   for (const op of ['fact_prune_preview', 'fact_prune', 'fact_frontier', 'fact_unprune', 'fact_pruned_search', 'fact_revoke'])
     await assert.rejects(project.authorize(op), hasCode('ROLE_DENIED'));
 });
+
+test('bounded planning, summary and refinement publish only actions used by that session', () => {
+  const planning = researchAppToolNames('main', { timed: true });
+  const summary = researchAppToolNames('main', { timed: true, assign: false });
+  const branch = researchAppToolNames('worker', { refinement: true });
+  assert.ok(planning.includes('math_timed_assign'));
+  assert.deepEqual(summary, planning.filter(name => name !== 'math_timed_assign'));
+  assert.ok(summary.includes('math_timed_subgoal') && summary.includes('fact_revoke'));
+  assert.ok(researchAppToolNames('worker', { timed: true }).includes('math_timed_memory'));
+  for (const name of ['math_branch_context', 'math_branch_memory', 'branch_fact_submit', 'branch_fact_graph_map', 'branch_graph_neighbors'])
+    assert.ok(branch.includes(name), name);
+  for (const name of ['math_assign', 'math_subgoal', 'math_explore', 'fact_closure', 'fact_diff'])
+    assert.ok(![...planning, ...summary, ...branch].includes(name), name);
+});

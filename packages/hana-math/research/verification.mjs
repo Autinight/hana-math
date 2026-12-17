@@ -359,9 +359,9 @@ export function createResearchVerification({
         return readMaterial(store, { ...caller, role: 'coverage' }, args, () => check(live(), 'COVERAGE_INTERRUPTED'));
       }
       try {
-        check(name === 'math_verification_report' && live(), 'ROLE_DENIED');
+        check(name === 'math_coverage_report' && live(), 'ROLE_DENIED');
         check(!attempted, 'REPORT_CONFLICT'); attempted = true;
-        const caller = await authority.authorize(name, context);
+        const caller = await authority.authorize('math_verification_report', context);
         check(live() && caller.sessionId === binding.sessionId && caller.sessionPath === binding.sessionPath
           && caller.submissionId === verificationId, 'SESSION_BINDING_MISMATCH');
         submitted = copy(report(args));
@@ -375,7 +375,7 @@ export function createResearchVerification({
     try {
       handle = sessions.start({
         role, selection: copy(selection), cwd, prompt, kind: 'math-coverage:' + runId,
-        deadlineAt: Date.now() + 10 * 60_000, toolNames: [MATERIAL_READ, 'math_verification_report'],
+        deadlineAt: Date.now() + 10 * 60_000, toolNames: [MATERIAL_READ, 'math_coverage_report'],
         onBound: async (actual) => {
           check(live() && !binding && actual.role === role && actual.agentId === selection.agentId && actual.cwd === cwd
             && !coverageReports.has(actual.sessionPath) && !bindings.hasActivePath(actual.sessionPath), 'SESSION_BINDING_MISMATCH');

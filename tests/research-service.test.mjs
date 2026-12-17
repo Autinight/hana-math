@@ -228,7 +228,8 @@ async function fixture(t, behavior = {}, existing) {
     const host = { sessionId: id, path: `/private/${id}.jsonl`, ownerPluginId: 'hana-math', visibility: 'plugin_private', namespace: 'app', lifecycle: 'active', agentId: input.selection.agentId, cwd: input.cwd, kind: input.kind };
     hostSessions.set(id, host);
     const caller = { callToken: `host-token-${id}`, sessionPath: host.path };
-    const invoke = (name, args) => service.invoke(name, args, caller);
+    const invoke = (name, args) => service.invoke(
+      name === 'math_local_memory' && input.toolNames.includes('math_timed_memory') ? 'math_timed_memory' : name, args, caller);
     const roundKey = `${input.kind.split(':')[1]}:${input.role}`;
     const roleRound = (roleRounds.get(roundKey) || 0) + 1; roleRounds.set(roundKey, roleRound);
     const workerIndex = input.role === 'worker' ? roleRound : 0;
@@ -301,7 +302,7 @@ async function fixture(t, behavior = {}, existing) {
         state.state = 'running'; state.sendState = 'accepted'; await input.onUpdate({ ...state }); sessionStarted.resolve({ input, caller, invoke, handle });
         let finalText = 'fixture final';
         if (behavior.turn) finalText = await behavior.turn({ input, caller, invoke, workerIndex, verifierIndex, service, host, handle });
-        else if (input.role === 'main' && input.toolNames.includes('math_assign')) { if (!behavior.noAssignment) await invoke('math_assign', { task: 'Bounded fixture task' }); }
+        else if (input.role === 'main' && input.toolNames.includes('math_timed_assign')) { if (!behavior.noAssignment) await invoke('math_timed_assign', { task: 'Bounded fixture task' }); }
         else if (input.role === 'worker' && (workerIndex === 1 || behavior.allRounds)) {
           const pending = await invoke('fact_submit', candidate); behavior.onPending?.(pending, calls);
           assert.equal(pending.accepted, false);
@@ -310,7 +311,7 @@ async function fixture(t, behavior = {}, existing) {
           Object.assign(state, { state: 'failed', error: 'MODEL_TURN_FAILED', modelStopReason: 'error', failurePhase: 'awaiting-agent-end', turnEnded: true });
           await input.onUpdate({ ...state }); done.resolve({ ...state }); return;
         } else if (input.role === 'verifier') {
-          const value = behavior.report || GOOD; if (!behavior.noReport) await invoke('math_verification_report', value); finalText = JSON.stringify(behavior.finalReport || value);
+          const value = behavior.report || GOOD; if (!behavior.noReport) await invoke(input.toolNames.includes('math_coverage_report') ? 'math_coverage_report' : 'math_verification_report', value); finalText = JSON.stringify(behavior.finalReport || value);
         }
         if (state.state === 'stopped') return;
         state.finalText = finalText || 'fixture final'; state.state = 'completed'; state.roundEnded = true;
@@ -400,10 +401,10 @@ test('coverage verifier fails closed for missing, duplicate, foreign or interrup
   for (const behavior of [
     { noReport: true }, { verifierStopReason: 'length' }, { report: { ...GOOD, verification_report: { ...GOOD.verification_report, summary: '' } } },
     { turn: async ({ invoke }) => {
-      await invoke('math_verification_report', GOOD);
-      await assert.rejects(invoke('math_verification_report', GOOD), { code: 'REPORT_CONFLICT' });
+      await invoke('math_coverage_report', GOOD);
+      await assert.rejects(invoke('math_coverage_report', GOOD), { code: 'REPORT_CONFLICT' });
     } },
-    { turn: async ({ invoke, host }) => { host.agentId = 'foreign'; await invoke('math_verification_report', GOOD); } },
+    { turn: async ({ invoke, host }) => { host.agentId = 'foreign'; await invoke('math_coverage_report', GOOD); } },
     { turn: async ({ invoke }) => { await invoke('fact_submit', candidate); } },
   ]) {
     const f = await fixture(t, behavior);
@@ -424,7 +425,7 @@ for (const action of ['hook', 'invoke']) test(`a deterministic stop between auth
       return binding.projectId;
     } };
   }, turn: async ({ input, caller, invoke, workerIndex, service }) => {
-    if (input.role === 'main' && input.toolNames.includes('math_assign')) await invoke('math_assign', { task: 'opaque stop fixture' });
+    if (input.role === 'main' && input.toolNames.includes('math_timed_assign')) await invoke('math_timed_assign', { task: 'opaque stop fixture' });
     if (input.role === 'worker' && workerIndex === 1) {
       try {
         if (action === 'hook') assert.equal(await service.recordSubmissionInputRejection(caller, 'INVALID_INPUT'), false);
@@ -445,7 +446,7 @@ for (const [args, expected] of [[{ statement: 'opaque missing proof' }, 'INVALID
   test(`diagnostic EIO preserves the original ${expected} submission error`, async t => {
     let f, injected = false, observed = false;
     f = await fixture(t, { turn: async ({ input, invoke, workerIndex }) => {
-      if (input.role === 'main' && input.toolNames.includes('math_assign')) await invoke('math_assign', { task: 'opaque failure fixture' });
+      if (input.role === 'main' && input.toolNames.includes('math_timed_assign')) await invoke('math_timed_assign', { task: 'opaque failure fixture' });
       if (input.role === 'worker' && workerIndex === 1) {
         const destination = f.store.absolute(`research/runs/${input.kind.split(':')[1]}/run.json`), rename = fs.rename;
         const mocked = t.mock.method(fs, 'rename', async (from, to) => {
@@ -466,7 +467,7 @@ for (const [args, expected] of [[{ statement: 'opaque missing proof' }, 'INVALID
 test('real tool registration and authorized hook retain input error through EIO and safe recovery projection', async t => {
   let f, injected = false, tools = new Map(), observed = false;
   f = await fixture(t, { turn: async ({ input, invoke, caller, workerIndex }) => {
-    if (input.role === 'main' && input.toolNames.includes('math_assign')) await invoke('math_assign', { task: 'opaque combined tool fixture' });
+    if (input.role === 'main' && input.toolNames.includes('math_timed_assign')) await invoke('math_timed_assign', { task: 'opaque combined tool fixture' });
     if (input.role === 'worker' && workerIndex === 1) {
       const destination = f.store.absolute(`research/runs/${input.kind.split(':')[1]}/run.json`), rename = fs.rename;
       const mocked = t.mock.method(fs, 'rename', async (from, to) => {
@@ -524,9 +525,9 @@ test('authorized submission diagnostics preserve the synchronous slot and succes
   let f;
   const behavior = { beforeCore: async ({ operation }) => { if (operation === 'prepare_submission') { preparing.resolve(); await release.promise; } },
     turn: async ({ input, caller, invoke, workerIndex, service, host }) => {
-      if (input.role === 'main' && input.toolNames.includes('math_assign')) {
+      if (input.role === 'main' && input.toolNames.includes('math_timed_assign')) {
         assert.equal(await service.recordSubmissionInputRejection(caller, 'INVALID_INPUT'), false);
-        await invoke('math_assign', { task: 'opaque diagnostic task' });
+        await invoke('math_timed_assign', { task: 'opaque diagnostic task' });
       } else if (input.role === 'worker' && workerIndex === 1) {
         const runId = input.kind.split(':')[1], file = `research/runs/${runId}/run.json`;
         const before = await f.store.read(file);
@@ -584,7 +585,7 @@ test('prepare rejection retains the revoked candidate code but no raw Core error
 
 test('diagnostics retain the latest 256 without turning truncation into a submission quota', async t => {
   const f = await fixture(t, { turn: async ({ input, caller, invoke, workerIndex, service }) => {
-    if (input.role === 'main' && input.toolNames.includes('math_assign')) await invoke('math_assign', { task: 'opaque cap task' });
+    if (input.role === 'main' && input.toolNames.includes('math_timed_assign')) await invoke('math_timed_assign', { task: 'opaque cap task' });
     if (input.role === 'worker' && workerIndex === 1) {
       for (let n = 0; n < 257; n++) assert.equal(await service.recordSubmissionInputRejection(caller, 'INVALID_INPUT'), true);
       assert.equal((await invoke('fact_submit', candidate)).pending, true);
@@ -609,7 +610,7 @@ test('historical runs without diagnostics remain unknown rather than fabricated 
 test('input rejection hook propagates persistence failure and never claims complete recording', async t => {
   let f, injected = false;
   f = await fixture(t, { turn: async ({ input, caller, invoke, workerIndex, service }) => {
-    if (input.role === 'main' && input.toolNames.includes('math_assign')) await invoke('math_assign', { task: 'opaque persistence task' });
+    if (input.role === 'main' && input.toolNames.includes('math_timed_assign')) await invoke('math_timed_assign', { task: 'opaque persistence task' });
     if (input.role === 'worker' && workerIndex === 1) {
       const runId = input.kind.split(':')[1], destination = f.store.absolute(`research/runs/${runId}/run.json`), rename = fs.rename;
       const mocked = t.mock.method(fs, 'rename', async (from, to) => { if (to === destination) { injected = true; throw Object.assign(new Error('SENTINEL_IO'), { code: 'EIO' }); } return rename(from, to); });
@@ -2409,7 +2410,7 @@ test('generated bounded-run prompts and defaults are English; supplied input sta
       assert.match(input.prompt, /assignment and any guidance through math_worker_context/);
       assert.doesNotMatch(input.prompt, /fact_graph_map|gm_recent|Hana Math bounded-run adapter/);
     } else if (input.role === 'main') {
-      assert.match(input.prompt, input.toolNames.includes('math_assign') ? /^Planning turn for a bounded run/ : /^Final summary only/);
+      assert.match(input.prompt, input.toolNames.includes('math_timed_assign') ? /^Planning turn for a bounded run/ : /^Final summary only/);
     }
     assert.ok(Buffer.byteLength(input.prompt) <= 512 * 1024);
     assert.doesNotMatch(input.prompt, /you are the user-saved Math role instance|Only actual accepted entries in the shared fact graph|You are the independent verifier for this candidate/);
@@ -2597,8 +2598,10 @@ for (const behavior of [{ coreTaskFailError: new Error('fixture settlement unava
   assert.ok(f.calls.lifecycle.indexOf('dispose:1') < f.calls.lifecycle.findIndex((event) => event.endsWith(`:${status.coreTaskId}`)));
 });
 
-test('official SDK model:list envelope admits all three saved role models without overrides', async (t) => {
-  const f = await fixture(t, { officialSdk: true });
+test('official SDK admits the selected roles with unrelated models malformed and unused tools disabled', async (t) => {
+  const models = ['main', 'worker', 'verifier'].map(role => ({ provider: 'saved-provider', id: `${role}-model` }));
+  const f = await fixture(t, { officialSdk: true, catalog: { models: [null, { provider: 7, id: 'unused' }, ...models] },
+    toolStatus: { main: { disabledTools: ['math_explore'] }, worker: { disabledTools: ['fact_closure'] } } });
   const run = await f.service.run({ problem: 'fixture' }, origin); await f.dispatch();
   const status = await f.wait(run.runId); assert.equal(status.state, 'finished', JSON.stringify(status.error));
   assert.deepEqual(f.calls.bus.filter((c) => c.verb === 'model:list'), [{ verb: 'model:list', input: undefined }]);
@@ -2610,7 +2613,7 @@ test('official SDK model:list envelope admits all three saved role models withou
 for (const [name, catalog, code] of [
   ['missing verifier', { models: ['main', 'worker'].map((role) => ({ provider: 'saved-provider', id: `${role}-model` })) }, 'MODEL_NOT_AVAILABLE'],
   ['cross-paired identity', { models: ['main', 'worker', 'verifier'].flatMap((role) => [{ provider: 'other-provider', id: `${role}-model` }, { provider: 'saved-provider', id: `${role}-other` }]) }, 'MODEL_NOT_AVAILABLE'],
-  ['bare array', [], 'MODEL_CATALOG_INVALID'], ['invalid provider', { models: [{ provider: 7, id: 'main-model' }] }, 'MODEL_CATALOG_INVALID'],
+  ['bare array', [], 'MODEL_CATALOG_INVALID'], ['invalid provider', { models: [{ provider: 7, id: 'main-model' }] }, 'MODEL_NOT_AVAILABLE'],
 ]) test(`research service rejects official model catalog ${name} before project/session setup`, async (t) => {
   const f = await fixture(t, { officialSdk: true, catalog }); const run = await f.service.run({ problem: 'fixture' }, origin); await f.dispatch();
   const status = await f.wait(run.runId); assert.equal(status.state, 'failed'); assert.equal(status.error.code, code);
@@ -2638,13 +2641,13 @@ test('control ownership, strict user boundary and single active run', async (t) 
 
 test('binding is durable before first tool; main assignment is one bounded idempotent action', async (t) => {
   const f = await fixture(t, { turn: async ({ input, invoke, caller }) => {
-    if (input.role === 'main' && input.toolNames.includes('math_assign')) {
+    if (input.role === 'main' && input.toolNames.includes('math_timed_assign')) {
       const runId = input.kind.split(':')[1], meta = await f.store.readJson(`research/runs/${runId}/run.json`);
       assert.ok(meta.sessions[0].binding); assert.equal(meta.sessions[0].sessionPath, caller.sessionPath);
-      await invoke('math_assign', { task: 'one' }); await invoke('math_assign', { task: 'one' });
-      await assert.rejects(invoke('math_assign', { task: 'two' }), { code: 'ASSIGNMENT_CONFLICT' });
+      await invoke('math_timed_assign', { task: 'one' }); await invoke('math_timed_assign', { task: 'one' });
+      await assert.rejects(invoke('math_timed_assign', { task: 'two' }), { code: 'ASSIGNMENT_CONFLICT' });
       await assert.rejects(invoke('fact_submit', candidate), { code: 'ROLE_DENIED' });
-    } else if (input.role === 'main') await assert.rejects(invoke('math_assign', { task: 'late' }), { code: 'PHASE_DENIED' });
+    } else if (input.role === 'main') await assert.rejects(invoke('math_timed_assign', { task: 'late' }), { code: 'PHASE_DENIED' });
     else if (input.role === 'worker') {
       await assert.rejects(invoke('fact_revoke', { fact_id: fid, reason: 'forbidden' }), { code: 'ROLE_DENIED' });
       await invoke('math_local_memory', { action: 'append', text: 'private fixture note' });
@@ -2662,7 +2665,7 @@ test('real TASK is authoritative across progress-only and candidate turns; no du
   const task = 'opaque assigned B-9f843', progress = 'opaque dead-end progress-29c70';
   const f = await fixture(t, { realContexts: true, turn: async ({ input, invoke, workerIndex }) => {
     if (input.role !== 'worker') assert.doesNotMatch(input.prompt, /<location>/);
-    if (input.role === 'main' && input.toolNames.includes('math_assign')) await invoke('math_assign', { task });
+    if (input.role === 'main' && input.toolNames.includes('math_timed_assign')) await invoke('math_timed_assign', { task });
     if (input.role === 'worker') {
       assert.equal(await fs.readFile(path.join(input.cwd, 'TASK.md'), 'utf8'), task + '\n');
       assert.ok(!input.prompt.includes(task)); assert.ok(!input.prompt.includes('opaque initial A-82dda'));
@@ -2696,9 +2699,9 @@ test('real TASK is authoritative across progress-only and candidate turns; no du
 test('same concurrent assignment waits for the one write promise', async (t) => {
   const gate = deferred(), entered = deferred(); let writes = 0, replies = 0;
   const f = await fixture(t, { realContexts: true, assignGate: gate, onAssign() { writes++; entered.resolve(); }, turn: async ({ input, invoke }) => {
-    if (input.role === 'main' && input.toolNames.includes('math_assign')) {
-      const first = invoke('math_assign', { task: 'opaque B' }).then(result => { replies++; assert.equal(result.assigned, true); });
-      const second = invoke('math_assign', { task: 'opaque B' }).then(result => { replies++; assert.equal(result.assigned, true); });
+    if (input.role === 'main' && input.toolNames.includes('math_timed_assign')) {
+      const first = invoke('math_timed_assign', { task: 'opaque B' }).then(result => { replies++; assert.equal(result.assigned, true); });
+      const second = invoke('math_timed_assign', { task: 'opaque B' }).then(result => { replies++; assert.equal(result.assigned, true); });
       await Promise.all([first, second]);
     }
     return 'opaque no candidate';
@@ -2714,9 +2717,9 @@ test('same concurrent assignment waits for the one write promise', async (t) => 
 for (const failurePoint of ['preparing', 'task', 'ready']) test(`assignment ${failurePoint} write failure never starts a worker or reports assigned`, async (t) => {
   let rejected = 0, injected = false, assigning = false;
   const f = await fixture(t, { realContexts: true, onAssign() { assigning = true; }, turn: async ({ input, invoke }) => {
-    if (input.role === 'main' && input.toolNames.includes('math_assign')) {
-      const first = invoke('math_assign', { task: 'opaque replacement B' });
-      const second = invoke('math_assign', { task: 'opaque replacement B' });
+    if (input.role === 'main' && input.toolNames.includes('math_timed_assign')) {
+      const first = invoke('math_timed_assign', { task: 'opaque replacement B' });
+      const second = invoke('math_timed_assign', { task: 'opaque replacement B' });
       await Promise.all([first, second].map(promise => assert.rejects(promise, { code: 'EIO' }))); rejected += 2;
     }
     return 'opaque turn complete';
@@ -2743,7 +2746,7 @@ for (const failurePoint of ['preparing', 'task', 'ready']) test(`assignment ${fa
 for (const boundary of ['stop', 'deadline']) test(`progress-only turn cannot dispatch another worker after ${boundary}`, async (t) => {
   const entered = deferred(), gate = deferred(); t.after(() => gate.resolve());
   const f = await fixture(t, { turn: async ({ input, invoke }) => {
-    if (input.role === 'main' && input.toolNames.includes('math_assign')) await invoke('math_assign', { task: 'opaque bounded task' });
+    if (input.role === 'main' && input.toolNames.includes('math_timed_assign')) await invoke('math_timed_assign', { task: 'opaque bounded task' });
     if (input.role === 'worker') { await invoke('math_local_memory', { action: 'append', text: 'opaque progress' }); entered.resolve(); await gate.promise; }
     return 'opaque no candidate';
   } });
@@ -2758,7 +2761,7 @@ for (const boundary of ['stop', 'deadline']) test(`progress-only turn cannot dis
 
 for (const damage of ['missing', 'empty']) test(`next worker turn rereads TASK and refuses a ${damage} file`, async (t) => {
   const f = await fixture(t, { realContexts: true, turn: async ({ input, invoke }) => {
-    if (input.role === 'main' && input.toolNames.includes('math_assign')) await invoke('math_assign', { task: 'opaque B' });
+    if (input.role === 'main' && input.toolNames.includes('math_timed_assign')) await invoke('math_timed_assign', { task: 'opaque B' });
     if (input.role === 'worker') {
       if (damage === 'missing') await fs.unlink(path.join(input.cwd, 'TASK.md'));
       else await fs.writeFile(path.join(input.cwd, 'TASK.md'), ' \n\t');
@@ -3250,7 +3253,7 @@ test('unresolved reports retain each reason without overflowing worker prompts o
 test('confirmed prepare busy permits only explicit same-SID same-round retry', async t => {
   let f, checked = false;
   const behavior = { coreError: { operation: 'prepare_submission', error: prepareBusy() }, turn: async ({ input, invoke, workerIndex, service, host }) => {
-    if (input.role === 'main' && input.toolNames.includes('math_assign')) await invoke('math_assign', { task: 'opaque busy retry' });
+    if (input.role === 'main' && input.toolNames.includes('math_timed_assign')) await invoke('math_timed_assign', { task: 'opaque busy retry' });
     if (input.role === 'worker' && workerIndex === 1) {
       await assert.rejects(invoke('fact_submit', candidate), error => { t.diagnostic(`prepare busy code: ${error.code}`); assert.equal(error.code, 'SUBMISSION_CORE_BUSY'); return true; });
       await tick(); assert.equal(f.calls.core.filter(c => c.operation === 'prepare_submission').length, 1);
@@ -3293,7 +3296,7 @@ for (const [label, change] of [
 ]) test(`untrusted prepare busy evidence keeps admission closed: ${label}`, async t => {
   let f, checked = false;
   const behavior = { coreError: { operation: 'prepare_submission', error: change(prepareBusy()) }, turn: async ({ input, invoke, workerIndex }) => {
-    if (input.role === 'main' && input.toolNames.includes('math_assign')) await invoke('math_assign', { task: 'opaque fail closed' });
+    if (input.role === 'main' && input.toolNames.includes('math_timed_assign')) await invoke('math_timed_assign', { task: 'opaque fail closed' });
     if (input.role === 'worker' && workerIndex === 1) {
       await assert.rejects(invoke('fact_submit', candidate), e => e.code !== 'SUBMISSION_CORE_BUSY');
       delete behavior.coreError;
@@ -3309,7 +3312,7 @@ for (const [label, change] of [
 for (const mode of ['EIO', 'stop', 'deadline', 'identity']) test(`prepare busy cannot reopen across diagnostic ${mode}`, async t => {
   let f, injected = false, checked = false, stopping;
   const behavior = { coreError: { operation: 'prepare_submission', error: prepareBusy() }, turn: async ({ input, invoke, workerIndex, service, host }) => {
-    if (input.role === 'main' && input.toolNames.includes('math_assign')) await invoke('math_assign', { task: 'opaque busy diagnostic' });
+    if (input.role === 'main' && input.toolNames.includes('math_timed_assign')) await invoke('math_timed_assign', { task: 'opaque busy diagnostic' });
     if (input.role === 'worker' && workerIndex === 1) {
       const runId = input.kind.split(':')[1], destination = f.store.absolute(`research/runs/${runId}/run.json`), rename = fs.rename, agentId = host.agentId;
       let clock;
@@ -3342,7 +3345,7 @@ for (const kind of ['busy', 'precheck']) for (const secondWriteFails of [false, 
   let f, checked = false;
   const firstEntered = deferred(), firstRelease = deferred(), secondEntered = deferred(), secondRelease = deferred();
   const behavior = { ...(kind === 'busy' ? { coreError: { operation: 'prepare_submission', error: prepareBusy() } } : { precheckReject: true }), turn: async ({ input, invoke, workerIndex }) => {
-    if (input.role === 'main' && input.toolNames.includes('math_assign')) await invoke('math_assign', { task: 'opaque concurrent diagnostics' });
+    if (input.role === 'main' && input.toolNames.includes('math_timed_assign')) await invoke('math_timed_assign', { task: 'opaque concurrent diagnostics' });
     if (input.role === 'worker' && workerIndex === 1) {
       const runId = input.kind.split(':')[1], destination = f.store.absolute(`research/runs/${runId}/run.json`), rename = fs.rename;
       let firstHeld = false, secondHeld = false, settled = false;
@@ -3390,7 +3393,7 @@ test('confirmed precheck rejection permits revision in the same worker session a
   let f, revised = false;
   const behavior = { precheckReject: true, precheckStatus: 400, precheckDetail: '[P5 on proof] opaque fixture rejection',
     turn: async ({ input, invoke, workerIndex, service, host }) => {
-      if (input.role === 'main' && input.toolNames.includes('math_assign')) await invoke('math_assign', { task: 'opaque revision fixture' });
+      if (input.role === 'main' && input.toolNames.includes('math_timed_assign')) await invoke('math_timed_assign', { task: 'opaque revision fixture' });
       if (input.role === 'worker' && workerIndex === 1) {
         const rejected = await invoke('fact_submit', { ...candidate, proof: 'opaque rejected draft' });
         assert.equal(rejected.pending, false); assert.equal(rejected.precheck.passed, false);
@@ -3415,7 +3418,7 @@ test('confirmed precheck rejection permits revision in the same worker session a
 for (const mode of ['prepare-error', 'unknown-result', 'invalid-rejection', 'registered']) test(`${mode} does not reopen the same-round submission slot`, async t => {
   let f, checked = false;
   const behavior = { turn: async ({ input, invoke, workerIndex }) => {
-    if (input.role === 'main' && input.toolNames.includes('math_assign')) await invoke('math_assign', { task: 'opaque locked slot' });
+    if (input.role === 'main' && input.toolNames.includes('math_timed_assign')) await invoke('math_timed_assign', { task: 'opaque locked slot' });
     if (input.role === 'worker' && workerIndex === 1) {
       if (mode === 'registered') assert.equal((await invoke('fact_submit', candidate)).pending, true);
       else await assert.rejects(invoke('fact_submit', candidate), { code: mode === 'prepare-error' ? 'PREPARE_FIXTURE_FAILED' : 'PREPARATION_INVALID' });
@@ -3436,7 +3439,7 @@ for (const mode of ['prepare-error', 'unknown-result', 'invalid-rejection', 'reg
 for (const mode of ['EIO', 'stop']) test(`precheck rejection cannot reopen the slot across diagnostic ${mode}`, async t => {
   let f, injected = false, checked = false, stopping;
   f = await fixture(t, { precheckReject: true, turn: async ({ input, invoke, workerIndex, service }) => {
-    if (input.role === 'main' && input.toolNames.includes('math_assign')) await invoke('math_assign', { task: 'opaque rejection persistence' });
+    if (input.role === 'main' && input.toolNames.includes('math_timed_assign')) await invoke('math_timed_assign', { task: 'opaque rejection persistence' });
     if (input.role === 'worker' && workerIndex === 1) {
       const runId = input.kind.split(':')[1], destination = f.store.absolute(`research/runs/${runId}/run.json`), rename = fs.rename;
       const mocked = t.mock.method(fs, 'rename', async (from, to) => {
@@ -3488,7 +3491,7 @@ test('uncertain writes prevent same-run retries but not a fresh run after the co
 
 test('main revocation removes recorded IDs, and model arguments cannot cross project binding', async (t) => {
   const f = await fixture(t, { turn: async ({ input, invoke, workerIndex, host }) => {
-    if (input.role === 'main' && input.toolNames.includes('math_assign')) await invoke('math_assign', { task: 'fixture' });
+    if (input.role === 'main' && input.toolNames.includes('math_timed_assign')) await invoke('math_timed_assign', { task: 'fixture' });
     else if (input.role === 'main') await invoke('fact_revoke', { fact_id: fid, reason: 'fixture revoke' });
     else if (input.role === 'worker' && workerIndex === 1) {
       await assert.rejects(invoke('fact_submit', { ...candidate, projectId: 'other-project' }), { code: 'INVALID_INPUT' });
@@ -3858,7 +3861,7 @@ test('result listing contains current graph metadata only, never proof bodies or
 test('missing report and abnormal verifier completion never submit', async (t) => {
   for (const abnormal of [false, true]) {
     const f = await fixture(t, { turn: async ({ input, invoke, workerIndex }) => {
-      if (input.role === 'main') await invoke('math_assign', { task: 'fixture' });
+      if (input.role === 'main') await invoke('math_timed_assign', { task: 'fixture' });
       if (input.role === 'worker' && workerIndex === 1) await invoke('fact_submit', candidate);
       if (input.role === 'verifier' && abnormal) { await invoke('math_verification_report', GOOD); throw new Error('fixture abnormal terminal'); }
       return JSON.stringify(GOOD);
@@ -3895,7 +3898,7 @@ test('unconfirmed session and core cleanup remain visible and block another run'
 test('new worker sessions retain the same run-private notes', async (t) => {
   let reread = false;
   const f = await fixture(t, { turn: async ({ input, invoke, workerIndex }) => {
-    if (input.role === 'main' && input.toolNames.includes('math_assign')) await invoke('math_assign', { task: 'fixture' });
+    if (input.role === 'main' && input.toolNames.includes('math_timed_assign')) await invoke('math_timed_assign', { task: 'fixture' });
     else if (input.role === 'worker' && workerIndex === 1) {
       await invoke('math_local_memory', { action: 'append', text: 'retained fixture note' }); await invoke('fact_submit', candidate);
     } else if (input.role === 'worker') { assert.equal((await invoke('math_local_memory', { action: 'read' })).text, 'retained fixture note'); reread = true; }
@@ -3934,10 +3937,10 @@ for (const operation of ['gm_add', 'fact_submit', 'fact_revoke', 'local_memory_a
   const f = await fixture(t, {
     beforeCore: async (call) => { if (call.operation === operation) { entered.resolve(call); await gate.promise; } },
     turn: async ({ input, invoke, workerIndex }) => {
-      if (input.role === 'main' && input.toolNames.includes('math_assign')) {
+      if (input.role === 'main' && input.toolNames.includes('math_timed_assign')) {
         if (operation === 'gm_add') await invoke('gm_add', { kind: 'observation', claim: 'fixture', evidence: 'fixture' });
         if (operation === 'fact_revoke') await invoke('fact_revoke', { fact_id: fid, reason: 'fixture' });
-        await invoke('math_assign', { task: 'fixture' });
+        await invoke('math_timed_assign', { task: 'fixture' });
       } else if (input.role === 'worker' && workerIndex === 1) {
         if (operation === 'local_memory_append') await invoke('math_local_memory', { action: 'append', text: 'new fixture note' });
         else if (operation === 'fact_submit') await invoke('fact_submit', candidate);
@@ -3968,7 +3971,7 @@ test('full facade error receipt is independent of metadata; definite rejection a
   assert.ok(!JSON.stringify(meta).includes('original write error')); assert.equal(meta.indeterminate, true);
   const rejected = Object.assign(new Error('definite rejection'), { code: 'RESEARCH_RUNTIME_REJECTED', indeterminate: false, cleanup: { confirmed: true, errors: [] }, coreError: { code: 'forbidden' } });
   const g = await fixture(t, { coreError: { operation: 'gm_add', error: rejected }, turn: async ({ input, invoke }) => {
-    if (input.role === 'main' && input.toolNames.includes('math_assign')) { await assert.rejects(invoke('gm_add', { kind: 'observation', claim: 'fixture', evidence: 'fixture' })); await invoke('math_assign', { task: 'fixture' }); }
+    if (input.role === 'main' && input.toolNames.includes('math_timed_assign')) { await assert.rejects(invoke('gm_add', { kind: 'observation', claim: 'fixture', evidence: 'fixture' })); await invoke('math_timed_assign', { task: 'fixture' }); }
     return 'done';
   } });
   const other = await g.service.run({ problem: 'fixture' }, origin); await g.dispatch(); assert.equal((await g.wait(other.runId)).state, 'finished');
@@ -4273,7 +4276,7 @@ test('verifier receives complete bodies and predecessor locators, while metadata
     assert.equal(input.toolNames.includes('read'), false);
     const read = (path, cursor) => invoke('math_material_read', { path, ...(cursor && { cursor }) });
     if (input.role === 'worker') assert.match(input.prompt, /text-only mathematics/);
-    if (input.role === 'main' && input.toolNames.includes('math_assign')) await invoke('math_assign', { task: 'fixture task' });
+    if (input.role === 'main' && input.toolNames.includes('math_timed_assign')) await invoke('math_timed_assign', { task: 'fixture task' });
     else if (input.role === 'worker' && workerIndex === 1) {
       await invoke('math_local_memory', { action: 'append', text: 'PRIVATE-NOTE-NOT-FOR-VERIFIER' });
       assert.equal((await read('TASK.md')).content.trim(), 'fixture task');
@@ -4337,7 +4340,7 @@ test('verifier UTF-8 budget rejects before pending and permits a smaller candida
   const tooLarge = { ...candidate, statement: '界'.repeat(87380), proof: '字'.repeat(87380) };
   assert.ok(tooLarge.statement.length + tooLarge.proof.length < 512 * 1024);
   const f = await fixture(t, { turn: async ({ input, invoke, workerIndex }) => {
-    if (input.role === 'main' && input.toolNames.includes('math_assign')) await invoke('math_assign', { task: 'fixture' });
+    if (input.role === 'main' && input.toolNames.includes('math_timed_assign')) await invoke('math_timed_assign', { task: 'fixture' });
     else if (input.role === 'worker' && workerIndex === 1) {
       await assert.rejects(invoke('fact_submit', tooLarge), { code: 'VERIFIER_INPUT_TOO_LARGE' });
       const metadataHeavy = { ...candidate, external_refs: Array.from({ length: 3 }, () => ({ opaque: 'x'.repeat(180 * 1024) })) };
@@ -4363,7 +4366,7 @@ test('successful mutation receipt cannot clear its durable fence when the cleari
       if (operation === 'gm_add') marker = (await f.store.readJson(`research/runs/${binding.runId}/run.json`)).pendingMutations[0];
     },
     turn: async ({ input, invoke }) => {
-      if (input.role === 'main' && input.toolNames.includes('math_assign')) await invoke('gm_add', { kind: 'observation', claim: 'fixture', evidence: 'fixture' });
+      if (input.role === 'main' && input.toolNames.includes('math_timed_assign')) await invoke('gm_add', { kind: 'observation', claim: 'fixture', evidence: 'fixture' });
       return 'done';
     },
   });
@@ -5402,7 +5405,7 @@ test('math_verification_report is sole verdict authority across rewritten/contra
     const rewrittenSummary = { ...GOOD, verification_report: { ...GOOD.verification_report, summary: 'rewritten summary in chat' } };
     const f = await fixture(t, {
       turn: async ({ input, invoke, workerIndex }) => {
-        if (input.role === 'main' && input.toolNames.includes('math_assign')) await invoke('math_assign', { task: 'fixture' });
+        if (input.role === 'main' && input.toolNames.includes('math_timed_assign')) await invoke('math_timed_assign', { task: 'fixture' });
         else if (input.role === 'worker' && workerIndex === 1) await invoke('fact_submit', candidate);
         else if (input.role === 'verifier') {
           seenVerifierPrompt = input.prompt;
@@ -5445,7 +5448,7 @@ test('math_verification_report is sole verdict authority across rewritten/contra
   {
     const f = await fixture(t, {
       turn: async ({ input, invoke, workerIndex }) => {
-        if (input.role === 'main' && input.toolNames.includes('math_assign')) await invoke('math_assign', { task: 'fixture' });
+        if (input.role === 'main' && input.toolNames.includes('math_timed_assign')) await invoke('math_timed_assign', { task: 'fixture' });
         else if (input.role === 'worker' && workerIndex === 1) await invoke('fact_submit', candidate);
         else if (input.role === 'verifier') return JSON.stringify(GOOD);
         return 'done';
@@ -5462,7 +5465,7 @@ test('math_verification_report is sole verdict authority across rewritten/contra
     let invalidRejected = false, conflictRejected = false, identicalRetryOk = false;
     const f = await fixture(t, {
       turn: async ({ input, invoke, workerIndex }) => {
-        if (input.role === 'main' && input.toolNames.includes('math_assign')) await invoke('math_assign', { task: 'fixture' });
+        if (input.role === 'main' && input.toolNames.includes('math_timed_assign')) await invoke('math_timed_assign', { task: 'fixture' });
         else if (input.role === 'worker' && workerIndex === 1) await invoke('fact_submit', candidate);
         else if (input.role === 'verifier') {
           await assert.rejects(invoke('math_verification_report', { ...GOOD, repair_hints: 'must be empty when correct' }), { code: 'REPORT_CONTRADICTION' });
@@ -5531,7 +5534,7 @@ for (const [kind, turn] of [['blocked', 1], ['needs_split', 1], ['completed', 1]
     const summaries = [], receipts = [];
     const f = await fixture(t, { turn: async ({ input, invoke, workerIndex }) => {
       if (input.role === 'main') {
-        if (input.toolNames.includes('math_assign')) await invoke('math_assign', { task: assignment });
+        if (input.toolNames.includes('math_timed_assign')) await invoke('math_timed_assign', { task: assignment });
         else summaries.push(input.prompt);
       } else if (kind && workerIndex === turn) {
         const idDir = `context/projects/fixture-project/shared/fact_graph/facts`;
@@ -5573,7 +5576,7 @@ for (const fault of ['stop', 'deadline', 'cleanup', 'pending']) {
     const time = Date.now.bind(Date);
     if (fault === 'deadline') t.mock.method(Date, 'now', () => now ?? time());
     const f = await fixture(t, { coreDisposeError: fault === 'cleanup', turn: async ({ input, invoke, workerIndex }) => {
-      if (input.role === 'main' && input.toolNames.includes('math_assign')) await invoke('math_assign', { task: 'actual task' });
+      if (input.role === 'main' && input.toolNames.includes('math_timed_assign')) await invoke('math_timed_assign', { task: 'actual task' });
       if (input.role === 'worker' && workerIndex === 1) {
         const handoff = () => invoke('math_worker_handoff', { status: 'blocked', summary: 'The boundary term is uncontrolled.' });
         if (fault === 'pending') {
