@@ -857,7 +857,8 @@ async function workerPlan(t, maxWorkers, behavior = {}) {
   const started = await call({ action: 'plan_start', planId });
   assert.equal(started.status, 'started', JSON.stringify(started.error));
   const { branchId, taskId } = started;
-  const refiner = { ...origin, sessionId: started.refinerSessionId, sessionPath: started.refinerSessionPath };
+  const { branch: { leadSession } } = await f.service.proofRefinement.getBranch({ projectId, branchId });
+  const refiner = { ...origin, sessionId: leadSession.sessionId, sessionPath: leadSession.sessionPath };
   const input = (workerId, idempotencyKey) => ({ action: 'run_worker', projectId, branchId, taskId,
     ...(behavior.privatePool ? { researcher: workerId } : { workerId }),
     workerTask: save.workerTask, ...(idempotencyKey ? { idempotencyKey } : {}) });
@@ -865,7 +866,7 @@ async function workerPlan(t, maxWorkers, behavior = {}) {
   const stop = (options = {}) => f.service.refinement({ action: 'stop_worker', projectId, taskId, ...options }, origin);
   const read = async () => (await f.service.refinement({ action: 'task_get', projectId, taskId }, origin)).task;
   const tool = behavior.privatePool ? 'math_team_refinement' : 'math_refiner';
-  return { f, projectId, taskId, branchId, call, save, read, launch, stop, dispatch: (...args) => call(input(...args), refiner, tool),
+  return { f, projectId, taskId, branchId, started, call, save, read, launch, stop, dispatch: (...args) => call(input(...args), refiner, tool),
     bound: (args, name = tool) => call(args, refiner, name) };
 }
 
@@ -1961,7 +1962,8 @@ test('T33 branch selection governs summaries, task accounting and complete conte
   } while (position);
   assert.equal(taskText, workerTask);
   const second = await call({ action: 'plan_start', planId: (await call({ ...save, name: 'Second branch' })).planId });
-  const other = { ...origin, sessionId: second.refinerSessionId, sessionPath: second.refinerSessionPath };
+  const { branch: { leadSession } } = await proof.getBranch({ projectId, branchId: second.branchId });
+  const other = { ...origin, sessionId: leadSession.sessionId, sessionPath: leadSession.sessionPath };
   const run = await dispatch('Iris', 'original');
   assert.deepEqual((await bound({ action: 'branch_list', query: 'No such branch' })).branches, []);
   assert.deepEqual((await bound({ action: 'branch_list', fields: ['branchId'] })).branches, [{ branchId }]);
@@ -2016,7 +2018,7 @@ test('T33 branch selection governs summaries, task accounting and complete conte
 
 test('a private refinement review and its publication expose the same public Worker and Task', async t => {
   const directorAccess = { withStaffingDirector: (_ctx, run) => run({ agentId: 'director', revision: 1 }, async () => {}) };
-  const { f, projectId, taskId, branchId, dispatch, stop, bound } = await workerPlan(t, 1,
+  const { f, projectId, taskId, branchId, started, dispatch, stop, bound } = await workerPlan(t, 1,
     { privatePool: true, recoveryIdle: true, directorAccess });
   const job = await dispatch('Iris', 'prepare');
   await stop({ runId: job.run.runId });
@@ -2035,7 +2037,7 @@ test('a private refinement review and its publication expose the same public Wor
   const full = await publish('full');
   const summary = await publish('summary');
   assert.equal(summary.publishedArtifactId, full.artifact.artifactId);
-  for (const receipt of [review, full, summary]) {
+  for (const receipt of [started, review, full, summary]) {
     assert.equal(receipt.taskId ?? receipt.task.taskId, taskId);
     assert.equal(receipt.branchId ?? receipt.branch.branchId, branchId);
     if (receipt.task) assert.equal(receipt.task.lastWorkerExit.researcher, 'Iris');

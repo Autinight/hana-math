@@ -448,7 +448,7 @@ export function createProjectRefinementOrchestration({
       const delivery = await idempotency.readIntent(kickoffScope, idempotencyKey);
       if (delivery?.status !== 'completed' || delivery.result?.accepted !== true) throw kickoffError(started);
     }
-    return started;
+    return p.meta.schemaVersion === 2 ? taskView(p, withoutRefinerSession(started)) : started;
   }
 
   /** Trusted internal entry for Paper Studio `authorize_proposal`: creates branch+task and summons Refiner immediately. */
@@ -633,13 +633,17 @@ export function createProjectRefinementOrchestration({
     if (coverageJobs.size) await bounded(Promise.allSettled([...coverageJobs.values()].map(job => job.done))).catch(() => {});
   }
 
-  function branchView({ leadSession, refinerSessionId, refinerSessionPath, ...branch }) {
-    return branch;
+  function withoutRefinerSession({ leadSession, refinerSessionId, refinerSessionPath, ...record }) {
+    return record;
   }
 
   async function taskView(p, result, { activity, includeRoster = false } = {}) {
     const { task } = result;
-    if (result.branch) result.branch = branchView(result.branch);
+    if (result.branch) result.branch = withoutRefinerSession(result.branch);
+    delete result.artifact?.validationSnapshot?.coverageEvidence?.verifierSessionId;
+    delete result.candidateReview?.coverageVerification?.verifierSessionId;
+    if (!task) return result;
+    delete task.candidateReview?.coverageVerification?.verifierSessionId;
     const { active, pending } = activity ?? { active: task.activeWorkerRuns, pending: [] };
     if (p.meta.schemaVersion !== 2) {
       if (activity) setRefinementWorkerRuns(task, active);
@@ -728,11 +732,11 @@ export function createProjectRefinementOrchestration({
     if (action === 'branch_list') {
       const page = await proofRefinement.listBranches({ projectId, branchId: boundBranchId,
         query: args.query, fields: args.fields, limit: args.limit, cursor: args.cursor });
-      return { ...page, branches: page.branches.map(branchView) };
+      return { ...page, branches: page.branches.map(withoutRefinerSession) };
     }
     if (action === 'branch_get') {
       const result = await proofRefinement.getBranch({ projectId, branchId: args.branchId });
-      const branch = branchView(result.branch);
+      const branch = withoutRefinerSession(result.branch);
       if (p.meta.schemaVersion === 2) {
         const records = [...branch.newFactRecords, ...branch.importedFactRecords];
         if (records.some(fact => isResearcherId(fact.author))) {
@@ -1073,7 +1077,7 @@ export function createProjectRefinementOrchestration({
         description: args.reason ?? null,
         actor: actorRole,
       });
-      return prepared.pending ? prepared : { ...prepared, ...REFINEMENT_REVIEW_DELIVERY };
+      return prepared.pending ? prepared : taskView(p, { ...prepared, ...REFINEMENT_REVIEW_DELIVERY });
     }
     if (action === 'report_error') {
       const result = await proofRefinement.reportOriginalProofError({
@@ -1166,7 +1170,7 @@ export function createProjectRefinementOrchestration({
         taskId: decisionResult.task.taskId, reason: input.reason ?? '' }).trimEnd();
       const priorStarts = new Map(workersOf(p.meta).map(w => [w.workerId, w.start.runId]));
       const orchestratorWoken = await wakeRefinementOrchestrator(projectId, decisionResult.task.branchId, wakeText);
-      if (orchestratorWoken) return { ...decisionResult, orchestratorWoken };
+      if (orchestratorWoken) return taskView(p, { ...decisionResult, orchestratorWoken });
       const { task } = decisionResult;
       const { active } = await refinementWorkerActivity(p, task);
       const failedWake = {
@@ -1186,9 +1190,9 @@ export function createProjectRefinementOrchestration({
         projectId, taskId: task.taskId, toStatus: 'paused',
         reason: 'Orchestrator wake unconfirmed; check delivery before explicitly continuing', actor: 'system',
       }, failedWake).catch(() => ({ branchId: task.branchId, taskId: task.taskId, task: null }));
-      return { ...current, ok: false, orchestratorWoken };
+      return taskView(p, { ...current, ok: false, orchestratorWoken });
     }
-    return decisionResult;
+    return taskView(p, decisionResult);
   }
 
   return Object.freeze({

@@ -273,7 +273,7 @@ export function summarizeWorkflowResult(kind, payload, detail = 'summary') {
       branchId: payload.branchId,
       taskId: payload.taskId,
       orchestratorRole: payload.orchestratorRole ?? 'refiner',
-      refinerSessionId: payload.refinerSessionId ?? null,
+      ...(payload.refinerSessionId && { refinerSessionId: payload.refinerSessionId }),
       refinerTitle: payload.refinerTitle ?? null,
       status: payload.status ?? 'started',
       ...(payload.reconciledHistory ? { reconciledHistory: true } : {}),
