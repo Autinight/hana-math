@@ -1,3 +1,4 @@
+import { toolDeclaration } from '../tool-text.mjs';
 import { readCursorSchema, readPages } from '../read-pages.mjs';
 import { MODEL_TOOL_TEXT_BYTES } from '../fact-page.mjs';
 import { defineActionTool } from '../action-registry.mjs';
@@ -19,13 +20,12 @@ const artifactId = { ...id, pattern: '^pa-[a-f0-9]{12}$' };
 const contentHash = { type: 'string', pattern: '^[0-9a-f]{64}$' };
 const factId = { type: 'string', pattern: '^[0-9a-f]{16}$' };
 const proof = { type: 'object', additionalProperties: false, required: ['projectId', 'factId'],
-  description: 'Independent Fact, or pin both artifactId and contentHash. Only exact statements, explicit (P) ∧ (Q) components and ¬(P) refutations count.',
   properties: { projectId, artifactId, contentHash, factId } };
-const claims = { type: 'array', maxItems: 8, description: 'Exact statements quoted in this version, not broader conjectures. Re-submit pins on revision.',
+const claims = { type: 'array', maxItems: 8,
   items: { type: 'object', additionalProperties: false, required: ['statement', 'proofs'],
     properties: { statement: body, proofs: { type: 'array', maxItems: 4, items: proof } } } };
 const page = { offset: { type: 'integer', minimum: 0, maximum: 1000000 }, limit: { type: 'integer', minimum: 1, maximum: 100 } };
-const idempotencyKey = { ...text(128), description: 'Unique per change. Reuse exactly the same key and arguments only for a retry.' };
+const idempotencyKey = { ...text(128) };
 const readonly = (required, optional = []) => ({ required, optional, sideEffects: false });
 const paged = (required, optional = []) => readonly(required, [...optional, 'cursor']);
 const change = (required, optional = []) => ({ required: [...required, 'idempotencyKey'], optional });
@@ -33,7 +33,6 @@ const invalid = () => Object.assign(new Error('Invalid research archive request'
 
 export const horizonReader = defineActionTool({
   name: 'math_horizons',
-  description: 'Search research notes by kind or get one by exactly one full ID. Review sources are leads, not verified results. No project is required to read independent notes.',
   properties: { cursor: readCursorSchema, ...lookup, kind: oneOf('inspiration', 'aspiration', 'nomination', 'candidate'), query: { type: 'string', maxLength: 512 }, ...page,
     relatedTo: id, originProjectId: projectId, nominationStatus: oneOf('Pending', 'Accepted', 'Merged', 'Deferred', 'Declined') },
   actions: { search: paged([], ['kind', 'query', 'offset', 'limit', 'relatedTo', 'originProjectId', 'nominationStatus']),
@@ -42,7 +41,6 @@ export const horizonReader = defineActionTool({
 
 const editor = defineActionTool({
   name: 'math_horizons_write',
-  description: 'Create with kind and body. Revise by one ID, expectedVersion and reason. Link/unlink by both IDs. shared:true lets Main search the current summary across projects, not the underlying source materials. Cite project sources via originProjectId; reviewId is optional. Annotate one ID without editing its text; investigations require scope and source. Claim indexes start at 0.',
   properties: { ...objectIds, kind: oneOf('inspiration', 'aspiration'), body, source: text(4096), shared: { type: 'boolean' }, claims,
     originProjectId: projectId, reviewId, expectedVersion: version, reason, note: text(4096), idempotencyKey,
     candidateGoalId: id, type: oneOf('reasoning', 'assessment', 'investigation'), scope: text(2048),
@@ -57,7 +55,6 @@ const editor = defineActionTool({
 
 const curation = defineActionTool({
   name: 'math_horizons_curate',
-  description: 'Review a nomination using its version. Merged also requires inspirationId and expectedInspirationVersion. A candidate requires a question (body) and motivation (reason); neither action creates or starts a project.',
   properties: { nominationId: id, inspirationId: id, candidateGoalId: id, status: oneOf('open', 'deferred', 'withdrawn'),
     decision: oneOf('Accepted', 'Merged', 'Deferred', 'Declined'),
     expectedVersion: version, expectedInspirationVersion: version, reason, body, sourceInspirationIds: ids, sourceAspirationIds: ids, idempotencyKey },
@@ -70,7 +67,6 @@ const curation = defineActionTool({
 
 const sources = defineActionTool({
   name: 'math_horizons_sources',
-  description: 'Search across projects (projectIds is an optional filter), list refinement reviews, read a dr-* review, check_fact by full factId or check_artifact with full contentHash. Use decide_contribution with recorded and the inspirationId sourced from this review directly or via a merged nomination. Reviews and artifact IDs do not verify new claims.',
   properties: { cursor: readCursorSchema, projectId, reviewId, ...page, artifactId, contentHash, factId, inspirationId: id, idempotencyKey,
     contributionId: { ...id, pattern: '^hc-[0-9a-f]{64}$' }, decision: oneOf('recorded', 'skipped'), reason,
     projectIds: { type: 'array', minItems: 1, items: projectId }, query: text(256) },
@@ -82,7 +78,6 @@ const sources = defineActionTool({
 
 const conversation = defineActionTool({
   name: 'math_horizons_dialogue',
-  description: 'Ask any project\'s current Main a question or give an instruction. Check by requestId in the original session. Acceptance is not a reply or proof of execution. Use math_goal for Goal control.',
   properties: { cursor: readCursorSchema, projectId, mode: oneOf('discussion', 'instruction'), body: text(8192), requestId: id, idempotencyKey },
   actions: { ask: change(['projectId', 'mode', 'body']), check: paged(['requestId']) },
 });
@@ -91,7 +86,6 @@ function handoffTool(pool) {
   const staffing = pool ? { researchers, capacity } : { workers: { type: 'integer', minimum: 1, maximum: MAX_PROJECT_WORKERS } };
   return defineActionTool({
     name: 'math_horizons_handoff',
-    description: 'Use prepare to save an open candidate, then execute to create a project without starting it. Use links with either candidateGoalId or projectId to recover handoffId across sessions, including unfinished work. For missing receipts, search by candidateGoalId. Use check for receipts and start to launch a ready project. Never use for succession.',
     properties: { cursor: readCursorSchema, candidateGoalId: id, expectedVersion: version, handoffId: id, projectId, sourceProjectId: projectId,
       mode: oneOf('create', 'derive_new_goal'), sourceArtifactId: artifactId, contentHash, idempotencyKey,
       ...staffing,
@@ -258,7 +252,8 @@ export async function registerHorizonTools(sdk, services) {
   const { archive, dialogue, pool } = services;
   const handoff = handoffTool(pool);
   for (const spec of [horizonReader, editor, curation, sources, conversation, handoff]) {
-    await sdk.tools.register({ name: spec.name, description: spec.description, parameters: spec.strictSchema,
+    await sdk.tools.register({ ...toolDeclaration(spec.name, spec.strictSchema,
+      pool && spec === handoff ? 'math_team_handoff' : spec.name),
       async execute(args) {
         try {
           const { context, ...raw } = args;

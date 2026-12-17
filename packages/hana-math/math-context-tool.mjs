@@ -1,3 +1,4 @@
+import { toolDeclaration } from './tool-text.mjs';
 import { createCoreRuntime } from './runtime/core-runtime.mjs';
 import { ContextError, createContextService } from './context-service.mjs';
 import { createContextProbe } from './context-probe.mjs';
@@ -92,26 +93,24 @@ export async function registerMathContext(sdk, services = {}) {
   const probes = services.probes || createContextProbe(sdk, contexts);
   const profiles = services.profiles || profileService(sdk);
   const registration = await sdk.tools.register({
-    name: 'math_context',
-    description: 'Hana context adapter: manage original material and workspaces, check the packaged Python core, or diagnose read-only access to material. This does not start mathematical research or replace MCP. role_status reads saved role models without starting a model. Use prepare before inspect. probe invokes a model and creates background tasks, requiring user authorization; it uses only the corresponding role model saved in Math, without chat-model fallback or call-argument overrides. If unconfigured, save the role in Math first. Use probe_status for actual results and probe_stop to stop that diagnostic.',
-    parameters: {
+    ...toolDeclaration('math_context', {
       type: 'object', additionalProperties: false,
       properties: {
         action: { type: 'string', enum: Object.keys(ACTION_FIELDS) },
-        projectId: { type: 'string', description: 'Math project ID returned by prepare; external paths are not accepted.' },
-        problem: { type: 'string', description: 'Complete problem statement for this project; use a non-research fixture description for software diagnostics.' },
-        operatorProfile: { type: 'string', description: 'Configuration notes explicitly supplied by the current operator.' },
-        workerTask: { type: 'string', description: 'Verbatim task for the current worker.' },
-        role: { type: 'string', enum: ROLE_IDS, description: 'role_status reads any of the five configurable roles: main, refiner, worker, verifier or explorer. The model-starting probe action accepts only main, worker or verifier; explorer and refiner are not diagnostic probe roles.' },
-        probeId: { type: 'string', description: 'Diagnostic ID returned by probe.' },
-        tool: { type: 'string', description: 'tool_metrics only: optional tool name filter.' },
-        actionFilter: { type: 'string', description: 'tool_metrics only: optional action name filter.' },
-        errorCategory: { type: 'string', enum: ['invalid_input', 'recoverable_state', 'permission_denied', 'user_decision_required', 'internal_error'], description: 'tool_metrics only: optional error category filter.' },
-        sinceMs: { type: 'integer', minimum: 0, description: 'tool_metrics only: optional lookback window in milliseconds.' },
-        limit: { type: 'integer', minimum: 1, maximum: 100, description: 'tool_metrics only: maximum recent error entries to return (1..100).' },
+        projectId: { type: 'string' },
+        problem: { type: 'string' },
+        operatorProfile: { type: 'string' },
+        workerTask: { type: 'string' },
+        role: { type: 'string', enum: ROLE_IDS },
+        probeId: { type: 'string' },
+        tool: { type: 'string' },
+        actionFilter: { type: 'string' },
+        errorCategory: { type: 'string', enum: ['invalid_input', 'recoverable_state', 'permission_denied', 'user_decision_required', 'internal_error'] },
+        sinceMs: { type: 'integer', minimum: 0 },
+        limit: { type: 'integer', minimum: 1, maximum: 100 },
       },
       required: ['action'],
-    },
+    }),
     async execute(args) {
       const { context, ...input } = args || {};
       try {

@@ -1,3 +1,4 @@
+import { toolDeclaration } from './tool-text.mjs';
 import { randomUUID } from 'node:crypto';
 import { defineActionTool } from './action-registry.mjs';
 import { createContextStore } from './context-service.mjs';
@@ -11,20 +12,18 @@ const text = (maxLength, minLength = 1) => ({ type: 'string', minLength, maxLeng
 const fileId = { ...text(256), pattern: '^[A-Za-z0-9_-][A-Za-z0-9_.:-]*$' };
 const settings = defineActionTool({
   name: 'math_settings',
-  description: 'External assistants, including Director. get lists Math roles, TeX and director.agents. Bind or replace with agentId and expectedRevision from director.revision; unbind with expectedRevision alone. get_role before save_role. backup delivers a Horizons JSON attachment; restore only a trusted current-session fileId into an empty archive. Does not transfer bindings.',
   properties: {
-    agentId: { ...text(64), description: 'Target public assistant for bind_director.' },
+    agentId: text(64),
     expectedRevision: { type: 'integer', minimum: 0, maximum: Number.MAX_SAFE_INTEGER - 1 },
     roleId: { type: 'string', enum: ALL_ROLE_IDS },
-    revision: { ...text(96), description: 'editor.revision from get_role or save_role.' },
+    revision: text(96),
     changes: { type: 'object', additionalProperties: false,
-      description: 'Changed role fields only. Presets require a model from editor.models. Empty thinkingLevel resets to model default. avatarFileId is a session PNG/JPEG/WebP up to 512 KiB.',
       properties: {
         name: text(128), latinName: text(128, 0), thinkingLevel: text(128, 0), avatarFileId: fileId,
         model: { type: 'object', additionalProperties: false, required: ['provider', 'id'], properties: { provider: text(256), id: text(512) } },
         identity: text(131072, 0), agentsMd: text(131072, 0),
       } },
-    compilerPath: { ...text(4096, 0), description: 'Absolute TeX compiler path or empty string for auto. test_tex without a path tests saved settings without changing them.' },
+    compilerPath: text(4096, 0),
     fileId,
   },
   actions: {
@@ -92,7 +91,7 @@ async function stageBackup(sdk, archive, context, guard) {
 }
 
 export async function registerSettingsTool(sdk, { projects, horizons, texCompiler, profiles }) {
-  await sdk.tools.register({ name: settings.name, description: settings.description, parameters: settings.strictSchema,
+  await sdk.tools.register({ ...toolDeclaration(settings.name, settings.strictSchema),
     async execute({ context, ...raw }) {
       let caller;
       const guard = async () => {

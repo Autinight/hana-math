@@ -6,6 +6,7 @@
 // compliant (zero 25-null mega-tool bloat). All writes resolve short IDs -> canonical full IDs
 // before persisting, reuse Wave 1 crash-safe idempotency, and obey Wave 1 R4 error redaction.
 
+import { toolDeclaration } from './tool-text.mjs';
 import { strictifyJsonSchema, validateAgainstRawSchema, validateStrictJsonSchemaValue } from './action-registry.mjs';
 import { classifyToolError } from './error-catalog.mjs';
 import { resolveShortId, summarizeWorkflowResult, REFINEMENT_REVIEW_DELIVERY } from './id-resolver.mjs';
@@ -312,7 +313,6 @@ export function buildWorkflowToolDefinitions({ projects, proofArtifacts = projec
   const defs = [
     {
       name: 'start_refinement',
-      description: 'Start refiner. baseArtifactId:null uses Canonical or builds the first baseline from a sole completion Fact.',
       rawSchema: START_REFINEMENT_RAW_SCHEMA,
       parameters: strictifyJsonSchema(START_REFINEMENT_RAW_SCHEMA),
       execute: async (rawArgs, explicitCtx) => {
@@ -379,7 +379,6 @@ export function buildWorkflowToolDefinitions({ projects, proofArtifacts = projec
     },
     {
       name: 'submit_refinement_review',
-      description: 'Preflight candidate closure and submit review (refiner only).',
       rawSchema: SUBMIT_REFINEMENT_REVIEW_RAW_SCHEMA,
       parameters: strictifyJsonSchema(SUBMIT_REFINEMENT_REVIEW_RAW_SCHEMA),
       execute: async (rawArgs, explicitCtx) => {
@@ -446,7 +445,6 @@ export function buildWorkflowToolDefinitions({ projects, proofArtifacts = projec
     },
     {
       name: 'create_paper_from_artifact',
-      description: 'Verify pinned Proof Artifact and create Paper Studio workspace.',
       rawSchema: CREATE_PAPER_FROM_ARTIFACT_RAW_SCHEMA,
       parameters: strictifyJsonSchema(CREATE_PAPER_FROM_ARTIFACT_RAW_SCHEMA),
       execute: async (rawArgs, explicitCtx) => {
@@ -510,7 +508,6 @@ export function buildWorkflowToolDefinitions({ projects, proofArtifacts = projec
     },
     {
       name: 'fork_project_from_proof',
-      description: 'Fork a clean project from a verified Proof Artifact (supersede or derive).',
       rawSchema: FORK_PROJECT_FROM_PROOF_RAW_SCHEMA,
       parameters: FORK_PROJECT_FROM_PROOF_STRICT_SCHEMA,
       execute: async (rawArgs, explicitCtx) => {
@@ -593,7 +590,6 @@ export function buildWorkflowToolDefinitions({ projects, proofArtifacts = projec
     },
     {
       name: 'manage_proof_artifact',
-      description: 'Manage Proof Artifacts. Single-root goal_proof: targetStatement:null copies the verified statement.',
       rawSchema: MANAGE_PROOF_ARTIFACT_RAW_SCHEMA,
       parameters: MANAGE_PROOF_ARTIFACT_STRICT_SCHEMA,
       execute: async (rawArgs, explicitCtx) => {
@@ -666,7 +662,6 @@ export function buildWorkflowToolDefinitions({ projects, proofArtifacts = projec
     },
     {
       name: 'decide_refinement_review',
-      description: 'Decide a refinement review from an external assistant session.',
       rawSchema: DECIDE_REFINEMENT_REVIEW_RAW_SCHEMA,
       parameters: DECIDE_REFINEMENT_REVIEW_STRICT_SCHEMA,
       execute: async (rawArgs, explicitCtx) => {
@@ -725,7 +720,7 @@ export function buildWorkflowToolDefinitions({ projects, proofArtifacts = projec
       },
     },
   ];
-  return defs.map(({ rawSchema: _raw, ...pub }) => pub);
+  return defs.map(({ rawSchema: _raw, ...pub }) => ({ ...pub, ...toolDeclaration(pub.name, pub.parameters) }));
 }
 
 /** Register the 6 narrow workflow tools on sdk.tools, returning an async disposer. */

@@ -61,6 +61,7 @@
 | T33 | `research-tools.mjs`、`refiner-session.mjs`、`refinement-orchestration.mjs` | 公开管理者 10 动作 26 个顶层键。旧 Refiner 和私有池 Refiner 各 13 动作，只有旧入口有槽位和模型覆盖。新入口从可信会话取项目。正式注册器、固定证明、独立分支、Main 禁权、严格 Schema 与 Skill 相关回归 238/238 | 通用文案及超长回执验收见 G。精炼原有指导差异见 X05 |
 | T49–T54 | `954e637`，`horizons/`、`project/access.mjs` | `horizons-*`、`permission-writes`、`private-project` 180/180。视野长回复续读、来源授权、首写与同署名重放分开，回信和实际送达分开，明确名单并按固定身份启动 | 派生模式与 T46 继续核实，通用文案及实际宿主另验 |
 | T55–T57 | `math-context-tool`、`settings-tools`、`dashboard-view`、`paper-compile-service` | `context-probe`、`context-service`、`math-context-tool`、`tool-metrics`、`panel`、`settings-tools`、`dashboard-live-view`、`project-entry`、`paper-compile-service` 共 174/174。按来源区分诊断，未授权不建探针，角色局部故障不阻塞其他设置。预览能力四种组合、跨页解绑拒绝、设置读取失败与指定路径独立。本机 pdflatex 成功及错误稿均核验 | 授权询问和预览协议使用合成 SDK。未调用真实模型，未安装到宿主 |
+| G11、T58 文案装配 | `scripts/sync-prompt-library.mjs`、`tool-text.mjs`、`scripts/check-model-tool-arguments.mjs` | 按实际路径和本入口枚举投递 A、B。研究、管理、精炼、项目与视野组合 545/545，`contract-budget-and-hygiene` 6/6。同版 Host 校验器 42 个研究入口、8 个越界样本拒绝。共享的旧/新 Fact ID 逐路径取稿。注册副本的修改不影响内部校验 | 这是本阶段的数量。完整动作和新增入口见最终目录。未安装到宿主 |
 
 ## A 开工基线
 

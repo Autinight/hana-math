@@ -23,7 +23,7 @@ projects.mainGoal = (action, args, ctx) => record('math_goal_main', action, args
 projects.goal = (action, args, ctx) => record('math_goal', action, args, ctx);
 projects.status = (projectId, ctx) => record('math_project', 'status', { projectId }, ctx);
 projects.configureWorkers = (args, ctx) => record('math_project', 'configure_workers', args, ctx);
-projects.refinement = (args, ctx) => record('math_proof_refinement', args.action, args, ctx);
+projects.refinement = (args, ctx, name) => record(name, args.action, args, ctx);
 legacy.status = (runId, ctx) => record('math_research', 'status', { runId }, ctx);
 projects.handles = () => true;
 projects.invoke = legacy.invoke;
@@ -60,11 +60,12 @@ try {
     math_verification_report: { verification_report: { summary: 'fixture', critical_errors: [], gaps: [] }, verdict: 'correct', repair_hints: '' },
   };
   if (!expected) {
-    const refinement = tools.get('math_proof_refinement').parameters;
-    const empty = Object.fromEntries(refinement.required.map(key => [key, null]));
+    const blanks = name => Object.fromEntries(tools.get(name).parameters.required.map(key => [key, null]));
+    const empty = blanks('math_proof_refinement');
     const nomination = { body: 'A question', idempotencyKey: 'n'.repeat(128) };
     Object.assign(samples, {
       math_team_main: { action: 'spawn', researcher: 'Iris', task: 'Test equality.', decision: 'd' + '1'.repeat(20) },
+      math_child_subgoal: { action: 'list' }, math_material_read: { path: 'PROBLEM.md' },
       math_team_goal: { action: 'status' }, math_team_subgoal: { action: 'delegate', subgoalId: 'sg-child', researchers: [] },
       math_team_explore: { action: 'spawn', task: 'Check a route.' },
       math_staffing: { action: 'authorize', projectId, researchers: [], expectedRevision: 0, capacity: 1 },
@@ -80,9 +81,13 @@ try {
     const taskId = 'rt-0123456789ab';
     for (const args of [
       save, { action: 'plan_get', projectId, planId }, { action: 'plan_start', projectId, planId },
-      { action: 'run_worker', projectId, branchId: 'rb-0123456789ab', taskId, workerId: 'worker-1', workerTask: 'Replace a lemma' },
       { action: 'stop_worker', projectId, taskId, runId: 'run-fixture' },
     ]) cases.push(['math_proof_refinement', { ...empty, ...args }, args]);
+    for (const [name, person] of [['math_refiner', { workerId: 'worker-1' }], ['math_team_refinement', { researcher: 'Iris' }]]) {
+      const args = { action: 'run_worker', projectId, branchId: 'rb-0123456789ab', taskId, ...person, workerTask: 'Replace a lemma' };
+      samples[name] = { ...blanks(name), ...args };
+      cases.push([name, samples[name], args]);
+    }
     cases.push(['math_proof_refinement', { ...empty, ...save, taskBudget: {
       maxWorkers: 1, maxRounds: null, maxFacts: null, timeoutSeconds: null,
     } }, { ...save, taskBudget: { maxWorkers: 1 } }]);

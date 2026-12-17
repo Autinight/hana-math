@@ -1,3 +1,4 @@
+import { toolDeclaration } from './tool-text.mjs';
 import { createDashboardRequest, dashboardHeaders } from './dashboard-request.mjs';
 import { LIVE_APP, LIVE_PROVIDER, LIVE_TTL, LIVE_CHECK, LIVE_PREPARE, LIVE_COMMIT, LIVE_ROUTE, LIVE_ACTIVATE,
   EPOCH_HEADER, SEQUENCE_HEADER, livePaths, liveStamp, sameLiveStamp, exact, epochId, id, uint } from './ui/dashboard/live-protocol.mjs';
@@ -182,12 +183,11 @@ export function createDashboardView(sdk, projects, { now = () => performance.now
     app.get(`${LIVE_ROUTE}/api/fact/:factId`, route(`${LIVE_ROUTE}/api/fact/:factId`, null));
   }, async registerTool() {
     if (!supported) return;
-    return sdk.tools.register({ name: 'math_dashboard_view', documentAccess: 'read', view: { providerId: LIVE_PROVIDER },
-      description: 'Bind or unbind one visible Hana Math .hanamathboard Preview to a project for up to 15 minutes. Supply documentId, clientId, viewId and expectedRevision from the same current ui_inspect descriptor. Does not run research, return graph data, or authorize another page.',
-      parameters: { type: 'object', additionalProperties: false, required: [...params], properties: {
+    return sdk.tools.register({ documentAccess: 'read', view: { providerId: LIVE_PROVIDER },
+      ...toolDeclaration('math_dashboard_view', { type: 'object', additionalProperties: false, required: [...params], properties: {
         action: { type: 'string', enum: ['bind', 'unbind'] }, projectId: { type: 'string', pattern: '^project-[a-z0-9][a-z0-9-]{0,59}$' },
         documentId: tokenSchema, clientId: tokenSchema, viewId: tokenSchema, expectedRevision: { type: 'integer', minimum: 0 },
-      } }, execute });
+      } }), execute });
   }, dispose() {
     disposed = true;
     for (const lease of leases.values()) invalidate(lease);

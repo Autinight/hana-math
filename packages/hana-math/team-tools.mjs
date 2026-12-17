@@ -7,9 +7,8 @@ const text = { type: 'string', minLength: 1 };
 const positive = { type: 'integer', minimum: 1, maximum: Number.MAX_SAFE_INTEGER };
 const bool = { type: 'boolean' };
 const omit = (schema, keys) => Object.fromEntries(Object.entries(schema.properties).filter(([key]) => !keys.includes(key)));
-const described = (schema, key) => ({ ...schema, description: lines[key] });
-export const names = described({ type: 'array', items: { ...text, maxLength: 64 }, uniqueItems: true }, 'rosterList');
-export const capacity = described(positive, 'capacity');
+export const names = { type: 'array', items: { ...text, maxLength: 64 }, uniqueItems: true };
+export const capacity = positive;
 const teamActions = ['status', 'spawn', 'steer', 'stop', 'doctor', 'result',
   'horizons_search', 'horizons_nominate', 'horizons_reviews', 'horizons_reply'];
 const goalActions = ['status', 'resume', 'acknowledge', 'pause', 'stop', 'complete'];
@@ -18,44 +17,45 @@ export const teamBase = Object.freeze({
   math_team_subgoal: 'math_subgoal', math_child_subgoal: 'math_subgoal', math_team_explore: 'math_explore',
 });
 export function teamTools(main, goal, subgoal, explore) {
-  function tool(description, properties, required = ['action']) {
-    return { description, parameters: { type: 'object', additionalProperties: false, required, properties } };
+  function tool(properties, required = ['action']) {
+    return { type: 'object', additionalProperties: false, required, properties };
   }
   return {
-    math_team_main: tool(lines.teamMain, {
+    math_team_main: tool({
       ...omit(main, ['workerId', 'model', 'thinkingLevel']),
       action: { type: 'string', enum: teamActions },
-      cursor: { type: 'string', minLength: 1, maxLength: 1024, description: 'Continue the same status or result observation.' },
-      researcher: described(text, 'researcher'), decision: described({ type: 'string', pattern: '^d[a-f0-9]{20}$' }, 'decision'),
-      task: described(text, 'giveTask'), guidance: described(text, 'advice'),
-      all: described(bool, 'chooseAll'), reassign: described(bool, 'newTarget'),
+      cursor: { type: 'string', minLength: 1, maxLength: 1024 },
+      researcher: text, decision: { type: 'string', pattern: '^d[a-f0-9]{20}$' },
+      task: text, guidance: text,
+      all: bool, reassign: bool,
       subgoalId: { type: 'string', pattern: '^sg-[a-z0-9][a-z0-9-]{0,60}$' }, displayTitle: text,
-      timeoutSeconds: described({ type: 'integer', minimum: 60, maximum: 900 }, 'teamTimeout'),
-      offset: described({ type: 'integer', minimum: 0, maximum: 1000000 }, 'teamOffset'),
-      limit: described({ type: 'integer', minimum: 1, maximum: 64 }, 'teamLimit'),
+      timeoutSeconds: { type: 'integer', minimum: 60, maximum: 900 },
+      offset: { type: 'integer', minimum: 0, maximum: 1000000 },
+      limit: { type: 'integer', minimum: 1, maximum: 64 },
     }),
-    math_team_goal: tool(lines.teamGoal, {
-      ...omit(goal, []), action: { type: 'string', enum: goalActions },
+    math_team_goal: tool({
+      ...goal.properties, action: { type: 'string', enum: goalActions },
       goalId: { type: 'string', maxLength: 64 }, generation: positive,
     }),
-    math_team_subgoal: tool(lines.teamSubgoal, { ...omit(subgoal, ['workers']), researchers: described(names, 'childSelection') }),
-    math_child_subgoal: tool(lines.childSubgoal, {
+    math_team_subgoal: tool({ ...omit(subgoal, ['workers']), researchers: names }),
+    math_child_subgoal: tool({
       ...omit(subgoal, ['extraSeedFactIds', 'workers', 'maxRounds', 'maxAutomaticContinues', 'brief', 'message',
         'addAutomaticContinues', 'mode', 'outcome', 'force']),
-      action: described({ type: 'string', enum: subgoal.properties.action.enum.filter(a => a !== 'delegate' && !a.startsWith('subproject_')) }, 'childAction'),
+      status: { anyOf: [{ type: 'string', enum: subgoal.properties.status.anyOf[0].enum.filter(value => value !== 'delegated') }, { type: 'null' }] },
+      action: { type: 'string', enum: subgoal.properties.action.enum.filter(a => a !== 'delegate' && !a.startsWith('subproject_')) },
     }),
-    math_team_explore: tool(lines.teamExplore, omit(explore, ['model', 'thinkingLevel'])),
-    math_staffing: tool(lines.roster, {
-      action: { type: 'string', enum: ['read', 'authorize'], description: lines.rosterRead },
-      projectId: text, expectedRevision: described({ ...positive, minimum: 0 }, 'expectedRevision'),
-      researchers: names, capacity, suspended: described(names, 'rosterSuspended'),
+    math_team_explore: tool(omit(explore, ['model', 'thinkingLevel'])),
+    math_staffing: tool({
+      action: { type: 'string', enum: ['read', 'authorize'] },
+      projectId: text, expectedRevision: { ...positive, minimum: 0 },
+      researchers: names, capacity, suspended: names,
     }, ['action', 'projectId']),
   };
 }
 
-export function teamInput(input, def) {
-  const clean = validateAgainstRawSchema(input, def.parameters, { errorCode: 'RESEARCH_TOOL_INVALID_INPUT' });
-  if (def.parameters.properties.action.enum === goalActions) {
+export function teamInput(name, input, schema) {
+  const clean = validateAgainstRawSchema(input, schema, { errorCode: 'RESEARCH_TOOL_INVALID_INPUT' });
+  if (name === 'math_team_goal') {
     const allowed = { status: [], resume: [], pause: [], stop: ['force'],
       acknowledge: ['goalId', 'generation', 'controlAt', 'auditAt'], complete: ['goalId', 'generation', 'factIds', 'narrative'] };
     const keys = new Set(['action', 'projectId', ...allowed[clean.action]]);

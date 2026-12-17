@@ -26,6 +26,7 @@
 | 旧模式替换 stop | Request a stop for one slot. Leaving workerId unused targets all project Workers, including disabled slots. |
 | 旧模式替换 force | Request immediate termination. With a round policy the default is to stop at a round boundary. Legacy bounded jobs stop immediately. |
 | 新模式替换 timeoutSeconds，仅保留该参数时 | Optional total run limit for spawn, separate from the per-round limit. Omit for the project policy. |
+| 新模式替换 cursor | Continue the same status or result observation with the returned nextCursor. |
 | 新模式替换 limit | For result use 1–64 previews, default 64. For horizons_reviews use 1–64 rows, default 20. |
 | 新模式替换 offset | For horizons_reviews, skip this many reviews, starting at zero. |
 

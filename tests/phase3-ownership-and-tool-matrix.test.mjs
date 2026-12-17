@@ -695,12 +695,21 @@ test('Rework A5: branch_create removed from model surfaces and timed Main math_s
   const diagSkill = await fs.readFile(path.join(REPO_ROOT, 'packages/hana-math/skills/research-diagnostics/SKILL.md'), 'utf8');
   assert.doesNotMatch(diagSkill, /branch_create/);
 
-  // 2. math_subgoal shared description marks delegate + 6 subproject_* actions as persistent-project only
   const subgoalTool = tools.get('math_subgoal');
-  assert.match(subgoalTool.description, /Persistent projects only/i);
-  for (const act of ['delegate', 'subproject_status', 'subproject_message', 'subproject_extend', 'subproject_resume', 'subproject_merge', 'subproject_abort']) {
-    assert.ok(subgoalTool.description.includes(act), `description should list ${act}`);
+  for (const [name, forbidden] of [
+    ['math_child_subgoal', /delegate|subproject_/],
+    ['math_team_main', /worker_models|workerId|slot|thinkingLevel/i],
+    ['math_team_goal', /continue_work|math_project_main/],
+    ['math_team_refinement', /workerId|legacy slot|plan_save|plan_start/],
+    ['math_proof_refinement', /run_worker|task_create/],
+  ]) {
+    const { parameters, description } = tools.get(name);
+    assert.doesNotMatch(JSON.stringify([description, parameters]), forbidden, name);
+    for (const action of parameters.properties.action.enum) {
+      assert.ok(parameters.properties.action.description?.includes(action), name + '.' + action);
+    }
   }
+  assert.match(subgoalTool.parameters.properties.action.description, /subproject_merge/);
 
   // 3. Timed Main can still manage subgoals (list) and receives a clear persistent-only error on delegate
   const timedCtx = { sessionId: 'timed-main', sessionPath: '/tmp/timed-main.jsonl', callToken: 'tok-timed' };

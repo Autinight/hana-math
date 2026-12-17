@@ -3,6 +3,7 @@
 // and external entry tool (math_paper).
 // Authority comes strictly from Host-injected ctx.sessionPath matched against backend
 // paper bindings; model arguments never select role, paperId (for internal tools), or paths outside sandbox.
+import { toolDeclaration } from '../tool-text.mjs';
 import path from 'node:path';
 import { assertBlindText } from './paper-messages.mjs';
 import { readCursorSchema, readPages } from '../read-pages.mjs';
@@ -1319,7 +1320,7 @@ export function buildPaperToolDefinitions({ handlers, paperService }) {
     const baseExecute = def.execute;
     return {
       ...def,
-      parameters: strictParameters,
+      ...toolDeclaration(def.name, strictParameters),
       async execute(rawArgs, explicitCtx) {
         const { input, ctx } = unpackInvocation(rawArgs, explicitCtx);
         let validated;
