@@ -12,6 +12,8 @@
 - **维护哪一版？** 项目规范指针与各成果族的当前指针分开。首次提取也不默认设为规范版。切回历史版须显式确认并持锁重验依赖。`family` 只动本族，`canonical` 同时更新项目与本族指针，不删除后续版本。
 - **覆盖原题吗？** `independent_result` 可以是规范版，但 `coversOriginalGoal` 恒为假，不改 Goal。`goal_proof` 要求项目已完成且有覆盖证据。公开提取时，闭包须包含全部结题事实，结论根须来自其中，陈述与目标规范化后相同。精炼可换结论根，不能换原目标；陈述不匹配须另经 Verifier 核验覆盖。仅凭所有根已验或人工确认都不够。
 
+`manage_proof_artifact` 将读取与写入分开。短记录保持原样。若提取或恢复已提交但全文超出单次预算，先返回版本与 `nextRead`，再用 `get` 读取同一版本。列表和全文均可续读。每页重验当前授权及有效性，不能拿游标再次写入。复现见 [T47 长证明](../../tests/refiner-orchestration.test.mjs)。
+
 ## 退出闭包、剪枝和撤销
 
 新版不再依赖某引理，差异预览只列出退出节点，不动事实图。Main 的 `fact_prune` 才把事实移出活跃图。仅被剪枝且摘要一致的依赖仍可支撑历史切版和按版本派生，不自动恢复。新提取（含从分支指定根派生）要求活跃闭包，遇到剪枝先由 Main 执行 `fact_unprune`。数学错误走 `fact_revoke`，可从已剪枝节点发起并级联；即使其他目录残留副本，撤销也优先。
@@ -24,7 +26,9 @@
 
 [精炼调度](../../packages/hana-math/project/refinement-orchestration.mjs)将 Refiner 绑定到分支，由 Refiner 派工、引入原项目事实并送审。分支范围是基线闭包、显式引入的完整前驱闭包和新增已验事实。查到域外材料不等于可引用。精炼不唤醒原 Goal；本轮指令随运行传入，不覆盖 Main 派工。
 
-主线和精炼共用 `startWorkerRun`、项目槽位、冷启动 Verifier 和 `fact_submit` 入图门。改公共工具须同时检查工具表、调用授权和 Core 对读取及传递前驱的限制，防止新工具默认向精炼开放。**已知差异**：精炼 Worker 禁用 `gm_*` 和 `math_subgoal_read`，但 Core 的 `worker_context` 选 `guidance` 仍可返回原项目末条指导。继承策略尚未调整，不能据此断言真实会话采纳过它。
+主线和精炼共用 `startWorkerRun` 与独立核验、登记、回读机制。新项目按罗马名从本项目名单选择研究员，必须同时满足任务人数上限和共享点数。旧项目继续用原槽位。外部管理者使用 `math_proof_refinement`，旧项目和新项目的 Refiner 分别选择 `math_refiner` 和 `math_team_refinement`。
+
+[分支 Worker](../../packages/hana-math/research-bindings.mjs)通过 `math_branch_context` 取得实际任务和核验意见，使用自己的 `math_branch_memory`。本次任务不接收原项目 Main 的普通指导。分支图只含允许引用的 Fact 和依赖。`branch_fact_submit` 不接受全局笔记编号。Refiner 在任务上下文中检查前驱与替代范围。
 
 ## 送审、决定与发布
 
@@ -37,6 +41,8 @@
 [发布协调器](../../packages/hana-math/refinement/publish-coordinator.mjs)以证明版本索引原子落盘为提交点。之后中断，按分支、任务、审核 ID、审核摘要和决定精确匹配已发布版本，只补齐发现回顾、任务、必要的分支记录和精炼索引，不重复建版或回退指针。
 
 ## 交给论文
+
+Editor 维护规划与整稿，Writer 按委托写正文。Referee、Citation 与 Reader 分别只得到当次材料。审稿、引文台账、阅读诊断和编译记录由各自入口写入并绑定版本。主编不能用文件编辑替代独立记录。阶段草稿可以带占位编译，交付时仍有证明占位或未解决的缺口则保持草稿。见[写入权限](../design/paper-studio-2.0-methodology.md#独立记录的写入权限)和[交付检查](../design/paper-studio-2.0-methodology.md#未完成标记的交付检查)。
 
 [论文来源](../../packages/hana-math/paper-studio/paper-source-reader.mjs)仍支持直接挂载项目。按成果建稿时，规范指针只供初选，随后固定项目、版本 ID 和内容哈希，主结论必须在该闭包内。换版只提示，撤销要报告风险。编辑可调整文字；实质改证走提案，另行授权启动源项目精炼，不等于授权合并或替换稿件来源。
 

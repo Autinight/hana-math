@@ -15,13 +15,18 @@ Hana Host 管会话和任务，App 核对调用者并协调研究流程，Python
 3. **角色看得见吗？** [项目 Main 会话](../../packages/hana-math/project-main-session.mjs)设置工具后还要读回 Host 实际选择，排除 [UNSAFE_TOOLS](../../packages/hana-math/prepared-tool-selection.mjs)。同名工具也要检查动作范围，例如限时 Main 可管理子目标，但不能下钻子项目。见[角色矩阵](../../tests/phase3-ownership-and-tool-matrix.test.mjs)。
 4. **调用者有权执行吗？** 可见性和 `sessionPermission.readOnly` 都不授予访问权。[研究绑定](../../packages/hana-math/research-bindings.mjs)核对活动运行、会话、角色归属和工作目录。限时研究由发起会话控制；[持久项目](../../packages/hana-math/project/access.mjs)的 `creator` 管理路径允许其他外部助手跨会话使用，内部角色不能借此绕过绑定。分别查[发起会话测试](../../tests/research-bindings.test.mjs)与[跨会话测试](../../tests/project-assistant-access.test.mjs)。
 
+[工具索引](../prompts/catalog.md)按 App 注册名列出各角色从同一操作中选择的不同声明。[工具文案](../../packages/hana-math/tool-text.mjs)按当前字段路径和枚举取稿。会话材料经 `math_material_read` 或对应的论文文件工具读取。App 注册、Host 选用、服务授权和 Core 校验要分别核实。
+
+长回复先计算整个 JSON 文本的 UTF-8 长度。列表保留整项，单条超页时标出所属字段、片段位置和继续方式。通用读取见 [read-pages.mjs](../../packages/hana-math/read-pages.mjs)，图和记忆还需核对 [Core 分页](../../engine/src/hana_math_engine/read_pages.py)。每次继续都重新读取获准来源。查询错域、同长改写或撤权均不能拼接。写入已经受理时跟随回执查结果，不要重复写入。
+
 ## 状态不一致，以哪份记录为准？
 
 以下路径相对 `sdk.dataDir`。看板、列表和历史回执都不能替代当前记录。
 
 | 要判断的事 | 记录与维护入口 |
 | --- | --- |
-| 谁在主持、谁在调度 | [项目存储](../../packages/hana-math/project/store.mjs)在 `research/projects/<id>/project.json` 保存现任 Main 与 Worker 槽位；[Goal 控制](../../packages/hana-math/main-control-service.mjs)在 `research/main-controls/<id>.json` 保存调度代次、预算与唤醒。 |
+| 项目能用谁、还能用多少点 | [私有池](../../packages/hana-math/private-pool.mjs)以 `research/private-pool/index.json` 为提交点，关联身份、版本、项目授权与预占。[派工记录](../../packages/hana-math/project/private-dispatch.mjs)按原决策查受理状况 |
+| 谁在主持、谁在调度 | [项目存储](../../packages/hana-math/project/store.mjs)在 `research/projects/<id>/project.json` 保存现任 Main 和工作记录；[Goal 控制](../../packages/hana-math/main-control-service.mjs)在 `research/main-controls/<id>.json` 保存调度代次、预算与唤醒。 |
 | 换代或发布是否提交 | 现役代际看[谱系指针](../../packages/hana-math/project-lineage-service.mjs) `research/lineages/<goalLineageId>.json`，不看新项目目录是否存在。证明发布看[版本索引](../../packages/hana-math/proof-artifact-service.mjs) `proof-artifacts/<id>/index.json`，不从精炼任务状态反推。 |
 | Worker 是否结清 | [运行存储](../../packages/hana-math/research/run-store.mjs)维护 `research/runs/<runId>/run.json`。按停止时记录的运行编号[核对结清](../../packages/hana-math/worker-stop-reconciliation.mjs)，不能拿同槽后一次运行替代。进入终态仍要查未决写入、任务结算与资源清理；证据不全保留未知。 |
 

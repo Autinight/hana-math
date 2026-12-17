@@ -8,9 +8,9 @@
 
 [全局档案](../../packages/hana-math/horizons/archive.mjs)位于 App 数据目录的 `horizons/archive.json`，不属于某个项目、会话或 Director。普通外部助手和 Director 共用[六个工具](../../packages/hana-math/horizons/tools.mjs)：`math_horizons` 查档，`math_horizons_write` 编辑，`math_horizons_curate` 审阅提名和整理候选，`math_horizons_sources` 查来源，`math_horizons_dialogue` 联系 Main，`math_horizons_handoff` 交接选题。
 
-[绑定](../../packages/hana-math/horizons/access.mjs)只选助手，不配项目名单；旧名单忽略，无须迁移。`horizons/access.json` 只存助手标识、绑定代次和凭证摘要。工具调用时由宿主的 `storage.agent()` 隐式定位调用者，核对凭证、当前代次和助手资格，不接受自报身份。换任不改历史署名，原助手保留普通权限。已按 Director 身份受理的操作失败后，不换身份重试。
+[绑定](../../packages/hana-math/horizons/access.mjs)与授权项目名单分开。普通助手可以整理档案，不能扩大项目授权。只有通过可信入口确认的当前 Director 可经 `math_staffing` 代为保存指定名单。换绑不转移历史署名或原任务。`horizons/access.json` 只存助手标识、绑定代次和凭证摘要。工具调用时由宿主的 `storage.agent()` 隐式定位调用者，核对凭证、当前代次和助手资格，不接受自报身份。换任不改历史署名，原助手保留普通权限。已按 Director 身份受理的操作失败后，不换身份重试。
 
-项目 Main 只通过 `math_project_main` 定向搜索当前版明确共享的摘要、提名或更正、读本项目精炼回顾和回信。未绑定也能提名；写入失败须报告未确认，不阻塞交卷或结清。审阅可采纳、合并、暂缓或拒绝；合并同时核对提名与灵感版本，保留原文、来源和理由。[回顾](../../packages/hana-math/horizons/reviews.mjs)逐项收录或跳过，启动时只补读已有进度的项目，新项目按需读。
+项目 Main 只通过 `math_team_main`（旧项目用 `math_project_main`） 定向搜索当前版明确共享的摘要、提名或更正、读本项目精炼回顾和回信。未绑定也能提名；写入失败须报告未确认，不阻塞交卷或结清。审阅可采纳、合并、暂缓或拒绝；合并同时核对提名与灵感版本，保留原文、来源和理由。[回顾](../../packages/hana-math/horizons/reviews.mjs)逐项收录或跳过，启动时只补读已有进度的项目，新项目按需读。
 
 ## 从线索核对证据
 
@@ -22,9 +22,9 @@
 
 候选记录问题和动机，可暂放或放弃。只列实际选用的灵感和野望，不沿关联扩展，更不自动成为证明前驱。[交接](../../packages/hana-math/horizons/handoffs.mjs)在原生对话中进行，不经设置页审批，也不限定最初会话。
 
-1. `prepare` 固定开放候选的版本、来源版本与主张状态、建项方式和 Worker 数，返回 `handoffId`，不建项。候选或来源变化须重新准备。
+1. `prepare` 固定开放候选的版本、来源版本与主张状态、建项方式、拟用的人员身份与额度，返回 `handoffId`，不建项。候选或来源变化须重新准备。
 2. `execute` 建项，两路都传 `startGoal: false`。`create` 的参考项目只供阅读；`derive_new_goal` 先复核一份固定证明的有效性，只挂载所选闭包。同题换代不走此入口。
-3. `check` 经[项目服务](../../packages/hana-math/project/access.mjs)核对创建者权限、原始输入和实际回执。派生还要比对回执与 `derivedFrom` 的源项目、证明标识和哈希。错配时保留项目标识，停止交接，不重复派生。就绪后重新核对版本和来源，单独调用 `start` 启动 Goal。
+3. `check` 经[项目服务](../../packages/hana-math/project/access.mjs)核对创建者权限、原始输入和实际回执。派生还要比对回执与 `derivedFrom` 的源项目、证明标识和哈希。错配时保留项目标识，停止交接，不重复派生。项目就绪并完成授权后，`start` 复核来源、原成员身份、项目名单与额度。名字被他人复用时不能据此启动。
 
 跨会话可用 `links` 找回交接。回执不明先 `check`，不自动重建或补启动；仅派生结果未知且无项目标识时可复用原交接键重试。迟到回执只补原版关联，不能授权过期启动。见[丢回执与错配测试](../../tests/horizons-handoffs.test.mjs)。
 

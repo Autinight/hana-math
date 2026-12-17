@@ -1,6 +1,6 @@
 # Hana Math 研究协作与全工具重写 · 施工总清单
 
-**施工中 · 2026-12-17。** 已核对 **151 / 167**。见[验收记录](#验收记录)。 共 167 个勾选项，含 57 个逐工具条目、核对边界和验收任务。原讨论①至㉚可在文末反查。勾选代表已有可复核的结果；设计确认、旧版复现、离线原型通过都不能代勾。本清单本身不启动开发、不授权部署。
+**施工中 · 2026-12-17。** 已核对 **152 / 167**。见[验收记录](#验收记录)。 共 167 个勾选项，含 57 个逐工具条目、核对边界和验收任务。原讨论①至㉚可在文末反查。勾选代表已有可复核的结果；设计确认、旧版复现、离线原型通过都不能代勾。本清单本身不启动开发、不授权部署。
 
 **实施**　[开工](#a-开工基线) · [先修缺陷](#b-优先修复) · [人员与权限](#c-私有研究员和项目授权) · [派工与停止](#d-派工改题额度和停止) · [首条消息](#e-首条消息与数学核验) · [消息与审查](#f-事件投递与定期审查) · [读回与查图](#g-研究工具与完整读回)
 
@@ -84,8 +84,9 @@
 | G14、T43–T48 长回执 | `workflow-tools.mjs`、`read-pages.mjs`、`refiner-orchestration`、`agent-ergonomics-wave2`、`skill-contract` | 先复现提取已提交而全文回执超过 32 KiB。按 `nextRead` 取同版根证明，多字节、反斜线、引号和中尾条件逐字重组，跨身份、改详情、游标重放写入均拒绝，仅一份版本。列表保留整项，动态有效性每页重算。T47 十三个业务键加一个只读游标。两处 Skill 样本从源稿同步。集成 508/508 | 动态有效性时间只随整条记录返回。分页比较结论、证据与正文，忽略本次重新检查的时间 |
 | G11、T58–T59 注册与样例 | [逐项目录](prompts/catalog.md)、[调用样本](prompts/calls.md)、[角色选择](prompts/roster.md#接入位置与互斥选择)、[复查命令](prompts/checks.md#从工作树复查) | 注册器按现行私有池取 T54。预览能力齐全时共 80 个 App 注册名，含 284 个动作。357 组原始参数逐条通过 App 和同版官方参数校验，实值不变。各加未知顶层键均被两层拒绝。T01–T48 的 71 个注册说明共 9,134 字节，旧 48 个共 11,218，预算仍为 11,200。十个角色、十一份 Skill 及路径和英文参数通过 | 仅计各自的注册说明，模型单次可见集更小。T59 真实会话改名、可见性与投递仍取决于 H01–H03 |
 | G14、T01、T58 等列表 | `research-tools.mjs`、`team-tools.mjs`、`main-goal-worker-integration`、`research-tools` | 实测长项目状态、诊断与人员授权按当前调用人续页，列表保留整项，人员变化后不混拼。集成 445/445、52/52。`math_staffing read` 新增可选 `cursor`。官方参数校验与 App 同步验证 357 组有效输入与 357 组多余字段拒绝，80 工具、284 动作、909 参数键 | 宿主处理后文本见 G15 |
-| C10–C11、E07、T58 | `material-read.mjs`、`verification-report.mjs`、`research-integration`、`research-service`、`private-pool`、`main-goal-worker-integration` | 限时规划可读本人建议，总结轮拒绝。长退稿按分支自己的工具续读，实测 524,573 字符、17 页，修复后重提并交卷。相关回归 937/937。新建、复制、模板同步分查，十份换稿前原文及单字段定制共 30 个旧实例、60 个字段分别升级或保留，十张工作规范 W 各一次。合成 TeX 的单符号、行内和独立公式经委托、私人笔记、命题、证明、核验往返、重开及交卷逐字保留 | 验证装配与传输。未经授权请求模型，无法判断真实写作习惯 |
+| C10–C11、E07、T58 | `material-read.mjs`、`verification-report.mjs`、`research-integration`、`research-service`、`private-pool`、`main-goal-worker-integration` | 限时规划可读本人建议，总结轮拒绝。长退稿按分支自己的工具续读，实测 524,573 字符、17 页，修复后重提并交卷。相关回归 937/937。新建、复制、模板同步分查，十份换稿前原文及单字段定制共 30 个旧实例、60 个字段分别升级或保留，十张工作规范 W 各一次。合成 TeX 的单符号、行内和独立公式经委托、私人笔记、命题、证明、核验往返、重开及交卷逐字保留 | 验证装配与传输。未请求真实模型，未验证模型的写作表现 |
 | G14–G15 | `memory-phase1` 的 `Phase 1 end-to-end`、`test_private_limits_and_json_budget_boundary`，1.6.60-beta 默认 L1 单条文本处理 | 用 Node 经 App 读回真实 Python Core 合成笔记，再离线运行同版 Host 的 L1 函数，34 份序列化文本不变。正文 4,000 字节得 4,171，32,597 恰好 32,768，多一字节分 32,768 和 692。40,000 分 32,768 和 8,094。含密集引号的 18,000 分 32,768 和 4,056。中段、末尾条件、搜索续读和逐字重组通过。未分页对照仅剩 26,266 字节，漏掉中段 | 只验证该版处理函数。独立会话的最终请求需 H；保留原写入限额与权限 |
+| J07 | [使用说明](../packages/hana-math/README.md)、[架构索引](README.md#当前实现)、[路线图](roadmap.md)、[文案入口](prompts/inventory.md)、[工具目录](prompts/catalog.md) | 已对照新旧入口、权限、设置、看板、停止和换任。`sync-prompt-library --check`、`check-docs`、`dashboard-follow-tools` 通过。历史模板按字段升级，完整或局部定制保留。配套 SDK 的工作树回归 3,652/3,652 | 未改已安装实例。实际升级与投递仍须有能力的隔离宿主 |
 
 ## A 开工基线
 
@@ -239,7 +240,7 @@
 
 ## T 全工具逐项核对表
 
-**基线是注册器的并集，不是给任何一个角色的白名单。** 在本次工作树中，以模拟 SDK 收集 [App 入口](../packages/hana-math/index.js)所用注册器的定义，不执行工具：研究 33、论文 9、工作流 6、视野 6、上下文 1、设置 1、可选预览 1，共 56 个常规入口，加预览为 57。按各工具的 `action` 枚举和 `paper_dispatch` 的 `actionNames`，共核对 200 组「工具、动作」组合。无 `action` 的工具仍逐一列出；`section`、`status`、`decision` 等选择项另查。下列动作是改造前的盘点，既不要求保留废弃动作，也不授权未定的新动作。Host 内置工具、别名、页面路由和 Core 内部操作不另计数。
+**接手基线按注册器并集统计。** 当前声明、角色可见范围与迁移去向见[工具目录](prompts/catalog.md)。在改动前的工作树中，以模拟 SDK 收集 [App 入口](../packages/hana-math/index.js)所用注册器的定义，不执行工具：研究 33、论文 9、工作流 6、视野 6、上下文 1、设置 1、可选预览 1，共 56 个常规入口，加预览为 57。按各工具的 `action` 枚举和 `paper_dispatch` 的 `actionNames`，共核对 200 组「工具、动作」组合。无 `action` 的工具仍逐一列出；`section`、`status`、`decision` 等选择项另查。下列动作是改造前的盘点，既不要求保留废弃动作，也不授权未定的新动作。Host 内置工具、别名、页面路由和 Core 内部操作不另计数。
 
 **逐动作核对。** 从[工具索引](prompts/catalog.md)进入对应的动作、参数、回执与合成样本，按 G11–G15 审阅行为与文案，核实各角色可见、可执行的范围及原样保留字段的理由。登记旧入口的去向或退役理由，新增工具或动作追加在表末。已明确后置的功能只核对契约和兼容性，不借重写改变权限。
 
@@ -360,7 +361,7 @@ X01–X04 已由 Austin 确认，须按对应实现与验收证据勾选。X05�
 - [ ] **J04** 用配套 Node、SDK、Python 跑定向和全量回归。对照 A03，按文件、用例和首因区分新增失败、旧失败、取消、跳过和超时。测试范围有变化时，按[测试取舍](development.md#重构与测试取舍)指出替代用例或退役理由。新增失败和关键覆盖缺失须修复或明示阻塞。单列压力测试结果、未跑范围及缺少真实环境的未验项，不以局部通过冒充全量。
 - [ ] **J05** 用官方校验器及隔离 Host 验后端、研究看板、论文工作室、研究视野、快照预览、实时预览、设置六个页面的加载与 SDK 握手。另测角色权限、消息投递、预览和停止，不能以页面握手替代。包清单与源码一致性、真实模型、数学核验、引文、TeX 编译各自取证。
 - [x] **J06** 在隔离副本演练迁移和回退：先停新准入、结清在途、保配置快照与原作者、线程、账目和回执。同一运行不换执行器；历史已派未启任务不得自动开工。旧项目沿受支持的路径运行，兼容转换集中在版本或入口边界。新路径验收并确认回退可行后，清除已无调用者和兼容义务的旧分支。不兼容版本拒绝读取新记录，不降级到未授权入口。遇错版、越权、异常重复投递或漏审即停止切换，保全已成功的写入，按依赖逆序回退。
-- [ ] **J07** 更新实际代码入口、角色模板、工具目录、英文说明、Skill 示例、可见权限、设置与看板、错误目录、测试、文档与路线图。用[文案入口清单](prompts/inventory.md#常驻可选与当次文本)反查旧注入点，核对仓库正文与实际投递。检查已装实例的迁移策略，不能用直接修改 Hana 管理文件实现。确认文档与运行结果一致后才改写“已实现”状态。
+- [x] **J07** 更新实际代码入口、角色模板、工具目录、英文说明、Skill 示例、可见权限、设置与看板、错误目录、测试、文档与路线图。用[文案入口清单](prompts/inventory.md#常驻可选与当次文本)反查旧注入点，核对仓库正文与实际投递。检查已装实例的迁移策略，不能用直接修改 Hana 管理文件实现。确认文档与运行结果一致后才改写“已实现”状态。
 - [ ] **J08** 汇总一份交付表：改动及工作树版本、每个任务号的证据、①–㉚状态、每个旧工具去向及新增工具、剩余决定和 Host 阻塞、未验项、风险和回退方法。分别写明已修改、已验证、已打包、已安装、已生效；未经授权停在本地交付。完成并保留证据后按仓库惯例归档施工单，不把新版本流水写回首页。
 
 ## 验证命令
@@ -376,13 +377,13 @@ node --version
 python3.12 --version
 node scripts/check-docs.mjs
 
-# B：现有回归入口。实施时须新增 B11、B15、B21、B31、B32 的对照用例。
+# B 的原文、交卷与论文权限对照。
 node --test tests/research-service.test.mjs tests/worker-handoff-and-events.test.mjs tests/project-references.test.mjs
 node --test tests/paper-studio-*.test.mjs tests/horizons-sources.test.mjs tests/refiner-orchestration.test.mjs tests/subproject-phase3.test.mjs
 (cd engine && PYTHONPATH=src:tests python3.12 -B -m unittest test_research test_main_graph_tools test_fact_prune test_fact_page test_revocation_precedence)
 
 # C–F：权限、派工、事件、在途与恢复。
-node --test tests/worker-*.test.mjs tests/project-multi-worker.test.mjs tests/project-main-session.test.mjs tests/main-control-service.test.mjs tests/project-create-goal.test.mjs tests/main-goal-worker-integration.test.mjs tests/project-concurrent-delivery.test.mjs tests/phase5-wave5c-stability.test.mjs
+node --test tests/private-*.test.mjs tests/main-goal-worker-integration.test.mjs tests/worker-*.test.mjs tests/project-multi-worker.test.mjs tests/project-main-session.test.mjs tests/main-control-service.test.mjs tests/project-create-goal.test.mjs tests/main-goal-worker-integration.test.mjs tests/project-concurrent-delivery.test.mjs tests/phase5-wave5c-stability.test.mjs
 
 # G、T：工具、记忆、图、角色与精炼交界。
 node --test tests/research-tools.test.mjs tests/research-bindings.test.mjs tests/tool-normalizer.test.mjs tests/skill-contract.test.mjs tests/contract-budget-and-hygiene.test.mjs tests/memory-phase1.test.mjs tests/fact-page.test.mjs tests/phase3-ownership-and-tool-matrix.test.mjs tests/refiner-orchestration.test.mjs tests/proof-refinement-e2e-integration.test.mjs

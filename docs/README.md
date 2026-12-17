@@ -1,10 +1,10 @@
 # Hana Math 开发文档
 
-**本轮目标：让研究员自行选择证明路线，让引擎保证每份委托、数学依据和交付结果都有可靠归属。** 按[重构边界](roadmap.md#本轮重构边界)统一设计，分模块验收，联调后整体切换。保留独立核验、事实依赖与撤销、证明版本、结算恢复和历史项目。使用应用见[使用说明](../packages/hana-math/README.md)。
+Hana Math 让研究员自行选择数学路线，由引擎核对人员授权、委托版本、独立核验和实际交付。应用操作见[使用说明](../packages/hana-math/README.md)。查本地实现与宿主实测的区别，先看[路线图](roadmap.md)和[验收记录](checklist.md#验收记录)。
 
 ## 设计和验证计划
 
-收到整轮实施委托后，从这里开始，不需要聊天记录。**[施工清单](checklist.md#给执行者)是唯一进度表；[提示词仓库](prompts/README.md)是模型文案的统一来源。** 先读[仓库规范](../AGENTS.md)和[开发说明](development.md)，按[测试取舍](development.md#重构与测试取舍)审查旧断言。按模块施工，按任务号留证。
+先读[仓库规范](../AGENTS.md)和[开发说明](development.md)。[施工清单](checklist.md#给执行者)按任务号保留证据和空缺。[提示词仓库](prompts/README.md)维护角色、消息、技能、声明与回执。按[测试取舍](development.md#重构与测试取舍)选择回归。
 
 | 次序 | 要交付的行为 | 实施依据与取稿入口 |
 |---|---|---|
@@ -17,13 +17,14 @@
 | 全程　[逐工具 T](checklist.md#t-全工具逐项核对表) | 逐动作核对权限、参数、回执和失败后的状态。T58 登记新增与迁移，T59 核实角色实际收到的接口 | [逐工具文案](prompts/catalog.md) · [取稿规则](prompts/README.md#工具表怎么用) · [错误补救](prompts/recovery.md) |
 | 5　[联调与交付 J](checklist.md#j-联调与交付) | 跑完整合成项目、验隔离与迁移回退、按任务号交证据。区分本地实现、实际送达与生效 | [验收场景](design/worker-validation.md#实施前的验收清单) · [装配复查](prompts/checks.md#从工作树复查) · [验证命令](checklist.md#验证命令) |
 
-**受阻时**只停依赖缺失决定、授权或环境的工作，继续其余已确认项。X01–X04 需要实施和验收，X05–X08 只核对边界；未验项保持未勾。按 J08 一次交付变更、证据、未验范围、待决定事项与回退办法。真实模型、对外操作和部署发布须另获授权。
+[已定规则](checklist.md#x-已定规则与实施边界)区分已接入能力、可选实验和撤回事项。需要真实宿主授予会话与任务权限的结果单列 H。模型调用、安装、部署和发布按当次授权执行。
 
 ## 当前实现
 
 | 要查的路径 | 入口 |
 |---|---|
 | 工具注册、角色权限、写入超时或 Core 通信 | [共享运行时](architecture/runtime.md) · [Python 接口合同](../engine/CONTRACTS.md) |
+| 私有研究员、授权与停接 | [设置界面](../packages/hana-math/ui/assets/researchers.mjs) · [项目授权](../packages/hana-math/project/roster.mjs) · [私有实例](../packages/hana-math/researcher-host.mjs) |
 | 项目启动、恢复、暂停、换 Main 或派生新项目 | [项目与 Goal](architecture/projects.md) |
 | Worker 接题、核验、交卷和 Beat，记忆、子目标与下钻 | [研究运行时](architecture/research.md) |
 | 事实剪枝与撤销、证明版本、精炼审核与发布 | [证明版本与精炼](architecture/proofs.md) · [分支文案](prompts/refinement.md) |
@@ -34,6 +35,5 @@
 
 ## 维护方式
 
-[路线图](roadmap.md)定范围，`design/` 定目标行为，`prompts/` 管文案，`architecture/` 记已生效行为。新增文案遵守[角色契约](design/role-writing-contract.md)和[工具契约](design/tool-writing-contract.md)。样例不授权、不冻结接口；有冲突先核对[原决定](checklist.md#原讨论编号反查)与 X。确认运行结果后再更新现状，保留验收依据。
-
+[路线图](roadmap.md)定范围，`design/` 定目标行为，`prompts/` 管文案，`architecture/` 记当前源码的运行路径。新增文案遵守[角色契约](design/role-writing-contract.md)和[工具契约](design/tool-writing-contract.md)。样例不授权、不冻结接口；有冲突先核对[原决定](checklist.md#原讨论编号反查)与 X。确认运行结果后再更新现状，保留验收依据。
 [历史材料](roadmap.md#查阅历史资料) · [文档检查](development.md#只改文档) · [仓库首页](../README.md)
