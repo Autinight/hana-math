@@ -105,6 +105,29 @@ export function createProjectRoster({ pool, directorAccess, get, projects, store
         guard, recheck, parentProjectId: p.meta.parentProjectId });
     });
   }
+  async function update({ projectId, reason, memberId }) {
+    const p = projects.get(projectId), main = p?.meta.main;
+    const controller = getGoals();
+    if (!main?.privatePool || !controller?.isActive(projectId) || p.meta.startup?.state !== 'accepted') return;
+    const epoch = controller.peekState(projectId)?.generation;
+    const guard = () => p.meta.main === main && !p.rebindingMain && !isProjectSuperseded(p.meta)
+      && controller.isActive(projectId) && controller.peekState(projectId)?.generation === epoch;
+    const render = async () => {
+      if (!guard()) return null;
+      const team = await pool.roster(projectId);
+      if (!guard()) return null;
+      if (reason === 'capacity') return line('limitChange', team);
+      if (reason === 'member') {
+        const name = await pool.transaction(async ({ index }) => index.people[memberId]?.romanName);
+        const row = team.researchers.find(r => r.romanName === name);
+        if (!row || !guard()) return null;
+        return line('update', { ...row, availability: row.status, brief: row.description });
+      }
+      return line('changes') + '\n' + teamText(team);
+    };
+    const text = await render();
+    if (text && guard()) controller.rosterChanged(projectId, { text, confirm: async () => text === await render() });
+  }
   async function kickoff(p, info) {
     const { projectId, referenceProjects, researchMode = 'default' } = p.meta;
     const { problem } = await store.readJson(location(p, 'input.json'));
@@ -117,5 +140,5 @@ export function createProjectRoster({ pool, directorAccess, get, projects, store
       referenceText(referenceProjects),
       info && reviewText(projectId, researchMode, info, { combined: true })].filter(Boolean).join('\n\n');
   }
-  return { privateProjectList, privateProjectSettings, staffing, kickoff, publicProject, status };
+  return { privateProjectList, privateProjectSettings, staffing, kickoff, publicProject, status, update };
 }

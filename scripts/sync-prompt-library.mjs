@@ -70,6 +70,11 @@ select('main', {
   limits: 'Worker limits per run.', default: 'Mode default.', focused: 'Mode focused.',
   control: 'Control review due', audit: 'Strategic review due',
   changes: 'The authorized roster has changed', limitChange: 'The point limit changed',
+  changedMode: 'The research mode changed.', resumed: 'Scheduling has resumed.',
+  recovered: 'Research has resumed after an interruption.', handedOver: 'You are now responsible',
+  unprocessed: 'Processing remains unconfirmed', outstanding: 'Work in progress or awaiting settlement',
+  noReview: 'No review is currently due', partialHandoff: 'The saved handoff could not be delivered',
+  storedHandoff: 'The complete summary is available in', missingHandoff: 'The complete summary remains on record.',
   update: 'Roster update.', suspended: '{{romanName}} is unavailable',
 });
 select('research', {

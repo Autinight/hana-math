@@ -1044,7 +1044,7 @@ test('D14 E01 E02 first Worker send binds 557 characters to an exact instance, a
   assert.match(h.privateSdk.resources.get(worker.agentId + '/AGENTS.md').content, /Check every equality case/);
   assert.equal(h.privateSdk.configs.get(worker.agentId).agent.latinName, 'Iris');
   assert.doesNotMatch(JSON.stringify(terminal), /机密|opaque-provider|person-|saved-worker|hmr-|worker-1/);
-  await t.waitFor(async () => (await h.status()).remaining === 2, { timeout: 5000 });
+  await t.waitFor(async () => assert.ok((await h.status()).remaining === 2), { timeout: 5000 });
 });
 
 for (const change of ['same-length', 'identity', 'receipt', 'tool-selection', 'ambiguous', 'revoked']) {
@@ -1106,7 +1106,7 @@ test('C03 C04 D14 a Roman name equal to a Host id cannot redirect the Worker or 
   assert.equal(memories.entries[0].author, 'Iris');
   assert.doesNotMatch(JSON.stringify(memories), /person-|hmr-/);
   assert.equal((await h.raw({ action: 'stop', runId: root.metadata.researchRunId }, 'math_research')).isError, true);
-  await t.waitFor(async () => (await h.status()).remaining === 2);
+  await t.waitFor(async () => assert.ok((await h.status()).remaining === 2));
 });
 
 test('D31–33 D42–43 A → B → A uses one run and three bound assignments. Delayed handoff and stops cannot land on a replacement', options, async t => {
@@ -1127,7 +1127,7 @@ test('D31–33 D42–43 A → B → A uses one run and three bound assignments. 
       const { session, current } = await deadline(Promise.race([arrivals[i].promise, job.then(r => { throw Error(JSON.stringify(r)); })]), 'assignment ' + i);
       sessions.push(session);
       assert.equal(current.task, expected);
-      await t.waitFor(async () => (await h.status()).researchers[0].version === i + 1, { timeout: 2000 });
+      await t.waitFor(async () => assert.ok((await h.status()).researchers[0].version === i + 1), { timeout: 2000 });
       const { researchers, remaining } = await h.status();
       assert.equal(remaining, 1);
       const row = researchers[0];
@@ -1156,7 +1156,7 @@ test('D31–33 D42–43 A → B → A uses one run and three bound assignments. 
     assert.equal(log.handoff.assignmentVersion, 3);
     assert.equal(h.calls.tasks.filter(t => t.scope === 'session' && t.metadata?.researchRunId).length, 1);
     assert.equal(h.calls.abort.length, 0);
-    await t.waitFor(async () => (await h.status()).remaining === 2);
+    await t.waitFor(async () => assert.ok((await h.status()).remaining === 2));
   } finally { gates.forEach(g => g.resolve()); }
 });
 
@@ -1470,7 +1470,7 @@ for (const route of ['known', 'keyword', 'definition']) {
       const root = await h.dispatch();
       if (error) throw error;
       assert.equal(root.status, 'completed');
-      await t.waitFor(async () => (await h.status()).remaining === 2, { timeout: 3000 });
+      await t.waitFor(async () => assert.ok((await h.status()).remaining === 2), { timeout: 3000 });
     }
     assert.ok(parent && verified && parent !== verified);
     const reviews = h.calls.send.filter(s => h.hosts.get(s.sessionId).agentId === 'saved-verifier');
@@ -1485,3 +1485,125 @@ for (const route of ['known', 'keyword', 'definition']) {
     assert.ok(!workerReads.includes('fact_graph_map'));
   });
 }
+
+test('F01 F02 F04 F09 real Core Fact and long handoff are independent of a staged root receipt', options, async t => {
+  const statement = 'For every real number $x$,\n\n$$x^2 \\ge 0.$$\n\n## Equality case\nEquality holds precisely at $x=0$.';
+  const proof = 'Multiplying two real numbers of the same sign gives a nonnegative product. The product is zero exactly when a factor is zero.';
+  const summary = '  Equality case:\n\n    $x=0$.\n' + '条件与例外 🧮 \\forall x\\in\\mathbb{R}\n'.repeat(940) + '\n  末句   ';
+  const hold = deferred(), reviewed = deferred();
+  let id, error;
+  const h = await privateIntegration(t, { workerTurn: async (session, tool) => {
+    try {
+      if (session.turn === 1) {
+        const result = good(await tool('fact_submit', { statement, proof, predecessors: [], glossary_introduces: {} }, session.context));
+        assert.equal(result.pending, true);
+        return;
+      }
+      const text = h.calls.send.filter(s => s.sessionId === session.sessionId).at(-1).text;
+      id = text.match(/Fact ([a-f0-9]{16}) is registered/)[1];
+      reviewed.resolve();
+      await hold.promise;
+      good(await tool('math_worker_handoff', { status: 'completed', summary, fact_ids: [id] }, session.context));
+    } catch (e) { error = e; reviewed.resolve(); throw e; }
+  } });
+  const main = () => h.calls.send.filter(s => s.sessionId === h.main.sessionId);
+  assert.equal(main().length, 1);
+  const kickoff = main()[0].text;
+  for (const token of ['Research the equality case.', 'Iris', 'Mode default.', 'Control review due', 'Strategic review due']) {
+    assert.equal(kickoff.split(token).length, 2, token);
+  }
+  const goal = good(await h.strict({ action: 'status' }, 'math_team_goal'));
+  assert.ok(goal.due.control.notified && goal.due.audit.notified);
+  assert.doesNotMatch(JSON.stringify(goal), /worker-1|provider|saved-main|callToken|sessionId|privatePool|person-|sessionPath|waiting/);
+  for (const patch of [{ generation: null }, { goalId: null }, { force: true }, { controlAt: goal.due.control.at - 1 }]) {
+    const invalid = await h.strict({ action: 'acknowledge', goalId: goal.goalId, generation: goal.generation,
+      controlAt: goal.due.control.at, ...patch }, 'math_team_goal');
+    assert.equal(invalid.isError, true, JSON.stringify(patch));
+  }
+  good(await h.strict({ action: 'acknowledge', goalId: goal.goalId, generation: goal.generation,
+    controlAt: goal.due.control.at, auditAt: goal.due.audit.at }, 'math_team_goal'));
+  await h.command('spawn', { task: 'Prove the square bound.' });
+  const job = h.dispatch();
+  try {
+    await deadline(reviewed.promise, 'F02 candidate review');
+    if (error) throw error;
+    await t.waitFor(() => assert.ok(main().length > 1), { timeout: 3000 });
+    assert.equal(main()[1].text, 'Verified Fact ' + id + '\n' + statement);
+    assert.equal((await h.status()).remaining, 1);
+    const canonical = good(await h.raw({ fact_id: id }, 'fact_get'));
+    assert.ok(canonical.markdown.includes(statement));
+  } finally { hold.resolve(); }
+  const root = await job;
+  if (error) throw error;
+  assert.equal(root.status, 'completed');
+  assert.ok(root.result.handoffRecorded && !root.result.summary);
+  await t.waitFor(() => assert.ok(main().length > 2), { timeout: 3000 });
+  assert.equal(main().length, 3);
+  assert.ok(main()[2].text === `Iris · Assignment 1 · completed\nVerified Fact IDs ${id}\nAvailable capacity 2 / 2\n\n${summary}`);
+  assert.ok(!main().some(s => Object.hasOwn(s, 'deliverAs')));
+  const run = JSON.parse(await fs.readFile(path.join(h.dataDir, 'research/runs', root.metadata.researchRunId, 'run.json')));
+  assert.ok(run.handoff.summary === summary);
+  const dir = path.join(h.dataDir, 'research/main-events', h.pid);
+  const readReceipts = async () => Promise.all((await fs.readdir(dir)).filter(file => file.endsWith('.json'))
+    .map(async file => JSON.parse(await fs.readFile(path.join(dir, file)))));
+  await t.waitFor(async () => assert.ok((await readReceipts()).filter(r => r.attempts[0]?.state === 'accepted').length === 2));
+  assert.equal((await h.status()).remaining, 2);
+  let cursor, joined = '', pages = 0;
+  do {
+    const result = await h.strict({ action: 'status', cursor: cursor ?? null });
+    const page = good(result);
+    assert.ok(Buffer.byteLength(result.content[0].text) <= 32768);
+    if (page.fragment?.group === 'outstanding') {
+      assert.equal(page.fragment.field, 'report');
+      joined += page.fragment.text;
+    }
+    cursor = page.nextCursor;
+    assert.ok(++pages < 10);
+  } while (cursor);
+  assert.ok(pages > 1 && joined.endsWith(summary) && !joined.includes('Available capacity'));
+  const receipts = await readReceipts();
+  assert.ok(receipts.every(r => !r.source.summary && !r.source.statement));
+  assert.ok(receipts.every(r => r.attempts.length === 1 && r.attempts[0].sessionId === h.main.sessionId && !r.processed));
+});
+
+test('C03 C08 F01 only public roster changes reach Main, mode changes preserve actual due points', options, async t => {
+  const h = await privateIntegration(t);
+  const main = () => h.calls.send.filter(s => s.sessionId === h.main.sessionId);
+  const goal = () => h.strict({ action: 'status' }, 'math_team_goal').then(good);
+  const before = await goal();
+  const decision = (await h.status()).researchers[0].decision;
+  let profile = h.profiles.Iris;
+  const change = async changes => {
+    profile = await h.pool.saveProfile({ profileId: profile.profileId, expectedRevision: profile.revision, changes }, h.operator);
+    return h.status();
+  };
+  const unchanged = await change({ displayName: '保密显示名' });
+  assert.equal(unchanged.researchers[0].romanName, 'Iris');
+  await change({ instructions: 'Verify sign choices.' });
+  const current = await change({ cost: 2 });
+  assert.equal(current.researchers[0].cost, 2);
+  await t.waitFor(() => assert.equal(main().length, 2));
+  const update = main()[1].text;
+  assert.match(update, /^Roster update\. Iris .*Cost 2/);
+  assert.ok(update.includes('controlAt=' + before.due.control.at) && update.includes('auditAt=' + before.due.audit.at));
+  assert.doesNotMatch(update, /保密|Verify sign|person-|provider|worker-1/);
+  await change({ romanName: 'Joy' });
+  await t.waitFor(() => assert.equal(main().length, 3));
+  assert.match(main()[2].text, /authorized roster has changed/);
+  assert.match(main()[2].text, /Joy —/);
+  assert.doesNotMatch(main()[2].text, /Iris/);
+  assert.equal((await h.strict({ action: 'spawn', researcher: 'Iris', decision, task: 'Old command' })).isError, true);
+  const modified = await h.project.privateProjectSettings('authorize', { expectedRevision: (await h.status()).revision,
+    researchers: ['Joy'], projectId: h.pid, capacity: 4 }, () => {});
+  assert.equal(modified.remaining, 4);
+  await t.waitFor(() => assert.equal(main().length, 4));
+  assert.match(main()[3].text, /point limit changed. Available capacity 4 \/ 4/);
+  assert.doesNotMatch(main()[3].text, /Joy/);
+  const result = good(await h.tool('math_project', { action: 'set_research_mode', projectId: h.pid, researchMode: 'focused' }));
+  assert.equal(result.researchMode, 'focused');
+  await t.waitFor(() => assert.equal(main().length, 5));
+  assert.match(main()[4].text, /The research mode changed/);
+  assert.match(main()[4].text, /Mode focused/);
+  assert.doesNotMatch(main()[4].text, /dispatch idle|wait\(|continue_work|worker-1|Roster update/);
+  assert.deepEqual((await goal()).due, before.due);
+});

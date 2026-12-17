@@ -1,6 +1,7 @@
 // Project main Goal controller, wired through ProjectService and math_goal.
 // Authority callbacks receive the original Host ctx. Timer/event callbacks never
 // manufacture an actor, callToken or session context. No LoopManager/worker task.
+import { createMainDelivery, reviewFor } from './main-delivery.mjs';
 import { randomUUID, createHash } from 'node:crypto';
 import { createContextStore } from './context-service.mjs';
 import { readResearchSessionInfo } from './research-session-info.mjs';
@@ -111,7 +112,7 @@ function validateRecord(m, projectId) {
  */
 export async function createMainControlService(sdk, { authorize, getMainBinding, verifyCompletion, stopWorkers, recoveryReadiness,
   captureWorkerStopScope, observeWorkerStopScope, nextMonitorActivation, onDashboardTerminal, onStateChange, onComplete, getSubprojectSummary, getSubgoalSummary, getStartupKickoff, onStartupKickoffAccepted, acceptMainRebind, deferHistoricalWork = false,
-  getResearchMode, inspectMainHandoff, checkRetiredMain, eventTiming = {},
+  getResearchMode, verifyRecipient, checkOutstanding, inspectMainHandoff, checkRetiredMain, eventTiming = {},
   store = createContextStore(sdk.dataDir), clock = { now: () => Date.now(), setTimeout, clearTimeout } } = {}) {
   const urgentDebounceMs = Number.isInteger(eventTiming.urgentDebounceMs) && eventTiming.urgentDebounceMs >= 0 ? eventTiming.urgentDebounceMs : MAIN_EVENT_URGENT_DEBOUNCE_MS;
   const factDebounceMs = Number.isInteger(eventTiming.factDebounceMs) && eventTiming.factDebounceMs >= 0 ? eventTiming.factDebounceMs : MAIN_EVENT_FACT_DEBOUNCE_MS;
@@ -336,6 +337,10 @@ export async function createMainControlService(sdk, { authorize, getMainBinding,
     const actor = await bounded(Promise.resolve().then(() => authorize(ctx, { projectId: args.projectId, action })));
     check(allowed.includes(actor), 'MAIN_CONTROL_FORBIDDEN'); return actor;
   }
+  const delivery = createMainDelivery({ sdk, store, now, active, save, bounded, track, block, check,
+    checkBinding, verifyRecipient, collectDue, arm, budgetExhausted, currentMode, recoveryReadiness,
+    workerStopSettled, onStartupKickoffAccepted, refreshDashboardTerminal, checkOutstanding });
+
   function clearEventTimer(p) {
     if (!p?.eventTimer) return;
     clock.clearTimeout(p.eventTimer);
@@ -366,9 +371,15 @@ export async function createMainControlService(sdk, { authorize, getMainBinding,
   }
   function notifyResearchModeChanged(projectId) {
     const p = eventTarget(projectId);
+    if (p?.meta.main.privatePool) return delivery.signal(p, 'changedMode');
     return p ? enqueueEvent(p, { seq: ++p.eventSeq, kind: MODE_CHANGED }) : false;
   }
   function notifyEvent(projectId, event) {
+    const owner = goals.get(projectId);
+    if (owner?.meta.main.privatePool) {
+      if (disposed || damaged.has(projectId) || !event || typeof event !== 'object') return false;
+      try { return delivery.notify(owner, event); } catch { return false; }
+    }
     const p = eventTarget(projectId);
     if (!p || !event || typeof event !== 'object' || !['worker_handoff', 'worker_exited', 'fact_accepted'].includes(event.kind)) return false;
     const workerId = typeof event.workerId === 'string' && event.workerId.trim() ? event.workerId.trim() : 'worker-1';
@@ -516,6 +527,7 @@ export async function createMainControlService(sdk, { authorize, getMainBinding,
       && info.agentId === p.meta.main.agentId && info.cwd === p.meta.main.cwd && info.kind === p.meta.main.kind, 'MAIN_CONTROL_BINDING_MISMATCH');
   }
   function kick(p) {
+    if (p.meta.main.privatePool) return delivery.kick(p);
     if (!active(p) || p.sendJob || p.meta.send?.state === 'unknown' || !wanted(p)) return;
     const generation = p.meta.generation;
     const job = Promise.resolve().then(async () => {
@@ -742,6 +754,7 @@ export async function createMainControlService(sdk, { authorize, getMainBinding,
       track(p, block(p, failure('MAIN_CONTROL_MAIN_INTERRUPTED'))); return;
     }
     if (!active(p)) return;
+    if (p.meta.main.privatePool && data.type === 'agent_start') { p.endConsumed = false; return; }
     if (data.type === 'agent_start') {
       const activity = ++p.activity; p.endConsumed = false;
       p.events = track(p, p.events.then(async () => {
@@ -775,6 +788,11 @@ export async function createMainControlService(sdk, { authorize, getMainBinding,
       return;
     }
     p.consecutiveModelErrors = 0;
+    if (p.meta.main.privatePool) {
+      p.endConsumed = true;
+      if (collectDue(p)) track(p, save(p).then(() => arm(p)).then(() => kick(p)).catch(error => block(p, error)));
+      return;
+    }
     if (p.endConsumed) {
       if (p.meta.waiting && p.pendingEvents.length > 0 && !budgetExhausted(p)) scheduleEventWake(p, 0);
       return;
@@ -848,8 +866,11 @@ export async function createMainControlService(sdk, { authorize, getMainBinding,
       ...(Object.hasOwn(options, 'maxAutomaticContinues') ? { continuationBudget: { limit: options.maxAutomaticContinues, reserved: 0 } } : {}) });
     goals.set(projectId, p); collectDue(p);
     // Project setup delivers the initial review notice inside its single combined kickoff message.
-    if (p.meta.due.control) p.meta.due.control.notified = true;
-    if (p.meta.due.audit) p.meta.due.audit.notified = true;
+    if (main.privatePool) p.setupPending = true;
+    else {
+      if (p.meta.due.control) p.meta.due.control.notified = true;
+      if (p.meta.due.audit) p.meta.due.audit.notified = true;
+    }
     p.firstSend = false;
     const generation = p.meta.generation;
     try {
@@ -861,6 +882,26 @@ export async function createMainControlService(sdk, { authorize, getMainBinding,
       await block(p, error);
       throw error;
     }
+  }
+  async function startupAccepted(projectId, info) {
+    const p = get(projectId);
+    if (!p.meta.main.privatePool || !p.setupPending) return;
+    check(active(p, info.generation) && p.meta.goalId === info.goalId, 'MAIN_CONTROL_STALE');
+    for (const k of ['control', 'audit']) {
+      const point = p.meta.due[k];
+      if (point?.generation === info.generation && point.at === info[k + 'At']) point.notified = true;
+    }
+    p.setupPending = false;
+    await save(p);
+    kick(p);
+  }
+  async function outstanding(projectId) {
+    const p = goals.get(projectId);
+    return p?.meta.main.privatePool ? delivery.outstanding(p) : [];
+  }
+  function rosterChanged(projectId, change) {
+    const p = eventTarget(projectId);
+    return !!p?.meta.main.privatePool && delivery.signal(p, change);
   }
   async function failSetup(projectId, cause) {
     const p = goals.get(projectId);
@@ -1003,10 +1044,16 @@ export async function createMainControlService(sdk, { authorize, getMainBinding,
       check(workerStopSettled(p), 'MAIN_CONTROL_WORKER_STOP_UNCONFIRMED');
       p.historical = false;
     }
+    check(!!main.privatePool === !!previous.privatePool, 'MAIN_CONTROL_BINDING_MISMATCH');
+    if (main.privatePool) {
+      p.setupPending = false;
+      p.wake = selfResume ? null : handoff ? 'handedOver' : historical ? 'recovered' : 'resumed';
+      p.pendingEvents.length = 0;
+    }
     if (handoff) {
       p.startupPrefix = selfResume ? null : handoff;
       p.meta.handoffWake = { generation: generation + 1, sendId: null, state: selfResume ? 'not-required' : 'not-sent' };
-      p.meta.due.control ??= { at: now(), generation: generation + 1, notified: false };
+      if (!main.privatePool) p.meta.due.control ??= { at: now(), generation: generation + 1, notified: false };
     }
     p.meta.main = main;
     delete p.meta.sessionError;
@@ -1022,13 +1069,13 @@ export async function createMainControlService(sdk, { authorize, getMainBinding,
     p.meta.waiting = false;
     p.meta.waitReason = null;
     p.meta.continueRequested = false;
-    const preserveBudget = retired || handoff && p.meta.continuationBudget?.reserved > 0;
+    const preserveBudget = main.privatePool || retired || handoff && p.meta.continuationBudget?.reserved > 0;
     if (!selfResume && !preserveBudget && (Object.hasOwn(args, 'maxAutomaticContinues') || (!handoff && !historical && Object.hasOwn(p.meta, 'continuationBudget')))) {
       p.meta.continuationBudget = { limit: args.maxAutomaticContinues ?? p.meta.continuationBudget.limit, reserved: 0 };
     }
     const n = now();
-    if (!p.meta.due.control) p.meta.due.control = { at: n, generation: p.meta.generation, notified: false };
-    if (!p.meta.due.audit && (p.meta.lastAuditAt === null || n - p.meta.lastAuditAt >= MAIN_CONTROL_AUDIT_MS)) p.meta.due.audit = { at: n, generation: p.meta.generation, notified: false };
+    if (!main.privatePool && !p.meta.due.control) p.meta.due.control = { at: n, generation: p.meta.generation, notified: false };
+    if (!main.privatePool && !p.meta.due.audit && (p.meta.lastAuditAt === null || n - p.meta.lastAuditAt >= MAIN_CONTROL_AUDIT_MS)) p.meta.due.audit = { at: n, generation: p.meta.generation, notified: false };
     collectDue(p); for (const point of Object.values(p.meta.due)) if (point) { point.generation = p.meta.generation; point.notified = false; }
     if (selfResume) {
       // Bound main receives the resumed Goal identity and due points directly in the tool reply.
@@ -1047,7 +1094,7 @@ export async function createMainControlService(sdk, { authorize, getMainBinding,
       if (selfResume) {
         const points = { control: out.due.control?.at ?? null, audit: out.due.audit?.at ?? null };
         out.researchMode = currentMode(out.projectId);
-        out.researchModeGuidance = `${REASSESS} ${instructions(out.researchMode, points, 'continue')}`;
+        out.researchModeGuidance = main.privatePool ? reviewFor(p.meta, out.researchMode) : `${REASSESS} ${instructions(out.researchMode, points, 'continue')}`;
         p.pendingEvents = p.pendingEvents.filter(item => item.kind !== MODE_CHANGED);
       }
       return out;
@@ -1087,6 +1134,7 @@ export async function createMainControlService(sdk, { authorize, getMainBinding,
     fields(args, ['projectId', 'goalId', 'generation'], ['projectId', 'goalId', 'generation']);
     await auth('wait', args, ctx, ['main']);
     const p = get(args.projectId);
+    check(!p.meta.main.privatePool, 'MAIN_CONTROL_INVALID_ACTION');
     while (refreshCurrentDue(p, args)) await save(p);
     if (p.meta.due.control || p.meta.due.audit) {
       throw Object.assign(failure('MAIN_CONTROL_DUE_UNACKNOWLEDGED'), {
@@ -1110,6 +1158,7 @@ export async function createMainControlService(sdk, { authorize, getMainBinding,
     fields(args, ['projectId', 'goalId', 'generation'], ['projectId', 'goalId', 'generation']);
     await auth('continue_work', args, ctx, ['main']);
     const p = get(args.projectId);
+    check(!p.meta.main.privatePool, 'MAIN_CONTROL_INVALID_ACTION');
     exactGoal(p, args);
     check(active(p), 'MAIN_CONTROL_INACTIVE');
     check(!budgetExhausted(p), 'MAIN_CONTROL_CONTINUATION_BUDGET_EXHAUSTED');
@@ -1137,7 +1186,8 @@ export async function createMainControlService(sdk, { authorize, getMainBinding,
       p.dashboardTerminalNotified = false;
     }
     delete p.meta.restartIntent; restartCandidates.delete(p); p.restartGuard = null; p.recoveryReview = false;
-    p.ready = false; p.meta.generation++; p.meta.state = state; p.meta.waiting = true; p.meta.continueRequested = false;
+    p.ready = false; p.meta.generation++; p.meta.state = state; p.meta.waiting = !p.meta.main.privatePool; p.meta.continueRequested = false;
+    if (p.meta.main.privatePool) { p.pendingEvents.length = 0; p.wake = null; }
     const generation = p.meta.generation;
     // Reserve before any await; pause must preserve this stop's identity/status.
     if (stoppingWorkers) {
@@ -1300,7 +1350,9 @@ export async function createMainControlService(sdk, { authorize, getMainBinding,
         completedAt,
       })).catch(() => {});
     }
-    return deactivate(p, 'completed', ctx);
+    const resultView = await deactivate(p, 'completed', ctx);
+    if (p.meta.main.privatePool) await delivery.completed(p, p.meta.completion);
+    return resultView;
   }
   async function status(args, ctx) { fields(args, ['projectId']); await auth('status', args, ctx, ['creator', 'main']);
     if (deferHistoricalWork) await prepareProject(args.projectId);
@@ -1413,7 +1465,7 @@ export async function createMainControlService(sdk, { authorize, getMainBinding,
           check(workerStopSettled(p), 'MAIN_CONTROL_WORKER_STOP_UNCONFIRMED');
           if (!current()) continue;
           check(!p.arming && (!p.alarm || p.alarm.meta.cleanup.removed && !p.alarm.creating), 'MAIN_CONTROL_CLEANUP_UNCONFIRMED');
-          if (budgetExhausted(p)) {
+          if (!p.meta.main.privatePool && budgetExhausted(p)) {
             enterBudgetWait(p); p.meta.error = 'MAIN_CONTROL_CONTINUATION_BUDGET_EXHAUSTED'; await save(p); continue;
           }
           check(typeof recoveryReadiness === 'function', 'MAIN_CONTROL_RECOVERY_UNAVAILABLE');
@@ -1425,7 +1477,8 @@ export async function createMainControlService(sdk, { authorize, getMainBinding,
           p.meta.generation++; const epoch = p.meta.generation;
           p.meta.state = 'active'; p.meta.error = null; p.meta.waiting = false; p.meta.waitReason = null; p.meta.continueRequested = false;
           collectDue(p);
-          if (!p.meta.due.control) p.meta.due.control = { at: now(), generation: epoch, notified: false };
+          if (p.meta.main.privatePool) p.wake = 'recovered';
+          else if (!p.meta.due.control) p.meta.due.control = { at: now(), generation: epoch, notified: false };
           for (const point of Object.values(p.meta.due)) if (point) { point.generation = epoch; point.notified = false; }
           p.restartGuard = epoch; p.recoveryReview = true; p.endConsumed = true; p.firstSend = true;
           try {
@@ -1578,6 +1631,6 @@ export async function createMainControlService(sdk, { authorize, getMainBinding,
   }
   // Project can also signal an external worker-stop settlement edge. This only
   // re-observes the existing in-process completion stamp; it cannot mint one.
-  return { ...api, startFromSetup, failSetup, prepareProject, prepareMainHandoff, resumeByParent, admit, assertAdmission, activateRestarts, diagnostic, monitorLifecycle, refreshDashboardTerminal, dashboardCompletionSeal, isActive, peekState, cascadePause, cascadeStop, extendBudget, notifyEvent, notifyResearchModeChanged, clearWorkerEvents, dispose,
+  return { ...api, startFromSetup, startupAccepted, outstanding, rosterChanged, failSetup, prepareProject, prepareMainHandoff, resumeByParent, admit, assertAdmission, activateRestarts, diagnostic, monitorLifecycle, refreshDashboardTerminal, dashboardCompletionSeal, isActive, peekState, cascadePause, cascadeStop, extendBudget, notifyEvent, notifyResearchModeChanged, clearWorkerEvents, dispose,
     async invoke(action, args, ctx) { check(Object.hasOwn(api, action), 'MAIN_CONTROL_INVALID_ACTION'); return api[action](args, ctx); } };
 }

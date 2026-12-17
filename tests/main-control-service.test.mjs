@@ -21,7 +21,8 @@ async function fixture(t, behavior = {}, seed = {}) {
   const main = Object.freeze({ callToken: 'opaque-main-token', sessionPath: BINDING.sessionPath });
   let listener = null, handler = null, nextSchedule = schedules.size, service;
   const call = (name, input) => { calls.push({ name, input: input === undefined ? undefined : structuredClone(input) }); };
-  const store = { async mkdir(name) { assert.equal(name, BASE); }, async list(name) { assert.equal(name, BASE); return [...files.keys()].filter(k => k.startsWith(BASE + '/')).map(k => k.slice(BASE.length + 1)); },
+  const store = { async mkdir(name) { assert.ok([BASE, 'research/main-events/' + PROJECT].includes(name)); },
+    async list(name) { assert.ok([BASE, 'research/main-events/' + PROJECT].includes(name)); return [...files.keys()].filter(k => k.startsWith(name + '/')).map(k => k.slice(name.length + 1)); },
     async readJson(name) { assert.ok(files.has(name)); const record = JSON.parse(files.get(name)); behavior.read?.(record, name); return record; },
     async write(name, packet, replace) { assert.equal(replace, true); const record = JSON.parse(packet); if (behavior.write) await behavior.write(record, name); files.set(name, packet); writes.push(structuredClone(record)); } };
   const row = { ...BINDING, path: BINDING.sessionPath, ownerPluginId: APP, visibility: 'public', namespace: 'home', lifecycle: 'active' };
@@ -82,6 +83,11 @@ async function fixture(t, behavior = {}, seed = {}) {
   const f = { service, sdk, store, files, schedules, calls, callbacks, writes, clock, creator, main,
     gate() { const gate = deferred(); releases.push(() => gate.resolve()); return gate; },
     status: () => service.status({ projectId: PROJECT }, creator),
+    handoff(event) {
+      files.set(`research/runs/${event.runId}/run.json`, JSON.stringify({ projectId: PROJECT,
+        runId: event.runId, handoff: { assignmentVersion: event.assignmentVersion, summary: event.summary } }));
+      return service.notifyEvent(PROJECT, event);
+    },
     args: s => ({ projectId: PROJECT, goalId: s.goalId, generation: s.generation }),
     count: name => calls.filter(c => c.name === name).length,
     emit(data, source = BINDING.sessionPath) { return listener?.(data, source); },
@@ -1973,4 +1979,280 @@ test('inactive goals ignore signals; self-resume and recovery with a replacement
   await g.service.stop({ projectId: PROJECT }, g.creator);
   assert.equal(g.service.notifyResearchModeChanged(PROJECT), false);
   g.clock.tick(45000); await flush(); assert.equal(g.count('send'), 1);
+});
+
+// Keep this regression independent of the legacy wait transition. A reply is
+// neither a new input nor proof that the two due points have been reviewed.
+const modern = { binding: { privatePool: true } };
+const syntheticFact = (i, patch = {}) => ({
+  kind: 'fact_accepted', projectId: PROJECT, runId: 'run-00000000-0000-4000-a000-000000000001',
+  factId: '1234abcd' + i.toString(16).padStart(8, '0'), statement: `For all $x$, $x+${i}=${i}+x$.\n  Equality includes $0$.`, ...patch,
+});
+test('F05 F13 private Main normal end, new Fact, crash and restart preserve due without self-wakes', async t => {
+  const f = await fixture(t, modern);
+  const init = await f.start({ restartAuthorization: { resume: 'preserve-budget' }, maxAutomaticContinues: 3 });
+  assert.ok(init.due.control.notified && init.due.audit.notified);
+  f.end();
+  await flush();
+  assert.equal(f.count('send'), 1, 'ending a reply must not spend an automatic continuation');
+  assert.equal((await f.status()).state, 'active');
+  assert.deepEqual((await f.status()).due, init.due);
+  assert.equal(f.service.notifyEvent(PROJECT, syntheticFact(1)), true);
+  await until(() => f.count('send') === 2);
+  const next = await f.settled();
+  assert.deepEqual(next.due, init.due);
+  assert.equal(next.continuationBudget.reserved, 1);
+  assert.match(f.calls.filter(c => c.name === 'send').at(-1).input.text, /Verified Fact 1234abcd00000001/);
+  const seed = { files: new Map(f.files), schedules: new Map(f.schedules), now: f.clock.now() };
+  await f.service.dispose();
+  const g = await fixture(t, modern, seed);
+  await g.service.activateRestarts();
+  const recovered = await g.settled();
+  assert.equal(recovered.generation, init.generation + 2);
+  assert.equal(recovered.continuationBudget.reserved, 1);
+  for (const kind of ['control', 'audit']) {
+    assert.equal(recovered.due[kind].at, init.due[kind].at);
+    assert.equal(recovered.due[kind].generation, recovered.generation);
+  }
+  assert.match(g.calls.find(c => c.name === 'send').input.text, /1234abcd00000001/);
+  assert.doesNotMatch(g.calls.find(c => c.name === 'send').input.text, /Verified Fact|Equality includes/);
+  g.end(); await flush();
+  assert.equal(g.count('send'), 1);
+  await assert.rejects(g.service.acknowledge({ ...g.args(init), controlAt: init.due.control.at }, g.main), { code: 'MAIN_CONTROL_STALE' });
+  await g.ack();
+  assert.deepEqual((await g.status()).due, { control: null, audit: null });
+});
+
+const sent = f => f.calls.filter(c => c.name === 'send').map(c => c.input);
+for (const state of ['idle', 'busy', 'closing']) test('F02 F06 F07 private reports resist coalescing in ' + state + ' Main', async t => {
+  const f = await fixture(t, modern);
+  await f.start();
+  await f.ack();
+  if (state !== 'idle') f.emit({ type: 'agent_start' });
+  if (state === 'closing') f.emit({ type: 'turn_end', aborted: false });
+  const expected = [];
+  for (let i = 1; i <= 25; i++) {
+    const e = syntheticFact(i);
+    if (i === 8) e.statement += '帧'.repeat(65000) + ' last';
+    expected.push({ sessionId: BINDING.sessionId, text: 'Verified Fact ' + e.factId + '\n' + e.statement });
+    assert.equal(f.service.notifyEvent(PROJECT, e), true);
+    if (i === 9) f.service.notifyEvent(PROJECT, syntheticFact(1));
+  }
+  assert.equal(f.service.notifyEvent(PROJECT, syntheticFact(26, { refinementBranchId: 'branch-a' })), false);
+  assert.equal(f.service.notifyEvent(PROJECT, syntheticFact(27, { factId: '1234abcd' })), false);
+  await until(() => f.count('send') === 26);
+  await f.settled();
+  assert.deepEqual(sent(f).slice(1), expected);
+  assert.equal((await f.service.outstanding(PROJECT)).length, 25);
+  const count = f.count('send');
+  if (state !== 'idle') f.end();
+  await flush();
+  assert.equal(f.count('send'), count);
+});
+
+test('F08 F10 A receipt cannot retire B, distinguish rejection, unknown and agent failure', async t => {
+  const entered = deferred(), gate = deferred();
+  const f = await fixture(t, { ...modern, send: async (_, n) => {
+    if (n === 2) { entered.resolve(); await gate.promise; }
+    if (n === 4) return { accepted: true, sessionId: 'different', sessionPath: BINDING.sessionPath };
+    return { accepted: n !== 3, sessionId: BINDING.sessionId, sessionPath: BINDING.sessionPath };
+  } });
+  await f.start(); await f.ack();
+  f.service.notifyEvent(PROJECT, syntheticFact(1));
+  await entered.promise;
+  try {
+    for (const n of [2, 3, 4, 1]) f.service.notifyEvent(PROJECT, syntheticFact(n));
+    await flush();
+    assert.equal(f.count('send'), 2);
+    const rows = await f.service.outstanding(PROJECT);
+    assert.equal(rows.length, 4);
+    assert.equal(rows.find(r => r.factId === syntheticFact(1).factId).delivery, 'sending');
+    assert.equal(rows.find(r => r.factId === syntheticFact(2).factId).delivery, 'pending');
+  } finally { gate.resolve(); }
+  await until(() => f.count('send') >= 5);
+  await f.settled();
+  f.emit({ type: 'agent_end', messages: [{ role: 'assistant', stopReason: 'error' }] });
+  await flush();
+  const rows = await f.service.outstanding(PROJECT);
+  assert.deepEqual(rows.sort((a, b) => a.factId.localeCompare(b.factId)).map(r => r.delivery),
+    ['accepted', 'rejected', 'unknown', 'accepted']);
+  for (const [i, row] of sent(f).slice(1).entries()) {
+    assert.equal(row.text, 'Verified Fact ' + syntheticFact(i + 1).factId + '\n' + syntheticFact(i + 1).statement);
+  }
+});
+
+test('F11 F12 F13 event exhaustion, separate anchored points, private wait denied, stop cannot revive', async t => {
+  const noon = Date.UTC(2026, 0, 10, 12);
+  const f = await fixture(t, modern, { now: noon });
+  const first = await f.start({ maxAutomaticContinues: 1 });
+  for (const action of ['wait', 'continue_work']) await assert.rejects(f.service[action](f.args(first), f.main),
+    { code: 'MAIN_CONTROL_INVALID_ACTION' });
+  await f.ack(); f.end(); await flush();
+  f.clock.jump(noon + 17 * 60000);
+  f.service.notifyEvent(PROJECT, syntheticFact(1));
+  await until(() => f.count('send') === 2);
+  let status = await f.settled();
+  assert.equal(status.nextControlAt, noon + BEAT);
+  assert.equal(status.nextAuditAt, noon + AUDIT);
+  assert.equal(status.continuationBudget.reserved, 1);
+  f.service.notifyEvent(PROJECT, syntheticFact(2));
+  await flush();
+  assert.equal(f.count('send'), 2);
+  assert.equal((await f.service.outstanding(PROJECT)).length, 2);
+  for (const [i, dt] of [BEAT, AUDIT].entries()) {
+    f.clock.jump(noon + dt);
+    await f.fire(status.alarm.id);
+    await until(() => f.count('send') >= i + 3);
+    status = await f.settled();
+    assert.equal(status.due.control.at, noon + dt);
+    assert.equal(status.due.audit?.at ?? null, dt === AUDIT ? noon + dt : null);
+    assert.equal(status.continuationBudget.reserved, 1);
+    const text = sent(f).at(-1).text;
+    assert.ok(text.includes('controlAt=' + (noon + dt)));
+    assert.equal(text.includes('auditAt=' + (noon + dt)), dt === AUDIT);
+    assert.match(text, /1234abcd00000002/);
+    assert.doesNotMatch(text, /dispatch idle|wait\(|workerId|Verification turn/);
+    f.end();
+    await flush();
+    assert.equal(f.count('send'), i + 3);
+  }
+  const args = f.args(status);
+  await assert.rejects(f.service.acknowledge({ ...args, controlAt: noon + BEAT }, f.main), { code: 'MAIN_CONTROL_ACK_MISMATCH' });
+  await assert.rejects(f.service.acknowledge({ ...args, goalId: 'another', controlAt: noon + AUDIT }, f.main), { code: 'MAIN_CONTROL_STALE' });
+  await f.service.acknowledge({ ...args, controlAt: noon + AUDIT }, f.main);
+  const next = await f.status();
+  assert.equal(next.due.control, null); assert.equal(next.due.audit.at, noon + AUDIT);
+  await f.service.stop({ projectId: PROJECT }, f.creator);
+  f.service.notifyEvent(PROJECT, syntheticFact(3));
+  await flush(); assert.equal(f.count('send'), 4);
+  assert.equal((await f.status()).state, 'stopped');
+});
+
+function syntheticHandoff(runId, patch = {}) {
+  return { runId, projectId: PROJECT, kind: 'worker_handoff', subgoalId: 'sg-step', romanName: 'Iris', assignmentVersion: 7,
+    status: 'completed', factIds: ['faced00d00000001', 'faced00d00000002'], summary: 'Exact result', remaining: 3, capacity: 4,
+    ...patch };
+}
+
+test('F02 F04 three handoff states keep whitespace, full ids and historical byte boundaries without a second alert', async t => {
+  const f = await fixture(t, modern); await f.start(); await f.ack();
+  let run = 0;
+  const expected = [];
+  for (const status of ['completed', 'blocked', 'needs_split']) {
+    for (const size of [139, 140, 141, 240, 241, 4095, 4096, 4097]) {
+      const suffix = '\n   $A\\to B$\n  final.  ';
+      const summary = '   \n'.padEnd(size - suffix.length, 'x') + suffix;
+      const event = syntheticHandoff('run-' + ++run, { summary, status });
+      f.service.notifyEvent(PROJECT, event);
+      f.service.notifyEvent(PROJECT, { ...event, kind: 'worker_exited', state: 'finished' });
+      expected.push(`Iris · Assignment 7 · ${status}\nSubgoal sg-step\nVerified Fact IDs faced00d00000001, faced00d00000002\nAvailable capacity 3 / 4\n\n${summary}`);
+    }
+  }
+  assert.equal(f.service.notifyEvent(PROJECT, syntheticHandoff('blank', { summary: '  \n  ' })), false);
+  f.service.notifyEvent(PROJECT, syntheticHandoff('failed', { kind: 'worker_exited', state: 'failed', summary: undefined }));
+  expected.push('Iris · Assignment 7 · failed\nThis run ended without a handoff.\nAvailable capacity 3 / 4');
+  f.service.notifyEvent(PROJECT, syntheticFact(99, { statement: null, preview: 'Do not invent this.' }));
+  expected.push('Verified Fact 1234abcd00000063\nThe registered statement could not be attached. Read this Fact by ID before relying on it.');
+  f.handoff(syntheticHandoff('too-long', { summary: '界'.repeat(180000) + 'end' }));
+  await until(() => f.count('send') === expected.length + 2);
+  await f.settled();
+  assert.deepEqual(sent(f).slice(1, -1).map(s => s.text), expected);
+  assert.match(sent(f).at(-1).text, /could not be delivered in full.*math_team_main status/);
+  const retained = (await f.service.outstanding(PROJECT)).find(r => r.report?.endsWith('end'));
+  assert.ok(retained.report.includes('界'.repeat(180000)));
+  assert.equal(retained.complete, false);
+});
+
+test('F09 only delivered complete root text to the same parent, run and known attempt can suppress a terminal alert', async t => {
+  const { resultBody } = await import('../packages/hana-math/main-events.mjs');
+  const f = await fixture(t, modern); await f.start(); await f.ack();
+  const rows = new Map();
+  f.sdk.tasks.get = async id => rows.get(id).task;
+  f.sdk.tasks.getDelivery = async id => rows.get(id).delivery;
+  const mutations = [
+    ({ delivery }) => { delivery.state = 'published'; delivery.delivered = false; },
+    ({ delivery }) => { delivery.delivered = false; },
+    ({ delivery }) => { delete delivery.attemptId; },
+    ({ delivery }) => { delivery.attemptId = 'other'; },
+    ({ task }) => { task.parentSessionPath += 'x'; },
+    ({ task }) => { task.parentSessionId += 'x'; },
+    ({ task }) => { task.taskId += 'x'; },
+    ({ task }) => { task.metadata.researchRunId += 'x'; },
+    ({ task }) => { task.result.message = 'receipt only'; },
+    ({ task }) => { task.delivery = 'next-turn'; },
+    ({ event }) => { delete event.deliveryAttempt; },
+    () => {},
+  ];
+  for (const [i, mutate] of mutations.entries()) {
+    const taskId = 'task-' + i;
+    const event = syntheticHandoff('root-' + i, { taskId, deliveryAttempt: 'known-attempt', summary: 'Summary ' + i });
+    const task = { taskId, scope: 'session', pluginId: APP, parentSessionId: BINDING.sessionId,
+      parentSessionPath: BINDING.sessionPath, delivery: 'next-step', status: 'completed',
+      metadata: { researchRunId: event.runId }, result: { message: resultBody(event) } };
+    const delivery = { delivered: true, state: 'delivered', attemptId: event.deliveryAttempt };
+    mutate({ task, event, delivery });
+    rows.set(taskId, { task, delivery });
+    f.handoff(event);
+    if (i + 1 === mutations.length) f.service.notifyEvent(PROJECT, syntheticFact(13,
+      { runId: event.runId, taskId, deliveryAttempt: 'known-attempt' }));
+  }
+  await until(() => f.count('send') === mutations.length + 1);
+  await f.settled();
+  const evidence = await f.service.outstanding(PROJECT);
+  assert.equal(evidence.filter(r => r.delivery === 'delivered').length, 1);
+  assert.ok(evidence.find(r => r.delivery === 'delivered').report.endsWith('Summary 11'));
+  assert.equal(evidence.filter(r => r.delivery === 'accepted').length, mutations.length);
+  assert.match(sent(f).at(-1).text, /^Verified Fact/);
+});
+
+test('F10 crash while a result is being sent never guesses delivery or consumes pending obligations', async t => {
+  const gate = deferred(), began = deferred();
+  const f = await fixture(t, { ...modern, send: async (_, n) => {
+    if (n === 2) { began.resolve(); await gate.promise; }
+    return { accepted: true, sessionId: BINDING.sessionId, sessionPath: BINDING.sessionPath };
+  } });
+  const start = await f.start();
+  f.service.notifyEvent(PROJECT, syntheticFact(17));
+  await began.promise;
+  const seed = { files: new Map(f.files), schedules: new Map(f.schedules), now: f.clock.now() };
+  gate.resolve(); await f.settled();
+  const g = await fixture(t, modern, seed);
+  assert.equal((await g.status()).state, 'blocked');
+  assert.equal((await g.status()).due.control.at, start.due.control.at);
+  assert.equal(g.count('send'), 0);
+  const unresolved = await g.service.outstanding(PROJECT);
+  assert.deepEqual(unresolved.map(r => r.delivery), ['unknown']);
+  assert.deepEqual((await f.service.outstanding(PROJECT)).map(r => r.delivery), ['accepted']);
+  await g.service.activateRestarts();
+  await flush();
+  assert.equal(g.count('send'), 0);
+});
+
+test('F08 F10 pause during send, old evidence remains separate and the next activation does not restore budget', async t => {
+  const gate = deferred(), began = deferred();
+  const f = await fixture(t, { ...modern, send: async (_, n) => {
+    if (n === 2) { began.resolve(); await gate.promise; }
+    return { accepted: true, sessionId: BINDING.sessionId, sessionPath: BINDING.sessionPath };
+  } });
+  const start = await f.start({ maxAutomaticContinues: 1 });
+  await f.ack();
+  f.service.notifyEvent(PROJECT, syntheticFact(23));
+  await began.promise;
+  const paused = f.service.pause({ projectId: PROJECT }, f.creator);
+  await flush();
+  gate.resolve(); await paused;
+  await until(async () => !(await f.status()).sendInFlight);
+  assert.equal((await f.status()).state, 'paused');
+  f.service.notifyEvent(PROJECT, syntheticFact(24));
+  await flush();
+  assert.equal(f.count('send'), 2);
+  await f.service.resume({ projectId: PROJECT }, f.creator);
+  const resumed = await f.settled();
+  assert.equal(resumed.continuationBudget.reserved, 1);
+  assert.equal(resumed.nextControlAt, start.nextControlAt);
+  assert.deepEqual(resumed.due, { control: null, audit: null });
+  const message = sent(f).at(-1).text;
+  assert.match(message, /Scheduling has resumed/);
+  assert.ok(message.includes(syntheticFact(23).factId) && message.includes(syntheticFact(24).factId));
+  assert.doesNotMatch(message, /Verified Fact|Control review due/);
 });

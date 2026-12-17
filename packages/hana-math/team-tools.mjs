@@ -25,6 +25,7 @@ export function teamTools(main, goal, subgoal, explore) {
     math_team_main: tool(lines.teamMain, {
       ...omit(main, ['workerId', 'model', 'thinkingLevel']),
       action: { type: 'string', enum: teamActions },
+      cursor: { type: 'string', minLength: 1, maxLength: 1024, description: 'Continue the same status or result observation.' },
       researcher: described(text, 'researcher'), decision: described({ type: 'string', pattern: '^d[a-f0-9]{20}$' }, 'decision'),
       task: described(text, 'giveTask'), guidance: described(text, 'advice'),
       all: described(bool, 'chooseAll'), reassign: described(bool, 'newTarget'),
@@ -48,7 +49,15 @@ export function teamTools(main, goal, subgoal, explore) {
 }
 
 export function teamInput(input, def) {
-  return validateAgainstRawSchema(input, def.parameters, { errorCode: 'RESEARCH_TOOL_INVALID_INPUT' });
+  const clean = validateAgainstRawSchema(input, def.parameters, { errorCode: 'RESEARCH_TOOL_INVALID_INPUT' });
+  if (def.parameters.properties.action.enum === goalActions) {
+    const allowed = { status: [], resume: [], pause: [], stop: ['force'],
+      acknowledge: ['goalId', 'generation', 'controlAt', 'auditAt'], complete: ['goalId', 'generation', 'factIds', 'narrative'] };
+    const keys = new Set(['action', 'projectId', ...allowed[clean.action]]);
+    if (Object.keys(clean).some(key => !keys.has(key))) throw Object.assign(new Error('Fields do not match this Goal action.'),
+      { code: 'RESEARCH_TOOL_INVALID_INPUT' });
+  }
+  return clean;
 }
 
 export function teamError(code, action) {

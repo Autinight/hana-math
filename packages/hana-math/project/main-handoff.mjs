@@ -360,6 +360,7 @@ export function createProjectMainHandoff({
           check(sent?.accepted === true && sent.ok !== false && !sent.error && sent.sessionPath === main.sessionPath
             && (!Object.hasOwn(sent, 'sessionId') || sent.sessionId === main.sessionId)
             && (!Object.hasOwn(sent, 'sessionRef') || sent.sessionRef?.sessionId === main.sessionId && sent.sessionRef.sessionPath === main.sessionPath), 'PROJECT_RESUME_SETUP_DELIVERY_UNKNOWN');
+          if (goalInfo && binding.privatePool) await goals.startupAccepted(id, goalInfo);
         } catch (error) {
           if (goalInfo) await goals.failSetup(id, error).catch(() => {});
           throw error;

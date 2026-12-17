@@ -1,3 +1,4 @@
+import { createPrivateResults } from './project/private-results.mjs';
 import { createPrivateDispatch } from './project/private-dispatch.mjs';
 import { createPrivatePool } from './private-pool.mjs';
 import { createProjectRoster } from './project/roster.mjs';
@@ -200,7 +201,7 @@ export async function createProjectService(sdk, { pool = createPrivatePool(sdk),
   const EXPLORER_READ_TOOL_SET = new Set(EXPLORE_APP_READ_TOOLS);
   let closing = false, disposed = false, disposal, disposeComplete = false, disposeScopeObservation = false;
   let goalActions = 0;
-  let offWorkerEvents, offPoolSettlement;
+  let offWorkerEvents, offPoolSettlement, offRoster;
   // Only a confirmed create receipt in this process can own cancellation.
   // Restoring project metadata never restores a setup abort permit.
   const setupAbortOwners = new Map();
@@ -428,7 +429,13 @@ export async function createProjectService(sdk, { pool = createPrivatePool(sdk),
     captureWorkerStopScope, observeWorkerStopScope, deliverWorkerStop, stop: legacyStop, stopWorkersInternal,
     workerModels, isAnyWorkerBusy,
   } = workerSlots;
-  const dispatch = createPrivateDispatch({ mainSessions: sdk.sessions, pool, store, slots: workerSlots, roster, contexts, research, boundMain,
+  const results = createPrivateResults({ sdk, pool, store, research, get, getGoals: () => goals, live, bounded });
+  const dispatch = createPrivateDispatch({
+    onSettled: receipt => {
+      const p = projects.get(receipt.projectId);
+      if (p && !closing) track(p, results.terminal(receipt)).catch(() => { p.resultRecoveryNeeded = true; });
+    },
+    mainSessions: sdk.sessions, pool, store, slots: workerSlots, roster, contexts, research, boundMain,
     getGoals: () => goals, get, live, ready, track, save, bounded, authorize, queueCore, coreGate, isClosing: () => closing });
 
   async function stop(args, ctx) {
@@ -470,6 +477,9 @@ export async function createProjectService(sdk, { pool = createPrivatePool(sdk),
     const result = await workerStatus(projectId, ctx);
     const p = get(result.projectId);
     if (p.meta.schemaVersion !== 2) return result;
+    if (p.resultRecoveryNeeded) {
+      p.resultRecoveryNeeded = await results.recover(p.meta.projectId) > 0;
+    }
     return dispatch.status(p, ctx);
   }
   async function setup(p) {
@@ -526,6 +536,7 @@ export async function createProjectService(sdk, { pool = createPrivatePool(sdk),
           check(sent?.accepted === true && sent.ok !== false && !sent.error && sent.sessionPath === binding.sessionPath
             && (!sent.sessionId || sent.sessionId === binding.sessionId)
             && (!sent.sessionRef || sent.sessionRef.sessionId === binding.sessionId && sent.sessionRef.sessionPath === binding.sessionPath), 'PROJECT_STARTUP_UNCONFIRMED');
+          if (binding.privatePool) await goals.startupAccepted(p.meta.projectId, goalInfo);
           p.meta.startup = { state: 'accepted' }; await save(p);
         } catch (error) {
           if (goalInfo) await goals.failSetup(p.meta.projectId, error).catch(() => {});
@@ -1261,7 +1272,7 @@ export async function createProjectService(sdk, { pool = createPrivatePool(sdk),
     return disposal;
   }
   async function disposeInternal() {
-    dashboard.unsubscribeDashboardEvents(); offWorkerEvents?.(); offPoolSettlement?.();
+    dashboard.unsubscribeDashboardEvents(); offWorkerEvents?.(); offPoolSettlement?.(); offRoster?.();
     setupAbortOwners.clear();
     await refinementOrchestration?.disposeCoverageJobs();
     try {
@@ -1430,7 +1441,16 @@ export async function createProjectService(sdk, { pool = createPrivatePool(sdk),
     manageProofArtifact,
   } = succession;
   goals = await createMainControlService(sdk, {
-    deferHistoricalWork, nextMonitorActivation, recoveryReadiness, onDashboardTerminal: id => publisher?.notify(id),
+    verifyRecipient: results.verifyRecipient, checkOutstanding: results.checkOutstanding,
+    deferHistoricalWork, nextMonitorActivation,
+    recoveryReadiness: async input => {
+      const readiness = await recoveryReadiness(input);
+      if (readiness?.ready && input.main?.privatePool) {
+        await dispatch.reconcile(input.projectId);
+        if (await results.recover(input.projectId)) get(input.projectId).resultRecoveryNeeded = true;
+      }
+      return readiness;
+    }, onDashboardTerminal: id => publisher?.notify(id),
     captureWorkerStopScope, observeWorkerStopScope,
     getResearchMode: projectId => get(projectId).meta.researchMode ?? 'default',
     onStateChange: async ({ projectId, state, force }) => {
@@ -1552,6 +1572,10 @@ export async function createProjectService(sdk, { pool = createPrivatePool(sdk),
         || workers.some(worker => worker.statusError || ['pending', 'unknown'].includes(worker.start.state) || worker.lastRun && (!worker.status || jobUnsettled(worker.status)))) };
     },
   });
+  offRoster = pool?.subscribe?.(event => {
+    const p = projects.get(event.projectId);
+    if (p && !closing) track(p, roster.update(event)).catch(() => {});
+  });
   if (pool && typeof research.subscribeProjectWorkerSettlement === 'function') {
     offPoolSettlement = research.subscribeProjectWorkerSettlement(projectId => {
       const p = projects.get(projectId);
@@ -1565,6 +1589,11 @@ export async function createProjectService(sdk, { pool = createPrivatePool(sdk),
       return;
     }
     const proj = projects.get(event.projectId);
+    if (proj?.meta.schemaVersion === 2) {
+      // Terminal reports wait for the committed point release in dispatch.
+      if (event.kind === 'fact_accepted') goals.notifyEvent(event.projectId, event);
+      return;
+    }
     const workerRec = proj ? workersOf(proj.meta).find(w => w.workerId === event.workerId) : null;
     const workerLabel = event.workerLabel || (typeof workerRec?.label === 'string' && workerRec.label ? workerRec.label : null);
     goals.notifyEvent?.(event.projectId, workerLabel ? { ...event, workerLabel } : event);
@@ -1590,6 +1619,18 @@ export async function createProjectService(sdk, { pool = createPrivatePool(sdk),
       return await runGoalAction(invoke);
     } finally { p.goalMutationCount--; }
   }
+  // Agent views exclude session paths, saved tool and model selections and
+  // internal worker stop targets. Dashboard code receives the full record.
+  function goalReply(result) {
+    if (!result?.main?.privatePool) return result;
+    const keys = ['projectId', 'managed', 'state', 'goalId', 'generation', 'nextControlAt', 'nextAuditAt',
+      'lastAuditAt', 'due', 'ack', 'completion', 'completionSemantics', 'error', 'continuationBudget',
+      'workerCleanupKnown', 'goalCleanupPending', 'sendInFlight', 'persistenceFailed', 'researchMode', 'researchModeGuidance'];
+    const view = Object.fromEntries(keys.filter(k => Object.hasOwn(result, k)).map(k => [k, result[k]]));
+    if (result.workerStop) view.workerStop = { state: result.workerStop.state, cleanupPending: result.workerStop.cleanupPending };
+    if (result.send) view.lastSend = { state: result.send.state, generation: result.send.generation, at: result.send.at };
+    return view;
+  }
   async function goal(action, args, ctx) {
     const result = action === 'resume' && args?.newMain === true
       ? await runGoalAction(() => { const { newMain: _, ...resume } = args; return resumeWithNewMain(resume, ctx); })
@@ -1605,7 +1646,7 @@ export async function createProjectService(sdk, { pool = createPrivatePool(sdk),
     if (action === 'stop' && args?.projectId) {
       await explorerService?.stopProject(args.projectId).catch(() => {});
     }
-    return result;
+    return goalReply(result);
   }
   async function checkMainMode(ctx, team, projectId) {
     const p = await boundMain(ctx, { readOnly: true });
@@ -1629,7 +1670,7 @@ export async function createProjectService(sdk, { pool = createPrivatePool(sdk),
     } else if (action === 'complete' && result?.state === 'completed') {
       dashboard.syncMainGoalCompleteDashboard(p, result);
     }
-    return result;
+    return goalReply(result);
   }
 
 

@@ -824,7 +824,7 @@ function validate(name, input, projects = false) {
     const handoffHint = 'Invalid math_worker_handoff input: provide {status:"completed"|"blocked"|"needs_split", summary:"...", fact_ids?:["<16-hex>"]}. status="completed" requires non-empty fact_ids of verified facts.';
     fields(input, ['status', 'summary', 'fact_ids'], ['status', 'summary'], handoffHint);
     check(typeof input.status === 'string' && HANDOFF_STATUSES.includes(input.status), 'RESEARCH_TOOL_INVALID_INPUT', handoffHint);
-    string(input.summary, SMALL, true, handoffHint);
+    string(input.summary, TEXT, true, handoffHint);
     if (input.fact_ids === null || input.fact_ids === undefined) {
       delete input.fact_ids;
     } else {
@@ -957,7 +957,7 @@ const schemas = {
     limit: { ...int(1, 100), type: ['integer', 'null'], description: 'Number of notes requested. For read use 1–100, default 20. For search use 1–50, default 10.' }, offset: { ...int(0, Number.MAX_SAFE_INTEGER), type: ['integer', 'null'] } }, ['action']),
   math_worker_handoff: obj({
     status: { type: 'string', enum: HANDOFF_STATUSES, description: 'completed (subgoal proved with verified fact_ids), blocked (dead end / obstruction), or needs_split (subgoal oversized).' },
-    summary: { ...str(SMALL, true), description: '1-3 sentence concise handoff note for Main.' },
+    summary: { ...str(TEXT, true), description: 'Give the mathematical result and its scope, or describe what prevented completion. Preserve the conditions that matter to the next researcher.' },
     fact_ids: { ...nil({ type: 'array', maxItems: 32, items: fidSchema }), description: 'Verified 16-hex fact_ids proving the subgoal (required non-empty for status="completed"; optional for blocked/needs_split).' },
   }, ['status', 'summary']),
   math_verification_report: obj({ verification_report: obj({ summary: str(), critical_errors: list(reportIssue), gaps: list(reportIssue) }), verdict: { type: 'string', enum: ['correct', 'wrong'] }, repair_hints: str() }),
@@ -1608,6 +1608,16 @@ export async function registerMathResearch(sdk, researchService, projects, { pap
         }
         check(typeof projects.checkMainMode === 'function', 'PROJECT_MAIN_DENIED');
         await projects.checkMainMode(context, true, input.projectId);
+        if (name === 'math_team_main' && input.action === 'status') {
+          fields(input, ['action', 'projectId', 'cursor'], ['action']);
+          const pid = input.projectId ?? projects.boundProjectId(context);
+          check(pid, 'PROJECT_MAIN_DENIED');
+          const value = await projects.status(pid, context);
+          return reply(await readPages([name, context.sessionPath, pid], { ...input, projectId: pid }, () => value, async () => {
+            await projects.checkMainMode(context, true, pid);
+            check(!disposed, 'RESEARCH_TOOLS_DISPOSED');
+          }));
+        }
         if (name === 'math_team_main' && ['spawn', 'stop', 'steer'].includes(input.action)) {
           validatedAction = input.action;
           const response = teamReceipt(await projects.teamCommand(input, context));

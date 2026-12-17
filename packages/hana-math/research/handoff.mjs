@@ -28,7 +28,7 @@ function receipt(meta, handoff) {
 export async function recordHandoff({ r, entry, args, store, persist, live }) {
   fields(args, ['status', 'summary', 'fact_ids'], ['status', 'summary']);
   check(['completed', 'blocked', 'needs_split'].includes(args.status), 'INVALID_INPUT');
-  text(args.summary, 4096);
+  text(args.summary, 256 * 1024);
   check(args.fact_ids == null || Array.isArray(args.fact_ids), 'INVALID_INPUT');
   const factIds = [...(args.fact_ids ?? [])];
   check(factIds.length <= 32 && new Set(factIds).size === factIds.length && factIds.every(id => matchesId(FID, id)), 'INVALID_INPUT');

@@ -654,7 +654,8 @@ test('registered math_goal_main enforces bound-main identity and drives the actu
   const readOnly = ['fact_closure', 'fact_diff', 'fact_frontier', 'fact_get', 'fact_graph_map', 'fact_prune_preview', 'fact_pruned_search',
     'fact_search', 'gm_get', 'gm_recent', 'gm_search', 'graph_neighbors', 'math_reference_read', 'math_subgoal_read', 'math_worker_context', 'search_arxiv_theorems'];
   assert.deepEqual([...tools].filter(([, tool]) => Object.hasOwn(tool, 'sessionPermission')).map(([name]) => name).sort(),
-    [...readOnly, 'math_goal_main'].sort());
+    [...readOnly, 'math_goal_main', 'math_team_goal'].sort());
+  assert.deepEqual(tools.get('math_team_goal').sessionPermission.sideEffect, mainTool.sessionPermission.sideEffect);
   for (const name of readOnly) assert.deepEqual(tools.get(name).sessionPermission, { readOnly: true }, name);
   const permission = mainTool.sessionPermission;
   assert.deepEqual(structuredClone(permission), JSON.parse(JSON.stringify(permission)));

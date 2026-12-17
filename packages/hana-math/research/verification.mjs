@@ -1,3 +1,4 @@
+import { factSections } from '../fact-sections.mjs';
 import { createHash, randomUUID } from 'node:crypto';
 import { formatVerifierSessionTitle } from '../session-naming.mjs';
 import { submissionProjection } from '../submission-diagnostics.mjs';
@@ -190,7 +191,7 @@ export function createResearchVerification({
     r.unsettledMutation = true; r.candidateOwner = owner;
     r.meta.candidateSettlement = owner.marker = { schemaVersion: 1, submissionId, stage: 'submitting', round: r.meta.round };
     await persist(r); assertCandidate(owner);
-    let outcome, retireExchange, retireLookup;
+    let outcome, retireExchange, retireLookup, statement;
     for (let attempt = 0; ; attempt++) {
       try {
         outcome = await coreCall(r, payload.binding, 'fact_submit', payload.arguments, { candidateDigest: payload.prepared.candidateDigest, predecessorDigests: payload.prepared.predecessorDigests, verifierSessionId: verdict.sessionId, report: actualReport }, {
@@ -234,6 +235,10 @@ export function createResearchVerification({
       await persist(r); assertCandidate(owner);
       const stored = await readCanonical(owner, payload.binding, outcome.fact_id, (retire) => { retireLookup = retire; });
       check(stored.fact_id === outcome.fact_id && typeof stored.markdown === 'string', 'FACT_PERSISTENCE_UNCONFIRMED');
+      if (r.meta.privateAssignment && !r.meta.refinementScope) {
+        try { statement = factSections(stored.markdown, outcome.fact_id).statement; }
+        catch { /* No reliable statement available. Preserve the confirmed ID. */ }
+      }
       if ((retireLookup || retireExchange) && !canonicalLookupMatches(stored, outcome.fact_id)) retireExchange = retireLookup = null;
       assertCandidate(owner);
     } else { check(outcome.verdict === 'wrong' && actualReport.verdict === 'wrong', 'VERIFICATION_REJECTED_WITH_ERROR'); }
@@ -258,7 +263,7 @@ export function createResearchVerification({
     }, actualReport.verification_report, sub.assignmentVersion);
     if (outcome.accepted && r.meta.mode === 'project-worker' && sub.factId) {
       notifyWorkerEvent({
-        kind: 'fact_accepted',
+        kind: 'fact_accepted', ...(statement && { statement }),
         projectId: r.meta.projectId,
         workerId: r.meta.workerId ?? 'worker-1',
         ...(r.meta.workerLabel ? { workerLabel: r.meta.workerLabel } : {}),

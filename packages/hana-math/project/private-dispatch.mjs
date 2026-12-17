@@ -66,7 +66,7 @@ function allChoice(scope, index, grant) {
   return observation('all', scope, grant.revision, goalsOnly(index, scope.projectId).map(l => [brief(l), l.stopStep ?? 0]));
 }
 
-export function createPrivateDispatch({ mainSessions, pool, store, slots, roster, contexts, research, boundMain,
+export function createPrivateDispatch({ onSettled, mainSessions, pool, store, slots, roster, contexts, research, boundMain,
   getGoals, get, live, ready, track, save, bounded, authorize, queueCore, coreGate, isClosing }) {
   // A process exit invalidates these live launch capabilities. A replay looks
   // up the durable request and run before considering another command.
@@ -119,8 +119,10 @@ export function createPrivateDispatch({ mainSessions, pool, store, slots, roster
     const result = { state, ...points(index, lease), ...(evidence && { outcome: evidence.state }) };
     // Persist the original receipt first. Reconciliation can safely finish an
     // interrupted release. While the lease exists, it always wins over a file.
-    await saveRequest({ ...request, result, settledAt: Date.now(), version: lease.version });
+    const receipt = { ...request, result, settledAt: Date.now(), version: lease.version };
+    await saveRequest(receipt);
     await commit();
+    if (state === 'settled' && lease.kind === 'goal') onSettled?.(receipt);
     return result;
   }
   async function reconcile(projectId) {
@@ -175,6 +177,11 @@ export function createPrivateDispatch({ mainSessions, pool, store, slots, roster
               ...(active.stopping && { stop: worker?.status?.stopRequested || current?.state === 'stopped' ? 'delivered' : 'requested' }) }) };
         }) };
     });
+    if (actor === 'main' && getGoals().outstanding) {
+      const outstanding = await getGoals().outstanding(idOf(p));
+      if (outstanding.length) result.outstanding = outstanding;
+      if (p.resultRecoveryNeeded) result.unconfirmedResults = 'The run ended. Handoff status is unconfirmed.';
+    }
     check(p.meta.main === binding && fingerprint(scope(p)) === fingerprint(before), 'POOL_DECISION_STALE');
     await authorize(p, ctx, actor === 'main', undefined, { readOnly: true });
     return result;

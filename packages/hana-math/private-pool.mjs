@@ -11,6 +11,7 @@ import template from './researcher-template.generated.mjs';
 export const POOL_ROOT = 'research/private-pool';
 const INDEX = POOL_ROOT + '/index.json';
 const queues = new Map();
+const observers = new Map();
 const empty = () => ({ schemaVersion: 1, people: {}, grants: {}, reservations: {}, suspended: false });
 const plain = value => value !== null && typeof value === 'object' && !Array.isArray(value) && Object.getPrototypeOf(value) === Object.prototype;
 const positive = n => Number.isSafeInteger(n) && n > 0;
@@ -105,6 +106,18 @@ function serialized(key, run) {
 
 export function createPrivatePool(sdk) {
   const store = createContextStore(sdk.dataDir);
+  const scope = store.absolute(INDEX);
+  function subscribe(fn) {
+    if (!observers.has(scope)) observers.set(scope, new Set());
+    const listeners = observers.get(scope);
+    listeners.add(fn);
+    return () => { listeners.delete(fn); if (!listeners.size && observers.get(scope) === listeners) observers.delete(scope); };
+  }
+  function changed(projectId, reason, memberId) {
+    for (const fn of observers.get(scope) ?? []) {
+      try { fn({ projectId, reason, memberId }); } catch { /* delivery never rolls back authorization */ }
+    }
+  }
   const profilePath = (id, sha) => `${POOL_ROOT}/profiles/${id}/${sha}.json`;
   async function models() {
     const catalog = await sdk.models.listAvailable();
@@ -190,6 +203,11 @@ export function createPrivatePool(sdk) {
         if (member) { member.revision = revision; g.revision++; }
       }
       await commit(authority);
+      if (profileId && ['romanName', 'cost', 'description'].some(key => next[key] !== current[key])) {
+        for (const [projectId, grant] of Object.entries(index.grants)) {
+          if (grant.members.some(m => m.id === id)) changed(projectId, current.romanName === next.romanName ? 'member' : 'roster', id);
+        }
+      }
       return profile;
     });
   }
@@ -250,6 +268,9 @@ export function createPrivatePool(sdk) {
         ? { agentId: authority.agentId, revision: authority.bindingRevision }
         : authority.actor === 'delegate' ? { parent, revision: authority.parentRevision } : {}) };
       const grant = { root, parent, revision: expectedRevision + 1, members, capacity: points, authorizedBy };
+      // Model and display-only changes never alter the public roster.
+      const visible = g => JSON.stringify(g.members.map(m => [m.id, m.accepting]));
+      const previous = new Map(Object.entries(index.grants).map(([id, g]) => [id, [visible(g), g.capacity]]));
       index.grants[projectId] = grant;
       // Remove descendants' grants atomically. Restoring a parent grant later
       // cannot silently restore a previously revoked child membership.
@@ -266,11 +287,16 @@ export function createPrivatePool(sdk) {
       const { rows, remaining } = await team(index, projectId, true);
       requirePool(remaining >= 0, 'POOL_CAPACITY_IN_USE');
       await commit(authority);
+      for (const pid of pending) {
+        const before = previous.get(pid), after = index.grants[pid];
+        if (!before || before[0] !== visible(after)) changed(pid, 'roster');
+        else if (before[1] !== after.capacity) changed(pid, 'capacity');
+      }
       return { revision: grant.revision, capacity: points, remaining, researchers: rows.map(publicResearcher) };
     });
   }
 
-  return Object.freeze({ settings, saveProfile, authorize, roster, transaction, team });
+  return Object.freeze({ settings, saveProfile, authorize, roster, transaction, team, subscribe });
 }
 
 function publicResearcher({ romanName, description, cost, accepting, active }) {

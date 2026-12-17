@@ -153,7 +153,7 @@ test('D14 D43 late run receipt inherits exactly the requested stop after accepta
     assert.equal((await h.status()).remaining, 3);
     assert.equal(h.f.calls.stops.length, 0);
   } finally { gate.resolve(); }
-  await t.waitFor(async () => (await h.status()).remaining === 4, { timeout: 3000 });
+  await t.waitFor(async () => assert.ok((await h.status()).remaining === 4), { timeout: 3000 });
   assert.deepEqual(h.f.calls.stops.map(x => x.runId), [id]);
   assert.equal(h.f.calls.starts.length, 1);
 });
