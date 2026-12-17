@@ -75,6 +75,11 @@ test('delivery reads included fragments even when the file is not named .tex', a
   await write('refs.inc', '\\cite{Bad}\n\\begin{thebibliography}{1}\\bibitem{Bad} Fiction.\\end{thebibliography}');
   const { texScan } = await readDeliveryCitations(store, pid, 'v1', await store.computeManuscriptDigest(pid, 'v1'));
   assert.deepEqual(texScan.citeKeys, ['Bad']);
+  await write('refs.inc', 'Prose\n% PROOF_TODO\n[GAP: incomplete]\n');
+  const draft = await readDeliveryCitations(store, pid, 'v1', await store.computeManuscriptDigest(pid, 'v1'));
+  const blocked = citationGate([], [], { texScan: draft.texScan });
+  assert.deepEqual(blocked.blockers.map(b => b.gate), ['compile']);
+  assert.match(blocked.blockers[0].message, /refs.inc:2:3 PROOF_TODO.*refs.inc:3:1/);
   const gate = citationGate([], [{ key: 'Bad', status: 'hallucinated' }], { texScan });
   assert.equal(gate.stamp, 'DRAFT');
   assert.ok(gate.blockers.some(b => !b.waivable && b.message.includes('Bad')));

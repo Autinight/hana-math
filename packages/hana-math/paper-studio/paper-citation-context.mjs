@@ -20,6 +20,8 @@ function isSignpost(paragraph) {
 // other formats need a diagnostic rather than an invisible dependency.
 export const isCitationSource = path => !/(^|\/)\./.test(path) && /\.(tex|inc|bib|bbl|sty|cls|def|clo)$/i.test(path);
 
+export const isTexSource = path => isCitationSource(path) && !/\.bib$/i.test(path);
+
 // Consume escapes and complete literals before recognizing %. Keep line numbers
 // and offsets aligned: scan masked code, but hash the actual literal content.
 export function lexCitationTex(text) {

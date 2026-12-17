@@ -34,6 +34,10 @@ function nonEmptyStr(value, maxLen = 16384) {
   return typeof value === 'string' && value.trim().length > 0 && !value.includes('\0') && value.length <= maxLen;
 }
 
+function consistentVerdict(verdict, hasMustFix) {
+  return (verdict === 'reject' || verdict === 'major-revision') === hasMustFix;
+}
+
 /**
  * Validate a paper_review_submit payload for paper-referee (REF-*).
  * On round >= 2, enforces that every previously open issue from priorOpenIssueIds is accounted for in resolutions.
@@ -120,6 +124,8 @@ export function validateReviewSubmission(roleId, payload, { priorOpenIssueIds = 
     check(isPlainObject(res), 'PAPER_REVIEW_INVALID_INPUT', `resolutions[${idx}] must be an object`);
     check(typeof res.issueId === 'string' && idPattern.test(res.issueId), 'PAPER_REVIEW_INVALID_INPUT',
       `resolutions[${idx}].issueId must match ${prefix}-<number>`);
+    check(priorOpenIssueIds.includes(res.issueId), 'PAPER_REVIEW_INVALID_INPUT',
+      `No open issue matches ${res.issueId} from a previous round`);
     check(!seenRes.has(res.issueId), 'PAPER_REVIEW_INVALID_INPUT', `duplicate resolution for ${res.issueId}`);
     seenRes.add(res.issueId);
     check(['resolved', 'still-open'].includes(res.status), 'PAPER_REVIEW_INVALID_INPUT',
@@ -133,6 +139,11 @@ export function validateReviewSubmission(roleId, payload, { priorOpenIssueIds = 
     check(missingRes.length === 0, 'PAPER_REVIEW_MISSING_RESOLUTIONS',
       `Round ${payload.round} must resolve every open issue from previous round; missing: ${missingRes.join(', ')}`);
   }
+
+  const hasMustFix = normalizedIssues.some(issue => issue.severity === 'must-fix')
+    || normalizedResolutions.some(res => res.status === 'still-open');
+  check(consistentVerdict(payload.verdict, hasMustFix), 'PAPER_REVIEW_INVALID_INPUT',
+    'Use reject or major-revision exactly when a new or previous must-fix issue remains open.');
 
   return {
     role: roleId,
@@ -269,9 +280,7 @@ export function scanManuscriptTex(files) {
     }
     const lines = lexCitationTex(text);
     const code = lines.map(line => line.code).join('\n');
-    if (/\.tex$/i.test(file)) {
-      forbiddenMarkers.push(...draftMarkers(file, text));
-    }
+    forbiddenMarkers.push(...draftMarkers(file, text));
 
     for (const m of code.matchAll(/\\\\|\\(?:input|include)\b\s*(?:\{([^{}]*)\}|([^\s{}]+))?/g)) {
       if (m[0] === '\\\\') continue;
@@ -741,6 +750,10 @@ export function evaluateReadinessGate({
       ? latest.texDigest !== texDigest
       : latest.manuscriptDigest !== manuscriptDigest;
     const openAll = computeOpenMustFixIssues(reviews);
+    if (latest.verdict && !consistentVerdict(latest.verdict, openAll.length > 0)) {
+      blockers.push({ gate: gateName, waivable: false,
+        message: 'The latest referee verdict contradicts the outstanding must-fix issues. Obtain a corrected review.' });
+    }
     const openMustFix = [];
     const waivedApplied = [];
     for (const issue of openAll) {

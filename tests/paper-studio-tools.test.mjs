@@ -174,6 +174,9 @@ test('paper internal tools enforce strict role isolation, non-canonical memory t
     }, ctxReferee), { code: 'PAPER_REVIEW_INVALID_INPUT' });
 
     const oldReview = { round: 1, verdict: 'accept', summary: 'Previous text', issues: [] };
+    for (const verdict of ['reject', 'major-revision']) {
+      await assert.rejects(handlers.paper_review_submit({ ...oldReview, verdict }, ctxReferee), { code: 'PAPER_REVIEW_INVALID_INPUT' });
+    }
     const main = 'versions/v1/manuscript/main.tex';
     const original = await paperStore.readText('paper-1e', main);
     await handlers.paper_writer_file({ action: 'write', path: main, content: original + 'New theorem.' }, ctxWriter);
@@ -491,6 +494,20 @@ test('evaluateReadinessGate separates Stage 0 ledger existence from Stage 4 cita
     issues: [{ id: 'REF-1', severity: 'must-fix', category: 'notation', problem: 'Symbol clash', suggestion: 'Rename' }],
     resolutions: [],
   }];
+  for (const verdict of ['reject', 'major-revision']) {
+    const assess = (refereeReviews, waivedIssues = []) => evaluateReadinessGate({
+      manuscriptDigest: digest, texDigest, citationDigest: citDigest, compileSummary: cleanCompile,
+      texScan: cleanScan, headlineCheck: cleanHeadlines, ledger: cleanLedger, citationReviews: cleanCitAudit,
+      refereeReviews, waivedIssues,
+    });
+    const empty = { ...refWithIssue[0], verdict, issues: [] };
+    const contradictory = assess([empty]);
+    assert.deepEqual(contradictory.blockers.map(b => [b.gate, b.waivable]), [['referee', false]]);
+    const carry = { ...empty, round: 2, resolutions: [{ issueId: 'REF-1', status: 'still-open', note: 'Unchanged' }] };
+    const rounds = [refWithIssue[0], carry];
+    assert.deepEqual(assess(rounds).blockers.map(b => b.issueIds), [['REF-1']]);
+    assert.equal(assess(rounds, [{ issueId: 'REF-1', reason: 'Established convention' }]).ready, true);
+  }
   const gBlocked = evaluateReadinessGate({
     manuscriptDigest: digest,
     texDigest,
@@ -640,6 +657,11 @@ test('B32 scan explicit unfinished markers in raw TeX with source coordinates', 
   const text = ['A spectral gap. % ordinary comment', 'At 10\\% compare [GAP analysis].', '[GAP: missing]',
     '  [GAP]', '[GAP:', '  later]', '% [GAP: comment]', '% PROOF_TODO', 'TODO:', 'FIXME:'].join('\n');
   const scan = scanManuscriptTex([{ path: 'part.tex', text }]);
+  for (const extension of ['TEX', 'inc', 'sty', 'def', 'cls', 'clo']) {
+    const file = 'sections/part.' + extension;
+    const { forbiddenMarkers } = scanManuscriptTex([{ path: file, text }]);
+    assert.deepEqual(forbiddenMarkers, scan.forbiddenMarkers.map(marker => ({ ...marker, file })));
+  }
   assert.deepEqual(scan.forbiddenMarkers.map(x => [x.file, x.line, x.column]),
     [3,4,5,7,8,9,10].map((line, i) => ['part.tex', line, [1,3,1,3,3,1,1][i]]));
   assert.equal(scanManuscriptTex([{ path: 'part.tex', text: '% No known gap.\nA gap estimate holds for $x$.\n50\\% of cases.\n' }]).forbiddenMarkers.length, 0);

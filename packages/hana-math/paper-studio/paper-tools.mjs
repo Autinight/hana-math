@@ -2,7 +2,7 @@ import { toolDeclaration } from '../tool-text.mjs';
 import path from 'node:path';
 import { assertBlindText } from './paper-messages.mjs';
 import { readActionPages, readCursorSchema, readPages } from '../read-pages.mjs';
-import { isCitationSource } from './paper-citation-context.mjs';
+import { isCitationSource, isTexSource } from './paper-citation-context.mjs';
 import { hashRequestPayload } from '../idempotency-store.mjs';
 import {
   paperRoleAppToolNames,
@@ -570,13 +570,12 @@ export function classifyVersionDiagnoses(diagnoses = []) {
   return { skeletonChecks, deliveryCheckups, latestSkeleton, latestDelivery, latestAny };
 }
 
-/** Read all .tex files under versions/<version>/manuscript/ for scanning. */
 export async function readManuscriptTexFiles(paperStore, paperId, version) {
   const dir = `versions/${version}/manuscript`;
   const files = await paperStore.listFiles(paperId, dir);
   const out = [];
   for (const file of files) {
-    if (!file.endsWith('.tex')) continue;
+    if (!isTexSource(file)) continue;
     const text = await paperStore.readText(paperId, file);
     out.push({ path: file.slice(`${dir}/`.length), fullRelPath: file, text });
   }

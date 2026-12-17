@@ -19,6 +19,7 @@ import {
   computeOpenMustFixIssues,
   draftMarkers,
 } from './paper-review-schema.mjs';
+import { isTexSource } from './paper-citation-context.mjs';
 import { loadVersionReviews } from './paper-tools.mjs';
 import { ensurePaperRoleFullToolMode } from './paper-editor-session.mjs';
 import { formatPaperSubagentTitle } from '../session-naming.mjs';
@@ -493,7 +494,7 @@ export function createPaperDispatch({
       text.push(line('paperWriterReturn', {
         version, files: files.join(', ') || 'none recorded', buildState, writerReport: outcome.finalText || '',
       }).trimEnd());
-      for (const file of files.filter(f => f.endsWith('.tex'))) {
+      for (const file of files.filter(isTexSource)) {
         const current = await paperStore.readText(paperId, file);
         for (const marker of draftMarkers(file, current)) text.push(line('paperMarker', marker));
       }
