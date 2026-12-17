@@ -384,6 +384,11 @@ export function createPaperDispatch({
     check(role !== 'citation' || ['audit', 'pre_draft', 'revision'].includes(stage),
       'PAPER_DISPATCH_INVALID_INPUT', 'Select the citation stage for this assignment.');
     const reviewing = role === 'referee' || stage === 'audit';
+    const editsVersion = reviewing || role === 'writer' || stage === 'pre_draft';
+    if (editsVersion) {
+      check(!status.frozen && status.status !== 'READY', 'PAPER_VERSION_FROZEN',
+        `Cannot dispatch ${role} onto frozen READY version ${version}`);
+    }
     check(reviewing || spec.round == null, 'PAPER_DISPATCH_INVALID_INPUT', 'Only a review or a citation audit takes a round.');
     const prior = reviewing ? await loadVersionReviews(paperStore, paperId, version, role) : [];
     const round = reviewing ? (prior.at(-1)?.round || 0) + 1 : null;
@@ -397,8 +402,6 @@ export function createPaperDispatch({
 
     let assignment;
     if (role === 'writer') {
-      check(!status.frozen && status.status !== 'READY', 'PAPER_VERSION_FROZEN',
-        `Cannot dispatch writer onto frozen READY version ${version}`);
       if (pipeline === 'draft') {
         const ready = await draftSetup(paperStore, paperId);
         check(ready.outline, 'PAPER_STAGE0_OUTLINE_REQUIRED', 'Write a substantive outline before assigning a writer.');
@@ -426,7 +429,7 @@ export function createPaperDispatch({
 
     const selected = role === 'writer' || role === 'citation' ? await pivots(meta.sources, spec.factIds) : [];
     const prompt = assignmentPrompt({ meta, version, pipeline, task, shortRole: role, pivots: selected, body: assignment.body });
-    return { ...assignment, prompt, stage, round, prior };
+    return { ...assignment, prompt, stage, round, prior, editsVersion };
   }
 
   // The binding owns the receipt. Older files at the same path and the
@@ -446,7 +449,7 @@ export function createPaperDispatch({
       if (!review) return { finalText: missing('blind review') };
       // Preserve the reviewed bytes, including when a later edit preceded the return.
       await paperStore.writeJson(paperId, `versions/${version}/reviews/snapshot-referee-round-${round}.json`,
-        { runId: record.runId, files: assignment.manuscript }, { allowReviewArchive: true }).catch(() => {});
+        { runId: record.runId, files: assignment.manuscript }).catch(() => {});
       const open = computeOpenMustFixIssues([...assignment.prior, review]).map(i => i.id);
       const gaps = review.issues.filter(i => i.isSourceGraphGap).map(i => i.id);
       const text = line('paperRefereeReturn', { version, round, verdict: review.verdict, issueIdsOrNone: open.join(', ') || 'none' });
@@ -522,6 +525,7 @@ export function createPaperDispatch({
     const { prompt, stage: citationStage, round: effectiveRound, mode } = assignment;
     const toolNames = paperRoleToolNames(roleId, assignment);
     const selection = await resolveSelection(roleId, toolNames);
+    if (assignment.editsVersion) await paperStore.assertEditable(paperId, version);
     const receipt = { files: new Set() };
     const pending = outstanding(paperId, version).filter(r => r.shortRole === shortRole);
     if (effectiveRound) check(!pending.some(r => r.round === effectiveRound),

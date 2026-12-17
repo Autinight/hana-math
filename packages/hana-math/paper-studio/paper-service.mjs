@@ -194,14 +194,18 @@ export function createPaperService(sdk, {
   }
 
   /** Single-action delivery shared by math_paper(deliver) and internal paper_deliver. */
-  async function deliver({
+  async function deliver(args, fromEditor = false) {
+    return store.withDelivery(args?.paperId, writes => prepareDelivery(args, fromEditor, writes));
+  }
+
+  async function prepareDelivery({
     paperId,
     version = null,
     waiveIssues = [],
     confirmMicroEdit = false,
     staleDiffSummary = null,
     revisionScope = undefined,
-  } = {}, fromEditor = false) {
+  }, fromEditor, writes) {
     const pid = validatePaperId(paperId);
     const meta = await store.readPaperMeta(pid);
     const ver = version ? validateVersion(version) : (meta.currentVersion || meta.latestVersion || 'v1');
@@ -270,14 +274,14 @@ export function createPaperService(sdk, {
     if (!gate.ready && versionStatus.frozen) return decision;
     const nextHint = promoted && checkupRequest(pid, versionStatus, latestDiagnosis);
     if (promoted) {
-      await store.promoteVersion(pid, ver, {
+      await writes.promoteVersion(pid, ver, {
         manuscriptDigest: digestInfo.digest,
         warnings: gate.warnings,
         waivedIssues: gate.waivedApplied,
         deferReading: !fromEditor && Boolean(nextHint),
       });
     } else if (!versionStatus.frozen) {
-      await store.markVersionDraft(pid, ver, {
+      await writes.markVersionDraft(pid, ver, {
         blockers: gate.blockers,
         warnings: gate.warnings,
         manuscriptDigest: digestInfo.digest,

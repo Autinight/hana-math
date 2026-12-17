@@ -1812,3 +1812,75 @@ test('paper_dispatch runs non-blocking via Host sdk.tasks, settles on completion
     await fs.rm(dataDir, { recursive: true, force: true });
   }
 });
+
+test('freezing a delivery rejects pending build and review writes and refuses new ones', async t => {
+  const dataDir = await fs.mkdtemp(path.join(os.tmpdir(), 'hana-paper-freeze-'));
+  const paperId = 'paper-freeze', version = 'v1', editor = { sessionPath: '/editor' };
+  const started = Promise.withResolvers(), resume = Promise.withResolvers();
+  let compileCalls = 0, sessionCalls = 0;
+  const papers = createPaperService({ dataDir }, {
+    sourceReader: { verifyHeadlineFacts: async () => ({ valid: true }) },
+    resolveRoleSelection: async role => ({ agentId: role }),
+    sessions: {
+      start({ role, onBound }) {
+        ++sessionCalls;
+        const done = onBound({ sessionPath: '/' + role }).then(() => resume.promise).then(() => ({ state: 'completed' }));
+        return { done, stop: () => resume.resolve() };
+      },
+    },
+    texCompiler: {
+      ...makeMockCompiler(dataDir),
+      async compileDirectory({ buildDir }) {
+        ++compileCalls;
+        started.resolve();
+        await resume.promise;
+        for (const file of ['main.pdf', 'summary.json', 'compile.log']) await fs.writeFile(path.join(buildDir, file), 'failed');
+        return { ok: false, summary: { ok: false } };
+      },
+    },
+  });
+  let compile;
+  t.after(async () => {
+    resume.resolve();
+    await compile?.catch(() => {});
+    await papers.dispose();
+    await fs.rm(dataDir, { recursive: true, force: true });
+  });
+  const { store, toolHandlers: h, bindings } = papers;
+  await store.createPaper({ paperId, sources: [{ projectId: 'freeze-project' }] });
+  bindings.register({ ...editor, roleId: 'paper-editor', paperId, activeVersion: version });
+  await store.writeText(paperId, 'versions/v1/manuscript/main.tex', 'Reviewed.');
+  const { digest } = await store.computeManuscriptDigest(paperId, version);
+  const build = 'versions/v1/builds/latest';
+  await store.writeFileRaw(paperId, `${build}/main.pdf`, MINIMAL_PDF);
+  await store.writeJson(paperId, `${build}/summary.json`, { ok: true, pdfBytes: MINIMAL_PDF.length, manuscriptDigest: digest });
+  await store.writeText(paperId, `${build}/compile.log`, 'Passed');
+  await store.writeJson(paperId, 'versions/v1/reviews/referee-round-1.json',
+    { round: 1, verdict: 'accept', manuscriptDigest: digest, issues: [] });
+  const review = { role: 'referee', task: 'Recheck', round: 2, async: true };
+  const audit = { role: 'citation', task: 'Audit', stage: 'audit', round: 1, async: true };
+  await h.paper_dispatch(review, editor);
+  await h.paper_dispatch(audit, editor);
+  compile = h.paper_compile({ version }, editor);
+  await started.promise;
+  const frozen = await papers.invoke({ action: 'deliver', paperId, version });
+  assert.equal(frozen.promoted, true);
+  const snapshot = async () => {
+    const files = await store.listFiles(paperId);
+    return Promise.all(files.map(async file => [file, await store.readFileRaw(paperId, file)]));
+  };
+  const before = await snapshot();
+  const blocked = { code: 'PAPER_VERSION_FROZEN' };
+  await assert.rejects(h.paper_review_submit({ round: 2, verdict: 'accept', issues: [], summary: 'Late review' },
+    { sessionPath: '/paper-referee' }), blocked);
+  await assert.rejects(h.paper_ledger_update({ stage: 'audit', round: 1, auditVerdict: 'pass', auditSummary: 'Late audit' },
+    { sessionPath: '/paper-citation' }), blocked);
+  resume.resolve();
+  await assert.rejects(compile, blocked);
+  await assert.rejects(h.paper_compile({ version }, editor), blocked);
+  await assert.rejects(h.paper_dispatch(review, editor), blocked);
+  await assert.rejects(h.paper_dispatch(audit, editor), blocked);
+  assert.equal(compileCalls, 1);
+  assert.equal(sessionCalls, 2);
+  assert.deepEqual(await snapshot(), before);
+});

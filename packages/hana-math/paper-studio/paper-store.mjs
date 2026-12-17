@@ -168,6 +168,29 @@ export function createPaperStore({ sdk = null, dataDir = sdk?.dataDir, store = n
   const ctxStore = store || createContextStore(dataDir);
   const rootDir = dataDir || path.dirname(ctxStore.absolute('papers'));
 
+  const edits = new Map();
+  const deliveries = new Set();
+  async function edit(pid, action) {
+    check(!deliveries.has(pid), 'PAPER_WRITE_BUSY', 'A delivery is in progress. Check the version before editing.');
+    edits.set(pid, (edits.get(pid) || 0) + 1);
+    try { return await action(); }
+    finally {
+      const left = edits.get(pid) - 1;
+      if (left) edits.set(pid, left);
+      else edits.delete(pid);
+    }
+  }
+
+  async function withDelivery(pid, action) {
+    validatePaperId(pid);
+    check(!deliveries.has(pid) && !edits.has(pid), 'PAPER_WRITE_BUSY', 'Wait for pending edits or delivery to finish.');
+    deliveries.add(pid);
+    try { return await action({ promoteVersion, markVersionDraft, writeText }); }
+    finally { deliveries.delete(pid); }
+  }
+
+  const guarded = fn => (pid, ...args) => edit(pid, () => fn(pid, ...args));
+
   const paperRel = (paperId, sub = '') => {
     const pid = validatePaperId(paperId);
     if (!sub) return `${PAPER_ROOT}/${pid}`;
@@ -229,17 +252,49 @@ export function createPaperStore({ sdk = null, dataDir = sdk?.dataDir, store = n
   }
 
   /** Enforce immutable version freeze for any write inside versions/vN/... */
-  async function assertWritablePath(paperId, relPath, { allowStatusPromotion = false, allowReviewArchive = false } = {}) {
+  async function assertWritablePath(paperId, relPath, { readerDiagnosis = false } = {}) {
     const norm = normalizeRelativePaperPath(relPath);
     const match = /^versions\/(v[1-9][0-9]*)\/(.+)$/.exec(norm);
     if (!match) return norm;
     const [, ver, inner] = match;
     const frozen = await isVersionFrozen(paperId, ver);
     if (!frozen) return norm;
-    // Frozen READY versions are immutable. Only allow reading; refuse manuscript/status/build overwrites.
-    if (allowStatusPromotion && inner === 'status.json') return norm;
-    if (allowReviewArchive && inner.startsWith('reviews/')) return norm;
+    if (readerDiagnosis && /^reviews\/diagnosis-[^/]+\.json$/.test(inner)) return norm;
     throw fail('PAPER_VERSION_FROZEN', `Version ${ver} of ${paperId} is READY/frozen and cannot be modified (${norm})`);
+  }
+
+  async function assertEditable(paperId, version) {
+    const status = await readVersionStatus(paperId, version);
+    check(!status.frozen && status.status !== 'READY', 'PAPER_VERSION_FROZEN',
+      `Version ${version} is frozen and cannot be mutated`);
+    return status;
+  }
+
+  async function compileVersion(paperId, version, compiler) {
+    await assertEditable(paperId, version);
+    const { digest } = await computeManuscriptDigest(paperId, version);
+    const jobs = await ctxStore.mkdir('research/tex-jobs');
+    const buildDir = await fs.mkdtemp(path.join(jobs, 'paper-'));
+    try {
+      const result = await compiler.compileDirectory({
+        manuscriptDir: absolutePath(paperId, `versions/${version}/manuscript`),
+        buildDir,
+        manuscriptDigest: digest,
+      });
+      await edit(paperId, async () => {
+        await assertEditable(paperId, version);
+        check((await computeManuscriptDigest(paperId, version)).digest === digest,
+          'PAPER_DIGEST_MISMATCH', 'The manuscript changed during compilation. Recompile this version.');
+        const latest = await ctxStore.mkdir(paperRel(paperId, `versions/${version}/builds/latest`));
+        const files = await fs.readdir(buildDir);
+        for (const name of ['compile.log', 'main.pdf', 'main.bbl', 'summary.json']) {
+          if (files.includes(name)) await fs.rename(path.join(buildDir, name), path.join(latest, name));
+        }
+      });
+      return result;
+    } finally {
+      await fs.rm(buildDir, { recursive: true, force: true });
+    }
   }
 
   /** Create a new Paper Studio workspace with initial top-level docs and v1 scaffold. */
@@ -348,7 +403,7 @@ export function createPaperStore({ sdk = null, dataDir = sdk?.dataDir, store = n
 
     if (!(await exists(paperRel(pid, 'versions/v1/status.json')))) {
       await createVersion(pid, { version: 'v1', pipeline: 'draft' });
-    } else {
+    } else if (!(await isVersionFrozen(pid, 'v1'))) {
       await ctxStore.mkdir(paperRel(pid, 'versions/v1/manuscript/sections'));
       await ctxStore.mkdir(paperRel(pid, 'versions/v1/reviews'));
       await ctxStore.mkdir(paperRel(pid, 'versions/v1/builds/latest'));
@@ -446,9 +501,7 @@ export function createPaperStore({ sdk = null, dataDir = sdk?.dataDir, store = n
   async function updateVersionStatus(paperId, version, patch = {}) {
     const pid = validatePaperId(paperId);
     const ver = validateVersion(version);
-    const current = await readVersionStatus(pid, ver);
-    check(!current.frozen && current.status !== 'READY', 'PAPER_VERSION_FROZEN',
-      `Version ${ver} is frozen and cannot be mutated`);
+    const current = await assertEditable(pid, ver);
     const next = {
       ...current,
       ...patch,
@@ -465,7 +518,7 @@ export function createPaperStore({ sdk = null, dataDir = sdk?.dataDir, store = n
     const pid = validatePaperId(paperId);
     const ver = validateVersion(version);
     const meta = await readPaperMeta(pid);
-    const status = await readVersionStatus(pid, ver);
+    const status = await assertEditable(pid, ver);
 
     if (meta.currentVersion) {
       const curNum = parseVersionNumber(meta.currentVersion);
@@ -503,9 +556,6 @@ export function createPaperStore({ sdk = null, dataDir = sdk?.dataDir, store = n
   async function markVersionDraft(paperId, version, { blockers = [], warnings = [], manuscriptDigest = null } = {}) {
     const pid = validatePaperId(paperId);
     const ver = validateVersion(version);
-    const status = await readVersionStatus(pid, ver);
-    check(!status.frozen && status.status !== 'READY', 'PAPER_VERSION_FROZEN',
-      `Version ${ver} is already READY and frozen`);
     const digestInfo = await computeManuscriptDigest(pid, ver);
     return updateVersionStatus(pid, ver, {
       status: 'DRAFT',
@@ -755,7 +805,7 @@ export function createPaperStore({ sdk = null, dataDir = sdk?.dataDir, store = n
     absolutePath,
     resolveSafeAbsolute,
     createPaper,
-    ensurePaperScaffold,
+    ensurePaperScaffold: guarded(ensurePaperScaffold),
     readPaperMeta,
     writePaperMeta,
     listPapers,
@@ -763,17 +813,21 @@ export function createPaperStore({ sdk = null, dataDir = sdk?.dataDir, store = n
     createVersion,
     readVersionStatus,
     readPolishPlan,
-    updateVersionStatus,
-    promoteVersion,
-    markVersionDraft,
+    updateVersionStatus: guarded(updateVersionStatus),
+    promoteVersion: (pid, ...args) => withDelivery(pid, () => promoteVersion(pid, ...args)),
+    markVersionDraft: guarded(markVersionDraft),
+    edit,
+    withDelivery,
+    compileVersion,
+    assertEditable,
     isVersionFrozen,
     readFileRaw,
     readText,
     readJson,
-    writeFileRaw,
-    writeText,
-    writeJson,
-    patchText,
+    writeFileRaw: guarded(writeFileRaw),
+    writeText: guarded(writeText),
+    writeJson: guarded(writeJson),
+    patchText: guarded(patchText),
     listFiles,
     computeManuscriptDigest,
     readProposals,
