@@ -6,11 +6,14 @@ export const MATERIAL_READ = 'math_material_read';
 export const predecessorPath = factId => `facts/${factId}.md`;
 const bundle = createContextStore(fileURLToPath(new URL('.', import.meta.url)));
 const project = ['PROBLEM.md', 'OPERATOR.md'];
+const workspace = [...project, 'CONTEXT.md', 'PATHS.json'];
+const withTask = [...workspace, 'TASK.md'];
 const review = ['STATEMENT.md', 'PROOF.md'];
 const files = {
-  main: [...project, 'CONTEXT.md', 'PATHS.json'],
+  main: workspace,
+  planning: withTask,
   explorer: project,
-  worker: [...project, 'CONTEXT.md', 'PATHS.json', 'TASK.md'],
+  worker: withTask,
   branch: project,
   refiner: ['REFINEMENT_BRIEF.md'],
   verifier: review,
@@ -20,7 +23,7 @@ const files = {
 // The caller supplies a live binding. Model paths select an entry, never a root.
 export function readMaterial(store, binding, args, recheck) {
   const { role, projectId, sessionId, cwd } = binding;
-  const scope = binding.refinement ? 'branch' : role;
+  const scope = binding.refinement ? 'branch' : binding.planning ? 'planning' : role;
   const { path } = args;
   return readPages([MATERIAL_READ, projectId, sessionId, scope], args, async () => {
     let bytes;

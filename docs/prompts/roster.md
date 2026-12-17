@@ -122,4 +122,4 @@ Use your existing project permissions. You cannot add researchers to a private r
 | `cursor` | To continue a long file, copy nextCursor and keep the path unchanged. |
 | 拒绝 | This file is outside the assigned materials. |
 
-Main 和普通 Worker 可读本项目题面、偏好、上下文和定位信息，普通 Worker 另可读自己的任务文件。两者只能打开本人角色卡声明的随包方法。分支 Worker 和 Explorer 只取题面与偏好，分支委托走 T07。Refiner 限 `REFINEMENT_BRIEF.md`。候选核验限命题、证明、词表和本次前件，覆盖核验限命题、证明与定义。材料工具不接受任意文件系统路径，也不能替别人打开私人笔记。
+Main 和普通 Worker 可读本项目题面、偏好、上下文和定位信息，普通 Worker 另可读自己的任务文件。两者只能打开本人角色卡声明的随包方法。限时 Main 在规划轮另可读自己工作区的 `TASK.md` 初始建议，实际委托以 `math_timed_assign` 为准。总结轮不开放该文件。分支 Worker 和 Explorer 在工作区只读题面与偏好。分支委托走 T07，分支 Worker 可选读 Worker 随包方法。Explorer 没有随包方法。Refiner 限 `REFINEMENT_BRIEF.md`。候选核验限命题、证明、词表和本次前件，覆盖核验限命题、证明与定义。材料工具不接受任意文件系统路径，也不能替别人打开私人笔记。

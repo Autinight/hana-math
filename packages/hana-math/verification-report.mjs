@@ -1,4 +1,6 @@
 import { line, message } from './messages.mjs';
+import { researchToolName } from './research-bindings.mjs';
+import { WORKER_CONTEXT_TOOL } from './worker-context.mjs';
 
 // Issue annotations, never verdicts or operational failure codes.
 export const VERIFICATION_REASONS = Object.freeze(['incorrect', 'incomplete', 'unresolved']);
@@ -10,7 +12,7 @@ const failure = () => { throw Object.assign(new Error('VERIFIER_INPUT_TOO_LARGE'
 export function verificationPrompt(key, fields) {
   const body = message(key, fields);
   const end = body.indexOf('\n');
-  const reportTool = key === 'V2' ? 'math_coverage_report' : 'math_verification_report';
+  const reportTool = researchToolName('math_verification_report', { coverage: key === 'V2' });
   const prompt = body.slice(0, end + 1) + message('V0', { reportTool }) + body.slice(end);
   if (!fits(prompt)) failure();
   return prompt;
@@ -84,8 +86,9 @@ export function withReview(prefix, f, { meta, recovery = false, advice = '' } = 
   if (fits(rendered)) return rendered;
   const sub = meta?.submissions?.find(s => s.submissionId === f.submissionId);
   const available = !old && sub?.reportDigest && sub.reportWritten && sub.state !== 'pending';
+  const contextTool = researchToolName(WORKER_CONTEXT_TOOL, { refinement: !!meta?.refinementScope });
   const notice = available ? line('readReview', {
-    feedbackReadback: `math_worker_context(${JSON.stringify({ section: 'review', submissionId: f.submissionId })})`,
+    feedbackReadback: `${contextTool}(${JSON.stringify({ section: 'review', submissionId: f.submissionId })})`,
   }) : line('unavailableReview');
   const kept = [];
   for (const row of rows) {

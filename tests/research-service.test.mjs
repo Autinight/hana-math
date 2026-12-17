@@ -254,7 +254,8 @@ async function fixture(t, behavior = {}, existing) {
           let finalText = 'opaque turn complete';
           if (behavior.turn) finalText = await behavior.turn({ input: { ...input, prompt }, caller, invoke, workerIndex, verifierIndex, modelTurn: state.modelTurn, service, host, handle });
           else if ((workerIndex === 1 || behavior.allRounds) && state.modelTurn === 1) {
-            const pending = await invoke('fact_submit', candidate); behavior.onPending?.(pending, calls);
+            const submit = input.toolNames.includes('branch_fact_submit') ? 'branch_fact_submit' : 'fact_submit';
+            const pending = await invoke(submit, candidate); behavior.onPending?.(pending, calls);
           }
           if (state.state === 'stopped') return;
           if (behavior.modelFailureRounds?.includes(workerIndex)) {
@@ -3227,13 +3228,17 @@ for (const verdict of [GOOD, BAD]) test(`normal configured ${verdict.verdict} fe
   assert.doesNotMatch(prompt, /\/submissions\/|recording failure|no Fact was registered|Recheck the current premises|operational_failure/);
 });
 
-test('unresolved reports retain each reason without overflowing worker prompts or changing the audit', async t => {
+for (const contextTool of ['math_worker_context', 'math_branch_context']) test(`unresolved reports retain each reason and point to ${contextTool} for the complete audit`, async t => {
   const report = structuredClone(BAD);
   report.verification_report.critical_errors = [];
   report.verification_report.gaps = ['A', 'B'].map(location => ({ location, issue: location.repeat(256 * 1024), reason: 'unresolved' }));
   const f = await fixture(t, { realContexts: true, report, finalReport: 'Report submitted.' });
   await f.prepareWorker('large-feedback', 'worker-1');
-  const run = await f.service.startWorkerRun({ projectId: 'large-feedback', workerId: 'worker-1' }, origin);
+  const options = contextTool === 'math_branch_context' ? {
+    refinementScope: { branchId: 'rb-0123456789ab', taskId: 'rt-0123456789ab', allowedFactIds: [] },
+    refinementTask: 'Check the boundary of the requested implication.',
+  } : {};
+  const run = await f.service.startWorkerRun({ projectId: 'large-feedback', workerId: 'worker-1' }, origin, options);
   await f.dispatch();
   const status = await f.wait(run.runId);
   assert.equal(status.state, 'finished', JSON.stringify(status.error));
@@ -3243,7 +3248,8 @@ test('unresolved reports retain each reason without overflowing worker prompts o
   assert.match(prompt, /The submitted proof did not pass independent review/);
   assert.ok(prompt.includes(report.verification_report.gaps[0].issue));
   assert.match(prompt, /Classification: unresolved\./);
-  assert.match(prompt, /incomplete here.*math_worker_context.*"section":"review"/);
+  assert.ok(f.calls.starts.find(s => s.role === 'worker').toolNames.includes(contextTool));
+  assert.ok(new RegExp(`incomplete here.*${contextTool}.*"section":"review"`).test(prompt));
   assert.ok(prompt.includes(status.submissions[0].submissionId));
   assert.match(prompt, /not a refutation/i);
   const meta = await f.store.readJson(`research/runs/${run.runId}/run.json`);

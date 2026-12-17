@@ -331,6 +331,7 @@ async function integration(t, scenario) {
       finalText = confirmedFailures ? '' : 'opaque worker error'; // Host event supplies the termination class.
     } else if (session.agentId === 'saved-main') {
       if (session.toolNames.includes('math_timed_assign')) {
+        if (scenario === 'positive') assert.equal(good(await material('TASK.md')).content, RESEARCH_INPUT.workerTask);
         assert.deepEqual(Object.keys(tools.get('math_timed_assign').parameters.properties), ['task']);
         assert.equal((await tool('math_timed_assign', { task: 'Unselected', workerId: 'worker-1' }, ctx)).isError, true);
         const forbidden = await tool('fact_submit', CANDIDATE, ctx);
@@ -342,6 +343,7 @@ async function integration(t, scenario) {
       } else if (lookup) {
         finalText = 'Only lookup fixture observations';
       } else {
+        if (scenario === 'positive') assert.equal((await material('TASK.md')).details.error.code, 'ROLE_DENIED');
         assert.equal((await tool('math_timed_assign', { task: 'No additional assignment.' }, ctx)).details.error.code, 'PHASE_DENIED');
         const found = good(await tool('fact_search', { query: 'opaque' }, ctx));
         assert.equal(found.results.length, 1); finalText = JSON.stringify({ fixtureSummaryOnly: true });

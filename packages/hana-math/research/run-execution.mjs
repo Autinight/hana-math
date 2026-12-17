@@ -968,7 +968,8 @@ export function createResearchRunExecution({
       encoded(args); check(object(args), 'INVALID_INPUT');
       if (name === MATERIAL_READ) {
         const predecessors = r.handles.find(item => item.entry === entry)?.predecessors;
-        return readMaterial(store, { ...binding, predecessors }, args, currentAssignment);
+        const planning = binding.role === 'main' && r.meta.phase === 'planning';
+        return readMaterial(store, { ...binding, predecessors, planning }, args, currentAssignment);
       }
       if (name === WORKER_CONTEXT_TOOL) {
         check(binding.role === 'worker', 'ROLE_DENIED');
