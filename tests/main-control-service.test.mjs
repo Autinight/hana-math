@@ -2256,3 +2256,25 @@ test('F08 F10 pause during send, old evidence remains separate and the next acti
   assert.ok(message.includes(syntheticFact(23).factId) && message.includes(syntheticFact(24).factId));
   assert.doesNotMatch(message, /Verified Fact|Control review due/);
 });
+
+test('A06 a declined periodic review keeps the obligation without blocking an independent Fact', async t => {
+  const f = await fixture(t, { ...modern, send: async (_, n) => ({
+    accepted: n !== 2, sessionId: BINDING.sessionId, sessionPath: BINDING.sessionPath,
+  }) });
+  const first = await f.start();
+  await f.ack();
+  f.clock.jump(first.nextControlAt);
+  await f.fire(first.alarm.id);
+  await until(async () => (await f.status()).send?.state === 'rejected');
+  await flush();
+  const due = await f.status();
+  assert.equal(due.state, 'active');
+  assert.equal(due.due.control.notified, false);
+  assert.equal(f.count('send'), 2);
+  f.service.notifyEvent(PROJECT, syntheticFact(1));
+  await until(() => f.count('send') === 3);
+  const next = await f.settled();
+  assert.match(sent(f).at(-1).text, /Verified Fact 1234abcd00000001/);
+  assert.equal(next.due.control.at, first.nextControlAt);
+  assert.equal(next.due.control.notified, true);
+});
