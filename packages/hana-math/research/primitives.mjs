@@ -1,4 +1,5 @@
 import { readPage, graphResultMatches, notePosition } from './read-result.mjs';
+import { memoryKinds as SEARCH_KINDS } from '../tool-contracts.mjs';
 import { factSections } from '../fact-sections.mjs';
 import { isProxy } from 'node:util/types';
 import { runtimeDiagnostics } from '../runtime/research-runtime.mjs';
@@ -43,10 +44,6 @@ export const WORKER_OBSERVATIONS = new Set([
   'gm_search', 'gm_recent', 'gm_get', 'fact_search', 'fact_graph_map',
   'graph_neighbors', 'fact_closure', 'fact_diff', 'subgoal_list', 'subgoal_get', 'local_memory_read', 'local_memory_search',
 ]);
-const SEARCH_KINDS = [
-  'conclusion', 'example', 'counterexample', 'proof_attempt',
-  'dead_end', 'direction', 'obstacle', 'master_guidance', 'elaboration',
-];
 export const FID = /^[a-f0-9]{16}$/;
 export const SUBGOAL_ID = /^sg-[a-z0-9][a-z0-9-]{0,60}$/;
 export const SHA = /^[a-f0-9]{64}$/;

@@ -9,21 +9,11 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { fileURLToPath } from 'node:url';
-import { registerHooks } from 'node:module';
 import { AppSdkError } from '../packages/hana-math/sdk/app-contract/sdk-error.js';
+import { registerMathResearch } from '../packages/hana-math/research-tools.mjs';
+import { validateStrictJsonSchemaValue } from '../packages/hana-math/action-registry.mjs';
+import { formatToolUiSummary } from '../packages/hana-math/tool-ui-summary.mjs';
 import { graphReads, graphWrites, projectResearchTools, standaloneResearchTools } from './helpers/research-tool-names.mjs';
-
-// Grant the export subprocess only the App modules loaded by this entry point.
-// Load the UI helper afterwards so its dependencies cannot enlarge those grants.
-const appRoot = new URL('../packages/hana-math/', import.meta.url);
-const moduleUrl = new URL('research-tools.mjs', appRoot);
-const moduleFiles = new Set();
-const hook = registerHooks({ load(url, context, next) {
-  if (url.startsWith(appRoot.href) && url.endsWith('.mjs')) moduleFiles.add(fileURLToPath(url));
-  return next(url, context);
-} });
-const { registerMathResearch } = await import(moduleUrl).finally(() => hook.deregister());
-const { formatToolUiSummary } = await import('../packages/hana-math/tool-ui-summary.mjs');
 
 const FID = '0123456789abcdef', PRED = 'fedcba9876543210';
 const RUN = 'run-fixture', PROJECT = 'project-fixture';
@@ -188,7 +178,6 @@ test('team optionals accept the same nulls at registration and execution without
   const f = await fixture(t, { nativeProjects: true });
   f.projects.checkMainMode = async () => {};
   f.projects.staffing = async (action, args) => ({ action, ...args });
-  const { validateStrictJsonSchemaValue } = await import('../packages/hana-math/action-registry.mjs');
   for (const [name, input] of [
     ['math_team_main', { action: 'status', projectId: PROJECT, researcher: null }],
     ['math_staffing', { action: 'read', projectId: PROJECT, capacity: null }],
@@ -912,6 +901,19 @@ for (const conflict of ['directory-symlink', 'file-symlink', 'existing-content']
 
 test('proof export works with Node filesystem grants limited to the module files and App data root', async (t) => {
   const f = await fixture(t);
+  const appRoot = new URL('../packages/hana-math/', import.meta.url);
+  const moduleUrl = new URL('research-tools.mjs', appRoot);
+  const modules = [
+    'action-registry', 'context-service', 'data-compat', 'error-catalog', 'explorer-service',
+    'fact-page', 'idempotency-store', 'lines.generated', 'material-read', 'messages.generated', 'messages',
+    'native-literature', 'operator-interview', 'paper-studio/project-read-query', 'prepared-tool-selection',
+    'project-core-access', 'project-graph', 'project-references', 'project-workers', 'read-pages',
+    'refinement/primitives', 'refiner-session', 'research-bindings', 'research-session-info', 'research-tools',
+    'runtime/managed-read-owner', 'runtime/owned-core-exchange', 'runtime/python-launch',
+    'runtime/research-runtime', 'runtime/settled-read-delivery', 'session-naming', 'team-tools', 'tool-contracts',
+    'tool-normalizer', 'tool-text.generated', 'tool-text', 'ui/dashboard/graph-provenance',
+    'verification-report', 'worker-context', 'worker-policy', 'worker-selection',
+  ];
   const source = `import {registerMathResearch} from ${JSON.stringify(moduleUrl.href)};
     import * as fs from 'node:fs/promises';
     let control;
@@ -924,7 +926,7 @@ test('proof export works with Node filesystem grants limited to the module files
     console.log(JSON.stringify(await control.execute({...${JSON.stringify(request)},context:${JSON.stringify(context)}})));
     await registration.dispose();`;
   const { stdout } = await promisify(execFile)(process.execPath, ['--permission',
-    ...Array.from(moduleFiles, file => `--allow-fs-read=${file}`),
+    ...modules.map(name => `--allow-fs-read=${fileURLToPath(new URL(name + '.mjs', appRoot))}`),
     `--allow-fs-read=${f.dataDir}`, `--allow-fs-write=${f.dataDir}`, '--input-type=module', '-e', source], { timeout: 20000 });
   const reply = JSON.parse(stdout); assert.equal(reply.isError, false); assert.equal(reply.details.fileId, 'permission-fixture');
   assert.equal(reply.details.sha256, sha(Buffer.from(f.value.fact.markdown)));

@@ -1,5 +1,5 @@
 import { researchOperations } from './research-bindings.mjs';
-import { teamBase } from './team-tools.mjs';
+import { teamBase } from './tool-contracts.mjs';
 
 // Zero-token UI summary decoration for Hana Host tool rows.
 // Only touches `result.details` (never `result.content`, never model schemas).

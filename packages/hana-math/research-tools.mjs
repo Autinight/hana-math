@@ -1,6 +1,7 @@
 import { toolDeclaration } from './tool-text.mjs';
 import { researchOperations } from './research-bindings.mjs';
-import { localSubgoalSchema, teamTools, teamInput, teamBase, teamReceipt, names as privateNames, capacity } from './team-tools.mjs';
+import { localSubgoalSchema, teamTools, teamInput, teamReceipt, names as privateNames, capacity } from './team-tools.mjs';
+import { teamBase, memoryKinds as KINDS } from './tool-contracts.mjs';
 import lines from './lines.generated.mjs';
 import { line } from './messages.mjs';
 import { readActionPages, readPages, readCursorSchema } from './read-pages.mjs';
@@ -22,6 +23,7 @@ import {
   MAX_PROJECT_REFERENCES,
   REFERENCE_READ_TOOL,
   REFERENCE_READ_ACTIONS,
+  referenceKinds,
   normalizeReferenceProjects,
   detachReferenceProjects,
   validateReferenceReadInput,
@@ -49,7 +51,6 @@ const SUBGOAL_STATUSES = ['active', 'solved', 'abandoned', 'delegated'];
 const HANDOFF_STATUSES = ['completed', 'blocked', 'needs_split'];
 const SUBGOAL_ACTIONS = ['create', 'update', 'solve', 'abandon', 'reopen', 'list', 'get',
   'delegate', 'subproject_status', 'subproject_message', 'subproject_extend', 'subproject_resume', 'subproject_merge', 'subproject_abort'];
-const KINDS = ['conclusion', 'example', 'counterexample', 'proof_attempt', 'dead_end', 'direction', 'obstacle', 'master_guidance', 'elaboration'];
 const VERIFIED_DEFAULTS = new Set(KINDS.slice(0, 4));
 const plain = (v) => v !== null && typeof v === 'object' && !isProxy(v) && !Array.isArray(v) && [null, Object.prototype].includes(Object.getPrototypeOf(v));
 const error = (code) => Object.assign(new Error(code), { code });
@@ -468,7 +469,7 @@ function validate(name, input, projects = false, declaration, publishedName = na
         optional(input, 'source', v => string(v, 4096, true));
         optional(input, 'reviewId', v => check(typeof v === 'string' && /^dr-[a-f0-9]{12}$/.test(v)));
         optional(input, 'correctsNominationId', v => check(typeof v === 'string' && /^nomination-[a-f0-9]{32}$/.test(v)));
-        optional(input, 'factIds', v => { check(Array.isArray(v) && v.length <= 32); Array.from(v).forEach(fid); });
+        if (Array.isArray(input.factIds) && !input.factIds.length) delete input.factIds;
         optional(input, 'offset', v => integer(v, 0, 1000000));
         optional(input, 'limit', v => integer(v, 1, 64));
         optional(input, 'idempotencyKey', v => check(typeof v === 'string' && !Object.hasOwn(Object.prototype, v)));
@@ -504,7 +505,10 @@ function validate(name, input, projects = false, declaration, publishedName = na
       optional(input, 'reportId', v => check(typeof v === 'string' && /^report-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(v)));
       optional(input, 'timeoutSeconds', v => integer(v, 60, 900)); optional(input, 'force', v => check(typeof v === 'boolean'));
       optional(input, 'paperId', id);
-      optional(input, 'factIds', v => { check(Array.isArray(v) && v.length > 0 && v.length <= 64 && new Set(v).size === v.length); Array.from(v).forEach(fid); });
+      optional(input, 'factIds', v => {
+        check(Array.isArray(v) && v.length > 0 && v.length <= (horizon ? 32 : 64) && new Set(v).size === v.length);
+        v.forEach(fid);
+      });
       optional(input, 'language', v => check(typeof v === 'string' && v.trim().length > 0 && v.length <= 64 && LANGUAGE_NAME.test(v)));
     }
   } else if (name === 'gm_add') {
@@ -918,7 +922,7 @@ const schemas = {
     depth: nil({ type: 'integer', enum: [1, 2] }),
     limit: nil(int(1, 50)),
     limitPerKind: nil(int(1, 25)),
-    kinds: nil(list({ type: 'string', enum: ['finding', ...KINDS, 'idea'] })),
+    kinds: nil(referenceKinds),
     author: nil(str(128, true)),
     subgoal: nil(sgIdSchema),
     beforeId: nil({ ...fidSchema, minLength: 16, maxLength: 16 }),
@@ -1635,7 +1639,7 @@ export async function registerMathResearch(sdk, researchService, projects, { pap
       check(!disposed, 'RESEARCH_TOOLS_DISPOSED');
       const { input: rawInput, context } = invocation(raw);
       const normalized = normalizeToolInput(Object.hasOwn(refinementTools, name) ? 'math_proof_refinement' : name, rawInput, { allowNativeProjectFields: projects !== undefined });
-      const input = privateTool ? teamInput(name, normalized, team[name]) : normalized;
+      let input = privateTool ? teamInput(name, normalized, team[name]) : normalized;
       if (privateTool) {
         if (name === 'math_researcher') {
           const { action, ...args } = input;
@@ -1679,8 +1683,8 @@ export async function registerMathResearch(sdk, researchService, projects, { pap
         }
       }
       try {
-        if (scoped) validateAgainstRawSchema(input, scopedSchemas[original], { errorCode: 'RESEARCH_TOOL_INVALID_INPUT' });
-        validate(name, input, projects !== undefined && !scoped, team[original], original);
+        if (scoped) input = validateAgainstRawSchema(input, scopedSchemas[original], { errorCode: 'RESEARCH_TOOL_INVALID_INPUT' });
+        validate(name, input, projects !== undefined && !scoped, team[original] ?? scopedSchemas[original], original);
         if (!privateTool && (name === 'math_project_main' || name === 'math_goal_main')
           && typeof projects?.checkMainMode === 'function') await projects.checkMainMode(context, false, input.projectId);
         safeValidatedArgs = input;

@@ -5,6 +5,7 @@
 // succeed cleanly while security/identity/mathematical invariants stay strictly enforced.
 
 import { isProxy } from 'node:util/types';
+import { teamBase } from './tool-contracts.mjs';
 
 const plain = (v) => v !== null && typeof v === 'object' && !isProxy(v) && !Array.isArray(v)
   && [null, Object.prototype].includes(Object.getPrototypeOf(v));
@@ -79,8 +80,7 @@ const TOOL_ALIASES = Object.freeze({
     extra_seed_fact_ids: 'extraSeedFactIds',
     max_rounds: 'maxRounds',
     max_automatic_continues: 'maxAutomaticContinues',
-    add_continues: 'addContinues',
-    add_max_rounds: 'addMaxRounds',
+    add_continues: 'addAutomaticContinues',
   }),
   math_subgoal_read: Object.freeze({
     subgoal_id: 'subgoalId',
@@ -193,9 +193,6 @@ const TOOL_ALIASES = Object.freeze({
     timeout_seconds: 'timeoutSeconds',
     tool_mode: 'toolMode',
   }),
-  math_worker_context: Object.freeze({
-    max_symbols: 'maxSymbols',
-  }),
   math_verification_report: Object.freeze({
     verificationReport: 'verification_report',
     repairHints: 'repair_hints',
@@ -278,7 +275,6 @@ const READ_LIMIT_CLAMPS = Object.freeze({
   gm_search: Object.freeze({ limit_per_kind: [1, 128] }),
   gm_recent: Object.freeze({ limit: [1, 50] }),
   search_arxiv_theorems: Object.freeze({ num_results: [1, 100] }),
-  math_worker_context: Object.freeze({ maxSymbols: [1, 200] }),
   math_reference_read: Object.freeze({ limit: [1, 50], limitPerKind: [1, 25], depth: [1, 2] }),
 });
 
@@ -288,9 +284,9 @@ const STRING_ARRAY_FIELDS = new Set([
 ]);
 
 const INT_FIELDS = new Set([
-  'limit', 'limitPerKind', 'limit_per_kind', 'offset', 'depth', 'num_results', 'maxSymbols',
+  'limit', 'limitPerKind', 'limit_per_kind', 'offset', 'depth', 'num_results',
   'timeoutSeconds', 'maxRounds', 'workers', 'generation', 'controlAt', 'auditAt',
-  'maxAutomaticContinues', 'addContinues', 'addMaxRounds', 'round', 'startLine', 'endLine',
+  'maxAutomaticContinues', 'addAutomaticContinues', 'round', 'startLine', 'endLine',
 ]);
 
 /** Coerce compact worker aliases ("W1".."W7", "worker_1".."worker_7") into "worker-1".."worker-7". */
@@ -332,7 +328,7 @@ function dedupeStrings(arr) {
  */
 export function normalizeToolInput(toolName, raw, { allowNativeProjectFields = true, coerceTypes = true } = {}) {
   if (!plain(raw)) return raw;
-  const aliases = TOOL_ALIASES[toolName] || null;
+  const aliases = TOOL_ALIASES[teamBase[toolName] ?? toolName];
   const out = {};
 
   for (const [rawKey, rawVal] of Object.entries(raw)) {

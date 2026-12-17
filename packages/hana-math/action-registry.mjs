@@ -27,6 +27,12 @@ function schemaAllowsNull(schema) {
   return false;
 }
 
+export function nullableSchema(schema) {
+  if (schemaAllowsNull(schema)) return schema;
+  const { description, ...inner } = schema;
+  return { ...(description ? { description } : {}), anyOf: [inner, { type: 'null' }] };
+}
+
 /**
  * Recursively convert a JSON Schema object into OpenAI / GPT Strict Schema form:
  * - Every object schema with `properties` gets `additionalProperties: false` and lists ALL declared
@@ -47,14 +53,7 @@ export function strictifyJsonSchema(schema) {
     const nextProps = {};
     for (const [key, propSchema] of Object.entries(schema.properties)) {
       const strictProp = strictifyJsonSchema(propSchema);
-      if (origRequired.has(key)) {
-        nextProps[key] = strictProp;
-      } else {
-        const { description, ...inner } = strictProp;
-        nextProps[key] = schemaAllowsNull(inner)
-          ? strictProp
-          : { ...(description ? { description } : {}), anyOf: [inner, { type: 'null' }] };
-      }
+      nextProps[key] = origRequired.has(key) ? strictProp : nullableSchema(strictProp);
     }
     return {
       ...schema,
@@ -194,6 +193,11 @@ export function padStrictNullableFields(value, schema) {
  */
 export function validateAgainstRawSchema(value, schema, { fieldPath = '$', errorCode = 'INVALID_INPUT' } = {}) {
   if (!schema || typeof schema !== 'object') return value;
+  if (Array.isArray(schema.anyOf) || Array.isArray(schema.type)) {
+    const result = validateStrictJsonSchemaValue(value, schema, fieldPath);
+    assertCheck(result.ok, errorCode, `${fieldPath} does not match the declared alternatives`);
+    return value;
+  }
   if (schema.type === 'object') {
     assertCheck(isPlainObject(value), errorCode, `${fieldPath} must be a plain object`);
     const props = schema.properties || {};

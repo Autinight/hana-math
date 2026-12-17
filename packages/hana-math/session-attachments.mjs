@@ -1,6 +1,5 @@
 import { AVATAR_LIMIT, resourceBytes } from './profile-service.mjs';
 
-export const sessionFileId = { type: 'string', minLength: 1, maxLength: 256, pattern: '^[A-Za-z0-9_-][A-Za-z0-9_.:-]*$' };
 const fail = code => { throw Object.assign(new Error(code), { code }); };
 
 export async function readAttachment(sdk, context, id, limit, tooLarge) {

@@ -1,8 +1,8 @@
 // Global SDK tool declarations must stay distinct from legacy slot controls.
-import { sessionFileId } from './session-attachments.mjs';
+import { sessionFileId } from './tool-contracts.mjs';
 import { readCursorSchema } from './read-pages.mjs';
 import { line } from './messages.mjs';
-import { validateAgainstRawSchema } from './action-registry.mjs';
+import { nullableSchema, validateAgainstRawSchema } from './action-registry.mjs';
 
 const text = { type: 'string', minLength: 1 };
 const positive = { type: 'integer', minimum: 1, maximum: Number.MAX_SAFE_INTEGER };
@@ -13,11 +13,10 @@ export const capacity = positive;
 const teamActions = ['status', 'spawn', 'steer', 'stop', 'doctor', 'result',
   'horizons_search', 'horizons_nominate', 'horizons_reviews', 'horizons_reply'];
 const goalActions = ['status', 'resume', 'acknowledge', 'pause', 'stop', 'complete'];
-export const teamBase = Object.freeze({
-  math_team_main: 'math_project_main', math_team_goal: 'math_goal_main',
-  math_team_subgoal: 'math_subgoal', math_child_subgoal: 'math_subgoal', math_team_explore: 'math_explore',
-});
 function tool(properties, required = ['action']) {
+  for (const [key, schema] of Object.entries(properties)) {
+    if (!required.includes(key)) properties[key] = nullableSchema(schema);
+  }
   return { type: 'object', additionalProperties: false, required, properties };
 }
 export function localSubgoalSchema(subgoal) {

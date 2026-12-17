@@ -1,4 +1,5 @@
-import { sessionFileId as fileId, readAttachment, readAvatarAttachment } from './session-attachments.mjs';
+import { sessionFileId as fileId } from './tool-contracts.mjs';
+import { readAttachment, readAvatarAttachment } from './session-attachments.mjs';
 import { toolDeclaration } from './tool-text.mjs';
 import { randomUUID } from 'node:crypto';
 import { defineActionTool } from './action-registry.mjs';

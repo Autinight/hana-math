@@ -1,4 +1,5 @@
 import { readPages, readCursorSchema } from './read-pages.mjs';
+import { memoryKinds } from './tool-contracts.mjs';
 // Read-only cross-project reference mounting & query service for Hana Math research projects.
 // Allows creating or mid-project attaching existing Hana Math projects as strictly read-only
 // references visible to Main and Workers (strictly isolated from Verifier).
@@ -28,7 +29,7 @@ export const REFERENCE_READONLY_WARNING = 'Read-only reference project data. Not
 const PROJECT_ID_RE = /^project-[a-z0-9][a-z0-9-]{0,59}$/;
 const FACT_ID_RE = /^[a-f0-9]{16}$/;
 const SUBGOAL_ID_RE = /^sg-[a-z0-9][a-z0-9-]{0,60}$/;
-const GM_KINDS = new Set(['finding', 'conclusion', 'example', 'counterexample', 'proof_attempt', 'direction', 'obstacle', 'dead_end', 'idea', 'master_guidance', 'elaboration']);
+export const referenceKinds = { type: 'array', minItems: 1, maxItems: 16, items: { type: 'string', enum: memoryKinds } };
 
 const isPlainObject = value => value !== null && typeof value === 'object' && !Array.isArray(value)
   && [Object.prototype, null].includes(Object.getPrototypeOf(value));
@@ -264,15 +265,16 @@ export function validateReferenceReadInput(input, { errorCode = 'RESEARCH_TOOL_I
         `Invalid math_reference_read(graph_neighbors) input: includeVerified must be a boolean. ${usage}`);
     }
   }
+  if ((action === 'gm_recent' || action === 'gm_search') && normalized.kinds !== undefined) {
+    const { kinds } = normalized;
+    check(Array.isArray(kinds) && kinds.length >= referenceKinds.minItems && kinds.length <= referenceKinds.maxItems
+      && kinds.every(k => memoryKinds.includes(k)), errorCode,
+    `Invalid math_reference_read(${action}) input: kinds must be a non-empty array of ${memoryKinds.join(', ')}. ${usage}`);
+  }
   if (action === 'gm_recent') {
     if (normalized.limit !== undefined) {
       check(Number.isInteger(normalized.limit) && normalized.limit >= 1 && normalized.limit <= 50,
         errorCode, `Invalid math_reference_read(gm_recent) input: limit must be an integer 1..50. ${usage}`);
-    }
-    if (normalized.kinds !== undefined) {
-      check(Array.isArray(normalized.kinds) && normalized.kinds.length > 0 && normalized.kinds.length <= 16
-        && normalized.kinds.every(k => typeof k === 'string' && GM_KINDS.has(k)),
-        errorCode, `Invalid math_reference_read(gm_recent) input: kinds must be a non-empty array of ${[...GM_KINDS].join(', ')}. ${usage}`);
     }
     if (normalized.author !== undefined) {
       check(typeof normalized.author === 'string' && normalized.author.trim().length > 0 && normalized.author.length <= 128,
@@ -298,11 +300,6 @@ export function validateReferenceReadInput(input, { errorCode = 'RESEARCH_TOOL_I
   if (action === 'gm_search') {
     check(typeof normalized.query === 'string' && normalized.query.trim().length > 0 && !normalized.query.includes('\0') && Buffer.byteLength(normalized.query, 'utf8') <= 4096,
       errorCode, `Invalid math_reference_read(gm_search) input: query must be a non-empty string (<=4096 bytes). ${usage}`);
-    if (normalized.kinds !== undefined) {
-      check(Array.isArray(normalized.kinds) && normalized.kinds.length > 0 && normalized.kinds.length <= 16
-        && normalized.kinds.every(k => typeof k === 'string' && GM_KINDS.has(k)),
-        errorCode, `Invalid math_reference_read(gm_search) input: kinds must be a non-empty array of ${[...GM_KINDS].join(', ')}. ${usage}`);
-    }
     if (normalized.limitPerKind !== undefined) {
       check(Number.isInteger(normalized.limitPerKind) && normalized.limitPerKind >= 1 && normalized.limitPerKind <= 25,
         errorCode, `Invalid math_reference_read(gm_search) input: limitPerKind must be an integer 1..25. ${usage}`);
