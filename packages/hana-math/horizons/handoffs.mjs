@@ -14,6 +14,13 @@ const prepared = new Set(['prepared', 'pending_create', 'create_approved']);
 const startable = new Set(['ready', 'pending_start', 'start_approved']);
 // Main and Worker selection finish before the project allocates a Goal.
 const selectionFailures = new Set(['MODEL_NOT_AVAILABLE', 'INVALID_THINKING_LEVEL', 'TOOL_SELECTION_UNCONFIRMED']);
+const creationDenials = new Set([
+  'CALLER_UNBOUND', 'PROJECT_CREATOR_DENIED', 'PROJECT_OWNER_DENIED', 'PROJECT_INVALID_INPUT',
+  'PROJECT_REFERENCE_NOT_FOUND', 'PROJECT_SUCCESSION_SUBPROJECT_FORBIDDEN', 'PROJECT_SUPERSEDED_READONLY',
+  'POOL_LEGACY_DENIED', 'POOL_ROSTER_REQUIRED', 'POOL_INVALID_CAPACITY', 'POOL_ACCESS_DENIED',
+  'PROOF_ARTIFACT_NOT_FOUND', 'FORK_ARTIFACT_INVALID', 'FORK_ARTIFACT_SOURCE_UNAVAILABLE',
+  'IDEMPOTENCY_KEY_CONFLICT', 'IDEMPOTENCY_INVALID_KEY',
+]);
 const linked = new Set([...startable, 'start_rejected', 'start_unconfirmed', 'started']);
 const project = id => typeof id === 'string' && /^project-[a-z0-9][a-z0-9-]{0,59}$/.test(id);
 const task = id => typeof id === 'string' && /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,255}$/.test(id);
@@ -119,8 +126,11 @@ function summary(row) {
   return { handoffId, candidateGoalId, version, mode, state, ...(projectId && { projectId }), ...(taskId && { taskId }) };
 }
 function matchesConfiguration(config, draft) {
-  return config?.workers === draft.workers && Array.isArray(config.referenceProjectIds)
-    && same(config.referenceProjectIds, draft.referenceProjectIds ?? []);
+  const ordinary = draft.mode === 'create';
+  return config.startGoal === false && config.workers === draft.workers && Array.isArray(config.referenceProjectIds)
+    && same(config.referenceProjectIds, draft.referenceProjectIds ?? [])
+    && config.problem === (ordinary ? draft.problem : draft.problem.trim())
+    && (ordinary ? config.derivedFrom == null : pinned(config.derivedFrom, draft));
 }
 function pinned(source, draft) {
   return source?.mode === draft.mode && source.sourceProjectId === draft.sourceProjectId
@@ -194,10 +204,14 @@ export function createHorizonHandoffs({ dataDir, archive, projects, proofArtifac
           ...setup, idempotencyKey: row.handoffId }, context);
       }
     } catch (error) {
-      if (!row.projectId && project(error?.projectId)) await remember(error);
-      // An explicit service rejection is not a lost reply. Only an unknown
-      // outcome without a project ID can be replayed via the fork store.
-      if (!row.projectId && /^(PROJECT_|PROOF_|IDEMPOTENCY_|CALLER_|HORIZONS_)/.test(error?.code)) {
+      if (!row.projectId && project(error?.projectId)) {
+        if (mode === 'create' && error.taskId == null) {
+          row.projectId = error.projectId;
+          row.state = 'setup_unconfirmed';
+          await save(() => true);
+        } else await remember(error);
+      }
+      if (!row.projectId && row.attempts === 1 && creationDenials.has(error?.code)) {
         row.state = 'create_failed';
         await save(() => true);
         fail('CREATE_FAILED');
@@ -219,7 +233,12 @@ export function createHorizonHandoffs({ dataDir, archive, projects, proofArtifac
       if (row.state === 'queued') { row.state = 'setup_unconfirmed'; await save(); }
       fail('RECEIPT_MISMATCH');
     }
-    if (actual?.projectId !== projectId || (ordinary && actual.taskId !== taskId)) return mismatch();
+    if (actual?.projectId !== projectId || (ordinary && taskId && actual.taskId !== taskId)) return mismatch();
+    if (ordinary && !taskId) {
+      if (!task(actual.taskId) || !matchesConfiguration(actual, draft)) return mismatch();
+      row.taskId = actual.taskId;
+      await save();
+    }
     if (actual.state !== 'ready') {
       if (linked.has(row.state)) fail('PROJECT_NOT_READY');
       const state = ['queued', 'preparing'].includes(actual.state) ? 'queued' : 'setup_unconfirmed';
@@ -230,8 +249,7 @@ export function createHorizonHandoffs({ dataDir, archive, projects, proofArtifac
     // explains an accepted kickoff, but cannot confirm a lost handoff start.
     const managed = actual.goalState && actual.goalState !== 'unmanaged';
     if ((actual.startup?.state !== 'skipped' && !(managed && actual.startup?.state === 'accepted'))
-        || actual.startGoal !== false || !matchesConfiguration(actual, draft) || actual.problem !== (ordinary ? draft.problem : draft.problem.trim())
-        || (ordinary ? actual.derivedFrom != null : !pinned(actual.derivedFrom, draft))) return mismatch();
+        || !matchesConfiguration(actual, draft)) return mismatch();
     if (row.state === 'queued' || row.state === 'setup_unconfirmed') {
       await inspectHistory(actor, draft);
       row.state = 'ready';
