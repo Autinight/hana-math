@@ -10,6 +10,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
 import test from 'node:test';
 import { createContextStore } from '../packages/hana-math/context-service.mjs';
+import { dashboardSelection } from '../packages/hana-math/dashboard-request.mjs';
 import { createWorkspaceSnapshotArchive } from '../packages/hana-math/workspace-snapshot-archive.mjs';
 import { createAppResearchCore, createResearchRuntime } from '../packages/hana-math/runtime/research-runtime.mjs';
 import { decodeSnapshot } from '../packages/hana-math/ui/dashboard/snapshot.mjs';
@@ -56,7 +57,7 @@ call('subgoal_solve', {'subgoalId': 'sg-step-1', 'factIds': [f1]})
 call('subgoal_abandon', {'subgoalId': 'sg-dead', 'reason': 'Counterexample found'})
 print(json.dumps({'f1': f1, 'f2': f2, 'e1': e1, 'e2': e2}))`;
 
-test('Phase 2E end-to-end: live dashboard views (overview + worker bindings, factgraph overlay, merged _status) & .hanamathgraph compat with real Python Core', posixOnly, async (t) => {
+async function seededDashboard(t) {
   const pkg = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'synthetic-2e-pkg-')));
   t.after(() => fs.rm(pkg, { recursive: true, force: true }));
   await fs.cp(path.join(REPO, 'engine/src'), path.join(pkg, 'engine/src'), {
@@ -101,6 +102,41 @@ test('Phase 2E end-to-end: live dashboard views (overview + worker bindings, fac
 
   const p = await f.create({ problem: 'Synthetic 2E problem', workers: 2 });
   const seeded = JSON.parse((await run(python, ['-I', '-S', '-B', '-c', SEED_SCRIPT, path.join(pkg, 'engine/src'), f.dataDir, p.projectId], { timeout: 15000 })).stdout);
+  return { f, p, seeded };
+}
+
+test('active successor can open its inherited graph, then overview and memory on the same dashboard', { skip: !managed }, async t => {
+  const { f, p, seeded } = await seededDashboard(t);
+  await f.service.goal('pause', { projectId: p.projectId }, origin);
+  const { artifact } = await f.service.proofArtifacts.extract({
+    projectId: p.projectId, rootFactIds: [seeded.f2], artifactKind: 'independent_result',
+    targetStatement: 'Synthetic corollary', createdBy: 'creator',
+  });
+  const { projectId } = await f.service.forkFromProof({
+    sourceProjectId: p.projectId, sourceArtifactId: artifact.artifactId,
+    mode: 'supersede_goal', confirmSupersede: true, idempotencyKey: 'dashboard-successor',
+  }, origin);
+  await f.service.goal('start', { projectId, authorized: true }, origin);
+  const dashboard = f.service.workspaceDashboard;
+  const scope = await dashboard.current(() => true);
+  assert.equal(scope.projectId, projectId);
+  assert.equal(scope.state, 'active');
+  const read = path => dashboard.read(dashboardSelection(path), scope.generation, () => true);
+  const graph = await read('/api/factgraph');
+  const overview = await read('/api/overview');
+  const memory = await read('/api/channels');
+  assert.deepEqual(graph.provenance, {
+    parentProjectId: p.projectId, seedMode: 'closure_dag', seedFactIds: [seeded.f1, seeded.f2].sort(),
+    invalidatedSeedFactIds: [], imports: [],
+  });
+  assert.deepEqual(graph.edges, [{ source: seeded.f1, target: seeded.f2 }]);
+  assert.equal(overview.project, projectId);
+  assert.equal(overview.facts, 2);
+  assert.deepEqual(memory.channels.map(c => c.kind), liveChannels);
+});
+
+test('Phase 2E end-to-end: live dashboard views (overview + worker bindings, factgraph overlay, merged _status) & .hanamathgraph compat with real Python Core', posixOnly, async (t) => {
+  const { f, p, seeded } = await seededDashboard(t);
 
   // Bind worker-1 to active subgoal sg-step-2; leave worker-2 unassigned
   await f.service.assign({ workerId: 'worker-1', task: 'Work on sg-step-2', subgoalId: 'sg-step-2' }, p.context);
@@ -201,6 +237,8 @@ test('Phase 2E WorkspaceSnapshotArchive validates archived subgoal_counts, worke
     '/api/factgraph': {
       nodes: [{ id: f1, author: 'worker-1', problem_id: meta.projectId, statement: 'Stmt', proof: 'Proof', intuition: '', predecessors: [], depth: 0 }],
       edges: [], max_depth: 0, subgoals, subgoal_edges,
+      provenance: { parentProjectId: 'project-source', seedFactIds: [f1], imports: [],
+        seedMode: 'closure_dag', invalidatedSeedFactIds: [f1] },
     },
     '/api/channels': { channels: liveChannels.map((kind, i) => ({ kind, role: roles[i], count: 0 })) },
     ...Object.fromEntries(liveChannels.map(kind => [`/api/channel/${kind}`, { kind, count: 0, entries: [] }])),
@@ -216,6 +254,7 @@ test('Phase 2E WorkspaceSnapshotArchive validates archived subgoal_counts, worke
   assert.deepEqual(ov.workers, [{ workerId: 'worker-1', state: 'idle', subgoalId: 'sg-2' }]);
   const fg = reloaded.read(ticket, { view: 'factgraph' }, () => true);
   assert.equal(fg.subgoals.length, 2);
+  assert.deepEqual(fg.provenance, panels['/api/factgraph'].provenance);
 
   // Tampered subgoal_counts mismatch with graph subgoals is rejected
   const badPanels = structuredClone(panels);

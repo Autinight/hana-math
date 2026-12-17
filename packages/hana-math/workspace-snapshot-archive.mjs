@@ -6,6 +6,7 @@ import { types } from 'node:util';
 import { dashboardSelection } from './dashboard-request.mjs';
 import { VERIFICATION_REASONS } from './verification-report.mjs';
 import { validTerminalEnd } from './terminal-dashboard-read.mjs';
+import { validGraphProvenance } from './ui/dashboard/graph-provenance.mjs';
 import { exact, liveChannels, livePaths } from './ui/dashboard/live-protocol.mjs';
 
 const BASE = 'context/workspace-snapshot', MANIFEST = `${BASE}/latest.json`, STAGED = `${BASE}/ready.json`;
@@ -98,13 +99,7 @@ function validGraph(g) {
     && Array.isArray(g.nodes) && g.nodes.length <= 4096
     && Array.isArray(g.edges) && count(g.max_depth)
     && (!hasPrunedCount || count(g.pruned_count)));
-  if (hasProvenance) {
-    const prov = g.provenance;
-    need(record(prov) && fields(prov, ['parentProjectId', 'seedFactIds', 'imports'])
-      && (prov.parentProjectId === null || text(prov.parentProjectId))
-      && Array.isArray(prov.seedFactIds) && prov.seedFactIds.every(f => match(FACT, f))
-      && Array.isArray(prov.imports) && prov.imports.length <= 256);
-  }
+  if (hasProvenance) need(record(g.provenance) && validGraphProvenance(g.provenance));
   const nodes = new Map(), outgoing = new Map(), remaining = new Map(), best = new Map(), authors = new Map();
   let withPredecessors = 0, edgeCount = 0;
   for (const n of g.nodes) {

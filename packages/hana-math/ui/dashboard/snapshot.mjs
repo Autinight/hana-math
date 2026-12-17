@@ -1,4 +1,6 @@
 // Keep this document boundary independent of the live adapter and its routes.
+import { validGraphProvenance } from './graph-provenance.mjs';
+
 const MAX_BYTES = 1 << 20;
 // Same admission limits as the exporting Project/Core graph.
 const MAX_NODES = 2048, MAX_EDGES = 32768, MAX_PREDECESSORS = 128;
@@ -49,13 +51,7 @@ function decodeSnapshotBytes(bytes) {
   if (hasSubgoals) {
     check(boundedList(g.subgoals, 256) && boundedList(g.subgoal_edges, 4096));
   }
-  if (hasProvenance) {
-    const prov = g.provenance;
-    check(hasShape(prov, ['parentProjectId', 'seedFactIds', 'imports'])
-      && (prov.parentProjectId === null || typeof prov.parentProjectId === 'string')
-      && Array.isArray(prov.seedFactIds) && prov.seedFactIds.every(f => matches(f, FACT_ID))
-      && boundedList(prov.imports, 256));
-  }
+  if (hasProvenance) check(validGraphProvenance(g.provenance));
   if (hasCompletion) {
     check(Array.isArray(g.completion_fact_ids) && g.completion_fact_ids.length > 0 && g.completion_fact_ids.length <= 64
       && g.completion_fact_ids.every(f => matches(f, FACT_ID))

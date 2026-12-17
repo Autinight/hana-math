@@ -61,6 +61,8 @@ test('M-07 runtime argument validation allows index/fact modes while rejecting i
 
 test('M-07 ProjectService dashboard view streams 3157 facts and 8616 edges via paginated index on size_limit and loads proof on demand', managed, async t => {
   const scale = buildScaleGraph(3157, 8616);
+  const provenance = { parentProjectId: 'project-source', seedFactIds: [scale.ids[0]], imports: [],
+    seedMode: 'closure_dag', invalidatedSeedFactIds: [] };
   let asOf = 'b'.repeat(64);
   let driftedOnce = false, rowBudget = 512, wrongId = false, incomplete = false;
   const fullCalls = [], indexCalls = [], factCalls = [], frameSizes = [];
@@ -112,6 +114,7 @@ test('M-07 ProjectService dashboard view streams 3157 facts and 8616 edges via p
             result: {
               projectId: request.context.projectId, asOf,
               page: {
+                ...(offset === 0 ? { provenance } : {}),
                 nodes: slice, max_depth: scale.maxDepth, total_nodes: scale.nodes.length,
                 total_edges: scale.edgesCount + Number(incomplete), offset, returned: slice.length,
                 has_more: hasMore, next_offset: hasMore ? next : null,
@@ -161,6 +164,7 @@ test('M-07 ProjectService dashboard view streams 3157 facts and 8616 edges via p
   assert.equal(graph.edges.length, 8616);
   assert.equal(graph.max_depth, scale.maxDepth);
   assert.equal(graph.detailOnDemand, true);
+  assert.deepEqual(graph.provenance, provenance);
   assert.equal(graph.asOf, asOf);
   assert.equal(graph.nodes[0].detailLoaded, false);
   // 2 pages before drift + 7 pages on retry = 9 index calls.

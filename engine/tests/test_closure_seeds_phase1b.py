@@ -7,6 +7,7 @@ import tempfile
 import unittest
 import uuid
 
+from hana_math_engine.core.factgraph import parse_frontmatter
 from hana_math_engine.core.schema import compute_fact_id
 from hana_math_engine.research import dispatch
 
@@ -437,6 +438,179 @@ class TestClosureSeedsPhase1B(unittest.TestCase):
         r_cyc = _call(self.data_dir, 'project-bad-cyc', 'seed_mount_closure', cyc_args)
         self.assertFalse(r_cyc['ok'])
         self.assertEqual(r_cyc['error']['code'], 'dependency_cycle')
+
+    def test_closure_mount_preserves_multi_author_array_and_string_external_refs(self) -> None:
+        src_multi = 'project-src-multi'
+        dst_multi = 'project-dst-multi'
+        refs_string = [
+            {'key': 'Classic2020', 'authors': 'Single Author', 'title': 'Compact Surfaces', 'year': 2020},
+        ]
+        refs_two_authors = [
+            {
+                'key': 'FL2014',
+                'authors': ['Author One', 'Author Two'],
+                'title': 'Free Boundary Surfaces',
+                'year': 2014,
+                'cited_for': 'Theorem 1.1',
+            },
+        ]
+        refs_three_authors_nested = [
+            {
+                'key': 'FKS2023',
+                'authors': ['Author Alpha', 'Author Beta', 'Author Gamma'],
+                'title': 'Index Bounds',
+                'year': 2023,
+                'meta': {'tags': ['index', 'rigidity']},
+            },
+        ]
+
+        f1 = _submit_verified(
+            self.data_dir, src_multi,
+            'Synthetic Lemma 1: baseline surface compactness property.',
+            'Standard compactness argument citing Classic2020 establishes Synthetic Lemma 1.',
+            glossary_introduces={'M_0': 'compact manifold with boundary'},
+            external_refs=refs_string,
+        )
+        f2 = _submit_verified(
+            self.data_dir, src_multi,
+            'Synthetic Lemma 2: free boundary area bound on M_0.',
+            'Combining Synthetic Lemma 1 with FL2014 gives the required area bound on M_0.',
+            predecessors=[f1],
+            external_refs=refs_two_authors,
+        )
+        f3 = _submit_verified(
+            self.data_dir, src_multi,
+            'Synthetic Theorem 3: Morse index rigidity on M_0.',
+            'Applying Synthetic Lemma 2 alongside FKS2023 yields Morse index rigidity on M_0.',
+            predecessors=[f2],
+            external_refs=refs_three_authors_nested,
+        )
+
+        ext = _call(self.data_dir, src_multi, 'proof_artifact_extract', {
+            'rootFactIds': [f3],
+            'artifactKind': 'independent_result',
+            'targetStatement': 'Synthetic Theorem 3: Morse index rigidity on M_0.',
+        })
+        self.assertTrue(ext['ok'], ext)
+        art = ext['result']
+
+        mount_args = {
+            'sourceProjectId': src_multi,
+            'sourceArtifactId': 'pa-multi0001abc',
+            'sourceContentHash': art['contentHash'],
+            'rootFactIds': list(art['rootFactIds']),
+            'facts': [
+                {
+                    'factId': f['factId'],
+                    'sourceContentSha256': f['sha256'],
+                    'problemId': f['problemId'],
+                    'author': f['author'],
+                    'predecessors': list(f['predecessors']),
+                    'statement': f['statement'],
+                    'proof': f['proof'],
+                    'intuition': f['intuition'],
+                    'glossaryIntroduces': dict(f['glossaryIntroduces']),
+                    'externalRefs': list(f['externalRefs']),
+                }
+                for f in art['facts']
+            ],
+            'glossary': dict(art['definitions']),
+        }
+        mounted = _call(self.data_dir, dst_multi, 'seed_mount_closure', mount_args)
+        self.assertTrue(mounted['ok'], mounted)
+        self.assertEqual(mounted['result']['mountedCount'], 3)
+        self.assertEqual(mounted['result']['edgeCount'], 2)
+        self.assertEqual(set(mounted['result']['seedFactIds']), {f1, f2, f3})
+
+        # Verify every mounted fact preserves exact external_refs (arrays and strings) without coercion
+        expected_authors = {
+            f1: ['Single Author'],
+            f2: [['Author One', 'Author Two']],
+            f3: [['Author Alpha', 'Author Beta', 'Author Gamma']],
+        }
+        for fid, want_authors in expected_authors.items():
+            got = _call(self.data_dir, dst_multi, 'fact_get', {'fact_id': fid})
+            self.assertTrue(got['ok'], got)
+            fm = parse_frontmatter(got['result']['markdown'])
+            self.assertEqual([r['authors'] for r in fm['external_refs']], want_authors)
+        got_f3 = _call(self.data_dir, dst_multi, 'fact_get', {'fact_id': f3})
+        self.assertEqual(
+            parse_frontmatter(got_f3['result']['markdown'])['external_refs'][0]['meta'],
+            {'tags': ['index', 'rigidity']},
+        )
+
+        # Re-extracting from mounted closure yields identical contentHash, edges, and refs
+        re_ext = _call(self.data_dir, dst_multi, 'proof_artifact_extract', {
+            'rootFactIds': [f3],
+            'artifactKind': 'independent_result',
+            'targetStatement': 'Synthetic Theorem 3: Morse index rigidity on M_0.',
+        })
+        self.assertTrue(re_ext['ok'], re_ext)
+        self.assertEqual(re_ext['result']['contentHash'], art['contentHash'])
+        self.assertEqual(re_ext['result']['proofManifest']['factCount'], 3)
+        self.assertEqual(re_ext['result']['proofManifest']['edgeCount'], 2)
+        self.assertEqual(re_ext['result']['externalRefs'], art['externalRefs'])
+
+    def test_closure_mount_rejects_excessive_nesting_and_preserves_global_depth_limit(self) -> None:
+        base_args = self._mount_args()
+
+        # 1) Overly deep nesting inside externalRefs (exceeding fact_submit's MAX_DEPTH=6) rejected
+        deep_ref_args = dict(base_args)
+        deep_ref_args['facts'] = [dict(f) for f in base_args['facts']]
+        deep_ref_args['facts'][0]['externalRefs'] = [
+            {'key': 'TooDeep', 'authors': [[['depth-exceeds-fact-submit-limit']]]},
+        ]
+        r_deep_ref = _call(self.data_dir, 'project-bad-deep-ref', 'seed_mount_closure', deep_ref_args)
+        self.assertFalse(r_deep_ref['ok'])
+        self.assertEqual(r_deep_ref['error']['code'], 'invalid_request')
+        self.assertEqual(r_deep_ref['error']['message'], 'object nesting limit')
+        self.assertFalse(
+            (self.data_dir / 'context' / 'projects' / 'project-bad-deep-ref' / 'shared' / 'fact_graph' / 'seeds.json').exists()
+        )
+
+        # 2) Overly deep nesting outside externalRefs inside a fact item still rejected at global MAX_DEPTH=6
+        deep_other_args = dict(base_args)
+        deep_other_args['facts'] = [dict(f) for f in base_args['facts']]
+        deep_other_args['facts'][0]['bogus'] = {'a': {'b': {'c': 'too-deep-outside-refs'}}}
+        r_deep_other = _call(self.data_dir, 'project-bad-deep-other', 'seed_mount_closure', deep_other_args)
+        self.assertFalse(r_deep_other['ok'])
+        self.assertEqual(r_deep_other['error']['code'], 'invalid_request')
+        self.assertEqual(r_deep_other['error']['message'], 'object nesting limit')
+
+        # 3) Non-list or non-dict externalRefs rejected cleanly
+        bad_refs_str = dict(base_args)
+        bad_refs_str['facts'] = [dict(f) for f in base_args['facts']]
+        bad_refs_str['facts'][0]['externalRefs'] = 'not-a-list'
+        r_str_refs = _call(self.data_dir, 'project-bad-refs-str', 'seed_mount_closure', bad_refs_str)
+        self.assertFalse(r_str_refs['ok'])
+        self.assertEqual(r_str_refs['error']['code'], 'invalid_request')
+
+        bad_refs_elem = dict(base_args)
+        bad_refs_elem['facts'] = [dict(f) for f in base_args['facts']]
+        bad_refs_elem['facts'][0]['externalRefs'] = ['bare-string-entry']
+        r_elem_refs = _call(self.data_dir, 'project-bad-refs-elem', 'seed_mount_closure', bad_refs_elem)
+        self.assertFalse(r_elem_refs['ok'])
+        self.assertEqual(r_elem_refs['error']['code'], 'invalid_request')
+
+        # 4) Global MAX_DEPTH=6 still enforced on unrelated operations (prepare_submission and gm_add)
+        deep_submit = _call(self.data_dir, self.src_id, 'prepare_submission', {
+            'statement': 'Deep ref check.',
+            'proof': 'Checks that global MAX_DEPTH=6 still applies to prepare_submission.',
+            'external_refs': [{'key': 'TooDeep', 'authors': [[['depth-7']]]}],
+        }, role='worker', author='worker-1')
+        self.assertFalse(deep_submit['ok'])
+        self.assertEqual(deep_submit['error']['code'], 'invalid_request')
+        self.assertEqual(deep_submit['error']['message'], 'object nesting limit')
+
+        deep_gm = _call(self.data_dir, self.src_id, 'gm_add', {
+            'kind': 'direction',
+            'claim': 'Deep link nesting check.',
+            'verifiable': False,
+            'links': {'a': {'b': {'c': {'d': {'e': 'depth-7'}}}}},
+        })
+        self.assertFalse(deep_gm['ok'])
+        self.assertEqual(deep_gm['error']['code'], 'invalid_request')
+        self.assertEqual(deep_gm['error']['message'], 'object nesting limit')
 
 
 if __name__ == '__main__':

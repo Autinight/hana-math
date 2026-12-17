@@ -1141,7 +1141,7 @@ def _parse_closure_seed_item(item: Dict[str, Any], default_problem_id: str) -> D
     proof = item.get('proof')
     intuition = item.get('intuition') or ''
     gloss = item.get('glossaryIntroduces') or {}
-    refs = item.get('externalRefs') or []
+    refs = item.get('externalRefs')
 
     _require(isinstance(problem_id, str) and _PROJECT_ID_RE.fullmatch(problem_id) is not None,
              'invalid_request', f'invalid problemId for closure seed {fid}')
@@ -1158,7 +1158,9 @@ def _parse_closure_seed_item(item: Dict[str, Any], default_problem_id: str) -> D
              'invalid_request', f'invalid intuition for closure seed {fid}')
     _require(isinstance(gloss, dict) and all(isinstance(k, str) and isinstance(v, str) for k, v in gloss.items()),
              'invalid_request', f'invalid glossaryIntroduces for closure seed {fid}')
-    cleaned_refs = clean_external_refs(refs)
+    _require(refs is None or (isinstance(refs, list) and all(isinstance(r, dict) for r in refs)),
+             'invalid_request', f'invalid externalRefs for closure seed {fid}')
+    cleaned_refs = clean_external_refs(refs or [])
     expected_id = compute_fact_id(
         problem_id=problem_id,
         predecessors=preds,

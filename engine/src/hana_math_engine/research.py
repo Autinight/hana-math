@@ -157,6 +157,23 @@ def bounded(value, depth=0, *, allow_large_glossary=False, max_list_items=MAX_IT
         require(value is None or type(value) in (bool, int), message='unsupported JSON value')
 
 
+def _bounded_seed_closure_facts(facts):
+    """Validate seed_mount_closure facts while matching fact_submit's external_refs depth."""
+    if not isinstance(facts, list):
+        bounded(facts, depth=2, max_list_items=_subproject.MAX_CLOSURE_SEEDS)
+        return
+    require(len(facts) <= _subproject.MAX_CLOSURE_SEEDS, message='list limit')
+    for item in facts:
+        if isinstance(item, dict) and isinstance(item.get('externalRefs'), list):
+            item_copy = dict(item)
+            ext_refs = item_copy['externalRefs']
+            item_copy['externalRefs'] = None
+            bounded(item_copy, depth=3)
+            bounded(ext_refs, depth=2)
+        else:
+            bounded(item, depth=3)
+
+
 def bounded_request(request):
     """Validate request JSON bounds with explicit allowances for large glossary, closure validity, and refinementScope lists."""
     if not isinstance(request, dict):
@@ -184,7 +201,7 @@ def bounded_request(request):
         req_copy['arguments'] = args_copy
         bounded(req_copy)
         if 'facts' in args:
-            bounded(args['facts'], depth=2, max_list_items=_subproject.MAX_CLOSURE_SEEDS)
+            _bounded_seed_closure_facts(args['facts'])
         if 'glossary' in args and args['glossary'] is not None:
             bounded(args['glossary'], depth=2, allow_large_glossary=True)
         return

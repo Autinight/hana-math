@@ -78,14 +78,14 @@ print(json.dumps(dispatch(data_dir, req), ensure_ascii=False))
   return env.result;
 }
 
-async function submitVerifiedFact(dataDir, projectId, { statement, proof, predecessors = [], glossary_introduces = {} }) {
+async function submitVerifiedFact(dataDir, projectId, { statement, proof, predecessors = [], glossary_introduces = {}, external_refs = [] }) {
   const args = {
     statement,
     proof,
     predecessors,
     glossary_introduces,
     intuition: 'Phase 4 synthetic verified fact',
-    external_refs: [],
+    external_refs,
   };
   const prep = await dispatchRealCore(dataDir, {
     projectId,
@@ -1340,6 +1340,276 @@ test('Agent-First Workflow Tools: manage_proof_artifact & decide_refinement_revi
     assert.equal(okDecide.details.taskStatus, 'merged');
     assert.equal(okDecide.details.publishedVersion, 'v1.1');
     assert.equal(okDecide.details.isCanonical, true);
+  } finally {
+    await svc.dispose();
+  }
+});
+
+test('4E: fork_project_from_proof mounts closures with multi-author array and string externalRefs across supersede_goal and derive_new_goal, and preserves safe Core errors with atomic rollback on failure', async (t) => {
+  let injectMountError = null;
+  let activeDataDir = null;
+  const f = await fixture(t, {
+    createCore: () => ({
+      async call(binding, operation, args) {
+        if (operation === 'seed_mount_closure' && injectMountError) {
+          const factory = injectMountError;
+          injectMountError = null;
+          throw factory();
+        }
+        return dispatchRealCore(activeDataDir, {
+          projectId: binding.projectId,
+          operation,
+          args,
+          runId: binding.runId || 'run-p4e-test',
+          role: binding.role || 'main',
+          author: binding.author || 'saved-main',
+        });
+      },
+      async dispose() { return { confirmed: true }; },
+    }),
+  });
+  activeDataDir = f.dataDir;
+  f.research.projectDashboardWriteState = () => Object.freeze({ pending: false, endedAt: 0 });
+  const svc = f.service;
+  try {
+    const created = await f.create({
+      problem: 'Prove index rigidity using multi-author literature references.',
+      title: 'Multi-Author Refs Gen 1',
+      operatorProfile: 'Synthetic researcher',
+      startGoal: false,
+    });
+    const srcId = created.projectId;
+    const fid1 = await submitVerifiedFact(f.dataDir, srcId, {
+      statement: 'Lemma 1: Compact minimal surface has finite genus.',
+      proof: 'Standard surface classification citing SingleRef2020 establishes finite genus.',
+      glossary_introduces: { Sigma_0: 'compact free-boundary minimal surface' },
+      external_refs: [{ key: 'SingleRef2020', authors: 'Classic Author', title: 'Minimal Surfaces', year: 2020 }],
+    });
+    const fid2 = await submitVerifiedFact(f.dataDir, srcId, {
+      statement: 'Lemma 2: Boundary length bound on Sigma_0.',
+      proof: 'Combining Lemma 1 with MultiTwo2014 yields the boundary length bound.',
+      predecessors: [fid1],
+      external_refs: [{
+        key: 'MultiTwo2014',
+        authors: ['Author One', 'Author Two'],
+        title: 'Boundary Bounds',
+        year: 2014,
+      }],
+    });
+    const fid3 = await submitVerifiedFact(f.dataDir, srcId, {
+      statement: 'Theorem 3: Index rigidity on Sigma_0.',
+      proof: 'Applying Lemma 2 and MultiThree2023 establishes index rigidity on Sigma_0.',
+      predecessors: [fid2],
+      external_refs: [{
+        key: 'MultiThree2023',
+        authors: ['Author Alpha', 'Author Beta', 'Author Gamma'],
+        title: 'Morse Index Estimates',
+        year: 2023,
+      }],
+    });
+    const extracted = await svc.proofArtifacts.extract({
+      projectId: srcId,
+      rootFactIds: [fid3],
+      artifactKind: 'independent_result',
+      targetStatement: 'Theorem 3: Index rigidity on Sigma_0.',
+      title: 'Index Rigidity Closure',
+      setCanonical: true,
+      createdBy: 'creator',
+    });
+    const artifact = extracted.artifact;
+
+    const defs = buildWorkflowToolDefinitions({ projects: svc, proofArtifacts: svc.proofArtifacts, papers: {} });
+    const forkTool = defs.find((d) => d.name === 'fork_project_from_proof');
+
+    // 1. Failing seed_mount_closure (safe invalid_request reason) rolls back atomically and surfaces Core code + reason
+    const srcFactsDir = path.join(f.dataDir, 'context', 'projects', srcId, 'shared', 'fact_graph', 'facts');
+    const srcFilesBefore = (await fs.readdir(srcFactsDir)).sort();
+    injectMountError = () => Object.assign(new Error('object nesting limit'), {
+      code: 'RESEARCH_RUNTIME_REJECTED',
+      operation: 'seed_mount_closure',
+      coreError: { code: 'invalid_request', message: 'object nesting limit' },
+    });
+    const rejectedNesting = await forkTool.execute({
+      sourceProjectId: srcId,
+      mode: 'supersede_goal',
+      sourceArtifactId: artifact.artifactId,
+      sourceBranchId: null,
+      seedRootFactIds: null,
+      title: 'Failed Gen 2',
+      newProblem: null,
+      confirmSupersede: true,
+      startGoal: false,
+      idempotencyKey: 'p4e-fail-nesting',
+      detail: 'summary',
+    }, origin);
+    assert.equal(rejectedNesting.isError, true);
+    assert.equal(rejectedNesting.details.error.code, 'FORK_SEED_MOUNT_INVALID_REQUEST');
+    assert.equal(rejectedNesting.details.error.category, 'invalid_input');
+    assert.equal(rejectedNesting.details.error.details?.coreCode, 'invalid_request');
+    assert.equal(rejectedNesting.details.error.details?.coreOperation, 'seed_mount_closure');
+    assert.match(rejectedNesting.details.error.message, /invalid_request/);
+    assert.match(rejectedNesting.details.error.message, /object nesting limit/);
+    assert.doesNotMatch(JSON.stringify(rejectedNesting), /coreError/);
+
+    // Atomic rollback check: source project still active/unmodified, zero lineage or disk leftovers
+    const srcAfterFail = await svc.status(srcId, origin);
+    assert.notEqual(srcAfterFail.lifecycle, 'superseded');
+    assert.equal(srcAfterFail.supersededByProjectId ?? null, null);
+    assert.deepEqual((await fs.readdir(srcFactsDir)).sort(), srcFilesBefore);
+    assert.equal(await svc.lineages.read(srcId), null);
+    assert.deepEqual((await fs.readdir(path.join(f.dataDir, 'research', 'projects'))).sort(), [srcId]);
+    assert.deepEqual((await fs.readdir(path.join(f.dataDir, 'context', 'projects'))).sort(), [srcId]);
+    assert.deepEqual((await svc.list(origin)).projects.map((p) => p.projectId), [srcId]);
+
+    // 2. Failing seed_mount_closure with io_error preserves coreCode while redacting raw OS path/message
+    injectMountError = () => Object.assign(new Error('EACCES /Users/private/secret.db'), {
+      code: 'RESEARCH_RUNTIME_REJECTED',
+      operation: 'seed_mount_closure',
+      coreError: { code: 'io_error', message: 'PermissionError: /Users/private/secret.db' },
+    });
+    const rejectedIo = await forkTool.execute({
+      sourceProjectId: srcId,
+      mode: 'derive_new_goal',
+      sourceArtifactId: artifact.artifactId,
+      sourceBranchId: null,
+      seedRootFactIds: null,
+      title: 'Failed Derived',
+      newProblem: 'Follow-up problem after IO failure.',
+      confirmSupersede: null,
+      startGoal: false,
+      idempotencyKey: 'p4e-fail-io',
+      detail: 'summary',
+    }, origin);
+    assert.equal(rejectedIo.isError, true);
+    assert.equal(rejectedIo.details.error.code, 'FORK_SEED_MOUNT_IO_ERROR');
+    assert.equal(rejectedIo.details.error.category, 'internal_error');
+    assert.equal(rejectedIo.details.error.details?.coreCode, 'io_error');
+    assert.equal(rejectedIo.details.error.details?.coreOperation, 'seed_mount_closure');
+    assert.doesNotMatch(JSON.stringify(rejectedIo), /\/Users\/private|secret\.db|PermissionError|coreError/);
+    assert.deepEqual((await fs.readdir(path.join(f.dataDir, 'research', 'projects'))).sort(), [srcId]);
+    assert.deepEqual((await fs.readdir(path.join(f.dataDir, 'context', 'projects'))).sort(), [srcId]);
+    assert.deepEqual((await svc.list(origin)).projects.map((p) => p.projectId), [srcId]);
+
+    // 3. Real derive_new_goal with multi-author array + single-author string externalRefs succeeds losslessly
+    const derivedOk = await forkTool.execute({
+      sourceProjectId: srcId,
+      mode: 'derive_new_goal',
+      sourceArtifactId: artifact.artifactId,
+      sourceBranchId: null,
+      seedRootFactIds: null,
+      title: 'Multi-Author Derived Goal',
+      newProblem: 'Extend index rigidity to higher codimension.',
+      confirmSupersede: null,
+      startGoal: false,
+      idempotencyKey: 'p4e-derive-multi',
+      detail: 'full',
+    }, origin);
+    assert.equal(derivedOk.isError, undefined, JSON.stringify(derivedOk));
+    assert.equal(derivedOk.details.ok, true);
+    assert.equal(derivedOk.details.mountedSeedCount, 3);
+    assert.equal(derivedOk.details.mountedEdgeCount, 2);
+    const derivedArt = await svc.proofArtifacts.extract({
+      projectId: derivedOk.details.projectId,
+      rootFactIds: [fid3],
+      artifactKind: 'independent_result',
+      targetStatement: 'Theorem 3: Index rigidity on Sigma_0.',
+      title: 'Derived Re-extracted Closure',
+      setCanonical: false,
+      createdBy: 'creator',
+    });
+    assert.equal(derivedArt.artifact.contentHash, artifact.contentHash);
+
+    // 4. Real supersede_goal with multi-author array externalRefs succeeds cleanly at Gen 2 (no duplicate generations)
+    const supersedeOk = await forkTool.execute({
+      sourceProjectId: srcId,
+      mode: 'supersede_goal',
+      sourceArtifactId: artifact.artifactId,
+      sourceBranchId: null,
+      seedRootFactIds: null,
+      title: 'Multi-Author Refs Gen 2',
+      newProblem: null,
+      confirmSupersede: true,
+      startGoal: false,
+      idempotencyKey: 'p4e-supersede-multi',
+      detail: 'full',
+    }, origin);
+    assert.equal(supersedeOk.isError, undefined, JSON.stringify(supersedeOk));
+    assert.equal(supersedeOk.details.ok, true);
+    assert.equal(supersedeOk.details.workspaceGeneration, 2);
+    assert.equal(supersedeOk.details.mountedSeedCount, 3);
+    assert.equal(supersedeOk.details.mountedEdgeCount, 2);
+    const gen2Art = await svc.proofArtifacts.extract({
+      projectId: supersedeOk.details.projectId,
+      rootFactIds: [fid3],
+      artifactKind: 'independent_result',
+      targetStatement: 'Theorem 3: Index rigidity on Sigma_0.',
+      title: 'Gen 2 Re-extracted Closure',
+      setCanonical: false,
+      createdBy: 'creator',
+    });
+    assert.equal(gen2Art.artifact.contentHash, artifact.contentHash);
+    const gen2F1 = await dispatchRealCore(f.dataDir, {
+      projectId: supersedeOk.details.projectId,
+      operation: 'fact_get',
+      args: { fact_id: fid1 },
+    });
+    assert.match(gen2F1.markdown, /"authors": "Classic Author"/);
+    const gen2F2 = await dispatchRealCore(f.dataDir, {
+      projectId: supersedeOk.details.projectId,
+      operation: 'fact_get',
+      args: { fact_id: fid2 },
+    });
+    assert.match(gen2F2.markdown, /\["Author One", "Author Two"\]/);
+    const gen2F3 = await dispatchRealCore(f.dataDir, {
+      projectId: supersedeOk.details.projectId,
+      operation: 'fact_get',
+      args: { fact_id: fid3 },
+    });
+    assert.match(gen2F3.markdown, /\["Author Alpha", "Author Beta", "Author Gamma"\]/);
+    const lineageAfterSuccess = await svc.lineages.read(srcId);
+    assert.equal(lineageAfterSuccess.activeProjectId, supersedeOk.details.projectId);
+    assert.equal(lineageAfterSuccess.activeWorkspaceGeneration, 2);
+    assert.equal(lineageAfterSuccess.generations.length, 2);
+    assert.deepEqual(lineageAfterSuccess.staging, []);
+
+    // 5. Fallback: unmapped RESEARCH_RUNTIME_REJECTED in workflowErrorReply preserves safe coreCode + coreOperation
+    const unmappedTool = buildWorkflowToolDefinitions({
+      projects: {
+        list: async () => ({ projects: [{ projectId: srcId }] }),
+        forkFromProof: async () => {
+          const inner = Object.assign(new Error('list limit'), {
+            code: 'RESEARCH_RUNTIME_REJECTED',
+            operation: 'fact_list',
+            coreError: { code: 'invalid_request', message: 'list limit' },
+          });
+          throw Object.assign(new Error('RESEARCH_RUNTIME_REJECTED', { cause: inner }), {
+            code: 'RESEARCH_RUNTIME_REJECTED',
+            runtime: { code: 'RESEARCH_RUNTIME_REJECTED', operation: 'fact_list' },
+          });
+        },
+      },
+      proofArtifacts: svc.proofArtifacts,
+      papers: {},
+    }).find((d) => d.name === 'fork_project_from_proof');
+    const unmappedRes = await unmappedTool.execute({
+      sourceProjectId: srcId,
+      mode: 'derive_new_goal',
+      sourceArtifactId: artifact.artifactId,
+      sourceBranchId: null,
+      seedRootFactIds: null,
+      title: 'Unmapped Core Reject',
+      newProblem: 'Check fallback error mapping.',
+      confirmSupersede: null,
+      startGoal: false,
+      idempotencyKey: 'p4e-unmapped',
+      detail: 'summary',
+    }, origin);
+    assert.equal(unmappedRes.isError, true);
+    assert.equal(unmappedRes.details.error.code, 'RESEARCH_RUNTIME_REJECTED');
+    assert.equal(unmappedRes.details.error.category, 'invalid_input');
+    assert.equal(unmappedRes.details.error.details?.coreCode, 'invalid_request');
+    assert.equal(unmappedRes.details.error.details?.coreOperation, 'fact_list');
+    assert.match(unmappedRes.details.error.message, /fact_list.*invalid_request.*list limit/);
   } finally {
     await svc.dispose();
   }

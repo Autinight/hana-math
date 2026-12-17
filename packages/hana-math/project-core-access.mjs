@@ -8,6 +8,7 @@ import { runtimeFailureInfo, runtimeManagedIpcRefusal, takeProjectReadScratch, t
   validProjectDashboardReadArguments, projectExchangeOptions, takeSettledCoreExchange } from './runtime/research-runtime.mjs';
 import { GRAPH_FACT_LIMIT, GRAPH_EDGE_LIMIT } from './project-graph.mjs';
 import { isCanonicalFact, validateFactPage } from './fact-page.mjs';
+import { validGraphProvenance } from './ui/dashboard/graph-provenance.mjs';
 
 const settledReadScratch = new WeakMap(), settledDashboardExchange = new WeakMap(), recyclableReads = new WeakMap();
 // Only the consumer of this instance's exact result can retire its Host task.
@@ -224,10 +225,7 @@ function validSubgoalOverlay(container) {
 function validProvenanceOverlay(container) {
   if (!Object.hasOwn(container, 'provenance')) return true;
   const prov = container.provenance;
-  if (!object(prov) || Object.keys(prov).sort().join(',') !== 'imports,parentProjectId,seedFactIds') return false;
-  if (prov.parentProjectId !== null && typeof prov.parentProjectId !== 'string') return false;
-  if (!Array.isArray(prov.seedFactIds) || !prov.seedFactIds.every(x => typeof x === 'string' && FACT_ID_RE.test(x))) return false;
-  if (!Array.isArray(prov.imports) || prov.imports.length > 256) return false;
+  if (!object(prov) || !validGraphProvenance(prov)) return false;
   for (const imp of prov.imports) {
     if (!object(imp) || typeof imp.importId !== 'string' || typeof imp.subgoalId !== 'string'
       || typeof imp.childProjectId !== 'string' || typeof imp.author !== 'string'

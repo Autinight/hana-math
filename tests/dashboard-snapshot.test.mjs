@@ -9,6 +9,28 @@ const sample = () => ({schemaVersion:1, kind:'hana-math.factgraph-snapshot', pro
 const encoded = bytes => ({encoding:'base64', content:Buffer.from(bytes).toString('base64')});
 const decode = value => decodeSnapshot(encoded(JSON.stringify(value)));
 
+test('snapshot preserves closure seed provenance and rejects malformed or unrelated invalidations', () => {
+  const s = sample();
+  const legacy = { parentProjectId: 'project-source', seedFactIds: [A], imports: [] };
+  const closure = { ...legacy, seedMode: 'closure_dag', invalidatedSeedFactIds: [A] };
+  for (const provenance of [legacy, closure]) {
+    s.graph.provenance = provenance;
+    assert.deepEqual(decode(s).graph.provenance, provenance);
+  }
+  for (const bad of [
+    { ...legacy, seedMode: 'closure_dag' }, { ...legacy, invalidatedSeedFactIds: [] },
+    { ...closure, seedMode: 'other' }, { ...closure, extra: true }, { ...closure, invalidatedSeedFactIds: A },
+    { ...closure, parentProjectId: null }, { ...closure, parentProjectId: '../invalid' },
+    { ...closure, seedFactIds: [], invalidatedSeedFactIds: [] }, { ...closure, seedFactIds: [A, A] },
+    { ...closure, seedFactIds: [A, 'malformed'] },
+    { ...closure, seedFactIds: Array.from({ length: 513 }, (_, i) => i.toString(16).padStart(16, '0')), invalidatedSeedFactIds: [] },
+    { ...closure, invalidatedSeedFactIds: [B] }, { ...closure, invalidatedSeedFactIds: [A, A] },
+  ]) {
+    s.graph.provenance = bad;
+    assert.throws(() => decode(s), /Invalid fact graph snapshot/);
+  }
+});
+
 test('read result decodes strict UTF-8; snapshot keeps full text and admits an empty graph', () => {
   const s = sample(); assert.deepEqual(decode(s), s);
   s.graph = {nodes:[], edges:[], max_depth:0}; assert.deepEqual(decode(s), s);

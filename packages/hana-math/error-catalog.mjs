@@ -68,6 +68,12 @@ function safeDetails(cause) {
   if (typeof src.reason === 'string' && /^[a-z0-9_]{1,64}$/.test(src.reason)) {
     out.reasonCode = src.reason;
   }
+  if (typeof src.coreCode === 'string' && /^[a-z][a-z0-9_]{0,63}$/.test(src.coreCode)) {
+    out.coreCode = src.coreCode;
+  }
+  if (typeof src.coreOperation === 'string' && /^[a-z][a-z0-9_]{0,63}$/.test(src.coreOperation)) {
+    out.coreOperation = src.coreOperation;
+  }
   return Object.keys(out).length > 0 ? out : null;
 }
 
@@ -295,6 +301,48 @@ export function classifyToolError(code, { cause = null, args = null, toolName = 
         category: 'recoverable_state',
         retryable: false,
         message: 'Source project or upstream fact_graph is unavailable on disk, so live Proof Artifact validity cannot be verified for forking.',
+        ...(details ? { details } : {}),
+      };
+    case 'FORK_SEED_MOUNT_BUSY':
+      return {
+        category: 'recoverable_state',
+        retryable: true,
+        message: 'Target project lock is busy during closure seed mounting. Retry once the project is idle.',
+        ...(details ? { details } : {}),
+      };
+    case 'FORK_SEED_MOUNT_SIZE_LIMIT':
+    case 'FORK_SEED_MOUNT_CAPACITY_EXCEEDED':
+    case 'FORK_SEED_MOUNT_ALREADY_MOUNTED':
+    case 'FORK_SEED_MOUNT_CONFLICT':
+      return {
+        category: 'recoverable_state',
+        retryable: false,
+        message: 'Closure seed mounting was rejected due to project state or storage limits; staging was rolled back without modifying the source project.',
+        ...(details ? { details } : {}),
+      };
+    case 'FORK_SEED_MOUNT_INVALID_REQUEST':
+    case 'FORK_SEED_MOUNT_MISSING_ROOT':
+    case 'FORK_SEED_MOUNT_DANGLING_PREDECESSOR':
+    case 'FORK_SEED_MOUNT_DEPENDENCY_CYCLE':
+    case 'FORK_SEED_MOUNT_UNREACHABLE_FACT':
+    case 'FORK_SEED_MOUNT_FACT_TAMPERED':
+    case 'FORK_SEED_MOUNT_DIGEST_MISMATCH':
+    case 'FORK_SEED_MOUNT_INVALID_FACT':
+    case 'FORK_SEED_MOUNT_INVALID_GLOSSARY':
+      return {
+        category: 'invalid_input',
+        retryable: false,
+        message: 'Closure seed payload failed Core validation during forking; staging was rolled back without modifying the source project.',
+        ...(details ? { details } : {}),
+      };
+    case 'FORK_SEED_MOUNT_IO_ERROR':
+    case 'FORK_SEED_MOUNT_UNSAFE_PATH':
+    case 'FORK_SEED_MOUNT_INTERNAL_ERROR':
+    case 'FORK_SEED_MOUNT_REJECTED':
+      return {
+        category: 'internal_error',
+        retryable: false,
+        message: 'Closure seed mounting failed inside Python Core; staging was rolled back without modifying the source project.',
         ...(details ? { details } : {}),
       };
     case 'PROJECT_ROLLBACK_HAS_NEW_FACTS':

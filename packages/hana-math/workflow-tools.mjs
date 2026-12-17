@@ -13,6 +13,15 @@ const isPlainObject = (v) => v !== null && typeof v === 'object' && !Array.isArr
 
 const WORKFLOW_HOST_ERROR_KINDS = new Set(['permission', 'context', 'unavailable', 'unsupported', 'timeout', 'aborted', 'invalid', 'conflict', 'host']);
 const WORKFLOW_HOST_OP_RE = /^(?:session|sessions|agent|agents|role|roles|model|models|tool|tools|task|tasks|bus|runtime|resources|storage|documents)[:.][A-Za-z][A-Za-z0-9_.-]{0,48}$/;
+const SAFE_CORE_IDENT_RE = /^[a-z][a-z0-9_]{0,63}$/;
+const SAFE_CORE_REASON_CODES = new Set([
+  'invalid_request', 'size_limit', 'busy', 'not_found', 'revoked',
+  'already_mounted', 'missing_root', 'dangling_predecessor', 'dependency_cycle',
+  'unreachable_fact', 'fact_tampered', 'digest_mismatch', 'invalid_fact',
+  'invalid_glossary', 'conflict', 'forbidden', 'seed_invalidated', 'seed_readonly',
+  'not_a_seed', 'already_invalidated', 'unsupported_seed_mode',
+  'fact_pruned', 'fact_revoked', 'fact_missing', 'closure_too_large',
+]);
 const ABSOLUTE_PATH_RE = /(?:(?:\/[A-Za-z0-9._-]+){2,}|[A-Za-z]:\\[^\s"'`<>]+)/g;
 
 const SAFE_WORKFLOW_EXACT_CODES = new Set([
@@ -81,18 +90,44 @@ function extractSafeHostDiagnostics(error) {
   return { ...(hostOperation ? { hostOperation } : {}), ...(hostKind ? { hostKind } : {}) };
 }
 
+function extractSafeCoreRejection(error) {
+  if (!error || typeof error !== 'object') return null;
+  const nested = error?.cause?.code === 'RESEARCH_RUNTIME_REJECTED' ? error.cause : null;
+  const core = nested || (error.code === 'RESEARCH_RUNTIME_REJECTED' ? error : null);
+  if (!core) return null;
+  const rawOp = core.operation ?? error.runtime?.operation ?? error.operation ?? null;
+  const coreOperation = typeof rawOp === 'string' && SAFE_CORE_IDENT_RE.test(rawOp) ? rawOp : null;
+  const rawCode = core.coreError?.code ?? core.coreCode ?? error.coreError?.code ?? error.coreCode ?? null;
+  const coreCode = typeof rawCode === 'string' && SAFE_CORE_IDENT_RE.test(rawCode) ? rawCode : null;
+  const rawMsg = core.coreError?.message ?? error.coreError?.message ?? null;
+  const safeReason = coreCode && SAFE_CORE_REASON_CODES.has(coreCode) && typeof rawMsg === 'string'
+    ? rawMsg.replace(ABSOLUTE_PATH_RE, '<redacted-path>').replace(/[\x00-\x1f\x7f]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 240)
+    : null;
+  if (!coreOperation && !coreCode) return null;
+  return { coreOperation, coreCode, safeReason: safeReason || null };
+}
+
 function workflowErrorReply(error, rawArgs = null) {
   const code = typeof error?.code === 'string' && /^[A-Z0-9_]{1,96}$/.test(error.code)
     ? error.code
     : 'WORKFLOW_FAILED';
   const classified = classifyToolError(code, { cause: error, args: rawArgs });
-  const host = extractSafeHostDiagnostics(error);
-  const isHostOrFsError = Boolean(host)
+  const coreRejection = code === 'RESEARCH_RUNTIME_REJECTED' ? extractSafeCoreRejection(error) : null;
+  const host = coreRejection ? null : extractSafeHostDiagnostics(error);
+  const isHostOrFsError = !coreRejection && (
+    Boolean(host)
     || code === 'APP_HOST_ERROR'
     || code.startsWith('HOST_')
-    || Boolean(error && typeof error === 'object' && (Object.hasOwn(error, 'syscall') || Object.hasOwn(error, 'path') || Object.hasOwn(error, 'operation')));
+    || Boolean(error && typeof error === 'object' && (Object.hasOwn(error, 'syscall') || Object.hasOwn(error, 'path') || Object.hasOwn(error, 'operation')))
+  );
   let message;
-  if (isHostOrFsError) {
+  if (coreRejection) {
+    const opLabel = coreRejection.coreOperation ? `Core operation ${coreRejection.coreOperation}` : 'Core operation';
+    const codeLabel = coreRejection.coreCode ? ` (${coreRejection.coreCode})` : '';
+    message = coreRejection.safeReason
+      ? `${opLabel} rejected${codeLabel}: ${coreRejection.safeReason}`
+      : `${opLabel} rejected${codeLabel}.`;
+  } else if (isHostOrFsError) {
     message = host?.hostOperation
       ? `The workflow request failed during Host operation ${host.hostOperation}; no raw Host error details were forwarded.`
       : (classified.message || 'The workflow request failed due to a Host or storage error.');
@@ -104,15 +139,22 @@ function workflowErrorReply(error, rawArgs = null) {
   } else {
     message = classified.message || 'The workflow request did not complete.';
   }
+  const mergedDetails = {
+    ...(classified.details || {}),
+    ...(coreRejection?.coreOperation ? { coreOperation: coreRejection.coreOperation } : {}),
+    ...(coreRejection?.coreCode ? { coreCode: coreRejection.coreCode } : {}),
+  };
   return reply({
     ok: false,
     error: {
       code,
-      category: classified.category,
-      retryable: classified.retryable,
+      category: coreRejection?.coreCode === 'invalid_request'
+        ? 'invalid_input'
+        : (coreRejection?.coreCode === 'busy' ? 'recoverable_state' : classified.category),
+      retryable: coreRejection?.coreCode === 'busy' ? true : classified.retryable,
       message,
       ...(classified.recovery ? { recovery: classified.recovery } : {}),
-      ...(classified.details ? { details: classified.details } : {}),
+      ...(Object.keys(mergedDetails).length > 0 ? { details: mergedDetails } : {}),
       ...(host || {}),
     },
   }, true);

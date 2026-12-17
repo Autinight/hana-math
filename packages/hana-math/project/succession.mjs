@@ -24,6 +24,71 @@ import {
   workersOf, assertNotSuperseded, projectWorkerPolicy, setupKickoff,
 } from './primitives.mjs';
 
+const SAFE_CORE_CODE_RE = /^[a-z][a-z0-9_]{0,63}$/;
+const ABSOLUTE_PATH_RE = /(?:(?:\/[A-Za-z0-9._-]+){2,}|[A-Za-z]:\\[^\s"'`<>]+)/g;
+
+const SEED_MOUNT_CORE_ERROR_MAP = Object.freeze({
+  invalid_request: Object.freeze({ code: 'FORK_SEED_MOUNT_INVALID_REQUEST', safeReason: true }),
+  size_limit: Object.freeze({ code: 'FORK_SEED_MOUNT_SIZE_LIMIT', safeReason: true }),
+  capacity_exceeded: Object.freeze({ code: 'FORK_SEED_MOUNT_CAPACITY_EXCEEDED', safeReason: false }),
+  already_mounted: Object.freeze({ code: 'FORK_SEED_MOUNT_ALREADY_MOUNTED', safeReason: true }),
+  missing_root: Object.freeze({ code: 'FORK_SEED_MOUNT_MISSING_ROOT', safeReason: true }),
+  dangling_predecessor: Object.freeze({ code: 'FORK_SEED_MOUNT_DANGLING_PREDECESSOR', safeReason: true }),
+  dependency_cycle: Object.freeze({ code: 'FORK_SEED_MOUNT_DEPENDENCY_CYCLE', safeReason: true }),
+  unreachable_fact: Object.freeze({ code: 'FORK_SEED_MOUNT_UNREACHABLE_FACT', safeReason: true }),
+  fact_tampered: Object.freeze({ code: 'FORK_SEED_MOUNT_FACT_TAMPERED', safeReason: true }),
+  digest_mismatch: Object.freeze({ code: 'FORK_SEED_MOUNT_DIGEST_MISMATCH', safeReason: true }),
+  invalid_fact: Object.freeze({ code: 'FORK_SEED_MOUNT_INVALID_FACT', safeReason: true }),
+  invalid_glossary: Object.freeze({ code: 'FORK_SEED_MOUNT_INVALID_GLOSSARY', safeReason: true }),
+  conflict: Object.freeze({ code: 'FORK_SEED_MOUNT_CONFLICT', safeReason: true }),
+  busy: Object.freeze({ code: 'FORK_SEED_MOUNT_BUSY', safeReason: true }),
+  io_error: Object.freeze({ code: 'FORK_SEED_MOUNT_IO_ERROR', safeReason: false }),
+  unsafe_path: Object.freeze({ code: 'FORK_SEED_MOUNT_UNSAFE_PATH', safeReason: false }),
+  internal_error: Object.freeze({ code: 'FORK_SEED_MOUNT_INTERNAL_ERROR', safeReason: false }),
+});
+
+function sanitizeCoreReason(raw) {
+  if (typeof raw !== 'string') return null;
+  const cleaned = raw
+    .replace(ABSOLUTE_PATH_RE, '<redacted-path>')
+    .replace(/[\x00-\x1f\x7f]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 240);
+  return cleaned || null;
+}
+
+function mapSeedMountCoreError(error) {
+  const nested = error?.cause?.code === 'RESEARCH_RUNTIME_REJECTED' ? error.cause : null;
+  const direct = error?.code === 'RESEARCH_RUNTIME_REJECTED' ? error : null;
+  const core = (nested && nested.operation === 'seed_mount_closure')
+    ? nested
+    : (direct && (direct.operation === 'seed_mount_closure' || direct.runtime?.operation === 'seed_mount_closure') ? direct : null);
+  if (!core) return null;
+  const rawCode = core.coreError?.code ?? core.coreCode ?? error?.coreError?.code ?? error?.coreCode ?? null;
+  const coreCode = typeof rawCode === 'string' && SAFE_CORE_CODE_RE.test(rawCode) ? rawCode : null;
+  const spec = coreCode && Object.hasOwn(SEED_MOUNT_CORE_ERROR_MAP, coreCode)
+    ? SEED_MOUNT_CORE_ERROR_MAP[coreCode]
+    : { code: 'FORK_SEED_MOUNT_REJECTED', safeReason: false };
+  const rawMsg = core.coreError?.message ?? error?.coreError?.message ?? null;
+  const safeReason = spec.safeReason ? sanitizeCoreReason(rawMsg) : null;
+  const message = safeReason
+    ? `Closure seed mount rejected by Python Core (${coreCode}): ${safeReason}`
+    : (coreCode
+      ? `Closure seed mount rejected by Python Core (${coreCode}).`
+      : 'Closure seed mount rejected by Python Core.');
+  const details = {
+    coreOperation: 'seed_mount_closure',
+    ...(coreCode ? { coreCode } : {}),
+  };
+  return Object.assign(new Error(message, { cause: error }), {
+    code: spec.code,
+    coreCode,
+    details,
+    ...(error?.runtime ? { runtime: error.runtime } : {}),
+  });
+}
+
 export function createProjectSuccession({
   sdk,
   store,
@@ -539,14 +604,19 @@ export function createProjectSuccession({
             glossaryIntroduces: object(f.glossaryIntroduces) ? { ...f.glossaryIntroduces } : {},
             externalRefs: Array.isArray(f.externalRefs) ? copy(f.externalRefs) : [],
           }));
-          const mountRes = await queueSubprojectCore(child, 'seed_mount_closure', {
-            sourceProjectId,
-            sourceArtifactId: resolvedArtifactId,
-            sourceContentHash: artifact.contentHash,
-            rootFactIds: [...artifact.rootFactIds],
-            facts: seedFactsPayload,
-            glossary: object(artifact.definitions) ? { ...artifact.definitions } : {},
-          });
+          let mountRes;
+          try {
+            mountRes = await queueSubprojectCore(child, 'seed_mount_closure', {
+              sourceProjectId,
+              sourceArtifactId: resolvedArtifactId,
+              sourceContentHash: artifact.contentHash,
+              rootFactIds: [...artifact.rootFactIds],
+              facts: seedFactsPayload,
+              glossary: object(artifact.definitions) ? { ...artifact.definitions } : {},
+            });
+          } catch (error) {
+            throw mapSeedMountCoreError(error) || error;
+          }
           const mountedSeedCount = Number.isInteger(mountRes?.mountedCount) ? mountRes.mountedCount : seedFactsPayload.length;
           const mountedEdgeCount = Number.isInteger(mountRes?.edgeCount)
             ? mountRes.edgeCount
