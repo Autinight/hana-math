@@ -263,8 +263,13 @@ export async function fixture(t, behavior = {}) {
     assert.equal((await handlers.get(schedule.handlerKey).run({ kind: 'schedule', scheduleId: schedule.scheduleId, input: schedule.payload })).status, 'started');
     await done.promise;
     const status = await service.status(queued.projectId, origin);
-    const { main } = behavior.privatePool
-      ? JSON.parse(await fs.readFile(path.join(dataDir, 'research/projects', queued.projectId, 'project.json'))) : status;
+    const file = path.join(dataDir, 'research/projects', queued.projectId, 'project.json');
+    const saved = await t.waitFor(async () => {
+      const record = JSON.parse(await fs.readFile(file));
+      assert.equal(record.taskSettlement, behavior.completeUnconfirmed ? 'unknown' : 'confirmed');
+      return record;
+    }, { interval: 1 });
+    const { main } = behavior.privatePool ? saved : status;
     const context = main?.sessionPath ? { callToken: 'opaque-main-token', sessionPath: main.sessionPath } : null;
     return { queued, status, context, projectId: queued.projectId };
   }
