@@ -8,7 +8,7 @@ const appRoot = new URL('../../packages/hana-math/', import.meta.url);
 const modules = [
   'runtime/research-runtime.mjs', 'runtime/managed-read-owner.mjs',
   'runtime/owned-core-exchange.mjs', 'runtime/python-launch.mjs',
-  'worker-context.mjs', 'read-pages.mjs', 'fact-page.mjs',
+  'worker-context.mjs', 'project-workers.mjs', 'read-pages.mjs', 'fact-page.mjs',
 ];
 
 export async function copyResearchRuntimeModules(packageRoot) {

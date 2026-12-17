@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { hasValidRunIdentity } from '../project-workers.mjs';
+import { hasValidRunIdentity, runResearcherName } from '../project-workers.mjs';
 import { readResearchExecutionPolicy } from '../worker-policy.mjs';
 import { submissionProjection } from '../submission-diagnostics.mjs';
 import { confirmResearchSessionStop, verifyResearchSessionIdle, researchSessionDiagnostics } from '../research-sessions.mjs';
@@ -259,6 +259,7 @@ export function createResearchRunStore({
     if (r.persistenceFailed) diagnostics.recordingComplete = false;
     return copy({
       runId: r.meta.runId, projectId: r.meta.projectId, taskId: r.meta.taskId,
+      ...(r.meta.privateAssignment && { researcher: runResearcherName(r.meta) }),
       ...(r.meta.mode === 'project-worker' ? { mode: r.meta.mode, workerId: r.meta.workerId, executionBridge: r.meta.executionPolicy ? 'configured-mathematical-rounds-same-session-feedback' : r.meta.workerFeedbackMode === 'same-session' ? 'bounded-three-mathematical-rounds-same-session-feedback' : 'bounded-three-turns-one-pending-per-turn', recoveryUnsettled: workerSettlementPending(r) } : {}),
       ...(r.meta.executionPolicy ? { executionPolicy: r.meta.executionPolicy, roundDeadlineAt: r.meta.roundDeadlineAt,
         consecutiveFailures: r.meta.consecutiveFailures, lastRoundOutcome: r.meta.lastRoundOutcome,
@@ -973,7 +974,7 @@ export function createResearchRunStore({
     if (r.terminalTimedOut && deferredAdmissionUnreconciled(r)) warnings.push({ runId, error: { code: 'CONTROL_TIMEOUT' } });
     return {
       projectId, runId, workerId: m.workerId, mode: m.mode, state: m.state,
-      ...(m.privateAssignment && { assignmentVersion: m.assignmentVersion, handoffRecorded: !!m.handoff,
+      ...(m.privateAssignment && { researcher: runResearcherName(m), assignmentVersion: m.assignmentVersion, handoffRecorded: !!m.handoff,
         firstRequest: m.sessions.some(e => e.role === 'worker' && e.sendState === 'accepted'),
         verifying: m.phase === 'verifying' || candidatePending(m) }),
       error: m.error ? { code: safeReason(m.error) } : null,

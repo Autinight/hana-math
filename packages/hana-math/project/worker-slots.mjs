@@ -20,7 +20,7 @@ import {
 } from './primitives.mjs';
 
 export function createProjectWorkerSlots({
-  sdk, pool,
+  sdk,
   store,
   contexts,
   profiles,
@@ -599,6 +599,12 @@ export function createProjectWorkerSlots({
     return { p, guard };
   }
 
+  function readWorkerDiagnostic(projectId, runId) {
+    const read = research.readProjectWorkerDiagnostic ?? research.projectWorkerDiagnostic;
+    check(typeof read === 'function', 'PROJECT_DOCTOR_RUN_UNAVAILABLE');
+    return bounded(read(projectId, runId));
+  }
+
   async function recheck(args, ctx) {
     const named = Object.hasOwn(args ?? {}, 'researcher');
     const keys = ['projectId', named ? 'researcher' : 'workerId', 'runId'];
@@ -606,13 +612,14 @@ export function createProjectWorkerSlots({
     check([Object.prototype, null].includes(Object.getPrototypeOf(args)) && Reflect.ownKeys(args).length === keys.length
       && keys.every(key => Object.getOwnPropertyDescriptor(args, key)?.enumerable === true
         && Object.hasOwn(Object.getOwnPropertyDescriptor(args, key), 'value')), 'PROJECT_INVALID_INPUT');
-    const projectId = contextId(args.projectId), runId = contextId(args.runId);
+    const projectId = contextId(args.projectId), runId = contextId(args.runId), researcher = args.researcher;
     const { p, guard } = await recoveryAccess(projectId, ctx, 'PROJECT_RECHECK_CHANGED');
     check((p.meta.schemaVersion === 2) === named, 'PROJECT_WORKER_MISMATCH');
     const workerId = runOwner(p.meta, runId);
     if (named) {
-      const names = await pool.authorizedNames(projectId);
-      check(names.has(workerId) && names.get(workerId) === args.researcher, 'PROJECT_WORKER_MISMATCH');
+      const run = await readWorkerDiagnostic(projectId, runId);
+      check(run?.projectId === projectId && run.runId === runId && run.workerId === workerId && run.mode === 'project-worker'
+        && researcher && run.researcher === researcher, 'PROJECT_WORKER_MISMATCH');
     } else check(workerId === contextId(args.workerId), 'PROJECT_WORKER_MISMATCH');
     const membership = () => {
       guard();
@@ -623,7 +630,7 @@ export function createProjectWorkerSlots({
     const result = await research.projectWorkerRecheck({ projectId, workerId, runId }, { guard: membership });
     if (!named) return result;
     const { workerId: _, ...receipt } = result;
-    return { ...receipt, researcher: args.researcher };
+    return { ...receipt, researcher };
   }
 
   async function reconcileRuns(args, ctx) {
@@ -655,7 +662,6 @@ export function createProjectWorkerSlots({
     });
     if (targets.length === 0) return { projectId, mode: args.mode, projectUpdated: false, allSettled: true, runs: [] };
     check(typeof research.projectWorkerReconcile === 'function', 'PROJECT_RECONCILE_UNAVAILABLE');
-    const names = p.meta.schemaVersion === 2 ? await pool.authorizedNames(projectId) : null;
     guard();
     const outcome = await research.projectWorkerReconcile({ projectId, targets, mode: args.mode }, { guard });
     guard();
@@ -684,8 +690,8 @@ export function createProjectWorkerSlots({
     return {
       projectId, mode: args.mode, projectUpdated,
       allSettled: outcome.runs.every(r => r.settled === true),
-      runs: outcome.runs.map(({ view: _view, workerId, ...row }) => names
-        ? { ...row, researcher: names.get(workerId) ?? null } : { workerId, ...row }),
+      runs: outcome.runs.map(({ view, workerId, ...row }) => p.meta.schemaVersion === 2
+        ? { ...row, researcher: view?.researcher ?? null } : { workerId, ...row }),
     };
   }
 
@@ -898,6 +904,7 @@ export function createProjectWorkerSlots({
     configureWorkers,
     start,
     verificationReads,
+    readWorkerDiagnostic,
     recheck,
     reconcileRuns,
     status,

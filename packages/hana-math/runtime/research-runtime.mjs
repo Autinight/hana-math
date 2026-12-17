@@ -10,6 +10,7 @@ import { beforeExchangeCreate, afterExchangeCreate, exchangeFiles, retireOwnedEx
 import { PYTHON_VERSION, pythonLaunch, matchesPythonRuntime, windowsAbsolute, sameWindowsPath, insideRoot,
   withWindowsFile, openWindowsExclusive } from './python-launch.mjs';
 import { WORKER_CONTEXT_CORE, validWorkerContextInput } from '../worker-context.mjs';
+import { isResearcherId, isResearcherName } from '../project-workers.mjs';
 
 const ROOT = path.resolve(fileURLToPath(new URL('../', import.meta.url)));
 const LIMIT = 1 << 20;
@@ -1330,8 +1331,7 @@ function buildResearchRuntime(sdk, { packageRoot = ROOT, platform = process.plat
       const hasWorkerId = object(binding) && Object.hasOwn(binding, 'workerId');
       const bindingKeys = hasWorkerId ? 'author,projectId,role,runId,workerId' : 'author,projectId,role,runId';
       if (!object(binding) || Object.keys(binding).sort().join(',') !== bindingKeys || !['projectId', 'runId'].every((k) => typeof binding[k] === 'string' && /^[a-z0-9][a-z0-9-]{0,63}$/.test(binding[k])) || typeof binding.author !== 'string' || !(/^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$/.test(binding.author)
-        || binding.role === 'worker' && /^person-[a-f0-9]{32}$/.test(binding.workerId)
-          && /^[\p{Script=Latin} '’-]{1,32}$/u.test(binding.author) && /\p{Script=Latin}/u.test(binding.author)) || !['main', 'worker', 'verifier'].includes(binding.role)
+        || binding.role === 'worker' && isResearcherId(binding.workerId) && isResearcherName(binding.author)) || !['main', 'worker', 'verifier'].includes(binding.role)
         || typeof operation !== 'string' || operation.length > 64 || !/^[a-z][a-z0-9]*(?:_[a-z0-9]+)+$/.test(operation)
         || !object(args)) throw fault('INVALID_REQUEST', 'Invalid binding, operation or arguments');
       if (hasWorkerId && (binding.role !== 'worker' || typeof binding.workerId !== 'string' || !/^[a-z0-9][a-z0-9-]{0,63}$/.test(binding.workerId))) throw fault('INVALID_REQUEST', 'Invalid workerId or non-worker binding');

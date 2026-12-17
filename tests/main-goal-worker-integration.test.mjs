@@ -309,6 +309,11 @@ async function fixture(t, behavior = {}) {
     return { projectId: p.projectId, goalId: started.goalId, generation: started.generation, started };
   }
   return { dataDir, sdk, privateSdk, tools, agents, get research() { return research; }, get project() { return project; }, calls, hosts, origin, tool, create, goal, dispatch, wait, event, emit, gate, close, behavior,
+    externalAssistant() {
+      const assistant = { ...creator, sessionId: 'another-assistant', path: '/opaque-host/another.jsonl' };
+      hosts.set(assistant.sessionId, assistant);
+      return hostContext(assistant);
+    },
     async restart() { await close(); await boot(); } };
 }
 
@@ -1516,6 +1521,40 @@ test('D14 D22 J06 an interrupted run releases once and leaves its exit report af
   assert.deepEqual(result, { state: 'settled', outcome: 'interrupted', remaining: 2, capacity: 2 });
   assert.match(ready.outstanding[0].report, /Iris .*Assignment 1 .*interrupted/);
   assert.equal(h.calls.tasks.filter(a => a.scope === 'session' && a.metadata?.researchRunId).length, 1);
+});
+
+test('a retired researcher stays identifiable to operators for historical repair only', options, async t => {
+  const h = await privateIntegration(t, { deferHistoricalWork: true });
+  const projectId = h.pid, assistant = h.externalAssistant();
+  await h.command('spawn', { task: 'Check the endpoint.' });
+  const { metadata: { researchRunId: runId } } = await h.dispatch();
+  await t.waitFor(async () => assert.equal((await h.status()).remaining, 2));
+  await h.close();
+  const file = path.join(h.dataDir, 'research/runs', runId, 'run.json');
+  const run = JSON.parse(await fs.readFile(file));
+  assert.ok(run.workerSettledAt);
+  delete run.workerSettledAt;
+  await fs.writeFile(file, JSON.stringify(run));
+  await h.restart();
+  const doctor = async () => good(await h.tool('math_project', { action: 'doctor', projectId }, assistant));
+  assert.ok((await doctor()).issues.includes('PROJECT_DOCTOR_UNSETTLED'));
+  await h.pool.saveProfile({ profileId: h.profiles.Iris.profileId, expectedRevision: 1, changes: { romanName: 'Irene' } }, h.operator);
+  good(await h.tool('math_researcher', { action: 'retire', romanName: 'Irene', expectedRevision: 2 }));
+  const before = await doctor();
+  assert.partialDeepStrictEqual(before.runs, [{ runId, researcher: 'Iris', recoveryUnsettled: true }]);
+  assert.doesNotMatch(JSON.stringify(before), /person-|hmr-|opaque-host/);
+  assert.deepEqual(good(await h.raw({ action: 'doctor' })).runs, []);
+  const inspect = async () => good(await h.tool('math_project', { action: 'reconcile_runs', projectId, runIds: [runId], mode: 'inspect' }, assistant));
+  assert.partialDeepStrictEqual((await inspect()).runs, [{ runId, researcher: 'Iris', settled: false }]);
+  const request = { action: 'recheck', projectId, runId, researcher: 'Iris' };
+  assert.equal((await h.tool('math_project', { ...request, researcher: 'Irene' }, assistant)).details.error.code, 'PROJECT_WORKER_MISMATCH');
+  assert.equal((await h.tool('math_project', request, h.main.context)).details.error.code, 'PROJECT_OWNER_DENIED');
+  assert.equal((await inspect()).allSettled, false);
+  const repaired = good(await h.tool('math_project', request, assistant));
+  assert.partialDeepStrictEqual(repaired, { runId, researcher: 'Iris', state: 'settled' });
+  assert.equal((await inspect()).allSettled, true);
+  assert.ok(!(await doctor()).issues.includes('PROJECT_DOCTOR_UNSETTLED'));
+  assert.deepEqual((await h.pool.roster(projectId)).researchers, []);
 });
 
 test('D23 D44 force stop keeps the reservation while the Core registration is unresolved', options, async t => {

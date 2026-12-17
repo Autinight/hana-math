@@ -1,4 +1,6 @@
 export const isResearcherId = id => typeof id === 'string' && /^person-[0-9a-f]{32}$/.test(id);
+export const isResearcherName = name => typeof name === 'string'
+  && /^[\p{Script=Latin} '’-]{1,32}$/u.test(name) && /\p{Script=Latin}/u.test(name);
 
 export function assignmentMatchesRun(run) {
   const a = run.privateAssignment;
@@ -13,6 +15,12 @@ export function isPrivateWorkerRun(run) {
 export function hasValidRunIdentity(run) {
   return isPrivateWorkerRun(run) || run?.schemaVersion === 1 && !Object.hasOwn(run, 'privateAssignment')
     && !isResearcherId(run.workerId);
+}
+
+export function runResearcherName(run) {
+  const name = run.privateAssignment?.romanName, worker = run.selections?.worker;
+  return isPrivateWorkerRun(run) && isResearcherName(name) && worker?.source === 'private-pool'
+    && worker.romanName === name ? name : null;
 }
 
 // Logical worker slots (1..7, expandable append-only via configure_workers), not a Host concurrency quota.

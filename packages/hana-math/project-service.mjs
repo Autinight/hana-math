@@ -380,7 +380,7 @@ export async function createProjectService(sdk, { pool = createPrivatePool(sdk),
     workspaceDashboard,
   } = dashboard;
   workerSlots = createProjectWorkerSlots({
-    sdk, pool,
+    sdk,
     store,
     contexts,
     profiles,
@@ -798,7 +798,7 @@ export async function createProjectService(sdk, { pool = createPrivatePool(sdk),
         && keys.every(key => main?.[key] === identity[key]), 'PROJECT_MAIN_DENIED');
       check(memory() === before && writes[0] === p.writes && writes[1] === p.coreWrites && writes[2] === p.targetWrites, 'PROJECT_DOCTOR_CHANGED');
     };
-    guard(); await bounded(authorize(p, ctx, false, guard, { readOnly: true })); guard();
+    guard(); const actor = await bounded(authorize(p, ctx, false, guard, { readOnly: true })); guard();
     const own = (value, key) => value !== null && typeof value === 'object' ? Object.getOwnPropertyDescriptor(value, key)?.value : undefined;
     const flag = value => typeof value === 'boolean' ? value : 'unknown';
     const uint = value => Number.isSafeInteger(value) && value >= 0;
@@ -834,12 +834,7 @@ export async function createProjectService(sdk, { pool = createPrivatePool(sdk),
       const row = { runId, workerId, state: 'unknown', error: null,
         ...Object.fromEntries(runFlags.map(key => [key, 'unknown'])), pendingMutationCount: 'unknown', unsettledMutation: 'unknown', recoveryWarnings: [] };
       let status, reason = workerId ? null : 'PROJECT_DOCTOR_RUN_OWNER_AMBIGUOUS';
-      if (workerId) try {
-        const readDiagnostic = typeof research.readProjectWorkerDiagnostic === 'function'
-          ? research.readProjectWorkerDiagnostic : research.projectWorkerDiagnostic;
-        check(typeof readDiagnostic === 'function', 'PROJECT_DOCTOR_RUN_UNAVAILABLE');
-        status = await bounded(readDiagnostic(projectId, runId));
-      }
+      if (workerId) try { status = await workerSlots.readWorkerDiagnostic(projectId, runId); }
       catch (error) { reason = ['RUN_NOT_FOUND', 'RUN_INVALID', 'RUN_RECORD_INVALID'].includes(errorCode(error)) ? errorCode(error) : 'PROJECT_DOCTOR_RUN_UNAVAILABLE'; }
       guard();
       const state = own(status, 'state');
@@ -850,6 +845,7 @@ export async function createProjectService(sdk, { pool = createPrivatePool(sdk),
       if (reason) { runReferenceState = 'unknown'; row.error = { code: reason }; issue(reason, runId); }
       else {
         row.state = state; const failure = errorCode(own(status, 'error')); row.error = failure ? { code: failure } : null;
+        if (p.meta.schemaVersion === 2 && actor === 'creator') row.researcher = own(status, 'researcher') ?? null;
         for (const key of runFlags) row[key] = flag(own(status, key));
         const count = own(status, 'pendingMutationCount'), pending = own(status, 'pendingMutations');
         row.pendingMutationCount = uint(count) ? count : Array.isArray(pending) ? pending.length : 'unknown';
@@ -935,14 +931,15 @@ export async function createProjectService(sdk, { pool = createPrivatePool(sdk),
     const result = { projectId, state: ['queued', 'ready', 'unconfirmed'].includes(p.meta.state) ? p.meta.state : 'unknown',
       error: projectError ? { code: projectError } : null, persistenceFailed: flag(p.persistenceFailed), project: projectView, core: coreView, goal, runs, issues, readiness,
       ready: all([projectClear, coreClear, workerClear, runsSettled, goalClear, issueHealth, ...readiness.map(item => item.value)]) };
-    await bounded(authorize(p, ctx, false, guard, { readOnly: true })); guard();
+    check(await bounded(authorize(p, ctx, false, guard, { readOnly: true })) === actor, 'PROJECT_OWNER_DENIED'); guard();
     check(JSON.stringify(goals.diagnostic(projectId)) === goalBefore, 'PROJECT_DOCTOR_CHANGED');
     if (p.meta.schemaVersion === 2) {
-      const visible = await pool.authorizedNames(projectId);
+      const visible = actor === 'creator' ? null : await pool.authorizedNames(projectId);
       guard();
       return { projectId, state: result.state, error: result.error, ready: result.ready, persistenceFailed: result.persistenceFailed,
         issues: [...new Set(issues.map(i => i.code))], readiness,
-        runs: runs.filter(x => visible.has(x.workerId)).map(({ workerId, ...other }) => ({ researcher: visible.get(workerId), ...other })) };
+        runs: runs.filter(x => visible ? visible.has(x.workerId) : x.workerId)
+          .map(({ workerId, ...other }) => visible ? { researcher: visible.get(workerId), ...other } : other) };
     }
     return result;
   }

@@ -181,6 +181,7 @@ export async function fixture(t, behavior = {}) {
       if (behavior.checkLateAdmission) options.assertAdmission();
       if (behavior.admissionError) throw Object.assign(new Error('opaque pre-admission refusal'), { code: behavior.admissionError });
       const runId = options.privateAssignment?.attempt ?? `run-${calls.starts.length}`, row = { ...input, runId, mode: 'project-worker', state: 'running', coordinatorActive: true,
+        ...(options.privateAssignment && { researcher: options.privateAssignment.romanName }),
         cleanupPending: false, runtimeCleanupPending: false, indeterminate: false, finalizing: false, coreTaskCreatePending: false, coreTaskSettlementPending: false,
         resourceBlocked: false, taskCreatePending: false, taskSettlementPending: false, schedulePending: false, recoveryUnsettled: false, theoremEstablished: false };
       jobs.set(runId, row);

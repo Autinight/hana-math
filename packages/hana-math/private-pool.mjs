@@ -3,7 +3,7 @@
 // a replay or receipt even when their settings have since changed.
 import { createHash, randomUUID } from 'node:crypto';
 import { createContextStore, contextId } from './context-service.mjs';
-import { isResearcherId } from './project-workers.mjs';
+import { isResearcherId, isResearcherName } from './project-workers.mjs';
 import { validateWorkerSelection } from './worker-selection.mjs';
 import { PERSONA_MAX_BYTES, validateAvatar } from './profile-service.mjs';
 import template from './researcher-template.generated.mjs';
@@ -26,8 +26,7 @@ const nonempty = value => typeof value === 'string' && value.trim() && value.isW
 function roman(value) {
   requirePool(nonempty(value) && !/[\p{Cc}\p{Cf}]/u.test(value), 'POOL_INVALID_ROMAN_NAME');
   const name = value.normalize('NFC').trim().replace(/ +/g, ' ');
-  requirePool(/^[\p{Script=Latin} '’-]+$/u.test(name) && /\p{Script=Latin}/u.test(name)
-    && [...name].length <= 32, 'POOL_INVALID_ROMAN_NAME');
+  requirePool(isResearcherName(name), 'POOL_INVALID_ROMAN_NAME');
   return name;
 }
 const canonical = name => name.normalize('NFKC').replaceAll('’', "'").toLowerCase();
