@@ -43,14 +43,13 @@ function check(ok, code, message) {
   if (!ok) throw fail(code, message);
 }
 
-function cleanOptionalText(value, maxBytes, code, { singleLine = false } = {}) {
+function cleanOptionalText(value, maxBytes, code, { singleLine = false, message } = {}) {
   if (value === undefined || value === null) return undefined;
-  check(typeof value === 'string' && !value.includes('\0'), code);
-  if (singleLine) check(!/[\x00-\x1f\x7f]/.test(value), code);
+  const forbidden = singleLine ? /[\x00-\x1f\x7f]/ : /\0/;
+  check(typeof value === 'string' && !forbidden.test(value), code, message);
   const trimmed = value.trim();
-  if (!trimmed) return undefined;
-  check(Buffer.byteLength(trimmed, 'utf8') <= maxBytes, code);
-  return trimmed;
+  check(Buffer.byteLength(trimmed, 'utf8') <= maxBytes, code, message);
+  return trimmed || undefined;
 }
 
 /** Validate and normalize an array of `{ projectId, label?, note? }` reference mounts. */
@@ -160,7 +159,7 @@ function actionUsageHint(action) {
     case 'list':
       return 'Use {action:"list"} (no query/path needed) to list mounted reference projectIds.';
     case 'docs':
-      return 'Use {action:"docs", projectId?} where projectId is a mounted project-... ID (omit if only 1 reference is mounted).';
+      return 'Use {action:"docs", projectId?} with a full project ID or unique label. Omit projectId for a single mount.';
     case 'fact_graph_map':
       return 'Use {action:"fact_graph_map", projectId?, includeSolvedSubgoals?}.';
     case 'fact_search':
@@ -229,15 +228,9 @@ export function validateReferenceReadInput(input, { errorCode = 'RESEARCH_TOOL_I
   }
 
   if (normalized.projectId !== undefined) {
-    check(
-      typeof normalized.projectId === 'string'
-        && normalized.projectId.trim().length > 0
-        && Buffer.byteLength(normalized.projectId.trim(), 'utf8') <= MAX_REFERENCE_LABEL_BYTES
-        && !/[\x00-\x1f\x7f/\\]/.test(normalized.projectId),
-      errorCode,
-      `Invalid math_reference_read(${action}) input: projectId must be a mounted project-... ID or mounted reference label (not a path; call {action:"list"} to inspect mounted projectIds).`,
-    );
-    normalized.projectId = normalized.projectId.trim();
+    const message = 'projectId must be a mounted project-... ID or a unique label. Use {action:"list"} to check the mounts.';
+    normalized.projectId = cleanOptionalText(normalized.projectId, MAX_REFERENCE_LABEL_BYTES, errorCode, { singleLine: true, message });
+    check(normalized.projectId, errorCode, message);
   }
   if (action === 'fact_graph_map' && normalized.includeSolvedSubgoals !== undefined) {
     check(typeof normalized.includeSolvedSubgoals === 'boolean', errorCode,
@@ -330,6 +323,23 @@ export function validateReferenceReadInput(input, { errorCode = 'RESEARCH_TOOL_I
   return normalized;
 }
 
+function mountInfo({ projectId, label, note, attachedAt }) {
+  return { projectId, ...(label ? { label } : {}), ...(note ? { note } : {}), attachedAt: attachedAt ?? null };
+}
+
+function selectReference(mounted, selector) {
+  check(mounted.length, 'PROJECT_REFERENCE_NONE');
+  if (selector !== undefined) {
+    const exact = mounted.find(ref => ref.projectId === selector);
+    if (exact) return exact;
+    const label = selector.toLowerCase();
+    mounted = mounted.filter(ref => typeof ref.label === 'string' && ref.label.trim().toLowerCase() === label);
+    check(mounted.length, 'PROJECT_REFERENCE_NOT_MOUNTED');
+  }
+  check(mounted.length === 1, 'PROJECT_REFERENCE_AMBIGUOUS');
+  return mounted[0];
+}
+
 /**
  * Strictly read-only reference project reader shared by Main (project-service) and Workers (research-service).
  * Enforces the current project's live mounted `referenceProjects` whitelist on every call.
@@ -363,24 +373,15 @@ export function createProjectReferenceReader({
 
   async function read(currentProjectId, rawArgs, { subject, recheck = () => {} } = {}) {
     const args = validateReferenceReadInput(rawArgs);
-    const mounted = structuredClone(await getMounted(currentProjectId));
-    const verifyMount = async selected => {
-      const current = await getMounted(currentProjectId);
-      const expected = selected ? mounted.filter(m => m.projectId === selected) : mounted;
-      const actual = selected ? current.filter(m => m.projectId === selected) : current;
-      check(JSON.stringify(expected) === JSON.stringify(actual), 'PROJECT_REFERENCE_NOT_MOUNTED', 'The reference selection changed.');
-      await recheck();
-    };
+    const mounted = await getMounted(currentProjectId);
 
     if (args.action === 'list') {
-      const enriched = await Promise.all(mounted.map(async ref => {
+      const entries = mounted.map(mountInfo);
+      const enriched = await Promise.all(entries.map(async ref => {
         try {
           const info = await readQuery.inspectProject({ projectId: ref.projectId, maxTerminalFacts: 0 });
           return {
-            projectId: ref.projectId,
-            ...(ref.label ? { label: ref.label } : {}),
-            ...(ref.note ? { note: ref.note } : {}),
-            attachedAt: ref.attachedAt ?? null,
+            ...ref,
             problemPreview: info.problemPreview ?? '',
             goalState: info.goalState ?? 'unknown',
             completed: Boolean(info.completed),
@@ -389,69 +390,47 @@ export function createProjectReferenceReader({
             hasResearchNarrative: Boolean(info.hasResearchNarrative),
           };
         } catch {
-          return {
-            projectId: ref.projectId,
-            ...(ref.label ? { label: ref.label } : {}),
-            ...(ref.note ? { note: ref.note } : {}),
-            attachedAt: ref.attachedAt ?? null,
-            unavailable: true,
-          };
+          return { ...ref, unavailable: true };
         }
       }));
-      return readPages(['reference', currentProjectId, subject, mounted], args, () => ({
+      return readPages(['reference', currentProjectId, subject, entries], args, () => ({
         ok: true,
         count: enriched.length,
         referenceProjects: enriched,
         readOnlyReference: true,
         authority: REFERENCE_MEMORY_AUTHORITY,
         warning: REFERENCE_READONLY_WARNING,
-      }), () => verifyMount());
+      }), async () => {
+        const current = await getMounted(currentProjectId);
+        check(JSON.stringify(current.map(mountInfo)) === JSON.stringify(entries), 'PROJECT_REFERENCE_NOT_MOUNTED');
+        await recheck();
+      });
     }
 
-    check(mounted.length > 0, 'PROJECT_REFERENCE_NONE', 'No reference projects are mounted on this project.');
-    const allowedIds = mounted.map(m => m.projectId);
-    let targetProjectId = null;
-    if (args.projectId) {
-      if (allowedIds.includes(args.projectId)) {
-        targetProjectId = args.projectId;
-      } else {
-        const needle = args.projectId.toLowerCase();
-        const labelMatches = mounted.filter(m => typeof m.label === 'string' && m.label.trim().toLowerCase() === needle);
-        if (labelMatches.length === 1) {
-          targetProjectId = labelMatches[0].projectId;
-        } else if (labelMatches.length > 1) {
-          throw fail('PROJECT_REFERENCE_AMBIGUOUS', `Reference label "${args.projectId}" matches multiple mounted projects (${labelMatches.map(m => m.projectId).join(', ')}); specify projectId.`);
-        } else {
-          const available = mounted.map(m => m.label ? `${m.projectId} ("${m.label}")` : m.projectId).join(', ');
-          throw fail('PROJECT_REFERENCE_NOT_MOUNTED', `Reference "${args.projectId}" is not mounted on this project. Mounted: ${available}.`);
-        }
-      }
-    } else if (allowedIds.length > 1) {
-      throw fail('PROJECT_REFERENCE_AMBIGUOUS', `Multiple reference projects are mounted (${allowedIds.join(', ')}); specify projectId.`);
-    } else {
-      targetProjectId = allowedIds[0];
-    }
-    const scoped = readQuery.scope({ projectIds: allowedIds, defaultProjectId: targetProjectId });
+    const { projectId, attachedAt } = selectReference(mounted, args.projectId);
+    const scoped = readQuery.scope({ projectIds: [projectId] });
 
     const wrapResult = (payload, authority) => ({
       ...payload,
       ok: true,
-      referenceProjectId: targetProjectId,
+      referenceProjectId: projectId,
       readOnlyReference: true,
       authority,
       warning: REFERENCE_READONLY_WARNING,
     });
 
-    const target = mounted.find(m => m.projectId === targetProjectId);
-    return readPages(['reference', currentProjectId, subject, target],
-      { ...args, projectId: targetProjectId }, load, () => verifyMount(targetProjectId));
+    return readPages(['reference', currentProjectId, subject, attachedAt], { ...args, projectId }, load, async () => {
+      const current = await getMounted(currentProjectId);
+      check(current.some(ref => ref.projectId === projectId && ref.attachedAt === attachedAt), 'PROJECT_REFERENCE_NOT_MOUNTED');
+      await recheck();
+    });
 
     async function load(cursor) {
       if (args.action === 'docs') {
         const [docs, glossary, goals] = await Promise.allSettled([
-          scoped.projectDocs({ projectId: targetProjectId }),
-          scoped.glossary({ projectId: targetProjectId }),
-          scoped.subgoals({ projectId: targetProjectId }),
+          scoped.projectDocs(),
+          scoped.glossary(),
+          scoped.subgoals(),
         ]);
         const available = goals.status === 'fulfilled' && Array.isArray(goals.value?.subgoals);
         const subgoals = available ? goals.value.subgoals : null;
@@ -472,7 +451,6 @@ export function createProjectReferenceReader({
       if (args.action === 'fact_graph_map') {
         const res = await scoped.factGraphMap({
           cursor,
-          projectId: targetProjectId,
           includeSolvedSubgoals: Boolean(args.includeSolvedSubgoals),
         });
         return wrapResult(res, REFERENCE_GRAPH_AUTHORITY);
@@ -480,23 +458,18 @@ export function createProjectReferenceReader({
       if (args.action === 'fact_search') {
         const res = await scoped.factSearch({
           cursor,
-          projectId: targetProjectId,
           query: args.query,
           limit: args.limit,
         });
         return wrapResult(res, REFERENCE_GRAPH_AUTHORITY);
       }
       if (args.action === 'fact_get') {
-        const res = await scoped.factGet({
-          projectId: targetProjectId,
-          factId: args.factId,
-        });
+        const res = await scoped.factGet({ factId: args.factId });
         return wrapResult(res, REFERENCE_GRAPH_AUTHORITY);
       }
       if (args.action === 'graph_neighbors') {
         const res = await scoped.graphNeighbors({
           cursor,
-          projectId: targetProjectId,
           anchorId: args.anchorId,
           depth: args.depth,
           includeFolded: Boolean(args.includeFolded),
@@ -506,7 +479,6 @@ export function createProjectReferenceReader({
       }
       if (args.action === 'gm_recent') {
         const res = await scoped.gmRecent({
-          projectId: targetProjectId,
           limit: args.limit,
           kinds: args.kinds,
           author: args.author,
@@ -520,7 +492,6 @@ export function createProjectReferenceReader({
       if (args.action === 'gm_search') {
         const res = await scoped.gmSearch({
           cursor,
-          projectId: targetProjectId,
           query: args.query,
           kinds: args.kinds,
           limitPerKind: args.limitPerKind,
@@ -530,11 +501,7 @@ export function createProjectReferenceReader({
         return wrapResult(res, REFERENCE_MEMORY_AUTHORITY);
       }
       if (args.action === 'gm_get') {
-        const res = await scoped.gmGet({
-          cursor,
-          projectId: targetProjectId,
-          id: args.id,
-        });
+        const res = await scoped.gmGet({ cursor, id: args.id });
         return wrapResult(res, REFERENCE_MEMORY_AUTHORITY);
       }
       throw fail('RESEARCH_TOOL_INVALID_INPUT', `Unsupported math_reference_read action: ${args.action}`);

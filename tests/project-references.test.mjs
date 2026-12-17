@@ -102,6 +102,7 @@ test('math_reference_read enforces mounted whitelist, read-only authority tags, 
       resolveMounted: async () => mounted,
       readCore: async (pid, op, args) => {
         if (op === 'fact_list_page') {
+          mounted = mergeReferenceProjects(mounted, [{ projectId: pid }]).referenceProjects;
           return fixtureFactPage([{ fact_id: F1, predecessors: [] }, { fact_id: F2, predecessors: [F1] }], args, pid);
         }
         if (op === 'fact_get') {
@@ -168,6 +169,8 @@ test('math_reference_read enforces mounted whitelist, read-only authority tags, 
     assert.equal(docsByLabel.referenceProjectId, 'project-3d');
     const docsByLabelKey = await reader.read('project-4d', { action: 'docs', label: '2D Bound' });
     assert.equal(docsByLabelKey.referenceProjectId, 'project-2d');
+    mounted[0].label = 'project-2d';
+    assert.equal((await reader.read('project-4d', { action: 'docs', projectId: 'project-2d' })).referenceProjectId, 'project-2d');
     await assert.rejects(
       () => reader.read('project-4d', { action: 'docs', projectId: 'Unknown Label' }),
       { code: 'PROJECT_REFERENCE_NOT_MOUNTED' },
@@ -239,7 +242,7 @@ test('project-service supports create.referenceProjects, mid-project attach_refe
     projectId: target.projectId,
     referenceProjects: [
       { projectId: refA.projectId, note: 'Focus on boundary flux lemma' },
-      { projectId: refB.projectId, label: '2D Baseline' },
+      { projectId: refB.projectId, label: 'L²/L¹' },
     ],
   }, ASSISTANT_B);
   assert.deepEqual(attached.addedProjectIds, [refB.projectId]);
@@ -256,7 +259,7 @@ test('project-service supports create.referenceProjects, mid-project attach_refe
   );
 
   // Main immediately sees refB without restarting
-  const mainDocsB = await f.service.invoke(REFERENCE_READ_TOOL, { action: 'docs', projectId: refB.projectId }, mainCtx);
+  const mainDocsB = await f.service.invoke(REFERENCE_READ_TOOL, { action: 'docs', projectId: 'L²/L¹' }, mainCtx);
   assert.equal(mainDocsB.referenceProjectId, refB.projectId);
   assert.match(mainDocsB.problemMd, /2D conformal comparison reference project/);
 
@@ -274,7 +277,7 @@ test('project-service supports create.referenceProjects, mid-project attach_refe
   );
 });
 
-test('math_reference_read normalizes null optionals & snake_case aliases and surfaces actionable validationHints', async t => {
+test('math_reference_read normalizes aliases, resumes by full ID and reports how to resolve ambiguous mounts', async t => {
   // 1. Null optional stripping + snake_case aliases + gm_search limit / fact_get id
   const normGmSearch = validateReferenceReadInput({
     action: 'gm_search',
@@ -328,6 +331,21 @@ test('math_reference_read normalizes null optionals & snake_case aliases and sur
   t.after(() => fs.rm(dataDir, { recursive: true, force: true }));
   const registered = new Map();
   const invoked = [];
+  let mounted = normalizeReferenceProjects([
+    { projectId: 'project-3d', label: 'L²/L¹' },
+    { projectId: 'project-2d', label: '2D Bound' },
+  ]);
+  const sources = [];
+  const reader = createProjectReferenceReader({
+    dataDir,
+    resolveMounted: () => mounted,
+    readCore: (pid, op) => {
+      sources.push(pid);
+      if (op === 'gm_get') return { id: GM1, claim: 'x'.repeat(40000) };
+      return { results: [] };
+    },
+  });
+  t.after(() => reader.dispose());
   const fakeSdk = {
     dataDir,
     tools: {
@@ -344,7 +362,7 @@ test('math_reference_read normalizes null optionals & snake_case aliases and sur
     setToolMode: async () => ({}),
     result: async () => ({}),
     stop: async () => ({}),
-    invoke: async (name, args) => { invoked.push({ name, args }); return { ok: true, results: [] }; },
+    invoke: async (name, args) => { invoked.push({ name, args }); return reader.read('project-4d', args); },
     recordSubmissionInputRejection: async () => {},
   };
   const reg = await registerMathResearch(fakeSdk, fakeResearch);
@@ -376,10 +394,36 @@ test('math_reference_read normalizes null optionals & snake_case aliases and sur
     },
   });
 
-  // Filesystem path passed as projectId returns explicit diagnostic hint
+  const note = { action: 'gm_get', id: GM1, context: ctx };
+  const first = await refTool.execute({ ...note, projectId: 'L²/L¹' });
+  assert.equal(first.details.referenceProjectId, 'project-3d');
+  assert.equal(first.details.hasMore, true);
+  mounted = mergeReferenceProjects(mounted, [{ projectId: 'project-3d', label: '2d bound', note: 'Updated' }]).referenceProjects;
+  const last = await refTool.execute({ ...note, projectId: first.details.referenceProjectId, cursor: first.details.nextCursor });
+  assert.equal(last.details.referenceProjectId, 'project-3d');
+  assert.equal(first.details.fragment.text + last.details.fragment.text, 'x'.repeat(40000));
+
+  sources.length = 0;
+  for (const projectId of [null, '2D Bound']) {
+    const { error } = (await refTool.execute({ ...note, projectId })).details;
+    assert.equal(error.code, 'PROJECT_REFERENCE_AMBIGUOUS');
+    assert.equal(error.category, 'invalid_input');
+    assert.match(error.message, /full project ID/);
+    assert.equal(error.recovery.action, 'list');
+  }
+  const unmounted = await refTool.execute({ ...note, projectId: '/tmp/Mayer' });
+  assert.equal(unmounted.details.error.code, 'PROJECT_REFERENCE_NOT_MOUNTED');
+  assert.equal(unmounted.details.error.category, 'recoverable_state');
+  assert.doesNotMatch(JSON.stringify(unmounted), /Mayer/);
+  mounted = [];
+  const empty = await refTool.execute(note);
+  assert.equal(empty.details.error.code, 'PROJECT_REFERENCE_NONE');
+  assert.equal(empty.details.error.category, 'recoverable_state');
+  assert.deepEqual(sources, []);
+
   const badProjReply = await refTool.execute({
     action: 'docs',
-    projectId: '/tmp/Mayer',
+    projectId: 'not\none line',
     context: ctx,
   });
   assert.equal(badProjReply.isError, true);

@@ -159,6 +159,22 @@ export function classifyToolError(code, { cause = null, args = null, toolName = 
     // --- Recoverable State Errors (machine-readable recovery path) ---
     case 'READ_POSITION_INVALID':
       return { category: 'recoverable_state', retryable: false, message: 'Discard the earlier pages and restart this read with the current selection.' };
+    case 'PROJECT_REFERENCE_NONE':
+      return { category: 'recoverable_state', retryable: false, message: lines.noReferences };
+    case 'PROJECT_REFERENCE_LIMIT_EXCEEDED':
+      return { category: 'recoverable_state', retryable: false, message: lines.mountLimit };
+    case 'PROJECT_REFERENCE_NOT_FOUND':
+      return { category: 'invalid_input', retryable: false, message: lines.referenceMissing };
+    case 'PROJECT_REFERENCE_AMBIGUOUS':
+    case 'PROJECT_REFERENCE_NOT_MOUNTED': {
+      const ambiguous = code === 'PROJECT_REFERENCE_AMBIGUOUS';
+      return {
+        category: ambiguous ? 'invalid_input' : 'recoverable_state',
+        retryable: false,
+        message: ambiguous ? lines.chooseReference : lines.referenceChanged,
+        recovery: { tool: 'math_reference_read', action: 'list', arguments: {}, requiresUserApproval: false },
+      };
+    }
     case 'PROJECT_WORKER_REQUIRED':
     case 'PROJECT_WORKER_DISABLED': {
       const required = code === 'PROJECT_WORKER_REQUIRED';

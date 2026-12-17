@@ -157,7 +157,12 @@ select('tools/control', {
   adviceAccepted: 'Guidance accepted for', reassignmentPending: 'Reassignment is pending.',
   startUnknown: 'Startup for {{romanName}} is unconfirmed',
 });
+select('recovery', {
+  noReferences: 'No reference projects are mounted', referenceMissing: 'The requested source is unavailable',
+  mountLimit: 'A project can have up to eight read-only mounts',
+});
 select('tools/planning', {
+  chooseReference: 'Select one reference by its full project ID', referenceChanged: 'This reference is unavailable.',
   childPartial: 'The round setting was saved.',
   childSubgoal: 'Record mathematical objectives', childAction: 'Choose the operation for a local',
   childDenied: 'The selection exceeds the current parent', childRequired: 'Specify the child’s authorized subset',
