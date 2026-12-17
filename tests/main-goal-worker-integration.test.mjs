@@ -2175,8 +2175,8 @@ test('C03 C08 F01 only public roster changes reach Main, mode changes preserve a
 test('X02 D21 explicit child grants share the last point but never share visits or tasks', options, async t => {
   const h = await privateIntegration(t);
   const plan = args => h.strict(args, 'math_team_subgoal');
-  const staff = (expectedRevision, researchers) => h.project.privateProjectSettings('authorize',
-    { projectId: h.pid, researchers, capacity: 1, expectedRevision }, () => {});
+  const staff = (expectedRevision, researchers, suspended = []) => h.project.privateProjectSettings('authorize',
+    { projectId: h.pid, researchers, suspended, capacity: 1, expectedRevision }, () => {});
   const subgoalId = 'sg-child', description = 'For x ≥ 0, characterize equality in the bound $x^2≥0$.';
   good(await plan({ action: 'create', subgoalId, title: 'Equality', description }));
   const delegate = { action: 'delegate', subgoalId, brief: 'Prove the converse too.' };
@@ -2196,7 +2196,15 @@ test('X02 D21 explicit child grants share the last point but never share visits 
   assert.equal((await call({ action: 'list' }, 'math_team_subgoal')).isError, true);
   good(await call({ action: 'list' }, 'math_child_subgoal'));
   assert.doesNotMatch(JSON.stringify(child), /SessionId|workerId|person-|saved-worker|Iris/);
+  const notices = () => h.calls.send.filter(row => row.sessionId === main.sessionId && row.text.includes('authorized roster has changed'));
+  await staff(2, ['Iris', 'Sage'], ['Sage']);
+  await t.waitFor(() => assert.equal(notices().length, 1));
+  assert.match(notices()[0].text, /Sage .*suspended/);
+  await staff(3, ['Iris', 'Sage']);
+  await t.waitFor(() => assert.equal(notices().length, 2));
+  assert.match(notices()[1].text, /Sage .*available/);
   const info = await childState();
+  assert.equal(info.revision, 3);
   assert.deepEqual(info.researchers.map(m => m.romanName), ['Sage']);
   const [a, b] = await Promise.all([
     h.raw({ action: 'spawn', researcher: 'Iris', decision: (await h.status()).researchers[0].decision, task: 'Only for parent.' }),
@@ -2207,8 +2215,8 @@ test('X02 D21 explicit child grants share the last point but never share visits 
   assert.equal((await h.status()).remaining, 0);
   assert.doesNotMatch(JSON.stringify(await childState()), /Only for parent|Iris/);
   assert.doesNotMatch(JSON.stringify(await h.status()), /Only for child/);
-  await staff(2, ['Iris']);
-  await staff(3, ['Iris', 'Sage']);
+  await staff(4, ['Iris']);
+  await staff(5, ['Iris', 'Sage']);
   assert.deepEqual((await childState()).researchers, []);
   assert.equal((await h.pool.roster(child.childProjectId)).remaining, 0);
   const restored = createPrivatePool(h.sdk);
