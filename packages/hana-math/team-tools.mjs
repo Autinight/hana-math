@@ -1,5 +1,4 @@
 // Global SDK tool declarations must stay distinct from legacy slot controls.
-import lines from './lines.generated.mjs';
 import { line } from './messages.mjs';
 import { validateAgainstRawSchema } from './action-registry.mjs';
 
@@ -67,17 +66,6 @@ export function teamInput(name, input, schema) {
       { code: 'RESEARCH_TOOL_INVALID_INPUT' });
   }
   return clean;
-}
-
-export function teamError(code, action) {
-  const key = ({
-    POOL_ACCESS_DENIED: 'unauthorizedStaffing', POOL_ROSTER_REQUIRED: action === 'delegate' ? 'childRequired' : 'noRoster', POOL_INVALID_CAPACITY: 'noCapacity',
-    POOL_NAME_UNAVAILABLE: action === 'delegate' ? 'childDenied' : 'unmatched', POOL_CONFLICT: 'conflict', POOL_INVALID_STOP: 'invalidStop',
-    POOL_DECISION_REQUIRED: 'decisionRequired', POOL_DECISION_CONFLICT: 'decisionConflict',
-    POOL_DECISION_STALE: action === 'stop' ? 'staleStop' : 'decisionRequired',
-    POOL_LEGACY_DENIED: 'unconfirmedStaffing',
-  })[code];
-  return key && lines[key];
 }
 
 export function teamReceipt(result) {

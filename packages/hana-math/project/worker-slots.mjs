@@ -10,7 +10,7 @@ import { MAX_PROJECT_WORKERS, PROJECT_WORKER_IDS, isResearcherId, isProjectWorke
 import { normalizeIdempotencyKey } from '../idempotency-store.mjs';
 import { extractSnippet } from '../session-naming.mjs';
 import { readLocalSubgoalsSync, formatAssignSubgoalAdvisory } from '../subgoal-telemetry.mjs';
-import {
+import { legacySubgoalTool,
   START_REJECTIONS, SUBGOAL_ID,
   object, copy, failure, check, fields, text, json, code,
   workersOf, assertNotSuperseded, workerRecordValid,
@@ -287,7 +287,7 @@ export function createProjectWorkerSlots({
               const activeSubgoalIds = readLocalSubgoalsSync(sharedDir)
                 .filter(sg => sg?.status === 'active' && typeof sg.subgoalId === 'string')
                 .map(sg => sg.subgoalId);
-              advisory = formatAssignSubgoalAdvisory({ activeSubgoalIds });
+              advisory = formatAssignSubgoalAdvisory({ activeSubgoalIds, subgoalTool: legacySubgoalTool(p.meta) });
             }
             return {
               assigned: true, projectId: p.meta.projectId, workerId, sha256, dispatch: explicit ? copy(dispatch) : null, subgoalId,

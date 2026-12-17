@@ -60,7 +60,7 @@ export function countLocalVerifiedFactsSync(sharedDir) {
  * Surfaces unlinked verified facts, stale/closed bindings, unbound workers, and
  * zero-solved backlogs so Main evolves the Subgoal DAG proactively.
  */
-export function formatSubgoalReviewSummary({ subgoals = [], workers = [], totalVerifiedFacts = 0 } = {}) {
+export function formatSubgoalReviewSummary({ subgoals = [], workers = [], totalVerifiedFacts = 0, subgoalTool = 'math_subgoal' } = {}) {
   const list = Array.isArray(subgoals) ? subgoals : [];
   const workerList = Array.isArray(workers) ? workers : [];
 
@@ -109,7 +109,7 @@ export function formatSubgoalReviewSummary({ subgoals = [], workers = [], totalV
 
   if (list.length === 0) {
     const extras = unboundWorkers.length ? ` | Unbound: ${unboundWorkers.join(', ')}` : '';
-    return `Subgoals: 0 active${extras}. Set a mathematical objective via math_subgoal(create). Bind workers via math_assign(subgoalId).`;
+    return `Subgoals: 0 active${extras}. Set a mathematical objective via ${subgoalTool}(create). Bind workers via math_assign(subgoalId).`;
   }
 
   const counts = [`${active.length} active`];
@@ -174,10 +174,10 @@ export function formatSubgoalReviewSummary({ subgoals = [], workers = [], totalV
  * Non-blocking advisory returned by math_assign when subgoalId is omitted
  * (never returned when subgoalId is supplied or explicitly set to null).
  */
-export function formatAssignSubgoalAdvisory({ activeSubgoalIds = [] } = {}) {
+export function formatAssignSubgoalAdvisory({ activeSubgoalIds = [], subgoalTool = 'math_subgoal' } = {}) {
   const ids = Array.isArray(activeSubgoalIds) ? activeSubgoalIds.filter(id => typeof id === 'string' && id) : [];
   if (ids.length === 0) {
-    return 'No subgoalId bound. Set the objective via math_subgoal(create) and pass subgoalId to link worker memories.';
+    return `No subgoalId bound. Set the objective via ${subgoalTool}(create) and pass subgoalId to link worker memories.`;
   }
   const shown = ids.slice(0, MAX_ADVISORY_SUBGOALS).join(', ');
   const tail = ids.length > MAX_ADVISORY_SUBGOALS ? `, +${ids.length - MAX_ADVISORY_SUBGOALS} more` : '';

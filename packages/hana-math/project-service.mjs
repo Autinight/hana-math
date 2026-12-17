@@ -39,7 +39,7 @@ import { extractProjectTitle, formatMainSessionTitle } from './session-naming.mj
 import { readLocalSubgoalsSync, countLocalVerifiedFactsSync, formatSubgoalReviewSummary } from './subgoal-telemetry.mjs';
 import { createProofArtifactService } from './proof-artifact-service.mjs';
 import { createProofRefinementService } from './proof-refinement-service.mjs';
-import {
+import { legacySubgoalTool,
   APP, BASE, HANDLER, WORKER, TASK_ID, PROJECT_CORE_QUEUE_WAIT_MS, PROJECT_CONTROL_MS,
   SUBGOAL_ID, MAIN_TOOLS,
   object, copy, failure, check, fields, text, json, code, factPageChanged,
@@ -1486,7 +1486,7 @@ export async function createProjectService(sdk, { pool = createPrivatePool(sdk),
         running: Boolean(w.status && jobUnsettled(w.status)),
         verifiedFactIds: Array.isArray(w.status?.verifiedFactIds) ? w.status.verifiedFactIds : [],
       }));
-      return formatSubgoalReviewSummary({ subgoals, workers, totalVerifiedFacts });
+      return formatSubgoalReviewSummary({ subgoals, workers, totalVerifiedFacts, subgoalTool: legacySubgoalTool(p.meta) });
     },
     getSubprojectSummary,
     getStartupKickoff: (projectId, mainBinding) => {

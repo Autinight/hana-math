@@ -1136,6 +1136,7 @@ test('D11 D41 C08 real registration separates team controls, strict null stop ne
   for (const extra of [{}, { researcher: 'Sage' }, { researcher: '', all: null }, { researcher: 'Iris', all: true }, { force: true }]) {
     const result = await strict({ action: 'stop', decision, ...extra });
     assert.equal(result.isError, true, JSON.stringify(result.details));
+    if (Object.keys(extra).length === 0) assert.equal(result.details.error.category, 'invalid_input');
   }
   for (const [name, args] of [
     ['math_project_main', { action: 'worker_models' }], ['math_team_main', { action: 'start' }], ['math_team_goal', { action: 'wait' }],
@@ -1143,7 +1144,11 @@ test('D11 D41 C08 real registration separates team controls, strict null stop ne
     ['math_team_main', { action: 'spawn', task: 'try', researcher: 'Sage', decision }],
     ['math_team_main', { action: 'spawn', task: 'try', researcher: 'Iris', decision, thinkingLevel: 'low' }],
     ['math_staffing', { action: 'authorize', projectId: pid, researchers: ['Iris', 'Sage'], capacity: 4, expectedRevision: 1 }],
-  ]) assert.equal((await raw(args, name)).isError, true, name);
+  ]) {
+    const result = await raw(args, name);
+    assert.equal(result.isError, true, name);
+    if (name === 'math_staffing') assert.equal(result.details.error.category, 'permission_denied');
+  }
   assert.equal(h.calls.abort.length, 0);
   assert.equal(h.privateSdk.created.length, 0);
   assert.deepEqual((await status()).researchers, state.researchers);

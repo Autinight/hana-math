@@ -1,6 +1,6 @@
 import { toolDeclaration } from './tool-text.mjs';
 import { researchOperations } from './research-bindings.mjs';
-import { localSubgoalSchema, teamTools, teamInput, teamBase, teamReceipt, teamError, names as privateNames, capacity } from './team-tools.mjs';
+import { localSubgoalSchema, teamTools, teamInput, teamBase, teamReceipt, names as privateNames, capacity } from './team-tools.mjs';
 import lines from './lines.generated.mjs';
 import { readActionPages, readPages, readCursorSchema } from './read-pages.mjs';
 import { MATERIAL_READ } from './material-read.mjs';
@@ -209,7 +209,7 @@ const corePagedReads = new Set(['gm_search', 'gm_get', 'fact_search', 'fact_grap
   'fact_closure', 'fact_frontier', 'fact_pruned_search']);
 const graphViews = ['all', 'dependencies', 'dependents', 'notes'];
 const graphModes = ['structure', 'full'];
-function validate(name, input, projects = false, declaration) {
+function validate(name, input, projects = false, declaration, publishedName = name) {
   if (corePagedReads.has(name)) {
     if (input.cursor === null) delete input.cursor;
     optional(input, 'cursor', value => check(typeof value === 'string' && /^p[0-9]{1,10}_[0-9]{1,10}_[0-9a-f]{64}$/.test(value),
@@ -545,7 +545,7 @@ function validate(name, input, projects = false, declaration) {
     if (input.submissionId === null) delete input.submissionId;
     if (input.section !== 'glossary' && (input.symbol == null || input.symbol === '')) delete input.symbol;
     check(validWorkerContextInput(input), 'RESEARCH_TOOL_INVALID_INPUT',
-      'Invalid math_worker_context input: use {section:"assignment"}, {section:"guidance"}, {section:"review", submissionId:"..."}, or {section:"glossary", symbol:"..."}.');
+      `Select a listed ${publishedName} section. A review needs its submissionId and a glossary entry needs its symbol.`);
   } else if (name === 'gm_search' || name === 'fact_search') {
     const limit = name === 'gm_search' ? 'limit_per_kind' : 'limit';
     const searchHint = name === 'gm_search'
@@ -582,12 +582,12 @@ function validate(name, input, projects = false, declaration) {
     const gmGetHint = 'Invalid gm_get input: provide a 16-character lowercase hex id and optionally its continuation cursor.';
     fields(input, ['id', 'cursor'], ['id'], gmGetHint); fid(input.id, gmGetHint);
   } else if (name === 'fact_graph_map') {
-    const mapHint = 'Invalid fact_graph_map input: choose structure or full, an optional cursor and a boolean include_solved_subgoals.';
+    const mapHint = 'Choose structure or full and use the continuation position from that view.';
     fields(input, ['include_solved_subgoals', 'mode', 'cursor'], [], mapHint);
     if (input.include_solved_subgoals === null) delete input.include_solved_subgoals;
     optional(input, 'include_solved_subgoals', (v) => check(typeof v === 'boolean', 'RESEARCH_TOOL_INVALID_INPUT', mapHint));
   } else if (name === 'graph_neighbors') {
-    const navHint = 'Invalid graph_neighbors input: anchorId (required sg-* subgoalId or 16-hex fact_id), optional view, cursor, depth (positive integer), include_folded (boolean), include_verified (boolean).';
+    const navHint = 'Provide a visible anchorId and a positive integer depth. Use only the views and filters listed for this graph.';
     fields(input, ['anchorId', 'depth', 'include_folded', 'include_verified', 'view', 'cursor'], ['anchorId'], navHint);
     if (input.view === null) delete input.view;
     optional(input, 'view', v => check(graphViews.includes(v), 'RESEARCH_TOOL_INVALID_INPUT',
@@ -634,7 +634,7 @@ function validate(name, input, projects = false, declaration) {
       subgoalIdCheck(input.subgoalId);
     }
   } else if (name === 'math_subgoal') {
-    const sgHint = 'Invalid math_subgoal input: flat subgoals only (no parentSubgoalId). Actions: create, update, solve, abandon, reopen, list, get. Persistent projects only: delegate, subproject_status, subproject_message, subproject_extend, subproject_resume, subproject_merge, subproject_abort.';
+    const sgHint = 'Use a listed action and a flat sg-* objective ID. Check the required fields for that action. Nested objectives are unavailable.';
     check(typeof input.action === 'string' && SUBGOAL_ACTIONS.includes(input.action), 'RESEARCH_TOOL_INVALID_INPUT', sgHint);
     const subgoalIdCheck = (v) => check(typeof v === 'string' && SUBGOAL_ID.test(v), 'RESEARCH_TOOL_INVALID_INPUT', sgHint);
     const uniqueSubgoalIds = (v) => check(Array.isArray(v) && v.length <= ITEMS && v.every(item => typeof item === 'string' && SUBGOAL_ID.test(item)) && new Set(v).size === v.length, 'RESEARCH_TOOL_INVALID_INPUT', sgHint);
@@ -729,16 +729,16 @@ function validate(name, input, projects = false, declaration) {
     }
   } else if (name === 'fact_submit') {
     fields(input, ['statement', 'proof', 'predecessors', 'glossary_introduces', 'intuition', 'source_id', 'external_refs'], ['statement', 'proof'],
-      'Invalid fact_submit input: allowed fields are statement (required), proof (required), predecessors (array of 16-hex IDs or null), glossary_introduces (object or null), intuition (string or null), source_id (string or null), external_refs (array of plain objects or null).');
-    string(input.statement, TEXT, true, 'Invalid fact_submit input: statement must be a non-empty string.');
-    string(input.proof, TEXT, true, 'Invalid fact_submit input: proof must be a non-empty string.');
+      'Invalid submission. allowed fields are statement (required), proof (required), predecessors (array of 16-hex IDs or null), glossary_introduces (object or null), intuition (string or null), source_id (string or null), external_refs (array of plain objects or null).');
+    string(input.statement, TEXT, true, 'Invalid submission. statement must be a non-empty string.');
+    string(input.proof, TEXT, true, 'Invalid submission. proof must be a non-empty string.');
     if (Array.isArray(input.predecessors)) input.predecessors = [...new Set(input.predecessors)];
-    optional(input, 'predecessors', nullable((v) => predecessors(v, 'Invalid fact_submit input: predecessors must be null or an array of 16-character lowercase hex fact IDs.')));
+    optional(input, 'predecessors', nullable((v) => predecessors(v, 'Invalid submission. predecessors must be null or an array of 16-character lowercase hex fact IDs.')));
     optional(input, 'glossary_introduces', (v) => glossary(v, 'glossary_introduces'));
     if (input.intuition === null) input.intuition = '';
-    optional(input, 'intuition', (v) => string(v, TEXT, false, 'Invalid fact_submit input: intuition must be a string or null.'));
-    optional(input, 'source_id', nullable((v) => string(v, SMALL, false, 'Invalid fact_submit input: source_id must be null or a string (<=4096 bytes) referencing a global-memory finding ID.')));
-    optional(input, 'external_refs', nullable((v) => check(Array.isArray(v) && v.every(plain), 'RESEARCH_TOOL_INVALID_INPUT', 'Invalid fact_submit input: external_refs must be null or an array of plain JSON objects (not bare strings).')));
+    optional(input, 'intuition', (v) => string(v, TEXT, false, 'Invalid submission. intuition must be a string or null.'));
+    optional(input, 'source_id', nullable((v) => string(v, SMALL, false, 'Invalid submission. source_id must be null or a string (<=4096 bytes) referencing a global-memory finding ID.')));
+    optional(input, 'external_refs', nullable((v) => check(Array.isArray(v) && v.every(plain), 'RESEARCH_TOOL_INVALID_INPUT', 'Invalid submission. external_refs must be null or an array of plain JSON objects (not bare strings).')));
   } else if (name === 'fact_get') {
     const getHint = 'Invalid fact_get input: use a 16-character lowercase hex fact_id and optional cursor (null, "start" or nextCursor).';
     fields(input, ['fact_id', 'cursor'], ['fact_id'], getHint); fid(input.fact_id, getHint);
@@ -847,10 +847,10 @@ function validate(name, input, projects = false, declaration) {
     }
     if (input.status === 'completed') {
       check(Array.isArray(input.fact_ids) && input.fact_ids.length > 0, 'RESEARCH_TOOL_INVALID_INPUT',
-        'Invalid math_worker_handoff input: status="completed" requires non-empty fact_ids citing verified project facts; submit proofs via fact_submit first or use status="blocked"/"needs_split".');
+        'Invalid math_worker_handoff input: status="completed" requires non-empty fact_ids citing verified project facts; wait for proof registration or use status="blocked"/"needs_split".');
     }
   } else if (name === 'math_verification_report') {
-    const reportHint = 'Invalid math_verification_report input: provide {verification_report:{summary, critical_errors?, gaps?}, verdict:"correct"|"wrong", repair_hints?}. Each issue: {location, issue, reason?:"incorrect"|"incomplete"|"unresolved"|null}.';
+    const reportHint = 'Provide {verification_report:{summary, critical_errors?, gaps?}, verdict:"correct"|"wrong", repair_hints?}. Each issue: {location, issue, reason?:"incorrect"|"incomplete"|"unresolved"|null}.';
     fields(input, ['verification_report', 'verdict', 'repair_hints'], ['verification_report', 'verdict'], reportHint);
     if (input.repair_hints === undefined || input.repair_hints === null) input.repair_hints = '';
     const report = input.verification_report;
@@ -1346,7 +1346,7 @@ const factGetMessages = Object.freeze({
   SUBPROJECT_SIZE_LIMIT: 'A Core storage or payload limit was reached. Check project files, seed or closure size, and the import ledger. This is not an active subproject limit.',
   GRAPH_ANCHOR_NOT_FOUND: 'No active fact or subgoal with that anchorId was found in this project.',
   PROJECT_REFERENCE_NOT_FOUND: 'One or more specified referenceProjects do not exist in this Hana Math App.',
-  PROJECT_REFERENCE_NONE: 'No reference projects are mounted on this project. Mount one at create or via math_project({action:"attach_reference", projectId, referenceProjects}).',
+  PROJECT_REFERENCE_NONE: 'No reference projects are mounted here. Ask the project owner to attach a reference before reading it.',
   PROJECT_REFERENCE_NOT_MOUNTED: 'The requested projectId is not mounted as a reference on this project.',
   PROJECT_REFERENCE_AMBIGUOUS: 'Multiple reference projects are mounted; specify projectId explicitly.',
   PROJECT_REFERENCE_LIMIT_EXCEEDED: `At most ${MAX_PROJECT_REFERENCES} reference projects can be mounted on one project.`,
@@ -1355,13 +1355,11 @@ const factGetMessages = Object.freeze({
   EXPLORE_BUSY: 'The previous turn is still running. Wait for its result before sending a follow-up.',
   EXPLORE_SESSION_CLOSED: 'This consultation is closed. A new question needs a new consultation.',
   EXPLORE_CONCURRENCY_LIMIT: 'Maximum concurrent explorer runs reached for this project; wait for an active run to finish or stop one first.',
-  MAIN_CONTROL_WORK_DENIED: 'Worker assignment/start is blocked because this project Goal is not in a workable state (e.g. blocked after an interruption/restart, stopping, or completed). Call math_goal_main({action:"status", projectId}) to inspect the Goal state; if blocked or parked after restart, call math_goal_main({action:"resume", projectId}) first (do not call continue_work on an inactive Goal).',
-  MAIN_CONTROL_INACTIVE: 'This project Goal is not currently active (it may be blocked, paused, stopped, or parked after restart). Call math_goal_main({action:"status", projectId}) to inspect its state, and use math_goal_main({action:"resume", projectId}) to reactivate it (continue_work only applies to an already active Goal).',
   PROJECT_NOT_READY: 'The project or its workspace material is not ready (setup may still be running, or this is a pre-v1.0 legacy workspace incompatible with native v1.0+ execution — create a new project and optionally mount the old project read-only via referenceProjects).',
   PROJECT_RECORD_INVALID: lines.invalidProject,
-  PROJECT_OWNER_DENIED: 'Any external Hana assistant session can use this action. The original chat is not required. Bound project Main should use math_project_main, math_goal_main, math_subgoal, fact_graph_map, and gm_recent instead.',
-  HANDOFF_UNVERIFIED_FACTS: 'Handoff rejected: one or more cited fact_ids do not exist as active verified facts in this project. Submit proofs via fact_submit and wait for verifier acceptance first, or use status="blocked"/"needs_split".',
-  HANDOFF_SUBMISSION_PENDING: 'Handoff rejected: a fact_submit candidate is still pending verification in this round. End your turn to receive verifier feedback before handing off.',
+  PROJECT_OWNER_DENIED: 'This action requires an authorized external session. A legacy Main can use math_project_main for its own project controls.',
+  HANDOFF_UNVERIFIED_FACTS: 'Cite only active verified Facts in this project. Wait for registration before reporting completion.',
+  HANDOFF_SUBMISSION_PENDING: 'A candidate is awaiting independent review. End this turn and check the verdict before handing off.',
   PROJECT_MAIN_DENIED: 'This action requires the project’s bound Main session and its own matching projectId (omit projectId or pass the exact bound projectId).',
   HORIZONS_NOMINATION_UNCONFIRMED: 'Nomination not confirmed. Continue research without waiting for review. Retry only with the same key and content.',
   HORIZONS_DIALOGUE_DENIED: 'Request unavailable to this Main. Do not forward the reply to another project or session.',
@@ -1389,7 +1387,7 @@ function toolError(cause, toolName = null, action = null, rawArgs = null) {
   const example = code === 'RESEARCH_TOOL_INVALID_INPUT' && toolName
     ? (RESEARCH_ACTION_REGISTRIES[toolName]?.exampleFor(action) || exampleForTool(toolName, action))
     : null;
-  const classified = classifyToolError(code, { cause, args: rawArgs, toolName });
+  const classified = classifyToolError(code, { cause, args: rawArgs, toolName, action });
   const error = {
     code,
     category: classified.category,
@@ -1684,7 +1682,7 @@ export async function registerMathResearch(sdk, researchService, projects, { pap
       }
       try {
         if (scoped) validateAgainstRawSchema(input, scopedSchemas[original], { errorCode: 'RESEARCH_TOOL_INVALID_INPUT' });
-        validate(name, input, projects !== undefined && !scoped, team[original]);
+        validate(name, input, projects !== undefined && !scoped, team[original], original);
         if (!privateTool && (name === 'math_project_main' || name === 'math_goal_main')
           && typeof projects?.checkMainMode === 'function') await projects.checkMainMode(context, false, input.projectId);
         safeValidatedArgs = input;
@@ -1887,9 +1885,6 @@ export async function registerMathResearch(sdk, researchService, projects, { pap
       return response;
     } catch (cause) {
       const err = toolError(cause, original, validatedAction, safeValidatedArgs);
-      const override = teamError(err.code, validatedAction);
-      if (override) return reply({ error: { code: err.code, message: override, retryable: false,
-        category: err.code === 'POOL_ACCESS_DENIED' ? 'permission' : 'input' } }, true);
       if (err.code === 'APP_HOST_ERROR' || err.hostOperation || err.code === 'RESEARCH_RUNTIME_REJECTED') {
         const rawMsg = cause && typeof cause === 'object' && !isProxy(cause) ? Object.getOwnPropertyDescriptor(cause, 'message')?.value : null;
         const innerCause = cause && typeof cause === 'object' && !isProxy(cause) ? Object.getOwnPropertyDescriptor(cause, 'cause')?.value : null;

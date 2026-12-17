@@ -687,6 +687,8 @@ test('Wave 1D: five-category structured recoverable errors & redaction across re
     assert.doesNotMatch(hist.message, /recheck|reconcil|apply/i);
   }
 
+  const team = classifyToolError('MAIN_CONTROL_INACTIVE', { toolName: 'math_team_main' });
+  assert.equal(team.recovery.tool, 'math_team_goal');
   const activeGoal = classifyToolError('REFINEMENT_PROJECT_GOAL_ACTIVE', { args: { projectId: 'project-abc' } });
   assert.equal(activeGoal.category, 'recoverable_state');
   assert.equal(activeGoal.recovery.tool, 'math_goal');

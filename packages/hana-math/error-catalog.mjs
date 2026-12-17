@@ -5,6 +5,7 @@
 // - NEVER forwards raw Error.message from unknown/Host exceptions, stack traces, local paths, or credentials.
 // - Recovery arguments and diagnostic details are strictly allowlisted and regex-validated IDs/counts only.
 
+import lines from './lines.generated.mjs';
 import { DISPATCH_PAUSED, isWorkerRoster } from './project-workers.mjs';
 
 export const ERROR_CATEGORIES = Object.freeze([
@@ -70,6 +71,19 @@ function safeDetails(cause) {
   return Object.keys(out).length > 0 ? out : null;
 }
 
+const poolMessages = {
+  POOL_ACCESS_DENIED: ['permission_denied', 'unauthorizedStaffing'],
+  POOL_LEGACY_DENIED: ['permission_denied', 'unconfirmedStaffing'],
+  POOL_ROSTER_REQUIRED: ['invalid_input', 'noRoster', 'childRequired'],
+  POOL_NAME_UNAVAILABLE: ['recoverable_state', 'unmatched', 'childDenied'],
+  POOL_INVALID_CAPACITY: ['invalid_input', 'noCapacity'],
+  POOL_INVALID_STOP: ['invalid_input', 'invalidStop'],
+  POOL_CONFLICT: ['recoverable_state', 'conflict'],
+  POOL_DECISION_REQUIRED: ['invalid_input', 'decisionRequired'],
+  POOL_DECISION_CONFLICT: ['invalid_input', 'decisionConflict'],
+  POOL_DECISION_STALE: ['recoverable_state', 'decisionRequired'],
+};
+
 const goalRecovery = Object.freeze({
   MAIN_CONTROL_WORKER_STOP_UNCONFIRMED: 'Check math_goal status and the original workerStopReconciliation targets. External operators can use math_project reconcile_runs in inspect mode on those runIds. Do not create a replacement Main to retry recovery.',
   PROJECT_MAIN_HANDOFF_PENDING: 'Project already committed a new Main. Check math_goal status and use resume without newMain to finish that handoff.',
@@ -88,7 +102,17 @@ const goalRecovery = Object.freeze({
  * Look up structured error metadata (`category`, `retryable`, actionable `message`,
  * optional machine-readable `recovery`, and safe allowlisted `details`).
  */
-export function classifyToolError(code, { cause = null, args = null, toolName = null } = {}) {
+export function classifyToolError(code, { cause = null, args = null, toolName = null, action = args?.action } = {}) {
+  if (Object.hasOwn(poolMessages, code)) {
+    const [category, key, child] = poolMessages[code];
+    const message = code === 'POOL_DECISION_STALE' && action === 'stop' ? lines.staleStop
+      : lines[action === 'delegate' && child ? child : key];
+    return { category, message, retryable: false };
+  }
+  const team = ['math_team_goal', 'math_team_main', 'math_team_explore', 'math_team_subgoal'].includes(toolName);
+  const legacyMain = ['math_project_main', 'math_goal_main', 'math_assign', 'math_subgoal'].includes(toolName);
+  const mainGoal = team ? 'math_team_goal' : 'math_goal_main';
+  const mainProject = team ? 'math_team_main' : 'math_project_main';
   const projectId = safeId(args?.projectId) || safeId(args?.sourceProjectId);
   const branchId = safeId(args?.branchId) || safeId(args?.sourceBranchId);
   const artifactId = safeId(args?.artifactId) || safeId(args?.sourceArtifactId);
@@ -113,9 +137,11 @@ export function classifyToolError(code, { cause = null, args = null, toolName = 
   }
   if (Object.hasOwn(goalRecovery, code)) {
     return {
-      category: 'recoverable_state', retryable: false, message: goalRecovery[code],
+      category: 'recoverable_state', retryable: false, message: team || legacyMain
+        ? `Inspect ${mainGoal} status for the current Goal and outstanding reviews. Use ${mainProject} status to confirm any work still in progress.`
+        : goalRecovery[code],
       recovery: {
-        tool: toolName === 'math_goal_main' ? 'math_goal_main' : 'math_goal', action: 'status',
+        tool: team || legacyMain ? mainGoal : 'math_goal', action: 'status',
         arguments: projectId ? { projectId } : {}, requiresUserApproval: false,
       },
     };
@@ -152,7 +178,7 @@ export function classifyToolError(code, { cause = null, args = null, toolName = 
           ? 'A worker run is still pending. Finished runs settle automatically with sufficient evidence. Check status or doctor if the blocker persists.'
           : 'Historical run evidence is incomplete. Recovery checks records as needed without changing them. Check status or doctor for the remaining blocker.',
         recovery: {
-          tool: ['math_project_main', 'math_goal_main', 'math_assign', 'math_subgoal'].includes(toolName) ? 'math_project_main' : 'math_project',
+          tool: team || legacyMain ? mainProject : 'math_project',
           action: 'status',
           arguments: { ...(projectId ? { projectId } : {}) },
           requiresUserApproval: false,
@@ -165,9 +191,9 @@ export function classifyToolError(code, { cause = null, args = null, toolName = 
       return {
         category: 'recoverable_state',
         retryable: false,
-        message: 'Project Goal is not currently active (paused, blocked, stopped, or parked after restart). Inspect status or resume the Goal before continuing work.',
+        message: `The Goal is inactive. Check ${mainGoal}({action:"status"}). If it can resume, use ${mainGoal}({action:"resume"}) before continuing.`,
         recovery: {
-          tool: 'math_goal_main',
+          tool: mainGoal,
           action: 'resume',
           arguments: { ...(projectId ? { projectId } : {}) },
           requiresUserApproval: false,
@@ -179,7 +205,7 @@ export function classifyToolError(code, { cause = null, args = null, toolName = 
         retryable: false,
         message: 'Pending Goal review points must be acknowledged before waiting again.',
         recovery: {
-          tool: 'math_goal_main',
+          tool: mainGoal,
           action: 'status',
           arguments: { ...(projectId ? { projectId } : {}) },
           requiresUserApproval: false,
