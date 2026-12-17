@@ -255,7 +255,7 @@ export function createPrivatePool(sdk) {
     contextId(projectId);
     requirePool(Array.isArray(researchers), 'POOL_ROSTER_REQUIRED');
     if (profileIds !== undefined) requirePool(Array.isArray(profileIds) && profileIds.length === researchers.length);
-    requirePool(Array.isArray(suspended) && unique(suspended) && suspended.every(n => researchers.includes(n)));
+    requirePool(Array.isArray(suspended) && unique(suspended) && suspended.every(n => researchers.includes(n)), 'POOL_INVALID_ROSTER');
     requirePool(authority && ['operator', 'director', 'delegate'].includes(authority.actor)
       && typeof authority.guard === 'function' && typeof authority.recheck === 'function', 'POOL_ACCESS_DENIED');
     const parent = authority.parentProjectId ?? null;

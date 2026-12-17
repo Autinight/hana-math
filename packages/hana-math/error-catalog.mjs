@@ -77,6 +77,14 @@ const poolMessages = {
   POOL_ROSTER_REQUIRED: ['invalid_input', 'noRoster', 'childRequired'],
   POOL_NAME_UNAVAILABLE: ['recoverable_state', 'unmatched', 'childDenied'],
   POOL_INVALID_CAPACITY: ['invalid_input', 'noCapacity'],
+  POOL_CAPACITY_IN_USE: ['recoverable_state', 'inUse'],
+  POOL_CAPACITY_SHARED: ['invalid_input', 'shared'],
+  POOL_INVALID_ROSTER: ['invalid_input', 'invalidList'],
+  POOL_UNAVAILABLE: ['recoverable_state', 'poolUnavailable'],
+  POOL_STOP_REQUESTED: ['recoverable_state', 'poolStopping'],
+  POOL_RESEARCHER_REQUIRED: ['invalid_input', 'noResearcher'],
+  POOL_TASK_REQUIRED: ['invalid_input', 'noTask'],
+  POOL_GUIDANCE_REQUIRED: ['invalid_input', 'noGuidance'],
   POOL_INVALID_STOP: ['invalid_input', 'invalidStop'],
   POOL_CONFLICT: ['recoverable_state', 'conflict'],
   POOL_DECISION_REQUIRED: ['invalid_input', 'decisionRequired'],
@@ -654,6 +662,7 @@ export function classifyToolError(code, { cause = null, args = null, toolName = 
     case 'REFINEMENT_DEPENDENCY_CYCLE':
     case 'REFINEMENT_INVALID_TRANSITION':
     case 'PROOF_ARTIFACT_INVALID_INPUT':
+    case 'POOL_INVALID_INPUT':
     case 'PROJECT_INVALID_INPUT':
     case 'IDEMPOTENCY_INVALID_KEY':
     case 'IDEMPOTENCY_KEY_CONFLICT':

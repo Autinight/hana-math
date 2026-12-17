@@ -69,6 +69,9 @@ Use your existing project permissions. You cannot add researchers to a private r
 | 项目授权 | 明确保存空名单 | The saved roster for {{project}} is empty. No researcher can be assigned work. |
 | 项目授权 | 未给名单 | The project has no confirmed roster. Obtain the authorized names or an explicit empty selection before starting. |
 | 项目授权 | 缺额度 | The project has no confirmed Capacity. Obtain its concurrent point limit before starting. |
+| 项目授权 | 已占点数 | Capacity cannot fall below the points already in use. Check the balance and choose a sufficient limit or wait for settlement. |
+| 项目授权 | 子项目额度 | A subproject shares its parent’s capacity. Omit capacity or use the parent’s current limit. |
+| 项目授权 | 名单值不匹配 | Give distinct Roman names and suspend only members of this roster. |
 | 项目授权 | Capacity 非法 | Capacity must be a positive integer. The available balance may be zero. |
 | 项目授权 | 无增权资格 | No researchers were added. Only Austin using the trusted management interface or the verified Director can expand this roster. |
 | 项目授权 | 罗马名缺失、冲突或不可解析 | The supplied name does not identify one authorized researcher. Check the intended Roman name. Startup is blocked. |

@@ -87,6 +87,8 @@
 | C10–C11、E07、T58 | `material-read.mjs`、`verification-report.mjs`、`research-integration`、`research-service`、`private-pool`、`main-goal-worker-integration` | 限时规划可读本人建议，总结轮拒绝。长退稿按分支自己的工具续读，实测 524,573 字符、17 页，修复后重提并交卷。相关回归 937/937。新建、复制、模板同步分查，十份换稿前原文及单字段定制共 30 个旧实例、60 个字段分别升级或保留，十张工作规范 W 各一次。合成 TeX 的单符号、行内和独立公式经委托、私人笔记、命题、证明、核验往返、重开及交卷逐字保留 | 验证装配与传输。未请求真实模型，未验证模型的写作表现 |
 | G14–G15 | `memory-phase1` 的 `Phase 1 end-to-end`、`test_private_limits_and_json_budget_boundary`，1.6.60-beta 默认 L1 单条文本处理 | 用 Node 经 App 读回真实 Python Core 合成笔记，再离线运行同版 Host 的 L1 函数，34 份序列化文本不变。正文 4,000 字节得 4,171，32,597 恰好 32,768，多一字节分 32,768 和 692。40,000 分 32,768 和 8,094。含密集引号的 18,000 分 32,768 和 4,056。中段、末尾条件、搜索续读和逐字重组通过。未分页对照仅剩 26,266 字节，漏掉中段 | 只验证该版处理函数。独立会话的最终请求需 H；保留原写入限额与权限 |
 | J07 | [使用说明](../packages/hana-math/README.md)、[架构索引](README.md#当前实现)、[路线图](roadmap.md)、[文案入口](prompts/inventory.md)、[工具目录](prompts/catalog.md) | 已对照新旧入口、权限、设置、看板、停止和换任。`sync-prompt-library --check`、`check-docs`、`dashboard-follow-tools` 通过。历史模板按字段升级，完整或局部定制保留。配套 SDK 的工作树回归 3,652/3,652 | 未改已安装实例。实际升级与投递仍须有能力的隔离宿主 |
+| F10、F13、G12、T02、T11 | `main-goal-worker-integration` 的 `D11 D41 C08`、`F10 F13 a failed Main turn`，`project/private-dispatch.mjs`、`research-tools.mjs` | 先复现两例失败。重启后 Main 直接查询也能取回已受理的交卷，读取不启动 Goal、未唤醒 Main。新旧入口按自己的声明检验，漏任务、指导、凭据或子目标事实给出当前角色可用的字段。严格填空与普通调用、启动和停止对照共 696/696 通过 | 只加载所查项目。正式结果损坏时报未确认，未验真实会话重启 |
+| J05 · 界面与文件 | `tests/preview-server.mjs`、`tests/visual-smoke.cjs`、`ui/dashboard/boot.js`，同版 SDK 和 Electron 45.2.1 | 修复旧预览脚本内嵌模板语法后，`npm run test:visual` 通过 31 项。官方临时 Host 对合成快照和示例实时文件均完成绑定、状态上报及撤销后拒绝。实时文件初始状态无错误。快照走到 `hana.document.read` 时返回 `MATH_SNAPSHOT_UNREADABLE`。在隔离 Electron 中只用合成文档供给，同版 SDK 实际显示 2 个 Fact、1 条边，错误文档报 `MATH_SNAPSHOT_INVALID` | 同版官方冒烟父页只处理文档上下文与状态，未提供读取。快照真实宿主渲染、实时绑定具体项目仍未验收 |
 
 ## A 开工基线
 
@@ -383,7 +385,7 @@ node --test tests/paper-studio-*.test.mjs tests/horizons-sources.test.mjs tests/
 (cd engine && PYTHONPATH=src:tests python3.12 -B -m unittest test_research test_main_graph_tools test_fact_prune test_fact_page test_revocation_precedence)
 
 # C–F：权限、派工、事件、在途与恢复。
-node --test tests/private-*.test.mjs tests/main-goal-worker-integration.test.mjs tests/worker-*.test.mjs tests/project-multi-worker.test.mjs tests/project-main-session.test.mjs tests/main-control-service.test.mjs tests/project-create-goal.test.mjs tests/main-goal-worker-integration.test.mjs tests/project-concurrent-delivery.test.mjs tests/phase5-wave5c-stability.test.mjs
+node --test tests/private-*.test.mjs tests/worker-*.test.mjs tests/project-multi-worker.test.mjs tests/project-main-session.test.mjs tests/main-control-service.test.mjs tests/project-create-goal.test.mjs tests/main-goal-worker-integration.test.mjs tests/project-concurrent-delivery.test.mjs tests/phase5-wave5c-stability.test.mjs
 
 # G、T：工具、记忆、图、角色与精炼交界。
 node --test tests/research-tools.test.mjs tests/research-bindings.test.mjs tests/tool-normalizer.test.mjs tests/skill-contract.test.mjs tests/contract-budget-and-hygiene.test.mjs tests/memory-phase1.test.mjs tests/fact-page.test.mjs tests/phase3-ownership-and-tool-matrix.test.mjs tests/refiner-orchestration.test.mjs tests/proof-refinement-e2e-integration.test.mjs

@@ -124,7 +124,12 @@
 | `math_project_main` | 改派不完整 | Provide the complete replacement task and explicitly request reassignment. No change was made. |
 | `math_project_main` | 原任务已结束或替换 | The intended assignment is no longer current. Nothing was forwarded to its replacement. |
 | `math_project_main` | 指导投递不明 | Delivery to the intended run is unconfirmed. Check the original request before sending the message again. |
-| `math_project_main` | 需先核对当前决定 | Check status and use the revision for the intended action and assignment. |
+| `math_project_main` | 缺少人员 | Set researcher to the exact Roman name shown in status. |
+| `math_project_main` | 未能接受新委托 | Check the researcher’s current availability before assigning new work. |
+| `math_project_main` | 已请求停止 | A stop is pending. Check the current assignment and wait for settlement. |
+| `math_project_main` | 派工或改派缺正文 | Provide the complete assignment in task, up to 128 KiB of UTF-8 text. |
+| `math_project_main` | 建议缺正文 | Use guidance for advice on the current assignment, up to 128 KiB of UTF-8 text. To replace the assignment, set reassign to true and provide task instead. |
+| `math_project_main` | 需先核对当前决定 | Check status. For decision, copy the researcher’s decision for spawn or steer, stopDecision for one stop, or stopAllDecision for all. |
 | `math_project_main` | 同次决定内容冲突 | That revision already identifies another request. Check its outcome before deciding what to do next. |
 | `math_project_main` | 迟到停止 | The intended assignment ended or changed. No replacement assignment was stopped. |
 | `math_project_main` | 停止已送达未结清 | Stop delivered to {{romanName}}. Cleanup is pending. Capacity remains reserved. |

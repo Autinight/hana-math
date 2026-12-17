@@ -32,23 +32,23 @@ function validate(args) {
   const scope = ['action', 'projectId', 'decision'];
   const op = operation(args);
   if (op === 'stop') {
-    fields(args, [...scope, 'researcher', 'all', 'force'], ['action', 'decision']);
+    fields(args, [...scope, 'researcher', 'all', 'force'], ['action']);
     check(!Object.hasOwn(args, 'force') || typeof args.force === 'boolean', 'POOL_INVALID_STOP');
     check(args.all === true && !Object.hasOwn(args, 'researcher')
       || !Object.hasOwn(args, 'all') && validText(args.researcher), 'POOL_INVALID_STOP');
   } else {
     check(['spawn', 'reassign', 'advise'].includes(op), 'PROJECT_TOOL_DENIED');
     const extras = op === 'advise' ? ['guidance'] : ['task', 'subgoalId', 'displayTitle'];
-    fields(args, [...scope, 'researcher', ...extras, op === 'spawn' ? 'timeoutSeconds' : 'reassign'],
-      ['action', 'researcher', 'decision', op === 'advise' ? 'guidance' : 'task']);
-    check(validText(args.researcher), 'POOL_NAME_UNAVAILABLE');
+    fields(args, [...scope, 'researcher', ...extras, op === 'spawn' ? 'timeoutSeconds' : 'reassign'], ['action']);
+    check(validText(args.researcher), 'POOL_RESEARCHER_REQUIRED');
     check(!Object.hasOwn(args, 'reassign') || typeof args.reassign === 'boolean', 'POOL_INVALID_INPUT');
     check(!Object.hasOwn(args, 'timeoutSeconds') || Number.isSafeInteger(args.timeoutSeconds)
       && args.timeoutSeconds >= 60 && args.timeoutSeconds <= MAX_TIMER_SECONDS, 'INVALID_TIMEOUT');
     check(!Object.hasOwn(args, 'subgoalId') || typeof args.subgoalId === 'string' && SUBGOAL_ID.test(args.subgoalId), 'POOL_INVALID_INPUT');
     check(!Object.hasOwn(args, 'displayTitle') || typeof args.displayTitle === 'string', 'POOL_INVALID_INPUT');
     const body = op === 'advise' ? args.guidance : args.task;
-    check(validText(body) && Buffer.byteLength(body) <= 128 * 1024, 'POOL_INVALID_INPUT');
+    check(validText(body) && Buffer.byteLength(body) <= 128 * 1024,
+      op === 'advise' ? 'POOL_GUIDANCE_REQUIRED' : 'POOL_TASK_REQUIRED');
   }
   check(typeof args.decision === 'string' && decisionId.test(args.decision), 'POOL_DECISION_REQUIRED');
 }
@@ -184,7 +184,7 @@ export function createPrivateDispatch({ onSettled, mainSessions, pool, store, sl
     if (actor === 'main') {
       const outstanding = await getGoals().outstanding(idOf(p));
       if (outstanding.length) result.outstanding = outstanding;
-      if (p.unconfirmedResults) result.unconfirmedResults = 'Some earlier results could not be confirmed.';
+      if (p.unconfirmedResults || before.state === 'invalid') result.unconfirmedResults = 'Some earlier results could not be confirmed.';
     }
     check(p.meta.main?.privatePool && fingerprint(scope(p)) === fingerprint(before), 'POOL_DECISION_STALE');
     await authorize(p, ctx, actor === 'main', undefined, { readOnly: true });
