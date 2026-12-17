@@ -626,7 +626,7 @@ export function loadProjectMeta(raw, { projectId = null, goalState = null } = {}
   const lineage = normalizeProjectLineage(raw, { projectId, goalState });
   return {
     ...structuredClone(raw),
-    schemaVersion: 1,
+    schemaVersion: raw.schemaVersion ?? 1,
     ...lineage,
   };
 }
