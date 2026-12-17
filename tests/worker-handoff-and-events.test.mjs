@@ -65,7 +65,7 @@ function fakeClock(start = 1_700_000_000_000) {
   };
 }
 
-test('each Main has its own dispatch controls and four Horizons actions without operator privileges', async () => {
+test('math_project_main exposes six worker controls and queries plus four Horizons actions and blocks creator-only actions at validation', async () => {
   const tools = new Map();
   const calls = [];
   const sdk = {
@@ -86,13 +86,14 @@ test('each Main has its own dispatch controls and four Horizons actions without 
   try {
     const mainTool = tools.get('math_project_main');
     assert.ok(mainTool, 'math_project_main must be registered');
-    const horizons = ['horizons_search', 'horizons_nominate', 'horizons_reviews', 'horizons_reply'];
-    const team = tools.get('math_team_main');
     assert.deepEqual(mainTool.parameters.properties.action.enum, [
-      'status', 'start', 'stop', 'worker_models', 'doctor', 'result', ...horizons,
+      'status', 'start', 'stop', 'worker_models', 'doctor', 'result',
+      'horizons_search', 'horizons_nominate', 'horizons_reviews', 'horizons_reply',
     ]);
+    const team = tools.get('math_team_main');
     assert.deepEqual(team.parameters.properties.action.enum, [
-      'status', 'spawn', 'steer', 'stop', 'doctor', 'result', ...horizons,
+      'status', 'spawn', 'steer', 'stop', 'doctor', 'result',
+      'horizons_search', 'horizons_nominate', 'horizons_reviews', 'horizons_reply',
     ]);
     for (const tool of [mainTool, team]) {
       for (const field of ['runId', 'runIds', 'mode', 'workers', 'enabledWorkerIds'])

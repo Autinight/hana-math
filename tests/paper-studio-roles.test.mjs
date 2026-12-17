@@ -10,7 +10,6 @@ import {
   paperRoleToolNames,
   checkPaperFileAccess,
 } from '../packages/hana-math/paper-studio/paper-roles.mjs';
-import { ROLE_IDS } from '../packages/hana-math/profile-service.mjs';
 import { loadPanel, projectPaperRoles } from '../packages/hana-math/panel-service.mjs';
 
 const appRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../packages/hana-math');
@@ -94,7 +93,7 @@ test('checkPaperFileAccess enforces per-role read/write isolation', () => {
 });
 
 test('panel-service exposes paperRoles group alongside research roles when all 5 cards are listed', async () => {
-  const allIds = [...ROLE_IDS, ...PAPER_ROLE_IDS];
+  const allIds = ['main', 'refiner', 'worker', 'verifier', 'explorer', ...PAPER_ROLE_IDS];
   const roleRows = allIds.map(id => {
     const card = JSON.parse(fs.readFileSync(path.join(appRoot, 'roles', id, 'card.json'), 'utf8'));
     return { roleId: id, appId: 'hana-math', agent: card.agent, prompts: card.prompts };
@@ -109,7 +108,7 @@ test('panel-service exposes paperRoles group alongside research roles when all 5
   };
   const data = await loadPanel(sdk);
   assert.equal(data.roles.state, 'ready');
-  assert.deepEqual(data.roles.items.map(r => r.id), ROLE_IDS);
+  assert.deepEqual(data.roles.items.map(r => r.id), ['main', 'refiner', 'worker', 'verifier', 'explorer']);
   assert.equal(data.paperRoles.state, 'ready');
   assert.deepEqual(data.paperRoles.items.map(r => r.id), PAPER_ROLE_IDS);
 });
