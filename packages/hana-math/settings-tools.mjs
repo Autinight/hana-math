@@ -105,7 +105,10 @@ export async function registerSettingsTool(sdk, { projects, horizons, texCompile
         const { action, ...input } = settings.validateAndStrip(raw, { checkActionRequired: true, errorCode: 'SETTINGS_INVALID_INPUT' });
         switch (action) {
           case 'get': {
-            const [panel, director] = await Promise.all([loadPanel(sdk, texCompiler, profiles), horizons.access.settings()]);
+            const [panel, director] = await Promise.all([
+              loadPanel(sdk, texCompiler, profiles),
+              horizons.access.settings().catch(cause => ({ error: { code: safeCode(cause) } })),
+            ]);
             for (const section of [panel.roles, panel.paperRoles]) if (section) section.items = section.items.map(withoutAvatar);
             return reply({ ...panel, tex: texResult(panel.tex), director });
           }
@@ -126,6 +129,7 @@ export async function registerSettingsTool(sdk, { projects, horizons, texCompile
             const { avatarFileId, ...changes } = input.changes;
             if (avatarFileId) {
               const bytes = await readAttachment(sdk, context, avatarFileId, 512 * 1024, 'SETTINGS_AVATAR_TOO_LARGE');
+              await guard();
               const type = bytes[0] === 137 ? 'png' : bytes[0] === 255 ? 'jpeg' : 'webp';
               changes.avatarDataUrl = `data:image/${type};base64,${bytes.toString('base64')}`;
             }

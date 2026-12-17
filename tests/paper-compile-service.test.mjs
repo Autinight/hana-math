@@ -126,6 +126,12 @@ test('registerTexSettings exposes GET/POST /settings/tex and POST /settings/tex/
   assert.equal(blocked.status, 200);
   assert.equal(blocked.payload.tex.available, false);
   assert.equal(blocked.payload.tex.error.code, 'PAPER_COMPILE_PERMISSION_DENIED');
+
+  denied = false;
+  storage.get = async () => { throw new Error('storage unavailable'); };
+  await assert.rejects(service.resolveCompiler(), { code: 'TEX_SETTINGS_READ_FAILED' });
+  const explicit = await service.resolveCompiler('/Library/TeX/texbin/pdflatex');
+  assert.equal(explicit.mode, 'custom');
 });
 
 test('real local pdflatex compiles valid paper and captures diagnostics on broken TeX', { skip: !hasRealPdflatex }, async t => {

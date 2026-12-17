@@ -8,11 +8,13 @@ import { createHorizonAccess } from '../packages/hana-math/horizons/access.mjs';
 import { createHorizonArchive } from '../packages/hana-math/horizons/archive.mjs';
 import { createPaperCompileService } from '../packages/hana-math/paper-compile-service.mjs';
 import { ALL_ROLE_IDS, profileService } from '../packages/hana-math/profile-service.mjs';
+import { createPrivatePool } from '../packages/hana-math/private-pool.mjs';
 import { registerSettingsTool } from '../packages/hana-math/settings-tools.mjs';
 
 const ordinary = { sessionPath: 'ordinary-session' }, director = { sessionPath: 'director-session' };
 const assistant = id => ({ id, name: id, visibility: 'public', state: 'active', ownerPluginId: null, secret: 'NOT_PUBLIC' });
 const model = { provider: 'host', id: 'synthetic' };
+const avatar = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aMiwAAAAASUVORK5CYII=', 'base64');
 const texPath = path.resolve('/synthetic/texlive/bin/pdflatex');
 const storage = () => {
   const items = new Map();
@@ -149,6 +151,15 @@ test('ordinary and Director sessions share the panel roster, revision conflicts 
   assert.deepEqual((await run({ action: 'get' })).director, await horizons.access.settings());
 });
 
+test('missing Director settings do not hide the independent role and TeX sections', async t => {
+  const { run, horizons } = await fixture(t);
+  horizons.access.settings = async () => { throw Object.assign(new Error('NOT_PUBLIC'), { code: 'HORIZONS_UNAVAILABLE' }); };
+  const panel = await run({ action: 'get' });
+  assert.deepEqual(panel.director, { error: { code: 'HORIZONS_UNAVAILABLE' } });
+  assert.equal(panel.tex.mode, 'auto');
+  assert.deepEqual([...panel.roles.items, ...panel.paperRoles.items].map(row => row.id), ALL_ROLE_IDS);
+});
+
 test('two concurrent Director changes at one binding revision have one winner', async t => {
   const { call, horizons } = await fixture(t);
   const replies = await Promise.all([ordinary, director].map((context, i) =>
@@ -178,7 +189,7 @@ test('role edits use the original profile revision, preserve concurrent independ
   assert.notEqual(conflict.details.error.details.currentRevision, editor.revision);
   assert.doesNotMatch(JSON.stringify(conflict), /UI edit|identity.md|stale edit/);
   denied(await call({ ...save, changes: { model: { provider: 'host', id: 'not-in-directory' } } }), 'INVALID_MODEL');
-  files.set('avatar', Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aMiwAAAAASUVORK5CYII=', 'base64'));
+  files.set('avatar', avatar);
   const saved = await run({ ...save, changes: { model, thinkingLevel: 'high', identity: 'New role', avatarFileId: 'avatar' } }, director);
   assert.equal(saved.editor.name, 'UI edit');
   assert.equal(saved.editor.identity, 'New role');
@@ -188,6 +199,20 @@ test('role edits use the original profile revision, preserve concurrent independ
   denied(await call({ ...save, changes: { name: 'reuse revision' } }), 'CONFLICT');
   await run({ ...save, revision: saved.editor.revision, changes: { thinkingLevel: '' } });
   assert.equal((await run(get)).editor.thinkingLevel, null);
+});
+
+test('loss of operator access during an attachment read stops the avatar edit', async t => {
+  const { run, call, sdk, allowed, files } = await fixture(t);
+  const { editor } = await run({ action: 'get_role', roleId: 'main' });
+  const read = sdk.resources.read;
+  files.set('avatar', avatar);
+  sdk.resources.read = async ref => {
+    if (ref.kind === 'session-file') allowed.delete(ordinary);
+    return read(ref);
+  };
+  denied(await call({ action: 'save_role', roleId: 'main', revision: editor.revision,
+    changes: { avatarFileId: 'avatar' } }), 'PROJECT_OPERATOR_DENIED');
+  assert.equal((await run({ action: 'get_role', roleId: 'main' }, director)).editor.avatarSource, editor.avatarSource);
 });
 
 test('partial role saves report fields already applied and require a fresh revision', async t => {
@@ -225,8 +250,19 @@ async function populate(archive) {
     claims: [{ statement, proofs: [pin] }], idempotencyKey: 'synthetic-1' });
 }
 
+async function staff(sdk, romanName) {
+  const pool = createPrivatePool(sdk);
+  const operator = { actor: 'operator', guard() {}, async recheck() {} };
+  const profile = await pool.saveProfile({ expectedRevision: 0, changes: { romanName, displayName: romanName, model } }, operator);
+  await pool.authorize({ projectId: pin.projectId, researchers: [romanName], capacity: 2, expectedRevision: 0 }, operator);
+  return { profile, roster: () => pool.roster(pin.projectId, { operator: true }) };
+}
+
 test('backup stages only the math archive; session-file restore rechecks live evidence and never overwrites the archive or binding', async t => {
-  const { run, call, files, staged, horizons } = await fixture(t);
+  const { run, call, files, staged, horizons, sdk } = await fixture(t);
+  const source = await staff(sdk, 'Iris');
+  denied(await call({ action: 'get_role', roleId: source.profile.profileId }), 'SETTINGS_INVALID_INPUT');
+  assert.doesNotMatch(JSON.stringify(await run({ action: 'get_role', roleId: 'worker' })), /Iris/);
   const { inspirationId } = await populate(horizons.archive);
   await run({ action: 'bind_director', agentId: 'two', expectedRevision: 0 });
   const transfer = await run({ action: 'backup' }, director);
@@ -237,11 +273,13 @@ test('backup stages only the math archive; session-file restore rechecks live ev
   const bytes = files.get(transfer.fileId);
   assert.equal(bytes.length, transfer.bytes);
   assert.deepEqual(JSON.parse(bytes), await horizons.archive.backup());
-  assert.doesNotMatch(bytes.toString(), /credential|sessionPath|callToken|"two"/);
+  assert.doesNotMatch(bytes.toString(), /credential|sessionPath|callToken|"two"|Iris|profileId/);
   await assert.rejects(fs.stat(staged[0].path), { code: 'ENOENT' });
   const restore = { action: 'restore', fileId: transfer.fileId };
   denied(await call(restore, director), 'HORIZONS_ARCHIVE_NOT_EMPTY');
   const target = await fixture(t);
+  const destination = await staff(target.sdk, 'Sage');
+  const priorRoster = await destination.roster();
   const binding = await target.run({ action: 'bind_director', agentId: 'one', expectedRevision: 0 });
   target.files.set(transfer.fileId, bytes);
   const observed = [];
@@ -255,11 +293,13 @@ test('backup stages only the math archive; session-file restore rechecks live ev
   assert.deepEqual(observed, [[pin, { requireProvenance: true }]]);
   assert.equal((await target.horizons.archive.read({ role: 'user' }, { action: 'get', inspirationId })).body, statement);
   assert.deepEqual(await target.horizons.access.settings(), binding);
+  assert.deepEqual(await destination.roster(), priorRoster);
   assert.deepEqual(target.reads, [{ kind: 'session-file', fileId: transfer.fileId, sessionPath: ordinary.sessionPath }]);
   const missing = await fixture(t);
   missing.files.set(transfer.fileId, bytes);
   missing.horizons.proofArtifacts.factEvidence = async () => { throw new Error('NOT_PUBLIC'); };
   assert.deepEqual(await missing.run(restore, director), { restored: 1, needsReview: 1 });
+  assert.deepEqual((await createPrivatePool(missing.sdk).settings()).people, []);
 });
 
 test('restore refuses invalid, oversized or no longer authorized data; failed staging never claims delivery', async t => {

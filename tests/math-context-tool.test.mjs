@@ -3,11 +3,13 @@ import assert from 'node:assert/strict';
 import { assertCoreCheck, registerMathContext } from '../packages/hana-math/math-context-tool.mjs';
 import { profileService, ProfileError } from '../packages/hana-math/profile-service.mjs';
 
+const roles = ['main', 'refiner', 'worker', 'verifier', 'explorer'];
 const savedSelection = (role) => ({ role, agentId: `saved-${role}`, instanceState: 'active', model: { provider: 'saved-provider', id: `saved-${role}-model` }, source: 'saved-role' });
 async function fixture({ injectProfiles = true } = {}) {
   const calls = []; let definition;
   const operation = (name) => async (...args) => { calls.push([name, ...args]); return { ok: true, operation: name }; };
   const services = {
+    projects: { async authorizeOperator() { return { role: 'operator', agentId: 'session-' + 'f'.repeat(24) }; } },
     contexts: { prepare: operation('prepare'), inspect: operation('inspect') },
     core: { check: operation('core_check') },
     probes: { start: operation('probe'), get: operation('probe_status'), stop: operation('probe_stop') },
@@ -34,11 +36,28 @@ test('context tool registers without starting a runtime or inference', async () 
   assert.equal(response.details.result.roleModels, 'use_role_status');
   assert.ok(response.details.result.actions.includes('role_status'));
   assert.equal(Object.hasOwn(f.definition.parameters.properties, 'model'), false);
-  assert.match(f.definition.description, /uses only the corresponding role model saved in Math/);
-  assert.match(f.definition.description, /without chat-model fallback/);
-  assert.deepEqual(f.definition.parameters.properties.role.enum, ['main', 'worker', 'verifier', 'explorer']);
-  assert.match(f.definition.parameters.properties.role.description, /role_status reads any of the four/);
-  assert.match(f.definition.parameters.properties.role.description, /probe action accepts only main, worker or verifier/);
+  assert.deepEqual(f.definition.parameters.properties.role.enum, roles);
+  assert.deepEqual(f.calls, []);
+});
+
+test('diagnostic actions require the original external operator after startup', async () => {
+  const f = await fixture();
+  const context = { sessionPath: 'private-research', callToken: 'PRIVATE_TOKEN' };
+  f.services.projects.authorizeOperator = async caller => {
+    assert.equal(caller, context);
+    throw Object.assign(new Error('PRIVATE_TOKEN'), { code: 'PROJECT_OPERATOR_DENIED' });
+  };
+  for (const request of [
+    { action: 'role_status' }, { action: 'core_check' }, { action: 'tool_metrics' },
+    { action: 'prepare', problem: 'P', operatorProfile: 'O', workerTask: 'T' },
+    { action: 'inspect', projectId: 'p' }, { action: 'probe', projectId: 'p', role: 'main' },
+    { action: 'probe_status', probeId: 'id' }, { action: 'probe_stop', probeId: 'id' },
+  ]) {
+    const result = await f.execute({ ...request, context });
+    assert.equal(result.isError, true, request.action);
+    assert.equal(result.details.error.code, 'PROJECT_OPERATOR_DENIED');
+    assert.doesNotMatch(JSON.stringify(result), /PRIVATE_TOKEN/);
+  }
   assert.deepEqual(f.calls, []);
 });
 
@@ -60,7 +79,7 @@ test('prepare forwards only the supplied project material', async () => {
   const f = await fixture();
   const payload = { projectId: 'fixture', problem: '中文软件样本，原样保留', operatorProfile: '操作者原文', workerTask: '只读测试原文' };
   await f.execute({ action: 'prepare', ...payload, context: { callToken: 'host-issued-fixture' } });
-  assert.deepEqual(f.calls, [['prepare', payload]]);
+  assert.deepEqual(f.calls, [['prepare', payload, 'diagnostic']]);
 });
 
 test('probe rejects every model/identity override before lookup and forwards only the saved model with host context', async () => {
@@ -69,7 +88,7 @@ test('probe rejects every model/identity override before lookup and forwards onl
     const response = await f.execute({ action: 'probe', projectId: 'fixture', role: 'worker', model });
     assert.equal(response.isError, true); assert.equal(response.details.error.code, 'MATH_CONTEXT_INVALID_INPUT');
   }
-  for (const extra of [{ provider: 'override' }, { agentId: 'other' }, { modelSelection: { source: 'saved-role', agentId: 'other' } }, { source: 'chat' }, { thinkingLevel: 'high' }, { cwd: '/outside' }, { author: 'other' }]) {
+  for (const extra of [{ authorized: true }, { provider: 'override' }, { agentId: 'other' }, { modelSelection: { source: 'saved-role', agentId: 'other' } }, { source: 'chat' }, { thinkingLevel: 'high' }, { cwd: '/outside' }, { author: 'other' }]) {
     const response = await f.execute({ action: 'probe', projectId: 'fixture', role: 'worker', ...extra });
     assert.equal(response.isError, true); assert.equal(response.details.error.code, 'MATH_CONTEXT_INVALID_INPUT');
   }
@@ -91,8 +110,8 @@ test('role_status queries one or all roles without starting anything and returns
   };
   const all = await f.execute({ action: 'role_status' });
   assert.equal(all.isError, undefined); assert.equal(all.details.ok, true);
-  assert.deepEqual(all.details.result, { ok: true, roles: ['main', 'worker', 'verifier', 'explorer'].map(savedSelection) });
-  assert.deepEqual(f.calls, ['main', 'worker', 'verifier', 'explorer'].map((role) => ['getRoleModel', role]));
+  assert.deepEqual(all.details.result, { ok: true, roles: roles.map(savedSelection) });
+  assert.deepEqual(f.calls, roles.map((role) => ['getRoleModel', role]));
   assert.doesNotMatch(JSON.stringify(all), /PRIVATE_|config|revision|apiKey/);
   f.calls.length = 0;
   const one = await f.execute({ action: 'role_status', role: 'worker' });
@@ -104,20 +123,22 @@ test('role_status reports each failed role, sets top-level ok false and keeps su
   const f = await fixture();
   f.services.profiles.getRoleModel = async (role) => {
     f.calls.push(['getRoleModel', role]);
-    if (role === 'worker') throw Object.assign(new Error('请先保存角色'), { code: 'ROLE_NOT_CONFIGURED' });
+    if (role === 'worker') throw Object.assign(new Error('PRIVATE_HOST_DETAIL'), { code: 'ROLE_NOT_CONFIGURED' });
     return savedSelection(role);
   };
   const response = await f.execute({ action: 'role_status' });
   assert.equal(response.isError, true); assert.equal(response.details.ok, false);
   assert.equal(JSON.parse(response.content[0].text).ok, false);
-  assert.deepEqual(response.details.result, { ok: false, roles: [savedSelection('main'), { role: 'worker', error: { code: 'ROLE_NOT_CONFIGURED', message: '请先保存角色' } }, savedSelection('verifier'), savedSelection('explorer')] });
-  assert.deepEqual(f.calls, ['main', 'worker', 'verifier', 'explorer'].map(role => ['getRoleModel', role]));
+  assert.deepEqual(response.details.result, { ok: false, roles: [savedSelection('main'), savedSelection('refiner'), { role: 'worker', error: { code: 'ROLE_NOT_CONFIGURED', message: 'The Math operation failed.' } }, savedSelection('verifier'), savedSelection('explorer')] });
+  assert.deepEqual(f.calls, roles.map(role => ['getRoleModel', role]));
 });
 
-test('explorer probe is rejected before every lookup/start while all original three probes remain accepted', async () => {
+test('only Main, Worker and Verifier can request a probe', async () => {
   const f = await fixture(), context = { callToken: 'opaque-fixture-token' };
-  const denied = await f.execute({ action: 'probe', projectId: 'fixture', role: 'explorer', context });
-  assert.equal(denied.isError, true); assert.equal(denied.details.error.code, 'MATH_CONTEXT_INVALID_INPUT');
+  for (const role of ['explorer', 'refiner']) {
+    const denied = await f.execute({ action: 'probe', projectId: 'fixture', role, context });
+    assert.equal(denied.isError, true); assert.equal(denied.details.error.code, 'MATH_CONTEXT_INVALID_INPUT');
+  }
   assert.deepEqual(f.calls, []);
   for (const role of ['main', 'worker', 'verifier']) {
     const response = await f.execute({ action: 'probe', projectId: 'fixture', role, context });
@@ -134,9 +155,9 @@ test('failed explorer role_status retains all healthy business-role DTOs without
   };
   const response = await f.execute({ action: 'role_status' });
   assert.equal(response.isError, true); assert.equal(response.details.ok, false);
-  assert.deepEqual(response.details.result.roles.slice(0, 3), ['main', 'worker', 'verifier'].map(savedSelection));
-  assert.deepEqual(response.details.result.roles[3], { role: 'explorer', error: { code: 'EXPLORER_CREATION_UNCONFIRMED', message: 'The Math profile operation failed; inspect the error code.' } });
-  assert.deepEqual(f.calls, ['main', 'worker', 'verifier', 'explorer'].map(role => ['getRoleModel', role]));
+  assert.deepEqual(response.details.result.roles.slice(0, 4), ['main', 'refiner', 'worker', 'verifier'].map(savedSelection));
+  assert.deepEqual(response.details.result.roles[4], { role: 'explorer', error: { code: 'EXPLORER_CREATION_UNCONFIRMED', message: 'The Math profile operation failed; inspect the error code.' } });
+  assert.deepEqual(f.calls, roles.map(role => ['getRoleModel', role]));
 });
 
 test('invalid role_status and probe inputs never query saved profiles or start probes', async () => {
@@ -233,7 +254,7 @@ test('unconfigured, missing, retired, foreign, ambiguous, model-less and denied 
 test('diagnostic calls select exact operations without accepting arbitrary paths or actions', async () => {
   const f = await fixture();
   for (const input of [
-    { action: 'unknown' }, { action: '__proto__' },
+    { action: 'unknown' }, { action: ['status'] }, { action: '__proto__' },
     { action: 'core_check', command: 'arbitrary-command' },
     { action: 'status', projectId: 'unexpected' }, { action: 'inspect' },
     { action: 'prepare', problem: 'missing fields' },
@@ -244,7 +265,7 @@ test('diagnostic calls select exact operations without accepting arbitrary paths
   await f.execute({ action: 'inspect', projectId: 'fixture' });
   await f.execute({ action: 'probe_status', probeId: 'p' });
   await f.execute({ action: 'probe_stop', probeId: 'p' });
-  assert.deepEqual(f.calls, [['core_check'], ['inspect', 'fixture'], ['probe_status', 'p'], ['probe_stop', 'p']]);
+  assert.deepEqual(f.calls, [['core_check'], ['inspect', 'fixture', 'diagnostic'], ['probe_status', 'p'], ['probe_stop', 'p']]);
 });
 
 test('resolved failures are errors while pending diagnostics remain pending', async () => {
@@ -282,9 +303,17 @@ test('startup and core tool require a positive success receipt', async () => {
 
 test('host capability failures remain explicit tool failures', async () => {
   const f = await fixture();
-  f.services.core.check = async () => { throw Object.assign(new Error('app/runtime.execute was not granted'), { code: 'APP_CAPABILITY_DENIED' }); };
+  f.services.core.check = async () => { throw Object.assign(new Error('app/runtime.execute was not granted PRIVATE_TOKEN'), { code: 'APP_CAPABILITY_DENIED' }); };
   const response = await f.execute({ action: 'core_check' });
   assert.equal(response.isError, true);
   assert.equal(response.details.error.code, 'APP_CAPABILITY_DENIED');
   assert.match(response.details.error.message, /app\/runtime.execute/);
+  assert.doesNotMatch(JSON.stringify(response), /PRIVATE_TOKEN/);
+});
+
+test('an absent metrics service cannot confirm zero usage', async () => {
+  const f = await fixture();
+  const response = await f.execute({ action: 'tool_metrics' });
+  assert.equal(response.isError, true);
+  assert.deepEqual(response.details.result, { available: false });
 });

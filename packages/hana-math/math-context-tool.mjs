@@ -1,8 +1,8 @@
 import { createCoreRuntime } from './runtime/core-runtime.mjs';
-import { createContextService } from './context-service.mjs';
+import { ContextError, createContextService } from './context-service.mjs';
 import { createContextProbe } from './context-probe.mjs';
+import { isOperator } from './horizons/actors.mjs';
 import { ROLE_IDS, profileService, ProfileError } from './profile-service.mjs';
-import { createToolMetrics } from './tool-metrics.mjs';
 
 const PROBE_ROLE_IDS = Object.freeze(['main', 'worker', 'verifier']);
 const CP2B_STATUS_ACTIONS = Object.freeze(['status', 'role_status', 'core_check', 'prepare', 'inspect', 'probe', 'probe_status', 'probe_stop']);
@@ -25,7 +25,10 @@ const REQUIRED = {
   tool_metrics: [],
 };
 // Keep editor localization out of model input; do not alter saved role content.
-function modelErrorMessage(error) {
+function modelErrorMessage(error, action) {
+  if (action === 'core_check' && error?.code === 'APP_CAPABILITY_DENIED') {
+    return 'Check the app/runtime.execute permission for the Core diagnostic.';
+  }
   if (error instanceof ProfileError) {
     const messages = {
       FORBIDDEN: 'Hana has not authorized this read/save operation. Check Math app permissions.',
@@ -41,14 +44,14 @@ function modelErrorMessage(error) {
     };
     return messages[error.code] || 'The Math profile operation failed; inspect the error code.';
   }
-  return String(error?.message || 'The Math operation failed.').slice(0, 2000);
+  return error instanceof ContextError ? error.message : 'The Math operation failed.';
 }
 function invalid(message) {
-  const error = new Error(message); error.code = 'MATH_CONTEXT_INVALID_INPUT'; throw error;
+  throw new ContextError('MATH_CONTEXT_INVALID_INPUT', message);
 }
 function validate(input) {
   if (!input || typeof input !== 'object' || Array.isArray(input)) invalid('Arguments must be an object.');
-  if (!Object.hasOwn(ACTION_FIELDS, input.action)) invalid('Unsupported action.');
+  if (typeof input.action !== 'string' || !Object.hasOwn(ACTION_FIELDS, input.action)) invalid('Unsupported action.');
   const fields = new Set(['action', ...ACTION_FIELDS[input.action]]);
   if (Object.keys(input).some((key) => !fields.has(key))) invalid('The action contains unsupported arguments.');
   for (const field of REQUIRED[input.action]) {
@@ -114,6 +117,9 @@ export async function registerMathContext(sdk, services = {}) {
       try {
         validate(input);
         const { action, ...payload } = input;
+        if (action !== 'status' && !isOperator(await services.projects?.authorizeOperator(context))) {
+          throw new ContextError('PROJECT_OPERATOR_DENIED', 'Use an external assistant session for this diagnostic.');
+        }
         let result;
         switch (action) {
           case 'status':
@@ -139,8 +145,8 @@ export async function registerMathContext(sdk, services = {}) {
             return reply({ action, ok: result.ok, result }, !result.ok);
           }
           case 'core_check': result = await core.check(); break;
-          case 'prepare': result = await contexts.prepare(payload); break;
-          case 'inspect': result = await contexts.inspect(payload.projectId); break;
+          case 'prepare': result = await contexts.prepare(payload, 'diagnostic'); break;
+          case 'inspect': result = await contexts.inspect(payload.projectId, 'diagnostic'); break;
           case 'probe': {
             const selection = await profiles.getRoleModel(payload.role);
             result = await probes.start({ ...payload, model: selection.model,
@@ -157,12 +163,8 @@ export async function registerMathContext(sdk, services = {}) {
               sinceMs: payload.sinceMs ?? null,
               limit: payload.limit ?? 20,
             };
-            if (services.toolMetrics && typeof services.toolMetrics.query === 'function') {
-              result = services.toolMetrics.query(filter);
-            } else {
-              const fallback = createToolMetrics({ persist: false });
-              result = { ...fallback.query(filter), available: false };
-            }
+            if (!services.toolMetrics) return reply({ action, result: { available: false } }, true);
+            result = services.toolMetrics.query(filter);
             break;
           }
         }
@@ -171,7 +173,7 @@ export async function registerMathContext(sdk, services = {}) {
         return reply({ action, result });
       } catch (error) {
         const code = typeof error?.code === 'string' ? error.code : 'MATH_CONTEXT_FAILED';
-        return reply({ error: { code, message: modelErrorMessage(error) } }, true);
+        return reply({ error: { code, message: modelErrorMessage(error, input.action) } }, true);
       }
     },
   });

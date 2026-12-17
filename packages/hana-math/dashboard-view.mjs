@@ -90,8 +90,12 @@ export function createDashboardView(sdk, projects, { now = () => performance.now
       // check or a denied Project call cannot replace the existing live lease.
       const epoch = await ask(LIVE_CHECK, undefined);
       const prev = observation.previous;
-      if (prev && sameLiveStamp(prev.stamp, stamp) && prev.epoch === epoch && now() < prev.deadline
-        && prev.projectId !== input.projectId) throw fail('DASHBOARD_VIEW_UNBIND_REQUIRED');
+      const samePage = prev && sameLiveStamp(prev.stamp, stamp) && prev.epoch === epoch;
+      if (input.action === 'unbind') {
+        if (!samePage || prev.phase !== 'active') throw fail('DASHBOARD_VIEW_UNBOUND');
+        requireLease(prev);
+      }
+      if (samePage && now() < prev.deadline && prev.projectId !== input.projectId) throw fail('DASHBOARD_VIEW_UNBIND_REQUIRED');
       observation.check();
       lease = createLease(stamp, input.projectId);
       lease.epoch = epoch;
@@ -118,9 +122,10 @@ export function createDashboardView(sdk, projects, { now = () => performance.now
   const LIVE_FACT_PATH = new RegExp(`^${LIVE_ROUTE}/api/fact/([0-9a-f]{16})$`);
   function route(path, source) {
     return async c => {
+      const req = c.req.raw;
       let lease, eligible = false;
       try {
-        const req = c.req.raw, url = new URL(req.url);
+        const url = new URL(req.url);
         let resolvedSource = source;
         if (path === `${LIVE_ROUTE}/api/fact/:factId`) {
           const match = LIVE_FACT_PATH.exec(url.pathname);
@@ -164,6 +169,7 @@ export function createDashboardView(sdk, projects, { now = () => performance.now
         guard();
         return result;
       } catch {
+        if (req.signal.aborted) return deny('DASHBOARD_VIEW_REQUEST_ABORTED', 403);
         if (eligible) invalidate(lease);
         return deny('DASHBOARD_VIEW_INVALIDATED', 403);
       }

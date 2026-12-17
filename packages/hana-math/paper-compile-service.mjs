@@ -240,18 +240,18 @@ export function createPaperCompileService(sdk, {
     if (typeof storage?.get !== 'function') return { compilerPath: null, updatedAt: null };
     try {
       const raw = await storage.get(TEX_SETTINGS_KEY);
-      if (!isPlainObject(raw)) return { compilerPath: null, updatedAt: null };
-      const compilerPath = typeof raw.compilerPath === 'string' ? normalizeTexCompilerPath(raw.compilerPath) : null;
+      if (raw == null) return { compilerPath: null, updatedAt: null };
+      if (!isPlainObject(raw)) throw new TypeError();
+      const compilerPath = normalizeTexCompilerPath(raw.compilerPath);
       const updatedAt = Number.isSafeInteger(raw.updatedAt) ? raw.updatedAt : null;
       return { compilerPath, updatedAt };
     } catch {
-      return { compilerPath: null, updatedAt: null };
+      throw fail('TEX_SETTINGS_READ_FAILED', '暂时无法读取 LaTeX 编译设置。', 503);
     }
   }
 
   async function resolveCompiler(overridePath) {
-    const saved = await readSettings();
-    const configuredPath = overridePath !== undefined ? normalizeTexCompilerPath(overridePath) : saved.compilerPath;
+    const configuredPath = overridePath === undefined ? (await readSettings()).compilerPath : normalizeTexCompilerPath(overridePath);
     const candidates = configuredPath ? [configuredPath] : defaultCandidates(platform);
     let info;
     try {

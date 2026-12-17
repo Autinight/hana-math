@@ -56,21 +56,57 @@ test('inspect detects tampered files and unfinished project markers', async (t) 
   assert.ok(damaged.issues.some(i => i.code === 'FILE_HASH_MISMATCH'));
 });
 
+test('a matching research archive cannot be inspected, reused or probed as a diagnostic', async (t) => {
+  const { service, reopen } = await fixture(t);
+  const input = { projectId: 'project-same', problem: 'P', operatorProfile: 'O', workerTask: 'T' };
+  await service.prepare(input);
+  const contexts = reopen();
+  const result = await contexts.inspect(input.projectId, 'diagnostic');
+  assert.equal(result.state, 'invalid');
+  assert.equal(result.issues[0].code, 'DIAGNOSTIC_CONTEXT_REQUIRED');
+  assert.equal(result.roles, undefined);
+  await assert.rejects(contexts.prepare(input, 'diagnostic'), { code: 'PROJECT_CONFLICT' });
+  await assert.rejects(contexts.planProbe({ projectId: input.projectId, role: 'worker' }), { code: 'DIAGNOSTIC_CONTEXT_REQUIRED' });
+  assert.equal((await contexts.inspect(input.projectId)).state, 'ready');
+});
+
+test('research workspaces use their verified archive and shared tree independently of probe contracts', async t => {
+  const { service, dataDir, root } = await fixture(t);
+  const projectId = 'project-independent';
+  const prepared = await service.prepare({ projectId, problem: 'P', operatorProfile: 'O', workerTask: 'T' });
+  const contexts = createContextService({ dataDir }, { packageRoot: root });
+  const main = await contexts.prepareProjectWorkspace({ projectId, role: 'main' });
+  assert.equal(await fs.readFile(path.join(main.cwd, 'PROBLEM.md'), 'utf8'), 'P');
+  await fs.rm(prepared.shared.globalMemory, { recursive: true });
+  await assert.rejects(contexts.prepareProjectWorkspace({ projectId, role: 'worker', workerId: 'worker-a' }), { code: 'PROJECT_NOT_READY' });
+});
+
 test('probe uses a fresh leaf cwd with native role contract, nonce, and required reads', async (t) => {
   const f = await fixture(t);
-  await f.service.prepare({ projectId: 'project-probe', problem: 'P1', operatorProfile: 'O1', workerTask: 'T1' });
-  const probe = await f.service.prepareProbe({ projectId: 'project-probe', role: 'worker' });
+  const input = { projectId: 'project-probe', problem: 'P1', operatorProfile: 'O1', workerTask: 'T1' };
+  const prepared = await f.service.prepare(input, 'diagnostic');
+  assert.equal(prepared.purpose, 'diagnostic');
+  assert.equal((await f.reopen().prepare(input, 'diagnostic')).reused, true);
+  await assert.rejects(f.service.prepare(input), { code: 'PROJECT_CONFLICT' });
+  await assert.rejects(f.service.prepareProjectWorkspace({ projectId: input.projectId, role: 'main' }), { code: 'PROJECT_NOT_READY' });
+  await fs.rm(path.join(prepared.roles.main.cwd, 'TASK.md'));
+  assert.equal((await f.reopen().inspect(input.projectId, 'diagnostic')).state, 'invalid');
+  const writeProbe = await f.service.planProbe({ projectId: 'project-probe', role: 'worker' });
+  const probe = await writeProbe();
   assert.equal(probe.state, 'ready');
   assert.ok(probe.requiredReadPaths.some(p => p.endsWith('/AGENTS.md')));
   assert.ok(probe.requiredReadPaths.some(p => p.endsWith('/READ-PROBE-NONCE.txt')));
   assert.equal(await fs.readFile(path.join(probe.cwd, 'READ-PROBE-NONCE.txt'), 'utf8'), probe.expectedNonce);
   assert.equal(Object.keys(probe.contractMarkers).length, 3);
+  await fs.writeFile(path.join(prepared.shared.root, '../request.json'), JSON.stringify({ ...input, problem: 'other' }));
+  await assert.rejects(f.service.planProbe({ projectId: input.projectId, role: 'worker' }), { code: 'INPUT_HASH_MISMATCH' });
 });
 
 test('research workspaces isolate verifier from problem/operator/task and assignResearchTask replaces TASK atomically', async (t) => {
   const f = await fixture(t);
   const input = { projectId: 'project-res', problem: 'P1', operatorProfile: 'O1', workerTask: 'T1' };
-  await f.service.prepare(input);
+  const prepared = await f.service.prepare(input);
+  await fs.rm(path.join(prepared.roles.main.cwd, 'TASK.md'));
 
   const workerWs = await f.service.prepareResearchWorkspace({ projectId: input.projectId, runId: 'run-1', role: 'worker' });
   assert.equal(workerWs.state, 'ready');

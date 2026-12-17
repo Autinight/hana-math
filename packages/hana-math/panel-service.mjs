@@ -20,10 +20,10 @@ function projectRoleSubset(result, ids) {
   if (result?.ok === false || result?.error || !Array.isArray(result?.roles)) throw new Error('Invalid role list');
   return ids.map((id) => {
     const matches = result.roles.filter((role) => role?.roleId === id && role.appId === 'hana-math');
-    if (matches.length !== 1 || typeof matches[0].agent?.name !== 'string' || !matches[0].agent.name.trim()) throw new Error('Missing or ambiguous role');
+    if (matches.length !== 1 || typeof matches[0].agent?.name !== 'string' || !matches[0].agent.name.trim()) return null;
     const { agent } = matches[0];
     return { id, name: agent.name, yuan: typeof agent.yuan === 'string' ? agent.yuan : null };
-  });
+  }).filter(Boolean);
 }
 
 export function projectRoles(result) {
@@ -37,14 +37,11 @@ export function projectPaperRoles(result) {
   return projectRoleSubset(result, PAPER_ROLE_IDS);
 }
 
-async function readSection(load) {
-  try { return { state: 'ready', items: await load() }; }
-  catch { return { state: 'error', items: [] }; }
-}
-
-async function enrichRoleItems(items, profiles, bindings) {
-  return Promise.all(items.map(async (item) => {
-    const binding = bindings[item.id];
+async function roleSection(items, ids, profiles, bindings) {
+  if (!items.length) return { state: 'error', items: [] };
+  const unavailable = ids.filter(id => !items.some(item => item.id === id));
+  const roles = await Promise.all(items.map(async (item) => {
+    const binding = bindings?.[item.id];
     if (!binding || binding.state === 'unavailable') {
       return { ...item, agentId: null, state: 'unavailable', errorCode: binding?.errorCode ?? 'ROLE_BINDING_UNAVAILABLE',
         avatarUrl: roleDefaultAvatarUrl(item.id), avatarSource: 'reference' };
@@ -53,6 +50,7 @@ async function enrichRoleItems(items, profiles, bindings) {
     const avatarInfo = await profiles.avatar('role', item.id).catch(() => ({ avatarUrl: roleDefaultAvatarUrl(item.id), avatarSource: 'reference' }));
     return { ...item, ...(agent ? { name: agent.name, yuan: typeof agent.yuan === 'string' ? agent.yuan : item.yuan } : {}), agentId: agent?.id || null, ...avatarInfo };
   }));
+  return { state: 'ready', items: roles, ...(unavailable.length ? { unavailable } : {}) };
 }
 
 export async function loadPanel(sdk, texService, profiles = profileService(sdk)) {
@@ -63,20 +61,14 @@ export async function loadPanel(sdk, texService, profiles = profileService(sdk))
       try {
         const listed = await sdk.roles.list();
         const researchItems = projectRoles(listed);
-        let paperItems = null;
-        let paperSection = null;
-        try {
-          paperItems = projectPaperRoles(listed);
-        } catch {
-          paperSection = { state: 'error', items: [] };
-        }
-        const idsToBind = paperItems ? [...ROLE_IDS, ...PAPER_ROLE_IDS] : ROLE_IDS;
-        const bindings = await profiles.roleBindings(idsToBind).catch(() => ({}));
-        const roles = { state: 'ready', items: await enrichRoleItems(researchItems, profiles, bindings) };
-        if (paperItems) {
-          paperSection = { state: 'ready', items: await enrichRoleItems(paperItems, profiles, bindings) };
-        }
-        return { roles, paperRoles: paperSection };
+        const paperItems = projectPaperRoles(listed);
+        const ids = [...researchItems, ...(paperItems || [])].map(item => item.id);
+        const bindings = ids.length ? await profiles.roleBindings(ids).catch(() => null) : null;
+        const [roles, paperRoles] = await Promise.all([
+          roleSection(researchItems, ROLE_IDS, profiles, bindings),
+          paperItems && roleSection(paperItems, PAPER_ROLE_IDS, profiles, bindings),
+        ]);
+        return { roles, paperRoles };
       } catch {
         return { roles: { state: 'error', items: [] }, paperRoles: null };
       }

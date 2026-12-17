@@ -1,6 +1,6 @@
 # Hana Math 研究协作与全工具重写 · 施工总清单
 
-**施工中 · 2026-12-17。** 已核对 **67 / 167**。见[验收记录](#验收记录)。 共 167 个勾选项，含 57 个逐工具条目、核对边界和验收任务。原讨论①至㉚可在文末反查。勾选代表已有可复核的结果；设计确认、旧版复现、离线原型通过都不能代勾。本清单本身不启动开发、不授权部署。
+**施工中 · 2026-12-17。** 已核对 **70 / 167**。见[验收记录](#验收记录)。 共 167 个勾选项，含 57 个逐工具条目、核对边界和验收任务。原讨论①至㉚可在文末反查。勾选代表已有可复核的结果；设计确认、旧版复现、离线原型通过都不能代勾。本清单本身不启动开发、不授权部署。
 
 **实施**　[开工](#a-开工基线) · [先修缺陷](#b-优先修复) · [人员与权限](#c-私有研究员和项目授权) · [派工与停止](#d-派工改题额度和停止) · [首条消息](#e-首条消息与数学核验) · [消息与审查](#f-事件投递与定期审查) · [读回与查图](#g-研究工具与完整读回)
 
@@ -60,6 +60,7 @@
 | X05、T33 文案 | `b7d3e40` | Q1–Q4 取受权计划及实际任务。`proof-refinement-e2e-integration` 以实际 Core 核对禁用前件只有编号、末尾条件及不唤醒主线。Q1 旧提案字样更新后 5 个受影响情境通过 | 模型及真实交付另验，T33 角色参数拆分继续 |
 | T33 | `research-tools.mjs`、`refiner-session.mjs`、`refinement-orchestration.mjs` | 公开管理者 10 动作 26 个顶层键。旧 Refiner 和私有池 Refiner 各 13 动作，只有旧入口有槽位和模型覆盖。新入口从可信会话取项目。正式注册器、固定证明、独立分支、Main 禁权、严格 Schema 与 Skill 相关回归 238/238 | 通用文案及超长回执验收见 G。精炼原有指导差异见 X05 |
 | T49–T54 | `954e637`，`horizons/`、`project/access.mjs` | `horizons-*`、`permission-writes`、`private-project` 180/180。视野长回复续读、来源授权、首写与同署名重放分开，回信和实际送达分开，明确名单并按固定身份启动 | 派生模式与 T46 继续核实，通用文案及实际宿主另验 |
+| T55–T57 | `math-context-tool`、`settings-tools`、`dashboard-view`、`paper-compile-service` | `context-probe`、`context-service`、`math-context-tool`、`tool-metrics`、`panel`、`settings-tools`、`dashboard-live-view`、`project-entry`、`paper-compile-service` 共 174/174。按来源区分诊断，未授权不建探针，角色局部故障不阻塞其他设置。预览能力四种组合、跨页解绑拒绝、设置读取失败与指定路径独立。本机 pdflatex 成功及错误稿均核验 | 授权询问和预览协议使用合成 SDK。未调用真实模型，未安装到宿主 |
 
 ## A 开工基线
 
@@ -295,9 +296,9 @@
 
 ### 配置与界面 3 项
 
-- [ ] **T55** `math_context`：status、role_status、core_check、prepare、inspect、probe、probe_status、probe_stop、tool_metrics。诊断不代替研究；模型探针需授权，指标不记录正文或凭据。见[上下文入口](../packages/hana-math/math-context-tool.mjs)。
-- [ ] **T56** `math_settings`：get、bind_director、unbind_director、get_role、save_role、get_tex、save_tex、test_tex、backup、restore。核对身份、配置版本、私有池管理边界和保存/生效的区别。见[设置入口](../packages/hana-math/settings-tools.mjs)。
-- [ ] **T57** `math_dashboard_view`：bind、unbind。只有 Host 同时支持 `documents.requestView` 和 `documents.read` 才注册；验证页面、项目、修订、授权预览和失效。无能力时验证缺席，不能假装完成可用路径。见[预览入口](../packages/hana-math/dashboard-view.mjs)。
+- [x] **T55** `math_context`：status、role_status、core_check、prepare、inspect、probe、probe_status、probe_stop、tool_metrics。诊断不代替研究；模型探针需授权，指标不记录正文或凭据。见[上下文入口](../packages/hana-math/math-context-tool.mjs)。
+- [x] **T56** `math_settings`：get、bind_director、unbind_director、get_role、save_role、get_tex、save_tex、test_tex、backup、restore。核对身份、配置版本、私有池管理边界和保存/生效的区别。见[设置入口](../packages/hana-math/settings-tools.mjs)。
+- [x] **T57** `math_dashboard_view`：bind、unbind。只有 Host 同时支持 `documents.requestView` 和 `documents.read` 才注册；验证页面、项目、修订、授权预览和失效。无能力时验证缺席，不能假装完成可用路径。见[预览入口](../packages/hana-math/dashboard-view.mjs)。
 
 - [ ] **T58** 补登所有新增或迁移的动作和工具，逐一说明新旧模式的替代、保留或退役结果。复查 `spawn`、`steer`、显式停止、池管理与授权、归档只读、分段读取等能力实际落在哪个入口，不能只按名称计数。核对普通/限时 Main、普通/精炼 Worker、Verifier 与覆盖核验、Explorer、Refiner、五个论文角色、外部助手及 Director。已禁用工具不在可见集，发现工具不等于获权。
 - [ ] **T59** 对照 Host 实际选择和下发名称；工具别名、原生 `read` / 网络工具、任务处理器、内部 Core 操作不重复计为 App 工具。逐动作保留成功、拒绝、继续方式和权限对照证据。复查[现行样本](prompts/calls.md)和[目标增量](prompts/examples.md#目标接口示意)，按实际同版声明更新示例。重跑技能与角色契约，严格结构化参数与宽松调用分别验收。

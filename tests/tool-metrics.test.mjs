@@ -209,6 +209,7 @@ test('Wave 3A: read-only diagnostic surfaces (math_context tool_metrics + local-
   let ctxTool;
   const ctxSdk = { tools: { async register(def) { ctxTool = def; return { ready: Promise.resolve() }; } } };
   await registerMathContext(ctxSdk, {
+    projects: { async authorizeOperator() { return { role: 'operator', agentId: 'session-' + 'f'.repeat(24) }; } },
     contexts: { prepare: async () => ({}), inspect: async () => ({}) },
     core: { check: async () => ({ ok: true }) },
     probes: { start: async () => ({}), get: async () => ({}), stop: async () => ({}) },

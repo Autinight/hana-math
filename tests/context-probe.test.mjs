@@ -17,7 +17,7 @@ async function fixture(t) {
   let probe, session, selected = ['read'];
   const controls = { readAvailable: true, dirtyContext: false, errorAt: null, completeFails: false, initialTaskStatus: 'pending', watchCancelFails: false, unsubscribeFails: false };
   const track = (name, input) => { calls.push({ name, input: structuredClone(input) }); if (controls.errorAt === name) { const error = new Error('Do not persist raw credentials in errors: fixture-private'); error.code = 'FORBIDDEN'; throw error; } };
-  const contexts = { async prepareProbe({ projectId, role }) {
+  const contexts = { planProbe: ({ projectId, role }) => async () => {
     const probeId = `probe-${randomUUID()}`; const cwd = path.join(dataDir, 'context/projects', projectId, 'probes', probeId, role);
     const paths = ['AGENTS.md', 'PROBLEM.md', 'OPERATOR.md', 'TASK.md', 'CONTEXT.md', 'PATHS.json', 'danus/core/glossary_global.json', 'skills/read/SKILL.md', 'references/common.md', 'READ-PROBE-NONCE.txt'];
     probe = { probeId, projectId, role, cwd, expectedNonce: randomUUID(), requiredReadPaths: paths.map((name) => path.join(cwd, name)), files: paths.map((name) => ({ path: path.join(cwd, name), relativePath: name, sha256: 'a'.repeat(64) })), contractMarkers: { main: '# Main fixture contract', worker: '# Worker fixture contract', verifier: '# Verifier fixture contract' } };
@@ -31,6 +31,7 @@ async function fixture(t) {
   } };
   const sdk = {
     dataDir,
+    userInteraction: { async ask(input) { track('ask', input); return { action: controls.answer ?? 'confirmed' }; } },
     models: { async listAvailable() { track('models.listAvailable', {}); return { models: [model] }; } },
     agents: { async createFromRole(input) { track('agents.createFromRole', input); return { agent: { id: input.id, visibility: 'plugin_private', ownerPluginId: 'hana-math', roleId: input.roleId } }; } },
     sessions: {
@@ -81,7 +82,7 @@ async function fixture(t) {
   };
   const settled = (probeId) => waitForProbe(probeId, (record) => !['preparing', 'running'].includes(record.state) && !record.finalizing && !record.setupPending);
   const waitReads = (probeId) => waitForProbe(probeId, (record) => record.readPaths.length === probe.requiredReadPaths.length);
-  const enqueue = (context, extra = {}) => service.start({ projectId: 'fixture', role: 'worker', model, ...extra }, context);
+  const enqueue = (context, extra = {}) => service.start({ projectId: 'fixture', role: 'worker', model, ...extra }, { sessionPath: '/software-fixture/parent.jsonl', ...context });
   const start = async (context) => {
     const queued = await enqueue(context);
     return waitForProbe(queued.probeId, (record) => !record.setupPending && !record.finalizing);
@@ -112,7 +113,7 @@ async function fixture(t) {
       } else readOne(file, spec);
     }
   };
-  const end = (extra = {}) => emit({ type: 'agent_end', messages: [{ role: 'assistant', content: [{ type: 'text', text: `Read marker: ${probe.expectedNonce}` }] }], ...extra });
+  const end = (extra = {}) => emit({ type: 'agent_end', messages: [{ role: 'assistant', content: [{ type: 'text', text: probe.expectedNonce }] }], ...extra });
   const taskEvent = (taskId, status, type = 'app-task') => {
     taskRecords.set(taskId, { ...taskRecords.get(taskId), status, updatedAt: Date.now(), ...(['failed', 'canceled', 'aborted'].includes(status) ? { error: 'Fixture host task reason' } : {}) });
     for (const controller of taskStreams.get(taskId) || []) controller.enqueue(encoder.encode(`event: ${type}\ndata: ${JSON.stringify(taskRecords.get(taskId))}\n\n`));
@@ -132,9 +133,12 @@ test('setup is inference-free; explicit start uses isolated role/session, select
   assert.deepEqual(f.calls.find((call) => call.name === 'sessions.setActiveTools').input.toolNames, ['read']);
   assert.ok(f.calls.findIndex((call) => call.name === 'bus.subscribe') < f.calls.findIndex((call) => call.name === 'sessions.send'));
   const sent = f.calls.find((call) => call.name === 'sessions.send').input.text;
-  assert.equal(sent.includes(f.probe.expectedNonce), false); assert.match(sent, /Only read is allowed/);
-  assert.match(sent, /Hana read-probe adapter/); assert.doesNotMatch(sent, /\p{Script=Han}/u);
-  assert.match(sent, /offset is 1-based/); assert.match(sent, /remaining-lines/);
+  assert.equal(sent.includes(f.probe.expectedNonce), false);
+  assert.doesNotMatch(sent, /\p{Script=Han}/u);
+  assert.deepEqual(sent.split('\n').filter(line => line.startsWith('{')).map(line => JSON.parse(line)), started.requiredReadPlan);
+  const question = f.calls.find(call => call.name === 'ask').input;
+  assert.equal(question.sessionPath, '/software-fixture/parent.jsonl');
+  for (const value of ['fixture', 'worker', model.provider, model.id]) assert.ok(question.message.includes(value));
   const task = f.calls.find((call) => call.name === 'tasks.create').input;
   assert.equal(task.scope, 'session'); assert.equal(task.delivery, 'next-step'); assert.equal(task.callToken, 'software-only-token');
   const stored = await fs.readFile(path.join(f.dataDir, `context/probe-runs/${started.probeId}.json`), 'utf8');
@@ -142,6 +146,19 @@ test('setup is inference-free; explicit start uses isolated role/session, select
   f.reads(); f.end(); const result = await f.settled(started.probeId);
   assert.equal(result.state, 'passed'); assert.equal(result.nonceSeen, true); assert.equal(result.readPaths.length, 10);
   assert.equal(result.taskDelivery, 'recorded'); assert.equal(f.completed.length, 1); assert.equal(f.listeners.size, 0);
+});
+
+test('a probe needs the current user’s confirmation before creating a task or calling a model', async t => {
+  const f = await fixture(t);
+  for (const answer of ['rejected', 'aborted', 'timeout']) {
+    f.controls.answer = answer;
+    await assert.rejects(f.enqueue(), { code: 'PROBE_AUTHORIZATION_REQUIRED' });
+  }
+  delete f.sdk.userInteraction;
+  await assert.rejects(f.enqueue(), { code: 'PROBE_AUTHORIZATION_REQUIRED' });
+  assert.equal(f.calls.filter(call => call.name === 'ask').length, 3);
+  assert.equal(f.probe, undefined);
+  assert.ok(f.calls.every(call => ['ask', 'models.listAvailable'].includes(call.name)));
 });
 
 test('model is mandatory and must match catalog exactly before Agent creation', async (t) => {
@@ -163,6 +180,14 @@ test('model claim alone, missing required read and failed read can never pass', 
       assert.equal(Object.hasOwn(f.calls.find((call) => call.name === 'tasks.create').input, 'callToken'), false);
     });
   }
+});
+
+test('a quoted nonce in extra model output does not satisfy the read plan', async t => {
+  const f = await fixture(t);
+  const started = await f.start();
+  f.reads();
+  f.end({ messages: [{ role: 'assistant', content: 'Possibly ' + f.probe.expectedNonce }] });
+  assert.equal((await f.settled(started.probeId)).error, 'NONCE_NOT_CONFIRMED');
 });
 
 test('retry agent_end does not complete; final assistant nonce is mandatory, not reasoning or user text', async (t) => {

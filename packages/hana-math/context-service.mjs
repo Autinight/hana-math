@@ -7,16 +7,24 @@ import { createHash, randomUUID } from 'node:crypto';
 
 const ROLES = ['main', 'worker', 'verifier'];
 const SUBGOAL_ID = /^sg-[a-z0-9][a-z0-9-]{0,60}$/;
-const DYNAMIC = ['PROBLEM.md', 'OPERATOR.md', 'TASK.md', 'CONTEXT.md', 'PATHS.json'];
 const MAX_FILE = 2 * 1024 * 1024;
 const hash = (bytes) => createHash('sha256').update(bytes).digest('hex');
 const json = (value) => `${JSON.stringify(value, null, 2)}\n`;
 const object = (value) => value !== null && typeof value === 'object' && !Array.isArray(value);
-const NATIVE_WORKSPACE_VERSION = 'hana-math-native-workspace-v2';
-const NATIVE_WORKSPACE_SHA256 = hash(NATIVE_WORKSPACE_VERSION);
-const workerContext = '# Hana Math worker workspace\n\nPROBLEM.md and OPERATOR.md hold project inputs. Call `math_worker_context` for assignment and guidance, and `math_local_memory` for private notes.\n';
-const mainContext = '# Hana Math main workspace\n\nPROBLEM.md and OPERATOR.md hold project inputs. PATHS.json locates shared fact graph and global memory.\n';
-const verifierContext = '# Hana Math verifier workspace\n\nVerify candidate Statement/Proof using PATHS.json predecessors and submit via `math_verification_report`.\n';
+const workspaceNotes = {
+  main: 'PROBLEM.md contains the original problem. OPERATOR.md records the operator’s preferences. PATHS.json describes this workspace.\n',
+  worker: 'PROBLEM.md contains the original question. OPERATOR.md contains project preferences. TASK.md holds the saved assignment. Private notes belong to this researcher and project.\n',
+  verifier: 'STATEMENT.md and PROOF.md reproduce the submission. The opening request identifies the authorized glossary and canonical premises.\n',
+};
+const NATIVE_WORKSPACE_SHA256 = hash(json(workspaceNotes));
+const workspaceVersions = new Map([
+  [NATIVE_WORKSPACE_SHA256, workspaceNotes],
+  [hash('hana-math-native-workspace-v2'), {
+    main: '# Hana Math main workspace\n\nPROBLEM.md and OPERATOR.md hold project inputs. PATHS.json locates shared fact graph and global memory.\n',
+    worker: '# Hana Math worker workspace\n\nPROBLEM.md and OPERATOR.md hold project inputs. Call `math_worker_context` for assignment and guidance, and `math_local_memory` for private notes.\n',
+    verifier: '# Hana Math verifier workspace\n\nVerify candidate Statement/Proof using PATHS.json predecessors and submit via `math_verification_report`.\n',
+  }],
+]);
 export class ContextError extends Error {
   constructor(code, message) { super(message); this.code = code; }
 }
@@ -190,7 +198,7 @@ export function createContextService(sdk, { packageRoot = path.dirname(fileURLTo
   packageRoot = path.resolve(packageRoot);
   const store = createContextStore(sdk.dataDir);
   const locks = new Map();
-  async function references() {
+  async function readProbeContracts() {
     const loaded = await Promise.all(ROLES.map(async (role) => {
       const cardPath = path.join(packageRoot, 'roles', role, 'card.json');
       const raw = await readFile(cardPath, packageRoot);
@@ -208,12 +216,7 @@ export function createContextService(sdk, { packageRoot = path.dirname(fileURLTo
       contracts.set(row.role, row.contract);
     }
     if (new Set(Object.values(markers)).size !== ROLES.length) fail('INVALID_REFERENCES', 'Role contract headings must differ');
-    return {
-      sha256: NATIVE_WORKSPACE_SHA256,
-      markers,
-      contracts,
-      unavailableCapabilities: ['exec', 'bash', 'shell', 'python', 'write', 'edit'],
-    };
+    return { markers, contracts };
   }
   const projectBase = (id) => `context/projects/${contextId(id)}`;
   function dynamic(id, role, cwd, input) {
@@ -223,7 +226,7 @@ export function createContextService(sdk, { packageRoot = path.dirname(fileURLTo
       shared: { root: shared, factGraph: path.join(shared, 'fact_graph'), globalMemory: path.join(shared, 'global_memory') },
       localMemory: role === 'worker' ? path.join(cwd, 'local_memory') : null,
     };
-    const contextBody = role === 'worker' ? workerContext : role === 'verifier' ? verifierContext : mainContext;
+    const contextBody = (input.notes ?? workspaceNotes)[role];
     return {
       'PROBLEM.md': input.problem,
       'OPERATOR.md': input.operatorProfile,
@@ -232,7 +235,7 @@ export function createContextService(sdk, { packageRoot = path.dirname(fileURLTo
       'CONTEXT.md': contextBody,
     };
   }
-  async function layout(id, input, _ref, base, role) {
+  function layout(id, input, base, role) {
     const result = [];
     for (const [name, content] of Object.entries(dynamic(id, role, store.absolute(base), input))) {
       result.push({ path: name, content: Buffer.from(content), kind: 'dynamic' });
@@ -249,16 +252,25 @@ export function createContextService(sdk, { packageRoot = path.dirname(fileURLTo
       current = path.dirname(current);
     }
   }
-  async function inspect(projectId) {
+  async function readArchive(id, purpose) {
+    const base = projectBase(id);
+    const meta = await store.readJson(`${base}/project.json`);
+    if (meta.schemaVersion !== 1 || meta.projectId !== id || meta.state !== 'ready') fail('INCOMPLETE', 'Project creation is incomplete');
+    if ((meta.purpose ?? 'research') !== purpose) {
+      if (purpose === 'diagnostic') fail('DIAGNOSTIC_CONTEXT_REQUIRED', 'The context cannot be traced to a synthetic diagnostic. Do not use it. Check the original preparation receipt and inputs.');
+      fail('PROJECT_NOT_READY', 'This context was prepared for diagnostics.');
+    }
+    const input = inputOf(await store.readJson(`${base}/request.json`));
+    if (hash(json(input)) !== meta.inputSha256) fail('INPUT_HASH_MISMATCH', 'The dynamic-input archive is corrupted');
+    const notes = workspaceVersions.get(meta.referenceSha256);
+    if (!notes) fail('REFERENCE_CHANGED', 'Packaged material differs from the assembled project version');
+    return { ...input, notes, referenceSha256: meta.referenceSha256 };
+  }
+  async function inspect(projectId, purpose = 'research') {
     const id = contextId(projectId); const base = projectBase(id); const issues = [];
-    let meta, input, ref;
+    let input;
     try {
-      meta = await store.readJson(`${base}/project.json`);
-      if (meta.schemaVersion !== 1 || meta.projectId !== id || meta.state !== 'ready') fail('INCOMPLETE', 'Project creation is incomplete');
-      input = inputOf(await store.readJson(`${base}/request.json`));
-      if (hash(json(input)) !== meta.inputSha256) fail('INPUT_HASH_MISMATCH', 'The dynamic-input archive is corrupted');
-      ref = await references();
-      if (ref.sha256 !== meta.referenceSha256) fail('REFERENCE_CHANGED', 'Packaged material differs from the assembled project version');
+      input = await readArchive(id, purpose);
     } catch (error) { return { projectId: id, state: error.code === 'ENOENT' ? 'missing' : error.code === 'INCOMPLETE' ? 'incomplete' : 'invalid', issues: [{ code: error.code || 'INVALID_PROJECT' }] }; }
     const roles = {};
     const roleResults = await Promise.all(ROLES.map(async (role) => {
@@ -270,7 +282,7 @@ export function createContextService(sdk, { packageRoot = path.dirname(fileURLTo
           await checkedPath(local, false, sdk.dataDir);
           if (!(await fs.lstat(local)).isDirectory()) fail('INVALID_LOCAL_MEMORY', 'The worker private-notes path must be a regular directory');
         }
-        const entries = await layout(id, input, ref, cwd, role);
+        const entries = layout(id, input, cwd, role);
         const checked = await Promise.all(entries.map(async (file) => {
           const sha256 = hash(file.content);
           try {
@@ -288,29 +300,36 @@ export function createContextService(sdk, { packageRoot = path.dirname(fileURLTo
       return { role, info, roleIssues };
     }));
     for (const { role, info, roleIssues } of roleResults) { roles[role] = info; issues.push(...roleIssues); }
-    const sharedIssues = await Promise.all(['shared', 'shared/fact_graph', 'shared/fact_graph/facts', 'shared/global_memory'].map(async (name) => {
+    issues.push(...await sharedIssues(base));
+    return { projectId: id, purpose, state: issues.length ? 'invalid' : 'ready', roles, shared: JSON.parse(dynamic(id, 'main', roles.main.cwd, input)['PATHS.json']).shared, issues, unavailableCapabilities: ['exec', 'bash', 'shell', 'python', 'write', 'edit'] };
+  }
+  async function sharedIssues(base) {
+    const issues = await Promise.all(['shared', 'shared/fact_graph', 'shared/fact_graph/facts', 'shared/global_memory'].map(async (name) => {
       try { const target = store.absolute(`${base}/${name}`); await checkedPath(target, false, sdk.dataDir); if (!(await fs.lstat(target)).isDirectory()) fail('INVALID_SHARED', 'The shared root is not a directory'); return null; }
       catch (error) { return { path: name, code: error.code || 'INVALID_SHARED' }; }
     }));
-    for (const issue of sharedIssues) if (issue) issues.push(issue);
-    return { projectId: id, state: issues.length ? 'invalid' : 'ready', roles, shared: JSON.parse(dynamic(id, 'main', roles.main.cwd, input)['PATHS.json']).shared, issues, unavailableCapabilities: ref.unavailableCapabilities };
+    return issues.filter(Boolean);
   }
-  async function prepare(input) {
+  async function researchInputs(id) {
+    const input = await readArchive(id, 'research');
+    if ((await sharedIssues(projectBase(id))).length) fail('PROJECT_NOT_READY', 'The shared project workspace is unavailable.');
+    return input;
+  }
+  async function prepare(input, purpose = 'research') {
     const payload = inputOf(input); const id = input.projectId === undefined ? `project-${randomUUID()}` : contextId(input.projectId);
     const key = hash(json(payload)); const base = projectBase(id);
-    if (locks.has(id)) { await locks.get(id); return prepare({ ...input, projectId: id }); }
+    if (locks.has(id)) { await locks.get(id); return prepare({ ...input, projectId: id }, purpose); }
     const work = (async () => {
-      const ref = await references();
       try { await store.mkdir(base, true); }
       catch (error) {
         if (error.code !== 'EEXIST') throw error;
         const existing = await store.readJson(`${base}/project.json`).catch((error) => { if (error.code === 'ENOENT') fail('INCOMPLETE', 'Project creation was interrupted'); throw error; });
-        if (existing.inputSha256 !== key) fail('PROJECT_CONFLICT', 'Inputs differ for the same projectId; overwrite refused');
-        const result = await inspect(id);
+        if ((existing.purpose ?? 'research') !== purpose || existing.inputSha256 !== key) fail('PROJECT_CONFLICT', 'This project ID is already in use for other material.');
+        const result = await inspect(id, purpose);
         if (result.state !== 'ready') fail('INCOMPLETE', 'The existing project failed integrity checks; no overwrite');
         return { ...result, reused: true };
       }
-      const meta = { schemaVersion: 1, projectId: id, state: 'preparing', inputSha256: key, referenceSha256: ref.sha256 };
+      const meta = { schemaVersion: 1, projectId: id, purpose, state: 'preparing', inputSha256: key, referenceSha256: NATIVE_WORKSPACE_SHA256 };
       await store.write(`${base}/project.json`, json(meta));
       await store.write(`${base}/request.json`, json(payload));
       for (const dir of ['shared/fact_graph/facts', 'shared/global_memory']) await store.mkdir(`${base}/${dir}`);
@@ -318,30 +337,32 @@ export function createContextService(sdk, { packageRoot = path.dirname(fileURLTo
       for (const role of ROLES) {
         const cwd = `${base}/roles/${role}`; await store.mkdir(cwd); await noInheritedContract(cwd);
         if (role === 'worker') await store.mkdir(`${cwd}/local_memory`, true);
-        for (const file of await layout(id, payload, ref, cwd, role)) await store.write(`${cwd}/${file.path}`, file.content);
+        for (const file of layout(id, payload, cwd, role)) await store.write(`${cwd}/${file.path}`, file.content);
       }
       await store.write(`${base}/project.json`, json({ ...meta, state: 'ready' }), true);
-      const result = await inspect(id);
+      const result = await inspect(id, purpose);
       if (result.state !== 'ready') fail('INCOMPLETE', 'Post-assembly integrity check failed');
       return { ...result, reused: false };
     })();
     locks.set(id, work); try { return await work; } finally { locks.delete(id); }
   }
-  async function prepareProbe({ projectId, role } = {}) {
+  async function planProbe({ projectId, role } = {}) {
     const id = contextId(projectId);
     if (!ROLES.includes(role)) fail('INVALID_ROLE', 'Unknown role');
-    const project = await inspect(id);
-    if (project.state !== 'ready') fail('PROJECT_NOT_READY', 'Project material has not passed integrity checks');
-    const ref = await references(); const input = inputOf(await store.readJson(`${projectBase(id)}/request.json`));
+    const input = await readArchive(id, 'diagnostic');
+    const contracts = await readProbeContracts();
+    return () => writeProbe(id, role, input, contracts);
+  }
+  async function writeProbe(id, role, input, { contracts, markers }) {
     const probeId = `probe-${randomUUID()}`; const base = `${projectBase(id)}/probes/${probeId}/${role}`;
-    await store.mkdir(base, true); await noInheritedContract(base);
+    await store.mkdir(base, true); await checkRoleAncestors(base);
     const receipt = `${projectBase(id)}/probes/${probeId}/probe.json`;
-    const meta = { schemaVersion: 1, probeId, projectId: id, role, state: 'preparing', referenceSha256: ref.sha256 };
+    const meta = { schemaVersion: 1, probeId, projectId: id, role, state: 'preparing', referenceSha256: input.referenceSha256 };
     await store.write(receipt, json(meta));
     if (role === 'worker') await store.mkdir(`${base}/local_memory`, true);
     const expectedNonce = randomUUID(); const files = [];
-    const material = await layout(id, input, ref, base, role);
-    material.unshift({ path: 'AGENTS.md', content: ref.contracts.get(role), kind: 'contract' });
+    const material = layout(id, input, base, role);
+    material.unshift({ path: 'AGENTS.md', content: contracts.get(role), kind: 'contract' });
     material.push({ path: 'READ-PROBE-NONCE.txt', content: Buffer.from(expectedNonce), kind: 'nonce' });
     for (const file of material) {
       await store.write(`${base}/${file.path}`, file.content);
@@ -350,7 +371,7 @@ export function createContextService(sdk, { packageRoot = path.dirname(fileURLTo
     const requiredReadPaths = ['AGENTS.md', 'PROBLEM.md', 'OPERATOR.md', 'TASK.md', 'CONTEXT.md', 'PATHS.json', 'READ-PROBE-NONCE.txt'].map((file) => store.absolute(`${base}/${file}`));
     for (const file of files) if (hash(await store.read(`${base}/${file.relativePath}`)) !== file.sha256) fail('FILE_HASH_MISMATCH', 'Diagnostic file verification failed after writing');
     await store.write(receipt, json({ ...meta, state: 'ready', files, requiredReadPaths }), true);
-    return { probeId, projectId: id, role, state: 'ready', cwd: store.absolute(base), files, requiredReadPaths, expectedNonce, contractMarkers: ref.markers };
+    return { probeId, projectId: id, role, state: 'ready', cwd: store.absolute(base), files, requiredReadPaths, expectedNonce, contractMarkers: markers };
   }
   async function checkRoleAncestors(base) {
     const cwd = store.absolute(base);
@@ -373,19 +394,14 @@ export function createContextService(sdk, { packageRoot = path.dirname(fileURLTo
     if (!ROLES.includes(role)) fail('INVALID_ROLE', 'Research execution allows only main, worker or verifier');
     if (role !== 'verifier' && options.verificationId !== undefined) fail('INVALID_INPUT', 'Only verifier accepts verificationId');
     const verificationId = role === 'verifier' ? contextId(options.verificationId) : null;
-    const project = await inspect(projectId);
-    if (project.state !== 'ready') fail('PROJECT_NOT_READY', 'Project material has not passed integrity checks');
-    const ref = await references();
-    const meta = await store.readJson(`${projectBase(projectId)}/project.json`);
-    const input = inputOf(await store.readJson(`${projectBase(projectId)}/request.json`));
-    if (meta.referenceSha256 !== ref.sha256 || meta.inputSha256 !== hash(json(input))) fail('PROJECT_CHANGED', 'Project material changed after inspection');
+    const input = await researchInputs(projectId);
     const base = `${projectBase(projectId)}/research/${runId}/${role === 'verifier' ? `verifiers/${verificationId}` : role}`;
     const cwd = store.absolute(base);
     const checkResearchAncestors = () => checkRoleAncestors(base);
     await store.mkdir(path.posix.dirname(base));
     await checkResearchAncestors();
     const excludedPaths = [];
-    const material = (await layout(projectId, input, ref, base, role)).filter((file) => {
+    const material = layout(projectId, input, base, role).filter((file) => {
       const name = file.path.toLowerCase();
       if (role === 'verifier' && ['problem.md', 'operator.md', 'task.md'].includes(name)) {
         excludedPaths.push(file.path);
@@ -405,7 +421,7 @@ export function createContextService(sdk, { packageRoot = path.dirname(fileURLTo
     checkTargets([...material.map((file) => file.path), 'research-workspace.json']);
     try { await store.mkdir(base, true); }
     catch (error) { if (error.code === 'EEXIST') fail('RESEARCH_WORKSPACE_CONFLICT', 'The research workspace already exists; existing content and interrupted artifacts will not be overwritten'); throw error; }
-    const receipt = { schemaVersion: 1, projectId, runId, role, verificationId, cwd, shared: paths.shared, localMemory: paths.localMemory, state: 'preparing', referenceSha256: ref.sha256, excludedPaths };
+    const receipt = { schemaVersion: 1, projectId, runId, role, verificationId, cwd, shared: paths.shared, localMemory: paths.localMemory, state: 'preparing', referenceSha256: input.referenceSha256, excludedPaths };
     await store.write(`${base}/research-workspace.json`, json(receipt));
     if (role === 'worker') await store.mkdir(`${base}/local_memory`, true);
     const files = [];
@@ -433,12 +449,9 @@ export function createContextService(sdk, { packageRoot = path.dirname(fileURLTo
   }
   async function projectWorkspaceMaterial(identity) {
     const { projectId, role, workerId, base } = identity;
-    if ((await inspect(projectId)).state !== 'ready') fail('PROJECT_NOT_READY', 'Project material has not passed integrity checks');
-    const ref = await references(), meta = await store.readJson(`${projectBase(projectId)}/project.json`);
-    const input = inputOf(await store.readJson(`${projectBase(projectId)}/request.json`));
-    if (meta.referenceSha256 !== ref.sha256 || meta.inputSha256 !== hash(json(input))) fail('PROJECT_CHANGED', 'Project material changed after inspection');
+    const input = await researchInputs(projectId);
     const scope = role === 'main' ? 'project-main' : 'logical-worker', cwd = store.absolute(base), excludedPaths = [];
-    const material = (await layout(projectId, input, ref, base, role)).filter(file => {
+    const material = layout(projectId, input, base, role).filter(file => {
       const name = file.path.toLowerCase();
       if (role === 'main' && name === 'task.md') {
         excludedPaths.push(file.path); return false;
@@ -451,7 +464,7 @@ export function createContextService(sdk, { packageRoot = path.dirname(fileURLTo
     pathFile.content = Buffer.from(json(paths));
     checkTargets([...material.map(file => file.path), 'project-workspace.json']);
     const receipt = { schemaVersion: 1, scope, projectId, role, ...(role === 'worker' ? { workerId } : {}), verificationId: null,
-      cwd, shared: paths.shared, localMemory: paths.localMemory, referenceSha256: ref.sha256, excludedPaths };
+      cwd, shared: paths.shared, localMemory: paths.localMemory, referenceSha256: input.referenceSha256, excludedPaths };
     return { material, receipt };
   }
   async function checkProjectWorkspacePaths(identity, existing = false) {
@@ -587,5 +600,5 @@ export function createContextService(sdk, { packageRoot = path.dirname(fileURLTo
     })();
     locks.set(base, work); try { return await work; } finally { locks.delete(base); }
   }
-  return { prepare, inspect, prepareProbe, prepareResearchWorkspace, assignResearchTask, prepareProjectWorkspace, assignWorkerTask, clearWorkerSubgoal };
+  return { prepare, inspect, planProbe, prepareResearchWorkspace, assignResearchTask, prepareProjectWorkspace, assignWorkerTask, clearWorkerSubgoal };
 }

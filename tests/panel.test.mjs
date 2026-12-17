@@ -60,9 +60,15 @@ test('role settings and optional TeX settings report read failures independently
 });
 
 test('invalid/foreign/duplicate role templates and forged private bindings fail closed', async () => {
-  for (const roles of [[], roleRows().slice(1), [...roleRows(), roleRows()[0]], roleRows().map((row) => ({ ...row, appId: 'other-app' }))]) {
+  for (const roles of [[], roleRows().map((row) => ({ ...row, appId: 'other-app' }))]) {
     const sdk = fakeSdk(); sdk.roles.list = async () => ({ roles });
     assert.deepEqual(await loadPanel(sdk), { roles: { state: 'error', items: [] } });
+  }
+  for (const roles of [roleRows().slice(1), [...roleRows(), roleRows()[0]]]) {
+    const sdk = fakeSdk(); sdk.roles.list = async () => ({ roles });
+    const panel = await loadPanel(sdk);
+    assert.deepEqual(panel.roles.unavailable, ['main']);
+    assert.deepEqual(panel.roles.items.map(item => item.id), ['refiner', 'worker', 'verifier', 'explorer']);
   }
   const sdk = fakeSdk([{ id: 'foreign', name: 'Foreign Main', state: 'active', visibility: 'plugin_private', ownerPluginId: 'other' }]);
   sdk.storage.global.get = async (key) => key === 'profile.role.main' ? { agentId: 'foreign' } : null;

@@ -114,6 +114,18 @@ async function harness(t, projects) {
 const graph = `${LIVE_ROUTE}/api/factgraph`;
 const body = async response => { assert.equal(response.status,200); assert.equal(response.headers.get('cache-control'),'no-store'); return response.json(); };
 
+test('Preview registration requires both Host document capabilities', async () => {
+  for (const methods of [[], ['read'], ['requestView'], ['read', 'requestView']]) {
+    const registered = [];
+    const sdk = { documents: Object.fromEntries(methods.map(name => [name, async () => {}])),
+      tools: { async register(tool) { registered.push(tool.name); } } };
+    const service = createDashboardView(sdk, {});
+    await service.registerTool();
+    assert.deepEqual(registered, methods.length === 2 ? ['math_dashboard_view'] : []);
+    service.dispose();
+  }
+});
+
 test('Host refusal, missing or wrong stamp and tampered input fail before Project authorization', async t => {
   const f=await harness(t), a=await f.page('A');
   for (const args of [{...input(a),clientId:'foreign'},{...input(a),expectedRevision:1},{...input(a),viewId:'other'},
@@ -184,6 +196,32 @@ test('reopened instance and new Host generation must each bind explicitly; revok
   assert.equal((await f.route(c,graph,{epoch:b.epoch})).status,403);
   ok(await f.invoke(c)); await tick();
   assert.deepEqual(await body(await f.route(c,graph)),{witness:'C',view:'factgraph'});
+});
+
+test('unbind requires the current live page, even for a reused view ID and matching project', async t => {
+  const f = await harness(t), a = await f.page('A');
+  unauthorized(await f.invoke(a, input(a, 'unbind')));
+  ok(await f.invoke(a)); await tick();
+  const b = await f.page('B', { viewId: a.stamp.viewId });
+  unauthorized(await f.invoke(b, input(b, 'unbind')));
+  assert.deepEqual(b.viewCalls, [LIVE_CHECK]);
+  assert.deepEqual(await body(await f.route(a,graph)), { witness: 'A', view: 'factgraph' });
+  f.expire();
+  assert.equal((await f.invoke(a, input(a, 'unbind'))).details.error.code, 'DASHBOARD_VIEW_EXPIRED');
+  assert.equal((await f.route(a,graph)).status, 403);
+});
+
+test('aborting one request does not revoke the independent page binding', async t => {
+  const f = await harness(t), a = await f.page('A');
+  ok(await f.invoke(a)); await tick();
+  const controller = new AbortController();
+  f.hooks.beforeRead = () => controller.abort();
+  const aborted = await f.route(a, graph, { signal: controller.signal });
+  assert.equal(aborted.status, 403);
+  assert.equal((await aborted.json()).error.code, 'DASHBOARD_VIEW_REQUEST_ABORTED');
+  assert.deepEqual(f.reads, []);
+  delete f.hooks.beforeRead;
+  assert.deepEqual(await body(await f.route(a,graph)), { witness: 'A', view: 'factgraph' });
 });
 
 test('late concurrent bind and unbind cannot revive or return queued data', async t => {
