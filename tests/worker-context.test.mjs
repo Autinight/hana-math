@@ -194,6 +194,7 @@ test('registered handler reads confirmed TASK.md, appended guidance, and one glo
   assert.deepEqual(def.parameters.properties.section.enum, ['assignment', 'guidance', 'glossary', 'review']);
   assert.deepEqual(def.parameters.required, ['section']);
   assert.equal(def.parameters.properties.symbol.maxLength, 128);
+  assert.match(def.parameters.properties.submissionId.description, /current assignment.*wrong/i);
   assert.ok(f.calls.set.some(row => row.sessionId === session.sessionId && row.toolNames.includes(TOOL)));
   assert.ok(f.selections.get(session.sessionId).toolNames.includes(alias));
   assert.ok(f.calls.get.includes(session.sessionId));
@@ -205,6 +206,10 @@ test('registered handler reads confirmed TASK.md, appended guidance, and one glo
     assert.deepEqual(good(await f.tool({ section: 'assignment', symbol }, context)), { section: 'assignment', task: assignment });
   }
   assert.deepEqual(good(await f.tool({ section: 'assignment' }, context)), { section: 'assignment', task: assignment });
+  const missing = await f.tool({ section: 'review', submissionId: 'submission-00000000-0000-0000-0000-000000000001' }, context);
+  refused(missing, 'WORKER_REVIEW_UNAVAILABLE');
+  assert.equal(missing.details.error.category, 'recoverable_state');
+  assert.match(missing.details.error.message, /wait for feedback.*registered Fact/i);
   assert.equal(f.calls.core.length, 0);
   const expected = { id: 'a'.repeat(16), kind: 'master_guidance', author: 'main-fixture', timestamp_utc: '2030-01-01T00:00:00Z', claim: 'canonical guidance fixture', evidence: 'verbatim\ndetails' };
   await f.write(projectId, 'global_memory/master_guidance.jsonl', [JSON.stringify({ ...expected, timestamp_utc: '2040-01-01T00:00:00Z', claim: 'obsolete' }),

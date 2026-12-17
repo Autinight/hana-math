@@ -1774,9 +1774,12 @@ test('D31 ordinary guidance resumes the same Worker without touching the assignm
 for (const edit of ['A updated', 'B updated', 'B abandoned'])
   test('D32 D33 candidate review and notes retain the answering version across reassignment, ' + edit, options, async t => {
   const verifier = deferred(), second = deferred();
+  let submissionId, pendingRead, laterRead;
   const h = await privateIntegration(t, {
     holdVerifier: verifier,
     workerTurn: async (session, tool) => {
+      const read = () => tool('math_worker_context', { section: 'review', submissionId }, session.context);
+      if (submissionId) laterRead = await read();
       if (session.workerIndex === 1 && session.turn === 2) {
         good(await tool('math_worker_handoff', { status: 'blocked', summary: 'Still answering A.' }, session.context));
       } else if (session.workerIndex === 1) {
@@ -1784,6 +1787,8 @@ for (const edit of ['A updated', 'B updated', 'B abandoned'])
         const receipt = good(await tool('fact_submit', { statement: 'For every $x$, $x=x$.',
           proof: 'This follows by reflexivity of equality.', predecessors: [], glossary_introduces: {} }, session.context));
         assert.equal(receipt.pending, true);
+        submissionId = receipt.submissionId;
+        pendingRead = await read();
       } else {
         second.resolve(session);
         good(await tool('gm_add', { kind: 'direction', claim: 'After' }, session.context));
@@ -1818,6 +1823,10 @@ for (const edit of ['A updated', 'B updated', 'B abandoned'])
   assert.equal(log.submissions[0].state, 'accepted');
   assert.equal(log.submissions[0].assignmentVersion, 1);
   assert.equal(log.submissions[0].subgoalId, 'sg-a');
+  assert.equal(pendingRead.details.error.code, 'WORKER_REVIEW_UNAVAILABLE');
+  assert.equal(pendingRead.details.error.category, 'recoverable_state');
+  assert.deepEqual(laterRead.details, pendingRead.details);
+  assert.ok(!JSON.stringify(laterRead).includes(submissionId));
   if (edit !== 'A updated') {
     assert.equal(log.assignmentVersion, 1);
     assert.equal(log.handoff.assignmentVersion, 1);
@@ -1931,8 +1940,13 @@ test('E07 a long review continues only for its author, attempt and unchanged sou
       const before = await fs.readFile(file, 'utf8');
       try {
         await fs.writeFile(file, before.replace('Step 2', 'Step 9'));
-        assert.equal((await read({ cursor: first })).isError, true);
-        assert.equal((await read()).isError, true);
+        for (const reply of [await read({ cursor: first }), await read()]) {
+          assert.equal(reply.isError, true);
+          assert.equal(reply.details.error.code, 'WORKER_REVIEW_INTEGRITY');
+          assert.doesNotMatch(JSON.stringify(reply), /Step 9|verification\.json/);
+        }
+        await fs.writeFile(file, '{');
+        assert.equal((await read()).details.error.code, 'WORKER_REVIEW_INTEGRITY');
       } finally { await fs.writeFile(file, before); }
       good(await tool('math_worker_handoff', { status: 'blocked', summary: 'The endpoint remains unresolved.' }, session.context));
     } catch (e) { observed = e; throw e; }
