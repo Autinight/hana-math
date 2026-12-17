@@ -1,4 +1,15 @@
 export const isResearcherId = id => typeof id === 'string' && /^person-[0-9a-f]{32}$/.test(id);
+
+export function assignmentMatchesRun(run) {
+  const a = run.privateAssignment;
+  return isResearcherId(a?.person) && a.person === run.workerId && a.projectId === run.projectId
+    && a.attempt === run.runId && a.version === run.assignmentVersion && Number.isSafeInteger(a.version) && a.version > 0;
+}
+
+export function isPrivateWorkerRun(run) {
+  return run?.schemaVersion === 2 && run.mode === 'project-worker' && assignmentMatchesRun(run);
+}
+
 // Logical worker slots (1..7, expandable append-only via configure_workers), not a Host concurrency quota.
 export const MIN_PROJECT_WORKERS = 1;
 export const MAX_PROJECT_WORKERS = 7;

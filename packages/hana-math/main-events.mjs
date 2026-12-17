@@ -1,6 +1,7 @@
 // One record per original Fact or terminal result. Only the scheduler holds
 // transient work to send. Loading the records never schedules a replay.
 import { createHash } from 'node:crypto';
+import { isPrivateWorkerRun } from './project-workers.mjs';
 import { message, line, substitute } from './messages.mjs';
 import templates from './messages.generated.mjs';
 
@@ -155,8 +156,9 @@ export function createMainResults({ store, meta, now }) {
         else {
           try {
             const run = await store.readJson(`research/runs/${e.runId}/run.json`);
-            check(run.projectId === projectId && run.runId === e.runId && run.workerId === e.workerId
-              && run.handoff?.assignmentVersion === e.assignmentVersion && sha(run.handoff.summary) === e.summaryDigest);
+            check(isPrivateWorkerRun(run) && run.projectId === projectId && run.runId === e.runId && run.workerId === e.workerId
+              && run.assignmentVersion === e.assignmentVersion && run.handoff?.assignmentVersion === e.assignmentVersion
+              && sha(run.handoff.summary) === e.summaryDigest);
             row.report = resultBody({ ...e, summary: run.handoff.summary }, { historical: true });
           } catch { row.unavailable = 'The run ended. Handoff status is unconfirmed.'; }
         }

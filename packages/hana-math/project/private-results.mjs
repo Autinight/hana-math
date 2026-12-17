@@ -2,6 +2,7 @@
 // is a separate prerequisite. A recovered run can supply the original content
 // without implying that the previous Main read it.
 import { POOL_ROOT } from '../private-pool.mjs';
+import { isPrivateWorkerRun } from '../project-workers.mjs';
 import { factSections } from '../fact-sections.mjs';
 import { runSettlementState } from '../worker-stop-reconciliation.mjs';
 import { assertNotSuperseded, check } from './primitives.mjs';
@@ -21,8 +22,8 @@ export function createPrivateResults({ sdk, pool, store, research, get, getGoals
       typeof research.readProjectWorkerDiagnostic === 'function' ? bounded(research.readProjectWorkerDiagnostic(projectId, runId))
         : research.projectWorkerDiagnostic(projectId, runId)]);
     const a = run.privateAssignment, h = run.handoff;
-    check(run.projectId === projectId && run.mode === 'project-worker' && run.runId === runId
-      && run.workerId === person && a?.person === person && a?.attempt === runId && !run.refinementScope
+    check(isPrivateWorkerRun(run) && run.projectId === projectId && run.runId === runId
+      && run.workerId === person && !run.refinementScope
       && a.id === key && a.membership === snapshot.membership && a.goalId === request.goalId
       && diagnostic?.projectId === projectId && diagnostic.workerId === person && diagnostic.runId === runId
       && runSettlementState(diagnostic) === 'settled' && run.state === diagnostic.state, 'POOL_LEDGER_INVALID');
@@ -42,7 +43,7 @@ export function createPrivateResults({ sdk, pool, store, research, get, getGoals
       }
     }
     if (!h && (run.stopRequested || run.state === 'stopped')) return;
-    check(a.version === run.assignmentVersion && (!h || h.assignmentVersion === a.version), 'POOL_ASSIGNMENT_INVALID');
+    check(!h || h.assignmentVersion === a.version, 'POOL_ASSIGNMENT_INVALID');
     const event = { projectId, runId, taskId: run.taskId, workerId: person, membership: a.membership,
       romanName: a.romanName, assignmentVersion: a.version, historical,
       capacity: result.capacity, remaining: result.remaining, state: run.state,

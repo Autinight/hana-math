@@ -110,7 +110,7 @@
 | `math_project_main` | spawn 受理且已预占 | Assignment {{assignmentLabel}} accepted for {{romanName}}. Startup is pending. Available capacity {{remaining}} / {{capacity}}. |
 | `math_project_main` | spawn 同次已确认启动且未报过预占 | {{romanName}} started {{assignmentLabel}}. Available capacity {{remaining}} / {{capacity}}. |
 | `math_project_main` | 先前已通知预占，现启动已确认 | {{romanName}} started {{assignmentLabel}}. |
-| `math_project_main` | 额度不足 | {{romanName}} needs {{cost}} points. {{remaining}} of {{capacity}} are available. Nothing was started or queued. Issue a new assignment only if it is still useful later. |
+| `math_project_main` | 额度不足 | The cost for {{romanName}} is {{cost}}. Available points are {{remaining}} / {{capacity}}. Nothing was started or queued. Issue a new assignment only if it is still useful later. |
 | `math_project_main` | 已授权但不可用，不能透露原因 | {{romanName}} is unavailable for this assignment. Nothing was started or queued. |
 | `math_project_main` | 本项目在途且可指导 | {{romanName}} is working on {{assignmentLabel}}. Use steer for that assignment. |
 | `math_project_main` | 停止中或待结清 | {{romanName}} is unavailable for new work. Settlement remains pending. |

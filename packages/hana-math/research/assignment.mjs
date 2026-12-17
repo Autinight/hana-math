@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { readWorkerAssignment } from '../worker-context.mjs';
 import { createPrivatePool, memberState, POOL_ROOT, requirePool as check } from '../private-pool.mjs';
-import { isResearcherId } from '../project-workers.mjs';
+import { assignmentMatchesRun } from '../project-workers.mjs';
 import { readResearchSessionInfo } from '../research-session-info.mjs';
 import { referenceText, substitute } from '../messages.mjs';
 import templates from '../messages.generated.mjs';
@@ -12,8 +12,7 @@ const validKey = key => typeof key === 'string' && /^d[a-f0-9]{20}$/.test(key);
 
 export async function confirmAssignment(sdk, meta, { startup = false } = {}) {
   const a = meta.privateAssignment;
-  check(validKey(a?.id) && isResearcherId(a.person) && a.person === meta.workerId && a.projectId === meta.projectId
-    && a.attempt === meta.runId && meta.assignmentVersion === a.version && a.version > 0, 'POOL_ASSIGNMENT_INVALID');
+  check(validKey(a?.id) && assignmentMatchesRun(meta), 'POOL_ASSIGNMENT_INVALID');
   return createPrivatePool(sdk).transaction(async ({ index }) => {
     const active = index.reservations[a.id], grant = index.grants[a.projectId];
     const member = grant?.members.find(m => m.id === a.person && m.membership === a.membership);
@@ -31,8 +30,7 @@ export async function confirmAssignment(sdk, meta, { startup = false } = {}) {
 // its own final-newline convention and a separate digest and inode witness.
 export async function exactAssignment(store, meta, cwd, guard) {
   const a = meta.privateAssignment, key = a.taskKey ?? a.id;
-  check(validKey(key) && meta.assignmentVersion === a.version && meta.workerId === a.person
-    && meta.projectId === a.projectId && meta.runId === a.attempt, 'POOL_ASSIGNMENT_INVALID');
+  check(validKey(key) && assignmentMatchesRun(meta), 'POOL_ASSIGNMENT_INVALID');
   const base = `context/projects/${a.projectId}/workers/${a.person}`;
   const request = await store.readJson(`${POOL_ROOT}/requests/${a.projectId}/${key}.json`);
   guard();

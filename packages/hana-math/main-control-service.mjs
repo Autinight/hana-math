@@ -34,8 +34,10 @@ function fields(value, allowed, required = ['projectId']) {
   check(object(value) && Object.keys(value).every(k => allowed.includes(k)) && required.every(k => Object.hasOwn(value, k))
     && typeof value.projectId === 'string' && PROJECT.test(value.projectId), 'MAIN_CONTROL_INVALID_INPUT');
 }
+const goalVersion = main => main?.privatePool === true ? 2 : 1;
 function binding(value) {
-  check(object(value) && value.identityConfirmed === true && ['sessionId', 'sessionPath', 'agentId', 'cwd'].every(k => text(value[k]))
+  check(object(value) && value.identityConfirmed === true && (value.privatePool === undefined || typeof value.privatePool === 'boolean')
+    && ['sessionId', 'sessionPath', 'agentId', 'cwd'].every(k => text(value[k]))
     && (value.kind === null || text(value.kind)), 'MAIN_CONTROL_BINDING_INVALID');
   const exploration = Object.hasOwn(value, 'exploration') ? value.exploration : nativeExplorationState(value.toolSelection);
   check(['available', 'unavailable', 'unknown'].includes(exploration), 'MAIN_CONTROL_BINDING_INVALID');
@@ -47,7 +49,7 @@ function validRestartAuthorization(value) {
     && ['none', 'preserve-budget'].includes(Object.getOwnPropertyDescriptor(value, 'resume')?.value);
 }
 function validateRecord(m, projectId) {
-  check(object(m) && m.schemaVersion === 1 && m.projectId === projectId && text(m.goalId) && STATES.has(m.state)
+  check(object(m) && m.schemaVersion === goalVersion(m.main) && m.projectId === projectId && text(m.goalId) && STATES.has(m.state)
     && Number.isSafeInteger(m.generation) && m.generation > 0 && m.authorization?.explicit === true && time(m.authorization.at)
     && time(m.nextControlAt) && time(m.nextAuditAt) && (m.lastAuditAt === null || time(m.lastAuditAt))
     && typeof m.waiting === 'boolean' && typeof m.continueRequested === 'boolean' && object(m.due) && object(m.ack)
@@ -836,7 +838,7 @@ export async function createMainControlService(sdk, { authorize, getMainBinding,
     const main = binding(mainBinding);
     if (deferHistoricalWork) check(!disposed, 'MAIN_CONTROL_DISPOSED');
     check(!damaged.has(args.projectId), 'MAIN_CONTROL_RECORD_INVALID'); check(!goals.has(args.projectId), 'MAIN_CONTROL_ALREADY_EXISTS');
-    const n = now(), p = wrap({ schemaVersion: 1, projectId: args.projectId, goalId: `goal-${randomUUID()}`, revision: 0, generation: 1,
+    const n = now(), p = wrap({ schemaVersion: goalVersion(main), projectId: args.projectId, goalId: `goal-${randomUUID()}`, revision: 0, generation: 1,
       state: 'active', authorization: { explicit: true, at: n },
       ...(Object.hasOwn(args, 'restartAuthorization') ? { restartAuthorization: copy(args.restartAuthorization) } : {}), main, nextControlAt: n, nextAuditAt: n, lastAuditAt: null,
       due: { control: null, audit: null }, ack: { control: null, audit: null }, waiting: false, continueRequested: false,
@@ -858,7 +860,7 @@ export async function createMainControlService(sdk, { authorize, getMainBinding,
     check(!historicalIds.has(projectId) && !goals.has(projectId), 'MAIN_CONTROL_ALREADY_EXISTS');
     if (Object.hasOwn(options, 'maxAutomaticContinues')) check(time(options.maxAutomaticContinues), 'MAIN_CONTROL_INVALID_INPUT');
     const main = binding(mainBinding);
-    const n = now(), p = wrap({ schemaVersion: 1, projectId, goalId: `goal-${randomUUID()}`, revision: 0, generation: 1,
+    const n = now(), p = wrap({ schemaVersion: goalVersion(main), projectId, goalId: `goal-${randomUUID()}`, revision: 0, generation: 1,
       state: 'active', authorization: { explicit: true, at: n }, main, nextControlAt: n, nextAuditAt: n, lastAuditAt: null,
       due: { control: null, audit: null }, ack: { control: null, audit: null }, waiting: false, continueRequested: false,
       send: null, lateDelivery: null, alarm: null, workerStop: { state: 'not-requested', cleanupPending: null }, completion: null, error: null,

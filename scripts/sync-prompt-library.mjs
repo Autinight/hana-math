@@ -142,12 +142,13 @@ select('roster', {
   cannotMatch: 'The supplied name does not identify', conflict: 'The roster or a selected profile changed',
   unconfirmedStaffing: 'The requested staffing could not be authorized',
 });
+select('tools/project', { invalidProject: 'The project record or its Worker identities' });
 select('tools/control', {
   goalPermission: 'The bound Main can inspect',
   teamLimit: 'For result use 1–64', teamOffset: 'For horizons_reviews, skip',
   teamTimeout: 'Optional total run limit', invalidStop: 'Name one authorized researcher',
   decisionRequired: 'Check status and use the revision', decisionConflict: 'That revision already identifies',
-  staleStop: 'The intended assignment ended', refused: '{{romanName}} needs {{cost}} points',
+  staleStop: 'The intended assignment ended', refused: 'The cost for {{romanName}} is {{cost}}.',
   unmatched: 'The researcher could not be matched', acceptedAssignment: 'Assignment {{assignmentLabel}} accepted',
   startedAssignment: '{{romanName}} started {{assignmentLabel}}. Available', startReleased: '{{romanName}} did not start.',
   adviceAccepted: 'Guidance accepted for', reassignmentPending: 'Reassignment is pending.',

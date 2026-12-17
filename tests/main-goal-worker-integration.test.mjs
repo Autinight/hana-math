@@ -1366,7 +1366,7 @@ test('D44 a requested stop waits for the original candidate to settle, without r
   assert.equal(original.turn, 1);
 });
 
-test('D14 D22 an interrupted run releases once and leaves its exit report after restart', options, async t => {
+test('D14 D22 J06 an interrupted run releases once and leaves its exit report after restart', options, async t => {
   const h = await privateIntegration(t);
   h.behavior.holdWorker = h.gate();
   const { decision } = (await h.status()).researchers[0];
@@ -1378,6 +1378,9 @@ test('D14 D22 an interrupted run releases once and leaves its exit report after 
   const files = ['research/runs/' + researchRunId + '/run.json', 'research/projects/' + h.pid + '/project.json',
     POOL_ROOT + '/index.json', POOL_ROOT + '/requests/' + h.pid + '/' + decision + '.json'].map(name => path.join(h.dataDir, name));
   const before = await Promise.all(files.map(file => fs.readFile(file)));
+  const goal = JSON.parse(await fs.readFile(path.join(h.dataDir, 'research/main-controls', h.pid + '.json')));
+  assert.deepEqual([JSON.parse(before[1]).schemaVersion, goal.schemaVersion, JSON.parse(before[0]).schemaVersion],
+    [2, 2, 2], 'The previous release must refuse all three private records before attempting recovery.');
   await h.close();
   await job;
   await Promise.all(files.map((file, i) => fs.writeFile(file, before[i])));

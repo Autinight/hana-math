@@ -1,6 +1,5 @@
 import { createDirections } from './directions.mjs';
 import { exactAssignment, confirmAssignment, assignmentText } from './assignment.mjs';
-import { isResearcherId } from '../project-workers.mjs';
 import { readPages } from '../read-pages.mjs';
 import { MATERIAL_READ, readMaterial } from '../material-read.mjs';
 import { randomUUID, randomBytes, createHash } from 'node:crypto';
@@ -9,7 +8,7 @@ import { withReview } from '../verification-report.mjs';
 import { line, message, referenceText, substitute } from '../messages.mjs';
 import templates from '../messages.generated.mjs';
 import { normalizeWorkerDispatch, validateWorkerSelection, workerDisplayTitle, DEFAULT_WORKER_DISPLAY_TITLE } from '../worker-selection.mjs';
-import { normalizeWorkerLabel } from '../project-workers.mjs';
+import { isResearcherId, normalizeWorkerLabel } from '../project-workers.mjs';
 import { extractSnippet } from '../session-naming.mjs';
 import { ROLE_TOOL_MODES } from '../profile-service.mjs';
 import { MAX_TIMER_SECONDS, normalizeResearchWorkerPolicy, readResearchExecutionPolicy } from '../worker-policy.mjs';
@@ -635,7 +634,7 @@ export function createResearchRunExecution({
     // Read the authoritative record even if a cached runtime is available. An
     // unreadable/missing journal is not evidence that its worker is idle.
     const meta = await store.readJson(`${BASE}/${ref.runId}/run.json`), previous = runs.get(ref.runId);
-    check(meta?.schemaVersion === 1 && meta.runId === ref.runId && meta.mode === 'project-worker'
+    check(meta?.runId === ref.runId && meta.mode === 'project-worker'
       && meta.projectId === projectId && meta.workerId === workerId && previous
       && canonical(meta) === canonical(previous.meta), 'WORKER_RUN_REF_INVALID');
     check(cleanWorkerTerminal(meta) && !workerBusy(previous) && !workerSettlementPending(previous), 'WORKER_BUSY');
@@ -669,7 +668,7 @@ export function createResearchRunExecution({
     check(!runs.has(runId), 'RUN_BUSY');
     const resolvedTaskPreview = taskPreview || (!projectWorker ? (extractSnippet(input.workerTask || input.problem, 36) || undefined) : undefined);
     const r = runtime({
-      schemaVersion: 1, runId,
+      schemaVersion: privateAssignment ? 2 : 1, runId,
       ...(privateAssignment && { privateAssignment, assignmentVersion: privateAssignment.version }),
       ...(projectWorker ? { mode: 'project-worker', workerId: input.workerId, ...(workerLabel ? { workerLabel } : {}), workerFeedbackMode: 'same-session', ...(subgoalId ? { subgoalId } : {}), ...(refinementScope ? { refinementScope: copy(refinementScope) } : {}) } : {}),
       ...(displayTitle ? { displayTitle } : {}),

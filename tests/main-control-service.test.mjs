@@ -85,8 +85,10 @@ async function fixture(t, behavior = {}, seed = {}) {
     gate() { const gate = deferred(); releases.push(() => gate.resolve()); return gate; },
     status: () => service.status({ projectId: PROJECT }, creator),
     handoff(event) {
-      files.set(`research/runs/${event.runId}/run.json`, JSON.stringify({ projectId: PROJECT,
-        runId: event.runId, handoff: { assignmentVersion: event.assignmentVersion, summary: event.summary } }));
+      const { runId, workerId, assignmentVersion, summary } = event;
+      files.set(`research/runs/${runId}/run.json`, JSON.stringify({ schemaVersion: 2, mode: 'project-worker',
+        projectId: PROJECT, runId, workerId, assignmentVersion, handoff: { assignmentVersion, summary },
+        privateAssignment: { id: 'd' + '0'.repeat(20), attempt: runId, projectId: PROJECT, person: workerId, version: assignmentVersion } }));
       return service.notifyEvent(PROJECT, event);
     },
     args: s => ({ projectId: PROJECT, goalId: s.goalId, generation: s.generation }),
@@ -2137,7 +2139,7 @@ test('F11 F12 F13 event exhaustion, separate anchored points, private wait denie
 });
 
 function syntheticHandoff(runId, patch = {}) {
-  return { runId, projectId: PROJECT, kind: 'worker_handoff', subgoalId: 'sg-step', romanName: 'Iris', assignmentVersion: 7,
+  return { runId, projectId: PROJECT, workerId: 'person-' + 'a'.repeat(32), kind: 'worker_handoff', subgoalId: 'sg-step', romanName: 'Iris', assignmentVersion: 7,
     status: 'completed', factIds: ['faced00d00000001', 'faced00d00000002'], summary: 'Exact result', remaining: 3, capacity: 4,
     ...patch };
 }
@@ -2169,6 +2171,20 @@ test('F02 F04 three handoff states keep whitespace, full ids and historical byte
   const retained = (await f.service.outstanding(PROJECT)).find(r => r.report?.endsWith('end'));
   assert.ok(retained.report.includes('界'.repeat(180000)));
   assert.equal(retained.complete, false);
+});
+
+test('J06 an incompatible run cannot supply handoff text or hide a separate result', async t => {
+  const f = await fixture(t, modern); await f.start(); await f.ack();
+  f.handoff(syntheticHandoff('run-a', { summary: 'Incompatible version' }));
+  f.handoff(syntheticHandoff('run-b', { summary: 'Same project, separate assignment' }));
+  await until(() => f.count('send') === 3);
+  await f.settled();
+  const path = 'research/runs/run-a/run.json';
+  f.files.set(path, JSON.stringify({ ...JSON.parse(f.files.get(path)), schemaVersion: 1 }));
+  const rows = await f.service.outstanding(PROJECT);
+  assert.equal(rows.filter(r => r.unavailable).length, 1);
+  assert.ok(rows.some(r => r.report?.endsWith('Same project, separate assignment')));
+  assert.doesNotMatch(JSON.stringify(rows), /Incompatible version/);
 });
 
 test('F09 only delivered complete root text to the same parent, run and known attempt can suppress a terminal alert', async t => {
