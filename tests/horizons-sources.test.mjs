@@ -247,3 +247,14 @@ test('Wave 5A: _revoked shadows residual active and pruned copies in Horizons so
   assert.equal((await search(actor, { query: revActiveId, projectIds: [original] }, guard)).items.length, 0);
   assert.equal((await search(actor, { query: revPrunedId, projectIds: [original] }, guard)).items.length, 0);
 });
+
+test('B15 active and pruned discovery match later hypotheses but never the proof', async t => {
+  const { project, write, search } = await fixture(t);
+  await project(original);
+  const claim = 'Radial.\n\n## Hypotheses\nAssume the free boundary condition.';
+  await write(`${facts(original)}/${factId}.md`, markdown(claim));
+  await write(`${shared(original)}/fact_graph/_pruned/${memoryId}.md`, markdown(claim, memoryId));
+  const find = query => search(actor, { projectIds: [original], query }, guard);
+  assert.equal((await find('free boundary')).total, 2);
+  assert.equal((await find('SECRET proof')).total, 0);
+});

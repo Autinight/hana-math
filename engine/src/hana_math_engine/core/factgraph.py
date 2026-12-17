@@ -28,20 +28,32 @@ _PRED_RE = re.compile(r"^predecessors:\s*\[(.*)\]\s*$")
 _GLOSS_LINE_RE = re.compile(r"^\s{2}([^:]+):\s*(.*)$")
 
 
+_SECTION = re.compile(r"^[ \t]*## (statement|proof|intuition)[ \t]*\r?$", re.I | re.M)
+
+
+def fact_sections(text: str) -> Dict[str, str]:
+    """Read exact reserved fields, retaining every other heading and interior byte."""
+    body = text
+    if text.startswith('---'):
+        fence = re.match(r'^---\r?\n.*?^---(?:\r?\n|$)', text, re.M | re.S)
+        if not fence:
+            raise ValueError('missing fact frontmatter delimiter')
+        body = text[fence.end():]
+    marks = list(_SECTION.finditer(body))
+    names = [m[1].lower() for m in marks]
+    if names not in (['statement', 'proof'], ['statement', 'proof', 'intuition']) or body[:marks[0].start()].strip():
+        raise ValueError('missing, duplicate or ambiguous fact section: statement, proof, intuition')
+    result = {'intuition': ''}
+    for i, name in enumerate(names):
+        end = marks[i+1].start() if i+1 < len(marks) else len(body)
+        result[name] = body[marks[i].end():end].strip()
+        if name != 'intuition' and not result[name]:
+            raise ValueError(f'empty fact {name}')
+    return result
+
+
 def statement_of(text: str) -> str:
-    """The fact's ``## statement`` body (up to the next ``##`` heading), as a
-    one-line snippet — what a searcher needs to recognize a fact."""
-    out: List[str] = []
-    in_stmt = False
-    for line in text.splitlines():
-        if line.strip().startswith("## "):
-            if in_stmt:
-                break
-            in_stmt = line.strip().lower() == "## statement"
-            continue
-        if in_stmt:
-            out.append(line.strip())
-    return " ".join(s for s in out if s).strip()
+    return fact_sections(text)['statement']
 
 
 def serialize_fact(fact: Fact) -> str:
@@ -188,8 +200,12 @@ class FactGraph:
             glossary_introduces=glossary_introduces, intuition=intuition,
             external_refs=external_refs,
         )
+        raw = serialize_fact(fact)
+        sections = fact_sections(raw)
+        if any(sections[k] != getattr(fact, k).strip() for k in sections):
+            raise ValueError('reserved fact heading inside mathematical text')
         self.facts_dir.mkdir(parents=True, exist_ok=True)
-        self._path(fact_id).write_text(serialize_fact(fact), encoding="utf-8")
+        self._path(fact_id).write_text(raw, encoding="utf-8")
         self._merge_glossary(glossary_introduces)
         return fact_id
 

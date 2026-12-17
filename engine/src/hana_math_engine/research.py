@@ -475,6 +475,9 @@ def candidate(args):
     for key in ('statement', 'proof'):
         text(args[key], nonempty=True)
     text(args.get('intuition') or '')
+    for key in ('statement', 'proof', 'intuition'):
+        require(not re.search(r'^[ \t]*## (statement|proof|intuition)[ \t]*\r?$', args.get(key) or '', re.M | re.I),
+                message=f'reserved section heading in {key}. Rename the internal heading.')
     if args.get('source_id') is not None:
         text(args['source_id'], MAX_SMALL_TEXT)
     preds = args.get('predecessors') or []
@@ -583,7 +586,7 @@ def fact_list_page(root, project_id, args, *, _inventory=None, allowed_fact_ids=
         preds = value['predecessors']
         require(len(preds) <= MAX_ITEMS and len(set(preds)) == len(preds)
                 and all(matches(FID, p) for p in preds), 'invalid_fact', 'invalid predecessors')
-        projection = statement_of(value['markdown']).encode('utf-8')
+        projection = ' '.join(statement_of(value['markdown']).split()).encode('utf-8')
         preview = projection[:FACT_PREVIEW_BYTES].decode('utf-8', errors='ignore')
         require('\x00' not in preview, 'invalid_fact', 'invalid preview text')
         rows.append({'fact_id': fid, 'predecessors': preds, 'statementPreview': preview,
@@ -1095,7 +1098,10 @@ def validate_operation(op, args, role):
             require(type(args['limit']) is int and 1 <= args['limit'] <= 128,
                     message='limit must be integer 1..128')
     elif op == 'fact_pruned_search':
-        fields(args, {'query', 'limit'})
+        fields(args, {'query', 'limit', 'fact_id'})
+        if 'fact_id' in args:
+            require(matches(FID, args['fact_id']) and set(args) == {'fact_id'},
+                    message='supply the full archived fact_id alone')
         if 'query' in args and args['query'] is not None:
             text(args['query'], MAX_SMALL_TEXT)
         if 'limit' in args and args['limit'] is not None:
@@ -1552,6 +1558,7 @@ def execute(root, private, request, *, _inventory=None):
             return _graph_nav.fact_pruned_search(
                 root,
                 query,
+                fact_id=args.get('fact_id'),
                 limit=limit,
                 inventory=_inventory,
                 read_file_bytes=read_bytes,

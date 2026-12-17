@@ -744,7 +744,7 @@ test('project-service + registerMathResearch: full-vision read-only explorer rea
   assert.equal(f.service.handlesExplorer(explorerCtx), true);
 
   const read = (context, cursor) => registeredTools.get('fact_get').execute({ context, fact_id, cursor });
-  assert.equal((await read(explorerCtx, null)).details.error.code, 'FACT_GET_TEXT_LIMIT');
+  assert.deepEqual((await read(explorerCtx, null)).details, (await read(explorerCtx, 'start')).details);
   const first = (await read(explorerCtx, 'start')).details;
   assert.ok(first.nextCursor);
   const second = (await read(explorerCtx, first.nextCursor)).details;

@@ -369,7 +369,7 @@ test('legacy Main fact_get preserves the 32 KiB boundary and pages escaped JSON 
     assert.deepEqual(await read(null), readReply);
     readReply.markdown += 'x\n';
     assert.ok(Buffer.byteLength(readReply.markdown) < max);
-    await assert.rejects(invoke('fact_get', { fact_id: fid }), { code: 'FACT_GET_TEXT_LIMIT' });
+    assert.deepEqual(await invoke('fact_get', { fact_id: fid }), await read('start'));
     const first = await read('start');
     assert.ok(first.nextCursor);
     let joined = first.markdownFragment;

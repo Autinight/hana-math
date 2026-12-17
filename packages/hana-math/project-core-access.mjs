@@ -138,7 +138,7 @@ function argumentsOf(operation, args) {
     fact_diff: [['left', 'right'], ['left', 'right']],
     fact_prune_preview: [['fact_ids'], ['fact_ids']],
     fact_frontier: [['limit'], []],
-    fact_pruned_search: [['query', 'limit'], []],
+    fact_pruned_search: [['query', 'limit', 'fact_id'], []],
     proof_artifact_extract: [['rootFactIds', 'artifactKind', 'targetStatement'], ['rootFactIds', 'artifactKind', 'targetStatement']],
     proof_artifact_check_validity: [['closureFactIds', 'factDigests'], ['closureFactIds']],
     proof_fact_evidence: [['factId'], ['factId']],

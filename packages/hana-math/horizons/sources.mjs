@@ -1,3 +1,4 @@
+import { factSections } from '../fact-sections.mjs';
 import { constants } from 'node:fs';
 import * as fs from 'node:fs/promises';
 import path from 'node:path';
@@ -119,14 +120,8 @@ async function location(store, projectId, depth = 0) {
 }
 
 function statement(markdown, factId) {
-  const lines = markdown.split(/\r?\n/);
-  if (lines[0] !== '---' || lines[1]?.trim() !== `fact_id: ${factId}`) fail('UNAVAILABLE');
-  const end = lines.indexOf('---', 2);
-  if (end < 0) fail('UNAVAILABLE');
-  const body = lines.slice(end + 1).map(line => line.trim()).filter(Boolean);
-  if (body[0]?.toLowerCase() !== '## statement') fail('UNAVAILABLE');
-  const next = body.findIndex((line, i) => i > 0 && line.startsWith('## '));
-  return body.slice(1, next < 0 ? undefined : next).join(' ');
+  try { return factSections(markdown, factId).statement; }
+  catch { fail('UNAVAILABLE'); }
 }
 
 async function isRevoked(store, shared, factId) {

@@ -1713,7 +1713,7 @@ test('Main atomic fact_prune/unprune, Refiner exclusive refinement tasks, and Pa
   assert.ok(canonical.markdown.includes(longProof));
   for (const context of [mainCtx, refinerCtx]) {
     const read = cursor => tools.get('fact_get').execute({ fact_id: fidB, context, cursor });
-    assert.equal((await read(null)).details.error.code, 'FACT_GET_TEXT_LIMIT');
+    assert.deepEqual((await read(null)).details, (await read('start')).details);
     let joined = '', cursor = 'start';
     do {
       const reply = await read(cursor);

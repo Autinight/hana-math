@@ -43,7 +43,10 @@ export function factGetRequest(input, code = 'INVALID_INPUT') {
 
 const sha256 = bytes => createHash('sha256').update(bytes).digest('hex');
 export function factGetResult(value, projectId, { args, cursor }) {
-  if (cursor == null) return value;
+  if (cursor == null) {
+    if (Buffer.byteLength(JSON.stringify(value)) <= MODEL_TOOL_TEXT_BYTES) return value;
+    cursor = 'start';
+  }
   const keys = ['fact_id', 'markdown', 'predecessors'];
   const { fact_id, markdown, predecessors } = fields(value, keys, keys, 'CORE_RESULT_INVALID');
   require(matches(ID, projectId) && fact_id === args.fact_id && isCanonicalFact(value)

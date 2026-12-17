@@ -1,3 +1,4 @@
+import { factSections } from '../fact-sections.mjs';
 import { isProxy } from 'node:util/types';
 import { runtimeDiagnostics } from '../runtime/research-runtime.mjs';
 import { researchSessionDiagnostics, researchSdkErrorInfo } from '../research-sessions.mjs';
@@ -226,18 +227,15 @@ export function checkedWorkerLookup(value, projectId, request) {
   const headerEnd = markdown.indexOf('\n---\n');
   const header = markdown.slice(4, headerEnd).split('\n');
   const body = markdown.slice(headerEnd + 5);
-  const statementHeader = '\n## statement\n', proofHeader = '\n## proof\n';
-  const proofAt = body.indexOf(proofHeader, statementHeader.length - 1);
-  const proof = proofAt < 0 ? '' : body.slice(proofAt + proofHeader.length).trim();
+  try { factSections(markdown, value.fact_id); }
+  catch { check(false, 'CORE_RESULT_INVALID'); }
   check(markdown.isWellFormed() && !markdown.includes('\0') && markdown.endsWith('\n')
     && predecessors.length <= 128 && new Set(predecessors).size === predecessors.length
     && header.filter((line) => line.trimStart().startsWith('fact_id:')).length === 1
     && header.filter((line) => line.trimStart().startsWith('predecessors:')).length === 1
     && header.includes(`predecessors: [${predecessors.join(', ')}]`)
-    && body.startsWith(statementHeader) && proofAt > statementHeader.length && body.slice(statementHeader.length, proofAt).trim()
-    && proof && !/^## intuition(?:\r?\n|$)/.test(proof), 'CORE_RESULT_INVALID');
-  const json = encoded(value);
-  if (request.cursor == null) check(Buffer.byteLength(json) <= MODEL_TOOL_TEXT_BYTES, 'FACT_GET_TEXT_LIMIT');
+    && body.startsWith('\n## statement\n'), 'CORE_RESULT_INVALID');
+  encoded(value);
   return factGetResult(value, projectId, request);
 }
 

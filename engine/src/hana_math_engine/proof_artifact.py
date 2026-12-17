@@ -19,7 +19,7 @@ import re
 from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Set, Tuple
 
 from hana_math_engine.core._util import utc_now
-from hana_math_engine.core.factgraph import parse_frontmatter
+from hana_math_engine.core.factgraph import fact_sections, parse_frontmatter
 from hana_math_engine.core.schema import clean_external_refs, compute_fact_id
 
 from . import subproject as _subproject
@@ -101,25 +101,11 @@ def _parse_fact(raw: str) -> Dict[str, Any]:
     _require(isinstance(gloss, dict), 'invalid_fact', 'invalid frontmatter glossary_introduces')
     refs = clean_external_refs(fm.get('external_refs'))
 
-    sections: Dict[str, List[str]] = {'statement': [], 'proof': [], 'intuition': []}
-    current: Optional[str] = None
-    seen: Set[str] = set()
-    for line in lines[close_idx + 1:]:
-        heading = line.strip().lower()
-        if heading in ('## statement', '## proof', '## intuition'):
-            section_name = heading[3:]
-            _require(section_name not in seen, 'invalid_fact', f'duplicate ## {section_name} section')
-            seen.add(section_name)
-            current = section_name
-            continue
-        if current is not None:
-            sections[current].append(line)
-
-    _require('statement' in seen and 'proof' in seen, 'invalid_fact', 'missing ## statement or ## proof')
-    statement = '\n'.join(sections['statement']).strip()
-    proof = '\n'.join(sections['proof']).strip()
-    intuition = '\n'.join(sections['intuition']).strip()
-    _require(bool(statement) and bool(proof), 'invalid_fact', 'empty statement or proof')
+    try:
+        sections = fact_sections(raw)
+    except ValueError as error:
+        _require(False, 'invalid_fact', str(error))
+    statement, proof, intuition = (sections[key] for key in ('statement', 'proof', 'intuition'))
 
     return {
         'fact_id': fact_id,

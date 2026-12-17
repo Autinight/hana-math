@@ -1,3 +1,4 @@
+import { factSections } from './fact-sections.mjs';
 // Phase 3B/3C subproject constants, handoff builders, and error mapping.
 
 export const MAX_SUBPROJECT_DEPTH = 1;
@@ -36,19 +37,8 @@ export function truncateUtf8(text, maxBytes = 300) {
 
 export function extractSeedPreview(markdown) {
   if (typeof markdown !== 'string') return '';
-  const lines = markdown.split(/\r?\n/);
-  let inStatement = false;
-  const parts = [];
-  for (const line of lines) {
-    const trimmed = line.trim();
-    if (trimmed.startsWith('## ')) {
-      if (inStatement) break;
-      inStatement = trimmed.toLowerCase() === '## statement';
-      continue;
-    }
-    if (inStatement && trimmed) parts.push(trimmed);
-  }
-  return truncateUtf8(parts.join(' '), 220);
+  try { return truncateUtf8(factSections(markdown).statement.replace(/\s+/g, ' '), 220); }
+  catch { return ''; }
 }
 
 export function buildSubprojectProblem({ parentProjectId, subgoal, brief = '', seeds = [], priorMemory = [] }) {
@@ -68,7 +58,7 @@ export function buildSubprojectProblem({ parentProjectId, subgoal, brief = '', s
   if (seeds.length) {
     for (const seed of seeds) {
       const preview = extractSeedPreview(seed.markdown);
-      lines.push(`- \`${seed.factId}\`: ${preview || '(mounted parent fact)'}`);
+      lines.push(`- \`${seed.factId}\` preview (fact_get for the full record): ${preview || '(statement unavailable)'}`);
     }
   } else {
     lines.push('- (None)');

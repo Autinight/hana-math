@@ -743,7 +743,12 @@ function validate(name, input, projects = false) {
     if (input.limit === null) delete input.limit;
     optional(input, 'limit', (v) => integer(v, 1, 128));
   } else if (name === 'fact_pruned_search') {
-    fields(input, ['query', 'limit'], []);
+    fields(input, ['query', 'limit', 'fact_id'], []);
+    if (input.fact_id === null) delete input.fact_id;
+    if (input.fact_id !== undefined) {
+      fid(input.fact_id);
+      check(input.query == null && input.limit == null, 'RESEARCH_TOOL_INVALID_INPUT', 'Use the full archived fact_id alone.');
+    }
     if (input.query === null) delete input.query;
     if (input.limit === null) delete input.limit;
     optional(input, 'query', (v) => string(v, SMALL, false));
@@ -914,7 +919,7 @@ const schemas = {
   fact_diff: obj({ left: { type: 'array', minItems: 1, maxItems: 64, items: fidSchema }, right: { type: 'array', minItems: 1, maxItems: 64, items: fidSchema } }, ['left', 'right']),
   fact_prune_preview: obj({ fact_ids: { type: 'array', minItems: 1, maxItems: 64, items: fidSchema } }, ['fact_ids']),
   fact_frontier: obj({ limit: nil(int(1, 128)) }, []),
-  fact_pruned_search: obj({ query: nil(str(SMALL)), limit: nil(int(1, 50)) }, []),
+  fact_pruned_search: obj({ fact_id: nil(fidSchema), query: nil(str(SMALL)), limit: nil(int(1, 50)) }, []),
   search_arxiv_theorems: obj({ query: str(16384, true), num_results: nil(int(1, 100)) }, ['query']),
   math_assign: obj({ task: str(128 * 1024, true) }),
   math_local_memory: obj({ action: { type: 'string', enum: ['read', 'append', 'search'], description: 'Use only the fields for the selected action.' },

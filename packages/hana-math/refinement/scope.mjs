@@ -1,3 +1,4 @@
+import { factSections } from '../fact-sections.mjs';
 import { contextId } from '../context-service.mjs';
 import {
   FACT_ID_RE,
@@ -291,14 +292,12 @@ export function createRefinementScope({
     if (!resolvedFact && typeof factId === 'string' && FACT_ID_RE.test(factId)) {
       const fetched = await invokeCore(projectId, 'fact_get', { fact_id: factId });
       const md = typeof fetched?.markdown === 'string' ? fetched.markdown : '';
-      const stmtMatch = md.match(/##\s+Statement\s*\n([\s\S]*?)(?=\n##\s+|$)/i);
-      const proofMatch = md.match(/##\s+Proof\s*\n([\s\S]*?)(?=\n##\s+|$)/i);
+      check(fetched?.fact_id === factId, 'REFINEMENT_INVALID_INPUT', 'Mismatched verified Fact.');
       resolvedFact = {
         factId,
-        statement: stmtMatch ? stmtMatch[1].trim() : md.slice(0, 512),
-        proof: proofMatch ? proofMatch[1].trim() : '',
+        ...factSections(md, factId),
         predecessors: Array.isArray(fetched?.predecessors) ? [...fetched.predecessors] : [],
-        author: 'worker',
+        author: /^author:[ \t]*(.+)$/m.exec(md.slice(0, md.indexOf('\n---\n')))?.[1]?.trim() || 'worker',
       };
     }
     check(isPlainObject(resolvedFact) && typeof resolvedFact.factId === 'string' && FACT_ID_RE.test(resolvedFact.factId),

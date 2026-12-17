@@ -148,7 +148,7 @@ test('paper-source-reader computes multi-project closure, seeds narrative/notati
       }),
     },
     'project-4d': {
-      [G1]: makeFact(G1, '4D main theorem.', [], {
+      [G1]: makeFact(G1, '4D main theorem.\n\n## Hypotheses\nAssume the free boundary condition.', [], {
         externalRefs: [{ authors: ['M. Karpukhin'], year: 2021, title: 'Index of minimal spheres', arxiv: '2101.00001' }],
       }),
     },
@@ -185,6 +185,10 @@ test('paper-source-reader computes multi-project closure, seeds narrative/notati
     ]);
 
     assert.equal(init.closure.totalFacts, 3);
+    const full = '4D main theorem.\n\n## Hypotheses\nAssume the free boundary condition.';
+    assert.equal(init.skeleton.nodes.find(n => n.factId === G1).statement, full);
+    assert.ok(init.narrative.includes(full));
+    assert.ok(!init.narrative.includes('Complete proof of'));
     assert.deepEqual(init.skeleton.nodes.map(n => n.ref), [
       `project-3d:${F1}`,
       `project-3d:${F2}`,

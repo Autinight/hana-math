@@ -62,6 +62,44 @@ class ResearchTests(unittest.TestCase):
     def shared(self):
         return self.data / 'context/projects/project-a/shared'
 
+    def test_original_sections_and_archive_are_lossless_and_read_only(self):
+        sample = 'The outward conormal is radial.\n\n## Hypotheses\nAssume the free boundary condition.'
+        self.assertEqual(len(sample.encode()), 82)
+        proof = 'First step.\n\n## Second step\nLast step.'
+        self.assertEqual(len(proof.encode()), 38)
+        for statement in (sample, 'radial ' + 'q' * 362, 'radial 中文\n\n## 条件\n' + r'\[x=0' + '\n' + r'\iff y=0\]'):
+            with self.subTest(statement=statement[:15]):
+                fid = self.add(dict(statement=statement, proof=proof, intuition='private intuition'))
+                def main(op, **args):
+                    response = self.call(op, args, role='main')
+                    self.assertTrue(response['ok'], response)
+                    return response['result']
+                raw = main('fact_get', fact_id=fid)['markdown']
+                self.assertIn(statement, raw)
+                active = main('fact_search', query='radial')['results'][0]
+                tip = main('fact_frontier')['frontier'][0]
+                reason = 'archive' + 'R' * 300
+                main('fact_prune', fact_ids=[fid], reason=reason)
+                def snapshot():
+                    return {str(f): f.read_bytes() for f in self.shared.rglob('*') if f.is_file()}
+                before = snapshot()
+                row = main('fact_pruned_search', query='radial')['results'][0]
+                self.assertEqual([len(a['statement'].encode()) for a in (active, tip, row)],
+                                 [len(statement.encode())] * 3)
+                for a in (active, tip, row):
+                    self.assertEqual(a['statement'], statement)
+                self.assertEqual(row['reason'], reason)
+                archive = main('fact_pruned_search', fact_id=fid)['results'][0]
+                self.assertEqual((archive['markdown'], archive['proof'], archive['reason']), (raw, proof, reason))
+                self.assertFalse(self.call('fact_get', {'fact_id': fid})['ok'])
+                self.assertFalse(self.call('fact_pruned_search', {'fact_id': fid})['ok'])
+                self.assertFalse(self.call('prepare_submission', {**CANDIDATE, 'predecessors': [fid]})['ok'])
+                self.assertEqual(before, snapshot())
+                main('fact_unprune', fact_ids=[fid], reason='restore')
+                self.assertEqual(main('fact_get', fact_id=fid)['markdown'], raw)
+                main('fact_revoke', fact_id=fid, reason='withdraw')
+                self.assertFalse(self.call('fact_pruned_search', {'fact_id': fid}, role='main')['ok'])
+
     def test_prepare_does_not_write_fact(self):
         response = self.call('prepare_submission', CANDIDATE)
         self.assertTrue(response['result']['precheck']['passed'])

@@ -198,9 +198,11 @@ async function integration(t, scenario) {
       const coreRefusal = await fail(read({ fact_id: coreLarge, cursor: 'start' }), 'RESEARCH_RUNTIME_REJECTED');
       assert.equal(coreRefusal.rejection.reason, 'response-bytes');
       await fs.writeFile(largeFile, markdown);
-      const limit = await fail(read({ fact_id: large }), 'FACT_GET_TEXT_LIMIT');
-      assert.match(limit.message, /cursor.*start.*nextCursor/);
-      await fs.access(path.join(calls.python.at(-1).cwd, 'result.json'));
+      const first = good(await read({ fact_id: large }));
+      assert.ok(first.markdownFragment && first.nextCursor && first.hasMore);
+      assert.deepEqual(first, good(await read({ fact_id: large, cursor: 'start' })));
+      if (ownsLookupExchange) await assert.rejects(fs.lstat(calls.python.at(-1).cwd), { code: 'ENOENT' });
+      else await fs.access(path.join(calls.python.at(-1).cwd, 'result.json'));
       let cursor = 'start', joined = '', continuation;
       do {
         const response = await read({ fact_id: large, cursor });
@@ -271,8 +273,9 @@ async function integration(t, scenario) {
     assert.deepEqual(good(await read({ fact_id: large })), closeToLimit);
     await fs.appendFile(largeFile, 'x\n');
     assert.ok((await fs.stat(largeFile)).size < maximum, 'raw Markdown fits; JSON escaping is what exceeds the limit');
-    await fail(read({ fact_id: large }), 'FACT_GET_TEXT_LIMIT');
-    await fs.access(path.join(calls.python.at(-1).cwd, 'result.json'));
+    assert.ok(good(await read({ fact_id: large })).markdownFragment);
+    if (ownsLookupExchange) await assert.rejects(fs.lstat(calls.python.at(-1).cwd), { code: 'ENOENT' });
+    else await fs.access(path.join(calls.python.at(-1).cwd, 'result.json'));
     const coreRefusal = await fail(read({ fact_id: coreLarge }), 'RESEARCH_RUNTIME_REJECTED');
     assert.equal(coreRefusal.rejection.reason, 'response-bytes');
     await fail(read({ fact_id: malformed }), 'CORE_RESULT_INVALID');
@@ -695,7 +698,7 @@ async function integration(t, scenario) {
     const status = good(statusReply);
     assert.deepEqual(calls.tasks.map(task => task.scope), ['session', 'app']);
     assert.equal(calls.stage.length, 0); assert.deepEqual(calls.writes, []);
-    const deliveredReads = lookupStop ? Number(gracefulLookupStop) : longLookup ? longPages + 2 : projectWorker ? 3 : 4;
+    const deliveredReads = lookupStop ? Number(gracefulLookupStop) : longLookup ? longPages + 4 : projectWorker ? 4 : 5;
     assert.equal(calls.tools.filter(call => call.name === 'fact_get' && !call.response.isError).length, deliveredReads);
     assert.equal(calls.python.filter(call => call.request.operation === 'fact_get').every(call => call.request.context.runId === queued.runId && call.taskId === 'fixture-core-task'), true);
     assert.equal(status.state, lookupStop ? 'stopped' : 'finished', JSON.stringify(status.error));

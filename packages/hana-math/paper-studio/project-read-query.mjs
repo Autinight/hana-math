@@ -57,7 +57,7 @@ export function formatResearchNarrative({ projectId, goalId = null, completedAt 
   ];
   const trimmed = typeof narrative === 'string' ? narrative.trim() : '';
   if (trimmed) {
-    lines.push('## Main Handoff Narrative', '', trimmed, '');
+    lines.push('## Main Handoff Narrative', '', narrative, '');
   } else {
     lines.push('## Overview (Auto-synthesized at Completion)', '');
     if (typeof problemSummary === 'string' && problemSummary.trim()) {
@@ -69,7 +69,7 @@ export function formatResearchNarrative({ projectId, goalId = null, completedAt 
       for (const id of ids) {
         const stmt = typeof factStatements[id] === 'string' && factStatements[id].trim()
           ? factStatements[id].trim()
-          : '(see canonical fact in Fact Graph)';
+          : '(statement unavailable, see canonical fact in Fact Graph)';
         lines.push(`- \`${id}\`: ${stmt}`);
       }
       lines.push('');

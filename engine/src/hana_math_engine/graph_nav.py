@@ -19,7 +19,7 @@ import re
 from typing import Any, Callable, Dict, List, Optional, Sequence, Set, Tuple
 
 from hana_math_engine.core.bm25 import bm25_scores, tokenize
-from hana_math_engine.core.factgraph import parse_frontmatter, statement_of
+from hana_math_engine.core.factgraph import fact_sections, parse_frontmatter, statement_of
 
 from . import memory as _memory
 from . import subgoal as _subgoal
@@ -55,21 +55,6 @@ def _is_fact_revoked(
     if inventory is not None:
         return rel in inventory
     return (root / rel).exists()
-
-
-def _proof_text_of(raw: str) -> str:
-    """Extract raw ``## proof`` body from a serialized fact markdown file."""
-    out: List[str] = []
-    in_proof = False
-    for line in raw.splitlines():
-        if line.strip().startswith('## '):
-            if in_proof:
-                break
-            in_proof = line.strip().lower() == '## proof'
-            continue
-        if in_proof:
-            out.append(line)
-    return '\n'.join(out).strip()
 
 
 def _author_of(raw: str) -> str:
@@ -138,7 +123,7 @@ def _load_active_facts(
             'author': _author_of(raw),
             'predecessors': preds,
             'statement': statement_of(raw).strip(),
-            'proof_chars': len(_proof_text_of(raw)),
+            'proof_chars': len(fact_sections(raw)['proof']),
         }
 
     # Compute cycle-safe topological depth over active predecessors
@@ -729,7 +714,7 @@ def fact_closure(
             'fact_id': fid,
             'depth': sub_depth[fid],
             'predecessors': [p for p in active[fid]['predecessors'] if p in sub_depth],
-            'statement': _one_line(active[fid]['statement'], MAP_STATEMENT_PREVIEW_BYTES),
+            'statement': active[fid]['statement'],
         }
         for fid in topo
     ]
@@ -1021,7 +1006,7 @@ def fact_frontier(
             'author': active[fid]['author'],
             'is_seed': fid in seed_ids,
             'subgoals': sorted(set(subgoals_by_fact.get(fid, ()))),
-            'statement': _one_line(active[fid]['statement'], MAP_STATEMENT_PREVIEW_BYTES),
+            'statement': active[fid]['statement'],
         })
 
     entries.sort(key=lambda e: (-e['closure_size'], -e['depth'], e['fact_id']))
@@ -1113,7 +1098,7 @@ def _load_prune_log_latest(
     if not raw_bytes:
         return {}
     latest: Dict[str, Dict[str, Any]] = {}
-    for line in raw_bytes.decode('utf-8', errors='replace').splitlines():
+    for line in raw_bytes.decode('utf-8').split('\n'):
         line = line.strip()
         if not line:
             continue
@@ -1134,6 +1119,7 @@ def fact_pruned_search(
     query: str = '',
     *,
     limit: int = 10,
+    fact_id: Optional[str] = None,
     inventory: Optional[Dict[Path, bytes]] = None,
     read_file_bytes: Optional[Callable[[Path], bytes]] = None,
     max_bytes: int = _memory.MODEL_TOOL_TEXT_BYTES,
@@ -1184,7 +1170,11 @@ def fact_pruned_search(
 
     q = (query or '').strip()
     scored_ids: List[Tuple[str, Optional[float]]] = []
-    if not pruned:
+    if fact_id is not None:
+        if fact_id not in pruned:
+            raise GraphNavError('not_found', 'archived fact unavailable')
+        scored_ids = [(fact_id, None)]
+    elif not pruned:
         scored_ids = []
     elif q:
         ordered_ids = sorted(pruned.keys())
@@ -1224,8 +1214,8 @@ def fact_pruned_search(
         restore_requires, blocked_preds = restore_plan(fid)
         entry: Dict[str, Any] = {
             'fact_id': fid,
-            'statement': _one_line(info['statement'], NEIGHBOR_STATEMENT_PREVIEW_BYTES),
-            'reason': _one_line(str(meta.get('reason') or ''), 240),
+            'statement': info['statement'],
+            'reason': str(meta.get('reason') or ''),
             'predecessors': info['predecessors'],
             'replaced_by': [
                 r for r in (meta.get('replaced_by') or ())
@@ -1236,6 +1226,12 @@ def fact_pruned_search(
             'restore_requires': restore_requires,
             'blocked_predecessors': blocked_preds,
         }
+        if fact_id is not None:
+            rel = Path('fact_graph/_pruned') / (fid + '.md')
+            raw = (inventory[rel] if inventory is not None else (read_file_bytes or Path.read_bytes)(root / rel)).decode('utf-8')
+            if not raw.startswith('---\nfact_id: ' + fid + '\n'):
+                raise GraphNavError('invalid_fact', 'inconsistent archive record')
+            entry.update(fact_sections(raw), markdown=raw, archived=True)
         if score is not None:
             entry['score'] = score
         results.append(entry)
