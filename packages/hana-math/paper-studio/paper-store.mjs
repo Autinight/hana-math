@@ -825,7 +825,7 @@ export function createPaperStore({ sdk = null, dataDir = sdk?.dataDir, store = n
     edit,
     withDelivery,
     compileVersion,
-    assertEditable,
+    assertEditable: guarded(assertEditable),
     isVersionFrozen,
     readFileRaw,
     readText,

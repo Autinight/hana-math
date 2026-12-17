@@ -37,6 +37,9 @@ export const POLISH_REVIEW_ROUND_LIMITS = Object.freeze({
 const DEFAULT_SUBAGENT_TIMEOUT_MS = 10 * 60 * 1000;
 const MAX_PARALLEL_ITEMS = 8;
 
+const isReview = spec => spec?.role === 'referee' || (spec?.role === 'citation' && spec.stage === 'audit');
+const nextRound = reviews => (reviews.at(-1)?.round || 0) + 1;
+
 const isPlainObject = value => value !== null && typeof value === 'object' && !Array.isArray(value);
 
 function fail(code, message, extra = {}) {
@@ -241,6 +244,7 @@ export function createPaperDispatch({
   check(paperStore && bindings, 'PAPER_DISPATCH_INVALID_CONFIG', 'paperStore and bindings required');
 
   const activeRuns = new Map();
+  const startingReviews = new Set();
   const runRecords = new Map();
   const MAX_RUN_HISTORY = 200;
 
@@ -383,7 +387,7 @@ export function createPaperDispatch({
     const stage = role === 'citation' ? spec.stage : null;
     check(role !== 'citation' || ['audit', 'pre_draft', 'revision'].includes(stage),
       'PAPER_DISPATCH_INVALID_INPUT', 'Select the citation stage for this assignment.');
-    const reviewing = role === 'referee' || stage === 'audit';
+    const reviewing = isReview(spec);
     const editsVersion = reviewing || role === 'writer' || stage === 'pre_draft';
     if (editsVersion) {
       check(!status.frozen && status.status !== 'READY', 'PAPER_VERSION_FROZEN',
@@ -391,7 +395,7 @@ export function createPaperDispatch({
     }
     check(reviewing || spec.round == null, 'PAPER_DISPATCH_INVALID_INPUT', 'Only a review or a citation audit takes a round.');
     const prior = reviewing ? await loadVersionReviews(paperStore, paperId, version, role) : [];
-    const round = reviewing ? (prior.at(-1)?.round || 0) + 1 : null;
+    const round = reviewing ? nextRound(prior) : null;
     if (reviewing) {
       const limit = reviewLimits(pipeline)[role];
       check(round <= limit && (spec.round == null || spec.round <= limit), 'PAPER_REVIEW_BUDGET_EXHAUSTED',
@@ -525,11 +529,24 @@ export function createPaperDispatch({
     const { prompt, stage: citationStage, round: effectiveRound, mode } = assignment;
     const toolNames = paperRoleToolNames(roleId, assignment);
     const selection = await resolveSelection(roleId, toolNames);
-    if (assignment.editsVersion) await paperStore.assertEditable(paperId, version);
     const receipt = { files: new Set() };
     const pending = outstanding(paperId, version).filter(r => r.shortRole === shortRole);
-    if (effectiveRound) check(!pending.some(r => r.round === effectiveRound),
-      'PAPER_DISPATCH_INVALID_INPUT', 'This review round is already in progress.');
+    if (effectiveRound) {
+      const key = [paperId, version, shortRole, effectiveRound].join('/');
+      check(!startingReviews.has(key) && !pending.some(r => r.round === effectiveRound),
+        'PAPER_DISPATCH_INVALID_INPUT', 'This review round is already in progress.');
+      startingReviews.add(key);
+      try {
+        const prior = await loadVersionReviews(paperStore, paperId, version, shortRole);
+        check(nextRound(prior) === effectiveRound,
+          'PAPER_DISPATCH_INVALID_INPUT', 'This review round was already submitted.');
+        await paperStore.assertEditable(paperId, version);
+      } finally {
+        startingReviews.delete(key);
+      }
+    } else if (assignment.editsVersion) {
+      await paperStore.assertEditable(paperId, version);
+    }
     if (mode) check(!pending.some(r => r.mode === mode),
       'PAPER_DISPATCH_INVALID_INPUT', 'This reading is already in progress.');
     const runId = `prun-${randomUUID().slice(0, 12)}`;
@@ -734,7 +751,12 @@ export function createPaperDispatch({
       const version = args.version || editorBinding.activeVersion;
       const writers = args.items.filter(item => item?.role === 'writer');
       const owners = new Set();
+      const reviews = new Set();
       const settled = await Promise.allSettled(args.items.map(async item => {
+        if (isReview(item)) {
+          check(!reviews.has(item.role), 'PAPER_DISPATCH_INVALID_INPUT', 'Assign each review role once per batch.');
+          reviews.add(item.role);
+        }
         const parallel = item?.role === 'writer' && writers.length > 1;
         if (parallel) {
           const files = writerPaths(version, item.files);

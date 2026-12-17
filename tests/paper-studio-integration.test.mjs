@@ -1978,3 +1978,63 @@ test('an exception and its files survive restart, package failure never promotes
   assert.equal((await recheck()).ready, false);
   await assert.rejects(fs.stat(first.artifacts.zipPath), { code: 'ENOENT' });
 });
+
+test('one review starts per paper, version, role and round even if selection returns after a competing submission', async t => {
+  const dataDir = await fs.mkdtemp(path.join(os.tmpdir(), 'hana-paper-round-'));
+  const paperId = 'paper-round', editor = { sessionPath: '/editor' };
+  const selecting = Promise.withResolvers(), resume = Promise.withResolvers();
+  const starts = [];
+  let delay = false;
+  const papers = createPaperService({ dataDir }, {
+    resolveRoleSelection: async role => {
+      if (delay) {
+        delay = false;
+        selecting.resolve();
+        await resume.promise;
+      }
+      return { agentId: role };
+    },
+    sessions: { start(input) {
+      starts.push(input.role);
+      const ctx = { sessionPath: '/review-' + starts.length };
+      const done = input.onBound(ctx).then(async () => {
+        if (starts.length === 1) return { state: 'failed', error: 'No submission' };
+        const { round } = await papers.bindings.resolve(ctx);
+        if (input.role === 'paper-referee') {
+          await papers.toolHandlers.paper_review_submit({ round, verdict: 'accept', issues: [], summary: 'Sound.' }, ctx);
+        } else {
+          await papers.toolHandlers.paper_ledger_update({ stage: 'audit', round, auditVerdict: 'pass', auditSummary: 'Checked.' }, ctx);
+        }
+        return { state: 'completed' };
+      });
+      return { done, stop: async () => {} };
+    } },
+  });
+  t.after(async () => {
+    resume.resolve();
+    await papers.dispose();
+    await fs.rm(dataDir, { recursive: true, force: true });
+  });
+  await papers.store.createPaper({ paperId, sources: [{ projectId: 'source-a' }] });
+  papers.bindings.register({ ...editor, roleId: 'paper-editor', paperId, activeVersion: 'v1' });
+  const dispatch = args => papers.toolHandlers.paper_dispatch(args, editor);
+  const review = { role: 'referee', round: 1, task: 'Check the proof.' };
+  assert.equal((await dispatch(review)).ok, false);
+
+  delay = true;
+  const slow = dispatch(review);
+  await selecting.promise;
+  const fast = await dispatch(review);
+  assert.equal(fast.reviewSummary.verdict, 'accept');
+  resume.resolve();
+  await assert.rejects(slow, { code: 'PAPER_DISPATCH_INVALID_INPUT' });
+  assert.equal(starts.length, 2);
+
+  const audit = { role: 'citation', stage: 'audit', task: 'Check references.' };
+  const batch = await dispatch({ items: [{ ...review, round: 2 }, audit, audit] });
+  assert.equal(batch.ok, false);
+  assert.equal(batch.results[0].reviewSummary.round, 2);
+  assert.equal(batch.results[1].citationAuditSummary.verdict, 'pass');
+  assert.equal(batch.results[2].error.code, 'PAPER_DISPATCH_INVALID_INPUT');
+  assert.equal(starts.length, 4);
+});
