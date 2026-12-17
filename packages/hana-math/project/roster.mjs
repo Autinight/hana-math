@@ -129,12 +129,15 @@ export function createProjectRoster({ pool, directorAccess, get, projects, store
     if (text && guard()) controller.rosterChanged(projectId, { text, confirm: async () => text === await render() });
   }
   async function kickoff(p, info) {
-    const { projectId, referenceProjects, researchMode = 'default' } = p.meta;
+    const { projectId, referenceProjects, researchMode = 'default', parentProjectId, parentSubgoalId, subprojectMeta } = p.meta;
     const { problem } = await store.readJson(location(p, 'input.json'));
     const team = await pool.roster(projectId);
     const policy = projectWorkerPolicy(p.meta);
     return [message('M1', { projectId, objective: problem }), teamText(team),
-      p.meta.parentProjectId && line('child'),
+      parentProjectId && line('childObjective', { parentProjectId, subgoalId: parentSubgoalId }),
+      parentProjectId && (subprojectMeta.seedFactIds.length
+        ? line('childSeeds', { seedIds: subprojectMeta.seedFactIds.join(', ') }) : line('noSeeds')),
+      parentProjectId && line('child'),
       policy && line('limits', { roundLimit: policy.maxRounds || 'unlimited', seconds: policy.roundTimeoutSeconds,
         delay: policy.roundDelaySeconds, failureLimit: policy.maxConsecutiveFailures || 'disabled' }),
       referenceText(referenceProjects),

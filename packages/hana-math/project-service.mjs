@@ -511,7 +511,7 @@ export async function createProjectService(sdk, { pool = createPrivatePool(sdk),
       const mainTitle = formatMainSessionTitle({ projectId: p.meta.projectId, title: p.meta.title, problem: input.problem });
       if (p.meta.schemaVersion === 2 && input.startGoal !== false) await pool.roster(p.meta.projectId, { validate: true });
       const createMain = () => createMainSession(setupSdk, { profiles, cwd, kind,
-        ...(p.meta.schemaVersion === 2 ? { privatePool: true } : {}), ...(mainTitle ? { title: mainTitle } : {}), includeGoalTools: true, onState: async state => {
+        ...(p.meta.schemaVersion === 2 ? { privatePool: true, child: !!p.meta.parentProjectId } : {}), ...(mainTitle ? { title: mainTitle } : {}), includeGoalTools: true, onState: async state => {
         p.meta.main = copy(state); await save(p);
         await withSetupPermit(p);
       } });
@@ -991,7 +991,7 @@ export async function createProjectService(sdk, { pool = createPrivatePool(sdk),
   async function summaryResult(args, ctx) { fields(args, ['projectId', 'reportId'], ['projectId', 'reportId']); return reports.result(get(contextId(args.projectId)), args, ctx, { kind: 'summary' }); }
   async function summaryStop(args, ctx) { fields(args, ['projectId', 'reportId'], ['projectId', 'reportId']); return reports.stop(get(contextId(args.projectId)), args, ctx, { kind: 'summary' }); }
   const subprojects = createProjectSubprojects({
-    sdk,
+    sdk, pool, roster, goalReply,
     store,
     contexts,
     profiles,
@@ -1131,6 +1131,7 @@ export async function createProjectService(sdk, { pool = createPrivatePool(sdk),
       if (action !== 'list' && action !== 'get' && action !== 'subproject_status') {
         assertNotSuperseded(p);
       }
+      if (action === 'delegate' || action.startsWith('subproject_')) check(!p.meta.parentProjectId, 'SUBPROJECT_DEPTH_EXCEEDED');
       if (action === 'delegate') return delegateSubgoal(p, rest, ctx);
       if (action === 'subproject_status') return subprojectStatus(p, rest, ctx);
       if (action === 'subproject_message') return subprojectMessage(p, rest, ctx);
@@ -1648,10 +1649,13 @@ export async function createProjectService(sdk, { pool = createPrivatePool(sdk),
     }
     return goalReply(result);
   }
-  async function checkMainMode(ctx, team, projectId) {
+  async function checkMainMode(ctx, team, projectId, tool) {
     const p = await boundMain(ctx, { readOnly: true });
     check((p.meta.schemaVersion === 2) === team && (!team || p.meta.main?.privatePool === true)
       && (projectId === undefined || projectId === p.meta.projectId), 'PROJECT_MAIN_DENIED');
+    if (tool === 'math_child_subgoal' || tool === 'math_team_subgoal') {
+      check(!!p.meta.parentProjectId === (tool === 'math_child_subgoal'), 'PROJECT_MAIN_DENIED');
+    }
   }
   async function mainGoal(action, args, ctx) {
     check(['status', 'resume', 'acknowledge', 'wait', 'continue_work', 'pause', 'stop', 'complete'].includes(action), 'PROJECT_TOOL_DENIED');

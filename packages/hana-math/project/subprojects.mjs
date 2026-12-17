@@ -1,3 +1,4 @@
+import { line } from '../messages.mjs';
 import { randomUUID } from 'node:crypto';
 import { normalizeResearchWorkerPolicy } from '../worker-policy.mjs';
 import { PROJECT_WORKER_IDS, isProjectWorkerCount } from '../project-workers.mjs';
@@ -17,7 +18,7 @@ import {
 } from './primitives.mjs';
 
 export function createProjectSubprojects({
-  sdk,
+  sdk, pool, roster, goalReply,
   store,
   contexts,
   profiles,
@@ -54,32 +55,33 @@ export function createProjectSubprojects({
       projectState: child?.meta?.state ?? 'missing',
       state: goalState.state,
       waitReason: goalState.waitReason ?? null,
-      verifiedFactCount: 0,
-      candidateFactIds: [],
-      lastSummary: '',
+      verifiedFactCount: null,
+      candidateFactIds: null,
+      lastSummary: null,
       budgetUsed: {
         continuesUsed: goalState.continuationBudget?.reserved ?? 0,
         continuesLimit: goalState.continuationBudget?.limit ?? (child?.meta?.subprojectMeta?.maxAutomaticContinues ?? DEFAULT_SUBPROJECT_MAX_CONTINUES),
         maxRounds: child ? (projectWorkerPolicy(child.meta)?.maxRounds ?? DEFAULT_SUBPROJECT_MAX_ROUNDS) : 0,
-        workers: child ? workersOf(child.meta).length : 0,
+        ...(child?.meta.schemaVersion === 1 && { workers: workersOf(child.meta).length }),
       },
     };
     if (!child || child.meta.state !== 'ready' || child.persistenceFailed) return base;
-    try {
-      const [pageRes, provRes, gmRes] = await Promise.all([
-        queueSubprojectCore(child, 'fact_list_page', { limit: 64 }).catch(() => null),
-        queueSubprojectCore(child, 'subproject_provenance', {}).catch(() => null),
-        queueSubprojectCore(child, 'gm_recent', { kinds: ['elaboration', 'conclusion', 'obstacle'], limit: 1 }).catch(() => null),
-      ]);
-      const seedIds = new Set(Object.keys(provRes?.seeds ?? {}));
-      const items = Array.isArray(pageRes?.page?.facts) ? pageRes.page.facts
-        : (Array.isArray(pageRes?.facts) ? pageRes.facts : []);
-      const childFacts = items.filter(f => typeof f?.fact_id === 'string' && !seedIds.has(f.fact_id));
-      base.verifiedFactCount = childFacts.length;
-      base.candidateFactIds = childFacts.slice(-8).map(f => f.fact_id);
-      const latest = Array.isArray(gmRes?.entries) ? gmRes.entries[0] : null;
-      if (latest) base.lastSummary = truncateUtf8(latest.claim_preview || latest.claimPreview || latest.claim || '', 300);
-    } catch { /* keep partial summary */ }
+    const [page, notes] = await Promise.allSettled([
+      queueSubprojectCore(child, 'fact_list_page', { limit: 64 }),
+      queueSubprojectCore(child, 'gm_recent', { kinds: ['elaboration', 'conclusion', 'obstacle'], limit: 1 }),
+    ]);
+    const result = page.value;
+    if (Array.isArray(result?.facts) && Number.isInteger(result.page?.total)) {
+      const seeds = new Set(child.meta.subprojectMeta.seedFactIds);
+      base.verifiedFactCount = result.page.total - seeds.size;
+      base.candidateFactIds = result.facts.map(f => f.fact_id).filter(id => !seeds.has(id)).slice(-8);
+      base.moreCandidates = base.verifiedFactCount > base.candidateFactIds.length;
+    }
+    if (Array.isArray(notes.value?.entries)) {
+      const latest = notes.value.entries[0];
+      base.lastSummary = truncateUtf8(latest?.claim_preview || latest?.claimPreview || latest?.claim, 300);
+    }
+    base.partial = base.verifiedFactCount === null || base.lastSummary === null;
     subprojectSummaryCache.set(childId, copy(base));
     return base;
   }
@@ -107,14 +109,14 @@ export function createProjectSubprojects({
         childProjectId: child.meta.projectId,
         state: goalState.state,
         waitReason: goalState.waitReason ?? null,
-        verifiedFactCount: cached?.verifiedFactCount ?? 0,
+        verifiedFactCount: cached?.verifiedFactCount ?? 'unknown',
         candidateFactIds: cached?.candidateFactIds ?? [],
         lastSummary: cached?.lastSummary ?? '',
         budgetUsed: {
           continuesUsed: goalState.continuationBudget?.reserved ?? 0,
           continuesLimit: goalState.continuationBudget?.limit ?? (child.meta.subprojectMeta?.maxAutomaticContinues ?? DEFAULT_SUBPROJECT_MAX_CONTINUES),
           maxRounds: projectWorkerPolicy(child.meta)?.maxRounds ?? DEFAULT_SUBPROJECT_MAX_ROUNDS,
-          workers: workersOf(child.meta).length,
+          ...(child.meta.schemaVersion === 1 && { workers: workersOf(child.meta).length }),
         },
       };
     });
@@ -156,13 +158,15 @@ export function createProjectSubprojects({
 
   async function delegateSubgoal(parent, args, ctx) {
     const goals = getGoals();
-    fields(args, ['subgoalId', 'extraSeedFactIds', 'workers', 'maxRounds', 'maxAutomaticContinues', 'brief'], ['subgoalId']);
+    const team = parent.meta.schemaVersion === 2;
+    fields(args, ['subgoalId', 'extraSeedFactIds', team ? 'researchers' : 'workers', 'maxRounds', 'maxAutomaticContinues', 'brief'], ['subgoalId']);
     check(typeof args.subgoalId === 'string' && SUBGOAL_ID.test(args.subgoalId), 'PROJECT_INVALID_INPUT');
     const extraSeeds = Object.hasOwn(args, 'extraSeedFactIds') ? args.extraSeedFactIds : [];
     check(Array.isArray(extraSeeds) && extraSeeds.length <= 128 && extraSeeds.every(f => typeof f === 'string' && FACT_ID.test(f))
       && new Set(extraSeeds).size === extraSeeds.length, 'PROJECT_INVALID_INPUT');
-    const workers = Object.hasOwn(args, 'workers') ? args.workers : DEFAULT_SUBPROJECT_WORKERS;
-    check(Number.isInteger(workers) && workers >= 1 && workers <= MAX_SUBPROJECT_WORKERS && isProjectWorkerCount(workers), 'PROJECT_INVALID_INPUT');
+    const workers = team ? undefined : Object.hasOwn(args, 'workers') ? args.workers : DEFAULT_SUBPROJECT_WORKERS;
+    if (team) check(Array.isArray(args.researchers), 'POOL_ROSTER_REQUIRED');
+    else check(Number.isInteger(workers) && workers >= 1 && workers <= MAX_SUBPROJECT_WORKERS && isProjectWorkerCount(workers), 'PROJECT_INVALID_INPUT');
     const maxRounds = Object.hasOwn(args, 'maxRounds') ? args.maxRounds : DEFAULT_SUBPROJECT_MAX_ROUNDS;
     check(Number.isInteger(maxRounds) && maxRounds >= 1 && maxRounds <= MAX_SUBPROJECT_MAX_ROUNDS, 'PROJECT_INVALID_INPUT');
     const maxAutomaticContinues = Object.hasOwn(args, 'maxAutomaticContinues') ? args.maxAutomaticContinues : DEFAULT_SUBPROJECT_MAX_CONTINUES;
@@ -172,7 +176,14 @@ export function createProjectSubprojects({
 
     check((parent.meta.depth ?? 0) < MAX_SUBPROJECT_DEPTH, 'SUBPROJECT_DEPTH_EXCEEDED');
     check(goals?.isActive(parent.meta.projectId), 'SUBPROJECT_PARENT_GOAL_INACTIVE');
-    await prepareSubprojectSlots(parent.meta.projectId);
+    const parentProjectId = parent.meta.projectId;
+    const ticket = team && goals.admit(parentProjectId);
+    const guard = () => {
+      check(goals.isActive(parentProjectId), 'SUBPROJECT_PARENT_GOAL_INACTIVE');
+      if (team) goals.assertAdmission(ticket);
+    };
+    const recheck = () => authorize(parent, ctx, true, guard, { readOnly: true, confirmLifecycle: true });
+    await prepareSubprojectSlots(parentProjectId);
     check(activeSubprojectsFor(parent.meta.projectId).length < MAX_ACTIVE_SUBPROJECTS, 'SUBPROJECT_ACTIVE_LIMIT');
 
     // Fetch target subgoal and confirm active status.
@@ -183,7 +194,7 @@ export function createProjectSubprojects({
     check(object(subgoal) && subgoal.subgoalId === args.subgoalId, 'PROJECT_CORE_INVALID_RESULT');
     check(subgoal.status === 'active', 'SUBGOAL_NOT_ACTIVE');
 
-    // Prepare frozen parent seed facts + glossary + historical subgoal notes.
+    if (team) check(subgoal.description?.trim() || brief.trim(), 'SUBPROJECT_OBJECTIVE_REQUIRED');
     const seedFactIds = [...new Set([...(subgoal.dependsOnFactIds ?? []), ...extraSeeds])];
     let preparedSeeds;
     try { preparedSeeds = await queueCore(parent, 'subproject_prepare_seeds', { factIds: seedFactIds }, ctx, true); }
@@ -198,13 +209,7 @@ export function createProjectSubprojects({
       if (Array.isArray(gmRes?.entries)) priorMemory = gmRes.entries;
     } catch { /* best-effort handoff */ }
 
-    let parentOperatorProfile = 'Hana Math project.';
-    try {
-      const parentInput = await store.readJson(location(parent, 'input.json'));
-      if (typeof parentInput?.operatorProfile === 'string' && parentInput.operatorProfile.trim()) {
-        parentOperatorProfile = parentInput.operatorProfile;
-      }
-    } catch { /* fallback default */ }
+    const parentOperatorProfile = (await store.read(`context/projects/${parentProjectId}/main/OPERATOR.md`)).toString('utf8');
 
     const childProblem = buildSubprojectProblem({
       parentProjectId: parent.meta.projectId,
@@ -219,7 +224,7 @@ export function createProjectSubprojects({
     const childProjectId = `project-${randomUUID()}`;
     const blank = workerId => ({ workerId, assignment: { state: 'unassigned' }, start: { state: 'idle' }, lastRun: null, runs: [], status: null });
     const child = wrap({
-      schemaVersion: 1,
+      schemaVersion: team ? 2 : 1,
       projectId: childProjectId,
       revision: 0,
       state: 'preparing',
@@ -233,8 +238,8 @@ export function createProjectSubprojects({
       workerPolicy: childPolicy,
       researchMode: parent.meta.researchMode ?? 'default',
       assignmentHistory: { available: true, coverage: 'complete', total: 0, omitted: 0, assignments: [] },
-      worker: blank(WORKER),
-      ...(workers > 1 ? { extraWorkers: PROJECT_WORKER_IDS.slice(1, workers).map(blank) } : {}),
+      ...(team ? { researchers: [] } : { worker: blank(WORKER),
+        ...(workers > 1 ? { extraWorkers: PROJECT_WORKER_IDS.slice(1, workers).map(blank) } : {}) }),
       parentProjectId: parent.meta.projectId,
       parentSubgoalId: subgoal.subgoalId,
       depth: (parent.meta.depth ?? 0) + 1,
@@ -263,13 +268,17 @@ export function createProjectSubprojects({
     projects.set(childProjectId, child);
     let goalInfo = null;
     try {
+      if (team) {
+        await pool.authorize({ projectId: childProjectId, researchers: args.researchers, expectedRevision: 0 },
+          { actor: 'delegate', parentProjectId, guard, recheck });
+      }
       await store.mkdir(`${BASE}/${childProjectId}`, true);
       freshProjects.add(child);
       await store.write(location(child, 'input.json'), json({
         problem: childProblem,
         operatorProfile: parentOperatorProfile,
         workerPolicy: childPolicy,
-        workers,
+        ...(team ? { researchers: args.researchers } : { workers }),
         startGoal: true,
         parentProjectId: parent.meta.projectId,
         parentSubgoalId: subgoal.subgoalId,
@@ -297,7 +306,7 @@ export function createProjectSubprojects({
         subgoalTitle: subgoal.title,
       });
       const binding = await bounded(track(child, createMainSession(sdk, {
-        profiles, cwd, kind, ...(subTitle ? { title: subTitle } : {}), includeGoalTools: true,
+        profiles, cwd, kind, ...(team && { privatePool: true, child: true }), ...(subTitle ? { title: subTitle } : {}), includeGoalTools: true,
         onState: async state => { child.meta.main = copy(state); await save(child); },
       })));
       check(binding?.state === 'ready' && binding.identityConfirmed === true && binding.cwd === cwd && binding.kind === kind
@@ -330,8 +339,7 @@ export function createProjectSubprojects({
       child.meta.startup = { state: 'pending' };
       await save(child);
       goalInfo = await bounded(goals.startFromSetup(childProjectId, binding, { maxAutomaticContinues }));
-      const baseKickoff = setupKickoff(child.meta, binding, goalInfo);
-      const childKickoff = buildSubprojectKickoff({
+      const childKickoff = team ? await roster.kickoff(child, goalInfo) : buildSubprojectKickoff({
         childProjectId,
         parentProjectId: parent.meta.projectId,
         subgoal,
@@ -340,17 +348,19 @@ export function createProjectSubprojects({
         maxRounds,
         maxAutomaticContinues,
         goalInfo,
-        baseKickoff,
+        baseKickoff: setupKickoff(child.meta, binding, goalInfo),
       });
+      if (team) await recheck();
       const sent = await bounded(track(child, sdk.sessions.send({ sessionId: binding.sessionId, text: childKickoff })));
       check(sent?.accepted === true && sent.ok !== false && !sent.error && sent.sessionPath === binding.sessionPath, 'PROJECT_STARTUP_UNCONFIRMED');
       child.meta.startup = { state: 'accepted' };
       await save(child);
+      if (team) await goals.startupAccepted(childProjectId, goalInfo);
 
       // Automatically unbind any parent worker previously mounted on this subgoal.
       const unboundParentWorkers = [];
       let parentDirty = false;
-      for (const worker of workersOf(parent.meta)) {
+      for (const worker of team ? [] : workersOf(parent.meta)) {
         if (worker.assignment?.subgoalId === subgoal.subgoalId) {
           delete worker.assignment.subgoalId;
           parentDirty = true;
@@ -377,13 +387,13 @@ export function createProjectSubprojects({
         } : {}),
         subgoalId: subgoal.subgoalId,
         childProjectId,
-        childMainSessionId: binding.sessionId,
+        ...(team ? { startup: 'accepted' } : { childMainSessionId: binding.sessionId, unboundParentWorkers }),
         seedFactIds,
-        budget: { workers, maxRounds, maxAutomaticContinues },
-        unboundParentWorkers,
+        budget: { ...(!team && { workers }), maxRounds, maxAutomaticContinues },
         summary,
       };
     } catch (error) {
+      if (!freshProjects.has(child)) { projects.delete(childProjectId); throw error; }
       if (goalInfo) await goals.failSetup(childProjectId, error).catch(() => {});
       child.meta.state = 'unconfirmed';
       child.meta.error = code(error);
@@ -414,10 +424,13 @@ export function createProjectSubprojects({
       && Buffer.byteLength(args.message) <= MAX_SUBPROJECT_MESSAGE_BYTES, 'PROJECT_INVALID_INPUT');
     const { subgoal, child } = await resolveDelegatedChild(parent, args.subgoalId, ctx);
     ready(child);
-    const textBody = `[Parent Main Guidance for ${subgoal.subgoalId}]: ${args.message.trim()}`;
-    const sent = await bounded(track(child, sdk.sessions.send({ sessionId: child.meta.main.sessionId, text: textBody })));
-    check(sent?.accepted === true && sent.ok !== false && !sent.error, 'SUBPROJECT_MESSAGE_FAILED');
-    return { delivered: true, subgoalId: subgoal.subgoalId, childProjectId: child.meta.projectId, sessionId: child.meta.main.sessionId };
+    const target = child.meta.main;
+    const text = line('parentGuidance', { subgoalId: subgoal.subgoalId, message: args.message });
+    check(!child.rebindingMain && target?.identityConfirmed, 'PROJECT_MAIN_UNCONFIRMED');
+    const sent = await bounded(track(child, sdk.sessions.send({ sessionId: target.sessionId, text })));
+    check(sent?.accepted === true && sent.ok !== false && !sent.error && sent.sessionPath === target.sessionPath,
+      'SUBPROJECT_MESSAGE_FAILED');
+    return { accepted: true, subgoalId: subgoal.subgoalId, childProjectId: child.meta.projectId };
   }
 
   async function subprojectExtend(parent, args, ctx) {
@@ -438,13 +451,18 @@ export function createProjectSubprojects({
     }
     let goalView = null;
     if (hasContinues) {
-      goalView = await goals.extendBudget(child.meta.projectId, {
-        addAutomaticContinues: args.addAutomaticContinues,
-        maxLimit: MAX_SUBPROJECT_MAX_CONTINUES,
-      });
+      try {
+        goalView = await goals.extendBudget(child.meta.projectId, {
+          addAutomaticContinues: args.addAutomaticContinues, maxLimit: MAX_SUBPROJECT_MAX_CONTINUES,
+        });
+      } catch (error) {
+        if (!hasRounds) throw error;
+        return { extended: false, subgoalId: subgoal.subgoalId, childProjectId: child.meta.projectId,
+          maxRounds: args.maxRounds, continuation: 'unconfirmed', code: code(error), message: line('childPartial') };
+      }
     }
     const summary = await collectChildSummary(parent, subgoal);
-    return { extended: true, subgoalId: subgoal.subgoalId, childProjectId: child.meta.projectId, goal: goalView, summary };
+    return { extended: true, subgoalId: subgoal.subgoalId, childProjectId: child.meta.projectId, goal: goalReply(goalView), summary };
   }
 
   async function subprojectResume(parent, args, ctx) {
@@ -458,6 +476,7 @@ export function createProjectSubprojects({
     const { subgoal, child } = await resolveDelegatedChild(parent, args.subgoalId, ctx);
     ready(child);
     // Collect child summary before activating Goal so Core reads never race with post-restart kick() readiness checks.
+    if (child.meta.schemaVersion === 2) await pool.roster(child.meta.projectId);
     const priorSummary = await collectChildSummary(parent, subgoal);
     const goalView = await runGoalAction(() => withSubprojectActivation(child, () => goals.resumeByParent(
       child.meta.projectId,
@@ -474,11 +493,17 @@ export function createProjectSubprojects({
       },
     };
     subprojectSummaryCache.set(child.meta.projectId, copy(summary));
-    return { resumed: true, subgoalId: subgoal.subgoalId, childProjectId: child.meta.projectId, goal: goalView, summary };
+    return { resumed: true, subgoalId: subgoal.subgoalId, childProjectId: child.meta.projectId, goal: goalReply(goalView), summary };
+  }
+
+  async function stopChild(projectId, force) {
+    subprojectSummaryCache.delete(projectId);
+    const result = await getGoals().cascadeStop(projectId, { force }).catch(() => null);
+    if (!result || result.workerStop?.state === 'unknown') return 'unconfirmed';
+    return result.goalCleanupPending || result.workerStop.cleanupPending ? 'pending' : 'settled';
   }
 
   async function subprojectMerge(parent, args, ctx) {
-    const goals = getGoals();
     fields(args, ['subgoalId', 'factIds', 'mode'], ['subgoalId', 'factIds']);
     check(Array.isArray(args.factIds) && args.factIds.length >= 1 && args.factIds.length <= 64
       && args.factIds.every(f => typeof f === 'string' && FACT_ID.test(f))
@@ -510,13 +535,11 @@ export function createProjectSubprojects({
     }
 
     // 3. Cleanly stop child Goal & workers after durable parent merge.
-    await goals?.cascadeStop(child.meta.projectId, { force: false }).catch(() => {});
-    subprojectSummaryCache.delete(child.meta.projectId);
-    return { merged: true, childProjectId: child.meta.projectId, ...imported };
+    const settlement = await stopChild(child.meta.projectId, false);
+    return { merged: true, settlement, childProjectId: child.meta.projectId, ...imported };
   }
 
   async function subprojectAbort(parent, args, ctx) {
-    const goals = getGoals();
     fields(args, ['subgoalId', 'outcome', 'reason', 'force'], ['subgoalId', 'reason']);
     const outcome = Object.hasOwn(args, 'outcome') && args.outcome !== null ? args.outcome : 'reclaim';
     check(['reclaim', 'abandon'].includes(outcome), 'PROJECT_INVALID_INPUT');
@@ -529,13 +552,12 @@ export function createProjectSubprojects({
     const childSummary = await collectChildSummary(parent, subgoal);
 
     // 2. Cascade-stop child Goal & workers first.
-    await goals?.cascadeStop(child.meta.projectId, { force }).catch(() => {});
-    subprojectSummaryCache.delete(child.meta.projectId);
+    const cleanupState = await stopChild(child.meta.projectId, force);
 
     // 3. On reclaim, write a compact handback summary into parent subgoal memory (best-effort).
     if (outcome === 'reclaim') {
       const claim = truncateUtf8(
-        `Subproject ${child.meta.projectId} stopped (${args.reason.trim()}): verifiedFacts=${childSummary.verifiedFactCount}${childSummary.lastSummary ? `; last summary: ${childSummary.lastSummary}` : ''}`,
+        `Subproject ${child.meta.projectId} stopped (${args.reason.trim()}): verifiedFacts=${childSummary.verifiedFactCount ?? 'unknown'}${childSummary.lastSummary ? `; last summary: ${childSummary.lastSummary}` : ''}`,
         2048,
       );
       await queueCore(parent, 'gm_add', {
@@ -559,7 +581,7 @@ export function createProjectSubprojects({
     }
 
     return {
-      aborted: true,
+      aborted: true, cleanupState,
       outcome,
       subgoalId: subgoal.subgoalId,
       childProjectId: child.meta.projectId,

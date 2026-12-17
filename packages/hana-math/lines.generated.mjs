@@ -104,6 +104,11 @@ export default {
   "adviceAccepted": "Guidance accepted for {{romanName}}. The assignment is unchanged. Delivery is unconfirmed.",
   "reassignmentPending": "Reassignment is pending. The original assignment remains current until the switch is confirmed.",
   "startUnknown": "Startup for {{romanName}} is unconfirmed. The reservation remains in place. Check status for the original assignment before making another request.",
+  "childPartial": "The round setting was saved. The continuation change is unconfirmed. Check both limits.",
+  "childSubgoal": "Record mathematical objectives, track their dependencies and distinguish solved milestones from abandoned routes.",
+  "childAction": "Choose the operation for a local objective.",
+  "childDenied": "The selection exceeds the current parent roster. Choose only authorized researchers. No access was granted.",
+  "childRequired": "Specify the child’s authorized subset, or explicitly select no researchers. No roster was inferred.",
   "teamExplore": "Ask a read-only Explorer to test a mathematical idea or follow up on an earlier consultation. Advice remains provisional.",
   "teamSubgoal": "Organize mathematical objectives and their dependencies. A persistent parent can delegate an objective to a child project and import selected conclusions.",
   "childSelection": "Explicitly select the child’s researchers by Roman name from the current parent roster. An explicit empty list assigns no researchers. A count or omission cannot grant access."

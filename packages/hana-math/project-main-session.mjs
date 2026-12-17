@@ -22,10 +22,17 @@ export const TEAM_ALIASES = Object.freeze({
   math_project_main: 'math_team_main', math_goal_main: 'math_team_goal',
   math_subgoal: 'math_team_subgoal', math_explore: 'math_team_explore',
 });
-const TEAM_ADDITIONAL = Object.freeze(Object.values(TEAM_ALIASES));
-const TEAM_APP_TOOLS = Object.freeze([...researchAppToolNames('main', { assign: false }),
-  'math_project_main', 'math_goal_main'].map(name => TEAM_ALIASES[name] ?? name));
-export const TEAM_TOOL_NAMES = Object.freeze([...NATIVE_RESEARCH_TOOLS, ...TEAM_APP_TOOLS]);
+function teamSelection(aliases) {
+  const additional = Object.values(aliases);
+  const app = [...researchAppToolNames('main', { assign: false }), 'math_project_main', 'math_goal_main']
+    .map(name => aliases[name] ?? name);
+  return { additional, app, tools: Object.freeze([...NATIVE_RESEARCH_TOOLS, ...app]) };
+}
+const parentTools = teamSelection(TEAM_ALIASES);
+const childTools = teamSelection({ ...TEAM_ALIASES, math_subgoal: 'math_child_subgoal' });
+const selectionFor = binding => binding.child ? childTools : parentTools;
+const isTeamSelection = names => sameTools(names, parentTools.tools) || sameTools(names, childTools.tools);
+export const TEAM_TOOL_NAMES = parentTools.tools;
 const LEGACY_APP_TOOLS = Object.freeze(['gm_add', 'gm_search', 'fact_search', 'fact_revoke', 'search_arxiv_theorems', 'math_assign', 'math_project']);
 const PHASE1_APP_TOOLS = Object.freeze(['gm_add', 'gm_search', 'gm_recent', 'gm_get', 'fact_search', 'fact_revoke', 'search_arxiv_theorems', 'math_assign', 'math_project']);
 const PHASE2_APP_TOOLS = Object.freeze(['gm_add', 'gm_search', 'gm_recent', 'gm_get', 'fact_search', 'fact_revoke', 'fact_graph_map', 'graph_neighbors', 'math_subgoal', 'search_arxiv_theorems', 'math_assign', 'math_project']);
@@ -149,8 +156,9 @@ function equivalentTools(left, right) {
   return a.size === b.size && [...a].every((name) => b.has(name));
 }
 function confirmTarget(names, requested) {
-  if (sameTools(requested, TEAM_TOOL_NAMES)) {
+  if (isTeamSelection(requested)) {
     const forbidden = new Set([...BUILTIN_TOOLS, ...MODERN_BUILTIN_TOOLS, ...Object.keys(TEAM_ALIASES),
+      requested.includes('math_child_subgoal') ? 'math_team_subgoal' : 'math_child_subgoal',
       'math_assign', 'math_project', 'math_goal'].filter(name => !NATIVE_RESEARCH_TOOLS.includes(name)));
     check(toolNames(names) && names.length === requested.length && NATIVE_RESEARCH_TOOLS.every(name => names.includes(name))
       && names.every(name => !UNSAFE_TOOLS.has(name.toLowerCase()) && !forbidden.has(name.toLowerCase())), 'TOOL_SELECTION_UNCONFIRMED');
@@ -206,7 +214,7 @@ async function applyToolSelectionWithCompatibility({ sessionId, initialRequested
   try {
     return { selection: await attempt(activeRequested), requested: activeRequested, explorationErrorCode };
   } catch (error) {
-    if (sameTools(initialRequested, TEAM_TOOL_NAMES)) throw error;
+    if (isTeamSelection(initialRequested)) throw error;
     const parsed = parseUnavailableToolSelection(error);
     if (!parsed) throw error;
     if (parsed.kind === 'names') {
@@ -402,20 +410,21 @@ async function hasIdleMainContext(sdk, sessionId, savedModel) {
  * Tool selection is not authority; ProjectService must authorize every operation.
  */
 export async function createProjectMainSession(sdk, input) {
-  check(object(input) && Object.keys(input).every((key) => ['profiles', 'cwd', 'kind', 'onState', 'includeGoalTools', 'title', 'privatePool'].includes(key)), 'INVALID_INPUT');
+  check(object(input) && Object.keys(input).every((key) => ['profiles', 'cwd', 'kind', 'onState', 'includeGoalTools', 'title', 'privatePool', 'child'].includes(key)), 'INVALID_INPUT');
   const { profiles, cwd, onState, includeGoalTools = false } = input, kind = input.kind ?? null;
   const sessionTitle = input.title === undefined ? null : input.title;
   check(sessionTitle === null || (text(sessionTitle, 128) && sessionTitle.trim().length > 0), 'INVALID_INPUT');
   check(typeof includeGoalTools === 'boolean', 'INVALID_INPUT');
-  const { privatePool = false } = input;
+  const { privatePool = false, child = false } = input;
+  const team = selectionFor(input);
   check(typeof privatePool === 'boolean' && (!privatePool || includeGoalTools), 'INVALID_INPUT');
-  const requested = privatePool ? TEAM_TOOL_NAMES : includeGoalTools ? GOAL_TOOL_NAMES : TOOL_NAMES;
-  const appTools = privatePool ? TEAM_APP_TOOLS : includeGoalTools ? GOAL_APP_TOOLS : APP_TOOLS;
+  const requested = privatePool ? team.tools : includeGoalTools ? GOAL_TOOL_NAMES : TOOL_NAMES;
+  const appTools = privatePool ? team.app : includeGoalTools ? GOAL_APP_TOOLS : APP_TOOLS;
   check(typeof profiles?.getRoleModel === 'function' && typeof profiles?.getRoleToolStatus === 'function', 'ROLE_PROFILE_UNAVAILABLE');
   check(text(cwd) && path.isAbsolute(cwd) && path.normalize(cwd) === cwd, 'INVALID_CWD');
   check(kind === null || (text(kind, 128) && /^[A-Za-z0-9_.:-]+$/.test(kind)), 'INVALID_KIND');
   check(typeof onState === 'function', 'INVALID_CALLBACK');
-  const state = { ...(privatePool && { privatePool }), state: 'pending', phase: 'saved-role', role: 'main', selection: null, agentId: null, model: null, cwd, kind,
+  const state = { ...(privatePool && { privatePool }), ...(child && { child }), state: 'pending', phase: 'saved-role', role: 'main', selection: null, agentId: null, model: null, cwd, kind,
     sessionId: null, sessionPath: null, namespace: null, visibility: null, ownerPluginId: null, lifecycle: null,
     createState: 'not-attempted', creation: null, sessionModel: null, modelProjection: null, modelReadback: null,
     identityConfirmed: false, toolSelection: null, explorer: null,
@@ -436,7 +445,7 @@ export async function createProjectMainSession(sdk, input) {
     state.agentId = selected.agentId; state.model = model(selected.model);
     state.selection = { role: 'main', agentId: state.agentId, model: copy(state.model), source: 'saved-role', instanceState: selected.instanceState };
     state.phase = 'role-tools';
-    const status = await profiles.getRoleToolStatus('main', { additionalAppTools: privatePool ? [...TEAM_ADDITIONAL] : includeGoalTools ? ['math_project_main', 'math_goal_main'] : ['math_project_main'] });
+    const status = await profiles.getRoleToolStatus('main', { additionalAppTools: privatePool ? [...team.additional] : includeGoalTools ? ['math_project_main', 'math_goal_main'] : ['math_project_main'] });
     confirmRoleTools(status, state.agentId, appTools);
     state.phase = 'model-catalog';
     const matchedModelRow = confirmModelCatalog(await sdk.models.listAvailable(), state.model);
@@ -563,7 +572,7 @@ export async function readProjectMainRecoveryReadiness(sdk, { profiles, binding,
   state.model = model(binding.model); state.sessionModel = Object.hasOwn(binding, 'sessionModel') ? model(binding.sessionModel) : model(binding.model);
   check(state.sessionModel, 'SESSION_MODEL_READBACK_INVALID');
   const saved = binding.toolSelection;
-  check(object(saved) && (binding.privatePool ? sameTools(saved.requested, TEAM_TOOL_NAMES) : sameTools(saved.requested, GOAL_TOOL_NAMES)
+  check(object(saved) && (binding.privatePool ? sameTools(saved.requested, selectionFor(binding).tools) : sameTools(saved.requested, GOAL_TOOL_NAMES)
     || sameTools(saved.requested, MODERN_GOAL_TOOL_NAMES)
     || LEGACY_GOAL_TOOL_SETS.some(legacy => sameTools(saved.requested, legacy))
     || saved.exploration?.state === 'unavailable' && saved.exploration.errorCode === 'APP_HOST_ERROR'
@@ -581,9 +590,9 @@ export async function readProjectMainRecoveryReadiness(sdk, { profiles, binding,
   const selected = await profiles.getRoleModel('main'); confirmRole(selected);
   check(selected.agentId === state.agentId, 'ROLE_SELECTION_CONFLICT');
   // Do not block historical projects just because the user changed the global default or switched this Main session's model.
-  const appTools = binding.privatePool ? TEAM_APP_TOOLS : GOAL_APP_TOOLS;
+  const appTools = binding.privatePool ? selectionFor(binding).app : GOAL_APP_TOOLS;
   confirmRoleTools(await profiles.getRoleToolStatus('main', {
-    additionalAppTools: binding.privatePool ? [...TEAM_ADDITIONAL] : ['math_project_main', 'math_goal_main'],
+    additionalAppTools: binding.privatePool ? [...selectionFor(binding).additional] : ['math_project_main', 'math_goal_main'],
   }), state.agentId, appTools);
   const catalog = await sdk.models.listAvailable();
   confirmToolCatalog(await sdk.tools.list({ scope: 'own' }), appTools);
@@ -703,11 +712,12 @@ export async function restoreTeamSelection(sdk, { profiles, binding }) {
   const selected = await profiles.getRoleModel('main');
   confirmRole(selected);
   check(selected.agentId === binding.agentId, 'ROLE_SELECTION_CONFLICT');
-  confirmRoleTools(await profiles.getRoleToolStatus('main', { additionalAppTools: [...TEAM_ADDITIONAL] }),
-    binding.agentId, TEAM_APP_TOOLS);
-  confirmToolCatalog(await sdk.tools.list({ scope: 'own' }), TEAM_APP_TOOLS);
-  const selection = await sdk.sessions.setActiveTools({ sessionId: binding.sessionId, toolNames: [...TEAM_TOOL_NAMES] });
-  confirmTools(selection, binding.sessionId, TEAM_TOOL_NAMES);
+  const { additional, app, tools } = selectionFor(binding);
+  confirmRoleTools(await profiles.getRoleToolStatus('main', { additionalAppTools: [...additional] }),
+    binding.agentId, app);
+  confirmToolCatalog(await sdk.tools.list({ scope: 'own' }), app);
+  const selection = await sdk.sessions.setActiveTools({ sessionId: binding.sessionId, toolNames: [...tools] });
+  confirmTools(selection, binding.sessionId, tools);
   return ensureProjectMainGoalTools(sdk, { profiles,
-    binding: { ...binding, toolSelection: selectionInfo(selection, TEAM_TOOL_NAMES) } });
+    binding: { ...binding, toolSelection: selectionInfo(selection, tools) } });
 }

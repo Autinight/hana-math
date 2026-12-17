@@ -195,7 +195,7 @@ export function createProjectMainHandoff({
           if (p.meta.schemaVersion === 2) await pool.roster(projectId);
           guard();
           next = await createMainSession(sdk, {
-            ...(p.meta.schemaVersion === 2 && { privatePool: true }), profiles, cwd: old.cwd, kind: old.kind, ...(rebindTitle ? { title: rebindTitle } : {}), includeGoalTools: true,
+            ...(p.meta.schemaVersion === 2 && { privatePool: true, child: !!p.meta.parentProjectId }), profiles, cwd: old.cwd, kind: old.kind, ...(rebindTitle ? { title: rebindTitle } : {}), includeGoalTools: true,
             onState: async state => {
               attempt.candidate = copy(state);
               await save(p);

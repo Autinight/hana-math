@@ -264,7 +264,7 @@ export function createPrivatePool(sdk) {
       authority.guard();
       const prior = index.grants[projectId];
       requirePool((prior?.revision ?? 0) === expectedRevision && (!prior || prior.parent === parent), 'POOL_CONFLICT');
-      if (authority.actor === 'delegate') requirePool(parent && !prior && index.grants[parent]?.revision === authority.parentRevision, 'POOL_ACCESS_DENIED');
+      if (authority.actor === 'delegate') requirePool(parent && !prior && Object.hasOwn(index.grants, parent), 'POOL_ACCESS_DENIED');
       const root = parent ? index.grants[parent]?.root : projectId;
       requirePool(root && (!parent || capacity === undefined || capacity === index.grants[root].capacity), 'POOL_CAPACITY_SHARED');
       const points = parent ? index.grants[root].capacity : capacity;
@@ -282,7 +282,7 @@ export function createPrivatePool(sdk) {
       requirePool(unique(members.map(m => m.id)), 'POOL_NAME_UNAVAILABLE');
       const authorizedBy = { role: authority.actor, ...(authority.actor === 'director'
         ? { agentId: authority.agentId, revision: authority.bindingRevision }
-        : authority.actor === 'delegate' ? { parent, revision: authority.parentRevision } : {}) };
+        : authority.actor === 'delegate' ? { parent, revision: index.grants[parent].revision } : {}) };
       const grant = { root, parent, revision: expectedRevision + 1, members, capacity: points, authorizedBy };
       // Model and display-only changes never alter the public roster.
       const visible = g => JSON.stringify(g.members.map(m => [m.id, m.accepting]));
@@ -301,7 +301,7 @@ export function createPrivatePool(sdk) {
           pending.push(childId);
         }
       }
-      const { rows, remaining } = await team(index, projectId);
+      const { rows, remaining } = await team(index, projectId, authority.actor === 'delegate');
       requirePool(remaining >= 0, 'POOL_CAPACITY_IN_USE');
       await commit(authority);
       for (const pid of pending) {

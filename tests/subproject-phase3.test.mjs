@@ -239,7 +239,7 @@ test('Phase 3 end-to-end: delegate, seed mounting, depth=1 guardrail, budget ext
 
   // Verify child PROBLEM.md contains handoff brief, mounted seed, and parent obstacle note
   const childProblem = await fs.readFile(path.join(f.dataDir, 'context/projects', childId, 'main', 'PROBLEM.md'), 'utf8');
-  assert.match(childProblem, /\[Sub\] Isolate spectral decay lemma/);
+  assert.match(childProblem, /^# Isolate spectral decay lemma\n\nParent project .+ · subgoal sg-sub-1/);
   assert.match(childProblem, /Return 1 clean spectral decay interface fact/);
   assert.match(childProblem, /Direct L2 integration by parts loses one derivative/);
   assert.match(childProblem, new RegExp(seedFid));
@@ -276,7 +276,8 @@ test('Phase 3 end-to-end: delegate, seed mounting, depth=1 guardrail, budget ext
   const msgRes = good(await tools.get('math_subgoal').execute({
     action: 'subproject_message', subgoalId: 'sg-sub-1', message: 'Focus on the high-frequency tail.', context: parentMainCtx,
   }));
-  assert.equal(msgRes.delivered, true);
+  assert.equal(msgRes.accepted, true);
+  assert.equal(msgRes.delivered, undefined);
   assert.ok(f.calls.sends.some(s => s.sessionId === childState.main.sessionId && s.text.includes('Focus on the high-frequency tail')));
 
   const extRes = good(await tools.get('math_subgoal').execute({

@@ -1,5 +1,6 @@
 import { factSections } from './fact-sections.mjs';
-// Phase 3B/3C subproject constants, handoff builders, and error mapping.
+import templates from './messages.generated.mjs';
+import { substitute } from './messages.mjs';
 
 export const MAX_SUBPROJECT_DEPTH = 1;
 export const MAX_ACTIVE_SUBPROJECTS = 3;
@@ -42,39 +43,23 @@ export function extractSeedPreview(markdown) {
 }
 
 export function buildSubprojectProblem({ parentProjectId, subgoal, brief = '', seeds = [], priorMemory = [] }) {
-  const lines = [
-    `# [Sub] ${subgoal.title}`,
-    '',
-    `- Parent project: \`${parentProjectId}\``,
-    `- Parent subgoal: \`${subgoal.subgoalId}\``,
-    '',
-    '## Target Proposition / Objective',
-    subgoal.description?.trim() ? subgoal.description.trim() : subgoal.title,
-  ];
-  if (typeof brief === 'string' && brief.trim()) {
-    lines.push('', '## Scope & Interface Brief (from Parent Main)', brief.trim());
+  const [title, parent, objective, scope, seedList, notes] = templates.S2[0].split('\n\n');
+  const render = (block, data) => substitute(block, data, 'S2');
+  function section(block, entries) {
+    if (!entries.length) return null;
+    const [heading, row] = block.split('\n');
+    return [heading, ...entries.map(entry => render(row, entry))].join('\n');
   }
-  lines.push('', '## Mounted Parent Seed Facts (Read-Only)');
-  if (seeds.length) {
-    for (const seed of seeds) {
-      const preview = extractSeedPreview(seed.markdown);
-      lines.push(`- \`${seed.factId}\` preview (fact_get for the full record): ${preview || '(statement unavailable)'}`);
-    }
-  } else {
-    lines.push('- (None)');
-  }
-  lines.push('', '## Prior Attempts & Pitfalls (Handed Off from Parent Subgoal)');
-  if (priorMemory.length) {
-    for (const entry of priorMemory) {
-      const kind = entry.kind || 'note';
-      const claim = truncateUtf8(entry.claim_preview || entry.claimPreview || entry.claim || '', 260);
-      if (claim) lines.push(`- [${kind}] ${claim}`);
-    }
-  } else {
-    lines.push('- (No prior trial notes recorded on parent subgoal)');
-  }
-  lines.push('');
-  return lines.join('\n');
+  return [
+    render(title, { subgoalTitle: subgoal.title }),
+    render(parent, { parentProjectId, subgoalId: subgoal.subgoalId }),
+    subgoal.description?.trim() && render(objective, { subgoalObjective: subgoal.description }),
+    brief.trim() && render(scope, { brief }),
+    section(seedList, seeds.map(seed => ({ factId: seed.factId,
+      seedPreview: extractSeedPreview(seed.markdown) || '(statement unavailable)' }))),
+    section(notes, priorMemory.map(entry => ({ kind: entry.kind,
+      notePreview: truncateUtf8(entry.claim_preview || entry.claimPreview || entry.claim, 260) })).filter(n => n.notePreview)),
+  ].filter(Boolean).join('\n\n') + '\n';
 }
 
 export function buildSubprojectKickoff({

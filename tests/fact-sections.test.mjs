@@ -22,7 +22,7 @@ test('B15 narrative retains the whole statement and subproject seed labels the p
   const narrative = '  Custom\n\n## Hypotheses\n  TeX $x$.';
   assert.ok(formatResearchNarrative({ ...options, narrative }).includes(narrative));
   const problem = buildSubprojectProblem({ parentProjectId: 'project', subgoal: { subgoalId: 'sg-one', title: 'Test' }, seeds: [{ factId, markdown }] });
-  assert.match(problem, /0123456789abcdef.*preview.*fact_get.*free boundary/);
+  assert.match(problem, /0123456789abcdef — statement preview — .*free boundary/);
   assert.ok(!problem.includes(proof));
 });
 

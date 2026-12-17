@@ -174,8 +174,14 @@ async function fixture(t, behavior = {}) {
       async create(input) {
         const caller = scope.getStore();
         if (caller?.kind === 'model-tool') {
-          assert.equal(caller.context, origin); assert.equal(input.agentId, 'saved-main');
-          assert.deepEqual([caller.name, caller.action, caller.newMain], ['math_goal', 'resume', true]);
+          assert.equal(input.agentId, 'saved-main');
+          if (caller.name === 'math_team_subgoal') {
+            assert.equal(caller.action, 'delegate');
+            assert.equal([...hosts.values()].find(s => s.context === caller.context).agentId, 'saved-main');
+          } else {
+            assert.equal(caller.context, origin);
+            assert.deepEqual([caller.name, caller.action, caller.newMain], ['math_goal', 'resume', true]);
+          }
         } else assert.equal(caller?.kind, 'app');
         assert.equal(input.memoryEnabled, false);
         const isMain = input.agentId === 'saved-main'; assert.equal(input.namespace, isMain ? 'home' : 'app'); assert.deepEqual(input.model, model(input.agentId));
@@ -1663,4 +1669,17 @@ test('X02 D21 explicit child grants share the last point but never share visits 
   await staff(3, ['Iris', 'Sage']);
   assert.deepEqual((await childState()).researchers, []);
   assert.equal((await h.pool.roster(child.childProjectId)).remaining, 0);
+  const restored = createPrivatePool(h.sdk);
+  assert.deepEqual((await restored.roster(child.childProjectId)).researchers, []);
+  assert.equal((await restored.roster(h.pid)).remaining, 0);
+  const guidance = 'Check x = 0.\n  Keep {{message}} literally.  ';
+  const receipt = good(await plan({ action: 'subproject_message', subgoalId, message: guidance }));
+  assert.equal(receipt.accepted, true);
+  assert.doesNotMatch(JSON.stringify(receipt), /sessionId|delivered/);
+  assert.ok(h.calls.send.some(row => row.sessionId === main.sessionId && row.text.endsWith(guidance)));
+  good(await plan({ action: 'create', subgoalId: 'sg-alone', title: 'A separate lemma' }));
+  const solo = good(await plan({ ...delegate, subgoalId: 'sg-alone', brief: description, researchers: [] }));
+  const alone = await restored.roster(solo.childProjectId);
+  assert.deepEqual(alone.researchers, []);
+  assert.equal(alone.remaining, 0);
 });

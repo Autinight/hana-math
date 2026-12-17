@@ -113,8 +113,8 @@ test('X02 selection never expands from a parent change, omissions, suspended anc
   const f = await fixture(t);
   await f.add('Iris'); await f.add('Rowan');
   for (const n of [0, -1, null, false, '1', 0.5]) await assert.rejects(f.grant('a', [], n), { code: 'POOL_INVALID_CAPACITY' });
-  const parent = await f.grant('a', ['Iris']);
-  const child = { ...operator, actor: 'delegate', parentProjectId: 'a', parentRevision: parent.revision };
+  await f.grant('a', ['Iris']);
+  const child = { ...operator, actor: 'delegate', parentProjectId: 'a' };
   await assert.rejects(f.grant('b', ['Rowan'], 4, 0, child), { code: 'POOL_NAME_UNAVAILABLE' });
   await assert.rejects(f.grant('b', ['Iris'], 3, 0, child), { code: 'POOL_CAPACITY_SHARED' });
   await f.grant('b', ['Iris'], 4, 0, child);
@@ -129,9 +129,10 @@ test('X02 selection never expands from a parent change, omissions, suspended anc
   assert.equal(inherited.locallySuspended, false);
   assert.equal(inherited.status, 'suspended');
   await f.grant('a', ['Rowan'], 5, 2);
+  await assert.rejects(f.grant('e', ['Iris'], 5, 0, child), { code: 'POOL_NAME_UNAVAILABLE' });
   await f.grant('a', ['Iris', 'Rowan'], 5, 3);
   for (const pid of ['b', 'c', 'd']) assert.deepEqual((await f.pool.roster(pid)).researchers, []);
-  await assert.rejects(f.grant('e', [], 5, 0, child), { code: 'POOL_ACCESS_DENIED' });
+  await assert.rejects(f.grant('b', [], 5, (await f.pool.roster('b')).revision, child), { code: 'POOL_ACCESS_DENIED' });
 });
 
 test('J06 fail closed on malformed, unknown or tampered configuration', async t => {

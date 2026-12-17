@@ -112,9 +112,9 @@ function neutralActionField(key, value, schema) {
   return key !== 'restartAuthorization' && key !== 'workerPolicy' && plain(value)
     && Object.keys(value).length === 0 && hasType('object');
 }
-function actionFields(toolName, input, allowed, required, hint = null) {
+function actionFields(toolName, input, allowed, required, hint = null, schema = actionSchemas[toolName]) {
   // Input is the private JSON copy made by invocation(), never the caller's object.
-  const properties = actionSchemas[toolName].properties;
+  const properties = schema.properties;
   const readOnly = !Array.isArray(allowed);
   const names = ['action', ...(readOnly ? allowed.fields : allowed)];
   const action = typeof input.action === 'string' ? input.action : '?';
@@ -206,7 +206,7 @@ const corePagedReads = new Set(['gm_search', 'gm_get', 'fact_search', 'fact_grap
   'fact_closure', 'fact_frontier', 'fact_pruned_search']);
 const graphViews = ['all', 'dependencies', 'dependents', 'notes'];
 const graphModes = ['structure', 'full'];
-function validate(name, input, projects = false) {
+function validate(name, input, projects = false, declaration) {
   if (corePagedReads.has(name)) {
     if (input.cursor === null) delete input.cursor;
     optional(input, 'cursor', value => check(typeof value === 'string' && /^p[0-9]{1,10}_[0-9]{1,10}_[0-9a-f]{64}$/.test(value),
@@ -660,8 +660,9 @@ function validate(name, input, projects = false) {
         && input.factIds.every(item => typeof item === 'string' && FID.test(item))
         && new Set(input.factIds).size === input.factIds.length, 'RESEARCH_TOOL_INVALID_INPUT', sgHint);
     } else if (input.action === 'delegate') {
-      actionFields(name, input, ['subgoalId', 'extraSeedFactIds', 'workers', 'maxRounds', 'maxAutomaticContinues', 'brief'], ['action', 'subgoalId']);
+      actionFields(name, input, ['subgoalId', 'extraSeedFactIds', declaration ? 'researchers' : 'workers', 'maxRounds', 'maxAutomaticContinues', 'brief'], ['action', 'subgoalId'], null, declaration);
       subgoalIdCheck(input.subgoalId);
+      if (declaration) check(Array.isArray(input.researchers), 'POOL_ROSTER_REQUIRED');
       if (input.extraSeedFactIds === null) delete input.extraSeedFactIds;
       optional(input, 'extraSeedFactIds', (v) => predecessors(v, sgHint));
       if (input.workers === null) delete input.workers;
@@ -1430,7 +1431,7 @@ function failed(value) {
     || (Object.hasOwn(value, 'error') && value.error !== null && value.error !== false && value.error !== '')
     || (Object.hasOwn(value, 'write_error') && value.write_error !== null && value.write_error !== false && value.write_error !== '')
     || ['failed', 'error', 'invalid', 'incomplete', 'missing', 'interrupted', 'timed-out', 'indeterminate'].some((state) => value.state === state || value.status === state)
-    || value.verdict === 'error' || (value.accepted === true && (typeof value.fact_id !== 'string' || !FID.test(value.fact_id) || value.pending === true));
+    || value.verdict === 'error';
 }
 function reply(value, isError = false) { return { content: [{ type: 'text', text: JSON.stringify(value) }], details: value, isError }; }
 const reportReads = new Map([
@@ -1607,7 +1608,7 @@ export async function registerMathResearch(sdk, researchService, projects, { pap
           return reply(await projects.staffing(action, args, context));
         }
         check(typeof projects.checkMainMode === 'function', 'PROJECT_MAIN_DENIED');
-        await projects.checkMainMode(context, true, input.projectId);
+        await projects.checkMainMode(context, true, input.projectId, name);
         if (name === 'math_team_main' && input.action === 'status') {
           fields(input, ['action', 'projectId', 'cursor'], ['action']);
           const pid = input.projectId ?? projects.boundProjectId(context);
@@ -1637,13 +1638,7 @@ export async function registerMathResearch(sdk, researchService, projects, { pap
         }
       }
       try {
-        if (privateTool && name === 'math_subgoal' && input.action === 'delegate') {
-          const { researchers, ...other } = input;
-          validate(name, other, true);
-          check(Array.isArray(researchers), 'POOL_ROSTER_REQUIRED');
-          for (const key of Object.keys(input)) delete input[key];
-          Object.assign(input, other, { researchers });
-        } else validate(name, input, projects !== undefined);
+        validate(name, input, projects !== undefined, team[original]?.parameters);
         if (!privateTool && (name === 'math_project_main' || name === 'math_goal_main')
           && typeof projects?.checkMainMode === 'function') await projects.checkMainMode(context, false, input.projectId);
         safeValidatedArgs = input;
@@ -1793,6 +1788,8 @@ export async function registerMathResearch(sdk, researchService, projects, { pap
         if (reportRead) return reportRead;
       }
       if (failed(value)) return reply(value, true);
+      if (name === 'fact_submit' && value.accepted === true
+        && (typeof value.fact_id !== 'string' || !FID.test(value.fact_id) || value.pending === true)) return reply(value, true);
       if (indexRequest) value = await readPages([name, context.sessionPath], indexRequest, () => value);
       if (['math_research', 'math_project', 'math_project_main'].includes(name) && input.action === 'result') {
         const projectScoped = name === 'math_project' || name === 'math_project_main';

@@ -15,7 +15,7 @@ const teamActions = ['status', 'spawn', 'steer', 'stop', 'doctor', 'result',
 const goalActions = ['status', 'resume', 'acknowledge', 'pause', 'stop', 'complete'];
 export const teamBase = Object.freeze({
   math_team_main: 'math_project_main', math_team_goal: 'math_goal_main',
-  math_team_subgoal: 'math_subgoal', math_team_explore: 'math_explore',
+  math_team_subgoal: 'math_subgoal', math_child_subgoal: 'math_subgoal', math_team_explore: 'math_explore',
 });
 export function teamTools(main, goal, subgoal, explore) {
   function tool(description, properties, required = ['action']) {
@@ -39,6 +39,11 @@ export function teamTools(main, goal, subgoal, explore) {
       goalId: { type: 'string', maxLength: 64 }, generation: positive,
     }),
     math_team_subgoal: tool(lines.teamSubgoal, { ...omit(subgoal, ['workers']), researchers: described(names, 'childSelection') }),
+    math_child_subgoal: tool(lines.childSubgoal, {
+      ...omit(subgoal, ['extraSeedFactIds', 'workers', 'maxRounds', 'maxAutomaticContinues', 'brief', 'message',
+        'addAutomaticContinues', 'mode', 'outcome', 'force']),
+      action: described({ type: 'string', enum: subgoal.properties.action.enum.filter(a => a !== 'delegate' && !a.startsWith('subproject_')) }, 'childAction'),
+    }),
     math_team_explore: tool(lines.teamExplore, omit(explore, ['model', 'thinkingLevel'])),
     math_staffing: tool(lines.roster, {
       action: { type: 'string', enum: ['read', 'authorize'], description: lines.rosterRead },
@@ -62,8 +67,8 @@ export function teamInput(input, def) {
 
 export function teamError(code, action) {
   const key = ({
-    POOL_ACCESS_DENIED: 'unauthorizedStaffing', POOL_ROSTER_REQUIRED: 'noRoster', POOL_INVALID_CAPACITY: 'noCapacity',
-    POOL_NAME_UNAVAILABLE: 'unmatched', POOL_CONFLICT: 'conflict', POOL_INVALID_STOP: 'invalidStop',
+    POOL_ACCESS_DENIED: 'unauthorizedStaffing', POOL_ROSTER_REQUIRED: action === 'delegate' ? 'childRequired' : 'noRoster', POOL_INVALID_CAPACITY: 'noCapacity',
+    POOL_NAME_UNAVAILABLE: action === 'delegate' ? 'childDenied' : 'unmatched', POOL_CONFLICT: 'conflict', POOL_INVALID_STOP: 'invalidStop',
     POOL_DECISION_REQUIRED: 'decisionRequired', POOL_DECISION_CONFLICT: 'decisionConflict',
     POOL_DECISION_STALE: action === 'stop' ? 'staleStop' : 'decisionRequired',
     POOL_LEGACY_DENIED: 'unconfirmedStaffing',
