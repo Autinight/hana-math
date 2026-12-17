@@ -977,7 +977,13 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
     check(p !== undefined, 'PROJECT_NOT_FOUND');
     live(p); ready(p); assertNotSuperseded(p);
     if (name === REFERENCE_READ_TOOL) {
-      return referenceReader.read(p.meta.projectId, args);
+      return referenceReader.read(p.meta.projectId, args, {
+        subject: ['explorer', ctx.sessionPath],
+        recheck: () => {
+          live(p); ready(p); assertNotSuperseded(p);
+          check(explorerService.resolveSession(ctx.sessionPath)?.projectId === p.meta.projectId, 'EXPLORER_SESSION_INACTIVE');
+        },
+      });
     }
     if (name === 'search_arxiv_theorems') {
       fields(args, ['query', 'num_results'], ['query']); text(args.query);
@@ -1029,7 +1035,10 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
     if (name !== 'search_arxiv_theorems' && name !== 'math_subgoal' && name !== 'math_subgoal_read' && name !== REFERENCE_READ_TOOL && name !== EXPLORE_TOOL) args = normalizeProjectCoreArguments(name, lookup?.args ?? args);
     const p = await boundMain(ctx); ready(p);
     if (name === REFERENCE_READ_TOOL) {
-      return referenceReader.read(p.meta.projectId, args);
+      return referenceReader.read(p.meta.projectId, args, {
+        subject: ['main', p.meta.main.sessionId],
+        recheck: async () => { check(await boundMain(ctx) === p, 'PROJECT_TOOL_DENIED'); ready(p); },
+      });
     }
     if (name === EXPLORE_TOOL) {
       assertNotSuperseded(p);

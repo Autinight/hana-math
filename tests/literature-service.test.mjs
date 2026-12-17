@@ -7,13 +7,13 @@ function fixture(fetch = async () => new Response('[]')) {
   const service = createLiteratureService({ network: { fetch: (...args) => { calls.push(args); return fetch(...args); } } });
   return { service, calls };
 }
-test('single fixed POST endpoint, original Danus protocol and exact theorem fidelity', async () => {
+test('single fixed POST endpoint, Hana Math request and exact theorem fidelity', async () => {
   const item = { title: 'Original', theorem: '  ∀ x,\n\\alpha(x) = x.  ', arxiv_id: '1234.5678', theorem_id: 'Lemma 2' };
   const f = fixture(async () => new Response(JSON.stringify([item])));
   assert.deepEqual(await f.service.search('  query  ', 3), { query: 'query', count: 1, results: [item], endpoint: 'https://leansearch.net/thm/search' });
   const [url, init] = f.calls[0]; assert.equal(url, 'https://leansearch.net/thm/search'); assert.equal(init.method, 'POST'); assert.equal(init.redirect, 'error');
   assert.equal(init.timeoutMs, 20000); assert.equal(init.maxResponseBytes, 1 << 20);
-  assert.equal(init.headers.Accept, 'application/json'); assert.equal(init.headers['User-Agent'], 'danus/1.0 (+https://frenzymath.com)');
+  assert.equal(init.headers.Accept, 'application/json'); assert.equal(init.headers['User-Agent'], 'hana-math/1.0');
   assert.deepEqual(JSON.parse(init.body), { query: 'query', task: 'Given a math statement, retrieve useful references, such as theorems, lemmas, and definitions, that are useful for solving the given problem.', num_results: 3 });
 });
 test('strict input bounds do not reach network', async () => {

@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { MODEL_TOOL_TEXT_BYTES } from './fact-page.mjs';
+import { readCursorSchema } from './read-pages.mjs';
 
 export const WORKER_CONTEXT_TOOL = 'math_worker_context';
 export const WORKER_CONTEXT_CORE = 'worker_context';
@@ -20,7 +20,11 @@ const fault = code => Object.assign(new Error(code), { code });
 const sha = bytes => createHash('sha256').update(bytes).digest('hex');
 
 // Used only after each boundary has verified the argument is plain JSON.
-export function validWorkerContextInput(value) {
+export function validWorkerContextInput(raw) {
+  if (!object(raw)) return false;
+  const { cursor, ...value } = raw;
+  if (cursor != null && (typeof cursor !== 'string' || cursor.length > readCursorSchema.maxLength
+    || !new RegExp(readCursorSchema.pattern).test(cursor))) return false;
   if (!object(value) || !WORKER_CONTEXT_SECTIONS.includes(value.section)) return false;
   if (value.section !== 'glossary') {
     if (exact(value, ['section'])) return true;
@@ -107,6 +111,5 @@ export function checkedWorkerContextResult(input, value) {
       && [value.project, value.global].every(item => item === null || cleanText(item, SMALL, true));
   }
   if (!valid) throw fault('WORKER_CONTEXT_RESULT_INVALID');
-  if (Buffer.byteLength(JSON.stringify(value)) > MODEL_TOOL_TEXT_BYTES) throw fault('WORKER_CONTEXT_TEXT_LIMIT');
   return value;
 }

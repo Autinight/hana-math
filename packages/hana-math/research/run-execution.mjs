@@ -1,3 +1,4 @@
+import { readPages } from '../read-pages.mjs';
 import { randomUUID, randomBytes, createHash } from 'node:crypto';
 import { recordHandoff, boundedSummary } from './handoff.mjs';
 import { message } from '../messages.mjs';
@@ -915,22 +916,24 @@ export function createResearchRunExecution({
           live();
         };
         await authorizeRead();
+        const { cursor, ...selection } = args;
         let retire, value;
         if (args.section === 'assignment') {
           value = r.meta.refinementScope
             ? { section: 'assignment', task: r.refinementTask }
             : await step(r, () => readWorkerAssignment(store, binding, live));
         } else {
-          value = await coreCall(r, binding, WORKER_CONTEXT_CORE, args, undefined, { guard: live, offerRetirement: (release) => { retire = release; } });
+          value = await coreCall(r, binding, WORKER_CONTEXT_CORE, selection, undefined, { guard: live, offerRetirement: (release) => { retire = release; } });
         }
-        checkedWorkerContextResult(args, value);
-        await authorizeRead();
+        checkedWorkerContextResult(selection, value);
+        const page = await readPages([name, binding.projectId, binding.workerId, binding.runId, binding.subgoalId,
+          r.meta.assignmentVersion, r.meta.refinementScope?.branchId], args, () => value, authorizeRead);
         if (retire) {
           await retire(live);
           await authorizeRead();
         }
         live();
-        return value;
+        return page;
       }
       if (name === 'math_assign') {
         check(binding.role === 'main' && r.meta.phase === 'planning', 'PHASE_DENIED'); fields(args, ['task']); text(args.task);
@@ -949,7 +952,10 @@ export function createResearchRunExecution({
       if (name === 'search_arxiv_theorems') { fields(args, ['query', 'num_results'], ['query']); text(args.query, 16384); return literature.search(args.query, args.num_results ?? 10, { signal: signal(r) }); }
       if (name === REFERENCE_READ_TOOL) {
         check(binding.role === 'worker' || binding.role === 'main', 'ROLE_DENIED');
-        return referenceReader.read(binding.projectId, args);
+        return referenceReader.read(binding.projectId, args, {
+          subject: [binding.role, binding.workerId, binding.sessionId, binding.runId],
+          recheck: async () => assertInvocation(r, await bindings.authorize(name, hostContext), entry),
+        });
       }
       if (name === 'fact_get') {
         check(binding.role === 'worker' || binding.role === 'main', 'ROLE_DENIED');

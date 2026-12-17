@@ -863,7 +863,7 @@ test('proof export works with Node filesystem grants limited to the module files
     console.log(JSON.stringify(await control.execute({...${JSON.stringify(request)},context:${JSON.stringify(context)}})));
     await registration.dispose();`;
   const { stdout } = await promisify(execFile)(process.execPath, ['--permission', `--allow-fs-read=${fileURLToPath(moduleUrl)}`, `--allow-fs-read=${fileURLToPath(storeUrl)}`, `--allow-fs-read=${fileURLToPath(runtimeUrl)}`, `--allow-fs-read=${fileURLToPath(pythonLaunchUrl)}`, `--allow-fs-read=${fileURLToPath(ownerUrl)}`, `--allow-fs-read=${fileURLToPath(exchangeUrl)}`, `--allow-fs-read=${fileURLToPath(deliveryProofUrl)}`, `--allow-fs-read=${fileURLToPath(policyUrl)}`, `--allow-fs-read=${fileURLToPath(workersUrl)}`, `--allow-fs-read=${fileURLToPath(pageUrl)}`, `--allow-fs-read=${fileURLToPath(selectionUrl)}`, `--allow-fs-read=${fileURLToPath(operatorUrl)}`, `--allow-fs-read=${fileURLToPath(errorCatalogUrl)}`, `--allow-fs-read=${fileURLToPath(actionRegistryUrl)}`,
-    ...['worker-context.mjs', 'project-references.mjs', 'explorer-service.mjs', 'session-naming.mjs', 'tool-normalizer.mjs', 'verification-report.mjs', 'native-literature.mjs', 'project-core-access.mjs', 'project-graph.mjs', 'paper-studio/project-read-query.mjs',
+    ...['read-pages.mjs', 'worker-context.mjs', 'project-references.mjs', 'explorer-service.mjs', 'session-naming.mjs', 'tool-normalizer.mjs', 'verification-report.mjs', 'native-literature.mjs', 'project-core-access.mjs', 'project-graph.mjs', 'paper-studio/project-read-query.mjs',
       'data-compat.mjs', 'refiner-session.mjs', 'research-session-info.mjs', 'prepared-tool-selection.mjs'].map(name => `--allow-fs-read=${fileURLToPath(new URL(name, moduleUrl))}`),
     `--allow-fs-read=${f.dataDir}`, `--allow-fs-write=${f.dataDir}`, '--input-type=module', '-e', source], { timeout: 20000 });
   const reply = JSON.parse(stdout); assert.equal(reply.isError, false); assert.equal(reply.details.fileId, 'permission-fixture');
@@ -1623,4 +1623,29 @@ test('MAIN_CONTROL_WORK_DENIED and MAIN_CONTROL_INACTIVE return actionable resum
   assert.equal(inactive.isError, true);
   assert.equal(inactive.details.error.code, 'MAIN_CONTROL_INACTIVE');
   assert.match(inactive.details.error.message, /math_goal_main\(\{action:"resume"/);
+});
+
+test('G16 search_arxiv_theorems delivers every index ID and exact theorem with a stable query', async t => {
+  const f = await fixture(t), name = 'search_arxiv_theorems';
+  const results = Array.from({ length: 10 }, (_, i) => ({
+    theorem_id: 'Lemma ' + i, arxiv_id: '2301.' + i, title: 'Source ' + i,
+    theorem: 'Σ\\alpha\n' + 'a'.repeat(3250) + '\n## Assumptions\ncondition ' + i,
+  }));
+  const response = { query: 'boundary', count: 10, results };
+  f.controls.replies[name] = response;
+  const first = await f.execute(name, { query: 'boundary' });
+  assert.equal(first.isError, false);
+  let page = first, all = [];
+  do {
+    assert.ok(Buffer.byteLength(page.content[0].text) <= 32768);
+    assert.equal(page.details.complete, false);
+    all.push(...page.details.results);
+    if (!page.details.hasMore) break;
+    page = await f.execute(name, { query: 'boundary', num_results: 10, cursor: page.details.nextCursor });
+  } while (true);
+  assert.deepEqual(all, results);
+  const cursor = first.details.nextCursor;
+  assert.equal((await f.execute(name, { query: 'changed', cursor })).details.error.code, 'READ_POSITION_INVALID');
+  response.results[0].theorem += ' altered';
+  assert.equal((await f.execute(name, { query: 'boundary', cursor })).details.error.code, 'READ_POSITION_INVALID');
 });

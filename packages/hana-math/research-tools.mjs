@@ -1,3 +1,4 @@
+import { readPages, readCursorSchema } from './read-pages.mjs';
 import * as fs from 'node:fs/promises';
 import { constants } from 'node:fs';
 import { createHash } from 'node:crypto';
@@ -525,7 +526,8 @@ function validate(name, input, projects = false) {
         'Invalid gm_add input: verifiable kinds (conclusion, example, counterexample, proof_attempt, or verifiable:true) require non-empty string evidence; pass verifiable:false only for non-verifiable judgments.');
     }
   } else if (name === WORKER_CONTEXT_TOOL) {
-    if (input.section === 'assignment' || input.section === 'guidance') delete input.symbol;
+    if (input.cursor === null) delete input.cursor;
+    if (input.section !== 'glossary' && (input.symbol == null || input.symbol === '')) delete input.symbol;
     check(validWorkerContextInput(input), 'RESEARCH_TOOL_INVALID_INPUT',
       'Invalid math_worker_context input: use {section:"assignment"}, {section:"guidance"}, or {section:"glossary", symbol:"..."}.');
   } else if (name === 'gm_search' || name === 'fact_search') {
@@ -770,8 +772,11 @@ function validate(name, input, projects = false) {
     optional(input, 'query', (v) => string(v, SMALL, false));
     optional(input, 'limit', (v) => integer(v, 1, 50));
   } else if (name === 'search_arxiv_theorems') {
-    const arxivHint = 'Invalid search_arxiv_theorems input: allowed fields are query (required non-empty string <=16384 bytes) and optional num_results (integer 1..100 or null).';
-    fields(input, ['query', 'num_results'], ['query'], arxivHint); string(input.query, 16384, true, arxivHint);
+    const arxivHint = 'Invalid search_arxiv_theorems input: allowed fields are query (required non-empty string <=16384 bytes) and optional num_results (integer 1..100 or null) and cursor.';
+    if (input.cursor === null) delete input.cursor;
+    optional(input, 'cursor', v => check(typeof v === 'string' && v.length <= readCursorSchema.maxLength
+      && new RegExp(readCursorSchema.pattern).test(v), 'RESEARCH_TOOL_INVALID_INPUT', arxivHint));
+    fields(input, ['query', 'num_results', 'cursor'], ['query'], arxivHint); string(input.query, 16384, true, arxivHint);
     if (input.num_results === null) delete input.num_results;
     optional(input, 'num_results', (v) => integer(v, 1, 100, arxivHint));
   } else if (name === 'math_assign') {
@@ -882,7 +887,7 @@ const graphMode = { type: ['string', 'null'], enum: [...graphModes, null] };
 const schemas = {
   math_research: obj({ ...runProperties, action: { type: 'string', enum: ['run', 'status', 'result', 'stop', 'setup_status', 'set_tool_mode'] }, runId: idSchema, factId: fidSchema, ...pagingProperties, role: { type: 'string', enum: ['main', 'worker', 'verifier'] }, toolMode: { type: 'string', enum: ['minimal', 'light', 'standard', 'full'] } }, ['action']),
   gm_add: obj({ kind: { type: 'string', enum: KINDS }, claim: str(TEXT, true), evidence: { ...nil(str()), description: 'Proof or construction text (string or null). Required non-empty for conclusion, example, counterexample, proof_attempt, or verifiable:true.' }, verifiable: { type: ['boolean', 'null'] }, glossary: glossarySchema, links: nil(dictionary) }, ['kind', 'claim']),
-  [WORKER_CONTEXT_TOOL]: obj({ section: { type: 'string', enum: WORKER_CONTEXT_SECTIONS }, symbol: contextSymbol }, ['section']),
+  [WORKER_CONTEXT_TOOL]: obj({ cursor: readCursorSchema, section: { type: 'string', enum: WORKER_CONTEXT_SECTIONS }, symbol: contextSymbol }, ['section']),
   gm_search: obj({ cursor: coreCursor, query: str(SMALL), kinds: nil(list({ type: 'string', enum: KINDS })), limit_per_kind: nil(int(1, ITEMS)), include_verified: { type: ['boolean', 'null'], description: 'Include entries already promoted and marked verified (default false).' }, include_folded: { type: ['boolean', 'null'], description: 'Include entries attached to solved or abandoned subgoals (default false).' } }, ['query']),
   gm_recent: obj({ limit: nil(int(1, 50)), kinds: nil(list({ type: 'string', enum: KINDS })), author: nil(str(128, true)), subgoal: nil(str(128, true)), before_id: nil({ ...fidSchema, minLength: 16, maxLength: 16 }), include_verified: { type: ['boolean', 'null'], description: 'Include entries already marked verified (default false).' }, include_folded: { type: ['boolean', 'null'], description: 'Include entries attached to solved or abandoned subgoals (default false).' } }, []),
   gm_get: obj({ cursor: coreCursor, id: { ...fidSchema, minLength: 16, maxLength: 16 } }, ['id']),
@@ -895,6 +900,7 @@ const schemas = {
   }, ['action']),
   math_subgoal: obj({ action: { type: 'string', enum: SUBGOAL_ACTIONS }, subgoalId: nil(sgIdSchema), title: nil(str(256, true)), description: nil(str(16384)), dependsOnFactIds: nil(factIdListSchema), dependsOnSubgoalIds: nil(subgoalIdListSchema), factIds: nil({ type: 'array', minItems: 1, maxItems: 64, items: fidSchema }), reason: nil(str(2048, true)), status: nil(subgoalStatusSchema), extraSeedFactIds: nil(factIdListSchema), workers: nil(int(1, 4)), maxRounds: nil(int(1, 32)), maxAutomaticContinues: nil(int(1, 64)), brief: nil(str(16384)), message: nil(str(16384, true)), addAutomaticContinues: nil(int(1, 24)), mode: nil({ type: 'string', enum: ['encapsulated', 'closure'] }), outcome: nil({ type: 'string', enum: ['reclaim', 'abandon'] }), force: { type: ['boolean', 'null'] } }, ['action']),
   [REFERENCE_READ_TOOL]: obj({
+    cursor: readCursorSchema,
     action: { type: 'string', enum: REFERENCE_READ_ACTIONS, description: 'Read-only action.' },
     projectId: nil({ ...str(128, true), description: 'Mounted project-... ID or mounted label (omit if only 1 mounted).' }),
     query: nil(str(SMALL, true)),
@@ -939,7 +945,7 @@ const schemas = {
   fact_prune_preview: obj({ fact_ids: { type: 'array', minItems: 1, maxItems: 64, items: fidSchema } }, ['fact_ids']),
   fact_frontier: obj({ cursor: coreCursor, limit: nil(int(1, 128)) }, []),
   fact_pruned_search: obj({ cursor: coreCursor, fact_id: nil(fidSchema), query: nil(str(SMALL)), limit: nil(int(1, 50)) }, []),
-  search_arxiv_theorems: obj({ query: str(16384, true), num_results: nil(int(1, 100)) }, ['query']),
+  search_arxiv_theorems: obj({ cursor: readCursorSchema, query: str(16384, true), num_results: nil(int(1, 100)) }, ['query']),
   math_assign: obj({ task: str(128 * 1024, true) }),
   math_local_memory: obj({ action: { type: 'string', enum: ['read', 'append', 'search'], description: 'Use only the fields for the selected action.' },
     text: { type: ['string', 'null'], maxLength: TEXT }, query: { type: ['string', 'null'], maxLength: SMALL },
@@ -1275,6 +1281,7 @@ const factGetMessages = Object.freeze({
   FACT_GET_TEXT_LIMIT: 'The fact exceeds 32 KiB. No proof was delivered. Retry fact_get with the same fact_id and cursor:"start", then follow nextCursor until null and concatenate markdownFragment in order.',
   FACT_GET_CURSOR_INVALID: 'Invalid cursor or changed fact. Discard all fragments and restart fact_get with cursor:"start". Never mix versions.',
   GM_NOT_FOUND: 'No global-memory entry with that ID was found in this project.',
+  READ_POSITION_INVALID: 'The version or reading position changed. Discard earlier parts and restart the read.',
   GM_GET_TEXT_LIMIT: 'The complete global-memory entry exceeds the 32 KiB model tool text limit. No part of the entry was delivered.',
   SUBGOAL_NOT_FOUND: 'No subgoal with that subgoalId was found in this project.',
   SUBGOAL_NOT_ACTIVE: 'Workers can only be bound to an active subgoal (or null to unbind).',
@@ -1611,6 +1618,10 @@ export async function registerMathResearch(sdk, researchService, projects, { pap
         throw cause;
       }
       let value, deliverySource;
+      // Every role follows its normal authenticated search route on every page.
+      // The index may change between requests, so compare its complete response.
+      const indexRequest = name === 'search_arxiv_theorems' ? { ...input, num_results: input.num_results ?? 10 } : null;
+      if (indexRequest) delete input.cursor;
       const deliveryLive = () => !disposed;
       if (name === 'math_research') {
         const { action, ...args } = input;
@@ -1740,6 +1751,7 @@ export async function registerMathResearch(sdk, researchService, projects, { pap
         if (reportRead) return reportRead;
       }
       if (failed(value)) return reply(value, true);
+      if (indexRequest) value = await readPages([name, context.sessionPath], indexRequest, () => value);
       if (['math_research', 'math_project', 'math_project_main'].includes(name) && input.action === 'result') {
         const projectScoped = name === 'math_project' || name === 'math_project_main';
         factResult(value, input, projectScoped);
@@ -1765,7 +1777,7 @@ export async function registerMathResearch(sdk, researchService, projects, { pap
       }
       // Do not turn queued/pending, a wrong verdict or finished into accepted:true.
       const response = reply(value);
-      if (corePagedReads.has(name) || name === 'math_local_memory' || name === 'fact_get' || name === WORKER_CONTEXT_TOOL
+      if (corePagedReads.has(name) || name === REFERENCE_READ_TOOL || indexRequest || name === 'math_local_memory' || name === 'fact_get' || name === WORKER_CONTEXT_TOOL
         || name === 'fact_diff' || name === 'fact_prune_preview'
         || name === 'math_subgoal_read'
         || (name === 'math_subgoal' && (input.action === 'get' || input.action === 'list'))) {

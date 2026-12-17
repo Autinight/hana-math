@@ -1,3 +1,4 @@
+import { readPages, readCursorSchema } from './read-pages.mjs';
 // Read-only cross-project reference mounting & query service for Hana Math research projects.
 // Allows creating or mid-project attaching existing Hana Math projects as strictly read-only
 // references visible to Main and Workers (strictly isolated from Verifier).
@@ -191,7 +192,7 @@ export function validateReferenceReadInput(input, { errorCode = 'RESEARCH_TOOL_I
   );
   const action = input.action;
   const usage = actionUsageHint(action);
-  const allowed = REFERENCE_READ_ALLOWED_BY_ACTION[action];
+  const allowed = [...REFERENCE_READ_ALLOWED_BY_ACTION[action], 'cursor'];
 
   // Normalize null/undefined optionals and snake_case aliases so models accustomed to
   // fact_get(fact_id) / gm_search(limit_per_kind, include_verified) do not trip blindly.
@@ -221,6 +222,10 @@ export function validateReferenceReadInput(input, { errorCode = 'RESEARCH_TOOL_I
       errorCode,
       `Invalid math_reference_read(${action}) input: unsupported field(s) [${unknownKeys.join(', ')}]. Allowed fields: ${allowed.join(', ')}. ${usage}`,
     );
+  }
+  if (normalized.cursor != null) {
+    check(typeof normalized.cursor === 'string' && normalized.cursor.length <= readCursorSchema.maxLength
+      && new RegExp(readCursorSchema.pattern).test(normalized.cursor), errorCode, 'Use the cursor from this mount or omit it to restart.');
   }
   if (action === 'list') {
     return normalized;
@@ -346,12 +351,6 @@ export function formatReferenceProjectsPrompt(references = [], { role = 'main' }
   ].join('\n');
 }
 
-function truncateText(text, maxChars = 48000) {
-  if (typeof text !== 'string') return text;
-  if (text.length <= maxChars) return text;
-  return `${text.slice(0, maxChars)}\n... [truncated at ${maxChars} chars]`;
-}
-
 /**
  * Strictly read-only reference project reader shared by Main (project-service) and Workers (research-service).
  * Enforces the current project's live mounted `referenceProjects` whitelist on every call.
@@ -370,19 +369,27 @@ export function createProjectReferenceReader({
   async function getMounted(currentProjectId) {
     if (typeof resolveMounted === 'function') {
       const list = await resolveMounted(currentProjectId);
-      return Array.isArray(list) ? list : [];
+      check(Array.isArray(list), 'PROJECT_REFERENCE_UNAVAILABLE', 'Could not confirm mounted projects.');
+      return list;
     }
     try {
       const meta = await ctxStore.readJson(`research/projects/${currentProjectId}/project.json`);
       return Array.isArray(meta?.referenceProjects) ? meta.referenceProjects : [];
     } catch {
-      return [];
+      throw fail('PROJECT_REFERENCE_UNAVAILABLE', 'Could not confirm mounted projects.');
     }
   }
 
-  async function read(currentProjectId, rawArgs) {
+  async function read(currentProjectId, rawArgs, { subject, recheck = () => {} } = {}) {
     const args = validateReferenceReadInput(rawArgs);
-    const mounted = await getMounted(currentProjectId);
+    const mounted = structuredClone(await getMounted(currentProjectId));
+    const verifyMount = async selected => {
+      const current = await getMounted(currentProjectId);
+      const expected = selected ? mounted.filter(m => m.projectId === selected) : mounted;
+      const actual = selected ? current.filter(m => m.projectId === selected) : current;
+      check(JSON.stringify(expected) === JSON.stringify(actual), 'PROJECT_REFERENCE_NOT_MOUNTED', 'The reference selection changed.');
+      await recheck();
+    };
 
     if (args.action === 'list') {
       const enriched = await Promise.all(mounted.map(async ref => {
@@ -410,14 +417,14 @@ export function createProjectReferenceReader({
           };
         }
       }));
-      return {
+      return readPages(['reference', currentProjectId, subject, mounted], args, () => ({
         ok: true,
         count: enriched.length,
         referenceProjects: enriched,
         readOnlyReference: true,
         authority: REFERENCE_MEMORY_AUTHORITY,
         warning: REFERENCE_READONLY_WARNING,
-      };
+      }), () => verifyMount());
     }
 
     check(mounted.length > 0, 'PROJECT_REFERENCE_NONE', 'No reference projects are mounted on this project.');
@@ -454,85 +461,103 @@ export function createProjectReferenceReader({
       warning: REFERENCE_READONLY_WARNING,
     });
 
-    if (args.action === 'docs') {
-      const [docs, glossaryRes, subgoalsRes] = await Promise.all([
-        scoped.projectDocs({ projectId: targetProjectId }),
-        scoped.glossary({ projectId: targetProjectId }),
-        scoped.subgoals({ projectId: targetProjectId }).catch(() => ({ subgoals: [] })),
-      ]);
-      return wrapResult({
-        problemMd: truncateText(docs.problem ?? null),
-        researchNarrativeMd: truncateText(docs.researchNarrative ?? null),
-        goalState: docs.goalState ?? null,
-        completion: docs.completion ?? null,
-        glossary: glossaryRes.glossary ?? {},
-        subgoals: subgoalsRes.subgoals ?? [],
-      }, REFERENCE_MEMORY_AUTHORITY);
+    const target = mounted.find(m => m.projectId === targetProjectId);
+    return readPages(['reference', currentProjectId, subject, target],
+      { ...args, projectId: targetProjectId }, load, () => verifyMount(targetProjectId));
+
+    async function load(cursor) {
+      if (args.action === 'docs') {
+        const [docs, glossary, goals] = await Promise.allSettled([
+          scoped.projectDocs({ projectId: targetProjectId }),
+          scoped.glossary({ projectId: targetProjectId }),
+          scoped.subgoals({ projectId: targetProjectId }),
+        ]);
+        const available = goals.status === 'fulfilled' && Array.isArray(goals.value?.subgoals);
+        const subgoals = available ? goals.value.subgoals : null;
+        const counts = available ? goals.value.counts ?? null : null;
+        const incomplete = available && (goals.value.truncated === true || counts?.total > subgoals.length);
+        const subgoalStatus = !available ? 'unavailable' : incomplete ? 'partial' : 'complete';
+        return wrapResult({
+          problemMd: docs.value?.problem ?? null,
+          researchNarrativeMd: docs.value?.researchNarrative ?? null,
+          goalState: docs.value?.goalState ?? null,
+          completion: docs.value?.completion ?? null,
+          glossary: glossary.value?.glossary ?? null,
+          documentsAvailable: docs.status === 'fulfilled', glossaryAvailable: glossary.status === 'fulfilled',
+          subgoals, subgoalStatus, subgoalCounts: counts, subgoalsReturned: subgoals?.length ?? null,
+          partial: subgoalStatus !== 'complete' || docs.status !== 'fulfilled' || glossary.status !== 'fulfilled',
+        }, REFERENCE_MEMORY_AUTHORITY);
+      }
+      if (args.action === 'fact_graph_map') {
+        const res = await scoped.factGraphMap({
+          cursor,
+          projectId: targetProjectId,
+          includeSolvedSubgoals: Boolean(args.includeSolvedSubgoals),
+        });
+        return wrapResult(res, REFERENCE_GRAPH_AUTHORITY);
+      }
+      if (args.action === 'fact_search') {
+        const res = await scoped.factSearch({
+          cursor,
+          projectId: targetProjectId,
+          query: args.query,
+          limit: args.limit,
+        });
+        return wrapResult(res, REFERENCE_GRAPH_AUTHORITY);
+      }
+      if (args.action === 'fact_get') {
+        const res = await scoped.factGet({
+          projectId: targetProjectId,
+          factId: args.factId,
+        });
+        return wrapResult(res, REFERENCE_GRAPH_AUTHORITY);
+      }
+      if (args.action === 'graph_neighbors') {
+        const res = await scoped.graphNeighbors({
+          cursor,
+          projectId: targetProjectId,
+          anchorId: args.anchorId,
+          depth: args.depth,
+          includeFolded: Boolean(args.includeFolded),
+          includeVerified: Boolean(args.includeVerified),
+        });
+        return wrapResult(res, REFERENCE_GRAPH_AUTHORITY);
+      }
+      if (args.action === 'gm_recent') {
+        const res = await scoped.gmRecent({
+          projectId: targetProjectId,
+          limit: args.limit,
+          kinds: args.kinds,
+          author: args.author,
+          subgoal: args.subgoal,
+          beforeId: args.beforeId,
+          includeVerified: Boolean(args.includeVerified),
+          includeFolded: Boolean(args.includeFolded),
+        });
+        return wrapResult(res, REFERENCE_MEMORY_AUTHORITY);
+      }
+      if (args.action === 'gm_search') {
+        const res = await scoped.gmSearch({
+          cursor,
+          projectId: targetProjectId,
+          query: args.query,
+          kinds: args.kinds,
+          limitPerKind: args.limitPerKind,
+          includeVerified: Boolean(args.includeVerified),
+          includeFolded: Boolean(args.includeFolded),
+        });
+        return wrapResult(res, REFERENCE_MEMORY_AUTHORITY);
+      }
+      if (args.action === 'gm_get') {
+        const res = await scoped.gmGet({
+          cursor,
+          projectId: targetProjectId,
+          id: args.id,
+        });
+        return wrapResult(res, REFERENCE_MEMORY_AUTHORITY);
+      }
+      throw fail('RESEARCH_TOOL_INVALID_INPUT', `Unsupported math_reference_read action: ${args.action}`);
     }
-    if (args.action === 'fact_graph_map') {
-      const res = await scoped.factGraphMap({
-        projectId: targetProjectId,
-        includeSolvedSubgoals: Boolean(args.includeSolvedSubgoals),
-      });
-      return wrapResult(res, REFERENCE_GRAPH_AUTHORITY);
-    }
-    if (args.action === 'fact_search') {
-      const res = await scoped.factSearch({
-        projectId: targetProjectId,
-        query: args.query,
-        limit: args.limit,
-      });
-      return wrapResult(res, REFERENCE_GRAPH_AUTHORITY);
-    }
-    if (args.action === 'fact_get') {
-      const res = await scoped.factGet({
-        projectId: targetProjectId,
-        factId: args.factId,
-      });
-      return wrapResult(res, REFERENCE_GRAPH_AUTHORITY);
-    }
-    if (args.action === 'graph_neighbors') {
-      const res = await scoped.graphNeighbors({
-        projectId: targetProjectId,
-        anchorId: args.anchorId,
-        depth: args.depth,
-        includeFolded: Boolean(args.includeFolded),
-        includeVerified: Boolean(args.includeVerified),
-      });
-      return wrapResult(res, REFERENCE_GRAPH_AUTHORITY);
-    }
-    if (args.action === 'gm_recent') {
-      const res = await scoped.gmRecent({
-        projectId: targetProjectId,
-        limit: args.limit,
-        kinds: args.kinds,
-        author: args.author,
-        subgoal: args.subgoal,
-        beforeId: args.beforeId,
-        includeVerified: Boolean(args.includeVerified),
-        includeFolded: Boolean(args.includeFolded),
-      });
-      return wrapResult(res, REFERENCE_MEMORY_AUTHORITY);
-    }
-    if (args.action === 'gm_search') {
-      const res = await scoped.gmSearch({
-        projectId: targetProjectId,
-        query: args.query,
-        kinds: args.kinds,
-        limitPerKind: args.limitPerKind,
-        includeVerified: Boolean(args.includeVerified),
-        includeFolded: Boolean(args.includeFolded),
-      });
-      return wrapResult(res, REFERENCE_MEMORY_AUTHORITY);
-    }
-    if (args.action === 'gm_get') {
-      const res = await scoped.gmGet({
-        projectId: targetProjectId,
-        id: args.id,
-      });
-      return wrapResult(res, REFERENCE_MEMORY_AUTHORITY);
-    }
-    throw fail('RESEARCH_TOOL_INVALID_INPUT', `Unsupported math_reference_read action: ${args.action}`);
   }
 
   async function dispose() {

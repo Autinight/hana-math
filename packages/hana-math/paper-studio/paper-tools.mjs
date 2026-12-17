@@ -4,6 +4,7 @@
 // Authority comes strictly from Host-injected ctx.sessionPath matched against backend
 // paper bindings; model arguments never select role, paperId (for internal tools), or paths outside sandbox.
 import path from 'node:path';
+import { readCursorSchema, readPages } from '../read-pages.mjs';
 import { isCitationSource } from './paper-citation-context.mjs';
 import { hashRequestPayload } from '../idempotency-store.mjs';
 import {
@@ -189,6 +190,7 @@ export const PAPER_ACTION_REGISTRIES = Object.freeze({
     name: 'paper_source_graph',
     description: 'Read-only access to mounted source Fact Graphs (paper-editor, paper-writer, paper-citation only). Actions: skeleton, map, get, batch_get, search, neighbors.',
     properties: {
+      cursor: readCursorSchema,
       projectId: { type: 'string' },
       factId: { type: 'string' },
       factIds: { type: 'array', items: { type: 'string' }, minItems: 1, maxItems: 64 },
@@ -202,18 +204,19 @@ export const PAPER_ACTION_REGISTRIES = Object.freeze({
       expandEncapsulated: { type: 'boolean' },
     },
     actions: {
-      skeleton: { optional: ['projectId'], sideEffects: false, example: { action: 'skeleton' } },
-      map: { optional: ['projectId', 'includeSolvedSubgoals'], sideEffects: false, example: { action: 'map', projectId: 'project-1' } },
-      get: { optional: ['projectId', 'factId', 'expandEncapsulated'], sideEffects: false, example: { action: 'get', projectId: 'project-1', factId: '0123456789abcdef' } },
-      batch_get: { optional: ['projectId', 'factIds', 'expandEncapsulated'], sideEffects: false, example: { action: 'batch_get', projectId: 'project-1', factIds: ['0123456789abcdef'] } },
-      search: { optional: ['projectId', 'query', 'limit'], sideEffects: false, example: { action: 'search', projectId: 'project-1', query: 'rigidity', limit: 10 } },
-      neighbors: { optional: ['projectId', 'anchorId', 'depth', 'includeFolded', 'includeVerified'], sideEffects: false, example: { action: 'neighbors', projectId: 'project-1', anchorId: '0123456789abcdef', depth: 1 } },
+      skeleton: { optional: ['cursor', 'projectId'], sideEffects: false, example: { action: 'skeleton' } },
+      map: { optional: ['cursor', 'projectId', 'includeSolvedSubgoals'], sideEffects: false, example: { action: 'map', projectId: 'project-1' } },
+      get: { optional: ['cursor', 'projectId', 'factId', 'expandEncapsulated'], sideEffects: false, example: { action: 'get', projectId: 'project-1', factId: '0123456789abcdef' } },
+      batch_get: { optional: ['cursor', 'projectId', 'factIds', 'expandEncapsulated'], sideEffects: false, example: { action: 'batch_get', projectId: 'project-1', factIds: ['0123456789abcdef'] } },
+      search: { optional: ['cursor', 'projectId', 'query', 'limit'], sideEffects: false, example: { action: 'search', projectId: 'project-1', query: 'rigidity', limit: 10 } },
+      neighbors: { optional: ['cursor', 'projectId', 'anchorId', 'depth', 'includeFolded', 'includeVerified'], sideEffects: false, example: { action: 'neighbors', projectId: 'project-1', anchorId: '0123456789abcdef', depth: 1 } },
     },
   }),
   paper_source_memory: defineActionTool({
     name: 'paper_source_memory',
     description: 'Read-only non-canonical source memory, glossary, subgoals, and docs (for motivation/notation only, never as proved theorems; denied to referee/reader).',
     properties: {
+      cursor: readCursorSchema,
       projectId: { type: 'string' },
       query: { type: 'string' },
       id: { type: 'string' },
@@ -229,18 +232,19 @@ export const PAPER_ACTION_REGISTRIES = Object.freeze({
       includeFolded: { type: 'boolean' },
     },
     actions: {
-      gm_recent: { optional: ['projectId', 'kinds', 'author', 'subgoal', 'beforeId', 'limit', 'includeVerified', 'includeFolded'], sideEffects: false, example: { action: 'gm_recent', projectId: 'project-1', limit: 10 } },
-      gm_search: { optional: ['projectId', 'query', 'kinds', 'limitPerKind', 'includeVerified', 'includeFolded'], sideEffects: false, example: { action: 'gm_search', projectId: 'project-1', query: 'curvature' } },
-      gm_get: { optional: ['projectId', 'id'], sideEffects: false, example: { action: 'gm_get', projectId: 'project-1', id: '0123456789abcdef' } },
-      glossary: { optional: ['projectId'], sideEffects: false, example: { action: 'glossary', projectId: 'project-1' } },
-      subgoals: { optional: ['projectId', 'status', 'subgoalId'], sideEffects: false, example: { action: 'subgoals', projectId: 'project-1' } },
-      project_docs: { optional: ['projectId'], sideEffects: false, example: { action: 'project_docs', projectId: 'project-1' } },
+      gm_recent: { optional: ['cursor', 'projectId', 'kinds', 'author', 'subgoal', 'beforeId', 'limit', 'includeVerified', 'includeFolded'], sideEffects: false, example: { action: 'gm_recent', projectId: 'project-1', limit: 10 } },
+      gm_search: { optional: ['cursor', 'projectId', 'query', 'kinds', 'limitPerKind', 'includeVerified', 'includeFolded'], sideEffects: false, example: { action: 'gm_search', projectId: 'project-1', query: 'curvature' } },
+      gm_get: { optional: ['cursor', 'projectId', 'id'], sideEffects: false, example: { action: 'gm_get', projectId: 'project-1', id: '0123456789abcdef' } },
+      glossary: { optional: ['cursor', 'projectId'], sideEffects: false, example: { action: 'glossary', projectId: 'project-1' } },
+      subgoals: { optional: ['cursor', 'projectId', 'status', 'subgoalId'], sideEffects: false, example: { action: 'subgoals', projectId: 'project-1' } },
+      project_docs: { optional: ['cursor', 'projectId'], sideEffects: false, example: { action: 'project_docs', projectId: 'project-1' } },
     },
   }),
   paper_file: defineActionTool({
     name: 'paper_file',
     description: 'Sandboxed Paper Studio workspace files (papers/<paperId>/): list, read, write, patch. Enforces role and frozen READY version boundaries.',
     properties: {
+      cursor: readCursorSchema,
       dir: { type: 'string' },
       path: { type: 'string' },
       content: { type: 'string' },
@@ -251,8 +255,8 @@ export const PAPER_ACTION_REGISTRIES = Object.freeze({
       lineNumbers: { type: 'boolean' },
     },
     actions: {
-      list: { optional: ['dir'], sideEffects: false, example: { action: 'list' } },
-      read: { optional: ['path', 'startLine', 'endLine', 'lineNumbers'], sideEffects: false, example: { action: 'read', path: 'versions/v1/manuscript/main.tex' } },
+      list: { optional: ['cursor', 'dir'], sideEffects: false, example: { action: 'list' } },
+      read: { optional: ['cursor', 'path', 'startLine', 'endLine', 'lineNumbers'], sideEffects: false, example: { action: 'read', path: 'versions/v1/manuscript/main.tex' } },
       write: { optional: ['path', 'content'], sideEffects: true, example: { action: 'write', path: 'versions/v1/manuscript/sections/intro.tex', content: '% section' } },
       patch: { optional: ['path', 'oldText', 'newText'], sideEffects: true, example: { action: 'patch', path: 'versions/v1/manuscript/main.tex', oldText: 'old', newText: 'new' } },
     },
@@ -489,7 +493,8 @@ export function createPaperBindings({ lookupEditorSession = null } = {}) {
 
 /** Format UTF-8 file text with optional 1-based line slicing and line numbers. */
 function sliceLines(text, startLine, endLine, withLineNumbers = false) {
-  const lines = text.split(/\r?\n/);
+  const lines = text.split('\n');
+  check(endLine == null || endLine >= (startLine ?? 1), 'PAPER_TOOL_INVALID_INPUT', 'endLine precedes startLine');
   const totalLines = lines.length;
   const start = Number.isInteger(startLine) && startLine >= 1 ? startLine : 1;
   const end = Number.isInteger(endLine) && endLine >= start ? Math.min(endLine, totalLines) : totalLines;
@@ -629,17 +634,32 @@ export function createPaperToolHandlers({
     return meta.latestVersion || 'v1';
   }
 
-  async function handleSourceGraph(args, ctx) {
-    const binding = await bindings.authorize('paper_source_graph', ctx);
+  async function pagedSource(tool, args, ctx, load) {
+    const binding = await bindings.authorize(tool, ctx);
     check(isPlainObject(args) && typeof args.action === 'string', 'PAPER_TOOL_INVALID_INPUT', 'action is required');
     const { meta, query } = await scopedQueryFor(binding.paperId);
+    const scope = [tool, binding.paperId, binding.activeVersion, binding.roleId, binding.sessionId ?? ctx.sessionPath, meta.sources];
+    return readPages(scope, args, cursor => load({ ...args, cursor }, query, meta), async () => {
+      const current = await bindings.authorize(tool, ctx);
+      const updated = await paperStore.readPaperMeta(current.paperId);
+      check(hashRequestPayload(scope) === hashRequestPayload(
+        [tool, current.paperId, current.activeVersion, current.roleId, current.sessionId ?? ctx.sessionPath, updated.sources]),
+      'PAPER_TOOL_FORBIDDEN', 'The mounted sources or role changed during this read.');
+    });
+  }
 
+  async function handleSourceGraph(args, ctx) {
+    return pagedSource('paper_source_graph', args, ctx, sourceGraph);
+  }
+
+  async function sourceGraph(args, query, meta) {
     if (args.action === 'skeleton') {
       const closure = await sourceReader.computeClosure(meta.sources, { allowInvalidPinned: true });
       return { ok: true, skeleton: sourceReader.buildSkeleton(closure) };
     }
     if (args.action === 'map') {
       const res = await query.factGraphMap({
+        ...(args.cursor ? { cursor: args.cursor } : {}),
         projectId: args.projectId,
         includeSolvedSubgoals: Boolean(args.includeSolvedSubgoals),
       });
@@ -663,6 +683,7 @@ export function createPaperToolHandlers({
     }
     if (args.action === 'search') {
       const res = await query.factSearch({
+        ...(args.cursor ? { cursor: args.cursor } : {}),
         projectId: args.projectId,
         query: args.query,
         limit: args.limit,
@@ -671,6 +692,7 @@ export function createPaperToolHandlers({
     }
     if (args.action === 'neighbors') {
       const res = await query.graphNeighbors({
+        ...(args.cursor ? { cursor: args.cursor } : {}),
         projectId: args.projectId,
         anchorId: args.anchorId,
         depth: args.depth,
@@ -683,10 +705,10 @@ export function createPaperToolHandlers({
   }
 
   async function handleSourceMemory(args, ctx) {
-    const binding = await bindings.authorize('paper_source_memory', ctx);
-    check(isPlainObject(args) && typeof args.action === 'string', 'PAPER_TOOL_INVALID_INPUT', 'action is required');
-    const { query } = await scopedQueryFor(binding.paperId);
+    return pagedSource('paper_source_memory', args, ctx, sourceMemory);
+  }
 
+  async function sourceMemory(args, query) {
     let result;
     if (args.action === 'gm_recent') {
       result = await query.gmRecent({
@@ -701,6 +723,7 @@ export function createPaperToolHandlers({
       });
     } else if (args.action === 'gm_search') {
       result = await query.gmSearch({
+        ...(args.cursor ? { cursor: args.cursor } : {}),
         projectId: args.projectId,
         query: args.query,
         kinds: args.kinds,
@@ -709,7 +732,7 @@ export function createPaperToolHandlers({
         includeFolded: Boolean(args.includeFolded),
       });
     } else if (args.action === 'gm_get') {
-      result = await query.gmGet({ projectId: args.projectId, id: args.id });
+      result = await query.gmGet({ projectId: args.projectId, id: args.id, ...(args.cursor ? { cursor: args.cursor } : {}) });
     } else if (args.action === 'glossary') {
       result = await query.glossary({ projectId: args.projectId });
     } else if (args.action === 'subgoals') {
@@ -728,6 +751,12 @@ export function createPaperToolHandlers({
     check(isPlainObject(args) && typeof args.action === 'string', 'PAPER_TOOL_INVALID_INPUT', 'action is required');
     const activeVersion = await resolveActiveVersion(binding);
     const { paperId, roleId } = binding;
+    const readFile = (result, revision) => readPages(['paper_file', paperId, roleId, activeVersion, revision,
+      binding.sessionId ?? ctx.sessionPath], args, () => result, async () => {
+      const current = await bindings.authorize('paper_file', ctx);
+      check(current.paperId === paperId && current.roleId === roleId && current.sessionId === binding.sessionId
+        && await resolveActiveVersion(current) === activeVersion, 'PAPER_TOOL_FORBIDDEN', 'The active paper binding changed.');
+    });
 
     if (args.action === 'list') {
       const dir = typeof args.dir === 'string' && args.dir.trim()
@@ -735,7 +764,7 @@ export function createPaperToolHandlers({
         : '';
       const all = await paperStore.listFiles(paperId, dir);
       const visible = all.filter(relPath => checkPaperFileAccess(roleId, 'read', relPath, activeVersion).ok);
-      return { ok: true, paperId, activeVersion, files: visible };
+      return readFile({ ok: true, paperId, activeVersion, files: visible });
     }
 
     check(typeof args.path === 'string' && args.path.trim().length > 0, 'PAPER_TOOL_INVALID_INPUT', 'path is required');
@@ -754,7 +783,7 @@ export function createPaperToolHandlers({
         throw err;
       }
       const sliced = sliceLines(text, args.startLine, args.endLine, Boolean(args.lineNumbers));
-      return { ok: true, path: relPath, ...sliced };
+      return readFile({ ok: true, path: relPath, ...sliced }, hashRequestPayload(text));
     }
     if (args.action === 'write') {
       check(typeof args.content === 'string', 'PAPER_TOOL_INVALID_INPUT', 'content string is required');

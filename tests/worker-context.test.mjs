@@ -166,13 +166,13 @@ async function fixture(t) {
   service = await createResearchService(port, { contexts, profiles, createCore,
     sessions: createResearchSessions(port), literature: { search: () => assert.fail('Offline read') } });
   registration = await registerMathResearch(port, service);
-  async function start() {
+  async function start(task = assignment) {
     const prepared = await contexts.prepare({ projectId: 'synthetic-own', problem: 'Synthetic mathematics problem.',
       operatorProfile: 'Synthetic profile', workerTask: 'Not the current assignment' });
     assert.equal(prepared.state, 'ready');
     const { projectId } = prepared, workerId = 'worker-2';
     const workspace = await contexts.prepareProjectWorkspace({ projectId, role: 'worker', workerId });
-    await contexts.assignWorkerTask({ projectId, workerId, task: assignment });
+    await contexts.assignWorkerTask({ projectId, workerId, task });
     const job = await service.startWorkerRun({ projectId, workerId, workerPolicy: { maxRounds: 1, roundDelaySeconds: 0 } }, origin);
     const kickoff = await handler.run({ kind: 'schedule', scheduleId: schedule.scheduleId, input: clone(schedule.payload) });
     assert.equal(kickoff.runId, job.runId);
@@ -200,7 +200,8 @@ test('registered handler reads confirmed TASK.md, appended guidance, and one glo
   for (const role of ['main', 'verifier']) assert.ok(!researchToolNames(role).includes(TOOL));
   const before = f.tasks.size;
   assert.equal(before, 2);
-  for (const symbol of ['R', ' ', '/', '', null]) {
+  for (const symbol of ['R', ' ', '/']) refused(await f.tool({ section: 'assignment', symbol }, context), 'RESEARCH_TOOL_INVALID_INPUT');
+  for (const symbol of ['', null]) {
     assert.deepEqual(good(await f.tool({ section: 'assignment', symbol }, context)), { section: 'assignment', task: assignment });
   }
   assert.deepEqual(good(await f.tool({ section: 'assignment' }, context)), { section: 'assignment', task: assignment });
@@ -209,7 +210,7 @@ test('registered handler reads confirmed TASK.md, appended guidance, and one glo
   await f.write(projectId, 'global_memory/master_guidance.jsonl', [JSON.stringify({ ...expected, timestamp_utc: '2040-01-01T00:00:00Z', claim: 'obsolete' }),
     JSON.stringify({ ...expected, path: f.dataDir, links: { projectId: 'forbidden-project' } }), ''].join('\n'));
   await f.write(projectId, 'fact_graph/glossary.json', JSON.stringify({ R: 'The local symbol R', S: 'Not requested' }));
-  assert.deepEqual(good(await f.tool({ section: 'guidance', symbol: 'R' }, context)), { section: 'guidance', entry: expected });
+  assert.deepEqual(good(await f.tool({ section: 'guidance' }, context)), { section: 'guidance', entry: expected });
   assert.deepEqual(good(await f.tool({ section: 'glossary', symbol: 'R' }, context)),
     { section: 'glossary', symbol: 'R', project: 'The local symbol R', global: 'The field of real numbers.' });
   assert.deepEqual(good(await f.tool({ section: 'glossary', symbol: '𝑥'.repeat(128) }, context)),
@@ -226,14 +227,32 @@ test('registered handler reads confirmed TASK.md, appended guidance, and one glo
   assert.equal(f.tasks.size, before); assert.equal(f.calls.stage, 0);
 });
 
-test('oversized worker context is an explicit error, never a truncated model reply', options, async t => {
-  const f = await fixture(t), { projectId, context } = await f.start();
+test('long Worker guidance and assignments continue at the same verified scope and version', options, async t => {
+  const task = 'Start\n' + '中\\\n'.repeat(15000) + 'last condition\n';
+  const f = await fixture(t), { projectId, context } = await f.start(task);
   const claim = '图\\"'.repeat(6000);
   assert.ok(Buffer.byteLength(claim) < 32768 && Buffer.byteLength(JSON.stringify(claim)) > 32768);
   const row = { id: 'b'.repeat(16), kind: 'master_guidance', author: 'fixture', timestamp_utc: '2030-01-01T00:00:00Z', claim, evidence: '' };
   await f.write(projectId, 'global_memory/master_guidance.jsonl', JSON.stringify(row) + '\n');
-  const reply = await f.tool({ section: 'guidance' }, context);
-  refused(reply, 'WORKER_CONTEXT_TEXT_LIMIT'); assert.ok(!JSON.stringify(reply).includes('图'));
+  for (const [section, expected] of [['guidance', claim], ['assignment', task]]) {
+    let cursor, version, body = '', first;
+    do {
+      const response = await f.tool({ section, ...(cursor ? { cursor } : {}) }, context);
+      const page = good(response);
+      assert.ok(Buffer.byteLength(response.content[0].text) <= 32768);
+      assert.equal(page.complete, false);
+      if (!body) { first = page.nextCursor; version = page.readVersion; }
+      assert.equal(page.readVersion, version);
+      assert.equal(page.fragment.start, [...body].length);
+      body += page.fragment.text;
+      cursor = page.nextCursor;
+    } while (cursor);
+    assert.equal(body, expected);
+    if (section === 'guidance') {
+      await f.write(projectId, 'global_memory/master_guidance.jsonl', JSON.stringify({ ...row, claim: 'new' }) + '\n');
+      refused(await f.tool({ section, cursor: first }, context), 'READ_POSITION_INVALID');
+    }
+  }
 });
 
 test('strict schema, inactive identities, selection, exposure and task mismatch are refused before reads', options, async t => {

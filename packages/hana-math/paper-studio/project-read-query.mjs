@@ -153,7 +153,7 @@ export function createProjectReadQuery({
   author = 'paper-studio-reader',
 } = {}) {
   const effectiveStore = store || (typeof dataDir === 'string' ? createContextStore(dataDir) : null);
-  const allowed = Array.isArray(allowedProjectIds) && allowedProjectIds.length > 0
+  const allowed = Array.isArray(allowedProjectIds)
     ? new Set(allowedProjectIds.map(id => contextId(id)))
     : null;
   const fallbackProjectId = defaultProjectId !== null && defaultProjectId !== undefined
@@ -213,9 +213,10 @@ export function createProjectReadQuery({
   }
 
   /** Return compact flat DAG minimap of the project's canonical Fact Graph + subgoals. */
-  async function factGraphMap({ projectId, includeSolvedSubgoals = false } = {}) {
+  async function factGraphMap({ projectId, cursor, includeSolvedSubgoals = false } = {}) {
     const pid = resolveProjectId(projectId);
     const data = await callCoreRead(pid, 'fact_graph_map', {
+      ...(cursor ? { cursor } : {}),
       include_solved_subgoals: Boolean(includeSolvedSubgoals),
     });
     return { authority: CANONICAL_GRAPH_AUTHORITY, projectId: pid, ...data };
@@ -317,19 +318,20 @@ export function createProjectReadQuery({
   }
 
   /** BM25 search across canonical facts in a source project. */
-  async function factSearch({ projectId, query, limit = 10 } = {}) {
+  async function factSearch({ projectId, cursor, query, limit = 10 } = {}) {
     const pid = resolveProjectId(projectId);
     check(typeof query === 'string' && query.trim().length > 0, 'PAPER_QUERY_INVALID_INPUT', 'query is required');
-    const data = await callCoreRead(pid, 'fact_search', { query, limit });
+    const data = await callCoreRead(pid, 'fact_search', { query, limit, ...(cursor ? { cursor } : {}) });
     return { authority: CANONICAL_GRAPH_AUTHORITY, projectId: pid, ...data };
   }
 
   /** Expand 1–2 hop neighborhood around a fact or subgoal anchor. */
-  async function graphNeighbors({ projectId, anchorId, depth = 1, includeFolded = false, includeVerified = false } = {}) {
+  async function graphNeighbors({ projectId, cursor, anchorId, depth = 1, includeFolded = false, includeVerified = false } = {}) {
     const pid = resolveProjectId(projectId);
     check(typeof anchorId === 'string' && (FACT_ID_RE.test(anchorId) || SUBGOAL_ID_RE.test(anchorId)),
       'PAPER_QUERY_INVALID_INPUT', 'anchorId must be a valid fact_id or subgoalId');
     const data = await callCoreRead(pid, 'graph_neighbors', {
+      ...(cursor ? { cursor } : {}),
       anchorId,
       depth,
       include_folded: Boolean(includeFolded),
@@ -355,12 +357,13 @@ export function createProjectReadQuery({
   }
 
   /** Compact BM25 Global Memory search — explicitly marked non-canonical-memory. */
-  async function gmSearch({ projectId, query, kinds, limitPerKind = 10, includeVerified = false, includeFolded = false } = {}) {
+  async function gmSearch({ projectId, cursor, query, kinds, limitPerKind = 10, includeVerified = false, includeFolded = false } = {}) {
     const pid = resolveProjectId(projectId);
     check(typeof query === 'string' && query.trim().length > 0, 'PAPER_QUERY_INVALID_INPUT', 'query is required');
     const args = {
       query,
       limit_per_kind: limitPerKind,
+      ...(cursor ? { cursor } : {}),
       include_verified: Boolean(includeVerified),
       include_folded: Boolean(includeFolded),
     };
@@ -370,11 +373,13 @@ export function createProjectReadQuery({
   }
 
   /** Single full Global Memory entry — explicitly marked non-canonical-memory. */
-  async function gmGet({ projectId, id } = {}) {
+  async function gmGet({ projectId, cursor, id } = {}) {
     const pid = resolveProjectId(projectId);
     check(typeof id === 'string' && FACT_ID_RE.test(id), 'PAPER_QUERY_INVALID_INPUT', 'id must be 16-char lowercase hex');
-    const entry = await callCoreRead(pid, 'gm_get', { id });
-    return { authority: NON_CANONICAL_MEMORY_AUTHORITY, projectId: pid, entry };
+    const result = await callCoreRead(pid, 'gm_get', { id, ...(cursor ? { cursor } : {}) });
+    // Old readers returned the entry itself. Current Core wraps it or sends a fragment.
+    const data = result?.entry || result?.fragment ? result : { entry: result };
+    return { authority: NON_CANONICAL_MEMORY_AUTHORITY, projectId: pid, ...data };
   }
 
   /** Read source project glossary.json (strictly read-only). */
