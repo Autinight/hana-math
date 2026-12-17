@@ -28,7 +28,11 @@
 
 从表首查看交付、回退、全量回归和未验项。按[原讨论编号](#原讨论编号反查)、[逐角色交接](prompts/checks.md#逐角色交接检查)或[旧工具与新增入口](prompts/catalog.md)找到任务号，再查表中的提交、路径与测试名。[入口迁移](prompts/roster.md#接入位置与互斥选择)说明新旧模式各选哪些工具。
 
-软件回归使用合成数据。各组用例有重叠，总数以对应版本 J04 为准。[基线对照](#a03-与-j04-的回归对照)列出失败、取消、替换与压力测试。测试名可在 `tests/` 或 `engine/tests/` 中查找。本机重构回执在 `dist/refactor-20261217/`。成品与回执分别在 `dist/` 和 `dist/validation/` 下的同名目录，最新为 `release-1.0.56-001/`。回执均未入库。
+软件回归使用合成数据。各组用例有重叠，总数以对应版本 J04 为准。[基线对照](#a03-与-j04-的回归对照)列出失败、取消、替换与压力测试。测试名可在 `tests/` 或 `engine/tests/` 中查找。本机重构回执在 `dist/refactor-20261217/`。成品与回执分别在 `dist/` 和 `dist/validation/` 下的同名目录，最新为 `release-1.1.0-001/`。回执均未入库。
+
+**J08 · 1.1.0 本地安装包，2026-12-18。** `e5d0dae`，macOS arm64，发布者 Autinight。官方 `pack_app.mjs` 生成 `app-hana-math-1.1.0.zip`，16,140,450 字节，SHA-256 为 `eed1cbe13be3637ce6283cbdb74918709ec446bd08e1080d3345cbdb0e94ef4d`。安装包与发布条目相符。1,001 个清单文件中，只有 `manifest.json` 的版本与下列 J04 候选不同。逐一对照 469 个源码文件，差异为 0。
+
+打包前定向回归 124/124。对解压成品运行 `packed-regression.log` 121/121、`packed-integration.log` 15/15、`packed-settings.log` 35/35。53 项工具注册和 8 个拒绝样例通过，包内 Python 3.12.14 五项离线诊断通过。成品隔离 Host 完成后端加载和六页握手。快照仍受下表所列读取限制，另以 Electron 核实节点、连边、读取拒绝及格式错误，见 `archive-snapshot.json` 和 `preview-render.log`。未安装或发布。
 
 **J04 · 1.0.56 之后的本地修复。** 以 `a446eb4` 为基线，代码与测试截至 `810c082`。下列两份副本分别使用工作树原有 SDK 和 Hana Server 1.6.60-beta 配套官方 SDK。两份结果不累加。命令见[验证命令](#验证命令)，本机日志在 `dist/.audit/fixes-56-1217/`。
 
