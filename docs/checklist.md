@@ -49,7 +49,7 @@
 | F01–F04 | `main-delivery.mjs`、`main-events.mjs`、`project/private-results.mjs`、`research/verification.mjs` | `F01 F02 F04 F09` 真实 Core 先送 16 位完整编号和登记命题，结清后才送交卷和余额，原文逐页一致。`F02 F04` 测三态、同前缀编号、139/140/141、240/241、4095/4096/4097 和多字节串。只在 run 留摘要正文。首拍、模式切换及名单变化按需通知 | Host 受理和已处理分开。角色实际可见性单验 H |
 | F06–F10 | `main-events.mjs`、`main-delivery.mjs`、`main-control-service.test.mjs` | `F02 F06 F07` 等，忙闲及收尾各 25 份独立受理，重复去重。已验 A/B 交错、拒绝、不明、在途崩溃、模型异常和暂停。仅完全匹配的 delivered 终态可抑制提醒，生产根任务没有完整正文，不抑制 | 换任联调和 H06 宿主回执仍须单列 |
 | F11–F13 | `main-control-service.test.mjs`、`main-goal-worker-integration.test.mjs` | 12:17 到事件，12:30 控制，16:00 双到期，单项确认独立。耗尽事件预算仍到期，停止后不再唤醒。新旧调度和项目联调 833/833 | 无 Hook。压缩、换任和历史恢复综合验证留在 J |
-| A06 | `private-pool.mjs`、`project/private-dispatch.mjs` | 收紧派工、改派和停止校验的依赖，先验无关模型失效、子目标更新与显示名修改。随后核对父子、精炼、工具与交付 | 纠偏进行中 |
+| A06 | `private-dispatch.test.mjs`、`main-goal-worker-integration.test.mjs` | 纠偏前，同组另一人模型失效让 Iris 未启动。只改显示名导致授权版本 1 升至 2。核验中改派到 B，更新 A 导致 SUBGOAL_NOT_ACTIVE。三项均复现 | 先固定反例，修复后原样复验 |
 
 ## A 开工基线
 

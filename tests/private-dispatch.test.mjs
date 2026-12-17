@@ -66,6 +66,34 @@ test('D11–14 one decision starts once, preserves the exact task and rejects co
   assert.equal(f.calls.starts.length, 2);
 });
 
+test('A06 dispatch checks the selected model, not another researcher’s unavailable model', async t => {
+  const h = await setup(t), { sdk } = h.f;
+  const catalog = sdk.models.listAvailable;
+  const other = { ...model, id: 'retired' };
+  sdk.models.listAvailable = async () => ({ models: [model, other] });
+  const talent = h.profiles.Talent;
+  await h.pool.saveProfile({ profileId: talent.profileId, expectedRevision: talent.revision, changes: { model: other } }, operator);
+  sdk.models.listAvailable = catalog;
+  assert.equal((await h.command(await h.spawn('Iris'))).state, 'started');
+  await assert.rejects(h.command(await h.spawn('Talent')), { code: 'MODEL_NOT_AVAILABLE' });
+  assert.equal((await h.status()).remaining, 3);
+  assert.equal(h.f.calls.starts.length, 1);
+});
+
+test('A06 display edits do not change authorization or invalidate a spawn or a stop', async t => {
+  const h = await setup(t), { profileId } = h.profiles.Iris;
+  const rename = (expectedRevision, displayName) => h.pool.saveProfile({ profileId, expectedRevision, changes: { displayName } }, operator);
+  const before = await h.status();
+  const spawn = await h.spawn('Iris');
+  const edited = await rename(1, '本地显示名');
+  assert.equal((await h.status()).revision, before.revision);
+  assert.equal((await h.command(spawn)).state, 'started');
+  const stop = await h.stop('Iris');
+  await rename(edited.revision, '另一个显示名');
+  assert.equal((await h.command(stop)).state, 'settled');
+  assert.equal(h.f.calls.stops.length, 1);
+});
+
 test('D21–24 J01 reservations charge once, delivery, pending verifier and cleanup never mint capacity', async t => {
   const h = await setup(t);
   const { f, spawn, command, status, stop, member } = h;

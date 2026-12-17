@@ -1219,6 +1219,7 @@ test('D32 D33 candidate review and notes retain the answering version across rea
     assert.equal((await h.status()).researchers[0].status, 'verifying');
     const response = await h.command('steer', { reassign: true, task: 'Objective $B$.', subgoalId: 'sg-b' });
     assert.equal(response.state, 'pending');
+    good(await h.raw({ action: 'update', subgoalId: 'sg-a', title: 'A clarification unrelated to B' }, 'math_team_subgoal'));
     assert.equal((await h.status()).researchers[0].version, 1);
     const worker = await h.wait('worker-send');
     assert.equal(await fs.readFile(path.join(worker.cwd, 'TASK.md'), 'utf8'), 'Objective $A$.\n');
