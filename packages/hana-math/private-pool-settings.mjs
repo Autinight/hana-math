@@ -2,8 +2,6 @@ import { requestBody } from './horizons/access.mjs';
 import { dashboardHeaders } from './dashboard-request.mjs';
 import { requirePool } from './private-pool.mjs';
 
-// Only an authenticated local App surface can view the directory or edit a
-// profile. The model's math_settings tool never calls this route.
 export function registerPoolSettings(app, { pool, projects, isLocalAppSurface }) {
   const endpoint = '/settings/researchers';
   function handler(method) {

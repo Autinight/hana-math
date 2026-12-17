@@ -1,5 +1,3 @@
-// Private projects have no self-continuation. Inputs serialize only the call
-// to sessions.send. A model turn or acknowledgement never owns the send slot.
 import { randomUUID } from 'node:crypto';
 import { createMainResults, resultBody, rootDelivery } from './main-events.mjs';
 import { line } from './messages.mjs';
@@ -88,8 +86,6 @@ export function createMainDelivery({ sdk, store, now, active, save, bounded, tra
     }
     if (collectDue(p)) { await save(p); await arm(p); }
     if (!wanted(p) || !current()) return;
-    // Review obligations do not consume the ordinary event budget. Separately
-    // due inputs only share a message when both can actually be delivered.
     const input = !budgetExhausted(p) && !p.wake && !p.startupPrefix ? p.pendingEvents.shift() : null;
     if (input && input.generation !== generation) return;
     const row = input?.row;

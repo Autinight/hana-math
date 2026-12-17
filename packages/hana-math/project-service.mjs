@@ -1602,7 +1602,6 @@ export async function createProjectService(sdk, { pool = createPrivatePool(sdk),
     }
     const proj = projects.get(event.projectId);
     if (proj?.meta.schemaVersion === 2) {
-      // Terminal reports wait for the committed point release in dispatch.
       if (event.kind === 'fact_accepted') goals.notifyEvent(event.projectId, event);
       return;
     }
@@ -1631,8 +1630,6 @@ export async function createProjectService(sdk, { pool = createPrivatePool(sdk),
       return await runGoalAction(invoke);
     } finally { p.goalMutationCount--; }
   }
-  // Agent views exclude session paths, saved tool and model selections and
-  // internal worker stop targets. Dashboard code receives the full record.
   function goalReply(result) {
     if (!result?.main?.privatePool) return result;
     const keys = ['projectId', 'managed', 'state', 'goalId', 'generation', 'nextControlAt', 'nextAuditAt',

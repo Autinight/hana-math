@@ -103,7 +103,6 @@ def _load_active_facts(
         record['depth'] = 0
         parsed[fid] = record
 
-    # Iterative Kahn traversal also handles chains longer than Python's call stack.
     pending = {}
     children = defaultdict(list)
     for fid, entry in parsed.items():
@@ -390,7 +389,6 @@ def graph_neighbors(
             continue
         visible_memories[eid] = entry
 
-    # Build typed edges and view-specific adjacency over visible nodes only
     raw_edges: Set[Tuple[Tuple[str, str], Tuple[str, str], str]] = set()
     adj: Dict[Tuple[str, str], Set[Tuple[str, str]]] = defaultdict(set)
 
@@ -455,7 +453,6 @@ def graph_neighbors(
             if isinstance(src_id, str) and src_id != eid and src_id in visible_memories:
                 add_edge(mkey, ('memory', src_id), 'memory_source')
 
-    # BFS stops when the visible component is exhausted
     dist: Dict[Tuple[str, str], int] = {anchor_key: 0}
     queue: deque = deque([anchor_key])
     while queue:

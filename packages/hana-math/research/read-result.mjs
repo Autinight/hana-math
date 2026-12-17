@@ -1,5 +1,3 @@
-// Validate observations before releasing a Worker exchange. Never trust a count,
-// a page flag or a successful process exit as evidence of a complete response.
 import { MODEL_TOOL_TEXT_BYTES } from '../fact-page.mjs';
 
 const record = v => v !== null && typeof v === 'object' && !Array.isArray(v);

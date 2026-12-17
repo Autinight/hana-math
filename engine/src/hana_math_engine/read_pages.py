@@ -214,7 +214,6 @@ def paginate(request, result, inventory):
         return out
 
     if not offset and fits(build(first + 1)):
-        # Find a maximal run of whole records without repeatedly encoding the tail.
         lo, hi = first + 1, first + 2
         while hi <= len(rows) and fits(build(hi)):
             lo, hi = hi, first + 2 * (hi - first)

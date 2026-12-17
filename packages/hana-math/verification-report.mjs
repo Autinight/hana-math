@@ -57,8 +57,6 @@ export function reviewText(feedback) {
   return join([verdictLine(feedback), ...reviewLines(feedback)]);
 }
 
-// Account for the actual kickoff, change or guidance before deciding whether
-// the complete report fits. Never infer findings from a classification.
 export function withReview(prefix, f, { meta, recovery = false, advice = '' } = {}) {
   const combine = body => [prefix, body, advice].filter(Boolean).join('\n\n');
   if (!f) return combine('');

@@ -1,5 +1,3 @@
-// A reading position carries no authority or stored content. Each caller first
-// resolves its live scope and reads that source again, including on continuation.
 import { createHash } from 'node:crypto';
 import { MODEL_TOOL_TEXT_BYTES } from './fact-page.mjs';
 
@@ -48,8 +46,6 @@ function chunk(text, offset, build) {
 }
 
 function projection(item) {
-  // Keep metadata beside ordinary long text. Composite records have a lossless
-  // JSON fallback, with an explicit encoding and a path for reconstruction.
   const fields = ['markdown', 'proof', 'text', 'task', 'theorem', 'statement', 'evidence', 'claim', 'content', 'report'];
   if (typeof item === 'string') return { text: item, encoding: 'text' };
   if (item && typeof item === 'object' && !Array.isArray(item)) {
@@ -98,8 +94,6 @@ export async function readPages(scope, args, load, recheck = () => {}, list = fa
   if (!row && !offset && fits(part(data))) return part(data);
   const resume = (index, start) => token(source, identity, index, start);
   if (nested && data.fragment) {
-    // The source fragment is already in Unicode code points. Subdivide it
-    // without double encoding, gaps, repeats or changing its record metadata.
     const f = data.fragment;
     if (row || f.end - f.start !== [...f.text].length) invalid();
     return chunk(f.text, offset, (text, end, total) => {
@@ -115,8 +109,6 @@ export async function readPages(scope, args, load, recheck = () => {}, list = fa
       value.forEach((item, index) => rows.push({ field, index, item }));
     } else fixed[field] = value;
   }
-  // Large standalone fields (a proof, guidance, a document, a private task)
-  // travel in their own right. Keep authority and target on every page.
   if (!fits(part({ ...fixed, ...groups }, resume(0, 0)))) {
     for (const [field, item] of Object.entries(fixed)) {
       if (headers.includes(field) || item == null || typeof item === 'number' || typeof item === 'boolean') continue;

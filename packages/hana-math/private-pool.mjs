@@ -5,7 +5,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { createContextStore, contextId } from './context-service.mjs';
 import { isResearcherId } from './project-workers.mjs';
 import { validateWorkerSelection } from './worker-selection.mjs';
-import { validateAvatar } from './profile-service.mjs';
+import { PERSONA_MAX_BYTES, validateAvatar } from './profile-service.mjs';
 import template from './researcher-template.generated.mjs';
 
 export const POOL_ROOT = 'research/private-pool';
@@ -26,7 +26,6 @@ const nonempty = value => typeof value === 'string' && value.trim() && value.isW
 function roman(value) {
   requirePool(nonempty(value) && !/[\p{Cc}\p{Cf}]/u.test(value), 'POOL_INVALID_ROMAN_NAME');
   const name = value.normalize('NFC').trim().replace(/ +/g, ' ');
-  // Only this name is sent to Host as a name. Never use it as a locator.
   requirePool(/^[\p{Script=Latin} '’-]+$/u.test(name) && /\p{Script=Latin}/u.test(name)
     && [...name].length <= 32, 'POOL_INVALID_ROMAN_NAME');
   return name;
@@ -49,8 +48,7 @@ function validateConfig(input, catalog) {
   requirePool(!/[\p{Cc}\p{Cf}\u2028\u2029]/u.test(profile.displayName + profile.description));
   requirePool(/[A-Za-z]/.test(profile.description) && !/\p{Script=Han}/u.test(profile.description), 'POOL_DESCRIPTION_REQUIRED');
   requirePool(!profile.instructions.includes(template.writing) && !profile.instructions.includes(template.standards), 'POOL_DUPLICATE_STANDARDS');
-  // Host persona files have a 128 KiB ResourceIO contract.
-  for (const text of Object.values(researcherPrompts(profile))) requirePool(Buffer.byteLength(text) <= 128 * 1024, 'POOL_PERSONA_TOO_LARGE');
+  for (const text of Object.values(researcherPrompts(profile))) requirePool(Buffer.byteLength(text) <= PERSONA_MAX_BYTES, 'POOL_PERSONA_TOO_LARGE');
   if (profile.avatarDataUrl !== null) validateAvatar(profile.avatarDataUrl);
   if (catalog) validateWorkerSelection({ model: profile.model, ...(profile.thinkingLevel === null ? {} : { thinkingLevel: profile.thinkingLevel }) }, catalog);
   return profile;
@@ -96,8 +94,6 @@ export function balance(index, root) {
   return { capacity, remaining: capacity - used };
 }
 
-// An edit revision protects form saves. A run depends on the actual assignment
-// cost, persona and selected model. Neither depends on UI presentation.
 export function launchConfig({ romanName, cost, model, thinkingLevel, identity, instructions }) {
   return digest(JSON.stringify([romanName, cost, model.provider, model.id, thinkingLevel, identity, instructions]));
 }
@@ -148,8 +144,6 @@ export function createPrivatePool(sdk) {
     return { profileId, revision, ...validateConfig(options, catalog) };
   }
 
-  // State is never published from a mutable cache. Canceled commits leave at
-  // most an unreferenced immutable object. Existing receipt paths cannot move.
   function transaction(run) {
     return serialized(store.absolute(INDEX), async () => {
       let witness;
@@ -284,7 +278,6 @@ export function createPrivatePool(sdk) {
         ? { agentId: authority.agentId, revision: authority.bindingRevision }
         : authority.actor === 'delegate' ? { parent, revision: index.grants[parent].revision } : {}) };
       const grant = { root, parent, revision: expectedRevision + 1, members, capacity: points, authorizedBy };
-      // Model and display-only changes never alter the public roster.
       const visible = g => JSON.stringify(g.members.map(m => [m.id, m.accepting]));
       const previous = new Map(Object.entries(index.grants).map(([id, g]) => [id, [visible(g), g.capacity]]));
       index.grants[projectId] = grant;

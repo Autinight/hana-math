@@ -1688,8 +1688,6 @@ export async function registerMathResearch(sdk, researchService, projects, { pap
         throw cause;
       }
       let value, deliverySource;
-      // Every role follows its normal authenticated search route on every page.
-      // The index may change between requests, so compare its complete response.
       const indexRequest = name === 'search_arxiv_theorems' ? { ...input, num_results: input.num_results ?? 10 } : null;
       if (indexRequest) delete input.cursor;
       const deliveryLive = () => !disposed;

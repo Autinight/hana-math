@@ -129,9 +129,6 @@ try {
   assert.deepEqual([...tools.keys()].sort(), Object.keys(samples).sort());
   for (const [name, args] of Object.entries(samples)) assert.deepEqual(validateToolArguments(tools.get(name), { name, arguments: args }), args, name);
   console.log(`${tools.size} research tool registrations passed the Host canonical-argument check`);
-  // In the new contract only empty nullable transport fields are inert.
-  // Supplied values from another local-memory action or context section
-  // must be rejected before service dispatch, even if the old tool ignored them.
   if (!expected) cases.push(
     ['math_worker_context', { section: 'assignment', symbol: null }, { section: 'assignment' }],
     ['math_local_memory', { action: 'read', limit: 100, query: null }, { action: 'read', limit: 100 }],

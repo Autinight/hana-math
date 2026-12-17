@@ -1,4 +1,3 @@
-// Build reviewed English fragments into the App. The deployed App never reads docs/.
 import { readFileSync, writeFileSync } from 'node:fs';
 import assert from 'node:assert/strict';
 
@@ -53,9 +52,6 @@ for (const [source, fence, count] of [['skills-app', '````', 5], ['skills-method
   }
 }
 
-// Conditional substitutions stay separate from the base message. The final
-// table column is the only audience-facing text. Name each selection by a
-// stable phrase, then fail generation if a reviewed row disappears.
 const lines = {};
 function select(source, choices) {
   const rows = read(source).split('\n').filter(l => l.startsWith('| ') && l.endsWith(' |'))

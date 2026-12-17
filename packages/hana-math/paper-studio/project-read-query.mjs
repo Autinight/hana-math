@@ -373,7 +373,6 @@ export function createProjectReadQuery({
     const pid = resolveProjectId(projectId);
     check(typeof id === 'string' && FACT_ID_RE.test(id), 'PAPER_QUERY_INVALID_INPUT', 'id must be 16-char lowercase hex');
     const result = await callCoreRead(pid, 'gm_get', { id, ...(cursor ? { cursor } : {}) });
-    // Old readers returned the entry itself. Current Core wraps it or sends a fragment.
     const data = result?.entry || result?.fragment ? result : { entry: result };
     return { authority: NON_CANONICAL_MEMORY_AUTHORITY, projectId: pid, ...data };
   }

@@ -645,7 +645,6 @@ def search_local_notes(
         })
 
     result = {'query': query, 'count': len(ranked), 'results': ranked}
-    # Only convert large hits when the actual batch needs it. Every hit stays reachable.
     for j in sorted(range(len(hits)), key=lambda j: -_canonical_bytes(ranked[j])):
         if _pages.fits(result):
             return result
@@ -658,7 +657,6 @@ def search_local_notes(
         }
         if _canonical_bytes(excerpt) < _canonical_bytes(row):
             ranked[j] = excerpt
-    # Highly escaped excerpts may still overflow. Keep the position and the match.
     while not _pages.fits(result):
         longest = max(ranked, key=lambda row: _canonical_bytes(row.get('matchExcerpt', '')))
         value = longest.get('matchExcerpt')

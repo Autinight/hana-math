@@ -352,8 +352,6 @@ export function normalizeToolInput(toolName, raw, { allowNativeProjectFields = t
       if (rawVal != null && JSON.stringify(raw[key]) !== JSON.stringify(rawVal)) out[rawKey] = rawVal;
       continue;
     }
-    // Two different aliases must never silently overwrite each other. Optional
-    // null fillers from a strict schema yield to the one supplied value.
     if (Object.hasOwn(out, key) && out[key] != null) {
       if (rawVal == null || JSON.stringify(rawVal) === JSON.stringify(out[key])) continue;
       out[rawKey] = rawVal;

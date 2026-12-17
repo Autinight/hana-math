@@ -72,8 +72,6 @@ function allChoice(scope, index) {
 
 export function createPrivateDispatch({ onSettled, mainSessions, pool, store, slots, roster, contexts, research, boundMain,
   getGoals, get, live, ready, track, save, bounded, authorize, queueCore, coreGate, isClosing }) {
-  // A process exit invalidates these live launch capabilities. A replay looks
-  // up the durable request and run before considering another command.
   const launching = new Set();
 
   function scope(p) {
@@ -230,8 +228,6 @@ export function createPrivateDispatch({ onSettled, mainSessions, pool, store, sl
         return { result: lease ? launchState(p, index, lease)
           : prior.result ?? { state: 'unconfirmed' }, replayed: true };
       }
-      // Advice and stop operate on an existing assignment, even if a later
-      // profile edit or catalog change prevents starting a new one.
       if (op === 'spawn') Object.assign(row, await tx.load(member.id, await tx.models()));
       if (!task) {
         const stop = active && workerStopDelivery(owned(p, active.person), active);

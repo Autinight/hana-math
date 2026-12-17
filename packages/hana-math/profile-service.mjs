@@ -30,7 +30,7 @@ const previousToolName = {
   math_team_main: 'math_project_main', math_team_goal: 'math_goal_main',
 };
 const APP_ID = 'hana-math';
-const TEXT_LIMIT = 128 * 1024;
+export const PERSONA_MAX_BYTES = 128 * 1024;
 const AVATAR_LIMIT = 512 * 1024;
 const FIELDS = ['name', 'latinName', 'model', 'thinkingLevel', 'identity', 'agentsMd'];
 const FILES = { identity: 'identity.md', agentsMd: 'AGENTS.md' };
@@ -328,7 +328,7 @@ export function resourceBytes(content) {
 }
 function decodeText(content) {
   const bytes = resourceBytes(content);
-  if (bytes.length > TEXT_LIMIT) fail('RESOURCE_TOO_LARGE', '人格文件超过 128 KiB，不能在此编辑。', 413);
+  if (bytes.length > PERSONA_MAX_BYTES) fail('RESOURCE_TOO_LARGE', '人格文件超过 128 KiB，不能在此编辑。', 413);
   return new TextDecoder('utf-8', { fatal: true }).decode(bytes);
 }
 export function validateAvatar(value) {
@@ -350,7 +350,7 @@ function validateInput(input) {
   if (typeof input.latinName !== 'string') fail('INVALID_INPUT', '英文名称必须是文本。', 400);
   const latinName = input.latinName.normalize('NFC').trim().replace(/\s+/g, ' ');
   if (Array.from(latinName).length > 32 || (latinName && (!/^[\p{Script=Latin}0-9 ._'’()-]+$/u.test(latinName) || !/\p{Script=Latin}/u.test(latinName)))) fail('INVALID_INPUT', '英文名称须为最多 32 个拉丁字母、数字、空格或常用标点。', 400);
-  for (const field of ['identity', 'agentsMd']) if (typeof input[field] !== 'string' || Buffer.byteLength(input[field], 'utf8') > TEXT_LIMIT) fail('INVALID_INPUT', '每个人格字段须为不超过 128 KiB 的文本。', 400);
+  for (const field of ['identity', 'agentsMd']) if (typeof input[field] !== 'string' || Buffer.byteLength(input[field], 'utf8') > PERSONA_MAX_BYTES) fail('INVALID_INPUT', '每个人格字段须为不超过 128 KiB 的文本。', 400);
   if (input.model !== null && (!record(input.model) || Object.keys(input.model).some((key) => !['provider', 'id'].includes(key)) || !modelRef(input.model))) fail('INVALID_MODEL', '模型须为目录中的 provider/id。', 400);
   let thinkingLevel;
   if (Object.hasOwn(input, 'thinkingLevel')) {
@@ -562,7 +562,7 @@ export function createProfileService(sdk, { now = Date.now, maxRevisions = 128, 
     const ref = { kind: 'agent', name: agentId, path: FILES[field] };
     const before = checked(await sdk.resources.stat(ref));
     if (typeof before.exists !== 'boolean' || before.isDirectory) throw new Error('Invalid resource stat');
-    if (before.version?.size > TEXT_LIMIT) fail('RESOURCE_TOO_LARGE', '人格文件超过 128 KiB。', 413);
+    if (before.version?.size > PERSONA_MAX_BYTES) fail('RESOURCE_TOO_LARGE', '人格文件超过 128 KiB。', 413);
     const result = checked(await sdk.resources.read(ref));
     const after = checked(await sdk.resources.stat(ref));
     const version = versionOf(result.version);

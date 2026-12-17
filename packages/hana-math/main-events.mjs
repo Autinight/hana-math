@@ -104,9 +104,6 @@ export function createMainResults({ store, meta, now }) {
     check(!event.projectId || event.projectId === projectId);
     const { statement, summary, ...source } = event;
     if (event.kind === 'worker_handoff') source.summaryDigest = sha(summary);
-    // The outgoing text is needed only until this call settles. The durable
-    // record keeps the locator and its witness, never a second copy of a proof,
-    // statement or handoff.
 
     return transaction(async () => {
       if (records.has(id)) return null;

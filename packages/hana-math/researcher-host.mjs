@@ -56,8 +56,6 @@ export async function researcherStatus(sdk, selection, { refinement = false } = 
       .filter(name => (enabled?.tools?.[name] ?? enabled?.tools?.[researchOperations[name]]) === false) };
 }
 
-// A changed prompt or model gets its own immutable instance. The same profile
-// keeps the same project-local note owner. UI-only edits do not create agents.
 export async function prepareResearcher(sdk, { projectId, profile, assertAdmission, refinement = false }) {
   const store = createContextStore(sdk.dataDir);
   contextId(projectId);
@@ -87,7 +85,6 @@ export async function prepareResearcher(sdk, { projectId, profile, assertAdmissi
     await store.write(path, JSON.stringify({ ...marker, state: 'initializing' }), true);
   }
   if (prior?.state !== 'ready') {
-    // A lost create receipt must never claim an unrelated agent by a name match.
     check(!prior || prior.state === 'initializing', 'POOL_CREATION_UNCONFIRMED');
     await byId(sdk, agentId);
     assertAdmission();
