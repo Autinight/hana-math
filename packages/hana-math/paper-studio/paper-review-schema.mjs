@@ -633,7 +633,8 @@ export function evaluateReadinessGate({
   manuscriptDigest,
   texDigest = null,
   citationDigest = null,
-  baseCitationDigest = null,
+  bodyDigest = null,
+  base = null,
   compileSummary,
   texScan,
   headlineCheck,
@@ -646,9 +647,11 @@ export function evaluateReadinessGate({
   pipeline = 'draft',
   revisionScope = 'math',
 } = {}) {
-  const effectiveScope = pipeline === 'polish' && REVISION_SCOPES.includes(revisionScope)
-    ? revisionScope
-    : 'math';
+  const inheritsReview = pipeline === 'polish' && (
+    (revisionScope === 'citation_only' && texDigest && texDigest === base?.texDigest)
+    || (revisionScope === 'prose_only' && bodyDigest && bodyDigest === base?.bodyDigest)
+  );
+  const effectiveScope = inheritsReview ? revisionScope : 'math';
   const blockers = [];
   const warnings = [];
   const waivedMap = new Map();
@@ -704,17 +707,19 @@ export function evaluateReadinessGate({
   if (texScan?.citeKeys?.length) {
     const audits = (Array.isArray(citationReviews) ? citationReviews : [])
       .filter(r => r && (r.stage === 'audit' || (!r.stage && (r.citationDigest || r.manuscriptDigest || r.verdict))));
-    const inheritsBase = effectiveScope === 'prose_only' && baseCitationDigest;
+    const inheritsBase = effectiveScope === 'prose_only' && base.citationDigest;
     if (!audits.length && !inheritsBase) {
+      citationAuditStale = Boolean(base?.citationDigest && base.citationDigest !== citationDigest);
       blockers.push({
         gate: 'citation',
         waivable: false,
+        stale: citationAuditStale,
         message: 'No Stage 4 manuscript citation audit recorded (dispatch paper-citation with stage:"audit" to verify every in-text \\cite claim against sources)',
       });
     } else {
       const latestAudit = [...audits]
         .sort((a, b) => (a.round || 0) - (b.round || 0) || (a.updatedAt || 0) - (b.updatedAt || 0))
-        .at(-1) ?? { citationDigest: baseCitationDigest };
+        .at(-1) ?? base;
       const openAuditMustFix = (Array.isArray(latestAudit.issues) ? latestAudit.issues : [])
         .filter(i => (i?.severity || 'must-fix') === 'must-fix');
       if (latestAudit.verdict === 'issues-found' || openAuditMustFix.length > 0) {
@@ -772,7 +777,7 @@ export function evaluateReadinessGate({
       });
     }
     if (stale) {
-      if (confirmMicroEdit) {
+      if (confirmMicroEdit && bodyDigest && bodyDigest === latest.bodyDigest) {
         const prevRef = (latest.texDigest || latest.manuscriptDigest || '').slice(0, 12);
         const currRef = (texDigest || manuscriptDigest || '').slice(0, 12);
         warnings.push(`${gateName} review is stale (digest ${prevRef} vs ${currRef}), accepted by micro-edit confirmation${staleDiffSummary ? `: ${staleDiffSummary}` : ''}`);
@@ -781,7 +786,9 @@ export function evaluateReadinessGate({
           gate: gateName,
           waivable: false,
           stale: true,
-          message: `${gateName} review is stale relative to current .tex content (re-run paper-referee if math changed, or pass confirmMicroEdit:true with staleDiffSummary for verified non-math wording tweaks)`,
+          message: bodyDigest && bodyDigest === latest.bodyDigest
+            ? 'Confirm the editorial changes with confirmMicroEdit or obtain a fresh blind review.'
+            : 'The reviewed content changed or cannot be verified. Obtain a fresh blind review.',
         });
       }
     }
@@ -792,7 +799,7 @@ export function evaluateReadinessGate({
   };
 
   let refereeGate = { stale: false, openMustFix: [], waivedApplied: [] };
-  if (effectiveScope === 'math') {
+  if (effectiveScope === 'math' || refereeReviews.length) {
     refereeGate = checkRoleGate('referee', refereeReviews);
   } else {
     warnings.push(`Revision scope "${effectiveScope}" bypassed fresh mathematical referee gate (compile + citation hygiene still enforced).`);

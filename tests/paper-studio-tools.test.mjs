@@ -307,11 +307,12 @@ test('evaluateReadinessGate supports Stage 5 diff-driven revisionScope (prose_on
   assert.equal(v1Blocked.ready, false);
   assert.equal(v1Blocked.revisionScope, 'math');
 
-  // Stage 5 polish with prose_only passes without fresh referee when compile + citations are clean
+  const base = { citationDigest: 'd'.repeat(64), bodyDigest: 'body', texDigest: 'text' };
+  // Only revisions with matching evidence from the frozen base can inherit a review.
   const v2Prose = evaluateReadinessGate({
     manuscriptDigest: digest,
     citationDigest: 'd'.repeat(64),
-    baseCitationDigest: 'd'.repeat(64),
+    base, bodyDigest: 'body',
     compileSummary: cleanCompile,
     texScan: cleanScan,
     headlineCheck: cleanHeadlines,
@@ -334,6 +335,7 @@ test('evaluateReadinessGate supports Stage 5 diff-driven revisionScope (prose_on
     citationReviews: cleanCitAudit,
     refereeReviews: [],
     pipeline: 'polish',
+    base, texDigest: 'text',
     revisionScope: 'citation_only',
   });
   assert.equal(v2CitBlocked.ready, false);
@@ -348,6 +350,7 @@ test('evaluateReadinessGate supports Stage 5 diff-driven revisionScope (prose_on
     citationReviews: cleanCitAudit,
     refereeReviews: [],
     pipeline: 'polish',
+    base, texDigest: 'text',
     revisionScope: 'citation_only',
   });
   assert.equal(v2CitPass.ready, true);
@@ -536,7 +539,7 @@ test('evaluateReadinessGate separates Stage 0 ledger existence from Stage 4 cita
   assert.equal(gWaived.ready, true);
   assert.equal(gWaived.waivedApplied.length, 1);
 
-  // Stale referee (.tex changed) blocks READY unless confirmMicroEdit is true (while citation audit must STILL be fresh!)
+  // A stale review needs matching body evidence and confirmation. Citation freshness is independent.
   const newDigest = 'b'.repeat(64);
   const newTexDigest = 'u'.repeat(64);
   const newCitDigest = 'v'.repeat(64);
@@ -557,6 +560,7 @@ test('evaluateReadinessGate separates Stage 0 ledger existence from Stage 4 cita
   assert.equal(gStaleBlocked.stale.referee, true);
 
   const gStaleConfirmed = evaluateReadinessGate({
+    bodyDigest: 'same',
     manuscriptDigest: newDigest,
     texDigest: newTexDigest,
     citationDigest: newCitDigest,
@@ -565,9 +569,9 @@ test('evaluateReadinessGate separates Stage 0 ledger existence from Stage 4 cita
     headlineCheck: cleanHeadlines,
     ledger: cleanLedger,
     citationReviews: freshCitAfterEdit,
-    refereeReviews: cleanRef,
+    refereeReviews: [{ ...cleanRef[0], bodyDigest: 'same' }],
     confirmMicroEdit: true,
-    staleDiffSummary: 'softened Zhu background wording in Introduction after citation audit',
+    staleDiffSummary: 'Added an editorial comment.',
   });
   assert.equal(gStaleConfirmed.ready, true);
   assert.ok(gStaleConfirmed.warnings.some(w => w.includes('micro-edit confirmation')));
@@ -582,7 +586,8 @@ test('evaluateReadinessGate separates Stage 0 ledger existence from Stage 4 cita
     headlineCheck: cleanHeadlines,
     ledger: cleanLedger,
     citationReviews: cleanCitAudit, // stale citationDigest!
-    refereeReviews: cleanRef,
+    bodyDigest: 'same',
+    refereeReviews: [{ ...cleanRef[0], bodyDigest: 'same' }],
     confirmMicroEdit: true,
     staleDiffSummary: 'trying to bypass citation audit',
   });

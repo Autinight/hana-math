@@ -8,7 +8,7 @@ import path from 'node:path';
 import { createHash, randomBytes } from 'node:crypto';
 import { createContextStore, contextId } from '../context-service.mjs';
 import { loadPaperMeta, loadPaperProposals } from '../data-compat.mjs';
-import { isCitationSource, citationTexContext } from './paper-citation-context.mjs';
+import { isCitationSource, texContexts } from './paper-citation-context.mjs';
 import templates from '../messages.generated.mjs';
 import { substitute } from '../messages.mjs';
 import { blindVisible } from './paper-messages.mjs';
@@ -485,6 +485,8 @@ export function createPaperStore({ sdk = null, dataDir = sdk?.dataDir, store = n
       status: 'READY',
       frozen: true,
       manuscriptDigest: finalDigest,
+      texDigest: digestInfo.texDigest,
+      bodyDigest: digestInfo.bodyDigest,
       citationDigest: digestInfo.citationDigest,
       blockers: [],
       warnings: Array.isArray(warnings) ? [...warnings] : [],
@@ -613,6 +615,7 @@ export function createPaperStore({ sdk = null, dataDir = sdk?.dataDir, store = n
   /** Compute deterministic SHA-256 digests over versions/<version>/manuscript/:
    *  - digest: all manuscript files (full release & compilation anchor)
    *  - texDigest: non-.bib files (mathematical source anchor for Blind Referee)
+   *  - bodyDigest: non-.bib files with editorial TeX changes normalized, including acknowledgments
    *  - citationDigest: bibliography and ordered TeX context (Stage 4 citation audit anchor)
    */
   async function computeManuscriptDigest(paperId, version, { includeCitationSources = false, includeManuscript = false } = {}) {
@@ -622,6 +625,7 @@ export function createPaperStore({ sdk = null, dataDir = sdk?.dataDir, store = n
     const files = await listFiles(pid, dirRel);
     const hasher = createHash('sha256');
     const texHasher = createHash('sha256');
+    const bodyHasher = createHash('sha256').update('hana-math:paper-body:v1\0');
     // v4 binds uncited body paragraphs too. A v3 receipt may have omitted a changed ending.
     const citationHasher = createHash('sha256').update('hana-math:paper-citation:v4\0');
     const citationSources = includeCitationSources ? {} : null;
@@ -630,27 +634,19 @@ export function createPaperStore({ sdk = null, dataDir = sdk?.dataDir, store = n
     for (const file of files) {
       const buf = await readFileRaw(pid, file);
       const localPath = file.slice(`${dirRel}/`.length);
-      hasher.update(localPath);
-      hasher.update('\0');
-      hasher.update(String(buf.length));
-      hasher.update('\0');
-      hasher.update(buf);
-      hasher.update('\0');
-
+      const include = (hash, bytes) => hash.update(localPath).update('\0').update(String(bytes.length)).update('\0').update(bytes).update('\0');
+      include(hasher, buf);
       if (manuscript) manuscript[localPath] = buf.toString('utf8');
       const lower = localPath.toLowerCase();
+      let context;
       if (isCitationSource(localPath)) {
         if (citationSources) citationSources[localPath] = buf.toString('utf8');
-        const context = lower.endsWith('.tex') ? citationTexContext(localPath, buf.toString('utf8')) : buf;
-        citationHasher.update(localPath).update('\0').update(String(context.length)).update('\0').update(context).update('\0');
+        if (lower.endsWith('.tex')) context = texContexts(localPath, buf.toString('utf8'));
+        include(citationHasher, context?.citation ?? buf);
       }
       if (!lower.endsWith('.bib')) {
-        texHasher.update(localPath);
-        texHasher.update('\0');
-        texHasher.update(String(buf.length));
-        texHasher.update('\0');
-        texHasher.update(buf);
-        texHasher.update('\0');
+        include(texHasher, buf);
+        include(bodyHasher, context?.body ?? buf);
       }
 
       manifest.push({
@@ -663,6 +659,7 @@ export function createPaperStore({ sdk = null, dataDir = sdk?.dataDir, store = n
       version: ver,
       digest: hasher.digest('hex'),
       texDigest: texHasher.digest('hex'),
+      bodyDigest: bodyHasher.digest('hex'),
       citationDigest: citationHasher.digest('hex'),
       ...(citationSources ? { citationSources } : {}),
       ...(manuscript ? { manuscript } : {}),

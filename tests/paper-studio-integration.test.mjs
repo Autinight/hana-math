@@ -713,8 +713,8 @@ test('Stage 5 prose_only polish plan does not auto-waive referee when revisionSc
             await h.paper_writer_file({
               action: 'patch',
               path: 'versions/v3/manuscript/sections/02-main.tex',
-              oldText: 'Remark: direct.',
-              newText: 'Remark: direct and self-contained.',
+              oldText: 'We begin with a brief overview.',
+              newText: 'This section is organized as follows.',
             }, ctx);
             await h.paper_compile({}, ctx);
           }
@@ -794,7 +794,7 @@ test('Stage 5 prose_only polish plan does not auto-waive referee when revisionSc
       '\\documentclass{amsart}\n\\begin{document}\n\\input{sections/01-intro}\n\\input{sections/02-main}\n\\bibliography{refs}\n\\end{document}\n',
     );
     await paperService.store.writeText('paper-scope-1', 'versions/v1/manuscript/sections/01-intro.tex', 'Intro citing \\cite{FS2016}.\n');
-    await paperService.store.writeText('paper-scope-1', 'versions/v1/manuscript/sections/02-main.tex', 'Theorem: X holds under smoothness hypothesis.\nRemark: direct.\n');
+    await paperService.store.writeText('paper-scope-1', 'versions/v1/manuscript/sections/02-main.tex', 'We begin with a brief overview.\n\nTheorem: X holds under smoothness hypothesis.\nRemark: direct.\n');
     await paperService.store.writeJson('paper-scope-1', 'REFERENCE_LEDGER.json', {
       schemaVersion: 1,
       entries: [{ key: 'FS2016', status: 'verified', role: 'origin', motivation: 'Context', verifiedNote: 'Checked' }],
@@ -838,15 +838,34 @@ test('Stage 5 prose_only polish plan does not auto-waive referee when revisionSc
     assert.equal(externalDeliverV2.currentVersion, 'v1');
     assert.ok(externalDeliverV2.blockers.some(b => b.gate === 'referee'));
 
+    for (const draft of [
+      await h.paper_deliver({ version: 'v2', revisionScope: 'prose_only' }, editorCtx),
+      await paperService.invoke({ action: 'deliver', paperId: 'paper-scope-1', version: 'v2', revisionScope: 'citation_only' }),
+    ]) {
+      assert.equal(draft.ready, false);
+      assert.equal(draft.revisionScope, 'math');
+      assert.deepEqual(draft.blockers.map(b => b.gate), ['referee']);
+      assert.equal(draft.currentVersion, 'v1');
+    }
     const v2BeforeRef = await paperService.store.readVersionStatus('paper-scope-1', 'v2');
     assert.equal(v2BeforeRef.frozen, false);
 
     // After blind referee passes, v2 promotes to READY
     await h.paper_dispatch({ role: 'referee', round: 1, task: 'Blind referee v2 hypothesis change' }, editorCtx);
-    const readyV2 = await h.paper_deliver({ version: 'v2' }, editorCtx);
+    const section = 'versions/v2/manuscript/sections/02-main.tex';
+    const reviewed = await paperService.store.readText('paper-scope-1', section);
+    await paperService.store.writeText('paper-scope-1', section, reviewed.replace('weaker continuity', 'boundedness'));
+    await h.paper_compile({ version: 'v2' }, editorCtx);
+    const stale = await h.paper_deliver({ version: 'v2', confirmMicroEdit: true, staleDiffSummary: 'Wording only.' }, editorCtx);
+    assert.ok(stale.blockers.some(b => b.gate === 'referee' && b.stale));
+
+    await paperService.store.writeText('paper-scope-1', section, '% Editorial note\n' + reviewed);
+    await h.paper_compile({ version: 'v2' }, editorCtx);
+    const readyV2 = await h.paper_deliver({ version: 'v2', confirmMicroEdit: true, staleDiffSummary: 'Editorial comment only.' }, editorCtx);
     assert.equal(readyV2.ready, true);
     assert.equal(readyV2.stamp, 'READY');
     assert.equal(readyV2.currentVersion, 'v2');
+    assert.ok(readyV2.warnings.some(w => w.includes('Editorial comment only.')));
     assert.equal((await paperService.store.readVersionStatus('paper-scope-1', 'v2')).frozen, true);
 
     // Pure prose edit in v3 with explicit revisionScope: 'prose_only' promotes without a new blind referee

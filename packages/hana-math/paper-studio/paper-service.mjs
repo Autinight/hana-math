@@ -18,7 +18,6 @@ import {
   readManuscriptTexFiles,
 } from './paper-tools.mjs';
 import {
-  REVISION_SCOPES,
   computeOpenMustFixIssues,
   evaluateReadinessGate,
   renderDeliveryManifest,
@@ -223,19 +222,17 @@ export function createPaperService(sdk, {
       ? await computeVersionManuscriptDiff(store, pid, versionStatus.baseVersion, ver)
         .catch(() => ({ baseVersion: versionStatus.baseVersion, version: ver, complete: false }))
       : null;
-    const effectiveRevisionScope = versionStatus.pipeline === 'polish'
-      && baseVersionDiff?.complete && REVISION_SCOPES.includes(revisionScope) ? revisionScope : 'math';
-    const [headlineCheck, ledger, citationReviews, refereeReviews, latestDiagnosis] = await Promise.all([
+    const [headlineCheck, ledger, citationReviews, refereeReviews, latestDiagnosis, base] = await Promise.all([
       reader.verifyHeadlineFacts(meta.sources),
       store.readJson(pid, 'REFERENCE_LEDGER.json'),
       texScan.citeKeys.length ? loadVersionReviews(store, pid, ver, 'citation') : [],
-      effectiveRevisionScope === 'math' ? loadVersionReviews(store, pid, ver, 'referee') : [],
+      loadVersionReviews(store, pid, ver, 'referee'),
       readingDiagnosis(store, pid, versionStatus),
+      baseVersionDiff?.complete ? store.readVersionStatus(pid, versionStatus.baseVersion) : null,
     ]);
-    const base = effectiveRevisionScope === 'prose_only' && texScan.citeKeys.length && !citationReviews.length
-      ? await store.readVersionStatus(pid, versionStatus.baseVersion) : null;
     const gate = evaluateReadinessGate({
-      baseCitationDigest: base?.frozen && base.status === 'READY' ? base.citationDigest : null,
+      base: base?.frozen && base.status === 'READY' ? base : null,
+      bodyDigest: digestInfo.bodyDigest,
       manuscriptDigest: digestInfo.digest,
       texDigest: digestInfo.texDigest,
       citationDigest: digestInfo.citationDigest,
@@ -249,7 +246,7 @@ export function createPaperService(sdk, {
       confirmMicroEdit,
       staleDiffSummary,
       pipeline: versionStatus?.pipeline || 'draft',
-      revisionScope: effectiveRevisionScope,
+      revisionScope,
     });
 
     const promoted = gate.ready && !versionStatus.frozen;

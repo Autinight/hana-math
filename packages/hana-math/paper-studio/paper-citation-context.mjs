@@ -87,15 +87,18 @@ function contextBlocks(text) {
 
 // Only main.tex has a known end. Exempt an explicitly titled, plain-text
 // acknowledgments section there, never the prose preceding its heading.
-export function citationTexContext(path, text) {
+export function texContexts(path, text) {
   const blocks = contextBlocks(text);
+  const digest = () => createHash('sha256').update(JSON.stringify(blocks.map(block => block.text))).digest('hex');
+  const body = digest();
   if (path === 'main.tex') {
     let end = blocks.length;
     while (blocks[end - 1]?.footer) end--;
     const thanks = blocks.findLastIndex(block => block.thanks);
     if (thanks >= 0 && blocks.slice(thanks + 1, end).every(block => block.prose)) {
       blocks.splice(thanks, end - thanks);
+      return { body, citation: digest() };
     }
   }
-  return createHash('sha256').update(JSON.stringify(blocks.map(block => block.text))).digest('hex');
+  return { body, citation: body };
 }

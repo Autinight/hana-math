@@ -883,6 +883,7 @@ export function createPaperToolHandlers({
       runId: binding.runId,
       manuscriptDigest: digestInfo.digest,
       texDigest: digestInfo.texDigest,
+      bodyDigest: digestInfo.bodyDigest,
       submittedAt: Date.now(),
       ...validated,
     };
