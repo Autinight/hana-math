@@ -437,6 +437,20 @@ for (const [method, code] of [
   assert.equal(attempts, 1);
 });
 
+test('a queued task with the wrong problem is never linked, even when both IDs match', async t => {
+  const f = await setup(t);
+  const create = f.projects.create;
+  f.projects.create = async (...args) => { await create(...args); throw new Error('lost return'); };
+  const { handoffId } = await f.prepare();
+  await rejects(f.run('execute', handoffId), 'CREATE_UNCONFIRMED');
+  Object.assign(f.actual, { state: 'queued', problem: 'A different goal' });
+  await rejects(f.run('check', handoffId), 'RECEIPT_MISMATCH');
+  assert.deepEqual(await f.service.links(user, { projectId }), { items: [] });
+  f.actual.problem = problem;
+  assert.equal((await f.run('check', handoffId)).state, 'queued');
+  assert.equal(f.calls.create.length, 1);
+});
+
 test('an unknown creation result stays pending and a late task is matched only to its original project', async t => {
   const f = await setup(t);
   let attempts = 0;

@@ -2103,11 +2103,14 @@ for (const edit of ['A updated', 'B updated', 'B abandoned'])
         good(await tool('math_worker_handoff', { status: 'blocked', summary: 'Still answering A.' }, session.context));
       } else if (session.workerIndex === 1) {
         good(await tool('gm_add', { kind: 'direction', claim: 'Before' }, session.context));
-        const receipt = good(await tool('fact_submit', { statement: 'For every $x$, $x=x$.',
-          proof: 'This follows by reflexivity of equality.', predecessors: [], glossary_introduces: {} }, session.context));
+        const candidate = { statement: 'For every $x$, $x=x$.',
+          proof: 'This follows by reflexivity of equality.', predecessors: [], glossary_introduces: {} };
+        const receipt = good(await tool('fact_submit', candidate, session.context));
         assert.equal(receipt.pending, true);
         submissionId = receipt.submissionId;
         pendingRead = await read();
+        await tool('math_worker_handoff', { status: 'blocked', summary: 'Still waiting for review.' }, session.context);
+        await tool('fact_submit', candidate, session.context);
       } else {
         second.resolve(session);
         good(await tool('gm_add', { kind: 'direction', claim: 'After' }, session.context));
@@ -2147,8 +2150,11 @@ for (const edit of ['A updated', 'B updated', 'B abandoned'])
   assert.deepEqual(laterRead.details, pendingRead.details);
   assert.ok(!JSON.stringify(laterRead).includes(submissionId));
   const failures = good(await h.tool('math_project', { action: 'doctor', projectId: h.pid })).runs[0].workerToolFailures;
-  assert.deepEqual(failures.map(({ assignmentVersion, verificationState, submissionId }) => [assignmentVersion, verificationState, submissionId]),
-    [[1, 'pending', submissionId], edit === 'A updated' ? [2, 'assignment-mismatch', undefined] : [1, 'accepted', submissionId]]);
+  assert.deepEqual(failures.map(row => row.code), ['WORKER_REVIEW_UNAVAILABLE', 'HANDOFF_SUBMISSION_PENDING',
+    'SUBMISSION_ALREADY_PENDING', 'WORKER_REVIEW_UNAVAILABLE']);
+  const claim = row => [row.assignmentVersion, row.verificationState, row.submissionId];
+  for (const row of failures.slice(0, 3)) assert.deepEqual(claim(row), [1, 'pending', submissionId]);
+  assert.deepEqual(claim(failures[3]), edit === 'A updated' ? [2, 'assignment-mismatch', undefined] : [1, 'accepted', submissionId]);
   if (edit !== 'A updated') {
     assert.equal(log.assignmentVersion, 1);
     assert.equal(log.handoff.assignmentVersion, 1);
