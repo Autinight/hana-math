@@ -1960,7 +1960,12 @@ test('T33 branch selection governs summaries, task accounting and complete conte
   const run = await dispatch('Iris', 'original');
   assert.deepEqual((await bound({ action: 'branch_list', query: 'No such branch' })).branches, []);
   assert.deepEqual((await bound({ action: 'branch_list', fields: ['branchId'] })).branches, [{ branchId }]);
-  assert.equal((await call({ action: 'task_list' }, other, 'math_team_refinement')).activeTaskId, null);
+  const { error } = await call({ action: 'task_transition', taskId: second.taskId, toStatus: 'running' }, other, 'math_team_refinement');
+  assert.equal(error.code, 'REFINEMENT_CONCURRENCY_LIMIT');
+  const { tool, action, arguments: args } = error.recovery;
+  const visible = await call({ action, ...args }, other, tool);
+  assert.equal(visible.activeTaskId, null, JSON.stringify(visible.error));
+  assert.equal(JSON.stringify(error).includes(taskId), false);
   const statement = 'Rectifiability ' + 'A'.repeat(40000) + ' if the measure is finite.';
   const cross = await seedVerifiedFact(f.dataDir, projectId, { statement, proof: 'Synthetic argument.' });
   const search = { action: 'context_layer', branchId, taskId, layer: 'L4', query: 'Rectifiability' };
@@ -1999,6 +2004,9 @@ test('T33 branch selection governs summaries, task accounting and complete conte
   }
   assert.equal(outputs.at(-1).task.activeWorkerRun.researcher, 'Iris');
   await stop({ runId: run.run.runId });
+  const denied = await bound({ action: 'task_transition', taskId, toStatus: 'abandoned' });
+  assert.equal(denied.error?.category, 'user_decision_required');
+  assert.equal((await task(taskId)).status, 'paused');
 });
 
 test('X02 refinement uses its own worker limit and the shared point balance independently', async t => {

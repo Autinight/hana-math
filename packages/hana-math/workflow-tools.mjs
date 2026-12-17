@@ -98,7 +98,7 @@ function workflowErrorReply(error, rawArgs = null) {
       : (classified.message || 'The workflow request failed due to a Host or storage error.');
   } else if (
     (SAFE_WORKFLOW_EXACT_CODES.has(code) || SAFE_WORKFLOW_PREFIXES.some((p) => code.startsWith(p)))
-    && typeof error?.message === 'string' && error.message.trim()
+    && typeof error?.message === 'string' && error.message.trim() && (error.message !== code || !classified.message)
   ) {
     message = error.message.replace(ABSOLUTE_PATH_RE, '<redacted-path>').replace(/[\r\n]+/g, ' ').trim().slice(0, 512);
   } else {

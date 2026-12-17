@@ -936,7 +936,6 @@ test('Phase 2 E2E: completed project refinement stop_worker & abandon leave orig
   const runPromise = f.launchScheduledWorkerRun(launched.run.runId);
   await enteredPromise;
 
-  // Stop refinement worker mid-run with force:true (Creator allowed as emergency brake), then Refiner abandons task
   const stopRes = await f.projectSvc.refinement({
     action: 'stop_worker',
     projectId,
@@ -947,13 +946,13 @@ test('Phase 2 E2E: completed project refinement stop_worker & abandon leave orig
   await runPromise;
 
   assert.equal(stopRes.originalGoalUntouched, true);
-  const abandoned = await f.projectSvc.refinement({
-    action: 'task_transition',
-    projectId,
-    taskId: task.taskId,
-    toStatus: 'abandoned',
-    reason: 'Alternate route not shorter',
-  }, refinerCtx2);
+  const decision = { projectId, taskId: task.taskId, decision: 'abandon', reason: 'Alternate route not shorter' };
+  await assert.rejects(f.projectSvc.refinement({
+    action: 'task_transition', taskId: task.taskId, toStatus: 'abandoned',
+  }, refinerCtx2), { code: 'REFINEMENT_DECISION_CONFIRMATION_REQUIRED' });
+  await assert.rejects(f.projectSvc.decideRefinementReview(decision, f.creatorOrigin),
+    { code: 'REFINEMENT_DECISION_CONFIRMATION_REQUIRED' });
+  const abandoned = await f.projectSvc.decideRefinementReview({ ...decision, confirm: true }, f.creatorOrigin);
   assert.equal(abandoned.task.status, 'abandoned');
   assert.equal(abandoned.branchStatus, 'abandoned');
 

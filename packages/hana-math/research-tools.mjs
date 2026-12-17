@@ -36,6 +36,7 @@ import {
 import { normalizeToolInput, exampleForTool, MAIN_TOOLS } from './tool-normalizer.mjs';
 import { VERIFICATION_REASONS } from './verification-report.mjs';
 import { REFINER_READ_TOOLS } from './refiner-session.mjs';
+import { checkRefinerTransition, REFINER_TASK_STATUSES } from './refinement/primitives.mjs';
 import { classifyToolError } from './error-catalog.mjs';
 import { defineActionTool, validateAgainstRawSchema } from './action-registry.mjs';
 
@@ -366,10 +367,8 @@ function validate(name, input, projects = false, declaration, publishedName = na
       });
     }
     if (input.action === 'task_transition') {
-      check(input.toStatus !== 'merged' && input.toStatus !== 'saved_alternative', 'REFINEMENT_MERGE_REQUIRES_USER_APPROVAL',
-        'Use decide_refinement_review with the exact reviewId and confirm:true after a separate decision by the user or Director.');
-      check(['draft', 'ready', 'running', 'paused', 'validating', 'review_ready', 'abandoned', 'blocked', 'failed'].includes(input.toStatus),
-        'RESEARCH_TOOL_INVALID_INPUT');
+      checkRefinerTransition(input.toStatus);
+      check(REFINER_TASK_STATUSES.includes(input.toStatus));
     }
     if (input.action === 'context_layer') {
       check(['L0', 'L1', 'L2', 'L3', 'L4'].includes(String(input.layer).toUpperCase()), 'RESEARCH_TOOL_INVALID_INPUT');
@@ -1188,7 +1187,7 @@ const refinementDefinition = {
     constraints: refinementConstraintsSchema,
     taskBudget: refinementBudgetSchema,
     factIds: { type: 'array', minItems: 1, maxItems: 64, items: fidSchema },
-    toStatus: { type: 'string', enum: ['draft', 'ready', 'running', 'paused', 'validating', 'review_ready', 'abandoned', 'blocked', 'failed'] },
+    toStatus: { type: 'string', enum: REFINER_TASK_STATUSES },
     status: str(32, true),
     reason: str(2048, false),
     handoff: str(32768, false),
@@ -1252,6 +1251,7 @@ function refinementTool(name, role) {
       (action === 'run_worker' ? required : optional).push('researcher');
     }
     const example = { ...spec.example };
+    if (!external) delete example.projectId;
     if (role === 'team' && action === 'run_worker') {
       delete example.workerId;
       example.researcher = 'Iris';

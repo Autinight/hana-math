@@ -17,6 +17,7 @@ import { normalizeProjectLineage } from '../data-compat.mjs';
 import { REFINEMENT_REVIEW_DELIVERY } from '../id-resolver.mjs';
 import { callerLabel } from '../operator-identity.mjs';
 import { setRefinementWorkerRuns } from '../proof-refinement-service.mjs';
+import { checkRefinerTransition } from '../refinement/primitives.mjs';
 import {
   APP, START_REJECTIONS,
   object, copy, failure, check, fields, text, code,
@@ -782,8 +783,7 @@ export function createProjectRefinementOrchestration({
       return taskView(p, result, { activity, includeRoster: actorRole === 'refiner' });
     }
     if (action === 'task_transition') {
-      // The refiner cannot publish a proof via a task transition.
-      check(args.toStatus !== 'merged' && args.toStatus !== 'saved_alternative', 'REFINEMENT_MERGE_REQUIRES_USER_APPROVAL');
+      checkRefinerTransition(args.toStatus);
       if (actorRole === 'refiner') {
         const taskRes = await proofRefinement.getTask({ projectId, taskId: args.taskId });
         check(taskRes.task.branchId === boundBranchId, 'REFINEMENT_BRANCH_SCOPE_DENIED');

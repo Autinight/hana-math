@@ -13,6 +13,7 @@ export const REFINEMENT_TASK_STATUSES = Object.freeze([
 ]);
 export const ACTIVE_REFINEMENT_STATUSES = Object.freeze(new Set(['running', 'validating']));
 export const TERMINAL_REFINEMENT_STATUSES = Object.freeze(new Set(['merged', 'saved_alternative', 'abandoned']));
+export const REFINER_TASK_STATUSES = Object.freeze(REFINEMENT_TASK_STATUSES.filter(status => !TERMINAL_REFINEMENT_STATUSES.has(status)));
 export const MAX_ACTIVE_REFINEMENT_TASKS_PER_PROJECT = 1;
 export const ORIGINAL_PROJECT_READONLY_AUTHORITY = 'original-project-readonly';
 export const REFINEMENT_MEMORY_AUTHORITY = 'refinement-branch-non-canonical-memory';
@@ -47,6 +48,11 @@ export function fail(code, message, details = null) {
 
 export function check(ok, code, message, details = null) {
   if (!ok) throw fail(code, message, details);
+}
+
+export function checkRefinerTransition(status) {
+  check(!TERMINAL_REFINEMENT_STATUSES.has(status),
+    status === 'abandoned' ? 'REFINEMENT_DECISION_CONFIRMATION_REQUIRED' : 'REFINEMENT_MERGE_REQUIRES_USER_APPROVAL');
 }
 
 export function cleanText(value, maxBytes, code, { required = false, singleLine = false } = {}) {

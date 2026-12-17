@@ -119,6 +119,8 @@ export function classifyToolError(code, { cause = null, args = null, toolName = 
   }
   const team = ['math_team_goal', 'math_team_main', 'math_team_explore', 'math_team_subgoal'].includes(toolName);
   const legacyMain = ['math_project_main', 'math_goal_main', 'math_assign', 'math_subgoal'].includes(toolName);
+  const refiner = toolName === 'math_refiner' || toolName === 'math_team_refinement';
+  const refinementTool = refiner ? toolName : 'math_proof_refinement';
   const mainGoal = team ? 'math_team_goal' : 'math_goal_main';
   const mainProject = team ? 'math_team_main' : 'math_project_main';
   const projectId = safeId(args?.projectId) || safeId(args?.sourceProjectId);
@@ -128,6 +130,10 @@ export function classifyToolError(code, { cause = null, args = null, toolName = 
   const paperId = safeId(args?.paperId);
   const proposalId = safeId(args?.proposalId);
   const details = safeDetails(cause);
+  if (refiner && (code === 'REFINEMENT_MERGE_REQUIRES_USER_APPROVAL' || code === 'REFINEMENT_DECISION_CONFIRMATION_REQUIRED')) {
+    return { category: 'user_decision_required', retryable: false,
+      message: 'Leave publication and abandonment to the authorized external decision maker.' };
+  }
   if (toolName === 'math_proof_refinement' && ['plan_save', 'plan_get', 'plan_start'].includes(args?.action)) {
     switch (code) {
       case 'REFINEMENT_PLAN_NOT_FOUND':
@@ -331,6 +337,8 @@ export function classifyToolError(code, { cause = null, args = null, toolName = 
         message: 'The refiner role (or main role fallback) does not have a saved model in Math Settings. Configure a model in Math Settings before starting refinement.',
       };
     case 'REFINEMENT_PROJECT_GOAL_ACTIVE':
+      if (refiner) return { category: 'recoverable_state', retryable: false,
+        message: 'The original Goal is active. Refinement must wait for an inactive Goal and settled work.' };
       return {
         category: 'recoverable_state',
         retryable: false,
@@ -372,14 +380,14 @@ export function classifyToolError(code, { cause = null, args = null, toolName = 
       return {
         category: 'recoverable_state',
         retryable: false,
-        message: 'Another refinement task is already active in this project (V1 allows at most 1 concurrent active refinement task). Inspect or pause the active task first.',
+        message: 'Another refinement task is active. Check the tasks visible to you before continuing.',
         recovery: {
-          tool: 'math_proof_refinement',
+          tool: refinementTool,
           action: 'task_list',
           arguments: { ...(projectId ? { projectId } : {}) },
           requiresUserApproval: false,
         },
-        ...(details ? { details } : {}),
+        ...(!refiner && details ? { details } : {}),
       };
     case 'REFINEMENT_COVERAGE_EXPIRED':
       return {
@@ -393,7 +401,7 @@ export function classifyToolError(code, { cause = null, args = null, toolName = 
         retryable: false,
         message: 'Candidate review snapshot changed before confirmation. Fetch the latest task review snapshot and re-review before confirming.',
         recovery: {
-          tool: 'math_proof_refinement',
+          tool: refinementTool,
           action: 'task_get',
           arguments: { ...(projectId ? { projectId } : {}), ...(taskId ? { taskId } : {}) },
           requiresUserApproval: false,
@@ -401,29 +409,19 @@ export function classifyToolError(code, { cause = null, args = null, toolName = 
         ...(details ? { details } : {}),
       };
     case 'REFINEMENT_BASELINE_CONFLICT':
-      return {
-        category: 'recoverable_state',
-        retryable: false,
-        message: 'Baseline Proof Artifact is behind the current lineage head. Refresh diff or save as a non-canonical alternative instead of overwriting.',
-        recovery: {
-          tool: 'math_proof_refinement',
-          action: 'branch_get',
-          arguments: { ...(projectId ? { projectId } : {}), ...(branchId ? { branchId } : {}) },
-          requiresUserApproval: false,
-        },
-        ...(details ? { details } : {}),
-      };
     case 'REFINEMENT_FROZEN_ORIGINAL_ERROR':
       return {
         category: 'recoverable_state',
         retryable: false,
-        message: 'Refinement branch is frozen pending original-proof error review. Resolve the error review before running tasks or preparing merge.',
+        message: code === 'REFINEMENT_FROZEN_ORIGINAL_ERROR' ? 'The branch is frozen. Check the outstanding defect report.'
+          : 'The baseline is behind the current proof version. Check the branch and compare the proofs again.',
         recovery: {
-          tool: 'math_proof_refinement',
-          action: 'branch_get',
+          tool: refinementTool,
+          action: branchId ? 'branch_get' : 'branch_list',
           arguments: { ...(projectId ? { projectId } : {}), ...(branchId ? { branchId } : {}) },
           requiresUserApproval: false,
         },
+        ...(details ? { details } : {}),
       };
     case 'REFINEMENT_SCOPE_OUTSIDE_CLOSURE':
       return {
@@ -608,7 +606,8 @@ export function classifyToolError(code, { cause = null, args = null, toolName = 
       return {
         category: 'user_decision_required',
         retryable: false,
-        message: 'Finalizing a refinement review (merge_promote, save_alternative, or abandon) requires an explicit decision by the user or Director. Retry with confirm: true and the exact reviewId once confirmed.',
+        message: args?.decision === 'abandon' ? 'Obtain explicit authorization to abandon this task.'
+          : 'Merging or saving a proof requires an explicit decision by the user or Director. Once confirmed, use confirm: true and the exact reviewId.',
         ...(details ? { details } : {}),
       };
 
