@@ -323,7 +323,7 @@ test('M04 damaged project doctor returns a fixed code while a separate valid pro
   assert.equal(await fs.readFile(file, 'utf8'), 'PRIVATE_BROKEN_JSON');
 });
 
-test('D04 Project readiness preserves dispatch and all run history, and never starts an old worker', async t => {
+test('D04 A06 Main recovery preserves a saved Worker dispatch and checks its model only on the next launch', async t => {
   const f = await fixture(t, { recoveryIdle: true }), p = await f.create({ problem: 'opaque d04', startGoal: false }), validations = [];
   f.research.validateWorkerDispatch = async input => { validations.push(structuredClone(input)); return structuredClone(input); };
   const dispatch = { model: { provider: 'fixture-provider', id: 'fixture-model' }, thinkingLevel: 'high' };
@@ -332,17 +332,25 @@ test('D04 Project readiness preserves dispatch and all run history, and never st
   await admissionsTurn(); assert.equal((await f.service.dispose()).cleanupPending, false);
   const projectFile = path.join(f.dataDir, 'research/projects', p.projectId, 'project.json'), before = await fs.readFile(projectFile);
   const counts = { sends: f.calls.sends.length, creates: f.calls.sessions.length, starts: f.calls.starts.length };
+  f.research.validateWorkerDispatch = async input => {
+    validations.push(structuredClone(input));
+    throw Object.assign(new Error('fixture'), { code: 'MODEL_NOT_AVAILABLE' });
+  };
   await f.open(); assert.equal(f.calls.sends.length, counts.sends);
   const first = f.service.activateRestarts(); await Promise.all([first, f.service.activateRestarts()]);
   assert.equal((await f.service.goal('status', { projectId: p.projectId }, origin)).state, 'active');
   assert.equal(f.calls.sends.length, counts.sends + 1); assert.equal(f.calls.sessions.length, counts.creates); assert.equal(f.calls.starts.length, counts.starts);
-  assert.deepEqual(await fs.readFile(projectFile), before); assert.deepEqual(validations.at(-1), dispatch);
+  assert.deepEqual(await fs.readFile(projectFile), before);
+  assert.deepEqual(validations, [dispatch]);
+  await assert.rejects(f.service.start({ projectId: p.projectId }, p.context), { code: 'MODEL_NOT_AVAILABLE' });
+  assert.deepEqual(validations, [dispatch, dispatch]);
+  assert.equal(f.calls.starts.length, counts.starts);
 });
 
-for (const gate of ['historical-run', 'missing-run', 'unknown-run', 'core', 'agent', 'busy', 'dispatch', 'project-state', 'worker-state']) test(`D04 Project recovery gate ${gate} blocks without replacing main or replaying workers`, async t => {
+for (const gate of ['historical-run', 'missing-run', 'unknown-run', 'core', 'agent', 'busy', 'project-state', 'worker-state']) test(`D04 Project recovery gate ${gate} blocks without replacing main or replaying workers`, async t => {
   const f = await fixture(t, { recoveryIdle: true }), p = await f.create({ problem: 'opaque d04 gate', startGoal: false });
   f.research.validateWorkerDispatch = async input => structuredClone(input);
-  await f.service.assign({ task: 'opaque recovery gate', ...(gate === 'dispatch' ? { model: { provider: 'fixture-provider', id: 'fixture-model' } } : {}) }, p.context);
+  await f.service.assign({ task: 'opaque recovery gate' }, p.context);
   let first;
   if (['historical-run', 'missing-run', 'unknown-run'].includes(gate)) {
     first = await f.service.start({ projectId: p.projectId }, p.context); await f.service.stop({ projectId: p.projectId }, p.context);
@@ -362,7 +370,6 @@ for (const gate of ['historical-run', 'missing-run', 'unknown-run', 'core', 'age
   }
   if (gate === 'agent') f.agents[0].ownerPluginId = 'foreign';
   if (gate === 'busy') { const context = f.sdk.sessions.context; f.sdk.sessions.context = async input => ({ ...await context(input), isStreaming: true }); }
-  if (gate === 'dispatch') f.research.validateWorkerDispatch = async () => { throw Object.assign(new Error('fixture'), { code: 'MODEL_NOT_AVAILABLE' }); };
   if (gate === 'core') {
     const root = path.join(f.dataDir, 'research/projects', p.projectId, 'core'); await fs.mkdir(root, { recursive: true });
     await fs.writeFile(path.join(root, 'damaged.json'), '{}');
@@ -371,7 +378,7 @@ for (const gate of ['historical-run', 'missing-run', 'unknown-run', 'core', 'age
   await f.open(); await f.service.activateRestarts();
   const result = await f.service.goal('status', { projectId: p.projectId }, origin);
   assert.equal(result.state, 'blocked'); assert.equal(f.calls.sends.length, counts.sends); assert.equal(f.calls.sessions.length, counts.sessions); assert.equal(f.calls.starts.length, counts.starts);
-  assert.equal(result.error, { 'historical-run': 'PROJECT_WORKER_UNSETTLED', 'missing-run': 'PROJECT_RECOVERY_RUN_UNKNOWN', 'unknown-run': 'PROJECT_RECOVERY_RUN_UNKNOWN', core: 'PROJECT_CORE_UNSETTLED', agent: 'PROJECT_MAIN_DENIED', busy: 'MAIN_CONTROL_MAIN_NOT_IDLE', dispatch: 'MODEL_NOT_AVAILABLE', 'project-state': 'PROJECT_RECOVERY_UNSETTLED', 'worker-state': 'PROJECT_WORKER_UNSETTLED' }[gate]);
+  assert.equal(result.error, { 'historical-run': 'PROJECT_WORKER_UNSETTLED', 'missing-run': 'PROJECT_RECOVERY_RUN_UNKNOWN', 'unknown-run': 'PROJECT_RECOVERY_RUN_UNKNOWN', core: 'PROJECT_CORE_UNSETTLED', agent: 'PROJECT_MAIN_DENIED', busy: 'MAIN_CONTROL_MAIN_NOT_IDLE', 'project-state': 'PROJECT_RECOVERY_UNSETTLED', 'worker-state': 'PROJECT_WORKER_UNSETTLED' }[gate]);
 });
 
 async function createReadyProject(f) {

@@ -77,14 +77,14 @@ export function createPrivateDispatch({ onSettled, mainSessions, pool, store, sl
   const launching = new Set();
 
   function scope(p) {
-    const { sessionId, sessionPath, agentId } = p.meta.main;
+    const { sessionId, sessionPath, agentId, cwd, kind } = p.meta.main;
     const { goalId, generation, state } = getGoals().peekState(idOf(p));
-    return { projectId: idOf(p), sessionId, sessionPath, agentId, goalId, generation, state };
+    return { projectId: idOf(p), sessionId, sessionPath, agentId, cwd, kind, goalId, generation, state };
   }
-  function guardFor(p, ctx, before, binding) {
+  function guardFor(p, ctx, before) {
     const guard = () => {
       ready(p); assertNotSuperseded(p);
-      check(p.meta.schemaVersion === 2 && binding?.privatePool && binding === p.meta.main
+      check(p.meta.schemaVersion === 2 && p.meta.main.privatePool
         && !p.rebindingMain && !p.recoveringSetup
         && fingerprint(scope(p)) === fingerprint(before), 'POOL_DECISION_STALE');
     };
@@ -154,7 +154,7 @@ export function createPrivateDispatch({ onSettled, mainSessions, pool, store, sl
   async function status(p, ctx) {
     const actor = await authorize(p, ctx, false, undefined, { readOnly: true });
     await reconcile(idOf(p));
-    const before = scope(p), binding = p.meta.main;
+    const before = scope(p);
     const project = roster.publicProject(p);
     const result = await pool.transaction(async ({ index }) => {
       if (!index.grants[idOf(p)]) return { ...project, revision: 0, authorized: false, researchers: null };
@@ -185,7 +185,7 @@ export function createPrivateDispatch({ onSettled, mainSessions, pool, store, sl
       if (outstanding.length) result.outstanding = outstanding;
       if (p.unconfirmedResults) result.unconfirmedResults = 'Some earlier results could not be confirmed.';
     }
-    check(p.meta.main === binding && fingerprint(scope(p)) === fingerprint(before), 'POOL_DECISION_STALE');
+    check(p.meta.main?.privatePool && fingerprint(scope(p)) === fingerprint(before), 'POOL_DECISION_STALE');
     await authorize(p, ctx, actor === 'main', undefined, { readOnly: true });
     return result;
   }
@@ -488,7 +488,7 @@ export function createPrivateDispatch({ onSettled, mainSessions, pool, store, sl
     const p = await boundMain(ctx);
     check(p.meta.schemaVersion === 2 && (args.projectId === undefined || args.projectId === idOf(p)), 'PROJECT_MAIN_DENIED');
     args.projectId = idOf(p);
-    const before = scope(p), authority = guardFor(p, ctx, before, p.meta.main);
+    const before = scope(p), authority = guardFor(p, ctx, before);
     const ticket = args.action === 'spawn' ? getGoals().admit(idOf(p)) : null;
     return execute(p, ctx, args, before, authority, ticket);
   }

@@ -10,7 +10,8 @@ import { MAX_PROJECT_WORKERS, PROJECT_WORKER_IDS, isResearcherId, isProjectWorke
 import { normalizeIdempotencyKey } from '../idempotency-store.mjs';
 import { extractSnippet } from '../session-naming.mjs';
 import { readLocalSubgoalsSync, formatAssignSubgoalAdvisory } from '../subgoal-telemetry.mjs';
-import { legacySubgoalTool,
+import {
+  legacySubgoalTool, mainIdentity, sameMain,
   START_REJECTIONS, SUBGOAL_ID,
   object, copy, failure, check, fields, text, json, code,
   workersOf, assertNotSuperseded, workerRecordValid,
@@ -174,7 +175,7 @@ export function createProjectWorkerSlots({
   function admitMainWorker(p, binding) {
     const goals = getGoals();
     // An idempotency write can finish after the authorizing Main has been replaced.
-    check(p.meta.main === binding && !p.rebindingMain, 'PROJECT_MAIN_DENIED');
+    check(sameMain(p.meta.main, binding) && !p.rebindingMain, 'PROJECT_MAIN_DENIED');
     return goals.admit(p.meta.projectId);
   }
 
@@ -188,7 +189,7 @@ export function createProjectWorkerSlots({
     const hasSubgoalId = Object.hasOwn(args, 'subgoalId');
     check(!hasSubgoalId || args.subgoalId === null || (typeof args.subgoalId === 'string' && SUBGOAL_ID.test(args.subgoalId)), 'PROJECT_INVALID_INPUT');
     const subgoalId = hasSubgoalId && typeof args.subgoalId === 'string' ? args.subgoalId : null;
-    const p = await boundMain(ctx), binding = p.meta.main; live(p); assertNotSuperseded(p); check(p.meta.schemaVersion !== 2, 'POOL_LEGACY_DENIED'); const worker = workerFor(p, args), workerId = worker.workerId, multi = workersOf(p.meta).length > 1;
+    const p = await boundMain(ctx), binding = mainIdentity(p.meta.main); live(p); assertNotSuperseded(p); check(p.meta.schemaVersion !== 2, 'POOL_LEGACY_DENIED'); const worker = workerFor(p, args), workerId = worker.workerId, multi = workersOf(p.meta).length > 1;
     if (deferHistoricalWork) { await goals.prepareProject(p.meta.projectId); live(p); }
     const taskContent = args.task.endsWith('\n') ? args.task : args.task + '\n';
     const taskSha = createHash('sha256').update(taskContent).digest('hex');
@@ -414,7 +415,10 @@ export function createProjectWorkerSlots({
     fields(args, ['projectId', 'workerId', 'timeoutSeconds', 'model', 'thinkingLevel', 'idempotencyKey'], ['projectId']); workerOf(args);
     const idempotencyKey = normalizeIdempotencyKey(args.idempotencyKey);
     if (args.timeoutSeconds !== undefined) check(Number.isInteger(args.timeoutSeconds) && args.timeoutSeconds >= 60 && args.timeoutSeconds <= MAX_TIMER_SECONDS, 'INVALID_TIMEOUT');
-    const p = get(args.projectId), binding = p.meta.main; await authorize(p, ctx, true); live(p); assertNotSuperseded(p); check(p.meta.schemaVersion !== 2, 'POOL_LEGACY_DENIED'); const worker = workerFor(p, args);
+    const p = get(args.projectId);
+    await authorize(p, ctx, true);
+    const binding = mainIdentity(p.meta.main);
+    live(p); assertNotSuperseded(p); check(p.meta.schemaVersion !== 2, 'POOL_LEGACY_DENIED'); const worker = workerFor(p, args);
     if (deferHistoricalWork) { await goals.prepareProject(p.meta.projectId); live(p); }
     return idempotency.execute({
       scope: `project:start:${p.meta.projectId}:${worker.workerId}`,
@@ -840,12 +844,10 @@ export function createProjectWorkerSlots({
     const projectId = contextId(args.projectId);
     if (Object.hasOwn(args, 'offset')) check(Number.isSafeInteger(args.offset) && args.offset >= 0, 'PROJECT_INVALID_INPUT');
     if (Object.hasOwn(args, 'limit')) check(Number.isInteger(args.limit) && args.limit >= 1 && args.limit <= 64, 'PROJECT_INVALID_INPUT');
-    const p = get(projectId), main = p.meta.main;
-    const keys = ['sessionId', 'sessionPath', 'agentId', 'cwd', 'kind', 'namespace', 'visibility', 'ownerPluginId', 'state', 'identityConfirmed'];
-    const captured = Object.fromEntries(keys.map(key => [key, main?.[key]]));
+    const p = get(projectId), captured = mainIdentity(p.meta.main);
     const guard = () => {
       live(p); check(get(projectId) === p && p.meta.projectId === projectId, 'PROJECT_NOT_FOUND'); ready(p);
-      check(p.meta.main === main && keys.every(key => main?.[key] === captured[key]), 'PROJECT_MAIN_DENIED');
+      check(sameMain(p.meta.main, captured), 'PROJECT_MAIN_DENIED');
     };
     guard(); await bounded(authorize(p, ctx, true, guard, { readOnly: true })); guard();
     check(p.meta.schemaVersion !== 2, 'POOL_LEGACY_DENIED');

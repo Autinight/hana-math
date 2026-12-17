@@ -4,7 +4,7 @@ import { queryListItems } from '../id-resolver.mjs';
 import { operatorFields, updateOperatorAnswers, renderOperatorProfile } from '../operator-interview.mjs';
 import { operatorKey } from '../operator-identity.mjs';
 import {
-  APP, HANDLER,
+  APP, HANDLER, mainIdentity, sameMain,
   object, copy, failure, check, fields, json, workersOf,
   assertNotSuperseded, isSubproject, workerRecordValid, invocation,
 } from './primitives.mjs';
@@ -145,12 +145,7 @@ export function createProjectAccess({
     invocation(ctx);
     const assertAdmission = () => { admission(); if (!(readOnly && finalStatus && isDisposeComplete())) openForBusiness(); };
     assertAdmission();
-    // Read-only evidence cannot authorize against an in-place changed binding.
-    // Capture scalar values before even the initial asynchronous own-session list.
-    const captured = readOnly ? p.meta.main : null, projectState = p.meta.state;
-    const identityKeys = ['sessionId', 'sessionPath', 'agentId', 'cwd', 'kind', 'namespace', 'visibility', 'ownerPluginId', 'state', 'identityConfirmed'];
-    const before = captured ? Object.fromEntries(identityKeys.map(key => [key, captured[key]])) : null;
-    const binding = readOnly ? captured : p.meta.main;
+    const binding = mainIdentity(p.meta.main);
     const mainReady = p.meta.state === 'ready' && binding?.state === 'ready' && binding.identityConfirmed;
     let mainRoute = mainReady && binding.sessionPath === ctx.sessionPath;
     if (mainReady && !mainRoute && binding.agentId) {
@@ -177,18 +172,16 @@ export function createProjectAccess({
       const listed = await listAgents(); assertAdmission();
       assertMainAgent(listed, binding.agentId);
       if (readOnly) {
-        check(before && p.meta.main === binding && projectState === 'ready' && p.meta.state === 'ready'
-          && binding.state === 'ready' && binding.identityConfirmed === true
-          && identityKeys.every(key => binding[key] === before[key])
-          && ['sessionId', 'agentId', 'cwd', 'namespace', 'visibility', 'ownerPluginId'].every(key => info[key] === before[key])
-          && (info.kind === undefined || info.kind === before.kind), 'PROJECT_MAIN_DENIED');
+        check(['sessionId', 'agentId', 'cwd', 'namespace', 'visibility', 'ownerPluginId'].every(key => info[key] === binding[key])
+          && (info.kind === undefined || info.kind === binding.kind), 'PROJECT_MAIN_DENIED');
         // Host-confirmed current locator may differ from the unchanged saved
         // locator; reading evidence neither migrates it in memory nor saves it.
       }
-      const assertMainCurrent = () => check(p.meta.main === binding && (readOnly || !p.rebindingMain), 'PROJECT_MAIN_DENIED');
+      const assertMainCurrent = () => check(p.meta.state === 'ready' && sameMain(p.meta.main, binding) && (readOnly || !p.rebindingMain), 'PROJECT_MAIN_DENIED');
       assertMainCurrent();
       if (!readOnly && binding.sessionPath !== info.path) {
-        await migrateMainSessionPath(p, binding, info.path, getFollowState(p));
+        await migrateMainSessionPath(p, p.meta.main, info.path, getFollowState(p));
+        binding.sessionPath = info.path;
         assertAdmission();
       }
       if (p.detailsDeferred && !finalStatus) { await ensureProjectDetails(p); assertAdmission(); }

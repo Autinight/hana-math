@@ -78,18 +78,20 @@ export function createPrivateResults({ sdk, pool, store, research, get, getGoals
       source.kind === 'fact_accepted' || authorized(index, projectId, source)));
   }
   async function verifyRecipient(projectId, recipient, event) {
-    const p = get(projectId), main = p.meta.main;
+    const p = get(projectId);
     const checkCurrent = () => {
+      const main = p.meta.main;
       live(p); assertNotSuperseded(p);
-      check(p.meta.state === 'ready' && p.meta.schemaVersion === 2 && p.meta.main === main
+      check(p.meta.state === 'ready' && p.meta.schemaVersion === 2
         && main?.privatePool && !p.rebindingMain && main.identityConfirmed === true
         && ['agentId', 'cwd', 'kind', 'sessionId', 'sessionPath'].every(k => main[k] === recipient[k]),
       'MAIN_CONTROL_BINDING_MISMATCH');
     };
     checkCurrent();
-    const selected = await sdk.sessions.getToolSelection({ sessionId: main.sessionId });
-    const target = main.toolSelection?.resolved;
-    check(selected?.sessionId === main.sessionId && selected.effective === 'current' && selected.pendingToolNames === null
+    const selected = await sdk.sessions.getToolSelection({ sessionId: recipient.sessionId });
+    checkCurrent();
+    const target = p.meta.main.toolSelection?.resolved;
+    check(selected?.sessionId === recipient.sessionId && selected.effective === 'current' && selected.pendingToolNames === null
       && selected.ok !== false && !selected.error && Array.isArray(selected.toolNames) && Array.isArray(target)
       && target.length > 0 && selected.toolNames.length === target.length && target.every(n => selected.toolNames.includes(n)),
     'MAIN_CONTROL_TOOLS_UNCONFIRMED');

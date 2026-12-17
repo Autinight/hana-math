@@ -1,6 +1,6 @@
 # Hana Math 研究协作与全工具重写 · 施工总清单
 
-**施工中 · 2026-12-17。** 已核对 **145 / 167**。见[验收记录](#验收记录)。 共 167 个勾选项，含 57 个逐工具条目、核对边界和验收任务。原讨论①至㉚可在文末反查。勾选代表已有可复核的结果；设计确认、旧版复现、离线原型通过都不能代勾。本清单本身不启动开发、不授权部署。
+**施工中 · 2026-12-17。** 已核对 **146 / 167**。见[验收记录](#验收记录)。 共 167 个勾选项，含 57 个逐工具条目、核对边界和验收任务。原讨论①至㉚可在文末反查。勾选代表已有可复核的结果；设计确认、旧版复现、离线原型通过都不能代勾。本清单本身不启动开发、不授权部署。
 
 **实施**　[开工](#a-开工基线) · [先修缺陷](#b-优先修复) · [人员与权限](#c-私有研究员和项目授权) · [派工与停止](#d-派工改题额度和停止) · [首条消息](#e-首条消息与数学核验) · [消息与审查](#f-事件投递与定期审查) · [读回与查图](#g-研究工具与完整读回)
 
@@ -80,6 +80,7 @@
 | T25–T32 | `test_main_graph_tools`、`test_fact_prune`、`test_revocation_precedence`、`test_subproject_phase3a`、`phase3-ownership-and-tool-matrix` | 同一组 112 项及 App 的 `Main fact runtime registration`、`revocation beats pruned` 通过。核对末端和闭包统计、双路线对照、可剪后缀及共享边界、基座只读、目标重开、替代和恢复顺序。按号取归档原文不恢复，撤销优先于副本 | 差异只比较两组。已撤回的三组分页未加回 |
 | T05–T06、T10–T12 | `research-bindings`、`project-main-session`、`research/run-execution`、`research/verification`、`subproject-phase3` | 旧 Main 保留派题与启动，普通新模式仅 spawn/steer，限时规划用 `math_timed_assign`，总结拒绝再派。B2 三种交卷、同源控制与结果附件通过。普通和覆盖核验用独立声明，报告的作者、候选和问题分类按 B3 验证。父题 14 动作，子题及限时 7 个本地动作，仅获权读者有 list/get。旧子题先复现委派可见，修复后本地创建与拒绝孙级均通过。跨组 1,618/1,618，官方参数层 52 个研究声明通过 | 原有项目按已保存的会话兼容，重新选择时收窄。宿主实际下发仍需 H |
 | T13、G37 | `project-references`、`reference-read`、`research-tools`、`main-goal-worker-integration` | 参考读取九动作按挂载范围路由。单一挂载、重名和完整 ID、撤挂、空目录、部分和失败、长文中段条件与跨项目续读均与 G37、T14–T15 交叉验证 | 合成来源，未接触用户研究工作区 |
+| A06、G12 恢复和回执 | `project/access.mjs`、`project/main-handoff.mjs`、`project/private-dispatch.mjs`、`error-catalog.mjs`、`37df255` | D04 原回归要求失效的旧 Worker 模型阻止 Main 恢复。复现 blocked 后改验 Main 可恢复、委托原样保存、实际启动才拒绝、没有重复运行。其余八种恢复阻断均保留。按 Main 真实身份、工具和在途工作校验，不绑定整个项目。项目和权限等 1,550/1,550。私池错误归回五类，恢复建议指向可用操作，定向 198/198 | 首次启用团队仍按 C07 核实明确授权的配置。暂停与撤权保留真实代次约束 |
 
 ## A 开工基线
 
@@ -88,7 +89,7 @@
 - [x] **A03** 修改前记录[回归基线](#验证命令)，包括失败名称、首因、取消和跳过项。按实际注册清点工具、动作、角色、读写权限和模型收到的 Schema，区分新旧入口、限时与精炼。对本次改动涉及的旧断言，先辨明它保护的行为及适用范围，见[取舍实例](design/worker-validation.md#旧测试的取舍实例)。修缺陷时先在旧实现上复现，再用同一输入验证修复。
 - [x] **A04** 校准当前实现的两处旧夹具。[Main 动作测试](../tests/worker-handoff-and-events.test.mjs)显式核对原六项和四项 `horizons_*`，保留创建者专用动作拒绝断言；[面板测试](../tests/paper-studio-roles.test.mjs)补入 Refiner，分别核对五个研究角色和五个论文角色的 ID。本机工作树中用 Node 26.13.1 验证，两个文件 7/7 通过。此结果仅限当时的夹具；若检出仍是旧断言，在 A03 记录差异并重新校准。新模式的动作集合仍由 T02 单独验收。
 - [x] **A05** 修复 `tests/project-concurrent-delivery.test.mjs` 的 Main 工具可见性、模拟调度回执和准备失败后挂起。重现 `TOOL_NOT_AVAILABLE`、`MAIN_CONTROL_SCHEDULE_UNCONFIRMED`，核对 `enabled: true`、`intervalMs: null` 等实际字段。原来只在内存补过的 2/2 不计入。
-- [ ] **A06** 对每项独立约束验证合法操作完整可用、真正越界时无错误副作用。为特殊输入保留专门分支前，先检查通用规则能否处理，或能否[明确失败并只暂停受影响的操作](development.md#限制的设计与验收)。按[限制审查](design/research-tools.md#如何审查一项限制)核对风险依据和同类入口。
+- [x] **A06** 对每项独立约束验证合法操作完整可用、真正越界时无错误副作用。为特殊输入保留专门分支前，先检查通用规则能否处理，或能否[明确失败并只暂停受影响的操作](development.md#限制的设计与验收)。按[限制审查](design/research-tools.md#如何审查一项限制)核对风险依据和同类入口。
 - [x] **A07** 固定数学底线：文字研究，按原题的假设、量词、例外和结论执行。Worker 新候选只走 `fact_submit`，冷启动独立 Verifier 核验，校验候选与前件快照，Core 正式写入并读回确认。笔记、文献线索、Explorer 建议和交卷不作为已验 Fact；模型核验不等于形式化证明。
 
 **A03 失败与跳过。** `core-runtime` 26 项、`runtime-python-rejection` 2 项指向旧 Python 入口。`literature-service` 1 项按旧客户端名称断言，`memory-phase1` 1 项漏列工具。`project-concurrent-delivery` 2 项和 `ui` 的面板重试 1 项均在 120 秒取消。其余失败为 `contract-budget-and-hygiene` 1 项、`math-context-tool` 4 项、`operator-interview` 1 项、`worker-model-discovery` 1 项、`workspace-deferred-history` 5 项与 `workspace-init-recovery` 3 项。正在核实这些旧断言与当前契约的差异。Python 跳过真实数据对照 1 项及 Windows API / NTFS 6 项。

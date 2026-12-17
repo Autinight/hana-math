@@ -8,7 +8,7 @@ import { retireHorizonTasks } from '../horizons/dialogue.mjs';
 import { readResearchSessionInfo } from '../research-session-info.mjs';
 import { formatMainSessionTitle } from '../session-naming.mjs';
 import {
-  APP, BASE, HANDLER,
+  APP, BASE, HANDLER, mainIdentity, sameMain,
   object, copy, failure, check, fields, json, code,
   workersOf, assertNotSuperseded, isSubproject, setupTaskSettled, startupSettled,
   invocation, jobUnsettled, setupKickoff,
@@ -402,14 +402,12 @@ export function createProjectMainHandoff({
   }
 
   async function recoveryReadiness({ projectId, main, allowBusyMain = false }) {
-    const p = get(projectId), captured = p.meta.main;
-    const identityKeys = ['sessionId', 'sessionPath', 'agentId', 'cwd', 'kind', 'namespace', 'visibility', 'ownerPluginId', 'state', 'identityConfirmed'];
-    const identity = Object.fromEntries(identityKeys.map(key => [key, captured?.[key]]));
-    const before = json(p.meta), writes = [p.writes, p.coreWrites, p.targetWrites];
+    const p = get(projectId), identity = mainIdentity(p.meta.main);
+    const runs = () => workersOf(p.meta).map(w => [w.workerId, w.runs, w.lastRun, w.start.state, w.start.runId, w.assignment.state]);
+    const history = copy(runs());
     const unchanged = () => {
-      ready(p);
-      check(get(projectId) === p && p.meta.main === captured && json(p.meta) === before
-        && identityKeys.every(key => captured[key] === identity[key]), 'PROJECT_RECOVERY_CHANGED');
+      ready(p); assertNotSuperseded(p);
+      check(get(projectId) === p && sameMain(p.meta.main, identity), 'PROJECT_RECOVERY_CHANGED');
       check(['sessionId', 'sessionPath', 'agentId', 'cwd', 'kind'].every(key => main?.[key] === identity[key]), 'PROJECT_MAIN_DENIED');
       check(!p.control && !p.setup && !p.jobs.size && !p.coreBusy && !p.coreDraining && !p.coreQueue.length && !p.coreWaiting.size
         && !p.mathematicalFences.size && !p.meta.scheduleId
@@ -417,9 +415,8 @@ export function createProjectMainHandoff({
         && setupTaskSettled(p.meta) && startupSettled(p.meta.startup?.state)
         && !p.meta.cleanupPending && !p.meta.indeterminate, 'PROJECT_RECOVERY_UNSETTLED');
       coreGate(p);
-      check(writes[0] === p.writes && writes[1] === p.coreWrites && writes[2] === p.targetWrites, 'PROJECT_RECOVERY_CHANGED');
     };
-    unchanged(); await bounded(Promise.all(writes)); unchanged();
+    unchanged(); await bounded(Promise.all([p.writes, p.coreWrites, p.targetWrites])); unchanged();
     const info = await bounded(readResearchSessionInfo(sdk, { sessionId: identity.sessionId }, { namespace: 'home' })); unchanged();
     check(info.lifecycle === 'active' && info.path === identity.sessionPath
       && ['sessionId', 'agentId', 'cwd', 'kind', 'namespace', 'visibility', 'ownerPluginId'].every(key => info[key] === identity[key]), 'PROJECT_MAIN_DENIED');
@@ -430,13 +427,10 @@ export function createProjectMainHandoff({
       && ['private', 'plugin_private'].includes(agents[0].plugin?.visibility) && agents[0].plugin?.kind === 'role'
       && agents[0].plugin?.roleId === 'main', 'PROJECT_MAIN_DENIED');
     await requireIdleWorkers(p, unchanged, { reportRun: Boolean(p.meta.mainHandoff) }); unchanged();
-    for (const worker of workersOf(p.meta)) {
-      if (Object.hasOwn(worker.assignment, 'dispatch')) {
-        check(typeof research.validateWorkerDispatch === 'function', 'PROJECT_DISPATCH_UNAVAILABLE');
-        await bounded(research.validateWorkerDispatch(copy(worker.assignment.dispatch))); unchanged();
-      }
-    }
-    await bounded(projectMainSession.readProjectMainRecoveryReadiness(sdk, { profiles, binding: captured, allowBusyMain })); unchanged();
+    const binding = copy(p.meta.main);
+    await bounded(projectMainSession.readProjectMainRecoveryReadiness(sdk, { profiles, binding, allowBusyMain })); unchanged();
+    check(isDeepStrictEqual(history, runs()) && isDeepStrictEqual(binding.toolSelection, p.meta.main.toolSelection),
+      'PROJECT_RECOVERY_CHANGED');
     return { ready: true };
   }
 

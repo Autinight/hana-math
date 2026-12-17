@@ -28,10 +28,13 @@ export const START_REJECTIONS = new Set([
 ]);
 export const FACT_ID = /^[a-f0-9]{16}$/;
 export const SUBGOAL_ID = /^sg-[a-z0-9][a-z0-9-]{0,60}$/;
-export const DASHBOARD_MAIN_IDENTITY = [
+const MAIN_IDENTITY = [
   'sessionId', 'sessionPath', 'agentId', 'cwd', 'kind', 'namespace',
-  'visibility', 'ownerPluginId', 'state', 'identityConfirmed', 'role', 'phase',
+  'visibility', 'ownerPluginId', 'state', 'identityConfirmed',
 ];
+export const DASHBOARD_MAIN_IDENTITY = [...MAIN_IDENTITY, 'role', 'phase'];
+export const mainIdentity = main => Object.fromEntries(MAIN_IDENTITY.map(key => [key, main?.[key]]));
+export const sameMain = (main, expected) => !!main && MAIN_IDENTITY.every(key => main[key] === expected[key]);
 export const PAPER_ID = /^[a-z0-9][a-z0-9-]{0,63}$/;
 export const SHA256 = /^[a-f0-9]{64}$/;
 export const MAX_TARGET_FACTS = 64;
