@@ -60,7 +60,7 @@ async function fixture(t, behavior = {}, options = {}) {
       const info = { ...states.get(id), state: 'stopped' }; states.set(id, info); return info;
     },
   } };
-  const bridge = createResearchRuntime(sdk, { packageRoot, platform: metadata.platform, arch: metadata.arch, timeoutMs: 1000, cleanupTimeoutMs: 30, ...options });
+  const bridge = createResearchRuntime(sdk, { packageRoot, platform: metadata.platform, arch: metadata.arch, timeoutMs: 1000, ...options });
   return { bridge, sdk, packageRoot, starts, stops, started, watched, get cancellations() { return cancellations; } };
 }
 const rejects = (p, code) => assert.rejects(p, (e) => { assert.equal(e.code, `RESEARCH_RUNTIME_${code}`); assert.match(e.requestId, /^[a-f0-9-]{36}$/); assert.equal(typeof e.indeterminate, 'boolean'); assert.ok(e.cleanup); return true; });
@@ -224,6 +224,7 @@ test('unsafe result permissions, symlink and oversized result are rejected', asy
   ]) { const f = await fixture(t, { write }); await assert.rejects(f.bridge.call(binding, 'fact_list')); }
 });
 const deadlineMs = 40;
+const lateReceipt = { timeoutMs: deadlineMs, cleanupTimeoutMs: 30 };
 async function expire(t, f, operation, entered = f.watched) {
   t.mock.timers.enable({ apis: ['setTimeout'] });
   const pending = f.bridge.call(binding, operation);
@@ -242,14 +243,14 @@ test('timeout and host cancellation stop owned process and cancel watcher', asyn
   assert.equal(g.stops.length, 1); await g.bridge.dispose();
 });
 test('late start is stopped, uncertainty remains visible until cleanup confirms', async (t) => {
-  const start = deferred(); const f = await fixture(t, { start }, { timeoutMs: deadlineMs });
+  const start = deferred(); const f = await fixture(t, { start }, lateReceipt);
   const error = await expire(t, f, 'gm_add', f.started).catch(e => e);
   const info = await f.started.promise;
   assert.equal(error.indeterminate, true); assert.equal(error.cleanup.confirmed, false);
   start.resolve(info); await f.bridge.dispose(); assert.equal(f.stops.length, 1); assert.equal(error.cleanup.confirmed, true);
 });
 test('late watch is cancelled and failed stop is not hidden', async (t) => {
-  const watch = deferred(); const f = await fixture(t, { watch }, { timeoutMs: deadlineMs });
+  const watch = deferred(); const f = await fixture(t, { watch }, lateReceipt);
   await rejects(expire(t, f, 'fact_list'), 'TIMEOUT');
   let cancelled = false;
   watch.resolve(new Response(new ReadableStream({ cancel() { cancelled = true; } })));
@@ -259,7 +260,7 @@ test('late watch is cancelled and failed stop is not hidden', async (t) => {
   await assert.rejects(g.bridge.dispose(), { code: 'RESEARCH_RUNTIME_CLEANUP_FAILED' });
 });
 test('late stop confirmation is preserved, start rejection after effect stays indeterminate', async (t) => {
-  const stop = deferred(); const f = await fixture(t, { hang: true, stop }, { timeoutMs: deadlineMs });
+  const stop = deferred(); const f = await fixture(t, { hang: true, stop }, lateReceipt);
   const pending = expire(t, f, 'gm_add'); const info = await f.started.promise;
   await assert.rejects(pending, (e) => e.indeterminate && !e.cleanup.confirmed);
   stop.resolve({ ...info, state: 'stopped' }); await f.bridge.dispose();
@@ -279,7 +280,7 @@ async function retained(f, name, { complete = false, bytes = 0 } = {}) {
   return directory;
 }
 function anotherBridge(f) {
-  return createResearchRuntime(f.sdk, { packageRoot: f.packageRoot, platform: 'darwin', arch: 'arm64', timeoutMs: 20000, cleanupTimeoutMs: 30 });
+  return createResearchRuntime(f.sdk, { packageRoot: f.packageRoot, platform: 'darwin', arch: 'arm64', timeoutMs: 20000 });
 }
 const capacityRejected = (promise, check) => assert.rejects(promise, (error) => {
   assert.equal(error.code, 'RESEARCH_RUNTIME_CAPACITY');
@@ -435,7 +436,7 @@ test('unconfirmed cleanup retains disk reservation across a new bridge', async (
 });
 
 test('dispose during request preparation cannot release a reservation while file writes remain pending', async (t) => {
-  const f = await fixture(t, {}, { timeoutMs: 20000 });
+  const f = await fixture(t, {}, { timeoutMs: 20000, cleanupTimeoutMs: 30 });
   const entered = deferred(), release = deferred(); const original = fs.open;
   fs.open = async (file, ...args) => {
     if (String(file).startsWith(callsRoot(f)) && path.basename(file) === 'request.json') {

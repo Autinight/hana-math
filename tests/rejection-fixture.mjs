@@ -31,7 +31,7 @@ export async function refusalFixture(t, hooks = {}) {
     async watch() { throw new Error('exited fixture must not watch'); },
     async stop(id) { if (hooks.stopError) throw hooks.stopError; return states.get(id); },
   } };
-  const create = options => { const bridge = createResearchRuntime(sdk, { packageRoot, platform: 'darwin', arch: 'arm64', timeoutMs: 1000, cleanupTimeoutMs: 30, ...options }); bridges.push(bridge); return bridge; };
+  const create = options => { const bridge = createResearchRuntime(sdk, { packageRoot, platform: 'darwin', arch: 'arm64', timeoutMs: 1000, ...options }); bridges.push(bridge); return bridge; };
   const bridge = create();
   t.after(async () => { hooks.release?.(); await Promise.allSettled(bridges.map(b => b.dispose())); await fs.rm(base, { recursive: true, force: true }); });
   return { sdk, create, bridge, requests, packageRoot, dataDir, hooks };

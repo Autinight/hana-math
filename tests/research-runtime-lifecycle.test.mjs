@@ -49,7 +49,7 @@ async function fixture(t, hooks = {}, options = {}) {
     },
     list() { assert.fail('Never infer runtime identity using list'); },
   } };
-  const bridge = createResearchRuntime(sdk, { packageRoot, platform: 'darwin', arch: 'arm64', timeoutMs: 1000, cleanupTimeoutMs: 50, ...options });
+  const bridge = createResearchRuntime(sdk, { packageRoot, platform: 'darwin', arch: 'arm64', timeoutMs: 1000, ...options });
   return { bridge, sdk, calls, started, watched, get directory() { return directory; }, get info() { return info; }, set info(value) { info = value; } };
 }
 function hangingStream() {
