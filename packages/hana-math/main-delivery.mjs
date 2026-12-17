@@ -8,7 +8,8 @@ import { SESSION_PROMPT_BYTES } from './verification-report.mjs';
 
 const fits = text => Buffer.byteLength(text) <= SESSION_PROMPT_BYTES;
 const join = (...parts) => parts.filter(Boolean).join('\n\n');
-const due = m => Object.values(m.due).some(point => point && !point.notified);
+const due = m => Object.entries(m.due).some(([kind, point]) => point && !point.notified
+  && (m.send?.generation !== point.generation || m.send.points[kind] !== point.at));
 const review = m => ({ generation: m.generation, goalId: m.goalId,
   controlAt: m.due.control?.at ?? null, auditAt: m.due.audit?.at ?? null });
 
@@ -158,9 +159,7 @@ export function createMainDelivery({ sdk, store, now, active, save, bounded, tra
       if (sending.state === 'pending') await finish('unknown');
       throw error;
     }
-    // An event rejection is evidence for that report only. A failed review
-    // must not loop on an unnotified point or block the next ordinary result.
-    if (!ordinary && !sending.late && !sending.notSent) check(sending.state === 'accepted',
+    if ((wake || p.startupPrefix) && !sending.late && !sending.notSent) check(sending.state === 'accepted',
       sending.state === 'rejected' ? 'MAIN_CONTROL_SEND_REJECTED' : 'MAIN_CONTROL_SEND_UNKNOWN');
   }
   function kick(p) {

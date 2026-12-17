@@ -50,6 +50,7 @@
 | F06–F10 | `main-events.mjs`、`main-delivery.mjs`、`main-control-service.test.mjs` | `F02 F06 F07` 等，忙闲及收尾各 25 份独立受理，重复去重。已验 A/B 交错、拒绝、不明、在途崩溃、模型异常和暂停。仅完全匹配的 delivered 终态可抑制提醒，生产根任务没有完整正文，不抑制 | 换任联调和 H06 宿主回执仍须单列 |
 | F11–F13 | `main-control-service.test.mjs`、`main-goal-worker-integration.test.mjs` | 12:17 到事件，12:30 控制，16:00 双到期，单项确认独立。耗尽事件预算仍到期，停止后不再唤醒。新旧调度和项目联调 833/833 | 无 Hook。压缩、换任和历史恢复综合验证留在 J |
 | A06 | 反例 `fb2dabc`，`private-pool.mjs`、`project/private-dispatch.mjs`、`research/directions.mjs`、`worker-selection.mjs` | 原先无关模型离线让 Iris 未启动，改显示名让授权版 1 升到 2，更新 A 使 B 报 SUBGOAL_NOT_ACTIVE。改后原输入均通过。目标模型缺失或重复仍拒绝，B 改题或关闭则仅拒改派，A 可交卷。扩展验证撤权、启动中改显示名、无关目录异常。人员与会话 445/445，派工和真实 Core 联调 69/69 | 资料编辑冲突仍按资料版本拦截，授权冲突改用真实授权更新验证。其他入口随施工检查 |
+| A06 纠偏 | `fb2dabc` → `b84ec31`，`fb9af2d` → `main-delivery.mjs` | 派工只核目标，改派只认目标内容，显示名与授权分开。派工、停止与改派定向回归 445 项和 Core 联调 69 项通过。拒收审查后仍可送达独立 Fact，调度 187 项通过 | 继续审查子项目、精炼、读取及恢复的依赖 |
 
 ## A 开工基线
 
