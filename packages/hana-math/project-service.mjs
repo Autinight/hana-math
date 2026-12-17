@@ -32,6 +32,7 @@ import {
   detachReferenceProjects,
   createProjectReferenceReader,
 } from './project-references.mjs';
+import { line } from './messages.mjs';
 import { renderOperatorProfile } from './operator-interview.mjs';
 import { mapSubprojectCoreError } from './subproject-helpers.mjs';
 import { extractProjectTitle, formatMainSessionTitle } from './session-naming.mjs';
@@ -488,7 +489,7 @@ export async function createProjectService(sdk, { pool = createPrivatePool(sdk),
       await withSetupPermit(p, () => { p.meta.state = 'preparing'; return save(p); });
       const input = await store.readJson(location(p, 'input.json'));
       const prepared = await withSetupPermit(p, () => bounded(contexts.prepare({ projectId: p.meta.projectId, problem: input.problem,
-        operatorProfile: input.operatorProfile ?? 'Hana Math project.', workerTask: 'Await assignment by the saved project main.' })));
+        operatorProfile: input.operatorProfile ?? line('noPreferences'), workerTask: line('unassigned') })));
       check(prepared?.projectId === p.meta.projectId && prepared.state === 'ready' && prepared.reused !== true, 'PROJECT_NOT_FRESH');
       const main = await withSetupPermit(p, () => bounded(contexts.prepareProjectWorkspace({ projectId: p.meta.projectId, role: 'main' })));
       for (const worker of workersOf(p.meta)) await withSetupPermit(p, () => bounded(contexts.prepareProjectWorkspace({ projectId: p.meta.projectId, role: 'worker', workerId: worker.workerId })));

@@ -39,11 +39,10 @@ test('math_project publishes local project follow actions for external sessions 
   assert.equal(parameters.properties.projectId.type, 'string');
   for (const [action] of actions) {
     assert.ok(parameters.properties.action.enum.includes(action));
-    assert.ok(description.includes(action));
+    assert.ok(parameters.properties.action.description.includes(action));
   }
-  assert.match(description, /any external Hana assistant session/);
   assert.doesNotMatch(description, /original project-creation conversation/);
-  assert.match(description, /local Σ.*across restarts, not Preview/);
+  assert.match(parameters.properties.action.description, /dashboard_follow .*local dashboard tracking across restarts/);
   const readme = await readFile(new URL('../packages/hana-math/README.md', import.meta.url), 'utf8');
   for (const text of ['math_project dashboard_follow', 'dashboard_unfollow', '只传 `projectId`', '授权不启动、停止或恢复研究']) assert.ok(readme.includes(text));
 });

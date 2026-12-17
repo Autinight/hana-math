@@ -323,7 +323,7 @@ async function integration(t, scenario) {
       const skill = 'skills/direct-proving/SKILL.md';
       assert.ok(skills.includes(skill));
       assert.equal(good(await material(skill)).content, await fs.readFile(path.join(sourcePackage, 'roles/worker', skill), 'utf8'));
-      for (const file of ['skills/elaboration/SKILL.md', path.join(sourcePackage, 'roles/worker', skill), 'local_memory/notes.jsonl']) {
+      for (const file of ['skills/elaboration/SKILL.md', path.join('/fixture', 'roles/worker', skill), 'local_memory/notes.jsonl']) {
         assert.equal((await material(file)).details.error.code, 'ROLE_DENIED');
       }
     }
@@ -351,6 +351,7 @@ async function integration(t, scenario) {
       assert.equal(workspaceReceipt.state, 'ready');
       assert.equal(workspaceReceipt.files.find(file => file.path === 'TASK.md').sha256, sha(await fs.readFile(path.join(session.cwd, 'TASK.md'))));
       if (longLookup) {
+        assert.match(prompt, /branch branch-long · task rt-0123456789ab/);
         assert.match(prompt, /Scoped review of long facts/);
         assert.deepEqual(good(await tool('math_worker_context', { section: 'assignment' }, ctx)),
           { section: 'assignment', task: 'Scoped review of long facts' });
@@ -661,7 +662,7 @@ async function integration(t, scenario) {
     queued = await scope.run({ kind: 'model-tool', context: origin }, () => service.startWorkerRun({ projectId, workerId, timeoutSeconds: 60,
       ...(lookup ? { workerPolicy: { maxRounds: 2, roundDelaySeconds: 0 } }
         : configured ? { workerPolicy: { maxRounds: 4, roundDelaySeconds: 0, ...((confirmedFailures || confirmedModelErrors) ? { maxConsecutiveFailures: 2 } : {}) } } : {}) }, origin,
-      longLookup ? { refinementTask: 'Scoped review of long facts', refinementScope: { branchId: 'branch-long', allowedFactIds: ['a1', 'b2', 'c3', 'd4'].map(s => s.repeat(8)) } } : {}));
+      longLookup ? { refinementTask: 'Scoped review of long facts', refinementScope: { branchId: 'branch-long', taskId: 'rt-0123456789ab', allowedFactIds: ['a1', 'b2', 'c3', 'd4'].map(s => s.repeat(8)) } } : {}));
   } else queued = good(await tool('math_research', { action: 'run', ...RESEARCH_INPUT, timeoutSeconds: 60 }));
   assert.equal(queued.state, 'queued'); assert.equal(calls.create.length, 0);
   const schedule = [...schedules.values()][0];
@@ -688,7 +689,7 @@ async function integration(t, scenario) {
     assert.deepEqual(calls.tasks.map(task => task.scope), ['session', 'app']);
     assert.equal(calls.stage.length, 0); assert.deepEqual(calls.writes, []);
     const deliveredReads = lookupStop ? Number(gracefulLookupStop) : longLookup ? longPages + 4 : projectWorker ? 4 : 5;
-    assert.equal(calls.tools.filter(call => call.name === 'fact_get' && !call.response.isError).length, deliveredReads);
+    assert.equal(calls.tools.filter(call => call.name === 'fact_get' && !call.response.isError).length, deliveredReads, JSON.stringify(status.error));
     assert.equal(calls.python.filter(call => call.request.operation === 'fact_get').every(call => call.request.context.runId === queued.runId && call.taskId === 'fixture-core-task'), true);
     assert.equal(status.state, lookupStop ? 'stopped' : 'finished', JSON.stringify(status.error));
     assert.equal(completion.status, lookupStop ? 'failed' : 'completed');

@@ -5,13 +5,13 @@ import { operatorFields, updateOperatorAnswers, renderOperatorProfile } from '..
 test('operator interview renders only supplied standing preferences, separate from the research problem', () => {
   assert.equal(renderOperatorProfile({}), null);
   const a = updateOperatorAnswers({}, { language: '中文', name: '示例研究者', spendWarningUsd: 0 });
-  const expected = '# OPERATOR.md — durable operator profile & standing preferences\n\n## Operator\n- **Name / how to address:** 示例研究者\n- **Language:** 中文\n\n## Standing preferences\n- **Spend ceiling (paid backend API):** USD 0 (warning only; not a hard stop)\n';
+  const expected = '# Operator preferences\n\n## Correspondence\n- Preferred address — 示例研究者\n- Language — 中文\n\n## Standing preferences\n- Spending warning — USD 0. This is an alert threshold.\n';
   assert.equal(renderOperatorProfile(a), expected);
   const b = updateOperatorAnswers(a, { language: 'English', spendWarningUsd: null, notifications: 'Only when a proof needs review.' });
   assert.equal(renderOperatorProfile(a), expected, 'patch must not mutate the source');
-  assert.match(renderOperatorProfile(b), /Language:\*\* English/);
-  assert.doesNotMatch(renderOperatorProfile(b), /Spend ceiling|Timezone|worker roster|PROBLEM/);
-  assert.match(renderOperatorProfile(b), /Notifications:\*\* Only when a proof needs review\./);
+  assert.match(renderOperatorProfile(b), /Language — English/);
+  assert.doesNotMatch(renderOperatorProfile(b), /Spending warning|Time zone|Staffing preference|PROBLEM/);
+  assert.match(renderOperatorProfile(b), /Notifications — Only when a proof needs review\./);
 });
 
 test('interview validates both saved answers and patches; no implicit authority, deadlines or configuration', () => {
@@ -27,6 +27,6 @@ test('interview validates both saved answers and patches; no implicit authority,
   assert.throws(() => updateOperatorAnswers({ unknown: 'legacy field' }, {}), code);
   assert.equal(accessed, false);
   const all = Object.fromEntries(operatorFields.map(key => [key, key === 'spendWarningUsd' ? 15.5 : 'sample']));
-  assert.equal(renderOperatorProfile(all).split('\n').filter(line => line.startsWith('- **')).length, 6);
+  assert.equal(renderOperatorProfile(all).split('\n').filter(line => line.startsWith('- ')).length, 6);
   assert.equal(renderOperatorProfile(updateOperatorAnswers(all, Object.fromEntries(operatorFields.map(key => [key, null])))), null);
 });

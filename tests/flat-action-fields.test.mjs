@@ -22,13 +22,15 @@ async function fixture(t) {
   return { tools, calls, execute: (name, input) => tools.get(name).execute({ ...input, context }) };
 }
 
-test('the four flattened tools advise models to omit other actions’ parameters', async t => {
+test('flat tools describe the operations they publish and omit unlisted actions', async t => {
   const { tools } = await fixture(t);
   for (const name of ['math_research', 'math_project', 'math_subgoal', 'math_goal']) {
     const { parameters } = tools.get(name);
     assert.equal(parameters.additionalProperties, false, name);
     assert.equal(Object.hasOwn(parameters, 'oneOf'), false, name);
-    assert.match(parameters.properties.action.description, /only the parameters for the selected action.*do not fill in examples/i, name);
+    const action = parameters.properties.action;
+    const described = [...action.description.matchAll(/^([a-z_]+) — .+/gm)].map(match => match[1]);
+    assert.deepEqual(described, action.enum, name);
   }
 });
 

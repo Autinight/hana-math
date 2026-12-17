@@ -18,7 +18,7 @@ async function read(t, action, method) {
     if (current instanceof Error) throw current;
     return current;
   } });
-  assert.match(tool.description, /^Manage projects/);
+  assert.ok(tool.parameters.properties.action.enum.includes(action));
   return async row => {
     current = row; const before = calls;
     const reply = await tool.execute({ action, projectId, reportId, context });

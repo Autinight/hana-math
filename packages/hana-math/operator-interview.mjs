@@ -1,10 +1,9 @@
-// Danus 839c471: OPERATOR.md, sections “Operator” and “Standing preferences”.
-// Keep project-visible answers only. No account setup, project problem, inferred
-// defaults, or run-control settings belong in this snapshot.
 import { isProxy } from 'node:util/types';
+import templates from './messages.generated.mjs';
 
-export const operatorFields = Object.freeze(['name', 'language', 'timezone', 'notifications', 'spendWarningUsd', 'workerRoster']);
-const labels = Object.freeze(['Name / how to address', 'Language', 'Timezone', 'Notifications', 'Spend ceiling (paid backend API)', 'worker roster']);
+const [title, ...sections] = templates.operator.split('\n\n');
+const parameter = /\{\{(\w+)\}\}/;
+export const operatorFields = Object.freeze([...templates.operator.matchAll(/\{\{(\w+)\}\}/g)].map(match => match[1]));
 const invalid = () => { throw Object.assign(new Error('PROJECT_OPERATOR_PROFILE_INVALID'), { code: 'PROJECT_OPERATOR_PROFILE_INVALID' }); };
 
 function readAnswers(value, allowRemoval) {
@@ -19,6 +18,7 @@ function readAnswers(value, allowRemoval) {
     if (key === 'spendWarningUsd') {
       if (!Number.isFinite(v) || v < 0) invalid();
     } else if (typeof v !== 'string' || !v.isWellFormed() || !v.trim() || /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f]/u.test(v) || Buffer.byteLength(v) > 1024) invalid();
+    if (['name', 'timezone', 'language'].includes(key) && /[\r\n\u2028\u2029]/u.test(v)) invalid();
     result[key] = v;
   }
   return result;
@@ -36,15 +36,15 @@ export function updateOperatorAnswers(current, patch) {
 export function renderOperatorProfile(answers) {
   const values = readAnswers(answers, false);
   if (!Object.keys(values).length) return null;
-  const lines = ['# OPERATOR.md — durable operator profile & standing preferences'];
-  for (const [heading, fields] of [['Operator', operatorFields.slice(0, 3)], ['Standing preferences', operatorFields.slice(3)]]) {
-    const included = fields.filter(key => Object.hasOwn(values, key));
-    if (!included.length) continue;
-    lines.push('', `## ${heading}`);
-    for (const key of included) {
-      const text = key === 'spendWarningUsd' ? `USD ${values[key]} (warning only; not a hard stop)` : values[key];
-      lines.push(`- **${labels[operatorFields.indexOf(key)]}:** ${text}`);
+  const lines = [title];
+  for (const section of sections) {
+    const [heading, ...items] = section.split('\n');
+    const entries = [];
+    for (const item of items) {
+      const key = item.match(parameter)[1];
+      if (Object.hasOwn(values, key)) entries.push(item.replace(parameter, () => values[key]));
     }
+    if (entries.length) lines.push('', heading, ...entries);
   }
   return lines.join('\n') + '\n';
 }

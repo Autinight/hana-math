@@ -9,7 +9,7 @@ import { fixture, origin, defer, APP } from './helpers/project-service-fixture.m
 const other = { callToken: 'fixture-second-caller', sessionPath: '/fixture/other.jsonl' };
 const fields = ['name', 'language', 'timezone', 'notifications', 'spendWarningUsd', 'workerRoster'];
 const problem = 'Synthetic independent problem.\r\n';
-const fallback = 'Hana Math project.';
+const fallback = 'No project preferences were supplied.';
 const profilePath = 'research/operator-profile.json';
 const sideEffects = ['tasks', 'schedules', 'unschedules', 'sessions', 'sends', 'starts', 'stops', 'factories', 'core', 'literature'];
 
@@ -135,7 +135,7 @@ test('operator publishes read/save and rejects invalid patches; A and B share th
   assert.deepEqual(await a.read(other), empty);
   await fs.access(a.profile).then(() => assert.fail('empty read created a profile'), error => assert.equal(error.code, 'ENOENT'));
   const saved = await a.save({ name: 'Address me as A', language: 'English', spendWarningUsd: 12 });
-  assert.match(saved.operatorProfile, /warning only; not a hard stop/);
+  assert.match(saved.operatorProfile, /Spending warning — USD 12. This is an alert threshold/);
   assert.deepEqual(await a.read(other), saved);
   const patched = await a.save({ timezone: 'UTC', name: null, spendWarningUsd: 0 }, other);
   assert.deepEqual(patched.answers, { language: 'English', spendWarningUsd: 0, timezone: 'UTC' });

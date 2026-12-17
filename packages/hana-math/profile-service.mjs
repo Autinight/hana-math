@@ -519,7 +519,7 @@ export function createProfileService(sdk, { now = Date.now, maxRevisions = 128, 
         explicitMode: explicit ? explicitMode : null, legacyLightweightTools,
         appEnabled: typeof app?.enabled === 'boolean' ? app.enabled : true,
         ...(role === 'explorer' ? { businessTools: [], readOnlyTools: [...EXPLORE_APP_READ_TOOLS] } : {}),
-        disabledTools: toolNames.filter(name => (app?.tools?.[name] ?? app?.tools?.[previousToolName[name]]) === false) };
+        disabledTools: toolNames.filter(name => (app?.tools?.[name] ?? app?.tools?.[previousToolName[name] ?? name]) === false) };
     } catch (error) { throw hostError(error); }
   }
   async function setRoleToolMode(role, expectedAgentId, toolMode) {

@@ -378,7 +378,7 @@ export function createProjectSuccession({
         // A proof statement cannot replace the source question. Private
         // derivations use their own question and never import a legacy roster.
         let question = mode === 'derive_new_goal' ? input.newProblem.trim() : null;
-        let sourceOperatorProfile = 'Hana Math project.';
+        let sourceOperatorProfile = line('noPreferences');
         if (mode === 'supersede_goal' || !privateProject) {
           const srcInput = await store.readJson(location(source, 'input.json'));
           if (mode === 'supersede_goal') {
@@ -482,7 +482,7 @@ export function createProjectSuccession({
             projectId: newProjectId,
             problem: forkProblem,
             operatorProfile: sourceOperatorProfile,
-            workerTask: 'Await assignment by the project main.',
+            workerTask: line('unassigned'),
           }));
           check(prepared?.projectId === newProjectId && prepared.state === 'ready' && prepared.reused !== true, 'PROJECT_NOT_FRESH');
           const mainWs = await bounded(contexts.prepareProjectWorkspace({ projectId: newProjectId, role: 'main' }));

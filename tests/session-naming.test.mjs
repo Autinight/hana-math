@@ -137,7 +137,7 @@ test('createProjectMainSession applies title via sessions.update without passing
     tools: {
       async list() {
         return [
-          'math_project', 'math_project_main', 'math_proof_refinement', 'submit_refinement_review', 'math_goal_main', 'math_assign', 'math_subgoal', 'math_explore', 'math_reference_read',
+          'math_material_read', 'math_project', 'math_project_main', 'math_proof_refinement', 'submit_refinement_review', 'math_goal_main', 'math_assign', 'math_subgoal', 'math_explore', 'math_reference_read',
           'fact_graph_map', 'graph_neighbors', 'gm_add', 'gm_search', 'gm_recent', 'gm_get',
           'fact_search', 'fact_get', 'fact_revoke', 'fact_prune', 'fact_unprune', 'fact_closure', 'fact_diff', 'fact_prune_preview', 'fact_frontier', 'fact_pruned_search', 'search_arxiv_theorems',
         ].map(name => ({ name, source: { kind: 'app', appId: 'hana-math' }, availability: { registered: true } }));
@@ -201,7 +201,7 @@ test('createResearchSessions applies title via sessions.update and tolerates upd
     const model = { provider: 'openai', id: 'gpt-5' };
     const sdk = {
       models: { async listAvailable() { return { ok: true, models: [model] }; } },
-      tools: { async list() { return []; } },
+      tools: { async list() { return [{ name: 'math_material_read', source: { kind: 'app', appId: 'hana-math' }, availability: { registered: true } }]; } },
       sessions: {
         async create(req) {
           assert.equal(Object.hasOwn(req, 'title'), false, 'sessions.create must not receive title');
@@ -242,7 +242,7 @@ test('createResearchSessions applies title via sessions.update and tolerates upd
       cwd,
       kind: 'math-research:run-1:0',
       title: '[W1 · #8f3c · sg-02] Catenoid curvature',
-      toolNames: ['read'],
+      toolNames: ['math_material_read'],
       prompt: 'Prove Lemma 1.',
       deadlineAt: Date.now() + 30_000,
       onBound: async () => ({ ok: true }),
@@ -297,7 +297,7 @@ test('createResearchSessions updates title after send and serializes concurrent 
 
   const sdk = {
     models: { async listAvailable() { return { ok: true, models: [model] }; } },
-    tools: { async list() { return []; } },
+    tools: { async list() { return [{ name: 'math_material_read', source: { kind: 'app', appId: 'hana-math' }, availability: { registered: true } }]; } },
     sessions: {
       async create(req) {
         const id = `sess-w-${++seq}`;
@@ -354,7 +354,7 @@ test('createResearchSessions updates title after send and serializes concurrent 
     cwd: `/fixture/project/workers/worker-${idx + 1}`,
     kind: `math-research:run-${idx + 1}:0`,
     title,
-    toolNames: ['read'],
+    toolNames: ['math_material_read'],
     prompt: `Prove goal ${idx + 1}.`,
     deadlineAt: Date.now() + 30_000,
     onBound: async () => ({ ok: true }),

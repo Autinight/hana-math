@@ -64,6 +64,7 @@
 | G11、T58 文案装配 | `scripts/sync-prompt-library.mjs`、`tool-text.mjs`、`scripts/check-model-tool-arguments.mjs` | 按实际路径和本入口枚举投递 A、B。研究、管理、精炼、项目与视野组合 545/545，`contract-budget-and-hygiene` 6/6。同版 Host 校验器 42 个研究入口、8 个越界样本拒绝。共享的旧/新 Fact ID 逐路径取稿。注册副本的修改不影响内部校验 | 这是本阶段的数量。完整动作和新增入口见最终目录。未安装到宿主 |
 | T43–T48、G13 | `workflow-tools.mjs`、`project/succession.mjs`、`project-service.mjs` | `agent-ergonomics-wave2`、`project-succession-phase2–4`、`proof-artifact*`、`proof-refinement-*`、`refiner-orchestration`、`revocation-precedence-phase0`、`horizons-project-bridge` 等 378/378。跨项目按完整项目号，未授权不能预读证明，绑定的 Refiner 可传空项目号。规范版、固定版、审核与批准独立；换代接续原题，派生另立题目与授权；已退代回执不指示启动 | T46 不接收名单，私有项目须先建项再独立授权启动。覆盖核验用合成回执，非真实数学复审 |
 | A03、J04 运行夹具 | `c4bc7a0`、`tests/helpers/research-runtime-package-fixture.mjs`、`runtime-python-rejection` | 复现缺失旧 Python 模块和隔离包缺失 read-pages 后，修正导入与包内依赖。`core-runtime`、`runtime-python-rejection`、`managed-read-owner`、`research-runtime-permission`、`research-runtime-default-root` 79/79，真实 CPython 及受限 Node 均通过 | 没有增加文件系统授权。Windows 的测试替身不能代替真机 |
+| C11、J04 工作区 | `operator-interview.mjs`、`project-service.mjs`、`research/run-execution.mjs` | 首次集成快照 3622 项，3606 通过、16 失败、无取消和跳过。修正偏好文本和通信字段、工作区占位、未受领的精炼任务号、旧工具说明及会话工具列表、过长夹具路径。相关 `operator-interview`、`project-operator`、`report-readout-contract`、`research-integration`、`session-naming` 等 274/274 | 运行中已存任务保留原有格式。最终全量结果另列。 |
 
 ## A 开工基线
 

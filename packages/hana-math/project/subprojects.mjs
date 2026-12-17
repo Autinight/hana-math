@@ -289,7 +289,7 @@ export function createProjectSubprojects({
         projectId: childProjectId,
         problem: childProblem,
         operatorProfile: parentOperatorProfile,
-        workerTask: 'Await assignment by the subproject main.',
+        workerTask: line('unassigned'),
       }));
       check(prepared?.projectId === childProjectId && prepared.state === 'ready' && prepared.reused !== true, 'PROJECT_NOT_FRESH');
       const mainWs = await bounded(contexts.prepareProjectWorkspace({ projectId: childProjectId, role: 'main' }));

@@ -400,8 +400,7 @@ export function createResearchRunExecution({
             prompt = withReview(next, result.previous, { meta: r.meta });
           }
         }
-        const mountedRefs = r.meta.refinementScope ? [] : await referenceReader.getMounted(r.meta.projectId, { allowUnregistered: true });
-        const prefix = legacyWorkerOpening(r, brief, mountedRefs, policy.maxRounds || 'unlimited', `${policy.roundTimeoutSeconds} s per round`);
+        const prefix = await projectWorkerOpening(r, brief, policy.maxRounds || 'unlimited', `${policy.roundTimeoutSeconds} s per round`);
         return controlledWorkerRound(r, worker, withReview(prefix, feedback, { meta: r.meta, recovery: true }));
       });
       feedback = result ?? r.roundFeedback ?? feedback;
@@ -411,7 +410,7 @@ export function createResearchRunExecution({
     }
   }
 
-  function legacyWorkerOpening(r, brief, refs, limit, timeLimit) {
+  async function projectWorkerOpening(r, brief, limit, timeLimit) {
     const slot = r.meta.workerId;
     if (r.meta.refinementScope) {
       const { branchId, taskId } = r.meta.refinementScope;
@@ -419,6 +418,7 @@ export function createResearchRunExecution({
         roundLimit: limit, timeLimit }, 'Q3');
       return head + '\n\n' + brief;
     }
+    const refs = await referenceReader.getMounted(r.meta.projectId, { allowUnregistered: true });
     const header = line('legacy', { slot, round: r.meta.round, roundLimit: limit, timeLimit });
     return [header, r.meta.subgoalId && `Bound subgoal ${r.meta.subgoalId}`, referenceText(refs)].filter(Boolean).join('\n');
   }
@@ -431,7 +431,7 @@ export function createResearchRunExecution({
       await phase(r, 'working');
       const brief = await workerAssignment(r, worker);
       const prefix = r.meta.mode === 'project-worker'
-        ? legacyWorkerOpening(r, brief, await referenceReader.getMounted(r.meta.projectId, { allowUnregistered: true }), 3, `deadline ${new Date(r.meta.deadlineAt).toISOString()}`)
+        ? await projectWorkerOpening(r, brief, 3, `deadline ${new Date(r.meta.deadlineAt).toISOString()}`)
         : message('B2', { turn: n, deadline: new Date(r.meta.deadlineAt).toISOString() });
       const prompt = withReview(prefix, feedback, { meta: r.meta, recovery: true });
       if (r.meta.mode === 'project-worker') {
@@ -479,7 +479,7 @@ export function createResearchRunExecution({
         return;
       }
       const input = await step(r, () => store.readJson(pathOf(r, 'input.json')));
-      const prepared = await step(r, () => contexts.prepare({ problem: input.problem, operatorProfile: input.operatorProfile || 'Hana bounded research run.', workerTask: input.workerTask || 'Main assigns the task in the planning turn.' }));
+      const prepared = await step(r, () => contexts.prepare({ problem: input.problem, operatorProfile: input.operatorProfile ?? line('noPreferences'), workerTask: input.workerTask ?? line('planningTask') }));
       check(prepared?.state === 'ready', 'PROJECT_NOT_READY');
       check(prepared.reused !== true && ![...runs.values()].some((other) => other !== r && other.meta.projectId === prepared.projectId), 'PROJECT_NOT_FRESH');
       r.meta.projectId = contextId(prepared.projectId); await persist(r);
@@ -577,11 +577,11 @@ export function createResearchRunExecution({
       check(object(rs) && typeof rs.branchId === 'string' && /^[a-z0-9][a-z0-9-]{0,63}$/.test(rs.branchId)
         && Array.isArray(rs.allowedFactIds) && rs.allowedFactIds.every((f) => typeof f === 'string' && FID.test(f))
         && (rs.forbiddenFactIds === undefined || Array.isArray(rs.forbiddenFactIds) && rs.forbiddenFactIds.every((f) => typeof f === 'string' && FID.test(f)))
-        && (rs.taskId === undefined || rs.taskId === null || typeof rs.taskId === 'string' && /^[a-z0-9][a-z0-9-]{0,63}$/.test(rs.taskId)),
+        && typeof rs.taskId === 'string' && /^[a-z0-9][a-z0-9-]{0,63}$/.test(rs.taskId),
         'INVALID_INPUT');
       refinementScope = {
         branchId: rs.branchId,
-        ...(rs.taskId ? { taskId: rs.taskId } : {}),
+        taskId: rs.taskId,
         allowedFactIds: [...new Set(rs.allowedFactIds)],
         forbiddenFactIds: [...new Set(rs.forbiddenFactIds ?? [])],
       };

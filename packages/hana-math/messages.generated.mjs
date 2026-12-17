@@ -101,5 +101,6 @@ export default {
     "# Research handoff\n\nProject {{projectId}} · Goal {{goalId}} · completed {{completedAt}}\nHeadline Facts {{factIds}}",
     "## Main’s account\n{{narrative}}",
     "## Summary from the completion record\n\n### Original question\n{{problem}}\n\n### Registered conclusions\n{{factId}}\n{{completeStatement}}"
-  ]
+  ],
+  "operator": "# Operator preferences\n\n## Correspondence\n- Preferred address — {{name}}\n- Language — {{language}}\n- Time zone — {{timezone}}\n\n## Standing preferences\n- Notifications — {{notifications}}\n- Spending warning — USD {{spendWarningUsd}}. This is an alert threshold.\n- Staffing preference — {{workerRoster}}"
 };
