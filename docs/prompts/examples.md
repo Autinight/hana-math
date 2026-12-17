@@ -1,4 +1,4 @@
-# 输入提示和候选示例
+# 输入提示和调用示例
 
 [文案目录](README.md) · [共用回执](receipts.md) · [当前声明的全部样本](calls.md) · [新模式](roster.md)
 
@@ -29,16 +29,17 @@ Example input shape only. Replace sample values with the intended records from y
 
 ## 目标接口示意
 
-本节是未注册增量的**审稿样例**。参数名等最终声明确认。只读原文、分段读取、图视角和派工的真实条件见各表。以下每行一个独立对象，代码块的键名与英文内容可按对应场景复用。只有同一运行、同一授权名单、同版文稿且操作本身已获准时才存在对应实值。`{{…}}` 必须替换成相应回执中真实返回的值。旧项目不能直接用以下输入。
+以下示例采用当前注册声明。每项独立使用。示例中的编号和派工凭据为合成数据，实际调用必须使用本次获准的项目、成员、版本和回执。
 
 ### Main 的一次派工和两种在途消息
 
-依次展示新委托、只送建议、明确改派。没有固定调用顺序。未确认换题时只继续认原委托。第一例故意给出全部条件，第三例换成一个完整的不同问题。停止语法见 [T02](tools/control.md#t02-math_project_main)，此处不提供自动补全停止范围的模板。
+新 Main 调用 `math_team_main`。按 `status` 给出的当前 `decision` 分别展示新委托、只送建议、明确改派。没有固定调用顺序。未确认换题时只继续认原委托。第一例故意给出全部条件，第三例换成一个完整的不同问题。停止语法见 [T02](calls.md#t02-math_team_main)，此处不提供自动补全停止范围的模板。
 
 ```json
 {
   "action": "spawn",
   "researcher": "Iris",
+  "decision": "d11111111111111111111",
   "task": "For every integer $n\\geq 1$, prove that $\\sum_{k=1}^n(2k-1)=n^2$. Give an argument that also covers $n=1$."
 }
 ```
@@ -47,6 +48,7 @@ Example input shape only. Replace sample values with the intended records from y
 {
   "action": "steer",
   "researcher": "Iris",
+  "decision": "d22222222222222222222",
   "guidance": "Try comparing $k^2$ with $(k-1)^2$ before summing."
 }
 ```
@@ -55,6 +57,7 @@ Example input shape only. Replace sample values with the intended records from y
 {
   "action": "steer",
   "researcher": "Iris",
+  "decision": "d33333333333333333333",
   "reassign": true,
   "task": "For an integer $n\\geq 1$, prove that $\\sum_{k=1}^n k^3=(n(n+1)/2)^2$. State and justify any identity you use."
 }
@@ -62,7 +65,7 @@ Example input shape only. Replace sample values with the intended records from y
 
 ### 图与笔记的取值
 
-以下四个独立工具的候选输入分别给 T23、T24、T26 和 T30。新版 T23、T26 省略 `mode` 均与第一行的显式 `structure` 同义；两者都可以像第三行一样直接请求 `full`，不要求先查结构。旧声明没有 `mode`，现行样本只反映旧版输入。归档只读绝不代替恢复。
+以下四个独立工具的输入分别给 T23、T24、T26 和 T30。新版 T23、T26 省略 `mode` 均与第一行的显式 `structure` 同义；两者都可以像第三行一样直接请求 `full`，不要求先查结构。归档只读绝不代替恢复。
 
 ```jsonl
 {"mode":"structure","include_solved_subgoals":false}
@@ -84,7 +87,7 @@ Example input shape only. Replace sample values with the intended records from y
 
 [合成输入样本](calls.md)按 T 编号包含现行全部 `action` 和单用途入口。多个样本中只取对应那一个。它们也是后续改动 Schema 的对照材料。样本中的数学文本按 JSON 规则转义，模型实际拿到的 Markdown 正文仅用一层 TeX 反斜线。不能以去掉空键或偷偷补键后成功为证据。
 
-- [普通与限时规划](calls.md#t05-math_assign)、[三种交卷](calls.md#t09-math_worker_handoff)、[候选审稿](calls.md#t10-math_verification_report)各有独立上下文。
+- [旧项目派题](calls.md#t05-math_assign)、[限时规划](calls.md#t05-math_timed_assign)、[三种交卷](calls.md#t09-math_worker_handoff)、[候选审稿](calls.md#t10-math_verification_report)各有独立上下文。
 - [自足证明](calls.md#t20-fact_submit)不要求冗余搜索和人为前件。若实际用了本项目 Fact，应将其列入直接前件并核实适用范围。
 - [按号读 Fact](calls.md#t21-fact_get) 的两例是独立请求。新版第一例短文整篇、长文首段直返；第二例仍可显式起页。未完时保持 `fact_id`，用实返 `nextCursor` 作下次 `cursor`，不能拼入重复的首段。
 - [精炼](calls.md#t33-math_proof_refinement)、[论文](calls.md#t34-math_paper)、[成果决定](calls.md#t48-decide_refinement_review)按实际签发者取样。`reviewId`、`proposalId` 与 `dr-` 开头的发现回顾各有用途。

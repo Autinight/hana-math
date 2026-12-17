@@ -2,9 +2,9 @@
 
 [文案目录](README.md) · [私有研究员池](../design/private-worker-pool.md) · [身份与权限](../design/context-delivery.md#项目授权) · [验收 C01–C11](../checklist.md#c-私有研究员和项目授权)
 
-首版目标是 **App 层逻辑私有池**，研究员在真实的 App 私有会话中工作。保留[原生接口边界](../design/context-delivery.md#原生子代理边界)，不接原生线程，也不用展示模拟运行。历史项目保留旧模式，不强迁。
+当前使用 **App 层逻辑私有池**，研究员在真实的 App 私有会话中工作。保留[原生接口边界](../design/context-delivery.md#原生子代理边界)，不接原生线程，也不用展示模拟运行。历史项目保留旧模式，不强迁。
 
-成员设置和 Austin 的授权经设置页 `/settings/researchers`。Director 通过 `math_staffing` 读取或保存项目授权，在建项时也可随 `math_project` 提交。 标有「仅界面」的内容只供开发者核对，即使接了工具也不下发给 Agent。
+成员设置和 Austin 的授权经设置页 `/settings/researchers`。Director 通过 `math_staffing` 读取或保存项目授权，在建项时也可随 `math_project` 提交。标有「仅界面」的内容只供开发者核对，即使接了工具也不下发给 Agent。
 
 ## A 能力说明
 
@@ -87,19 +87,27 @@ Use your existing project permissions. You cannot add researchers to a private r
 
 ## 接入位置与互斥选择
 
+同一会话只选其职责内的声明。每个注册名和参数形状均可在[目录](catalog.md)和[合成输入](calls.md)按编号查找。下表中的名称是 App 注册名。宿主返回的别名按对应选择回执核实。
+
+- **新 Main** 选择 `math_team_main`、`math_team_goal` 和 `math_team_explore`。父题用 `math_team_subgoal`，子题用 `math_child_subgoal`。先取 `status`，派工和指导使用对应人员行的 `decision`，定向停用 `stopDecision`，明确全停用 `stopAllDecision`。
+- **旧 Main** 使用 `math_project_main`、`math_goal_main`、`math_assign` 与 `math_explore`。重新选择工具时，父题用 `math_subgoal`，子题只选本地动作。外部管理旧槽位另经 `math_legacy_workers`。
+- **限时规划** 用 `math_timed_assign`，总结阶段不选派工。限时本地目标和私人笔记分别用 `math_timed_subgoal`、`math_timed_memory`。
+- **精炼** 的外部管理入口为 `math_proof_refinement`。旧项目和新项目的 Refiner 分别用 `math_refiner` 和 `math_team_refinement`。分支 Worker 只在本支使用 `math_branch_context`、`math_branch_memory`、`branch_fact_submit`、`branch_fact_graph_map`、`branch_graph_neighbors`。它不能读普通子目标和全局笔记。
+- **核验与论文** 的候选判定为 `math_verification_report`，覆盖判定为 `math_coverage_report`。Editor、Writer、Referee、Reader、Citation 分别用 `paper_file`、`paper_writer_file`、`paper_review_file`、`paper_reader_file`、`paper_citation_file`。具体可读路径和写权仍由会话与冻结版本决定。
+
 | 项目或旧入口 | 新模式的处理 | 继续保留的范围 |
 |---|---|---|
 | `math_settings` 的 `worker` 模板、`configure_workers`、`workers`、`workerLabels`、`enabledWorkerIds` | 人员设置与项目授权分开。新项目初始没有成员，不能按旧槽位数量新建授权，不能移植七人上限 | [T01](tools/project.md) 的旧槽位和模板设置照旧，旧署名不重写 |
 | `math_project(create)`、`math_goal(start/resume)` | 首次消息、状态和派工取同一份已存授权。无授权不能先启动再补，明确空名单时不给派工对象 | 延后启动仍按本项目资格检查，Goal 的任务与事件预算另计 |
-| `math_assign` 和旧 Worker `start` | 新 Main 只选 [T02](tools/control.md#t02-math_project_main) 的 `spawn`。指导或完整换题用 `steer`。无单独 Worker `reply` 或 `close` | 兼容项目、限时规划、Explorer 追问和精炼专属派工各自保留 |
+| `math_assign` 和旧 Worker `start` | 新 Main 只选 [T02](calls.md#t02-math_team_main) 的 `spawn`。指导或完整换题用 `steer`。无单独 Worker `reply` 或 `close` | 兼容项目、限时规划、Explorer 追问和精炼专属派工各自保留 |
 | Worker 模型列表及覆盖字段 | 从新 Main 的可见动作、参数、示例、错误和恢复提示移除，不能通过 Explorer 旁路覆盖 | 管理者旧模板设置及实际仍获准的兼容模式 |
 | 未指人的 Worker `stop` | 新 Main 用同一操作明确指定一个罗马名或全体，按旧委托核对时效。管理停接单不能替代停止 | Goal 停机、旧项目、精炼、探索、报告、探针、论文各守原对象 |
 | `wait`、`continue_work`、无输入自动续跑 | 新模式不发指令或恢复提示，允许自然结束本轮。欠审仍保留 | [L1](main.md#l1-旧项目专用) 与适用旧动作 |
 | `fact_get`、`fact_pruned_search` | 现役全文读与归档原文只读分开。建议把按号只读放在 [T30](tools/graph.md#t30-fact_pruned_search)，不能以恢复换取读取 | T21 保留显式首段请求。撤销、只读种子和可见范围不变 |
 | 目录、长文、图和相关查询 | 续读附原动作与原权限，T23、T26 两种视图，T24 定向读，T26、T27 普通 Worker 只读。见[续读回执](receipts.md) | 不增加 T27 三组列表独立翻页，不向分支和限时 Worker 增权 |
-| `fork_project_from_proof`、`math_horizons_handoff` | 新模式核对明确授权的名单和 Capacity，首次启动前复核已存授权。不得从来源图或旧 `workers` 推得名单。T54 独立启动须有用户启动授权，原指示已明确则不再询问 | T46 和 T54 的来源、回执、换代与启动条件不变 |
-| `math_subgoal(delegate)` | 子项目只继承父题当前授权中显式指定的子集，不按人数或缺省扩员；父子共用同一份 Capacity | [T11](tools/planning.md#t11-math_subgoal) 的旧槽位人数和缺省值仅用于旧项目，子题轮次和续行预算另计 |
-| `math_proof_refinement(run_worker)` | [T33](tools/refinement.md) 派工同时检查任务并发人数和共享点数，两项都通过才预占，不比较人数与点数的大小 | 保留精炼专属派工、分支隔离和审核，旧项目仍按原限额 |
+| `fork_project_from_proof`、`math_horizons_handoff` | T46 本身不带名单，派生后先经可信入口授权。T54 准备时核对明确名单与 Capacity，首次启动前再核对当前授权。不得从来源图或旧 `workers` 推得名单。T54 独立启动须有用户启动授权，原指示已明确则不再询问 | T46 和 T54 的来源、回执、换代与启动条件不变 |
+| `math_team_subgoal(delegate)` | 子项目只继承父题当前授权中显式指定的子集，不按人数或缺省扩员；父子共用同一份 Capacity | [T11](tools/planning.md#t11-math_subgoal) 的旧槽位人数和缺省值仅用于旧项目，子题轮次和续行预算另计 |
+| `math_team_refinement(run_worker)` | [T33](tools/refinement.md) 派工同时检查任务并发人数和共享点数，两项都通过才预占，不比较人数与点数的大小 | 保留精炼专属派工、分支隔离和审核，旧项目仍按原限额 |
 
 不向普通助手开放全池视图。未确认实际启动、投递或停止时，不以界面显示代替回执。
 

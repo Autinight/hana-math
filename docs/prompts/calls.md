@@ -4,44 +4,34 @@
 
 **仅供开发与审阅。** 每个数组元素是一项独立调用的参数，不传外层数组，各行无执行顺序。不同用例可复用合成编号，数学背景、身份、审批、材料与运行状态相互独立。此文件不随工具下发。不得把测试中的确认值、收件人、答案、判定或标识填到真实请求。
 
-覆盖当前注册的 57 个入口、200 个 `action` 分支和 31 个无 `action` 的入口，共 257 个输入。空键按现有声明给出。示例验证输入形状，无法为某个项目实际存在、动作获权、数学正确或副作用作证。写操作、审批、独立判定、工具或配置调用均假定只在相应的合成前置条件下检查输入，不在用户项目上执行。
+覆盖具备文档能力时的 80 个注册入口、284 个 `action` 分支和 38 个无 `action` 的入口，共 357 个输入。空键按现有声明给出。示例验证输入形状，无法为某个项目实际存在、动作获权、数学正确或副作用作证。写操作、审批、独立判定、工具或配置调用均假定只在相应的合成前置条件下检查输入，不在用户项目上执行。
 
-涉及旧槽位、旧等待、旧 `workers` 的对象只适用于相应兼容入口。新动作和分段字段另看[目标示例](examples.md#目标接口示意)。T02 与 T04 的当前项目按唯一绑定解析。工具名字链接到各自的文案与变体。
+同一 T 编号下的多份声明按收件人选用。旧槽位和等待仅用于兼容项目。带指令和凭据的示例见[实际调用方式](examples.md#目标接口示意)。T02、T04 及绑定的 T33 通过会话取得项目号。严格结构保留声明要求的空键。
 
 ## T01 math_project
 
-[工具文案](tools/project.md#t01-math_project) · 31 组
+[工具文案](tools/project.md#t01-math_project) · 29 组
 
-`start`、`worker_models` 仅为旧 Main 的兼容形状。`finalize` 没有 `factIds` 时只请求建议。`operator_save` 以已同意的偏好为前提。
+外部助手的项目管理。按人停止或复核需项目号与获准罗马名。`finalize` 省略 `factIds` 仅请求建议。`operator_save` 以前置同意为准。
 
 ```json
 [
   {"action": "operator_read"},
   {"action": "operator_save", "answers": {"language": "English"}},
   {"action": "ipc_usage", "projectId": "project-example-001"},
-  {"action": "set_max_rounds", "projectId": "project-example-001", "maxRounds": 6},
-  {"action": "set_research_mode", "projectId": "project-example-001", "researchMode": "focused"},
-  {"action": "configure_workers", "projectId": "project-example-001", "enabledWorkerIds": ["worker-1"]},
+  {"action": "set_max_rounds", "maxRounds": 6, "projectId": "project-example-001"},
+  {"action": "set_research_mode", "researchMode": "focused", "projectId": "project-example-001"},
   {
     "action": "attach_reference",
-    "projectId": "project-example-001",
-    "referenceProjects": [{"projectId": "project-reference-002", "label": "Boundary estimates"}]
+    "referenceProjects": [{"projectId": "project-reference-002", "label": "Boundary estimates"}],
+    "projectId": "project-example-001"
   },
-  {
-    "action": "detach_reference",
-    "projectId": "project-example-001",
-    "referenceProjectIds": ["project-reference-002"]
-  },
-  {
-    "action": "create",
-    "problem": "Prove that $\\sum_{k=1}^n(2k-1)=n^2$ for every integer $n\\geq 1$.",
-    "startGoal": false
-  },
+  {"action": "detach_reference", "referenceProjectIds": ["project-reference-002"], "projectId": "project-example-001"},
+  {"action": "create", "problem": "Prove that $\\sum_{k=1}^n(2k-1)=n^2$ for every integer $n\\geq 1$.", "startGoal": false},
   {"action": "resume_setup", "projectId": "project-example-001"},
-  {"action": "list", "query": "boundary", "limit": 5},
+  {"action": "list", "limit": 5, "query": "boundary"},
   {"action": "status", "projectId": "project-example-001"},
-  {"action": "start", "projectId": "project-example-001", "workerId": "worker-1"},
-  {"action": "stop", "projectId": "project-example-001", "workerId": "worker-1"},
+  {"action": "stop", "researcher": "Iris", "projectId": "project-example-001"},
   {"action": "result", "projectId": "project-example-001", "limit": 10},
   {"action": "result", "projectId": "project-example-001", "factId": "d0fb9ec26403982b"},
   {"action": "graph", "projectId": "project-example-001"},
@@ -49,33 +39,36 @@
   {"action": "dashboard_overview", "projectId": "project-example-001"},
   {"action": "dashboard_follow", "projectId": "project-example-001"},
   {"action": "dashboard_unfollow", "projectId": "project-example-001"},
-  {"action": "worker_models", "projectId": "project-example-001"},
   {"action": "doctor", "projectId": "project-example-001"},
-  {"action": "recheck", "projectId": "project-example-001", "workerId": "worker-1", "runId": "run-example-001"},
+  {"action": "recheck", "researcher": "Iris", "projectId": "project-example-001", "runId": "run-example-001"},
   {"action": "reconcile_runs", "projectId": "project-example-001", "mode": "inspect"},
   {
-    "action": "verification_reads",
-    "projectId": "project-example-001",
-    "runId": "run-example-001",
+    "action": "verification_reads", "projectId": "project-example-001", "runId": "run-example-001",
     "submissionId": "sub-example-001"
   },
   {"action": "finalize", "projectId": "project-example-001"},
   {"action": "summary", "projectId": "project-example-001", "language": "English"},
+  {"action": "summary_status", "projectId": "project-example-001", "reportId": "report-4a8e5b63-0f2d-4b3f-a602-4102ac146523"},
+  {"action": "summary_result", "projectId": "project-example-001", "reportId": "report-4a8e5b63-0f2d-4b3f-a602-4102ac146523"},
+  {"action": "summary_stop", "projectId": "project-example-001", "reportId": "report-4a8e5b63-0f2d-4b3f-a602-4102ac146523"},
   {
-    "action": "summary_status",
-    "projectId": "project-example-001",
-    "reportId": "report-4a8e5b63-0f2d-4b3f-a602-4102ac146523"
-  },
-  {
-    "action": "summary_result",
-    "projectId": "project-example-001",
-    "reportId": "report-4a8e5b63-0f2d-4b3f-a602-4102ac146523"
-  },
-  {
-    "action": "summary_stop",
-    "projectId": "project-example-001",
-    "reportId": "report-4a8e5b63-0f2d-4b3f-a602-4102ac146523"
+    "action": "create", "problem": "Prove $x^2\\geq 0$ for every real $x$.", "researchers": ["Iris", "Rowan"],
+    "capacity": 3, "startGoal": false
   }
+]
+```
+
+## T01 math_legacy_workers
+
+[工具文案](tools/project.md#t01-math_project) · 3 组
+
+旧项目外部槽位配置、单人停止和复核，项目号必填。
+
+```json
+[
+  {"action": "configure_workers", "enabledWorkerIds": ["worker-1"], "projectId": "project-example-001"},
+  {"action": "stop", "projectId": "project-example-001", "workerId": "worker-1"},
+  {"action": "recheck", "projectId": "project-example-001", "workerId": "worker-1", "runId": "run-example-001"}
 ]
 ```
 
@@ -83,7 +76,7 @@
 
 [工具文案](tools/control.md#t02-math_project_main) · 10 组
 
-`start`、`worker_models` 以及含槽位的 `stop` 仅为兼容形状。`horizons_reply` 回答原请求。
+旧持久 Main 的六个项目动作和四个视野动作。项目号可由唯一绑定给出。
 
 ```json
 [
@@ -95,24 +88,61 @@
   {"action": "result", "factId": "d0fb9ec26403982b"},
   {"action": "horizons_search", "query": "outward conormal"},
   {
-    "action": "horizons_nominate",
-    "body": "Try writing $2k-1$ as the difference of consecutive squares.",
+    "action": "horizons_nominate", "body": "Try writing $2k-1$ as the difference of consecutive squares.",
     "idempotencyKey": "nomination-1"
   },
   {"action": "horizons_reviews", "limit": 5},
   {
-    "action": "horizons_reply",
-    "requestId": "hd-1111111111111111111111111111111111111111111111111111111111111111",
-    "body": "The origin case has been checked. The other case remains open."
+    "action": "horizons_reply", "body": "The origin case has been checked. The other case remains open.",
+    "requestId": "hd-1111111111111111111111111111111111111111111111111111111111111111"
+  }
+]
+```
+
+## T02 math_team_main
+
+[工具文案](tools/control.md#t02-math_project_main) · 12 组
+
+`status` 返回可用的 `decision`、`stopDecision` 与 `stopAllDecision`。将对应值放入 `decision`。每项代表独立现场，旧凭据不能复用于新委托。
+
+```json
+[
+  {"action": "status"},
+  {
+    "action": "spawn", "researcher": "Iris", "decision": "d11111111111111111111",
+    "task": "For every integer $n\\geq 1$, prove that $\\sum_{k=1}^n(2k-1)=n^2$. Give an argument that also covers $n=1$."
+  },
+  {
+    "action": "steer", "researcher": "Iris", "decision": "d22222222222222222222",
+    "guidance": "Try comparing $k^2$ with $(k-1)^2$ before summing."
+  },
+  {
+    "action": "steer", "researcher": "Iris", "decision": "d33333333333333333333",
+    "task": "For an integer $n\\geq 1$, prove that $\\sum_{k=1}^n k^3=(n(n+1)/2)^2$. State and justify any identity you use.",
+    "reassign": true
+  },
+  {"action": "stop", "researcher": "Iris", "decision": "d44444444444444444444"},
+  {"action": "stop", "decision": "d55555555555555555555", "all": true},
+  {"action": "doctor"},
+  {"action": "result", "factId": "d0fb9ec26403982b"},
+  {"action": "horizons_search", "query": "outward conormal"},
+  {
+    "action": "horizons_nominate", "body": "Try writing $2k-1$ as the difference of consecutive squares.",
+    "idempotencyKey": "nomination-1"
+  },
+  {"action": "horizons_reviews", "limit": 5},
+  {
+    "action": "horizons_reply", "body": "The origin case has been checked. The other case remains open.",
+    "requestId": "hd-1111111111111111111111111111111111111111111111111111111111111111"
   }
 ]
 ```
 
 ## T03 math_goal
 
-[工具文案](tools/control.md#t03-math_goal) · 9 组
+[工具文案](tools/control.md#t03-math_goal) · 5 组
 
-`start` 明示首次启动决定。`acknowledge`、`wait`、`continue_work`、`complete` 只保留旧 Main 的授权分支。
+外部助手的五个动作。`start` 需要明确授权，切换 Main 和续行授权分别处理。
 
 ```json
 [
@@ -120,24 +150,7 @@
   {"action": "resume", "projectId": "project-example-001"},
   {"action": "status", "projectId": "project-example-001"},
   {"action": "pause", "projectId": "project-example-001"},
-  {"action": "stop", "projectId": "project-example-001"},
-  {
-    "action": "acknowledge",
-    "projectId": "project-example-001",
-    "goalId": "goal-example-001",
-    "generation": 2,
-    "controlAt": 1800000000000,
-    "auditAt": 1800000000000
-  },
-  {"action": "wait", "projectId": "project-example-001", "goalId": "goal-example-001", "generation": 2},
-  {"action": "continue_work", "projectId": "project-example-001", "goalId": "goal-example-001", "generation": 2},
-  {
-    "action": "complete",
-    "projectId": "project-example-001",
-    "goalId": "goal-example-001",
-    "generation": 2,
-    "factIds": ["d0fb9ec26403982b"]
-  }
+  {"action": "stop", "projectId": "project-example-001"}
 ]
 ```
 
@@ -145,7 +158,7 @@
 
 [工具文案](tools/control.md#t04-math_goal_main) · 8 组
 
-`wait`、`continue_work` 限旧流程。确认示例假设这两个精确时点均已实质审查。
+旧持久 Main 的控制动作。审查和完成须用当前 Goal 的原始代次，不能用状态查询的结果替补过期确认。
 
 ```json
 [
@@ -153,28 +166,50 @@
   {"action": "status"},
   {"action": "pause"},
   {"action": "stop"},
-  {
-    "action": "acknowledge",
-    "goalId": "goal-example-001",
-    "generation": 2,
-    "controlAt": 1800000000000,
-    "auditAt": 1800000000000
-  },
+  {"action": "acknowledge", "goalId": "goal-example-001", "generation": 2, "controlAt": 1800000000000, "auditAt": 1800000000000},
   {"action": "wait", "goalId": "goal-example-001", "generation": 2},
   {"action": "continue_work", "goalId": "goal-example-001", "generation": 2},
   {"action": "complete", "goalId": "goal-example-001", "generation": 2, "factIds": ["d0fb9ec26403982b"]}
 ]
 ```
 
-## T05 math_assign
+## T04 math_team_goal
 
-[工具文案](tools/control.md#t05-math_assign) · 2 组
+[工具文案](tools/control.md#t04-math_goal_main) · 6 组
 
-第一项为旧持久派题，第二项为限时规划。普通新 Main 不挂载此工具。
+新 Main 按双 Beat 逐点确认，静候由调度器处理。
 
 ```json
 [
-  {"task": "Prove that $\\sum_{k=1}^n(2k-1)=n^2$ for every integer $n\\geq 1$.", "workerId": "worker-1"},
+  {"action": "resume"},
+  {"action": "status"},
+  {"action": "pause"},
+  {"action": "stop"},
+  {"action": "acknowledge", "goalId": "goal-example-001", "generation": 2, "controlAt": 1800000000000, "auditAt": 1800000000000},
+  {"action": "complete", "goalId": "goal-example-001", "generation": 2, "factIds": ["d0fb9ec26403982b"]}
+]
+```
+
+## T05 math_assign
+
+[工具文案](tools/control.md#t05-math_assign) · 1 组
+
+旧持久 Main 保存委托。实际启动仍需另行选择槽位。
+
+```json
+[
+  {"task": "Prove that $\\sum_{k=1}^n(2k-1)=n^2$ for every integer $n\\geq 1$.", "workerId": "worker-1"}
+]
+```
+
+## T05 math_timed_assign
+
+[工具文案](tools/control.md#t05-math_assign) · 1 组
+
+限时规划轮，仅收一份完整任务。
+
+```json
+[
   {"task": "Prove that $\\sum_{k=1}^n(2k-1)=n^2$ for every integer $n\\geq 1$."}
 ]
 ```
@@ -187,11 +222,7 @@
 
 ```json
 [
-  {
-    "action": "run",
-    "problem": "Prove that $\\sum_{k=1}^n(2k-1)=n^2$ for every integer $n\\geq 1$.",
-    "timeoutSeconds": 300
-  },
+  {"action": "run", "problem": "Prove that $\\sum_{k=1}^n(2k-1)=n^2$ for every integer $n\\geq 1$.", "timeoutSeconds": 300},
   {"action": "status", "runId": "run-example-001"},
   {"action": "result", "runId": "run-example-001"},
   {"action": "stop", "runId": "run-example-001"},
@@ -202,15 +233,64 @@
 
 ## T07 math_worker_context
 
-[工具文案](tools/study.md#t07-math_worker_context) · 3 组
+[工具文案](tools/study.md#t07-math_worker_context) · 4 组
+
+普通 Worker 按需核对当前委托、指导、术语或指定候选的核验意见。
 
 ```json
-[{"section": "assignment"}, {"section": "guidance"}, {"section": "glossary", "symbol": "L"}]
+[
+  {"section": "assignment"},
+  {"section": "guidance"},
+  {"section": "glossary", "symbol": "L"},
+  {"submissionId": "submission-00112233-4455-6677-8899-aabbccddeeff", "section": "review"}
+]
+```
+
+## T07 math_branch_context
+
+[工具文案](tools/study.md#t07-math_worker_context) · 3 组
+
+精炼 Worker 的任务、核验意见和术语，无普通题指导。
+
+```json
+[
+  {"section": "assignment"},
+  {"section": "glossary", "symbol": "L"},
+  {"submissionId": "submission-00112233-4455-6677-8899-aabbccddeeff", "section": "review"}
+]
 ```
 
 ## T08 math_local_memory
 
 [工具文案](tools/study.md#t08-math_local_memory) · 3 组
+
+```json
+[
+  {"action": "read", "limit": 10, "offset": 0},
+  {"action": "append", "text": "Try writing $2k-1$ as the difference of consecutive squares."},
+  {"action": "search", "query": "squares"}
+]
+```
+
+## T08 math_timed_memory
+
+[工具文案](tools/study.md#t08-math_local_memory) · 3 组
+
+限时 Worker 本次运行的笔记。
+
+```json
+[
+  {"action": "read", "limit": 10, "offset": 0},
+  {"action": "append", "text": "Try writing $2k-1$ as the difference of consecutive squares."},
+  {"action": "search", "query": "squares"}
+]
+```
+
+## T08 math_branch_memory
+
+[工具文案](tools/study.md#t08-math_local_memory) · 3 组
+
+精炼 Worker 当前委托内的笔记。
 
 ```json
 [
@@ -228,11 +308,7 @@
 
 ```json
 [
-  {
-    "status": "completed",
-    "summary": "For every integer $n\\geq 1$, $\\sum_{k=1}^n(2k-1)=n^2$.",
-    "fact_ids": ["d0fb9ec26403982b"]
-  },
+  {"status": "completed", "summary": "For every integer $n\\geq 1$, $\\sum_{k=1}^n(2k-1)=n^2$.", "fact_ids": ["d0fb9ec26403982b"]},
   {"status": "blocked", "summary": "The estimate at a point outside the surface still lacks a density argument."},
   {
     "status": "needs_split",
@@ -250,28 +326,32 @@
 ```json
 [
   {
-    "verification_report": {
-      "summary": "For each $1\\leq k\\leq n$, $2k-1=k^2-(k-1)^2$. Summing this identity cancels all intermediate squares, leaving $n^2-0^2=n^2$.",
-      "critical_errors": [],
-      "gaps": []
-    },
-    "verdict": "correct",
-    "repair_hints": ""
+    "verification_report": {"summary": "For each $1\\leq k\\leq n$, $2k-1=k^2-(k-1)^2$. Summing this identity cancels all intermediate squares, leaving $n^2-0^2=n^2$.", "critical_errors": [], "gaps": []},
+    "verdict": "correct", "repair_hints": ""
   },
   {
-    "verification_report": {
-      "summary": "The proof requires $0\\in\\Sigma$.",
-      "critical_errors": [],
-      "gaps": [
-        {
-          "location": "First density estimate",
-          "issue": "The argument has no lower density estimate when $0\\notin\\Sigma$.",
-          "reason": "incomplete"
-        }
-      ]
-    },
+    "verification_report": {"summary": "The proof requires $0\\in\\Sigma$.", "critical_errors": [], "gaps": [{"location": "First density estimate", "issue": "The argument has no lower density estimate when $0\\notin\\Sigma$.", "reason": "incomplete"}]},
     "verdict": "wrong",
     "repair_hints": "Give a separate argument for $0\\notin\\Sigma$ or state the extra hypothesis."
+  }
+]
+```
+
+## T10 math_coverage_report
+
+[工具文案](tools/study.md#t10-math_verification_report) · 2 组
+
+独立覆盖核验，仅核对交付结论与原目标。
+
+```json
+[
+  {
+    "verification_report": {"summary": "The conclusion proves the requested inequality for every real number.", "critical_errors": [], "gaps": []},
+    "verdict": "correct", "repair_hints": ""
+  },
+  {
+    "verification_report": {"summary": "The conclusion treats positive inputs only. The requested statement includes zero.", "critical_errors": [], "gaps": [{"location": "Conclusion", "issue": "The case $x=0$ is missing.", "reason": "incomplete"}]},
+    "verdict": "wrong", "repair_hints": "Prove the missing case $x=0$ under the original hypotheses."
   }
 ]
 ```
@@ -287,35 +367,84 @@
   {"action": "create", "title": "Outward conormal", "description": "Determine the sign of the boundary term."},
   {"action": "update", "subgoalId": "sg-conormal", "title": "Boundary sign with outward conormal"},
   {"action": "solve", "subgoalId": "sg-conormal", "factIds": ["d0fb9ec26403982b"]},
-  {
-    "action": "abandon",
-    "subgoalId": "sg-conormal",
-    "reason": "This reduction is superseded by the direct estimate."
-  },
+  {"action": "abandon", "subgoalId": "sg-conormal", "reason": "This reduction is superseded by the direct estimate."},
   {"action": "reopen", "subgoalId": "sg-conormal", "reason": "The direct estimate needs the boundary sign."},
   {"action": "list", "status": "active"},
   {"action": "get", "subgoalId": "sg-conormal"},
   {"action": "delegate", "subgoalId": "sg-conormal"},
   {"action": "subproject_status", "subgoalId": "sg-conormal"},
-  {
-    "action": "subproject_message",
-    "subgoalId": "sg-conormal",
-    "message": "Keep the outward orientation throughout."
-  },
+  {"action": "subproject_message", "subgoalId": "sg-conormal", "message": "Keep the outward orientation throughout."},
   {"action": "subproject_extend", "subgoalId": "sg-conormal", "addAutomaticContinues": 2},
   {"action": "subproject_resume", "subgoalId": "sg-conormal"},
+  {"action": "subproject_merge", "subgoalId": "sg-conormal", "factIds": ["7c5a91de8420b613"], "mode": "encapsulated"},
   {
-    "action": "subproject_merge",
-    "subgoalId": "sg-conormal",
-    "factIds": ["7c5a91de8420b613"],
-    "mode": "encapsulated"
-  },
-  {
-    "action": "subproject_abort",
-    "subgoalId": "sg-conormal",
-    "outcome": "reclaim",
-    "reason": "The remaining calculation is now local."
+    "action": "subproject_abort", "subgoalId": "sg-conormal", "reason": "The remaining calculation is now local.",
+    "outcome": "reclaim"
   }
+]
+```
+
+## T11 math_team_subgoal
+
+[工具文案](tools/planning.md#t11-math_subgoal) · 14 组
+
+新父题授权子集，父子共用点数。
+
+```json
+[
+  {"action": "create", "title": "Outward conormal", "description": "Determine the sign of the boundary term."},
+  {"action": "update", "subgoalId": "sg-conormal", "title": "Boundary sign with outward conormal"},
+  {"action": "solve", "subgoalId": "sg-conormal", "factIds": ["d0fb9ec26403982b"]},
+  {"action": "abandon", "subgoalId": "sg-conormal", "reason": "This reduction is superseded by the direct estimate."},
+  {"action": "reopen", "subgoalId": "sg-conormal", "reason": "The direct estimate needs the boundary sign."},
+  {"action": "list", "status": "active"},
+  {"action": "get", "subgoalId": "sg-conormal"},
+  {"action": "delegate", "subgoalId": "sg-conormal", "researchers": ["Iris"]},
+  {"action": "subproject_status", "subgoalId": "sg-conormal"},
+  {"action": "subproject_message", "subgoalId": "sg-conormal", "message": "Keep the outward orientation throughout."},
+  {"action": "subproject_extend", "subgoalId": "sg-conormal", "addAutomaticContinues": 2},
+  {"action": "subproject_resume", "subgoalId": "sg-conormal"},
+  {"action": "subproject_merge", "subgoalId": "sg-conormal", "factIds": ["7c5a91de8420b613"], "mode": "encapsulated"},
+  {
+    "action": "subproject_abort", "subgoalId": "sg-conormal", "reason": "The remaining calculation is now local.",
+    "outcome": "reclaim"
+  }
+]
+```
+
+## T11 math_child_subgoal
+
+[工具文案](tools/planning.md#t11-math_subgoal) · 7 组
+
+持久子题本地管理，不开放孙级。
+
+```json
+[
+  {"action": "create", "title": "Outward conormal", "description": "Determine the sign of the boundary term."},
+  {"action": "update", "subgoalId": "sg-conormal", "title": "Boundary sign with outward conormal"},
+  {"action": "solve", "subgoalId": "sg-conormal", "factIds": ["d0fb9ec26403982b"]},
+  {"action": "abandon", "subgoalId": "sg-conormal", "reason": "This reduction is superseded by the direct estimate."},
+  {"action": "reopen", "subgoalId": "sg-conormal", "reason": "The direct estimate needs the boundary sign."},
+  {"action": "list", "status": "active"},
+  {"action": "get", "subgoalId": "sg-conormal"}
+]
+```
+
+## T11 math_timed_subgoal
+
+[工具文案](tools/planning.md#t11-math_subgoal) · 7 组
+
+限时研究本地管理，没有委派。
+
+```json
+[
+  {"action": "create", "title": "Outward conormal", "description": "Determine the sign of the boundary term."},
+  {"action": "update", "subgoalId": "sg-conormal", "title": "Boundary sign with outward conormal"},
+  {"action": "solve", "subgoalId": "sg-conormal", "factIds": ["d0fb9ec26403982b"]},
+  {"action": "abandon", "subgoalId": "sg-conormal", "reason": "This reduction is superseded by the direct estimate."},
+  {"action": "reopen", "subgoalId": "sg-conormal", "reason": "The direct estimate needs the boundary sign."},
+  {"action": "list", "status": "active"},
+  {"action": "get", "subgoalId": "sg-conormal"}
 ]
 ```
 
@@ -324,7 +453,10 @@
 [工具文案](tools/planning.md#t12-math_subgoal_read) · 2 组
 
 ```json
-[{"action": "list"}, {"action": "get", "subgoalId": "sg-conormal"}]
+[
+  {"action": "list"},
+  {"action": "get", "subgoalId": "sg-conormal"}
+]
 ```
 
 ## T13 math_reference_read
@@ -359,11 +491,27 @@ Explorer 专用追问与停止，不能拿来向 Worker 派工。
     "action": "spawn",
     "task": "For a compact surface $\\Sigma$ in the unit ball, can a density argument at the origin work when $0\\notin\\Sigma$?"
   },
+  {"action": "reply", "exploreId": "exp-example-001", "task": "Which hypothesis supplies the positive distance in that case?"},
+  {"action": "status", "exploreId": "exp-example-001"},
+  {"action": "result", "exploreId": "exp-example-001"},
+  {"action": "stop", "exploreId": "exp-example-001"},
+  {"action": "list"}
+]
+```
+
+## T14 math_team_explore
+
+[工具文案](tools/planning.md#t14-math_explore) · 6 组
+
+新 Main 的只读咨询，不传模型覆盖。
+
+```json
+[
   {
-    "action": "reply",
-    "exploreId": "exp-example-001",
-    "task": "Which hypothesis supplies the positive distance in that case?"
+    "action": "spawn",
+    "task": "For a compact surface $\\Sigma$ in the unit ball, can a density argument at the origin work when $0\\notin\\Sigma$?"
   },
+  {"action": "reply", "exploreId": "exp-example-001", "task": "Which hypothesis supplies the positive distance in that case?"},
   {"action": "status", "exploreId": "exp-example-001"},
   {"action": "result", "exploreId": "exp-example-001"},
   {"action": "stop", "exploreId": "exp-example-001"},
@@ -376,7 +524,9 @@ Explorer 专用追问与停止，不能拿来向 Worker 派工。
 [工具文案](tools/planning.md#t15-search_arxiv_theorems) · 1 组
 
 ```json
-[{"query": "free boundary minimal surface area bound", "num_results": 5}]
+[
+  {"query": "free boundary minimal surface area bound", "num_results": 5}
+]
 ```
 
 ## T16 gm_add
@@ -389,8 +539,7 @@ Explorer 专用追问与停止，不能拿来向 Worker 派工。
 [
   {"kind": "direction", "claim": "Try writing $2k-1$ as the difference of consecutive squares."},
   {
-    "kind": "conclusion",
-    "claim": "For every integer $n\\geq 1$, $\\sum_{k=1}^n(2k-1)=n^2$.",
+    "kind": "conclusion", "claim": "For every integer $n\\geq 1$, $\\sum_{k=1}^n(2k-1)=n^2$.",
     "evidence": "For each $1\\leq k\\leq n$, $2k-1=k^2-(k-1)^2$. Summing this identity cancels all intermediate squares, leaving $n^2-0^2=n^2$.",
     "links": {"subgoal": null}
   }
@@ -402,7 +551,9 @@ Explorer 专用追问与停止，不能拿来向 Worker 派工。
 [工具文案](tools/knowledge.md#t17-gm_search) · 1 组
 
 ```json
-[{"query": "telescoping sum", "kinds": ["direction", "proof_attempt"]}]
+[
+  {"query": "telescoping sum", "kinds": ["direction", "proof_attempt"]}
+]
 ```
 
 ## T18 gm_recent
@@ -410,7 +561,9 @@ Explorer 专用追问与停止，不能拿来向 Worker 派工。
 [工具文案](tools/knowledge.md#t18-gm_recent) · 1 组
 
 ```json
-[{"limit": 10}]
+[
+  {"limit": 10}
+]
 ```
 
 ## T19 gm_get
@@ -418,7 +571,9 @@ Explorer 专用追问与停止，不能拿来向 Worker 派工。
 [工具文案](tools/knowledge.md#t19-gm_get) · 1 组
 
 ```json
-[{"id": "2a761bc8de072930"}]
+[
+  {"id": "2a761bc8de072930"}
+]
 ```
 
 ## T20 fact_submit
@@ -437,6 +592,22 @@ Explorer 专用追问与停止，不能拿来向 Worker 派工。
 ]
 ```
 
+## T20 branch_fact_submit
+
+[工具文案](tools/knowledge.md#t20-fact_submit) · 1 组
+
+精炼 Worker 提交分支证明，仅引用分支可见前件。
+
+```json
+[
+  {
+    "statement": "For every integer $n\\geq 1$, $\\sum_{k=1}^n(2k-1)=n^2$.",
+    "proof": "For each $1\\leq k\\leq n$, $2k-1=k^2-(k-1)^2$. Summing this identity cancels all intermediate squares, leaving $n^2-0^2=n^2$.",
+    "predecessors": []
+  }
+]
+```
+
 ## T21 fact_get
 
 [工具文案](tools/knowledge.md#t21-fact_get) · 2 组
@@ -444,7 +615,10 @@ Explorer 专用追问与停止，不能拿来向 Worker 派工。
 第二条是另一次长文请求的起始页，不能把 `start` 当作每次必填。
 
 ```json
-[{"fact_id": "d0fb9ec26403982b"}, {"fact_id": "d0fb9ec26403982b", "cursor": "start"}]
+[
+  {"fact_id": "d0fb9ec26403982b"},
+  {"fact_id": "d0fb9ec26403982b", "cursor": "start"}
+]
 ```
 
 ## T22 fact_search
@@ -452,7 +626,9 @@ Explorer 专用追问与停止，不能拿来向 Worker 派工。
 [工具文案](tools/knowledge.md#t22-fact_search) · 1 组
 
 ```json
-[{"query": "outward conormal", "limit": 5}]
+[
+  {"query": "outward conormal", "limit": 5}
+]
 ```
 
 ## T23 fact_graph_map
@@ -460,7 +636,22 @@ Explorer 专用追问与停止，不能拿来向 Worker 派工。
 [工具文案](tools/graph.md#t23-fact_graph_map) · 1 组
 
 ```json
-[{"include_solved_subgoals": false}]
+[
+  {"include_solved_subgoals": false}
+]
+```
+
+## T23 branch_fact_graph_map
+
+[工具文案](tools/graph.md#t23-fact_graph_map) · 2 组
+
+精炼 Worker 只见可读分支的事实图。
+
+```json
+[
+  {"mode": "structure"},
+  {"mode": "full"}
+]
 ```
 
 ## T24 graph_neighbors
@@ -470,7 +661,21 @@ Explorer 专用追问与停止，不能拿来向 Worker 派工。
 这是当前公开的邻域语法。新半径与方向见目标示例。
 
 ```json
-[{"anchorId": "d0fb9ec26403982b", "depth": 1}]
+[
+  {"anchorId": "d0fb9ec26403982b", "depth": 1}
+]
+```
+
+## T24 branch_graph_neighbors
+
+[工具文案](tools/graph.md#t24-graph_neighbors) · 1 组
+
+精炼 Worker 只从分支 Fact 查证明关系。
+
+```json
+[
+  {"anchorId": "7c5a91de8420b613", "depth": 3, "view": "dependencies"}
+]
 ```
 
 ## T25 fact_frontier
@@ -478,7 +683,9 @@ Explorer 专用追问与停止，不能拿来向 Worker 派工。
 [工具文案](tools/graph.md#t25-fact_frontier) · 1 组
 
 ```json
-[{"limit": 10}]
+[
+  {"limit": 10}
+]
 ```
 
 ## T26 fact_closure
@@ -486,7 +693,9 @@ Explorer 专用追问与停止，不能拿来向 Worker 派工。
 [工具文案](tools/graph.md#t26-fact_closure) · 1 组
 
 ```json
-[{"fact_ids": ["d0fb9ec26403982b"]}]
+[
+  {"fact_ids": ["d0fb9ec26403982b"]}
+]
 ```
 
 ## T27 fact_diff
@@ -494,7 +703,9 @@ Explorer 专用追问与停止，不能拿来向 Worker 派工。
 [工具文案](tools/graph.md#t27-fact_diff) · 1 组
 
 ```json
-[{"left": ["d0fb9ec26403982b"], "right": ["7c5a91de8420b613"]}]
+[
+  {"left": ["d0fb9ec26403982b"], "right": ["7c5a91de8420b613"]}
+]
 ```
 
 ## T28 fact_prune_preview
@@ -502,7 +713,9 @@ Explorer 专用追问与停止，不能拿来向 Worker 派工。
 [工具文案](tools/graph.md#t28-fact_prune_preview) · 1 组
 
 ```json
-[{"fact_ids": ["d0fb9ec26403982b"]}]
+[
+  {"fact_ids": ["d0fb9ec26403982b"]}
+]
 ```
 
 ## T29 fact_prune
@@ -510,7 +723,9 @@ Explorer 专用追问与停止，不能拿来向 Worker 派工。
 [工具文案](tools/graph.md#t29-fact_prune) · 1 组
 
 ```json
-[{"fact_ids": ["d0fb9ec26403982b"], "reason": "The active argument now uses a separate direct estimate."}]
+[
+  {"fact_ids": ["d0fb9ec26403982b"], "reason": "The active argument now uses a separate direct estimate."}
+]
 ```
 
 ## T30 fact_pruned_search
@@ -518,7 +733,9 @@ Explorer 专用追问与停止，不能拿来向 Worker 派工。
 [工具文案](tools/graph.md#t30-fact_pruned_search) · 1 组
 
 ```json
-[{"query": "boundary term"}]
+[
+  {"query": "boundary term"}
+]
 ```
 
 ## T31 fact_unprune
@@ -526,7 +743,9 @@ Explorer 专用追问与停止，不能拿来向 Worker 派工。
 [工具文案](tools/graph.md#t31-fact_unprune) · 1 组
 
 ```json
-[{"fact_ids": ["d0fb9ec26403982b"], "reason": "The active proof again needs this boundary estimate."}]
+[
+  {"fact_ids": ["d0fb9ec26403982b"], "reason": "The active proof again needs this boundary estimate."}
+]
 ```
 
 ## T32 fact_revoke
@@ -537,260 +756,374 @@ Explorer 专用追问与停止，不能拿来向 Worker 派工。
 
 ```json
 [
-  {
-    "fact_id": "d0fb9ec26403982b",
-    "reason": "The statement asserts $x^2>x$ for every $x>0$, contradicted by $x=1$."
-  }
+  {"fact_id": "d0fb9ec26403982b", "reason": "The statement asserts $x^2>x$ for every $x>0$, contradicted by $x=1$."}
 ]
 ```
 
 ## T33 math_proof_refinement
 
-[工具文案](tools/refinement.md#t33-math_proof_refinement) · 18 组
+[工具文案](tools/refinement.md#t33-math_proof_refinement) · 11 组
 
-计划、查询、分支写入和疑错决定分别由有权者发起，绝非一个角色的连续操作。
+外部管理者处理计划、读取、定向停止和疑误处理。分支内部动作见同号 Refiner 声明。
 
 ```json
 [
   {
-    "action": "plan_save",
-    "projectId": "project-example-001",
-    "baseArtifactId": "pa-0123456789ab",
-    "name": "Direct bound",
-    "objective": "Derive the same lower bound without invoking compactness.",
-    "type": "bypass",
-    "constraints": {
-      "forbidFactIds": ["7c5a91de8420b613"],
-      "startFactIds": null, "targetFactIds": null, "preserveFactIds": null, "allowFactIds": null,
-      "preferredMethods": null, "excludedMethods": null
-    },
-    "taskBudget": {"maxWorkers": 2, "maxRounds": null, "maxFacts": null, "timeoutSeconds": null},
-    "contentHash": null, "planId": null, "branchId": null, "taskId": null, "factIds": null, "toStatus": null,
-    "status": null, "reason": null, "handoff": null, "layer": null, "query": null, "fields": null, "cursor": null,
-    "limit": null, "searchKind": null, "kind": null, "claim": null, "detail": null, "workerId": null,
-    "workerTask": null, "runId": null, "timeoutSeconds": null, "model": null, "thinkingLevel": null, "force": null,
-    "targetStatement": null, "concludingFactId": null, "replacementMap": null, "commentary": null, "outcome": null,
-    "confirmRevoke": null, "idempotencyKey": null
+    "action": "plan_save", "projectId": "project-example-001", "baseArtifactId": "pa-0123456789ab",
+    "contentHash": null, "planId": null, "branchId": null, "taskId": null, "name": "Direct bound",
+    "objective": "Derive the same lower bound without invoking compactness.", "type": "bypass",
+    "constraints": {"forbidFactIds": ["7c5a91de8420b613"], "startFactIds": null, "targetFactIds": null, "preserveFactIds": null, "allowFactIds": null, "preferredMethods": null, "excludedMethods": null},
+    "taskBudget": {"maxWorkers": 2, "maxRounds": null, "maxFacts": null, "timeoutSeconds": null}, "status": null,
+    "reason": null, "layer": null, "query": null, "fields": null, "cursor": null, "limit": null, "searchKind": null,
+    "workerId": null, "workerTask": null, "runId": null, "force": null, "outcome": null, "confirmRevoke": null
   },
   {
-    "action": "plan_get",
-    "projectId": "project-example-001",
-    "planId": "rp-7777777777777777777777777777777777777777777777777777777777777777",
-    "baseArtifactId": null, "contentHash": null, "branchId": null, "taskId": null, "name": null, "objective": null,
+    "action": "plan_get", "projectId": "project-example-001", "baseArtifactId": null, "contentHash": null,
+    "planId": "rp-7777777777777777777777777777777777777777777777777777777777777777", "branchId": null,
+    "taskId": null, "name": null, "objective": null, "type": null, "constraints": null, "taskBudget": null,
+    "status": null, "reason": null, "layer": null, "query": null, "fields": null, "cursor": null, "limit": null,
+    "searchKind": null, "workerId": null, "workerTask": null, "runId": null, "force": null, "outcome": null,
+    "confirmRevoke": null
+  },
+  {
+    "action": "plan_start", "projectId": "project-example-001", "baseArtifactId": null, "contentHash": null,
+    "planId": "rp-7777777777777777777777777777777777777777777777777777777777777777", "branchId": null,
+    "taskId": null, "name": null, "objective": null, "type": null, "constraints": null, "taskBudget": null,
+    "status": null, "reason": null, "layer": null, "query": null, "fields": null, "cursor": null, "limit": null,
+    "searchKind": null, "workerId": null, "workerTask": null, "runId": null, "force": null, "outcome": null,
+    "confirmRevoke": null
+  },
+  {
+    "action": "branch_list", "projectId": "project-example-001", "baseArtifactId": null, "contentHash": null,
+    "planId": null, "branchId": null, "taskId": null, "name": null, "objective": null, "type": null,
+    "constraints": null, "taskBudget": null, "status": null, "reason": null, "layer": null, "query": null,
+    "fields": null, "cursor": null, "limit": null, "searchKind": null, "workerId": null, "workerTask": null,
+    "runId": null, "force": null, "outcome": null, "confirmRevoke": null
+  },
+  {
+    "action": "branch_get", "projectId": "project-example-001", "baseArtifactId": null, "contentHash": null,
+    "planId": null, "branchId": "rb-0123456789ab", "taskId": null, "name": null, "objective": null, "type": null,
+    "constraints": null, "taskBudget": null, "status": null, "reason": null, "layer": null, "query": null,
+    "fields": null, "cursor": null, "limit": null, "searchKind": null, "workerId": null, "workerTask": null,
+    "runId": null, "force": null, "outcome": null, "confirmRevoke": null
+  },
+  {
+    "action": "task_list", "projectId": "project-example-001", "baseArtifactId": null, "contentHash": null,
+    "planId": null, "branchId": "rb-0123456789ab", "taskId": null, "name": null, "objective": null, "type": null,
+    "constraints": null, "taskBudget": null, "status": null, "reason": null, "layer": null, "query": null,
+    "fields": null, "cursor": null, "limit": null, "searchKind": null, "workerId": null, "workerTask": null,
+    "runId": null, "force": null, "outcome": null, "confirmRevoke": null
+  },
+  {
+    "action": "task_get", "projectId": "project-example-001", "baseArtifactId": null, "contentHash": null,
+    "planId": null, "branchId": null, "taskId": "rt-0123456789ab", "name": null, "objective": null, "type": null,
+    "constraints": null, "taskBudget": null, "status": null, "reason": null, "layer": null, "query": null,
+    "fields": null, "cursor": null, "limit": null, "searchKind": null, "workerId": null, "workerTask": null,
+    "runId": null, "force": null, "outcome": null, "confirmRevoke": null
+  },
+  {
+    "action": "context_layer", "projectId": "project-example-001", "baseArtifactId": null, "contentHash": null,
+    "planId": null, "branchId": "rb-0123456789ab", "taskId": "rt-0123456789ab", "name": null, "objective": null,
+    "type": null, "constraints": null, "taskBudget": null, "status": null, "reason": null, "layer": "L1",
+    "query": null, "fields": null, "cursor": null, "limit": null, "searchKind": null, "workerId": null,
+    "workerTask": null, "runId": null, "force": null, "outcome": null, "confirmRevoke": null
+  },
+  {
+    "action": "context_layer", "projectId": "project-example-001", "baseArtifactId": null, "contentHash": null,
+    "planId": null, "branchId": "rb-0123456789ab", "taskId": null, "name": null, "objective": null, "type": null,
+    "constraints": null, "taskBudget": null, "status": null, "reason": null, "layer": "L4",
+    "query": "outward conormal", "fields": null, "cursor": null, "limit": null, "searchKind": "facts",
+    "workerId": null, "workerTask": null, "runId": null, "force": null, "outcome": null, "confirmRevoke": null
+  },
+  {
+    "action": "stop_worker", "projectId": "project-example-001", "baseArtifactId": null, "contentHash": null,
+    "planId": null, "branchId": null, "taskId": "rt-0123456789ab", "name": null, "objective": null, "type": null,
+    "constraints": null, "taskBudget": null, "status": null, "reason": null, "layer": null, "query": null,
+    "fields": null, "cursor": null, "limit": null, "searchKind": null, "workerId": null, "workerTask": null,
+    "runId": "run-example-001", "force": null, "outcome": null, "confirmRevoke": null
+  },
+  {
+    "action": "resolve_error", "projectId": "project-example-001", "baseArtifactId": null, "contentHash": null,
+    "planId": null, "branchId": "rb-0123456789ab", "taskId": null, "name": null, "objective": null, "type": null,
+    "constraints": null, "taskBudget": null, "status": null,
+    "reason": "Independent review located the compensating sign in the normal convention.", "layer": null,
+    "query": null, "fields": null, "cursor": null, "limit": null, "searchKind": null, "workerId": null,
+    "workerTask": null, "runId": null, "force": null, "outcome": "no_error", "confirmRevoke": null
+  }
+]
+```
+
+## T33 math_refiner
+
+[工具文案](tools/refinement.md#t33-math_proof_refinement) · 14 组
+
+绑定的旧分支 Refiner。`projectId` 留空使用绑定项目。
+
+```json
+[
+  {
+    "action": "branch_list", "projectId": null, "branchId": null, "taskId": null, "name": null, "objective": null,
     "type": null, "constraints": null, "taskBudget": null, "factIds": null, "toStatus": null, "status": null,
     "reason": null, "handoff": null, "layer": null, "query": null, "fields": null, "cursor": null, "limit": null,
     "searchKind": null, "kind": null, "claim": null, "detail": null, "workerId": null, "workerTask": null,
     "runId": null, "timeoutSeconds": null, "model": null, "thinkingLevel": null, "force": null,
-    "targetStatement": null, "concludingFactId": null, "replacementMap": null, "commentary": null, "outcome": null,
-    "confirmRevoke": null, "idempotencyKey": null
+    "targetStatement": null, "concludingFactId": null, "replacementMap": null, "commentary": null,
+    "idempotencyKey": null
   },
   {
-    "action": "plan_start",
-    "projectId": "project-example-001",
-    "planId": "rp-7777777777777777777777777777777777777777777777777777777777777777",
-    "baseArtifactId": null, "contentHash": null, "branchId": null, "taskId": null, "name": null, "objective": null,
-    "type": null, "constraints": null, "taskBudget": null, "factIds": null, "toStatus": null, "status": null,
-    "reason": null, "handoff": null, "layer": null, "query": null, "fields": null, "cursor": null, "limit": null,
-    "searchKind": null, "kind": null, "claim": null, "detail": null, "workerId": null, "workerTask": null,
-    "runId": null, "timeoutSeconds": null, "model": null, "thinkingLevel": null, "force": null,
-    "targetStatement": null, "concludingFactId": null, "replacementMap": null, "commentary": null, "outcome": null,
-    "confirmRevoke": null, "idempotencyKey": null
-  },
-  {
-    "action": "branch_list",
-    "projectId": "project-example-001",
-    "baseArtifactId": null, "contentHash": null, "planId": null, "branchId": null, "taskId": null, "name": null,
+    "action": "branch_get", "projectId": null, "branchId": "rb-0123456789ab", "taskId": null, "name": null,
     "objective": null, "type": null, "constraints": null, "taskBudget": null, "factIds": null, "toStatus": null,
     "status": null, "reason": null, "handoff": null, "layer": null, "query": null, "fields": null, "cursor": null,
     "limit": null, "searchKind": null, "kind": null, "claim": null, "detail": null, "workerId": null,
     "workerTask": null, "runId": null, "timeoutSeconds": null, "model": null, "thinkingLevel": null, "force": null,
-    "targetStatement": null, "concludingFactId": null, "replacementMap": null, "commentary": null, "outcome": null,
-    "confirmRevoke": null, "idempotencyKey": null
+    "targetStatement": null, "concludingFactId": null, "replacementMap": null, "commentary": null,
+    "idempotencyKey": null
   },
   {
-    "action": "branch_get",
-    "projectId": "project-example-001",
-    "branchId": "rb-0123456789ab",
-    "baseArtifactId": null, "contentHash": null, "planId": null, "taskId": null, "name": null, "objective": null,
-    "type": null, "constraints": null, "taskBudget": null, "factIds": null, "toStatus": null, "status": null,
-    "reason": null, "handoff": null, "layer": null, "query": null, "fields": null, "cursor": null, "limit": null,
-    "searchKind": null, "kind": null, "claim": null, "detail": null, "workerId": null, "workerTask": null,
-    "runId": null, "timeoutSeconds": null, "model": null, "thinkingLevel": null, "force": null,
-    "targetStatement": null, "concludingFactId": null, "replacementMap": null, "commentary": null, "outcome": null,
-    "confirmRevoke": null, "idempotencyKey": null
-  },
-  {
-    "action": "import_facts",
-    "projectId": "project-example-001",
-    "branchId": "rb-0123456789ab",
-    "taskId": "rt-0123456789ab",
-    "factIds": ["d0fb9ec26403982b"],
-    "reason": "The bound uses the signed conormal identity.",
-    "baseArtifactId": null, "contentHash": null, "planId": null, "name": null, "objective": null, "type": null,
-    "constraints": null, "taskBudget": null, "toStatus": null, "status": null, "handoff": null, "layer": null,
-    "query": null, "fields": null, "cursor": null, "limit": null, "searchKind": null, "kind": null, "claim": null,
-    "detail": null, "workerId": null, "workerTask": null, "runId": null, "timeoutSeconds": null, "model": null,
+    "action": "import_facts", "projectId": null, "branchId": "rb-0123456789ab", "taskId": "rt-0123456789ab",
+    "name": null, "objective": null, "type": null, "constraints": null, "taskBudget": null,
+    "factIds": ["d0fb9ec26403982b"], "toStatus": null, "status": null,
+    "reason": "The bound uses the signed conormal identity.", "handoff": null, "layer": null, "query": null,
+    "fields": null, "cursor": null, "limit": null, "searchKind": null, "kind": null, "claim": null, "detail": null,
+    "workerId": null, "workerTask": null, "runId": null, "timeoutSeconds": null, "model": null,
     "thinkingLevel": null, "force": null, "targetStatement": null, "concludingFactId": null, "replacementMap": null,
-    "commentary": null, "outcome": null, "confirmRevoke": null, "idempotencyKey": null
+    "commentary": null, "idempotencyKey": null
   },
   {
-    "action": "task_create",
-    "projectId": "project-example-001",
-    "branchId": "rb-0123456789ab",
-    "type": "bypass",
-    "objective": "Derive the same lower bound without invoking compactness.",
-    "baseArtifactId": null, "contentHash": null, "planId": null, "taskId": null, "name": null, "constraints": null,
+    "action": "task_create", "projectId": null, "branchId": "rb-0123456789ab", "taskId": null, "name": null,
+    "objective": "Derive the same lower bound without invoking compactness.", "type": "bypass", "constraints": null,
     "taskBudget": null, "factIds": null, "toStatus": null, "status": null, "reason": null, "handoff": null,
     "layer": null, "query": null, "fields": null, "cursor": null, "limit": null, "searchKind": null, "kind": null,
     "claim": null, "detail": null, "workerId": null, "workerTask": null, "runId": null, "timeoutSeconds": null,
     "model": null, "thinkingLevel": null, "force": null, "targetStatement": null, "concludingFactId": null,
-    "replacementMap": null, "commentary": null, "outcome": null, "confirmRevoke": null, "idempotencyKey": null
+    "replacementMap": null, "commentary": null, "idempotencyKey": null
   },
   {
-    "action": "task_list",
-    "projectId": "project-example-001",
-    "branchId": "rb-0123456789ab",
-    "baseArtifactId": null, "contentHash": null, "planId": null, "taskId": null, "name": null, "objective": null,
-    "type": null, "constraints": null, "taskBudget": null, "factIds": null, "toStatus": null, "status": null,
-    "reason": null, "handoff": null, "layer": null, "query": null, "fields": null, "cursor": null, "limit": null,
-    "searchKind": null, "kind": null, "claim": null, "detail": null, "workerId": null, "workerTask": null,
-    "runId": null, "timeoutSeconds": null, "model": null, "thinkingLevel": null, "force": null,
-    "targetStatement": null, "concludingFactId": null, "replacementMap": null, "commentary": null, "outcome": null,
-    "confirmRevoke": null, "idempotencyKey": null
-  },
-  {
-    "action": "task_get",
-    "projectId": "project-example-001",
-    "taskId": "rt-0123456789ab",
-    "baseArtifactId": null, "contentHash": null, "planId": null, "branchId": null, "name": null, "objective": null,
-    "type": null, "constraints": null, "taskBudget": null, "factIds": null, "toStatus": null, "status": null,
-    "reason": null, "handoff": null, "layer": null, "query": null, "fields": null, "cursor": null, "limit": null,
-    "searchKind": null, "kind": null, "claim": null, "detail": null, "workerId": null, "workerTask": null,
-    "runId": null, "timeoutSeconds": null, "model": null, "thinkingLevel": null, "force": null,
-    "targetStatement": null, "concludingFactId": null, "replacementMap": null, "commentary": null, "outcome": null,
-    "confirmRevoke": null, "idempotencyKey": null
-  },
-  {
-    "action": "task_transition",
-    "projectId": "project-example-001",
-    "taskId": "rt-0123456789ab",
-    "toStatus": "paused",
-    "reason": "An assumption needs review.",
-    "baseArtifactId": null, "contentHash": null, "planId": null, "branchId": null, "name": null, "objective": null,
-    "type": null, "constraints": null, "taskBudget": null, "factIds": null, "status": null, "handoff": null,
-    "layer": null, "query": null, "fields": null, "cursor": null, "limit": null, "searchKind": null, "kind": null,
-    "claim": null, "detail": null, "workerId": null, "workerTask": null, "runId": null, "timeoutSeconds": null,
-    "model": null, "thinkingLevel": null, "force": null, "targetStatement": null, "concludingFactId": null,
-    "replacementMap": null, "commentary": null, "outcome": null, "confirmRevoke": null, "idempotencyKey": null
-  },
-  {
-    "action": "context_layer",
-    "projectId": "project-example-001",
-    "branchId": "rb-0123456789ab",
-    "taskId": "rt-0123456789ab",
-    "layer": "L1",
-    "baseArtifactId": null, "contentHash": null, "planId": null, "name": null, "objective": null, "type": null,
-    "constraints": null, "taskBudget": null, "factIds": null, "toStatus": null, "status": null, "reason": null,
-    "handoff": null, "query": null, "fields": null, "cursor": null, "limit": null, "searchKind": null, "kind": null,
-    "claim": null, "detail": null, "workerId": null, "workerTask": null, "runId": null, "timeoutSeconds": null,
-    "model": null, "thinkingLevel": null, "force": null, "targetStatement": null, "concludingFactId": null,
-    "replacementMap": null, "commentary": null, "outcome": null, "confirmRevoke": null, "idempotencyKey": null
-  },
-  {
-    "action": "context_layer",
-    "projectId": "project-example-001",
-    "branchId": "rb-0123456789ab",
-    "layer": "L4",
-    "query": "outward conormal",
-    "searchKind": "facts",
-    "baseArtifactId": null, "contentHash": null, "planId": null, "taskId": null, "name": null, "objective": null,
-    "type": null, "constraints": null, "taskBudget": null, "factIds": null, "toStatus": null, "status": null,
-    "reason": null, "handoff": null, "fields": null, "cursor": null, "limit": null, "kind": null, "claim": null,
-    "detail": null, "workerId": null, "workerTask": null, "runId": null, "timeoutSeconds": null, "model": null,
-    "thinkingLevel": null, "force": null, "targetStatement": null, "concludingFactId": null, "replacementMap": null,
-    "commentary": null, "outcome": null, "confirmRevoke": null, "idempotencyKey": null
-  },
-  {
-    "action": "branch_memory_add",
-    "projectId": "project-example-001",
-    "branchId": "rb-0123456789ab",
-    "kind": "obstacle",
-    "claim": "The sign of the boundary term still needs a proof.",
-    "baseArtifactId": null, "contentHash": null, "planId": null, "taskId": null, "name": null, "objective": null,
-    "type": null, "constraints": null, "taskBudget": null, "factIds": null, "toStatus": null, "status": null,
-    "reason": null, "handoff": null, "layer": null, "query": null, "fields": null, "cursor": null, "limit": null,
-    "searchKind": null, "detail": null, "workerId": null, "workerTask": null, "runId": null, "timeoutSeconds": null,
-    "model": null, "thinkingLevel": null, "force": null, "targetStatement": null, "concludingFactId": null,
-    "replacementMap": null, "commentary": null, "outcome": null, "confirmRevoke": null, "idempotencyKey": null
-  },
-  {
-    "action": "run_worker",
-    "projectId": "project-example-001",
-    "branchId": "rb-0123456789ab",
-    "taskId": "rt-0123456789ab",
-    "workerId": "worker-1",
-    "workerTask": "Replace the sequential argument with a pointwise bound. Keep every boundary assumption.",
-    "idempotencyKey": "branch-run-1",
-    "baseArtifactId": null, "contentHash": null, "planId": null, "name": null, "objective": null, "type": null,
-    "constraints": null, "taskBudget": null, "factIds": null, "toStatus": null, "status": null, "reason": null,
-    "handoff": null, "layer": null, "query": null, "fields": null, "cursor": null, "limit": null,
-    "searchKind": null, "kind": null, "claim": null, "detail": null, "runId": null, "timeoutSeconds": null,
-    "model": null, "thinkingLevel": null, "force": null, "targetStatement": null, "concludingFactId": null,
-    "replacementMap": null, "commentary": null, "outcome": null, "confirmRevoke": null
-  },
-  {
-    "action": "stop_worker",
-    "projectId": "project-example-001",
-    "taskId": "rt-0123456789ab",
-    "runId": "run-example-001",
-    "baseArtifactId": null, "contentHash": null, "planId": null, "branchId": null, "name": null, "objective": null,
-    "type": null, "constraints": null, "taskBudget": null, "factIds": null, "toStatus": null, "status": null,
-    "reason": null, "handoff": null, "layer": null, "query": null, "fields": null, "cursor": null, "limit": null,
-    "searchKind": null, "kind": null, "claim": null, "detail": null, "workerId": null, "workerTask": null,
-    "timeoutSeconds": null, "model": null, "thinkingLevel": null, "force": null, "targetStatement": null,
-    "concludingFactId": null, "replacementMap": null, "commentary": null, "outcome": null, "confirmRevoke": null,
+    "action": "task_list", "projectId": null, "branchId": "rb-0123456789ab", "taskId": null, "name": null,
+    "objective": null, "type": null, "constraints": null, "taskBudget": null, "factIds": null, "toStatus": null,
+    "status": null, "reason": null, "handoff": null, "layer": null, "query": null, "fields": null, "cursor": null,
+    "limit": null, "searchKind": null, "kind": null, "claim": null, "detail": null, "workerId": null,
+    "workerTask": null, "runId": null, "timeoutSeconds": null, "model": null, "thinkingLevel": null, "force": null,
+    "targetStatement": null, "concludingFactId": null, "replacementMap": null, "commentary": null,
     "idempotencyKey": null
   },
   {
-    "action": "prepare_review",
-    "projectId": "project-example-001",
-    "branchId": "rb-0123456789ab",
-    "taskId": "rt-0123456789ab",
-    "factIds": ["d0fb9ec26403982b"],
-    "commentary": "The proof now uses only the stated boundary hypotheses.",
-    "baseArtifactId": null, "contentHash": null, "planId": null, "name": null, "objective": null, "type": null,
-    "constraints": null, "taskBudget": null, "toStatus": null, "status": null, "reason": null, "handoff": null,
-    "layer": null, "query": null, "fields": null, "cursor": null, "limit": null, "searchKind": null, "kind": null,
-    "claim": null, "detail": null, "workerId": null, "workerTask": null, "runId": null, "timeoutSeconds": null,
-    "model": null, "thinkingLevel": null, "force": null, "targetStatement": null, "concludingFactId": null,
-    "replacementMap": null, "outcome": null, "confirmRevoke": null, "idempotencyKey": null
+    "action": "task_get", "projectId": null, "branchId": null, "taskId": "rt-0123456789ab", "name": null,
+    "objective": null, "type": null, "constraints": null, "taskBudget": null, "factIds": null, "toStatus": null,
+    "status": null, "reason": null, "handoff": null, "layer": null, "query": null, "fields": null, "cursor": null,
+    "limit": null, "searchKind": null, "kind": null, "claim": null, "detail": null, "workerId": null,
+    "workerTask": null, "runId": null, "timeoutSeconds": null, "model": null, "thinkingLevel": null, "force": null,
+    "targetStatement": null, "concludingFactId": null, "replacementMap": null, "commentary": null,
+    "idempotencyKey": null
   },
   {
-    "action": "report_error",
-    "projectId": "project-example-001",
-    "branchId": "rb-0123456789ab",
-    "factIds": ["d0fb9ec26403982b"],
-    "reason": "The integration by parts changes the boundary orientation without changing the sign.",
-    "baseArtifactId": null, "contentHash": null, "planId": null, "taskId": null, "name": null, "objective": null,
-    "type": null, "constraints": null, "taskBudget": null, "toStatus": null, "status": null, "handoff": null,
-    "layer": null, "query": null, "fields": null, "cursor": null, "limit": null, "searchKind": null, "kind": null,
-    "claim": null, "detail": null, "workerId": null, "workerTask": null, "runId": null, "timeoutSeconds": null,
-    "model": null, "thinkingLevel": null, "force": null, "targetStatement": null, "concludingFactId": null,
-    "replacementMap": null, "commentary": null, "outcome": null, "confirmRevoke": null, "idempotencyKey": null
+    "action": "task_transition", "projectId": null, "branchId": null, "taskId": "rt-0123456789ab", "name": null,
+    "objective": null, "type": null, "constraints": null, "taskBudget": null, "factIds": null, "toStatus": "paused",
+    "status": null, "reason": "An assumption needs review.", "handoff": null, "layer": null, "query": null,
+    "fields": null, "cursor": null, "limit": null, "searchKind": null, "kind": null, "claim": null, "detail": null,
+    "workerId": null, "workerTask": null, "runId": null, "timeoutSeconds": null, "model": null,
+    "thinkingLevel": null, "force": null, "targetStatement": null, "concludingFactId": null, "replacementMap": null,
+    "commentary": null, "idempotencyKey": null
   },
   {
-    "action": "resolve_error",
-    "projectId": "project-example-001",
-    "branchId": "rb-0123456789ab",
-    "outcome": "no_error",
-    "reason": "Independent review located the compensating sign in the normal convention.",
-    "baseArtifactId": null, "contentHash": null, "planId": null, "taskId": null, "name": null, "objective": null,
-    "type": null, "constraints": null, "taskBudget": null, "factIds": null, "toStatus": null, "status": null,
-    "handoff": null, "layer": null, "query": null, "fields": null, "cursor": null, "limit": null,
-    "searchKind": null, "kind": null, "claim": null, "detail": null, "workerId": null, "workerTask": null,
+    "action": "context_layer", "projectId": null, "branchId": "rb-0123456789ab", "taskId": "rt-0123456789ab",
+    "name": null, "objective": null, "type": null, "constraints": null, "taskBudget": null, "factIds": null,
+    "toStatus": null, "status": null, "reason": null, "handoff": null, "layer": "L1", "query": null, "fields": null,
+    "cursor": null, "limit": null, "searchKind": null, "kind": null, "claim": null, "detail": null, "workerId": null,
+    "workerTask": null, "runId": null, "timeoutSeconds": null, "model": null, "thinkingLevel": null, "force": null,
+    "targetStatement": null, "concludingFactId": null, "replacementMap": null, "commentary": null,
+    "idempotencyKey": null
+  },
+  {
+    "action": "context_layer", "projectId": null, "branchId": "rb-0123456789ab", "taskId": null, "name": null,
+    "objective": null, "type": null, "constraints": null, "taskBudget": null, "factIds": null, "toStatus": null,
+    "status": null, "reason": null, "handoff": null, "layer": "L4", "query": "outward conormal", "fields": null,
+    "cursor": null, "limit": null, "searchKind": "facts", "kind": null, "claim": null, "detail": null,
+    "workerId": null, "workerTask": null, "runId": null, "timeoutSeconds": null, "model": null,
+    "thinkingLevel": null, "force": null, "targetStatement": null, "concludingFactId": null, "replacementMap": null,
+    "commentary": null, "idempotencyKey": null
+  },
+  {
+    "action": "branch_memory_add", "projectId": null, "branchId": "rb-0123456789ab", "taskId": null, "name": null,
+    "objective": null, "type": null, "constraints": null, "taskBudget": null, "factIds": null, "toStatus": null,
+    "status": null, "reason": null, "handoff": null, "layer": null, "query": null, "fields": null, "cursor": null,
+    "limit": null, "searchKind": null, "kind": "obstacle",
+    "claim": "The sign of the boundary term still needs a proof.", "detail": null, "workerId": null,
+    "workerTask": null, "runId": null, "timeoutSeconds": null, "model": null, "thinkingLevel": null, "force": null,
+    "targetStatement": null, "concludingFactId": null, "replacementMap": null, "commentary": null,
+    "idempotencyKey": null
+  },
+  {
+    "action": "run_worker", "projectId": null, "branchId": "rb-0123456789ab", "taskId": "rt-0123456789ab",
+    "name": null, "objective": null, "type": null, "constraints": null, "taskBudget": null, "factIds": null,
+    "toStatus": null, "status": null, "reason": null, "handoff": null, "layer": null, "query": null, "fields": null,
+    "cursor": null, "limit": null, "searchKind": null, "kind": null, "claim": null, "detail": null,
+    "workerId": "worker-1",
+    "workerTask": "Replace the sequential argument with a pointwise bound. Keep every boundary assumption.",
     "runId": null, "timeoutSeconds": null, "model": null, "thinkingLevel": null, "force": null,
     "targetStatement": null, "concludingFactId": null, "replacementMap": null, "commentary": null,
-    "confirmRevoke": null, "idempotencyKey": null
+    "idempotencyKey": "branch-run-1"
+  },
+  {
+    "action": "stop_worker", "projectId": null, "branchId": null, "taskId": "rt-0123456789ab", "name": null,
+    "objective": null, "type": null, "constraints": null, "taskBudget": null, "factIds": null, "toStatus": null,
+    "status": null, "reason": null, "handoff": null, "layer": null, "query": null, "fields": null, "cursor": null,
+    "limit": null, "searchKind": null, "kind": null, "claim": null, "detail": null, "workerId": null,
+    "workerTask": null, "runId": "run-example-001", "timeoutSeconds": null, "model": null, "thinkingLevel": null,
+    "force": null, "targetStatement": null, "concludingFactId": null, "replacementMap": null, "commentary": null,
+    "idempotencyKey": null
+  },
+  {
+    "action": "prepare_review", "projectId": null, "branchId": "rb-0123456789ab", "taskId": "rt-0123456789ab",
+    "name": null, "objective": null, "type": null, "constraints": null, "taskBudget": null,
+    "factIds": ["d0fb9ec26403982b"], "toStatus": null, "status": null, "reason": null, "handoff": null,
+    "layer": null, "query": null, "fields": null, "cursor": null, "limit": null, "searchKind": null, "kind": null,
+    "claim": null, "detail": null, "workerId": null, "workerTask": null, "runId": null, "timeoutSeconds": null,
+    "model": null, "thinkingLevel": null, "force": null, "targetStatement": null, "concludingFactId": null,
+    "replacementMap": null, "commentary": "The proof now uses only the stated boundary hypotheses.",
+    "idempotencyKey": null
+  },
+  {
+    "action": "report_error", "projectId": null, "branchId": "rb-0123456789ab", "taskId": null, "name": null,
+    "objective": null, "type": null, "constraints": null, "taskBudget": null, "factIds": ["d0fb9ec26403982b"],
+    "toStatus": null, "status": null,
+    "reason": "The integration by parts changes the boundary orientation without changing the sign.",
+    "handoff": null, "layer": null, "query": null, "fields": null, "cursor": null, "limit": null, "searchKind": null,
+    "kind": null, "claim": null, "detail": null, "workerId": null, "workerTask": null, "runId": null,
+    "timeoutSeconds": null, "model": null, "thinkingLevel": null, "force": null, "targetStatement": null,
+    "concludingFactId": null, "replacementMap": null, "commentary": null, "idempotencyKey": null
+  }
+]
+```
+
+## T33 math_team_refinement
+
+[工具文案](tools/refinement.md#t33-math_proof_refinement) · 14 组
+
+绑定的新分支 Refiner。`projectId` 留空使用绑定项目。定向停止核对原运行和研究员。
+
+```json
+[
+  {
+    "action": "branch_list", "projectId": null, "branchId": null, "taskId": null, "name": null, "objective": null,
+    "type": null, "constraints": null, "taskBudget": null, "factIds": null, "toStatus": null, "status": null,
+    "reason": null, "handoff": null, "layer": null, "query": null, "fields": null, "cursor": null, "limit": null,
+    "searchKind": null, "kind": null, "claim": null, "detail": null, "workerTask": null, "runId": null,
+    "timeoutSeconds": null, "force": null, "targetStatement": null, "concludingFactId": null, "replacementMap": null,
+    "commentary": null, "idempotencyKey": null, "researcher": null
+  },
+  {
+    "action": "branch_get", "projectId": null, "branchId": "rb-0123456789ab", "taskId": null, "name": null,
+    "objective": null, "type": null, "constraints": null, "taskBudget": null, "factIds": null, "toStatus": null,
+    "status": null, "reason": null, "handoff": null, "layer": null, "query": null, "fields": null, "cursor": null,
+    "limit": null, "searchKind": null, "kind": null, "claim": null, "detail": null, "workerTask": null,
+    "runId": null, "timeoutSeconds": null, "force": null, "targetStatement": null, "concludingFactId": null,
+    "replacementMap": null, "commentary": null, "idempotencyKey": null, "researcher": null
+  },
+  {
+    "action": "import_facts", "projectId": null, "branchId": "rb-0123456789ab", "taskId": "rt-0123456789ab",
+    "name": null, "objective": null, "type": null, "constraints": null, "taskBudget": null,
+    "factIds": ["d0fb9ec26403982b"], "toStatus": null, "status": null,
+    "reason": "The bound uses the signed conormal identity.", "handoff": null, "layer": null, "query": null,
+    "fields": null, "cursor": null, "limit": null, "searchKind": null, "kind": null, "claim": null, "detail": null,
+    "workerTask": null, "runId": null, "timeoutSeconds": null, "force": null, "targetStatement": null,
+    "concludingFactId": null, "replacementMap": null, "commentary": null, "idempotencyKey": null, "researcher": null
+  },
+  {
+    "action": "task_create", "projectId": null, "branchId": "rb-0123456789ab", "taskId": null, "name": null,
+    "objective": "Derive the same lower bound without invoking compactness.", "type": "bypass", "constraints": null,
+    "taskBudget": null, "factIds": null, "toStatus": null, "status": null, "reason": null, "handoff": null,
+    "layer": null, "query": null, "fields": null, "cursor": null, "limit": null, "searchKind": null, "kind": null,
+    "claim": null, "detail": null, "workerTask": null, "runId": null, "timeoutSeconds": null, "force": null,
+    "targetStatement": null, "concludingFactId": null, "replacementMap": null, "commentary": null,
+    "idempotencyKey": null, "researcher": null
+  },
+  {
+    "action": "task_list", "projectId": null, "branchId": "rb-0123456789ab", "taskId": null, "name": null,
+    "objective": null, "type": null, "constraints": null, "taskBudget": null, "factIds": null, "toStatus": null,
+    "status": null, "reason": null, "handoff": null, "layer": null, "query": null, "fields": null, "cursor": null,
+    "limit": null, "searchKind": null, "kind": null, "claim": null, "detail": null, "workerTask": null,
+    "runId": null, "timeoutSeconds": null, "force": null, "targetStatement": null, "concludingFactId": null,
+    "replacementMap": null, "commentary": null, "idempotencyKey": null, "researcher": null
+  },
+  {
+    "action": "task_get", "projectId": null, "branchId": null, "taskId": "rt-0123456789ab", "name": null,
+    "objective": null, "type": null, "constraints": null, "taskBudget": null, "factIds": null, "toStatus": null,
+    "status": null, "reason": null, "handoff": null, "layer": null, "query": null, "fields": null, "cursor": null,
+    "limit": null, "searchKind": null, "kind": null, "claim": null, "detail": null, "workerTask": null,
+    "runId": null, "timeoutSeconds": null, "force": null, "targetStatement": null, "concludingFactId": null,
+    "replacementMap": null, "commentary": null, "idempotencyKey": null, "researcher": null
+  },
+  {
+    "action": "task_transition", "projectId": null, "branchId": null, "taskId": "rt-0123456789ab", "name": null,
+    "objective": null, "type": null, "constraints": null, "taskBudget": null, "factIds": null, "toStatus": "paused",
+    "status": null, "reason": "An assumption needs review.", "handoff": null, "layer": null, "query": null,
+    "fields": null, "cursor": null, "limit": null, "searchKind": null, "kind": null, "claim": null, "detail": null,
+    "workerTask": null, "runId": null, "timeoutSeconds": null, "force": null, "targetStatement": null,
+    "concludingFactId": null, "replacementMap": null, "commentary": null, "idempotencyKey": null, "researcher": null
+  },
+  {
+    "action": "context_layer", "projectId": null, "branchId": "rb-0123456789ab", "taskId": "rt-0123456789ab",
+    "name": null, "objective": null, "type": null, "constraints": null, "taskBudget": null, "factIds": null,
+    "toStatus": null, "status": null, "reason": null, "handoff": null, "layer": "L1", "query": null, "fields": null,
+    "cursor": null, "limit": null, "searchKind": null, "kind": null, "claim": null, "detail": null,
+    "workerTask": null, "runId": null, "timeoutSeconds": null, "force": null, "targetStatement": null,
+    "concludingFactId": null, "replacementMap": null, "commentary": null, "idempotencyKey": null, "researcher": null
+  },
+  {
+    "action": "context_layer", "projectId": null, "branchId": "rb-0123456789ab", "taskId": null, "name": null,
+    "objective": null, "type": null, "constraints": null, "taskBudget": null, "factIds": null, "toStatus": null,
+    "status": null, "reason": null, "handoff": null, "layer": "L4", "query": "outward conormal", "fields": null,
+    "cursor": null, "limit": null, "searchKind": "facts", "kind": null, "claim": null, "detail": null,
+    "workerTask": null, "runId": null, "timeoutSeconds": null, "force": null, "targetStatement": null,
+    "concludingFactId": null, "replacementMap": null, "commentary": null, "idempotencyKey": null, "researcher": null
+  },
+  {
+    "action": "branch_memory_add", "projectId": null, "branchId": "rb-0123456789ab", "taskId": null, "name": null,
+    "objective": null, "type": null, "constraints": null, "taskBudget": null, "factIds": null, "toStatus": null,
+    "status": null, "reason": null, "handoff": null, "layer": null, "query": null, "fields": null, "cursor": null,
+    "limit": null, "searchKind": null, "kind": "obstacle",
+    "claim": "The sign of the boundary term still needs a proof.", "detail": null, "workerTask": null, "runId": null,
+    "timeoutSeconds": null, "force": null, "targetStatement": null, "concludingFactId": null, "replacementMap": null,
+    "commentary": null, "idempotencyKey": null, "researcher": null
+  },
+  {
+    "action": "run_worker", "projectId": null, "branchId": "rb-0123456789ab", "taskId": "rt-0123456789ab",
+    "name": null, "objective": null, "type": null, "constraints": null, "taskBudget": null, "factIds": null,
+    "toStatus": null, "status": null, "reason": null, "handoff": null, "layer": null, "query": null, "fields": null,
+    "cursor": null, "limit": null, "searchKind": null, "kind": null, "claim": null, "detail": null,
+    "workerTask": "Replace the sequential argument with a pointwise bound. Keep every boundary assumption.",
+    "runId": null, "timeoutSeconds": null, "force": null, "targetStatement": null, "concludingFactId": null,
+    "replacementMap": null, "commentary": null, "idempotencyKey": "branch-run-1", "researcher": "Iris"
+  },
+  {
+    "action": "stop_worker", "projectId": null, "branchId": null, "taskId": "rt-0123456789ab", "name": null,
+    "objective": null, "type": null, "constraints": null, "taskBudget": null, "factIds": null, "toStatus": null,
+    "status": null, "reason": null, "handoff": null, "layer": null, "query": null, "fields": null, "cursor": null,
+    "limit": null, "searchKind": null, "kind": null, "claim": null, "detail": null, "workerTask": null,
+    "runId": "run-example-001", "timeoutSeconds": null, "force": null, "targetStatement": null,
+    "concludingFactId": null, "replacementMap": null, "commentary": null, "idempotencyKey": null,
+    "researcher": "Iris"
+  },
+  {
+    "action": "prepare_review", "projectId": null, "branchId": "rb-0123456789ab", "taskId": "rt-0123456789ab",
+    "name": null, "objective": null, "type": null, "constraints": null, "taskBudget": null,
+    "factIds": ["d0fb9ec26403982b"], "toStatus": null, "status": null, "reason": null, "handoff": null,
+    "layer": null, "query": null, "fields": null, "cursor": null, "limit": null, "searchKind": null, "kind": null,
+    "claim": null, "detail": null, "workerTask": null, "runId": null, "timeoutSeconds": null, "force": null,
+    "targetStatement": null, "concludingFactId": null, "replacementMap": null,
+    "commentary": "The proof now uses only the stated boundary hypotheses.", "idempotencyKey": null,
+    "researcher": null
+  },
+  {
+    "action": "report_error", "projectId": null, "branchId": "rb-0123456789ab", "taskId": null, "name": null,
+    "objective": null, "type": null, "constraints": null, "taskBudget": null, "factIds": ["d0fb9ec26403982b"],
+    "toStatus": null, "status": null,
+    "reason": "The integration by parts changes the boundary orientation without changing the sign.",
+    "handoff": null, "layer": null, "query": null, "fields": null, "cursor": null, "limit": null, "searchKind": null,
+    "kind": null, "claim": null, "detail": null, "workerTask": null, "runId": null, "timeoutSeconds": null,
+    "force": null, "targetStatement": null, "concludingFactId": null, "replacementMap": null, "commentary": null,
+    "idempotencyKey": null, "researcher": null
   }
 ]
 ```
@@ -804,136 +1137,100 @@ Explorer 专用追问与停止，不能拿来向 Worker 派工。
 ```json
 [
   {
-    "action": "list_sources",
-    "projectId": null, "includeSubprojects": null, "paperId": null, "title": null, "brief": null, "autoDraft": null,
-    "idempotencyKey": null, "sources": null, "proposalId": null, "authorized": null, "baseArtifactId": null,
-    "branchName": null, "reason": null, "theme": null, "revisionScope": null, "instructions": null, "version": null,
-    "includeArchived": null, "archived": null, "query": null, "fields": null, "limit": null, "cursor": null,
-    "waiveIssues": null, "confirmMicroEdit": null
+    "action": "list_sources", "projectId": null, "includeSubprojects": null, "paperId": null, "title": null,
+    "brief": null, "autoDraft": null, "idempotencyKey": null, "sources": null, "proposalId": null,
+    "authorized": null, "baseArtifactId": null, "branchName": null, "reason": null, "theme": null,
+    "revisionScope": null, "instructions": null, "version": null, "includeArchived": null, "archived": null,
+    "query": null, "fields": null, "limit": null, "cursor": null, "waiveIssues": null, "confirmMicroEdit": null
   },
   {
-    "action": "inspect_source",
-    "projectId": "project-example-001",
-    "includeSubprojects": null, "paperId": null, "title": null, "brief": null, "autoDraft": null,
-    "idempotencyKey": null, "sources": null, "proposalId": null, "authorized": null, "baseArtifactId": null,
-    "branchName": null, "reason": null, "theme": null, "revisionScope": null, "instructions": null, "version": null,
-    "includeArchived": null, "archived": null, "query": null, "fields": null, "limit": null, "cursor": null,
-    "waiveIssues": null, "confirmMicroEdit": null
+    "action": "inspect_source", "projectId": "project-example-001", "includeSubprojects": null, "paperId": null,
+    "title": null, "brief": null, "autoDraft": null, "idempotencyKey": null, "sources": null, "proposalId": null,
+    "authorized": null, "baseArtifactId": null, "branchName": null, "reason": null, "theme": null,
+    "revisionScope": null, "instructions": null, "version": null, "includeArchived": null, "archived": null,
+    "query": null, "fields": null, "limit": null, "cursor": null, "waiveIssues": null, "confirmMicroEdit": null
   },
   {
-    "action": "role_status",
-    "projectId": null, "includeSubprojects": null, "paperId": null, "title": null, "brief": null, "autoDraft": null,
-    "idempotencyKey": null, "sources": null, "proposalId": null, "authorized": null, "baseArtifactId": null,
-    "branchName": null, "reason": null, "theme": null, "revisionScope": null, "instructions": null, "version": null,
-    "includeArchived": null, "archived": null, "query": null, "fields": null, "limit": null, "cursor": null,
-    "waiveIssues": null, "confirmMicroEdit": null
+    "action": "role_status", "projectId": null, "includeSubprojects": null, "paperId": null, "title": null,
+    "brief": null, "autoDraft": null, "idempotencyKey": null, "sources": null, "proposalId": null,
+    "authorized": null, "baseArtifactId": null, "branchName": null, "reason": null, "theme": null,
+    "revisionScope": null, "instructions": null, "version": null, "includeArchived": null, "archived": null,
+    "query": null, "fields": null, "limit": null, "cursor": null, "waiveIssues": null, "confirmMicroEdit": null
   },
   {
-    "action": "create",
-    "sources": [
-      {
-        "projectId": "project-example-001",
-        "artifactId": "pa-0123456789ab",
-        "headlineFactIds": ["d0fb9ec26403982b"],
-        "artifactContentHash": null, "label": null
-      }
-    ],
-    "autoDraft": false,
-    "idempotencyKey": "paper-1",
-    "projectId": null, "includeSubprojects": null, "paperId": null, "title": null, "brief": null,
+    "action": "create", "projectId": null, "includeSubprojects": null, "paperId": null, "title": null, "brief": null,
+    "autoDraft": false, "idempotencyKey": "paper-1",
+    "sources": [{"projectId": "project-example-001", "artifactId": "pa-0123456789ab", "headlineFactIds": ["d0fb9ec26403982b"], "artifactContentHash": null, "label": null}],
     "proposalId": null, "authorized": null, "baseArtifactId": null, "branchName": null, "reason": null,
     "theme": null, "revisionScope": null, "instructions": null, "version": null, "includeArchived": null,
     "archived": null, "query": null, "fields": null, "limit": null, "cursor": null, "waiveIssues": null,
     "confirmMicroEdit": null
   },
   {
-    "action": "resume",
-    "paperId": "paper-example-001",
-    "projectId": null, "includeSubprojects": null, "title": null, "brief": null, "autoDraft": null,
-    "idempotencyKey": null, "sources": null, "proposalId": null, "authorized": null, "baseArtifactId": null,
-    "branchName": null, "reason": null, "theme": null, "revisionScope": null, "instructions": null, "version": null,
-    "includeArchived": null, "archived": null, "query": null, "fields": null, "limit": null, "cursor": null,
-    "waiveIssues": null, "confirmMicroEdit": null
-  },
-  {
-    "action": "polish",
-    "paperId": "paper-example-001",
-    "theme": "prose",
-    "revisionScope": "prose_only",
-    "instructions": "Clarify the transition into the boundary estimate.",
-    "projectId": null, "includeSubprojects": null, "title": null, "brief": null, "autoDraft": null,
-    "idempotencyKey": null, "sources": null, "proposalId": null, "authorized": null, "baseArtifactId": null,
-    "branchName": null, "reason": null, "version": null, "includeArchived": null, "archived": null, "query": null,
-    "fields": null, "limit": null, "cursor": null, "waiveIssues": null, "confirmMicroEdit": null
-  },
-  {
-    "action": "list",
-    "projectId": null, "includeSubprojects": null, "paperId": null, "title": null, "brief": null, "autoDraft": null,
-    "idempotencyKey": null, "sources": null, "proposalId": null, "authorized": null, "baseArtifactId": null,
-    "branchName": null, "reason": null, "theme": null, "revisionScope": null, "instructions": null, "version": null,
-    "includeArchived": null, "archived": null, "query": null, "fields": null, "limit": null, "cursor": null,
-    "waiveIssues": null, "confirmMicroEdit": null
-  },
-  {
-    "action": "status",
-    "paperId": "paper-example-001",
-    "projectId": null, "includeSubprojects": null, "title": null, "brief": null, "autoDraft": null,
-    "idempotencyKey": null, "sources": null, "proposalId": null, "authorized": null, "baseArtifactId": null,
-    "branchName": null, "reason": null, "theme": null, "revisionScope": null, "instructions": null, "version": null,
-    "includeArchived": null, "archived": null, "query": null, "fields": null, "limit": null, "cursor": null,
-    "waiveIssues": null, "confirmMicroEdit": null
-  },
-  {
-    "action": "deliver",
-    "paperId": "paper-example-001",
-    "version": "v2",
-    "revisionScope": "prose_only",
-    "projectId": null, "includeSubprojects": null, "title": null, "brief": null, "autoDraft": null,
-    "idempotencyKey": null, "sources": null, "proposalId": null, "authorized": null, "baseArtifactId": null,
-    "branchName": null, "reason": null, "theme": null, "instructions": null, "includeArchived": null,
-    "archived": null, "query": null, "fields": null, "limit": null, "cursor": null, "waiveIssues": null,
-    "confirmMicroEdit": null
-  },
-  {
-    "action": "archive",
-    "paperId": "paper-example-001",
-    "archived": true,
-    "projectId": null, "includeSubprojects": null, "title": null, "brief": null, "autoDraft": null,
-    "idempotencyKey": null, "sources": null, "proposalId": null, "authorized": null, "baseArtifactId": null,
-    "branchName": null, "reason": null, "theme": null, "revisionScope": null, "instructions": null, "version": null,
-    "includeArchived": null, "query": null, "fields": null, "limit": null, "cursor": null, "waiveIssues": null,
-    "confirmMicroEdit": null
-  },
-  {
-    "action": "list_proposals",
-    "paperId": "paper-example-001",
-    "projectId": null, "includeSubprojects": null, "title": null, "brief": null, "autoDraft": null,
-    "idempotencyKey": null, "sources": null, "proposalId": null, "authorized": null, "baseArtifactId": null,
-    "branchName": null, "reason": null, "theme": null, "revisionScope": null, "instructions": null, "version": null,
-    "includeArchived": null, "archived": null, "query": null, "fields": null, "limit": null, "cursor": null,
-    "waiveIssues": null, "confirmMicroEdit": null
-  },
-  {
-    "action": "authorize_proposal",
-    "paperId": "paper-example-001",
-    "proposalId": "prop-0123456789ab",
-    "authorized": true,
-    "baseArtifactId": "pa-0123456789ab",
-    "projectId": null, "includeSubprojects": null, "title": null, "brief": null, "autoDraft": null,
-    "idempotencyKey": null, "sources": null, "branchName": null, "reason": null, "theme": null,
+    "action": "resume", "projectId": null, "includeSubprojects": null, "paperId": "paper-example-001", "title": null,
+    "brief": null, "autoDraft": null, "idempotencyKey": null, "sources": null, "proposalId": null,
+    "authorized": null, "baseArtifactId": null, "branchName": null, "reason": null, "theme": null,
     "revisionScope": null, "instructions": null, "version": null, "includeArchived": null, "archived": null,
     "query": null, "fields": null, "limit": null, "cursor": null, "waiveIssues": null, "confirmMicroEdit": null
   },
   {
-    "action": "reject_proposal",
-    "paperId": "paper-example-001",
-    "proposalId": "prop-0123456789ab",
-    "reason": "The present proof already isolates the dependence.",
-    "projectId": null, "includeSubprojects": null, "title": null, "brief": null, "autoDraft": null,
-    "idempotencyKey": null, "sources": null, "authorized": null, "baseArtifactId": null, "branchName": null,
-    "theme": null, "revisionScope": null, "instructions": null, "version": null, "includeArchived": null,
-    "archived": null, "query": null, "fields": null, "limit": null, "cursor": null, "waiveIssues": null,
-    "confirmMicroEdit": null
+    "action": "polish", "projectId": null, "includeSubprojects": null, "paperId": "paper-example-001", "title": null,
+    "brief": null, "autoDraft": null, "idempotencyKey": null, "sources": null, "proposalId": null,
+    "authorized": null, "baseArtifactId": null, "branchName": null, "reason": null, "theme": "prose",
+    "revisionScope": "prose_only", "instructions": "Clarify the transition into the boundary estimate.",
+    "version": null, "includeArchived": null, "archived": null, "query": null, "fields": null, "limit": null,
+    "cursor": null, "waiveIssues": null, "confirmMicroEdit": null
+  },
+  {
+    "action": "list", "projectId": null, "includeSubprojects": null, "paperId": null, "title": null, "brief": null,
+    "autoDraft": null, "idempotencyKey": null, "sources": null, "proposalId": null, "authorized": null,
+    "baseArtifactId": null, "branchName": null, "reason": null, "theme": null, "revisionScope": null,
+    "instructions": null, "version": null, "includeArchived": null, "archived": null, "query": null, "fields": null,
+    "limit": null, "cursor": null, "waiveIssues": null, "confirmMicroEdit": null
+  },
+  {
+    "action": "status", "projectId": null, "includeSubprojects": null, "paperId": "paper-example-001", "title": null,
+    "brief": null, "autoDraft": null, "idempotencyKey": null, "sources": null, "proposalId": null,
+    "authorized": null, "baseArtifactId": null, "branchName": null, "reason": null, "theme": null,
+    "revisionScope": null, "instructions": null, "version": null, "includeArchived": null, "archived": null,
+    "query": null, "fields": null, "limit": null, "cursor": null, "waiveIssues": null, "confirmMicroEdit": null
+  },
+  {
+    "action": "deliver", "projectId": null, "includeSubprojects": null, "paperId": "paper-example-001",
+    "title": null, "brief": null, "autoDraft": null, "idempotencyKey": null, "sources": null, "proposalId": null,
+    "authorized": null, "baseArtifactId": null, "branchName": null, "reason": null, "theme": null,
+    "revisionScope": "prose_only", "instructions": null, "version": "v2", "includeArchived": null, "archived": null,
+    "query": null, "fields": null, "limit": null, "cursor": null, "waiveIssues": null, "confirmMicroEdit": null
+  },
+  {
+    "action": "archive", "projectId": null, "includeSubprojects": null, "paperId": "paper-example-001",
+    "title": null, "brief": null, "autoDraft": null, "idempotencyKey": null, "sources": null, "proposalId": null,
+    "authorized": null, "baseArtifactId": null, "branchName": null, "reason": null, "theme": null,
+    "revisionScope": null, "instructions": null, "version": null, "includeArchived": null, "archived": true,
+    "query": null, "fields": null, "limit": null, "cursor": null, "waiveIssues": null, "confirmMicroEdit": null
+  },
+  {
+    "action": "list_proposals", "projectId": null, "includeSubprojects": null, "paperId": "paper-example-001",
+    "title": null, "brief": null, "autoDraft": null, "idempotencyKey": null, "sources": null, "proposalId": null,
+    "authorized": null, "baseArtifactId": null, "branchName": null, "reason": null, "theme": null,
+    "revisionScope": null, "instructions": null, "version": null, "includeArchived": null, "archived": null,
+    "query": null, "fields": null, "limit": null, "cursor": null, "waiveIssues": null, "confirmMicroEdit": null
+  },
+  {
+    "action": "authorize_proposal", "projectId": null, "includeSubprojects": null, "paperId": "paper-example-001",
+    "title": null, "brief": null, "autoDraft": null, "idempotencyKey": null, "sources": null,
+    "proposalId": "prop-0123456789ab", "authorized": true, "baseArtifactId": "pa-0123456789ab", "branchName": null,
+    "reason": null, "theme": null, "revisionScope": null, "instructions": null, "version": null,
+    "includeArchived": null, "archived": null, "query": null, "fields": null, "limit": null, "cursor": null,
+    "waiveIssues": null, "confirmMicroEdit": null
+  },
+  {
+    "action": "reject_proposal", "projectId": null, "includeSubprojects": null, "paperId": "paper-example-001",
+    "title": null, "brief": null, "autoDraft": null, "idempotencyKey": null, "sources": null,
+    "proposalId": "prop-0123456789ab", "authorized": null, "baseArtifactId": null, "branchName": null,
+    "reason": "The present proof already isolates the dependence.", "theme": null, "revisionScope": null,
+    "instructions": null, "version": null, "includeArchived": null, "archived": null, "query": null, "fields": null,
+    "limit": null, "cursor": null, "waiveIssues": null, "confirmMicroEdit": null
   }
 ]
 ```
@@ -947,44 +1244,34 @@ Explorer 专用追问与停止，不能拿来向 Worker 派工。
 ```json
 [
   {
-    "action": "skeleton",
-    "projectId": null, "factId": null, "factIds": null, "query": null, "anchorId": null, "depth": null,
-    "limit": null, "includeSolvedSubgoals": null, "includeFolded": null, "includeVerified": null,
-    "expandEncapsulated": null
+    "action": "skeleton", "cursor": null, "projectId": null, "factId": null, "factIds": null, "query": null,
+    "anchorId": null, "depth": null, "limit": null, "includeSolvedSubgoals": null, "includeFolded": null,
+    "includeVerified": null, "expandEncapsulated": null
   },
   {
-    "action": "map",
-    "projectId": "project-example-001",
-    "factId": null, "factIds": null, "query": null, "anchorId": null, "depth": null, "limit": null,
-    "includeSolvedSubgoals": null, "includeFolded": null, "includeVerified": null, "expandEncapsulated": null
+    "action": "map", "cursor": null, "projectId": "project-example-001", "factId": null, "factIds": null,
+    "query": null, "anchorId": null, "depth": null, "limit": null, "includeSolvedSubgoals": null,
+    "includeFolded": null, "includeVerified": null, "expandEncapsulated": null
   },
   {
-    "action": "get",
-    "projectId": "project-example-001",
-    "factId": "d0fb9ec26403982b",
+    "action": "get", "cursor": null, "projectId": "project-example-001", "factId": "d0fb9ec26403982b",
     "factIds": null, "query": null, "anchorId": null, "depth": null, "limit": null, "includeSolvedSubgoals": null,
     "includeFolded": null, "includeVerified": null, "expandEncapsulated": null
   },
   {
-    "action": "batch_get",
-    "projectId": "project-example-001",
-    "factIds": ["d0fb9ec26403982b", "7c5a91de8420b613"],
-    "factId": null, "query": null, "anchorId": null, "depth": null, "limit": null, "includeSolvedSubgoals": null,
+    "action": "batch_get", "cursor": null, "projectId": "project-example-001", "factId": null,
+    "factIds": ["d0fb9ec26403982b", "7c5a91de8420b613"], "query": null, "anchorId": null, "depth": null,
+    "limit": null, "includeSolvedSubgoals": null, "includeFolded": null, "includeVerified": null,
+    "expandEncapsulated": null
+  },
+  {
+    "action": "search", "cursor": null, "projectId": "project-example-001", "factId": null, "factIds": null,
+    "query": "boundary term", "anchorId": null, "depth": null, "limit": null, "includeSolvedSubgoals": null,
     "includeFolded": null, "includeVerified": null, "expandEncapsulated": null
   },
   {
-    "action": "search",
-    "projectId": "project-example-001",
-    "query": "boundary term",
-    "factId": null, "factIds": null, "anchorId": null, "depth": null, "limit": null, "includeSolvedSubgoals": null,
-    "includeFolded": null, "includeVerified": null, "expandEncapsulated": null
-  },
-  {
-    "action": "neighbors",
-    "projectId": "project-example-001",
-    "anchorId": "d0fb9ec26403982b",
-    "depth": 1,
-    "factId": null, "factIds": null, "query": null, "limit": null, "includeSolvedSubgoals": null,
+    "action": "neighbors", "cursor": null, "projectId": "project-example-001", "factId": null, "factIds": null,
+    "query": null, "anchorId": "d0fb9ec26403982b", "depth": 1, "limit": null, "includeSolvedSubgoals": null,
     "includeFolded": null, "includeVerified": null, "expandEncapsulated": null
   }
 ]
@@ -997,87 +1284,154 @@ Explorer 专用追问与停止，不能拿来向 Worker 派工。
 ```json
 [
   {
-    "action": "gm_recent",
-    "projectId": "project-example-001",
-    "query": null, "id": null, "kinds": null, "author": null, "subgoal": null, "subgoalId": null, "status": null,
-    "beforeId": null, "limit": null, "limitPerKind": null, "includeVerified": null, "includeFolded": null
-  },
-  {
-    "action": "gm_search",
-    "projectId": "project-example-001",
-    "query": "boundary term",
-    "id": null, "kinds": null, "author": null, "subgoal": null, "subgoalId": null, "status": null, "beforeId": null,
+    "action": "gm_recent", "cursor": null, "projectId": "project-example-001", "query": null, "id": null,
+    "kinds": null, "author": null, "subgoal": null, "subgoalId": null, "status": null, "beforeId": null,
     "limit": null, "limitPerKind": null, "includeVerified": null, "includeFolded": null
   },
   {
-    "action": "gm_get",
-    "projectId": "project-example-001",
-    "id": "2a761bc8de072930",
-    "query": null, "kinds": null, "author": null, "subgoal": null, "subgoalId": null, "status": null,
-    "beforeId": null, "limit": null, "limitPerKind": null, "includeVerified": null, "includeFolded": null
-  },
-  {
-    "action": "glossary",
-    "projectId": "project-example-001",
-    "query": null, "id": null, "kinds": null, "author": null, "subgoal": null, "subgoalId": null, "status": null,
-    "beforeId": null, "limit": null, "limitPerKind": null, "includeVerified": null, "includeFolded": null
-  },
-  {
-    "action": "subgoals",
-    "projectId": "project-example-001",
-    "subgoalId": "sg-conormal",
-    "query": null, "id": null, "kinds": null, "author": null, "subgoal": null, "status": null, "beforeId": null,
+    "action": "gm_search", "cursor": null, "projectId": "project-example-001", "query": "boundary term", "id": null,
+    "kinds": null, "author": null, "subgoal": null, "subgoalId": null, "status": null, "beforeId": null,
     "limit": null, "limitPerKind": null, "includeVerified": null, "includeFolded": null
   },
   {
-    "action": "project_docs",
-    "projectId": "project-example-001",
-    "query": null, "id": null, "kinds": null, "author": null, "subgoal": null, "subgoalId": null, "status": null,
-    "beforeId": null, "limit": null, "limitPerKind": null, "includeVerified": null, "includeFolded": null
+    "action": "gm_get", "cursor": null, "projectId": "project-example-001", "query": null, "id": "2a761bc8de072930",
+    "kinds": null, "author": null, "subgoal": null, "subgoalId": null, "status": null, "beforeId": null,
+    "limit": null, "limitPerKind": null, "includeVerified": null, "includeFolded": null
+  },
+  {
+    "action": "glossary", "cursor": null, "projectId": "project-example-001", "query": null, "id": null,
+    "kinds": null, "author": null, "subgoal": null, "subgoalId": null, "status": null, "beforeId": null,
+    "limit": null, "limitPerKind": null, "includeVerified": null, "includeFolded": null
+  },
+  {
+    "action": "subgoals", "cursor": null, "projectId": "project-example-001", "query": null, "id": null,
+    "kinds": null, "author": null, "subgoal": null, "subgoalId": "sg-conormal", "status": null, "beforeId": null,
+    "limit": null, "limitPerKind": null, "includeVerified": null, "includeFolded": null
+  },
+  {
+    "action": "project_docs", "cursor": null, "projectId": "project-example-001", "query": null, "id": null,
+    "kinds": null, "author": null, "subgoal": null, "subgoalId": null, "status": null, "beforeId": null,
+    "limit": null, "limitPerKind": null, "includeVerified": null, "includeFolded": null
   }
 ]
 ```
 
 ## T37 paper_file
 
-[工具文案](tools/manuscript.md#t37-paper_file) · 5 组
+[工具文案](tools/manuscript.md#t37-paper_file) · 4 组
 
-`write` 的两份样本分别给 Editor 和 Reader，`patch` 的正文改动给 Writer。
+Editor 使用本入口。其余四角各自选择声明，只能操作该轮获准的材料。
 
 ```json
 [
   {
-    "action": "list",
-    "dir": "versions/v1/manuscript",
-    "path": null, "content": null, "oldText": null, "newText": null, "startLine": null, "endLine": null,
-    "lineNumbers": null
+    "action": "list", "cursor": null, "dir": "versions/v1/manuscript", "path": null, "startLine": null,
+    "endLine": null, "lineNumbers": null, "content": null, "oldText": null, "newText": null
   },
   {
-    "action": "read",
-    "path": "versions/v1/manuscript/sections/boundary.tex",
-    "startLine": 1,
-    "endLine": 15,
-    "lineNumbers": true,
-    "dir": null, "content": null, "oldText": null, "newText": null
+    "action": "read", "cursor": null, "dir": null, "path": "versions/v1/manuscript/sections/boundary.tex",
+    "startLine": 1, "endLine": 15, "lineNumbers": true, "content": null, "oldText": null, "newText": null
   },
   {
-    "action": "write",
-    "path": "OUTLINE.md",
-    "content": "# Argument\n\nFirst prove the sign lemma, then integrate the main inequality.",
-    "dir": null, "oldText": null, "newText": null, "startLine": null, "endLine": null, "lineNumbers": null
+    "action": "write", "cursor": null, "dir": null, "path": "OUTLINE.md", "startLine": null, "endLine": null,
+    "lineNumbers": null, "content": "# Argument\n\nFirst prove the sign lemma, then integrate the main inequality.",
+    "oldText": null, "newText": null
   },
   {
-    "action": "patch",
-    "path": "versions/v1/manuscript/sections/boundary.tex",
-    "oldText": "the conormal",
-    "newText": "the outward conormal",
-    "dir": null, "content": null, "startLine": null, "endLine": null, "lineNumbers": null
+    "action": "patch", "cursor": null, "dir": null, "path": "versions/v1/manuscript/sections/boundary.tex",
+    "startLine": null, "endLine": null, "lineNumbers": null, "content": null, "oldText": "the conormal",
+    "newText": "the outward conormal"
+  }
+]
+```
+
+## T37 paper_writer_file
+
+[工具文案](tools/manuscript.md#t37-paper_file) · 4 组
+
+Writer 仅在本次冻结范围内修改所派正文。
+
+```json
+[
+  {
+    "action": "list", "cursor": null, "dir": "versions/v1/manuscript", "path": null, "startLine": null,
+    "endLine": null, "lineNumbers": null, "content": null, "oldText": null, "newText": null
   },
   {
-    "action": "write",
-    "path": "versions/v1/reviews/diagnosis-delivery-v1.json",
-    "content": "{\"mode\":\"delivery-checkup\",\"summary\":\"The sign convention is stated where needed.\",\"issues\":[],\"untouchedSections\":[\"Boundary estimate\"]}",
-    "dir": null, "oldText": null, "newText": null, "startLine": null, "endLine": null, "lineNumbers": null
+    "action": "read", "cursor": null, "dir": null, "path": "versions/v1/manuscript/sections/boundary.tex",
+    "startLine": 1, "endLine": 15, "lineNumbers": true, "content": null, "oldText": null, "newText": null
+  },
+  {
+    "action": "write", "cursor": null, "dir": null, "path": "versions/v1/manuscript/sections/boundary.tex",
+    "startLine": null, "endLine": null, "lineNumbers": null,
+    "content": "\\section{Boundary estimate}\nUse the outward conormal.", "oldText": null, "newText": null
+  },
+  {
+    "action": "patch", "cursor": null, "dir": null, "path": "versions/v1/manuscript/sections/boundary.tex",
+    "startLine": null, "endLine": null, "lineNumbers": null, "content": null, "oldText": "the conormal",
+    "newText": "the outward conormal"
+  }
+]
+```
+
+## T37 paper_review_file
+
+[工具文案](tools/manuscript.md#t37-paper_file) · 2 组
+
+Referee 只读本轮材料，由专用工具交评审。
+
+```json
+[
+  {
+    "action": "list", "cursor": null, "dir": "versions/v1/manuscript", "path": null, "startLine": null,
+    "endLine": null, "lineNumbers": null
+  },
+  {
+    "action": "read", "cursor": null, "dir": null, "path": "versions/v1/manuscript/sections/boundary.tex",
+    "startLine": 1, "endLine": 15, "lineNumbers": true
+  }
+]
+```
+
+## T37 paper_reader_file
+
+[工具文案](tools/manuscript.md#t37-paper_file) · 3 组
+
+同一盲读轮次只读公开正文。写入固定路径的一份诊断，不能取其他作者或评审的材料。
+
+```json
+[
+  {
+    "action": "list", "cursor": null, "dir": "versions/v1/manuscript", "path": null, "startLine": null,
+    "endLine": null, "lineNumbers": null, "content": null
+  },
+  {
+    "action": "read", "cursor": null, "dir": null, "path": "versions/v1/manuscript/sections/boundary.tex",
+    "startLine": 1, "endLine": 15, "lineNumbers": true, "content": null
+  },
+  {
+    "action": "write", "cursor": null, "dir": null, "path": "versions/v1/reviews/diagnosis-delivery-v1.json",
+    "startLine": null, "endLine": null, "lineNumbers": null,
+    "content": "{\"mode\":\"delivery-checkup\",\"summary\":\"The sign convention is stated where needed.\",\"issues\":[],\"untouchedSections\":[\"Boundary estimate\"]}"
+  }
+]
+```
+
+## T37 paper_citation_file
+
+[工具文案](tools/manuscript.md#t37-paper_file) · 2 组
+
+Citation 只读获准材料，引文另走登记工具。
+
+```json
+[
+  {
+    "action": "list", "cursor": null, "dir": "versions/v1/manuscript", "path": null, "startLine": null,
+    "endLine": null, "lineNumbers": null
+  },
+  {
+    "action": "read", "cursor": null, "dir": null, "path": "versions/v1/manuscript/sections/boundary.tex",
+    "startLine": 1, "endLine": 15, "lineNumbers": true
   }
 ]
 ```
@@ -1087,7 +1441,9 @@ Explorer 专用追问与停止，不能拿来向 Worker 派工。
 [工具文案](tools/manuscript.md#t38-paper_compile) · 1 组
 
 ```json
-[{"version": "v1"}]
+[
+  {"version": "v1"}
+]
 ```
 
 ## T39 paper_review_submit
@@ -1099,39 +1455,15 @@ Explorer 专用追问与停止，不能拿来向 Worker 派工。
 ```json
 [
   {
-    "round": 1,
-    "verdict": "major-revision",
-    "summary": "The sign claim still needs justification.",
-    "issues": [
-      {
-        "id": "REF-1",
-        "severity": "must-fix",
-        "category": "math-gap",
-        "location": {
-          "file": "sections/boundary.tex",
-          "startLine": 14,
-          "quote": "The boundary term is nonnegative.",
-          "endLine": null, "label": null
-        },
-        "problem": "The outward orientation does not determine the sign of the integrand.",
-        "suggestion": "Evaluate the integrand with the boundary condition in force.",
-        "isSourceGraphGap": null
-      }
-    ],
+    "round": 1, "verdict": "major-revision", "summary": "The sign claim still needs justification.",
+    "issues": [{"id": "REF-1", "severity": "must-fix", "category": "math-gap", "location": {"file": "sections/boundary.tex", "startLine": 14, "quote": "The boundary term is nonnegative.", "endLine": null, "label": null}, "problem": "The outward orientation does not determine the sign of the integrand.", "suggestion": "Evaluate the integrand with the boundary condition in force.", "isSourceGraphGap": null}],
     "resolutions": null
   },
   {
-    "round": 2,
-    "verdict": "accept",
+    "round": 2, "verdict": "accept",
     "summary": "The boundary condition now makes the integrand a square. The main bound follows by integration.",
     "issues": [],
-    "resolutions": [
-      {
-        "issueId": "REF-1",
-        "status": "resolved",
-        "note": "The displayed identity before the integral supplies the missing inequality."
-      }
-    ]
+    "resolutions": [{"issueId": "REF-1", "status": "resolved", "note": "The displayed identity before the integral supplies the missing inequality."}]
   }
 ]
 ```
@@ -1145,42 +1477,19 @@ Explorer 专用追问与停止，不能拿来向 Worker 派工。
 ```json
 [
   {
-    "stage": "pre_draft",
-    "entries": [],
-    "noExternalRefsNeeded": true,
-    "round": null, "auditVerdict": null, "auditSummary": null, "auditIssues": null
+    "round": null, "stage": "pre_draft", "noExternalRefsNeeded": true, "auditVerdict": null, "auditSummary": null,
+    "auditIssues": null, "entries": []
   },
   {
-    "stage": "revision",
-    "entries": [
-      {
-        "key": "BoundaryNote",
-        "role": "prior_result",
-        "status": "unverified",
-        "motivation": "Check the related estimate.",
-        "verifiedNote": "Only the title is available. No mathematical claim has been verified.",
-        "title": null, "authors": null, "year": null, "venue": null, "arxiv": null, "doi": null,
-        "verificationNote": null, "sourceUrl": null, "correctedBibtex": null
-      }
-    ],
-    "round": null, "noExternalRefsNeeded": null, "auditVerdict": null, "auditSummary": null, "auditIssues": null
+    "round": null, "stage": "revision", "noExternalRefsNeeded": null, "auditVerdict": null, "auditSummary": null,
+    "auditIssues": null,
+    "entries": [{"key": "BoundaryNote", "role": "prior_result", "status": "unverified", "motivation": "Check the related estimate.", "verifiedNote": "Only the title is available. No mathematical claim has been verified.", "title": null, "authors": null, "year": null, "venue": null, "arxiv": null, "doi": null, "verificationNote": null, "sourceUrl": null, "correctedBibtex": null}]
   },
   {
-    "stage": "audit",
-    "round": 1,
-    "auditVerdict": "issues-found",
+    "round": 1, "stage": "audit", "noExternalRefsNeeded": null, "auditVerdict": "issues-found",
     "auditSummary": "The boundary estimate could not be checked against the source.",
-    "auditIssues": [
-      {
-        "key": "BoundaryNote",
-        "severity": "must-fix",
-        "file": "sections/boundary.tex",
-        "problem": "The available source does not establish the attributed inequality.",
-        "quote": null, "suggestion": null
-      }
-    ],
-    "entries": [],
-    "noExternalRefsNeeded": null
+    "auditIssues": [{"key": "BoundaryNote", "severity": "must-fix", "file": "sections/boundary.tex", "problem": "The available source does not establish the attributed inequality.", "quote": null, "suggestion": null}],
+    "entries": []
   }
 ]
 ```
@@ -1194,127 +1503,89 @@ Explorer 专用追问与停止，不能拿来向 Worker 派工。
 ```json
 [
   {
-    "action": "dispatch",
-    "role": "writer",
-    "task": "Prove the boundary sign lemma using the stated normal convention.",
-    "section": "Boundary estimate",
-    "factIds": ["d0fb9ec26403982b"],
-    "files": ["versions/v1/manuscript/sections/boundary.tex"],
-    "runId": null, "theme": null, "revisionScope": null, "instructions": null, "stage": null, "mode": null,
-    "version": null, "round": null, "authorResponse": null, "parallelGroup": null, "sourceProjectId": null,
+    "action": "dispatch", "runId": null, "theme": null, "revisionScope": null, "instructions": null,
+    "role": "writer", "task": "Prove the boundary sign lemma using the stated normal convention.", "stage": null,
+    "mode": null, "version": null, "section": "Boundary estimate", "factIds": ["d0fb9ec26403982b"],
+    "files": ["versions/v1/manuscript/sections/boundary.tex"], "round": null, "authorResponse": null,
+    "parallelGroup": null, "sourceProjectId": null, "sourceArtifactId": null, "changeCategory": null,
+    "targetFactIds": null, "motivation": null, "candidateArgument": null, "affectedSections": null,
+    "idempotencyKey": null, "suggestedScope": null, "items": null
+  },
+  {
+    "action": "dispatch", "runId": null, "theme": null, "revisionScope": null, "instructions": null,
+    "role": "citation", "task": "Identify the first publication of the estimate.", "stage": "pre_draft",
+    "mode": null, "version": null, "section": null, "factIds": null, "files": null, "round": null,
+    "authorResponse": null, "parallelGroup": null, "sourceProjectId": null, "sourceArtifactId": null,
+    "changeCategory": null, "targetFactIds": null, "motivation": null, "candidateArgument": null,
+    "affectedSections": null, "idempotencyKey": null, "suggestedScope": null, "items": null
+  },
+  {
+    "action": "dispatch", "runId": null, "theme": null, "revisionScope": null, "instructions": null,
+    "role": "reader", "task": "Check the transition from the reduction to the boundary statement.", "stage": null,
+    "mode": "skeleton-check", "version": null, "section": null, "factIds": null, "files": null, "round": null,
+    "authorResponse": null, "parallelGroup": null, "sourceProjectId": null, "sourceArtifactId": null,
+    "changeCategory": null, "targetFactIds": null, "motivation": null, "candidateArgument": null,
+    "affectedSections": null, "idempotencyKey": null, "suggestedScope": null, "items": null
+  },
+  {
+    "action": "dispatch", "runId": null, "theme": null, "revisionScope": null, "instructions": null, "role": null,
+    "task": null, "stage": null, "mode": null, "version": "v1", "section": null, "factIds": null, "files": null,
+    "round": null, "authorResponse": null, "parallelGroup": null, "sourceProjectId": null, "sourceArtifactId": null,
+    "changeCategory": null, "targetFactIds": null, "motivation": null, "candidateArgument": null,
+    "affectedSections": null, "idempotencyKey": null, "suggestedScope": null,
+    "items": [{"role": "referee", "task": "Assess the mathematical argument as written.", "round": 1, "stage": null, "mode": null, "section": null, "factIds": null, "files": null, "authorResponse": null}, {"role": "citation", "task": "Check every attribution against its source.", "stage": "audit", "round": 1, "mode": null, "section": null, "factIds": null, "files": null, "authorResponse": null}]
+  },
+  {
+    "action": "status", "runId": "prun-5d9d991e-8e6", "theme": null, "revisionScope": null, "instructions": null,
+    "role": null, "task": null, "stage": null, "mode": null, "version": null, "section": null, "factIds": null,
+    "files": null, "round": null, "authorResponse": null, "parallelGroup": null, "sourceProjectId": null,
     "sourceArtifactId": null, "changeCategory": null, "targetFactIds": null, "motivation": null,
     "candidateArgument": null, "affectedSections": null, "idempotencyKey": null, "suggestedScope": null,
     "items": null
   },
   {
-    "action": "dispatch",
-    "role": "citation",
-    "task": "Identify the first publication of the estimate.",
-    "stage": "pre_draft",
-    "runId": null, "theme": null, "revisionScope": null, "instructions": null, "mode": null, "version": null,
-    "section": null, "factIds": null, "files": null, "round": null, "authorResponse": null, "parallelGroup": null,
-    "sourceProjectId": null, "sourceArtifactId": null, "changeCategory": null, "targetFactIds": null,
-    "motivation": null, "candidateArgument": null, "affectedSections": null, "idempotencyKey": null,
-    "suggestedScope": null, "items": null
+    "action": "result", "runId": "prun-5d9d991e-8e6", "theme": null, "revisionScope": null, "instructions": null,
+    "role": null, "task": null, "stage": null, "mode": null, "version": null, "section": null, "factIds": null,
+    "files": null, "round": null, "authorResponse": null, "parallelGroup": null, "sourceProjectId": null,
+    "sourceArtifactId": null, "changeCategory": null, "targetFactIds": null, "motivation": null,
+    "candidateArgument": null, "affectedSections": null, "idempotencyKey": null, "suggestedScope": null,
+    "items": null
   },
   {
-    "action": "dispatch",
-    "role": "reader",
-    "task": "Check the transition from the reduction to the boundary statement.",
-    "mode": "skeleton-check",
-    "runId": null, "theme": null, "revisionScope": null, "instructions": null, "stage": null, "version": null,
-    "section": null, "factIds": null, "files": null, "round": null, "authorResponse": null, "parallelGroup": null,
-    "sourceProjectId": null, "sourceArtifactId": null, "changeCategory": null, "targetFactIds": null,
-    "motivation": null, "candidateArgument": null, "affectedSections": null, "idempotencyKey": null,
-    "suggestedScope": null, "items": null
+    "action": "stop", "runId": "prun-5d9d991e-8e6", "theme": null, "revisionScope": null, "instructions": null,
+    "role": null, "task": null, "stage": null, "mode": null, "version": null, "section": null, "factIds": null,
+    "files": null, "round": null, "authorResponse": null, "parallelGroup": null, "sourceProjectId": null,
+    "sourceArtifactId": null, "changeCategory": null, "targetFactIds": null, "motivation": null,
+    "candidateArgument": null, "affectedSections": null, "idempotencyKey": null, "suggestedScope": null,
+    "items": null
   },
   {
-    "action": "dispatch",
-    "version": "v1",
-    "items": [
-      {
-        "role": "referee",
-        "task": "Assess the mathematical argument as written.",
-        "round": 1,
-        "stage": null, "mode": null, "section": null, "factIds": null, "files": null, "authorResponse": null
-      },
-      {
-        "role": "citation",
-        "task": "Check every attribution against its source.",
-        "stage": "audit",
-        "round": 1,
-        "mode": null, "section": null, "factIds": null, "files": null, "authorResponse": null
-      }
-    ],
-    "runId": null, "theme": null, "revisionScope": null, "instructions": null, "role": null, "task": null,
-    "stage": null, "mode": null, "section": null, "factIds": null, "files": null, "round": null,
-    "authorResponse": null, "parallelGroup": null, "sourceProjectId": null, "sourceArtifactId": null,
-    "changeCategory": null, "targetFactIds": null, "motivation": null, "candidateArgument": null,
-    "affectedSections": null, "idempotencyKey": null, "suggestedScope": null
-  },
-  {
-    "action": "status",
-    "runId": "prun-5d9d991e-8e6",
-    "theme": null, "revisionScope": null, "instructions": null, "role": null, "task": null, "stage": null,
+    "action": "start_polish", "runId": null, "theme": "structure", "revisionScope": "math",
+    "instructions": "Reorder the estimates by logical dependence.", "role": null, "task": null, "stage": null,
     "mode": null, "version": null, "section": null, "factIds": null, "files": null, "round": null,
     "authorResponse": null, "parallelGroup": null, "sourceProjectId": null, "sourceArtifactId": null,
     "changeCategory": null, "targetFactIds": null, "motivation": null, "candidateArgument": null,
     "affectedSections": null, "idempotencyKey": null, "suggestedScope": null, "items": null
   },
   {
-    "action": "result",
-    "runId": "prun-5d9d991e-8e6",
-    "theme": null, "revisionScope": null, "instructions": null, "role": null, "task": null, "stage": null,
-    "mode": null, "version": null, "section": null, "factIds": null, "files": null, "round": null,
-    "authorResponse": null, "parallelGroup": null, "sourceProjectId": null, "sourceArtifactId": null,
-    "changeCategory": null, "targetFactIds": null, "motivation": null, "candidateArgument": null,
-    "affectedSections": null, "idempotencyKey": null, "suggestedScope": null, "items": null
-  },
-  {
-    "action": "stop",
-    "runId": "prun-5d9d991e-8e6",
-    "theme": null, "revisionScope": null, "instructions": null, "role": null, "task": null, "stage": null,
-    "mode": null, "version": null, "section": null, "factIds": null, "files": null, "round": null,
-    "authorResponse": null, "parallelGroup": null, "sourceProjectId": null, "sourceArtifactId": null,
-    "changeCategory": null, "targetFactIds": null, "motivation": null, "candidateArgument": null,
-    "affectedSections": null, "idempotencyKey": null, "suggestedScope": null, "items": null
-  },
-  {
-    "action": "start_polish",
-    "theme": "structure",
-    "revisionScope": "math",
-    "instructions": "Reorder the estimates by logical dependence.",
-    "runId": null, "role": null, "task": null, "stage": null, "mode": null, "version": null, "section": null,
-    "factIds": null, "files": null, "round": null, "authorResponse": null, "parallelGroup": null,
-    "sourceProjectId": null, "sourceArtifactId": null, "changeCategory": null, "targetFactIds": null,
-    "motivation": null, "candidateArgument": null, "affectedSections": null, "idempotencyKey": null,
-    "suggestedScope": null, "items": null
-  },
-  {
-    "action": "propose_refinement",
-    "sourceProjectId": "project-example-001",
-    "sourceArtifactId": "pa-0123456789ab",
-    "targetFactIds": ["d0fb9ec26403982b"],
+    "action": "propose_refinement", "runId": null, "theme": null, "revisionScope": null, "instructions": null,
+    "role": null, "task": null, "stage": null, "mode": null, "version": null, "section": null, "factIds": null,
+    "files": null, "round": null, "authorResponse": null, "parallelGroup": null,
+    "sourceProjectId": "project-example-001", "sourceArtifactId": "pa-0123456789ab",
+    "changeCategory": "eliminate_lemma", "targetFactIds": ["d0fb9ec26403982b"],
     "motivation": "The current proof assumes compactness.",
     "candidateArgument": "Seek a pointwise lower bound by completing the square in the boundary integrand. The remaining question is its sign.",
-    "changeCategory": "eliminate_lemma",
-    "suggestedScope": {
-      "taskType": "bypass",
-      "forbidFactIds": ["7c5a91de8420b613"],
-      "preserveFactIds": null, "preferredMethods": null, "excludedMethods": null, "objective": null
-    },
-    "idempotencyKey": "proposal-1",
-    "runId": null, "theme": null, "revisionScope": null, "instructions": null, "role": null, "task": null,
-    "stage": null, "mode": null, "version": null, "section": null, "factIds": null, "files": null, "round": null,
-    "authorResponse": null, "parallelGroup": null, "affectedSections": null, "items": null
+    "affectedSections": null, "idempotencyKey": "proposal-1",
+    "suggestedScope": {"taskType": "bypass", "forbidFactIds": ["7c5a91de8420b613"], "preserveFactIds": null, "preferredMethods": null, "excludedMethods": null, "objective": null},
+    "items": null
   },
   {
-    "action": "list_proposals",
-    "runId": null, "theme": null, "revisionScope": null, "instructions": null, "role": null, "task": null,
-    "stage": null, "mode": null, "version": null, "section": null, "factIds": null, "files": null, "round": null,
-    "authorResponse": null, "parallelGroup": null, "sourceProjectId": null, "sourceArtifactId": null,
-    "changeCategory": null, "targetFactIds": null, "motivation": null, "candidateArgument": null,
-    "affectedSections": null, "idempotencyKey": null, "suggestedScope": null, "items": null
+    "action": "list_proposals", "runId": null, "theme": null, "revisionScope": null, "instructions": null,
+    "role": null, "task": null, "stage": null, "mode": null, "version": null, "section": null, "factIds": null,
+    "files": null, "round": null, "authorResponse": null, "parallelGroup": null, "sourceProjectId": null,
+    "sourceArtifactId": null, "changeCategory": null, "targetFactIds": null, "motivation": null,
+    "candidateArgument": null, "affectedSections": null, "idempotencyKey": null, "suggestedScope": null,
+    "items": null
   }
 ]
 ```
@@ -1327,21 +1598,9 @@ Explorer 专用追问与停止，不能拿来向 Worker 派工。
 
 ```json
 [
-  {
-    "version": "v1",
-    "revisionScope": "math",
-    "waiveIssues": null, "confirmMicroEdit": null, "staleDiffSummary": null
-  },
-  {
-    "version": "v2",
-    "revisionScope": "citation_only",
-    "waiveIssues": null, "confirmMicroEdit": null, "staleDiffSummary": null
-  },
-  {
-    "version": "v2",
-    "revisionScope": "prose_only",
-    "waiveIssues": null, "confirmMicroEdit": null, "staleDiffSummary": null
-  }
+  {"version": "v1", "revisionScope": "math", "waiveIssues": null, "confirmMicroEdit": null, "staleDiffSummary": null},
+  {"version": "v2", "revisionScope": "citation_only", "waiveIssues": null, "confirmMicroEdit": null, "staleDiffSummary": null},
+  {"version": "v2", "revisionScope": "prose_only", "waiveIssues": null, "confirmMicroEdit": null, "staleDiffSummary": null}
 ]
 ```
 
@@ -1352,12 +1611,9 @@ Explorer 专用追问与停止，不能拿来向 Worker 派工。
 ```json
 [
   {
-    "projectId": "project-example-001",
-    "baseArtifactId": "pa-0123456789ab",
-    "objective": "Derive the same lower bound without invoking compactness.",
-    "type": "bypass",
-    "idempotencyKey": "direct-1",
-    "workerTask": null, "detail": null
+    "projectId": "project-example-001", "baseArtifactId": "pa-0123456789ab",
+    "objective": "Derive the same lower bound without invoking compactness.", "workerTask": null, "type": "bypass",
+    "idempotencyKey": "direct-1", "detail": null
   }
 ]
 ```
@@ -1369,19 +1625,10 @@ Explorer 专用追问与停止，不能拿来向 Worker 派工。
 ```json
 [
   {
-    "projectId": "project-example-001",
-    "branchId": "rb-0123456789ab",
-    "taskId": "rt-0123456789ab",
-    "candidateRootFactIds": ["d0fb9ec26403982b"],
-    "replacementMap": [
-      {
-        "oldFactId": "7c5a91de8420b613",
-        "newFactId": "d0fb9ec26403982b",
-        "relation": "exact",
-        "newAssumptions": null, "assumptionsConfirmed": null, "downstreamRebuiltFactIds": null, "note": null
-      }
-    ],
-    "concludingFactId": null, "detail": null
+    "projectId": "project-example-001", "branchId": "rb-0123456789ab", "taskId": "rt-0123456789ab",
+    "candidateRootFactIds": ["d0fb9ec26403982b"], "concludingFactId": null,
+    "replacementMap": [{"oldFactId": "7c5a91de8420b613", "newFactId": "d0fb9ec26403982b", "relation": "exact", "newAssumptions": null, "assumptionsConfirmed": null, "downstreamRebuiltFactIds": null, "note": null}],
+    "detail": null
   }
 ]
 ```
@@ -1393,11 +1640,8 @@ Explorer 专用追问与停止，不能拿来向 Worker 派工。
 ```json
 [
   {
-    "projectId": "project-example-001",
-    "artifactId": "pa-0123456789ab",
-    "autoDraft": false,
-    "idempotencyKey": "paper-pin-1",
-    "title": null, "brief": null, "detail": null
+    "projectId": "project-example-001", "artifactId": "pa-0123456789ab", "title": null, "brief": null,
+    "autoDraft": false, "idempotencyKey": "paper-pin-1", "detail": null
   }
 ]
 ```
@@ -1411,23 +1655,15 @@ Explorer 专用追问与停止，不能拿来向 Worker 派工。
 ```json
 [
   {
-    "sourceProjectId": "project-example-001",
-    "mode": "derive_new_goal",
-    "sourceArtifactId": "pa-0123456789ab",
-    "newProblem": "Under the same assumptions, characterize the equality cases.",
-    "startGoal": false,
-    "idempotencyKey": "equality-1",
-    "sourceBranchId": null, "seedRootFactIds": null, "title": null, "confirmSupersede": null, "detail": null
+    "sourceProjectId": "project-example-001", "mode": "derive_new_goal", "sourceArtifactId": "pa-0123456789ab",
+    "sourceBranchId": null, "seedRootFactIds": null, "title": null,
+    "newProblem": "Under the same assumptions, characterize the equality cases.", "confirmSupersede": null,
+    "startGoal": false, "idempotencyKey": "equality-1", "detail": null
   },
   {
-    "sourceProjectId": "project-example-001",
-    "mode": "supersede_goal",
-    "sourceBranchId": "rb-0123456789ab",
-    "seedRootFactIds": ["d0fb9ec26403982b"],
-    "confirmSupersede": true,
-    "startGoal": false,
-    "idempotencyKey": "continuation-1",
-    "sourceArtifactId": null, "title": null, "newProblem": null, "detail": null
+    "sourceProjectId": "project-example-001", "mode": "supersede_goal", "sourceArtifactId": null,
+    "sourceBranchId": "rb-0123456789ab", "seedRootFactIds": ["d0fb9ec26403982b"], "title": null, "newProblem": null,
+    "confirmSupersede": true, "startGoal": false, "idempotencyKey": "continuation-1", "detail": null
   }
 ]
 ```
@@ -1441,48 +1677,31 @@ Explorer 专用追问与停止，不能拿来向 Worker 派工。
 ```json
 [
   {
-    "action": "list",
-    "projectId": "project-example-001",
-    "artifactId": null, "rootFactIds": null, "artifactKind": null, "targetStatement": null, "title": null,
-    "concludingFactId": null, "artifactFamilyId": null, "setCanonical": null, "target": null, "confirm": null,
-    "detail": null
+    "action": "list", "projectId": "project-example-001", "artifactId": null, "rootFactIds": null,
+    "artifactKind": null, "targetStatement": null, "title": null, "concludingFactId": null, "artifactFamilyId": null,
+    "setCanonical": null, "target": null, "confirm": null, "cursor": null, "detail": null
   },
   {
-    "action": "get",
-    "projectId": "project-example-001",
-    "artifactId": "pa-0123456789ab",
-    "detail": "full",
-    "rootFactIds": null, "artifactKind": null, "targetStatement": null, "title": null, "concludingFactId": null,
-    "artifactFamilyId": null, "setCanonical": null, "target": null, "confirm": null
+    "action": "get", "projectId": "project-example-001", "artifactId": "pa-0123456789ab", "rootFactIds": null,
+    "artifactKind": null, "targetStatement": null, "title": null, "concludingFactId": null, "artifactFamilyId": null,
+    "setCanonical": null, "target": null, "confirm": null, "cursor": null, "detail": "full"
   },
   {
-    "action": "extract",
-    "projectId": "project-example-001",
-    "rootFactIds": ["d0fb9ec26403982b"],
-    "artifactKind": "goal_proof",
-    "targetStatement": null,
-    "setCanonical": false,
-    "artifactId": null, "title": null, "concludingFactId": null, "artifactFamilyId": null, "target": null,
-    "confirm": null, "detail": null
+    "action": "extract", "projectId": "project-example-001", "artifactId": null, "rootFactIds": ["d0fb9ec26403982b"],
+    "artifactKind": "goal_proof", "targetStatement": null, "title": null, "concludingFactId": null,
+    "artifactFamilyId": null, "setCanonical": false, "target": null, "confirm": null, "cursor": null, "detail": null
   },
   {
-    "action": "extract",
-    "projectId": "project-example-001",
-    "rootFactIds": ["7c5a91de8420b613"],
+    "action": "extract", "projectId": "project-example-001", "artifactId": null, "rootFactIds": ["7c5a91de8420b613"],
     "artifactKind": "independent_result",
-    "targetStatement": "For every integer $n\\geq 1$, $\\sum_{k=1}^n(2k-1)=n^2$.",
-    "setCanonical": false,
-    "artifactId": null, "title": null, "concludingFactId": null, "artifactFamilyId": null, "target": null,
-    "confirm": null, "detail": null
+    "targetStatement": "For every integer $n\\geq 1$, $\\sum_{k=1}^n(2k-1)=n^2$.", "title": null,
+    "concludingFactId": null, "artifactFamilyId": null, "setCanonical": false, "target": null, "confirm": null,
+    "cursor": null, "detail": null
   },
   {
-    "action": "restore",
-    "projectId": "project-example-001",
-    "artifactId": "pa-0123456789ab",
-    "target": "family",
-    "confirm": true,
-    "rootFactIds": null, "artifactKind": null, "targetStatement": null, "title": null, "concludingFactId": null,
-    "artifactFamilyId": null, "setCanonical": null, "detail": null
+    "action": "restore", "projectId": "project-example-001", "artifactId": "pa-0123456789ab", "rootFactIds": null,
+    "artifactKind": null, "targetStatement": null, "title": null, "concludingFactId": null, "artifactFamilyId": null,
+    "setCanonical": null, "target": "family", "confirm": true, "cursor": null, "detail": null
   }
 ]
 ```
@@ -1496,41 +1715,27 @@ Explorer 专用追问与停止，不能拿来向 Worker 派工。
 ```json
 [
   {
-    "projectId": "project-example-001",
-    "taskId": "rt-0123456789ab",
-    "decision": "merge_promote",
-    "reviewId": "rev-0123456789ab",
-    "confirm": true,
-    "reviewDigest": null, "promoteCanonical": null, "reason": null, "detail": null
-  },
-  {
-    "projectId": "project-example-001",
-    "taskId": "rt-0123456789ab",
-    "decision": "save_alternative",
-    "reviewId": "rev-0123456789ab",
-    "confirm": true,
-    "reviewDigest": null, "promoteCanonical": null, "reason": null, "detail": null
-  },
-  {
-    "projectId": "project-example-001",
-    "taskId": "rt-0123456789ab",
-    "decision": "continue",
-    "reason": "Check the endpoint with a vanishing boundary term.",
-    "reviewId": null, "reviewDigest": null, "promoteCanonical": null, "confirm": null, "detail": null
-  },
-  {
-    "projectId": "project-example-001",
-    "taskId": "rt-0123456789ab",
-    "decision": "pause",
-    "reviewId": null, "reviewDigest": null, "promoteCanonical": null, "confirm": null, "reason": null,
+    "projectId": "project-example-001", "taskId": "rt-0123456789ab", "decision": "merge_promote",
+    "reviewId": "rev-0123456789ab", "reviewDigest": null, "promoteCanonical": null, "confirm": true, "reason": null,
     "detail": null
   },
   {
-    "projectId": "project-example-001",
-    "taskId": "rt-0123456789ab",
-    "decision": "abandon",
-    "confirm": true,
-    "reviewId": null, "reviewDigest": null, "promoteCanonical": null, "reason": null, "detail": null
+    "projectId": "project-example-001", "taskId": "rt-0123456789ab", "decision": "save_alternative",
+    "reviewId": "rev-0123456789ab", "reviewDigest": null, "promoteCanonical": null, "confirm": true, "reason": null,
+    "detail": null
+  },
+  {
+    "projectId": "project-example-001", "taskId": "rt-0123456789ab", "decision": "continue", "reviewId": null,
+    "reviewDigest": null, "promoteCanonical": null, "confirm": null,
+    "reason": "Check the endpoint with a vanishing boundary term.", "detail": null
+  },
+  {
+    "projectId": "project-example-001", "taskId": "rt-0123456789ab", "decision": "pause", "reviewId": null,
+    "reviewDigest": null, "promoteCanonical": null, "confirm": null, "reason": null, "detail": null
+  },
+  {
+    "projectId": "project-example-001", "taskId": "rt-0123456789ab", "decision": "abandon", "reviewId": null,
+    "reviewDigest": null, "promoteCanonical": null, "confirm": true, "reason": null, "detail": null
   }
 ]
 ```
@@ -1542,23 +1747,19 @@ Explorer 专用追问与停止，不能拿来向 Worker 派工。
 ```json
 [
   {
-    "action": "search",
-    "kind": "inspiration",
-    "query": "telescoping",
-    "inspirationId": null, "aspirationId": null, "nominationId": null, "candidateGoalId": null, "offset": null,
+    "action": "search", "cursor": null, "inspirationId": null, "aspirationId": null, "nominationId": null,
+    "candidateGoalId": null, "kind": "inspiration", "query": "telescoping", "offset": null, "limit": null,
+    "relatedTo": null, "originProjectId": null, "nominationStatus": null
+  },
+  {
+    "action": "get", "cursor": null, "inspirationId": "inspiration-11111111111111111111111111111111",
+    "aspirationId": null, "nominationId": null, "candidateGoalId": null, "kind": null, "query": null, "offset": null,
     "limit": null, "relatedTo": null, "originProjectId": null, "nominationStatus": null
   },
   {
-    "action": "get",
-    "inspirationId": "inspiration-11111111111111111111111111111111",
-    "aspirationId": null, "nominationId": null, "candidateGoalId": null, "kind": null, "query": null,
-    "offset": null, "limit": null, "relatedTo": null, "originProjectId": null, "nominationStatus": null
-  },
-  {
-    "action": "alerts",
-    "inspirationId": null, "aspirationId": null, "nominationId": null, "candidateGoalId": null, "kind": null,
-    "query": null, "offset": null, "limit": null, "relatedTo": null, "originProjectId": null,
-    "nominationStatus": null
+    "action": "alerts", "cursor": null, "inspirationId": null, "aspirationId": null, "nominationId": null,
+    "candidateGoalId": null, "kind": null, "query": null, "offset": null, "limit": null, "relatedTo": null,
+    "originProjectId": null, "nominationStatus": null
   }
 ]
 ```
@@ -1572,80 +1773,41 @@ Explorer 专用追问与停止，不能拿来向 Worker 派工。
 ```json
 [
   {
-    "action": "create",
-    "kind": "inspiration",
-    "body": "For every integer $n\\geq 1$, $\\sum_{k=1}^n(2k-1)=n^2$.",
-    "claims": [
-      {
-        "statement": "For every integer $n\\geq 1$, $\\sum_{k=1}^n(2k-1)=n^2$.",
-        "proofs": [
-          {
-            "projectId": "project-example-001",
-            "factId": "d0fb9ec26403982b",
-            "artifactId": null, "contentHash": null
-          }
-        ]
-      }
-    ],
-    "idempotencyKey": "idea-1",
-    "inspirationId": null, "aspirationId": null, "source": null, "shared": null, "originProjectId": null,
-    "reviewId": null, "expectedVersion": null, "reason": null, "note": null, "candidateGoalId": null, "type": null,
-    "scope": null, "claimIndexes": null
+    "action": "create", "inspirationId": null, "aspirationId": null, "kind": "inspiration",
+    "body": "For every integer $n\\geq 1$, $\\sum_{k=1}^n(2k-1)=n^2$.", "source": null, "shared": null,
+    "claims": [{"statement": "For every integer $n\\geq 1$, $\\sum_{k=1}^n(2k-1)=n^2$.", "proofs": [{"projectId": "project-example-001", "factId": "d0fb9ec26403982b", "artifactId": null, "contentHash": null}]}],
+    "originProjectId": null, "reviewId": null, "expectedVersion": null, "reason": null, "note": null,
+    "idempotencyKey": "idea-1", "candidateGoalId": null, "type": null, "scope": null, "claimIndexes": null
   },
   {
-    "action": "revise",
-    "inspirationId": "inspiration-11111111111111111111111111111111",
+    "action": "revise", "inspirationId": "inspiration-11111111111111111111111111111111", "aspirationId": null,
+    "kind": null,
     "body": "For every integer $n\\geq 1$, $\\sum_{k=1}^n(2k-1)=n^2$. Try writing $2k-1$ as the difference of consecutive squares.",
-    "expectedVersion": 1,
-    "reason": "Add the method.",
-    "shared": true,
-    "claims": [
-      {
-        "statement": "For every integer $n\\geq 1$, $\\sum_{k=1}^n(2k-1)=n^2$.",
-        "proofs": [
-          {
-            "projectId": "project-example-001",
-            "factId": "d0fb9ec26403982b",
-            "artifactId": "pa-0123456789ab",
-            "contentHash": "3333333333333333333333333333333333333333333333333333333333333333"
-          }
-        ]
-      }
-    ],
-    "idempotencyKey": "idea-2",
-    "aspirationId": null, "kind": null, "source": null, "originProjectId": null, "reviewId": null, "note": null,
-    "candidateGoalId": null, "type": null, "scope": null, "claimIndexes": null
+    "source": null, "shared": true,
+    "claims": [{"statement": "For every integer $n\\geq 1$, $\\sum_{k=1}^n(2k-1)=n^2$.", "proofs": [{"projectId": "project-example-001", "factId": "d0fb9ec26403982b", "artifactId": "pa-0123456789ab", "contentHash": "3333333333333333333333333333333333333333333333333333333333333333"}]}],
+    "originProjectId": null, "reviewId": null, "expectedVersion": 1, "reason": "Add the method.", "note": null,
+    "idempotencyKey": "idea-2", "candidateGoalId": null, "type": null, "scope": null, "claimIndexes": null
   },
   {
-    "action": "annotate",
-    "inspirationId": "inspiration-11111111111111111111111111111111",
-    "expectedVersion": 2,
-    "type": "investigation",
-    "body": "All intermediate terms cancel.",
-    "scope": "Finite sums with $n\\geq 1$.",
-    "source": "A direct expansion of the differences.",
-    "claimIndexes": [0],
-    "idempotencyKey": "annotation-1",
-    "aspirationId": null, "kind": null, "shared": null, "claims": null, "originProjectId": null, "reviewId": null,
-    "reason": null, "note": null, "candidateGoalId": null
+    "action": "annotate", "inspirationId": "inspiration-11111111111111111111111111111111", "aspirationId": null,
+    "kind": null, "body": "All intermediate terms cancel.", "source": "A direct expansion of the differences.",
+    "shared": null, "claims": null, "originProjectId": null, "reviewId": null, "expectedVersion": 2, "reason": null,
+    "note": null, "idempotencyKey": "annotation-1", "candidateGoalId": null, "type": "investigation",
+    "scope": "Finite sums with $n\\geq 1$.", "claimIndexes": [0]
   },
   {
-    "action": "link",
-    "inspirationId": "inspiration-11111111111111111111111111111111",
-    "aspirationId": "aspiration-22222222222222222222222222222222",
-    "idempotencyKey": "link-1",
-    "kind": null, "body": null, "source": null, "shared": null, "claims": null, "originProjectId": null,
-    "reviewId": null, "expectedVersion": null, "reason": null, "note": null, "candidateGoalId": null, "type": null,
-    "scope": null, "claimIndexes": null
+    "action": "link", "inspirationId": "inspiration-11111111111111111111111111111111",
+    "aspirationId": "aspiration-22222222222222222222222222222222", "kind": null, "body": null, "source": null,
+    "shared": null, "claims": null, "originProjectId": null, "reviewId": null, "expectedVersion": null,
+    "reason": null, "note": null, "idempotencyKey": "link-1", "candidateGoalId": null, "type": null, "scope": null,
+    "claimIndexes": null
   },
   {
-    "action": "unlink",
-    "inspirationId": "inspiration-11111111111111111111111111111111",
-    "aspirationId": "aspiration-22222222222222222222222222222222",
-    "idempotencyKey": "unlink-1",
-    "kind": null, "body": null, "source": null, "shared": null, "claims": null, "originProjectId": null,
-    "reviewId": null, "expectedVersion": null, "reason": null, "note": null, "candidateGoalId": null, "type": null,
-    "scope": null, "claimIndexes": null
+    "action": "unlink", "inspirationId": "inspiration-11111111111111111111111111111111",
+    "aspirationId": "aspiration-22222222222222222222222222222222", "kind": null, "body": null, "source": null,
+    "shared": null, "claims": null, "originProjectId": null, "reviewId": null, "expectedVersion": null,
+    "reason": null, "note": null, "idempotencyKey": "unlink-1", "candidateGoalId": null, "type": null, "scope": null,
+    "claimIndexes": null
   }
 ]
 ```
@@ -1657,36 +1819,26 @@ Explorer 专用追问与停止，不能拿来向 Worker 派工。
 ```json
 [
   {
-    "action": "review",
-    "nominationId": "nomination-33333333333333333333333333333333",
-    "expectedVersion": 1,
-    "decision": "Merged",
-    "inspirationId": "inspiration-11111111111111111111111111111111",
-    "expectedInspirationVersion": 2,
-    "reason": "Both records identify the same cancellation.",
-    "idempotencyKey": "merge-idea-1",
-    "candidateGoalId": null, "status": null, "body": null, "sourceInspirationIds": null,
-    "sourceAspirationIds": null
+    "action": "review", "nominationId": "nomination-33333333333333333333333333333333",
+    "inspirationId": "inspiration-11111111111111111111111111111111", "candidateGoalId": null, "status": null,
+    "decision": "Merged", "expectedVersion": 1, "expectedInspirationVersion": 2,
+    "reason": "Both records identify the same cancellation.", "body": null, "sourceInspirationIds": null,
+    "sourceAspirationIds": null, "idempotencyKey": "merge-idea-1"
   },
   {
-    "action": "candidate",
-    "body": "Which integer-valued polynomials are differences of consecutive values of an integer-valued polynomial?",
+    "action": "candidate", "nominationId": null, "inspirationId": null, "candidateGoalId": null, "status": null,
+    "decision": null, "expectedVersion": null, "expectedInspirationVersion": null,
     "reason": "The square identity provides a first example.",
-    "sourceInspirationIds": ["inspiration-11111111111111111111111111111111"],
-    "idempotencyKey": "candidate-1",
-    "nominationId": null, "inspirationId": null, "candidateGoalId": null, "status": null, "decision": null,
-    "expectedVersion": null, "expectedInspirationVersion": null, "sourceAspirationIds": null
+    "body": "Which integer-valued polynomials are differences of consecutive values of an integer-valued polynomial?",
+    "sourceInspirationIds": ["inspiration-11111111111111111111111111111111"], "sourceAspirationIds": null,
+    "idempotencyKey": "candidate-1"
   },
   {
-    "action": "revise_candidate",
-    "candidateGoalId": "candidate-44444444444444444444444444444444",
+    "action": "revise_candidate", "nominationId": null, "inspirationId": null,
+    "candidateGoalId": "candidate-44444444444444444444444444444444", "status": "open", "decision": null,
+    "expectedVersion": 1, "expectedInspirationVersion": null, "reason": "Specify the coefficient ring.",
     "body": "For which $p\\in\\mathbb Z[x]$ does a polynomial $q\\in\\mathbb Z[x]$ satisfy $p(x)=q(x)-q(x-1)$?",
-    "reason": "Specify the coefficient ring.",
-    "status": "open",
-    "expectedVersion": 1,
-    "idempotencyKey": "candidate-2",
-    "nominationId": null, "inspirationId": null, "decision": null, "expectedInspirationVersion": null,
-    "sourceInspirationIds": null, "sourceAspirationIds": null
+    "sourceInspirationIds": null, "sourceAspirationIds": null, "idempotencyKey": "candidate-2"
   }
 ]
 ```
@@ -1698,61 +1850,48 @@ Explorer 专用追问与停止，不能拿来向 Worker 派工。
 ```json
 [
   {
-    "action": "list_reviews",
-    "projectId": "project-example-001",
-    "reviewId": null, "offset": null, "limit": null, "artifactId": null, "contentHash": null, "factId": null,
-    "inspirationId": null, "idempotencyKey": null, "contributionId": null, "decision": null, "reason": null,
-    "projectIds": null, "query": null
+    "action": "list_reviews", "cursor": null, "projectId": "project-example-001", "reviewId": null, "offset": null,
+    "limit": null, "artifactId": null, "contentHash": null, "factId": null, "inspirationId": null,
+    "idempotencyKey": null, "contributionId": null, "decision": null, "reason": null, "projectIds": null,
+    "query": null
   },
   {
-    "action": "read_review",
-    "projectId": "project-example-001",
-    "reviewId": "dr-0123456789ab",
+    "action": "read_review", "cursor": null, "projectId": "project-example-001", "reviewId": "dr-0123456789ab",
     "offset": null, "limit": null, "artifactId": null, "contentHash": null, "factId": null, "inspirationId": null,
     "idempotencyKey": null, "contributionId": null, "decision": null, "reason": null, "projectIds": null,
     "query": null
   },
   {
-    "action": "search_sources",
-    "query": "finite differences",
-    "projectId": null, "reviewId": null, "offset": null, "limit": null, "artifactId": null, "contentHash": null,
-    "factId": null, "inspirationId": null, "idempotencyKey": null, "contributionId": null, "decision": null,
-    "reason": null, "projectIds": null
+    "action": "search_sources", "cursor": null, "projectId": null, "reviewId": null, "offset": null, "limit": null,
+    "artifactId": null, "contentHash": null, "factId": null, "inspirationId": null, "idempotencyKey": null,
+    "contributionId": null, "decision": null, "reason": null, "projectIds": null, "query": "finite differences"
   },
   {
-    "action": "locate",
-    "projectId": "project-example-001",
-    "reviewId": null, "offset": null, "limit": null, "artifactId": null, "contentHash": null, "factId": null,
-    "inspirationId": null, "idempotencyKey": null, "contributionId": null, "decision": null, "reason": null,
-    "projectIds": null, "query": null
-  },
-  {
-    "action": "decide_contribution",
-    "projectId": "project-example-001",
-    "reviewId": "dr-0123456789ab",
-    "contributionId": "hc-2222222222222222222222222222222222222222222222222222222222222222",
-    "decision": "recorded",
-    "reason": "The resulting idea records the cancellation identity.",
-    "inspirationId": "inspiration-11111111111111111111111111111111",
-    "idempotencyKey": "contribution-1",
-    "offset": null, "limit": null, "artifactId": null, "contentHash": null, "factId": null, "projectIds": null,
-    "query": null
-  },
-  {
-    "action": "check_fact",
-    "projectId": "project-example-001",
-    "factId": "d0fb9ec26403982b",
-    "reviewId": null, "offset": null, "limit": null, "artifactId": null, "contentHash": null, "inspirationId": null,
+    "action": "locate", "cursor": null, "projectId": "project-example-001", "reviewId": null, "offset": null,
+    "limit": null, "artifactId": null, "contentHash": null, "factId": null, "inspirationId": null,
     "idempotencyKey": null, "contributionId": null, "decision": null, "reason": null, "projectIds": null,
     "query": null
   },
   {
-    "action": "check_artifact",
-    "projectId": "project-example-001",
-    "artifactId": "pa-0123456789ab",
-    "contentHash": "3333333333333333333333333333333333333333333333333333333333333333",
-    "reviewId": null, "offset": null, "limit": null, "factId": null, "inspirationId": null, "idempotencyKey": null,
-    "contributionId": null, "decision": null, "reason": null, "projectIds": null, "query": null
+    "action": "decide_contribution", "cursor": null, "projectId": "project-example-001",
+    "reviewId": "dr-0123456789ab", "offset": null, "limit": null, "artifactId": null, "contentHash": null,
+    "factId": null, "inspirationId": "inspiration-11111111111111111111111111111111",
+    "idempotencyKey": "contribution-1",
+    "contributionId": "hc-2222222222222222222222222222222222222222222222222222222222222222", "decision": "recorded",
+    "reason": "The resulting idea records the cancellation identity.", "projectIds": null, "query": null
+  },
+  {
+    "action": "check_fact", "cursor": null, "projectId": "project-example-001", "reviewId": null, "offset": null,
+    "limit": null, "artifactId": null, "contentHash": null, "factId": "d0fb9ec26403982b", "inspirationId": null,
+    "idempotencyKey": null, "contributionId": null, "decision": null, "reason": null, "projectIds": null,
+    "query": null
+  },
+  {
+    "action": "check_artifact", "cursor": null, "projectId": "project-example-001", "reviewId": null, "offset": null,
+    "limit": null, "artifactId": "pa-0123456789ab",
+    "contentHash": "3333333333333333333333333333333333333333333333333333333333333333", "factId": null,
+    "inspirationId": null, "idempotencyKey": null, "contributionId": null, "decision": null, "reason": null,
+    "projectIds": null, "query": null
   }
 ]
 ```
@@ -1766,17 +1905,12 @@ Explorer 专用追问与停止，不能拿来向 Worker 派工。
 ```json
 [
   {
-    "action": "ask",
-    "projectId": "project-example-001",
-    "body": "Which endpoint still needs a proof?",
-    "mode": "discussion",
-    "idempotencyKey": "question-1",
-    "requestId": null
+    "action": "ask", "cursor": null, "projectId": "project-example-001", "mode": "discussion",
+    "body": "Which endpoint still needs a proof?", "requestId": null, "idempotencyKey": "question-1"
   },
   {
-    "action": "check",
-    "requestId": "hd-1111111111111111111111111111111111111111111111111111111111111111",
-    "projectId": null, "mode": null, "body": null, "idempotencyKey": null
+    "action": "check", "cursor": null, "projectId": null, "mode": null, "body": null,
+    "requestId": "hd-1111111111111111111111111111111111111111111111111111111111111111", "idempotencyKey": null
   }
 ]
 ```
@@ -1785,58 +1919,45 @@ Explorer 专用追问与停止，不能拿来向 Worker 派工。
 
 [工具文案](tools/horizons.md#t54-math_horizons_handoff) · 6 组
 
-两种准备方式互斥，沿用当前兼容项目的槽位数量。`start` 是另一次授权动作。
+两种准备方式互斥。`prepare` 固定明确名单与额度，`execute` 和 `start` 分别核对授权。
 
 ```json
 [
   {
-    "action": "prepare",
-    "candidateGoalId": "candidate-44444444444444444444444444444444",
-    "expectedVersion": 2,
-    "mode": "create",
-    "workers": 2,
-    "referenceProjectIds": ["project-reference-002"],
-    "idempotencyKey": "handoff-1",
-    "handoffId": null, "projectId": null, "sourceProjectId": null, "sourceArtifactId": null, "contentHash": null
+    "action": "prepare", "cursor": null, "candidateGoalId": "candidate-44444444444444444444444444444444",
+    "expectedVersion": 2, "handoffId": null, "projectId": null, "sourceProjectId": null, "mode": "create",
+    "sourceArtifactId": null, "contentHash": null, "idempotencyKey": "handoff-1", "researchers": ["Iris", "Rowan"],
+    "capacity": 3, "referenceProjectIds": ["project-reference-002"]
   },
   {
-    "action": "prepare",
-    "candidateGoalId": "candidate-44444444444444444444444444444444",
-    "expectedVersion": 2,
-    "mode": "derive_new_goal",
-    "workers": 2,
-    "sourceProjectId": "project-example-001",
-    "sourceArtifactId": "pa-0123456789ab",
-    "contentHash": "3333333333333333333333333333333333333333333333333333333333333333",
-    "idempotencyKey": "handoff-2",
-    "handoffId": null, "projectId": null, "referenceProjectIds": null
+    "action": "prepare", "cursor": null, "candidateGoalId": "candidate-44444444444444444444444444444444",
+    "expectedVersion": 2, "handoffId": null, "projectId": null, "sourceProjectId": "project-example-001",
+    "mode": "derive_new_goal", "sourceArtifactId": "pa-0123456789ab",
+    "contentHash": "3333333333333333333333333333333333333333333333333333333333333333", "idempotencyKey": "handoff-2",
+    "researchers": ["Iris", "Rowan"], "capacity": 3, "referenceProjectIds": null
   },
   {
-    "action": "execute",
-    "handoffId": "handoff-55555555555555555555555555555555",
-    "candidateGoalId": null, "expectedVersion": null, "projectId": null, "sourceProjectId": null, "mode": null,
-    "sourceArtifactId": null, "contentHash": null, "idempotencyKey": null, "workers": null,
-    "referenceProjectIds": null
+    "action": "execute", "cursor": null, "candidateGoalId": null, "expectedVersion": null,
+    "handoffId": "handoff-55555555555555555555555555555555", "projectId": null, "sourceProjectId": null,
+    "mode": null, "sourceArtifactId": null, "contentHash": null, "idempotencyKey": null, "researchers": null,
+    "capacity": null, "referenceProjectIds": null
   },
   {
-    "action": "check",
-    "handoffId": "handoff-55555555555555555555555555555555",
-    "candidateGoalId": null, "expectedVersion": null, "projectId": null, "sourceProjectId": null, "mode": null,
-    "sourceArtifactId": null, "contentHash": null, "idempotencyKey": null, "workers": null,
-    "referenceProjectIds": null
+    "action": "check", "cursor": null, "candidateGoalId": null, "expectedVersion": null,
+    "handoffId": "handoff-55555555555555555555555555555555", "projectId": null, "sourceProjectId": null,
+    "mode": null, "sourceArtifactId": null, "contentHash": null, "idempotencyKey": null, "researchers": null,
+    "capacity": null, "referenceProjectIds": null
   },
   {
-    "action": "start",
-    "handoffId": "handoff-55555555555555555555555555555555",
-    "candidateGoalId": null, "expectedVersion": null, "projectId": null, "sourceProjectId": null, "mode": null,
-    "sourceArtifactId": null, "contentHash": null, "idempotencyKey": null, "workers": null,
-    "referenceProjectIds": null
+    "action": "start", "cursor": null, "candidateGoalId": null, "expectedVersion": null,
+    "handoffId": "handoff-55555555555555555555555555555555", "projectId": null, "sourceProjectId": null,
+    "mode": null, "sourceArtifactId": null, "contentHash": null, "idempotencyKey": null, "researchers": null,
+    "capacity": null, "referenceProjectIds": null
   },
   {
-    "action": "links",
-    "candidateGoalId": "candidate-44444444444444444444444444444444",
+    "action": "links", "cursor": null, "candidateGoalId": "candidate-44444444444444444444444444444444",
     "expectedVersion": null, "handoffId": null, "projectId": null, "sourceProjectId": null, "mode": null,
-    "sourceArtifactId": null, "contentHash": null, "idempotencyKey": null, "workers": null,
+    "sourceArtifactId": null, "contentHash": null, "idempotencyKey": null, "researchers": null, "capacity": null,
     "referenceProjectIds": null
   }
 ]
@@ -1854,10 +1975,8 @@ Explorer 专用追问与停止，不能拿来向 Worker 派工。
   {"action": "role_status", "role": "worker"},
   {"action": "core_check"},
   {
-    "action": "prepare",
-    "problem": "Synthetic read test only.",
-    "operatorProfile": "Use the supplied test material only.",
-    "workerTask": "Read the diagnostic sample."
+    "action": "prepare", "problem": "Synthetic read test only.",
+    "operatorProfile": "Use the supplied test material only.", "workerTask": "Read the diagnostic sample."
   },
   {"action": "inspect", "projectId": "project-example-001"},
   {"action": "probe", "projectId": "project-example-001", "role": "worker"},
@@ -1876,62 +1995,46 @@ Explorer 专用追问与停止，不能拿来向 Worker 派工。
 ```json
 [
   {
-    "action": "get",
-    "agentId": null, "expectedRevision": null, "roleId": null, "revision": null, "changes": null,
+    "action": "get", "agentId": null, "expectedRevision": null, "roleId": null, "revision": null, "changes": null,
     "compilerPath": null, "fileId": null
   },
   {
-    "action": "bind_director",
-    "agentId": "example-advisor",
-    "expectedRevision": 3,
-    "roleId": null, "revision": null, "changes": null, "compilerPath": null, "fileId": null
+    "action": "bind_director", "agentId": "example-advisor", "expectedRevision": 3, "roleId": null, "revision": null,
+    "changes": null, "compilerPath": null, "fileId": null
   },
   {
-    "action": "unbind_director",
-    "expectedRevision": 4,
-    "agentId": null, "roleId": null, "revision": null, "changes": null, "compilerPath": null, "fileId": null
+    "action": "unbind_director", "agentId": null, "expectedRevision": 4, "roleId": null, "revision": null,
+    "changes": null, "compilerPath": null, "fileId": null
   },
   {
-    "action": "get_role",
-    "roleId": "explorer",
-    "agentId": null, "expectedRevision": null, "revision": null, "changes": null, "compilerPath": null,
-    "fileId": null
+    "action": "get_role", "agentId": null, "expectedRevision": null, "roleId": "explorer", "revision": null,
+    "changes": null, "compilerPath": null, "fileId": null
   },
   {
-    "action": "save_role",
-    "roleId": "explorer",
+    "action": "save_role", "agentId": null, "expectedRevision": null, "roleId": "explorer",
     "revision": "1111111111111111111111111111111111111111111111111111111111111111",
-    "changes": {
-      "thinkingLevel": "",
-      "name": null, "latinName": null, "avatarFileId": null, "model": null, "identity": null, "agentsMd": null
-    },
-    "agentId": null, "expectedRevision": null, "compilerPath": null, "fileId": null
-  },
-  {
-    "action": "get_tex",
-    "agentId": null, "expectedRevision": null, "roleId": null, "revision": null, "changes": null,
+    "changes": {"thinkingLevel": "", "name": null, "latinName": null, "avatarFileId": null, "model": null, "identity": null, "agentsMd": null},
     "compilerPath": null, "fileId": null
   },
   {
-    "action": "save_tex",
-    "compilerPath": "",
-    "agentId": null, "expectedRevision": null, "roleId": null, "revision": null, "changes": null, "fileId": null
+    "action": "get_tex", "agentId": null, "expectedRevision": null, "roleId": null, "revision": null,
+    "changes": null, "compilerPath": null, "fileId": null
   },
   {
-    "action": "test_tex",
-    "agentId": null, "expectedRevision": null, "roleId": null, "revision": null, "changes": null,
+    "action": "save_tex", "agentId": null, "expectedRevision": null, "roleId": null, "revision": null,
+    "changes": null, "compilerPath": "", "fileId": null
+  },
+  {
+    "action": "test_tex", "agentId": null, "expectedRevision": null, "roleId": null, "revision": null,
+    "changes": null, "compilerPath": null, "fileId": null
+  },
+  {
+    "action": "backup", "agentId": null, "expectedRevision": null, "roleId": null, "revision": null, "changes": null,
     "compilerPath": null, "fileId": null
   },
   {
-    "action": "backup",
-    "agentId": null, "expectedRevision": null, "roleId": null, "revision": null, "changes": null,
-    "compilerPath": null, "fileId": null
-  },
-  {
-    "action": "restore",
-    "fileId": "file-example-001",
-    "agentId": null, "expectedRevision": null, "roleId": null, "revision": null, "changes": null,
-    "compilerPath": null
+    "action": "restore", "agentId": null, "expectedRevision": null, "roleId": null, "revision": null,
+    "changes": null, "compilerPath": null, "fileId": "file-example-001"
   }
 ]
 ```
@@ -1945,20 +2048,41 @@ Explorer 专用追问与停止，不能拿来向 Worker 派工。
 ```json
 [
   {
-    "action": "bind",
-    "projectId": "project-example-001",
-    "documentId": "doc-example",
-    "clientId": "client-example",
-    "viewId": "view-example",
-    "expectedRevision": 2
+    "action": "bind", "projectId": "project-example-001", "documentId": "doc-example", "clientId": "client-example",
+    "viewId": "view-example", "expectedRevision": 2
   },
   {
-    "action": "unbind",
-    "projectId": "project-example-001",
-    "documentId": "doc-example",
-    "clientId": "client-example",
-    "viewId": "view-example",
-    "expectedRevision": 2
+    "action": "unbind", "projectId": "project-example-001", "documentId": "doc-example",
+    "clientId": "client-example", "viewId": "view-example", "expectedRevision": 2
+  }
+]
+```
+
+## T58 math_material_read
+
+[工具文案](roster.md#受限材料读取) · 2 组
+
+所用路径须在当前角色获准的材料内。每次续读均以当前回执中的 `nextCursor` 为准。
+
+```json
+[
+  {"path": "PROBLEM.md"},
+  {"path": "OPERATOR.md"}
+]
+```
+
+## T58 math_staffing
+
+[工具文案](roster.md#b-动作与参数) · 2 组
+
+授权更新仅在已核对意愿、项目、名单、额度和当前版本时使用。合成的预期版本不代表已获授权。
+
+```json
+[
+  {"action": "read", "projectId": "project-example-001"},
+  {
+    "action": "authorize", "projectId": "project-example-001", "expectedRevision": 2,
+    "researchers": ["Iris", "Rowan"], "capacity": 3, "suspended": ["Rowan"]
   }
 ]
 ```

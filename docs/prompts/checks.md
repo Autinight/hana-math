@@ -125,13 +125,13 @@ Let $\Sigma$ be a smooth compact free boundary minimal surface in the closed uni
 | Reader | P3＋P7 → T37 | 只给获准简报。当前稿输出路径与基稿既往诊断各自定位；缺少比较材料不捏造已解决项。 |
 | 报告作者、探针 | 各自独立的辅助请求 | 作者只用去标识资料包，不能把直觉当依据；探针只读隔离合成材料，读到身份文件不承担其中职责。 |
 
-**接入时仍要取证。** 提示词不能让旧路由自动按身份裁剪，也不能凭空提供固定版本证明、真实换题和结清回执。重点验证原生读取与盲读视图一致、T33 严格参数与角色声明一致、文献补录不误占审计轮次、报告作者旧注册能兼容新合同。材料或权限未就绪时走缺证分支，不以提示替代引擎检查。
+**运行证据。** 分别检查研究材料与论文盲读边界、T33 各角色的严格参数、文献补录和审计轮次、报告作者模板升级、换题提交和任务结算。材料或权限未就绪时走缺证分支，不以提示替代引擎检查。
 
 ## 本次实际检查
 
-**逐角色复核后的稿件。** 用合成任务和回执分角色、分阶段拼装，检查首次请求、同会话增量、新会话恢复、替代分支和终态。下节两组内存检查在 Node 26.13.1 通过：十张卡的 `prompts.agents` 合计 10,648 字节，最长 1,287 字节；11 份 Skill 的名称和目录对应。现行注册表与文案中的 57 个工具、200 个动作、645 条参数路径一致，257 组现行样本及其未知键反例均符合预期。施工决定同步后，T01–T48 直接说明合计 6,531 字节，不含参数和运行时变体。
+按 [App 入口](../../packages/hana-math/index.js) 给研究视野传入私有池，并分别核对预览具备和缺少文档能力的宿主。完整注册有 80 个工具，含 284 个动作。顶层键 733 个，嵌套路径 175 条。各声明内的同一路径只计一次。宿主缺少预览能力时少一个入口。各角色的选择和授权上限见[收件人](inventory.md#交付给谁)。
 
-另检查 14 个外部 Skill 示例和 11 个目标接口示例的 JSON 语法。T33 外部示例使用 26 个顶层键，和原宽声明样本分开。**现行声明校验不覆盖未来角色裁剪后的 Schema。** 本轮不运行模型或业务流程，不把文案中的目标能力记成运行时结果。
+[调用样本](calls.md) 的 357 组输入逐组通过声明校验。加上未声明的顶层键后均被拒绝。匹配的官方参数校验器对这两组输入给出相同结果，合法输入的实值未被改写。这一步不发起真实任务。角色卡的 `prompts.agents` 合计 10,648 字节，11 份 Skill 的名称与目录相符。六份方法正文合计 4,805 字节。参见[施工验收](../checklist.md#验收记录)中的实际请求副本、分支流程和宿主边界。
 
 ### 首次落盘的历史记录
 
@@ -154,10 +154,11 @@ Let $\Sigma$ be a smooth compact free boundary minimal surface in the closed uni
 
 ## 从工作树复查
 
-在仓库根使用项目配套 Node。第一组命令查链接和现行实现。预算命令单列，便于比对上面的已知失败。
+在仓库根使用项目配套 Node。第一组核对链接、源稿与生成结果，并运行实现和预算回归。下文的角色与工具样本检查独立执行。
 
 ```sh
 node scripts/check-docs.mjs
+node scripts/sync-prompt-library.mjs --check
 node --test tests/fact-page.test.mjs tests/research-tools.test.mjs \
   tests/tool-normalizer.test.mjs tests/report-readout-contract.test.mjs \
   tests/human-summary-text.test.mjs tests/verification-read-evidence.test.mjs \
@@ -172,7 +173,7 @@ node --test tests/paper-studio-roles.test.mjs tests/paper-studio-tools.test.mjs 
 node --test tests/contract-budget-and-hygiene.test.mjs
 ```
 
-第二组从**实际注册器**重新收集声明，读取提交的表格和样本。检查工具名、参数路径、动作与对应回执的覆盖，并做正反输入校验。使用内存登记函数，不调用工具处理器。工具新增、删除、改名或升级为目标接口后，先核对差异，随后同步更新 [T 表](../checklist.md#t-全工具逐项核对表)、工具章节、[索引](catalog.md)和样本。
+第二组调用注册器，核对同版目录、逐字段英文、动作、条件回执和正反样例。`HANA_SERVER_ROOT` 指向匹配的本地官方 Server 时，加跑其参数校验器。输出的 `host` 只表示这一步是否执行。这里仅在内存中注册，真实服务行为另验。变更声明时同步更新[工具索引](catalog.md)、文案、样例与[验收记录](../checklist.md#验收记录)。
 
 ```sh
 node --input-type=module <<'JS'
@@ -190,7 +191,7 @@ const [research, paper, workflow, horizons, context, settings, dashboard] =
 const tools = new Map()
 const register = async d => {
   assert(!tools.has(d.name), d.name)
-  tools.set(d.name, d.parameters)
+  tools.set(d.name, d)
   return () => {}
 }
 const sdk = { dataDir: tmpdir(), tools: { register } }
@@ -199,7 +200,7 @@ const stub = new Proxy({}, { get: () => stop })
 await research.registerMathResearch(sdk, stub, stub)
 await paper.registerPaperStudioTools(sdk, { handlers: stub, paperService: stub })
 await workflow.registerWorkflowTools(sdk, { projects: stub, proofArtifacts: stub, papers: stub })
-await horizons.registerHorizonTools(sdk, {})
+await horizons.registerHorizonTools(sdk, { pool: stub })
 await context.registerMathContext(sdk, { contexts: {}, core: {}, probes: {}, profiles: {} })
 await settings.registerSettingsTool(sdk, {})
 for (const documents of [{}, { read: stop }, { requestView: stop }, { read: stop, requestView: stop }]) {
@@ -209,19 +210,21 @@ for (const documents of [{}, { read: stop }, { requestView: stop }, { read: stop
   view.dispose()
 }
 const chapters = (await readdir(root + 'tools')).filter(p => p.endsWith('.md'))
-const [calls, checklist, ...texts] = await Promise.all([
-  load('calls.md'), load('../checklist.md'), ...chapters.map(p => load('tools/' + p))
+const [calls, catalog, checklist, ...texts] = await Promise.all([
+  load('calls.md'), load('catalog.md'), load('../checklist.md'), ...chapters.map(p => load('tools/' + p))
 ])
-const spec = new Map([...checklist.matchAll(/\*\*T(\d\d)\*\* `(\w+)`/g)].map(m => [m[2], m[1]]))
+const spec = new Map([...checklist.matchAll(/\*\*T(\d\d)\*\* `(\w+)`/g)].map(m => [m[1], m[2]]))
 const sorted = xs => [...xs].sort()
 const lines = texts.join('\n').split('\n')
 const desc = lines.filter(s => s.startsWith('| [T')).map(s => s.split(' | '))
-const unquote = s => s.replaceAll('`', '')
-assert.deepEqual(sorted(tools.keys()), sorted(spec.keys()))
-assert.deepEqual(sorted(desc.map(r => unquote(r[1]))), sorted(spec.keys()))
+assert.deepEqual(sorted(desc.map(r => r[1].replaceAll('`',''))), sorted(spec.values()))
+const index = new Map([...catalog.matchAll(/^\| T(\d\d) \| \[`(\w+)`\].*? \| ([\d—]+) \| (\d+) \| ([\d—]+) \| \[(\d+) 组\]/gm)]
+  .map(([,tag,name,...numbers]) => [name, {tag, counts:numbers.map(n => n === '—' ? 0 : Number(n))}]))
+assert.deepEqual(sorted(index.keys()), sorted(tools.keys()))
 function fields(s, prefix = '', out = []) {
   for (const [k, v] of Object.entries(s.properties || {})) {
     const key = prefix + k
+    assert(v.description?.trim() && !/\p{Script=Han}/u.test(v.description), key)
     out.push(key)
     fields(v, key + '.', out)
   }
@@ -229,37 +232,50 @@ function fields(s, prefix = '', out = []) {
   for (const sub of [...(s.anyOf || []), ...(s.oneOf || [])]) fields(sub, prefix, out)
   return out
 }
-const seen = new Set()
-let count = 0, actions = 0, keys = 0
-for (const [, tag, name, source] of calls.matchAll(/^## T(\d\d) (\w+)\n.*?^```json\n(.*?)^```$/gms)) {
-  assert(!seen.has(name) && spec.get(name) === tag, name)
-  seen.add(name)
-  const schema = tools.get(name)
-  const rows = lines.filter(l => l.startsWith('| `' + name + '` | ')).map(l => l.slice(2, -2).split(' | '))
+for (const name of spec.values()) {
+  const rows = lines.filter(l => l.startsWith('| `' + name + '` | ')).map(l => l.slice(2,-2).split(' | '))
   const copy = rows.map(r => r.at(-1))
   assert(copy.every(s => s.trim() && !/\p{Script=Han}/u.test(s)), name)
   assert.equal(new Set(copy).size, copy.length, name + ' repeats a prompt in its own tables')
-  const choices = schema.properties.action?.enum || paper.PAPER_ACTION_REGISTRIES[name]?.actionNames || []
-  const current = n => rows.filter(r => r.length === n && /^`[^`]+`$/.test(r[1])).map(r => unquote(r[1]))
-  assert.deepEqual(sorted(current(5)), sorted(fields(schema)), name)
-  assert.deepEqual(sorted(current(4)), sorted(choices), name)
   const receipts = rows.filter(r => r.length === 3)
   assert(receipts.length >= 2, name)
-  for (const a of choices) assert(receipts.filter(r => r[1].startsWith('`' + a + '`')).length >= 2, name + '.' + a)
+  for (const row of rows.filter(r => r.length === 4 && /^`\w+`$/.test(r[1]))) {
+    assert(receipts.filter(r => r[1].startsWith(row[1])).length >= 2, name + '.' + row[1])
+  }
+}
+const host = process.env.HANA_SERVER_ROOT
+const validateHost = host && (await import(
+  host + '/node_modules/@earendil-works/pi-ai/dist/utils/validation.js')).validateToolArguments
+const seen = new Set()
+let count = 0, actions = 0, keys = 0
+for (const [, tag, name, source] of calls.matchAll(/^## T(\d\d) (\w+)\n.*?^```json\n(.*?)^```$/gms)) {
+  assert(!seen.has(name) && index.get(name)?.tag === tag, name)
+  seen.add(name)
+  const {parameters:schema, description} = tools.get(name)
+  assert(description?.trim() && !/\p{Script=Han}/u.test(description), name)
+  const choices = schema.properties.action?.enum || paper.PAPER_ACTION_REGISTRIES[name]?.actionNames || []
+  for (const action of choices) assert(schema.properties.action.description.includes(action+' — '), name+'.'+action)
   const samples = JSON.parse(source)
   assert(Array.isArray(samples) && samples.length, name)
   assert.deepEqual(sorted(new Set(samples.map(s => s.action).filter(Boolean))), sorted(choices), name)
+  const paths = fields(schema), top = Object.keys(schema.properties).length
+  assert.deepEqual([choices.length, top, paths.length-top, samples.length], index.get(name).counts, name)
   for (const sample of samples) {
     const result = validate(sample, schema, name)
     assert(result.ok, JSON.stringify(result.errors))
-    assert(!validate({ ...sample, unexpectedKey: true }, schema, name).ok, name)
+    assert(!validate({ ...sample, unexpectedKey:true }, schema, name).ok, name)
+    if (validateHost) {
+      const validateCall = args => validateHost(tools.get(name), { name, arguments: structuredClone(args) })
+      assert.deepEqual(validateCall(sample), sample, name)
+      assert.throws(() => validateCall({ ...sample, unexpectedKey: true }), name)
+    }
     count++
   }
-  keys += fields(schema).length
+  keys += paths.length
   actions += choices.length
 }
 assert.equal(seen.size, tools.size)
-console.log({ tools: tools.size, actions, keys, positive: count, negative: count })
+console.log({ tools: tools.size, actions, keys, positive: count, negative: count, host: Boolean(validateHost) })
 JS
 ```
 

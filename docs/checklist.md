@@ -1,6 +1,6 @@
 # Hana Math 研究协作与全工具重写 · 施工总清单
 
-**施工中 · 2026-12-17。** 已核对 **146 / 167**。见[验收记录](#验收记录)。 共 167 个勾选项，含 57 个逐工具条目、核对边界和验收任务。原讨论①至㉚可在文末反查。勾选代表已有可复核的结果；设计确认、旧版复现、离线原型通过都不能代勾。本清单本身不启动开发、不授权部署。
+**施工中 · 2026-12-17。** 已核对 **147 / 167**。见[验收记录](#验收记录)。 共 167 个勾选项，含 57 个逐工具条目、核对边界和验收任务。原讨论①至㉚可在文末反查。勾选代表已有可复核的结果；设计确认、旧版复现、离线原型通过都不能代勾。本清单本身不启动开发、不授权部署。
 
 **实施**　[开工](#a-开工基线) · [先修缺陷](#b-优先修复) · [人员与权限](#c-私有研究员和项目授权) · [派工与停止](#d-派工改题额度和停止) · [首条消息](#e-首条消息与数学核验) · [消息与审查](#f-事件投递与定期审查) · [读回与查图](#g-研究工具与完整读回)
 
@@ -38,7 +38,7 @@
 | G16–G17、G37 | `80024e1`、`7cdf0cd`，`read-pages.mjs` | `complete-read-pages`、`worker-context`、`research-tools`、`project-references` 和论文等 213 项通过。`memory-phase1` 另核对真实 Core。长文首调有正文，换版、撤挂、撤销拒绝，空、部分与不可用分开 | 最终 Host 文本另验 G14–G15 |
 | G21–G28、X03 | `e56452f`，`graph_nav.py`、`read_pages.py`、`research/read-result.mjs` | `test_graph_nav_phase2c`、`test_memory_phase1` 18/18，App 图和权限相关 886/886。覆盖 A–E 双根、α 笔记、孤点、深链、稠密图、超页、换版、只读、限时与分支拒绝。默认 structure 与直接 full 逐边对照，diff 保留原组计数 | ㉘ 已撤回，没有新增三组分页 |
 | G31–G36 | `e56452f`，`memory.py`、`test_memory_phase1`、`memory-phase1` | 公共记录跨 Main 和 Worker 逐页比对，私人 offset 按实际条数，节选与正文凭据分开。U+2028/U+2029、坏行和版本漂移已验。read/search 的缺省、空值及 0、50、51、100、101 通过。同版 Host 38 个研究声明通过，非空无关参数按层拒绝 | G33–G34 继续核对新人员撤权和原生读取边界 |
-| H01–H06 | 官方 `validate-app.mjs` 与 `app-validation-smoke.mjs`，1.6.60-beta | 阶段包静态检查通过，隔离后端启动，6 页返回 200 并完成 SDK 握手。另用一次性探针确认 tasks.list 可用，role:list、agent:list、agent:create-from-role、session:list 返回 APP_HOST_ERROR，无相应处理器 | 缺具备实例及会话能力的隔离 Host。不能用模拟回执代替真实运行。J 复验最终包 |
+| H01–H06 | 官方 `validate-app.mjs`、`app-validation-smoke.mjs` 与匹配的 `hana-app-sdk.tgz`，Hana Server 1.6.60-beta | 阶段包隔离后端和 6 页握手通过。另在一次性副本运行最小 SDK 探针。`tasks.list` 可用。`role:list`、`agent:list`、`agent:create-from-role`、`session:list` 均无处理器。使用生产 `coreTaskReceipt` 的独立合成任务探针在 `tasks.create` 被 `app/tasks.manage` 权限拒绝，未产生实际任务 | 官方通用验证器的临时引擎缺少 Agent、会话及任务管理授权。本环境未提供 Builder。H01 选择与首发、H02 姓名解析及收件人、H03–04 真实任务绑定、H05 在途与停止、H06 双路送达均未在完整宿主验收。未修改权限或安装实例 |
 | X06–X08 | `manifest.json` 与本轮 Git 差异 | 未启用 Hook 或请求尾注。保留诊断入口。未安装、部署、推送、调用真实模型或对外沟通 | 仅核对范围。真实模型、Windows 和桌面预览均未验收 |
 | D11–D14、D21–D24 | `project/private-dispatch.mjs`、`private-pool.mjs`、`research/assignment.mjs` | `private-dispatch` 6/6，`main-goal-worker-integration` 的 D11、D14 场景通过。验证同键重放、异参、同文新派、点数争用、拒绝后释放不复活、迟到运行与已知未启动。宿主没有保证稳定调用 ID，按状态返回的决策版本记账，不存 callToken | 继续核对父子、精炼、跨进程中断与结算恢复。H 单列真实宿主 |
 | D31–D44 | `research/directions.mjs`、`project/private-dispatch.mjs`、`team-tools.mjs` | `main-goal-worker-integration` 的 D31、D32、D33 通过。A→B→A 一次运行、三会话、三版本，旧会话交卷和旧停止拒绝。核验期间改派仍按 A 登记，B 的默认、跨题和显式空链接分别正确。普通指导保持原会话、文件身份、版本、额度及停止版本。34 项定向和 318 项服务回归通过 | 继续验证中断恢复、停止结算界面及撤权交错 |
@@ -82,6 +82,7 @@
 | T13、G37 | `project-references`、`reference-read`、`research-tools`、`main-goal-worker-integration` | 参考读取九动作按挂载范围路由。单一挂载、重名和完整 ID、撤挂、空目录、部分和失败、长文中段条件与跨项目续读均与 G37、T14–T15 交叉验证 | 合成来源，未接触用户研究工作区 |
 | A06、G12 恢复和回执 | `project/access.mjs`、`project/main-handoff.mjs`、`project/private-dispatch.mjs`、`error-catalog.mjs`、`37df255` | D04 原回归要求失效的旧 Worker 模型阻止 Main 恢复。复现 blocked 后改验 Main 可恢复、委托原样保存、实际启动才拒绝、没有重复运行。其余八种恢复阻断均保留。按 Main 真实身份、工具和在途工作校验，不绑定整个项目。项目和权限等 1,550/1,550。私池错误归回五类，恢复建议指向可用操作，定向 198/198 | 首次启用团队仍按 C07 核实明确授权的配置。暂停与撤权保留真实代次约束 |
 | G14、T43–T48 长回执 | `workflow-tools.mjs`、`read-pages.mjs`、`refiner-orchestration`、`agent-ergonomics-wave2`、`skill-contract` | 先复现提取已提交而全文回执超过 32 KiB。按 `nextRead` 取同版根证明，多字节、反斜线、引号和中尾条件逐字重组，跨身份、改详情、游标重放写入均拒绝，仅一份版本。列表保留整项，动态有效性每页重算。T47 十三个业务键加一个只读游标。两处 Skill 样本从源稿同步。集成 508/508 | 动态有效性时间只随整条记录返回。分页比较结论、证据与正文，忽略本次重新检查的时间 |
+| G11、T58–T59 注册与样例 | [逐项目录](prompts/catalog.md)、[调用样本](prompts/calls.md)、[角色选择](prompts/roster.md#接入位置与互斥选择)、[复查命令](prompts/checks.md#从工作树复查) | 注册器按现行私有池取 T54。预览能力齐全时共 80 个 App 注册名，含 284 个动作。357 组原始参数逐条通过 App 和同版官方参数校验，实值不变。各加未知顶层键均被两层拒绝。T01–T48 的 71 个注册说明共 9,134 字节，旧 48 个共 11,218，预算仍为 11,200。十个角色、十一份 Skill 及路径和英文参数通过 | 仅计各自的注册说明，模型单次可见集更小。T59 真实会话改名、可见性与投递仍取决于 H01–H03 |
 
 ## A 开工基线
 
@@ -321,7 +322,7 @@
 - [x] **T56** `math_settings`：get、bind_director、unbind_director、get_role、save_role、get_tex、save_tex、test_tex、backup、restore。核对身份、配置版本、私有池管理边界和保存/生效的区别。见[设置入口](../packages/hana-math/settings-tools.mjs)。
 - [x] **T57** `math_dashboard_view`：bind、unbind。只有 Host 同时支持 `documents.requestView` 和 `documents.read` 才注册；验证页面、项目、修订、授权预览和失效。无能力时验证缺席，不能假装完成可用路径。见[预览入口](../packages/hana-math/dashboard-view.mjs)。
 
-- [ ] **T58** 补登所有新增或迁移的动作和工具，逐一说明新旧模式的替代、保留或退役结果。复查 `spawn`、`steer`、显式停止、池管理与授权、归档只读、分段读取等能力实际落在哪个入口，不能只按名称计数。核对普通/限时 Main、普通/精炼 Worker、Verifier 与覆盖核验、Explorer、Refiner、五个论文角色、外部助手及 Director。已禁用工具不在可见集，发现工具不等于获权。
+- [x] **T58** 补登所有新增或迁移的动作和工具，逐一说明新旧模式的替代、保留或退役结果。复查 `spawn`、`steer`、显式停止、池管理与授权、归档只读、分段读取等能力实际落在哪个入口，不能只按名称计数。核对普通/限时 Main、普通/精炼 Worker、Verifier 与覆盖核验、Explorer、Refiner、五个论文角色、外部助手及 Director。已禁用工具不在可见集，发现工具不等于获权。
 - [ ] **T59** 对照 Host 实际选择和下发名称；工具别名、原生 `read` / 网络工具、任务处理器、内部 Core 操作不重复计为 App 工具。逐动作保留成功、拒绝、继续方式和权限对照证据。复查[现行样本](prompts/calls.md)和[目标增量](prompts/examples.md#目标接口示意)，按实际同版声明更新示例。重跑技能与角色契约，严格结构化参数与宽松调用分别验收。
 
 ## H 宿主与隔离验收
