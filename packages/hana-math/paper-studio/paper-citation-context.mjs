@@ -25,14 +25,15 @@ export const isTexSource = path => isCitationSource(path) && !/\.bib$/i.test(pat
 // Consume escapes and complete literals before recognizing %. Keep line numbers
 // and offsets aligned: scan masked code, but hash the actual literal content.
 export function lexCitationTex(text) {
+  text = text.replace(/\r\n?/g, '\n');
   const tokens = /\\verb(?![a-zA-Z])[ \t]*\*?(\S).*?\1|(\\begin\s*\{(verbatim\*?)\})([\s\S]*?)(\\end\{\3\})|\\.|%.*/gu;
   const masked = text.replace(tokens, (token, delimiter, open, environment, body, close) => {
     if (delimiter) return '#'.repeat(token.length);
     if (environment) return open + body.replace(/[^\r\n]/g, '#') + close;
     return token.startsWith('%') ? '' : token;
   });
-  const raw = text.split(/\r?\n/);
-  return masked.split(/\r?\n/).map((code, i) => ({
+  const raw = text.split('\n');
+  return masked.split('\n').map((code, i) => ({
     code, text: raw[i].slice(0, code.length),
     commentOnly: code.length < raw[i].length && !code.trim(),
     joinsNext: code.length < raw[i].length,
