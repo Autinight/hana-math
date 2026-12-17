@@ -3,7 +3,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { readResearchSessionInfo } from '../research-session-info.mjs';
 import { balance, POOL_ROOT, launchConfig, memberState } from '../private-pool.mjs';
-import { runSettlementState } from '../worker-stop-reconciliation.mjs';
+import { runSettlementState, workerStopDelivery } from '../worker-stop-reconciliation.mjs';
 import { workerDisplayTitle } from '../worker-selection.mjs';
 import { extractSnippet } from '../session-naming.mjs';
 import { MAX_TIMER_SECONDS } from '../worker-policy.mjs';
@@ -20,7 +20,7 @@ const validText = str => typeof str === 'string' && str.trim() && str.isWellForm
 const owned = (p, id) => workersOf(p.meta).find(w => w.workerId === id);
 const idOf = p => p.meta.projectId;
 const operation = a => a.action === 'steer' ? (a.reassign ? 'reassign' : 'advise') : a.action;
-const brief = l => ({ id: l.id, person: l.person, version: l.version });
+const brief = ({ id, person, version, membership }) => ({ id, person, version, membership });
 const sameTarget = (l, target) => l && l.person === target.person && l.id === target.id && l.version === target.version;
 const jobTitle = a => workerDisplayTitle(a.displayTitle) ?? extractSnippet(a.task, 36);
 const forTask = (index, projectId, taskId) => Object.values(index.reservations)
@@ -53,7 +53,7 @@ function validate(args) {
   check(typeof args.decision === 'string' && decisionId.test(args.decision), 'POOL_DECISION_REQUIRED');
 }
 
-function choices(scope, row) {
+function choices(scope, row, stop) {
   const { member, active } = row;
   const identity = [scope, member.id, member.membership, row.romanName];
   if (!active) return row.accepting
@@ -61,7 +61,7 @@ function choices(scope, row) {
   if (active.kind !== 'goal' || active.switching) return {};
   const target = [identity, active.id, active.version];
   return {
-    ...(!active.stopping && !active.change && { decision: observation('steer', target, member.step ?? 0) }),
+    ...(!stop && !active.change && { decision: observation('steer', target, member.step ?? 0) }),
     stopDecision: observation('stop', target, active.stopStep ?? 0),
   };
 }
@@ -75,7 +75,6 @@ export function createPrivateDispatch({ onSettled, mainSessions, pool, store, sl
   // A process exit invalidates these live launch capabilities. A replay looks
   // up the durable request and run before considering another command.
   const launching = new Set();
-  const publishing = new Map();
 
   function scope(p) {
     const { sessionId, sessionPath, agentId } = p.meta.main;
@@ -123,7 +122,8 @@ export function createPrivateDispatch({ onSettled, mainSessions, pool, store, sl
     const result = { state, ...(lease.kind === 'refinement' && { runId: lease.attempt }), ...points(index, lease), ...(evidence && { outcome: evidence.state }) };
     // Persist the original receipt first. Reconciliation can safely finish an
     // interrupted release. While the lease exists, it always wins over a file.
-    const receipt = { ...request, result, settledAt: Date.now(), version: lease.version };
+    const receipt = { ...request, result, settledAt: Date.now(), version: lease.version,
+      ...(evidence?.handoffRecorded && { handoffRecorded: true }) };
     await saveRequest(receipt);
     await commit();
     if (state === 'settled' && lease.kind === 'goal') onSettled?.(receipt);
@@ -132,22 +132,21 @@ export function createPrivateDispatch({ onSettled, mainSessions, pool, store, sl
   async function reconcile(projectId) {
     if (!pool) return;
     return pool.transaction(async tx => {
-      const leases = Object.values(tx.index.reservations).filter(l => l.projectId === projectId);
-      for (const lease of leases) {
-        if (launching.has(lease.id)) continue;
+      const root = tx.index.grants[projectId]?.root;
+      for (const lease of Object.values(tx.index.reservations)) {
+        if (lease.root !== root || launching.has(lease.id)) continue;
+        if (lease.state === 'reserved') {
+          // No startWorkerRun call precedes the durable dispatch marker.
+          await finish(tx, lease, 'not-started');
+          continue;
+        }
         let current = observed(lease);
         if (!current && research.readProjectWorkerDiagnostic) {
-          const prior = await bounded(research.readProjectWorkerDiagnostic(projectId, lease.attempt)).catch(() => null);
-          if (prior?.runId === lease.attempt && prior?.workerId === lease.person && prior?.projectId === projectId
+          const prior = await bounded(research.readProjectWorkerDiagnostic(lease.projectId, lease.attempt)).catch(() => null);
+          if (prior?.runId === lease.attempt && prior?.workerId === lease.person && prior?.projectId === lease.projectId
             && prior.mode === 'project-worker') current = prior;
         }
-        if (runSettlementState(current) === 'settled') {
-          await finish(tx, lease, 'settled', current);
-        } else if (lease.state === 'reserved') {
-          // The dispatch marker is durable before any call to startWorkerRun.
-          // An interrupted reservation without the marker never reached Host.
-          await finish(tx, lease, 'not-started');
-        }
+        if (runSettlementState(current) === 'settled') await finish(tx, lease, 'settled', current);
       }
     });
   }
@@ -170,15 +169,15 @@ export function createPrivateDispatch({ onSettled, mainSessions, pool, store, sl
           const assignment = active?.switching?.previous ?? active;
           const worker = owned(p, row.profileId);
           const current = visible ? observed(active) : null;
+          const stop = visible && workerStopDelivery(worker, active, current);
           const state = !active ? accepting ? 'available' : 'suspended' : !visible ? 'unavailable'
-            : active.stopping ? current?.state === 'stopped' ? 'cleanup' : 'stopping'
-              : current?.verifying ? 'verifying' : current?.state === 'running' ? current.firstRequest === false ? 'accepted' : 'started' : active.state === 'unknown' ? 'unconfirmed'
-                : current?.state === 'queued' ? 'accepted' : current ? 'cleanup' : 'accepted';
-          return { romanName, description, cost, status: state, ...(main && choices(before, row)),
+            : stop ? current?.state === 'stopped' ? 'cleanup' : 'stopping'
+              : current?.verifying ? 'verifying' : launchPhase(active, current);
+          return { romanName, description, cost, status: state, ...(main && choices(before, row, stop)),
             ...(!accepting && { accepting: false }),
             ...(visible && { assignment: assignment.title, version: assignment.version, reserved: active.cost,
               subgoalId: assignment.subgoalId, ...(active.change && { reassignment: 'pending' }),
-              ...(active.stopping && { stop: worker?.status?.stopRequested || current?.state === 'stopped' ? 'delivered' : 'requested' }) }) };
+              ...(stop && { stop }) }) };
         }) };
     });
     if (actor === 'main' && getGoals().outstanding) {
@@ -225,15 +224,17 @@ export function createPrivateDispatch({ onSettled, mainSessions, pool, store, sl
           && prior.generation === before.generation && prior.goalId === before.goalId
           && prior.membership === member?.membership, 'POOL_DECISION_STALE');
         await authority.recheck();
+        if (op === 'stop') return { result: await stopReceipt(p, index, prior), replayed: true };
         const lease = index.reservations[key];
-        return { result: lease ? launchState(index, lease)
+        return { result: lease ? launchState(p, index, lease)
           : prior.result ?? { state: 'unconfirmed' }, replayed: true };
       }
       // Advice and stop operate on an existing assignment, even if a later
       // profile edit or catalog change prevents starting a new one.
       if (op === 'spawn') Object.assign(row, await tx.load(member.id, await tx.models()));
       if (!task) {
-        const keys = row && choices(before, row);
+        const stop = active && workerStopDelivery(owned(p, active.person), active);
+        const keys = row && choices(before, row, stop);
         const expected = args.all ? allChoice(before, index)
           : op === 'stop' ? keys.stopDecision : keys.decision;
         check(expected === key, 'POOL_DECISION_STALE');
@@ -254,12 +255,12 @@ export function createPrivateDispatch({ onSettled, mainSessions, pool, store, sl
       }
       if (op === 'stop') {
         const targets = args.all ? goalsOnly(index, projectId) : [active];
-        check(targets.length > 0 && targets.every(l => l?.kind === 'goal' && l.projectId === projectId
-          && (!l.stopping || args.force && !l.force) && !l.switching), 'POOL_DECISION_STALE');
-        for (const l of targets) { l.stopping = true; l.force = args.force === true; l.stopStep = (l.stopStep ?? 0) + 1; }
+        check(targets.every(l => l?.kind === 'goal' && l.projectId === projectId && !l.switching), 'POOL_DECISION_STALE');
+        const send = targets.filter(l => !l.stopping || args.force && !l.force);
+        check(send.length > 0, 'POOL_DECISION_STALE');
+        for (const l of send) { l.stopping = true; l.force = args.force === true; l.stopStep = (l.stopStep ?? 0) + 1; }
         request.targets = targets.map(brief);
-        request.result = { state: 'stop-requested' };
-        return publish({ targets: copy(targets), request });
+        return publish({ targets: copy(send), request });
       }
       if (!task) check(before.state === 'active' && before.goalId, 'MAIN_CONTROL_WORK_DENIED');
       member.step = (member.step ?? 0) + 1;
@@ -282,12 +283,8 @@ export function createPrivateDispatch({ onSettled, mainSessions, pool, store, sl
           cost: row.cost, remaining, capacity, ...(task && { freeWorkers }) };
         return publish({ result: request.result });
       }
-      const current = owned(p, row.profileId);
-      check(!current || ['idle', 'settled'].includes(current.start.state)
-        || current.lastRun && runSettlementState(observed({ projectId, person: row.profileId, attempt: current.lastRun })) === 'settled',
-      'PROJECT_WORKER_UNSETTLED');
       request.subgoal = await subgoal(p, args, ctx, authority.guard);
-      const version = (current?.assignment?.version ?? 0) + 1;
+      const version = (owned(p, row.profileId)?.assignment?.version ?? 0) + 1;
       const lease = { id: key, ...(task ? { kind: 'refinement', taskId: task.taskId, branchId: task.branchId } : { kind: 'goal' }),
         projectId, root: grant.root, person: row.profileId, cost: row.cost,
         version, membership: member.membership, attempt: 'run-' + randomUUID(), profileRevision: row.revision,
@@ -301,10 +298,15 @@ export function createPrivateDispatch({ onSettled, mainSessions, pool, store, sl
     });
   }
 
-  function launchState(index, lease) {
-    const diagnostic = observed(lease);
-    const state = lease.stopping ? 'stop-requested' : lease.state === 'unknown' ? 'unconfirmed'
-      : diagnostic?.state === 'running' && diagnostic.firstRequest !== false ? 'started' : 'accepted';
+  function launchPhase(lease, current) {
+    if (current?.state === 'running') return current.firstRequest === false ? 'accepted' : 'started';
+    if (current) return current.state === 'queued' ? 'accepted' : 'cleanup';
+    return launching.has(lease.id) && lease.state !== 'unknown' ? 'accepted' : 'unconfirmed';
+  }
+
+  function launchState(p, index, lease) {
+    const current = observed(lease);
+    const state = workerStopDelivery(owned(p, lease.person), lease, current) ? 'stop-requested' : launchPhase(lease, current);
     return { state, ...(lease.kind === 'refinement' && { runId: lease.attempt }), assignment: lease.title, version: lease.version, ...points(index, lease) };
   }
 
@@ -352,8 +354,6 @@ export function createPrivateDispatch({ onSettled, mainSessions, pool, store, sl
           await slots.prepareWorkerAdmission(p, assertAdmission);
           assertAdmission(); coreGate(p);
         });
-        worker.start = { state: 'pending', runId: null, decision: id, ...(branch && { ownership }) };
-        await save(p);
         const prepared = await contexts.prepareProjectWorkspace({ projectId, workerId, role: 'worker' });
         assertAdmission();
         check(prepared?.scope === 'logical-worker' && prepared.workerId === workerId && prepared.projectId === projectId
@@ -387,9 +387,10 @@ export function createPrivateDispatch({ onSettled, mainSessions, pool, store, sl
             ...(lease.subgoalId && { subgoalId: lease.subgoalId }) });
           history.assignments = history.assignments.slice(-128);
           history.omitted = history.total - history.assignments.length;
-          await save(p);
           current.state = 'dispatching';
           await commit({ guard: assertAdmission, recheck: authority.recheck });
+          worker.start = { state: 'pending', runId: null, decision: id, ...(branch && { ownership }) };
+          await save(p);
         });
         assertAdmission();
         if (branch) await branch.activate();
@@ -412,7 +413,7 @@ export function createPrivateDispatch({ onSettled, mainSessions, pool, store, sl
         check(sameTarget(current, lease), 'POOL_DECISION_STALE');
         current.state = 'started';
         await commit();
-        return launchState(index, current);
+        return launchState(p, index, current);
       });
     } catch (error) {
       const declined = !issued || !error?.runId && (START_REJECTIONS.has(code(error)) || research.isWorkerAdmissionRejection?.(error));
@@ -437,12 +438,35 @@ export function createPrivateDispatch({ onSettled, mainSessions, pool, store, sl
         }
         current.state = 'unknown';
         await tx.commit();
-        return launchState(tx.index, current);
+        return launchState(p, tx.index, current);
       });
     } finally {
       launching.delete(id);
       if (observed(lease)?.coordinatorActive === false) await reconcile(projectId);
     }
+  }
+
+  async function stopReceipt(p, index, request) {
+    const { projectId, targets } = request;
+    const settled = [], pending = [];
+    let release;
+    for (const target of targets) {
+      const lease = index.reservations[target.id];
+      const member = index.grants[projectId].members.find(m => m.id === target.person && m.membership === target.membership);
+      const name = member && index.people[member.id].romanName;
+      if (lease) {
+        if (!lease.stopping || !sameTarget(lease, target)) return { state: 'unconfirmed' };
+        if (name) pending.push({ researcher: name, state: workerStopDelivery(owned(p, target.person), lease, observed(lease)) });
+      } else {
+        const original = await readRequest(projectId, target.id);
+        check(original?.settledAt && original.person === target.person && original.version === target.version, 'POOL_LEDGER_INVALID');
+        if (name) settled.push(name);
+        if (!release || release.settledAt <= original.settledAt) release = original;
+      }
+    }
+    const done = targets.every(target => !index.reservations[target.id]);
+    return { state: done ? 'settled' : 'stop-requested', settled, pending,
+      ...(release && !release.handoffRecorded && { remaining: release.result.remaining, capacity: release.result.capacity }) };
   }
 
   async function deliverStop(p, claim, force) {
@@ -455,25 +479,7 @@ export function createPrivateDispatch({ onSettled, mainSessions, pool, store, sl
     }
     if (targets.length) await slots.requestWorkerStops(p, targets, force);
     await reconcile(idOf(p));
-    return pool.transaction(async ({ index }) => {
-      const settled = [], pending = [];
-      for (const l of claim.targets) {
-        const visible = index.grants[l.projectId].members.some(m => m.id === l.person);
-        if (!visible) continue;
-        const name = index.people[l.person].romanName;
-        if (!index.reservations[l.id]) settled.push(name);
-        else {
-          const worker = owned(p, l.person);
-          const delivered = worker?.status?.runId === l.attempt && (worker.status.stopRequested || worker.status.state === 'stopped');
-          pending.push({ researcher: name, state: delivered ? 'delivered' : 'requested' });
-        }
-      }
-      const done = claim.targets.every(l => !index.reservations[l.id]);
-      const result = { state: done ? 'settled' : 'stop-requested', settled, pending,
-        ...(settled.length && { ...points(index, claim.targets[0]) }) };
-      await saveRequest({ ...claim.request, result });
-      return result;
-    });
+    return pool.transaction(({ index }) => stopReceipt(p, index, claim.request));
   }
 
   async function command(input, ctx) {
@@ -530,7 +536,7 @@ export function createPrivateDispatch({ onSettled, mainSessions, pool, store, sl
       if (!decision.lease) return receipt({ state: 'unconfirmed' });
       return receipt(await pool.transaction(async ({ index }) => {
         const l = index.reservations[args.decision];
-        return l ? launchState(index, l) : (await readRequest(idOf(p), args.decision))?.result ?? { state: 'unconfirmed' };
+        return l ? launchState(p, index, l) : (await readRequest(idOf(p), args.decision))?.result ?? { state: 'unconfirmed' };
       }));
     }
   }
@@ -599,14 +605,11 @@ export function createPrivateDispatch({ onSettled, mainSessions, pool, store, sl
       await authority.recheck();
       const w = owned(p, target.person);
       check(w?.start.runId === target.attempt && w.assignment?.version === target.version
-        && !w.stopRequested && !publishing.has(target.id), 'POOL_DECISION_STALE');
-      publishing.set(target.id, request.key);
-      try {
-        return await research.steerProjectWorker({ projectId: pid, runId: target.attempt, workerId: target.person,
-          version: target.version, decision: request.key, guidance: args.guidance, task: args.task, subgoalId: args.subgoalId ?? null,
-          reassign: args.reassign === true }, { assertCurrent: authority.guard, switchTask, confirm,
-          matchesSubgoal: goal => targetVersion(args.subgoalId, goal) === request.subgoal });
-      } finally { publishing.delete(target.id); }
+        && !w.stopRequested, 'POOL_DECISION_STALE');
+      return research.steerProjectWorker({ projectId: pid, runId: target.attempt, workerId: target.person,
+        version: target.version, guidance: args.guidance, task: args.task, subgoalId: args.subgoalId ?? null,
+        reassign: args.reassign === true }, { assertCurrent: authority.guard, switchTask, confirm,
+        matchesSubgoal: goal => targetVersion(args.subgoalId, goal) === request.subgoal });
     };
     let outcome;
     try { outcome = await accept(); }

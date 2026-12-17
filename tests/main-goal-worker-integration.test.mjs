@@ -974,12 +974,13 @@ async function privateIntegration(t, behavior = {}, workerPolicy = { maxRounds: 
   const pool = createPrivatePool(f.sdk);
   const operator = { actor: 'operator', guard() {} };
   const profiles = {};
-  for (const romanName of ['Iris', 'Sage']) profiles[romanName] = await pool.saveProfile({
-    expectedRevision: 0, changes: { romanName, displayName: '机密', cost: 1,
+  if (behavior.team) assert.deepEqual((await pool.settings()).people, []);
+  for (const [romanName, cost] of Object.entries(behavior.team ?? { Iris: 1, Sage: 1 })) profiles[romanName] = await pool.saveProfile({
+    expectedRevision: 0, changes: { romanName, displayName: '机密', cost,
       model: { provider: 'opaque-provider', id: 'saved-worker-model' }, instructions: 'Check every equality case in detail.' },
   }, operator);
   const queued = good(await f.tool('math_project', { action: 'create', problem: 'Research the equality case.',
-    workerPolicy, researchers: ['Iris'], capacity: 2 }));
+    workerPolicy, researchers: behavior.team ? Object.keys(behavior.team) : ['Iris'], capacity: behavior.capacity ?? 2 }));
   const pid = queued.projectId;
   await f.dispatch(row => row.payload?.projectId === pid);
   const receipt = await f.wait('task:' + queued.taskId);
@@ -989,8 +990,9 @@ async function privateIntegration(t, behavior = {}, workerPolicy = { maxRounds: 
   const strict = (args, name = 'math_team_main') => raw(padStrictNullableFields(args, strictifyJsonSchema(f.tools.get(name).parameters)), name);
   const status = async () => good(await strict({ action: 'status' }));
   const command = async (action, data) => {
-    const member = (await status()).researchers[0];
-    return good(await strict({ action, researcher: 'Iris', decision: action === 'stop' ? member.stopDecision : member.decision, ...data }));
+    const researcher = data?.researcher ?? 'Iris';
+    const member = (await status()).researchers.find(row => row.romanName === researcher);
+    return good(await strict({ action, researcher, decision: action === 'stop' ? member.stopDecision : member.decision, ...data }));
   };
   const dispatch = async () => {
     const root = f.calls.tasks.findLast(a => a.scope === 'session' && a.metadata?.researchRunId);
@@ -1000,6 +1002,122 @@ async function privateIntegration(t, behavior = {}, workerPolicy = { maxRounds: 
   };
   return { ...f, pool, profiles, main, pid, raw, strict, status, command, dispatch, operator };
 }
+
+test('J01 D22 D44 Four points cover the original attempts through guidance, reassignment, review and targeted stops', options, async t => {
+  const team = { Talent: 3, Iris: 1, Rowan: 1, Sage: 1 };
+  const statement = 'For every real $x$, $x^2\\ge 0$.';
+  const holdVerifier = deferred();
+  let id;
+  const h = await privateIntegration(t, { team, capacity: 4, holdVerifier, workerTurn: async (session, tool) => {
+    const researcher = h.privateSdk.configs.get(session.agentId).agent.latinName;
+    const text = h.calls.send.findLast(row => row.sessionId === session.sessionId).text;
+    if (researcher === 'Rowan') {
+      if (text.includes('Original route.')) {
+        h.event('Rowan starts').resolve(session);
+        return releaseOriginal.promise;
+      }
+      assert.ok(text.includes('Work on the zero case.'));
+      h.event('Rowan changes direction').resolve(session);
+      return releaseRowan.promise;
+    }
+    if (researcher === 'Talent') {
+      assert.ok(text.includes('Find the sharp bound.'));
+      h.event('Talent starts the fresh assignment').resolve(session);
+      return releaseTalent.promise;
+    }
+    assert.equal(researcher, 'Iris');
+    if (session.turn === 1) {
+      h.event('Iris starts').resolve(session);
+      return releaseIris.promise;
+    }
+    if (session.turn === 2) {
+      assert.ok(text.includes('Check the signs.'));
+      const request = good(await tool('fact_submit', { statement, proof: 'Factors of the same sign have a nonnegative product.' }, session.context));
+      assert.equal(request.pending, true);
+      return;
+    }
+    id = text.match(/Fact ([a-f0-9]{16}) is registered/)[1];
+    h.event('Iris receives verification').resolve();
+    await handoff.promise;
+    good(await tool('math_worker_handoff', { status: 'completed', summary: 'The bound holds.', fact_ids: [id] }, session.context));
+  } });
+  const releaseIris = h.gate(), releaseOriginal = h.gate(), releaseRowan = h.gate(), releaseTalent = h.gate(), handoff = h.gate();
+  const roots = () => h.calls.tasks.filter(task => task.scope === 'session' && task.metadata?.researchRunId);
+  const state = async remaining => {
+    const current = await h.status();
+    assert.deepEqual([current.remaining, current.capacity], [remaining, 4]);
+    return Object.fromEntries(current.researchers.map(row => [row.romanName, row]));
+  };
+  const start = async (researcher, task, remaining) => {
+    const receipt = await h.command('spawn', { researcher, task });
+    assert.equal(receipt.state, 'accepted');
+    assert.deepEqual([receipt.remaining, receipt.capacity], [remaining, 4]);
+    assert.ok(receipt.message.includes(`${remaining} / 4`));
+    return { job: h.dispatch() };
+  };
+  try {
+    const goal = good(await h.strict({ action: 'status' }, 'math_team_goal'));
+    good(await h.strict({ action: 'acknowledge', goalId: goal.goalId, generation: goal.generation,
+      controlAt: goal.due.control.at, auditAt: goal.due.audit.at }, 'math_team_goal'));
+    const roster = await state(4);
+    assert.deepEqual(Object.fromEntries(Object.values(roster).map(({ romanName, cost }) => [romanName, cost])), team);
+    const { job: iris } = await start('Iris', 'Establish non-negativity.', 3);
+    await h.wait('Iris starts');
+    const { job: rowan } = await start('Rowan', 'Original route.', 2);
+    const original = await h.wait('Rowan starts');
+    const initial = await state(2);
+    assert.equal(initial.Iris.status, 'started');
+    assert.equal(initial.Rowan.status, 'started');
+    assert.equal((await h.command('steer', { guidance: 'Check the signs.' })).state, 'accepted');
+    assert.equal((await h.command('steer', { researcher: 'Rowan', reassign: true, task: 'Work on the zero case.' })).state, 'pending');
+    releaseOriginal.resolve();
+    const next = await h.wait('Rowan changes direction');
+    assert.equal(next.agentId, original.agentId);
+    assert.notEqual(next.sessionId, original.sessionId);
+    const current = await state(2);
+    assert.deepEqual([current.Iris.version, current.Rowan.version], [1, 2]);
+    const old = { action: 'spawn', researcher: 'Talent', task: 'Old alternate proof.', decision: current.Talent.decision };
+    const refused = (await h.strict(old)).details;
+    assert.deepEqual([refused.state, refused.cost, refused.remaining, refused.capacity], ['refused', 3, 2, 4]);
+    assert.equal(roots().length, 2);
+    releaseIris.resolve();
+    await h.wait('verifier-send');
+    assert.equal((await state(2)).Iris.status, 'verifying');
+    holdVerifier.resolve();
+    await h.wait('Iris receives verification');
+    assert.equal((await h.wait('main-send:2')).text, 'Verified Fact ' + id + '\n' + statement);
+    await state(2);
+    handoff.resolve();
+    assert.equal((await iris).status, 'completed');
+    assert.equal((await h.wait('main-send:3')).text, `Iris · Assignment 1 · completed\nVerified Fact IDs ${id}\nAvailable capacity 3 / 4\n\nThe bound holds.`);
+    await state(3);
+    assert.deepEqual((await h.strict(old)).details, { ...refused, replayed: true });
+    assert.equal(roots().length, 2);
+    const { job: talent } = await start('Talent', 'Find the sharp bound.', 0);
+    await h.wait('Talent starts the fresh assignment');
+    const stop = { action: 'stop', researcher: 'Rowan', decision: (await state(0)).Rowan.stopDecision };
+    const stopped = good(await h.strict(stop));
+    assert.equal(stopped.state, 'stop-requested');
+    assert.deepEqual(stopped.pending, [{ researcher: 'Rowan', state: 'delivered' }]);
+    assert.equal((await state(0)).Talent.status, 'started');
+    releaseRowan.resolve();
+    await rowan;
+    await t.waitFor(async () => assert.equal((await state(1)).Talent.status, 'started'));
+    const rowanDone = good(await h.strict(stop));
+    assert.deepEqual([rowanDone.state, rowanDone.settled, rowanDone.remaining, rowanDone.capacity], ['settled', ['Rowan'], 1, 4]);
+    const stopAll = { action: 'stop', all: true, decision: (await h.status()).stopAllDecision };
+    const all = good(await h.strict(stopAll));
+    assert.deepEqual(all.pending, [{ researcher: 'Talent', state: 'delivered' }]);
+    releaseTalent.resolve();
+    await talent;
+    await t.waitFor(() => state(4));
+    const talentDone = good(await h.strict(stopAll));
+    assert.deepEqual([talentDone.state, talentDone.settled, talentDone.remaining, talentDone.capacity], ['settled', ['Talent'], 4, 4]);
+    assert.equal(h.main.turn, 3);
+    assert.equal(good(await h.strict({ action: 'status' }, 'math_team_goal')).state, 'active');
+    assert.equal(roots().length, 3);
+  } finally { holdVerifier.resolve(); }
+});
 
 test('D11 D41 C08 real registration separates team controls, strict null stop never falls through to all', options, async t => {
   const h = await privateIntegration(t);
@@ -1174,6 +1292,172 @@ test('D31–33 D42–43 A → B → A uses one run and three bound assignments. 
     await t.waitFor(async () => assert.ok((await h.status()).remaining === 2));
   } finally { gates.forEach(g => g.resolve()); }
 });
+
+test('D44 a Goal pause leaves issued work live, a graceful Goal stop bars new Worker writes', options, async t => {
+  const holdWorker = deferred();
+  const h = await privateIntegration(t, { holdWorker });
+  await h.command('spawn', { task: 'Check the endpoint.' });
+  const job = h.dispatch();
+  try {
+    const worker = await h.wait('worker-send');
+    const note = claim => h.tool('gm_add', { kind: 'direction', claim }, worker.context);
+    const goal = action => h.strict({ action }, 'math_team_goal').then(good);
+    assert.equal((await goal('pause')).state, 'paused');
+    good(await note('Authorized during pause.'));
+    const stop = await goal('stop');
+    assert.equal(stop.state, 'stopped');
+    assert.equal(stop.workerStop.cleanupPending, true);
+    assert.equal((await note('Late note.')).isError, true);
+    assert.equal(h.calls.core.filter(c => c.request.operation === 'gm_add').length, 1);
+    const pending = await h.status();
+    assert.equal(pending.remaining, 1);
+    assert.equal(pending.researchers[0].stop, 'delivered');
+  } finally { holdWorker.resolve(); }
+  await job;
+  await t.waitFor(async () => assert.equal((await h.status()).remaining, 2));
+});
+
+test('D44 a requested stop waits for the original candidate to settle, without resuming its Worker', options, async t => {
+  const holdVerifier = deferred();
+  const h = await privateIntegration(t, { facts: true, holdVerifier });
+  await h.command('spawn', { task: 'Check a candidate.' });
+  const job = h.dispatch();
+  try {
+    await h.wait('verifier-send');
+    const receipt = await h.command('stop');
+    assert.equal(receipt.state, 'stop-requested');
+    assert.equal((await h.status()).remaining, 1);
+    assert.equal(h.calls.core.some(c => c.request.operation === 'fact_submit'), false);
+  } finally { holdVerifier.resolve(); }
+  await job;
+  await t.waitFor(async () => assert.equal((await h.status()).remaining, 2));
+  assert.equal(h.calls.core.filter(c => c.request.operation === 'fact_submit').length, 1);
+  const original = await h.wait('worker-send');
+  assert.equal(original.turn, 1);
+});
+
+test('D14 D22 an interrupted run releases once and leaves its exit report after restart', options, async t => {
+  const h = await privateIntegration(t);
+  h.behavior.holdWorker = h.gate();
+  const { decision } = (await h.status()).researchers[0];
+  await h.command('spawn', { task: 'Interrupted assignment.', decision });
+  const job = h.dispatch();
+  await h.wait('worker-send');
+  const { researchRunId } = h.calls.tasks.findLast(a => a.scope === 'session' && a.metadata?.researchRunId).metadata;
+  good(await h.raw({ action: 'pause' }, 'math_team_goal'));
+  const files = ['research/runs/' + researchRunId + '/run.json', 'research/projects/' + h.pid + '/project.json',
+    POOL_ROOT + '/index.json', POOL_ROOT + '/requests/' + h.pid + '/' + decision + '.json'].map(name => path.join(h.dataDir, name));
+  const before = await Promise.all(files.map(file => fs.readFile(file)));
+  await h.close();
+  await job;
+  await Promise.all(files.map((file, i) => fs.writeFile(file, before[i])));
+  await h.restart();
+  const run = JSON.parse(await fs.readFile(files[0]));
+  assert.equal(run.state, 'interrupted');
+  good(await h.tool('math_goal', { action: 'resume', projectId: h.pid }));
+  await t.waitFor(async () => assert.equal((await h.status()).outstanding?.length, 1));
+  const ready = await h.status();
+  assert.equal(ready.remaining, 2);
+  const { result } = JSON.parse(await fs.readFile(files.at(-1)));
+  assert.deepEqual(result, { state: 'settled', outcome: 'interrupted', remaining: 2, capacity: 2 });
+  assert.match(ready.outstanding[0].report, /Iris .*Assignment 1 .*interrupted/);
+  assert.equal(h.calls.tasks.filter(a => a.scope === 'session' && a.metadata?.researchRunId).length, 1);
+});
+
+test('D23 D44 force stop keeps the reservation while the Core registration is unresolved', options, async t => {
+  const h = await privateIntegration(t, { facts: true, unknownWrite: true, deferHistoricalWork: true });
+  await h.command('spawn', { task: 'Check an identity.' });
+  const job = h.dispatch();
+  await h.wait('unknown-write');
+  const { metadata } = await job;
+  const stop = good(await h.strict({ action: 'stop', force: true }, 'math_team_goal'));
+  assert.equal(stop.workerStop.cleanupPending, true);
+  const state = await h.status();
+  assert.equal(state.remaining, 1);
+  assert.equal(state.researchers[0].reserved, 1);
+  await h.restart();
+  assert.equal((await h.status()).remaining, 1);
+  const run = JSON.parse(await fs.readFile(path.join(h.dataDir, 'research/runs', metadata.researchRunId, 'run.json')));
+  assert.equal(run.pendingMutations.length, 1);
+});
+
+test('D22 D33 an accepted handoff beats a queued reassignment, survives stop and stays on the original task after restart', options, async t => {
+  const summary = 'The bound is inconclusive.';
+  const h = await privateIntegration(t, { deferHistoricalWork: true, workerTurn: async (session, tool) => {
+    if (session.workerIndex > 1) return;
+    await submit.promise;
+    good(await tool('math_worker_handoff', { status: 'blocked', summary }, session.context));
+    h.event('saved handoff').resolve();
+    await finish.promise;
+  } });
+  const submit = h.gate(), finish = h.gate();
+  await h.command('spawn', { task: 'First assignment.' });
+  const job = h.dispatch();
+  const worker = await h.wait('worker-send');
+  const row = (await h.status()).researchers[0];
+  const change = { action: 'steer', researcher: 'Iris', decision: row.decision, reassign: true, task: 'Aborted replacement.' };
+  assert.equal(good(await h.strict(change)).state, 'pending');
+  submit.resolve();
+  await h.wait('saved handoff');
+  const stop = { action: 'stop', researcher: 'Iris', decision: row.stopDecision };
+  assert.equal(good(await h.strict(stop)).state, 'stop-requested');
+  finish.resolve();
+  await job;
+  const report = (await h.wait('main-send:2')).text;
+  assert.match(report, /Iris · Assignment 1 · blocked\nVerified Fact IDs none\nAvailable capacity 2 \/ 2/);
+  assert.ok(report.endsWith(summary));
+  assert.equal(good(await h.strict(stop)).remaining, undefined);
+  assert.equal((await h.strict(change)).details.state, 'undelivered');
+  assert.equal(await fs.readFile(path.join(worker.cwd, 'TASK.md'), 'utf8'), 'First assignment.\n');
+  good(await h.raw({ action: 'pause' }, 'math_team_goal'));
+  await h.restart();
+  good(await h.tool('math_goal', { action: 'resume', projectId: h.pid }));
+  assert.ok((await h.status()).outstanding[0].report.endsWith(summary));
+  assert.equal((await h.strict(change)).isError, true);
+  assert.equal((await h.command('spawn', { task: 'Fresh assignment.' })).version, 2);
+  await h.dispatch();
+  assert.ok(!h.calls.send.some(row => row.text.includes(change.task)));
+});
+
+for (const reassign of [false, true]) for (const outcome of ['stopped', 'rejected', 'lost']) {
+  const expected = outcome === 'lost' ? 'unconfirmed' : 'undelivered';
+  test(`D33 ${reassign ? 'reassignment' : 'guidance'} stays with the original attempt when ${outcome}`, options, async t => {
+    const holdWorker = deferred();
+    const h = await privateIntegration(t, { holdWorker });
+    await h.command('spawn', { task: 'First question.' });
+    const old = h.dispatch();
+    try {
+      const worker = await h.wait('worker-send');
+      const text = 'Only for the first question.';
+      const advice = { action: 'steer', researcher: 'Iris', decision: (await h.status()).researchers[0].decision,
+        ...(reassign ? { reassign, task: text } : { guidance: text }) };
+      assert.equal(good(await h.strict(advice)).state, reassign ? 'pending' : 'accepted');
+      const send = h.sdk.sessions.send;
+      let attempted;
+      if (outcome === 'stopped') await h.command('stop', { force: true });
+      else {
+        h.sdk.sessions.send = async request => {
+          if (h.hosts.get(request.sessionId).agentId !== worker.agentId) return send(request);
+          attempted = request.text;
+          if (outcome === 'lost') throw new Error('No Host reply');
+          return { accepted: false, sessionPath: h.hosts.get(request.sessionId).path };
+        };
+      }
+      holdWorker.resolve();
+      await old;
+      h.sdk.sessions.send = send;
+      await t.waitFor(async () => assert.equal((await h.status()).remaining, 2));
+      if (outcome !== 'stopped') assert.ok(attempted.includes(text));
+      const replay = await h.strict(advice);
+      assert.equal(replay.isError, expected === 'undelivered');
+      assert.deepEqual([replay.details.researcher, replay.details.state, replay.details.replayed], ['Iris', expected, true]);
+      await h.command('spawn', { task: 'Second question.' });
+      assert.equal((await h.dispatch()).status, 'completed');
+      assert.deepEqual((await h.strict(advice)).details, replay.details);
+      assert.ok(!h.calls.send.some(row => row.text.includes(text)));
+    } finally { holdWorker.resolve(); }
+  });
+}
 
 test('D31 ordinary guidance resumes the same Worker without touching the assignment or spending a second point', options, async t => {
   const first = deferred(), unblock = deferred();

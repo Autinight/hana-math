@@ -174,6 +174,35 @@ test('D41–43 invalid scopes never stop work, one delayed command cannot affect
   assert.equal((await h.member('Rowan')).status, 'started');
 });
 
+test('D22 D44 stop all includes pending targets without sending the same stop again', async t => {
+  const h = await setup(t, { roundBoundaryStop: true });
+  await h.command(await h.spawn('Iris'));
+  await h.command(await h.spawn('Rowan'));
+  const stop = await h.stop('Iris');
+  await h.command(stop);
+  const all = await h.stop();
+  assert.equal((await h.command(all)).pending.length, 2);
+  assert.equal(h.f.calls.stops.length, 2);
+  const [iris, rowan] = [...h.f.jobs.values()];
+  Object.assign(iris, { state: 'stopped', coordinatorActive: false, handoffRecorded: true });
+  assert.equal((await h.status()).remaining, 3);
+  assert.deepEqual(await h.command(stop), {
+    researcher: 'Iris', settled: ['Iris'], pending: [], state: 'settled', replayed: true,
+  });
+  const partial = await h.command(all);
+  assert.deepEqual(partial.settled, ['Iris']);
+  assert.deepEqual(partial.pending, [{ researcher: 'Rowan', state: 'delivered' }]);
+  Object.assign(rowan, { state: 'stopped', coordinatorActive: false });
+  assert.equal((await h.status()).remaining, 4);
+  const completed = await h.command(all);
+  assert.deepEqual(completed.settled, ['Iris', 'Rowan']);
+  assert.equal(completed.remaining, 4);
+  await h.command(await h.spawn('Rowan'));
+  assert.deepEqual(await h.command(all), completed);
+  assert.equal(h.f.calls.stops.length, 2);
+  assert.equal((await h.status()).remaining, 3);
+});
+
 test('D14 D43 late run receipt inherits exactly the requested stop after acceptance timeout', async t => {
   const gate = defer(), started = defer();
   const h = await setup(t, { timeouts: { controlMs: 500 }, onStart: id => started.resolve(id), startGate: gate });
@@ -189,6 +218,72 @@ test('D14 D43 late run receipt inherits exactly the requested stop after accepta
   await t.waitFor(async () => assert.ok((await h.status()).remaining === 4), { timeout: 3000 });
   assert.deepEqual(h.f.calls.stops.map(x => x.runId), [id]);
   assert.equal(h.f.calls.starts.length, 1);
+});
+
+for (const sent of [false, true]) {
+  test('D14 D23 restart at the Host dispatch boundary, call issued=' + sent, async t => {
+    const entered = defer(), release = defer();
+    const obstacle = sent
+      ? { onAdmission: entered.resolve, admissionGate: release, admissionError: 'WORKER_BUSY' }
+      : { prepareResearcher: async () => { entered.resolve(); await release.promise; throw new Error('Interrupted before dispatch'); } };
+    const h = await setup(t, obstacle);
+    const { f, projectId } = h;
+    const request = await h.spawn('Iris');
+    const files = ['research/projects/' + projectId + '/project.json', POOL_ROOT + '/index.json',
+      POOL_ROOT + '/requests/' + projectId + '/' + request.decision + '.json'].map(name => path.join(f.dataDir, name));
+    const launch = h.command(request);
+    let checkpoint;
+    try {
+      await entered.promise;
+      checkpoint = await Promise.all(files.map(file => fs.readFile(file)));
+    } finally { release.resolve(); }
+    await launch;
+    await f.service.dispose();
+    await Promise.all(files.map((file, i) => fs.writeFile(file, checkpoint[i])));
+    for (const key of Object.keys(obstacle)) delete f.behavior[key];
+    await f.open();
+    const state = await h.status();
+    assert.equal(state.remaining, sent ? 3 : 4);
+    assert.equal(state.researchers.find(row => row.romanName === 'Iris').status, sent ? 'unconfirmed' : 'available');
+    await f.service.goal('resume', { projectId }, origin);
+    assert.equal(f.calls.starts.length, Number(sent));
+    const fresh = await h.spawn(sent ? 'Sage' : 'Iris', { task: 'Fresh task.' });
+    assert.notEqual(fresh.decision, request.decision);
+    assert.equal((await h.command(fresh)).state, 'started');
+    assert.equal(f.calls.starts.length, Number(sent) + 1);
+    assert.equal((await h.status()).remaining, state.remaining - 1);
+  });
+}
+
+test('D23 parent and child recover the shared balance even if only the parent is queried', async t => {
+  const h = await setup(t);
+  const { f, projectId } = h;
+  await h.pool.saveProfile({
+    profileId: h.profiles.Iris.profileId, expectedRevision: h.profiles.Iris.revision, changes: { cost: 2 },
+  }, operator);
+  const child = await f.create({ problem: 'Child', startGoal: false });
+  await h.pool.authorize({ projectId: child.projectId, expectedRevision: 0, researchers: ['Sage'] },
+    { ...operator, actor: 'delegate', parentProjectId: projectId, async recheck() {} });
+  await f.service.goal('start', { projectId: child.projectId, authorized: true }, origin);
+  assert.equal((await h.command(await h.spawn('Iris'))).remaining, 2);
+  const row = (await f.service.status(child.projectId, child.context)).researchers[0];
+  const started = await f.service.teamCommand({
+    action: 'spawn', researcher: 'Sage', decision: row.decision, task: 'Child task.',
+  }, child.context);
+  assert.equal(started.remaining, 1);
+  const [parentRun, childRun] = [...f.jobs.values()];
+  parentRun.cleanupPending = childRun.cleanupPending = true;
+  await f.service.dispose();
+  await f.open();
+  const restored = await h.status();
+  assert.equal(restored.remaining, 1);
+  assert.ok(!JSON.stringify(restored).includes('Child task.'));
+  assert.equal(f.calls.starts.length, 2);
+  childRun.cleanupPending = false;
+  assert.equal((await h.status()).remaining, 2);
+  assert.equal((await f.service.status(child.projectId, child.context)).remaining, 2);
+  parentRun.cleanupPending = false;
+  assert.equal((await f.service.status(child.projectId, child.context)).remaining, 4);
 });
 
 test('D12–24 pre-admission rejection releases, unknown startup keeps its reservation across replay', async t => {

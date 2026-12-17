@@ -10,7 +10,7 @@ import { researcherStatus } from '../researcher-host.mjs';
 const digest = bytes => createHash('sha256').update(bytes).digest('hex');
 const validKey = key => typeof key === 'string' && /^d[a-f0-9]{20}$/.test(key);
 
-export async function confirmAssignment(sdk, meta, { startup = false, allowStop = false } = {}) {
+export async function confirmAssignment(sdk, meta, { startup = false } = {}) {
   const a = meta.privateAssignment;
   check(validKey(a?.id) && isResearcherId(a.person) && a.person === meta.workerId && a.projectId === meta.projectId
     && a.attempt === meta.runId && meta.assignmentVersion === a.version && a.version > 0, 'POOL_ASSIGNMENT_INVALID');
@@ -22,7 +22,7 @@ export async function confirmAssignment(sdk, meta, { startup = false, allowStop 
       && active.kind === a.kind && active.profileRevision === a.profileRevision, 'POOL_ASSIGNMENT_STALE');
     if (startup) check(memberState(index, meta.projectId, member).accepting
       && index.people[a.person].romanName === a.romanName, 'POOL_DECISION_STALE');
-    check(allowStop || !active.stopping, 'POOL_STOP_REQUESTED');
+    check(!meta.stopRequested && !active.stopping, 'POOL_STOP_REQUESTED');
     return active;
   });
 }

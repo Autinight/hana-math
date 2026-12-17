@@ -13,29 +13,25 @@ export function createDirections({ projectWorker, persist, ensure, coreCall }) {
       && r.acceptingDirections && !r.handoffPending && !r.handoffRequested && !m.stopRequested && !m.finalizing,
     'POOL_DECISION_STALE');
   };
-  async function steerProjectWorker(input, { assertCurrent, switchTask, confirm, matchesSubgoal }) {
+  function steerProjectWorker(input, { assertCurrent, switchTask, confirm, matchesSubgoal }) {
     const r = projectWorker(input.projectId, input.runId);
     assertCurrent();
     eligible(r, input);
     check(!r.direction, 'POOL_DECISION_STALE');
-    const direction = { input: copy(input), assertCurrent, switchTask, confirm, matchesSubgoal };
-    r.direction = direction;
-    r.meta.pendingDirection = { decision: input.decision, version: input.version, type: input.reassign ? 'reassign' : 'advice' };
-    direction.saved = persist(r);
-    try { await direction.saved; }
-    catch (error) { if (r.direction === direction) delete r.direction; throw error; }
+    r.direction = { input: copy(input), assertCurrent, switchTask, confirm, matchesSubgoal };
     return { state: input.reassign ? 'pending' : 'accepted' };
   }
-  async function take(r, binding) {
+  function detach(r) {
     r.acceptingDirections = false;
     const direction = r.direction;
-    if (!direction) return null;
     delete r.direction;
-    await direction.saved; ensure(r);
-    delete r.meta.pendingDirection;
+    return direction;
+  }
+  async function take(r, binding) {
+    const direction = detach(r);
+    if (!direction) return null;
     if (r.handoffRequested || r.handoffPending || r.meta.stopRequested) {
       await direction.confirm('undelivered');
-      await persist(r);
       return null;
     }
     check(!r.current && !r.roundSubmission && !r.operations.size && !r.unsettledMutation
@@ -83,5 +79,5 @@ export function createDirections({ projectWorker, persist, ensure, coreCall }) {
     return [prompt, next.subgoalId && 'Check the new subgoal’s objective and dependencies.', referenceText(refs)]
       .filter(Boolean).join('\n\n');
   }
-  return { steerProjectWorker, take, replace };
+  return { steerProjectWorker, take, replace, detach };
 }

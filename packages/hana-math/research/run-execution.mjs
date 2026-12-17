@@ -156,13 +156,14 @@ export function createResearchRunExecution({
   // Runs in the existing pipeline, never in r.operations: verifier round waits
   // for authorized tool operations and must not wait for its own controller.
   const directions = createDirections({ projectWorker, persist, ensure, coreCall });
-  async function controlledWorkerRound(r, worker, prompt, change) {
+  async function controlledWorkerRound(r, worker, prompt, sending) {
     const scopeOwner = candidateOwner(r, null);
-    let modelTurn = 0, advice;
+    let modelTurn = 0;
     const onTurnStarted = async turn => {
-      if (turn !== modelTurn + 1) return;
-      if (change) await change.confirm('delivered');
-      if (advice) await advice.confirm('delivered');
+      if (turn !== modelTurn + 1 || !sending) return;
+      const instruction = sending;
+      sending = null;
+      await instruction.confirm('delivered');
     };
     const { handle, entry } = await openRound(r, 'worker', worker, prompt, undefined, true, null, onTurnStarted);
     assertRound(scopeOwner);
@@ -188,9 +189,8 @@ export function createResearchRunExecution({
         confirmedModelFailure(r, result, entry, handle, modelTurn + 1);
         check(result.sessionId === entry.sessionId && result.state === 'running' && result.turnEnded === true && result.modelTurn === modelTurn + 1
           && !result.finalizing && !result.cleanupPending && !result.sendPending && !result.setupPending && !result.updateFailed, 'SESSION_NOT_COMPLETED');
+        await onTurnStarted(result.modelTurn);
         modelTurn = result.modelTurn;
-        if (change) { await change.confirm('delivered'); change = null; }
-        if (advice) { await advice.confirm('delivered'); advice = null; }
         if (r.meta.privateAssignment) {
           let review = null;
           if (r.roundSubmission) {
@@ -216,8 +216,8 @@ export function createResearchRunExecution({
           await phase(r, 'working'); assertRound(scopeOwner);
           r.current = entry;
           r.acceptingDirections = true;
-          advice = direction;
-          const resumed = await step(r, () => handle.resume(withReview('', review, { meta: r.meta, advice: advice?.text })));
+          sending = direction;
+          const resumed = await step(r, () => handle.resume(withReview('', review, { meta: r.meta, advice: direction?.text })));
           check(resumed?.accepted === true && resumed.sessionId === entry.sessionId && resumed.modelTurn === modelTurn + 1,
             'SESSION_RESUME_INVALID');
           continue;
@@ -250,7 +250,14 @@ export function createResearchRunExecution({
         });
         check(resumed?.accepted === true && resumed.sessionId === entry.sessionId && resumed.modelTurn === modelTurn + 1, 'SESSION_RESUME_INVALID');
       }
-    } finally { await closeRound(r, entry); }
+    } finally {
+      const queued = directions.detach(r);
+      await Promise.all([
+        closeRound(r, entry),
+        queued?.confirm('undelivered'),
+        sending?.confirm(['not-sent', 'rejected'].includes(entry.sendState) ? 'undelivered' : 'unconfirmed'),
+      ]);
+    }
   }
 
   async function researchRound(r, work) {

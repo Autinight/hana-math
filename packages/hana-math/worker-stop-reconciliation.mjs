@@ -21,6 +21,15 @@ export function runSettlementState(value) {
     || typeof mutation !== 'boolean' || RUN_RESOURCE_FLAGS.some(key => typeof own(value, key) !== 'boolean')) return 'unknown';
   return !terminal.has(state) || count > 0 || mutation || RUN_RESOURCE_FLAGS.some(key => own(value, key)) ? 'pending' : 'settled';
 }
+export function workerStopDelivery(worker, lease, current) {
+  const requested = lease.stopping || worker?.start.decision === lease.id && worker.stopRequested;
+  if (!requested) return null;
+  const receipt = worker?.status;
+  const delivered = current?.state === 'stopped' || receipt?.runId === lease.attempt
+    && receipt.workerId === lease.person && receipt.projectId === lease.projectId
+    && (receipt.stopRequested || receipt.state === 'stopped');
+  return delivered ? 'delivered' : 'requested';
+}
 export function combineSettlement(values) {
   return !values.length || values.includes('unknown') ? 'unknown' : values.includes('pending') ? 'pending' : 'settled';
 }

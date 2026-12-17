@@ -41,7 +41,7 @@ export function createPrivateResults({ sdk, pool, store, research, get, getGoals
         getGoals().notifyEvent(projectId, { kind: 'fact_accepted', projectId, runId, factId, statement, historical: true });
       }
     }
-    if (!h && (run.stopRequested || !['finished', 'failed'].includes(run.state))) return;
+    if (!h && (run.stopRequested || run.state === 'stopped')) return;
     check(a.version === run.assignmentVersion && (!h || h.assignmentVersion === a.version), 'POOL_ASSIGNMENT_INVALID');
     const event = { projectId, runId, taskId: run.taskId, workerId: person, membership: a.membership,
       romanName: a.romanName, assignmentVersion: a.version, historical,

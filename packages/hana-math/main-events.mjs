@@ -24,7 +24,7 @@ function keyOf(event, stored = false) {
     check(['completed', 'blocked', 'needs_split'].includes(event.status)
       && (stored ? /^[a-f0-9]{64}$/.test(event.summaryDigest) : valid(event.summary))
       && Array.isArray(event.factIds) && event.factIds.every(fact) && (event.status !== 'completed' || event.factIds.length));
-  } else check(['failed', 'finished'].includes(event.state) && !event.stopRequested);
+  } else check(['failed', 'finished', 'interrupted'].includes(event.state) && !event.stopRequested);
   return sha(JSON.stringify(['terminal', event.runId]));
 }
 export function resultBody(event, { fallback = false, historical = false } = {}) {

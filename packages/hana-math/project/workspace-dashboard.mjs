@@ -4,6 +4,7 @@ import * as fsPromises from 'node:fs/promises';
 import path from 'node:path';
 import { isDeepStrictEqual, types } from 'node:util';
 import { balance, memberState } from '../private-pool.mjs';
+import { workerStopDelivery } from '../worker-stop-reconciliation.mjs';
 import { contextId } from '../context-service.mjs';
 import { takeDeliveredDashboardExchange } from '../project-core-access.mjs';
 import { offerReadDelivery } from '../runtime/settled-read-delivery.mjs';
@@ -337,10 +338,8 @@ export function createProjectWorkspaceDashboard({
     try { run = research.projectWorkerDiagnostic(lease.projectId, lease.attempt); }
     catch { run = null; }
     const current = match(run) ? run : null;
-    if (lease.stopping || worker?.start.decision === lease.id && worker.stopRequested) {
-      const receipt = match(worker?.status) ? worker.status : null;
-      return receipt?.stopRequested || receipt?.state === 'stopped' || current?.state === 'stopped' ? 'delivered' : 'requested';
-    }
+    const stop = workerStopDelivery(worker, lease, current);
+    if (stop) return stop;
     if (!current) return ['reserved', 'dispatching'].includes(lease.state) ? 'accepted' : 'unknown';
     if (current.verifying) return 'verifying';
     if (current.state === 'queued' || current.state === 'running' && current.firstRequest === false) return 'accepted';

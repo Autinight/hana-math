@@ -971,7 +971,7 @@ export function createResearchRunStore({
     if (r.terminalTimedOut && deferredAdmissionUnreconciled(r)) warnings.push({ runId, error: { code: 'CONTROL_TIMEOUT' } });
     return {
       projectId, runId, workerId: m.workerId, mode: m.mode, state: m.state,
-      ...(m.privateAssignment && { assignmentVersion: m.assignmentVersion,
+      ...(m.privateAssignment && { assignmentVersion: m.assignmentVersion, handoffRecorded: !!m.handoff,
         firstRequest: m.sessions.some(e => e.role === 'worker' && e.sendState === 'accepted'),
         verifying: m.phase === 'verifying' || candidatePending(m) }),
       error: m.error ? { code: safeReason(m.error) } : null,
