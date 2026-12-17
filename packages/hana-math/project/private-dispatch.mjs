@@ -7,7 +7,7 @@ import { runSettlementState, workerStopDelivery } from '../worker-stop-reconcili
 import { workerDisplayTitle } from '../worker-selection.mjs';
 import { extractSnippet } from '../session-naming.mjs';
 import { MAX_TIMER_SECONDS } from '../worker-policy.mjs';
-import { assertNotSuperseded, fields, check, code, copy, object, START_REJECTIONS, SUBGOAL_ID,
+import { assertNotSuperseded, fields, check, code, copy, object, SUBGOAL_ID,
   projectWorkerPolicy, workersOf } from './primitives.mjs';
 
 const hash = value => createHash('sha256').update(value).digest('hex');
@@ -414,7 +414,7 @@ export function createPrivateDispatch({ onSettled, mainSessions, pool, store, sl
         return launchState(p, index, current);
       });
     } catch (error) {
-      const declined = !issued || !error?.runId && (START_REJECTIONS.has(code(error)) || research.isWorkerAdmissionRejection?.(error));
+      const declined = !issued || !error?.runId && research.isWorkerAdmissionRejection?.(error) === true;
       if (worker && worker.start.decision === id) {
         if (declined) {
           worker.start = priorStart;

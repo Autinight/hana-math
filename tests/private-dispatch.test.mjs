@@ -313,9 +313,10 @@ test('D12–24 pre-admission rejection releases, unknown startup keeps its reser
   assert.equal((await h.status()).remaining, 4);
   h.f.behavior.admissionError = null;
   h.f.behavior.startError = true;
+  h.f.behavior.startErrorCode = 'WORKER_BUSY';
   const b = await h.spawn('Iris');
   assert.notEqual(b.decision, a.decision);
-  await h.command(b);
+  assert.notEqual((await h.command(b)).state, 'not-started');
   assert.equal((await h.status()).remaining, 3);
   assert.equal((await h.command(b)).replayed, true);
   assert.equal(h.f.calls.starts.length, 2);

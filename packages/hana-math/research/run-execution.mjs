@@ -521,7 +521,7 @@ export function createResearchRunExecution({
     for (const key of ['operatorProfile', 'workerTask']) if (input[key] !== undefined) text(input[key]);
     check(typeof context?.callToken === 'string' && context.callToken && typeof context.sessionPath === 'string' && context.sessionPath, 'CALLER_UNBOUND');
     if (deferHistoricalWork) await confirmGlobalResearchIdle();
-    return admit(input, context);
+    return startAdmitted(admit(input, context), context);
   }
 
   function isWorkerAdmissionRejection(error) { return !!error && typeof error === 'object' && workerAdmissionRejections.has(error); }
@@ -557,7 +557,7 @@ export function createResearchRunExecution({
 
   async function validateWorkerDispatch(input) { return (await workerDispatchSelection(input)).dispatch; }
 
-  async function startWorkerRun(input, context, options = {}) {
+  async function workerAdmission(input, options) {
     fields(options, ['assertAdmission', 'assertDispatch', 'displayTitle', 'subgoalId', 'taskPreview', 'workerLabel', 'refinementScope', 'refinementTask', 'privateAssignment'], []);
     check(options.assertAdmission === undefined || typeof options.assertAdmission === 'function', 'INVALID_ADMISSION_GUARD');
     check(options.assertDispatch === undefined || typeof options.assertDispatch === 'function', 'INVALID_ADMISSION_GUARD');
@@ -604,23 +604,31 @@ export function createResearchRunExecution({
         && a.kind === (refinementScope ? 'refinement' : 'goal') && a.subgoalId === (subgoalId ?? null), 'POOL_ASSIGNMENT_INVALID');
       const { selection, ...rest } = copy(a);
       privateAssignment = rest;
-      try {
-        const expected = { ...input, runId: a.attempt, privateAssignment, assignmentVersion: a.version };
-        await confirmAssignment(sdk, expected, { startup: true });
-        await exactAssignment(store, expected, store.absolute(`context/projects/${input.projectId}/workers/${input.workerId}`),
-          () => assertWorkerAdmission(options.assertAdmission));
-        selected = { selection };
-      } catch (error) { workerAdmissionRejections.add(error); throw error; }
+      const expected = { ...input, runId: a.attempt, privateAssignment, assignmentVersion: a.version };
+      await confirmAssignment(sdk, expected, { startup: true });
+      await exactAssignment(store, expected, store.absolute(`context/projects/${input.projectId}/workers/${input.workerId}`),
+        () => assertWorkerAdmission(options.assertAdmission));
+      selected = { selection };
     } else if (explicit) {
-      try { selected = await workerDispatchSelection(Object.fromEntries(['model', 'thinkingLevel'].filter((key) => Object.hasOwn(input, key)).map((key) => [key, input[key]]))); }
-      catch (error) { if (error && typeof error === 'object') workerAdmissionRejections.add(error); throw error; }
+      selected = await workerDispatchSelection(Object.fromEntries(['model', 'thinkingLevel'].filter(key => Object.hasOwn(input, key)).map(key => [key, input[key]])));
     }
-    // Check the roster after async selection, immediately before synchronous run allocation.
-    // Only the Goal admission guard follows a run through task creation, scheduling and startup.
-    assertWorkerAdmission(options.assertDispatch);
     const runInput = copy(input);
     if (refinementScope) runInput.workerTask = text(options.refinementTask);
-    return admit(runInput, context, true, options.assertAdmission, selected?.selection, displayTitle, subgoalId, taskPreview, workerLabel, refinementScope, privateAssignment);
+    return { runInput, workerSelection: selected?.selection, displayTitle, subgoalId, taskPreview, workerLabel, refinementScope,
+      privateAssignment, assertAdmission: options.assertAdmission };
+  }
+
+  async function startWorkerRun(input, context, options = {}) {
+    let admitted;
+    try {
+      const { runInput, ...worker } = await workerAdmission(input, options);
+      assertWorkerAdmission(options.assertDispatch);
+      admitted = admit(runInput, context, worker);
+    } catch (error) {
+      if (error && typeof error === 'object') workerAdmissionRejections.add(error);
+      throw error;
+    }
+    return startAdmitted(admitted, context);
   }
 
   async function checkWorkerRunRef(base, projectId, workerId) {
@@ -639,7 +647,9 @@ export function createResearchRunExecution({
     check(cleanWorkerTerminal(meta) && !workerBusy(previous) && !workerSettlementPending(previous), 'WORKER_BUSY');
   }
 
-  async function admit(input, context, projectWorker = false, assertAdmission, workerSelection, displayTitle, subgoalId, taskPreview, workerLabel, refinementScope, privateAssignment) {
+  function admit(input, context, worker) {
+    const projectWorker = !!worker;
+    const { assertAdmission, workerSelection, displayTitle, subgoalId, taskPreview, workerLabel, refinementScope, privateAssignment } = worker ?? {};
     const configured = projectWorker && Object.hasOwn(input, 'workerPolicy');
     const timeout = configured && !Object.hasOwn(input, 'timeoutSeconds') ? null : configured ? input.timeoutSeconds : input.timeoutSeconds ?? 900;
     const maxTimeout = projectWorker ? MAX_TIMER_SECONDS : 900;
@@ -681,6 +691,12 @@ export function createResearchRunExecution({
     if (refinementScope) r.refinementTask = input.workerTask;
     r.assertAdmission = assertAdmission; // Process-local trusted callback; never part of input/meta or recovery.
     r.admissionPending = true; if (!projectWorker) setActive(r); runs.set(runId, r);
+    return { r, input, timeout };
+  }
+
+  async function startAdmitted({ r, input, timeout }, context) {
+    const { runId, displayTitle, privateAssignment } = r.meta;
+    const projectWorker = r.meta.mode === 'project-worker';
     if (timeout !== null) r.timer = setTimeout(() => { void terminate(r, 'failed', failure('DEADLINE_EXCEEDED')); }, timeout * 1000);
     try {
       await store.mkdir(`${BASE}/${runId}`, true); await store.write(pathOf(r, 'input.json'), encoded(input)); await persist(r);

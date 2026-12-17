@@ -1489,6 +1489,36 @@ test('D44 a requested stop waits for the original candidate to settle, without r
   assert.equal(original.turn, 1);
 });
 
+test('H3 refusal on the disk succession check returns capacity once before run registration', options, async t => {
+  const h = await privateIntegration(t, { capacity: 1 });
+  const file = path.join(h.dataDir, 'research/projects', h.pid, 'project.json');
+  const rename = fs.rename;
+  let injected = false;
+  const mark = t.mock.method(fs, 'rename', async (from, to) => {
+    if (to === file && !injected) {
+      const record = JSON.parse(await fs.readFile(from));
+      if (record.researchers[0]?.start.state === 'pending') {
+        injected = true;
+        await fs.writeFile(from, JSON.stringify({ ...record, lifecycle: 'superseded' }));
+      }
+    }
+    return rename(from, to);
+  });
+  syncBuiltinESMExports();
+  const input = { action: 'spawn', researcher: 'Iris', task: 'Canceled launch.', decision: (await h.status()).researchers[0].decision };
+  let reply;
+  try { reply = (await h.strict(input)).details; }
+  finally { mark.mock.restore(); syncBuiltinESMExports(); }
+  assert.equal(injected, true);
+  assert.equal(reply.state, 'not-started');
+  assert.equal(reply.remaining, 1);
+  assert.deepEqual((await h.strict(input)).details, { ...reply, replayed: true });
+  assert.equal(h.calls.tasks.filter(row => row.metadata?.researchRunId).length, 0);
+  await h.restart();
+  assert.equal((await h.status()).remaining, 1);
+  good(await h.tool('math_researcher', { action: 'retire', romanName: 'Iris', expectedRevision: 1 }));
+});
+
 test('D14 D22 J06 an interrupted run releases once and leaves its exit report after restart', options, async t => {
   const h = await privateIntegration(t);
   h.behavior.holdWorker = h.gate();
