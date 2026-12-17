@@ -262,6 +262,15 @@ test('Succession Phase 1A: project classification & lineage compat protects lega
   assert.equal(legacyPrimary.derivedFrom, null);
   assert.equal(JSON.stringify(legacyPrimaryRaw), legacyPrimarySnapshot, 'Input raw object must never be mutated');
 
+  const unversioned = { projectId: 'project-unversioned' };
+  assert.equal(loadProjectMeta(unversioned).schemaVersion, 1);
+  assert.deepEqual(unversioned, { projectId: 'project-unversioned' });
+  const privateProject = { schemaVersion: 2, projectId: 'project-private', researchers: [] };
+  const view = loadProjectMeta(privateProject);
+  assert.equal(view.schemaVersion, 2);
+  assert.notEqual(view.researchers, privateProject.researchers);
+  assert.deepEqual(privateProject, { schemaVersion: 2, projectId: 'project-private', researchers: [] });
+
   // Legacy archived primary
   const legacyArchived = normalizeProjectLineage(
     { schemaVersion: 1, projectId: 'project-legacy-arch', archived: true },
