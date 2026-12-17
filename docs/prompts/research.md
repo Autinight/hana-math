@@ -4,7 +4,7 @@
 
 | 入口 | 当次交付 | 收件人的判断 |
 |---|---|---|
-| 普通 Worker 首会话 | R1、完整委托、有则附 R3 | 已给条件和待证结论是什么 |
+| 私池普通 Worker 首会话 | R1、完整委托、有则附 R3 | 哪条 Fact 能推进委托 |
 | 原会话收到建议、改派或核验 | R2 与 V3 按所属题版分别送达，未切换前仍答原题 | 哪些旧结果仍可用，是否需要修证 |
 | 新会话接续 | R1、B2、Q3 三选一，再接 R4，反馈只计一次 | 断点在哪里，是否还能继续 |
 | 冷启动 Verifier | V1 或 V2 的首行、V0、所选块余文 | 所给证明是否成立，或已验结论是否足够 |
@@ -25,17 +25,18 @@ Read PROBLEM.md and OPERATOR.md. Check Main’s current guidance. Check the obje
 
 `task` 来自已核对的不可变题版。`TASK.md` 只是已存副本，不能反推已接收版本。总时限另给 `Run deadline {{deadline}}.`。送审与交卷分别由 [T20](tools/knowledge.md#t20-fact_submit)、[T09](tools/study.md#t09-math_worker_handoff) 说明。缺工具先修正可见集，不用教程代替入口。`assignmentVersion` 和下文 `assignmentLabel` 指本次可辨认的委托版本，不能只用可能重复的题名，更不要求模型回填后台票据。
 
-| 例外 | 英文替换段 |
+| 条件 | 英文增补或替换段 |
 |---|---|
+| 仅私池，接在 R1 或改派 R2 正文后，精炼接在 [Q3](refinement.md#q3-分支-worker-首轮与接续) 首行后 | Aim for one Fact, even if it settles only part of the problem. You may revise a rejected proof. This run ends automatically once your first Fact passes independent review and its registration is confirmed. No handoff is needed. |
 | 确实超过首发能力，能核对同版续读，替换委托正文 | This assignment continues beyond the message limit. Read assignment {{assignmentVersion}} in full through math_worker_context before using it. |
 | 无可靠交付，拒绝启动，回 Main | The complete assignment could not be delivered to {{romanName}}. No work started. |
 | 旧持久项目只能取题，替换整块，按实际策略给轮次和时限 | {{slot}} · round {{round}} of {{roundLimit}} · {{timeLimit}} · text-only mathematics. Read PROBLEM.md and OPERATOR.md. Recover this run’s assignment through math_worker_context and check current guidance and any bound subgoal. |
 
-第二行只适用于已确认未开工。受理不明走 [T02](tools/control.md)。旧项目如果已经能直接交题则提供其当前委托，去掉取题句，仍不切换人员协议。
+生成时将私池专用行装入 R1 和改派 R2；Q3 由运行时按私池绑定选用。旧项目能直接交题就提供当前委托、去掉取题句，不加私池专用行。只有确认未开工才回报未启动，受理不明走 [T02](tools/control.md)。
 
 ## R2 在途变更
 
-普通建议只发第一块。原工具批次结束、已送候选按原版处理、确认切换后才发第二块。每次改派都有新题版，包括改回同一题。新绑定或绑定变更时给出子目标行并追加 `Check the new subgoal’s objective and dependencies.`；无绑定用 `No subgoal is bound.`。换题不改变既有截止点。不明、停止或已换人时只回报 Main，不给下一次运行转发。
+普通建议只发第一块。原工具批次结束、已送候选按原版处理、运行仍可继续且确认切换后才发第二块。首条 Fact 已确认登记则不切换，后续另派。每次改派都有新题版，包括改回同一题。新绑定或绑定变更时给出子目标行并追加 `Check the new subgoal’s objective and dependencies.`；无绑定用 `No subgoal is bound.`。换题不改变既有截止点。不明、停止或已换人时只回报 Main，不给下一次运行转发。
 
 ```text
 Suggestion for assignment {{assignmentVersion}}. The objective is unchanged.
@@ -131,13 +132,13 @@ Does that conclusion alone imply the entire target? A stronger result suffices i
 
 ## V3 反馈
 
-[T10](tools/study.md#t10-math_verification_report) 的收件人是 Verifier。以下只发给仍获授权的原作答 Worker。**一条归属、一个结果；退稿须交付原报告摘要、每处问题及位置和修订建议。** 同轮核验返回原会话，换轮按 R4 补回一次；不唤醒已终止的运行。目标覆盖交回 [Q4](refinement.md#q4-交回分支)，不走这里。
+[T10](tools/study.md#t10-math_verification_report) 的收件人是 Verifier。以下只发给仍获授权的原作答 Worker。**一条归属、一个结果；退稿须交付原报告摘要、每处问题及位置和修订建议。** 私池首条 Fact 确认登记后不再唤醒 Worker；退稿且仍可继续时允许修订。同轮回原会话，换轮按 R4 补回一次。目标覆盖交回 [Q4](refinement.md#q4-交回分支)，不走这里。
 
 先标明所属委托。现题用 `Review of {{assignmentLabel}}`；旧题改用 `Review of {{oldVersion}}. The active assignment is {{currentVersion}}.`。若当前题版不明，保留原归属，先按 R4 核对。同题版在 R4 已紧邻标出时可省现题标题。后台保留与候选、尝试的对应关系，不以题名合并。旧题结果可供参考，删去要求重交、改题或结束现题的操作指令。
 
 | 结果，按判定和登记证据选一行 | 英文 |
 |---|---|
-| 通过，正式登记并回读确认 | Independent review passed. Fact {{factId}} is registered. |
+| 限时或旧项目，正式登记并回读确认且可续答 | Independent review passed. Fact {{factId}} is registered. |
 | 未通过 | The submitted proof did not pass independent review. |
 | 核验通过，但确认未登记 | Review passed but no Fact was registered. This candidate cannot be cited as a Fact. |
 | 未通过且后续写入失败 | The proof did not pass review. The recording failure does not reverse that judgment. |

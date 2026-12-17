@@ -136,7 +136,6 @@ export function createResearchRunExecution({
     roleToolStatus,
     workerToolStillEnabled,
     assertInvocation,
-    authorizedInvocation,
     assertProjectNotSupersededOnDisk,
   } = runRuntime;
 
@@ -179,33 +178,53 @@ export function createResearchRunExecution({
           abort = () => reject(failure('RUN_INACTIVE'));
           currentSignal.addEventListener('abort', abort, { once: true }); if (currentSignal.aborted) abort();
         });
-        let result;
-        try { result = await awaitModel(r, Promise.race([handle.nextTurn(), interrupted])); }
-        finally { currentSignal.removeEventListener('abort', abort); }
-        Object.assign(entry, sessionSummary(result));
-        await bounded((async () => {
-          // Drain already-authorized work, then close admission synchronously.
-          // Keep the binding alive, but no late tool can race complete/verifier.
-          while (r.operations.size) await Promise.all([...r.operations]);
+        const turn = Promise.race([handle.nextTurn(), interrupted]);
+        let result, review = null;
+        try {
+          // The Host owns agent_end. A durable submission can start review before that event,
+          // but the same Worker session cannot resume or complete until it arrives.
+          if (r.meta.privateAssignment) {
+            const ready = Promise.withResolvers();
+            r.submissionReady = ready.resolve;
+            if (r.roundSubmission) ready.resolve();
+            result = await awaitModel(r, Promise.race([turn, ready.promise]));
+          } else result = await awaitModel(r, turn);
+          while (r.operations.size) {
+            if (r.meta.privateAssignment && r.roundSubmission) {
+              await awaitModel(r, Promise.race([Promise.allSettled(r.operations), interrupted]));
+            } else await bounded(Promise.all(r.operations));
+          }
           if (r.current === entry) r.current = null;
-        })()); ensure(r);
+          ensure(r);
+          if (r.meta.privateAssignment && r.roundSubmission) {
+            candidateFencesClear(r);
+            review = await verifySubmission(r, r.roundSubmission);
+          }
+          result ??= await awaitModel(r, turn);
+        } finally {
+          delete r.submissionReady;
+          currentSignal.removeEventListener('abort', abort);
+        }
+        Object.assign(entry, sessionSummary(result));
         confirmedModelFailure(r, result, entry, handle, modelTurn + 1);
         check(result.sessionId === entry.sessionId && result.state === 'running' && result.turnEnded === true && result.modelTurn === modelTurn + 1
           && !result.finalizing && !result.cleanupPending && !result.sendPending && !result.setupPending && !result.updateFailed, 'SESSION_NOT_COMPLETED');
         await onTurnStarted(result.modelTurn);
         modelTurn = result.modelTurn;
         if (r.meta.privateAssignment) {
-          let review = null;
-          if (r.roundSubmission) {
-            review = await verifySubmission(r, r.roundSubmission);
+          if (review) {
             assertRound(scopeOwner); candidateFencesClear(r);
             check(!candidatePending(r.meta) && !r.unsettledMutation && !r.meta.pendingMutations.length && entry.active,
               'WORKER_RESUME_UNCONFIRMED');
-            r.roundFeedback = review; r.roundSubmission = null; entry.submitted = false;
+            r.roundSubmission = null; entry.submitted = false;
             await persist(r);
           }
-          const direction = await directions.take(r, entry.binding);
-          if (direction?.input.reassign || !review && !direction || r.meta.stopRequested || r.handoffRequested) {
+          const direction = review?.accepted ? null : await directions.take(r, entry.binding);
+          const resume = !review?.accepted && !direction?.input.reassign && (review || direction);
+          if (resume && !r.meta.stopRequested && !r.handoffRequested) {
+            await phase(r, 'working'); assertRound(scopeOwner);
+          }
+          if (!resume || r.meta.stopRequested || r.handoffRequested) {
             const completed = await step(r, () => handle.complete());
             check(completed.sessionId === entry.sessionId && completed.modelTurn === modelTurn && completed.state === 'completed'
               && completed.roundEnded !== false && !completed.finalizing && !completed.cleanupPending && !completed.sendPending
@@ -216,7 +235,6 @@ export function createResearchRunExecution({
             if (direction) await direction.confirm('undelivered');
             return r.roundFeedback;
           }
-          await phase(r, 'working'); assertRound(scopeOwner);
           r.current = entry;
           r.acceptingDirections = true;
           sending = direction;
@@ -424,7 +442,7 @@ export function createResearchRunExecution({
           return controlledWorkerRound(r, worker, withReview(prefix, feedback, { meta: r.meta, recovery: true }));
         });
         feedback = result ?? r.roundFeedback ?? feedback;
-        if (r.meta.stopRequested || r.handoffRequested) return;
+        if (r.meta.stopRequested || r.handoffRequested || r.meta.privateAssignment && r.meta.verifiedFactIds.length) return;
         check(!policy.maxConsecutiveFailures || r.meta.consecutiveFailures < policy.maxConsecutiveFailures, 'CONSECUTIVE_ROUND_FAILURES');
         if (!policy.maxRounds || n < policy.maxRounds) await researchDelay(r, policy.roundDelaySeconds);
       }
@@ -443,7 +461,7 @@ export function createResearchRunExecution({
       const { branchId, taskId } = r.meta.refinementScope;
       const head = substitute(templates.Q3[0].split('\n')[0], { branchId, taskId, round: r.meta.round,
         roundLimit: limit, timeLimit }, 'Q3');
-      return head + '\n\n' + brief;
+      return [head, r.meta.privateAssignment && line('privateFactRun'), brief].filter(Boolean).join('\n\n');
     }
     const refs = await referenceReader.getMounted(r.meta.projectId, { allowUnregistered: true });
     const header = line('legacy', { slot, round: r.meta.round, roundLimit: limit, timeLimit });
@@ -463,7 +481,7 @@ export function createResearchRunExecution({
       const prompt = withReview(prefix, feedback, { meta: r.meta, recovery: true });
       if (r.meta.mode === 'project-worker') {
         feedback = await controlledWorkerRound(r, worker, prompt) ?? feedback;
-        if (r.handoffRequested) return;
+        if (r.handoffRequested || r.meta.privateAssignment && r.meta.verifiedFactIds.length) return;
         continue;
       }
       await round(r, 'worker', worker, prompt);
@@ -964,10 +982,17 @@ export function createResearchRunExecution({
     const name = Object.hasOwn(researchOperations, tool) ? researchOperations[tool] : tool;
     const coverageAttempt = tryHandleCoverageReport(tool, args, hostContext);
     if (coverageAttempt.handled) return coverageAttempt.promise;
-    const { r, binding, entry } = await authorizedInvocation(name, hostContext);
+    const binding = await bindings.authorize(name, hostContext);
+    const r = runs.get(binding.runId);
+    const privateWorker = binding.role === 'worker' && r?.meta.privateAssignment;
+    if (privateWorker && r.roundSubmission && binding.assignmentVersion === r.meta.assignmentVersion) {
+      const code = name === 'math_worker_handoff' ? 'HANDOFF_SUBMISSION_PENDING' : 'SUBMISSION_ALREADY_PENDING';
+      recordWorkerFailure(r.meta, workerCall(r, binding, tool, args), code);
+      throw failure(code);
+    }
+    const entry = assertInvocation(r, binding);
     check(tool === researchToolName(name, { timed: r.meta.mode !== 'project-worker', refinement: binding.refinement }), 'ROLE_DENIED');
     const invocationLive = () => assertInvocation(r, binding, entry);
-    const privateWorker = binding.role === 'worker' && r.meta.privateAssignment;
     async function currentAssignment() {
       if (privateWorker) await step(r, () => confirmAssignment(sdk, r.meta));
       invocationLive();

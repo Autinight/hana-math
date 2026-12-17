@@ -30,22 +30,21 @@ export function createPrivateResults({ sdk, pool, store, research, get, getGoals
       && a.id === key && a.membership === snapshot.membership && a.goalId === request.goalId && a.version === version
       && diagnostic?.projectId === projectId && diagnostic.workerId === person && diagnostic.runId === runId
       && runSettlementState(diagnostic) === 'settled' && run.state === diagnostic.state, 'POOL_LEDGER_INVALID');
-    if (historical) {
-      for (const sub of run.submissions.filter(s => s.state === 'accepted' && run.verifiedFactIds.includes(s.factId))) {
-        const factId = sub.factId;
-        if (!/^[a-f0-9]{16}$/.test(factId)) continue;
-        const base = `context/projects/${projectId}/shared/fact_graph`;
-        let statement;
-        try {
-          const markdown = await store.read(`${base}/facts/${factId}.md`);
-          statement = factSections(new TextDecoder('utf-8', { fatal: true }).decode(markdown), factId).statement;
-          try { await store.fileIdentity(`${base}/_revoked/${factId}.md`); continue; }
-          catch (e) { if (e.code !== 'ENOENT') continue; }
-        } catch { /* The original ID is confirmed. No substitute statement. */ }
-        await register(projectId, { kind: 'fact_accepted', projectId, runId, factId, statement, historical: true });
-      }
+    const accepted = run.submissions.filter(s => s.state === 'accepted' && run.verifiedFactIds.includes(s.factId));
+    for (const { factId } of accepted) {
+      if (!/^[a-f0-9]{16}$/.test(factId)) continue;
+      const base = `context/projects/${projectId}/shared/fact_graph`;
+      let statement;
+      try {
+        const markdown = await store.read(`${base}/facts/${factId}.md`);
+        statement = factSections(new TextDecoder('utf-8', { fatal: true }).decode(markdown), factId).statement;
+        try { await store.fileIdentity(`${base}/_revoked/${factId}.md`); continue; }
+        catch (e) { if (e.code !== 'ENOENT') continue; }
+      } catch { /* The original ID is confirmed. No substitute statement. */ }
+      await register(projectId, { kind: 'fact_accepted', projectId, runId, factId, statement, historical });
     }
-    if (!h && (run.stopRequested || run.state === 'stopped')) return;
+    if (!h && (run.stopRequested || run.state === 'stopped'
+      || run.state !== 'interrupted' && accepted.some(s => s.assignmentVersion === version))) return;
     check(!h || h.assignmentVersion === a.version, 'POOL_ASSIGNMENT_INVALID');
     const event = { projectId, runId, taskId: run.taskId, workerId: person, membership: a.membership,
       romanName: a.romanName, assignmentVersion: a.version, historical,

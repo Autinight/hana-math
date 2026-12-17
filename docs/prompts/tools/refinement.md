@@ -12,7 +12,7 @@
 
 严格声明。表中每个动作另有 `action` 和 `projectId`。外部管理者有计划三项、五项查询、`stop_worker`、`resolve_error`。Refiner 只见本分支五项查询、七项专属写入和 `stop_worker`，不能调用计划和疑错裁决。当前普通 Main 不获此入口。保留既有分支运行范围，不能假定计划中的每个预算字段都变成宿主硬限。
 
-**新模式只改派工准入和结算。** 仍用 `run_worker`。核对本项目授权和分支可派范围后，同时检查两项：本任务运行中与待启动的人数之和须小于 `taskBudget.maxWorkers`，所选人的 Cost 须不超过共享剩余点数。两项都通过才预占，不能直接比较人数与点数。预占转运行只记一次，启动不明、停止未结清继续占用。旧项目保留原并发规则、槽位和兼容示例。新模式通过 [`math_team_refinement`](../calls.md#t33-math_team_refinement) 的 `researcher` 指定研究员，不下发旧槽位、模型覆盖及其示例。`task_get` 的人员与额度行只给获准的 Refiner，不从其他项目或分支拼人员和任务。
+**私池每次 `run_worker` 只委托一条分支 Fact。** 核对本项目授权和分支可派范围后，同时检查两项：本任务运行中与待启动的人数之和须小于 `taskBudget.maxWorkers`，所选人的 Cost 须不超过共享剩余点数。两项都通过才预占，不能直接比较人数与点数。预占转运行只记一次，启动不明、停止未结清继续占用。旧项目保留原并发规则、槽位和兼容示例。新模式通过 [`math_team_refinement`](../calls.md#t33-math_team_refinement) 的 `researcher` 指定研究员，不下发旧槽位、模型覆盖及其示例。`task_get` 的人员与额度行只给获准的 Refiner，不从其他项目或分支拼人员和任务。
 
 A 表默认给外部管理者，B 表共享字段默认按 Refiner 的任务写。先删去对方的独占字段，保留字段再按下表替换。外部管理者须给 `projectId` 实值，绑定的 Refiner 可传 `null` 使用绑定项目。`prepare_review` 与 [T44](proof.md) 共用审核条件与收尾回执，不能二次送审。`context_layer` 是材料选择，不是规定阅读顺序。原项目搜索不自动授权使用前件。 L1–L3 及 Q3 中的正式命题、证明须满足 [跨模块验收](../../design/worker-validation.md#正式数学文本的跨模块验收)。版本不明、读取不全时只发明确标注的预览或缺证提示。
 
@@ -31,7 +31,7 @@ A 表默认给外部管理者，B 表共享字段默认按 Refiner 的任务写�
 | Refiner 替换 action | Choose a branch operation for the approved refinement. |
 | Refiner 替换 projectId，旧声明 | The full project ID given in the refinement brief. |
 | Refiner 替换 Description | Inspect your proof branch, commission scoped arguments and prepare a candidate for review. Report a suspected baseline error here. |
-| 新模式 Refiner 替换 run_worker | Assign work within the branch restrictions to an authorized researcher. Active and pending runs must leave room for one more Worker on this task. The shared point balance must also cover the researcher’s Cost. |
+| 新模式 Refiner 替换 run_worker | Assign work within the branch restrictions to an authorized researcher. Ask for one Fact. Its confirmed registration after independent review ends the run without a handoff. Count active and pending runs against the task limit and the researcher’s Cost against shared points. |
 | 新模式 Refiner 的人员选择，替换旧槽位说明 | Choose a Roman name authorized for this branch. For a stop, it must match the original run. |
 | 新模式替换 taskBudget.maxWorkers | Maximum concurrent Workers on this task, from 1 to 4. Defaults to 2. This is a headcount, not a grant of points. |
 | Refiner 的 projectId 接入可信省参后 | The project of the bound proof branch is supplied automatically. |

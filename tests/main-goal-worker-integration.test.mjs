@@ -1027,7 +1027,6 @@ test('J01 D22 D44 Four points cover the original attempts through guidance, reas
   const team = { Talent: 3, Iris: 1, Rowan: 1, Sage: 1 };
   const statement = 'For every real $x$, $x^2\\ge 0$.';
   const holdVerifier = deferred();
-  let id;
   const h = await privateIntegration(t, { team, capacity: 4, holdVerifier, workerTurn: async (session, tool) => {
     const researcher = h.privateSdk.configs.get(session.agentId).agent.latinName;
     const text = h.calls.send.findLast(row => row.sessionId === session.sessionId).text;
@@ -1050,18 +1049,12 @@ test('J01 D22 D44 Four points cover the original attempts through guidance, reas
       h.event('Iris starts').resolve(session);
       return releaseIris.promise;
     }
-    if (session.turn === 2) {
-      assert.ok(text.includes('Check the signs.'));
-      const request = good(await tool('fact_submit', { statement, proof: 'Factors of the same sign have a nonnegative product.' }, session.context));
-      assert.equal(request.pending, true);
-      return;
-    }
-    id = text.match(/Fact ([a-f0-9]{16}) is registered/)[1];
-    h.event('Iris receives verification').resolve();
-    await handoff.promise;
-    good(await tool('math_worker_handoff', { status: 'completed', summary: 'The bound holds.', fact_ids: [id] }, session.context));
+    assert.equal(session.turn, 2);
+    assert.ok(text.includes('Check the signs.'));
+    const request = good(await tool('fact_submit', { statement, proof: 'Factors of the same sign have a nonnegative product.' }, session.context));
+    assert.equal(request.pending, true);
   } });
-  const releaseIris = h.gate(), releaseOriginal = h.gate(), releaseRowan = h.gate(), releaseTalent = h.gate(), handoff = h.gate();
+  const releaseIris = h.gate(), releaseOriginal = h.gate(), releaseRowan = h.gate(), releaseTalent = h.gate();
   const roots = () => h.calls.tasks.filter(task => task.scope === 'session' && task.metadata?.researchRunId);
   const state = async remaining => {
     const current = await h.status();
@@ -1082,7 +1075,7 @@ test('J01 D22 D44 Four points cover the original attempts through guidance, reas
     const roster = await state(4);
     assert.deepEqual(Object.fromEntries(Object.values(roster).map(({ romanName, cost }) => [romanName, cost])), team);
     const { job: iris } = await start('Iris', 'Establish non-negativity.', 3);
-    await h.wait('Iris starts');
+    const irisSession = await h.wait('Iris starts');
     const { job: rowan } = await start('Rowan', 'Original route.', 2);
     const original = await h.wait('Rowan starts');
     const initial = await state(2);
@@ -1104,13 +1097,13 @@ test('J01 D22 D44 Four points cover the original attempts through guidance, reas
     await h.wait('verifier-send');
     assert.equal((await state(2)).Iris.status, 'verifying');
     holdVerifier.resolve();
-    await h.wait('Iris receives verification');
-    assert.equal((await h.wait('main-send:2')).text, 'Verified Fact ' + id + '\n' + statement);
-    await state(2);
-    handoff.resolve();
     assert.equal((await iris).status, 'completed');
-    assert.equal((await h.wait('main-send:3')).text, `Iris · Assignment 1 · completed\nVerified Fact IDs ${id}\nAvailable capacity 3 / 4\n\nThe bound holds.`);
-    await state(3);
+    await t.waitFor(() => state(3));
+    assert.equal(irisSession.turn, 2);
+    const { outstanding } = await h.status();
+    assert.equal(outstanding.length, 1);
+    assert.match(outstanding[0].factId, /^[a-f0-9]{16}$/);
+    assert.equal((await h.wait('main-send:2')).text, 'Verified Fact ' + outstanding[0].factId + '\n' + statement);
     assert.deepEqual((await h.strict(old)).details, { ...refused, replayed: true });
     assert.equal(roots().length, 2);
     const { job: talent } = await start('Talent', 'Find the sharp bound.', 0);
@@ -1133,7 +1126,7 @@ test('J01 D22 D44 Four points cover the original attempts through guidance, reas
     await t.waitFor(() => state(4));
     const talentDone = good(await h.strict(stopAll));
     assert.deepEqual([talentDone.state, talentDone.settled, talentDone.remaining, talentDone.capacity], ['settled', ['Talent'], 4, 4]);
-    assert.equal(h.main.turn, 3);
+    assert.equal(h.main.turn, 2);
     assert.equal(good(await h.strict({ action: 'status' }, 'math_team_goal')).state, 'active');
     assert.equal(roots().length, 3);
   } finally { holdVerifier.resolve(); }
@@ -1746,16 +1739,22 @@ for (const kind of ['worker_exited', 'fact_accepted']) test(`D23 a paused fresh 
     await t.waitFor(async () => assert.equal((await h.pool.roster(h.pid)).remaining, 2));
     const state = await h.status();
     assert.ok(state.unconfirmedResults);
-    if (kind === 'worker_exited') assert.equal(state.outstanding, undefined);
-    else assert.equal(state.outstanding?.[0].researcher, 'Iris');
+    assert.equal(state.outstanding, undefined);
   } finally { holdVerifier?.resolve(); hook.mock.restore(); syncBuiltinESMExports(); }
   const recovered = await h.status();
   assert.equal(recovered.unconfirmedResults, undefined);
-  const count = kind === 'worker_exited' ? 1 : 2;
-  assert.equal(recovered.outstanding?.length, count);
-  assert.equal(recovered.outstanding.filter(row => row.researcher === 'Iris').length, 1);
-  if (kind === 'fact_accepted') assert.match(recovered.outstanding.find(row => row.factId).factId, /^[a-f0-9]{16}$/);
-  assert.equal((await h.status()).outstanding.length, count);
+  assert.equal(recovered.outstanding?.length, 1);
+  if (kind === 'worker_exited') assert.equal(recovered.outstanding[0].researcher, 'Iris');
+  else {
+    const { factId } = recovered.outstanding[0];
+    assert.match(factId, /^[a-f0-9]{16}$/);
+    assert.deepEqual(h.calls.core.filter(c => c.request.operation === 'fact_submit').map(c => c.envelope.result.fact_id), [factId]);
+  }
+  assert.deepEqual((await h.status()).outstanding, recovered.outstanding);
+  await h.restart();
+  const restored = await h.status();
+  assert.deepEqual(restored.outstanding, recovered.outstanding);
+  assert.equal(restored.remaining, 2);
   assert.equal(mainSends(), sends);
 });
 
@@ -2275,27 +2274,44 @@ test('D31 ordinary guidance resumes the same Worker without touching the assignm
 });
 
 for (const edit of ['A updated', 'B updated', 'B abandoned'])
-  test('D32 D33 candidate review and notes retain the answering version across reassignment, ' + edit, options, async t => {
+  test('D32 D33 rejected candidate review and notes retain the answering version across reassignment, ' + edit, options, async t => {
   const verifier = deferred(), second = deferred();
+  const report = { verdict: 'wrong', verification_report: { summary: 'A is incomplete.', critical_errors: [],
+    gaps: [{ location: 'Step 1', issue: 'The domain is missing.' }] }, repair_hints: 'State the domain.' };
   let submissionId, pendingRead, laterRead;
   const h = await privateIntegration(t, {
-    holdVerifier: verifier,
+    report, holdVerifier: verifier,
+    beforeCore: async request => {
+      if (request.operation === 'local_memory_read') {
+        h.event('note read started').resolve();
+        await drain.promise;
+      }
+    },
     workerTurn: async (session, tool) => {
-      const read = () => tool('math_worker_context', { section: 'review', submissionId }, session.context);
+      const read = (id = submissionId) => tool('math_worker_context', { section: 'review', submissionId: id }, session.context);
       if (submissionId) laterRead = await read();
       if (session.workerIndex === 1 && session.turn === 2) {
         good(await tool('math_worker_handoff', { status: 'blocked', summary: 'Still answering A.' }, session.context));
       } else if (session.workerIndex === 1) {
         good(await tool('gm_add', { kind: 'direction', claim: 'Before' }, session.context));
+        // Keep one authorized call in flight so the denials are observed in pending, before verifying.
+        const reading = tool('math_local_memory', { action: 'read' }, session.context);
+        await h.wait('note read started');
         const candidate = { statement: 'For every $x$, $x=x$.',
           proof: 'This follows by reflexivity of equality.', predecessors: [], glossary_introduces: {} };
         const receipt = good(await tool('fact_submit', candidate, session.context));
         assert.equal(receipt.pending, true);
         submissionId = receipt.submissionId;
         pendingRead = await read();
-        await tool('math_worker_handoff', { status: 'blocked', summary: 'Still waiting for review.' }, session.context);
-        await tool('fact_submit', candidate, session.context);
+        const handoff = await tool('math_worker_handoff', { status: 'blocked', summary: 'Still waiting for review.' }, session.context);
+        assert.equal(handoff.details.error.code, 'HANDOFF_SUBMISSION_PENDING');
+        assert.equal((await tool('fact_submit', candidate, session.context)).details.error.code, 'SUBMISSION_ALREADY_PENDING');
+        assert.ok(!h.calls.create.some(c => c.agentId === 'saved-verifier'));
+        drain.resolve();
+        good(await reading);
+        await finishWorker.promise;
       } else {
+        assert.deepEqual(laterRead.details, (await read('submission-' + randomUUID())).details);
         second.resolve(session);
         good(await tool('gm_add', { kind: 'direction', claim: 'After' }, session.context));
         good(await tool('gm_add', { kind: 'direction', claim: 'Cross', links: { subgoal: 'sg-a' } }, session.context));
@@ -2304,9 +2320,12 @@ for (const edit of ['A updated', 'B updated', 'B abandoned'])
       }
     },
   });
+  const drain = h.gate(), finishWorker = h.gate();
   for (const subgoalId of ['sg-a', 'sg-b']) good(await h.raw({ action: 'create', subgoalId, title: 'Prove ' + subgoalId }, 'math_team_subgoal'));
   const first = await h.command('spawn', { task: 'Objective $A$.', subgoalId: 'sg-a' });
   assert.equal(first.state, 'accepted');
+  const root = h.calls.tasks.find(row => row.metadata?.researchRunId && row.scope === 'session');
+  const journal = path.join(h.dataDir, 'research/runs', root.metadata.researchRunId, 'run.json');
   const job = h.dispatch();
   try {
     const reviewSession = await Promise.race([h.wait('verifier-send'), job.then(r => { throw Error(JSON.stringify(r)); })]);
@@ -2319,26 +2338,30 @@ for (const edit of ['A updated', 'B updated', 'B abandoned'])
     good(await h.raw(mutation, 'math_team_subgoal'));
     assert.equal((await h.status()).researchers[0].version, 1);
     const worker = await h.wait('worker-send');
+    verifier.resolve();
+    await t.waitFor(async () => assert.equal(JSON.parse(await fs.readFile(journal)).submissions[0].state, 'rejected'));
+    assert.deepEqual([worker.streaming, worker.turn, (await h.sdk.tasks.get(root.taskId)).status], [true, 1, 'pending']);
+    assert.equal((await h.status()).remaining, 1);
     assert.equal(await fs.readFile(path.join(worker.cwd, 'TASK.md'), 'utf8'), 'Objective $A$.\n');
     assert.equal(h.calls.create.filter(c => c.agentId.startsWith('hmr-')).length, 1);
-  } finally { verifier.resolve(); }
+  } finally { verifier.resolve(); finishWorker.resolve(); }
   const result = await job;
-  const log = JSON.parse(await fs.readFile(path.join(h.dataDir, 'research/runs', result.metadata.researchRunId, 'run.json')));
+  const log = JSON.parse(await fs.readFile(journal));
   assert.equal(result.status, 'completed', JSON.stringify(log.error));
   assert.equal(log.submissions.length, 1);
-  assert.equal(log.submissions[0].state, 'accepted');
+  assert.equal(log.submissions[0].state, 'rejected');
+  assert.deepEqual(log.verifiedFactIds, []);
   assert.equal(log.submissions[0].assignmentVersion, 1);
   assert.equal(log.submissions[0].subgoalId, 'sg-a');
-  assert.equal(pendingRead.details.error.code, 'WORKER_REVIEW_UNAVAILABLE');
+  assert.equal(pendingRead.details.error.code, 'SUBMISSION_ALREADY_PENDING');
   assert.equal(pendingRead.details.error.category, 'recoverable_state');
-  assert.deepEqual(laterRead.details, pendingRead.details);
-  assert.ok(!JSON.stringify(laterRead).includes(submissionId));
+  assert.ok(!JSON.stringify(pendingRead).includes(submissionId));
   const failures = good(await h.tool('math_project', { action: 'doctor', projectId: h.pid })).runs[0].workerToolFailures;
-  assert.deepEqual(failures.map(row => row.code), ['WORKER_REVIEW_UNAVAILABLE', 'HANDOFF_SUBMISSION_PENDING',
-    'SUBMISSION_ALREADY_PENDING', 'WORKER_REVIEW_UNAVAILABLE']);
+  const expected = ['SUBMISSION_ALREADY_PENDING', 'HANDOFF_SUBMISSION_PENDING', 'SUBMISSION_ALREADY_PENDING'];
+  if (edit === 'A updated') expected.push('WORKER_REVIEW_UNAVAILABLE', 'WORKER_REVIEW_UNAVAILABLE');
+  assert.deepEqual(failures.map(row => row.code), expected);
   const claim = row => [row.assignmentVersion, row.verificationState, row.submissionId];
   for (const row of failures.slice(0, 3)) assert.deepEqual(claim(row), [1, 'pending', submissionId]);
-  assert.deepEqual(claim(failures[3]), edit === 'A updated' ? [2, 'assignment-mismatch', undefined] : [1, 'accepted', submissionId]);
   if (edit !== 'A updated') {
     assert.equal(log.assignmentVersion, 1);
     assert.equal(log.handoff.assignmentVersion, 1);
@@ -2346,9 +2369,18 @@ for (const edit of ['A updated', 'B updated', 'B abandoned'])
     const worker = await h.wait('worker-send');
     assert.equal(await fs.readFile(path.join(worker.cwd, 'TASK.md'), 'utf8'), 'Objective $A$.\n');
     assert.equal(h.calls.create.filter(c => c.agentId.startsWith('hmr-')).length, 1);
-    assert.ok(h.calls.send.filter(s => s.sessionId === worker.sessionId).at(-1).text.includes(log.submissions[0].factId));
+    assert.equal(worker.turn, 2);
+    const review = good(laterRead);
+    assert.equal(review.submissionId, submissionId);
+    assert.ok(review.review.includes(report.repair_hints));
+    assert.ok(h.calls.send.findLast(s => s.sessionId === worker.sessionId).text.includes(review.review));
     return;
   }
+  assert.deepEqual(claim(failures[3]), [2, 'assignment-mismatch', undefined]);
+  assert.deepEqual(claim(failures[4]), [2, 'unknown', undefined]);
+  assert.equal(laterRead.details.error.code, 'WORKER_REVIEW_UNAVAILABLE');
+  assert.equal(laterRead.details.error.category, 'recoverable_state');
+  assert.ok(!JSON.stringify(laterRead).includes(submissionId));
   assert.equal(log.assignmentVersion, 2);
   assert.equal(log.handoff.assignmentVersion, 2);
   assert.equal(log.handoff.subgoalId, 'sg-b');
@@ -2361,8 +2393,43 @@ for (const edit of ['A updated', 'B updated', 'B abandoned'])
   const later = await deadline(second.promise, 'B session');
   const prompt = h.calls.send.find(s => s.sessionId === later.sessionId).text;
   assert.match(prompt, /Assignment 2 replaces 1.\nBound subgoal sg-b\nObjective \$B\$/);
-  assert.ok(prompt.includes(log.submissions[0].factId));
+  assert.ok(prompt.includes('Review of 1. The active assignment is 2.'));
+  assert.ok(prompt.includes(report.repair_hints));
   await t.waitFor(async () => assert.equal((await h.status()).remaining, 2));
+});
+
+test('a saved rejection survives a round timeout while the original Worker is still speaking', options, async t => {
+  const report = { verdict: 'wrong', verification_report: { summary: 'Missing case.', critical_errors: [],
+    gaps: [{ location: 'Step 2', issue: 'The zero case is missing.' }] }, repair_hints: 'Treat zero separately.' };
+  const h = await privateIntegration(t, { report, workerTurn: async (session, tool) => {
+    if (session.workerIndex === 1) {
+      good(await tool('fact_submit', { statement: 'For every real number $x$, $x^2 \\ge 0$.',
+        proof: 'Divide by the square of the nonzero variable.' }, session.context));
+      return hold.promise;
+    }
+    good(await tool('math_worker_handoff', { status: 'blocked', summary: 'Still missing the zero case.' }, session.context));
+  } }, { maxRounds: 2, roundDelaySeconds: 0, roundTimeoutSeconds: 10 });
+  const hold = h.gate(), rename = fs.rename;
+  await h.command('spawn', { task: 'Check the square bound.' });
+  let expired = false;
+  const hook = t.mock.method(fs, 'rename', async (from, to) => {
+    await rename(from, to);
+    if (!expired && to.endsWith('/run.json') && JSON.parse(await fs.readFile(to)).submissions[0]?.state === 'rejected') {
+      expired = true;
+      t.mock.timers.tick(10000);
+      t.mock.timers.reset();
+    }
+  });
+  syncBuiltinESMExports();
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  try {
+    const result = await h.dispatch();
+    assert.ok(expired);
+    assert.equal(result.status, 'completed');
+    const retry = h.calls.send.find(s => h.hosts.get(s.sessionId).workerIndex === 2);
+    assert.ok(retry.text.includes(report.repair_hints));
+    assert.equal(h.calls.create.filter(c => c.agentId === 'saved-verifier').length, 1);
+  } finally { hold.resolve(); t.mock.timers.reset(); hook.mock.restore(); syncBuiltinESMExports(); }
 });
 
 for (const reason of [undefined, null, 'incomplete', 'mixed']) {
@@ -2567,13 +2634,7 @@ for (const route of ['known', 'keyword', 'definition']) {
         const use = async (name, args) => good(await tool(name, args, session.context));
         const prompt = h.calls.send.filter(s => s.sessionId === session.sessionId).at(-1).text;
         const seed = session.workerIndex === 1;
-        if (session.turn === 2) {
-          const [id] = prompt.match(/\b[0-9a-f]{16}\b/);
-          if (seed) parent = id; else verified = id;
-          assert.doesNotMatch(prompt, /Read PROBLEM|fact_graph_map/);
-          await use('math_worker_handoff', { status: 'completed', summary: 'See the verified statement.', fact_ids: [id] });
-          return;
-        }
+        assert.equal(session.turn, 1);
         assert.doesNotMatch(prompt, /fact_graph_map|gm_recent|fact_search|orient via/);
         if (!seed) assert.ok(prompt.includes(task));
         const predecessors = [];
@@ -2609,6 +2670,10 @@ for (const route of ['known', 'keyword', 'definition']) {
       if (error) throw error;
       assert.equal(root.status, 'completed');
       await t.waitFor(async () => assert.ok((await h.status()).remaining === 2), { timeout: 3000 });
+      const fresh = (await h.status()).outstanding.filter(row => row.factId !== parent);
+      assert.equal(fresh.length, 1);
+      assert.match(fresh[0].factId, /^[a-f0-9]{16}$/);
+      if (next === task) verified = fresh[0].factId; else parent = fresh[0].factId;
       if (supportsWorkerExchange) assert.deepEqual(await fs.readdir(ipc), baseline);
       if (route === 'known' && next === task) {
         const submissionId = h.calls.tools.findLast(call => call.name === 'fact_submit').result.details.submissionId;
@@ -2632,26 +2697,12 @@ for (const route of ['known', 'keyword', 'definition']) {
   });
 }
 
-test('F01 F02 F04 F09 real Core Fact and long handoff are independent of a staged root receipt', options, async t => {
+test('F01 F02 F04 F09 the first Fact settles its own run; a fresh assignment can hand off a long report', options, async t => {
   const statement = 'For every real number $x$,\n\n$$x^2 \\ge 0.$$\n\n## Equality case\nEquality holds precisely at $x=0$.';
   const proof = 'Multiplying two real numbers of the same sign gives a nonnegative product. The product is zero exactly when a factor is zero.';
   const summary = '  Equality case:\n\n    $x=0$.\n' + '条件与例外 🧮 \\forall x\\in\\mathbb{R}\n'.repeat(940) + '\n  末句   ';
-  const hold = deferred(), reviewed = deferred();
-  let id, error;
-  const h = await privateIntegration(t, { workerTurn: async (session, tool) => {
-    try {
-      if (session.turn === 1) {
-        const result = good(await tool('fact_submit', { statement, proof, predecessors: [], glossary_introduces: {} }, session.context));
-        assert.equal(result.pending, true);
-        return;
-      }
-      const text = h.calls.send.filter(s => s.sessionId === session.sessionId).at(-1).text;
-      id = text.match(/Fact ([a-f0-9]{16}) is registered/)[1];
-      reviewed.resolve();
-      await hold.promise;
-      good(await tool('math_worker_handoff', { status: 'completed', summary, fact_ids: [id] }, session.context));
-    } catch (e) { error = e; reviewed.resolve(); throw e; }
-  } });
+  const h = await privateIntegration(t, {}, { maxRounds: 2, roundDelaySeconds: 0 });
+  const hold = h.behavior.holdWorker = h.gate(), verifier = h.behavior.holdVerifier = h.gate();
   const main = () => h.calls.send.filter(s => s.sessionId === h.main.sessionId);
   assert.equal(main().length, 1);
   const kickoff = main()[0].text;
@@ -2668,24 +2719,80 @@ test('F01 F02 F04 F09 real Core Fact and long handoff are independent of a stage
   }
   good(await h.strict({ action: 'acknowledge', goalId: goal.goalId, generation: goal.generation,
     controlAt: goal.due.control.at, auditAt: goal.due.audit.at }, 'math_team_goal'));
-  await h.command('spawn', { task: 'Prove the square bound.' });
+  const task = 'Prove the square bound.', subgoalId = 'sg-square';
+  good(await h.raw({ action: 'create', subgoalId, title: 'Classify equality cases.' }, 'math_team_subgoal'));
+  await h.command('spawn', { task, subgoalId });
+  const first = h.calls.tasks.find(row => row.scope === 'session' && row.metadata?.researchRunId);
   const job = h.dispatch();
+  const worker = await h.wait('worker-send');
+  const use = (name, args) => h.tool(name, args, worker.context);
+  const candidate = { statement, proof, predecessors: [], glossary_introduces: {} };
+  const change = { action: 'steer', researcher: 'Iris', decision: (await h.status()).researchers[0].decision,
+    reassign: true, task: 'Try a different route.' };
+  let id;
   try {
-    await deadline(reviewed.promise, 'F02 candidate review');
-    if (error) throw error;
+    const refused = good(await use('fact_submit', { ...candidate, proof: 'TODO' }));
+    assert.deepEqual([refused.pending, refused.precheck.passed], [false, false]);
+    const submitted = good(await use('fact_submit', candidate));
+    assert.deepEqual([submitted.pending, submitted.accepted], [true, false]);
+    assert.match(submitted.nextAction, /End this turn/);
+    const review = await h.wait('verifier-send');
+    assert.equal(review.agentId, 'saved-verifier');
+    assert.equal((await h.status()).researchers[0].status, 'verifying');
+    assert.equal(good(await h.strict(change)).state, 'pending');
+    for (const [name, args] of [
+      ['fact_search', { query: 'square' }], ['gm_add', { kind: 'direction', claim: 'Too late' }],
+      ['math_worker_context', { section: 'review', submissionId: submitted.submissionId }],
+      ['fact_submit', candidate], ['math_worker_handoff', { status: 'blocked', summary: 'Waiting.' }],
+    ]) {
+      const denied = await use(name, args);
+      assert.equal(denied.isError, true, name);
+      assert.equal(denied.details.error.code, name === 'math_worker_handoff' ? 'HANDOFF_SUBMISSION_PENDING' : 'SUBMISSION_ALREADY_PENDING', name);
+    }
+    verifier.resolve();
     await t.waitFor(() => assert.ok(main().length > 1), { timeout: 3000 });
+    const writes = h.calls.core.filter(c => c.request.operation === 'fact_submit');
+    assert.equal(writes.length, 1);
+    assert.equal(writes[0].request.context.author, 'Iris');
+    assert.equal(writes[0].request.verification.verifierSessionId, review.sessionId);
+    id = writes[0].envelope.result.fact_id;
+    assert.match(id, /^[a-f0-9]{16}$/);
+    assert.deepEqual(h.calls.core.filter(c => c.request.operation === 'fact_get').map(c => c.envelope.result.fact_id), [id]);
     assert.equal(main()[1].text, 'Verified Fact ' + id + '\n' + statement);
+    assert.deepEqual([worker.streaming, worker.turn, (await h.sdk.tasks.get(first.taskId)).status], [true, 1, 'pending']);
     assert.equal((await h.status()).remaining, 1);
     const canonical = good(await h.raw({ fact_id: id }, 'fact_get'));
     assert.ok(canonical.markdown.includes(statement));
-  } finally { hold.resolve(); }
-  const root = await job;
-  if (error) throw error;
+  } finally { verifier.resolve(); hold.resolve(); }
+  const completed = await job;
+  assert.equal(completed.status, 'completed');
+  assert.equal(completed.result.handoffRecorded, false);
+  await t.waitFor(async () => assert.equal((await h.status()).remaining, 2));
+  const replay = (await h.strict(change)).details;
+  assert.deepEqual([replay.state, replay.replayed, replay.version], ['undelivered', true, undefined]);
+  assert.equal(await fs.readFile(path.join(worker.cwd, 'TASK.md'), 'utf8'), task + '\n');
+  assert.equal(worker.turn, 1);
+  assert.equal(h.calls.create.filter(c => c.agentId.startsWith('hmr-')).length, 1);
+  assert.equal(h.calls.create.filter(c => c.agentId === 'saved-verifier').length, 1);
+  assert.deepEqual(h.calls.abort, []);
+  assert.ok(!h.calls.core.some(c => ['fact_search', 'gm_add'].includes(c.request.operation)));
+  assert.equal(h.calls.core.filter(c => c.request.operation === 'prepare_submission').length, 2);
+  assert.deepEqual((await h.status()).outstanding.map(row => row.factId), [id]);
+  assert.equal(main().length, 2);
+  assert.partialDeepStrictEqual(good(await h.strict({ action: 'status' }, 'math_team_goal')), { goalId: goal.goalId, state: 'active' });
+  assert.equal(good(await h.raw({ action: 'get', subgoalId }, 'math_team_subgoal')).subgoal.status, 'active');
+
+  h.behavior.workerTurn = async (session, tool) => {
+    good(await tool('math_worker_handoff', { status: 'completed', summary, fact_ids: [id] }, session.context));
+  };
+  assert.equal((await h.command('spawn', { task: 'Report the equality case.' })).version, 2);
+  const root = await h.dispatch();
+  assert.notEqual(root.metadata.researchRunId, first.metadata.researchRunId);
   assert.equal(root.status, 'completed');
   assert.ok(root.result.handoffRecorded && !root.result.summary);
   await t.waitFor(() => assert.ok(main().length > 2), { timeout: 3000 });
   assert.equal(main().length, 3);
-  assert.ok(main()[2].text === `Iris · Assignment 1 · completed\nVerified Fact IDs ${id}\nAvailable capacity 2 / 2\n\n${summary}`);
+  assert.ok(main()[2].text === `Iris · Assignment 2 · completed\nVerified Fact IDs ${id}\nAvailable capacity 2 / 2\n\n${summary}`);
   assert.ok(!main().some(s => Object.hasOwn(s, 'deliverAs')));
   const run = JSON.parse(await fs.readFile(path.join(h.dataDir, 'research/runs', root.metadata.researchRunId, 'run.json')));
   assert.ok(run.handoff.summary === summary);
@@ -2708,6 +2815,7 @@ test('F01 F02 F04 F09 real Core Fact and long handoff are independent of a stage
   } while (cursor);
   assert.ok(pages > 1 && joined.endsWith(summary) && !joined.includes('Available capacity'));
   const receipts = await readReceipts();
+  assert.deepEqual(receipts.map(r => r.source.kind).sort(), ['fact_accepted', 'worker_handoff']);
   assert.ok(receipts.every(r => !r.source.summary && !r.source.statement));
   assert.ok(receipts.every(r => r.attempts.length === 1 && r.attempts[0].sessionId === h.main.sessionId && !r.processed));
 });

@@ -44,17 +44,6 @@ react-dom/cjs/react-dom-client.production.js:
    * LICENSE file in the root directory of this source tree.
    */
 
-react-is/cjs/react-is.production.js:
-  /**
-   * @license React
-   * react-is.production.js
-   *
-   * Copyright (c) Meta Platforms, Inc. and affiliates.
-   *
-   * This source code is licensed under the MIT license found in the
-   * LICENSE file in the root directory of this source tree.
-   */
-
 react/cjs/react-jsx-runtime.production.js:
   /**
    * @license React
@@ -106,7 +95,6 @@ lucide-react/dist/esm/icons/app-window.mjs:
 lucide-react/dist/esm/icons/arrow-down.mjs:
 lucide-react/dist/esm/icons/arrow-left.mjs:
 lucide-react/dist/esm/icons/arrow-right.mjs:
-lucide-react/dist/esm/icons/arrow-up-to-line.mjs:
 lucide-react/dist/esm/icons/arrow-up.mjs:
 lucide-react/dist/esm/icons/audio-lines.mjs:
 lucide-react/dist/esm/icons/blocks.mjs:
@@ -114,6 +102,7 @@ lucide-react/dist/esm/icons/book-open.mjs:
 lucide-react/dist/esm/icons/bot.mjs:
 lucide-react/dist/esm/icons/box.mjs:
 lucide-react/dist/esm/icons/camera.mjs:
+lucide-react/dist/esm/icons/captions.mjs:
 lucide-react/dist/esm/icons/check.mjs:
 lucide-react/dist/esm/icons/chevron-down.mjs:
 lucide-react/dist/esm/icons/chevron-right.mjs:
@@ -123,8 +112,10 @@ lucide-react/dist/esm/icons/circle-alert.mjs:
 lucide-react/dist/esm/icons/circle-check-big.mjs:
 lucide-react/dist/esm/icons/circle-dashed.mjs:
 lucide-react/dist/esm/icons/circle-question-mark.mjs:
+lucide-react/dist/esm/icons/circle-slash.mjs:
 lucide-react/dist/esm/icons/circle.mjs:
 lucide-react/dist/esm/icons/clock.mjs:
+lucide-react/dist/esm/icons/cloud.mjs:
 lucide-react/dist/esm/icons/code.mjs:
 lucide-react/dist/esm/icons/copy.mjs:
 lucide-react/dist/esm/icons/corner-down-left.mjs:
@@ -143,48 +134,49 @@ lucide-react/dist/esm/icons/file-code.mjs:
 lucide-react/dist/esm/icons/file-down.mjs:
 lucide-react/dist/esm/icons/file-text.mjs:
 lucide-react/dist/esm/icons/file.mjs:
-lucide-react/dist/esm/icons/focus.mjs:
 lucide-react/dist/esm/icons/folder-git-2.mjs:
-lucide-react/dist/esm/icons/folder-minus.mjs:
 lucide-react/dist/esm/icons/folder-search.mjs:
 lucide-react/dist/esm/icons/folder.mjs:
 lucide-react/dist/esm/icons/galaxy.mjs:
 lucide-react/dist/esm/icons/gauge.mjs:
 lucide-react/dist/esm/icons/git-fork.mjs:
 lucide-react/dist/esm/icons/globe.mjs:
+lucide-react/dist/esm/icons/grip-vertical.mjs:
 lucide-react/dist/esm/icons/house.mjs:
 lucide-react/dist/esm/icons/image.mjs:
 lucide-react/dist/esm/icons/info.mjs:
-lucide-react/dist/esm/icons/layers.mjs:
-lucide-react/dist/esm/icons/layout-dashboard.mjs:
+lucide-react/dist/esm/icons/laptop.mjs:
 lucide-react/dist/esm/icons/layout-grid.mjs:
-lucide-react/dist/esm/icons/lightbulb-off.mjs:
 lucide-react/dist/esm/icons/lightbulb.mjs:
 lucide-react/dist/esm/icons/link.mjs:
 lucide-react/dist/esm/icons/list-checks.mjs:
 lucide-react/dist/esm/icons/list-filter.mjs:
 lucide-react/dist/esm/icons/list-tree.mjs:
 lucide-react/dist/esm/icons/list.mjs:
-lucide-react/dist/esm/icons/lock.mjs:
 lucide-react/dist/esm/icons/menu.mjs:
 lucide-react/dist/esm/icons/message-circle.mjs:
 lucide-react/dist/esm/icons/message-square-text.mjs:
 lucide-react/dist/esm/icons/messages-square.mjs:
+lucide-react/dist/esm/icons/mic-off.mjs:
+lucide-react/dist/esm/icons/mic.mjs:
+lucide-react/dist/esm/icons/minimize-2.mjs:
 lucide-react/dist/esm/icons/minus.mjs:
 lucide-react/dist/esm/icons/monitor-cloud.mjs:
 lucide-react/dist/esm/icons/monitor-play.mjs:
 lucide-react/dist/esm/icons/moon.mjs:
 lucide-react/dist/esm/icons/music.mjs:
+lucide-react/dist/esm/icons/newspaper.mjs:
 lucide-react/dist/esm/icons/palette.mjs:
 lucide-react/dist/esm/icons/panel-left.mjs:
 lucide-react/dist/esm/icons/panel-right-open.mjs:
 lucide-react/dist/esm/icons/panel-right.mjs:
 lucide-react/dist/esm/icons/panel-top.mjs:
-lucide-react/dist/esm/icons/panels-top-left.mjs:
 lucide-react/dist/esm/icons/paperclip.mjs:
 lucide-react/dist/esm/icons/pause.mjs:
 lucide-react/dist/esm/icons/pen-line.mjs:
 lucide-react/dist/esm/icons/pencil.mjs:
+lucide-react/dist/esm/icons/phone-off.mjs:
+lucide-react/dist/esm/icons/phone.mjs:
 lucide-react/dist/esm/icons/picture-in-picture-2.mjs:
 lucide-react/dist/esm/icons/pin.mjs:
 lucide-react/dist/esm/icons/play.mjs:
@@ -192,16 +184,17 @@ lucide-react/dist/esm/icons/plug.mjs:
 lucide-react/dist/esm/icons/plus.mjs:
 lucide-react/dist/esm/icons/printer.mjs:
 lucide-react/dist/esm/icons/puzzle.mjs:
+lucide-react/dist/esm/icons/qr-code.mjs:
 lucide-react/dist/esm/icons/quote.mjs:
 lucide-react/dist/esm/icons/refresh-cw.mjs:
 lucide-react/dist/esm/icons/rotate-ccw-clock.mjs:
 lucide-react/dist/esm/icons/rotate-ccw.mjs:
 lucide-react/dist/esm/icons/rotate-cw.mjs:
 lucide-react/dist/esm/icons/search.mjs:
-lucide-react/dist/esm/icons/send.mjs:
 lucide-react/dist/esm/icons/settings.mjs:
 lucide-react/dist/esm/icons/shield.mjs:
 lucide-react/dist/esm/icons/sliders-horizontal.mjs:
+lucide-react/dist/esm/icons/smartphone.mjs:
 lucide-react/dist/esm/icons/sparkles.mjs:
 lucide-react/dist/esm/icons/sparkle.mjs:
 lucide-react/dist/esm/icons/sprout.mjs:
@@ -223,8 +216,10 @@ lucide-react/dist/esm/icons/text-cursor.mjs:
 lucide-react/dist/esm/icons/trash.mjs:
 lucide-react/dist/esm/icons/triangle.mjs:
 lucide-react/dist/esm/icons/triangle-alert.mjs:
+lucide-react/dist/esm/icons/undo-2.mjs:
 lucide-react/dist/esm/icons/upload.mjs:
 lucide-react/dist/esm/icons/video.mjs:
+lucide-react/dist/esm/icons/wifi.mjs:
 lucide-react/dist/esm/icons/workflow.mjs:
 lucide-react/dist/esm/icons/wrench.mjs:
 lucide-react/dist/esm/icons/x.mjs:

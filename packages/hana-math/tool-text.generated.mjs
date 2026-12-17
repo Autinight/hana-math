@@ -133,7 +133,7 @@ export default {
     "idempotencyKey": "Required for a nomination. Reuse the key only for the same request with unchanged content.",
     "decision": "Return the revision from the current status. Use the researcher's decision for spawn or steer, stopDecision for one stop, or stopAllDecision for all. A new command needs a fresh revision.",
     "researcher": "The authorized Roman name exactly as shown on the current roster.",
-    "task": "Give the complete objective, assumptions, necessary context and expected result. For reassignment this replaces the previous task in full.",
+    "task": "State the one Fact to establish, its assumptions and the context needed to prove it. For reassignment this replaces the previous task in full.",
     "subgoalId": "An active subgoal to associate with the new assignment. Leave unused for an independent task.",
     "guidance": "An idea or correction for the current task. This leaves the objective unchanged.",
     "reassign": "Set true for reassignment and give the complete new task. Leave guidance unused.",
@@ -242,7 +242,7 @@ export default {
     "cursor": "For read, use a search hit’s start position or a page’s continuation within that note. Leave offset unused."
   },
   "math_worker_handoff": {
-    "$": "Hand in the assignment when complete, blocked or in need of splitting. A reply alone does not record a handoff. Wait for any pending review first.",
+    "$": "Record completion, an obstacle or the need to split a task. A reply alone does not record a handoff. Do not use during review.",
     "status=completed": "Identify how the cited results establish the entire assignment.",
     "status=blocked": "Explain the obstruction and what remains possible.",
     "status=needs_split": "Explain why the task needs dividing and identify the separate questions.",
@@ -411,7 +411,7 @@ export default {
     "cursor": "Leave unused to start at the beginning. Pass the returned position to continue this note."
   },
   "fact_submit": {
-    "$": "Submit a claim and proof for independent review. Await the result before another submission or handoff. Only a confirmed registration establishes a Fact.",
+    "$": "Submit a claim and proof for independent review. A failed precheck allows revision this turn. If pending, end this turn. Await the result without polling. Only confirmed registration establishes a Fact.",
     "statement": "State the full claim, including the objects, hypotheses, quantifiers, exceptions and conclusion.",
     "proof": "Give the complete argument. Define new notation in the statement or proof. Identify each external theorem and its source precisely and show that its assumptions hold.",
     "predecessors": "List each verified local Fact used directly in the argument once, by its full ID. Leave empty for a self-contained proof with no project premises.",
@@ -1284,7 +1284,7 @@ export default {
     "idempotencyKey": "Required for a nomination. Reuse the key only for the same request with unchanged content.",
     "decision": "Return the revision from the current status. Use the researcher's decision for spawn or steer, stopDecision for one stop, or stopAllDecision for all. A new command needs a fresh revision.",
     "researcher": "The authorized Roman name exactly as shown on the current roster.",
-    "task": "Give the complete objective, assumptions, necessary context and expected result. For reassignment this replaces the previous task in full.",
+    "task": "State the one Fact to establish, its assumptions and the context needed to prove it. For reassignment this replaces the previous task in full.",
     "subgoalId": "An active subgoal to associate with the new assignment. Leave unused for an independent task.",
     "guidance": "An idea or correction for the current task. This leaves the objective unchanged.",
     "reassign": "Set true for reassignment and give the complete new task. Leave guidance unused.",
@@ -1488,7 +1488,7 @@ export default {
     "cursor": "Continue the same section with the position returned for this version."
   },
   "branch_fact_submit": {
-    "$": "Submit a claim and proof for independent review. Await the result before another submission or handoff. Only a confirmed registration establishes a Fact.",
+    "$": "Submit a claim and proof for independent review. A failed precheck allows revision this turn. If pending, end this turn. Await the result without polling. Only confirmed registration establishes a Fact.",
     "statement": "State the full claim, including the objects, hypotheses, quantifiers, exceptions and conclusion.",
     "proof": "Give the complete argument. Define new notation in the statement or proof. Identify each external theorem and its source precisely and show that its assumptions hold.",
     "predecessors": "List the full IDs of directly used branch Facts once each. Every dependency in each chain must be allowed in this branch.",
@@ -1635,7 +1635,7 @@ export default {
     "action=task_transition": "Update the task state. This does not create a review or publish a proof. Leave abandonment to the external decision maker.",
     "action=context_layer": "Inspect the relevant proof or source material. Without taskId, branch defaults can omit task-specific restrictions.",
     "action=branch_memory_add": "Leave a working note in this branch only.",
-    "action=run_worker": "Assign work within the branch restrictions to an authorized researcher. Active and pending runs must leave room for one more Worker on this task. The shared point balance must also cover the researcher’s Cost.",
+    "action=run_worker": "Assign work within the branch restrictions to an authorized researcher. Ask for one Fact. Its confirmed registration after independent review ends the run without a handoff. Count active and pending runs against the task limit and the researcher’s Cost against shared points.",
     "action=stop_worker": "Request a stop for a particular refinement run. The original Goal is unchanged.",
     "action=prepare_review": "Prepare a review of the verified candidate roots with optional commentary. Use this entry when the review needs a title or a qualitative assessment.",
     "action=report_error": "Flag a possible error in the original proof and freeze affected work for independent assessment.",

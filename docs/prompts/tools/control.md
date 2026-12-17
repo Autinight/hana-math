@@ -74,7 +74,7 @@
 | `math_project_main` | `idempotencyKey` | 字符串 | 否·可空 | Required for a nomination. Reuse the key only for the same request with unchanged content. |
 | `math_project_main` | ＋`decision` | 字符串 | 派工、指导、停止 | Return the revision from the current status. Use the researcher's decision for spawn or steer, stopDecision for one stop, or stopAllDecision for all. A new command needs a fresh revision. |
 | `math_project_main` | ＋`researcher` | 字符串 | 单人操作 | The authorized Roman name exactly as shown on the current roster. |
-| `math_project_main` | ＋`task` | 字符串 | 新派或改派 | Give the complete objective, assumptions, necessary context and expected result. For reassignment this replaces the previous task in full. |
+| `math_project_main` | ＋`task` | 字符串 | 新派或改派 | State the one Fact to establish, its assumptions and the context needed to prove it. For reassignment this replaces the previous task in full. |
 | `math_project_main` | ＋`subgoalId` | 字符串或空 | 否 | An active subgoal to associate with the new assignment. Leave unused for an independent task. |
 | `math_project_main` | ＋`guidance` | 字符串 | 普通指导 | An idea or correction for the current task. This leaves the objective unchanged. |
 | `math_project_main` | ＋`reassign` | 布尔 | 改派时 | Set true for reassignment and give the complete new task. Leave guidance unused. |

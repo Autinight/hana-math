@@ -68,7 +68,7 @@ Last step.
 **[连续合成项目（J01）](../../tests/main-goal-worker-integration.test.mjs)。** 从空池建组并授权 Talent=3、Iris=1、Rowan=1、Sage=1，Capacity=4。逐步核对派工、交卷和停止回执与实际可用点数：
 
 1. Iris 开工余 3，Rowan 开工余 2。指导 Iris、改派 Rowan 后仍余 2。
-2. Talent 请求 3 点被拒。Iris 登记 Fact 不还点，交卷结清后余 3。重放 Talent 的旧请求仍被拒。
+2. Talent 请求 3 点被拒。Iris 登记首条 Fact 后不再续答；核验和清理期间仍占点，结清后余 3。重放 Talent 的旧请求仍被拒。
 3. Main 给 Talent 新题后余 0。只停 Rowan，结清后余 1，Talent 继续工作。明确全停，全部结清后余 4，Goal 仍活跃。
 
 | 场景 | 必须观察到的结果 |

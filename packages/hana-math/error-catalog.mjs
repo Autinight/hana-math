@@ -204,6 +204,10 @@ export function classifyToolError(code, { cause = null, args = null, toolName = 
 
   switch (code) {
     // --- Recoverable State Errors (machine-readable recovery path) ---
+    case 'SUBMISSION_ALREADY_PENDING':
+    case 'HANDOFF_SUBMISSION_PENDING':
+      return { category: 'recoverable_state', retryable: false,
+        message: 'A candidate is already under review. End this turn now without more tool calls.' };
     case 'POOL_INSUFFICIENT_CAPACITY':
       return { category: 'recoverable_state', retryable: false,
         message: 'There are not enough available points. Nothing was queued. Wait for capacity or choose a lower-cost researcher.' };

@@ -21,7 +21,7 @@ Hana Math 是运行在 Hana App v2 中的数学研究和论文写作系统。一
 - **恢复与换任。** 普通 `math_goal resume` 沿用现任 Main。只有明确要换任才传 `newMain: true`。若 `status` 显示 `mainHandoff.state` 为 `committed`，Project 已换任，Goal 尚未续上。核对 `workerStopReconciliation.targets` 的原始运行及其他阻塞项后，用普通 `resume` 续办，不再换任。`active` 是调度状态，宿主受理唤醒不代表 Main 已执行。
 - **换任后的审查中断。** `math_goal status` 中的 `mainDelivery` 区分受理未决（`unsettled`）和已受理后发生的会话中断（`interrupted`）。`recovery: "new-main"` 表示已停止的旧代审查可以请求换任，还需现场核对原 Main 空闲、消息队列为空和原范围 Worker 已结清。外部操作者使用原项目 ID 执行 `math_goal(action: "resume", newMain: true)`，不重设预算。若交接已提交，只用普通 `resume` 续接同一候选。消息受理不代表审查完成，未确认的 Beat 由新 Main 审查后再确认。首次唤醒或受理不明时不要重发。
 - **探索。** 新 Main 通过 `math_team_explore` 咨询只读 Explorer，旧 Main 沿用 `math_explore`。Explorer 可以查阅可见的事实、子目标、共享笔记、挂载资料和文献。探索建议需要独立的证明和核验。
-- **自动结清。** Worker 结束且核验、写入和任务的收尾都有证据后，系统才归还点数。重启后仍按原任务核对。若未能确认，请先查 `status` 和 `doctor`。
+- **私池按单条 Fact 结清。** 送审后，系统收妥已受理的操作便启动独立核验，不等 Worker 写完结束语。退稿可在原会话修正。首条 Fact 登记并回读确认后，本次运行不再续答或另行交卷，完成清理才退点。是否解决原题、是否继续派工由 Main 判断。重启后按原任务核对，未确认时查 `status` 和 `doctor`。
 - **旧槽位项目。** 保留原有姓名、槽位和委托。Main 用 `math_assign` 保存，`math_project_main start` 启动，按需查 `worker_models`。外部助手在 `math_legacy_workers` 中操作 `configure_workers`、`stop` 和 `recheck`。旧项目最多七个槽位。这个限制不适用于私有池。
 - **下钻子项目。** 显式选择父题授权内的一部分人员，父子项目共用点数。新增父题成员不会扩大子题名单。一个母项目最多同时下钻三个子项目，深度一层。历史累计达到 25 个只提示，已结束的项目不占并发名额。
 - **共享偏好。** 在普通聊天用 `math_project operator_read` 查看，`operator_save` 更新本人愿意跨聊天共享的称呼、语言、时区、通知、USD 告警线和旧版名册偏好；传 `null` 清除一项。不要填密码、联系方式或其他敏感信息。显式 `operatorProfile` 优先，否则新项目复制当时的答案；旧项目不回填。偏好不会扩大项目名单或授权额度。

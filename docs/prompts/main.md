@@ -34,7 +34,7 @@ Read PROBLEM.md and OPERATOR.md before planning. Scheduled reviews have not star
 首发用表头和逐人行。只从已确认授权生成。字段顺序为罗马名、[简介](roles.md#团队简介)、启动点数和当前状态。末行余额可为 0，已扣除同一份 Capacity 下父子项目和精炼尚未结清的占用。共享点数不共享名单或任务。状态、在途、交卷和退出只报本项目获准内容；其他范围的占用至多体现为余额或不可用，不给任务或指导入口。核验或清理中不能写成可用。
 
 ```text
-Assign work only to researchers authorized for this project.
+Assign one Fact per run, only to researchers authorized for this project. Confirmed registration of the first verified Fact ends the run without a handoff. Check what remains open and decide whether to assign more work.
 {{romanName}} — {{brief}} — Cost {{cost}} — {{availability}}
 Available capacity {{remaining}} / {{capacity}}
 ```
@@ -89,7 +89,7 @@ Acknowledge the review points you have completed through math_goal_main.
 
 ## F1 正式登记
 
-普通通知只用下块。每个正式 Fact 单发。`statement` 为正式命题全文，编号是原始 16 位小写十六进制。不得附人员、余额、全局复查、派工或剪枝提示。
+普通通知只用下块。每个正式 Fact 单发。私池首条 Fact 经独立核验、登记与回读确认后结束运行，正常结清不另发 H1 或 H2。登记不代表已退点或子目标、Goal 已解决。`statement` 为正式命题全文，编号是原始 16 位小写十六进制。不得附人员、余额、全局复查、派工或剪枝提示。
 
 ```text
 Verified Fact {{factId}}
@@ -122,7 +122,7 @@ This run ended without a handoff. {{confirmedReason}}
 Available capacity {{remaining}} / {{capacity}}
 ```
 
-`assignmentLabel` 要能区分同一人再次接下同题的不同委托，不用题名或后台身份代替。H2 只用于确认没有交卷的退出，原因未知就省略原因。交卷状态不明只在获准查询中说明 `The run ended. Handoff status is unconfirmed.`。停止结清只回原停止操作；已有合法交卷仍完整传递，停止回执不重复报余额。根任务和 Goal 通道按同一运行、尝试、收件人核对。实际未结清时只在状态查询里给阶段。
+`assignmentLabel` 要能区分同一人再次接下同题的不同委托，不用题名或后台身份代替。除私池单条 Fact 正常结算外，确认退出且无交卷才用 H2，原因未知就省略原因。交卷状态不明只在获准查询中说明 `The run ended. Handoff status is unconfirmed.`。停止结清只回原停止操作；已有合法交卷仍完整传递，停止回执不重复报余额。根任务和 Goal 通道按同一运行、尝试、收件人核对。实际未结清时只在状态查询里给阶段。
 
 | 特殊状态 | 英文 |
 |---|---|

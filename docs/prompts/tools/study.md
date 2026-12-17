@@ -9,7 +9,7 @@
 | [T06](#t06-math_research) | `math_research` | 原发起会话的外部助手 | Start an authorized, time-limited investigation or inspect an existing run. A finished run can leave the problem open. |
 | [T07](#t07-math_worker_context) | `math_worker_context` | Worker，分支按范围裁剪 | Recover the assignment, read a review, check current guidance or look up a symbol in the available glossaries. |
 | [T08](#t08-math_local_memory) | `math_local_memory` | 当前 Worker | Keep private working notes or find an earlier argument. In a persistent project your notes stay with you across runs. |
-| [T09](#t09-math_worker_handoff) | `math_worker_handoff` | 当前 Worker | Hand in the assignment when complete, blocked or in need of splitting. A reply alone does not record a handoff. Wait for any pending review first. |
+| [T09](#t09-math_worker_handoff) | `math_worker_handoff` | 当前 Worker | Record completion, an obstacle or the need to split a task. A reply alone does not record a handoff. Do not use during review. |
 | [T10](#t10-math_verification_report) | `math_verification_report` | 独立 Verifier | Record a single independent verdict for the assigned audit. The report is bound to the current review. |
 
 ## T06 math_research
@@ -159,7 +159,7 @@
 
 ## T09 math_worker_handoff
 
-仅在交卷已登记时结束本人这份工作。登记不等于通知、终止、结清或全题完成。缺依据、撤销与域外拒绝各依实查；分支只见附卷编号不能据此断言依赖闭包合规。三行 `status` 分支说明可并入字段，不把成功回执提前拼进去。普通交卷收件见 [H1](../main.md#h1-交卷与-h2-退出)。
+私池（含精炼）首条 Fact 经独立核验并确认登记后自动收工，无需交卷。遇阻或需拆分仍可交还；保留有据的 `completed` 交卷。限时和旧项目照旧。交卷登记不等于通知、终止、结清或全题完成。缺依据、撤销与域外拒绝各依实查；分支只见附卷编号不能据此断言依赖闭包合规。三行 `status` 分支说明可并入字段，不把成功回执提前拼进去。普通交卷收件见 [H1](../main.md#h1-交卷与-h2-退出)。
 
 ### B1 动作与取值
 
@@ -186,7 +186,7 @@
 | `math_worker_handoff` | 精炼已登记 | Handoff recorded for the branch coordinator. End this turn now. |
 | `math_worker_handoff` | 缺依据 | Completion requires a verified Fact ID. Cite the result that covers the assignment. |
 | `math_worker_handoff` | 编号无效、域外或撤销 | The supplied evidence could not be confirmed for this assignment. Check the full IDs and their current validity. |
-| `math_worker_handoff` | 待审 | A candidate is still under review. End this turn and await the outcome before handing in your work. |
+| `math_worker_handoff` | 待审 | A candidate is still under review. End this turn now without further tool calls. |
 | `math_worker_handoff` | 作答版过期 | This handoff belongs to an earlier assignment. Check the current assignment before reporting on it. |
 | `math_worker_handoff` | 保存明确失败 | The handoff was not saved. Your assignment has not been closed by this request. |
 | `math_worker_handoff` | 登记不明 | Handoff recording is unconfirmed. Do not hand in the work again until the original outcome is known. |

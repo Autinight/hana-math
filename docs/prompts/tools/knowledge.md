@@ -10,7 +10,7 @@
 | [T17](#t17-gm_search) | `gm_search` | 有公共记忆读取权的角色 | Find shared notes by subject. Matches are grouped by kind and include previews and note IDs. Read the evidence with gm_get. |
 | [T18](#t18-gm_recent) | `gm_recent` | 有公共记忆读取权的角色 | Browse shared note previews from newest to oldest. Filter by author, kind or subgoal and open a note by ID with gm_get. |
 | [T19](#t19-gm_get) | `gm_get` | 有公共记忆读取权的角色 | Read a shared note by ID, including its claim, evidence, links and status. A long entry starts on the first response. |
-| [T20](#t20-fact_submit) | `fact_submit` | Worker，含限时和精炼 | Submit a claim and proof for independent review. Await the result before another submission or handoff. Only a confirmed registration establishes a Fact. |
+| [T20](#t20-fact_submit) | `fact_submit` | Worker，含限时和精炼 | Submit a claim and proof for independent review. A failed precheck allows revision this turn. If pending, end this turn. Await the result without polling. Only confirmed registration establishes a Fact. |
 | [T21](#t21-fact_get) | `fact_get` | 有当前图读取权的角色 | Read a verified local Fact by ID, including its statement, proof and direct premises. Long records start on the first response. |
 | [T22](#t22-fact_search) | `fact_search` | 有当前图读取权的角色 | Search verified Facts by mathematical terms. Results rank matching IDs and statements. Use fact_get to inspect a proof. |
 
@@ -124,7 +124,7 @@
 
 ## T20 fact_submit
 
-前提见 [V1](../research.md#v1-候选核验)。以下是当场回执，异步核验和登记消息统一取 [V3](../research.md#v3-反馈)，不把两次拼到一起。正文要让只读命题、证明、词表和前件的核验者能够检查。◇ 为 `external_refs` 常见开放元数据键，并非新增强制字段。
+前提见 [V1](../research.md#v1-候选核验)。`pending` 只结束本次发言，不结束运行。后续仍可作答才给 [V3](../research.md#v3-反馈)，不与当场回执拼接。正文要让只读命题、证明、词表和前件的核验者能够检查。◇ 为 `external_refs` 常见开放元数据键，并非新增强制字段。
 
 ### 按条件替换
 
@@ -160,9 +160,9 @@
 | `fact_submit` | 预检拒绝 | The candidate did not reach independent review. {{precheckDetail}} |
 | `fact_submit` | 前件已变 | A cited premise changed. Recheck the registered statement and proof before offering a revised argument. |
 | `fact_submit` | 越过分支 | This proof uses a dependency outside the permitted branch. Rework the argument or identify the needed premise for the Refiner. |
-| `fact_submit` | pending 为真，持久或分支 | Submitted for independent review. No new Fact has been registered yet. End this turn and await the result. |
+| `fact_submit` | pending 为真，持久或分支 | Submitted for independent review. No new Fact has been registered yet. End this turn now with one short sentence of plain text. Do not poll or call any more tools. |
 | `fact_submit` | pending 为真，限时替换 | Submitted for review, not yet registered. End this turn. If another Worker turn remains, it will receive the available feedback. |
-| `fact_submit` | 同会话已有候选 | The earlier candidate is still under review. End this turn without submitting another. |
+| `fact_submit` | 同会话已有候选 | The earlier candidate is still under review. End this turn now without further tool calls. |
 | `fact_submit` | 送审结果不明 | Submission is unconfirmed. End this turn without resubmitting or handing in the assignment. |
 
 ## T21 fact_get

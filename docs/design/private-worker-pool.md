@@ -255,7 +255,7 @@ Main → 阅读命题，判断它解决了哪一步
      → 如已足够，直接决定下一步，也可以结束回复
 ```
 
-以前 Main 的工作规范要求每次唤醒都查事实图、近期公共记忆、项目状态和所有子目标。现在普通 Fact 不触发这套强制检查。此时 Iris 仍可能继续工作，项目余额仍为 2/4，Fact 通知不带余额。
+以前 Main 的工作规范要求每次唤醒都查事实图、近期公共记忆、项目状态和所有子目标。现在普通 Fact 不触发这套强制检查。此时 Iris 不再接续新工作，清理结束前项目余额仍为 2/4。Fact 通知不带余额。
 
 ### 消息何时到达
 
@@ -268,7 +268,7 @@ Main → 阅读命题，判断它解决了哪一步
   Main 正在收尾   → 由宿主接续处理，引擎不再补发同一份报告
 ```
 
-例如，同一名研究员连续通过两条不同的 Fact，第二条不会覆盖第一条。重复上报同一条 Fact 时，引擎核对原投递记录，已经受理的报告不再重发。
+例如，同一名研究员在两次运行中分别通过一条 Fact，第二条不会覆盖第一条。重复上报同一条 Fact 时，引擎核对原投递记录，已经受理的报告不再重发。
 
 ```text
 Fact A 登记成功 → 引擎立即向 HanaAgent 提交 A
@@ -281,19 +281,12 @@ Fact B 登记成功 → 引擎立即向 HanaAgent 提交 B
 ### 研究员结束本次工作
 
 ```text
-Iris → handoff：交卷，引用已核验的 Fact
-引擎 → 确认工作结束，结清本次运行，归还 1 点
-
-Engine → Main
-  Iris completed the boundary length identity (sg-0001).
-  I integrated the Laplacian of |X|²/2 over Σ. The outward conormal is
-  the position vector on the boundary, so the boundary integrand is 1.
-  This proves the identity without assuming that Σ contains the origin.
-  Verified result: 4e1a0875b39fc210.
-  Available capacity: 3/4.
+引擎 → 首条 Fact 登记并回读确认，不再唤醒 Iris
+引擎 → 确认会话、Core 与任务全部结清，归还 1 点
+Main → math_team_main status：当前可用 3/4
 ```
 
-交卷报告说明谁结束了哪项工作，Fact 通知说明哪条命题已经成立。两者各有用途。交卷也可能报告遇阻或需要拆题，这不产生新的已验证结论。退出时同样等到结清才归还点数，余额随原报告发送，不再单独唤醒 Main。
+这次运行不再要求额外交卷，也不另发无交卷退出通知。命题成立不等于整个子目标已经完成。未取得新 Fact 时仍可交卷说明遇阻或需要拆题，结清后随交卷报告发送余额。
 
 ## 重新派工与停止
 

@@ -1,4 +1,5 @@
 import { factSections } from '../fact-sections.mjs';
+import { line } from '../messages.mjs';
 import { createHash, randomUUID } from 'node:crypto';
 import { formatVerifierSessionTitle } from '../session-naming.mjs';
 import { submissionProjection } from '../submission-diagnostics.mjs';
@@ -235,33 +236,22 @@ export function createResearchVerification({
       r.meta.candidateSettlement = owner.marker = { ...r.meta.candidateSettlement, stage: 'canonical-readback', factId: outcome.fact_id, resultFile: sub.resultFile };
       await persist(r); assertCandidate(owner);
       const stored = await readCanonical(owner, payload.binding, outcome.fact_id, (retire) => { retireLookup = retire; });
-      check(stored.fact_id === outcome.fact_id && typeof stored.markdown === 'string', 'FACT_PERSISTENCE_UNCONFIRMED');
+      const canonicalFact = canonicalLookupMatches(stored, outcome.fact_id);
+      check(r.meta.privateAssignment ? canonicalFact : stored.fact_id === outcome.fact_id && typeof stored.markdown === 'string',
+        'FACT_PERSISTENCE_UNCONFIRMED');
       if (r.meta.privateAssignment && !r.meta.refinementScope) {
         try { statement = factSections(stored.markdown, outcome.fact_id).statement; }
         catch { /* No reliable statement available. Preserve the confirmed ID. */ }
       }
-      if ((retireLookup || retireExchange) && !canonicalLookupMatches(stored, outcome.fact_id)) retireExchange = retireLookup = null;
+      if (!canonicalFact) retireExchange = retireLookup = null;
       assertCandidate(owner);
     } else { check(outcome.verdict === 'wrong' && actualReport.verdict === 'wrong', 'VERIFICATION_REJECTED_WITH_ERROR'); }
     await closeCandidate(owner, outcome.accepted ? { state: 'accepted', factId: outcome.fact_id } : { state: 'rejected' }, outcome.accepted ? outcome.fact_id : undefined);
-    assertCandidate(owner, false);
-    // The worker turn has ended; the independently authorized coordinator,
-    // not the old session token, owns readback. The durable acceptance packet
-    // records its fact ID and fence clearance; canonical Markdown stays in Core.
-    const accepted = () => {
-      assertCandidate(owner, false);
-      return r.meta.candidateSettlement === null && sub.state === 'accepted' && sub.factId === outcome.fact_id && r.meta.verifiedFactIds.includes(sub.factId);
-    };
-    if (retireLookup) {
-      // No model turn is open for fact_get. Recheck the captured worker role
-      // through the backend before dropping its transport evidence instead.
-      if (await workerToolStillEnabled(r, 'fact_submit').catch(() => false)) await retireLookup(accepted);
-    }
-    if (retireExchange) await retireExchange(accepted);
     const feedback = workerVerificationFeedback({
       submissionId: sub.submissionId, accepted: outcome.accepted,
       verdict: actualReport.verdict, fact_id: sub.factId || null, repair_hints: actualReport.repair_hints,
     }, actualReport.verification_report, sub.assignmentVersion);
+    if (r.meta.privateAssignment) r.roundFeedback = feedback;
     if (outcome.accepted && r.meta.mode === 'project-worker' && sub.factId) {
       notifyWorkerEvent({
         kind: 'fact_accepted', ...(statement && { statement }),
@@ -276,6 +266,13 @@ export function createResearchVerification({
         at: Date.now(),
       });
     }
+    assertCandidate(owner, false);
+    const accepted = () => {
+      assertCandidate(owner, false);
+      return r.meta.candidateSettlement === null && sub.state === 'accepted' && sub.factId === outcome.fact_id && r.meta.verifiedFactIds.includes(sub.factId);
+    };
+    if (retireLookup && await workerToolStillEnabled(r, 'fact_submit').catch(() => false)) await retireLookup(accepted);
+    if (retireExchange) await retireExchange(accepted);
     return feedback;
   }
 
@@ -443,9 +440,11 @@ export function createResearchVerification({
     r.meta.submissions.push(submission); r.roundSubmission = submissionId;
     attempt.outcome = 'registered'; attempt.code = 'SUBMISSION_REGISTERED'; attempt.submissionId = submissionId;
     await persist(r); runStore.ensure(r);
+    r.submissionReady?.();
     if (retirePreparation && passedPreparationMatches(args, prepared)) await releaseAfterAuthority(retirePreparation, () =>
       entry.submitted && r.roundSubmission === submissionId && submission.state === 'pending' && r.meta.submissions.includes(submission));
-    return { pending: true, submissionId, accepted: false };
+    return { pending: true, submissionId, accepted: false,
+      nextAction: line(r.meta.mode === 'project-worker' ? 'submissionPending' : 'timedSubmissionPending') };
   }
 
   function reportDigest(value) { return createHash('sha256').update(encoded(value)).digest('hex'); }

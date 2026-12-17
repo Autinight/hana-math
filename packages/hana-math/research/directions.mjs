@@ -15,7 +15,7 @@ export function createDirections({ projectWorker, persist, ensure, coreCall }) {
     check(!m.stopRequested && m.state !== 'stopped', 'POOL_STOP_REQUESTED');
     check(m.privateAssignment?.kind === 'goal' && !m.refinementScope && m.privateAssignment.attempt === input.runId
       && m.workerId === input.workerId && m.assignmentVersion === input.version
-      && r.acceptingDirections && !r.handoffPending && !r.handoffRequested && !m.finalizing,
+      && r.acceptingDirections && !r.handoffPending && !r.handoffRequested && !m.finalizing && !m.verifiedFactIds?.length,
     'POOL_DECISION_STALE');
     ensure(r);
   };

@@ -84,11 +84,11 @@ Statements relevant to the change
 
 每条 `targetRows` / `directPremiseRows` 先给 `{{relation}} · {{factId}} · {{availability}}`，再给已核对的完整命题。禁用项的编号不授予正文权限。按号登记记录须满足[跨模块验收](../design/worker-validation.md#正式数学文本的跨模块验收)；未确认完整时只发 `Preview only. Check the complete Fact before relying on it.` 和获准预览，不可读用 `Statement unavailable.`。只有可用的前件才可引用。
 
-提交、待审、交卷分别走 T20 和 T09。原会话只补本次 [V3](research.md#v3-反馈)，新会话用 Q3＋[R4](research.md#r4-接续)，反馈不再另附。与原题核验同样使用独立 V1；材料只取本次允许的实际前件。
+私池在 Q3 首行后接 [R1 的私池专用行](research.md#r1-普通-worker-首条消息)，旧分支不接。送审走 T20，独立 V1 只取允许的实际前件。私池首条 Fact 确认登记后无需 T09，不再唤醒；退稿且仍可续答时，原会话只补本次 [V3](research.md#v3-反馈)，新会话用 Q3＋[R4](research.md#r4-接续)。
 
 ## Q4 交回分支
 
-只按本次分支、任务、运行和实际状态送给协调者。附卷编号是引用清单，不是闭包检查结果。不得由交卷推断已通过分支约束或已成审核快照。无交卷不生成摘要。只能送达节选时保留原文记录并明确标注。新模式首次确认结清才随相应回执给 Refiner 补 [T33](tools/refinement.md) 的余额行；放在摘要前，不重复报账，不另行唤醒。
+只按本次分支、任务、运行和实际状态送给协调者。私池单条 Fact 结算不代表精炼任务完成，不通知主线 Main。附卷编号是引用清单，不是闭包检查结果。不得由交卷推断已通过分支约束或已成审核快照。无交卷不生成摘要。只能送达节选时保留原文记录并明确标注。新模式首次确认结清才随相应回执给 Refiner 补 [T33](tools/refinement.md) 的余额行；放在摘要前，不重复报账，不另行唤醒。
 
 ```text
 Refinement handoff · branch {{branchId}} · task {{taskId}} · run {{runId}}

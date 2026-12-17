@@ -19,7 +19,7 @@ Verifier 判断候选是否正确，Core 登记可引用的 Fact，Main 判断�
 ## 从候选到可引用的 Fact
 
 1. [提交协调器](../../packages/hana-math/research/verification.mjs)只允许同一 Worker 会话有一份待审的 `fact_submit`。Core 的 `prepare_submission` 做预检并固定候选和前驱摘要。预检拒绝可当轮修订；通过后在运行目录保存 `submissions/<submissionId>/candidate.json`，返回 `pending`，Worker 应结束本次发言。
-2. 每份候选独立冷启动 Verifier，送入命题、证明和前驱定位。判定只认 `math_verification_report` 写下的报告，不从结束语猜测。缺报告、异常结束均不放行。`wrong` 必须有问题和修订建议；`unresolved` 是问题分类，不是第三种判定。
+2. 私池收到待审回执后拒绝本轮新的 App 工具调用。已受理操作排空后即可核验，不必等待 Worker 最后一句。Hana Server 1.6.60-beta 没有公开的正常强制收轮接口，原生联网工具也不经过 App 准入。原会话仍须正常结束发言，不能用 `abort` 冒充完成。每份候选独立冷启动 Verifier，送入命题、证明和前驱定位。判定只认 `math_verification_report` 写下的报告，不从结束语猜测。缺报告、异常结束均不放行。`wrong` 必须有问题和修订建议；`unresolved` 是问题分类，不是第三种判定。
 3. [Core](../../engine/src/hana_math_engine/research.py) 在正式 `fact_submit` 时重验报告、候选与上下文摘要、前驱快照。前驱变动或撤销要拒绝。只有 `correct` 才能写入项目的 `shared/fact_graph/facts/`。协调器回读正文确认编号后，才将候选记为 `accepted`、清除 `candidateSettlement` 并发出项目事件。写入结果不明时，不能按成功恢复 Worker 会话。
 
 [退稿反馈](../../packages/hana-math/verification-report.mjs)保留实际问题和修订建议。`reason` 可以省略或为 `null`。报告过长时按 `submissionId` 在本人上下文分段读回。候选证明和独立目标覆盖使用不同的工具声明。覆盖核验仅使用指定的三份材料，不继承候选 Worker 会话。
@@ -30,7 +30,7 @@ Verifier 判断候选是否正确，Core 登记可引用的 Fact，Main 判断�
 
 `math_worker_handoff` 拒绝待审中交卷。三种状态都要摘要；`completed` 必须附事实编号，`blocked`、`needs_split` 可省。所附编号都查撤销记录和事实文件；无事实目录时回查本次已验编号。不要求由本人证明，也不检查是否足以解题。
 
-入图回读成立即可通知 `fact_accepted`，不用等交卷。私池[结算结果](../../packages/hana-math/project/private-results.mjs)在运行结束、点数归还后投递交卷或退出状态。普通项目交给 Main，精炼交给协调者。切勿把工具受理、实际完成、结果送到和审查确认当作同一件事。
+私池普通和精炼 Worker 在首条 Fact 登记、回读确认后不再续答。尚未执行的改派记为未送达，后续工作须重新派工。退稿则在原发言正常结束后按原委托处理反馈。普通项目立即向 Main 报告 `fact_accepted`，[结算](../../packages/hana-math/project/private-results.mjs)按同一运行和 Fact 编号查漏，不另报无交卷退出。精炼只通知分支协调者。点数仍等在途操作、会话、Core 和根任务全部结清才归还。登记不自动解决子目标或 Goal。
 
 [私池交付器](../../packages/hana-math/main-delivery.mjs)按实际事件保存需要送达的内容。忙碌时保留独立交卷，受理结果不明时不盲发。[定期审查](../../packages/hana-math/main-control-service.mjs)按 30 分钟和 4 小时的原锚点到期。Main 可自然结束当前回复。`math_team_goal acknowledge` 必须明确指定 `goalId`、`generation` 和完成的实际到期点。新进展、模式变化、换任都不清除审查。旧项目保留 `math_goal_main wait` 和原有自动续行控制。
 

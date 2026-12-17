@@ -1355,7 +1355,6 @@ const factGetMessages = Object.freeze({
   PROJECT_RECORD_INVALID: lines.invalidProject,
   PROJECT_OWNER_DENIED: 'This action requires an authorized external session. A legacy Main can use math_project_main for its own project controls.',
   HANDOFF_UNVERIFIED_FACTS: 'Cite only active verified Facts in this project. Wait for registration before reporting completion.',
-  HANDOFF_SUBMISSION_PENDING: 'A candidate is awaiting independent review. End this turn and check the verdict before handing off.',
   PROJECT_MAIN_DENIED: 'This action requires the project’s bound Main session and its own matching projectId (omit projectId or pass the exact bound projectId).',
   HORIZONS_NOMINATION_UNCONFIRMED: 'Nomination not confirmed. Continue research without waiting for review. Retry only with the same key and content.',
   HORIZONS_DIALOGUE_DENIED: 'Request unavailable to this Main. Do not forward the reply to another project or session.',
