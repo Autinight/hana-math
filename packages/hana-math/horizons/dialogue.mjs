@@ -1,5 +1,7 @@
 import { createHash } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
+import { substitute } from '../messages.mjs';
+import templates from '../messages.generated.mjs';
 import { createContextStore } from '../context-service.mjs';
 import { authorIdentity, authorKey, isOperator } from './actors.mjs';
 
@@ -24,7 +26,9 @@ function parseRequest(record, requestId) {
   }
   const actor = authorIdentity(record.actor);
   requireThat(record.schemaVersion === 2 && actor);
-  return { ...record, actor };
+  const { delivery, ...request } = record;
+  if (delivery !== undefined) request.settlement = delivery;
+  return { ...request, actor };
 }
 function sameAuthor(record, actor) {
   requireThat(isDeepStrictEqual(record.actor, authorIdentity(actor)));
@@ -68,23 +72,17 @@ export async function retireHorizonTasks(sdk, retired) {
   return settled;
 }
 
-function view(record) {
-  const { requestId, projectId, mode, status, taskId, actor, mainAgentId, mainSessionId } = record;
-  return { requestId, projectId, mode, status, taskId, [`${actor.role}AgentId`]: actor.agentId, mainAgentId, mainSessionId,
-    ...(record.cleanupPending && { cleanupPending: true }),
-    ...(status === 'replied' && { reply: record.reply, delivery: record.delivery }) };
+export function replyNotice(requestId) {
+  return { requestId, status: 'replied', next: 'A reply was recorded. Use math_horizons_dialogue with action check and the supplied requestId in this session.' };
 }
-function message(record, body) {
-  const { actor, projectId, mode, requestId } = record;
-  const role = actor.role === 'director' ? 'Director' : 'Operator';
-  return [
-    `Research Horizons | ${role} ${actor.agentId} (not the user) | ${projectId} | ${mode} | requestId=${requestId}`,
-    mode === 'discussion' ? 'Discuss only. Do not change the research plan.'
-      : 'Treat this instruction as you would the same instruction from the user.',
-    `Reply once via math_project_main({"action":"horizons_reply","requestId":"${requestId}","body":"..."}). Report actual results, not just acceptance.`,
-    'Optional: horizons_search for shared leads, not proof.',
-    '', body,
-  ].join('\n');
+
+function message({ actor, mode, requestId }, body, target) {
+  const senderRole = actor.role === 'director' ? 'Director' : 'Operator';
+  const modeLine = mode === 'discussion' ? 'Discuss the question without changing the research plan.'
+    : 'Apply this research instruction within the project’s existing authority. Report what you could carry out and any obstacle.';
+  const [template] = templates.D1;
+  const text = target.privatePool ? template.replace('math_project_main', 'math_team_main') : template;
+  return substitute(text, { senderRole, mode, requestId, modeLine, body }, 'D1');
 }
 
 export function createHorizonDialogue({ sdk, projects, archive, access, reviews }) {
@@ -109,6 +107,25 @@ export function createHorizonDialogue({ sdk, projects, archive, access, reviews 
     return result;
   }
 
+  async function replyStatus(record) {
+    let delivery = 'unconfirmed';
+    try {
+      const receipt = await sdk.tasks.getDelivery?.(record.taskId);
+      if (receipt?.delivered === true) delivery = 'delivered';
+      else if (receipt?.state && receipt.state !== 'delivered') delivery = receipt.state;
+    } catch { /* Reading a saved reply does not require a live notification. */ }
+    return { settlement: record.settlement, delivery };
+  }
+
+  async function view(record, guard) {
+    const { requestId, projectId, mode, status, taskId, actor, mainAgentId, mainSessionId } = record;
+    const answer = status === 'replied' ? { reply: record.reply, ...await replyStatus(record) } : {};
+    requireThat(await guard() !== false);
+    return { requestId, projectId, mode, status, taskId, [`${actor.role}AgentId`]: actor.agentId, mainAgentId, mainSessionId,
+      ...(mode === 'instruction' && { execution: 'unconfirmed' }),
+      ...(record.cleanupPending && { cleanupPending: true }), ...answer };
+  }
+
   async function inspect(record, actor, context, guard, fingerprint) {
     requireThat(record && text(context?.sessionPath) && record.caller === digest(context.sessionPath)
       && (context.sessionId == null || record.callerSessionId === context.sessionId));
@@ -125,8 +142,7 @@ export function createHorizonDialogue({ sdk, projects, archive, access, reviews 
         catch { record.cleanupPending = true; } // Retry cleanup on the next explicit check.
       }
     }
-    requireThat(await guard() !== false);
-    return view(record);
+    return view(record, guard);
   }
 
   async function check(actor, { requestId }, context, guard) {
@@ -169,19 +185,19 @@ export function createHorizonDialogue({ sdk, projects, archive, access, reviews 
       requireThat(await guard() !== false);
       sameMain(record, current);
       sending = true;
-      const sent = await sdk.sessions.send({ sessionId: current.sessionId, text: message(record, body) });
-      if (sent?.accepted === true && (sent.sessionId == null || sent.sessionId === current.sessionId)
+      const sent = await sdk.sessions.send({ sessionId: current.sessionId, text: message(record, body, current) });
+      if (sent?.accepted === true && sent.ok !== false && !sent.error && (sent.sessionId == null || sent.sessionId === current.sessionId)
         && (sent.sessionRef == null || sent.sessionRef.sessionId === current.sessionId)) record.status = 'accepted';
       else if (sent?.accepted === false) record.status = 'failed';
     } catch {
       if (!sending) record.status = 'failed';
     }
     if (record.status === 'failed' && record.taskId) {
-      try { await sdk.tasks.fail(record.taskId, 'Research Horizons request not sent.'); } catch { /* No retry. */ }
+      const receipt = await sdk.tasks.fail(record.taskId, 'Research Horizons request not sent.').catch(() => null);
+      if (receipt?.taskId !== record.taskId || receipt.status !== 'failed') record.cleanupPending = true;
     }
     await save(record);
-    requireThat(await guard() !== false);
-    return view(record);
+    return view(record, guard);
   }
 
   async function reply(target, { requestId, body }, context) {
@@ -202,29 +218,29 @@ export function createHorizonDialogue({ sdk, projects, archive, access, reviews 
         target.assertCurrent();
       }
       // Only a content-free notice may be queued. The original caller rechecks access on retrieval.
-      const notice = { requestId, status: 'replied', next: 'Read the reply with math_horizons_dialogue: check this requestId.' };
+      const notice = replyNotice(requestId);
       if (record.status === 'replied') {
         requireThat(record.reply === body, 'HORIZONS_IDEMPOTENCY_CONFLICT');
-        if (record.delivery !== 'completed') {
+        if (record.settlement !== 'completed') {
           const task = await sdk.tasks.get(record.taskId);
           ownTask(task, record, ['pending', 'running', 'completed']);
           if (task.status === 'completed') requireThat(isDeepStrictEqual(task.result, notice));
         }
       } else {
         ownTask(await sdk.tasks.get(record.taskId), record);
-        Object.assign(record, { status: 'replied', reply: body, delivery: 'unconfirmed' });
+        Object.assign(record, { status: 'replied', reply: body, settlement: 'unconfirmed' });
         await store.writeGuarded(file(requestId), JSON.stringify(record), { guard: target.assertCurrent, recheck });
       }
       await recheck();
-      if (record.delivery !== 'completed') {
+      if (record.settlement !== 'completed') {
         try {
           // The SDK permits retrying the identical next-step result on the same task, never the question.
           const done = await sdk.tasks.complete(record.taskId, notice);
-          if (done?.taskId === record.taskId && done.status === 'completed') record.delivery = 'completed';
+          if (done?.taskId === record.taskId && done.status === 'completed') record.settlement = 'completed';
         } catch { /* The original caller can recover the saved reply via check. */ }
-        if (record.delivery === 'completed') await save(record);
+        if (record.settlement === 'completed') await save(record);
       }
-      return { requestId, status: 'replied', delivery: record.delivery };
+      return { requestId, status: 'replied', ...await replyStatus(record) };
     }
   }
 

@@ -9,7 +9,10 @@ import { setTimeout as wait } from 'node:timers/promises';
 import { promisify } from 'node:util';
 import { createHorizonArchive } from '../packages/hana-math/horizons/archive.mjs';
 import { createHorizonHandoffs } from '../packages/hana-math/horizons/handoffs.mjs';
-import { checkedSources } from '../packages/hana-math/horizons/tools.mjs';
+import { createPrivatePool } from '../packages/hana-math/private-pool.mjs';
+import { createHorizonAccess } from '../packages/hana-math/horizons/access.mjs';
+import { padStrictNullableFields, validateStrictJsonSchemaValue } from '../packages/hana-math/action-registry.mjs';
+import { checkedSources, registerHorizonTools } from '../packages/hana-math/horizons/tools.mjs';
 import { createHorizonReviews } from '../packages/hana-math/horizons/reviews.mjs';
 import { defer, fixture, origin } from './helpers/project-service-fixture.mjs';
 
@@ -337,4 +340,72 @@ test('27: queued callback survives lost create response; missing startup evidenc
   assert.equal((await projects.list(origin)).projects.length, 2);
   assert.equal(f.calls.schedules.filter(s => s.handlerKey === 'math-project-setup').length, 2);
   await idle(projectId);
+});
+
+test('T54 a handoff pins a private team without granting or starting it, including after a name change', async t => {
+  const f = await fixture(t, { privatePool: true, recoveryIdle: true });
+  const { sdk, dataDir, service: projects } = f;
+  const pool = createPrivatePool(sdk);
+  const archive = createHorizonArchive({ dataDir });
+  const bridge = { projects, archive, pool, access: createHorizonAccess(sdk), proofArtifacts: projects.proofArtifacts };
+  const handoffs = createHorizonHandoffs({ dataDir, ...bridge, checkSources: (...args) => checkedSources(bridge, ...args) });
+  const tools = new Map();
+  await registerHorizonTools({ tools: { async register(tool) { tools.set(tool.name, tool); } } }, { ...bridge, handoffs });
+  const { candidateGoalId } = await archive.write(await projects.authorizeOperator(origin),
+    { action: 'candidate', body: problem, reason: 'Bound four components.', idempotencyKey: 'candidate' });
+  const tool = tools.get('math_horizons_handoff');
+  const run = async (args, code) => {
+    const input = padStrictNullableFields(args, tool.parameters);
+    assert.equal(validateStrictJsonSchemaValue(input, tool.parameters).ok, true);
+    const result = await tool.execute({ ...input, context: origin });
+    assert.equal(result.details.error?.code, code, JSON.stringify(result.details));
+    assert.doesNotMatch(JSON.stringify(result), /person-|fixture-provider|sessionPath|secret/);
+    return result.details;
+  };
+  const model = { provider: 'fixture-provider', id: 'fixture-model' };
+  const admin = { actor: 'operator', guard() {} };
+  const create = romanName => pool.saveProfile({ expectedRevision: 0,
+    changes: { romanName, displayName: 'secret', cost: 1, model } }, admin);
+  const iris = await create('Iris');
+  const prepare = { action: 'prepare', candidateGoalId, mode: 'create', expectedVersion: 1,
+    researchers: ['Iris'], capacity: 2, idempotencyKey: 'prep' };
+  assert.equal(Object.hasOwn(tool.parameters.properties, 'workers'), false);
+  await run({ ...prepare, researchers: null }, 'HORIZONS_INVALID_INPUT');
+  const { handoffId } = await run(prepare);
+  assert.equal(f.calls.tasks.length, 0);
+  const queued = await run({ action: 'execute', handoffId });
+  assert.equal(queued.state, 'queued');
+  const { projectId } = queued;
+  await finishSetup(f, queued);
+  const start = { action: 'start', handoffId };
+  assert.equal((await run({ action: 'check', handoffId })).state, 'ready');
+  await assert.rejects(pool.roster(projectId), { code: 'POOL_ROSTER_REQUIRED' });
+  await run(start, 'HORIZONS_ROSTER_REQUIRED');
+  const authorize = (expectedRevision, capacity, researchers) => projects.privateProjectSettings('authorize',
+    { projectId, expectedRevision, capacity, researchers }, () => {});
+  await authorize(0, 1, ['Iris']);
+  await run(start, 'HORIZONS_ROSTER_CHANGED');
+  await authorize(1, 2, []);
+  await run(start, 'HORIZONS_ROSTER_CHANGED');
+  await authorize(2, 2, ['Iris']);
+  const list = sdk.models.listAvailable;
+  sdk.models.listAvailable = async () => ({ models: [] });
+  await run(start, 'HORIZONS_MODEL_NOT_AVAILABLE');
+  assert.equal((await run({ action: 'check', handoffId })).state, 'ready');
+  sdk.models.listAvailable = list;
+  await pool.saveProfile({ profileId: iris.profileId, expectedRevision: 1, changes: { displayName: 'new' } }, admin);
+  assert.equal(f.calls.sends.length, 0);
+  assert.equal((await run(start)).state, 'started');
+  await run(start, 'HORIZONS_PROJECT_NOT_IDLE');
+  await t.waitFor(async () => assert.equal((await projects.horizonReceipt(projectId, origin)).startup.state, 'accepted'));
+  assert.equal(f.calls.sends.length, 1);
+  assert.match(f.calls.sends[0].text, /Iris/);
+
+  const next = await run({ ...prepare, idempotencyKey: 'next' });
+  await pool.saveProfile({ profileId: iris.profileId, expectedRevision: 2, changes: { romanName: 'Lina' } }, admin);
+  await create('Iris');
+  const before = f.calls.tasks.length;
+  await run({ action: 'execute', handoffId: next.handoffId }, 'HORIZONS_ROSTER_CHANGED');
+  assert.equal(f.calls.tasks.length, before);
+  assert.equal((await run({ ...prepare, researchers: [], idempotencyKey: 'alone' })).state, 'prepared');
 });

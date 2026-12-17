@@ -12,6 +12,8 @@ const flights = new Set();
 // Legacy states remain on disk until an explicit dispatch replaces them.
 const prepared = new Set(['prepared', 'pending_create', 'create_approved']);
 const startable = new Set(['ready', 'pending_start', 'start_approved']);
+// Main and Worker selection finish before the project allocates a Goal.
+const selectionFailures = new Set(['MODEL_NOT_AVAILABLE', 'INVALID_THINKING_LEVEL', 'TOOL_SELECTION_UNCONFIRMED']);
 const linked = new Set([...startable, 'start_rejected', 'start_unconfirmed', 'started']);
 const project = id => typeof id === 'string' && /^project-[a-z0-9][a-z0-9-]{0,59}$/.test(id);
 const task = id => typeof id === 'string' && /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,255}$/.test(id);
@@ -33,12 +35,15 @@ async function check(guard) {
   fail('DENIED');
 }
 
-function parseDraft(input) {
-  const { candidateGoalId, expectedVersion: version, mode, workers, idempotencyKey } = input;
-  const common = ['action', 'candidateGoalId', 'expectedVersion', 'mode', 'workers', 'idempotencyKey'];
-  requireInput(candidate(candidateGoalId) && positive(version) && isProjectWorkerCount(workers)
+function parseDraft(input, pool) {
+  const { candidateGoalId, expectedVersion: version, mode, workers, researchers, capacity, idempotencyKey } = input;
+  const staffing = pool ? { researchers, capacity } : { workers };
+  const common = ['action', 'candidateGoalId', 'expectedVersion', 'mode', 'idempotencyKey', ...Object.keys(staffing)];
+  requireInput(candidate(candidateGoalId) && positive(version)
     && typeof idempotencyKey === 'string' && IDEMPOTENCY_KEY_RE.test(idempotencyKey));
-  const draft = { candidateGoalId, version, mode, workers };
+  if (pool) requireInput(positive(capacity) && Array.isArray(researchers) && new Set(researchers).size === researchers.length);
+  else requireInput(isProjectWorkerCount(workers));
+  const draft = { candidateGoalId, version, mode, ...staffing };
   if (mode === 'create') {
     fields(input, [...common, 'referenceProjectIds']);
     const { referenceProjectIds: refs = [] } = input;
@@ -52,6 +57,21 @@ function parseDraft(input) {
     && typeof sourceArtifactId === 'string' && /^pa-[a-f0-9]{12}$/.test(sourceArtifactId)
     && typeof contentHash === 'string' && /^[a-f0-9]{64}$/.test(contentHash));
   return { ...draft, sourceProjectId, sourceArtifactId, contentHash };
+}
+
+function inspectRoster(pool, draft, projectId) {
+  return pool.transaction(({ index }) => {
+    const byName = new Map(Object.entries(index.people).map(([id, person]) => [person.romanName, id]));
+    const selected = draft.researchers.map(name => byName.get(name));
+    if (selected.includes(undefined) || draft.profileIds && !same(selected, draft.profileIds)) fail('ROSTER_CHANGED');
+    if (projectId) {
+      const grant = index.grants[projectId];
+      if (!grant) fail('ROSTER_REQUIRED');
+      if (grant.capacity !== draft.capacity || grant.members.length !== selected.length
+        || grant.members.some(member => !selected.includes(member.id))) fail('ROSTER_CHANGED');
+    }
+    return selected;
+  });
 }
 
 async function load(file) {
@@ -141,6 +161,7 @@ export function createHorizonHandoffs({ dataDir, archive, projects, proofArtifac
 
   async function dispatch(row, context, guard, save) {
     const { mode, problem, workers, referenceProjectIds, sourceProjectId, sourceArtifactId } = row.draft;
+    const setup = workers === undefined ? { startGoal: false } : { workers, startGoal: false };
     row.state = 'create_unconfirmed';
     row.attempts = (row.attempts ?? 0) + 1;
     await save();
@@ -164,13 +185,13 @@ export function createHorizonHandoffs({ dataDir, archive, projects, proofArtifac
     try {
       if (mode === 'create') {
         const refs = referenceProjectIds.map(projectId => ({ projectId }));
-        receipt = await projects.create({ problem, workers, ...(refs.length && { referenceProjects: refs }), startGoal: false },
+        receipt = await projects.create({ problem, ...setup, ...(refs.length && { referenceProjects: refs }) },
           context, async receipt => { await remember(receipt); await check(guard); });
       } else {
         // Namespace the fork key by this handoff, never by an untrusted
         // caller-supplied key that could alias an unrelated fork on this source.
         receipt = await projects.forkFromProof({ mode, sourceProjectId, sourceArtifactId, newProblem: problem,
-          workers, startGoal: false, idempotencyKey: row.handoffId }, context);
+          ...setup, idempotencyKey: row.handoffId }, context);
       }
     } catch (error) {
       if (!row.projectId && project(error?.projectId)) await remember(error);
@@ -219,12 +240,12 @@ export function createHorizonHandoffs({ dataDir, archive, projects, proofArtifac
     return actual;
   }
 
-  async function run(rawActor, input, context, guard) {
+  async function run(rawActor, input, context, guard, pool) {
     const actor = authorIdentity(rawActor);
     if (!actor || typeof context?.sessionPath !== 'string' || !context.sessionPath.trim()) fail('DENIED');
     const { action, handoffId } = input ?? {};
     requireInput(['prepare', 'execute', 'check', 'start'].includes(action));
-    const proposal = action === 'prepare' ? parseDraft(input) : null;
+    const proposal = action === 'prepare' ? parseDraft(input, pool) : null;
     if (!proposal) {
       fields(input, ['action', 'handoffId']);
       requireInput(typeof handoffId === 'string' && /^handoff-[a-f0-9]{32}$/.test(handoffId));
@@ -238,6 +259,7 @@ export function createHorizonHandoffs({ dataDir, archive, projects, proofArtifac
         const row = rows.find(r => proposal ? r.key === key : r.handoffId === handoffId);
         if (proposal) {
           const draft = await inspect(actor, proposal, guard);
+          if (pool) draft.profileIds = await inspectRoster(pool, draft);
           if (row) {
             if (!same(draft, row.draft)) fail('IDEMPOTENCY_CONFLICT');
             return summary(row);
@@ -250,7 +272,7 @@ export function createHorizonHandoffs({ dataDir, archive, projects, proofArtifac
         }
         if (!row) fail('NOT_FOUND');
         const starting = action === 'start';
-        if (row.projectId && !starting) await inspectHistory(actor, row.draft);
+        if (action === 'check' || (row.projectId && !starting)) await inspectHistory(actor, row.draft);
         else await inspect(actor, row.draft, guard);
         if (row.state === 'receipt_mismatch' || row.state === 'create_failed') {
           if (action === 'check') return summary(row);
@@ -261,6 +283,8 @@ export function createHorizonHandoffs({ dataDir, archive, projects, proofArtifac
           if (!prepared.has(row.state) && !(row.state === 'create_unconfirmed' && row.draft.mode === 'derive_new_goal')) {
             fail('CREATE_UNCONFIRMED');
           }
+          if (pool && !row.draft.researchers) fail('ROSTER_REQUIRED');
+          if (row.draft.researchers) await inspectRoster(pool, row.draft);
           row.executedBy ??= actor;
           await dispatch(row, context, guard, save);
         }
@@ -270,13 +294,21 @@ export function createHorizonHandoffs({ dataDir, archive, projects, proofArtifac
           if (actual?.goalState !== 'unmanaged' || actual.startup?.state !== 'skipped') fail('PROJECT_NOT_IDLE');
           if (row.state === 'start_unconfirmed') fail('START_UNCONFIRMED');
           if (!startable.has(row.state)) fail('PROJECT_NOT_IDLE');
+          if (row.draft.researchers) await inspectRoster(pool, row.draft, row.projectId);
+          const before = row.state;
           row.startedBy = actor;
           row.state = 'start_unconfirmed';
           await save();
           await check(guard);
           let result;
           try { result = await projects.goal('start', { projectId: row.projectId, authorized: true }, context); }
-          catch { fail('START_UNCONFIRMED'); }
+          catch (error) {
+            if (!selectionFailures.has(error?.code)) fail('START_UNCONFIRMED');
+            row.state = before;
+            delete row.startedBy;
+            await save();
+            fail(error.code);
+          }
           if (result?.projectId !== row.projectId || result.state !== 'active') fail('START_UNCONFIRMED');
           row.state = 'started';
           await save();

@@ -18,7 +18,7 @@ const statuses = {
 function parameters(action, url) {
   const input = { action };
   for (const [key, value] of new URL(url).searchParams) {
-    if (!horizonReader.allowedKeysByAction[action].has(key) || Object.hasOwn(input, key)) return null;
+    if (key === 'cursor' || !horizonReader.allowedKeysByAction[action].has(key) || Object.hasOwn(input, key)) return null;
     if (key === 'limit' || key === 'offset') {
       if (!/^\d{1,7}$/.test(value)) return null;
       input[key] = Number(value);

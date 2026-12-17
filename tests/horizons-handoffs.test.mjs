@@ -216,6 +216,7 @@ test('candidate and evidence changes block execution but do not erase historical
   const f = await setup(t);
   const { handoffId } = await f.prepare();
   f.sources[0].version++;
+  assert.equal((await f.run('check', handoffId)).state, 'prepared');
   await rejects(f.run('execute', handoffId), 'SOURCE_CHANGED');
   f.sources[0].version--;
   f.sources[0].claims[0].status = 'needs_review';

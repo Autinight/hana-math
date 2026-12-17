@@ -1,6 +1,10 @@
+import { readCursorSchema, readPages } from '../read-pages.mjs';
+import { MODEL_TOOL_TEXT_BYTES } from '../fact-page.mjs';
 import { defineActionTool } from '../action-registry.mjs';
+import { names as researchers, capacity } from '../team-tools.mjs';
 import { MAX_PROJECT_WORKERS } from '../project-workers.mjs';
 import { checkEvidence, evidencePolicy } from './evidence.mjs';
+import { replyNotice } from './dialogue.mjs';
 import { isOperator } from './actors.mjs';
 
 const text = maxLength => ({ type: 'string', minLength: 1, maxLength });
@@ -23,16 +27,17 @@ const claims = { type: 'array', maxItems: 8, description: 'Exact statements quot
 const page = { offset: { type: 'integer', minimum: 0, maximum: 1000000 }, limit: { type: 'integer', minimum: 1, maximum: 100 } };
 const idempotencyKey = { ...text(128), description: 'Unique per change. Reuse exactly the same key and arguments only for a retry.' };
 const readonly = (required, optional = []) => ({ required, optional, sideEffects: false });
+const paged = (required, optional = []) => readonly(required, [...optional, 'cursor']);
 const change = (required, optional = []) => ({ required: [...required, 'idempotencyKey'], optional });
 const invalid = () => Object.assign(new Error('Invalid research archive request'), { code: 'HORIZONS_INVALID_INPUT' });
 
 export const horizonReader = defineActionTool({
   name: 'math_horizons',
   description: 'Search research notes by kind or get one by exactly one full ID. Review sources are leads, not verified results. No project is required to read independent notes.',
-  properties: { ...lookup, kind: oneOf('inspiration', 'aspiration', 'nomination', 'candidate'), query: { type: 'string', maxLength: 512 }, ...page,
+  properties: { cursor: readCursorSchema, ...lookup, kind: oneOf('inspiration', 'aspiration', 'nomination', 'candidate'), query: { type: 'string', maxLength: 512 }, ...page,
     relatedTo: id, originProjectId: projectId, nominationStatus: oneOf('Pending', 'Accepted', 'Merged', 'Deferred', 'Declined') },
-  actions: { search: readonly([], ['kind', 'query', 'offset', 'limit', 'relatedTo', 'originProjectId', 'nominationStatus']),
-    get: readonly([], Object.keys(lookup)), alerts: readonly([], ['offset', 'limit']) },
+  actions: { search: paged([], ['kind', 'query', 'offset', 'limit', 'relatedTo', 'originProjectId', 'nominationStatus']),
+    get: paged([], Object.keys(lookup)), alerts: paged([], ['offset', 'limit']) },
 });
 
 const editor = defineActionTool({
@@ -66,36 +71,39 @@ const curation = defineActionTool({
 const sources = defineActionTool({
   name: 'math_horizons_sources',
   description: 'Search across projects (projectIds is an optional filter), list refinement reviews, read a dr-* review, check_fact by full factId or check_artifact with full contentHash. Use decide_contribution with recorded and the inspirationId sourced from this review directly or via a merged nomination. Reviews and artifact IDs do not verify new claims.',
-  properties: { projectId, reviewId, ...page, artifactId, contentHash, factId, inspirationId: id, idempotencyKey,
+  properties: { cursor: readCursorSchema, projectId, reviewId, ...page, artifactId, contentHash, factId, inspirationId: id, idempotencyKey,
     contributionId: { ...id, pattern: '^hc-[0-9a-f]{64}$' }, decision: oneOf('recorded', 'skipped'), reason,
     projectIds: { type: 'array', minItems: 1, items: projectId }, query: text(256) },
-  actions: { list_reviews: readonly(['projectId'], ['offset', 'limit']), read_review: readonly(['projectId', 'reviewId']),
-    search_sources: readonly(['query'], ['projectIds', 'offset', 'limit']), locate: readonly(['projectId']),
+  actions: { list_reviews: paged(['projectId'], ['offset', 'limit']), read_review: paged(['projectId', 'reviewId']),
+    search_sources: paged(['query'], ['projectIds', 'offset', 'limit']), locate: paged(['projectId']),
     decide_contribution: change(['projectId', 'reviewId', 'contributionId', 'decision', 'reason'], ['inspirationId']),
-    check_fact: readonly(['projectId', 'factId']), check_artifact: readonly(['projectId', 'artifactId', 'contentHash']) },
+    check_fact: paged(['projectId', 'factId']), check_artifact: paged(['projectId', 'artifactId', 'contentHash']) },
 });
 
 const conversation = defineActionTool({
   name: 'math_horizons_dialogue',
   description: 'Ask any project\'s current Main a question or give an instruction. Check by requestId in the original session. Acceptance is not a reply or proof of execution. Use math_goal for Goal control.',
-  properties: { projectId, mode: oneOf('discussion', 'instruction'), body: text(8192), requestId: id, idempotencyKey },
-  actions: { ask: change(['projectId', 'mode', 'body']), check: readonly(['requestId']) },
+  properties: { cursor: readCursorSchema, projectId, mode: oneOf('discussion', 'instruction'), body: text(8192), requestId: id, idempotencyKey },
+  actions: { ask: change(['projectId', 'mode', 'body']), check: paged(['requestId']) },
 });
 
-const handoff = defineActionTool({
-  name: 'math_horizons_handoff',
-  description: 'Use prepare to save an open candidate, then execute to create a project without starting it. Use links with either candidateGoalId or projectId to recover handoffId across sessions, including unfinished work. For missing receipts, search by candidateGoalId. Use check for receipts and start to launch a ready project. Never use for succession.',
-  properties: { candidateGoalId: id, expectedVersion: version, handoffId: id, projectId, sourceProjectId: projectId,
-    mode: oneOf('create', 'derive_new_goal'), sourceArtifactId: artifactId, contentHash, idempotencyKey,
-    workers: { type: 'integer', minimum: 1, maximum: MAX_PROJECT_WORKERS },
-    referenceProjectIds: { type: 'array', minItems: 1, maxItems: 8, items: projectId } },
-  actions: {
-    prepare: change(['candidateGoalId', 'expectedVersion', 'mode', 'workers'], ['referenceProjectIds', 'sourceProjectId', 'sourceArtifactId', 'contentHash']),
-    execute: { required: ['handoffId'], optional: [], sideEffects: true }, check: readonly(['handoffId']),
-    start: { required: ['handoffId'], optional: [], sideEffects: true },
-    links: readonly([], ['candidateGoalId', 'projectId']),
-  },
-});
+function handoffTool(pool) {
+  const staffing = pool ? { researchers, capacity } : { workers: { type: 'integer', minimum: 1, maximum: MAX_PROJECT_WORKERS } };
+  return defineActionTool({
+    name: 'math_horizons_handoff',
+    description: 'Use prepare to save an open candidate, then execute to create a project without starting it. Use links with either candidateGoalId or projectId to recover handoffId across sessions, including unfinished work. For missing receipts, search by candidateGoalId. Use check for receipts and start to launch a ready project. Never use for succession.',
+    properties: { cursor: readCursorSchema, candidateGoalId: id, expectedVersion: version, handoffId: id, projectId, sourceProjectId: projectId,
+      mode: oneOf('create', 'derive_new_goal'), sourceArtifactId: artifactId, contentHash, idempotencyKey,
+      ...staffing,
+      referenceProjectIds: { type: 'array', minItems: 1, maxItems: 8, items: projectId } },
+    actions: {
+      prepare: change(['candidateGoalId', 'expectedVersion', 'mode', ...Object.keys(staffing)], ['referenceProjectIds', 'sourceProjectId', 'sourceArtifactId', 'contentHash']),
+      execute: { required: ['handoffId'], optional: [], sideEffects: true }, check: readonly(['handoffId']),
+      start: { required: ['handoffId'], optional: [], sideEffects: true },
+      links: paged([], ['candidateGoalId', 'projectId']),
+    },
+  });
+}
 
 export function validateHorizonRequest(spec, raw) {
   const input = spec.validateAndStrip(raw, { checkActionRequired: true, errorCode: 'HORIZONS_INVALID_INPUT' });
@@ -186,7 +194,9 @@ async function fromReview(archive, actor, { inspirationId, projectId, reviewId }
 async function readSource(services, actor, input, guard) {
   const { projectId, reviewId, artifactId, contentHash } = input;
   if (input.action === 'search_sources') return services.sources.search(actor, input, guard);
-  if (input.action === 'locate') return services.sources.locate(actor, projectId);
+  if (input.action === 'locate') {
+    return await services.sources.locate(actor, projectId) ?? { projectId, lifecycle: 'unavailable' };
+  }
   if (input.action === 'decide_contribution') {
     if (input.decision === 'recorded' && !await fromReview(services.archive, actor, input, guard)) throw invalid();
     return services.reviews.decide(actor, input, guard);
@@ -245,33 +255,54 @@ async function withAuthor({ access, projects }, context, run) {
 }
 
 export async function registerHorizonTools(sdk, services) {
-  const { archive, dialogue } = services;
+  const { archive, dialogue, pool } = services;
+  const handoff = handoffTool(pool);
   for (const spec of [horizonReader, editor, curation, sources, conversation, handoff]) {
     await sdk.tools.register({ name: spec.name, description: spec.description, parameters: spec.strictSchema,
       async execute(args) {
         try {
           const { context, ...raw } = args;
-          const input = validateHorizonRequest(spec, raw);
+          const query = validateHorizonRequest(spec, raw);
+          const { cursor, ...input } = query;
           const result = await withAuthor(services, context, async (actor, guard) => {
-            if (spec === conversation) return dialogue[input.action](actor, input, context, guard);
+            const page = data => readPages([spec.name, actor], query, () => data, guard);
+            if (spec === conversation) {
+              const data = await dialogue[input.action](actor, input, context, guard);
+              if (!cursor && Buffer.byteLength(JSON.stringify(data)) <= MODEL_TOOL_TEXT_BYTES) return data;
+              const { reply, delivery, settlement, ...receipt } = data;
+              if (input.action === 'ask') return { ...receipt, settlement, delivery, ...replyNotice(receipt.requestId) };
+              // Notification progress can change mid-read. Reserve the longest status
+              // on the wire without tying the saved answer's cursor to either status.
+              const part = await page({ ...receipt, settlement: 'unconfirmed', delivery: 'unconfirmed', reply });
+              if (part.settlement) part.settlement = settlement;
+              if (part.delivery) part.delivery = delivery;
+              return part;
+            }
             if (spec === handoff) {
-              const data = input.action === 'links' ? await services.handoffs.links(actor, input.projectId ? { projectId: input.projectId } : { candidateGoalId: input.candidateGoalId })
-                : await services.handoffs.run(actor, input, context, guard);
+              if (input.action === 'links') {
+                const { action, ...selector } = input;
+                return page(await services.handoffs.links(actor, selector));
+              }
+              const data = await services.handoffs.run(actor, input, context, guard, pool);
               await guard();
               return data;
             }
-            if (spec === sources || spec === horizonReader) {
-              const data = spec === sources ? await readSource(services, actor, input, guard) : await readHorizon(services, actor, input, guard);
+            if (spec === horizonReader) return page(await readHorizon(services, actor, input, guard));
+            if (spec === sources) {
+              const data = await readSource(services, actor, input, guard);
+              if (input.action !== 'decide_contribution') return page(data);
               await guard();
               return data;
             }
-            if (input.reviewId) await services.reviews.read(actor, { projectId: input.originProjectId, reviewId: input.reviewId }, guard);
-            return archive.write(actor, input, guard);
+            const verifySource = input.reviewId
+              ? () => services.reviews.read(actor, { projectId: input.originProjectId, reviewId: input.reviewId }, guard)
+              : undefined;
+            return archive.write(actor, input, guard, verifySource);
           });
           return reply(result);
         } catch (error) {
           // Never forward the Host exception, filesystem paths or another actor's source text.
-          const code = /^HORIZONS_[A-Z0-9_]{1,72}$/.test(error?.code) ? error.code : 'HORIZONS_UNAVAILABLE';
+          const code = /^(?:HORIZONS_[A-Z0-9_]{1,72}|READ_POSITION_INVALID|READ_ENVELOPE_LIMIT)$/.test(error?.code) ? error.code : 'HORIZONS_UNAVAILABLE';
           const conflict = code === 'HORIZONS_VERSION_CONFLICT' ? error.details : null;
           const details = conflict && Number.isSafeInteger(conflict.currentVersion) ? {
             currentVersion: conflict.currentVersion,

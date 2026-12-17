@@ -15,7 +15,7 @@ const question = { action: 'ask', mode: 'discussion', body: 'Where is the bounda
 const director = 'ordinary-user-agent';
 const denied = { code: 'HORIZONS_DIALOGUE_DENIED' };
 
-async function setup(t, { bind = true } = {}) {
+async function setup(t, { bind = true, team = false } = {}) {
   const f = await fixture(t), p = await f.create();
   const { sdk, dataDir } = f;
   f.agents.push({ id: director, state: 'active', deletedAt: null, visibility: 'public', ownerPluginId: null });
@@ -24,7 +24,8 @@ async function setup(t, { bind = true } = {}) {
   sdk.tasks.list = async options => { assert.deepEqual(options, { scope: 'own' }); return structuredClone([...f.tasks.values()]); };
   const access = createHorizonAccess(sdk), archive = createHorizonArchive({ dataDir });
   if (bind) await access.bind({ agentId: director, expectedRevision: 0 });
-  const reopen = () => createHorizonDialogue({ sdk, projects: f.service, archive: createHorizonArchive({ dataDir }), access });
+  const projects = team ? { ...f.service, horizonTarget: async id => ({ ...await f.service.horizonTarget(id), privatePool: true }) } : f.service;
+  const reopen = () => createHorizonDialogue({ sdk, projects, archive: createHorizonArchive({ dataDir }), access });
   const dialogue = reopen();
   function execute(input, context = origin, service = dialogue) {
     return access.withDirector(context, (actor, guard) => service[input.action](actor, input, context, guard));
@@ -170,7 +171,7 @@ test('session task and delivery stay with the original caller; retry and restart
   assert.equal(first.status, 'accepted');
   assert.equal(first.reply, undefined);
   assert.equal(f.calls.sends.at(-1).sessionId, p.status.main.sessionId);
-  for (const word of [director, 'discussion', requestId, 'math_project_main', 'horizons_reply', question.body]) assert.ok(f.calls.sends.at(-1).text.includes(word));
+  for (const word of ['Director', 'discussion', requestId, 'math_project_main', 'horizons_reply', question.body]) assert.ok(f.calls.sends.at(-1).text.includes(word));
   const task = f.calls.tasks.at(-1);
   assert.equal(task.callToken, origin.callToken);
   assert.equal(task.scope, 'session');
@@ -181,11 +182,13 @@ test('session task and delivery stay with the original caller; retry and restart
   assert.equal(f.calls.tasks.length, before + 1);
   const tools = await register(t, f, dialogue);
   const complete = sdk.tasks.complete;
+  let notification = { state: 'published', delivered: false };
+  sdk.tasks.getDelivery = async id => { assert.equal(id, taskId); return notification; };
   let completions = 0;
   sdk.tasks.complete = (...args) => { completions++; return complete(...args); };
   const body = 'Only in the pairing argument.';
   const answered = await tools.get('math_project_main').execute({ action: 'horizons_reply', body, requestId, context: p.context });
-  assert.deepEqual(answered.details, { requestId, status: 'replied', delivery: 'completed' });
+  assert.deepEqual(answered.details, { requestId, status: 'replied', settlement: 'completed', delivery: 'published' });
   assert.deepEqual(await reply(requestId, body), answered.details);
   await assert.rejects(reply(requestId, 'other answer'), { code: 'HORIZONS_IDEMPOTENCY_CONFLICT' });
   assert.equal(completions, 1);
@@ -193,7 +196,13 @@ test('session task and delivery stay with the original caller; retry and restart
   assert.match(f.tasks.get(taskId).result.next, /math_horizons_dialogue/);
   assert.doesNotMatch(JSON.stringify(f.tasks.get(taskId).result), /pairing argument|sessionPath/);
   assert.equal(f.tasks.get(taskId).parentSessionPath, origin.sessionPath);
-  assert.equal((await check(requestId, origin, reopen())).reply, body);
+  notification = { state: 'delivered', delivered: true };
+  assert.equal((await check(requestId)).delivery, 'delivered');
+  sdk.tasks.getDelivery = async () => { throw new Error('temporarily offline'); };
+  const recovered = await check(requestId, origin, reopen());
+  assert.equal(recovered.reply, body);
+  assert.equal(recovered.delivery, 'unconfirmed');
+  assert.equal(recovered.settlement, 'completed');
   await assert.rejects(check(requestId, { ...origin, sessionPath: '/fixture/other' }), denied);
   const data = await readFile(path.join(f.dataDir, 'horizons/dialogue', `${requestId}.json`), 'utf8');
   assert.doesNotMatch(data, /callToken|opaque-origin-token|opaque-main-token/);
@@ -213,7 +222,7 @@ test('legacy Director requests keep the original binding, session and retry key 
   const before = f.calls.sends.length;
   assert.equal((await ask({}, reopen())).taskId, taskId);
   assert.equal(f.calls.sends.length, before);
-  assert.equal((await reply(requestId, 'old session')).delivery, 'completed');
+  assert.equal((await reply(requestId, 'old session')).settlement, 'completed');
   assert.equal((await check(requestId)).reply, 'old session');
   assert.equal((await access.bind({ agentId: director, expectedRevision: 1 })).revision, 1);
   assert.equal((await check(requestId)).reply, 'old session');
@@ -248,8 +257,8 @@ test('operator replies follow the original session through binding, rotation and
   assert.equal(first.operatorAgentId, operator.agentId);
   assert.equal(first.directorAgentId, undefined);
   assert.equal(f.calls.sends.length, before + 1);
-  assert.match(f.calls.sends.at(-1).text, /Operator session-/);
-  assert.doesNotMatch(f.calls.sends.at(-1).text, /Director|\/fixture\//);
+  assert.match(f.calls.sends.at(-1).text, /Research Horizons · Operator · discussion/);
+  assert.doesNotMatch(f.calls.sends.at(-1).text, /Director|session-|\/fixture\//);
   const check = { action: 'check', requestId: first.requestId };
   await call(check, { ...origin, sessionPath: '/fixture/other' }, denied.code);
   await call(check, { ...origin, sessionId: 'other' }, denied.code);
@@ -268,7 +277,7 @@ test('operator replies follow the original session through binding, rotation and
   await register();
   const bodies = ['Only in the final comparison.', 'A different answer.'];
   const replies = await Promise.allSettled(bodies.map(body => reply(first.requestId, body)));
-  const winner = replies.findIndex(r => r.value?.delivery === 'completed');
+  const winner = replies.findIndex(r => r.value?.settlement === 'completed');
   assert.notEqual(winner, -1);
   assert.equal(replies[1 - winner].reason?.code, 'HORIZONS_IDEMPOTENCY_CONFLICT');
   assert.doesNotMatch(JSON.stringify(f.tasks.get(first.taskId).result), /final comparison|different answer/);
@@ -282,7 +291,7 @@ test('discussion, a follow-up and an instruction keep distinct replies and the s
   const turns = [
     ['discussion', question.body, 'In the pairing argument.'],
     ['discussion', 'Which endpoints are paired?', 'The adjacent endpoints.'],
-    ['instruction', 'Check four boundaries first.', 'The four-boundary case is still unresolved.'],
+    ['instruction', 'Check four boundaries first.\n  Preserve {{requestId}} and math_project_main.  ', 'The four-boundary case is still unresolved.'],
   ];
   const sent = [];
   for (const [mode, body, answer] of turns) {
@@ -292,8 +301,9 @@ test('discussion, a follow-up and an instruction keep distinct replies and the s
     assert.equal(mainSessionId, p.status.main.sessionId);
     const message = f.calls.sends.at(-1);
     assert.equal(message.sessionId, mainSessionId);
-    assert.ok(message.text.includes(`${director} (not the user)`));
-    assert.ok(message.text.includes(mode === 'discussion' ? 'Discuss only' : 'Treat this instruction as you would the same instruction from the user.'));
+    assert.ok(message.text.startsWith(`Research Horizons · Director · ${mode} · request ${requestId}\n`));
+    assert.ok(!message.text.includes(director));
+    assert.ok(message.text.includes(mode === 'discussion' ? 'without changing the research plan' : 'within the project’s existing authority'));
     assert.ok(message.text.endsWith(body));
     const instructions = message.text.slice(0, -body.length);
     assert.doesNotMatch(instructions, /\p{Script=Han}/u);
@@ -305,10 +315,47 @@ test('discussion, a follow-up and an instruction keep distinct replies and the s
   for (const [i, id] of sent.entries()) {
     const receipt = await check(id, origin, reopen());
     assert.equal(receipt.mode, turns[i][0]);
+    if (receipt.mode === 'instruction') assert.equal(receipt.execution, 'unconfirmed');
     assert.equal(receipt.reply, turns[i][2]);
     assert.equal(receipt.directorAgentId, director);
   }
   assert.equal((await f.service.goal('status', { projectId: p.projectId }, origin)).state, 'paused');
+});
+
+test('D1 a private Main receives only the selected reply tool and the exact instruction body', async t => {
+  const { f, ask } = await setup(t, { team: true });
+  const body = 'Do not expand {{projectId}} or rewrite math_project_main in my question.';
+  const { requestId } = await ask({ mode: 'instruction', body });
+  const [head, question] = f.calls.sends.at(-1).text.split('\n\n');
+  assert.ok(head.includes(requestId));
+  assert.match(head, /math_team_main horizons_reply/);
+  assert.doesNotMatch(head, /math_project_main|ordinary-user-agent|session-/);
+  assert.equal(question, body);
+});
+
+test('T53 a delivery update does not change the reply being read by its original caller', async t => {
+  const { sdk, access, archive, dialogue, reply, ask, f } = await setup(t);
+  const { requestId } = await ask();
+  const text = '中\\n'.repeat(9000) + 'Only in the positive case.';
+  const tools = new Map();
+  sdk.tools.register = async tool => tools.set(tool.name, tool);
+  let delivered = false;
+  sdk.tasks.getDelivery = async () => ({ state: delivered ? 'delivered' : 'published', delivered });
+  await registerHorizonTools(sdk, { projects: f.service, access, archive, dialogue });
+  await reply(requestId, text);
+  const tool = tools.get('math_horizons_dialogue');
+  let cursor, recovered = '';
+  do {
+    const page = await tool.execute({ action: 'check', requestId, ...(cursor && { cursor }), context: origin });
+    assert.equal(page.isError, undefined, page.details.error?.code);
+    assert.ok(Buffer.byteLength(page.content[0].text) <= 32768);
+    if (!cursor) assert.equal(page.details.delivery, 'published');
+    const { fragment, reply, nextCursor } = page.details;
+    recovered += fragment?.text ?? reply ?? '';
+    cursor = nextCursor;
+    delivered = true;
+  } while (cursor);
+  assert.equal(recovered, text);
 });
 
 test('one binding reaches a new project and each request stays with its own Main', async t => {
@@ -490,8 +537,8 @@ test('an uncertain send never replays; only the identical reply notice may retry
   assert.equal(result.delivery, 'unconfirmed');
   assert.equal((await check(requestId, origin, reopen())).reply, 'recoverable');
   await assert.rejects(reply(requestId, 'changed'), { code: 'HORIZONS_IDEMPOTENCY_CONFLICT' });
-  assert.equal((await reply(requestId, 'recoverable')).delivery, 'completed');
-  assert.equal((await reply(requestId, 'recoverable')).delivery, 'completed');
+  assert.equal((await reply(requestId, 'recoverable')).settlement, 'completed');
+  assert.equal((await reply(requestId, 'recoverable')).settlement, 'completed');
   assert.equal(attempts.length, 2);
   assert.deepEqual(attempts[0], attempts[1]);
   assert.doesNotMatch(JSON.stringify(attempts), /recoverable/);

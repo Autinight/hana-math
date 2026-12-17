@@ -230,7 +230,7 @@ export function createProjectAccess({
         && main.sessionId === sessionId && main.agentId === agentId, 'PROJECT_MAIN_DENIED');
     }
     assertCurrent();
-    return { projectId, agentId, sessionId, goalId: peekGoalState(projectId)?.goalId, assertCurrent };
+    return { projectId, agentId, sessionId, privatePool: main.privatePool === true, goalId: peekGoalState(projectId)?.goalId, assertCurrent };
   }
 
   async function horizonMain(projectId, ctx) {

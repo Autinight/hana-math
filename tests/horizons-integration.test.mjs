@@ -458,9 +458,9 @@ test('recording a merged contribution requires the exact project, review and rec
 test('review snapshots cannot confer verification; pinned source validity is refreshed and access checked at read time', async t => {
   const review = { projectId, reviewId, decision: 'saved_alternative', createdAt: '2026-01-01', baseArtifactId: artifactId,
     newlyCreatedResults: [], exitedResults: [{ factId: 'e'.repeat(16), isRevoked: false }], importedExistingResults: [], strengthenedResults: [], alternativeMethods: {} };
-  let validity = 'valid', reads = 0;
+  let validity = 'valid', reads = 0, available = true;
   const { bind, call, archive, switchAgent } = await setup(t, {
-    proofRefinement: { listDiscoveryReviews: async () => ({ reviews: [review] }), getDiscoveryReview: async () => ({ review }) },
+    proofRefinement: { listDiscoveryReviews: async () => ({ reviews: [review] }), getDiscoveryReview: async () => ({ review: available ? review : null }) },
     proofArtifacts: { async get(input) {
       assert.deepEqual(input, { projectId, artifactId, refreshValidity: true }); reads++;
       return { artifact: { projectId, artifactId, contentHash, currentValidity: { status: validity }, targetStatement: 'T', isCanonical: false, coversOriginalGoal: false } };
@@ -469,7 +469,13 @@ test('review snapshots cannot confer verification; pinned source validity is ref
   await bind(0, operator.agentId);
   assert.equal((await call('_sources', { action: 'list_reviews', projectId })).items[0].reviewId, reviewId);
   assert.equal((await call('_sources', { action: 'read_review', projectId, reviewId })).evidence, 'historical_snapshot_only');
-  const { inspirationId } = await call('_write', { action: 'create', kind: 'inspiration', body: '观察', originProjectId: projectId, reviewId, idempotencyKey: 'review-origin' });
+  const sourceIdea = { action: 'create', kind: 'inspiration', body: '观察', originProjectId: projectId, reviewId, idempotencyKey: 'review-origin' };
+  const receipt = await call('_write', sourceIdea);
+  const { inspirationId } = receipt;
+  available = false;
+  assert.deepEqual(await call('_write', sourceIdea), receipt);
+  await call('_write', { ...sourceIdea, idempotencyKey: 'different-origin' }, 'HORIZONS_UNAVAILABLE');
+  available = true;
   const { contributions } = await call('_sources', { action: 'read_review', projectId, reviewId });
   const decision = { action: 'decide_contribution', projectId, reviewId, contributionId: contributions[0].contributionId,
     decision: 'recorded', inspirationId, reason: '保留这一步的方法', idempotencyKey: 'review-contribution' };
@@ -496,4 +502,41 @@ test('review snapshots cannot confer verification; pinned source validity is ref
   switchAgent('math-b');
   assert.equal((await call('', { action: 'search', kind: 'inspiration' })).total, 2);
   assert.equal((await call('', { action: 'get', inspirationId })).originProjectId, projectId);
+});
+
+test('T49 T52 long records and source statements survive strict transport, version changes and caller changes', async t => {
+  const factId = 'a'.repeat(16);
+  const body = 'A. ' + 'α\\beta"\n'.repeat(3200) + 'For x ≥ 0 only.\n' + '数'.repeat(11600) + ' End.';
+  const { bind, call, switchAgent } = await setup(t, { proofArtifacts: {
+    async factEvidence() {
+      return { projectId, factId, sha256: 'b'.repeat(64), statement: body, predecessors: [], currentValidity: { status: 'valid' }, pruned: true };
+    },
+  } });
+  await bind(0, 'math-a');
+  const { inspirationId } = await call('_write', { action: 'create', kind: 'inspiration', body, idempotencyKey: 'long' });
+  const get = { action: 'get', inspirationId };
+  for (const [tool, query, field] of [['', get, 'body'], ['_sources', { action: 'check_fact', projectId, factId }, 'statement']]) {
+    let cursor = null, output = '', first;
+    do {
+      const page = await call(tool, cursor ? { ...query, cursor } : query);
+      assert.ok(Buffer.byteLength(JSON.stringify(page)) <= 32768, 'serialized model response must fit the Host budget');
+      first ??= page.nextCursor;
+      assert.equal(page.hasMore, !!page.nextCursor);
+      if (page.fragment?.group === field) {
+        assert.equal(page.fragment.start, [...output].length);
+        output += page.fragment.text;
+      }
+      cursor = page.nextCursor;
+    } while (cursor);
+    assert.equal(output, body);
+    switchAgent('internal');
+    await call(tool, { ...query, cursor: first }, 'HORIZONS_ACCESS_DENIED');
+    switchAgent('math-b');
+    await call(tool, { ...query, cursor: first }, 'READ_POSITION_INVALID');
+    switchAgent('math-a');
+    if (tool === '') {
+      await call('_write', { action: 'revise', inspirationId, body: 'Revised.', expectedVersion: 1, reason: 'Shorter', idempotencyKey: 'revision' });
+      await call('', { ...get, cursor: first }, 'READ_POSITION_INVALID');
+    }
+  }
 });
