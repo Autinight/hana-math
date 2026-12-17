@@ -21,7 +21,7 @@
 
 | 所属工具 | 参数路径 | 类型 | 必填键 | 参数说明（英文） |
 |---|---|---|---|---|
-| `start_refinement` | `projectId` | 字符串 | 是 | The project that owns the baseline. |
+| `start_refinement` | `projectId` | 字符串 | 是 | The full project ID that owns the baseline. |
 | `start_refinement` | `baseArtifactId` | 字符串 | 是·可空 | Select an exact valid version. Null uses the canonical version. With no canonical version, an eligible completed project with just one completion Fact can supply its first baseline. |
 | `start_refinement` | `objective` | 字符串 | 是 | State the improvement sought and the conclusion to preserve. |
 | `start_refinement` | `workerTask` | 字符串 | 是·可空 | Optional mathematical directions for the planned work. Defaults to the objective. |
@@ -48,7 +48,7 @@
 
 | 所属工具 | 参数路径 | 类型 | 必填键 | 参数说明（英文） |
 |---|---|---|---|---|
-| `submit_refinement_review` | `projectId` | 字符串 | 是 | The project of the bound refinement. |
+| `submit_refinement_review` | `projectId` | 字符串 | 是·可空 | Use null for the project of the bound refinement or supply its full ID. |
 | `submit_refinement_review` | `branchId` | 字符串 | 是 | The branch that produced the proposed proof. |
 | `submit_refinement_review` | `taskId` | 字符串 | 是 | The task whose candidate is ready for review. |
 | `submit_refinement_review` | `candidateRootFactIds` | 字符串数组 | 是 | Supply 1–64 distinct full IDs of verified conclusions in the permitted branch scope. The complete dependency closure is checked. |
@@ -84,7 +84,7 @@
 
 | 所属工具 | 参数路径 | 类型 | 必填键 | 参数说明（英文） |
 |---|---|---|---|---|
-| `create_paper_from_artifact` | `projectId` | 字符串 | 是 | The project that owns the intended proof. |
+| `create_paper_from_artifact` | `projectId` | 字符串 | 是 | The full project ID that owns the intended proof. |
 | `create_paper_from_artifact` | `artifactId` | 字符串 | 是·可空 | Select a particular valid version or use null for the current canonical version. Its roots become the headline results. |
 | `create_paper_from_artifact` | `title` | 字符串 | 是·可空 | Optional manuscript title. Uses the version title when available. |
 | `create_paper_from_artifact` | `brief` | 字符串 | 是·可空 | Give the Editor the intended audience, emphasis and scope of the paper. |
@@ -121,7 +121,7 @@
 
 | 所属工具 | 参数路径 | 类型 | 必填键 | 参数说明（英文） |
 |---|---|---|---|---|
-| `fork_project_from_proof` | `sourceProjectId` | 字符串 | 是 | The main project that owns the source proof. |
+| `fork_project_from_proof` | `sourceProjectId` | 字符串 | 是 | The full ID of the main project that owns the source proof. |
 | `fork_project_from_proof` | `mode` | 字符串 | 是 | Choose whether the new workspace continues the same problem or addresses a different one. |
 | `fork_project_from_proof` | `sourceArtifactId` | 字符串 | 是·可空 | For an existing version, give its ID and leave both branch fields null. Leave all three null to select the canonical version. |
 | `fork_project_from_proof` | `sourceBranchId` | 字符串 | 是·可空 | For a new snapshot, select the source branch and provide seedRootFactIds. Leave sourceArtifactId null. |
@@ -169,7 +169,7 @@
 | 所属工具 | 参数路径 | 类型 | 必填键 | 参数说明（英文） |
 |---|---|---|---|---|
 | `manage_proof_artifact` | `action` | 字符串 | 是 | Choose a read, extraction or change of selection. |
-| `manage_proof_artifact` | `projectId` | 字符串 | 是 | The project whose versions are being managed. |
+| `manage_proof_artifact` | `projectId` | 字符串 | 是 | The full ID of the project whose versions are being managed. |
 | `manage_proof_artifact` | `artifactId` | 字符串 | 是·可空 | For get or restore, select the exact version to inspect or restore. |
 | `manage_proof_artifact` | `rootFactIds` | 字符串数组 | 是·可空 | For extraction, supply 1–64 distinct full IDs of active verified results. Their prerequisites are included. |
 | `manage_proof_artifact` | `artifactKind` | 字符串 | 是·可空 | For extraction, choose an independent result or a proof of the original Goal. |
@@ -218,7 +218,7 @@
 
 | 所属工具 | 参数路径 | 类型 | 必填键 | 参数说明（英文） |
 |---|---|---|---|---|
-| `decide_refinement_review` | `projectId` | 字符串 | 是 | The project that owns the review. |
+| `decide_refinement_review` | `projectId` | 字符串 | 是 | The full ID of the project that owns the review. |
 | `decide_refinement_review` | `taskId` | 字符串 | 是 | Identify the task named in the decision. |
 | `decide_refinement_review` | `decision` | 字符串 | 是 | The specific action authorized by the user or Director. |
 | `decide_refinement_review` | `reviewId` | 字符串 | 是·可空 | For either publication decision, copy the exact review ID that was approved. |

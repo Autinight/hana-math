@@ -1,6 +1,6 @@
 # Hana Math 研究协作与全工具重写 · 施工总清单
 
-**施工中 · 2026-12-17。** 已核对 **70 / 167**。见[验收记录](#验收记录)。 共 167 个勾选项，含 57 个逐工具条目、核对边界和验收任务。原讨论①至㉚可在文末反查。勾选代表已有可复核的结果；设计确认、旧版复现、离线原型通过都不能代勾。本清单本身不启动开发、不授权部署。
+**施工中 · 2026-12-17。** 已核对 **82 / 167**。见[验收记录](#验收记录)。 共 167 个勾选项，含 57 个逐工具条目、核对边界和验收任务。原讨论①至㉚可在文末反查。勾选代表已有可复核的结果；设计确认、旧版复现、离线原型通过都不能代勾。本清单本身不启动开发、不授权部署。
 
 **实施**　[开工](#a-开工基线) · [先修缺陷](#b-优先修复) · [人员与权限](#c-私有研究员和项目授权) · [派工与停止](#d-派工改题额度和停止) · [首条消息](#e-首条消息与数学核验) · [消息与审查](#f-事件投递与定期审查) · [读回与查图](#g-研究工具与完整读回)
 
@@ -59,9 +59,10 @@
 | F08、F10、F13 | `main-delivery.mjs`、`main-events.mjs`、`project/private-results.mjs`、`project/roster.mjs` | 换任时交接未结清委托，旧回执损坏保留证据且不重发，撤权扣留不阻断到期审查。结项只确认已引用的 Fact。`main-control-service`、`main-goal-worker-integration` 和精炼等组合回归 839/839 | 压缩、宿主受理及乱序使用合成事件，未安装验证 |
 | X05、T33 文案 | `b7d3e40` | Q1–Q4 取受权计划及实际任务。`proof-refinement-e2e-integration` 以实际 Core 核对禁用前件只有编号、末尾条件及不唤醒主线。Q1 旧提案字样更新后 5 个受影响情境通过 | 模型及真实交付另验，T33 角色参数拆分继续 |
 | T33 | `research-tools.mjs`、`refiner-session.mjs`、`refinement-orchestration.mjs` | 公开管理者 10 动作 26 个顶层键。旧 Refiner 和私有池 Refiner 各 13 动作，只有旧入口有槽位和模型覆盖。新入口从可信会话取项目。正式注册器、固定证明、独立分支、Main 禁权、严格 Schema 与 Skill 相关回归 238/238 | 通用文案及超长回执验收见 G。精炼原有指导差异见 X05 |
-| T49–T54 | `954e637`，`horizons/`、`project/access.mjs` | `horizons-*`、`permission-writes`、`private-project` 180/180。视野长回复续读、来源授权、首写与同署名重放分开，回信和实际送达分开，明确名单并按固定身份启动 | 派生模式与 T46 继续核实，通用文案及实际宿主另验 |
+| T49–T54 | `954e637`，`horizons/`、`project/access.mjs`、`project/succession.mjs` | `horizons-*`、`permission-writes`、`private-project` 180/180。T54 另入换代联调 378/378。视野长回复续读、来源授权、首写与同署名重放分开，回信和实际送达分开，固定版本派生与名单复核后独立启动 | 合成 Director 和 Host，正式安装、真实消息与模型未验 |
 | T55–T57 | `math-context-tool`、`settings-tools`、`dashboard-view`、`paper-compile-service` | `context-probe`、`context-service`、`math-context-tool`、`tool-metrics`、`panel`、`settings-tools`、`dashboard-live-view`、`project-entry`、`paper-compile-service` 共 174/174。按来源区分诊断，未授权不建探针，角色局部故障不阻塞其他设置。预览能力四种组合、跨页解绑拒绝、设置读取失败与指定路径独立。本机 pdflatex 成功及错误稿均核验 | 授权询问和预览协议使用合成 SDK。未调用真实模型，未安装到宿主 |
 | G11、T58 文案装配 | `scripts/sync-prompt-library.mjs`、`tool-text.mjs`、`scripts/check-model-tool-arguments.mjs` | 按实际路径和本入口枚举投递 A、B。研究、管理、精炼、项目与视野组合 545/545，`contract-budget-and-hygiene` 6/6。同版 Host 校验器 42 个研究入口、8 个越界样本拒绝。共享的旧/新 Fact ID 逐路径取稿。注册副本的修改不影响内部校验 | 这是本阶段的数量。完整动作和新增入口见最终目录。未安装到宿主 |
+| T43–T48、G13 | `workflow-tools.mjs`、`project/succession.mjs`、`project-service.mjs` | `agent-ergonomics-wave2`、`project-succession-phase2–4`、`proof-artifact*`、`proof-refinement-*`、`refiner-orchestration`、`revocation-precedence-phase0`、`horizons-project-bridge` 等 378/378。跨项目按完整项目号，未授权不能预读证明，绑定的 Refiner 可传空项目号。规范版、固定版、审核与批准独立；换代接续原题，派生另立题目与授权；已退代回执不指示启动 | T46 不接收名单，私有项目须先建项再独立授权启动。覆盖核验用合成回执，非真实数学复审 |
 
 ## A 开工基线
 
@@ -277,23 +278,23 @@
 
 来源：[工作流注册器](../packages/hana-math/workflow-tools.mjs)。保留现有业务边界，特别是 X05。
 
-- [ ] **T43** `start_refinement`：基线选择、空闲与结算、任务实际启动回执。
-- [ ] **T44** `submit_refinement_review`：Refiner 身份、候选闭包、原目标覆盖和审核摘要。
-- [ ] **T45** `create_paper_from_artifact`：固定版本 ID、内容哈希、来源有效性，不跟随后来切版。
-- [ ] **T46** `fork_project_from_proof`：继续原题和派生新题区分，确认、只读基座、剪枝反馈、谱系与迟到回执。
-- [ ] **T47** `manage_proof_artifact`：list、get、extract、restore；独立成果、当前有效性、目标覆盖与指针分别判断。
-- [ ] **T48** `decide_refinement_review`：merge_promote、save_alternative、continue、pause、abandon；按决定核对授权、版本、确认、重复提交与恢复。
+- [x] **T43** `start_refinement`：基线选择、空闲与结算、任务实际启动回执。
+- [x] **T44** `submit_refinement_review`：Refiner 身份、候选闭包、原目标覆盖和审核摘要。
+- [x] **T45** `create_paper_from_artifact`：固定版本 ID、内容哈希、来源有效性，不跟随后来切版。
+- [x] **T46** `fork_project_from_proof`：继续原题和派生新题区分，确认、只读基座、剪枝反馈、谱系与迟到回执。
+- [x] **T47** `manage_proof_artifact`：list、get、extract、restore；独立成果、当前有效性、目标覆盖与指针分别判断。
+- [x] **T48** `decide_refinement_review`：merge_promote、save_alternative、continue、pause、abandon；按决定核对授权、版本、确认、重复提交与恢复。
 
 ### 研究视野 6 项
 
 来源：[视野工具](../packages/hana-math/horizons/tools.mjs)。外部助手与 Director 的真实署名不得混淆；Main 的四个视野动作见 T02。
 
-- [ ] **T49** `math_horizons`：search、get、alerts；结果可见范围及过期依据。
-- [ ] **T50** `math_horizons_write`：create、revise、annotate、link、unlink；并发版本和幂等写入。
-- [ ] **T51** `math_horizons_curate`：review、candidate、revise_candidate；提名处置与候选版本。
-- [ ] **T52** `math_horizons_sources`：list_reviews、read_review、search_sources、locate、decide_contribution、check_fact、check_artifact；来源可查和数学支持分开。
-- [ ] **T53** `math_horizons_dialogue`：ask、check；原请求会话、换任、回信、指令是否执行分开确认。
-- [ ] **T54** `math_horizons_handoff`：prepare、execute、check、start、links；建项不自动启动，按同一授权名单启动，回执不明不重复建项。
+- [x] **T49** `math_horizons`：search、get、alerts；结果可见范围及过期依据。
+- [x] **T50** `math_horizons_write`：create、revise、annotate、link、unlink；并发版本和幂等写入。
+- [x] **T51** `math_horizons_curate`：review、candidate、revise_candidate；提名处置与候选版本。
+- [x] **T52** `math_horizons_sources`：list_reviews、read_review、search_sources、locate、decide_contribution、check_fact、check_artifact；来源可查和数学支持分开。
+- [x] **T53** `math_horizons_dialogue`：ask、check；原请求会话、换任、回信、指令是否执行分开确认。
+- [x] **T54** `math_horizons_handoff`：prepare、execute、check、start、links；建项不自动启动，按同一授权名单启动，回执不明不重复建项。
 
 ### 配置与界面 3 项
 

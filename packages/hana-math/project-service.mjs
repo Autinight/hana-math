@@ -1402,6 +1402,7 @@ export async function createProjectService(sdk, { pool = createPrivatePool(sdk),
   } = refinementOrchestration;
   const succession = createProjectSuccession({
     sdk,
+    privateProject: pool !== null,
     store,
     dataDir,
     contexts,
@@ -1504,6 +1505,7 @@ export async function createProjectService(sdk, { pool = createPrivatePool(sdk),
         if (p.detailsDeferred) await ensureProjectDetails(p);
       } else await authorize(p, ctx);
       ready(p);
+      check(p.meta.lifecycle !== 'staging', 'PROJECT_NOT_READY');
       if (p.meta.schemaVersion === 2) {
         check(p.meta.main?.privatePool === true, 'PROJECT_MAIN_UNCONFIRMED');
         if (p.meta.startup?.state === 'skipped') await pool.roster(projectId, { validate: true });
@@ -1677,7 +1679,12 @@ export async function createProjectService(sdk, { pool = createPrivatePool(sdk),
   }
 
 
-  return Object.freeze({ create, resumeSetup, checkMainMode, teamCommand: dispatch.command, privateProjectList: roster.privateProjectList,
+  async function authorizeProofSource(projectId, ctx) {
+    const p = get(projectId);
+    check(await authorize(p, ctx, false, undefined, { readOnly: true }) === 'creator', 'PROJECT_OWNER_DENIED');
+  }
+
+  return Object.freeze({ create, resumeSetup, checkMainMode, authorizeProofSource, teamCommand: dispatch.command, privateProjectList: roster.privateProjectList,
     privateProjectSettings: roster.privateProjectSettings, staffing: roster.staffing, authorizeOperator, operatorRead, operatorSave, list, status, ipcUsage, setMaxRounds, setResearchMode, configureWorkers, attachReference, detachReference, assign, start, stop, result: (args, ctx) => result(args, ctx, null, true), graph, dashboardSnapshot, workerModels, finalize, summary, summaryStatus, summaryResult, summaryStop,
     dashboardOverview, readDashboard: (args, ctx) => readDashboard(args, ctx), authorizeDashboardView, dashboardFollow, dashboardUnfollow,
     projectWorkerResultGuard,

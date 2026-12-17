@@ -13,6 +13,8 @@ import { fileURLToPath } from 'node:url';
 import { createProjectLineageService } from '../packages/hana-math/project-lineage-service.mjs';
 import { createProjectReadQuery } from '../packages/hana-math/paper-studio/project-read-query.mjs';
 import { fixture, origin } from './helpers/project-service-fixture.mjs';
+import { buildWorkflowToolDefinitions } from '../packages/hana-math/workflow-tools.mjs';
+import { padStrictNullableFields } from '../packages/hana-math/action-registry.mjs';
 
 const execFileAsync = promisify(execFile);
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -139,10 +141,10 @@ async function createSeededSourceProject(t, extraBehavior = {}) {
   });
   activeDataDir = f.dataDir;
 
-  const created = await f.create({ problem: 'Original Goal: prove Theorem C on compact surface Sigma.' });
+  const created = await f.create({ problem: 'Original Goal: prove Theorem C on compact surface Sigma.',
+    ...(extraBehavior.privatePool && { startGoal: false }) });
   const sourceId = created.projectId;
-  // Pause initial goal so source starts stationary unless test resumes it.
-  await f.service.goal('pause', { projectId: sourceId }, origin);
+  if (!extraBehavior.privatePool) await f.service.goal('pause', { projectId: sourceId }, origin);
 
   const fidA = await submitVerifiedFact(f.dataDir, sourceId, {
     statement: 'Axiom A: compact surface Sigma has finite topological genus g.',
@@ -176,6 +178,48 @@ async function createSeededSourceProject(t, extraBehavior = {}) {
 
   return { f, sourceId, fidA, fidB, fidC, fidU, artifact: ext.artifact };
 }
+
+test('T46 a new private generation keeps the question and proof, with its own startup authority', async t => {
+  const { f, sourceId: originalId, artifact: original, fidC } =
+    await createSeededSourceProject(t, { privatePool: true, recoveryIdle: true });
+  const question = 'Extend Theorem C to a surface with boundary.';
+  const { projectId: sourceId } = await f.service.forkFromProof({ mode: 'derive_new_goal',
+    sourceProjectId: originalId, sourceArtifactId: original.artifactId, newProblem: question }, origin);
+  const { artifact } = await f.service.proofArtifacts.extract({ projectId: sourceId, artifactKind: 'independent_result',
+    rootFactIds: [fidC], targetStatement: original.targetStatement });
+  const grant = projectId => f.service.privateProjectSettings('authorize',
+    { projectId, researchers: [], capacity: 1, expectedRevision: 0 }, () => {});
+  await grant(sourceId);
+  const input = { mode: 'supersede_goal', sourceProjectId: sourceId, sourceArtifactId: artifact.artifactId,
+    confirmSupersede: true, idempotencyKey: 'generation-two' };
+  const fork = options => f.service.forkFromProof({ ...input, ...options }, origin);
+  await assert.rejects(fork({ workers: 2 }), { code: 'POOL_LEGACY_DENIED' });
+  await assert.rejects(fork({ startGoal: true }), { code: 'POOL_ROSTER_REQUIRED' });
+  const tool = buildWorkflowToolDefinitions({ projects: f.service }).find(d => d.name === 'fork_project_from_proof');
+  const invalid = padStrictNullableFields({ ...input, newProblem: 'A different question.' }, tool.parameters);
+  assert.equal((await tool.execute(invalid, origin)).details.error.code, 'WORKFLOW_INVALID_INPUT');
+  assert.equal((await f.service.list(origin)).projects.length, 2);
+  const { projectId, mountedSeedCount, workspaceGeneration } = await fork();
+  assert.equal(mountedSeedCount, 3);
+  assert.equal(workspaceGeneration, 2);
+  assert.equal((await f.service.lineageInfo(sourceId, origin)).supersededByProjectId, projectId);
+  await f.service.dispose();
+  await f.open();
+  assert.equal((await fork()).projectId, projectId);
+  const start = id => f.service.goal('start', { projectId: id, authorized: true }, origin);
+  await assert.rejects(start(sourceId), { code: 'PROJECT_SUPERSEDED_READONLY' });
+  await assert.rejects(start(projectId), { code: 'POOL_ROSTER_REQUIRED' });
+  assert.equal(f.calls.sends.length, 0);
+  await grant(projectId);
+  assert.equal((await start(projectId)).state, 'active');
+  await t.waitFor(() => assert.equal(f.calls.sends.length, 1));
+  const [{ text }] = f.calls.sends;
+  assert.ok(text.includes(question));
+  assert.ok(!text.includes(original.artifactId));
+  assert.match(text, /This workspace continues the original question/);
+  assert.ok(text.includes(artifact.artifactId));
+  assert.doesNotMatch(text, /worker-1/);
+});
 
 test('Phase 2A: single-file atomic lineage commit point enforces single-active invariant across ALL 3 crash windows', async (t) => {
   // Window 1: crash AFTER staging ready, BEFORE single-file atomic lineage commit rename.
@@ -438,15 +482,10 @@ test('Phase 2B: supersede_goal enforces stationary/validity/confirm gates, mount
     (err) => err.code === 'FORK_ARTIFACT_INVALID',
   );
 
-  // 5) Valid supersede_goal with idempotencyKey succeeds & mounts full 3-node DAG in Python Core
-  const gen2 = await f.service.forkFromProof({
-    sourceProjectId: sourceId,
-    sourceArtifactId: artifact.artifactId,
-    mode: 'supersede_goal',
-    confirmSupersede: true,
-    title: 'Clean Surface Rigidity',
-    idempotencyKey: 'idem-succ-gen2',
-  }, origin);
+  // Pin the canonical version on the first request.
+  const request = { sourceProjectId: sourceId, mode: 'supersede_goal', confirmSupersede: true,
+    title: 'Clean Surface Rigidity', idempotencyKey: 'idem-succ-gen2' };
+  const gen2 = await f.service.forkFromProof(request, origin);
   assert.equal(gen2.mode, 'supersede_goal');
   assert.equal(gen2.goalLineageId, sourceId);
   assert.equal(gen2.workspaceGeneration, 2);
@@ -465,29 +504,11 @@ test('Phase 2B: supersede_goal enforces stationary/validity/confirm gates, mount
   assert.equal(provFile.sourceArtifactId, artifact.artifactId);
   assert.equal(provFile.sourceContentHash, artifact.contentHash);
 
-  // Idempotent replay & payload conflict
-  const replay = await f.service.forkFromProof({
-    sourceProjectId: sourceId,
-    sourceArtifactId: artifact.artifactId,
-    mode: 'supersede_goal',
-    confirmSupersede: true,
-    title: 'Clean Surface Rigidity',
-    idempotencyKey: 'idem-succ-gen2',
-  }, origin);
+  const replay = await f.service.forkFromProof(request, origin);
   assert.equal(replay.projectId, gen2.projectId);
   assert.equal(replay.idempotentReplay, true);
-
-  await assert.rejects(
-    () => f.service.forkFromProof({
-      sourceProjectId: sourceId,
-      sourceArtifactId: artifact.artifactId,
-      mode: 'supersede_goal',
-      confirmSupersede: true,
-      title: 'Different Title',
-      idempotencyKey: 'idem-succ-gen2',
-    }, origin),
-    (err) => err.code === 'IDEMPOTENCY_KEY_CONFLICT',
-  );
+  await assert.rejects(f.service.forkFromProof({ ...request, title: 'Different Title' }, origin),
+    { code: 'IDEMPOTENCY_KEY_CONFLICT' });
 
   // Already-superseded Gen 1 cannot be superseded again
   await assert.rejects(
@@ -516,6 +537,18 @@ test('Phase 2B: supersede_goal enforces stationary/validity/confirm gates, mount
   assert.equal((await f.service.status(sourceId, origin)).lifecycle, 'active');
   assert.equal((await f.service.status(sourceId, origin)).supersededByProjectId, null);
   assert.equal((await f.service.status(gen2.projectId, origin)).lifecycle, 'archived');
+
+  // A delayed receipt belongs to the archived generation even after a pointer change.
+  const other = await f.service.proofArtifacts.extract({
+    projectId: sourceId, rootFactIds: [fidB], artifactKind: 'independent_result',
+    targetStatement: 'Dirichlet energy is nonnegative.', setCanonical: true,
+  });
+  assert.notEqual(other.artifact.artifactId, artifact.artifactId);
+  const tool = buildWorkflowToolDefinitions({ projects: f.service }).find(d => d.name === 'fork_project_from_proof');
+  const { details: late } = await tool.execute(padStrictNullableFields(request, tool.parameters), origin);
+  assert.equal(late.projectId, gen2.projectId);
+  assert.equal(late.sourceArtifactId, artifact.artifactId);
+  assert.equal(late.generationStatus, 'rolled_back');
 
   // 7) Re-succeeding Gen 1 allocates monotonic Gen 3 (never reuses rolled-back Gen 2!)
   const gen3 = await f.service.forkFromProof({

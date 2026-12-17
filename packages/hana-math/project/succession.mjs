@@ -2,11 +2,14 @@ import { randomUUID, createHash } from 'node:crypto';
 import * as fsPromises from 'node:fs/promises';
 import path from 'node:path';
 import { contextId } from '../context-service.mjs';
+import { line } from '../messages.mjs';
 import { normalizeResearchWorkerPolicy } from '../worker-policy.mjs';
 import {
   DEFAULT_PROJECT_WORKERS, PROJECT_WORKER_IDS, isProjectWorkerCount, normalizeWorkerLabelsInput,
 } from '../project-workers.mjs';
 import { normalizeIdempotencyKey } from '../idempotency-store.mjs';
+import { resolveShortId } from '../id-resolver.mjs';
+import { ARTIFACT_ID_RE } from '../proof-artifact-service.mjs';
 import { normalizeProjectLineage } from '../data-compat.mjs';
 import {
   appendSeedReviewAlert,
@@ -25,6 +28,7 @@ export function createProjectSuccession({
   sdk,
   store,
   dataDir,
+  privateProject,
   contexts,
   profiles,
   createMainSession,
@@ -142,18 +146,20 @@ export function createProjectSuccession({
     return sourceLineage;
   }
 
-  function buildForkProblemText({ mode, baseProblem, newProblem, sourceProjectId, artifact }) {
-    const body = typeof newProblem === 'string' && newProblem.trim()
-      ? newProblem.trim()
-      : (typeof baseProblem === 'string' && baseProblem.trim() ? baseProblem.trim() : artifact.targetStatement);
+  function seedMarker({ mode, sourceProjectId, sourceArtifactId }) {
+    const source = `${sourceProjectId} / ${sourceArtifactId}`;
     const header = mode === 'supersede_goal'
-      ? `Succession Workspace (same Goal, clean DAG closure from ${sourceProjectId} / ${artifact.artifactId})`
-      : `Derived Research Goal (seeded from ${sourceProjectId} / ${artifact.artifactId})`;
-    return [
-      body,
-      '',
-      '---',
-      `<!-- ${header} -->`,
+      ? `Succession Workspace (same Goal, clean DAG closure from ${source})`
+      : `Derived Research Goal (seeded from ${source})`;
+    return `\n\n---\n<!-- ${header} -->\n`;
+  }
+
+  function buildForkProblemText(question, derivedFrom, artifact) {
+    const { mode, sourceProjectId } = derivedFrom;
+    const body = question + seedMarker(derivedFrom);
+    if (privateProject) return body + line(mode === 'supersede_goal' ? 'continues' : 'derived',
+      { sourceProjectId, artifactId: artifact.artifactId });
+    return body + [
       `Seeded Proof Artifact: \`${artifact.artifactId}\` (source \`${sourceProjectId}\`, hash \`${artifact.contentHash.slice(0, 12)}\`, ${artifact.facts.length} verified closure facts mounted as read-only DAG seeds).`,
       'Read `./SEED_PROVENANCE.json` for exact seed provenance. All mounted seed facts and their intermediate lemmas may be cited directly as verified predecessors.',
     ].join('\n');
@@ -177,14 +183,12 @@ export function createProjectSuccession({
       check(input.confirmSupersede === true, 'PROJECT_SUCCESSION_CONFIRMATION_REQUIRED');
     }
 
-    const hasArtifact = typeof input.sourceArtifactId === 'string' && input.sourceArtifactId.length > 0;
-    const hasBranch = typeof input.sourceBranchId === 'string' && input.sourceBranchId.length > 0;
-    check(hasArtifact !== hasBranch, 'PROJECT_INVALID_INPUT');
-    if (hasArtifact) {
-      check(/^pa-[a-z0-9][a-z0-9-]{0,63}$/.test(input.sourceArtifactId), 'PROJECT_INVALID_INPUT');
-      check(input.seedRootFactIds === undefined || input.seedRootFactIds === null, 'PROJECT_INVALID_INPUT');
+    const hasBranch = input.sourceBranchId != null;
+    if (!hasBranch) {
+      check(input.sourceArtifactId == null || ARTIFACT_ID_RE.test(input.sourceArtifactId), 'PROJECT_INVALID_INPUT');
+      check(input.seedRootFactIds == null, 'PROJECT_INVALID_INPUT');
     } else {
-      check(/^rb-[a-z0-9][a-z0-9-]{0,63}$/.test(input.sourceBranchId), 'PROJECT_INVALID_INPUT');
+      check(input.sourceArtifactId == null && /^rb-[a-z0-9][a-z0-9-]{0,63}$/.test(input.sourceBranchId), 'PROJECT_INVALID_INPUT');
       check(Array.isArray(input.seedRootFactIds) && input.seedRootFactIds.length >= 1
         && input.seedRootFactIds.length <= 64
         && input.seedRootFactIds.every((fid) => typeof fid === 'string' && FACT_ID.test(fid))
@@ -192,11 +196,7 @@ export function createProjectSuccession({
       'PROJECT_INVALID_INPUT');
     }
 
-    if (mode === 'derive_new_goal') {
-      text(input.newProblem);
-    } else if (input.newProblem !== undefined && input.newProblem !== null) {
-      text(input.newProblem);
-    }
+    if (mode === 'derive_new_goal') text(input.newProblem);
     if (input.title !== undefined && input.title !== null) text(input.title, 160);
     if (input.snapshotTitle !== undefined && input.snapshotTitle !== null) text(input.snapshotTitle, 160);
     if (input.snapshotTargetStatement !== undefined && input.snapshotTargetStatement !== null) text(input.snapshotTargetStatement, 32768);
@@ -209,40 +209,34 @@ export function createProjectSuccession({
     const sourceLineage = normalizeProjectLineage(source.meta, { projectId: sourceProjectId });
     check(sourceLineage.projectKind === 'primary', 'PROJECT_SUCCESSION_SUBPROJECT_FORBIDDEN');
 
-    const inferredWorkers = !Object.hasOwn(input, 'workers') && Array.isArray(input.workerLabels) && input.workerLabels.length > 0
-      ? input.workerLabels.length
-      : (workersOf(source.meta).length || DEFAULT_PROJECT_WORKERS);
-    const workers = Object.hasOwn(input, 'workers') ? input.workers : inferredWorkers;
-    check(isProjectWorkerCount(workers), 'PROJECT_INVALID_INPUT');
-    let workerLabelsMap = {};
-    if (Object.hasOwn(input, 'workerLabels') && input.workerLabels !== null) {
-      try { workerLabelsMap = normalizeWorkerLabelsInput(input.workerLabels, workers); }
-      catch { throw failure('PROJECT_INVALID_INPUT'); }
+    // T46 carries no grant. A new team starts only after the creator has
+    // obtained independent authorization for this project's own ID.
+    if (privateProject) {
+      check(!Object.hasOwn(input, 'workers') && !Object.hasOwn(input, 'workerLabels'), 'POOL_LEGACY_DENIED');
+      check(!startGoal, 'POOL_ROSTER_REQUIRED');
     }
-    const basePolicy = projectWorkerPolicy(source.meta) ?? normalizeResearchWorkerPolicy({});
-    const workerPolicy = Object.hasOwn(input, 'workerPolicy') && input.workerPolicy !== null
-      ? normalizeResearchWorkerPolicy(input.workerPolicy)
-      : normalizeResearchWorkerPolicy(basePolicy);
+    const slots = privateProject ? null : legacyWorkers(input, source.meta);
+    const workerPolicy = normalizeResearchWorkerPolicy(input.workerPolicy
+      ?? (privateProject ? {} : projectWorkerPolicy(source.meta) ?? {}));
 
     const idemKey = normalizeIdempotencyKey(input.idempotencyKey);
     const plannedProjectId = `project-${randomUUID()}`;
     const goalLineageId = mode === 'supersede_goal' ? sourceLineage.goalLineageId : plannedProjectId;
 
-    return idempotency.execute({
+    const receipt = await idempotency.execute({
       scope: `project:fork:${sourceProjectId}`,
       key: idemKey,
       payload: {
         sourceProjectId,
         mode,
-        sourceArtifactId: hasArtifact ? input.sourceArtifactId : null,
+        sourceArtifactId: input.sourceArtifactId ?? null,
         sourceBranchId: hasBranch ? input.sourceBranchId : null,
         seedRootFactIds: hasBranch ? [...input.seedRootFactIds] : null,
         snapshotTitle: hasBranch ? (input.snapshotTitle ?? null) : null,
         snapshotTargetStatement: hasBranch ? (input.snapshotTargetStatement ?? null) : null,
         title: input.title ?? null,
-        newProblem: input.newProblem ?? null,
-        workers,
-        workerLabels: workerLabelsMap,
+        newProblem: mode === 'derive_new_goal' ? input.newProblem : null,
+        ...slots,
         workerPolicy,
         startGoal,
       },
@@ -328,8 +322,7 @@ export function createProjectSuccession({
         }
 
         // 2. Unified single-channel entry: branch forks MUST materialize an immutable snapshot Proof Artifact first (setCanonical: false).
-        let resolvedArtifactId = hasArtifact ? input.sourceArtifactId : null;
-        let snapshotCreatedFromBranch = false;
+        let resolvedArtifactId = input.sourceArtifactId;
         if (hasBranch) {
           assertNotSuperseded(source);
           const branchInfo = await proofRefinement.getBranch({ projectId: sourceProjectId, branchId: input.sourceBranchId });
@@ -358,7 +351,11 @@ export function createProjectSuccession({
             createdBy: 'fork_branch_snapshot',
           });
           resolvedArtifactId = snap.artifact.artifactId;
-          snapshotCreatedFromBranch = true;
+        } else if (!resolvedArtifactId) {
+          // Resolve the current pointer only for a new request. A replay owns
+          // the previously committed version, even if the pointer has moved.
+          resolvedArtifactId = (await proofArtifacts.canonicalSummary(sourceProjectId))?.artifactId;
+          check(resolvedArtifactId, 'REFINEMENT_NO_CANONICAL_ARTIFACT');
         }
 
         // 3. Real-time dynamic currentValidity.status === 'valid' gate (NEVER trust validationSnapshot alone).
@@ -378,16 +375,25 @@ export function createProjectSuccession({
           && typeof artifact.contentHash === 'string' && SHA256.test(artifact.contentHash),
         'FORK_ARTIFACT_INVALID');
 
-        // 4. Read source problem & operatorProfile (read-only; never mutates source).
-        let sourceProblem = '';
+        // A proof statement cannot replace the source question. Private
+        // derivations use their own question and never import a legacy roster.
+        let question = mode === 'derive_new_goal' ? input.newProblem.trim() : null;
         let sourceOperatorProfile = 'Hana Math project.';
-        try {
+        if (mode === 'supersede_goal' || !privateProject) {
           const srcInput = await store.readJson(location(source, 'input.json'));
-          if (typeof srcInput?.problem === 'string') sourceProblem = srcInput.problem;
-          if (typeof srcInput?.operatorProfile === 'string' && srcInput.operatorProfile.trim()) {
+          if (mode === 'supersede_goal') {
+            question = srcInput.problem;
+            text(question);
+            // Carry the question verbatim, replacing the previous generation's seed note.
+            if (srcInput.derivedFrom) {
+              const prior = question.lastIndexOf(seedMarker(srcInput.derivedFrom));
+              if (prior > 0) question = question.slice(0, prior);
+            }
+          }
+          if ((!privateProject || source.meta.schemaVersion === 2) && srcInput.operatorProfile?.trim()) {
             sourceOperatorProfile = srcInput.operatorProfile;
           }
-        } catch { /* fallback */ }
+        }
 
         const createdAtIso = new Date().toISOString();
         let nextWorkspaceGeneration = 1;
@@ -408,17 +414,9 @@ export function createProjectSuccession({
           : (mode === 'supersede_goal'
             ? (typeof source.meta.title === 'string' && source.meta.title.trim() ? source.meta.title.trim() : null)
             : (typeof artifact.title === 'string' && artifact.title.trim() ? artifact.title.trim() : null));
-        const forkProblem = buildForkProblemText({
-          mode,
-          baseProblem: sourceProblem,
-          newProblem: input.newProblem,
-          sourceProjectId,
-          artifact,
-        });
-
         const blank = (workerId) => ({
           workerId,
-          ...(workerLabelsMap[workerId] ? { label: workerLabelsMap[workerId] } : {}),
+          ...(slots.workerLabels[workerId] ? { label: slots.workerLabels[workerId] } : {}),
           assignment: { state: 'unassigned' },
           start: { state: 'idle' },
           lastRun: null,
@@ -433,8 +431,9 @@ export function createProjectSuccession({
           mode,
           createdAt: createdAtIso,
         };
+        const forkProblem = buildForkProblemText(question, derivedFrom, artifact);
         const child = wrap({
-          schemaVersion: 1,
+          schemaVersion: privateProject ? 2 : 1,
           projectId: newProjectId,
           revision: 0,
           state: 'preparing',
@@ -451,13 +450,15 @@ export function createProjectSuccession({
           taskCreation: 'confirmed',
           taskSettlement: 'confirmed',
           main: null,
-          startup: { state: 'not-sent' },
+          startup: { state: startGoal ? 'not-sent' : 'skipped' },
           error: null,
           workerPolicy,
           researchMode: source.meta.researchMode ?? 'default',
           assignmentHistory: { available: true, coverage: 'complete', total: 0, omitted: 0, assignments: [] },
-          worker: blank(WORKER),
-          ...(workers > 1 ? { extraWorkers: PROJECT_WORKER_IDS.slice(1, workers).map(blank) } : {}),
+          ...(privateProject ? { researchers: [] } : {
+            worker: blank(WORKER),
+            ...(slots.workers > 1 && { extraWorkers: PROJECT_WORKER_IDS.slice(1, slots.workers).map(blank) }),
+          }),
         });
         projects.set(newProjectId, child);
 
@@ -471,8 +472,7 @@ export function createProjectSuccession({
             ...(childTitle ? { title: childTitle } : {}),
             operatorProfile: sourceOperatorProfile,
             workerPolicy,
-            workers,
-            ...(Object.keys(workerLabelsMap).length ? { workerLabels: workerLabelsMap } : {}),
+            ...slots,
             startGoal,
             derivedFrom,
           }));
@@ -514,6 +514,7 @@ export function createProjectSuccession({
             kind,
             ...(childTitle ? { title: childTitle } : {}),
             includeGoalTools: true,
+            ...(privateProject && { privatePool: true }),
             onState: async (state) => { child.meta.main = copy(state); await save(child); },
           })));
           check(binding?.state === 'ready' && binding.identityConfirmed === true && binding.cwd === cwd && binding.kind === kind
@@ -648,9 +649,6 @@ export function createProjectSuccession({
               'PROJECT_STARTUP_UNCONFIRMED');
             child.meta.startup = { state: 'accepted' };
             await save(child);
-          } else {
-            child.meta.startup = { state: 'skipped' };
-            await save(child);
           }
           invalidateDashboardProjectAvailability(newProjectId);
           invalidateDashboardProjectAvailability(sourceProjectId);
@@ -664,7 +662,7 @@ export function createProjectSuccession({
             goalLineageId: resolvedLineageId,
             workspaceGeneration: nextWorkspaceGeneration,
             supersedesProjectId: mode === 'supersede_goal' ? sourceProjectId : null,
-            snapshotCreatedFromBranch,
+            snapshotCreatedFromBranch: hasBranch,
             mountedSeedCount,
             mountedEdgeCount,
             prunedDependencyFactIds,
@@ -686,6 +684,12 @@ export function createProjectSuccession({
         }
       },
     });
+    if (receipt.idempotentReplay) {
+      const lifecycle = projects.get(receipt.projectId)?.meta.lifecycle;
+      if (lifecycle === 'superseded') return { ...receipt, generationStatus: 'superseded' };
+      if (lifecycle === 'archived' && mode === 'supersede_goal') return { ...receipt, generationStatus: 'rolled_back' };
+    }
+    return receipt;
   }
 
   async function rollbackSuccession(input, ctx) {
@@ -936,16 +940,19 @@ export function createProjectSuccession({
     const p = get(projectId);
     live(p); ready(p);
     const readOnly = action === 'list' || action === 'get';
-    const actorRole = await authorize(p, ctx, false, undefined, { readOnly });
+    check(await authorize(p, ctx, false, undefined, { readOnly }) === 'creator', 'PROJECT_OWNER_DENIED');
     if (action === 'list') {
       return await proofArtifacts.list({ projectId, refreshValidity: true });
     }
-    if (action === 'get') {
-      check(typeof input.artifactId === 'string' && input.artifactId.length > 0, 'PROJECT_INVALID_INPUT');
-      return await proofArtifacts.get({ projectId, artifactId: input.artifactId, refreshValidity: true });
+    let artifactId = input.artifactId;
+    if (action === 'get' || action === 'restore') {
+      check(typeof artifactId === 'string' && artifactId.length > 0, 'PROJECT_INVALID_INPUT');
+      if (!ARTIFACT_ID_RE.test(artifactId)) {
+        const { artifacts } = await proofArtifacts.list({ projectId, refreshValidity: false });
+        artifactId = resolveShortId(artifactId, artifacts.map(a => a.artifactId), { entityType: 'artifact' }).id;
+      }
     }
-    // Only external operators may change Proof Artifacts on the current generation.
-    check(actorRole === 'creator', 'PROJECT_OWNER_DENIED');
+    if (action === 'get') return proofArtifacts.get({ projectId, artifactId, refreshValidity: true });
     assertNotSuperseded(p);
     if (action === 'extract') {
       return await proofArtifacts.extract({
@@ -962,13 +969,12 @@ export function createProjectSuccession({
       });
     }
     // action === 'restore'
-    check(typeof input.artifactId === 'string' && input.artifactId.length > 0, 'PROJECT_INVALID_INPUT');
     check(input.confirm === true, 'PROOF_RESTORE_CONFIRMATION_REQUIRED');
     const target = input.target ?? 'canonical';
     check(target === 'canonical' || target === 'family', 'PROJECT_INVALID_INPUT');
     return await proofArtifacts.restore({
       projectId,
-      artifactId: input.artifactId,
+      artifactId,
       target,
       actor: await callerLabel(sdk, ctx),
     });
@@ -983,4 +989,17 @@ export function createProjectSuccession({
     seedStatus,
     manageProofArtifact,
   });
+}
+
+function legacyWorkers(input, meta) {
+  const labels = Array.isArray(input.workerLabels) ? input.workerLabels.length : 0;
+  const workers = Object.hasOwn(input, 'workers') ? input.workers
+    : labels || workersOf(meta).length || DEFAULT_PROJECT_WORKERS;
+  check(isProjectWorkerCount(workers), 'PROJECT_INVALID_INPUT');
+  let workerLabels = {};
+  if (Object.hasOwn(input, 'workerLabels') && input.workerLabels !== null) {
+    try { workerLabels = normalizeWorkerLabelsInput(input.workerLabels, workers); }
+    catch { throw failure('PROJECT_INVALID_INPUT'); }
+  }
+  return { workers, workerLabels };
 }

@@ -228,7 +228,7 @@ async function createWave2ServiceEnv(t, {
     if (op === 'fact_get') {
       const f = facts.get(payload.fact_id);
       if (!f || revoked.has(payload.fact_id)) throw Object.assign(new Error('not found'), { code: 'FACT_NOT_FOUND' });
-      return { ...f, markdown: `---\nfact_id: ${f.fact_id}\npredecessors: [${f.predecessors.join(', ')}]\n---\n${f.statement}\n` };
+      return { ...f, markdown: `---\nfact_id: ${f.fact_id}\npredecessors: [${f.predecessors.join(', ')}]\n---\n## Statement\n\n${f.statement}\n\n## Proof\n\n${f.proof}\n` };
     }
     if (op === 'fact_graph_map') {
       return {
@@ -364,6 +364,9 @@ async function createWave2ServiceEnv(t, {
   const workerRunByKey = new Map();
 
   const projects = {
+    async authorizeProofSource(id, ctx) {
+      if (id !== projectId || ctx.agentId !== 'operator') throw Object.assign(new Error('Denied'), { code: 'PROJECT_OWNER_DENIED' });
+    },
     proofArtifacts,
     proofRefinement,
     list: async (_ctx, options = null) => {
@@ -546,9 +549,9 @@ test('Wave 2A+2B: start_refinement & submit_refinement_review with short IDs, id
   const submitRev = env.tools.get('submit_refinement_review');
   const ctx = { sessionId: 'sess-w2', sessionPath: '/tmp/w2.jsonl', agentId: 'operator', callToken: 'tok-w2', ownerPluginId: null };
 
-  // 1. Call start_refinement using short projectId ('a01d') and baseArtifactId: null (auto-picks canonical)
+  // Null selects the current canonical version.
   const res1 = await startRef.execute({
-    projectId: 'a01d',
+    projectId: env.projectId,
     baseArtifactId: null,
     objective: 'Bypass Lemma B via direct estimate',
     workerTask: 'Prove Goal directly from Axiom A',
@@ -559,7 +562,7 @@ test('Wave 2A+2B: start_refinement & submit_refinement_review with short IDs, id
   });
   assert.equal(res1.isError ?? false, false, JSON.stringify(res1.details));
   assert.equal(res1.details.ok, true);
-  assert.equal(res1.details.projectId, env.projectId, 'Must expand short projectId to canonical full ID');
+  assert.equal(res1.details.projectId, env.projectId);
   assert.equal(res1.details.baseArtifactId, env.baseArtifactId);
   assert.ok(/^rb-[a-f0-9]{12}$/.test(res1.details.branchId));
   assert.ok(/^rt-[a-f0-9]{12}$/.test(res1.details.taskId));
@@ -570,7 +573,7 @@ test('Wave 2A+2B: start_refinement & submit_refinement_review with short IDs, id
 
   // 2. Replay with same idempotencyKey and detail: 'full' -> 0 duplicate branches/tasks/refiner sessions, full > summary
   const resFull = await startRef.execute({
-    projectId: 'a01d',
+    projectId: env.projectId,
     baseArtifactId: null,
     objective: 'Bypass Lemma B via direct estimate',
     workerTask: 'Prove Goal directly from Axiom A',
@@ -603,11 +606,11 @@ test('Wave 2A+2B: start_refinement & submit_refinement_review with short IDs, id
     factId: FACT_NEW,
   });
 
-  // 3. Call submit_refinement_review with short IDs for project, branch, and task!
+  // Resolve the branch and task within the selected project.
   const shortBranch = res1.details.branchId.slice(3, 9);
   const shortTask = res1.details.taskId.slice(3, 9);
   const revRes = await submitRev.execute({
-    projectId: 'a01d',
+    projectId: env.projectId,
     branchId: shortBranch,
     taskId: shortTask,
     candidateRootFactIds: [FACT_NEW],
@@ -638,7 +641,7 @@ test('Wave 2A: start_refinement never calls reconcile_runs and preserves recover
   const env = await createWave2ServiceEnv(t);
   const start = env.tools.get('start_refinement');
   const input = {
-    projectId: 'a01d', baseArtifactId: null, objective: 'Post-restart refinement',
+    projectId: env.projectId, baseArtifactId: null, objective: 'Post-restart refinement',
     workerTask: null, type: 'bypass', idempotencyKey: null, detail: 'summary',
     context: { sessionId: 'sess-rec', sessionPath: '/tmp/rec.jsonl', agentId: 'operator', callToken: 'tok-rec', ownerPluginId: null },
   };
@@ -667,7 +670,7 @@ test('Wave 2A: start_refinement guards missing canonical, active Goal, spoof key
   // 1. No canonical artifact -> REFINEMENT_NO_CANONICAL_ARTIFACT (user_decision_required + candidates)
   const envNoCanon = await createWave2ServiceEnv(t, { canonical: false });
   const noCanonRes = await envNoCanon.tools.get('start_refinement').execute({
-    projectId: 'a01d',
+    projectId: envNoCanon.projectId,
     baseArtifactId: null,
     objective: 'Test no canonical',
     workerTask: null,
@@ -685,7 +688,7 @@ test('Wave 2A: start_refinement guards missing canonical, active Goal, spoof key
   const envActive = await createWave2ServiceEnv(t, { projectState: 'paused' });
   envActive.setProjectState('active');
   const activeRes = await envActive.tools.get('start_refinement').execute({
-    projectId: 'a01d',
+    projectId: envActive.projectId,
     baseArtifactId: null,
     objective: 'Should block on active goal',
     workerTask: null,
@@ -702,7 +705,7 @@ test('Wave 2A: start_refinement guards missing canonical, active Goal, spoof key
 
   // 3. Spoof keys rejected before any service call
   const spoofRes = await envNoCanon.tools.get('start_refinement').execute({
-    projectId: 'a01d',
+    projectId: envNoCanon.projectId,
     baseArtifactId: null,
     objective: 'Spoof attempt',
     workerTask: null,
@@ -715,34 +718,23 @@ test('Wave 2A: start_refinement guards missing canonical, active Goal, spoof key
   assert.equal(spoofRes.isError, true);
   assert.equal(spoofRes.details.error.code, 'WORKFLOW_INVALID_INPUT');
 
-  // 4. Ambiguous prefixed project ID ('project-a01d' matching 2 projects) MUST fail closed with ID_AMBIGUOUS + candidates
-  const envAmb = await createWave2ServiceEnv(t);
-  const origList = envAmb.projects.list;
-  envAmb.projects.list = async (c, o) => {
-    const res = await origList(c, o);
-    return {
-      ...res,
-      projects: [...res.projects, { projectId: 'project-a01d9999-2222-4444-8888-bbbbbbbbbbbb', title: 'Ambiguous Sibling', state: 'paused' }],
-    };
-  };
-  const ambRes = await envAmb.tools.get('start_refinement').execute({
-    projectId: 'project-a01d',
-    baseArtifactId: null,
-    objective: 'Ambiguous prefix check',
-    workerTask: null,
-    type: null,
-    idempotencyKey: null,
-    detail: null,
-    context: ctx,
-  });
-  assert.equal(ambRes.isError, true);
-  assert.equal(ambRes.details.error.code, 'ID_AMBIGUOUS');
-  assert.equal(ambRes.details.error.details.candidates.length, 2);
+  const denied = await createWave2ServiceEnv(t);
+  const forbidden = { projectId: denied.projectId, baseArtifactId: null, objective: 'Cannot inspect this source', workerTask: null,
+    type: null, idempotencyKey: null, detail: null, context: ctx };
+  const start = denied.tools.get('start_refinement');
+  for (const projectId of ['a01d', 'project-a01d']) {
+    const rejected = await start.execute({ ...forbidden, projectId });
+    assert.equal(rejected.isError, true);
+    assert.equal(rejected.details.error.details?.candidates, undefined);
+  }
+  const notOperator = await start.execute({ ...forbidden, context: { ...ctx, agentId: 'worker' } });
+  assert.equal(notOperator.details.error.code, 'PROJECT_OWNER_DENIED');
+  assert.equal(denied.getWorkerLaunchCount(), 0);
 
   // 5. R4 Host error redaction on create_paper_from_artifact
   const envHostErr = await createWave2ServiceEnv(t, { throwHostErrorOnCreatePaper: true });
   const hostErrRes = await envHostErr.tools.get('create_paper_from_artifact').execute({
-    projectId: 'a01d',
+    projectId: envHostErr.projectId,
     artifactId: null,
     title: 'Host Error Test',
     brief: null,
@@ -766,7 +758,7 @@ test('Wave 2A: create_paper_from_artifact prechecks roles & artifact validity wi
   // 1. Missing paper roles when autoDraft:true -> PAPER_ROLES_NOT_READY and 0 orphaned papers!
   const envMissingRoles = await createWave2ServiceEnv(t, { rolesReady: false });
   const roleRes = await envMissingRoles.tools.get('create_paper_from_artifact').execute({
-    projectId: 'a01d',
+    projectId: envMissingRoles.projectId,
     artifactId: null,
     title: 'Role Check Paper',
     brief: null,
@@ -784,7 +776,7 @@ test('Wave 2A: create_paper_from_artifact prechecks roles & artifact validity wi
   const envRevoked = await createWave2ServiceEnv(t);
   envRevoked.revoked.add(FACT_B);
   const revArtRes = await envRevoked.tools.get('create_paper_from_artifact').execute({
-    projectId: 'a01d',
+    projectId: envRevoked.projectId,
     artifactId: envRevoked.baseArtifactId.slice(3, 9),
     title: 'Revoked Artifact Paper',
     brief: null,
@@ -802,7 +794,7 @@ test('Wave 2A: create_paper_from_artifact prechecks roles & artifact validity wi
   const createTool = envOk.tools.get('create_paper_from_artifact');
   const shortArt = envOk.baseArtifactId.slice(3, 9);
   const created1 = await createTool.execute({
-    projectId: 'a01d',
+    projectId: envOk.projectId,
     artifactId: shortArt,
     title: 'Pinned Short-ID Paper',
     brief: 'Synthetic concise brief.',
@@ -817,7 +809,7 @@ test('Wave 2A: create_paper_from_artifact prechecks roles & artifact validity wi
   assert.ok(created1.details.paperId);
 
   const createdFull = await createTool.execute({
-    projectId: 'a01d',
+    projectId: envOk.projectId,
     artifactId: shortArt,
     title: 'Pinned Short-ID Paper',
     brief: 'Synthetic concise brief.',
@@ -907,7 +899,7 @@ test('Wave 2B: query/fields/limit/cursor work across math_project(list), math_pr
 
   // math_paper(list) filtering & projection
   await env.tools.get('create_paper_from_artifact').execute({
-    projectId: 'a01d',
+    projectId: env.projectId,
     artifactId: null,
     title: 'Geometric Paper One',
     brief: null,
@@ -917,7 +909,7 @@ test('Wave 2B: query/fields/limit/cursor work across math_project(list), math_pr
     context: ctx,
   });
   await env.tools.get('create_paper_from_artifact').execute({
-    projectId: 'a01d',
+    projectId: env.projectId,
     artifactId: null,
     title: 'Spectral Paper Two',
     brief: null,
@@ -991,7 +983,7 @@ test('Wave 2A+2C: workflow tools satisfy narrow recursive Strict Schema, work th
 
   const ctx = { sessionId: 'sess-proxy', sessionPath: '/tmp/proxy.jsonl', agentId: 'operator', callToken: 'tok-proxy', ownerPluginId: null };
   const proxyRes = await proxiedTools.get('create_paper_from_artifact').execute({
-    projectId: 'a01d',
+    projectId: env.projectId,
     artifactId: null,
     title: 'Proxy Delegate Test',
     brief: null,
@@ -1004,12 +996,10 @@ test('Wave 2A+2C: workflow tools satisfy narrow recursive Strict Schema, work th
   assert.equal(proxyRes.details.artifactId, env.baseArtifactId);
 
   const refSkill = fs.readFileSync(path.join(PKG_ROOT, 'skills', 'proof-refinement', 'SKILL.md'), 'utf8');
-  assert.match(refSkill, /11\.\s*\*\*审核与最终决议分开执行/);
-  assert.match(refSkill, /用户或 Director 另行作出决定后/);
-  assert.match(refSkill, /REFINEMENT_MERGE_REQUIRES_USER_APPROVAL/);
-  assert.match(refSkill, /start_refinement/);
-  assert.match(refSkill, /submit_refinement_review/);
-  assert.match(refSkill, /decide_refinement_review/);
+  assert.match(refSkill, /review as the decision point/i);
+  assert.match(refSkill, /no permission to publish, abandon the task or revoke a result/i);
+  const examples = [...refSkill.matchAll(/```json\n([\s\S]*?)\n```/g)].map(match => JSON.parse(match[1]));
+  assert.deepEqual(examples.map(example => example.action ?? 'start_refinement'), ['task_list', 'start_refinement']);
 
   // Verify summarizeWorkflowResult fallback
   assert.deepEqual(summarizeWorkflowResult('unknown', { a: 1 }, 'summary'), { a: 1 });
@@ -1046,9 +1036,9 @@ test('Wave 2 QA Closure A1: REFINEMENT_PROJECT_GOAL_ACTIVE recovery carries cano
   const origMathGoal = env.tools.get('math_goal');
   assert.ok(origMathGoal, 'math_goal must be registered');
 
-  // 1. Trigger active-Goal block using SHORT projectId ('a01d')
+  // Recovery must carry the exact selected project.
   const blocked = await env.tools.get('start_refinement').execute({
-    projectId: 'a01d',
+    projectId: env.projectId,
     baseArtifactId: null,
     objective: 'Test A1 verbatim recovery',
     workerTask: null,
@@ -1075,7 +1065,7 @@ test('Wave 2 QA Closure A1: REFINEMENT_PROJECT_GOAL_ACTIVE recovery carries cano
 
   // 3. Retry start_refinement -> succeeds!
   const resumed = await env.tools.get('start_refinement').execute({
-    projectId: 'a01d',
+    projectId: env.projectId,
     baseArtifactId: null,
     objective: 'Test A1 verbatim recovery',
     workerTask: null,
@@ -1225,11 +1215,10 @@ test('Wave 2 QA Closure A2 (REAL ProjectService): blocked historical admission n
   t.after(() => disposeWf());
 
   const startRef = wfTools.get('start_refinement');
-  const shortPid = projectId.slice(8, 14);
 
   // 1. Blocked by unsettled historical run with idempotencyKey: null -> rejects BEFORE creating orphan branch/task!
   const blocked = await startRef.execute({
-    projectId: shortPid,
+    projectId,
     baseArtifactId: null,
     objective: 'Blocked refinement A',
     workerTask: 'Try direct proof A',
@@ -1252,7 +1241,7 @@ test('Wave 2 QA Closure A2 (REAL ProjectService): blocked historical admission n
   // 2. Old run settles -> start_refinement creates branch+task and summons refiner; refiner launches worker!
   fx.jobs.get('run-live-99').recoveryUnsettled = false;
   const fresh = await startRef.execute({
-    projectId: shortPid,
+    projectId,
     baseArtifactId: null,
     objective: 'Fresh refinement B after settle',
     workerTask: 'Try direct proof B',

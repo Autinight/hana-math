@@ -1709,7 +1709,7 @@ test('Main atomic fact_prune/unprune, Refiner exclusive refinement tasks, and Pa
 
   const startsBefore = f.calls.starts.length;
   const startRes = await tools.get('start_refinement').execute({
-    projectId: projectId.slice(8, 14),
+    projectId,
     baseArtifactId: null,
     objective: 'Confirmed plan: bypass heavy Lemma B',
     workerTask: 'Derive T directly from Axiom A',
@@ -1774,7 +1774,7 @@ test('Main atomic fact_prune/unprune, Refiner exclusive refinement tasks, and Pa
   }
   await f.service.proofRefinement.recordBranchFact({ projectId, branchId: startRes.details.branchId, taskId: startRes.details.taskId, factId: fidCNew });
   const refinerReview = await tools.get('submit_refinement_review').execute({
-    projectId,
+    projectId: null,
     branchId: startRes.details.branchId,
     taskId: startRes.details.taskId,
     candidateRootFactIds: [fidCNew],
@@ -1784,6 +1784,7 @@ test('Main atomic fact_prune/unprune, Refiner exclusive refinement tasks, and Pa
     context: refinerCtx,
   });
   assert.equal(refinerReview.isError ?? false, false, JSON.stringify(refinerReview.details));
+  assert.equal(refinerReview.details.projectId, projectId);
   assert.equal(refinerReview.details.status, 'review_ready');
 
   // Direct feedback in Refiner chat: Refiner can launch another worker pass straight from review_ready!

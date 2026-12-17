@@ -37,12 +37,13 @@ print(json.dumps(dispatch(Path(sys.argv[1]), json.loads(sys.argv[2]))))`;
   return envelope.result;
 }
 
-async function setup(t) {
-  const f = await fixture(t, { multiWorker: true, createCore: () => ({
+async function setup(t, { privatePool = false } = {}) {
+  const f = await fixture(t, { privatePool, recoveryIdle: privatePool, multiWorker: true, createCore: () => ({
     call: (binding, op, args) => dispatch(f.dataDir, binding, op, args),
     dispose: async () => ({ confirmed: true }),
   }) });
   const { dataDir, service: projects } = f;
+  const pool = privatePool ? createPrivatePool(f.sdk) : null;
   const { projectId: sourceProjectId, status } = await f.create({ problem: 'Establish elementary bounds.', startGoal: false });
   assert.equal(status.state, 'ready');
   const actor = { role: 'director', agentId: 'ordinary-user-agent', revision: 1 };
@@ -51,12 +52,12 @@ async function setup(t) {
     originProjectId: sourceProjectId, idempotencyKey: 'observation' });
   const { candidateGoalId } = await archive.write(actor, { action: 'candidate', body: problem, reason: 'Generalization',
     sourceInspirationIds: [inspirationId], idempotencyKey: 'candidate' });
-  const bridge = { archive, projects, proofArtifacts: projects.proofArtifacts };
+  const bridge = { archive, projects, proofArtifacts: projects.proofArtifacts, pool };
   const open = (service = projects) => createHorizonHandoffs({ dataDir, ...bridge, projects: service,
     checkSources: (...args) => checkedSources(bridge, ...args) });
   async function prepare(draft) {
     const result = await open().run(actor, { action: 'prepare', candidateGoalId, expectedVersion: 1,
-      mode: 'create', workers: 2, idempotencyKey: 'handoff', ...draft }, origin, allow);
+      mode: 'create', ...(!pool && { workers: 2 }), idempotencyKey: 'handoff', ...draft }, origin, allow, pool);
     assert.equal(result.state, 'prepared');
     assert.equal(result.candidateGoalId, candidateGoalId);
     assert.equal(result.version, 1);
@@ -67,7 +68,7 @@ async function setup(t) {
     if (draft?.mode === 'derive_new_goal') assert.equal(saved.contentHash, draft.contentHash);
     return result;
   }
-  const run = (action, handoffId, service) => open(service).run(actor, { action, handoffId }, origin, allow);
+  const run = (action, handoffId, service) => open(service).run(actor, { action, handoffId }, origin, allow, pool);
   async function links(projectId, state, handoffId, mode = 'create') {
     const unconfirmed = ['create_unconfirmed', 'setup_unconfirmed'].includes(state);
     const items = state ? [{ handoffId, candidateGoalId, version: 1, mode, state, ...(!unconfirmed && { projectId }) }] : [];
@@ -77,7 +78,7 @@ async function setup(t) {
   async function idle(projectId) {
     const receipt = await projects.horizonReceipt(projectId, origin);
     assert.equal(receipt.state, 'ready');
-    assert.equal(receipt.workers, 2);
+    assert.equal(receipt.workers, pool ? undefined : 2);
     assert.equal(receipt.startGoal, false);
     assert.equal(receipt.startup.state, 'skipped');
     assert.equal(receipt.goalState, 'unmanaged');
@@ -102,7 +103,7 @@ async function setup(t) {
   const extract = async (root, targetStatement) => (await projects.manageProofArtifact({ action: 'extract', projectId: sourceProjectId,
     rootFactIds: [root], artifactKind: 'independent_result', targetStatement, setCanonical: false }, origin)).artifact;
   const base = await submit(square, 'The product of two real numbers of the same sign is nonnegative.');
-  return { f, projects, sourceProjectId, base, worker, submit, extract, prepare, run, idle, links };
+  return { f, projects, pool, sourceProjectId, base, worker, submit, extract, prepare, run, idle, links };
 }
 
 async function finishSetup(f, { projectId, taskId }) {
@@ -408,4 +409,41 @@ test('T54 a handoff pins a private team without granting or starting it, includi
   await run({ action: 'execute', handoffId: next.handoffId }, 'HORIZONS_ROSTER_CHANGED');
   assert.equal(f.calls.tasks.length, before);
   assert.equal((await run({ ...prepare, researchers: [], idempotencyKey: 'alone' })).state, 'prepared');
+});
+
+test('T54 a private derivation recovers the pinned project and needs its own matching grant before start', async t => {
+  const { f, projects, pool, sourceProjectId, base, extract, prepare, run, idle } = await setup(t, { privatePool: true });
+  const { artifactId: sourceArtifactId, contentHash } = await extract(base, square);
+  const team = { researchers: ['Iris'], capacity: 2 };
+  await pool.saveProfile({ expectedRevision: 0, changes: { romanName: 'Iris', displayName: 'Synthetic', cost: 1,
+    model: { provider: 'fixture-provider', id: 'fixture-model' } } }, { actor: 'operator', guard() {} });
+  const grant = (projectId, expectedRevision, capacity) => projects.privateProjectSettings('authorize',
+    { projectId, ...team, expectedRevision, capacity }, () => {});
+  await grant(sourceProjectId, 0, 2);
+  const { handoffId } = await prepare({ mode: 'derive_new_goal', sourceProjectId, sourceArtifactId, contentHash, ...team });
+  let committed;
+  await assert.rejects(run('execute', handoffId, { ...projects, async forkFromProof(...args) {
+    committed = await projects.forkFromProof(...args);
+    throw new Error('Lost fork response');
+  } }), { code: 'HORIZONS_CREATE_UNCONFIRMED' });
+  assert.equal((await run('check', handoffId)).state, 'create_unconfirmed');
+  const { projectId, state } = await run('execute', handoffId);
+  assert.equal(state, 'ready');
+  assert.equal(projectId, committed.projectId);
+  const receipt = await idle(projectId);
+  assert.equal(receipt.problem, problem.trim());
+  assert.equal(receipt.derivedFrom.sourceContentHash, contentHash);
+  assert.deepEqual((await projects.seedStatus(projectId, origin)).seedFactIds, [base]);
+  await assert.rejects(run('start', handoffId), { code: 'HORIZONS_ROSTER_REQUIRED' });
+  await grant(projectId, 0, 1);
+  await assert.rejects(run('start', handoffId), { code: 'HORIZONS_ROSTER_CHANGED' });
+  await grant(projectId, 1, 2);
+  assert.equal((await run('start', handoffId)).state, 'started');
+  await t.waitFor(async () => assert.equal((await projects.horizonReceipt(projectId, origin)).startup.state, 'accepted'));
+  assert.equal(f.calls.sends.length, 1);
+  const [{ text }] = f.calls.sends;
+  assert.match(text, /This is a new question/);
+  assert.ok(text.includes(sourceArtifactId) && text.includes(sourceProjectId));
+  assert.match(text, /Iris/);
+  assert.doesNotMatch(text, /worker-1|person-|fixture-provider/);
 });

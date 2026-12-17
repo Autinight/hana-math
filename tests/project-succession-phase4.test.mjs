@@ -351,10 +351,11 @@ test('4A: fork_project_from_proof satisfies recursive Strict Schema, enforces co
     assert.equal(bothSrcRes.details.error.code, 'WORKFLOW_INVALID_INPUT');
 
     // 4. supersede_goal without confirmSupersede: true -> user_decision_required with canonical recovery args
-    const shortProj = gen1.projectId.replace(/^project-/, '').slice(0, 6);
+    const shortProject = await forkTool.execute({ ...fullNullPayload, sourceProjectId: gen1.projectId.slice(8, 14) }, origin);
+    assert.equal(shortProject.details.error.code, 'WORKFLOW_INVALID_INPUT');
     const shortArt = gen1.artifactId.slice(3, 9);
     const unconfirmed = await forkTool.execute({
-      sourceProjectId: shortProj,
+      sourceProjectId: gen1.projectId,
       mode: 'supersede_goal',
       sourceArtifactId: shortArt,
       sourceBranchId: null,
@@ -377,7 +378,7 @@ test('4A: fork_project_from_proof satisfies recursive Strict Schema, enforces co
     // 5. supersede_goal while source Goal is active -> recoverable_state with verbatim executable recovery!
     await svc.goal('start', { projectId: gen1.projectId, authorized: true }, origin);
     const activeBlocked = await forkTool.execute({
-      sourceProjectId: shortProj,
+      sourceProjectId: gen1.projectId,
       mode: 'supersede_goal',
       sourceArtifactId: shortArt,
       sourceBranchId: null,
@@ -400,9 +401,9 @@ test('4A: fork_project_from_proof satisfies recursive Strict Schema, enforces co
     const paused = await svc.goal(activeBlocked.details.error.recovery.action, activeBlocked.details.error.recovery.arguments, origin);
     assert.equal(paused.state, 'paused');
 
-    // 6. Retry supersede_goal with short IDs + confirmSupersede: true -> succeeds, compact summary + idempotent replay
+    // 6. Retry supersede_goal with a short artifact ID + confirmSupersede: true -> succeeds, compact summary + idempotent replay
     const supOk = await forkTool.execute({
-      sourceProjectId: shortProj,
+      sourceProjectId: gen1.projectId,
       mode: 'supersede_goal',
       sourceArtifactId: shortArt,
       sourceBranchId: null,
@@ -427,7 +428,7 @@ test('4A: fork_project_from_proof satisfies recursive Strict Schema, enforces co
 
     // Idempotent replay with same key -> exact same projectId
     const supReplay = await forkTool.execute({
-      sourceProjectId: shortProj,
+      sourceProjectId: gen1.projectId,
       mode: 'supersede_goal',
       sourceArtifactId: shortArt,
       sourceBranchId: null,
@@ -1162,7 +1163,7 @@ test('Agent-First Workflow Tools: manage_proof_artifact & decide_refinement_revi
 
     const nullManageBase = {
       action: 'list',
-      projectId: gen1.projectId.slice(0, 12),
+      projectId: gen1.projectId,
       artifactId: null,
       rootFactIds: null,
       artifactKind: null,
@@ -1303,7 +1304,7 @@ test('Agent-First Workflow Tools: manage_proof_artifact & decide_refinement_revi
     assert.equal(prep.task.status, 'review_ready');
 
     const decideBase = {
-      projectId: gen1.projectId.slice(0, 12),
+      projectId: gen1.projectId,
       taskId: started.taskId.slice(0, 8),
       decision: 'merge_promote',
       reviewId: prep.reviewId,

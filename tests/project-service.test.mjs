@@ -661,7 +661,7 @@ test('registered math_goal_main enforces bound-main identity and drives the actu
   assert.deepEqual(structuredClone(permission), JSON.parse(JSON.stringify(permission)));
   assert.equal(permission.auto, 'allow'); assert.equal(Object.hasOwn(permission, 'readOnly'), false);
   assert.deepEqual(permission.sideEffect, { updatesGoalState: true, mayStopProjectWorkers: true, startsNewGoal: false, replenishesContinuationAllowance: false });
-  assert.match(permission.description, /Ask mode/); assert.doesNotMatch(JSON.stringify(permission.sideEffect), /actor|server|session/i);
+  assert.match(permission.description, /host may request confirmation/i); assert.doesNotMatch(JSON.stringify(permission.sideEffect), /actor|server|session/i);
   assert.deepEqual(mainTool.parameters.properties.action.enum, ['status', 'resume', 'acknowledge', 'wait', 'continue_work', 'pause', 'stop', 'complete']);
   assert.equal(Object.hasOwn(mainTool.parameters, 'oneOf'), false); assert.equal(mainTool.parameters.additionalProperties, false);
   const started = await creatorTool.execute({ action: 'start', projectId: p.projectId, authorized: true, context: origin });

@@ -1,16 +1,10 @@
-// Narrow-Parameter High-Level Business Workflow Tools (Wave 2A — v1.1 P1).
-// Sits cleanly atop existing ProjectService, ProofArtifactService, ProofRefinementService,
-// and PaperService WITHOUT altering or breaking legacy low-level tools or historical Main sessions.
-//
-// Each tool exposes only 7 focused parameters and is natively recursive OpenAI Strict Schema
-// compliant (zero 25-null mega-tool bloat). All writes resolve short IDs -> canonical full IDs
-// before persisting, reuse Wave 1 crash-safe idempotency, and obey Wave 1 R4 error redaction.
-
 import { toolDeclaration } from './tool-text.mjs';
 import { strictifyJsonSchema, validateAgainstRawSchema, validateStrictJsonSchemaValue } from './action-registry.mjs';
 import { classifyToolError } from './error-catalog.mjs';
 import { resolveShortId, summarizeWorkflowResult, REFINEMENT_REVIEW_DELIVERY } from './id-resolver.mjs';
 import { SPOOF_KEYS } from './tool-normalizer.mjs';
+import { ARTIFACT_ID_RE } from './proof-artifact-service.mjs';
+import { BRANCH_ID_RE, TASK_ID_RE } from './refinement/primitives.mjs';
 
 const isPlainObject = (v) => v !== null && typeof v === 'object' && !Array.isArray(v)
   && [Object.prototype, null].includes(Object.getPrototypeOf(v));
@@ -123,6 +117,7 @@ function workflowErrorReply(error, rawArgs = null) {
 }
 
 const FID_PATTERN = '^[a-f0-9]{16}$';
+const projectIdField = { type: 'string', pattern: '^project-[a-z0-9][a-z0-9-]{0,59}$' };
 const SHORT_ID_PATTERN = '^[A-Za-z0-9][A-Za-z0-9._-]{0,95}$';
 const WORKFLOW_IDEM_PATTERN = '^[A-Za-z0-9][A-Za-z0-9._:@/-]{0,95}$';
 
@@ -131,7 +126,7 @@ const START_REFINEMENT_RAW_SCHEMA = {
   additionalProperties: false,
   required: ['projectId', 'objective'],
   properties: {
-    projectId: { type: 'string', minLength: 1, maxLength: 96, pattern: SHORT_ID_PATTERN },
+    projectId: projectIdField,
     baseArtifactId: { type: 'string', minLength: 1, maxLength: 96, pattern: SHORT_ID_PATTERN },
     objective: { type: 'string', minLength: 1, maxLength: 4096 },
     workerTask: { type: 'string', minLength: 1, maxLength: 65536 },
@@ -144,9 +139,9 @@ const START_REFINEMENT_RAW_SCHEMA = {
 const SUBMIT_REFINEMENT_REVIEW_RAW_SCHEMA = {
   type: 'object',
   additionalProperties: false,
-  required: ['projectId', 'branchId', 'taskId', 'candidateRootFactIds'],
+  required: ['branchId', 'taskId', 'candidateRootFactIds'],
   properties: {
-    projectId: { type: 'string', minLength: 1, maxLength: 96, pattern: SHORT_ID_PATTERN },
+    projectId: projectIdField,
     branchId: { type: 'string', minLength: 1, maxLength: 96, pattern: SHORT_ID_PATTERN },
     taskId: { type: 'string', minLength: 1, maxLength: 96, pattern: SHORT_ID_PATTERN },
     candidateRootFactIds: { type: 'array', minItems: 1, maxItems: 64, items: { type: 'string', pattern: FID_PATTERN } },
@@ -178,7 +173,7 @@ const CREATE_PAPER_FROM_ARTIFACT_RAW_SCHEMA = {
   additionalProperties: false,
   required: ['projectId'],
   properties: {
-    projectId: { type: 'string', minLength: 1, maxLength: 96, pattern: SHORT_ID_PATTERN },
+    projectId: projectIdField,
     artifactId: { type: 'string', minLength: 1, maxLength: 96, pattern: SHORT_ID_PATTERN },
     title: { type: 'string', minLength: 1, maxLength: 256 },
     brief: { type: 'string', maxLength: 32768 },
@@ -193,7 +188,7 @@ const FORK_PROJECT_FROM_PROOF_RAW_SCHEMA = {
   additionalProperties: false,
   required: ['sourceProjectId', 'mode'],
   properties: {
-    sourceProjectId: { type: 'string', minLength: 1, maxLength: 96, pattern: SHORT_ID_PATTERN },
+    sourceProjectId: projectIdField,
     mode: { type: 'string', enum: ['supersede_goal', 'derive_new_goal'] },
     sourceArtifactId: { type: 'string', minLength: 1, maxLength: 96, pattern: SHORT_ID_PATTERN },
     sourceBranchId: { type: 'string', minLength: 1, maxLength: 96, pattern: SHORT_ID_PATTERN },
@@ -215,7 +210,7 @@ const MANAGE_PROOF_ARTIFACT_RAW_SCHEMA = {
   required: ['action', 'projectId'],
   properties: {
     action: { type: 'string', enum: ['list', 'get', 'extract', 'restore'] },
-    projectId: { type: 'string', minLength: 1, maxLength: 96, pattern: SHORT_ID_PATTERN },
+    projectId: projectIdField,
     artifactId: { type: 'string', minLength: 1, maxLength: 96, pattern: SHORT_ID_PATTERN },
     rootFactIds: { type: 'array', minItems: 1, maxItems: 64, items: { type: 'string', pattern: FID_PATTERN } },
     artifactKind: { type: 'string', enum: ['independent_result', 'goal_proof'] },
@@ -237,7 +232,7 @@ const DECIDE_REFINEMENT_REVIEW_RAW_SCHEMA = {
   additionalProperties: false,
   required: ['projectId', 'taskId', 'decision'],
   properties: {
-    projectId: { type: 'string', minLength: 1, maxLength: 96, pattern: SHORT_ID_PATTERN },
+    projectId: projectIdField,
     taskId: { type: 'string', minLength: 1, maxLength: 96, pattern: SHORT_ID_PATTERN },
     decision: { type: 'string', enum: ['merge_promote', 'save_alternative', 'continue', 'pause', 'abandon'] },
     reviewId: { type: 'string', minLength: 1, maxLength: 96, pattern: SHORT_ID_PATTERN },
@@ -251,54 +246,16 @@ const DECIDE_REFINEMENT_REVIEW_RAW_SCHEMA = {
 
 const DECIDE_REFINEMENT_REVIEW_STRICT_SCHEMA = strictifyJsonSchema(DECIDE_REFINEMENT_REVIEW_RAW_SCHEMA);
 
-async function resolveProjectIdFromService(projects, rawProjectId, ctx) {
-  let listed = null;
-  if (typeof projects?.list === 'function') {
-    try {
-      listed = await projects.list(ctx);
-    } catch {
-      listed = null;
-    }
-  }
-  if (/^project-[a-z0-9][a-z0-9-]{0,59}$/.test(rawProjectId)) {
-    if (listed) {
-      const ids = (listed?.projects || []).map((p) => p?.projectId).filter(Boolean);
-      if (ids.includes(rawProjectId)) return rawProjectId;
-      if (ids.length > 0) {
-        return resolveShortId(rawProjectId, ids, { entityType: 'project' }).id;
-      }
-    }
-    return rawProjectId;
-  }
-  check(listed !== null, 'WORKFLOW_INVALID_INPUT', 'Cannot resolve short projectId without project listing');
-  const ids = (listed?.projects || []).map((p) => p?.projectId).filter(Boolean);
-  return resolveShortId(rawProjectId, ids, { entityType: 'project' }).id;
+async function resolveBranchId(projects, projectId, branchId, ctx) {
+  if (BRANCH_ID_RE.test(branchId)) return branchId;
+  const { branches } = await projects.refinement({ action: 'branch_list', projectId }, ctx);
+  return resolveShortId(branchId, branches.map(b => b.branchId), { entityType: 'branch' }).id;
 }
 
-async function resolveArtifactFromProject(proofArtifacts, projectId, rawArtifactId, { allowAutoBaseline = false } = {}) {
-  check(proofArtifacts && typeof proofArtifacts.list === 'function',
-    'PROOF_ARTIFACT_UNAVAILABLE', 'ProofArtifactService is not available');
-  const listed = await proofArtifacts.list({ projectId, refreshValidity: true });
-  const artifacts = Array.isArray(listed?.artifacts) ? listed.artifacts : [];
-  if (rawArtifactId) {
-    const resolvedId = resolveShortId(rawArtifactId, artifacts.map((a) => a.artifactId), { entityType: 'artifact' }).id;
-    const full = await proofArtifacts.get({ projectId, artifactId: resolvedId, refreshValidity: true });
-    return full.artifact;
-  }
-  if (!listed?.canonicalArtifactId) {
-    if (allowAutoBaseline && listed?.permissions?.isCompleted && listed.permissions.completionFactIds?.length === 1
-      && (listed.total === 0 || (listed.total === 1 && artifacts[0]?.createdBy === 'refinement-auto'))) return null;
-    const validIds = artifacts
-      .filter((a) => a.currentValidity?.status === 'valid')
-      .map((a) => a.artifactId);
-    throw fail(
-      'REFINEMENT_NO_CANONICAL_ARTIFACT',
-      'Project has no Canonical Proof Artifact yet. Extract a Proof Artifact or specify baseArtifactId/artifactId explicitly.',
-      { candidates: validIds, reason: 'canonical_artifact_missing' },
-    );
-  }
-  const full = await proofArtifacts.get({ projectId, artifactId: listed.canonicalArtifactId, refreshValidity: true });
-  return full.artifact;
+async function resolveTaskId(projects, projectId, taskId, ctx, branchId) {
+  if (TASK_ID_RE.test(taskId)) return taskId;
+  const { tasks } = await projects.refinement({ action: 'task_list', projectId, ...(branchId && { branchId }) }, ctx);
+  return resolveShortId(taskId, tasks.map(t => t.taskId), { entityType: 'task' }).id;
 }
 
 function assertNoSpoofKeys(input) {
@@ -308,8 +265,28 @@ function assertNoSpoofKeys(input) {
   }
 }
 
-/** Build the 4 narrow, recursive Strict Schema high-level workflow tool definitions. */
 export function buildWorkflowToolDefinitions({ projects, proofArtifacts = projects?.proofArtifacts, papers } = {}) {
+  async function resolveArtifactId(ctx, projectId, rawArtifactId, { allowAutoBaseline, readArtifact } = {}) {
+    const exact = ARTIFACT_ID_RE.test(rawArtifactId);
+    if (!exact || readArtifact) await projects.authorizeProofSource(projectId, ctx);
+    if (exact) return rawArtifactId;
+    if (!rawArtifactId) {
+      const canonical = await proofArtifacts.canonicalSummary(projectId);
+      if (canonical) return canonical.artifactId;
+    }
+    // A short ID only needs the index. A missing baseline needs valid alternatives.
+    const listed = await proofArtifacts.list({ projectId, refreshValidity: !rawArtifactId });
+    const { artifacts, permissions } = listed;
+    if (rawArtifactId) return resolveShortId(rawArtifactId, artifacts.map(a => a.artifactId), { entityType: 'artifact' }).id;
+    if (allowAutoBaseline && permissions.isCompleted && permissions.completionFactIds?.length === 1
+      && (listed.total === 0 || (listed.total === 1 && artifacts[0]?.createdBy === 'refinement-auto'))) return null;
+    throw fail(
+      'REFINEMENT_NO_CANONICAL_ARTIFACT',
+      'Project has no Canonical Proof Artifact yet. Extract a Proof Artifact or specify baseArtifactId/artifactId explicitly.',
+      { candidates: artifacts.filter(a => a.currentValidity?.status === 'valid').map(a => a.artifactId), reason: 'canonical_artifact_missing' },
+    );
+  }
+
   const defs = [
     {
       name: 'start_refinement',
@@ -328,14 +305,9 @@ export function buildWorkflowToolDefinitions({ projects, proofArtifacts = projec
           resolvedArgs = { ...cleaned };
           check(projects && typeof projects.startRefinement === 'function', 'WORKFLOW_UNAVAILABLE', 'Project refinement service unavailable');
 
-          const projectId = await resolveProjectIdFromService(projects, cleaned.projectId, ctx);
-          resolvedArgs.projectId = projectId;
-          const baseArtifact = await resolveArtifactFromProject(proofArtifacts, projectId, cleaned.baseArtifactId ?? null,
+          const { projectId } = cleaned;
+          resolvedArgs.baseArtifactId = await resolveArtifactId(ctx, projectId, cleaned.baseArtifactId,
             { allowAutoBaseline: input.baseArtifactId === null });
-          resolvedArgs.baseArtifactId = baseArtifact?.artifactId ?? null;
-          check((input.baseArtifactId === null && baseArtifact === null) || baseArtifact?.currentValidity?.status === 'valid',
-            'REFINEMENT_BASELINE_INVALID',
-            `Selected baseline artifact ${baseArtifact?.artifactId || ''} is not currently valid.`);
 
           const idemBase = cleaned.idempotencyKey ?? null;
           const branchName = `Refinement: ${cleaned.objective.slice(0, 72)}`;
@@ -373,6 +345,7 @@ export function buildWorkflowToolDefinitions({ projects, proofArtifacts = projec
           };
           return reply(summarizeWorkflowResult('start_refinement', fullResult, cleaned.detail || 'summary'));
         } catch (err) {
+          if (err?.code === 'PROOF_ARTIFACT_NOT_FOUND') err = fail('ID_NOT_FOUND', 'The selected baseline was not found.');
           return workflowErrorReply(err, resolvedArgs || cleaned || input);
         }
       },
@@ -394,21 +367,10 @@ export function buildWorkflowToolDefinitions({ projects, proofArtifacts = projec
           resolvedArgs = { ...cleaned };
           check(projects && typeof projects.refinement === 'function', 'WORKFLOW_UNAVAILABLE', 'Project refinement service unavailable');
 
-          const projectId = await resolveProjectIdFromService(projects, cleaned.projectId, ctx);
-          resolvedArgs.projectId = projectId;
-          const branchesRes = await projects.refinement({ action: 'branch_list', projectId }, ctx);
-          const branchId = resolveShortId(
-            cleaned.branchId,
-            (branchesRes?.branches || []).map((b) => b.branchId),
-            { entityType: 'branch' },
-          ).id;
+          const { projectId } = cleaned;
+          const branchId = await resolveBranchId(projects, projectId, cleaned.branchId, ctx);
           resolvedArgs.branchId = branchId;
-          const tasksRes = await projects.refinement({ action: 'task_list', projectId, branchId }, ctx);
-          const taskId = resolveShortId(
-            cleaned.taskId,
-            (tasksRes?.tasks || []).map((t) => t.taskId),
-            { entityType: 'task' },
-          ).id;
+          const taskId = await resolveTaskId(projects, projectId, cleaned.taskId, ctx, branchId);
           resolvedArgs.taskId = taskId;
 
           const prep = await projects.refinement({
@@ -424,10 +386,10 @@ export function buildWorkflowToolDefinitions({ projects, proofArtifacts = projec
           if (prep.pending) return reply(prep);
           const fullResult = {
             ok: true,
-            projectId,
+            projectId: prep.task.projectId,
             branchId,
             taskId,
-            status: prep.task?.status || 'review_ready',
+            status: prep.task.status || 'review_ready',
             reviewId: prep.reviewId,
             reviewDigest: prep.reviewDigest,
             concludingFactId: prep.candidateReview?.concludingFactId ?? null,
@@ -460,10 +422,10 @@ export function buildWorkflowToolDefinitions({ projects, proofArtifacts = projec
           resolvedArgs = { ...cleaned };
           check(papers && typeof papers.create === 'function', 'WORKFLOW_UNAVAILABLE', 'Paper Studio service unavailable');
 
-          const projectId = await resolveProjectIdFromService(projects, cleaned.projectId, ctx);
-          resolvedArgs.projectId = projectId;
-          const artifact = await resolveArtifactFromProject(proofArtifacts, projectId, cleaned.artifactId ?? null);
-          resolvedArgs.artifactId = artifact.artifactId;
+          const { projectId } = cleaned;
+          const artifactId = await resolveArtifactId(ctx, projectId, cleaned.artifactId, { readArtifact: true });
+          resolvedArgs.artifactId = artifactId;
+          const { artifact } = await proofArtifacts.get({ projectId, artifactId, refreshValidity: true });
           check(artifact?.currentValidity?.status === 'valid',
             'PAPER_ARTIFACT_INVALID',
             `Pinned Proof Artifact ${artifact?.artifactId || ''} is not currently valid (${artifact?.currentValidity?.status || 'unknown'}).`);
@@ -538,26 +500,19 @@ export function buildWorkflowToolDefinitions({ projects, proofArtifacts = projec
           if (cleaned.mode === 'derive_new_goal') {
             check(typeof cleaned.newProblem === 'string' && cleaned.newProblem.trim().length > 0,
               'WORKFLOW_INVALID_INPUT', 'newProblem is required when mode is "derive_new_goal".');
-          }
+          } else check(!cleaned.newProblem, 'WORKFLOW_INVALID_INPUT', 'Leave newProblem null to continue the original question.');
 
-          const sourceProjectId = await resolveProjectIdFromService(projects, cleaned.sourceProjectId, ctx);
-          resolvedArgs.sourceProjectId = sourceProjectId;
+          const { sourceProjectId } = cleaned;
           resolvedArgs.projectId = sourceProjectId;
 
           let resolvedArtifactId = null;
           let resolvedBranchId = null;
           if (hasBranch) {
             check(typeof projects.refinement === 'function', 'WORKFLOW_UNAVAILABLE', 'Project refinement service unavailable');
-            const branchesRes = await projects.refinement({ action: 'branch_list', projectId: sourceProjectId }, ctx);
-            resolvedBranchId = resolveShortId(
-              cleaned.sourceBranchId,
-              (branchesRes?.branches || []).map((b) => b.branchId),
-              { entityType: 'branch' },
-            ).id;
+            resolvedBranchId = await resolveBranchId(projects, sourceProjectId, cleaned.sourceBranchId, ctx);
             resolvedArgs.sourceBranchId = resolvedBranchId;
-          } else {
-            const artifact = await resolveArtifactFromProject(proofArtifacts, sourceProjectId, hasArtifact ? cleaned.sourceArtifactId : null);
-            resolvedArtifactId = artifact.artifactId;
+          } else if (hasArtifact) {
+            resolvedArtifactId = await resolveArtifactId(ctx, sourceProjectId, cleaned.sourceArtifactId);
             resolvedArgs.sourceArtifactId = resolvedArtifactId;
           }
 
@@ -582,8 +537,17 @@ export function buildWorkflowToolDefinitions({ projects, proofArtifacts = projec
             ok: true,
             ...forked,
           };
-          return reply(summarizeWorkflowResult('fork_project_from_proof', fullResult, cleaned.detail || 'summary'));
+          const result = summarizeWorkflowResult('fork_project_from_proof', fullResult, cleaned.detail || 'summary');
+          if (forked.generationStatus) {
+            result.generationStatus = forked.generationStatus;
+            delete result.nextStep;
+          }
+          return reply(result);
         } catch (err) {
+          if (/^FORK_SEED_MOUNT_/.test(err?.code)) {
+            const { error } = workflowErrorReply(err.cause, resolvedArgs).details;
+            return reply({ ok: false, error: { ...error, code: err.code } }, true);
+          }
           return workflowErrorReply(err, resolvedArgs || cleaned || input);
         }
       },
@@ -608,20 +572,10 @@ export function buildWorkflowToolDefinitions({ projects, proofArtifacts = projec
           check(projects && typeof projects.manageProofArtifact === 'function',
             'WORKFLOW_UNAVAILABLE', 'Proof Artifact management service unavailable');
 
-          const projectId = await resolveProjectIdFromService(projects, cleaned.projectId, ctx);
-          resolvedArgs.projectId = projectId;
+          const { projectId } = cleaned;
 
-          let resolvedArtifactId = null;
           if (cleaned.action === 'get' || cleaned.action === 'restore') {
-            check(typeof cleaned.artifactId === 'string' && cleaned.artifactId.length > 0,
-              'WORKFLOW_INVALID_INPUT', `artifactId is required for action "${cleaned.action}".`);
-            const listed = await projects.manageProofArtifact({ action: 'list', projectId }, ctx);
-            resolvedArtifactId = resolveShortId(
-              cleaned.artifactId,
-              (listed?.artifacts || []).map((a) => a.artifactId),
-              { entityType: 'artifact' },
-            ).id;
-            resolvedArgs.artifactId = resolvedArtifactId;
+            check(cleaned.artifactId, 'WORKFLOW_INVALID_INPUT', `artifactId is required for action "${cleaned.action}".`);
           }
           if (cleaned.action === 'extract') {
             check(Array.isArray(cleaned.rootFactIds) && cleaned.rootFactIds.length > 0,
@@ -636,7 +590,7 @@ export function buildWorkflowToolDefinitions({ projects, proofArtifacts = projec
           const res = await projects.manageProofArtifact({
             action: cleaned.action,
             projectId,
-            ...(resolvedArtifactId ? { artifactId: resolvedArtifactId } : {}),
+            ...(cleaned.artifactId ? { artifactId: cleaned.artifactId } : {}),
             ...(cleaned.rootFactIds ? { rootFactIds: cleaned.rootFactIds } : {}),
             ...(cleaned.artifactKind ? { artifactKind: cleaned.artifactKind } : {}),
             ...(cleaned.action === 'extract' ? { targetStatement: cleaned.targetStatement ?? null } : {}),
@@ -680,18 +634,9 @@ export function buildWorkflowToolDefinitions({ projects, proofArtifacts = projec
           check(projects && typeof projects.decideRefinementReview === 'function',
             'WORKFLOW_UNAVAILABLE', 'Refinement review decision service unavailable');
 
-          const projectId = await resolveProjectIdFromService(projects, cleaned.projectId, ctx);
-          resolvedArgs.projectId = projectId;
+          const { projectId } = cleaned;
 
-          let resolvedTaskId = cleaned.taskId;
-          if (typeof projects.refinement === 'function') {
-            const tasksRes = await projects.refinement({ action: 'task_list', projectId }, ctx);
-            resolvedTaskId = resolveShortId(
-              cleaned.taskId,
-              (tasksRes?.tasks || []).map((t) => t.taskId),
-              { entityType: 'task' },
-            ).id;
-          }
+          const resolvedTaskId = await resolveTaskId(projects, projectId, cleaned.taskId, ctx);
           resolvedArgs.taskId = resolvedTaskId;
 
           const res = await projects.decideRefinementReview({
