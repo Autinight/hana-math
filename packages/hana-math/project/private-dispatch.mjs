@@ -23,6 +23,8 @@ const operation = a => a.action === 'steer' ? (a.reassign ? 'reassign' : 'advise
 const brief = l => ({ id: l.id, person: l.person, version: l.version });
 const sameTarget = (l, target) => l && l.person === target.person && l.id === target.id && l.version === target.version;
 const jobTitle = a => workerDisplayTitle(a.displayTitle) ?? extractSnippet(a.task, 36);
+const forTask = (index, projectId, taskId) => Object.values(index.reservations)
+  .filter(l => l.projectId === projectId && l.kind === 'refinement' && l.taskId === taskId);
 const goalsOnly = (index, pid) => Object.values(index.reservations).filter(l => l.projectId === pid && l.kind === 'goal');
 const points = (index, lease) => balance(index, lease.root);
 
@@ -118,7 +120,7 @@ export function createPrivateDispatch({ onSettled, mainSessions, pool, store, sl
     const request = await readRequest(lease.projectId, lease.id);
     check(request?.attempt === lease.attempt && request.person === lease.person, 'POOL_LEDGER_INVALID');
     delete index.reservations[lease.id];
-    const result = { state, ...points(index, lease), ...(evidence && { outcome: evidence.state }) };
+    const result = { state, ...(lease.kind === 'refinement' && { runId: lease.attempt }), ...points(index, lease), ...(evidence && { outcome: evidence.state }) };
     // Persist the original receipt first. Reconciliation can safely finish an
     // interrupted release. While the lease exists, it always wins over a file.
     const receipt = { ...request, result, settledAt: Date.now(), version: lease.version };
@@ -204,7 +206,9 @@ export function createPrivateDispatch({ onSettled, mainSessions, pool, store, sl
   }
   async function claim(p, args, before, authority, ctx) {
     const op = operation(args), projectId = idOf(p), key = args.decision;
-    const params = fingerprint(Object.keys(args).sort().map(k => [k, args[k]]));
+    const task = authority.refinement?.task;
+    const input = authority.refinement?.input ?? args;
+    const params = fingerprint(Object.keys(input).sort().map(k => [k, input[k]]));
     return pool.transaction(async tx => {
       const { index, commit } = tx;
       authority.guard();
@@ -228,10 +232,12 @@ export function createPrivateDispatch({ onSettled, mainSessions, pool, store, sl
       // Advice and stop operate on an existing assignment, even if a later
       // profile edit or catalog change prevents starting a new one.
       if (op === 'spawn') Object.assign(row, await tx.load(member.id, await tx.models()));
-      const keys = row && choices(before, row);
-      const expected = args.all ? allChoice(before, index)
-        : op === 'stop' ? keys.stopDecision : keys.decision;
-      check(expected === key, 'POOL_DECISION_STALE');
+      if (!task) {
+        const keys = row && choices(before, row);
+        const expected = args.all ? allChoice(before, index)
+          : op === 'stop' ? keys.stopDecision : keys.decision;
+        check(expected === key, 'POOL_DECISION_STALE');
+      }
       const request = { projectId, key, op, params, actor: before.sessionId, generation: before.generation, goalId: before.goalId,
         grantRevision: grant.revision, person: row?.profileId ?? null, membership: member?.membership,
         at: Date.now(), assignment: args.task ?? null, guidance: args.guidance ?? null };
@@ -255,7 +261,7 @@ export function createPrivateDispatch({ onSettled, mainSessions, pool, store, sl
         request.result = { state: 'stop-requested' };
         return publish({ targets: copy(targets), request });
       }
-      check(before.state === 'active' && before.goalId, 'MAIN_CONTROL_WORK_DENIED');
+      if (!task) check(before.state === 'active' && before.goalId, 'MAIN_CONTROL_WORK_DENIED');
       member.step = (member.step ?? 0) + 1;
       if (op !== 'spawn') {
         check(active?.kind === 'goal' && !active.stopping && !active.change && !active.switching
@@ -270,8 +276,10 @@ export function createPrivateDispatch({ onSettled, mainSessions, pool, store, sl
       }
       check(row.accepting && !active, 'POOL_UNAVAILABLE');
       const { remaining, capacity } = balance(index, grant.root);
-      if (remaining < row.cost) {
-        request.result = { state: 'refused', code: 'POOL_INSUFFICIENT_CAPACITY', cost: row.cost, remaining, capacity };
+      const freeWorkers = task && task.budget.maxWorkers - forTask(index, projectId, task.taskId).length;
+      if (remaining < row.cost || freeWorkers === 0) {
+        request.result = { state: 'refused', code: freeWorkers === 0 ? 'REFINEMENT_WORKER_BUDGET_BUSY' : 'POOL_INSUFFICIENT_CAPACITY',
+          cost: row.cost, remaining, capacity, ...(task && { freeWorkers }) };
         return publish({ result: request.result });
       }
       const current = owned(p, row.profileId);
@@ -280,7 +288,8 @@ export function createPrivateDispatch({ onSettled, mainSessions, pool, store, sl
       'PROJECT_WORKER_UNSETTLED');
       request.subgoal = await subgoal(p, args, ctx, authority.guard);
       const version = (current?.assignment?.version ?? 0) + 1;
-      const lease = { id: key, kind: 'goal', projectId, root: grant.root, person: row.profileId, cost: row.cost,
+      const lease = { id: key, ...(task ? { kind: 'refinement', taskId: task.taskId, branchId: task.branchId } : { kind: 'goal' }),
+        projectId, root: grant.root, person: row.profileId, cost: row.cost,
         version, membership: member.membership, attempt: 'run-' + randomUUID(), profileRevision: row.revision,
         taskSha: hash(args.task), sha256: hash(normalizeTask(args.task)), title: jobTitle(args),
         subgoalId: args.subgoalId ?? null, state: 'reserved' };
@@ -296,15 +305,18 @@ export function createPrivateDispatch({ onSettled, mainSessions, pool, store, sl
     const diagnostic = observed(lease);
     const state = lease.stopping ? 'stop-requested' : lease.state === 'unknown' ? 'unconfirmed'
       : diagnostic?.state === 'running' && diagnostic.firstRequest !== false ? 'started' : 'accepted';
-    return { state, assignment: lease.title, version: lease.version, ...points(index, lease) };
+    return { state, ...(lease.kind === 'refinement' && { runId: lease.attempt }), assignment: lease.title, version: lease.version, ...points(index, lease) };
   }
 
   async function launch(p, ctx, args, claim, authority, ticket) {
     const { lease, row, request } = claim;
     const { id, projectId, person: workerId, attempt } = lease;
+    const branch = authority.refinement;
+    const ownership = branch ? { kind: lease.kind, taskId: lease.taskId, branchId: lease.branchId,
+      idempotencyKey: branch.input.idempotencyKey ?? null } : { kind: lease.kind, decision: id, version: lease.version };
     let worker, issued = false, priorStart, marked = false;
     const assertAdmission = () => {
-      authority.guard(); getGoals().assertAdmission(ticket);
+      authority.guard(); if (ticket) getGoals().assertAdmission(ticket);
       check(!worker?.stopRequested && !isClosing(), 'POOL_STOP_REQUESTED');
       return true;
     };
@@ -314,7 +326,7 @@ export function createPrivateDispatch({ onSettled, mainSessions, pool, store, sl
       worker.lastRun = attempt;
       if (!worker.runs.includes(attempt)) worker.runs.push(attempt);
       worker.runOwnership ??= {};
-      worker.runOwnership[attempt] = { kind: 'goal', decision: id, version: lease.version };
+      worker.runOwnership[attempt] = ownership;
       slots.workerRunsStartedHere.set(worker, attempt);
       worker.start = { state, runId: attempt, decision: id };
       marked = true;
@@ -340,7 +352,7 @@ export function createPrivateDispatch({ onSettled, mainSessions, pool, store, sl
           await slots.prepareWorkerAdmission(p, assertAdmission);
           assertAdmission(); coreGate(p);
         });
-        worker.start = { state: 'pending', runId: null, decision: id };
+        worker.start = { state: 'pending', runId: null, decision: id, ...(branch && { ownership }) };
         await save(p);
         const prepared = await contexts.prepareProjectWorkspace({ projectId, workerId, role: 'worker' });
         assertAdmission();
@@ -380,14 +392,20 @@ export function createPrivateDispatch({ onSettled, mainSessions, pool, store, sl
           await commit({ guard: assertAdmission, recheck: authority.recheck });
         });
         assertAdmission();
+        if (branch) await branch.activate();
+        assertAdmission();
+        const workerPolicy = projectWorkerPolicy(p.meta);
         issued = true;
-        const status = await research.startWorkerRun({ projectId, workerId, workerPolicy: projectWorkerPolicy(p.meta),
+        const status = await research.startWorkerRun({ projectId, workerId,
+          workerPolicy: branch ? { ...workerPolicy, maxRounds: branch.task.budget.maxRounds } : workerPolicy,
           ...(args.timeoutSeconds && { timeoutSeconds: args.timeoutSeconds }) }, ctx, {
+          ...(branch && { refinementScope: branch.scope, refinementTask: args.task }),
           assertAdmission, assertDispatch: assertAdmission, privateAssignment: { ...lease, romanName: row.romanName,
             actor: request.actor, generation: request.generation, goalId: request.goalId, selection: selected },
           ...(lease.subgoalId && { subgoalId: lease.subgoalId }), ...(args.displayTitle && { displayTitle: args.displayTitle }),
         });
         await mark(status, 'started');
+        if (branch) await branch.attached({ workerId, runId: attempt });
       }, workerId);
       return await pool.transaction(async ({ index, commit }) => {
         const current = index.reservations[id];
@@ -412,7 +430,11 @@ export function createPrivateDispatch({ onSettled, mainSessions, pool, store, sl
       return pool.transaction(async tx => {
         const current = tx.index.reservations[id];
         check(sameTarget(current, lease), 'POOL_DECISION_STALE');
-        if (declined) return finish(tx, current, 'not-started');
+        if (declined) {
+          const result = await finish(tx, current, 'not-started');
+          if (branch && !forTask(tx.index, projectId, lease.taskId).length) await branch.declined();
+          return result;
+        }
         current.state = 'unknown';
         await tx.commit();
         return launchState(tx.index, current);
@@ -462,6 +484,37 @@ export function createPrivateDispatch({ onSettled, mainSessions, pool, store, sl
     args.projectId = idOf(p);
     const before = scope(p), authority = guardFor(p, ctx, before, p.meta.main);
     const ticket = args.action === 'spawn' ? getGoals().admit(idOf(p)) : null;
+    return execute(p, ctx, args, before, authority, ticket);
+  }
+
+  async function runRefinement(p, ctx, authority) {
+    const { input, scope, sessionId, assignment } = authority.refinement;
+    const { taskId, branchId } = scope;
+    const projectId = idOf(p);
+    const decision = observation('refinement', projectId, taskId, input.idempotencyKey ?? randomUUID());
+    const args = { action: 'spawn', projectId, researcher: input.researcher, task: assignment, decision,
+      ...(input.timeoutSeconds != null && { timeoutSeconds: input.timeoutSeconds }) };
+    validate(args);
+    await reconcile(projectId);
+    const result = await execute(p, ctx, args, { sessionId }, authority);
+    const { runId, ...receipt } = result;
+    return { projectId, taskId, branchId, ...receipt, ...(result.replayed && { idempotentReplay: true }),
+      ...(runId && result.state !== 'not-started' && { run: { runId, state: result.state } }), originalGoalUntouched: true };
+  }
+
+  async function refinementActivity(projectId, taskId) {
+    await reconcile(projectId);
+    return pool.transaction(async ({ index }) => {
+      const active = [], pending = [];
+      for (const lease of forTask(index, projectId, taskId)) {
+        if (lease.state === 'reserved' || !observed(lease) && lease.state !== 'started') pending.push(lease.person);
+        else active.push({ workerId: lease.person, runId: lease.attempt });
+      }
+      return { active, pending, settled: [] };
+    });
+  }
+
+  async function execute(p, ctx, args, before, authority, ticket) {
     const decision = await claim(p, args, before, authority, ctx);
     const receipt = result => ({ ...(args.researcher && { researcher: args.researcher }), ...result,
       ...(decision.replayed && { replayed: true }) });
@@ -573,5 +626,5 @@ export function createPrivateDispatch({ onSettled, mainSessions, pool, store, sl
     });
   }
 
-  return { status, command, reconcile };
+  return { status, command, reconcile, runRefinement, refinementActivity };
 }

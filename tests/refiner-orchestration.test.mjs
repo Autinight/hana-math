@@ -1904,3 +1904,17 @@ test('X02 refinement uses its own worker limit and the shared point balance inde
   assert.equal(f.calls.starts.length, 3);
   assert.equal((await f.service.goal('status', { projectId }, origin)).state, 'paused');
 });
+
+test('X02 refinement does not hold points or a running task after a confirmed refusal', async t => {
+  const directorAccess = { withStaffingDirector: (_ctx, run) => run({ agentId: 'director', revision: 1 }, async () => {}) };
+  const { f, projectId, launch, read } = await workerPlan(t, 1, {
+    privatePool: true, recoveryIdle: true, directorAccess, admissionError: 'WORKER_BUSY',
+  });
+  const refused = await launch('Talent', 'busy');
+  assert.equal(refused.state, 'not-started');
+  assert.equal(refused.remaining, 4);
+  const task = await read();
+  assert.equal(task.status, 'paused');
+  assert.deepEqual(task.activeWorkerRuns, []);
+  assert.equal((await f.service.status(projectId, origin)).remaining, 4);
+});

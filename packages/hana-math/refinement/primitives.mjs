@@ -215,6 +215,7 @@ export function summarizeBranch(b) {
     name: b.name,
     objective: b.objective,
     status: b.status,
+    frozen: Boolean(b.errorFreeze?.frozen),
     baseFactCount: b.baseClosureFactIds.length,
     importedFactCount: b.importedFactIds.length,
     newFactCount: b.newFactIds.length,

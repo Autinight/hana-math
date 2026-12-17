@@ -1358,7 +1358,7 @@ export async function createProjectService(sdk, { pool = createPrivatePool(sdk),
   });
   const { inspectMainHandoff, checkRetiredMain, resumeWithNewMain, resumeSetup, acceptMainRebind, recoveryReadiness, requireIdleWorkers } = mainHandoff;
   refinementOrchestration = createProjectRefinementOrchestration({
-    sdk,
+    sdk, pool, dispatch,
     dataDir,
     profiles,
     research,
