@@ -106,26 +106,26 @@ Let $\Sigma$ be a smooth compact free boundary minimal surface in the closed uni
 
 **复核口径。** 采用[目标契约](../design/role-writing-contract.md)和未改变的权限。先把身份、W、组内规则和本人段拼成一张卡，再放入本阶段可见的 A、B 和第一条消息。只在动作实际发生后加入 C、可信结果和后续消息。另开会话只用本次绑定能重建的材料，不假设能读前一位或上一轮的历史；同会话只看增量。以下每行用两条相近路径对读，检查仅凭模型可见的英文是否足以作出不同决定。它们是装配对照，不是要逐条新增的测试。
 
-| 谁在什么时刻作判断 | 顺序与分叉 | 修订后应能区分 |
-|---|---|---|
-| 外部助手、Director | 初次授权与保存 → 已备项目由 T03 启动，或走 T54 自身的准备、建项与启动；换会话先查原单 | 明确空名单、尚未授权、已建未启、曾启动不同。重放按原署名和实际状态；普通助手不因持有旧管理权就能扩名单。 |
-| 新、旧 Main | M1＋M2＋M3 → T02 → M4；旧项目以 L1 替换人员和操作段 | 新池不见槽位和选模；旧项目恢复和退出不用罗马名、点数。换任只取一次当前余额，不能再用历史 H1 的余额。 |
-| 审查中的 Main | 12:30 收 M3 未确认 → 12:34 收 F1；另一组已确认 | 前者另附同一待办，后者只给 F1。两组命题逐字一致。16:00 两项同刻到期，只确认控制仍欠战略。 |
-| 带子项目的 Main | T11 派出 → S2 → T02 停研究员或 T04 暂停、停止、完成 | 子题得到真实假设和范围；明确说明不同动作的影响。子项目编号不直接当作主项目结论。 |
-| 普通 Worker | R1 → 建议 → 送审 → V3 → 改派 R2 → 迟到的旧回执 | 建议未换题。改派才替换任务和绑定。旧反馈保留原题版，不能把旧稿提交到新题。 |
-| 冷启动 Verifier | V1 或 V2 首行＋V0＋本次材料 → T10 | 只看候选及其前件，或只检查一个已验结论对原题的蕴含。缺证明与审查工具中断不同；仅写入确认后说已提交。 |
-| 恢复工作的 Worker | T20 待审 → 同会话 V3 或新会话开工块＋R4 | 只选一次判定，位置、问题原文和建议不依赖可选分类；前件漂移、明确未登记和登记不明各有去向。 |
-| 限时 Main、Worker | B1＋T05 → B2＋T07 → T20 或 T09 → B3 | 初始建议、实际派工和原题各有来源。无交卷才可能有后续轮；最终总结无 T05，附卷编号与运行成果分列。 |
-| Explorer、咨询方 | E1 → E2 → T14 | 第二轮失败仍可能读到首轮建议。按答复轮次和完整性标明；节选不能替代最后的限定条件。 |
-| Refiner、分支 Worker | Q1 → 带任务号的 Q2 → Q3 → V1 → Q4 → T33 或 T44 | 分支默认范围不等于任务约束。交卷引用不等于已通过闭包检查；同名状态不替代审核快照。独立覆盖有需要才走 V2，授权决定另走 T48。 |
-| Editor | P1 或 P2 → T41 → P8 → T42 或外部 T34 | 续办不重置轮次。运行号、独立记录与晋升分开。复查失败不把冻结稿说成草稿，诊断缺档不重复派工。 |
-| Writer | P3＋P4 → T35 → T37 → 单人编译或批次交回 | 明确谁维护入口和共享文件；现图同号不能替代固定版证明。并行作者不争用同一编译结果。 |
-| Citation | P3＋P5 → T40 → P8 | 写前建池、增补文献与正文审计互斥。书目改动报 Editor 重编；无 T38。 |
-| Referee | P3＋P6 → T39 → 再审 | 原问题沿用原编号，新发现不能复用旧号。怀疑源证明有缺口只通知主编核对，不向盲审开放来源。 |
-| Reader | P3＋P7 → T37 | 只给获准简报。当前稿输出路径与基稿既往诊断各自定位；缺少比较材料不捏造已解决项。 |
-| 报告作者、探针 | 各自独立的辅助请求 | 作者只用去标识资料包，不能把直觉当依据；探针只读隔离合成材料，读到身份文件不承担其中职责。 |
+| 谁在什么时刻作判断 | 顺序与分叉 | 修订后应能区分 | 合成回归通过的用例关键词 |
+|---|---|---|---|
+| 外部助手、Director | 初次授权与保存 → 已备项目由 T03 启动，或走 T54 自身的准备、建项与启动；换会话先查原单 | 明确空名单、尚未授权、已建未启、曾启动不同。重放按原署名和实际状态；普通助手不因持有旧管理权就能扩名单。 | C06、X01、T54。`C06 X01 ordinary creator`、`C06 C07 C08 verified Director`、`director can create and start` |
+| 新、旧 Main | M1＋M2＋M3 → T02 → M4；旧项目以 L1 替换人员和操作段 | 新池不见槽位和选模；旧项目恢复和退出不用罗马名、点数。换任只取一次当前余额，不能再用历史 H1 的余额。 | C08、F01、J06。`C03 C08 F01`、`Legacy Main sessions recover`、`F10 F13 replacement Main` |
+| 审查中的 Main | 12:30 收 M3 未确认 → 12:34 收 F1；另一组已确认 | 前者另附同一待办，后者只给 F1。两组命题逐字一致。16:00 两项同刻到期，只确认控制仍欠战略。 | F06、F08、F11–F13。`F11 F12 F13 event exhaustion`、`F12 acknowledge during final recipient check` |
+| 带子项目的 Main | T11 派出 → S2 → T02 停研究员或 T04 暂停、停止、完成 | 子题得到真实假设和范围；明确说明不同动作的影响。子项目编号不直接当作主项目结论。 | X02、T11、D41–D44。`X02 D21 explicit child grants`、`D11 D41 C08` |
+| 普通 Worker | R1 → 建议 → 送审 → V3 → 改派 R2 → 迟到的旧回执 | 建议未换题。改派才替换任务和绑定。旧反馈保留原题版，不能把旧稿提交到新题。 | D31–D33、E02–E06。`D31–33 D42–43`、`E02 E03 offline Pi`、`E04 E05 E06 same assignment` |
+| 冷启动 Verifier | V1 或 V2 首行＋V0＋本次材料 → T10 | 只看候选及其前件，或只检查一个已验结论对原题的蕴含。缺证明与审查工具中断不同；仅写入确认后说已提交。 | E07、T10、X04。`same-round reject-repair`、`coverage: registered verifier report` |
+| 恢复工作的 Worker | T20 待审 → 同会话 V3 或新会话开工块＋R4 | 只选一次判定，位置、问题原文和建议不依赖可选分类；前件漂移、明确未登记和登记不明各有去向。 | D14、E07、F10。`E07 X04 gap at equation`、`E07 a long review`、`D14 D22 J06` |
+| 限时 Main、Worker | B1＋T05 → B2＋T07 → T20 或 T09 → B3 | 初始建议、实际派工和原题各有来源。无交卷才可能有后续轮；最终总结无 T05，附卷编号与运行成果分列。 | B21–B24、T05–T09。`B2 bounded handoff`、`registered tools -> real service/session/context/Python` |
+| Explorer、咨询方 | E1 → E2 → T14 | 第二轮失败仍可能读到首轮建议。按答复轮次和完整性标明；节选不能替代最后的限定条件。 | C08、T14。`Explorer keeps the actual answer turn`、`Explorer marks incomplete advice` |
+| Refiner、分支 Worker | Q1 → 带任务号的 Q2 → Q3 → V1 → Q4 → T33 或 T44 | 分支默认范围不等于任务约束。交卷引用不等于已通过闭包检查；同名状态不替代审核快照。独立覆盖有需要才走 V2，授权决定另走 T48。 | X02、T33、T48。`T33 branch selection`、`completed project refinement stop_worker` |
+| Editor | P1 或 P2 → T41 → P8 → T42 或外部 T34 | 续办不重置轮次。运行号、独立记录与晋升分开。复查失败不把冻结稿说成草稿，诊断缺档不重复派工。 | B31、B32、T34、T42。`full dual-pipeline lifecycle`、`B32 scan explicit unfinished` |
+| Writer | P3＋P4 → T35 → T37 → 单人编译或批次交回 | 明确谁维护入口和共享文件；现图同号不能替代固定版证明。并行作者不争用同一编译结果。 | T35–T38。`checkPaperFileAccess`、`Phase 4A & 4B: Pinned Proof Artifact`、`real local pdflatex` |
+| Citation | P3＋P5 → T40 → P8 | 写前建池、增补文献与正文审计互斥。书目改动报 Editor 重编；无 T38。 | T40。`citation audit and delivery`、`citation recheck uses its own verified source` |
+| Referee | P3＋P6 → T39 → 再审 | 原问题沿用原编号，新发现不能复用旧号。怀疑源证明有缺口只通知主编核对，不向盲审开放来源。 | T39。`paper internal tools enforce strict role isolation`、`cold-start Round 2 diff` |
+| Reader | P3＋P7 → T37 | 只给获准简报。当前稿输出路径与基稿既往诊断各自定位；缺少比较材料不捏造已解决项。 | T37、T42。`paper internal tools enforce strict role isolation`、`full dual-pipeline lifecycle` |
+| 报告作者、探针 | 各自独立的辅助请求 | 作者只用去标识资料包，不能把直觉当依据；探针只读隔离合成材料，读到身份文件不承担其中职责。 | T01、T55。`report assembly preserves mathematics`、`all added contextual documents` |
 
-**运行证据。** 分别检查研究材料与论文盲读边界、T33 各角色的严格参数、文献补录和审计轮次、报告作者模板升级、换题提交和任务结算。材料或权限未就绪时走缺证分支，不以提示替代引擎检查。
+**核对范围。** 末列以 `node --test` 输出的用例名片段定位。各行与[设计验收矩阵](../design/worker-validation.md#实施前的验收清单)共用[原任务的验证结果](../checklist.md#验收记录)。其中调用者、回执和会话均用合成数据，数学引擎与正文读回调用 Python Core，另用离线 Pi 观察首份请求。真实会话最终下发仍见 T59 与 H。
 
 ## 本次实际检查
 
