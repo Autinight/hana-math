@@ -293,7 +293,7 @@ const [common, researchRules, paperRules] = prose(roles)
 const rule = { R: researchRules, P: paperRules }
 const people = [...roles.matchAll(/^\| `([\w-]+)` \| `(# [^`]+)` \| (.+) \|$/gm)]
 const local = new Map([...roles.matchAll(/^\| `([\w-]+)` \| ([RP]) \| (.+) \|$/gm)]
-  .map(([, name, family, row]) => [name, [rule[family], row]]))
+  .map(([, name, family, row]) => [name, [rule[family], row.replaceAll('<br>', '\n')]]))
 const names = people.map(m => m[1]).sort()
 const folders = await readdir('packages/hana-math/roles', { withFileTypes: true })
 assert.deepEqual(names, folders.filter(d => d.isDirectory()).map(d => d.name).sort())
@@ -301,7 +301,7 @@ assert.deepEqual(names, [...local.keys()].sort())
 assert.equal(new Set(people.map(m => m[2])).size, names.length)
 const cards = people.map(([, name, heading, identity]) => {
   const agents = [heading, common, ...local.get(name)].join('\n\n') + '\n'
-  assert.match(identity, /^[^.]+\.$/)
+  assert.match(identity, name === 'main' ? /^[^.]+\. [^.]+\.$/ : /^[^.]+\.$/)
   assert(!agents.includes(identity) && agents.split(common).length === 2)
   assert.doesNotMatch(identity + agents, /\p{Script=Han}/u)
   return { name, identity, agents }

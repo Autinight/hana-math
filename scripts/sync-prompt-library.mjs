@@ -23,7 +23,8 @@ const roles = read('roles');
 const blocks = [...roles.matchAll(/^```text\n([\s\S]+?)\n```$/gm)].map(m => m[1]);
 assert.equal(blocks.length, 3);
 const [writing, research, paper] = blocks;
-const standards = new Map([...roles.matchAll(/^\| `([\w-]+)` \| ([RP]) \| (.+) \|$/gm)].map(m => [m[1], m.slice(2)]));
+const standards = new Map([...roles.matchAll(/^\| `([\w-]+)` \| ([RP]) \| (.+) \|$/gm)]
+  .map(([, id, group, duty]) => [id, [group, duty.replaceAll('<br>', '\n')]]));
 const identities = [...roles.matchAll(/^\| `([\w-]+)` \| `(# [^`]+)` \| (.+) \|$/gm)];
 assert.equal(identities.length, 10);
 for (const [, id, heading, identity] of identities) {

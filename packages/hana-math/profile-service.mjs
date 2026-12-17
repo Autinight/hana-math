@@ -48,6 +48,7 @@ const sha256Trim = (text) => createHash('sha256').update(String(text ?? '').trim
 const KNOWN_BUILTIN_PROMPT_SHAS = Object.freeze({
   main: Object.freeze({
     identity: new Set([
+      '115ae02f4a539b45760010c95b8e62e3f3ab99bf0b8285161f216ea39177eddc',
       'af450c35fe6ebb6645650505aaeba029660f0dc849bb89f0d4be0d60283ff73d',
       '6efab6b274df0ae4df0f4ca591f71be0508f16f0cc444992796ddf1d2b230219',
       '39e198710e121c80f5ff1cf912d0f13f6c1c398ffa3661477864e21b5b0ddb82',
@@ -55,6 +56,7 @@ const KNOWN_BUILTIN_PROMPT_SHAS = Object.freeze({
       'b5a92488346d16c7191b2044922de7d89d4d79bc8ad709e71b0d0f5f3e81afa0',
     ]),
     agentsMd: new Set([
+      '65502c18e36a5a1dc01bc3a22ba2f2632185a8c4271cb50cd4de15224a99c27e',
       '9af6643da32c9c276452e07dbaac0d7c17d8c9998b1931fdda38d28956366e5c',
       'fb0e2e7aafac89aa3bcbe3b51cf18dc592818819b5387e6e4968bbf324f3642a',
       '23dc3308a4a52429f72d6c1722eb1b5e250898d0700f6ccb6611b7dc0a3ca102',
