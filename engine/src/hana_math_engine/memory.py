@@ -64,9 +64,7 @@ _COMPACT_LINK_KEYS = ('source_id', 'subgoal', 'predecessors', 'fact_ids')
 
 
 def _canonical_bytes(value: Any) -> int:
-    return len(json.dumps(
-        value, ensure_ascii=False, sort_keys=True, separators=(',', ':'), allow_nan=False
-    ).encode('utf-8'))
+    return len(_pages.encode(value))
 
 
 def truncate_utf8(text: str, max_bytes: int, *, ellipsis: str = '...') -> str:
@@ -616,12 +614,12 @@ def paginate_local_notes(
     return _pages.fragment_page(note['record'], 'entries', index, part, segment, field='text')
 
 
-def _match_excerpt(text, query):
-    lowered = text.lower()
-    at = lowered.find(query.lower())
-    if at == -1:
-        at = next((i for term in tokenize(query) if (i := lowered.find(term)) != -1), 0)
-    return text[max(0, at - 60):at + 120]
+def _match_span(text, query):
+    for term in (query, *tokenize(query)):
+        match = re.search(re.escape(term), text, re.ASCII | re.IGNORECASE)
+        if match:
+            return match.span()
+    raise ValueError('positive search score without a matching term')
 
 
 def search_local_notes(
@@ -645,25 +643,35 @@ def search_local_notes(
         })
 
     result = {'query': query, 'count': len(ranked), 'results': ranked}
-    for j in sorted(range(len(hits)), key=lambda j: -_canonical_bytes(ranked[j])):
-        if _pages.fits(result):
-            return result
-        i = hits[j]
-        row = ranked[j]
+    if _pages.fits(result):
+        return result
+
+    excerpts = []
+    for i, row in zip(hits, ranked):
         excerpt = {
             'score': row['score'], 'timestamp_utc': row['timestamp_utc'], 'excerptOnly': True,
-            'matchExcerpt': _match_excerpt(texts[i], query),
             'startCursor': _pages.position('n', _note_key(valid[i], subject), i, 0),
         }
-        if _canonical_bytes(excerpt) < _canonical_bytes(row):
-            ranked[j] = excerpt
-    while not _pages.fits(result):
-        longest = max(ranked, key=lambda row: _canonical_bytes(row.get('matchExcerpt', '')))
-        value = longest.get('matchExcerpt')
-        if not value or len(value) == 1:
-            raise ValueError('search results exceed this page. Choose a smaller limit')
-        longest['matchExcerpt'] = value[len(value)//4:len(value)*3//4]
-    return result
+        excerpts.append((texts[i], _match_span(texts[i], query), excerpt, _canonical_bytes(row)))
+
+    def window(width):
+        entries = []
+        for row, (text, (start, end), excerpt, size) in zip(ranked, excerpts):
+            left = max(0, start - max(0, width - (end - start)) // 2)
+            part = {**excerpt, 'matchExcerpt': text[left:left + width]}
+            entries.append(part if _canonical_bytes(part) < size else row)
+        return {**result, 'results': entries}
+
+    lo, hi = 0, min(MODEL_TOOL_TEXT_BYTES, max(len(texts[i]) for i in hits))
+    while lo < hi:
+        mid = (lo + hi + 1) // 2
+        if _pages.fits(window(mid)):
+            lo = mid
+        else:
+            hi = mid - 1
+    if not lo:
+        raise ValueError('search results exceed this page. Choose a smaller limit')
+    return window(lo)
 
 
 def build_wrong_verification_note(

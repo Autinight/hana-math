@@ -10,7 +10,8 @@ const natural = v => Number.isSafeInteger(v) && v >= 0;
 const invalid = () => { throw Object.assign(new Error('Discard the earlier pages and start again with the current selection.'), { code: 'READ_POSITION_INVALID' }); };
 const tooLarge = () => { throw Object.assign(new Error('Cannot deliver a complete reading envelope.'), { code: 'READ_ENVELOPE_LIMIT' }); };
 const enc = parts => 'r1_' + Buffer.from(JSON.stringify(parts)).toString('base64url');
-const headers = ['ok', 'action', 'artifactId', 'authority', 'projectId', 'referenceProjectId', 'readOnlyReference', 'warning', 'section',
+const headers = ['ok', 'action', 'artifactId', 'canonicalArtifactId', 'artifact', 'permissions', 'authority', 'projectId',
+  'referenceProjectId', 'readOnlyReference', 'warning', 'section', 'version', 'nextCursor',
   'paperId', 'activeVersion', 'path', 'mode', 'view', 'exploreId', 'status', 'planId', 'branchId', 'taskId', 'level', 'subgoalId', 'submissionId', 'partial', 'subgoalStatus', 'subgoalCounts'];
 
 function position(scope, args, list) {
@@ -45,14 +46,15 @@ function chunk(text, offset, build) {
   return make(lo);
 }
 
-function projection(item) {
+function projection(item, canInline) {
   const fields = ['markdown', 'proof', 'text', 'task', 'theorem', 'statement', 'evidence', 'claim', 'content', 'report'];
   if (typeof item === 'string') return { text: item, encoding: 'text' };
   if (item && typeof item === 'object' && !Array.isArray(item)) {
     for (const field of fields) {
       const { [field]: text, ...rest } = item;
-      if (typeof text === 'string' && text && Buffer.byteLength(JSON.stringify(rest)) <= MODEL_TOOL_TEXT_BYTES / 2)
-        return { text, field, fields: rest, encoding: 'text' };
+      if (typeof text !== 'string' || !text) continue;
+      const info = { field, fields: rest, encoding: 'text' };
+      if (canInline(text, info)) return { text, ...info };
     }
   }
   return { text: JSON.stringify(item), encoding: 'json' };
@@ -102,30 +104,28 @@ export async function readPages(scope, args, load, recheck = () => {}, list = fa
       return part({ ...data, fragment }, end < total ? resume(0, end) : after);
     });
   }
-  const fixed = {}, groups = {}, rows = [];
+  const fixed = {}, groups = {}, rows = [], values = [];
   for (const [field, value] of Object.entries(data)) {
     if (Array.isArray(value)) {
       groups[field] = [];
       value.forEach((item, index) => rows.push({ field, index, item }));
-    } else fixed[field] = value;
+    } else if (value == null || typeof value === 'number' || typeof value === 'boolean'
+      || headers.includes(field) && Buffer.byteLength(JSON.stringify({ ...fixed, [field]: value })) <= MODEL_TOOL_TEXT_BYTES / 2) {
+      fixed[field] = value;
+    } else values.push({ field, index: null, item: value });
   }
-  if (!fits(part({ ...fixed, ...groups }, resume(0, 0)))) {
-    for (const [field, item] of Object.entries(fixed)) {
-      if (headers.includes(field) || item == null || typeof item === 'number' || typeof item === 'boolean') continue;
-      rows.push({ field, index: null, item });
-      delete fixed[field];
-    }
-  }
+  rows.push(...values);
   if (row >= rows.length) invalid();
   function build(end) {
     const out = { ...fixed, ...structuredClone(groups) };
+    let count = 0;
     for (let i = row; i < end; i++) {
       const { field, index, item } = rows[i];
       if (index == null) out[field] = item;
-      else out[field].push(item);
+      else { out[field].push(item); count++; }
     }
-    if (typeof out.returned === 'number') out.returned = end - row;
-    if (typeof out.count === 'number') { out.totalSelected = out.count; out.count = end - row; }
+    if (typeof out.returned === 'number') out.returned = count;
+    if (typeof out.count === 'number') { out.totalSelected = out.count; out.count = count; }
     return part(out, end < rows.length ? resume(end, 0) : after);
   }
   if (!offset && fits(build(row + 1))) {
@@ -138,11 +138,15 @@ export async function readPages(scope, args, load, recheck = () => {}, list = fa
     return build(lo);
   }
   const { field: group, index, item } = rows[row];
-  const { text, fields, ...projectionInfo } = projection(item);
-  return chunk(text, offset, (slice, end, total) => {
-    const fragment = { group, index, ...projectionInfo, ...(fields && !offset ? { fields } : {}),
-      start: offset, end, total, text: slice, hasMore: end < total };
+  function fragmentPage(info, start, text, end, total) {
+    const fragment = { group, index, ...info, start, end, total, text, hasMore: end < total };
+    if (start) delete fragment.fields;
     const next = end < total ? resume(row, end) : row + 1 < rows.length ? resume(row + 1, 0) : after;
     return part({ ...fixed, ...groups, fragment }, next);
+  }
+  const { text, ...info } = projection(item, (body, metadata) => {
+    const chars = [...body];
+    return fits(fragmentPage(metadata, 0, chars[0], 1, chars.length));
   });
+  return chunk(text, offset, (slice, end, total) => fragmentPage(info, offset, slice, end, total));
 }

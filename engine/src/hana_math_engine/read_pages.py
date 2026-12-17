@@ -6,6 +6,7 @@ Offsets within strings count Unicode code points and are half-open.
 """
 from __future__ import annotations
 
+from decimal import Decimal
 from hashlib import sha256
 from hmac import compare_digest
 import json
@@ -46,8 +47,21 @@ def encode(value):
                       allow_nan=False).encode('utf-8')
 
 
+def _number_expansion(value):
+    """Extra bytes when JSON.stringify writes an exponent in decimal notation."""
+    if isinstance(value, dict):
+        return sum(map(_number_expansion, value.values()))
+    if isinstance(value, (list, tuple)):
+        return sum(map(_number_expansion, value))
+    if isinstance(value, float) and (1e-6 <= abs(value) < 1e-4 or 1e16 <= abs(value) < 1e21):
+        number = repr(value)
+        return len(format(Decimal(number), 'f')) - len(number)
+    return 0
+
+
 def fits(value):
-    return len(encode(value)) <= MODEL_TOOL_TEXT_BYTES
+    size = len(encode(value))
+    return size <= MODEL_TOOL_TEXT_BYTES and size + _number_expansion(value) <= MODEL_TOOL_TEXT_BYTES
 
 
 def digest(value):
