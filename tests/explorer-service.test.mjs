@@ -10,7 +10,6 @@ import {
   validateExploreInput,
   createExplorerService,
 } from '../packages/hana-math/explorer-service.mjs';
-import { managedExplorationGuidance } from '../packages/hana-math/native-exploration.mjs';
 import { readExplorerContract } from '../packages/hana-math/explorer-profile.mjs';
 import { RESEARCH_ROLE_TOOLS } from '../packages/hana-math/research-bindings.mjs';
 import { registerMathResearch } from '../packages/hana-math/research-tools.mjs';
@@ -59,19 +58,19 @@ function createFakeExplorerFixture({
         const row = tasks.get(taskId);
         if (row) { row.status = 'completed'; row.result = result; }
         taskCalls.push({ op: 'complete', taskId, result });
-        return { ok: true, status: 'completed' };
+        return { ok: true, taskId, status: 'completed' };
       },
       async cancel(taskId, reason) {
         const row = tasks.get(taskId);
         if (row) { row.status = 'canceled'; row.reason = reason; }
         taskCalls.push({ op: 'cancel', taskId, reason });
-        return { ok: true, status: 'canceled' };
+        return { ok: true, taskId, status: 'canceled' };
       },
       async fail(taskId, error) {
         const row = tasks.get(taskId);
         if (row) { row.status = 'failed'; row.error = error; }
         taskCalls.push({ op: 'fail', taskId, error });
-        return { ok: true, status: 'failed' };
+        return { ok: true, taskId, status: 'failed' };
       },
     },
   };
@@ -97,6 +96,7 @@ function createFakeExplorerFixture({
             phase: 'awaiting-feedback',
             turnEnded: true,
             modelTurn: turn,
+            modelStopReason: 'stop',
             sessionId,
             actualModel: { ...input.selection.model },
             finalText,
@@ -153,6 +153,7 @@ function createFakeExplorerFixture({
   const profiles = {
     async syncRolePrompts({ roles } = {}) { syncedRoles.push(roles); return { results: {} }; },
     async getExplorerSelection() { return structuredClone(explorerConfig); },
+    async getRoleToolStatus() { return { agentId: explorerAgentId, appEnabled: true, disabledTools: [], resolvedMode: 'full' }; },
   };
 
   const service = createExplorerService({
@@ -171,6 +172,7 @@ function createFakeExplorerFixture({
     tasks,
     taskCalls,
     started,
+    sessions,
     service,
     syncedRoles,
     setExplorerConfig(next) { explorerConfig = next; },
@@ -242,24 +244,24 @@ test('explorer-service runs spawn -> complete -> reply -> close via official SDK
   assert.equal(spawned.async, true);
   assert.equal(spawned.speculative, true);
   assert.equal(spawned.status, 'running');
-  assert.equal(spawned.agentId, 'hana-math-explorer-1');
-  assert.deepEqual(spawned.model, { provider: 'openai', id: 'gpt-5.4-mini' });
-  assert.equal(spawned.thinkingLevel, 'medium');
+  assert.doesNotMatch(JSON.stringify(spawned), /agentId|model|thinkingLevel|taskId/);
   assert.match(spawned.exploreId, /^exp-/);
-  assert.equal(spawned.taskId, 'task-exp-1');
+  assert.equal(f.tasks.get('task-exp-1').input.metadata.exploreId, spawned.exploreId);
   assert.equal(f.started.length, 1);
 
   // Verify full-vision read-only tools (native + read-only App tools, zero write tools) and controlled mode
   const sessionInput = f.started[0].input;
   assert.equal(sessionInput.role, 'explorer');
+  assert.equal(sessionInput.selection.agentId, 'hana-math-explorer-1');
+  assert.deepEqual(sessionInput.selection.model, { provider: 'openai', id: 'gpt-5.4-mini' });
+  assert.equal(sessionInput.selection.thinkingLevel, 'medium');
   assert.equal(sessionInput.turnMode, 'controlled');
   assert.deepEqual(sessionInput.toolNames, EXPLORE_TOOL_NAMES);
   assert.deepEqual(sessionInput.toolNames, ['web_search', 'web_fetch', ...EXPLORE_APP_READ_TOOLS]);
   assert.equal(sessionInput.toolNames.includes('fact_submit'), false);
   assert.equal(sessionInput.toolNames.includes('gm_add'), false);
   assert.equal(sessionInput.toolNames.includes('math_assign'), false);
-  assert.match(sessionInput.prompt, /TEXT ONLY/);
-  assert.match(sessionInput.prompt, /Route B obstruction/);
+  assert.equal(sessionInput.prompt, 'Consultation for project-alpha · Route B obstruction\nCheck whether route B has a structural obstruction');
 
   // Complete turn 1
   f.started[0].finishTurn('Speculative finding: route B fails on cusp degenerations.');
@@ -278,7 +280,9 @@ test('explorer-service runs spawn -> complete -> reply -> close via official SDK
   }, ctx);
   assert.equal(res1.status, 'idle');
   assert.equal(res1.canReply, true);
-  assert.equal(res1.completedTurns, 1);
+  assert.equal(res1.turn, 1);
+  assert.deepEqual(res1, task1.result);
+  assert.match(res1.warning, /provisional assessment.*turn 1/);
   assert.match(res1.finalText, /cusp degenerations/);
 
   // Cross-project isolation
@@ -298,9 +302,11 @@ test('explorer-service runs spawn -> complete -> reply -> close via official SDK
     args: { action: 'reply', exploreId: spawned.exploreId, task: 'Does adding a positivity hypothesis avoid the cusp?' },
   }, ctx);
   assert.equal(replied.turn, 2);
-  assert.equal(replied.taskId, 'task-exp-2');
+  assert.equal(f.tasks.get('task-exp-2').input.metadata.exploreId, spawned.exploreId);
+  assert.doesNotMatch(JSON.stringify(replied), /agentId|model|thinkingLevel|taskId/);
   assert.equal(f.started.length, 1);
   assert.equal(f.started[0].prompts.length, 2);
+  assert.equal(f.started[0].prompts[1], 'Follow-up 2 · Route B obstruction\nDoes adding a positivity hypothesis avoid the cusp?');
 
   f.started[0].finishTurn('Yes, positivity excludes the cusp family.');
   await new Promise((r) => setTimeout(r, 15));
@@ -327,6 +333,89 @@ test('explorer-service runs spawn -> complete -> reply -> close via official SDK
   );
 });
 
+test('Explorer keeps the actual answer turn and a complete readback when the follow-up fails', async t => {
+  const f = createFakeExplorerFixture();
+  t.after(() => f.service.dispose());
+  const ctx = { callToken: 'tok-main', sessionPath: '/tmp/main.jsonl' };
+  const refs = [{ projectId: 'project-ref', label: 'Case A', note: 'Finite measure only.' }];
+  const call = args => f.service.invoke({ projectId: 'project-alpha', beforeTurn: () => refs, args }, ctx);
+  const { exploreId } = await call({ action: 'spawn', task: 'Test {{question}}.' });
+  assert.equal(f.started[0].prompts[0], 'Consultation for project-alpha\nTest {{question}}.\n\nRead-only reference project-ref · Case A · Finite measure only.');
+  assert.equal((await call({ action: 'result', exploreId })).ready, false);
+  const answer = '\\beta {\"q\"}\n條件'.repeat(4500) + 'Only when x < 0.';
+  f.started[0].finishTurn(answer);
+  await t.waitFor(() => assert.equal(f.tasks.get('task-exp-1').status, 'completed'));
+  const auto = f.tasks.get('task-exp-1').result;
+  assert.ok(Buffer.byteLength(JSON.stringify(auto)) <= 32768);
+  assert.equal(auto.hasMore, true);
+  let page = await call({ action: 'result', exploreId });
+  assert.deepEqual(page, auto);
+  let joined = '';
+  for (;;) {
+    assert.ok(Buffer.byteLength(JSON.stringify(page)) <= 32768);
+    assert.equal(page.turn, 1);
+    assert.equal(page.exploreId, exploreId);
+    assert.equal(page.fragment.group, 'finalText');
+    joined += page.fragment.text;
+    if (!page.hasMore) break;
+    page = await call({ action: 'result', exploreId, cursor: page.nextCursor });
+  }
+  assert.equal(joined, answer);
+  await call({ action: 'reply', task: 'What about x = 0?', exploreId });
+  assert.equal(f.started[0].prompts[1], 'Follow-up 2\nWhat about x = 0?');
+  const pending = await call({ action: 'result', exploreId });
+  assert.equal(pending.turn, 1);
+  assert.equal(pending.requestedTurn, 2);
+  assert.match(pending.warning, /turn 1.*Turn 2 is still running/);
+  f.started[0].failTurn('private host and model diagnostics');
+  await t.waitFor(() => assert.equal(f.tasks.get('task-exp-2').status, 'failed'));
+  const stale = await call({ action: 'result', exploreId });
+  assert.equal(stale.status, 'failed');
+  assert.equal(stale.turn, 1);
+  assert.equal(stale.canReply, false);
+  assert.match(stale.warning, /Turn 2 ended.*turn 1/);
+  assert.doesNotMatch(JSON.stringify([stale, await call({ action: 'status', exploreId }), await call({ action: 'list' }),
+    f.tasks.get('task-exp-2').error, auto]), /private host|agentId|actualModel|thinkingLevel|model|taskId|gpt-5/);
+});
+
+test('Explorer marks incomplete advice, keeps disabled tools out and permits only one concurrent follow-up', async t => {
+  const f = createFakeExplorerFixture();
+  t.after(() => f.service.dispose());
+  f.profiles.getRoleToolStatus = async () => ({ agentId: 'hana-math-explorer-1', appEnabled: true,
+    resolvedMode: 'full', disabledTools: ['math_reference_read'] });
+  const ask = args => f.service.invoke({ projectId: 'project-beta', beforeTurn: () => [{ projectId: 'project-hidden' }], args }, origin);
+  const { exploreId } = await ask({ action: 'spawn', task: 'Check equality.' });
+  assert.ok(!f.started[0].input.toolNames.includes('math_reference_read'));
+  assert.doesNotMatch(f.started[0].prompts[0], /project-hidden/);
+  f.started[0].finishTurn('The condition is', { modelStopReason: 'length' });
+  await t.waitFor(() => assert.equal(f.tasks.get('task-exp-1').status, 'completed'));
+  assert.match(f.tasks.get('task-exp-1').result.warning, /may be incomplete/);
+  const attempts = await Promise.allSettled(['A', 'B'].map(task => ask({ action: 'reply', exploreId, task })));
+  assert.equal(attempts.filter(r => r.status === 'fulfilled').length, 1);
+  assert.equal(attempts.find(r => r.status === 'rejected').reason.code, 'EXPLORE_BUSY');
+  assert.equal(f.tasks.size, 2);
+  f.started[0].finishTurn('New assessment.');
+  await t.waitFor(() => assert.equal(f.tasks.get('task-exp-2').status, 'completed'));
+  const next = await ask({ action: 'result', exploreId });
+  assert.equal(next.turn, 2);
+  assert.equal(next.finalText, 'New assessment.');
+  assert.match(next.warning, /provisional assessment/);
+});
+
+test('Unavailable automatic delivery leaves the consultation result readable', async t => {
+  const f = createFakeExplorerFixture();
+  t.after(() => f.service.dispose());
+  f.sdk.tasks.create = async () => { throw new Error('private host diagnostics'); };
+  const invoke = args => f.service.invoke({ projectId: 'project-alpha', args }, origin);
+  const launch = await invoke({ action: 'spawn', task: 'Check Case B.' });
+  assert.match(launch.hint, /Automatic delivery is unavailable/);
+  f.started[0].finishTurn('Only with a compact boundary.');
+  await t.waitFor(async () => {
+    const result = await invoke({ action: 'result', exploreId: launch.exploreId });
+    assert.equal(result.finalText, 'Only with a compact boundary.');
+  });
+});
+
 test('stopping a running explorer cancels its Host task via sdk.tasks.cancel (never failed)', async (t) => {
   const f = createFakeExplorerFixture();
   t.after(() => f.service.dispose());
@@ -348,8 +437,11 @@ test('stopping a running explorer cancels its Host task via sdk.tasks.cancel (ne
   assert.equal(stopped.ok, true);
   assert.equal(stopped.status, 'stopped');
   assert.equal(f.started[0].stopCalls, 1);
-  assert.equal(f.tasks.get(spawned.taskId).status, 'canceled');
+  assert.equal([...f.tasks.values()].find(task => task.input.metadata?.exploreId === spawned.exploreId).status, 'canceled');
   assert.equal(f.taskCalls.some((c) => c.op === 'fail'), false);
+  const result = await f.service.invoke({ projectId: 'project-alpha', args: { action: 'result', exploreId: spawned.exploreId } }, ctx);
+  assert.equal(result.ready, false);
+  assert.match(result.hint, /No assessment/);
 });
 
 test('explorer-service enforces concurrency cap, auto-closes oldest idle session, and rejects same-main agent', async (t) => {
@@ -476,35 +568,41 @@ test('math_explore is main-only in RESEARCH_ROLE_TOOLS and surfaces actionable v
   assert.match(parsed.error.message, /task must be a non-empty string/);
 });
 
-test('managedExplorationGuidance and Main card prompt use selective route-planning tone and ASCII-safe kickoff text', async () => {
-  const contract = await readExplorerContract();
-  const descriptor = {
-    schemaVersion: 1,
-    state: 'available',
-    role: 'explorer',
-    agentId: 'hana-math-explorer',
-    model: { provider: 'openai', id: 'gpt-5.4-mini' },
-    thinkingLevel: 'medium',
-    contract: { ...contract.binding, configuredIdentitySha256: 'a'.repeat(64), configuredContractSha256: 'b'.repeat(64) },
-  };
-  const text = managedExplorationGuidance(descriptor);
-  assert.match(text, /^[\x20-\x7e\n]+$/);
-  assert.match(text, /Use math_explore selectively as your full-vision read-only strategist & scout/);
-  assert.match(text, /Leaving the explorer lane idle when workers already have a clear plan is normal/);
-  assert.match(text, /"tool":"math_explore"/);
-  assert.match(text, /"agent":"hana-math-explorer"/);
-  assert.match(text, /"thinkingLevel":"medium"/);
-  assert.doesNotMatch(text, /subagent_reply|subagent_message|subagent_close/);
-
-  const unavail = managedExplorationGuidance({ state: 'unavailable', errorCode: 'ROLE_NOT_CONFIGURED' });
-  assert.match(unavail, /persona\/model has not been confirmed/);
-  assert.match(unavail, /never fall back to Shiraha/);
-
+test('Main treats the Explorer assessment as a lead and chooses the next mathematical task', () => {
   const mainCard = JSON.parse(readFileSync(new URL('../packages/hana-math/roles/main/card.json', import.meta.url), 'utf8'));
   assert.match(mainCard.prompts.agents, /exploratory advice as leads, not proof/);
   assert.match(mainCard.prompts.agents, /choose a task that advances the argument/);
   assert.doesNotMatch(mainCard.prompts.agents, /A freed slot is unused mathematical capacity/);
   assert.doesNotMatch(mainCard.prompts.agents, /Leave the lane idle only when the project is\s+complete/);
+});
+
+function enableExplorer(f, disabledTools = []) {
+  const roleStatus = f.profiles.getRoleToolStatus;
+  f.profiles.getRoleToolStatus = (role, options) => role === 'explorer'
+    ? { agentId: 'saved-explorer', appEnabled: true, disabledTools, resolvedMode: 'full' }
+    : roleStatus(role, options);
+}
+
+test('Private Main cannot select an Explorer model or intensity through a compatibility alias', async t => {
+  const fake = createFakeExplorerFixture();
+  t.after(() => fake.service.dispose());
+  const f = await createProjectServiceFixture(t, {
+    privatePool: true, recoveryIdle: true, explorerSessions: fake.sessions,
+  });
+  enableExplorer(f);
+  f.profiles.getExplorerSelection = async () => ({ state: 'available', agentId: 'saved-explorer',
+    model: { provider: 'fixture-provider', id: 'fixture-model' } });
+  await f.service.dispose();
+  await f.open();
+  const p = await f.create({ problem: 'A private consultation', startGoal: false });
+  const invoke = input => f.service.invoke(EXPLORE_TOOL, { action: 'spawn', task: 'Compare approaches.', ...input }, p.context);
+  for (const selection of [{ model: { provider: 'other', id: 'test' } }, { thinkingLevel: 'high' }, { thinking_level: 'high' }]) {
+    await assert.rejects(invoke(selection), { code: 'POOL_LEGACY_DENIED' });
+  }
+  assert.equal(fake.started.length, 0);
+  assert.equal(f.calls.tasks.some(call => call.metadata?.role === 'explorer'), false);
+  assert.ok((await invoke({})).exploreId);
+  assert.deepEqual(fake.started[0].input.selection.model, { provider: 'fixture-provider', id: 'fixture-model' });
 });
 
 test('project-service integration: bound Main runs math_explore, non-Main is denied, and Goal stop cancels active explorers', async (t) => {
@@ -536,6 +634,7 @@ test('project-service integration: bound Main runs math_explore, non-Main is den
       async stop() { record.stopCalls += 1; state = 'stopped'; const snap = { state: 'stopped', error: 'EXPLICIT_STOP' }; turn.resolve(snap); done.resolve(snap); return snap; },
     };
   } } : null });
+  enableExplorer(f);
   f.profiles.getExplorerSelection = async () => ({
     schemaVersion: 1,
     state: 'available',
@@ -548,9 +647,8 @@ test('project-service integration: bound Main runs math_explore, non-Main is den
   await f.open();
 
   const p = await f.create({ problem: 'Test problem for managed explorer' });
-  // Kickoff prompt guides Main to math_explore selectively
-  assert.match(f.calls.sends[0].text, /Use math_explore selectively as your full-vision read-only strategist & scout/);
-  assert.match(f.calls.sends[0].text, /"tool":"math_explore"/);
+  assert.doesNotMatch(f.calls.sends[0].text, /saved-explorer|fixture-model|thinkingLevel|subagent_/);
+  assert.ok(p.status.main.toolSelection.requested.includes('math_explore'));
 
   // Non-Main (creator) is denied math_explore
   await assert.rejects(
@@ -573,7 +671,7 @@ test('project-service integration: bound Main runs math_explore, non-Main is den
   // Stopping the project Goal cancels the running explorer and its Host task cleanly
   await f.service.goal('stop', { projectId: p.projectId }, origin);
   assert.equal(fake.started[0].stopCalls, 1);
-  assert.equal(f.tasks.get(spawned.taskId).status, 'canceled');
+  assert.equal([...f.tasks.values()].find(task => task.metadata?.exploreId === spawned.exploreId).status, 'canceled');
   const st = await f.service.invoke(EXPLORE_TOOL, { action: 'status', exploreId: spawned.exploreId }, p.context);
   assert.equal(st.status, 'stopped');
 });
@@ -617,7 +715,10 @@ test('explorer-service supports subgoalId focus, session title anchor, and auto-
   t.after(() => f.service.dispose());
   const modeCalls = [];
   f.profiles.getRoleToolStatus = async (role) => ({ role, agentId: 'hana-math-explorer-1', resolvedMode: 'standard', appEnabled: true, disabledTools: [] });
-  f.profiles.setRoleToolMode = async (role, agentId, mode) => { modeCalls.push({ role, agentId, mode }); return { ok: true, resolvedMode: mode }; };
+  f.profiles.setRoleToolMode = async (role, agentId, mode) => {
+    modeCalls.push({ role, agentId, mode });
+    return { saved: true, status: { role, agentId, appEnabled: true, resolvedMode: mode, disabledTools: [] } };
+  };
 
   const normalized = validateExploreInput({ action: 'spawn', task: 'Audit sg-02', subgoal_id: 'sg-02' });
   assert.equal(normalized.subgoalId, 'sg-02');
@@ -635,8 +736,8 @@ test('explorer-service supports subgoalId focus, session title anchor, and auto-
   assert.equal(spawned.subgoalId, 'sg-02');
   assert.deepEqual(modeCalls, [{ role: 'explorer', agentId: 'hana-math-explorer-1', mode: 'full' }]);
   assert.equal(f.started[0].input.title, '[Explore · #8f3c · sg-02] Boundary audit');
-  assert.match(f.started[0].input.prompt, /focus: sg-02/);
-  assert.match(f.started[0].input.prompt, /math_subgoal_read\(\{action:"get", subgoalId:"sg-02"\}\)/);
+  assert.match(f.started[0].input.prompt, /Subgoal sg-02 · Boundary audit/);
+  assert.doesNotMatch(f.started[0].input.prompt, /math_subgoal_read|graph_neighbors/);
 });
 
 test('project-service + registerMathResearch: full-vision read-only explorer reads graph/subgoals/memory/literature/references and is hard-denied on write actions', async (t) => {
@@ -694,6 +795,7 @@ test('project-service + registerMathResearch: full-vision read-only explorer rea
       },
     },
   });
+  enableExplorer(f, ['gm_search']);
   f.profiles.getExplorerSelection = async () => ({
     schemaVersion: 1,
     state: 'available',
@@ -762,7 +864,7 @@ test('project-service + registerMathResearch: full-vision read-only explorer rea
   const other = await f.create({ problem: 'Another project with identical Markdown' });
   assert.equal((await read(other.context, first.nextCursor)).details.error.code, 'FACT_GET_CURSOR_INVALID');
 
-  // Read-only tools succeed for the active bound explorer
+  assert.equal(fake.started.at(-1).input.toolNames.includes('gm_search'), false);
   const mapRes = await registeredTools.get('fact_graph_map').execute({ context: explorerCtx });
   assert.equal(mapRes.isError, false);
   assert.equal(Array.isArray(mapRes.details.activeSubgoals), true);
@@ -787,10 +889,10 @@ test('project-service + registerMathResearch: full-vision read-only explorer rea
   assert.equal(litRes.isError, false);
 
   const readCoreCountBeforeWrites = coreOps.length;
-  // Write tools and mutating subgoal actions are hard-denied with EXPLORER_TOOL_DENIED (never reach Core or legacy)
   for (const [toolName, args] of [
     ['math_subgoal', { action: 'create', title: 'Forbidden', description: 'Nope' }],
     ['gm_add', { kind: 'direction', claim: 'Forbidden write' }],
+    ['gm_search', { query: 'disabled read' }],
     ['fact_submit', { statement: 'S', proof: 'P' }],
     ['fact_revoke', { fact_id: '0123456789abcdef', reason: 'Nope' }],
     ['math_assign', { task: 'Forbidden assignment' }],

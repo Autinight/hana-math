@@ -16,3 +16,9 @@ export function substitute(template, values, key) {
     return String(values[field]);
   });
 }
+
+export function referenceText(refs = []) {
+  return refs.map(({ projectId, label, note }) => substitute(templates.R3[0].split('\n')[0]
+    .replace(' · {{label}}', label ? ' · {{label}}' : '').replace(' · {{note}}', note ? ' · {{note}}' : ''),
+  { projectId, label, note }, 'R3')).join('\n');
+}

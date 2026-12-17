@@ -16,7 +16,6 @@ import {
   mergeReferenceProjects,
   detachReferenceProjects,
   validateReferenceReadInput,
-  formatReferenceProjectsPrompt,
   createProjectReferenceReader,
 } from '../packages/hana-math/project-references.mjs';
 import { RESEARCH_ROLE_TOOLS } from '../packages/hana-math/research-bindings.mjs';
@@ -32,7 +31,7 @@ const ASSISTANT_B = Object.freeze({
   sessionPath: '/fixture/assistant-b-ref.jsonl',
 });
 
-test('project-references validation, merging, detaching, and prompt formatting', () => {
+test('project-references validation, merging and detaching', () => {
   const norm = normalizeReferenceProjects([
     { projectId: 'project-3d', label: '3D Proof', note: 'Use vector field construction' },
   ]);
@@ -66,12 +65,6 @@ test('project-references validation, merging, detaching, and prompt formatting',
   const detached = detachReferenceProjects(merged.referenceProjects, ['project-2d']);
   assert.deepEqual(detached.removedProjectIds, ['project-2d']);
   assert.deepEqual(detached.referenceProjects.map(r => r.projectId), ['project-3d']);
-
-  // Prompt formatting includes boundary reminder
-  const workerPrompt = formatReferenceProjectsPrompt(detached.referenceProjects, { role: 'worker' });
-  assert.match(workerPrompt, /project-3d/);
-  assert.match(workerPrompt, /math_reference_read/);
-  assert.match(workerPrompt, /never cite a reference project fact_id/i);
 
   // Input validation rejects unknown fields & malformed IDs
   assert.throws(() => validateReferenceReadInput({ action: 'fact_get', factId: 'not-hex' }),
@@ -226,7 +219,7 @@ test('project-service supports create.referenceProjects, mid-project attach_refe
   assert.equal(stBefore.referenceProjects[0].label, '3D Proof');
 
   // Main kickoff prompt included the mounted reference summary
-  assert.ok(f.calls.sends.some(msg => msg.sessionId === stBefore.main.sessionId && msg.text.includes(refA.projectId) && msg.text.includes('math_reference_read')));
+  assert.ok(f.calls.sends.some(msg => msg.sessionId === stBefore.main.sessionId && msg.text.includes(`Read-only reference ${refA.projectId} · 3D Proof · Inspect vector field construction`)));
 
   // Bound Main can call math_reference_read(list) and math_reference_read(docs)
   const mainCtx = { sessionPath: stBefore.main.sessionPath, callToken: 'main-ref-tok' };

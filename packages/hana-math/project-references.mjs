@@ -4,10 +4,7 @@ import { readPages, readCursorSchema } from './read-pages.mjs';
 // references visible to Main and Workers (strictly isolated from Verifier).
 // Reference project facts are NEVER part of the current project's canonical Fact Graph.
 import { createContextStore } from './context-service.mjs';
-import {
-  createProjectReadQuery,
-  RESEARCH_NARRATIVE_FILENAME,
-} from './paper-studio/project-read-query.mjs';
+import { createProjectReadQuery } from './paper-studio/project-read-query.mjs';
 
 export const MAX_PROJECT_REFERENCES = 8;
 export const MAX_REFERENCE_LABEL_BYTES = 128;
@@ -331,24 +328,6 @@ export function validateReferenceReadInput(input, { errorCode = 'RESEARCH_TOOL_I
       errorCode, `Invalid math_reference_read(gm_get) input: id must be a 16-character lowercase hex global-memory ID. ${usage}`);
   }
   return normalized;
-}
-
-/** Compact prompt summary of mounted read-only reference projects (zero full-text bloat). */
-export function formatReferenceProjectsPrompt(references = [], { role = 'main' } = {}) {
-  const list = Array.isArray(references) ? references.filter(r => isPlainObject(r) && typeof r.projectId === 'string') : [];
-  if (list.length === 0) return '';
-  const items = list.map(r => {
-    const title = r.label ? `${r.label} (${r.projectId})` : r.projectId;
-    return `- ${title}${r.note ? `: ${r.note}` : ''}`;
-  }).join('\n');
-  return [
-    `Mounted read-only reference Hana Math projects (${list.length}):`,
-    items,
-    `Use \`${REFERENCE_READ_TOOL}\` (actions: list, docs, fact_graph_map, fact_search, fact_get, graph_neighbors, gm_recent, gm_search, gm_get) to inspect their problem statement, ${RESEARCH_NARRATIVE_FILENAME}, verified facts, and global memory (findings/obstacles/dead ends) on demand.`,
-    role === 'worker'
-      ? 'Boundary: Reference project facts are read-only background material and are NOT part of this project’s Fact Graph—never cite a reference project fact_id in `fact_submit` `predecessors`. Adapt and write complete self-contained proofs inside this project for independent verification.'
-      : 'Boundary: Reference projects are strictly read-only background references for Main and Workers (not mounted into this project’s Fact Graph and invisible to Verifier). Direct workers to adapt and prove needed lemmas inside this project rather than citing foreign fact_ids.',
-  ].join('\n');
 }
 
 /**

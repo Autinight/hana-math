@@ -1,9 +1,8 @@
 // A Worker accepts an instruction only for a live attempt. Eligibility to
 // switch is checked again after the current tool batch and candidate seal.
 import { check, copy, candidatePending } from './primitives.mjs';
-import { substitute, message } from '../messages.mjs';
+import { message, referenceText, substitute } from '../messages.mjs';
 import templates from '../messages.generated.mjs';
-import { referenceText } from '../project/roster.mjs';
 
 export function createDirections({ projectWorker, persist, ensure, coreCall }) {
   const eligible = (r, input) => {

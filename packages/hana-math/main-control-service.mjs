@@ -6,7 +6,7 @@ import { randomUUID, createHash } from 'node:crypto';
 import { createContextStore } from './context-service.mjs';
 import { readResearchSessionInfo } from './research-session-info.mjs';
 import { researchModeGuidance } from './research-mode.mjs';
-import { managedExplorationGuidance, nativeExplorationState, explorerProjection } from './native-exploration.mjs';
+import { nativeExplorationState, explorerProjection } from './native-exploration.mjs';
 import { stopScope, stopObservation, combineSettlement } from './worker-stop-reconciliation.mjs';
 import { validateCompletionNarrative } from './paper-studio/project-read-query.mjs';
 
@@ -500,8 +500,7 @@ export async function createMainControlService(sdk, { authorize, getMainBinding,
       + (p.recoveryReview ? 'Restart review: first read math_project_main status before starting new runs. Old runs are not replayed. ' : '')
       + (changed ? 'Research mode changed. ' : '')
       + (changed || p.firstSend && sending.generation > 1 ? `${REASSESS} ` : '')
-      + instructions(currentMode(p.meta.projectId), sending.points, sending.kind) + ' '
-      + managedExplorationGuidance(p.meta.main.explorer).trim();
+      + instructions(currentMode(p.meta.projectId), sending.points, sending.kind);
     const extras = [];
     if (workers.length > 0) {
       extras.push(['Worker events:', ...formatEventLines(workers)].join('\n'));

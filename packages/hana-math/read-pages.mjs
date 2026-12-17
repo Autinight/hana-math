@@ -13,7 +13,7 @@ const invalid = () => { throw Object.assign(new Error('Discard the earlier pages
 const tooLarge = () => { throw Object.assign(new Error('Cannot deliver a complete reading envelope.'), { code: 'READ_ENVELOPE_LIMIT' }); };
 const enc = parts => 'r1_' + Buffer.from(JSON.stringify(parts)).toString('base64url');
 const headers = ['ok', 'authority', 'projectId', 'referenceProjectId', 'readOnlyReference', 'warning', 'section',
-  'paperId', 'activeVersion', 'path', 'mode', 'view', 'subgoalId', 'submissionId', 'partial', 'subgoalStatus', 'subgoalCounts'];
+  'paperId', 'activeVersion', 'path', 'mode', 'view', 'exploreId', 'status', 'subgoalId', 'submissionId', 'partial', 'subgoalStatus', 'subgoalCounts'];
 
 function position(scope, args) {
   const { cursor, ...selection } = args;

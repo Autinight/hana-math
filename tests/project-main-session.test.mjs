@@ -3,7 +3,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createAppSdk } from '../packages/hana-math/sdk/app-contract/server-client.js';
 import { readExplorerContract } from '../packages/hana-math/explorer-profile.mjs';
-import { nativeExplorationGuidance, nativeExplorationState } from '../packages/hana-math/native-exploration.mjs';
+import { nativeExplorationState } from '../packages/hana-math/native-exploration.mjs';
 import { AppSdkError } from '../packages/hana-math/sdk/app-contract/sdk-error.js';
 import { createProjectMainSession, ensureProjectMainGoalTools, readProjectMainRecoveryReadiness, hasLiveGoalTools } from '../packages/hana-math/project-main-session.mjs';
 
@@ -132,17 +132,6 @@ test('main records a distinct explicit explorer descriptor without touching exis
   f.input.profiles.getExplorerSelection = async () => structuredClone(descriptor);
   const result = await f.run(); assert.equal(result.explorer.agentId, 'hana-math-explorer'); assert.notEqual(result.explorer.agentId, result.agentId);
   assert.equal(result.explorer.actualChildModel, 'unknown'); assert.deepEqual(f.states.at(-1).explorer, result.explorer);
-  const text = nativeExplorationGuidance(result.toolSelection, result.explorer);
-  assert.match(text, /"agent":"hana-math-explorer"/); assert.match(text, /"model":"explicit-provider\/explorer-model"/); assert.match(text, /"access":"read"/);
-  assert.match(text, /confirm the exact explorer Agent identity from returned executorAgentId\/agentId/);
-  assert.match(text, /native current_status subagents agentId/); assert.match(text, /actualChildModel UNKNOWN \(not verified\)/);
-  assert.match(text, /do not disable exploration solely because child-model evidence is absent/);
-  assert.match(text, /current_status key=model reports the invoking main model only/);
-  assert.match(text, /status projection exposes no child-model field/);
-  assert.match(text, /Never read raw child sessions or fabricate\/infer child-model evidence/);
-  assert.match(text, /actual Agent identity mismatches or cannot be confirmed, or native explicit model\/target selection is denied/);
-  assert.match(text, /never fallback to Shiraha/); assert.equal(result.explorer.actualChildModel, 'unknown');
-  assert.match(text, /never relabel, replace or replay/i); assert.doesNotMatch(text, /omit agent\/model overrides|subagent identity and model before using advice/);
   f.binding.oldChildren = [{ threadId: 'old-native-thread', agentId: 'old-global' }]; const before = structuredClone(f.binding);
   const upgraded = await f.ensure(); assert.equal(upgraded.explorer.agentId, descriptor.agentId); assert.deepEqual(f.binding, before);
 });
@@ -151,7 +140,6 @@ test('missing explorer or same-main target is gracefully unavailable without blo
     const f = fixture(true);
     f.input.profiles.getExplorerSelection = async () => { if (mode === 'missing') throw Object.assign(new Error('opaque'), { code: 'ROLE_NOT_CONFIGURED' }); return { schemaVersion: 1, state: 'available', role: 'explorer', agentId: f.identity.agentId, model }; };
     const state = await f.run(); assert.equal(state.state, 'ready'); assert.equal(state.explorer.state, 'unavailable');
-    const text = nativeExplorationGuidance(state.toolSelection, state.explorer); assert.match(text, /report exploration unavailable/); assert.match(text, /never use a global\/default/);
   }
 });
 

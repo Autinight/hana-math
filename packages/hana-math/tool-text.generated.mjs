@@ -358,7 +358,8 @@ export default {
     "model.provider": "The provider of the chosen model.",
     "model.id": "The exact model identifier in that provider’s catalog.",
     "thinkingLevel": "A supported reasoning level for this new consultation, where selection is authorized.",
-    "timeoutSeconds": "Time allowed for this question or follow-up, from 60 to 1800 seconds. Defaults to 1800."
+    "timeoutSeconds": "Time allowed for this question or follow-up, from 60 to 1800 seconds. Defaults to 1800.",
+    "cursor": "Continue the same consultation result, status or list with the returned nextCursor."
   },
   "search_arxiv_theorems": {
     "$": "Find indexed theorem statements, lemmas and definitions on arXiv. Results include source locators for further checking.",
@@ -1287,7 +1288,8 @@ export default {
     "model.provider": "The provider of the chosen model.",
     "model.id": "The exact model identifier in that provider’s catalog.",
     "thinkingLevel": "A supported reasoning level for this new consultation, where selection is authorized.",
-    "timeoutSeconds": "Time allowed for this question or follow-up, from 60 to 1800 seconds. Defaults to 1800."
+    "timeoutSeconds": "Time allowed for this question or follow-up, from 60 to 1800 seconds. Defaults to 1800.",
+    "cursor": "Continue the same consultation result, status or list with the returned nextCursor."
   },
   "math_refiner": {
     "$": "Inspect your proof branch, commission scoped arguments and prepare a candidate for review. Report a suspected baseline error here.",

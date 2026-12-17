@@ -619,7 +619,7 @@ test('research mode: creator switches a waiting Main without replacing it or int
 test('joint Goal registered start/ack/wait/continue -> four real worker rounds -> canonical completion', options, async t => {
   const f = await fixture(t, { facts: true }), p = await f.create(), g = await f.goal(p);
   const identity = { projectId: p.projectId, goalId: g.goalId, generation: g.generation };
-  assert.match(f.calls.send[0].text, /math_explore/);
+  assert.doesNotMatch(f.calls.send[0].text, /thinkingLevel|subagent_reply|explorer-model/);
   const beforeGuard = f.calls.tools.length;
   await assert.rejects(f.tool('math_goal', { action: 'status', projectId: p.projectId }, p.ctx),
     { code: 'ERR_ASSERTION', message: 'main Goal tool must be selected by the Host fixture' });

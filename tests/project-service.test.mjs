@@ -2095,8 +2095,9 @@ for (const missingNative of ['web_search', 'web_fetch', 'subagent', 'subagent_re
   if (['subagent', 'subagent_reply', 'subagent_message', 'subagent_close'].includes(missingNative)) {
     assert.equal(p.status.state, 'ready'); assert.equal(p.status.startup.state, 'accepted');
     assert.deepEqual(p.status.main.toolSelection.exploration, { state: 'unavailable', errorCode: 'APP_HOST_ERROR' });
-    assert.equal(f.calls.sends.length, 1); assert.match(f.calls.sends[0].text, /math_explore/);
-    assert.match(f.calls.sends[0].text, /worker then verifier|worker assignments that pass the verifier/);
+    assert.equal(f.calls.sends.length, 1); assert.match(f.calls.sends[0].text, /continue the research without a consultation/);
+    assert.ok(p.status.main.toolSelection.requested.includes('math_assign'));
+    assert.doesNotMatch(f.calls.sends[0].text, /subagent|agentId|thinkingLevel/);
   } else {
     assert.equal(p.status.state, 'unconfirmed'); assert.equal(p.status.main.state, 'unconfirmed'); assert.equal(p.status.main.createState, 'confirmed');
     assert.equal(p.status.main.failurePhase, 'tool-selection'); assert.equal(p.status.error, 'APP_HOST_ERROR'); assert.equal(p.status.startup.state, 'not-sent');
@@ -2114,7 +2115,7 @@ test('startup adapter names actual tools and bounded capabilities without adding
   for (const fragment of [`Hana Math project ${p.projectId} | workers: worker-1. Read ./PROBLEM.md, ./OPERATOR.md, and ./PATHS.json.`,
     'math_subgoal for key mathematical objectives', 'dependsOnSubgoalIds', 'assign workers via math_assign(subgoalId)',
     'maxRounds=0 (unlimited mathematical rounds)', 'roundTimeoutSeconds=14400 per mathematical round', 'math_project_main stop',
-    'math_explore', 'continue via worker then verifier', 'never fall back',
+    'Explorer is unavailable', 'continue the research without a consultation',
     `Active Goal ${goal.goalId} (gen ${goal.generation}) | due: control=${goal.due.control.at}, audit=${goal.due.audit.at}.`,
     'assign/start workers, and acknowledge exact due points via math_goal_main']) assert.ok(message.includes(fragment), fragment);
   assert.match(message, /^[\x20-\x7e\n]+$/);

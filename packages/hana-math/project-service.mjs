@@ -1045,6 +1045,7 @@ export async function createProjectService(sdk, { pool = createPrivatePool(sdk),
     check(EXPLORER_READ_TOOL_SET.has(name), 'EXPLORER_TOOL_DENIED');
     const binding = explorerService?.resolveSession(ctx.sessionPath);
     check(binding !== null && binding !== undefined, 'EXPLORER_SESSION_INACTIVE');
+    check(binding.tools.includes(name), 'EXPLORER_TOOL_DENIED');
     const p = projects.get(binding.projectId);
     check(p !== undefined, 'PROJECT_NOT_FOUND');
     live(p); ready(p); assertNotSuperseded(p);
@@ -1111,13 +1112,19 @@ export async function createProjectService(sdk, { pool = createPrivatePool(sdk),
       return referenceReader.read(p.meta.projectId, args, { subject: ['main', p.meta.main.sessionId], recheck });
     }
     if (name === EXPLORE_TOOL) {
-      if (p.meta.schemaVersion === 2) check(!Object.hasOwn(args, 'model') && !Object.hasOwn(args, 'thinkingLevel'), 'POOL_LEGACY_DENIED');
       assertNotSuperseded(p);
       check(explorerService !== null, 'EXPLORER_UNAVAILABLE');
       return explorerService.invoke({
         projectId: p.meta.projectId,
         cwd: p.meta.main.cwd,
         mainAgentId: p.meta.main.agentId,
+        allowOverrides: p.meta.schemaVersion !== 2,
+        beforeTurn: async () => {
+          check(await boundMain(ctx) === p, 'PROJECT_TOOL_DENIED');
+          ready(p);
+          assertNotSuperseded(p);
+          return p.meta.referenceProjects;
+        },
         args,
       }, ctx);
     }

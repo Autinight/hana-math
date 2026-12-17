@@ -236,6 +236,7 @@
 | `math_explore` | `model.id` | 字符串 | 是 | The exact model identifier in that provider’s catalog. |
 | `math_explore` | `thinkingLevel` | 字符串 | 否·可空 | A supported reasoning level for this new consultation, where selection is authorized. |
 | `math_explore` | `timeoutSeconds` | 整数 | 否·可空 | Time allowed for this question or follow-up, from 60 to 1800 seconds. Defaults to 1800. |
+| `math_explore` | ＋`cursor` | 字符串 | 否 | Continue the same consultation result, status or list with the returned nextCursor. |
 
 ### C 情境回执
 

@@ -1,6 +1,6 @@
 # Hana Math 研究协作与全工具重写 · 施工总清单
 
-**施工中 · 2026-12-17。** 已核对 **92 / 167**。见[验收记录](#验收记录)。 共 167 个勾选项，含 57 个逐工具条目、核对边界和验收任务。原讨论①至㉚可在文末反查。勾选代表已有可复核的结果；设计确认、旧版复现、离线原型通过都不能代勾。本清单本身不启动开发、不授权部署。
+**施工中 · 2026-12-17。** 已核对 **94 / 167**。见[验收记录](#验收记录)。 共 167 个勾选项，含 57 个逐工具条目、核对边界和验收任务。原讨论①至㉚可在文末反查。勾选代表已有可复核的结果；设计确认、旧版复现、离线原型通过都不能代勾。本清单本身不启动开发、不授权部署。
 
 **实施**　[开工](#a-开工基线) · [先修缺陷](#b-优先修复) · [人员与权限](#c-私有研究员和项目授权) · [派工与停止](#d-派工改题额度和停止) · [首条消息](#e-首条消息与数学核验) · [消息与审查](#f-事件投递与定期审查) · [读回与查图](#g-研究工具与完整读回)
 
@@ -66,6 +66,7 @@
 | A03、J04 运行夹具 | `c4bc7a0`、`tests/helpers/research-runtime-package-fixture.mjs`、`runtime-python-rejection` | 复现缺失旧 Python 模块和隔离包缺失 read-pages 后，修正导入与包内依赖。`core-runtime`、`runtime-python-rejection`、`managed-read-owner`、`research-runtime-permission`、`research-runtime-default-root` 79/79，真实 CPython 及受限 Node 均通过 | 没有增加文件系统授权。Windows 的测试替身不能代替真机 |
 | C11、J04 工作区 | `operator-interview.mjs`、`project-service.mjs`、`research/run-execution.mjs` | 首次集成快照 3622 项，3606 通过、16 失败、无取消和跳过。修正偏好文本和通信字段、工作区占位、未受领的精炼任务号、旧工具说明及会话工具列表、过长夹具路径。相关 `operator-interview`、`project-operator`、`report-readout-contract`、`research-integration`、`session-naming` 等 274/274 | 运行中已存任务保留原有格式。最终全量结果另列。 |
 | A06、T01 恢复 | `project/worker-slots.mjs`、`private-pool.mjs`、`project-recheck` | 复现三种等值对象替换误拒和私有人员定向恢复缺口。核对真实权限、稳定身份、目标运行与唯一归属。恢复、批量对账、核验读取、授权、停止及实际 Worker 联调 480/480，定向复验 27/27。Iris 和 Rowan 并发只停 Iris | 恢复不会根据旧罗马名反推身份。当前成员和不可确认的历史归属分别处理 |
+| T14–T15、C08 | `explorer-service`、`literature-service`、`project-references` | Explorer、文献与项目集成组 916/916。只读会话、六动作、追问失败后的旧轮次归属、超页继续读取、禁止覆盖思考强度、空结果与网络故障逐项通过。官方参数通道 42 项通过 | 合成会话与索引，未联网查证 |
 
 ## A 开工基线
 
@@ -242,8 +243,8 @@
 - [ ] **T11** `math_subgoal`：create、update、solve、abandon、reopen、list、get、delegate、subproject_status、subproject_message、subproject_extend、subproject_resume、subproject_merge、subproject_abort。区分普通与限时；折叠、重开和子项目入口不能越权。
 - [ ] **T12** `math_subgoal_read`：list、get；状态筛选、目标编号、目录是否完整和按号读取，保持只读。
 - [ ] **T13** `math_reference_read`：list、docs、fact_graph_map、fact_search、fact_get、graph_neighbors、gm_recent、gm_search、gm_get。验证单挂载省略、重名消歧、撤挂、长文与 G37。
-- [ ] **T14** `math_explore`：spawn、reply、status、result、stop、list。Explorer 只读、建议不可直接入图；其 reply 不等于新增 Worker reply。
-- [ ] **T15** `search_arxiv_theorems`：查询、数量、长结果、文献标识、网络失败与无结果分开；逐角色核实路由。搜索线索不代替核查原文。
+- [x] **T14** `math_explore`：spawn、reply、status、result、stop、list。Explorer 只读、建议不可直接入图；其 reply 不等于新增 Worker reply。
+- [x] **T15** `search_arxiv_theorems`：查询、数量、长结果、文献标识、网络失败与无结果分开；逐角色核实路由。搜索线索不代替核查原文。
 - [ ] **T16** `gm_add`：频道、证据、作者、当前委托、默认/显式/解除子目标链接；禁止模型伪写核验日志。
 - [ ] **T17** `gm_search`：检索正文，返回可定位的摘要；区分已验、折叠与无匹配。覆盖 G35。
 - [ ] **T18** `gm_recent`：作者、子目标、频道筛选和向前翻目录；目录游标不能当作单篇续读。

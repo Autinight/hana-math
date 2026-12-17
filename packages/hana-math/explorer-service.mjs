@@ -1,9 +1,7 @@
-// Managed App-SDK Explorer service for Project Main (`math_explore`).
-// Runs the App-owned `explorer` role via official SDK sessions (`namespace: 'app'`,
-// memoryEnabled: false) and session-scoped Host tasks (`sdk.tasks.create`), bypassing
-// the Host generic `agent` tool's Code subagentPool whitelist while enforcing exact
-// explorer identity, model, thinkingLevel, and strict read-only tools.
 import { randomUUID } from 'node:crypto';
+import { readCursorSchema, readPages } from './read-pages.mjs';
+import { message, referenceText, substitute } from './messages.mjs';
+import templates from './messages.generated.mjs';
 import { NATIVE_WEB_TOOLS } from './native-literature.mjs';
 import { formatExplorerSessionTitle } from './session-naming.mjs';
 
@@ -46,13 +44,11 @@ const DEFAULT_MAX_OPEN_PER_PROJECT = 6;
 const MAX_HISTORY_PER_PROJECT = 50;
 const MAX_TASK_BYTES = 128 * 1024;
 const MAX_LABEL_CHARS = 128;
-const MAX_FINAL_TEXT_CHARS = 32768;
 const EXPLORE_ID = /^exp-[a-z0-9][a-z0-9-]{0,60}$/;
 const SUBGOAL_ID = /^sg-[a-z0-9][a-z0-9-]{0,60}$/;
 
 const plain = (value) => value !== null && typeof value === 'object' && !Array.isArray(value)
   && [Object.prototype, null].includes(Object.getPrototypeOf(value));
-const copy = (value) => structuredClone(value);
 
 function fail(code, message) {
   const err = new Error(message || code);
@@ -67,19 +63,10 @@ function check(ok, code, message) {
 const EXPLORE_ALLOWED_BY_ACTION = Object.freeze({
   spawn: Object.freeze(['action', 'task', 'label', 'subgoalId', 'model', 'thinkingLevel', 'timeoutSeconds']),
   reply: Object.freeze(['action', 'exploreId', 'task', 'timeoutSeconds']),
-  status: Object.freeze(['action', 'exploreId']),
-  result: Object.freeze(['action', 'exploreId']),
+  status: Object.freeze(['action', 'cursor', 'exploreId']),
+  result: Object.freeze(['action', 'cursor', 'exploreId']),
   stop: Object.freeze(['action', 'exploreId']),
-  list: Object.freeze(['action']),
-});
-
-const EXPLORE_USAGE_BY_ACTION = Object.freeze({
-  spawn: 'Usage: {action:"spawn", task:"...", label?:"...", subgoalId?:"sg-...", model?:{provider,id}, thinkingLevel?:"...", timeoutSeconds?:60..1800}.',
-  reply: 'Usage: {action:"reply", exploreId:"exp-...", task:"...", timeoutSeconds?:60..1800}.',
-  status: 'Usage: {action:"status", exploreId?:"exp-..."}.',
-  result: 'Usage: {action:"result", exploreId:"exp-..."}.',
-  stop: 'Usage: {action:"stop", exploreId?:"exp-..."}.',
-  list: 'Usage: {action:"list"}.',
+  list: Object.freeze(['action', 'cursor']),
 });
 
 const EXPLORE_KEY_ALIASES = Object.freeze({
@@ -94,49 +81,40 @@ export function validateExploreInput(input, { errorCode = 'RESEARCH_TOOL_INVALID
   check(
     plain(input) && typeof input.action === 'string' && EXPLORE_ACTIONS.includes(input.action),
     errorCode,
-    `Invalid math_explore input: action must be one of ${EXPLORE_ACTIONS.join(', ')}.`,
+    `Choose an action from ${EXPLORE_ACTIONS.join(', ')}.`,
   );
   const action = input.action;
-  const usage = EXPLORE_USAGE_BY_ACTION[action];
   const allowed = EXPLORE_ALLOWED_BY_ACTION[action];
   const out = { action };
 
   for (const [rawKey, rawVal] of Object.entries(input)) {
     if (rawKey === 'action') continue;
     if (rawVal === null || rawVal === undefined) continue;
-    const key = EXPLORE_KEY_ALIASES[rawKey] ?? rawKey;
+    const key = Object.hasOwn(EXPLORE_KEY_ALIASES, rawKey) ? EXPLORE_KEY_ALIASES[rawKey] : rawKey;
+    check(allowed.includes(key), errorCode, `unsupported field(s) [${key}] for ${action}.`);
     if (Object.hasOwn(out, key) && JSON.stringify(out[key]) !== JSON.stringify(rawVal)) {
-      throw fail(errorCode, `Invalid math_explore(${action}) input: conflicting values for ${key}. ${usage}`);
+      throw fail(errorCode, `conflicting values for ${key}.`);
     }
     out[key] = rawVal;
   }
 
-  const unknownKeys = Object.keys(out).filter((key) => !allowed.includes(key));
-  check(
-    unknownKeys.length === 0,
-    errorCode,
-    `Invalid math_explore(${action}) input: unsupported field(s) [${unknownKeys.join(', ')}]. Allowed fields: ${allowed.join(', ')}. ${usage}`,
-  );
-
+  if (Object.hasOwn(out, 'cursor')) {
+    check(typeof out.cursor === 'string' && out.cursor.length <= readCursorSchema.maxLength
+      && new RegExp(readCursorSchema.pattern).test(out.cursor), errorCode, 'Use the nextCursor from the same consultation read.');
+  }
   if (action === 'spawn' || action === 'reply') {
     check(
       typeof out.task === 'string' && out.task.isWellFormed() && !out.task.includes('\0')
         && out.task.trim().length > 0 && Buffer.byteLength(out.task) <= MAX_TASK_BYTES,
       errorCode,
-      `Invalid math_explore(${action}) input: task must be a non-empty string (<=128KB). ${usage}`,
+      'task must be a non-empty string of at most 128 KiB.',
     );
   }
-  if (action === 'reply' || action === 'result') {
+  if (action === 'reply' || action === 'result' || Object.hasOwn(out, 'exploreId')) {
     check(
       typeof out.exploreId === 'string' && EXPLORE_ID.test(out.exploreId),
       errorCode,
-      `Invalid math_explore(${action}) input: exploreId must be a valid exp-... ID. ${usage}`,
-    );
-  } else if (Object.hasOwn(out, 'exploreId')) {
-    check(
-      typeof out.exploreId === 'string' && EXPLORE_ID.test(out.exploreId),
-      errorCode,
-      `Invalid math_explore(${action}) input: exploreId must be a valid exp-... ID. ${usage}`,
+      'exploreId must be a valid exp-... ID.',
     );
   }
   if (Object.hasOwn(out, 'label')) {
@@ -144,7 +122,7 @@ export function validateExploreInput(input, { errorCode = 'RESEARCH_TOOL_INVALID
       typeof out.label === 'string' && out.label.isWellFormed() && !/[\x00-\x1f\x7f]/.test(out.label)
         && out.label.trim().length > 0 && out.label.trim().length <= MAX_LABEL_CHARS,
       errorCode,
-      `Invalid math_explore(spawn) input: label must be a single-line string (1..${MAX_LABEL_CHARS} chars). ${usage}`,
+      `label must be a single-line string (1..${MAX_LABEL_CHARS} chars).`,
     );
     out.label = out.label.trim();
   }
@@ -152,7 +130,7 @@ export function validateExploreInput(input, { errorCode = 'RESEARCH_TOOL_INVALID
     check(
       typeof out.subgoalId === 'string' && SUBGOAL_ID.test(out.subgoalId.trim()),
       errorCode,
-      `Invalid math_explore(spawn) input: subgoalId must be a valid sg-... ID. ${usage}`,
+      'subgoalId must be a valid sg-... ID.',
     );
     out.subgoalId = out.subgoalId.trim();
   }
@@ -162,7 +140,7 @@ export function validateExploreInput(input, { errorCode = 'RESEARCH_TOOL_INVALID
         && typeof out.model.provider === 'string' && out.model.provider.trim().length > 0 && out.model.provider.length <= 256 && !/[\x00-\x1f\x7f]/.test(out.model.provider)
         && typeof out.model.id === 'string' && out.model.id.trim().length > 0 && out.model.id.length <= 256 && !/[\x00-\x1f\x7f]/.test(out.model.id),
       errorCode,
-      `Invalid math_explore(spawn) input: model must be {provider, id} with non-empty strings. ${usage}`,
+      'model must be {provider, id} with non-empty strings.',
     );
     out.model = { provider: out.model.provider.trim(), id: out.model.id.trim() };
   }
@@ -172,7 +150,7 @@ export function validateExploreInput(input, { errorCode = 'RESEARCH_TOOL_INVALID
         && out.thinkingLevel.length <= 128 && !/[\x00-\x1f\x7f]/.test(out.thinkingLevel)
         && out.thinkingLevel.trim() !== 'auto',
       errorCode,
-      `Invalid math_explore(spawn) input: thinkingLevel must be a non-empty level string (omit instead of "auto"). ${usage}`,
+      'thinkingLevel must be a non-empty level string (omit instead of "auto").',
     );
     out.thinkingLevel = out.thinkingLevel.trim();
   }
@@ -181,7 +159,7 @@ export function validateExploreInput(input, { errorCode = 'RESEARCH_TOOL_INVALID
       Number.isInteger(out.timeoutSeconds) && out.timeoutSeconds >= MIN_EXPLORE_TIMEOUT_SECONDS
         && out.timeoutSeconds <= MAX_EXPLORE_TIMEOUT_SECONDS,
       errorCode,
-      `Invalid math_explore(${action}) input: timeoutSeconds must be an integer between ${MIN_EXPLORE_TIMEOUT_SECONDS} and ${MAX_EXPLORE_TIMEOUT_SECONDS}. ${usage}`,
+      `timeoutSeconds must be an integer between ${MIN_EXPLORE_TIMEOUT_SECONDS} and ${MAX_EXPLORE_TIMEOUT_SECONDS}.`,
     );
   }
   return out;
@@ -200,20 +178,53 @@ function resolveSavedThinkingLevel(raw, catalogRow) {
   return trimmed;
 }
 
-function buildExplorerPrompt({ projectId, label, subgoalId = null, task, turn, isFollowUp = false }) {
-  if (isFollowUp) {
-    return [
-      `Follow-up (turn ${turn}) | project ${projectId}${subgoalId ? ` (focus: ${subgoalId})` : ''}${label ? ` [${label}]` : ''} | TEXT ONLY, read-only speculative advice.`,
-      '',
-      task,
-    ].join('\n');
+function question(entry, task, references = []) {
+  const { projectId, label, subgoalId, turn } = entry;
+  const focus = [subgoalId && 'Subgoal ' + subgoalId, label].filter(Boolean).join(' · ');
+  const template = templates.E1[turn === 1 ? 0 : 1];
+  const prompt = substitute(focus ? template : template.replace(' · {{focus}}', ''),
+    { projectId, focus, turn, question: task, followUp: task }, 'E1');
+  if (!entry.tools.includes('math_reference_read')) return prompt;
+  const rows = references.map(ref => referenceText([ref]));
+  const additions = rows.filter(row => !entry.references.includes(row));
+  entry.references = rows;
+  return additions.length ? prompt + '\n\n' + additions.join('\n') : prompt;
+}
+
+function summary(entry) {
+  return {
+    exploreId: entry.exploreId,
+    ...(entry.label && { label: entry.label }),
+    ...(entry.subgoalId && { subgoalId: entry.subgoalId }),
+    turn: entry.turn, status: entry.state, canReply: entry.state === 'idle',
+    hasResult: Boolean(entry.answer),
+    ...(entry.error && { error: entry.error }),
+    ...(entry.settlementUnconfirmed && { settlement: 'unconfirmed' }),
+  };
+}
+
+const noAssessment = turn => `No assessment was returned for turn ${turn}.`;
+
+function result(entry) {
+  const { answer, turn, state, exploreId } = entry;
+  if (!answer) {
+    return { ...summary(entry), ready: false, hint: state === 'running'
+      ? 'The consultation is running. No answer is available yet.'
+      : noAssessment(turn) };
   }
-  return [
-    `Explore project ${projectId}${subgoalId ? ` (focus: ${subgoalId})` : ''}${label ? ` [${label}]` : ''} | TEXT ONLY, read-only speculative advice.`,
-    ...(subgoalId ? [`Focus: inspect \`${subgoalId}\` via \`math_subgoal_read({action:"get", subgoalId:"${subgoalId}"})\` and \`graph_neighbors({anchorId:"${subgoalId}"})\`.`] : []),
-    '',
-    task,
-  ].join('\n');
+  const notes = [];
+  if (turn !== answer.turn) {
+    notes.push(state === 'running'
+      ? `The latest response is from turn ${answer.turn}. Turn ${turn} is still running.`
+      : `Turn ${turn} ended with status ${state}. The available advice is from turn ${answer.turn}, not an answer to the follow-up.`);
+  }
+  if (!answer.complete) notes.push(`The assessment for turn ${answer.turn} may be incomplete. Its final qualifications may be missing.`);
+  if (!notes.length) notes.push(message('E1', { exploreId, turn, advice: '' }, 2).trimEnd());
+  return {
+    exploreId, status: state, canReply: state === 'idle', speculative: true,
+    turn: answer.turn, ...(turn !== answer.turn && { requestedTurn: turn }),
+    warning: notes.join('\n'), finalText: answer.text,
+  };
 }
 
 export function createExplorerService({
@@ -234,43 +245,14 @@ export function createExplorerService({
   const sessionBindings = new Map();
 
   function unbindSession(entry) {
-    if (!entry?.binding) return;
-    entry.binding.active = false;
-    if (entry.binding.sessionPath && sessionBindings.get(entry.binding.sessionPath) === entry.binding) {
-      sessionBindings.delete(entry.binding.sessionPath);
-    }
+    if (!entry.binding) return;
+    sessionBindings.delete(entry.binding.sessionPath);
+    entry.binding = null;
   }
 
   function resolveSession(sessionPath) {
     if (disposed || typeof sessionPath !== 'string' || !sessionPath) return null;
-    const binding = sessionBindings.get(sessionPath);
-    if (!binding || !binding.active) return null;
-    return {
-      exploreId: binding.exploreId,
-      projectId: binding.projectId,
-      ...(binding.subgoalId ? { subgoalId: binding.subgoalId } : {}),
-      agentId: binding.agentId,
-      sessionId: binding.sessionId,
-      sessionPath: binding.sessionPath,
-    };
-  }
-
-  async function ensureExplorerFullToolMode(agentId) {
-    if (!agentId) return;
-    try {
-      if (typeof profiles.getRoleToolStatus === 'function' && typeof profiles.setRoleToolMode === 'function') {
-        const status = await profiles.getRoleToolStatus('explorer');
-        if (status?.resolvedMode && status.resolvedMode !== 'full') {
-          await profiles.setRoleToolMode('explorer', agentId, 'full');
-        }
-        return;
-      }
-      if (typeof sdk?.agents?.updateConfig === 'function') {
-        await sdk.agents.updateConfig({ agentId, scope: 'own', partial: { tool_call_mode: 'full' } });
-      }
-    } catch {
-      // Best-effort upgrade; minimal test hosts without agent config mutation still run.
-    }
+    return sessionBindings.get(sessionPath) ?? null;
   }
 
   function projectMap(projectId) {
@@ -297,39 +279,34 @@ export function createExplorerService({
     if (entry.idleTimer) { clearTimeout(entry.idleTimer); entry.idleTimer = null; }
   }
 
-  async function settleTask(taskId, mode, payload) {
+  async function settleTask(entry, taskId, turn, mode, payload) {
     if (!taskId) return;
     try {
-      if (mode === 'cancel' && typeof sdk?.tasks?.cancel === 'function') {
-        await sdk.tasks.cancel(taskId, typeof payload === 'string' ? payload : 'Stopped by math_explore');
-      } else if (mode === 'complete' && typeof sdk?.tasks?.complete === 'function') {
-        await sdk.tasks.complete(taskId, payload);
-      } else if (typeof sdk?.tasks?.fail === 'function') {
-        await sdk.tasks.fail(taskId, typeof payload === 'string' ? payload : 'Explorer run failed');
-      }
-    } catch {
-      // Best-effort task settlement; never crash background finalizer.
-    }
+      const receipt = await sdk.tasks[mode](taskId, payload);
+      const expected = { cancel: 'canceled', complete: 'completed', fail: 'failed' }[mode];
+      if (receipt?.taskId === taskId && receipt.status === expected) return;
+    } catch {}
+    if (entry.turn === turn) entry.settlementUnconfirmed = true;
+    try { await sdk.logger?.warn?.('Explorer task settlement unconfirmed', { exploreId: entry.exploreId, turn, taskId }); }
+    catch {}
   }
 
   async function closeIdle(entry) {
     clearTimers(entry);
     unbindSession(entry);
-    if (entry.state !== 'idle' || !entry.handle) return;
     entry.state = 'closed';
-    entry.endedAt = Date.now();
-    entry.updatedAt = entry.endedAt;
     const handle = entry.handle;
     entry.handle = null;
-    try { await handle.complete(); }
-    catch {
-      try { await handle.stop(); } catch { /* ignore */ }
+    try {
+      const ended = await handle.complete().catch(() => handle.stop());
+      if (ended.cleanupPending) entry.settlementUnconfirmed = true;
+    } catch {
+      entry.settlementUnconfirmed = true;
     }
   }
 
   function armIdleTimer(entry) {
-    if (entry.idleTimer) clearTimeout(entry.idleTimer);
-    if (idleTtlMs <= 0 || entry.state !== 'idle') return;
+    if (idleTtlMs <= 0) return;
     entry.idleTimer = setTimeout(() => {
       entry.idleTimer = null;
       void closeIdle(entry);
@@ -339,9 +316,7 @@ export function createExplorerService({
 
   async function openTask(ctx, { projectId, exploreId, label, turn }) {
     if (typeof sdk?.tasks?.create !== 'function' || typeof ctx?.callToken !== 'string' || !ctx.callToken) return null;
-    const title = label
-      ? (turn > 1 ? `Explorer · ${label} (turn ${turn})` : `Explorer · ${label}`)
-      : (turn > 1 ? `Explorer ${exploreId.slice(0, 12)} (turn ${turn})` : `Explorer ${exploreId.slice(0, 12)}`);
+    const title = `Explorer · ${label || exploreId}` + (turn > 1 ? ` (turn ${turn})` : '');
     try {
       const created = await sdk.tasks.create({
         scope: 'session',
@@ -362,181 +337,62 @@ export function createExplorerService({
     }
   }
 
-  function trackTurn(entry, taskId, turnNumber, turnTimeoutMs) {
-    let timedOut = false;
-    entry.activeTaskId = taskId;
-    entry.turnTimer = setTimeout(() => {
-      entry.turnTimer = null;
-      if (entry.state !== 'running' || entry.turn !== turnNumber) return;
-      timedOut = true;
-      entry.error = 'EXPLORE_TIMEOUT';
-      void entry.handle?.stop().catch(() => {});
-    }, turnTimeoutMs);
-    entry.turnTimer.unref?.();
-
-    const job = (async () => {
-      try {
-        const outcome = await entry.handle.nextTurn();
-        if (entry.turnTimer) { clearTimeout(entry.turnTimer); entry.turnTimer = null; }
-        const now = Date.now();
-        entry.updatedAt = now;
-        if (outcome?.actualModel) entry.actualModel = copy(outcome.actualModel);
-        if (outcome?.sessionId) entry.sessionId = outcome.sessionId;
-
-        const cleanTurn = outcome?.state === 'running' && outcome.turnEnded === true;
-        const cleanComplete = outcome?.state === 'completed';
-
-        if (!entry.stopRequested && !timedOut && (cleanTurn || cleanComplete)) {
-          const finalText = typeof outcome.finalText === 'string'
-            ? outcome.finalText.slice(0, MAX_FINAL_TEXT_CHARS)
-            : '';
-          const result = {
-            ok: true,
-            speculative: true,
-            exploreId: entry.exploreId,
-            ...(taskId ? { taskId } : {}),
-            projectId: entry.projectId,
-            turn: turnNumber,
-            ...(entry.label ? { label: entry.label } : {}),
-            agentId: entry.agentId,
-            model: copy(entry.model),
-            ...(entry.actualModel ? { actualModel: copy(entry.actualModel) } : {}),
-            ...(entry.thinkingLevel ? { thinkingLevel: entry.thinkingLevel } : {}),
-            state: cleanTurn ? 'idle' : 'completed',
-            canReply: cleanTurn,
-            finalText,
-            note: 'Speculative advice only — not an accepted fact or valid predecessor. Convert promising leads into worker assignments.',
-          };
-          entry.lastResult = result;
-          entry.turns.push({ turn: turnNumber, completedAt: now, state: 'completed', finalText });
-          entry.error = null;
-          entry.activeTaskId = null;
-          if (cleanTurn) {
-            entry.state = 'idle';
-            armIdleTimer(entry);
-          } else {
-            entry.state = 'completed';
-            entry.endedAt = now;
-            entry.handle = null;
-            unbindSession(entry);
-          }
-          await settleTask(taskId, 'complete', result);
-          return result;
-        }
-
-        const stopped = entry.stopRequested || (!timedOut && outcome?.state === 'stopped');
-        const state = timedOut ? 'timed-out' : stopped ? 'stopped' : 'failed';
-        const errorCode = timedOut
-          ? 'EXPLORE_TIMEOUT'
-          : stopped
-            ? 'STOPPED'
-            : (typeof outcome?.error === 'string' && outcome.error ? outcome.error : 'EXPLORE_FAILED');
-        const failedResult = {
-          ok: false,
-          speculative: true,
-          exploreId: entry.exploreId,
-          ...(taskId ? { taskId } : {}),
-          projectId: entry.projectId,
-          turn: turnNumber,
-          ...(entry.label ? { label: entry.label } : {}),
-          agentId: entry.agentId,
-          model: copy(entry.model),
-          ...(entry.actualModel ? { actualModel: copy(entry.actualModel) } : {}),
-          state,
-          canReply: false,
-          error: errorCode,
-          finalText: '',
-        };
-        entry.state = state;
-        entry.error = errorCode;
-        entry.endedAt = now;
-        entry.activeTaskId = null;
-        entry.handle = null;
-        unbindSession(entry);
-        entry.lastResult = entry.lastResult ?? failedResult;
-        entry.turns.push({ turn: turnNumber, completedAt: now, state, error: errorCode });
-        await settleTask(taskId, stopped ? 'cancel' : 'fail', stopped ? 'Stopped by math_explore' : errorCode);
-        return failedResult;
-      } catch (err) {
-        if (entry.turnTimer) { clearTimeout(entry.turnTimer); entry.turnTimer = null; }
-        const now = Date.now();
-        const stopped = entry.stopRequested;
-        const state = timedOut ? 'timed-out' : stopped ? 'stopped' : 'failed';
-        const errorCode = timedOut
-          ? 'EXPLORE_TIMEOUT'
-          : stopped
-            ? 'STOPPED'
-            : (typeof err?.code === 'string' ? err.code : 'EXPLORE_FAILED');
-        const failedResult = {
-          ok: false,
-          speculative: true,
-          exploreId: entry.exploreId,
-          ...(taskId ? { taskId } : {}),
-          projectId: entry.projectId,
-          turn: turnNumber,
-          ...(entry.label ? { label: entry.label } : {}),
-          agentId: entry.agentId,
-          model: copy(entry.model),
-          state,
-          canReply: false,
-          error: errorCode,
-          finalText: '',
-        };
-        entry.state = state;
-        entry.error = errorCode;
-        entry.endedAt = now;
-        entry.updatedAt = now;
-        entry.activeTaskId = null;
-        entry.handle = null;
-        unbindSession(entry);
-        entry.lastResult = entry.lastResult ?? failedResult;
-        entry.turns.push({ turn: turnNumber, completedAt: now, state, error: errorCode });
-        await settleTask(taskId, stopped ? 'cancel' : 'fail', stopped ? 'Stopped by math_explore' : errorCode);
-        return failedResult;
-      }
-    })();
-
-    entry.activeJob = job;
-    job.catch(() => {});
-    return job;
+  function resultPage(entry, sessionPath, args = { action: 'result', exploreId: entry.exploreId }) {
+    return readPages([EXPLORE_TOOL, entry.projectId, sessionPath], args, () => result(entry));
   }
 
-  function formatSummary(entry) {
-    return {
-      exploreId: entry.exploreId,
-      projectId: entry.projectId,
-      ...(entry.activeTaskId ? { taskId: entry.activeTaskId } : entry.lastResult?.taskId ? { lastTaskId: entry.lastResult.taskId } : {}),
-      ...(entry.label ? { label: entry.label } : {}),
-      ...(entry.subgoalId ? { subgoalId: entry.subgoalId } : {}),
-      status: entry.state,
-      canReply: entry.state === 'idle' && Boolean(entry.handle),
-      turn: entry.turn,
-      agentId: entry.agentId,
-      model: copy(entry.model),
-      ...(entry.actualModel ? { actualModel: copy(entry.actualModel) } : {}),
-      ...(entry.thinkingLevel ? { thinkingLevel: entry.thinkingLevel } : {}),
-      startedAt: entry.startedAt,
-      updatedAt: entry.updatedAt,
-      ...(entry.endedAt ? { endedAt: entry.endedAt } : {}),
-      elapsedMs: (entry.endedAt ?? Date.now()) - entry.startedAt,
-      hasResult: Boolean(entry.lastResult?.ok),
-      ...(entry.error ? { error: entry.error } : {}),
-    };
+  async function trackTurn(entry, taskId, sessionPath, timeoutMs) {
+    const { handle, turn } = entry;
+    let timedOut = false;
+    entry.turnTimer = setTimeout(() => {
+      timedOut = true;
+      unbindSession(entry);
+      void handle.stop().catch(() => {});
+    }, timeoutMs);
+    entry.turnTimer.unref?.();
+    let outcome;
+    try { outcome = await handle.nextTurn(); }
+    catch { outcome = { state: 'failed' }; }
+    clearTimers(entry);
+    const idle = outcome?.state === 'running' && outcome.turnEnded === true;
+    if (!entry.stopRequested && !timedOut && (idle || outcome?.state === 'completed') && outcome.finalText?.trim()) {
+      entry.answer = { turn, text: outcome.finalText, complete: outcome.modelStopReason === 'stop' };
+      if (idle) {
+        entry.state = 'idle';
+        entry.updatedAt = Date.now();
+        armIdleTimer(entry);
+      } else {
+        entry.state = 'completed';
+        entry.handle = null;
+        unbindSession(entry);
+      }
+      if (!taskId) return;
+      const page = await resultPage(entry, sessionPath);
+      return settleTask(entry, taskId, turn, 'complete', page);
+    }
+
+    if (outcome?.cleanupPending) entry.settlementUnconfirmed = true;
+    const stopped = entry.stopRequested || outcome?.state === 'stopped';
+    entry.state = timedOut ? 'timed-out' : stopped ? 'stopped' : 'failed';
+    entry.error = timedOut ? 'EXPLORE_TIMEOUT' : stopped ? 'STOPPED' : 'EXPLORE_FAILED';
+    entry.handle = null;
+    unbindSession(entry);
+    await settleTask(entry, taskId, turn, entry.state === 'stopped' ? 'cancel' : 'fail',
+      noAssessment(turn));
   }
 
   async function resolveSelection(args, mainAgentId) {
     await profiles.syncRolePrompts?.({ roles: ['explorer'] }).catch(() => null);
-    let saved;
-    try { saved = await profiles.getExplorerSelection(); }
-    catch (err) { throw fail(typeof err?.code === 'string' ? err.code : 'EXPLORER_UNAVAILABLE', 'Explorer role is not configured or unavailable.'); }
-    check(
-      saved && saved.state === 'available' && typeof saved.agentId === 'string' && saved.agentId
-        && (!mainAgentId || saved.agentId !== mainAgentId)
-        && saved.model && typeof saved.model.provider === 'string' && typeof saved.model.id === 'string',
-      'EXPLORER_UNAVAILABLE',
-      'Explorer role identity or model is unconfirmed.',
-    );
-    const model = args.model ? copy(args.model) : copy(saved.model);
+    const saved = await profiles.getExplorerSelection();
+    check(saved?.state === 'available' && saved.agentId !== mainAgentId, 'EXPLORER_UNAVAILABLE');
+    let status = await profiles.getRoleToolStatus('explorer');
+    check(status.agentId === saved.agentId && status.appEnabled, 'EXPLORER_UNAVAILABLE');
+    if (status.resolvedMode !== 'full') {
+      const update = await profiles.setRoleToolMode('explorer', saved.agentId, 'full');
+      status = update.status;
+    }
+    const tools = Object.freeze(EXPLORE_TOOL_NAMES.filter(name => !status.disabledTools.includes(name)));
+    const model = args.model ?? saved.model;
     let thinkingLevel = args.thinkingLevel ?? null;
     if (!thinkingLevel && !args.model && typeof saved.thinkingLevel === 'string' && saved.thinkingLevel.trim()) {
       try {
@@ -548,278 +404,150 @@ export function createExplorerService({
         thinkingLevel = null;
       }
     }
-    return {
-      agentId: saved.agentId,
-      model,
-      ...(thinkingLevel ? { thinkingLevel } : {}),
-    };
+    return { selection: { agentId: saved.agentId, model, ...(thinkingLevel && { thinkingLevel }) }, tools };
   }
 
-  async function spawn({ projectId, cwd, mainAgentId = null, args }, ctx) {
-    check(!disposed, 'EXPLORER_SERVICE_DISPOSED', 'Explorer service is disposed.');
-    const map = projectMap(projectId);
-    const running = [...map.values()].filter((e) => e.state === 'running');
-    check(running.length < maxConcurrentPerProject, 'EXPLORE_CONCURRENCY_LIMIT',
-      `At most ${maxConcurrentPerProject} explorer runs may execute concurrently per project.`);
+  function checkCapacity(map) {
+    const running = [...map.values()].filter(e => e.state === 'running').length;
+    check(running < maxConcurrentPerProject, 'EXPLORE_CONCURRENCY_LIMIT');
+  }
 
-    const open = [...map.values()].filter((e) => e.state === 'running' || e.state === 'idle');
-    if (open.length >= maxOpenPerProject) {
-      const oldestIdle = open
-        .filter((e) => e.state === 'idle')
-        .sort((a, b) => a.updatedAt - b.updatedAt)[0];
-      if (oldestIdle) await closeIdle(oldestIdle);
-    }
-
-    const selection = await resolveSelection(args, mainAgentId);
-    await ensureExplorerFullToolMode(selection.agentId);
-    const exploreId = `exp-${randomUUID().slice(0, 12)}`;
-    const turnTimeoutMs = args.timeoutSeconds ? args.timeoutSeconds * 1000 : defaultTimeoutMs;
-    const taskId = await openTask(ctx, { projectId, exploreId, label: args.label, turn: 1 });
-    const prompt = buildExplorerPrompt({ projectId, label: args.label, subgoalId: args.subgoalId ?? null, task: args.task, turn: 1 });
-    const now = Date.now();
-    const binding = {
-      exploreId,
-      projectId,
-      subgoalId: args.subgoalId ?? null,
-      agentId: selection.agentId,
-      sessionId: null,
-      sessionPath: null,
-      active: true,
-    };
-
-    let handle;
+  async function ask(entry, { args, cwd, beforeTurn }, ctx, selection) {
+    clearTimers(entry);
+    entry.state = 'running';
+    entry.turn++;
+    entry.settlementUnconfirmed = false;
+    const { projectId, exploreId, label, subgoalId, turn } = entry;
+    const timeoutMs = args.timeoutSeconds ? args.timeoutSeconds * 1000 : defaultTimeoutMs;
+    const taskId = await openTask(ctx, entry);
     try {
-      const sessionTitle = formatExplorerSessionTitle({ projectId, subgoalId: args.subgoalId ?? null, label: args.label, task: args.task, exploreId });
-      handle = sessions.start({
-        role: 'explorer',
-        turnMode: 'controlled',
-        selection,
-        cwd,
-        kind: `math-explore:${projectId}:${exploreId}`,
-        ...(sessionTitle ? { title: sessionTitle } : {}),
-        toolNames: EXPLORE_TOOL_NAMES,
-        prompt,
-        deadlineAt: now + Math.max(sessionLifetimeMs, turnTimeoutMs + 60_000),
-        onBound: async (actual) => {
-          if (actual?.sessionId) binding.sessionId = actual.sessionId;
-          if (typeof actual?.sessionPath === 'string' && actual.sessionPath) {
-            binding.sessionPath = actual.sessionPath;
-            if (binding.active && !disposed) sessionBindings.set(actual.sessionPath, binding);
-          }
-          return { ok: true };
-        },
-      });
+      const references = await beforeTurn?.();
+      check(!disposed && !entry.stopRequested, 'EXPLORE_SESSION_CLOSED');
+      const prompt = question(entry, args.task, references);
+      if (selection) {
+        const title = formatExplorerSessionTitle({ projectId, subgoalId, label, task: args.task, exploreId });
+        entry.handle = sessions.start({
+          role: 'explorer', turnMode: 'controlled', selection, cwd,
+          kind: `math-explore:${projectId}:${exploreId}`, ...(title && { title }),
+          toolNames: entry.tools, prompt,
+          deadlineAt: Date.now() + Math.max(sessionLifetimeMs, timeoutMs + 60_000),
+          onBound: async ({ sessionId, sessionPath }) => {
+            check(sessionId && sessionPath && !entry.stopRequested && !disposed, 'EXPLORER_SESSION_INACTIVE');
+            entry.binding = Object.freeze({ sessionId, sessionPath, projectId, exploreId,
+              ...(subgoalId && { subgoalId }), agentId: selection.agentId, tools: entry.tools });
+            sessionBindings.set(sessionPath, entry.binding);
+            return { ok: true };
+          },
+        });
+      } else {
+        await entry.handle.resume(prompt);
+      }
     } catch (err) {
-      binding.active = false;
-      if (binding.sessionPath && sessionBindings.get(binding.sessionPath) === binding) sessionBindings.delete(binding.sessionPath);
-      await settleTask(taskId, 'fail', typeof err?.code === 'string' ? err.code : 'EXPLORE_START_FAILED');
-      throw err;
+      entry.state = entry.stopRequested ? 'stopped' : 'failed';
+      entry.error = entry.stopRequested ? 'STOPPED' : selection ? 'EXPLORE_START_FAILED' : 'EXPLORE_REPLY_FAILED';
+      unbindSession(entry);
+      await entry.handle?.stop().catch(() => {});
+      entry.handle = null;
+      await settleTask(entry, taskId, turn, entry.stopRequested ? 'cancel' : 'fail', noAssessment(turn));
+      if (err?.code === 'PROJECT_TOOL_DENIED' || err?.code === 'EXPLORE_SESSION_CLOSED') throw err;
+      throw fail(entry.error);
     }
+    entry.activeJob = trackTurn(entry, taskId, ctx.sessionPath, timeoutMs);
+    const receipt = turn === 1
+      ? `Consultation ${exploreId} started. You can continue other work or end this turn.`
+      : `Follow-up accepted for ${exploreId}, turn ${turn}.`;
+    return { ...summary(entry), ok: true, async: true, speculative: true,
+      hint: taskId ? receipt : `Automatic delivery is unavailable. Check result for ${exploreId}.` };
+  }
 
+  async function spawn(request, ctx) {
+    const { projectId, mainAgentId, args } = request;
+    let selected;
+    try { selected = await resolveSelection(args, mainAgentId); }
+    catch { throw fail('EXPLORER_UNAVAILABLE'); }
+    check(!disposed, 'EXPLORER_SERVICE_DISPOSED');
+    const map = projectMap(projectId);
+    checkCapacity(map);
+    const open = [...map.values()].filter(e => e.state === 'running' || e.state === 'idle');
+    if (open.length >= maxOpenPerProject) {
+      const oldestIdle = open.filter(e => e.state === 'idle').sort((a, b) => a.updatedAt - b.updatedAt)[0];
+      check(oldestIdle, 'EXPLORE_CONCURRENCY_LIMIT');
+      void closeIdle(oldestIdle);
+    }
     const entry = {
-      exploreId,
-      projectId,
-      label: args.label ?? null,
-      subgoalId: args.subgoalId ?? null,
-      agentId: selection.agentId,
-      model: copy(selection.model),
-      actualModel: null,
-      ...(selection.thinkingLevel ? { thinkingLevel: selection.thinkingLevel } : {}),
-      sessionId: binding.sessionId,
-      binding,
-      state: 'running',
-      turn: 1,
-      startedAt: now,
-      updatedAt: now,
-      endedAt: null,
-      error: null,
-      stopRequested: false,
-      activeTaskId: taskId,
-      activeJob: null,
-      turnTimer: null,
-      idleTimer: null,
-      handle,
-      lastResult: null,
-      turns: [],
+      projectId, exploreId: `exp-${randomUUID().slice(0, 12)}`, label: args.label, subgoalId: args.subgoalId,
+      tools: selected.tools, references: [], state: 'running', turn: 0, answer: null,
+      handle: null, stopRequested: false, binding: null,
     };
     remember(entry);
-    trackTurn(entry, taskId, 1, turnTimeoutMs);
-
-    return {
-      ok: true,
-      async: true,
-      speculative: true,
-      status: 'running',
-      exploreId,
-      ...(taskId ? { taskId } : {}),
-      projectId,
-      turn: 1,
-      agentId: selection.agentId,
-      model: copy(selection.model),
-      ...(selection.thinkingLevel ? { thinkingLevel: selection.thinkingLevel } : {}),
-      ...(entry.label ? { label: entry.label } : {}),
-      ...(entry.subgoalId ? { subgoalId: entry.subgoalId } : {}),
-      hint: taskId
-        ? `Explorer started in background (exploreId: ${exploreId}, taskId: ${taskId}). Speculative results will arrive automatically on the next turn; continue other work or end your turn without busy-polling. Follow up later with math_explore({action:"reply", exploreId:"${exploreId}", task:"..."}) only if needed.`
-        : `Explorer started in background (exploreId: ${exploreId}). Inspect progress on demand via math_explore({action:"status"|"result", exploreId:"${exploreId}"}).`,
-    };
+    return ask(entry, request, ctx, selected.selection);
   }
 
-  async function reply({ projectId, args }, ctx) {
-    check(!disposed, 'EXPLORER_SERVICE_DISPOSED', 'Explorer service is disposed.');
-    const map = projectMap(projectId);
-    const entry = map.get(args.exploreId);
-    check(entry, 'EXPLORE_NOT_FOUND', `Unknown explorer ${args.exploreId} in project ${projectId}.`);
-    check(entry.state !== 'running', 'EXPLORE_BUSY', `Explorer ${args.exploreId} is still running; wait for it to finish before replying.`);
-    check(entry.state === 'idle' && entry.handle, 'EXPLORE_SESSION_CLOSED',
-      `Explorer ${args.exploreId} is ${entry.state} and cannot accept follow-ups; use action:"spawn" for a new question.`);
-
-    const running = [...map.values()].filter((e) => e.state === 'running');
-    check(running.length < maxConcurrentPerProject, 'EXPLORE_CONCURRENCY_LIMIT',
-      `At most ${maxConcurrentPerProject} explorer runs may execute concurrently per project.`);
-
-    clearTimers(entry);
-    const nextTurn = entry.turn + 1;
-    const turnTimeoutMs = args.timeoutSeconds ? args.timeoutSeconds * 1000 : defaultTimeoutMs;
-    const taskId = await openTask(ctx, { projectId, exploreId: entry.exploreId, label: entry.label, turn: nextTurn });
-    const prompt = buildExplorerPrompt({ projectId, label: entry.label, subgoalId: entry.subgoalId, task: args.task, turn: nextTurn, isFollowUp: true });
-
-    entry.state = 'running';
-    entry.turn = nextTurn;
-    entry.updatedAt = Date.now();
-    entry.error = null;
-
-    try {
-      await entry.handle.resume(prompt);
-    } catch (err) {
-      entry.state = 'failed';
-      entry.error = typeof err?.code === 'string' ? err.code : 'EXPLORE_REPLY_FAILED';
-      entry.endedAt = Date.now();
-      entry.handle = null;
-      unbindSession(entry);
-      await settleTask(taskId, 'fail', entry.error);
-      throw err;
-    }
-
-    trackTurn(entry, taskId, nextTurn, turnTimeoutMs);
+  function status(map, entry) {
+    if (entry) return summary(entry);
+    const items = [...map.values()].map(summary).reverse();
     return {
-      ok: true,
-      async: true,
-      speculative: true,
-      status: 'running',
-      exploreId: entry.exploreId,
-      ...(taskId ? { taskId } : {}),
-      projectId,
-      turn: nextTurn,
-      agentId: entry.agentId,
-      model: copy(entry.model),
-      ...(entry.label ? { label: entry.label } : {}),
-      hint: taskId
-        ? `Follow-up sent to explorer ${entry.exploreId} (turn ${nextTurn}, taskId: ${taskId}). Results arrive automatically on the next turn.`
-        : `Follow-up sent to explorer ${entry.exploreId} (turn ${nextTurn}). Inspect via math_explore({action:"status"|"result", exploreId:"${entry.exploreId}"}).`,
-    };
-  }
-
-  function status({ projectId, args }) {
-    const map = projectMap(projectId);
-    if (args.exploreId) {
-      const entry = map.get(args.exploreId);
-      check(entry, 'EXPLORE_NOT_FOUND', `Unknown explorer ${args.exploreId} in project ${projectId}.`);
-      return formatSummary(entry);
-    }
-    const items = [...map.values()].map(formatSummary).reverse();
-    return {
-      projectId,
-      activeCount: items.filter((i) => i.status === 'running').length,
-      idleCount: items.filter((i) => i.status === 'idle').length,
+      activeCount: items.filter(i => i.status === 'running').length,
+      idleCount: items.filter(i => i.status === 'idle').length,
       items,
     };
   }
 
-  function result({ projectId, args }) {
-    const map = projectMap(projectId);
-    const entry = map.get(args.exploreId);
-    check(entry, 'EXPLORE_NOT_FOUND', `Unknown explorer ${args.exploreId} in project ${projectId}.`);
-    if (entry.state === 'running' && !entry.lastResult) {
-      return {
-        ok: true,
-        speculative: true,
-        exploreId: entry.exploreId,
-        projectId,
-        status: 'running',
-        turn: entry.turn,
-        ready: false,
-        hint: 'Explorer is still running; wait for automatic background delivery or check again later.',
-      };
-    }
-    return {
-      ...(entry.lastResult ? copy(entry.lastResult) : {
-        ok: false,
-        speculative: true,
-        exploreId: entry.exploreId,
-        projectId,
-        state: entry.state,
-        error: entry.error || 'EXPLORE_NO_RESULT',
-        finalText: '',
-      }),
-      status: entry.state,
-      canReply: entry.state === 'idle' && Boolean(entry.handle),
-      completedTurns: entry.turns.length,
-    };
-  }
-
   async function stopOne(entry) {
-    clearTimers(entry);
-    unbindSession(entry);
     if (entry.state === 'running') {
       entry.stopRequested = true;
-      const handle = entry.handle;
-      try { await handle?.stop(); } catch { /* ignore */ }
-      try { await entry.activeJob; } catch { /* ignore */ }
-      return { exploreId: entry.exploreId, status: entry.state };
-    }
-    if (entry.state === 'idle') {
-      await closeIdle(entry);
-      return { exploreId: entry.exploreId, status: entry.state };
-    }
-    return { exploreId: entry.exploreId, status: entry.state };
-  }
-
-  async function stop({ projectId, args }) {
-    const map = projectMap(projectId);
-    if (args.exploreId) {
-      const entry = map.get(args.exploreId);
-      check(entry, 'EXPLORE_NOT_FOUND', `Unknown explorer ${args.exploreId} in project ${projectId}.`);
-      const res = await stopOne(entry);
-      return { ok: true, projectId, ...res };
-    }
-    const stoppedIds = [], closedIds = [];
-    for (const entry of map.values()) {
-      if (entry.state === 'running') {
-        await stopOne(entry);
-        stoppedIds.push(entry.exploreId);
-      } else if (entry.state === 'idle') {
-        await stopOne(entry);
-        closedIds.push(entry.exploreId);
+      unbindSession(entry);
+      try {
+        await entry.handle?.stop();
+        await entry.activeJob;
+      } catch {
+        entry.settlementUnconfirmed = true;
       }
+    } else if (entry.state === 'idle') {
+      await closeIdle(entry);
     }
-    return { ok: true, projectId, stoppedIds, closedIds };
+    const pending = entry.settlementUnconfirmed || entry.state === 'running';
+    return { exploreId: entry.exploreId, status: entry.state, ...(pending && { settlement: 'unconfirmed' }) };
   }
 
   async function stopProject(projectId) {
-    if (!entriesByProject.has(projectId)) return { ok: true, projectId, stoppedIds: [], closedIds: [] };
-    return stop({ projectId, args: {} });
+    const open = [...(entriesByProject.get(projectId)?.values() ?? [])].filter(entry => ['running', 'idle'].includes(entry.state));
+    const outcomes = await Promise.all(open.map(stopOne));
+    const stoppedIds = [], closedIds = [], unconfirmedIds = [];
+    for (const item of outcomes) {
+      if (item.settlement) unconfirmedIds.push(item.exploreId);
+      else if (item.status === 'closed') closedIds.push(item.exploreId);
+      else if (item.status === 'stopped') stoppedIds.push(item.exploreId);
+    }
+    return { ok: true, stoppedIds, closedIds, ...(unconfirmedIds.length && { unconfirmedIds,
+      hint: 'Check the remaining consultations in status before requesting another stop.' }) };
   }
 
-  async function invoke({ projectId, cwd, mainAgentId = null, args }, ctx) {
-    const normalized = validateExploreInput(args, { errorCode: 'PROJECT_INVALID_INPUT' });
-    const { action } = normalized;
-    if (action === 'spawn') return spawn({ projectId, cwd, mainAgentId, args: normalized }, ctx);
-    if (action === 'reply') return reply({ projectId, args: normalized }, ctx);
-    if (action === 'status' || action === 'list') return status({ projectId, args: normalized });
-    if (action === 'result') return result({ projectId, args: normalized });
-    if (action === 'stop') return stop({ projectId, args: normalized });
-    throw fail('PROJECT_INVALID_INPUT', `Unsupported math_explore action: ${action}`);
+  async function invoke(request, ctx) {
+    check(!disposed, 'EXPLORER_SERVICE_DISPOSED');
+    const { projectId } = request;
+    const args = validateExploreInput(request.args, { errorCode: 'PROJECT_INVALID_INPUT' });
+    if (args.action === 'spawn') {
+      check(request.allowOverrides || !(args.model || args.thinkingLevel), 'POOL_LEGACY_DENIED');
+      return spawn({ ...request, args }, ctx);
+    }
+    const map = projectMap(projectId);
+    const entry = map.get(args.exploreId);
+    if (args.exploreId) check(entry, 'EXPLORE_NOT_FOUND');
+    switch (args.action) {
+      case 'reply':
+        check(entry.state !== 'running', 'EXPLORE_BUSY');
+        check(entry.state === 'idle', 'EXPLORE_SESSION_CLOSED');
+        checkCapacity(map);
+        return ask(entry, { ...request, args }, ctx);
+      case 'status':
+      case 'list':
+        return readPages([EXPLORE_TOOL, projectId, ctx.sessionPath], args, () => status(map, entry));
+      case 'result':
+        return resultPage(entry, ctx.sessionPath, args);
+      case 'stop':
+        return entry ? { ok: true, ...await stopOne(entry) } : stopProject(projectId);
+    }
   }
 
   async function dispose() {

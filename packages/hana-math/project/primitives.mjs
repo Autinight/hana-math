@@ -1,11 +1,9 @@
 import { types } from 'node:util';
 import { normalizeResearchWorkerPolicy, RESEARCH_WORKER_POLICY_DEFAULTS } from '../worker-policy.mjs';
 import { researchModeGuidance } from '../research-mode.mjs';
-import { managedExplorationGuidance } from '../native-exploration.mjs';
-import { EXPLORE_TOOL } from '../explorer-service.mjs';
 import { runtimeRejectionInfo } from '../runtime/research-runtime.mjs';
 import { PROJECT_WORKER_IDS, isProjectWorkerId, workerRoster, formatWorkerDisplay, normalizeWorkerLabel } from '../project-workers.mjs';
-import { REFERENCE_READ_TOOL, formatReferenceProjectsPrompt } from '../project-references.mjs';
+import { referenceText } from '../messages.mjs';
 import { MAIN_TOOLS } from '../tool-normalizer.mjs';
 export { MAIN_TOOLS };
 
@@ -202,8 +200,8 @@ export function setupKickoff(meta, binding, goalInfo, { prefixOnly = false } = {
     'Use math_subgoal for key mathematical objectives. Link them via dependsOnSubgoalIds, then assign workers via math_assign(subgoalId).',
     ...(prefixOnly ? [] : [researchModeGuidance(meta.researchMode ?? 'default', 'startup')]),
     workerPolicyPrompt(meta),
-    ...(Array.isArray(meta.referenceProjects) && meta.referenceProjects.length ? [formatReferenceProjectsPrompt(meta.referenceProjects, { role: 'main' })] : []),
-    managedExplorationGuidance(binding.explorer).trim(),
+    ...(Array.isArray(meta.referenceProjects) && meta.referenceProjects.length ? [referenceText(meta.referenceProjects)] : []),
+    ...(binding.explorer?.state === 'unavailable' ? ['Explorer is unavailable for this request. You can continue the research without a consultation.'] : []),
     ...(goalInfo ? [
       `Active Goal ${goalInfo.goalId} (gen ${goalInfo.generation}) | due: control=${goalInfo.controlAt}, audit=${goalInfo.auditAt}. Create subgoals, assign/start workers, and acknowledge exact due points via math_goal_main.`,
     ] : []),

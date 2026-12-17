@@ -287,19 +287,18 @@ test('start immediately delivers both reviews to the saved SID, using steer but 
   assert.equal(s.send.state, 'accepted'); assert.equal(f.count('send'), 1);
   const sent = f.calls.find(c => c.name === 'send').input;
   assert.deepEqual(Object.keys(sent).sort(), ['deliverAs', 'sessionId', 'text']); assert.equal(sent.deliverAs, 'steer'); assert.equal(sent.sessionId, BINDING.sessionId);
-  assert.match(sent.text, /math_explore/);
+  assert.doesNotMatch(sent.text, /subagent|agentId|thinkingLevel/);
   assert.equal(f.count('subscribe'), 1); assert.equal(f.count('schedule'), 1);
   assert.equal(f.calls.find(c => c.name === 'schedule').input.runAt, n + BEAT);
 });
 
-test('Goal continuation binds explicit explorer config; legacy children are not reassigned on resume', async t => {
+test('Goal continuation keeps Explorer credentials and launch instructions out of Main messages', async t => {
   const contract = await readExplorerContract(), explorer = { schemaVersion: 1, state: 'available', role: 'explorer', agentId: 'hana-math-explorer', model: { provider: 'fixture', id: 'explorer-model' }, contract: { ...contract.binding, configuredIdentitySha256: 'a'.repeat(64), configuredContractSha256: 'b'.repeat(64) } };
   const f = await fixture(t, { binding: { explorer } }); await f.start(); await f.settled();
   const prompt = f.calls.find(c => c.name === 'send').input.text;
-  assert.match(prompt, /"tool":"math_explore"/); assert.match(prompt, /"agent":"hana-math-explorer"/); assert.match(prompt, /"model":"fixture\/explorer-model"/);
-  assert.match(prompt, /Use math_explore selectively/); assert.doesNotMatch(prompt, /omit agent\/model overrides/);
+  assert.doesNotMatch(prompt, /math_explore|hana-math-explorer|explorer-model|thinkingLevel|subagent/);
   const old = await fixture(t, { binding: { explorer: undefined } }); await old.start(); await old.settled();
-  assert.match(old.calls.find(c => c.name === 'send').input.text, /App-managed explorer \(math_explore\) persona\/model has not been confirmed/);
+  assert.doesNotMatch(old.calls.find(c => c.name === 'send').input.text, /math_explore|subagent/);
   assert.equal(old.count('send'), 1);
 });
 for (const state of ['available', 'unavailable', 'unknown']) test(`native exploration ${state} prompt survives Goal recovery without claiming extra capability`, async t => {
@@ -308,7 +307,7 @@ for (const state of ['available', 'unavailable', 'unknown']) test(`native explor
     exploration: { state, errorCode: state === 'unavailable' ? 'APP_HOST_ERROR' : null } };
   const f = await fixture(t, { toolSelection: selection }); await f.start(); await f.ack();
   const firstText = f.calls.find(c => c.name === 'send').input.text;
-  assert.match(firstText, /App-managed explorer \(math_explore\) persona\/model has not been confirmed/);
+  assert.doesNotMatch(firstText, /math_explore|subagent/);
   const disk = JSON.parse(f.files.get(BASE + '/' + PROJECT + '.json'));
   assert.equal(disk.main.exploration, state); assert.equal(Object.hasOwn(disk.main, 'toolSelection'), false);
   const seed = { files: new Map(f.files), schedules: new Map(f.schedules), now: f.clock.now() };
@@ -318,7 +317,7 @@ for (const state of ['available', 'unavailable', 'unknown']) test(`native explor
   assert.equal(recovered.state, 'blocked'); assert.equal(g.count('send'), 0);
   await g.service.resume({ projectId: PROJECT }, g.creator); await g.settled();
   assert.equal(g.count('send'), 1);
-  assert.match(g.calls.find(c => c.name === 'send').input.text, /App-managed explorer \(math_explore\) persona\/model has not been confirmed/);
+  assert.doesNotMatch(g.calls.find(c => c.name === 'send').input.text, /math_explore|subagent/);
 });
 
 test('30m/4h deadlines stay anchored; missed periods coalesce once, not across every future boundary', async t => {
@@ -811,7 +810,7 @@ async function automaticContinue(f) {
   const sends = f.count('send'); f.emit({ type: 'agent_start' }); f.end();
   await until(() => f.count('send') === sends + 1);
   const receipt = f.calls.filter(c => c.name === 'send').at(-1).input;
-  assert.match(receipt.text, /math_explore/);
+  assert.doesNotMatch(receipt.text, /math_explore|subagent/);
   return f.settled();
 }
 

@@ -3,9 +3,8 @@ import { readWorkerAssignment } from '../worker-context.mjs';
 import { createPrivatePool, memberState, POOL_ROOT, requirePool as check } from '../private-pool.mjs';
 import { isResearcherId } from '../project-workers.mjs';
 import { readResearchSessionInfo } from '../research-session-info.mjs';
-import { substitute } from '../messages.mjs';
+import { referenceText, substitute } from '../messages.mjs';
 import templates from '../messages.generated.mjs';
-import { referenceText } from '../project/roster.mjs';
 import { researcherStatus } from '../researcher-host.mjs';
 
 const digest = bytes => createHash('sha256').update(bytes).digest('hex');

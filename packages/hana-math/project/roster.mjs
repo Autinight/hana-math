@@ -1,7 +1,7 @@
 import { check, fields, assertNotSuperseded, isProjectSuperseded, projectWorkerPolicy } from './primitives.mjs';
 import { publicResearcher } from '../private-pool.mjs';
 import { contextId } from '../context-service.mjs';
-import { line, message, substitute } from '../messages.mjs';
+import { line, message, referenceText, substitute } from '../messages.mjs';
 import templates from '../messages.generated.mjs';
 
 export function teamText({ researchers, capacity, remaining }) {
@@ -18,12 +18,6 @@ export function reviewText(projectId, mode, info, { combined = false } = {}) {
     .filter(Boolean).join('\n');
   const text = message('M3', { projectId, goalId, generation, strategy: line(mode), dueLines }).replace('through math_goal_main.', 'through math_team_goal.');
   return (combined ? text.slice(text.indexOf('Goal ')) : text).split('\n').slice(0, dueLines ? undefined : 2).join('\n');
-}
-
-export function referenceText(refs = []) {
-  return refs.map(({ projectId, label, note }) => substitute(templates.R3[0].split('\n')[0]
-    .replace(' · {{label}}', label ? ' · {{label}}' : '').replace(' · {{note}}', note ? ' · {{note}}' : ''),
-  { projectId, label, note }, 'R3')).join('\n');
 }
 
 export function createProjectRoster({ pool, directorAccess, get, projects, store, location, getGoals, live, authorizeOperator }) {

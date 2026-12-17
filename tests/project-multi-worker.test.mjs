@@ -180,11 +180,11 @@ test('startup names physical slots separately from enabled dispatch and uses the
   const f = await multiWorkerFixture(t); await f.create(); await createTwo(f);
   const [one, two] = f.calls.sends.map(s => s.text);
   assert.ok(one.includes('enabledWorkerIds: worker-1.'));
-  assert.ok(one.includes('math_explore'));
+  assert.match(one, /Explorer is unavailable/);
   assert.ok(one.includes('| workers: worker-1. Read ./PROBLEM.md'));
   assert.ok(!two.includes('enabledWorkerIds: worker-1.'));
   for (const fragment of ['| workers: worker-1, worker-2. Read ./PROBLEM.md',
-    'enabledWorkerIds: worker-1, worker-2.', 'math_explore', 'Each has its own TASK and local memory',
+    'enabledWorkerIds: worker-1, worker-2.', 'Explorer is unavailable', 'Each has its own TASK and local memory',
     'all share global memory and the fact graph', 'math_assign and math_project_main start require workerId',
     'math_project_main stop without workerId stops all workers', 'share one project lock']) assert.ok(two.includes(fragment), fragment);
   assert.match(two, /^[\x20-\x7e\n]+$/);

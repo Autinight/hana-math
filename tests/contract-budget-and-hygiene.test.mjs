@@ -7,7 +7,6 @@ import { createHash } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { normalizeToolInput, exampleForTool } from '../packages/hana-math/tool-normalizer.mjs';
 import { EXPLORE_APP_READ_TOOLS } from '../packages/hana-math/explorer-service.mjs';
-import { managedExplorationGuidance } from '../packages/hana-math/native-exploration.mjs';
 import { registerMathResearch } from '../packages/hana-math/research-tools.mjs';
 import { buildPaperToolDefinitions } from '../packages/hana-math/paper-studio/paper-tools.mjs';
 import { buildWorkflowToolDefinitions } from '../packages/hana-math/workflow-tools.mjs';
@@ -115,20 +114,6 @@ test('Explorer tool surface is strictly read-only and isolated from write subgoa
   for (const forbidden of ['math_subgoal', 'gm_add', 'fact_submit', 'fact_revoke', 'fact_prune', 'fact_unprune', 'fact_closure', 'fact_diff', 'fact_prune_preview', 'fact_frontier', 'fact_pruned_search', 'math_assign', 'math_explore', 'math_project', 'math_goal', 'math_goal_main']) {
     assert.equal(EXPLORE_APP_READ_TOOLS.includes(forbidden), false, `explorer must never receive ${forbidden}`);
   }
-  const guidance = managedExplorationGuidance({
-    schemaVersion: 1,
-    state: 'available',
-    role: 'explorer',
-    agentId: 'hana-math-explorer',
-    model: { provider: 'p', id: 'm' },
-    contract: {
-      adapterContractSha256: 'a'.repeat(64),
-      adapterIdentitySha256: 'b'.repeat(64),
-      configuredIdentitySha256: 'c'.repeat(64),
-      configuredContractSha256: 'd'.repeat(64),
-    },
-  });
-  assert.ok(Buffer.byteLength(guidance, 'utf8') <= 450, `managedExplorationGuidance (${Buffer.byteLength(guidance)}B) exceeds 450B budget`);
 });
 
 test('registered research + paper tool descriptions meet strict byte budgets, English-only, and zero legacy residue', async () => {
