@@ -133,6 +133,17 @@ for (const [label, before, after] of [
   });
 }
 
+test('confirming a micro-edit cannot change the value joined by a TeX line-end comment', async t => {
+  const reviewed = await manuscript(t, 'The total is 1%\n2.');
+  const current = await manuscript(t, 'The total is 1\n2.');
+  const result = gate(current, current, {
+    bodyDigest: current.bodyDigest,
+    confirmMicroEdit: true,
+    refereeReviews: [{ round: 1, verdict: 'accept', texDigest: reviewed.texDigest, bodyDigest: reviewed.bodyDigest, issues: [] }],
+  });
+  assert.deepEqual(result.blockers.map(b => b.gate), ['referee']);
+});
+
 test('a percent sign in verb cannot hide a real citation from the Stage 4 gate', async t => {
   const text = String.raw`The format uses \verb|%| for comments; see \cite{X}.`;
   const current = await manuscript(t, article(text));

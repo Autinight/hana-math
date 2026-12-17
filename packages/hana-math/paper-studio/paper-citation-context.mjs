@@ -33,7 +33,9 @@ export function lexCitationTex(text) {
   });
   const raw = text.split(/\r?\n/);
   return masked.split(/\r?\n/).map((code, i) => ({
-    code, text: raw[i].slice(0, code.length), commentOnly: code.length < raw[i].length && !code.trim(),
+    code, text: raw[i].slice(0, code.length),
+    commentOnly: code.length < raw[i].length && !code.trim(),
+    joinsNext: code.length < raw[i].length,
   }));
 }
 
@@ -48,8 +50,7 @@ export function* citationCommands(code) {
 
 // A blank line inside a theorem, argument or macro does not end its context.
 // Document delimiters and bibliography commands are separate from body prose.
-function contextBlocks(text) {
-  const lines = lexCitationTex(text).filter(line => !line.commentOnly);
+function contextBlocks(lines) {
   const source = lines.map(line => line.text).join('\n');
   const code = lines.map(line => line.code).join('\n');
   const blocks = [];
@@ -88,17 +89,18 @@ function contextBlocks(text) {
 // Only main.tex has a known end. Exempt an explicitly titled, plain-text
 // acknowledgments section there, never the prose preceding its heading.
 export function texContexts(path, text) {
-  const blocks = contextBlocks(text);
-  const digest = () => createHash('sha256').update(JSON.stringify(blocks.map(block => block.text))).digest('hex');
-  const body = digest();
+  const lines = lexCitationTex(text).filter(line => !line.commentOnly);
+  const blocks = contextBlocks(lines);
+  const joins = lines.flatMap((line, index) => line.joinsNext ? [[index, line.text]] : []);
+  const digest = value => createHash('sha256').update(JSON.stringify(value)).digest('hex');
+  const body = digest([blocks.map(block => block.text), joins]);
   if (path === 'main.tex') {
     let end = blocks.length;
     while (blocks[end - 1]?.footer) end--;
     const thanks = blocks.findLastIndex(block => block.thanks);
     if (thanks >= 0 && blocks.slice(thanks + 1, end).every(block => block.prose)) {
       blocks.splice(thanks, end - thanks);
-      return { body, citation: digest() };
     }
   }
-  return { body, citation: body };
+  return { body, citation: digest(blocks.map(block => block.text)) };
 }

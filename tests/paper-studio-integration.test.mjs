@@ -1086,6 +1086,14 @@ test('Stage 5 citation_only polish returns baseVersionDiff after citation update
     assert.equal(auditRes.ok, true);
     assert.deepEqual(auditRes.baseVersionDiff?.changedFiles, ['refs.bib']);
 
+    const originalBib = paperService.store.absolutePath('paper-cite-1', 'versions/v1/manuscript/refs.bib');
+    const originalBytes = await fs.readFile(originalBib);
+    await fs.appendFile(originalBib, '% Unexpected edit\n');
+    const changedBase = await h.paper_deliver({ version: 'v2', revisionScope: 'citation_only' }, editorCtx);
+    assert.equal(changedBase.revisionScope, 'math');
+    assert.deepEqual(changedBase.blockers.map(b => b.gate), ['referee']);
+    await fs.writeFile(originalBib, originalBytes);
+
     // Editor delivers v2 with explicit citation_only -> READY without blind referee
     const delivered = await h.paper_deliver({ version: 'v2', revisionScope: 'citation_only' }, editorCtx);
     assert.equal(delivered.ready, true);
@@ -1843,6 +1851,18 @@ test('paper_dispatch runs non-blocking via Host sdk.tasks, settles on completion
   }
 });
 
+async function compiledReview(store, paperId, review) {
+  await store.createPaper({ paperId, sources: [{ projectId: 'source-a' }] });
+  await store.writeText(paperId, 'versions/v1/manuscript/main.tex', 'Reviewed.');
+  const { digest } = await store.computeManuscriptDigest(paperId, 'v1');
+  const build = 'versions/v1/builds/latest';
+  await store.writeFileRaw(paperId, `${build}/main.pdf`, MINIMAL_PDF);
+  await store.writeJson(paperId, `${build}/summary.json`, { ok: true, pdfBytes: MINIMAL_PDF.length, manuscriptDigest: digest });
+  await store.writeText(paperId, `${build}/compile.log`, 'Passed');
+  await store.writeJson(paperId, 'versions/v1/reviews/referee-round-1.json',
+    { round: 1, manuscriptDigest: digest, ...review });
+}
+
 test('freezing a delivery rejects pending build and review writes and refuses new ones', async t => {
   const dataDir = await fs.mkdtemp(path.join(os.tmpdir(), 'hana-paper-freeze-'));
   const paperId = 'paper-freeze', version = 'v1', editor = { sessionPath: '/editor' };
@@ -1877,16 +1897,8 @@ test('freezing a delivery rejects pending build and review writes and refuses ne
     await fs.rm(dataDir, { recursive: true, force: true });
   });
   const { store, toolHandlers: h, bindings } = papers;
-  await store.createPaper({ paperId, sources: [{ projectId: 'freeze-project' }] });
+  await compiledReview(store, paperId, { verdict: 'accept', issues: [] });
   bindings.register({ ...editor, roleId: 'paper-editor', paperId, activeVersion: version });
-  await store.writeText(paperId, 'versions/v1/manuscript/main.tex', 'Reviewed.');
-  const { digest } = await store.computeManuscriptDigest(paperId, version);
-  const build = 'versions/v1/builds/latest';
-  await store.writeFileRaw(paperId, `${build}/main.pdf`, MINIMAL_PDF);
-  await store.writeJson(paperId, `${build}/summary.json`, { ok: true, pdfBytes: MINIMAL_PDF.length, manuscriptDigest: digest });
-  await store.writeText(paperId, `${build}/compile.log`, 'Passed');
-  await store.writeJson(paperId, 'versions/v1/reviews/referee-round-1.json',
-    { round: 1, verdict: 'accept', manuscriptDigest: digest, issues: [] });
   const review = { role: 'referee', task: 'Recheck', round: 2, async: true };
   const audit = { role: 'citation', task: 'Audit', stage: 'audit', round: 1, async: true };
   await h.paper_dispatch(review, editor);
@@ -1930,14 +1942,8 @@ test('an exception and its files survive restart, package failure never promotes
     } },
   });
   const { store } = papers;
-  await store.createPaper({ paperId, sources: [{ projectId: 'p1' }] });
-  await store.writeText(paperId, 'versions/v1/manuscript/main.tex', 'Reviewed.');
-  const { digest } = await store.computeManuscriptDigest(paperId, version);
-  await store.writeFileRaw(paperId, 'versions/v1/builds/latest/main.pdf', MINIMAL_PDF);
-  await store.writeJson(paperId, 'versions/v1/builds/latest/summary.json',
-    { ok: true, pdfBytes: MINIMAL_PDF.length, manuscriptDigest: digest });
-  await store.writeJson(paperId, 'versions/v1/reviews/referee-round-1.json', {
-    round: 1, verdict: 'major-revision', manuscriptDigest: digest,
+  await compiledReview(store, paperId, {
+    verdict: 'major-revision',
     issues: [{ id: 'REF-1', severity: 'must-fix', problem: 'Use a different symbol.' }],
   });
   const args = { action: 'deliver', paperId, version, waiveIssues: [{ issueId: 'REF-1', reason: 'Standard convention.' }] };

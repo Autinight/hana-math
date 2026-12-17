@@ -60,12 +60,13 @@ function check(ok, code, message, extra) {
  */
 function diffDetails(beforeFiles = {}, afterFiles = {}, { maxChars = 48 * 1024 } = {}) {
   const allPaths = [...new Set([...Object.keys(beforeFiles), ...Object.keys(afterFiles)])].sort();
-  const hunks = [];
+  const hunks = [], changedFiles = [];
 
   for (const filePath of allPaths) {
     const oldText = beforeFiles[filePath] ?? '';
     const newText = afterFiles[filePath] ?? '';
     if (beforeFiles[filePath] === afterFiles[filePath]) continue;
+    changedFiles.push(filePath);
 
     const a = oldText ? oldText.split(/\r?\n/) : [];
     const b = newText ? newText.split(/\r?\n/) : [];
@@ -101,41 +102,16 @@ function diffDetails(beforeFiles = {}, afterFiles = {}, { maxChars = 48 * 1024 }
   const complete = joined.length <= maxChars;
   const diff = complete ? joined || '(no textual diff in manuscript/)'
     : `${joined.slice(0, maxChars)}\n... [diff truncated at ${maxChars} chars]`;
-  return { diff, complete, changed: hunks.length > 0 };
+  return { diff, complete, changedFiles };
 }
 
 export function computeUnifiedDiff(beforeFiles, afterFiles, options = {}) {
-  const { diff, complete, changed } = diffDetails(beforeFiles, afterFiles, options);
-  return options.requireComplete && (!changed || !complete) ? null : diff;
+  const { diff, complete, changedFiles } = diffDetails(beforeFiles, afterFiles, options);
+  return options.requireComplete && (!changedFiles.length || !complete) ? null : diff;
 }
 
-/** Snapshot all manuscript text files into a plain { [relPath]: text } object. */
-async function snapshotManuscriptMap(paperStore, paperId, version) {
-  const dir = `versions/${version}/manuscript`;
-  const files = await paperStore.listFiles(paperId, dir);
-  const map = Object.create(null);
-  for (const file of files) {
-    map[file.slice(dir.length + 1)] = await paperStore.readText(paperId, file);
-  }
-  return map;
-}
-
-/** Compute file-level unified diff between baseVersion and targetVersion manuscripts. */
-export async function computeVersionManuscriptDiff(paperStore, paperId, baseVersion, targetVersion, options = {}) {
-  const [baseMap, targetMap] = await Promise.all([
-    snapshotManuscriptMap(paperStore, paperId, baseVersion),
-    snapshotManuscriptMap(paperStore, paperId, targetVersion),
-  ]);
-  const allPaths = [...new Set([...Object.keys(baseMap), ...Object.keys(targetMap)])].sort();
-  const changedFiles = allPaths.filter(filePath => baseMap[filePath] !== targetMap[filePath]);
-  const { diff, complete } = diffDetails(baseMap, targetMap, options);
-  return {
-    baseVersion,
-    version: targetVersion,
-    changedFiles,
-    complete,
-    diff,
-  };
+export function computeVersionManuscriptDiff(base, current) {
+  return { baseVersion: base.version, version: current.version, ...diffDetails(base.manuscript, current.manuscript) };
 }
 
 export async function draftSetup(store, paperId) {
@@ -485,7 +461,8 @@ export function createPaperDispatch({
 
     const { baseVersion } = status;
     const baseVersionDiff = baseVersion
-      ? await computeVersionManuscriptDiff(paperStore, paperId, baseVersion, version)
+      ? await Promise.all([baseVersion, version].map(v => paperStore.computeManuscriptDigest(paperId, v, { includeManuscript: true })))
+        .then(([base, current]) => computeVersionManuscriptDiff(base, current))
         .catch(() => ({ version, baseVersion, complete: false })) : null;
     const result = baseVersionDiff ? { baseVersionDiff } : {};
     const text = [];

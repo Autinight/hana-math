@@ -601,7 +601,8 @@ export async function readDeliveryCitations(paperStore, paperId, version, digest
   const files = [];
   for (const { path: file } of digestInfo.files) {
     if (!isCitationSource(file)) continue;
-    const text = digestInfo.citationSources?.[file] ?? await paperStore.readText(paperId, `versions/${version}/manuscript/${file}`);
+    const text = digestInfo.citationSources?.[file] ?? digestInfo.manuscript?.[file]
+      ?? await paperStore.readText(paperId, `versions/${version}/manuscript/${file}`);
     files.push({ path: file, text });
   }
   const { compileSummary, bblBytes } = await readBuildBibliography(paperStore, paperId, version, digestInfo.digest);

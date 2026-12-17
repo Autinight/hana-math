@@ -273,12 +273,13 @@ export function createPaperService(sdk, {
     check(frozen || pdf, 'PAPER_DELIVER_NO_PDF',
       `Version ${ver} has no compiled non-empty main.pdf; run paper_compile first`);
 
-    const digestInfo = await store.computeManuscriptDigest(pid, ver);
+    const [digestInfo, original] = await Promise.all([
+      store.computeManuscriptDigest(pid, ver, status.baseVersion ? { includeManuscript: true } : { includeCitationSources: true }),
+      status.baseVersion ? store.computeManuscriptDigest(pid, status.baseVersion, { includeManuscript: true }).catch(() => null) : null,
+    ]);
     const { texScan, compileSummary, bblBytes } = await readDeliveryCitations(store, pid, ver, digestInfo);
-    const baseVersionDiff = status.baseVersion
-      ? await computeVersionManuscriptDiff(store, pid, status.baseVersion, ver)
-        .catch(() => ({ baseVersion: status.baseVersion, version: ver, complete: false }))
-      : null;
+    const baseVersionDiff = original ? computeVersionManuscriptDiff(original, digestInfo)
+      : status.baseVersion ? { baseVersion: status.baseVersion, version: ver, complete: false } : null;
     const [headlineCheck, ledger, citationReviews, refereeReviews, latestDiagnosis, base] = await Promise.all([
       reader.verifyHeadlineFacts(meta.sources),
       store.readJson(pid, 'REFERENCE_LEDGER.json'),
@@ -290,7 +291,8 @@ export function createPaperService(sdk, {
     const review = refereeReviews.at(-1);
     const microEdit = status.microEdit;
     const gate = evaluateReadinessGate({
-      base: base?.frozen && base.status === 'READY' ? base : null,
+      base: base?.frozen && base.status === 'READY' && base.manuscriptDigest === original.digest
+        ? { bodyDigest: original.bodyDigest, texDigest: original.texDigest, citationDigest: base.citationDigest } : null,
       bodyDigest: digestInfo.bodyDigest,
       manuscriptDigest: digestInfo.digest,
       texDigest: digestInfo.texDigest,
