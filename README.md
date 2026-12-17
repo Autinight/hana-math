@@ -20,7 +20,7 @@ Hana Math 是原生构建在 HanaAgent（App v2）上的自主数学研究与论
 - [使用说明](packages/hana-math/README.md)：研究、看板、报告、论文写作、全文数学审稿与研究视野。
 - [Python 引擎](engine/README.md)：零依赖核心包结构与接口合同。
 
-日常研究遇到异常时可参考[实测指引](docs/checklist.md)。开发优先级见[路线图](docs/roadmap.md)，已确认的问题见[待修清单](docs/confirmed-fixes.md)。
+日常研究遇到异常时可参考[实测指引](docs/checklist.md)。开发优先级见[路线图](docs/roadmap.md)，已确认的问题和验证结果见[修复清单](docs/confirmed-fixes.md)。
 
 ## 开发
 

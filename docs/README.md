@@ -7,7 +7,7 @@
 | 想了解什么 | 入口 |
 |---|---|
 | 日常研究时值得留意什么？ | [实测指引](checklist.md#日常实测)。遇到问题再记录，不用重跑旧清单。 |
-| 哪些问题已确认、还需要修？ | [待修清单](confirmed-fixes.md)。先看运行与结算，再按模块查复现条件。 |
+| 复审发现了哪些问题，怎样验证修复？ | [修复清单](confirmed-fixes.md)。先看本轮验证，再按模块查复现条件。 |
 | 哪些行为必须在隔离环境验证？ | [宿主验证](checklist.md#隔离验证) · [Worker 回归场景](design/worker-validation.md#回归场景) · [App 开发 Skill](../.agents/skills/hana-app-dev/SKILL.md) |
 | 1.1.0 实际验到了哪一步？ | [实机与成品记录](validation-1.1.0.md) · [首轮修复提交与用例](validation-1.1.0.md#首轮修复) · [历史原稿](roadmap.md#查阅历史资料) |
 
