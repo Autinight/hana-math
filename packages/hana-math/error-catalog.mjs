@@ -19,6 +19,12 @@ export const ERROR_CATEGORIES = Object.freeze([
 const SAFE_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,95}$/;
 const SAFE_FID_RE = /^[a-f0-9]{16}$/;
 
+export function sanitizeReason(raw, limit = 240) {
+  if (typeof raw !== 'string') return null;
+  return raw.replace(/(?:[A-Za-z]:[\\/]|\\\\|\/(?=[^/\s]+\/)|(?<!\w)\/(?=\S)).*/s, '<redacted-path>')
+    .replace(/[\x00-\x1f\x7f\s]+/g, ' ').trim().slice(0, limit) || null;
+}
+
 function safeId(value) {
   return typeof value === 'string' && SAFE_ID_RE.test(value) ? value : null;
 }
@@ -151,7 +157,8 @@ export function classifyToolError(code, { cause = null, args = null, toolName = 
   }
   const team = ['math_team_goal', 'math_team_main', 'math_team_explore', 'math_team_subgoal'].includes(toolName);
   const legacyMain = ['math_project_main', 'math_goal_main', 'math_assign', 'math_subgoal'].includes(toolName);
-  const refiner = toolName === 'math_refiner' || toolName === 'math_team_refinement';
+  const submission = toolName === 'submit_refinement_review';
+  const refiner = submission || toolName === 'math_refiner' || toolName === 'math_team_refinement';
   const refinementTool = refiner ? toolName : 'math_proof_refinement';
   const mainGoal = team ? 'math_team_goal' : 'math_goal_main';
   const mainProject = team ? 'math_team_main' : 'math_project_main';
@@ -456,12 +463,12 @@ export function classifyToolError(code, { cause = null, args = null, toolName = 
         category: 'recoverable_state',
         retryable: false,
         message: 'Another refinement task is active. Check the tasks visible to you before continuing.',
-        recovery: {
+        ...(!submission && { recovery: {
           tool: refinementTool,
           action: 'task_list',
           arguments: { ...(projectId ? { projectId } : {}) },
           requiresUserApproval: false,
-        },
+        } }),
         ...(!refiner && details ? { details } : {}),
       };
     case 'REFINEMENT_COVERAGE_EXPIRED':
@@ -475,16 +482,20 @@ export function classifyToolError(code, { cause = null, args = null, toolName = 
         category: 'recoverable_state',
         retryable: false,
         message: 'Candidate review snapshot changed before confirmation. Fetch the latest task review snapshot and re-review before confirming.',
-        recovery: {
+        ...(!submission && { recovery: {
           tool: refinementTool,
           action: 'task_get',
           arguments: { ...(projectId ? { projectId } : {}), ...(taskId ? { taskId } : {}) },
           requiresUserApproval: false,
-        },
+        } }),
         ...(details ? { details } : {}),
       };
     case 'REFINEMENT_BASELINE_CONFLICT':
     case 'REFINEMENT_FROZEN_ORIGINAL_ERROR':
+      if (submission) return { category: 'recoverable_state', retryable: false,
+        message: code === 'REFINEMENT_FROZEN_ORIGINAL_ERROR'
+          ? 'The branch is frozen. Use branch_get to inspect the outstanding defect report.'
+          : 'The baseline changed. Use branch_get to check this branch and compare the proofs again.' };
       return {
         category: 'recoverable_state',
         retryable: false,
@@ -499,7 +510,7 @@ export function classifyToolError(code, { cause = null, args = null, toolName = 
         ...(details ? { details } : {}),
       };
     case 'REFINEMENT_SCOPE_FACT_OUT_OF_CLOSURE':
-      if (toolName === 'submit_refinement_review') return { category: 'recoverable_state', retryable: false,
+      if (submission) return { category: 'recoverable_state', retryable: false,
         message: 'Check the branch closure and import any missing verified Facts before submitting the review again.' };
       return {
         category: 'recoverable_state',
@@ -658,7 +669,7 @@ export function classifyToolError(code, { cause = null, args = null, toolName = 
         },
       };
     case 'PROOF_TARGET_COVERAGE_INCOMPLETE':
-      if (toolName === 'submit_refinement_review') return { category: 'recoverable_state', retryable: false,
+      if (submission) return { category: 'recoverable_state', retryable: false,
         message: 'Choose the conclusion that covers the entire target from candidateRootFactIds and resubmit with its concludingFactId.' };
       return {
         category: branchId && taskId ? 'recoverable_state' : 'user_decision_required',

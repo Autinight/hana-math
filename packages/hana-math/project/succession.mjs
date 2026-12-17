@@ -2,6 +2,7 @@ import { randomUUID, createHash } from 'node:crypto';
 import * as fsPromises from 'node:fs/promises';
 import path from 'node:path';
 import { contextId } from '../context-service.mjs';
+import { sanitizeReason } from '../error-catalog.mjs';
 import { line } from '../messages.mjs';
 import { normalizeResearchWorkerPolicy } from '../worker-policy.mjs';
 import {
@@ -25,7 +26,6 @@ import {
 } from './primitives.mjs';
 
 const SAFE_CORE_CODE_RE = /^[a-z][a-z0-9_]{0,63}$/;
-const ABSOLUTE_PATH_RE = /(?:(?:\/[A-Za-z0-9._-]+){2,}|[A-Za-z]:\\[^\s"'`<>]+)/g;
 
 const SEED_MOUNT_CORE_ERROR_MAP = Object.freeze({
   invalid_request: Object.freeze({ code: 'FORK_SEED_MOUNT_INVALID_REQUEST', safeReason: true }),
@@ -47,17 +47,6 @@ const SEED_MOUNT_CORE_ERROR_MAP = Object.freeze({
   internal_error: Object.freeze({ code: 'FORK_SEED_MOUNT_INTERNAL_ERROR', safeReason: false }),
 });
 
-function sanitizeCoreReason(raw) {
-  if (typeof raw !== 'string') return null;
-  const cleaned = raw
-    .replace(ABSOLUTE_PATH_RE, '<redacted-path>')
-    .replace(/[\x00-\x1f\x7f]+/g, ' ')
-    .replace(/\s+/g, ' ')
-    .trim()
-    .slice(0, 240);
-  return cleaned || null;
-}
-
 function mapSeedMountCoreError(error) {
   const nested = error?.cause?.code === 'RESEARCH_RUNTIME_REJECTED' ? error.cause : null;
   const direct = error?.code === 'RESEARCH_RUNTIME_REJECTED' ? error : null;
@@ -71,7 +60,7 @@ function mapSeedMountCoreError(error) {
     ? SEED_MOUNT_CORE_ERROR_MAP[coreCode]
     : { code: 'FORK_SEED_MOUNT_REJECTED', safeReason: false };
   const rawMsg = core.coreError?.message ?? error?.coreError?.message ?? null;
-  const safeReason = spec.safeReason ? sanitizeCoreReason(rawMsg) : null;
+  const safeReason = spec.safeReason ? sanitizeReason(rawMsg) : null;
   const message = safeReason
     ? `Closure seed mount rejected by Python Core (${coreCode}): ${safeReason}`
     : (coreCode

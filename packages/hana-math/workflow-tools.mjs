@@ -2,7 +2,7 @@ import { MODEL_TOOL_TEXT_BYTES } from './fact-page.mjs';
 import { readCursorSchema, readPages } from './read-pages.mjs';
 import { toolDeclaration } from './tool-text.mjs';
 import { strictifyJsonSchema, validateAgainstRawSchema, validateStrictJsonSchemaValue } from './action-registry.mjs';
-import { classifyToolError } from './error-catalog.mjs';
+import { classifyToolError, sanitizeReason } from './error-catalog.mjs';
 import { resolveShortId, summarizeWorkflowResult, REFINEMENT_REVIEW_DELIVERY } from './id-resolver.mjs';
 import { SPOOF_KEYS } from './tool-normalizer.mjs';
 import { ARTIFACT_ID_RE } from './proof-artifact-service.mjs';
@@ -22,7 +22,6 @@ const SAFE_CORE_REASON_CODES = new Set([
   'not_a_seed', 'already_invalidated', 'unsupported_seed_mode',
   'fact_pruned', 'fact_revoked', 'fact_missing', 'closure_too_large',
 ]);
-const ABSOLUTE_PATH_RE = /(?:(?:\/[A-Za-z0-9._-]+){2,}|[A-Za-z]:\\[^\s"'`<>]+)/g;
 
 const SAFE_WORKFLOW_EXACT_CODES = new Set([
   'WORKFLOW_INVALID_INPUT',
@@ -100,9 +99,7 @@ function extractSafeCoreRejection(error) {
   const rawCode = core.coreError?.code ?? core.coreCode ?? error.coreError?.code ?? error.coreCode ?? null;
   const coreCode = typeof rawCode === 'string' && SAFE_CORE_IDENT_RE.test(rawCode) ? rawCode : null;
   const rawMsg = core.coreError?.message ?? error.coreError?.message ?? null;
-  const safeReason = coreCode && SAFE_CORE_REASON_CODES.has(coreCode) && typeof rawMsg === 'string'
-    ? rawMsg.replace(ABSOLUTE_PATH_RE, '<redacted-path>').replace(/[\x00-\x1f\x7f]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 240)
-    : null;
+  const safeReason = SAFE_CORE_REASON_CODES.has(coreCode) ? sanitizeReason(rawMsg) : null;
   if (!coreOperation && !coreCode) return null;
   return { coreOperation, coreCode, safeReason: safeReason || null };
 }
@@ -135,7 +132,9 @@ function workflowErrorReply(error, rawArgs = null, toolName = null) {
     message = coreRejection.safeReason
       ? `${opLabel} rejected${codeLabel}: ${coreRejection.safeReason}`
       : `${opLabel} rejected${codeLabel}.`;
-  } else if (code === 'PROOF_TARGET_COVERAGE_INCOMPLETE' || code === 'REFINEMENT_SCOPE_FACT_OUT_OF_CLOSURE') {
+  } else if ((toolName === 'submit_refinement_review' && classified.message)
+    || (code === 'PROOF_TARGET_COVERAGE_INCOMPLETE' && rawArgs?.taskId)
+    || code === 'REFINEMENT_SCOPE_FACT_OUT_OF_CLOSURE') {
     message = classified.message;
   } else if (isHostOrFsError) {
     message = host?.hostOperation
@@ -145,7 +144,7 @@ function workflowErrorReply(error, rawArgs = null, toolName = null) {
     (SAFE_WORKFLOW_EXACT_CODES.has(code) || SAFE_WORKFLOW_PREFIXES.some((p) => code.startsWith(p)))
     && typeof error?.message === 'string' && error.message.trim() && (error.message !== code || !classified.message)
   ) {
-    message = error.message.replace(ABSOLUTE_PATH_RE, '<redacted-path>').replace(/[\r\n]+/g, ' ').trim().slice(0, 512);
+    message = sanitizeReason(error.message, 512) || classified.message;
   } else {
     message = classified.message || 'The workflow request did not complete.';
   }

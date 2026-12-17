@@ -10,7 +10,7 @@ import {
   checkPaperFileAccess,
 } from './paper-roles.mjs';
 import { normalizeToolInput } from '../tool-normalizer.mjs';
-import { classifyToolError } from '../error-catalog.mjs';
+import { classifyToolError, sanitizeReason } from '../error-catalog.mjs';
 import {
   strictifyJsonSchema,
   validateAgainstRawSchema,
@@ -99,7 +99,6 @@ const SAFE_PAPER_EXACT_CODES = new Set([
   'IDEMPOTENCY_IN_PROGRESS',
 ]);
 const SAFE_PAPER_DOMAIN_PREFIXES = ['PROOF_', 'REFINEMENT_'];
-const ABSOLUTE_PATH_RE = /(?:(?:\/[A-Za-z0-9._-]+){2,}|[A-Za-z]:\\[^\s"'`<>]+)/g;
 
 function extractSafePaperHostDiagnostics(error) {
   if (!error || typeof error !== 'object') return null;
@@ -125,11 +124,7 @@ function safePaperErrorMessage(code, error, classified, host) {
   const allowAppMessage = SAFE_PAPER_EXACT_CODES.has(code)
     || SAFE_PAPER_DOMAIN_PREFIXES.some((prefix) => code.startsWith(prefix));
   if (allowAppMessage && typeof error?.message === 'string' && error.message.trim()) {
-    const scrubbed = error.message
-      .replace(ABSOLUTE_PATH_RE, '<redacted-path>')
-      .replace(/[\r\n]+/g, ' ')
-      .trim()
-      .slice(0, 512);
+    const scrubbed = sanitizeReason(error.message, 512);
     if (scrubbed) return scrubbed;
   }
   return classified.message || 'The Paper Studio tool request did not complete.';
