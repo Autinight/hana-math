@@ -263,7 +263,7 @@ export function formatToolUiSummary(name, rawInput, details, isError = false) {
       break;
     }
     case 'math_assign': {
-      const worker = cleanText(own(input, 'workerId'), 16);
+      const worker = cleanText(own(input, 'researcher') ?? own(input, 'workerId'), 32);
       const sgId = cleanText(own(input, 'subgoalId'), 28);
       const title = cleanText(own(input, 'displayTitle') ?? own(input, 'task'), 40);
       parts.push(worker ? `派活 ${worker}` : '派活');
@@ -322,8 +322,9 @@ export function formatToolUiSummary(name, rawInput, details, isError = false) {
       if (action) parts.push(action);
       break;
     case 'math_project':
+    case 'math_legacy_workers':
     case 'math_project_main': {
-      const worker = cleanText(own(input, 'workerId'), 16);
+      const worker = cleanText(own(input, 'researcher') ?? own(input, 'workerId'), 32);
       const title = cleanText(own(input, 'title'), 36);
       const proj = shortProject(own(input, 'projectId'));
       if (action === 'set_research_mode') {

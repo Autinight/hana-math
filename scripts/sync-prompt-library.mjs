@@ -205,7 +205,13 @@ tools.math_material_read = {
   $: phrase('Read an assigned file'), path: phrase('Use a file name from'),
   cursor: phrase('To continue a long file'),
 };
-Object.assign(tools.math_project, staffing, { 'action=create': phrase('Create a workspace for the original problem.') });
+tools.math_legacy_workers = {
+  ...tools.math_project, $: phrase('Manage numbered Worker slots'), action: phrase('Choose a legacy slot operation.'),
+  'action=stop': phrase('Request a stop for the specified legacy slot.'), workerId: phrase('Specify the original slot for recheck'),
+};
+Object.assign(tools.math_project, staffing, {
+  'action=create': phrase('Create a workspace for the original problem.'), researcher: phrase('The authorized Roman name for this operation.'),
+});
 tools.math_goal['action=start'] = phrase('Start the first Goal of a ready project only');
 tools.math_team_main = {
   ...tools.math_project_main, cursor: phrase('Continue the same status or result'),

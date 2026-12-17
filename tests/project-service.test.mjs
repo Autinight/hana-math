@@ -1524,7 +1524,7 @@ test('operator resumes an active project in a new Main without waiting for the o
   assert.equal((await f.service.status(p.projectId, origin)).main.sessionId, resumed.main.sessionId);
   await assert.rejects(f.service.mainGoal('status', { projectId: p.projectId }, p.context), { code: 'PROJECT_MAIN_DENIED' });
   const newContext = { ...p.context, sessionPath: resumed.main.sessionPath };
-  for (const name of ['math_project', 'math_goal_main']) {
+  for (const name of ['math_project_main', 'math_goal_main']) {
     const statusTool = tools.get(name);
     const query = context => statusTool.execute({ action: 'status', context });
     const own = await query(newContext);
@@ -1534,7 +1534,7 @@ test('operator resumes an active project in a new Main without waiting for the o
     assert.equal((await query(origin)).isError, true);
     const denied = await statusTool.execute({ action: 'stop', projectId: p.projectId, context: p.context });
     assert.equal(denied.isError, true);
-    assert.equal(denied.details.error.code, name === 'math_goal_main' ? 'PROJECT_MAIN_DENIED' : 'PROJECT_OWNER_DENIED');
+    assert.equal(denied.details.error.code, 'PROJECT_MAIN_DENIED');
   }
   const paddedStatus = { action: 'status', projectId: p.projectId, goalId: resumed.goalId, generation: resumed.generation,
     auditAt: 0, controlAt: 0, force: false, factIds: ['a'.repeat(16)], narrative: 'status check' };
@@ -1554,7 +1554,7 @@ test('operator resumes an active project in a new Main without waiting for the o
   assert.equal(paused.details.state, 'paused');
   assert.equal(f.calls.stops.length, 0);
   // Only the replacement Main can infer the project for scoped stop actions.
-  const workerStop = await tools.get('math_project').execute({ action: 'stop', context: newContext });
+  const workerStop = await tools.get('math_project_main').execute({ action: 'stop', context: newContext });
   assert.equal(workerStop.isError, false); assert.equal(workerStop.details.projectId, p.projectId);
   assert.equal(workerStop.details.worker.stopRequested, true);
   const goalStop = await goalTool.execute({ action: 'stop', context: newContext });

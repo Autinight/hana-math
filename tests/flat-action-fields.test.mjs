@@ -24,7 +24,7 @@ async function fixture(t) {
 
 test('flat tools describe the operations they publish and omit unlisted actions', async t => {
   const { tools } = await fixture(t);
-  for (const name of ['math_research', 'math_project', 'math_subgoal', 'math_goal']) {
+  for (const name of ['math_research', 'math_project', 'math_legacy_workers', 'math_subgoal', 'math_goal']) {
     const { parameters } = tools.get(name);
     assert.equal(parameters.additionalProperties, false, name);
     assert.equal(Object.hasOwn(parameters, 'oneOf'), false, name);
@@ -38,8 +38,7 @@ test('reads discard unrelated payload but forward selected scope and Host contex
   const { calls, execute } = await fixture(t);
   for (const [name, input, expected] of [
     ['math_research', { action: 'status', runId: RUN, problem: 'Example problem', workerTask: 'Example task', factId: '' }, ['research.status', RUN]],
-    ['math_project', { action: 'status', projectId: PROJECT, problem: 'Example problem', workerId: null, answers: {} }, ['project.status', PROJECT]],
-    ['math_project', { action: 'status', problem: 'Example problem' }, ['project.status', undefined]],
+    ['math_project', { action: 'status', projectId: PROJECT, problem: 'Example problem', researcher: null, answers: {} }, ['project.status', PROJECT]],
     ['math_subgoal', { action: 'list', status: 'active', title: 'Example title', message: 'Example message', factIds: [] }, ['project.invoke', 'math_subgoal', { action: 'list', status: 'active' }]],
     ['math_goal', { action: 'status', projectId: PROJECT, newMain: false, force: false }, ['project.goal', 'status', { projectId: PROJECT }]],
   ]) {
@@ -68,7 +67,7 @@ test('writes discard only neutral extras and preserve fields used by the action'
 test('Main rejects complete recovery requests without suggesting them; math_project retains the external route', async t => {
   const { tools, calls, execute } = await fixture(t);
   for (const [action, method, args] of [
-    ['recheck', 'project.recheck', { projectId: PROJECT, workerId: 'worker-1', runId: RUN }],
+    ['recheck', 'project.recheck', { projectId: PROJECT, researcher: 'Iris', runId: RUN }],
     ['reconcile_runs', 'project.reconcileRuns', { projectId: PROJECT, mode: 'inspect' }],
     ['reconcile_runs', 'project.reconcileRuns', { projectId: PROJECT, mode: 'apply', runIds: [RUN] }],
   ]) {
@@ -95,6 +94,7 @@ test('unknown keys, missing requirements, and explicit scope or write conflicts 
     ['math_goal', { action: 'status', projectId: PROJECT, workerId: null }],
     ['math_research', { action: 'status', problem: 'Not a runId' }],
     ['math_project', { action: 'start', runId: null }],
+    ['math_project', { action: 'status', problem: 'Example problem' }],
     ['math_subgoal', { action: 'get', title: 'Not a subgoalId' }],
     ['math_goal', { action: 'start', projectId: PROJECT, force: false }],
     ['math_goal', { action: 'start', projectId: PROJECT, authorized: false }],

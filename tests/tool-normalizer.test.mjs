@@ -96,8 +96,8 @@ test('tool-normalizer fixes harmless LLM quirks without weakening security/bound
   assert.ok(exampleForTool('math_verification_report')?.verdict === 'correct');
   assert.equal(exampleForTool('math_project', 'create')?.action, 'create');
   assert.ok(typeof exampleForTool('math_project', 'create')?.operatorProfile === 'string');
-  assert.equal(exampleForTool('math_project', 'worker_models')?.action, 'worker_models');
-  assert.equal(exampleForTool('math_project', 'worker_models')?.projectId, 'project-...');
+  assert.equal(exampleForTool('math_project_main', 'worker_models')?.action, 'worker_models');
+  assert.equal(exampleForTool('math_project_main', 'worker_models')?.projectId, 'project-...');
   assert.equal(exampleForTool('math_project', 'unknown_action')?.action, 'status');
   assert.equal(exampleForTool('math_subgoal', 'solve')?.action, 'solve');
 });
@@ -133,6 +133,7 @@ test('pinpoint actionFields errors include exact offending/missing fields and ac
   const reg = await registerMathResearch(sdk, researchService, projects);
   t.after(() => reg.dispose());
   const mathProject = registered.get('math_project');
+  const mathProjectMain = registered.get('math_project_main');
   const mathGoalMain = registered.get('math_goal_main');
   const mathSubgoal = registered.get('math_subgoal');
   const parseErr = (res) => JSON.parse(res.content[0].text).error;
@@ -149,14 +150,14 @@ test('pinpoint actionFields errors include exact offending/missing fields and ac
 
   // 2. Wrong-action field on create names exact field + returns create example
   const wrongActionErr = parseErr(await mathProject.execute({
-    action: 'create', problem: 'Prove X', model: { provider: 'openai', id: 'gpt-5.4' }, context: creatorCtx,
+    action: 'create', problem: 'Prove X', researcher: 'Iris', context: creatorCtx,
   }));
   assert.equal(wrongActionErr.code, 'RESEARCH_TOOL_INVALID_INPUT');
-  assert.match(wrongActionErr.message, /field\(s\) \[model\] are not used by action="create"/);
+  assert.match(wrongActionErr.message, /field\(s\) \[researcher\] are not used by action="create"/);
   assert.equal(wrongActionErr.example?.action, 'create');
 
   // 3. Unbound worker_models missing projectId names missing field + returns worker_models example
-  const missingErr = parseErr(await mathProject.execute({
+  const missingErr = parseErr(await mathProjectMain.execute({
     action: 'worker_models', context: creatorCtx,
   }));
   assert.equal(missingErr.code, 'RESEARCH_TOOL_INVALID_INPUT');
@@ -164,7 +165,7 @@ test('pinpoint actionFields errors include exact offending/missing fields and ac
   assert.equal(missingErr.example?.action, 'worker_models');
 
   // 4. Bound Main session auto-fills its own Host-authenticated projectId when omitted
-  const boundRes = await mathProject.execute({
+  const boundRes = await mathProjectMain.execute({
     action: 'worker_models', offset: 0, limit: 10, context: boundMainCtx,
   });
   assert.equal(boundRes.isError, false);
@@ -181,9 +182,8 @@ test('pinpoint actionFields errors include exact offending/missing fields and ac
   assert.equal(calls[1].action, 'status');
   assert.equal(calls[1].input.projectId, 'project-bound1');
 
-  // 5. Bound Main verification_reads auto-fills projectId; unbound missing fields name exact keys + example
   const vrBoundRes = await mathProject.execute({
-    action: 'verification_reads', runId: 'run-1', submissionId: 'sub-1', context: boundMainCtx,
+    action: 'verification_reads', projectId: 'project-bound1', runId: 'run-1', submissionId: 'sub-1', context: creatorCtx,
   });
   assert.equal(vrBoundRes.isError, false);
   assert.equal(calls.length, 3);

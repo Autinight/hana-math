@@ -53,7 +53,7 @@ test('workerLabel surfaces in session titles, Beat telemetry, normalizer, and UI
   assert.match(summary, /sg-01\[worker-1\(主攻-GPT5\.4\), \+1 verified\]/);
   assert.match(summary, /Unbound: worker-2\(反例-Gemini\)/);
 
-  const norm = normalizeToolInput('math_project', {
+  const norm = normalizeToolInput('math_legacy_workers', {
     action: 'configure_workers',
     project_id: 'project-1234',
     workers: 3,
@@ -67,8 +67,8 @@ test('workerLabel surfaces in session titles, Beat telemetry, normalizer, and UI
   });
 
   assert.equal(
-    formatToolUiSummary('math_project', { action: 'configure_workers', projectId: 'project-8f3ca12b', workers: 4 }, { workerCount: 4 }, false),
-    'math_project · 配置 Worker (4 槽位) · #8f3ca12b',
+    formatToolUiSummary('math_legacy_workers', { action: 'configure_workers', projectId: 'project-8f3ca12b', workers: 4 }, { workerCount: 4 }, false),
+    'math_legacy_workers · 配置 Worker (4 槽位) · #8f3ca12b',
   );
 });
 
@@ -269,7 +269,7 @@ for (const accepted of [false, true]) test(`disable during start ${accepted ? 'a
   assert.deepEqual(f.calls.stops.map(s => s.runId), [runId]);
 });
 
-test('math_project tool routes configure_workers and math_project_main rejects configure_workers', async () => {
+test('math_legacy_workers routes configure_workers and math_project_main rejects configure_workers', async () => {
   const tools = new Map();
   const calls = [];
   const noop = async () => ({});
@@ -284,7 +284,7 @@ test('math_project tool routes configure_workers and math_project_main rejects c
     tools: { async register(def) { tools.set(def.name, def); return () => tools.delete(def.name); } },
   }, researchStub, projects);
   try {
-    const res = await tools.get('math_project').execute({
+    const res = await tools.get('math_legacy_workers').execute({
       action: 'configure_workers',
       projectId: 'project-01',
       workers: 3,
@@ -294,10 +294,14 @@ test('math_project tool routes configure_workers and math_project_main rejects c
     assert.equal(res.isError, false);
     assert.deepEqual(calls, [{ projectId: 'project-01', workers: 3, workerLabels: ['主攻', '反例', '补漏'] }]);
 
-    const project = tools.get('math_project'), main = tools.get('math_project_main');
+    const project = tools.get('math_legacy_workers'), main = tools.get('math_project_main');
     assert.equal(project.parameters.properties.enabledWorkerIds.maxItems, 7);
     assert.equal(main.parameters.properties.enabledWorkerIds, undefined);
     const configure = args => project.execute({ action: 'configure_workers', projectId: 'project-01', context: origin, ...args });
+    assert.equal(project.parameters.properties.workers.minimum, 1);
+    assert.equal(project.parameters.properties.workers.maximum, 7);
+    for (const workers of [0, 8, 1.5, -1, 'bad', null, true, { worker1: 2 }])
+      assert.equal((await configure({ workers })).isError, true);
     assert.equal((await configure({ enabledWorkerIds: [] })).isError, false);
     assert.deepEqual(calls.at(-1), { projectId: 'project-01', enabledWorkerIds: [] });
     assert.equal((await configure({ workers: 3, enabled_worker_ids: ['W2'] })).isError, false);
@@ -306,7 +310,7 @@ test('math_project tool routes configure_workers and math_project_main rejects c
       assert.equal((await configure({ workers: 2, enabledWorkerIds })).details.error.code, 'RESEARCH_TOOL_INVALID_INPUT');
     }
     for (const enabledWorkerIds of [[], ['worker-1']]) {
-      const wronglyScoped = await project.execute({ action: 'create', problem: 'No roster on create', enabledWorkerIds, context: origin });
+      const wronglyScoped = await tools.get('math_project').execute({ action: 'create', problem: 'No roster on create', enabledWorkerIds, context: origin });
       assert.equal(wronglyScoped.details.error?.code, 'RESEARCH_TOOL_INVALID_INPUT');
     }
     assert.equal(calls.length, 3);

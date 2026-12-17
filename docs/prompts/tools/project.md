@@ -10,7 +10,7 @@
 
 ## T01 math_project
 
-主入口按外部管理者写。`start`、`worker_models` 只属于经核实的旧 Main 兼容路由，**外部助手、Director、普通新 Main 均不显示这两项**。旧 Main 保留实际已授权子集，绝不随兼容路由获得建项、偏好、修复或结题目标写入。新池不显示配置槽位、`workerLabels`、`enabledWorkerIds`、`model` 或 `thinkingLevel`。`answers.workerRoster` 只用于管理旧偏好。给新项目组队时去掉该键，禁止从旧偏好补授权。新模式的创建、恢复初始化与自动启动均按[人员交接](../roster.md)核对，普通助手的创建权不含扩员权。下表旧槽位动作、参数、默认值和示例仅用于旧模式。授权缺项或无权增员时，选用人员交接中对应的 C 行，不泄露池内其他成员。
+主入口按外部管理者写。`start`、`worker_models` 只属于经核实的旧 Main 兼容路由，**外部助手、Director、普通新 Main 均不显示这两项**。旧项目管理者在 `math_legacy_workers` 使用 `configure_workers`、指定槽位的 `stop` 与 `recheck`，全停使用 `math_project.stop`。旧 Main 在 `math_project_main` 保留实际已授权子集，绝不随兼容路由获得建项、偏好、修复或结题目标写入。新池不显示配置槽位、`workerLabels`、`enabledWorkerIds`、`model` 或 `thinkingLevel`。`answers.workerRoster` 只用于管理旧偏好。给新项目组队时去掉该键，禁止从旧偏好补授权。新模式的创建、恢复初始化与自动启动均按[人员交接](../roster.md)核对，普通助手的创建权不含扩员权。下表旧槽位动作、参数、默认值和示例仅用于旧模式。授权缺项或无权增员时，选用人员交接中对应的 C 行，不泄露池内其他成员。
 
 旧 Main 在注册层取得唯一可信绑定时可从会话补本项目，需另作身份和动作授权。外部助手须传明确项目。`list` 发布范围比内部校验更窄，文案按可公开调用的 1–64。旧 `start` 的时限同理。`recheck` 和 `reconcile_runs` 的服务还会核对原运行和恢复资格，不能由服务内部恢复分支推导新 Main 获得该工具。`summary` 交付见[报告作者](../auxiliary.md)。
 
@@ -18,6 +18,10 @@
 
 | 适用条件或替换位置 | 英文文案 |
 |---|---|
+| 旧项目槽位管理入口说明 | Manage numbered Worker slots for an existing legacy project. |
+| 旧项目槽位管理 action | Choose a legacy slot operation. |
+| 旧项目槽位管理 workerId | Specify the original slot for recheck or the single slot to stop. |
+| 旧项目槽位管理 stop | Request a stop for the specified legacy slot. To stop every Worker in the project, use math_project stop without a researcher. |
 | 旧 Main 兼容路由替换 action | Choose a project operation available to the current Main. |
 | 旧 Main 兼容路由替换 workerId | The slot to start or stop. Specify it for a start with multiple slots. Omission on stop targets every project Worker. |
 | 旧 Main 兼容路由替换 limit，实际开放模型选项和结果时 | Page size from 1 to 64. Defaults to 32 model choices or 64 result previews. |

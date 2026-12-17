@@ -938,11 +938,7 @@ export async function createProjectService(sdk, { pool = createPrivatePool(sdk),
     await bounded(authorize(p, ctx, false, guard, { readOnly: true })); guard();
     check(JSON.stringify(goals.diagnostic(projectId)) === goalBefore, 'PROJECT_DOCTOR_CHANGED');
     if (p.meta.schemaVersion === 2) {
-      const team = await pool.roster(projectId), visible = new Map();
-      await pool.transaction(({ index }) => {
-        check(index.grants[projectId]?.revision === team.revision, 'PROJECT_DOCTOR_CHANGED');
-        for (const m of index.grants[projectId].members) visible.set(m.id, index.people[m.id].romanName);
-      });
+      const visible = await pool.authorizedNames(projectId);
       guard();
       return { projectId, state: result.state, error: result.error, ready: result.ready, persistenceFailed: result.persistenceFailed,
         issues: [...new Set(issues.map(i => i.code))], readiness,

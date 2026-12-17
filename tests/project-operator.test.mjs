@@ -216,7 +216,7 @@ test('create inherits the App profile after existing admission, snapshots at enq
   const quiet = a.counts();
   const v1 = await a.save({ language: 'English', spendWarningUsd: 12 });
   a.assertQuiet(quiet);
-  const newer = await a.queue({ workers: 2 }, other);
+  const newer = await a.queue(undefined, other);
   const queued = a.counts();
   const v2 = await a.save({ language: '简体中文', spendWarningUsd: 27 }, other);
   a.assertQuiet(queued);
@@ -224,6 +224,7 @@ test('create inherits the App profile after existing admission, snapshots at enq
   const explicitText = '  Opaque explicit\r\n';
   const explicit = await a.queue({ operatorProfile: explicitText }, other);
   await a.dispatch(newer.projectId, other);
+  await f.service.configureWorkers({ projectId: newer.projectId, workers: 2 }, other);
   await a.dispatch(newest.projectId, origin);
   await a.dispatch(explicit.projectId, other);
   await assertFiles(f.dataDir, newer.projectId, v1.operatorProfile, ['main', 'workers/worker-1', 'workers/worker-2']);

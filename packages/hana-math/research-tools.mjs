@@ -11,7 +11,7 @@ import { createContextStore } from './context-service.mjs';
 import { runtimeDiagnostics, runtimeRejectionInfo } from './runtime/research-runtime.mjs';
 import { retireDeliveredRead } from './runtime/settled-read-delivery.mjs';
 import { normalizeResearchWorkerPolicy, MAX_TIMER_SECONDS } from './worker-policy.mjs';
-import { DEFAULT_PROJECT_WORKERS, MIN_PROJECT_WORKERS, MAX_PROJECT_WORKERS, MAX_WORKER_LABEL_CHARS, PROJECT_WORKER_IDS, isProjectWorkerCount, isProjectWorkerId, isWorkerRoster, normalizeWorkerLabelsInput } from './project-workers.mjs';
+import { MIN_PROJECT_WORKERS, MAX_PROJECT_WORKERS, MAX_WORKER_LABEL_CHARS, PROJECT_WORKER_IDS, isProjectWorkerCount, isProjectWorkerId, isWorkerRoster, normalizeWorkerLabelsInput } from './project-workers.mjs';
 import { factPageOptions, validateFactPage, MODEL_TOOL_TEXT_BYTES, FACT_GET_CURSOR } from './fact-page.mjs';
 import { normalizeWorkerDispatch } from './worker-selection.mjs';
 import { operatorFields, updateOperatorAnswers } from './operator-interview.mjs';
@@ -95,7 +95,7 @@ function allowEmptyTransportField(spec, key) {
 // Preserve explicit selectors and controls even on reads. Dropping e.g. workerId
 // from project.status would turn a scoped request into an all-worker observation.
 const explicitActionFields = new Set([
-  'projectId', 'runId', 'runIds', 'workerId', 'goalId', 'generation', 'subgoalId', 'factId', 'factIds',
+  'projectId', 'runId', 'runIds', 'workerId', 'researcher', 'researchers', 'capacity', 'goalId', 'generation', 'subgoalId', 'factId', 'factIds',
   'submissionId', 'paperId', 'reportId', 'referenceProjects', 'referenceProjectIds', 'dependsOnFactIds',
   'dependsOnSubgoalIds', 'extraSeedFactIds', 'cursor', 'offset', 'limit', 'query', 'fields', 'status', 'role', 'model',
   'force', 'authorized', 'newMain', 'startGoal', 'researchMode', 'restartAuthorization', 'mode', 'toolMode', 'timeoutSeconds',
@@ -407,13 +407,14 @@ function validate(name, input, projects = false, declaration) {
       check(['no_error', 'confirmed_error'].includes(input.outcome), 'RESEARCH_TOOL_INVALID_INPUT');
       optional(input, 'confirmRevoke', v => check(typeof v === 'boolean', 'RESEARCH_TOOL_INVALID_INPUT'));
     }
-  } else if (name === 'math_project' || name === 'math_project_main') {
+  } else if (Object.hasOwn(projectTools, name)) {
     check(projects, 'PROJECT_SERVICE_REQUIRED');
     const horizon = name === 'math_project_main' && Object.hasOwn(MAIN_HORIZONS, input.action);
-    const spec = horizon ? MAIN_HORIZONS[input.action] : PROJECT_ACTION_REGISTRY.actionSpecs[input.action];
-    check(typeof input.action === 'string' && Boolean(spec) && (name !== 'math_project_main' || MAIN_PROJECT_ACTIONS.includes(input.action)),
+    const actions = horizon ? MAIN_HORIZONS : projectTools[name].actionSpecs;
+    check(typeof input.action === 'string' && Object.hasOwn(actions, input.action),
       'RESEARCH_TOOL_INVALID_INPUT',
       name === 'math_project_main' ? `Invalid math_project_main input: action must be one of ${MAIN_PROJECT_ACTIONS.join(', ')}.` : null);
+    const spec = actions[input.action];
     const allowedSpec = spec.sideEffects ? [...spec.fields] : readAction(...spec.fields);
     if (name === 'math_project_main') {
       // Providers using strict tool schemas (e.g. GPT) populate every declared field.
@@ -438,13 +439,7 @@ function validate(name, input, projects = false, declaration) {
       string(input.problem, 128 * 1024, true); optional(input, 'title', (v) => string(v, 160, true)); optional(input, 'operatorProfile', (v) => string(v, 128 * 1024, true));
       optional(input, 'researchers', v => check(Array.isArray(v) && v.every(n => typeof n === 'string' && n.trim()) && new Set(v).size === v.length));
       optional(input, 'capacity', v => check(Number.isSafeInteger(v) && v > 0, 'POOL_INVALID_CAPACITY'));
-      optional(input, 'workerPolicy', normalizeResearchWorkerPolicy); optional(input, 'workers', v => check(isProjectWorkerCount(v)));
-      if (input.workerLabels === null) delete input.workerLabels;
-      if (Object.hasOwn(input, 'workerLabels')) {
-        const targetCount = Object.hasOwn(input, 'workers') ? input.workers : (Array.isArray(input.workerLabels) && input.workerLabels.length > 0 ? input.workerLabels.length : DEFAULT_PROJECT_WORKERS);
-        try { normalizeWorkerLabelsInput(input.workerLabels, targetCount); }
-        catch (cause) { failInput(cause?.message || 'Invalid workerLabels.'); }
-      }
+      optional(input, 'workerPolicy', normalizeResearchWorkerPolicy);
       optional(input, 'startGoal', v => check(typeof v === 'boolean'));
       optional(input, 'referenceProjects', v => normalizeReferenceProjects(v, { errorCode: 'RESEARCH_TOOL_INVALID_INPUT' }));
     } else if (input.action === 'configure_workers') {
@@ -462,7 +457,10 @@ function validate(name, input, projects = false, declaration) {
         catch (cause) { failInput(cause?.message || 'Invalid workerLabels.'); }
       }
     } else {
-      optional(input, 'projectId', id); optional(input, 'workerId', v => check(isProjectWorkerId(v))); optional(input, 'factId', fid);
+      optional(input, 'projectId', id);
+      optional(input, 'workerId', v => check(isProjectWorkerId(v)));
+      optional(input, 'researcher', v => string(v, 64, true));
+      optional(input, 'factId', fid);
       if (horizon) {
         optional(input, 'kind', v => check(['inspiration', 'aspiration'].includes(v)));
         optional(input, 'query', v => string(v, 512, true));
@@ -496,14 +494,15 @@ function validate(name, input, projects = false, declaration) {
         optional(input, 'fields', v => {
           check(Array.isArray(v) && v.length <= 32 && v.every(f => typeof f === 'string' && /^[A-Za-z0-9_]{1,64}$/.test(f)), 'RESEARCH_TOOL_INVALID_INPUT');
         });
-        optional(input, 'limit', v => integer(v, 1, 100));
+        optional(input, 'limit', v => integer(v, 1, 64));
         optional(input, 'cursor', v => string(v, 128, false));
       }
       if (input.action === 'result') factPageOptions(pageOptions(input), { factId: input.factId, projectId: input.projectId, code: 'RESEARCH_TOOL_INVALID_INPUT' });
       optional(input, 'runId', id);
-    optional(input, 'idempotencyKey', v => check(typeof v === 'string' && IDEMPOTENCY_KEY_RE.test(v), 'RESEARCH_TOOL_INVALID_INPUT')); optional(input, 'submissionId', id);
+      optional(input, 'idempotencyKey', v => check(typeof v === 'string' && IDEMPOTENCY_KEY_RE.test(v)));
+      optional(input, 'submissionId', id);
       optional(input, 'reportId', v => check(typeof v === 'string' && /^report-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(v)));
-      optional(input, 'timeoutSeconds', (v) => integer(v, 60, MAX_TIMER_SECONDS)); optional(input, 'force', v => check(typeof v === 'boolean'));
+      optional(input, 'timeoutSeconds', v => integer(v, 60, 900)); optional(input, 'force', v => check(typeof v === 'boolean'));
       optional(input, 'paperId', id);
       optional(input, 'factIds', v => { check(Array.isArray(v) && v.length > 0 && v.length <= 64 && new Set(v).size === v.length); Array.from(v).forEach(fid); });
       optional(input, 'language', v => check(typeof v === 'string' && v.trim().length > 0 && v.length <= 64 && LANGUAGE_NAME.test(v)));
@@ -1005,79 +1004,98 @@ const referenceProjectIdsSchema = {
   maxItems: MAX_PROJECT_REFERENCES,
   items: { ...idSchema, pattern: '^project-[a-z0-9][a-z0-9-]{0,59}$' },
 };
-const PROJECT_ACTION_REGISTRY = defineActionTool({
-  name: 'math_project',
-  properties: {
-    answers: operatorAnswersSchema,
-    problem: problemSchema,
-    title: str(160, true),
-    operatorProfile: operatorProfileSchema,
-    workerPolicy: workerPolicySchema,
-    maxRounds: int(0, Number.MAX_SAFE_INTEGER),
-    researchers: privateNames, capacity,
-    workers: workersSchema,
-    workerLabels: workerLabelsSchema,
-    enabledWorkerIds: { type: ['array', 'null'], maxItems: MAX_PROJECT_WORKERS, items: workerIdSchema },
-    researchMode: { type: 'string', enum: ['default', 'focused'] },
-    startGoal: { type: 'boolean' },
-    referenceProjects: referenceProjectsSchema,
-    referenceProjectIds: referenceProjectIdsSchema,
-    model: dispatchProperties.model,
-    thinkingLevel: dispatchProperties.thinkingLevel,
-    projectId: idSchema,
-    workerId: workerIdSchema,
-    runId: idSchema,
-    runIds: { type: 'array', minItems: 1, maxItems: 64, items: { ...idSchema, pattern: '^run-[a-z0-9][a-z0-9-]{0,59}$' } },
-    submissionId: idSchema,
-    timeoutSeconds: int(60, 900),
-    force: { type: 'boolean' },
-    factId: fidSchema,
-    cursor: pagingProperties.cursor,
-    limit: pagingProperties.limit,
-    query: str(256, false),
-    fields: { type: 'array', maxItems: 32, items: { type: 'string', pattern: '^[A-Za-z0-9_]{1,64}$' } },
-    offset: int(0, Number.MAX_SAFE_INTEGER),
-    paperId: idSchema,
-    factIds: { type: 'array', minItems: 1, maxItems: 64, items: fidSchema },
-    language: languageSchema,
-    reportId: idSchema,
-    idempotencyKey: { type: 'string', pattern: '^[A-Za-z0-9][A-Za-z0-9._:@/-]{0,127}$' },
-    mode: { type: 'string', enum: ['inspect', 'apply'] },
-  },
-  actions: {
-    operator_read: { optional: [], sideEffects: false, example: { action: 'operator_read' } },
-    operator_save: { required: ['answers'], sideEffects: true, example: { action: 'operator_save', answers: { language: 'English' } } },
-    ipc_usage: { required: ['projectId'], sideEffects: false, example: { action: 'ipc_usage', projectId: 'project-1' } },
-    set_max_rounds: { required: ['projectId', 'maxRounds'], sideEffects: true, example: { action: 'set_max_rounds', projectId: 'project-1', maxRounds: 8 } },
-    set_research_mode: { required: ['projectId', 'researchMode'], sideEffects: true, example: { action: 'set_research_mode', projectId: 'project-1', researchMode: 'focused' } },
-    configure_workers: { required: ['projectId'], optional: ['workers', 'workerLabels', 'enabledWorkerIds'], sideEffects: true, example: { action: 'configure_workers', projectId: 'project-1', workers: 2, enabledWorkerIds: ['worker-1'] } },
-    attach_reference: { required: ['projectId', 'referenceProjects'], sideEffects: true, example: { action: 'attach_reference', projectId: 'project-1', referenceProjects: [{ projectId: 'project-ref' }] } },
-    detach_reference: { required: ['projectId', 'referenceProjectIds'], sideEffects: true, example: { action: 'detach_reference', projectId: 'project-1', referenceProjectIds: ['project-ref'] } },
-    create: { required: ['problem'], optional: ['title', 'operatorProfile', 'workerPolicy', 'researchers', 'capacity', 'workers', 'workerLabels', 'researchMode', 'startGoal', 'referenceProjects'], sideEffects: true, example: { action: 'create', problem: 'Prove theorem statement.' } },
-    resume_setup: { required: ['projectId'], sideEffects: true, example: { action: 'resume_setup', projectId: 'project-1' } },
-    list: { optional: ['query', 'fields', 'limit', 'cursor'], sideEffects: false, example: { action: 'list' } },
-    status: { optional: ['projectId'], sideEffects: false, example: { action: 'status', projectId: 'project-1' } },
-    start: { required: ['projectId'], optional: ['workerId', 'timeoutSeconds', 'model', 'thinkingLevel', 'idempotencyKey'], sideEffects: true, example: { action: 'start', projectId: 'project-1', workerId: 'worker-1' } },
-    stop: { required: ['projectId'], optional: ['workerId', 'force'], sideEffects: true, example: { action: 'stop', projectId: 'project-1' } },
-    result: { required: ['projectId'], optional: ['factId', 'cursor', 'limit'], sideEffects: false, example: { action: 'result', projectId: 'project-1', limit: 20 } },
-    graph: { required: ['projectId'], sideEffects: false, example: { action: 'graph', projectId: 'project-1' } },
-    dashboard_snapshot: { required: ['projectId'], sideEffects: false, example: { action: 'dashboard_snapshot', projectId: 'project-1' } },
-    dashboard_overview: { required: ['projectId'], sideEffects: false, example: { action: 'dashboard_overview', projectId: 'project-1' } },
-    dashboard_follow: { required: ['projectId'], sideEffects: true, example: { action: 'dashboard_follow', projectId: 'project-1' } },
-    dashboard_unfollow: { required: ['projectId'], sideEffects: true, example: { action: 'dashboard_unfollow', projectId: 'project-1' } },
-    worker_models: { required: ['projectId'], optional: ['offset', 'limit'], sideEffects: false, example: { action: 'worker_models', projectId: 'project-1' } },
-    doctor: { required: ['projectId'], sideEffects: false, example: { action: 'doctor', projectId: 'project-1' } },
-    recheck: { required: ['projectId', 'workerId', 'runId'], sideEffects: true, example: { action: 'recheck', projectId: 'project-1', workerId: 'worker-1', runId: 'run-1' } },
-    reconcile_runs: { required: ['projectId', 'mode'], optional: ['runIds'], sideEffects: true, example: { action: 'reconcile_runs', projectId: 'project-1', mode: 'inspect' } },
-    verification_reads: { required: ['projectId', 'runId', 'submissionId'], sideEffects: false, example: { action: 'verification_reads', projectId: 'project-1', runId: 'run-1', submissionId: 'sub-1' } },
-    finalize: { required: ['projectId'], optional: ['paperId', 'factIds'], sideEffects: true, example: { action: 'finalize', projectId: 'project-1' } },
-    summary: { required: ['projectId'], optional: ['language'], sideEffects: true, example: { action: 'summary', projectId: 'project-1', language: 'English' } },
-    summary_status: { required: ['projectId', 'reportId'], sideEffects: false, example: { action: 'summary_status', projectId: 'project-1', reportId: 'report-00000000-0000-0000-0000-000000000000' } },
-    summary_result: { required: ['projectId', 'reportId'], sideEffects: false, example: { action: 'summary_result', projectId: 'project-1', reportId: 'report-00000000-0000-0000-0000-000000000000' } },
-    summary_stop: { required: ['projectId', 'reportId'], sideEffects: true, example: { action: 'summary_stop', projectId: 'project-1', reportId: 'report-00000000-0000-0000-0000-000000000000' } },
-  },
-});
-const projectSchema = PROJECT_ACTION_REGISTRY.rawSchema;
+function scopedActionTool(name, definitions, actions, sharedRequired = []) {
+  const used = new Set([...sharedRequired, ...Object.values(actions).flatMap(({ required = [], optional = [] }) => [...required, ...optional])]);
+  const properties = Object.fromEntries(Object.entries(definitions).filter(([key]) => used.has(key)));
+  return defineActionTool({ name, properties, actions, sharedRequired });
+}
+
+const projectFields = {
+  answers: operatorAnswersSchema,
+  problem: problemSchema,
+  title: str(160, true),
+  operatorProfile: operatorProfileSchema,
+  workerPolicy: workerPolicySchema,
+  maxRounds: int(0, Number.MAX_SAFE_INTEGER),
+  researchers: privateNames, capacity, researcher: str(64, true),
+  workers: workersSchema,
+  workerLabels: workerLabelsSchema,
+  enabledWorkerIds: { type: ['array', 'null'], maxItems: MAX_PROJECT_WORKERS, items: workerIdSchema },
+  researchMode: { type: 'string', enum: ['default', 'focused'] },
+  startGoal: { type: 'boolean' },
+  referenceProjects: referenceProjectsSchema,
+  referenceProjectIds: referenceProjectIdsSchema,
+  model: dispatchProperties.model,
+  thinkingLevel: dispatchProperties.thinkingLevel,
+  projectId: idSchema,
+  workerId: workerIdSchema,
+  runId: idSchema,
+  runIds: { type: 'array', minItems: 1, maxItems: 64, items: { ...idSchema, pattern: '^run-[a-z0-9][a-z0-9-]{0,59}$' } },
+  submissionId: idSchema,
+  timeoutSeconds: int(60, 900),
+  force: { type: 'boolean' },
+  factId: fidSchema,
+  cursor: pagingProperties.cursor,
+  limit: pagingProperties.limit,
+  query: str(256, false),
+  fields: { type: 'array', maxItems: 32, items: { type: 'string', pattern: '^[A-Za-z0-9_]{1,64}$' } },
+  offset: int(0, Number.MAX_SAFE_INTEGER),
+  paperId: idSchema,
+  factIds: { type: 'array', minItems: 1, maxItems: 64, items: fidSchema },
+  language: languageSchema,
+  reportId: idSchema,
+  idempotencyKey: { type: 'string', pattern: '^[A-Za-z0-9][A-Za-z0-9._:@/-]{0,127}$' },
+  mode: { type: 'string', enum: ['inspect', 'apply'] },
+};
+const projectActions = {
+  operator_read: { optional: [], sideEffects: false, example: { action: 'operator_read' } },
+  operator_save: { required: ['answers'], sideEffects: true, example: { action: 'operator_save', answers: { language: 'English' } } },
+  ipc_usage: { required: ['projectId'], sideEffects: false, example: { action: 'ipc_usage', projectId: 'project-1' } },
+  set_max_rounds: { required: ['projectId', 'maxRounds'], sideEffects: true, example: { action: 'set_max_rounds', projectId: 'project-1', maxRounds: 8 } },
+  set_research_mode: { required: ['projectId', 'researchMode'], sideEffects: true, example: { action: 'set_research_mode', projectId: 'project-1', researchMode: 'focused' } },
+  attach_reference: { required: ['projectId', 'referenceProjects'], sideEffects: true, example: { action: 'attach_reference', projectId: 'project-1', referenceProjects: [{ projectId: 'project-ref' }] } },
+  detach_reference: { required: ['projectId', 'referenceProjectIds'], sideEffects: true, example: { action: 'detach_reference', projectId: 'project-1', referenceProjectIds: ['project-ref'] } },
+  create: { required: ['problem'], optional: ['title', 'operatorProfile', 'workerPolicy', 'researchers', 'capacity', 'researchMode', 'startGoal', 'referenceProjects'], sideEffects: true, example: { action: 'create', problem: 'Prove theorem statement.' } },
+  resume_setup: { required: ['projectId'], sideEffects: true, example: { action: 'resume_setup', projectId: 'project-1' } },
+  list: { optional: ['query', 'fields', 'limit', 'cursor'], sideEffects: false, example: { action: 'list' } },
+  status: { required: ['projectId'], sideEffects: false, example: { action: 'status', projectId: 'project-1' } },
+  stop: { required: ['projectId'], optional: ['researcher', 'force'], sideEffects: true, example: { action: 'stop', projectId: 'project-1' } },
+  result: { required: ['projectId'], optional: ['factId', 'cursor', 'limit'], sideEffects: false, example: { action: 'result', projectId: 'project-1', limit: 20 } },
+  graph: { required: ['projectId'], sideEffects: false, example: { action: 'graph', projectId: 'project-1' } },
+  dashboard_snapshot: { required: ['projectId'], sideEffects: false, example: { action: 'dashboard_snapshot', projectId: 'project-1' } },
+  dashboard_overview: { required: ['projectId'], sideEffects: false, example: { action: 'dashboard_overview', projectId: 'project-1' } },
+  dashboard_follow: { required: ['projectId'], sideEffects: true, example: { action: 'dashboard_follow', projectId: 'project-1' } },
+  dashboard_unfollow: { required: ['projectId'], sideEffects: true, example: { action: 'dashboard_unfollow', projectId: 'project-1' } },
+  doctor: { required: ['projectId'], sideEffects: false, example: { action: 'doctor', projectId: 'project-1' } },
+  recheck: { required: ['projectId', 'researcher', 'runId'], sideEffects: true, example: { action: 'recheck', projectId: 'project-1', researcher: 'Iris', runId: 'run-1' } },
+  reconcile_runs: { required: ['projectId', 'mode'], optional: ['runIds'], sideEffects: true, example: { action: 'reconcile_runs', projectId: 'project-1', mode: 'inspect' } },
+  verification_reads: { required: ['projectId', 'runId', 'submissionId'], sideEffects: false, example: { action: 'verification_reads', projectId: 'project-1', runId: 'run-1', submissionId: 'sub-1' } },
+  finalize: { required: ['projectId'], optional: ['paperId', 'factIds'], sideEffects: true, example: { action: 'finalize', projectId: 'project-1' } },
+  summary: { required: ['projectId'], optional: ['language'], sideEffects: true, example: { action: 'summary', projectId: 'project-1', language: 'English' } },
+  summary_status: { required: ['projectId', 'reportId'], sideEffects: false, example: { action: 'summary_status', projectId: 'project-1', reportId: 'report-00000000-0000-0000-0000-000000000000' } },
+  summary_result: { required: ['projectId', 'reportId'], sideEffects: false, example: { action: 'summary_result', projectId: 'project-1', reportId: 'report-00000000-0000-0000-0000-000000000000' } },
+  summary_stop: { required: ['projectId', 'reportId'], sideEffects: true, example: { action: 'summary_stop', projectId: 'project-1', reportId: 'report-00000000-0000-0000-0000-000000000000' } },
+};
+const slotActions = {
+  configure_workers: { required: ['projectId'], optional: ['workers', 'workerLabels', 'enabledWorkerIds'], sideEffects: true, example: { action: 'configure_workers', projectId: 'project-1', workers: 2, enabledWorkerIds: ['worker-1'] } },
+  stop: { required: ['projectId', 'workerId'], optional: ['force'], sideEffects: true, example: { action: 'stop', projectId: 'project-1', workerId: 'worker-1' } },
+  recheck: { required: ['projectId', 'workerId', 'runId'], sideEffects: true, example: { action: 'recheck', projectId: 'project-1', workerId: 'worker-1', runId: 'run-1' } },
+};
+const mainActions = {
+  status: { optional: ['projectId'], sideEffects: false, example: { action: 'status', projectId: 'project-1' } },
+  start: { required: ['projectId'], optional: ['workerId', 'timeoutSeconds', 'model', 'thinkingLevel', 'idempotencyKey'], sideEffects: true, example: { action: 'start', projectId: 'project-1', workerId: 'worker-1' } },
+  stop: { required: ['projectId'], optional: ['workerId', 'force'], sideEffects: true, example: { action: 'stop', projectId: 'project-1' } },
+  worker_models: { required: ['projectId'], optional: ['offset', 'limit'], sideEffects: false, example: { action: 'worker_models', projectId: 'project-1' } },
+  doctor: projectActions.doctor,
+  result: projectActions.result,
+};
+const projectTools = {
+  math_project: scopedActionTool('math_project', projectFields, projectActions),
+  math_legacy_workers: scopedActionTool('math_legacy_workers', projectFields, slotActions),
+  math_project_main: scopedActionTool('math_project_main', projectFields, mainActions),
+};
+const projectSchema = projectTools.math_project.rawSchema;
+const slotSchema = projectTools.math_legacy_workers.rawSchema;
 const goalProjectId = { ...idSchema, pattern: '^project-[a-z0-9][a-z0-9-]{0,59}$' };
 const restartAuthorizationSchema = obj({ resume: { type: 'string', enum: ['none', 'preserve-budget'] } });
 const goalSchema = obj({ action: { type: 'string', enum: ['start', 'resume', 'status', 'pause', 'stop'] },
@@ -1089,7 +1107,7 @@ const MAIN_HORIZONS = {
   horizons_reviews: { action: 'reviews', required: [], fields: ['projectId', 'reviewId', 'offset', 'limit'] },
   horizons_reply: { action: 'reply', required: ['requestId', 'body'], fields: ['projectId', 'requestId', 'body', 'idempotencyKey'], sideEffects: true },
 };
-const MAIN_PROJECT_ACTIONS = ['status', 'start', 'stop', 'worker_models', 'doctor', 'result', ...Object.keys(MAIN_HORIZONS)];
+const MAIN_PROJECT_ACTIONS = [...Object.keys(mainActions), ...Object.keys(MAIN_HORIZONS)];
 const mainProjectSchema = obj({
   action: { type: 'string', enum: MAIN_PROJECT_ACTIONS },
   projectId: nil(idSchema),
@@ -1215,18 +1233,15 @@ function refinementTool(name, role) {
       optional = optional.filter(key => !['workerId', 'model', 'thinkingLevel'].includes(key));
       (action === 'run_worker' ? required : optional).push('researcher');
     }
-    const example = spec.example;
+    const example = { ...spec.example };
     if (role === 'team' && action === 'run_worker') {
       delete example.workerId;
       example.researcher = 'Iris';
     }
     actions[action] = { ...spec, required, optional, example };
   }
-  const used = new Set(['projectId', ...Object.values(actions).flatMap(spec => [...spec.required, ...spec.optional])]);
-  const properties = Object.fromEntries(Object.entries(refinementDefinition.properties).filter(([key]) => used.has(key)));
-  if (role === 'team') properties.researcher = str(64, true);
-  return defineActionTool({ name,
-    sharedRequired: external ? ['projectId'] : [], properties, actions });
+  return scopedActionTool(name, { ...refinementDefinition.properties, researcher: str(64, true) },
+    actions, external ? ['projectId'] : []);
 }
 const refinementTools = Object.freeze({
   math_proof_refinement: refinementTool('math_proof_refinement', 'operator'),
@@ -1234,8 +1249,8 @@ const refinementTools = Object.freeze({
   math_team_refinement: refinementTool('math_team_refinement', 'team'),
 });
 const refinementSchemas = Object.fromEntries(Object.entries(refinementTools).map(([name, tool]) => [name, tool.strictSchema]));
-export const RESEARCH_ACTION_REGISTRIES = Object.freeze({ math_project: PROJECT_ACTION_REGISTRY, ...refinementTools });
-const actionSchemas = { math_research: schemas.math_research, math_project: projectSchema, math_project_main: mainProjectSchema,
+export const RESEARCH_ACTION_REGISTRIES = Object.freeze({ math_project: projectTools.math_project, math_legacy_workers: projectTools.math_legacy_workers, ...refinementTools });
+const actionSchemas = { math_research: schemas.math_research, math_project: projectSchema, math_legacy_workers: slotSchema, math_project_main: mainProjectSchema,
   math_subgoal: schemas.math_subgoal, math_goal: goalSchema, ...refinementSchemas };
 const MAIN_GOAL_ACTIONS = ['status', 'resume', 'acknowledge', 'wait', 'continue_work', 'pause', 'stop', 'complete'];
 // Optional columns on the flat transport may contain empty placeholders. The action
@@ -1621,8 +1636,7 @@ export async function registerMathResearch(sdk, researchService, projects, { pap
       // For a bound Main session, auto-fill its own Host-authenticated projectId when omitted on scoped actions.
       if (projects && typeof projects.boundProjectId === 'function'
         && (input.projectId === undefined || input.projectId === null || input.projectId === '')) {
-        const autoProjectAction = name === 'math_goal_main' || name === 'math_project_main'
-          || (name === 'math_project' && typeof validatedAction === 'string' && !['create', 'list', 'operator_read', 'operator_save'].includes(validatedAction));
+        const autoProjectAction = name === 'math_goal_main' || name === 'math_project_main';
         if (autoProjectAction) {
           const ownProjectId = projects.boundProjectId(context);
           if (ownProjectId) input.projectId = ownProjectId;
@@ -1675,7 +1689,7 @@ export async function registerMathResearch(sdk, researchService, projects, { pap
         check(typeof projects.refinement === 'function', 'PROJECT_REFINEMENT_UNAVAILABLE');
         value = await projects.refinement(input, context, name);
         if (['refused', 'not-started'].includes(value.state)) return reply(value, true);
-      } else if (name === 'math_project' || name === 'math_project_main') {
+      } else if (Object.hasOwn(projectTools, name)) {
         const { action, ...args } = input;
         if (name === 'math_project_main' && Object.hasOwn(MAIN_HORIZONS, action)) {
           check(typeof horizons?.main === 'function', 'HORIZONS_UNAVAILABLE');
@@ -1770,9 +1784,9 @@ export async function registerMathResearch(sdk, researchService, projects, { pap
       value = jsonValue(value, { maxText: TOTAL, maxTotal: 2 * TOTAL, maxItems: 16384, maxDepth: 16 });
       check(plain(value), 'RESEARCH_RESULT_INVALID');
       // A failed historical run or explicit stop acknowledgement is still a successful query/control reply, not an RPC failure.
-      if (['math_research', 'math_project', 'math_project_main', 'math_goal', 'math_goal_main'].includes(name) && ['status', 'stop'].includes(input.action)
+      if (['math_research', 'math_project', 'math_legacy_workers', 'math_project_main', 'math_goal', 'math_goal_main'].includes(name) && ['status', 'stop'].includes(input.action)
         || (name === 'math_project' || name === 'math_project_main') && input.action === 'doctor'
-        || name === 'math_project' && ['recheck', 'reconcile_runs'].includes(input.action)
+        || Object.hasOwn(projectTools, name) && ['recheck', 'reconcile_runs'].includes(input.action)
         || name === EXPLORE_TOOL && ['status', 'stop', 'list', 'result'].includes(input.action)) return reply(value);
       if (name === 'math_research' && input.action === 'set_tool_mode' && value.saved === false) return reply(value, true);
       if (name === 'math_project') {
@@ -1857,7 +1871,7 @@ export async function registerMathResearch(sdk, researchService, projects, { pap
   try {
     const subgoalIdSchema = nil({ type: 'string', pattern: '^sg-[a-z0-9][a-z0-9-]{0,60}$' });
     const registeredSchemas = projects ? { ...schemas, math_assign: obj({ task: str(128 * 1024, true), workerId: nil(workerIdSchema), model: nil(dispatchProperties.model), thinkingLevel: nil(dispatchProperties.thinkingLevel),
-      displayTitle: nil({ type: 'string' }), subgoalId: subgoalIdSchema, idempotencyKey: nil({ type: 'string', pattern: '^[A-Za-z0-9][A-Za-z0-9._:@/-]{0,127}$' }) }, ['task']), math_project: projectSchema, math_project_main: mainProjectSchema, math_goal: goalSchema, math_goal_main: mainGoalSchema, ...refinementSchemas } : schemas;
+      displayTitle: nil({ type: 'string' }), subgoalId: subgoalIdSchema, idempotencyKey: nil({ type: 'string', pattern: '^[A-Za-z0-9][A-Za-z0-9._:@/-]{0,127}$' }) }, ['task']), math_project: projectSchema, math_legacy_workers: slotSchema, math_project_main: mainProjectSchema, math_goal: goalSchema, math_goal_main: mainGoalSchema, ...refinementSchemas } : schemas;
     for (const [name, declaration] of Object.entries(team)) {
       const registration = await sdk.tools.register({ ...toolDeclaration(name, declaration),
         ...(name === 'math_team_goal' ? { sessionPermission: structuredClone(MAIN_GOAL_PERMISSION) } : {}),

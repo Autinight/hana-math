@@ -23,7 +23,7 @@ export function isWorkerRoster(ids, count = MAX_PROJECT_WORKERS) {
     && Array.from(ids).every(id => slots.includes(id));
 }
 
-export const DISPATCH_PAUSED = 'New dispatch paused. Ask an external operator to re-enable workers via math_project configure_workers (enabledWorkerIds). Existing runs continue.';
+export const DISPATCH_PAUSED = 'New dispatch paused. Ask an external operator to re-enable workers via math_legacy_workers configure_workers (enabledWorkerIds). Existing runs continue.';
 
 export function workerRoster(workers) {
   const enabledWorkerIds = workers.filter(w => w.dispatchEnabled !== false).map(w => w.workerId);

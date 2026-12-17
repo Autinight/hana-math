@@ -328,11 +328,12 @@ const options = { timeout: 60000 };
 
 test('project worker root labels: bound main assignment controls only the next task label, not identity or delivery', options, async t => {
   const f = await fixture(t);
-  const setup = good(await f.tool('math_project', { action: 'create', problem: 'Opaque two-worker label fixture', workers: 2,
+  const setup = good(await f.tool('math_project', { action: 'create', problem: 'Opaque two-worker label fixture',
     workerPolicy: { maxRounds: 1, roundDelaySeconds: 0 } }));
   await f.dispatch(row => row.payload?.projectId === setup.projectId);
   assert.equal((await f.wait(`task:${setup.taskId}`)).status, 'completed');
   const { projectId, main } = good(await f.tool('math_project', { action: 'status', projectId: setup.projectId }));
+  good(await f.tool('math_legacy_workers', { action: 'configure_workers', projectId, workers: 2 }));
   const bound = f.hosts.get(main.sessionId);
   assert.ok(bound?.toolNames.includes('math_assign'));
   const inputs = [], create = f.sdk.tasks.create;
@@ -341,7 +342,7 @@ test('project worker root labels: bound main assignment controls only the next t
   const roots = [];
   async function start(workerId, label) {
     const before = f.calls.tasks.length;
-    const run = good(await f.tool('math_project', { action: 'start', projectId, workerId }, bound.context));
+    const run = good(await f.tool('math_project_main', { action: 'start', projectId, workerId }, bound.context));
     assert.equal(run.state, 'queued'); assert.equal(run.workerId, workerId);
     assert.equal(f.calls.tasks.length, before + 1);
     const root = f.calls.tasks.at(-1);
@@ -354,7 +355,7 @@ test('project worker root labels: bound main assignment controls only the next t
     return run;
   }
   async function stop(workerId, run) {
-    await f.tool('math_project', { action: 'stop', projectId, workerId, force: true }, bound.context);
+    await f.tool('math_project_main', { action: 'stop', projectId, workerId, force: true }, bound.context);
     const current = await f.research.projectWorkerStatus(projectId, run.runId);
     assert.equal(current.state, 'stopped'); assert.equal(current.coordinatorActive, false);
     const root = await f.sdk.tasks.get(run.taskId);
@@ -405,7 +406,7 @@ test('registered verification_reads follows real Project/Research candidate link
     }
     assert.fail('Fixture coordinator did not settle');
   }
-  const first = good(await f.tool('math_project', { action: 'start', projectId: p.projectId, timeoutSeconds: 60 }, p.ctx));
+  const first = good(await f.tool('math_project_main', { action: 'start', projectId: p.projectId, timeoutSeconds: 60 }, p.ctx));
   await f.dispatch(row => row.payload?.runId === first.runId); await f.wait(`task:${first.taskId}`);
   const prior = await settled(first.runId); assert.equal(prior.state, 'finished');
   const predecessor = prior.verifiedFactIds[0]; assert.ok(predecessor);
@@ -423,7 +424,7 @@ test('registered verification_reads follows real Project/Research candidate link
   f.behavior.workerTurn = async (session, invoke) => { if (session.turn === 1) good(await invoke('fact_submit', {
     statement: 'opaque later candidate', proof: 'opaque fixture proof with several distinct tokens', predecessors: [predecessor], glossary_introduces: {},
   }, session.context)); };
-  const job = good(await f.tool('math_project', { action: 'start', projectId: p.projectId, timeoutSeconds: 60 }, p.ctx));
+  const job = good(await f.tool('math_project_main', { action: 'start', projectId: p.projectId, timeoutSeconds: 60 }, p.ctx));
   await f.dispatch(row => row.payload?.runId === job.runId); await f.wait(`task:${job.taskId}`);
   assert.equal((await settled(job.runId)).state, 'finished');
   const metaFile = path.join(f.dataDir, 'research/runs', job.runId, 'run.json'), projectFile = path.join(f.dataDir, 'research/projects', p.projectId, 'project.json');
@@ -503,7 +504,7 @@ for (const concurrent of [false, true]) test(`joint prepublication GM refusal pr
   const seed = `import sys,uuid\nfrom pathlib import Path\nsys.path.insert(0,sys.argv[1])\nfrom hana_math_engine.research import dispatch\nfor i in range(17):\n r=dispatch(Path(sys.argv[2]),{'schemaVersion':1,'requestId':str(uuid.uuid4()),'operation':'gm_add','context':{'projectId':sys.argv[3],'runId':'run-seed','role':'worker','author':'opaque-fixture'},'arguments':{'kind':'dead_end','claim':'opaque'+'x'*59994}})\n assert r['ok'],r\n`;
   await execute(process.env.PYTHON312 || 'python3.12', ['-I', '-S', '-B', '-c', seed, path.join(repo, 'engine/src'), f.dataDir, p.projectId], { cwd: repo, timeout: 15000, maxBuffer: 2 << 20 });
   const gmFile = path.join(f.dataDir, 'context/projects', p.projectId, 'shared/global_memory/dead_end.jsonl'), before = await fs.readFile(gmFile);
-  job = good(await f.tool('math_project', { action: 'start', projectId: p.projectId, timeoutSeconds: 60 }, p.ctx));
+  job = good(await f.tool('math_project_main', { action: 'start', projectId: p.projectId, timeoutSeconds: 60 }, p.ctx));
   await f.dispatch(row => row.payload?.runId === job.runId); await f.wait(`task:${job.taskId}`);
   const status = await f.research.projectWorkerStatus(p.projectId, job.runId), meta = JSON.parse(await fs.readFile(path.join(f.dataDir, 'research/runs', job.runId, 'run.json'), 'utf8'));
   assert.equal(checked, true); assert.equal(followup, true); assert.equal(status.state, 'finished');
@@ -517,7 +518,7 @@ for (const concurrent of [false, true]) test(`joint prepublication GM refusal pr
 test('joint prepublication non-GM refusal retains candidate fence and verifier report', options, async t => {
   const f = await fixture(t, { facts: true, snapshotOverflow: true });
   const p = await f.create({ maxRounds: 1, roundTimeoutSeconds: 60, roundDelaySeconds: 0, maxConsecutiveFailures: 1 }); await f.goal(p);
-  const job = good(await f.tool('math_project', { action: 'start', projectId: p.projectId, timeoutSeconds: 60 }, p.ctx));
+  const job = good(await f.tool('math_project_main', { action: 'start', projectId: p.projectId, timeoutSeconds: 60 }, p.ctx));
   await f.dispatch(row => row.payload?.runId === job.runId); await f.wait(`task:${job.taskId}`);
   const status = await f.research.projectWorkerStatus(p.projectId, job.runId), meta = JSON.parse(await fs.readFile(path.join(f.dataDir, 'research/runs', job.runId, 'run.json'), 'utf8'));
   const call = f.calls.core.find(c => c.request.operation === 'fact_submit');
@@ -536,7 +537,7 @@ for (const [stage, report] of [['fact_submit', REPORT], ['fact_get', REPORT], ['
 }]]) test(`joint real flock ${stage}/${report.verdict} settles without verifier or submission replay`, options, async t => {
   const f = await fixture(t, { facts: true, busyOperation: stage, report });
   const p = await f.create({ maxRounds: 1, roundTimeoutSeconds: 60, roundDelaySeconds: 0, maxConsecutiveFailures: 1 }); await f.goal(p);
-  const job = good(await f.tool('math_project', { action: 'start', projectId: p.projectId, timeoutSeconds: 60 }, p.ctx));
+  const job = good(await f.tool('math_project_main', { action: 'start', projectId: p.projectId, timeoutSeconds: 60 }, p.ctx));
   await f.dispatch(row => row.payload?.runId === job.runId); await f.wait(`task:${job.taskId}`);
   const status = await f.research.projectWorkerStatus(p.projectId, job.runId);
   assert.equal(status.candidateSettlement, null); assert.equal(status.indeterminate, false);
@@ -573,7 +574,7 @@ test('joint actual Core prepare lock busy allows one explicit same-worker retry 
     assert.equal(good(await tool('fact_submit', candidate, session.context)).pending, true); checked = true;
   } });
   const p = await f.create({ maxRounds: 1, roundTimeoutSeconds: 60, roundDelaySeconds: 0, maxConsecutiveFailures: 5 }); await f.goal(p);
-  const job = good(await f.tool('math_project', { action: 'start', projectId: p.projectId, timeoutSeconds: 60 }, p.ctx));
+  const job = good(await f.tool('math_project_main', { action: 'start', projectId: p.projectId, timeoutSeconds: 60 }, p.ctx));
   await f.dispatch(row => row.payload?.runId === job.runId); await f.wait(`task:${job.taskId}`);
   const status = await f.research.projectWorkerStatus(p.projectId, job.runId);
   assert.equal(checked, true); assert.equal(status.state, 'finished'); assert.equal(status.verifiedFactIds.length, 1);
@@ -632,7 +633,7 @@ test('joint Goal registered start/ack/wait/continue -> four real worker rounds -
   assert.equal(ack.due.control, null); assert.equal(ack.due.audit, null);
   assert.equal(good(await f.tool('math_goal_main', { action: 'wait', ...identity }, p.ctx)).waiting, true);
   assert.equal(good(await f.tool('math_goal_main', { action: 'continue_work', ...identity }, p.ctx)).waiting, false);
-  const job = good(await f.tool('math_project', { action: 'start', projectId: p.projectId, timeoutSeconds: 60 }, p.ctx));
+  const job = good(await f.tool('math_project_main', { action: 'start', projectId: p.projectId, timeoutSeconds: 60 }, p.ctx));
   await f.dispatch(row => row.payload?.runId === job.runId); await f.wait(`task:${job.taskId}`);
   const worker = await f.research.projectWorkerStatus(p.projectId, job.runId);
   const status = good(await f.tool('math_project', { action: 'status', projectId: p.projectId }, p.ctx));
@@ -655,7 +656,7 @@ test('joint Goal registered start/ack/wait/continue -> four real worker rounds -
 for (const point of ['workspace', 'ref', 'handoff']) test(`joint Goal pause at real ${point} boundary prevents worker model send`, options, async t => {
   const f = await fixture(t), p = await f.create(); await f.goal(p);
   const barrier = pauseBarrier(t, f, p, point);
-  const starting = f.tool('math_project', { action: 'start', projectId: p.projectId }, p.ctx);
+  const starting = f.tool('math_project_main', { action: 'start', projectId: p.projectId }, p.ctx);
   let queued;
   if (point === 'handoff') { queued = good(await starting); await f.dispatch(row => row.payload?.runId === queued.runId); }
   await barrier.entered;
@@ -674,7 +675,7 @@ for (const point of ['workspace', 'ref', 'handoff']) test(`joint Goal pause at r
 for (const force of [false, true]) test(`joint Goal issued helper work survives pause; stop force=${force} reports actual worker cleanup`, options, async t => {
   const f = await fixture(t), init = f.gate(), turn = f.gate(); f.behavior.holdWorkerCreate = init; f.behavior.holdWorker = turn;
   const p = await f.create({ roundDelaySeconds: 0 }); await f.goal(p);
-  const job = good(await f.tool('math_project', { action: 'start', projectId: p.projectId }, p.ctx));
+  const job = good(await f.tool('math_project_main', { action: 'start', projectId: p.projectId }, p.ctx));
   await f.dispatch(row => row.payload?.runId === job.runId); await f.wait('worker-create');
   good(await f.tool('math_goal', { action: 'pause', projectId: p.projectId })); init.resolve();
   const active = await f.wait('worker-send'); assert.equal(active.agentId, 'saved-worker');
@@ -712,7 +713,7 @@ for (const restart of [false, true]) test(`Main can resume after stopping a Work
 
 test('joint Goal force stop never clears real-runtime unknown mutation evidence', options, async t => {
   const f = await fixture(t, { facts: true, unknownWrite: true }), p = await f.create(); await f.goal(p);
-  const job = good(await f.tool('math_project', { action: 'start', projectId: p.projectId }, p.ctx));
+  const job = good(await f.tool('math_project_main', { action: 'start', projectId: p.projectId }, p.ctx));
   await f.dispatch(row => row.payload?.runId === job.runId); await f.wait('unknown-write'); await f.wait(`task:${job.taskId}`);
   const file = path.join(f.dataDir, 'research/runs', job.runId, 'run.json');
   const before = JSON.parse(await fs.readFile(file, 'utf8')); assert.equal(before.pendingMutations.length, 1);
@@ -753,7 +754,7 @@ test('prepared tool-selection recovery does not poison Round 1 settlement or blo
   };
   const p = await f.create({ maxRounds: 2, roundDelaySeconds: 0 });
   await f.goal(p);
-  const job = good(await f.tool('math_project', { action: 'start', projectId: p.projectId }, p.ctx));
+  const job = good(await f.tool('math_project_main', { action: 'start', projectId: p.projectId }, p.ctx));
   await f.dispatch(row => row.payload?.runId === job.runId);
   await f.wait(`task:${job.taskId}`);
   const status = good(await f.tool('math_project', { action: 'status', projectId: p.projectId }, p.ctx)).worker.status;
@@ -1683,7 +1684,7 @@ test('E02 E03 offline Pi request copies of the 557-character legacy and private 
         h.sdk.capabilities = { get: async () => ({ capabilities: [{ capability: 'app/tools.expose-to-model', enforcement: 'hard', status: 'session' }] }) };
         const p = await h.create({ maxRounds: 1, roundDelaySeconds: 0 });
         good(await h.tool('math_assign', { task }, p.ctx));
-        const run = good(await h.tool('math_project', { action: 'start', projectId: p.projectId }, p.ctx));
+        const run = good(await h.tool('math_project_main', { action: 'start', projectId: p.projectId }, p.ctx));
         await h.dispatch(row => row.payload?.runId === run.runId);
         await h.wait('task:' + run.taskId);
       } else {

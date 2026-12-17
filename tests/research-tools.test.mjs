@@ -878,8 +878,7 @@ const projectRequest = { action: 'result', projectId: PROJECT, factId: FID };
 const projectInputs = [
   { action: 'create', problem: '  Original software fixture\r\n', operatorProfile: '  Original operator fixture  ' },
   { action: 'list' }, { action: 'status', projectId: PROJECT },
-  { action: 'start', projectId: PROJECT, workerId: 'worker-7', timeoutSeconds: 60 },
-  { action: 'stop', projectId: PROJECT, workerId: 'worker-7' }, { action: 'result', projectId: PROJECT },
+  { action: 'stop', projectId: PROJECT, researcher: 'Iris' }, { action: 'result', projectId: PROJECT },
 ];
 
 test('SUBMISSION_CORE_BUSY projects static explicit-retry guidance and only safe Runtime diagnostics', async t => {
@@ -1071,36 +1070,41 @@ test('invalid project policies and per-start overrides are rejected before any s
     { action: 'create', problem: 'opaque', force: true }, { action: 'create', problem: 'opaque', timeoutSeconds: 14400 }]) {
     assert.equal((await f.execute('math_project', input)).isError, true);
   }
+  assert.equal((await f.execute('math_project_main', { action: 'start', projectId: PROJECT, workerPolicy: {} })).isError, true);
   assert.equal(f.calls.length, 0);
 });
 
-test('create.workers is an optional 1..7 integer checked before any service call', async t => {
-  const f = await fixture(t, { nativeProjects: true }), schema = f.tools.get('math_project').parameters;
-  assert.equal(schema.required.includes('workers'), false);
-  assert.equal(schema.properties.workers.type, 'integer'); assert.equal(schema.properties.workers.minimum, 1); assert.equal(schema.properties.workers.maximum, 7);
-  // Named plans are service-only preparation in this slice, not a public API.
-  for (const workers of [0, 8, 1.5, -1, 'bad', null, true, { worker1: 2, worker2: 2 }]) {
-    assert.equal((await f.execute('math_project', { action: 'create', problem: 'opaque', workers })).isError, true);
+test('operator addresses a researcher by name, with numbered slots isolated to older projects', async t => {
+  const f = await fixture(t, { nativeProjects: true });
+  const project = f.tools.get('math_project').parameters.properties;
+  for (const key of ['workers', 'workerLabels', 'enabledWorkerIds', 'workerId', 'model', 'thinkingLevel', 'timeoutSeconds', 'offset']) {
+    assert.equal(Object.hasOwn(project, key), false, key);
   }
+  for (const action of ['start', 'worker_models', 'configure_workers']) {
+    assert.equal((await f.execute('math_project', { action, projectId: PROJECT })).isError, true);
+  }
+  assert.equal((await f.execute('math_project', { action: 'create', problem: 'opaque', workers: 2 })).isError, true);
+  assert.equal((await f.execute('math_project', { action: 'stop', projectId: PROJECT, workerId: 'worker-1' })).isError, true);
+  assert.equal((await f.execute('math_legacy_workers', { action: 'stop', projectId: PROJECT })).isError, true);
   assert.equal(f.calls.length, 0);
-  for (const workers of [1, 7]) {
-    assert.equal((await f.execute('math_project', { action: 'create', problem: 'opaque', workers })).isError, false);
-    assert.deepEqual(f.calls.at(-1).args, { problem: 'opaque', workers });
+  for (const action of ['stop', 'recheck']) {
+    const args = { projectId: PROJECT, researcher: 'Iris', ...(action === 'recheck' && { runId: RUN }) };
+    assert.equal((await f.execute('math_project', { action, ...args })).isError, false);
+    assert.deepEqual(f.calls.at(-1).args, args);
   }
-  for (const action of ['start', 'stop']) assert.equal((await f.execute('math_project', { action, projectId: PROJECT, workers: 2 })).isError, true);
   assert.match(f.tools.get('math_project_main').parameters.properties.workerId.description, /start when multiple slots/);
   assert.match(f.tools.get('math_assign').parameters.properties.workerId.description, /Required.*multiple slots/);
 });
 
 test('project worker selectors advertise exact IDs and reject malformed ones before routing', async t => {
-  const f = await fixture(t, { nativeProjects: true }), project = f.tools.get('math_project').parameters;
+  const f = await fixture(t, { nativeProjects: true }), project = f.tools.get('math_legacy_workers').parameters;
   const assignment = f.tools.get('math_assign').parameters.properties.workerId;
   const accepted = Array.from({ length: 7 }, (_, i) => `worker-${i + 1}`);
   assert.deepEqual(wireShape(assignment), { anyOf: [{ type: 'string', enum: accepted }, { type: 'null' }] });
   assert.deepEqual(wireShape(project.properties.workerId), { type: 'string', enum: accepted });
   const requests = [['math_assign', { task: 'opaque' }]];
   for (const action of ['start', 'stop', 'recheck']) {
-    requests.push(['math_project', { action, projectId: PROJECT, ...(action === 'recheck' ? { runId: RUN } : {}) }]);
+    requests.push([action === 'start' ? 'math_project_main' : 'math_legacy_workers', { action, projectId: PROJECT, ...(action === 'recheck' ? { runId: RUN } : {}) }]);
   }
   for (const [tool, input] of requests) {
     for (const workerId of ['worker-0', 'worker-8', 'worker-07', 'prefix-worker-7', 'worker-7-extra', 'worker-7\n', ['worker-7']]) {
@@ -1117,10 +1121,10 @@ test('project worker selectors advertise exact IDs and reject malformed ones bef
 
 test('optional projects register English strict tools without changing the legacy schema', async (t) => {
   const f = await fixture(t, { nativeProjects: true });
-  assert.deepEqual([...f.tools.keys()], ['math_team_main', 'math_team_goal', 'math_team_subgoal', 'math_child_subgoal', 'math_team_explore', 'math_staffing', ...names, 'math_project', 'math_project_main', 'math_goal', 'math_goal_main', 'math_proof_refinement', 'math_refiner', 'math_team_refinement']);
+  assert.deepEqual([...f.tools.keys()], ['math_team_main', 'math_team_goal', 'math_team_subgoal', 'math_child_subgoal', 'math_team_explore', 'math_staffing', ...names, 'math_project', 'math_legacy_workers', 'math_project_main', 'math_goal', 'math_goal_main', 'math_proof_refinement', 'math_refiner', 'math_team_refinement']);
   const project = f.tools.get('math_project');
   assert.equal(project.execute.length, 1); assert.equal(project.parameters.additionalProperties, false);
-  assert.deepEqual(project.parameters.properties.action.enum, ['operator_read', 'operator_save', 'ipc_usage', 'set_max_rounds', 'set_research_mode', 'configure_workers', 'attach_reference', 'detach_reference', 'create', 'resume_setup', 'list', 'status', 'start', 'stop', 'result', 'graph', 'dashboard_snapshot', 'dashboard_overview', 'dashboard_follow', 'dashboard_unfollow', 'worker_models', 'doctor', 'recheck', 'reconcile_runs', 'verification_reads', 'finalize', 'summary', 'summary_status', 'summary_result', 'summary_stop']);
+  assert.deepEqual(project.parameters.properties.action.enum, ['operator_read', 'operator_save', 'ipc_usage', 'set_max_rounds', 'set_research_mode', 'attach_reference', 'detach_reference', 'create', 'resume_setup', 'list', 'status', 'stop', 'result', 'graph', 'dashboard_snapshot', 'dashboard_overview', 'dashboard_follow', 'dashboard_unfollow', 'doctor', 'recheck', 'reconcile_runs', 'verification_reads', 'finalize', 'summary', 'summary_status', 'summary_result', 'summary_stop']);
   assert.deepEqual(project.parameters.required, ['action']);
   assert.deepEqual(f.tools.get('math_project_main').parameters.properties.action.enum, ['status', 'start', 'stop', 'worker_models', 'doctor', 'result', 'horizons_search', 'horizons_nominate', 'horizons_reviews', 'horizons_reply']);
   assert.equal(project.parameters.properties.problem.type, 'string'); assert.equal(project.parameters.properties.projectId.type, 'string');
@@ -1133,7 +1137,7 @@ test('optional projects register English strict tools without changing the legac
   assert.deepEqual(legacy.tools.get('math_assign').parameters.required, ['task']);
   assert.equal(Object.hasOwn(legacy.tools.get('math_assign').parameters.properties, 'workerId'), false);
   assert.equal((await legacy.execute('math_assign', { task: 'fixture', workerId: 'worker-fixture' })).isError, true);
-  await f.registration.dispose(); assert.deepEqual(f.removed, ['math_team_main', 'math_team_goal', 'math_team_subgoal', 'math_child_subgoal', 'math_team_explore', 'math_staffing', ...names, 'math_project', 'math_project_main', 'math_goal', 'math_goal_main', 'math_proof_refinement', 'math_refiner', 'math_team_refinement']);
+  await f.registration.dispose(); assert.deepEqual(f.removed, ['math_team_main', 'math_team_goal', 'math_team_subgoal', 'math_child_subgoal', 'math_team_explore', 'math_staffing', ...names, 'math_project', 'math_legacy_workers', 'math_project_main', 'math_goal', 'math_goal_main', 'math_proof_refinement', 'math_refiner', 'math_team_refinement']);
 });
 
 test('Main declares the Horizons key limit and review list paging', async t => {
@@ -1222,19 +1226,19 @@ test('Main run blockers point to read-only project diagnostics, not manual recov
 
 test('recheck strictly requires three explicit IDs, declares Host mutations and forwards the genuine context', async t => {
   const f = await fixture(t, { nativeProjects: true }), args = { projectId: PROJECT, workerId: 'worker-1', runId: RUN };
-  const tool = f.tools.get('math_project');
+  const tool = f.tools.get('math_legacy_workers');
   for (const key of Object.keys(args)) assert.equal(tool.parameters.properties[key].type, 'string');
   assert.match(tool.parameters.properties.action.description, /recheck .*authorized repair.*cancel schedules, abort sessions or mark tasks failed/);
   assert.equal(tool.autoAllow, undefined);
   for (const key of Object.keys(args)) {
     const input = { action: 'recheck', ...args }; delete input[key];
-    assert.equal((await f.execute('math_project', input)).isError, true);
-    for (const value of [null, 1, '', '../escape']) assert.equal((await f.execute('math_project', { action: 'recheck', ...args, [key]: value })).isError, true);
+    assert.equal((await f.execute('math_legacy_workers', input)).isError, true);
+    for (const value of [null, 1, '', '../escape']) assert.equal((await f.execute('math_legacy_workers', { action: 'recheck', ...args, [key]: value })).isError, true);
   }
   for (const key of ['all', 'force', 'timeoutSeconds', 'sessionPath', 'callToken', 'guard', 'role', 'readOnly', 'worker'])
-    assert.equal((await f.execute('math_project', { action: 'recheck', ...args, [key]: true })).isError, true);
+    assert.equal((await f.execute('math_legacy_workers', { action: 'recheck', ...args, [key]: true })).isError, true);
   assert.equal(f.calls.length, 0);
-  const reply = await f.execute('math_project', { action: 'recheck', ...args });
+  const reply = await f.execute('math_legacy_workers', { action: 'recheck', ...args });
   assert.equal(reply.isError, false); assert.equal(reply.details.code, 'RECHECK_NOT_NEEDED');
   assert.deepEqual(f.calls, [{ method: 'project.recheck', args, context }]); assert.equal(f.stages.length, 0);
 });
@@ -1267,7 +1271,7 @@ test('project actions forward original bytes and the exact Host context without 
     assert.equal(call.method, `project.${action}`); assert.deepEqual(call.args, args); assert.equal(call.context, context);
   }
   for (const action of ['start', 'stop']) {
-    assert.equal((await f.execute('math_project', { action, projectId: PROJECT })).isError, false);
+    assert.equal((await f.execute('math_project_main', { action, projectId: PROJECT, offset: 0 })).isError, false);
     assert.deepEqual(f.calls.at(-1).args, { projectId: PROJECT });
   }
   assert.equal(f.calls.some((call) => call.method === 'project.handles'), false);
@@ -1290,24 +1294,23 @@ test('M04 doctor registers a readonly action and keeps coded diagnostic failures
   assert.equal(calls.length, 1);
 });
 
-test('worker_models schema, normalization and routing preserve pagination and reject cross-action offsets', async t => {
+test('worker_models is paged only for legacy Main and rejects invalid bounds', async t => {
   const f = await fixture(t, { nativeProjects: true });
-  const { properties } = f.tools.get('math_project').parameters;
-  assert.equal(properties.offset.minimum, 0); assert.equal(properties.limit.maximum, 64);
-  assert.equal((await f.execute('math_project', { action: 'worker_models', projectId: PROJECT })).isError, true);
+  const { properties } = f.tools.get('math_project_main').parameters;
+  assert.equal(properties.offset.anyOf[0].minimum, 0); assert.equal(properties.limit.anyOf[0].maximum, 64);
+  assert.equal((await f.execute('math_project_main', { action: 'worker_models', projectId: PROJECT })).isError, true);
   f.projects.workerModels = async (args, ctx) => { f.calls.push({ method: 'project.worker_models', args, context: ctx }); return { projectId: args.projectId, models: [], catalogTiming: 'current-read' }; };
-  assert.equal((await f.execute('math_project', { action: 'worker_models', projectId: PROJECT, offset: 32, limit: 64 })).isError, false);
+  assert.equal((await f.execute('math_project_main', { action: 'worker_models', projectId: PROJECT, offset: 32, limit: 64 })).isError, false);
   assert.deepEqual(f.calls.at(-1), { method: 'project.worker_models', args: { projectId: PROJECT, offset: 32, limit: 64 }, context });
   for (const input of [{ action: 'worker_models', projectId: PROJECT, offset: -1 }, { action: 'worker_models', projectId: PROJECT, offset: 0.5 },
-    { action: 'worker_models', projectId: PROJECT, limit: 65 }, { action: 'worker_models', offset: 0 },
-    { action: 'result', projectId: PROJECT, offset: 0 }, { action: 'start', projectId: PROJECT, offset: 0 }]) {
-    const count = f.calls.length; assert.equal((await f.execute('math_project', input)).isError, true); assert.equal(f.calls.length, count);
+    { action: 'worker_models', projectId: PROJECT, limit: 65 }, { action: 'worker_models', offset: 0 }]) {
+    const count = f.calls.length; assert.equal((await f.execute('math_project_main', input)).isError, true); assert.equal(f.calls.length, count);
   }
 });
 
 test('project dispatch is exposed only to start and bound project assignment; legacy stays task-only', async t => {
   const f = await fixture(t, { nativeProjects: true }), model = { provider: 'p', id: 'one' };
-  assert.equal((await f.execute('math_project', { action: 'start', projectId: PROJECT, model, thinkingLevel: 'high' })).isError, false);
+  assert.equal((await f.execute('math_project_main', { action: 'start', projectId: PROJECT, model, thinkingLevel: 'high' })).isError, false);
   assert.deepEqual(f.calls.at(-1).args, { projectId: PROJECT, model, thinkingLevel: 'high' });
   assert.equal((await f.execute('math_assign', { task: 'dispatch', model, thinkingLevel: 'high' })).isError, false);
   assert.deepEqual(f.calls.at(-1).args, { task: 'dispatch', model, thinkingLevel: 'high' });
@@ -1315,7 +1318,7 @@ test('project dispatch is exposed only to start and bound project assignment; le
     { action: 'start', projectId: PROJECT, model, verifierModel: model },
     { action: 'start', projectId: PROJECT, thinkingLevel: 123 }]) {
     const before = f.calls.length;
-    assert.equal((await f.execute('math_project', input)).isError, true);
+    assert.equal((await f.execute(input.action === 'start' ? 'math_project_main' : 'math_project', input)).isError, true);
     assert.equal(f.calls.length, before);
   }
   f.controls.handled = false;
@@ -1337,13 +1340,14 @@ test('project controls reject unknown, identity and cross-action fields before r
     { action: 'status', projectId: PROJECT, workerId: 'worker-fixture' }, { action: 'stop', projectId: PROJECT, timeoutSeconds: 60 },
     { action: 'start', projectId: PROJECT, timeoutSeconds: 59 }, { action: 'start', projectId: PROJECT, timeoutSeconds: 2147484 },
     { action: 'start', projectId: PROJECT, timeoutSeconds: 60.5 }, { action: 'start', projectId: PROJECT, workerId: '../worker' },
+    { action: 'result', projectId: PROJECT, offset: 0 }, { action: 'list', limit: 65 },
     { action: 'result', projectId: PROJECT, factId: 'not-a-fact' }, { action: 'result', projectId: PROJECT, workerId: 'worker-fixture' },
     { action: ['list'] }, { action: '__proto__' }, { action: 'finalize' },
     ...['start', 'stop', 'result'].map((action) => ({ action })),
     { action: 'create', problem: 'x'.repeat(128 * 1024 + 1) },
-  ]) assert.equal((await f.execute('math_project', input)).isError, true);
+  ]) assert.equal((await f.execute(input.action === 'start' ? 'math_project_main' : 'math_project', input)).isError, true);
   assert.equal(f.calls.length, 0);
-  assert.equal((await f.execute('math_project', { action: 'start', projectId: PROJECT, timeoutSeconds: 900 })).isError, false);
+  assert.equal((await f.execute('math_project_main', { action: 'start', projectId: PROJECT, timeoutSeconds: 900 })).isError, false);
 });
 
 test('async handles routes assignment and Main tools, including graph reads and writes; every business call is forwarded', async (t) => {

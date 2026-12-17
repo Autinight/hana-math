@@ -88,7 +88,6 @@ const TOOL_ALIASES = Object.freeze({
   }),
   math_project: Object.freeze({
     project_id: 'projectId',
-    worker_id: 'workerId',
     run_id: 'runId',
     run_ids: 'runIds',
     fact_id: 'factId',
@@ -101,17 +100,20 @@ const TOOL_ALIASES = Object.freeze({
     research_mode: 'researchMode',
     operator_profile: 'operatorProfile',
     worker_policy: 'workerPolicy',
+    reference_projects: 'referenceProjects',
+    reference_project_ids: 'referenceProjectIds',
+  }),
+  math_legacy_workers: Object.freeze({
+    project_id: 'projectId',
+    run_id: 'runId',
+    worker_id: 'workerId',
     worker_labels: 'workerLabels',
     enabled_worker_ids: 'enabledWorkerIds',
     workerNames: 'workerLabels',
     worker_names: 'workerLabels',
-    thinking_level: 'thinkingLevel',
-    timeout_seconds: 'timeoutSeconds',
-    reference_projects: 'referenceProjects',
-    reference_project_ids: 'referenceProjectIds',
-    idempotency_key: 'idempotencyKey',
   }),
   math_project_main: Object.freeze({
+    idempotency_key: 'idempotencyKey',
     project_id: 'projectId',
     worker_id: 'workerId',
     fact_id: 'factId',
@@ -364,12 +366,12 @@ export function normalizeToolInput(toolName, raw, { allowNativeProjectFields = t
   if (Object.hasOwn(out, 'workerId') && (toolName !== 'math_assign' || allowNativeProjectFields)) {
     out.workerId = normalizeWorkerIdValue(out.workerId);
   }
-  if (toolName === 'math_project' && Array.isArray(out.enabledWorkerIds)) {
+  if (toolName === 'math_legacy_workers' && Array.isArray(out.enabledWorkerIds)) {
     out.enabledWorkerIds = out.enabledWorkerIds.map(normalizeWorkerIdValue);
   }
 
   // Normalize thinkingLevel harmless defaults ("auto" | "default" | "" | null -> omit)
-  if (Object.hasOwn(out, 'thinkingLevel') && ['math_assign', 'math_project', 'math_explore'].includes(toolName)) {
+  if (Object.hasOwn(out, 'thinkingLevel') && ['math_assign', 'math_project_main', 'math_explore'].includes(toolName)) {
     if (out.thinkingLevel === null || (typeof out.thinkingLevel === 'string' && /^(?:|auto|default)$/i.test(out.thinkingLevel.trim()))) {
       delete out.thinkingLevel;
     }
@@ -482,23 +484,25 @@ const ACTION_EXAMPLES = Object.freeze({
     doctor: { action: 'doctor', projectId: 'project-...' },
     result: { action: 'result', projectId: 'project-...', limit: 20 },
   }),
+  math_legacy_workers: Object.freeze({
+    stop: { action: 'stop', projectId: 'project-...', workerId: 'worker-1' },
+    recheck: { action: 'recheck', projectId: 'project-...', workerId: 'worker-1', runId: 'run-...' },
+    configure_workers: { action: 'configure_workers', projectId: 'project-...', workers: 3, workerLabels: { 'worker-1': 'Main Prover', 'worker-3': 'Counterexample Scout' } },
+  }),
   math_project: Object.freeze({
     create: {
       action: 'create',
       title: 'Project Title',
       problem: 'Full mathematical problem statement...',
-      workers: 2,
-      operatorProfile: 'Worker-1: deep proving (prefer gpt-5.4, xhigh). Worker-2: formal checks.',
+      operatorProfile: 'Keep the notation used in the original problem.',
     },
-    worker_models: { action: 'worker_models', projectId: 'project-...', offset: 0, limit: 50 },
-    start: { action: 'start', projectId: 'project-...', workerId: 'worker-1', model: { provider: 'openai', id: 'gpt-5.4' }, thinkingLevel: 'high' },
-    stop: { action: 'stop', projectId: 'project-...', workerId: 'worker-1' },
+    stop: { action: 'stop', projectId: 'project-...', researcher: 'Iris' },
+    recheck: { action: 'recheck', projectId: 'project-...', researcher: 'Iris', runId: 'run-...' },
     status: { action: 'status', projectId: 'project-...' },
     list: { action: 'list' },
     doctor: { action: 'doctor', projectId: 'project-...' },
     result: { action: 'result', projectId: 'project-...', limit: 20 },
     graph: { action: 'graph', projectId: 'project-...' },
-    recheck: { action: 'recheck', projectId: 'project-...', workerId: 'worker-1', runId: 'run-...' },
     reconcile_runs: { action: 'reconcile_runs', projectId: 'project-...', mode: 'inspect' },
     verification_reads: { action: 'verification_reads', projectId: 'project-...', runId: 'run-...', submissionId: 'sub-...' },
     resume_setup: { action: 'resume_setup', projectId: 'project-...' },
@@ -509,7 +513,6 @@ const ACTION_EXAMPLES = Object.freeze({
     ipc_usage: { action: 'ipc_usage', projectId: 'project-...' },
     set_max_rounds: { action: 'set_max_rounds', projectId: 'project-...', maxRounds: 0 },
     set_research_mode: { action: 'set_research_mode', projectId: 'project-...', researchMode: 'focused' },
-    configure_workers: { action: 'configure_workers', projectId: 'project-...', workers: 3, workerLabels: { 'worker-1': 'Main Prover', 'worker-3': 'Counterexample Scout' } },
     attach_reference: { action: 'attach_reference', projectId: 'project-...', referenceProjects: ['project-ref'] },
     detach_reference: { action: 'detach_reference', projectId: 'project-...', referenceProjectIds: ['project-ref'] },
     finalize: { action: 'finalize', projectId: 'project-...', factIds: ['0123456789abcdef'] },

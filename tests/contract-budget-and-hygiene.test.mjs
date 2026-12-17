@@ -174,7 +174,7 @@ test('tool-normalizer absorbs 30+ common LLM quirks while preserving security sp
     ['math_subgoal', { action: 'create', title: 'T', depends_on_fact_ids: [fid], depends_on_subgoal_ids: ['sg-00'] }, { action: 'create', title: 'T', dependsOnFactIds: [fid], dependsOnSubgoalIds: ['sg-00'] }],
     ['math_assign', { worker_id: 'W2', task: 'prove', subgoal_id: 'sg-01', display_title: 'L2', thinking_level: 'auto' }, { workerId: 'worker-2', task: 'prove', subgoalId: 'sg-01', displayTitle: 'L2' }],
     ['math_assign', { workerId: 'worker_7', task: 'prove', thinkingLevel: 'default' }, { workerId: 'worker-7', task: 'prove' }],
-    ['math_project', { action: 'start', project_id: 'project-1', worker_id: 'W1', thinking_level: '' }, { action: 'start', projectId: 'project-1', workerId: 'worker-1' }],
+    ['math_project_main', { action: 'start', project_id: 'project-1', worker_id: 'W1', thinking_level: '' }, { action: 'start', projectId: 'project-1', workerId: 'worker-1' }],
     ['math_project', { action: 'set_max_rounds', project_id: 'project-1', max_rounds: '12' }, { action: 'set_max_rounds', projectId: 'project-1', maxRounds: 12 }],
     ['math_project', { action: 'result', project_id: 'project-1', fact_id: fid, limit: '32' }, { action: 'result', projectId: 'project-1', factId: fid, limit: 32 }],
     ['math_goal_main', { action: 'acknowledge', project_id: 'project-1', goal_id: 'goal-1', generation: '3', control_at: '100', audit_at: '200' }, { action: 'acknowledge', projectId: 'project-1', goalId: 'goal-1', generation: 3, controlAt: 100, auditAt: 200 }],

@@ -22,7 +22,9 @@ const projects = Object.fromEntries(['create', 'list', 'status', 'assign', 'star
 projects.mainGoal = (action, args, ctx) => record('math_goal_main', action, args, ctx);
 projects.goal = (action, args, ctx) => record('math_goal', action, args, ctx);
 projects.status = (projectId, ctx) => record('math_project', 'status', { projectId }, ctx);
-projects.configureWorkers = (args, ctx) => record('math_project', 'configure_workers', args, ctx);
+projects.stop = (args, ctx) => record('math_project', 'stop', args, ctx);
+projects.recheck = (args, ctx) => record('math_project', 'recheck', args, ctx);
+projects.configureWorkers = (args, ctx) => record('math_legacy_workers', 'configure_workers', args, ctx);
 projects.refinement = (args, ctx, name) => record(name, args.action, args, ctx);
 legacy.status = (runId, ctx) => record('math_research', 'status', { runId }, ctx);
 projects.handles = () => true;
@@ -64,6 +66,7 @@ try {
     const empty = blanks('math_proof_refinement');
     const nomination = { body: 'A question', idempotencyKey: 'n'.repeat(128) };
     Object.assign(samples, {
+      math_legacy_workers: { action: 'configure_workers', projectId, workers: 2 },
       math_team_main: { action: 'spawn', researcher: 'Iris', task: 'Test equality.', decision: 'd' + '1'.repeat(20) },
       math_child_subgoal: { action: 'list' }, math_material_read: { path: 'PROBLEM.md' },
       math_team_goal: { action: 'status' }, math_team_subgoal: { action: 'delegate', subgoalId: 'sg-child', researchers: [] },
@@ -91,8 +94,12 @@ try {
     cases.push(['math_proof_refinement', { ...empty, ...save, taskBudget: {
       maxWorkers: 1, maxRounds: null, maxFacts: null, timeoutSeconds: null,
     } }, { ...save, taskBudget: { maxWorkers: 1 } }]);
+    for (const action of ['stop', 'recheck']) {
+      const target = { projectId, researcher: 'Iris', ...(action === 'recheck' && { runId: 'run-1' }) };
+      cases.push(['math_project', { action, ...target }, target]);
+    }
     for (const enabledWorkerIds of [[], ['worker-1']]) {
-      cases.push(['math_project', { action: 'configure_workers', projectId, enabledWorkerIds }, { projectId, enabledWorkerIds }]);
+      cases.push(['math_legacy_workers', { action: 'configure_workers', projectId, enabledWorkerIds }, { projectId, enabledWorkerIds }]);
     }
     const legacyIssue = { location: 'old', issue: 'No classification' };
     const classified = { verdict: 'wrong', repair_hints: 'Review the source.', verification_report: {
@@ -150,8 +157,8 @@ try {
     const denials = [
       ['math_goal_main', { action: 'complete', projectId, goalId, generation: 1, factIds: [] }],
       ['math_goal', { action: 'start', projectId, authorized: false }],
-      ['math_project', { action: 'status', projectId, workerId: 'worker-1' }],
-      ['math_project', { action: 'status', projectId, enabledWorkerIds: [] }],
+      ['math_project', { action: 'status', projectId, researcher: 'Iris' }],
+      ['math_legacy_workers', { action: 'stop', projectId, workerId: 'worker-1', enabledWorkerIds: [] }],
       ['math_research', { action: 'result', runId: 'run-fixture', factId: id, limit: 1 }],
       ['math_subgoal', { action: 'solve', subgoalId: 'sg-fixture', factIds: [] }],
       ['math_worker_context', { section: 'glossary', symbol: ' ' }],
