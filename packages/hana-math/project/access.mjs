@@ -200,7 +200,7 @@ export function createProjectAccess({
     return 'creator';
   }
 
-  async function boundMain(ctx, { readOnly = false } = {}) {
+  async function boundMain(ctx, { readOnly = false, finalStatus = false } = {}) {
     invocation(ctx);
     let matches = [...projects.values()].filter(p => p.meta.main?.sessionPath === ctx.sessionPath);
     if (!matches.length) {
@@ -209,7 +209,7 @@ export function createProjectAccess({
       matches = [...projects.values()].filter(p => own.some(row => row.path === ctx.sessionPath && row.sessionId !== null && row.sessionId === p.meta.main?.sessionId));
     }
     check(matches.length === 1, 'PROJECT_MAIN_DENIED');
-    await authorize(matches[0], ctx, true, undefined, { readOnly });
+    await authorize(matches[0], ctx, true, undefined, { readOnly, finalStatus });
     return matches[0];
   }
 

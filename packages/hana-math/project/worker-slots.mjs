@@ -696,7 +696,7 @@ export function createProjectWorkerSlots({
   }
 
   async function status(projectId, ctx) {
-    const p = projectId === undefined ? await boundMain(ctx, { readOnly: true }) : get(projectId);
+    const p = projectId === undefined ? await boundMain(ctx, { readOnly: true, finalStatus: isDisposeComplete() }) : get(projectId);
     if (isDisposeComplete()) {
       // Preserve the closed service's authorized cleanup observation without
       // admitting live work, refreshing runs, or changing ownership records.

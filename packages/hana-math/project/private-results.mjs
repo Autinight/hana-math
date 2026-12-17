@@ -56,7 +56,8 @@ export function createPrivateResults({ sdk, pool, store, research, get, getGoals
     if (freshProjects.has(p) || p.unconfirmedResults === false) return;
     const base = requestDir(projectId);
     const files = await store.list(base).catch(e => { if (e.code !== 'ENOENT') throw e; return []; });
-    const reserved = await pool.transaction(({ index }) => new Set(Object.keys(index.reservations)));
+    const reserved = await pool.transaction(({ index }) => new Set(Object.values(index.reservations)
+      .filter(lease => lease.projectId === projectId && lease.kind === 'goal').map(lease => lease.id)));
     let missing = 0;
     for (const file of files) {
       const key = file.slice(0, -5);
@@ -68,7 +69,7 @@ export function createPrivateResults({ sdk, pool, store, research, get, getGoals
         await terminal(request, { historical: true });
       } catch { missing++; }
     }
-    p.unconfirmedResults = missing > 0;
+    p.unconfirmedResults = missing > 0 ? true : reserved.size ? undefined : false;
   }
   function currentName(index, projectId, { workerId, membership }) {
     const members = index.grants[projectId]?.members;
