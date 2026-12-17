@@ -122,8 +122,10 @@
 | `math_project_main` | 切换已确认 | {{romanName}} is now working on {{newAssignment}}. Earlier submissions remain with {{oldAssignment}}. |
 | `math_project_main` | 原候选尚在核验 | The earlier candidate is still under review for {{oldAssignment}}. The assignment has not changed. |
 | `math_project_main` | 改派不完整 | Provide the complete replacement task and explicitly request reassignment. No change was made. |
-| `math_project_main` | 原任务已结束或替换 | The intended assignment is no longer current. Nothing was forwarded to its replacement. |
-| `math_project_main` | 指导投递不明 | Delivery to the intended run is unconfirmed. Check the original request before sending the message again. |
+| `math_project_main` | 已有指导待发 | Earlier guidance is still pending. Wait for the next Worker turn and check status before sending more. |
+| `math_project_main` | 委托或决定已过期 | The assignment or decision has changed. Check status and review the current task before giving new guidance. |
+| `math_project_main` | 旧回执无投递原因 | The request was not delivered. Check status before deciding whether the current assignment still needs guidance. |
+| `math_project_main` | 指导投递不明 | Delivery to the intended run is unconfirmed. Do not resend. Check status and the original request first. |
 | `math_project_main` | 缺少人员 | Set researcher to the exact Roman name shown in status. |
 | `math_project_main` | 未能接受新委托 | Check the researcher’s current availability before assigning new work. |
 | `math_project_main` | 已请求停止 | A stop is pending. Check the current assignment and wait for settlement. |

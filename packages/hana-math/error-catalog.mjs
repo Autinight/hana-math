@@ -88,6 +88,8 @@ const poolMessages = {
   POOL_INVALID_ROSTER: ['invalid_input', 'invalidList'],
   POOL_UNAVAILABLE: ['recoverable_state', 'poolUnavailable'],
   POOL_STOP_REQUESTED: ['recoverable_state', 'poolStopping'],
+  POOL_GUIDANCE_PENDING: ['recoverable_state', 'advicePending'],
+  POOL_STEER_UNDELIVERED: ['recoverable_state', 'steerUndelivered'],
   POOL_RESEARCHER_REQUIRED: ['invalid_input', 'noResearcher'],
   POOL_TASK_REQUIRED: ['invalid_input', 'noTask'],
   POOL_GUIDANCE_REQUIRED: ['invalid_input', 'noGuidance'],
@@ -143,6 +145,7 @@ export function classifyToolError(code, { cause = null, args = null, toolName = 
   if (Object.hasOwn(poolMessages, code)) {
     const [category, key, child] = poolMessages[code];
     const message = code === 'POOL_DECISION_STALE' && action === 'stop' ? lines.staleStop
+      : code === 'POOL_DECISION_STALE' && action === 'steer' ? lines.staleSteer
       : lines[action === 'delegate' && child ? child : key];
     return { category, message, retryable: false };
   }

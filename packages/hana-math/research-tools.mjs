@@ -1669,8 +1669,12 @@ export async function registerMathResearch(sdk, researchService, projects, { pap
         if (name === 'math_team_main' && input.action === 'status') fields(input, ['action', 'projectId', 'cursor'], ['action']);
         if (name === 'math_team_main' && ['spawn', 'stop', 'steer'].includes(input.action)) {
           validatedAction = input.action;
-          const response = teamReceipt(await projects.teamCommand(input, context));
-          return reply(response, ['refused', 'not-started', 'undelivered'].includes(response.state));
+          const response = teamReceipt(await projects.teamCommand(input, context), input.action);
+          if (response.state === 'undelivered') {
+            const error = toolError({ code: response.code ?? 'POOL_STEER_UNDELIVERED' }, name, input.action);
+            return reply({ ...response, error }, true);
+          }
+          return reply(response, ['refused', 'not-started'].includes(response.state));
         }
         name = teamBase[name];
       }

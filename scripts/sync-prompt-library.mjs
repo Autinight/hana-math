@@ -162,6 +162,8 @@ select('tools/control', {
   unmatched: 'The researcher could not be matched', acceptedAssignment: 'Assignment {{assignmentLabel}} accepted',
   startedAssignment: '{{romanName}} started {{assignmentLabel}}. Available', startReleased: '{{romanName}} did not start.',
   adviceAccepted: 'Guidance accepted for', reassignmentPending: 'Reassignment is pending.',
+  advicePending: 'Earlier guidance is still pending.', staleSteer: 'The assignment or decision has changed.',
+  steerUndelivered: 'The request was not delivered.', steerUnknown: 'Delivery to the intended run is unconfirmed.',
   startUnknown: 'Startup for {{romanName}} is unconfirmed',
 });
 select('recovery', {

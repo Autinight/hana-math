@@ -75,10 +75,11 @@ export function teamInput(name, input, schema) {
   return clean;
 }
 
-export function teamReceipt(result) {
+export function teamReceipt(result, action) {
   const key = ({
     refused: 'refused', started: 'startedAssignment', 'not-started': 'startReleased',
-    unconfirmed: result.assignment ? 'startUnknown' : null, pending: 'reassignmentPending',
+    unconfirmed: action === 'steer' ? 'steerUnknown' : result.assignment ? 'startUnknown' : null,
+    pending: 'reassignmentPending',
     accepted: result.assignment ? 'acceptedAssignment' : 'adviceAccepted',
   })[result.state];
   if (!key || !result.researcher) return result;

@@ -387,9 +387,10 @@ test('Main can distinguish queued guidance, stale assignments, stops and failed 
     ['POOL_GUIDANCE_PENDING', /earlier guidance.*wait/i],
     ['POOL_DECISION_STALE', /assignment.*status/i],
     ['POOL_STOP_REQUESTED', /stop.*wait/i],
+    ['POOL_STEER_UNDELIVERED', /not delivered.*status/i],
   ];
   for (const [code, next] of reasons) {
-    const res = await steer({ state: 'undelivered', code });
+    const res = await steer({ state: 'undelivered', ...(code !== 'POOL_STEER_UNDELIVERED' && { code }) });
     assert.equal(res.isError, true);
     assert.equal(res.details.error.code, code);
     assert.equal(res.details.error.category, 'recoverable_state');
@@ -401,7 +402,7 @@ test('Main can distinguish queued guidance, stale assignments, stops and failed 
   await metrics.flush();
   const q = metrics.query({ tool: 'math_team_main', action: 'steer' });
   assert.equal(q.summary.successCount, 2);
-  assert.equal(q.byErrorCategory.recoverable_state, 3);
+  assert.equal(q.byErrorCategory.recoverable_state, reasons.length);
   assert.equal(q.byErrorCategory.internal_error, 1);
   const expected = [...reasons.map(([code]) => [code, 'recoverable_state']), ['RESEARCH_TOOL_FAILED', 'internal_error']].sort();
   assert.deepEqual(q.recentErrors.map(e => [e.errorCode, e.errorCategory]).sort(), expected);
