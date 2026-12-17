@@ -980,7 +980,7 @@ export function createResearchRunExecution({
       if (privateWorker) await currentAssignment();
       return value;
     }
-    const call = workerCall(r.meta, binding, tool, args);
+    const call = workerCall(r, binding, tool, args);
     let attempt, submissionStage = 'input', prepareBusyError;
     const job = (async () => {
       if (privateWorker) await currentAssignment();

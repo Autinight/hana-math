@@ -31,7 +31,7 @@
 2. **判断是否重启过。** 进程内普通暂停可带着在途任务恢复。重启后按需加载历史，若显示 `historicalDeferred`，恢复时 `recoveryReadiness` 还会核对现任会话、其他运行、核验、写入和清理。旧范围结清不代表全项目就绪。恢复 Main 不重启旧 Worker。已保存的派工模型在实际启动时检查，不因闲置成员的模型离线阻止恢复。
 3. **先诊断再修复。** Worker 正常结束且证据齐全会自动结清。持续阻塞先查 `doctor`，外部助手可用 `math_project reconcile_runs` 的 `inspect` 检查原运行。`apply` 和 `recheck` 可能取消调度、终止会话或判任务失败，只用于明确授权的异常修复。
 
-外部助手通过 `creator` 鉴权后，可在 `math_project doctor` 的 `runs` 中按 `runId` 查退役成员的原罗马名及 [Worker 工具失败](../../packages/hana-math/research/worker-failures.mjs)。`workerToolFailures` 随运行记录保存，保留最近 32 次已绑定的调用失败。按 `assignmentVersion`、调用时间 `at`、工具、操作和错误码核对。`section=review` 只关联本委托的 `submissionId`，`verificationState` 是调用当时的状态。换题前的提交显示 `assignment-mismatch`，证据不足显示 `unknown`。旧记录缺失、宿主在绑定前拒绝、异常退出前尚未保存的调用都不能据此推断。Main 和应用全局统计不提供这些明细。
+外部助手通过 `creator` 鉴权后，可在 `math_project doctor` 的 `runs` 中按 `runId` 查退役成员的原罗马名及 [Worker 工具失败](../../packages/hana-math/research/worker-failures.mjs)。`workerToolFailures` 随运行记录保存，保留最近 32 次已绑定的调用失败。按 `assignmentVersion`、调用时间 `at`、工具、操作和错误码核对。读取意见或因待审而无法交卷、再提交时，只关联本委托的 `submissionId`。`verificationState` 是调用当时的状态。换题前的提交显示 `assignment-mismatch`，证据不足显示 `unknown`。旧记录缺失、宿主在绑定前拒绝、异常退出前尚未保存的调用都不能据此推断。Main 和应用全局统计不提供这些明细。
 
 ## 何时换 Main
 
