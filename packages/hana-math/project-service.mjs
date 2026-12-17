@@ -380,7 +380,7 @@ export async function createProjectService(sdk, { pool = createPrivatePool(sdk),
     workspaceDashboard,
   } = dashboard;
   workerSlots = createProjectWorkerSlots({
-    sdk,
+    sdk, pool,
     store,
     contexts,
     profiles,
@@ -443,11 +443,17 @@ export async function createProjectService(sdk, { pool = createPrivatePool(sdk),
   async function stop(args, ctx) {
     const p = get(args.projectId);
     if (p.meta.schemaVersion !== 2) return legacyStop(args, ctx);
-    fields(args, ['projectId', 'force'], ['projectId']);
+    fields(args, ['projectId', 'researcher', 'force'], ['projectId']);
     check(!Object.hasOwn(args, 'force') || typeof args.force === 'boolean', 'PROJECT_INVALID_INPUT');
     check(await authorize(p, ctx) === 'creator', 'POOL_LEGACY_DENIED');
     live(p);
-    await stopWorkersInternal(p.meta.projectId, args.force === true);
+    if (Object.hasOwn(args, 'researcher')) {
+      const names = await pool.authorizedNames(p.meta.projectId);
+      live(p);
+      const target = workersOf(p.meta).find(w => names.has(w.workerId) && names.get(w.workerId) === args.researcher);
+      check(target, 'POOL_NAME_UNAVAILABLE');
+      await workerSlots.requestWorkerStops(p, [target], args.force === true);
+    } else await stopWorkersInternal(p.meta.projectId, args.force === true);
     return dispatch.status(p, ctx);
   }
 

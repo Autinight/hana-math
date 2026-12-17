@@ -313,7 +313,15 @@ export function createPrivatePool(sdk) {
     });
   }
 
-  return Object.freeze({ settings, saveProfile, authorize, roster, transaction, team, subscribe });
+  function authorizedNames(projectId) {
+    return transaction(({ index }) => {
+      const grant = index.grants[projectId];
+      requirePool(grant, 'POOL_ROSTER_REQUIRED');
+      return new Map(grant.members.map(({ id }) => [id, index.people[id].romanName]));
+    });
+  }
+
+  return Object.freeze({ settings, saveProfile, authorize, roster, authorizedNames, transaction, team, subscribe });
 }
 
 export function publicResearcher({ romanName, description, cost, accepting, active }) {

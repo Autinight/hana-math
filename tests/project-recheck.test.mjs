@@ -3,6 +3,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import path from 'node:path';
+import { createPrivatePool } from '../packages/hana-math/private-pool.mjs';
 import { fixture, origin, APP } from './helpers/project-service-fixture.mjs';
 
 async function assigned(t, behavior = {}) {
@@ -84,7 +85,7 @@ test('recheck refuses unknown/default/extra inputs, wrong worker and duplicate r
 });
 
 for (const change of ['creator-object', 'creator-id', 'creator-path', 'rejected', 'project-id', 'worker-object', 'worker-id', 'membership', 'duplicate-owner', 'other-worker-object', 'other-runs-unknown', 'extras-unknown'])
-  test(`recheck synchronous guard detects ${change} across Research await`, async t => {
+  test(`recheck revalidates ownership for ${change} across Research await`, async t => {
     const { f, p, args } = await assigned(t), record = await loaded(t, f, p);
     const file = path.join(f.dataDir, 'research/projects', p.projectId, 'project.json'), bytes = await fs.readFile(file), before = counts(f);
     const old = { creator: record.creator, worker: record.worker, projectId: record.projectId, rejected: record.creatorRejected,
@@ -105,7 +106,13 @@ for (const change of ['creator-object', 'creator-id', 'creator-path', 'rejected'
       if (change === 'extras-unknown') record.extraWorkers = {};
     };
     try {
-      await assert.rejects(f.service.recheck(args, origin), { code: ['worker-object', 'worker-id', 'membership', 'duplicate-owner', 'other-worker-object', 'other-runs-unknown', 'extras-unknown'].includes(change) ? 'PROJECT_WORKER_MISMATCH' : 'PROJECT_RECHECK_CHANGED' });
+      if (['worker-object', 'other-worker-object', 'creator-object'].includes(change)) {
+        assert.equal((await f.service.recheck(args, origin)).code, 'RECHECK_NOT_NEEDED');
+      } else {
+        const code = ['worker-id', 'membership', 'duplicate-owner', 'other-runs-unknown', 'extras-unknown'].includes(change)
+          ? 'PROJECT_WORKER_MISMATCH' : 'PROJECT_RECHECK_CHANGED';
+        await assert.rejects(f.service.recheck(args, origin), { code });
+      }
       assert.equal(f.calls.rechecks.length, 1); assert.deepEqual(counts(f), before); assert.deepEqual(await fs.readFile(file), bytes);
     } finally {
       record.creator = old.creator; record.creator.sessionId = old.creatorId; record.creator.sessionPath = old.creatorPath;
@@ -113,3 +120,35 @@ for (const change of ['creator-object', 'creator-id', 'creator-path', 'rejected'
       record.worker.workerId = old.workerId; record.worker.runs = old.runs; record.extraWorkers = old.extras; record.extraWorkers[0].runs = [];
     }
   });
+
+test('private recovery and a directed operator stop use the authorized owner of this run', async t => {
+  const f = await fixture(t, { privatePool: true, recoveryIdle: true });
+  const pool = createPrivatePool(f.sdk);
+  const researchers = ['Iris', 'Rowan'];
+  for (const romanName of researchers) {
+    await pool.saveProfile({ expectedRevision: 0, changes: { romanName, displayName: 'Same', cost: 1,
+      model: { provider: 'fixture-provider', id: 'fixture-model' } } }, { actor: 'operator', guard() {} });
+  }
+  const { projectId, context } = await f.create({ problem: 'Test A.', startGoal: false });
+  await f.service.privateProjectSettings('authorize', { projectId, researchers, capacity: 2, expectedRevision: 0 }, () => {});
+  await f.service.goal('start', { projectId, authorized: true }, origin);
+  for (const researcher of researchers) {
+    const team = await f.service.status(projectId, context);
+    const { decision } = team.researchers.find(row => row.romanName === researcher);
+    await f.service.teamCommand({ action: 'spawn', researcher, decision, task: 'Check ' + researcher }, context);
+  }
+  const [runId, other] = [...f.jobs.keys()];
+  const args = { projectId, runId, researcher: 'Iris' };
+  await assert.rejects(f.service.recheck({ ...args, researcher: 'Rowan' }, origin), { code: 'PROJECT_WORKER_MISMATCH' });
+  await assert.rejects(f.service.recheck(args, context), { code: 'PROJECT_OWNER_DENIED' });
+  assert.equal(f.calls.rechecks, undefined);
+  await f.service.stop({ projectId, researcher: 'Iris', force: true }, origin);
+  assert.deepEqual(f.calls.stops.map(row => row.runId), [runId]);
+  assert.notEqual(f.jobs.get(other).state, 'stopped');
+  await f.service.verificationReads({ projectId, runId, submissionId: 'submission-1' }, origin);
+  assert.equal(f.calls.readAudits[0].workerId, f.jobs.get(runId).workerId);
+  const recovery = await f.service.recheck(args, origin);
+  assert.equal(recovery.researcher, 'Iris');
+  assert.equal(f.calls.rechecks[0].workerId, f.jobs.get(runId).workerId);
+  assert.doesNotMatch(JSON.stringify(recovery), /person-|workerId|Same/);
+});

@@ -19,7 +19,7 @@ import {
 } from './primitives.mjs';
 
 export function createProjectWorkerSlots({
-  sdk,
+  sdk, pool,
   store,
   contexts,
   profiles,
@@ -544,6 +544,16 @@ export function createProjectWorkerSlots({
     });
   }
 
+  function runOwner(meta, runId) {
+    const rows = workersOf(meta);
+    check((meta.extraWorkers === undefined || Array.isArray(meta.extraWorkers)) && Array.isArray(rows)
+      && rows.every(w => Array.isArray(w?.runs)), 'PROJECT_WORKER_MISMATCH');
+    const matches = rows.flatMap(w => w.runs.filter(id => id === runId).map(() => w.workerId));
+    const valid = meta.schemaVersion === 2 ? isResearcherId : isProjectWorkerId;
+    check(matches.length === 1 && valid(matches[0]), 'PROJECT_WORKER_MISMATCH');
+    return matches[0];
+  }
+
   async function verificationReads(args, ctx) {
     fields(args, ['projectId', 'runId', 'submissionId']);
     const ids = Object.fromEntries(['projectId', 'runId', 'submissionId'].map(key => [key, contextId(args[key])]));
@@ -552,10 +562,10 @@ export function createProjectWorkerSlots({
     await budget.step(() => authorize(p, ctx, false, guard, { readOnly: true }));
     let workerId;
     const membership = () => {
-      guard(); const all = workersOf(p.meta);
-      const owners = all.filter(w => w && Array.isArray(w.runs)).flatMap(w => w.runs.filter(id => id === ids.runId).map(() => w.workerId));
-      check(all.every(w => object(w) && isProjectWorkerId(w.workerId)) && owners.length === 1 && (workerId === undefined || workerId === owners[0]), 'PROJECT_WORKER_MISMATCH');
-      workerId = owners[0];
+      guard();
+      const owner = runOwner(p.meta, ids.runId);
+      check(workerId === undefined || workerId === owner, 'PROJECT_WORKER_MISMATCH');
+      workerId = owner;
     };
     membership();
     check(typeof research.projectVerificationReads === 'function', 'PROJECT_READ_AUDIT_UNAVAILABLE');
@@ -566,37 +576,50 @@ export function createProjectWorkerSlots({
     return research.projectVerificationReads({ ...ids, workerId }, { recheck, budget });
   }
 
-  async function recheck(args, ctx) {
-    fields(args, ['projectId', 'workerId', 'runId']);
-    check([Object.prototype, null].includes(Object.getPrototypeOf(args)) && Reflect.ownKeys(args).length === 3
-      && ['projectId', 'workerId', 'runId'].every(key => Object.getOwnPropertyDescriptor(args, key)?.enumerable === true
-        && Object.hasOwn(Object.getOwnPropertyDescriptor(args, key), 'value')), 'PROJECT_INVALID_INPUT');
-    const ids = Object.fromEntries(['projectId', 'workerId', 'runId'].map(key => [key, contextId(args[key])]));
-    const p = get(ids.projectId), meta = p.meta, creator = meta.creator, main = meta.main;
-    const creatorId = creator?.sessionId, creatorPath = creator?.sessionPath, rejected = meta.creatorRejected, callerPath = ctx?.sessionPath;
-    const mainId = main?.sessionId, mainAgent = main?.agentId;
-    let worker, members;
+  async function recoveryAccess(projectId, ctx, changedCode) {
+    const p = get(projectId), creatorId = p.meta.creator?.sessionId, creatorPath = p.meta.creator?.sessionPath;
+    const callerPath = ctx?.sessionPath;
+    let bound;
     const guard = () => {
       openForBusiness();
-      check(projects.get(ids.projectId) === p && p.meta === meta && meta.projectId === ids.projectId
-        && meta.creator === creator && creator?.sessionId === creatorId && creator?.sessionPath === creatorPath
-        && meta.creatorRejected === rejected && meta.main === main && main?.sessionId === mainId && main?.agentId === mainAgent
-        && ctx?.sessionPath === callerPath, 'PROJECT_RECHECK_CHANGED');
-      if (!worker) return;
-      const all = workersOf(meta), owners = all.flatMap(w => Array.isArray(w?.runs) ? w.runs.filter(id => id === ids.runId).map(() => w) : []);
-      check((!Object.hasOwn(meta, 'extraWorkers') || Array.isArray(meta.extraWorkers)) && all.length === members.length && all.every((w, i) => w === members[i])
-        && all.every(w => workerRecordValid(w, w?.workerId) && isProjectWorkerId(w.workerId)
-          && w.runs.every(id => typeof id === 'string' && /^run-[a-z0-9][a-z0-9-]{0,59}$/.test(id)))
-        && new Set(all.map(w => w.workerId)).size === all.length && all.filter(w => w === worker).length === 1
-        && worker.workerId === ids.workerId && owners.length === 1 && owners[0] === worker, 'PROJECT_WORKER_MISMATCH');
+      const { creator, creatorRejected, main } = p.meta;
+      check(projects.get(projectId) === p && p.meta.projectId === projectId && !creatorRejected
+        && creator?.sessionId === creatorId && creator?.sessionPath === creatorPath
+        && ctx?.sessionPath === callerPath, changedCode);
+      if (bound) check(main?.sessionId === bound.sessionId && main?.agentId === bound.agentId, changedCode);
     };
-    // Authorization precedes any run/membership lookup. readOnly prevents locator
-    // migration only: creator, bound main, or parent main (for subprojects) may settle cleanup fences.
-    await authorizeRecoveryActor(p, ctx, guard); guard();
-    members = workersOf(meta); worker = members.find(w => w?.workerId === ids.workerId);
-    check(worker, 'PROJECT_WORKER_MISMATCH'); guard();
+    const actor = await authorizeRecoveryActor(p, ctx, guard);
+    if (actor === 'main') bound = { sessionId: p.meta.main.sessionId, agentId: p.meta.main.agentId };
+    if (p.meta.schemaVersion === 2) check(actor === 'creator', 'PROJECT_OWNER_DENIED');
+    guard();
+    return { p, guard };
+  }
+
+  async function recheck(args, ctx) {
+    const named = Object.hasOwn(args ?? {}, 'researcher');
+    const keys = ['projectId', named ? 'researcher' : 'workerId', 'runId'];
+    fields(args, keys);
+    check([Object.prototype, null].includes(Object.getPrototypeOf(args)) && Reflect.ownKeys(args).length === keys.length
+      && keys.every(key => Object.getOwnPropertyDescriptor(args, key)?.enumerable === true
+        && Object.hasOwn(Object.getOwnPropertyDescriptor(args, key), 'value')), 'PROJECT_INVALID_INPUT');
+    const projectId = contextId(args.projectId), runId = contextId(args.runId);
+    const { p, guard } = await recoveryAccess(projectId, ctx, 'PROJECT_RECHECK_CHANGED');
+    check((p.meta.schemaVersion === 2) === named, 'PROJECT_WORKER_MISMATCH');
+    const workerId = runOwner(p.meta, runId);
+    if (named) {
+      const names = await pool.authorizedNames(projectId);
+      check(names.has(workerId) && names.get(workerId) === args.researcher, 'PROJECT_WORKER_MISMATCH');
+    } else check(workerId === contextId(args.workerId), 'PROJECT_WORKER_MISMATCH');
+    const membership = () => {
+      guard();
+      check(runOwner(p.meta, runId) === workerId, 'PROJECT_WORKER_MISMATCH');
+    };
+    membership();
     check(typeof research.projectWorkerRecheck === 'function', 'PROJECT_RECHECK_UNAVAILABLE');
-    return research.projectWorkerRecheck(ids, { guard });
+    const result = await research.projectWorkerRecheck({ projectId, workerId, runId }, { guard: membership });
+    if (!named) return result;
+    const { workerId: _, ...receipt } = result;
+    return { ...receipt, researcher: args.researcher };
   }
 
   async function reconcileRuns(args, ctx) {
@@ -608,22 +631,14 @@ export function createProjectWorkerSlots({
       args.runIds.forEach(id => check(typeof id === 'string' && /^run-[a-z0-9][a-z0-9-]{0,59}$/.test(id), 'PROJECT_INVALID_INPUT'));
       check(new Set(args.runIds).size === args.runIds.length, 'PROJECT_INVALID_INPUT');
     }
-    const p = get(projectId), meta = p.meta, creator = meta.creator, main = meta.main;
-    const creatorId = creator?.sessionId, creatorPath = creator?.sessionPath, rejected = meta.creatorRejected, callerPath = ctx?.sessionPath;
-    const mainId = main?.sessionId, mainAgent = main?.agentId;
-    const guard = () => {
-      openForBusiness();
-      check(projects.get(projectId) === p && p.meta === meta && meta.projectId === projectId
-        && meta.creator === creator && creator?.sessionId === creatorId && creator?.sessionPath === creatorPath
-        && meta.creatorRejected === rejected && meta.main === main && main?.sessionId === mainId && main?.agentId === mainAgent
-        && ctx?.sessionPath === callerPath, 'PROJECT_RECONCILE_CHANGED');
-    };
-    await authorizeRecoveryActor(p, ctx, guard); guard();
-    const workers = workersOf(meta);
+    const { p, guard } = await recoveryAccess(projectId, ctx, 'PROJECT_RECONCILE_CHANGED');
+    const selected = args.runIds && new Set(args.runIds);
+    const workers = workersOf(p.meta);
     const ownerByRun = new Map();
     for (const w of workers) {
       const ids = new Set([...(Array.isArray(w.runs) ? w.runs : []), ...(w.lastRun ? [w.lastRun] : []), ...(w.start?.runId ? [w.start.runId] : [])]);
       for (const runId of ids) {
+        if (selected && !selected.has(runId)) continue;
         check(!ownerByRun.has(runId) || ownerByRun.get(runId) === w, 'PROJECT_WORKER_MISMATCH');
         ownerByRun.set(runId, w);
       }
@@ -636,6 +651,8 @@ export function createProjectWorkerSlots({
     });
     if (targets.length === 0) return { projectId, mode: args.mode, projectUpdated: false, allSettled: true, runs: [] };
     check(typeof research.projectWorkerReconcile === 'function', 'PROJECT_RECONCILE_UNAVAILABLE');
+    const names = p.meta.schemaVersion === 2 ? await pool.authorizedNames(projectId) : null;
+    guard();
     const outcome = await research.projectWorkerReconcile({ projectId, targets, mode: args.mode }, { guard });
     guard();
     let projectUpdated = false;
@@ -663,7 +680,8 @@ export function createProjectWorkerSlots({
     return {
       projectId, mode: args.mode, projectUpdated,
       allSettled: outcome.runs.every(r => r.settled === true),
-      runs: outcome.runs.map(({ view: _view, ...rest }) => rest),
+      runs: outcome.runs.map(({ view: _view, workerId, ...row }) => names
+        ? { ...row, researcher: names.get(workerId) ?? null } : { workerId, ...row }),
     };
   }
 
