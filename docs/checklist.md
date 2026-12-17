@@ -81,6 +81,7 @@
 | T05–T06、T10–T12 | `research-bindings`、`project-main-session`、`research/run-execution`、`research/verification`、`subproject-phase3` | 旧 Main 保留派题与启动，普通新模式仅 spawn/steer，限时规划用 `math_timed_assign`，总结拒绝再派。B2 三种交卷、同源控制与结果附件通过。普通和覆盖核验用独立声明，报告的作者、候选和问题分类按 B3 验证。父题 14 动作，子题及限时 7 个本地动作，仅获权读者有 list/get。旧子题先复现委派可见，修复后本地创建与拒绝孙级均通过。跨组 1,618/1,618，官方参数层 52 个研究声明通过 | 原有项目按已保存的会话兼容，重新选择时收窄。宿主实际下发仍需 H |
 | T13、G37 | `project-references`、`reference-read`、`research-tools`、`main-goal-worker-integration` | 参考读取九动作按挂载范围路由。单一挂载、重名和完整 ID、撤挂、空目录、部分和失败、长文中段条件与跨项目续读均与 G37、T14–T15 交叉验证 | 合成来源，未接触用户研究工作区 |
 | A06、G12 恢复和回执 | `project/access.mjs`、`project/main-handoff.mjs`、`project/private-dispatch.mjs`、`error-catalog.mjs`、`37df255` | D04 原回归要求失效的旧 Worker 模型阻止 Main 恢复。复现 blocked 后改验 Main 可恢复、委托原样保存、实际启动才拒绝、没有重复运行。其余八种恢复阻断均保留。按 Main 真实身份、工具和在途工作校验，不绑定整个项目。项目和权限等 1,550/1,550。私池错误归回五类，恢复建议指向可用操作，定向 198/198 | 首次启用团队仍按 C07 核实明确授权的配置。暂停与撤权保留真实代次约束 |
+| G14、T43–T48 长回执 | `workflow-tools.mjs`、`read-pages.mjs`、`refiner-orchestration`、`agent-ergonomics-wave2`、`skill-contract` | 先复现提取已提交而全文回执超过 32 KiB。按 `nextRead` 取同版根证明，多字节、反斜线、引号和中尾条件逐字重组，跨身份、改详情、游标重放写入均拒绝，仅一份版本。列表保留整项，动态有效性每页重算。T47 十三个业务键加一个只读游标。两处 Skill 样本从源稿同步。集成 508/508 | 动态有效性时间只随整条记录返回。分页比较结论、证据与正文，忽略本次重新检查的时间 |
 
 ## A 开工基线
 

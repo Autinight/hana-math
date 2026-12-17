@@ -149,6 +149,8 @@ export function classifyToolError(code, { cause = null, args = null, toolName = 
 
   switch (code) {
     // --- Recoverable State Errors (machine-readable recovery path) ---
+    case 'READ_POSITION_INVALID':
+      return { category: 'recoverable_state', retryable: false, message: 'Discard the earlier pages and restart this read with the current selection.' };
     case 'PROJECT_WORKER_REQUIRED':
     case 'PROJECT_WORKER_DISABLED': {
       const required = code === 'PROJECT_WORKER_REQUIRED';

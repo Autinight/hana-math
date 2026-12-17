@@ -808,7 +808,7 @@ test('Rework A1: pruned extract returns prunedFactIds + fact_unprune hint, truly
     targetStatement: stmtB,
     title: 'Re-extracted B after unprune',
     concludingFactId: null,
-    artifactFamilyId: null,
+    artifactFamilyId: null, cursor: null,
     setCanonical: null,
     target: null,
     confirm: null,

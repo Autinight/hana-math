@@ -650,6 +650,14 @@ test('Wave 2A: start_refinement never calls reconcile_runs and preserves recover
   assert.equal(started.details.ok, true, JSON.stringify(started.details));
   assert.equal('reconciledHistory' in started.details, false);
 
+  env.projects.startRefinement = t.mock.fn(async () => ({
+    ...started.details, task: { objective: 'A'.repeat(40000) },
+  }));
+  const large = await start.execute({ ...input, detail: 'full' });
+  assert.ok(Buffer.byteLength(large.content[0].text) <= 32768);
+  assert.deepEqual(large.details.nextRead, { action: 'task_get', projectId: env.projectId, taskId: started.details.taskId });
+  assert.equal(env.projects.startRefinement.mock.callCount(), 1);
+
   env.projects.startRefinement = async () => {
     throw Object.assign(new Error('Worker unsettled'), { code: 'PROJECT_WORKER_UNSETTLED' });
   };
@@ -955,7 +963,9 @@ test('Wave 2A+2C: workflow tools satisfy narrow recursive Strict Schema, work th
         : def.name === 'decide_refinement_review'
           ? 9
           : 7;
-    assert.ok(Object.keys(def.parameters.properties).length <= cap, `${def.name} must stay narrow (<= ${cap} params)`);
+    const fields = new Set(Object.keys(def.parameters.properties));
+    if (def.name === 'manage_proof_artifact') assert.ok(fields.delete('cursor'));
+    assert.ok(fields.size <= cap, `${def.name} must stay narrow (<= ${cap} business parameters)`);
     checkRecursiveStrict(def.parameters, def.name);
   }
 

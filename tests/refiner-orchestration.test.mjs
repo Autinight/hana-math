@@ -180,11 +180,11 @@ async function realCoreFixture(t, options = {}) {
   return f;
 }
 
-async function completedWorkflow(t, multiple = false) {
+async function completedWorkflow(t, multiple = false, proof = 'The product of two real numbers of the same sign is nonnegative.') {
   const f = await realCoreFixture(t, { deferHistoricalWork: true });
   const { projectId, context } = await f.create({ problem: 'Prove the synthetic bound.' });
   const statement = '定理 T. For every x,\n  $x^2 \\ge 0$.';
-  const root = await seedVerifiedFact(f.dataDir, projectId, { statement, proof: 'The product of two real numbers of the same sign is nonnegative.' });
+  const root = await seedVerifiedFact(f.dataDir, projectId, { statement, proof });
   const factIds = [root];
   if (multiple) factIds.push(await seedVerifiedFact(f.dataDir, projectId, { statement: 'The bound is sharp at zero.', proof: 'Substituting zero makes both sides equal to zero.' }));
   const { goalId, generation } = await f.service.goal('status', { projectId }, origin);
@@ -409,7 +409,7 @@ test('manage_proof_artifact derives only a null single-root goal_proof and never
   const { tools, projectId, root, statement, start } = await completedWorkflow(t);
   const extract = (overrides = {}) => tools.get('manage_proof_artifact').execute({
     action: 'extract', projectId, artifactId: null, rootFactIds: [root], artifactKind: 'goal_proof',
-    targetStatement: null, title: null, concludingFactId: null, artifactFamilyId: null,
+    targetStatement: null, title: null, concludingFactId: null, artifactFamilyId: null, cursor: null,
     setCanonical: false, target: null, confirm: null, detail: 'full', context: origin, ...overrides,
   });
   for (const args of [{ targetStatement: '' }, { targetStatement: '  ' }, { artifactKind: 'independent_result' },
@@ -429,11 +429,53 @@ test('manage_proof_artifact derives only a null single-root goal_proof and never
   assert.equal((await extract({ targetStatement: statement })).details.artifact.contentHash, artifact.contentHash);
 });
 
+test('T47 long proof extraction commits once and the authorized get reconstructs that exact version', async t => {
+  const proof = 'Suppose $x\\in\\mathbb R$.\n' + '“界” $\\alpha$ '.repeat(1200)
+    + '\nUse this only for $x\\ne 0$.\n' + 'Case "B". '.repeat(2100) + '\nEquality holds at $x=0$.';
+  const { tools, projectId, root, context } = await completedWorkflow(t, false, proof);
+  const tool = tools.get('manage_proof_artifact');
+  const call = (args, ctx = origin) => tool.execute({
+    ...Object.fromEntries(tool.parameters.required.map(name => [name, null])),
+    projectId, detail: 'full', ...args, context: ctx,
+  });
+  const extract = { action: 'extract', artifactKind: 'goal_proof', rootFactIds: [root] };
+  const created = await call(extract);
+  assert.equal(created.details.ok, true, JSON.stringify(created.details.error));
+  assert.ok(Buffer.byteLength(created.content[0].text) <= 32768);
+  const { artifactId } = created.details;
+  assert.ok(artifactId);
+  const get = created.details.nextRead;
+  assert.deepEqual(get, { action: 'get', projectId, artifactId, detail: 'full' });
+  let cursor = null, text = '', version, pages = 0;
+  do {
+    const part = await call({ ...get, cursor });
+    assert.equal(part.details.ok, true, JSON.stringify(part.details.error));
+    assert.ok(Buffer.byteLength(part.content[0].text) <= 32768);
+    const { readVersion, fragment, nextCursor, hasMore } = part.details;
+    version ??= readVersion;
+    assert.equal(readVersion, version);
+    assert.equal(fragment.group, 'facts');
+    assert.equal(fragment.field, 'proof');
+    assert.equal(fragment.start, [...text].length);
+    text += fragment.text;
+    cursor = nextCursor;
+    assert.equal(hasMore, !!cursor);
+    if (++pages === 1) {
+      assert.ok(cursor);
+      assert.equal((await call({ ...get, cursor }, context)).details.error.code, 'PROJECT_OWNER_DENIED');
+      assert.equal((await call({ ...get, cursor, detail: 'summary' })).details.error.code, 'READ_POSITION_INVALID');
+      assert.equal((await call({ ...extract, cursor })).details.error.code, 'WORKFLOW_INVALID_INPUT');
+    }
+  } while (cursor);
+  assert.equal(text, proof);
+  assert.equal((await call({ action: 'list', detail: 'summary' })).details.count, 1);
+});
+
 test('restore summaries identify the restored proof and distinguish family from canonical pointers', async t => {
   const { tools, projectId, root } = await completedWorkflow(t);
   const manage = (args) => tools.get('manage_proof_artifact').execute({
     projectId, artifactId: null, rootFactIds: null, artifactKind: null, targetStatement: null, title: null,
-    concludingFactId: null, artifactFamilyId: null, setCanonical: null, target: null, confirm: null,
+    concludingFactId: null, artifactFamilyId: null, cursor: null, setCanonical: null, target: null, confirm: null,
     detail: 'summary', context: origin, ...args,
   }).then(r => r.details);
   const extract = { action: 'extract', rootFactIds: [root], artifactKind: 'goal_proof', setCanonical: false, detail: 'full' };
@@ -480,7 +522,7 @@ test('external and bound Director sign proof changes without transferring earlie
   const { f, projectId, root, tools, start, context } = await completedWorkflow(t);
   const manage = (args, ctx) => tools.get('manage_proof_artifact').execute({
     projectId, artifactId: null, rootFactIds: null, artifactKind: null, targetStatement: null, title: null,
-    concludingFactId: null, artifactFamilyId: null, setCanonical: null, target: null, confirm: null, detail: 'full', ...args, context: ctx,
+    concludingFactId: null, artifactFamilyId: null, cursor: null, setCanonical: null, target: null, confirm: null, detail: 'full', ...args, context: ctx,
   }).then(r => r.details);
   const extract = { action: 'extract', rootFactIds: [root], artifactKind: 'goal_proof', setCanonical: false };
   const first = await manage(extract, external);

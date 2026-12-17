@@ -826,7 +826,7 @@ export default {
     "workerTask": "Optional mathematical directions for the planned work. Defaults to the objective.",
     "type": "Choose replace, bypass, consolidate or rebuild to describe the intended change. Defaults to bypass.",
     "idempotencyKey": "Optional identifier for this operation. Reuse only with the original inputs to recover the same request.",
-    "detail": "Return a summary by default. Choose full for the underlying records available for this operation."
+    "detail": "Return a summary by default. Choose full for the available records. When a write returns nextRead, follow that read without repeating the write."
   },
   "submit_refinement_review": {
     "$": "Submit verified candidate roots for review against the original target and branch constraints. An independent coverage check may follow.",
@@ -843,7 +843,7 @@ export default {
     "replacementMap[].assumptionsConfirmed": "Set true only after accounting for each additional premise. This acknowledgment cannot establish goal coverage.",
     "replacementMap[].downstreamRebuiltFactIds": "Identify verified results rebuilt to handle the changed implication.",
     "replacementMap[].note": "Explain why the revised argument can use this replacement.",
-    "detail": "Return a summary by default. Choose full for the underlying records available for this operation."
+    "detail": "Return a summary by default. Choose full for the available records. When a write returns nextRead, follow that read without repeating the write."
   },
   "create_paper_from_artifact": {
     "$": "Create a paper workspace pinned to one valid Proof Artifact and its content hash. Later pointer changes leave the manuscript’s source fixed.",
@@ -853,7 +853,7 @@ export default {
     "brief": "Give the Editor the intended audience, emphasis and scope of the paper.",
     "autoDraft": "Request an Editor session after creation. Defaults to true and requires the writing roles to be ready. Use false for a workspace alone.",
     "idempotencyKey": "Optional identifier for this operation. Reuse only with the original inputs to recover the same request.",
-    "detail": "Return a summary by default. Choose full for the underlying records available for this operation."
+    "detail": "Return a summary by default. Choose full for the available records. When a write returns nextRead, follow that read without repeating the write."
   },
   "fork_project_from_proof": {
     "$": "Start a new workspace for the same question or derive an independent problem from a verified proof. The mounted dependency graph is read-only.",
@@ -869,7 +869,7 @@ export default {
     "confirmSupersede": "Set true only with explicit authorization to make the previous generation read-only for research.",
     "startGoal": "Request a separate Goal in the new project. Defaults to false.",
     "idempotencyKey": "Optional identifier for this operation. Reuse only with the original inputs to recover the same request.",
-    "detail": "Return a summary by default. Choose full for the underlying records available for this operation.",
+    "detail": "Return a summary by default. Choose full for the available records. When a write returns nextRead, follow that read without repeating the write.",
     "researchers": "Give only the exact Roman names authorized for this project. An empty list means no researcher may receive an assignment.",
     "capacity": "Set a positive integer limit on points in use at once across the project and its children. This is not a Worker count."
   },
@@ -893,7 +893,8 @@ export default {
     "setCanonical": "Set true only to make this extraction canonical. Defaults to false even for the first version.",
     "target": "For restore, family changes only that family’s current version. The default, canonical, changes both the family and the project selection.",
     "confirm": "For restore, set true only after explicit approval of the change.",
-    "detail": "Return a summary by default. Choose full for the underlying records available for this operation."
+    "detail": "Return a summary by default. Choose full for the available records. When a write returns nextRead, follow that read without repeating the write.",
+    "cursor": "For list or get, pass nextCursor with the same project, action, version and detail. Start with null. Never repeat a write to read more."
   },
   "decide_refinement_review": {
     "$": "Carry out a separate decision by the user or Director on a refinement task. Publishing a candidate requires explicit approval of its exact review.",
@@ -910,7 +911,7 @@ export default {
     "promoteCanonical": "For merge_promote only, set true to select the new canonical version or false to leave the current selection. Null follows whether the baseline was canonical.",
     "confirm": "Set true only after explicit approval to merge, save separately or abandon.",
     "reason": "Record the decision’s rationale or the mathematical direction for further work.",
-    "detail": "Return a summary by default. Choose full for the underlying records available for this operation."
+    "detail": "Return a summary by default. Choose full for the available records. When a write returns nextRead, follow that read without repeating the write."
   },
   "math_horizons": {
     "$": "Find an idea, research direction, nomination or candidate question across projects. Open one record for its history and a current check of the evidence attached to its claims.",

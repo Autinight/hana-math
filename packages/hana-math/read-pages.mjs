@@ -12,7 +12,7 @@ const natural = v => Number.isSafeInteger(v) && v >= 0;
 const invalid = () => { throw Object.assign(new Error('Discard the earlier pages and start again with the current selection.'), { code: 'READ_POSITION_INVALID' }); };
 const tooLarge = () => { throw Object.assign(new Error('Cannot deliver a complete reading envelope.'), { code: 'READ_ENVELOPE_LIMIT' }); };
 const enc = parts => 'r1_' + Buffer.from(JSON.stringify(parts)).toString('base64url');
-const headers = ['ok', 'authority', 'projectId', 'referenceProjectId', 'readOnlyReference', 'warning', 'section',
+const headers = ['ok', 'action', 'artifactId', 'authority', 'projectId', 'referenceProjectId', 'readOnlyReference', 'warning', 'section',
   'paperId', 'activeVersion', 'path', 'mode', 'view', 'exploreId', 'status', 'planId', 'branchId', 'taskId', 'level', 'subgoalId', 'submissionId', 'partial', 'subgoalStatus', 'subgoalCounts'];
 
 function position(scope, args, list) {
@@ -50,7 +50,7 @@ function chunk(text, offset, build) {
 function projection(item) {
   // Keep metadata beside ordinary long text. Composite records have a lossless
   // JSON fallback, with an explicit encoding and a path for reconstruction.
-  const fields = ['markdown', 'text', 'task', 'theorem', 'statement', 'evidence', 'claim', 'content', 'report'];
+  const fields = ['markdown', 'proof', 'text', 'task', 'theorem', 'statement', 'evidence', 'claim', 'content', 'report'];
   if (typeof item === 'string') return { text: item, encoding: 'text' };
   if (item && typeof item === 'object' && !Array.isArray(item)) {
     for (const field of fields) {

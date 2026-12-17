@@ -1,3 +1,5 @@
+import { MODEL_TOOL_TEXT_BYTES } from './fact-page.mjs';
+import { readCursorSchema, readPages } from './read-pages.mjs';
 import { toolDeclaration } from './tool-text.mjs';
 import { strictifyJsonSchema, validateAgainstRawSchema, validateStrictJsonSchemaValue } from './action-registry.mjs';
 import { classifyToolError } from './error-catalog.mjs';
@@ -221,6 +223,7 @@ const MANAGE_PROOF_ARTIFACT_RAW_SCHEMA = {
     setCanonical: { type: 'boolean' },
     target: { type: 'string', enum: ['canonical', 'family'] },
     confirm: { type: 'boolean' },
+    cursor: readCursorSchema,
     detail: { type: 'string', enum: ['summary', 'full'] },
   },
 };
@@ -263,6 +266,42 @@ function assertNoSpoofKeys(input) {
   for (const key of Object.keys(input)) {
     check(!SPOOF_KEYS.has(key), 'WORKFLOW_INVALID_INPUT', `Forbidden identity/authority parameter "${key}"`);
   }
+}
+
+const fits = result => Buffer.byteLength(JSON.stringify(result)) <= MODEL_TOOL_TEXT_BYTES;
+
+function writeReceipt(name, result, detail) {
+  const payload = summarizeWorkflowResult(name, result, detail);
+  if (detail !== 'full' || fits(payload)) return payload;
+  const receipt = summarizeWorkflowResult(name, result);
+  const { projectId, taskId, paperId, artifactId } = receipt;
+  const nextRead = taskId ? { action: 'task_get', projectId, taskId }
+    : paperId ? { action: 'status', paperId }
+    : artifactId ? { action: 'get', projectId, artifactId, detail: 'full' }
+    : { action: 'status', projectId };
+  return { ...receipt, complete: false, nextRead };
+}
+
+function proofReply(result, input, ctx) {
+  if (input.action === 'extract' || input.action === 'restore') {
+    return writeReceipt('manage_proof_artifact', result, input.detail);
+  }
+  const payload = summarizeWorkflowResult('manage_proof_artifact', result, input.detail);
+  if (!input.cursor && fits(payload)) return payload;
+  // Re-evaluate validity on each read. Only the time of that check varies independently of the evidence.
+  function entry(record) {
+    if (!record.currentValidity) return record;
+    const { checkedAt, ...currentValidity } = record.currentValidity;
+    return { ...record, currentValidity };
+  }
+  let page = payload;
+  if (payload.artifact) {
+    const { facts, ...artifact } = entry(payload.artifact);
+    page = { ...payload, artifactId: artifact.artifactId, artifact, facts };
+  } else if (payload.artifacts) {
+    page = { ...payload, artifacts: payload.artifacts.map(entry) };
+  }
+  return readPages(['manage_proof_artifact', ctx.sessionPath], input, () => page);
 }
 
 export function buildWorkflowToolDefinitions({ projects, proofArtifacts = projects?.proofArtifacts, papers } = {}) {
@@ -343,7 +382,7 @@ export function buildWorkflowToolDefinitions({ projects, proofArtifacts = projec
             branch: started.branch,
             task: started.task,
           };
-          return reply(summarizeWorkflowResult('start_refinement', fullResult, cleaned.detail || 'summary'));
+          return reply(writeReceipt('start_refinement', fullResult, cleaned.detail));
         } catch (err) {
           if (err?.code === 'PROOF_ARTIFACT_NOT_FOUND') err = fail('ID_NOT_FOUND', 'The selected baseline was not found.');
           return workflowErrorReply(err, resolvedArgs || cleaned || input);
@@ -399,7 +438,7 @@ export function buildWorkflowToolDefinitions({ projects, proofArtifacts = projec
             diff: prep.diff,
             candidateReview: prep.candidateReview,
           };
-          return reply(summarizeWorkflowResult('submit_refinement_review', fullResult, cleaned.detail || 'summary'));
+          return reply(writeReceipt('submit_refinement_review', fullResult, cleaned.detail));
         } catch (err) {
           return workflowErrorReply(err, resolvedArgs || cleaned || input);
         }
@@ -462,7 +501,7 @@ export function buildWorkflowToolDefinitions({ projects, proofArtifacts = projec
             artifactId: artifact.artifactId,
             artifactDisplayVersion: artifact.displayVersion ?? null,
           };
-          return reply(summarizeWorkflowResult('create_paper_from_artifact', fullResult, cleaned.detail || 'summary'));
+          return reply(writeReceipt('create_paper_from_artifact', fullResult, cleaned.detail));
         } catch (err) {
           return workflowErrorReply(err, resolvedArgs || cleaned || input);
         }
@@ -537,7 +576,7 @@ export function buildWorkflowToolDefinitions({ projects, proofArtifacts = projec
             ok: true,
             ...forked,
           };
-          const result = summarizeWorkflowResult('fork_project_from_proof', fullResult, cleaned.detail || 'summary');
+          const result = writeReceipt('fork_project_from_proof', fullResult, cleaned.detail);
           if (forked.generationStatus) {
             result.generationStatus = forked.generationStatus;
             delete result.nextStep;
@@ -572,8 +611,15 @@ export function buildWorkflowToolDefinitions({ projects, proofArtifacts = projec
           check(projects && typeof projects.manageProofArtifact === 'function',
             'WORKFLOW_UNAVAILABLE', 'Proof Artifact management service unavailable');
 
-          const { projectId } = cleaned;
-
+          const { projectId, action, detail = 'summary', cursor, ...options } = cleaned;
+          const allowed = {
+            list: ['cursor'], get: ['cursor', 'artifactId'], restore: ['artifactId', 'target', 'confirm'],
+            extract: ['rootFactIds', 'artifactKind', 'targetStatement', 'title', 'concludingFactId', 'artifactFamilyId', 'setCanonical'],
+          }[action];
+          for (const key of Object.keys(cleaned)) {
+            check(['action', 'projectId', 'detail'].includes(key) || allowed.includes(key),
+              'WORKFLOW_INVALID_INPUT', `Leave ${key} null for ${action}.`);
+          }
           if (cleaned.action === 'get' || cleaned.action === 'restore') {
             check(cleaned.artifactId, 'WORKFLOW_INVALID_INPUT', `artifactId is required for action "${cleaned.action}".`);
           }
@@ -587,28 +633,10 @@ export function buildWorkflowToolDefinitions({ projects, proofArtifacts = projec
               'WORKFLOW_INVALID_INPUT', 'targetStatement is required except for single-root goal_proof extraction.');
           }
 
-          const res = await projects.manageProofArtifact({
-            action: cleaned.action,
-            projectId,
-            ...(cleaned.artifactId ? { artifactId: cleaned.artifactId } : {}),
-            ...(cleaned.rootFactIds ? { rootFactIds: cleaned.rootFactIds } : {}),
-            ...(cleaned.artifactKind ? { artifactKind: cleaned.artifactKind } : {}),
-            ...(cleaned.action === 'extract' ? { targetStatement: cleaned.targetStatement ?? null } : {}),
-            ...(cleaned.title ? { title: cleaned.title } : {}),
-            ...(cleaned.concludingFactId ? { concludingFactId: cleaned.concludingFactId } : {}),
-            ...(cleaned.artifactFamilyId ? { artifactFamilyId: cleaned.artifactFamilyId } : {}),
-            ...(cleaned.setCanonical !== undefined ? { setCanonical: cleaned.setCanonical } : {}),
-            ...(cleaned.target ? { target: cleaned.target } : {}),
-            ...(cleaned.confirm !== undefined ? { confirm: cleaned.confirm } : {}),
-          }, ctx);
-
-          const fullResult = {
-            ok: true,
-            action: cleaned.action,
-            projectId,
-            ...res,
-          };
-          return reply(summarizeWorkflowResult('manage_proof_artifact', fullResult, cleaned.detail || 'summary'));
+          if (action === 'extract') options.targetStatement ??= null;
+          const res = await projects.manageProofArtifact({ action, projectId, ...options }, ctx);
+          const query = { action, projectId, ...options, cursor, detail };
+          return reply(await proofReply({ ok: true, action, projectId, ...res }, query, ctx));
         } catch (err) {
           return workflowErrorReply(err, resolvedArgs || cleaned || input);
         }
@@ -657,7 +685,7 @@ export function buildWorkflowToolDefinitions({ projects, proofArtifacts = projec
             decision: cleaned.decision,
             ...res,
           };
-          const result = summarizeWorkflowResult('decide_refinement_review', fullResult, cleaned.detail || 'summary');
+          const result = writeReceipt('decide_refinement_review', fullResult, cleaned.detail);
           return reply(result, result.ok === false);
         } catch (err) {
           return workflowErrorReply(err, resolvedArgs || cleaned || input);

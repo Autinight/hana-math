@@ -27,7 +27,7 @@
 | `start_refinement` | `workerTask` | 字符串 | 是·可空 | Optional mathematical directions for the planned work. Defaults to the objective. |
 | `start_refinement` | `type` | 字符串 | 是·可空 | Choose replace, bypass, consolidate or rebuild to describe the intended change. Defaults to bypass. |
 | `start_refinement` | `idempotencyKey` | 字符串 | 是·可空 | Optional identifier for this operation. Reuse only with the original inputs to recover the same request. |
-| `start_refinement` | `detail` | 字符串 | 是·可空 | Return a summary by default. Choose full for the underlying records available for this operation. |
+| `start_refinement` | `detail` | 字符串 | 是·可空 | Return a summary by default. Choose full for the available records. When a write returns nextRead, follow that read without repeating the write. |
 
 ### C 情境回执
 
@@ -61,7 +61,7 @@
 | `submit_refinement_review` | `replacementMap[].assumptionsConfirmed` | 布尔 | 是·可空 | Set true only after accounting for each additional premise. This acknowledgment cannot establish goal coverage. |
 | `submit_refinement_review` | `replacementMap[].downstreamRebuiltFactIds` | 字符串数组 | 是·可空 | Identify verified results rebuilt to handle the changed implication. |
 | `submit_refinement_review` | `replacementMap[].note` | 字符串 | 是·可空 | Explain why the revised argument can use this replacement. |
-| `submit_refinement_review` | `detail` | 字符串 | 是·可空 | Return a summary by default. Choose full for the underlying records available for this operation. |
+| `submit_refinement_review` | `detail` | 字符串 | 是·可空 | Return a summary by default. Choose full for the available records. When a write returns nextRead, follow that read without repeating the write. |
 
 ### C 情境回执
 
@@ -90,7 +90,7 @@
 | `create_paper_from_artifact` | `brief` | 字符串 | 是·可空 | Give the Editor the intended audience, emphasis and scope of the paper. |
 | `create_paper_from_artifact` | `autoDraft` | 布尔 | 是·可空 | Request an Editor session after creation. Defaults to true and requires the writing roles to be ready. Use false for a workspace alone. |
 | `create_paper_from_artifact` | `idempotencyKey` | 字符串 | 是·可空 | Optional identifier for this operation. Reuse only with the original inputs to recover the same request. |
-| `create_paper_from_artifact` | `detail` | 字符串 | 是·可空 | Return a summary by default. Choose full for the underlying records available for this operation. |
+| `create_paper_from_artifact` | `detail` | 字符串 | 是·可空 | Return a summary by default. Choose full for the available records. When a write returns nextRead, follow that read without repeating the write. |
 
 ### C 情境回执
 
@@ -131,7 +131,7 @@
 | `fork_project_from_proof` | `confirmSupersede` | 布尔 | 是·可空 | Set true only with explicit authorization to make the previous generation read-only for research. |
 | `fork_project_from_proof` | `startGoal` | 布尔 | 是·可空 | Request a separate Goal in the new project. Defaults to false. |
 | `fork_project_from_proof` | `idempotencyKey` | 字符串 | 是·可空 | Optional identifier for this operation. Reuse only with the original inputs to recover the same request. |
-| `fork_project_from_proof` | `detail` | 字符串 | 是·可空 | Return a summary by default. Choose full for the underlying records available for this operation. |
+| `fork_project_from_proof` | `detail` | 字符串 | 是·可空 | Return a summary by default. Choose full for the available records. When a write returns nextRead, follow that read without repeating the write. |
 
 ### C 情境回执
 
@@ -150,6 +150,8 @@
 | `fork_project_from_proof` | 上游不可查 | The source lineage could not be verified. Validity is undetermined until the source is available. |
 
 ## T47 manage_proof_artifact
+
+长记录按最终序列化长度分页。提取或恢复已提交而全文超页时，按 `nextRead` 指定版本调用 `get`，其余必填空键补 `null`。分页的版本记录将 `facts` 列在 `artifact` 旁，按返回顺序读取。`fragment` 标明字段、索引、编码及位置。逐页重新检查当前有效性，分页中省略检查时刻，保留版本证据和有效性结论。
 
 动作均带 `projectId`。公开入口 `restore.target` 空值的实际缺省是 `canonical`。不套用底层服务自身的 `auto` 缺省。`list` 的公开处理器没有按族过滤。指针改变不动已绑定的论文，也不替换证明中的 Fact。
 
@@ -180,7 +182,8 @@
 | `manage_proof_artifact` | `setCanonical` | 布尔 | 是·可空 | Set true only to make this extraction canonical. Defaults to false even for the first version. |
 | `manage_proof_artifact` | `target` | 字符串 | 是·可空 | For restore, family changes only that family’s current version. The default, canonical, changes both the family and the project selection. |
 | `manage_proof_artifact` | `confirm` | 布尔 | 是·可空 | For restore, set true only after explicit approval of the change. |
-| `manage_proof_artifact` | `detail` | 字符串 | 是·可空 | Return a summary by default. Choose full for the underlying records available for this operation. |
+| `manage_proof_artifact` | `detail` | 字符串 | 是·可空 | Return a summary by default. Choose full for the available records. When a write returns nextRead, follow that read without repeating the write. |
+| `manage_proof_artifact` | `cursor` | 字符串 | 是·可空 | For list or get, pass nextCursor with the same project, action, version and detail. Start with null. Never repeat a write to read more. |
 
 ### C 情境回执
 
@@ -226,7 +229,7 @@
 | `decide_refinement_review` | `promoteCanonical` | 布尔 | 是·可空 | For merge_promote only, set true to select the new canonical version or false to leave the current selection. Null follows whether the baseline was canonical. |
 | `decide_refinement_review` | `confirm` | 布尔 | 是·可空 | Set true only after explicit approval to merge, save separately or abandon. |
 | `decide_refinement_review` | `reason` | 字符串 | 是·可空 | Record the decision’s rationale or the mathematical direction for further work. |
-| `decide_refinement_review` | `detail` | 字符串 | 是·可空 | Return a summary by default. Choose full for the underlying records available for this operation. |
+| `decide_refinement_review` | `detail` | 字符串 | 是·可空 | Return a summary by default. Choose full for the available records. When a write returns nextRead, follow that read without repeating the write. |
 
 ### C 情境回执
 

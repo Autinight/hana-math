@@ -16,7 +16,7 @@ To identify the versions of a synthetic project, use `manage_proof_artifact`.
   "detail": "summary",
   "artifactId": null, "rootFactIds": null, "artifactKind": null, "targetStatement": null,
   "title": null, "concludingFactId": null, "artifactFamilyId": null, "setCanonical": null,
-  "target": null, "confirm": null
+  "target": null, "confirm": null, "cursor": null
 }
 ```
 
@@ -30,9 +30,11 @@ If the version is known, inspect its stored closure and current checks with `man
   "detail": "full",
   "rootFactIds": null, "artifactKind": null, "targetStatement": null, "title": null,
   "concludingFactId": null, "artifactFamilyId": null, "setCanonical": null, "target": null,
-  "confirm": null
+  "confirm": null, "cursor": null
 }
 ```
+
+Follow `nextCursor` with the same selection until the last page. If extraction or restoration returns `nextRead`, read that version with `get`. Do not repeat the write.
 
 A pointer change selects an existing version. A new proof needs evidence of its own. An archived dependency can still support an intact historical version. Check any invalidation or unreadable source before recommending reuse.
 

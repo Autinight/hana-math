@@ -1170,7 +1170,7 @@ test('Agent-First Workflow Tools: manage_proof_artifact & decide_refinement_revi
       targetStatement: null,
       title: null,
       concludingFactId: null,
-      artifactFamilyId: null,
+      artifactFamilyId: null, cursor: null,
       setCanonical: null,
       target: null,
       confirm: null,
