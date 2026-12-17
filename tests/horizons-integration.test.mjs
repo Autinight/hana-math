@@ -271,12 +271,14 @@ for (const role of ['operator', 'director']) test(`${role} can create and start 
 });
 
 test('links recover prepared and queued handoffs across sessions without disclosing the pinned draft', async t => {
-  const destination = 'project-destination', taskId = 'setup-1';
+  const destination = 'project-destination', taskId = 'setup-1', problem = 'Private question';
   const { call, switchAgent } = await setup(t, { projects: {
     async create() { return { projectId: destination, taskId }; },
-    async horizonReceipt() { return { projectId: destination, taskId, state: 'preparing' }; },
+    async horizonReceipt() {
+      return { projectId: destination, taskId, state: 'preparing', problem, workers: 2, startGoal: false, referenceProjectIds: [] };
+    },
   } });
-  const { candidateGoalId } = await call('_curate', { action: 'candidate', body: 'Private question', reason: 'Private motivation', idempotencyKey: 'q' });
+  const { candidateGoalId } = await call('_curate', { action: 'candidate', body: problem, reason: 'Private motivation', idempotencyKey: 'q' });
   const prepared = await call('_handoff', { action: 'prepare', candidateGoalId, expectedVersion: 1, mode: 'create', workers: 2, idempotencyKey: 'h' });
   switchAgent('math-b');
   const links = await call('_handoff', { action: 'links', candidateGoalId });
