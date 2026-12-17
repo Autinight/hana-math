@@ -585,6 +585,7 @@ test('App-wide concurrency semaphore bounds simultaneous sdk.runtime.start calls
   await fs.chmod(path.join(packageRoot, metadata.executable), 0o700);
 
   let active = 0, peak = 0;
+  const releaseFirstBatch = deferred();
   const runtimes = new Map();
   const sdk = {
     dataDir,
@@ -596,11 +597,13 @@ test('App-wide concurrency semaphore bounds simultaneous sdk.runtime.start calls
         const request = JSON.parse(await fs.readFile(input.args[4], 'utf8'));
         const info = { runtimeId: request.requestId, runtime: 'command', profile: 'scoped', network: 'none', state: 'ready', exitCode: null };
         runtimes.set(request.requestId, { info, resultPath: input.args[5] });
+        // Start the overflow observation window only after all three slots are occupied.
+        if (runtimes.size === 3) setTimeout(releaseFirstBatch.resolve, 15);
         return info;
       },
       async watch(id) {
         const entry = runtimes.get(id);
-        await new Promise((r) => setTimeout(r, 15));
+        await releaseFirstBatch.promise;
         await fs.writeFile(entry.resultPath, JSON.stringify({ schemaVersion: 1, requestId: id, ok: true, result: { id } }), { mode: 0o600 });
         entry.info = { ...entry.info, state: 'exited', exitCode: 0 };
         active -= 1;
@@ -616,7 +619,6 @@ test('App-wide concurrency semaphore bounds simultaneous sdk.runtime.start calls
     },
   };
 
-  // Three separate bridge instances (e.g. 5 workers + main + dashboard) sharing one sdk.runtime
   const bridges = Array.from({ length: 6 }, () => createResearchRuntime(sdk, {
     packageRoot, platform: 'darwin', arch: 'arm64', timeoutMs: 5000, cleanupTimeoutMs: 500, maxConcurrentRuntimes: 3,
   }));
