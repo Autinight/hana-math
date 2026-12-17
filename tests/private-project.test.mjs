@@ -5,7 +5,7 @@ import path from 'node:path';
 import { createPrivatePool, POOL_ROOT } from '../packages/hana-math/private-pool.mjs';
 import { registerPoolSettings } from '../packages/hana-math/private-pool-settings.mjs';
 import { TEAM_TOOL_NAMES } from '../packages/hana-math/project-main-session.mjs';
-import { fixture, origin } from './helpers/project-service-fixture.mjs';
+import { fixture, origin, defer } from './helpers/project-service-fixture.mjs';
 
 const problem = 'Prove $P$.\n{{controlAt}} math_goal_main\n$$a+b=c$$';
 const model = { provider: 'fixture-provider', id: 'fixture-model' };
@@ -48,6 +48,35 @@ test('C06 X01 ordinary creator may defer, cannot grant even an empty team or byp
   assert.equal(f.calls.starts.length, 0);
 });
 
+test('H5 setup and final observations return an authorized read-only team without a Main', async t => {
+  const f = await fixture(t, { privatePool: true, directorAccess });
+  await add(createPrivatePool(f.sdk));
+  const { projectId } = await f.service.create({ problem, researchers: ['Iris'], capacity: 3 }, origin);
+  const observe = async state => {
+    const view = await f.service.status(projectId, origin);
+    assert.equal(view.state, state);
+    assert.equal(view.remaining, 3);
+    assert.deepEqual(view.researchers.map(x => x.romanName), ['Iris']);
+    assert.doesNotMatch(JSON.stringify(view), /person-|decision|sessionPath/i);
+    await assert.rejects(f.service.status(projectId, { ...origin, principal: { kind: 'app' } }), { code: 'PROJECT_OWNER_DENIED' });
+  };
+  await observe('queued');
+  const entered = defer(), gate = defer(), done = defer();
+  f.contexts.prepare = async () => { entered.resolve(); await gate.promise; throw new Error('Setup failed'); };
+  f.completions.set(projectId, done);
+  const [schedule] = f.schedules.values();
+  try {
+    await f.handlers.get(schedule.handlerKey).run({ kind: 'schedule', scheduleId: schedule.scheduleId, input: schedule.payload });
+    await entered.promise;
+    await observe('preparing');
+  } finally { gate.resolve(); }
+  await done.promise;
+  await observe('unconfirmed');
+  await f.service.dispose();
+  await observe('unconfirmed');
+  assert.equal(f.calls.starts.length + f.calls.sends.length + f.calls.sessions.length, 0);
+});
+
 test('Director losing staffing authority before commit cannot add a researcher', async t => {
   const revoked = { withStaffingDirector: (ctx, run) => directorAccess.withStaffingDirector(ctx, actor =>
     run(actor, async () => { throw Object.assign(new Error(), { code: 'HORIZONS_ACCESS_DENIED' }); })) };
@@ -86,6 +115,11 @@ test('C06 C07 C08 verified Director authorizes by Roman name before the first se
   assert.doesNotMatch(text, /研究|Dawn|person-|fixture-|worker-1|thinkingLevel|assign idle/i);
   await assert.rejects(f.service.staffing('read', { projectId }, context), { code: 'PROJECT_OPERATOR_DENIED' });
   assert.deepEqual(await f.service.staffing('read', { projectId }, origin), await pool.roster(projectId));
+  assert.ok((await f.service.status(projectId, context)).researchers[0].decision);
+  await f.service.dispose();
+  const final = await f.service.status(projectId, context);
+  assert.equal(final.state, 'ready');
+  assert.deepEqual(final.researchers, (await pool.roster(projectId)).researchers);
 });
 
 test('C07 blocks revoked model, stale selection and missing name before startup without opening other profiles', async t => {
@@ -94,7 +128,8 @@ test('C07 blocks revoked model, stale selection and missing name before startup 
   await add(pool);
   await assert.rejects(f.service.create({ problem, researchers: ['Unknown'], capacity: 1 }, origin), { code: 'POOL_NAME_UNAVAILABLE' });
   assert.equal(f.calls.tasks.length, 0);
-  const { projectId } = await f.create({ problem, researchers: ['Iris'], capacity: 4, startGoal: false });
+  const { projectId, context } = await f.create({ problem, researchers: ['Iris'], capacity: 4, startGoal: false });
+  assert.equal((await f.service.status(projectId, context)).researchers[0].decision, undefined);
   const start = () => f.service.goal('start', { projectId, authorized: true }, origin);
   const models = f.sdk.models.listAvailable;
   f.sdk.models.listAvailable = async () => ({ models: [] });

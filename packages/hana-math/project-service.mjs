@@ -485,6 +485,7 @@ export async function createProjectService(sdk, { pool = createPrivatePool(sdk),
     const result = await workerStatus(projectId, ctx);
     const p = get(result.projectId);
     if (p.meta.schemaVersion !== 2) return result;
+    if (disposeComplete || p.meta.state !== 'ready') return roster.status(p);
     return dispatch.status(p, ctx);
   }
   async function setup(p) {

@@ -56,12 +56,13 @@ function validate(args) {
 function choices(scope, row, stop) {
   const { member, active } = row;
   const identity = [scope, member.id, member.membership, row.romanName];
-  if (!active) return row.accepting
+  const canAssign = scope.state === 'active' && scope.goalId;
+  if (!active) return canAssign && row.accepting
     ? { decision: observation('spawn', identity, row.cost, member.step ?? 0) } : {};
   if (active.kind !== 'goal' || active.switching) return {};
   const target = [identity, active.id, active.version];
   return {
-    ...(!stop && !active.change && { decision: observation('steer', target, member.step ?? 0) }),
+    ...(canAssign && !stop && !active.change && { decision: observation('steer', target, member.step ?? 0) }),
     stopDecision: observation('stop', target, active.stopStep ?? 0),
   };
 }
