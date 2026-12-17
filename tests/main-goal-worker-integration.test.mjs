@@ -1442,15 +1442,17 @@ test('D44 a Goal pause leaves issued work live, a graceful Goal stop bars new Wo
   const h = await privateIntegration(t, { holdWorker });
   await h.command('spawn', { task: 'Check the endpoint.' });
   const job = h.dispatch();
+  let stop;
   try {
     const worker = await h.wait('worker-send');
     const note = claim => h.tool('gm_add', { kind: 'direction', claim }, worker.context);
     const goal = action => h.strict({ action }, 'math_team_goal').then(good);
     assert.equal((await goal('pause')).state, 'paused');
     good(await note('Authorized during pause.'));
-    const stop = await goal('stop');
+    stop = await goal('stop');
     assert.equal(stop.state, 'stopped');
     assert.equal(stop.workerStop.cleanupPending, true);
+    assert.equal(stop.workerStopReconciliation?.state, 'pending');
     assert.equal((await note('Late note.')).isError, true);
     assert.equal(h.calls.core.filter(c => c.request.operation === 'gm_add').length, 1);
     const pending = await h.status();
@@ -1459,6 +1461,13 @@ test('D44 a Goal pause leaves issued work live, a graceful Goal stop bars new Wo
   } finally { holdWorker.resolve(); }
   await job;
   await t.waitFor(async () => assert.equal((await h.status()).remaining, 2));
+  const goal = good(await h.tool('math_goal', { action: 'status', projectId: h.pid }));
+  const now = goal.workerStopReconciliation;
+  assert.deepEqual(goal.workerStop, stop.workerStop);
+  assert.equal(now.state, 'settled');
+  assert.equal(now.generation, stop.workerStop.generation);
+  assert.equal(now.targets[0].runId, h.calls.tasks.find(row => row.metadata?.researchRunId).metadata.researchRunId);
+  assert.doesNotMatch(JSON.stringify([goal, stop]), /person-|workerId|sessionPath/);
 });
 
 test('D44 a requested stop waits for the original candidate to settle, without resuming its Worker', options, async t => {

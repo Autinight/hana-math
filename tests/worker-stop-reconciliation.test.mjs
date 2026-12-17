@@ -98,6 +98,33 @@ test('workerStop bound-main complete verifies canonical facts through Project Co
   assert.deepEqual(current.workerStopScope, completed.workerStopScope); assert.deepEqual(await bytes(f.dataDir), before);
 });
 
+test('Goal doctor reports pending cleanup and sends separately from a quiet pause', async t => {
+  const { f, p: { projectId } } = await assigned(t);
+  const entered = defer(), gate = defer();
+  f.behavior.onUnschedule = entered.resolve;
+  f.behavior.unscheduleGate = gate;
+  const paused = f.service.goal('pause', { projectId }, origin);
+  const doctor = () => f.service.doctor({ projectId }, origin);
+  const blocked = report => report.issues.some(issue => issue.code === 'PROJECT_DOCTOR_GOAL_UNSETTLED');
+  try {
+    await entered.promise;
+    assert.equal(blocked(await doctor()), true);
+  } finally { gate.resolve(); }
+  await paused;
+  const quiet = await doctor();
+  assert.equal(quiet.goal.state, 'paused');
+  assert.equal(blocked(quiet), false);
+  assert.equal(quiet.ready, false);
+  const sending = defer(), sent = defer(), send = f.sdk.sessions.send;
+  f.sdk.sessions.send = async input => { sending.resolve(); await sent.promise; return send(input); };
+  const resumed = f.service.goal('resume', { projectId }, origin);
+  try {
+    await sending.promise;
+    assert.equal(blocked(await doctor()), true);
+  } finally { sent.resolve(); }
+  await resumed;
+});
+
 test('workerStop an unrelated pending Project Core job does not make a known worker run scope incomplete', async t => {
   const entered = defer(), release = defer(); t.after(() => release.resolve());
   const { f, p } = await assigned(t, { coreCall: async (_binding, operation, args) => {

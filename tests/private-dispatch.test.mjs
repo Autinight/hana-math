@@ -203,6 +203,26 @@ test('D22 D44 stop all includes pending targets without sending the same stop ag
   assert.equal((await h.status()).remaining, 3);
 });
 
+test('D44 completed Goal cleanup and automatic restart permission are independent', async t => {
+  const { f, command, spawn, context, projectId } = await setup(t, { roundBoundaryStop: true });
+  await command(await spawn('Iris'));
+  const { goalId, generation } = await f.service.mainGoal('status', {}, context);
+  const completed = await f.service.mainGoal('complete', { projectId, goalId, generation, factIds: ['a'.repeat(16)] }, context);
+  assert.equal(completed.state, 'completed');
+  const [run] = f.jobs.values();
+  Object.assign(run, { state: 'stopped', coordinatorActive: false });
+  delete run.cleanupPending;
+  const goal = () => f.service.goal('status', { projectId }, origin);
+  assert.equal((await goal()).workerStopReconciliation?.state, 'unknown');
+  run.cleanupPending = false;
+  assert.equal((await goal()).workerStopReconciliation.state, 'settled');
+  const doctor = await f.service.doctor({ projectId }, origin);
+  assert.ok(!doctor.issues.includes('PROJECT_DOCTOR_GOAL_UNSETTLED'));
+  assert.equal(doctor.goal.state, 'completed');
+  assert.equal(doctor.goal.cleanupPending, false);
+  assert.equal(doctor.goal.restartAuthorization, 'none');
+});
+
 test('D14 D43 late run receipt inherits exactly the requested stop after acceptance timeout', async t => {
   const gate = defer(), started = defer();
   const h = await setup(t, { timeouts: { controlMs: 500 }, onStart: id => started.resolve(id), startGate: gate });

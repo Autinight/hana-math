@@ -872,9 +872,11 @@ export async function createProjectService(sdk, { pool = createPrivatePool(sdk),
     const coreView = { unsettled: clear(coreClear), operationCount: p.records.size, unsettledOperationCount };
     if (coreClear !== true) issue(coreClear === false ? 'PROJECT_CORE_UNSETTLED' : 'PROJECT_DOCTOR_UNKNOWN', null, 'core');
     const goalMemory = goals.diagnostic(projectId), goalBefore = JSON.stringify(goalMemory);
-    const goal = goalMemory === null ? null : { state: goalMemory.state, generation: goalMemory.generation ?? 'unknown',
+    const goalStatus = goalMemory === null ? null : { state: goalMemory.state, generation: goalMemory.generation ?? 'unknown',
+      cleanupPending: flag(goalMemory.cleanupPending), sendState: goalMemory.sendState ?? 'unknown',
+      restartAuthorization: ['none', 'preserve-budget'].includes(goalMemory.restartAuthorization) ? goalMemory.restartAuthorization : 'unknown' };
+    const goal = goalStatus && { ...goalStatus,
       waitReason: goalMemory.waitReason ?? null, error: goalMemory.error ?? null, budgetExhausted: flag(goalMemory.budgetExhausted),
-      restartAuthorization: ['none', 'preserve-budget'].includes(goalMemory.restartAuthorization) ? goalMemory.restartAuthorization : 'unknown',
       ...(goalMemory.mainDelivery ? { mainDelivery: goalMemory.mainDelivery } : {}),
       workerStopReconciliation: goalMemory.workerStopReconciliation ?? null };
     const runSettled = row => { const state = runSettlementState(row); return state === 'settled' ? true : state === 'pending' ? false : 'unknown'; };
@@ -912,20 +914,20 @@ export async function createProjectService(sdk, { pool = createPrivatePool(sdk),
       clear(flag(p.persistenceFailed)), !projectView.jobsPending, clear(projectView.controlPending), coreClear, ...projectConditions.map(([, value]) => value)]);
     const mutationsClear = all([runReferenceState, ...runs.map(row => all([clear(row.cleanupPending), clear(row.runtimeCleanupPending), clear(row.indeterminate),
       clear(row.unsettledMutation), row.pendingMutationCount === 'unknown' ? 'unknown' : row.pendingMutationCount === 0]))]);
+    const goalSendClear = !goal ? true : goal.sendState === 'unknown' ? 'unknown'
+      : ['none', 'accepted', 'rejected'].includes(goal.sendState);
     const readiness = goal?.restartAuthorization !== 'preserve-budget' ? [] : [
       ['restartAuthorization', true, 'persisted'], ['priorActive', goalMemory.priorActive, 'doctor-observed'],
-      ['noPendingOrUnknownSend', goalMemory.sendState === 'unknown' ? 'unknown' : ['none', 'accepted', 'rejected'].includes(goalMemory.sendState), 'doctor-observed'],
-      ['noPendingCleanupOrIndeterminateMutation', all([!p.persistenceFailed, !p.jobs.size, clear(flag(goalMemory.cleanupPending)), coreClear, mutationsClear]), 'doctor-observed'],
+      ['noPendingOrUnknownSend', goalSendClear, 'doctor-observed'],
+      ['noPendingCleanupOrIndeterminateMutation', all([!p.persistenceFailed, !p.jobs.size, clear(goal.cleanupPending), coreClear, mutationsClear]), 'doctor-observed'],
       ['allRunsSettled', runsSettled, 'doctor-observed'], ['mainHostIdentityAndIdleAndTools', 'unknown', 'unknown'],
       ['noWorkersOrCoreUnsettled', all([workerClear, coreClear, runsSettled]), 'doctor-observed'],
       ['explicitDispatchStillAvailable', !workerRecordsKnown || workers.some(worker => Object.hasOwn(worker.assignment, 'dispatch')) ? 'unknown' : true, 'persisted'],
       ['budgetNotExhausted', clear(goal.budgetExhausted), 'persisted'],
     ].map(([condition, value, source]) => ({ condition, value, source: value === 'unknown' ? 'unknown' : source }));
     const projectError = errorCode(p.meta.error);
-    const goalSendClear = goalMemory === null ? true : goalMemory.sendState === 'unknown' ? 'unknown'
-      : ['none', 'accepted', 'rejected'].includes(goalMemory.sendState);
-    const goalClear = goal === null ? true : goal.state === 'invalid' ? false
-      : all([clear(flag(goalMemory.cleanupPending)), goalSendClear, goal.restartAuthorization === 'preserve-budget' || goal.state === 'active']);
+    const goalClear = !goal ? true : all([clear(goal.cleanupPending), goalSendClear]);
+    const goalReady = !goal || goal.state === 'active' || goal.restartAuthorization === 'preserve-budget';
     for (const item of readiness) if (item.value !== true) issue(item.value === false ? 'PROJECT_DOCTOR_READINESS_BLOCKED' : 'PROJECT_DOCTOR_READINESS_UNKNOWN', null, item.condition);
     if (goalClear === false && goal?.state !== 'invalid') issue('PROJECT_DOCTOR_GOAL_UNSETTLED', null, 'goal');
     if (projectClear !== true) issue(projectClear === false ? 'PROJECT_DOCTOR_PROJECT_UNSETTLED' : 'PROJECT_DOCTOR_PROJECT_UNKNOWN', null, 'project');
@@ -935,14 +937,14 @@ export async function createProjectService(sdk, { pool = createPrivatePool(sdk),
     const issueHealth = all(issues.map(item => blockingIssues.has(item.code) ? false : 'unknown'));
     const result = { projectId, state: ['queued', 'ready', 'unconfirmed'].includes(p.meta.state) ? p.meta.state : 'unknown',
       error: projectError ? { code: projectError } : null, persistenceFailed: flag(p.persistenceFailed), project: projectView, core: coreView, goal, runs, issues, readiness,
-      ready: all([projectClear, coreClear, workerClear, runsSettled, goalClear, issueHealth, ...readiness.map(item => item.value)]) };
+      ready: all([projectClear, coreClear, workerClear, runsSettled, goalClear, goalReady, issueHealth, ...readiness.map(item => item.value)]) };
     await bounded(authorize(p, ctx, false, guard, { readOnly: true })); guard();
     check(JSON.stringify(goals.diagnostic(projectId)) === goalBefore, 'PROJECT_DOCTOR_CHANGED');
     if (p.meta.schemaVersion === 2) {
       const visible = await pool.authorizedNames(projectId);
       guard();
       return { projectId, state: result.state, error: result.error, ready: result.ready, persistenceFailed: result.persistenceFailed,
-        issues: [...new Set(issues.map(i => i.code))], readiness,
+        issues: [...new Set(issues.map(i => i.code))], readiness, goal: goalStatus,
         runs: runs.filter(x => visible.has(x.workerId)).map(({ workerId, ...other }) => ({ researcher: visible.get(workerId), ...other })) };
     }
     return result;
@@ -1637,7 +1639,14 @@ export async function createProjectService(sdk, { pool = createPrivatePool(sdk),
       'lastAuditAt', 'due', 'ack', 'completion', 'completionSemantics', 'error', 'continuationBudget',
       'workerCleanupKnown', 'goalCleanupPending', 'sendInFlight', 'persistenceFailed', 'researchMode', 'researchModeGuidance'];
     const view = Object.fromEntries(keys.filter(k => Object.hasOwn(result, k)).map(k => [k, result[k]]));
-    if (result.workerStop) view.workerStop = { state: result.workerStop.state, cleanupPending: result.workerStop.cleanupPending };
+    const { workerStop, workerStopReconciliation } = result;
+    if (workerStop) view.workerStop = { state: workerStop.state, cleanupPending: workerStop.cleanupPending,
+      ...(Number.isSafeInteger(workerStop.generation) && { generation: workerStop.generation }) };
+    if (workerStopReconciliation) {
+      const { targets, ...summary } = workerStopReconciliation;
+      view.workerStopReconciliation = { ...summary, targets: targets?.map(({ runId, complete, state, reasons }) =>
+        ({ runId, complete, state, reasons })) ?? null };
+    }
     if (result.send) view.lastSend = { state: result.send.state, generation: result.send.generation, at: result.send.at };
     return view;
   }
