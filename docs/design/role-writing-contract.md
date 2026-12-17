@@ -1,6 +1,6 @@
 # Hana Math · 角色提示词写作契约
 
-**送审稿 02｜按改造后的普通持久项目设计。** 本稿替代第一版的写作标准和四则样稿。下文描述员工在目标系统中应获得的上下文，不表示功能已经上线。
+**适用范围：普通持久项目。** 下文说明各角色应获得的上下文。实际交付按[逐角色交接检查](../prompts/checks.md#逐角色交接检查)核对。
 
 ## 一、先确定员工在那一刻知道什么
 
@@ -118,4 +118,4 @@ Main 把 $0\in\Sigma$ 的情形交给 Iris。若 Iris 的证明无误，四个�
 
 如果另有一次目标覆盖审查，限定命题单独不足以覆盖原题。这不撤销它的正确性，也不要求每次交卷额外启动覆盖审查。
 
-**审阅依据。** `docs/design/private-worker-pool.md`（①至⑲）、`docs/design/context-delivery.md`（首条消息、委托版本、交付、审查和恢复）、`docs/design/research-tools.md`（按需检索和证据边界）、`docs/design/tool-writing-contract.md`（三张文案表）、`docs/checklist.md`（C10–C11、D11、D31、E01–E07、F01–F13、G26、X03–X07）。旧版回放另见《员工在每一步能看到什么》，仅用于实施核对。
+**审阅依据。** [协作方案](private-worker-pool.md#按原编号查找)（①至⑲）、[工程约束](context-delivery.md)（首条消息、委托版本、交付、审查和恢复）、[研究工具](research-tools.md)（按需检索和证据边界）、[工具写作契约](tool-writing-contract.md)（三张文案表）、[现行边界](../roadmap.md#现行边界)和[回归场景](worker-validation.md#回归场景)。旧版回放见[历史资料](../roadmap.md#查阅历史资料)。

@@ -1,14 +1,14 @@
 # 研究工具重写：约定与调用示例
 
-**设计稿，尚未实施。** 先处理命题丢失条件和限时交卷失效。其余内容按查资料、读笔记、查依赖三种任务组织。例子沿用[协作方案中的委托](private-worker-pool.md#worker-第一次看到了什么)：Iris 要证明自由边界极小曲面的长度恒等式，Talent 负责另一条路线。当前行为见[研究运行时](../architecture/research.md)。
+本文按查资料、读笔记、查依赖三种任务说明工具的设计约定。例子沿用[协作方案中的委托](private-worker-pool.md#worker-第一次看到了什么)：Iris 要证明自由边界极小曲面的长度恒等式，Talent 负责另一条路线。当前实现见[研究运行时](../architecture/research.md)，逐工具说明见[工具目录（T 表）](../prompts/catalog.md)。
 
-[优先修复](#优先修复与工具重写) · [重写原则](#工具重写的共同约定) · [读笔记](#怎样读笔记) · [查图](#怎样查事实图) · [长证明首调](#长证明的第一页) · [退稿反馈](#退稿意见的交付) · [验收清单](worker-validation.md#实施前的验收清单)
+[优先修复](#优先修复与工具重写) · [重写原则](#工具重写的共同约定) · [读笔记](#怎样读笔记) · [查图](#怎样查事实图) · [长证明首调](#长证明的第一页) · [退稿反馈](#退稿意见的交付) · [回归场景](worker-validation.md#回归场景)
 
-调查基线为 Hana Math `f94e20c` 和 HanaAgent 1.6.60-beta。App 路径相对 `packages/hana-math/`；H 指该版 Server 的 `bundle/index.js`。
+旧版行为和源码行号对应调查基线 Hana Math `f94e20c` 和 HanaAgent 1.6.60-beta。App 路径相对 `packages/hana-math/`；H 指该版 Server 的 `bundle/index.js`。
 
 ## 优先修复与工具重写
 
-以下两项可以独立修复。复现用的是旧实现，判断是否修好见[验收条件](worker-validation.md#优先修复)。
+以下两项已修复，分别保留[回归用例](worker-validation.md#优先修复)。实测范围见 [1.1.0 验证记录](../validation-1.1.0.md)。
 
 ### 命题里的小标题不能切掉假设
 
@@ -24,7 +24,7 @@ Iris 检索外余法向量，搜到的命题只有 “The outward conormal is ra
 
 ### 限时研究交卷失效
 
-**㉚ 已确认优先处理。** `math_research` 在 `math_worker_handoff` 已成功登记后，须在当前 Worker 轮次安全结束时退出后续轮次。仍执行一次 Main 总结，把本次交卷的状态、完整摘要及有效 Fact 编号送入总结消息。回执要说清接下来是总结，不能承诺并不存在的即时再派工。保存成功、停止后续轮次、Main 收到内容须分别验证。见[第一轮遇阻的例子](private-worker-pool.md#限时研究收到交卷后该做什么)。
+**㉚ 交卷后只总结一次。** `math_research` 在 `math_worker_handoff` 已成功登记后，须在当前 Worker 轮次安全结束时退出后续轮次。仍执行一次 Main 总结，把本次交卷的状态、完整摘要及有效 Fact 编号送入总结消息。回执要说清接下来是总结，不能承诺并不存在的即时再派工。保存成功、停止后续轮次、Main 收到内容须分别验证。见[第一轮遇阻的例子](private-worker-pool.md#限时研究收到交卷后该做什么)。
 
 旧路径：`research/run-execution.mjs:365–394,441–445,1046–1097`。持久项目会检查 `handoffRequested`，限时循环没有做相同检查；`research/run-store.mjs:171–199` 的持久项目通知也不会替限时任务投递交卷。不要另发一份持久项目事件来补偿。
 
@@ -50,7 +50,7 @@ Iris 检索外余法向量，搜到的命题只有 “The outward conormal is ra
 ### 三处小修
 
 - **公共笔记。** `memory.py` 中的 `_read_jsonl_dicts` 应按 JSONL 的记录换行读取，不能把正文里的 U+2028、U+2029 拆成两条损坏记录。已有笔记应能直接读回，无须重写。
-- **私人笔记。** `math_local_memory` 公开的 `limit` 范围与执行不符。现行 `read` 接受 1–100，`search` 接受 1–50，按操作对齐声明、归一化与校验。
+- **私人笔记。** 旧版 `math_local_memory` 公开的 `limit` 范围与执行不符。现行 `read` 接受 1–100，`search` 接受 1–50，按操作对齐声明、归一化与校验。
 - **参考项目。** `math_reference_read` 的 `docs` 在子目标读取失败时不能返回貌似可信的空清单。保留其他文档，标明该部分不可用；若只读出一部分，保留未完标记和计数。
 
 ## 如何审查一项限制
@@ -76,7 +76,7 @@ Iris 检索外余法向量，搜到的命题只有 “The outward conormal is ra
 
 ### 按需检索的工具说明
 
-**⑱ 已确认。** 普通持久项目的 Worker 读原题和操作者要求，核对 Main 的当前指导和已绑定的子目标。已经收到完整任务时不重复领取。此后按数学问题检索，不预设必须浏览图、搜索事实或查看近期笔记。现有三处指令会引导固定顺序；这是提示层行为，服务端没有要求在 `fact_get` 前先调 `fact_graph_map`。见[同一委托的不同检索路径](private-worker-pool.md#worker-如何选择检索工具)。
+**⑱ 已确认。** 普通持久项目的 Worker 读原题和操作者要求，核对 Main 的当前指导和已绑定的子目标。已经收到完整任务时不重复领取。此后按数学问题检索，不预设必须浏览图、搜索事实或查看近期笔记。旧版三处指令会引导固定顺序；这是提示层行为，服务端没有要求在 `fact_get` 前先调 `fact_graph_map`。见[同一委托的不同检索路径](private-worker-pool.md#worker-如何选择检索工具)。
 
 **⑲ 的英文文案按[工具写作契约](tool-writing-contract.md)分表审阅。** 工具文档说明用途，参数文档说明输入，情境回执只在相应情况发生时返回。下表及各节例句只记录使用场景，不直接用作注册文案，也不随每份委托整表发送。行为范围见[共同约定](#工具重写的共同约定)。
 
@@ -108,7 +108,7 @@ and await independent review.
 
 `math_worker_handoff` 的 `completed` 仍需引用已核验结果，`blocked` 和 `needs_split` 仍需说明障碍或拆题理由。候选待审时不能交卷。⑱ 不改变工具权限、独立核验、精炼分支隔离或限时任务的操作规范。
 
-**实施核对。** 普通项目启动文案 `research/run-execution.mjs:350–355`、`roles/worker/card.json` 的 Orient 段和 `roles/worker/skills/direct-proving/SKILL.md:8` 都要移除固定的检索顺序。核对实际暴露的工具说明，不能仅改其中一处。工具契约见 `research-tools.mjs:860–867,901–909,1200–1213,1222–1225`、`worker-context.mjs:83–108`、`research/primitives.mjs:223–241`、`fact-page.mjs:34–72`、`engine/src/hana_math_engine/memory.py:529–571` 和 `engine/src/hana_math_engine/graph_nav.py:561–576`。
+**回归核对。** 普通项目启动文案 `research/run-execution.mjs:350–355`、`roles/worker/card.json` 的 Orient 段和 `roles/worker/skills/direct-proving/SKILL.md:8` 都不应限定检索顺序。核对实际暴露的工具说明，不能仅改其中一处。工具契约见 `research-tools.mjs:860–867,901–909,1200–1213,1222–1225`、`worker-context.mjs:83–108`、`research/primitives.mjs:223–241`、`fact-page.mjs:34–72`、`engine/src/hana_math_engine/memory.py:529–571` 和 `engine/src/hana_math_engine/graph_nav.py:561–576`。
 
 ## 怎样读笔记
 
@@ -132,7 +132,7 @@ Talent → gm_get：从返回的位置接着读，直到看到完整推导
 
 `gm_search` 和 `gm_recent` 仍只提供摘要，方便筛选。已有编号就可以直接读。32 KiB 只限制每次传送的大小，研究员不用在写入时手工拆笔记。能读到原文不改变它的数学地位：公共笔记仍须独立核实。
 
-**实现要点。** 现有 `gm_add` 允许 `evidence` 最大 256 KiB，`gm_get` 却要求整条记录序列化后一次装进 32 KiB。新设计按实际回复大小分段，计入元数据、转义与续读位置。每页重查权限、项目、条目和版本。不要缩小写入额度、改走工作区文件，或把节选标成全文。核验日志、私人笔记和精炼范围不变。
+**实现要点。** 旧版 `gm_add` 允许 `evidence` 最大 256 KiB，`gm_get` 却要求整条记录序列化后一次装进 32 KiB。新设计按实际回复大小分段，计入元数据、转义与续读位置。每页重查权限、项目、条目和版本。不要缩小写入额度、改走工作区文件，或把节选标成全文。核验日志、私人笔记和精炼范围不变。
 
 **验收依据。** 旧测试断言超长读取被拒。新测试要同时断言每页在传输限额内、读完后的正文与已保存内容逐字一致。旧路径见 `engine/src/hana_math_engine/research.py:58,842–849,889–891,1439–1446`，`research-tools.mjs:860–864,1253,1743–1751`，`engine/tests/test_memory_phase1.py:165–234` 和 `tests/memory-phase1.test.mjs:96–105`。
 
@@ -173,7 +173,7 @@ Iris → read：续读 C3
 
 **分段与身份。** 与㉖共用文本分段和序列化大小计算，每次工具文本含转义、元数据和凭据在内不超过 32 KiB。两种笔记分别授权。私人凭据绑定项目、研究员稳定身份、具体笔记、内容版本和位置，每次读取均核对当前权限。不能只记相对于最新笔记的 `offset`；追加无关笔记后仍应读到原文。不得通过公共笔记入口使用私人凭据。版本不符时提示重新定位，不能交付混合版本。
 
-**实施核对。** 旧版 Core 的 `paginate_local_notes` 和 `search_local_notes` 在只剩一条时就停止缩页；App 的 `math_local_memory` 没有像 `gm_get` 一样整条拒绝。实施时同步核对参数、结果校验和模型实际收到的文本。见 `engine/src/hana_math_engine/memory.py:574–642`、`engine/src/hana_math_engine/research.py:919–932,1227–1232,1382–1397`、`research-tools.mjs:771–793,920–922,1742–1753`、`research/run-execution.mjs:1016–1044`、`research/primitives.mjs:129–146`。宿主普通非嵌套调用的处理见 H `:71324–71347,71395–71409,71457–71506`。
+**回归核对。** 旧版 Core 的 `paginate_local_notes` 和 `search_local_notes` 在只剩一条时就停止缩页；App 的 `math_local_memory` 没有像 `gm_get` 一样整条拒绝。回归时同步核对参数、结果校验和模型实际收到的文本。见 `engine/src/hana_math_engine/memory.py:574–642`、`engine/src/hana_math_engine/research.py:919–932,1227–1232,1382–1397`、`research-tools.mjs:771–793,920–922,1742–1753`、`research/run-execution.mjs:1016–1044`、`research/primitives.mjs:129–146`。宿主普通非嵌套调用的处理见 H `:71324–71347,71395–71409,71457–71506`。
 
 ## 怎样查事实图
 
@@ -212,7 +212,7 @@ Iris → graph_neighbors C（默认 all，depth 1）
 
 实现时按实际访问的节点和关系控制开销，续读复核视角和半径。`statement_of` 和 `_one_line` 会改变原文，只调高 `NEIGHBOR_STATEMENT_PREVIEW_BYTES` 无法修复。
 
-现状定位：`research-tools.mjs:866`、`engine/src/hana_math_engine/research.py:1086–1095,1506–1522`、`engine/src/hana_math_engine/graph_nav.py:28–29,43–45,125–142,385–413,490–643`、`engine/src/hana_math_engine/core/factgraph.py:31–44,64–69`。实施时同步核对工具参数、运行层、Core 校验和响应结构，避免只有说明支持新选项。
+旧版定位：`research-tools.mjs:866`、`engine/src/hana_math_engine/research.py:1086–1095,1506–1522`、`engine/src/hana_math_engine/graph_nav.py:28–29,43–45,125–142,385–413,490–643`、`engine/src/hana_math_engine/core/factgraph.py:31–44,64–69`。回归时同步核对工具参数、运行层、Core 校验和响应结构，避免只有说明支持新选项。
 
 ### 查看整个项目的事实图
 
@@ -260,7 +260,7 @@ B 也用了 C，但 A 的推导不依赖 B，因此两种模式都不返回 B。
 
 **全图和闭包一起核对。** 声明、参数归一化、App 分发、Core、结果校验及 [T23、T26 回执](../prompts/tools/graph.md) 对缺省模式的处理须一致。续页复核项目、实际模式、筛选或根集、图版本和当前权限。单条命题过长也须明确未完并能拼回；换模式或换版不能拼旧页，撤权停止交付。旧接口没有 `mode` 和 `cursor`，不能把旧预览包装成任一种新视图。
 
-**旧版定位。** `engine/src/hana_math_engine/graph_nav.py:652–757` 先在每个 `statement` 上应用 180 字节预览，随后才判断是否需要移除节点。因此 `truncated: false` 不能证明命题完整。实施时同步核对 `research-tools.mjs:729,913,1217,1745`、`engine/src/hana_math_engine/research.py:833–834,1096–1098,1523–1532`。注意 `fact_prune_preview` 与本工具共用部分输入校验，不能连带改变其参数或权限。
+**旧版定位。** `engine/src/hana_math_engine/graph_nav.py:652–757` 先在每个 `statement` 上应用 180 字节预览，随后才判断是否需要移除节点。因此 `truncated: false` 不能证明命题完整。旧版相关入口还有 `research-tools.mjs:729,913,1217,1745`、`engine/src/hana_math_engine/research.py:833–834,1096–1098,1523–1532`。注意 `fact_prune_preview` 与本工具共用部分输入校验，不能连带改变其参数或权限。
 
 ### 研究员自行追溯前件
 
@@ -281,7 +281,7 @@ Iris → 发现 D 涉及对称性，调用 fact_get D 核对具体推导
 
 **权限边界。** 查询沿用调用者自己的会话、项目和运行绑定，不借用 Main 的身份。起点、递归访问的前件和续页都受现有事实读取权限约束。无法在当前权限内取得完整闭包时，明确报告不能完成，不泄露不可见节点或统计，不把可见片段称为完整闭包。跨项目参考仍按原有只读参考渠道处理。
 
-**实施核对。** 当前 App 角色工具表和 Python Core 都将闭包查询限于 Main。实施时逐项授权 `fact_closure` 和㉕单独确认的 `fact_diff`，同步核对工具发现、调用分发、Worker 只读结果校验以及 Core 角色判断。不可将全部 `MAIN_GRAPH_READS` 一并开放，也不能只修改 Description。尤其要区分普通研究、限时任务和精炼分支；后两者及 Verifier 的权限不随本项改变。原有 `fact_submit` 与独立核验要求不变，Worker 不获得剪枝、撤销或恢复权限。
+**回归核对。** 旧版 App 角色工具表和 Python Core 都将闭包查询限于 Main。分别核对 `fact_closure` 和㉕ `fact_diff` 的授权，同步核对工具发现、调用分发、Worker 只读结果校验以及 Core 角色判断。不可将全部 `MAIN_GRAPH_READS` 一并开放，也不能只修改 Description。尤其要区分普通研究、限时任务和精炼分支；后两者及 Verifier 的权限不随本项改变。原有 `fact_submit` 与独立核验要求不变，Worker 不获得剪枝、撤销或恢复权限。
 
 源码：`research-bindings.mjs:7–23,45–49`、`research-tools.mjs:1217,1745,1806`、`research/primitives.mjs:40–43,164–172`、`research/run-execution.mjs:1148–1172`、`engine/src/hana_math_engine/research.py:84–85,831–836,1523–1532`。
 
@@ -346,4 +346,4 @@ Iris → Main
 
 **已知差异，暂不改策略。** 合成 Core 请求携带精炼范围时，`gm_get` 被拒，`worker_context` 的 `guidance` 却能取到原项目最后一条指导。此处只核实 Core 返回，未断言真实会话已经采纳。见 `engine/src/hana_math_engine/research.py:217–270,1817–1828,1992–1994` 和 `engine/src/hana_math_engine/worker_context.py:66–81,113–115`。后续共享路径回归可从 `tests/refiner-orchestration.test.mjs`、`tests/proof-refinement-e2e-integration.test.mjs` 和 `engine/tests/test_proof_refinement_scope.py` 开始。
 
-[研究协作方案](private-worker-pool.md) · [验收与复现](worker-validation.md) · [文档索引](../README.md)
+[研究协作方案](private-worker-pool.md) · [回归场景](worker-validation.md#回归场景) · [文档索引](../README.md)

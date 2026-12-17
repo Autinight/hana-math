@@ -13,9 +13,9 @@
 
 ## T02 math_project_main
 
-**可选装配互斥。** 目标模式保留 `status`、`stop`、`doctor`、`result` 与四个 `horizons_*`，加入 `spawn`、`steer`。移除 `start`、`worker_models`、旧 `workerId`、`model`、`thinkingLevel` 和 T05。新模式通过 `math_team_main` 提供 T02、`math_team_goal` 提供 T04，避免旧模式的全局 Schema 混入新会话。`status` 返回每位研究员当前可用的决策版本。停止版本独立，普通建议不使其失效。启动策略和派工票据从可信记录取得。旧项目不选＋行，旧 `stop` 改用替换稿。新模式按 [M2](../main.md#m2-团队和额度) 裁剪名单与状态。共享点数不扩大派工、指导或停止范围；其他项目或分支占用时只给必要的可用状态和总余额，不显示对方的人员、任务或运行。
+**可选装配互斥。** 新模式保留 `status`、`stop`、`doctor`、`result` 与四个 `horizons_*`，加入 `spawn`、`steer`。移除 `start`、`worker_models`、旧 `workerId`、`model`、`thinkingLevel` 和 T05。新模式通过 `math_team_main` 提供 T02、`math_team_goal` 提供 T04，避免旧模式的全局 Schema 混入新会话。`status` 返回每位研究员当前可用的决策版本。停止版本独立，普通建议不使其失效。启动策略和派工票据从可信记录取得。旧项目不选＋行，旧 `stop` 改用替换稿。新模式按 [M2](../main.md#m2-团队和额度) 裁剪名单与状态。共享点数不扩大派工、指导或停止范围；其他项目或分支占用时只给必要的可用状态和总余额，不显示对方的人员、任务或运行。
 
-有绑定时项目从绑定取。现注册层可从唯一 Main 会话填入本项目，内部校验仍有动作要求解析后的 `projectId`。不能把校验后的字段当作每次都要模型回填。核对 [D11–D44](../../checklist.md#d-派工改题额度和停止)。新模式将 `timeoutSeconds` 保留到 `spawn` 的前提是该入口继续接受总时限。`limit` 与 `offset` 去掉旧模型目录分支。`idempotencyKey` 仍用于提名，不能要求 Main 手抄后台凭据。
+有绑定时项目从绑定取。现注册层可从唯一 Main 会话填入本项目，内部校验仍有动作要求解析后的 `projectId`。不能把校验后的字段当作每次都要模型回填。核对[派工和停止](../../design/worker-validation.md#派工和停止)。新模式的 `spawn` 可用 `timeoutSeconds` 指定总时限。`limit` 与 `offset` 去掉旧模型目录分支。`idempotencyKey` 仍用于提名，不能要求 Main 手抄后台凭据。
 
 ### 按条件替换
 
@@ -217,7 +217,7 @@
 
 ## T04 math_goal_main
 
-新模式移除 `wait`、`continue_work` 及无输入续跑。旧实现有唯一 Main 绑定时，注册层在校验前可补全本项目。没有可靠省参支持的兼容入口才显式传 `projectId`。目标模式由当前绑定取项目，不省略 `goalId`、`generation` 与实际完成的审查时点。新旧分支均不可借 `resume` 补足原预算或更换 Main。
+新模式移除 `wait`、`continue_work` 及无输入续跑。旧实现有唯一 Main 绑定时，注册层在校验前可补全本项目。没有可靠省参支持的兼容入口才显式传 `projectId`。新模式由当前绑定取项目，不省略 `goalId`、`generation` 与实际完成的审查时点。新旧分支均不可借 `resume` 补足原预算或更换 Main。
 
 涉及子项目或咨询的实际副作用，按 [T03 条件行](#t03-math_goal) 追加到对应动作一次。级联请求不等于逐个结清。T02 的 Worker 停止不附这些说明。下列 `factIds` 中的版本提示只对后续需要公开提取 `goal_proof` 的情形有用，不额外收紧结题。
 

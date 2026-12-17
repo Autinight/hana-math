@@ -1,8 +1,8 @@
 # T58 · 新模式的人员、授权和入口迁移
 
-[文案目录](README.md) · [私有研究员池](../design/private-worker-pool.md) · [身份与权限](../design/context-delivery.md#项目授权) · [验收 C01–C11](../checklist.md#c-私有研究员和项目授权)
+[文案目录](README.md) · [私有研究员池](../design/private-worker-pool.md) · [身份与权限](../design/context-delivery.md#项目授权) · [人员与派工回归](../design/worker-validation.md#派工和停止)
 
-源码采用 **App 层逻辑私有池**，运行依赖宿主授予的 App 私有会话和任务能力，实测范围见 [H01–H06](../checklist.md#h-宿主与隔离验收)。保留[原生接口边界](../design/context-delivery.md#原生子代理边界)，不接原生线程，也不用展示模拟运行。历史项目保留旧模式，不强迁。
+源码采用 **App 层逻辑私有池**，运行依赖宿主授予的 App 私有会话和任务能力，验证方法见[隔离验证](../checklist.md#隔离验证)，旧版实测见 [1.1.0 验证记录](../validation-1.1.0.md#安装版实测)。保留[原生接口边界](../design/context-delivery.md#原生子代理边界)，不接原生线程，也不用展示模拟运行。历史项目保留旧模式，不强迁。
 
 Austin 可在设置页 `/settings/researchers` 管理人员与项目授权。经核实的 Director 可用 [math_researcher](#t58-math_researcher) 创建、核对、更新或退役私有研究员，通过 `math_staffing` 读取或保存项目授权，在建项时也可随 `math_project` 提交。标有「仅界面」的内容只供开发者核对，即使接了工具也不下发给 Agent。
 
@@ -165,7 +165,7 @@ Use your existing project permissions. You cannot add researchers to a private r
 | Worker 模型列表及覆盖字段 | 从新 Main 的可见动作、参数、示例、错误和恢复提示移除，不能通过 Explorer 旁路覆盖 | 管理者旧模板设置及实际仍获准的兼容模式 |
 | 未指人的 Worker `stop` | 新 Main 用同一操作明确指定一个罗马名或全体，按旧委托核对时效。管理停接单不能替代停止 | Goal 停机、旧项目、精炼、探索、报告、探针、论文各守原对象 |
 | `wait`、`continue_work`、无输入自动续跑 | 新模式不发指令或恢复提示，允许自然结束本轮。欠审仍保留 | [L1](main.md#l1-旧项目专用) 与适用旧动作 |
-| `fact_get`、`fact_pruned_search` | 现役全文读与归档原文只读分开。建议把按号只读放在 [T30](tools/graph.md#t30-fact_pruned_search)，不能以恢复换取读取 | T21 保留显式首段请求。撤销、只读种子和可见范围不变 |
+| `fact_get`、`fact_pruned_search` | 现役全文读与归档原文只读分开。按号读取归档原文用 [T30](tools/graph.md#t30-fact_pruned_search) 的 `fact_id`，不能以恢复换取读取 | T21 保留显式首段请求。撤销、只读种子和可见范围不变 |
 | 目录、长文、图和相关查询 | 续读附原动作与原权限，T23、T26 两种视图，T24 定向读，T26、T27 普通 Worker 只读。见[续读回执](receipts.md) | 不增加 T27 三组列表独立翻页，不向分支和限时 Worker 增权 |
 | `fork_project_from_proof`、`math_horizons_handoff` | T46 本身不带名单，派生后先经可信入口授权。T54 准备时核对明确名单与 Capacity，首次启动前再核对当前授权。不得从来源图或旧 `workers` 推得名单。T54 独立启动须有用户启动授权，原指示已明确则不再询问 | T46 和 T54 的来源、回执、换代与启动条件不变 |
 | `math_team_subgoal(delegate)` | 子项目只继承父题当前授权中显式指定的子集，不按人数或缺省扩员；父子共用同一份 Capacity | [T11](tools/planning.md#t11-math_subgoal) 的旧槽位人数和缺省值仅用于旧项目，子题轮次和续行预算另计 |

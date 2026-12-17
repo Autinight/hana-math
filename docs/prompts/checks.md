@@ -1,8 +1,8 @@
-# 装配演练与核对记录
+# 提示词装配与交接检查
 
-[文案目录](README.md) · [工具与样本索引](catalog.md) · [收件人](inventory.md#交付给谁) · [原验收矩阵](../design/worker-validation.md) · [施工清单](../checklist.md)
+[文案目录](README.md) · [工具与样本索引](catalog.md) · [收件人](inventory.md#交付给谁) · [回归场景](../design/worker-validation.md#回归场景) · [日常实测](../checklist.md#日常实测)
 
-**本页给接入者和审稿人。** 以下按目标行为审阅；[逐角色交接检查](#逐角色交接检查)记录拼起来才看得出的差异，[原稿检查](#本次实际检查)和[复查命令](#从工作树复查)另列。这些表不进入模型。静态拼装不能替代数学核验、授权、宿主投递或工作区隔离的实测。
+按[逐角色交接检查](#逐角色交接检查)审阅模型实际可见的内容，用[复查命令](#从工作树复查)核对源稿、声明与样本。这些表不进入模型。静态拼装不能替代数学核验、授权、宿主投递或工作区隔离的实测。
 
 ## 先选上下文
 
@@ -59,11 +59,11 @@ Verified Fact 7c5a91de8420b613
 Let $\Sigma$ be a smooth compact free boundary minimal surface in the closed unit ball in $\mathbb R^3$. If $0\in\Sigma$, then $\operatorname{Area}(\Sigma)\geq\pi$.
 ```
 
-另取 [B11](../checklist.md#b1-正式数学文本与归档原文) 的 82 字节命题。正文里的 `## Hypotheses` 与末句必须保留。登记可确认而正文取不到时只给 F1 的异常版本。命题、证明和直觉的边界由正式记录给出。
+另取[跨模块验收](../design/worker-validation.md#正式数学文本的跨模块验收)中的 82 字节命题。正文里的 `## Hypotheses` 与末句必须保留。登记可确认而正文取不到时只给 F1 的异常版本。命题、证明和直觉的边界由正式记录给出。
 
 ## 容易冲突的边界
 
-沿用 [J01](../checklist.md#j-联调与交付) 的合成人员，Capacity 为 4。依次核对在途状态，不从消息条数算账。
+沿用[派工和停止](../design/worker-validation.md#派工和停止)中的合成人员，Capacity 为 4。依次核对在途状态，不从消息条数算账。
 
 | 事件 | 可用点数 | 审阅重点 |
 |---|---:|---|
@@ -89,72 +89,36 @@ Let $\Sigma$ be a smooth compact free boundary minimal surface in the closed uni
 | 论文和归档 | 改稿后旧摘要不能证明新稿已审。首稿有 `% PROOF_TODO`、正文有 `[GAP: …]` 时，即使编译成功仍未完成。归档存在、附件就绪与用户收到分开记。保留上版 READY 的证据 |
 | 异步回执 | 同一尝试由两路报告时，先核对收件人、原运行、尝试及完整送达证据。回执不明先查原操作。已经启动、已经终止、已经结清、已经送达和已经处理各自有据 |
 
-### 已定规则与后置事项
-
-按[决策与验收边界](../checklist.md#x-已定规则与实施边界)装配。首版按 App 私有会话、任务与实际交付取证，不把原生私有子线程或展示写成现有能力。
-
-| 条目 | 现稿处理 |
-|---|---|
-| X01、X02 | 新模式只有 Austin 本人或经核实的 Director 能扩大名单。父子共用额度，子项目只继承显式授权子集。点数配置取正整数，余额可为零。精炼须同时有名额和点数。 |
-| X03 | T21 长文首调非空且明确未完。T23、T26 缺省 `structure`，可直接 `full`。T27 不做三组独立续页。 |
-| X04 | 三组退稿只变更分类，摘要、位置、问题和建议均可读。缺分类不得触发“只有建议”分支；旧记录或异常缺证如实标注。 |
-| X05 | 保留精炼专属约束和决定路径。分支 `gm_get` 被拒而主线 `guidance` 可能仍能经 T07 读取的差异单列，不据此授权或替项目决定继承 |
-| X06、X07 | 不依赖 Hook 或逐请求快照。交接依靠已知状态、当次消息和可用的状态查询 |
-| X08 | 未以离线结果推断真实模型能力、成本、拦截原因、Windows 实机、真实长稿或线上使用效果 |
+按[现行边界](../roadmap.md#现行边界)核对名单增权、父子共用额度和精炼并发。分支 Worker 不装主线指导；[Core 的读取差异](../design/research-tools.md#精炼暂缓的范围)不能作为授权依据。交接只依靠可信状态、当次消息和获准查询，不假定 Hook、逐请求快照或原生子线程可用。
 
 ## 逐角色交接检查
 
-**复核口径。** 采用[目标契约](../design/role-writing-contract.md)和未改变的权限。先把身份、W、组内规则和本人段拼成一张卡，再放入本阶段可见的 A、B 和第一条消息。只在动作实际发生后加入 C、可信结果和后续消息。另开会话只用本次绑定能重建的材料，不假设能读前一位或上一轮的历史；同会话只看增量。以下每行用两条相近路径对读，检查仅凭模型可见的英文是否足以作出不同决定。它们是装配对照，不是要逐条新增的测试。
+**复核口径。** 按[角色契约](../design/role-writing-contract.md)和当前权限检查。先把身份、W、组内规则和本人段拼成一张卡，再放入本阶段可见的 A、B 和第一条消息。只在动作实际发生后加入 C、可信结果和后续消息。另开会话只用本次绑定能重建的材料，不假设能读前一位或上一轮的历史；同会话只看增量。以下每行用两条相近路径对读，检查仅凭模型可见的英文是否足以作出不同决定。它们是装配对照，不是要逐条新增的测试。
 
-| 谁在什么时刻作判断 | 顺序与分叉 | 修订后应能区分 | 合成回归通过的用例关键词 |
+| 谁在什么时刻作判断 | 顺序与分叉 | 应能区分 | 合成回归用例关键词 |
 |---|---|---|---|
-| 外部助手、Director | 初次授权与保存 → 已备项目由 T03 启动，或走 T54 自身的准备、建项与启动；换会话先查原单 | 明确空名单、尚未授权、已建未启、曾启动不同。重放按原署名和实际状态；普通助手不因持有旧管理权就能扩名单。 | C06、X01、T54。`C06 X01 ordinary creator`、`C06 C07 C08 verified Director`、`director can create and start` |
-| 新、旧 Main | M1＋M2＋M3 → T02 → M4；旧项目以 L1 替换人员和操作段 | 新池不见槽位和选模；旧项目恢复和退出不用罗马名、点数。换任只取一次当前余额，不能再用历史 H1 的余额。 | C08、F01、J06。`C03 C08 F01`、`Legacy Main sessions recover`、`F10 F13 replacement Main` |
-| 审查中的 Main | 12:30 收 M3 未确认 → 12:34 收 F1；另一组已确认 | 前者另附同一待办，后者只给 F1。两组命题逐字一致。16:00 两项同刻到期，只确认控制仍欠战略。 | F06、F08、F11–F13。`F11 F12 F13 event exhaustion`、`F12 acknowledge during final recipient check` |
-| 带子项目的 Main | T11 派出 → S2 → T02 停研究员或 T04 暂停、停止、完成 | 子题得到真实假设和范围；明确说明不同动作的影响。子项目编号不直接当作主项目结论。 | X02、T11、D41–D44。`X02 D21 explicit child grants`、`D11 D41 C08` |
-| 普通 Worker | R1 → 建议 → 送审 → V3 → 改派 R2 → 迟到的旧回执 | 建议未换题。改派才替换任务和绑定。旧反馈保留原题版，不能把旧稿提交到新题。 | D31–D33、E02–E06。`D31–33 D42–43`、`E02 E03 offline Pi`、`E04 E05 E06 same assignment` |
-| 冷启动 Verifier | V1 或 V2 首行＋V0＋本次材料 → T10 | 只看候选及其前件，或只检查一个已验结论对原题的蕴含。缺证明与审查工具中断不同；仅写入确认后说已提交。 | E07、T10、X04。`same-round reject-repair`、`coverage: registered verifier report` |
-| 恢复工作的 Worker | T20 待审 → 同会话 V3 或新会话开工块＋R4 | 只选一次判定，位置、问题原文和建议不依赖可选分类；前件漂移、明确未登记和登记不明各有去向。 | D14、E07、F10。`E07 X04 gap at equation`、`E07 a long review`、`D14 D22 J06` |
-| 限时 Main、Worker | B1＋T05 → B2＋T07 → T20 或 T09 → B3 | 初始建议、实际派工和原题各有来源。无交卷才可能有后续轮；最终总结无 T05，附卷编号与运行成果分列。 | B21–B24、T05–T09。`B2 bounded handoff`、`registered tools -> real service/session/context/Python` |
-| Explorer、咨询方 | E1 → E2 → T14 | 第二轮失败仍可能读到首轮建议。按答复轮次和完整性标明；节选不能替代最后的限定条件。 | C08、T14。`Explorer keeps the actual answer turn`、`Explorer marks incomplete advice` |
-| Refiner、分支 Worker | Q1 → 带任务号的 Q2 → Q3 → V1 → Q4 → T33 或 T44 | 分支默认范围不等于任务约束。交卷引用不等于已通过闭包检查；同名状态不替代审核快照。独立覆盖有需要才走 V2，授权决定另走 T48。 | X02、T33、T48。`T33 branch selection`、`completed project refinement stop_worker` |
-| Editor | P1 或 P2 → T41 → P8 → T42 或外部 T34 | 续办不重置轮次。运行号、独立记录与晋升分开。复查失败不把冻结稿说成草稿，诊断缺档不重复派工。 | B31、B32、T34、T42。`full dual-pipeline lifecycle`、`B32 scan explicit unfinished` |
-| Writer | P3＋P4 → T35 → T37 → 单人编译或批次交回 | 明确谁维护入口和共享文件；现图同号不能替代固定版证明。并行作者不争用同一编译结果。 | T35–T38。`checkPaperFileAccess`、`Phase 4A & 4B: Pinned Proof Artifact`、`real local pdflatex` |
-| Citation | P3＋P5 → T40 → P8 | 写前建池、增补文献与正文审计互斥。书目改动报 Editor 重编；无 T38。 | T40。`citation audit and delivery`、`citation recheck uses its own verified source` |
-| Referee | P3＋P6 → T39 → 再审 | 原问题沿用原编号，新发现不能复用旧号。怀疑源证明有缺口只通知主编核对，不向盲审开放来源。 | T39。`paper internal tools enforce strict role isolation`、`cold-start Round 2 diff` |
-| Reader | P3＋P7 → T37 | 只给获准简报。当前稿输出路径与基稿既往诊断各自定位；缺少比较材料不捏造已解决项。 | T37、T42。`paper internal tools enforce strict role isolation`、`full dual-pipeline lifecycle` |
-| 报告作者、探针 | 各自独立的辅助请求 | 作者只用去标识资料包，不能把直觉当依据；探针只读隔离合成材料，读到身份文件不承担其中职责。 | T01、T55。`report assembly preserves mathematics`、`all added contextual documents` |
+| 外部助手、Director | 初次授权与保存 → 已备项目由 T03 启动，或走 T54 自身的准备、建项与启动；换会话先查原单 | 明确空名单、尚未授权、已建未启、曾启动不同。重放按原署名和实际状态；普通助手不因持有旧管理权就能扩名单。 | `C06 X01 ordinary creator`、`C06 C07 C08 verified Director`、`director can create and start` |
+| 新、旧 Main | M1＋M2＋M3 → T02 → M4；旧项目以 L1 替换人员和操作段 | 新池不见槽位和选模；旧项目恢复和退出不用罗马名、点数。换任只取一次当前余额，不能再用历史 H1 的余额。 | `C03 C08 F01`、`Legacy Main sessions recover`、`F10 F13 replacement Main` |
+| 审查中的 Main | 12:30 收 M3 未确认 → 12:34 收 F1；另一组已确认 | 前者另附同一待办，后者只给 F1。两组命题逐字一致。16:00 两项同刻到期，只确认控制仍欠战略。 | `F11 F12 F13 event exhaustion`、`F12 acknowledge during final recipient check` |
+| 带子项目的 Main | T11 派出 → S2 → T02 停研究员或 T04 暂停、停止、完成 | 子题得到真实假设和范围；明确说明不同动作的影响。子项目编号不直接当作主项目结论。 | `X02 D21 explicit child grants`、`D11 D41 C08` |
+| 普通 Worker | R1 → 建议 → 送审 → V3 → 改派 R2 → 迟到的旧回执 | 建议未换题。改派才替换任务和绑定。旧反馈保留原题版，不能把旧稿提交到新题。 | `D31–33 D42–43`、`E02 E03 offline Pi`、`E04 E05 E06 same assignment` |
+| 冷启动 Verifier | V1 或 V2 首行＋V0＋本次材料 → T10 | 只看候选及其前件，或只检查一个已验结论对原题的蕴含。缺证明与审查工具中断不同；仅写入确认后说已提交。 | `same-round reject-repair`、`coverage: registered verifier report` |
+| 恢复工作的 Worker | T20 待审 → 同会话 V3 或新会话开工块＋R4 | 只选一次判定，位置、问题原文和建议不依赖可选分类；前件漂移、明确未登记和登记不明各有去向。 | `E07 X04 gap at equation`、`E07 a long review`、`D14 D22 J06` |
+| 限时 Main、Worker | B1＋T05 → B2＋T07 → T20 或 T09 → B3 | 初始建议、实际派工和原题各有来源。无交卷才可能有后续轮；最终总结无 T05，附卷编号与运行成果分列。 | `B2 bounded handoff`、`registered tools -> real service/session/context/Python` |
+| Explorer、咨询方 | E1 → E2 → T14 | 第二轮失败仍可能读到首轮建议。按答复轮次和完整性标明；节选不能替代最后的限定条件。 | `Explorer keeps the actual answer turn`、`Explorer marks incomplete advice` |
+| Refiner、分支 Worker | Q1 → 带任务号的 Q2 → Q3 → V1 → Q4 → T33 或 T44 | 分支默认范围不等于任务约束。交卷引用不等于已通过闭包检查；同名状态不替代审核快照。独立覆盖有需要才走 V2，授权决定另走 T48。 | `T33 branch selection`、`completed project refinement stop_worker` |
+| Editor | P1 或 P2 → T41 → P8 → T42 或外部 T34 | 续办不重置轮次。运行号、独立记录与晋升分开。复查失败不把冻结稿说成草稿，诊断缺档不重复派工。 | `full dual-pipeline lifecycle`、`B32 scan explicit unfinished` |
+| Writer | P3＋P4 → T35 → T37 → 单人编译或批次交回 | 明确谁维护入口和共享文件；现图同号不能替代固定版证明。并行作者不争用同一编译结果。 | `checkPaperFileAccess`、`Phase 4A & 4B: Pinned Proof Artifact`、`real local pdflatex` |
+| Citation | P3＋P5 → T40 → P8 | 写前建池、增补文献与正文审计互斥。书目改动报 Editor 重编；无 T38。 | `citation audit and delivery`、`citation recheck uses its own verified source` |
+| Referee | P3＋P6 → T39 → 再审 | 原问题沿用原编号，新发现不能复用旧号。怀疑源证明有缺口只通知主编核对，不向盲审开放来源。 | `paper internal tools enforce strict role isolation`、`cold-start Round 2 diff` |
+| Reader | P3＋P7 → T37 | 只给获准简报。当前稿输出路径与基稿既往诊断各自定位；缺少比较材料不捏造已解决项。 | `paper internal tools enforce strict role isolation`、`full dual-pipeline lifecycle` |
+| 报告作者、探针 | 各自独立的辅助请求 | 作者只用去标识资料包，不能把直觉当依据；探针只读隔离合成材料，读到身份文件不承担其中职责。 | `report assembly preserves mathematics`、`all added contextual documents` |
 
-**核对范围。** 末列以 `node --test` 输出的用例名片段定位。各行与[设计验收矩阵](../design/worker-validation.md#实施前的验收清单)共用[原任务的验证结果](../checklist.md#验收记录)。其中调用者、回执和会话均用合成数据，数学引擎与正文读回调用 Python Core，另用离线 Pi 观察首份请求。真实会话最终下发仍见 T59 与 H。
-
-## 本次实际检查
-
-按 [App 入口](../../packages/hana-math/index.js) 给研究视野传入私有池，并分别核对预览具备和缺少文档能力的宿主。完整注册有 81 个工具，含 288 个动作。顶层键 745 个，嵌套路径 177 条。各声明内的同一路径只计一次。宿主缺少预览能力时少一个入口。各角色的选择和授权上限见[收件人](inventory.md#交付给谁)。
-
-[调用样本](calls.md) 的 361 组输入逐组通过声明校验。加上未声明的顶层键后均被拒绝。匹配的官方参数校验器对这两组输入给出相同结果，合法输入的实值未被改写。这一步不发起真实任务。角色卡的 `prompts.agents` 合计 10,648 字节，11 份 Skill 的名称与目录相符。六份方法正文合计 4,805 字节。参见[施工验收](../checklist.md#验收记录)中的实际请求副本、分支流程和宿主边界。
-
-### 首次落盘的历史记录
-
-以下保留修订前的检查，基于[入口清点时的工作树](inventory.md)，使用 Node 26.13.1、Python 3.12.14 和合成输入。字节数、样本和旧程序回归按当时版本解读。
-
-| 检查 | 本次结果 | 证据界限 |
-|---|---|---|
-| 收集注册声明，对照 T 表和 Markdown | 57 个工具，200 个动作，506 个顶层、139 个嵌套命名键。按路径比对类型、必填与可空。每个已注册动作有成功与另一种情况的回执 | 注册时提供占位服务。预览的 `read` 和 `requestView` 四种组合只有两者同时具备才注册 T57 |
-| 角色与工具范围 | 核对 13 组实际声明集合。另从文稿选装 T01–T05、T07、T10、T11、T33、T37 的关键角色分支。T33 外部管理者 10 项、Refiner 13 项，T37 Referee 和 Citation 各两项、Reader 三项 | 以研究绑定、独立咨询、精炼及论文角色工具表为准。持久 Main 的管理入口单独增补。以静态拼装检查跨角色措辞，实际权限仍须由引擎和宿主验证 |
-| 文案重复检查 | 逐句比对 A、B、C 表的英文整格。相同文案只保留在不同工具各自需要的参数路径。同一工具内的批量派工、核验意见等已分清共用规则与单项含义 | 逐字检查用于定位复写。另用上面的正反情景核对语义、权限与时序，未据此推断真实模型理解效果 |
-| 模板代入 | 逐字比对 557 字符委托、同前缀的两个 Fact 编号、82 字节含二级标题的正文、40,000 字节以上的长文和三态交卷。两种策略各配控制、战略、同刻两项。核对 V1/V2 开头和盲读模板没有夹带另一套指令 | 一次代入合成正文，含多字节字符、换行、缩进、TeX、模板串、U+2028 和 U+2029。没有模拟宿主传输成功或自动生成数学判词 |
-| [现行输入样本](calls.md) | 从 Markdown 重读 257 组，通过公开声明校验。各加一个未知顶层键，257 组均被拒。另查[目标接口示意](examples.md#目标接口示意)的 11 组 JSON 语法 | 现有输入另按入口抽取归一化与动作校验例程，论文调用用空处理器，T02、T04 模拟可信项目绑定。没有在用户项目执行动作。目标示意不是现行 Schema 回归 |
-| [错误索引](recovery.md) | 三处显式分支抽取去重后 209 个代码都能查到去向 | 取 `error-catalog.mjs` 的显式分支与 Goal 恢复字典、研究入口两组消息字典、环境诊断消息字典。其他动态错误用[共用回执](receipts.md)，不假定已列全所有异常 |
-| [十张卡](roles.md) | 按规定段序拼合，检查单句身份、英文、一次 W、角色对应和 UTF-8 正文预算。`prompts.agents` 共 10,850 字节，最长 1,314 字节 | 沿用[原预算](../../tests/contract-budget-and-hygiene.test.mjs)，没有用旧身份口号、散列或固定 P1–P6 标题替新稿背书 |
-| [研究 Skill](skills-methods.md)及[外部 Skill](skills-app.md) | 抽出 11 份正文，YAML 名称和路径一致。6 份研究方法共 4,805 字节，最长 865 字节。五组 Worker 选择入口指向相应方法 | 隔离副本使用原 [Skill 测试](../../tests/skill-contract.test.mjs)检查 14 个外部 Skill 示例及负例，2/2 通过。原夹具的项目结果页缺完整观测字段，结果分页用专测核对 |
-| 现行程序定向回归 | 下节两组共 20 个文件，269/269 和 137/137 通过，合计 406 个用例 | 覆盖输入、回执、核验读证、交卷、论文、精炼与研究视野。使用合成夹具，旧事件和交付测试只反映现状 |
-| 现行文案预算对照 | [原测试](../../tests/contract-budget-and-hygiene.test.mjs) 5/6 通过。T01–T48 原 Description 共 11,218 字节，超 11,200 字节上限 18 字节。重写 A 表同口径为 6,566 字节 | 只比较直接 Description，未计参数、变体、运行时追加内容或完整请求。现行程序的超限仍在 |
-
-本次只改交接文档、文档入口与文档检查范围。没有改变员工身份、签名、授权、运行数据、模型调用或 App 行为。未做全量测试、真机与隔离 Host 验收、打包、安装或发布。新文本接入时再对[宿主验收](../checklist.md#h-宿主与隔离验收)逐项留证。
+**核对范围。** 末列是 `node --test` 的用例名片段，编号仅用于定位。对照[回归场景](../design/worker-validation.md#回归场景)核查结果；1.1.0 的[安装版实测](../validation-1.1.0.md#安装版实测)与[本地回归](../validation-1.1.0.md#成品与本地回归)分开查阅。真实会话按[工具名和实际交付](#t59-工具名和实际交付)与[隔离验证](../checklist.md#隔离验证)单独核实。
 
 ## 从工作树复查
 
-在仓库根使用项目配套 Node。第一组核对链接、源稿与生成结果，并运行实现和预算回归。下文的角色与工具样本检查独立执行。
+在仓库根使用[项目配套的 Node 26](../development.md#首次准备开发环境)。第一组核对链接、源稿与生成结果，按改动选择实现和预算回归。下文的工具样本与角色检查可独立执行。
 
 ```sh
 node scripts/check-docs.mjs
@@ -173,7 +137,9 @@ node --test tests/paper-studio-roles.test.mjs tests/paper-studio-tools.test.mjs 
 node --test tests/contract-budget-and-hygiene.test.mjs
 ```
 
-第二组调用注册器，核对同版目录、逐字段英文、动作、条件回执和正反样例。`HANA_SERVER_ROOT` 指向匹配的本地官方 Server 时，加跑其参数校验器。输出的 `host` 只表示这一步是否执行。这里仅在内存中注册，真实服务行为另验。变更声明时同步更新[工具索引](catalog.md)、文案、样例与[验收记录](../checklist.md#验收记录)。
+第二组在内存中调用注册器。取[工具索引](catalog.md)中 T01–T57 每组首个注册名，核对 `tools/` 的 A 表、英文文案和条件回执。所有入口（包括同号拆分工具和 [T58](roster.md)）都要核对注册名、动作、字段与[调用样本](calls.md)。每个样本都应通过，添加未知顶层键后都应被拒绝。变更声明时同步更新目录、文案和样例。
+
+`HANA_SERVER_ROOT` 指向匹配的本地官方 Server 时，加跑其参数校验器。输出的 `host` 只表示是否执行该校验，不代表真实服务或会话验证。
 
 ```sh
 node --input-type=module <<'JS'
@@ -210,16 +176,24 @@ for (const documents of [{}, { read: stop }, { requestView: stop }, { read: stop
   view.dispose()
 }
 const chapters = (await readdir(root + 'tools')).filter(p => p.endsWith('.md'))
-const [calls, catalog, checklist, ...texts] = await Promise.all([
-  load('calls.md'), load('catalog.md'), load('../checklist.md'), ...chapters.map(p => load('tools/' + p))
+const [calls, catalog, ...texts] = await Promise.all([
+  load('calls.md'), load('catalog.md'), ...chapters.map(p => load('tools/' + p))
 ])
-const spec = new Map([...checklist.matchAll(/\*\*T(\d\d)\*\* `(\w+)`/g)].map(m => [m[1], m[2]]))
+const index = new Map(), originals = new Map()
+const entries = catalog.matchAll(/^\| T(\d\d) \| \[`(\w+)`\].*? \| ([\d—]+) \| (\d+) \| ([\d—]+) \| \[(\d+) 组\]/gm)
+for (const [, tag, name, ...numbers] of entries) {
+  assert(!index.has(name), name)
+  index.set(name, { tag, counts: numbers.map(n => n === '—' ? 0 : Number(n)) })
+  if (tag >= '01' && tag <= '57' && !originals.has(tag)) originals.set(tag, name)
+}
+assert.equal(originals.size, 57)
 const sorted = xs => [...xs].sort()
 const lines = texts.join('\n').split('\n')
-const desc = lines.filter(s => s.startsWith('| [T')).map(s => s.split(' | '))
-assert.deepEqual(sorted(desc.map(r => r[1].replaceAll('`',''))), sorted(spec.values()))
-const index = new Map([...catalog.matchAll(/^\| T(\d\d) \| \[`(\w+)`\].*? \| ([\d—]+) \| (\d+) \| ([\d—]+) \| \[(\d+) 组\]/gm)]
-  .map(([,tag,name,...numbers]) => [name, {tag, counts:numbers.map(n => n === '—' ? 0 : Number(n))}]))
+const desc = lines.filter(s => s.startsWith('| [T')).map(s => {
+  const [, tag, name] = s.match(/^\| \[T(\d\d)\]\([^)]+\) \| `(\w+)` \| /)
+  return [tag, name]
+})
+assert.deepEqual(sorted(desc), sorted(originals.entries()))
 assert.deepEqual(sorted(index.keys()), sorted(tools.keys()))
 function fields(s, prefix = '', out = []) {
   for (const [k, v] of Object.entries(s.properties || {})) {
@@ -232,7 +206,7 @@ function fields(s, prefix = '', out = []) {
   for (const sub of [...(s.anyOf || []), ...(s.oneOf || [])]) fields(sub, prefix, out)
   return out
 }
-for (const name of spec.values()) {
+for (const name of originals.values()) {
   const rows = lines.filter(l => l.startsWith('| `' + name + '` | ')).map(l => l.slice(2,-2).split(' | '))
   const copy = rows.map(r => r.at(-1))
   assert(copy.every(s => s.trim() && !/\p{Script=Han}/u.test(s)), name)

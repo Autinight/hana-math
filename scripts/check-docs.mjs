@@ -12,6 +12,7 @@ const LIVE = [
   'docs/development.md',
   'docs/roadmap.md',
   'docs/confirmed-fixes.md',
+  'docs/validation-1.1.0.md',
   'docs/architecture/runtime.md',
   'docs/architecture/projects.md',
   'docs/architecture/research.md',
@@ -23,7 +24,7 @@ const LIVE = [
   'docs/design/research-tools.md',
   'docs/design/role-writing-contract.md',
   'docs/design/tool-writing-contract.md',
-  // Model-facing copy prepared for the refactor.
+  // Prompt sources and review guides.
   'docs/prompts/README.md',
   'docs/prompts/auxiliary.md',
   'docs/prompts/calls.md',
@@ -32,7 +33,6 @@ const LIVE = [
   'docs/prompts/examples.md',
   'docs/prompts/inventory.md',
   'docs/prompts/main.md',
-  'docs/prompts/maintenance.md',
   'docs/prompts/paper.md',
   'docs/prompts/receipts.md',
   'docs/prompts/recovery.md',

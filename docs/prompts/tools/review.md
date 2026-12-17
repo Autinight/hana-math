@@ -212,7 +212,7 @@
 
 ## T42 paper_deliver
 
-首稿固定 `math`。修订必须按实际变化选择，`theme` 或先前计划不替代判定。外部版本缺省见 [T34](manuscript.md#t34-math_paper)，本表的 `version` 只给 Editor。T34 无 `staleDiffSummary`。两入口均采用 [B32 原始标记检查](../../design/paper-studio-2.0-methodology.md#未完成标记的交付检查)。下方待修回执仅在定位器和检查覆盖两入口后启用。旧版若明确看到未完成标记，需报告判定与稿件不符。
+首稿固定 `math`。修订必须按实际变化选择，`theme` 或先前计划不替代判定。外部版本缺省见 [T34](manuscript.md#t34-math_paper)，本表的 `version` 只给 Editor。T34 无 `staleDiffSummary`。两入口均采用 [未完成标记检查](../../design/paper-studio-2.0-methodology.md#未完成标记的交付检查)。下方待修回执只在有文件、行号和标记证据时使用。旧版若明确看到未完成标记，需报告判定与稿件不符。
 
 有文件、门禁结论、晋升、冻结、附件暂存与外部发布是不同事件。正文和随包分发的引用均核，正文有引文时还须有适配语境的审计。首稿与数学修订核对独立审稿的当前正文摘要及遗留问题，不把 `verdict` 简化为唯一判定。只选择实际出现的阻断和例外。读后诊断另行处理，不能代为发起修订。 同版首次晋升和诊断缺项按 [P8](../paper.md#p8-异步交付) 处理。T34 与 T42 的冻结稿复查失败都不能发“仍是草稿”；只在晋升有据时宣称当前版改变。
 
@@ -248,7 +248,7 @@
 | `paper_deliver` | 空 PDF 或构建失败 | A successful build with a nonempty PDF is required for this version. |
 | `paper_deliver` | 摘要已过期 | The build predates the current files. Recompile this version, including any bibliography changes. |
 | `paper_deliver` | 未解析引用 | Unresolved references or citation keys remain. {{locations}} |
-| `paper_deliver` | 显式缺口或占位 · B32 | Unfinished manuscript material at {{file}} line {{line}}. {{marker}} remains in the source. Refer the passage to the Writer before delivery. |
+| `paper_deliver` | 显式缺口或占位 | Unfinished manuscript material at {{file}} line {{line}}. {{marker}} remains in the source. Refer the passage to the Writer before delivery. |
 | `paper_deliver` | 来源不再支持主结论 | The source check failed for {{affectedHeadlines}}. Review the exact pinned version and the affected claims. |
 | `paper_deliver` | 交付键缺证 | These cited or distributed keys lack acceptable evidence. {{keys}} Have Citation check the entries and the Writer address unsupported uses. Keep unresolved keys listed as blockers. |
 | `paper_deliver` | 历史调查不在交付集 | The listed findings concern earlier research outside this delivery. They remain in the ledger history. |

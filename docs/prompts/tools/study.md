@@ -65,7 +65,7 @@
 
 ## T07 math_worker_context
 
-`assignment` 是改派、压缩或恢复时的直读入口。限时和旧版可在委托未直送时使用。分支只用本次精炼委托。替换 A、B1 的 `assignment` 和 B2 的 `section`，不装普通 `guidance` 的 B1、C 与示例。旧入口若实际返回主线指导，仅标来源，不作为本次改派或授权；X05 的继承策略待定，不靠文案变更 Core 权限。
+`assignment` 是改派、压缩或恢复时的直读入口。限时和旧版可在委托未直送时使用。分支只用本次精炼委托。替换 A、B1 的 `assignment` 和 B2 的 `section`，不装普通 `guidance` 的 B1、C 与示例。旧入口若实际返回主线指导，仅标来源，不作为本次改派或授权；[主线指导的继承策略](../../design/research-tools.md#精炼暂缓的范围)仍待定，不靠文案变更 Core 权限。
 
 ### 按条件替换
 
@@ -112,7 +112,7 @@
 
 ## T08 math_local_memory
 
-G32–G36 的正文与位置修复后使用目标回执。T08 旧公开声明曾允许 0，服务按动作另查，请同步对齐。原来保存的退稿反馈只在本人的私记范围内读取，不把它当作正式核验报告。
+[私人笔记续读](../../design/research-tools.md#续读自己的私人笔记)区分跨篇位置和单篇凭据。`limit` 从 1 起，`offset` 从 0 起。原来保存的退稿反馈只在本人的私记范围内读取，不把它当作正式核验报告。
 
 ### 按条件替换
 
@@ -182,7 +182,7 @@ G32–G36 的正文与位置修复后使用目标回执。T08 旧公开声明曾
 | 所属工具 | 触发条件 | 英文回执 |
 |---|---|---|
 | `math_worker_handoff` | 普通或兼容持久项目已登记 | Handoff recorded for Main. End this turn now. |
-| `math_worker_handoff` | 限时研究已登记且施工清单 B2 就绪 | Handoff recorded for the final summary. End this turn now. No further Worker turn is planned. |
+| `math_worker_handoff` | 限时研究交卷已登记，跳过余轮并转入总结 | Handoff recorded for the final summary. End this turn now. No further Worker turn is planned. |
 | `math_worker_handoff` | 精炼已登记 | Handoff recorded for the branch coordinator. End this turn now. |
 | `math_worker_handoff` | 缺依据 | Completion requires a verified Fact ID. Cite the result that covers the assignment. |
 | `math_worker_handoff` | 编号无效、域外或撤销 | The supplied evidence could not be confirmed for this assignment. Check the full IDs and their current validity. |

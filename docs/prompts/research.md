@@ -189,7 +189,7 @@ Read PROBLEM.md and OPERATOR.md. Check the assignment and any guidance through m
 
 ## B3 限时总结
 
-正常进入总结时新 Main 会话只收一次 B3，不重放 B1 或开放 T05。按[限时交卷](../checklist.md#b-优先修复)在安全结束后跳过后续 Worker 轮次。`assignment` 取规划实派原文，绝不取启动建议。`handoffBlock` 取下方两块之一。交卷状态、摘要和当时所附编号与本次运行仍有效的成果分开，附卷后失效的编号另标 `No longer valid for this summary — {{invalidatedIds}}.`，不得继续作依据。这是交卷时的证据与运行现状两个集合，即使恰好相同也不相互替代。无法确认末态、停止、超时、清理异常各按真实终态报告。
+正常进入总结时新 Main 会话只收一次 B3，不重放 B1 或开放 T05。按[限时交卷](../design/worker-validation.md#优先修复)在安全结束后跳过后续 Worker 轮次。`assignment` 取规划实派原文，绝不取启动建议。`handoffBlock` 取下方两块之一。交卷状态、摘要和当时所附编号与本次运行仍有效的成果分开，附卷后失效的编号另标 `No longer valid for this summary — {{invalidatedIds}}.`，不得继续作依据。这是交卷时的证据与运行现状两个集合，即使恰好相同也不相互替代。无法确认末态、停止、超时、清理异常各按真实终态报告。
 
 ```text
 Final summary only. Read PROBLEM.md and OPERATOR.md. Check the registered statements against the original target. State what was established and what remains open. Do not assign work or begin new research.

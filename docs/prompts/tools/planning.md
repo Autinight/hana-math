@@ -26,7 +26,7 @@
 | 仅本地时替换 factIds | For solve, identify the active verified Facts supporting this objective. |
 | 仅本地时替换 reason | Explain why you are abandoning or reopening this objective. |
 | 新模式父题替换 delegate | Delegate an active objective with selected parent seeds. Give the full claim, assumptions and scope in the objective or brief. Parent and child share one Capacity. |
-| 新模式 delegate 的人员选择，入口和键名未定 | Explicitly select the child’s researchers by Roman name from the current parent roster. An explicit empty list assigns no researchers. A count or omission cannot grant access. |
+| `math_team_subgoal` 的 `delegate` 使用 `researchers` | Explicitly select the child’s researchers by Roman name from the current parent roster. An explicit empty list assigns no researchers. A count or omission cannot grant access. |
 
 ### B1 动作与取值
 
@@ -142,7 +142,7 @@
 
 ## T13 math_reference_read
 
-每个目标操作都要能由唯一挂载、唯一标签或原始完整项目 ID 确定项目。沿用参考入口现有半径，不把 T24 的新权限或参数自动移植到另一项目。长文按 G16 重验原挂载，目录与单篇续读分开。G37 未就绪前空数组不能证明无子目标。
+每个目标操作都要能由唯一挂载、唯一标签或原始完整项目 ID 确定项目。沿用参考入口现有半径，不把 T24 的新权限或参数自动移植到另一项目。长文[续读](../receipts.md#续读回执)时重验原挂载，目录与单篇续读分开。`docs` 的[子目标清单](../../design/research-tools.md#三处小修)只有在 `subgoalStatus` 为 `complete` 时才能用空数组表示无子目标。
 
 ### B1 动作与取值
 
@@ -263,7 +263,7 @@
 
 ## T15 search_arxiv_theorems
 
-`literature-service.mjs` 另有检索任务常量，替换稿见下。它发给检索端，不供对话角色执行，接入前核对检索协议。索引与原生网页权限分开，覆盖核验、Writer、Referee、Reader 无此工具。
+下表的检索任务常量由[文献服务](../../../packages/hana-math/literature-service.mjs)发给检索端，不供对话角色执行。改动时核对检索协议。索引与原生网页权限分开，覆盖核验、Writer、Referee、Reader 无此工具。
 
 ### 按条件替换
 

@@ -167,7 +167,7 @@
 
 ## T21 fact_get
 
-[⑳](../../design/research-tools.md#长证明的第一页) 接入后，省略 `cursor` 或传 `null` 时短文沿用整篇结果，长文首调直接给第一页，与同版显式 `"start"` 起页一致。分页结果里 `complete` 只表示本页独含整篇；`hasMore: true` 时必须给非空 `markdownFragment` 和 `nextCursor`，末页 `nextCursor: null`。每页复核当前授权、项目、编号、版本和位置。收到正文不再提示起页。
+省略 `cursor` 或传 `null` 时短文沿用整篇结果，长文首调直接给[第一页](../../design/research-tools.md#长证明的第一页)，与同版显式 `"start"` 起页一致。分页结果里 `complete` 只表示本页独含整篇；`hasMore: true` 时必须给非空 `markdownFragment` 和 `nextCursor`，末页 `nextCursor: null`。每页复核当前授权、项目、编号、版本和位置。收到正文不再提示起页。
 
 ### 按条件替换
 
@@ -199,7 +199,7 @@
 
 ## T22 fact_search
 
-以 B11–B15 修复命题边界、G16 支持超页整批读回为启用前提。搜索不是遍历。实际获准的视图以各自读权限为准。
+按[跨模块验收](../../design/worker-validation.md#正式数学文本的跨模块验收)核对完整命题，超页按[续读回执](../receipts.md#续读回执)取回同一批结果。搜索不是遍历。实际获准的视图以各自读权限为准。
 
 ### 按条件替换
 

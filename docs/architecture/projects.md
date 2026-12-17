@@ -14,6 +14,15 @@
 
 [会话选择](../../packages/hana-math/project-main-session.mjs)区分私池与旧项目、父题与子题。新 Main 用 `math_team_main spawn` 派工。旧 Main 用 `math_assign` 保存，再以 `math_project_main start` 启动。旧槽位外部管理通过 `math_legacy_workers`。
 
+## 手动替换新实例的会话头像
+
+Hana Math 1.1.0 在[派工准备](../../packages/hana-math/researcher-host.mjs)时才按需创建私有实例。新实例继承包内 Worker 头像。HanaAgent 1.6.60-beta 的 App SDK 没有头像写入接口。以下是获用户授权后由助手执行的**一次性操作**，不会自动覆盖后续实例。
+
+1. **找新实例。** 以 Hana Math 数据目录下的 `research/private-pool/` 为根（本机默认 `~/.hanako/app-data/hana-math/research/private-pool/`），只读核对 `instances/<agentId>.json`。只处理目标项目中状态为 `ready`、文件名与记录 ID 相符的 `hmr-*` 实例。核实宿主实例仍在用，归属 `hana-math`、私有、角色为 `worker`。同一人可有多个实例，不能按名字选人。尚未派工就等实例建好，不另开任务。
+2. **取当前头像。** 用记录的 `profileId` 查 `index.json` 中的 `people[profileId]`，按 `sha256` 读取 `profiles/<profileId>/<sha256>.json`。核对文件摘要、档案 ID、版本及罗马名。无自定义头像、已退役或身份不符时跳过。将 `avatarDataUrl` 解码为对应格式的临时图片，放在会话可访问的本地工作目录，不提交或打包。
+3. **仅替换默认图。** 将实例现有头像与已安装包的 `roles/worker/avatar.png` 比对。已有其他头像时不覆盖，除非用户明确要求。逐个调用 Hana 的 `agent_manager`，参数为 `{"action":"set_avatar","id":"<完整 agentId>","avatar":{"path":"<临时图片绝对路径>"}}`。不直接写宿主文件，不改 Worker 模板，不重建实例。
+4. **按实例验收。** 只读核对宿主实例的 `avatars/agent.jpg`，或查看对应会话头像。不能直接比较原 PNG 和成品的哈希。此版 `set_avatar` 用宿主自带的 `sharp` 转码，可对源图执行 `sharp(bytes).rotate().resize({ width: 1024, height: 1024, fit: 'inside', withoutEnlargement: true }).flatten({ background: '#ffffff' }).jpeg({ quality: 85 }).toBuffer()`，再逐字节比对。报告已核实、跳过和失败的实例；未看到会话界面时，不声称侧栏已刷新。
+
 ## 等待、暂停还是停止
 
 [Goal 控制器](../../packages/hana-math/main-control-service.mjs)每 30 分钟检查进展，每 4 小时复评路线。新 Main 无事可自然结束本轮。完成审查时，用 `math_team_goal acknowledge` 提交本代的精确到期点。旧 Main 沿用 `math_goal_main` 的等待和续行规则。

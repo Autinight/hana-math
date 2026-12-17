@@ -19,7 +19,7 @@
 
 ## T23 fact_graph_map
 
-T23、T26 缺省 `mode` 等同显式 `structure`，均可首调 `full`。续页绑定实际模式、筛选或根集、项目、图版本和授权。单条命题未完也要标明并给续读位置；`full` 不扩大 `include_solved_subgoals` 的范围。T23–T26 在 G21–G26 和 B1 相应读回就绪后启用。旧版 T23、T26 无 `mode` 和 `cursor`，只按原能力标明预览，不套用新版回执。
+T23、T26 缺省 `mode` 等同显式 `structure`，均可首调 `full`。续页绑定实际模式、筛选或根集、项目、图版本和授权。单条命题未完也要标明并给续读位置；`full` 不扩大 `include_solved_subgoals` 的范围。完整性核对见[研究工具回归](../../design/worker-validation.md#研究工具)。旧版 T23、T26 无 `mode` 和 `cursor`，只按原能力标明预览，不套用新版回执。
 
 分支限定在本次允许视图。只有事实节点时，T23 删 `include_solved_subgoals` 并替换简介和 `cursor`；T24 删 `notes`、`include_verified`、`include_folded`，替换简介、起点与 `all`。同样裁剪返回的节点、关系、计数和补救提示，不借续读恢复被禁材料。
 
@@ -52,7 +52,7 @@ T23、T26 缺省 `mode` 等同显式 `structure`，均可首调 `full`。续页�
 
 ## T24 graph_neighbors
 
-只有相应可见的节点才能成为起点或中继。可见范围缺少子目标或笔记时，按范围删相应选项。`hop` 是本视角最短距离，图深另列。`notes` 不能引入证明依赖。`depth` 的旧枚举 1、2 待 G22 改为任意正整数。
+只有相应可见的节点才能成为起点或中继。可见范围缺少子目标或笔记时，按范围删相应选项。`hop` 是本视角最短距离，图深另列。`notes` 不能引入证明依赖。`depth` 取正整数，不限于旧版的一至两跳。
 
 ### 按条件替换
 
@@ -113,7 +113,7 @@ T23、T26 缺省 `mode` 等同显式 `structure`，均可首调 `full`。续页�
 
 ## T26 fact_closure
 
-新授予的 Worker 权限仅 T26、T27 两个只读操作，见 G26。限时、精炼、Explorer、Verifier 均不增加权限。缺省和续页规则同 T23，不替 T28 增加任何参数。
+T26、T27 也向[普通持久 Worker](../inventory.md#交付给谁)开放只读，不扩至限时、精炼、Explorer 或 Verifier。缺省和续页规则同 T23，不替 T28 增加任何参数。
 
 ### 按条件替换
 
@@ -205,7 +205,7 @@ T23、T26 缺省 `mode` 等同显式 `structure`，均可首调 `full`。续页�
 
 ## T30 fact_pruned_search
 
-按号只读原文是 B14 已定能力。本稿给 T30 配一个单独的精确选择位，拼法与落点待接入时对照。不能将旧版全文检索命中等同于按号读原始证明。撤销优先，不回传受限材料。
+用 `fact_id` 按号只读[归档原文](../../design/worker-validation.md#优先修复)，不恢复事实。不能将旧版全文检索命中等同于按号读原始证明。撤销优先，不回传受限材料。
 
 ### B 参数
 

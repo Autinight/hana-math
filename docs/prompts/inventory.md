@@ -1,8 +1,8 @@
 # 从模型入口反查源稿
 
-[文案目录](README.md) · [施工编号](../checklist.md#t-全工具逐项核对表) · [装配演练](checks.md)
+[文案目录](README.md) · [工具与样本索引](catalog.md) · [装配演练](checks.md)
 
-[注册入口](../../packages/hana-math/index.js)按能力注册工具。[同版目录](catalog.md)列出每个注册名及样本。T 编号指向任务，同一任务可以因角色或阶段不同有多份声明。角色选择见[交付给谁](#交付给谁)，验证方法见[从工作树复查](checks.md#从工作树复查)。
+[注册入口](../../packages/hana-math/index.js)按能力注册工具。T 编号用于分组，同组工具可以因角色或阶段不同有多份声明。角色选择见[交付给谁](#交付给谁)，验证方法见[从工作树复查](checks.md#从工作树复查)。
 
 ## 工具与回执
 
@@ -18,7 +18,8 @@
 | T43–T48 | [工作流](../../packages/hana-math/workflow-tools.mjs) | [版本、派生与决定](tools/proof.md) |
 | T49–T54 | [研究视野](../../packages/hana-math/horizons/tools.mjs) | [档案、证据、对话和立项](tools/horizons.md) |
 | T55–T57 | [诊断](../../packages/hana-math/math-context-tool.mjs)、[设置](../../packages/hana-math/settings-tools.mjs)、[按宿主能力注册的预览](../../packages/hana-math/dashboard-view.mjs) | [环境与设置](tools/settings.md) |
-| T58–T59 | [动作表](../../packages/hana-math/action-registry.mjs)、[结果与后续操作](../../packages/hana-math/id-resolver.mjs)、[归一化与示例](../../packages/hana-math/tool-normalizer.mjs)、[错误分类](../../packages/hana-math/error-catalog.mjs)、[入口未就绪](../../packages/hana-math/bootstrap.mjs) | [共用回执和输入修正](receipts.md) · [接入核对](checks.md)。同步替换注册时追加的长说明、旧调用示例和错误里的旧操作建议 |
+| T58 | [材料读取](../../packages/hana-math/material-read.mjs)、[人员与授权](../../packages/hana-math/team-tools.mjs) | [私有池与入口迁移](roster.md) |
+| T59 与共用路径 | [动作表](../../packages/hana-math/action-registry.mjs)、[结果与后续操作](../../packages/hana-math/id-resolver.mjs)、[归一化与示例](../../packages/hana-math/tool-normalizer.mjs)、[错误分类](../../packages/hana-math/error-catalog.mjs)、[入口未就绪](../../packages/hana-math/bootstrap.mjs) | [共用回执和输入修正](receipts.md) · [工具名和实际交付](checks.md#t59-工具名和实际交付)。核对注册时追加的说明、调用示例和错误里的操作建议 |
 
 ### 容易留下旧句子的八处
 
@@ -43,7 +44,7 @@
 
 | 位置或生成器 | 处置 | 阅读稿 |
 |---|---|---|
-| `roles/*/card.json` 的 `prompts.identity`、`prompts.agents`，[`profile-service.mjs`](../../packages/hana-math/profile-service.mjs)、[`explorer-profile.mjs`](../../packages/hana-math/explorer-profile.mjs) | 十张卡分别写身份和规范。授权简介独立取值。保留用户定制及历史签名，接入时更新内置签名和探针标题 | [角色](roles.md) |
+| `roles/*/card.json` 的 `prompts.identity`、`prompts.agents`，[`profile-service.mjs`](../../packages/hana-math/profile-service.mjs)、[`explorer-profile.mjs`](../../packages/hana-math/explorer-profile.mjs) | 十张卡分别写身份和规范。授权简介独立取值。保留用户定制及历史签名，换版时核对内置签名和探针标题 | [角色](roles.md) |
 | `roles/main/skills/elaboration`，`roles/worker/skills/*`，五份 `agents/openai.yaml` | 六份可独立安装的正文与五组入口文字。去掉固定检索、调用教学及“自查即获验” | [数学方法](skills-methods.md) |
 | `skills/*/SKILL.md` | 五份外部助手 Skill。把管理、研究与诊断分开，按场景选择，不在示例中偷填授权 | [外部助手](skills-app.md) |
 | [`project/primitives.mjs`](../../packages/hana-math/project/primitives.mjs)、[`project-workers.mjs`](../../packages/hana-math/project-workers.mjs)、[`project-service.mjs`](../../packages/hana-math/project-service.mjs)、[`project/main-handoff.mjs`](../../packages/hana-math/project/main-handoff.mjs)、[`project/succession.mjs`](../../packages/hana-math/project/succession.mjs)、[`main-control-service.mjs`](../../packages/hana-math/main-control-service.mjs)、[`research-mode.mjs`](../../packages/hana-math/research-mode.mjs) | 启动合首拍、模式、恢复和双审查。普通事件去掉剪枝教程、等候命令和模型列表。保留旧模式独立分支 | [Main 消息](main.md) |
@@ -56,7 +57,7 @@
 | [`paper-studio/paper-store.mjs`](../../packages/hana-math/paper-studio/paper-store.mjs)、[`paper-studio/paper-source-reader.mjs`](../../packages/hana-math/paper-studio/paper-source-reader.mjs)、[`paper-studio/paper-review-schema.mjs`](../../packages/hana-math/paper-studio/paper-review-schema.mjs)、[`paper-studio/paper-citation-context.mjs`](../../packages/hana-math/paper-studio/paper-citation-context.mjs) | 样式指南、规划空稿、来源种子、差异与交付证据。空稿标记保持程序可识别 | [论文消息](paper.md) · [交付](tools/review.md) |
 | [`report-writer.mjs`](../../packages/hana-math/report-writer.mjs) 的 `IDENTITY` 与 `CONTRACT`，[`prompts/report-writer.md`](../../packages/hana-math/prompts/report-writer.md)、[`human-summary.mjs`](../../packages/hana-math/human-summary.mjs)、[`project-report-service.mjs`](../../packages/hana-math/project-report-service.mjs) | 另有一个无工具作者。去掉重复身份。保留隔离、语种、数学排版及归档边界 | [报告](auxiliary.md) |
 | [`context-service.mjs`](../../packages/hana-math/context-service.mjs)、[`operator-interview.mjs`](../../packages/hana-math/operator-interview.mjs)、[`context-probe.mjs`](../../packages/hana-math/context-probe.mjs) | 角色工作区索引、偏好快照、占位、只读探针与输出协议，隔离诊断和数学任务 | [工作区与探针](auxiliary.md) |
-| 仓库根 `AGENTS.md`、`.agents/skills/hana-app-dev/SKILL.md` | 开发协作单列，绝不灌进 App 或覆盖现行开发指引 | [开发侧备稿](maintenance.md) |
+| 仓库开发协作 | 仅开发环境使用，不注入 App | [仓库规范](../../AGENTS.md) · [App 开发 Skill](../../.agents/skills/hana-app-dev/SKILL.md) |
 
 ## 交付给谁
 
@@ -66,7 +67,7 @@
 |---|---|
 | 普通外部助手、经核实的 Director | T01、T03 的管理子集，T06、T33 的管理子集、T34、T43、T45–T57 按身份与授权提供。两者署名分别核实。普通助手保留原管理权，不增权。只有经核实的 Director 可用 `math_researcher` 创建、核对、更新或退役私有研究员。只有 Austin 本人通过可信管理入口或经核实的 Director 经 `math_staffing` 可扩大[新模式项目名单](roster.md)。限时运行受原发起会话约束 |
 | 普通持久 Main | T02、已绑定 Goal 时 T04，T11、T13–T19、T21–T32。新模式只调度本项目已授权人员，子题限显式指定的已授权子集。父子共享点数，不共享人员或任务视图。旧项目按原绑定另选 T05 和旧启停、等候。T01/T03 的兼容路由不再给新 Main |
-| 普通持久 Worker | T07–T09、T12、T13、T15–T24。仅在普通项目读权限和返回校验就绪后加 T26、T27。无 T14、T25、剪枝或纠错权 |
+| 普通持久 Worker | T07–T09、T12、T13、T15–T24。另可在本项目只读 T26、T27。无 T14、T25、剪枝或纠错权 |
 | 限时 Main / Worker | 规划 Main 用 T05 的规划分支、T11 的本地部分、T15–T19、T21–T24、T32。总结是独立会话，不再装 T05、规划或开工指令，以读证与总结为限。Worker 用 T07–T09、T12、T15–T24。两者的 T13 受实际挂载和路由限制。无持久调度、下钻、T26 或 T27 |
 | Explorer | T12、T13、T15、T17–T19、T21–T24 只读。没有派工、核验、私人笔记或入图权 |
 | 候选 Verifier / 覆盖 Verifier | 候选用 T10、T15 与获准原文读取。覆盖只读三份指定文件并用 T10。没有通用项目工具或创作者权限 |

@@ -277,7 +277,7 @@
 
 ## T54 math_horizons_handoff
 
-`workers` 为现行兼容项目的 Worker 数。新模式移除该键及对应示例，准备、建项和启动均核对[同一授权名单与 Capacity](../roster.md)，不把人数、来源项目或交接记录换算为授权。普通助手保留原交接权限，但不能借准备、重放或换绑扩大名单。新增人员只走 T58 的可信入口，不预设新参数名。`execute` 和 `start` 只凭原 `handoffId` 定位，仍须调用者获权及当前证据。独立启动按用户已有明确授权办理，不以准备或建项代替启动授权，也不要求再次确认。`check` 可能更新核对状态，不建新项目也不请求启动。继续原题用 [T46](proof.md#t46-fork_project_from_proof)。
+`workers` 为现行兼容项目的 Worker 数。新模式的 [`prepare`](../calls.md#t54-math_horizons_handoff) 用 `researchers` 和 `capacity`，不传 `workers`。准备、建项和启动均核对[同一授权名单与 Capacity](../roster.md)，不把人数、来源项目或交接记录换算为授权。普通助手保留原交接权限，但不能借准备、重放或换绑扩大名单。新增人员只走 T58 的可信入口。`execute` 和 `start` 只凭原 `handoffId` 定位，仍须调用者获权及当前证据。独立启动按用户已有明确授权办理，不以准备或建项代替启动授权，也不要求再次确认。`check` 可能更新核对状态，不建新项目也不请求启动。继续原题用 [T46](proof.md#t46-fork_project_from_proof)。
 
 ### 按条件替换
 

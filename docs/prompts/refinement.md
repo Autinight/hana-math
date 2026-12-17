@@ -57,7 +57,7 @@ For this task’s constraints and local statements, include taskId {{taskId}} wh
 
 ## Q3 分支 Worker 首轮与接续
 
-按本次分支、任务和运行固定委托。分支 Worker 只收本人的任务，不附调度名单、共享余额或其他项目的工作。下文的目标是基线版本的 `targetStatement`，独立成果不改成主项目原题。用带任务号的 L0 取真实约束，L1 只给获准正文。只给确认存在的起点、许可清单与方法行。没有另列许可项不表示可以跨出分支。不得引向主线 `TASK.md`。分支 T07 的适配见[工具文案](tools/study.md#t07-math_worker_context)，主线指导继承仍按 [X05](../design/research-tools.md#精炼暂缓的范围) 后置。
+按本次分支、任务和运行固定委托。分支 Worker 只收本人的任务，不附调度名单、共享余额或其他项目的工作。下文的目标是基线版本的 `targetStatement`，独立成果不改成主项目原题。用带任务号的 L0 取真实约束，L1 只给获准正文。只给确认存在的起点、许可清单与方法行。没有另列许可项不表示可以跨出分支。不得引向主线 `TASK.md`。分支 T07 的适配见[工具文案](tools/study.md#t07-math_worker_context)，[主线指导继承](../design/research-tools.md#精炼暂缓的范围)仍待定。
 
 ```text
 Proof refinement · branch {{branchId}} · task {{taskId}} · round {{round}} of {{roundLimit}} · {{timeLimit}} · text-only mathematics
@@ -82,7 +82,7 @@ Statements relevant to the change
 {{directPremiseRows}}
 ```
 
-每条 `targetRows` / `directPremiseRows` 先给 `{{relation}} · {{factId}} · {{availability}}`，再给已核对的完整命题。禁用项的编号不授予正文权限。按号登记记录依赖 [B15](../design/worker-validation.md#正式数学文本的跨模块验收)；未确认完整时只发 `Preview only. Check the complete Fact before relying on it.` 和获准预览，不可读用 `Statement unavailable.`。只有可用的前件才可引用。
+每条 `targetRows` / `directPremiseRows` 先给 `{{relation}} · {{factId}} · {{availability}}`，再给已核对的完整命题。禁用项的编号不授予正文权限。按号登记记录须满足[跨模块验收](../design/worker-validation.md#正式数学文本的跨模块验收)；未确认完整时只发 `Preview only. Check the complete Fact before relying on it.` 和获准预览，不可读用 `Statement unavailable.`。只有可用的前件才可引用。
 
 提交、待审、交卷分别走 T20 和 T09。原会话只补本次 [V3](research.md#v3-反馈)，新会话用 Q3＋[R4](research.md#r4-接续)，反馈不再另附。与原题核验同样使用独立 V1；材料只取本次允许的实际前件。
 
