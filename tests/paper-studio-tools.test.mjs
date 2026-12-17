@@ -52,9 +52,15 @@ test('paper internal tools enforce strict role isolation, non-canonical memory t
 
     bindings.register({ sessionPath: ctxEditor.sessionPath, paperId: 'paper-1e', roleId: 'paper-editor', activeVersion: 'v1' });
     bindings.register({ sessionPath: ctxWriter.sessionPath, paperId: 'paper-1e', roleId: 'paper-writer', activeVersion: 'v1' });
-    bindings.register({ sessionPath: ctxReferee.sessionPath, paperId: 'paper-1e', roleId: 'paper-referee', activeVersion: 'v1' });
-    bindings.register({ sessionPath: ctxCitation.sessionPath, paperId: 'paper-1e', roleId: 'paper-citation', activeVersion: 'v1' });
-    bindings.register({ sessionPath: ctxReader.sessionPath, paperId: 'paper-1e', roleId: 'paper-reader', activeVersion: 'v1' });
+    const receipt = { files: new Set() };
+    const bindReferee = async round => bindings.register({ ...ctxReferee, paperId: 'paper-1e', roleId: 'paper-referee',
+      activeVersion: 'v1', round, runId: 'ref-' + round, receipt,
+      reviewDigest: (await paperStore.computeManuscriptDigest('paper-1e', 'v1')).texDigest });
+    await bindReferee(1);
+    bindings.register({ sessionPath: ctxCitation.sessionPath, paperId: 'paper-1e', roleId: 'paper-citation', activeVersion: 'v1', stage: 'revision', runId: 'cite-1', receipt });
+    const bindReader = (diagnosisPath, mode) => bindings.register({ ...ctxReader, paperId: 'paper-1e',
+      roleId: 'paper-reader', activeVersion: 'v1', diagnosisPath, mode, runId: mode, receipt });
+    bindReader('versions/v1/reviews/diagnosis-v1.json', 'skeleton-check');
 
     // Retired paper-auditor cannot bind
     assert.throws(() => bindings.register({ sessionPath: '/sess/auditor', paperId: 'paper-1e', roleId: 'paper-auditor', activeVersion: 'v1' }),
@@ -103,11 +109,17 @@ test('paper internal tools enforce strict role isolation, non-canonical memory t
     assert.ok(!listRef.files.includes('OUTLINE.md'));
     assert.ok(listRef.files.includes('versions/v1/manuscript/main.tex'));
 
-    // Reader can write diagnosis-*.json only
+    assert.ok(listRef.files.every(file => file.startsWith('versions/v1/manuscript/')));
+    for (const [ctx, path] of [[ctxReferee, 'BRIEF.md'], [ctxReferee, 'versions/v2/manuscript/main.tex'],
+      [ctxReader, 'versions/v1/reviews/diagnosis-unrelated.json'], [ctxReader, 'BRIEF.md']]) {
+      await assert.rejects(handlers.paper_file({ action: 'read', path }, ctx), { code: 'PAPER_FILE_FORBIDDEN' });
+    }
+    await assert.rejects(handlers.paper_file({ action: 'write', path: 'versions/v1/reviews/diagnosis-other.json',
+      content: '{}' }, ctxReader), { code: 'PAPER_FILE_FORBIDDEN' });
     await handlers.paper_file({
       action: 'write',
       path: 'versions/v1/reviews/diagnosis-v1.json',
-      content: JSON.stringify({ mode: 'initial-diagnosis', frictionPoints: [] }),
+      content: JSON.stringify({ mode: 'skeleton-check', frictionPoints: [] }),
     }, ctxReader);
     await assert.rejects(() => handlers.paper_file({
       action: 'write',
@@ -131,7 +143,12 @@ test('paper internal tools enforce strict role isolation, non-canonical memory t
       }],
     }, ctxReferee), { code: 'PAPER_REVIEW_INVALID_INPUT' });
 
-    // Valid Round 1 referee submission
+    const oldReview = { round: 1, verdict: 'accept', summary: 'Previous text', issues: [] };
+    const main = 'versions/v1/manuscript/main.tex';
+    const original = await paperStore.readText('paper-1e', main);
+    await handlers.paper_file({ action: 'write', path: main, content: original + 'New theorem.' }, ctxWriter);
+    await assert.rejects(handlers.paper_review_submit(oldReview, ctxReferee), { code: 'PAPER_DIGEST_MISMATCH' });
+    await handlers.paper_file({ action: 'write', path: main, content: original }, ctxWriter);
     const ref1 = await handlers.paper_review_submit({
       round: 1,
       verdict: 'major-revision',
@@ -151,6 +168,10 @@ test('paper internal tools enforce strict role isolation, non-canonical memory t
     assert.match(ref1Md, /Blind Referee Report — Round 1/);
     assert.match(ref1Md, /REF-1 — \[MUST-FIX\]/);
 
+    assert.equal(receipt.review.runId, 'ref-1');
+    await assert.rejects(handlers.paper_review_submit(oldReview, ctxReferee), { code: 'PAPER_REVIEW_INVALID_INPUT' });
+    assert.equal((await paperStore.readJson('paper-1e', ref1.jsonPath)).verdict, 'major-revision');
+    await bindReferee(2);
     // Round 2 omitting resolution for REF-1 is rejected
     await assert.rejects(() => handlers.paper_review_submit({
       round: 2,
@@ -173,18 +194,36 @@ test('paper internal tools enforce strict role isolation, non-canonical memory t
 
     // 5. paper_ledger_update checks citation agent statuses and \cite coverage
     await assert.rejects(() => handlers.paper_ledger_update({
-      entries: [{ key: 'RefA', status: 'user_accepted' }],
+      stage: 'revision', entries: [{ key: 'RefA', status: 'user_accepted' }],
     }, ctxCitation), { code: 'PAPER_LEDGER_INVALID_INPUT' });
 
+    const beforeUpdate = await paperStore.readText('paper-1e', 'REFERENCE_LEDGER.json');
+    for (const extra of [{ stage: 'revision', round: 1 }, { stage: 'audit', auditVerdict: 'pass' }]) {
+      await assert.rejects(handlers.paper_ledger_update({ ...extra, entries: [{ key: 'Foo', status: 'verified' }] }, ctxCitation),
+        { code: 'PAPER_LEDGER_INVALID_INPUT' });
+      assert.equal(await paperStore.readText('paper-1e', 'REFERENCE_LEDGER.json'), beforeUpdate);
+    }
     const ledRes = await handlers.paper_ledger_update({
-      round: 1,
+      stage: 'revision',
       entries: [{ key: 'RefA', status: 'verified', title: 'Paper A', year: '2020', arxiv: '2001.00001' }],
     }, ctxCitation);
     assert.equal(ledRes.countsByStatus.verified, 1);
+    assert.equal(ledRes.roundPath, undefined);
+    assert.equal(receipt.ledger.stage, 'revision');
+    assert.equal(receipt.ledger.runId, 'cite-1');
+    assert.ok(!(await paperStore.listFiles('paper-1e')).some(path => path.includes('citation-round')));
+    bindings.register({ ...ctxWriter, paperId: 'paper-1e', roleId: 'paper-writer', activeVersion: 'v1',
+      parallelFiles: new Set(['versions/v1/manuscript/section.tex']), receipt });
+    await assert.rejects(handlers.paper_file({ action: 'write', path: main, content: 'oops' }, ctxWriter), { code: 'PAPER_FILE_FORBIDDEN' });
+    await assert.rejects(handlers.paper_compile({}, ctxWriter), { code: 'PAPER_TOOL_FORBIDDEN' });
+    const section = 'versions/v1/manuscript/section.tex';
+    await handlers.paper_file({ action: 'write', path: section, content: 'Section' }, ctxWriter);
+    assert.ok(receipt.files.has(section));
     assert.deepEqual(ledRes.missingFromLedgerKeys, []);
     // Reader can write diagnosis-*.json even on a frozen READY version (post-delivery checkup)
     const { digest } = await paperStore.computeManuscriptDigest('paper-1e', 'v1');
     await paperStore.promoteVersion('paper-1e', 'v1', { manuscriptDigest: digest });
+    bindReader('versions/v1/reviews/diagnosis-v1-post-delivery.json', 'delivery-checkup');
     const postFreezeDiag = await handlers.paper_file({
       action: 'write',
       path: 'versions/v1/reviews/diagnosis-v1-post-delivery.json',

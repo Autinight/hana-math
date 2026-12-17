@@ -39,6 +39,7 @@ test('all 5 Paper Studio role cards exist and enforce strict tool boundaries', (
     assert.ok(!tools.includes('paper_source_memory'), `${blindRole} must not have paper_source_memory`);
     assert.ok(!tools.includes('web_search'), `${blindRole} must not have web_search`);
   }
+  for (const id of PAPER_ROLE_IDS) assert.ok(!paperRoleToolNames(id).includes('read'));
   // 2. paper-reader has NO paper_review_submit hard rejection power
   assert.ok(!paperRoleToolNames('paper-reader').includes('paper_review_submit'));
   // 3. paper-writer is strictly offline (no web_search / web_fetch)
@@ -78,17 +79,17 @@ test('checkPaperFileAccess enforces per-role read/write isolation', () => {
 
   // Referee: blind read-only (blocks NARRATIVE.md, OUTLINE.md, audit reports)
   assert.equal(checkPaperFileAccess('paper-referee', 'read', 'versions/v1/manuscript/main.tex', 'v1').ok, true);
-  assert.equal(checkPaperFileAccess('paper-referee', 'read', 'BRIEF.md', 'v1').ok, true);
+  assert.equal(checkPaperFileAccess('paper-referee', 'read', 'BRIEF.md', 'v1').ok, false);
   assert.equal(checkPaperFileAccess('paper-referee', 'read', 'NARRATIVE.md', 'v1').ok, false);
   assert.equal(checkPaperFileAccess('paper-referee', 'read', 'OUTLINE.md', 'v1').ok, false);
   assert.equal(checkPaperFileAccess('paper-referee', 'read', 'versions/v1/reviews/audit-round-1.json', 'v1').ok, false);
   assert.equal(checkPaperFileAccess('paper-referee', 'write', 'versions/v1/manuscript/main.tex', 'v1').ok, false);
 
   // Reader: may only write versions/<active>/reviews/diagnosis-*.json, reads only BRIEF/STYLE/manuscript/diagnosis
-  assert.equal(checkPaperFileAccess('paper-reader', 'write', 'versions/v2/reviews/diagnosis-v1.json', 'v2').ok, true);
+  assert.equal(checkPaperFileAccess('paper-reader', 'write', 'versions/v2/reviews/diagnosis-v1.json', 'v2').ok, false);
   assert.equal(checkPaperFileAccess('paper-reader', 'write', 'versions/v2/reviews/referee-round-1.json', 'v2').ok, false);
   assert.equal(checkPaperFileAccess('paper-reader', 'write', 'versions/v2/manuscript/main.tex', 'v2').ok, false);
-  assert.equal(checkPaperFileAccess('paper-reader', 'read', 'BRIEF.md', 'v2').ok, true);
+  assert.equal(checkPaperFileAccess('paper-reader', 'read', 'BRIEF.md', 'v2').ok, false);
   assert.equal(checkPaperFileAccess('paper-reader', 'read', 'NARRATIVE.md', 'v2').ok, false);
 });
 

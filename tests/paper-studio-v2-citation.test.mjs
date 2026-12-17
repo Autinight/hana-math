@@ -193,7 +193,7 @@ test('Phase 1A: search_arxiv_theorems routes bound paper-citation & paper-editor
     assert.ok(tool, 'search_arxiv_theorems tool should be registered');
 
     const paperId = 'paper-matlas-route-test';
-    papers.bindings.register({ sessionPath: '/sessions/citation-1.jsonl', paperId, roleId: 'paper-citation', activeVersion: 'v1' });
+    papers.bindings.register({ sessionPath: '/sessions/citation-1.jsonl', paperId, roleId: 'paper-citation', activeVersion: 'v1', runId: 'cit-1', stage: 'pre_draft' });
     papers.bindings.register({ sessionPath: '/sessions/writer-1.jsonl', paperId, roleId: 'paper-writer', activeVersion: 'v1' });
     papers.bindings.register({ sessionPath: '/sessions/editor-1.jsonl', paperId, roleId: 'paper-editor', activeVersion: 'v1' });
     papers.bindings.register({ sessionPath: '/sessions/referee-1.jsonl', paperId, roleId: 'paper-referee', activeVersion: 'v1' });
@@ -319,11 +319,10 @@ test('Phase 1B: REFERENCE_LEDGER supports role/motivation/verifiedNote, syncs re
     });
 
     const papers = createPaperService(sdk, { paperStore: store });
-    papers.bindings.register({ sessionPath: '/sessions/cit.jsonl', paperId, roleId: 'paper-citation', activeVersion: 'v1' });
+    papers.bindings.register({ sessionPath: '/sessions/cit.jsonl', paperId, roleId: 'paper-citation', activeVersion: 'v1', runId: 'cit-1', stage: 'pre_draft' });
 
     const res = await papers.toolHandlers.paper_ledger_update({
       stage: 'pre_draft',
-      round: 1,
       entries: [
         {
           key: 'huang-2019',
@@ -349,7 +348,10 @@ test('Phase 1B: REFERENCE_LEDGER supports role/motivation/verifiedNote, syncs re
     // Frozen version refs.bib must not be touched
     const { digest } = await store.computeManuscriptDigest(paperId, 'v1');
     await store.promoteVersion(paperId, 'v1', { manuscriptDigest: digest });
+    papers.bindings.register({ sessionPath: '/sessions/cit.jsonl', paperId, roleId: 'paper-citation', activeVersion: 'v1',
+      runId: 'cit-2', stage: 'revision' });
     const frozenRes = await papers.toolHandlers.paper_ledger_update({
+      stage: 'revision',
       entries: [
         {
           key: 'new-after-freeze',
