@@ -181,7 +181,7 @@ def _load_revocation_reasons(shared_root: Path, read_file_bytes: Callable[[Path]
     reasons: Dict[str, str] = {}
     try:
         raw = read_file_bytes(path).decode('utf-8')
-        for line in raw.splitlines():
+        for line in raw.split('\n'):
             line = line.strip()
             if not line:
                 continue
