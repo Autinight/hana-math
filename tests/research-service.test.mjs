@@ -2402,18 +2402,16 @@ test('generated bounded-run prompts and defaults are English; supplied input sta
   const f = await fixture(t); const run = await f.service.run({ problem: 'opaque software fixture' }, origin);
   await f.dispatch(); const status = await f.wait(run.runId);
   assert.equal(status.state, 'finished', JSON.stringify(status.error)); await f.service.stop(run.runId, origin);
-  const adapter = /Hana Math bounded-run adapter/;
   for (const input of f.calls.starts) {
     assert.doesNotMatch(input.prompt, /\p{Script=Han}/u);
     if (input.role === 'worker') {
-      assert.doesNotMatch(input.prompt, adapter);
-      assert.doesNotMatch(input.prompt, /result returns one bounded preview-only fact-index page/);
-      assert.match(input.prompt, /math_worker_context\(\{section:"assignment"\}\)/);
-      assert.match(input.prompt, /math_worker_context\(\{section:"guidance"\}\)/);
-      for (const call of ['fact_get({fact_id})', 'fact_search({query})']) assert.ok(input.prompt.includes(call), call);
-    } else assert.match(input.prompt, adapter);
-    assert.ok(input.prompt.split('\n')[0].length < 200);
-    assert.match(input.prompt, /Mathematics is text-only/);
+      assert.match(input.prompt, /^Bounded run · turn [1-3] of 3 .*text-only mathematics/);
+      assert.match(input.prompt, /assignment and any guidance through math_worker_context/);
+      assert.doesNotMatch(input.prompt, /fact_graph_map|gm_recent|Hana Math bounded-run adapter/);
+    } else if (input.role === 'main') {
+      assert.match(input.prompt, input.toolNames.includes('math_assign') ? /^Planning turn for a bounded run/ : /^Final summary only/);
+    }
+    assert.ok(Buffer.byteLength(input.prompt) <= 512 * 1024);
     assert.doesNotMatch(input.prompt, /you are the user-saved Math role instance|Only actual accepted entries in the shared fact graph|You are the independent verifier for this candidate/);
   }
   assert.doesNotMatch(f.calls.contexts[0].operatorProfile + f.calls.contexts[0].workerTask, /\p{Script=Han}/u);
@@ -2668,17 +2666,16 @@ test('real TASK is authoritative across progress-only and candidate turns; no du
     if (input.role === 'worker') {
       assert.equal(await fs.readFile(path.join(input.cwd, 'TASK.md'), 'utf8'), task + '\n');
       assert.ok(!input.prompt.includes(task)); assert.ok(!input.prompt.includes('opaque initial A-82dda'));
-      assert.match(input.prompt, /^Worker turn \d+\/3 \| Mathematics is text-only\./);
-      assert.ok(input.prompt.includes('math_worker_context({section:"assignment"})'));
-      assert.ok(input.prompt.includes('math_worker_context({section:"guidance"})'));
+      assert.match(input.prompt, /^Bounded run .*text-only mathematics/);
+      assert.ok(input.prompt.includes('assignment and any guidance through math_worker_context'));
       assert.ok(!input.prompt.includes('Continue your current assignment using prior progress in this run cwd'));
       assert.doesNotMatch(input.prompt, /\b(?:TASK|AGENTS|worker)\.md\b|PATHS\.json|read the fact graph|\bmath_project\b|\bresult returns one bounded|\bHana Math bounded-run adapter\b|(?:fact_graph|global_memory|local_memory)\/|\.jsonl|glossary\.json/i);
-      assert.ok(input.prompt.includes(`Worker turn ${workerIndex}/3`));
+      assert.ok(input.prompt.includes(`turn ${workerIndex} of 3`));
       assert.equal(input.prompt.split(SKILL_GUIDANCE).length, 2);
       assert.equal(input.prompt.split('\n').at(-1), SKILL_GUIDANCE);
       assert.ok(input.toolNames.includes('read'));
       assert.doesNotMatch(input.prompt, /predecessor paths/);
-      assert.match(input.prompt, /On fact_submit pending, end this turn to await verification feedback/);
+      assert.ok(input.toolNames.includes('fact_submit'));
       if (workerIndex === 3) { assert.match(input.prompt, /Latest feedback:/); assert.match(input.prompt, /"accepted":true/); }
       const receipt = JSON.parse(await fs.readFile(path.join(input.cwd, 'research-workspace.json')));
       assert.equal(receipt.state, 'ready'); assert.equal(receipt.files.find(file => file.path === 'TASK.md').sha256, createHash('sha256').update(task + '\n').digest('hex'));
@@ -4284,7 +4281,7 @@ test('verifier receives complete bodies and predecessor locators, while metadata
   assert.ok(Buffer.byteLength(submitted.proof) > 32768); let sawFullBody = false;
   const f = await fixture(t, { turn: async ({ input, invoke, workerIndex }) => {
     for (const name of ['read', 'web_search', 'web_fetch']) assert.ok(input.toolNames.includes(name));
-    assert.match(input.prompt, /Mathematics is text-only/);
+    if (input.role === 'worker') assert.match(input.prompt, /text-only mathematics/);
     if (input.role === 'main' && input.toolNames.includes('math_assign')) await invoke('math_assign', { task: 'fixture task' });
     else if (input.role === 'worker' && workerIndex === 1) {
       await invoke('math_local_memory', { action: 'append', text: 'PRIVATE-NOTE-NOT-FOR-VERIFIER' });
@@ -5511,3 +5508,85 @@ test('intentional worker stops settle Host root and Core tasks as canceled (not 
     }
   }
 });
+
+for (const [kind, turn] of [['blocked', 1], ['needs_split', 1], ['completed', 1], ['blocked', 2], [null, 3]]) {
+  test(`B2 bounded handoff ${kind ?? 'absent'} on turn ${turn} preserves full delivery and settles exactly once`, async t => {
+    const summary = '  The obstruction\n\n## Hypotheses\n' + '条件 $x$ '.repeat(190) + '\nOnly if $y=0$.';
+    const assignment = 'Actual task {{summary}}.\nUse the retained assumptions.';
+    const ids = kind === 'completed' ? [fid] : [];
+    const summaries = [], receipts = [];
+    const f = await fixture(t, { turn: async ({ input, invoke, workerIndex }) => {
+      if (input.role === 'main') {
+        if (input.toolNames.includes('math_assign')) await invoke('math_assign', { task: assignment });
+        else summaries.push(input.prompt);
+      } else if (kind && workerIndex === turn) {
+        const idDir = `context/projects/fixture-project/shared/fact_graph/facts`;
+        await f.store.mkdir(idDir, true);
+        await f.store.write(`${idDir}/${fid}.md`, `---\nfact_id: ${fid}\n---\n\n## statement\nS\n\n## proof\nP\n`, true);
+        const input = { status: kind, summary, fact_ids: ids };
+        receipts.push(await invoke('math_worker_handoff', input));
+        receipts.push(await invoke('math_worker_handoff', input));
+      }
+      return 'fixture';
+    } });
+    const { runId } = await f.service.run({ problem: 'bounded handoff fixture', workerTask: 'unused hint' }, origin);
+    await f.dispatch();
+    const status = await f.waitIdle(runId);
+    assert.equal(status.state, 'finished', JSON.stringify(status.error));
+    assert.equal(summaries.length, 1);
+    if (kind) {
+      assert.equal(receipts[0].handoffRecorded, true);
+      assert.deepEqual(receipts[1], receipts[0]);
+      assert.equal(status.handoff.status, kind);
+    }
+    assert.deepEqual([f.calls.starts.filter(x => x.role === 'worker').length, summaries[0].includes(summary)], [turn, Boolean(kind)]);
+    assert.ok(summaries[0].includes(assignment));
+    assert.ok(!summaries[0].includes('unused hint'));
+    if (kind) {
+      assert.match(receipts[0].nextAction, /final summary/i);
+      assert.equal(status.handoff.summary, summary);
+      assert.ok(summaries[0].includes(kind));
+      for (const id of ids) assert.ok(summaries[0].includes(id));
+    } else assert.match(summaries[0], /No worker handoff/);
+    assert.equal(f.calls.lifecycle.filter(x => x.startsWith('complete:')).length, 2);
+  });
+}
+
+for (const fault of ['stop', 'deadline', 'cleanup', 'pending']) {
+  test(`B24 a bounded handoff never supersedes ${fault}`, async t => {
+    const gate = deferred(), submitted = deferred();
+    let now;
+    const time = Date.now.bind(Date);
+    if (fault === 'deadline') t.mock.method(Date, 'now', () => now ?? time());
+    const f = await fixture(t, { coreDisposeError: fault === 'cleanup', turn: async ({ input, invoke, workerIndex }) => {
+      if (input.role === 'main' && input.toolNames.includes('math_assign')) await invoke('math_assign', { task: 'actual task' });
+      if (input.role === 'worker' && workerIndex === 1) {
+        const handoff = () => invoke('math_worker_handoff', { status: 'blocked', summary: 'The boundary term is uncontrolled.' });
+        if (fault === 'pending') {
+          await invoke('fact_submit', candidate);
+          await assert.rejects(handoff(), { code: 'HANDOFF_SUBMISSION_PENDING' });
+        } else {
+          assert.equal((await handoff()).handoffRecorded, true);
+          submitted.resolve();
+          if (fault === 'stop') await gate.promise;
+          if (fault === 'deadline') now = time() + 120000;
+        }
+      }
+      if (input.role === 'verifier') { await invoke('math_verification_report', BAD); return JSON.stringify(BAD); }
+      return 'fixture';
+    } });
+    const { runId } = await f.service.run({ problem: 'time and stop control', timeoutSeconds: 60 }, origin);
+    await f.dispatch();
+    if (fault === 'stop') {
+      await submitted.promise;
+      try { await f.service.stop(runId, origin); } finally { gate.resolve(); }
+    }
+    const status = await f.wait(runId);
+    now = undefined;
+    assert.equal(f.calls.starts.filter(x => x.role === 'worker').length, fault === 'pending' ? 3 : 1);
+    assert.equal(f.calls.starts.filter(x => x.role === 'main').length, ['stop', 'deadline'].includes(fault) ? 1 : 2);
+    assert.equal(f.calls.lifecycle.filter(x => /^(?:complete|fail|cancel):task-1$/.test(x)).length, 1);
+    if (fault === 'pending') assert.ok(!status.handoff);
+    else assert.ok(status.state !== 'finished' || status.cleanupPending, JSON.stringify(status.error));
+  });
+}

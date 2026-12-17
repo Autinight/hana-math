@@ -1,6 +1,6 @@
 import { randomUUID, randomBytes, createHash } from 'node:crypto';
-import * as fs from 'node:fs/promises';
-import path from 'node:path';
+import { recordHandoff, boundedSummary } from './handoff.mjs';
+import { message } from '../messages.mjs';
 import { normalizeWorkerDispatch, validateWorkerSelection, workerDisplayTitle, DEFAULT_WORKER_DISPLAY_TITLE } from '../worker-selection.mjs';
 import { normalizeWorkerLabel } from '../project-workers.mjs';
 import { extractSnippet } from '../session-naming.mjs';
@@ -371,7 +371,10 @@ export function createResearchRunExecution({
       const brief = await workerAssignment(r, worker);
       const mountedRefs = await referenceReader.getMounted(r.meta.projectId).catch(() => []);
       const refBlock = formatReferenceProjectsPrompt(mountedRefs, { role: 'worker' });
-      const prompt = r.meta.refinementScope ? [
+      const prompt = r.meta.mode !== 'project-worker' ? [
+        message('B2', { turn: n, deadline: new Date(r.meta.deadlineAt).toISOString() }),
+        ...(feedback ? [`Latest feedback:\n${JSON.stringify(feedback)}`] : []),
+      ].join('\n') : r.meta.refinementScope ? [
         `Worker ${r.meta.mode === 'project-worker' ? 'round' : 'turn'} ${n}/3 | Proof Refinement Mode (closure-isolated, text-only).`,
         brief,
         ...(feedback ? [`Latest feedback:\n${JSON.stringify(feedback)}`] : []),
@@ -389,6 +392,7 @@ export function createResearchRunExecution({
         continue;
       }
       await round(r, 'worker', worker, prompt);
+      if (r.handoffRequested) return;
       if (!r.roundSubmission) { feedback = r.roundFeedback ?? feedback; continue; }
       feedback = await verifySubmission(r, r.roundSubmission);
     }
@@ -435,12 +439,12 @@ export function createResearchRunExecution({
       r.core = createCore({ taskId: r.meta.coreTaskId }); check(r.core?.call && r.core?.dispose, 'CORE_INVALID');
       const main = await workspace(r, 'main'), worker = await workspace(r, 'worker');
       await phase(r, 'planning');
-      await round(r, 'main', main, `${mapping}\nPlanning turn: read PROBLEM.md, OPERATOR.md, TASK.md, CONTEXT.md and PATHS.json. For math_subgoal in this bounded run, use only create, update, solve, abandon, reopen, list, or get (subproject actions require a persistent project). Call math_assign({task}) once, then end this turn.`);
+      await round(r, 'main', main, message('B1', { deadline: new Date(r.meta.deadlineAt).toISOString() }));
       await r.assignmentPromise; ensure(r);
       check(r.meta.assignmentFile === `${worker.relative}/TASK.md`, 'MAIN_ASSIGNMENT_MISSING');
       await workerTurns(r, worker);
       await phase(r, 'summarizing');
-      const summary = await round(r, 'main', main, `${mapping}\nSummary turn only; no math_assign or new research. IDs of accepted, non-revoked facts: ${JSON.stringify(r.meta.verifiedFactIds)}. Use fact_search to check the current graph. finished marks the end of this bounded run, not proof of the entire problem.`);
+      const summary = await round(r, 'main', main, await boundedSummary(r, store));
       r.meta.summaryFile = pathOf(r, 'summary.txt'); await store.write(r.meta.summaryFile, summary.finalText);
       await terminate(r, 'finished');
     } catch (e) { if (r.unsettledMutation) e.indeterminate = true; await terminate(r, r.controller.signal.aborted && r.meta.state === 'stopped' ? 'stopped' : 'failed', e); }
@@ -1045,58 +1049,10 @@ export function createResearchRunExecution({
       }
       if (name === 'math_worker_handoff') {
         check(binding.role === 'worker', 'ROLE_DENIED');
-        const activeSub = r.roundSubmission ? r.meta.submissions.find((s) => s.submissionId === r.roundSubmission) : null;
-        check(!activeSub || !['pending', 'verifying'].includes(activeSub.state), 'HANDOFF_SUBMISSION_PENDING');
-        fields(args, ['status', 'summary', 'fact_ids'], ['status', 'summary']);
-        check(['completed', 'blocked', 'needs_split'].includes(args.status), 'INVALID_INPUT');
-        text(args.summary, 4096);
-        const factIds = Array.isArray(args.fact_ids) ? [...args.fact_ids] : [];
-        check(factIds.length <= 32 && new Set(factIds).size === factIds.length && factIds.every((id) => matchesId(FID, id)), 'INVALID_INPUT');
-        if (args.status === 'completed') check(factIds.length > 0, 'HANDOFF_UNVERIFIED_FACTS');
-        if (factIds.length > 0) {
-          const fgRoot = store.absolute(`context/projects/${r.meta.projectId}/shared/fact_graph`);
-          const factsDir = path.join(fgRoot, 'facts');
-          const revokedDir = path.join(fgRoot, '_revoked');
-          let hasDiskFactsDir = false;
-          try { hasDiskFactsDir = (await fs.stat(factsDir)).isDirectory(); } catch { hasDiskFactsDir = false; }
-          for (const fid of factIds) {
-            let revoked = false;
-            try { revoked = (await fs.stat(path.join(revokedDir, `${fid}.md`))).isFile(); } catch { revoked = false; }
-            check(!revoked, 'HANDOFF_UNVERIFIED_FACTS');
-          }
-          if (hasDiskFactsDir) {
-            for (const fid of factIds) {
-              let exists = false;
-              try { exists = (await fs.stat(path.join(factsDir, `${fid}.md`))).isFile(); } catch { exists = false; }
-              check(exists, 'HANDOFF_UNVERIFIED_FACTS');
-            }
-          } else {
-            for (const fid of factIds) {
-              check(r.meta.verifiedFactIds.includes(fid), 'HANDOFF_UNVERIFIED_FACTS');
-            }
-          }
-        }
-        const handoff = {
-          status: args.status,
-          summary: args.summary.trim(),
-          factIds,
-          subgoalId: r.meta.subgoalId ?? null,
-          round: r.meta.round,
-          at: Date.now(),
-        };
-        r.meta.handoff = handoff;
-        r.handoffRequested = true;
-        await persist(r); ensure(r);
-        return {
-          ok: true,
-          handoffRecorded: true,
-          status: handoff.status,
-          subgoalId: handoff.subgoalId,
-          factIds: handoff.factIds,
-          nextAction: 'End this turn now; this worker run will finish cleanly and notify Main for review and reassignment.',
-        };
+        return recordHandoff({ r, entry, args, store, persist, live: invocationLive });
       }
       if (name === 'fact_submit') {
+        check(!r.handoffPending && !r.handoffRequested, 'HANDOFF_CONFLICT');
         return handleFactSubmit({
           r, binding, entry, args, hostContext, invocationLive, releaseAfterAuthority, attempt,
           setSubmissionStage: (stage) => { submissionStage = stage; },
