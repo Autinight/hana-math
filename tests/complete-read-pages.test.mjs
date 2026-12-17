@@ -106,6 +106,59 @@ test('G16 G37 source documents distinguish empty, partial and unavailable subgoa
   await reader.dispose();
 });
 
+test('G16 reference text and row metadata share the final cursor budget', async t => {
+  let problem;
+  const narrative = 'The project includes one active subgoal.';
+  const goal = { subgoalId: 'sg-a', title: 'T'.repeat(100), descriptionPreview: 'D'.repeat(300), status: 'active' };
+  const reader = createProjectReferenceReader({
+    store: {
+      async read(name) { return Buffer.from(name.endsWith('/PROBLEM.md') ? problem : narrative); },
+      async readJson() { return {}; },
+    },
+    resolveMounted: () => [{ projectId: source, label: 'Source', attachedAt: 42 }],
+    readCore: () => ({ subgoals: [goal], counts: { total: 1 } }),
+  });
+  t.after(() => reader.dispose());
+  for (const size of [31780, 32000]) {
+    problem = 'P'.repeat(size);
+    const goals = [];
+    let cursor, body = '', notes = '';
+    do {
+      const page = await reader.read('project-own', { action: 'docs', projectId: source, cursor });
+      assert.ok(Buffer.byteLength(JSON.stringify(page)) <= 32768);
+      goals.push(...page.subgoals);
+      body += page.problemMd ?? (page.fragment?.group === 'problemMd' ? page.fragment.text : '');
+      notes += page.researchNarrativeMd ?? '';
+      assert.notEqual(page.nextCursor, cursor);
+      cursor = page.nextCursor;
+    } while (cursor);
+    assert.deepEqual(goals, [goal]);
+    assert.equal(body, problem);
+    assert.equal(notes, narrative);
+  }
+});
+
+test('G16 variable fields leave room for inline metadata on a long row', async () => {
+  const caption = 'A'.repeat(20 * 1024), note = 'B'.repeat(14 * 1024);
+  const raw = { caption, entries: [{ text: data, note }] };
+  let cursor, text = '', heading = '', metadata;
+  do {
+    const page = await readPages('doc', { cursor }, () => raw);
+    assert.ok(Buffer.byteLength(JSON.stringify(page)) <= 32768);
+    heading += page.caption ?? '';
+    if (page.fragment) {
+      assert.equal(page.fragment.start, [...text].length);
+      text += page.fragment.text;
+      metadata ??= page.fragment.fields;
+    }
+    assert.notEqual(page.nextCursor, cursor);
+    cursor = page.nextCursor;
+  } while (cursor);
+  assert.equal(text, data);
+  assert.deepEqual(metadata, { note });
+  assert.equal(heading, caption);
+});
+
 test('B13 public source inspection preserves all terminal previews and candidate IDs across envelopes', async () => {
   const terminalFacts = Array.from({ length: 32 }, (_, i) => ({
     factId: String(i).padStart(16, '0'), statementPreview: '\\mu\\nu\\xi'.repeat(70), statementPreviewTruncated: true,

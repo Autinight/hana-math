@@ -428,4 +428,21 @@ test('Phase 1 end-to-end through Node research-runtime -> real Python Core resea
   assert.equal(near.anchor.node.hop, 0);
   assert.equal(near.anchor.node.statement, originals.get(roots[0]));
   assert.deepEqual(near.facts, []);
+
+  reader = { ...w2Binding, projectId: 'project-scores' };
+  const dir = path.join(dataDir, 'context/projects/project-scores/shared/fact_graph/facts');
+  await fs.mkdir(dir, { recursive: true });
+  const ids = Array.from({ length: 128 }, (_, i) => i.toString(16).padStart(16, '0'));
+  const last = 'needle' + ' x'.repeat(20000);
+  for (const id of ids) {
+    const statement = id === ids.at(-1) ? last : 'needle';
+    await fs.writeFile(path.join(dir, id + '.md'),
+      `---\nfact_id: ${id}\npredecessors: []\n---\n\n## statement\n${statement}\n\n## proof\nfixture\n`);
+  }
+  const ranked = await collect('fact_search', { query: 'needle', limit: 128 });
+  assert.deepEqual(ranked.flatMap(p => p.results.map(r => r.fact_id)), ids.slice(0, -1));
+  const fragments = ranked.filter(p => p.fragment).map(p => p.fragment);
+  assert.equal(fragments[0].fields.fact_id, ids.at(-1));
+  assert.ok(fragments[0].fields.score > 0 && fragments[0].fields.score < 0.0001);
+  assert.equal(fragments.map(f => f.text).join(''), last);
 });

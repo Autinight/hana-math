@@ -370,6 +370,29 @@ class Phase1MemoryTests(unittest.TestCase):
         file.write_text(file.read_text() + '{broken\n')
         self.assertFalse(self.call('gm_recent')['ok'])
 
+    def test_search_keeps_matches_at_original_offsets_and_positions_in_a_full_page(self):
+        for query, body in [
+            ('边界', '中' * 64 + '边界' + '文' * 114),
+            ('endmarker', 'İ' * 350 + ' ENDMARKER'),
+            ('startmarker', 'startmarker ' + '文' * 350),
+        ]:
+            with self.subTest(query=query):
+                notes = [{'timestamp_utc': '2026-12-17T10:00:00Z', 'record': {
+                    'requestId': str(uuid.UUID(int=i)), 'author': 'Iris', 'text': body,
+                }} for i in range(50)]
+                page = mem.search_local_notes(notes, query, limit=50)
+                self.assertLessEqual(len(r.encoded(page)), 32768)
+                self.assertEqual(len(page['results']), 50)
+                self.assertTrue(any(row.get('excerptOnly') for row in page['results']))
+                for row, note in zip(page['results'], reversed(notes)):
+                    if row.get('excerptOnly'):
+                        self.assertIn(query, row['matchExcerpt'].lower())
+                        self.assertIn(row['matchExcerpt'], 'Iris\n' + body)
+                        restored = mem.paginate_local_notes(notes, cursor=row['startCursor'])
+                        self.assertEqual(restored['entries'], [note['record']])
+                    else:
+                        self.assertEqual(row['entry'], note['record'])
+
     def test_private_positions_offset_search_and_isolation(self):
         for i in range(10):
             self.assertTrue(self.call('local_memory_append', {'text': f'{i} ' + 'a' * 5000})['ok'])
