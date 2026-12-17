@@ -185,7 +185,7 @@ export function createPaperStore({ sdk = null, dataDir = sdk?.dataDir, store = n
     validatePaperId(pid);
     check(!deliveries.has(pid) && !edits.has(pid), 'PAPER_WRITE_BUSY', 'Wait for pending edits or delivery to finish.');
     deliveries.add(pid);
-    try { return await action({ promoteVersion, markVersionDraft, writeText }); }
+    try { return await action({ promoteVersion, makeCurrent, markVersionDraft, writeText }); }
     finally { deliveries.delete(pid); }
   }
 
@@ -209,7 +209,9 @@ export function createPaperStore({ sdk = null, dataDir = sdk?.dataDir, store = n
     });
     if (alias) {
       const dir = await fs.stat(path.join(root, 'versions'));
-      if (dir.dev === alias.dev && dir.ino === alias.ino) return name => name.normalize().toLowerCase();
+      if (dir.dev === alias.dev && dir.ino === alias.ino) {
+        return name => name.normalize('NFD').toLowerCase().replace(/[^ı]+/gu, part => part.toUpperCase());
+      }
     }
     return name => name;
   }
@@ -527,6 +529,10 @@ export function createPaperStore({ sdk = null, dataDir = sdk?.dataDir, store = n
     return next;
   }
 
+  function makeCurrent(meta, version, deferReading) {
+    return writePaperMeta(meta.paperId, { ...meta, currentVersion: version, pendingReading: deferReading ? version : undefined });
+  }
+
   /** Promote a version to READY, freeze it immutably, and monotonically advance currentVersion. */
   async function promoteVersion(paperId, version, {
     manuscriptDigest = null, warnings = [], waivedIssues = [], deferReading = false,
@@ -566,7 +572,7 @@ export function createPaperStore({ sdk = null, dataDir = sdk?.dataDir, store = n
       updatedAt: now,
     };
     await ctxStore.write(paperRel(pid, `versions/${ver}/status.json`), `${JSON.stringify(promotedStatus, null, 2)}\n`, true);
-    await writePaperMeta(pid, { ...meta, currentVersion: ver, pendingReading: deferReading ? ver : undefined });
+    await makeCurrent(meta, ver, deferReading);
     return promotedStatus;
   }
 

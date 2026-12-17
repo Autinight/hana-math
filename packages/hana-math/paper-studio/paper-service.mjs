@@ -7,7 +7,7 @@ import path from 'node:path';
 import { constants } from 'node:fs';
 import { createHash, randomUUID } from 'node:crypto';
 import { createProjectReadQuery } from './project-read-query.mjs';
-import { createPaperStore, validatePaperId, validateVersion } from './paper-store.mjs';
+import { createPaperStore, parseVersionNumber, validatePaperId, validateVersion } from './paper-store.mjs';
 import { createPaperSourceReader } from './paper-source-reader.mjs';
 import {
   createPaperBindings,
@@ -316,7 +316,9 @@ export function createPaperService(sdk, {
     const blockers = frozen
       ? [...gate.blockers, ...await checkFrozenArtifacts(status, digestInfo.digest, pdf, zipPath, manifestPath)]
       : gate.blockers;
-    const promoted = gate.ready && !frozen;
+    const interrupted = frozen && status.status === 'READY' && meta.latestVersion === ver
+      && (!meta.currentVersion || parseVersionNumber(meta.currentVersion) < parseVersionNumber(ver));
+    const promoted = !blockers.length && (!frozen || interrupted);
     const decision = {
       ok: true, paperId: pid, version: ver, stamp: frozen || promoted ? 'READY' : `DRAFT-${ver}`,
       ready: !blockers.length, promoted, frozen: frozen || promoted,
@@ -334,7 +336,9 @@ export function createPaperService(sdk, {
     };
 
     const nextHint = promoted && checkupRequest(pid, status, latestDiagnosis);
+    const deferReading = !fromEditor && Boolean(nextHint);
     if (frozen && !decision.ready) return decision;
+    if (interrupted) await writes.makeCurrent(meta, ver, deferReading);
     let evidence = status.artifacts;
     if (!frozen) {
       if (promoted) {
@@ -369,7 +373,7 @@ export function createPaperService(sdk, {
           revisionScope: gate.revisionScope,
           microEdit: gate.microEdit,
           artifacts: evidence,
-          deferReading: !fromEditor && Boolean(nextHint),
+          deferReading,
         });
       } else {
         await writes.markVersionDraft(pid, ver, {
