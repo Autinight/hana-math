@@ -66,6 +66,8 @@ body:has(#landing-state[data-monitor-state="idle"]) .main > .tab.active { displa
 .panel-h .symbol { color: var(--accent-strong); }
 #ov-research-mode { margin-inline-start: auto; flex: none; font-weight: 500; --tone: var(--accent-strong); }
 #ov-research-mode[hidden] { display: none; }
+.team-points { font-size: 13px; font-weight: 500; font-variant-numeric: tabular-nums; margin-bottom: 4px; }
+.worker-name small { display: block; margin-top: 2px; font-size: 12px; }
 .worker-chip { display: grid; grid-template-columns: 7px minmax(0, 1fr) auto minmax(24%, auto); align-items: center; gap: 10px; min-height: 43px; padding: 7px 0; overflow-wrap: anywhere; font-size: 13px; }
 .worker-chip + .worker-chip { border-top: 1px solid var(--border); }
 .worker-chip > :last-child { justify-self: end; font-size: 12px; max-width: 16ch; }

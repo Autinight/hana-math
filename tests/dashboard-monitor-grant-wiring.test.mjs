@@ -7,6 +7,7 @@ import { createHash } from 'node:crypto';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { fixture, origin, defer } from './helpers/project-service-fixture.mjs';
 import { createAppResearchCore } from '../packages/hana-math/runtime/research-runtime.mjs';
+import { createPrivatePool } from '../packages/hana-math/private-pool.mjs';
 import { registerWorkspaceDashboardRoutes } from '../packages/hana-math/workspace-dashboard-routes.mjs';
 import { liveChannels } from '../packages/hana-math/ui/dashboard/live-protocol.mjs';
 
@@ -25,7 +26,7 @@ async function until(observe) {
   assert.fail('fixture observation did not settle');
 }
 
-async function setup(t) {
+async function setup(t, behavior = {}) {
   const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(),'math-workspace-grant-package-')));
   t.after(() => fs.rm(root, { recursive:true, force:true }));
   for (const [file, text] of Object.entries({
@@ -36,7 +37,7 @@ async function setup(t) {
     const dest = path.join(root,file); await fs.mkdir(path.dirname(dest),{recursive:true}); await fs.writeFile(dest,text,{mode:0o700});
   }
   let core, hold;
-  const f = await fixture(t,{ createCore:options => core.createCore(options) });
+  const f = await fixture(t,{ ...behavior, createCore:options => core.createCore(options) });
   core = createAppResearchCore(f.sdk,{ packageRoot:root });
   t.after(() => core.dispose());
   const starts = [], receipts = new Map();
@@ -249,4 +250,50 @@ test('reopened active worker auto-tracks unless explicitly unfollowed; unfollow 
   const stale = await route('/api/factgraph',renewed.generation);
   assert.equal(stale.status,409); assert.deepEqual(await stale.json(),unavailable);
   assert.equal(g.starts.length,launches);
+});
+
+test('D44 private overview tracks stop receipt and holds charged cost until release', options, async t => {
+  const { f, mount } = await setup(t, { privatePool: true, recoveryIdle: true });
+  const pool = createPrivatePool(f.sdk);
+  const operator = { actor: 'operator', guard() {} };
+  const person = await pool.saveProfile({ expectedRevision: 0, changes: {
+    displayName: '同名', romanName: 'Iris', cost: 2, model: { provider: 'fixture-provider', id: 'fixture-model' },
+  } }, operator);
+  const { projectId, context } = await f.create(idleProject);
+  await f.service.privateProjectSettings('authorize', { projectId, researchers: ['Iris'], capacity: 2, expectedRevision: 0 }, () => {});
+  await f.service.goal('start', { projectId, authorized: true }, origin);
+  const route = mount();
+  const team = async () => {
+    const scope = await discover(route);
+    assert.equal(scope.projectId, projectId);
+    const response = await route('/api/overview', scope.generation);
+    assert.equal(response.status, 200);
+    const data = await response.json();
+    assert.doesNotMatch(JSON.stringify(data), /person-|fixture-model|fixture-provider|worker-1|agentId/);
+    return data.team;
+  };
+  const status = async () => (await f.service.status(projectId, context)).researchers[0];
+  assert.equal((await team()).members[0].state, 'idle');
+  const preview = await f.service.authorizeDashboardView({ projectId }, origin);
+  assert.doesNotMatch(JSON.stringify(await preview({ view: 'overview' }, () => true)), /同名|profileId|person-|team/);
+  await f.service.teamCommand({ action: 'spawn', researcher: 'Iris', decision: (await status()).decision, task: 'Check monotonicity.' }, context);
+  await pool.saveProfile({ profileId: person.profileId, expectedRevision: person.revision, changes: { cost: 1 } }, operator);
+  const row = [...f.jobs.values()][0];
+  row.verifying = true;
+  assert.deepEqual(await team(), { capacity: 2, remaining: 0, members: [
+    { displayName: '同名', romanName: 'Iris', cost: 2, state: 'verifying', accepting: true, subgoalId: null },
+  ] });
+  f.research.stopProjectWorker = () => structuredClone(row);
+  await f.service.teamCommand({ action: 'stop', researcher: 'Iris', decision: (await status()).stopDecision }, context);
+  assert.equal((await team()).members[0].state, 'requested');
+  Object.assign(row, { state: 'stopped', cleanupPending: true, coordinatorActive: false, verifying: false });
+  const stopping = await team();
+  assert.equal(stopping.members[0].state, 'delivered');
+  assert.equal(stopping.remaining, 0);
+  row.cleanupPending = false;
+  await status();
+  const completed = await team();
+  assert.equal(completed.members[0].state, 'settled');
+  assert.equal(completed.members[0].cost, 1);
+  assert.equal(completed.remaining, 2);
 });

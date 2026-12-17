@@ -3,6 +3,7 @@ import { lstatSync } from 'node:fs';
 import * as fsPromises from 'node:fs/promises';
 import path from 'node:path';
 import { isDeepStrictEqual, types } from 'node:util';
+import { balance, memberState } from '../private-pool.mjs';
 import { contextId } from '../context-service.mjs';
 import { takeDeliveredDashboardExchange } from '../project-core-access.mjs';
 import { offerReadDelivery } from '../runtime/settled-read-delivery.mjs';
@@ -50,6 +51,7 @@ import {
 
 export function createProjectWorkspaceDashboard({
   sdk,
+  pool,
   store,
   dataDir,
   research,
@@ -328,6 +330,42 @@ export function createProjectWorkspaceDashboard({
     return makeDashboardViewReader(p);
   }
 
+  function teamState(worker, lease) {
+    if (!lease) return worker?.lastRun ? 'settled' : 'idle';
+    const match = status => status?.runId === lease.attempt && status.workerId === lease.person && status.projectId === lease.projectId;
+    let run;
+    try { run = research.projectWorkerDiagnostic(lease.projectId, lease.attempt); }
+    catch { run = null; }
+    const current = match(run) ? run : null;
+    if (lease.stopping || worker?.start.decision === lease.id && worker.stopRequested) {
+      const receipt = match(worker?.status) ? worker.status : null;
+      return receipt?.stopRequested || receipt?.state === 'stopped' || current?.state === 'stopped' ? 'delivered' : 'requested';
+    }
+    if (!current) return ['reserved', 'dispatching'].includes(lease.state) ? 'accepted' : 'unknown';
+    if (current.verifying) return 'verifying';
+    if (current.state === 'queued' || current.state === 'running' && current.firstRequest === false) return 'accepted';
+    return current.state === 'running' ? 'active' : 'cleanup';
+  }
+
+  async function dashboardTeam(meta) {
+    const { projectId } = meta;
+    const { index, load } = await pool.transaction(({ index, load }) => ({ index, load }));
+    const grant = index.grants[projectId];
+    if (!grant) return { capacity: null, remaining: null, members: [] };
+    const people = new Map(grant.members.map(m => [m.id, memberState(index, projectId, m)]));
+    for (const active of Object.values(index.reservations)) {
+      if (active.projectId === projectId && !people.has(active.person)) people.set(active.person, { active, accepting: null });
+    }
+    const members = await Promise.all([...people].map(async ([id, { active, accepting }]) => {
+      const state = teamState(meta.researchers.find(w => w.workerId === id), active);
+      const assignment = active?.switching?.previous ?? active;
+      const profile = await load(id).catch(() => null);
+      return { romanName: index.people[id].romanName, displayName: profile?.displayName ?? null,
+        state, accepting, cost: active?.cost ?? profile?.cost ?? null, subgoalId: assignment?.subgoalId ?? null };
+    }));
+    return { ...balance(index, grant.root), members };
+  }
+
   // Separate lexical scope: no invocation, token, document binding or Host
   // access supplied at mint time can be retained or replayed by this reader.
   function makeDashboardViewReader(p, mode = 'document', recordRevision, followStamp = null, archiveRevision) {
@@ -375,8 +413,15 @@ export function createProjectWorkspaceDashboard({
         check(!own.some(row => row.path === creatorPath || row.sessionId === creatorId), 'PROJECT_OWNER_DENIED');
       };
       await recheck(); guard();
-      const attachWorkers = overview => {
+      const attachWorkers = async overview => {
         if (input.view !== 'overview') return overview;
+        const researchMode = p.meta.researchMode ?? 'default';
+        if (meta.schemaVersion === 2) {
+          if (mode === 'document') return { ...overview, researchMode };
+          const team = await dashboardTeam(meta).catch(() => null);
+          guard();
+          return { ...overview, researchMode, team };
+        }
         const workers = workersOf(p.meta).map(w => ({
           workerId: w.workerId,
           ...(typeof w.label === 'string' && w.label ? { label: w.label } : {}),
@@ -384,7 +429,7 @@ export function createProjectWorkspaceDashboard({
           subgoalId: typeof w.assignment?.subgoalId === 'string' ? w.assignment.subgoalId : null,
         }));
         const includeWorkers = Object.hasOwn(overview, 'subgoal_counts') || workers.some(w => w.subgoalId !== null || w.label);
-        return { ...overview, researchMode: p.meta.researchMode ?? 'default', ...(includeWorkers ? { workers } : {}) };
+        return { ...overview, researchMode, ...(includeWorkers ? { workers } : {}) };
       };
       const attachCompletionFacts = graphData => {
         if (!graph || !graphData || !Array.isArray(graphData.nodes)) return graphData;
@@ -412,7 +457,7 @@ export function createProjectWorkspaceDashboard({
               displayedAsOf = hit.payload.asOf;
               return attachCompletionFacts(hit.payload);
             }
-            if (input.view === 'overview') return { ...attachWorkers(hit.payload), updated_at: Math.floor(Date.now() / 1000) };
+            if (input.view === 'overview') return { ...await attachWorkers(hit.payload), updated_at: Math.floor(Date.now() / 1000) };
             return hit.payload;
           }
         }
@@ -510,7 +555,7 @@ export function createProjectWorkspaceDashboard({
       if (terminal) {
         const projected = fence.project(terminal, input, result);
         if (graph && !publication) displayedAsOf = projected.asOf;
-        const data = graph ? attachCompletionFacts(projected) : attachWorkers(projected);
+        const data = graph ? attachCompletionFacts(projected) : await attachWorkers(projected);
         recordRevision?.(endedAt, result.inventoryRevision);
         return data;
       }

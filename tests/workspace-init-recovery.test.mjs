@@ -15,6 +15,7 @@ const pending = '正在确认研究状态';
 const injected = new Error('synthetic readiness / theme failure');
 const interval = 8_000; // Existing workspace monitor cadence.
 const projectId = 'fixture-project', generation = 'fixture-generation';
+const lineagePath = '/workspace-monitor/api/project-lineage';
 const currentPath = '/workspace-monitor/current', overviewPath = '/workspace-monitor/api/overview';
 let instance = 0;
 
@@ -40,6 +41,10 @@ async function fixture(t, { ready, themeRead, themeSubscribe, initiallyHidden = 
       subscribe(callback) { ++subscribes; themeSubscribe?.(callback); return () => { ++unsubscribes; }; } },
     api: { async fetch(url, options) {
       const { signal, ...init } = options;
+      if (url === lineagePath) {
+        requests.push({ url, ...init });
+        return Response.json({ projectId });
+      }
       requests.push({ url, ...init, aborted: signal.aborted });
       assert.equal(options.method, 'GET'); assert.equal(signal.aborted, false);
       if (url === currentPath) {
@@ -76,7 +81,7 @@ test('saved workspace overview labels the reading basis instead of an end time',
   assert.equal(f.measure('saved').state, 'saved');
   assert.equal(f.document.querySelector('#landing-state').textContent, '当前已保存结果（只读）');
   assert.equal(f.document.querySelector('#refresh-note').textContent, '读取基准时间 2026-01-02T03:04:05.678Z');
-  assert.deepEqual(f.requests.map(row => row.url), [currentPath, overviewPath, currentPath]);
+  assert.deepEqual(f.requests.map(row => row.url), [currentPath, overviewPath, currentPath, lineagePath]);
   target = { state: 'active', projectId, generation };
   await f.advance(interval);
   assert.equal(f.measure('active').state, 'active');
@@ -87,7 +92,7 @@ test('healthy mount and genuine visibility edge do not duplicate ready or GET; c
   const f = await fixture(t); await f.start(); await flush();
   expect(f.measure('initial'), [1, 1], idle);
   f.vis(false); f.vis(false); await flush(); expect(f.measure('duplicate visible'), [1, 1], idle);
-  f.vis(true); await flush(); expect(f.measure('hidden'), [1, 1], pending);
+  f.vis(true); await flush(); expect(f.measure('hidden'), [1, 1], idle);
   f.vis(false); f.vis(false); await flush(); expect(f.measure('visible again'), [1, 2], idle);
   f.page('pagehide'); f.vis(true); f.vis(false); f.page('pageshow');
   t.mock.timers.tick(90_000); await flush(); expect(f.measure('closed'), [1, 2]);
@@ -102,7 +107,7 @@ test('an always-visible Σ retries once after 8 seconds, then the existing monit
   expect(f.measure('visible without interaction: just before first retry'), [1, 0], notReady);
   await f.advance(1);
   const first = f.measure('visible without interaction: retry mounts the active monitor');
-  expect(first, [2, 3], '正在跟踪研究');
+  expect(first, [2, 4], '正在跟踪研究');
   assert.equal(first.state, 'active');
   assert.deepEqual([first.themeReads, first.subscriptions], [1, 1]);
   const count = () => f.document.querySelector('#ov-cards').children[0]?.children[1]?.textContent;
@@ -110,13 +115,14 @@ test('an always-visible Σ retries once after 8 seconds, then the existing monit
   assert.equal(count(), '0');
   facts = 1;
   await f.advance(interval - 1);
-  assert.equal(count(), '0'); expect(f.measure('normal poll has not fired'), [2, 3]);
+  assert.equal(count(), '0'); expect(f.measure('normal poll has not fired'), [2, 4]);
   await f.advance(1);
   assert.equal(count(), '1');
-  expect(f.measure('same mounted overview updates on the normal poll'), [2, 6], '正在跟踪研究');
+  expect(f.measure('same mounted overview updates on the normal poll'), [2, 8], '正在跟踪研究');
   const get = url => ({ url, method: 'GET', cache: 'no-store', aborted: false });
-  const cycle = [get(currentPath), { ...get(overviewPath), headers: { 'x-hana-math-monitor-generation': generation } }, get(currentPath)];
-  assert.deepEqual(f.requests, [...cycle, ...cycle], 'only current → overview → final current through the existing SDK transport');
+  const cycle = [get(currentPath), { ...get(overviewPath), headers: { 'x-hana-math-monitor-generation': generation } }, get(currentPath),
+    { url: lineagePath, method: 'GET', cache: 'no-store' }];
+  assert.deepEqual(f.requests, [...cycle, ...cycle], 'each confirmed overview triggers one lineage refresh');
 });
 
 test('persistent SDK failure stays on the 8-second cadence; a real visibility edge alone retries early', async t => {

@@ -88,47 +88,28 @@ export function startDashboard(hana, { request, documentPreview = false, livePre
   }
   function startWorkspace(id) {
     let monitor, retryTimer, retry = false, wasHidden = document.hidden;
-    let workspace = null;
-    const apiFetch = typeof hana?.api?.fetch === 'function'
-      ? async (path, init) => {
-        await Promise.resolve(hana.ready());
-        return hana.api.fetch(path, init);
-      }
-      : null;
-    let proofRefinement = null;
-    let proofArtifacts = null;
-    let projectLineage = null;
-    projectLineage = apiFetch
-      ? createProjectLineageController({
-        fetchApi: apiFetch,
-        onSelectProject: (projectId) => monitor?.selectProject(projectId),
-      })
-      : null;
-    proofArtifacts = apiFetch
-      ? createProofArtifactsController({
-        fetchApi: apiFetch,
-        saveFile: typeof hana?.resources?.saveFile === 'function'
-          ? async (input) => {
-            await Promise.resolve(hana.ready());
-            return hana.resources.saveFile(input);
-          }
-          : null,
-        renderMath: renderMarkdownMath,
-        onStateChange: (paState) => {
-          workspace?.setProofArtifactsState?.(paState);
-          proofRefinement?.setArtifacts?.(paState?.artifacts || []);
-        },
-        onHighlightClosure: (hl) => workspace?.setHighlightClosure?.(hl),
-      })
-      : null;
-    proofRefinement = apiFetch
-      ? createProofRefinementController({
-        fetchApi: apiFetch,
-        renderMath: renderMarkdownMath,
-        onStateChange: (prState) => workspace?.setRefinementState?.(prState),
-        onOverlayChange: (overlay) => workspace?.setRefinementOverlay?.(overlay),
-      })
-      : null;
+    let workspace;
+    const fetchApi = (path, init) => hana.api.fetch(path, init);
+    const projectLineage = createProjectLineageController({
+      fetchApi,
+      onSelectProject: projectId => monitor?.selectProject(projectId),
+    });
+    const proofRefinement = createProofRefinementController({
+      fetchApi,
+      renderMath: renderMarkdownMath,
+      onStateChange: state => workspace?.setRefinementState(state),
+      onOverlayChange: overlay => workspace?.setRefinementOverlay(overlay),
+    });
+    const proofArtifacts = createProofArtifactsController({
+      fetchApi,
+      saveFile: typeof hana.resources?.saveFile === 'function' ? input => hana.resources.saveFile(input) : null,
+      renderMath: renderMarkdownMath,
+      onStateChange: state => {
+        workspace?.setProofArtifactsState(state);
+        proofRefinement.setArtifacts(state.artifacts);
+      },
+      onHighlightClosure: selection => workspace?.setHighlightClosure(selection),
+    });
     workspace = mountWorkspaceDashboard((tab, channel) => monitor?.select(tab, channel), {
       fetchFact: factId => monitor?.readFact(factId),
       selectProject: projectId => monitor?.selectProject(projectId),
@@ -149,7 +130,7 @@ export function startDashboard(hana, { request, documentPreview = false, livePre
     }
     const stopWatching = () => { cancelRetry(); document.removeEventListener('visibilitychange', onVisibility); };
     document.addEventListener('visibilitychange', onVisibility);
-    stopData = () => { stopWatching(); monitor?.dispose(); proofArtifacts?.dispose(); proofRefinement?.dispose(); projectLineage?.dispose(); workspace.dispose(); };
+    stopData = () => { stopWatching(); monitor?.dispose(); proofArtifacts.dispose(); proofRefinement.dispose(); projectLineage.dispose(); workspace.dispose(); };
     async function initialize() {
       // Only a settled failure may arm the next attempt. Keep its diagnostic
       // visible until the existing monitor takes over.
@@ -178,7 +159,7 @@ export function startDashboard(hana, { request, documentPreview = false, livePre
       // neither this adapter nor the monitor header grants permission.
       const transport = typeof hana.api?.fetch === 'function' ? {
         ready: () => ready,
-        fetch: (path, init) => hana.api.fetch(path, init),
+        fetch: fetchApi,
       } : null;
       monitor = createWorkspaceMonitor(transport, workspace, { initialTab: workspace.getTab() });
     }

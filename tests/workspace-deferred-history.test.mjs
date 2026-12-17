@@ -18,7 +18,8 @@ const stamp = { appId: 'hana-math', agentId: null, document: null, principal: {
 
 async function setup(t, { followed = true, archived = false } = {}) {
   const f = await fixture(t);
-  const a = await f.create(), b = await f.create();
+  const idle = { problem: 'Deferred dashboard test', startGoal: false };
+  const a = await f.create(idle), b = await f.create(idle);
   async function start(service, p) {
     await service.assign({ task: 'opaque' }, p.context);
     return service.start({ projectId: p.projectId }, p.context);

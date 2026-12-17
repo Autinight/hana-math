@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import test from 'node:test';
 import vm from 'node:vm';
+import { mountResearchers } from '../packages/hana-math/ui/assets/researchers.mjs';
 import { defaultSelection, editorPath, draftFrom, isDirty, savePayload, modelOptions, saveErrorMessage, compressAvatar } from '../packages/hana-math/ui/assets/math-view.mjs';
 
 const uiSource = fs.readFileSync(new URL('../packages/hana-math/ui/assets/math-view.mjs', import.meta.url), 'utf8');
@@ -49,6 +50,12 @@ function environment() {
     setAttribute(key, value) { this.attrs.set(key, String(value)); if (key === 'open') this.open = true; }
     getAttribute(key) { return this.attrs.get(key) ?? null; }
     append(...elements) { for (const element of elements) this.appendChild(element); }
+    get localName() { return this.tagName.toLowerCase(); }
+    get valueAsNumber() { return Number(this.value); }
+    insertBefore(element, before) {
+      if (!before) return this.appendChild(element);
+      element.parentElement = this; this.children.splice(this.children.indexOf(before), 0, element); return element;
+    }
     appendChild(element) { element.remove(); element.parentElement = this; this.children.push(element); return element; }
     replaceChildren(...elements) { for (const child of this.children) child.parentElement = null; this.children = []; for (const element of elements) this.appendChild(element); }
     remove() { if (this.parentElement) this.parentElement.children = this.parentElement.children.filter((child) => child !== this); this.parentElement = null; }
@@ -386,7 +393,7 @@ test('uploaded image is only a draft until save and remains present after a fail
   f.view.destroy(); assert.equal(f.document.listenerCount(), 0);
 });
 
-test('only an early panel registration miss retries once; unknown errors remain visible', async () => {
+test('a transient panel registration miss can recover while unknown errors remain visible', async () => {
   for (const miss of [() => new Response('Not Found', { status: 404 }),
     () => Response.json({ error: { code: 'MATH_BOOTSTRAP_PENDING' } }, { status: 503 })]) {
     const f = environment(), timers = [], calls = [];
@@ -423,9 +430,16 @@ test('panel registration retry neither repeats indefinitely nor survives unmount
     const view = f.mount(f.root, { request: async () => { calls++; return new Response('Not Found', { status: 404 }); } });
     await turn(); assert.equal(timers.size, 1);
     if (destroy) view.destroy();
-    else { const [retry] = timers; timers.delete(retry); retry(); }
+    else {
+      for (let i = 0; i < 4; i++) {
+        const [retry] = timers;
+        timers.delete(retry); retry();
+        await turn();
+      }
+    }
+    assert.equal(timers.size, 0);
     await view.ready;
-    assert.equal(calls, destroy ? 1 : 2); assert.equal(timers.size, 0);
+    assert.equal(calls, destroy ? 1 : 5);
     if (!destroy) { assert.match(f.root.textContent, /暂时无法读取角色预设/); view.destroy(); }
   }
 });
@@ -617,4 +631,38 @@ test('panel mounts paperRoles group inside data-hana-app-ui before mounting Butt
   await turn();
   assert.ok(f.calls.some(({ path }) => path === '/editor/role/paper-editor'));
   f.view.destroy();
+});
+
+test('private settings preserve a missing model and grant only the displayed researcher identities', async t => {
+  const { root } = environment();
+  const person = { displayName: '同名', romanName: 'Iris', profileId: 'original', revision: 1, cost: 1,
+    model: { provider: 'previous', id: 'offline' }, thinkingLevel: 'high', description: 'Research', identity: 'I', instructions: 'Prove' };
+  const data = { people: [person], models: null, projects: [{ projectId: 'p' }] };
+  const roster = { researchers: [{ ...person, suspended: true, locallySuspended: false }], revision: 4, capacity: 3, remaining: 2 };
+  const writes = [];
+  const view = mountResearchers(root, async (_, { body }) => {
+    const input = body && JSON.parse(body);
+    if (input && input.action !== 'read') writes.push(input);
+    return response({ ok: true, ...(!input ? data : input.action === 'read' ? roster : {}) });
+  });
+  t.after(() => view.destroy());
+  await turn();
+  root.querySelectorAll('button').find(b => b.textContent === '编辑').click();
+  root.querySelector('input').value = '新名字';
+  root.querySelector('form').emit('submit'); await turn();
+  assert.equal(writes[0].changes.displayName, '新名字');
+  assert.deepEqual({ ...person, ...writes[0].changes }, { ...person, displayName: '新名字' });
+
+  const openRoster = async () => {
+    const projects = root.querySelector('select');
+    projects.value = 'p'; projects.emit('change'); await turn();
+  };
+  await openRoster();
+  root.querySelector('form').emit('submit'); await turn();
+  assert.deepEqual(writes[1], { action: 'authorize', projectId: 'p', expectedRevision: 4,
+    researchers: ['Iris'], profileIds: ['original'], suspended: [], capacity: 3 });
+  roster.researchers[0].profileId = 'newcomer';
+  await openRoster();
+  assert.equal(root.querySelector('form'), null);
+  assert.match(root.querySelector('.tex-status').textContent, /重新读取/);
 });

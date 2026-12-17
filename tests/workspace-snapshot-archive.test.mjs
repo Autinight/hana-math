@@ -297,3 +297,21 @@ test('publishes and restores large-graph index mode (detailOnDemand: true) termi
   assert.equal(g.nodes[0].detailLoaded, false);
   assert.deepEqual(g.completion_fact_ids, [b]);
 });
+
+test('private snapshots preserve more than seven researchers without admitting raw profiles or mixed modes', async t => {
+  const f = await fixture(t), packet = publishable();
+  const data = packet.panels['/api/overview'];
+  data.team = { remaining: 3, capacity: 4, members: Array.from('ABCDEFGH', romanName =>
+    ({ romanName, displayName: '同名', cost: 1, state: 'settled', accepting: true, subgoalId: null })) };
+  await f.archive.publish(packet, allow);
+  const restored = f.newArchive();
+  assert.deepEqual(restored.read(await restored.load(), overview).team, data.team);
+  const invalid = publishable({ ...identity, endedAt: identity.endedAt + 1 });
+  invalid.panels['/api/overview'].team = data.team;
+  const member = data.team.members[0];
+  member.model = 'private';
+  await assert.rejects(f.archive.publish(invalid, allow), { code: 'WORKSPACE_SNAPSHOT_INVALID' });
+  delete member.model;
+  invalid.panels['/api/overview'].workers = [];
+  await assert.rejects(f.archive.publish(invalid, allow), { code: 'WORKSPACE_SNAPSHOT_INVALID' });
+});

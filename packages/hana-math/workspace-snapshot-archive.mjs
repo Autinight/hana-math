@@ -222,6 +222,24 @@ function validEntry(row, kind) {
     }
   }
 }
+function validateTeam(team) {
+  if (team === null) return;
+  need(fields(team, ['remaining', 'capacity', 'members']) && Array.isArray(team.members));
+  if (team.capacity === null) return need(team.remaining === null && team.members.length === 0);
+  need(count(team.capacity) && team.capacity > 0 && count(team.remaining) && team.remaining <= team.capacity);
+  const names = new Set();
+  for (const member of team.members) {
+    need(fields(member, ['romanName', 'displayName', 'state', 'accepting', 'cost', 'subgoalId'])
+      && text(member.romanName) && member.romanName.length && !names.has(member.romanName)
+      && (member.displayName === null || text(member.displayName))
+      && ['idle', 'active', 'accepted', 'verifying', 'requested', 'delivered', 'cleanup', 'settled', 'unknown'].includes(member.state)
+      && (member.accepting === null || typeof member.accepting === 'boolean')
+      && (member.cost === null || count(member.cost) && member.cost > 0)
+      && (member.subgoalId === null || match(SUBGOAL, member.subgoalId)));
+    names.add(member.romanName);
+  }
+}
+
 function validatePanels(panels, meta) {
   const o = panels['/api/overview'], g = panels['/api/factgraph'], c = panels['/api/channels'];
   const graph = validGraph(g);
@@ -232,6 +250,10 @@ function validatePanels(panels, meta) {
   if (hasSubgoalCounts) overviewKeys.push('subgoal_counts');
   if (hasPrunedFacts) overviewKeys.push('pruned_facts');
   if (hasWorkers) overviewKeys.push('workers');
+  else if (record(o) && Object.hasOwn(o, 'team')) {
+    overviewKeys.push('team');
+    validateTeam(o.team);
+  }
   if (record(o) && Object.hasOwn(o, 'researchMode')) {
     need(o.researchMode === 'default' || o.researchMode === 'focused');
     overviewKeys.push('researchMode');

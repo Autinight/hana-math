@@ -263,10 +263,73 @@ async function loadOverview(binding) {
     renderOverview(d, d.project || '', binding, d.project || '');
   } catch { if (current === binding) connError(true); }
 }
+const workerStates = {
+  active: ['运行中', 'green'], idle: ['空闲', 'text-muted'], unknown: ['状态未知', 'orange'],
+  accepted: ['已受理', 'accent-strong'], verifying: ['核验中', 'accent-strong'],
+  requested: ['已请求停止', 'orange'], delivered: ['停止已送达', 'orange'],
+  cleanup: ['清理中', 'orange'], settled: ['已结清', 'text-muted'],
+};
+
+function renderWorkers({ researchMode, team, workers }, binding) {
+  const panel = $('#ov-workers-panel'), list = $('#ov-workers'), mode = $('#ov-research-mode');
+  if (mode) {
+    mode.textContent = researchMode === 'focused' ? '钻研攻坚' : researchMode === 'default' ? '默认模式' : '';
+    mode.hidden = !mode.textContent;
+  }
+  if (!panel || !list) return;
+  list.replaceChildren();
+  const rows = team?.members ?? workers ?? [];
+  panel.hidden = team === undefined && !rows.length && (!mode || mode.hidden);
+  if (team !== undefined) {
+    const summary = !team ? '暂时无法读取研究员和点数' : team.capacity === null ? '私有池尚未授权'
+      : `私有池 · 可用点数 ${team.remaining} / ${team.capacity}${rows.length ? '' : ' · 空名单'}`;
+    list.appendChild(el('div', 'team-points', summary));
+  }
+  for (const w of rows) {
+    const chip = el('div', 'chip worker-chip');
+    const dot = el('span', 'dot');
+    const [state, color] = workerStates[w.state] ?? workerStates.unknown;
+    dot.style.background = `var(--${color})`;
+    chip.appendChild(dot);
+    if (team) {
+      const name = el('span', 'worker-name', w.displayName || w.romanName);
+      const reserved = w.state !== 'idle' && w.state !== 'settled';
+      const details = [
+        w.displayName && w.displayName !== w.romanName && w.romanName,
+        w.cost !== null && `${reserved ? '占用' : '每次'} ${w.cost} 点`,
+        !w.displayName && '资料未能读取',
+        w.accepting === null ? '已撤权' : !w.accepting && '暂停接单',
+      ];
+      name.appendChild(el('small', 'muted', details.filter(Boolean).join(' · ')));
+      chip.appendChild(name);
+    } else {
+      const title = w.label?.trim() ? `${textOf(w.workerId)} · ${w.label.trim()}` : textOf(w.workerId);
+      chip.appendChild(el('span', 'worker-name', title));
+    }
+    chip.appendChild(el('span', 'worker-state', state));
+    if (typeof w.subgoalId === 'string' && w.subgoalId) {
+      const btn = el('button', 'tag subgoal', w.subgoalId);
+      btn.type = 'button';
+      btn.onclick = () => {
+        if (!binding || current !== binding) return;
+        if (binding.workspace && binding.scope) switchTab('graph', { scope: binding.scope, subgoalId: w.subgoalId });
+        else {
+          binding.pendingSubgoalJump = w.subgoalId;
+          switchTab('graph');
+        }
+      };
+      chip.appendChild(btn);
+    } else {
+      chip.appendChild(el('span', 'muted', team ? '无指定子目标' : '未分配'));
+    }
+    list.appendChild(chip);
+  }
+}
+
 function renderOverview(d, project, binding, copyId = project) {
     setProjectBadge(project, copyId);
     $('#refresh-note').textContent = '更新于 ' + new Date(d.updated_at * 1000).toLocaleTimeString();
-    const overviewSig = JSON.stringify([d.researchMode, d.facts, d.facts_with_predecessors, d.pruned_facts ?? 0, d.channel_counts, d.facts_by_author, d.verdicts, d.subgoal_counts ?? null, d.workers ?? null]);
+    const overviewSig = JSON.stringify([d.researchMode, d.facts, d.facts_with_predecessors, d.pruned_facts ?? 0, d.channel_counts, d.facts_by_author, d.verdicts, d.subgoal_counts ?? null, d.workers ?? null, d.team]);
     if (binding && binding.lastOverviewSig === overviewSig) return;
     if (binding) binding.lastOverviewSig = overviewSig;
     const prunedCount = Number.isSafeInteger(d.pruned_facts) && d.pruned_facts > 0 ? d.pruned_facts : 0;
@@ -290,47 +353,7 @@ function renderOverview(d, project, binding, copyId = project) {
       card.appendChild(el('div', 'sub', sub));
       c.appendChild(card);
     }
-    const wp = $('#ov-workers-panel'), wl = $('#ov-workers'), mode = $('#ov-research-mode');
-    if (mode) {
-      mode.textContent = d.researchMode === 'focused' ? '钻研攻坚' : d.researchMode === 'default' ? '默认模式' : '';
-      mode.hidden = !mode.textContent;
-    }
-    if (wp && wl) {
-      if (Array.isArray(d.workers) && d.workers.length > 0) {
-        wp.hidden = false;
-        wl.replaceChildren();
-        const workerStates = { active: ['运行中', 'var(--green)'], idle: ['空闲', 'var(--text-muted)'], unknown: ['状态未知', 'var(--orange)'] };
-        for (const w of d.workers) {
-          const chip = el('div', 'chip worker-chip');
-          const dot = el('span', 'dot');
-          const [state, color] = workerStates[w.state] || workerStates.unknown;
-          dot.style.background = color;
-          chip.appendChild(dot);
-          const wTitle = typeof w.label === 'string' && w.label.trim() ? `${textOf(w.workerId)} · ${w.label.trim()}` : textOf(w.workerId);
-          chip.appendChild(el('span', 'worker-name', wTitle));
-          chip.appendChild(el('span', 'worker-state', state));
-          if (typeof w.subgoalId === 'string' && w.subgoalId) {
-            const btn = el('button', 'tag subgoal', w.subgoalId);
-            btn.type = 'button';
-            btn.onclick = () => {
-              if (!binding || current !== binding) return;
-              if (binding.workspace && binding.scope) switchTab('graph', { scope: binding.scope, subgoalId: w.subgoalId });
-              else {
-                binding.pendingSubgoalJump = w.subgoalId;
-                switchTab('graph');
-              }
-            };
-            chip.appendChild(btn);
-          } else {
-            chip.appendChild(el('span', 'muted', '未分配'));
-          }
-          wl.appendChild(chip);
-        }
-      } else {
-        wp.hidden = !mode || mode.hidden;
-        wl.replaceChildren();
-      }
-    }
+    renderWorkers(d, binding);
     bars($('#ov-channels'), d.channel_counts, '暂无记忆频道', channelLabels);
     bars($('#ov-authors'), d.facts_by_author, '暂无作者记录');
     const vd = $('#ov-verdicts'); vd.replaceChildren();

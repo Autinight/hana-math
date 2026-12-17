@@ -52,6 +52,7 @@
 | A06 | 反例 `fb2dabc`，`private-pool.mjs`、`project/private-dispatch.mjs`、`research/directions.mjs`、`worker-selection.mjs` | 原先无关模型离线让 Iris 未启动，改显示名让授权版 1 升到 2，更新 A 使 B 报 SUBGOAL_NOT_ACTIVE。改后原输入均通过。目标模型缺失或重复仍拒绝，B 改题或关闭则仅拒改派，A 可交卷。扩展验证撤权、启动中改显示名、无关目录异常。人员与会话 445/445，派工和真实 Core 联调 69/69 | 资料编辑冲突仍按资料版本拦截，授权冲突改用真实授权更新验证。其他入口随施工检查 |
 | A06 纠偏 | `fb2dabc` → `b84ec31`，`fb9af2d` → `main-delivery.mjs` | 派工只核目标，改派只认目标内容，显示名与授权分开。派工、停止与改派定向回归 445 项和 Core 联调 69 项通过。拒收审查后仍可送达独立 Fact，调度 187 项通过 | 继续审查子项目、精炼、读取及恢复的依赖 |
 | X02、D12、D21–D23、T11 | `project/subprojects.mjs`、`project-main-session.mjs`、`private-pool.mjs` | `main-goal-worker-integration` X02 D21 先复现显式子集拒绝，父子并发争最后一点仅一方获准。零余额显式空名单可启动，重读仍为零。撤权再增员不自动恢复子权限，跨题任务不可见。旧槽位、领取、重复提交和调度等合计 653/653 通过 | 精炼和运行中断的完整对账另验。合成 SDK，未在实际宿主发送 |
+| C03、D44、J07 看板 | `workspace-dashboard.mjs`、`workspace-snapshot-archive.mjs`、`ui/dashboard`、`ui/assets/researchers.mjs` | 旧授权表单不能把权限交给复用名字的新人，离线编辑不依赖模型目录，父级停接与本地停接分开。看板读取预占成本、核验、请求、送达和结清。`dashboard-*`、`ui`、`workspace-*` 和 `private-*` 回归 258/258，Electron 隔离夹具核对宽窄布局与明暗主题 | 未安装。官方校验、独立 Host 和在途核验交错另验 |
 
 ## A 开工基线
 

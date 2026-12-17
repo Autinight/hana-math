@@ -153,9 +153,10 @@ html, body { margin: 0; min-height: 100%; background: var(--math-bg); color: var
 .researchers .pool-heading, .researchers .pool-row { display: flex; gap: 8px; align-items: center; justify-content: space-between; flex-wrap: wrap; }
 .researchers .pool-row { padding: 10px 0; border-bottom: 1px solid var(--math-border); }
 .researchers .pool-row:last-of-type { border: 0; }
+.researchers .pool-row + button { margin-top: 10px; }
 .researchers .pool-person { flex: 1 1 110px; display: grid; overflow-wrap: anywhere; }
 .researchers .avatar-image { width: 36px; height: 36px; }
-.researchers .pool-row label { display: flex; align-items: center; margin-top: 0; }
+.researchers .pool-row label { display: flex; align-items: center; margin-top: 0; overflow-wrap: anywhere; }
 .researchers :is(small,details) { font-size: 12px; color: var(--math-muted); }
 .researchers details { margin: 12px 0; }
 .researchers summary { cursor: pointer; }
