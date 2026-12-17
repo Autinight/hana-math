@@ -17,7 +17,7 @@ let window;
 let server;
 let phase = 'startup';
 const layoutOnly = process.argv.includes('--layout-only');
-const EXPECTED_ASSERTIONS = layoutOnly ? 4 : 31;
+const EXPECTED_ASSERTIONS = layoutOnly ? 4 : 35;
 const rendererErrors = [];
 const processErrors = [];
 app.on('window-all-closed', (event) => event.preventDefault());
@@ -229,21 +229,31 @@ async function run() {
     return;
   }
   phase = 'settings layout, images and collapsed stack';
-  await waitFor(() => document.querySelectorAll('.avatar-button img').length === 4 && [...document.querySelectorAll('.avatar-button img')].every((image) => image.complete && image.naturalWidth > 0) && document.querySelector('.tex-group:not([hidden])'), 'four role portraits and TeX settings');
+  await waitFor(() => document.querySelectorAll('.role-group .avatar-button img').length === 4
+    && document.querySelectorAll('.worker-pool .worker-member img').length === 2
+    && [...document.querySelectorAll('.role-group .avatar-button img, .worker-member img')].every((image) => image.complete && image.naturalWidth > 0)
+    && document.querySelector('.tex-group:not([hidden])'), 'four role portraits, two private Workers and TeX settings');
   const panelLayout = await evaluate(() => {
-    const [title, roles, tex] = document.querySelector('.math-panel').children;
+    const [title, roles] = document.querySelector('.math-panel').children;
+    const tex = document.querySelector('.tex-group');
     return { title: title.textContent, labels: [...document.querySelectorAll('.member-group')].map((group) => group.getAttribute('aria-label')),
       roleGap: roles.getBoundingClientRect().top - title.getBoundingClientRect().bottom,
       texControls: [...tex.querySelectorAll('button')].map((button) => button.textContent) };
   });
-  check('Math title is followed directly by roles and LaTeX including path actions', panelLayout.title === 'Math' && panelLayout.labels.join(',') === '子代理 Agent,LaTeX 编译' && panelLayout.roleGap <= 24 && panelLayout.texControls.join(',') === '保存路径,测试编译', panelLayout);
-  const images = await evaluate(() => [...document.querySelectorAll('.avatar-button img')].map((image) => ({ src: image.getAttribute('src'), width: image.naturalWidth, height: image.naturalHeight })));
+  check('Math groups separate fixed roles and private Workers before LaTeX settings', panelLayout.title === 'Math' && panelLayout.labels.join(',') === '子代理 Agent,研究员 Worker,LaTeX 编译' && panelLayout.roleGap <= 24 && panelLayout.texControls.join(',') === '保存路径,测试编译', panelLayout);
+  const images = await evaluate(() => [...document.querySelectorAll('.role-group .avatar-button img')].map((image) => ({ src: image.getAttribute('src'), width: image.naturalWidth, height: image.naturalHeight })));
   check('four role raster portraits load without fallback', images.length === 4 && images.every((image) => image.width > 0 && image.src.startsWith('./assets/avatars/') && image.src.endsWith('.png')), images);
   const stackMetrics = await evaluate(() => {
     const group = document.querySelector('.role-group');
     return { widths: [...group.querySelectorAll('.avatar-button')].map((button) => button.getBoundingClientRect().width), step: group.querySelectorAll('.stack-member')[1].getBoundingClientRect().x - group.querySelectorAll('.stack-member')[0].getBoundingClientRect().x };
   });
   check('collapsed role stack uses 64px portraits with 24px overlapping step', stackMetrics.widths.every((width) => Math.abs(width - 64) < 0.1) && Math.abs(stackMetrics.step - 24) < 0.1, stackMetrics);
+  check('Worker names and add control are visible without expanding the fixed role stack', await evaluate(() => {
+    const members = [...document.querySelectorAll('.worker-pool .worker-member')];
+    return !document.querySelector('.role-group [data-member-id="worker"]')
+      && members[0].innerText.includes('若水') && members[1].innerText.includes('远山')
+      && document.querySelector('.worker-pool .worker-add').checkVisibility();
+  }));
   await screenshot('desktop');
 
   phase = 'expanded role stack and selection';
@@ -252,8 +262,8 @@ async function run() {
   await waitFor(() => parseFloat(getComputedStyle(document.querySelectorAll('.role-group .stack-member')[1]).marginInlineStart) > 17.5, 'hover expands role stack');
   check('hover expands the four-member role stack with visible labels', await evaluate(() => [...document.querySelectorAll('.role-group .member-name')].every((element) => getComputedStyle(element).visibility === 'visible')));
   await screenshot('expanded');
-  await click('.role-group [data-member-id="worker"]');
-  await waitFor(() => document.querySelector('.role-group [data-member-id="worker"]')?.getAttribute('aria-pressed') === 'true', 'role selection');
+  await click('.role-group [data-member-id="refiner"]');
+  await waitFor(() => document.querySelector('.role-group [data-member-id="refiner"]')?.getAttribute('aria-pressed') === 'true', 'role selection');
   const rings = await evaluate(() => [...document.querySelectorAll('.role-group .avatar-button')].map((button) => ({ selected: button.getAttribute('aria-pressed'), shadow: getComputedStyle(button).boxShadow, dot: getComputedStyle(button.querySelector('.selection-dot')).display })));
   check('real click updates one role aria-pressed selection and visible ring/dot', rings.filter((ring) => ring.selected === 'true').length === 1 && rings[1].dot !== 'none' && rings[0].shadow !== rings[1].shadow, rings);
 
@@ -274,7 +284,7 @@ async function run() {
   check('save stays visible in the editor footer before scrolling long persona text', initialEditorLayout.save.visible && initialEditorLayout.save.top >= 0 && initialEditorLayout.save.bottom <= initialEditorLayout.viewport.height, initialEditorLayout.save);
   await screenshot('editor');
   const longAgents = '# 人格定义\n\n- 先确定本轮目标、假设、范围和交付标准。\n- 将问题拆成可验证的子目标，并说明每个子目标之间的依赖关系。\n- 区分已核实事实、推测和未验证内容，不把候选结果当成结论。\n- 先检查证据，再给出结论；证据不足时说明还缺少哪些信息。\n- 保留关键约束、停止条件、错误处理方式和明确交付要求。\n- 对复杂任务列出可执行步骤，并检查各步骤之间是否冲突。\n- 每次修改前确认目标文件和允许的改动范围。\n- 保存前逐项复核名称、模型、身份简介和完整指令。\n- 发生冲突、部分失败或权限拒绝时保留草稿并停止覆盖。\n- 只使用已经授权的接口和资源，不读取底层目录或凭据。\n- 不把预览数据、示例文字或测试结果写入真实配置。\n- 对不确定内容明确说明，并指出哪些部分尚未核验。\n- 要求与已有指令冲突时先停止并报告，不擅自扩大任务范围。\n- 交付前检查功能状态、键盘焦点、滚动区域和窄屏布局。\n- 保持回答准确、克制，删去证据无法支持的承诺。\n- 完成后记录验证命令、实际结果和仍然存在的限制。';
-  const values = { [nameInput]: 'Worker Fixture Saved', [latinInput]: 'Worker Test', [identityInput]: 'Isolated software fixture identity.\n不是宿主 Agent 人格。', [agentsInput]: longAgents };
+  const values = { [nameInput]: 'Refiner Fixture Saved', [latinInput]: 'Refiner Test', [identityInput]: 'Isolated software fixture identity.\n不是宿主 Agent 人格。', [agentsInput]: longAgents };
   for (const [selector, value] of Object.entries(values)) await fill(selector, value);
   await click(modelTrigger);
   await waitFor((selector) => [...document.querySelectorAll(selector)].some((option) => option.textContent.includes('另一测试模型')), 'grouped model options appear in the editor', optionSelector);
@@ -300,8 +310,8 @@ async function run() {
   await waitFor(() => document.querySelector('.editor-message')?.textContent.includes('模拟保存失败') && document.querySelector('dialog')?.getAttribute('aria-busy') === 'false', 'fixture save failure');
   check('simulated save failure retains every input, textarea and model', await fieldsMatch(values) && await evaluate(() => document.querySelector('.model-field').textContent.includes('另一测试模型') && window.__mathPreview.saves === 0));
   await click('dialog .save-row button');
-  await waitFor(() => window.__mathPreview.saves === 1 && document.querySelector('.editor-header h2')?.textContent === 'Worker Fixture Saved', 'save title updates');
-  check('fixture save success updates title and role list', await evaluate(() => document.querySelector('.role-group [data-member-id="worker"] .member-name').textContent === 'Worker Fixture Saved') && await fieldsMatch(values));
+  await waitFor(() => window.__mathPreview.saves === 1 && document.querySelector('.editor-header h2')?.textContent === 'Refiner Fixture Saved', 'save title updates');
+  check('fixture save success updates title and role list', await evaluate(() => document.querySelector('.role-group [data-member-id="refiner"] .member-name').textContent === 'Refiner Fixture Saved') && await fieldsMatch(values));
   await cleanCloseRole();
   await openRole();
   check('reopened editor retains saved text and model values', await fieldsMatch(values) && await evaluate(() => document.querySelector('.model-field').textContent.includes('另一测试模型')));
@@ -328,9 +338,56 @@ async function run() {
   await waitFor(() => !document.querySelector('dialog'), 'discard closes');
   check('discard closes without saving draft', await evaluate(() => window.__mathPreview.saves === 2 && document.querySelector('.role-group [data-member-id="main"] .member-name').textContent === 'Main Fixture Saved'));
 
+  phase = 'private Worker editor and creation';
+  const workerName = 'dialog .field-name input', workerRoman = 'dialog .field-latinName input';
+  await click('.worker-member', '若水');
+  await waitFor(() => document.querySelector('dialog:modal .field-latinName input')?.value === 'Iris', 'open private Worker directly');
+  await screenshot('worker-editor');
+  await fill(workerName, '若水甲');
+  await click('dialog .save-row button');
+  await waitFor(() => !document.querySelector('dialog') && document.querySelector('.worker-pool').innerText.includes('若水甲'), 'updated Worker name');
+  check('editing a private Worker updates its own portrait without a role save', await evaluate(() =>
+    document.querySelectorAll('.worker-member').length === 2 && window.__mathPreview.saves === 2));
+
+  await click('.worker-add');
+  await waitFor(() => document.querySelector('dialog:modal .field-latinName input')?.value === '', 'new Worker with an empty call name');
+  await fill(workerName, '青禾');
+  await fill(workerRoman, 'Hazel');
+  await click(modelTrigger);
+  await click('.model-picker-option', 'GPT-6.1 Sol');
+  await click('dialog .save-row button');
+  await waitFor(() => !document.querySelector('dialog') && document.querySelectorAll('.worker-member').length === 3, 'Worker created');
+  await click('.worker-member', '青禾');
+  await waitFor(() => document.querySelector('dialog:modal .field-latinName input')?.value === 'Hazel', 'reopen created Worker');
+  check('new Worker reopens with its own name and selected model', await fieldsMatch({ [workerName]: '青禾', [workerRoman]: 'Hazel' })
+    && await evaluate(() => document.querySelector('.model-picker-trigger').textContent.includes('GPT-6.1 Sol')));
+  await key('Escape');
+  await waitFor(() => !document.querySelector('dialog'), 'clean close of new Worker');
+
+  await click('.worker-member', '远山');
+  await waitFor(() => Boolean(document.querySelector('.worker-copy button')), 'copy Worker action');
+  await click('.worker-copy button');
+  await waitFor(() => document.querySelector('dialog:modal .field-latinName input')?.value === '', 'copy requires a new call name');
+  await fill(workerRoman, 'Sage');
+  await click('dialog .save-row button');
+  await waitFor(() => !document.querySelector('dialog') && document.querySelectorAll('.worker-member').length === 4, 'Worker copied');
+  await click('.worker-grants');
+  await waitFor(() => document.querySelectorAll('.access-row').length === 4, 'project membership loaded');
+  check('same-name copies retain the source portrait and cost but have separate names and no project access', await evaluate(() => {
+    const copies = [...document.querySelectorAll('.worker-member')].filter(el => el.innerText.includes('远山'));
+    const rows = [...document.querySelectorAll('.access-row')];
+    const copy = rows.find(el => el.innerText.includes('Sage · 2 点'));
+    return copies.length === 2 && copies[0].innerText.includes('Rowan') && copies[1].innerText.includes('Sage')
+      && copies[0].querySelector('img').src === copies[1].querySelector('img').src
+      && copy && !copy.querySelector('input').checked && rows.find(el => el.innerText.includes('Rowan')).querySelector('input').checked;
+  }));
+  await click('.access-close');
+  await waitFor(() => !document.querySelector('dialog'), 'close project access');
+
   phase = 'real 360px content viewport';
   window.setContentSize(360, 800);
   await waitFor(() => innerWidth === 360, 'real viewport width is 360');
+  await screenshot('worker-pool-narrow');
   check('360px page has no horizontal overflow', await evaluate(() => document.documentElement.scrollWidth <= innerWidth && document.body.scrollWidth <= innerWidth));
   await openRole();
   const narrow = await evaluate(() => {

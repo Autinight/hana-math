@@ -1,13 +1,11 @@
-import { compressAvatar, thinkingLevelOptions } from './math-view.mjs';
-
 const errors = {
   POOL_NAME_TAKEN: '这个罗马名已被使用。请另填一个，原记录没有改变。',
   POOL_NAME_UNAVAILABLE: '名单中有无法确认的罗马名，请重新读取项目授权。',
   POOL_CONFLICT: '配置或授权已更改。请重新读取后核对。',
   POOL_INVALID_ROMAN_NAME: '请填写唯一的罗马名，使用拉丁字母、空格、连字符或撇号，最多 32 个字符。',
   POOL_DESCRIPTION_REQUIRED: '请填写供同事查看的英文简介。',
-  POOL_INVALID_COST: '每次运行的 Cost 须为正整数。',
-  POOL_INVALID_CAPACITY: 'Capacity 须为正整数。',
+  POOL_INVALID_COST: '每次运行点数须为正整数。',
+  POOL_INVALID_CAPACITY: '并发点数上限须为正整数。',
   POOL_CAPACITY_IN_USE: '当前占用高于所填额度。请等任务结清或保留足够的点数。',
   POOL_PROFILE_TOO_LARGE: '配置太长。请精简文本或选择更小的头像。',
   POOL_PERSONA_TOO_LARGE: '身份或工作规范太长。请精简后保存。',
@@ -18,217 +16,256 @@ const errors = {
   POOL_DUPLICATE_STANDARDS: '共用规范会自动添加。请在个人规范中只保留个人部分。',
 };
 
-export function mountResearchers(root, request) {
-  const document = root.ownerDocument;
-  const controller = new AbortController();
-  const { signal } = controller;
-  const node = (tag, text = '', className = '') => {
-    const el = document.createElement(tag);
-    el.className = className; el.textContent = text;
-    return el;
+const defaultAvatar = './assets/avatars/role-worker.png';
+
+function profileFields(draft, source) {
+  const { name, latinName, cost, model, thinkingLevel, description, identity, agentsMd, avatarDataUrl } = draft;
+  if (!name.trim()) throw new Error('请填写显示名。');
+  if (!latinName.trim()) throw new Error('请填写团队使用的罗马名。');
+  const points = Number(cost);
+  if (!Number.isSafeInteger(points) || points < 1) throw new Error(errors.POOL_INVALID_COST);
+  if (![description, identity, agentsMd].every(text => text.trim())) throw new Error('请填写团队简介、身份简介和个人规范。');
+  const changedModel = !source || model.provider !== source.model.provider || model.id !== source.model.id
+    || thinkingLevel !== source.thinkingLevel;
+  return {
+    displayName: name, romanName: latinName, cost: points,
+    description: description.replace(/[\r\n\t]+/g, ' '), identity, instructions: agentsMd,
+    ...(changedModel && { model, thinkingLevel }), ...(avatarDataUrl && { avatarDataUrl }),
   };
-  const button = (title, run) => {
-    const b = node('button', title);
-    b.type = 'button'; b.addEventListener('click', run);
+}
+
+export function mountResearchers(root, { node, call, openEditor, editRole }) {
+  function button(className, text, onClick) {
+    const b = node('button', className, text);
+    b.type = 'button'; b.addEventListener('click', onClick);
     return b;
-  };
-  const option = (label, value) => Object.assign(node('option', label), { value });
-  const section = node('section', '', 'tex-group researchers');
-  const status = node('p', '', 'tex-status');
+  }
+  function avatar(person) {
+    const img = node('img', 'avatar-image');
+    img.alt = ''; img.draggable = false;
+    img.src = person.avatarDataUrl || defaultAvatar;
+    return img;
+  }
+  async function send(body, session) {
+    try {
+      const result = await call('/settings/researchers', body
+        ? { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }
+        : { method: 'GET', cache: 'no-store' }, session);
+      if (result?.ok !== true) throw new Error();
+      return result;
+    } catch (error) {
+      throw new Error(errors[error.detail?.code] || '结果未确认，请重新读取后核对。');
+    }
+  }
+
+  const section = node('fieldset', 'member-group worker-pool');
+  const label = '研究员 Worker';
+  section.setAttribute('aria-label', label);
+  const gallery = node('div', 'worker-gallery');
+  const actions = node('div', 'worker-actions');
+  const status = node('p', 'group-status', '正在读取…');
   status.setAttribute('role', 'status');
-  const content = node('div');
-  const title = node('div', '', 'pool-heading');
-  title.append(node('h2', '私有研究员', 'group-heading'), button('重新读取', () => load()));
-  section.append(title, node('p', '配置研究员后，再逐项目授权。显示名仅在界面中使用，团队用罗马名联系。', 'tex-desc'), status, content);
-  root.insertBefore(section, root.querySelector('.tex-group'));
-  let epoch = 0;
+  const legacy = button('worker-legacy', '限时与旧项目', () => editRole(preset, () => legacy));
+  legacy.title = '编辑限时研究和旧项目使用的 Worker 角色';
+  const grants = button('worker-grants', '项目授权', showProjects);
+  const reload = button('worker-reload', '↻', load);
+  reload.title = '重新读取研究员和项目';
+  reload.setAttribute('aria-label', reload.title);
+  legacy.hidden = grants.hidden = true;
+  actions.append(grants, legacy, reload);
+  section.append(node('legend', 'group-heading', label), actions, gallery, status);
+  root.appendChild(section);
+
+  let preset, data, disposed = false;
   const report = (text, failed = false) => {
-    status.textContent = text;
+    status.textContent = data?.suspended ? '已暂停新派工。' + text : text;
     status.classList.toggle('is-error', failed);
   };
-  async function send(body) {
-    const init = body ? { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }
-      : { method: 'GET', cache: 'no-store' };
-    const reply = await request('/settings/researchers', { ...init, signal });
-    const result = await reply.json();
-    signal.throwIfAborted();
-    if (!reply.ok || result?.ok !== true) throw new Error(errors[result?.error?.code] || '结果未确认，请先重新读取并核对。');
-    return result;
-  }
-  const field = (parent, label, value, kind = 'text') => {
-    const wrapper = node('label', label);
-    const input = node(['textarea', 'select'].includes(kind) ? kind : 'input');
-    if (input.localName === 'input') input.type = kind;
-    if (kind === 'number') { input.step = '1'; input.min = '1'; }
-    if (value != null) input.value = value;
-    input.required = !['file', 'select'].includes(kind);
-    wrapper.append(input); parent.append(wrapper);
-    return input;
-  };
-
-  function editor(data, person, copy = false) {
-    ++epoch;
+  function edit(person, copy = false) {
     const saved = person ?? data.template;
-    const form = node('form');
-    const head = node('div', '', 'pool-heading');
-    head.append(node('h3', copy ? '复制配置' : person ? '编辑研究员' : '从 Worker 模板新建'), button('返回名单', () => show(data)));
-    const grid = node('div', '', 'pool-grid');
-    const displayName = field(grid, '显示名', saved.displayName);
-    const romanName = field(grid, '罗马名', copy ? '' : saved.romanName);
-    const cost = field(grid, '每次运行点数 · Cost', saved.cost, 'number');
-    const avatar = field(grid, '头像', null, 'file');
-    avatar.accept = 'image/png,image/jpeg,image/webp';
-    const model = field(grid, '供应商与模型', null, 'select');
-    model.required = true;
-    const thinking = field(grid, '思考强度', null, 'select');
+    const current = copy ? null : person;
     const models = data.models ?? [];
-    model.append(option('请选择可用模型', ''));
-    for (const [i, m] of models.entries()) {
-      model.append(option(`${m.provider} · ${m.name} (${m.id})`, String(i)));
-      if (m.provider === saved.model?.provider && m.id === saved.model?.id) model.value = String(i);
+    const available = models.some(m => m.id === saved.model?.id && m.provider === saved.model?.provider);
+    let notice = '';
+    if (current && !available) notice = '原模型暂不可用，可保留设置并修改其他资料。';
+    else if (!data.models) notice = '模型列表暂不可用，请关闭后重新读取。';
+    else if (!models.length) notice = '暂无可用模型，请先在 Hana 中配置模型。';
+    let focusId = person?.profileId;
+    openEditor({
+      notice,
+      title: copy ? '复制研究员' : person ? person.displayName : '新建研究员',
+      caption: current ? person.romanName : 'Worker',
+      focus: () => [...gallery.querySelectorAll('.worker-member')].find(b => b.dataset.profileId === focusId)
+        ?? gallery.querySelector('.worker-add'),
+      copy: current && models.length ? () => edit(person, true) : null,
+      read: () => ({
+        kind: 'researcher', models, name: saved.displayName ?? '', latinName: current?.romanName ?? '',
+        cost: String(saved.cost), description: saved.description, identity: saved.identity, agentsMd: saved.instructions,
+        avatarUrl: saved.avatarDataUrl || defaultAvatar, writing: data.writing, standards: data.standards,
+        model: current || available ? saved.model : null, thinkingLevel: current || available ? saved.thinkingLevel : null,
+      }),
+      async save(draft, _snapshot, session) {
+        const changes = profileFields(draft, current);
+        const { profile } = await send({ action: 'profile', changes, expectedRevision: person?.revision ?? 0,
+          ...(person && { [copy ? 'copyFrom' : 'profileId']: person.profileId }) }, session);
+        if (disposed) return;
+        if (!profile?.profileId) throw new Error('未收到保存结果，请重新读取后核对。');
+        if (current) Object.assign(current, profile);
+        else data.people.push(profile);
+        focusId = profile.profileId;
+        render();
+        report(current ? '设置已保存，在途任务沿用原设置。' : '研究员已保存，尚未授权项目。');
+      },
+    });
+  }
+
+  function render() {
+    gallery.replaceChildren();
+    const counts = new Map();
+    for (const { displayName } of data.people) counts.set(displayName, (counts.get(displayName) ?? 0) + 1);
+    for (const person of data.people) {
+      const member = button('worker-member', '', () => edit(person));
+      member.dataset.profileId = person.profileId;
+      member.title = `${person.displayName} · ${person.romanName} · ${person.cost} 点`;
+      member.setAttribute('aria-label', `编辑研究员 ${person.displayName}（${person.romanName}）`);
+      const face = node('span', 'worker-face');
+      face.appendChild(avatar(person));
+      member.append(face, node('span', 'worker-name', person.displayName));
+      if (counts.get(person.displayName) > 1) member.appendChild(node('small', 'worker-name', person.romanName));
+      gallery.appendChild(member);
     }
-    if (person && !copy && !model.value) {
-      const availability = data.models ? '当前不可用' : '目录未确认';
-      model.append(option(`${saved.model.provider} · ${saved.model.id}（${availability}，保留原设置）`, 'keep'));
-      model.value = 'keep';
+    const add = button('worker-add', '', () => edit());
+    add.title = '新建研究员';
+    add.setAttribute('aria-label', add.title);
+    gallery.appendChild(add);
+    grants.hidden = !data.projects.length;
+    report('');
+  }
+
+  async function load() {
+    reload.disabled = grants.disabled = gallery.inert = true;
+    try {
+      const settings = await send();
+      if (disposed) return;
+      data = settings;
+      render();
+    } catch (error) {
+      if (!disposed) report(error.message, true);
+    } finally { reload.disabled = grants.disabled = gallery.inert = false; }
+  }
+
+  function showProjects() {
+    const dialog = node('dialog', 'math-editor worker-access');
+    dialog.setAttribute('aria-label', '项目授权');
+    const header = node('header', 'editor-header');
+    header.appendChild(node('h2', '', '项目授权'));
+    const form = node('form');
+    const body = node('div', 'editor-body');
+    const select = node('select', 'worker-project');
+    select.setAttribute('aria-label', '选择项目');
+    const option = (text, value) => Object.assign(node('option', '', text), { value });
+    select.appendChild(option('选择项目', ''));
+    for (const p of data.projects) select.appendChild(option(`${p.title || '未命名'} · ${p.projectId}`, p.projectId));
+    const area = node('div', 'worker-roster');
+    const message = node('p', 'editor-message');
+    message.setAttribute('role', 'status');
+    const footer = node('footer', 'editor-footer');
+    const save = node('button', 'access-save', '保存授权');
+    save.type = 'submit'; save.disabled = true;
+    const close = button('access-close', '关闭', () => dialog.close());
+    footer.append(save, close);
+    body.append(select, message, area);
+    form.append(body, footer);
+    dialog.append(header, form);
+    root.appendChild(dialog);
+    dialog.addEventListener('close', () => { dialog.remove(); grants.focus(); });
+    dialog.addEventListener('cancel', event => { if (close.disabled) event.preventDefault(); });
+    dialog.showModal();
+    let selected;
+
+    async function read() {
+      selected = null;
+      save.disabled = true;
+      area.replaceChildren();
+      message.classList.toggle('is-error', false);
+      const projectId = select.value;
+      message.textContent = projectId ? '正在读取…' : '';
+      if (!projectId) return;
+      try {
+        const roster = await send({ action: 'read', projectId });
+        if (!dialog.open || select.value !== projectId) return;
+        const members = new Map(roster.researchers.map(r => [r.profileId, r]));
+        const names = new Map(data.people.map(p => [p.profileId, p.romanName]));
+        if (roster.researchers.some(r => names.get(r.profileId) !== r.romanName)) throw new Error(errors.POOL_CONFLICT);
+        message.textContent = roster.authorized === false ? '尚未授权' : `可用点数 ${roster.remaining} / ${roster.capacity}`;
+        const capacity = node('label', 'worker-capacity', roster.shared ? '共用父项目额度' : '并发点数上限');
+        const cap = node('input');
+        cap.type = 'number'; cap.min = '1'; cap.step = '1'; cap.required = true;
+        cap.value = roster.capacity ?? ''; cap.disabled = roster.shared;
+        capacity.appendChild(cap);
+        area.appendChild(capacity);
+        const choices = [];
+        for (const person of data.people) {
+          const member = members.get(person.profileId);
+          if (!member && roster.eligible && !roster.eligible.includes(person.romanName)) continue;
+          const row = node('div', 'access-row');
+          const name = node('label', 'access-name');
+          const enable = node('input');
+          enable.type = 'checkbox'; enable.checked = Boolean(member);
+          const text = node('span');
+          text.append(node('strong', '', person.displayName), node('small', '', `${person.romanName} · ${person.cost} 点`));
+          if (member?.suspended && !member.locallySuspended) text.appendChild(node('small', '', '上级已暂停接单'));
+          name.append(enable, avatar(person), text);
+          const pause = node('input');
+          pause.type = 'checkbox'; pause.checked = Boolean(member?.locallySuspended); pause.disabled = !enable.checked;
+          const pauseLabel = node('label', 'access-pause');
+          pauseLabel.append(pause, node('span', '', '暂停接单'));
+          enable.addEventListener('change', () => { pause.disabled = !enable.checked; });
+          choices.push({ person, enable, pause });
+          row.append(name, pauseLabel);
+          area.appendChild(row);
+        }
+        if (!choices.length) area.appendChild(node('p', 'tex-desc', '暂无可授权的研究员。'));
+        area.appendChild(node('p', 'tex-desc', '全部取消即保存空名单。撤权会同步到子项目，暂停接单保留在途工作。'));
+        selected = () => {
+          const active = choices.filter(c => c.enable.checked);
+          return { action: 'authorize', projectId, expectedRevision: roster.revision,
+            researchers: active.map(c => c.person.romanName), profileIds: active.map(c => c.person.profileId),
+            suspended: active.filter(c => c.pause.checked).map(c => c.person.romanName),
+            ...(!roster.shared && { capacity: cap.valueAsNumber }) };
+        };
+        save.disabled = false;
+      } catch (error) {
+        if (dialog.open && select.value === projectId) {
+          message.textContent = error.message;
+          message.classList.toggle('is-error', true);
+        }
+      }
     }
-    const levels = value => {
-      const choices = thinkingLevelOptions(models, models[model.value], value);
-      thinking.replaceChildren(...choices.map(c => Object.assign(option(c.label, c.value), { disabled: !!c.disabled })));
-      thinking.value = value || '';
-      thinking.disabled = !models[model.value];
-    };
-    model.addEventListener('change', () => levels(null)); levels(saved.thinkingLevel);
-    form.append(head, grid);
-    const description = field(form, '英文简介 · 仅供获准团队选人', saved.description);
-    const identity = field(form, '身份 · 英文', saved.identity, 'textarea');
-    const shared = node('details');
-    shared.append(node('summary', '共用规范 · 自动附上'), node('p', data.writing), node('p', data.standards));
-    form.append(shared);
-    const instructions = field(form, '个人规范 · 英文', saved.instructions, 'textarea');
-    instructions.rows = 6;
-    const save = node('button', '保存配置', 'pool-primary');
-    form.append(save);
-    const editing = epoch;
+    select.addEventListener('change', read);
+    if (data.projects.length === 1) { select.value = data.projects[0].projectId; void read(); }
     form.addEventListener('submit', async event => {
       event.preventDefault();
-      if (save.disabled || editing !== epoch) return;
-      save.disabled = true;
+      if (!selected || save.disabled) return;
+      save.disabled = close.disabled = select.disabled = true;
+      area.inert = true;
       try {
-        const selected = models[model.value];
-        const changes = { displayName: displayName.value, romanName: romanName.value, cost: cost.valueAsNumber,
-          description: description.value, identity: identity.value, instructions: instructions.value,
-          ...(selected && { model: { provider: selected.provider, id: selected.id }, thinkingLevel: thinking.value || null }) };
-        if (avatar.files?.length) changes.avatarDataUrl = await compressAvatar(avatar.files[0], document, signal);
-        if (editing !== epoch) return;
-        await send({ action: 'profile', ...(person ? { [copy ? 'copyFrom' : 'profileId']: person.profileId } : {}),
-          expectedRevision: person?.revision ?? 0, changes });
-        if (editing === epoch) await load(person && !copy ? '配置已保存。在途研究沿用启动时的设置。' : '研究员已保存，尚未授权任何项目。');
+        await send(selected());
+        if (disposed) return;
+        dialog.close();
+        report('项目授权已保存。');
       } catch (error) {
-        if (!signal.aborted && editing === epoch) { report(error.message, true); save.disabled = false; }
+        message.textContent = error.message;
+        message.classList.toggle('is-error', true);
+        save.disabled = close.disabled = select.disabled = false;
+        area.inert = false;
       }
     });
-    content.replaceChildren(form);
-    report(''); (copy ? romanName : displayName).focus();
   }
 
-  async function permissions(data, projectId, area) {
-    const loading = ++epoch;
-    area.replaceChildren();
-    report('');
-    if (!projectId) return;
-    try {
-      const roster = await send({ action: 'read', projectId });
-      if (loading !== epoch) return;
-      const people = new Map(data.people.map(person => [person.profileId, person]));
-      const members = new Map(roster.researchers.map(r => [r.profileId, r]));
-      if (roster.researchers.some(r => people.get(r.profileId)?.romanName !== r.romanName)) {
-        throw new Error(errors.POOL_CONFLICT);
-      }
-      const form = node('form');
-      if (roster.authorized === false) form.append(node('p', '尚未授权。'));
-      else form.append(node('p', `可用点数 ${roster.remaining} / ${roster.capacity}`));
-      form.append(node('p', '勾选该项目可用的人。全部不选即保存空名单。撤权会同步到子项目，暂停接单保留在途工作。', 'tex-desc'));
-      const cap = field(form, roster.shared ? '共用父项目额度' : '并发点数上限 · Capacity', roster.capacity, 'number');
-      cap.disabled = roster.shared;
-      const choices = [];
-      for (const person of data.people) {
-        const member = members.get(person.profileId);
-        if (!member && roster.eligible && !roster.eligible.includes(person.romanName)) continue;
-        const row = node('div', '', 'pool-row');
-        const check = (text, checked) => {
-          const container = node('label');
-          const box = node('input'); box.type = 'checkbox'; box.checked = checked;
-          container.append(box, node('span', text)); row.append(container);
-          return box;
-        };
-        const enable = check(`${person.displayName} · ${person.romanName} · ${person.cost} 点`, Boolean(member));
-        const pause = check('暂停接单', Boolean(member?.locallySuspended));
-        if (member?.suspended && !member.locallySuspended) row.append(node('small', '上级已暂停接单'));
-        pause.disabled = !enable.checked;
-        enable.addEventListener('change', () => { pause.disabled = !enable.checked; });
-        choices.push({ name: person.romanName, id: person.profileId, enable, pause });
-        form.append(row);
-      }
-      const submit = node('button', '保存项目授权', 'pool-primary');
-      form.append(submit);
-      form.addEventListener('submit', async event => {
-        event.preventDefault();
-        if (loading !== epoch || submit.disabled) return;
-        submit.disabled = true;
-        const selected = choices.filter(c => c.enable.checked);
-        try {
-          await send({ action: 'authorize', projectId, expectedRevision: roster.revision,
-            researchers: selected.map(c => c.name), profileIds: selected.map(c => c.id),
-            suspended: selected.filter(c => c.pause.checked).map(c => c.name),
-            ...(!roster.shared ? { capacity: cap.valueAsNumber } : {}) });
-          if (loading === epoch) await load('已保存项目授权。没有启动研究任务。');
-        } catch (error) {
-          if (!signal.aborted && loading === epoch) { report(error.message, true); submit.disabled = false; }
-        }
-      });
-      area.replaceChildren(form);
-    } catch (error) { if (!signal.aborted && loading === epoch) report(error.message, true); }
-  }
-
-  function show(data) {
-    ++epoch;
-    content.replaceChildren();
-    const canCreate = data.models?.length > 0;
-    if (!canCreate) content.append(node('p', data.models ? '目前没有可用模型。' : '模型目录暂不可读。可保留原模型，继续编辑和授权。', 'tex-desc'));
-    if (!data.people.length) content.append(node('p', '尚无私有研究员。', 'tex-desc'));
-    for (const p of data.people) {
-      const row = node('div', '', 'pool-row');
-      const image = node('img', '', 'avatar-image');
-      image.src = p.avatarDataUrl ?? './assets/avatars/role-worker.png'; image.alt = '';
-      const summary = node('div', '', 'pool-person');
-      summary.append(node('strong', p.displayName), node('small', `${p.romanName} · ${p.cost} 点`));
-      row.append(image, summary, button('编辑', () => editor(data, p)));
-      if (canCreate) row.append(button('复制', () => editor(data, p, true)));
-      content.append(row);
-    }
-    if (canCreate) content.append(button('新建研究员', () => editor(data)));
-    if (data.projects.length) {
-      const select = field(content, '项目授权', null, 'select');
-      const area = node('div');
-      select.append(option('选择一个项目', ''));
-      for (const p of data.projects) select.append(option(`${p.title ?? '未命名'} · ${p.projectId}`, p.projectId));
-      select.addEventListener('change', () => permissions(data, select.value, area));
-      content.append(area);
-    }
-  }
-  async function load(success) {
-    const loading = ++epoch;
-    report('正在读取…');
-    try {
-      const data = await send();
-      if (loading !== epoch) return;
-      show(data);
-      report(success ?? (data.suspended ? '新派工已暂停。' : ''));
-    } catch (error) {
-      if (!signal.aborted && loading === epoch) report(error.message, true);
-    }
-  }
   void load();
-  return { destroy() { controller.abort(); ++epoch; section.remove(); } };
+  return {
+    setPreset(item) { preset = item; legacy.hidden = !preset; },
+    destroy() { disposed = true; },
+  };
 }

@@ -10,7 +10,7 @@ const clone = (value) => JSON.parse(JSON.stringify(value));
 const turn = () => new Promise(setImmediate);
 const response = (body, ok = true) => ({ ok, json: async () => clone(body) });
 const panel = () => ({
-  roles: { state: 'ready', items: ['main', 'worker', 'verifier', 'explorer'].map((id) => ({ id, name: id, avatarUrl: '/fixtures/role.png', avatarSource: 'app-reference', agentId: `saved-${id}` })) },
+  roles: { state: 'ready', items: ['main', 'refiner', 'worker', 'verifier', 'explorer'].map((id) => ({ id, name: id, avatarUrl: '/fixtures/role.png', avatarSource: 'app-reference', agentId: `saved-${id}` })) },
 });
 const editor = (id = 'main', isPreset = false) => ({
   kind: 'role', id, agentId: isPreset ? null : `saved-${id}`, name: id, latinName: 'Original', model: { provider: 'openai-codex', id: 'model-a' },
@@ -21,7 +21,7 @@ const texPanel = (configuredPath = null) => ({ configuredPath, resolvedPath: con
 
 // A DOM/control wiring fixture, not a browser screenshot or host acceptance.
 // Real app-ui exports are imported above; only this harness replaces rendering.
-function environment() {
+function environment(poolRequest = () => response({ ok: true, people: [], models: [], projects: [] })) {
   const mounted = [];
   const listenerMap = new Map();
   const document = {
@@ -68,7 +68,7 @@ function environment() {
     querySelectorAll(selectors) { const result = []; const parts = selectors.split(',').map((part) => part.trim()); const visit = (parent) => { for (const child of parent.children) { if (parts.some((part) => matches(child, part))) result.push(child); visit(child); } }; visit(this); return result; }
     querySelector(selector) { return this.querySelectorAll(selector)[0] || null; }
     showModal() { this.open = true; this.setAttribute('open', ''); }
-    close() { this.open = false; this.attrs.delete('open'); }
+    close() { this.open = false; this.attrs.delete('open'); this.emit('close'); }
   }
   const revoked = []; const canvases = [];
   document.defaultView = {
@@ -109,11 +109,15 @@ function environment() {
     if (type === 'Inline') for (const child of initial.children) nested.push(mountAppUi(element, child.type, child.props));
     mounted.push(handle); return handle;
   }
-  const context = { __controls: { appUi, mountAppUi }, AbortController, queueMicrotask };
-  const source = uiSource.replace("import { appUi, mountAppUi } from './app-ui.js';", 'const { appUi, mountAppUi } = __controls;').replace(/^export /gm, '') + '\nglobalThis.mount = mountMathPanel;';
+  const context = { __controls: { appUi, mountAppUi }, mountResearchers, AbortController, queueMicrotask };
+  const source = uiSource.replace("import { mountResearchers } from './researchers.mjs';", '')
+    .replace("import { appUi, mountAppUi } from './app-ui.js';", 'const { appUi, mountAppUi } = __controls;').replace(/^export /gm, '') + '\nglobalThis.mount = mountMathPanel;';
   vm.runInNewContext(source, context, { filename: 'math-view.mjs' });
   const control = (type, label) => mounted.findLast((handle) => !handle.destroyed && handle.type === type && (!label || handle.props['aria-label'] === label || handle.props.ariaLabel === label || handle.props.children === label));
-  return { root, document, mount: context.mount, mounted, control, revoked, canvases };
+  const mount = (root, { request }) => context.mount(root, {
+    request: (path, init) => (path === '/settings/researchers' ? poolRequest : request)(path, init),
+  });
+  return { root, document, mount, mounted, control, revoked, canvases };
 }
 async function setup(handler, payload = panel()) {
   const f = environment(); const calls = [];
@@ -129,7 +133,7 @@ function selectModel(f, provider, id) {
   assert.ok(option && !option.disabled, `available model option ${value}`); option.click();
 }
 
-test('Math renders only roles and TeX even if an old response includes assistants; all four editors open', async () => {
+test('Math keeps Worker out of the four research roles and the empty private pool while retaining the legacy editor', async () => {
   const payload = {
     ...panel(), tex: texPanel(),
     assistants: { state: 'ready', items: [{ id: 'legacy-public', name: '旧版普通助手', isPrimary: true, avatarUrl: '/fixtures/legacy-public.png' }] },
@@ -137,7 +141,7 @@ test('Math renders only roles and TeX even if an old response includes assistant
   const f = await setup((path) => response({ ok: true, editor: editor(path.split('/').at(-1)) }), payload);
   const shell = f.root.querySelector('.math-panel');
   assert.deepEqual(shell.children.map((element) => [element.tagName, element.getAttribute('aria-label')]), [
-    ['H1', null], ['FIELDSET', '子代理 Agent'], ['SECTION', 'LaTeX 编译'],
+    ['H1', null], ['FIELDSET', '子代理 Agent'], ['FIELDSET', '研究员 Worker'], ['SECTION', 'LaTeX 编译'],
   ]);
   assert.equal(shell.children[0].textContent, 'Math');
   assert.equal(f.root.querySelector('.assistant-group'), null);
@@ -145,7 +149,7 @@ test('Math renders only roles and TeX even if an old response includes assistant
   assert.doesNotMatch(f.root.textContent, /旧版普通助手/);
   assert.equal(f.root.querySelector('.tex-group').hidden, false);
   const buttons = f.root.querySelectorAll('.avatar-button');
-  const ids = ['main', 'worker', 'verifier', 'explorer'];
+  const ids = ['main', 'refiner', 'verifier', 'explorer'];
   assert.deepEqual(buttons.map((button) => button.dataset.memberId), ids);
   for (const button of buttons) {
     button.click(); edit(f); await turn();
@@ -154,7 +158,11 @@ test('Math renders only roles and TeX even if an old response includes assistant
     f.document.dispatch('keydown', { key: 'Escape' }); await turn();
     assert.equal(f.root.querySelector('dialog'), null);
   }
-  assert.deepEqual(f.calls.map(({ path, init }) => [init.method, path]), [['GET', '/panel'], ...ids.map((id) => ['GET', `/editor/role/${id}`])]);
+  assert.equal(f.root.querySelector('.worker-member'), null);
+  assert.ok(f.root.querySelector('.worker-add'));
+  f.root.querySelector('.worker-legacy').click(); await turn();
+  assert.equal(f.control('TextInput', '名字').props.value, 'worker');
+  assert.deepEqual(f.calls.map(({ path, init }) => [init.method, path]), [['GET', '/panel'], ...[...ids, 'worker'].map((id) => ['GET', `/editor/role/${id}`])]);
   f.view.destroy();
 });
 
@@ -184,15 +192,15 @@ test('TeX path and compile test send the edited path to their distinct settings 
 test('unconfirmed explorer displays unavailable, not fresh preset, while healthy role editors remain accessible', async () => {
   const payload = panel();
   Object.assign(payload.roles.items.find(({ id }) => id === 'explorer'), { name: 'math explorer', agentId: null, state: 'unavailable', errorCode: 'EXPLORER_CREATION_UNCONFIRMED', avatarUrl: '/fixtures/preset.png' });
-  const f = await setup(() => response({ ok: true, editor: editor('worker') }), payload);
+  const f = await setup(() => response({ ok: true, editor: editor('verifier') }), payload);
   const group = f.root.querySelector('.role-group'), buttons = group.querySelectorAll('.avatar-button');
   assert.equal(buttons.length, 4);
   const unavailable = buttons.find(button => button.dataset.memberId === 'explorer');
   assert.match(unavailable.getAttribute('aria-label'), /暂不可用，初始化或配置未确认/);
   assert.doesNotMatch(unavailable.getAttribute('aria-label'), /角色预设/);
   assert.ok(group.querySelectorAll('.member-name').some(name => name.textContent === 'math explorer（暂不可用）'));
-  buttons.find(button => button.dataset.memberId === 'worker').click(); edit(f); await turn();
-  assert.equal(f.calls.at(-1).path, '/editor/role/worker'); assert.ok(f.root.querySelector('dialog'));
+  buttons.find(button => button.dataset.memberId === 'verifier').click(); edit(f); await turn();
+  assert.equal(f.calls.at(-1).path, '/editor/role/verifier'); assert.ok(f.root.querySelector('dialog'));
   assert.equal(f.calls.some(call => call.init.method === 'POST'), false); f.view.destroy();
 });
 
@@ -406,7 +414,7 @@ test('a transient panel registration miss can recover while unknown errors remai
     assert.deepEqual(calls, [['/panel', 'GET']]); assert.equal(timers.length, 1);
     timers.shift()(); await view.ready;
     assert.deepEqual(calls, [['/panel', 'GET'], ['/panel', 'GET']]);
-    assert.deepEqual(f.root.querySelectorAll('.member-name').map((node) => node.textContent), ['main', 'worker', 'verifier', 'explorer']);
+    assert.deepEqual(f.root.querySelectorAll('.member-name').map((node) => node.textContent), ['main', 'refiner', 'verifier', 'explorer']);
     view.destroy();
   }
   for (const miss of [() => Response.json({ error: { code: 'MATH_BOOTSTRAP_UNAVAILABLE' } }, { status: 503 }),
@@ -634,35 +642,36 @@ test('panel mounts paperRoles group inside data-hana-app-ui before mounting Butt
 });
 
 test('private settings preserve a missing model and grant only the displayed researcher identities', async t => {
-  const { root } = environment();
   const person = { displayName: '同名', romanName: 'Iris', profileId: 'original', revision: 1, cost: 1,
     model: { provider: 'previous', id: 'offline' }, thinkingLevel: 'high', description: 'Research', identity: 'I', instructions: 'Prove' };
   const data = { people: [person], models: null, projects: [{ projectId: 'p' }] };
   const roster = { researchers: [{ ...person, suspended: true, locallySuspended: false }], revision: 4, capacity: 3, remaining: 2 };
   const writes = [];
-  const view = mountResearchers(root, async (_, { body }) => {
+  const f = environment(async (_, { body }) => {
     const input = body && JSON.parse(body);
     if (input && input.action !== 'read') writes.push(input);
+    if (input?.action === 'profile') return response({ ok: true, profile: { ...person, ...input.changes, revision: 2 } });
     return response({ ok: true, ...(!input ? data : input.action === 'read' ? roster : {}) });
   });
+  const { root } = f;
+  const view = f.mount(root, { request: () => response(panel()) });
   t.after(() => view.destroy());
   await turn();
-  root.querySelectorAll('button').find(b => b.textContent === '编辑').click();
-  root.querySelector('input').value = '新名字';
-  root.querySelector('form').emit('submit'); await turn();
+  root.querySelector('.worker-member').click(); await turn();
+  change(f, '显示名', '新名字');
+  f.control('SaveButton').node.click(); await turn();
+  assert.equal(writes[0].profileId, 'original');
   assert.equal(writes[0].changes.displayName, '新名字');
   assert.deepEqual({ ...person, ...writes[0].changes }, { ...person, displayName: '新名字' });
+  assert.equal(root.querySelector('.worker-member').textContent, '新名字');
 
-  const openRoster = async () => {
-    const projects = root.querySelector('select');
-    projects.value = 'p'; projects.emit('change'); await turn();
-  };
-  await openRoster();
+  root.querySelector('.worker-grants').click(); await turn();
   root.querySelector('form').emit('submit'); await turn();
   assert.deepEqual(writes[1], { action: 'authorize', projectId: 'p', expectedRevision: 4,
     researchers: ['Iris'], profileIds: ['original'], suspended: [], capacity: 3 });
   roster.researchers[0].profileId = 'newcomer';
-  await openRoster();
-  assert.equal(root.querySelector('form'), null);
-  assert.match(root.querySelector('.tex-status').textContent, /重新读取/);
+  root.querySelector('.worker-grants').click(); await turn();
+  assert.equal(root.querySelector('.access-row'), null);
+  assert.equal(root.querySelector('.access-save').disabled, true);
+  assert.match(root.querySelector('.editor-message').textContent, /重新读取/);
 });

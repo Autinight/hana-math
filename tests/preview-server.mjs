@@ -8,20 +8,60 @@ const ui = path.resolve(fileURLToPath(new URL('../packages/hana-math/ui/', impor
 const mime = { '.html': 'text/html', '.mjs': 'text/javascript', '.js': 'text/javascript', '.css': 'text/css', '.png': 'image/png', '.svg': 'image/svg+xml' };
 const fixtureScript = `
 import { mountMathPanel } from '/ui/assets/math-view.mjs';
-const roles = ['main','worker','verifier','explorer'].map(id=>({id,name:id,agentId:null,avatarUrl:'./assets/avatars/role-'+id+'.png',avatarSource:'reference'}));
+const roles = ['main','refiner','worker','verifier','explorer'].map(id=>({id,name:id,agentId:null,avatarUrl:'./assets/avatars/role-'+id+'.png',avatarSource:'reference'}));
 const drafts = new Map();
+const models = [
+  { provider: 'deepseek', id: 'deepseek-flash', name: 'DeepSeek Flash' },
+  { provider: 'openai-codex', id: 'gpt-6.1-sol', name: 'GPT-6.1 Sol', thinkingLevels: ['low', 'medium', 'high'] },
+  { provider: 'xai-oauth', id: 'grok-4.7', name: 'Grok 4.7' },
+  { provider: 'zivelian', id: 'test-model', name: '测试模型（仅预览）' },
+  { provider: 'zivelian', id: 'other-model', name: '另一测试模型' },
+];
+const template = {
+  cost: 1, thinkingLevel: null, avatarDataUrl: null,
+  description: 'Develops complete proofs and checks the assumptions behind each step.',
+  identity: 'You develop and submit proofs of assigned mathematical claims for independent review.',
+  instructions: 'Choose a proof strategy and check each case against the original assumptions.',
+};
+const people = [
+  { ...template, profileId: 'iris', revision: 1, displayName: '若水', romanName: 'Iris',
+    avatarDataUrl: './assets/avatars/role-worker.png', model: { provider: 'openai-codex', id: 'gpt-6.1-sol' }, thinkingLevel: 'high' },
+  { ...template, profileId: 'rowan', revision: 1, displayName: '远山', romanName: 'Rowan', cost: 2,
+    avatarDataUrl: './assets/avatars/role-paper-citation.png', model: { provider: 'deepseek', id: 'deepseek-flash' } },
+];
+const project = { projectId: 'demo', title: '等周不等式' };
+let roster = { revision: 1, capacity: 3, profileIds: ['iris', 'rowan'], suspended: [] };
+function researchers(init) {
+  if (!init.body) return Response.json({ ok: true, people, template, models, projects: [project],
+    writing: 'Write mathematical notation in TeX.', standards: 'Work in English and use text only.' });
+  const input = JSON.parse(init.body);
+  if (input.action === 'profile') {
+    const source = people.find(p => p.profileId === (input.profileId || input.copyFrom));
+    const profileId = input.profileId || 'worker-' + (people.length + 1);
+    const profile = { ...(source || template), ...input.changes, profileId, revision: input.profileId ? source.revision + 1 : 1 };
+    if (input.profileId) people[people.indexOf(source)] = profile;
+    else people.push(profile);
+    return Response.json({ ok: true, profile });
+  }
+  if (input.action === 'authorize') roster = { ...input, revision: roster.revision + 1 };
+  const members = people.filter(p => roster.profileIds.includes(p.profileId)).map(p => ({
+    ...p, locallySuspended: roster.suspended.includes(p.romanName), suspended: roster.suspended.includes(p.romanName),
+  }));
+  return Response.json({ ok: true, researchers: members, capacity: roster.capacity, remaining: roster.capacity, revision: roster.revision });
+}
 const fixture = window.__mathPreview = {calls:[],failNext:false,saves:0};
 let compilerPath = null;
 const texPanel = () => ({configuredPath:compilerPath,resolvedPath:compilerPath||'/fixture/bin/pdflatex',mode:compilerPath?'custom':'auto',available:true});
 function editor(id) {
   const item = roles.find(item=>item.id===id);
   if (!item) throw new Error('Unknown fixture role');
-  if (!drafts.has(id)) drafts.set(id, {kind:'role',id,agentId:null,name:item.name,latinName:id,model:{provider:'openai-codex',id:'gpt-6.1-sol'},identity:'用于浏览器布局测试的身份简介，不是宿主 Agent 提示词。',agentsMd:'# 人格定义\\n\\n- 先确定本轮目标、假设、范围和交付标准。\\n- 将问题拆成可验证的子目标，并说明每个子目标的依赖关系。\\n- 区分已核实事实、推测和未验证内容，不把候选结果当成结论。\\n- 先检查证据，再给出结论；证据不足时说明缺少什么。\\n- 保留关键约束、停止条件、错误处理方式和交付要求。\\n- 对复杂任务先列出可执行步骤，并检查步骤之间是否冲突。\\n- 每次修改前确认目标文件和允许的改动范围。\\n- 保存前逐项复核名称、模型、身份简介和完整指令。\\n- 发生冲突、部分失败或权限拒绝时保留草稿并停止覆盖。\\n- 只使用已经授权的接口和资源，不读取底层目录或凭据。\\n- 不把预览数据、示例文字或测试结果写入真实配置。\\n- 对不确定内容明确说明，并指出哪些部分尚未核验。\\n- 任务要求与已有指令冲突时先停止并报告，不擅自扩展范围。\\n- 交付前检查功能状态、键盘焦点、滚动区域和窄屏布局。\\n- 保持回答准确、克制，删除无法由证据支持的承诺。\\n- 完成后记录验证命令、实际结果和仍然存在的限制。',avatarUrl:item.avatarUrl,avatarSource:'reference',revision:'fixture-1',models:[{provider:'deepseek',id:'deepseek-flash',name:'DeepSeek Flash'},{provider:'openai-codex',id:'gpt-6.1-sol',name:'GPT-6.1 Sol'},{provider:'xai-oauth',id:'grok-4.7',name:'Grok 4.7'},{provider:'zivelian',id:'test-model',name:'测试模型（仅预览）'},{provider:'zivelian',id:'other-model',name:'另一测试模型'}],isPreset:true});
+  if (!drafts.has(id)) drafts.set(id, {kind:'role',id,agentId:null,name:item.name,latinName:id,model:{provider:'openai-codex',id:'gpt-6.1-sol'},identity:'用于浏览器布局测试的身份简介，不是宿主 Agent 提示词。',agentsMd:'# 人格定义\\n\\n- 先确定本轮目标、假设、范围和交付标准。\\n- 将问题拆成可验证的子目标，并说明每个子目标的依赖关系。\\n- 区分已核实事实、推测和未验证内容，不把候选结果当成结论。\\n- 先检查证据，再给出结论；证据不足时说明缺少什么。\\n- 保留关键约束、停止条件、错误处理方式和交付要求。\\n- 对复杂任务先列出可执行步骤，并检查步骤之间是否冲突。\\n- 每次修改前确认目标文件和允许的改动范围。\\n- 保存前逐项复核名称、模型、身份简介和完整指令。\\n- 发生冲突、部分失败或权限拒绝时保留草稿并停止覆盖。\\n- 只使用已经授权的接口和资源，不读取底层目录或凭据。\\n- 不把预览数据、示例文字或测试结果写入真实配置。\\n- 对不确定内容明确说明，并指出哪些部分尚未核验。\\n- 任务要求与已有指令冲突时先停止并报告，不擅自扩展范围。\\n- 交付前检查功能状态、键盘焦点、滚动区域和窄屏布局。\\n- 保持回答准确、克制，删除无法由证据支持的承诺。\\n- 完成后记录验证命令、实际结果和仍然存在的限制。',avatarUrl:item.avatarUrl,avatarSource:'reference',revision:'fixture-1',models,isPreset:true});
   return structuredClone(drafts.get(id));
 }
 async function request(url, init={}) {
   fixture.calls.push({url,method:init.method||'GET'});
   await new Promise(resolve=>setTimeout(resolve,60));
+  if (url==='/settings/researchers') return researchers(init);
   if (url==='/panel') return Response.json({roles:{state:'ready',items:roles},tex:texPanel()});
   if (url==='/settings/tex' && init.method==='POST') {
     compilerPath=JSON.parse(init.body).compilerPath;

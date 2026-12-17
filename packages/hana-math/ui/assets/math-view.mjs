@@ -1,3 +1,4 @@
+import { mountResearchers } from './researchers.mjs';
 import { appUi, mountAppUi } from './app-ui.js';
 
 const FALLBACK_AVATAR = `data:image/svg+xml,${encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 96 96"><rect width="96" height="96" fill="#e9e4dc"/><circle cx="48" cy="35" r="16" fill="#a49d91"/><path d="M16 94v-9a32 32 0 0 1 64 0v9" fill="#a49d91"/></svg>')}`;
@@ -70,9 +71,12 @@ export function editorPath(id) {
   return `/editor/role/${encodeURIComponent(id)}`;
 }
 
+const WORKER_FIELDS = [...TEXT_FIELDS, 'description', 'cost'];
+const editorFields = editor => editor.kind === 'researcher' ? WORKER_FIELDS : TEXT_FIELDS;
+
 export function draftFrom(editor) {
   return {
-    ...Object.fromEntries(TEXT_FIELDS.map((key) => [key, editor[key]])),
+    ...Object.fromEntries(editorFields(editor).map((key) => [key, editor[key]])),
     model: editor.model ? { provider: editor.model.provider, id: editor.model.id } : null,
     thinkingLevel: typeof editor.thinkingLevel === 'string' && editor.thinkingLevel ? editor.thinkingLevel : null,
   };
@@ -80,7 +84,7 @@ export function draftFrom(editor) {
 
 export function isDirty(draft, editor) {
   return Boolean(draft.avatarDataUrl)
-    || TEXT_FIELDS.some((key) => draft[key] !== editor[key])
+    || editorFields(editor).some((key) => draft[key] !== editor[key])
     || draft.model?.provider !== editor.model?.provider
     || draft.model?.id !== editor.model?.id
     || (draft.thinkingLevel || null) !== (editor.thinkingLevel || null);
@@ -258,11 +262,14 @@ export function mountMathPanel(root, { request }) {
     const group = { section, list, editHost, status, items: [], selected: null, mounted: true };
     control(editHost, 'Button', { size: 'sm', variant: 'secondary', children: '编辑', 'aria-label': editAriaLabel, onClick: () => {
       const item = group.items.find((entry) => entry.id === group.selected);
-      if (item) void openEditor(group, item);
+      if (item) editRole(item, () => group.editHost.querySelector('button'), () => {
+        renderGroup(group, { state: 'ready', items: group.items });
+      });
     } });
     return group;
   }
   const roleGroup = makeRoleGroup();
+  const workers = mountResearchers(shell, { node, call, openEditor, editRole });
   let paperRoleGroup = null;
   function ensurePaperRoleGroup() {
     if (paperRoleGroup) return paperRoleGroup;
@@ -413,7 +420,11 @@ export function mountMathPanel(root, { request }) {
         }
       }
       if (!alive) return;
-      renderGroup(roleGroup, data.roles);
+      const roles = data.roles;
+      if (roles?.state === 'ready' && Array.isArray(roles.items)) {
+        workers.setPreset(roles.items.find(item => item.id === 'worker'));
+        renderGroup(roleGroup, { state: 'ready', items: roles.items.filter(item => item.id !== 'worker') });
+      } else renderGroup(roleGroup, roles);
       if (data?.paperRoles) renderGroup(ensurePaperRoleGroup(), data.paperRoles);
       if (data?.tex) renderTexState(data.tex);
     } catch {
@@ -427,15 +438,37 @@ export function mountMathPanel(root, { request }) {
     }
   }
 
-  async function openEditor(group, item) {
+  function editRole(item, focus, changed) {
+    openEditor({
+      title: item.name, caption: item.id, focus,
+      async read(session) {
+        const data = await call(editorPath(item.id), { method: 'GET' }, session);
+        if (data.ok !== true) throw new Error('编辑资料读取失败');
+        return validateEditor(data.editor, item.id);
+      },
+      async save(draft, snapshot, session) {
+        const data = await call(editorPath(item.id), { method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(savePayload(draft, snapshot)) }, session);
+        if (data.ok !== true) throw new Error('保存结果不完整，请重新打开核对');
+        const next = validateEditor(data.editor, item.id);
+        if (!session.disposed) {
+          Object.assign(item, { name: next.name, avatarUrl: next.avatarUrl, avatarSource: next.avatarSource, agentId: next.agentId });
+          changed?.();
+        }
+        return next;
+      },
+    });
+  }
+
+  async function openEditor(editor) {
     if (!alive || editorSession) return;
     const dialog = node('dialog', 'math-editor'); dialog.tabIndex = -1;
-    dialog.setAttribute('aria-label', `编辑${item.name}`); dialog.setAttribute('aria-modal', 'true');
+    dialog.setAttribute('aria-label', editor.title); dialog.setAttribute('aria-modal', 'true');
     dialog.setAttribute('data-hana-app-ui', '');
     shell.appendChild(dialog);
     const header = node('header', 'editor-header');
-    const editorTitle = node('h2', '', item.name);
-    const editorId = node('code', 'editor-id', item.id);
+    const editorTitle = node('h2', '', editor.title);
+    const editorId = node('code', 'editor-id', editor.caption);
     header.append(editorTitle, editorId);
     const body = node('div', 'editor-body');
     const content = node('div', 'editor-content'); content.hidden = true;
@@ -469,7 +502,7 @@ export function mountMathPanel(root, { request }) {
       for (const handle of session.handles) dispose(handle);
       if (dialog.open && typeof dialog.close === 'function') dialog.close();
       dialog.remove(); if (editorSession === session) editorSession = null;
-      if (restore) focusLater(() => group.editHost.querySelector('button') || title);
+      if (restore) focusLater(() => editor.focus() || title);
     }
     session.finish = finish;
     function requestClose() {
@@ -515,14 +548,16 @@ export function mountMathPanel(root, { request }) {
     dialog.focus();
 
     try {
-      const data = await call(editorPath(item.id), { method: 'GET' }, session);
+      const snapshot = await editor.read(session);
       if (session.disposed || !alive) return;
-      if (data.ok !== true) throw new Error('编辑资料读取失败');
-      session.snapshot = validateEditor(data.editor, item.id);
-      session.draft = draftFrom(session.snapshot);
-      const snapshot = session.snapshot;
-      editorTitle.textContent = snapshot.name; editorId.textContent = snapshot.agentId || snapshot.id;
-      dialog.setAttribute('aria-label', `编辑${snapshot.name}`);
+      session.snapshot = snapshot;
+      session.draft = draftFrom(snapshot);
+      const worker = snapshot.kind === 'researcher';
+      if (worker) dialog.classList.toggle('worker-editor', true);
+      else {
+        editorTitle.textContent = snapshot.name; editorId.textContent = snapshot.agentId || snapshot.id;
+        dialog.setAttribute('aria-label', `编辑${snapshot.name}`);
+      }
       const upper = node('div', 'editor-upper');
       const left = node('div', 'editor-left');
       upper.appendChild(left);
@@ -565,11 +600,11 @@ export function mountMathPanel(root, { request }) {
         } catch (error) { if (!session.disposed && alive) showMessage(error.message || '头像处理失败', true); }
         finally { controllers.delete(controller); session.controllers.delete(controller); session.uploading = false; fileInput.value = ''; update(); }
       });
-      function inputField(parent, key, label, type = 'TextInput', rows) {
+      function inputField(parent, key, label, type = 'TextInput', attributes) {
         const wrapper = node('label', `editor-field field-${key}`);
         const labelText = node('span', 'field-label', label); const host = node('div', 'field-control');
         wrapper.append(labelText, host); parent.appendChild(wrapper);
-        const props = () => ({ 'aria-label': label, value: session.draft[key], disabled: session.pending, ...(rows ? { rows } : {}), ...(key === 'name' ? { autoFocus: true } : {}), onChange: (event) => fieldChange(key, event.target.value) });
+        const props = () => ({ 'aria-label': label, value: session.draft[key], disabled: session.pending, ...attributes, onChange: (event) => fieldChange(key, event.target.value) });
         const handle = mount(host, type, props());
         session.updates.push(() => handle.update(props()));
       }
@@ -586,9 +621,10 @@ export function mountMathPanel(root, { request }) {
         const topPos = below + height <= viewportHeight - 16 ? below : Math.max(16, rect.top - height - 6);
         menu.style.top = `${topPos}px`;
       }
-      const modelsField = node('div', 'editor-field model-field'); modelsField.appendChild(node('span', 'field-label', '助手模型'));
+      const modelLabel = worker ? '研究模型' : '助手模型';
+      const modelsField = node('div', 'editor-field model-field'); modelsField.appendChild(node('span', 'field-label', modelLabel));
       const modelPicker = node('div', 'model-picker');
-      const modelTrigger = node('button', 'model-picker-trigger'); modelTrigger.setAttribute('type', 'button'); modelTrigger.setAttribute('aria-label', '助手模型'); modelTrigger.setAttribute('aria-haspopup', 'listbox'); modelTrigger.setAttribute('aria-expanded', 'false');
+      const modelTrigger = node('button', 'model-picker-trigger'); modelTrigger.setAttribute('type', 'button'); modelTrigger.setAttribute('aria-label', modelLabel); modelTrigger.setAttribute('aria-haspopup', 'listbox'); modelTrigger.setAttribute('aria-expanded', 'false');
       const selectedName = node('span', 'model-picker-name');
       const modelChevron = node('span', 'model-picker-chevron'); modelChevron.setAttribute('aria-hidden', 'true');
       modelTrigger.append(selectedName, modelChevron); modelPicker.appendChild(modelTrigger); modelsField.appendChild(modelPicker);
@@ -723,68 +759,95 @@ export function mountMathPanel(root, { request }) {
       });
       session.updates.push(renderModelPicker, renderThinkingPicker);
       renderModelPicker(); renderThinkingPicker();
-      inputField(upper, 'name', '名字'); inputField(upper, 'latinName', '罗马字名');
+      inputField(upper, 'name', worker ? '显示名' : '名字', 'TextInput', { autoFocus: true, placeholder: worker ? '自己看的名字' : undefined });
+      inputField(upper, 'latinName', worker ? '罗马名' : '罗马字名', 'TextInput', worker ? { placeholder: '团队称呼，如 Iris' } : {});
+      if (worker) inputField(upper, 'cost', '每次运行点数', 'TextInput', { type: 'number', min: 1, step: 1 });
       content.appendChild(node('hr', 'editor-divider'));
       const personaStack = node('div', 'editor-persona');
       content.appendChild(personaStack);
-      const syncBar = node('div', 'prompt-sync-bar');
-      syncBar.hidden = true;
-      const syncText = node('span', 'prompt-sync-text');
-      const syncActionHost = node('div', 'prompt-sync-action');
-      syncBar.append(syncText, syncActionHost);
-      personaStack.appendChild(syncBar);
-      function applyTemplatePrompts() {
-        const tpl = session.snapshot?.templatePrompts;
-        if (!alive || session.disposed || session.pending || !tpl) return;
-        session.draft.identity = tpl.identity;
-        session.draft.agentsMd = tpl.agentsMd;
-        session.saveStatus = 'idle';
-        showMessage('已载入当前版本默认提示词，点击「保存」即可写入。');
-        update();
+      if (worker) {
+        inputField(personaStack, 'description', '给团队的简介 · 英文', 'TextArea', { rows: 2 });
+        inputField(personaStack, 'identity', '身份简介 · 英文', 'TextArea', { rows: 3 });
+        inputField(personaStack, 'agentsMd', '个人规范 · 英文', 'TextArea', { rows: 5 });
+        const shared = node('details', 'worker-standards');
+        shared.append(node('summary', '', '自动附加的共用规范'), node('p', '', snapshot.writing), node('p', '', snapshot.standards));
+        personaStack.appendChild(shared);
+        if (editor.copy) {
+          const host = node('div', 'worker-copy');
+          footer.insertBefore(host, saveRow);
+          const copyProps = () => ({
+            variant: 'secondary', children: '复制为新研究员',
+            disabled: session.pending || session.uploading || isDirty(session.draft, snapshot),
+            onClick: () => { finish(false); editor.copy(); },
+          });
+          const copy = mount(host, 'Button', copyProps());
+          session.updates.push(() => copy.update(copyProps()));
+        }
+      } else {
+        const syncBar = node('div', 'prompt-sync-bar');
+        syncBar.hidden = true;
+        const syncText = node('span', 'prompt-sync-text');
+        const syncActionHost = node('div', 'prompt-sync-action');
+        syncBar.append(syncText, syncActionHost);
+        personaStack.appendChild(syncBar);
+        function applyTemplatePrompts() {
+          const tpl = session.snapshot?.templatePrompts;
+          if (!alive || session.disposed || session.pending || !tpl) return;
+          session.draft.identity = tpl.identity;
+          session.draft.agentsMd = tpl.agentsMd;
+          session.saveStatus = 'idle';
+          showMessage('已载入当前版本默认提示词，点击「保存」即可写入。');
+          update();
+        }
+        const syncButtonProps = () => ({
+          size: 'sm',
+          variant: 'secondary',
+          children: '载入默认模板',
+          disabled: session.pending || session.blocked,
+          onClick: applyTemplatePrompts,
+        });
+        const syncButton = mount(syncActionHost, 'Button', syncButtonProps());
+        function renderPromptSyncBar() {
+          const tpl = session.snapshot?.templatePrompts;
+          const differs = Boolean(tpl && typeof tpl.identity === 'string' && typeof tpl.agentsMd === 'string'
+            && (session.draft.identity.trim() !== tpl.identity.trim() || session.draft.agentsMd.trim() !== tpl.agentsMd.trim()));
+          syncBar.hidden = !differs;
+          if (!differs) return;
+          const outdatedBuiltin = session.snapshot.promptSyncStatus === 'outdated-builtin'
+            && session.draft.identity === session.snapshot.identity
+            && session.draft.agentsMd === session.snapshot.agentsMd;
+          syncText.textContent = outdatedBuiltin
+            ? '检测到新版内置提示词（启动项目时会自动更新，也可点此立即载入）。'
+            : '当前提示词与安装包默认模板不同，可恢复为当前版本默认模板（保留模型与思考强度）。';
+          syncButton.update(syncButtonProps());
+        }
+        session.updates.push(renderPromptSyncBar);
+        inputField(personaStack, 'identity', '身份简介', 'TextArea', { rows: 4 });
+        inputField(personaStack, 'agentsMd', 'AGENTS.md', 'TextArea', { rows: 9 });
       }
-      const syncButtonProps = () => ({
-        size: 'sm',
-        variant: 'secondary',
-        children: '载入默认模板',
-        disabled: session.pending || session.blocked,
-        onClick: applyTemplatePrompts,
-      });
-      const syncButton = mount(syncActionHost, 'Button', syncButtonProps());
-      function renderPromptSyncBar() {
-        const tpl = session.snapshot?.templatePrompts;
-        const differs = Boolean(tpl && typeof tpl.identity === 'string' && typeof tpl.agentsMd === 'string'
-          && (session.draft.identity.trim() !== tpl.identity.trim() || session.draft.agentsMd.trim() !== tpl.agentsMd.trim()));
-        syncBar.hidden = !differs;
-        if (!differs) return;
-        const outdatedBuiltin = session.snapshot.promptSyncStatus === 'outdated-builtin'
-          && session.draft.identity === session.snapshot.identity
-          && session.draft.agentsMd === session.snapshot.agentsMd;
-        syncText.textContent = outdatedBuiltin
-          ? '检测到新版内置提示词（启动项目时会自动更新，也可点此立即载入）。'
-          : '当前提示词与安装包默认模板不同，可恢复为当前版本默认模板（保留模型与思考强度）。';
-        syncButton.update(syncButtonProps());
-      }
-      session.updates.push(renderPromptSyncBar);
-      inputField(personaStack, 'identity', '身份简介', 'TextArea', 4);
-      inputField(personaStack, 'agentsMd', 'AGENTS.md', 'TextArea', 9);
       const saveHost = node('div'); saveRow.appendChild(saveHost); saveRow.hidden = false;
-      const saveProps = () => ({ status: session.saveStatus, labels: { idle: '保存', saving: '正在保存…', saved: '已保存' }, disabled: session.pending || session.uploading || session.blocked || !session.draft.model || (!session.snapshot.isPreset && !isDirty(session.draft, session.snapshot)), onSavedFeedbackEnd: () => { if (!session.disposed && session.saveStatus === 'saved') { session.saveStatus = 'idle'; update(); } }, onClick: () => void save() });
+      const canSave = () => !session.pending && !session.uploading && !session.blocked && session.draft.model
+        && (session.snapshot.isPreset || isDirty(session.draft, session.snapshot));
+      const saveProps = () => ({
+        status: session.saveStatus, labels: { idle: '保存', saving: '正在保存…', saved: '已保存' },
+        disabled: !canSave(), onClick: () => void save(),
+        onSavedFeedbackEnd: () => {
+          if (!session.disposed && session.saveStatus === 'saved') { session.saveStatus = 'idle'; update(); }
+        },
+      });
       const saveButton = mount(saveHost, 'SaveButton', saveProps());
       session.updates.push(() => saveButton.update(saveProps()));
       async function save() {
-        if (!alive || session.disposed || session.pending || session.uploading || session.blocked || !session.draft.model || (!session.snapshot.isPreset && !isDirty(session.draft, session.snapshot))) return;
+        if (!alive || session.disposed || !canSave()) return;
         closeModelMenu(); closeThinkingMenu();
         session.pending = true; session.saveStatus = 'saving'; confirmation.hidden = true; showMessage('正在保存…'); update();
         try {
-          const data = await call(editorPath(item.id), { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(savePayload(session.draft, session.snapshot)) }, session);
+          const next = await editor.save(session.draft, session.snapshot, session);
           if (session.disposed || !alive) return;
-          const next = validateEditor(data.editor, item.id);
-          if (data.ok !== true) throw new Error('保存结果不完整，请重新打开核对');
+          if (worker) { finish(); return; }
           session.snapshot = next; session.draft = draftFrom(next); session.saveStatus = 'saved';
           editorTitle.textContent = next.name; editorId.textContent = next.agentId || next.id;
           dialog.setAttribute('aria-label', `编辑${next.name}`);
-          Object.assign(item, { name: next.name, avatarUrl: next.avatarUrl, avatarSource: next.avatarSource, agentId: next.agentId });
-          renderGroup(group, { state: 'ready', items: group.items });
           updateAvatar(); showMessage('已保存');
         } catch (error) {
           if (session.disposed || !alive) return;
@@ -794,7 +857,7 @@ export function mountMathPanel(root, { request }) {
           showMessage(saveErrorMessage(detail), true);
         } finally { session.pending = false; update(); }
       }
-      content.hidden = false; showMessage(''); update();
+      content.hidden = false; showMessage(editor.notice ?? ''); update();
     } catch (error) { if (!session.disposed && alive) showMessage(error.message || '暂时无法读取编辑资料', true); }
   }
 
@@ -803,7 +866,7 @@ export function mountMathPanel(root, { request }) {
     if (!alive) return;
     alive = false;
     cancelPanelRetry?.(); cancelPanelRetry = undefined;
-    editorSession?.finish(false);
+    editorSession?.finish(false); workers.destroy();
     for (const controller of controllers) controller.abort(); controllers.clear();
     for (const handle of handles) handle.destroy(); handles.clear();
     shell.remove();
