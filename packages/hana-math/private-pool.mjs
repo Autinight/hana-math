@@ -48,9 +48,10 @@ function validateConfig(input, catalog) {
   keys(input, fields);
   const profile = { ...input, romanName: roman(input.romanName) };
   requirePool(positive(profile.cost), 'POOL_INVALID_COST');
-  for (const field of ['displayName', 'description', 'identity', 'instructions']) requirePool(nonempty(profile[field]));
-  requirePool(!/[\p{Cc}\p{Cf}\u2028\u2029]/u.test(profile.displayName + profile.description));
-  requirePool(/[A-Za-z]/.test(profile.description) && !/\p{Script=Han}/u.test(profile.description), 'POOL_DESCRIPTION_REQUIRED');
+  const singleLine = value => nonempty(value) && !/[\p{Cc}\p{Cf}\u2028\u2029]/u.test(value);
+  requirePool(singleLine(profile.displayName) && nonempty(profile.identity) && nonempty(profile.instructions));
+  requirePool(singleLine(profile.description) && /[A-Za-z]/.test(profile.description)
+    && !/\p{Script=Han}/u.test(profile.description), 'POOL_DESCRIPTION_REQUIRED');
   requirePool(!profile.instructions.includes(template.writing) && !profile.instructions.includes(template.standards), 'POOL_DUPLICATE_STANDARDS');
   for (const text of Object.values(researcherPrompts(profile))) requirePool(Buffer.byteLength(text) <= PERSONA_MAX_BYTES, 'POOL_PERSONA_TOO_LARGE');
   if (profile.avatarDataUrl !== null) validateAvatar(profile.avatarDataUrl);

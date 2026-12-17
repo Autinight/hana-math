@@ -1391,7 +1391,7 @@ function toolError(cause, toolName = null, action = null, rawArgs = null) {
       ? hint
       : code === 'SUBMISSION_CORE_BUSY'
       ? 'This preparation did not execute in Core and did not register a candidate. The same worker, if still active, may explicitly retry its submission. No automatic replay was performed.'
-      : code === 'CALLER_UNBOUND'
+      : code === 'CALLER_UNBOUND' && !classified.message
       ? 'This tool requires an authorized bound session (e.g. a bound project Main, Worker, or Verifier session).'
       : Object.hasOwn(factGetMessages, code) ? factGetMessages[code]
       : Object.hasOwn(resumeSetupMessages, code) ? resumeSetupMessages[code]

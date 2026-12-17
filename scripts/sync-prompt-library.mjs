@@ -139,6 +139,7 @@ select('roster', {
   researcherDenied: 'Only the Director confirmed', researcherInput: 'For check, give only',
   researcherName: 'Use at least one Latin letter', researcherBrief: 'Write the team description',
   researcherStandards: 'Remove the shared writing', researcherSize: 'The identity or combined',
+  researcherInputLimit: 'Shorten the input', researcherProfileLimit: 'The complete profile exceeds',
   researcherModel: 'Check editor.models in math_settings', researcherUnknown: 'The save could not be confirmed.',
   researcherReadFailed: 'The private pool could not be checked.',
   roster: 'Record the exact roster', rosterRead: 'Check this project’s authorized', rosterList: 'Give only the exact Roman',

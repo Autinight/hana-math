@@ -141,6 +141,8 @@ Use your existing project permissions. You cannot add researchers to a private r
 | `math_researcher` | 简介无效 | Write the team description in English on one line. |
 | `math_researcher` | 重复规范 | Remove the shared writing and review standards from instructions. They are included automatically. |
 | `math_researcher` | 规范过长 | The identity or combined working instructions exceed the profile limit. Shorten the personal text before saving. |
+| `math_researcher` | 单次输入超限 | Shorten the input or send fewer fields in one request. No profile was saved. |
+| `math_researcher` | 合并后档案超限 | The complete profile exceeds 2 MiB. Shorten the saved text or use a smaller avatar. No profile was saved. |
 | `math_researcher` | 模型或强度不可用 | Check editor.models in math_settings get_role for worker. Choose an available provider and id together and omit thinkingLevel unless the model supports it. |
 | `math_researcher` | 写入结果不明 | The save could not be confirmed. Use check to inspect the name, revision and retirement status before deciding whether to retry. A match alone cannot identify this request. |
 | `math_researcher` | 核对失败 | The private pool could not be checked. Whether the name is in use remains unknown. |

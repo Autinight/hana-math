@@ -103,6 +103,8 @@ export default {
   "researcherBrief": "Write the team description in English on one line.",
   "researcherStandards": "Remove the shared writing and review standards from instructions. They are included automatically.",
   "researcherSize": "The identity or combined working instructions exceed the profile limit. Shorten the personal text before saving.",
+  "researcherInputLimit": "Shorten the input or send fewer fields in one request. No profile was saved.",
+  "researcherProfileLimit": "The complete profile exceeds 2 MiB. Shorten the saved text or use a smaller avatar. No profile was saved.",
   "researcherModel": "Check editor.models in math_settings get_role for worker. Choose an available provider and id together and omit thinkingLevel unless the model supports it.",
   "researcherUnknown": "The save could not be confirmed. Use check to inspect the name, revision and retirement status before deciding whether to retry. A match alone cannot identify this request.",
   "researcherReadFailed": "The private pool could not be checked. Whether the name is in use remains unknown.",

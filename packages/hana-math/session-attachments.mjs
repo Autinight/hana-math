@@ -4,13 +4,17 @@ const fail = code => { throw Object.assign(new Error(code), { code }); };
 
 export async function readAttachment(sdk, context, id, limit, tooLarge) {
   const ref = { kind: 'session-file', fileId: id, sessionPath: context.sessionPath };
-  const stat = await sdk.resources.stat(ref);
+  let stat, bytes;
+  try { stat = await sdk.resources.stat(ref); }
+  catch { fail('SETTINGS_FILE_UNAVAILABLE'); }
   const size = stat?.version?.size ?? stat?.size;
   if (stat?.exists !== true || stat.error || stat.ok === false || stat.isDirectory || !Number.isSafeInteger(size) || size < 0) fail('SETTINGS_FILE_UNAVAILABLE');
   if (size > limit) fail(tooLarge);
-  const read = await sdk.resources.read(ref);
-  if (!read || read.error || read.ok === false) fail('SETTINGS_FILE_UNAVAILABLE');
-  const bytes = resourceBytes(read.content);
+  try {
+    const read = await sdk.resources.read(ref);
+    if (read && !read.error && read.ok !== false) bytes = resourceBytes(read.content);
+  } catch { fail('SETTINGS_FILE_UNAVAILABLE'); }
+  if (!bytes) fail('SETTINGS_FILE_UNAVAILABLE');
   if (bytes.length > limit) fail(tooLarge);
   if (bytes.length !== size) fail('SETTINGS_FILE_CHANGED');
   return bytes;

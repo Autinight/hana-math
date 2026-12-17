@@ -105,6 +105,7 @@ const researcherInputs = {
   SETTINGS_FILE_UNAVAILABLE: 'researcherFile', SETTINGS_FILE_CHANGED: 'researcherFile',
   POOL_INVALID_ROMAN_NAME: 'researcherName', POOL_DESCRIPTION_REQUIRED: 'researcherBrief',
   POOL_DUPLICATE_STANDARDS: 'researcherStandards', POOL_PERSONA_TOO_LARGE: 'researcherSize',
+  POOL_PROFILE_TOO_LARGE: 'researcherProfileLimit', RESEARCH_TOOL_INPUT_LIMIT: 'researcherInputLimit',
   INVALID_MODEL: 'researcherModel', MODEL_NOT_AVAILABLE: 'researcherModel', INVALID_THINKING_LEVEL: 'researcherModel',
 };
 
