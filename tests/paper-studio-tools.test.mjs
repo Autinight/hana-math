@@ -74,6 +74,27 @@ test('paper internal tools enforce strict role isolation, non-canonical memory t
     const glRes = await handlers.paper_source_memory({ action: 'glossary' }, ctxEditor);
     assert.equal(glRes.authority, NON_CANONICAL_MEMORY_AUTHORITY);
 
+    // B31. A generic edit cannot substitute for independent evidence.
+    for (const name of ['BRIEF.md', 'OUTLINE.md', 'NOTATION.md', 'STYLE_GUIDE.md']) {
+      const original = await paperStore.readText('paper-1e', name);
+      await handlers.paper_file({ action: 'write', path: name, content: 'Plan A' }, ctxEditor);
+      await handlers.paper_file({ action: 'patch', path: name, oldText: 'Plan A', newText: 'Plan B' }, ctxEditor);
+      assert.equal((await paperStore.readText('paper-1e', name)).trim(), 'Plan B');
+      await handlers.paper_file({ action: 'write', path: name, content: original }, ctxEditor);
+    }
+    for (const name of ['REFERENCE_LEDGER.json', 'NARRATIVE.md', 'versions/v1/manuscript/main.tex',
+      'versions/v1/manuscript/refs.bib', 'versions/v1/reviews/referee-round-1.json',
+      'versions/v1/reviews/citation-round-1.json', 'versions/v1/reviews/diagnosis-v1.json',
+      'versions/v1/builds/latest/summary.json', 'versions/v1/polish-plan.json', 'paper.json']) {
+      const read = () => paperStore.readText('paper-1e', name).catch(e => { if (e.code !== 'ENOENT') throw e; return null; });
+      const before = await read();
+      for (const edit of [{ action: 'write', content: 'forged' },
+        { action: 'patch', oldText: before || 'absent', newText: 'forged' }]) {
+        await assert.rejects(handlers.paper_file({ ...edit, path: name }, ctxEditor), { code: 'PAPER_FILE_FORBIDDEN' });
+        assert.equal(await read(), before);
+      }
+    }
+
     // 3. paper_file enforces role sandboxing & blind isolation
     await assert.rejects(() => handlers.paper_file({ action: 'read', path: 'NARRATIVE.md' }, ctxReferee), { code: 'PAPER_FILE_FORBIDDEN' });
     await assert.rejects(() => handlers.paper_file({ action: 'write', path: 'BRIEF.md', content: 'hack' }, ctxWriter), { code: 'PAPER_FILE_FORBIDDEN' });
@@ -535,4 +556,13 @@ test('validateReviewSubmission accepts strict-schema null/empty optional fields 
     }),
     { code: 'PAPER_REVIEW_INVALID_INPUT' },
   );
+});
+
+test('B32 scan explicit unfinished markers in raw TeX with source coordinates', () => {
+  const text = ['A spectral gap. % ordinary comment', 'At 10\\% compare [GAP analysis].', '[GAP: missing]',
+    '  [GAP]', '[GAP:', '  later]', '% [GAP: comment]', '% PROOF_TODO', 'TODO:', 'FIXME:'].join('\n');
+  const scan = scanManuscriptTex([{ path: 'part.tex', text }]);
+  assert.deepEqual(scan.forbiddenMarkers.map(x => [x.file, x.line, x.column]),
+    [3,4,5,7,8,9,10].map((line, i) => ['part.tex', line, [1,3,1,3,3,1,1][i]]));
+  assert.equal(scanManuscriptTex([{ path: 'part.tex', text: '% No known gap.\nA gap estimate holds for $x$.\n50\\% of cases.\n' }]).forbiddenMarkers.length, 0);
 });

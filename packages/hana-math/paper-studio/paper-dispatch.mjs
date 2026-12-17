@@ -12,6 +12,7 @@ import { OUTLINE_PENDING_MARKER } from './paper-store.mjs';
 import {
   REVISION_SCOPES,
   computeOpenMustFixIssues,
+  draftMarkers,
 } from './paper-review-schema.mjs';
 import {
   loadVersionReviews,
@@ -631,8 +632,7 @@ export function createPaperDispatch({
         if (shortRole === 'writer') {
           const texFiles = await readManuscriptTexFiles(paperStore, paperId, version);
           for (const f of texFiles) {
-            const matches = [...f.text.matchAll(/\[GAP:[^\]]*\]/g)];
-            for (const m of matches) writerGapMarkers.push({ file: f.path, marker: m[0] });
+            writerGapMarkers.push(...draftMarkers(f.path, f.text).filter(m => m.marker.startsWith('[GAP')));
           }
         }
 

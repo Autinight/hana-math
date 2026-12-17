@@ -467,6 +467,26 @@ test('full dual-pipeline lifecycle: Pipeline A (v1 READY) -> Pipeline B (v2 DRAF
     assert.match(local, /\+Theorem: X holds under smoothness hypothesis/);
     assert.doesNotMatch(local, /EVERY in-text|\+\+\+ b\/sections\/01-intro.tex/);
 
+    // Both entry points must enforce the same marker gate, even after a successful compile.
+    async function checkDraftMarkers(version) {
+      const source = 'versions/' + version + '/manuscript/sections/02-main.tex';
+      const clean = await paperService.store.readText(created.paperId, source);
+      const current = (await paperService.store.readPaperMeta(created.paperId)).currentVersion;
+      for (const marker of ['[GAP]', '[GAP: missing\ncondition]', '% [GAP: pending]', '% PROOF_TODO']) {
+        await paperService.store.writeText(created.paperId, source, clean + '\n' + marker + '\n');
+        assert.equal((await h.paper_compile({ version }, editorCtx)).ok, true);
+        for (const draft of [await h.paper_deliver({ version }, editorCtx),
+          await paperService.invoke({ action: 'deliver', paperId: created.paperId, version })]) {
+          assert.equal(draft.ready, false);
+          assert.match(draft.stamp, /^DRAFT/);
+          assert.ok(draft.blockers.some(b => !b.waivable && /02-main\.tex:\d+/.test(b.message)), JSON.stringify(draft.blockers));
+          assert.equal(draft.currentVersion, current);
+        }
+      }
+      await paperService.store.writeText(created.paperId, source, clean);
+      assert.equal((await h.paper_compile({ version }, editorCtx)).ok, true);
+    }
+    await checkDraftMarkers('v1');
     // Deliver V1 -> stamps READY, freezes v1, advances currentVersion = v1, stages 3 attachments, still prompts for delivery-checkup
     const deliveredV1 = await h.paper_deliver({}, editorCtx);
     assert.equal(deliveredV1.ready, true);
@@ -521,6 +541,7 @@ test('full dual-pipeline lifecycle: Pipeline A (v1 READY) -> Pipeline B (v2 DRAF
 
     assert.match(dispatchedInputs.at(-1).prompt, /Local citation recheck/);
     assert.match(dispatchedInputs.at(-1).prompt, /\+Clear roadmap and intro citing/);
+    await checkDraftMarkers('v2');
     const readyV2 = await h.paper_deliver({ version: 'v2' }, editorCtx);
     assert.equal(readyV2.ready, true);
     assert.equal(readyV2.stamp, 'READY');

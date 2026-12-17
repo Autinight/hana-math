@@ -101,22 +101,15 @@ export function checkPaperFileAccess(roleId, action, relPath, activeVersion) {
 
   if (roleId === 'paper-editor') {
     if (isRead) return { ok: true };
-    // Editor owns workspace planning/control docs (OUTLINE.md, BRIEF.md, NARRATIVE.md, NOTATION.md,
-    // STYLE_GUIDE.md, polish-plan.json), never edits manuscript/*.tex or refs.bib directly.
-    if (/^versions\/v\d+\/manuscript(?:\/|$)/.test(relPath)) {
-      return {
-        ok: false,
-        reason: 'paper-editor cannot edit versions/vN/manuscript/* directly; dispatch paper-writer for .tex edits or paper-citation (paper_ledger_update) for refs.bib',
-      };
-    }
-    return { ok: true };
+    if (['BRIEF.md', 'OUTLINE.md', 'NOTATION.md', 'STYLE_GUIDE.md'].includes(relPath)) return { ok: true };
+    return { ok: false, reason: 'Edit only BRIEF.md, OUTLINE.md, NOTATION.md and STYLE_GUIDE.md. Request other changes from the responsible role.' };
   }
 
   if (roleId === 'paper-writer') {
     if (isRead) return { ok: true };
     if (relPath === 'NOTATION.md') return { ok: true };
     if (activeVersion && relPath.startsWith(`versions/${activeVersion}/manuscript/`)) {
-      if (relPath === `versions/${activeVersion}/manuscript/refs.bib` || relPath.endsWith('.bib')) {
+      if (relPath === `versions/${activeVersion}/manuscript/refs.bib` || /\.bib$/i.test(relPath)) {
         return {
           ok: false,
           reason: 'paper-writer cannot edit refs.bib directly; request bibliography updates via paper-citation (paper_ledger_update)',

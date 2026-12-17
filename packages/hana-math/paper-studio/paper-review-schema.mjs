@@ -225,13 +225,30 @@ export function computeOpenMustFixIssues(reviews) {
   return [...openMap.values()];
 }
 
+// Scan the raw draft, including comments. This is independent of the
+// comment-stripped citation lexer and does not prevent compiling a skeleton.
+export function draftMarkers(file, text) {
+  const markers = [];
+  const pattern = /\[GAP(?:\s*\]|\s*:)|\b(?:TODO:|FIXME:|PROOF_TODO\b)/g;
+  let line = 1, lineStart = 0;
+  const raw = text.replace(/\r\n?/g, '\n');
+  for (const m of raw.matchAll(pattern)) {
+    for (let i = lineStart; i < m.index; i++) {
+      if (raw[i] === '\n') { line++; lineStart = i + 1; }
+    }
+    const literal = m[0].startsWith('[GAP') ? raw.slice(m.index, m.index + 120).split(/(?<=\])/)[0] : m[0];
+    markers.push({ file, line, column: m.index - lineStart + 1, marker: literal });
+    if (markers.length === 100) break;
+  }
+  return markers;
+}
+
 /** Literal keys only: no TeX expansion. The source archive ships even uncited .bib/.bbl entries. */
 export function scanManuscriptTex(files) {
   const citeKeys = new Set();
   const deliveryKeys = new Set();
   const unresolvedCitations = [];
   const forbiddenMarkers = [];
-  const markerRe = /(\[GAP:[^\]]*\]|\bTODO:|\bFIXME:)/g;
   const argsRe = /\*?\s*(?:\[[^\]]*\]\s*)*\{([^{}]*)\}/y;
   const hasBib = files.some(f => /\.bib$/i.test(f.path));
 
@@ -253,11 +270,7 @@ export function scanManuscriptTex(files) {
     const lines = lexCitationTex(text);
     const code = lines.map(line => line.code).join('\n');
     if (/\.tex$/i.test(file)) {
-      for (let i = 0; i < lines.length; i += 1) {
-        for (const m of lines[i].text.matchAll(markerRe)) {
-          forbiddenMarkers.push({ file, line: i + 1, marker: m[1].slice(0, 120) });
-        }
-      }
+      forbiddenMarkers.push(...draftMarkers(file, text));
     }
 
     for (const m of code.matchAll(/\\\\|\\(?:input|include)\b\s*(?:\{([^{}]*)\}|([^\s{}]+))?/g)) {
@@ -658,7 +671,7 @@ export function evaluateReadinessGate({
     blockers.push({
       gate: 'compile',
       waivable: false,
-      message: `Unresolved draft markers remain in manuscript (${texScan.forbiddenMarkers.length}): ${texScan.forbiddenMarkers.slice(0, 3).map(m => `${m.file}:${m.line} ${m.marker}`).join('; ')}`,
+      message: `Unresolved draft markers remain in manuscript (${texScan.forbiddenMarkers.length}): ${texScan.forbiddenMarkers.slice(0, 3).map(m => `${m.file}:${m.line}:${m.column} ${m.marker}`).join('; ')}`,
     });
   }
 
