@@ -269,7 +269,7 @@ class TestProofArtifactCore(unittest.TestCase):
             shared = Path(tmp)
             graph = FactGraph(shared)
             reasons = {}
-            for i, reason in enumerate(['First', 'Second\u2028continued', 'Third']):
+            for i, reason in enumerate(['First', '\u2028Second\u2028continued\u2028', 'Third']):
                 fid = graph.add(problem_id='project-log', author='worker-1',
                                 statement=f'Claim {i}', proof='Synthetic proof.')
                 graph.revoke(fid, reason)
