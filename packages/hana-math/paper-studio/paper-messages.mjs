@@ -70,12 +70,23 @@ export function frozenPrompt(version, checkup, instructions) {
 // Blind roles get the public lines of the brief, never the source file. Use
 // the same boundary for a live read and for the dispatch-time snapshot.
 export function blindVisible(meta, text) {
-  if (/(?:NARRATIVE|OUTLINE)\.md|audit-round-\d+|CONFIRMED_SOURCE_GRAPH_GAP|(?:paper_source|fact)_(?:graph|memory)|\bpa-[a-f0-9]{12}\b/i.test(text)) return false;
-  // Distinguish ordinary decimal coefficients from internal Fact identifiers.
-  if (/\bFact(?: ID)?\W+[a-f0-9]{16}\b|\b(?!\d{16}\b)[a-f0-9]{16}\b/i.test(text)) return false;
-  return !meta.sources.some(s => new RegExp(`(?<![a-z0-9])${RegExp.escape(s.projectId)}(?![a-z0-9])`, 'i').test(text)
-    || s.headlineFactIds.some(id => text.includes(id))
-    || (s.artifactContentHash && text.includes(s.artifactContentHash)));
+  if (/(?:NARRATIVE|OUTLINE)\.md|REFERENCE_LEDGER\.json|(?:context|research)[/\\]projects[/\\]|audit-round-\d+/i.test(text)) return false;
+  if (/CONFIRMED_SOURCE_GRAPH_GAP|(?:paper_source|fact)_(?:graph|memory)|\bpa-[a-f0-9]{12}\b/i.test(text)) return false;
+  if (/\bFact(?:[ _-]?ID)?\W+[a-f0-9]{16}\b/i.test(text)) return false;
+  const lower = text.toLowerCase();
+  if (meta.sources.some(s => new RegExp(`(?<![a-z0-9])${RegExp.escape(s.projectId)}(?![a-z0-9])`, 'i').test(text)
+    || s.headlineFactIds.some(id => lower.includes(id))
+    || (s.artifactId && lower.includes(s.artifactId))
+    || (s.artifactContentHash && lower.includes(s.artifactContentHash)))) return false;
+
+  const unlabelled = /\b(?!\d{16}\b)[a-f0-9]{16}\b/i;
+  if (!unlabelled.test(text)) return true;
+  const prose = text
+    .replace(/\b(?:https?:\/\/|10\.\d{4,9}\/)[^\s{}\\<>"]+/gi, ' ')
+    .replace(/@[a-z]+\s*[{(]\s*[^\s{},()]+\s*,/gi, ' ')
+    .replace(/(\\(?:cite[a-z]*|[a-z]+cites?|bibitem)\*?(?:\s*\[[^\]\r\n]*\])*\s*\{)([^{}]+)\}/gi,
+      (match, start, keys) => keys.split(',').every(key => /^[^\s\\#]+$/.test(key.trim())) ? start + '}' : match);
+  return !unlabelled.test(prose);
 }
 
 export function assertBlindText(meta, text) {

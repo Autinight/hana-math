@@ -2104,3 +2104,52 @@ test('concurrent writers own their actual files across batches, including solo t
   await h.paper_writer_file({ ...edit, path: dir + upper }, owner);
   assert.equal(await store.readText(paperId, dir + upper), 'Changed');
 });
+
+test('blind assignments and live reads allow public reference identifiers without exposing source records', async t => {
+  const dataDir = await fs.mkdtemp(path.join(os.tmpdir(), 'hana-paper-blind-'));
+  const source = 'abcdef0123456789', key = 'ae0123456789abcd';
+  const bib = `@article{${key}, doi={10.1000/${key}}, url={https://example.org/p/${key}}}`;
+  const main = `See \\cite[vol. 3]{${key}} and \\bibitem{${key}}.`;
+  let calls = 0;
+  const papers = createPaperService({ dataDir }, {
+    resolveRoleSelection: async role => ({ agentId: role }),
+    sessions: { start(input) {
+      ++calls;
+      const ctx = { sessionPath: '/' + input.role };
+      const done = input.onBound(ctx).then(async () => {
+        assert.match(input.prompt, /Geo Alpha/);
+        assert.doesNotMatch(input.prompt, /geo-alpha|private notes|abcdef0123456789/i);
+        const read = input.role === 'paper-reader' ? h.paper_reader_file : h.paper_review_file;
+        const query = path => read({ action: 'read', path }, ctx);
+        assert.equal((await query('versions/v1/manuscript/refs.bib')).content, bib);
+        assert.equal((await query('versions/v1/manuscript/main.tex')).content, main);
+        await assert.rejects(query('NARRATIVE.md'), { code: 'PAPER_FILE_FORBIDDEN' });
+        await write('refs.bib', `@article{X,doi={10.1000/${source}}}`);
+        await assert.rejects(query('versions/v1/manuscript/refs.bib'), { code: 'PAPER_FILE_FORBIDDEN' });
+        await write('refs.bib', bib);
+        return { state: 'completed' };
+      });
+      return { done, stop: async () => {} };
+    } },
+  });
+  t.after(async () => { await papers.dispose(); await fs.rm(dataDir, { recursive: true, force: true }); });
+  const { store, bindings, toolHandlers: h } = papers;
+  const sources = [{ projectId: 'geo-alpha', headlineFactIds: [source] }];
+  const { paperId } = await store.createPaper({ title: 'Geo Alpha', sources, narrative: 'private notes' });
+  const editor = { sessionPath: '/editor' };
+  bindings.register({ ...editor, paperId, roleId: 'paper-editor', activeVersion: 'v1' });
+  const dispatch = role => h.paper_dispatch({ role, task: 'Check this manuscript.' }, editor);
+  const write = (file, text) => store.writeText(paperId, 'versions/v1/manuscript/' + file, text);
+  await write('main.tex', main);
+  await write('refs.bib', bib);
+  for (const role of ['referee', 'reader']) {
+    const result = await dispatch(role);
+    assert.equal(result.ok, true, result.error);
+  }
+  for (const privateText of [source, 'context/projects/geo-alpha/main/PROBLEM.md', `Fact ID: ${key}`, key, 'NARRATIVE.md',
+    `https://example.org/${source}`, `\\cite{${source}}`]) {
+    await write('main.tex', privateText);
+    await assert.rejects(dispatch('referee'), { code: 'PAPER_FILE_FORBIDDEN' });
+  }
+  assert.equal(calls, 2);
+});

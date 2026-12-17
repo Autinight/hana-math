@@ -327,8 +327,9 @@ export function createPaperStore({ sdk = null, dataDir = sdk?.dataDir, store = n
     idempotencyKey = null,
   } = {}) {
     const normalizedSources = normalizeSources(sources);
-    const slug = typeof title === 'string' && blindVisible({ sources: normalizedSources }, title) ? title : '';
-    const pid = paperId ? validatePaperId(paperId) : generatePaperId(slug);
+    const candidate = paperId ? validatePaperId(paperId) : generatePaperId(title);
+    const pid = !paperId && !blindVisible({ sources: normalizedSources }, `${title}\n${candidate}`)
+      ? generatePaperId() : candidate;
     check(!(await exists(paperRel(pid, 'paper.json'))), 'PAPER_ALREADY_EXISTS', `Paper ${pid} already exists`);
 
     const now = Date.now();
