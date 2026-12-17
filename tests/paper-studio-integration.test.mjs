@@ -46,6 +46,25 @@ function makeMockCompiler(dataDir) {
   });
 }
 
+async function checkRedelivery(papers, delivered, editor) {
+  const { paperId, version, artifacts } = delivered;
+  const fields = ['pdfPath', 'zipPath', 'manifestPath'];
+  const readOriginals = () => Promise.all(fields.map(key => fs.readFile(artifacts[key])));
+  const original = await readOriginals();
+  for (const copy of [
+    await papers.invoke({ action: 'deliver', paperId, version }),
+    await papers.toolHandlers.paper_deliver({ version }, editor),
+  ]) {
+    assert.equal(copy.ready, true, JSON.stringify(copy.blockers));
+    assert.equal(copy.promoted, false);
+    assert.equal(copy.revisionScope, delivered.revisionScope);
+    assert.deepEqual(copy.waivedApplied, delivered.waivedApplied);
+    assert.deepEqual(copy.warnings, delivered.warnings);
+    for (const key of fields) assert.equal(copy.artifacts[key], artifacts[key]);
+    assert.deepEqual(await readOriginals(), original);
+  }
+}
+
 test('citation audit and delivery share source and generated bibliography evidence without reviving discarded history', async t => {
   const dataDir = await fs.mkdtemp(path.join(os.tmpdir(), 'hana-paper-delivery-refs-'));
   t.after(() => fs.rm(dataDir, { recursive: true, force: true }));
@@ -482,6 +501,14 @@ test('full dual-pipeline lifecycle: Pipeline A (v1 READY) -> Pipeline B (v2 DRAF
     ] }, editorCtx);
     assert.equal(collision.results[0].ok, true);
     assert.equal(collision.results[1].error.code, 'PAPER_DISPATCH_FILE_CONFLICT');
+    const unassigned = await h.paper_dispatch({ items: [
+      { role: 'writer', task: 'Edit sections' },
+      { role: 'writer', task: 'Also edit sections' },
+      { role: 'writer', task: 'Check main file', files: ['main.tex'] },
+    ] }, editorCtx);
+    assert.equal(unassigned.results[0].ok, true);
+    assert.equal(unassigned.results[1].error?.code, 'PAPER_DISPATCH_FILE_CONFLICT');
+    assert.equal(unassigned.results[2].ok, true);
     await assert.rejects(h.paper_dispatch({ role: 'writer', task: 'Compile the draft' }, editorCtx),
       { code: 'PAPER_ROLE_TOOLS_DISABLED' });
     disabledWriterTools.length = 0;
@@ -713,8 +740,8 @@ test('Stage 5 prose_only polish plan does not auto-waive referee when revisionSc
             await h.paper_writer_file({
               action: 'patch',
               path: 'versions/v3/manuscript/sections/02-main.tex',
-              oldText: 'Remark: direct.',
-              newText: 'Remark: direct and self-contained.',
+              oldText: 'We begin with a brief overview.',
+              newText: 'This section is organized as follows.',
             }, ctx);
             await h.paper_compile({}, ctx);
           }
@@ -794,7 +821,7 @@ test('Stage 5 prose_only polish plan does not auto-waive referee when revisionSc
       '\\documentclass{amsart}\n\\begin{document}\n\\input{sections/01-intro}\n\\input{sections/02-main}\n\\bibliography{refs}\n\\end{document}\n',
     );
     await paperService.store.writeText('paper-scope-1', 'versions/v1/manuscript/sections/01-intro.tex', 'Intro citing \\cite{FS2016}.\n');
-    await paperService.store.writeText('paper-scope-1', 'versions/v1/manuscript/sections/02-main.tex', 'Theorem: X holds under smoothness hypothesis.\nRemark: direct.\n');
+    await paperService.store.writeText('paper-scope-1', 'versions/v1/manuscript/sections/02-main.tex', 'We begin with a brief overview.\n\nTheorem: X holds under smoothness hypothesis.\nRemark: direct.\n');
     await paperService.store.writeJson('paper-scope-1', 'REFERENCE_LEDGER.json', {
       schemaVersion: 1,
       entries: [{ key: 'FS2016', status: 'verified', role: 'origin', motivation: 'Context', verifiedNote: 'Checked' }],
@@ -838,15 +865,35 @@ test('Stage 5 prose_only polish plan does not auto-waive referee when revisionSc
     assert.equal(externalDeliverV2.currentVersion, 'v1');
     assert.ok(externalDeliverV2.blockers.some(b => b.gate === 'referee'));
 
+    for (const draft of [
+      await h.paper_deliver({ version: 'v2', revisionScope: 'prose_only' }, editorCtx),
+      await paperService.invoke({ action: 'deliver', paperId: 'paper-scope-1', version: 'v2', revisionScope: 'citation_only' }),
+    ]) {
+      assert.equal(draft.ready, false);
+      assert.equal(draft.revisionScope, 'math');
+      assert.deepEqual(draft.blockers.map(b => b.gate), ['referee']);
+      assert.equal(draft.currentVersion, 'v1');
+    }
     const v2BeforeRef = await paperService.store.readVersionStatus('paper-scope-1', 'v2');
     assert.equal(v2BeforeRef.frozen, false);
 
     // After blind referee passes, v2 promotes to READY
     await h.paper_dispatch({ role: 'referee', round: 1, task: 'Blind referee v2 hypothesis change' }, editorCtx);
-    const readyV2 = await h.paper_deliver({ version: 'v2' }, editorCtx);
+    const section = 'versions/v2/manuscript/sections/02-main.tex';
+    const reviewed = await paperService.store.readText('paper-scope-1', section);
+    await paperService.store.writeText('paper-scope-1', section, reviewed.replace('weaker continuity', 'boundedness'));
+    await h.paper_compile({ version: 'v2' }, editorCtx);
+    const stale = await h.paper_deliver({ version: 'v2', confirmMicroEdit: true, staleDiffSummary: 'Wording only.' }, editorCtx);
+    assert.ok(stale.blockers.some(b => b.gate === 'referee' && b.stale));
+
+    await paperService.store.writeText('paper-scope-1', section, '% Editorial note\n' + reviewed);
+    await h.paper_compile({ version: 'v2' }, editorCtx);
+    const readyV2 = await h.paper_deliver({ version: 'v2', confirmMicroEdit: true, staleDiffSummary: 'Editorial comment only.' }, editorCtx);
     assert.equal(readyV2.ready, true);
     assert.equal(readyV2.stamp, 'READY');
     assert.equal(readyV2.currentVersion, 'v2');
+    assert.ok(readyV2.warnings.some(w => w.includes('Editorial comment only.')));
+    await checkRedelivery(paperService, readyV2, editorCtx);
     assert.equal((await paperService.store.readVersionStatus('paper-scope-1', 'v2')).frozen, true);
 
     // Pure prose edit in v3 with explicit revisionScope: 'prose_only' promotes without a new blind referee
@@ -869,6 +916,7 @@ test('Stage 5 prose_only polish plan does not auto-waive referee when revisionSc
     assert.equal(readyV3.revisionScope, 'prose_only');
     assert.equal(readyV3.currentVersion, 'v3');
     assert.equal(refereeDispatchesV3, 0);
+    await checkRedelivery(paperService, readyV3, editorCtx);
     assert.equal((await paperService.store.readVersionStatus('paper-scope-1', 'v3')).frozen, true);
   } finally {
     await paperService.dispose();
@@ -1038,6 +1086,14 @@ test('Stage 5 citation_only polish returns baseVersionDiff after citation update
     assert.equal(auditRes.ok, true);
     assert.deepEqual(auditRes.baseVersionDiff?.changedFiles, ['refs.bib']);
 
+    const originalBib = paperService.store.absolutePath('paper-cite-1', 'versions/v1/manuscript/refs.bib');
+    const originalBytes = await fs.readFile(originalBib);
+    await fs.appendFile(originalBib, '% Unexpected edit\n');
+    const changedBase = await h.paper_deliver({ version: 'v2', revisionScope: 'citation_only' }, editorCtx);
+    assert.equal(changedBase.revisionScope, 'math');
+    assert.deepEqual(changedBase.blockers.map(b => b.gate), ['referee']);
+    await fs.writeFile(originalBib, originalBytes);
+
     // Editor delivers v2 with explicit citation_only -> READY without blind referee
     const delivered = await h.paper_deliver({ version: 'v2', revisionScope: 'citation_only' }, editorCtx);
     assert.equal(delivered.ready, true);
@@ -1045,6 +1101,7 @@ test('Stage 5 citation_only polish returns baseVersionDiff after citation update
     assert.equal(delivered.revisionScope, 'citation_only');
     assert.equal(delivered.currentVersion, 'v2');
     assert.equal(refereeDispatches, 0);
+    await checkRedelivery(paperService, delivered, editorCtx);
     assert.equal((await paperService.store.readVersionStatus('paper-cite-1', 'v2')).frozen, true);
   } finally {
     await paperService.dispose();
@@ -1687,8 +1744,8 @@ test('paper_dispatch runs non-blocking via Host sdk.tasks, settles on completion
     const batch = await paperService.toolHandlers.paper_dispatch({
       parallelGroup: 'draft-v1',
       items: [
-        { role: 'writer', section: '01-intro', task: 'Write intro' },
-        { role: 'writer', section: '02-main', task: 'Write main' },
+        { role: 'writer', section: '01-intro', task: 'Write intro', files: ['sections/01-intro.tex'] },
+        { role: 'writer', section: '02-main', task: 'Write main', files: ['sections/02-main.tex'] },
       ],
     }, edCtx);
     assert.equal(batch.ok, true);
@@ -1792,4 +1849,313 @@ test('paper_dispatch runs non-blocking via Host sdk.tasks, settles on completion
     await paperService.dispose();
     await fs.rm(dataDir, { recursive: true, force: true });
   }
+});
+
+async function compiledReview(store, paperId, review) {
+  await store.createPaper({ paperId, sources: [{ projectId: 'source-a' }] });
+  await store.writeText(paperId, 'versions/v1/manuscript/main.tex', 'Reviewed.');
+  const { digest } = await store.computeManuscriptDigest(paperId, 'v1');
+  const build = 'versions/v1/builds/latest';
+  await store.writeFileRaw(paperId, `${build}/main.pdf`, MINIMAL_PDF);
+  await store.writeJson(paperId, `${build}/summary.json`, { ok: true, pdfBytes: MINIMAL_PDF.length, manuscriptDigest: digest });
+  await store.writeText(paperId, `${build}/compile.log`, 'Passed');
+  await store.writeJson(paperId, 'versions/v1/reviews/referee-round-1.json',
+    { round: 1, manuscriptDigest: digest, ...review });
+}
+
+test('freezing a delivery rejects pending build and review writes and refuses new ones', async t => {
+  const dataDir = await fs.mkdtemp(path.join(os.tmpdir(), 'hana-paper-freeze-'));
+  const paperId = 'paper-freeze', version = 'v1', editor = { sessionPath: '/editor' };
+  const started = Promise.withResolvers(), resume = Promise.withResolvers();
+  let compileCalls = 0, sessionCalls = 0;
+  const papers = createPaperService({ dataDir }, {
+    sourceReader: { verifyHeadlineFacts: async () => ({ valid: true }) },
+    resolveRoleSelection: async role => ({ agentId: role }),
+    sessions: {
+      start({ role, onBound }) {
+        ++sessionCalls;
+        const done = onBound({ sessionPath: '/' + role }).then(() => resume.promise).then(() => ({ state: 'completed' }));
+        return { done, stop: () => resume.resolve() };
+      },
+    },
+    texCompiler: {
+      ...makeMockCompiler(dataDir),
+      async compileDirectory({ buildDir }) {
+        ++compileCalls;
+        started.resolve();
+        await resume.promise;
+        for (const file of ['main.pdf', 'summary.json', 'compile.log']) await fs.writeFile(path.join(buildDir, file), 'failed');
+        return { ok: false, summary: { ok: false } };
+      },
+    },
+  });
+  let compile;
+  t.after(async () => {
+    resume.resolve();
+    await compile?.catch(() => {});
+    await papers.dispose();
+    await fs.rm(dataDir, { recursive: true, force: true });
+  });
+  const { store, toolHandlers: h, bindings } = papers;
+  await compiledReview(store, paperId, { verdict: 'accept', issues: [] });
+  bindings.register({ ...editor, roleId: 'paper-editor', paperId, activeVersion: version });
+  const review = { role: 'referee', task: 'Recheck', round: 2, async: true };
+  const audit = { role: 'citation', task: 'Audit', stage: 'audit', round: 1, async: true };
+  await h.paper_dispatch(review, editor);
+  await h.paper_dispatch(audit, editor);
+  compile = h.paper_compile({ version }, editor);
+  await started.promise;
+  const frozen = await papers.invoke({ action: 'deliver', paperId, version });
+  assert.equal(frozen.promoted, true);
+  const snapshot = async () => {
+    const files = await store.listFiles(paperId);
+    return Promise.all(files.map(async file => [file, await store.readFileRaw(paperId, file)]));
+  };
+  const before = await snapshot();
+  const blocked = { code: 'PAPER_VERSION_FROZEN' };
+  await assert.rejects(h.paper_review_submit({ round: 2, verdict: 'accept', issues: [], summary: 'Late review' },
+    { sessionPath: '/paper-referee' }), blocked);
+  await assert.rejects(h.paper_ledger_update({ stage: 'audit', round: 1, auditVerdict: 'pass', auditSummary: 'Late audit' },
+    { sessionPath: '/paper-citation' }), blocked);
+  resume.resolve();
+  await assert.rejects(compile, blocked);
+  await assert.rejects(h.paper_compile({ version }, editor), blocked);
+  await assert.rejects(h.paper_dispatch(review, editor), blocked);
+  await assert.rejects(h.paper_dispatch(audit, editor), blocked);
+  assert.equal(compileCalls, 1);
+  assert.equal(sessionCalls, 2);
+  assert.deepEqual(await snapshot(), before);
+});
+
+test('an exception and its files survive restart, package failure never promotes, and changed files never redeliver', async t => {
+  const dataDir = await fs.mkdtemp(path.join(os.tmpdir(), 'hana-paper-redeliver-'));
+  t.after(() => fs.rm(dataDir, { recursive: true, force: true }));
+  const paperId = 'paper-redeliver', version = 'v1', editor = { sessionPath: '/editor' };
+  const sourceReader = { verifyHeadlineFacts: async () => ({ valid: true }) };
+  const compiler = makeMockCompiler(dataDir);
+  let failPackage = true;
+  const papers = createPaperService({ dataDir }, {
+    sourceReader,
+    texCompiler: { async packageArxivSource(options) {
+      if (failPackage) throw new Error('Package failed');
+      return compiler.packageArxivSource(options);
+    } },
+  });
+  const { store } = papers;
+  await compiledReview(store, paperId, {
+    verdict: 'major-revision',
+    issues: [{ id: 'REF-1', severity: 'must-fix', problem: 'Use a different symbol.' }],
+  });
+  const args = { action: 'deliver', paperId, version, waiveIssues: [{ issueId: 'REF-1', reason: 'Standard convention.' }] };
+  await assert.rejects(papers.invoke(args), /Package failed/);
+  assert.equal((await store.readPaperMeta(paperId)).currentVersion, null);
+  assert.equal(await store.isVersionFrozen(paperId, version), false);
+  failPackage = false;
+  const first = await papers.invoke(args);
+  assert.equal(first.promoted, true);
+  assert.equal(first.waivedApplied[0].reason, 'Standard convention.');
+  await papers.dispose();
+
+  const restarted = createPaperService({ dataDir }, { sourceReader });
+  t.after(() => restarted.dispose());
+  await assert.rejects(restarted.toolHandlers.paper_deliver({ version }, editor), { code: 'PAPER_CALLER_UNBOUND' });
+  restarted.bindings.register({ ...editor, paperId, roleId: 'paper-editor', activeVersion: version });
+  await checkRedelivery(restarted, first, editor);
+  const recheck = () => restarted.invoke({ action: 'deliver', paperId, version });
+  for (const key of ['pdfPath', 'zipPath', 'manifestPath']) {
+    const file = first.artifacts[key];
+    const original = await fs.readFile(file);
+    const altered = Buffer.from(original);
+    altered[0] ^= 1;
+    await fs.writeFile(file, altered);
+    const blocked = await recheck();
+    assert.equal(blocked.ready, false);
+    assert.equal(blocked.frozen, true);
+    assert.equal(blocked.artifacts, undefined);
+    assert.ok(blocked.blockers.some(b => b.message.includes(path.basename(file))));
+    assert.deepEqual(await fs.readFile(file), altered);
+    await fs.writeFile(file, original);
+  }
+  const statusPath = store.absolutePath(paperId, 'versions/v1/status.json');
+  const original = await fs.readFile(statusPath, 'utf8');
+  const legacy = JSON.parse(original);
+  delete legacy.artifacts;
+  delete legacy.revisionScope;
+  await fs.writeFile(statusPath, JSON.stringify(legacy));
+  const unavailable = await recheck();
+  assert.equal(unavailable.frozen, true);
+  assert.equal(unavailable.ready, false);
+  assert.deepEqual(unavailable.blockers.map(b => b.gate), ['artifacts']);
+  assert.deepEqual(await store.readVersionStatus(paperId, version), legacy);
+  await fs.writeFile(statusPath, original);
+  await fs.rm(first.artifacts.zipPath);
+  assert.equal((await recheck()).ready, false);
+  await assert.rejects(fs.stat(first.artifacts.zipPath), { code: 'ENOENT' });
+});
+
+test('one review starts per paper, version, role and round even if selection returns after a competing submission', async t => {
+  const dataDir = await fs.mkdtemp(path.join(os.tmpdir(), 'hana-paper-round-'));
+  const paperId = 'paper-round', editor = { sessionPath: '/editor' };
+  const selecting = Promise.withResolvers(), resume = Promise.withResolvers();
+  const starts = [];
+  let delay = false;
+  const papers = createPaperService({ dataDir }, {
+    resolveRoleSelection: async role => {
+      if (delay) {
+        delay = false;
+        selecting.resolve();
+        await resume.promise;
+      }
+      return { agentId: role };
+    },
+    sessions: { start(input) {
+      starts.push(input.role);
+      const ctx = { sessionPath: '/review-' + starts.length };
+      const done = input.onBound(ctx).then(async () => {
+        if (starts.length === 1) return { state: 'failed', error: 'No submission' };
+        const { round } = await papers.bindings.resolve(ctx);
+        if (input.role === 'paper-referee') {
+          await papers.toolHandlers.paper_review_submit({ round, verdict: 'accept', issues: [], summary: 'Sound.' }, ctx);
+        } else {
+          await papers.toolHandlers.paper_ledger_update({ stage: 'audit', round, auditVerdict: 'pass', auditSummary: 'Checked.' }, ctx);
+        }
+        return { state: 'completed' };
+      });
+      return { done, stop: async () => {} };
+    } },
+  });
+  t.after(async () => {
+    resume.resolve();
+    await papers.dispose();
+    await fs.rm(dataDir, { recursive: true, force: true });
+  });
+  await papers.store.createPaper({ paperId, sources: [{ projectId: 'source-a' }] });
+  papers.bindings.register({ ...editor, roleId: 'paper-editor', paperId, activeVersion: 'v1' });
+  const dispatch = args => papers.toolHandlers.paper_dispatch(args, editor);
+  const review = { role: 'referee', round: 1, task: 'Check the proof.' };
+  assert.equal((await dispatch(review)).ok, false);
+
+  delay = true;
+  const slow = dispatch(review);
+  await selecting.promise;
+  const fast = await dispatch(review);
+  assert.equal(fast.reviewSummary.verdict, 'accept');
+  resume.resolve();
+  await assert.rejects(slow, { code: 'PAPER_DISPATCH_INVALID_INPUT' });
+  assert.equal(starts.length, 2);
+
+  const audit = { role: 'citation', stage: 'audit', task: 'Check references.' };
+  const batch = await dispatch({ items: [{ ...review, round: 2 }, audit, audit] });
+  assert.equal(batch.ok, false);
+  assert.equal(batch.results[0].reviewSummary.round, 2);
+  assert.equal(batch.results[1].citationAuditSummary.verdict, 'pass');
+  assert.equal(batch.results[2].error.code, 'PAPER_DISPATCH_INVALID_INPUT');
+  assert.equal(starts.length, 4);
+});
+
+test('concurrent writers own their actual files across batches, including solo tasks and volume aliases', async t => {
+  const dataDir = await fs.mkdtemp(path.join(os.tmpdir(), 'hana-paper-owners-'));
+  const editor = { sessionPath: '/editor' }, paperId = 'paper-owners', version = 'v1';
+  const runs = [];
+  const papers = createPaperService({ dataDir }, {
+    resolveRoleSelection: async role => ({ agentId: role }),
+    sessions: { start({ onBound }) {
+      const { promise: done, resolve } = Promise.withResolvers();
+      const run = { sessionPath: '/writer-' + runs.length, finish: () => resolve({ state: 'stopped' }) };
+      runs.push(run);
+      onBound(run);
+      return { done, stop: run.finish };
+    } },
+  });
+  t.after(async () => {
+    await papers.dispose();
+    await fs.rm(dataDir, { recursive: true, force: true });
+  });
+  const { store, bindings, toolHandlers: h } = papers;
+  await store.createPaper({ paperId, sources: [{ projectId: 'source-a' }],
+    outline: '# Outline\n\nProof', referenceLedger: { entries: [], preDraftCompletedAt: Date.now() } });
+  bindings.register({ ...editor, paperId, roleId: 'paper-editor', activeVersion: version });
+  const writer = (...files) => ({ role: 'writer', task: 'Edit the lemma', files });
+  const dispatch = spec => h.paper_dispatch({ ...spec, async: true }, editor);
+  const conflict = { code: 'PAPER_DISPATCH_FILE_CONFLICT' };
+
+  const upper = 'sections/Lemma.tex', lower = 'sections/lemma.tex';
+  const dir = 'versions/v1/manuscript/';
+  await store.writeText(paperId, dir + upper, 'Original');
+  const sameFile = await fs.stat(store.absolutePath(paperId, dir + lower)).then(() => true, e => {
+    if (e.code === 'ENOENT') return false;
+    throw e;
+  });
+  const batch = await dispatch({ items: [writer(upper), writer(lower), writer('main.tex')] });
+  assert.equal(batch.results[0].ok, true);
+  assert.equal(batch.results[2].ok, true);
+  if (sameFile) assert.equal(batch.results[1].error?.code, conflict.code);
+  else assert.equal(batch.results[1].ok, true);
+  assert.equal(runs.length, sameFile ? 2 : 3);
+  await assert.rejects(dispatch(writer('manuscript/' + upper)), conflict);
+  await assert.rejects(dispatch(writer()), conflict);
+  assert.equal((await dispatch(writer('sections/proof.tex'))).ok, true);
+  assert.equal((await dispatch(writer('NOTATION.md'))).ok, true);
+  await assert.rejects(h.paper_file({ action: 'write', path: 'NOTATION.md', content: 'Changed' }, editor),
+    { code: 'PAPER_FILE_FORBIDDEN' });
+
+  const intruder = { sessionPath: '/sole-writer' };
+  bindings.register({ ...intruder, paperId, roleId: 'paper-writer', activeVersion: version });
+  const edit = { action: 'write', path: dir + lower, content: 'Changed' };
+  await assert.rejects(h.paper_writer_file(edit, intruder), { code: 'PAPER_FILE_FORBIDDEN' });
+  assert.equal(await store.readText(paperId, dir + upper), 'Original');
+  const owner = bindings.snapshot().find(b => b.assignedFiles?.has(dir + upper));
+  await assert.rejects(h.paper_writer_file({ ...edit, path: dir + upper }, owner), { code: 'PAPER_FILE_FORBIDDEN' });
+  bindings.unregister(intruder.sessionPath);
+  await h.paper_writer_file({ ...edit, path: dir + upper }, owner);
+  assert.equal(await store.readText(paperId, dir + upper), 'Changed');
+});
+
+test('blind assignments and live reads allow public reference identifiers without exposing source records', async t => {
+  const dataDir = await fs.mkdtemp(path.join(os.tmpdir(), 'hana-paper-blind-'));
+  const source = 'abcdef0123456789', key = 'ae0123456789abcd';
+  const bib = `@article{${key}, doi={10.1000/${key}}, url={https://example.org/p/${key}}}`;
+  const main = `See \\cite[vol. 3]{${key}} and \\bibitem{${key}}.`;
+  let calls = 0;
+  const papers = createPaperService({ dataDir }, {
+    resolveRoleSelection: async role => ({ agentId: role }),
+    sessions: { start(input) {
+      ++calls;
+      const ctx = { sessionPath: '/' + input.role };
+      const done = input.onBound(ctx).then(async () => {
+        assert.match(input.prompt, /Geo Alpha/);
+        assert.doesNotMatch(input.prompt, /geo-alpha|private notes|abcdef0123456789/i);
+        const read = input.role === 'paper-reader' ? h.paper_reader_file : h.paper_review_file;
+        const query = path => read({ action: 'read', path }, ctx);
+        assert.equal((await query('versions/v1/manuscript/refs.bib')).content, bib);
+        assert.equal((await query('versions/v1/manuscript/main.tex')).content, main);
+        await assert.rejects(query('NARRATIVE.md'), { code: 'PAPER_FILE_FORBIDDEN' });
+        await write('refs.bib', `@article{X,doi={10.1000/${source}}}`);
+        await assert.rejects(query('versions/v1/manuscript/refs.bib'), { code: 'PAPER_FILE_FORBIDDEN' });
+        await write('refs.bib', bib);
+        return { state: 'completed' };
+      });
+      return { done, stop: async () => {} };
+    } },
+  });
+  t.after(async () => { await papers.dispose(); await fs.rm(dataDir, { recursive: true, force: true }); });
+  const { store, bindings, toolHandlers: h } = papers;
+  const sources = [{ projectId: 'geo-alpha', headlineFactIds: [source] }];
+  const { paperId } = await store.createPaper({ title: 'Geo Alpha', sources, narrative: 'private notes' });
+  const editor = { sessionPath: '/editor' };
+  bindings.register({ ...editor, paperId, roleId: 'paper-editor', activeVersion: 'v1' });
+  const dispatch = role => h.paper_dispatch({ role, task: 'Check this manuscript.' }, editor);
+  const write = (file, text) => store.writeText(paperId, 'versions/v1/manuscript/' + file, text);
+  await write('main.tex', main);
+  await write('refs.bib', bib);
+  for (const role of ['referee', 'reader']) {
+    const result = await dispatch(role);
+    assert.equal(result.ok, true, result.error);
+  }
+  for (const privateText of [source, 'context/projects/geo-alpha/main/PROBLEM.md', `Fact ID: ${key}`, key, 'NARRATIVE.md',
+    `https://example.org/${source}`, `\\cite{${source}}`]) {
+    await write('main.tex', privateText);
+    await assert.rejects(dispatch('referee'), { code: 'PAPER_FILE_FORBIDDEN' });
+  }
+  assert.equal(calls, 2);
 });

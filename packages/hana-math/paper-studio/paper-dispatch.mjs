@@ -6,6 +6,7 @@ import { randomUUID } from 'node:crypto';
 import { hashRequestPayload } from '../idempotency-store.mjs';
 import {
   PAPER_DISPATCH_ROLE_MAP,
+  checkPaperFileAccess,
   paperRoleToolNames,
 } from './paper-roles.mjs';
 import { normalizeRelativePaperPath, OUTLINE_PENDING_MARKER } from './paper-store.mjs';
@@ -19,6 +20,7 @@ import {
   computeOpenMustFixIssues,
   draftMarkers,
 } from './paper-review-schema.mjs';
+import { isTexSource } from './paper-citation-context.mjs';
 import { loadVersionReviews } from './paper-tools.mjs';
 import { ensurePaperRoleFullToolMode } from './paper-editor-session.mjs';
 import { formatPaperSubagentTitle } from '../session-naming.mjs';
@@ -35,6 +37,9 @@ export const POLISH_REVIEW_ROUND_LIMITS = Object.freeze({
 
 const DEFAULT_SUBAGENT_TIMEOUT_MS = 10 * 60 * 1000;
 const MAX_PARALLEL_ITEMS = 8;
+
+const isReview = spec => spec?.role === 'referee' || (spec?.role === 'citation' && spec.stage === 'audit');
+const nextRound = reviews => (reviews.at(-1)?.round || 0) + 1;
 
 const isPlainObject = value => value !== null && typeof value === 'object' && !Array.isArray(value);
 
@@ -55,12 +60,13 @@ function check(ok, code, message, extra) {
  */
 function diffDetails(beforeFiles = {}, afterFiles = {}, { maxChars = 48 * 1024 } = {}) {
   const allPaths = [...new Set([...Object.keys(beforeFiles), ...Object.keys(afterFiles)])].sort();
-  const hunks = [];
+  const hunks = [], changedFiles = [];
 
   for (const filePath of allPaths) {
     const oldText = beforeFiles[filePath] ?? '';
     const newText = afterFiles[filePath] ?? '';
     if (beforeFiles[filePath] === afterFiles[filePath]) continue;
+    changedFiles.push(filePath);
 
     const a = oldText ? oldText.split(/\r?\n/) : [];
     const b = newText ? newText.split(/\r?\n/) : [];
@@ -96,41 +102,16 @@ function diffDetails(beforeFiles = {}, afterFiles = {}, { maxChars = 48 * 1024 }
   const complete = joined.length <= maxChars;
   const diff = complete ? joined || '(no textual diff in manuscript/)'
     : `${joined.slice(0, maxChars)}\n... [diff truncated at ${maxChars} chars]`;
-  return { diff, complete, changed: hunks.length > 0 };
+  return { diff, complete, changedFiles };
 }
 
 export function computeUnifiedDiff(beforeFiles, afterFiles, options = {}) {
-  const { diff, complete, changed } = diffDetails(beforeFiles, afterFiles, options);
-  return options.requireComplete && (!changed || !complete) ? null : diff;
+  const { diff, complete, changedFiles } = diffDetails(beforeFiles, afterFiles, options);
+  return options.requireComplete && (!changedFiles.length || !complete) ? null : diff;
 }
 
-/** Snapshot all manuscript text files into a plain { [relPath]: text } object. */
-async function snapshotManuscriptMap(paperStore, paperId, version) {
-  const dir = `versions/${version}/manuscript`;
-  const files = await paperStore.listFiles(paperId, dir);
-  const map = Object.create(null);
-  for (const file of files) {
-    map[file.slice(dir.length + 1)] = await paperStore.readText(paperId, file);
-  }
-  return map;
-}
-
-/** Compute file-level unified diff between baseVersion and targetVersion manuscripts. */
-export async function computeVersionManuscriptDiff(paperStore, paperId, baseVersion, targetVersion, options = {}) {
-  const [baseMap, targetMap] = await Promise.all([
-    snapshotManuscriptMap(paperStore, paperId, baseVersion),
-    snapshotManuscriptMap(paperStore, paperId, targetVersion),
-  ]);
-  const allPaths = [...new Set([...Object.keys(baseMap), ...Object.keys(targetMap)])].sort();
-  const changedFiles = allPaths.filter(filePath => baseMap[filePath] !== targetMap[filePath]);
-  const { diff, complete } = diffDetails(baseMap, targetMap, options);
-  return {
-    baseVersion,
-    version: targetVersion,
-    changedFiles,
-    complete,
-    diff,
-  };
+export function computeVersionManuscriptDiff(base, current) {
+  return { baseVersion: base.version, version: current.version, ...diffDetails(base.manuscript, current.manuscript) };
 }
 
 export async function draftSetup(store, paperId) {
@@ -163,14 +144,29 @@ export function reviewLimits(pipeline) {
   return pipeline === 'polish' ? POLISH_REVIEW_ROUND_LIMITS : DRAFT_REVIEW_ROUND_LIMITS;
 }
 
-function writerPaths(version, files) {
+function writerScope(version, files, parallel, fileKey) {
   const dir = `versions/${version}/manuscript/`;
-  return [...new Set((files || []).map(raw => {
+  const assignedFiles = new Set((files || []).map(raw => {
     const file = normalizeRelativePaperPath(raw.trim());
     if (file === 'NOTATION.md' || file.startsWith(dir)) return file;
     check(!file.startsWith('versions/'), 'PAPER_DISPATCH_INVALID_INPUT', 'Select files in the working version.');
     return dir + file.replace(/^manuscript\//, '');
-  }))];
+  }));
+  for (const file of assignedFiles) {
+    const access = checkPaperFileAccess('paper-writer', 'write', file, version);
+    check(access.ok, 'PAPER_DISPATCH_INVALID_INPUT', access.reason);
+  }
+  return { activeVersion: version, assignedFiles, parallel, fileKey };
+}
+
+function checkWriters(first, second) {
+  const [specific, other] = first.assignedFiles.size ? [first, second] : [second, first];
+  const overlap = specific.assignedFiles.size
+    ? [...specific.assignedFiles].some(file =>
+      checkPaperFileAccess('paper-writer', 'write', file, other.activeVersion, other, other.fileKey).ok)
+    : first.activeVersion === second.activeVersion || (!first.parallel && !second.parallel);
+  check(!overlap, 'PAPER_DISPATCH_FILE_CONFLICT',
+    'Assign disjoint files to concurrent writers. An unrestricted writer needs exclusive access.');
 }
 
 function writingTask(spec, pipeline, files, started) {
@@ -240,6 +236,7 @@ export function createPaperDispatch({
   check(paperStore && bindings, 'PAPER_DISPATCH_INVALID_CONFIG', 'paperStore and bindings required');
 
   const activeRuns = new Map();
+  const startingReviews = new Set();
   const runRecords = new Map();
   const MAX_RUN_HISTORY = 200;
 
@@ -375,17 +372,22 @@ export function createPaperDispatch({
     };
   }
 
-  async function prepare(meta, status, spec, parallel) {
+  async function prepare(meta, status, spec, writer) {
     const { paperId } = meta;
     const { version, pipeline } = status;
     const { task, role, section } = spec;
     const stage = role === 'citation' ? spec.stage : null;
     check(role !== 'citation' || ['audit', 'pre_draft', 'revision'].includes(stage),
       'PAPER_DISPATCH_INVALID_INPUT', 'Select the citation stage for this assignment.');
-    const reviewing = role === 'referee' || stage === 'audit';
+    const reviewing = isReview(spec);
+    const editsVersion = reviewing || role === 'writer' || stage === 'pre_draft';
+    if (editsVersion) {
+      check(!status.frozen && status.status !== 'READY', 'PAPER_VERSION_FROZEN',
+        `Cannot dispatch ${role} onto frozen READY version ${version}`);
+    }
     check(reviewing || spec.round == null, 'PAPER_DISPATCH_INVALID_INPUT', 'Only a review or a citation audit takes a round.');
     const prior = reviewing ? await loadVersionReviews(paperStore, paperId, version, role) : [];
-    const round = reviewing ? (prior.at(-1)?.round || 0) + 1 : null;
+    const round = reviewing ? nextRound(prior) : null;
     if (reviewing) {
       const limit = reviewLimits(pipeline)[role];
       check(round <= limit && (spec.round == null || spec.round <= limit), 'PAPER_REVIEW_BUDGET_EXHAUSTED',
@@ -396,8 +398,6 @@ export function createPaperDispatch({
 
     let assignment;
     if (role === 'writer') {
-      check(!status.frozen && status.status !== 'READY', 'PAPER_VERSION_FROZEN',
-        `Cannot dispatch writer onto frozen READY version ${version}`);
       if (pipeline === 'draft') {
         const ready = await draftSetup(paperStore, paperId);
         check(ready.outline, 'PAPER_STAGE0_OUTLINE_REQUIRED', 'Write a substantive outline before assigning a writer.');
@@ -405,12 +405,13 @@ export function createPaperDispatch({
         check(!(meta.closureSize >= 10) || spec.factIds?.length, 'PAPER_DISPATCH_PIVOT_FACTS_REQUIRED',
           'Select the pivotal Facts for this writing assignment.', { totalFacts: meta.closureSize });
       }
-      const files = writerPaths(version, spec.files);
+      const { parallel, assignedFiles } = writer;
+      const files = [...assignedFiles];
       const started = parallel || pipeline === 'polish' || (await paperStore.listFiles(paperId, `versions/${version}/manuscript`))
         .includes(`versions/${version}/manuscript/main.tex`);
       const assignmentType = parallel && pipeline === 'draft' ? 'paperProofs' : writingTask(spec, pipeline, files, started);
       const body = writerPrompt({ version, section, files, assignment: assignmentType, parallel });
-      assignment = { body, assignedFiles: new Set(files), parallel };
+      assignment = { body, assignedFiles, parallel };
     } else if (role === 'citation') {
       let current, recheck;
       if (stage === 'audit') {
@@ -425,7 +426,7 @@ export function createPaperDispatch({
 
     const selected = role === 'writer' || role === 'citation' ? await pivots(meta.sources, spec.factIds) : [];
     const prompt = assignmentPrompt({ meta, version, pipeline, task, shortRole: role, pivots: selected, body: assignment.body });
-    return { ...assignment, prompt, stage, round, prior };
+    return { ...assignment, prompt, stage, round, prior, editsVersion };
   }
 
   // The binding owns the receipt. Older files at the same path and the
@@ -445,7 +446,7 @@ export function createPaperDispatch({
       if (!review) return { finalText: missing('blind review') };
       // Preserve the reviewed bytes, including when a later edit preceded the return.
       await paperStore.writeJson(paperId, `versions/${version}/reviews/snapshot-referee-round-${round}.json`,
-        { runId: record.runId, files: assignment.manuscript }, { allowReviewArchive: true }).catch(() => {});
+        { runId: record.runId, files: assignment.manuscript }).catch(() => {});
       const open = computeOpenMustFixIssues([...assignment.prior, review]).map(i => i.id);
       const gaps = review.issues.filter(i => i.isSourceGraphGap).map(i => i.id);
       const text = line('paperRefereeReturn', { version, round, verdict: review.verdict, issueIdsOrNone: open.join(', ') || 'none' });
@@ -460,7 +461,8 @@ export function createPaperDispatch({
 
     const { baseVersion } = status;
     const baseVersionDiff = baseVersion
-      ? await computeVersionManuscriptDiff(paperStore, paperId, baseVersion, version)
+      ? await Promise.all([baseVersion, version].map(v => paperStore.computeManuscriptDigest(paperId, v, { includeManuscript: true })))
+        .then(([base, current]) => computeVersionManuscriptDiff(base, current))
         .catch(() => ({ version, baseVersion, complete: false })) : null;
     const result = baseVersionDiff ? { baseVersionDiff } : {};
     const text = [];
@@ -493,7 +495,7 @@ export function createPaperDispatch({
       text.push(line('paperWriterReturn', {
         version, files: files.join(', ') || 'none recorded', buildState, writerReport: outcome.finalText || '',
       }).trimEnd());
-      for (const file of files.filter(f => f.endsWith('.tex'))) {
+      for (const file of files.filter(isTexSource)) {
         const current = await paperStore.readText(paperId, file);
         for (const marker of draftMarkers(file, current)) text.push(line('paperMarker', marker));
       }
@@ -503,7 +505,7 @@ export function createPaperDispatch({
   }
 
   /** Bind the assignment, then deliver only evidence from this run. */
-  async function dispatchOne(editorBinding, spec, ctx = null, { asyncMode = false, parallel = false } = {}) {
+  async function dispatchOne(editorBinding, spec, ctx = null, { asyncMode = false, writer = null } = {}) {
     check(isPlainObject(spec) && typeof spec.role === 'string' && Object.hasOwn(PAPER_DISPATCH_ROLE_MAP, spec.role),
       'PAPER_DISPATCH_INVALID_ROLE', `Unknown dispatch role: ${spec?.role}`);
     check(typeof spec.task === 'string' && spec.task.trim().length > 0,
@@ -517,14 +519,34 @@ export function createPaperDispatch({
     const versionStatus = await paperStore.readVersionStatus(paperId, version);
     const pipeline = versionStatus.pipeline || 'draft';
 
-    const assignment = await prepare(meta, versionStatus, spec, parallel);
+    if (shortRole === 'writer' && !writer) writer = writerScope(version, spec.files, false, await paperStore.fileKey(paperId));
+    const assignment = await prepare(meta, versionStatus, spec, writer);
     const { prompt, stage: citationStage, round: effectiveRound, mode } = assignment;
     const toolNames = paperRoleToolNames(roleId, assignment);
     const selection = await resolveSelection(roleId, toolNames);
     const receipt = { files: new Set() };
     const pending = outstanding(paperId, version).filter(r => r.shortRole === shortRole);
-    if (effectiveRound) check(!pending.some(r => r.round === effectiveRound),
-      'PAPER_DISPATCH_INVALID_INPUT', 'This review round is already in progress.');
+    if (effectiveRound) {
+      const key = [paperId, version, shortRole, effectiveRound].join('/');
+      check(!startingReviews.has(key) && !pending.some(r => r.round === effectiveRound),
+        'PAPER_DISPATCH_INVALID_INPUT', 'This review round is already in progress.');
+      startingReviews.add(key);
+      try {
+        const prior = await loadVersionReviews(paperStore, paperId, version, shortRole);
+        check(nextRound(prior) === effectiveRound,
+          'PAPER_DISPATCH_INVALID_INPUT', 'This review round was already submitted.');
+        await paperStore.assertEditable(paperId, version);
+      } finally {
+        startingReviews.delete(key);
+      }
+    } else if (assignment.editsVersion) {
+      await paperStore.assertEditable(paperId, version);
+    }
+    if (writer) {
+      for (const active of activeRuns.values()) {
+        if (active.record.paperId === paperId && active.writer) checkWriters(writer, active.writer);
+      }
+    }
     if (mode) check(!pending.some(r => r.mode === mode),
       'PAPER_DISPATCH_INVALID_INPUT', 'This reading is already in progress.');
     const runId = `prun-${randomUUID().slice(0, 12)}`;
@@ -567,7 +589,7 @@ export function createPaperDispatch({
           diagnosisPath: assignment.diagnosisPath,
           priorDiagnosisPath: assignment.priorDiagnosisPath,
           assignedFiles: assignment.assignedFiles,
-          parallel,
+          parallel: assignment.parallel,
           receipt,
         });
         return { ok: true };
@@ -630,7 +652,7 @@ export function createPaperDispatch({
       return result;
     })();
 
-    activeRuns.set(runId, { handle, record, promise: finalizePromise });
+    activeRuns.set(runId, { handle, record, writer, promise: finalizePromise });
     if (!asyncMode) return finalizePromise;
     await registration;
     return {
@@ -727,17 +749,22 @@ export function createPaperDispatch({
       check(args.items.length <= MAX_PARALLEL_ITEMS, 'PAPER_DISPATCH_INVALID_INPUT',
         `At most ${MAX_PARALLEL_ITEMS} parallel dispatches per call`);
       const version = args.version || editorBinding.activeVersion;
-      const writers = args.items.filter(item => item?.role === 'writer');
-      const owners = new Set();
+      const parallelWriters = args.items.filter(item => item?.role === 'writer').length > 1;
+      const fileKey = parallelWriters ? await paperStore.fileKey(editorBinding.paperId) : null;
+      const owners = [];
+      const reviews = new Set();
       const settled = await Promise.allSettled(args.items.map(async item => {
-        const parallel = item?.role === 'writer' && writers.length > 1;
-        if (parallel) {
-          const files = writerPaths(version, item.files);
-          check(!files.some(file => owners.has(file)), 'PAPER_DISPATCH_FILE_CONFLICT',
-            'Give each manuscript file one writer in this batch.');
-          files.forEach(file => owners.add(file));
+        if (isReview(item)) {
+          check(!reviews.has(item.role), 'PAPER_DISPATCH_INVALID_INPUT', 'Assign each review role once per batch.');
+          reviews.add(item.role);
         }
-        return dispatchOne(editorBinding, { ...item, version }, ctx, { asyncMode, parallel });
+        let writer;
+        if (parallelWriters && item?.role === 'writer') {
+          writer = writerScope(version, item.files, true, fileKey);
+          for (const owner of owners) checkWriters(writer, owner);
+          owners.push(writer);
+        }
+        return dispatchOne(editorBinding, { ...item, version }, ctx, { asyncMode, writer });
       }));
       const results = settled.map((res, idx) => (res.status === 'fulfilled'
         ? res.value

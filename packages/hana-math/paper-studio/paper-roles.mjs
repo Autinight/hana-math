@@ -80,7 +80,7 @@ export function paperRoleToolNames(roleId, assignment) {
  * Evaluate whether `roleId` is allowed to read or write `relPath` inside papers/<paperId>/
  * given the active editable `activeVersion` (e.g. "v1" or "v2").
  */
-export function checkPaperFileAccess(roleId, action, relPath, activeVersion, assignment = {}) {
+export function checkPaperFileAccess(roleId, action, relPath, activeVersion, assignment = {}, fileKey = String) {
   if (!isPaperRole(roleId)) return { ok: false, reason: 'unknown role' };
   const isRead = action === 'list' || action === 'read';
   const isWrite = action === 'write' || action === 'patch';
@@ -94,10 +94,11 @@ export function checkPaperFileAccess(roleId, action, relPath, activeVersion, ass
 
   if (roleId === 'paper-writer') {
     if (isRead) return { ok: true };
-    if (assignment.assignedFiles?.size && !assignment.assignedFiles.has(relPath)) {
+    if (assignment.assignedFiles?.size && ![...assignment.assignedFiles].some(file => fileKey(file) === fileKey(relPath))) {
       return { ok: false, reason: 'Edit only your assigned files.' };
     }
-    if (assignment.parallel && !assignment.assignedFiles?.size && !relPath.startsWith(`versions/${activeVersion}/manuscript/sections/`)) {
+    if (assignment.parallel && !assignment.assignedFiles?.size
+      && !fileKey(relPath).startsWith(fileKey(`versions/${activeVersion}/manuscript/sections/`))) {
       return { ok: false, reason: 'Edit only your assigned sections.' };
     }
     if (relPath === 'NOTATION.md') return { ok: true };

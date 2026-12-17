@@ -75,6 +75,11 @@ test('delivery reads included fragments even when the file is not named .tex', a
   await write('refs.inc', '\\cite{Bad}\n\\begin{thebibliography}{1}\\bibitem{Bad} Fiction.\\end{thebibliography}');
   const { texScan } = await readDeliveryCitations(store, pid, 'v1', await store.computeManuscriptDigest(pid, 'v1'));
   assert.deepEqual(texScan.citeKeys, ['Bad']);
+  await write('refs.inc', 'Prose\n% PROOF_TODO\n[GAP: incomplete]\n');
+  const draft = await readDeliveryCitations(store, pid, 'v1', await store.computeManuscriptDigest(pid, 'v1'));
+  const blocked = citationGate([], [], { texScan: draft.texScan });
+  assert.deepEqual(blocked.blockers.map(b => b.gate), ['compile']);
+  assert.match(blocked.blockers[0].message, /refs.inc:2:3 PROOF_TODO.*refs.inc:3:1/);
   const gate = citationGate([], [{ key: 'Bad', status: 'hallucinated' }], { texScan });
   assert.equal(gate.stamp, 'DRAFT');
   assert.ok(gate.blockers.some(b => !b.waivable && b.message.includes('Bad')));
@@ -111,14 +116,14 @@ test('prose-only revisions reuse a matching READY source, never an outdated audi
   const entries = [{ key: 'X', status: 'verified' }, { key: 'Past', status: 'mismatch' }];
   const files = [{ path: 'refs.bib', text: '@article{X,title={Good}}' }];
   assert.equal(citationGate(files, entries, { citationReviews: [] }).stamp, 'READY');
-  const prose = { pipeline: 'polish', revisionScope: 'prose_only',
+  const prose = { pipeline: 'polish', revisionScope: 'prose_only', bodyDigest: 'body',
     citationReviews: [{ stage: 'audit', verdict: 'pass', citationDigest: 'earlier' }], citationDigest: 'current' };
   const cited = [...files, { path: 'main.tex', text: '\\cite{X}' }];
-  assert.equal(citationGate(cited, entries, { ...prose, baseCitationDigest: 'current' }).stamp, 'DRAFT');
-  const inherited = { ...prose, citationReviews: [], baseCitationDigest: 'current' };
+  assert.equal(citationGate(cited, entries, { ...prose, base: { bodyDigest: 'body', citationDigest: 'current' } }).stamp, 'DRAFT');
+  const inherited = { ...prose, citationReviews: [], base: { bodyDigest: 'body', citationDigest: 'current' } };
   assert.equal(citationGate(cited, entries, inherited).stamp, 'READY');
-  assert.equal(citationGate(cited, entries, { ...inherited, baseCitationDigest: 'earlier' }).stamp, 'DRAFT');
-  assert.equal(citationGate(cited, entries, { ...inherited, baseCitationDigest: null }).stamp, 'DRAFT');
+  assert.equal(citationGate(cited, entries, { ...inherited, base: { bodyDigest: 'body', citationDigest: 'earlier' } }).stamp, 'DRAFT');
+  assert.equal(citationGate(cited, entries, { ...inherited, base: null }).stamp, 'DRAFT');
   assert.equal(citationGate([...files, { path: 'main.tex', text: '\\cite{Past}' }], entries, prose).stamp, 'DRAFT');
 });
 

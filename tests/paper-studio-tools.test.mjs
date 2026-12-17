@@ -52,7 +52,8 @@ test('paper internal tools enforce strict role isolation, non-canonical memory t
     const ctxReader = { sessionPath: '/sess/reader' };
 
     bindings.register({ sessionPath: ctxEditor.sessionPath, paperId: 'paper-1e', roleId: 'paper-editor', activeVersion: 'v1' });
-    bindings.register({ sessionPath: ctxWriter.sessionPath, paperId: 'paper-1e', roleId: 'paper-writer', activeVersion: 'v1' });
+    bindings.register({ ...ctxWriter, paperId: 'paper-1e', roleId: 'paper-writer', activeVersion: 'v1',
+      assignedFiles: new Set(['versions/v1/manuscript/main.tex']) });
     const receipt = { files: new Set() };
     const bindReferee = async round => bindings.register({ ...ctxReferee, paperId: 'paper-1e', roleId: 'paper-referee',
       activeVersion: 'v1', round, runId: 'ref-' + round, receipt,
@@ -174,6 +175,9 @@ test('paper internal tools enforce strict role isolation, non-canonical memory t
     }, ctxReferee), { code: 'PAPER_REVIEW_INVALID_INPUT' });
 
     const oldReview = { round: 1, verdict: 'accept', summary: 'Previous text', issues: [] };
+    for (const verdict of ['reject', 'major-revision']) {
+      await assert.rejects(handlers.paper_review_submit({ ...oldReview, verdict }, ctxReferee), { code: 'PAPER_REVIEW_INVALID_INPUT' });
+    }
     const main = 'versions/v1/manuscript/main.tex';
     const original = await paperStore.readText('paper-1e', main);
     await handlers.paper_writer_file({ action: 'write', path: main, content: original + 'New theorem.' }, ctxWriter);
@@ -304,11 +308,12 @@ test('evaluateReadinessGate supports Stage 5 diff-driven revisionScope (prose_on
   assert.equal(v1Blocked.ready, false);
   assert.equal(v1Blocked.revisionScope, 'math');
 
-  // Stage 5 polish with prose_only passes without fresh referee when compile + citations are clean
+  const base = { citationDigest: 'd'.repeat(64), bodyDigest: 'body', texDigest: 'text' };
+  // Only revisions with matching evidence from the frozen base can inherit a review.
   const v2Prose = evaluateReadinessGate({
     manuscriptDigest: digest,
     citationDigest: 'd'.repeat(64),
-    baseCitationDigest: 'd'.repeat(64),
+    base, bodyDigest: 'body',
     compileSummary: cleanCompile,
     texScan: cleanScan,
     headlineCheck: cleanHeadlines,
@@ -331,6 +336,7 @@ test('evaluateReadinessGate supports Stage 5 diff-driven revisionScope (prose_on
     citationReviews: cleanCitAudit,
     refereeReviews: [],
     pipeline: 'polish',
+    base, texDigest: 'text',
     revisionScope: 'citation_only',
   });
   assert.equal(v2CitBlocked.ready, false);
@@ -345,6 +351,7 @@ test('evaluateReadinessGate supports Stage 5 diff-driven revisionScope (prose_on
     citationReviews: cleanCitAudit,
     refereeReviews: [],
     pipeline: 'polish',
+    base, texDigest: 'text',
     revisionScope: 'citation_only',
   });
   assert.equal(v2CitPass.ready, true);
@@ -491,6 +498,20 @@ test('evaluateReadinessGate separates Stage 0 ledger existence from Stage 4 cita
     issues: [{ id: 'REF-1', severity: 'must-fix', category: 'notation', problem: 'Symbol clash', suggestion: 'Rename' }],
     resolutions: [],
   }];
+  for (const verdict of ['reject', 'major-revision']) {
+    const assess = (refereeReviews, waivedIssues = []) => evaluateReadinessGate({
+      manuscriptDigest: digest, texDigest, citationDigest: citDigest, compileSummary: cleanCompile,
+      texScan: cleanScan, headlineCheck: cleanHeadlines, ledger: cleanLedger, citationReviews: cleanCitAudit,
+      refereeReviews, waivedIssues,
+    });
+    const empty = { ...refWithIssue[0], verdict, issues: [] };
+    const contradictory = assess([empty]);
+    assert.deepEqual(contradictory.blockers.map(b => [b.gate, b.waivable]), [['referee', false]]);
+    const carry = { ...empty, round: 2, resolutions: [{ issueId: 'REF-1', status: 'still-open', note: 'Unchanged' }] };
+    const rounds = [refWithIssue[0], carry];
+    assert.deepEqual(assess(rounds).blockers.map(b => b.issueIds), [['REF-1']]);
+    assert.equal(assess(rounds, [{ issueId: 'REF-1', reason: 'Established convention' }]).ready, true);
+  }
   const gBlocked = evaluateReadinessGate({
     manuscriptDigest: digest,
     texDigest,
@@ -519,7 +540,7 @@ test('evaluateReadinessGate separates Stage 0 ledger existence from Stage 4 cita
   assert.equal(gWaived.ready, true);
   assert.equal(gWaived.waivedApplied.length, 1);
 
-  // Stale referee (.tex changed) blocks READY unless confirmMicroEdit is true (while citation audit must STILL be fresh!)
+  // A stale review needs matching body evidence and confirmation. Citation freshness is independent.
   const newDigest = 'b'.repeat(64);
   const newTexDigest = 'u'.repeat(64);
   const newCitDigest = 'v'.repeat(64);
@@ -540,6 +561,7 @@ test('evaluateReadinessGate separates Stage 0 ledger existence from Stage 4 cita
   assert.equal(gStaleBlocked.stale.referee, true);
 
   const gStaleConfirmed = evaluateReadinessGate({
+    bodyDigest: 'same',
     manuscriptDigest: newDigest,
     texDigest: newTexDigest,
     citationDigest: newCitDigest,
@@ -548,9 +570,9 @@ test('evaluateReadinessGate separates Stage 0 ledger existence from Stage 4 cita
     headlineCheck: cleanHeadlines,
     ledger: cleanLedger,
     citationReviews: freshCitAfterEdit,
-    refereeReviews: cleanRef,
+    refereeReviews: [{ ...cleanRef[0], bodyDigest: 'same' }],
     confirmMicroEdit: true,
-    staleDiffSummary: 'softened Zhu background wording in Introduction after citation audit',
+    staleDiffSummary: 'Added an editorial comment.',
   });
   assert.equal(gStaleConfirmed.ready, true);
   assert.ok(gStaleConfirmed.warnings.some(w => w.includes('micro-edit confirmation')));
@@ -565,7 +587,8 @@ test('evaluateReadinessGate separates Stage 0 ledger existence from Stage 4 cita
     headlineCheck: cleanHeadlines,
     ledger: cleanLedger,
     citationReviews: cleanCitAudit, // stale citationDigest!
-    refereeReviews: cleanRef,
+    bodyDigest: 'same',
+    refereeReviews: [{ ...cleanRef[0], bodyDigest: 'same' }],
     confirmMicroEdit: true,
     staleDiffSummary: 'trying to bypass citation audit',
   });
@@ -640,6 +663,11 @@ test('B32 scan explicit unfinished markers in raw TeX with source coordinates', 
   const text = ['A spectral gap. % ordinary comment', 'At 10\\% compare [GAP analysis].', '[GAP: missing]',
     '  [GAP]', '[GAP:', '  later]', '% [GAP: comment]', '% PROOF_TODO', 'TODO:', 'FIXME:'].join('\n');
   const scan = scanManuscriptTex([{ path: 'part.tex', text }]);
+  for (const extension of ['TEX', 'inc', 'sty', 'def', 'cls', 'clo']) {
+    const file = 'sections/part.' + extension;
+    const { forbiddenMarkers } = scanManuscriptTex([{ path: file, text }]);
+    assert.deepEqual(forbiddenMarkers, scan.forbiddenMarkers.map(marker => ({ ...marker, file })));
+  }
   assert.deepEqual(scan.forbiddenMarkers.map(x => [x.file, x.line, x.column]),
     [3,4,5,7,8,9,10].map((line, i) => ['part.tex', line, [1,3,1,3,3,1,1][i]]));
   assert.equal(scanManuscriptTex([{ path: 'part.tex', text: '% No known gap.\nA gap estimate holds for $x$.\n50\\% of cases.\n' }]).forbiddenMarkers.length, 0);

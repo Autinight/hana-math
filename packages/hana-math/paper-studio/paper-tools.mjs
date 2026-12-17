@@ -2,7 +2,7 @@ import { toolDeclaration } from '../tool-text.mjs';
 import path from 'node:path';
 import { assertBlindText } from './paper-messages.mjs';
 import { readActionPages, readCursorSchema, readPages } from '../read-pages.mjs';
-import { isCitationSource } from './paper-citation-context.mjs';
+import { isCitationSource, isTexSource } from './paper-citation-context.mjs';
 import { hashRequestPayload } from '../idempotency-store.mjs';
 import {
   paperRoleAppToolNames,
@@ -570,13 +570,12 @@ export function classifyVersionDiagnoses(diagnoses = []) {
   return { skeletonChecks, deliveryCheckups, latestSkeleton, latestDelivery, latestAny };
 }
 
-/** Read all .tex files under versions/<version>/manuscript/ for scanning. */
 export async function readManuscriptTexFiles(paperStore, paperId, version) {
   const dir = `versions/${version}/manuscript`;
   const files = await paperStore.listFiles(paperId, dir);
   const out = [];
   for (const file of files) {
-    if (!file.endsWith('.tex')) continue;
+    if (!isTexSource(file)) continue;
     const text = await paperStore.readText(paperId, file);
     out.push({ path: file.slice(`${dir}/`.length), fullRelPath: file, text });
   }
@@ -602,7 +601,8 @@ export async function readDeliveryCitations(paperStore, paperId, version, digest
   const files = [];
   for (const { path: file } of digestInfo.files) {
     if (!isCitationSource(file)) continue;
-    const text = digestInfo.citationSources?.[file] ?? await paperStore.readText(paperId, `versions/${version}/manuscript/${file}`);
+    const text = digestInfo.citationSources?.[file] ?? digestInfo.manuscript?.[file]
+      ?? await paperStore.readText(paperId, `versions/${version}/manuscript/${file}`);
     files.push({ path: file, text });
   }
   const { compileSummary, bblBytes } = await readBuildBibliography(paperStore, paperId, version, digestInfo.digest);
@@ -762,7 +762,7 @@ export function createPaperToolHandlers({
     const key = binding.paperId + '/' + file;
     check(!writing.has(key), 'PAPER_WRITE_BUSY', 'Another edit is in progress. Read the result before editing again.');
     writing.add(key);
-    try { return await commit(); }
+    try { return await paperStore.edit(binding.paperId, commit); }
     finally { writing.delete(key); }
   }
 
@@ -777,7 +777,8 @@ export function createPaperToolHandlers({
     const activeVersion = await resolveActiveVersion(binding);
     const { paperId, roleId } = binding;
     const blind = roleId === 'paper-referee' || roleId === 'paper-reader';
-    const access = (action, file) => checkPaperFileAccess(roleId, action, file, activeVersion, binding);
+    const fileKey = ['write', 'patch'].includes(args.action) ? await paperStore.fileKey(paperId) : String;
+    const access = (action, file) => checkPaperFileAccess(roleId, action, file, activeVersion, binding, fileKey);
     const readFile = (result, revision) => readPages([name, paperId, activeVersion, revision,
       binding.runId, binding.sessionId ?? ctx.sessionPath], args, () => result, async () => {
       const current = await bindings.authorize(name, ctx);
@@ -806,20 +807,18 @@ export function createPaperToolHandlers({
       const sliced = sliceLines(text, args.startLine, args.endLine, Boolean(args.lineNumbers));
       return readFile({ ok: true, path: relPath, ...sliced }, hashRequestPayload(text));
     }
-    return write(binding, relPath, () => editFile(binding, relPath, args));
+    return write(binding, fileKey(relPath), () => editFile(binding, relPath, args, fileKey));
   }
 
-  async function editFile(binding, relPath, args) {
-    const { roleId, paperId, activeVersion } = binding;
-    if (binding.parallel) {
-      check(!bindings.snapshot().some(other => other.paperId === paperId && other.activeVersion === activeVersion
-        && other.sessionPath !== binding.sessionPath && other.parallel
-        && (other.assignedFiles.has(relPath) || other.receipt.files.has(relPath))),
-      'PAPER_FILE_FORBIDDEN', 'Another writer is editing this file.');
-    }
+  async function editFile(binding, relPath, args, fileKey) {
+    const { roleId, paperId } = binding;
+    check(!bindings.snapshot().some(other => other.paperId === paperId && other.roleId === 'paper-writer'
+      && other.sessionPath !== binding.sessionPath
+      && checkPaperFileAccess(other.roleId, 'write', relPath, other.activeVersion, other, fileKey).ok),
+    'PAPER_FILE_FORBIDDEN', 'Another writer is editing this file.');
     if (args.action === 'write') {
       check(typeof args.content === 'string', 'PAPER_TOOL_INVALID_INPUT', 'content string is required');
-      const written = await paperStore.writeText(paperId, relPath, args.content, { allowReviewArchive: roleId === 'paper-reader' });
+      const written = await paperStore.writeText(paperId, relPath, args.content, { readerDiagnosis: roleId === 'paper-reader' });
       binding.receipt?.files.add(relPath);
       return { ok: true, ...written };
     }
@@ -837,14 +836,7 @@ export function createPaperToolHandlers({
     check(binding.roleId === 'paper-editor' || activeVersion === binding.activeVersion,
       'PAPER_TOOL_FORBIDDEN', 'Compile only the assigned version.');
     const { paperId } = binding;
-    const manuscriptDir = paperStore.absolutePath(paperId, `versions/${activeVersion}/manuscript`);
-    const buildDir = paperStore.absolutePath(paperId, `versions/${activeVersion}/builds/latest`);
-    const digestInfo = await paperStore.computeManuscriptDigest(paperId, activeVersion);
-    const result = await texCompiler.compileDirectory({
-      manuscriptDir,
-      buildDir,
-      manuscriptDigest: digestInfo.digest,
-    });
+    const result = await paperStore.compileVersion(paperId, activeVersion, texCompiler);
     return {
       ok: result.ok,
       paperId,
@@ -863,6 +855,7 @@ export function createPaperToolHandlers({
   async function submitReview(binding, args) {
     const { activeVersion } = binding;
     const { paperId, roleId } = binding;
+    await paperStore.assertEditable(paperId, activeVersion);
     const prefix = 'referee';
 
     const existingReviews = await loadVersionReviews(paperStore, paperId, activeVersion, prefix);
@@ -884,14 +877,15 @@ export function createPaperToolHandlers({
       runId: binding.runId,
       manuscriptDigest: digestInfo.digest,
       texDigest: digestInfo.texDigest,
+      bodyDigest: digestInfo.bodyDigest,
       submittedAt: Date.now(),
       ...validated,
     };
 
     const jsonPath = `versions/${activeVersion}/reviews/${prefix}-round-${record.round}.json`;
     const mdPath = `versions/${activeVersion}/reviews/${prefix}-round-${record.round}.md`;
-    await paperStore.writeJson(paperId, jsonPath, record, { allowReviewArchive: true });
-    await paperStore.writeText(paperId, mdPath, renderReviewMarkdown(record), { allowReviewArchive: true });
+    await paperStore.writeText(paperId, mdPath, renderReviewMarkdown(record));
+    await paperStore.writeJson(paperId, jsonPath, record);
 
     if (binding.receipt) binding.receipt.review = record;
     const openMustFix = computeOpenMustFixIssues([...existingReviews, record]);
@@ -952,7 +946,8 @@ export function createPaperToolHandlers({
       noExternalRefsNeeded,
     });
     let syncedBibKeys = [];
-    const verStatus = await paperStore.readVersionStatus(paperId, activeVersion);
+    const verStatus = stage === 'revision' ? await paperStore.readVersionStatus(paperId, activeVersion)
+      : await paperStore.assertEditable(paperId, activeVersion);
     await paperStore.writeJson(paperId, 'REFERENCE_LEDGER.json', ledger);
     if (!verStatus.frozen && rawEntries.length > 0) {
       const bibRelPath = `versions/${activeVersion}/manuscript/refs.bib`;
@@ -980,7 +975,7 @@ export function createPaperToolHandlers({
         countsByStatus,
         entriesCount: ledger.entries.length,
         entries: ledger.entries,
-      }, { allowReviewArchive: true });
+      });
     } else if (stage === 'audit') {
       // Bind the receipt to what was reviewed, plus only this submission's own BibTeX sync.
       const digestInfo = !syncedBibKeys.length ? reviewed : await readSources();
@@ -998,7 +993,7 @@ export function createPaperToolHandlers({
       if (auditVerdict === 'pass') {
         try {
           await paperStore.writeJson(paperId, `versions/${activeVersion}/reviews/snapshot-citation.json`,
-            digestInfo.citationSources, { allowReviewArchive: true });
+            digestInfo.citationSources);
           snapshotHash = hashRequestPayload(digestInfo.citationSources);
         } catch (error) {
           if (error.code !== 'PAPER_FILE_TOO_LARGE') throw error;
@@ -1024,7 +1019,7 @@ export function createPaperToolHandlers({
         ...coverage,
         entries: ledger.entries,
       };
-      await paperStore.writeJson(paperId, roundPath, audit, { allowReviewArchive: true });
+      await paperStore.writeJson(paperId, roundPath, audit);
     }
     if (binding.receipt) binding.receipt.ledger = { stage, runId, countsByStatus, audit };
     return {

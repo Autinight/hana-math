@@ -34,6 +34,10 @@ function nonEmptyStr(value, maxLen = 16384) {
   return typeof value === 'string' && value.trim().length > 0 && !value.includes('\0') && value.length <= maxLen;
 }
 
+function consistentVerdict(verdict, hasMustFix) {
+  return (verdict === 'reject' || verdict === 'major-revision') === hasMustFix;
+}
+
 /**
  * Validate a paper_review_submit payload for paper-referee (REF-*).
  * On round >= 2, enforces that every previously open issue from priorOpenIssueIds is accounted for in resolutions.
@@ -120,6 +124,8 @@ export function validateReviewSubmission(roleId, payload, { priorOpenIssueIds = 
     check(isPlainObject(res), 'PAPER_REVIEW_INVALID_INPUT', `resolutions[${idx}] must be an object`);
     check(typeof res.issueId === 'string' && idPattern.test(res.issueId), 'PAPER_REVIEW_INVALID_INPUT',
       `resolutions[${idx}].issueId must match ${prefix}-<number>`);
+    check(priorOpenIssueIds.includes(res.issueId), 'PAPER_REVIEW_INVALID_INPUT',
+      `No open issue matches ${res.issueId} from a previous round`);
     check(!seenRes.has(res.issueId), 'PAPER_REVIEW_INVALID_INPUT', `duplicate resolution for ${res.issueId}`);
     seenRes.add(res.issueId);
     check(['resolved', 'still-open'].includes(res.status), 'PAPER_REVIEW_INVALID_INPUT',
@@ -133,6 +139,11 @@ export function validateReviewSubmission(roleId, payload, { priorOpenIssueIds = 
     check(missingRes.length === 0, 'PAPER_REVIEW_MISSING_RESOLUTIONS',
       `Round ${payload.round} must resolve every open issue from previous round; missing: ${missingRes.join(', ')}`);
   }
+
+  const hasMustFix = normalizedIssues.some(issue => issue.severity === 'must-fix')
+    || normalizedResolutions.some(res => res.status === 'still-open');
+  check(consistentVerdict(payload.verdict, hasMustFix), 'PAPER_REVIEW_INVALID_INPUT',
+    'Use reject or major-revision exactly when a new or previous must-fix issue remains open.');
 
   return {
     role: roleId,
@@ -269,9 +280,7 @@ export function scanManuscriptTex(files) {
     }
     const lines = lexCitationTex(text);
     const code = lines.map(line => line.code).join('\n');
-    if (/\.tex$/i.test(file)) {
-      forbiddenMarkers.push(...draftMarkers(file, text));
-    }
+    forbiddenMarkers.push(...draftMarkers(file, text));
 
     for (const m of code.matchAll(/\\\\|\\(?:input|include)\b\s*(?:\{([^{}]*)\}|([^\s{}]+))?/g)) {
       if (m[0] === '\\\\') continue;
@@ -624,7 +633,8 @@ export function evaluateReadinessGate({
   manuscriptDigest,
   texDigest = null,
   citationDigest = null,
-  baseCitationDigest = null,
+  bodyDigest = null,
+  base = null,
   compileSummary,
   texScan,
   headlineCheck,
@@ -637,9 +647,11 @@ export function evaluateReadinessGate({
   pipeline = 'draft',
   revisionScope = 'math',
 } = {}) {
-  const effectiveScope = pipeline === 'polish' && REVISION_SCOPES.includes(revisionScope)
-    ? revisionScope
-    : 'math';
+  const inheritsReview = pipeline === 'polish' && (
+    (revisionScope === 'citation_only' && texDigest && texDigest === base?.texDigest)
+    || (revisionScope === 'prose_only' && bodyDigest && bodyDigest === base?.bodyDigest)
+  );
+  const effectiveScope = inheritsReview ? revisionScope : 'math';
   const blockers = [];
   const warnings = [];
   const waivedMap = new Map();
@@ -695,17 +707,19 @@ export function evaluateReadinessGate({
   if (texScan?.citeKeys?.length) {
     const audits = (Array.isArray(citationReviews) ? citationReviews : [])
       .filter(r => r && (r.stage === 'audit' || (!r.stage && (r.citationDigest || r.manuscriptDigest || r.verdict))));
-    const inheritsBase = effectiveScope === 'prose_only' && baseCitationDigest;
+    const inheritsBase = effectiveScope === 'prose_only' && base.citationDigest;
     if (!audits.length && !inheritsBase) {
+      citationAuditStale = Boolean(base?.citationDigest && base.citationDigest !== citationDigest);
       blockers.push({
         gate: 'citation',
         waivable: false,
+        stale: citationAuditStale,
         message: 'No Stage 4 manuscript citation audit recorded (dispatch paper-citation with stage:"audit" to verify every in-text \\cite claim against sources)',
       });
     } else {
       const latestAudit = [...audits]
         .sort((a, b) => (a.round || 0) - (b.round || 0) || (a.updatedAt || 0) - (b.updatedAt || 0))
-        .at(-1) ?? { citationDigest: baseCitationDigest };
+        .at(-1) ?? base;
       const openAuditMustFix = (Array.isArray(latestAudit.issues) ? latestAudit.issues : [])
         .filter(i => (i?.severity || 'must-fix') === 'must-fix');
       if (latestAudit.verdict === 'issues-found' || openAuditMustFix.length > 0) {
@@ -729,60 +743,55 @@ export function evaluateReadinessGate({
     }
   }
 
-  // 4. Blind Referee review (sole mathematical gate; required whenever revisionScope === 'math' or draft pipeline)
-  // Uses texDigest (excluding refs.bib) when available so pure bibliography edits never invalidate a passing math review.
-  const checkRoleGate = (gateName, reviews) => {
-    if (!reviews.length) {
-      blockers.push({ gate: gateName, waivable: false, message: `No ${gateName} review recorded for this version` });
-      return { stale: false, openMustFix: [], waivedApplied: [] };
+  const waivedApplied = [];
+  let refereeStale = false, microEdit;
+  const latest = [...refereeReviews].sort((a, b) => (a.round || 0) - (b.round || 0)).at(-1);
+  if (!latest) {
+    if (effectiveScope === 'math') {
+      blockers.push({ gate: 'referee', waivable: false, message: 'No referee review recorded for this version' });
+    } else {
+      warnings.push(`The ${effectiveScope} revision retains the frozen base's mathematical review.`);
     }
-    const latest = [...reviews].sort((a, b) => (a.round || 0) - (b.round || 0)).at(-1);
-    const stale = (latest.texDigest && texDigest)
+  } else {
+    const open = computeOpenMustFixIssues(refereeReviews);
+    if (latest.verdict && !consistentVerdict(latest.verdict, open.length > 0)) {
+      blockers.push({ gate: 'referee', waivable: false,
+        message: 'The latest referee verdict contradicts the outstanding must-fix issues. Obtain a corrected review.' });
+    }
+    const issueIds = [];
+    for (const { id, problem } of open) {
+      if (waivedMap.has(id)) waivedApplied.push({ issueId: id, reason: waivedMap.get(id), problem });
+      else issueIds.push(id);
+    }
+    if (issueIds.length) {
+      blockers.push({ gate: 'referee', waivable: true, issueIds,
+        message: `Resolve the open must-fix findings ${issueIds.join(', ')}.` });
+    }
+    if (waivedApplied.length) {
+      warnings.push(`Authorized exceptions cover ${waivedApplied.map(w => `${w.issueId} (${w.reason})`).join(', ')}.`);
+    }
+
+    refereeStale = (latest.texDigest && texDigest)
       ? latest.texDigest !== texDigest
       : latest.manuscriptDigest !== manuscriptDigest;
-    const openAll = computeOpenMustFixIssues(reviews);
-    const openMustFix = [];
-    const waivedApplied = [];
-    for (const issue of openAll) {
-      if (waivedMap.has(issue.id)) {
-        waivedApplied.push({ issueId: issue.id, reason: waivedMap.get(issue.id), problem: issue.problem });
-      } else {
-        openMustFix.push(issue);
-      }
-    }
-    if (openMustFix.length > 0) {
-      blockers.push({
-        gate: gateName,
-        waivable: true,
-        issueIds: openMustFix.map(i => i.id),
-        message: `${gateName} has ${openMustFix.length} open must-fix issue(s): ${openMustFix.map(i => i.id).join(', ')}`,
-      });
-    }
-    if (stale) {
-      if (confirmMicroEdit) {
+    if (refereeStale) {
+      const unchanged = bodyDigest && bodyDigest === latest.bodyDigest;
+      if (confirmMicroEdit && unchanged) {
+        microEdit = { round: latest.round, reviewedTexDigest: latest.texDigest, bodyDigest, summary: staleDiffSummary };
         const prevRef = (latest.texDigest || latest.manuscriptDigest || '').slice(0, 12);
         const currRef = (texDigest || manuscriptDigest || '').slice(0, 12);
-        warnings.push(`${gateName} review is stale (digest ${prevRef} vs ${currRef}), accepted by micro-edit confirmation${staleDiffSummary ? `: ${staleDiffSummary}` : ''}`);
+        warnings.push(`The micro-edit confirmation covers the change from ${prevRef} to ${currRef}. ${staleDiffSummary || ''}`.trim());
       } else {
         blockers.push({
-          gate: gateName,
+          gate: 'referee',
           waivable: false,
           stale: true,
-          message: `${gateName} review is stale relative to current .tex content (re-run paper-referee if math changed, or pass confirmMicroEdit:true with staleDiffSummary for verified non-math wording tweaks)`,
+          message: unchanged
+            ? 'Confirm the editorial changes with confirmMicroEdit or obtain a fresh blind review.'
+            : 'The reviewed content changed or cannot be verified. Obtain a fresh blind review.',
         });
       }
     }
-    if (waivedApplied.length > 0) {
-      warnings.push(`${gateName} human override waived: ${waivedApplied.map(w => `${w.issueId} (${w.reason})`).join('; ')}`);
-    }
-    return { stale, openMustFix, waivedApplied };
-  };
-
-  let refereeGate = { stale: false, openMustFix: [], waivedApplied: [] };
-  if (effectiveScope === 'math') {
-    refereeGate = checkRoleGate('referee', refereeReviews);
-  } else {
-    warnings.push(`Revision scope "${effectiveScope}" bypassed fresh mathematical referee gate (compile + citation hygiene still enforced).`);
   }
 
   const stamp = blockers.length === 0 ? 'READY' : 'DRAFT';
@@ -795,8 +804,9 @@ export function evaluateReadinessGate({
     ...(citationDigest ? { citationDigest } : {}),
     blockers,
     warnings,
-    waivedApplied: [...refereeGate.waivedApplied],
-    stale: { referee: refereeGate.stale, citation: citationAuditStale },
+    waivedApplied,
+    ...(microEdit && { microEdit }),
+    stale: { referee: refereeStale, citation: citationAuditStale },
   };
 }
 
@@ -815,6 +825,7 @@ export function renderDeliveryManifest({
     `- **Paper ID**: \`${paperMeta.paperId}\``,
     `- **Version**: \`${version}\``,
     `- **Release Stamp**: **\`${badge}\`**`,
+    `- **Revision scope**: \`${gate.revisionScope}\``,
     `- **Manuscript Digest**: \`${gate.manuscriptDigest}\``,
     `- **Delivered At**: ${new Date().toISOString()}`,
     `- **Sources**: ${paperMeta.sources.map(s => `${s.label} (\`${s.projectId}\`: ${s.headlineFactIds.join(', ')})`).join('; ')}`,

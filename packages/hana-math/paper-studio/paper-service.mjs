@@ -4,6 +4,8 @@
 // and shared delivery checks for Editor and external requests.
 import * as fs from 'node:fs/promises';
 import path from 'node:path';
+import { constants } from 'node:fs';
+import { createHash, randomUUID } from 'node:crypto';
 import { createProjectReadQuery } from './project-read-query.mjs';
 import { createPaperStore, validatePaperId, validateVersion } from './paper-store.mjs';
 import { createPaperSourceReader } from './paper-source-reader.mjs';
@@ -18,7 +20,6 @@ import {
   readManuscriptTexFiles,
 } from './paper-tools.mjs';
 import {
-  REVISION_SCOPES,
   computeOpenMustFixIssues,
   evaluateReadinessGate,
   renderDeliveryManifest,
@@ -49,6 +50,38 @@ function fail(code, message, extra = {}) {
 
 function check(ok, code, message, extra) {
   if (!ok) throw fail(code, message, extra);
+}
+
+async function artifactEvidence(file) {
+  const handle = await fs.open(file, constants.O_RDONLY | constants.O_NOFOLLOW).catch(error => {
+    if (error.code === 'ENOENT' || error.code === 'ELOOP') return null;
+    throw error;
+  });
+  if (!handle) return null;
+  try {
+    const stat = await handle.stat();
+    if (!stat.isFile() || !stat.size) return null;
+    const hash = createHash('sha256');
+    for await (const chunk of handle.createReadStream({ autoClose: false })) hash.update(chunk);
+    return { bytes: stat.size, sha256: hash.digest('hex') };
+  } finally {
+    await handle.close();
+  }
+}
+
+async function checkFrozenArtifacts(status, digest, pdf, zipPath, manifestPath) {
+  const evidence = status.artifacts;
+  if (!evidence) return [{ gate: 'artifacts', waivable: false,
+    message: 'This frozen version has no saved artifact digests. The original delivery cannot be verified.' }];
+  const [zip, manifest] = await Promise.all([artifactEvidence(zipPath), artifactEvidence(manifestPath)]);
+  return [
+    ['manuscript', status.manuscriptDigest, digest],
+    ['main.pdf', evidence.pdf?.sha256, pdf?.sha256],
+    ['arxiv-source.zip', evidence.zip?.sha256, zip?.sha256],
+    ['DELIVERY_MANIFEST.md', evidence.manifest?.sha256, manifest?.sha256],
+  ].filter(([, saved, actual]) => !actual || actual !== saved).map(([file]) => ({
+    gate: 'artifacts', waivable: false, message: `Frozen ${file} is missing or differs from the delivered version.`,
+  }));
 }
 
 export function createPaperService(sdk, {
@@ -195,125 +228,19 @@ export function createPaperService(sdk, {
   }
 
   /** Single-action delivery shared by math_paper(deliver) and internal paper_deliver. */
-  async function deliver({
-    paperId,
-    version = null,
-    waiveIssues = [],
-    confirmMicroEdit = false,
-    staleDiffSummary = null,
-    revisionScope = undefined,
-  } = {}, fromEditor = false) {
-    const pid = validatePaperId(paperId);
-    const meta = await store.readPaperMeta(pid);
-    const ver = version ? validateVersion(version) : (meta.currentVersion || meta.latestVersion || 'v1');
-    const versionStatus = await store.readVersionStatus(pid, ver);
+  async function deliver(args, fromEditor = false) {
+    const result = await store.withDelivery(args?.paperId, writes => prepareDelivery(args, fromEditor, writes));
+    const { nextHint, mode, ...decision } = result;
+    if (!decision.artifacts) return decision;
 
-    const buildDir = store.absolutePath(pid, `versions/${ver}/builds/latest`);
-    const manuscriptDir = store.absolutePath(pid, `versions/${ver}/manuscript`);
-    const pdfPath = path.join(buildDir, 'main.pdf');
-
-    let pdfStat = null;
-    try { pdfStat = await fs.stat(pdfPath); } catch { pdfStat = null; }
-    check(pdfStat && pdfStat.isFile() && pdfStat.size > 0, 'PAPER_DELIVER_NO_PDF',
-      `Version ${ver} has no compiled non-empty main.pdf; run paper_compile first`);
-
-    const digestInfo = await store.computeManuscriptDigest(pid, ver);
-    const { texScan, compileSummary, bblBytes } = await readDeliveryCitations(store, pid, ver, digestInfo);
-    const baseVersionDiff = versionStatus.baseVersion
-      ? await computeVersionManuscriptDiff(store, pid, versionStatus.baseVersion, ver)
-        .catch(() => ({ baseVersion: versionStatus.baseVersion, version: ver, complete: false }))
-      : null;
-    const effectiveRevisionScope = versionStatus.pipeline === 'polish'
-      && baseVersionDiff?.complete && REVISION_SCOPES.includes(revisionScope) ? revisionScope : 'math';
-    const [headlineCheck, ledger, citationReviews, refereeReviews, latestDiagnosis] = await Promise.all([
-      reader.verifyHeadlineFacts(meta.sources),
-      store.readJson(pid, 'REFERENCE_LEDGER.json'),
-      texScan.citeKeys.length ? loadVersionReviews(store, pid, ver, 'citation') : [],
-      effectiveRevisionScope === 'math' ? loadVersionReviews(store, pid, ver, 'referee') : [],
-      readingDiagnosis(store, pid, versionStatus),
-    ]);
-    const base = effectiveRevisionScope === 'prose_only' && texScan.citeKeys.length && !citationReviews.length
-      ? await store.readVersionStatus(pid, versionStatus.baseVersion) : null;
-    const gate = evaluateReadinessGate({
-      baseCitationDigest: base?.frozen && base.status === 'READY' ? base.citationDigest : null,
-      manuscriptDigest: digestInfo.digest,
-      texDigest: digestInfo.texDigest,
-      citationDigest: digestInfo.citationDigest,
-      compileSummary,
-      texScan,
-      headlineCheck,
-      ledger,
-      citationReviews,
-      refereeReviews,
-      waivedIssues: waiveIssues,
-      confirmMicroEdit,
-      staleDiffSummary,
-      pipeline: versionStatus?.pipeline || 'draft',
-      revisionScope: effectiveRevisionScope,
-    });
-
-    const promoted = gate.ready && !versionStatus.frozen;
-    const frozen = promoted || versionStatus.frozen;
-    const stamp = frozen ? 'READY' : `DRAFT-${ver}`;
-    const decision = {
-      ok: true, paperId: pid, version: ver, stamp, ready: gate.ready, promoted, frozen,
-      revisionScope: gate.revisionScope,
-      currentVersion: promoted ? ver : meta.currentVersion,
-      manuscriptDigest: digestInfo.digest,
-      ...(baseVersionDiff ? { baseVersionDiff } : {}),
-      blockers: gate.blockers,
-      warnings: gate.warnings,
-      waivedApplied: gate.waivedApplied,
-      readerDiagnosis: latestDiagnosis ? {
-        file: latestDiagnosis.file, mode: latestDiagnosis.data.mode,
-        summary: latestDiagnosis.data.summary, issueCount: latestDiagnosis.data.issues.length,
-      } : null,
-    };
-    // Keep the original delivery and its manifest intact after a failed recheck.
-    if (!gate.ready && versionStatus.frozen) return decision;
-    const nextHint = promoted && checkupRequest(pid, versionStatus, latestDiagnosis);
-    if (promoted) {
-      await store.promoteVersion(pid, ver, {
-        manuscriptDigest: digestInfo.digest,
-        warnings: gate.warnings,
-        waivedIssues: gate.waivedApplied,
-        deferReading: !fromEditor && Boolean(nextHint),
-      });
-    } else if (!versionStatus.frozen) {
-      await store.markVersionDraft(pid, ver, {
-        blockers: gate.blockers,
-        warnings: gate.warnings,
-        manuscriptDigest: digestInfo.digest,
-      });
-    }
-
-    const zipPath = path.join(buildDir, 'arxiv-source.zip');
-    check(texCompiler && typeof texCompiler.packageArxivSource === 'function',
-      'PAPER_DELIVER_COMPILER_REQUIRED', 'TeX compiler service is required to package arxiv-source.zip');
-    const archiveInfo = await texCompiler.packageArxivSource({
-      manuscriptDir,
-      bblBytes,
-      outputZipPath: zipPath,
-    });
-
-    const manifestText = renderDeliveryManifest({
-      paperMeta: meta,
-      version: ver,
-      gate,
-      compileSummary,
-      archiveInfo,
-    });
-    const manifestPath = path.join(buildDir, 'DELIVERY_MANIFEST.md');
-    await fs.writeFile(manifestPath, manifestText, 'utf8');
-
-    const staged = [];
+    const { paperId: pid, version: ver, stamp, artifacts } = decision;
     for (const item of [
-      { filePath: pdfPath, name: `${pid}-${ver}-${stamp}.pdf`, mime: 'application/pdf' },
-      { filePath: zipPath, name: `${pid}-${ver}-arxiv-source.zip`, mime: 'application/zip' },
-      { filePath: manifestPath, name: `DELIVERY_MANIFEST-${ver}.md`, mime: 'text/markdown' },
+      { filePath: artifacts.pdfPath, name: `${pid}-${ver}-${stamp}.pdf`, mime: 'application/pdf' },
+      { filePath: artifacts.zipPath, name: `${pid}-${ver}-arxiv-source.zip`, mime: 'application/zip' },
+      { filePath: artifacts.manifestPath, name: `DELIVERY_MANIFEST-${ver}.md`, mime: 'text/markdown' },
     ]) {
       const receipt = await stageOptionalAttachment(item.filePath, item.name, item.mime);
-      if (receipt) staged.push(receipt);
+      if (receipt) artifacts.staged.push(receipt);
     }
 
     const refreshedMeta = await store.readPaperMeta(pid);
@@ -328,17 +255,137 @@ export function createPaperService(sdk, {
     return {
       ...decision,
       currentVersion: refreshedMeta.currentVersion,
-      ...(fromEditor && nextHint ? { nextHint, checkupMode: checkupMode(versionStatus) } : {}),
+      ...(fromEditor && nextHint ? { nextHint, checkupMode: mode } : {}),
+    };
+  }
+
+  async function prepareDelivery(args, fromEditor, writes) {
+    const pid = args.paperId;
+    const meta = await store.readPaperMeta(pid);
+    const ver = args.version ? validateVersion(args.version) : (meta.currentVersion || meta.latestVersion || 'v1');
+    const status = await store.readVersionStatus(pid, ver);
+    const frozen = status.frozen || status.status === 'READY';
+    const build = `versions/${ver}/builds/latest`;
+    const pdfPath = store.absolutePath(pid, `${build}/main.pdf`);
+    const zipPath = store.absolutePath(pid, `${build}/arxiv-source.zip`);
+    const manifestPath = store.absolutePath(pid, `${build}/DELIVERY_MANIFEST.md`);
+    const pdf = await artifactEvidence(pdfPath);
+    check(frozen || pdf, 'PAPER_DELIVER_NO_PDF',
+      `Version ${ver} has no compiled non-empty main.pdf; run paper_compile first`);
+
+    const [digestInfo, original] = await Promise.all([
+      store.computeManuscriptDigest(pid, ver, status.baseVersion ? { includeManuscript: true } : { includeCitationSources: true }),
+      status.baseVersion ? store.computeManuscriptDigest(pid, status.baseVersion, { includeManuscript: true }).catch(() => null) : null,
+    ]);
+    const { texScan, compileSummary, bblBytes } = await readDeliveryCitations(store, pid, ver, digestInfo);
+    const baseVersionDiff = original ? computeVersionManuscriptDiff(original, digestInfo)
+      : status.baseVersion ? { baseVersion: status.baseVersion, version: ver, complete: false } : null;
+    const [headlineCheck, ledger, citationReviews, refereeReviews, latestDiagnosis, base] = await Promise.all([
+      reader.verifyHeadlineFacts(meta.sources),
+      store.readJson(pid, 'REFERENCE_LEDGER.json'),
+      texScan.citeKeys.length ? loadVersionReviews(store, pid, ver, 'citation') : [],
+      loadVersionReviews(store, pid, ver, 'referee'),
+      readingDiagnosis(store, pid, status),
+      baseVersionDiff?.complete ? store.readVersionStatus(pid, status.baseVersion) : null,
+    ]);
+    const review = refereeReviews.at(-1);
+    const microEdit = status.microEdit;
+    const gate = evaluateReadinessGate({
+      base: base?.frozen && base.status === 'READY' && base.manuscriptDigest === original.digest
+        ? { bodyDigest: original.bodyDigest, texDigest: original.texDigest, citationDigest: base.citationDigest } : null,
+      bodyDigest: digestInfo.bodyDigest,
+      manuscriptDigest: digestInfo.digest,
+      texDigest: digestInfo.texDigest,
+      citationDigest: digestInfo.citationDigest,
+      compileSummary,
+      texScan,
+      headlineCheck,
+      ledger,
+      citationReviews,
+      refereeReviews,
+      waivedIssues: frozen ? status.waivedIssues : args.waiveIssues,
+      confirmMicroEdit: frozen
+        ? microEdit && microEdit.round === review?.round && microEdit.reviewedTexDigest === review?.texDigest
+          && microEdit.bodyDigest === digestInfo.bodyDigest
+        : args.confirmMicroEdit,
+      staleDiffSummary: frozen ? microEdit?.summary : args.staleDiffSummary,
+      pipeline: status.pipeline,
+      revisionScope: frozen ? status.revisionScope : args.revisionScope,
+    });
+
+    const blockers = frozen
+      ? [...gate.blockers, ...await checkFrozenArtifacts(status, digestInfo.digest, pdf, zipPath, manifestPath)]
+      : gate.blockers;
+    const promoted = gate.ready && !frozen;
+    const decision = {
+      ok: true, paperId: pid, version: ver, stamp: frozen || promoted ? 'READY' : `DRAFT-${ver}`,
+      ready: !blockers.length, promoted, frozen: frozen || promoted,
+      revisionScope: gate.revisionScope,
+      currentVersion: promoted ? ver : meta.currentVersion,
+      manuscriptDigest: digestInfo.digest,
+      ...(baseVersionDiff ? { baseVersionDiff } : {}),
+      blockers,
+      warnings: gate.warnings,
+      waivedApplied: gate.waivedApplied,
+      readerDiagnosis: latestDiagnosis ? {
+        file: latestDiagnosis.file, mode: latestDiagnosis.data.mode,
+        summary: latestDiagnosis.data.summary, issueCount: latestDiagnosis.data.issues.length,
+      } : null,
+    };
+
+    const nextHint = promoted && checkupRequest(pid, status, latestDiagnosis);
+    if (frozen && !decision.ready) return decision;
+    let evidence = status.artifacts;
+    if (!frozen) {
+      if (promoted) {
+        check(pdf.bytes === compileSummary.pdfBytes && (!compileSummary.pdfSha256 || pdf.sha256 === compileSummary.pdfSha256),
+          'PAPER_DIGEST_MISMATCH', 'The PDF differs from the compiled output. Recompile before delivery.');
+      }
+      check(typeof texCompiler?.packageArxivSource === 'function',
+        'PAPER_DELIVER_COMPILER_REQUIRED', 'TeX compiler service is required to package arxiv-source.zip');
+      const outputZipPath = `${zipPath}.${randomUUID()}.tmp`;
+      try {
+        const archiveInfo = await texCompiler.packageArxivSource({
+          manuscriptDir: store.absolutePath(pid, `versions/${ver}/manuscript`), bblBytes, outputZipPath,
+        });
+        const zip = await artifactEvidence(outputZipPath);
+        check(zip && zip.bytes === archiveInfo.bytes && (!archiveInfo.sha256 || archiveInfo.sha256 === zip.sha256),
+          'PAPER_DELIVER_FAILED', 'The source package is missing or does not match the generated archive.');
+        await fs.rename(outputZipPath, zipPath);
+        const text = renderDeliveryManifest({
+          paperMeta: meta, version: ver, gate, compileSummary: { ...compileSummary, pdfSha256: pdf.sha256 },
+          archiveInfo: { ...archiveInfo, sha256: zip.sha256 },
+        });
+        const manifest = await writes.writeText(pid, `${build}/DELIVERY_MANIFEST.md`, text);
+        evidence = { pdf, zip, manifest, zipEntries: archiveInfo.entries, includesBbl: archiveInfo.includesBbl };
+      } finally {
+        await fs.rm(outputZipPath, { force: true });
+      }
+      if (promoted) {
+        await writes.promoteVersion(pid, ver, {
+          manuscriptDigest: digestInfo.digest,
+          warnings: gate.warnings,
+          waivedIssues: gate.waivedApplied,
+          revisionScope: gate.revisionScope,
+          microEdit: gate.microEdit,
+          artifacts: evidence,
+          deferReading: !fromEditor && Boolean(nextHint),
+        });
+      } else {
+        await writes.markVersionDraft(pid, ver, {
+          blockers: gate.blockers,
+          warnings: gate.warnings,
+          manuscriptDigest: digestInfo.digest,
+        });
+      }
+    }
+
+    return {
+      ...decision, nextHint, mode: checkupMode(status),
       artifacts: {
-        pdfPath,
-        pdfBytes: pdfStat.size,
-        pdfPages: compileSummary?.pdfPages ?? 0,
-        zipPath,
-        zipBytes: archiveInfo.bytes,
-        zipEntries: archiveInfo.entries,
-        includesBbl: archiveInfo.includesBbl,
-        manifestPath,
-        staged,
+        pdfPath, pdfBytes: evidence.pdf.bytes, pdfPages: compileSummary?.pdfPages ?? 0,
+        zipPath, zipBytes: evidence.zip.bytes, zipEntries: evidence.zipEntries, includesBbl: evidence.includesBbl,
+        manifestPath, staged: [],
       },
     };
   }
@@ -683,7 +730,7 @@ export function createPaperService(sdk, {
         status: st?.status || 'UNKNOWN',
         frozen: Boolean(st?.frozen),
         baseVersion: st?.baseVersion ?? null,
-        revisionScope: polishPlan?.revisionScope ?? st?.polishPlan?.revisionScope ?? null,
+        revisionScope: st?.frozen ? st.revisionScope ?? null : polishPlan?.revisionScope ?? st?.polishPlan?.revisionScope ?? null,
         sections,
         compile: compile ? {
           ok: compile.ok,

@@ -8,7 +8,7 @@ import path from 'node:path';
 import { createHash, randomBytes } from 'node:crypto';
 import { createContextStore, contextId } from '../context-service.mjs';
 import { loadPaperMeta, loadPaperProposals } from '../data-compat.mjs';
-import { isCitationSource, citationTexContext } from './paper-citation-context.mjs';
+import { isCitationSource, texContexts } from './paper-citation-context.mjs';
 import templates from '../messages.generated.mjs';
 import { substitute } from '../messages.mjs';
 import { blindVisible } from './paper-messages.mjs';
@@ -168,6 +168,29 @@ export function createPaperStore({ sdk = null, dataDir = sdk?.dataDir, store = n
   const ctxStore = store || createContextStore(dataDir);
   const rootDir = dataDir || path.dirname(ctxStore.absolute('papers'));
 
+  const edits = new Map();
+  const deliveries = new Set();
+  async function edit(pid, action) {
+    check(!deliveries.has(pid), 'PAPER_WRITE_BUSY', 'A delivery is in progress. Check the version before editing.');
+    edits.set(pid, (edits.get(pid) || 0) + 1);
+    try { return await action(); }
+    finally {
+      const left = edits.get(pid) - 1;
+      if (left) edits.set(pid, left);
+      else edits.delete(pid);
+    }
+  }
+
+  async function withDelivery(pid, action) {
+    validatePaperId(pid);
+    check(!deliveries.has(pid) && !edits.has(pid), 'PAPER_WRITE_BUSY', 'Wait for pending edits or delivery to finish.');
+    deliveries.add(pid);
+    try { return await action({ promoteVersion, markVersionDraft, writeText }); }
+    finally { deliveries.delete(pid); }
+  }
+
+  const guarded = fn => (pid, ...args) => edit(pid, () => fn(pid, ...args));
+
   const paperRel = (paperId, sub = '') => {
     const pid = validatePaperId(paperId);
     if (!sub) return `${PAPER_ROOT}/${pid}`;
@@ -176,6 +199,19 @@ export function createPaperStore({ sdk = null, dataDir = sdk?.dataDir, store = n
 
   function absolutePath(paperId, sub = '') {
     return ctxStore.absolute(paperRel(paperId, sub));
+  }
+
+  async function fileKey(paperId) {
+    const root = absolutePath(paperId);
+    const alias = await fs.stat(path.join(root, 'VERSIONS')).catch(error => {
+      if (error.code === 'ENOENT') return null;
+      throw error;
+    });
+    if (alias) {
+      const dir = await fs.stat(path.join(root, 'versions'));
+      if (dir.dev === alias.dev && dir.ino === alias.ino) return name => name.normalize().toLowerCase();
+    }
+    return name => name;
   }
 
   async function exists(relPath) {
@@ -229,17 +265,49 @@ export function createPaperStore({ sdk = null, dataDir = sdk?.dataDir, store = n
   }
 
   /** Enforce immutable version freeze for any write inside versions/vN/... */
-  async function assertWritablePath(paperId, relPath, { allowStatusPromotion = false, allowReviewArchive = false } = {}) {
+  async function assertWritablePath(paperId, relPath, { readerDiagnosis = false } = {}) {
     const norm = normalizeRelativePaperPath(relPath);
-    const match = /^versions\/(v[1-9][0-9]*)\/(.+)$/.exec(norm);
+    const match = /^versions\/(v[1-9][0-9]*)\/(.+)$/i.exec(norm);
     if (!match) return norm;
-    const [, ver, inner] = match;
+    const ver = match[1].toLowerCase(), inner = match[2];
     const frozen = await isVersionFrozen(paperId, ver);
     if (!frozen) return norm;
-    // Frozen READY versions are immutable. Only allow reading; refuse manuscript/status/build overwrites.
-    if (allowStatusPromotion && inner === 'status.json') return norm;
-    if (allowReviewArchive && inner.startsWith('reviews/')) return norm;
+    if (readerDiagnosis && /^reviews\/diagnosis-[^/]+\.json$/.test(inner)) return norm;
     throw fail('PAPER_VERSION_FROZEN', `Version ${ver} of ${paperId} is READY/frozen and cannot be modified (${norm})`);
+  }
+
+  async function assertEditable(paperId, version) {
+    const status = await readVersionStatus(paperId, version);
+    check(!status.frozen && status.status !== 'READY', 'PAPER_VERSION_FROZEN',
+      `Version ${version} is frozen and cannot be mutated`);
+    return status;
+  }
+
+  async function compileVersion(paperId, version, compiler) {
+    await assertEditable(paperId, version);
+    const { digest } = await computeManuscriptDigest(paperId, version);
+    const jobs = await ctxStore.mkdir('research/tex-jobs');
+    const buildDir = await fs.mkdtemp(path.join(jobs, 'paper-'));
+    try {
+      const result = await compiler.compileDirectory({
+        manuscriptDir: absolutePath(paperId, `versions/${version}/manuscript`),
+        buildDir,
+        manuscriptDigest: digest,
+      });
+      await edit(paperId, async () => {
+        await assertEditable(paperId, version);
+        check((await computeManuscriptDigest(paperId, version)).digest === digest,
+          'PAPER_DIGEST_MISMATCH', 'The manuscript changed during compilation. Recompile this version.');
+        const latest = await ctxStore.mkdir(paperRel(paperId, `versions/${version}/builds/latest`));
+        const files = await fs.readdir(buildDir);
+        for (const name of ['compile.log', 'main.pdf', 'main.bbl', 'summary.json']) {
+          if (files.includes(name)) await fs.rename(path.join(buildDir, name), path.join(latest, name));
+        }
+      });
+      return result;
+    } finally {
+      await fs.rm(buildDir, { recursive: true, force: true });
+    }
   }
 
   /** Create a new Paper Studio workspace with initial top-level docs and v1 scaffold. */
@@ -259,8 +327,9 @@ export function createPaperStore({ sdk = null, dataDir = sdk?.dataDir, store = n
     idempotencyKey = null,
   } = {}) {
     const normalizedSources = normalizeSources(sources);
-    const slug = typeof title === 'string' && blindVisible({ sources: normalizedSources }, title) ? title : '';
-    const pid = paperId ? validatePaperId(paperId) : generatePaperId(slug);
+    const candidate = paperId ? validatePaperId(paperId) : generatePaperId(title);
+    const pid = !paperId && !blindVisible({ sources: normalizedSources }, `${title}\n${candidate}`)
+      ? generatePaperId() : candidate;
     check(!(await exists(paperRel(pid, 'paper.json'))), 'PAPER_ALREADY_EXISTS', `Paper ${pid} already exists`);
 
     const now = Date.now();
@@ -348,7 +417,7 @@ export function createPaperStore({ sdk = null, dataDir = sdk?.dataDir, store = n
 
     if (!(await exists(paperRel(pid, 'versions/v1/status.json')))) {
       await createVersion(pid, { version: 'v1', pipeline: 'draft' });
-    } else {
+    } else if (!(await isVersionFrozen(pid, 'v1'))) {
       await ctxStore.mkdir(paperRel(pid, 'versions/v1/manuscript/sections'));
       await ctxStore.mkdir(paperRel(pid, 'versions/v1/reviews'));
       await ctxStore.mkdir(paperRel(pid, 'versions/v1/builds/latest'));
@@ -446,9 +515,7 @@ export function createPaperStore({ sdk = null, dataDir = sdk?.dataDir, store = n
   async function updateVersionStatus(paperId, version, patch = {}) {
     const pid = validatePaperId(paperId);
     const ver = validateVersion(version);
-    const current = await readVersionStatus(pid, ver);
-    check(!current.frozen && current.status !== 'READY', 'PAPER_VERSION_FROZEN',
-      `Version ${ver} is frozen and cannot be mutated`);
+    const current = await assertEditable(pid, ver);
     const next = {
       ...current,
       ...patch,
@@ -461,11 +528,14 @@ export function createPaperStore({ sdk = null, dataDir = sdk?.dataDir, store = n
   }
 
   /** Promote a version to READY, freeze it immutably, and monotonically advance currentVersion. */
-  async function promoteVersion(paperId, version, { manuscriptDigest = null, warnings = [], waivedIssues = [], deferReading = false } = {}) {
+  async function promoteVersion(paperId, version, {
+    manuscriptDigest = null, warnings = [], waivedIssues = [], deferReading = false,
+    revisionScope, microEdit, artifacts,
+  } = {}) {
     const pid = validatePaperId(paperId);
     const ver = validateVersion(version);
     const meta = await readPaperMeta(pid);
-    const status = await readVersionStatus(pid, ver);
+    const status = await assertEditable(pid, ver);
 
     if (meta.currentVersion) {
       const curNum = parseVersionNumber(meta.currentVersion);
@@ -486,6 +556,9 @@ export function createPaperStore({ sdk = null, dataDir = sdk?.dataDir, store = n
       frozen: true,
       manuscriptDigest: finalDigest,
       citationDigest: digestInfo.citationDigest,
+      revisionScope,
+      microEdit,
+      artifacts,
       blockers: [],
       warnings: Array.isArray(warnings) ? [...warnings] : [],
       waivedIssues: Array.isArray(waivedIssues) ? [...waivedIssues] : (status.waivedIssues || []),
@@ -501,14 +574,10 @@ export function createPaperStore({ sdk = null, dataDir = sdk?.dataDir, store = n
   async function markVersionDraft(paperId, version, { blockers = [], warnings = [], manuscriptDigest = null } = {}) {
     const pid = validatePaperId(paperId);
     const ver = validateVersion(version);
-    const status = await readVersionStatus(pid, ver);
-    check(!status.frozen && status.status !== 'READY', 'PAPER_VERSION_FROZEN',
-      `Version ${ver} is already READY and frozen`);
-    const digestInfo = await computeManuscriptDigest(pid, ver);
     return updateVersionStatus(pid, ver, {
       status: 'DRAFT',
       frozen: false,
-      manuscriptDigest: manuscriptDigest || digestInfo.digest,
+      manuscriptDigest: manuscriptDigest || (await computeManuscriptDigest(pid, ver)).digest,
       blockers: Array.isArray(blockers) ? [...blockers] : [],
       warnings: Array.isArray(warnings) ? [...warnings] : [],
     });
@@ -613,6 +682,7 @@ export function createPaperStore({ sdk = null, dataDir = sdk?.dataDir, store = n
   /** Compute deterministic SHA-256 digests over versions/<version>/manuscript/:
    *  - digest: all manuscript files (full release & compilation anchor)
    *  - texDigest: non-.bib files (mathematical source anchor for Blind Referee)
+   *  - bodyDigest: non-.bib files with editorial TeX changes normalized, including acknowledgments
    *  - citationDigest: bibliography and ordered TeX context (Stage 4 citation audit anchor)
    */
   async function computeManuscriptDigest(paperId, version, { includeCitationSources = false, includeManuscript = false } = {}) {
@@ -622,6 +692,7 @@ export function createPaperStore({ sdk = null, dataDir = sdk?.dataDir, store = n
     const files = await listFiles(pid, dirRel);
     const hasher = createHash('sha256');
     const texHasher = createHash('sha256');
+    const bodyHasher = createHash('sha256').update('hana-math:paper-body:v1\0');
     // v4 binds uncited body paragraphs too. A v3 receipt may have omitted a changed ending.
     const citationHasher = createHash('sha256').update('hana-math:paper-citation:v4\0');
     const citationSources = includeCitationSources ? {} : null;
@@ -630,27 +701,19 @@ export function createPaperStore({ sdk = null, dataDir = sdk?.dataDir, store = n
     for (const file of files) {
       const buf = await readFileRaw(pid, file);
       const localPath = file.slice(`${dirRel}/`.length);
-      hasher.update(localPath);
-      hasher.update('\0');
-      hasher.update(String(buf.length));
-      hasher.update('\0');
-      hasher.update(buf);
-      hasher.update('\0');
-
+      const include = (hash, bytes) => hash.update(localPath).update('\0').update(String(bytes.length)).update('\0').update(bytes).update('\0');
+      include(hasher, buf);
       if (manuscript) manuscript[localPath] = buf.toString('utf8');
       const lower = localPath.toLowerCase();
+      let context;
       if (isCitationSource(localPath)) {
         if (citationSources) citationSources[localPath] = buf.toString('utf8');
-        const context = lower.endsWith('.tex') ? citationTexContext(localPath, buf.toString('utf8')) : buf;
-        citationHasher.update(localPath).update('\0').update(String(context.length)).update('\0').update(context).update('\0');
+        if (lower.endsWith('.tex')) context = texContexts(localPath, buf.toString('utf8'));
+        include(citationHasher, context?.citation ?? buf);
       }
       if (!lower.endsWith('.bib')) {
-        texHasher.update(localPath);
-        texHasher.update('\0');
-        texHasher.update(String(buf.length));
-        texHasher.update('\0');
-        texHasher.update(buf);
-        texHasher.update('\0');
+        include(texHasher, buf);
+        include(bodyHasher, context?.body ?? buf);
       }
 
       manifest.push({
@@ -663,6 +726,7 @@ export function createPaperStore({ sdk = null, dataDir = sdk?.dataDir, store = n
       version: ver,
       digest: hasher.digest('hex'),
       texDigest: texHasher.digest('hex'),
+      bodyDigest: bodyHasher.digest('hex'),
       citationDigest: citationHasher.digest('hex'),
       ...(citationSources ? { citationSources } : {}),
       ...(manuscript ? { manuscript } : {}),
@@ -756,27 +820,32 @@ export function createPaperStore({ sdk = null, dataDir = sdk?.dataDir, store = n
   return Object.freeze({
     rootDir,
     absolutePath,
+    fileKey,
     resolveSafeAbsolute,
     createPaper,
-    ensurePaperScaffold,
+    ensurePaperScaffold: guarded(ensurePaperScaffold),
     readPaperMeta,
     writePaperMeta,
     listPapers,
     archivePaper,
-    createVersion,
+    createVersion: guarded(createVersion),
     readVersionStatus,
     readPolishPlan,
-    updateVersionStatus,
-    promoteVersion,
-    markVersionDraft,
+    updateVersionStatus: guarded(updateVersionStatus),
+    promoteVersion: (pid, ...args) => withDelivery(pid, () => promoteVersion(pid, ...args)),
+    markVersionDraft: guarded(markVersionDraft),
+    edit,
+    withDelivery,
+    compileVersion,
+    assertEditable: guarded(assertEditable),
     isVersionFrozen,
     readFileRaw,
     readText,
     readJson,
-    writeFileRaw,
-    writeText,
-    writeJson,
-    patchText,
+    writeFileRaw: guarded(writeFileRaw),
+    writeText: guarded(writeText),
+    writeJson: guarded(writeJson),
+    patchText: guarded(patchText),
     listFiles,
     computeManuscriptDigest,
     readProposals,
