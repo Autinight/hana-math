@@ -1,6 +1,6 @@
 # Hana Math 研究协作与全工具重写 · 施工总清单
 
-**施工中 · 2026-12-17。** 已核对 **113 / 167**。见[验收记录](#验收记录)。 共 167 个勾选项，含 57 个逐工具条目、核对边界和验收任务。原讨论①至㉚可在文末反查。勾选代表已有可复核的结果；设计确认、旧版复现、离线原型通过都不能代勾。本清单本身不启动开发、不授权部署。
+**施工中 · 2026-12-17。** 已核对 **139 / 167**。见[验收记录](#验收记录)。 共 167 个勾选项，含 57 个逐工具条目、核对边界和验收任务。原讨论①至㉚可在文末反查。勾选代表已有可复核的结果；设计确认、旧版复现、离线原型通过都不能代勾。本清单本身不启动开发、不授权部署。
 
 **实施**　[开工](#a-开工基线) · [先修缺陷](#b-优先修复) · [人员与权限](#c-私有研究员和项目授权) · [派工与停止](#d-派工改题额度和停止) · [首条消息](#e-首条消息与数学核验) · [消息与审查](#f-事件投递与定期审查) · [读回与查图](#g-研究工具与完整读回)
 
@@ -34,7 +34,7 @@
 | B21–B24 | `49fc8e3`，`research/handoff.mjs`、`research/run-execution.mjs` | `research-service` 的 B2 与 `handoff-commit` 共 14/14。旧 blocked 已回成功却开 3 轮且总结无摘要。现首轮三种交卷均只开 1 轮，次轮交卷开 2 轮，无交卷开 3 轮，正常仅 1 次总结。重复、失效、未决、停机、超时、落盘与清理失败均覆盖 | 限时流程。持久项目新事件单验 F |
 | B31–B32 | `525d3ba`，`paper-studio/` | `paper-studio-*.test.mjs` 88/88。`paper-studio-tools` 覆盖主编写入与补丁、独立记录归属、冻结、跨行与注释标记、内外交付路径 | 扫描与交付资格独立于 TeX 编译和模型判断 |
 | C01–C02 | `047cd3e`，`private-pool.mjs`、`ui/assets/researchers.mjs` | `private-pool` 覆盖空池、模板和配置复制、同显示名、重复罗马名、两服务并发抢名、超过七人、配置损坏和账本丢失。`private-project` 与新旧项目回归共 887/887 | 仅 App 身份与设置。真实实例单验 H |
-| C03–C11、X01–X02 | `e4c30b2`、`047cd3e`，`project/roster.mjs`、`horizons/access.mjs` | 十份角色卡与十一份 Skill 同步，相关 353 项通过。`private-project` 覆盖延后、显式空名单、Director 首发前落盘、旧权限拒绝、模型和选择漂移。`private-pool` 覆盖父子撤权 | 在接派工、旧入口拒绝、换任、分支和工具投影，尚未全验 |
+| C03–C11、X01–X02 | `e4c30b2`、`047cd3e`、`b84ec31`、`12c76e8`，`private-pool`、`private-project`、`main-goal-worker-integration` | 十份角色卡与十一份 Skill 同步。人员、恢复和派工等集成组 1,623/1,623。并发同名只有一人成功，显示名相同可共存。跨项目同名、名称复用、与宿主 ID 撞名均按稳定身份核对。延后建项与明确空名单分开。Director 首发前落实授权，Main、旧创建者和普通助手不能提权。只换模型、显示名不重发介绍，撤权、换任和分支重验 | C10–C11 另查实际消息。Host 中 ID 与姓名的解析顺序单列 H02 |
 | G16–G17、G37 | `80024e1`、`7cdf0cd`，`read-pages.mjs` | `complete-read-pages`、`worker-context`、`research-tools`、`project-references` 和论文等 213 项通过。`memory-phase1` 另核对真实 Core。长文首调有正文，换版、撤挂、撤销拒绝，空、部分与不可用分开 | 最终 Host 文本另验 G14–G15 |
 | G21–G28、X03 | `e56452f`，`graph_nav.py`、`read_pages.py`、`research/read-result.mjs` | `test_graph_nav_phase2c`、`test_memory_phase1` 18/18，App 图和权限相关 886/886。覆盖 A–E 双根、α 笔记、孤点、深链、稠密图、超页、换版、只读、限时与分支拒绝。默认 structure 与直接 full 逐边对照，diff 保留原组计数 | ㉘ 已撤回，没有新增三组分页 |
 | G31–G36 | `e56452f`，`memory.py`、`test_memory_phase1`、`memory-phase1` | 公共记录跨 Main 和 Worker 逐页比对，私人 offset 按实际条数，节选与正文凭据分开。U+2028/U+2029、坏行和版本漂移已验。read/search 的缺省、空值及 0、50、51、100、101 通过。同版 Host 38 个研究声明通过，非空无关参数按层拒绝 | G33–G34 继续核对新人员撤权和原生读取边界 |
@@ -75,6 +75,9 @@
 | G33、T07–08 | `research/run-execution`、`test_memory_phase1`、`memory-phase1`、`main-goal-worker-integration` | `test_private_positions_offset_search_and_isolation` 验证短命中全文、长文节选从头读、追加仍读原篇、错域和换版拒绝。G33 同一条 40,000 字符笔记从原委托逐页拼回，读期间撤权原先仍返回末页，修复后拒绝交付。TASK、超长指导、审查原文、词表单符号及改题通过。联合组 991 项通过，另 1 项旧子目标夹具移至绑定 Main 启动后该文件 4/4 | 未读 Hana 管理的真实笔记。分支指导的历史差异另记 X05 |
 | C05、J06 | `project-workers`、`main-control-service`、`research/run-store`、`private-results`、`main-events` | `7432ac4` → 新 → 旧 → 再升级合成演练。旧版曾能读新运行、改写新 Goal，分记录写 v2 后均拒绝且哈希不变。先停准入、核验结清，核对历史待启动未自启、同键一次、Main 线程、作者、笔记、配置、点数账与回执。错版只影响原答卷。八人授权一额度，第八位 Iris 开工，Dawn 被拒。未知旧身份给原因且其他项目可用。主线重跑三组演练和 1,623 项回归均通过 | 隔离副本、匹配 SDK、合成 Host、真实 Core。未修改安装实例。回退保留 v2 项目、Goal、运行及账目，只在匹配版本恢复，禁止改成 v1 |
 | T33、X05 | `project/refinement-orchestration`、`refinement/{scope,store}`、`read-pages` | `T33 branch selection` 同项目双分支实证查询、空命中、选列、任务归属、跨分支导入无写入、变更后身份和超页 L3 只计一次。保存长计划后按号读回，L4 超 40,000 字符的命题逐字拼回。`X02 refinement`、`proof-refinement-*`、`refiner-orchestration`、`agent-ergonomics-wave2`、`paper-*` 721/721，含七路径目录游标、传递前件、审核快照、恢复、固定来源和资源结算 | 合成数据。同条主线指导在分支 Core gm_get 返回 refinement_memory_isolated，worker_context(guidance) 仍可见。按 X05 后置指导继承决策，不改变分支审核或发布权 |
+| A07、T09、T20 | `research/verification.mjs`、`research/handoff.mjs`、`research-service`、`research-integration`、`worker-handoff-and-events` | `cold verifiers`、`sole verdict authority`、`B2 bounded handoff`、`F01 F02 F04 F09` 等通过。对照拒绝后重交、前件快照变化、判定和末句冲突、Core 拒写与写后读回。待审和无有效编号不能完成。阻塞与拆题保留摘要，限时交给总结、普通交给 Main、分支交给协调者 | 合成会话和真实 Core。未请求模型，未做形式化证明 |
+| T16–T19、T21–T24 | `test_memory_phase1`、`test_graph_nav_phase2c`、`test_fact_page`、`memory-phase1`、`test_subgoal_phase2a` | Core 九组 112/112。作者及目标关联、核验日志隔离、正文和索引分离、覆盖与折叠、检索排序、完整 ID、首调与继续、图边及方向半径见 B11–B15、G21–G26、G31–G37。按角色拒绝错域，换版不能拼接 | 参考挂载的读取另见 T13 |
+| T25–T32 | `test_main_graph_tools`、`test_fact_prune`、`test_revocation_precedence`、`test_subproject_phase3a`、`phase3-ownership-and-tool-matrix` | 同一组 112 项及 App 的 `Main fact runtime registration`、`revocation beats pruned` 通过。核对末端和闭包统计、双路线对照、可剪后缀及共享边界、基座只读、目标重开、替代和恢复顺序。按号取归档原文不恢复，撤销优先于副本 | 差异只比较两组。已撤回的三组分页未加回 |
 
 ## A 开工基线
 
@@ -84,7 +87,7 @@
 - [x] **A04** 校准当前实现的两处旧夹具。[Main 动作测试](../tests/worker-handoff-and-events.test.mjs)显式核对原六项和四项 `horizons_*`，保留创建者专用动作拒绝断言；[面板测试](../tests/paper-studio-roles.test.mjs)补入 Refiner，分别核对五个研究角色和五个论文角色的 ID。本机工作树中用 Node 26.13.1 验证，两个文件 7/7 通过。此结果仅限当时的夹具；若检出仍是旧断言，在 A03 记录差异并重新校准。新模式的动作集合仍由 T02 单独验收。
 - [x] **A05** 修复 `tests/project-concurrent-delivery.test.mjs` 的 Main 工具可见性、模拟调度回执和准备失败后挂起。重现 `TOOL_NOT_AVAILABLE`、`MAIN_CONTROL_SCHEDULE_UNCONFIRMED`，核对 `enabled: true`、`intervalMs: null` 等实际字段。原来只在内存补过的 2/2 不计入。
 - [ ] **A06** 对每项独立约束验证合法操作完整可用、真正越界时无错误副作用。为特殊输入保留专门分支前，先检查通用规则能否处理，或能否[明确失败并只暂停受影响的操作](development.md#限制的设计与验收)。按[限制审查](design/research-tools.md#如何审查一项限制)核对风险依据和同类入口。
-- [ ] **A07** 固定数学底线：文字研究，按原题的假设、量词、例外和结论执行。Worker 新候选只走 `fact_submit`，冷启动独立 Verifier 核验，校验候选与前件快照，Core 正式写入并读回确认。笔记、文献线索、Explorer 建议和交卷不作为已验 Fact；模型核验不等于形式化证明。
+- [x] **A07** 固定数学底线：文字研究，按原题的假设、量词、例外和结论执行。Worker 新候选只走 `fact_submit`，冷启动独立 Verifier 核验，校验候选与前件快照，Core 正式写入并读回确认。笔记、文献线索、Explorer 建议和交卷不作为已验 Fact；模型核验不等于形式化证明。
 
 **A03 失败与跳过。** `core-runtime` 26 项、`runtime-python-rejection` 2 项指向旧 Python 入口。`literature-service` 1 项按旧客户端名称断言，`memory-phase1` 1 项漏列工具。`project-concurrent-delivery` 2 项和 `ui` 的面板重试 1 项均在 120 秒取消。其余失败为 `contract-budget-and-hygiene` 1 项、`math-context-tool` 4 项、`operator-interview` 1 项、`worker-model-discovery` 1 项、`workspace-deferred-history` 5 项与 `workspace-init-recovery` 3 项。正在核实这些旧断言与当前契约的差异。Python 跳过真实数据对照 1 项及 Windows API / NTFS 6 项。
 
@@ -120,13 +123,13 @@
 
 - [x] **C01 · ⑨** 新私有池初始为空，与全局编程子代理池隔离。保留内置 Worker 模板；支持按模板创建、复制配置、编辑。每人有独立头像、显示名、罗马名、英文简介、工作规范、模型、Provider、思考强度和 `Cost`。复制只复制配置，不复制稳定身份、笔记、会话、授权或任务。
 - [x] **C02 · ⑨** 显示名只供 Austin 在设置、看板、后台和署名处查看，可中英混写、可重名。罗马名由 Austin 指定，全私有池唯一，不另取项目别名，不自动编号。新增、复制、改名在保存前核查，查重与保存不可被并发抢占；编辑排除自己，重名拒绝不伤原记录。
-- [ ] **C03 · ⑨** 后端用稳定身份及配置版本维护署名、任务、回执、私人笔记。同一人在多项目保持同一罗马名，但逐项目授权和隔离笔记。新成员复用旧名称不能接管旧身份。只改显示名不改调用名、不刷新团队名单。
-- [ ] **C04 · ⑨** 系统生成的 Agent 名单、工具参数、启动、状态、派工、指导、停止、交卷、退出、错误与恢复消息只按授权罗马名寻址，不输出显示名、槽位、模型、Provider、强度或内部人员 ID。后台把罗马名映射到获准身份。测试同名显示、同一人跨项目、罗马名与他人 Host ID 冲突、两人并发抢同名。
+- [x] **C03 · ⑨** 后端用稳定身份及配置版本维护署名、任务、回执、私人笔记。同一人在多项目保持同一罗马名，但逐项目授权和隔离笔记。新成员复用旧名称不能接管旧身份。只改显示名不改调用名、不刷新团队名单。
+- [x] **C04 · ⑨** 系统生成的 Agent 名单、工具参数、启动、状态、派工、指导、停止、交卷、退出、错误与恢复消息只按授权罗马名寻址，不输出显示名、槽位、模型、Provider、强度或内部人员 ID。后台把罗马名映射到获准身份。测试同名显示、同一人跨项目、罗马名与他人 Host ID 冲突、两人并发抢同名。
 - [x] **C05** 取消新池对旧七个编号槽位的依赖，验证超过七人的名单可完整保存和使用；不要把注册总数当作并发额度。旧项目保留旧模式、原始作者键和已派未启任务，映射只在后台。遇到无法确认的旧身份应说明原因，不自动合并或截断名单。
-- [ ] **C06** Director 接收 Austin 的名单与 `Capacity`，按罗马名解析，先持久化项目授权者、名单版本、成员及配置版本、额度，再允许首次启动。覆盖默认自动启动、显式延后启动和恢复。授权本身不启动 Worker；明确空名单不等于缺字段，缺授权不开放全池。
-- [ ] **C07** 罗马名缺失或冲突、配置失效、模型不可用、未授权时阻止启动并说明原因，显示名相同不阻断。首次提示、工具可见范围和实际派工校验读取同一份授权。更新核对预期版本；提交前复核会话、Main、Goal 代次、成员及当前权限。撤权后不能靠旧名单、旧游标或旧消息重新取得权限。
-- [ ] **C08** Main 仅见职责、Cost、可用状态及 Capacity。仅在换任、授权、罗马名或人员状态实际变化时按需更新；只换模型不重发介绍。新模式不要求 Main 先查模型，不能用旧 `assign/start` 参数覆盖模型或思考强度。核查 Explorer 覆盖入口；Explorer 仍只读，Verifier 由引擎安排，不是可派 Worker。
-- [ ] **C09** 新模式只有 Austin 的可信管理入口和经核实的 Director 能扩大授权名单。Main 只能调度已授权人员。核对换绑、复制、改配置、改角色、旧入口与恢复不能绕过授权；改配置、停接新任务与停止在途工作各自处理。子项目和精炼按 X02 共用准入检查。
+- [x] **C06** Director 接收 Austin 的名单与 `Capacity`，按罗马名解析，先持久化项目授权者、名单版本、成员及配置版本、额度，再允许首次启动。覆盖默认自动启动、显式延后启动和恢复。授权本身不启动 Worker；明确空名单不等于缺字段，缺授权不开放全池。
+- [x] **C07** 罗马名缺失或冲突、配置失效、模型不可用、未授权时阻止启动并说明原因，显示名相同不阻断。首次提示、工具可见范围和实际派工校验读取同一份授权。更新核对预期版本；提交前复核会话、Main、Goal 代次、成员及当前权限。撤权后不能靠旧名单、旧游标或旧消息重新取得权限。
+- [x] **C08** Main 仅见职责、Cost、可用状态及 Capacity。仅在换任、授权、罗马名或人员状态实际变化时按需更新；只换模型不重发介绍。新模式不要求 Main 先查模型，不能用旧 `assign/start` 参数覆盖模型或思考强度。核查 Explorer 覆盖入口；Explorer 仍只读，Verifier 由引擎安排，不是可派 Worker。
+- [x] **C09** 新模式只有 Austin 的可信管理入口和经核实的 Director 能扩大授权名单。Main 只能调度已授权人员。核对换绑、复制、改配置、改角色、旧入口与恢复不能绕过授权；改配置、停接新任务与停止在途工作各自处理。子项目和精炼按 X02 共用准入检查。
 - [ ] **C10 · ⑪** 从[角色卡](prompts/roles.md)和[当次消息](prompts/README.md#取稿路线)取稿，按[角色契约](design/role-writing-contract.md)逐阶段核对本人实际收到的身份、工作规范、工具和消息。读题指引归开工消息，审查范围与时点归 Beat，不把派工、停止和工具教程重复写进角色或每份委托。另验同事看到的授权名单，不照抄宿主可能夹带模型信息的 `description.md`。保留用户定制。
 - [ ] **C11 · ⑪** 内部研究、角色指令和工具说明用英文。按[共用书写规范](design/role-writing-contract.md#三每句话只承担一种工作)，每个角色的 `AGENTS.md` 只写一次 TeX 要求。抽查委托、笔记、命题、证明、核验意见与交卷摘要，确认新写的单个符号、行内及独立公式均用 TeX。保留原题、直接引文和历史原文；面向 Austin 的文字按其语言。分开测试新建、复制、模板同步和旧实例升级。
 
@@ -246,30 +249,30 @@
 - [ ] **T06** `math_research`：run、status、result、stop、setup_status、set_tool_mode。保留限时和归属语义，重点重测 B2、结果与终态。
 - [x] **T07** `math_worker_context`：assignment、guidance、glossary 三个 section；题版、超长指导、精确符号和项目/全局定义来源。
 - [x] **T08** `math_local_memory`：read、append、search。落实 G32–G34、G36，不开放给其他研究员。
-- [ ] **T09** `math_worker_handoff`：completed 须附有效已验编号；blocked、needs_split 可省编号，分别写明障碍、拆题理由。核对待审拒绝、委托版本、时效、完整摘要、分模式收件人和回执。
+- [x] **T09** `math_worker_handoff`：completed 须附有效已验编号；blocked、needs_split 可省编号，分别写明障碍、拆题理由。核对待审拒绝、委托版本、时效、完整摘要、分模式收件人和回执。
 - [ ] **T10** `math_verification_report`：独立身份、当前候选、唯一报告、correct/wrong 与三种可选问题分类；不把缺分类当成无问题。
 - [ ] **T11** `math_subgoal`：create、update、solve、abandon、reopen、list、get、delegate、subproject_status、subproject_message、subproject_extend、subproject_resume、subproject_merge、subproject_abort。区分普通与限时；折叠、重开和子项目入口不能越权。
 - [ ] **T12** `math_subgoal_read`：list、get；状态筛选、目标编号、目录是否完整和按号读取，保持只读。
 - [ ] **T13** `math_reference_read`：list、docs、fact_graph_map、fact_search、fact_get、graph_neighbors、gm_recent、gm_search、gm_get。验证单挂载省略、重名消歧、撤挂、长文与 G37。
 - [x] **T14** `math_explore`：spawn、reply、status、result、stop、list。Explorer 只读、建议不可直接入图；其 reply 不等于新增 Worker reply。
 - [x] **T15** `search_arxiv_theorems`：查询、数量、长结果、文献标识、网络失败与无结果分开；逐角色核实路由。搜索线索不代替核查原文。
-- [ ] **T16** `gm_add`：频道、证据、作者、当前委托、默认/显式/解除子目标链接；禁止模型伪写核验日志。
-- [ ] **T17** `gm_search`：检索正文，返回可定位的摘要；区分已验、折叠与无匹配。覆盖 G35。
-- [ ] **T18** `gm_recent`：作者、子目标、频道筛选和向前翻目录；目录游标不能当作单篇续读。
-- [ ] **T19** `gm_get`：完整 ID 直读，短文原样、长文首页与续读，跨角色、跨版本测试。
-- [ ] **T20** `fact_submit`：证明、前件、核验、回读和事件顺序；不以预检或 `pending` 冒充成功。
-- [ ] **T21** `fact_get`：已知完整 ID 直取，测短文、超限首调有正文、显式起页、同版续读、前件与失效提示。归档只读另验。
-- [ ] **T22** `fact_search`：关键词命中、完整命题和编号、结果排序与长结果；搜索不充当全量枚举。
-- [ ] **T23** `fact_graph_map`：按 G23、G25 取全图；相同可见范围两种模式逐边一致。
-- [ ] **T24** `graph_neighbors`：按 G21、G22、G25 选择视角、方向和正整数半径。
-- [ ] **T25** `fact_frontier`：末端判定、深度、闭包规模、种子、子目标与完整命题，列表上限和正文完整性分别报告。
-- [ ] **T26** `fact_closure`：按 G24–G26 查根及所有前件，普通 Worker 只读。
-- [ ] **T27** `fact_diff`：按 G26–G28 比较两组末端，保留统计与截断提示，不做三组分页。
-- [ ] **T28** `fact_prune_preview`：只读预览，区分可剪集合、共享边界、受影响子目标和应重新评估的下游。
-- [ ] **T29** `fact_prune`：核对活跃下游、只读种子、替代关系、原因与结项依赖，不把剪枝当撤销。
-- [ ] **T30** `fact_pruned_search`：返回完整命题、理由、替代与恢复条件，Main 只读查原文无需先恢复。
-- [ ] **T31** `fact_unprune`：仅有权角色能显式恢复；缺依赖、被撤销和旧代只读状态不能绕过。
-- [ ] **T32** `fact_revoke`：正式纠错与级联，撤销优先于活动副本和已剪枝副本；复验子目标、基座和版本有效性。
+- [x] **T16** `gm_add`：频道、证据、作者、当前委托、默认/显式/解除子目标链接；禁止模型伪写核验日志。
+- [x] **T17** `gm_search`：检索正文，返回可定位的摘要；区分已验、折叠与无匹配。覆盖 G35。
+- [x] **T18** `gm_recent`：作者、子目标、频道筛选和向前翻目录；目录游标不能当作单篇续读。
+- [x] **T19** `gm_get`：完整 ID 直读，短文原样、长文首页与续读，跨角色、跨版本测试。
+- [x] **T20** `fact_submit`：证明、前件、核验、回读和事件顺序；不以预检或 `pending` 冒充成功。
+- [x] **T21** `fact_get`：已知完整 ID 直取，测短文、超限首调有正文、显式起页、同版续读、前件与失效提示。归档只读另验。
+- [x] **T22** `fact_search`：关键词命中、完整命题和编号、结果排序与长结果；搜索不充当全量枚举。
+- [x] **T23** `fact_graph_map`：按 G23、G25 取全图；相同可见范围两种模式逐边一致。
+- [x] **T24** `graph_neighbors`：按 G21、G22、G25 选择视角、方向和正整数半径。
+- [x] **T25** `fact_frontier`：末端判定、深度、闭包规模、种子、子目标与完整命题，列表上限和正文完整性分别报告。
+- [x] **T26** `fact_closure`：按 G24–G26 查根及所有前件，普通 Worker 只读。
+- [x] **T27** `fact_diff`：按 G26–G28 比较两组末端，保留统计与截断提示，不做三组分页。
+- [x] **T28** `fact_prune_preview`：只读预览，区分可剪集合、共享边界、受影响子目标和应重新评估的下游。
+- [x] **T29** `fact_prune`：核对活跃下游、只读种子、替代关系、原因与结项依赖，不把剪枝当撤销。
+- [x] **T30** `fact_pruned_search`：返回完整命题、理由、替代与恢复条件，Main 只读查原文无需先恢复。
+- [x] **T31** `fact_unprune`：仅有权角色能显式恢复；缺依赖、被撤销和旧代只读状态不能绕过。
+- [x] **T32** `fact_revoke`：正式纠错与级联，撤销优先于活动副本和已剪枝副本；复验子目标、基座和版本有效性。
 - [x] **T33** `math_proof_refinement`：核对 plan_save、plan_get、plan_start、branch_list、branch_get、import_facts、task_create、task_list、task_get、task_transition、context_layer、branch_memory_add、run_worker、stop_worker、prepare_review、report_error、resolve_error。不得恢复已退役动作或改批次预算、分支权限、审批流程。
 
 ### 论文工作室 9 项
@@ -332,7 +335,7 @@
 
 X01–X04 已由 Austin 确认，须按对应实现与验收证据勾选。X05–X08 核对范围，不擅自启动。工程实现由开发者根据公开接口与验证结果选择，不把权限决定留给代码推断。
 
-- [ ] **X01 · 已定** 按 C06–C09 验证名单增权限定 Austin 本人和经核实的 Director。普通助手、Main、旧 `creator` 身份或知道罗马名均不能扩大新名单。旧项目管理权不变。
+- [x] **X01 · 已定** 按 C06–C09 验证名单增权限定 Austin 本人和经核实的 Director。普通助手、Main、旧 `creator` 身份或知道罗马名均不能扩大新名单。旧项目管理权不变。
 - [x] **X02 · 已定** 子项目只继承明确指定且仍获父项目授权的子集，缺省不继承全员。父子共享 `Capacity`，精炼须同时满足点数和原并发上限。测正整数配置、余额为零、跨项目争用、撤权和恢复。余额共享不开放跨项目资料。见 [D2](#d2-并发按点数结算)。
 - [x] **X03 · ⑳ 已定、㉘ 撤回** 按 G17 验长证明首调有正文；按 G23–G25 验全图与闭包缺省 `structure`、可直接 `full`。按 G27 确认未引入 `fact_diff` 三组独立分页。
 - [x] **X04 · 已定** 按 E07 和 [V3](prompts/research.md#v3-反馈)验退稿意见不依赖分类。传输受限须明示未完并提供获准的同版读回，不以建议代替问题，不强求分类，不改变核验和登记条件。

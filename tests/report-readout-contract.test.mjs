@@ -92,10 +92,16 @@ test('mock report stop and ordinary project actions retain their existing error 
   const out = await stop(stoppedRow); assert.equal(out.isError, true); assert.deepEqual(out.details, stoppedRow);
 
   const failed = { projectId, state: 'failed', error: 'FIXTURE_FAILURE' };
-  const tool = await reportReadoutTool(t, { status: async () => failed, doctor: async () => failed, result: async () => failed, start: async () => failed });
-  for (const [action, isError, args] of [['status', false, {}], ['doctor', false, {}], ['result', true, {}], ['start', true, {}]]) {
+  const tool = await reportReadoutTool(t, { status: async () => failed, doctor: async () => failed, result: async () => failed });
+  for (const [action, isError, args] of [['status', false, {}], ['doctor', false, {}], ['result', true, {}]]) {
     const res = await tool.execute({ action, projectId, ...args, context }); assert.equal(res.isError, isError, action); assert.deepEqual(res.details, failed, action);
   }
+  const input = { action: 'start', projectId, context };
+  assert.equal((await tool.execute(input)).details.error.code, 'RESEARCH_TOOL_INVALID_INPUT');
+  const main = await reportReadoutTool(t, { start: async () => failed }, 'math_project_main');
+  const res = await main.execute(input);
+  assert.equal(res.isError, true);
+  assert.deepEqual(res.details, failed);
 });
 
 test('retired legacy paper actions are rejected on math_project', async t => {
