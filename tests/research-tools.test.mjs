@@ -1301,6 +1301,29 @@ test('M04 doctor registers a readonly action and keeps coded diagnostic failures
   assert.equal(calls.length, 1);
 });
 
+test('G14 Main and operator can read complete run diagnostics in order', async t => {
+  const f = await fixture(t, { nativeProjects: true });
+  const runs = Array.from({ length: 450 }, (_, i) => ({
+    workerId: 'worker-1', runId: 'run-history-' + i, state: 'completed', cleanupPending: false,
+  }));
+  f.projects.doctor = async args => {
+    assert.deepEqual(args, { projectId: PROJECT });
+    return { projectId: PROJECT, runs };
+  };
+  for (const name of ['math_project', 'math_project_main']) {
+    const records = [];
+    let cursor;
+    do {
+      const response = await f.execute(name, { action: 'doctor', projectId: PROJECT, ...(cursor && { cursor }) });
+      assert.equal(response.isError, false);
+      assert.ok(Buffer.byteLength(response.content[0].text) <= 32768);
+      records.push(...resultText(response).runs);
+      cursor = response.details.nextCursor;
+    } while (cursor);
+    assert.deepEqual(records, runs);
+  }
+});
+
 test('worker_models is paged only for legacy Main and rejects invalid bounds', async t => {
   const f = await fixture(t, { nativeProjects: true });
   const { properties } = f.tools.get('math_project_main').parameters;

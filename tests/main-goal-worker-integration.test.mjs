@@ -1919,6 +1919,41 @@ test('F01 F02 F04 F09 real Core Fact and long handoff are independent of a stage
   assert.ok(receipts.every(r => r.attempts.length === 1 && r.attempts[0].sessionId === h.main.sessionId && !r.processed));
 });
 
+test('G14 project status and Director reads preserve complete roster entries across pages', options, async t => {
+  const h = await privateIntegration(t, { team: { Iris: 1, Rowan: 1 } });
+  const descriptions = [];
+  for (const p of Object.values(h.profiles)) {
+    const description = 'Use "$\\Sigma$". '.repeat(1000) + p.romanName;
+    descriptions.push(description);
+    await h.pool.saveProfile({ profileId: p.profileId, expectedRevision: p.revision, changes: { description } }, h.operator);
+  }
+  const projectId = h.pid;
+  const read = cursor => h.tool('math_staffing', { action: 'read', projectId, cursor });
+  const status = cursor => h.tool('math_project', { action: 'status', projectId, cursor });
+  const team = cursor => h.strict({ action: 'status', cursor });
+  for (const request of [status, read, team]) {
+    const first = await request(null);
+    const { nextCursor, researchers } = good(first);
+    assert.ok(Buffer.byteLength(first.content[0].text) <= 32768);
+    assert.ok(nextCursor);
+    const last = await request(nextCursor);
+    assert.ok(Buffer.byteLength(last.content[0].text) <= 32768);
+    assert.equal(good(last).hasMore, false);
+    assert.deepEqual([...researchers, ...last.details.researchers].map(row => row.description), descriptions);
+  }
+  const grant = await h.tool('math_staffing', { action: 'authorize', projectId, researchers: ['Iris', 'Rowan'],
+    expectedRevision: good(await read(null)).revision, capacity: 3 });
+  assert.ok(Buffer.byteLength(grant.content[0].text) <= 32768);
+  assert.deepEqual(good(grant).nextRead, { action: 'read', projectId });
+  const { nextCursor: cursor, revision } = good(await h.tool('math_staffing', grant.details.nextRead));
+  assert.equal((await status(cursor)).details.error.code, 'READ_POSITION_INVALID');
+  const revoke = { action: 'authorize', projectId, expectedRevision: revision, researchers: ['Iris'], capacity: 2 };
+  assert.equal((await h.tool('math_staffing', { ...revoke, cursor })).details.error.code, 'RESEARCH_TOOL_INVALID_INPUT');
+  good(await h.tool('math_staffing', revoke));
+  assert.equal((await read(cursor)).details.error.code, 'READ_POSITION_INVALID');
+  assert.deepEqual(good(await read(null)).researchers.map(r => r.romanName), ['Iris']);
+});
+
 test('C03 C08 F01 only public roster changes reach Main, mode changes preserve actual due points', options, async t => {
   const h = await privateIntegration(t);
   const main = () => h.calls.send.filter(s => s.sessionId === h.main.sessionId);

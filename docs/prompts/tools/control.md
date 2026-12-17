@@ -26,7 +26,6 @@
 | 旧模式替换 stop | Request a stop for one slot. Leaving workerId unused targets all project Workers, including disabled slots. |
 | 旧模式替换 force | Request immediate termination. With a round policy the default is to stop at a round boundary. Legacy bounded jobs stop immediately. |
 | 新模式替换 timeoutSeconds，仅保留该参数时 | Optional total run limit for spawn, separate from the per-round limit. Omit for the project policy. |
-| 新模式替换 cursor | Continue the same status or result observation with the returned nextCursor. |
 | 新模式替换 limit | For result use 1–64 previews, default 64. For horizons_reviews use 1–64 rows, default 20. |
 | 新模式替换 offset | For horizons_reviews, skip this many reviews, starting at zero. |
 
@@ -69,7 +68,7 @@
 | `math_project_main` | `timeoutSeconds` | 整数 | 否·可空 | Optional total limit of 60–900 seconds on a legacy start. Without a round policy the default is 900. With a round policy omission leaves the total uncapped. |
 | `math_project_main` | `force` | 布尔 | 否·可空 | Request immediate termination of the specified targets. The default stops work at a round boundary. |
 | `math_project_main` | `factId` | 字符串 | 否·可空 | For result, request one complete Fact by its full 16-character lowercase hexadecimal ID. Leave paging fields unused. |
-| `math_project_main` | `cursor` | 字符串 | 否·可空 | Continue result previews for the same project and observation using the returned nextCursor. |
+| `math_project_main` | `cursor` | 字符串 | 否·可空 | Continue the same status, doctor or result observation using the returned nextCursor. |
 | `math_project_main` | `limit` | 整数 | 否·可空 | Maximum entries from 1 to 64. Defaults to 64 for previews, 32 for model choices and 20 for reviews. |
 | `math_project_main` | `offset` | 整数 | 否·可空 | Number of model choices or reviews to skip. Defaults to zero. |
 | `math_project_main` | `idempotencyKey` | 字符串 | 否·可空 | Required for a nomination. Reuse the key only for the same request with unchanged content. |

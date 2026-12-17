@@ -200,7 +200,7 @@ tools.math_staffing = {
   $: lines.roster, action: phrase('Apply only the change Austin'),
   'action=read': lines.rosterRead, 'action=authorize': phrase('Save the entire authorized'),
   projectId: phrase('Identify the intended project'), expectedRevision: lines.expectedRevision,
-  ...staffing, suspended: lines.rosterSuspended,
+  ...staffing, suspended: lines.rosterSuspended, cursor: phrase('On read, pass nextCursor for the same project.'),
 };
 tools.math_material_read = {
   $: phrase('Read an assigned file'), path: phrase('Use a file name from'),
@@ -215,7 +215,7 @@ Object.assign(tools.math_project, staffing, {
 });
 tools.math_goal['action=start'] = phrase('Start the first Goal of a ready project only');
 tools.math_team_main = {
-  ...tools.math_project_main, cursor: phrase('Continue the same status or result'),
+  ...tools.math_project_main,
   timeoutSeconds: lines.teamTimeout, offset: lines.teamOffset, limit: lines.teamLimit,
 };
 Object.assign(tools.math_project_main, {

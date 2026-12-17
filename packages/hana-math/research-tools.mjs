@@ -424,13 +424,9 @@ function validate(name, input, projects = false, declaration, publishedName = na
     if (name === 'math_project_main') {
       // Providers using strict tool schemas (e.g. GPT) populate every declared field.
       // Mirror math_goal_main: discard declared fields not used by the selected action and null optionals.
-      const allowedKeys = spec.fields;
       for (const key of Object.keys(mainProjectSchema.properties)) {
         if (key === 'action') continue;
-        if (!allowedKeys.includes(key)) delete input[key];
-      }
-      for (const key of allowedKeys) {
-        if (input[key] === null) delete input[key];
+        if (!spec.fields.includes(key) || input[key] === null || key === 'cursor' && input[key] === '') delete input[key];
       }
     }
     const required = spec.required;
@@ -1081,7 +1077,7 @@ const projectActions = {
   create: { required: ['problem'], optional: ['title', 'operatorProfile', 'workerPolicy', 'researchers', 'capacity', 'researchMode', 'startGoal', 'referenceProjects'], sideEffects: true, example: { action: 'create', problem: 'Prove theorem statement.' } },
   resume_setup: { required: ['projectId'], sideEffects: true, example: { action: 'resume_setup', projectId: 'project-1' } },
   list: { optional: ['query', 'fields', 'limit', 'cursor'], sideEffects: false, example: { action: 'list' } },
-  status: { required: ['projectId'], sideEffects: false, example: { action: 'status', projectId: 'project-1' } },
+  status: { required: ['projectId'], optional: ['cursor'], sideEffects: false, example: { action: 'status', projectId: 'project-1' } },
   stop: { required: ['projectId'], optional: ['researcher', 'force'], sideEffects: true, example: { action: 'stop', projectId: 'project-1' } },
   result: { required: ['projectId'], optional: ['factId', 'cursor', 'limit'], sideEffects: false, example: { action: 'result', projectId: 'project-1', limit: 20 } },
   graph: { required: ['projectId'], sideEffects: false, example: { action: 'graph', projectId: 'project-1' } },
@@ -1089,7 +1085,7 @@ const projectActions = {
   dashboard_overview: { required: ['projectId'], sideEffects: false, example: { action: 'dashboard_overview', projectId: 'project-1' } },
   dashboard_follow: { required: ['projectId'], sideEffects: true, example: { action: 'dashboard_follow', projectId: 'project-1' } },
   dashboard_unfollow: { required: ['projectId'], sideEffects: true, example: { action: 'dashboard_unfollow', projectId: 'project-1' } },
-  doctor: { required: ['projectId'], sideEffects: false, example: { action: 'doctor', projectId: 'project-1' } },
+  doctor: { required: ['projectId'], optional: ['cursor'], sideEffects: false, example: { action: 'doctor', projectId: 'project-1' } },
   recheck: { required: ['projectId', 'researcher', 'runId'], sideEffects: true, example: { action: 'recheck', projectId: 'project-1', researcher: 'Iris', runId: 'run-1' } },
   reconcile_runs: { required: ['projectId', 'mode'], optional: ['runIds'], sideEffects: true, example: { action: 'reconcile_runs', projectId: 'project-1', mode: 'inspect' } },
   verification_reads: { required: ['projectId', 'runId', 'submissionId'], sideEffects: false, example: { action: 'verification_reads', projectId: 'project-1', runId: 'run-1', submissionId: 'sub-1' } },
@@ -1105,7 +1101,7 @@ const slotActions = {
   recheck: { required: ['projectId', 'workerId', 'runId'], sideEffects: true, example: { action: 'recheck', projectId: 'project-1', workerId: 'worker-1', runId: 'run-1' } },
 };
 const mainActions = {
-  status: { optional: ['projectId'], sideEffects: false, example: { action: 'status', projectId: 'project-1' } },
+  status: { optional: ['projectId', 'cursor'], sideEffects: false, example: { action: 'status', projectId: 'project-1' } },
   start: { required: ['projectId'], optional: ['workerId', 'timeoutSeconds', 'model', 'thinkingLevel', 'idempotencyKey'], sideEffects: true, example: { action: 'start', projectId: 'project-1', workerId: 'worker-1' } },
   stop: { required: ['projectId'], optional: ['workerId', 'force'], sideEffects: true, example: { action: 'stop', projectId: 'project-1' } },
   worker_models: { required: ['projectId'], optional: ['offset', 'limit'], sideEffects: false, example: { action: 'worker_models', projectId: 'project-1' } },
@@ -1649,20 +1645,19 @@ export async function registerMathResearch(sdk, researchService, projects, { pap
         if (name === 'math_staffing') {
           const { action, ...args } = input;
           check(typeof projects.staffing === 'function', 'POOL_ACCESS_DENIED');
-          return reply(await projects.staffing(action, args, context));
+          if (action === 'read') {
+            return reply(await readActionPages([name, context.sessionPath], input, ({ action, ...query }) =>
+              projects.staffing(action, query, context)));
+          }
+          check(!Object.hasOwn(args, 'cursor'));
+          const result = await projects.staffing(action, args, context);
+          if (Buffer.byteLength(JSON.stringify(result)) <= MODEL_TOOL_TEXT_BYTES) return reply(result);
+          const { researchers, ...receipt } = result;
+          return reply({ ...receipt, complete: false, nextRead: { action: 'read', projectId: args.projectId } });
         }
         check(typeof projects.checkMainMode === 'function', 'PROJECT_MAIN_DENIED');
         await projects.checkMainMode(context, true, input.projectId, name);
-        if (name === 'math_team_main' && input.action === 'status') {
-          fields(input, ['action', 'projectId', 'cursor'], ['action']);
-          const pid = input.projectId ?? projects.boundProjectId(context);
-          check(pid, 'PROJECT_MAIN_DENIED');
-          const value = await projects.status(pid, context);
-          return reply(await readPages([name, context.sessionPath, pid], { ...input, projectId: pid }, () => value, async () => {
-            await projects.checkMainMode(context, true, pid);
-            check(!disposed, 'RESEARCH_TOOLS_DISPOSED');
-          }));
-        }
+        if (name === 'math_team_main' && input.action === 'status') fields(input, ['action', 'projectId', 'cursor'], ['action']);
         if (name === 'math_team_main' && ['spawn', 'stop', 'steer'].includes(input.action)) {
           validatedAction = input.action;
           const response = teamReceipt(await projects.teamCommand(input, context));
@@ -1745,18 +1740,21 @@ export async function registerMathResearch(sdk, researchService, projects, { pap
         else if (action === 'resume_setup') { check(typeof projects.resumeSetup === 'function', 'PROJECT_RESUME_SETUP_UNAVAILABLE'); value = await projects.resumeSetup(args, context); }
         else if (action === 'operator_read') value = await projects.operatorRead(context);
         else if (action === 'operator_save') value = await projects.operatorSave(args, context);
-        else if (action === 'list') {
-          value = await readActionPages([name, context.sessionPath], input, ({ action, ...options }) =>
-            Object.keys(options).length ? projects.list(context, options) : projects.list(context));
+        else if (['list', 'status', 'doctor'].includes(action)) {
+          value = await readActionPages([original, context.sessionPath], input, ({ action, ...options }) => {
+            if (action === 'status') return projects.status(options.projectId, context);
+            if (action === 'list') return Object.keys(options).length ? projects.list(context, options) : projects.list(context);
+            check(typeof projects.doctor === 'function', 'PROJECT_DOCTOR_UNAVAILABLE');
+            return projects.doctor(options, context);
+          });
+          check(!disposed, 'RESEARCH_TOOLS_DISPOSED');
         }
-        else if (action === 'status') value = await projects.status(args.projectId, context);
         else if (action === 'ipc_usage') { check(typeof projects.ipcUsage === 'function', 'PROJECT_IPC_USAGE_UNAVAILABLE'); value = await projects.ipcUsage(args, context); }
         else if (action === 'set_max_rounds') { check(typeof projects.setMaxRounds === 'function', 'PROJECT_SET_MAX_ROUNDS_UNAVAILABLE'); value = await projects.setMaxRounds(args, context); }
         else if (action === 'set_research_mode') { check(typeof projects.setResearchMode === 'function', 'PROJECT_SET_RESEARCH_MODE_UNAVAILABLE'); value = await projects.setResearchMode(args, context); }
         else if (action === 'configure_workers') { check(typeof projects.configureWorkers === 'function', 'PROJECT_CONFIGURE_WORKERS_UNAVAILABLE'); value = await projects.configureWorkers(args, context); }
         else if (action === 'attach_reference') { check(typeof projects.attachReference === 'function', 'PROJECT_REFERENCE_UNAVAILABLE'); value = await projects.attachReference(args, context); }
         else if (action === 'detach_reference') { check(typeof projects.detachReference === 'function', 'PROJECT_REFERENCE_UNAVAILABLE'); value = await projects.detachReference(args, context); }
-        else if (action === 'doctor') { check(typeof projects.doctor === 'function', 'PROJECT_DOCTOR_UNAVAILABLE'); value = await projects.doctor(args, context); }
         else if (action === 'start') value = await projects.start(args, context);
         else if (action === 'stop') value = await projects.stop(args, context);
         else if (action === 'recheck') { check(typeof projects.recheck === 'function', 'PROJECT_RECHECK_UNAVAILABLE'); value = await projects.recheck(args, context); }

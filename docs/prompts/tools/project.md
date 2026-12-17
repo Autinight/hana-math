@@ -29,6 +29,7 @@
 | 唯一旧 Main 绑定时替换 projectId | The project is fixed by this session. |
 | 新模式替换 create | Create a workspace for the original problem. Creation grants no researcher access. By default the Goal starts after setup and confirmation of the saved roster and Capacity. |
 | 新池外部管理 stop 与 recheck 的人员字段，替换 workerId | The authorized Roman name for this operation. For recheck, it must match the original run. For stop, leave it unused only to target all project Workers. |
+| 授权名单续读 | On read, pass nextCursor for the same project. Leave it unused on authorize. |
 
 ### B1 动作与取值
 
@@ -117,7 +118,7 @@
 | `math_project` | `timeoutSeconds` | 整数 | 否 | Optional total limit of 60–900 seconds on a legacy start. Without a round policy the default is 900. With a round policy omission leaves the total uncapped. |
 | `math_project` | `force` | 布尔 | 否 | For stop, request immediate termination. Otherwise a run with a round policy stops at a round boundary. |
 | `math_project` | `factId` | 字符串 | 否 | For result, request one complete Fact by its full 16-character lowercase hexadecimal ID. Leave paging fields unused. |
-| `math_project` | `cursor` | 字符串 | 否 | Continue the same list or result observation with the returned nextCursor. Leave unused for one Fact. |
+| `math_project` | `cursor` | 字符串 | 否 | Continue the same list, status, doctor or result observation with the returned nextCursor. Leave unused for one Fact. |
 | `math_project` | `limit` | 整数 | 否 | Maximum list or result entries per page, from 1 to 64. Result previews default to 64. Without pagination, list selects all matching rows. |
 | `math_project` | `query` | 字符串 | 否 | Case-insensitive text to match in the project directory. |
 | `math_project` | `fields` | 字符串数组 | 否 | Top-level fields to return per directory row. Leave unused for the full row. |

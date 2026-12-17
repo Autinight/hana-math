@@ -85,7 +85,7 @@
 | T56 | [`math_settings`](tools/settings.md#t56-math_settings) | 10 | 8 | 9 | [10 组](calls.md#t56-math_settings) | 角色编辑与 Director 修订分开 |
 | T57 | [`math_dashboard_view`](tools/settings.md#t57-math_dashboard_view) | 2 | 6 | — | [2 组](calls.md#t57-math_dashboard_view) | 宿主条件注册的单页临时预览 |
 | T58 | [`math_material_read`](roster.md#受限材料读取) | — | 2 | — | [2 组](calls.md#t58-math_material_read) | 绑定的研究会话直接取获准材料，续页复核身份与版本 |
-| T58 | [`math_staffing`](roster.md#b-动作与参数) | 2 | 6 | — | [2 组](calls.md#t58-math_staffing) | 经核实的 Director 查阅或按版本变更授权，授权不启动任务 |
-| 合计 | 80 项 | 284 | 733 | 175 | 357 组 | 42 项有 `action`，38 项没有 |
+| T58 | [`math_staffing`](roster.md#b-动作与参数) | 2 | 7 | — | [2 组](calls.md#t58-math_staffing) | 经核实的 Director 查阅或按版本变更授权，授权不启动任务 |
+| 合计 | 80 项 | 284 | 734 | 175 | 357 组 | 42 项有 `action`，38 项没有 |
 
 [T58 的迁移选择](roster.md#接入位置与互斥选择)与 [T59 的实际交付核对](checks.md#t59-工具名和实际交付)不是另两项注册工具。T57 缺少文档读取或切换视图能力时不注册。宿主改名、原生工具、任务处理器和 Core 操作不重复计入。

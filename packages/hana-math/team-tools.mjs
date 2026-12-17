@@ -1,4 +1,5 @@
 // Global SDK tool declarations must stay distinct from legacy slot controls.
+import { readCursorSchema } from './read-pages.mjs';
 import { line } from './messages.mjs';
 import { validateAgainstRawSchema } from './action-registry.mjs';
 
@@ -51,7 +52,7 @@ export function teamTools(main, goal, subgoal, explore) {
     math_staffing: tool({
       action: { type: 'string', enum: ['read', 'authorize'] },
       projectId: text, expectedRevision: { ...positive, minimum: 0 },
-      researchers: names, capacity, suspended: names,
+      researchers: names, capacity, suspended: names, cursor: readCursorSchema,
     }, ['action', 'projectId']),
   };
 }

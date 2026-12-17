@@ -83,6 +83,7 @@
 | A06、G12 恢复和回执 | `project/access.mjs`、`project/main-handoff.mjs`、`project/private-dispatch.mjs`、`error-catalog.mjs`、`37df255` | D04 原回归要求失效的旧 Worker 模型阻止 Main 恢复。复现 blocked 后改验 Main 可恢复、委托原样保存、实际启动才拒绝、没有重复运行。其余八种恢复阻断均保留。按 Main 真实身份、工具和在途工作校验，不绑定整个项目。项目和权限等 1,550/1,550。私池错误归回五类，恢复建议指向可用操作，定向 198/198 | 首次启用团队仍按 C07 核实明确授权的配置。暂停与撤权保留真实代次约束 |
 | G14、T43–T48 长回执 | `workflow-tools.mjs`、`read-pages.mjs`、`refiner-orchestration`、`agent-ergonomics-wave2`、`skill-contract` | 先复现提取已提交而全文回执超过 32 KiB。按 `nextRead` 取同版根证明，多字节、反斜线、引号和中尾条件逐字重组，跨身份、改详情、游标重放写入均拒绝，仅一份版本。列表保留整项，动态有效性每页重算。T47 十三个业务键加一个只读游标。两处 Skill 样本从源稿同步。集成 508/508 | 动态有效性时间只随整条记录返回。分页比较结论、证据与正文，忽略本次重新检查的时间 |
 | G11、T58–T59 注册与样例 | [逐项目录](prompts/catalog.md)、[调用样本](prompts/calls.md)、[角色选择](prompts/roster.md#接入位置与互斥选择)、[复查命令](prompts/checks.md#从工作树复查) | 注册器按现行私有池取 T54。预览能力齐全时共 80 个 App 注册名，含 284 个动作。357 组原始参数逐条通过 App 和同版官方参数校验，实值不变。各加未知顶层键均被两层拒绝。T01–T48 的 71 个注册说明共 9,134 字节，旧 48 个共 11,218，预算仍为 11,200。十个角色、十一份 Skill 及路径和英文参数通过 | 仅计各自的注册说明，模型单次可见集更小。T59 真实会话改名、可见性与投递仍取决于 H01–H03 |
+| G14、T04、T57 等列表 | `research-tools.mjs`、`team-tools.mjs`、`main-goal-worker-integration`、`research-tools` | 实测长项目状态、诊断与人员授权按当前调用人续页，列表保留整项，人员变化后不混拼。集成 445/445、52/52。`math_staffing read` 新增可选 `cursor`。官方参数校验与 App 同步验证 357 组有效输入与 357 组多余字段拒绝，80 工具、284 动作、909 参数键 | 宿主处理后文本见 G15 |
 
 ## A 开工基线
 
