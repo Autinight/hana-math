@@ -361,6 +361,56 @@ test('Wave 3A: wrapSdk instruments real research, paper, and workflow tool regis
   }
 });
 
+test('Main can distinguish queued guidance, stale assignments, stops and failed delivery without logging advice', async t => {
+  const dataDir = await makeTempDir(t), metrics = createToolMetrics({ dataDir, persist: true });
+  t.after(() => metrics.dispose());
+  const tools = new Map(), noop = async () => {};
+  const sdk = metrics.wrapSdk({ dataDir, tools: { async register(def) { tools.set(def.name, def); return noop; } } });
+  let result;
+  const reg = await registerMathResearch(sdk,
+    { run: noop, status: noop, setupStatus: noop, setToolMode: noop, result: noop, stop: noop, invoke: noop, recordSubmissionInputRejection: noop },
+    { create: noop, list: noop, status: noop, assign: noop, start: noop, stop: noop, result: noop, invoke: noop, handles: noop,
+      goal: noop, mainGoal: noop, checkMainMode: noop, teamCommand() {
+        if (!result) throw new Error('private exception');
+        return { researcher: 'Iris', ...result };
+      } });
+  t.after(() => reg.dispose());
+  const steer = async response => {
+    result = response;
+    return tools.get('math_team_main').execute({ action: 'steer', researcher: 'Iris', decision: 'd' + '0'.repeat(20),
+      guidance: 'Private advice', context: { agentId: 'op', sessionId: 's', sessionPath: '/private/session', callToken: 'private-token' } });
+  };
+  const accepted = await steer({ state: 'accepted' });
+  assert.equal(accepted.isError, false);
+  assert.match(accepted.details.message, /delivery is unconfirmed/i);
+  const reasons = [
+    ['POOL_GUIDANCE_PENDING', /earlier guidance.*wait/i],
+    ['POOL_DECISION_STALE', /assignment.*status/i],
+    ['POOL_STOP_REQUESTED', /stop.*wait/i],
+  ];
+  for (const [code, next] of reasons) {
+    const res = await steer({ state: 'undelivered', code });
+    assert.equal(res.isError, true);
+    assert.equal(res.details.error.code, code);
+    assert.equal(res.details.error.category, 'recoverable_state');
+    assert.match(res.details.error.message, next);
+  }
+  const unknown = await steer({ state: 'unconfirmed' });
+  assert.match(unknown.details.message, /unconfirmed.*do not resend/i);
+  assert.equal((await steer()).details.error.category, 'internal_error');
+  await metrics.flush();
+  const q = metrics.query({ tool: 'math_team_main', action: 'steer' });
+  assert.equal(q.summary.successCount, 2);
+  assert.equal(q.byErrorCategory.recoverable_state, 3);
+  assert.equal(q.byErrorCategory.internal_error, 1);
+  const expected = [...reasons.map(([code]) => [code, 'recoverable_state']), ['RESEARCH_TOOL_FAILED', 'internal_error']].sort();
+  assert.deepEqual(q.recentErrors.map(e => [e.errorCode, e.errorCategory]).sort(), expected);
+  assert.deepEqual(q.byToolAction[0].topErrors.map(e => [e.code, e.category, e.count]).sort(), expected.map(row => [...row, 1]));
+  const file = await fs.readFile(path.join(dataDir, 'telemetry/tool-metrics.jsonl'), 'utf8');
+  assert.doesNotMatch(file, /private|Iris/i);
+  for (const line of file.trim().split('\n')) assert.deepEqual(Object.keys(JSON.parse(line)).sort(), ALLOWED_KEYS);
+});
+
 test('Wave 3A: low-overhead hot path handles 2,000 events non-blockingly under 500ms', async (t) => {
   const dataDir = await makeTempDir(t);
   const metrics = createToolMetrics({ dataDir, persist: true, maxMemoryEvents: 2000 });
