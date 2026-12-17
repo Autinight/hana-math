@@ -1499,7 +1499,8 @@ test('4E: fork_project_from_proof mounts closures with multi-author array and st
       for (const code of codes) {
         injectMountError = () => Object.assign(new Error('PRIVATE HOST'), {
           code: 'RESEARCH_RUNTIME_REJECTED', operation: 'seed_mount_closure',
-          coreError: { code, message: 'fixture reason /Users/private/seed.md' },
+          coreError: { code, message: code === 'fact_tampered'
+            ? 'fixture reason /Users/机密/私人 项目/seed.md' : 'fixture reason /Users/private/seed.md' },
         });
         const response = await forkTool.execute({
           sourceProjectId: srcId, mode: 'supersede_goal', sourceArtifactId: artifact.artifactId,
@@ -1512,7 +1513,7 @@ test('4E: fork_project_from_proof mounts closures with multi-author array and st
         assert.equal(error.retryable, code === 'busy', code);
         assert.equal(error.details.coreCode, code);
         assert.match(error.message, /closure seed/i);
-        assert.doesNotMatch(JSON.stringify(response), /PRIVATE HOST|private|seed\.md|rolled back/);
+        assert.doesNotMatch(JSON.stringify(response), /PRIVATE HOST|private|机密|私人|项目|seed\.md|rolled back/);
         if (category === 'internal_error' || code === 'capacity_exceeded') assert.doesNotMatch(error.message, /fixture reason/);
         else assert.match(error.message, /fixture reason/);
         assert.equal(await svc.lineages.read(srcId), null);

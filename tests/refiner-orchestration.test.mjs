@@ -206,7 +206,7 @@ async function completedWorkflow(t, multiple = false, proof = 'The product of tw
     projectId, baseArtifactId: null, objective: 'Shorten the proof', workerTask: null,
     type: null, idempotencyKey: 'start-once', detail: 'summary', context: origin, ...overrides,
   });
-  return { f, projectId, context, root, statement, start, tools, restart };
+  return { f, projectId, context, root, factIds, statement, start, tools, restart };
 }
 
 async function coverageWorkflow(t, turn) {
@@ -1605,9 +1605,30 @@ test('start_refinement kickoff: legacy started records lack proof even when the 
 });
 
 test('start_refinement cannot infer a baseline from multiple completion facts', async t => {
-  const { f, projectId, start } = await completedWorkflow(t, true);
+  const { f, projectId, start, root, statement, tools, factIds } = await completedWorkflow(t, true);
   assert.equal((await start()).details.error.code, 'REFINEMENT_NO_CANONICAL_ARTIFACT');
   assert.equal((await f.service.proofArtifacts.list({ projectId })).total, 0);
+  const extract = rootFactIds => tools.get('manage_proof_artifact').execute({
+    action: 'extract', projectId, artifactId: null, rootFactIds, artifactKind: 'goal_proof',
+    targetStatement: statement, title: null, concludingFactId: root, artifactFamilyId: null, cursor: null,
+    setCanonical: false, target: null, confirm: null, detail: 'full', context: origin,
+  });
+  const { error } = (await extract([root])).details;
+  assert.equal(error.code, 'PROOF_TARGET_COVERAGE_INCOMPLETE');
+  assert.ok(error.message.includes(factIds[1]), error.message);
+  assert.equal((await extract(factIds)).details.ok, true);
+});
+
+test('bound review submission sends a Refiner to the assigned branch when the baseline changes', async () => {
+  for (const code of ['REFINEMENT_BASELINE_CONFLICT', 'REFINEMENT_FROZEN_ORIGINAL_ERROR']) {
+    const projects = { refinement() { throw Object.assign(new Error('internal cause'), { code }); } };
+    const tool = buildWorkflowToolDefinitions({ projects }).find(d => d.name === 'submit_refinement_review');
+    const { error } = (await tool.execute({ projectId: 'project-source', branchId: 'rb-aaaaaaaaaaaa', taskId: 'rt-aaaaaaaaaaaa',
+      candidateRootFactIds: ['a'.repeat(16)], concludingFactId: null, replacementMap: null, detail: 'full', context: origin })).details;
+    assert.equal(error.code, code);
+    assert.match(error.message, /branch_get/);
+    assert.doesNotMatch(JSON.stringify(error), /math_proof_refinement|internal cause/);
+  }
 });
 
 test('Main atomic fact_prune/unprune, Refiner exclusive refinement tasks, and Paper Studio authorize_proposal -> Refiner', async (t) => {
