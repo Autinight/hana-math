@@ -143,6 +143,14 @@ export function createPrivateDispatch({ onSettled, recoverResults, mainSessions,
       if (prior?.runId === lease.attempt && prior?.workerId === lease.person && prior?.projectId === lease.projectId
         && prior.mode === 'project-worker') current = prior;
     }
+    if (!current && lease.state === 'dispatching') {
+      const receipt = await launchRequest(lease);
+      if (receipt.result?.state === 'not-started' && receipt.settledAt && receipt.version === lease.version
+        && sameTarget(receipt.snapshot, lease) && receipt.snapshot.attempt === lease.attempt) {
+        delete tx.index.reservations[lease.id];
+        return tx.commit();
+      }
+    }
     if (lease.change) {
       const request = change ?? await readRequest(lease.projectId, lease.change);
       check(request?.op === 'reassign' && request.person === lease.person && request.target?.id === lease.id, 'POOL_LEDGER_INVALID');
